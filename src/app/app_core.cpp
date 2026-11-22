@@ -40,6 +40,7 @@
 #include "platform/platform.h"
 #include "ui/app_ui.h"
 #include "ui/strings.h"
+#include "loft/loft_screen.h"
 #include "util/log.h"
 #include "trophy/trophy_sync.h"
 #include "trophy/trophy_registry.h"
@@ -1334,7 +1335,7 @@ bool Core::frame() {
         // the stream itself).
         stageScreen = sc;
         static const char* const kNames[] = {"splash", "sign-in", "home", "game page", "launching",
-                                             "streaming", "error", "settings", "updating"};
+                                             "streaming", "error", "settings", "updating", "loft"};
         size_t i = static_cast<size_t>(sc);
         if (sc != ui::Screen::Streaming && sc != ui::Screen::Launching && i < std::size(kNames)) crash::setStage(kNames[i]);
         // After a crash: its report, once the app is up again.
@@ -1702,6 +1703,12 @@ bool Core::frame() {
     nav.touchpad = pad.btnTouchpad;
     nav.stickX = pad.leftStickX;
     nav.stickY = pad.leftStickY;
+    if (g_ui->screen() == ui::Screen::Loft && std::abs(nav.stickX) < 0.05f && std::abs(nav.stickY) < 0.05f &&
+        (pad.dpadLeft || pad.dpadRight || pad.dpadUp || pad.dpadDown) &&
+        g_ui->loftScreen() && g_ui->loftScreen()->mode() == loft::LoftScreen::Mode::Explore) {
+        nav.stickX = (pad.dpadRight ? 1.f : 0.f) - (pad.dpadLeft ? 1.f : 0.f);
+        nav.stickY = (pad.dpadDown ? 1.f : 0.f) - (pad.dpadUp ? 1.f : 0.f);
+    }
     nav.dpadLeft = dpadLeft.update(pad.dpadLeft, now);
     nav.dpadRight = dpadRight.update(pad.dpadRight, now);
     nav.rawLX = pad.rawLeftX, nav.rawLY = pad.rawLeftY, nav.rawRX = pad.rawRightX, nav.rawRY = pad.rawRightY;

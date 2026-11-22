@@ -40,6 +40,7 @@ public:
     uint32_t* data() { return px_.data(); }
 
     void setClip(Rect r);
+    Rect clip() const { return clip_; }
     void resetClip() { clip_ = {0, 0, w_, h_}; }
     void clearClip() { resetClip(); }
 

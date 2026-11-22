@@ -128,6 +128,7 @@ struct Autoplay {
                                  // (region_back.ppm). The sign-in country is never changed.
     bool donationTest = false;   // donationtest: navigate to Settings row 19, open donation modal, save donation.ppm
     bool reportTest = false;     // reporttest: open Settings, press Triangle for Report a problem, save report.ppm
+    bool loftTest = false;       // lofttest: open PSBox Loft, save loft_explore.ppm, loft_menu.ppm, loft_design.ppm
 };
 extern Autoplay g_autoplay;
 extern std::atomic<bool> g_syntheticA;  // A held down for the game

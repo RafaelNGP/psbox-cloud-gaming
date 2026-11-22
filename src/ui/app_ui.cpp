@@ -4,6 +4,7 @@
 #include <cstdint>
 #include "ui/app_ui_internal.h"
 #include "ui/components/gyro_wheel_dialog.h"
+#include "loft/loft_screen.h"
 
 namespace xc::ui {
 
@@ -1018,6 +1019,45 @@ void AppUi::showTab(Tab t) {
 Tab AppUi::tab() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return tab_;
+}
+
+void AppUi::openLoft(const std::string& profilePath) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    openLoftLocked(profilePath);
+}
+
+void AppUi::openLoftLocked(const std::string& profilePath) {
+    if (!loft_) loft_ = std::make_unique<xc::loft::LoftScreen>(fonts_);
+    std::string path = profilePath;
+    if (path.empty() && !platform::dataDir().empty()) {
+        path = platform::dataDir() + "/loft_profile.json";
+    }
+    loft_->open(path, gamertag_.empty() ? std::string("Player") : gamertag_);
+    searching_ = false;
+    searchOnKeys_ = false;
+    filterList_ = -1;
+    screen_ = Screen::Loft;
+    dirty_ = true;
+}
+
+void AppUi::closeLoft() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    closeLoftLocked();
+}
+
+void AppUi::closeLoftLocked() {
+    if (loft_) {
+        loft_->saveProfile();
+        loft_->clearCloseRequest();
+    }
+    screen_ = Screen::Home;
+    dirty_ = true;
+}
+
+xc::loft::LoftScreen* AppUi::loftScreen() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!loft_) loft_ = std::make_unique<xc::loft::LoftScreen>(fonts_);
+    return loft_.get();
 }
 
 void AppUi::openDetails(const GameTile& tile) {

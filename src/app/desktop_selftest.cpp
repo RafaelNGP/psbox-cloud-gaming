@@ -14,6 +14,7 @@
 #include "input/controller.h"
 #include "input/input_ext.h"
 #include "input/pad_map.h"
+#include "loft/loft_screen.h"
 #include "media/audio_in.h"
 #include "media/audio_out.h"
 #include "platform/platform.h"
@@ -355,6 +356,79 @@ int desktopSelftest(const std::string& dir) {
         back.nowMs = platform::nowMs();
         ui.handle(back);
         ui.handle(back);
+    }
+
+    // PSBox Loft: enter via top-bar R1 tab flow, inspect Explore, StartMenu,
+    // Design (zoomed out), Shop, and Avatar Editor.
+    {
+        ui.setProfile("SelfTester", "", "12500");
+        ui.showHome();
+        ui.showTab(ui::Tab::GamePass);
+        uint64_t loftT = platform::nowMs() + 1000;
+        auto sendNav = [&](auto set) {
+            ui::NavInput n;
+            set(n);
+            n.nowMs = loftT;
+            ui.handle(n);
+            loftT += 16;
+        };
+        sendNav([](ui::NavInput& n) { n.r1 = true; });
+        sendNav([](ui::NavInput& n) { n.r1 = true; });
+        sendNav([](ui::NavInput& n) { n.r1 = true; });
+        check(ui.screen() == ui::Screen::Loft && ui.loftScreen() != nullptr, "Loft opens via R1 past Consoles");
+
+        for (int f = 0; f < 10; ++f) {
+            loftT += 33;
+            ui.render(canvas, loftT);
+        }
+        drawCanvas(canvas);
+        check(screenshot(dir, "8a-loft-explore.png", shot) && varied(shot), "Loft explore mode (8a-loft-explore.png)");
+
+        sendNav([](ui::NavInput& n) { n.options = true; });
+        check(ui.loftScreen()->mode() == loft::LoftScreen::Mode::StartMenu, "Loft StartMenu opens with OPTIONS");
+        loftT += 33;
+        ui.render(canvas, loftT);
+        drawCanvas(canvas);
+        check(screenshot(dir, "8b-loft-startmenu.png", shot) && varied(shot), "Loft start menu (8b-loft-startmenu.png)");
+
+        sendNav([](ui::NavInput& n) { n.down = true; });
+        sendNav([](ui::NavInput& n) { n.accept = true; });
+        check(ui.loftScreen()->mode() == loft::LoftScreen::Mode::Design, "Loft Design mode opens");
+        for (int f = 0; f < 45; ++f) {
+            loftT += 33;
+            ui.render(canvas, loftT);
+        }
+        drawCanvas(canvas);
+        check(screenshot(dir, "8c-loft-design-zoomout.png", shot) && varied(shot),
+              "Loft Design zoom-out (8c-loft-design-zoomout.png)");
+
+        sendNav([](ui::NavInput& n) { n.back = true; });
+        sendNav([](ui::NavInput& n) { n.options = true; });
+        sendNav([](ui::NavInput& n) { n.down = true; });
+        sendNav([](ui::NavInput& n) { n.down = true; });
+        sendNav([](ui::NavInput& n) { n.accept = true; });
+        check(ui.loftScreen()->mode() == loft::LoftScreen::Mode::Shop, "Loft Shop mode opens");
+        loftT += 33;
+        ui.render(canvas, loftT);
+        drawCanvas(canvas);
+        check(screenshot(dir, "8d-loft-shop.png", shot) && varied(shot), "Loft shop modal (8d-loft-shop.png)");
+
+        sendNav([](ui::NavInput& n) { n.back = true; });
+        sendNav([](ui::NavInput& n) { n.options = true; });
+        sendNav([](ui::NavInput& n) { n.down = true; });
+        sendNav([](ui::NavInput& n) { n.down = true; });
+        sendNav([](ui::NavInput& n) { n.down = true; });
+        sendNav([](ui::NavInput& n) { n.accept = true; });
+        check(ui.loftScreen()->mode() == loft::LoftScreen::Mode::AvatarEditor, "Loft Avatar Editor opens");
+        loftT += 33;
+        ui.render(canvas, loftT);
+        drawCanvas(canvas);
+        check(screenshot(dir, "8e-loft-avatar-editor.png", shot) && varied(shot),
+              "Loft avatar editor (8e-loft-avatar-editor.png)");
+
+        ui.closeLoft();
+        check(ui.screen() == ui::Screen::Home, "Loft closes back to Home");
+        ui.showHome();
     }
 
     // A video frame through the mailbox, then under the game menu.

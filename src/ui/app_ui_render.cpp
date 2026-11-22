@@ -4,6 +4,7 @@
 #include <cstdint>
 #include "ui/app_ui_internal.h"
 #include "ui/cloud_time.h"
+#include "loft/loft_screen.h"
 
 #include <algorithm>
 
@@ -18,6 +19,7 @@ void AppUi::drawPads(Canvas& c) {
 bool AppUi::needsRedraw(uint64_t nowMs) const {
     std::lock_guard<std::mutex> lock(mutex_);
     if (screen_ == Screen::Streaming) return false;
+    if (screen_ == Screen::Loft) return dirty_ || nowMs - lastRender_ >= 16;
     if (dirty_ || animating_) return true;
     if (mouseCursorVisible_ && nowMs >= mouseCursorVisibleUntil_) return true;
     // A desktop's toast came or went (the PS5 sends system notifications).
@@ -487,10 +489,10 @@ void AppUi::drawSignIn(Canvas& c, uint64_t nowMs) {
 
 void AppUi::drawTabs(Canvas& c) {
     // Centred pills in the top bar, between "L1" and "R1".
-    const char* labels[3] = {tr(Str::TabGamePass), tr(Str::YourGames), tr(Str::TabConsoles)};
+    const char* labels[4] = {tr(Str::TabGamePass), tr(Str::YourGames), tr(Str::TabConsoles), "Loft"};
     constexpr int kPx = 22, kPad = 26, kGap = 12, kH = 44, kY = 50;
-    int widths[3], total = 0;
-    for (int i = 0; i < 3; ++i) {
+    int widths[4], total = 0;
+    for (int i = 0; i < 4; ++i) {
         widths[i] = fonts_.semibold.measure(labels[i], kPx) + 2 * kPad;
         total += widths[i] + (i ? kGap : 0);
     }
@@ -502,8 +504,8 @@ void AppUi::drawTabs(Canvas& c) {
         fonts_.bold.draw(c, name, cx - fonts_.bold.measure(name, 16) / 2, fonts_.bold.centeredY(r.y, r.h, 16), 16, kGray);
     };
     shoulder(g_keyboardHints ? "Q" : buttonName(g_glyphStyle, PadButton::L1), x - 40);
-    for (int i = 0; i < 3; ++i) {
-        bool on = static_cast<int>(tab_) == i;
+    for (int i = 0; i < 4; ++i) {
+        bool on = (i < 3) && (static_cast<int>(tab_) == i);
         Rect r{x, kY, widths[i], kH};
         if (on) c.fillRect(r, kWhite, kH / 2);
         fonts_.semibold.draw(c, labels[i], x + kPad, fonts_.semibold.centeredY(kY, kH, kPx), kPx, on ? kBg : kGray);
@@ -1974,6 +1976,12 @@ void AppUi::render(Canvas& c, uint64_t nowMs) {
         case Screen::Error: drawError(c); break;
         case Screen::Settings: drawSettings(c); break;
         case Screen::Updating: drawUpdating(c, nowMs); break;
+        case Screen::Loft:
+            if (loft_) {
+                loft_->update(nowMs);
+                loft_->render(c, nowMs);
+            }
+            break;
         case Screen::Streaming: break;
     }
     if (screen_ == Screen::Home && updatePrompt_) {

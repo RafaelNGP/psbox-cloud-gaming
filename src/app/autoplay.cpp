@@ -9,6 +9,7 @@
 #include "app/app_state.h"
 #include "app/library.h"
 #include "display/display.h"
+#include "loft/loft_screen.h"
 #include "media/audio_in.h"
 #include "media/decoder.h"
 #include "platform/platform.h"
@@ -234,6 +235,7 @@ void loadAutoplay() {
         if (opt == "tlscheck") g_autoplay.tlsCheck = true;
         if (opt == "donationtest") g_autoplay.donationTest = true;
         if (opt == "reporttest") g_autoplay.reportTest = true;
+        if (opt == "lofttest") g_autoplay.loftTest = true;
         if (opt == "norestart") g_autoplay.noRestart = true;
         if (opt.rfind("threads=", 0) == 0) g_autoplay.decodeThreads = std::atoi(opt.c_str() + 8);
     }
@@ -2515,6 +2517,55 @@ void autoplayScreens(const ui::Canvas& canvas, uint64_t now) {
             g_cancel = true; // exit stream
             g_autoplay.claimTest = false;
             XC_LOGI("AUTOPLAY END: claimtest passed 100%%");
+            ++step;
+        }
+    }
+    if (g_autoplay.loftTest && uiSaved) {
+        static uint64_t since = 0;
+        static int step = 0;
+        if (!since) since = now;
+        if (step == 0 && now - since > 500) {
+            g_ui->openLoft();
+            ++step;
+        } else if (step == 1 && now - since > 2500) {
+            saveCanvas("loft_explore.ppm");
+            ui::NavInput opt{};
+            opt.options = true;
+            opt.nowMs = now;
+            g_ui->handle(opt);
+            ++step;
+        } else if (step == 2 && now - since > 4000) {
+            saveCanvas("loft_menu.ppm");
+            if (auto* loft = g_ui->loftScreen()) {
+                loft->setMode(loft::LoftScreen::Mode::Design);
+            }
+            ++step;
+        } else if (step == 3 && now - since > 5500) {
+            saveCanvas("loft_design.ppm");
+            if (auto* loft = g_ui->loftScreen()) {
+                loft->setMode(loft::LoftScreen::Mode::AvatarEditor);
+            }
+            ++step;
+        } else if (step == 4 && now - since > 7000) {
+            saveCanvas("loft_avatar.ppm");
+            // Row 0 is Cabelo -> press Up twice to reach LeftSkinPanel (Cor da Pele, row 7), then Square for Free HSL Color Picker
+            ui::NavInput up1{}; up1.up = true; up1.nowMs = now;
+            g_ui->handle(up1);
+            ui::NavInput up2{}; up2.up = true; up2.nowMs = now + 5;
+            g_ui->handle(up2);
+            ui::NavInput sq{}; sq.square = true; sq.nowMs = now + 10;
+            g_ui->handle(sq);
+            for (int k = 0; k < 17; ++k) {
+                ui::NavInput r{}; r.right = true; r.nowMs = now + 20 + k * 5;
+                g_ui->handle(r);
+            }
+            ++step;
+        } else if (step == 5 && now - since > 8500) {
+            saveCanvas("loft_avatar_hsl.ppm");
+            g_ui->closeLoft();
+            g_ui->showHome();
+            g_autoplay.loftTest = false;
+            XC_LOGI("AUTOPLAY END: loft test");
             ++step;
         }
     }

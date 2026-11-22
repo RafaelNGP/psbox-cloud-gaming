@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <set>
 #include <mutex>
 #include <string>
@@ -26,6 +27,10 @@
 
 namespace xc::app::shell {
 struct TouchEvent;
+}
+
+namespace xc::loft {
+class LoftScreen;
 }
 
 namespace xc::ui {
@@ -90,7 +95,7 @@ struct GameRow {
     bool isGrid = false;
 };
 
-enum class Screen { Splash, SignIn, Home, Details, Launching, Streaming, Error, Settings, Updating };
+enum class Screen { Splash, SignIn, Home, Details, Launching, Streaming, Error, Settings, Updating, Loft };
 
 // The home screen's tabs (L1 / R1). Triangle searches the current one.
 enum class Tab { GamePass, Library, Consoles };
@@ -491,6 +496,9 @@ public:
     Tab tab() const;
     // Switches the home screen's tab (autoplay tests).
     void showTab(Tab t);
+    void openLoft(const std::string& profilePath = "");
+    void closeLoft();
+    xc::loft::LoftScreen* loftScreen();
     // Autoplay tests: a tab's search with these filters (`mode` and
     // `language` as their lists' index, `genre` "" for all), optionally with
     // `openList` (0 mode, 1 genre, 2 language) open; and the first results.
@@ -876,6 +884,9 @@ private:
     };
     TouchTracker touchTracker_;
 
+    std::unique_ptr<xc::loft::LoftScreen> loft_;
+    void openLoftLocked(const std::string& profilePath = "");
+    void closeLoftLocked();
     UiEvent handleLocked(const NavInput& in);
     mutable std::vector<std::pair<int, Rect>> hintRects_;
 };

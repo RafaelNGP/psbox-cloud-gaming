@@ -42,3 +42,4 @@ void runInputTests();
 void runUiTests();
 void runWebUiTests();
 void runAppTests();
+void runLoftTests();

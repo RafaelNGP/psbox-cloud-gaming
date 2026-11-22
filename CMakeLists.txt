@@ -223,6 +223,11 @@ add_library(xcloud_ui STATIC
     src/app/web_server_html.cpp
     src/app/generative_ui_html.cpp
     src/app/web_server_gamepad.cpp
+    src/loft/loft_map.cpp
+    src/loft/loft_avatar.cpp
+    src/loft/loft_renderer.cpp
+    src/loft/loft_screen.cpp
+    src/loft/minigames/cards/uno_engine.cpp
     extern/qrcodegen/qrcodegen.c
 )
 target_compile_definitions(xcloud_ui PUBLIC XC_APP_VERSION="${PROJECT_VERSION}")
@@ -392,6 +397,7 @@ else()
             tests/test_ui.cpp
             tests/test_webui.cpp
             tests/test_app.cpp
+            tests/test_loft.cpp
             src/app/stream_player.cpp
             src/app/stream_player_diag.cpp
         )

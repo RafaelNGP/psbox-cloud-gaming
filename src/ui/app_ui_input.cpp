@@ -3,6 +3,7 @@
 #include <cstddef>
 #include "ui/app_ui_internal.h"
 #include "app/shell.h"
+#include "loft/loft_screen.h"
 
 namespace xc::ui {
 
@@ -29,6 +30,10 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
         return;
     }
     if (in.l1 || in.r1) {
+        if ((tab_ == Tab::Consoles && in.r1) || (tab_ == Tab::GamePass && in.l1)) {
+            openLoftLocked();
+            return;
+        }
         // Game Pass, Your games, My consoles, round.
         int n = static_cast<int>(tab_) + (in.r1 ? 1 : 2);
         tab_ = static_cast<Tab>(n % 3);
@@ -419,6 +424,26 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
     if (screen_ == Screen::Streaming || screen_ == Screen::Splash) {
         return ev;
     }
+    if (screen_ == Screen::Loft && !reportOpen_) {
+        if (button == 3) {
+            NavInput backIn{};
+            backIn.back = true;
+            if (loft_ && loft_->handleInput(backIn)) {
+                closeLoftLocked();
+            }
+            dirty_ = true;
+            return ev;
+        }
+        if (button == 1) {
+            if (loft_) {
+                loft_->handlePointer(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)), true, 0);
+                if (loft_->wantsClose()) closeLoftLocked();
+            }
+            dirty_ = true;
+            return ev;
+        }
+        return ev;
+    }
     if (button == 3) {
         // Right click: Back
         if (reportOpen_) {
@@ -686,16 +711,20 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
 
     // Check top bar tabs
     if (screen_ == Screen::Home && !updatePrompt_ && !quitPrompt_ && !reportOpen_ && y >= 34 && y <= 110) {
-        const char* labels[3] = {tr(Str::TabGamePass), tr(Str::YourGames), tr(Str::TabConsoles)};
+        const char* labels[4] = {tr(Str::TabGamePass), tr(Str::YourGames), tr(Str::TabConsoles), "Loft"};
         constexpr int kPx = 22, kPad = 26, kGap = 12;
-        int widths[3], total = 0;
-        for (int i = 0; i < 3; ++i) {
+        int widths[4], total = 0;
+        for (int i = 0; i < 4; ++i) {
             widths[i] = fonts_.semibold.measure(labels[i], kPx) + 2 * kPad;
-            total += widths[i + 0] + (i ? kGap : 0);
+            total += widths[i] + (i ? kGap : 0);
         }
         int tabX = (kW - total) / 2;
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 4; ++i) {
             if (x >= tabX - 8 && x < tabX + widths[i] + 8) {
+                if (i == 3) {
+                    openLoftLocked();
+                    return ev;
+                }
                 tab_ = static_cast<Tab>(i);
                 searching_ = false;
                 searchOnKeys_ = false;
@@ -1176,6 +1205,18 @@ UiEvent AppUi::onMouseWheel(float dx, float dy) {
     mouseCursorVisibleUntil_ = platform::nowMs() + 3000;
     dirty_ = true;
     if (screen_ == Screen::Streaming || screen_ == Screen::Splash) {
+        return ev;
+    }
+    if (screen_ == Screen::Loft && !reportOpen_) {
+        if (loft_) {
+            int wheelDelta = (dy > 0.0f) ? 1 : ((dy < 0.0f) ? -1 : 0);
+            if (wheelDelta != 0) {
+                loft_->handlePointer(static_cast<int>(std::lround(mouseCursorX_)),
+                                     static_cast<int>(std::lround(mouseCursorY_)),
+                                     false, wheelDelta);
+                if (loft_->wantsClose()) closeLoftLocked();
+            }
+        }
         return ev;
     }
     if (screen_ == Screen::Home && updatePrompt_ && showingUpdateNotes_) {
@@ -2007,6 +2048,12 @@ UiEvent AppUi::handleLocked(const NavInput& in) {
                 ev.reportWhat = error_;
             }
             break;
+        case Screen::Loft:
+            if (loft_ && loft_->handleInput(in)) {
+                closeLoftLocked();
+            }
+            dirty_ = true;
+            return ev;
         default: break;
     }
     // Sign out: hold TOUCHPAD for 5 s on the home or error screen.

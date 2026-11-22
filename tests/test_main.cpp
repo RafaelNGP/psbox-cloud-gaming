@@ -15,6 +15,7 @@ int main() {
     runUiTests();
     runWebUiTests();
     runAppTests();
+    runLoftTests();
     if (g_failures) {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);
         return 1;
