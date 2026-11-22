@@ -1,0 +1,405 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 RafaelNGP
+
+#include "loft/minigames/cards/uno_engine.h"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <utility>
+
+namespace xc::loft::cards {
+namespace {
+
+constexpr uint32_t kDefaultSeed = 0x50534258u;
+constexpr std::array<CardColor, 4> kRegularColors = {
+    CardColor::Red,
+    CardColor::Blue,
+    CardColor::Green,
+    CardColor::Yellow,
+};
+
+bool isRegularColor(CardColor color) {
+    return color == CardColor::Red || color == CardColor::Blue ||
+           color == CardColor::Green || color == CardColor::Yellow;
+}
+
+bool isWildCard(const Card& card) {
+    return card.color == CardColor::Wild ||
+           card.type == CardType::WildChoice ||
+           card.type == CardType::WildDrawFour;
+}
+
+uint32_t nextXorshift32(uint32_t& state) {
+    if (state == 0u) {
+        state = kDefaultSeed;
+    }
+    uint32_t x = state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    state = x;
+    return x;
+}
+
+void shuffleCards(std::vector<Card>& cards, uint32_t& rngState) {
+    for (std::size_t i = cards.size(); i > 1; --i) {
+        const std::size_t j = static_cast<std::size_t>(nextXorshift32(rngState) % i);
+        std::swap(cards[i - 1], cards[j]);
+    }
+}
+
+int wrappedPlayerIndex(int idx, int numPlayers) {
+    if (numPlayers <= 0) {
+        return 0;
+    }
+    int r = idx % numPlayers;
+    if (r < 0) {
+        r += numPlayers;
+    }
+    return r;
+}
+
+const char* colorName(CardColor color) {
+    switch (color) {
+        case CardColor::Red:    return "Red";
+        case CardColor::Blue:   return "Blue";
+        case CardColor::Green:  return "Green";
+        case CardColor::Yellow: return "Yellow";
+        case CardColor::Wild:   return "Wild";
+    }
+    return "?";
+}
+
+std::string playerLabel(int playerIndex) {
+    if (playerIndex == 0) {
+        return "Player 0";
+    }
+    return "Bot " + std::to_string(playerIndex);
+}
+
+} // namespace
+
+std::string Card::label() const {
+    switch (type) {
+        case CardType::Number0_9:    return std::to_string(value);
+        case CardType::Skip:         return "Skip";
+        case CardType::Reverse:      return "Rev";
+        case CardType::DrawTwo:      return "+2";
+        case CardType::WildChoice:   return "Wild";
+        case CardType::WildDrawFour: return "+4";
+    }
+    return "?";
+}
+
+UnoEngine::UnoEngine(uint32_t seed)
+    : rngState_(seed != 0u ? seed : kDefaultSeed) {
+    startNewGame(4);
+}
+
+void UnoEngine::startNewGame(int numPlayers) {
+    numPlayers_ = std::clamp(numPlayers, 2, 4);
+    currentPlayer_ = 0;
+    direction_ = 1;
+    winner_ = -1;
+
+    discardPile_.clear();
+    hands_.assign(static_cast<std::size_t>(numPlayers_), {});
+    for (auto& hand : hands_) {
+        hand.reserve(7);
+    }
+
+    buildAndShuffleDeck();
+
+    for (int round = 0; round < 7; ++round) {
+        for (int p = 0; p < numPlayers_; ++p) {
+            hands_[static_cast<std::size_t>(p)].push_back(drawFromDeck());
+        }
+    }
+
+    // Guarantee the starting discard card is a colored Number0_9 card.
+    int startIdx = -1;
+    for (int i = static_cast<int>(deck_.size()) - 1; i >= 0; --i) {
+        if (deck_[static_cast<std::size_t>(i)].type == CardType::Number0_9) {
+            startIdx = i;
+            break;
+        }
+    }
+
+    if (startIdx >= 0) {
+        topCard_ = deck_[static_cast<std::size_t>(startIdx)];
+        deck_.erase(deck_.begin() + startIdx);
+    } else {
+        topCard_ = Card{CardColor::Red, CardType::Number0_9, 0};
+    }
+
+    discardPile_.push_back(topCard_);
+    activeColor_ = isRegularColor(topCard_.color) ? topCard_.color : CardColor::Red;
+    statusMessage_ = "New " + std::to_string(numPlayers_) + "-player UNO game! Top card: " +
+                     colorName(activeColor_) + " " + topCard_.label() + ".";
+}
+
+bool UnoEngine::canPlayCard(int playerIndex, int cardHandIndex) const {
+    if (playerIndex < 0 || playerIndex >= static_cast<int>(hands_.size())) {
+        return false;
+    }
+    const auto& hand = hands_[static_cast<std::size_t>(playerIndex)];
+    if (cardHandIndex < 0 || cardHandIndex >= static_cast<int>(hand.size())) {
+        return false;
+    }
+
+    const Card& card = hand[static_cast<std::size_t>(cardHandIndex)];
+    if (isWildCard(card)) {
+        return true;
+    }
+    if (card.color == activeColor_) {
+        return true;
+    }
+    if (card.type == CardType::Number0_9 &&
+        topCard_.type == CardType::Number0_9 &&
+        card.value == topCard_.value) {
+        return true;
+    }
+    if (card.type != CardType::Number0_9 && card.type == topCard_.type) {
+        return true;
+    }
+    return false;
+}
+
+bool UnoEngine::playCard(int playerIndex, int cardHandIndex, CardColor chosenWildColor) {
+    if (isGameOver() || playerIndex != currentPlayer_ || !canPlayCard(playerIndex, cardHandIndex)) {
+        return false;
+    }
+
+    auto& hand = hands_[static_cast<std::size_t>(playerIndex)];
+    const Card played = hand[static_cast<std::size_t>(cardHandIndex)];
+    hand.erase(hand.begin() + cardHandIndex);
+
+    discardPile_.push_back(played);
+    topCard_ = played;
+
+    const bool wild = isWildCard(played);
+    if (wild) {
+        activeColor_ = isRegularColor(chosenWildColor) ? chosenWildColor : CardColor::Red;
+    } else {
+        activeColor_ = played.color;
+    }
+
+    if (hand.empty()) {
+        winner_ = playerIndex;
+        statusMessage_ = playerLabel(playerIndex) + " played " + colorName(activeColor_) + " " +
+                         played.label() + " and won the game!";
+        return true;
+    }
+
+    switch (played.type) {
+        case CardType::Reverse:
+            direction_ *= -1;
+            if (numPlayers_ == 2) {
+                statusMessage_ = playerLabel(playerIndex) + " played " + colorName(activeColor_) +
+                                 " Rev (acts as Skip).";
+                advanceTurn(2);
+            } else {
+                statusMessage_ = playerLabel(playerIndex) + " played " + colorName(activeColor_) +
+                                 " Rev.";
+                advanceTurn(1);
+            }
+            break;
+
+        case CardType::Skip: {
+            const int skipped = wrappedPlayerIndex(currentPlayer_ + direction_, numPlayers_);
+            statusMessage_ = playerLabel(playerIndex) + " played " + colorName(activeColor_) +
+                             " Skip (" + playerLabel(skipped) + " skipped).";
+            advanceTurn(2);
+            break;
+        }
+
+        case CardType::DrawTwo:
+        case CardType::WildDrawFour: {
+            const int victim = wrappedPlayerIndex(currentPlayer_ + direction_, numPlayers_);
+            const int drawCount = (played.type == CardType::DrawTwo) ? 2 : 4;
+            int drawnCount = 0;
+            for (int i = 0; i < drawCount; ++i) {
+                if (deck_.empty() && discardPile_.size() <= 1) {
+                    break;
+                }
+                hands_[static_cast<std::size_t>(victim)].push_back(drawFromDeck());
+                ++drawnCount;
+            }
+            statusMessage_ = playerLabel(playerIndex) + " played " +
+                             (wild ? (std::string("Wild ") + played.label() + " -> " + colorName(activeColor_))
+                                   : (std::string(colorName(activeColor_)) + " " + played.label())) +
+                             " (" + playerLabel(victim) + " +" + std::to_string(drawnCount) + ").";
+            advanceTurn(2);
+            break;
+        }
+
+        case CardType::Number0_9:
+        case CardType::WildChoice:
+            statusMessage_ = playerLabel(playerIndex) + " played " +
+                             (wild ? (std::string("Wild -> ") + colorName(activeColor_))
+                                   : (std::string(colorName(activeColor_)) + " " + played.label())) +
+                             ".";
+            advanceTurn(1);
+            break;
+    }
+
+    return true;
+}
+
+void UnoEngine::drawCard(int playerIndex) {
+    if (isGameOver() || playerIndex < 0 || playerIndex >= static_cast<int>(hands_.size())) {
+        return;
+    }
+
+    if (!deck_.empty() || discardPile_.size() > 1) {
+        const Card drawn = drawFromDeck();
+        hands_[static_cast<std::size_t>(playerIndex)].push_back(drawn);
+        statusMessage_ = playerLabel(playerIndex) + " drew a card.";
+    } else {
+        statusMessage_ = "No cards remaining in deck.";
+    }
+
+    if (playerIndex == currentPlayer_) {
+        advanceTurn(1);
+    }
+}
+
+const std::vector<Card>& UnoEngine::getHand(int playerIndex) const {
+    static const std::vector<Card> kEmptyHand;
+    if (playerIndex < 0 || playerIndex >= static_cast<int>(hands_.size())) {
+        return kEmptyHand;
+    }
+    return hands_[static_cast<std::size_t>(playerIndex)];
+}
+
+bool UnoEngine::stepBotTurn() {
+    if (isGameOver() || currentPlayer_ <= 0 || currentPlayer_ >= numPlayers_) {
+        return false;
+    }
+
+    const int bot = currentPlayer_;
+    const auto& hand = hands_[static_cast<std::size_t>(bot)];
+
+    int firstColorIdx = -1;
+    int firstWildIdx = -1;
+    for (int i = 0; i < static_cast<int>(hand.size()); ++i) {
+        if (!canPlayCard(bot, i)) {
+            continue;
+        }
+        if (!isWildCard(hand[static_cast<std::size_t>(i)])) {
+            firstColorIdx = i;
+            break;
+        }
+        if (firstWildIdx < 0) {
+            firstWildIdx = i;
+        }
+    }
+
+    const int chosenIdx = (firstColorIdx >= 0) ? firstColorIdx : firstWildIdx;
+    if (chosenIdx >= 0) {
+        const CardColor wildColor = pickBestBotWildColor(bot);
+        return playCard(bot, chosenIdx, wildColor);
+    }
+
+    if (!deck_.empty() || discardPile_.size() > 1) {
+        const Card drawn = drawFromDeck();
+        hands_[static_cast<std::size_t>(bot)].push_back(drawn);
+        const int drawnIdx = static_cast<int>(hands_[static_cast<std::size_t>(bot)].size()) - 1;
+        if (canPlayCard(bot, drawnIdx)) {
+            const CardColor wildColor = pickBestBotWildColor(bot);
+            return playCard(bot, drawnIdx, wildColor);
+        }
+        statusMessage_ = playerLabel(bot) + " drew a card and passed.";
+    } else {
+        statusMessage_ = playerLabel(bot) + " passed (no cards remaining).";
+    }
+
+    advanceTurn(1);
+    return true;
+}
+
+void UnoEngine::updateBots() {
+    constexpr int kMaxBotSteps = 4096;
+    int steps = 0;
+    while (!isGameOver() && currentPlayer_ > 0 && steps < kMaxBotSteps) {
+        if (!stepBotTurn()) {
+            break;
+        }
+        ++steps;
+    }
+}
+
+void UnoEngine::buildAndShuffleDeck() {
+    deck_.clear();
+    deck_.reserve(108);
+
+    for (CardColor c : kRegularColors) {
+        deck_.push_back(Card{c, CardType::Number0_9, 0});
+        for (int copy = 0; copy < 2; ++copy) {
+            for (int v = 1; v <= 9; ++v) {
+                deck_.push_back(Card{c, CardType::Number0_9, v});
+            }
+            deck_.push_back(Card{c, CardType::Skip, 0});
+            deck_.push_back(Card{c, CardType::Reverse, 0});
+            deck_.push_back(Card{c, CardType::DrawTwo, 0});
+        }
+    }
+
+    for (int i = 0; i < 4; ++i) {
+        deck_.push_back(Card{CardColor::Wild, CardType::WildChoice, 0});
+        deck_.push_back(Card{CardColor::Wild, CardType::WildDrawFour, 0});
+    }
+
+    shuffleCards(deck_, rngState_);
+}
+
+Card UnoEngine::drawFromDeck() {
+    if (deck_.empty() && discardPile_.size() > 1) {
+        const Card preservedTop = discardPile_.back();
+        deck_.insert(deck_.end(), discardPile_.begin(), discardPile_.end() - 1);
+        discardPile_.clear();
+        discardPile_.push_back(preservedTop);
+        topCard_ = preservedTop;
+        shuffleCards(deck_, rngState_);
+    }
+
+    if (deck_.empty()) {
+        return Card{};
+    }
+
+    const Card drawn = deck_.back();
+    deck_.pop_back();
+    return drawn;
+}
+
+void UnoEngine::advanceTurn(int steps) {
+    currentPlayer_ = wrappedPlayerIndex(currentPlayer_ + direction_ * steps, numPlayers_);
+}
+
+CardColor UnoEngine::pickBestBotWildColor(int playerIndex) const {
+    if (playerIndex < 0 || playerIndex >= static_cast<int>(hands_.size())) {
+        return CardColor::Red;
+    }
+
+    std::array<int, 4> counts{0, 0, 0, 0};
+    for (const Card& c : hands_[static_cast<std::size_t>(playerIndex)]) {
+        switch (c.color) {
+            case CardColor::Red:    ++counts[0]; break;
+            case CardColor::Blue:   ++counts[1]; break;
+            case CardColor::Green:  ++counts[2]; break;
+            case CardColor::Yellow: ++counts[3]; break;
+            case CardColor::Wild:   break;
+        }
+    }
+
+    std::size_t bestIdx = 0;
+    for (std::size_t i = 1; i < counts.size(); ++i) {
+        if (counts[i] > counts[bestIdx]) {
+            bestIdx = i;
+        }
+    }
+    return kRegularColors[bestIdx];
+}
+
+} // namespace xc::loft::cards

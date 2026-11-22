@@ -1,0 +1,1667 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 RafaelNGP
+
+#include "loft/loft_map.h"
+
+#include <algorithm>
+#include <cmath>
+#include <ctime>
+#include <limits>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "util/fs.h"
+#include "util/json.h"
+
+namespace xc::loft {
+
+namespace {
+
+int normalizeRot(int rot) {
+    int r = rot % 4;
+    return r < 0 ? r + 4 : r;
+}
+
+std::string todayDateString() {
+    std::time_t now = std::time(nullptr);
+    std::tm utc{};
+#if defined(_WIN32)
+    gmtime_s(&utc, &now);
+#else
+    gmtime_r(&now, &utc);
+#endif
+    char buf[16];
+    if (std::strftime(buf, sizeof(buf), "%Y-%m-%d", &utc) == 0) {
+        return "1970-01-01";
+    }
+    return buf;
+}
+
+bool rectsOverlap(int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh) {
+    return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+}
+
+bool rectContains(int outerX, int outerY, int outerW, int outerH,
+                  int innerX, int innerY, int innerW, int innerH) {
+    return innerX >= outerX && innerY >= outerY &&
+           innerX + innerW <= outerX + outerW &&
+           innerY + innerH <= outerY + outerH;
+}
+
+std::string makeOptionKey(const std::string& kindOrCategory, const std::string& id) {
+    return kindOrCategory + ":" + id;
+}
+
+int itemPriorityTier(const PlacedItem& item, const FurnitureSpec* spec) {
+    if (item.onSurface) return 3;
+    if (!spec) return 2;
+    switch (spec->placement) {
+        case PlacementType::Floor:
+        case PlacementType::Tall:
+            return 2;
+        case PlacementType::Window:
+            return 1;
+        case PlacementType::Rug:
+            return 0;
+    }
+    return 2;
+}
+
+const char* currencyToString(Currency c) {
+    return c == Currency::Gold ? "gold" : "points";
+}
+
+Currency parseCurrency(const json::Value& v, Currency fallback = Currency::Points) {
+    if (v.isNumber()) {
+        return v.asInt(0) == 1 ? Currency::Gold : Currency::Points;
+    }
+    if (v.isString()) {
+        const std::string& s = v.asString();
+        if (s == "gold" || s == "Gold") return Currency::Gold;
+        if (s == "points" || s == "Points") return Currency::Points;
+    }
+    return fallback;
+}
+
+ui::Color readColor(const json::Value& v, ui::Color fallback) {
+    if (!v.isNumber()) return fallback;
+    int64_t raw = v.asInt(static_cast<int64_t>(fallback));
+    if (raw < 0) return fallback;
+    return static_cast<ui::Color>(static_cast<uint32_t>(raw));
+}
+
+bool parseNonNegInt(std::string_view sv, int& out) {
+    if (sv.empty()) return false;
+    int val = 0;
+    for (char c : sv) {
+        if (c < '0' || c > '9') return false;
+        if (val > (std::numeric_limits<int>::max() - (c - '0')) / 10) return false;
+        val = val * 10 + (c - '0');
+    }
+    out = val;
+    return true;
+}
+
+} // namespace
+
+const std::vector<FurnitureSpec>& furnitureCatalog() {
+    static const std::vector<FurnitureSpec> kCatalog = {
+        FurnitureSpec{
+            "tv_wall", "TV 4K OLED",
+            "TV OLED ultrafina sem bordas na parede do loft. Interaja para ligar ou desligar.",
+            5, 2, PlacementType::Window, false, true, false, false, false, false, 0,
+            Currency::Points, 420,
+            LightEmitterSpec{false, 0, ui::rgba(56, 189, 248, 140)},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "tv_cinema", "TV 4K Cinema",
+            "TV 4K widescreen com soundbar integrada. Interaja para ligar ou desligar.",
+            5, 2, PlacementType::Window, false, true, false, false, false, false, 0,
+            Currency::Points, 540,
+            LightEmitterSpec{false, 0, ui::rgba(56, 189, 248, 140)},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "tv_frame", "TV Galeria Frame",
+            "TV 4K com moldura chanfrada estilo galeria. Interaja para ligar ou desligar.",
+            5, 2, PlacementType::Window, false, true, false, false, false, false, 0,
+            Currency::Gold, 160,
+            LightEmitterSpec{false, 0, ui::rgba(56, 189, 248, 140)},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "tv_rack", "Rack da TV",
+            "Rack de madeira amplo com 3 apoios superiores para consoles e itens.",
+            5, 2, PlacementType::Tall, true, false, false, true, false, false, 0,
+            Currency::Points, 260,
+            LightEmitterSpec{},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "tv_console", "TV & Console",
+            "TV 4K conectada ao Xbox Cloud Gaming e console PSBox.",
+            5, 2, PlacementType::Tall, true, true, false, false, false, false, 0,
+            Currency::Points, 600,
+            LightEmitterSpec{true, 120, ui::rgba(56, 189, 248, 140)},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "trophy_wall", "Mural de Troféus",
+            "Vitrine iluminada de parede para exibir até 6 troféus conquistados.",
+            5, 2, PlacementType::Window, false, true, false, false, false, false, 0,
+            Currency::Points, 500,
+            LightEmitterSpec{true, 110, ui::rgba(250, 204, 21, 120)},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "arcade_kart", "Fliperama Kart",
+            "Cabine arcade retrô de corrida com iluminação neon rosa.",
+            2, 2, PlacementType::Tall, true, true, false, false, false, true, 0,
+            Currency::Gold, 220,
+            LightEmitterSpec{true, 105, ui::rgba(236, 72, 153, 140)},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "fridge", "Frigobar Gamer",
+            "Frigobar iluminado com bebidas geladas e espaço no topo para 1 item 1x1.",
+            2, 2, PlacementType::Tall, true, true, false, true, false, false, 0,
+            Currency::Points, 320,
+            LightEmitterSpec{true, 80, ui::rgba(34, 197, 94, 120)},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "fridge_slim", "Frigobar Slim",
+            "Frigobar estreito 1x2 com porta de vidro iluminada e espaço no topo para 1 item 1x1.",
+            1, 2, PlacementType::Tall, true, true, false, true, false, false, 0,
+            Currency::Points, 260,
+            LightEmitterSpec{true, 70, ui::rgba(34, 197, 94, 115)},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "bookshelf", "Estante Retrô",
+            "Estante de madeira com livros, discos e colecionáveis.",
+            2, 2, PlacementType::Tall, true, false, false, false, false, false, 0,
+            Currency::Points, 280,
+            LightEmitterSpec{},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "sofa", "Sofá Azul-Grafite",
+            "Sofá moderno de 3 lugares em tecido azul-grafite. Rotacionável em 4 direções.",
+            5, 2, PlacementType::Floor, true, true, true, false, false, false, 3,
+            Currency::Points, 380,
+            LightEmitterSpec{},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "sofa_leather", "Sofá Couro Caramelo",
+            "Sofá retrô de 3 lugares em couro caramelo com almofadas. Rotacionável em 4 direções.",
+            5, 2, PlacementType::Floor, true, true, true, false, false, false, 3,
+            Currency::Points, 460,
+            LightEmitterSpec{},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "sofa_cream", "Sofá Creme Linho",
+            "Sofá minimalista de 3 lugares em linho creme com base em madeira. Rotacionável em 4 direções.",
+            5, 2, PlacementType::Floor, true, true, true, false, false, false, 3,
+            Currency::Gold, 140,
+            LightEmitterSpec{},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "counter", "Mesa de Comidas",
+            "Mesa ampla de 4 grids para apoiar comidas, plantas e luminárias.",
+            4, 2, PlacementType::Floor, true, false, true, true, false, false, 0,
+            Currency::Points, 240,
+            LightEmitterSpec{},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "table_wood", "Mesa Redonda Toalha",
+            "Mesa redonda 3x2 com toalha aconchegante para decorações 1x1 ou jogos de cartas.",
+            3, 2, PlacementType::Floor, true, true, false, true, false, false, 0,
+            Currency::Points, 260,
+            LightEmitterSpec{},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "table_casino", "Mesa Redonda Cassino",
+            "Mesa redonda 3x2 de mogno com feltro esmeralda para jogos de cartas ou decorações.",
+            3, 2, PlacementType::Floor, true, true, false, true, false, false, 0,
+            Currency::Points, 340,
+            LightEmitterSpec{},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "table_neon", "Mesa Redonda Neon",
+            "Mesa redonda gamer 3x2 com aro neon para jogos de cartas ou decorações.",
+            3, 2, PlacementType::Floor, true, true, false, true, false, false, 0,
+            Currency::Gold, 130,
+            LightEmitterSpec{true, 85, ui::rgba(56, 189, 248, 115)},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "stool_wood", "Banqueta de Madeira",
+            "Banqueta redonda 1x1 de madeira maciça para mesas redondas.",
+            1, 1, PlacementType::Floor, true, true, false, false, false, false, 1,
+            Currency::Points, 80,
+            LightEmitterSpec{},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "stool_casino", "Banqueta Cassino",
+            "Banqueta 1x1 estofada em couro escuro com tachas douradas.",
+            1, 1, PlacementType::Floor, true, true, false, false, false, false, 1,
+            Currency::Points, 110,
+            LightEmitterSpec{},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "stool_neon", "Banqueta Neon",
+            "Banqueta gamer 1x1 com aro neon ciano e estrutura metálica.",
+            1, 1, PlacementType::Floor, true, true, false, false, false, false, 1,
+            Currency::Gold, 60,
+            LightEmitterSpec{},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "game_uno", "Jogo de UM",
+            "Kit de cartas UM para mesas redondas. Gire para escolher modo Dinâmico ou 1P-4P fixo.",
+            3, 2, PlacementType::Floor, false, true, true, false, true, true, 0,
+            Currency::Points, 180,
+            LightEmitterSpec{},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "game_poker", "Jogo de Poker",
+            "Kit de Texas Hold'em com fichas para mesas redondas. Gire para Dinâmico ou 1P-4P fixo.",
+            3, 2, PlacementType::Floor, false, true, true, false, true, true, 0,
+            Currency::Points, 220,
+            LightEmitterSpec{},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "game_tcg", "Jogo PSBox TCG",
+            "Playmat de duelo TCG para mesas redondas. Gire para Dinâmico/1P/2P em N/S ou L/O.",
+            3, 2, PlacementType::Floor, false, true, true, false, true, true, 0,
+            Currency::Gold, 110,
+            LightEmitterSpec{},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "plant", "Planta Monstera",
+            "Planta Monstera em vaso terracota para o chão ou sobre mesas.",
+            1, 1, PlacementType::Floor, true, false, false, false, true, false, 0,
+            Currency::Points, 120,
+            LightEmitterSpec{},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "plant_snake", "Espada-de-São-Jorge",
+            "Planta moderna em vaso de cerâmica branca com suporte de madeira.",
+            1, 1, PlacementType::Floor, true, false, false, false, true, false, 0,
+            Currency::Points, 150,
+            LightEmitterSpec{},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "plant_bonsai", "Bonsai Japonês",
+            "Miniatura esculpida de bonsai em bandeja cerâmica azul-escura.",
+            1, 1, PlacementType::Floor, true, false, false, false, true, false, 0,
+            Currency::Gold, 90,
+            LightEmitterSpec{},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "lamp", "Luminária Quente",
+            "Abajur aconchegante com luz quente para o ambiente.",
+            1, 1, PlacementType::Floor, true, false, false, false, true, false, 0,
+            Currency::Points, 150,
+            LightEmitterSpec{true, 145, ui::rgba(255, 205, 120, 210)},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "lamp_tripod", "Luminária Tripé",
+            "Luminária de chão com tripé de madeira e luz quente aconchegante.",
+            1, 1, PlacementType::Floor, true, false, false, false, true, false, 0,
+            Currency::Points, 220,
+            LightEmitterSpec{true, 155, ui::rgba(255, 200, 125, 215)},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "lamp_neon", "Luminária Neon RGB",
+            "Coluna LED RGB minimalista com ciclo de cores dinâmico e iluminação ambiente.",
+            1, 1, PlacementType::Floor, true, false, false, false, true, false, 0,
+            Currency::Gold, 120,
+            LightEmitterSpec{true, 92, ui::rgba(40, 225, 255, 255)},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "mini_console", "Mini Videogame",
+            "Console retrô compacto para jogar minigames sobre a mesa.",
+            1, 1, PlacementType::Floor, true, true, false, false, true, true, 0,
+            Currency::Gold, 110,
+            LightEmitterSpec{true, 65, ui::rgba(56, 189, 248, 130)},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "food_pizza", "Pizza Inteira",
+            "Pizza quentinha com 6 fatias para compartilhar no loft.",
+            1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
+            Currency::Points, 60,
+            LightEmitterSpec{},
+            ConsumableSpec{true, 6, "food", ui::rgba(245, 158, 11), "uma fatia de pizza"}
+        },
+        FurnitureSpec{
+            "food_cake", "Bolo Festivo",
+            "Bolo confeitado com 5 fatias para celebrar conquistas.",
+            1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
+            Currency::Points, 75,
+            LightEmitterSpec{},
+            ConsumableSpec{true, 5, "food", ui::rgba(244, 114, 182), "um pedaço de bolo"}
+        },
+        FurnitureSpec{
+            "food_choco", "Chocolates",
+            "Caixa de chocolates artesanais com 4 porções.",
+            1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
+            Currency::Points, 45,
+            LightEmitterSpec{},
+            ConsumableSpec{true, 4, "food", ui::rgba(120, 53, 15), "um chocolate"}
+        },
+        FurnitureSpec{
+            "food_bread", "Cesta de Pães",
+            "Cesta de pães frescos com 4 porções.",
+            1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
+            Currency::Points, 40,
+            LightEmitterSpec{},
+            ConsumableSpec{true, 4, "food", ui::rgba(217, 119, 6), "um pão quentinho"}
+        },
+        FurnitureSpec{
+            "drink_pack", "Pack Bebidas",
+            "Pack de refrigerantes gelados com 5 latas.",
+            1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
+            Currency::Points, 50,
+            LightEmitterSpec{},
+            ConsumableSpec{true, 5, "drink", ui::rgba(56, 189, 248), "um refrigerante"}
+        },
+        FurnitureSpec{
+            "rug_blue", "Tapete Lounge Azul",
+            "Tapete amplo azul (8x5 grids) para compor a área de estar.",
+            8, 5, PlacementType::Rug, false, false, false, false, false, false, 0,
+            Currency::Points, 220,
+            LightEmitterSpec{},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "rug_emerald", "Tapete Neon Luxo",
+            "Tapete esmeralda premium com bordas iluminadas.",
+            5, 4, PlacementType::Rug, false, false, false, false, false, false, 0,
+            Currency::Gold, 110,
+            LightEmitterSpec{},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "window_city", "Janela Skyline",
+            "Janela panorâmica com vista noturna da cidade.",
+            3, 2, PlacementType::Window, false, false, false, false, false, false, 0,
+            Currency::Points, 300,
+            LightEmitterSpec{true, 105, ui::rgba(125, 211, 252, 110)},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "window_rain", "Janela Chuva Lo-Fi",
+            "Janela aconchegante com chuva suave e brilho violeta.",
+            3, 2, PlacementType::Window, false, false, false, false, false, false, 0,
+            Currency::Gold, 140,
+            LightEmitterSpec{true, 110, ui::rgba(167, 139, 250, 115)},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
+            "neon_sign", "Placa Neon PSBox",
+            "Letreiro neon decorativo PSBox para a parede do fundo.",
+            3, 2, PlacementType::Window, false, false, false, false, false, false, 0,
+            Currency::Gold, 130,
+            LightEmitterSpec{true, 115, ui::rgba(74, 222, 128, 145)},
+            ConsumableSpec{}
+        }
+    };
+    return kCatalog;
+}
+
+const FurnitureSpec* findFurnitureSpec(const std::string& id) {
+    for (const auto& spec : furnitureCatalog()) {
+        if (spec.id == id) return &spec;
+    }
+    return nullptr;
+}
+
+std::pair<int, int> rotatedItemDims(const std::string& catalogId, int rot) {
+    const FurnitureSpec* spec = findFurnitureSpec(catalogId);
+    if (!spec) return {1, 1};
+    const int normRot = normalizeRot(rot);
+    if (spec->rotatable && (normRot % 2 != 0)) {
+        return {spec->h, spec->w};
+    }
+    return {spec->w, spec->h};
+}
+
+SeatWorldPos sofaSeatWorldPos(const PlacedItem& sofaItem, int slotIdx) {
+    const int normRot = normalizeRot(sofaItem.rot);
+    const FurnitureSpec* spec = findFurnitureSpec(sofaItem.catalogId);
+    const int seats = (spec && spec->seatCount > 0) ? spec->seatCount : 3;
+    const int slot = std::clamp(slotIdx, 0, seats - 1);
+
+    int w = spec ? spec->w : 4;
+    int h = spec ? spec->h : 2;
+    if ((!spec || spec->rotatable) && (normRot % 2 != 0)) {
+        std::swap(w, h);
+    }
+
+    SeatWorldPos out;
+    out.facing = static_cast<Facing>(normRot);
+
+    if (normRot == 0 || normRot == 2) {
+        const float offsetX = (static_cast<float>(slot + 1) / static_cast<float>(seats + 1)) * static_cast<float>(w);
+        out.x = (static_cast<float>(sofaItem.tx) + offsetX) * static_cast<float>(kTileSize);
+        out.y = (static_cast<float>(sofaItem.ty) + static_cast<float>(h) * 0.6f) * static_cast<float>(kTileSize);
+    } else {
+        const float offsetY = (static_cast<float>(slot + 1) / static_cast<float>(seats + 1)) * static_cast<float>(h);
+        out.x = (static_cast<float>(sofaItem.tx) + static_cast<float>(w) * 0.5f) * static_cast<float>(kTileSize);
+        out.y = (static_cast<float>(sofaItem.ty) + offsetY) * static_cast<float>(kTileSize);
+    }
+    return out;
+}
+
+const std::vector<SurfaceOptionSpec>& floorPatternsCatalog() {
+    static const std::vector<SurfaceOptionSpec> kFloors = {
+        SurfaceOptionSpec{"planks", "floor", "Tábuas de Madeira", "Piso clássico de tábuas corridas.", Currency::Points, 0, true},
+        SurfaceOptionSpec{"herringbone", "floor", "Espinha de Peixe", "Assoalho em padrão espinha de peixe.", Currency::Points, 0, true},
+        SurfaceOptionSpec{"checker", "floor", "Xadrez Clássico", "Piso quadriculado estilo arcade.", Currency::Points, 250, false},
+        SurfaceOptionSpec{"tatami", "floor", "Tatame Zen", "Esteiras de tatame trançado.", Currency::Points, 300, false},
+        SurfaceOptionSpec{"slate", "floor", "Ardósia Escura", "Pedra de ardósia elegante e minimalista.", Currency::Gold, 120, false}
+    };
+    return kFloors;
+}
+
+const std::vector<SurfaceOptionSpec>& wallPatternsCatalog() {
+    static const std::vector<SurfaceOptionSpec> kWalls = {
+        SurfaceOptionSpec{"solid", "wall", "Pintura Lisa", "Acabamento liso e uniforme.", Currency::Points, 0, true},
+        SurfaceOptionSpec{"brick", "wall", "Tijolinho", "Parede rústica de tijolos aparentes.", Currency::Points, 0, true},
+        SurfaceOptionSpec{"woodSlat", "wall", "Ripado de Madeira", "Painel acústico de ripas de madeira.", Currency::Points, 250, false},
+        SurfaceOptionSpec{"stripes", "wall", "Listras Verticais", "Papel de parede listrado moderno.", Currency::Points, 200, false},
+        SurfaceOptionSpec{"cyberGrid", "wall", "Grade Cyber", "Parede futurista com grade luminosa.", Currency::Gold, 150, false}
+    };
+    return kWalls;
+}
+
+const std::vector<SurfaceOptionSpec>& windowDecorsCatalog() {
+    static const std::vector<SurfaceOptionSpec> kDecors = {
+        SurfaceOptionSpec{"none", "winDecor", "Sem Cortina", "Moldura limpa sem adornos.", Currency::Points, 0, true},
+        SurfaceOptionSpec{"curtains", "winDecor", "Cortinas", "Cortinas laterais de tecido suave.", Currency::Points, 0, true},
+        SurfaceOptionSpec{"blinds", "winDecor", "Persianas", "Persianas horizontais ajustáveis.", Currency::Points, 180, false},
+        SurfaceOptionSpec{"fairy", "winDecor", "Pisca-Pisca Lo-Fi", "Luzes decorativas ao redor das janelas.", Currency::Gold, 90, false}
+    };
+    return kDecors;
+}
+
+const SurfaceOptionSpec* findSurfaceOption(const std::string& kind, const std::string& id) {
+    const std::vector<SurfaceOptionSpec>* list = nullptr;
+    if (kind == "floor") list = &floorPatternsCatalog();
+    else if (kind == "wall") list = &wallPatternsCatalog();
+    else if (kind == "winDecor") list = &windowDecorsCatalog();
+    if (!list) return nullptr;
+
+    for (const auto& opt : *list) {
+        if (opt.id == id) return &opt;
+    }
+    return nullptr;
+}
+
+const std::array<OutfitPresetColor, 16>& outfitPresetPalette() {
+    static constexpr std::array<OutfitPresetColor, 16> kPalette = {{
+        {"Madeira Quente", ui::rgba(0x6b, 0x47, 0x30)},
+        {"Ardosia Escura", ui::rgba(0x28, 0x32, 0x46)},
+        {"Carvalho Mel", ui::rgba(0xa1, 0x6c, 0x3b)},
+        {"Nogueira", ui::rgba(0x4a, 0x30, 0x22)},
+        {"Cinza Urbano", ui::rgba(0x64, 0x74, 0x8b)},
+        {"Grafite", ui::rgba(0x1e, 0x29, 0x3b)},
+        {"Branco Neve", ui::rgba(0xe2, 0xe8, 0xf0)},
+        {"Creme Areia", ui::rgba(0xd6, 0xc7, 0xb2)},
+        {"Azul Royal", ui::rgba(0x3b, 0x82, 0xf6)},
+        {"Ciano Neon", ui::rgba(0x06, 0xb6, 0xd4)},
+        {"Verde Esmeralda", ui::rgba(0x10, 0xb9, 0x81)},
+        {"Verde Oliva", ui::rgba(0x4d, 0x7c, 0x0f)},
+        {"Vermelho Rubi", ui::rgba(0xdc, 0x26, 0x26)},
+        {"Laranja Terracota", ui::rgba(0xea, 0x58, 0x0c)},
+        {"Dourado Ambar", ui::rgba(0xf5, 0x9e, 0x0b)},
+        {"Roxo Violeta", ui::rgba(0x8b, 0x5c, 0xf6)},
+    }};
+    return kPalette;
+}
+
+std::string formatRgbHexKey(ui::Color c) {
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "#%02X%02X%02X",
+                  static_cast<unsigned>(c & 0xFFu),
+                  static_cast<unsigned>((c >> 8) & 0xFFu),
+                  static_cast<unsigned>((c >> 16) & 0xFFu));
+    return std::string(buf);
+}
+
+const std::vector<AvatarOptionSpec>& avatarOptionsCatalog() {
+    static const std::vector<AvatarOptionSpec> kOptions = {
+        // Hair
+        AvatarOptionSpec{"short", "hair", "Curto", "Corte clássico curto.", Currency::Points, 0, true},
+        AvatarOptionSpec{"spiky", "hair", "Espetado", "Cabelo arrepiado estilo anime.", Currency::Points, 0, true},
+        AvatarOptionSpec{"bob", "hair", "Chanel", "Corte médio arredondado.", Currency::Points, 0, true},
+        AvatarOptionSpec{"bald", "hair", "Careca", "Visual totalmente raspado.", Currency::Points, 0, true},
+        AvatarOptionSpec{"long", "hair", "Longo", "Cabelo comprido solto.", Currency::Points, 180, false},
+        AvatarOptionSpec{"ponytail", "hair", "Rabo de Cavalo", "Cabelo preso atrás.", Currency::Gold, 90, false},
+        // Eyes (pure eye & brow expressions — completely separate from Mouths & Accessories!)
+        AvatarOptionSpec{"classic", "eye", "Clássico", "Olhos expressivos estilo arte conceitual.", Currency::Points, 0, true},
+        AvatarOptionSpec{"wide", "eye", "Aberto", "Olhos grandes e brilhantes.", Currency::Points, 0, true},
+        AvatarOptionSpec{"determined", "eye", "Determinado", "Olhar focado de competidor.", Currency::Points, 120, false},
+        AvatarOptionSpec{"relaxed", "eye", "Relaxado", "Olhar tranquilo e descontraído.", Currency::Points, 0, true},
+        AvatarOptionSpec{"happy", "eye", "Alegre", "Olhos sorrindo com bochechas rosadas.", Currency::Points, 0, true},
+        // Mouths (independent layer combinable with ANY eye style!)
+        AvatarOptionSpec{"calm", "mouth", "Calma", "Expressão serena padrão.", Currency::Points, 0, true},
+        AvatarOptionSpec{"smile", "mouth", "Sorriso", "Sorriso leve e amigável.", Currency::Points, 0, true},
+        AvatarOptionSpec{"happy", "mouth", "Alegre", "Sorriso aberto animado.", Currency::Points, 0, true},
+        AvatarOptionSpec{"smirk", "mouth", "Confiante", "Meio sorriso estiloso.", Currency::Points, 0, true},
+        AvatarOptionSpec{"surprised", "mouth", "Surpreso", "Expressão curiosa em 'o'.", Currency::Points, 0, true},
+        // Outfits (Hoodie is 100% free in ALL colors; all other outfits are purchased per color, or All-Colors HSL bundle at 50% off!)
+        AvatarOptionSpec{"none", "outfit", "Regata", "Visual básico sem sobreposição.", Currency::Points, 0, true},
+        AvatarOptionSpec{"hoodie", "outfit", "Moletom", "Moletom grátis em todas as cores.", Currency::Points, 0, true},
+        AvatarOptionSpec{"tee", "outfit", "Camiseta", "Camiseta casual vendida por cor.", Currency::Points, 80, false},
+        AvatarOptionSpec{"jacket", "outfit", "Jaqueta", "Jaqueta urbana vendida por cor.", Currency::Points, 150, false},
+        AvatarOptionSpec{"dress", "outfit", "Vestido", "Vestido casual vendido por cor.", Currency::Points, 140, false},
+        AvatarOptionSpec{"cyber", "outfit", "Traje Cyber", "Uniforme futurista vendido por cor.", Currency::Gold, 60, false},
+        AvatarOptionSpec{"kimono", "outfit", "Kimono", "Kimono tradicional vendido por cor.", Currency::Gold, 70, false},
+        // Pants / Bottoms
+        AvatarOptionSpec{"none", "pants", "Padrão", "Short básico da base.", Currency::Points, 0, true},
+        AvatarOptionSpec{"jeans", "pants", "Jeans", "Calça jeans casual.", Currency::Points, 0, true},
+        AvatarOptionSpec{"shorts", "pants", "Shorts", "Bermuda confortável.", Currency::Points, 0, true},
+        AvatarOptionSpec{"skirt", "pants", "Saia", "Saia estilosa.", Currency::Points, 140, false},
+        AvatarOptionSpec{"cargo", "pants", "Cargo", "Calça cargo urbana.", Currency::Points, 160, false},
+        // Shoes
+        AvatarOptionSpec{"none", "shoe", "Descalço", "Sem calçado.", Currency::Points, 0, true},
+        AvatarOptionSpec{"sneakers", "shoe", "Tênis", "Tênis esportivo casual.", Currency::Points, 0, true},
+        AvatarOptionSpec{"highTops", "shoe", "Cano Alto", "Tênis retrô de cano alto.", Currency::Points, 150, false},
+        AvatarOptionSpec{"boots", "shoe", "Botas", "Botas robustas estilosas.", Currency::Gold, 75, false},
+        // Accessories (100% independent layer — Glasses, Headset, Cap)
+        AvatarOptionSpec{"none", "accessory", "Nenhum", "Sem acessório.", Currency::Points, 0, true},
+        AvatarOptionSpec{"glasses", "accessory", "Óculos", "Armação gamer estilosa.", Currency::Gold, 80, false},
+        AvatarOptionSpec{"headset", "accessory", "Headset", "Headset gamer com LED.", Currency::Points, 0, true},
+        AvatarOptionSpec{"cap", "accessory", "Boné", "Boné casual estiloso.", Currency::Points, 150, false},
+        // Emotes
+        AvatarOptionSpec{"wave", "emote", "Acenar", "Acena amigavelmente para os amigos.", Currency::Points, 0, true},
+        AvatarOptionSpec{"heart", "emote", "Coração", "Mostra um coração flutuante.", Currency::Points, 0, true},
+        AvatarOptionSpec{"dance", "emote", "Dançar", "Passinhos animados de comemoração.", Currency::Points, 200, false},
+        AvatarOptionSpec{"cool", "emote", "Estiloso", "Pose confiante com brilho.", Currency::Gold, 80, false}
+    };
+    return kOptions;
+}
+
+const AvatarOptionSpec* findAvatarOption(const std::string& category, const std::string& id) {
+    for (const auto& opt : avatarOptionsCatalog()) {
+        if (opt.category == category && opt.id == id) return &opt;
+    }
+    return nullptr;
+}
+
+const std::vector<TrophyShowcaseSlot>& defaultEarnedTrophiesPool() {
+    static const std::vector<TrophyShowcaseSlot> kPool = {
+        TrophyShowcaseSlot{
+            "halo_spartan_legend", "Halo Infinite", "Spartan Legend", "platinum",
+            ui::rgba(0x1e, 0x3a, 0x8a), ui::rgba(0x93, 0xc5, 0xfd)
+        },
+        TrophyShowcaseSlot{
+            "forza_hall_of_fame", "Forza Horizon 5", "Hall of Fame", "gold",
+            ui::rgba(0x92, 0x40, 0x0e), ui::rgba(0xfd, 0xe0, 0x47)
+        },
+        TrophyShowcaseSlot{
+            "fortnite_victory_royale", "Fortnite", "Vitória Royale", "gold",
+            ui::rgba(0x58, 0x1c, 0x87), ui::rgba(0xfb, 0xbf, 0x24)
+        },
+        TrophyShowcaseSlot{
+            "hifi_rush_rockstar", "Hi-Fi RUSH", "Rockstar Perfect", "silver",
+            ui::rgba(0x0f, 0x76, 0x6e), ui::rgba(0xe2, 0xe8, 0xf0)
+        },
+        TrophyShowcaseSlot{
+            "sot_pirate_legend", "Sea of Thieves", "Lenda dos Mares", "silver",
+            ui::rgba(0x14, 0x53, 0x2d), ui::rgba(0x86, 0xef, 0xac)
+        },
+        TrophyShowcaseSlot{
+            "minecraft_free_the_end", "Minecraft", "Free the End", "bronze",
+            ui::rgba(0x7c, 0x2d, 0x12), ui::rgba(0xfb, 0x92, 0x3c)
+        }
+    };
+    return kPool;
+}
+
+LoftMap::LoftMap() {
+    resetDefault();
+}
+
+void LoftMap::resetDefault() {
+    width_ = kMapWidth;
+    height_ = kMapHeight;
+    tileWidth_ = kTileSize;
+    tileHeight_ = kTileSize;
+    nextUidCounter_ = 100;
+
+    wallet_ = LoftWallet{};
+    roomStyle_ = RoomStyle{};
+    avatarConfig_ = AvatarConfig{};
+    placedItems_.clear();
+    inventory_.clear();
+    unlockedKeys_.clear();
+
+    for (const auto& opt : floorPatternsCatalog()) {
+        if (opt.defaultUnlocked) unlockedKeys_.insert(makeOptionKey(opt.kind, opt.id));
+    }
+    for (const auto& opt : wallPatternsCatalog()) {
+        if (opt.defaultUnlocked) unlockedKeys_.insert(makeOptionKey(opt.kind, opt.id));
+    }
+    for (const auto& opt : windowDecorsCatalog()) {
+        if (opt.defaultUnlocked) unlockedKeys_.insert(makeOptionKey(opt.kind, opt.id));
+    }
+    for (const auto& opt : avatarOptionsCatalog()) {
+        if (opt.defaultUnlocked) unlockedKeys_.insert(makeOptionKey(opt.category, opt.id));
+    }
+
+    const auto& pool = defaultEarnedTrophiesPool();
+    for (size_t i = 0; i < trophyShowcase_.size(); ++i) {
+        trophyShowcase_[i] = i < pool.size() ? pool[i] : TrophyShowcaseSlot{};
+    }
+
+    // Cozy default starter loft layout matching v9 landscape concept art (kMapHeight = 13)
+    placedItems_.push_back(PlacedItem{"item_1", "tv_wall", 1, 1, 0, false, "", 0});
+    placedItems_.push_back(PlacedItem{"item_2", "tv_rack", 1, 2, 0, false, "", -1});
+    placedItems_.push_back(PlacedItem{"item_3", "window_city", 8, 1, 0, false, "", -1});
+    placedItems_.push_back(PlacedItem{"item_4", "trophy_wall", 12, 1, 0, false, "", -1});
+    placedItems_.push_back(PlacedItem{"item_5", "plant", 17, 3, 0, false, "", -1});
+    placedItems_.push_back(PlacedItem{"item_6", "arcade_kart", 19, 2, 0, false, "", -1});
+    placedItems_.push_back(PlacedItem{"item_7", "fridge", 21, 2, 0, false, "", -1});
+    placedItems_.push_back(PlacedItem{"item_8", "lamp", 23, 3, 0, false, "", -1});
+    placedItems_.push_back(PlacedItem{"item_9", "rug_blue", 2, 6, 0, false, "", -1});
+    placedItems_.push_back(PlacedItem{"item_10", "lamp", 1, 10, 0, false, "", -1});
+    placedItems_.push_back(PlacedItem{"item_11", "sofa", 2, 9, 0, false, "", -1});
+    placedItems_.push_back(PlacedItem{"item_12", "table_wood", 9, 8, 0, false, "", -1});
+    placedItems_.push_back(PlacedItem{"item_20", "game_uno", 9, 8, 0, true, "item_12", -1});
+    placedItems_.push_back(PlacedItem{"item_21", "stool_wood", 8, 8, 0, false, "", -1});
+    placedItems_.push_back(PlacedItem{"item_22", "stool_wood", 12, 8, 0, false, "", -1});
+    placedItems_.push_back(PlacedItem{"item_13", "counter", 17, 7, 0, false, "", -1});
+    placedItems_.push_back(PlacedItem{"item_14", "food_pizza", 18, 7, 0, true, "item_13", 6});
+    placedItems_.push_back(PlacedItem{"item_15", "food_cake", 19, 7, 0, true, "item_13", 5});
+    placedItems_.push_back(PlacedItem{"item_18", "plant", 20, 10, 0, false, "", -1});
+    placedItems_.push_back(PlacedItem{"item_19", "lamp", 22, 10, 0, false, "", -1});
+
+    inventory_["plant"] = 1;
+    inventory_["food_choco"] = 1;
+
+    rebuildColliders();
+}
+
+bool LoftMap::isTileWalkable(int tx, int ty) const {
+    if (tx < 0 || tx >= width_ || ty < 0 || ty >= height_) return false;
+    const size_t idx = static_cast<size_t>(ty) * static_cast<size_t>(width_) + static_cast<size_t>(tx);
+    if (idx >= colliders_.size()) return false;
+    return colliders_[idx] == 0;
+}
+
+bool LoftMap::isWorldFootWalkable(float worldX, float worldY) const {
+    if (tileWidth_ <= 0 || tileHeight_ <= 0) return false;
+
+    // 20x12 foot hitbox centered at (worldX, worldY)
+    const float minX = worldX - 10.0f;
+    const float maxX = worldX + 10.0f - 0.001f;
+    const float minY = worldY - 6.0f;
+    const float maxY = worldY + 6.0f - 0.001f;
+
+    const int minTx = static_cast<int>(std::floor(minX / static_cast<float>(tileWidth_)));
+    const int maxTx = static_cast<int>(std::floor(maxX / static_cast<float>(tileWidth_)));
+    const int minTy = static_cast<int>(std::floor(minY / static_cast<float>(tileHeight_)));
+    const int maxTy = static_cast<int>(std::floor(maxY / static_cast<float>(tileHeight_)));
+
+    for (int ty = minTy; ty <= maxTy; ++ty) {
+        for (int tx = minTx; tx <= maxTx; ++tx) {
+            if (!isTileWalkable(tx, ty)) return false;
+        }
+    }
+    return true;
+}
+
+void LoftMap::rebuildColliders() {
+    if (width_ <= 0 || height_ <= 0) {
+        colliders_.clear();
+        return;
+    }
+
+    colliders_.assign(static_cast<size_t>(width_) * static_cast<size_t>(height_), 0);
+
+    // Outer walls and 2-tile back wall (tx == 0, tx == width_-1, ty < 3, ty == height_-1)
+    for (int ty = 0; ty < height_; ++ty) {
+        for (int tx = 0; tx < width_; ++tx) {
+            if (tx == 0 || tx == width_ - 1 || ty < 3 || ty >= height_ - 1) {
+                colliders_[static_cast<size_t>(ty) * static_cast<size_t>(width_) + static_cast<size_t>(tx)] = 1;
+            }
+        }
+    }
+
+    for (const auto& item : placedItems_) {
+        if (item.onSurface) continue;
+        const FurnitureSpec* spec = findFurnitureSpec(item.catalogId);
+        if (!spec || !spec->collides) continue;
+
+        auto [iw, ih] = rotatedItemDims(item.catalogId, item.rot);
+        const bool walkableTopRow = isSofaId(item.catalogId) && (item.rot % 2 == 1) && ih >= 5;
+        const int startDy = walkableTopRow ? 1 : 0;
+        for (int dy = startDy; dy < ih; ++dy) {
+            for (int dx = 0; dx < iw; ++dx) {
+                const int cx = item.tx + dx;
+                const int cy = item.ty + dy;
+                if (cx >= 0 && cx < width_ && cy >= 0 && cy < height_) {
+                    colliders_[static_cast<size_t>(cy) * static_cast<size_t>(width_) + static_cast<size_t>(cx)] = 1;
+                }
+            }
+        }
+    }
+}
+
+PlacementResult LoftMap::canPlaceItem(const std::string& catalogId, int tx, int ty, int rot,
+                                      float avatarWorldX, float avatarWorldY) const {
+    const FurnitureSpec* spec = findFurnitureSpec(catalogId);
+    if (!spec) return {};
+
+    auto [iw, ih] = rotatedItemDims(catalogId, rot);
+    if (iw <= 0 || ih <= 0) return {};
+
+    // Horizontal interior room bounds
+    if (tx < 1 || tx + iw > width_ - 1) return {};
+
+    // 1. Window / Wall-mounted decor (tv_wall, window_*, neon_sign)
+    if (spec->placement == PlacementType::Window) {
+        if (ty != 1 || ty + ih > height_ - 1) return {};
+        for (const auto& existing : placedItems_) {
+            if (existing.onSurface) continue;
+            const FurnitureSpec* es = findFurnitureSpec(existing.catalogId);
+            if (!es) continue;
+            if (es->placement != PlacementType::Window) continue;
+            auto [ew, eh] = rotatedItemDims(existing.catalogId, existing.rot);
+            if (rectsOverlap(tx, ty, iw, ih, existing.tx, existing.ty, ew, eh)) {
+                return {};
+            }
+        }
+        return {true, false, ""};
+    }
+
+    // 2. Rug (carpet layer below furniture & avatars)
+    if (spec->placement == PlacementType::Rug) {
+        if (ty < 3 || ty + ih > height_ - 1) return {};
+        for (const auto& existing : placedItems_) {
+            const FurnitureSpec* es = findFurnitureSpec(existing.catalogId);
+            if (!es || es->placement != PlacementType::Rug) continue;
+            auto [ew, eh] = rotatedItemDims(existing.catalogId, existing.rot);
+            if (rectsOverlap(tx, ty, iw, ih, existing.tx, existing.ty, ew, eh)) {
+                return {};
+            }
+        }
+        return {true, false, ""};
+    }
+
+    // 3a. Modular 3x3 Card Game (game_uno, game_poker, game_tcg): MUST be placed on an empty 3x3 round table
+    if (isCardGameId(catalogId)) {
+        for (const auto& surf : placedItems_) {
+            if (surf.onSurface || !isRoundTableId(surf.catalogId)) continue;
+            auto [sw, sh] = rotatedItemDims(surf.catalogId, surf.rot);
+            // Accept if cursor (tx, ty) or 3x3 footprint overlaps the round table (auto-snaps to surf.tx, surf.ty)
+            if (!rectsOverlap(tx, ty, iw, ih, surf.tx, surf.ty, sw, sh)) continue;
+            // Round table must have ZERO other items on top of it (mutually exclusive with 1x1 centerpieces & other games)
+            bool hasItemOnTable = false;
+            for (const auto& other : placedItems_) {
+                if (other.onSurface && other.parentUid == surf.uid) {
+                    hasItemOnTable = true;
+                    break;
+                }
+            }
+            if (!hasItemOnTable) {
+                return {true, true, surf.uid};
+            }
+            return {};
+        }
+        return {};
+    }
+
+    // 3b. Tabletop item (strictly 1x1 only) placed on top of an isSurface item
+    if (spec->tabletop && iw == 1 && ih == 1) {
+        for (const auto& surf : placedItems_) {
+            if (surf.onSurface) continue;
+            const FurnitureSpec* ss = findFurnitureSpec(surf.catalogId);
+            if (!ss || !ss->isSurface) continue;
+
+            auto [sw, sh] = rotatedItemDims(surf.catalogId, surf.rot);
+            if (!rectContains(surf.tx, surf.ty, sw, sh, tx, ty, iw, ih)) continue;
+
+            // Limit tv_rack to 3 slots, counter to 2 centered slots, fridge/fridge_slim & 3x3 round tables to 1 slot
+            if (surf.catalogId == "tv_rack" || surf.catalogId == "counter" ||
+                isFridgeId(surf.catalogId) || isRoundTableId(surf.catalogId)) {
+                const int maxSlots = (surf.catalogId == "tv_rack") ? 3
+                                   : ((surf.catalogId == "counter") ? 2 : 1);
+                int onSurfCount = 0;
+                for (const auto& other : placedItems_) {
+                    if (other.onSurface && other.parentUid == surf.uid) ++onSurfCount;
+                }
+                if (onSurfCount >= maxSlots) return {};
+            }
+
+            // Compute effective snapped tile for counter (2 centered slots: left=(tx+1,ty), right=(tx+2,ty))
+            int effTx = tx;
+            int effTy = ty;
+            if (surf.catalogId == "counter") {
+                effTx = (tx < surf.tx + 2) ? (surf.tx + 1) : (surf.tx + 2);
+                effTy = surf.ty;
+            }
+
+            // Ensure no other tabletop item already occupies these tiles on the surface
+            bool blockedOnSurface = false;
+            for (const auto& other : placedItems_) {
+                if (!other.onSurface) continue;
+                auto [ow, oh] = rotatedItemDims(other.catalogId, other.rot);
+                if (rectsOverlap(effTx, effTy, iw, ih, other.tx, other.ty, ow, oh)) {
+                    blockedOnSurface = true;
+                    break;
+                }
+            }
+            if (!blockedOnSurface) {
+                return {true, true, surf.uid};
+            }
+            return {};
+        }
+    }
+
+    // 4. Tall (ty >= 2) and Floor (ty >= 3) placement on the room grid
+    // Floor items may tuck 1 row behind the front cutaway wall (ty + ih == height_), except across doorway tx=11..13
+    const int minTy = (spec->placement == PlacementType::Tall) ? 2 : 3;
+    const int maxEndY = (spec->placement == PlacementType::Floor) ? height_ : (height_ - 1);
+    if (ty < minTy || ty + ih > maxEndY) return {};
+    if (ty + ih == height_ && width_ >= 15 && tx < 14 && (tx + iw) > 11) {
+        return {}; // Keep front exit doorway (tx=11..13) unobstructed
+    }
+
+    for (const auto& existing : placedItems_) {
+        if (existing.onSurface) continue;
+        const FurnitureSpec* es = findFurnitureSpec(existing.catalogId);
+        if (!es || es->placement == PlacementType::Rug || es->placement == PlacementType::Window) continue;
+        auto [ew, eh] = rotatedItemDims(existing.catalogId, existing.rot);
+        if (rectsOverlap(tx, ty, iw, ih, existing.tx, existing.ty, ew, eh)) {
+            return {};
+        }
+    }
+
+    // Prevent trapping the avatar inside solid furniture
+    if (spec->collides && avatarWorldX > -500.0f && avatarWorldY > -500.0f) {
+        const float itemMinX = static_cast<float>(tx * tileWidth_);
+        const float itemMaxX = static_cast<float>((tx + iw) * tileWidth_);
+        const float itemMinY = static_cast<float>(ty * tileHeight_);
+        const float itemMaxY = static_cast<float>((ty + ih) * tileHeight_);
+
+        const float avMinX = avatarWorldX - 10.0f;
+        const float avMaxX = avatarWorldX + 10.0f;
+        const float avMinY = avatarWorldY - 6.0f;
+        const float avMaxY = avatarWorldY + 6.0f;
+
+        if (avMaxX > itemMinX && avMinX < itemMaxX && avMaxY > itemMinY && avMinY < itemMaxY) {
+            return {};
+        }
+    }
+
+    return {true, false, ""};
+}
+
+bool LoftMap::placeFromInventory(const std::string& catalogId, int tx, int ty, int rot,
+                                 float avatarWorldX, float avatarWorldY) {
+    if (inventoryCount(catalogId) <= 0) return false;
+
+    const PlacementResult res = canPlaceItem(catalogId, tx, ty, rot, avatarWorldX, avatarWorldY);
+    if (!res.ok) return false;
+
+    const FurnitureSpec* spec = findFurnitureSpec(catalogId);
+    if (!spec) return false;
+
+    std::string uid;
+    do {
+        uid = "item_" + std::to_string(nextUidCounter_++);
+    } while (findPlacedByUid(uid) != nullptr);
+
+    addInventory(catalogId, -1);
+
+    PlacedItem item;
+    item.uid = std::move(uid);
+    item.catalogId = catalogId;
+    item.tx = tx;
+    item.ty = ty;
+    const int rotStates = itemRotationStates(catalogId);
+    item.rot = spec->rotatable ? (((rot % rotStates) + rotStates) % rotStates) : 0;
+    item.onSurface = res.onSurface;
+    item.parentUid = res.parentUid;
+    if (item.onSurface && !item.parentUid.empty()) {
+        if (const PlacedItem* parent = findPlacedByUid(item.parentUid)) {
+            if (isRoundTableId(parent->catalogId)) {
+                if (isCardGameId(catalogId)) {
+                    item.tx = parent->tx;
+                    item.ty = parent->ty;
+                } else {
+                    // Snap 1x1 decoration cleanly to center of 3x3 round table
+                    item.tx = parent->tx + 1;
+                    item.ty = parent->ty + 1;
+                }
+            } else if (parent->catalogId == "counter") {
+                // Snap cleanly to one of the 2 equally-spaced middle slots on the 4x2 counter
+                item.tx = (tx < parent->tx + 2) ? (parent->tx + 1) : (parent->tx + 2);
+                item.ty = parent->ty;
+            }
+        }
+    }
+    item.usesLeft = spec->consumable.enabled ? spec->consumable.maxUses : (isWallTvId(catalogId) ? 0 : -1);
+
+    placedItems_.push_back(std::move(item));
+    rebuildColliders();
+    return true;
+}
+
+bool LoftMap::removePlacedToInventory(const std::string& uid) {
+    auto targetIt = std::find_if(placedItems_.begin(), placedItems_.end(),
+                                 [&](const PlacedItem& item) { return item.uid == uid; });
+    if (targetIt == placedItems_.end()) return false;
+
+    std::vector<std::string> returnedCatalogIds;
+    returnedCatalogIds.push_back(targetIt->catalogId);
+
+    for (const auto& item : placedItems_) {
+        if (item.onSurface && item.parentUid == uid) {
+            returnedCatalogIds.push_back(item.catalogId);
+        }
+    }
+
+    placedItems_.erase(
+        std::remove_if(placedItems_.begin(), placedItems_.end(),
+                       [&](const PlacedItem& item) {
+                           return item.uid == uid || (item.onSurface && item.parentUid == uid);
+                       }),
+        placedItems_.end());
+
+    for (const auto& catalogId : returnedCatalogIds) {
+        addInventory(catalogId, 1);
+    }
+
+    rebuildColliders();
+    return true;
+}
+
+const PlacedItem* LoftMap::findNearbyItem(float probeWorldX, float probeWorldY, bool onlyInteractive) const {
+    const float maxRadius = static_cast<float>(std::max(tileWidth_, tileHeight_)) * 0.65f;
+
+    const PlacedItem* best = nullptr;
+    float bestDist = std::numeric_limits<float>::max();
+    int bestTier = -1;
+    bool bestInteractive = false;
+
+    for (const auto& item : placedItems_) {
+        const FurnitureSpec* spec = findFurnitureSpec(item.catalogId);
+        if (!spec) continue;
+        if (onlyInteractive && !spec->interactive) continue;
+
+        auto [iw, ih] = rotatedItemDims(item.catalogId, item.rot);
+        const float x0 = static_cast<float>(item.tx * tileWidth_);
+        const float y0 = static_cast<float>(item.ty * tileHeight_);
+        const float x1 = static_cast<float>((item.tx + iw) * tileWidth_);
+        const float y1 = static_cast<float>((item.ty + ih) * tileHeight_);
+
+        const float dx = std::max({x0 - probeWorldX, 0.0f, probeWorldX - x1});
+        const float dy = std::max({y0 - probeWorldY, 0.0f, probeWorldY - y1});
+        const float dist = std::hypot(dx, dy);
+        if (dist > maxRadius) continue;
+
+        const int tier = itemPriorityTier(item, spec);
+        const bool interactive = spec->interactive;
+
+        if (!best) {
+            best = &item;
+            bestDist = dist;
+            bestTier = tier;
+            bestInteractive = interactive;
+            continue;
+        }
+
+        // Non-rugs always beat rugs underneath furniture; tabletop items beat their parent surface
+        bool takeNew = false;
+        if ((tier == 0) != (bestTier == 0)) {
+            takeNew = (tier > bestTier);
+        } else if (item.onSurface && item.parentUid == best->uid) {
+            takeNew = true;
+        } else if (best->onSurface && best->parentUid == item.uid) {
+            takeNew = false;
+        } else if (std::fabs(dist - bestDist) > 2.0f) {
+            takeNew = (dist < bestDist);
+        } else if (tier != bestTier) {
+            takeNew = (tier > bestTier);
+        } else if (interactive != bestInteractive) {
+            takeNew = interactive;
+        } else {
+            takeNew = (dist < bestDist);
+        }
+
+        if (takeNew) {
+            best = &item;
+            bestDist = dist;
+            bestTier = tier;
+            bestInteractive = interactive;
+        }
+    }
+
+    return best;
+}
+
+PlacedItem* LoftMap::findPlacedByUid(const std::string& uid) {
+    for (auto& item : placedItems_) {
+        if (item.uid == uid) return &item;
+    }
+    return nullptr;
+}
+
+const PlacedItem* LoftMap::findPlacedByUid(const std::string& uid) const {
+    for (const auto& item : placedItems_) {
+        if (item.uid == uid) return &item;
+    }
+    return nullptr;
+}
+
+const PlacedItem* LoftMap::findCardGameOnTable(const std::string& tableUid) const {
+    if (tableUid.empty()) return nullptr;
+    for (const auto& item : placedItems_) {
+        if (item.onSurface && item.parentUid == tableUid && isCardGameId(item.catalogId)) {
+            return &item;
+        }
+    }
+    return nullptr;
+}
+
+LoftMap::AdjacentTableSide LoftMap::findAdjacentRoundTableSide(float worldX, float worldY) const {
+    const float txF = worldX / static_cast<float>(kTileSize);
+    const float tyF = worldY / static_cast<float>(kTileSize);
+    AdjacentTableSide best;
+    float bestDist = 1e9f;
+
+    for (const auto& tbl : placedItems_) {
+        if (tbl.onSurface || !isRoundTableId(tbl.catalogId)) continue;
+        const auto [tw, th] = rotatedItemDims(tbl.catalogId, tbl.rot);
+        const float cx = static_cast<float>(tbl.tx) + static_cast<float>(tw) * 0.5f;
+        const float cy = static_cast<float>(tbl.ty) + static_cast<float>(th) * 0.5f;
+        const float dx = txF - cx;
+        const float dy = tyF - cy;
+        // Must be within 1.5 tiles around the 3x2 table perimeter
+        if (std::abs(dx) > 2.85f || std::abs(dy) > 2.45f) continue;
+        const float dist = std::hypot(dx, dy);
+        if (dist >= bestDist) continue;
+        bestDist = dist;
+
+        best.tableUid = tbl.uid;
+        if (const PlacedItem* game = findCardGameOnTable(tbl.uid)) {
+            best.gameUid = game->uid;
+            best.gameCatalogId = game->catalogId;
+        } else {
+            best.gameUid.clear();
+            best.gameCatalogId.clear();
+        }
+        if (std::abs(dy) >= std::abs(dx)) {
+            if (dy < 0.0f) {
+                best.sideBit = kTableSideNorth;
+                best.faceTable = Facing::Down;
+            } else {
+                best.sideBit = kTableSideSouth;
+                best.faceTable = Facing::Up;
+            }
+        } else {
+            if (dx < 0.0f) {
+                best.sideBit = kTableSideWest;
+                best.faceTable = Facing::Right;
+            } else {
+                best.sideBit = kTableSideEast;
+                best.faceTable = Facing::Left;
+            }
+        }
+    }
+    return best;
+}
+
+bool LoftMap::isOptionUnlocked(const std::string& kindOrCategory, const std::string& id) const {
+    if (unlockedKeys_.count(makeOptionKey(kindOrCategory, id)) > 0) return true;
+    if (const auto* surf = findSurfaceOption(kindOrCategory, id)) {
+        if (surf->defaultUnlocked) return true;
+    }
+    if (const auto* av = findAvatarOption(kindOrCategory, id)) {
+        if (av->defaultUnlocked) return true;
+    }
+    return false;
+}
+
+void LoftMap::unlockOption(const std::string& kindOrCategory, const std::string& id) {
+    unlockedKeys_.insert(makeOptionKey(kindOrCategory, id));
+}
+
+bool LoftMap::isStandardOutfitPresetColor(ui::Color color, std::string* outName) {
+    const uint32_t rgb = color & 0x00FFFFFFu;
+    for (const auto& sw : outfitPresetPalette()) {
+        if ((sw.color & 0x00FFFFFFu) == rgb) {
+            if (outName) *outName = sw.name;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool LoftMap::isOutfitAllColorsUnlocked(const std::string& outfitId) const {
+    if (outfitId.empty() || outfitId == "none" || outfitId == "hoodie") return true;
+    // Master all-colors unlock key ("outfit:<id>:all") OR legacy whole-outfit unlock ("outfit:<id>")
+    if (unlockedKeys_.count("outfit:" + outfitId + ":all") > 0) return true;
+    if (unlockedKeys_.count("outfit:" + outfitId) > 0) return true;
+    return false;
+}
+
+bool LoftMap::isOutfitColorUnlocked(const std::string& outfitId, ui::Color color) const {
+    if (isOutfitAllColorsUnlocked(outfitId)) return true;
+    if (!isStandardOutfitPresetColor(color)) {
+        // Custom HSL special colors require the Master All-Colors Bundle!
+        return false;
+    }
+    return unlockedKeys_.count("outfit:" + outfitId + ":" + formatRgbHexKey(color)) > 0;
+}
+
+int LoftMap::countOwnedOutfitPresetColors(const std::string& outfitId) const {
+    if (isOutfitAllColorsUnlocked(outfitId)) return 16;
+    int count = 0;
+    for (const auto& sw : outfitPresetPalette()) {
+        if (unlockedKeys_.count("outfit:" + outfitId + ":" + formatRgbHexKey(sw.color)) > 0) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+int LoftMap::outfitAllColorsBundlePrice(const std::string& outfitId) const {
+    if (outfitId.empty() || outfitId == "none" || outfitId == "hoodie") return 0;
+    const AvatarOptionSpec* spec = findAvatarOption("outfit", outfitId);
+    if (!spec || spec->price <= 0) return 0;
+    // 16 standard colors separately = 16 * price; Master All-Colors (HSL) bundle = 50% OFF (8 * price)!
+    return spec->price * 8;
+}
+
+void LoftMap::unlockOutfitColor(const std::string& outfitId, ui::Color color) {
+    if (outfitId.empty() || outfitId == "none" || outfitId == "hoodie") return;
+    unlockedKeys_.insert("outfit:" + outfitId + ":" + formatRgbHexKey(color));
+}
+
+void LoftMap::unlockOutfitAllColors(const std::string& outfitId) {
+    if (outfitId.empty() || outfitId == "none" || outfitId == "hoodie") return;
+    unlockedKeys_.insert("outfit:" + outfitId + ":all");
+}
+
+void LoftMap::awardPlaytimeSeconds(int seconds, const std::string& gameName) {
+    if (seconds <= 0) return;
+    const int prevMinutes = wallet_.totalPlaySeconds / 60;
+    wallet_.totalPlaySeconds += seconds;
+    const int newMinutes = wallet_.totalPlaySeconds / 60;
+    const int earnedMinutes = newMinutes - prevMinutes;
+    if (earnedMinutes <= 0) return;
+
+    const int earnedPoints = earnedMinutes * kPointsPerMinute;
+    wallet_.points += earnedPoints;
+
+    TransactionRecord tx;
+    tx.date = todayDateString();
+    tx.description = "Tempo de jogo: " + (gameName.empty() ? std::string("PSBox") : gameName) +
+                     " (" + std::to_string(earnedMinutes) + " min)";
+    tx.delta = earnedPoints;
+    tx.currency = Currency::Points;
+    wallet_.transactions.push_back(std::move(tx));
+}
+
+std::vector<CartEntry> LoftMap::unownedInRoomStyle(const RoomStyle& draft) const {
+    std::vector<CartEntry> cart;
+    auto checkSurface = [&](const std::string& kind, const std::string& id) {
+        if (isOptionUnlocked(kind, id)) return;
+        const SurfaceOptionSpec* spec = findSurfaceOption(kind, id);
+        if (!spec) return;
+        cart.push_back(CartEntry{kind, spec->id, spec->name, spec->currency, spec->price, 1});
+    };
+
+    checkSurface("floor", draft.floorPattern);
+    checkSurface("wall", draft.wallPattern);
+    checkSurface("winDecor", draft.windowDecor);
+    return cart;
+}
+
+std::vector<CartEntry> LoftMap::unownedInAvatarConfig(const AvatarConfig& draft) const {
+    std::vector<CartEntry> cart;
+    auto checkAvatar = [&](const std::string& cat, const std::string& id) {
+        if (isOptionUnlocked(cat, id)) return;
+        const AvatarOptionSpec* spec = findAvatarOption(cat, id);
+        if (!spec) return;
+        cart.push_back(CartEntry{cat, spec->id, spec->name, spec->currency, spec->price, 1});
+    };
+
+    checkAvatar("hair", draft.hairStyle);
+    checkAvatar("eye", draft.eyeStyle);
+    checkAvatar("mouth", draft.mouthStyle);
+    // Outfits use per-color unlocking (Hoodie is 100% free; paid outfits unlock per color, or All-Colors HSL bundle)
+    if (!isOutfitColorUnlocked(draft.outfitStyle, draft.outfitColor)) {
+        if (const AvatarOptionSpec* spec = findAvatarOption("outfit", draft.outfitStyle)) {
+            std::string presetName;
+            if (isStandardOutfitPresetColor(draft.outfitColor, &presetName)) {
+                const std::string hex = formatRgbHexKey(draft.outfitColor);
+                cart.push_back(CartEntry{
+                    "outfit_color",
+                    spec->id + ":" + hex,
+                    spec->name + " (" + presetName + ")",
+                    spec->currency,
+                    spec->price,
+                    1
+                });
+            } else {
+                cart.push_back(CartEntry{
+                    "outfit_all",
+                    spec->id,
+                    spec->name + " (Todas as Cores HSL)",
+                    spec->currency,
+                    outfitAllColorsBundlePrice(spec->id),
+                    1
+                });
+            }
+        }
+    }
+    checkAvatar("pants", draft.pantsStyle);
+    checkAvatar("shoe", draft.shoeStyle);
+    checkAvatar("accessory", draft.accessoryStyle);
+    return cart;
+}
+
+bool LoftMap::checkoutCart(const std::vector<CartEntry>& cart) {
+    int totalPoints = 0;
+    int totalGold = 0;
+
+    for (const auto& entry : cart) {
+        if (entry.qty <= 0) continue;
+        if (entry.unitPrice < 0) return false;
+        const int cost = entry.unitPrice * entry.qty;
+        if (entry.currency == Currency::Gold) {
+            totalGold += cost;
+        } else {
+            totalPoints += cost;
+        }
+    }
+
+    if (totalPoints > wallet_.points || totalGold > wallet_.gold) {
+        return false;
+    }
+
+    wallet_.points -= totalPoints;
+    wallet_.gold -= totalGold;
+
+    const std::string today = todayDateString();
+    for (const auto& entry : cart) {
+        if (entry.qty <= 0) continue;
+        if (entry.kind == "furn") {
+            addInventory(entry.id, entry.qty);
+        } else if (entry.kind == "outfit_color") {
+            unlockedKeys_.insert("outfit:" + entry.id);
+        } else if (entry.kind == "outfit_all") {
+            unlockOutfitAllColors(entry.id);
+        } else {
+            unlockOption(entry.kind, entry.id);
+        }
+
+        TransactionRecord tx;
+        tx.date = today;
+        tx.description = "Compra: " + (entry.name.empty() ? entry.id : entry.name);
+        if (entry.qty > 1) {
+            tx.description += " x" + std::to_string(entry.qty);
+        }
+        tx.delta = -(entry.unitPrice * entry.qty);
+        tx.currency = entry.currency;
+        wallet_.transactions.push_back(std::move(tx));
+    }
+
+    return true;
+}
+
+int LoftMap::inventoryCount(const std::string& catalogId) const {
+    auto it = inventory_.find(catalogId);
+    return it != inventory_.end() ? it->second : 0;
+}
+
+void LoftMap::addInventory(const std::string& catalogId, int delta) {
+    if (delta == 0) return;
+    const int next = inventoryCount(catalogId) + delta;
+    if (next <= 0) {
+        inventory_.erase(catalogId);
+    } else {
+        inventory_[catalogId] = next;
+    }
+}
+
+bool LoftMap::loadFromJson(const std::string& jsonString) {
+    auto parsed = json::parse(jsonString);
+    if (!parsed || !parsed->isObject()) return false;
+    const json::Value& root = *parsed;
+
+    // Support Etapa 1 basic tiled/Godot map JSON format:
+    // {tileWidth, tileHeight, mapWidth, mapHeight, colliders, interactives}
+    const bool isBasicMapFormat =
+        root.has("colliders") && root["colliders"].isArray() && !root.has("placedItems");
+
+    if (isBasicMapFormat) {
+        const int w = static_cast<int>(root["mapWidth"].asInt(root["width"].asInt(kMapWidth)));
+        const int h = static_cast<int>(root["mapHeight"].asInt(root["height"].asInt(kMapHeight)));
+        const int tw = static_cast<int>(root["tileWidth"].asInt(kTileSize));
+        const int th = static_cast<int>(root["tileHeight"].asInt(kTileSize));
+        if (w <= 0 || h <= 0 || tw <= 0 || th <= 0) return false;
+
+        width_ = w;
+        height_ = h;
+        tileWidth_ = tw;
+        tileHeight_ = th;
+        placedItems_.clear();
+
+        const auto& rawColliders = root["colliders"].items();
+        const size_t cellCount = static_cast<size_t>(width_) * static_cast<size_t>(height_);
+        colliders_.assign(cellCount, 0);
+        const size_t copyCount = std::min(cellCount, rawColliders.size());
+        for (size_t i = 0; i < copyCount; ++i) {
+            colliders_[i] = rawColliders[i].asInt(0) != 0 ? 1 : 0;
+        }
+
+        if (root["interactives"].isArray()) {
+            int idx = 1;
+            for (const auto& obj : root["interactives"].items()) {
+                if (!obj.isObject()) continue;
+                PlacedItem item;
+                item.uid = "map_" + std::to_string(idx++);
+                item.catalogId = obj["id"].str(obj["catalogId"].str());
+                item.tx = static_cast<int>(obj["tileX"].asInt(obj["tx"].asInt(0)));
+                item.ty = static_cast<int>(obj["tileY"].asInt(obj["ty"].asInt(0)));
+                item.rot = normalizeRot(static_cast<int>(obj["rot"].asInt(0)));
+                if (const auto* spec = findFurnitureSpec(item.catalogId)) {
+                    item.usesLeft = spec->consumable.enabled ? spec->consumable.maxUses
+                                                             : (isWallTvId(item.catalogId) ? 0 : -1);
+                }
+                if (!item.catalogId.empty()) {
+                    placedItems_.push_back(std::move(item));
+                }
+            }
+        }
+        return true;
+    }
+
+    // Full LoftMap JSON profile format
+    LoftMap next;
+    next.width_ = std::max(1, static_cast<int>(root["width"].asInt(root["mapWidth"].asInt(kMapWidth))));
+    const int loadedHeight = std::max(1, static_cast<int>(root["height"].asInt(root["mapHeight"].asInt(kMapHeight))));
+    const bool migratedTallerRoom = (loadedHeight > kMapHeight);
+    next.height_ = migratedTallerRoom ? kMapHeight : loadedHeight;
+    next.tileWidth_ = std::max(1, static_cast<int>(root["tileWidth"].asInt(kTileSize)));
+    next.tileHeight_ = std::max(1, static_cast<int>(root["tileHeight"].asInt(kTileSize)));
+    next.nextUidCounter_ = std::max(1, static_cast<int>(root["nextUidCounter"].asInt(100)));
+
+    if (root["wallet"].isObject()) {
+        const auto& w = root["wallet"];
+        next.wallet_.gamertag = w["gamertag"].str(next.wallet_.gamertag);
+        next.wallet_.points = std::max(0, static_cast<int>(w["points"].asInt(next.wallet_.points)));
+        next.wallet_.gold = std::max(0, static_cast<int>(w["gold"].asInt(next.wallet_.gold)));
+        next.wallet_.totalPlaySeconds = std::max(0, static_cast<int>(w["totalPlaySeconds"].asInt(0)));
+        next.wallet_.roomLightOn = w["roomLightOn"].asBool(false);
+        next.wallet_.p2pRoomCode = w["p2pRoomCode"].str();
+        next.wallet_.transactions.clear();
+        if (w["transactions"].isArray()) {
+            for (const auto& t : w["transactions"].items()) {
+                if (!t.isObject()) continue;
+                TransactionRecord rec;
+                rec.date = t["date"].str();
+                rec.description = t["description"].str();
+                rec.delta = static_cast<int>(t["delta"].asInt(0));
+                rec.currency = parseCurrency(t["currency"], Currency::Points);
+                next.wallet_.transactions.push_back(std::move(rec));
+            }
+        }
+    }
+
+    if (root["roomStyle"].isObject()) {
+        const auto& rs = root["roomStyle"];
+        next.roomStyle_.floorPattern = rs["floorPattern"].str(next.roomStyle_.floorPattern);
+        next.roomStyle_.floorColor = readColor(rs["floorColor"], next.roomStyle_.floorColor);
+        next.roomStyle_.wallPattern = rs["wallPattern"].str(next.roomStyle_.wallPattern);
+        next.roomStyle_.wallColor = readColor(rs["wallColor"], next.roomStyle_.wallColor);
+        next.roomStyle_.windowDecor = rs["windowDecor"].str(next.roomStyle_.windowDecor);
+        next.roomStyle_.curtainColor = readColor(rs["curtainColor"], next.roomStyle_.curtainColor);
+    }
+
+    if (root["avatarConfig"].isObject()) {
+        const auto& ac = root["avatarConfig"];
+        next.avatarConfig_.bodyType = ac["bodyType"].str(next.avatarConfig_.bodyType);
+        next.avatarConfig_.skinColor = readColor(ac["skinColor"], next.avatarConfig_.skinColor);
+        next.avatarConfig_.hairStyle = ac["hairStyle"].str(next.avatarConfig_.hairStyle);
+        next.avatarConfig_.hairColor = readColor(ac["hairColor"], next.avatarConfig_.hairColor);
+        next.avatarConfig_.eyeStyle = ac["eyeStyle"].str(next.avatarConfig_.eyeStyle);
+        next.avatarConfig_.eyeColor = readColor(ac["eyeColor"], next.avatarConfig_.eyeColor);
+        next.avatarConfig_.mouthStyle = ac["mouthStyle"].str(next.avatarConfig_.mouthStyle);
+        next.avatarConfig_.outfitStyle = ac["outfitStyle"].str(next.avatarConfig_.outfitStyle);
+        next.avatarConfig_.outfitColor = readColor(ac["outfitColor"], next.avatarConfig_.outfitColor);
+        next.avatarConfig_.pantsStyle = ac["pantsStyle"].str(next.avatarConfig_.pantsStyle);
+        next.avatarConfig_.pantsColor = readColor(ac["pantsColor"], next.avatarConfig_.pantsColor);
+        next.avatarConfig_.shoeStyle = ac["shoeStyle"].str(next.avatarConfig_.shoeStyle);
+        next.avatarConfig_.shoeColor = readColor(ac["shoeColor"], next.avatarConfig_.shoeColor);
+        next.avatarConfig_.accessoryStyle = ac["accessoryStyle"].str(next.avatarConfig_.accessoryStyle);
+        next.avatarConfig_.accessoryColor = readColor(ac["accessoryColor"], next.avatarConfig_.accessoryColor);
+        if (next.avatarConfig_.eyeStyle == "glasses") {
+            next.avatarConfig_.eyeStyle = "classic";
+            if (next.avatarConfig_.accessoryStyle.empty() || next.avatarConfig_.accessoryStyle == "none") {
+                next.avatarConfig_.accessoryStyle = "glasses";
+            }
+        }
+    }
+
+    if (root["placedItems"].isArray()) {
+        next.placedItems_.clear();
+        for (const auto& pi : root["placedItems"].items()) {
+            if (!pi.isObject()) continue;
+            PlacedItem item;
+            item.uid = pi["uid"].str();
+            item.catalogId = pi["catalogId"].str();
+            if (item.catalogId.empty() || isRetiredCatalogId(item.catalogId)) continue;
+            if (item.uid.empty()) {
+                item.uid = "item_" + std::to_string(next.nextUidCounter_++);
+            }
+            item.tx = static_cast<int>(pi["tx"].asInt(0));
+            item.ty = static_cast<int>(pi["ty"].asInt(0));
+            const int rStates = itemRotationStates(item.catalogId);
+            const int rawRot = static_cast<int>(pi["rot"].asInt(0));
+            item.rot = ((rawRot % rStates) + rStates) % rStates;
+            item.onSurface = pi["onSurface"].asBool(false);
+            item.parentUid = pi["parentUid"].str();
+            item.usesLeft = static_cast<int>(pi["usesLeft"].asInt(-1));
+            if (item.catalogId == "trophy_wall" && item.ty == 2) {
+                item.ty = 1; // Migrate wall-mounted trophy showcase cleanly onto back wall
+            }
+            if (migratedTallerRoom && !item.onSurface) {
+                const auto [dw, dh] = rotatedItemDims(item.catalogId, item.rot);
+                const int maxTy = std::max(1, next.height_ - 1 - dh);
+                if (item.ty > maxTy) {
+                    item.ty = maxTy;
+                }
+            }
+
+            if (item.uid.rfind("item_", 0) == 0) {
+                int n = 0;
+                if (parseNonNegInt(std::string_view(item.uid).substr(5), n) && n >= next.nextUidCounter_) {
+                    next.nextUidCounter_ = n + 1;
+                }
+            }
+            next.placedItems_.push_back(std::move(item));
+        }
+    }
+
+    if (root["inventory"].isObject()) {
+        next.inventory_.clear();
+        for (const auto& [k, v] : root["inventory"].members()) {
+            const int cnt = static_cast<int>(v.asInt(0));
+            if (cnt > 0 && !k.empty() && !isRetiredCatalogId(k)) {
+                next.inventory_[k] = cnt;
+            }
+        }
+    }
+
+    if (root["unlockedKeys"].isArray()) {
+        for (const auto& k : root["unlockedKeys"].items()) {
+            if (k.isString() && !k.asString().empty()) {
+                next.unlockedKeys_.insert(k.asString());
+            }
+        }
+    }
+
+    if (root["trophyShowcase"].isArray()) {
+        next.trophyShowcase_.fill(TrophyShowcaseSlot{});
+        const auto& arr = root["trophyShowcase"].items();
+        const size_t n = std::min(arr.size(), next.trophyShowcase_.size());
+        for (size_t i = 0; i < n; ++i) {
+            const auto& slot = arr[i];
+            if (!slot.isObject()) continue;
+            TrophyShowcaseSlot ts;
+            ts.achievementId = slot["achievementId"].str();
+            ts.gameTitle = slot["gameTitle"].str();
+            ts.achievementTitle = slot["achievementTitle"].str();
+            ts.tier = slot["tier"].str();
+            ts.artBg = readColor(slot["artBg"], ts.artBg);
+            ts.artAccent = readColor(slot["artAccent"], ts.artAccent);
+            next.trophyShowcase_[i] = std::move(ts);
+        }
+    }
+
+    next.rebuildColliders();
+    *this = std::move(next);
+    return true;
+}
+
+std::string LoftMap::saveToJson() const {
+    json::Value root = json::Value::object();
+    root.set("width", width_);
+    root.set("height", height_);
+    root.set("tileWidth", tileWidth_);
+    root.set("tileHeight", tileHeight_);
+    root.set("nextUidCounter", nextUidCounter_);
+
+    json::Value walletVal = json::Value::object();
+    walletVal.set("gamertag", wallet_.gamertag);
+    walletVal.set("points", wallet_.points);
+    walletVal.set("gold", wallet_.gold);
+    walletVal.set("totalPlaySeconds", wallet_.totalPlaySeconds);
+    walletVal.set("roomLightOn", wallet_.roomLightOn);
+    walletVal.set("p2pRoomCode", wallet_.p2pRoomCode);
+
+    json::Value txArr = json::Value::array();
+    for (const auto& tx : wallet_.transactions) {
+        json::Value txVal = json::Value::object();
+        txVal.set("date", tx.date);
+        txVal.set("description", tx.description);
+        txVal.set("delta", tx.delta);
+        txVal.set("currency", currencyToString(tx.currency));
+        txArr.push(std::move(txVal));
+    }
+    walletVal.set("transactions", std::move(txArr));
+    root.set("wallet", std::move(walletVal));
+
+    json::Value rsVal = json::Value::object();
+    rsVal.set("floorPattern", roomStyle_.floorPattern);
+    rsVal.set("floorColor", static_cast<int64_t>(roomStyle_.floorColor));
+    rsVal.set("wallPattern", roomStyle_.wallPattern);
+    rsVal.set("wallColor", static_cast<int64_t>(roomStyle_.wallColor));
+    rsVal.set("windowDecor", roomStyle_.windowDecor);
+    rsVal.set("curtainColor", static_cast<int64_t>(roomStyle_.curtainColor));
+    root.set("roomStyle", std::move(rsVal));
+
+    json::Value acVal = json::Value::object();
+    acVal.set("bodyType", avatarConfig_.bodyType);
+    acVal.set("skinColor", static_cast<int64_t>(avatarConfig_.skinColor));
+    acVal.set("hairStyle", avatarConfig_.hairStyle);
+    acVal.set("hairColor", static_cast<int64_t>(avatarConfig_.hairColor));
+    acVal.set("eyeStyle", avatarConfig_.eyeStyle);
+    acVal.set("eyeColor", static_cast<int64_t>(avatarConfig_.eyeColor));
+    acVal.set("mouthStyle", avatarConfig_.mouthStyle);
+    acVal.set("outfitStyle", avatarConfig_.outfitStyle);
+    acVal.set("outfitColor", static_cast<int64_t>(avatarConfig_.outfitColor));
+    acVal.set("pantsStyle", avatarConfig_.pantsStyle);
+    acVal.set("pantsColor", static_cast<int64_t>(avatarConfig_.pantsColor));
+    acVal.set("shoeStyle", avatarConfig_.shoeStyle);
+    acVal.set("shoeColor", static_cast<int64_t>(avatarConfig_.shoeColor));
+    acVal.set("accessoryStyle", avatarConfig_.accessoryStyle);
+    acVal.set("accessoryColor", static_cast<int64_t>(avatarConfig_.accessoryColor));
+    root.set("avatarConfig", std::move(acVal));
+
+    json::Value placedArr = json::Value::array();
+    for (const auto& item : placedItems_) {
+        json::Value pi = json::Value::object();
+        pi.set("uid", item.uid);
+        pi.set("catalogId", item.catalogId);
+        pi.set("tx", item.tx);
+        pi.set("ty", item.ty);
+        pi.set("rot", item.rot);
+        pi.set("onSurface", item.onSurface);
+        pi.set("parentUid", item.parentUid);
+        pi.set("usesLeft", item.usesLeft);
+        placedArr.push(std::move(pi));
+    }
+    root.set("placedItems", std::move(placedArr));
+
+    json::Value invVal = json::Value::object();
+    for (const auto& [k, v] : inventory_) {
+        if (v > 0) invVal.set(k, v);
+    }
+    root.set("inventory", std::move(invVal));
+
+    json::Value unlockedArr = json::Value::array();
+    for (const auto& k : unlockedKeys_) {
+        unlockedArr.push(k);
+    }
+    root.set("unlockedKeys", std::move(unlockedArr));
+
+    json::Value trophyArr = json::Value::array();
+    for (const auto& slot : trophyShowcase_) {
+        json::Value ts = json::Value::object();
+        ts.set("achievementId", slot.achievementId);
+        ts.set("gameTitle", slot.gameTitle);
+        ts.set("achievementTitle", slot.achievementTitle);
+        ts.set("tier", slot.tier);
+        ts.set("artBg", static_cast<int64_t>(slot.artBg));
+        ts.set("artAccent", static_cast<int64_t>(slot.artAccent));
+        trophyArr.push(std::move(ts));
+    }
+    root.set("trophyShowcase", std::move(trophyArr));
+
+    return root.dump();
+}
+
+bool LoftMap::loadFromFile(const std::string& filePath) {
+    std::string content;
+    if (!fs::readFile(filePath, content)) return false;
+    return loadFromJson(content);
+}
+
+bool LoftMap::saveToFile(const std::string& filePath) const {
+    if (!fs::makeDirsForFile(filePath)) return false;
+    return fs::writeFileAtomic(filePath, saveToJson());
+}
+
+} // namespace xc::loft
