@@ -11,6 +11,7 @@
 #include "loft/loft_map.h"
 #include "loft/loft_renderer.h"
 #include "loft/loft_types.h"
+#include "loft/minigames/cards/poker_ui.h"
 #include "loft/minigames/cards/uno_engine.h"
 #include "ui/app_ui.h"
 #include "ui/canvas.h"
@@ -32,12 +33,42 @@ public:
         TrophyWall,
         UnoGame,
         Multiplayer,
-        Settings
+        Settings,
+        MiniConsoleMenu,
+        PokerGame
+    };
+
+    enum class UnoAnimPhase {
+        Idle = 0,       // Waiting for Player 0 input (or Game Over)
+        TurnLeadIn,     // Highlighting acting bot + announcing "Vez de Bot X" before bot acts
+        CardFlight,     // Card interpolating from seat/deck -> center discard pile (or deck -> seat on DrawAndPass)
+        TurnBanner      // Card landed; impact ring + special badge + next player announcement
+    };
+
+    struct UnoAnimState {
+        UnoAnimPhase phase = UnoAnimPhase::Idle;
+        float elapsedSec = 0.0f;
+        float durationSec = 0.0f;
+        cards::UnoTurnEvent event{};
+
+        // Visual snapshot so discard pile & active color wait until card lands
+        cards::Card displayTopCard{};
+        cards::CardColor displayActiveColor = cards::CardColor::Red;
+        int highlightedSeat = 0;
+
+        // Exact Player 0 hand card start rect when Player 0 plays
+        bool hasCustomStartRect = false;
+        ui::Rect customStartRect{};
+
+        std::string bannerTitle;
+        std::string bannerSubtitle;
+        ui::Color bannerAccent = 0;
     };
 
     explicit LoftScreen(const ui::Fonts& fonts);
 
     void open(const std::string& profilePath = "", const std::string& gamertag = "Player");
+    void close();
     void saveProfile() const;
 
     // Returns true when the user exits the Loft back to the PSBox Home screen
@@ -46,11 +77,15 @@ public:
     void update(uint64_t nowMs);
     void render(ui::Canvas& canvas, uint64_t nowMs);
 
+    bool isOpened() const { return isOpened_; }
+    const std::string& profilePath() const { return profilePath_; }
+
     bool wantsClose() const { return wantsClose_; }
     void clearCloseRequest() { wantsClose_ = false; }
 
     Mode mode() const { return mode_; }
     void setMode(Mode m);
+    bool isInventoryWalkActive() const { return mode_ == Mode::Inventory && !confirmSellOpen_; }
 
     LoftMap& map() { return map_; }
     const LoftMap& map() const { return map_; }
@@ -60,6 +95,20 @@ public:
 
     cards::UnoEngine& uno() { return uno_; }
     const cards::UnoEngine& uno() const { return uno_; }
+
+    cards::PokerUi& pokerUi() { return pokerUi_; }
+    const cards::PokerUi& pokerUi() const { return pokerUi_; }
+    cards::PokerEngine& poker() { return pokerUi_.engine(); }
+    const cards::PokerEngine& poker() const { return pokerUi_.engine(); }
+
+    UnoAnimPhase unoAnimPhase() const { return unoAnim_.phase; }
+    const cards::UnoTurnEvent& unoLastAnimEvent() const { return unoAnim_.event; }
+    cards::Card unoDisplayTopCard() const { return unoAnim_.displayTopCard; }
+    cards::CardColor unoDisplayActiveColor() const { return unoAnim_.displayActiveColor; }
+    int unoHighlightedSeat() const { return unoAnim_.highlightedSeat; }
+    const std::string& unoBannerTitle() const { return unoAnim_.bannerTitle; }
+    const std::string& unoBannerSubtitle() const { return unoAnim_.bannerSubtitle; }
+    void fastForwardUnoAnimation();
 
     const std::string& activeToast() const { return toastText_; }
     void showToast(const std::string& msg, uint64_t durationMs = 3500);
@@ -77,15 +126,23 @@ private:
     void renderToast(ui::Canvas& canvas);
     void renderStartMenu(ui::Canvas& canvas);
     void renderInventoryDrawer(ui::Canvas& canvas);
-    void renderDesignDrawer(ui::Canvas& canvas);
+    void renderSellConfirmModal(ui::Canvas& canvas, float nowSec);
+    void renderDesignDrawer(ui::Canvas& canvas, float nowSec);
     void renderShopModal(ui::Canvas& canvas, float nowSec);
     void renderShopPreviewModal(ui::Canvas& canvas, float nowSec);
     void renderAvatarEditorModal(ui::Canvas& canvas);
     void renderCartModal(ui::Canvas& canvas);
     void renderTrophyWallModal(ui::Canvas& canvas);
-    void renderUnoModal(ui::Canvas& canvas);
+    void renderUnoModal(ui::Canvas& canvas, float nowSec);
+    void renderMiniConsoleModal(ui::Canvas& canvas);
     void renderMultiplayerModal(ui::Canvas& canvas);
     void renderSettingsModal(ui::Canvas& canvas);
+
+    void resetUnoUiState(bool startNew);
+    void beginUnoTurnLeadIn(int botPlayer);
+    void updateUnoAnimation(float dt);
+    void awardUnoVictoryIfNeeded();
+    void awardPokerVictoryIfNeeded();
 
     void openDesignMode();
     void cancelDesignMode();
@@ -100,14 +157,16 @@ private:
     LoftAvatar avatar_;
     LoftRenderer renderer_;
     cards::UnoEngine uno_;
+    cards::PokerUi pokerUi_;
 
     std::string profilePath_;
     Mode mode_ = Mode::Explore;
+    bool isOpened_ = false;
     bool wantsClose_ = false;
 
     uint64_t lastUpdateMs_ = 0;
     uint64_t lastMoveMs_ = 0;
-    uint64_t unoSessionStartMs_ = 0;
+    uint32_t fridgeRngState_ = 0;
 
     // Camera state
     float cameraX_ = 0.0f;
@@ -120,27 +179,41 @@ private:
 
     // Start Menu (Pokémon FireRed style)
     int startMenuIdx_ = 0;
+    int miniConsoleIdx_ = 0;
 
     // Inventory & Placement state
     int invFocusIdx_ = 0;
     bool carryingActive_ = false;
+    std::string carryingInventoryKey_;
     std::string carryingCatalogId_;
+    ui::Color carryingPrimaryColor_ = 0;
+    ui::Color carryingSecondaryColor_ = 0;
+    int carryingUsesLeft_ = -1;
     int carryingTx_ = 12;
     int carryingTy_ = 10;
     int carryingRot_ = 0;
+    bool confirmSellOpen_ = false;
+    std::string confirmSellKey_;
+    int confirmSellFocusBtn_ = 0; // 0=Cancelar (safe default), 1=Confirmar Venda
 
-    // Design mode (live draft + zoom out)
+    // Design mode (live draft + zoom out; unified Avatar-style rows + inline HSL)
     RoomStyle savedRoomStyle_;
     RoomStyle draftRoomStyle_;
-    int designSectionIdx_ = 0; // 0=Floor Pattern, 1=Floor Color, 2=Wall Pattern, 3=Wall Color, 4=Window Decor, 5=Curtain Color, 6=Save/Buy
+    int designSectionIdx_ = 0; // 0=Floor, 1=Wall, 2=Window/Curtain, 3=Save/Buy
+    int designColIdx_ = 0;
 
-    // Shop mode (3 tabs: 0=Móveis, 1=Comidas, 2=Minigames)
+    // Shop mode (kShopTabCount tabs: 0=Todos + 9 categories; shopScrollOffset_ = top visible grid row)
     int shopTab_ = 0;
     int shopItemIdx_ = 0;
     int shopScrollOffset_ = 0;
     std::string previewKind_;
     std::string previewItemId_;
     bool previewFromDesign_ = false;
+    ui::Color previewPrimaryColor_ = 0;
+    ui::Color previewSecondaryColor_ = 0;
+    int previewColorRow_ = 0;   // 0=Channel1, 1=Channel2 (if 2ch), colorChannels=Buy button
+    int previewColorCol_ = 0;   // 0=Original, 1..16=kRichPalette[0..15], 17=HSL
+    int previewRot_ = 0;        // 0..3 spin preview for rotatable chairs & sofas
 
     // Avatar Editor mode (fixed left 360 preview + all-at-once right thumbnail/swatch gallery + inline HSL color picker)
     AvatarConfig savedAvatarCfg_;
@@ -168,6 +241,8 @@ private:
 
     // UNO UI state
     int unoHandIdx_ = 0;
+    bool unoWinAwarded_ = false;
+    UnoAnimState unoAnim_{};
 
     // Settings state
     int settingsFocusIdx_ = 0;

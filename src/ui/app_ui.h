@@ -102,7 +102,7 @@ enum class Tab { GamePass, Library, Consoles };
 
 struct NavInput {
     bool up = false, down = false, left = false, right = false;
-    bool accept = false, acceptHeld = false, back = false, options = false;
+    bool accept = false, acceptHeld = false, back = false, esc = false, options = false;
     bool l1 = false, r1 = false, square = false, triangle = false, r3 = false, l3 = false;
     bool l2 = false, r2 = false;  // pressed (triggers past halfway)
     bool touchpad = false;  // held right now (sign out needs a 5 s hold)
@@ -499,6 +499,19 @@ public:
     void openLoft(const std::string& profilePath = "");
     void closeLoft();
     xc::loft::LoftScreen* loftScreen();
+    bool isLoftExploreMode() const;
+    bool isLoftInventoryMode() const;
+
+    static bool isActiveUsageScreen(Screen s);
+    int stepActiveUsage(uint64_t nowMs, bool hasFocus = true, bool suspended = false, uint64_t restThresholdMs = 5000);
+    int recordActiveUsageMs(uint64_t elapsedMs, bool hasFocus = true, bool suspended = false);
+    void resetActiveUsageAnchor();
+    void flushActiveUsage();
+
+    void setLoftProfilePath(const std::string& profilePath);
+    std::string loftProfilePath() const;
+    int activeUsageTotalSeconds() const;
+    int activeUsageGold() const;
     // Autoplay tests: a tab's search with these filters (`mode` and
     // `language` as their lists' index, `genre` "" for all), optionally with
     // `openList` (0 mode, 1 genre, 2 language) open; and the first results.
@@ -885,7 +898,20 @@ private:
     TouchTracker touchTracker_;
 
     std::unique_ptr<xc::loft::LoftScreen> loft_;
+    std::string loftProfilePathOverride_;
+    uint64_t activeLastTickMs_ = 0;
+    uint64_t activeAccumMs_ = 0;
+    int pendingActiveSeconds_ = 0;
+    std::string pendingActivityLabel_;
+    int activeBasePlaySeconds_ = 0;
+    bool activeProfileBaseLoaded_ = false;
+
+    std::string resolvedLoftProfilePathLocked() const;
+    std::string activeUsageLabelLocked() const;
+    int recordActiveUsageMsLocked(uint64_t elapsedMs);
+    void flushActiveUsageLocked();
     void openLoftLocked(const std::string& profilePath = "");
+    void leaveLoftIfOpenLocked();
     void closeLoftLocked();
     UiEvent handleLocked(const NavInput& in);
     mutable std::vector<std::pair<int, Rect>> hintRects_;

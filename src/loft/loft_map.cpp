@@ -69,20 +69,13 @@ int itemPriorityTier(const PlacedItem& item, const FurnitureSpec* spec) {
     return 2;
 }
 
-const char* currencyToString(Currency c) {
-    return c == Currency::Gold ? "gold" : "points";
+const char* currencyToString(Currency /*c*/) {
+    return "gold";
 }
 
-Currency parseCurrency(const json::Value& v, Currency fallback = Currency::Points) {
-    if (v.isNumber()) {
-        return v.asInt(0) == 1 ? Currency::Gold : Currency::Points;
-    }
-    if (v.isString()) {
-        const std::string& s = v.asString();
-        if (s == "gold" || s == "Gold") return Currency::Gold;
-        if (s == "points" || s == "Points") return Currency::Points;
-    }
-    return fallback;
+Currency parseCurrency(const json::Value& /*v*/, Currency /*fallback*/ = Currency::Gold) {
+    // Legacy "points" / 0 and "gold" / 1 unify 1:1 into Currency::Gold.
+    return Currency::Gold;
 }
 
 ui::Color readColor(const json::Value& v, ui::Color fallback) {
@@ -112,7 +105,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "tv_wall", "TV 4K OLED",
             "TV OLED ultrafina sem bordas na parede do loft. Interaja para ligar ou desligar.",
             5, 2, PlacementType::Window, false, true, false, false, false, false, 0,
-            Currency::Points, 420,
+            Currency::Gold, 420,
             LightEmitterSpec{false, 0, ui::rgba(56, 189, 248, 140)},
             ConsumableSpec{}
         },
@@ -120,7 +113,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "tv_cinema", "TV 4K Cinema",
             "TV 4K widescreen com soundbar integrada. Interaja para ligar ou desligar.",
             5, 2, PlacementType::Window, false, true, false, false, false, false, 0,
-            Currency::Points, 540,
+            Currency::Gold, 540,
             LightEmitterSpec{false, 0, ui::rgba(56, 189, 248, 140)},
             ConsumableSpec{}
         },
@@ -136,7 +129,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "tv_rack", "Rack da TV",
             "Rack de madeira amplo com 3 apoios superiores para consoles e itens.",
             5, 2, PlacementType::Tall, true, false, false, true, false, false, 0,
-            Currency::Points, 260,
+            Currency::Gold, 260,
             LightEmitterSpec{},
             ConsumableSpec{}
         },
@@ -144,7 +137,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "tv_console", "TV & Console",
             "TV 4K conectada ao Xbox Cloud Gaming e console PSBox.",
             5, 2, PlacementType::Tall, true, true, false, false, false, false, 0,
-            Currency::Points, 600,
+            Currency::Gold, 600,
             LightEmitterSpec{true, 120, ui::rgba(56, 189, 248, 140)},
             ConsumableSpec{}
         },
@@ -152,7 +145,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "trophy_wall", "Mural de Troféus",
             "Vitrine iluminada de parede para exibir até 6 troféus conquistados.",
             5, 2, PlacementType::Window, false, true, false, false, false, false, 0,
-            Currency::Points, 500,
+            Currency::Gold, 500,
             LightEmitterSpec{true, 110, ui::rgba(250, 204, 21, 120)},
             ConsumableSpec{}
         },
@@ -168,7 +161,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "fridge", "Frigobar Gamer",
             "Frigobar iluminado com bebidas geladas e espaço no topo para 1 item 1x1.",
             2, 2, PlacementType::Tall, true, true, false, true, false, false, 0,
-            Currency::Points, 320,
+            Currency::Gold, 320,
             LightEmitterSpec{true, 80, ui::rgba(34, 197, 94, 120)},
             ConsumableSpec{}
         },
@@ -176,7 +169,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "fridge_slim", "Frigobar Slim",
             "Frigobar estreito 1x2 com porta de vidro iluminada e espaço no topo para 1 item 1x1.",
             1, 2, PlacementType::Tall, true, true, false, true, false, false, 0,
-            Currency::Points, 260,
+            Currency::Gold, 260,
             LightEmitterSpec{true, 70, ui::rgba(34, 197, 94, 115)},
             ConsumableSpec{}
         },
@@ -184,7 +177,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "bookshelf", "Estante Retrô",
             "Estante de madeira com livros, discos e colecionáveis.",
             2, 2, PlacementType::Tall, true, false, false, false, false, false, 0,
-            Currency::Points, 280,
+            Currency::Gold, 280,
             LightEmitterSpec{},
             ConsumableSpec{}
         },
@@ -192,7 +185,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "sofa", "Sofá Azul-Grafite",
             "Sofá moderno de 3 lugares em tecido azul-grafite. Rotacionável em 4 direções.",
             5, 2, PlacementType::Floor, true, true, true, false, false, false, 3,
-            Currency::Points, 380,
+            Currency::Gold, 380,
             LightEmitterSpec{},
             ConsumableSpec{}
         },
@@ -200,7 +193,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "sofa_leather", "Sofá Couro Caramelo",
             "Sofá retrô de 3 lugares em couro caramelo com almofadas. Rotacionável em 4 direções.",
             5, 2, PlacementType::Floor, true, true, true, false, false, false, 3,
-            Currency::Points, 460,
+            Currency::Gold, 460,
             LightEmitterSpec{},
             ConsumableSpec{}
         },
@@ -216,63 +209,131 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "counter", "Mesa de Comidas",
             "Mesa ampla de 4 grids para apoiar comidas, plantas e luminárias.",
             4, 2, PlacementType::Floor, true, false, true, true, false, false, 0,
-            Currency::Points, 240,
+            Currency::Gold, 240,
             LightEmitterSpec{},
             ConsumableSpec{}
         },
         FurnitureSpec{
-            "table_wood", "Mesa Redonda Toalha",
-            "Mesa redonda 3x2 com toalha aconchegante para decorações 1x1 ou jogos de cartas.",
+            "table_wood", "Mesa Redonda de Madeira",
+            "Mesa redonda 3x2 de madeira maciça estilo loft para decorações 1x1 ou jogos de cartas.",
             3, 2, PlacementType::Floor, true, true, false, true, false, false, 0,
-            Currency::Points, 260,
+            Currency::Gold, 260,
             LightEmitterSpec{},
             ConsumableSpec{}
         },
         FurnitureSpec{
             "table_casino", "Mesa Redonda Cassino",
-            "Mesa redonda 3x2 de mogno com feltro esmeralda para jogos de cartas ou decorações.",
+            "Mesa redonda 3x2 de mogno com aro dourado e feltro personalizável na cor que quiser.",
             3, 2, PlacementType::Floor, true, true, false, true, false, false, 0,
-            Currency::Points, 340,
+            Currency::Gold, 340,
             LightEmitterSpec{},
-            ConsumableSpec{}
+            ConsumableSpec{},
+            1, "Feltro", "", ui::rgba(0x10, 0xb9, 0x81), 0
         },
         FurnitureSpec{
             "table_neon", "Mesa Redonda Neon",
-            "Mesa redonda gamer 3x2 com aro neon para jogos de cartas ou decorações.",
+            "Mesa redonda gamer 3x2 com material e aro de luz neon personalizáveis.",
             3, 2, PlacementType::Floor, true, true, false, true, false, false, 0,
             Currency::Gold, 130,
             LightEmitterSpec{true, 85, ui::rgba(56, 189, 248, 115)},
-            ConsumableSpec{}
+            ConsumableSpec{},
+            2, "Material", "Luz Neon", ui::rgba(0x28, 0x32, 0x46), ui::rgba(0x06, 0xb6, 0xd4)
         },
         FurnitureSpec{
             "stool_wood", "Banqueta de Madeira",
-            "Banqueta redonda 1x1 de madeira maciça para mesas redondas.",
+            "Banqueta redonda 1x1 de madeira com almofada personalizável para mesas redondas.",
             1, 1, PlacementType::Floor, true, true, false, false, false, false, 1,
-            Currency::Points, 80,
+            Currency::Gold, 80,
             LightEmitterSpec{},
-            ConsumableSpec{}
+            ConsumableSpec{},
+            1, "Almofada", "", ui::rgba(0xd6, 0xc7, 0xb2), 0
         },
         FurnitureSpec{
-            "stool_casino", "Banqueta Cassino",
-            "Banqueta 1x1 estofada em couro escuro com tachas douradas.",
+            "stool_casino", "Banqueta Clube Veludo",
+            "Banqueta 1x1 baixa com aro dourado e estofado de veludo na cor que escolher.",
             1, 1, PlacementType::Floor, true, true, false, false, false, false, 1,
-            Currency::Points, 110,
+            Currency::Gold, 110,
             LightEmitterSpec{},
-            ConsumableSpec{}
+            ConsumableSpec{},
+            1, "Estofado", "", ui::rgba(0x10, 0xb9, 0x81), 0
         },
         FurnitureSpec{
-            "stool_neon", "Banqueta Neon",
-            "Banqueta gamer 1x1 com aro neon ciano e estrutura metálica.",
+            "stool_leather", "Banqueta Cassino Couro",
+            "Banqueta 1x1 baixa estofada em couro capitonê com tachas e aro dourados.",
+            1, 1, PlacementType::Floor, true, true, false, false, false, false, 1,
+            Currency::Gold, 120,
+            LightEmitterSpec{},
+            ConsumableSpec{},
+            1, "Couro", "", ui::rgba(0x4a, 0x30, 0x22), 0
+        },
+        FurnitureSpec{
+            "stool_classic", "Banqueta Madeira Clássica",
+            "Banqueta 1x1 de madeira torneada com apoio circular reforçado.",
+            1, 1, PlacementType::Floor, true, true, false, false, false, false, 1,
+            Currency::Gold, 75,
+            LightEmitterSpec{},
+            ConsumableSpec{},
+            1, "Assento", "", ui::rgba(0x6b, 0x47, 0x30), 0
+        },
+        FurnitureSpec{
+            "stool_scandi", "Banqueta Escandinava",
+            "Banqueta 1x1 leve de madeira clara com almofada macia personalizável.",
+            1, 1, PlacementType::Floor, true, true, false, false, false, false, 1,
+            Currency::Gold, 95,
+            LightEmitterSpec{},
+            ConsumableSpec{},
+            1, "Almofada", "", ui::rgba(0xd6, 0xc7, 0xb2), 0
+        },
+        FurnitureSpec{
+            "stool_neon", "Banqueta Neon Aro",
+            "Banqueta gamer 1x1 com apoio circular, material e aro neon personalizáveis.",
             1, 1, PlacementType::Floor, true, true, false, false, false, false, 1,
             Currency::Gold, 60,
             LightEmitterSpec{},
-            ConsumableSpec{}
+            ConsumableSpec{},
+            2, "Material", "Luz Neon", ui::rgba(0x28, 0x32, 0x46), ui::rgba(0x06, 0xb6, 0xd4)
+        },
+        FurnitureSpec{
+            "stool_cyber", "Banqueta Cyber Barra",
+            "Banqueta gamer 1x1 com barra reta, material e faixa neon personalizáveis.",
+            1, 1, PlacementType::Floor, true, true, false, false, false, false, 1,
+            Currency::Gold, 65,
+            LightEmitterSpec{},
+            ConsumableSpec{},
+            2, "Material", "Luz Neon", ui::rgba(0x28, 0x32, 0x46), ui::rgba(0x8b, 0x5c, 0xf6)
+        },
+        FurnitureSpec{
+            "chair_cafe", "Cadeira Café c/ Encosto",
+            "Cadeira 1x1 girável em 4 direções com encosto de ripas e almofada personalizável.",
+            1, 1, PlacementType::Floor, true, true, true, false, false, false, 1,
+            Currency::Gold, 130,
+            LightEmitterSpec{},
+            ConsumableSpec{},
+            1, "Almofada", "", ui::rgba(0xd6, 0xc7, 0xb2), 0
+        },
+        FurnitureSpec{
+            "chair_lounge", "Cadeira Lounge Veludo",
+            "Cadeira 1x1 girável em 4 direções com encosto e assento de veludo personalizáveis.",
+            1, 1, PlacementType::Floor, true, true, true, false, false, false, 1,
+            Currency::Gold, 160,
+            LightEmitterSpec{},
+            ConsumableSpec{},
+            1, "Veludo", "", ui::rgba(0xdc, 0x26, 0x26), 0
+        },
+        FurnitureSpec{
+            "chair_gamer", "Cadeira Gamer Pro",
+            "Cadeira gamer 1x1 girável com rodinhas, material e faixas neon personalizáveis.",
+            1, 1, PlacementType::Floor, true, true, true, false, false, false, 1,
+            Currency::Gold, 95,
+            LightEmitterSpec{},
+            ConsumableSpec{},
+            2, "Material", "Detalhe", ui::rgba(0x1e, 0x29, 0x3b), ui::rgba(0x06, 0xb6, 0xd4)
         },
         FurnitureSpec{
             "game_uno", "Jogo de UM",
             "Kit de cartas UM para mesas redondas. Gire para escolher modo Dinâmico ou 1P-4P fixo.",
             3, 2, PlacementType::Floor, false, true, true, false, true, true, 0,
-            Currency::Points, 180,
+            Currency::Gold, 180,
             LightEmitterSpec{},
             ConsumableSpec{}
         },
@@ -280,7 +341,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "game_poker", "Jogo de Poker",
             "Kit de Texas Hold'em com fichas para mesas redondas. Gire para Dinâmico ou 1P-4P fixo.",
             3, 2, PlacementType::Floor, false, true, true, false, true, true, 0,
-            Currency::Points, 220,
+            Currency::Gold, 220,
             LightEmitterSpec{},
             ConsumableSpec{}
         },
@@ -296,7 +357,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "plant", "Planta Monstera",
             "Planta Monstera em vaso terracota para o chão ou sobre mesas.",
             1, 1, PlacementType::Floor, true, false, false, false, true, false, 0,
-            Currency::Points, 120,
+            Currency::Gold, 120,
             LightEmitterSpec{},
             ConsumableSpec{}
         },
@@ -304,7 +365,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "plant_snake", "Espada-de-São-Jorge",
             "Planta moderna em vaso de cerâmica branca com suporte de madeira.",
             1, 1, PlacementType::Floor, true, false, false, false, true, false, 0,
-            Currency::Points, 150,
+            Currency::Gold, 150,
             LightEmitterSpec{},
             ConsumableSpec{}
         },
@@ -320,7 +381,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "lamp", "Luminária Quente",
             "Abajur aconchegante com luz quente para o ambiente.",
             1, 1, PlacementType::Floor, true, false, false, false, true, false, 0,
-            Currency::Points, 150,
+            Currency::Gold, 150,
             LightEmitterSpec{true, 145, ui::rgba(255, 205, 120, 210)},
             ConsumableSpec{}
         },
@@ -328,7 +389,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "lamp_tripod", "Luminária Tripé",
             "Luminária de chão com tripé de madeira e luz quente aconchegante.",
             1, 1, PlacementType::Floor, true, false, false, false, true, false, 0,
-            Currency::Points, 220,
+            Currency::Gold, 220,
             LightEmitterSpec{true, 155, ui::rgba(255, 200, 125, 215)},
             ConsumableSpec{}
         },
@@ -352,7 +413,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "food_pizza", "Pizza Inteira",
             "Pizza quentinha com 6 fatias para compartilhar no loft.",
             1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
-            Currency::Points, 60,
+            Currency::Gold, 60,
             LightEmitterSpec{},
             ConsumableSpec{true, 6, "food", ui::rgba(245, 158, 11), "uma fatia de pizza"}
         },
@@ -360,7 +421,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "food_cake", "Bolo Festivo",
             "Bolo confeitado com 5 fatias para celebrar conquistas.",
             1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
-            Currency::Points, 75,
+            Currency::Gold, 75,
             LightEmitterSpec{},
             ConsumableSpec{true, 5, "food", ui::rgba(244, 114, 182), "um pedaço de bolo"}
         },
@@ -368,7 +429,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "food_choco", "Chocolates",
             "Caixa de chocolates artesanais com 4 porções.",
             1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
-            Currency::Points, 45,
+            Currency::Gold, 45,
             LightEmitterSpec{},
             ConsumableSpec{true, 4, "food", ui::rgba(120, 53, 15), "um chocolate"}
         },
@@ -376,7 +437,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "food_bread", "Cesta de Pães",
             "Cesta de pães frescos com 4 porções.",
             1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
-            Currency::Points, 40,
+            Currency::Gold, 40,
             LightEmitterSpec{},
             ConsumableSpec{true, 4, "food", ui::rgba(217, 119, 6), "um pão quentinho"}
         },
@@ -384,15 +445,111 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "drink_pack", "Pack Bebidas",
             "Pack de refrigerantes gelados com 5 latas.",
             1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
-            Currency::Points, 50,
+            Currency::Gold, 50,
             LightEmitterSpec{},
             ConsumableSpec{true, 5, "drink", ui::rgba(56, 189, 248), "um refrigerante"}
+        },
+        FurnitureSpec{
+            "drink_soda_cola", "Pack Refri Cola",
+            "Pack com 6 latas de refrigerante cola gelado. Cada uso retira 1 lata do pack.",
+            1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
+            Currency::Gold, 50,
+            LightEmitterSpec{},
+            ConsumableSpec{true, 6, "drink", ui::rgba(220, 38, 38), "um refri cola"}
+        },
+        FurnitureSpec{
+            "drink_soda_orange", "Pack Refri Laranja",
+            "Pack com 6 latas de refrigerante sabor laranja. Cada uso retira 1 lata do pack.",
+            1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
+            Currency::Gold, 50,
+            LightEmitterSpec{},
+            ConsumableSpec{true, 6, "drink", ui::rgba(249, 115, 22), "um refri laranja"}
+        },
+        FurnitureSpec{
+            "drink_soda_lime", "Pack Refri Limão",
+            "Pack com 6 latas de refrigerante sabor limão. Cada uso retira 1 lata do pack.",
+            1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
+            Currency::Gold, 50,
+            LightEmitterSpec{},
+            ConsumableSpec{true, 6, "drink", ui::rgba(34, 197, 94), "um refri limão"}
+        },
+        FurnitureSpec{
+            "drink_soda_blue", "Pack Refri Cola Azul",
+            "Pack com 6 latas de refrigerante cola azul. Cada uso retira 1 lata do pack.",
+            1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
+            Currency::Gold, 50,
+            LightEmitterSpec{},
+            ConsumableSpec{true, 6, "drink", ui::rgba(37, 99, 235), "um refri cola azul"}
+        },
+        FurnitureSpec{
+            "drink_juice_orange", "Pack Suco Laranja",
+            "Pack com 6 caixinhas de suco de laranja com canudinho.",
+            1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
+            Currency::Gold, 50,
+            LightEmitterSpec{},
+            ConsumableSpec{true, 6, "drink", ui::rgba(245, 158, 11), "um suco de laranja"}
+        },
+        FurnitureSpec{
+            "drink_juice_grape", "Pack Suco Uva",
+            "Pack com 6 caixinhas de suco de uva com canudinho.",
+            1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
+            Currency::Gold, 50,
+            LightEmitterSpec{},
+            ConsumableSpec{true, 6, "drink", ui::rgba(147, 51, 234), "um suco de uva"}
+        },
+        FurnitureSpec{
+            "drink_juice_strawberry", "Pack Suco Morango",
+            "Pack com 6 caixinhas de suco de morango com canudinho.",
+            1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
+            Currency::Gold, 50,
+            LightEmitterSpec{},
+            ConsumableSpec{true, 6, "drink", ui::rgba(244, 63, 94), "um suco de morango"}
+        },
+        FurnitureSpec{
+            "drink_juice_tropical", "Pack Suco Tropical",
+            "Pack com 6 caixinhas de suco tropical com canudinho.",
+            1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
+            Currency::Gold, 50,
+            LightEmitterSpec{},
+            ConsumableSpec{true, 6, "drink", ui::rgba(250, 204, 21), "um suco tropical"}
+        },
+        FurnitureSpec{
+            "drink_energy_neon", "Pack Energético Neon",
+            "Pack com 6 latas de energético neon. Cada uso retira 1 lata do pack.",
+            1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
+            Currency::Gold, 50,
+            LightEmitterSpec{},
+            ConsumableSpec{true, 6, "drink", ui::rgba(74, 222, 128), "um energético neon"}
+        },
+        FurnitureSpec{
+            "drink_energy_silver", "Pack Energético Prata",
+            "Pack com 6 latas de energético prata. Cada uso retira 1 lata do pack.",
+            1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
+            Currency::Gold, 50,
+            LightEmitterSpec{},
+            ConsumableSpec{true, 6, "drink", ui::rgba(56, 189, 248), "um energético prata"}
+        },
+        FurnitureSpec{
+            "drink_energy_volt", "Pack Energético Volt",
+            "Pack com 6 latas de energético volt. Cada uso retira 1 lata do pack.",
+            1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
+            Currency::Gold, 50,
+            LightEmitterSpec{},
+            ConsumableSpec{true, 6, "drink", ui::rgba(99, 102, 241), "um energético volt"}
+        },
+        FurnitureSpec{
+            "drink_energy_blaze", "Pack Energético Blaze",
+            "Pack com 6 latas de energético blaze. Cada uso retira 1 lata do pack.",
+            1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
+            Currency::Gold, 50,
+            LightEmitterSpec{},
+            ConsumableSpec{true, 6, "drink", ui::rgba(239, 68, 68), "um energético blaze"}
         },
         FurnitureSpec{
             "rug_blue", "Tapete Lounge Azul",
             "Tapete amplo azul (8x5 grids) para compor a área de estar.",
             8, 5, PlacementType::Rug, false, false, false, false, false, false, 0,
-            Currency::Points, 220,
+            Currency::Gold, 220,
             LightEmitterSpec{},
             ConsumableSpec{}
         },
@@ -408,7 +565,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "window_city", "Janela Skyline",
             "Janela panorâmica com vista noturna da cidade.",
             3, 2, PlacementType::Window, false, false, false, false, false, false, 0,
-            Currency::Points, 300,
+            Currency::Gold, 300,
             LightEmitterSpec{true, 105, ui::rgba(125, 211, 252, 110)},
             ConsumableSpec{}
         },
@@ -478,10 +635,10 @@ SeatWorldPos sofaSeatWorldPos(const PlacedItem& sofaItem, int slotIdx) {
 
 const std::vector<SurfaceOptionSpec>& floorPatternsCatalog() {
     static const std::vector<SurfaceOptionSpec> kFloors = {
-        SurfaceOptionSpec{"planks", "floor", "Tábuas de Madeira", "Piso clássico de tábuas corridas.", Currency::Points, 0, true},
-        SurfaceOptionSpec{"herringbone", "floor", "Espinha de Peixe", "Assoalho em padrão espinha de peixe.", Currency::Points, 0, true},
-        SurfaceOptionSpec{"checker", "floor", "Xadrez Clássico", "Piso quadriculado estilo arcade.", Currency::Points, 250, false},
-        SurfaceOptionSpec{"tatami", "floor", "Tatame Zen", "Esteiras de tatame trançado.", Currency::Points, 300, false},
+        SurfaceOptionSpec{"planks", "floor", "Tábuas de Madeira", "Piso clássico de tábuas corridas.", Currency::Gold, 0, true},
+        SurfaceOptionSpec{"herringbone", "floor", "Espinha de Peixe", "Assoalho em padrão espinha de peixe.", Currency::Gold, 0, true},
+        SurfaceOptionSpec{"checker", "floor", "Xadrez Clássico", "Piso quadriculado estilo arcade.", Currency::Gold, 250, false},
+        SurfaceOptionSpec{"tatami", "floor", "Tatame Zen", "Esteiras de tatame trançado.", Currency::Gold, 300, false},
         SurfaceOptionSpec{"slate", "floor", "Ardósia Escura", "Pedra de ardósia elegante e minimalista.", Currency::Gold, 120, false}
     };
     return kFloors;
@@ -489,10 +646,10 @@ const std::vector<SurfaceOptionSpec>& floorPatternsCatalog() {
 
 const std::vector<SurfaceOptionSpec>& wallPatternsCatalog() {
     static const std::vector<SurfaceOptionSpec> kWalls = {
-        SurfaceOptionSpec{"solid", "wall", "Pintura Lisa", "Acabamento liso e uniforme.", Currency::Points, 0, true},
-        SurfaceOptionSpec{"brick", "wall", "Tijolinho", "Parede rústica de tijolos aparentes.", Currency::Points, 0, true},
-        SurfaceOptionSpec{"woodSlat", "wall", "Ripado de Madeira", "Painel acústico de ripas de madeira.", Currency::Points, 250, false},
-        SurfaceOptionSpec{"stripes", "wall", "Listras Verticais", "Papel de parede listrado moderno.", Currency::Points, 200, false},
+        SurfaceOptionSpec{"solid", "wall", "Pintura Lisa", "Acabamento liso e uniforme.", Currency::Gold, 0, true},
+        SurfaceOptionSpec{"brick", "wall", "Tijolinho", "Parede rústica de tijolos aparentes.", Currency::Gold, 0, true},
+        SurfaceOptionSpec{"woodSlat", "wall", "Ripado de Madeira", "Painel acústico de ripas de madeira.", Currency::Gold, 250, false},
+        SurfaceOptionSpec{"stripes", "wall", "Listras Verticais", "Papel de parede listrado moderno.", Currency::Gold, 200, false},
         SurfaceOptionSpec{"cyberGrid", "wall", "Grade Cyber", "Parede futurista com grade luminosa.", Currency::Gold, 150, false}
     };
     return kWalls;
@@ -500,9 +657,9 @@ const std::vector<SurfaceOptionSpec>& wallPatternsCatalog() {
 
 const std::vector<SurfaceOptionSpec>& windowDecorsCatalog() {
     static const std::vector<SurfaceOptionSpec> kDecors = {
-        SurfaceOptionSpec{"none", "winDecor", "Sem Cortina", "Moldura limpa sem adornos.", Currency::Points, 0, true},
-        SurfaceOptionSpec{"curtains", "winDecor", "Cortinas", "Cortinas laterais de tecido suave.", Currency::Points, 0, true},
-        SurfaceOptionSpec{"blinds", "winDecor", "Persianas", "Persianas horizontais ajustáveis.", Currency::Points, 180, false},
+        SurfaceOptionSpec{"none", "winDecor", "Sem Cortina", "Moldura limpa sem adornos.", Currency::Gold, 0, true},
+        SurfaceOptionSpec{"curtains", "winDecor", "Cortinas", "Cortinas laterais de tecido suave.", Currency::Gold, 0, true},
+        SurfaceOptionSpec{"blinds", "winDecor", "Persianas", "Persianas horizontais ajustáveis.", Currency::Gold, 180, false},
         SurfaceOptionSpec{"fairy", "winDecor", "Pisca-Pisca Lo-Fi", "Luzes decorativas ao redor das janelas.", Currency::Gold, 90, false}
     };
     return kDecors;
@@ -552,55 +709,147 @@ std::string formatRgbHexKey(ui::Color c) {
     return std::string(buf);
 }
 
+ui::Color parseRgbHexColor(const std::string& hex) {
+    if (hex.size() != 7 || hex[0] != '#') return 0;
+    auto hexVal = [](char ch) -> int {
+        if (ch >= '0' && ch <= '9') return ch - '0';
+        if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
+        if (ch >= 'A' && ch <= 'F') return 10 + (ch - 'A');
+        return -1;
+    };
+    int vals[6];
+    for (int i = 0; i < 6; ++i) {
+        vals[i] = hexVal(hex[static_cast<size_t>(i + 1)]);
+        if (vals[i] < 0) return 0;
+    }
+    const uint8_t r = static_cast<uint8_t>((vals[0] << 4) | vals[1]);
+    const uint8_t g = static_cast<uint8_t>((vals[2] << 4) | vals[3]);
+    const uint8_t b = static_cast<uint8_t>((vals[4] << 4) | vals[5]);
+    return ui::rgba(r, g, b, 255);
+}
+
+std::string encodeFurnitureVariantKey(const std::string& catalogId, ui::Color primaryColor,
+                                      ui::Color secondaryColor, int usesLeft) {
+    const FurnitureSpec* spec = findFurnitureSpec(catalogId);
+    const bool hasUses = spec && spec->consumable.enabled &&
+                         usesLeft >= 0 && usesLeft < spec->consumable.maxUses;
+
+    std::string suffix;
+    if (primaryColor != 0 || secondaryColor != 0) {
+        if (secondaryColor == 0) {
+            suffix = formatRgbHexKey(primaryColor);
+        } else {
+            const std::string p1 = (primaryColor != 0) ? formatRgbHexKey(primaryColor) : "-";
+            const std::string p2 = formatRgbHexKey(secondaryColor);
+            suffix = p1 + ":" + p2;
+        }
+    }
+    if (hasUses) {
+        if (!suffix.empty()) suffix += ":";
+        suffix += "u" + std::to_string(usesLeft);
+    }
+    if (suffix.empty()) return catalogId;
+    return catalogId + "@" + suffix;
+}
+
+bool decodeFurnitureVariantKey(const std::string& key, std::string& outCatalogId,
+                               ui::Color& outPrimaryColor, ui::Color& outSecondaryColor,
+                               int* outUsesLeft) {
+    outPrimaryColor = 0;
+    outSecondaryColor = 0;
+    if (outUsesLeft) *outUsesLeft = -1;
+    const size_t atPos = key.find('@');
+    if (atPos == std::string::npos) {
+        outCatalogId = key;
+        return !outCatalogId.empty();
+    }
+    outCatalogId = key.substr(0, atPos);
+    const std::string rest = key.substr(atPos + 1);
+    int colorSlot = 0;
+    size_t start = 0;
+    while (start <= rest.size()) {
+        const size_t colonPos = rest.find(':', start);
+        const std::string tok = (colonPos == std::string::npos)
+                                    ? rest.substr(start)
+                                    : rest.substr(start, colonPos - start);
+        int parsedUses = -1;
+        if (tok.size() >= 2 && tok[0] == 'u' &&
+            parseNonNegInt(std::string_view(tok).substr(1), parsedUses)) {
+            if (outUsesLeft) *outUsesLeft = parsedUses;
+        } else {
+            if (colorSlot == 0) {
+                if (!tok.empty() && tok != "-") outPrimaryColor = parseRgbHexColor(tok);
+            } else if (colorSlot == 1) {
+                if (!tok.empty() && tok != "-") outSecondaryColor = parseRgbHexColor(tok);
+            }
+            ++colorSlot;
+        }
+        if (colonPos == std::string::npos) break;
+        start = colonPos + 1;
+    }
+    return !outCatalogId.empty();
+}
+
+int furnitureCustomColorPrice(const FurnitureSpec& spec, ui::Color primaryColor, ui::Color secondaryColor) {
+    if (spec.colorChannels <= 0 || spec.price <= 0) return spec.price;
+    const bool custom1 = (primaryColor != 0 && !LoftMap::isStandardOutfitPresetColor(primaryColor));
+    const bool custom2 = (spec.colorChannels >= 2 && secondaryColor != 0 &&
+                          !LoftMap::isStandardOutfitPresetColor(secondaryColor));
+    if (custom1 || custom2) {
+        return spec.price + std::max(1, spec.price / 2);
+    }
+    return spec.price;
+}
+
 const std::vector<AvatarOptionSpec>& avatarOptionsCatalog() {
     static const std::vector<AvatarOptionSpec> kOptions = {
         // Hair
-        AvatarOptionSpec{"short", "hair", "Curto", "Corte clássico curto.", Currency::Points, 0, true},
-        AvatarOptionSpec{"spiky", "hair", "Espetado", "Cabelo arrepiado estilo anime.", Currency::Points, 0, true},
-        AvatarOptionSpec{"bob", "hair", "Chanel", "Corte médio arredondado.", Currency::Points, 0, true},
-        AvatarOptionSpec{"bald", "hair", "Careca", "Visual totalmente raspado.", Currency::Points, 0, true},
-        AvatarOptionSpec{"long", "hair", "Longo", "Cabelo comprido solto.", Currency::Points, 180, false},
+        AvatarOptionSpec{"short", "hair", "Curto", "Corte clássico curto.", Currency::Gold, 0, true},
+        AvatarOptionSpec{"spiky", "hair", "Espetado", "Cabelo arrepiado estilo anime.", Currency::Gold, 0, true},
+        AvatarOptionSpec{"bob", "hair", "Chanel", "Corte médio arredondado.", Currency::Gold, 0, true},
+        AvatarOptionSpec{"bald", "hair", "Careca", "Visual totalmente raspado.", Currency::Gold, 0, true},
+        AvatarOptionSpec{"long", "hair", "Longo", "Cabelo comprido solto.", Currency::Gold, 180, false},
         AvatarOptionSpec{"ponytail", "hair", "Rabo de Cavalo", "Cabelo preso atrás.", Currency::Gold, 90, false},
         // Eyes (pure eye & brow expressions — completely separate from Mouths & Accessories!)
-        AvatarOptionSpec{"classic", "eye", "Clássico", "Olhos expressivos estilo arte conceitual.", Currency::Points, 0, true},
-        AvatarOptionSpec{"wide", "eye", "Aberto", "Olhos grandes e brilhantes.", Currency::Points, 0, true},
-        AvatarOptionSpec{"determined", "eye", "Determinado", "Olhar focado de competidor.", Currency::Points, 120, false},
-        AvatarOptionSpec{"relaxed", "eye", "Relaxado", "Olhar tranquilo e descontraído.", Currency::Points, 0, true},
-        AvatarOptionSpec{"happy", "eye", "Alegre", "Olhos sorrindo com bochechas rosadas.", Currency::Points, 0, true},
+        AvatarOptionSpec{"classic", "eye", "Clássico", "Olhos expressivos estilo arte conceitual.", Currency::Gold, 0, true},
+        AvatarOptionSpec{"wide", "eye", "Aberto", "Olhos grandes e brilhantes.", Currency::Gold, 0, true},
+        AvatarOptionSpec{"determined", "eye", "Determinado", "Olhar focado de competidor.", Currency::Gold, 120, false},
+        AvatarOptionSpec{"relaxed", "eye", "Relaxado", "Olhar tranquilo e descontraído.", Currency::Gold, 0, true},
+        AvatarOptionSpec{"happy", "eye", "Alegre", "Olhos sorrindo com bochechas rosadas.", Currency::Gold, 0, true},
         // Mouths (independent layer combinable with ANY eye style!)
-        AvatarOptionSpec{"calm", "mouth", "Calma", "Expressão serena padrão.", Currency::Points, 0, true},
-        AvatarOptionSpec{"smile", "mouth", "Sorriso", "Sorriso leve e amigável.", Currency::Points, 0, true},
-        AvatarOptionSpec{"happy", "mouth", "Alegre", "Sorriso aberto animado.", Currency::Points, 0, true},
-        AvatarOptionSpec{"smirk", "mouth", "Confiante", "Meio sorriso estiloso.", Currency::Points, 0, true},
-        AvatarOptionSpec{"surprised", "mouth", "Surpreso", "Expressão curiosa em 'o'.", Currency::Points, 0, true},
+        AvatarOptionSpec{"calm", "mouth", "Calma", "Expressão serena padrão.", Currency::Gold, 0, true},
+        AvatarOptionSpec{"smile", "mouth", "Sorriso", "Sorriso leve e amigável.", Currency::Gold, 0, true},
+        AvatarOptionSpec{"happy", "mouth", "Alegre", "Sorriso aberto animado.", Currency::Gold, 0, true},
+        AvatarOptionSpec{"smirk", "mouth", "Confiante", "Meio sorriso estiloso.", Currency::Gold, 0, true},
+        AvatarOptionSpec{"surprised", "mouth", "Surpreso", "Expressão curiosa em 'o'.", Currency::Gold, 0, true},
         // Outfits (Hoodie is 100% free in ALL colors; all other outfits are purchased per color, or All-Colors HSL bundle at 50% off!)
-        AvatarOptionSpec{"none", "outfit", "Regata", "Visual básico sem sobreposição.", Currency::Points, 0, true},
-        AvatarOptionSpec{"hoodie", "outfit", "Moletom", "Moletom grátis em todas as cores.", Currency::Points, 0, true},
-        AvatarOptionSpec{"tee", "outfit", "Camiseta", "Camiseta casual vendida por cor.", Currency::Points, 80, false},
-        AvatarOptionSpec{"jacket", "outfit", "Jaqueta", "Jaqueta urbana vendida por cor.", Currency::Points, 150, false},
-        AvatarOptionSpec{"dress", "outfit", "Vestido", "Vestido casual vendido por cor.", Currency::Points, 140, false},
+        AvatarOptionSpec{"none", "outfit", "Regata", "Visual básico sem sobreposição.", Currency::Gold, 0, true},
+        AvatarOptionSpec{"hoodie", "outfit", "Moletom", "Moletom grátis em todas as cores.", Currency::Gold, 0, true},
+        AvatarOptionSpec{"tee", "outfit", "Camiseta", "Camiseta casual vendida por cor.", Currency::Gold, 80, false},
+        AvatarOptionSpec{"jacket", "outfit", "Jaqueta", "Jaqueta urbana vendida por cor.", Currency::Gold, 150, false},
+        AvatarOptionSpec{"dress", "outfit", "Vestido", "Vestido casual vendido por cor.", Currency::Gold, 140, false},
         AvatarOptionSpec{"cyber", "outfit", "Traje Cyber", "Uniforme futurista vendido por cor.", Currency::Gold, 60, false},
         AvatarOptionSpec{"kimono", "outfit", "Kimono", "Kimono tradicional vendido por cor.", Currency::Gold, 70, false},
         // Pants / Bottoms
-        AvatarOptionSpec{"none", "pants", "Padrão", "Short básico da base.", Currency::Points, 0, true},
-        AvatarOptionSpec{"jeans", "pants", "Jeans", "Calça jeans casual.", Currency::Points, 0, true},
-        AvatarOptionSpec{"shorts", "pants", "Shorts", "Bermuda confortável.", Currency::Points, 0, true},
-        AvatarOptionSpec{"skirt", "pants", "Saia", "Saia estilosa.", Currency::Points, 140, false},
-        AvatarOptionSpec{"cargo", "pants", "Cargo", "Calça cargo urbana.", Currency::Points, 160, false},
+        AvatarOptionSpec{"none", "pants", "Padrão", "Short básico da base.", Currency::Gold, 0, true},
+        AvatarOptionSpec{"jeans", "pants", "Jeans", "Calça jeans casual.", Currency::Gold, 0, true},
+        AvatarOptionSpec{"shorts", "pants", "Shorts", "Bermuda confortável.", Currency::Gold, 0, true},
+        AvatarOptionSpec{"skirt", "pants", "Saia", "Saia estilosa.", Currency::Gold, 140, false},
+        AvatarOptionSpec{"cargo", "pants", "Cargo", "Calça cargo urbana.", Currency::Gold, 160, false},
         // Shoes
-        AvatarOptionSpec{"none", "shoe", "Descalço", "Sem calçado.", Currency::Points, 0, true},
-        AvatarOptionSpec{"sneakers", "shoe", "Tênis", "Tênis esportivo casual.", Currency::Points, 0, true},
-        AvatarOptionSpec{"highTops", "shoe", "Cano Alto", "Tênis retrô de cano alto.", Currency::Points, 150, false},
+        AvatarOptionSpec{"none", "shoe", "Descalço", "Sem calçado.", Currency::Gold, 0, true},
+        AvatarOptionSpec{"sneakers", "shoe", "Tênis", "Tênis esportivo casual.", Currency::Gold, 0, true},
+        AvatarOptionSpec{"highTops", "shoe", "Cano Alto", "Tênis retrô de cano alto.", Currency::Gold, 150, false},
         AvatarOptionSpec{"boots", "shoe", "Botas", "Botas robustas estilosas.", Currency::Gold, 75, false},
         // Accessories (100% independent layer — Glasses, Headset, Cap)
-        AvatarOptionSpec{"none", "accessory", "Nenhum", "Sem acessório.", Currency::Points, 0, true},
+        AvatarOptionSpec{"none", "accessory", "Nenhum", "Sem acessório.", Currency::Gold, 0, true},
         AvatarOptionSpec{"glasses", "accessory", "Óculos", "Armação gamer estilosa.", Currency::Gold, 80, false},
-        AvatarOptionSpec{"headset", "accessory", "Headset", "Headset gamer com LED.", Currency::Points, 0, true},
-        AvatarOptionSpec{"cap", "accessory", "Boné", "Boné casual estiloso.", Currency::Points, 150, false},
+        AvatarOptionSpec{"headset", "accessory", "Headset", "Headset gamer com LED.", Currency::Gold, 0, true},
+        AvatarOptionSpec{"cap", "accessory", "Boné", "Boné casual estiloso.", Currency::Gold, 150, false},
         // Emotes
-        AvatarOptionSpec{"wave", "emote", "Acenar", "Acena amigavelmente para os amigos.", Currency::Points, 0, true},
-        AvatarOptionSpec{"heart", "emote", "Coração", "Mostra um coração flutuante.", Currency::Points, 0, true},
-        AvatarOptionSpec{"dance", "emote", "Dançar", "Passinhos animados de comemoração.", Currency::Points, 200, false},
+        AvatarOptionSpec{"wave", "emote", "Acenar", "Acena amigavelmente para os amigos.", Currency::Gold, 0, true},
+        AvatarOptionSpec{"heart", "emote", "Coração", "Mostra um coração flutuante.", Currency::Gold, 0, true},
+        AvatarOptionSpec{"dance", "emote", "Dançar", "Passinhos animados de comemoração.", Currency::Gold, 200, false},
         AvatarOptionSpec{"cool", "emote", "Estiloso", "Pose confiante com brilho.", Currency::Gold, 80, false}
     };
     return kOptions;
@@ -695,6 +944,8 @@ void LoftMap::resetDefault() {
     placedItems_.push_back(PlacedItem{"item_20", "game_uno", 9, 8, 0, true, "item_12", -1});
     placedItems_.push_back(PlacedItem{"item_21", "stool_wood", 8, 8, 0, false, "", -1});
     placedItems_.push_back(PlacedItem{"item_22", "stool_wood", 12, 8, 0, false, "", -1});
+    placedItems_.push_back(PlacedItem{"item_23", "stool_wood", 10, 7, 0, false, "", -1});
+    placedItems_.push_back(PlacedItem{"item_24", "stool_wood", 10, 10, 0, false, "", -1});
     placedItems_.push_back(PlacedItem{"item_13", "counter", 17, 7, 0, false, "", -1});
     placedItems_.push_back(PlacedItem{"item_14", "food_pizza", 18, 7, 0, true, "item_13", 6});
     placedItems_.push_back(PlacedItem{"item_15", "food_cake", 19, 7, 0, true, "item_13", 5});
@@ -923,9 +1174,17 @@ PlacementResult LoftMap::canPlaceItem(const std::string& catalogId, int tx, int 
     return {true, false, ""};
 }
 
-bool LoftMap::placeFromInventory(const std::string& catalogId, int tx, int ty, int rot,
+bool LoftMap::placeFromInventory(const std::string& inventoryKey, int tx, int ty, int rot,
                                  float avatarWorldX, float avatarWorldY) {
-    if (inventoryCount(catalogId) <= 0) return false;
+    if (inventoryCount(inventoryKey) <= 0) return false;
+
+    std::string catalogId;
+    ui::Color primaryColor = 0;
+    ui::Color secondaryColor = 0;
+    int decodedUsesLeft = -1;
+    if (!decodeFurnitureVariantKey(inventoryKey, catalogId, primaryColor, secondaryColor, &decodedUsesLeft)) {
+        return false;
+    }
 
     const PlacementResult res = canPlaceItem(catalogId, tx, ty, rot, avatarWorldX, avatarWorldY);
     if (!res.ok) return false;
@@ -938,7 +1197,7 @@ bool LoftMap::placeFromInventory(const std::string& catalogId, int tx, int ty, i
         uid = "item_" + std::to_string(nextUidCounter_++);
     } while (findPlacedByUid(uid) != nullptr);
 
-    addInventory(catalogId, -1);
+    addInventory(inventoryKey, -1);
 
     PlacedItem item;
     item.uid = std::move(uid);
@@ -967,7 +1226,15 @@ bool LoftMap::placeFromInventory(const std::string& catalogId, int tx, int ty, i
             }
         }
     }
-    item.usesLeft = spec->consumable.enabled ? spec->consumable.maxUses : (isWallTvId(catalogId) ? 0 : -1);
+    if (spec->consumable.enabled) {
+        item.usesLeft = (decodedUsesLeft >= 0)
+                            ? std::min(decodedUsesLeft, spec->consumable.maxUses)
+                            : spec->consumable.maxUses;
+    } else {
+        item.usesLeft = isWallTvId(catalogId) ? 0 : -1;
+    }
+    item.primaryColor = primaryColor;
+    item.secondaryColor = secondaryColor;
 
     placedItems_.push_back(std::move(item));
     rebuildColliders();
@@ -979,12 +1246,16 @@ bool LoftMap::removePlacedToInventory(const std::string& uid) {
                                  [&](const PlacedItem& item) { return item.uid == uid; });
     if (targetIt == placedItems_.end()) return false;
 
-    std::vector<std::string> returnedCatalogIds;
-    returnedCatalogIds.push_back(targetIt->catalogId);
+    std::vector<std::string> returnedInventoryKeys;
+    returnedInventoryKeys.push_back(
+        encodeFurnitureVariantKey(targetIt->catalogId, targetIt->primaryColor,
+                                  targetIt->secondaryColor, targetIt->usesLeft));
 
     for (const auto& item : placedItems_) {
         if (item.onSurface && item.parentUid == uid) {
-            returnedCatalogIds.push_back(item.catalogId);
+            returnedInventoryKeys.push_back(
+                encodeFurnitureVariantKey(item.catalogId, item.primaryColor,
+                                          item.secondaryColor, item.usesLeft));
         }
     }
 
@@ -995,8 +1266,8 @@ bool LoftMap::removePlacedToInventory(const std::string& uid) {
                        }),
         placedItems_.end());
 
-    for (const auto& catalogId : returnedCatalogIds) {
-        addInventory(catalogId, 1);
+    for (const auto& invKey : returnedInventoryKeys) {
+        addInventory(invKey, 1);
     }
 
     rebuildColliders();
@@ -1211,24 +1482,66 @@ void LoftMap::unlockOutfitAllColors(const std::string& outfitId) {
     unlockedKeys_.insert("outfit:" + outfitId + ":all");
 }
 
-void LoftMap::awardPlaytimeSeconds(int seconds, const std::string& gameName) {
-    if (seconds <= 0) return;
-    const int prevMinutes = wallet_.totalPlaySeconds / 60;
-    wallet_.totalPlaySeconds += seconds;
-    const int newMinutes = wallet_.totalPlaySeconds / 60;
-    const int earnedMinutes = newMinutes - prevMinutes;
-    if (earnedMinutes <= 0) return;
-
-    const int earnedPoints = earnedMinutes * kPointsPerMinute;
-    wallet_.points += earnedPoints;
+bool LoftMap::awardMinigameWinGold(int amount, const std::string& gameName) {
+    if (amount <= 0) return false;
+    const int64_t nextGold = static_cast<int64_t>(wallet_.gold) + static_cast<int64_t>(amount);
+    wallet_.gold = static_cast<int>(std::min<int64_t>(nextGold, std::numeric_limits<int>::max()));
 
     TransactionRecord tx;
     tx.date = todayDateString();
-    tx.description = "Tempo de jogo: " + (gameName.empty() ? std::string("PSBox") : gameName) +
-                     " (" + std::to_string(earnedMinutes) + " min)";
-    tx.delta = earnedPoints;
-    tx.currency = Currency::Points;
+    tx.description = "Vitoria em minigame: " + (gameName.empty() ? std::string("Minigame") : gameName);
+    tx.delta = amount;
+    tx.currency = Currency::Gold;
     wallet_.transactions.push_back(std::move(tx));
+    constexpr size_t kMaxTransactions = 100;
+    if (wallet_.transactions.size() > kMaxTransactions) {
+        wallet_.transactions.erase(
+            wallet_.transactions.begin(),
+            wallet_.transactions.begin() + static_cast<std::ptrdiff_t>(wallet_.transactions.size() - kMaxTransactions));
+    }
+    return true;
+}
+
+bool LoftMap::recordActiveUsageSeconds(int seconds, const std::string& activityName, int* outGoldEarned) {
+    if (outGoldEarned) *outGoldEarned = 0;
+    if (seconds <= 0) return false;
+    const int prevMinutes = wallet_.totalPlaySeconds / 60;
+    const int64_t nextSec = static_cast<int64_t>(wallet_.totalPlaySeconds) + static_cast<int64_t>(seconds);
+    wallet_.totalPlaySeconds = static_cast<int>(std::min<int64_t>(nextSec, std::numeric_limits<int>::max()));
+    const int newMinutes = wallet_.totalPlaySeconds / 60;
+    const int earnedMinutes = newMinutes - prevMinutes;
+    if (earnedMinutes <= 0) return false;
+
+    const int64_t earnedGold64 = static_cast<int64_t>(earnedMinutes) * static_cast<int64_t>(kGoldPerMinute);
+    const int earnedGold = static_cast<int>(std::min<int64_t>(earnedGold64, std::numeric_limits<int>::max()));
+    const int64_t nextGold = static_cast<int64_t>(wallet_.gold) + static_cast<int64_t>(earnedGold);
+    wallet_.gold = static_cast<int>(std::min<int64_t>(nextGold, std::numeric_limits<int>::max()));
+    if (outGoldEarned) *outGoldEarned = earnedGold;
+
+    TransactionRecord tx;
+    tx.date = todayDateString();
+    tx.description = "Uso ativo: " + (activityName.empty() ? std::string("PSBox") : activityName) +
+                     " (" + std::to_string(earnedMinutes) + " min)";
+    tx.delta = earnedGold;
+    tx.currency = Currency::Gold;
+    wallet_.transactions.push_back(std::move(tx));
+    constexpr size_t kMaxTransactions = 100;
+    if (wallet_.transactions.size() > kMaxTransactions) {
+        wallet_.transactions.erase(
+            wallet_.transactions.begin(),
+            wallet_.transactions.begin() + static_cast<std::ptrdiff_t>(wallet_.transactions.size() - kMaxTransactions));
+    }
+    return true;
+}
+
+bool LoftMap::addActiveUsageMinutes(int minutes, const std::string& activityName, int* outGoldEarned) {
+    if (minutes <= 0) {
+        if (outGoldEarned) *outGoldEarned = 0;
+        return false;
+    }
+    const int clampedSec = static_cast<int>(std::min<int64_t>(
+        static_cast<int64_t>(minutes) * 60, std::numeric_limits<int>::max()));
+    return recordActiveUsageSeconds(clampedSec, activityName, outGoldEarned);
 }
 
 std::vector<CartEntry> LoftMap::unownedInRoomStyle(const RoomStyle& draft) const {
@@ -1291,32 +1604,25 @@ std::vector<CartEntry> LoftMap::unownedInAvatarConfig(const AvatarConfig& draft)
 }
 
 bool LoftMap::checkoutCart(const std::vector<CartEntry>& cart) {
-    int totalPoints = 0;
-    int totalGold = 0;
+    int64_t totalGold = 0;
 
     for (const auto& entry : cart) {
         if (entry.qty <= 0) continue;
         if (entry.unitPrice < 0) return false;
-        const int cost = entry.unitPrice * entry.qty;
-        if (entry.currency == Currency::Gold) {
-            totalGold += cost;
-        } else {
-            totalPoints += cost;
-        }
+        totalGold += static_cast<int64_t>(entry.unitPrice) * static_cast<int64_t>(entry.qty);
     }
 
-    if (totalPoints > wallet_.points || totalGold > wallet_.gold) {
+    if (totalGold > static_cast<int64_t>(wallet_.gold)) {
         return false;
     }
 
-    wallet_.points -= totalPoints;
-    wallet_.gold -= totalGold;
+    wallet_.gold -= static_cast<int>(totalGold);
 
     const std::string today = todayDateString();
     for (const auto& entry : cart) {
         if (entry.qty <= 0) continue;
         if (entry.kind == "furn") {
-            addInventory(entry.id, entry.qty);
+            addInventory(encodeFurnitureVariantKey(entry.id, entry.primaryColor, entry.secondaryColor), entry.qty);
         } else if (entry.kind == "outfit_color") {
             unlockedKeys_.insert("outfit:" + entry.id);
         } else if (entry.kind == "outfit_all") {
@@ -1332,7 +1638,7 @@ bool LoftMap::checkoutCart(const std::vector<CartEntry>& cart) {
             tx.description += " x" + std::to_string(entry.qty);
         }
         tx.delta = -(entry.unitPrice * entry.qty);
-        tx.currency = entry.currency;
+        tx.currency = Currency::Gold;
         wallet_.transactions.push_back(std::move(tx));
     }
 
@@ -1352,6 +1658,81 @@ void LoftMap::addInventory(const std::string& catalogId, int delta) {
     } else {
         inventory_[catalogId] = next;
     }
+}
+
+int LoftMap::inventoryTotalCountForCatalog(const std::string& catalogId) const {
+    if (catalogId.empty()) return 0;
+    int total = 0;
+    std::string baseId;
+    ui::Color c1 = 0, c2 = 0;
+    for (const auto& [key, qty] : inventory_) {
+        if (qty <= 0) continue;
+        if (decodeFurnitureVariantKey(key, baseId, c1, c2) && baseId == catalogId) {
+            total += qty;
+        }
+    }
+    return total;
+}
+
+int LoftMap::sellRefundForInventoryKey(const std::string& key) const {
+    if (key.empty()) return 0;
+    std::string catalogId;
+    ui::Color c1 = 0, c2 = 0;
+    int usesLeft = -1;
+    if (!decodeFurnitureVariantKey(key, catalogId, c1, c2, &usesLeft)) {
+        return 0;
+    }
+    const FurnitureSpec* spec = findFurnitureSpec(catalogId);
+    if (!spec) return 0;
+
+    const int purchasePrice = furnitureCustomColorPrice(*spec, c1, c2);
+    if (purchasePrice <= 0) {
+        return 0; // Free / 0-price items cannot be sold for Gold
+    }
+
+    if (spec->consumable.enabled && spec->consumable.maxUses > 0) {
+        if (usesLeft == 0) return 0; // Empty pack cannot be sold
+        const int effUses = (usesLeft > 0) ? std::min(usesLeft, spec->consumable.maxUses)
+                                           : spec->consumable.maxUses;
+        const int64_t num = static_cast<int64_t>(purchasePrice) * static_cast<int64_t>(effUses);
+        const int64_t den = static_cast<int64_t>(2) * static_cast<int64_t>(spec->consumable.maxUses);
+        return std::max(1, static_cast<int>(num / den));
+    }
+
+    return std::max(1, purchasePrice / 2);
+}
+
+bool LoftMap::sellInventoryItem(const std::string& key, int& outGoldEarned) {
+    outGoldEarned = 0;
+    if (inventoryCount(key) <= 0) return false;
+
+    const int refund = sellRefundForInventoryKey(key);
+    if (refund <= 0) return false;
+
+    addInventory(key, -1);
+
+    const int64_t nextGold = static_cast<int64_t>(wallet_.gold) + static_cast<int64_t>(refund);
+    wallet_.gold = static_cast<int>(std::min<int64_t>(nextGold, std::numeric_limits<int>::max()));
+    outGoldEarned = refund;
+
+    std::string catalogId;
+    ui::Color c1 = 0, c2 = 0;
+    decodeFurnitureVariantKey(key, catalogId, c1, c2);
+    const FurnitureSpec* spec = findFurnitureSpec(catalogId);
+
+    TransactionRecord tx;
+    tx.date = todayDateString();
+    tx.description = "Venda: " + (spec ? spec->name : catalogId);
+    tx.delta = refund;
+    tx.currency = Currency::Gold;
+    wallet_.transactions.push_back(std::move(tx));
+    constexpr size_t kMaxTransactions = 100;
+    if (wallet_.transactions.size() > kMaxTransactions) {
+        wallet_.transactions.erase(
+            wallet_.transactions.begin(),
+            wallet_.transactions.begin() + static_cast<std::ptrdiff_t>(wallet_.transactions.size() - kMaxTransactions));
+    }
+    return true;
 }
 
 bool LoftMap::loadFromJson(const std::string& jsonString) {
@@ -1420,8 +1801,18 @@ bool LoftMap::loadFromJson(const std::string& jsonString) {
     if (root["wallet"].isObject()) {
         const auto& w = root["wallet"];
         next.wallet_.gamertag = w["gamertag"].str(next.wallet_.gamertag);
-        next.wallet_.points = std::max(0, static_cast<int>(w["points"].asInt(next.wallet_.points)));
-        next.wallet_.gold = std::max(0, static_cast<int>(w["gold"].asInt(next.wallet_.gold)));
+
+        const bool hasGold = w.has("gold") && w["gold"].isNumber();
+        const bool hasPoints = w.has("points") && w["points"].isNumber();
+        if (hasGold || hasPoints) {
+            const int64_t kMaxGold = std::numeric_limits<int>::max();
+            const int64_t baseGold = hasGold ? std::max<int64_t>(0, w["gold"].asInt(0)) : 0;
+            const int64_t legacyPoints = hasPoints ? std::max<int64_t>(0, w["points"].asInt(0)) : 0;
+            next.wallet_.gold = static_cast<int>(std::min<int64_t>(
+                std::min<int64_t>(baseGold, kMaxGold) + std::min<int64_t>(legacyPoints, kMaxGold),
+                kMaxGold));
+        }
+
         next.wallet_.totalPlaySeconds = std::max(0, static_cast<int>(w["totalPlaySeconds"].asInt(0)));
         next.wallet_.roomLightOn = w["roomLightOn"].asBool(false);
         next.wallet_.p2pRoomCode = w["p2pRoomCode"].str();
@@ -1433,7 +1824,7 @@ bool LoftMap::loadFromJson(const std::string& jsonString) {
                 rec.date = t["date"].str();
                 rec.description = t["description"].str();
                 rec.delta = static_cast<int>(t["delta"].asInt(0));
-                rec.currency = parseCurrency(t["currency"], Currency::Points);
+                rec.currency = parseCurrency(t["currency"], Currency::Gold);
                 next.wallet_.transactions.push_back(std::move(rec));
             }
         }
@@ -1493,6 +1884,8 @@ bool LoftMap::loadFromJson(const std::string& jsonString) {
             item.onSurface = pi["onSurface"].asBool(false);
             item.parentUid = pi["parentUid"].str();
             item.usesLeft = static_cast<int>(pi["usesLeft"].asInt(-1));
+            item.primaryColor = readColor(pi["primaryColor"], 0);
+            item.secondaryColor = readColor(pi["secondaryColor"], 0);
             if (item.catalogId == "trophy_wall" && item.ty == 2) {
                 item.ty = 1; // Migrate wall-mounted trophy showcase cleanly onto back wall
             }
@@ -1518,8 +1911,13 @@ bool LoftMap::loadFromJson(const std::string& jsonString) {
         next.inventory_.clear();
         for (const auto& [k, v] : root["inventory"].members()) {
             const int cnt = static_cast<int>(v.asInt(0));
-            if (cnt > 0 && !k.empty() && !isRetiredCatalogId(k)) {
-                next.inventory_[k] = cnt;
+            std::string baseId;
+            ui::Color c1 = 0, c2 = 0;
+            int loadedUses = -1;
+            if (cnt > 0 && decodeFurnitureVariantKey(k, baseId, c1, c2, &loadedUses) &&
+                !isRetiredCatalogId(baseId)) {
+                const std::string canonKey = encodeFurnitureVariantKey(baseId, c1, c2, loadedUses);
+                next.inventory_[canonKey] += cnt;
             }
         }
     }
@@ -1565,7 +1963,6 @@ std::string LoftMap::saveToJson() const {
 
     json::Value walletVal = json::Value::object();
     walletVal.set("gamertag", wallet_.gamertag);
-    walletVal.set("points", wallet_.points);
     walletVal.set("gold", wallet_.gold);
     walletVal.set("totalPlaySeconds", wallet_.totalPlaySeconds);
     walletVal.set("roomLightOn", wallet_.roomLightOn);
@@ -1621,6 +2018,12 @@ std::string LoftMap::saveToJson() const {
         pi.set("onSurface", item.onSurface);
         pi.set("parentUid", item.parentUid);
         pi.set("usesLeft", item.usesLeft);
+        if (item.primaryColor != 0) {
+            pi.set("primaryColor", static_cast<int64_t>(item.primaryColor));
+        }
+        if (item.secondaryColor != 0) {
+            pi.set("secondaryColor", static_cast<int64_t>(item.secondaryColor));
+        }
         placedArr.push(std::move(pi));
     }
     root.set("placedItems", std::move(placedArr));

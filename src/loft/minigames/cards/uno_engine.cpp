@@ -137,6 +137,7 @@ void UnoEngine::startNewGame(int numPlayers) {
     activeColor_ = isRegularColor(topCard_.color) ? topCard_.color : CardColor::Red;
     statusMessage_ = "New " + std::to_string(numPlayers_) + "-player UNO game! Top card: " +
                      colorName(activeColor_) + " " + topCard_.label() + ".";
+    lastEvent_ = UnoTurnEvent{};
 }
 
 bool UnoEngine::canPlayCard(int playerIndex, int cardHandIndex) const {
@@ -167,7 +168,19 @@ bool UnoEngine::canPlayCard(int playerIndex, int cardHandIndex) const {
 }
 
 bool UnoEngine::playCard(int playerIndex, int cardHandIndex, CardColor chosenWildColor) {
+    return playCardInternal(playerIndex, cardHandIndex, chosenWildColor, false, nullptr);
+}
+
+bool UnoEngine::playCard(int playerIndex, int cardHandIndex, CardColor chosenWildColor, UnoTurnEvent* outEvent) {
+    return playCardInternal(playerIndex, cardHandIndex, chosenWildColor, false, outEvent);
+}
+
+bool UnoEngine::playCardInternal(int playerIndex, int cardHandIndex, CardColor chosenWildColor,
+                                 bool drewBeforePlay, UnoTurnEvent* outEvent) {
     if (isGameOver() || playerIndex != currentPlayer_ || !canPlayCard(playerIndex, cardHandIndex)) {
+        if (outEvent) {
+            *outEvent = UnoTurnEvent{};
+        }
         return false;
     }
 
@@ -185,17 +198,36 @@ bool UnoEngine::playCard(int playerIndex, int cardHandIndex, CardColor chosenWil
         activeColor_ = played.color;
     }
 
+    UnoTurnEvent ev{};
+    ev.valid = true;
+    ev.actingPlayer = playerIndex;
+    ev.action = drewBeforePlay ? UnoTurnAction::DrawAndPlay : UnoTurnAction::PlayCard;
+    ev.card = played;
+    ev.chosenWildColor = activeColor_;
+    ev.activeColorAfter = activeColor_;
+
     if (hand.empty()) {
         winner_ = playerIndex;
         statusMessage_ = playerLabel(playerIndex) + " played " + colorName(activeColor_) + " " +
                          played.label() + " and won the game!";
+        ev.gameOver = true;
+        ev.winner = playerIndex;
+        ev.nextPlayer = -1;
+        lastEvent_ = ev;
+        if (outEvent) {
+            *outEvent = ev;
+        }
         return true;
     }
 
     switch (played.type) {
         case CardType::Reverse:
             direction_ *= -1;
+            ev.reversed = true;
             if (numPlayers_ == 2) {
+                const int skipped = wrappedPlayerIndex(currentPlayer_ + direction_, numPlayers_);
+                ev.skipped = true;
+                ev.affectedPlayer = skipped;
                 statusMessage_ = playerLabel(playerIndex) + " played " + colorName(activeColor_) +
                                  " Rev (acts as Skip).";
                 advanceTurn(2);
@@ -208,6 +240,8 @@ bool UnoEngine::playCard(int playerIndex, int cardHandIndex, CardColor chosenWil
 
         case CardType::Skip: {
             const int skipped = wrappedPlayerIndex(currentPlayer_ + direction_, numPlayers_);
+            ev.skipped = true;
+            ev.affectedPlayer = skipped;
             statusMessage_ = playerLabel(playerIndex) + " played " + colorName(activeColor_) +
                              " Skip (" + playerLabel(skipped) + " skipped).";
             advanceTurn(2);
@@ -226,6 +260,9 @@ bool UnoEngine::playCard(int playerIndex, int cardHandIndex, CardColor chosenWil
                 hands_[static_cast<std::size_t>(victim)].push_back(drawFromDeck());
                 ++drawnCount;
             }
+            ev.skipped = true;
+            ev.affectedPlayer = victim;
+            ev.drawPenaltyCount = drawnCount;
             statusMessage_ = playerLabel(playerIndex) + " played " +
                              (wild ? (std::string("Wild ") + played.label() + " -> " + colorName(activeColor_))
                                    : (std::string(colorName(activeColor_)) + " " + played.label())) +
@@ -244,24 +281,49 @@ bool UnoEngine::playCard(int playerIndex, int cardHandIndex, CardColor chosenWil
             break;
     }
 
+    ev.nextPlayer = currentPlayer_;
+    lastEvent_ = ev;
+    if (outEvent) {
+        *outEvent = ev;
+    }
     return true;
 }
 
 void UnoEngine::drawCard(int playerIndex) {
+    drawCard(playerIndex, nullptr);
+}
+
+void UnoEngine::drawCard(int playerIndex, UnoTurnEvent* outEvent) {
     if (isGameOver() || playerIndex < 0 || playerIndex >= static_cast<int>(hands_.size())) {
+        if (outEvent) {
+            *outEvent = UnoTurnEvent{};
+        }
         return;
     }
+
+    UnoTurnEvent ev{};
+    ev.valid = true;
+    ev.actingPlayer = playerIndex;
+    ev.activeColorAfter = activeColor_;
 
     if (!deck_.empty() || discardPile_.size() > 1) {
         const Card drawn = drawFromDeck();
         hands_[static_cast<std::size_t>(playerIndex)].push_back(drawn);
+        ev.action = UnoTurnAction::DrawAndPass;
+        ev.card = drawn;
         statusMessage_ = playerLabel(playerIndex) + " drew a card.";
     } else {
+        ev.action = UnoTurnAction::PassNoCards;
         statusMessage_ = "No cards remaining in deck.";
     }
 
     if (playerIndex == currentPlayer_) {
         advanceTurn(1);
+    }
+    ev.nextPlayer = currentPlayer_;
+    lastEvent_ = ev;
+    if (outEvent) {
+        *outEvent = ev;
     }
 }
 
@@ -274,6 +336,12 @@ const std::vector<Card>& UnoEngine::getHand(int playerIndex) const {
 }
 
 bool UnoEngine::stepBotTurn() {
+    UnoTurnEvent ev{};
+    return stepBotTurn(ev);
+}
+
+bool UnoEngine::stepBotTurn(UnoTurnEvent& outEvent) {
+    outEvent = UnoTurnEvent{};
     if (isGameOver() || currentPlayer_ <= 0 || currentPlayer_ >= numPlayers_) {
         return false;
     }
@@ -299,8 +367,12 @@ bool UnoEngine::stepBotTurn() {
     const int chosenIdx = (firstColorIdx >= 0) ? firstColorIdx : firstWildIdx;
     if (chosenIdx >= 0) {
         const CardColor wildColor = pickBestBotWildColor(bot);
-        return playCard(bot, chosenIdx, wildColor);
+        return playCardInternal(bot, chosenIdx, wildColor, false, &outEvent);
     }
+
+    outEvent.valid = true;
+    outEvent.actingPlayer = bot;
+    outEvent.activeColorAfter = activeColor_;
 
     if (!deck_.empty() || discardPile_.size() > 1) {
         const Card drawn = drawFromDeck();
@@ -308,14 +380,19 @@ bool UnoEngine::stepBotTurn() {
         const int drawnIdx = static_cast<int>(hands_[static_cast<std::size_t>(bot)].size()) - 1;
         if (canPlayCard(bot, drawnIdx)) {
             const CardColor wildColor = pickBestBotWildColor(bot);
-            return playCard(bot, drawnIdx, wildColor);
+            return playCardInternal(bot, drawnIdx, wildColor, true, &outEvent);
         }
+        outEvent.action = UnoTurnAction::DrawAndPass;
+        outEvent.card = drawn;
         statusMessage_ = playerLabel(bot) + " drew a card and passed.";
     } else {
+        outEvent.action = UnoTurnAction::PassNoCards;
         statusMessage_ = playerLabel(bot) + " passed (no cards remaining).";
     }
 
     advanceTurn(1);
+    outEvent.nextPlayer = currentPlayer_;
+    lastEvent_ = outEvent;
     return true;
 }
 

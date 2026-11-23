@@ -40,7 +40,6 @@
 #include "platform/platform.h"
 #include "ui/app_ui.h"
 #include "ui/strings.h"
-#include "loft/loft_screen.h"
 #include "util/log.h"
 #include "trophy/trophy_sync.h"
 #include "trophy/trophy_registry.h"
@@ -223,7 +222,7 @@ struct Core {
     std::optional<ui::Canvas> canvas;           // made once the UI has its settings
     std::optional<StreamScreen> streamScreen;   // the game's menu and what is laid over it; made once the worker runs
     input::ControllerState prev{}, pad{};
-    bool appMenuKeyBefore = false, homeKeyBefore = false, backKeyBefore = false;  // F12 / Home / Back held at the last pass
+    bool appMenuKeyBefore = false, homeKeyBefore = false, backKeyBefore = false, escKeyBefore = false;  // F12 / Home / Back / Esc held at the last pass
     uint8_t mouseButtonsBefore = 0;      // the mouse buttons at the last pass (a press chooses a key)
     std::vector<uint8_t> swallowedKeys;  // keys pressed to be chosen, kept from the screens until let go
     bool kbmConnected = false;                              // a USB keyboard or mouse in use
@@ -1345,6 +1344,9 @@ bool Core::frame() {
                        ui::tr(ui::Str::CrashedLastTime), g_lastCrash.crash);
         }
     }
+    if (g_ui && g_autoplay.title.empty()) {
+        g_ui->stepActiveUsage(platform::nowMs(), shell::hasFocus(), crash::isSuspended());
+    }
     // A Microsoft service refused for the console's clock: said once, even
     // if signing in worked (only some content then fails to load). Only
     // for refusals while the app is in use: those of the sign-in (its
@@ -1546,6 +1548,8 @@ bool Core::frame() {
                 std::find(swallowedKeys.begin(), swallowedKeys.end(), vk) == swallowedKeys.end())
                 swallowedKeys.push_back(vk);
     }
+    bool escPressed = false;
+    float wasdStickX = 0.0f, wasdStickY = 0.0f;
     if ((!inGame || streamScreen->menuOpen()) && !capturing) {
         std::vector<uint8_t> navKeys;
         for (uint8_t vk : kbm.held)
@@ -1555,7 +1559,15 @@ bool Core::frame() {
         } else if (shell::caps().window) {
             navKeys.erase(std::remove(navKeys.begin(), navKeys.end(), uint8_t{0x2E}), navKeys.end());
         }
+        if (g_ui->isLoftInventoryMode()) {
+            input::extractWasdStick(navKeys, wasdStickX, wasdStickY);
+        }
+        const bool escKey = std::find(navKeys.begin(), navKeys.end(), uint8_t{0x1B}) != navKeys.end();
+        escPressed = escKey && !escKeyBefore;
+        escKeyBefore = escKey;
         input::keyboardToPad(navKeys, pad);
+    } else {
+        escKeyBefore = false;
     }
     kbmConnected = kbm.keyboard || kbm.mouse || g_autoplay.kbHints;
     if (int shown = keyboardIconSlot(); shown != keyboardIconShown) {
@@ -1684,13 +1696,15 @@ bool Core::frame() {
     // The in-game menu a USB controller opened: that controller alone moves in it.
     if (usbMenuOwner >= 0) input::pollUsbPadSlot(usbMenuOwner, pad);
     ui::NavInput nav;
-    nav.up = up.update(pad.dpadUp || pad.leftStickY < -0.6f, now);
-    nav.down = down.update(pad.dpadDown || pad.leftStickY > 0.6f, now);
-    nav.left = left.update(pad.dpadLeft || pad.leftStickX < -0.6f, now);
-    nav.right = right.update(pad.dpadRight || pad.leftStickX > 0.6f, now);
+    const bool loftInv = g_ui->isLoftInventoryMode();
+    nav.up = up.update(pad.dpadUp || (!loftInv && pad.leftStickY < -0.6f), now);
+    nav.down = down.update(pad.dpadDown || (!loftInv && pad.leftStickY > 0.6f), now);
+    nav.left = left.update(pad.dpadLeft || (!loftInv && pad.leftStickX < -0.6f), now);
+    nav.right = right.update(pad.dpadRight || (!loftInv && pad.leftStickX > 0.6f), now);
     nav.accept = pad.btnA && !prev.btnA;
     nav.acceptHeld = pad.btnA;
     nav.back = (pad.btnB && !prev.btnB) || (!inGame && backPressed);
+    nav.esc = escPressed;
     nav.options = pad.btnOptions && !prev.btnOptions;
     nav.l1 = pad.btnL1 && !prev.btnL1;
     nav.r1 = pad.btnR1 && !prev.btnR1;
@@ -1703,9 +1717,13 @@ bool Core::frame() {
     nav.touchpad = pad.btnTouchpad;
     nav.stickX = pad.leftStickX;
     nav.stickY = pad.leftStickY;
-    if (g_ui->screen() == ui::Screen::Loft && std::abs(nav.stickX) < 0.05f && std::abs(nav.stickY) < 0.05f &&
+    if (loftInv) {
+        if (std::abs(wasdStickX) > std::abs(nav.stickX)) nav.stickX = wasdStickX;
+        if (std::abs(wasdStickY) > std::abs(nav.stickY)) nav.stickY = wasdStickY;
+    }
+    if (std::abs(nav.stickX) < 0.05f && std::abs(nav.stickY) < 0.05f &&
         (pad.dpadLeft || pad.dpadRight || pad.dpadUp || pad.dpadDown) &&
-        g_ui->loftScreen() && g_ui->loftScreen()->mode() == loft::LoftScreen::Mode::Explore) {
+        g_ui->isLoftExploreMode()) {
         nav.stickX = (pad.dpadRight ? 1.f : 0.f) - (pad.dpadLeft ? 1.f : 0.f);
         nav.stickY = (pad.dpadDown ? 1.f : 0.f) - (pad.dpadUp ? 1.f : 0.f);
     }
@@ -1845,6 +1863,7 @@ bool coreFrame() { return g_core->frame(); }
 
 void onEnteredBackground() {
     XC_LOGI("lifecycle: onEnteredBackground");
+    if (g_ui) g_ui->flushActiveUsage();
     {
         std::lock_guard<std::mutex> lock(g_settingsMutex);
         g_settings.save(settingsPath());
@@ -1856,6 +1875,7 @@ void onEnteredBackground() {
 
 void onEnteredForeground() {
     XC_LOGI("lifecycle: onEnteredForeground");
+    if (g_ui) g_ui->resetActiveUsageAnchor();
     if (g_player && g_player->running()) {
         bool micEnabled = false;
         {
@@ -1869,6 +1889,7 @@ void onEnteredForeground() {
 
 void onSystemPressure(bool terminating) {
     XC_LOGI("lifecycle: onSystemPressure (terminating=%d)", terminating);
+    if (g_ui) g_ui->flushActiveUsage();
     {
         std::lock_guard<std::mutex> lock(g_settingsMutex);
         g_settings.save(settingsPath());
@@ -1889,6 +1910,7 @@ void coreShutdown() {
     // _exit() afterwards, so no static destructor races a thread still
     // running.
     XC_LOGI("=== PSBox Cloud Gaming closing ===");
+    if (g_ui) g_ui->flushActiveUsage();
     stopWebServer();
     const uint64_t start = platform::nowMs();
     requestQuit();

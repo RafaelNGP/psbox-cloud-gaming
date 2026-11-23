@@ -44,6 +44,19 @@ struct OutfitPresetColor {
 
 const std::array<OutfitPresetColor, 16>& outfitPresetPalette();
 std::string formatRgbHexKey(ui::Color c);
+ui::Color parseRgbHexColor(const std::string& hex);
+
+// Color & consumable-uses variant furniture inventory key helpers:
+//   - Original (0, 0, full/perm) -> "<catalogId>"
+//   - Partial consumable (0, 0)  -> "<catalogId>@u<N>"
+//   - Primary only               -> "<catalogId>@#RRGGBB" (or ":u<N>")
+//   - Two channels               -> "<catalogId>@#RRGGBB:#RRGGBB" (uses "-" for unchanged channel, optional ":u<N>")
+std::string encodeFurnitureVariantKey(const std::string& catalogId, ui::Color primaryColor,
+                                      ui::Color secondaryColor = 0, int usesLeft = -1);
+bool decodeFurnitureVariantKey(const std::string& key, std::string& outCatalogId,
+                               ui::Color& outPrimaryColor, ui::Color& outSecondaryColor,
+                               int* outUsesLeft = nullptr);
+int furnitureCustomColorPrice(const FurnitureSpec& spec, ui::Color primaryColor, ui::Color secondaryColor = 0);
 
 const std::vector<AvatarOptionSpec>& avatarOptionsCatalog();
 const AvatarOptionSpec* findAvatarOption(const std::string& category, const std::string& id);
@@ -104,7 +117,9 @@ public:
     int outfitAllColorsBundlePrice(const std::string& outfitId) const;
     void unlockOutfitColor(const std::string& outfitId, ui::Color color);
     void unlockOutfitAllColors(const std::string& outfitId);
-    void awardPlaytimeSeconds(int seconds, const std::string& gameName);
+    bool awardMinigameWinGold(int amount, const std::string& gameName = "Minigame");
+    bool recordActiveUsageSeconds(int seconds, const std::string& activityName = "PSBox", int* outGoldEarned = nullptr);
+    bool addActiveUsageMinutes(int minutes, const std::string& activityName = "PSBox", int* outGoldEarned = nullptr);
 
     // Draft cart computation for Design & Avatar editors
     std::vector<CartEntry> unownedInRoomStyle(const RoomStyle& draft) const;
@@ -128,6 +143,9 @@ public:
     const std::map<std::string, int>& inventory() const { return inventory_; }
     int inventoryCount(const std::string& catalogId) const;
     void addInventory(const std::string& catalogId, int delta = 1);
+    int inventoryTotalCountForCatalog(const std::string& catalogId) const;
+    int sellRefundForInventoryKey(const std::string& key) const;
+    bool sellInventoryItem(const std::string& key, int& outGoldEarned);
 
     std::array<TrophyShowcaseSlot, 6>& trophyShowcase() { return trophyShowcase_; }
     const std::array<TrophyShowcaseSlot, 6>& trophyShowcase() const { return trophyShowcase_; }

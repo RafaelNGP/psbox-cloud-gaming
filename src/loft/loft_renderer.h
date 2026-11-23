@@ -22,6 +22,9 @@ struct GhostPlacementPreview {
     int rot = 0;
     bool valid = false;
     bool onSurface = false;
+    ui::Color primaryColor = 0;
+    ui::Color secondaryColor = 0;
+    int usesLeft = -1;
 };
 
 class LoftRenderer {
@@ -59,7 +62,11 @@ public:
                                   const AvatarConfig& cfg, Facing facing,
                                   float animPhase, bool moving, bool sitting,
                                   const HeldConsumable* held = nullptr,
-                                  const std::string& emoteId = "");
+                                  const std::string& emoteId = "",
+                                  bool sittingOnStool = false);
+    static ui::Image renderAvatarSprite(const AvatarConfig& cfg, Facing facing = Facing::Down, int size = 64);
+    static void drawScaledSubImage(ui::Canvas& canvas, const ui::Image& img,
+                                   ui::Rect src, ui::Rect dst, uint8_t alpha = 255);
 
     // Visual miniature thumbnails for Avatar Creator (any modular category: eye, mouth, hair, outfit, pants, shoe, accessory)
     static void drawAvatarPartThumbnail(ui::Canvas& canvas, ui::Rect box,
@@ -70,12 +77,25 @@ public:
                                   const AvatarConfig& baseCfg, const std::string& hairStyle);
     static void drawEyeThumbnail(ui::Canvas& canvas, ui::Rect box,
                                  const AvatarConfig& baseCfg, const std::string& eyeStyle);
+    static void drawDesignOptionThumbnail(ui::Canvas& canvas, ui::Rect box,
+                                          const std::string& kind, const std::string& optionId,
+                                          const RoomStyle& baseStyle, float nowSeconds = 0.0f);
 
     // Large Shop Item Preview inside a rect using the user's exact floor, wall, window decor & real lighting!
     static void drawShopItemPreview(ui::Canvas& canvas, const ui::Fonts& fonts,
                                     ui::Rect box, const LoftMap& map,
                                     const std::string& kind, const std::string& itemId,
-                                    float nowSeconds);
+                                    float nowSeconds,
+                                    ui::Color primaryColor = 0,
+                                    ui::Color secondaryColor = 0,
+                                    int previewRot = -1);
+
+    // Crisp, fast studio thumbnail for Shop grid cards & Sell confirmation modal (no per-card dynamic lighting)
+    static void drawFurnitureThumbnail(ui::Canvas& canvas, const ui::Fonts& fonts,
+                                       ui::Rect box, const FurnitureSpec& spec,
+                                       float nowSeconds,
+                                       ui::Color primaryColor = 0,
+                                       ui::Color secondaryColor = 0);
 };
 
 } // namespace xc::loft

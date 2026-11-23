@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Deterministic sprite baker for PSBox Loft (src/loft/loft_sprites_data.inc).
+"""Deterministic multi-atlas sprite baker for PSBox Loft (src/loft/loft_sprites_data.inc).
 
-Preserves all existing embedded PNG blobs from src/loft/loft_sprites_data.inc
-and overlays all master PNGs from assets/loft/sprites/*.png, with zero-byte-duplication
-aliases for base catalog IDs.
+Recursively discovers all master PNGs under assets/loft/sprites/** and packs them
+into 3 compact PNG atlases (avatar, furniture, props) with 1px transparent padding
+and zero-duplication aliases for base catalog IDs.
 """
 import io
 import os
-import re
 from collections import OrderedDict
 from PIL import Image
 
@@ -15,103 +14,156 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 INC_PATH = os.path.join(REPO_ROOT, "src", "loft", "loft_sprites_data.inc")
 SPRITES_DIR = os.path.join(REPO_ROOT, "assets", "loft", "sprites")
 
-# Zero-duplication aliases in kEmbeddedSprites pointing to a master kPng_<target> blob
+ATLAS_NAMES = ("avatar", "furniture", "props")
+ATLAS_MAX_WIDTH = {
+    "avatar": 1024,
+    "furniture": 1024,
+    "props": 1024,
+}
+PAD = 1
+
+# Zero-duplication aliases in kEmbeddedSprites pointing to the exact same atlas rect
 ALIASES = OrderedDict([
-    ("tv_wall",    "tv_oled"),
-    ("sofa_h",     "sofa_navy_h"),
-    ("sofa_back",  "sofa_navy_back"),
-    ("sofa_v",     "sofa_navy_v"),
-    ("plant",      "plant_monstera"),
-    ("game_uno",   "game_uno_base"),
-    ("game_poker", "game_poker_base"),
-    ("game_tcg",   "game_tcg_base"),
+    ("tv_wall",      "tv_oled"),
+    ("sofa_h",       "sofa_navy_h"),
+    ("sofa_back",    "sofa_navy_back"),
+    ("sofa_v",       "sofa_navy_v"),
+    ("plant",        "plant_monstera"),
+    ("game_uno",     "game_uno_base"),
+    ("game_poker",   "game_poker_base"),
+    ("game_tcg",     "game_tcg_base"),
+    ("chair_cafe",   "chair_cafe_front"),
+    ("chair_lounge", "chair_lounge_front"),
+    ("chair_gamer",  "chair_gamer_front"),
 ])
 
-# Old blob names superseded by ALIASES or retired completely
-SUPERSEDED = set(ALIASES.keys()) | {
-    "uno_table",
-    "uno_table_wood",
-    "uno_table_casino",
-    "uno_table_neon",
-}
+
+def classify_atlas(rel_path: str, key: str) -> str:
+    top = rel_path.replace("\\", "/").split("/")[0]
+    if top == "avatar" or key.startswith("chibi_") or key.startswith("av_"):
+        return "avatar"
+    if top in ("drinks", "food", "games"):
+        return "props"
+    return "furniture"
 
 
-def parse_existing_blobs(inc_path: str) -> OrderedDict:
-    with open(inc_path, "r", encoding="utf-8") as f:
-        text = f.read()
-    blobs = OrderedDict()
-    pattern = re.compile(r"static const uint8_t kPng_(\w+)\[\d+\]\s*=\s*\{([^}]*)\};", re.S)
-    for m in pattern.finditer(text):
-        name = m.group(1)
-        hex_vals = re.findall(r"0x[0-9a-fA-F]{2}", m.group(2))
-        blobs[name] = bytes(int(h, 16) for h in hex_vals)
-    return blobs
+def shelf_pack(items: list[tuple[str, Image.Image]], max_w: int) -> tuple[Image.Image, dict[str, tuple[int, int, int, int]]]:
+    """Deterministic shelf-packer sorted by descending height then width then name."""
+    ordered = sorted(items, key=lambda kv: (-kv[1].height, -kv[1].width, kv[0]))
+    placements: dict[str, tuple[int, int, int, int]] = {}
+    cur_x = PAD
+    cur_y = PAD
+    shelf_h = 0
+    used_w = PAD
+    for key, im in ordered:
+        w, h = im.width, im.height
+        if w + 2 * PAD > max_w:
+            max_w = w + 2 * PAD
+        if cur_x + w + PAD > max_w:
+            cur_x = PAD
+            cur_y += shelf_h + PAD
+            shelf_h = 0
+        placements[key] = (cur_x, cur_y, w, h)
+        cur_x += w + PAD
+        used_w = max(used_w, cur_x)
+        shelf_h = max(shelf_h, h)
+    total_h = max(1, cur_y + shelf_h + PAD)
+    total_w = max(1, used_w)
+    atlas = Image.new("RGBA", (total_w, total_h), (0, 0, 0, 0))
+    for key, im in ordered:
+        x, y, _, _ = placements[key]
+        atlas.paste(im, (x, y))
+    return atlas, placements
 
 
-def encode_clean_png(png_path: str) -> bytes:
-    im = Image.open(png_path).convert("RGBA")
+def encode_png(im: Image.Image) -> bytes:
     buf = io.BytesIO()
-    im.save(buf, format="PNG", optimize=True)
+    im.save(buf, format="PNG", optimize=True, compress_level=9)
     return buf.getvalue()
 
 
 def main():
-    blobs = parse_existing_blobs(INC_PATH)
-    print(f"Loaded {len(blobs)} existing embedded blobs from {INC_PATH}")
+    buckets: dict[str, list[tuple[str, Image.Image]]] = {name: [] for name in ATLAS_NAMES}
+    seen: dict[str, str] = {}
 
-    # Drop old superseded base blobs (they will be zero-duplication aliases)
-    for old_name in SUPERSEDED:
-        blobs.pop(old_name, None)
+    for root, dirs, files in os.walk(SPRITES_DIR):
+        dirs.sort()
+        for fname in sorted(files):
+            if not fname.endswith(".png"):
+                continue
+            full = os.path.join(root, fname)
+            rel = os.path.relpath(full, SPRITES_DIR)
+            key = os.path.splitext(fname)[0]
+            if key in seen:
+                raise RuntimeError(f"Duplicate sprite key '{key}': {seen[key]} vs {rel}")
+            seen[key] = rel
+            im = Image.open(full).convert("RGBA")
+            atlas_name = classify_atlas(rel, key)
+            buckets[atlas_name].append((key, im))
 
-    # Drop any retired chibi_* blobs no longer present on disk
-    disk_chibi = {os.path.splitext(f)[0] for f in os.listdir(SPRITES_DIR) if f.startswith("chibi_") and f.endswith(".png")}
-    for stale in [k for k in list(blobs.keys()) if k.startswith("chibi_") and k not in disk_chibi]:
-        blobs.pop(stale, None)
+    atlas_blobs: list[tuple[str, bytes, tuple[int, int], int]] = []
+    entries: dict[str, tuple[int, int, int, int, int]] = {}  # key -> (atlasIdx, x, y, w, h)
 
-    # Load all master PNGs from assets/loft/sprites/
-    master_files = sorted(f for f in os.listdir(SPRITES_DIR) if f.endswith(".png"))
-    for fname in master_files:
-        key = os.path.splitext(fname)[0]
-        raw = encode_clean_png(os.path.join(SPRITES_DIR, fname))
-        blobs[key] = raw
-        print(f"  + {key:22s} ({len(raw):6d} bytes)")
+    for idx, atlas_name in enumerate(ATLAS_NAMES):
+        items = buckets[atlas_name]
+        atlas_im, placements = shelf_pack(items, ATLAS_MAX_WIDTH[atlas_name])
+        raw = encode_png(atlas_im)
+        atlas_blobs.append((atlas_name, raw, atlas_im.size, len(items)))
+        for key, (x, y, w, h) in placements.items():
+            entries[key] = (idx, x, y, w, h)
+        print(f"  atlas[{idx}] {atlas_name:10s}: {len(items):4d} sprites -> {atlas_im.width:4d}x{atlas_im.height:4d} ({len(raw)/1024.0:6.1f} KB PNG)")
 
-    # Write src/loft/loft_sprites_data.inc
     lines = [
-        "// Auto-generated by tools/loft_bake_sprites.py — DO NOT EDIT BY HAND.",
+        "// Auto-generated by tools/loft_bake_sprites.py — packed multi-atlas RGBA PNG sprites for PSBox Loft.",
         "#pragma once",
         "#include <cstddef>",
         "#include <cstdint>",
         "",
         "namespace xc::loft {",
         "",
+        "struct EmbeddedAtlasBlob {",
+        "    const char* name;",
+        "    const uint8_t* pngData;",
+        "    size_t pngSize;",
+        "};",
+        "",
+        "struct EmbeddedSpriteEntry {",
+        "    const char* name;",
+        "    uint8_t atlasIdx;",
+        "    uint16_t x;",
+        "    uint16_t y;",
+        "    uint16_t w;",
+        "    uint16_t h;",
+        "};",
+        "",
     ]
 
     total_bytes = 0
-    for name, data in blobs.items():
-        total_bytes += len(data)
-        lines.append(f"static const uint8_t kPng_{name}[{len(data)}] = {{")
-        for i in range(0, len(data), 24):
-            chunk = data[i:i + 24]
-            lines.append("    " + ",".join(f"0x{b:02x}" for b in chunk) + ",")
+    for atlas_name, raw, (aw, ah), cnt in atlas_blobs:
+        total_bytes += len(raw)
+        lines.append(f"// Atlas '{atlas_name}': {cnt} sprites packed into {aw}x{ah} RGBA PNG")
+        lines.append(f"static const uint8_t kAtlas_{atlas_name}[{len(raw)}] = {{")
+        for i in range(0, len(raw), 18):
+            chunk = raw[i:i + 18]
+            lines.append("    " + ", ".join(f"0x{b:02x}" for b in chunk) + ",")
         lines.append("};")
         lines.append("")
 
-    # Build lookup table: all unique blobs + aliases
-    table_entries = [(name, name) for name in blobs.keys()]
-    for alias, target in ALIASES.items():
-        assert target in blobs, f"Alias target {target} missing!"
-        table_entries.append((alias, target))
-
-    lines.append("struct EmbeddedSpriteBlob {")
-    lines.append("    const char* name;")
-    lines.append("    const uint8_t* pngData;")
-    lines.append("    size_t pngSize;")
+    lines.append(f"static const EmbeddedAtlasBlob kEmbeddedAtlases[{len(atlas_blobs)}] = {{")
+    for atlas_name, raw, _, _ in atlas_blobs:
+        lines.append(f'    {{"{atlas_name}", kAtlas_{atlas_name}, sizeof(kAtlas_{atlas_name})}},')
     lines.append("};")
     lines.append("")
-    lines.append(f"static const EmbeddedSpriteBlob kEmbeddedSprites[{len(table_entries)}] = {{")
-    for name, target in table_entries:
-        lines.append(f'    {{"{name}", kPng_{target}, sizeof(kPng_{target})}},')
+
+    lines.append("static const EmbeddedSpriteEntry kEmbeddedSprites[] = {")
+    for key in sorted(entries.keys()):
+        aidx, x, y, w, h = entries[key]
+        lines.append(f'    {{"{key}", {aidx}, {x}, {y}, {w}, {h}}},')
+    for alias, target in ALIASES.items():
+        if target not in entries:
+            raise RuntimeError(f"Alias '{alias}' points to missing sprite '{target}'")
+        aidx, x, y, w, h = entries[target]
+        lines.append(f'    {{"{alias}", {aidx}, {x}, {y}, {w}, {h}}},')
     lines.append("};")
     lines.append("")
     lines.append("} // namespace xc::loft")
@@ -120,7 +172,10 @@ def main():
     with open(INC_PATH, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
 
-    print(f"Wrote {INC_PATH}: {len(blobs)} unique PNGs + {len(ALIASES)} aliases ({total_bytes / 1024:.1f} KB total PNG payload)")
+    print(
+        f"Wrote {INC_PATH}: {len(entries)} unique sprites + {len(ALIASES)} aliases "
+        f"across {len(atlas_blobs)} atlases ({total_bytes / 1024.0:.1f} KB total PNG payload)"
+    )
 
 
 if __name__ == "__main__":

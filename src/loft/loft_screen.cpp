@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "ui/input_mode.h"
 #include "ui/pad_glyphs.h"
 
 namespace xc::loft {
@@ -22,6 +23,7 @@ constexpr int kTopBarH = 76;
 constexpr int kBottomHudH = 64;
 constexpr float kNormalZoom = 1.88f;
 constexpr float kDesignZoom = 1.62f;
+constexpr float kDesignModeZoom = 1.18f;
 constexpr uint64_t kToastPendingFlag = uint64_t{1} << 63;
 
 // Shared palette colors (dark modern console UI)
@@ -177,14 +179,6 @@ int findClosestColorIndex(const std::array<ColorSwatch, N>& palette, ui::Color c
 }
 
 template <size_t N>
-ui::Color stepPaletteColor(const std::array<ColorSwatch, N>& palette, ui::Color current, int delta) {
-    int idx = findClosestColorIndex(palette, current);
-    int n = static_cast<int>(N);
-    int next = ((idx + delta) % n + n) % n;
-    return palette[static_cast<size_t>(next)].color;
-}
-
-template <size_t N>
 const char* paletteColorName(const std::array<ColorSwatch, N>& palette, ui::Color c) {
     int idx = findClosestColorIndex(palette, c);
     if (colorDistSq(palette[static_cast<size_t>(idx)].color, c) == 0) {
@@ -212,13 +206,13 @@ std::string formatIntDots(int value) {
     return out;
 }
 
-std::string formatPriceShort(Currency c, int price) {
+std::string formatPriceShort(Currency /*c*/, int price) {
     if (price <= 0) return "Gratis";
-    return formatIntDots(price) + (c == Currency::Gold ? " Gold" : " Points");
+    return formatIntDots(price) + " Gold";
 }
 
-ui::Color currencyColor(Currency c) {
-    return c == Currency::Gold ? kGold : kEmerald;
+ui::Color currencyColor(Currency /*c*/) {
+    return kGold;
 }
 
 std::string formatDurationMinSec(int totalSeconds) {
@@ -317,31 +311,129 @@ ui::Rect startMenuRect(int cw, int ch) {
 }
 
 ui::Rect inventoryDrawerRect(int cw, int ch) {
-    int w = 290;
+    int w = 340;
     int h = std::min(760, ch - 172);
     return {cw - w - 24, 92, w, h};
 }
 
+ui::Rect inventorySellBtnRect(ui::Rect box) {
+    return {box.x + 12, box.y + box.h - 114, box.w - 24, 42};
+}
+
+ui::Rect inventoryPickupBtnRect(ui::Rect box) {
+    return {box.x + 12, box.y + box.h - 62, box.w - 24, 48};
+}
+
+ui::Rect sellConfirmModalRect(int cw, int ch) {
+    int w = std::min(560, cw - 80);
+    int h = 300;
+    return {(cw - w) / 2, (ch - h) / 2, w, h};
+}
+
+void sellConfirmButtons(ui::Rect box, ui::Rect& outCancel, ui::Rect& outConfirm) {
+    const int btnW = (box.w - 72) / 2;
+    outCancel = {box.x + 28, box.y + box.h - 76, btnW, 48};
+    outConfirm = {outCancel.x + btnW + 16, outCancel.y, btnW, 48};
+}
+
 ui::Rect designDrawerRect(int cw, int ch) {
-    int w = 430;
-    int h = std::min(740, ch - 172);
-    return {cw - w - 24, 92, w, h};
+    int w = std::min(880, std::max(560, cw - 680));
+    int h = std::min(616, ch - 230);
+    int y = std::clamp((ch - h) / 2, 146, 190);
+    return {cw - w - 24, y, w, h};
 }
 
 ui::Rect designRowRect(ui::Rect box, int rowIdx) {
-    return {box.x + 16, box.y + 80 + rowIdx * 82, box.w - 32, 74};
+    return {box.x + 16, box.y + 80 + rowIdx * (142 + 8), box.w - 32, 142};
 }
 
 ui::Rect shopModalRect(int cw, int ch) {
-    int w = std::min(960, cw - 80);
-    int h = std::min(640, ch - 160);
+    int w = std::min(1440, cw - 80);
+    int h = std::min(820, ch - 140);
     return {(cw - w) / 2, (ch - h) / 2, w, h};
+}
+
+int shopGridCols(ui::Rect box) {
+    return (box.w >= 920) ? 3 : 2;
+}
+
+std::array<ui::Rect, kShopTabCount> computeShopTabRects(ui::Rect box, const ui::Fonts& fonts) {
+    std::array<ui::Rect, kShopTabCount> rects{};
+    const int startX = box.x + 28;
+    const int maxRight = box.x + box.w - 28;
+    int cx = startX;
+    int cy = box.y + 58;
+    const int h = 32;
+    const int gap = 8;
+    for (int t = 0; t < kShopTabCount; ++t) {
+        const char* lbl = shopCategoryLabel(static_cast<ShopCategory>(t));
+        const int w = fonts.semibold.measure(lbl, 14) + 22;
+        if (cx > startX && cx + w > maxRight) {
+            cx = startX;
+            cy += h + 6;
+        }
+        rects[static_cast<size_t>(t)] = {cx, cy, w, h};
+        cx += w + gap;
+    }
+    return rects;
+}
+
+struct ShopGridLayout {
+    ui::Rect gridArea;
+    int dividerY;
+    int cols;
+    int colGap;
+    int rowGap;
+    int cardW;
+    int cardH;
+    int visibleRows;
+};
+
+ShopGridLayout computeShopGridLayout(ui::Rect box, const std::array<ui::Rect, kShopTabCount>& tabRects) {
+    ShopGridLayout G{};
+    const int tabBottom = tabRects.back().y + tabRects.back().h;
+    G.dividerY = tabBottom + 8;
+    const int topY = tabBottom + 18;
+    const int areaH = std::max(220, (box.y + box.h - 22) - topY);
+    G.gridArea = {box.x + 28, topY, std::max(200, box.w - 72), areaH};
+    G.cols = shopGridCols(box);
+    G.colGap = 16;
+    G.rowGap = 14;
+    G.cardW = (G.gridArea.w - (G.cols - 1) * G.colGap) / G.cols;
+    G.visibleRows = (G.gridArea.h < 500) ? 2 : 3;
+    G.cardH = (G.gridArea.h - (G.visibleRows - 1) * G.rowGap) / G.visibleRows;
+    return G;
+}
+
+ui::Rect shopGridCardRect(const ShopGridLayout& G, int visRow, int col) {
+    return {
+        G.gridArea.x + col * (G.cardW + G.colGap),
+        G.gridArea.y + visRow * (G.cardH + G.rowGap),
+        G.cardW,
+        G.cardH
+    };
 }
 
 ui::Rect shopPreviewModalRect(int cw, int ch) {
     int w = std::min(1060, cw - 80);
     int h = std::min(680, ch - 160);
     return {(cw - w) / 2, (ch - h) / 2, w, h};
+}
+
+ui::Rect shopPreviewChannelCardRect(ui::Rect box, int ch) {
+    const int rx = box.x + 28 + 464 + 32;
+    const int rw = box.x + box.w - rx - 28;
+    return {rx, box.y + 188 + ch * 116, rw, 108};
+}
+
+ui::Rect shopPreviewSwatchRect(ui::Rect card, int colIdx) {
+    const int swW = 46;
+    const int swH = 30;
+    const int gap = 8;
+    const int padX = (card.w - (9 * swW + 8 * gap)) / 2;
+    const int row = colIdx / 9;
+    const int col = colIdx % 9;
+    return {card.x + padX + col * (swW + gap), card.y + 32 + row * (swH + 8), swW, swH};
 }
 
 ui::Rect avatarModalRect(int cw, int ch) {
@@ -609,6 +701,83 @@ void ensureAvatarRowInView(int rowIdx, int viewportH, int& scrollPx) {
     scrollPx = std::clamp(scrollPx, 0, maxScroll);
 }
 
+struct DesignRowDef {
+    const char* title;
+    const char* kind; // "floor", "wall", "winDecor", "" (Save)
+    int colorSlot;    // 0=Floor, 1=Wall, 2=Curtain, -1=none
+};
+
+constexpr int kDesignCategoryRowCount = 3;
+constexpr int kDesignSaveRowIdx = 3;
+constexpr int kDesignTotalRowCount = 4;
+
+constexpr std::array<DesignRowDef, kDesignTotalRowCount> kDesignRows = {{
+    {"Piso / Chao",       "floor",    0},
+    {"Parede",            "wall",     1},
+    {"Janela & Cortina",  "winDecor", 2},
+    {"Salvar Alteracoes", "",        -1},
+}};
+
+const std::vector<SurfaceOptionSpec>& designOptionsForKind(const std::string& kind) {
+    if (kind == "floor") return floorPatternsCatalog();
+    if (kind == "wall") return wallPatternsCatalog();
+    return windowDecorsCatalog();
+}
+
+std::string* designStyleFieldForKind(RoomStyle& st, const std::string& kind) {
+    if (kind == "floor") return &st.floorPattern;
+    if (kind == "wall") return &st.wallPattern;
+    if (kind == "winDecor") return &st.windowDecor;
+    return nullptr;
+}
+
+ui::Color* designColorPtrForSlot(RoomStyle& st, int slot) {
+    switch (slot) {
+        case 0: return &st.floorColor;
+        case 1: return &st.wallColor;
+        case 2: return &st.curtainColor;
+        default: return nullptr;
+    }
+}
+
+const char* designColorPickerTitleForSlot(int slot) {
+    switch (slot) {
+        case 0: return "Cor Livre do Chao";
+        case 1: return "Cor Livre da Parede";
+        case 2: return "Cor Livre da Cortina";
+        default: return "Cor Livre";
+    }
+}
+
+int designItemCountForRow(int rowIdx) {
+    if (rowIdx < 0 || rowIdx >= kDesignCategoryRowCount) return 1;
+    const auto& def = kDesignRows[static_cast<size_t>(rowIdx)];
+    const int nOpts = static_cast<int>(designOptionsForKind(def.kind).size());
+    return std::max(1, nOpts) + 17; // N pattern thumbnails + 16 palette swatches + 1 HSL button
+}
+
+int designEquippedColForRow(const RoomStyle& st, int rowIdx, bool preferColorZone = false) {
+    if (rowIdx < 0 || rowIdx >= kDesignCategoryRowCount) return 0;
+    const auto& def = kDesignRows[static_cast<size_t>(rowIdx)];
+    const auto& opts = designOptionsForKind(def.kind);
+    const int nOpts = static_cast<int>(opts.size());
+    RoomStyle tmp = st;
+    if (preferColorZone) {
+        const ui::Color* cp = designColorPtrForSlot(tmp, def.colorSlot);
+        if (!cp) return nOpts;
+        int idx = findClosestColorIndex(kRichPalette, *cp);
+        if (colorDistSq(kRichPalette[static_cast<size_t>(idx)].color, *cp) == 0) return nOpts + idx;
+        return nOpts + 16;
+    }
+    const std::string* field = designStyleFieldForKind(tmp, def.kind);
+    if (field) {
+        for (size_t i = 0; i < opts.size(); ++i) {
+            if (opts[i].id == *field) return static_cast<int>(i);
+        }
+    }
+    return 0;
+}
+
 ui::Rect cartModalRect(int cw, int ch) {
     int w = std::min(920, cw - 80);
     int h = std::min(640, ch - 160);
@@ -628,7 +797,26 @@ ui::Rect unoModalRect(int cw, int ch) {
 }
 
 ui::Rect unoDeckRect(ui::Rect box) {
-    return {box.x + box.w / 2 - 120, box.y + box.h / 2 - 120, 98, 138};
+    return {box.x + box.w / 2 - 120, box.y + box.h / 2 - 114, 98, 138};
+}
+
+ui::Rect unoTopPileRect(ui::Rect box) {
+    return {box.x + box.w / 2 + 22, box.y + box.h / 2 - 114, 98, 138};
+}
+
+ui::Rect unoSeatRect(ui::Rect box, int seat) {
+    switch (seat) {
+        case 1:  return {box.x + 28, box.y + box.h / 2 - 110, 200, 68};
+        case 2:  return {box.x + box.w / 2 - 115, box.y + 56, 230, 66};
+        case 3:  return {box.x + box.w - 228, box.y + box.h / 2 - 110, 200, 68};
+        default: return {box.x + box.w / 2 - 42, box.y + box.h - 148, 84, 118};
+    }
+}
+
+ui::Rect miniConsoleModalRect(int cw, int ch) {
+    int w = std::min(620, cw - 80);
+    int h = std::min(360, ch - 180);
+    return {(cw - w) / 2, (ch - h) / 2, w, h};
 }
 
 ui::Rect multiplayerModalRect(int cw, int ch) {
@@ -653,13 +841,10 @@ float cameraTopLeftYForFocus(float focusWorldY, float screenFocusY, float zoom) 
 
 std::vector<const FurnitureSpec*> filterShopItems(int tab) {
     std::vector<const FurnitureSpec*> out;
+    const int clamped = std::clamp(tab, 0, kShopTabCount - 1);
     for (const auto& s : furnitureCatalog()) {
-        if (tab == 2) {
-            if (s.isMinigame) out.push_back(&s);
-        } else if (tab == 1) {
-            if (!s.isMinigame && s.consumable.enabled) out.push_back(&s);
-        } else {
-            if (!s.isMinigame && !s.consumable.enabled) out.push_back(&s);
+        if (clamped == 0 || static_cast<int>(furnitureShopCategory(s)) == clamped) {
+            out.push_back(&s);
         }
     }
     return out;
@@ -673,20 +858,6 @@ std::vector<std::pair<std::string, int>> collectInventoryItems(const LoftMap& ma
         }
     }
     return out;
-}
-
-std::string cycleSurfaceId(const std::vector<SurfaceOptionSpec>& catalog, const std::string& currentId, int delta) {
-    if (catalog.empty()) return currentId;
-    int idx = 0;
-    for (size_t i = 0; i < catalog.size(); ++i) {
-        if (catalog[i].id == currentId) {
-            idx = static_cast<int>(i);
-            break;
-        }
-    }
-    int n = static_cast<int>(catalog.size());
-    int next = ((idx + delta) % n + n) % n;
-    return catalog[static_cast<size_t>(next)].id;
 }
 
 ui::Color unoCardColor(cards::CardColor c) {
@@ -737,36 +908,38 @@ cards::CardColor bestWildColorForHand(const std::vector<cards::Card>& hand, int 
 }
 
 void drawUnoCardBox(ui::Canvas& c, const ui::Fonts& fonts, ui::Rect box, const cards::Card& card,
-                    bool playable, bool focused, bool dimUnplayable) {
+                    bool playable, bool focused, bool dimUnplayable, bool drawText = true) {
     ui::Color base = unoCardColor(card.color);
     if (focused) {
         c.fillRect({box.x - 4, box.y - 4, box.w + 8, box.h + 8}, ui::rgba(253, 224, 71, 220), 14);
     }
     c.fillRect(box, ui::rgba(248, 250, 252), 11);
-    ui::Rect inner{box.x + 5, box.y + 5, box.w - 10, box.h - 10};
+    ui::Rect inner{box.x + 4, box.y + 4, std::max(2, box.w - 8), std::max(2, box.h - 8)};
     c.fillRect(inner, base, 8);
 
-    // Center white/tinted oval badge
-    ui::Rect badge{box.x + 12, box.y + box.h / 2 - 20, box.w - 24, 40};
-    c.fillRect(badge, ui::rgba(255, 255, 255, 42), 12);
+    if (drawText && box.w >= 44) {
+        // Center white/tinted oval badge
+        ui::Rect badge{box.x + 10, box.y + box.h / 2 - 20, std::max(8, box.w - 20), 40};
+        c.fillRect(badge, ui::rgba(255, 255, 255, 42), 12);
 
-    std::string lbl = card.label();
-    int px = (lbl.size() <= 2) ? 24 : 18;
-    ui::Color ink = (card.color == cards::CardColor::Yellow) ? ui::rgba(15, 23, 42) : kTextPrimary;
-    int lw = fonts.bold.measure(lbl, px);
-    fonts.bold.draw(c, lbl, box.x + (box.w - lw) / 2, fonts.bold.centeredY(badge.y, badge.h, px), px, ink);
+        std::string lbl = card.label();
+        int px = (lbl.size() <= 2) ? 24 : 18;
+        ui::Color ink = (card.color == cards::CardColor::Yellow) ? ui::rgba(15, 23, 42) : kTextPrimary;
+        int lw = fonts.bold.measure(lbl, px);
+        fonts.bold.draw(c, lbl, box.x + (box.w - lw) / 2, fonts.bold.centeredY(badge.y, badge.h, px), px, ink);
 
-    // Corner mini label
-    fonts.bold.draw(c, lbl, box.x + 9, box.y + 7, 13, ink);
+        // Corner mini label
+        fonts.bold.draw(c, lbl, box.x + 9, box.y + 7, 13, ink);
 
-    if (card.color == cards::CardColor::Wild) {
-        // 4 color quadrants indicator at bottom of wild card
-        int qx = box.x + box.w / 2 - 14;
-        int qy = box.y + box.h - 22;
-        c.fillRect({qx, qy, 13, 6}, ui::rgba(220, 38, 38), 2);
-        c.fillRect({qx + 15, qy, 13, 6}, ui::rgba(37, 99, 235), 2);
-        c.fillRect({qx, qy + 8, 13, 6}, ui::rgba(22, 163, 74), 2);
-        c.fillRect({qx + 15, qy + 8, 13, 6}, ui::rgba(234, 179, 8), 2);
+        if (card.color == cards::CardColor::Wild && box.w >= 54) {
+            // 4 color quadrants indicator at bottom of wild card
+            int qx = box.x + box.w / 2 - 14;
+            int qy = box.y + box.h - 22;
+            c.fillRect({qx, qy, 13, 6}, ui::rgba(220, 38, 38), 2);
+            c.fillRect({qx + 15, qy, 13, 6}, ui::rgba(37, 99, 235), 2);
+            c.fillRect({qx, qy + 8, 13, 6}, ui::rgba(22, 163, 74), 2);
+            c.fillRect({qx + 15, qy + 8, 13, 6}, ui::rgba(234, 179, 8), 2);
+        }
     }
 
     if (dimUnplayable && !playable) {
@@ -774,6 +947,74 @@ void drawUnoCardBox(ui::Canvas& c, const ui::Fonts& fonts, ui::Rect box, const c
     } else if (playable) {
         c.strokeRect(box, ui::rgba(255, 255, 255, 220), 2, 11);
     }
+}
+
+void drawUnoCardBack(ui::Canvas& c, const ui::Fonts& fonts, ui::Rect box, bool drawText = true) {
+    c.fillRect(box, ui::rgba(248, 250, 252), 11);
+    ui::Rect inner{box.x + 4, box.y + 4, std::max(2, box.w - 8), std::max(2, box.h - 8)};
+    c.fillRect(inner, ui::rgba(15, 23, 42), 8);
+    c.strokeRect(inner, ui::rgba(220, 38, 38, 210), 2, 8);
+    if (drawText && box.w >= 52) {
+        const int uw = fonts.bold.measure("UNO", 20);
+        fonts.bold.draw(c, "UNO", box.x + (box.w - uw) / 2, fonts.bold.centeredY(box.y, box.h, 20), 20, kDanger);
+    }
+}
+
+std::string unoSeatNamePt(int seat) {
+    return (seat == 0) ? "Voce" : ("Bot " + std::to_string(seat));
+}
+
+std::string unoSpecialCallout(const cards::UnoTurnEvent& ev) {
+    if (ev.action != cards::UnoTurnAction::PlayCard && ev.action != cards::UnoTurnAction::DrawAndPlay) {
+        return "";
+    }
+    switch (ev.card.type) {
+        case cards::CardType::DrawTwo:      return "+2";
+        case cards::CardType::WildDrawFour: return "+4";
+        case cards::CardType::Skip:         return "SKIP";
+        case cards::CardType::Reverse:      return "REV";
+        case cards::CardType::WildChoice:   return "CORINGA";
+        case cards::CardType::Number0_9:    return "";
+    }
+    return "";
+}
+
+std::string unoEventBannerTitle(const cards::UnoTurnEvent& ev) {
+    const std::string actor = unoSeatNamePt(ev.actingPlayer);
+    if (ev.action == cards::UnoTurnAction::DrawAndPass) {
+        return actor + " comprou 1 carta e passou";
+    }
+    if (ev.action == cards::UnoTurnAction::PassNoCards) {
+        return actor + " passou (monte vazio)";
+    }
+    const std::string verb = (ev.action == cards::UnoTurnAction::DrawAndPlay) ? " comprou e jogou " : " jogou ";
+    std::string desc;
+    if (ev.card.type == cards::CardType::WildChoice) {
+        desc = std::string("Coringa -> ") + unoColorLabelPt(ev.activeColorAfter);
+    } else if (ev.card.type == cards::CardType::WildDrawFour) {
+        desc = std::string("+4 -> ") + unoColorLabelPt(ev.activeColorAfter);
+    } else {
+        desc = std::string(unoColorLabelPt(ev.activeColorAfter)) + " " + ev.card.label();
+    }
+    std::string title = actor + verb + desc;
+    if (ev.drawPenaltyCount > 0 && ev.affectedPlayer >= 0) {
+        title += " (" + unoSeatNamePt(ev.affectedPlayer) + " +" + std::to_string(ev.drawPenaltyCount) + ")";
+    } else if (ev.skipped && ev.affectedPlayer >= 0) {
+        title += " (" + unoSeatNamePt(ev.affectedPlayer) + " pulado)";
+    } else if (ev.reversed) {
+        title += " (Inverteu!)";
+    }
+    return title;
+}
+
+std::string unoNextPlayerSubtitle(int nextPlayer) {
+    if (nextPlayer == 0) {
+        return "Sua vez!";
+    }
+    if (nextPlayer > 0) {
+        return "Proximo turno: Bot " + std::to_string(nextPlayer);
+    }
+    return "";
 }
 
 std::string generateP2pCode(uint64_t seedHint) {
@@ -861,24 +1102,33 @@ LoftScreen::LoftScreen(const ui::Fonts& fonts) : fonts_(fonts) {
     cameraX_ = cameraTopLeftXForFocus(12.5f * static_cast<float>(kTileSize), static_cast<float>(kVirtualW) * 0.5f, cameraZoom_);
     cameraY_ = cameraTopLeftYForFocus(5.4f * static_cast<float>(kTileSize),
                                       static_cast<float>(kTopBarH + (kVirtualH - kBottomHudH)) * 0.5f, cameraZoom_);
-    uno_.startNewGame(4);
+    resetUnoUiState(true);
 }
 
 void LoftScreen::open(const std::string& profilePath, const std::string& gamertag) {
     profilePath_ = profilePath;
+    isOpened_ = true;
     wantsClose_ = false;
     mode_ = Mode::Explore;
     lastUpdateMs_ = 0;
-    unoSessionStartMs_ = 0;
+    unoWinAwarded_ = false;
     toastText_.clear();
     toastUntilMs_ = 0;
     startMenuIdx_ = 0;
+    miniConsoleIdx_ = 0;
     invFocusIdx_ = 0;
     carryingActive_ = false;
+    carryingInventoryKey_.clear();
     carryingCatalogId_.clear();
+    carryingPrimaryColor_ = 0;
+    carryingSecondaryColor_ = 0;
+    carryingUsesLeft_ = -1;
     carryingTx_ = 12;
     carryingTy_ = 8;
     carryingRot_ = 0;
+    confirmSellOpen_ = false;
+    confirmSellKey_.clear();
+    confirmSellFocusBtn_ = 0;
     cart_.clear();
     cartFocusIdx_ = 0;
     previewFromDesign_ = false;
@@ -923,13 +1173,29 @@ void LoftScreen::open(const std::string& profilePath, const std::string& gamerta
     draftRoomStyle_ = savedRoomStyle_;
     savedAvatarCfg_ = map_.avatarConfig();
     draftAvatarCfg_ = savedAvatarCfg_;
-    uno_.startNewGame(4);
+    resetUnoUiState(true);
 
     showToast("Bem-vindo ao PSBox Loft!");
 }
 
+void LoftScreen::close() {
+    isOpened_ = false;
+    wantsClose_ = false;
+    carryingActive_ = false;
+    carryingInventoryKey_.clear();
+    carryingCatalogId_.clear();
+    carryingPrimaryColor_ = 0;
+    carryingSecondaryColor_ = 0;
+    carryingUsesLeft_ = -1;
+    confirmSellOpen_ = false;
+    confirmSellKey_.clear();
+    confirmSellFocusBtn_ = 0;
+    colorPickerOpen_ = false;
+    mode_ = Mode::Explore;
+}
+
 void LoftScreen::saveProfile() const {
-    if (!profilePath_.empty()) {
+    if (isOpened_ && !profilePath_.empty()) {
         map_.saveToFile(profilePath_);
     }
 }
@@ -949,26 +1215,26 @@ void LoftScreen::showToast(const std::string& msg, uint64_t durationMs) {
 }
 
 void LoftScreen::setShopTab(int tab) {
-    shopTab_ = std::clamp(tab, 0, 2);
+    shopTab_ = std::clamp(tab, 0, kShopTabCount - 1);
     shopItemIdx_ = 0;
     shopScrollOffset_ = 0;
 }
 
 void LoftScreen::setMode(Mode m) {
-    if (mode_ == Mode::UnoGame && m != Mode::UnoGame) {
-        if (unoSessionStartMs_ > 0 && lastUpdateMs_ > unoSessionStartMs_) {
-            int sec = static_cast<int>((lastUpdateMs_ - unoSessionStartMs_) / 1000);
-            if (sec > 0) {
-                map_.awardPlaytimeSeconds(sec, "PSBox Cards (UNO)");
-            }
-        }
-        unoSessionStartMs_ = 0;
+    if ((mode_ == Mode::UnoGame || mode_ == Mode::PokerGame) && m != mode_) {
         saveProfile();
     }
 
     if (mode_ == Mode::Inventory && m != Mode::Inventory) {
         carryingActive_ = false;
+        carryingInventoryKey_.clear();
         carryingCatalogId_.clear();
+        carryingPrimaryColor_ = 0;
+        carryingSecondaryColor_ = 0;
+        carryingUsesLeft_ = -1;
+        confirmSellOpen_ = false;
+        confirmSellKey_.clear();
+        confirmSellFocusBtn_ = 0;
     }
 
     if (m == Mode::Design) {
@@ -991,10 +1257,19 @@ void LoftScreen::setMode(Mode m) {
 
     if (m == Mode::StartMenu) {
         startMenuIdx_ = 0;
+    } else if (m == Mode::MiniConsoleMenu) {
+        miniConsoleIdx_ = 0;
     } else if (m == Mode::Inventory) {
         invFocusIdx_ = 0;
         carryingActive_ = false;
+        carryingInventoryKey_.clear();
         carryingCatalogId_.clear();
+        carryingPrimaryColor_ = 0;
+        carryingSecondaryColor_ = 0;
+        carryingUsesLeft_ = -1;
+        confirmSellOpen_ = false;
+        confirmSellKey_.clear();
+        confirmSellFocusBtn_ = 0;
     } else if (m == Mode::Shop) {
         shopItemIdx_ = 0;
         shopScrollOffset_ = 0;
@@ -1005,10 +1280,16 @@ void LoftScreen::setMode(Mode m) {
         trophyPoolIdx_ = 0;
     } else if (m == Mode::UnoGame) {
         if (uno_.getHand(0).empty() || uno_.isGameOver()) {
-            uno_.startNewGame(4);
+            resetUnoUiState(true);
+        } else {
+            resetUnoUiState(false);
         }
         unoHandIdx_ = 0;
-        unoSessionStartMs_ = lastUpdateMs_;
+    } else if (m == Mode::PokerGame) {
+        if (!pokerUi_.hasActiveMatch() || pokerUi_.engine().isMatchOver()) {
+            const std::string pName = map_.wallet().gamertag.empty() ? "Player" : map_.wallet().gamertag;
+            pokerUi_.startNewMatch(map_.avatarConfig(), pName);
+        }
     } else if (m == Mode::Multiplayer) {
         settingsFocusIdx_ = 0;
     } else if (m == Mode::Settings) {
@@ -1022,10 +1303,14 @@ void LoftScreen::openDesignMode() {
     savedRoomStyle_ = map_.roomStyle();
     draftRoomStyle_ = savedRoomStyle_;
     designSectionIdx_ = 0;
+    designColIdx_ = designEquippedColForRow(draftRoomStyle_, 0, false);
+    colorPickerOpen_ = false;
+    colorPickerRow_ = 0;
     mode_ = Mode::Design;
 }
 
 void LoftScreen::cancelDesignMode() {
+    colorPickerOpen_ = false;
     draftRoomStyle_ = savedRoomStyle_;
     setMode(Mode::Explore);
 }
@@ -1044,6 +1329,12 @@ void LoftScreen::commitDesignOrOpenCart() {
         previewKind_ = unowned[0].kind;
         previewItemId_ = unowned[0].id;
         previewFromDesign_ = true;
+        previewPrimaryColor_ = 0;
+        previewSecondaryColor_ = 0;
+        previewColorRow_ = 0;
+        previewColorCol_ = 0;
+        previewRot_ = 0;
+        colorPickerOpen_ = false;
         mode_ = Mode::ShopPreview;
         return;
     }
@@ -1122,7 +1413,7 @@ bool LoftScreen::interactNearest() {
             if (adj.gameCatalogId == "game_uno") {
                 setMode(Mode::UnoGame);
             } else if (adj.gameCatalogId == "game_poker") {
-                showToast("Mesa de Poker pronta no seu lado! Minigame de Poker em breve.");
+                setMode(Mode::PokerGame);
             } else if (adj.gameCatalogId == "game_tcg") {
                 showToast("Campo PSBox TCG pronto no seu lado! Duelo TCG em breve.");
             }
@@ -1152,7 +1443,7 @@ bool LoftScreen::interactNearest() {
         if (game->catalogId == "game_uno") {
             setMode(Mode::UnoGame);
         } else if (game->catalogId == "game_poker") {
-            showToast("Mesa de Poker pronta neste lado! Minigame de Poker em breve.");
+            setMode(Mode::PokerGame);
         } else if (game->catalogId == "game_tcg") {
             showToast("Campo PSBox TCG pronto neste lado! Duelo TCG em breve.");
         }
@@ -1160,23 +1451,57 @@ bool LoftScreen::interactNearest() {
     }
 
     // 3b. Arcade & Mini Console Minigames
-    if (catalogId == "arcade_kart" || catalogId == "mini_console" || spec->isMinigame) {
-        setMode(Mode::UnoGame);
+    if (catalogId == "arcade_kart" || catalogId == "mini_console") {
+        setMode(Mode::MiniConsoleMenu);
+        return true;
+    }
+    if (spec->isMinigame) {
+        if (catalogId == "game_poker") {
+            setMode(Mode::PokerGame);
+        } else if (catalogId == "game_uno") {
+            setMode(Mode::UnoGame);
+        } else {
+            setMode(Mode::MiniConsoleMenu);
+        }
         return true;
     }
 
-    // 4. Fridge / Fridge Slim (dispenses chilled drink with duplicate-hold block)
+    // 4. Fridge / Fridge Slim (dispenses random free chilled drink from the 12 drink_* catalog items directly to hand)
     if (isFridgeId(catalogId)) {
-        const FurnitureSpec* drinkSpec = findFurnitureSpec("fridge_drink");
+        if (avatar_.heldConsumable().active() && avatar_.heldConsumable().kind == "drink") {
+            showToast("Termine primeiro o que ja esta na sua mao!");
+            return true;
+        }
+        static constexpr std::array<const char*, 12> kFridgeDrinkIds = {{
+            "drink_soda_cola", "drink_soda_orange", "drink_soda_lime", "drink_soda_blue",
+            "drink_juice_orange", "drink_juice_grape", "drink_juice_strawberry", "drink_juice_tropical",
+            "drink_energy_neon", "drink_energy_silver", "drink_energy_volt", "drink_energy_blaze",
+        }};
+        if (fridgeRngState_ == 0u) {
+            uint32_t seed = static_cast<uint32_t>(lastUpdateMs_ ^ (lastUpdateMs_ >> 32)) ^
+                            static_cast<uint32_t>(map_.wallet().totalPlaySeconds * 2654435761u) ^
+                            0x46524944u;
+            fridgeRngState_ = (seed != 0u) ? seed : 0x46524944u;
+        }
+        uint32_t r = fridgeRngState_;
+        r ^= r << 13;
+        r ^= r >> 17;
+        r ^= r << 5;
+        fridgeRngState_ = r;
+        const std::string chosenId = kFridgeDrinkIds[static_cast<size_t>(r % kFridgeDrinkIds.size())];
+        const FurnitureSpec* drinkSpec = findFurnitureSpec(chosenId);
         const std::string kind = (drinkSpec && !drinkSpec->consumable.kind.empty())
                                      ? drinkSpec->consumable.kind
                                      : std::string("drink");
         const ui::Color color = drinkSpec ? drinkSpec->consumable.color : ui::rgba(56, 189, 248);
-        if (!avatar_.tryHoldConsumable("fridge_drink", kind, color)) {
+        if (!avatar_.tryHoldConsumable(chosenId, kind, color)) {
             showToast("Termine primeiro o que ja esta na sua mao!");
             return true;
         }
-        showToast("Voce pegou uma bebida gelada no frigobar!");
+        const std::string verb = (drinkSpec && !drinkSpec->consumable.verb.empty())
+                                     ? drinkSpec->consumable.verb
+                                     : std::string("uma bebida gelada");
+        showToast("Voce pegou " + verb + " no frigobar!");
         return true;
     }
 
@@ -1215,13 +1540,16 @@ bool LoftScreen::interactNearest() {
         return true;
     }
 
-    // 6. Sofa & Stool seating
+    // 6. Sofa, Stool & Chair seating
     if (spec->seatCount > 0) {
         if (avatar_.sitOnSofa(*found)) {
-            if (isStoolId(catalogId)) {
+            if (isSingleSeatId(catalogId)) {
                 const auto adj = map_.findAdjacentRoundTableSide(avatar_.x(), avatar_.y());
                 if (!adj.tableUid.empty()) {
-                    avatar_.setFacing(adj.faceTable);
+                    // Backrest-less stools face the table automatically; rotatable chairs preserve their backrest facing.
+                    if (isStoolId(catalogId)) {
+                        avatar_.setFacing(adj.faceTable);
+                    }
                     if (!adj.gameCatalogId.empty()) {
                         showToast("Sentado na mesa! Aperte X para jogar ou mova para levantar.");
                         return true;
@@ -1254,6 +1582,8 @@ bool LoftScreen::pickupNearestInInventoryMode() {
 
     const std::string uid = item->uid;
     const std::string catalogId = item->catalogId;
+    const std::string variantKey = encodeFurnitureVariantKey(
+        item->catalogId, item->primaryColor, item->secondaryColor, item->usesLeft);
     const FurnitureSpec* spec = findFurnitureSpec(catalogId);
     const std::string name = spec ? spec->name : catalogId;
 
@@ -1263,7 +1593,7 @@ bool LoftScreen::pickupNearestInInventoryMode() {
 
     auto inv = collectInventoryItems(map_);
     for (size_t i = 0; i < inv.size(); ++i) {
-        if (inv[i].first == catalogId) {
+        if (inv[i].first == variantKey) {
             invFocusIdx_ = static_cast<int>(i);
             break;
         }
@@ -1272,6 +1602,188 @@ bool LoftScreen::pickupNearestInInventoryMode() {
     saveProfile();
     showToast("Recolhido ao inventario: " + name);
     return true;
+}
+
+void LoftScreen::awardUnoVictoryIfNeeded() {
+    if (uno_.isGameOver() && uno_.winner() == 0 && !unoWinAwarded_) {
+        unoWinAwarded_ = true;
+        map_.awardMinigameWinGold(kMinigameWinGold, "PSBox Cards (UNO)");
+        saveProfile();
+        showToast("Voce venceu o UNO! (+5 Gold)");
+    }
+}
+
+void LoftScreen::awardPokerVictoryIfNeeded() {
+    int winGold = 0;
+    if (pokerUi_.consumePendingWinGold(winGold)) {
+        map_.awardMinigameWinGold(winGold, "PSBox Poker (Texas Hold'em)");
+        saveProfile();
+        showToast("Voce venceu o Poker! (+5 Gold)");
+    }
+}
+
+void LoftScreen::resetUnoUiState(bool startNew) {
+    if (startNew) {
+        uno_.startNewGame(4);
+        unoWinAwarded_ = false;
+        unoHandIdx_ = 0;
+    }
+    unoAnim_ = UnoAnimState{};
+    unoAnim_.phase = UnoAnimPhase::Idle;
+    unoAnim_.displayTopCard = uno_.topCard();
+    unoAnim_.displayActiveColor = uno_.activeColor();
+    unoAnim_.highlightedSeat = uno_.isGameOver() ? std::max(0, uno_.winner()) : uno_.currentPlayer();
+    if (uno_.isGameOver()) {
+        unoAnim_.bannerTitle = (uno_.winner() == 0)
+                                   ? "Voce venceu o UNO! (+5 Gold)"
+                                   : ("Bot " + std::to_string(uno_.winner()) + " venceu o UNO!");
+        unoAnim_.bannerSubtitle = "Aperte [X] ou [Triangulo] para Nova Partida";
+        unoAnim_.bannerAccent = (uno_.winner() == 0) ? kGold : kDanger;
+    } else if (uno_.currentPlayer() > 0) {
+        beginUnoTurnLeadIn(uno_.currentPlayer());
+    } else {
+        unoAnim_.bannerTitle = "Sua vez!";
+        unoAnim_.bannerSubtitle = "Escolha uma carta compativel ou compre do monte.";
+        unoAnim_.bannerAccent = kEmerald;
+    }
+}
+
+void LoftScreen::beginUnoTurnLeadIn(int botPlayer) {
+    constexpr float kUnoTurnLeadInSec = 0.28f;
+    unoAnim_.phase = UnoAnimPhase::TurnLeadIn;
+    unoAnim_.elapsedSec = 0.0f;
+    unoAnim_.durationSec = kUnoTurnLeadInSec;
+    unoAnim_.displayTopCard = uno_.topCard();
+    unoAnim_.displayActiveColor = uno_.activeColor();
+    unoAnim_.highlightedSeat = botPlayer;
+    unoAnim_.hasCustomStartRect = false;
+    unoAnim_.bannerTitle = "Vez de Bot " + std::to_string(botPlayer);
+    unoAnim_.bannerSubtitle = "Analisando jogada...";
+    unoAnim_.bannerAccent = unoCardColor(unoAnim_.displayActiveColor);
+}
+
+void LoftScreen::updateUnoAnimation(float dt) {
+    constexpr float kUnoBotPlayFlightSec = 0.50f;
+    constexpr float kUnoBotDrawFlightSec = 0.40f;
+    constexpr float kUnoTurnBannerSec = 0.48f;
+
+    if (unoAnim_.phase == UnoAnimPhase::Idle) {
+        if (!uno_.isGameOver() && uno_.currentPlayer() > 0) {
+            beginUnoTurnLeadIn(uno_.currentPlayer());
+        } else if (uno_.isGameOver()) {
+            awardUnoVictoryIfNeeded();
+        }
+        return;
+    }
+
+    if (unoAnim_.phase == UnoAnimPhase::TurnLeadIn) {
+        unoAnim_.elapsedSec += dt;
+        if (unoAnim_.elapsedSec >= unoAnim_.durationSec) {
+            const cards::Card prevTop = uno_.topCard();
+            const cards::CardColor prevCol = uno_.activeColor();
+            cards::UnoTurnEvent ev{};
+            if (uno_.stepBotTurn(ev)) {
+                unoAnim_.event = ev;
+                unoAnim_.hasCustomStartRect = false;
+                if (ev.action == cards::UnoTurnAction::PassNoCards) {
+                    unoAnim_.phase = UnoAnimPhase::TurnBanner;
+                    unoAnim_.elapsedSec = 0.0f;
+                    unoAnim_.durationSec = kUnoTurnBannerSec;
+                    unoAnim_.displayTopCard = uno_.topCard();
+                    unoAnim_.displayActiveColor = uno_.activeColor();
+                    unoAnim_.highlightedSeat = (ev.nextPlayer >= 0) ? ev.nextPlayer : ev.actingPlayer;
+                    unoAnim_.bannerTitle = unoEventBannerTitle(ev);
+                    unoAnim_.bannerSubtitle = unoNextPlayerSubtitle(ev.nextPlayer);
+                    unoAnim_.bannerAccent = kBorderMuted;
+                } else {
+                    unoAnim_.phase = UnoAnimPhase::CardFlight;
+                    unoAnim_.elapsedSec = 0.0f;
+                    unoAnim_.durationSec = (ev.action == cards::UnoTurnAction::DrawAndPass)
+                                               ? kUnoBotDrawFlightSec
+                                               : kUnoBotPlayFlightSec;
+                    unoAnim_.displayTopCard = prevTop;
+                    unoAnim_.displayActiveColor = prevCol;
+                    unoAnim_.highlightedSeat = ev.actingPlayer;
+                    unoAnim_.bannerTitle = (ev.action == cards::UnoTurnAction::DrawAndPass)
+                                               ? (unoSeatNamePt(ev.actingPlayer) + " comprando carta...")
+                                               : (unoSeatNamePt(ev.actingPlayer) + " jogando carta...");
+                    unoAnim_.bannerSubtitle.clear();
+                    unoAnim_.bannerAccent = unoCardColor(ev.activeColorAfter);
+                }
+            } else {
+                unoAnim_.phase = UnoAnimPhase::Idle;
+                unoAnim_.elapsedSec = 0.0f;
+                unoAnim_.durationSec = 0.0f;
+            }
+        }
+        return;
+    }
+
+    if (unoAnim_.phase == UnoAnimPhase::CardFlight) {
+        unoAnim_.elapsedSec += dt;
+        if (unoAnim_.elapsedSec >= unoAnim_.durationSec) {
+            unoAnim_.displayTopCard = uno_.topCard();
+            unoAnim_.displayActiveColor = uno_.activeColor();
+            unoAnim_.hasCustomStartRect = false;
+            if (unoAnim_.event.gameOver || uno_.isGameOver()) {
+                awardUnoVictoryIfNeeded();
+                unoAnim_.phase = UnoAnimPhase::Idle;
+                unoAnim_.elapsedSec = 0.0f;
+                unoAnim_.durationSec = 0.0f;
+                const int winSeat = (uno_.winner() >= 0) ? uno_.winner() : unoAnim_.event.winner;
+                unoAnim_.highlightedSeat = std::max(0, winSeat);
+                unoAnim_.bannerTitle = (winSeat == 0)
+                                           ? "Voce venceu o UNO! (+5 Gold)"
+                                           : ("Bot " + std::to_string(winSeat) + " venceu o UNO!");
+                unoAnim_.bannerSubtitle = "Aperte [X] ou [Triangulo] para Nova Partida";
+                unoAnim_.bannerAccent = (winSeat == 0) ? kGold : kDanger;
+            } else {
+                unoAnim_.phase = UnoAnimPhase::TurnBanner;
+                unoAnim_.elapsedSec = 0.0f;
+                unoAnim_.durationSec = kUnoTurnBannerSec;
+                unoAnim_.highlightedSeat = std::max(0, unoAnim_.event.nextPlayer);
+                unoAnim_.bannerTitle = unoEventBannerTitle(unoAnim_.event);
+                unoAnim_.bannerSubtitle = unoNextPlayerSubtitle(unoAnim_.event.nextPlayer);
+                unoAnim_.bannerAccent = (unoAnim_.event.nextPlayer == 0)
+                                            ? kEmerald
+                                            : unoCardColor(unoAnim_.displayActiveColor);
+            }
+        }
+        return;
+    }
+
+    if (unoAnim_.phase == UnoAnimPhase::TurnBanner) {
+        unoAnim_.elapsedSec += dt;
+        if (unoAnim_.elapsedSec >= unoAnim_.durationSec) {
+            if (uno_.isGameOver()) {
+                awardUnoVictoryIfNeeded();
+                unoAnim_.phase = UnoAnimPhase::Idle;
+                unoAnim_.elapsedSec = 0.0f;
+                unoAnim_.durationSec = 0.0f;
+            } else if (uno_.currentPlayer() > 0) {
+                beginUnoTurnLeadIn(uno_.currentPlayer());
+            } else {
+                unoAnim_.phase = UnoAnimPhase::Idle;
+                unoAnim_.elapsedSec = 0.0f;
+                unoAnim_.durationSec = 0.0f;
+                unoAnim_.highlightedSeat = 0;
+                unoAnim_.bannerTitle = "Sua vez!";
+                unoAnim_.bannerSubtitle = "Escolha uma carta compativel ou compre do monte.";
+                unoAnim_.bannerAccent = kEmerald;
+            }
+        }
+    }
+}
+
+void LoftScreen::fastForwardUnoAnimation() {
+    if (unoAnim_.phase != UnoAnimPhase::Idle) {
+        unoAnim_.elapsedSec = unoAnim_.durationSec;
+        updateUnoAnimation(0.001f);
+    } else if (!uno_.isGameOver() && uno_.currentPlayer() > 0) {
+        beginUnoTurnLeadIn(uno_.currentPlayer());
+        unoAnim_.elapsedSec = unoAnim_.durationSec;
+        updateUnoAnimation(0.001f);
+    }
 }
 
 void LoftScreen::update(uint64_t nowMs) {
@@ -1283,10 +1795,6 @@ void LoftScreen::update(uint64_t nowMs) {
     if (!toastText_.empty() && !(toastUntilMs_ & kToastPendingFlag) && nowMs >= toastUntilMs_) {
         toastText_.clear();
         toastUntilMs_ = 0;
-    }
-
-    if (mode_ == Mode::UnoGame && unoSessionStartMs_ == 0 && nowMs > 0) {
-        unoSessionStartMs_ = nowMs;
     }
 
     float dt = 0.0f;
@@ -1302,8 +1810,8 @@ void LoftScreen::update(uint64_t nowMs) {
         avatar_.tickPassive(dt);
 
         // Smooth camera zoom and pan (cameraX_/cameraY_ are top-left world coords in LoftRenderer)
-        const bool shiftLeftForDrawer = (mode_ == Mode::Design || mode_ == Mode::Inventory);
-        const float targetZoom = shiftLeftForDrawer ? kDesignZoom : kNormalZoom;
+        const float targetZoom = (mode_ == Mode::Design) ? kDesignModeZoom
+                               : ((mode_ == Mode::Inventory) ? kDesignZoom : kNormalZoom);
         const float alpha = 1.0f - std::exp(-8.0f * dt);
         cameraZoom_ += (targetZoom - cameraZoom_) * alpha;
 
@@ -1327,16 +1835,10 @@ void LoftScreen::update(uint64_t nowMs) {
     }
 
     if (mode_ == Mode::UnoGame) {
-        if (!uno_.isGameOver() && uno_.currentPlayer() > 0) {
-            uno_.updateBots();
-        }
-        if (unoSessionStartMs_ > 0 && nowMs >= unoSessionStartMs_ + 15000) {
-            int sec = static_cast<int>((nowMs - unoSessionStartMs_) / 1000);
-            if (sec > 0) {
-                map_.awardPlaytimeSeconds(sec, "PSBox Cards (UNO)");
-                unoSessionStartMs_ += static_cast<uint64_t>(sec) * 1000ULL;
-            }
-        }
+        updateUnoAnimation(dt);
+    } else if (mode_ == Mode::PokerGame) {
+        pokerUi_.update(dt);
+        awardPokerVictoryIfNeeded();
     }
 }
 
@@ -1370,7 +1872,7 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                 lastMoveMs_ = 0;
             }
 
-            if (nav.options) {
+            if (nav.options || nav.esc) {
                 setMode(Mode::StartMenu);
                 break;
             }
@@ -1435,6 +1937,45 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
         }
 
         case Mode::Inventory: {
+            if (confirmSellOpen_) {
+                const int refund = map_.sellRefundForInventoryKey(confirmSellKey_);
+                if (map_.inventoryCount(confirmSellKey_) <= 0 || refund <= 0) {
+                    confirmSellOpen_ = false;
+                    confirmSellKey_.clear();
+                    confirmSellFocusBtn_ = 0;
+                    break;
+                }
+                if (nav.left || nav.up) {
+                    confirmSellFocusBtn_ = 0;
+                } else if (nav.right || nav.down) {
+                    confirmSellFocusBtn_ = 1;
+                } else if (nav.back) {
+                    confirmSellOpen_ = false;
+                    confirmSellKey_.clear();
+                    confirmSellFocusBtn_ = 0;
+                } else if (nav.accept) {
+                    if (confirmSellFocusBtn_ == 1) {
+                        int earned = 0;
+                        if (map_.sellInventoryItem(confirmSellKey_, earned)) {
+                            std::string catId;
+                            ui::Color c1 = 0, c2 = 0;
+                            decodeFurnitureVariantKey(confirmSellKey_, catId, c1, c2);
+                            const FurnitureSpec* spec = findFurnitureSpec(catId);
+                            saveProfile();
+                            showToast("Vendido: " + (spec ? spec->name : catId) + " (+" + formatIntDots(earned) + " Gold)");
+                        }
+                    }
+                    confirmSellOpen_ = false;
+                    confirmSellKey_.clear();
+                    confirmSellFocusBtn_ = 0;
+                    auto remInv = collectInventoryItems(map_);
+                    invFocusIdx_ = remInv.empty()
+                                       ? 0
+                                       : std::clamp(invFocusIdx_, 0, static_cast<int>(remInv.size()) - 1);
+                }
+                break;
+            }
+
             auto inv = collectInventoryItems(map_);
             if (inv.empty()) {
                 invFocusIdx_ = 0;
@@ -1442,32 +1983,33 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                 invFocusIdx_ = std::clamp(invFocusIdx_, 0, static_cast<int>(inv.size()) - 1);
             }
 
-            if (!carryingActive_) {
-                // Analog stick moves the avatar freely around the room while D-pad navigates inventory
-                const bool hasStick = std::abs(nav.stickX) > 0.05f || std::abs(nav.stickY) > 0.05f ||
-                                      std::abs(nav.rawLX) >= 0.25f || std::abs(nav.rawLY) >= 0.25f;
-                if (hasStick) {
-                    float moveDt = 1.0f / 60.0f;
-                    if (nav.nowMs > 0) {
-                        if (lastMoveMs_ > 0) {
-                            moveDt = (nav.nowMs > lastMoveMs_)
-                                         ? std::min(0.05f, static_cast<float>(nav.nowMs - lastMoveMs_) / 1000.0f)
-                                         : 0.0f;
-                        }
-                        lastMoveMs_ = nav.nowMs;
+            // Analog stick / WASD moves the avatar freely around the room while Inventory is open
+            // (both when browsing/collecting AND while carrying furniture)
+            const bool hasStick = std::abs(nav.stickX) > 0.05f || std::abs(nav.stickY) > 0.05f ||
+                                  std::abs(nav.rawLX) >= 0.25f || std::abs(nav.rawLY) >= 0.25f;
+            if (hasStick) {
+                float moveDt = 1.0f / 60.0f;
+                if (nav.nowMs > 0) {
+                    if (lastMoveMs_ > 0) {
+                        moveDt = (nav.nowMs > lastMoveMs_)
+                                     ? std::min(0.05f, static_cast<float>(nav.nowMs - lastMoveMs_) / 1000.0f)
+                                     : 0.0f;
                     }
-                    if (moveDt > 0.0f) {
-                        ui::NavInput walkNav = nav;
-                        walkNav.up = false;
-                        walkNav.down = false;
-                        walkNav.left = false;
-                        walkNav.right = false;
-                        avatar_.update(moveDt, walkNav, map_);
-                    }
-                } else {
-                    lastMoveMs_ = 0;
+                    lastMoveMs_ = nav.nowMs;
                 }
+                if (moveDt > 0.0f) {
+                    ui::NavInput walkNav = nav;
+                    walkNav.up = false;
+                    walkNav.down = false;
+                    walkNav.left = false;
+                    walkNav.right = false;
+                    avatar_.update(moveDt, walkNav, map_);
+                }
+            } else {
+                lastMoveMs_ = 0;
+            }
 
+            if (!carryingActive_) {
                 // Only use D-pad/keyboard arrows for list scroll (prevent analog stick walk from scrolling list)
                 const bool stickYIdle = std::abs(nav.stickY) < 0.45f && std::abs(nav.rawLY) < 0.45f;
                 if (stickYIdle && nav.up && !inv.empty()) {
@@ -1476,10 +2018,22 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                     invFocusIdx_ = (invFocusIdx_ + 1) % static_cast<int>(inv.size());
                 } else if (nav.triangle) {
                     pickupNearestInInventoryMode();
+                } else if (nav.square && !inv.empty()) {
+                    const std::string& key = inv[static_cast<size_t>(invFocusIdx_)].first;
+                    if (map_.sellRefundForInventoryKey(key) <= 0) {
+                        showToast("Este item gratuito nao pode ser vendido.");
+                    } else {
+                        confirmSellOpen_ = true;
+                        confirmSellKey_ = key;
+                        confirmSellFocusBtn_ = 0; // Safe default: Cancelar
+                    }
                 } else if (nav.accept && !inv.empty()) {
-                    carryingCatalogId_ = inv[static_cast<size_t>(invFocusIdx_)].first;
+                    carryingInventoryKey_ = inv[static_cast<size_t>(invFocusIdx_)].first;
+                    decodeFurnitureVariantKey(carryingInventoryKey_, carryingCatalogId_,
+                                              carryingPrimaryColor_, carryingSecondaryColor_,
+                                              &carryingUsesLeft_);
                     carryingActive_ = true;
-                    carryingRot_ = 0;
+                    carryingRot_ = isChairId(carryingCatalogId_) ? 2 : 0;
 
                     auto [px, py] = avatar_.interactionProbePoint();
                     const FurnitureSpec* spec = findFurnitureSpec(carryingCatalogId_);
@@ -1496,6 +2050,14 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                     }
                     carryingTx_ = tx;
                     carryingTy_ = ty;
+                    if (isChairId(carryingCatalogId_)) {
+                        const auto adj = map_.findAdjacentRoundTableSide(
+                            (static_cast<float>(carryingTx_) + 0.5f) * static_cast<float>(kTileSize),
+                            (static_cast<float>(carryingTy_) + 0.6f) * static_cast<float>(kTileSize));
+                        if (!adj.tableUid.empty()) {
+                            carryingRot_ = static_cast<int>(adj.faceTable);
+                        }
+                    }
                 } else if (nav.back) {
                     saveProfile();
                     setMode(Mode::Explore);
@@ -1511,10 +2073,20 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                                       : std::max(minTy, kMapHeight - 1 - ih);
                 const int maxTx = std::max(1, kMapWidth - 1 - iw);
 
+                const int prevTx = carryingTx_;
+                const int prevTy = carryingTy_;
                 if (nav.left)  carryingTx_ = std::max(1, carryingTx_ - 1);
                 if (nav.right) carryingTx_ = std::min(maxTx, carryingTx_ + 1);
                 if (nav.up)    carryingTy_ = std::max(minTy, carryingTy_ - 1);
                 if (nav.down)  carryingTy_ = std::min(maxTy, carryingTy_ + 1);
+                if ((carryingTx_ != prevTx || carryingTy_ != prevTy) && isChairId(carryingCatalogId_)) {
+                    const auto adj = map_.findAdjacentRoundTableSide(
+                        (static_cast<float>(carryingTx_) + 0.5f) * static_cast<float>(kTileSize),
+                        (static_cast<float>(carryingTy_) + 0.6f) * static_cast<float>(kTileSize));
+                    if (!adj.tableUid.empty()) {
+                        carryingRot_ = static_cast<int>(adj.faceTable);
+                    }
+                }
 
                 if (nav.r1 || nav.square) {
                     if (spec && spec->rotatable) {
@@ -1537,11 +2109,15 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                         showToast("Este movel nao gira.");
                     }
                 } else if (nav.accept) {
-                    if (map_.placeFromInventory(carryingCatalogId_, carryingTx_, carryingTy_, carryingRot_,
+                    if (map_.placeFromInventory(carryingInventoryKey_, carryingTx_, carryingTy_, carryingRot_,
                                                 avatar_.x(), avatar_.y())) {
                         const std::string placedName = spec ? spec->name : carryingCatalogId_;
                         carryingActive_ = false;
+                        carryingInventoryKey_.clear();
                         carryingCatalogId_.clear();
+                        carryingPrimaryColor_ = 0;
+                        carryingSecondaryColor_ = 0;
+                        carryingUsesLeft_ = -1;
                         saveProfile();
                         showToast("Posicionado: " + placedName);
                     } else {
@@ -1549,7 +2125,11 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                     }
                 } else if (nav.back) {
                     carryingActive_ = false;
+                    carryingInventoryKey_.clear();
                     carryingCatalogId_.clear();
+                    carryingPrimaryColor_ = 0;
+                    carryingSecondaryColor_ = 0;
+                    carryingUsesLeft_ = -1;
                     showToast("Item mantido no inventario.");
                 }
             }
@@ -1557,59 +2137,106 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
         }
 
         case Mode::Design: {
-            if (nav.up) {
-                designSectionIdx_ = (designSectionIdx_ + 6) % 7;
-            } else if (nav.down) {
-                designSectionIdx_ = (designSectionIdx_ + 1) % 7;
-            } else if (nav.left || nav.right) {
-                const int delta = nav.right ? 1 : -1;
-                switch (designSectionIdx_) {
-                    case 0:
-                        draftRoomStyle_.floorPattern = cycleSurfaceId(floorPatternsCatalog(), draftRoomStyle_.floorPattern, delta);
-                        break;
-                    case 1:
-                        draftRoomStyle_.floorColor = stepPaletteColor(kRichPalette, draftRoomStyle_.floorColor, delta);
-                        break;
-                    case 2:
-                        draftRoomStyle_.wallPattern = cycleSurfaceId(wallPatternsCatalog(), draftRoomStyle_.wallPattern, delta);
-                        break;
-                    case 3:
-                        draftRoomStyle_.wallColor = stepPaletteColor(kRichPalette, draftRoomStyle_.wallColor, delta);
-                        break;
-                    case 4:
-                        draftRoomStyle_.windowDecor = cycleSurfaceId(windowDecorsCatalog(), draftRoomStyle_.windowDecor, delta);
-                        break;
-                    case 5:
-                        draftRoomStyle_.curtainColor = stepPaletteColor(kRichPalette, draftRoomStyle_.curtainColor, delta);
-                        break;
-                    default:
-                        break;
+            auto openHslForSlot = [&](int slot) {
+                if (ui::Color* colPtr = designColorPtrForSlot(draftRoomStyle_, slot)) {
+                    colorPickerOpen_ = true;
+                    colorPickerTargetSec_ = slot;
+                    colorPickerRow_ = 0;
+                    colorPickerBackup_ = *colPtr;
+                    rgbToHsl(*colPtr, colorPickerH_, colorPickerS_, colorPickerL_);
                 }
+            };
+
+            auto applyFocusedCell = [&]() {
+                if (designSectionIdx_ < 0 || designSectionIdx_ >= kDesignCategoryRowCount) return;
+                const auto& def = kDesignRows[static_cast<size_t>(designSectionIdx_)];
+                const auto& opts = designOptionsForKind(def.kind);
+                const int nOpts = static_cast<int>(opts.size());
+                const int count = designItemCountForRow(designSectionIdx_);
+                designColIdx_ = std::clamp(designColIdx_, 0, std::max(0, count - 1));
+                if (designColIdx_ < nOpts) {
+                    if (std::string* field = designStyleFieldForKind(draftRoomStyle_, def.kind)) {
+                        *field = opts[static_cast<size_t>(designColIdx_)].id;
+                    }
+                } else {
+                    const int swIdx = designColIdx_ - nOpts;
+                    if (swIdx >= 0 && swIdx < 16) {
+                        if (ui::Color* cp = designColorPtrForSlot(draftRoomStyle_, def.colorSlot)) {
+                            *cp = kRichPalette[static_cast<size_t>(swIdx)].color;
+                        }
+                    }
+                }
+            };
+
+            if (colorPickerOpen_) {
+                if (nav.up) {
+                    colorPickerRow_ = (colorPickerRow_ + 3) % 4;
+                } else if (nav.down) {
+                    colorPickerRow_ = (colorPickerRow_ + 1) % 4;
+                } else if (nav.left || nav.right) {
+                    const float dir = nav.right ? 1.0f : -1.0f;
+                    if (colorPickerRow_ == 0) {
+                        colorPickerH_ = std::fmod(colorPickerH_ + dir * 6.0f + 360.0f, 360.0f);
+                    } else if (colorPickerRow_ == 1) {
+                        colorPickerS_ = std::clamp(colorPickerS_ + dir * 5.0f, 0.0f, 100.0f);
+                    } else if (colorPickerRow_ == 2) {
+                        colorPickerL_ = std::clamp(colorPickerL_ + dir * 4.0f, 10.0f, 95.0f);
+                    }
+                    if (ui::Color* dst = designColorPtrForSlot(draftRoomStyle_, colorPickerTargetSec_)) {
+                        *dst = hslToRgb(colorPickerH_, colorPickerS_, colorPickerL_);
+                    }
+                } else if (nav.accept) {
+                    if (ui::Color* dst = designColorPtrForSlot(draftRoomStyle_, colorPickerTargetSec_)) {
+                        *dst = hslToRgb(colorPickerH_, colorPickerS_, colorPickerL_);
+                    }
+                    colorPickerOpen_ = false;
+                } else if (nav.back) {
+                    if (ui::Color* dst = designColorPtrForSlot(draftRoomStyle_, colorPickerTargetSec_)) {
+                        *dst = colorPickerBackup_;
+                    }
+                    colorPickerOpen_ = false;
+                }
+                break;
+            }
+
+            auto wasInColorZone = [&]() -> bool {
+                if (designSectionIdx_ < 0 || designSectionIdx_ >= kDesignCategoryRowCount) return false;
+                const auto& def = kDesignRows[static_cast<size_t>(designSectionIdx_)];
+                const int nOpts = static_cast<int>(designOptionsForKind(def.kind).size());
+                return designColIdx_ >= nOpts;
+            };
+
+            if (nav.up) {
+                const bool preferColor = wasInColorZone();
+                designSectionIdx_ = (designSectionIdx_ + kDesignTotalRowCount - 1) % kDesignTotalRowCount;
+                designColIdx_ = designEquippedColForRow(draftRoomStyle_, designSectionIdx_, preferColor);
+            } else if (nav.down) {
+                const bool preferColor = wasInColorZone();
+                designSectionIdx_ = (designSectionIdx_ + 1) % kDesignTotalRowCount;
+                designColIdx_ = designEquippedColForRow(draftRoomStyle_, designSectionIdx_, preferColor);
+            } else if (nav.left || nav.right) {
+                if (designSectionIdx_ >= 0 && designSectionIdx_ < kDesignCategoryRowCount) {
+                    const int count = designItemCountForRow(designSectionIdx_);
+                    const int delta = nav.right ? 1 : -1;
+                    designColIdx_ = ((designColIdx_ + delta) % count + count) % count;
+                    applyFocusedCell();
+                }
+            } else if (nav.square) {
+                if (designSectionIdx_ >= 0 && designSectionIdx_ < kDesignCategoryRowCount) {
+                    openHslForSlot(kDesignRows[static_cast<size_t>(designSectionIdx_)].colorSlot);
+                }
+            } else if (nav.options) {
+                commitDesignOrOpenCart();
             } else if (nav.accept) {
-                if (designSectionIdx_ == 6) {
+                if (designSectionIdx_ == kDesignSaveRowIdx) {
                     commitDesignOrOpenCart();
                 } else {
-                    switch (designSectionIdx_) {
-                        case 0:
-                            draftRoomStyle_.floorPattern = cycleSurfaceId(floorPatternsCatalog(), draftRoomStyle_.floorPattern, 1);
-                            break;
-                        case 1:
-                            draftRoomStyle_.floorColor = stepPaletteColor(kRichPalette, draftRoomStyle_.floorColor, 1);
-                            break;
-                        case 2:
-                            draftRoomStyle_.wallPattern = cycleSurfaceId(wallPatternsCatalog(), draftRoomStyle_.wallPattern, 1);
-                            break;
-                        case 3:
-                            draftRoomStyle_.wallColor = stepPaletteColor(kRichPalette, draftRoomStyle_.wallColor, 1);
-                            break;
-                        case 4:
-                            draftRoomStyle_.windowDecor = cycleSurfaceId(windowDecorsCatalog(), draftRoomStyle_.windowDecor, 1);
-                            break;
-                        case 5:
-                            draftRoomStyle_.curtainColor = stepPaletteColor(kRichPalette, draftRoomStyle_.curtainColor, 1);
-                            break;
-                        default:
-                            break;
+                    const auto& def = kDesignRows[static_cast<size_t>(designSectionIdx_)];
+                    const int nOpts = static_cast<int>(designOptionsForKind(def.kind).size());
+                    if (designColIdx_ == nOpts + 16) {
+                        openHslForSlot(def.colorSlot);
+                    } else {
+                        applyFocusedCell();
                     }
                 }
             } else if (nav.back) {
@@ -1626,19 +2253,38 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
             } else {
                 shopItemIdx_ = 0;
             }
+            const ui::Rect box = shopModalRect(kVirtualW, kVirtualH);
+            const int cols = shopGridCols(box);
+            const int totalRows = (count > 0) ? ((count + cols - 1) / cols) : 0;
+            const int curRow = (count > 0) ? (shopItemIdx_ / cols) : 0;
+            const int curCol = (count > 0) ? (shopItemIdx_ % cols) : 0;
 
             if (nav.l1) {
-                setShopTab((shopTab_ + 2) % 3);
+                setShopTab((shopTab_ + kShopTabCount - 1) % kShopTabCount);
             } else if (nav.r1) {
-                setShopTab((shopTab_ + 1) % 3);
-            } else if (nav.up && count > 0) {
-                shopItemIdx_ = (shopItemIdx_ > 0) ? shopItemIdx_ - 1 : count - 1;
-            } else if (nav.down && count > 0) {
+                setShopTab((shopTab_ + 1) % kShopTabCount);
+            } else if (nav.left && count > 0) {
+                shopItemIdx_ = (shopItemIdx_ > 0) ? (shopItemIdx_ - 1) : (count - 1);
+            } else if (nav.right && count > 0) {
                 shopItemIdx_ = (shopItemIdx_ + 1) % count;
+            } else if (nav.up && count > 0) {
+                shopItemIdx_ = (curRow > 0)
+                                   ? ((curRow - 1) * cols + curCol)
+                                   : std::min(count - 1, (totalRows - 1) * cols + curCol);
+            } else if (nav.down && count > 0) {
+                shopItemIdx_ = (curRow + 1 < totalRows)
+                                   ? std::min(count - 1, (curRow + 1) * cols + curCol)
+                                   : std::min(count - 1, curCol);
             } else if (nav.accept && count > 0) {
                 previewKind_ = "furn";
                 previewItemId_ = items[static_cast<size_t>(shopItemIdx_)]->id;
                 previewFromDesign_ = false;
+                previewPrimaryColor_ = 0;
+                previewSecondaryColor_ = 0;
+                previewColorRow_ = 0;
+                previewColorCol_ = 0;
+                previewRot_ = (isSofaId(previewItemId_) || isChairId(previewItemId_)) ? 2 : 0;
+                colorPickerOpen_ = false;
                 mode_ = Mode::ShopPreview;
             } else if (nav.back) {
                 setMode(Mode::Explore);
@@ -1647,27 +2293,61 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
         }
 
         case Mode::ShopPreview: {
-            if (nav.back) {
-                if (previewFromDesign_) {
-                    previewFromDesign_ = false;
-                    mode_ = Mode::Design;
-                } else {
-                    mode_ = Mode::Shop;
-                }
-            } else if (nav.accept) {
+            const FurnitureSpec* fSpec = (previewKind_ == "furn") ? findFurnitureSpec(previewItemId_) : nullptr;
+            const int channels = fSpec ? fSpec->colorChannels : 0;
+            const bool canSpin = fSpec && (isSofaId(fSpec->id) || isChairId(fSpec->id));
+
+            auto previewChannelPtr = [&](int ch) -> ui::Color* {
+                if (ch == 0) return &previewPrimaryColor_;
+                if (ch == 1) return &previewSecondaryColor_;
+                return nullptr;
+            };
+
+            auto openShopHsl = [&](int ch) {
+                if (!fSpec || ch < 0 || ch >= channels) return;
+                ui::Color* colPtr = previewChannelPtr(ch);
+                if (!colPtr) return;
+                colorPickerOpen_ = true;
+                colorPickerTargetSec_ = 10 + ch;
+                colorPickerRow_ = 0;
+                colorPickerBackup_ = *colPtr;
+                const ui::Color seedCol = (*colPtr != 0) ? *colPtr
+                                        : ((ch == 0 && fSpec->defaultColor1 != 0) ? fSpec->defaultColor1
+                                           : ((ch == 1 && fSpec->defaultColor2 != 0) ? fSpec->defaultColor2
+                                              : ui::rgba(56, 189, 248)));
+                rgbToHsl(seedCol, colorPickerH_, colorPickerS_, colorPickerL_);
+                *colPtr = hslToRgb(colorPickerH_, colorPickerS_, colorPickerL_);
+            };
+
+            auto doShopBuy = [&]() {
                 std::string name = previewItemId_;
-                Currency cur = Currency::Points;
+                Currency cur = Currency::Gold;
                 int price = 0;
                 bool valid = false;
+                ui::Color buyC1 = 0;
+                ui::Color buyC2 = 0;
 
-                if (previewKind_ == "furn") {
-                    if (const FurnitureSpec* fs = findFurnitureSpec(previewItemId_)) {
-                        name = fs->name;
-                        cur = fs->currency;
-                        price = fs->price;
-                        valid = true;
+                if (previewKind_ == "furn" && fSpec) {
+                    name = fSpec->name;
+                    cur = fSpec->currency;
+                    buyC1 = (channels >= 1) ? previewPrimaryColor_ : 0;
+                    buyC2 = (channels >= 2) ? previewSecondaryColor_ : 0;
+                    price = furnitureCustomColorPrice(*fSpec, buyC1, buyC2);
+                    if (buyC1 != 0 || buyC2 != 0) {
+                        std::string tag;
+                        if (buyC1 != 0) {
+                            std::string pn;
+                            tag += LoftMap::isStandardOutfitPresetColor(buyC1, &pn) ? pn : formatRgbHexKey(buyC1);
+                        }
+                        if (buyC2 != 0) {
+                            if (!tag.empty()) tag += " + ";
+                            std::string pn2;
+                            tag += LoftMap::isStandardOutfitPresetColor(buyC2, &pn2) ? pn2 : formatRgbHexKey(buyC2);
+                        }
+                        name += " (" + tag + ")";
                     }
-                } else {
+                    valid = true;
+                } else if (previewKind_ != "furn") {
                     if (const SurfaceOptionSpec* ss = findSurfaceOption(previewKind_, previewItemId_)) {
                         name = ss->name;
                         cur = ss->currency;
@@ -1677,7 +2357,7 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                 }
 
                 if (valid) {
-                    std::vector<CartEntry> single = {{previewKind_, previewItemId_, name, cur, price, 1}};
+                    std::vector<CartEntry> single = {{previewKind_, previewItemId_, name, cur, price, 1, buyC1, buyC2}};
                     if (map_.checkoutCart(single)) {
                         if (previewFromDesign_) {
                             previewFromDesign_ = false;
@@ -1698,9 +2378,112 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                             mode_ = Mode::Shop;
                         }
                     } else {
-                        showToast(cur == Currency::Gold ? "Gold insuficiente!" : "Points insuficientes!");
+                        showToast("Gold insuficiente!");
                     }
                 }
+            };
+
+            if (canSpin && nav.l1) {
+                previewRot_ = (previewRot_ + 3) % 4;
+                break;
+            }
+            if (canSpin && nav.r1) {
+                previewRot_ = (previewRot_ + 1) % 4;
+                break;
+            }
+
+            // Inline Free HSL Color Picker inside ShopPreview
+            if (colorPickerOpen_) {
+                const int ch = std::clamp(colorPickerTargetSec_ - 10, 0, 1);
+                ui::Color* colPtr = previewChannelPtr(ch);
+                if (nav.up) {
+                    colorPickerRow_ = (colorPickerRow_ + 3) % 4;
+                } else if (nav.down) {
+                    colorPickerRow_ = (colorPickerRow_ + 1) % 4;
+                } else if ((nav.left || nav.right) && colorPickerRow_ < 3 && colPtr) {
+                    const float dir = nav.right ? 1.0f : -1.0f;
+                    if (colorPickerRow_ == 0) {
+                        colorPickerH_ = std::fmod(colorPickerH_ + dir * 10.0f + 360.0f, 360.0f);
+                    } else if (colorPickerRow_ == 1) {
+                        colorPickerS_ = std::clamp(colorPickerS_ + dir * 5.0f, 0.0f, 100.0f);
+                    } else {
+                        colorPickerL_ = std::clamp(colorPickerL_ + dir * 4.0f, 12.0f, 92.0f);
+                    }
+                    *colPtr = hslToRgb(colorPickerH_, colorPickerS_, colorPickerL_);
+                } else if (nav.accept) {
+                    colorPickerOpen_ = false;
+                } else if (nav.back) {
+                    if (colPtr) *colPtr = colorPickerBackup_;
+                    colorPickerOpen_ = false;
+                }
+                break;
+            }
+
+            if (nav.back) {
+                if (previewFromDesign_) {
+                    previewFromDesign_ = false;
+                    mode_ = Mode::Design;
+                } else {
+                    mode_ = Mode::Shop;
+                }
+            } else if (channels > 0) {
+                const int maxRow = channels; // 0..channels-1 = color swatch rows, channels = Buy button
+                previewColorRow_ = std::clamp(previewColorRow_, 0, maxRow);
+                previewColorCol_ = std::clamp(previewColorCol_, 0, 17);
+
+                auto syncColForRow = [&](int row) {
+                    if (row < 0 || row >= channels) return;
+                    const ui::Color c = (row == 0) ? previewPrimaryColor_ : previewSecondaryColor_;
+                    if (c == 0) {
+                        previewColorCol_ = 0;
+                        return;
+                    }
+                    for (int k = 0; k < 16; ++k) {
+                        if ((c & 0x00FFFFFFu) == (kRichPalette[static_cast<size_t>(k)].color & 0x00FFFFFFu)) {
+                            previewColorCol_ = k + 1;
+                            return;
+                        }
+                    }
+                    previewColorCol_ = 17;
+                };
+
+                if (nav.up) {
+                    previewColorRow_ = (previewColorRow_ > 0) ? previewColorRow_ - 1 : maxRow;
+                    syncColForRow(previewColorRow_);
+                } else if (nav.down) {
+                    previewColorRow_ = (previewColorRow_ < maxRow) ? previewColorRow_ + 1 : 0;
+                    syncColForRow(previewColorRow_);
+                } else if ((nav.left || nav.right) && previewColorRow_ < channels) {
+                    previewColorCol_ = (previewColorCol_ + (nav.right ? 1 : 17)) % 18;
+                    if (previewColorCol_ < 17) {
+                        if (ui::Color* cp = previewChannelPtr(previewColorRow_)) {
+                            *cp = (previewColorCol_ == 0)
+                                      ? 0u
+                                      : kRichPalette[static_cast<size_t>(previewColorCol_ - 1)].color;
+                        }
+                    }
+                } else if (nav.square && previewColorRow_ < channels) {
+                    openShopHsl(previewColorRow_);
+                } else if (nav.options) {
+                    doShopBuy();
+                } else if (nav.accept) {
+                    if (previewColorRow_ < channels) {
+                        if (previewColorCol_ == 17) {
+                            openShopHsl(previewColorRow_);
+                        } else {
+                            if (ui::Color* cp = previewChannelPtr(previewColorRow_)) {
+                                *cp = (previewColorCol_ == 0)
+                                          ? 0u
+                                          : kRichPalette[static_cast<size_t>(previewColorCol_ - 1)].color;
+                            }
+                            previewColorRow_ = std::min(maxRow, previewColorRow_ + 1);
+                        }
+                    } else {
+                        doShopBuy();
+                    }
+                }
+            } else if (nav.accept) {
+                doShopBuy();
             }
             break;
         }
@@ -1904,7 +2687,7 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                             setMode(cartReturnMode_);
                         }
                     } else {
-                        showToast("Saldo insuficiente de Points ou Gold!");
+                        showToast("Saldo insuficiente de Gold!");
                     }
                 }
             } else if (nav.back) {
@@ -1961,63 +2744,139 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
         }
 
         case Mode::UnoGame: {
-            if (!uno_.isGameOver() && uno_.currentPlayer() > 0) {
-                uno_.updateBots();
-            }
             const auto& hand = uno_.getHand(0);
             const int handCount = static_cast<int>(hand.size());
             const int maxIdx = handCount; // handCount index = Draw Pile
             unoHandIdx_ = std::clamp(unoHandIdx_, 0, maxIdx);
 
-            auto creditUnoPlaytime = [&]() {
-                if (unoSessionStartMs_ > 0 && effectiveNow > unoSessionStartMs_) {
-                    int sec = static_cast<int>((effectiveNow - unoSessionStartMs_) / 1000);
-                    if (sec > 0) {
-                        map_.awardPlaytimeSeconds(sec, "PSBox Cards (UNO)");
-                        unoSessionStartMs_ += static_cast<uint64_t>(sec) * 1000ULL;
-                    }
-                }
-            };
-
             if (nav.triangle) {
-                uno_.startNewGame(4);
-                unoHandIdx_ = 0;
+                resetUnoUiState(true);
                 showToast("Nova partida de UNO iniciada!");
-            } else if (nav.back) {
-                creditUnoPlaytime();
+                break;
+            }
+            if (nav.back) {
                 setMode(Mode::Explore);
-            } else if (uno_.isGameOver()) {
+                break;
+            }
+
+            if (unoAnim_.phase == UnoAnimPhase::TurnBanner && !uno_.isGameOver() && uno_.currentPlayer() == 0 &&
+                (nav.left || nav.right || nav.accept)) {
+                // Non-blocking transition once it's Player 0's turn
+                unoAnim_.phase = UnoAnimPhase::Idle;
+                unoAnim_.elapsedSec = 0.0f;
+                unoAnim_.durationSec = 0.0f;
+                unoAnim_.highlightedSeat = 0;
+            }
+
+            if (uno_.isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle) {
                 if (nav.accept) {
-                    creditUnoPlaytime();
-                    uno_.startNewGame(4);
-                    unoHandIdx_ = 0;
+                    resetUnoUiState(true);
                     showToast("Nova partida de UNO iniciada!");
                 }
-            } else if (nav.left) {
+                break;
+            }
+
+            if (unoAnim_.phase != UnoAnimPhase::Idle || uno_.currentPlayer() > 0) {
+                if (nav.accept || nav.r1) {
+                    fastForwardUnoAnimation();
+                }
+                break;
+            }
+
+            if (nav.left) {
                 unoHandIdx_ = (unoHandIdx_ + maxIdx) % (maxIdx + 1);
             } else if (nav.right) {
                 unoHandIdx_ = (unoHandIdx_ + 1) % (maxIdx + 1);
             } else if (nav.accept && uno_.currentPlayer() == 0) {
+                const ui::Rect box = unoModalRect(kVirtualW, kVirtualH);
+                const cards::Card prevTop = uno_.topCard();
+                const cards::CardColor prevCol = uno_.activeColor();
                 if (unoHandIdx_ == handCount) {
-                    uno_.drawCard(0);
-                    uno_.updateBots();
-                    creditUnoPlaytime();
+                    cards::UnoTurnEvent ev{};
+                    uno_.drawCard(0, &ev);
+                    if (!ev.valid) {
+                        break;
+                    }
+                    unoAnim_.event = ev;
+                    unoAnim_.highlightedSeat = 0;
+                    unoAnim_.hasCustomStartRect = false;
+                    if (ev.action == cards::UnoTurnAction::PassNoCards) {
+                        unoAnim_.phase = UnoAnimPhase::TurnBanner;
+                        unoAnim_.elapsedSec = 0.0f;
+                        unoAnim_.durationSec = 0.48f;
+                        unoAnim_.displayTopCard = uno_.topCard();
+                        unoAnim_.displayActiveColor = uno_.activeColor();
+                        unoAnim_.highlightedSeat = (ev.nextPlayer >= 0) ? ev.nextPlayer : 0;
+                        unoAnim_.bannerTitle = unoEventBannerTitle(ev);
+                        unoAnim_.bannerSubtitle = unoNextPlayerSubtitle(ev.nextPlayer);
+                        unoAnim_.bannerAccent = kBorderMuted;
+                    } else {
+                        unoAnim_.displayTopCard = prevTop;
+                        unoAnim_.displayActiveColor = prevCol;
+                        unoAnim_.phase = UnoAnimPhase::CardFlight;
+                        unoAnim_.elapsedSec = 0.0f;
+                        unoAnim_.durationSec = 0.26f;
+                        unoAnim_.bannerTitle = "Voce comprou 1 carta";
+                        unoAnim_.bannerSubtitle.clear();
+                        unoAnim_.bannerAccent = kEmerald;
+                    }
                 } else if (uno_.canPlayCard(0, unoHandIdx_)) {
+                    const int cardW = 84;
+                    const int cardH = 118;
+                    const int availW = box.w - 80;
+                    const int step = (handCount <= 1) ? cardW
+                                                      : std::min(cardW + 10, (availW - cardW) / std::max(1, handCount - 1));
+                    const int totalW = (handCount == 0) ? 0 : (cardW + (handCount - 1) * step);
+                    const int startX = box.x + (box.w - totalW) / 2;
+                    const int baseY = box.y + box.h - cardH - 30;
+                    const ui::Rect slotRect{startX + unoHandIdx_ * step, baseY - 22, cardW, cardH};
+
                     cards::CardColor wildCol = bestWildColorForHand(hand, unoHandIdx_);
-                    if (uno_.playCard(0, unoHandIdx_, wildCol)) {
-                        uno_.updateBots();
+                    cards::UnoTurnEvent ev{};
+                    if (uno_.playCard(0, unoHandIdx_, wildCol, &ev)) {
                         const int newCount = static_cast<int>(uno_.getHand(0).size());
                         unoHandIdx_ = std::clamp(unoHandIdx_, 0, newCount);
-                        creditUnoPlaytime();
-                        if (uno_.isGameOver()) {
-                            saveProfile();
-                            showToast(uno_.winner() == 0 ? "Voce venceu o UNO!"
-                                                         : "Bot " + std::to_string(uno_.winner()) + " venceu!");
-                        }
+                        awardUnoVictoryIfNeeded();
+                        unoAnim_.event = ev;
+                        unoAnim_.displayTopCard = prevTop;
+                        unoAnim_.displayActiveColor = prevCol;
+                        unoAnim_.highlightedSeat = 0;
+                        unoAnim_.hasCustomStartRect = true;
+                        unoAnim_.customStartRect = slotRect;
+                        unoAnim_.phase = UnoAnimPhase::CardFlight;
+                        unoAnim_.elapsedSec = 0.0f;
+                        unoAnim_.durationSec = 0.30f;
+                        unoAnim_.bannerTitle = unoEventBannerTitle(ev);
+                        unoAnim_.bannerSubtitle.clear();
+                        unoAnim_.bannerAccent = unoCardColor(ev.activeColorAfter);
                     }
                 } else {
                     showToast("Carta incompatível! Escolha outra ou compre.");
                 }
+            }
+            break;
+        }
+
+        case Mode::MiniConsoleMenu: {
+            if (nav.up || nav.down) {
+                miniConsoleIdx_ = 1 - std::clamp(miniConsoleIdx_, 0, 1);
+            } else if (nav.back || nav.options) {
+                setMode(Mode::Explore);
+            } else if (nav.accept) {
+                if (miniConsoleIdx_ == 0) {
+                    setMode(Mode::UnoGame);
+                } else {
+                    setMode(Mode::PokerGame);
+                }
+            }
+            break;
+        }
+
+        case Mode::PokerGame: {
+            pokerUi_.handleInput(nav);
+            awardPokerVictoryIfNeeded();
+            if (pokerUi_.consumeExitRequest()) {
+                setMode(Mode::Explore);
             }
             break;
         }
@@ -2082,10 +2941,26 @@ bool LoftScreen::handlePointer(int x, int y, bool clicked, int wheelDelta) {
             avatarScrollOffset_ = std::clamp(avatarScrollOffset_ - wheelDelta * 96, 0, maxScroll);
             return true;
         }
+        if (mode_ == Mode::Shop) {
+            const ui::Rect box = shopModalRect(kVirtualW, kVirtualH);
+            const auto tabRects = computeShopTabRects(box, fonts_);
+            const ShopGridLayout G = computeShopGridLayout(box, tabRects);
+            const auto items = filterShopItems(shopTab_);
+            const int totalRows = (static_cast<int>(items.size()) + G.cols - 1) / G.cols;
+            const int maxRowScroll = std::max(0, totalRows - G.visibleRows);
+            shopScrollOffset_ = std::clamp(shopScrollOffset_ - wheelDelta, 0, maxRowScroll);
+            if (!items.empty()) {
+                const int minIdx = shopScrollOffset_ * G.cols;
+                const int maxIdx = std::min(static_cast<int>(items.size()) - 1,
+                                            (shopScrollOffset_ + G.visibleRows) * G.cols - 1);
+                shopItemIdx_ = std::clamp(shopItemIdx_, minIdx, maxIdx);
+            }
+            return true;
+        }
         ui::NavInput nav{};
         if (wheelDelta > 0) nav.up = true;
         else nav.down = true;
-        if (mode_ == Mode::Shop || mode_ == Mode::AvatarEditor || mode_ == Mode::Cart) {
+        if (mode_ == Mode::AvatarEditor || mode_ == Mode::Cart) {
             handleInput(nav);
             return true;
         }
@@ -2119,13 +2994,40 @@ bool LoftScreen::handlePointer(int x, int y, bool clicked, int wheelDelta) {
         }
 
         case Mode::Inventory: {
+            if (confirmSellOpen_) {
+                const ui::Rect mbox = sellConfirmModalRect(kVirtualW, kVirtualH);
+                if (!pointInRect(x, y, mbox)) {
+                    confirmSellOpen_ = false;
+                    confirmSellKey_.clear();
+                    confirmSellFocusBtn_ = 0;
+                    return true;
+                }
+                ui::Rect cancelBtn, confirmBtn;
+                sellConfirmButtons(mbox, cancelBtn, confirmBtn);
+                if (pointInRect(x, y, cancelBtn)) {
+                    confirmSellFocusBtn_ = 0;
+                    ui::NavInput nav{};
+                    nav.accept = true;
+                    handleInput(nav);
+                    return true;
+                }
+                if (pointInRect(x, y, confirmBtn)) {
+                    confirmSellFocusBtn_ = 1;
+                    ui::NavInput nav{};
+                    nav.accept = true;
+                    handleInput(nav);
+                    return true;
+                }
+                return true;
+            }
+
             ui::Rect box = inventoryDrawerRect(kVirtualW, kVirtualH);
             if (!pointInRect(x, y, box)) return false;
 
             auto inv = collectInventoryItems(map_);
-            int listY = box.y + 72;
+            int listY = box.y + 74;
             int rowH = 44;
-            int listH = box.h - 148;
+            int listH = box.h - 204;
             int maxRows = std::max(1, listH / rowH);
             int start = std::clamp(invFocusIdx_ - maxRows / 2, 0, std::max(0, static_cast<int>(inv.size()) - maxRows));
             for (int i = 0; i < maxRows && start + i < static_cast<int>(inv.size()); ++i) {
@@ -2140,11 +3042,24 @@ bool LoftScreen::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                     return true;
                 }
             }
-            ui::Rect btn{box.x + 14, box.y + box.h - 54, box.w - 28, 40};
+            if (!carryingActive_ && !inv.empty()) {
+                ui::Rect sellBtn = inventorySellBtnRect(box);
+                if (pointInRect(x, y, sellBtn)) {
+                    ui::NavInput nav{};
+                    nav.square = true;
+                    handleInput(nav);
+                    return true;
+                }
+            }
+            ui::Rect btn = inventoryPickupBtnRect(box);
             if (pointInRect(x, y, btn)) {
                 if (carryingActive_) {
                     carryingActive_ = false;
+                    carryingInventoryKey_.clear();
                     carryingCatalogId_.clear();
+                    carryingPrimaryColor_ = 0;
+                    carryingSecondaryColor_ = 0;
+                    carryingUsesLeft_ = -1;
                 } else {
                     pickupNearestInInventoryMode();
                 }
@@ -2157,20 +3072,96 @@ bool LoftScreen::handlePointer(int x, int y, bool clicked, int wheelDelta) {
             ui::Rect box = designDrawerRect(kVirtualW, kVirtualH);
             if (!pointInRect(x, y, box)) return false;
 
-            for (int i = 0; i < 6; ++i) {
-                ui::Rect r = designRowRect(box, i);
-                if (pointInRect(x, y, r)) {
-                    designSectionIdx_ = i;
-                    ui::NavInput nav{};
-                    if (x < r.x + r.w / 2) nav.left = true;
-                    else nav.right = true;
-                    handleInput(nav);
+            if (colorPickerOpen_) {
+                auto applyPicked = [&]() {
+                    if (ui::Color* cp = designColorPtrForSlot(draftRoomStyle_, colorPickerTargetSec_)) {
+                        *cp = hslToRgb(colorPickerH_, colorPickerS_, colorPickerL_);
+                    }
+                };
+                const int barX = box.x + 36;
+                const int barW = box.w - 72;
+                for (int row = 0; row < 3; ++row) {
+                    ui::Rect barR{barX, box.y + 170 + row * 94 + 30, barW, 44};
+                    if (pointInRect(x, y, barR)) {
+                        colorPickerRow_ = row;
+                        const float t = std::clamp(
+                            static_cast<float>(x - barR.x) / static_cast<float>(std::max(1, barR.w - 1)), 0.0f, 1.0f);
+                        if (row == 0) colorPickerH_ = t * 360.0f;
+                        else if (row == 1) colorPickerS_ = t * 100.0f;
+                        else colorPickerL_ = 10.0f + t * 85.0f;
+                        applyPicked();
+                        return true;
+                    }
+                }
+                const int btnW = (box.w - 52) / 2;
+                ui::Rect okBtn{box.x + 20, box.y + box.h - 70, btnW, 48};
+                ui::Rect cancelBtn{okBtn.x + btnW + 12, okBtn.y, btnW, 48};
+                if (pointInRect(x, y, okBtn)) {
+                    applyPicked();
+                    colorPickerOpen_ = false;
+                    return true;
+                }
+                if (pointInRect(x, y, cancelBtn)) {
+                    if (ui::Color* cp = designColorPtrForSlot(draftRoomStyle_, colorPickerTargetSec_)) {
+                        *cp = colorPickerBackup_;
+                    }
+                    colorPickerOpen_ = false;
+                    return true;
+                }
+                return true;
+            }
+
+            for (int rowIdx = 0; rowIdx < kDesignCategoryRowCount; ++rowIdx) {
+                const ui::Rect rowR = designRowRect(box, rowIdx);
+                if (!pointInRect(x, y, rowR)) continue;
+                const auto& def = kDesignRows[static_cast<size_t>(rowIdx)];
+                const auto& opts = designOptionsForKind(def.kind);
+                const int nOpts = static_cast<int>(opts.size());
+                const AvatarUnifiedRowLayout U = computeAvatarUnifiedRowLayout(rowR, nOpts);
+
+                for (int i = 0; i < nOpts; ++i) {
+                    const ui::Rect cardR{U.cardX0 + i * (U.cardW + U.cardGap), U.stripY, U.cardW, U.cardH};
+                    if (pointInRect(x, y, cardR)) {
+                        designSectionIdx_ = rowIdx;
+                        designColIdx_ = i;
+                        if (std::string* field = designStyleFieldForKind(draftRoomStyle_, def.kind)) {
+                            *field = opts[static_cast<size_t>(i)].id;
+                        }
+                        return true;
+                    }
+                }
+                for (int i = 0; i < 16; ++i) {
+                    const int c = i % 8;
+                    const int r = i / 8;
+                    const ui::Rect swR{U.colorX0 + c * (U.swW + U.swGapX),
+                                       U.stripY + r * (U.swH + U.swGapY),
+                                       U.swW, U.swH};
+                    if (pointInRect(x, y, swR)) {
+                        designSectionIdx_ = rowIdx;
+                        designColIdx_ = nOpts + i;
+                        if (ui::Color* cp = designColorPtrForSlot(draftRoomStyle_, def.colorSlot)) {
+                            *cp = kRichPalette[static_cast<size_t>(i)].color;
+                        }
+                        return true;
+                    }
+                }
+                if (pointInRect(x, y, U.hslBtn)) {
+                    designSectionIdx_ = rowIdx;
+                    designColIdx_ = nOpts + 16;
+                    if (ui::Color* cp = designColorPtrForSlot(draftRoomStyle_, def.colorSlot)) {
+                        colorPickerOpen_ = true;
+                        colorPickerTargetSec_ = def.colorSlot;
+                        colorPickerRow_ = 0;
+                        colorPickerBackup_ = *cp;
+                        rgbToHsl(*cp, colorPickerH_, colorPickerS_, colorPickerL_);
+                    }
                     return true;
                 }
             }
+
             ui::Rect footerBtn{box.x + 16, box.y + box.h - 68, box.w - 32, 50};
             if (pointInRect(x, y, footerBtn)) {
-                designSectionIdx_ = 6;
+                designSectionIdx_ = kDesignSaveRowIdx;
                 commitDesignOrOpenCart();
                 return true;
             }
@@ -2183,29 +3174,29 @@ bool LoftScreen::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                 setMode(Mode::Explore);
                 return true;
             }
-            const int tabW = 152;
-            const int tabY = box.y + 64;
-            for (int t = 0; t < 3; ++t) {
-                ui::Rect tr{box.x + 28 + t * (tabW + 12), tabY, tabW, 38};
-                if (pointInRect(x, y, tr)) {
+            const auto tabRects = computeShopTabRects(box, fonts_);
+            for (int t = 0; t < kShopTabCount; ++t) {
+                if (pointInRect(x, y, tabRects[static_cast<size_t>(t)])) {
                     setShopTab(t);
                     return true;
                 }
             }
             auto items = filterShopItems(shopTab_);
-            const int listY = box.y + 118;
-            const int listH = box.h - 146;
-            const int pitch = 52;
-            const int visible = std::max(1, listH / pitch);
-            const int start = std::clamp(shopScrollOffset_, 0, std::max(0, static_cast<int>(items.size()) - visible));
-            for (int i = 0; i < visible && start + i < static_cast<int>(items.size()); ++i) {
-                ui::Rect r{box.x + 28, listY + i * pitch, box.w - 72, 46};
-                if (pointInRect(x, y, r)) {
-                    shopItemIdx_ = start + i;
-                    ui::NavInput nav{};
-                    nav.accept = true;
-                    handleInput(nav);
-                    return true;
+            const int count = static_cast<int>(items.size());
+            const ShopGridLayout G = computeShopGridLayout(box, tabRects);
+            const int totalRows = (count > 0) ? ((count + G.cols - 1) / G.cols) : 0;
+            shopScrollOffset_ = std::clamp(shopScrollOffset_, 0, std::max(0, totalRows - G.visibleRows));
+            for (int r = 0; r < G.visibleRows; ++r) {
+                for (int c = 0; c < G.cols; ++c) {
+                    const int idx = (shopScrollOffset_ + r) * G.cols + c;
+                    if (idx >= count) break;
+                    if (pointInRect(x, y, shopGridCardRect(G, r, c))) {
+                        shopItemIdx_ = idx;
+                        ui::NavInput nav{};
+                        nav.accept = true;
+                        handleInput(nav);
+                        return true;
+                    }
                 }
             }
             return true;
@@ -2219,11 +3210,79 @@ bool LoftScreen::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                 handleInput(nav);
                 return true;
             }
+            const FurnitureSpec* fSpec = (previewKind_ == "furn") ? findFurnitureSpec(previewItemId_) : nullptr;
+            const int channels = fSpec ? fSpec->colorChannels : 0;
+            const bool canSpin = fSpec && (isSofaId(fSpec->id) || isChairId(fSpec->id));
             const int rightX = box.x + 28 + 464 + 32;
             const int rightW = box.x + box.w - rightX - 28;
+
+            // Optional spin button inside preview box bottom-right
+            if (canSpin) {
+                ui::Rect spinBtn{box.x + 28 + 464 - 118, box.y + box.h - 28 - 44, 106, 34};
+                if (pointInRect(x, y, spinBtn)) {
+                    previewRot_ = (previewRot_ + 1) % 4;
+                    return true;
+                }
+            }
+
+            // Inline HSL slider click handling inside ShopPreview
+            if (colorPickerOpen_) {
+                const int ch = std::clamp(colorPickerTargetSec_ - 10, 0, 1);
+                ui::Color* colPtr = (ch == 0) ? &previewPrimaryColor_ : &previewSecondaryColor_;
+                const int panelY = box.y + 188;
+                const int barX = rightX + 16;
+                const int barW = rightW - 32;
+                for (int row = 0; row < 3; ++row) {
+                    ui::Rect sliderHit{barX, panelY + 58 + row * 68, barW, 44};
+                    if (pointInRect(x, y, sliderHit)) {
+                        colorPickerRow_ = row;
+                        const float t = std::clamp((x - static_cast<float>(barX)) / static_cast<float>(std::max(1, barW)), 0.0f, 1.0f);
+                        if (row == 0) colorPickerH_ = t * 360.0f;
+                        else if (row == 1) colorPickerS_ = t * 100.0f;
+                        else colorPickerL_ = 12.0f + t * 80.0f;
+                        *colPtr = hslToRgb(colorPickerH_, colorPickerS_, colorPickerL_);
+                        return true;
+                    }
+                }
+                ui::Rect okBtn{rightX, panelY + 266, (rightW - 12) / 2, 42};
+                ui::Rect cancelBtn{okBtn.x + okBtn.w + 12, okBtn.y, okBtn.w, 42};
+                if (pointInRect(x, y, okBtn)) {
+                    colorPickerOpen_ = false;
+                    return true;
+                }
+                if (pointInRect(x, y, cancelBtn)) {
+                    *colPtr = colorPickerBackup_;
+                    colorPickerOpen_ = false;
+                    return true;
+                }
+                return true;
+            }
+
+            // Color channel swatches (1 or 2 channels)
+            for (int ch = 0; ch < channels; ++ch) {
+                ui::Rect card = shopPreviewChannelCardRect(box, ch);
+                ui::Color* colPtr = (ch == 0) ? &previewPrimaryColor_ : &previewSecondaryColor_;
+                for (int col = 0; col < 18; ++col) {
+                    ui::Rect sw = shopPreviewSwatchRect(card, col);
+                    if (pointInRect(x, y, sw)) {
+                        previewColorRow_ = ch;
+                        previewColorCol_ = col;
+                        if (col == 17) {
+                            ui::NavInput nav{};
+                            nav.square = true;
+                            handleInput(nav);
+                        } else {
+                            *colPtr = (col == 0) ? 0u : kRichPalette[static_cast<size_t>(col - 1)].color;
+                        }
+                        return true;
+                    }
+                }
+            }
+
             ui::Rect buyBtn{rightX, box.y + box.h - 86, (rightW - 16) / 2, 52};
             ui::Rect backBtn{buyBtn.x + buyBtn.w + 16, buyBtn.y, buyBtn.w, 52};
             if (pointInRect(x, y, buyBtn)) {
+                previewColorRow_ = channels;
                 ui::NavInput nav{};
                 nav.accept = true;
                 handleInput(nav);
@@ -2428,6 +3487,18 @@ bool LoftScreen::handlePointer(int x, int y, bool clicked, int wheelDelta) {
             ui::Rect box = unoModalRect(kVirtualW, kVirtualH);
             if (!pointInRect(x, y, box)) return false;
 
+            if (unoAnim_.phase == UnoAnimPhase::TurnBanner && !uno_.isGameOver() && uno_.currentPlayer() == 0) {
+                unoAnim_.phase = UnoAnimPhase::Idle;
+                unoAnim_.elapsedSec = 0.0f;
+                unoAnim_.durationSec = 0.0f;
+                unoAnim_.highlightedSeat = 0;
+            }
+
+            if (unoAnim_.phase != UnoAnimPhase::Idle || uno_.currentPlayer() > 0) {
+                fastForwardUnoAnimation();
+                return true;
+            }
+
             ui::Rect deckRect = unoDeckRect(box);
             if (pointInRect(x, y, deckRect)) {
                 unoHandIdx_ = static_cast<int>(uno_.getHand(0).size());
@@ -2457,6 +3528,32 @@ bool LoftScreen::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                 }
             }
             return true;
+        }
+
+        case Mode::MiniConsoleMenu: {
+            ui::Rect box = miniConsoleModalRect(kVirtualW, kVirtualH);
+            if (!pointInRect(x, y, box)) {
+                setMode(Mode::Explore);
+                return true;
+            }
+            for (int i = 0; i < 2; ++i) {
+                ui::Rect row{box.x + 28, box.y + 102 + i * 96, box.w - 56, 80};
+                if (pointInRect(x, y, row)) {
+                    miniConsoleIdx_ = i;
+                    setMode(i == 0 ? Mode::UnoGame : Mode::PokerGame);
+                    return true;
+                }
+            }
+            return true;
+        }
+
+        case Mode::PokerGame: {
+            const bool handled = pokerUi_.handlePointer(x, y, clicked, wheelDelta);
+            awardPokerVictoryIfNeeded();
+            if (pokerUi_.consumeExitRequest()) {
+                setMode(Mode::Explore);
+            }
+            return handled;
         }
 
         case Mode::Multiplayer: {
@@ -2549,12 +3646,15 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
         ghost.rot = carryingRot_;
         ghost.valid = pr.ok;
         ghost.onSurface = pr.onSurface;
+        ghost.primaryColor = carryingPrimaryColor_;
+        ghost.secondaryColor = carryingSecondaryColor_;
+        ghost.usesLeft = carryingUsesLeft_;
         showGrid = true;
     }
 
     // Compute live active sides for modular 3x3 round tables (Dynamic card game display!)
     std::unordered_map<std::string, uint8_t> activeTableSides;
-    if (avatar_.isSitting() || mode_ == Mode::UnoGame) {
+    if (avatar_.isSitting() || mode_ == Mode::UnoGame || mode_ == Mode::PokerGame) {
         const auto adj = map_.findAdjacentRoundTableSide(avatar_.x(), avatar_.y());
         if (!adj.tableUid.empty() && adj.sideBit != 0) {
             activeTableSides[adj.tableUid] |= adj.sideBit;
@@ -2573,9 +3673,12 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
             break;
         case Mode::Inventory:
             renderInventoryDrawer(canvas);
+            if (confirmSellOpen_) {
+                renderSellConfirmModal(canvas, nowSec);
+            }
             break;
         case Mode::Design:
-            renderDesignDrawer(canvas);
+            renderDesignDrawer(canvas, nowSec);
             break;
         case Mode::Shop:
             renderShopModal(canvas, nowSec);
@@ -2593,7 +3696,13 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
             renderTrophyWallModal(canvas);
             break;
         case Mode::UnoGame:
-            renderUnoModal(canvas);
+            renderUnoModal(canvas, nowSec);
+            break;
+        case Mode::MiniConsoleMenu:
+            renderMiniConsoleModal(canvas);
+            break;
+        case Mode::PokerGame:
+            pokerUi_.render(canvas, fonts_, nowSec);
             break;
         case Mode::Multiplayer:
             renderMultiplayerModal(canvas);
@@ -2645,8 +3754,8 @@ void LoftScreen::renderTopBar(ui::Canvas& canvas) {
                              fonts_.semibold.centeredY(holdPill.y, holdPill.h, 14), 14, kTextPrimary);
     }
 
-    // Right: Dual currencies — Points (emerald green) & Gold (amber gold)
-    int rightX = cw - 32;
+    // Right: Unified Gold currency pill
+    const int rightX = cw - 32;
 
     const std::string goldVal = formatIntDots(map_.wallet().gold) + " Gold";
     const int goldW = fonts_.bold.measure(goldVal, 18) + 46;
@@ -2656,17 +3765,6 @@ void LoftScreen::renderTopBar(ui::Canvas& canvas) {
     canvas.fillCircle(static_cast<float>(goldPill.x + 19), static_cast<float>(goldPill.y + 19), 9.0f, kGold);
     fonts_.bold.draw(canvas, "G", goldPill.x + 14, fonts_.bold.centeredY(goldPill.y, goldPill.h, 12), 12, ui::rgba(15, 23, 42));
     fonts_.bold.draw(canvas, goldVal, goldPill.x + 34, fonts_.bold.centeredY(goldPill.y, goldPill.h, 18), 18, kGold);
-
-    rightX = goldPill.x - 14;
-
-    const std::string ptsVal = formatIntDots(map_.wallet().points) + " Points";
-    const int ptsW = fonts_.bold.measure(ptsVal, 18) + 46;
-    ui::Rect ptsPill{rightX - ptsW, 19, ptsW, 38};
-    canvas.fillRect(ptsPill, kEmeraldBg, 19);
-    canvas.strokeRect(ptsPill, kEmeraldBorder, 1, 19);
-    canvas.fillCircle(static_cast<float>(ptsPill.x + 19), static_cast<float>(ptsPill.y + 19), 9.0f, kEmerald);
-    fonts_.bold.draw(canvas, "P", ptsPill.x + 15, fonts_.bold.centeredY(ptsPill.y, ptsPill.h, 12), 12, ui::rgba(15, 23, 42));
-    fonts_.bold.draw(canvas, ptsVal, ptsPill.x + 34, fonts_.bold.centeredY(ptsPill.y, ptsPill.h, 18), 18, kEmerald);
 }
 
 void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
@@ -2682,7 +3780,10 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
     std::string statusText;
     ui::Color dotColor = kEmerald;
     if (mode_ == Mode::Inventory) {
-        if (carryingActive_) {
+        if (confirmSellOpen_) {
+            statusText = "Confirmar venda do item";
+            dotColor = kGold;
+        } else if (carryingActive_) {
             const FurnitureSpec* spec = findFurnitureSpec(carryingCatalogId_);
             const auto pr = map_.canPlaceItem(carryingCatalogId_, carryingTx_, carryingTy_,
                                               carryingRot_, avatar_.x(), avatar_.y());
@@ -2690,12 +3791,14 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
                          " (" + std::to_string(carryingTx_) + "," + std::to_string(carryingTy_) + ")";
             dotColor = pr.ok ? kEmerald : kDanger;
         } else {
-            statusText = "Inventario: ande com o analogico • △ perto de um movel recolhe";
+            statusText = ui::g_keyboardHints.load()
+                             ? "Inventario: WASD anda • Setas lista • F recolhe • H vende"
+                             : "Inventario: ande com o analogico • △ recolhe • Quadrado vende";
             dotColor = kAccentBlue;
         }
     } else if (mode_ == Mode::Explore) {
         if (avatar_.isSitting()) {
-            statusText = "Sentado no sofa • Mova para levantar";
+            statusText = "Sentado • Mova para levantar";
             dotColor = kAccentBlue;
         } else if (const PlacedItem* near = avatar_.checkInteraction(map_, true)) {
             const FurnitureSpec* spec = findFurnitureSpec(near->catalogId);
@@ -2727,6 +3830,12 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
     } else if (mode_ == Mode::UnoGame) {
         statusText = "PSBox Cards (UNO)";
         dotColor = kEmerald;
+    } else if (mode_ == Mode::MiniConsoleMenu) {
+        statusText = "Mini Videogame";
+        dotColor = kAccentBlue;
+    } else if (mode_ == Mode::PokerGame) {
+        statusText = "PSBox Poker (Texas Hold'em)";
+        dotColor = kGold;
     } else if (mode_ == Mode::Multiplayer) {
         statusText = map_.wallet().p2pRoomCode.empty() ? "Multiplayer P2P (Offline)"
                                                        : ("Sala P2P: " + map_.wallet().p2pRoomCode);
@@ -2755,17 +3864,32 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
             hints = {
                 {HudHint::Kind::Face, ui::PadButton::Cross, "", "Interagir"},
                 {HudHint::Kind::Face, ui::PadButton::Triangle, "", "Emote"},
-                {HudHint::Kind::Pill, ui::PadButton::Options, "OPTIONS", "Menu"},
+                {HudHint::Kind::Pill, ui::PadButton::Options,
+                 ui::g_keyboardHints.load() ? "ESC / TAB" : "OPTIONS", "Menu"},
                 {HudHint::Kind::Face, ui::PadButton::Circle, "", "Sair"},
             };
             break;
         case Mode::Inventory:
-            hints = {
-                {HudHint::Kind::Face, ui::PadButton::Cross, "", "Posicionar"},
-                {HudHint::Kind::Face, ui::PadButton::Triangle, "", "Recolher"},
-                {HudHint::Kind::Pill, ui::PadButton::R1, "R1", "Girar"},
-                {HudHint::Kind::Face, ui::PadButton::Circle, "", "Concluir"},
-            };
+            if (confirmSellOpen_) {
+                hints = {
+                    {HudHint::Kind::Pill, ui::PadButton::L1, "</>", "Escolher"},
+                    {HudHint::Kind::Face, ui::PadButton::Cross, "", "Confirmar"},
+                    {HudHint::Kind::Face, ui::PadButton::Circle, "", "Cancelar"},
+                };
+            } else if (carryingActive_) {
+                hints = {
+                    {HudHint::Kind::Face, ui::PadButton::Cross, "", "Posicionar"},
+                    {HudHint::Kind::Pill, ui::PadButton::R1, "R1", "Girar"},
+                    {HudHint::Kind::Face, ui::PadButton::Circle, "", "Cancelar"},
+                };
+            } else {
+                hints = {
+                    {HudHint::Kind::Face, ui::PadButton::Cross, "", "Pegar"},
+                    {HudHint::Kind::Face, ui::PadButton::Triangle, "", "Recolher"},
+                    {HudHint::Kind::Face, ui::PadButton::Square, "", "Vender"},
+                    {HudHint::Kind::Face, ui::PadButton::Circle, "", "Concluir"},
+                };
+            }
             break;
         case Mode::StartMenu:
             hints = {
@@ -2775,24 +3899,31 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
             break;
         case Mode::Design:
             hints = {
-                {HudHint::Kind::Pill, ui::PadButton::L1, "</>", "Trocar"},
-                {HudHint::Kind::Face, ui::PadButton::Cross, "", "Confirmar"},
+                {HudHint::Kind::Face, ui::PadButton::Square, "", "Cor Livre"},
+                {HudHint::Kind::Face, ui::PadButton::Cross, "", "Selecionar"},
+                {HudHint::Kind::Pill, ui::PadButton::Options, "OPTIONS", "Salvar"},
                 {HudHint::Kind::Face, ui::PadButton::Circle, "", "Cancelar"},
             };
             break;
         case Mode::Shop:
             hints = {
-                {HudHint::Kind::Pill, ui::PadButton::L1, "L1/R1", "Abas"},
+                {HudHint::Kind::Pill, ui::PadButton::L1, "L1/R1", "Categorias"},
                 {HudHint::Kind::Face, ui::PadButton::Cross, "", "Detalhes"},
                 {HudHint::Kind::Face, ui::PadButton::Circle, "", "Fechar"},
             };
             break;
-        case Mode::ShopPreview:
-            hints = {
-                {HudHint::Kind::Face, ui::PadButton::Cross, "", "Comprar"},
-                {HudHint::Kind::Face, ui::PadButton::Circle, "", "Voltar"},
-            };
+        case Mode::ShopPreview: {
+            const FurnitureSpec* fs = (previewKind_ == "furn") ? findFurnitureSpec(previewItemId_) : nullptr;
+            if (fs && (isSofaId(fs->id) || isChairId(fs->id))) {
+                hints.push_back({HudHint::Kind::Pill, ui::PadButton::L1, "L1/R1", "Girar"});
+            }
+            if (fs && fs->colorChannels > 0) {
+                hints.push_back({HudHint::Kind::Face, ui::PadButton::Square, "", "Cor HSL"});
+            }
+            hints.push_back({HudHint::Kind::Face, ui::PadButton::Cross, "", "Confirmar"});
+            hints.push_back({HudHint::Kind::Face, ui::PadButton::Circle, "", "Voltar"});
             break;
+        }
         case Mode::AvatarEditor:
             hints = {
                 {HudHint::Kind::Pill, ui::PadButton::L1, "L1/R1", "Girar"},
@@ -2823,6 +3954,21 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
                 {HudHint::Kind::Pill, ui::PadButton::L1, "</>", "Carta"},
                 {HudHint::Kind::Face, ui::PadButton::Cross, "", "Jogar / Comprar"},
                 {HudHint::Kind::Face, ui::PadButton::Triangle, "", "Novo Jogo"},
+                {HudHint::Kind::Face, ui::PadButton::Circle, "", "Sair"},
+            };
+            break;
+        case Mode::MiniConsoleMenu:
+            hints = {
+                {HudHint::Kind::Face, ui::PadButton::Cross, "", "Iniciar"},
+                {HudHint::Kind::Face, ui::PadButton::Circle, "", "Voltar"},
+            };
+            break;
+        case Mode::PokerGame:
+            hints = {
+                {HudHint::Kind::Pill, ui::PadButton::L1, "</>", "Acao"},
+                {HudHint::Kind::Pill, ui::PadButton::R1, "L1/R1", "Aposta"},
+                {HudHint::Kind::Face, ui::PadButton::Cross, "", "Confirmar"},
+                {HudHint::Kind::Face, ui::PadButton::Square, "", "Call/Check"},
                 {HudHint::Kind::Face, ui::PadButton::Circle, "", "Sair"},
             };
             break;
@@ -2904,13 +4050,15 @@ void LoftScreen::renderInventoryDrawer(ui::Canvas& canvas) {
 
     auto inv = collectInventoryItems(map_);
     const int listY = box.y + 74;
-    const int listH = box.h - 144;
+    const int listH = box.h - 204;
     const int rowH = 44;
     const int maxRows = std::max(1, listH / rowH);
 
     if (inv.empty()) {
         fonts_.semibold.draw(canvas, "Inventário vazio", box.x + 18, listY + 20, 17, kTextSecondary);
-        auto wrapped = fonts_.regular.wrap("Ande ate um movel e aperte Triangulo para recolher.", 14, box.w - 36, 3);
+        auto wrapped = fonts_.regular.wrap(
+            "Ande com WASD / analogico ate um movel e aperte Triangulo para recolher.",
+            14, box.w - 36, 3);
         int wy = listY + 52;
         for (const auto& l : wrapped) {
             fonts_.regular.draw(canvas, l, box.x + 18, wy, 14, kTextDim);
@@ -2924,7 +4072,11 @@ void LoftScreen::renderInventoryDrawer(ui::Canvas& canvas) {
         canvas.setClip({box.x + 8, listY, box.w - 16, listH});
         for (int i = 0; i < maxRows && start + i < count; ++i) {
             const int idx = start + i;
-            const auto& [catId, qty] = inv[static_cast<size_t>(idx)];
+            const auto& [invKey, qty] = inv[static_cast<size_t>(idx)];
+            std::string catId;
+            ui::Color c1 = 0, c2 = 0;
+            int usesLeft = -1;
+            decodeFurnitureVariantKey(invKey, catId, c1, c2, &usesLeft);
             const FurnitureSpec* spec = findFurnitureSpec(catId);
             const std::string name = spec ? spec->name : catId;
 
@@ -2941,16 +4093,66 @@ void LoftScreen::renderInventoryDrawer(ui::Canvas& canvas) {
             const int cw = fonts_.bold.measure(countTxt, 16);
             fonts_.bold.draw(canvas, countTxt, row.x + row.w - cw - 12,
                              fonts_.bold.centeredY(row.y, row.h, 16), 16, kEmerald);
-            fonts_.semibold.drawTruncated(canvas, name, row.x + 12,
+
+            int rightReservedW = cw + 20;
+            if (spec && spec->consumable.enabled && usesLeft >= 0 && usesLeft < spec->consumable.maxUses) {
+                const std::string usesTxt = std::to_string(usesLeft) + "/" + std::to_string(spec->consumable.maxUses);
+                const int uw = fonts_.bold.measure(usesTxt, 12) + 12;
+                const ui::Rect badgeR{row.x + row.w - cw - 18 - uw, row.y + (row.h - 22) / 2, uw, 22};
+                canvas.fillRect(badgeR, kGoldBg, 6);
+                canvas.strokeRect(badgeR, kGoldBorder, 1, 6);
+                fonts_.bold.draw(canvas, usesTxt, badgeR.x + 6,
+                                 fonts_.bold.centeredY(badgeR.y, badgeR.h, 12), 12, kGold);
+                rightReservedW = cw + 18 + uw + 10;
+            }
+
+            int textX = row.x + 12;
+            if (c1 != 0 || c2 != 0) {
+                const float cy = static_cast<float>(row.y + row.h / 2);
+                const ui::Color dot1 = (c1 != 0) ? c1 : (spec && spec->defaultColor1 != 0 ? spec->defaultColor1 : kTextDim);
+                canvas.fillCircle(static_cast<float>(textX + 7), cy, 6.5f, dot1);
+                canvas.strokeCircle(static_cast<float>(textX + 7), cy, 6.5f, 1.0f, ui::rgba(255, 255, 255, 190));
+                textX += 18;
+                if (c2 != 0) {
+                    canvas.fillCircle(static_cast<float>(textX + 5), cy, 6.5f, c2);
+                    canvas.strokeCircle(static_cast<float>(textX + 5), cy, 6.5f, 1.0f, ui::rgba(255, 255, 255, 190));
+                    textX += 16;
+                }
+                textX += 4;
+            }
+
+            fonts_.semibold.drawTruncated(canvas, name, textX,
                                           fonts_.semibold.centeredY(row.y, row.h, 16),
-                                          16, row.w - cw - 32, sel ? kTextPrimary : kTextSecondary);
+                                          16, std::max(40, row.w - rightReservedW - (textX - row.x)),
+                                          sel ? kTextPrimary : kTextSecondary);
         }
         canvas.resetClip();
     }
 
-    // Bottom info card inside compact drawer
-    ui::Rect info{box.x + 12, box.y + box.h - 60, box.w - 24, 46};
+    // Sell action button for selected inventory item (when not carrying)
+    ui::Rect sellBtn = inventorySellBtnRect(box);
+    if (!carryingActive_ && !inv.empty()) {
+        const int focus = std::clamp(invFocusIdx_, 0, static_cast<int>(inv.size()) - 1);
+        const int refund = map_.sellRefundForInventoryKey(inv[static_cast<size_t>(focus)].first);
+        if (refund > 0) {
+            drawPillButton(canvas, fonts_, sellBtn,
+                           "Vender (+" + formatIntDots(refund) + " Gold)", false, kGold);
+        } else {
+            canvas.fillRect(sellBtn, ui::rgba(24, 31, 48, 165), 10);
+            canvas.strokeRect(sellBtn, ui::rgba(92, 112, 148, 80), 1, 10);
+            const std::string lbl = "Item gratuito (nao vendavel)";
+            const int lw = fonts_.semibold.measure(lbl, 14);
+            fonts_.semibold.drawTruncated(canvas, lbl,
+                                          sellBtn.x + std::max(10, (sellBtn.w - lw) / 2),
+                                          fonts_.semibold.centeredY(sellBtn.y, sellBtn.h, 14),
+                                          14, sellBtn.w - 20, kTextDim);
+        }
+    }
+
+    // Bottom info / pickup card inside drawer
+    ui::Rect info = inventoryPickupBtnRect(box);
     canvas.fillRect(info, kPanelSubBg, 10);
+    canvas.strokeRect(info, ui::rgba(92, 112, 148, 95), 1, 10);
     if (carryingActive_) {
         const auto pr = map_.canPlaceItem(carryingCatalogId_, carryingTx_, carryingTy_,
                                           carryingRot_, avatar_.x(), avatar_.y());
@@ -2969,55 +4171,250 @@ void LoftScreen::renderInventoryDrawer(ui::Canvas& canvas) {
     }
 }
 
-void LoftScreen::renderDesignDrawer(ui::Canvas& canvas) {
+void LoftScreen::renderSellConfirmModal(ui::Canvas& canvas, float nowSec) {
+    canvas.fillRect({0, 0, canvas.width(), canvas.height()}, kScrim);
+    const ui::Rect box = sellConfirmModalRect(canvas.width(), canvas.height());
+    drawModalFrame(canvas, box, kGoldBorder);
+
+    fonts_.bold.draw(canvas, "Confirmar Venda", box.x + 28, box.y + 20, 24, kTextPrimary);
+    canvas.fillRect({box.x + 24, box.y + 56, box.w - 48, 1}, ui::rgba(255, 255, 255, 24));
+
+    std::string catId;
+    ui::Color c1 = 0, c2 = 0;
+    int usesLeft = -1;
+    decodeFurnitureVariantKey(confirmSellKey_, catId, c1, c2, &usesLeft);
+    const FurnitureSpec* spec = findFurnitureSpec(catId);
+    const int refund = map_.sellRefundForInventoryKey(confirmSellKey_);
+
+    const ui::Rect thumbR{box.x + 28, box.y + 72, 96, 96};
+    if (spec) {
+        LoftRenderer::drawFurnitureThumbnail(canvas, fonts_, thumbR, *spec, nowSec, c1, c2);
+    } else {
+        canvas.fillRect(thumbR, kPanelSubBg, 10);
+        canvas.strokeRect(thumbR, kBorderMuted, 1, 10);
+    }
+
+    const int infoX = thumbR.x + thumbR.w + 18;
+    const int infoW = (box.x + box.w - 28) - infoX;
+    fonts_.bold.drawTruncated(canvas, spec ? spec->name : catId, infoX, box.y + 76, 20, infoW, kTextPrimary);
+
+    std::string sub = "1 unidade sera removida do inventario";
+    if (spec && spec->consumable.enabled && usesLeft >= 0 && usesLeft < spec->consumable.maxUses) {
+        sub += " (" + std::to_string(usesLeft) + "/" + std::to_string(spec->consumable.maxUses) + " usos)";
+    } else if (c1 != 0 || c2 != 0) {
+        sub += " (Cor personalizada)";
+    }
+    fonts_.regular.drawTruncated(canvas, sub, infoX, box.y + 106, 14, infoW, kTextSecondary);
+
+    const std::string refundTxt = "Valor recebido: +" + formatIntDots(refund) + " Gold";
+    const int rw = std::min(infoW, fonts_.bold.measure(refundTxt, 16) + 28);
+    const ui::Rect refundPill{infoX, box.y + 136, rw, 34};
+    canvas.fillRect(refundPill, kGoldBg, 10);
+    canvas.strokeRect(refundPill, kGoldBorder, 1, 10);
+    fonts_.bold.drawTruncated(canvas, refundTxt, refundPill.x + 14,
+                              fonts_.bold.centeredY(refundPill.y, refundPill.h, 16),
+                              16, refundPill.w - 20, kGold);
+
+    ui::Rect cancelBtn, confirmBtn;
+    sellConfirmButtons(box, cancelBtn, confirmBtn);
+    drawPillButton(canvas, fonts_, cancelBtn, "Cancelar", confirmSellFocusBtn_ == 0, kBorderFocus);
+    drawPillButton(canvas, fonts_, confirmBtn, "Confirmar Venda", confirmSellFocusBtn_ == 1, kEmerald);
+}
+
+void LoftScreen::renderDesignDrawer(ui::Canvas& canvas, float nowSec) {
     const ui::Rect box = designDrawerRect(canvas.width(), canvas.height());
     drawModalFrame(canvas, box, kBorderFocus);
 
-    fonts_.bold.draw(canvas, "Design do Loft", box.x + 20, box.y + 18, 24, kTextPrimary);
-    fonts_.regular.draw(canvas, "Previa em tempo real com zoom completo", box.x + 20, box.y + 48, 15, kTextDim);
+    fonts_.bold.draw(canvas, "Design do Loft", box.x + 20, box.y + 16, 24, kTextPrimary);
+    fonts_.regular.draw(canvas,
+                        "Miniaturas a esquerda  •  Cores a direita  •  [Quadrado] Cor Livre HSL",
+                        box.x + 20, box.y + 46, 14, kTextDim);
     canvas.fillRect({box.x + 16, box.y + 70, box.w - 32, 1}, ui::rgba(255, 255, 255, 24));
 
-    auto renderSurfaceRow = [&](int rowIdx, const char* title, const std::string& kind, const std::string& id) {
-        const SurfaceOptionSpec* opt = findSurfaceOption(kind, id);
-        const bool unlocked = map_.isOptionUnlocked(kind, id);
-        const std::string valName = opt ? opt->name : id;
+    if (colorPickerOpen_) {
+        const ui::Color curCol = hslToRgb(colorPickerH_, colorPickerS_, colorPickerL_);
+        const char* targetLabel = designColorPickerTitleForSlot(colorPickerTargetSec_);
 
-        ui::Rect r = designRowRect(box, rowIdx);
-        const bool sel = (designSectionIdx_ == rowIdx);
-        canvas.fillRect(r, sel ? kRowFocusBg : kRowBg, 12);
-        if (sel) canvas.strokeRect(r, kBorderFocus, 2, 12);
+        ui::Rect hdr{box.x + 20, box.y + 82, box.w - 40, 74};
+        canvas.fillRect(hdr, kPanelSubBg, 12);
+        canvas.strokeRect(hdr, kBorderMuted, 1, 12);
+        ui::Rect bigSw{hdr.x + 14, hdr.y + 13, 48, 48};
+        canvas.fillRect(bigSw, curCol, 10);
+        canvas.strokeRect(bigSw, ui::rgba(255, 255, 255, 220), 2, 10);
+        fonts_.bold.draw(canvas, targetLabel, hdr.x + 76, hdr.y + 12, 20, kTextPrimary);
+        const std::string hslSub = formatHexColor(curCol) + "   (D-Pad ou clique na barra  •  [O] Cancelar)";
+        fonts_.semibold.drawTruncated(canvas, hslSub, hdr.x + 76, hdr.y + 42, 14, hdr.w - 90, kTextSecondary);
 
-        fonts_.semibold.draw(canvas, title, r.x + 14, r.y + 10, 14, kTextDim);
-        if (!unlocked && opt) {
-            drawLockBadge(canvas, fonts_, r.x + r.w - 150, r.y + 8, opt->currency, opt->price);
+        const int barX = box.x + 36;
+        const int barW = box.w - 72;
+        const char* sliderNames[3] = {"Matiz (Cor)", "Saturacao", "Luminosidade"};
+        const float sliderVals[3] = {
+            colorPickerH_ / 360.0f,
+            colorPickerS_ / 100.0f,
+            (colorPickerL_ - 10.0f) / 85.0f
+        };
+
+        for (int row = 0; row < 3; ++row) {
+            const bool focused = (colorPickerRow_ == row);
+            ui::Rect card{box.x + 20, box.y + 170 + row * 94, box.w - 40, 82};
+            canvas.fillRect(card, focused ? kRowFocusBg : kRowBg, 10);
+            if (focused) canvas.strokeRect(card, kBorderFocus, 2, 10);
+
+            char valBuf[32];
+            if (row == 0) std::snprintf(valBuf, sizeof(valBuf), "%d deg", static_cast<int>(std::lround(colorPickerH_)));
+            else if (row == 1) std::snprintf(valBuf, sizeof(valBuf), "%d%%", static_cast<int>(std::lround(colorPickerS_)));
+            else std::snprintf(valBuf, sizeof(valBuf), "%d%%", static_cast<int>(std::lround(colorPickerL_)));
+
+            fonts_.semibold.draw(canvas, sliderNames[row], card.x + 16, card.y + 8, 15,
+                                 focused ? kTextPrimary : kTextSecondary);
+            const int vw = fonts_.semibold.measure(valBuf, 15);
+            fonts_.semibold.draw(canvas, valBuf, card.x + card.w - vw - 16, card.y + 8, 15, kTextDim);
+
+            ui::Rect barR{barX, card.y + 34, barW, 28};
+            const int segs = 64;
+            for (int s = 0; s < segs; ++s) {
+                const float t = (static_cast<float>(s) + 0.5f) / static_cast<float>(segs);
+                ui::Color sc = curCol;
+                if (row == 0) sc = hslToRgb(t * 360.0f, 92.0f, 54.0f);
+                else if (row == 1) sc = hslToRgb(colorPickerH_, t * 100.0f, colorPickerL_);
+                else sc = hslToRgb(colorPickerH_, colorPickerS_, 10.0f + t * 85.0f);
+                const int sx0 = barR.x + (s * barR.w) / segs;
+                const int sx1 = barR.x + ((s + 1) * barR.w) / segs;
+                canvas.fillRect({sx0, barR.y, std::max(1, sx1 - sx0), barR.h}, sc);
+            }
+            canvas.strokeRect(barR, focused ? ui::rgba(255, 255, 255, 220) : kBorderMuted, 1, 4);
+            const int knobX = barR.x + static_cast<int>(std::lround(
+                std::clamp(sliderVals[row], 0.0f, 1.0f) * static_cast<float>(barR.w)));
+            canvas.fillRect({knobX - 5, barR.y - 4, 10, barR.h + 8}, ui::rgba(255, 255, 255, 250), 4);
+            canvas.strokeRect({knobX - 5, barR.y - 4, 10, barR.h + 8}, ui::rgba(15, 23, 42, 240), 2, 4);
         }
-        std::string display = "<  " + valName + "  >";
-        fonts_.semibold.drawTruncated(canvas, display, r.x + 14, r.y + 36, 19, r.w - 28,
-                                      sel ? kTextPrimary : kTextSecondary);
-    };
 
-    auto renderColorRow = [&](int rowIdx, const char* title, ui::Color col) {
-        ui::Rect r = designRowRect(box, rowIdx);
-        const bool sel = (designSectionIdx_ == rowIdx);
-        canvas.fillRect(r, sel ? kRowFocusBg : kRowBg, 12);
-        if (sel) canvas.strokeRect(r, kBorderFocus, 2, 12);
+        const int btnW = (box.w - 52) / 2;
+        ui::Rect okBtn{box.x + 20, box.y + box.h - 70, btnW, 48};
+        ui::Rect cancelBtn{okBtn.x + btnW + 12, okBtn.y, btnW, 48};
+        drawPillButton(canvas, fonts_, okBtn, "[X] Confirmar Cor Livre", colorPickerRow_ == 3, kEmerald);
+        drawPillButton(canvas, fonts_, cancelBtn, "Cancelar", false, kBorderMuted);
+        return;
+    }
 
-        fonts_.semibold.draw(canvas, title, r.x + 14, r.y + 10, 14, kTextDim);
-        ui::Rect sw{r.x + 14, r.y + 36, 30, 26};
-        canvas.fillRect(sw, col, 6);
-        canvas.strokeRect(sw, ui::rgba(255, 255, 255, 190), 1, 6);
+    for (int rowIdx = 0; rowIdx < kDesignCategoryRowCount; ++rowIdx) {
+        const auto& def = kDesignRows[static_cast<size_t>(rowIdx)];
+        const bool rowFocused = (designSectionIdx_ == rowIdx);
+        const ui::Rect rowR = designRowRect(box, rowIdx);
+        canvas.fillRect(rowR, rowFocused ? ui::rgba(28, 40, 64, 235) : kPanelSubBg, 12);
+        canvas.strokeRect(rowR, rowFocused ? kBorderFocus : ui::rgba(72, 88, 120, 95), rowFocused ? 2 : 1, 12);
 
-        std::string cname = std::string("<  ") + paletteColorName(kRichPalette, col) + "  >";
-        fonts_.semibold.drawTruncated(canvas, cname, r.x + 54, r.y + 38, 18, r.w - 68,
-                                      sel ? kTextPrimary : kTextSecondary);
-    };
+        const auto& opts = designOptionsForKind(def.kind);
+        const int nOpts = static_cast<int>(opts.size());
+        const AvatarUnifiedRowLayout U = computeAvatarUnifiedRowLayout(rowR, nOpts);
+        std::string* curField = designStyleFieldForKind(draftRoomStyle_, def.kind);
+        const std::string curId = curField ? *curField : "";
+        const SurfaceOptionSpec* curSpec = findSurfaceOption(def.kind, curId);
 
-    renderSurfaceRow(0, "Padrao do Chao", "floor", draftRoomStyle_.floorPattern);
-    renderColorRow(1, "Cor Livre do Chao", draftRoomStyle_.floorColor);
-    renderSurfaceRow(2, "Padrao da Parede", "wall", draftRoomStyle_.wallPattern);
-    renderColorRow(3, "Cor Livre da Parede", draftRoomStyle_.wallColor);
-    renderSurfaceRow(4, "Decoracao da Janela", "winDecor", draftRoomStyle_.windowDecor);
-    renderColorRow(5, "Cor da Cortina", draftRoomStyle_.curtainColor);
+        // Left-zone header: Category title + equipped style name
+        fonts_.bold.draw(canvas, def.title, rowR.x + 14, rowR.y + 7, 15,
+                         rowFocused ? kTextPrimary : kTextSecondary);
+        if (curSpec) {
+            const std::string eqTxt = curSpec->name;
+            const int ew = fonts_.semibold.measure(eqTxt, 13);
+            fonts_.semibold.draw(canvas, eqTxt, (U.dividerX - 14) - ew, rowR.y + 8, 13, kEmerald);
+        }
+
+        // Left-zone visual pattern thumbnails
+        for (int i = 0; i < nOpts; ++i) {
+            const SurfaceOptionSpec& opt = opts[static_cast<size_t>(i)];
+            const bool equipped = (curId == opt.id);
+            const bool focused = rowFocused && (designColIdx_ == i);
+            const bool unlocked = map_.isOptionUnlocked(def.kind, opt.id);
+
+            const ui::Rect cardR{U.cardX0 + i * (U.cardW + U.cardGap), U.stripY, U.cardW, U.cardH};
+            const ui::Color cardBg = focused ? kRowFocusBg
+                                   : (equipped ? ui::rgba(16, 48, 44, 215) : kRowBg);
+            canvas.fillRect(cardR, cardBg, 10);
+
+            const ui::Rect thumbR{cardR.x + 5, cardR.y + 5, cardR.w - 10, 66};
+            LoftRenderer::drawDesignOptionThumbnail(canvas, thumbR, def.kind, opt.id, draftRoomStyle_, nowSec);
+            canvas.strokeRect(thumbR, ui::rgba(255, 255, 255, 28), 1, 8);
+
+            if (equipped) {
+                canvas.fillCircle(static_cast<float>(thumbR.x + thumbR.w - 8),
+                                  static_cast<float>(thumbR.y + 8), 5.0f, kEmerald);
+            }
+            if (!unlocked && opt.price > 0) {
+                const std::string pTxt = std::to_string(opt.price) + "G";
+                const int pw = fonts_.bold.measure(pTxt, 10) + 8;
+                const ui::Color pCol = currencyColor(opt.currency);
+                ui::Rect badge{thumbR.x + 3, thumbR.y + 3, pw, 16};
+                canvas.fillRect(badge, ui::rgba(10, 14, 24, 225), 4);
+                canvas.strokeRect(badge, pCol, 1, 4);
+                fonts_.bold.draw(canvas, pTxt, badge.x + 4, badge.y + 2, 10, pCol);
+            }
+
+            const int lw = fonts_.semibold.measure(opt.name, 12);
+            const int lx = cardR.x + std::max(4, (cardR.w - lw) / 2);
+            fonts_.semibold.drawTruncated(canvas, opt.name, lx, cardR.y + 76, 12, cardR.w - 8,
+                                          focused ? kTextPrimary : (equipped ? kEmerald : kTextSecondary));
+
+            if (focused) {
+                canvas.strokeRect(cardR, kBorderFocus, 2, 10);
+            } else if (equipped) {
+                canvas.strokeRect(cardR, kEmeraldBorder, 2, 10);
+            } else {
+                canvas.strokeRect(cardR, ui::rgba(72, 88, 120, 110), 1, 10);
+            }
+        }
+
+        // Right-zone inline Colors (8x2 swatches + Cor Livre HSL)
+        canvas.fillRect({U.dividerX, rowR.y + 10, 1, rowR.h - 20}, ui::rgba(255, 255, 255, 22));
+
+        const ui::Color* cp = designColorPtrForSlot(draftRoomStyle_, def.colorSlot);
+        const ui::Color curCol = cp ? *cp : ui::rgba(255, 255, 255);
+        const char* pName = paletteColorName(kRichPalette, curCol);
+        const bool isCustom = (std::string(pName) == "Personalizada");
+        const std::string colTxt = isCustom ? formatHexColor(curCol) : std::string(pName);
+
+        fonts_.bold.draw(canvas, "Cor", U.colorX0, rowR.y + 8, 13,
+                         rowFocused ? kTextPrimary : kTextSecondary);
+        const int cwTxt = fonts_.semibold.measure(colTxt, 12);
+        fonts_.semibold.drawTruncated(canvas, colTxt, std::max(U.colorX0 + 60, rowR.x + rowR.w - cwTxt - 14),
+                                      rowR.y + 9, 12, U.colorW - 60, kTextDim);
+
+        for (int i = 0; i < 16; ++i) {
+            const int c = i % 8;
+            const int r = i / 8;
+            const ui::Color swCol = kRichPalette[static_cast<size_t>(i)].color;
+            const bool equipped = (colorDistSq(swCol, curCol) == 0);
+            const bool focused = rowFocused && (designColIdx_ == nOpts + i);
+            const ui::Rect swR{U.colorX0 + c * (U.swW + U.swGapX),
+                               U.stripY + r * (U.swH + U.swGapY),
+                               U.swW, U.swH};
+
+            canvas.fillRect(swR, swCol, 6);
+            if (focused) {
+                canvas.strokeRect({swR.x - 2, swR.y - 2, swR.w + 4, swR.h + 4}, kBorderFocus, 2, 7);
+                canvas.strokeRect(swR, ui::rgba(255, 255, 255, 235), 2, 6);
+            } else if (equipped) {
+                canvas.strokeRect(swR, ui::rgba(255, 255, 255, 235), 2, 6);
+                canvas.fillCircle(static_cast<float>(swR.x + swR.w / 2),
+                                  static_cast<float>(swR.y + swR.h / 2), 3.5f, ui::rgba(255, 255, 255, 230));
+            } else {
+                canvas.strokeRect(swR, ui::rgba(255, 255, 255, 60), 1, 6);
+            }
+        }
+
+        const bool hslFocused = rowFocused && (designColIdx_ == nOpts + 16);
+        canvas.fillRect(U.hslBtn, hslFocused ? ui::rgba(59, 130, 246, 85) : ui::rgba(36, 46, 68, 225), 8);
+        for (int seg = 0; seg < 6; ++seg) {
+            const ui::Color rc = hslToRgb(static_cast<float>(seg) * 60.0f, 90.0f, 56.0f);
+            canvas.fillRect({U.hslBtn.x + 10 + seg * 5, U.hslBtn.y + 8, 5, U.hslBtn.h - 16}, rc);
+        }
+        const std::string hslTxt = isCustom ? ("HSL " + formatHexColor(curCol)) : "Cor Livre HSL";
+        const ui::Color hslBorder = hslFocused ? kBorderFocus : (isCustom ? kEmeraldBorder : kBorderMuted);
+        fonts_.bold.drawTruncated(canvas, hslTxt, U.hslBtn.x + 48,
+                                  fonts_.bold.centeredY(U.hslBtn.y, U.hslBtn.h, 13), 13, U.hslBtn.w - 56,
+                                  hslFocused ? kTextPrimary : kTextSecondary);
+        canvas.strokeRect(U.hslBtn, hslBorder, hslFocused ? 2 : 1, 8);
+    }
 
     const auto unowned = map_.unownedInRoomStyle(draftRoomStyle_);
     std::string btnTxt;
@@ -3033,92 +4430,133 @@ void LoftScreen::renderDesignDrawer(ui::Canvas& canvas) {
     }
 
     ui::Rect footerBtn{box.x + 16, box.y + box.h - 68, box.w - 32, 50};
-    drawPillButton(canvas, fonts_, footerBtn, btnTxt, designSectionIdx_ == 6, accent);
+    drawPillButton(canvas, fonts_, footerBtn, btnTxt, designSectionIdx_ == kDesignSaveRowIdx, accent);
 }
 
 void LoftScreen::renderShopModal(ui::Canvas& canvas, float nowSec) {
-    (void)nowSec;
     canvas.fillRect({0, 0, canvas.width(), canvas.height()}, kScrim);
 
     const ui::Rect box = shopModalRect(canvas.width(), canvas.height());
     drawModalFrame(canvas, box, kGoldBorder);
 
-    fonts_.bold.draw(canvas, "Loja do Loft", box.x + 28, box.y + 20, 26, kTextPrimary);
-
-    // 3 fixed tabs
-    static constexpr std::array<const char*, 3> kTabs = {"Móveis", "Comidas", "Minigames"};
-    const int tabY = box.y + 64;
-    const int tabW = 152;
-    for (int t = 0; t < 3; ++t) {
-        ui::Rect tr{box.x + 28 + t * (tabW + 12), tabY, tabW, 38};
-        const bool active = (shopTab_ == t);
-        canvas.fillRect(tr, active ? ui::rgba(245, 158, 11, 56) : kPanelSubBg, 10);
-        canvas.strokeRect(tr, active ? kGold : kBorderMuted, active ? 2 : 1, 10);
-        int lw = fonts_.semibold.measure(kTabs[static_cast<size_t>(t)], 18);
-        fonts_.semibold.draw(canvas, kTabs[static_cast<size_t>(t)], tr.x + (tr.w - lw) / 2,
-                             fonts_.semibold.centeredY(tr.y, tr.h, 18), 18,
-                             active ? kGold : kTextSecondary);
-    }
-
-    fonts_.regular.draw(canvas, "[L1 / R1] Trocar aba", box.x + box.w - 205,
-                        fonts_.regular.centeredY(tabY, 38, 15), 15, kTextDim);
+    fonts_.bold.draw(canvas, "Loja do Loft", box.x + 28, box.y + 18, 26, kTextPrimary);
 
     const auto items = filterShopItems(shopTab_);
     const int count = static_cast<int>(items.size());
-    const int listY = box.y + 118;
-    const int listH = box.h - 146;
-    const int rowH = 46;
-    const int pitch = 52;
-    const int visibleRows = std::max(1, listH / pitch);
 
+    const std::string hdrInfo = "[L1 / R1] Categoria  •  " + std::to_string(count) +
+                                (count == 1 ? " item" : " itens");
+    const int hiw = fonts_.regular.measure(hdrInfo, 15);
+    fonts_.regular.draw(canvas, hdrInfo, box.x + box.w - hiw - 28, box.y + 25, 15, kTextDim);
+
+    const auto tabRects = computeShopTabRects(box, fonts_);
+    for (int t = 0; t < kShopTabCount; ++t) {
+        const ui::Rect& tr = tabRects[static_cast<size_t>(t)];
+        const bool active = (shopTab_ == t);
+        canvas.fillRect(tr, active ? ui::rgba(245, 158, 11, 56) : kPanelSubBg, 8);
+        canvas.strokeRect(tr, active ? kGold : kBorderMuted, active ? 2 : 1, 8);
+        const char* lbl = shopCategoryLabel(static_cast<ShopCategory>(t));
+        const int lw = fonts_.semibold.measure(lbl, 14);
+        fonts_.semibold.draw(canvas, lbl, tr.x + (tr.w - lw) / 2,
+                             fonts_.semibold.centeredY(tr.y, tr.h, 14), 14,
+                             active ? kGold : kTextSecondary);
+    }
+
+    const ShopGridLayout G = computeShopGridLayout(box, tabRects);
+    canvas.fillRect({box.x + 28, G.dividerY, box.w - 56, 1}, ui::rgba(255, 255, 255, 24));
+
+    const int totalRows = (count > 0) ? ((count + G.cols - 1) / G.cols) : 0;
+    const int maxRowScroll = std::max(0, totalRows - G.visibleRows);
     if (count > 0) {
         shopItemIdx_ = std::clamp(shopItemIdx_, 0, count - 1);
-        if (shopItemIdx_ < shopScrollOffset_) shopScrollOffset_ = shopItemIdx_;
-        if (shopItemIdx_ >= shopScrollOffset_ + visibleRows) shopScrollOffset_ = shopItemIdx_ - visibleRows + 1;
-        shopScrollOffset_ = std::clamp(shopScrollOffset_, 0, std::max(0, count - visibleRows));
+        const int focusRow = shopItemIdx_ / G.cols;
+        if (focusRow < shopScrollOffset_) shopScrollOffset_ = focusRow;
+        if (focusRow >= shopScrollOffset_ + G.visibleRows) shopScrollOffset_ = focusRow - G.visibleRows + 1;
+        shopScrollOffset_ = std::clamp(shopScrollOffset_, 0, maxRowScroll);
     } else {
         shopItemIdx_ = 0;
         shopScrollOffset_ = 0;
     }
 
-    canvas.setClip({box.x + 20, listY, box.w - 40, listH});
-    for (int i = 0; i < visibleRows && shopScrollOffset_ + i < count; ++i) {
-        const int idx = shopScrollOffset_ + i;
-        const FurnitureSpec* spec = items[static_cast<size_t>(idx)];
-        ui::Rect row{box.x + 28, listY + i * pitch, box.w - 72, rowH};
-        const bool sel = (idx == shopItemIdx_);
+    canvas.setClip({box.x + 20, G.gridArea.y - 4, G.gridArea.w + 16, G.gridArea.h + 8});
+    for (int r = 0; r < G.visibleRows; ++r) {
+        for (int c = 0; c < G.cols; ++c) {
+            const int idx = (shopScrollOffset_ + r) * G.cols + c;
+            if (idx >= count) break;
 
-        canvas.fillRect(row, sel ? kRowFocusBg : kRowBg, 10);
-        if (sel) canvas.strokeRect(row, kBorderFocus, 2, 10);
+            const FurnitureSpec* spec = items[static_cast<size_t>(idx)];
+            const ui::Rect card = shopGridCardRect(G, r, c);
+            const bool sel = (idx == shopItemIdx_);
 
-        const std::string priceTxt = formatPriceShort(spec->currency, spec->price);
-        const int priceW = fonts_.bold.measure(priceTxt, 18);
-        fonts_.bold.draw(canvas, priceTxt, row.x + row.w - priceW - 18,
-                         fonts_.bold.centeredY(row.y, row.h, 18), 18, currencyColor(spec->currency));
+            canvas.fillRect(card, sel ? kRowFocusBg : kRowBg, 12);
+            canvas.strokeRect(card, sel ? kGold : kBorderMuted, sel ? 2 : 1, 12);
 
-        std::string title = spec->name;
-        const int owned = map_.inventoryCount(spec->id);
-        if (owned > 0) {
-            title += "  (No inventario: " + std::to_string(owned) + ")";
+            const ui::Rect thumbR{card.x + 10, card.y + 10, card.w - 20, std::max(72, card.h - 86)};
+            LoftRenderer::drawFurnitureThumbnail(canvas, fonts_, thumbR, *spec, nowSec);
+
+            // Top-left category tag inside thumbnail
+            const char* catTag = shopCategoryShortTag(furnitureShopCategory(*spec));
+            const int ctw = fonts_.semibold.measure(catTag, 11) + 12;
+            const ui::Rect catPill{thumbR.x + 6, thumbR.y + 6, ctw, 20};
+            canvas.fillRect(catPill, ui::rgba(10, 14, 24, 215), 5);
+            canvas.strokeRect(catPill, ui::rgba(148, 163, 184, 95), 1, 5);
+            fonts_.semibold.draw(canvas, catTag, catPill.x + 6,
+                                 fonts_.semibold.centeredY(catPill.y, catPill.h, 11), 11, kTextSecondary);
+
+            // Top-right owned count badge (counts custom colors & partial consumables!)
+            const int owned = map_.inventoryTotalCountForCatalog(spec->id);
+            if (owned > 0) {
+                const std::string ownTxt = "No inv.: " + std::to_string(owned);
+                const int ow = fonts_.bold.measure(ownTxt, 11) + 12;
+                const ui::Rect ownPill{thumbR.x + thumbR.w - ow - 6, thumbR.y + 6, ow, 20};
+                canvas.fillRect(ownPill, ui::rgba(10, 32, 26, 232), 5);
+                canvas.strokeRect(ownPill, kEmeraldBorder, 1, 5);
+                fonts_.bold.draw(canvas, ownTxt, ownPill.x + 6,
+                                 fonts_.bold.centeredY(ownPill.y, ownPill.h, 11), 11, kEmerald);
+            }
+
+            if (spec->colorChannels > 0) {
+                const std::string custTxt = "Personalizavel";
+                const int cw2 = fonts_.semibold.measure(custTxt, 10) + 10;
+                const ui::Rect custPill{thumbR.x + thumbR.w - cw2 - 6, thumbR.y + thumbR.h - 24, cw2, 18};
+                canvas.fillRect(custPill, ui::rgba(10, 14, 24, 210), 4);
+                canvas.strokeRect(custPill, ui::rgba(96, 165, 250, 130), 1, 4);
+                fonts_.semibold.draw(canvas, custTxt, custPill.x + 5,
+                                     fonts_.semibold.centeredY(custPill.y, custPill.h, 10), 10, ui::rgba(147, 197, 253));
+            }
+
+            // Card footer: item title + size/meta + Gold price pill
+            fonts_.bold.drawTruncated(canvas, spec->name, card.x + 12, card.y + card.h - 68,
+                                      18, card.w - 24, sel ? kTextPrimary : kTextSecondary);
+
+            const std::string priceTxt = formatPriceShort(spec->currency, spec->price);
+            const int pricePillW = fonts_.bold.measure(priceTxt, 15) + 20;
+            const ui::Rect pricePill{card.x + card.w - pricePillW - 12, card.y + card.h - 38, pricePillW, 26};
+            canvas.fillRect(pricePill, kGoldBg, 8);
+            canvas.strokeRect(pricePill, kGoldBorder, 1, 8);
+            fonts_.bold.draw(canvas, priceTxt, pricePill.x + 10,
+                             fonts_.bold.centeredY(pricePill.y, pricePill.h, 15), 15, kGold);
+
+            std::string meta = std::to_string(spec->w) + "x" + std::to_string(spec->h);
+            if (spec->consumable.enabled) {
+                meta += " • " + std::to_string(spec->consumable.maxUses) + " porcoes";
+            } else if (spec->rotatable) {
+                meta += " • Giratorio";
+            }
+            fonts_.regular.drawTruncated(canvas, meta, card.x + 12,
+                                         fonts_.regular.centeredY(pricePill.y, pricePill.h, 13),
+                                         13, std::max(40, card.w - pricePillW - 36), kTextDim);
         }
-
-        if (sel) {
-            drawPointerTriangle(canvas, row.x + 14, row.y + row.h / 2, 5, kGold);
-        }
-        fonts_.semibold.drawTruncated(canvas, title, row.x + 32,
-                                      fonts_.semibold.centeredY(row.y, row.h, 19),
-                                      19, row.w - priceW - 64, sel ? kTextPrimary : kTextSecondary);
     }
     canvas.resetClip();
 
-    // Vertical scrollbar when overflowing
-    if (count > visibleRows) {
-        ui::Rect track{box.x + box.w - 30, listY, 8, listH};
+    // Vertical scrollbar when grid overflows visible rows
+    if (totalRows > G.visibleRows) {
+        ui::Rect track{box.x + box.w - 26, G.gridArea.y, 8, G.gridArea.h};
         canvas.fillRect(track, ui::rgba(255, 255, 255, 20), 4);
-        int thumbH = std::max(32, listH * visibleRows / count);
-        int maxOff = std::max(1, count - visibleRows);
-        int thumbY = listY + (listH - thumbH) * shopScrollOffset_ / maxOff;
-        canvas.fillRect({track.x, thumbY, track.w, thumbH}, kBorderFocus, 4);
+        const int thumbH = std::max(36, (G.gridArea.h * G.visibleRows) / std::max(1, totalRows));
+        const int thumbY = G.gridArea.y + ((G.gridArea.h - thumbH) * shopScrollOffset_) / std::max(1, maxRowScroll);
+        canvas.fillRect({track.x, thumbY, track.w, thumbH}, kGold, 4);
     }
 }
 
@@ -3132,22 +4570,27 @@ void LoftScreen::renderShopPreviewModal(ui::Canvas& canvas, float nowSec) {
     std::string desc;
     std::string categoryLbl = "Item";
     std::string metaTxt;
-    Currency cur = Currency::Points;
+    Currency cur = Currency::Gold;
     int price = 0;
+    const FurnitureSpec* fSpec = (previewKind_ == "furn") ? findFurnitureSpec(previewItemId_) : nullptr;
+    const int channels = fSpec ? fSpec->colorChannels : 0;
+    const bool canSpin = fSpec && (isSofaId(fSpec->id) || isChairId(fSpec->id));
 
-    if (previewKind_ == "furn") {
-        if (const FurnitureSpec* fs = findFurnitureSpec(previewItemId_)) {
-            title = fs->name;
-            desc = fs->description;
-            cur = fs->currency;
-            price = fs->price;
-            categoryLbl = fs->isMinigame ? "Minigame" : (fs->consumable.enabled ? "Comida & Bebida" : "Movel");
-            metaTxt = "Tamanho: " + std::to_string(fs->w) + "x" + std::to_string(fs->h) + " tiles";
-            if (fs->rotatable) metaTxt += "  •  Giratorio";
-            if (fs->consumable.enabled) metaTxt += "  •  " + std::to_string(fs->consumable.maxUses) + " porcoes";
-            if (fs->light.enabled) metaTxt += "  •  Emite luz";
-        }
-    } else {
+    if (fSpec) {
+        title = fSpec->name;
+        desc = fSpec->description;
+        cur = fSpec->currency;
+        price = furnitureCustomColorPrice(*fSpec,
+                                          (channels >= 1) ? previewPrimaryColor_ : 0,
+                                          (channels >= 2) ? previewSecondaryColor_ : 0);
+        categoryLbl = fSpec->isMinigame ? "Minigame" : (fSpec->consumable.enabled ? "Comida & Bebida" : "Movel");
+        metaTxt = "Tamanho: " + std::to_string(fSpec->w) + "x" + std::to_string(fSpec->h) + " tiles";
+        if (fSpec->rotatable) metaTxt += "  •  Giratorio";
+        if (fSpec->consumable.enabled) metaTxt += "  •  " + std::to_string(fSpec->consumable.maxUses) + " porcoes";
+        if (fSpec->light.enabled) metaTxt += "  •  Emite luz";
+        if (channels == 1) metaTxt += "  •  1 cor";
+        else if (channels == 2) metaTxt += "  •  2 cores";
+    } else if (previewKind_ != "furn") {
         if (const SurfaceOptionSpec* ss = findSurfaceOption(previewKind_, previewItemId_)) {
             title = ss->name;
             desc = ss->description;
@@ -3158,39 +4601,179 @@ void LoftScreen::renderShopPreviewModal(ui::Canvas& canvas, float nowSec) {
         }
     }
 
-    // Left large live item preview inside user's room style & lighting
+    // Left large live item preview inside user's room style & lighting (with live chosen colors & rotation!)
     ui::Rect previewBox{box.x + 28, box.y + 28, 464, box.h - 56};
     canvas.fillRect(previewBox, ui::rgba(10, 14, 22, 235), 14);
     canvas.strokeRect(previewBox, kBorderMuted, 2, 14);
-    LoftRenderer::drawShopItemPreview(canvas, fonts_, previewBox, map_, previewKind_, previewItemId_, nowSec);
+    LoftRenderer::drawShopItemPreview(canvas, fonts_, previewBox, map_, previewKind_, previewItemId_, nowSec,
+                                      (channels >= 1) ? previewPrimaryColor_ : 0,
+                                      (channels >= 2) ? previewSecondaryColor_ : 0,
+                                      canSpin ? previewRot_ : -1);
     canvas.strokeRect(previewBox, kBorderMuted, 2, 14);
+
+    if (canSpin) {
+        static constexpr const char* kRotNames[4] = {"Costas", "Dir.", "Frente", "Esq."};
+        ui::Rect spinBtn{previewBox.x + previewBox.w - 118, previewBox.y + previewBox.h - 44, 106, 34};
+        canvas.fillRect(spinBtn, ui::rgba(15, 23, 42, 225), 8);
+        canvas.strokeRect(spinBtn, kBorderFocus, 1, 8);
+        const std::string spTxt = std::string("Girar: ") + kRotNames[((previewRot_ % 4) + 4) % 4];
+        const int spW = fonts_.semibold.measure(spTxt, 13);
+        fonts_.semibold.draw(canvas, spTxt, spinBtn.x + (spinBtn.w - spW) / 2,
+                             fonts_.semibold.centeredY(spinBtn.y, spinBtn.h, 13), 13, kTextPrimary);
+    }
 
     // Right details pane
     const int rx = previewBox.x + previewBox.w + 32;
     const int rw = box.x + box.w - rx - 28;
-    drawModeTag(canvas, fonts_, rx, box.y + 30, categoryLbl);
+    drawModeTag(canvas, fonts_, rx, box.y + 24, categoryLbl);
 
-    fonts_.bold.drawTruncated(canvas, title, rx, box.y + 72, 30, rw, kTextPrimary);
+    fonts_.bold.drawTruncated(canvas, title, rx, box.y + 60, 28, rw, kTextPrimary);
 
     if (!metaTxt.empty()) {
-        fonts_.semibold.drawTruncated(canvas, metaTxt, rx, box.y + 116, 16, rw, kTextDim);
+        fonts_.semibold.drawTruncated(canvas, metaTxt, rx, box.y + 98, 15, rw, kTextDim);
     }
 
-    int descY = metaTxt.empty() ? box.y + 124 : box.y + 152;
-    auto lines = fonts_.regular.wrap(desc, 20, rw, 7);
+    int descY = metaTxt.empty() ? box.y + 104 : box.y + 124;
+    const int maxDescLines = (channels > 0) ? 2 : 7;
+    const int descSz = (channels > 0) ? 17 : 20;
+    auto lines = fonts_.regular.wrap(desc, descSz, rw, maxDescLines);
     for (const auto& l : lines) {
-        fonts_.regular.draw(canvas, l, rx, descY, 20, kTextSecondary);
-        descY += 30;
+        fonts_.regular.draw(canvas, l, rx, descY, descSz, kTextSecondary);
+        descY += (channels > 0) ? 24 : 30;
     }
 
-    const int balance = (cur == Currency::Gold) ? map_.wallet().gold : map_.wallet().points;
-    const bool affordable = (balance >= price);
+    // Interactive 1- or 2-channel furniture color customization (Standard Presets + Inline Free HSL!)
+    if (channels > 0 && fSpec) {
+        if (colorPickerOpen_) {
+            const int ch = std::clamp(colorPickerTargetSec_ - 10, 0, 1);
+            const ui::Color curCol = hslToRgb(colorPickerH_, colorPickerS_, colorPickerL_);
+            const std::string chName = (ch == 0) ? fSpec->colorLabel1 : fSpec->colorLabel2;
+            const int panelY = box.y + 188;
 
-    ui::Rect priceCard{rx, box.y + box.h - 178, rw, 72};
-    canvas.fillRect(priceCard, cur == Currency::Gold ? kGoldBg : kEmeraldBg, 12);
-    canvas.strokeRect(priceCard, cur == Currency::Gold ? kGoldBorder : kEmeraldBorder, 1, 12);
-    fonts_.semibold.draw(canvas, "Preco", priceCard.x + 16, priceCard.y + 12, 14, kTextSecondary);
-    fonts_.bold.draw(canvas, formatPriceShort(cur, price), priceCard.x + 16, priceCard.y + 34, 24, currencyColor(cur));
+            ui::Rect hdr{rx, panelY, rw, 50};
+            canvas.fillRect(hdr, kPanelSubBg, 10);
+            canvas.strokeRect(hdr, kBorderMuted, 1, 10);
+            ui::Rect sw{hdr.x + 10, hdr.y + 9, 32, 32};
+            canvas.fillRect(sw, curCol, 7);
+            canvas.strokeRect(sw, ui::rgba(255, 255, 255, 220), 2, 7);
+            fonts_.bold.drawTruncated(canvas, "Cor Livre HSL: " + chName, hdr.x + 52, hdr.y + 6, 16, hdr.w - 64, kTextPrimary);
+            fonts_.semibold.drawTruncated(canvas, formatHexColor(curCol) + "  •  Pintura personalizada (+50%)",
+                                          hdr.x + 52, hdr.y + 27, 13, hdr.w - 64, kGold);
+
+            const int barX = rx + 16;
+            const int barW = rw - 32;
+            const char* sliderNames[3] = {"Matiz (Cor)", "Saturacao", "Luminosidade"};
+            const float sliderVals[3] = {
+                colorPickerH_ / 360.0f,
+                colorPickerS_ / 100.0f,
+                (colorPickerL_ - 12.0f) / 80.0f
+            };
+            for (int row = 0; row < 3; ++row) {
+                const bool foc = (colorPickerRow_ == row);
+                ui::Rect card{rx, panelY + 58 + row * 68, rw, 60};
+                canvas.fillRect(card, foc ? kRowFocusBg : kRowBg, 8);
+                if (foc) canvas.strokeRect(card, kBorderFocus, 2, 8);
+                fonts_.semibold.draw(canvas, sliderNames[row], card.x + 14, card.y + 5, 13,
+                                     foc ? kTextPrimary : kTextSecondary);
+                ui::Rect barR{barX, card.y + 26, barW, 24};
+                const int segs = 48;
+                for (int s = 0; s < segs; ++s) {
+                    const float t = (static_cast<float>(s) + 0.5f) / static_cast<float>(segs);
+                    ui::Color sc = curCol;
+                    if (row == 0) sc = hslToRgb(t * 360.0f, 92.0f, 54.0f);
+                    else if (row == 1) sc = hslToRgb(colorPickerH_, t * 100.0f, std::clamp(colorPickerL_, 36.0f, 64.0f));
+                    else sc = hslToRgb(colorPickerH_, colorPickerS_, 12.0f + t * 80.0f);
+                    const int sx0 = barR.x + (s * barR.w) / segs;
+                    const int sx1 = barR.x + ((s + 1) * barR.w) / segs;
+                    canvas.fillRect({sx0, barR.y, std::max(1, sx1 - sx0), barR.h}, sc);
+                }
+                canvas.strokeRect(barR, ui::rgba(255, 255, 255, 95), 1, 5);
+                const int knobX = barR.x + static_cast<int>(std::round(std::clamp(sliderVals[row], 0.0f, 1.0f) * static_cast<float>(barR.w)));
+                canvas.fillRect({knobX - 4, barR.y - 3, 8, barR.h + 6}, ui::rgba(255, 255, 255, 245), 3);
+                canvas.strokeRect({knobX - 4, barR.y - 3, 8, barR.h + 6}, ui::rgba(15, 23, 42, 240), 1, 3);
+            }
+
+            ui::Rect okBtn{rx, panelY + 266, (rw - 12) / 2, 42};
+            ui::Rect cancelBtn{okBtn.x + okBtn.w + 12, okBtn.y, okBtn.w, 42};
+            drawPillButton(canvas, fonts_, okBtn, "Aplicar Cor", colorPickerRow_ == 3, kEmerald);
+            drawPillButton(canvas, fonts_, cancelBtn, "Cancelar", false, kBorderMuted);
+        } else {
+            for (int ch = 0; ch < channels; ++ch) {
+                ui::Rect card = shopPreviewChannelCardRect(box, ch);
+                const bool rowFocused = (previewColorRow_ == ch);
+                canvas.fillRect(card, rowFocused ? kRowFocusBg : kRowBg, 10);
+                canvas.strokeRect(card, rowFocused ? kBorderFocus : ui::rgba(255, 255, 255, 28), rowFocused ? 2 : 1, 10);
+
+                const ui::Color activeCol = (ch == 0) ? previewPrimaryColor_ : previewSecondaryColor_;
+                const ui::Color defCol = (ch == 0) ? fSpec->defaultColor1 : fSpec->defaultColor2;
+                const std::string& lbl = (ch == 0) ? fSpec->colorLabel1 : fSpec->colorLabel2;
+                std::string colStatus = "Original";
+                bool isCustomHsl = false;
+                if (activeCol != 0) {
+                    std::string pname;
+                    if (LoftMap::isStandardOutfitPresetColor(activeCol, &pname)) {
+                        colStatus = pname;
+                    } else {
+                        colStatus = "HSL " + formatHexColor(activeCol) + " (+50%)";
+                        isCustomHsl = true;
+                    }
+                }
+                const std::string chTitle = (channels == 2 ? ("Cor " + std::to_string(ch + 1) + ": ") : "Cor: ") + lbl;
+                fonts_.bold.draw(canvas, chTitle, card.x + 12, card.y + 8, 14, rowFocused ? kTextPrimary : kTextSecondary);
+                const int stW = fonts_.semibold.measure(colStatus, 13);
+                fonts_.semibold.draw(canvas, colStatus, card.x + card.w - stW - 12, card.y + 8, 13,
+                                     isCustomHsl ? kGold : (activeCol != 0 ? kEmerald : kTextDim));
+
+                for (int col = 0; col < 18; ++col) {
+                    ui::Rect sw = shopPreviewSwatchRect(card, col);
+                    const bool swFoc = rowFocused && (previewColorCol_ == col);
+                    if (col == 0) {
+                        // Original default swatch
+                        canvas.fillRect(sw, defCol != 0 ? defCol : ui::rgba(71, 85, 105), 6);
+                        const int ow = fonts_.bold.measure("Ori", 11);
+                        fonts_.bold.draw(canvas, "Ori", sw.x + (sw.w - ow) / 2,
+                                         fonts_.bold.centeredY(sw.y, sw.h, 11), 11, ui::rgba(255, 255, 255, 240));
+                        const bool eq = (activeCol == 0);
+                        if (swFoc) canvas.strokeRect({sw.x - 2, sw.y - 2, sw.w + 4, sw.h + 4}, kBorderFocus, 2, 7);
+                        canvas.strokeRect(sw, eq ? ui::rgba(255, 255, 255, 245) : ui::rgba(255, 255, 255, 65), eq ? 2 : 1, 6);
+                    } else if (col <= 16) {
+                        const ui::Color sc = kRichPalette[static_cast<size_t>(col - 1)].color;
+                        const bool eq = (activeCol != 0 && ((activeCol & 0x00FFFFFFu) == (sc & 0x00FFFFFFu)));
+                        canvas.fillRect(sw, sc, 6);
+                        if (swFoc) canvas.strokeRect({sw.x - 2, sw.y - 2, sw.w + 4, sw.h + 4}, kBorderFocus, 2, 7);
+                        canvas.strokeRect(sw, eq ? ui::rgba(255, 255, 255, 245) : ui::rgba(255, 255, 255, 55), eq ? 2 : 1, 6);
+                        if (eq) {
+                            canvas.fillCircle(static_cast<float>(sw.x + sw.w / 2),
+                                              static_cast<float>(sw.y + sw.h / 2), 3.5f, ui::rgba(255, 255, 255, 235));
+                        }
+                    } else {
+                        // Free HSL rainbow swatch button
+                        canvas.fillRect(sw, swFoc ? ui::rgba(59, 130, 246, 110) : ui::rgba(36, 46, 68, 230), 6);
+                        for (int seg = 0; seg < 6; ++seg) {
+                            const ui::Color rc = hslToRgb(static_cast<float>(seg) * 60.0f, 90.0f, 56.0f);
+                            canvas.fillRect({sw.x + 4 + seg * 6, sw.y + 4, 6, 6}, rc);
+                        }
+                        const int hw = fonts_.bold.measure("HSL", 11);
+                        fonts_.bold.draw(canvas, "HSL", sw.x + (sw.w - hw) / 2, sw.y + 13, 11,
+                                         isCustomHsl ? kGold : kTextPrimary);
+                        if (swFoc) canvas.strokeRect({sw.x - 2, sw.y - 2, sw.w + 4, sw.h + 4}, kBorderFocus, 2, 7);
+                        canvas.strokeRect(sw, isCustomHsl ? kGoldBorder : kBorderMuted, isCustomHsl ? 2 : 1, 6);
+                    }
+                }
+            }
+        }
+    }
+
+    const int balance = map_.wallet().gold;
+    const bool affordable = (balance >= price);
+    const bool hasCustomSurcharge = (fSpec && price > fSpec->price);
+
+    ui::Rect priceCard{rx, box.y + box.h - 172, rw, 68};
+    canvas.fillRect(priceCard, kGoldBg, 12);
+    canvas.strokeRect(priceCard, kGoldBorder, 1, 12);
+    fonts_.semibold.draw(canvas, hasCustomSurcharge ? "Preco (Cor Especial HSL)" : "Preco",
+                         priceCard.x + 16, priceCard.y + 10, 14, kTextSecondary);
+    fonts_.bold.draw(canvas, formatPriceShort(cur, price), priceCard.x + 16, priceCard.y + 31, 24, currencyColor(cur));
 
     const std::string balTxt = affordable ? ("Disponivel: " + formatIntDots(balance))
                                           : ("Faltam " + formatIntDots(price - balance));
@@ -3199,9 +4782,10 @@ void LoftScreen::renderShopPreviewModal(ui::Canvas& canvas, float nowSec) {
                          fonts_.semibold.centeredY(priceCard.y, priceCard.h, 16), 16,
                          affordable ? kTextPrimary : kDanger);
 
+    const bool buyFocused = !colorPickerOpen_ && (channels == 0 || previewColorRow_ >= channels);
     ui::Rect buyBtn{rx, box.y + box.h - 86, (rw - 16) / 2, 52};
     ui::Rect backBtn{buyBtn.x + buyBtn.w + 16, buyBtn.y, buyBtn.w, 52};
-    drawPillButton(canvas, fonts_, buyBtn, "Comprar", true, affordable ? kEmerald : kDanger);
+    drawPillButton(canvas, fonts_, buyBtn, "Comprar", buyFocused, affordable ? kEmerald : kDanger);
     drawPillButton(canvas, fonts_, backBtn, "Voltar", false, kBorderMuted);
 }
 
@@ -3435,7 +5019,7 @@ void LoftScreen::renderAvatarEditorModal(ui::Canvas& canvas) {
                         pTxt = std::to_string(ownedCnt) + "/16";
                         pCol = kEmerald;
                     } else {
-                        pTxt = std::to_string(opt->price) + (opt->currency == Currency::Gold ? "G/cor" : "P/cor");
+                        pTxt = std::to_string(opt->price) + "G/cor";
                     }
                     const int pw = fonts_.bold.measure(pTxt, 10) + 8;
                     ui::Rect badge{thumbR.x + 3, thumbR.y + 3, pw, 16};
@@ -3444,7 +5028,7 @@ void LoftScreen::renderAvatarEditorModal(ui::Canvas& canvas) {
                     fonts_.bold.draw(canvas, pTxt, badge.x + 4, badge.y + 2, 10, pCol);
                 }
             } else if (!unlocked && opt->price > 0) {
-                const std::string pTxt = std::to_string(opt->price) + (opt->currency == Currency::Gold ? "G" : "P");
+                const std::string pTxt = std::to_string(opt->price) + "G";
                 const int pw = fonts_.bold.measure(pTxt, 10) + 8;
                 const ui::Color pCol = currencyColor(opt->currency);
                 ui::Rect badge{thumbR.x + 3, thumbR.y + 3, pw, 16};
@@ -3507,7 +5091,7 @@ void LoftScreen::renderAvatarEditorModal(ui::Canvas& canvas) {
 
                 canvas.fillRect(swR, swCol, 6);
                 if (swLocked) {
-                    const ui::Color lockAccent = (outfitSpec && outfitSpec->currency == Currency::Gold) ? kGold : kEmerald;
+                    const ui::Color lockAccent = kGold;
                     ui::Rect pip{swR.x + swR.w - 11, swR.y + swR.h - 11, 9, 9};
                     canvas.fillRect(pip, ui::rgba(10, 14, 24, 230), 2);
                     canvas.strokeRect(pip, lockAccent, 1, 2);
@@ -3538,7 +5122,7 @@ void LoftScreen::renderAvatarEditorModal(ui::Canvas& canvas) {
             ui::Color hslBorder = hslFocused ? kBorderFocus : (isCustom ? kEmeraldBorder : kBorderMuted);
             if (isOutfitColorRow && !outfitAllUnlocked && outfitSpec && outfitSpec->price > 0) {
                 const int bPrice = map_.outfitAllColorsBundlePrice(outfitSpec->id);
-                hslTxt = "Todas as Cores (" + formatIntDots(bPrice) + (outfitSpec->currency == Currency::Gold ? "G)" : "P)");
+                hslTxt = "Todas as Cores (" + formatIntDots(bPrice) + "G)";
                 if (!hslFocused) hslBorder = currencyColor(outfitSpec->currency);
             }
             fonts_.bold.drawTruncated(canvas, hslTxt, U.hslBtn.x + 48,
@@ -3569,12 +5153,10 @@ void LoftScreen::renderCartModal(ui::Canvas& canvas) {
     fonts_.regular.draw(canvas, "[</>] Ajustar quantidade   [Quadrado/Triangulo] Remover item",
                         box.x + 28, box.y + 52, 15, kTextDim);
 
-    int totalPts = 0;
     int totalGold = 0;
     for (const auto& e : cart_) {
         if (e.qty <= 0) continue;
-        if (e.currency == Currency::Gold) totalGold += e.unitPrice * e.qty;
-        else totalPts += e.unitPrice * e.qty;
+        totalGold += e.unitPrice * e.qty;
     }
 
     const int n = static_cast<int>(cart_.size());
@@ -3619,16 +5201,12 @@ void LoftScreen::renderCartModal(ui::Canvas& canvas) {
     canvas.strokeRect(totals, kBorderMuted, 1, 12);
     fonts_.semibold.draw(canvas, "Total:", totals.x + 18, fonts_.semibold.centeredY(totals.y, totals.h, 19), 19, kTextSecondary);
 
-    const std::string ptTotal = formatIntDots(totalPts) + " Points";
     const std::string gdTotal = formatIntDots(totalGold) + " Gold";
     const int gdW = fonts_.bold.measure(gdTotal, 20);
-    const int ptW = fonts_.bold.measure(ptTotal, 20);
     fonts_.bold.draw(canvas, gdTotal, totals.x + totals.w - gdW - 18,
                      fonts_.bold.centeredY(totals.y, totals.h, 20), 20, kGold);
-    fonts_.bold.draw(canvas, ptTotal, totals.x + totals.w - gdW - ptW - 46,
-                     fonts_.bold.centeredY(totals.y, totals.h, 20), 20, kEmerald);
 
-    const bool canAfford = (totalPts <= map_.wallet().points && totalGold <= map_.wallet().gold);
+    const bool canAfford = (totalGold <= map_.wallet().gold);
     const std::string btnTxt = cart_.empty() ? "Voltar"
                              : (canAfford ? "Finalizar Compra e Aplicar" : "Saldo Insuficiente");
     ui::Rect confirmBtn{box.x + 28, box.y + box.h - 78, box.w - 56, 52};
@@ -3708,7 +5286,7 @@ void LoftScreen::renderTrophyWallModal(ui::Canvas& canvas) {
     }
 }
 
-void LoftScreen::renderUnoModal(ui::Canvas& canvas) {
+void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
     canvas.fillRect({0, 0, canvas.width(), canvas.height()}, kScrim);
 
     const ui::Rect box = unoModalRect(canvas.width(), canvas.height());
@@ -3724,12 +5302,23 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas) {
 
     // 3 Bot opponent seats (Bot 1 left, Bot 2 top-center, Bot 3 right)
     auto drawBotSeat = [&](int botIdx, ui::Rect r) {
-        const bool turn = !uno_.isGameOver() && uno_.currentPlayer() == botIdx;
+        const bool isHighlighted = !uno_.isGameOver() && (unoAnim_.highlightedSeat == botIdx);
+        const bool isPenaltyVictim = (unoAnim_.phase == UnoAnimPhase::TurnBanner &&
+                                      unoAnim_.event.affectedPlayer == botIdx &&
+                                      (unoAnim_.event.skipped || unoAnim_.event.drawPenaltyCount > 0));
         const size_t cards = uno_.getHand(botIdx).size();
-        canvas.fillRect(r, turn ? ui::rgba(16, 185, 129, 46) : ui::rgba(10, 18, 28, 195), 12);
-        canvas.strokeRect(r, turn ? kEmerald : kBorderMuted, turn ? 2 : 1, 12);
+
+        if (isHighlighted) {
+            canvas.fillRect({r.x - 4, r.y - 4, r.w + 8, r.h + 8}, ui::rgba(250, 204, 21, 56), 15);
+        }
+        ui::Color seatBg = isHighlighted ? ui::rgba(16, 185, 129, 52)
+                                         : (isPenaltyVictim ? ui::rgba(127, 29, 29, 140) : ui::rgba(10, 18, 28, 195));
+        ui::Color seatBorder = isPenaltyVictim ? kDanger : (isHighlighted ? kGold : kBorderMuted);
+        canvas.fillRect(r, seatBg, 12);
+        canvas.strokeRect(r, seatBorder, (isHighlighted || isPenaltyVictim) ? 3 : 1, 12);
+
         fonts_.bold.draw(canvas, "Bot " + std::to_string(botIdx), r.x + 14, r.y + 10, 17,
-                         turn ? kEmerald : kTextPrimary);
+                         isHighlighted ? kGold : kTextPrimary);
         fonts_.semibold.draw(canvas, std::to_string(cards) + (cards == 1 ? " carta" : " cartas"),
                              r.x + 14, r.y + 34, 15, kTextSecondary);
 
@@ -3740,17 +5329,61 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas) {
             canvas.fillRect(cb, ui::rgba(30, 41, 59), 4);
             canvas.strokeRect(cb, ui::rgba(248, 250, 252, 180), 1, 4);
         }
+
+        if (isHighlighted) {
+            ui::Rect vezPill{r.x + r.w - 56, r.y - 12, 48, 20};
+            canvas.fillRect(vezPill, kGold, 10);
+            fonts_.bold.draw(canvas, "VEZ", vezPill.x + 10, fonts_.bold.centeredY(vezPill.y, vezPill.h, 11),
+                             11, ui::rgba(15, 23, 42));
+        }
+        if (isPenaltyVictim) {
+            const std::string pTxt = (unoAnim_.event.drawPenaltyCount > 0)
+                                         ? ("+" + std::to_string(unoAnim_.event.drawPenaltyCount))
+                                         : "PULADO";
+            const int pw = fonts_.bold.measure(pTxt, 12) + 14;
+            ui::Rect pPill{r.x + 10, r.y - 12, pw, 22};
+            canvas.fillRect(pPill, kDanger, 11);
+            fonts_.bold.draw(canvas, pTxt, pPill.x + 7, fonts_.bold.centeredY(pPill.y, pPill.h, 12),
+                             12, kTextPrimary);
+        }
     };
 
-    drawBotSeat(1, {box.x + 28, box.y + box.h / 2 - 110, 200, 68});
-    drawBotSeat(2, {box.x + box.w / 2 - 115, box.y + 62, 230, 66});
-    drawBotSeat(3, {box.x + box.w - 228, box.y + box.h / 2 - 110, 200, 68});
+    drawBotSeat(1, unoSeatRect(box, 1));
+    drawBotSeat(2, unoSeatRect(box, 2));
+    drawBotSeat(3, unoSeatRect(box, 3));
 
-    // Center table: Draw pile & Top card + Active color pill
+    // Turn Announcement Banner between Bot 2 and Center Piles
+    {
+        ui::Rect banner{box.x + box.w / 2 - 280, box.y + 138, 560, 64};
+        ui::Color accent = (unoAnim_.bannerAccent != 0) ? unoAnim_.bannerAccent : kEmerald;
+        canvas.fillRect({banner.x + 2, banner.y + 4, banner.w, banner.h}, ui::rgba(0, 0, 0, 110), 16);
+        canvas.fillRect(banner, ui::rgba(10, 17, 30, 236), 16);
+        canvas.strokeRect(banner, accent, 2, 16);
+
+        const float pulseR = 5.0f + 1.5f * std::sin(nowSec * 6.0f);
+        canvas.fillCircle(static_cast<float>(banner.x + 24), static_cast<float>(banner.y + banner.h / 2),
+                          pulseR, accent);
+
+        const std::string title = unoAnim_.bannerTitle.empty()
+                                      ? (uno_.currentPlayer() == 0 ? "Sua vez!" : ("Vez de Bot " + std::to_string(uno_.currentPlayer())))
+                                      : unoAnim_.bannerTitle;
+        const std::string sub = unoAnim_.bannerSubtitle;
+        if (sub.empty()) {
+            fonts_.bold.drawTruncated(canvas, title, banner.x + 42,
+                                      fonts_.bold.centeredY(banner.y, banner.h, 18),
+                                      18, banner.w - 60, kTextPrimary);
+        } else {
+            fonts_.bold.drawTruncated(canvas, title, banner.x + 42, banner.y + 10, 18, banner.w - 60, kTextPrimary);
+            fonts_.semibold.drawTruncated(canvas, sub, banner.x + 42, banner.y + 36, 14, banner.w - 60,
+                                          (uno_.currentPlayer() == 0 && !uno_.isGameOver()) ? kEmerald : kGold);
+        }
+    }
+
+    // Center table: Draw pile & Top card (visual snapshot!) + Active color pill
     const auto& hand = uno_.getHand(0);
     const int handCount = static_cast<int>(hand.size());
     const int focus = std::clamp(unoHandIdx_, 0, handCount);
-    const bool drawFocused = (focus == handCount);
+    const bool drawFocused = (focus == handCount) && (unoAnim_.phase == UnoAnimPhase::Idle) && (uno_.currentPlayer() == 0);
 
     const ui::Rect deckRect = unoDeckRect(box);
     if (drawFocused) {
@@ -3761,28 +5394,49 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas) {
     fonts_.bold.draw(canvas, "UNO", deckRect.x + 22, deckRect.y + 42, 22, kDanger);
     fonts_.semibold.draw(canvas, "Comprar", deckRect.x + 14, deckRect.y + 78, 15, kTextPrimary);
 
-    ui::Rect topRect{box.x + box.w / 2 + 22, box.y + box.h / 2 - 120, 98, 138};
-    drawUnoCardBox(canvas, fonts_, topRect, uno_.topCard(), false, false, false);
+    const ui::Rect topRect = unoTopPileRect(box);
+    if (unoAnim_.phase == UnoAnimPhase::TurnBanner &&
+        (unoAnim_.event.action == cards::UnoTurnAction::PlayCard ||
+         unoAnim_.event.action == cards::UnoTurnAction::DrawAndPlay)) {
+        const float p = std::clamp(unoAnim_.elapsedSec / std::max(0.01f, unoAnim_.durationSec), 0.0f, 1.0f);
+        const int pad = static_cast<int>(std::lround(4.0f + 12.0f * p));
+        const uint8_t ringA = static_cast<uint8_t>(std::lround(210.0f * (1.0f - p)));
+        canvas.strokeRect({topRect.x - pad, topRect.y - pad, topRect.w + pad * 2, topRect.h + pad * 2},
+                          ui::withAlpha(unoCardColor(unoAnim_.displayActiveColor), ringA), 3, 14);
 
-    // Active color indicator
-    const ui::Color actCol = unoCardColor(uno_.activeColor());
-    const std::string actTxt = std::string("Cor ativa: ") + unoColorLabelPt(uno_.activeColor());
+        const std::string callout = unoSpecialCallout(unoAnim_.event);
+        if (!callout.empty()) {
+            const int cw = fonts_.bold.measure(callout, 13) + 18;
+            ui::Rect callPill{topRect.x + (topRect.w - cw) / 2, topRect.y - 32, cw, 24};
+            canvas.fillRect(callPill, unoCardColor(unoAnim_.displayActiveColor), 12);
+            canvas.strokeRect(callPill, ui::rgba(248, 250, 252, 220), 1, 12);
+            fonts_.bold.draw(canvas, callout, callPill.x + 9,
+                             fonts_.bold.centeredY(callPill.y, callPill.h, 13), 13, kTextPrimary);
+        }
+    }
+    drawUnoCardBox(canvas, fonts_, topRect, unoAnim_.displayTopCard, false, false, false);
+
+    // Active color indicator (synchronized with visual snapshot)
+    const ui::Color actCol = unoCardColor(unoAnim_.displayActiveColor);
+    const std::string actTxt = std::string("Cor ativa: ") + unoColorLabelPt(unoAnim_.displayActiveColor);
     const int actW = fonts_.bold.measure(actTxt, 15) + 34;
-    ui::Rect actPill{box.x + (box.w - actW) / 2, box.y + box.h / 2 + 34, actW, 32};
+    ui::Rect actPill{box.x + (box.w - actW) / 2, box.y + box.h / 2 + 40, actW, 32};
     canvas.fillRect(actPill, ui::rgba(10, 15, 25, 215), 16);
     canvas.strokeRect(actPill, actCol, 2, 16);
     canvas.fillCircle(static_cast<float>(actPill.x + 16), static_cast<float>(actPill.y + 16), 7.0f, actCol);
     fonts_.bold.draw(canvas, actTxt, actPill.x + 28, fonts_.bold.centeredY(actPill.y, actPill.h, 15), 15, kTextPrimary);
 
-    // Status message
-    std::string status = uno_.statusMessage();
-    if (uno_.isGameOver()) {
+    // Status message (synchronized with CardFlight so play result is not spoiled mid-air)
+    std::string status = (unoAnim_.phase == UnoAnimPhase::CardFlight)
+                             ? unoAnim_.bannerTitle
+                             : uno_.statusMessage();
+    if (uno_.isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle) {
         status = (uno_.winner() == 0)
-                     ? "PARABENS! Voce venceu a partida! ([X] ou [Triangulo] para Novo Jogo)"
+                     ? "PARABENS! Voce venceu a partida! (+5 Gold) ([X] ou [Triangulo] para Novo Jogo)"
                      : ("Bot " + std::to_string(uno_.winner()) + " venceu! ([X] ou [Triangulo] para Novo Jogo)");
     }
     const int sw = std::min(box.w - 80, fonts_.semibold.measure(status, 17));
-    fonts_.semibold.drawTruncated(canvas, status, box.x + (box.w - sw) / 2, box.y + box.h / 2 + 78,
+    fonts_.semibold.drawTruncated(canvas, status, box.x + (box.w - sw) / 2, box.y + box.h / 2 + 84,
                                   17, box.w - 80, uno_.isGameOver() ? kGold : kTextPrimary);
 
     // Player 0 hand at bottom
@@ -3793,22 +5447,119 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas) {
     const int totalW = (handCount == 0) ? 0 : (cardW + (handCount - 1) * step);
     const int startX = box.x + (box.w - totalW) / 2;
     const int baseY = box.y + box.h - cardH - 30;
+    const bool playerInteractive = !uno_.isGameOver() && uno_.currentPlayer() == 0 && unoAnim_.phase == UnoAnimPhase::Idle;
 
     for (int i = 0; i < handCount; ++i) {
-        const bool playable = !uno_.isGameOver() && uno_.currentPlayer() == 0 && uno_.canPlayCard(0, i);
-        const bool isFocused = (focus == i);
+        const bool playable = playerInteractive && uno_.canPlayCard(0, i);
+        const bool isFocused = playerInteractive && (focus == i);
         int lift = isFocused ? 22 : (playable ? 10 : 0);
         ui::Rect cr{startX + i * step, baseY - lift, cardW, cardH};
-        drawUnoCardBox(canvas, fonts_, cr, hand[static_cast<size_t>(i)], playable, isFocused,
-                       !uno_.isGameOver() && uno_.currentPlayer() == 0);
+        drawUnoCardBox(canvas, fonts_, cr, hand[static_cast<size_t>(i)], playable, isFocused, playerInteractive);
     }
-    // Redraw focused card on top if overlapped by neighbors
-    if (focus >= 0 && focus < handCount) {
-        const bool playable = !uno_.isGameOver() && uno_.currentPlayer() == 0 && uno_.canPlayCard(0, focus);
+    if (playerInteractive && focus >= 0 && focus < handCount) {
+        const bool playable = uno_.canPlayCard(0, focus);
         ui::Rect cr{startX + focus * step, baseY - 22, cardW, cardH};
-        drawUnoCardBox(canvas, fonts_, cr, hand[static_cast<size_t>(focus)], playable, true,
-                       !uno_.isGameOver() && uno_.currentPlayer() == 0);
+        drawUnoCardBox(canvas, fonts_, cr, hand[static_cast<size_t>(focus)], playable, true, true);
     }
+
+    // Animated Card Flight overlay (rendered above table & banner)
+    if (unoAnim_.phase == UnoAnimPhase::CardFlight && unoAnim_.durationSec > 0.0f) {
+        const float t = std::clamp(unoAnim_.elapsedSec / unoAnim_.durationSec, 0.0f, 1.0f);
+        const float u = 1.0f - std::pow(1.0f - t, 3.0f);
+        const float arcY = -36.0f * 4.0f * t * (1.0f - t);
+
+        ui::Rect srcRect{};
+        ui::Rect dstRect{};
+        if (unoAnim_.event.action == cards::UnoTurnAction::DrawAndPass) {
+            srcRect = deckRect;
+            dstRect = unoSeatRect(box, unoAnim_.event.actingPlayer);
+        } else {
+            srcRect = (unoAnim_.event.actingPlayer == 0 && unoAnim_.hasCustomStartRect)
+                          ? unoAnim_.customStartRect
+                          : unoSeatRect(box, unoAnim_.event.actingPlayer);
+            dstRect = topRect;
+        }
+
+        const float srcCx = static_cast<float>(srcRect.x) + static_cast<float>(srcRect.w) * 0.5f;
+        const float srcCy = static_cast<float>(srcRect.y) + static_cast<float>(srcRect.h) * 0.5f;
+        const float dstCx = static_cast<float>(dstRect.x) + static_cast<float>(dstRect.w) * 0.5f;
+        const float dstCy = static_cast<float>(dstRect.y) + static_cast<float>(dstRect.h) * 0.5f;
+
+        const float cx = srcCx + (dstCx - srcCx) * u;
+        const float cy = srcCy + (dstCy - srcCy) * u + arcY;
+
+        const float popScale = 1.0f + 0.12f * std::sin(t * 3.1415926f);
+        const int baseFlyW = 92;
+        const int baseFlyH = 130;
+        const int flyH = static_cast<int>(std::lround(static_cast<float>(baseFlyH) * popScale));
+
+        const bool isBotPlay = (unoAnim_.event.actingPlayer > 0 &&
+                                unoAnim_.event.action != cards::UnoTurnAction::DrawAndPass);
+        const bool isDraw = (unoAnim_.event.action == cards::UnoTurnAction::DrawAndPass);
+
+        float scaleX = 1.0f;
+        bool showBack = isDraw;
+        if (isBotPlay) {
+            if (t < 0.22f) {
+                showBack = true;
+                scaleX = std::max(0.10f, 1.0f - (t / 0.22f));
+            } else {
+                showBack = false;
+                scaleX = std::min(1.0f, (t - 0.22f) / 0.18f);
+            }
+        }
+        const int flyW = std::max(8, static_cast<int>(std::lround(static_cast<float>(baseFlyW) * popScale * scaleX)));
+        ui::Rect flyRect{static_cast<int>(std::lround(cx)) - flyW / 2,
+                         static_cast<int>(std::lround(cy)) - flyH / 2,
+                         flyW, flyH};
+
+        canvas.fillRect({flyRect.x + 6, flyRect.y + 10, flyRect.w, flyRect.h}, ui::rgba(0, 0, 0, 120), 11);
+        if (showBack) {
+            drawUnoCardBack(canvas, fonts_, flyRect, scaleX >= 0.45f);
+        } else {
+            drawUnoCardBox(canvas, fonts_, flyRect, unoAnim_.event.card, true, false, false, scaleX >= 0.45f);
+        }
+    }
+}
+
+void LoftScreen::renderMiniConsoleModal(ui::Canvas& canvas) {
+    canvas.fillRect({0, 0, canvas.width(), canvas.height()}, kScrim);
+
+    const ui::Rect box = miniConsoleModalRect(canvas.width(), canvas.height());
+    drawModalFrame(canvas, box, kBorderFocus);
+
+    fonts_.bold.draw(canvas, "Mini Videogame — Minigames", box.x + 28, box.y + 22, 24, kTextPrimary);
+    fonts_.regular.draw(canvas, "Escolha um jogo para iniciar (+5 Gold por vitoria)", box.x + 28, box.y + 54, 15, kTextDim);
+    canvas.fillRect({box.x + 24, box.y + 84, box.w - 48, 1}, ui::rgba(255, 255, 255, 24));
+
+    struct MiniOption {
+        const char* title;
+        const char* desc;
+        ui::Color accent;
+    };
+    static constexpr std::array<MiniOption, 2> kOptions = {{
+        {"PSBox Cards (UNO)", "Partida 4 jogadores com bots e jogadas animadas", kEmerald},
+        {"Texas Hold'em Poker", "Mesa 4 assentos com blinds, all-in, side pots e bots", kGold},
+    }};
+
+    for (int i = 0; i < 2; ++i) {
+        ui::Rect row{box.x + 28, box.y + 102 + i * 96, box.w - 56, 80};
+        const bool sel = (miniConsoleIdx_ == i);
+        canvas.fillRect(row, sel ? kRowFocusBg : kRowBg, 14);
+        canvas.strokeRect(row, sel ? kOptions[static_cast<size_t>(i)].accent : kBorderMuted, sel ? 2 : 1, 14);
+
+        if (sel) {
+            drawPointerTriangle(canvas, row.x + 18, row.y + row.h / 2, 7, kOptions[static_cast<size_t>(i)].accent);
+        }
+        fonts_.bold.draw(canvas, kOptions[static_cast<size_t>(i)].title, row.x + 40, row.y + 15, 20,
+                         sel ? kTextPrimary : kTextSecondary);
+        fonts_.regular.drawTruncated(canvas, kOptions[static_cast<size_t>(i)].desc, row.x + 40, row.y + 44,
+                                     14, row.w - 58, kTextDim);
+    }
+
+    const char* footer = "Aperte [X] para jogar ou [O] para voltar ao Loft";
+    const int fw = fonts_.semibold.measure(footer, 14);
+    fonts_.semibold.draw(canvas, footer, box.x + (box.w - fw) / 2, box.y + box.h - 42, 14, kTextSecondary);
 }
 
 void LoftScreen::renderMultiplayerModal(ui::Canvas& canvas) {
@@ -3892,21 +5643,14 @@ void LoftScreen::renderSettingsModal(ui::Canvas& canvas) {
 
     const std::string accountInfo =
         "Gamertag: " + (map_.wallet().gamertag.empty() ? std::string("Player") : map_.wallet().gamertag) +
-        "   •   Tempo de Minigames: " + formatDurationMinSec(map_.wallet().totalPlaySeconds);
+        "   •   Tempo Ativo: " + formatDurationMinSec(map_.wallet().totalPlaySeconds);
     fonts_.semibold.draw(canvas, accountInfo, walletBox.x + 20, walletBox.y + 48, 16, kTextSecondary);
 
-    // Currency cards inside summary
-    const int cardW = (walletBox.w - 56) / 2;
-    ui::Rect ptCard{walletBox.x + 20, walletBox.y + 82, cardW, 56};
-    canvas.fillRect(ptCard, kEmeraldBg, 10);
-    canvas.strokeRect(ptCard, kEmeraldBorder, 1, 10);
-    fonts_.semibold.draw(canvas, "Saldo Points (Tempo de Jogo)", ptCard.x + 14, ptCard.y + 8, 13, kTextSecondary);
-    fonts_.bold.draw(canvas, formatIntDots(map_.wallet().points) + " Points", ptCard.x + 14, ptCard.y + 27, 20, kEmerald);
-
-    ui::Rect gdCard{ptCard.x + cardW + 16, ptCard.y, cardW, 56};
+    // Unified Gold currency card inside summary
+    ui::Rect gdCard{walletBox.x + 20, walletBox.y + 82, walletBox.w - 40, 56};
     canvas.fillRect(gdCard, kGoldBg, 10);
     canvas.strokeRect(gdCard, kGoldBorder, 1, 10);
-    fonts_.semibold.draw(canvas, "Saldo Gold", gdCard.x + 14, gdCard.y + 8, 13, kTextSecondary);
+    fonts_.semibold.draw(canvas, "Saldo Gold (1 Gold/min ativo + 5 Gold/vitoria)", gdCard.x + 14, gdCard.y + 8, 13, kTextSecondary);
     fonts_.bold.draw(canvas, formatIntDots(map_.wallet().gold) + " Gold", gdCard.x + 14, gdCard.y + 27, 20, kGold);
 
     fonts_.semibold.draw(canvas, "Ultimas Transacoes", walletBox.x + 20, walletBox.y + 154, 16, kTextSecondary);
@@ -3924,9 +5668,8 @@ void LoftScreen::renderSettingsModal(ui::Canvas& canvas) {
             ui::Rect row{walletBox.x + 20, ty + shown * 38, walletBox.w - 40, 32};
             canvas.fillRect(row, ui::rgba(255, 255, 255, 10), 6);
 
-            const std::string deltaStr = (tx.delta >= 0 ? "+" : "") + formatIntDots(tx.delta) +
-                                         (tx.currency == Currency::Gold ? " Gold" : " Pts");
-            const ui::Color deltaCol = (tx.delta < 0) ? kDanger : currencyColor(tx.currency);
+            const std::string deltaStr = (tx.delta >= 0 ? "+" : "") + formatIntDots(tx.delta) + " Gold";
+            const ui::Color deltaCol = (tx.delta < 0) ? kDanger : kGold;
             const int dw = fonts_.bold.measure(deltaStr, 15);
             fonts_.bold.draw(canvas, deltaStr, row.x + row.w - dw - 12,
                              fonts_.bold.centeredY(row.y, row.h, 15), 15, deltaCol);

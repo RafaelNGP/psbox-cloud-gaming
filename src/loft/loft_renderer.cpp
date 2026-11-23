@@ -100,39 +100,73 @@ struct ClipGuard {
 const ui::Image* getEmbeddedSprite(const std::string& name) {
     static std::mutex s_mutex;
     static std::unordered_map<std::string, ui::Image> s_cache;
+    static std::unordered_map<std::string, const EmbeddedSpriteEntry*> s_index;
+    static bool s_indexReady = false;
+    static constexpr size_t kAtlasCount = sizeof(kEmbeddedAtlases) / sizeof(kEmbeddedAtlases[0]);
+    static std::array<ui::Image, kAtlasCount> s_atlases;
+    static std::array<bool, kAtlasCount> s_atlasLoaded{};
+
     std::lock_guard<std::mutex> lock(s_mutex);
+    if (!s_indexReady) {
+        s_index.reserve(sizeof(kEmbeddedSprites) / sizeof(kEmbeddedSprites[0]));
+        for (const auto& entry : kEmbeddedSprites) {
+            s_index.emplace(entry.name, &entry);
+        }
+        s_indexReady = true;
+    }
+
     auto it = s_cache.find(name);
     if (it != s_cache.end()) {
         return it->second.w > 0 ? &it->second : nullptr;
     }
 
-    const EmbeddedSpriteBlob* found = nullptr;
-    for (const auto& blob : kEmbeddedSprites) {
-        if (name == blob.name) {
-            found = &blob;
-            break;
-        }
+    auto idxIt = s_index.find(name);
+    if (idxIt == s_index.end()) {
+        s_cache.emplace(name, ui::Image{});
+        return nullptr;
     }
-    if (!found) {
+    const EmbeddedSpriteEntry* entry = idxIt->second;
+    if (entry->atlasIdx >= kAtlasCount) {
         s_cache.emplace(name, ui::Image{});
         return nullptr;
     }
 
-    int w = 0, h = 0, comp = 0;
-    unsigned char* raw = stbi_load_from_memory(found->pngData, static_cast<int>(found->pngSize), &w, &h, &comp, 4);
-    ui::Image img;
-    if (raw && w > 0 && h > 0) {
-        img.w = w;
-        img.h = h;
-        img.opaque = false;
-        const size_t count = static_cast<size_t>(w) * static_cast<size_t>(h);
-        img.px.resize(count);
-        for (size_t i = 0; i < count; ++i) {
-            img.px[i] = ui::rgba(raw[i * 4 + 0], raw[i * 4 + 1], raw[i * 4 + 2], raw[i * 4 + 3]);
+    if (!s_atlasLoaded[entry->atlasIdx]) {
+        const EmbeddedAtlasBlob& blob = kEmbeddedAtlases[entry->atlasIdx];
+        int aw = 0, ah = 0, comp = 0;
+        unsigned char* raw = stbi_load_from_memory(blob.pngData, static_cast<int>(blob.pngSize), &aw, &ah, &comp, 4);
+        ui::Image& atlas = s_atlases[entry->atlasIdx];
+        if (raw && aw > 0 && ah > 0) {
+            atlas.w = aw;
+            atlas.h = ah;
+            atlas.opaque = false;
+            const size_t count = static_cast<size_t>(aw) * static_cast<size_t>(ah);
+            atlas.px.resize(count);
+            for (size_t i = 0; i < count; ++i) {
+                atlas.px[i] = ui::rgba(raw[i * 4 + 0], raw[i * 4 + 1], raw[i * 4 + 2], raw[i * 4 + 3]);
+            }
+            stbi_image_free(raw);
+        } else if (raw) {
+            stbi_image_free(raw);
         }
-        stbi_image_free(raw);
-    } else if (raw) {
-        stbi_image_free(raw);
+        s_atlasLoaded[entry->atlasIdx] = true;
+    }
+
+    const ui::Image& atlas = s_atlases[entry->atlasIdx];
+    ui::Image img;
+    if (atlas.w > 0 && atlas.h > 0 &&
+        entry->w > 0 && entry->h > 0 &&
+        static_cast<int>(entry->x) + static_cast<int>(entry->w) <= atlas.w &&
+        static_cast<int>(entry->y) + static_cast<int>(entry->h) <= atlas.h) {
+        img.w = entry->w;
+        img.h = entry->h;
+        img.opaque = false;
+        img.px.resize(static_cast<size_t>(entry->w) * static_cast<size_t>(entry->h));
+        for (int row = 0; row < entry->h; ++row) {
+            const uint32_t* srcRow = atlas.px.data() + static_cast<size_t>(entry->y + row) * atlas.w + entry->x;
+            uint32_t* dstRow = img.px.data() + static_cast<size_t>(row) * entry->w;
+            std::copy(srcRow, srcRow + entry->w, dstRow);
+        }
     }
 
     auto [inserted, _] = s_cache.emplace(name, std::move(img));
@@ -170,7 +204,7 @@ inline void blendPixel(uint32_t& dst, uint32_t src, uint32_t a) {
     dst = (outA << 24) | ((b & 0xFFu) << 16) | ((g & 0xFFu) << 8) | (r & 0xFFu);
 }
 
-void drawScaledSubImage(ui::Canvas& canvas,
+void blitScaledSubImage(ui::Canvas& canvas,
                         const ui::Image& img,
                         ui::Rect srcRect,
                         ui::Rect dst,
@@ -240,7 +274,7 @@ void drawScaledImage(ui::Canvas& canvas,
                      ui::Rect dst,
                      uint8_t masterAlpha = 255,
                      bool flipX = false) {
-    drawScaledSubImage(canvas, img, {0, 0, img.w, img.h}, dst, masterAlpha, flipX);
+    blitScaledSubImage(canvas, img, {0, 0, img.w, img.h}, dst, masterAlpha, flipX);
 }
 
 struct ShadowLight {
@@ -376,6 +410,138 @@ void drawUsesBadge(ui::Canvas& canvas, const ui::Fonts* fonts, int x, int y, int
             }
             dx += 4 * ds;
         }
+    }
+}
+
+void drawDrinkSixPack(ui::Canvas& canvas,
+                      const ui::Fonts* fonts,
+                      const ui::Image& spr,
+                      const FurnitureSpec* spec,
+                      int drawCx,
+                      int drawBotY,
+                      int tilePx,
+                      int usesLeft,
+                      bool onSurface,
+                      uint8_t alpha) {
+    const int count = (usesLeft < 0) ? 6 : std::clamp(usesLeft, 0, 6);
+    const bool isJuice = (spr.w * 100) / std::max(1, spr.h) >= 66; // 35x48 juice boxes vs 31x52 cans
+
+    // Compact 3x2 six-pack carrier footprint (~1.18 * tilePx wide) matching drink_pack scale
+    const int packW = std::max(18, static_cast<int>(std::round(1.18f * tilePx)));
+    const int sideWall = std::max(2, static_cast<int>(std::round(0.05f * tilePx)));
+    const int frontLipH = std::max(4, static_cast<int>(std::round(0.14f * tilePx)));
+    const int rowStepY = std::max(5, static_cast<int>(std::round(0.22f * tilePx)));
+    const int trayBackPad = std::max(3, static_cast<int>(std::round(0.11f * tilePx)));
+    const int border = std::max(1, tilePx / 44);
+
+    // Individual drink dimensions inside the 3x2 tray
+    const float drinkWF = isJuice ? 0.37f : 0.34f;
+    const int drinkW = std::max(6, static_cast<int>(std::round(drinkWF * tilePx)));
+    const int drinkH = std::max(8, (drinkW * spr.h) / std::max(1, spr.w));
+    const int colStep = std::max(drinkW - 1, static_cast<int>(std::round(0.35f * tilePx)));
+
+    const int trayLeft = drawCx - packW / 2;
+    const int trayBot = drawBotY;
+    const int frontRowBotY = trayBot - std::max(2, static_cast<int>(std::round(0.07f * tilePx)));
+    const int backRowBotY = frontRowBotY - rowStepY;
+    const int trayTop = backRowBotY - trayBackPad;
+    const int trayH = std::max(8, trayBot - trayTop);
+    const int rad = std::max(2, tilePx / 18);
+
+    // 1. Subtle contact shadow under the cardboard tray
+    drawEllipticalShadow(canvas,
+                         static_cast<float>(drawCx),
+                         static_cast<float>(trayBot - 1),
+                         packW * (onSurface ? 0.46f : 0.50f),
+                         std::max(3.0f, tilePx * (onSurface ? 0.11f : 0.14f)),
+                         static_cast<uint8_t>((static_cast<int>(alpha) * (onSurface ? 150 : 210)) / 255));
+
+    // Kraft cardboard carrier palette matching Loft's drink_pack aesthetic
+    const ui::Color colOutline = applyAlpha(ui::rgba(28, 20, 16), alpha);
+    const ui::Color colWallOuter = applyAlpha(ui::rgba(148, 108, 74), alpha);
+    const ui::Color colWallHi = applyAlpha(ui::rgba(182, 138, 98), alpha);
+    const ui::Color colWallShadow = applyAlpha(ui::rgba(104, 73, 49), alpha);
+    const ui::Color colBed = applyAlpha(ui::rgba(74, 52, 36), alpha);
+    const ui::Color colSlot = applyAlpha(ui::rgba(46, 32, 23), alpha);
+    const ui::Color colDivider = applyAlpha(ui::rgba(128, 92, 62), alpha);
+
+    // 2. Cardboard tray outer shell + recessed dark interior floor
+    canvas.fillRect({trayLeft, trayTop, packW, trayH}, colWallOuter, rad);
+    canvas.strokeRect({trayLeft, trayTop, packW, trayH}, colOutline, border, rad);
+    canvas.fillRect({trayLeft + border, trayTop + border, std::max(1, packW - border * 2), std::max(1, border)},
+                    colWallHi, 0);
+
+    const int innerX = trayLeft + sideWall;
+    const int innerY = trayTop + std::max(2, border + 1);
+    const int innerW = std::max(4, packW - sideWall * 2);
+    const int innerH = std::max(4, trayH - frontLipH - std::max(2, border + 1));
+    canvas.fillRect({innerX, innerY, innerW, innerH}, colBed, std::max(1, rad - 1));
+
+    // 6 recessed slot wells (3x2) + subtle vertical cardboard dividers so empty pockets clearly show
+    const int slotW = std::max(4, (drinkW * 78) / 100);
+    const int slotH = std::max(3, static_cast<int>(std::round(0.11f * tilePx)));
+    for (int row = 0; row < 2; ++row) {
+        const int rowBot = (row == 0) ? backRowBotY : frontRowBotY;
+        for (int col = 0; col < 3; ++col) {
+            const int sx = drawCx + (col - 1) * colStep - slotW / 2;
+            const int sy = rowBot - slotH;
+            canvas.fillRect({sx, sy, slotW, slotH}, colSlot, std::max(1, slotH / 2));
+        }
+    }
+    const int vDivW = std::max(1, tilePx / 32);
+    for (int d = -1; d <= 1; d += 2) {
+        const int vx = drawCx + (d * colStep) / 2 - vDivW / 2;
+        canvas.fillRect({vx, innerY, vDivW, innerH}, colDivider, 0);
+    }
+
+    // 3. Back row drinks (slots 0, 1, 2: left -> center -> right)
+    for (int col = 0; col < 3; ++col) {
+        if (col >= count) continue;
+        const int dx = drawCx + (col - 1) * colStep - drinkW / 2;
+        const int dy = backRowBotY - drinkH;
+        drawScaledImage(canvas, spr, {dx, dy, drinkW, drinkH}, alpha, false);
+    }
+
+    // Thin cardboard middle divider between back and front rows
+    const int divH = std::max(2, tilePx / 24);
+    const int divY = backRowBotY - divH / 2 + 1;
+    canvas.fillRect({innerX, divY, innerW, divH}, colDivider, 0);
+    canvas.fillRect({innerX, divY, innerW, 1}, colWallHi, 0);
+
+    // 4. Front row drinks (slots 3, 4, 5: removed 5 -> 4 -> 3 -> 2 -> 1 -> 0 as consumed)
+    for (int col = 0; col < 3; ++col) {
+        if (3 + col >= count) continue;
+        const int dx = drawCx + (col - 1) * colStep - drinkW / 2;
+        const int dy = frontRowBotY - drinkH;
+        drawScaledImage(canvas, spr, {dx, dy, drinkW, drinkH}, alpha, false);
+    }
+
+    // 5. Low cardboard front lip cradling front-row bases + flavor color accent bar
+    const int lipY = trayBot - frontLipH;
+    canvas.fillRect({trayLeft, lipY, packW, frontLipH}, colWallOuter, std::max(1, rad - 1));
+    canvas.fillRect({trayLeft + border, lipY + border, std::max(1, packW - border * 2), std::max(1, border)},
+                    colWallHi, 0);
+    canvas.fillRect({trayLeft + border, trayBot - border - std::max(1, frontLipH / 4),
+                     std::max(1, packW - border * 2), std::max(1, frontLipH / 4)},
+                    colWallShadow, 0);
+    if (spec && spec->consumable.color != 0 && frontLipH >= 5) {
+        const int stripeW = std::max(6, (packW * 44) / 100);
+        const int stripeH = std::max(2, frontLipH / 3);
+        const int stripeX = drawCx - stripeW / 2;
+        const int stripeY = lipY + (frontLipH - stripeH) / 2;
+        canvas.fillRect({stripeX, stripeY, stripeW, stripeH},
+                        applyAlpha(spec->consumable.color, alpha), std::max(1, stripeH / 2));
+    }
+    canvas.strokeRect({trayLeft, lipY, packW, frontLipH}, colOutline, border, std::max(1, rad - 1));
+
+    // 6. Compact remaining-uses badge (6..1) floating at top-right without obscuring the drinks
+    if (spec && spec->consumable.enabled && usesLeft >= 0) {
+        const int packTop = backRowBotY - drinkH;
+        const int badgeScale = std::max(22, (tilePx * 54) / 100);
+        drawUsesBadge(canvas, fonts,
+                      trayLeft + packW - badgeScale + tilePx / 8,
+                      packTop - tilePx / 6,
+                      badgeScale, usesLeft, alpha);
     }
 }
 
@@ -1050,12 +1216,165 @@ const ui::Image* resolveChibiLayerSprite(const std::string& prefix,
     return nullptr;
 }
 
+enum class HeldArmPose {
+    None = 0,
+    Hold,
+    Eat,
+};
+
+void blitModularChibiLayerRegion(std::array<uint32_t, kAvW * kAvH>& dst,
+                                 const ui::Image* src,
+                                 ui::Color tintColor,
+                                 bool flipX,
+                                 LayerTintMode tintMode,
+                                 int offsetX,
+                                 int offsetY,
+                                 int minUx,
+                                 int maxUx,
+                                 int minY,
+                                 int maxY) {
+    if (!src || src->w != kAvW || src->h != kAvH) return;
+    constexpr float kBasePeachLuma = 0.299f * 238.0f + 0.587f * 166.0f + 0.114f * 122.0f;
+    constexpr float kBaseBlueIrisLuma = 0.299f * 62.0f + 0.587f * 114.0f + 0.114f * 204.0f;
+
+    const int y0 = std::max(0, minY);
+    const int y1 = std::min(kAvH - 1, maxY);
+    for (int y = y0; y <= y1; ++y) {
+        const int sy = y - offsetY;
+        if (sy < 0 || sy >= kAvH) continue;
+        for (int x = 0; x < kAvW; ++x) {
+            const int unflippedX = flipX ? (kAvW - 1 - x) : x;
+            if (unflippedX < minUx || unflippedX > maxUx) continue;
+            const int sx = unflippedX - offsetX;
+            if (sx < 0 || sx >= kAvW) continue;
+            uint32_t s = src->px[static_cast<size_t>(sy) * kAvW + sx];
+            const uint8_t a = ui::alphaOf(s);
+            if (a <= 18) continue;
+
+            if (tintMode == LayerTintMode::SkinMask) {
+                const int r = static_cast<int>(rOf(s));
+                const int g = static_cast<int>(gOf(s));
+                const int b = static_cast<int>(bOf(s));
+                if (r > b + 22 && r > g + 8) {
+                    s = tintFreeColorPixel(s, tintColor, kBasePeachLuma, false);
+                }
+            } else if (tintMode == LayerTintMode::EyeTint) {
+                const int r = static_cast<int>(rOf(s));
+                const int g = static_cast<int>(gOf(s));
+                const int b = static_cast<int>(bOf(s));
+                if (b > r + 20 && b > g + 8) {
+                    s = tintFreeColorPixel(s, tintColor, kBaseBlueIrisLuma, false);
+                }
+            } else if (tintMode == LayerTintMode::FullTint) {
+                s = tintFreeColorPixel(s, tintColor, 175.0f, true);
+            }
+
+            if (a >= 250) {
+                dst[static_cast<size_t>(y) * kAvW + x] = s;
+            } else {
+                blendPixel(dst[static_cast<size_t>(y) * kAvW + x], s, a);
+            }
+        }
+    }
+}
+
+void blitWalkLayerWithHeldArm(std::array<uint32_t, kAvW * kAvH>& dst,
+                              const ui::Image* walkSpr,
+                              const ui::Image* idleSpr,
+                              const ui::Image* armSpr,
+                              ui::Color tintColor,
+                              bool flipX,
+                              LayerTintMode tintMode,
+                              bool isLeftArm,
+                              bool isDress,
+                              int headDx,
+                              int headDy) {
+    if (!walkSpr || walkSpr->w != kAvW || walkSpr->h != kAvH) return;
+    if (!armSpr || armSpr->w != kAvW || armSpr->h != kAvH) {
+        blitModularChibiLayer(dst, walkSpr, tintColor, flipX, tintMode);
+        return;
+    }
+
+    // Erase ONLY the swinging lower arm (y >= 33 + headDy) — NEVER touch head, ears, cheeks, or high collars!
+    // Front ('f') uses screen-RIGHT arm (x >= 38); Side-left ('s') and Back ('b') use screen-LEFT arm (x <= 25).
+    const int eraseMinUx = isLeftArm ? 0 : (38 + headDx);
+    const int eraseMaxUx = isLeftArm ? (25 + headDx) : (kAvW - 1);
+    const int eraseMinY = 33 + headDy;
+    const int eraseMaxY = (isDress ? 37 : 44) + headDy;
+
+    constexpr float kBasePeachLuma = 0.299f * 238.0f + 0.587f * 166.0f + 0.114f * 122.0f;
+    auto tintPx = [&](uint32_t s) -> uint32_t {
+        if (tintMode == LayerTintMode::SkinMask) {
+            const int r = static_cast<int>(rOf(s));
+            const int g = static_cast<int>(gOf(s));
+            const int b = static_cast<int>(bOf(s));
+            if (r > b + 22 && r > g + 8) {
+                return tintFreeColorPixel(s, tintColor, kBasePeachLuma, false);
+            }
+        } else if (tintMode == LayerTintMode::FullTint) {
+            return tintFreeColorPixel(s, tintColor, 175.0f, true);
+        }
+        return s;
+    };
+
+    // 1. Blit walk frame everywhere outside the old swinging arm column (head, torso, legs, skirt stay 100% intact)
+    for (int y = 0; y < kAvH; ++y) {
+        for (int x = 0; x < kAvW; ++x) {
+            const int ux = flipX ? (kAvW - 1 - x) : x;
+            if (ux >= eraseMinUx && ux <= eraseMaxUx && y >= eraseMinY && y <= eraseMaxY) continue;
+            const uint32_t s = walkSpr->px[static_cast<size_t>(y) * kAvW + ux];
+            const uint8_t a = ui::alphaOf(s);
+            if (a <= 18) continue;
+            const uint32_t ts = tintPx(s);
+            if (a >= 250) {
+                dst[static_cast<size_t>(y) * kAvW + x] = ts;
+            } else {
+                blendPixel(dst[static_cast<size_t>(y) * kAvW + x], ts, a);
+            }
+        }
+    }
+
+    // 2. Blit the bent/raised arm from armSpr shifted by (headDx, headDy):
+    //    - Below y=33+headDy: paint the full arm & sealed torso outline in the active arm column
+    //    - Above y=33+headDy (y=28..32): paint ONLY pixels that differ from idleSpr (the raised hand itself!),
+    //      so we never overwrite walkSpr's head, ears, or high collar!
+    const int drawMinUx = isLeftArm ? 0 : (36 + headDx);
+    const int drawMaxUx = isLeftArm ? (25 + headDx) : (kAvW - 1);
+    const int drawMinY = std::max(0, 28 + headDy);
+    const int drawMaxY = std::min(kAvH - 1, eraseMaxY);
+    for (int y = drawMinY; y <= drawMaxY; ++y) {
+        const int sy = y - headDy;
+        if (sy < 0 || sy >= kAvH) continue;
+        for (int x = 0; x < kAvW; ++x) {
+            const int ux = flipX ? (kAvW - 1 - x) : x;
+            if (ux < drawMinUx || ux > drawMaxUx) continue;
+            const int sx = ux - headDx;
+            if (sx < 0 || sx >= kAvW) continue;
+            const uint32_t s = armSpr->px[static_cast<size_t>(sy) * kAvW + sx];
+            const uint8_t a = ui::alphaOf(s);
+            if (a <= 18) continue;
+            if (y < eraseMinY && idleSpr && idleSpr->w == kAvW && idleSpr->h == kAvH) {
+                if (s == idleSpr->px[static_cast<size_t>(sy) * kAvW + sx]) continue;
+            }
+            const uint32_t ts = tintPx(s);
+            if (a >= 250) {
+                dst[static_cast<size_t>(y) * kAvW + x] = ts;
+            } else {
+                blendPixel(dst[static_cast<size_t>(y) * kAvW + x], ts, a);
+            }
+        }
+    }
+}
+
 void composeModularAvatar(std::array<uint32_t, kAvW * kAvH>& buf,
                           const AvatarConfig& cfg,
                           Facing facing,
                           float animPhase,
                           bool moving,
-                          bool sitting) {
+                          bool sitting,
+                          HeldArmPose armPose = HeldArmPose::None,
+                          int* outHeadDx = nullptr,
+                          int* outHeadDy = nullptr) {
     buf.fill(0u);
 
     const bool isBack = (facing == Facing::Up);
@@ -1079,10 +1398,22 @@ void composeModularAvatar(std::array<uint32_t, kAvW * kAvH>& buf,
         poseTag = kWalkTags[beat];
     }
 
+    // Front ('f'), Side ('s'), and subtle screen-LEFT Back ('b') arm poses
+    const char* actionTag = (armPose == HeldArmPose::Eat) ? "eat"
+                          : ((armPose == HeldArmPose::Hold) ? "hold" : nullptr);
+    const bool useStaticArmVariant = (actionTag != nullptr && !moving);
+    const bool useWalkArmOverlay = (actionTag != nullptr && moving && !sitting);
+    const std::string bodyPoseStr = useStaticArmVariant
+                                        ? (sitting ? (std::string("sit_") + actionTag) : std::string(actionTag))
+                                        : std::string(poseTag);
+
     // Resolve base sprite and compute dynamic head tracking delta (headDx, headDy) vs idle pose
     // so static idle Head/Eyes/Mouth/Hair/Accessory sprites track every walk/sit frame with 0px slip!
     const ui::Image* baseIdleSpr = getEmbeddedSprite(std::string("chibi_base_") + dirTag + "_idle");
-    const ui::Image* baseSpr = resolveChibiLayerSprite("chibi_base", dirTag, poseTag);
+    const ui::Image* baseSpr = resolveChibiLayerSprite("chibi_base", dirTag, bodyPoseStr.c_str());
+    const ui::Image* baseArmSpr = useWalkArmOverlay
+                                      ? getEmbeddedSprite(std::string("chibi_base_") + dirTag + "_" + actionTag)
+                                      : nullptr;
     int headDx = 0;
     int headDy = 0;
     if (baseSpr && baseIdleSpr && baseSpr != baseIdleSpr) {
@@ -1092,6 +1423,8 @@ void composeModularAvatar(std::array<uint32_t, kAvW * kAvH>& buf,
             headDy = cy - iy;
         }
     }
+    if (outHeadDx) *outHeadDx = headDx;
+    if (outHeadDy) *outHeadDy = headDy;
 
     auto blitHeadLayer = [&](const std::string& prefix, ui::Color col, LayerTintMode mode, int clipMinSrcY = 0) {
         bool exact = false;
@@ -1114,7 +1447,12 @@ void composeModularAvatar(std::array<uint32_t, kAvW * kAvH>& buf,
 
     // Layer 1: Approved Modular Chibi Base Body (free-color skin tinting)
     if (baseSpr) {
-        blitModularChibiLayer(buf, baseSpr, cfg.skinColor, flipX, LayerTintMode::SkinMask);
+        if (useWalkArmOverlay && baseArmSpr) {
+            blitWalkLayerWithHeldArm(buf, baseSpr, baseIdleSpr, baseArmSpr, cfg.skinColor, flipX,
+                                     LayerTintMode::SkinMask, isSide || isBack, false, headDx, headDy);
+        } else {
+            blitModularChibiLayer(buf, baseSpr, cfg.skinColor, flipX, LayerTintMode::SkinMask);
+        }
     }
 
     // Layer 2a: Eyes & Brows (front & 3/4 side, iris-only free RGB/HSL tinting)
@@ -1134,23 +1472,56 @@ void composeModularAvatar(std::array<uint32_t, kAvW * kAvH>& buf,
         }
     }
 
-    // Layer 4: Shoes
-    if (!cfg.shoeStyle.empty() && cfg.shoeStyle != "none") {
+    // Layer 4: Shoes (hidden from behind when sitting: legs & feet extend forward away from camera)
+    if (!(sitting && isBack) && !cfg.shoeStyle.empty() && cfg.shoeStyle != "none") {
         if (const ui::Image* spr = resolveChibiLayerSprite("chibi_shoes_" + cfg.shoeStyle, dirTag, poseTag)) {
             blitModularChibiLayer(buf, spr, cfg.shoeColor, flipX, LayerTintMode::FullTint);
         }
     }
 
     // Layer 5: Tops / Outfits
+    const ui::Image* outfitSpr = nullptr;
+    const ui::Image* outfitArmSpr = nullptr;
     if (!cfg.outfitStyle.empty() && cfg.outfitStyle != "none") {
-        if (const ui::Image* spr = resolveChibiLayerSprite("chibi_outfit_" + cfg.outfitStyle, dirTag, poseTag)) {
-            blitModularChibiLayer(buf, spr, cfg.outfitColor, flipX, LayerTintMode::FullTint);
+        const std::string outfitPrefix = "chibi_outfit_" + cfg.outfitStyle;
+        outfitSpr = resolveChibiLayerSprite(outfitPrefix, dirTag, bodyPoseStr.c_str());
+        const ui::Image* outfitIdleSpr = useWalkArmOverlay
+                                             ? getEmbeddedSprite(outfitPrefix + "_" + dirTag + "_idle")
+                                             : nullptr;
+        if (useWalkArmOverlay) {
+            outfitArmSpr = getEmbeddedSprite(outfitPrefix + "_" + dirTag + "_" + actionTag);
+        }
+        if (outfitSpr) {
+            if (useWalkArmOverlay && outfitArmSpr) {
+                blitWalkLayerWithHeldArm(buf, outfitSpr, outfitIdleSpr, outfitArmSpr, cfg.outfitColor, flipX,
+                                         LayerTintMode::FullTint, isSide || isBack, cfg.outfitStyle == "dress",
+                                         headDx, headDy);
+            } else {
+                blitModularChibiLayer(buf, outfitSpr, cfg.outfitColor, flipX, LayerTintMode::FullTint);
+            }
         }
     }
 
     // Layer 6: Front Hair
     if (!cfg.hairStyle.empty() && cfg.hairStyle != "bald") {
         blitHeadLayer("chibi_hair_" + cfg.hairStyle + "_front", cfg.hairColor, LayerTintMode::FullTint, hairClipMinY);
+    }
+
+    // Layer 6b: In front-view eating/sipping pose, bring the raised foreground hand & wrist
+    // cleanly in front of long/bob side hair locks so the hand never gets buried behind hair!
+    if (armPose == HeldArmPose::Eat && !isSide && !isBack) {
+        const ui::Image* fgBase = useWalkArmOverlay ? baseArmSpr : baseSpr;
+        const ui::Image* fgOutfit = useWalkArmOverlay ? outfitArmSpr : outfitSpr;
+        const int ox = useWalkArmOverlay ? headDx : 0;
+        const int oy = useWalkArmOverlay ? headDy : 0;
+        if (fgBase) {
+            blitModularChibiLayerRegion(buf, fgBase, cfg.skinColor, flipX, LayerTintMode::SkinMask,
+                                        ox, oy, 36, 42, 29, 34);
+        }
+        if (fgOutfit) {
+            blitModularChibiLayerRegion(buf, fgOutfit, cfg.outfitColor, flipX, LayerTintMode::FullTint,
+                                        ox, oy, 37, 42, 32, 35);
+        }
     }
 
     // Layer 7: Accessories (Glasses, Headset RGB LED, Cap — 100% independent layer)
@@ -1267,18 +1638,206 @@ void drawInteractionBalloon(ui::Canvas& canvas,
     }
 }
 
-} // namespace
+// Resolve 4-direction sprite key & horizontal flip for sofas and rotatable backrest chairs.
+std::string resolveFurnitureSpriteKey(const std::string& id, int rot, bool& outFlipX) {
+    outFlipX = false;
+    if (isSofaId(id)) {
+        const std::string base = (id == "sofa") ? "sofa_navy" : id;
+        const int r = ((rot % 4) + 4) % 4;
+        if (r == 0) return base + "_back";
+        if (r == 2) return base + "_h";
+        outFlipX = (r == 1);
+        return base + "_v";
+    }
+    if (isChairId(id)) {
+        const int r = ((rot % 4) + 4) % 4;
+        if (r == 0) return id + "_back";
+        if (r == 2) return id + "_front";
+        outFlipX = (r == 1); // _side faces Left (r==3); flipX mirrors it to face Right (r==1)
+        return id + "_side";
+    }
+    return id;
+}
 
-// --- Public LoftRenderer Methods --------------------------------------------
+// Overlay a grayscale furniture tint mask onto a destination RGBA pixel buffer.
+void overlayTintedMask(ui::Image& dst, const ui::Image& mask, ui::Color tintColor, bool emissive) {
+    if (dst.w != mask.w || dst.h != mask.h || tintColor == 0) return;
+    const float tr = static_cast<float>(rOf(tintColor));
+    const float tg = static_cast<float>(gOf(tintColor));
+    const float tb = static_cast<float>(bOf(tintColor));
+    const size_t n = dst.px.size();
+    for (size_t i = 0; i < n; ++i) {
+        const uint32_t mp = mask.px[i];
+        const uint32_t ma = (mp >> 24) & 0xFFu;
+        if (ma == 0) continue;
+        const float lum = (0.299f * static_cast<float>(mp & 0xFFu) +
+                           0.587f * static_cast<float>((mp >> 8) & 0xFFu) +
+                           0.114f * static_cast<float>((mp >> 16) & 0xFFu)) / 255.0f;
+        float nr = 0.0f, ng = 0.0f, nb = 0.0f;
+        if (emissive) {
+            const float k = std::min(1.35f, 0.55f + lum * 0.85f);
+            const float hi = std::max(0.0f, (lum - 0.82f) / 0.18f) * 0.45f;
+            nr = std::min(255.0f, tr * k + (255.0f - tr * k) * hi);
+            ng = std::min(255.0f, tg * k + (255.0f - tg * k) * hi);
+            nb = std::min(255.0f, tb * k + (255.0f - tb * k) * hi);
+        } else {
+            const float f = lum / 0.72f;
+            nr = std::min(255.0f, tr * f);
+            ng = std::min(255.0f, tg * f);
+            nb = std::min(255.0f, tb * f);
+        }
+        const uint32_t sr = static_cast<uint32_t>(std::round(nr));
+        const uint32_t sg = static_cast<uint32_t>(std::round(ng));
+        const uint32_t sb = static_cast<uint32_t>(std::round(nb));
+        if (ma == 255) {
+            dst.px[i] = (255u << 24) | (sb << 16) | (sg << 8) | sr;
+        } else {
+            const uint32_t dp = dst.px[i];
+            const uint32_t da = (dp >> 24) & 0xFFu;
+            const uint32_t inv = 255u - ma;
+            const uint32_t dr = ((dp & 0xFFu) * inv + sr * ma) / 255u;
+            const uint32_t dg = (((dp >> 8) & 0xFFu) * inv + sg * ma) / 255u;
+            const uint32_t db = (((dp >> 16) & 0xFFu) * inv + sb * ma) / 255u;
+            const uint32_t outA = std::min(255u, da + ma);
+            dst.px[i] = (outA << 24) | (db << 16) | (dg << 8) | dr;
+        }
+    }
+}
 
-void LoftRenderer::drawFloorRegion(ui::Canvas& canvas,
-                                   int x0,
-                                   int y0,
-                                   int cols,
-                                   int rows,
-                                   int tilePx,
-                                   const RoomStyle& style) {
-    if (cols <= 0 || rows <= 0 || tilePx <= 0) return;
+bool furnitureSecondaryIsEmissive(const std::string& catalogId) {
+    return catalogId == "table_neon" || catalogId == "stool_neon" ||
+           catalogId == "stool_cyber";
+}
+
+const ui::Image* getTintedFurnitureSprite(const std::string& catalogId,
+                                          const std::string& spriteKey,
+                                          ui::Color primaryColor,
+                                          ui::Color secondaryColor) {
+    const ui::Image* base = getEmbeddedSprite(spriteKey);
+    if (!base) return nullptr;
+    if (primaryColor == 0 && secondaryColor == 0) return base;
+
+    const ui::Image* m1 = (primaryColor != 0) ? getEmbeddedSprite(spriteKey + "_mask1") : nullptr;
+    const ui::Image* m2 = (secondaryColor != 0) ? getEmbeddedSprite(spriteKey + "_mask2") : nullptr;
+    if (!m1 && !m2) return base;
+
+    static std::unordered_map<std::string, ui::Image> s_tintCache;
+    if (s_tintCache.size() > 256) {
+        s_tintCache.clear();
+    }
+    char keyBuf[128];
+    std::snprintf(keyBuf, sizeof(keyBuf), "%s|%08X|%08X", spriteKey.c_str(),
+                  static_cast<unsigned>(primaryColor), static_cast<unsigned>(secondaryColor));
+    const std::string cacheKey(keyBuf);
+    auto it = s_tintCache.find(cacheKey);
+    if (it != s_tintCache.end()) {
+        return &it->second;
+    }
+
+    ui::Image composed = *base;
+    if (m1) overlayTintedMask(composed, *m1, primaryColor, false);
+    if (m2) overlayTintedMask(composed, *m2, secondaryColor, furnitureSecondaryIsEmissive(catalogId));
+    auto [insIt, ok] = s_tintCache.emplace(cacheKey, std::move(composed));
+    return &insIt->second;
+}
+
+// Shared N/S/E/W visual tuck offsets (in tile units) for 1x1 stools & chairs adjacent to 3x2 round tables.
+// Shared by furniture rendering, Y-sorting, and seated-avatar anchoring so the avatar always locks
+// pixel-perfectly onto the seat cushion regardless of side, row placement, or zoom.
+struct StoolTuckTiles {
+    float dx = 0.0f;
+    float dy = 0.0f;
+};
+
+StoolTuckTiles computeStoolTuckTiles(const PlacedItem& item, const LoftMap& map) {
+    StoolTuckTiles out{};
+    if (item.onSurface) return out;
+    const bool isChair = isChairId(item.catalogId);
+    for (const PlacedItem& tbl : map.placedItems()) {
+        if (tbl.onSurface || !isRoundTableId(tbl.catalogId)) continue;
+        const auto [tw, th] = rotatedItemDims(tbl.catalogId, tbl.rot);
+        if (item.tx >= tbl.tx && item.tx < tbl.tx + tw && item.ty == tbl.ty - 1) {
+            out.dy = isChair ? 0.56f : 0.60f;   // North: tucks behind back tabletop rim
+            return out;
+        }
+        if (item.tx >= tbl.tx && item.tx < tbl.tx + tw && item.ty == tbl.ty + th) {
+            out.dy = isChair ? 0.34f : 0.30f;   // South: nestled between front table legs with clean head clearance
+            return out;
+        }
+        if (item.ty >= tbl.ty && item.ty < tbl.ty + th && item.tx == tbl.tx - 1) {
+            out.dx = isChair ? -0.08f : -0.03f;
+            out.dy = (item.ty == tbl.ty) ? 0.92f : -0.08f;
+            return out;
+        }
+        if (item.ty >= tbl.ty && item.ty < tbl.ty + th && item.tx == tbl.tx + tw) {
+            out.dx = isChair ? 0.08f : 0.03f;
+            out.dy = (item.ty == tbl.ty) ? 0.92f : -0.08f;
+            return out;
+        }
+    }
+    return out;
+}
+
+ui::Rect computeStoolDrawRect(const PlacedItem& item,
+                              const LoftMap& map,
+                              int screenX,
+                              int screenY,
+                              int tilePx,
+                              int sprW,
+                              int sprH) {
+    const float wTiles = (item.catalogId == "chair_gamer") ? 1.32f
+                       : (isChairId(item.catalogId) ? 1.05f : 0.91f);
+    const int dstW = std::max(14, static_cast<int>(std::round(wTiles * tilePx)));
+    const int dstH = std::max(16, (dstW * sprH) / std::max(1, sprW));
+    const StoolTuckTiles tuck = computeStoolTuckTiles(item, map);
+    const int tuckX = static_cast<int>(std::round(tuck.dx * tilePx));
+    const int tuckY = static_cast<int>(std::round(tuck.dy * tilePx));
+    const int footBotY = screenY + tilePx;
+    return {screenX + (tilePx - dstW) / 2 + tuckX, footBotY - dstH + tuckY, dstW, dstH};
+}
+
+// Vertical lift (world px above the seat's visual bottom leg/wheel edge) per seat style & facing so
+// the avatar's seat plane sits squarely on the seat cushion.
+float stoolSeatLiftWorldPx(const std::string& catalogId, Facing facing) {
+    if (catalogId == "chair_gamer") {
+        if (facing == Facing::Down) return 15.0f;
+        if (facing == Facing::Up) return 21.0f;
+        return 14.0f;
+    }
+    if (catalogId == "chair_cafe" || catalogId == "chair_lounge") {
+        if (facing == Facing::Down) return 9.0f;
+        if (facing == Facing::Up) return 13.0f;
+        return 8.5f;
+    }
+    // Canonical 56x72 chubby stools
+    if (facing == Facing::Down) return 14.0f;
+    if (facing == Facing::Up) return 16.5f;
+    return 12.25f;
+}
+
+// Horizontal seat offset for side-profile backrest chairs so the avatar leans cleanly against the backrest.
+float chairSeatShiftXWorldPx(const std::string& catalogId, Facing facing) {
+    if (!isChairId(catalogId)) return 0.0f;
+    const float mag = (catalogId == "chair_gamer") ? 3.0f : 3.0f;
+    if (facing == Facing::Left) return -mag;
+    if (facing == Facing::Right) return mag;
+    return 0.0f;
+}
+
+void drawFloorRegionScaled(ui::Canvas& canvas,
+                           float x0f,
+                           float y0f,
+                           int cols,
+                           int rows,
+                           float tilePxF,
+                           int totalW,
+                           int totalH,
+                           const RoomStyle& style) {
+    if (cols <= 0 || rows <= 0 || tilePxF <= 0.0f || totalW <= 0 || totalH <= 0) return;
+
+    const int x0 = static_cast<int>(std::lround(x0f));
+    const int y0 = static_cast<int>(std::lround(y0f));
+    ClipGuard clip(canvas, {x0, y0, totalW, totalH});
 
     // Default RoomStyle floorColor (0x6b, 0x47, 0x30) gets concept-art warm amber wood (#9c5a34)
     const bool isDefaultFloorColor = (style.floorColor == ui::rgba(0x6b, 0x47, 0x30));
@@ -1288,32 +1847,46 @@ void LoftRenderer::drawFloorRegion(ui::Canvas& canvas,
     const ui::Color seam = isDefaultFloorColor ? ui::rgba(0x3b, 0x1e, 0x0e) : shiftColor(base, -42, -32, -24);
     const ui::Color grain = shiftColor(base, -12, -10, -7);
 
-    const int totalW = cols * tilePx;
-    const int totalH = rows * tilePx;
     canvas.fillRect({x0, y0, totalW, totalH}, base);
 
-    const int c0 = std::max(0, (-x0) / tilePx);
-    const int r0 = std::max(0, (-y0) / tilePx);
-    const int c1 = std::min(cols, (canvas.width() - x0 + tilePx - 1) / tilePx);
-    const int r1 = std::min(rows, (canvas.height() - y0 + tilePx - 1) / tilePx);
+    const int c0 = std::max(0, static_cast<int>(std::floor((0.0f - x0f) / tilePxF)) - 1);
+    const int r0 = std::max(0, static_cast<int>(std::floor((0.0f - y0f) / tilePxF)) - 1);
+    const int c1 = std::min(cols, static_cast<int>(std::ceil((static_cast<float>(canvas.width()) - x0f) / tilePxF)) + 1);
+    const int r1 = std::min(rows, static_cast<int>(std::ceil((static_cast<float>(canvas.height()) - y0f) / tilePxF)) + 1);
     if (c0 >= c1 || r0 >= r1) return;
+
+    const int tilePxInt = std::max(4, static_cast<int>(std::lround(tilePxF)));
+    auto colX = [&](int c) -> int {
+        return static_cast<int>(std::lround(x0f + static_cast<float>(c) * tilePxF));
+    };
+    auto colHalfX = [&](float c) -> int {
+        return static_cast<int>(std::lround(x0f + c * tilePxF));
+    };
+    auto rowY = [&](float r) -> int {
+        return static_cast<int>(std::lround(y0f + r * tilePxF));
+    };
 
     const std::string& pat = style.floorPattern;
 
     if (pat == "checker") {
         const ui::Color checkA = shiftColor(base, +20, +20, +20);
         const ui::Color checkB = shiftColor(base, -28, -26, -24);
-        const int half = std::max(1, tilePx / 2);
         for (int r = r0; r < r1; ++r) {
+            const int ty0 = rowY(static_cast<float>(r));
+            const int my = rowY(static_cast<float>(r) + 0.5f);
+            const int ty1 = rowY(static_cast<float>(r + 1));
             for (int c = c0; c < c1; ++c) {
-                const int tx = x0 + c * tilePx;
-                const int ty = y0 + r * tilePx;
+                const int tx0 = colX(c);
+                const int mx = colHalfX(static_cast<float>(c) + 0.5f);
+                const int tx1 = colX(c + 1);
                 for (int sy = 0; sy < 2; ++sy) {
-                    const int py = ty + (sy == 0 ? 0 : half);
-                    const int ph = (sy == 0) ? half : (tilePx - half);
+                    const int py = (sy == 0) ? ty0 : my;
+                    const int ph = std::max(0, ((sy == 0) ? my : ty1) - py);
+                    if (ph <= 0) continue;
                     for (int sx = 0; sx < 2; ++sx) {
-                        const int px = tx + (sx == 0 ? 0 : half);
-                        const int pw = (sx == 0) ? half : (tilePx - half);
+                        const int px = (sx == 0) ? tx0 : mx;
+                        const int pw = std::max(0, ((sx == 0) ? mx : tx1) - px);
+                        if (pw <= 0) continue;
                         canvas.fillRect({px, py, pw, ph}, ((sx ^ sy) == 0) ? checkA : checkB);
                         canvas.fillRect({px, py, pw, 1}, seam);
                         canvas.fillRect({px, py, 1, ph}, seam);
@@ -1325,19 +1898,30 @@ void LoftRenderer::drawFloorRegion(ui::Canvas& canvas,
     }
 
     if (pat == "herringbone") {
-        const int half = std::max(2, tilePx / 2);
-        const int lineT = std::max(1, tilePx / 30);
+        const int lineT = std::max(1, tilePxInt / 30);
         for (int r = r0; r < r1; ++r) {
+            const int ty0 = rowY(static_cast<float>(r));
+            const int my = rowY(static_cast<float>(r) + 0.5f);
+            const int ty1 = rowY(static_cast<float>(r + 1));
+            const int th = std::max(0, ty1 - ty0);
+            if (th <= 0) continue;
             for (int c = c0; c < c1; ++c) {
-                const int tx = x0 + c * tilePx;
-                const int ty = y0 + r * tilePx;
+                const int tx0 = colX(c);
+                const int mx = colHalfX(static_cast<float>(c) + 0.5f);
+                const int tx1 = colX(c + 1);
+                const int tw = std::max(0, tx1 - tx0);
+                if (tw <= 0) continue;
+                const int lw = std::max(1, mx - tx0);
+                const int rw = std::max(1, tx1 - mx);
+                const int uh = std::max(1, my - ty0);
+                const int bh = std::max(1, ty1 - my);
                 const bool flip = ((c + r) & 1) != 0;
-                canvas.fillRect({tx, ty, half, tilePx}, flip ? light1 : base);
-                canvas.fillRect({tx + half, ty, tilePx - half, half}, flip ? base : dark1);
-                canvas.fillRect({tx + half, ty + half, tilePx - half, tilePx - half}, light1);
-                canvas.fillRect({tx, ty, tilePx, lineT}, seam);
-                canvas.fillRect({tx + half, ty, lineT, tilePx}, seam);
-                canvas.fillRect({tx + half, ty + half, tilePx - half, lineT}, seam);
+                canvas.fillRect({tx0, ty0, lw, th}, flip ? light1 : base);
+                canvas.fillRect({mx, ty0, rw, uh}, flip ? base : dark1);
+                canvas.fillRect({mx, my, rw, bh}, light1);
+                canvas.fillRect({tx0, ty0, tw, lineT}, seam);
+                canvas.fillRect({mx, ty0, lineT, th}, seam);
+                canvas.fillRect({mx, my, rw, lineT}, seam);
             }
         }
         return;
@@ -1345,72 +1929,97 @@ void LoftRenderer::drawFloorRegion(ui::Canvas& canvas,
 
     if (pat == "tatami") {
         const ui::Color border = shiftColor(base, -44, -36, -26);
-        const int borderT = std::max(2, tilePx / 12);
-        const int weaveStep = std::max(3, tilePx / 8);
+        const int borderT = std::max(2, tilePxInt / 12);
+        const int weaveStep = std::max(3, tilePxInt / 8);
         for (int r = r0; r < r1; ++r) {
+            const int ty0 = rowY(static_cast<float>(r));
+            const int ty1 = rowY(static_cast<float>(r + 1));
+            const int ph = std::max(0, ty1 - ty0);
+            if (ph <= 0) continue;
             for (int c = c0; c < c1; ++c) {
-                const int tx = x0 + c * tilePx;
-                const int ty = y0 + r * tilePx;
+                const int tx0 = colX(c);
+                const int tx1 = colX(c + 1);
+                const int pw = std::max(0, tx1 - tx0);
+                if (pw <= 0) continue;
                 const bool alt = ((c / 2 + r) & 1) != 0;
-                canvas.fillRect({tx, ty, tilePx, tilePx}, alt ? light1 : base);
-                for (int i = borderT; i < tilePx - borderT; i += weaveStep) {
-                    if (alt) canvas.fillRect({tx + i, ty, 1, tilePx}, grain);
-                    else canvas.fillRect({tx, ty + i, tilePx, 1}, grain);
+                canvas.fillRect({tx0, ty0, pw, ph}, alt ? light1 : base);
+                if (alt) {
+                    for (int i = borderT; i < pw - borderT; i += weaveStep) {
+                        canvas.fillRect({tx0 + i, ty0, 1, ph}, grain);
+                    }
+                } else {
+                    for (int i = borderT; i < ph - borderT; i += weaveStep) {
+                        canvas.fillRect({tx0, ty0 + i, pw, 1}, grain);
+                    }
                 }
-                if ((c & 1) == 0) canvas.fillRect({tx, ty, borderT, tilePx}, border);
-                if ((c & 1) == 1) canvas.fillRect({tx + tilePx - borderT, ty, borderT, tilePx}, border);
-                canvas.fillRect({tx, ty, tilePx, std::max(1, borderT / 2)}, border);
-                canvas.fillRect({tx, ty + tilePx - std::max(1, borderT / 2), tilePx, std::max(1, borderT / 2)}, border);
+                if ((c & 1) == 0) canvas.fillRect({tx0, ty0, std::min(borderT, pw), ph}, border);
+                if ((c & 1) == 1) canvas.fillRect({tx1 - std::min(borderT, pw), ty0, std::min(borderT, pw), ph}, border);
+                const int hBorder = std::min(ph, std::max(1, borderT / 2));
+                canvas.fillRect({tx0, ty0, pw, hBorder}, border);
+                canvas.fillRect({tx0, ty1 - hBorder, pw, hBorder}, border);
             }
         }
         return;
     }
 
     if (pat == "slate") {
-        const int halfH = std::max(2, tilePx / 2);
-        const int jointT = std::max(1, tilePx / 24);
+        const int jointT = std::max(1, tilePxInt / 24);
         for (int r = r0; r < r1; ++r) {
+            const int ty0 = rowY(static_cast<float>(r));
+            const int my = rowY(static_cast<float>(r) + 0.5f);
+            const int ty1 = rowY(static_cast<float>(r + 1));
             for (int c = c0; c < c1; ++c) {
-                const int tx = x0 + c * tilePx;
-                const int ty = y0 + r * tilePx;
+                const int tx0 = colX(c);
+                const int tx1 = colX(c + 1);
+                const int pw = std::max(0, tx1 - tx0);
+                if (pw <= 0) continue;
                 for (int sub = 0; sub < 2; ++sub) {
-                    const int sy = ty + (sub == 0 ? 0 : halfH);
-                    const int sh = (sub == 0) ? halfH : (tilePx - halfH);
+                    const int sy = (sub == 0) ? ty0 : my;
+                    const int sh = std::max(0, ((sub == 0) ? my : ty1) - sy);
+                    if (sh <= 0) continue;
                     const uint32_t h = tileHash(c, r * 2 + sub, 91u);
                     const int delta = static_cast<int>(h % 19u) - 9;
-                    canvas.fillRect({tx, sy, tilePx, sh}, shiftColor(base, delta, delta, delta));
-                    canvas.fillRect({tx, sy, tilePx, jointT}, seam);
-                    const int splitX = tx + ((sub == 0) ? (tilePx / 3) : ((tilePx * 2) / 3));
+                    canvas.fillRect({tx0, sy, pw, sh}, shiftColor(base, delta, delta, delta));
+                    canvas.fillRect({tx0, sy, pw, std::min(jointT, sh)}, seam);
+                    const int splitX = colHalfX(static_cast<float>(c) + (sub == 0 ? 0.333f : 0.667f));
                     canvas.fillRect({splitX, sy, jointT, sh}, seam);
-                    canvas.fillRect({tx + 2, sy + jointT, tilePx - 4, 1}, light1);
+                    if (pw > 4 && sy + jointT < ty1) {
+                        canvas.fillRect({tx0 + 2, sy + jointT, pw - 4, 1}, light1);
+                    }
                 }
             }
         }
         return;
     }
 
-    // Default: "planks" — rich staggered long floorboards with warm tone variation, bevel & dark seams
-    const int plankH = std::max(4, tilePx / 2);
-    const int seamT = std::max(2, tilePx / 18);
-    const int visX0 = x0 + c0 * tilePx;
-    const int visX1 = std::min(x0 + totalW, x0 + c1 * tilePx);
-    const int boardW = std::max(tilePx * 2, tilePx * 3);
-    const int stepHalf = std::max(1, tilePx / 2);
+    // Default: "planks" — continuous-float staggered floorboards with zero discrete tilePx snapping
+    const int seamT = std::max(2, tilePxInt / 18);
+    const int visX0 = std::max(0, x0);
+    const int visX1 = std::min(canvas.width(), x0 + totalW);
+    if (visX0 >= visX1) return;
 
     for (int r = r0; r < r1; ++r) {
         for (int sub = 0; sub < 2; ++sub) {
             const int plankRow = r * 2 + sub;
-            const int sy = y0 + r * tilePx + (sub == 0 ? 0 : plankH);
-            const int sh = (sub == 0) ? plankH : (tilePx - plankH);
-            const int rowStagger = ((plankRow * 5 + static_cast<int>(tileHash(0, plankRow, 71u) % 3u)) % 6) * stepHalf;
+            const int sy = rowY(static_cast<float>(r) + static_cast<float>(sub) * 0.5f);
+            const int syEnd = rowY(static_cast<float>(r) + static_cast<float>(sub + 1) * 0.5f);
+            const int sh = syEnd - sy;
+            if (sh <= 0) continue;
+            const float staggerTiles =
+                static_cast<float>((plankRow * 5 + static_cast<int>(tileHash(0, plankRow, 71u) % 3u)) % 6) * 0.5f;
 
-            const int startSpan = static_cast<int>(std::floor(static_cast<float>((visX0 - x0) + rowStagger) / static_cast<float>(boardW))) - 1;
-            const int endSpan = static_cast<int>(std::ceil(static_cast<float>((visX1 - x0) + rowStagger) / static_cast<float>(boardW))) + 1;
+            const int startSpan = static_cast<int>(std::floor(
+                ((static_cast<float>(visX0) - x0f) / tilePxF + staggerTiles) / 3.0f)) - 1;
+            const int endSpan = static_cast<int>(std::ceil(
+                ((static_cast<float>(visX1) - x0f) / tilePxF + staggerTiles) / 3.0f)) + 1;
 
             for (int sp = startSpan; sp <= endSpan; ++sp) {
-                const int rawX = x0 + sp * boardW - rowStagger;
+                const int rawX = static_cast<int>(std::lround(
+                    x0f + (static_cast<float>(sp) * 3.0f - staggerTiles) * tilePxF));
+                const int rawEndX = static_cast<int>(std::lround(
+                    x0f + (static_cast<float>(sp + 1) * 3.0f - staggerTiles) * tilePxF));
                 const int drawX0 = std::max(visX0, rawX);
-                const int drawX1 = std::min(visX1, rawX + boardW);
+                const int drawX1 = std::min(visX1, rawEndX);
                 if (drawX0 >= drawX1) continue;
 
                 const uint32_t h = tileHash(sp, plankRow, 17u);
@@ -1425,10 +2034,10 @@ void LoftRenderer::drawFloorRegion(ui::Canvas& canvas,
                 const int seamH = std::max(1, seamT - 1);
                 canvas.fillRect({drawX0, sy, drawW, sh}, pCol);
                 if (sh >= 8) {
-                    canvas.fillRect({drawX0, sy + sh / 2, drawW, sh - sh / 2 - seamH}, lowBand);
+                    canvas.fillRect({drawX0, sy + sh / 2, drawW, std::max(0, sh - sh / 2 - seamH)}, lowBand);
                 }
                 canvas.fillRect({drawX0, sy, drawW, 1}, topSheen);
-                canvas.fillRect({drawX0, sy + sh - seamH, drawW, seamH}, softSeam);
+                canvas.fillRect({drawX0, sy + std::max(0, sh - seamH), drawW, std::min(sh, seamH)}, softSeam);
 
                 // Vertical plank joint & delicate side highlight
                 if (rawX >= visX0 && rawX < visX1) {
@@ -1443,15 +2052,17 @@ void LoftRenderer::drawFloorRegion(ui::Canvas& canvas,
     }
 }
 
-void LoftRenderer::drawWallRegion(ui::Canvas& canvas,
-                                  int x0,
-                                  int y0,
-                                  int widthPx,
-                                  int tilePx,
-                                  const RoomStyle& style) {
-    if (widthPx <= 0 || tilePx <= 0) return;
+void drawWallRegionScaled(ui::Canvas& canvas,
+                          float x0f,
+                          int y0,
+                          int widthPx,
+                          int wallH,
+                          float tilePxF,
+                          const RoomStyle& style) {
+    if (widthPx <= 0 || wallH <= 0 || tilePxF <= 0.0f) return;
 
-    const int wallH = std::max(12, static_cast<int>(std::round(4.8f * static_cast<float>(tilePx))));
+    const int x0 = static_cast<int>(std::lround(x0f));
+    const int tilePx = std::max(4, static_cast<int>(std::lround(tilePxF)));
     const int topCapH = std::max(3, (tilePx * 7) / 32);
     const int baseH = std::max(6, (tilePx * 10) / 32);
     const int faceY = y0 + topCapH;
@@ -1478,66 +2089,79 @@ void LoftRenderer::drawWallRegion(ui::Canvas& canvas,
             const ui::Color gridLine = ui::rgba(34, 211, 238, 95);
             const ui::Color gridNode = ui::rgba(236, 72, 153, 145);
             canvas.fillRect({cx0, faceY, cw, faceH}, darkBg);
-            const int step = std::max(8, tilePx / 2);
-            const int startOffset = ((cx0 - x0) / step) * step;
-            for (int gx = x0 + startOffset; gx < cx1; gx += step) {
-                if (gx >= cx0) canvas.fillRect({gx, faceY, 1, faceH}, gridLine);
+            const float stepF = std::max(6.0f, tilePxF * 0.5f);
+            const int firstK = static_cast<int>(std::floor((static_cast<float>(cx0) - x0f) / stepF));
+            const int lastK = static_cast<int>(std::ceil((static_cast<float>(cx1) - x0f) / stepF));
+            for (int k = firstK; k <= lastK; ++k) {
+                const int gx = static_cast<int>(std::lround(x0f + static_cast<float>(k) * stepF));
+                if (gx >= cx0 && gx < cx1) canvas.fillRect({gx, faceY, 1, faceH}, gridLine);
             }
-            for (int gy = faceY; gy < faceY + faceH; gy += step) {
+            for (int r = 0;; ++r) {
+                const int gy = faceY + static_cast<int>(std::lround(static_cast<float>(r) * stepF));
+                if (gy >= faceY + faceH) break;
                 canvas.fillRect({cx0, gy, cw, 1}, gridLine);
-                for (int gx = x0 + startOffset; gx < cx1; gx += step) {
-                    if (gx >= cx0) canvas.fillRect({gx - 1, gy - 1, 3, 3}, gridNode);
+                for (int k = firstK; k <= lastK; ++k) {
+                    const int gx = static_cast<int>(std::lround(x0f + static_cast<float>(k) * stepF));
+                    if (gx >= cx0 && gx < cx1) canvas.fillRect({gx - 1, gy - 1, 3, 3}, gridNode);
                 }
             }
         } else if (pat == "brick") {
             const ui::Color mortar = shiftColor(base, -24, -22, -20);
             const ui::Color hi = shiftColor(base, +12, +10, +8);
             canvas.fillRect({cx0, faceY, cw, faceH}, mortar);
-            const int bw = std::max(10, tilePx / 2);
-            const int bh = std::max(6, tilePx / 4);
+            const float bwF = std::max(8.0f, tilePxF * 0.5f);
+            const float bhF = std::max(5.0f, tilePxF * 0.25f);
             const int gap = std::max(1, tilePx / 28);
-            int rowIdx = 0;
-            for (int by = faceY; by < faceY + faceH; by += bh) {
-                const int rh = std::min(bh - gap, faceY + faceH - by);
-                if (rh <= 0) break;
-                const int shift = (rowIdx & 1) ? (bw / 2) : 0;
-                const int firstBx = x0 + (((cx0 - x0 + shift) / bw) * bw) - shift - bw;
-                for (int bx = firstBx; bx < cx1; bx += bw) {
+            for (int rowIdx = 0;; ++rowIdx) {
+                const int by = faceY + static_cast<int>(std::lround(static_cast<float>(rowIdx) * bhF));
+                if (by >= faceY + faceH) break;
+                const int nextBy = faceY + static_cast<int>(std::lround(static_cast<float>(rowIdx + 1) * bhF));
+                const int rh = std::min(std::max(1, nextBy - by - gap), faceY + faceH - by);
+                if (rh <= 0) continue;
+                const float shift = (rowIdx & 1) ? 0.5f : 0.0f;
+                const int firstK = static_cast<int>(std::floor((static_cast<float>(cx0) - x0f) / bwF - shift)) - 1;
+                const int lastK = static_cast<int>(std::ceil((static_cast<float>(cx1) - x0f) / bwF - shift)) + 1;
+                for (int k = firstK; k <= lastK; ++k) {
+                    const int bx = static_cast<int>(std::lround(x0f + (static_cast<float>(k) + shift) * bwF));
+                    const int bxEnd = static_cast<int>(std::lround(x0f + (static_cast<float>(k + 1) + shift) * bwF));
                     const int drawX = std::max(cx0, bx);
-                    const int drawEnd = std::min(cx1, bx + bw - gap);
+                    const int drawEnd = std::min(cx1, bxEnd - gap);
                     if (drawEnd <= drawX) continue;
-                    const uint32_t h = tileHash(bx / std::max(1, bw), rowIdx, 43u);
+                    const uint32_t h = tileHash(k, rowIdx, 43u);
                     const int d = static_cast<int>(h % 17u) - 8;
                     canvas.fillRect({drawX, by, drawEnd - drawX, rh}, shiftColor(base, d, d * 3 / 4, d / 2));
                     canvas.fillRect({drawX, by, drawEnd - drawX, 1}, hi);
                 }
-                ++rowIdx;
             }
         } else if (pat == "woodSlat") {
             const ui::Color slatA = base;
             const ui::Color slatB = shiftColor(base, +12, +10, +8);
             const ui::Color groove = shiftColor(base, -32, -30, -26);
-            const int sw = std::max(4, tilePx / 6);
-            const int gap = std::max(1, sw / 4);
-            const int firstX = x0 + ((cx0 - x0) / sw) * sw;
-            int idx = (cx0 - x0) / sw;
-            for (int sx = firstX; sx < cx1; sx += sw, ++idx) {
+            const float swF = std::max(4.0f, tilePxF / 6.0f);
+            const int gap = std::max(1, static_cast<int>(std::lround(swF)) / 4);
+            const int firstIdx = static_cast<int>(std::floor((static_cast<float>(cx0) - x0f) / swF)) - 1;
+            const int lastIdx = static_cast<int>(std::ceil((static_cast<float>(cx1) - x0f) / swF)) + 1;
+            for (int idx = firstIdx; idx <= lastIdx; ++idx) {
+                const int sx = static_cast<int>(std::lround(x0f + static_cast<float>(idx) * swF));
+                const int nextSx = static_cast<int>(std::lround(x0f + static_cast<float>(idx + 1) * swF));
                 const int dx = std::max(cx0, sx);
-                const int de = std::min(cx1, sx + sw - gap);
+                const int de = std::min(cx1, nextSx - gap);
                 if (de > dx) canvas.fillRect({dx, faceY, de - dx, faceH}, (idx & 1) ? slatB : slatA);
-                const int gx = sx + sw - gap;
+                const int gx = nextSx - gap;
                 if (gx >= cx0 && gx < cx1) canvas.fillRect({gx, faceY, std::min(gap, cx1 - gx), faceH}, groove);
             }
         } else if (pat == "stripes") {
             const ui::Color stripeA = base;
             const ui::Color stripeB = shiftColor(base, +14, +14, +16);
             const ui::Color pin = shiftColor(base, -10, -10, -8);
-            const int sw = std::max(6, tilePx / 3);
-            const int firstX = x0 + ((cx0 - x0) / sw) * sw;
-            int idx = (cx0 - x0) / sw;
-            for (int sx = firstX; sx < cx1; sx += sw, ++idx) {
+            const float swF = std::max(6.0f, tilePxF / 3.0f);
+            const int firstIdx = static_cast<int>(std::floor((static_cast<float>(cx0) - x0f) / swF)) - 1;
+            const int lastIdx = static_cast<int>(std::ceil((static_cast<float>(cx1) - x0f) / swF)) + 1;
+            for (int idx = firstIdx; idx <= lastIdx; ++idx) {
+                const int sx = static_cast<int>(std::lround(x0f + static_cast<float>(idx) * swF));
+                const int nextSx = static_cast<int>(std::lround(x0f + static_cast<float>(idx + 1) * swF));
                 const int dx = std::max(cx0, sx);
-                const int de = std::min(cx1, sx + sw);
+                const int de = std::min(cx1, nextSx);
                 if (de > dx) {
                     canvas.fillRect({dx, faceY, de - dx, faceH}, (idx & 1) ? stripeB : stripeA);
                     if (sx >= cx0) canvas.fillRect({sx, faceY, 1, faceH}, pin);
@@ -1554,6 +2178,46 @@ void LoftRenderer::drawWallRegion(ui::Canvas& canvas,
     canvas.fillRect({x0, baseY, widthPx, std::max(2, baseH / 4)}, baseTrim);
     canvas.fillRect({x0, baseY + baseH - 1, widthPx, 1}, ui::rgba(0x14, 0x18, 0x22));
     canvas.fillRect({x0, y0 + wallH, widthPx, std::max(3, tilePx / 10)}, ui::rgba(0, 0, 0, 58));
+}
+
+} // namespace
+
+// --- Public LoftRenderer Methods --------------------------------------------
+
+void LoftRenderer::drawFloorRegion(ui::Canvas& canvas,
+                                   int x0,
+                                   int y0,
+                                   int cols,
+                                   int rows,
+                                   int tilePx,
+                                   const RoomStyle& style) {
+    if (cols <= 0 || rows <= 0 || tilePx <= 0) return;
+    drawFloorRegionScaled(canvas,
+                          static_cast<float>(x0),
+                          static_cast<float>(y0),
+                          cols,
+                          rows,
+                          static_cast<float>(tilePx),
+                          cols * tilePx,
+                          rows * tilePx,
+                          style);
+}
+
+void LoftRenderer::drawWallRegion(ui::Canvas& canvas,
+                                  int x0,
+                                  int y0,
+                                  int widthPx,
+                                  int tilePx,
+                                  const RoomStyle& style) {
+    if (widthPx <= 0 || tilePx <= 0) return;
+    const int wallH = std::max(12, static_cast<int>(std::round(4.8f * static_cast<float>(tilePx))));
+    drawWallRegionScaled(canvas,
+                         static_cast<float>(x0),
+                         y0,
+                         widthPx,
+                         wallH,
+                         static_cast<float>(tilePx),
+                         style);
 }
 
 void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
@@ -1576,23 +2240,11 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
     const int footBotY = baseY + footH;
     const std::string& id = item.catalogId;
 
-    // Resolve embedded sprite name (4-direction sofas: rot 0=Up->back, 1=Right->v flip, 2=Down->h, 3=Left->v)
-    std::string spriteKey = id;
+    // Resolve embedded sprite name (4-direction sofas & backrest chairs) and optional per-channel color tinting
     bool flipX = false;
-    if (isSofaId(id)) {
-        const std::string base = (id == "sofa") ? "sofa_navy" : id;
-        const int r = ((item.rot % 4) + 4) % 4;
-        if (r == 0) {
-            spriteKey = base + "_back";
-        } else if (r == 2) {
-            spriteKey = base + "_h";
-        } else {
-            spriteKey = base + "_v";
-            flipX = (r == 1);
-        }
-    }
+    const std::string spriteKey = resolveFurnitureSpriteKey(id, item.rot, flipX);
 
-    const ui::Image* spr = getEmbeddedSprite(spriteKey);
+    const ui::Image* spr = getTintedFurnitureSprite(id, spriteKey, item.primaryColor, item.secondaryColor);
     if (!spr) {
         // Clean fallback for any non-sprite item
         canvas.fillRect({screenX + 4, baseY + 4, std::max(4, footW - 8), std::max(4, footH - 8)},
@@ -1776,41 +2428,11 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
         const int dstY = screenY + (footH - dstH) / 2;
         dst = {dstX, dstY, dstW, dstH};
         drawScaledImage(canvas, *spr, dst, alpha, false);
-    } else if (isStoolId(id)) {
-        // Compact cozy 1x1 stool strictly aligned with its own grid tile (zero phantom collider).
-        // Around 3x2 round tables, N/S/E/W stools sit symmetrically close (North legs naturally tuck behind rim).
-        const int dstW = std::max(12, static_cast<int>(std::round(0.72f * tilePx)));
-        const int dstH = std::max(14, (dstW * spr->h) / spr->w);
-        int tuckX = 0;
-        int tuckY = 0;
-        for (const PlacedItem& tbl : map.placedItems()) {
-            if (tbl.onSurface || !isRoundTableId(tbl.catalogId)) continue;
-            const auto [tw, th] = rotatedItemDims(tbl.catalogId, tbl.rot);
-            if (item.tx >= tbl.tx && item.tx < tbl.tx + tw && item.ty == tbl.ty - 1) {
-                tuckY = static_cast<int>(std::round(0.24f * tilePx));  // North: legs tuck neatly behind back rim
-                break;
-            }
-            if (item.tx >= tbl.tx && item.tx < tbl.tx + tw && item.ty == tbl.ty + th) {
-                tuckY = -static_cast<int>(std::round(0.32f * tilePx)); // South: snugs right up to front rim
-                break;
-            }
-            if (item.ty >= tbl.ty && item.ty < tbl.ty + th && item.tx == tbl.tx - 1) {
-                tuckX = static_cast<int>(std::round(0.14f * tilePx));
-                tuckY = (item.ty == tbl.ty)
-                            ? static_cast<int>(std::round(0.18f * tilePx))
-                            : -static_cast<int>(std::round(0.18f * tilePx));
-                break;
-            }
-            if (item.ty >= tbl.ty && item.ty < tbl.ty + th && item.tx == tbl.tx + tw) {
-                tuckX = -static_cast<int>(std::round(0.14f * tilePx));
-                tuckY = (item.ty == tbl.ty)
-                            ? static_cast<int>(std::round(0.18f * tilePx))
-                            : -static_cast<int>(std::round(0.18f * tilePx));
-                break;
-            }
-        }
-        dst = {screenX + (footW - dstW) / 2 + tuckX, footBotY - dstH + tuckY, dstW, dstH};
-        drawScaledImage(canvas, *spr, dst, alpha, false);
+    } else if (isSingleSeatId(id)) {
+        // Concept-art 1x1 stools & 4-direction rotatable backrest chairs sized proportionally to 3x2 round tables.
+        // Shared via computeStoolDrawRect() with Y-sorting and seated-avatar anchoring.
+        dst = computeStoolDrawRect(item, map, screenX, screenY, tilePx, spr->w, spr->h);
+        drawScaledImage(canvas, *spr, dst, alpha, flipX);
     } else if (isCardGameId(id)) {
         // Modular 3x2 card game overlay (game_uno, game_poker, game_tcg) dead-center inside the flat circular tabletop!
         int cx = screenX + footW / 2;
@@ -1837,9 +2459,10 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
             const int subMode = mode % 3; // 0=Dynamic, 1=1P, 2=2P
             const ui::Image* baseSpr = getEmbeddedSprite(isEW ? "game_tcg_base_v" : "game_tcg_base");
             if (!baseSpr) return;
-            const int dstW = static_cast<int>(std::round((isEW ? 1.16f : 1.66f) * tilePx));
-            const int dstH = std::max(tilePx, (dstW * baseSpr->h) / baseSpr->w);
-            dst = {cx - dstW / 2, cy - dstH / 2, dstW, dstH};
+            const int dstW = static_cast<int>(std::round(1.44f * tilePx));
+            const int dstH = std::max(16, (dstW * baseSpr->h) / baseSpr->w);
+            const int tcgCy = cy + (item.onSurface ? static_cast<int>(std::round(0.03f * tilePx)) : 0);
+            dst = {cx - dstW / 2, tcgCy - dstH / 2, dstW, dstH};
             drawScaledImage(canvas, *baseSpr, dst, alpha, false);
 
             bool showA = false; // South (N/S) or East (E/W)
@@ -1921,6 +2544,11 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
         if (id == "lamp_neon") {
             drawNeonLampRgbOverlay(canvas, dst, nowSeconds, alpha);
         }
+    } else if (isDrinkSixPackId(id)) {
+        int drawCx = screenX + footW / 2;
+        int drawBotY = footBotY - tilePx / 12;
+        resolveSurfaceAnchor(drawCx, drawBotY);
+        drawDrinkSixPack(canvas, fonts, *spr, spec, drawCx, drawBotY, tilePx, item.usesLeft, item.onSurface, alpha);
     } else {
         // Tabletop items & 1x1 consumables (food_pizza, food_cake, food_choco, food_bread, drink_pack, mini_console)
         int drawCx = screenX + footW / 2;
@@ -1938,22 +2566,105 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
     }
 }
 
-void LoftRenderer::drawModularAvatar(ui::Canvas& canvas,
-                                     const ui::Fonts* fonts,
-                                     int centerX,
-                                     int footY,
-                                     float scale,
-                                     const AvatarConfig& cfg,
-                                     Facing facing,
-                                     float animPhase,
-                                     bool moving,
-                                     bool sitting,
-                                     const HeldConsumable* held,
-                                     const std::string& emoteId) {
+namespace {
+
+void drawHeldConsumableAtHand(ui::Canvas& canvas,
+                              const ui::Rect& dst,
+                              float scale,
+                              Facing facing,
+                              const HeldConsumable& held,
+                              int headDx,
+                              int headDy) {
+    if (!held.active()) return;
+    std::string holdSprName = held.catalogId;
+    const ui::Image* holdSpr = getEmbeddedSprite(holdSprName);
+    if (!holdSpr) {
+        holdSpr = getEmbeddedSprite(held.kind == "drink" ? "drink_pack" : "food_pizza");
+    }
+
+    // Exact 64x64 sprite palm coordinates matching loft_gen_eat_poses.py (hold & eat arms).
+    // When Facing::Up (back view), the drink is held in the SAME physical arm (screen-LEFT,
+    // mirrored from screen-RIGHT in Front view) and drawn BEHIND the body so only a subtle
+    // sliver peeks out past the left arm while holding, and tucks behind the body when sipping!
+    const bool isSide = (facing == Facing::Left || facing == Facing::Right);
+    const bool isBack = (facing == Facing::Up);
+    float handSx = 42.0f;
+    float handSy = 37.5f;
+    if (isBack) {
+        handSx = held.sipping ? 28.5f : 22.5f;
+        handSy = held.sipping ? 31.0f : 39.5f;
+    } else if (isSide) {
+        handSx = held.sipping ? 21.5f : 20.0f;
+        handSy = held.sipping ? 30.5f : 36.5f;
+    } else {
+        handSx = held.sipping ? 38.5f : 42.0f;
+        handSy = held.sipping ? 31.0f : 37.5f;
+    }
+
+    const bool onLeft = (facing == Facing::Left || facing == Facing::Up);
+    const float effSx = (facing == Facing::Right)
+                            ? (static_cast<float>(kAvW - 1) - (handSx + static_cast<float>(headDx)))
+                            : (handSx + static_cast<float>(headDx));
+    const float effSy = handSy + static_cast<float>(headDy);
+    const int handPxX = dst.x + static_cast<int>(std::round((effSx * static_cast<float>(dst.w)) / static_cast<float>(kAvW)));
+    const int handPxY = dst.y + static_cast<int>(std::round((effSy * static_cast<float>(dst.h)) / static_cast<float>(kAvH)));
+    const int inwardSign = onLeft ? +1 : -1;
+
+    if (holdSpr && isDrinkSixPackId(held.catalogId)) {
+        const bool isJuice = (holdSpr->w * 100) / std::max(1, holdSpr->h) >= 66;
+        const int ih = std::max(11, static_cast<int>(std::round(17.5f * scale)));
+        const int iw = std::max(7, (ih * holdSpr->w) / std::max(1, holdSpr->h));
+        const int nudgeX = isBack ? 0
+                                  : (held.sipping
+                                         ? static_cast<int>(std::round((isSide ? 2.5f : 3.5f) * scale)) * inwardSign
+                                         : static_cast<int>(std::round(1.0f * scale)) * (-inwardSign));
+        const int hx = handPxX - iw / 2 + nudgeX;
+        const int hy = handPxY - (ih * (held.sipping ? 62 : 70)) / 100;
+        const bool flipStraw = isJuice && !onLeft;
+        drawScaledImage(canvas, *holdSpr, {hx, hy, iw, ih}, 255, flipStraw);
+    } else {
+        const int iw = std::max(12, static_cast<int>(std::round(19.0f * scale)));
+        const int ih = holdSpr ? std::max(9, (iw * holdSpr->h) / std::max(1, holdSpr->w)) : iw;
+        const int nudgeX = isBack ? 0
+                                  : (held.sipping
+                                         ? static_cast<int>(std::round((isSide ? 2.5f : 3.0f) * scale)) * inwardSign
+                                         : 0);
+        const int hx = handPxX - iw / 2 + nudgeX;
+        const int hy = handPxY - (ih * (held.sipping ? 65 : 75)) / 100;
+        if (holdSpr) {
+            drawScaledImage(canvas, *holdSpr, {hx, hy, iw, ih}, 255, false);
+        } else {
+            canvas.fillCircle(static_cast<float>(hx + iw / 2), static_cast<float>(hy + ih / 2),
+                              iw * 0.4f, held.color);
+        }
+    }
+}
+
+void drawModularAvatarCore(ui::Canvas& canvas,
+                           const ui::Fonts* fonts,
+                           int centerX,
+                           int footY,
+                           float scale,
+                           const AvatarConfig& cfg,
+                           Facing facing,
+                           float animPhase,
+                           bool moving,
+                           bool sitting,
+                           const HeldConsumable* held,
+                           const std::string& emoteId,
+                           bool sittingOnStool,
+                           bool deferForegroundHeld,
+                           bool onlyDeferredOverlay) {
     if (scale <= 0.05f) return;
 
+    const bool hasHeld = (held && held->active());
+    const HeldArmPose armPose = hasHeld
+                                    ? (held->sipping ? HeldArmPose::Eat : HeldArmPose::Hold)
+                                    : HeldArmPose::None;
+    int headDx = 0;
+    int headDy = 0;
     std::array<uint32_t, kAvW * kAvH> buf;
-    composeModularAvatar(buf, cfg, facing, animPhase, moving, sitting);
+    composeModularAvatar(buf, cfg, facing, animPhase, moving, sitting, armPose, &headDx, &headDy);
 
     ui::Image composed;
     composed.w = kAvW;
@@ -1966,42 +2677,105 @@ void LoftRenderer::drawModularAvatar(ui::Canvas& canvas,
     const int dstW = std::max(16, static_cast<int>(std::round(targetW)));
     const int dstH = std::max(16, static_cast<int>(std::round(targetH)));
     const int footOffset = (dstH * kAvFootY) / kAvH;
-    const int seatAdjustY = sitting
+    // Sofa sitting uses legacy Facing::Up (+8) / other (-2) adjustment; stool sitting passes exact cushion-locked footY directly.
+    const int seatAdjustY = (sitting && !sittingOnStool)
                                 ? static_cast<int>(std::round(((facing == Facing::Up) ? 8.0f : -2.0f) * scale))
                                 : 0;
     const ui::Rect dst{centerX - dstW / 2, footY - footOffset + seatAdjustY, dstW, dstH};
+
+    if (onlyDeferredOverlay) {
+        if (!hasHeld || facing == Facing::Up) return;
+        // Re-blit ONLY the active outstretched hand/forearm strip ABOVE the table edge,
+        // keeping seated legs/hips tucked cleanly UNDER the table!
+        ui::Rect armCrop{37, 29, 8, 12}; // Facing::Down (screen-RIGHT arm)
+        if (facing == Facing::Left) {
+            armCrop = {18, 29, 8, 11};   // Facing::Left (screen-LEFT reaching arm)
+        } else if (facing == Facing::Right) {
+            armCrop = {38, 29, 8, 11};   // Facing::Right (flipped screen-RIGHT reaching arm)
+        }
+        const int ax0 = dst.x + (armCrop.x * dst.w) / kAvW;
+        const int ay0 = dst.y + (armCrop.y * dst.h) / kAvH;
+        const int ax1 = dst.x + ((armCrop.x + armCrop.w) * dst.w) / kAvW;
+        const int ay1 = dst.y + ((armCrop.y + armCrop.h) * dst.h) / kAvH;
+        blitScaledSubImage(canvas, composed, armCrop,
+                           {ax0, ay0, std::max(1, ax1 - ax0), std::max(1, ay1 - ay0)}, 255, false);
+        drawHeldConsumableAtHand(canvas, dst, scale, facing, *held, headDx, headDy);
+        return;
+    }
 
     if (!sitting) {
         drawEllipticalShadow(canvas, static_cast<float>(centerX), static_cast<float>(footY),
                              dstW * 0.20f, dstW * 0.08f, 255);
     }
 
+    const bool drawHeldBehind = (hasHeld && facing == Facing::Up);
+    if (drawHeldBehind) {
+        drawHeldConsumableAtHand(canvas, dst, scale, facing, *held, headDx, headDy);
+    }
+
     drawScaledImage(canvas, composed, dst, 255, false);
 
-    // Held food/drink sprite miniature near right hand
-    if (held && held->active()) {
-        std::string holdSprName = held->catalogId;
-        const ui::Image* holdSpr = getEmbeddedSprite(holdSprName);
-        if (!holdSpr) {
-            holdSpr = getEmbeddedSprite(held->kind == "drink" ? "drink_pack" : "food_pizza");
-        }
-        const int itemSize = std::max(12, static_cast<int>(std::round(22.0f * scale)));
-        const int sipLift = held->sipping ? static_cast<int>(std::round(6.0f * scale)) : 0;
-        const int hx = (facing == Facing::Left) ? (centerX - dstW / 3 - itemSize / 2)
-                                                : (centerX + dstW / 3 - itemSize / 2);
-        const int hy = footY - static_cast<int>(std::round(dstH * 0.42f)) - sipLift;
-        if (holdSpr) {
-            const int ih = std::max(10, (itemSize * holdSpr->h) / holdSpr->w);
-            drawScaledImage(canvas, *holdSpr, {hx, hy, itemSize, ih}, 255, false);
-        } else {
-            canvas.fillCircle(static_cast<float>(hx + itemSize / 2), static_cast<float>(hy + itemSize / 2),
-                              itemSize * 0.4f, held->color);
-        }
+    if (hasHeld && !drawHeldBehind && !deferForegroundHeld) {
+        drawHeldConsumableAtHand(canvas, dst, scale, facing, *held, headDx, headDy);
     }
 
     if (!emoteId.empty()) {
         drawEmoteBubble(canvas, fonts, centerX, dst.y + static_cast<int>(std::round(dstH * 0.05f)), scale, emoteId);
     }
+}
+
+} // namespace
+
+void LoftRenderer::drawModularAvatar(ui::Canvas& canvas,
+                                     const ui::Fonts* fonts,
+                                     int centerX,
+                                     int footY,
+                                     float scale,
+                                     const AvatarConfig& cfg,
+                                     Facing facing,
+                                     float animPhase,
+                                     bool moving,
+                                     bool sitting,
+                                     const HeldConsumable* held,
+                                     const std::string& emoteId,
+                                     bool sittingOnStool) {
+    drawModularAvatarCore(canvas, fonts, centerX, footY, scale, cfg, facing,
+                          animPhase, moving, sitting, held, emoteId, sittingOnStool,
+                          false, false);
+}
+
+ui::Image LoftRenderer::renderAvatarSprite(const AvatarConfig& cfg, Facing facing, int size) {
+    std::array<uint32_t, kAvW * kAvH> buf{};
+    composeModularAvatar(buf, cfg, facing, 0.0f, false, false);
+
+    ui::Image out;
+    if (size <= 0 || size == kAvW) {
+        out.w = kAvW;
+        out.h = kAvH;
+        out.px.assign(buf.begin(), buf.end());
+        return out;
+    }
+
+    out.w = size;
+    out.h = size;
+    out.px.resize(static_cast<size_t>(size) * static_cast<size_t>(size));
+    for (int y = 0; y < size; ++y) {
+        const int sy = (y * kAvH) / size;
+        for (int x = 0; x < size; ++x) {
+            const int sx = (x * kAvW) / size;
+            out.px[static_cast<size_t>(y) * static_cast<size_t>(size) + static_cast<size_t>(x)] =
+                buf[static_cast<size_t>(sy) * static_cast<size_t>(kAvW) + static_cast<size_t>(sx)];
+        }
+    }
+    return out;
+}
+
+void LoftRenderer::drawScaledSubImage(ui::Canvas& canvas,
+                                      const ui::Image& img,
+                                      ui::Rect src,
+                                      ui::Rect dst,
+                                      uint8_t alpha) {
+    blitScaledSubImage(canvas, img, src, dst, alpha, false);
 }
 
 void LoftRenderer::drawAvatarPartThumbnail(ui::Canvas& canvas,
@@ -2065,7 +2839,7 @@ void LoftRenderer::drawAvatarPartThumbnail(ui::Canvas& canvas,
     const int drawW = std::max(1, static_cast<int>(std::lround(static_cast<float>(srcCrop.w) * sc)));
     const int drawH = std::max(1, static_cast<int>(std::lround(static_cast<float>(srcCrop.h) * sc)));
     const ui::Rect dst{box.x + (box.w - drawW) / 2, box.y + (box.h - drawH) / 2, drawW, drawH};
-    drawScaledSubImage(canvas, composed, srcCrop, dst, 255, false);
+    blitScaledSubImage(canvas, composed, srcCrop, dst, 255, false);
 }
 
 void LoftRenderer::drawHairThumbnail(ui::Canvas& canvas,
@@ -2082,13 +2856,179 @@ void LoftRenderer::drawEyeThumbnail(ui::Canvas& canvas,
     drawAvatarPartThumbnail(canvas, box, baseCfg, "eye", eyeStyle);
 }
 
+void LoftRenderer::drawDesignOptionThumbnail(ui::Canvas& canvas,
+                                             ui::Rect box,
+                                             const std::string& kind,
+                                             const std::string& optionId,
+                                             const RoomStyle& baseStyle,
+                                             float nowSeconds) {
+    if (box.w <= 0 || box.h <= 0) return;
+    ClipGuard clip(canvas, box);
+    canvas.fillRect(box, ui::rgba(20, 26, 40), 8);
+
+    RoomStyle thumbStyle = baseStyle;
+    if (kind == "floor") {
+        thumbStyle.floorPattern = optionId;
+        const int cols = std::max(1, (box.w + 27) / 28);
+        const int rows = std::max(1, (box.h + 27) / 28);
+        drawFloorRegionScaled(canvas,
+                              static_cast<float>(box.x),
+                              static_cast<float>(box.y),
+                              cols,
+                              rows,
+                              28.0f,
+                              box.w,
+                              box.h,
+                              thumbStyle);
+    } else if (kind == "wall") {
+        thumbStyle.wallPattern = optionId;
+        drawWallRegionScaled(canvas,
+                             static_cast<float>(box.x),
+                             box.y,
+                             box.w,
+                             box.h,
+                             static_cast<float>(std::max(10, box.h / 5)),
+                             thumbStyle);
+    } else if (kind == "winDecor") {
+        thumbStyle.windowDecor = optionId;
+        drawWallRegionScaled(canvas,
+                             static_cast<float>(box.x),
+                             box.y,
+                             box.w,
+                             box.h,
+                             static_cast<float>(std::max(10, box.h / 5)),
+                             thumbStyle);
+        const ui::Image* winSpr = getEmbeddedSprite("window_city");
+        if (winSpr && winSpr->w > 0 && winSpr->h > 0) {
+            const int pad = std::max(4, std::min(box.w, box.h) / 10);
+            const int availW = std::max(8, box.w - pad * 2);
+            const int availH = std::max(8, box.h - pad * 2);
+            const float sc = std::min(static_cast<float>(availW) / static_cast<float>(winSpr->w),
+                                      static_cast<float>(availH) / static_cast<float>(winSpr->h));
+            const int dw = std::max(8, static_cast<int>(std::lround(winSpr->w * sc)));
+            const int dh = std::max(8, static_cast<int>(std::lround(winSpr->h * sc)));
+            const ui::Rect winDst{box.x + (box.w - dw) / 2, box.y + (box.h - dh) / 2, dw, dh};
+            const ui::Rect hole{
+                winDst.x + (winDst.w * 4) / winSpr->w,
+                winDst.y + (winDst.h * 4) / winSpr->h,
+                std::max(4, (winDst.w * (winSpr->w - 8)) / winSpr->w),
+                std::max(4, (winDst.h * (winSpr->h - 8)) / winSpr->h)
+            };
+            drawCityWindowBackdrop(canvas, hole, nowSeconds, 255);
+            drawScaledImage(canvas, *winSpr, winDst, 255, false);
+            drawWindowDecorOverlay(canvas, winDst, thumbStyle, nowSeconds, 255);
+        }
+    }
+}
+
+void LoftRenderer::drawFurnitureThumbnail(ui::Canvas& canvas,
+                                          const ui::Fonts& fonts,
+                                          ui::Rect box,
+                                          const FurnitureSpec& spec,
+                                          float nowSeconds,
+                                          ui::Color primaryColor,
+                                          ui::Color secondaryColor) {
+    if (box.w <= 0 || box.h <= 0) return;
+    ClipGuard clip(canvas, box);
+
+    canvas.fillRect(box, ui::rgba(14, 20, 34, 245), 10);
+    const int shelfH = std::max(8, (box.h * 26) / 100);
+    canvas.fillRect({box.x + 2, box.y + box.h - shelfH, std::max(1, box.w - 4), shelfH - 2},
+                    ui::rgba(28, 37, 58, 170), 6);
+    canvas.strokeRect(box, ui::rgba(255, 255, 255, 24), 1, 10);
+
+    const int pad = std::max(6, std::min(box.w, box.h) / 10);
+    const ui::Rect inner{
+        box.x + pad,
+        box.y + pad,
+        std::max(8, box.w - pad * 2),
+        std::max(8, box.h - pad * 2)
+    };
+
+    if (isDrinkSixPackId(spec.id)) {
+        if (const ui::Image* spr = getEmbeddedSprite(spec.id)) {
+            const int tilePx = std::clamp(std::min((inner.w * 100) / 122, (inner.h * 100) / 145), 18, 96);
+            const int drawBotY = inner.y + inner.h - std::max(2, tilePx / 16);
+            drawDrinkSixPack(canvas, &fonts, *spr, &spec,
+                             inner.x + inner.w / 2, drawBotY, tilePx, -1, false, 255);
+        }
+        return;
+    }
+
+    if (isCardGameId(spec.id)) {
+        if (spec.id == "game_tcg") {
+            const ui::Image* baseSpr = getEmbeddedSprite("game_tcg_base");
+            if (baseSpr && baseSpr->w > 0 && baseSpr->h > 0) {
+                const float sc = std::min(static_cast<float>(inner.w) / static_cast<float>(baseSpr->w),
+                                          static_cast<float>(inner.h) / static_cast<float>(baseSpr->h));
+                const int dw = std::max(8, static_cast<int>(std::lround(baseSpr->w * sc)));
+                const int dh = std::max(8, static_cast<int>(std::lround(baseSpr->h * sc)));
+                const ui::Rect dst{inner.x + (inner.w - dw) / 2, inner.y + (inner.h - dh) / 2, dw, dh};
+                drawScaledImage(canvas, *baseSpr, dst, 255, false);
+                if (const ui::Image* s = getEmbeddedSprite("game_tcg_s")) drawScaledImage(canvas, *s, dst, 255, false);
+                if (const ui::Image* n = getEmbeddedSprite("game_tcg_n")) drawScaledImage(canvas, *n, dst, 255, false);
+            }
+        } else {
+            const std::string prefix = (spec.id == "game_poker") ? "game_poker_" : "game_uno_";
+            const ui::Image* baseSpr = getEmbeddedSprite(prefix + "base");
+            if (baseSpr && baseSpr->w > 0 && baseSpr->h > 0) {
+                const float sc = std::min(static_cast<float>(inner.w) / static_cast<float>(baseSpr->w),
+                                          static_cast<float>(inner.h) / static_cast<float>(baseSpr->h));
+                const int dw = std::max(8, static_cast<int>(std::lround(baseSpr->w * sc)));
+                const int dh = std::max(8, static_cast<int>(std::lround(baseSpr->h * sc)));
+                const ui::Rect dst{inner.x + (inner.w - dw) / 2, inner.y + (inner.h - dh) / 2, dw, dh};
+                drawScaledImage(canvas, *baseSpr, dst, 255, false);
+                for (const char* side : {"n", "s", "w", "e"}) {
+                    if (const ui::Image* s = getEmbeddedSprite(prefix + side)) {
+                        drawScaledImage(canvas, *s, dst, 255, false);
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    bool flipX = false;
+    const int previewRot = (isSofaId(spec.id) || isChairId(spec.id)) ? 2 : 0;
+    const std::string spriteKey = resolveFurnitureSpriteKey(spec.id, previewRot, flipX);
+    const ui::Image* spr = getTintedFurnitureSprite(spec.id, spriteKey, primaryColor, secondaryColor);
+    if (!spr || spr->w <= 0 || spr->h <= 0) return;
+
+    const float sc = std::min(static_cast<float>(inner.w) / static_cast<float>(spr->w),
+                              static_cast<float>(inner.h) / static_cast<float>(spr->h));
+    const int dw = std::max(8, static_cast<int>(std::lround(spr->w * sc)));
+    const int dh = std::max(8, static_cast<int>(std::lround(spr->h * sc)));
+    const ui::Rect dst{inner.x + (inner.w - dw) / 2, inner.y + (inner.h - dh) / 2, dw, dh};
+
+    if (spec.id == "window_city" || spec.id == "window_rain") {
+        const bool isRain = (spec.id == "window_rain");
+        const ui::Rect hole{
+            dst.x + (dst.w * 4) / std::max(1, spr->w),
+            dst.y + (dst.h * 4) / std::max(1, spr->h),
+            std::max(6, (dst.w * (spr->w - 8)) / std::max(1, spr->w)),
+            std::max(6, (dst.h * (spr->h - (isRain ? 20 : 8))) / std::max(1, spr->h))
+        };
+        if (isRain) drawRainWindowBackdrop(canvas, hole, nowSeconds, 255);
+        else drawCityWindowBackdrop(canvas, hole, nowSeconds, 255);
+    }
+    drawScaledImage(canvas, *spr, dst, 255, flipX);
+    if (isWallTvId(spec.id)) {
+        drawTvWallScreenOverlay(canvas, spec.id, dst, nowSeconds, 255);
+    } else if (spec.id == "lamp_neon") {
+        drawNeonLampRgbOverlay(canvas, dst, nowSeconds, 255);
+    }
+}
+
 void LoftRenderer::drawShopItemPreview(ui::Canvas& canvas,
                                        const ui::Fonts& fonts,
                                        ui::Rect box,
                                        const LoftMap& map,
                                        const std::string& kind,
                                        const std::string& itemId,
-                                       float nowSeconds) {
+                                       float nowSeconds,
+                                       ui::Color primaryColor,
+                                       ui::Color secondaryColor,
+                                       int previewRot) {
     if (box.w <= 0 || box.h <= 0) return;
     ClipGuard clip(canvas, box);
 
@@ -2098,12 +3038,18 @@ void LoftRenderer::drawShopItemPreview(ui::Canvas& canvas,
     else if (kind == "winDecor") previewStyle.windowDecor = itemId;
 
     const FurnitureSpec* spec = findFurnitureSpec(itemId);
-    const auto [dw, dh] = spec ? rotatedItemDims(itemId, 0) : std::pair<int, int>{1, 1};
+    const int effRot = (previewRot >= 0) ? previewRot : ((isSofaId(itemId) || isChairId(itemId)) ? 2 : 0);
+    const auto [dw, dh] = spec ? rotatedItemDims(itemId, effRot) : std::pair<int, int>{1, 1};
 
     const int maxTilesW = (itemId == "rug_blue") ? 10 : std::max(4, dw + 1);
-    const int tilePx = std::clamp(std::min(box.w / maxTilesW, box.h / 9), 26, 56);
+    const bool compactSingleTile = (spec != nullptr && dw == 1 && dh == 1 && spec->placement == PlacementType::Floor);
+    const int tilePx = compactSingleTile
+                           ? std::clamp(std::min(box.w / 4, box.h / 7), 44, 82)
+                           : std::clamp(std::min(box.w / maxTilesW, box.h / 9), 26, 56);
 
-    const int wallH = static_cast<int>(std::round(4.8f * tilePx));
+    const int wallH = compactSingleTile
+                          ? static_cast<int>(std::round(3.0f * tilePx))
+                          : static_cast<int>(std::round(4.8f * tilePx));
     drawWallRegion(canvas, box.x, box.y, box.w, tilePx, previewStyle);
     const int floorCols = (box.w + tilePx - 1) / tilePx;
     const int floorRows = std::max(1, (box.h - wallH + tilePx - 1) / tilePx);
@@ -2125,7 +3071,9 @@ void LoftRenderer::drawShopItemPreview(ui::Canvas& canvas,
     } else if (spec != nullptr) {
         PlacedItem previewItem;
         previewItem.catalogId = itemId;
-        previewItem.rot = isSofaId(itemId) ? 2 : 0;
+        previewItem.rot = effRot;
+        previewItem.primaryColor = primaryColor;
+        previewItem.secondaryColor = secondaryColor;
         previewItem.usesLeft = isWallTvId(itemId) ? 0
                              : (spec->consumable.enabled ? spec->consumable.maxUses : -1);
 
@@ -2152,6 +3100,10 @@ void LoftRenderer::drawShopItemPreview(ui::Canvas& canvas,
                 lr = rgb.r;
                 lg = rgb.g;
                 lb = rgb.b;
+            } else if (itemId == "table_neon" && secondaryColor != 0) {
+                lr = rOf(secondaryColor);
+                lg = gOf(secondaryColor);
+                lb = bOf(secondaryColor);
             }
             previewLights.push_back({sx + itemW * 0.5f,
                                      sy + itemH * 0.5f,
@@ -2189,7 +3141,8 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
     canvas.clear(ui::rgba(0x14, 0x18, 0x22));
 
     const float effZoom = std::max(0.25f, zoom);
-    const int tilePx = std::max(4, static_cast<int>(std::round(static_cast<float>(kTileSize) * effZoom)));
+    const float effTilePx = static_cast<float>(kTileSize) * effZoom;
+    const int tilePx = std::max(4, static_cast<int>(std::lround(effTilePx)));
 
     auto worldToScreenX = [&](float wx) -> int {
         return static_cast<int>(std::round((wx - cameraX) * effZoom));
@@ -2197,17 +3150,32 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
     auto worldToScreenY = [&](float wy) -> int {
         return static_cast<int>(std::round((wy - cameraY) * effZoom));
     };
+    auto tileScreenX = [&](float tx) -> int {
+        return worldToScreenX(tx * static_cast<float>(kTileSize));
+    };
+    auto tileScreenY = [&](float ty) -> int {
+        return worldToScreenY(ty * static_cast<float>(kTileSize));
+    };
 
-    const int roomX = worldToScreenX(0.0f);
-    const int roomW = map.width() * tilePx;
-    const int innerW = std::max(0, map.width() - 2) * tilePx;
-    const int wallTopY = worldToScreenY(-2.2f * static_cast<float>(kTileSize));
-    const int wallBotY = worldToScreenY(2.6f * static_cast<float>(kTileSize));
-    const int roomBotY = worldToScreenY(static_cast<float>(map.height() * kTileSize));
+    const int roomX = tileScreenX(0.0f);
+    const int innerX0 = tileScreenX(1.0f);
+    const int innerX1 = tileScreenX(static_cast<float>(map.width() - 1));
+    const int roomX1 = tileScreenX(static_cast<float>(map.width()));
+    const int innerW = std::max(0, innerX1 - innerX0);
+    const int roomW = std::max(0, roomX1 - roomX);
+    const int leftWallW = std::max(1, innerX0 - roomX);
+    const int rightWallW = std::max(1, roomX1 - innerX1);
+
+    const int wallTopY = tileScreenY(-2.2f);
+    const int wallBotY = tileScreenY(2.6f);
+    const int wallH = std::max(12, wallBotY - wallTopY);
+    const int by = tileScreenY(static_cast<float>(map.height() - 1));
+    const int roomBotY = tileScreenY(static_cast<float>(map.height()));
+    const int botWallH = std::max(1, roomBotY - by);
     const int outerPad = std::max(4, tilePx / 5);
 
     const int rimThick = std::max(4, tilePx / 3);
-    const int frameX = roomX + tilePx - rimThick;
+    const int frameX = innerX0 - rimThick;
     const int frameW = innerW + rimThick * 2;
     const int topRimH = rimThick;
 
@@ -2220,10 +3188,14 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
                     ui::rgba(0x2a, 0x31, 0x40), 2);
 
     // Architectural Back Wall (-2.2 .. 2.6 tiles) & Warm Wood Interior Floor (2.6 .. height-1)
-    drawWallRegion(canvas, roomX + tilePx, wallTopY, innerW, tilePx, activeStyle);
+    const float innerX0f = (1.0f * static_cast<float>(kTileSize) - cameraX) * effZoom;
+    const float wallBotYf = (2.6f * static_cast<float>(kTileSize) - cameraY) * effZoom;
+    drawWallRegionScaled(canvas, innerX0f, wallTopY, innerW, wallH, effTilePx, activeStyle);
     const int floorRows = std::max(1, map.height() - 3);
+    const int floorDrawH = std::max(1, by - wallBotY);
     if (map.width() > 2) {
-        drawFloorRegion(canvas, roomX + tilePx, wallBotY, map.width() - 2, floorRows, tilePx, activeStyle);
+        drawFloorRegionScaled(canvas, innerX0f, wallBotYf, map.width() - 2, floorRows,
+                              effTilePx, innerW, floorDrawH, activeStyle);
     }
 
     // Side & bottom cutaway wall rims matching LoftMap colliders (tx==0, tx==width-1, ty==height-1)
@@ -2231,35 +3203,36 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
     const ui::Color wallEdge = ui::rgba(0x14, 0x18, 0x22);
     const ui::Color wallLip = ui::rgba(0x47, 0x52, 0x66);
     // Left wall (tx==0)
-    canvas.fillRect({roomX, wallTopY, tilePx, roomBotY - wallTopY}, wallEdge);
-    canvas.fillRect({roomX + tilePx - rimThick, wallTopY, rimThick, roomBotY - wallTopY}, wallTrim);
-    canvas.fillRect({roomX + tilePx - 1, wallTopY, 1, roomBotY - wallTopY}, wallLip);
+    canvas.fillRect({roomX, wallTopY, leftWallW, roomBotY - wallTopY}, wallEdge);
+    canvas.fillRect({innerX0 - rimThick, wallTopY, rimThick, roomBotY - wallTopY}, wallTrim);
+    canvas.fillRect({innerX0 - 1, wallTopY, 1, roomBotY - wallTopY}, wallLip);
     // Right wall (tx==width-1)
     if (map.width() > 1) {
-        const int rx = roomX + (map.width() - 1) * tilePx;
-        canvas.fillRect({rx, wallTopY, tilePx, roomBotY - wallTopY}, wallEdge);
+        const int rx = innerX1;
+        canvas.fillRect({rx, wallTopY, rightWallW, roomBotY - wallTopY}, wallEdge);
         canvas.fillRect({rx, wallTopY, rimThick, roomBotY - wallTopY}, wallTrim);
         canvas.fillRect({rx, wallTopY, 1, roomBotY - wallTopY}, wallLip);
     }
     // Bottom cutaway wall (ty==height-1) with recessed central doorway corridor (tx=11..13)
     if (map.height() > 1) {
-        const int by = roomBotY - tilePx;
-        canvas.fillRect({roomX, by, roomW, tilePx}, wallEdge);
-        canvas.fillRect({roomX + tilePx - rimThick, by, innerW + rimThick * 2, rimThick}, wallTrim);
-        canvas.fillRect({roomX + tilePx, by, innerW, 2}, wallLip);
+        canvas.fillRect({roomX, by, roomW, botWallH}, wallEdge);
+        canvas.fillRect({innerX0 - rimThick, by, innerW + rimThick * 2, rimThick}, wallTrim);
+        canvas.fillRect({innerX0, by, innerW, 2}, wallLip);
 
         // Recessed exit corridor at tx = 11..13 (3 tiles wide) matching v9
         if (map.width() >= 15) {
-            const int doorX = roomX + 11 * tilePx;
-            const int doorW = 3 * tilePx;
-            const int corrH = tilePx + outerPad;
+            const int doorX = tileScreenX(11.0f);
+            const int doorX1 = tileScreenX(14.0f);
+            const int doorW = std::max(1, doorX1 - doorX);
+            const int corrH = botWallH + outerPad;
             const int jambW = std::max(4, tilePx / 5);
 
             // Cutaway frame & outer jamb notches
             canvas.fillRect({doorX - jambW - 2, by - 2, doorW + jambW * 2 + 4, corrH + 2}, wallEdge, 2);
             {
                 ClipGuard corrClip(canvas, {doorX, by, doorW, corrH});
-                drawFloorRegion(canvas, roomX + tilePx, by, map.width() - 2, 2, tilePx, activeStyle);
+                drawFloorRegionScaled(canvas, innerX0f, static_cast<float>(by), map.width() - 2, 2,
+                                      effTilePx, innerW, corrH, activeStyle);
                 // Progressive smooth corridor shadow fading into exterior dark (#141822)
                 for (int y = by; y < by + corrH; ++y) {
                     const float t = static_cast<float>(y - by) / static_cast<float>(std::max(1, corrH - 1));
@@ -2278,8 +3251,8 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
 
             // Subtle cream downward exit chevron centered cleanly inside doorway tile above HUD bar
             const float chevCx = static_cast<float>(doorX) + static_cast<float>(doorW) * 0.5f;
-            const float chevCy = static_cast<float>(by) + static_cast<float>(tilePx) * 0.34f;
-            const float cs = std::max(5.0f, static_cast<float>(tilePx) * 0.19f);
+            const float chevCy = static_cast<float>(by) + effTilePx * 0.34f;
+            const float cs = std::max(5.0f, effTilePx * 0.19f);
             const ui::Color chevShadow = ui::rgba(0x14, 0x18, 0x22, 215);
             const ui::Color chevCol = ui::rgba(241, 245, 249, 228);
             canvas.line(chevCx - cs, chevCy - cs * 0.45f + 1.5f, chevCx, chevCy + cs * 0.45f + 1.5f, 2.5f, chevShadow);
@@ -2292,15 +3265,15 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
     // Placement grid overlay (Design / Inventory carry mode)
     if (showGrid && map.width() > 2 && map.height() > 4) {
         const ui::Color gridCol = ui::rgba(255, 255, 255, 34);
-        const int floorX = roomX + tilePx;
-        const int floorY = worldToScreenY(3.0f * static_cast<float>(kTileSize));
-        const int floorH = (map.height() - 4) * tilePx;
+        const int floorX = innerX0;
+        const int floorY = tileScreenY(3.0f);
+        const int floorH = std::max(0, by - floorY);
         for (int tx = 1; tx <= map.width() - 1; ++tx) {
-            const int gx = roomX + tx * tilePx;
+            const int gx = tileScreenX(static_cast<float>(tx));
             if (gx >= 0 && gx < canvas.width()) canvas.fillRect({gx, floorY, 1, floorH}, gridCol);
         }
         for (int ty = 3; ty <= map.height() - 1; ++ty) {
-            const int gy = worldToScreenY(static_cast<float>(ty * kTileSize));
+            const int gy = tileScreenY(static_cast<float>(ty));
             if (gy >= 0 && gy < canvas.height()) canvas.fillRect({floorX, gy, innerW, 1}, gridCol);
         }
     }
@@ -2358,13 +3331,14 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
     // Layer 2: Unified Y-Sorted Render List (furniture + onSurface items + player avatar)
     struct RenderEntry {
         float sortY = 0.0f;
-        int subLayer = 0; // -1 = sitting behind sofa_back, 0 = furniture/standing avatar, 1 = onSurface item, 2 = sitting front
+        int subLayer = 0; // -1 = sitting behind sofa_back, 0 = furniture/standing avatar, 1 = onSurface item, 2 = sitting front, 3 = seated hand+drink above adjacent table
         bool isAvatar = false;
+        bool isDeferredHeldOverlay = false;
         const PlacedItem* item = nullptr;
     };
 
     std::vector<RenderEntry> drawList;
-    drawList.reserve(items.size() + 1);
+    drawList.reserve(items.size() + 2);
 
     for (const PlacedItem& it : items) {
         const FurnitureSpec* spec = findFurnitureSpec(it.catalogId);
@@ -2381,25 +3355,64 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
                 const auto dims = rotatedItemDims(it.catalogId, it.rot);
                 parentSortY = static_cast<float>((it.ty + dims.second) * kTileSize);
             }
-            drawList.push_back({parentSortY, 1, false, &it});
+            drawList.push_back({parentSortY, 1, false, false, &it});
         } else {
             const auto dims = rotatedItemDims(it.catalogId, it.rot);
-            const float sortY = static_cast<float>((it.ty + dims.second) * kTileSize);
-            drawList.push_back({sortY, 0, false, &it});
+            float sortY = static_cast<float>((it.ty + dims.second) * kTileSize);
+            if (isSingleSeatId(it.catalogId)) {
+                const StoolTuckTiles tuck = computeStoolTuckTiles(it, map);
+                sortY = (static_cast<float>(it.ty + dims.second) + tuck.dy) * static_cast<float>(kTileSize);
+            }
+            drawList.push_back({sortY, 0, false, false, &it});
         }
     }
 
     float avatarSortY = player.y() + 4.0f;
     int avatarSubLayer = 0;
+    const PlacedItem* seatItem = player.isSitting() ? map.findPlacedByUid(player.sittingOnUid()) : nullptr;
+    const bool sittingOnSingleSeat = seatItem && isSingleSeatId(seatItem->catalogId);
     if (player.isSitting()) {
-        // When facing Up on sofa_back (rot == 0), draw avatar behind backrest so head/shoulders peek cleanly above
-        avatarSubLayer = (player.facing() == Facing::Up) ? -1 : 2;
-        if (const PlacedItem* sofa = map.findPlacedByUid(player.sittingOnUid())) {
-            const auto sdims = rotatedItemDims(sofa->catalogId, sofa->rot);
-            avatarSortY = static_cast<float>((sofa->ty + sdims.second) * kTileSize);
+        // When facing Up on sofa_back or a backrest chair (rot == 0), draw avatar behind backrest (subLayer = -1)
+        // so the backrest naturally sits in front of the avatar's back while head/shoulders peek above;
+        // on backrest-less stools (or front/side views), draw avatar in front (subLayer = 2).
+        const bool behindBackrest = seatItem &&
+                                    (isSofaId(seatItem->catalogId) || isChairId(seatItem->catalogId)) &&
+                                    (player.facing() == Facing::Up);
+        avatarSubLayer = behindBackrest ? -1 : 2;
+        if (seatItem) {
+            const auto sdims = rotatedItemDims(seatItem->catalogId, seatItem->rot);
+            float seatSortY = static_cast<float>((seatItem->ty + sdims.second) * kTileSize);
+            if (sittingOnSingleSeat) {
+                const StoolTuckTiles tuck = computeStoolTuckTiles(*seatItem, map);
+                seatSortY = (static_cast<float>(seatItem->ty + sdims.second) + tuck.dy) * static_cast<float>(kTileSize);
+            }
+            avatarSortY = seatSortY;
         }
     }
-    drawList.push_back({avatarSortY, avatarSubLayer, true, nullptr});
+    drawList.push_back({avatarSortY, avatarSubLayer, true, false, nullptr});
+
+    // When seated behind/beside a table or counter whose sortY > avatarSortY (North, West, or East seats),
+    // keep legs naturally tucked UNDER the table while drawing the holding/eating hand + drink/food OVER the table!
+    float deferHeldSortY = -1.0f;
+    if (player.isSitting() && seatItem && player.heldConsumable().active() && player.facing() != Facing::Up) {
+        const auto sdims = rotatedItemDims(seatItem->catalogId, seatItem->rot);
+        for (const PlacedItem& cand : items) {
+            if (cand.onSurface) continue;
+            const FurnitureSpec* cs = findFurnitureSpec(cand.catalogId);
+            if (!cs || !cs->isSurface) continue;
+            const auto cdims = rotatedItemDims(cand.catalogId, cand.rot);
+            const bool nearX = (seatItem->tx <= cand.tx + cdims.first) && (seatItem->tx + sdims.first >= cand.tx);
+            const bool nearY = (seatItem->ty <= cand.ty + cdims.second) && (seatItem->ty + sdims.second >= cand.ty);
+            if (!nearX || !nearY) continue;
+            const float candSortY = static_cast<float>((cand.ty + cdims.second) * kTileSize);
+            if (candSortY > avatarSortY) {
+                deferHeldSortY = std::max(deferHeldSortY, candSortY);
+            }
+        }
+    }
+    if (deferHeldSortY > 0.0f) {
+        drawList.push_back({deferHeldSortY, 3, false, true, nullptr});
+    }
 
     std::stable_sort(drawList.begin(), drawList.end(), [](const RenderEntry& a, const RenderEntry& b) {
         if (std::abs(a.sortY - b.sortY) > 0.001f) {
@@ -2414,8 +3427,37 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
         return false;
     });
 
-    const int avScreenX = worldToScreenX(player.x());
-    const int avScreenY = worldToScreenY(player.y());
+    int avScreenX = worldToScreenX(player.x());
+    int avScreenY = worldToScreenY(player.y());
+    const ui::Image* seatFgSpr = nullptr;
+    ui::Rect seatFgRect{};
+    bool seatFgFlip = false;
+    if (sittingOnSingleSeat) {
+        bool seatFlip = false;
+        const std::string seatKey = resolveFurnitureSpriteKey(seatItem->catalogId, seatItem->rot, seatFlip);
+        const ui::Image* sSpr = getEmbeddedSprite(seatKey);
+        const int sw = sSpr ? sSpr->w : 56;
+        const int sh = sSpr ? sSpr->h : 72;
+        const ui::Rect sRect = computeStoolDrawRect(
+            *seatItem, map,
+            worldToScreenX(static_cast<float>(seatItem->tx * kTileSize)),
+            worldToScreenY(static_cast<float>(seatItem->ty * kTileSize)),
+            tilePx, sw, sh);
+        avScreenX = sRect.x + sRect.w / 2 +
+                    static_cast<int>(std::round(chairSeatShiftXWorldPx(seatItem->catalogId, player.facing()) * effZoom));
+        avScreenY = (sRect.y + sRect.h) -
+                    static_cast<int>(std::round(stoolSeatLiftWorldPx(seatItem->catalogId, player.facing()) * effZoom));
+        // Optional foreground armrest overlay (<spriteKey>_fg) drawn OVER the seated avatar when avatar is in front
+        if (avatarSubLayer >= 0) {
+            const ui::Image* fgSpr = getTintedFurnitureSprite(
+                seatItem->catalogId, seatKey + "_fg", seatItem->primaryColor, seatItem->secondaryColor);
+            if (fgSpr && fgSpr->w > 0 && fgSpr->h > 0) {
+                seatFgSpr = fgSpr;
+                seatFgRect = sRect;
+                seatFgFlip = seatFlip;
+            }
+        }
+    }
     const int avHeadTopY = avScreenY - static_cast<int>(std::round(74.0f * effZoom));
 
     // Pre-collect active lights BEFORE drawing furniture so dynamic directional shadows & lighting share exact sources
@@ -2458,6 +3500,10 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
                 lb = rgb.b;
                 rad = static_cast<float>(spec->light.radiusPx) * effZoom * 1.15f; // Tighter, focused neon pool
                 intens = 1.65f; // Much higher vivid intensity right around the RGB column
+            } else if (it.catalogId == "table_neon" && it.secondaryColor != 0) {
+                lr = rOf(it.secondaryColor);
+                lg = gOf(it.secondaryColor);
+                lb = bOf(it.secondaryColor);
             }
             lights.push_back({lx, ly, rad, lr, lg, lb, intens});
             shadowLights.push_back({lx, ly, rad * 1.15f, intens});
@@ -2477,17 +3523,39 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
     for (const RenderEntry& e : drawList) {
         if (e.isAvatar) {
             const HeldConsumable* held = player.heldConsumable().active() ? &player.heldConsumable() : nullptr;
-            drawModularAvatar(canvas, &fonts,
-                              avScreenX,
-                              avScreenY,
-                              effZoom,
-                              activeAvatarCfg,
-                              player.facing(),
-                              player.animPhase(),
-                              player.isMoving(),
-                              player.isSitting(),
-                              held,
-                              player.activeEmote());
+            drawModularAvatarCore(canvas, &fonts,
+                                  avScreenX,
+                                  avScreenY,
+                                  effZoom,
+                                  activeAvatarCfg,
+                                  player.facing(),
+                                  player.animPhase(),
+                                  player.isMoving(),
+                                  player.isSitting(),
+                                  held,
+                                  player.activeEmote(),
+                                  sittingOnSingleSeat,
+                                  deferHeldSortY > 0.0f,
+                                  false);
+            if (seatFgSpr) {
+                drawScaledImage(canvas, *seatFgSpr, seatFgRect, 255, seatFgFlip);
+            }
+        } else if (e.isDeferredHeldOverlay) {
+            const HeldConsumable* held = player.heldConsumable().active() ? &player.heldConsumable() : nullptr;
+            drawModularAvatarCore(canvas, &fonts,
+                                  avScreenX,
+                                  avScreenY,
+                                  effZoom,
+                                  activeAvatarCfg,
+                                  player.facing(),
+                                  player.animPhase(),
+                                  player.isMoving(),
+                                  player.isSitting(),
+                                  held,
+                                  "",
+                                  sittingOnSingleSeat,
+                                  false,
+                                  true);
         } else if (e.item) {
             uint8_t sides = 0;
             if (activeTableSides && isCardGameId(e.item->catalogId) && !e.item->parentUid.empty()) {
@@ -2506,9 +3574,10 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
     // Foreground cutaway front wall cap (ty == height-1, excluding central doorway tx=11..13)
     // Occludes the lower edge of any furniture tucked into the hidden bottom wall row for true 2.5D RPG layering
     if (map.height() > 1 && map.width() >= 15) {
-        const int by = roomBotY - tilePx;
-        const int doorX = roomX + 11 * tilePx;
-        const int doorW = 3 * tilePx;
+        const int doorX = tileScreenX(11.0f);
+        const int doorX1 = tileScreenX(14.0f);
+        const int doorW = std::max(1, doorX1 - doorX);
+        const int capH = botWallH + outerPad;
         const int jambW = std::max(4, tilePx / 5);
         const int leftCapX = frameX;
         const int leftCapW = std::max(0, (doorX - jambW) - leftCapX);
@@ -2516,20 +3585,20 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
         const int rightCapW = std::max(0, (frameX + frameW) - rightCapX);
 
         if (leftCapW > 0) {
-            canvas.fillRect({leftCapX, by, leftCapW, tilePx + outerPad}, wallEdge);
+            canvas.fillRect({leftCapX, by, leftCapW, capH}, wallEdge);
             canvas.fillRect({leftCapX, by, leftCapW, rimThick}, wallTrim);
-            canvas.fillRect({roomX + tilePx, by, std::max(0, (doorX - jambW) - (roomX + tilePx)), 2}, wallLip);
+            canvas.fillRect({innerX0, by, std::max(0, (doorX - jambW) - innerX0), 2}, wallLip);
         }
         if (rightCapW > 0) {
-            canvas.fillRect({rightCapX, by, rightCapW, tilePx + outerPad}, wallEdge);
+            canvas.fillRect({rightCapX, by, rightCapW, capH}, wallEdge);
             canvas.fillRect({rightCapX, by, rightCapW, rimThick}, wallTrim);
-            canvas.fillRect({rightCapX, by, std::max(0, (roomX + (map.width() - 1) * tilePx) - rightCapX), 2}, wallLip);
+            canvas.fillRect({rightCapX, by, std::max(0, innerX1 - rightCapX), 2}, wallLip);
         }
         // Redraw doorway side jambs in foreground so tucked plants/furniture never bleed over the doorway edges
-        canvas.fillRect({doorX - jambW, by, jambW, tilePx + outerPad}, wallTrim);
-        canvas.fillRect({doorX - 1, by, 1, tilePx + outerPad}, wallLip);
-        canvas.fillRect({doorX + doorW, by, jambW, tilePx + outerPad}, wallTrim);
-        canvas.fillRect({doorX + doorW, by, 1, tilePx + outerPad}, wallLip);
+        canvas.fillRect({doorX - jambW, by, jambW, capH}, wallTrim);
+        canvas.fillRect({doorX - 1, by, 1, capH}, wallLip);
+        canvas.fillRect({doorX + doorW, by, jambW, capH}, wallTrim);
+        canvas.fillRect({doorX + doorW, by, 1, capH}, wallLip);
     }
 
     // Ghost placement preview
@@ -2540,9 +3609,13 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
         ghostItem.ty = ghost.ty;
         ghostItem.rot = ghost.rot;
         ghostItem.onSurface = ghost.onSurface;
+        ghostItem.primaryColor = ghost.primaryColor;
+        ghostItem.secondaryColor = ghost.secondaryColor;
         const FurnitureSpec* gSpec = findFurnitureSpec(ghost.catalogId);
         if (gSpec && gSpec->consumable.enabled) {
-            ghostItem.usesLeft = gSpec->consumable.maxUses;
+            ghostItem.usesLeft = (ghost.usesLeft >= 0)
+                                     ? std::min(ghost.usesLeft, gSpec->consumable.maxUses)
+                                     : gSpec->consumable.maxUses;
         }
 
         const auto gdims = rotatedItemDims(ghost.catalogId, ghost.rot);

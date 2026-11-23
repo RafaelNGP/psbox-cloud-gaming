@@ -144,6 +144,16 @@ void keyboardToPad(const std::vector<uint8_t>& held, ControllerState& pad) {
     if (down({0x22})) pad.rightStickY = 1.0f;   // page down
 }
 
+void extractWasdStick(std::vector<uint8_t>& held, float& outX, float& outY) {
+    auto has = [&](uint8_t vk) { return std::find(held.begin(), held.end(), vk) != held.end(); };
+    outX = (has('D') ? 1.0f : 0.0f) - (has('A') ? 1.0f : 0.0f);
+    outY = (has('S') ? 1.0f : 0.0f) - (has('W') ? 1.0f : 0.0f);
+    held.erase(std::remove_if(held.begin(), held.end(), [](uint8_t vk) {
+                   return vk == 'W' || vk == 'A' || vk == 'S' || vk == 'D';
+               }),
+               held.end());
+}
+
 bool touchpadAsMouse(const ControllerState& pad, uint64_t nowMs, TouchpadMouse& s, KbmInput& io) {
     // Full sweep across the touchpad = 960 x 540 counts (1920 x 1080 in the stream).
     constexpr float kScaleX = 960.0f, kScaleY = 540.0f, kWheelScale = 8.0f, kMoveThresh = 0.025f;

@@ -210,6 +210,10 @@ void setSuspended(bool suspended) {
     if (!suspended) heartbeat();
 }
 
+bool isSuspended() {
+    return g_suspended.load(std::memory_order_relaxed);
+}
+
 void startWatchdog(uint32_t stallMs) {
     heartbeat();
     std::thread([stallMs] {

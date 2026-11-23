@@ -34,6 +34,30 @@ struct Card {
     std::string label() const;
 };
 
+enum class UnoTurnAction {
+    None = 0,
+    PlayCard,      // Played a card directly from hand
+    DrawAndPlay,   // Drew 1 card from deck and immediately played it
+    DrawAndPass,   // Drew 1 card from deck (unplayable) and passed turn
+    PassNoCards    // Deck & discard exhausted; passed turn
+};
+
+struct UnoTurnEvent {
+    bool valid = false;
+    int actingPlayer = -1;       // 0..numPlayers-1
+    UnoTurnAction action = UnoTurnAction::None;
+    Card card{};                 // Played card (PlayCard/DrawAndPlay) or drawn card (DrawAndPass)
+    CardColor chosenWildColor = CardColor::Red;
+    CardColor activeColorAfter = CardColor::Red;
+    int nextPlayer = 0;          // Next seat when !gameOver, else -1
+    int affectedPlayer = -1;     // Victim of Skip, +2, +4, or 2-player Reverse
+    int drawPenaltyCount = 0;    // Actual cards drawn by affectedPlayer (0, 2, or 4)
+    bool reversed = false;       // True when Reverse card played
+    bool skipped = false;        // True when Skip / +2 / +4 / 2p Reverse skipped affectedPlayer
+    bool gameOver = false;
+    int winner = -1;
+};
+
 class UnoEngine {
 public:
     explicit UnoEngine(uint32_t seed = 0x50534258u);
@@ -41,7 +65,9 @@ public:
     void startNewGame(int numPlayers = 4);
     bool canPlayCard(int playerIndex, int cardHandIndex) const;
     bool playCard(int playerIndex, int cardHandIndex, CardColor chosenWildColor = CardColor::Red);
+    bool playCard(int playerIndex, int cardHandIndex, CardColor chosenWildColor, UnoTurnEvent* outEvent);
     void drawCard(int playerIndex);
+    void drawCard(int playerIndex, UnoTurnEvent* outEvent);
 
     int numPlayers() const { return numPlayers_; }
     int currentPlayer() const { return currentPlayer_; }
@@ -53,13 +79,17 @@ public:
     Card topCard() const { return topCard_; }
     CardColor activeColor() const { return activeColor_; }
     const std::string& statusMessage() const { return statusMessage_; }
+    const UnoTurnEvent& lastEvent() const { return lastEvent_; }
 
     // Executes 1 bot turn if currentPlayer() > 0 and game is not over
     bool stepBotTurn();
+    bool stepBotTurn(UnoTurnEvent& outEvent);
     // Advances all pending bot turns until it's Player 0's turn or game over
     void updateBots();
 
 private:
+    bool playCardInternal(int playerIndex, int cardHandIndex, CardColor chosenWildColor,
+                          bool drewBeforePlay, UnoTurnEvent* outEvent);
     void buildAndShuffleDeck();
     Card drawFromDeck();
     void advanceTurn(int steps = 1);
@@ -77,6 +107,7 @@ private:
     Card topCard_;
     CardColor activeColor_ = CardColor::Red;
     std::string statusMessage_;
+    UnoTurnEvent lastEvent_{};
 };
 
 } // namespace xc::loft::cards

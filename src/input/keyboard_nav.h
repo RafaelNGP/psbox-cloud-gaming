@@ -58,6 +58,10 @@ void mergePads(ControllerState& pad, const ControllerState& extra);
 // controller's own input stays.
 void keyboardToPad(const std::vector<uint8_t>& held, ControllerState& pad);
 
+// Extracts WASD movement axes (-1..1) from `held` and strips 'W'/'A'/'S'/'D' from `held`
+// so WASD walks independently of Arrow keys (e.g. Loft Mode::Inventory).
+void extractWasdStick(std::vector<uint8_t>& held, float& outX, float& outY);
+
 // The DualSense's touchpad as a mouse in games that take native mouse and
 // keyboard: one finger moves the cursor and a light tap clicks left; two
 // fingers scroll vertically and a light tap clicks right; clicking the pad

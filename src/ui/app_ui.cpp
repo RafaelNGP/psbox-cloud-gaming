@@ -4,6 +4,7 @@
 #include <cstdint>
 #include "ui/app_ui_internal.h"
 #include "ui/components/gyro_wheel_dialog.h"
+#include "loft/loft_map.h"
 #include "loft/loft_screen.h"
 
 namespace xc::ui {
@@ -121,16 +122,20 @@ AppUi::~AppUi() = default;
 
 void AppUi::showSplash(const std::string& status) {
     std::lock_guard<std::mutex> lock(mutex_);
+    leaveLoftIfOpenLocked();
     screen_ = Screen::Splash;
     status_ = status;
+    activeLastTickMs_ = 0;
     dirty_ = true;
 }
 
 void AppUi::showSignIn(const std::string& code, const std::string& url) {
     std::lock_guard<std::mutex> lock(mutex_);
+    leaveLoftIfOpenLocked();
     screen_ = Screen::SignIn;
     code_ = code;
     codeUrl_ = url;
+    activeLastTickMs_ = 0;
     dirty_ = true;
 }
 
@@ -944,6 +949,7 @@ const GameTile* AppUi::libraryTile(int index) const {
 
 void AppUi::showFilteredSearch(Tab tab, bool cheapest, int mode, const std::string& genre, int language, int openList) {
     std::lock_guard<std::mutex> lock(mutex_);
+    leaveLoftIfOpenLocked();
     screen_ = Screen::Home;
     tab_ = tab;
     searching_ = true;
@@ -1026,18 +1032,249 @@ void AppUi::openLoft(const std::string& profilePath) {
     openLoftLocked(profilePath);
 }
 
-void AppUi::openLoftLocked(const std::string& profilePath) {
-    if (!loft_) loft_ = std::make_unique<xc::loft::LoftScreen>(fonts_);
-    std::string path = profilePath;
-    if (path.empty() && !platform::dataDir().empty()) {
-        path = platform::dataDir() + "/loft_profile.json";
+std::string AppUi::resolvedLoftProfilePathLocked() const {
+    if (!loftProfilePathOverride_.empty()) return loftProfilePathOverride_;
+    if (platform::dataDir().empty()) return "";
+    return platform::dataDir() + "/loft_profile.json";
+}
+
+std::string AppUi::activeUsageLabelLocked() const {
+    switch (screen_) {
+    case Screen::Streaming: return "Streaming";
+    case Screen::Loft:
+        if (loft_ && loft_->mode() == xc::loft::LoftScreen::Mode::UnoGame) return "Loft (UNO)";
+        if (loft_ && loft_->mode() == xc::loft::LoftScreen::Mode::PokerGame) return "Loft (Poker)";
+        if (loft_ && loft_->mode() == xc::loft::LoftScreen::Mode::MiniConsoleMenu) return "Loft (Minigames)";
+        return "Loft";
+    case Screen::Home:
+    case Screen::Details:
+    case Screen::Settings:
+    case Screen::Launching:
+        return "Menus";
+    default:
+        return "PSBox";
     }
+}
+
+bool AppUi::isActiveUsageScreen(Screen s) {
+    switch (s) {
+    case Screen::Home:
+    case Screen::Details:
+    case Screen::Settings:
+    case Screen::Launching:
+    case Screen::Streaming:
+    case Screen::Loft:
+        return true;
+    case Screen::Splash:
+    case Screen::SignIn:
+    case Screen::Error:
+    case Screen::Updating:
+        return false;
+    }
+    return false;
+}
+
+int AppUi::recordActiveUsageMsLocked(uint64_t elapsedMs) {
+    activeAccumMs_ += elapsedMs;
+    const uint64_t sec64 = activeAccumMs_ / 1000;
+    activeAccumMs_ %= 1000;
+    if (sec64 == 0) return 0;
+
+    const int wholeSec = static_cast<int>(std::min<uint64_t>(sec64, static_cast<uint64_t>(std::numeric_limits<int>::max())));
+    const std::string label = activeUsageLabelLocked();
+
+    if (loft_ && loft_->isOpened()) {
+        int earnedGold = 0;
+        loft_->map().recordActiveUsageSeconds(wholeSec, label, &earnedGold);
+        if (earnedGold > 0) {
+            loft_->saveProfile();
+            activeBasePlaySeconds_ = loft_->map().wallet().totalPlaySeconds;
+            activeProfileBaseLoaded_ = true;
+            dirty_ = true;
+        }
+        return earnedGold;
+    }
+
+    const std::string path = resolvedLoftProfilePathLocked();
+    pendingActiveSeconds_ += wholeSec;
+    pendingActivityLabel_ = label;
+    if (path.empty()) return 0;
+
+    if (!activeProfileBaseLoaded_) {
+        xc::loft::LoftMap probe;
+        activeBasePlaySeconds_ = probe.loadFromFile(path) ? probe.wallet().totalPlaySeconds : 0;
+        activeProfileBaseLoaded_ = true;
+    }
+
+    const int prevMin = activeBasePlaySeconds_ / 60;
+    const int nextMin = (activeBasePlaySeconds_ + pendingActiveSeconds_) / 60;
+    if (nextMin > prevMin) {
+        xc::loft::LoftMap diskMap;
+        if (!diskMap.loadFromFile(path)) {
+            diskMap.resetDefault();
+            if (!gamertag_.empty()) diskMap.wallet().gamertag = gamertag_;
+        }
+        int earnedGold = 0;
+        diskMap.recordActiveUsageSeconds(pendingActiveSeconds_, label, &earnedGold);
+        diskMap.saveToFile(path);
+        activeBasePlaySeconds_ = diskMap.wallet().totalPlaySeconds;
+        activeProfileBaseLoaded_ = true;
+        pendingActiveSeconds_ = 0;
+        pendingActivityLabel_.clear();
+        if (earnedGold > 0) dirty_ = true;
+        return earnedGold;
+    }
+    return 0;
+}
+
+void AppUi::flushActiveUsageLocked() {
+    activeLastTickMs_ = 0;
+    if (loft_ && loft_->isOpened()) {
+        loft_->saveProfile();
+        activeBasePlaySeconds_ = loft_->map().wallet().totalPlaySeconds;
+        activeProfileBaseLoaded_ = true;
+        return;
+    }
+    if (pendingActiveSeconds_ <= 0) return;
+    const std::string path = resolvedLoftProfilePathLocked();
+    if (path.empty()) return;
+
+    xc::loft::LoftMap diskMap;
+    if (!diskMap.loadFromFile(path)) {
+        diskMap.resetDefault();
+        if (!gamertag_.empty()) diskMap.wallet().gamertag = gamertag_;
+    }
+    diskMap.recordActiveUsageSeconds(
+        pendingActiveSeconds_,
+        pendingActivityLabel_.empty() ? std::string("Menus") : pendingActivityLabel_,
+        nullptr);
+    diskMap.saveToFile(path);
+    activeBasePlaySeconds_ = diskMap.wallet().totalPlaySeconds;
+    activeProfileBaseLoaded_ = true;
+    pendingActiveSeconds_ = 0;
+    pendingActivityLabel_.clear();
+}
+
+int AppUi::stepActiveUsage(uint64_t nowMs, bool hasFocus, bool suspended, uint64_t restThresholdMs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!hasFocus || suspended || !isActiveUsageScreen(screen_) || nowMs == 0) {
+        activeLastTickMs_ = 0;
+        return 0;
+    }
+    if (activeLastTickMs_ == 0 || nowMs <= activeLastTickMs_) {
+        activeLastTickMs_ = nowMs;
+        return 0;
+    }
+    uint64_t deltaMs = nowMs - activeLastTickMs_;
+    activeLastTickMs_ = nowMs;
+    if (restThresholdMs > 0 && deltaMs > restThresholdMs) {
+        return 0;
+    }
+    if (deltaMs > 1000) {
+        deltaMs = 1000;
+    }
+    return recordActiveUsageMsLocked(deltaMs);
+}
+
+int AppUi::recordActiveUsageMs(uint64_t elapsedMs, bool hasFocus, bool suspended) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!hasFocus || suspended || !isActiveUsageScreen(screen_) || elapsedMs == 0) {
+        activeLastTickMs_ = 0;
+        return 0;
+    }
+    return recordActiveUsageMsLocked(elapsedMs);
+}
+
+void AppUi::resetActiveUsageAnchor() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    activeLastTickMs_ = 0;
+}
+
+void AppUi::flushActiveUsage() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    flushActiveUsageLocked();
+}
+
+void AppUi::setLoftProfilePath(const std::string& profilePath) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    loftProfilePathOverride_ = profilePath;
+    activeBasePlaySeconds_ = 0;
+    activeProfileBaseLoaded_ = false;
+    pendingActiveSeconds_ = 0;
+    pendingActivityLabel_.clear();
+    activeAccumMs_ = 0;
+    activeLastTickMs_ = 0;
+}
+
+std::string AppUi::loftProfilePath() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return resolvedLoftProfilePathLocked();
+}
+
+int AppUi::activeUsageTotalSeconds() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (loft_ && loft_->isOpened()) {
+        return loft_->map().wallet().totalPlaySeconds;
+    }
+    int baseSec = activeBasePlaySeconds_;
+    if (!activeProfileBaseLoaded_) {
+        const std::string path = resolvedLoftProfilePathLocked();
+        if (!path.empty()) {
+            xc::loft::LoftMap probe;
+            if (probe.loadFromFile(path)) baseSec = probe.wallet().totalPlaySeconds;
+        }
+    }
+    return baseSec + pendingActiveSeconds_;
+}
+
+int AppUi::activeUsageGold() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (loft_ && loft_->isOpened()) {
+        return loft_->map().wallet().gold;
+    }
+    const std::string path = resolvedLoftProfilePathLocked();
+    if (!path.empty()) {
+        xc::loft::LoftMap probe;
+        if (probe.loadFromFile(path)) return probe.wallet().gold;
+    }
+    return xc::loft::LoftWallet{}.gold;
+}
+
+void AppUi::openLoftLocked(const std::string& profilePath) {
+    leaveLoftIfOpenLocked();
+    if (!loft_) loft_ = std::make_unique<xc::loft::LoftScreen>(fonts_);
+    const std::string path = !profilePath.empty() ? profilePath : resolvedLoftProfilePathLocked();
     loft_->open(path, gamertag_.empty() ? std::string("Player") : gamertag_);
+    if (pendingActiveSeconds_ > 0) {
+        int earned = 0;
+        loft_->map().recordActiveUsageSeconds(
+            pendingActiveSeconds_,
+            pendingActivityLabel_.empty() ? std::string("Menus") : pendingActivityLabel_,
+            &earned);
+        pendingActiveSeconds_ = 0;
+        pendingActivityLabel_.clear();
+        if (earned > 0) {
+            loft_->saveProfile();
+        }
+    }
+    activeBasePlaySeconds_ = loft_->map().wallet().totalPlaySeconds;
+    activeProfileBaseLoaded_ = true;
     searching_ = false;
     searchOnKeys_ = false;
     filterList_ = -1;
     screen_ = Screen::Loft;
     dirty_ = true;
+}
+
+void AppUi::leaveLoftIfOpenLocked() {
+    if (loft_ && loft_->isOpened()) {
+        loft_->saveProfile();
+        loft_->close();
+        activeBasePlaySeconds_ = loft_->map().wallet().totalPlaySeconds;
+        activeProfileBaseLoaded_ = true;
+        pendingActiveSeconds_ = 0;
+        pendingActivityLabel_.clear();
+    }
 }
 
 void AppUi::closeLoft() {
@@ -1046,10 +1283,7 @@ void AppUi::closeLoft() {
 }
 
 void AppUi::closeLoftLocked() {
-    if (loft_) {
-        loft_->saveProfile();
-        loft_->clearCloseRequest();
-    }
+    leaveLoftIfOpenLocked();
     screen_ = Screen::Home;
     dirty_ = true;
 }
@@ -1060,8 +1294,21 @@ xc::loft::LoftScreen* AppUi::loftScreen() {
     return loft_.get();
 }
 
+bool AppUi::isLoftExploreMode() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return screen_ == Screen::Loft && loft_ && loft_->isOpened() &&
+           loft_->mode() == xc::loft::LoftScreen::Mode::Explore;
+}
+
+bool AppUi::isLoftInventoryMode() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return screen_ == Screen::Loft && loft_ && loft_->isOpened() &&
+           loft_->isInventoryWalkActive();
+}
+
 void AppUi::openDetails(const GameTile& tile) {
     // Caller holds mutex_.
+    leaveLoftIfOpenLocked();
     detail_ = tile;
     if (detail_.productId.empty() && !detail_.titleId.empty()) {
         for (const auto* list : {&gamePassPool_, &libraryPool_, &allOwned_, &allPurchasable_}) {
@@ -1178,6 +1425,7 @@ void AppUi::refreshDetail() {
 
 void AppUi::showHome(const std::string& toast) {
     std::lock_guard<std::mutex> lock(mutex_);
+    leaveLoftIfOpenLocked();
     if (screen_ == Screen::Details) {
         syncHeroToRowsLocked(detail_.productId, detail_.titleId, detail_.heroUrl, detail_.description, detail_.publisher, detail_.categories);
     }
@@ -1284,6 +1532,7 @@ void AppUi::markUnclaimable(const std::string& productId) {
 
 void AppUi::showLaunching(const GameTile& game, const std::string& status) {
     std::lock_guard<std::mutex> lock(mutex_);
+    leaveLoftIfOpenLocked();
     if (screen_ != Screen::Launching) {
         launchingStartMs_ = 0;
         launchingSeed_ = 0;
@@ -1302,22 +1551,26 @@ void AppUi::setLaunchStatus(const std::string& status) {
 
 void AppUi::showStreaming() {
     std::lock_guard<std::mutex> lock(mutex_);
+    leaveLoftIfOpenLocked();
     screen_ = Screen::Streaming;
 }
 
 void AppUi::showError(const std::string& message, const std::string& url) {
     std::lock_guard<std::mutex> lock(mutex_);
+    leaveLoftIfOpenLocked();
     screen_ = Screen::Error;
     error_ = message;
     errorUrl_ = url;
     errorGame_ = {};
     loading_ = false;
     regionRefused_ = countryPickerOpen_ = false;
+    activeLastTickMs_ = 0;
     dirty_ = true;
 }
 
 void AppUi::showRegionRefused(const std::string& message) {
     std::lock_guard<std::mutex> lock(mutex_);
+    leaveLoftIfOpenLocked();
     screen_ = Screen::Error;
     error_ = message;
     errorUrl_.clear();
@@ -1325,17 +1578,20 @@ void AppUi::showRegionRefused(const std::string& message) {
     loading_ = false;
     regionRefused_ = true;
     countryPickerOpen_ = false;
+    activeLastTickMs_ = 0;
     dirty_ = true;
 }
 
 void AppUi::showPlayError(const std::string& message, const GameTile& game, const std::string& url) {
     std::lock_guard<std::mutex> lock(mutex_);
+    leaveLoftIfOpenLocked();
     screen_ = Screen::Error;
     error_ = message;
     errorUrl_ = url;
     errorGame_ = game;
     loading_ = false;
     regionRefused_ = countryPickerOpen_ = false;
+    activeLastTickMs_ = 0;
     dirty_ = true;
 }
 
@@ -1411,11 +1667,13 @@ void AppUi::showUpdateNotes(bool show) {
 
 void AppUi::showUpdating(const std::string& version) {
     std::lock_guard<std::mutex> lock(mutex_);
+    leaveLoftIfOpenLocked();
     screen_ = Screen::Updating;
     updatePrompt_ = false;
     updatingTo_ = version;
     updateStatus_.clear();
     updateFraction_ = -1;
+    activeLastTickMs_ = 0;
     dirty_ = true;
 }
 

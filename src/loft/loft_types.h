@@ -16,7 +16,8 @@ namespace xc::loft {
 constexpr int kTileSize = 32;
 constexpr int kMapWidth = 25;
 constexpr int kMapHeight = 13;
-constexpr int kPointsPerMinute = 10;
+constexpr int kGoldPerMinute = 1;
+constexpr int kMinigameWinGold = 5;
 constexpr float kConsumableHoldSeconds = 90.0f;
 
 inline bool isWallTvId(const std::string& id) {
@@ -36,7 +37,17 @@ inline bool isRoundTableId(const std::string& id) {
 }
 
 inline bool isStoolId(const std::string& id) {
-    return id == "stool_wood" || id == "stool_casino" || id == "stool_neon";
+    return id == "stool_wood" || id == "stool_casino" || id == "stool_leather" ||
+           id == "stool_classic" || id == "stool_scandi" ||
+           id == "stool_neon" || id == "stool_cyber";
+}
+
+inline bool isChairId(const std::string& id) {
+    return id == "chair_cafe" || id == "chair_lounge" || id == "chair_gamer";
+}
+
+inline bool isSingleSeatId(const std::string& id) {
+    return isStoolId(id) || isChairId(id);
 }
 
 inline bool isCardGameId(const std::string& id) {
@@ -45,6 +56,15 @@ inline bool isCardGameId(const std::string& id) {
 
 inline bool isFridgeId(const std::string& id) {
     return id == "fridge" || id == "fridge_slim";
+}
+
+inline bool isDrinkSixPackId(const std::string& id) {
+    return id == "drink_soda_cola" || id == "drink_soda_orange" ||
+           id == "drink_soda_lime" || id == "drink_soda_blue" ||
+           id == "drink_juice_orange" || id == "drink_juice_grape" ||
+           id == "drink_juice_strawberry" || id == "drink_juice_tropical" ||
+           id == "drink_energy_neon" || id == "drink_energy_silver" ||
+           id == "drink_energy_volt" || id == "drink_energy_blaze";
 }
 
 inline bool isRetiredCatalogId(const std::string& id) {
@@ -83,9 +103,55 @@ inline bool isLampId(const std::string& id) {
     return id == "lamp" || id == "lamp_tripod" || id == "lamp_neon";
 }
 
+enum class ShopCategory {
+    All = 0,
+    Chairs = 1,
+    Tables = 2,
+    TvsAndRacks = 3,
+    Sofas = 4,
+    Fridges = 5,
+    Lighting = 6,
+    Decor = 7,
+    FoodAndDrink = 8,
+    Minigames = 9
+};
+
+constexpr int kShopTabCount = 10;
+
+inline const char* shopCategoryLabel(ShopCategory c) {
+    switch (c) {
+        case ShopCategory::All:          return "Todos";
+        case ShopCategory::Chairs:       return "Cadeiras";
+        case ShopCategory::Tables:       return "Mesas";
+        case ShopCategory::TvsAndRacks:  return "TVs & Rack";
+        case ShopCategory::Sofas:        return "Sofás";
+        case ShopCategory::Fridges:      return "Frigobares";
+        case ShopCategory::Lighting:     return "Iluminação";
+        case ShopCategory::Decor:        return "Decoração";
+        case ShopCategory::FoodAndDrink: return "Comidas & Bebidas";
+        case ShopCategory::Minigames:    return "Minigames";
+    }
+    return "Todos";
+}
+
+inline const char* shopCategoryShortTag(ShopCategory c) {
+    switch (c) {
+        case ShopCategory::Chairs:       return "Cadeira";
+        case ShopCategory::Tables:       return "Mesa";
+        case ShopCategory::TvsAndRacks:  return "TV & Rack";
+        case ShopCategory::Sofas:        return "Sofá";
+        case ShopCategory::Fridges:      return "Frigobar";
+        case ShopCategory::Lighting:     return "Luz";
+        case ShopCategory::Decor:        return "Decoração";
+        case ShopCategory::FoodAndDrink: return "Consumível";
+        case ShopCategory::Minigames:    return "Minigame";
+        case ShopCategory::All:          return "Item";
+    }
+    return "Item";
+}
+
 enum class Currency {
-    Points = 0, // Free currency earned strictly by equal playtime (+10/min)
-    Gold = 1    // Premium currency (Server-Authoritative Ledger + Signed Entitlements)
+    Gold = 1 // Unified Loft & PSBox currency (1 Gold/min active usage, +5 Gold/minigame win)
 };
 
 enum class Facing {
@@ -106,13 +172,12 @@ struct TransactionRecord {
     std::string date;
     std::string description;
     int delta = 0;
-    Currency currency = Currency::Points;
+    Currency currency = Currency::Gold;
 };
 
 struct LoftWallet {
     std::string gamertag = "Player";
-    int points = 1500;
-    int gold = 600;
+    int gold = 2100;
     int totalPlaySeconds = 0;
     bool roomLightOn = false; // false = Real Dynamic Lighting; true = Full Bright General Light
     std::string p2pRoomCode;
@@ -189,18 +254,35 @@ struct FurnitureSpec {
     bool tabletop = false;   // Can be placed on top of isSurface furniture
     bool isMinigame = false; // Shown in Minigames shop tab instead of Furniture tab
     int seatCount = 0;       // >0 for multi-slot seating (e.g. 3-slot sofa)
-    Currency currency = Currency::Points;
+    Currency currency = Currency::Gold;
     int price = 0;
     LightEmitterSpec light;
     ConsumableSpec consumable;
+    int colorChannels = 0;         // 0=fixed, 1=primary tint (felt/cushion), 2=primary (material) + secondary (neon/accent)
+    std::string colorLabel1;       // UI label for primary color channel
+    std::string colorLabel2;       // UI label for secondary color channel
+    ui::Color defaultColor1 = 0;   // Representative default swatch for channel 1
+    ui::Color defaultColor2 = 0;   // Representative default swatch for channel 2
 };
+
+inline ShopCategory furnitureShopCategory(const FurnitureSpec& s) {
+    if (s.isMinigame) return ShopCategory::Minigames;
+    if (s.consumable.enabled) return ShopCategory::FoodAndDrink;
+    if (isSingleSeatId(s.id)) return ShopCategory::Chairs;
+    if (isSofaId(s.id)) return ShopCategory::Sofas;
+    if (isRoundTableId(s.id) || s.id == "counter") return ShopCategory::Tables;
+    if (isWallTvId(s.id) || s.id == "tv_rack" || s.id == "tv_console") return ShopCategory::TvsAndRacks;
+    if (isFridgeId(s.id) || s.id == "bookshelf") return ShopCategory::Fridges;
+    if (isLampId(s.id)) return ShopCategory::Lighting;
+    return ShopCategory::Decor;
+}
 
 struct SurfaceOptionSpec {
     std::string id;
     std::string kind; // "floor" | "wall" | "winDecor"
     std::string name;
     std::string description;
-    Currency currency = Currency::Points;
+    Currency currency = Currency::Gold;
     int price = 0;
     bool defaultUnlocked = false;
 };
@@ -210,7 +292,7 @@ struct AvatarOptionSpec {
     std::string category; // "hair" | "eye" | "outfit" | "shoe" | "emote"
     std::string name;
     std::string description;
-    Currency currency = Currency::Points;
+    Currency currency = Currency::Gold;
     int price = 0;
     bool defaultUnlocked = false;
 };
@@ -224,6 +306,8 @@ struct PlacedItem {
     bool onSurface = false; // Placed on top of a table/counter
     std::string parentUid;  // UID of underlying surface furniture if onSurface
     int usesLeft = -1;      // Remaining uses for consumables (-1 = permanent)
+    ui::Color primaryColor = 0;   // 0 = original sprite default; non-zero = custom primary tint
+    ui::Color secondaryColor = 0; // 0 = original sprite default; non-zero = custom secondary/neon tint
 };
 
 struct TrophyShowcaseSlot {
@@ -241,9 +325,11 @@ struct CartEntry {
     std::string kind; // "floor" | "wall" | "winDecor" | "hair" | "eye" | "outfit" | "shoe" | "furn"
     std::string id;
     std::string name;
-    Currency currency = Currency::Points;
+    Currency currency = Currency::Gold;
     int unitPrice = 0;
     int qty = 1;
+    ui::Color primaryColor = 0;
+    ui::Color secondaryColor = 0;
 };
 
 } // namespace xc::loft

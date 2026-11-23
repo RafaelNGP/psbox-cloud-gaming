@@ -177,6 +177,7 @@ int desktopSelftest(const std::string& dir) {
     check(fonts.load(platform::assetDir() + "/fonts"), "fonts (assets beside the executable)");
     ui::ImageCache images([] {}, 16u << 20);
     ui::AppUi ui(fonts, images);
+    ui.setLoftProfilePath(dir + "/loft_profile.json");
     const ui::UiCaps caps = uiCaps();
     ui.setCaps(caps);
     ui.setSettings(ui::SettingsChoice{});
@@ -384,8 +385,8 @@ int desktopSelftest(const std::string& dir) {
         drawCanvas(canvas);
         check(screenshot(dir, "8a-loft-explore.png", shot) && varied(shot), "Loft explore mode (8a-loft-explore.png)");
 
-        sendNav([](ui::NavInput& n) { n.options = true; });
-        check(ui.loftScreen()->mode() == loft::LoftScreen::Mode::StartMenu, "Loft StartMenu opens with OPTIONS");
+        sendNav([](ui::NavInput& n) { n.back = true; n.esc = true; });
+        check(ui.loftScreen()->mode() == loft::LoftScreen::Mode::StartMenu, "Loft StartMenu opens with Esc");
         loftT += 33;
         ui.render(canvas, loftT);
         drawCanvas(canvas);
@@ -425,6 +426,133 @@ int desktopSelftest(const std::string& dir) {
         drawCanvas(canvas);
         check(screenshot(dir, "8e-loft-avatar-editor.png", shot) && varied(shot),
               "Loft avatar editor (8e-loft-avatar-editor.png)");
+
+        // Inventory movement (F7b) + Sell confirmation dialog (F6)
+        sendNav([](ui::NavInput& n) { n.back = true; });
+        if (ui.loftScreen()->map().inventoryCount("chair_gamer") <= 0) {
+            ui.loftScreen()->map().addInventory("chair_gamer", 1);
+        }
+        sendNav([](ui::NavInput& n) { n.options = true; });
+        sendNav([](ui::NavInput& n) { n.accept = true; });
+        check(ui.loftScreen()->mode() == loft::LoftScreen::Mode::Inventory, "Loft Inventory mode opens");
+        const float invStartX = ui.loftScreen()->avatar().x();
+        for (int f = 0; f < 18; ++f) {
+            sendNav([](ui::NavInput& n) { n.stickX = 1.0f; });
+            loftT += 33;
+            ui.render(canvas, loftT);
+        }
+        check(ui.loftScreen()->avatar().x() > invStartX + 10.0f &&
+                  ui.loftScreen()->mode() == loft::LoftScreen::Mode::Inventory,
+              "Loft avatar walks while Inventory is open");
+        drawCanvas(canvas);
+        check(screenshot(dir, "8f-loft-inventory-move.png", shot) && varied(shot),
+              "Loft inventory movement (8f-loft-inventory-move.png)");
+
+        const int sellQtyBefore = ui.loftScreen()->map().inventoryCount("chair_gamer");
+        const int sellGoldBefore = ui.loftScreen()->map().wallet().gold;
+        sendNav([](ui::NavInput& n) { n.square = true; });
+        loftT += 33;
+        ui.render(canvas, loftT);
+        drawCanvas(canvas);
+        check(screenshot(dir, "8g-loft-inventory-sell-confirm.png", shot) && varied(shot),
+              "Loft inventory sell confirm modal (8g-loft-inventory-sell-confirm.png)");
+        sendNav([](ui::NavInput& n) { n.back = true; });
+        check(ui.loftScreen()->map().inventoryCount("chair_gamer") == sellQtyBefore &&
+                  ui.loftScreen()->map().wallet().gold == sellGoldBefore,
+              "Loft sell cancel preserves item and Gold");
+        sendNav([](ui::NavInput& n) { n.square = true; });
+        sendNav([](ui::NavInput& n) { n.right = true; });
+        sendNav([](ui::NavInput& n) { n.accept = true; });
+        check(ui.loftScreen()->map().inventoryCount("chair_gamer") == sellQtyBefore - 1 &&
+                  ui.loftScreen()->map().wallet().gold > sellGoldBefore,
+              "Loft sell confirm removes item and credits Gold");
+
+        // UNO dynamic bot animation & turn banner (8h, 8i)
+        sendNav([](ui::NavInput& n) { n.back = true; });
+        ui.loftScreen()->setMode(loft::LoftScreen::Mode::UnoGame);
+        {
+            const auto& hand = ui.loftScreen()->uno().getHand(0);
+            int pick = static_cast<int>(hand.size());
+            for (int i = 0; i < static_cast<int>(hand.size()); ++i) {
+                if (ui.loftScreen()->uno().canPlayCard(0, i)) {
+                    pick = i;
+                }
+            }
+            for (int i = 0; i < pick; ++i) {
+                sendNav([](ui::NavInput& n) { n.right = true; });
+            }
+            sendNav([](ui::NavInput& n) { n.accept = true; });
+
+            bool capturedFlight = false;
+            bool capturedBanner = false;
+            for (int f = 0; f < 160 && (!capturedFlight || !capturedBanner); ++f) {
+                loftT += 33;
+                ui.render(canvas, loftT);
+                const auto phase = ui.loftScreen()->unoAnimPhase();
+                if (!capturedFlight &&
+                    phase == loft::LoftScreen::UnoAnimPhase::CardFlight &&
+                    ui.loftScreen()->unoLastAnimEvent().actingPlayer > 0) {
+                    const auto& ev = ui.loftScreen()->unoLastAnimEvent();
+                    if (ev.action == loft::cards::UnoTurnAction::PlayCard ||
+                        ev.action == loft::cards::UnoTurnAction::DrawAndPlay) {
+                        const auto dispTop = ui.loftScreen()->unoDisplayTopCard();
+                        const auto realTop = ui.loftScreen()->uno().topCard();
+                        check(dispTop.color != realTop.color || dispTop.value != realTop.value ||
+                                  dispTop.type != realTop.type ||
+                                  ui.loftScreen()->unoDisplayActiveColor() != ui.loftScreen()->uno().activeColor(),
+                              "UNO bot flight keeps pre-landing discard snapshot distinct from flying card");
+                    }
+                    // Advance ~180ms into flight so bot card is mid-air & face-revealed
+                    for (int k = 0; k < 5; ++k) {
+                        loftT += 33;
+                        ui.render(canvas, loftT);
+                    }
+                    drawCanvas(canvas);
+                    check(screenshot(dir, "8h-loft-uno-bot-flight.png", shot) && varied(shot),
+                          "Loft UNO bot card mid-flight (8h-loft-uno-bot-flight.png)");
+                    capturedFlight = true;
+                } else if (capturedFlight && !capturedBanner &&
+                           phase == loft::LoftScreen::UnoAnimPhase::TurnBanner &&
+                           ui.loftScreen()->unoLastAnimEvent().actingPlayer > 0) {
+                    drawCanvas(canvas);
+                    check(screenshot(dir, "8i-loft-uno-turn-banner.png", shot) && varied(shot),
+                          "Loft UNO turn banner (8i-loft-uno-turn-banner.png)");
+                    capturedBanner = true;
+                }
+            }
+            check(capturedFlight && capturedBanner, "UNO bot flight and turn banner captured");
+        }
+        sendNav([](ui::NavInput& n) { n.back = true; });
+
+        // Poker Texas Hold'em via MiniConsoleMenu (8j)
+        ui.loftScreen()->setMode(loft::LoftScreen::Mode::MiniConsoleMenu);
+        check(ui.loftScreen()->mode() == loft::LoftScreen::Mode::MiniConsoleMenu, "Loft MiniConsoleMenu opens");
+        sendNav([](ui::NavInput& n) { n.down = true; });
+        sendNav([](ui::NavInput& n) { n.accept = true; });
+        check(ui.loftScreen()->mode() == loft::LoftScreen::Mode::PokerGame, "Loft PokerGame opens from MiniConsoleMenu");
+        {
+            // Advance into Flop with human action bar active if possible
+            for (int f = 0; f < 60 && !ui.loftScreen()->poker().isWaitingForHuman(); ++f) {
+                loftT += 100;
+                ui.render(canvas, loftT);
+            }
+            if (ui.loftScreen()->poker().isWaitingForHuman()) {
+                sendNav([](ui::NavInput& n) { n.square = true; }); // Call/Check preflop
+                for (int f = 0; f < 80; ++f) {
+                    loftT += 100;
+                    ui.render(canvas, loftT);
+                    if (ui.loftScreen()->poker().communityCards().size() >= 3 &&
+                        ui.loftScreen()->poker().isWaitingForHuman()) {
+                        break;
+                    }
+                }
+            }
+            ui.render(canvas, loftT);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8j-loft-poker-table.png", shot) && varied(shot),
+                  "Loft Poker Hold'em table (8j-loft-poker-table.png)");
+        }
+        sendNav([](ui::NavInput& n) { n.back = true; });
 
         ui.closeLoft();
         check(ui.screen() == ui::Screen::Home, "Loft closes back to Home");
