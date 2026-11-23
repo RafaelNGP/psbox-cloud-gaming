@@ -2971,6 +2971,553 @@ void testLoftPokerIntegrationAndMiniConsoleMenu() {
     std::remove(path.c_str());
 }
 
+void testLoftKartEngineAndIntegration() {
+    using namespace loft::kart;
+
+    // 1. Core physics: countdown -> racing, acceleration, braking, reverse, steering, off-road & barriers
+    KartEngine eng(0x4B415254u);
+    KartRaceConfig cfg;
+    cfg.totalLaps = 2;
+    cfg.numRacers = 8;
+    cfg.countdownSeconds = 3.0f;
+    cfg.playerName = "KartTester";
+    cfg.seed = 0x12345678u;
+    eng.startNewRace(cfg);
+
+    CHECK(eng.isCountdown());
+    CHECK(eng.countdownNumber() == 3);
+    CHECK(eng.numRacers() == 8);
+    CHECK(eng.itemBoxes().size() == 4); // Reduced power-up frequency: 1 strategic 4-box row per lap on Track 1!
+    CHECK(eng.track().totalLength >= 5000.0f); // Longer realistic lap length (~23s/lap on 100cc)
+
+    // Rival avatars must be distinct randomized avatars (not identical blanks)
+    CHECK(eng.kart(1).avatar != eng.kart(2).avatar || eng.kart(1).kartColor != eng.kart(2).kartColor);
+
+    // Step through 3s countdown -> Racing
+    for (int i = 0; i < 190; ++i) {
+        eng.step(1.0f / 60.0f, KartInput{});
+    }
+    CHECK(eng.isRacing());
+
+    // Snug pixel-accurate colliders check
+    CHECK(kKartRadius <= 9.0f);
+    CHECK(kBananaHitRadius <= 6.0f);
+    CHECK(kShellRadius <= 6.0f);
+
+    // Authentic 3-gear diminishing-returns acceleration curve (~2.9s to top speed, NOT instant 1s!)
+    KartInput gas{};
+    gas.accelerate = true;
+    for (int i = 0; i < 60; ++i) eng.step(1.0f / 60.0f, gas);
+    const float spd1s = eng.playerKart().speed;
+    CHECK(spd1s > 95.0f && spd1s < eng.classMaxRoadSpeed() * 0.78f); // Gradual ramp at 1s!
+    for (int i = 0; i < 160; ++i) eng.step(1.0f / 60.0f, gas);
+    CHECK(eng.playerKart().speed >= eng.classMaxRoadSpeed() * 0.94f); // Reaches top speed by ~3.5s!
+
+    // Gradual steering verification: ramps progressively & NEVER jumps to 45 deg drift during normal steering!
+    const float hBefore = eng.playerKart().heading;
+    KartInput steerR{};
+    steerR.accelerate = true;
+    steerR.steer = 1.0f;
+    eng.step(1.0f / 60.0f, steerR);
+    CHECK(eng.playerKart().steerRamp > 0.0f && eng.playerKart().steerRamp < 0.35f); // Gradual turn-in!
+    for (int i = 0; i < 20; ++i) eng.step(1.0f / 60.0f, steerR);
+    const float normalYawTurned = std::fabs(KartEngine::wrapAnglePi(eng.playerKart().heading - hBefore));
+    CHECK(normalYawTurned > 0.14f);
+    CHECK(std::fabs(eng.playerKart().visualYawDeg) <= 26.0f); // Normal turn stays in Turn1/Turn2, NEVER 45-deg drift!
+    CHECK(!eng.playerKart().drifting);
+
+    // High-speed understeer vs Drift cornering authority check: active Drift turns much sharper than plain steering!
+    {
+        const float hd0 = eng.playerKart().heading;
+        KartInput drR{};
+        drR.accelerate = true;
+        drR.steer = 1.0f;
+        drR.drift = true;
+        for (int i = 0; i < 20; ++i) eng.step(1.0f / 60.0f, drR);
+        const float driftYawTurned = std::fabs(KartEngine::wrapAnglePi(eng.playerKart().heading - hd0));
+        CHECK(driftYawTurned > normalYawTurned * 1.45f);
+    }
+
+    // Brake to zero then reverse ("dar re")
+    KartInput rev{};
+    rev.brakeOrReverse = true;
+    for (int i = 0; i < 120; ++i) eng.step(1.0f / 60.0f, rev);
+    CHECK(eng.playerKart().speed < -50.0f);
+
+    // 2. All 4 Power-Ups: Banana, ForwardShell, NitroBoost & Protective Shield!
+    CHECK(eng.grantItemForTest(0, KartItem::Banana));
+    CHECK(eng.playerKart().heldItem == KartItem::Banana);
+    const size_t banBefore = eng.bananas().size();
+    KartInput useIn{};
+    useIn.useItem = true;
+    eng.step(1.0f / 60.0f, useIn);
+    CHECK(eng.playerKart().heldItem == KartItem::None);
+    CHECK(eng.bananas().size() >= banBefore + 1);
+
+    // Reset useItem edge and fire ForwardShell
+    eng.step(1.0f / 60.0f, KartInput{});
+    CHECK(eng.grantItemForTest(0, KartItem::ForwardShell));
+    const size_t shBefore = eng.shells().size();
+    eng.step(1.0f / 60.0f, useIn);
+    CHECK(eng.playerKart().heldItem == KartItem::None);
+    CHECK(eng.shells().size() >= shBefore + 1);
+    const float shX0 = eng.shells().back().x;
+    const float shY0 = eng.shells().back().y;
+    eng.step(0.1f, KartInput{});
+    if (!eng.shells().empty()) {
+        CHECK(std::hypot(eng.shells().back().x - shX0, eng.shells().back().y - shY0) > 30.0f);
+    }
+
+    // 2b. NitroBoost power-up surges well past normal top speed!
+    {
+        KartEngine pwrEng(0xA1720001u);
+        KartRaceConfig pcfg = cfg;
+        pcfg.countdownSeconds = 0.0f;
+        pcfg.numRacers = 2;
+        pwrEng.startNewRace(pcfg);
+        CHECK(pwrEng.grantItemForTest(0, KartItem::NitroBoost));
+        KartInput fire{};
+        fire.accelerate = true;
+        fire.useItem = true;
+        pwrEng.step(1.0f / 60.0f, fire);
+        CHECK(pwrEng.playerKart().nitroTimer > 1.2f);
+        for (int i = 0; i < 65; ++i) pwrEng.step(1.0f / 60.0f, KartInput{0.0f, true, false, false, false});
+        CHECK(pwrEng.playerKart().speed > pwrEng.classMaxRoadSpeed() * 1.20f);
+    }
+
+    // 2c. Protective Shield power-up activates bubble and absorbs NEXT damage hit (ZERO spinout!)
+    {
+        KartEngine shEng(0x541E1D01u);
+        KartRaceConfig scfg = cfg;
+        scfg.countdownSeconds = 0.0f;
+        scfg.numRacers = 2;
+        shEng.startNewRace(scfg);
+        // Drop banana right behind us, then activate Shield, then back up over the banana -> Shield absorbs hit cleanly!
+        CHECK(shEng.grantItemForTest(0, KartItem::Banana));
+        shEng.step(1.0f / 60.0f, KartInput{0.0f, false, false, true, false});
+        shEng.step(1.0f / 60.0f, KartInput{});
+        CHECK(shEng.grantItemForTest(0, KartItem::Shield));
+        shEng.step(1.0f / 60.0f, KartInput{0.0f, false, false, true, false});
+        CHECK(shEng.playerKart().shieldActive);
+        // Wait past 0.28s armGraceTimer & reverse over our own banana!
+        for (int i = 0; i < 20; ++i) shEng.step(1.0f / 60.0f, KartInput{});
+        for (int i = 0; i < 45 && shEng.playerKart().shieldActive; ++i) {
+            shEng.step(1.0f / 60.0f, KartInput{0.0f, false, true, false, false});
+        }
+        CHECK(!shEng.playerKart().shieldActive);      // Shield absorbed the banana hit!
+        CHECK(shEng.playerKart().spinTimer <= 0.0f);  // ZERO spinout!
+        CHECK(shEng.playerKart().shieldBreakFlash > 0.0f);
+    }
+
+    // 2d. Pre-Race Track Presentation Intro Flyover -> Smooth Camera Lock-In -> Countdown (+ Skip!)
+    {
+        KartEngine introEng(0x14720001u);
+        KartRaceConfig icfg = cfg;
+        icfg.introSeconds = 3.6f;
+        icfg.countdownSeconds = 3.0f;
+        introEng.startNewRace(icfg);
+        CHECK(introEng.isIntro());
+        CHECK(introEng.introProgress() < 0.05f);
+        for (int i = 0; i < 120; ++i) introEng.step(1.0f / 60.0f, KartInput{});
+        CHECK(introEng.isIntro());
+        CHECK(introEng.introProgress() > 0.50f && introEng.introProgress() < 0.70f);
+        for (int i = 0; i < 110; ++i) introEng.step(1.0f / 60.0f, KartInput{});
+        CHECK(introEng.isCountdown()); // Automatically transitions into 3..2..1 Countdown!
+        // Also verify skipIntro()
+        introEng.startNewRace(icfg);
+        CHECK(introEng.isIntro());
+        introEng.skipIntro();
+        CHECK(introEng.isCountdown());
+    }
+
+    // 3. Anti-cheat lap check: reversing across start line does NOT grant a lap
+    {
+        KartRaceConfig acCfg = cfg;
+        acCfg.countdownSeconds = 0.0f;
+        acCfg.totalLaps = 1;
+        eng.startNewRace(acCfg);
+        CHECK(eng.isRacing());
+        for (int i = 0; i < 120; ++i) {
+            eng.step(1.0f / 60.0f, rev);
+        }
+        CHECK(eng.playerKart().completedLaps == 0);
+        CHECK(!eng.isFinished());
+    }
+
+    auto driveSplineSteer = [](const KartEngine& e, float latOffset) -> float {
+        const KartState& pk = e.playerKart();
+        const TrackQuery q = e.track().queryPoint(pk.x, pk.y);
+        float tx = 0.0f, ty = 0.0f, dh = 0.0f;
+        e.track().worldPosAt(std::fmod(q.normT + 0.025f, 1.0f), latOffset, tx, ty, dh);
+        const float err = KartEngine::wrapAnglePi(std::atan2(ty - pk.y, tx - pk.x) - pk.heading);
+        return std::clamp(err * 2.8f, -1.0f, 1.0f);
+    };
+
+    // Smart autopilot helper that brakes/drifts sharp corners (necessary now with real high-speed understeer!)
+    auto driveSmartInput = [&](const KartEngine& e, float latOffset) -> KartInput {
+        KartInput in{};
+        in.accelerate = true;
+        const KartState& pk = e.playerKart();
+        const TrackQuery q = e.track().queryPoint(pk.x, pk.y);
+        float tx = 0.0f, ty = 0.0f, nh = 0.0f, fx = 0.0f, fy = 0.0f, fh = 0.0f;
+        e.track().worldPosAt(std::fmod(q.normT + 0.024f, 1.0f), latOffset, tx, ty, nh);
+        e.track().worldPosAt(std::fmod(q.normT + 0.055f, 1.0f), latOffset, fx, fy, fh);
+        const float err = KartEngine::wrapAnglePi(std::atan2(ty - pk.y, tx - pk.x) - pk.heading);
+        const float curv = KartEngine::wrapAnglePi(fh - nh);
+        in.steer = std::clamp(err * 2.8f, -1.0f, 1.0f);
+        if (!pk.offRoad && pk.speed > 130.0f &&
+            (std::fabs(err) > 0.24f || std::fabs(curv) > 0.34f || (pk.drifting && pk.driftChargeSec < 0.72f && std::fabs(curv) > 0.14f))) {
+            in.drift = true;
+            if (!pk.drifting && std::fabs(in.steer) < 0.25f) in.steer = (curv >= 0.0f) ? 0.85f : -0.85f;
+        }
+        return in;
+    };
+
+    // 4. Full simulated 8-racer race (50cc, 1 lap) using smart drift lines -> finishes 1st -> earns 5 Gold once
+    {
+        KartRaceConfig winCfg = cfg;
+        winCfg.difficulty = KartDifficulty::Cc50;
+        winCfg.countdownSeconds = 0.0f;
+        winCfg.totalLaps = 1;
+        winCfg.numRacers = 8;
+        eng.startNewRace(winCfg);
+
+        for (int stepIdx = 0; stepIdx < 2400 && !eng.isFinished(); ++stepIdx) {
+            eng.step(1.0f / 60.0f, driveSmartInput(eng, +24.0f));
+        }
+        CHECK(eng.isFinished());
+        CHECK(eng.playerKart().place == 1);
+        CHECK(eng.hasPendingWinGold());
+        CHECK(eng.consumePendingWinGold() == loft::kMinigameWinGold);
+        CHECK(eng.consumePendingWinGold() == 0);
+    }
+
+    // 4b. 4-Track Championship Grand Prix variety, lengths, fixed obstacles & 3 difficulty classes!
+    {
+        KartEngine cupEng(0xC09A0001u);
+        cupEng.startChampionship(loft::AvatarConfig{}, "CupHero", loft::KartStyle{}, 0xC09A0001u, 1, KartDifficulty::Cc50);
+        const float spd50 = cupEng.classMaxRoadSpeed();
+        const float bot50 = cupEng.kart(1).aiSkillSpeedFactor;
+        cupEng.startChampionship(loft::AvatarConfig{}, "CupHero", loft::KartStyle{}, 0xC09A0001u, 1, KartDifficulty::Cc100);
+        const float spd100 = cupEng.classMaxRoadSpeed();
+        const float bot100 = cupEng.kart(1).aiSkillSpeedFactor;
+        cupEng.startChampionship(loft::AvatarConfig{}, "CupHero", loft::KartStyle{}, 0xC09A0001u, 1, KartDifficulty::Cc150);
+        const float spd150 = cupEng.classMaxRoadSpeed();
+        const float bot150 = cupEng.kart(1).aiSkillSpeedFactor;
+        CHECK(spd50 < spd100 && spd100 < spd150);
+        CHECK(bot50 < bot100 && bot100 < bot150);
+
+        CHECK(cupEng.isCupMode());
+        CHECK(cupEng.cupRaceIndex() == 0);
+        CHECK(cupEng.trackId() == TrackId::CircuitoPsbox);
+        const float lenTrack1 = cupEng.track().totalLength;
+        CHECK(lenTrack1 >= 5000.0f);
+        CHECK(cupEng.numRacers() == 8);
+        CHECK(cupEng.advanceToNextCupRace());
+        CHECK(cupEng.cupRaceIndex() == 1);
+        CHECK(cupEng.trackId() == TrackId::PraiaDoSol);
+        CHECK(cupEng.track().obstacles.size() >= 12); // Fixed-obstacle themed track!
+        CHECK(cupEng.advanceToNextCupRace());
+        CHECK(cupEng.cupRaceIndex() == 2);
+        CHECK(cupEng.trackId() == TrackId::ValeDoPorDoSol);
+        CHECK(cupEng.track().totalLength >= 6500.0f); // Technical Big-Curves Canyon!
+        CHECK(cupEng.advanceToNextCupRace());
+        CHECK(cupEng.cupRaceIndex() == 3);
+        CHECK(cupEng.trackId() == TrackId::CircuitoNeon);
+        CHECK(cupEng.track().totalLength >= lenTrack1 * 1.45f); // Simple & MUCH longer endurance finale!
+        CHECK(!cupEng.advanceToNextCupRace()); // Exactly 4 races!
+    }
+
+    // 5. LoftScreen integration: arcade_kart opens Main Menu, Campeonato launches 8-racer race, Esc pause, +5 Gold
+    const std::string path = "/tmp/psbox_loft_kart_integration_test.json";
+    std::remove(path.c_str());
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    loft::LoftScreen loft(fonts);
+    loft.open(path, "KartHero");
+
+    // 5a. Interacting directly with arcade_kart in default Loft opens Mode::KartGame on MainMenu
+    const loft::PlacedItem* arcade = nullptr;
+    for (const auto& it : loft.map().placedItems()) {
+        if (it.catalogId == "arcade_kart") { arcade = &it; break; }
+    }
+    CHECK(arcade != nullptr);
+    loft.avatar().resetPosition((arcade->tx + 0.5f) * loft::kTileSize,
+                                (arcade->ty + 2.3f) * loft::kTileSize,
+                                loft::Facing::Up);
+    CHECK(loft.interactNearest());
+    CHECK(loft.mode() == loft::LoftScreen::Mode::KartGame);
+    CHECK(loft.kartUi().screen() == KartScreen::MainMenu);
+
+    // 5b. Accepting index 0 (Campeonato) enters Racing; Esc toggles Pause; Esc resumes
+    {
+        ui::NavInput acc{};
+        acc.accept = true;
+        acc.nowMs = 900;
+        loft.handleInput(acc);
+        CHECK(loft.kartUi().screen() == KartScreen::Racing);
+        CHECK(loft.kart().isCupMode());
+        CHECK(loft.kart().numRacers() == 8);
+
+        ui::NavInput escN{};
+        escN.esc = true;
+        escN.nowMs = 1000;
+        loft.handleInput(escN);
+        CHECK(loft.mode() == loft::LoftScreen::Mode::KartGame);
+        CHECK(loft.kartUi().isPaused());
+
+        escN.nowMs = 1100;
+        loft.handleInput(escN);
+        CHECK(!loft.kartUi().isPaused());
+    }
+
+    // 5c. MiniConsoleMenu index 2 launches Mode::KartGame (preserving 0=UNO, 1=Poker)
+    loft.setMode(loft::LoftScreen::Mode::MiniConsoleMenu);
+    {
+        ui::NavInput n{};
+        n.down = true;
+        n.nowMs = 1300;
+        loft.handleInput(n);
+        n.nowMs = 1350;
+        loft.handleInput(n);
+        ui::NavInput acc{};
+        acc.accept = true;
+        acc.nowMs = 1400;
+        loft.handleInput(acc);
+        CHECK(loft.mode() == loft::LoftScreen::Mode::KartGame);
+        CHECK(loft.kartUi().screen() == KartScreen::MainMenu);
+    }
+
+    // 5d. Winning a race through LoftScreen awards +5 Gold & enters RaceStandings (Podium ONLY after Cup Finale!)
+    const int goldBefore = loft.map().wallet().gold;
+    {
+        loft.kartUi().setDifficulty(KartDifficulty::Cc50);
+        loft.kartUi().startChampionship();
+        KartRaceConfig fastWin;
+        fastWin.trackId = TrackId::CircuitoPsbox;
+        fastWin.difficulty = KartDifficulty::Cc50;
+        fastWin.countdownSeconds = 0.0f;
+        fastWin.totalLaps = 1;
+        fastWin.numRacers = 8;
+        fastWin.playerName = "KartHero";
+        fastWin.playerAvatar = loft.map().avatarConfig();
+        fastWin.playerKartStyle = loft.map().kartStyle();
+        fastWin.seed = 0x4B415254u;
+        fastWin.isCupRace = true;
+        fastWin.cupRaceIndex = 0; // Race 1/4!
+        loft.kart().startNewRace(fastWin);
+
+        uint64_t tMs = 2000;
+        for (int s = 0; s < 2400 && !loft.kart().isFinished(); ++s) {
+            const KartInput smart = driveSmartInput(loft.kart(), +24.0f);
+            ui::NavInput drv{};
+            tMs += 17;
+            drv.nowMs = tMs;
+            drv.upHeld = smart.accelerate;
+            drv.driftHeld = smart.drift;
+            drv.stickX = smart.steer;
+            loft.handleInput(drv);
+        }
+        CHECK(loft.kart().isFinished());
+        CHECK(loft.kart().playerKart().place == 1);
+        // CRITICAL: After Race 1/4, MUST show RaceStandings scoreboard (NO Podium between races!)
+        CHECK(loft.kartUi().screen() == KartScreen::RaceStandings);
+        CHECK(loft.map().wallet().gold == goldBefore + loft::kMinigameWinGold);
+        loft.kartUi().setDifficulty(KartDifficulty::Cc100);
+    }
+
+    // 5e. Embedded PixelLab kart (8 dirs) & power-up sprites must all exist in atlas
+    for (const char* key : {"kart_n", "kart_ne", "kart_e", "kart_se", "kart_s", "kart_sw", "kart_w", "kart_nw",
+                            "kart_item_banana", "kart_item_shell", "kart_item_box"}) {
+        const ui::Image* spr = loft::LoftRenderer::embeddedSprite(key);
+        CHECK(spr != nullptr && spr->w > 0 && spr->h > 0);
+    }
+
+    // 5f. Independent Hop, Power-Slide Drift Speed Retention Penalty & Blue Mini-Turbo Release
+    {
+        KartEngine driftEng;
+        KartRaceConfig dcfg;
+        dcfg.trackId = TrackId::CircuitoPsbox;
+        dcfg.countdownSeconds = 0.0f;
+        dcfg.totalLaps = 3;
+        dcfg.numRacers = 2;
+        dcfg.seed = 0xD21F7001u;
+        driftEng.startNewRace(dcfg);
+        // Climb all the way up to full top cruise speed (~3.3s with authentic 3-gear curve!)
+        for (int i = 0; i < 200; ++i) {
+            driftEng.step(1.0f / 60.0f, KartInput{driveSplineSteer(driftEng, 0.0f), true, false, false, false});
+        }
+        CHECK(driftEng.playerKart().accelerating);
+        CHECK(!driftEng.playerKart().offRoad);
+        const float topCruiseSpd = driftEng.playerKart().speed;
+        CHECK(topCruiseSpd > 215.0f);
+        // Trigger hop + right drift and hold past Mini-Turbo threshold (0.55s)
+        driftEng.step(1.0f / 60.0f, KartInput{0.75f, true, false, false, true});
+        CHECK(driftEng.playerKart().hopOffset > 0.0f);
+        CHECK(driftEng.playerKart().drifting);
+        CHECK(driftEng.playerKart().driftDir == 1);
+        for (int i = 0; i < 50; ++i) {
+            const TrackQuery q = driftEng.track().queryPoint(driftEng.playerKart().x, driftEng.playerKart().y);
+            const float modSteer = (q.signedLat > 16.0f) ? -0.85f : 0.45f;
+            driftEng.step(1.0f / 60.0f, KartInput{modSteer, true, false, false, true});
+        }
+        CHECK(driftEng.playerKart().drifting);
+        CHECK(driftEng.playerKart().driftChargeSec >= 0.55f);
+        CHECK(driftEng.playerKart().visualYawDeg > 32.0f);
+        // Authentic Kart Physics: drifting scrubs speed below top straight-line speed (~84%-90%)!
+        CHECK(driftEng.playerKart().speed < topCruiseSpd * 0.94f);
+        // Releasing drift launches Mini-Turbo burst!
+        driftEng.step(1.0f / 60.0f, KartInput{0.0f, true, false, false, false});
+        CHECK(!driftEng.playerKart().drifting);
+        CHECK(driftEng.playerKart().boostTimer > 0.30f);
+    }
+
+    // 5g. Kart Garage 1-channel / 2-channel color customization + LoftMap persistence
+    {
+        loft.setMode(loft::LoftScreen::Mode::KartGame);
+        loft.kartUi().openGarage();
+        CHECK(loft.kartUi().isGarageOpen());
+        ui::NavInput nav{};
+        nav.right = true;
+        nav.nowMs = 65000;
+        loft.handleInput(nav);
+        CHECK(!loft.map().kartStyle().twoChannel);
+        CHECK(loft.kart().playerKart().kartSecondaryColor == loft.kart().playerKart().kartColor);
+        nav.nowMs = 65020;
+        loft.handleInput(nav);
+        CHECK(loft.map().kartStyle().twoChannel);
+        ui::NavInput dn{};
+        dn.down = true;
+        dn.nowMs = 65040;
+        loft.handleInput(dn);
+        for (int k = 0; k < 3; ++k) {
+            nav.nowMs += 20;
+            loft.handleInput(nav);
+        }
+        const ui::Color customPrim = loft.map().kartStyle().primaryColor;
+        CHECK(customPrim != ui::rgba(230, 32, 32));
+        loft::LoftMap reloaded;
+        CHECK(reloaded.loadFromFile(path));
+        CHECK(reloaded.kartStyle().primaryColor == customPrim);
+        CHECK(reloaded.kartStyle().twoChannel == true);
+        // Verify Retro CRT Shader toggle persists cleanly too!
+        loft.kartUi().setRetroShaderEnabled(false);
+        loft.update(65100);
+        loft::LoftMap reloadedCrt;
+        CHECK(reloadedCrt.loadFromFile(path));
+        CHECK(reloadedCrt.kartStyle().retroShader == false);
+        ui::NavInput esc{};
+        esc.esc = true;
+        esc.nowMs = 65150;
+        loft.handleInput(esc);
+        CHECK(!loft.kartUi().isGarageOpen());
+        loft::KartStyle defStyle;
+        loft.map().kartStyle() = defStyle;
+        loft.kartUi().setPlayerKartStyle(defStyle);
+    }
+
+    // Optional live visual QA captures for PSBox Kart v6 (Full-Screen, CRT Shader, Track Intro, Rear View, Nitro & Shield!)
+    if (const char* qaDir = std::getenv("PSBOX_LOFT_KART_QA_DIR"); qaDir && qaDir[0] != '\0') {
+        ui::Canvas c(1920, 1080, ui::rgba(14, 18, 28));
+
+        // 0: Full-Screen 1920x1080 Main Menu (Retro CRT Shader ON + Toggle Pill + Class Selector + 5 Options!)
+        loft.setMode(loft::LoftScreen::Mode::KartGame);
+        loft.kartUi().openMainMenu(loft.map().avatarConfig(), "RafaelNGP", 0x50534258u, loft.map().kartStyle());
+        loft.kartUi().setDifficulty(KartDifficulty::Cc100);
+        loft.kartUi().setRetroShaderEnabled(true);
+        loft.render(c, 70000);
+        writeCanvasPpm(c, std::string(qaDir) + "/0_kart_v6_main_menu_fs.ppm");
+
+        // 1: Pre-Race Track Presentation Intro Flyover (Praia dos Obstaculos + Track Title Card + CRT ON!)
+        loft.kartUi().startNewRace(loft.map().avatarConfig(), "RafaelNGP", 0x50534258u, loft.map().kartStyle(),
+                                   TrackId::PraiaDoSol, 8, KartDifficulty::Cc100, 3.6f);
+        for (int s = 0; s < 90; ++s) loft.kartUi().update(1.0f / 60.0f); // Mid-flyover (1.5s)!
+        CHECK(loft.kart().isIntro());
+        loft.render(c, 71000);
+        writeCanvasPpm(c, std::string(qaDir) + "/1_kart_v6_intro_flyover.ppm");
+
+        // 2: Full-Screen Rear Visibility (Dropped Banana VISIBLE right behind Kart + Protective Shield Energy Bubble!)
+        loft.kartUi().startNewRace(loft.map().avatarConfig(), "RafaelNGP", 0x50534258u, loft.map().kartStyle(),
+                                   TrackId::CircuitoPsbox, 8, KartDifficulty::Cc100, 0.0f);
+        for (int s = 0; s < 190; ++s) loft.kartUi().update(1.0f / 60.0f);
+        // Accelerate smoothly for 1.8s, activate Protective Shield, then drop a Banana right behind our rear tires!
+        for (int s = 0; s < 105; ++s) {
+            ui::NavInput drv{};
+            drv.upHeld = true;
+            drv.stickX = driveSplineSteer(loft.kart(), 0.0f);
+            loft.kartUi().handleInput(drv);
+            loft.kartUi().update(1.0f / 60.0f);
+        }
+        loft.kart().grantItemForTest(0, KartItem::Shield);
+        {
+            ui::NavInput useSh{};
+            useSh.upHeld = true;
+            useSh.r1 = true;
+            loft.kartUi().handleInput(useSh);
+            loft.kartUi().update(1.0f / 60.0f);
+            ui::NavInput rel{};
+            rel.upHeld = true;
+            loft.kartUi().handleInput(rel);
+            loft.kartUi().update(1.0f / 60.0f);
+        }
+        CHECK(loft.kart().playerKart().shieldActive);
+        // Now drop a Banana right behind us (spawns -16u behind, cleanly visible on the 33u rear asphalt!)
+        loft.kart().grantItemForTest(0, KartItem::Banana);
+        {
+            ui::NavInput dropB{};
+            dropB.upHeld = true;
+            dropB.r1 = true;
+            loft.kartUi().handleInput(dropB);
+            loft.kartUi().update(1.0f / 60.0f);
+        }
+        // Grant Shield icon to slot so HUD displays Shield icon too while active bubble glows around kart!
+        loft.kart().grantItemForTest(0, KartItem::Shield);
+        loft.render(c, 72000);
+        writeCanvasPpm(c, std::string(qaDir) + "/2_kart_v6_rear_banana_shield.ppm");
+
+        // 3: Nitro Boost Active (Twin Afterburner Flames + Edge Speed Lines + NITRO! Badge + Nitro Icon!)
+        loft.kart().grantItemForTest(0, KartItem::NitroBoost);
+        {
+            ui::NavInput rel{};
+            rel.upHeld = true;
+            loft.kartUi().handleInput(rel);
+            loft.kartUi().update(1.0f / 60.0f);
+            ui::NavInput fireN{};
+            fireN.upHeld = true;
+            fireN.r1 = true;
+            loft.kartUi().handleInput(fireN);
+            loft.kartUi().update(1.0f / 60.0f);
+        }
+        for (int s = 0; s < 20; ++s) {
+            ui::NavInput drv{};
+            drv.upHeld = true;
+            drv.stickX = driveSplineSteer(loft.kart(), 0.0f);
+            loft.kartUi().handleInput(drv);
+            loft.kartUi().update(1.0f / 60.0f);
+        }
+        CHECK(loft.kart().playerKart().nitroTimer > 0.5f);
+        loft.kart().grantItemForTest(0, KartItem::NitroBoost);
+        loft.render(c, 73000);
+        writeCanvasPpm(c, std::string(qaDir) + "/3_kart_v6_nitro_speedlines.ppm");
+
+        // 4: Pause Modal with Retro CRT Shader OFF (Clean comparison showing user-toggleable CRT OFF!)
+        loft.kartUi().setRetroShaderEnabled(false);
+        {
+            ui::NavInput escP{};
+            escP.esc = true;
+            loft.kartUi().handleInput(escP);
+            ui::NavInput downP{};
+            downP.down = true;
+            loft.kartUi().handleInput(downP); // Focus row 1: Shader Retro CRT: DESLIGADO
+        }
+        loft.render(c, 74000);
+        writeCanvasPpm(c, std::string(qaDir) + "/4_kart_v6_pause_crt_off.ppm");
+        loft.kartUi().setRetroShaderEnabled(true);
+    }
+
+    std::remove(path.c_str());
+}
+
 } // namespace
 
 void runLoftTests() {
@@ -2996,4 +3543,5 @@ void runLoftTests() {
     testUnoBotTurnEventsAndAnimations();
     testPokerEngine();
     testLoftPokerIntegrationAndMiniConsoleMenu();
+    testLoftKartEngineAndIntegration();
 }

@@ -554,6 +554,40 @@ int desktopSelftest(const std::string& dir) {
         }
         sendNav([](ui::NavInput& n) { n.back = true; });
 
+        // PSBox Kart (SNES Mode-7) via MiniConsoleMenu index 2 (8k menu + 8l race)
+        ui.loftScreen()->setMode(loft::LoftScreen::Mode::MiniConsoleMenu);
+        sendNav([](ui::NavInput& n) { n.down = true; });
+        sendNav([](ui::NavInput& n) { n.down = true; });
+        sendNav([](ui::NavInput& n) { n.accept = true; });
+        check(ui.loftScreen()->mode() == loft::LoftScreen::Mode::KartGame, "Loft KartGame opens from MiniConsoleMenu");
+        check(ui.loftScreen()->kartUi().screen() == loft::kart::KartScreen::MainMenu, "Loft Kart opens on MainMenu");
+        {
+            ui.render(canvas, loftT);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8k-loft-kart-menu.png", shot) && varied(shot),
+                  "Loft PSBox Kart Main Menu (8k-loft-kart-menu.png)");
+            // Press Accept on Campeonato (index 0) -> starts 8-racer Championship Race 1/4!
+            sendNav([](ui::NavInput& n) { n.accept = true; });
+            check(ui.loftScreen()->kartUi().screen() == loft::kart::KartScreen::Racing,
+                  "Loft Kart Campeonato starts Racing");
+            // Advance past 3s countdown and accelerate forward so Mode-7 road + 7 rival avatars are in full view
+            for (int f = 0; f < 95; ++f) {
+                loftT += 40;
+                ui::NavInput n{};
+                n.nowMs = loftT;
+                n.upHeld = true;
+                n.stickY = -1.0f;
+                ui.handle(n);
+                ui.render(canvas, loftT);
+            }
+            ui.loftScreen()->kart().grantItemForTest(0, loft::kart::KartItem::ForwardShell);
+            ui.render(canvas, loftT);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8l-loft-kart-race.png", shot) && varied(shot),
+                  "Loft PSBox Kart SNES Mode-7 race (8l-loft-kart-race.png)");
+        }
+        ui.loftScreen()->setMode(loft::LoftScreen::Mode::Explore);
+
         ui.closeLoft();
         check(ui.screen() == ui::Screen::Home, "Loft closes back to Home");
         ui.showHome();

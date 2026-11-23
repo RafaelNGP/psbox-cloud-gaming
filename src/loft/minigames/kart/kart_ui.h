@@ -16,13 +16,47 @@
 
 namespace xc::loft::kart {
 
+enum class KartScreen : uint8_t {
+    MainMenu = 0,      // Campeonato (+ 50cc/100cc/150cc), Co-op (Em breve), Online Play (Em breve), Garagem, Sair
+    Racing = 1,        // Active Mode-7 race (+ Pause modal)
+    RaceStandings = 2, // Between-race GP Points Tally (animated count-up! NO podium!)
+    Podium = 3         // Championship Finale Visual Podium Ceremony ONLY (after Race 4/4!)
+};
+
 class KartUi {
 public:
     KartUi() = default;
 
+    // Default Loft entry: opens PSBox Kart Title / Main Menu with live animated track & showcase kart
+    void openMainMenu(const AvatarConfig& playerAvatar,
+                      const std::string& playerName,
+                      uint32_t seed = 0x4B415254u,
+                      const KartStyle& playerKartStyle = KartStyle{});
+
+    // Direct race launch (used by tests / selftest / Campeonato track start)
     void startNewRace(const AvatarConfig& playerAvatar,
                       const std::string& playerName,
-                      uint32_t seed = 0x4B415254u);
+                      uint32_t seed = 0x4B415254u,
+                      const KartStyle& playerKartStyle = KartStyle{},
+                      TrackId trackId = TrackId::CircuitoPsbox,
+                      int numRacers = kDefaultRacers,
+                      KartDifficulty difficulty = KartDifficulty::Cc100,
+                      float introSeconds = 3.6f);
+
+    void startChampionship(float introSeconds = 3.6f);
+    void setDifficulty(KartDifficulty d) { selectedDifficulty_ = d; }
+    KartDifficulty difficulty() const { return selectedDifficulty_; }
+    bool retroShaderEnabled() const { return playerKartStyle_.retroShader; }
+    void setRetroShaderEnabled(bool on);
+    void openChampionshipPodium();
+
+    void setPlayerKartStyle(const KartStyle& style);
+    const KartStyle& playerKartStyle() const { return playerKartStyle_; }
+    bool consumeStyleChanged(KartStyle& outStyle);
+
+    void openGarage();
+    bool isGarageOpen() const { return garageOpen_; }
+    KartScreen screen() const { return screen_; }
 
     void update(float dtSeconds);
     void handleInput(const ui::NavInput& nav);
@@ -32,32 +66,83 @@ public:
     bool hasActiveRace() const { return started_; }
     bool isPaused() const { return paused_; }
     bool consumeExitRequest();
-    bool consumePendingWinGold(int& outGold); // Returns true once when Player wins 1st place (outGold = kMinigameWinGold)
+    bool consumePendingWinGold(int& outGold);
 
     KartEngine& engine() { return engine_; }
     const KartEngine& engine() const { return engine_; }
 
 private:
-    void rebuildAvatarCache();
+    void rebuildAllKartCaches();
+    void rebuildKartCacheForRacer(int racerIndex);
+    void applyDraftStyleChange();
     void triggerRematch();
+    void renderMode7Background(ui::Canvas& canvas, ui::Rect box,
+                               float camX, float camY, float camTheta,
+                               float camHeight, float focalLen,
+                               float nowSeconds) const;
+    void renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect box, float nowSeconds) const;
+    void renderRaceStandingsScene(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect box, float nowSeconds) const;
+    void renderPodiumScene(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect box, float nowSeconds) const;
+    void renderGarageModal(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect box) const;
 
     KartEngine engine_;
     AvatarConfig playerAvatar_{};
+    KartStyle playerKartStyle_{};
     std::string playerName_ = "Player";
     uint32_t baseSeed_ = 0x4B415254u;
     uint32_t rematchCounter_ = 0;
 
+    KartScreen screen_ = KartScreen::MainMenu;
     bool started_ = false;
     bool paused_ = false;
+    bool garageOpen_ = false;
+    bool styleChanged_ = false;
     bool exitRequested_ = false;
-    int pauseFocusBtn_ = 0;      // 0 = Continuar, 1 = Reiniciar, 2 = Sair ao Loft
-    int finishFocusBtn_ = 0;     // 0 = Nova Corrida, 1 = Sair ao Loft
+
+    int menuFocusIdx_ = 0;       // 0=Campeonato, 1=Co-op, 2=Online Play, 3=Garagem, 4=Sair
+    KartDifficulty selectedDifficulty_ = KartDifficulty::Cc100;
+    std::string menuNotice_;
+    float menuNoticeTimer_ = 0.0f;
+    float menuAnimSec_ = 0.0f;
+
+    int pauseFocusBtn_ = 0;      // 0=Continuar, 1=Personalizar Kart, 2=Reiniciar, 3=Menu Inicial, 4=Sair ao Loft
+    int standingsFocusBtn_ = 0;  // 0=Proxima Corrida/Cerimonia Podio, 1=Garagem, 2=Menu Inicial
+    float standingsAnimSec_ = 0.0f;
+    int podiumFocusBtn_ = 0;     // 0=Novo Campeonato, 1=Garagem, 2=Menu Inicial
+    int garageFocusRow_ = 0;     // 0=Canais, 1=Cor 1, 2=Cor 2, 3=Uniforme, 4=Aplicar
+    int garagePreviewDir_ = 3;
+    float garagePreviewTimer_ = 0.0f;
+    bool garageAutoRotate_ = true;
+
+    float camHeading_ = 0.0f;    // Smooth spring-arm camera heading lagging behind turns/drifts
+    bool camHeadingInit_ = false;
     float postFinishLockSec_ = 0.0f;
+    float podiumTransSec_ = 0.0f; // 0..0.75s smooth transition curtain into visual podium!
+    float podiumAnimSec_ = 0.0f;
     float goBannerTimer_ = 0.0f;
     float rouletteTimer_ = 0.0f;
     KartInput pendingInput_{};
 
-    std::array<std::array<ui::Image, 4>, 6> cachedAvatarFacings_{};
+    // 12 pre-composited 80x80 PixelLab Kart + Seated Driver sprites per racer (up to 8 racers):
+    // 0..7 = N, NE, E, SE, S, SW, W, NW
+    // 8 = N_L1 (-9 deg mild steer), 9 = N_R1 (+9 deg), 10 = NNW (-22 deg turn), 11 = NNE (+22 deg turn)
+    std::array<std::array<ui::Image, 12>, kMaxRacers> cachedKartDirs_{};
+    std::array<ui::Image, 12> cachedKartShadows_{};
+    std::array<ui::Image, kMaxRacers> cachedStandingAvatars_{}; // Full standing chibi for visual Podium!
+    std::array<ui::Image, kMaxRacers> cachedKartEmptySE_{};     // Empty parked kart for Podium stage!
+
+    struct SkidMark {
+        float x0 = 0.0f;
+        float y0 = 0.0f;
+        float x1 = 0.0f;
+        float y1 = 0.0f;
+        float ageSec = 0.0f;
+    };
+    std::vector<SkidMark> skidMarks_;
+    std::array<bool, kMaxRacers> prevSkidValid_{};
+    std::array<std::array<float, 4>, kMaxRacers> prevSkidPts_{};
+    float skidEmitAccum_ = 0.0f;
+
     mutable std::vector<uint32_t> mode7Fb_;
 };
 

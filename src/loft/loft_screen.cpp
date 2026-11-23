@@ -815,7 +815,7 @@ ui::Rect unoSeatRect(ui::Rect box, int seat) {
 
 ui::Rect miniConsoleModalRect(int cw, int ch) {
     int w = std::min(620, cw - 80);
-    int h = std::min(360, ch - 180);
+    int h = std::min(456, ch - 180);
     return {(cw - w) / 2, (ch - h) / 2, w, h};
 }
 
@@ -1221,7 +1221,7 @@ void LoftScreen::setShopTab(int tab) {
 }
 
 void LoftScreen::setMode(Mode m) {
-    if ((mode_ == Mode::UnoGame || mode_ == Mode::PokerGame) && m != mode_) {
+    if ((mode_ == Mode::UnoGame || mode_ == Mode::PokerGame || mode_ == Mode::KartGame) && m != mode_) {
         saveProfile();
     }
 
@@ -1290,6 +1290,12 @@ void LoftScreen::setMode(Mode m) {
             const std::string pName = map_.wallet().gamertag.empty() ? "Player" : map_.wallet().gamertag;
             pokerUi_.startNewMatch(map_.avatarConfig(), pName);
         }
+    } else if (m == Mode::KartGame) {
+        const std::string pName = map_.wallet().gamertag.empty() ? "Player" : map_.wallet().gamertag;
+        const uint32_t seed = static_cast<uint32_t>(lastUpdateMs_ ^ (lastUpdateMs_ >> 32)) ^
+                              static_cast<uint32_t>(map_.wallet().totalPlaySeconds * 2654435761u) ^
+                              0x4B415254u;
+        kartUi_.openMainMenu(map_.avatarConfig(), pName, seed, map_.kartStyle());
     } else if (m == Mode::Multiplayer) {
         settingsFocusIdx_ = 0;
     } else if (m == Mode::Settings) {
@@ -1451,7 +1457,11 @@ bool LoftScreen::interactNearest() {
     }
 
     // 3b. Arcade & Mini Console Minigames
-    if (catalogId == "arcade_kart" || catalogId == "mini_console") {
+    if (catalogId == "arcade_kart") {
+        setMode(Mode::KartGame);
+        return true;
+    }
+    if (catalogId == "mini_console") {
         setMode(Mode::MiniConsoleMenu);
         return true;
     }
@@ -1619,6 +1629,15 @@ void LoftScreen::awardPokerVictoryIfNeeded() {
         map_.awardMinigameWinGold(winGold, "PSBox Poker (Texas Hold'em)");
         saveProfile();
         showToast("Voce venceu o Poker! (+5 Gold)");
+    }
+}
+
+void LoftScreen::awardKartVictoryIfNeeded() {
+    int winGold = 0;
+    if (kartUi_.consumePendingWinGold(winGold)) {
+        map_.awardMinigameWinGold(winGold, "PSBox Kart (SNES)");
+        saveProfile();
+        showToast("Voce venceu no PSBox Kart! (+5 Gold)");
     }
 }
 
@@ -1839,6 +1858,14 @@ void LoftScreen::update(uint64_t nowMs) {
     } else if (mode_ == Mode::PokerGame) {
         pokerUi_.update(dt);
         awardPokerVictoryIfNeeded();
+    } else if (mode_ == Mode::KartGame) {
+        kartUi_.update(dt);
+        KartStyle updatedStyle;
+        if (kartUi_.consumeStyleChanged(updatedStyle)) {
+            map_.kartStyle() = updatedStyle;
+            saveProfile();
+        }
+        awardKartVictoryIfNeeded();
     }
 }
 
@@ -2858,15 +2885,19 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
         }
 
         case Mode::MiniConsoleMenu: {
-            if (nav.up || nav.down) {
-                miniConsoleIdx_ = 1 - std::clamp(miniConsoleIdx_, 0, 1);
+            if (nav.up) {
+                miniConsoleIdx_ = (std::clamp(miniConsoleIdx_, 0, 2) + 2) % 3;
+            } else if (nav.down) {
+                miniConsoleIdx_ = (std::clamp(miniConsoleIdx_, 0, 2) + 1) % 3;
             } else if (nav.back || nav.options) {
                 setMode(Mode::Explore);
             } else if (nav.accept) {
                 if (miniConsoleIdx_ == 0) {
                     setMode(Mode::UnoGame);
-                } else {
+                } else if (miniConsoleIdx_ == 1) {
                     setMode(Mode::PokerGame);
+                } else {
+                    setMode(Mode::KartGame);
                 }
             }
             break;
@@ -2876,6 +2907,20 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
             pokerUi_.handleInput(nav);
             awardPokerVictoryIfNeeded();
             if (pokerUi_.consumeExitRequest()) {
+                setMode(Mode::Explore);
+            }
+            break;
+        }
+
+        case Mode::KartGame: {
+            kartUi_.handleInput(nav);
+            KartStyle updatedStyle;
+            if (kartUi_.consumeStyleChanged(updatedStyle)) {
+                map_.kartStyle() = updatedStyle;
+                saveProfile();
+            }
+            awardKartVictoryIfNeeded();
+            if (kartUi_.consumeExitRequest()) {
                 setMode(Mode::Explore);
             }
             break;
@@ -3536,11 +3581,11 @@ bool LoftScreen::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                 setMode(Mode::Explore);
                 return true;
             }
-            for (int i = 0; i < 2; ++i) {
+            for (int i = 0; i < 3; ++i) {
                 ui::Rect row{box.x + 28, box.y + 102 + i * 96, box.w - 56, 80};
                 if (pointInRect(x, y, row)) {
                     miniConsoleIdx_ = i;
-                    setMode(i == 0 ? Mode::UnoGame : Mode::PokerGame);
+                    setMode(i == 0 ? Mode::UnoGame : (i == 1 ? Mode::PokerGame : Mode::KartGame));
                     return true;
                 }
             }
@@ -3551,6 +3596,20 @@ bool LoftScreen::handlePointer(int x, int y, bool clicked, int wheelDelta) {
             const bool handled = pokerUi_.handlePointer(x, y, clicked, wheelDelta);
             awardPokerVictoryIfNeeded();
             if (pokerUi_.consumeExitRequest()) {
+                setMode(Mode::Explore);
+            }
+            return handled;
+        }
+
+        case Mode::KartGame: {
+            const bool handled = kartUi_.handlePointer(x, y, clicked, wheelDelta);
+            KartStyle updatedStyle;
+            if (kartUi_.consumeStyleChanged(updatedStyle)) {
+                map_.kartStyle() = updatedStyle;
+                saveProfile();
+            }
+            awardKartVictoryIfNeeded();
+            if (kartUi_.consumeExitRequest()) {
                 setMode(Mode::Explore);
             }
             return handled;
@@ -3661,6 +3720,13 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
         }
     }
 
+    if (mode_ == Mode::KartGame) {
+        // PSBox Kart runs in true edge-to-edge Full Screen (1920x1080) for maximum Mode-7 visibility & retro immersion!
+        kartUi_.render(canvas, fonts_, nowSec);
+        renderToast(canvas);
+        return;
+    }
+
     renderer_.renderRoom(canvas, fonts_, map_, avatar_, activeStyle, activeAvatarCfg,
                          cameraX_, cameraY_, cameraZoom_, nowSec, showGrid, ghost,
                          &activeTableSides);
@@ -3703,6 +3769,9 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
             break;
         case Mode::PokerGame:
             pokerUi_.render(canvas, fonts_, nowSec);
+            break;
+        case Mode::KartGame:
+            kartUi_.render(canvas, fonts_, nowSec);
             break;
         case Mode::Multiplayer:
             renderMultiplayerModal(canvas);
@@ -3836,6 +3905,9 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
     } else if (mode_ == Mode::PokerGame) {
         statusText = "PSBox Poker (Texas Hold'em)";
         dotColor = kGold;
+    } else if (mode_ == Mode::KartGame) {
+        statusText = "PSBox Kart (SNES)";
+        dotColor = ui::rgba(236, 72, 153);
     } else if (mode_ == Mode::Multiplayer) {
         statusText = map_.wallet().p2pRoomCode.empty() ? "Multiplayer P2P (Offline)"
                                                        : ("Sala P2P: " + map_.wallet().p2pRoomCode);
@@ -3971,6 +4043,37 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
                 {HudHint::Kind::Face, ui::PadButton::Square, "", "Call/Check"},
                 {HudHint::Kind::Face, ui::PadButton::Circle, "", "Sair"},
             };
+            break;
+        case Mode::KartGame:
+            if (kartUi_.isGarageOpen()) {
+                hints = {
+                    {HudHint::Kind::Pill, ui::PadButton::L1, ui::g_keyboardHints.load() ? "Q/E" : "L1/R1", "Girar 360"},
+                    {HudHint::Kind::Pill, ui::PadButton::R1, "</>", "Cor / Modo"},
+                    {HudHint::Kind::Face, ui::PadButton::Circle, "", "Fechar"},
+                };
+            } else if (kartUi_.screen() == kart::KartScreen::MainMenu) {
+                hints = {
+                    {HudHint::Kind::Pill, ui::PadButton::L1, "</>", "Classe (50-150cc)"},
+                    {HudHint::Kind::Face, ui::PadButton::Cross, "", "Selecionar"},
+                    {HudHint::Kind::Face, ui::PadButton::Circle, "", "Sair pro Loft"},
+                };
+            } else if (kartUi_.screen() == kart::KartScreen::RaceStandings ||
+                       kartUi_.screen() == kart::KartScreen::Podium) {
+                hints = {
+                    {HudHint::Kind::Pill, ui::PadButton::L1, "</>", "Opcao"},
+                    {HudHint::Kind::Face, ui::PadButton::Cross, "", "Confirmar"},
+                    {HudHint::Kind::Face, ui::PadButton::Circle, "", "Menu Inicial"},
+                };
+            } else {
+                hints = {
+                    {HudHint::Kind::Pill, ui::PadButton::R2, ui::g_keyboardHints.load() ? "W/UP" : "R2/X", "Acelerar"},
+                    {HudHint::Kind::Pill, ui::PadButton::L2, ui::g_keyboardHints.load() ? "S/DOWN" : "L2/[]", "Frear/Re"},
+                    {HudHint::Kind::Pill, ui::PadButton::L1, ui::g_keyboardHints.load() ? "SHIFT/Q" : "L1", "Pulo/Drift"},
+                    {HudHint::Kind::Pill, ui::PadButton::R1, ui::g_keyboardHints.load() ? "E/F" : "R1/^", "Item"},
+                    {HudHint::Kind::Pill, ui::PadButton::Options, ui::g_keyboardHints.load() ? "ESC" : "OPTIONS", "Pausar/Cores"},
+                    {HudHint::Kind::Face, ui::PadButton::Circle, "", "Pausar"},
+                };
+            }
             break;
         case Mode::Multiplayer:
         case Mode::Settings:
@@ -5537,12 +5640,13 @@ void LoftScreen::renderMiniConsoleModal(ui::Canvas& canvas) {
         const char* desc;
         ui::Color accent;
     };
-    static constexpr std::array<MiniOption, 2> kOptions = {{
+    static constexpr std::array<MiniOption, 3> kOptions = {{
         {"PSBox Cards (UNO)", "Partida 4 jogadores com bots e jogadas animadas", kEmerald},
         {"Texas Hold'em Poker", "Mesa 4 assentos com blinds, all-in, side pots e bots", kGold},
+        {"PSBox Kart (SNES)", "Copa 4 pistas • 8 pilotos • Drift, Mini-Turbo & Garagem", ui::rgba(236, 72, 153)},
     }};
 
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 3; ++i) {
         ui::Rect row{box.x + 28, box.y + 102 + i * 96, box.w - 56, 80};
         const bool sel = (miniConsoleIdx_ == i);
         canvas.fillRect(row, sel ? kRowFocusBg : kRowBg, 14);

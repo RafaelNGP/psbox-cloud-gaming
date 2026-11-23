@@ -1374,7 +1374,8 @@ void composeModularAvatar(std::array<uint32_t, kAvW * kAvH>& buf,
                           bool sitting,
                           HeldArmPose armPose = HeldArmPose::None,
                           int* outHeadDx = nullptr,
-                          int* outHeadDy = nullptr) {
+                          int* outHeadDy = nullptr,
+                          ui::Color racingStripeColor = 0) {
     buf.fill(0u);
 
     const bool isBack = (facing == Facing::Up);
@@ -1498,6 +1499,33 @@ void composeModularAvatar(std::array<uint32_t, kAvW * kAvH>& buf,
                                          headDx, headDy);
             } else {
                 blitModularChibiLayer(buf, outfitSpr, cfg.outfitColor, flipX, LayerTintMode::FullTint);
+            }
+            // Optional kart racing livery Channel-2 collar & back stripe strictly inside jacket layer
+            // (applied BEFORE Layer 6 Front Hair so long hair / ponytails always flow naturally over it!)
+            if (ui::alphaOf(racingStripeColor) > 0) {
+                const uint8_t sr = rOf(racingStripeColor);
+                const uint8_t sg = gOf(racingStripeColor);
+                const uint8_t sb = bOf(racingStripeColor);
+                for (int y = 29; y <= 41 && y < outfitSpr->h && y < kAvH; ++y) {
+                    for (int x = 22; x <= 41 && x < outfitSpr->w && x < kAvW; ++x) {
+                        const int srcX = flipX ? (outfitSpr->w - 1 - x) : x;
+                        const ui::Color op = outfitSpr->px[static_cast<size_t>(y) * static_cast<size_t>(outfitSpr->w) +
+                                                           static_cast<size_t>(srcX)];
+                        if (ui::alphaOf(op) < 160) continue;
+                        const uint8_t or_ = rOf(op), og_ = gOf(op), ob_ = bOf(op);
+                        if (or_ < 48 && og_ < 48 && ob_ < 48) continue;
+                        const bool isCollarStripe = (y == 30 || y == 31);
+                        const bool isBackStripe = (isBack && (x == 31 || x == 32) && y >= 30 && y <= 40);
+                        if (!isCollarStripe && !isBackStripe) continue;
+                        const float lum = (0.299f * or_ + 0.587f * og_ + 0.114f * ob_) / 255.0f;
+                        const float shade = std::clamp(0.45f + lum * 0.80f, 0.35f, 1.15f);
+                        buf[static_cast<size_t>(y) * static_cast<size_t>(kAvW) + static_cast<size_t>(x)] = ui::rgba(
+                            clampU8(static_cast<int>(std::lround(sr * shade))),
+                            clampU8(static_cast<int>(std::lround(sg * shade))),
+                            clampU8(static_cast<int>(std::lround(sb * shade))),
+                            255);
+                    }
+                }
             }
         }
     }
@@ -2767,6 +2795,36 @@ ui::Image LoftRenderer::renderAvatarSprite(const AvatarConfig& cfg, Facing facin
                 buf[static_cast<size_t>(sy) * static_cast<size_t>(kAvW) + static_cast<size_t>(sx)];
         }
     }
+    return out;
+}
+
+const ui::Image* LoftRenderer::embeddedSprite(const std::string& name) {
+    return getEmbeddedSprite(name);
+}
+
+ui::Image LoftRenderer::renderKartDriverSprite(const AvatarConfig& cfg,
+                                               Facing facing,
+                                               bool holdWheel,
+                                               ui::Color kartPrimary,
+                                               ui::Color kartSecondary,
+                                               bool matchKartSuit) {
+    AvatarConfig d = cfg;
+    if (matchKartSuit) {
+        d.outfitStyle = "jacket";
+        d.outfitColor = kartPrimary;
+        d.pantsStyle = "jeans";
+        d.pantsColor = ui::rgba(32, 38, 52);
+    }
+
+    const HeldArmPose pose = holdWheel ? HeldArmPose::Hold : HeldArmPose::None;
+    std::array<uint32_t, kAvW * kAvH> buf{};
+    composeModularAvatar(buf, d, facing, 0.0f, false, /*sitting=*/true, pose,
+                         nullptr, nullptr, matchKartSuit ? kartSecondary : 0);
+
+    ui::Image out;
+    out.w = kAvW;
+    out.h = kAvH;
+    out.px.assign(buf.begin(), buf.end());
     return out;
 }
 

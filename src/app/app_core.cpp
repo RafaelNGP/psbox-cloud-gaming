@@ -1549,6 +1549,7 @@ bool Core::frame() {
                 swallowedKeys.push_back(vk);
     }
     bool escPressed = false;
+    bool shiftHeld = false;
     float wasdStickX = 0.0f, wasdStickY = 0.0f;
     if ((!inGame || streamScreen->menuOpen()) && !capturing) {
         std::vector<uint8_t> navKeys;
@@ -1565,6 +1566,8 @@ bool Core::frame() {
         const bool escKey = std::find(navKeys.begin(), navKeys.end(), uint8_t{0x1B}) != navKeys.end();
         escPressed = escKey && !escKeyBefore;
         escKeyBefore = escKey;
+        shiftHeld = std::any_of(navKeys.begin(), navKeys.end(),
+                                [](uint8_t vk) { return vk == 0x10 || vk == 0xA0 || vk == 0xA1; });
         input::keyboardToPad(navKeys, pad);
     } else {
         escKeyBefore = false;
@@ -1701,14 +1704,22 @@ bool Core::frame() {
     nav.down = down.update(pad.dpadDown || (!loftInv && pad.leftStickY > 0.6f), now);
     nav.left = left.update(pad.dpadLeft || (!loftInv && pad.leftStickX < -0.6f), now);
     nav.right = right.update(pad.dpadRight || (!loftInv && pad.leftStickX > 0.6f), now);
+    nav.upHeld = pad.dpadUp;
+    nav.downHeld = pad.dpadDown;
+    nav.leftHeld = pad.dpadLeft;
+    nav.rightHeld = pad.dpadRight;
     nav.accept = pad.btnA && !prev.btnA;
     nav.acceptHeld = pad.btnA;
     nav.back = (pad.btnB && !prev.btnB) || (!inGame && backPressed);
     nav.esc = escPressed;
     nav.options = pad.btnOptions && !prev.btnOptions;
     nav.l1 = pad.btnL1 && !prev.btnL1;
+    nav.l1Held = pad.btnL1;
     nav.r1 = pad.btnR1 && !prev.btnR1;
+    nav.r1Held = pad.btnR1;
+    nav.driftHeld = shiftHeld || pad.btnL1;
     nav.square = pad.btnX && !prev.btnX;    // Square (Xbox X)
+    nav.squareHeld = pad.btnX;
     nav.triangle = pad.btnY && !prev.btnY;  // Triangle (Xbox Y)
     nav.r3 = pad.btnR3 && !prev.btnR3;
     nav.l3 = pad.btnL3 && !prev.btnL3;
@@ -1721,9 +1732,16 @@ bool Core::frame() {
         if (std::abs(wasdStickX) > std::abs(nav.stickX)) nav.stickX = wasdStickX;
         if (std::abs(wasdStickY) > std::abs(nav.stickY)) nav.stickY = wasdStickY;
     }
-    if (std::abs(nav.stickX) < 0.05f && std::abs(nav.stickY) < 0.05f &&
-        (pad.dpadLeft || pad.dpadRight || pad.dpadUp || pad.dpadDown) &&
-        g_ui->isLoftExploreMode()) {
+    if (g_ui->isLoftKartMode()) {
+        if (std::abs(nav.stickX) < 0.05f && (pad.dpadLeft || pad.dpadRight)) {
+            nav.stickX = (pad.dpadRight ? 1.f : 0.f) - (pad.dpadLeft ? 1.f : 0.f);
+        }
+        if (std::abs(nav.stickY) < 0.05f && (pad.dpadUp || pad.dpadDown)) {
+            nav.stickY = (pad.dpadDown ? 1.f : 0.f) - (pad.dpadUp ? 1.f : 0.f);
+        }
+    } else if (std::abs(nav.stickX) < 0.05f && std::abs(nav.stickY) < 0.05f &&
+               (pad.dpadLeft || pad.dpadRight || pad.dpadUp || pad.dpadDown) &&
+               g_ui->isLoftExploreMode()) {
         nav.stickX = (pad.dpadRight ? 1.f : 0.f) - (pad.dpadLeft ? 1.f : 0.f);
         nav.stickY = (pad.dpadDown ? 1.f : 0.f) - (pad.dpadUp ? 1.f : 0.f);
     }

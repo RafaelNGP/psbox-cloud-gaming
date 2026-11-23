@@ -65,6 +65,10 @@ public:
                                   const std::string& emoteId = "",
                                   bool sittingOnStool = false);
     static ui::Image renderAvatarSprite(const AvatarConfig& cfg, Facing facing = Facing::Down, int size = 64);
+    static ui::Image renderKartDriverSprite(const AvatarConfig& cfg, Facing facing, bool holdWheel,
+                                            ui::Color kartPrimary, ui::Color kartSecondary,
+                                            bool matchKartSuit = true);
+    static const ui::Image* embeddedSprite(const std::string& name);
     static void drawScaledSubImage(ui::Canvas& canvas, const ui::Image& img,
                                    ui::Rect src, ui::Rect dst, uint8_t alpha = 255);
 

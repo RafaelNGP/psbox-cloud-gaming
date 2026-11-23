@@ -215,6 +215,17 @@ struct AvatarConfig {
     bool operator==(const AvatarConfig& o) const = default;
 };
 
+struct KartStyle {
+    ui::Color primaryColor = ui::rgba(230, 32, 32);
+    ui::Color secondaryColor = ui::rgba(28, 168, 255);
+    bool twoChannel = true;      // false = 1-channel solid livery, true = 2-channel primary + trim
+    bool matchDriverSuit = true; // true = driver racing jacket matches kart colors
+    bool retroShader = true;     // true = optional SNES CRT scanlines + phosphor vignette shader
+
+    ui::Color effectiveSecondary() const { return twoChannel ? secondaryColor : primaryColor; }
+    bool operator==(const KartStyle& o) const = default;
+};
+
 struct HeldConsumable {
     std::string catalogId;
     std::string kind; // "food" | "drink"

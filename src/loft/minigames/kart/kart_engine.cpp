@@ -12,36 +12,38 @@ namespace {
 
 constexpr float kMaxSubstepSec = 1.0f / 60.0f;
 constexpr float kSpinoutDurationSec = 1.15f;
-constexpr float kPostHitInvulnSec = 1.60f;
+constexpr float kPostHitInvulnSec = 1.65f;
 
-uint32_t xorshift32(uint32_t& state) {
-    uint32_t x = (state != 0u) ? state : 0x50534258u;
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    state = (x != 0u) ? x : 0x50534258u;
-    return state;
+float wrapNormTDelta(float cur, float prev) {
+    float d = cur - prev;
+    if (d > 0.5f) d -= 1.0f;
+    if (d < -0.5f) d += 1.0f;
+    return d;
 }
 
 } // namespace
 
-KartEngine::KartEngine(uint32_t seed)
-    : rngState_(seed != 0u ? seed : 0x50534258u) {
-    startNewRace(KartRaceConfig{});
+KartEngine::KartEngine(uint32_t seed) {
+    reseed(seed);
+    track_ = bakeTrack(TrackId::CircuitoPsbox);
 }
 
 void KartEngine::reseed(uint32_t seed) {
     rngState_ = (seed != 0u) ? seed : 0x50534258u;
 }
 
-uint32_t KartEngine::nextRng() {
-    return xorshift32(rngState_);
+uint32_t KartEngine::nextRand() {
+    uint32_t x = rngState_;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    rngState_ = x;
+    return x;
 }
 
 float KartEngine::normalizeAngle0To2Pi(float a) {
     float r = std::fmod(a, kTwoPi);
     if (r < 0.0f) r += kTwoPi;
-    if (r >= kTwoPi) r -= kTwoPi;
     return r;
 }
 
@@ -53,19 +55,11 @@ float KartEngine::wrapAnglePi(float a) {
 
 int KartEngine::quadrantForAngle(float angle0To2Pi) {
     const float a = normalizeAngle0To2Pi(angle0To2Pi);
-    if (a < kPi * 0.5f) return 0;
-    if (a < kPi) return 1;
-    if (a < kPi * 1.5f) return 2;
-    return 3;
+    const int q = static_cast<int>(std::floor(a / (kPi * 0.5f)));
+    return std::clamp(q, 0, 3);
 }
 
-bool KartEngine::isOnRoad(float x, float y) {
-    const float r = std::hypot(x, y);
-    return r >= kInnerRoadRadius && r <= kOuterRoadRadius;
-}
-
-AvatarConfig KartEngine::makeRandomOpponentAvatar(int botIndex, uint32_t seed) {
-    // Verified sprite keys matching src/loft/loft_sprites_data.inc & loft_map.cpp
+AvatarConfig KartEngine::makeRandomOpponentAvatar(int botIdx, uint32_t raceSeed) {
     static constexpr std::array<const char*, 6> kHairStyles = {{
         "short", "spiky", "bob", "long", "ponytail", "bald"
     }};
@@ -78,87 +72,94 @@ AvatarConfig KartEngine::makeRandomOpponentAvatar(int botIndex, uint32_t seed) {
     static constexpr std::array<const char*, 6> kOutfitStyles = {{
         "hoodie", "tee", "jacket", "dress", "cyber", "kimono"
     }};
-    static constexpr std::array<const char*, 3> kPantsStyles = {{
-        "jeans", "shorts", "cargo"
-    }};
-    static constexpr std::array<const char*, 3> kShoeStyles = {{
-        "sneakers", "highTops", "boots"
-    }};
-    static constexpr std::array<const char*, 4> kAccessoryStyles = {{
+    static constexpr std::array<const char*, 4> kAccessories = {{
         "none", "glasses", "headset", "cap"
     }};
-    static constexpr std::array<ui::Color, 6> kSkinColors = {{
-        ui::rgba(0xf4, 0xc9, 0xa8),
-        ui::rgba(0xe8, 0xb2, 0x89),
-        ui::rgba(0xd1, 0x91, 0x62),
-        ui::rgba(0xa8, 0x6b, 0x43),
-        ui::rgba(0x7a, 0x49, 0x2c),
-        ui::rgba(0xf8, 0xd8, 0xc2)
+    static constexpr std::array<ui::Color, 6> kSkins = {{
+        ui::rgba(0xf7, 0xd4, 0xb8), ui::rgba(0xf0, 0xbf, 0xa0), ui::rgba(0xd9, 0x9b, 0x72),
+        ui::rgba(0xb6, 0x78, 0x52), ui::rgba(0x8c, 0x55, 0x35), ui::rgba(0x63, 0x3b, 0x24)
     }};
     static constexpr std::array<ui::Color, 8> kHairColors = {{
-        ui::rgba(0x28, 0x22, 0x1e),
-        ui::rgba(0x63, 0x3b, 0x20),
-        ui::rgba(0xd9, 0x9b, 0x38),
-        ui::rgba(0xb9, 0x1c, 0x1c),
-        ui::rgba(0x25, 0x63, 0xeb),
-        ui::rgba(0x93, 0x33, 0xea),
-        ui::rgba(0x10, 0xb9, 0x81),
-        ui::rgba(0xe2, 0xe8, 0xf0)
+        ui::rgba(0x1e, 0x24, 0x30), ui::rgba(0x52, 0x33, 0x22), ui::rgba(0x9a, 0x5d, 0x2a),
+        ui::rgba(0xe8, 0xc3, 0x5a), ui::rgba(0xc8, 0x3e, 0x3e), ui::rgba(0x38, 0x89, 0xe8),
+        ui::rgba(0x98, 0x4b, 0xe8), ui::rgba(0xd8, 0xe2, 0xef)
     }};
     static constexpr std::array<ui::Color, 8> kOutfitColors = {{
-        ui::rgba(0x25, 0x63, 0xeb),
-        ui::rgba(0x10, 0xb9, 0x81),
-        ui::rgba(0xf5, 0x9e, 0x0b),
-        ui::rgba(0xa8, 0x55, 0xf7),
-        ui::rgba(0x06, 0xb6, 0xd4),
-        ui::rgba(0xef, 0x44, 0x44),
-        ui::rgba(0xec, 0x48, 0x99),
-        ui::rgba(0x47, 0x55, 0x69)
+        ui::rgba(0x25, 0x63, 0xeb), ui::rgba(0x10, 0xb9, 0x81), ui::rgba(0xf5, 0x9e, 0x0b),
+        ui::rgba(0xec, 0x48, 0x99), ui::rgba(0x7c, 0x3a, 0xed), ui::rgba(0x06, 0xb6, 0xd4),
+        ui::rgba(0xef, 0x44, 0x44), ui::rgba(0x33, 0x41, 0x55)
     }};
 
-    uint32_t st = seed ^ (static_cast<uint32_t>(botIndex + 1) * 0x9E3779B9u);
-    if (st == 0u) st = 0x13579BDFu;
-    auto pick = [&](size_t count) -> size_t {
-        return static_cast<size_t>(xorshift32(st) % static_cast<uint32_t>(count));
+    uint32_t h = raceSeed ^ (static_cast<uint32_t>(botIdx + 1) * 0x9E3779B9u);
+    auto pick = [&](size_t mod) -> size_t {
+        h ^= h << 13;
+        h ^= h >> 17;
+        h ^= h << 5;
+        return static_cast<size_t>(h % static_cast<uint32_t>(mod));
     };
 
-    AvatarConfig cfg{};
-    cfg.bodyType = (botIndex % 2 == 0) ? "masculine" : "feminine";
-    cfg.skinColor = kSkinColors[pick(kSkinColors.size())];
-    cfg.hairStyle = kHairStyles[(pick(kHairStyles.size()) + static_cast<size_t>(botIndex)) % kHairStyles.size()];
+    AvatarConfig cfg;
+    cfg.bodyType = (pick(2) == 0) ? "male" : "female";
+    cfg.skinColor = kSkins[pick(kSkins.size())];
+    cfg.hairStyle = kHairStyles[pick(kHairStyles.size())];
     cfg.hairColor = kHairColors[pick(kHairColors.size())];
     cfg.eyeStyle = kEyeStyles[pick(kEyeStyles.size())];
-    cfg.eyeColor = ui::rgba(0x1e, 0x29, 0x3b);
+    cfg.eyeColor = kOutfitColors[pick(kOutfitColors.size())];
     cfg.mouthStyle = kMouthStyles[pick(kMouthStyles.size())];
-    cfg.outfitStyle = kOutfitStyles[(pick(kOutfitStyles.size()) + static_cast<size_t>(botIndex)) % kOutfitStyles.size()];
-    cfg.outfitColor = kOutfitColors[(static_cast<size_t>(botIndex) + pick(kOutfitColors.size())) % kOutfitColors.size()];
-    cfg.pantsStyle = kPantsStyles[pick(kPantsStyles.size())];
-    cfg.pantsColor = ui::rgba(0x1e, 0x3a, 0x5f);
-    cfg.shoeStyle = kShoeStyles[pick(kShoeStyles.size())];
-    cfg.shoeColor = ui::rgba(0xf1, 0xf5, 0xf9);
-    cfg.accessoryStyle = kAccessoryStyles[(pick(kAccessoryStyles.size()) + static_cast<size_t>(botIndex)) % kAccessoryStyles.size()];
+    cfg.outfitStyle = kOutfitStyles[pick(kOutfitStyles.size())];
+    cfg.outfitColor = kOutfitColors[pick(kOutfitColors.size())];
+    cfg.pantsStyle = "jeans";
+    cfg.pantsColor = ui::rgba(0x2d, 0x3a, 0x52);
+    cfg.shoeStyle = "sneakers";
+    cfg.shoeColor = ui::rgba(0xe2, 0xe8, 0xf0);
+    cfg.accessoryStyle = kAccessories[pick(kAccessories.size())];
     cfg.accessoryColor = kOutfitColors[pick(kOutfitColors.size())];
     return cfg;
 }
 
 void KartEngine::startNewRace(const KartRaceConfig& config) {
+    lastRaceConfig_ = config;
+    difficulty_ = config.difficulty;
     if (config.seed != 0u) {
         reseed(config.seed);
     }
+    if (!config.isCupRace) {
+        isCupMode_ = false;
+        cupRaceIndex_ = 0;
+    } else {
+        isCupMode_ = true;
+        cupRaceIndex_ = std::clamp(config.cupRaceIndex, 0, kCupTrackCount - 1);
+    }
+
+    if (track_.spine.empty() || track_.id != config.trackId) {
+        track_ = bakeTrack(config.trackId);
+    }
+
     totalLaps_ = std::clamp(config.totalLaps, 1, 9);
+    introDuration_ = std::max(0.0f, config.introSeconds);
+    introTimer_ = introDuration_;
     countdownTimer_ = std::max(0.0f, config.countdownSeconds);
-    phase_ = (countdownTimer_ > 0.0f) ? RacePhase::Countdown : RacePhase::Racing;
+    if (introTimer_ > 0.0f) {
+        phase_ = RacePhase::Intro;
+    } else if (countdownTimer_ > 0.0f) {
+        phase_ = RacePhase::Countdown;
+    } else {
+        phase_ = RacePhase::Racing;
+    }
     raceElapsedSec_ = 0.0f;
     finishedCount_ = 0;
     nextEntityId_ = 1;
     prevPlayerUseItem_ = false;
     pendingWinGold_ = 0;
     winGoldAwarded_ = false;
-    statusBanner_ = (phase_ == RacePhase::Countdown) ? "Preparar..." : "GO!";
+    cupPointsFinalized_ = false;
+    statusBanner_ = (phase_ == RacePhase::Intro) ? track_.name
+                  : (phase_ == RacePhase::Countdown) ? "Preparar..."
+                                                     : "GO!";
 
     bananas_.clear();
     shells_.clear();
-    spawnGrid(config);
+    spawnGrid(config, /*preserveCupRoster=*/config.isCupRace && config.cupRaceIndex > 0 && !karts_.empty());
     spawnItemBoxes();
     updateStandings();
 }
@@ -169,63 +170,198 @@ void KartEngine::startNewRace(const AvatarConfig& playerAvatar,
                               int totalLaps,
                               int numRacers) {
     KartRaceConfig cfg;
+    cfg.trackId = TrackId::CircuitoPsbox;
     cfg.playerAvatar = playerAvatar;
     cfg.playerName = playerName.empty() ? "Player" : playerName;
     cfg.seed = (seed != 0u) ? seed : 0x50534258u;
     cfg.totalLaps = totalLaps;
     cfg.numRacers = numRacers;
+    cfg.isCupRace = false;
     startNewRace(cfg);
 }
 
-void KartEngine::spawnGrid(const KartRaceConfig& config) {
-    static constexpr std::array<ui::Color, 6> kKartPalette = {{
-        ui::rgba(239, 68, 68),   // Player: Crimson Red
-        ui::rgba(59, 130, 246),  // Bot 1: Cobalt Blue
-        ui::rgba(16, 185, 129),  // Bot 2: Emerald
-        ui::rgba(245, 158, 11),  // Bot 3: Amber Gold
-        ui::rgba(168, 85, 247),  // Bot 4: Violet
-        ui::rgba(6, 182, 212)    // Bot 5: Cyan
-    }};
-    static constexpr std::array<const char*, 5> kBotNames = {{
-        "Rival Blue", "Turbo Green", "Spark Gold", "Nova Violet", "Drift Cyan"
-    }};
-    static constexpr std::array<float, 6> kStartRawAngles = {{
-        -0.24f, -0.18f, -0.12f, -0.06f, -0.30f, -0.36f
-    }};
-    static constexpr std::array<float, 6> kStartRadialOffsets = {{
-        -22.0f, +22.0f, -22.0f, +22.0f, -22.0f, +22.0f
-    }};
-    static constexpr std::array<float, 5> kAiSpeedFactors = {{
-        0.91f, 0.88f, 0.85f, 0.83f, 0.80f
-    }};
+void KartEngine::startChampionship(const AvatarConfig& playerAvatar,
+                                   const std::string& playerName,
+                                   const KartStyle& playerKartStyle,
+                                   uint32_t seed,
+                                   int totalLapsPerRace,
+                                   KartDifficulty difficulty,
+                                   float introSeconds) {
+    difficulty_ = difficulty;
+    isCupMode_ = true;
+    cupRaceIndex_ = 0;
+    cupLapsPerRace_ = std::clamp(totalLapsPerRace, 1, 5);
+    cupSeed_ = (seed != 0u) ? seed : 0x50534258u;
+    karts_.clear();
 
-    const int n = std::clamp(config.numRacers, 2, 6);
+    KartRaceConfig cfg;
+    cfg.trackId = static_cast<TrackId>(0);
+    cfg.difficulty = difficulty_;
+    cfg.totalLaps = cupLapsPerRace_;
+    cfg.numRacers = kDefaultRacers;
+    cfg.introSeconds = std::max(0.0f, introSeconds);
+    cfg.countdownSeconds = 3.0f;
+    cfg.playerName = playerName.empty() ? "Player" : playerName;
+    cfg.playerAvatar = playerAvatar;
+    cfg.playerKartStyle = playerKartStyle;
+    cfg.seed = cupSeed_;
+    cfg.isCupRace = true;
+    cfg.cupRaceIndex = 0;
+    startNewRace(cfg);
+}
+
+void KartEngine::skipIntro() {
+    if (phase_ != RacePhase::Intro) return;
+    introTimer_ = 0.0f;
+    phase_ = (countdownTimer_ > 0.0f) ? RacePhase::Countdown : RacePhase::Racing;
+    statusBanner_ = (phase_ == RacePhase::Countdown) ? "Preparar..." : "GO!";
+}
+
+float KartEngine::introProgress() const {
+    if (introDuration_ <= 1e-4f) return 1.0f;
+    return std::clamp(1.0f - (introTimer_ / introDuration_), 0.0f, 1.0f);
+}
+
+float KartEngine::classMaxRoadSpeed() const {
+    switch (difficulty_) {
+        case KartDifficulty::Cc50:  return 205.0f;
+        case KartDifficulty::Cc100: return 235.0f;
+        case KartDifficulty::Cc150: return 265.0f;
+    }
+    return kMaxRoadSpeed;
+}
+
+bool KartEngine::advanceToNextCupRace() {
+    if (!isCupMode_ || cupRaceIndex_ + 1 >= kCupTrackCount) return false;
+    ++cupRaceIndex_;
+    KartRaceConfig next = lastRaceConfig_;
+    next.trackId = static_cast<TrackId>(cupRaceIndex_);
+    next.totalLaps = cupLapsPerRace_;
+    next.countdownSeconds = 3.0f;
+    next.seed = cupSeed_ + static_cast<uint32_t>(cupRaceIndex_) * 0x9E3779B9u;
+    next.isCupRace = true;
+    next.cupRaceIndex = cupRaceIndex_;
+    startNewRace(next);
+    return true;
+}
+
+void KartEngine::spawnGrid(const KartRaceConfig& config, bool preserveCupRoster) {
+    static constexpr std::array<ui::Color, 8> kKartPrimaryPalette = {{
+        ui::rgba(230, 32, 32),   // 0: Player default: Racing Red
+        ui::rgba(37, 99, 235),   // 1: Rival Blue
+        ui::rgba(22, 163, 74),   // 2: Turbo Green
+        ui::rgba(245, 158, 11),  // 3: Spark Gold
+        ui::rgba(147, 51, 234),  // 4: Nova Violet
+        ui::rgba(6, 182, 212),   // 5: Drift Cyan
+        ui::rgba(249, 115, 22),  // 6: Blaze Orange
+        ui::rgba(236, 72, 153)   // 7: Shadow Pink
+    }};
+    static constexpr std::array<ui::Color, 8> kKartSecondaryPalette = {{
+        ui::rgba(28, 168, 255),  // 0: Electric Cyan
+        ui::rgba(249, 115, 22),  // 1: Racing Orange
+        ui::rgba(250, 204, 21),  // 2: Sun Gold
+        ui::rgba(239, 68, 68),   // 3: Crimson
+        ui::rgba(244, 114, 182), // 4: Pink Neon
+        ui::rgba(248, 250, 252), // 5: Pure White
+        ui::rgba(56, 189, 248),  // 6: Sky Blue
+        ui::rgba(250, 204, 21)   // 7: Gold
+    }};
+    static constexpr std::array<const char*, 7> kBotNames = {{
+        "Rival Blue", "Turbo Green", "Spark Gold", "Nova Violet",
+        "Drift Cyan", "Blaze Orange", "Shadow Pink"
+    }};
+    static constexpr std::array<float, 7> kAiSpeed50cc = {{
+        0.93f, 0.91f, 0.89f, 0.87f, 0.85f, 0.83f, 0.81f
+    }};
+    static constexpr std::array<float, 7> kAiSpeed100cc = {{
+        1.015f, 0.995f, 0.975f, 0.955f, 0.935f, 0.915f, 0.895f
+    }};
+    static constexpr std::array<float, 7> kAiSpeed150cc = {{
+        1.055f, 1.035f, 1.015f, 0.995f, 0.975f, 0.955f, 0.935f
+    }};
+    const auto& kAiSpeedFactors = (difficulty_ == KartDifficulty::Cc50)  ? kAiSpeed50cc
+                                : (difficulty_ == KartDifficulty::Cc150) ? kAiSpeed150cc
+                                                                         : kAiSpeed100cc;
+
+    const int n = std::clamp(config.numRacers, 2, kMaxRacers);
+    std::vector<KartState> oldRoster;
+    if (preserveCupRoster && static_cast<int>(karts_.size()) == n) {
+        oldRoster = karts_;
+    }
+
     karts_.clear();
     karts_.reserve(static_cast<size_t>(n));
+
+    // Determine starting grid slots: in Cup races > 0, start ordered by previous cup rank (leader in front!)
+    // Otherwise Player starts at the back slot (index 0 -> back row, classic Mario Kart GP!)
+    std::vector<int> gridSlotForRacer(static_cast<size_t>(n), 0);
+    if (!oldRoster.empty()) {
+        std::vector<int> order(static_cast<size_t>(n));
+        for (int i = 0; i < n; ++i) order[static_cast<size_t>(i)] = i;
+        std::sort(order.begin(), order.end(), [&](int a, int b) {
+            if (oldRoster[static_cast<size_t>(a)].cupPoints != oldRoster[static_cast<size_t>(b)].cupPoints) {
+                return oldRoster[static_cast<size_t>(a)].cupPoints > oldRoster[static_cast<size_t>(b)].cupPoints;
+            }
+            return a > b;
+        });
+        // order[0] = front-most grid slot (slot n-1)
+        for (int rank = 0; rank < n; ++rank) {
+            gridSlotForRacer[static_cast<size_t>(order[static_cast<size_t>(rank)])] = (n - 1) - rank;
+        }
+    } else {
+        // Default: racer 0 (player) starts in back slot 0, bots ahead in slots 1..n-1
+        for (int i = 0; i < n; ++i) gridSlotForRacer[static_cast<size_t>(i)] = i;
+    }
 
     const uint32_t raceSeed = (config.seed != 0u) ? config.seed : rngState_;
     for (int i = 0; i < n; ++i) {
         KartState k;
         k.index = i;
         k.isPlayer = (i == 0);
-        k.name = (i == 0)
-                     ? (config.playerName.empty() ? "Player" : config.playerName)
-                     : kBotNames[static_cast<size_t>((i - 1) % static_cast<int>(kBotNames.size()))];
-        k.avatar = (i == 0) ? config.playerAvatar : makeRandomOpponentAvatar(i, raceSeed);
-        k.kartColor = kKartPalette[static_cast<size_t>(i)];
+        if (!oldRoster.empty()) {
+            k.name = oldRoster[static_cast<size_t>(i)].name;
+            k.avatar = oldRoster[static_cast<size_t>(i)].avatar;
+            k.kartColor = oldRoster[static_cast<size_t>(i)].kartColor;
+            k.kartSecondaryColor = oldRoster[static_cast<size_t>(i)].kartSecondaryColor;
+            k.matchDriverSuit = oldRoster[static_cast<size_t>(i)].matchDriverSuit;
+            k.cupPoints = oldRoster[static_cast<size_t>(i)].cupPoints;
+            k.cupRank = oldRoster[static_cast<size_t>(i)].cupRank;
+            if (i == 0) {
+                k.kartColor = config.playerKartStyle.primaryColor;
+                k.kartSecondaryColor = config.playerKartStyle.effectiveSecondary();
+                k.matchDriverSuit = config.playerKartStyle.matchDriverSuit;
+            }
+        } else {
+            k.name = (i == 0)
+                         ? (config.playerName.empty() ? "Player" : config.playerName)
+                         : kBotNames[static_cast<size_t>((i - 1) % static_cast<int>(kBotNames.size()))];
+            k.avatar = (i == 0) ? config.playerAvatar : makeRandomOpponentAvatar(i, raceSeed);
+            if (i == 0) {
+                k.kartColor = config.playerKartStyle.primaryColor;
+                k.kartSecondaryColor = config.playerKartStyle.effectiveSecondary();
+                k.matchDriverSuit = config.playerKartStyle.matchDriverSuit;
+            } else {
+                k.kartColor = kKartPrimaryPalette[static_cast<size_t>(i)];
+                k.kartSecondaryColor = kKartSecondaryPalette[static_cast<size_t>(i)];
+                k.matchDriverSuit = true;
+            }
+        }
 
-        const float rawAngle = kStartRawAngles[static_cast<size_t>(i)];
-        const float normAngle = normalizeAngle0To2Pi(rawAngle);
-        const float r = kTrackCenterRadius + kStartRadialOffsets[static_cast<size_t>(i)];
-        k.x = std::cos(rawAngle) * r;
-        k.y = std::sin(rawAngle) * r;
-        k.heading = wrapAnglePi(rawAngle + kPi * 0.5f);
-        k.prevAngle = normAngle;
-        k.unwrappedAngle = rawAngle; // Negative behind finish line theta = 0
+        // Staggered 2-by-2 Mario Kart starting grid behind Start/Finish (normT = 0)
+        // Higher slot = closer to the start line!
+        const int slotFromFront = (n - 1) - gridSlotForRacer[static_cast<size_t>(i)];
+        const float behindArc = 26.0f + static_cast<float>(slotFromFront) * 20.0f;
+        const float startNormDelta = -behindArc / std::max(1.0f, track_.totalLength);
+        const float normT = std::fmod(1.0f + startNormDelta, 1.0f);
+        const float latOff = ((slotFromFront & 1) == 0) ? -22.0f : +22.0f;
+
+        track_.worldPosAt(normT, latOff, k.x, k.y, k.heading);
+        k.prevNormT = normT;
+        k.progressLaps = startNormDelta; // Negative slightly behind finish line
         k.checkpointStage = 0;
         k.completedLaps = 0;
-        k.place = n - i;
-        k.aiLaneOffset = kStartRadialOffsets[static_cast<size_t>(i)] * 0.9f;
+        k.place = slotFromFront + 1;
+        k.aiLaneOffset = latOff * 0.85f;
         if (i > 0) {
             k.aiSkillSpeedFactor = kAiSpeedFactors[static_cast<size_t>((i - 1) % static_cast<int>(kAiSpeedFactors.size()))];
         }
@@ -234,22 +370,23 @@ void KartEngine::spawnGrid(const KartRaceConfig& config) {
 }
 
 void KartEngine::spawnItemBoxes() {
-    static constexpr std::array<float, 6> kBoxRadialOffsets = {{
-        -24.0f, 0.0f, 24.0f, -20.0f, 20.0f, 0.0f
-    }};
     itemBoxes_.clear();
-    itemBoxes_.reserve(6);
-    for (int i = 0; i < 6; ++i) {
-        TrackItemBox box;
-        box.id = i + 1;
-        box.angle = (static_cast<float>(i) + 0.5f) * (kTwoPi / 6.0f);
-        const float r = kTrackCenterRadius + kBoxRadialOffsets[static_cast<size_t>(i)];
-        box.x = std::cos(box.angle) * r;
-        box.y = std::sin(box.angle) * r;
-        box.active = true;
-        box.respawnTimer = 0.0f;
-        box.spinPhase = static_cast<float>(i) * 0.9f;
-        itemBoxes_.push_back(box);
+    int nextId = 1;
+    const float span = track_.roadHalfWidth * 0.68f;
+    for (const auto& row : track_.itemRows) {
+        const int cnt = std::clamp(row.count, 1, 5);
+        for (int j = 0; j < cnt; ++j) {
+            const float u = (cnt == 1) ? 0.0f : (-1.0f + 2.0f * (static_cast<float>(j) / static_cast<float>(cnt - 1)));
+            TrackItemBox box;
+            box.id = nextId++;
+            box.normT = row.normT;
+            float dummyHeading = 0.0f;
+            track_.worldPosAt(row.normT, u * span, box.x, box.y, dummyHeading);
+            box.active = true;
+            box.respawnTimer = 0.0f;
+            box.spinPhase = static_cast<float>(nextId) * 0.7f;
+            itemBoxes_.push_back(box);
+        }
     }
 }
 
@@ -279,18 +416,45 @@ void KartEngine::stepSubstep(float dt, const KartInput& playerInput, bool allowP
         box.spinPhase += dt * 3.0f;
     }
 
+    if (phase_ == RacePhase::Intro) {
+        introTimer_ -= dt;
+        if (introTimer_ <= 0.0f) {
+            introTimer_ = 0.0f;
+            phase_ = (countdownTimer_ > 0.0f) ? RacePhase::Countdown : RacePhase::Racing;
+            statusBanner_ = (phase_ == RacePhase::Countdown) ? "Preparar..." : "GO!";
+        }
+        return;
+    }
+
     if (phase_ == RacePhase::Countdown) {
+        if (!karts_.empty()) {
+            KartState& p = karts_[0];
+            p.accelerating = playerInput.accelerate;
+            if (playerInput.accelerate) {
+                p.engineVibPhase += dt * 26.0f;
+                if (countdownTimer_ <= 1.20f) {
+                    p.countdownRevSec += dt;
+                }
+            } else {
+                p.countdownRevSec = 0.0f;
+            }
+        }
         countdownTimer_ -= dt;
         if (countdownTimer_ <= 0.0f) {
             countdownTimer_ = 0.0f;
             phase_ = RacePhase::Racing;
-            statusBanner_ = "GO!";
+            if (!karts_.empty() && karts_[0].countdownRevSec >= 0.25f && karts_[0].countdownRevSec <= 1.15f) {
+                karts_[0].boostTimer = 0.65f;
+                karts_[0].boostSpeedBonus = 0.28f;
+                statusBanner_ = "LARGADA TURBO!";
+            } else {
+                statusBanner_ = "GO!";
+            }
         }
         return;
     }
 
     if (phase_ == RacePhase::Finished) {
-        // Still advance projectiles/spinouts mildly or keep podium stable
         return;
     }
 
@@ -312,20 +476,18 @@ void KartEngine::stepSubstep(float dt, const KartInput& playerInput, bool allowP
         stepKartPhysics(i, dt, in);
     }
 
-    // 2. Kart-to-kart collisions
+    // 2. Kart-to-kart & Fixed Track Obstacle collisions
     resolveKartToKartCollisions();
+    resolveObstacleCollisions();
 
     // 3. Re-clamp barriers & update lap/anti-cheat progress after collision push
+    const float maxLat = track_.roadHalfWidth + track_.barrierMargin - kKartRadius;
     for (auto& k : karts_) {
-        const float r = std::hypot(k.x, k.y);
-        const float minR = kInnerBarrierRadius + kKartRadius;
-        const float maxR = kOuterBarrierRadius - kKartRadius;
-        if (r < minR && r > 1e-4f) {
-            k.x = (k.x / r) * minR;
-            k.y = (k.y / r) * minR;
-        } else if (r > maxR) {
-            k.x = (k.x / r) * maxR;
-            k.y = (k.y / r) * maxR;
+        const TrackQuery q = track_.queryPoint(k.x, k.y);
+        if (q.absLat > maxLat) {
+            const float sign = (q.signedLat >= 0.0f) ? 1.0f : -1.0f;
+            k.x = q.centerX + q.nx * (sign * maxLat);
+            k.y = q.centerY + q.ny * (sign * maxLat);
         }
         updateLapAndProgress(k);
     }
@@ -340,6 +502,7 @@ void KartEngine::stepSubstep(float dt, const KartInput& playerInput, bool allowP
 
     if (!karts_.empty() && karts_[0].finished && phase_ != RacePhase::Finished) {
         phase_ = RacePhase::Finished;
+        finalizeRaceCupPoints();
         if (karts_[0].place == 1) {
             statusBanner_ = "1o Lugar! (+5 Gold)";
             if (!winGoldAwarded_) {
@@ -351,103 +514,255 @@ void KartEngine::stepSubstep(float dt, const KartInput& playerInput, bool allowP
     }
 }
 
+void KartEngine::setPlayerKartStyle(const KartStyle& style) {
+    lastRaceConfig_.playerKartStyle = style;
+    if (karts_.empty()) return;
+    karts_[0].kartColor = style.primaryColor;
+    karts_[0].kartSecondaryColor = style.effectiveSecondary();
+    karts_[0].matchDriverSuit = style.matchDriverSuit;
+}
+
 void KartEngine::stepKartPhysics(int index, float dt, const KartInput& input) {
     KartState& k = karts_[static_cast<size_t>(index)];
 
     k.invulnTimer = std::max(0.0f, k.invulnTimer - dt);
+    k.boostTimer = std::max(0.0f, k.boostTimer - dt);
+    k.nitroTimer = std::max(0.0f, k.nitroTimer - dt);
+    k.shieldBreakFlash = std::max(0.0f, k.shieldBreakFlash - dt);
+    k.boostPadCooldown = std::max(0.0f, k.boostPadCooldown - dt);
 
     if (k.spinTimer > 0.0f) {
         k.spinTimer = std::max(0.0f, k.spinTimer - dt);
         k.spinVisualAngle += (4.0f * kPi / kSpinoutDurationSec) * dt;
         k.speed *= std::max(0.0f, 1.0f - 2.2f * dt);
-        k.steerVisual *= std::max(0.0f, 1.0f - 8.0f * dt);
+        k.steerRamp *= std::max(0.0f, 1.0f - 8.0f * dt);
+        k.steerVisual = k.steerRamp;
+        k.visualYawDeg *= std::max(0.0f, 1.0f - 8.0f * dt);
+        k.accelerating = false;
+        k.drifting = false;
+        k.driftDir = 0;
+        k.driftChargeSec = 0.0f;
+        k.driftYawVisual *= std::max(0.0f, 1.0f - 10.0f * dt);
+        k.hopOffset = 0.0f;
+        k.hopVel = 0.0f;
+        k.prevDriftHeld = false;
         k.x += std::cos(k.heading) * k.speed * dt;
         k.y += std::sin(k.heading) * k.speed * dt;
         if (k.spinTimer <= 0.0f) {
             k.spinVisualAngle = 0.0f;
         }
     } else {
-        const float rCur = std::hypot(k.x, k.y);
-        k.offRoad = (rCur < kInnerRoadRadius || rCur > kOuterRoadRadius);
-        const float capScale = k.isPlayer ? 1.0f : k.aiSkillSpeedFactor;
-        const float maxFwd = (k.offRoad ? kMaxGrassSpeed : kMaxRoadSpeed) * capScale;
+        const SurfaceType surf = track_.sampleSurface(k.x, k.y);
+        k.offRoad = (surf == SurfaceType::OffRoad || surf == SurfaceType::OutOfBounds);
 
-        // Longitudinal speed (Brake/Reverse takes priority when held, enabling clean stopping & "dar re")
+        // Track Boost Pad trigger!
+        if (surf == SurfaceType::BoostPad && k.boostPadCooldown <= 0.0f && k.speed > 40.0f) {
+            k.boostTimer = std::max(k.boostTimer, 0.62f);
+            k.boostSpeedBonus = std::max(k.boostSpeedBonus, 0.28f);
+            k.boostPadCooldown = 0.75f;
+            if (k.isPlayer) statusBanner_ = "TURBO PAD!";
+        }
+
+        // Competitive difficulty-tuned AI rubberbanding so 8-racer battles stay thrilling!
+        float capScale = k.isPlayer ? 1.0f : k.aiSkillSpeedFactor;
+        if (!k.isPlayer && !karts_.empty()) {
+            const float deltaLaps = k.progressLaps - karts_[0].progressLaps;
+            if (difficulty_ == KartDifficulty::Cc50) {
+                if (deltaLaps > 0.08f) capScale *= 0.90f;
+                else if (deltaLaps < -0.14f) capScale *= 1.04f;
+            } else if (difficulty_ == KartDifficulty::Cc100) {
+                if (deltaLaps > 0.14f) capScale *= 0.96f;
+                else if (deltaLaps < -0.09f) capScale *= 1.06f;
+            } else {
+                // 150cc Expert: ruthless pack pressure!
+                if (deltaLaps > 0.18f) capScale *= 0.98f;
+                else if (deltaLaps < -0.07f) capScale *= 1.08f;
+            }
+        }
+
+        const float steerClamped = std::clamp(input.steer, -1.0f, 1.0f);
+        const bool driftBtnEdge = input.drift && !k.prevDriftHeld;
+        k.prevDriftHeld = input.drift;
+
+        const float maxClassSpd = classMaxRoadSpeed();
+        const bool nitroActive = (k.nitroTimer > 0.0f);
+        const bool boostActive = (k.boostTimer > 0.0f || nitroActive);
+        const float boostScale = boostActive ? (1.0f + k.boostSpeedBonus) : 1.0f;
+        // Authentic Mario Kart / CTR Speed Retention:
+        // - Normal hard full-lock steering scrubs ~4.5% speed
+        // - Active Drift scrubs speed to ~84%..90% (lateral tire slip!), rewarding the Mini-Turbo burst on exit!
+        // - NitroBoost ignores off-road drag cleanly so you can blast across grass/sand shortcuts!
+        const float intoApexNow = (k.drifting && k.driftDir != 0)
+                                      ? std::max(0.0f, steerClamped * static_cast<float>(k.driftDir))
+                                      : 0.0f;
+        const float driftScrub = (k.drifting && !boostActive) ? (0.90f - 0.06f * intoApexNow) : 1.0f;
+        const float normalScrub = (!k.drifting && !k.offRoad && !boostActive && std::fabs(k.steerRamp) > 0.72f) ? 0.955f : 1.0f;
+        const float baseSurfSpd = (k.offRoad && !nitroActive) ? kMaxGrassSpeed : maxClassSpd;
+        const float maxFwd = baseSurfSpd * capScale * boostScale * driftScrub * normalScrub;
+
+        // Smooth Analog-to-Digital Steering Momentum Accumulator (SNES / MK64 feel — gradual turn-in!)
+        if (std::fabs(steerClamped) > 0.04f) {
+            const bool reversingSteer = (steerClamped * k.steerRamp < 0.0f);
+            const float rampRate = reversingSteer ? 7.8f : 4.4f; // ~0.23s progressive ramp-in!
+            const float diff = steerClamped - k.steerRamp;
+            const float stepVal = rampRate * dt;
+            if (std::fabs(diff) <= stepVal) k.steerRamp = steerClamped;
+            else k.steerRamp += (diff > 0.0f ? stepVal : -stepVal);
+        } else {
+            const float recenterStep = 7.2f * dt;
+            if (std::fabs(k.steerRamp) <= recenterStep) k.steerRamp = 0.0f;
+            else k.steerRamp += (k.steerRamp > 0.0f ? -recenterStep : recenterStep);
+        }
+        k.steerVisual = k.steerRamp;
+
+        // Longitudinal speed with authentic 3-gear diminishing-returns Mario Kart acceleration curve (~2.9s 0->100%)!
         if (input.brakeOrReverse) {
             if (k.speed > 4.0f) {
-                k.speed = std::max(0.0f, k.speed - 380.0f * dt);
+                k.speed = std::max(0.0f, k.speed - 360.0f * dt);
             } else {
-                k.speed = std::max(kReverseMaxSpeed, k.speed - 160.0f * dt);
+                k.speed = std::max(kReverseMaxSpeed, k.speed - 150.0f * dt);
             }
-        } else if (input.accelerate) {
+            k.accelerating = false;
+        } else if (input.accelerate || boostActive) {
+            float accelRate = 0.0f;
+            if (boostActive) {
+                accelRate = 430.0f; // Explosive Rocket Start / Mini-Turbo / Boost Pad / Nitro surge!
+            } else {
+                const float spdFrac = std::clamp(k.speed / std::max(1.0f, maxClassSpd), 0.0f, 1.0f);
+                if (spdFrac < 0.45f)      accelRate = 135.0f; // Gear 1: crisp launch off the line (~0.78s)
+                else if (spdFrac < 0.80f) accelRate = 82.0f;  // Gear 2: steady mid-range pull (~1.00s)
+                else                      accelRate = 44.0f;  // Gear 3: gradual top-end climb (~1.10s) -> ~2.9s total!
+                if (k.offRoad) accelRate *= 0.65f;
+            }
             if (k.speed < maxFwd) {
-                k.speed = std::min(maxFwd, k.speed + 240.0f * dt);
+                k.speed = std::min(maxFwd, k.speed + accelRate * dt);
             } else {
-                k.speed = std::max(maxFwd, k.speed - 260.0f * dt);
+                // Smooth drag down when entering drift (gradual scrub) or off-road (heavier drag)
+                const float dragRate = k.offRoad ? 245.0f : (k.drifting ? 115.0f : 185.0f);
+                k.speed = std::max(maxFwd, k.speed - dragRate * dt);
             }
+            k.accelerating = (k.speed > 18.0f);
         } else {
-            const float coastDecel = k.offRoad ? 220.0f : 110.0f;
+            const float coastDecel = k.offRoad ? 220.0f : 105.0f;
             if (k.speed > 0.0f) {
                 k.speed = std::max(0.0f, k.speed - coastDecel * dt);
             } else if (k.speed < 0.0f) {
                 k.speed = std::min(0.0f, k.speed + coastDecel * dt);
             }
+            k.accelerating = false;
         }
 
-        // Steering (reverse steering inverted when speed < -4.0f)
-        const float steerClamped = std::clamp(input.steer, -1.0f, 1.0f);
-        k.steerVisual += (steerClamped - k.steerVisual) * std::min(1.0f, dt * 12.0f);
+        // Engine & tire rumble phase
+        k.engineVibPhase += dt * (6.0f + std::fabs(k.speed) * 0.11f + (k.boostTimer > 0.0f ? 14.0f : 0.0f));
+
+        // Real SNES Hop (independent tap jump!) + Power-Slide Drift (hold Shift/L1 + steer!)
+        if (driftBtnEdge && k.hopOffset <= 0.01f && k.speed > 25.0f) {
+            k.hopVel = 128.0f; // Crisp Mario Kart hop!
+        }
+        if (k.hopOffset > 0.0f || k.hopVel != 0.0f) {
+            k.hopOffset += k.hopVel * dt;
+            k.hopVel -= 690.0f * dt;
+            if (k.hopOffset <= 0.0f) {
+                k.hopOffset = 0.0f;
+                k.hopVel = 0.0f;
+            }
+        }
+
+        if (!k.drifting) {
+            // Explicit manual hop-drift only! Normal steering NEVER snaps into 45-deg drift automatically!
+            const bool manualStart = input.drift && !k.offRoad && k.speed > 100.0f && std::fabs(steerClamped) > 0.16f;
+            if (manualStart) {
+                k.drifting = true;
+                k.driftDir = (steerClamped > 0.0f) ? 1 : -1;
+                k.driftChargeSec = 0.0f;
+            }
+        } else {
+            const bool keepManual = input.drift && !k.offRoad && k.speed > 80.0f;
+            if (keepManual) {
+                // Steering into the apex charges Mini-Turbo faster (just like Mario Kart!)
+                const float intoApex = std::max(0.0f, steerClamped * static_cast<float>(k.driftDir));
+                k.driftChargeSec += dt * (0.85f + 0.45f * intoApex);
+            } else {
+                // Release 3-tier Mini-Turbo boost!
+                if (k.driftChargeSec >= 2.05f) {
+                    k.boostTimer = std::max(k.boostTimer, 1.15f);
+                    k.boostSpeedBonus = 0.32f;
+                    if (k.isPlayer) statusBanner_ = "ULTRA TURBO!";
+                } else if (k.driftChargeSec >= 1.25f) {
+                    k.boostTimer = std::max(k.boostTimer, 0.85f);
+                    k.boostSpeedBonus = 0.26f;
+                    if (k.isPlayer) statusBanner_ = "SUPER TURBO!";
+                } else if (k.driftChargeSec >= 0.55f) {
+                    k.boostTimer = std::max(k.boostTimer, 0.55f);
+                    k.boostSpeedBonus = 0.19f;
+                    if (k.isPlayer) statusBanner_ = "MINI-TURBO!";
+                }
+                k.drifting = false;
+                k.driftDir = 0;
+                k.driftChargeSec = 0.0f;
+            }
+        }
+
+        // Progressive visual yaw angle (degrees):
+        // Normal steering smoothly glides 0 -> 10 -> 22 deg (NEVER 45 deg!)
+        // Active Drift slides smoothly out to 42..46 deg (NW / NE!)
+        const float targetDriftYaw = k.drifting ? static_cast<float>(k.driftDir) : 0.0f;
+        k.driftYawVisual += (targetDriftYaw - k.driftYawVisual) * std::min(1.0f, dt * 10.0f);
+
+        const float targetVisualYawDeg = k.drifting
+                                             ? (static_cast<float>(k.driftDir) * 43.0f + steerClamped * 4.0f)
+                                             : (k.steerRamp * 23.0f);
+        k.visualYawDeg += (targetVisualYawDeg - k.visualYawDeg) * std::min(1.0f, dt * 11.5f);
+
         const float absSpd = std::fabs(k.speed);
-        const float turnAuthority = (absSpd < 4.0f)
-                                        ? 0.0f
-                                        : std::clamp(0.45f + 0.55f * (absSpd / kMaxRoadSpeed), 0.0f, 1.0f);
         const float reverseSign = (k.speed < -4.0f) ? -1.0f : 1.0f;
-        k.heading = wrapAnglePi(k.heading + steerClamped * 2.35f * turnAuthority * reverseSign * dt);
+        float yawRateRadPerSec = 0.0f;
+        if (absSpd >= 4.0f) {
+            if (k.drifting && k.driftDir != 0) {
+                // Power-slide Drift unlocks sharp apex carving AT FULL SPEED!
+                // Steer into apex -> ~2.22 rad/s (R~106); neutral -> 1.28 rad/s; counter-steer -> 0.34 rad/s!
+                const float dSign = static_cast<float>(k.driftDir);
+                const float into = steerClamped * dSign; // [-1..+1]
+                const float driftTurnRate = 1.28f + 0.94f * into;
+                yawRateRadPerSec = dSign * driftTurnRate;
+            } else {
+                // True Arcade Speed-Dependent Understeer:
+                // Slow/braking (~90-120): crisp ~1.88 rad/s (tight corners clear easily after braking!)
+                // Full top speed (~235+): drops to ~1.08 rad/s (R~218 -> tight hairpins require Braking OR Drift!)
+                const float lowAuthority = std::clamp(0.45f + 0.55f * (absSpd / 95.0f), 0.0f, 1.0f);
+                const float hiSpeedRatio = std::clamp((absSpd - 85.0f) / std::max(1.0f, maxClassSpd - 85.0f), 0.0f, 1.0f);
+                const float normalTurnRate = (1.98f - 0.90f * hiSpeedRatio) * lowAuthority;
+                yawRateRadPerSec = k.steerRamp * normalTurnRate;
+            }
+        }
+        k.heading = wrapAnglePi(k.heading + yawRateRadPerSec * reverseSign * dt);
 
-        k.x += std::cos(k.heading) * k.speed * dt;
-        k.y += std::sin(k.heading) * k.speed * dt;
+        // Travel velocity with subtle outward drift slip vector during active power-slide
+        const float travelAngle = k.drifting
+                                      ? wrapAnglePi(k.heading - static_cast<float>(k.driftDir) * 0.14f)
+                                      : k.heading;
+        k.x += std::cos(travelAngle) * k.speed * dt;
+        k.y += std::sin(travelAngle) * k.speed * dt;
     }
 
-    // Barrier wall clamp & gentle tangent slide
-    float r = std::hypot(k.x, k.y);
-    const float minR = kInnerBarrierRadius + kKartRadius;
-    const float maxR = kOuterBarrierRadius - kKartRadius;
-    if (r < 1e-4f) {
-        k.x = minR;
-        k.y = 0.0f;
-        r = minR;
-    }
-    const float nx = k.x / r;
-    const float ny = k.y / r;
+    // Spline Barrier Wall Clamp & Smooth Tangent Deflection
+    const TrackQuery q = track_.queryPoint(k.x, k.y);
+    const float maxLat = track_.roadHalfWidth + track_.barrierMargin - kKartRadius;
     const float fwdX = std::cos(k.heading);
     const float fwdY = std::sin(k.heading);
-    const float radialDot = fwdX * nx + fwdY * ny;
+    k.wrongWay = (fwdX * q.tx + fwdY * q.ty) < -0.45f;
 
-    if (r < minR) {
-        k.x = nx * minR;
-        k.y = ny * minR;
-        if (k.speed > 10.0f && radialDot < -0.1f) {
-            k.speed *= 0.72f;
-            const float tx = -ny;
-            const float ty = nx;
-            const float tangSign = (fwdX * tx + fwdY * ty >= 0.0f) ? 1.0f : -1.0f;
-            const float tangHeading = std::atan2(ty * tangSign, tx * tangSign);
-            k.heading = wrapAnglePi(k.heading + wrapAnglePi(tangHeading - k.heading) * 0.25f);
-        } else if (k.speed < -10.0f && radialDot > 0.1f) {
-            k.speed *= 0.72f;
-        }
-    } else if (r > maxR) {
-        k.x = nx * maxR;
-        k.y = ny * maxR;
+    if (q.absLat > maxLat) {
+        const float sign = (q.signedLat >= 0.0f) ? 1.0f : -1.0f;
+        k.x = q.centerX + q.nx * (sign * maxLat);
+        k.y = q.centerY + q.ny * (sign * maxLat);
+        const float radialDot = (fwdX * q.nx + fwdY * q.ny) * sign;
         if (k.speed > 10.0f && radialDot > 0.1f) {
-            k.speed *= 0.72f;
-            const float tx = -ny;
-            const float ty = nx;
-            const float tangSign = (fwdX * tx + fwdY * ty >= 0.0f) ? 1.0f : -1.0f;
-            const float tangHeading = std::atan2(ty * tangSign, tx * tangSign);
-            k.heading = wrapAnglePi(k.heading + wrapAnglePi(tangHeading - k.heading) * 0.25f);
+            k.speed *= 0.75f;
+            const float tangHeading = std::atan2(q.ty, q.tx);
+            k.heading = wrapAnglePi(k.heading + wrapAnglePi(tangHeading - k.heading) * 0.28f);
         } else if (k.speed < -10.0f && radialDot < -0.1f) {
-            k.speed *= 0.72f;
+            k.speed *= 0.75f;
         }
     }
 }
@@ -463,59 +778,130 @@ KartInput KartEngine::computeBotInput(int index, float dt) {
     }
 
     in.accelerate = true;
+    const TrackQuery q = track_.queryPoint(self.x, self.y);
+    const float W = track_.roadHalfWidth;
+    float targetLat = std::clamp(self.aiLaneOffset, -W * 0.58f, W * 0.58f);
 
-    const float curAngle = normalizeAngle0To2Pi(std::atan2(self.y, self.x));
-    float targetRadius = kTrackCenterRadius + self.aiLaneOffset;
-
-    // Dodge nearby bananas ahead
-    for (const auto& b : bananas_) {
-        const float bAng = normalizeAngle0To2Pi(std::atan2(b.y, b.x));
-        const float dAng = wrapAnglePi(bAng - curAngle);
-        if (dAng > 0.02f && dAng < 0.28f) {
-            const float br = std::hypot(b.x, b.y);
-            if (std::fabs(br - targetRadius) < 28.0f) {
-                targetRadius = (br >= kTrackCenterRadius) ? (kTrackCenterRadius - 36.0f)
-                                                          : (kTrackCenterRadius + 36.0f);
+    // 1. Boost Pad hunting on 100cc & 150cc when ahead on road!
+    if (difficulty_ != KartDifficulty::Cc50) {
+        for (const auto& bp : track_.boostPads) {
+            const float dn = wrapNormTDelta(bp.normT, q.normT);
+            if (dn > 0.004f && dn < 0.042f) {
+                targetLat = std::clamp(bp.lateralOffset, -W * 0.60f, W * 0.60f);
                 break;
             }
         }
     }
 
-    const float lookAheadAngle = curAngle + 0.30f;
-    const float tx = std::cos(lookAheadAngle) * targetRadius;
-    const float ty = std::sin(lookAheadAngle) * targetRadius;
+    // 2. Smart multi-lane avoidance for Fixed Track Obstacles & Bananas!
+    static constexpr std::array<float, 5> kLaneFracs = {{-0.62f, -0.32f, 0.0f, +0.32f, +0.62f}};
+    auto hazardPenaltyForLane = [&](float laneLat) -> float {
+        float pen = 0.0f;
+        for (const auto& ob : track_.obstacles) {
+            const float dn = wrapNormTDelta(ob.normT, q.normT);
+            if (dn > 0.001f && dn < 0.046f) {
+                const float dLat = std::fabs(laneLat - ob.lateralOffset);
+                const float clearance = ob.radius + kKartRadius + 10.0f;
+                if (dLat < clearance) {
+                    pen += (clearance - dLat) * (2.5f / std::max(0.004f, dn));
+                }
+            }
+        }
+        for (const auto& b : bananas_) {
+            const TrackQuery bq = track_.queryPoint(b.x, b.y);
+            const float dn = wrapNormTDelta(bq.normT, q.normT);
+            if (dn > 0.002f && dn < 0.040f) {
+                const float dLat = std::fabs(laneLat - bq.signedLat);
+                if (dLat < 30.0f) {
+                    pen += (30.0f - dLat) * (2.0f / std::max(0.004f, dn));
+                }
+            }
+        }
+        return pen;
+    };
+
+    if (hazardPenaltyForLane(targetLat) > 1.0f) {
+        float bestLat = targetLat;
+        float bestScore = 1e9f;
+        for (float frac : kLaneFracs) {
+            const float cand = frac * W;
+            const float score = hazardPenaltyForLane(cand) + std::fabs(cand - q.signedLat) * 0.15f;
+            if (score < bestScore) {
+                bestScore = score;
+                bestLat = cand;
+            }
+        }
+        targetLat = bestLat;
+    }
+
+    // 3. Look ahead for steering + upcoming curve curvature (for real apex drifting & hairpin braking!)
+    const float lookT = std::fmod(q.normT + 0.024f, 1.0f);
+    const float farT  = std::fmod(q.normT + 0.056f, 1.0f);
+    float tx = 0.0f, ty = 0.0f, nearH = 0.0f;
+    float fx = 0.0f, fy = 0.0f, farH = 0.0f;
+    track_.worldPosAt(lookT, targetLat, tx, ty, nearH);
+    track_.worldPosAt(farT,  targetLat, fx, fy, farH);
+
     const float desiredHeading = std::atan2(ty - self.y, tx - self.x);
     const float err = wrapAnglePi(desiredHeading - self.heading);
-    in.steer = std::clamp(err * 2.2f, -1.0f, 1.0f);
+    const float upcomingCurve = wrapAnglePi(farH - nearH);
+    in.steer = std::clamp(err * 2.6f, -1.0f, 1.0f);
 
+    // Bots actively power-slide drift hairpins & RELEASE exiting the corner to earn real Mini-Turbos!
+    const bool sharpTurnNow = (std::fabs(err) > 0.28f || std::fabs(upcomingCurve) > 0.38f);
+    const bool shouldContinueDrift = self.drifting &&
+                                     (std::fabs(upcomingCurve) > 0.18f || std::fabs(err) > 0.16f) &&
+                                     self.driftChargeSec < (difficulty_ == KartDifficulty::Cc150 ? 1.45f : 1.05f);
+    if (!self.offRoad && self.speed > 135.0f && (sharpTurnNow || shouldContinueDrift)) {
+        in.drift = true;
+        if (!self.drifting && std::fabs(in.steer) < 0.25f) {
+            in.steer = (upcomingCurve >= 0.0f) ? 0.85f : -0.85f;
+        }
+    } else {
+        in.drift = false; // Releasing triggers Mini-Turbo!
+    }
+
+    // Brake briefly if entering an extreme hairpin off-line (prevents bots plowing into barriers!)
+    if (!in.drift && std::fabs(err) > 0.85f && self.speed > 140.0f) {
+        in.accelerate = false;
+        in.brakeOrReverse = true;
+    }
+
+    // 4. Lower, realistic item usage cadence
     if (self.heldItem != KartItem::None) {
         selfMut.aiItemHoldTimer += dt;
-        if (self.heldItem == KartItem::ForwardShell) {
-            for (const auto& other : karts_) {
-                if (other.index == self.index) continue;
-                const float oAng = normalizeAngle0To2Pi(std::atan2(other.y, other.x));
-                const float dAng = wrapAnglePi(oAng - curAngle);
-                const float oRad = std::hypot(other.x, other.y);
-                if (dAng > 0.03f && dAng < 0.45f && std::fabs(oRad - std::hypot(self.x, self.y)) < 36.0f) {
+        const float minWait = (difficulty_ == KartDifficulty::Cc50) ? 3.2f : 1.8f;
+        const float maxWait = (difficulty_ == KartDifficulty::Cc50) ? 8.5f : 6.5f;
+        if (selfMut.aiItemHoldTimer >= minWait) {
+            if (self.heldItem == KartItem::Shield) {
+                if (!self.shieldActive) in.useItem = true;
+            } else if (self.heldItem == KartItem::NitroBoost) {
+                // Fire Nitro on straightaways or right after slowing down!
+                if (std::fabs(upcomingCurve) < 0.24f || self.speed < 140.0f) {
                     in.useItem = true;
-                    break;
+                }
+            } else if (self.heldItem == KartItem::ForwardShell) {
+                for (const auto& other : karts_) {
+                    if (other.index == self.index) continue;
+                    const TrackQuery oq = track_.queryPoint(other.x, other.y);
+                    const float dn = wrapNormTDelta(oq.normT, q.normT);
+                    if (dn > 0.005f && dn < 0.055f && std::fabs(oq.signedLat - q.signedLat) < 28.0f) {
+                        in.useItem = true;
+                        break;
+                    }
+                }
+            } else if (self.heldItem == KartItem::Banana) {
+                for (const auto& other : karts_) {
+                    if (other.index == self.index) continue;
+                    const TrackQuery oq = track_.queryPoint(other.x, other.y);
+                    const float dn = wrapNormTDelta(q.normT, oq.normT);
+                    if (dn > 0.004f && dn < 0.040f && std::fabs(oq.signedLat - q.signedLat) < 28.0f) {
+                        in.useItem = true;
+                        break;
+                    }
                 }
             }
-            if (!in.useItem && selfMut.aiItemHoldTimer > 5.0f) {
-                in.useItem = true;
-            }
-        } else if (self.heldItem == KartItem::Banana) {
-            for (const auto& other : karts_) {
-                if (other.index == self.index) continue;
-                const float oAng = normalizeAngle0To2Pi(std::atan2(other.y, other.x));
-                const float dAng = wrapAnglePi(curAngle - oAng);
-                const float oRad = std::hypot(other.x, other.y);
-                if (dAng > 0.02f && dAng < 0.25f && std::fabs(oRad - std::hypot(self.x, self.y)) < 32.0f) {
-                    in.useItem = true;
-                    break;
-                }
-            }
-            if (!in.useItem && selfMut.aiItemHoldTimer > 4.2f) {
+            if (!in.useItem && selfMut.aiItemHoldTimer > maxWait) {
                 in.useItem = true;
             }
         }
@@ -530,42 +916,147 @@ void KartEngine::useKartItem(int index) {
     KartState& k = karts_[static_cast<size_t>(index)];
     if (k.heldItem == KartItem::None) return;
 
-    const float fwdX = std::cos(k.heading);
-    const float fwdY = std::sin(k.heading);
+    const float fx = std::cos(k.heading);
+    const float fy = std::sin(k.heading);
 
     if (k.heldItem == KartItem::Banana) {
         HazardBanana b;
         b.id = nextEntityId_++;
-        b.ownerIndex = index;
-        b.x = k.x - fwdX * (kKartRadius + 14.0f);
-        b.y = k.y - fwdY * (kKartRadius + 14.0f);
-        const float r = std::hypot(b.x, b.y);
-        if (r > 1e-4f) {
-            const float clampedR = std::clamp(r, kInnerBarrierRadius + 12.0f, kOuterBarrierRadius - 12.0f);
-            b.x = (b.x / r) * clampedR;
-            b.y = (b.y / r) * clampedR;
-        }
-        b.armGraceTimer = 0.25f;
+        b.ownerIndex = k.index;
+        // Spawns snugly right behind the rear bumper (clearly visible in full-screen viewport!)
+        b.x = k.x - fx * 16.0f;
+        b.y = k.y - fy * 16.0f;
+        b.armGraceTimer = 0.28f;
         bananas_.push_back(b);
+        if (k.isPlayer) statusBanner_ = "Banana solta!";
     } else if (k.heldItem == KartItem::ForwardShell) {
         ProjectileShell s;
         s.id = nextEntityId_++;
-        s.ownerIndex = index;
-        s.x = k.x + fwdX * (kKartRadius + 14.0f);
-        s.y = k.y + fwdY * (kKartRadius + 14.0f);
-        s.vx = fwdX * kShellSpeed;
-        s.vy = fwdY * kShellSpeed;
+        s.ownerIndex = k.index;
+        s.x = k.x + fx * 17.0f;
+        s.y = k.y + fy * 17.0f;
+        s.vx = fx * kShellSpeed;
+        s.vy = fy * kShellSpeed;
         s.ttl = kShellTtlSec;
         s.bouncesLeft = kShellMaxBounces;
-        s.ownerGraceTimer = 0.15f;
+        s.ownerGraceTimer = 0.18f;
         shells_.push_back(s);
+        if (k.isPlayer) statusBanner_ = "Casco lancado!";
+    } else if (k.heldItem == KartItem::NitroBoost) {
+        k.nitroTimer = std::max(k.nitroTimer, 1.65f);
+        k.boostTimer = std::max(k.boostTimer, 1.65f);
+        k.boostSpeedBonus = std::max(k.boostSpeedBonus, 0.38f);
+        if (k.isPlayer) statusBanner_ = "NITRO TURBO!";
+    } else if (k.heldItem == KartItem::Shield) {
+        k.shieldActive = true;
+        k.shieldBreakFlash = 0.0f;
+        if (k.isPlayer) statusBanner_ = "ESCUDO ATIVADO!";
     }
 
     k.heldItem = KartItem::None;
     k.aiItemHoldTimer = 0.0f;
 }
 
+void KartEngine::resolveKartToKartCollisions() {
+    const float minDist = kKartRadius * 2.0f;
+    const float minDist2 = minDist * minDist;
+    const int n = static_cast<int>(karts_.size());
+    for (int i = 0; i < n; ++i) {
+        for (int j = i + 1; j < n; ++j) {
+            KartState& a = karts_[static_cast<size_t>(i)];
+            KartState& b = karts_[static_cast<size_t>(j)];
+            const float dx = b.x - a.x;
+            const float dy = b.y - a.y;
+            const float d2 = dx * dx + dy * dy;
+            if (d2 < minDist2 && d2 > 1e-5f) {
+                const float d = std::sqrt(d2);
+                const float overlap = (minDist - d) * 0.5f;
+                const float nx = dx / d;
+                const float ny = dy / d;
+                a.x -= nx * overlap;
+                a.y -= ny * overlap;
+                b.x += nx * overlap;
+                b.y += ny * overlap;
+                const float avgSpd = (a.speed + b.speed) * 0.5f;
+                a.speed = a.speed * 0.72f + avgSpd * 0.28f;
+                b.speed = b.speed * 0.72f + avgSpd * 0.28f;
+            }
+        }
+    }
+}
+
+void KartEngine::resolveObstacleCollisions() {
+    if (track_.obstacles.empty()) return;
+    for (auto& k : karts_) {
+        for (const auto& ob : track_.obstacles) {
+            const float minDist = ob.radius + kKartRadius;
+            const float dx = k.x - ob.x;
+            const float dy = k.y - ob.y;
+            const float d2 = dx * dx + dy * dy;
+            if (d2 < minDist * minDist) {
+                const float d = std::max(0.01f, std::sqrt(d2));
+                const float nx = dx / d;
+                const float ny = dy / d;
+                // Push cleanly outside obstacle collider
+                k.x = ob.x + nx * (minDist + 1.5f);
+                k.y = ob.y + ny * (minDist + 1.5f);
+                if (k.invulnTimer <= 0.0f && k.spinTimer <= 0.0f && std::fabs(k.speed) > 45.0f) {
+                    if (k.shieldActive) {
+                        k.shieldActive = false;
+                        k.shieldBreakFlash = 0.55f;
+                        k.invulnTimer = 0.85f;
+                        k.speed *= 0.85f;
+                        if (k.isPlayer) statusBanner_ = "ESCUDO PROTEGEU!";
+                    } else {
+                        k.spinTimer = 0.65f;
+                        k.invulnTimer = 1.25f;
+                        k.spinVisualAngle = 0.0f;
+                        k.speed *= 0.30f;
+                        k.drifting = false;
+                        k.driftDir = 0;
+                        k.driftChargeSec = 0.0f;
+                        if (k.isPlayer) statusBanner_ = "Bateu no obstaculo!";
+                    }
+                } else {
+                    k.speed *= 0.65f;
+                }
+            }
+        }
+    }
+}
+
+void KartEngine::updateLapAndProgress(KartState& k) {
+    const TrackQuery q = track_.queryPoint(k.x, k.y);
+    const float curT = q.normT;
+    const float deltaT = wrapNormTDelta(curT, k.prevNormT);
+    k.progressLaps += deltaT;
+
+    const int curQuarter = std::clamp(static_cast<int>(std::floor(curT * 4.0f)), 0, 3);
+    const bool crossedStartFwd = (k.prevNormT > 0.75f && curT < 0.25f && deltaT > 0.0f);
+
+    if (k.checkpointStage == 0 && curQuarter == 0 && k.progressLaps >= 0.0f) {
+        k.checkpointStage = 1;
+    } else if (k.checkpointStage == 1 && curQuarter == 1) {
+        k.checkpointStage = 2;
+    } else if (k.checkpointStage == 2 && curQuarter == 2) {
+        k.checkpointStage = 3;
+    } else if (k.checkpointStage == 3 && curQuarter == 3) {
+        k.checkpointStage = 4;
+    } else if (k.checkpointStage == 4 && crossedStartFwd) {
+        ++k.completedLaps;
+        k.checkpointStage = 1;
+        if (k.completedLaps >= totalLaps_ && !k.finished) {
+            k.finished = true;
+            k.finishOrder = ++finishedCount_;
+            k.finishTimeSec = raceElapsedSec_;
+        }
+    }
+
+    k.prevNormT = curT;
+}
+
 void KartEngine::updateItemBoxes(float dt) {
+    const float hitR2 = (kItemBoxRadius + kKartRadius) * (kItemBoxRadius + kKartRadius);
     for (auto& box : itemBoxes_) {
         if (!box.active) {
             box.respawnTimer -= dt;
@@ -575,15 +1066,42 @@ void KartEngine::updateItemBoxes(float dt) {
             }
             continue;
         }
-
         for (auto& k : karts_) {
-            const float d = std::hypot(k.x - box.x, k.y - box.y);
-            if (d <= kItemBoxRadius + kKartRadius) {
+            const float dx = k.x - box.x;
+            const float dy = k.y - box.y;
+            if (dx * dx + dy * dy <= hitR2) {
                 box.active = false;
                 box.respawnTimer = kItemBoxRespawnSec;
                 if (k.heldItem == KartItem::None) {
-                    // Strictly ONLY Banana or ForwardShell
-                    k.heldItem = ((nextRng() & 1u) != 0u) ? KartItem::Banana : KartItem::ForwardShell;
+                    const uint32_t roll = nextRand() % 100u;
+                    if (k.place == 1) {
+                        // Leader: defensive (40% Banana, 30% Shield, 20% Shell, 10% Nitro)
+                        if (roll < 40u)      k.heldItem = KartItem::Banana;
+                        else if (roll < 70u) k.heldItem = KartItem::Shield;
+                        else if (roll < 90u) k.heldItem = KartItem::ForwardShell;
+                        else                 k.heldItem = KartItem::NitroBoost;
+                    } else if (k.place <= 4) {
+                        // Mid-pack: balanced 25% each
+                        if (roll < 25u)      k.heldItem = KartItem::ForwardShell;
+                        else if (roll < 50u) k.heldItem = KartItem::NitroBoost;
+                        else if (roll < 75u) k.heldItem = KartItem::Shield;
+                        else                 k.heldItem = KartItem::Banana;
+                    } else {
+                        // Back of pack: comeback power (45% Nitro, 30% Shell, 20% Shield, 5% Banana)
+                        if (roll < 45u)      k.heldItem = KartItem::NitroBoost;
+                        else if (roll < 75u) k.heldItem = KartItem::ForwardShell;
+                        else if (roll < 95u) k.heldItem = KartItem::Shield;
+                        else                 k.heldItem = KartItem::Banana;
+                    }
+                    if (k.isPlayer) {
+                        switch (k.heldItem) {
+                            case KartItem::Banana:       statusBanner_ = "Item: Banana!"; break;
+                            case KartItem::ForwardShell: statusBanner_ = "Item: Casco Verde!"; break;
+                            case KartItem::NitroBoost:   statusBanner_ = "Item: Nitro Boost!"; break;
+                            case KartItem::Shield:       statusBanner_ = "Item: Escudo!"; break;
+                            default: break;
+                        }
+                    }
                 }
                 break;
             }
@@ -592,23 +1110,37 @@ void KartEngine::updateItemBoxes(float dt) {
 }
 
 void KartEngine::updateBananas(float dt) {
+    const float hitR2 = (kBananaHitRadius + kKartRadius * 0.7f) * (kBananaHitRadius + kKartRadius * 0.7f);
     for (size_t i = 0; i < bananas_.size();) {
         auto& b = bananas_[i];
         b.armGraceTimer = std::max(0.0f, b.armGraceTimer - dt);
-
-        bool consumed = false;
+        bool triggered = false;
         for (auto& k : karts_) {
-            if (b.armGraceTimer > 0.0f && k.index == b.ownerIndex) continue;
+            if (k.index == b.ownerIndex && b.armGraceTimer > 0.0f) continue;
             if (k.invulnTimer > 0.0f || k.spinTimer > 0.0f) continue;
-
-            if (std::hypot(k.x - b.x, k.y - b.y) <= kBananaHitRadius + kKartRadius * 0.55f) {
-                triggerSpinout(k);
-                consumed = true;
+            const float dx = k.x - b.x;
+            const float dy = k.y - b.y;
+            if (dx * dx + dy * dy <= hitR2) {
+                if (k.shieldActive) {
+                    k.shieldActive = false;
+                    k.shieldBreakFlash = 0.55f;
+                    k.invulnTimer = 0.85f;
+                    if (k.isPlayer) statusBanner_ = "ESCUDO PROTEGEU!";
+                } else {
+                    k.spinTimer = kSpinoutDurationSec;
+                    k.invulnTimer = kPostHitInvulnSec;
+                    k.spinVisualAngle = 0.0f;
+                    k.speed *= 0.35f;
+                    k.drifting = false;
+                    k.driftDir = 0;
+                    k.driftChargeSec = 0.0f;
+                    if (k.isPlayer) statusBanner_ = "Escorregou na Banana!";
+                }
+                triggered = true;
                 break;
             }
         }
-
-        if (consumed) {
+        if (triggered) {
             bananas_.erase(bananas_.begin() + static_cast<ptrdiff_t>(i));
         } else {
             ++i;
@@ -617,52 +1149,95 @@ void KartEngine::updateBananas(float dt) {
 }
 
 void KartEngine::updateShells(float dt) {
-    const float minR = kInnerBarrierRadius + kShellRadius;
-    const float maxR = kOuterBarrierRadius - kShellRadius;
+    const float hitR2 = (kShellRadius + kKartRadius) * (kShellRadius + kKartRadius);
+    const float maxLat = track_.roadHalfWidth + track_.barrierMargin - kShellRadius;
 
     for (size_t i = 0; i < shells_.size();) {
         auto& s = shells_[i];
         s.ttl -= dt;
         s.ownerGraceTimer = std::max(0.0f, s.ownerGraceTimer - dt);
+        if (s.ttl <= 0.0f) {
+            shells_.erase(shells_.begin() + static_cast<ptrdiff_t>(i));
+            continue;
+        }
+
         s.x += s.vx * dt;
         s.y += s.vy * dt;
 
-        // Barrier reflection
-        float r = std::hypot(s.x, s.y);
-        if (r > 1e-4f) {
-            const float nx = s.x / r;
-            const float ny = s.y / r;
-            const float vn = s.vx * nx + s.vy * ny;
-            if (r < minR && vn < 0.0f) {
-                s.x = nx * minR;
-                s.y = ny * minR;
-                s.vx -= 2.0f * vn * nx;
-                s.vy -= 2.0f * vn * ny;
-                --s.bouncesLeft;
-            } else if (r > maxR && vn > 0.0f) {
-                s.x = nx * maxR;
-                s.y = ny * maxR;
-                s.vx -= 2.0f * vn * nx;
-                s.vy -= 2.0f * vn * ny;
-                --s.bouncesLeft;
+        // Barrier wall bounce along spline normal
+        const TrackQuery q = track_.queryPoint(s.x, s.y);
+        bool wallHit = false;
+        if (q.absLat > maxLat) {
+            const float sign = (q.signedLat >= 0.0f) ? 1.0f : -1.0f;
+            s.x = q.centerX + q.nx * (sign * maxLat);
+            s.y = q.centerY + q.ny * (sign * maxLat);
+            const float nx = q.nx * sign;
+            const float ny = q.ny * sign;
+            const float dot = s.vx * nx + s.vy * ny;
+            if (dot > 0.0f) {
+                s.vx -= 2.0f * dot * nx;
+                s.vy -= 2.0f * dot * ny;
+                wallHit = true;
             }
         }
-
-        bool consumed = (s.bouncesLeft <= 0 || s.ttl <= 0.0f);
-        if (!consumed) {
-            for (auto& k : karts_) {
-                if (s.ownerGraceTimer > 0.0f && k.index == s.ownerIndex) continue;
-                if (k.invulnTimer > 0.0f || k.spinTimer > 0.0f) continue;
-
-                if (std::hypot(k.x - s.x, k.y - s.y) <= kShellRadius + kKartRadius) {
-                    triggerSpinout(k);
-                    consumed = true;
+        // Bounce off Fixed Track Obstacles too!
+        if (!wallHit) {
+            for (const auto& ob : track_.obstacles) {
+                const float rSum = ob.radius + kShellRadius;
+                const float dx = s.x - ob.x;
+                const float dy = s.y - ob.y;
+                const float d2 = dx * dx + dy * dy;
+                if (d2 < rSum * rSum && d2 > 1e-5f) {
+                    const float d = std::sqrt(d2);
+                    const float nx = dx / d;
+                    const float ny = dy / d;
+                    s.x = ob.x + nx * (rSum + 1.0f);
+                    s.y = ob.y + ny * (rSum + 1.0f);
+                    const float dot = s.vx * nx + s.vy * ny;
+                    if (dot < 0.0f) {
+                        s.vx -= 2.0f * dot * nx;
+                        s.vy -= 2.0f * dot * ny;
+                    }
+                    wallHit = true;
                     break;
                 }
             }
         }
+        if (wallHit) {
+            if (--s.bouncesLeft < 0) {
+                shells_.erase(shells_.begin() + static_cast<ptrdiff_t>(i));
+                continue;
+            }
+        }
 
-        if (consumed) {
+        bool hitKart = false;
+        for (auto& k : karts_) {
+            if (k.index == s.ownerIndex && s.ownerGraceTimer > 0.0f) continue;
+            if (k.invulnTimer > 0.0f || k.spinTimer > 0.0f) continue;
+            const float dx = k.x - s.x;
+            const float dy = k.y - s.y;
+            if (dx * dx + dy * dy <= hitR2) {
+                if (k.shieldActive) {
+                    k.shieldActive = false;
+                    k.shieldBreakFlash = 0.55f;
+                    k.invulnTimer = 0.85f;
+                    if (k.isPlayer) statusBanner_ = "ESCUDO PROTEGEU!";
+                } else {
+                    k.spinTimer = kSpinoutDurationSec;
+                    k.invulnTimer = kPostHitInvulnSec;
+                    k.spinVisualAngle = 0.0f;
+                    k.speed *= 0.25f;
+                    k.drifting = false;
+                    k.driftDir = 0;
+                    k.driftChargeSec = 0.0f;
+                    if (k.isPlayer) statusBanner_ = "Acertado por Casco!";
+                    else if (s.ownerIndex == 0) statusBanner_ = "Casco acertou rival!";
+                }
+                hitKart = true;
+                break;
+            }
+        }
+        if (hitKart) {
             shells_.erase(shells_.begin() + static_cast<ptrdiff_t>(i));
         } else {
             ++i;
@@ -670,103 +1245,69 @@ void KartEngine::updateShells(float dt) {
     }
 }
 
-void KartEngine::resolveKartToKartCollisions() {
-    const float minDist = kKartRadius * 2.0f;
-    const size_t n = karts_.size();
-    for (size_t i = 0; i < n; ++i) {
-        for (size_t j = i + 1; j < n; ++j) {
-            KartState& a = karts_[i];
-            KartState& b = karts_[j];
-            const float dx = b.x - a.x;
-            const float dy = b.y - a.y;
-            const float dist = std::hypot(dx, dy);
-            if (dist >= minDist) continue;
-
-            float nx = 1.0f;
-            float ny = 0.0f;
-            if (dist > 1e-4f) {
-                nx = dx / dist;
-                ny = dy / dist;
-            }
-            const float push = (minDist - dist) * 0.5f;
-            a.x -= nx * push;
-            a.y -= ny * push;
-            b.x += nx * push;
-            b.y += ny * push;
-        }
-    }
-}
-
-void KartEngine::updateLapAndProgress(KartState& k) {
-    const float currAngle = normalizeAngle0To2Pi(std::atan2(k.y, k.x));
-    const float dTheta = wrapAnglePi(currAngle - k.prevAngle);
-    k.unwrappedAngle += dTheta;
-
-    const int prevQ = quadrantForAngle(k.prevAngle);
-    const int currQ = quadrantForAngle(currAngle);
-
-    if (k.checkpointStage == 0 && prevQ == 3 && currQ == 0 && dTheta > 0.0f) {
-        k.checkpointStage = 1; // Initial crossing from starting grid
-    } else if (k.checkpointStage == 1 && currQ == 1) {
-        k.checkpointStage = 2;
-    } else if (k.checkpointStage == 2 && currQ == 2) {
-        k.checkpointStage = 3;
-    } else if (k.checkpointStage == 3 && currQ == 3) {
-        k.checkpointStage = 4;
-    } else if (k.checkpointStage == 4 && prevQ == 3 && currQ == 0 && dTheta > 0.0f) {
-        ++k.completedLaps;
-        k.checkpointStage = 1;
-        if (k.completedLaps >= totalLaps_ && !k.finished) {
-            k.finished = true;
-            k.finishOrder = ++finishedCount_;
-            k.finishTimeSec = raceElapsedSec_;
-        }
-    }
-    k.prevAngle = currAngle;
-}
-
 void KartEngine::updateStandings() {
-    std::vector<int> order;
-    order.reserve(karts_.size());
-    for (int i = 0; i < static_cast<int>(karts_.size()); ++i) {
-        order.push_back(i);
-    }
+    const int n = static_cast<int>(karts_.size());
+    std::vector<int> order(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i) order[static_cast<size_t>(i)] = i;
 
     std::sort(order.begin(), order.end(), [&](int a, int b) {
         const KartState& ka = karts_[static_cast<size_t>(a)];
         const KartState& kb = karts_[static_cast<size_t>(b)];
         if (ka.finished != kb.finished) return ka.finished;
-        if (ka.finished) return ka.finishOrder < kb.finishOrder;
-        if (std::fabs(ka.unwrappedAngle - kb.unwrappedAngle) > 1e-4f) {
-            return ka.unwrappedAngle > kb.unwrappedAngle;
-        }
-        return ka.index < kb.index;
+        if (ka.finished && kb.finished) return ka.finishOrder < kb.finishOrder;
+        if (ka.completedLaps != kb.completedLaps) return ka.completedLaps > kb.completedLaps;
+        return ka.progressLaps > kb.progressLaps;
     });
 
-    for (size_t rank = 0; rank < order.size(); ++rank) {
-        karts_[static_cast<size_t>(order[rank])].place = static_cast<int>(rank) + 1;
+    for (int rank = 0; rank < n; ++rank) {
+        karts_[static_cast<size_t>(order[static_cast<size_t>(rank)])].place = rank + 1;
     }
 }
 
-void KartEngine::triggerSpinout(KartState& k) {
-    k.spinTimer = kSpinoutDurationSec;
-    k.invulnTimer = kPostHitInvulnSec;
-    k.spinVisualAngle = 0.0f;
-    k.speed = std::min(k.speed * 0.25f, 80.0f);
-    if (k.speed < -60.0f) k.speed = -60.0f;
+void KartEngine::finalizeRaceCupPoints() {
+    if (cupPointsFinalized_) return;
+    cupPointsFinalized_ = true;
+    for (auto& k : karts_) {
+        k.prevCupPoints = (isCupMode_ && cupRaceIndex_ > 0) ? k.cupPoints : 0;
+        k.prevCupRank = (isCupMode_ && cupRaceIndex_ > 0) ? k.cupRank : k.place;
+        const int pIdx = std::clamp(k.place - 1, 0, static_cast<int>(kCupPointsByPlace.size()) - 1);
+        k.lastRacePoints = kCupPointsByPlace[static_cast<size_t>(pIdx)];
+        if (isCupMode_) {
+            k.cupPoints += k.lastRacePoints;
+        } else {
+            k.cupPoints = k.lastRacePoints;
+        }
+    }
+
+    const int n = static_cast<int>(karts_.size());
+    std::vector<int> cupOrder(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i) cupOrder[static_cast<size_t>(i)] = i;
+    std::sort(cupOrder.begin(), cupOrder.end(), [&](int a, int b) {
+        const KartState& ka = karts_[static_cast<size_t>(a)];
+        const KartState& kb = karts_[static_cast<size_t>(b)];
+        if (ka.cupPoints != kb.cupPoints) return ka.cupPoints > kb.cupPoints;
+        return ka.place < kb.place;
+    });
+    for (int r = 0; r < n; ++r) {
+        karts_[static_cast<size_t>(cupOrder[static_cast<size_t>(r)])].cupRank = r + 1;
+    }
 }
 
 int KartEngine::consumePendingWinGold() {
     if (pendingWinGold_ <= 0 || winGoldAwarded_) return 0;
-    const int gold = pendingWinGold_;
+    const int g = pendingWinGold_;
     pendingWinGold_ = 0;
     winGoldAwarded_ = true;
-    return gold;
+    return g;
 }
 
-bool KartEngine::grantItemForTest(int kartIndex, KartItem item) {
-    if (kartIndex < 0 || kartIndex >= static_cast<int>(karts_.size())) return false;
-    karts_[static_cast<size_t>(kartIndex)].heldItem = item;
+bool KartEngine::grantItemForTest(int racerIndex, KartItem item) {
+    if (racerIndex < 0 || racerIndex >= static_cast<int>(karts_.size())) return false;
+    if (item != KartItem::None && item != KartItem::Banana && item != KartItem::ForwardShell &&
+        item != KartItem::NitroBoost && item != KartItem::Shield) {
+        return false;
+    }
+    karts_[static_cast<size_t>(racerIndex)].heldItem = item;
     return true;
 }
 

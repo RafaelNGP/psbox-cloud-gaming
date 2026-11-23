@@ -906,6 +906,7 @@ void LoftMap::resetDefault() {
     wallet_ = LoftWallet{};
     roomStyle_ = RoomStyle{};
     avatarConfig_ = AvatarConfig{};
+    kartStyle_ = KartStyle{};
     placedItems_.clear();
     inventory_.clear();
     unlockedKeys_.clear();
@@ -1865,6 +1866,15 @@ bool LoftMap::loadFromJson(const std::string& jsonString) {
         }
     }
 
+    if (root["kartStyle"].isObject()) {
+        const auto& ks = root["kartStyle"];
+        next.kartStyle_.primaryColor = readColor(ks["primaryColor"], next.kartStyle_.primaryColor);
+        next.kartStyle_.secondaryColor = readColor(ks["secondaryColor"], next.kartStyle_.secondaryColor);
+        next.kartStyle_.twoChannel = ks["twoChannel"].asBool(next.kartStyle_.twoChannel);
+        next.kartStyle_.matchDriverSuit = ks["matchDriverSuit"].asBool(next.kartStyle_.matchDriverSuit);
+        next.kartStyle_.retroShader = ks["retroShader"].asBool(next.kartStyle_.retroShader);
+    }
+
     if (root["placedItems"].isArray()) {
         next.placedItems_.clear();
         for (const auto& pi : root["placedItems"].items()) {
@@ -2006,6 +2016,14 @@ std::string LoftMap::saveToJson() const {
     acVal.set("accessoryStyle", avatarConfig_.accessoryStyle);
     acVal.set("accessoryColor", static_cast<int64_t>(avatarConfig_.accessoryColor));
     root.set("avatarConfig", std::move(acVal));
+
+    json::Value ksVal = json::Value::object();
+    ksVal.set("primaryColor", static_cast<int64_t>(kartStyle_.primaryColor));
+    ksVal.set("secondaryColor", static_cast<int64_t>(kartStyle_.secondaryColor));
+    ksVal.set("twoChannel", kartStyle_.twoChannel);
+    ksVal.set("matchDriverSuit", kartStyle_.matchDriverSuit);
+    ksVal.set("retroShader", kartStyle_.retroShader);
+    root.set("kartStyle", std::move(ksVal));
 
     json::Value placedArr = json::Value::array();
     for (const auto& item : placedItems_) {

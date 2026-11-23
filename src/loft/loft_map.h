@@ -136,6 +136,9 @@ public:
     AvatarConfig& avatarConfig() { return avatarConfig_; }
     const AvatarConfig& avatarConfig() const { return avatarConfig_; }
 
+    KartStyle& kartStyle() { return kartStyle_; }
+    const KartStyle& kartStyle() const { return kartStyle_; }
+
     std::vector<PlacedItem>& placedItems() { return placedItems_; }
     const std::vector<PlacedItem>& placedItems() const { return placedItems_; }
 
@@ -160,6 +163,7 @@ private:
     LoftWallet wallet_;
     RoomStyle roomStyle_;
     AvatarConfig avatarConfig_;
+    KartStyle kartStyle_;
     std::vector<PlacedItem> placedItems_;
     std::map<std::string, int> inventory_;
     std::set<std::string> unlockedKeys_; // format: "<kind>:<id>"

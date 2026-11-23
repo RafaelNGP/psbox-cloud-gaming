@@ -230,6 +230,9 @@ add_library(xcloud_ui STATIC
     src/loft/minigames/cards/uno_engine.cpp
     src/loft/minigames/cards/poker_engine.cpp
     src/loft/minigames/cards/poker_ui.cpp
+    src/loft/minigames/kart/kart_tracks.cpp
+    src/loft/minigames/kart/kart_engine.cpp
+    src/loft/minigames/kart/kart_ui.cpp
     extern/qrcodegen/qrcodegen.c
 )
 target_compile_definitions(xcloud_ui PUBLIC XC_APP_VERSION="${PROJECT_VERSION}")

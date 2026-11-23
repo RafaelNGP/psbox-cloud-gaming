@@ -1044,6 +1044,7 @@ std::string AppUi::activeUsageLabelLocked() const {
     case Screen::Loft:
         if (loft_ && loft_->mode() == xc::loft::LoftScreen::Mode::UnoGame) return "Loft (UNO)";
         if (loft_ && loft_->mode() == xc::loft::LoftScreen::Mode::PokerGame) return "Loft (Poker)";
+        if (loft_ && loft_->mode() == xc::loft::LoftScreen::Mode::KartGame) return "Loft (Kart)";
         if (loft_ && loft_->mode() == xc::loft::LoftScreen::Mode::MiniConsoleMenu) return "Loft (Minigames)";
         return "Loft";
     case Screen::Home:
@@ -1304,6 +1305,12 @@ bool AppUi::isLoftInventoryMode() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return screen_ == Screen::Loft && loft_ && loft_->isOpened() &&
            loft_->isInventoryWalkActive();
+}
+
+bool AppUi::isLoftKartMode() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return screen_ == Screen::Loft && loft_ && loft_->isOpened() &&
+           loft_->mode() == xc::loft::LoftScreen::Mode::KartGame;
 }
 
 void AppUi::openDetails(const GameTile& tile) {

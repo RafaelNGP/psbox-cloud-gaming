@@ -102,8 +102,10 @@ enum class Tab { GamePass, Library, Consoles };
 
 struct NavInput {
     bool up = false, down = false, left = false, right = false;
+    bool upHeld = false, downHeld = false, leftHeld = false, rightHeld = false;
     bool accept = false, acceptHeld = false, back = false, esc = false, options = false;
-    bool l1 = false, r1 = false, square = false, triangle = false, r3 = false, l3 = false;
+    bool l1 = false, l1Held = false, r1 = false, r1Held = false, driftHeld = false;
+    bool square = false, squareHeld = false, triangle = false, r3 = false, l3 = false;
     bool l2 = false, r2 = false;  // pressed (triggers past halfway)
     bool touchpad = false;  // held right now (sign out needs a 5 s hold)
     float stickX = 0, stickY = 0;  // the left stick, -1..1 (the colour picker)
@@ -501,6 +503,7 @@ public:
     xc::loft::LoftScreen* loftScreen();
     bool isLoftExploreMode() const;
     bool isLoftInventoryMode() const;
+    bool isLoftKartMode() const;
 
     static bool isActiveUsageScreen(Screen s);
     int stepActiveUsage(uint64_t nowMs, bool hasFocus = true, bool suspended = false, uint64_t restThresholdMs = 5000);
