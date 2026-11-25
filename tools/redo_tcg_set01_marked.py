@@ -83,16 +83,16 @@ REDO_QUEUE: list[tuple[str, str, bool, float, str]] = [
 
     # --- 42 Standard Cards (280x205 exact 50% card-art window aspect ratio!) ---
     (
-        "cards/s01_002.png", "s01_002", False, 0.20,
-        "wide medium-long shot with generous starry aurora sky space above, majestic sapphire-and-cyan ice sea-serpent leviathan rising from crashing icy waves, entire horned dragon head and crest completely visible well below the top edge",
+        "cards/s01_002.png", "s01_002", False, 0.16,
+        "zoomed-out distant seascape shot with vast starry northern aurora sky occupying the upper third of the image, colossal wingless sapphire-blue sea-serpent leviathan dragon coiling up from crashing ocean waves, its horned serpent head and fin crest well below the top of the image",
     ),
     (
-        "cards/s01_004.png", "s01_004", False, 0.18,
-        "wide medium-long shot from a distance with abundant golden sky space above and on both sides, radiant golden valkyrie archangel warrior hovering in golden clouds, entire head, flowing white hair, golden crown, and both spread white-gold feathered wings 100 percent inside the frame",
+        "cards/s01_004.png", "s01_004", False, 0.28,
+        "far-away zoomed-out wide aerial landscape shot, small distant figure of a golden valkyrie archangel occupying only the central 45 percent of the image surrounded by vast empty golden clouds on top, bottom, left and right, both open white-and-gold feathered wings and flowing hair 100 percent inside the sky with generous cloud margin around every wingtip",
     ),
     (
-        "cards/s01_009.png", "s01_009", False, 0.20,
-        "wide medium-long shot from a distance with generous golden sky space above, spirited solar valkyrie angel knight hovering in sunlit clouds, both feathered wings and head completely inside the frame, holding a straight golden sun-spear in her right hand and a round radiant sun-shield on her left arm",
+        "cards/s01_009.png", "s01_009", False, 0.28,
+        "far-away zoomed-out wide aerial landscape shot, small distant figure of a solar valkyrie angel knight occupying only the central 45 percent of the image surrounded by vast empty sunlit clouds on all four sides, both open feathered wings completely inside the clouds, clearly holding a long golden spear in her right hand and a round sun shield on her left arm",
     ),
     (
         "cards/s01_010.png", "s01_010", False, 0.35,
@@ -100,7 +100,7 @@ REDO_QUEUE: list[tuple[str, str, bool, float, str]] = [
     ),
     (
         "cards/s01_011.png", "s01_011", False, 0.35,
-        "hearty bearded dwarf forge-master blacksmith behind a stone anvil, both hands gripping the thick straight solid iron handle of one massive dwarven warhammer resting cleanly on the anvil, glowing orange magma runes on the hammer head",
+        "hearty bearded dwarf forge-master blacksmith standing in front of a volcanic forge, holding two heavy iron blacksmith warhammers raised at chest height, each muscular hand wrapped cleanly around a long thick straight wooden hammer handle",
     ),
     (
         "cards/s01_012.png", "s01_012", False, 0.34,
@@ -116,7 +116,7 @@ REDO_QUEUE: list[tuple[str, str, bool, float, str]] = [
     ),
     (
         "cards/s01_015.png", "s01_015", False, 0.35,
-        "agile hooded female shadow ninja scout crouching on a moonlit rooftop with clean smooth dark sleeves and nothing on her back, holding two matching short curved glowing purple daggers cleanly by their hilts, one in each hand",
+        "agile hooded eclipse ninja warrior in full dark-violet armor tunic perched on a moonlit stone roof, clean uncluttered arms and back, both gloved hands firmly gripping the hilts of two matching glowing purple crescent short-swords",
     ),
     (
         "cards/s01_018.png", "s01_018", False, 0.42,
@@ -128,7 +128,7 @@ REDO_QUEUE: list[tuple[str, str, bool, float, str]] = [
     ),
     (
         "cards/s01_022.png", "s01_022", False, 0.35,
-        "nordic viking fjord guardian warrior in fur-lined blue armor holding a large front-facing round wooden-and-steel shield, glowing cyan runic letters carved clearly across the center of the shield spelling 'PSBOX'",
+        "nordic viking fjord guardian warrior in fur-lined blue armor holding an ancient weathered oak-and-iron round viking shield, angular hand-chiseled ancient nordic elder-futhark rune glyphs carved into a frost-steel band across the shield subtly forming the runic inscription 'PSBOX'",
     ),
     (
         "cards/s01_024.png", "s01_024", False, 0.32,
@@ -139,16 +139,16 @@ REDO_QUEUE: list[tuple[str, str, bool, float, str]] = [
         "noble royal cryomancer ice mage in silver-and-blue court robes, both hands raised at chest level magically sculpting and forming a floating translucent royal crown made of sparkling cyan ice crystals and swirling frost mist",
     ),
     (
-        "cards/s01_026.png", "s01_026", False, 0.42,
-        "wide full-body side view of a mythological forest centaur warrior with an armored elven ranger upper human torso seamlessly joined to a four-legged brown horse body, galloping across a mossy forest glade holding a wooden spear",
+        "cards/s01_026.png", "s01_026", False, 0.40,
+        "classic Greek-mythology centaur creature (half-man half-horse hybrid body with NO horse head or horse neck: a muscular elven warrior human waist and chest growing directly up from the front shoulders of a four-legged brown horse body), rearing up in a sunlit forest glade and thrusting a long wooden spear",
     ),
     (
         "cards/s01_028.png", "s01_028", False, 0.35,
-        "nimble elven forest archer huntress with clean green cloak over smooth shoulders, holding a complete symmetrical curved wooden bow with taut string and drawing a complete wooden arrow tipped with a sharp glowing green arrowhead",
+        "zoomed-out medium-wide shot of an elven forest archer huntress in a smooth green hoodless tunic with bare leather shoulder straps, holding a compact complete curved wooden shortbow completely inside the frame, aiming a wooden arrow with a gleaming sharp silver steel triangular arrowhead",
     ),
     (
-        "cards/s01_029.png", "s01_029", False, 0.24,
-        "wide distant shot of a majestic golden eagle soaring in the middle of a vast sunlit sky with generous space on all sides so both spread golden wings, head, and tail feathers fit 100 percent inside the frame",
+        "cards/s01_029.png", "s01_029", False, 0.35,
+        "far-away zoomed-out aerial landscape view, small majestic golden eagle occupying only the central 45 percent of the image gliding across a vast open blue sky with golden clouds, huge empty sky space above, below, left, and right of both wingtips",
     ),
     (
         "cards/s01_031.png", "s01_031", False, 0.32,
@@ -172,7 +172,7 @@ REDO_QUEUE: list[tuple[str, str, bool, float, str]] = [
     ),
     (
         "cards/s01_036.png", "s01_036", False, 0.30,
-        "aristocratic cartoon gothic vampire lord nobleman under a giant moon with two arms clearly visible: right hand raised casting purple magic and left arm half-tucked beneath his dark bat-wing cloak, glowing purple crescent-moon shadow emblem on his belt buckle",
+        "aristocratic gothic nobleman mage in a clean dark-velvet coat with NO chest markings, large dark bat-wing cloak spread behind him with his right hand extended forward and his left arm half-hidden beneath one folded dark bat wing, wearing an ornate belt at his waist with a single glowing purple crescent-moon buckle",
     ),
     (
         "cards/s01_038.png", "s01_038", False, 0.32,
@@ -183,12 +183,12 @@ REDO_QUEUE: list[tuple[str, str, bool, float, str]] = [
         "agile glacial mountain ranger scout in blue winter fur armor dual-wielding two matching climbing ice-picks with sturdy medium-thick wooden handles and curved cyan ice-crystal pickaxe blades, each gloved hand gripping its handle cleanly",
     ),
     (
-        "cards/s01_043.png", "s01_043", False, 0.32,
-        "focused elven archer ranger in green tunic among forest branches, clearly holding a large complete curved wooden longbow in his outstretched left hand with taut glowing green bowstring and arrow aimed forward",
+        "cards/s01_043.png", "s01_043", False, 0.35,
+        "zoomed-out medium-wide shot of a focused elven archer standing on a wide tree bough with generous forest margin top and bottom, holding a complete curved wooden bow whose upper and lower limb tips are 100 percent visible inside the frame, aiming a nocked green-fletched arrow",
     ),
     (
-        "cards/s01_044.png", "s01_044", False, 0.34,
-        "courageous sun paladin knight in white-and-gold armor holding a radiant sun-shield on his left arm and holding his glowing golden sword pointed diagonally downward in front of him so the entire sword blade is visible inside the frame",
+        "cards/s01_044.png", "s01_044", False, 0.35,
+        "zoomed-out medium-long shot of a sun paladin knight in white-and-gold plate armor standing solemnly with both armored gauntlets resting on top of the golden pommel of a vertical broadsword planted point-downward straight toward the stone ground in front of his boots",
     ),
     (
         "cards/s01_046.png", "s01_046", False, 0.34,
@@ -207,8 +207,8 @@ REDO_QUEUE: list[tuple[str, str, bool, float, str]] = [
         "wide medium shot of a cheeky green fantasy goblin raider in patched leather vest with pointed ears running through a torchlit stone dungeon carrying a treasure sack and a short curved iron blade",
     ),
     (
-        "cards/s01_052.png", "s01_052", False, 0.68,
-        "waist-up medium shot of a cute young ice mage apprentice in a blue wizard hat holding both hands cupped in front of his chest conjuring a glowing cyan ice crystal snowflake above his palms, hands and crystal completely visible in the center",
+        "cards/s01_052.png", "s01_052", False, 0.36,
+        "zoomed-out waist-up shot of a cheerful young frost mage apprentice in a pointed blue wizard hat, full smiling face and hat clearly visible, holding both gloved hands cupped low at waist-chest height cradling a small glowing cyan ice crystal orb",
     ),
     (
         "cards/s01_053.png", "s01_053", False, 0.20,
@@ -220,7 +220,7 @@ REDO_QUEUE: list[tuple[str, str, bool, float, str]] = [
     ),
     (
         "cards/s01_055.png", "s01_055", False, 0.35,
-        "clever smirking tavern rogue adventurer in leather vest sitting at a wooden table inside a cozy medieval tavern inn with wooden ale barrels, glowing fireplace hearth and hanging lanterns behind him, flipping a gold coin",
+        "enclosed indoor medieval wooden tavern room with low dark oak ceiling beams, warm candle chandeliers, wooden bar counter, stacked ale barrels and stone hearth fireplace (strictly indoors, zero sky), clever smirking rogue adventurer sitting at a tavern table flipping a gold coin",
     ),
     (
         "cards/s01_056.png", "s01_056", False, 0.36,
@@ -231,8 +231,8 @@ REDO_QUEUE: list[tuple[str, str, bool, float, str]] = [
         "dramatic arcane spell illustration of a large translucent glowing purple spectral skeleton claw hand emerging from shadow mist and siphoning bright golden-white life energy ribbons from a glowing spirit orb",
     ),
     (
-        "cards/s01_075.png", "s01_075", False, 0.40,
-        "dramatic fantasy resurrection spell showing a radiant spectral violet-and-gold armored spirit warrior rising upward out of an open ancient stone tomb inside a glowing purple runic magic pillar",
+        "cards/s01_075.png", "s01_075", False, 0.36,
+        "epic fantasy resurrection spell scene: a glowing translucent cyan-and-violet spirit knight in spectral armor ascending upward like a phoenix from a circular rune magic sigil carved on the ground, swirling soul ribbons and golden-purple light feathers",
     ),
     (
         "cards/s01_077.png", "s01_077", False, 0.50,
@@ -240,7 +240,7 @@ REDO_QUEUE: list[tuple[str, str, bool, float, str]] = [
     ),
     (
         "cards/s01_078.png", "s01_078", False, 0.50,
-        "wide diagonal item showcase of a single symmetrical legendary elven recurve bow carved from living golden oak wood with emerald leaf filigree and a single straight taut glowing green energy bowstring connecting both limb tips",
+        "zoomed-out item showcase of one single solid unbroken C-shaped wooden hunting longbow resting against a mossy forest stone, thick continuous curved golden-oak wood handle and limbs from top tip to bottom tip with emerald leaf carvings and a taut glowing bowstring",
     ),
     (
         "cards/s01_081.png", "s01_081", False, 0.34,
@@ -260,7 +260,10 @@ def build_prompt_candidates(card: dict, full_art: bool, subj: str) -> list[str]:
             f"Colorful cel-shaded fantasy game art illustration, {subj}."[:1950],
         ]
     elem = card.get("element", "fire")
-    scenery = ELEMENT_SCENERY.get(elem, ELEMENT_SCENERY["fire"])
+    if "tavern" in subj.lower() or "laboratory" in subj.lower():
+        scenery = "warm candlelit wooden interior room with oak beams and lanterns"
+    else:
+        scenery = ELEMENT_SCENERY.get(elem, ELEMENT_SCENERY["fire"])
     framing = (
         "seamless vertical panoramic full-canvas illustration from top edge to bottom edge, "
         if full_art
@@ -409,18 +412,28 @@ def main() -> int:
     ap.add_argument("--account-id", default=os.environ.get("CLOUDFLARE_ACCOUNT_ID", DEFAULT_ACCOUNT_ID))
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--only", default="", help="Comma-separated rel paths or card IDs to force-regenerate")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
+    only_tokens = {t.strip() for t in args.only.split(",") if t.strip()}
     done: set[str] = set()
-    if manifest_path.exists() and not args.force:
+    if manifest_path.exists() and not args.force and not only_tokens:
         try:
             done.update(json.loads(manifest_path.read_text(encoding="utf-8")).get("completed", []))
         except Exception:
             pass
 
-    pending = [item for item in REDO_QUEUE if args.force or item[0] not in done]
+    if only_tokens:
+        if manifest_path.exists():
+            try:
+                done.update(json.loads(manifest_path.read_text(encoding="utf-8")).get("completed", []))
+            except Exception:
+                pass
+        pending = [item for item in REDO_QUEUE if item[0] in only_tokens or item[1] in only_tokens]
+    else:
+        pending = [item for item in REDO_QUEUE if args.force or item[0] not in done]
     if args.limit > 0:
         pending = pending[: args.limit]
 
