@@ -21,11 +21,19 @@ constexpr int kMinigameWinGold = 5;
 constexpr float kConsumableHoldSeconds = 90.0f;
 
 inline bool isWallTvId(const std::string& id) {
-    return id == "tv_wall" || id == "tv_cinema" || id == "tv_frame";
+    return id == "tv_wall" || id == "tv_oled" || id == "tv_cinema" || id == "tv_frame";
 }
 
 inline bool isSofaId(const std::string& id) {
-    return id == "sofa" || id == "sofa_leather" || id == "sofa_cream";
+    return id == "sofa" || id == "sofa_navy" || id == "sofa_leather" || id == "sofa_cream";
+}
+
+inline bool isWindowId(const std::string& id) {
+    return id == "window_city" || id == "window_rain";
+}
+
+inline bool isRugId(const std::string& id) {
+    return id == "rug_blue" || id == "rug_emerald";
 }
 
 inline bool isPlantId(const std::string& id) {
@@ -319,6 +327,7 @@ struct PlacedItem {
     int usesLeft = -1;      // Remaining uses for consumables (-1 = permanent)
     ui::Color primaryColor = 0;   // 0 = original sprite default; non-zero = custom primary tint
     ui::Color secondaryColor = 0; // 0 = original sprite default; non-zero = custom secondary/neon tint
+    bool closed = false;    // True when window curtain/blinds are closed
 };
 
 struct TrophyShowcaseSlot {

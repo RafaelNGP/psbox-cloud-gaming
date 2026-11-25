@@ -11,6 +11,10 @@
 #include "loft/minigames/cards/poker_engine.h"
 #include "loft/minigames/cards/poker_ui.h"
 #include "loft/minigames/cards/uno_engine.h"
+#include "loft/minigames/tcg/tcg_card_renderer.h"
+#include "loft/minigames/tcg/tcg_catalog.h"
+#include "loft/minigames/tcg/tcg_engine.h"
+#include "loft/minigames/tcg/tcg_ui.h"
 #include "ui/app_ui.h"
 #include "ui/canvas.h"
 #include "ui/font.h"
@@ -311,7 +315,7 @@ void testLoftAvatarMechanics() {
     loft::LoftMap map;
     loft::LoftAvatar av;
 
-    // 1. Sliding collision against top wall (ty < 3 is solid, so min foot Y is 3*32 + 6 = 102)
+    // 1. Sliding collision against top wall (back wall baseboard at 2.66*32, compact foot halfH = 4.5)
     av.resetPosition(8.5f * loft::kTileSize, 3.0f * loft::kTileSize + 8.0f, loft::Facing::Up);
     const float startX = av.x();
     ui::NavInput diagWall;
@@ -321,9 +325,9 @@ void testLoftAvatarMechanics() {
         av.update(1.0f / 60.0f, diagWall, map);
     }
     CHECK(av.x() > startX + 10.0f);                 // slid along X!
-    CHECK(av.y() >= 3.0f * loft::kTileSize + 6.0f - 0.01f); // stayed out of top wall
+    CHECK(av.y() >= 2.66f * loft::kTileSize + 4.5f - 0.01f); // stayed out of top wall
 
-    // Sliding collision against left wall (tx == 0 is solid, min foot X is 1*32 + 10 = 42)
+    // Sliding collision against left wall (tx == 0 is solid, compact foot halfW = 7.5 -> min foot X is 1*32 + 7.5 = 39.5)
     av.resetPosition(1.0f * loft::kTileSize + 12.0f, 5.5f * loft::kTileSize, loft::Facing::Left);
     const float startY = av.y();
     ui::NavInput diagLeft;
@@ -333,7 +337,7 @@ void testLoftAvatarMechanics() {
         av.update(1.0f / 60.0f, diagLeft, map);
     }
     CHECK(av.y() > startY + 10.0f);                 // slid along Y!
-    CHECK(av.x() >= 1.0f * loft::kTileSize + 10.0f - 0.01f);
+    CHECK(av.x() >= 1.0f * loft::kTileSize + 7.5f - 0.01f);
 
     // 2. Sitting on all 3 sofa slots across all 4 rotations aligns facing()
     for (int rot = 0; rot < 4; ++rot) {
@@ -605,8 +609,16 @@ void testLoftAppUiAndRendering() {
     app.render(canvas, 3400);
     CHECK(canvasVaried(canvas));
 
-    // StartMenu -> Sair do Loft (6) exits back to Home
+    // StartMenu -> Deck & Álbum TCG (6) opens quick Deck/Album ONLY mode
     openStartMenuAndPick(6);
+    CHECK(loft->mode() == loft::LoftScreen::Mode::TcgGame);
+    CHECK(loft->tcgUi().screen() == loft::tcg::TcgScreen::DeckBuilder);
+    CHECK(loft->tcgUi().isQuickAlbumOnly());
+    app.render(canvas, 3450);
+    CHECK(canvasVaried(canvas));
+
+    // StartMenu -> Sair do Loft (7) exits back to Home
+    openStartMenuAndPick(7);
     CHECK(app.screen() == ui::Screen::Home);
     CHECK(!app.loftScreen()->isOpened());
 }
@@ -1920,7 +1932,9 @@ void testLoftShopGridCategoriesAndNavigation() {
 
     // Partition check: every catalog item belongs to one of ShopCategory 1..9
     const auto& cat = loft::furnitureCatalog();
-    CHECK(cat.size() == 59);
+    CHECK(cat.size() == 60);
+    CHECK(loft::findFurnitureSpec("table_tcg") != nullptr);
+    CHECK(loft::furnitureShopCategory(*loft::findFurnitureSpec("table_tcg")) == loft::ShopCategory::Minigames);
     std::array<int, loft::kShopTabCount> counts{};
     for (const auto& s : cat) {
         const int c = static_cast<int>(loft::furnitureShopCategory(s));
@@ -3518,6 +3532,1962 @@ void testLoftKartEngineAndIntegration() {
     std::remove(path.c_str());
 }
 
+void testTcgCatalogAndBoosterEconomy() {
+    using namespace loft::tcg;
+    TcgCatalog cat;
+    CHECK(cat.loadDefault());
+    CHECK(cat.cards().size() == 100);
+
+    // 1. Verify exact Set #01 composition: 60 Creatures, 5 Basic Energies, 15 Spells, 10 Equipment, 5 Fields, 5 Traps
+    int nCr = 0, nEn = 0, nSp = 0, nEq = 0, nFi = 0, nTr = 0;
+    std::array<int, kElementCount> elemTotal{};
+    std::array<int, kElementCount> elemFullArt{};
+    std::array<std::array<int, kRarityCount>, kElementCount> elemCreatureRar{};
+
+    for (const auto& c : cat.cards()) {
+        const size_t e = static_cast<size_t>(c.element);
+        elemTotal[e]++;
+        if (c.hasFullArt) elemFullArt[e]++;
+
+        switch (c.kind) {
+            case TcgCardKind::Creature:
+                ++nCr;
+                elemCreatureRar[e][static_cast<size_t>(c.rarity)]++;
+                break;
+            case TcgCardKind::Energy:
+                ++nEn;
+                CHECK(c.isBasicEnergy());
+                CHECK(c.text.empty());
+                break;
+            case TcgCardKind::Spell:     ++nSp; break;
+            case TcgCardKind::Equipment:
+                ++nEq;
+                // Equipment text must NOT repeat ATK/HP stat bonuses!
+                CHECK(c.text.find("ATK") == std::string::npos);
+                CHECK(c.text.find("HP") == std::string::npos);
+                CHECK(c.atk != 0 || c.hp != 0);
+                break;
+            case TcgCardKind::Field:     ++nFi; break;
+            case TcgCardKind::Trap:
+                ++nTr;
+                CHECK(c.trigger != TcgTrapTrigger::None);
+                CHECK(c.text.find("Automática") == std::string::npos);
+                break;
+        }
+        if (c.hasFullArt) {
+            CHECK(!c.isBasicEnergy());
+            // Every Full-Art card in Set #01 must resolve its dedicated expanded fullart/<id>.png file!
+            CHECK(!cat.resolveCardArtPath(c.id, true).empty());
+        }
+    }
+
+    CHECK(nCr == 60);
+    CHECK(nEn == 5);
+    CHECK(nSp == 15);
+    CHECK(nEq == 10);
+    CHECK(nFi == 5);
+    CHECK(nTr == 5);
+
+    int totalFA = 0;
+    for (int e = 0; e < kElementCount; ++e) {
+        CHECK(elemTotal[static_cast<size_t>(e)] == 20);
+        CHECK(elemFullArt[static_cast<size_t>(e)] == 2); // EXACTLY 2 Full-Art per element!
+        CHECK(elemCreatureRar[static_cast<size_t>(e)][static_cast<size_t>(TcgRarity::Legendary)] == 1);
+        CHECK(elemCreatureRar[static_cast<size_t>(e)][static_cast<size_t>(TcgRarity::Epic)] == 2);
+        CHECK(elemCreatureRar[static_cast<size_t>(e)][static_cast<size_t>(TcgRarity::Rare)] == 5);
+        CHECK(elemCreatureRar[static_cast<size_t>(e)][static_cast<size_t>(TcgRarity::Common)] +
+              elemCreatureRar[static_cast<size_t>(e)][static_cast<size_t>(TcgRarity::Uncommon)] == 4);
+        totalFA += elemFullArt[static_cast<size_t>(e)];
+    }
+    CHECK(totalFA == 10);
+    CHECK(!cat.resolveBoosterArtPath("S01").empty());
+
+    // 2. Verify approved M1 balance defaults & user-editable JSON override
+    CHECK(cat.balance().boosterPriceGold == 50);
+    CHECK(cat.balance().cardsPerPack == 5);
+    CHECK(cat.balance().guaranteedEnergySlots == 1);
+    CHECK(cat.balance().winGoldReward == 5);
+    CHECK(std::abs(cat.balance().rarityProbPct[0] - 75.0) < 1e-6);
+    CHECK(std::abs(cat.balance().rarityProbPct[1] - 18.0) < 1e-6);
+    CHECK(std::abs(cat.balance().rarityProbPct[2] - 5.5) < 1e-6);
+    CHECK(std::abs(cat.balance().rarityProbPct[3] - 1.35) < 1e-6);
+    CHECK(std::abs(cat.balance().rarityProbPct[4] - 0.15) < 1e-6);
+    CHECK(std::abs(cat.balance().foilChancePct - 1.5) < 1e-6);
+    CHECK(std::abs(cat.balance().fullArtChancePct - 1.5) < 1e-6);
+
+    TcgCatalog customCat;
+    const std::string customBal = R"({"boosterPriceGold":75,"foilChancePct":100.0,"fullArtChancePct":100.0})";
+    const std::string customCards = R"({"setCode":"S99","cards":[
+        {"id":"c_en","num":"001","name":"Custom Energy","element":"fire","kind":"energy","rarity":"common","cost":0,"hasFullArt":true,"text":""},
+        {"id":"c_cr","num":"002","name":"Custom Dragon","element":"fire","kind":"creature","rarity":"common","cost":1,"elementCost":1,"anyCost":0,"atk":1500,"hp":1500,"hasFullArt":true,"text":"Teste"}
+    ]})";
+    CHECK(customCat.loadFromJsonStrings(customBal, customCards));
+    CHECK(customCat.balance().boosterPriceGold == 75);
+    CHECK(customCat.findCard("c_en") != nullptr && !customCat.findCard("c_en")->hasFullArt);
+    CHECK(customCat.findCard("c_cr") != nullptr && customCat.findCard("c_cr")->atk == 1500);
+    {
+        TcgProfile customProf;
+        uint32_t customRng = 0x12345678u;
+        auto customPack = customCat.openBoosterPack(customProf, customRng);
+        CHECK(customPack.size() == 5);
+        CHECK(customPack[0].cardId == "c_en");
+        CHECK(!customPack[0].fullArt);
+        CHECK(customPack[0].foil); // Basic Energy can be Foil, never Full-Art
+        for (size_t i = 1; i < customPack.size(); ++i) {
+            CHECK(customPack[i].cardId == "c_cr");
+            CHECK(customPack[i].fullArt);
+            CHECK(!customPack[i].foil); // Even at 100% foil + 100% fullArt, Full-Art is NEVER Foil!
+        }
+    }
+
+    // 3. Verify 100% pure-luck Booster Pack RNG across 10000 packs (75/18/5.5/1.35/0.15, Foil 1.5%, Full-Art 1.5%)
+    TcgProfile simProf;
+    uint32_t rng = 0x13579BDFu;
+    int allCommonFreePacks = 0;
+    int foilHits = 0, faHits = 0, legHits = 0, epicHits = 0, rareHits = 0, energyFoilHits = 0, energyFaHits = 0;
+    for (int p = 0; p < 10000; ++p) {
+        auto pack = cat.openBoosterPack(simProf, rng);
+        CHECK(pack.size() == 5);
+        const TcgCardDef* slot0 = cat.findCard(pack[0].cardId);
+        CHECK(slot0 != nullptr && slot0->isBasicEnergy());
+        if (pack[0].foil) ++energyFoilHits;
+        if (pack[0].fullArt) ++energyFaHits;
+
+        bool all4Common = true;
+        for (size_t i = 1; i < pack.size(); ++i) {
+            const TcgCardDef* d = cat.findCard(pack[i].cardId);
+            CHECK(d != nullptr && !d->isBasicEnergy());
+            if (pack[i].rarity != TcgRarity::Common) all4Common = false;
+            if (pack[i].rarity == TcgRarity::Rare) ++rareHits;
+            if (pack[i].rarity == TcgRarity::Epic) ++epicHits;
+            if (pack[i].rarity == TcgRarity::Legendary) ++legHits;
+            if (pack[i].fullArt) CHECK(d->hasFullArt); // Full-Art ONLY on eligible non-energy cards!
+        }
+        for (const auto& pull : pack) {
+            CHECK(!(pull.foil && pull.fullArt)); // Mutual exclusion: Full-Art is NEVER Foil!
+            if (pull.foil) ++foilHits;
+            if (pull.fullArt) ++faHits;
+        }
+        if (all4Common) ++allCommonFreePacks;
+    }
+    CHECK(simProf.packsOpened == 10000);
+    CHECK(allCommonFreePacks > 2500);       // Pure luck: 0.75^4 = 31.6% -> ~3164
+    CHECK(rareHits > 1900 && rareHits < 2500); // ~5.5% of 40000 = ~2200
+    CHECK(epicHits > 400 && epicHits < 700);   // ~1.35% of 40000 = ~540
+    CHECK(legHits >= 30 && legHits < 100);     // ~0.15% of 40000 = ~60
+    CHECK(foilHits > 550 && foilHits < 950);   // ~1.5% of 50000 = ~750 (excl. Full-Art)
+    CHECK(faHits >= 4 && faHits <= 30);        // Set #01 has 10 FA cards (5 Leg + 3 Epic + 1 Rare + 1 Unc -> ~11.5 in 10k packs)
+    CHECK(energyFoilHits >= 100 && energyFoilHits < 220); // ~1.5% of 10000 = ~150
+    CHECK(energyFaHits == 0);                  // Basic Energies are NEVER Full-Art!
+
+    // Direct statistical check of 1.5% Full-Art rate on a 100%-eligible non-energy pool (2000 packs = 8000 eligible slots -> ~120)
+    {
+        TcgCatalog rateCat;
+        CHECK(rateCat.loadFromJsonStrings(R"({"foilChancePct":1.5,"fullArtChancePct":1.5})", customCards));
+        TcgProfile rateProf;
+        uint32_t rateRng = 0x2468ACE1u;
+        int rateFa = 0, rateFoil = 0, rateEnFa = 0;
+        for (int p = 0; p < 2000; ++p) {
+            auto pack = rateCat.openBoosterPack(rateProf, rateRng);
+            if (pack[0].fullArt) ++rateEnFa;
+            for (const auto& pull : pack) {
+                CHECK(!(pull.foil && pull.fullArt));
+                if (pull.fullArt) ++rateFa;
+                if (pull.foil) ++rateFoil;
+            }
+        }
+        CHECK(rateEnFa == 0);
+        CHECK(rateFa >= 75 && rateFa <= 170);     // ~1.5% of 8000 = ~120
+        CHECK(rateFoil >= 100 && rateFoil <= 210); // ~1.5% of 10000 = ~150
+    }
+
+    // 4. Verify Starter Deck grant, 30-card / max-3-copy validation, and Full-Art != Foil normalization
+    TcgProfile prof;
+    CHECK(cat.ensureStarterDeckGranted(prof));
+    CHECK(!cat.ensureStarterDeckGranted(prof)); // Idempotent!
+    std::string reason;
+    CHECK(cat.validateDeck(prof.decks[0], prof, reason));
+
+    // Max 3 copies per non-energy card enforced across Normal + Foil + Full-Art variants!
+    TcgDeck badDeck = prof.decks[0];
+    cat.addCardToCollection(prof, {"s01_051", true, false}, 2);
+    badDeck.cards[0] = {"s01_051", false, false};
+    badDeck.cards[1] = {"s01_051", true, false};
+    // Already has 2 s01_051 in starter -> adding 2 more makes 4 copies (> 3)!
+    CHECK(!cat.validateDeck(badDeck, prof, reason));
+
+    // Selling extra Foil & Full-Art cards pays multiplied Gold, without stacking Foil onto Full-Art
+    const int baseSell = cat.sellValueGold("s01_001", false, false);
+    const int foilSell = cat.sellValueGold("s01_001", true, false);
+    const int faSell   = cat.sellValueGold("s01_001", false, true);
+    const int faFoil   = cat.sellValueGold("s01_001", true, true);
+    CHECK(foilSell == baseSell * 2);
+    CHECK(faSell == baseSell * 3);
+    CHECK(faFoil == faSell);
+
+    cat.addCardToCollection(prof, {"s01_001", true, true}, 1);
+    CHECK(cat.ownedCount(prof, {"s01_001", true, true}) == 0);
+    CHECK(cat.ownedCount(prof, {"s01_001", false, true}) == 1);
+    int earned = 0;
+    CHECK(cat.sellOneFromCollection(prof, {"s01_001", false, true}, earned));
+    CHECK(earned == faSell);
+    CHECK(cat.ownedCount(prof, {"s01_001", false, true}) == 0);
+
+    // 5. Verify AI decks & LoftMap::loadFromJson normalize Full-Art != Foil and !Energy Full-Art
+    for (TcgAiTier tier : {TcgAiTier::Apprentice, TcgAiTier::Knight, TcgAiTier::Archmage}) {
+        const TcgDeck aiDeck = cat.buildAiDeck(tier);
+        CHECK(aiDeck.cards.size() == 30);
+        for (const auto& ck : aiDeck.cards) {
+            const TcgCardDef* def = cat.findCard(ck.cardId);
+            CHECK(def != nullptr);
+            CHECK(!(ck.foil && ck.fullArt));
+            if (ck.fullArt) {
+                CHECK(!def->isBasicEnergy());
+                CHECK(def->hasFullArt);
+            }
+        }
+    }
+    {
+        loft::LoftMap m;
+        m.resetDefault();
+        const std::string legacyJson = R"({"tcgProfile":{"starterGranted":true,"collection":[
+            {"id":"s01_001","foil":true,"fullArt":true,"count":1},
+            {"id":"s01_001","foil":false,"fullArt":true,"count":2}
+        ],"decks":[{"name":"Legacy","cards":[{"id":"s01_001","foil":true,"fullArt":true}]}]}})";
+        CHECK(m.loadFromJson(legacyJson));
+        CHECK(cat.ownedCount(m.tcgProfile(), {"s01_001", true, true}) == 0);
+        CHECK(cat.ownedCount(m.tcgProfile(), {"s01_001", false, true}) == 3);
+        CHECK(m.tcgProfile().decks.size() == 1);
+        CHECK(m.tcgProfile().decks[0].cards.size() == 1);
+        CHECK(!m.tcgProfile().decks[0].cards[0].foil);
+        CHECK(m.tcgProfile().decks[0].cards[0].fullArt);
+    }
+
+    // 6. Verify renderer enforces Full-Art != Foil and Basic Energy never renders as Full-Art
+    {
+        ui::Fonts fonts;
+        fonts.load("assets/fonts");
+        const TcgCardDef* ignis = cat.findCard("s01_001");
+        const TcgCardDef* fireEn = cat.findCard("s01_096");
+        CHECK(ignis != nullptr && fireEn != nullptr);
+
+        ui::Canvas cFaOnly(280, 400, ui::rgba(10, 14, 22));
+        ui::Canvas cFaFoil(280, 400, ui::rgba(10, 14, 22));
+        TcgCardRenderOptions optFa{};
+        optFa.fullArt = true;
+        optFa.foil = false;
+        TcgCardRenderOptions optFaFoil{};
+        optFaFoil.fullArt = true;
+        optFaFoil.foil = true;
+        drawTcgCard(cFaOnly, fonts, cat, *ignis, {0, 0, 280, 400}, 1.25f, optFa);
+        drawTcgCard(cFaFoil, fonts, cat, *ignis, {0, 0, 280, 400}, 1.25f, optFaFoil);
+        CHECK(std::memcmp(cFaOnly.data(), cFaFoil.data(), static_cast<size_t>(280) * 400 * 4) == 0);
+
+        ui::Canvas cEnStd(280, 400, ui::rgba(10, 14, 22));
+        ui::Canvas cEnFa(280, 400, ui::rgba(10, 14, 22));
+        TcgCardRenderOptions optEnStd{};
+        TcgCardRenderOptions optEnFa{};
+        optEnFa.fullArt = true;
+        drawTcgCard(cEnStd, fonts, cat, *fireEn, {0, 0, 280, 400}, 1.25f, optEnStd);
+        drawTcgCard(cEnFa, fonts, cat, *fireEn, {0, 0, 280, 400}, 1.25f, optEnFa);
+        CHECK(std::memcmp(cEnStd.data(), cEnFa.data(), static_cast<size_t>(280) * 400 * 4) == 0);
+    }
+}
+
+void testTcgDuelRulesAndInteractiveTraps() {
+    using namespace loft::tcg;
+    TcgCatalog cat;
+    CHECK(cat.loadDefault());
+    TcgProfile prof;
+    cat.ensureStarterDeckGranted(prof);
+
+    TcgEngine eng;
+    CHECK(eng.startDuel(cat, prof.decks[0], cat.buildAiDeck(TcgAiTier::Knight), "Tester", TcgAiTier::Knight, 0xCAFE1234u));
+    CHECK(eng.player(0).hp == 4000);
+    CHECK(eng.player(1).hp == 4000);
+    CHECK(eng.player(0).hand.size() == 5);
+    CHECK(eng.player(1).hand.size() == 5);
+
+    // 1. Energy system: max 1 Energy play per turn + hybrid cost verification
+    CHECK(eng.injectCardToHandForTest(0, "s01_096")); // Fire Energy
+    CHECK(eng.injectCardToHandForTest(0, "s01_099")); // Light Energy
+    CHECK(eng.injectCardToHandForTest(0, "s01_066")); // Bola de Fogo (Cost 2: 1 Fire + 1 Any)
+    const int hFire = static_cast<int>(eng.player(0).hand.size()) - 3;
+    CHECK(eng.playEnergyToFreeReserve(0, hFire));
+    CHECK(eng.player(0).freeEnergies.size() == 1);
+    CHECK(!eng.canPlayEnergyThisTurn(0));
+    // 2nd Energy play on same turn MUST fail!
+    CHECK(!eng.playEnergyToFreeReserve(0, static_cast<int>(eng.player(0).hand.size()) - 2));
+
+    // End Turn 1 -> AI Turn -> Turn 2 so Human gets 2nd Energy play!
+    CHECK(eng.endTurn(0));
+    // Skip AI turn immediately for deterministic unit test control
+    CHECK(eng.endTurn(1));
+    CHECK(eng.activePlayer() == 0);
+    CHECK(eng.canPlayEnergyThisTurn(0));
+
+    // Place 2nd Energy (Light) into Free Reserve -> now has 1 Fire + 1 Light -> CAN afford Bola de Fogo (1 Fire + 1 Any)!
+    int lightIdx = -1;
+    for (int i = 0; i < static_cast<int>(eng.player(0).hand.size()); ++i) {
+        if (eng.player(0).hand[static_cast<size_t>(i)].cardId == "s01_099") { lightIdx = i; break; }
+    }
+    CHECK(lightIdx >= 0);
+    CHECK(eng.playEnergyToFreeReserve(0, lightIdx));
+    CHECK(eng.canAffordCard(0, *cat.findCard("s01_066"))); // Hybrid 1 Fire + 1 Light satisfies 1 Fire + 1 Any!
+
+    // 2. Creature death: attached Energies return to FREE FIELD ENERGY RESERVE (NOT graveyard, NOT hand!),
+    //    while Equipments go to GRAVEYARD!
+    CHECK(eng.injectCardToHandForTest(0, "s01_054")); // Escudeiro do Reino (Cost 0, 900/1300)
+    CHECK(eng.summonCreature(0, static_cast<int>(eng.player(0).hand.size()) - 1, 0));
+    // Attach 1 Fire + 1 Light energy to slot 0 across turns (or directly via test setup)
+    eng.playerMut(0).creatures[0]->attachedEnergies.push_back({9001, "s01_096", false, false});
+    eng.playerMut(0).creatures[0]->attachedEnergies.push_back({9002, "s01_099", true, false});
+    // Equip 1 Weapon + 1 Armor (max 2; trying a 2nd Weapon must fail!)
+    CHECK(eng.injectCardToHandForTest(0, "s01_076")); // Lança Flamejante (Weapon +600 ATK, Perfurar)
+    CHECK(eng.playEquipment(0, static_cast<int>(eng.player(0).hand.size()) - 1, 0));
+    CHECK(eng.effectiveAtk(0, 0) == 900 + 600);
+    // Refresh free energy for 2nd equip test
+    for (auto& fe : eng.playerMut(0).freeEnergies) fe.spent = false;
+    CHECK(eng.injectCardToHandForTest(0, "s01_084")); // Elmo do Guardião (Armor +400 HP, -200 dmg)
+    CHECK(eng.playEquipment(0, static_cast<int>(eng.player(0).hand.size()) - 1, 0));
+    CHECK(eng.player(0).creatures[0]->maxHp == 1300 + 400);
+    CHECK(eng.player(0).creatures[0]->equipments.size() == 2);
+    // Attempting a 3rd equipment (or duplicate weapon) MUST be rejected!
+    for (auto& fe : eng.playerMut(0).freeEnergies) fe.spent = false;
+    CHECK(eng.injectCardToHandForTest(0, "s01_080"));
+    CHECK(!eng.canEquipOnCreature(0, static_cast<int>(eng.player(0).hand.size()) - 1, 0));
+
+    // 3. Combat: cannot attack direct while enemy has a creature (unless Furtivo!), simultaneous counter-damage,
+    //    persistent creature HP, Perfurar excess damage, and death energy return!
+    CHECK(eng.endTurn(0));
+    // Give AI a strong creature (Ignis 2800/2400) & a small blocker (Lobo 1000/1000)
+    eng.playerMut(1).creatures[0] = TcgFieldCreature{};
+    eng.playerMut(1).creatures[0]->card = {9100, "s01_001", false, true};
+    eng.playerMut(1).creatures[0]->baseAtk = 2800;
+    eng.playerMut(1).creatures[0]->maxHp = 2400;
+    eng.playerMut(1).creatures[0]->currentHp = 2400;
+    eng.playerMut(1).creatures[0]->summonedThisTurn = false;
+    eng.playerMut(1).creatures[0]->attachedEnergies.push_back({9101, "s01_096", false, false});
+
+    // 4. NON-AUTOMATIC INTERACTIVE TRAP CHOICE (Decline -> attack resolves; Activate -> attack negated!)
+    // Give Human a face-down Escudo Divino (OnEnemyAttack: negate & heal 500 PV)
+    eng.playerMut(0).traps[0] = TcgCardInstance{9200, "s01_094", false, false};
+    eng.playerMut(0).hp = 3000;
+
+    // First, test DECLINE (user chooses to keep Trap face-down!)
+    const size_t freeBeforeDeath = eng.player(0).freeEnergies.size();
+    const size_t graveBeforeDeath = eng.player(0).graveyard.size();
+    CHECK(eng.declareAttack(1, 0, 0)); // AI Ignis attacks Human Escudeiro!
+    // MUST pause and announce Trap prompt — NEVER auto-activate!
+    CHECK(eng.hasPendingTrapPrompt());
+    CHECK(eng.pendingTrapPrompt().trapOwner == 0);
+    CHECK(eng.pendingTrapPrompt().trigger == TcgTrapTrigger::OnEnemyAttack);
+    CHECK(!eng.pendingTrapPrompt().eventSummary.empty());
+    // Human chooses GUARDAR (do NOT activate!)
+    CHECK(eng.respondToTrapPrompt(false));
+    CHECK(!eng.hasPendingTrapPrompt());
+    CHECK(eng.player(0).traps[0].has_value()); // Trap STILL face-down & saved!
+
+    // Escudeiro took 2800 - 400 (aura 200 + elmo 200) = 2400 vs 1700 HP -> dies!
+    // Ignis has Perfurar -> 2400 - 1700 = 700 excess damage pierces Human PV (3000 -> 2300)!
+    // Simultaneous counter-damage: Ignis took 1500 dmg (2400 -> 900 persistent HP)!
+    CHECK(!eng.player(0).creatures[0].has_value());
+    CHECK(eng.player(1).creatures[0].has_value());
+    CHECK(eng.player(1).creatures[0]->currentHp == 900); // Persistent HP!
+    CHECK(eng.player(0).hp == 2300);                     // Perfurar excess damage!
+    // Attached Energies (2) returned to FREE FIELD ENERGY RESERVE (NOT graveyard!), while 1 creature + 2 equipments (3) went to graveyard!
+    CHECK(eng.player(0).freeEnergies.size() == freeBeforeDeath + 2);
+    CHECK(eng.player(0).graveyard.size() == graveBeforeDeath + 3);
+
+    // Second, test ACTIVATE (user chooses to trigger saved Escudo Divino on next attack!)
+    eng.playerMut(1).creatures[0]->attackedThisTurn = false;
+    CHECK(eng.declareAttack(1, 0, -1)); // AI declares direct attack on Human PV!
+    CHECK(eng.hasPendingTrapPrompt());
+    CHECK(eng.respondToTrapPrompt(true, 0)); // Human activates Escudo Divino!
+    CHECK(!eng.hasPendingTrapPrompt());
+    CHECK(!eng.player(0).traps[0].has_value()); // Consumed to graveyard!
+    CHECK(eng.player(0).hp == 2300 + 500);      // Attack negated & healed +500 PV!
+
+    // Verify Furtivo (Stealth) bypasses enemy blockers while normal creature cannot
+    CHECK(eng.endTurn(1));
+    CHECK(eng.player(1).creatures[0]->currentHp == 900); // Still 900 HP across turns!
+    eng.playerMut(0).creatures[0] = TcgFieldCreature{};
+    eng.playerMut(0).creatures[0]->card = {9300, "s01_051", false, false}; // Normal non-stealth
+    eng.playerMut(0).creatures[0]->baseAtk = 1100;
+    eng.playerMut(0).creatures[0]->maxHp = 800;
+    eng.playerMut(0).creatures[0]->currentHp = 800;
+    eng.playerMut(0).creatures[0]->summonedThisTurn = false;
+    eng.playerMut(0).creatures[0]->attachedEnergies.push_back({9301, "s01_096", false, false});
+    CHECK(!eng.canAttackDirect(0, 0)); // Blocked by enemy Ignis!
+
+    eng.playerMut(0).creatures[1] = TcgFieldCreature{};
+    eng.playerMut(0).creatures[1]->card = {9302, "s01_005", false, true}; // Malakor (Furtivo!)
+    eng.playerMut(0).creatures[1]->baseAtk = 2900;
+    eng.playerMut(0).creatures[1]->maxHp = 2200;
+    eng.playerMut(0).creatures[1]->currentHp = 2200;
+    eng.playerMut(0).creatures[1]->summonedThisTurn = false;
+    eng.playerMut(0).creatures[1]->attachedEnergies.push_back({9303, "s01_100", false, false});
+    CHECK(eng.canAttackDirect(0, 1)); // Furtivo CAN bypass blockers!
+    CHECK(eng.declareAttack(0, 1, -1));
+    CHECK(eng.player(1).hp == 4000 - 2900);
+}
+
+void testTcgLoftIntegrationAndPersistence() {
+    const std::string path = "/tmp/psbox_test_tcg_loft_integration.json";
+    std::remove(path.c_str());
+
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    loft::LoftScreen loft(fonts);
+    loft.open(path, "TcgTester");
+    ui::Canvas canvas(1920, 1080, ui::rgba(10, 14, 22));
+
+    // 1. Verify BFS walkability from Loft spawn to Fridge (21,2), Kart Arcade (19,2), AND Mesa de TCG (21,5)!
+    {
+        const auto& m = loft.map();
+        const int w = m.width();
+        const int h = m.height();
+        std::vector<uint8_t> vis(static_cast<size_t>(w * h), 0);
+        std::vector<std::pair<int, int>> q;
+        const int sx = 12, sy = 10;
+        CHECK(m.isTileWalkable(sx, sy));
+        vis[static_cast<size_t>(sy * w + sx)] = 1;
+        q.push_back({sx, sy});
+        for (size_t qi = 0; qi < q.size(); ++qi) {
+            const auto [cx, cy] = q[qi];
+            static constexpr int kDirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+            for (const auto& d : kDirs) {
+                const int nx = cx + d[0], ny = cy + d[1];
+                if (nx >= 0 && nx < w && ny >= 0 && ny < h && m.isTileWalkable(nx, ny)) {
+                    const size_t idx = static_cast<size_t>(ny * w + nx);
+                    if (!vis[idx]) {
+                        vis[idx] = 1;
+                        q.push_back({nx, ny});
+                    }
+                }
+            }
+        }
+        // Adjacent tiles in front of arcade_kart (19,4), fridge (21,4), and table_tcg (20,5) & (22,7) must ALL be reachable!
+        CHECK(vis[static_cast<size_t>(4 * w + 19)] == 1);
+        CHECK(vis[static_cast<size_t>(4 * w + 21)] == 1);
+        CHECK(vis[static_cast<size_t>(5 * w + 20)] == 1);
+        CHECK(vis[static_cast<size_t>(7 * w + 22)] == 1);
+    }
+
+    // Interacting with starter Mesa de TCG (table_tcg at 21,5) from walkable tile launches Mode::TcgGame MainMenu!
+    loft.avatar().resetPosition(20.4f * loft::kTileSize, 5.8f * loft::kTileSize, loft::Facing::Right);
+    CHECK(loft.interactNearest());
+    CHECK(loft.mode() == loft::LoftScreen::Mode::TcgGame);
+    CHECK(loft.tcgUi().screen() == loft::tcg::TcgScreen::MainMenu);
+    CHECK(!loft.tcgUi().isQuickAlbumOnly());
+    CHECK(loft.map().tcgProfile().starterGranted);
+    loft.render(canvas, 1000);
+    CHECK(canvasVaried(canvas));
+
+    // 2. Buy a Booster Pack (50 Gold) -> unified Gold wallet deducts 50G & persists!
+    const int goldBeforePack = loft.map().wallet().gold;
+    loft.tcgUi().openBoosterShopScreen();
+    CHECK(loft.tcgUi().buyAndOpenOneBooster());
+    loft.update(1500);
+    CHECK(loft.map().wallet().gold == goldBeforePack - 50);
+    loft.tcgUi().revealAllBoosterCards();
+    loft.render(canvas, 2000);
+    CHECK(canvasVaried(canvas));
+
+    // 3. Duel Arena & Victory +5 Gold reward + persistence reload
+    CHECK(loft.tcgUi().startDuelNow(loft::tcg::TcgAiTier::Apprentice, 0x7777u));
+    CHECK(loft.tcgUi().screen() == loft::tcg::TcgScreen::DuelArena);
+    loft.render(canvas, 2500);
+    CHECK(canvasVaried(canvas));
+
+    const int goldBeforeWin = loft.map().wallet().gold;
+    loft.tcg().concede(1); // AI concedes -> Human wins -> +5 Gold!
+    loft.update(3000);
+    CHECK(loft.map().wallet().gold == goldBeforeWin + 5);
+    CHECK(loft.map().tcgProfile().wins == 1);
+
+    // 4. Reload saved LoftMap JSON -> TcgProfile & Gold survived intact!
+    loft.setMode(loft::LoftScreen::Mode::Explore);
+    loft::LoftMap reloaded;
+    CHECK(reloaded.loadFromFile(path));
+    CHECK(reloaded.tcgProfile().starterGranted);
+    CHECK(reloaded.tcgProfile().packsOpened == 1);
+    CHECK(reloaded.tcgProfile().wins == 1);
+    CHECK(!reloaded.tcgProfile().collection.empty());
+    CHECK(reloaded.wallet().gold == goldBeforeWin + 5);
+
+    // 5. MiniConsoleMenu index 3 launches Mode::TcgGame (preserving 0=UNO, 1=Poker, 2=Kart!)
+    loft.setMode(loft::LoftScreen::Mode::MiniConsoleMenu);
+    ui::NavInput down{}; down.down = true;
+    loft.handleInput(down);
+    loft.handleInput(down);
+    loft.handleInput(down);
+    ui::NavInput acc{}; acc.accept = true;
+    loft.handleInput(acc);
+    CHECK(loft.mode() == loft::LoftScreen::Mode::TcgGame);
+    CHECK(loft.tcgUi().screen() == loft::tcg::TcgScreen::MainMenu);
+
+    // 6. Loft Start Menu -> Deck & Álbum TCG ONLY blocks Duel & Booster Shop!
+    loft.setMode(loft::LoftScreen::Mode::Explore);
+    loft.openTcgQuickAlbum();
+    CHECK(loft.mode() == loft::LoftScreen::Mode::TcgGame);
+    CHECK(loft.tcgUi().screen() == loft::tcg::TcgScreen::DeckBuilder);
+    CHECK(loft.tcgUi().isQuickAlbumOnly());
+    loft.tcgUi().openBoosterShopScreen();
+    CHECK(loft.tcgUi().screen() == loft::tcg::TcgScreen::DeckBuilder); // Strictly blocked!
+    CHECK(!loft.tcgUi().startDuelNow(loft::tcg::TcgAiTier::Apprentice)); // Strictly blocked!
+    ui::NavInput toggleAlbum{}; toggleAlbum.l3 = true;
+    loft.handleInput(toggleAlbum);
+    CHECK(loft.tcgUi().screen() == loft::tcg::TcgScreen::Album);
+    loft.handleInput(toggleAlbum);
+    CHECK(loft.tcgUi().screen() == loft::tcg::TcgScreen::DeckBuilder);
+    ui::NavInput back{}; back.back = true;
+    loft.handleInput(back);
+    CHECK(loft.mode() == loft::LoftScreen::Mode::Explore);
+
+    std::remove(path.c_str());
+}
+
+void testTcgRegressionsAndAiSimulations() {
+    using namespace loft::tcg;
+    TcgCatalog cat;
+    CHECK(cat.loadDefault());
+    TcgProfile prof;
+    cat.ensureStarterDeckGranted(prof);
+
+    // Regression 1: Malformed/duplicate JSON sanitization in TcgCatalog::loadFromJsonStrings
+    {
+        TcgCatalog sanCat;
+        const std::string dupCards = R"({"setCode":"S99","cards":[
+            {"id":"dup_1","name":"Dup A","element":"fire","kind":"creature","rarity":"common","cost":1,"atk":-500,"hp":-100,"text":"A"},
+            {"id":"dup_1","name":"Dup B","element":"fire","kind":"creature","rarity":"common","cost":1,"atk":999,"hp":999,"text":"B"},
+            {"id":"en_1","name":"Energy","element":"fire","kind":"energy","rarity":"common","cost":0,"text":""}
+        ]})";
+        CHECK(sanCat.loadFromJsonStrings("{}", dupCards));
+        CHECK(sanCat.cards().size() == 2); // Deduplicated!
+        const TcgCardDef* d = sanCat.findCard("dup_1");
+        CHECK(d != nullptr && d->name == "Dup A" && d->atk == 0 && d->hp == 0 && !d->num.empty());
+    }
+
+    // Regression 2: Human Spell vs AI OnEnemySpell Trap (Emboscada Sombria) must execute Spell EXACTLY ONCE (and 0x if trap kills caster!)
+    {
+        TcgEngine eng;
+        CHECK(eng.startDuel(cat, prof.decks[0], cat.buildAiDeck(TcgAiTier::Knight), "Tester", TcgAiTier::Knight, 0x1111u));
+        eng.playerMut(0).freeEnergies.push_back({{1001, "s01_096", false, false}, TcgElement::Fire, false});
+        eng.playerMut(0).freeEnergies.push_back({{1002, "s01_096", false, false}, TcgElement::Fire, false});
+        eng.playerMut(0).freeEnergies.push_back({{1003, "s01_096", false, false}, TcgElement::Fire, false});
+
+        TcgFieldCreature target;
+        target.card = {1010, "s01_054", false, false};
+        target.baseAtk = 900; target.maxHp = 1500; target.currentHp = 1500;
+        eng.playerMut(1).creatures[0] = target;
+        eng.playerMut(1).traps[0] = TcgCardInstance{1020, "s01_095", false, false}; // Emboscada Sombria (500 PV + steal 1)
+
+        CHECK(eng.injectCardToHandForTest(0, "s01_066")); // Bola de Fogo (1000 dmg)
+        CHECK(cat.findCard("s01_066")->effectParam == 1000);
+        const int spellIdx = static_cast<int>(eng.player(0).hand.size()) - 1;
+        CHECK(eng.playSpell(0, spellIdx, 0));
+        // AI fired Emboscada Sombria (-500 HP to human, stole 1 energy) AND Bola de Fogo dealt 1000 ONCE (1500 -> 500, NOT killed by 2000!)
+        CHECK(!eng.player(1).traps[0].has_value());
+        CHECK(eng.player(0).hp == 3500);
+        CHECK(eng.player(1).creatures[0].has_value());
+        CHECK(eng.player(1).creatures[0]->currentHp == 500);
+
+        // If Emboscada Sombria is lethal to Human (HP <= 500), game ends immediately and Spell does NOT resolve!
+        eng.playerMut(0).hp = 400;
+        for (auto& fe : eng.playerMut(0).freeEnergies) fe.spent = false;
+        eng.playerMut(1).traps[0] = TcgCardInstance{1021, "s01_095", false, false};
+        CHECK(eng.injectCardToHandForTest(0, "s01_066"));
+        CHECK(eng.playSpell(0, static_cast<int>(eng.player(0).hand.size()) - 1, 0));
+        CHECK(eng.isGameOver() && eng.winner() == 1);
+        CHECK(eng.player(1).creatures[0].has_value() && eng.player(1).creatures[0]->currentHp == 500);
+    }
+
+    // Regression 3: Defensive Freeze (Espelho Gélido) truly skips attacker's NEXT turn!
+    {
+        TcgEngine eng;
+        CHECK(eng.startDuel(cat, prof.decks[0], cat.buildAiDeck(TcgAiTier::Knight), "Tester", TcgAiTier::Knight, 0x2222u));
+        TcgFieldCreature att;
+        att.card = {2001, "s01_051", false, false};
+        att.baseAtk = 1200; att.maxHp = 1200; att.currentHp = 1200; att.summonedThisTurn = false;
+        att.attachedEnergies.push_back({2002, "s01_096", false, false});
+        eng.playerMut(0).creatures[0] = att;
+        eng.playerMut(1).traps[0] = TcgCardInstance{2003, "s01_092", false, false}; // Espelho Gélido
+
+        CHECK(eng.declareAttack(0, 0, -1)); // AI activates Espelho Gélido -> freezes Human creature!
+        CHECK(eng.player(1).hp == 4000);
+        CHECK(eng.player(0).creatures[0]->frozenTurns >= 2);
+
+        CHECK(eng.endTurn(0));
+        CHECK(eng.endTurn(1)); // Back to Human's NEXT turn
+        CHECK(eng.player(0).creatures[0]->frozenTurns == 1);
+        CHECK(!eng.canCreatureAttack(0, 0)); // Still frozen on next turn!
+
+        CHECK(eng.endTurn(0));
+        CHECK(eng.endTurn(1)); // Turn after that -> thawed!
+        CHECK(eng.player(0).creatures[0]->frozenTurns == 0);
+        CHECK(eng.canCreatureAttack(0, 0));
+    }
+
+    // Regression 4: Field HP Aura (Catedral da Aurora +200 HP) is idempotent & reverts cleanly when replaced!
+    {
+        TcgEngine eng;
+        CHECK(eng.startDuel(cat, prof.decks[0], cat.buildAiDeck(TcgAiTier::Apprentice), "Tester", TcgAiTier::Apprentice, 0x3333u));
+        CHECK(cat.findCard("s01_089")->effectParam == 200);
+        for (uint32_t i = 0; i < 4u; ++i) {
+            eng.playerMut(0).freeEnergies.push_back({{3000u + i, "s01_099", false, false}, TcgElement::Light, false});
+            eng.playerMut(0).freeEnergies.push_back({{3010u + i, "s01_096", false, false}, TcgElement::Fire, false});
+        }
+        CHECK(eng.injectCardToHandForTest(0, "s01_054")); // Escudeiro do Reino (Light, 1300 HP)
+        CHECK(eng.summonCreature(0, static_cast<int>(eng.player(0).hand.size()) - 1, 0));
+        CHECK(eng.player(0).creatures[0]->maxHp == 1300);
+
+        CHECK(eng.injectCardToHandForTest(0, "s01_089")); // Catedral da Aurora (+200 HP to Light)
+        CHECK(eng.playFieldCard(0, static_cast<int>(eng.player(0).hand.size()) - 1));
+        CHECK(eng.player(0).creatures[0]->maxHp == 1500);
+        CHECK(eng.player(0).creatures[0]->currentHp == 1500);
+
+        // Playing another Catedral da Aurora must NOT stack +200 again!
+        CHECK(eng.injectCardToHandForTest(0, "s01_089"));
+        CHECK(eng.playFieldCard(0, static_cast<int>(eng.player(0).hand.size()) - 1));
+        CHECK(eng.player(0).creatures[0]->maxHp == 1500);
+
+        // Replacing with Forja dos Anões (Fire field) reverts the +200 Light HP cleanly!
+        CHECK(eng.injectCardToHandForTest(0, "s01_086"));
+        CHECK(eng.playFieldCard(0, static_cast<int>(eng.player(0).hand.size()) - 1));
+        CHECK(eng.player(0).creatures[0]->maxHp == 1300);
+        CHECK(eng.player(0).creatures[0]->currentHp == 1300);
+    }
+
+    // Regression 5: Spent-first Free Energy attachment (SpellTransferEnergy preserves ready free energies!)
+    {
+        TcgEngine eng;
+        CHECK(eng.startDuel(cat, prof.decks[0], cat.buildAiDeck(TcgAiTier::Apprentice), "Tester", TcgAiTier::Apprentice, 0x4444u));
+        eng.playerMut(0).freeEnergies.push_back({{4001, "s01_096", false, false}, TcgElement::Fire, false}); // Ready
+        eng.playerMut(0).freeEnergies.push_back({{4002, "s01_096", false, false}, TcgElement::Fire, false}); // Ready
+        CHECK(eng.injectCardToHandForTest(0, "s01_051"));
+        CHECK(eng.summonCreature(0, static_cast<int>(eng.player(0).hand.size()) - 1, 0));
+        CHECK(eng.injectCardToHandForTest(0, "s01_061")); // Canalizar Brasas (costs 1 Fire -> leaves 1 spent + 1 ready!)
+        CHECK(eng.playSpell(0, static_cast<int>(eng.player(0).hand.size()) - 1, 0));
+        // Must have attached the SPENT Fire energy, leaving the 1 READY Fire energy still ready!
+        CHECK(eng.player(0).creatures[0]->attachedEnergies.size() == 1);
+        CHECK(eng.player(0).freeEnergies.size() == 1);
+        CHECK(eng.readyFreeEnergyCount(0) == 1);
+    }
+
+    // Regression 6: Simultaneous 3-Trap prompt allows picking a specific Trap while keeping the other 2 armed!
+    {
+        TcgEngine eng;
+        CHECK(eng.startDuel(cat, prof.decks[0], cat.buildAiDeck(TcgAiTier::Knight), "Tester", TcgAiTier::Knight, 0x5555u));
+        eng.playerMut(0).hp = 3000;
+        eng.playerMut(0).traps[0] = TcgCardInstance{5001, "s01_092", false, false}; // Espelho Gélido
+        eng.playerMut(0).traps[1] = TcgCardInstance{5002, "s01_093", false, false}; // Armadilha de Espinhos
+        eng.playerMut(0).traps[2] = TcgCardInstance{5003, "s01_094", false, false}; // Escudo Divino
+        CHECK(eng.endTurn(0));
+        TcgFieldCreature aiCr;
+        aiCr.card = {5010, "s01_051", false, false};
+        aiCr.baseAtk = 1100; aiCr.maxHp = 800; aiCr.currentHp = 800; aiCr.summonedThisTurn = false;
+        aiCr.attachedEnergies.push_back({5011, "s01_096", false, false});
+        eng.playerMut(1).creatures[0] = aiCr;
+
+        CHECK(eng.declareAttack(1, 0, -1));
+        CHECK(eng.hasPendingTrapPrompt());
+        CHECK(eng.pendingTrapPrompt().eligibleTrapSlots.size() == 3);
+        // Human chooses slot 2 (Escudo Divino): attack negated + +500 PV, slots 0 & 1 remain armed!
+        CHECK(eng.respondToTrapPrompt(true, 2));
+        CHECK(!eng.hasPendingTrapPrompt());
+        CHECK(eng.player(0).hp == 3500);
+        CHECK(eng.player(0).traps[0].has_value());
+        CHECK(eng.player(0).traps[1].has_value());
+        CHECK(!eng.player(0).traps[2].has_value());
+    }
+
+    // Regression 7: Multi-turn automated duel simulations across ALL 3 AI tiers (Apprentice, Knight, Archmage)
+    const TcgAiTier tiers[3] = {TcgAiTier::Apprentice, TcgAiTier::Knight, TcgAiTier::Archmage};
+    for (int ti = 0; ti < 3; ++ti) {
+        TcgEngine eng;
+        const TcgDeck aiDeck = cat.buildAiDeck(tiers[ti]);
+        CHECK(aiDeck.cards.size() == 30);
+        CHECK(eng.startDuel(cat, prof.decks[0], aiDeck, "SimHuman", tiers[ti], 0x9001u + static_cast<uint32_t>(ti * 97)));
+
+        int totalSteps = 0;
+        for (int turnLoop = 0; turnLoop < 36 && !eng.isGameOver(); ++turnLoop) {
+            if (eng.activePlayer() == 0) {
+                // Simple automated Human script: summon Cost-0, play 1 Energy (attach or free), attack if able, end turn
+                for (int h = 0; h < static_cast<int>(eng.player(0).hand.size()); ++h) {
+                    const TcgCardDef* d = cat.findCard(eng.player(0).hand[static_cast<size_t>(h)].cardId);
+                    if (d && d->kind == TcgCardKind::Creature && d->cost == 0 && eng.canPlayCardFromHand(0, h)) {
+                        eng.summonCreature(0, h);
+                        break;
+                    }
+                }
+                if (eng.canPlayEnergyThisTurn(0)) {
+                    for (int h = 0; h < static_cast<int>(eng.player(0).hand.size()); ++h) {
+                        const TcgCardDef* d = cat.findCard(eng.player(0).hand[static_cast<size_t>(h)].cardId);
+                        if (d && d->kind == TcgCardKind::Energy) {
+                            int needy = -1;
+                            for (int s = 0; s < 4; ++s) {
+                                if (eng.player(0).creatures[static_cast<size_t>(s)].has_value() &&
+                                    eng.player(0).creatures[static_cast<size_t>(s)]->attachedEnergies.empty()) {
+                                    needy = s;
+                                    break;
+                                }
+                            }
+                            if (needy >= 0 && eng.player(0).freeEnergies.size() >= 2) {
+                                eng.playEnergyAttachToCreature(0, h, needy);
+                            } else {
+                                eng.playEnergyToFreeReserve(0, h);
+                            }
+                            break;
+                        }
+                    }
+                }
+                // Attack with ready creatures
+                for (int s = 0; s < 4 && !eng.isGameOver(); ++s) {
+                    if (!eng.canCreatureAttack(0, s)) continue;
+                    if (eng.canAttackDirect(0, s)) {
+                        eng.declareAttack(0, s, -1);
+                    } else {
+                        for (int e = 0; e < 4; ++e) {
+                            if (eng.player(1).creatures[static_cast<size_t>(e)].has_value()) {
+                                eng.declareAttack(0, s, e);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!eng.isGameOver()) {
+                    CHECK(eng.endTurn(0));
+                }
+            } else {
+                // Step AI turn with bounded step budget (must NEVER infinite-loop!)
+                int aiStepsThisTurn = 0;
+                while (!eng.isGameOver() && eng.activePlayer() == 1) {
+                    if (eng.hasPendingTrapPrompt()) {
+                        // Alternate accepting and declining human trap prompts to exercise both paths!
+                        CHECK(eng.respondToTrapPrompt((totalSteps % 2) == 0));
+                        continue;
+                    }
+                    CHECK(eng.stepAiAction());
+                    ++aiStepsThisTurn;
+                    ++totalSteps;
+                    CHECK(aiStepsThisTurn < 40);
+                }
+            }
+            // Core board invariants every turn
+            for (int pi = 0; pi < 2; ++pi) {
+                const auto& pl = eng.player(pi);
+                CHECK(pl.hp >= 0 && pl.hp <= pl.maxHp);
+                for (int s = 0; s < 4; ++s) {
+                    if (pl.creatures[static_cast<size_t>(s)].has_value()) {
+                        const auto& cr = *pl.creatures[static_cast<size_t>(s)];
+                        CHECK(cr.currentHp > 0 && cr.currentHp <= cr.maxHp);
+                        CHECK(cr.equipments.size() <= 2);
+                    }
+                }
+            }
+        }
+        CHECK(totalSteps > 5);
+    }
+
+    // Regression 8: Ignis OnAttackAreaDamage killing an enemy OnDeathDamageAttacker that kills Ignis in return
+    // MUST NOT use-after-free or deal combat/pierce damage after Ignis is destroyed!
+    {
+        TcgEngine eng;
+        CHECK(eng.startDuel(cat, prof.decks[0], cat.buildAiDeck(TcgAiTier::Knight), "Tester", TcgAiTier::Knight, 0x8888u));
+        TcgFieldCreature ignis;
+        ignis.card = {8100, "s01_001", false, true};
+        ignis.baseAtk = 2800; ignis.maxHp = 2400; ignis.currentHp = 400; ignis.summonedThisTurn = false;
+        ignis.attachedEnergies.push_back({8101, "s01_096", false, false});
+        ignis.attachedEnergies.push_back({8102, "s01_096", false, false});
+        ignis.attachedEnergies.push_back({8103, "s01_096", false, false});
+        ignis.equipments.push_back({8104, "s01_076", false, false});
+        eng.playerMut(0).creatures[0] = ignis;
+
+        TcgFieldCreature hound;
+        hound.card = {8110, "s01_020", false, false}; // Cão Infernal: OnDeathDamageAttacker(500)
+        hound.baseAtk = 1500; hound.maxHp = 1100; hound.currentHp = 500; hound.summonedThisTurn = false;
+        eng.playerMut(1).creatures[0] = hound;
+
+        CHECK(eng.declareAttack(0, 0, 0));
+        // Sopro Rubro (600) killed Cão Infernal -> Cão Infernal dealt 500 back -> Ignis (400 HP) died!
+        // Ignis's 3 attached energies returned to Human Free Reserve, and opponent PV took ZERO post-mortem pierce damage!
+        CHECK(!eng.player(1).creatures[0].has_value());
+        CHECK(!eng.player(0).creatures[0].has_value());
+        CHECK(eng.player(0).freeEnergies.size() == 3);
+        CHECK(eng.player(1).hp == 4000);
+    }
+
+    // Regression 9: Same-turn tempAtkBonus (OnAttachEnergyBuffAtk) MUST expire at endTurn(0), not bleed into opponent's turn!
+    {
+        TcgEngine eng;
+        CHECK(eng.startDuel(cat, prof.decks[0], cat.buildAiDeck(TcgAiTier::Apprentice), "Tester", TcgAiTier::Apprentice, 0x9999u));
+        CHECK(eng.injectCardToHandForTest(0, "s01_051")); // Goblin Saqueador (1100 ATK, +300 ATK on turn receiving energy)
+        CHECK(eng.summonCreature(0, static_cast<int>(eng.player(0).hand.size()) - 1, 0));
+        CHECK(eng.injectCardToHandForTest(0, "s01_096"));
+        CHECK(eng.playEnergyAttachToCreature(0, static_cast<int>(eng.player(0).hand.size()) - 1, 0));
+        CHECK(eng.effectiveAtk(0, 0) == 1400);
+        CHECK(eng.endTurn(0));
+        CHECK(eng.effectiveAtk(0, 0) == 1100); // Expired cleanly at end of Human's turn!
+    }
+
+    // Regression 10: Selling ALL cards after starterGranted MUST NOT re-populate phantom unowned cards in decks[0]
+    // and LoftMap::loadFromJson merges duplicate collection variant rows cleanly!
+    {
+        TcgProfile sellAll;
+        CHECK(cat.ensureStarterDeckGranted(sellAll));
+        sellAll.decks[0].cards.clear();
+        sellAll.collection.clear();
+        CHECK(!cat.ensureStarterDeckGranted(sellAll));
+        CHECK(sellAll.decks[0].cards.empty());
+        CHECK(sellAll.decks.size() == 4);
+
+        loft::LoftMap m;
+        m.resetDefault();
+        const std::string dupSave = R"({"tcgProfile":{"starterGranted":true,"collection":[
+            {"id":"s01_096","count":2},{"id":"s01_096","count":3},{"id":"s01_096","foil":true,"count":1}
+        ],"decks":[]}})";
+        CHECK(m.loadFromJson(dupSave));
+        CHECK(cat.ownedCount(m.tcgProfile(), {"s01_096", false, false}) == 5);
+        CHECK(cat.ownedCount(m.tcgProfile(), {"s01_096", true, false}) == 1);
+    }
+
+    // Regression 11: Live mouse-hover routing through LoftScreen::handlePointer & Album wheel-scroll + click accuracy!
+    {
+        const std::string path = "/tmp/psbox_test_tcg_hover_scroll.json";
+        std::remove(path.c_str());
+        ui::Fonts fonts;
+        fonts.load("assets/fonts");
+        loft::LoftScreen loft(fonts);
+        loft.open(path, "HoverTester");
+        // Seed starter + 1 extra s01_001 (sorts to index 0, 80G) and 1 extra s01_099 (sorts to row 3, 2G)
+        loft.openTcgQuickAlbum();
+        loft.setMode(loft::LoftScreen::Mode::Explore);
+        cat.addCardToCollection(loft.map().tcgProfile(), {"s01_001", false, false}, 1);
+        cat.addCardToCollection(loft.map().tcgProfile(), {"s01_099", false, false}, 1);
+        loft.openTcgQuickAlbum();
+        // Switch to Album (L3) and filter to Possuidas (R1 x2 -> AlbumCatalogFilter::Owned = 18 unique owned cards: rows 0..3).
+        // Index 0 = s01_001 (owned 1, not in deck -> sellable for 80G).
+        // Index 17 = s01_099 (owned 6, 5 in deck -> 1 extra sellable for 2G) at row=3, col=2.
+        loft.handleInput(ui::NavInput{.l3 = true});
+        loft.handleInput(ui::NavInput{.r1 = true});
+        loft.handleInput(ui::NavInput{.r1 = true});
+        CHECK(loft.tcgUi().screen() == TcgScreen::Album);
+        CHECK(loft.tcgUi().albumCatalogFilterIndex() == 2);
+        // Wheel scroll down 2 rows (wheelDelta = -2 -> albumScrollRow_ = 2 -> visible rows 2 & 3).
+        CHECK(loft.handlePointer(500, 350, false, -2));
+        // Click visible row=1 (actual row 3), col=2 -> ACL.cellRect(1, 2): x=28+2*258=544, y=224+402=626 -> center (660, 800)
+        CHECK(loft.handlePointer(660, 800, true, 0));
+        // Sell selected card via Triangle -> MUST sell s01_099 (+2G), NEVER snap back and sell row 1 col 2 or index 0 (s01_001)!
+        const int goldBefore = loft.map().wallet().gold;
+        ui::NavInput sell{}; sell.triangle = true;
+        loft.handleInput(sell);
+        CHECK(loft.map().wallet().gold == goldBefore + cat.sellValueGold("s01_099", false, false));
+        CHECK(cat.ownedCount(loft.map().tcgProfile(), {"s01_001", false, false}) == 1);
+        CHECK(cat.ownedCount(loft.map().tcgProfile(), {"s01_099", false, false}) == 5);
+
+        // Now enter DuelArena and verify non-click hover through LoftScreen::handlePointer returns true when hovering enemy creature!
+        loft.setMode(loft::LoftScreen::Mode::TcgGame);
+        CHECK(loft.tcgUi().startDuelNow(TcgAiTier::Knight, 0xABCDu));
+        TcgFieldCreature foe;
+        foe.card = {9501, "s01_002", false, true};
+        foe.baseAtk = 2400; foe.maxHp = 2900; foe.currentHp = 2900;
+        loft.tcg().playerMut(1).creatures[0] = foe;
+        // Hover over opponent slot 0 (334..506, 92..334) -> returns true on hover state change!
+        CHECK(loft.handlePointer(420, 213, false, 0));
+        // Moving outside to neutral space clears hover (returns true again)
+        CHECK(loft.handlePointer(10, 10, false, 0));
+        // Repeated move in neutral space returns false (no change)
+        CHECK(!loft.handlePointer(12, 12, false, 0));
+        std::remove(path.c_str());
+    }
+
+    // Regression 12: Mouse-only flow clicking a ready creature twice (BrowseBoard -> SelectAttackTarget -> BrowseBoard)
+    // to activate its sidebar Ability button (1x/turn)!
+    {
+        const std::string path = "/tmp/psbox_test_tcg_mouse_ability.json";
+        std::remove(path.c_str());
+        ui::Fonts fonts;
+        fonts.load("assets/fonts");
+        loft::LoftScreen loft(fonts);
+        loft.open(path, "MouseAbilityTester");
+        loft.setMode(loft::LoftScreen::Mode::TcgGame);
+        CHECK(loft.tcgUi().startDuelNow(TcgAiTier::Apprentice, 0xAB12u));
+
+        auto& eng = loft.tcg();
+        auto& tui = loft.tcgUi();
+        TcgFieldCreature cryo;
+        cryo.card = {9601, "s01_025", false, false}; // Criomante Real: ActivatedDrawForEnergy (1 free energy -> draw 1)
+        cryo.baseAtk = 1400;
+        cryo.maxHp = 1500;
+        cryo.currentHp = 1500;
+        cryo.summonedThisTurn = false;
+        cryo.attackedThisTurn = false;
+        cryo.usedAbilityThisTurn = false;
+        cryo.frozenTurns = 0;
+        cryo.attachedEnergies.push_back({9602, "s01_097", false, false}); // Ready to attack!
+        eng.playerMut(0).creatures[0] = cryo;
+        eng.playerMut(0).freeEnergies.push_back({{9603, "s01_097", false, false}, TcgElement::Frost, false});
+
+        // Also place an enemy creature on slot 0 to verify clicking our creature never attacks automatically
+        TcgFieldCreature foe;
+        foe.card = {9609, "s01_054", false, false};
+        foe.baseAtk = 900; foe.maxHp = 1300; foe.currentHp = 1300;
+        eng.playerMut(1).creatures[0] = foe;
+
+        CHECK(eng.canCreatureAttack(0, 0));
+        CHECK(eng.canActivateCreatureAbility(0, 0));
+        CHECK(!eng.player(0).deck.empty());
+
+        const size_t handBefore = eng.player(0).hand.size();
+        const int freeBefore = eng.readyFreeEnergyCount(0);
+        const int oppHpBefore = eng.player(1).hp;
+
+        // Player slot 0 center (334..506, 442..684) -> (420, 563)
+        // Enemy slot 0 center (334..506, 92..334) -> (420, 213)
+        // Sidebar Ability button center (1496..1880, 584..622) -> (1688, 603)
+        constexpr int kSlot0X = 420, kSlot0Y = 563;
+        constexpr int kOppSlot0X = 420, kOppSlot0Y = 213;
+        constexpr int kAbilityX = 1688, kAbilityY = 603;
+
+        // First enter BrowseBoard via mouse-only double-click from BrowseHand (Click A -> SelectAttackTarget, Click B -> BrowseBoard)
+        CHECK(loft.handlePointer(kSlot0X, kSlot0Y, true, 0));
+        CHECK(tui.isDuelSelectingAttackTarget());
+        CHECK(loft.handlePointer(kSlot0X, kSlot0Y, true, 0));
+        CHECK(tui.isDuelBrowsingBoard());
+
+        // Now exercise exact BrowseBoard -> SelectAttackTarget -> BrowseBoard mouse-only cycle!
+        // Click #1 from BrowseBoard on ready creature slot 0 -> enters SelectAttackTarget!
+        loft.handlePointer(kSlot0X, kSlot0Y, false, 0);
+        CHECK(loft.handlePointer(kSlot0X, kSlot0Y, true, 0));
+        CHECK(tui.isDuelSelectingAttackTarget());
+        CHECK(eng.player(1).hp == oppHpBefore);
+        CHECK(eng.player(1).creatures[0].has_value() && eng.player(1).creatures[0]->currentHp == 1300);
+        CHECK(eng.player(0).hand.size() == handBefore);
+        CHECK(eng.canActivateCreatureAbility(0, 0));
+
+        // Clicking sidebar Ability button while in SelectAttackTarget MUST NOT fire ability!
+        loft.handlePointer(kAbilityX, kAbilityY, false, 0);
+        CHECK(loft.handlePointer(kAbilityX, kAbilityY, true, 0));
+        CHECK(tui.isDuelSelectingAttackTarget());
+        CHECK(eng.player(0).hand.size() == handBefore);
+        CHECK(eng.readyFreeEnergyCount(0) == freeBefore);
+        CHECK(eng.canActivateCreatureAbility(0, 0));
+
+        // Hover enemy creature first, render baseline (no Ability button in SelectAttackTarget),
+        // then Click #2 on friendly slot 0 WITHOUT hovering slot 0:
+        // MUST return to BrowseBoard AND clear stale enemy hover so sidebar immediately renders Ability button!
+        CHECK(loft.handlePointer(kOppSlot0X, kOppSlot0Y, false, 0));
+        ui::Canvas canvasBefore(1920, 1080, ui::rgba(10, 14, 22));
+        loft.render(canvasBefore, 1150);
+
+        CHECK(loft.handlePointer(kSlot0X, kSlot0Y, true, 0));
+        CHECK(tui.isDuelBrowsingBoard());
+        CHECK(eng.player(1).hp == oppHpBefore);
+        CHECK(eng.player(1).creatures[0].has_value() && eng.player(1).creatures[0]->currentHp == 1300);
+
+        ui::Canvas canvas(1920, 1080, ui::rgba(10, 14, 22));
+        loft.render(canvas, 1200);
+        CHECK(canvasVaried(canvas));
+        int abilityRectDiffPx = 0;
+        for (int py = 584; py < 622; ++py) {
+            for (int px = 1496; px < 1880; ++px) {
+                const size_t idx = static_cast<size_t>(py) * 1920u + static_cast<size_t>(px);
+                if (canvas.data()[idx] != canvasBefore.data()[idx]) ++abilityRectDiffPx;
+            }
+        }
+        CHECK(abilityRectDiffPx > 500);
+
+        // Click #3 on sidebar Ability button: activates Criomante Real ability (+1 card, -1 ready free energy)!
+        loft.handlePointer(kAbilityX, kAbilityY, false, 0);
+        CHECK(loft.handlePointer(kAbilityX, kAbilityY, true, 0));
+        CHECK(eng.player(0).hand.size() == handBefore + 1);
+        CHECK(eng.readyFreeEnergyCount(0) == freeBefore - 1);
+        CHECK(eng.player(0).creatures[0].has_value() && eng.player(0).creatures[0]->usedAbilityThisTurn);
+        CHECK(!eng.canActivateCreatureAbility(0, 0));
+        CHECK(eng.player(1).hp == oppHpBefore);
+        CHECK(eng.player(1).creatures[0].has_value() && eng.player(1).creatures[0]->currentHp == 1300);
+
+        // Even with another ready free energy, clicking the Ability button a 2nd time in the same turn is ignored (1x/turn)!
+        eng.playerMut(0).freeEnergies.push_back({{9604, "s01_097", false, false}, TcgElement::Frost, false});
+        CHECK(!eng.canActivateCreatureAbility(0, 0));
+        CHECK(loft.handlePointer(kAbilityX, kAbilityY, true, 0));
+        CHECK(eng.player(0).hand.size() == handBefore + 1);
+        std::remove(path.c_str());
+    }
+
+    // Regression 13: SpellTransferEnergy engine & UI rejection when Free Reserve is empty and only 1 energized creature exists!
+    {
+        // 13a. Direct TcgEngine rule check using a cost-0 SpellTransferEnergy card so cost never masks source validation
+        TcgCatalog zeroCostCat;
+        const std::string customCards = R"({"setCode":"S99","cards":[
+            {"id":"c_cr","name":"Base","element":"fire","kind":"creature","rarity":"common","cost":0,"atk":1000,"hp":1000,"text":""},
+            {"id":"c_en","name":"Fogo","element":"fire","kind":"energy","rarity":"common","cost":0,"text":""},
+            {"id":"c_tr","name":"Transfer 0","element":"fire","kind":"spell","rarity":"common","cost":0,"effectId":"spell_transfer_energy","text":""}
+        ]})";
+        CHECK(zeroCostCat.loadFromJsonStrings("{}", customCards));
+        TcgDeck d30;
+        d30.name = "ZeroTest";
+        for (int i = 0; i < 15; ++i) d30.cards.push_back({"c_cr", false, false});
+        for (int i = 0; i < 10; ++i) d30.cards.push_back({"c_en", false, false});
+        for (int i = 0; i < 5; ++i) d30.cards.push_back({"c_tr", false, false});
+        TcgEngine zEng;
+        CHECK(zEng.startDuel(zeroCostCat, d30, d30, "ZeroTester", TcgAiTier::Apprentice, 0xCD01u));
+        zEng.playerMut(0).freeEnergies.clear();
+        TcgFieldCreature lone;
+        lone.card = {9701, "c_cr", false, false};
+        lone.baseAtk = 1000; lone.maxHp = 1000; lone.currentHp = 1000;
+        lone.attachedEnergies.push_back({9702, "c_en", false, false});
+        zEng.playerMut(0).creatures[0] = lone;
+        CHECK(zEng.injectCardToHandForTest(0, "c_tr"));
+        const int zHandIdx = static_cast<int>(zEng.player(0).hand.size()) - 1;
+        const size_t zHandBefore = zEng.player(0).hand.size();
+        const size_t zGraveBefore = zEng.player(0).graveyard.size();
+        std::string zReason;
+        CHECK(!zEng.canPlayCardFromHand(0, zHandIdx, &zReason));
+        CHECK(zReason.find("Nenhuma Energia") != std::string::npos);
+        CHECK(!zEng.playSpell(0, zHandIdx, 0));
+        CHECK(zEng.player(0).hand.size() == zHandBefore);
+        CHECK(zEng.player(0).graveyard.size() == zGraveBefore);
+
+        // Adding a 2nd unenergized friendly creature makes slot 0 -> slot 1 valid,
+        // while self-targeting slot 0 (sole energized creature) MUST still be rejected by playSpell without burning the spell!
+        TcgFieldCreature ally2;
+        ally2.card = {9703, "c_cr", false, false};
+        ally2.baseAtk = 1000; ally2.maxHp = 1000; ally2.currentHp = 1000;
+        zEng.playerMut(0).creatures[1] = ally2;
+        CHECK(zEng.canPlayCardFromHand(0, zHandIdx, &zReason));
+        CHECK(!zEng.playSpell(0, zHandIdx, 0));
+        CHECK(zEng.player(0).hand.size() == zHandBefore);
+        CHECK(zEng.player(0).graveyard.size() == zGraveBefore);
+        CHECK(zEng.player(0).creatures[0]->attachedEnergies.size() == 1);
+        CHECK(zEng.player(0).creatures[1]->attachedEnergies.empty());
+        // Targeting unenergized ally slot 1 succeeds and transfers the energy cleanly!
+        CHECK(zEng.playSpell(0, zHandIdx, 1));
+        CHECK(zEng.player(0).hand.size() == zHandBefore - 1);
+        CHECK(zEng.player(0).creatures[0]->attachedEnergies.empty());
+        CHECK(zEng.player(0).creatures[1]->attachedEnergies.size() == 1);
+
+        // 13b. Full TcgUi flow: BrowseHand rejection AND unmasked SelectFriendlySlot guard verification
+        //      (explicitly checks activeNotice() so cost-1 failure can NEVER mask the UI SpellTransferEnergy guard!)
+        const std::string path = "/tmp/psbox_test_tcg_transfer_reject.json";
+        std::remove(path.c_str());
+        ui::Fonts fonts;
+        fonts.load("assets/fonts");
+        loft::LoftScreen loft(fonts);
+        loft.open(path, "TransferTester");
+        loft.setMode(loft::LoftScreen::Mode::TcgGame);
+        CHECK(loft.tcgUi().startDuelNow(TcgAiTier::Apprentice, 0xCD34u));
+
+        auto& eng = loft.tcg();
+        auto& tui = loft.tcgUi();
+        eng.playerMut(0).freeEnergies.clear();
+        TcgFieldCreature gob;
+        gob.card = {9710, "s01_051", false, false};
+        gob.baseAtk = 1100; gob.maxHp = 800; gob.currentHp = 800;
+        gob.attachedEnergies.push_back({9711, "s01_096", false, false});
+        eng.playerMut(0).creatures[0] = gob;
+        eng.playerMut(0).hand.insert(eng.playerMut(0).hand.begin(), TcgCardInstance{9712, "s01_061", false, false});
+
+        const size_t handBefore = eng.player(0).hand.size();
+        const size_t graveBefore = eng.player(0).graveyard.size();
+
+        // Attempt playing Canalizar Brasas from BrowseHand with empty Free Reserve & 1 energized creature -> rejected!
+        ui::NavInput accept{};
+        accept.accept = true;
+        loft.handleInput(accept);
+        CHECK(!tui.isDuelSelectingFriendlySlot());
+        CHECK(!tui.activeNotice().empty());
+        CHECK(eng.player(0).hand.size() == handBefore);
+        CHECK(eng.player(0).hand[0].cardId == "s01_061");
+        CHECK(eng.player(0).graveyard.size() == graveBefore);
+        CHECK(eng.player(0).creatures[0]->attachedEnergies.size() == 1);
+
+        // Enter SelectFriendlySlot legitimately with 1 ready Fire free energy, clear previous notice, then empty Free Reserve
+        // to directly exercise TcgUi's SelectFriendlySlot SpellTransferEnergy guard!
+        eng.playerMut(0).freeEnergies.push_back({{9713, "s01_096", false, false}, TcgElement::Fire, false});
+        loft.handleInput(accept); // Enters SelectFriendlySlot for hand[0] (s01_061), focused on slot 0
+        CHECK(tui.isDuelSelectingFriendlySlot());
+        CHECK(eng.player(0).hand.size() == handBefore);
+        tui.update(5.0f); // Expire any prior notice so we verify the EXACT SelectFriendlySlot guard fires
+        CHECK(tui.activeNotice().empty());
+
+        eng.playerMut(0).freeEnergies.clear();
+        constexpr int kSlot0X = 420, kSlot0Y = 563;
+        // Confirming slot 0 via keyboard while Free Reserve is empty and only slot 0 is energized -> rejected by UI guard!
+        loft.handleInput(accept);
+        CHECK(tui.isDuelSelectingFriendlySlot());
+        CHECK(tui.activeNotice().find("Escolha outra criatura") != std::string::npos);
+        CHECK(eng.player(0).hand.size() == handBefore);
+        CHECK(eng.player(0).graveyard.size() == graveBefore);
+        CHECK(eng.player(0).creatures[0]->attachedEnergies.size() == 1);
+
+        // Confirming slot 0 via mouse click -> also rejected by the exact same UI guard!
+        tui.update(5.0f);
+        CHECK(tui.activeNotice().empty());
+        CHECK(loft.handlePointer(kSlot0X, kSlot0Y, true, 0));
+        CHECK(tui.isDuelSelectingFriendlySlot());
+        CHECK(tui.activeNotice().find("Escolha outra criatura") != std::string::npos);
+        CHECK(eng.player(0).hand.size() == handBefore);
+        CHECK(eng.player(0).graveyard.size() == graveBefore);
+        CHECK(eng.player(0).creatures[0]->attachedEnergies.size() == 1);
+
+        // Even with a 2nd unenergized ally on slot 1, targeting slot 0 (the ONLY energized creature) MUST trigger the UI guard!
+        TcgFieldCreature sq;
+        sq.card = {9714, "s01_054", false, false};
+        sq.baseAtk = 900; sq.maxHp = 1300; sq.currentHp = 1300;
+        eng.playerMut(0).creatures[1] = sq;
+        tui.update(5.0f);
+        CHECK(tui.activeNotice().empty());
+        CHECK(loft.handlePointer(kSlot0X, kSlot0Y, true, 0));
+        CHECK(tui.isDuelSelectingFriendlySlot());
+        CHECK(tui.activeNotice().find("Escolha outra criatura") != std::string::npos);
+        CHECK(eng.player(0).hand.size() == handBefore);
+        CHECK(eng.player(0).graveyard.size() == graveBefore);
+        CHECK(eng.player(0).creatures[0]->attachedEnergies.size() == 1);
+        CHECK(eng.player(0).creatures[1]->attachedEnergies.empty());
+
+        // Esc cleanly exits SelectFriendlySlot back to BrowseHand without consuming the spell
+        ui::NavInput esc{};
+        esc.esc = true;
+        loft.handleInput(esc);
+        CHECK(!tui.isDuelSelectingFriendlySlot());
+        CHECK(eng.player(0).hand.size() == handBefore);
+        CHECK(eng.player(0).hand[0].cardId == "s01_061");
+        std::remove(path.c_str());
+    }
+}
+
+void testTcgM3LobbyBoosterShopDeckBuilderAndAlbum() {
+    using namespace loft::tcg;
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    ui::Canvas canvas(1920, 1080, ui::rgba(10, 14, 22));
+
+    TcgProfile prof;
+    TcgUi tui;
+    tui.openMainMenu(prof, 500, "M3Tester", 0x12345u, "PSBX-9042");
+    CHECK(tui.screen() == TcgScreen::MainMenu);
+    CHECK(tui.p2pRoomCode() == "PSBX-9042");
+    CHECK(tui.lobbyCarouselSlide() == 0);
+
+    // 1. Single Launch Banner (only Set #01 Launch banner active) -> opens BoosterShop!
+    tui.update(6.0f);
+    CHECK(tui.lobbyCarouselSlide() == 0);
+    ui::NavInput r1{}; r1.r1 = true;
+    tui.handleInput(r1);
+    CHECK(tui.lobbyCarouselSlide() == 0);
+    ui::NavInput up{}; up.up = true;
+    tui.handleInput(up); // Focuses launch banner from Row 1
+    CHECK(tui.isLobbyCarouselFocused());
+    ui::NavInput accept{}; accept.accept = true;
+    tui.handleInput(accept);
+    CHECK(tui.screen() == TcgScreen::BoosterShop);
+
+    // Back to MainMenu
+    ui::NavInput back{}; back.back = true;
+    tui.handleInput(back);
+    CHECK(tui.screen() == TcgScreen::MainMenu);
+
+    // 2. Local Duel & Online Duel unavailable states (no crash, acknowledges p2pRoomCode, closes cleanly)
+    tui.handleInput(ui::NavInput{.down = true}); // Leaves carousel back to Card 0 (Duelo IA)
+    CHECK(!tui.isLobbyCarouselFocused());
+    tui.handleInput(ui::NavInput{.right = true}); // Card 1 = Duelo Local
+    tui.handleInput(accept);
+    CHECK(tui.screen() == TcgScreen::MainMenu);
+    CHECK(tui.unavailableModalKind() == 1);
+    CHECK(tui.activeNotice().find("indispon") != std::string::npos);
+    tui.render(canvas, fonts, 1.0f);
+    CHECK(canvasVaried(canvas));
+    tui.handleInput(back);
+    CHECK(tui.unavailableModalKind() == 0);
+
+    tui.handleInput(ui::NavInput{.right = true}); // Card 2 = Duelo Online
+    tui.handleInput(accept);
+    CHECK(tui.screen() == TcgScreen::MainMenu);
+    CHECK(tui.unavailableModalKind() == 2);
+    CHECK(tui.activeNotice().find("PSBX-9042") != std::string::npos);
+    tui.render(canvas, fonts, 1.2f);
+    CHECK(canvasVaried(canvas));
+    tui.handleInput(accept);
+    CHECK(tui.unavailableModalKind() == 0);
+
+    // 3. Booster Shop 3-column layout, multi-stage opening animation, & contextual "Revelar Todas"
+    tui.openBoosterShopScreen();
+    CHECK(tui.screen() == TcgScreen::BoosterShop);
+    CHECK(!tui.isBoosterAnimating());
+    CHECK(!tui.isRevelarTodasVisible()); // Hidden in Idle!
+    tui.render(canvas, fonts, 2.0f);
+    CHECK(canvasVaried(canvas));
+
+    CHECK(tui.buyAndOpenOneBooster());
+    CHECK(tui.isBoosterAnimating());
+    CHECK(!tui.isRevelarTodasVisible()); // Hidden during PackShake!
+    tui.render(canvas, fonts, 2.1f);
+
+    tui.update(0.45f); // -> PackOpen
+    CHECK(tui.isBoosterAnimating());
+    CHECK(!tui.isRevelarTodasVisible()); // Hidden during PackOpen!
+    tui.render(canvas, fonts, 2.5f);
+
+    tui.update(0.60f); // -> PackDeal
+    CHECK(tui.isBoosterAnimating());
+    CHECK(!tui.isRevelarTodasVisible()); // Hidden during PackDeal!
+    tui.render(canvas, fonts, 3.1f);
+
+    tui.update(0.70f); // -> CardReveal (all 5 cards positioned face-down!)
+    CHECK(!tui.isBoosterAnimating());
+    CHECK(tui.revealedBoosterCards().size() == 5);
+    for (bool rev : tui.revealedBoosterCards()) CHECK(!rev);
+    CHECK(tui.isRevelarTodasVisible()); // Visible ONLY in CardReveal with unrevealed cards!
+    tui.render(canvas, fonts, 3.8f);
+
+    // Reveal 1 card -> 4 remain unrevealed -> Revelar Todas still visible
+    tui.handleInput(accept);
+    CHECK(tui.revealedBoosterCards()[0]);
+    CHECK(!tui.revealedBoosterCards()[1]);
+    CHECK(tui.isRevelarTodasVisible());
+
+    // Triangle reveals all remaining cards -> Revelar Todas hides immediately!
+    tui.handleInput(ui::NavInput{.triangle = true});
+    for (bool rev : tui.revealedBoosterCards()) CHECK(rev);
+    CHECK(!tui.isRevelarTodasVisible());
+    tui.render(canvas, fonts, 4.2f);
+    CHECK(canvasVaried(canvas));
+
+    // fastForwardBoosterAnimations() test on a second pack
+    CHECK(tui.buyAndOpenOneBooster());
+    CHECK(tui.isBoosterAnimating());
+    tui.fastForwardBoosterAnimations();
+    CHECK(!tui.isBoosterAnimating());
+    CHECK(tui.isRevelarTodasVisible());
+
+    // 4. DeckBuilder (shows active deck cards + visual charts) & Album Deck-Add Picker + Mystery Album
+    tui.openDeckBuilderScreen();
+    CHECK(tui.screen() == TcgScreen::DeckBuilder);
+    CHECK(!tui.isAlbumDeckPickerMode());
+    // Remove 1 card from active deck (30 -> 29), then open Album in Deck-Add Picker mode via Triangle
+    const size_t beforeSz = tui.profile().decks[0].cards.size();
+    tui.handleInput(ui::NavInput{.square = true});
+    CHECK(tui.profile().decks[0].cards.size() == beforeSz - 1);
+    tui.handleInput(ui::NavInput{.triangle = true}); // Opens Album in Deck-Add Picker mode!
+    CHECK(tui.screen() == TcgScreen::Album);
+    CHECK(tui.isAlbumDeckPickerMode());
+    CHECK(tui.albumCatalogFilterIndex() == 2); // Starts filtered to Possuidas!
+    // Clicking an owned card in Album picker mode immediately adds 1 copy to the deck!
+    CHECK(tui.handlePointer(140, 360, true, 0));
+    CHECK(tui.profile().decks[0].cards.size() == beforeSz);
+    // Back returns to DeckBuilder (not MainMenu!)
+    tui.handleInput(back);
+    CHECK(tui.screen() == TcgScreen::DeckBuilder);
+    CHECK(!tui.isAlbumDeckPickerMode());
+
+    // Pressing L1/R1 in DeckBuilder must NEVER activate hidden Todas/Foil/Full-Art tabs or switch screens
+    tui.handleInput(r1);
+    CHECK(tui.screen() == TcgScreen::DeckBuilder);
+    tui.handleInput(ui::NavInput{.options = true}); // Cycles element filter (-1 -> 0 Fire)
+    CHECK(tui.deckElementFilterIndex() == 0);
+    tui.render(canvas, fonts, 5.0f);
+    CHECK(canvasVaried(canvas));
+
+    // L3 toggles cleanly to separate Collection Album screen (with #2 / ??? mystery slots)
+    tui.handleInput(ui::NavInput{.l3 = true});
+    CHECK(tui.screen() == TcgScreen::Album);
+    CHECK(!tui.isAlbumDeckPickerMode());
+    CHECK(tui.albumCatalogFilterIndex() == 0); // Todas (100)
+    tui.handleInput(r1);
+    CHECK(tui.albumCatalogFilterIndex() == 1); // Misteriosas (???)
+    tui.render(canvas, fonts, 5.5f);
+    CHECK(canvasVaried(canvas));
+    tui.handleInput(r1);
+    CHECK(tui.albumCatalogFilterIndex() == 2); // Possuidas
+    tui.render(canvas, fonts, 5.7f);
+    CHECK(canvasVaried(canvas));
+
+    // Action Card 6 (Sair do Loft) sets exitRequested_
+    tui.openMainMenu(prof, 500, "M3Tester");
+    tui.handleInput(ui::NavInput{.down = true});
+    tui.handleInput(ui::NavInput{.left = true}); // Row 2 wraps 3 -> 6 (Sair do Loft)
+    tui.handleInput(accept);
+    CHECK(tui.consumeExitRequest());
+}
+
+void testTcgM4DuelArenaAnimationsAndAutoPass() {
+    using namespace loft::tcg;
+    TcgCatalog cat;
+    CHECK(cat.loadDefault());
+    TcgProfile prof;
+    cat.ensureStarterDeckGranted(prof);
+
+    // 1. TcgEngine::hasAnyPossibleAction edge cases & TcgVisualEvent emissions
+    {
+        TcgEngine eng;
+        CHECK(eng.startDuel(cat, prof.decks[0], cat.buildAiDeck(TcgAiTier::Apprentice), "M4Eng", TcgAiTier::Apprentice, 0xA4A4u));
+        auto initEvs = eng.consumeVisualEvents();
+        bool sawDraw = false, sawTurn = false;
+        for (const auto& ev : initEvs) {
+            if (ev.kind == TcgVisualEventKind::DrawCard) sawDraw = true;
+            if (ev.kind == TcgVisualEventKind::TurnStarted && ev.playerIdx == 0) sawTurn = true;
+        }
+        CHECK(sawDraw && sawTurn);
+
+        // Empty hand + empty board + 0 free energy => NO possible actions
+        eng.playerMut(0).hand.clear();
+        eng.playerMut(0).freeEnergies.clear();
+        CHECK(!eng.hasAnyPossibleAction(0));
+        CHECK(!eng.hasAnyPossibleAction(1)); // Not AI's turn
+
+        // Unpayable Cost-3 card only => still false
+        CHECK(eng.injectCardToHandForTest(0, "s01_001"));
+        CHECK(!eng.hasAnyPossibleAction(0));
+
+        // Basic Energy in hand with 0 energy plays used => true; after playing => false
+        CHECK(eng.injectCardToHandForTest(0, "s01_096"));
+        CHECK(eng.hasAnyPossibleAction(0));
+        CHECK(eng.playEnergyToFreeReserve(0, static_cast<int>(eng.player(0).hand.size()) - 1));
+        CHECK(!eng.hasAnyPossibleAction(0)); // Remaining s01_001 still unplayable (1 < 3)
+        auto enEvs = eng.consumeVisualEvents();
+        CHECK(!enEvs.empty() && enEvs.back().kind == TcgVisualEventKind::AddFreeEnergy);
+
+        // Cost-0 creature in hand: playable while < 4 slots, unplayable when 4/4 board is full!
+        eng.playerMut(0).hand.clear();
+        CHECK(eng.injectCardToHandForTest(0, "s01_051")); // Goblin Saqueador (Cost 0)
+        CHECK(eng.hasAnyPossibleAction(0));
+        CHECK(eng.summonCreature(0, 0, 0));
+        auto sumEvs = eng.consumeVisualEvents();
+        CHECK(!sumEvs.empty() && sumEvs.front().kind == TcgVisualEventKind::PlayToBoard);
+        CHECK(!eng.hasAnyPossibleAction(0)); // Summoned this turn -> cannot attack!
+
+        // Fill remaining 3 creature slots and check Cost-0 creature is now blocked (4/4 full)
+        for (int s = 1; s < 4; ++s) {
+            TcgFieldCreature ally;
+            ally.card = {static_cast<uint32_t>(7000 + s), "s01_054", false, false};
+            ally.baseAtk = 900; ally.maxHp = 1300; ally.currentHp = 1300;
+            ally.summonedThisTurn = true;
+            eng.playerMut(0).creatures[static_cast<size_t>(s)] = ally;
+        }
+        CHECK(eng.injectCardToHandForTest(0, "s01_051"));
+        CHECK(!eng.hasAnyPossibleAction(0));
+        eng.playerMut(0).hand.clear();
+
+        // Creature ready to attack => true, unless frozen / 0 attached energy / attackedThisTurn
+        eng.playerMut(0).creatures[0]->summonedThisTurn = false;
+        CHECK(!eng.hasAnyPossibleAction(0)); // 0 attached energies
+        eng.playerMut(0).creatures[0]->attachedEnergies.push_back({7010, "s01_096", false, false});
+        CHECK(eng.hasAnyPossibleAction(0));  // Ready to attack!
+        eng.playerMut(0).creatures[0]->frozenTurns = 1;
+        CHECK(!eng.hasAnyPossibleAction(0)); // Frozen!
+        eng.playerMut(0).creatures[0]->frozenTurns = 0;
+        eng.playerMut(0).creatures[0]->attackedThisTurn = true;
+        CHECK(!eng.hasAnyPossibleAction(0)); // Already attacked!
+
+        // Ready activated ability => true; once used => false
+        TcgFieldCreature cryo;
+        cryo.card = {7020, "s01_025", false, false}; // Criomante Real (1 free energy -> draw 1)
+        cryo.baseAtk = 1400; cryo.maxHp = 1500; cryo.currentHp = 1500;
+        cryo.summonedThisTurn = true;
+        eng.playerMut(0).creatures[1] = cryo;
+        for (auto& fe : eng.playerMut(0).freeEnergies) fe.spent = false;
+        CHECK(eng.hasAnyPossibleAction(0));
+        CHECK(eng.activateCreatureAbility(0, 1));
+        eng.playerMut(0).hand.clear();
+        CHECK(!eng.hasAnyPossibleAction(0));
+        auto abEvs = eng.consumeVisualEvents();
+        bool sawAb = false;
+        for (const auto& ev : abEvs) if (ev.kind == TcgVisualEventKind::AbilityActivated) sawAb = true;
+        CHECK(sawAb);
+
+        // Combat visual events: AttackDeclare + CombatHit + CreatureDestroyed + AddFreeEnergy (returned energy)
+        eng.playerMut(0).creatures[0]->attackedThisTurn = false;
+        TcgFieldCreature foe;
+        foe.card = {7030, "s01_054", false, false};
+        foe.baseAtk = 300; foe.maxHp = 500; foe.currentHp = 500;
+        eng.playerMut(1).creatures[0] = foe;
+        CHECK(eng.declareAttack(0, 0, 0));
+        auto atkEvs = eng.consumeVisualEvents();
+        bool sawAtk = false, sawHit = false, sawDest = false;
+        for (const auto& ev : atkEvs) {
+            if (ev.kind == TcgVisualEventKind::AttackDeclare) sawAtk = true;
+            if (ev.kind == TcgVisualEventKind::CombatHit) sawHit = true;
+            if (ev.kind == TcgVisualEventKind::CreatureDestroyed) sawDest = true;
+        }
+        CHECK(sawAtk && sawHit && sawDest);
+
+        // Active trap prompt blocks hasAnyPossibleAction(0) even on player's turn
+        CHECK(eng.endTurn(0));
+        CHECK(!eng.hasAnyPossibleAction(0)); // Opponent turn
+        eng.playerMut(0).traps[0] = TcgCardInstance{7040, "s01_094", false, false};
+        TcgFieldCreature aiCr;
+        aiCr.card = {7041, "s01_051", false, false};
+        aiCr.baseAtk = 1100; aiCr.maxHp = 800; aiCr.currentHp = 800; aiCr.summonedThisTurn = false;
+        aiCr.attachedEnergies.push_back({7042, "s01_096", false, false});
+        eng.playerMut(1).creatures[0] = aiCr;
+        CHECK(eng.declareAttack(1, 0, 0));
+        CHECK(eng.hasPendingTrapPrompt());
+        CHECK(!eng.hasAnyPossibleAction(0));
+    }
+
+    // 2. TcgUi Auto-Pass behavior + Negative Guard + Animation Queue & Turn/Phase Banners
+    {
+        ui::Fonts fonts;
+        fonts.load("assets/fonts");
+        ui::Canvas canvas(1920, 1080, ui::rgba(10, 14, 22));
+
+        TcgUi tui;
+        tui.openMainMenu(prof, 500, "M4Tester", 0xBEEF44u);
+        CHECK(tui.startDuelNow(TcgAiTier::Apprentice, 0xDEAD44u));
+        CHECK(tui.screen() == TcgScreen::DuelArena);
+
+        // Opening Turn/Draw animations & banner active right after startDuelNow
+        CHECK(tui.hasActiveDuelAnimations());
+        CHECK(tui.isDuelBannerActive());
+        CHECK(tui.duelPhaseLabel() == "FASE DE COMPRA");
+        tui.update(0.18f);
+        tui.render(canvas, fonts, 0.18f);
+        CHECK(canvasVaried(canvas));
+
+        // After ~0.70s total, draw animations finish and phase advances to FASE PRINCIPAL
+        tui.update(0.60f);
+        CHECK(!tui.hasActiveDuelAnimations());
+        CHECK(tui.duelPhaseLabel() == "FASE PRINCIPAL");
+
+        auto& eng = tui.engine();
+
+        // Negative guard: when another card IS playable (hand[1] Cost-0 creature) while focused on unplayable Cost-3 hand[0],
+        // pressing Accept MUST show notice and MUST NOT Auto-Pass!
+        eng.playerMut(0).hand.clear();
+        eng.playerMut(0).freeEnergies.clear();
+        CHECK(eng.injectCardToHandForTest(0, "s01_001")); // index 0: Cost-3 Ignis (unplayable)
+        CHECK(eng.injectCardToHandForTest(0, "s01_051")); // index 1: Cost-0 Goblin (playable!)
+        CHECK(eng.hasAnyPossibleAction(0));
+        CHECK(!tui.isAutoPassPrimed());
+
+        ui::NavInput accept{}; accept.accept = true;
+        tui.handleInput(accept);
+        CHECK(eng.activePlayer() == 0); // Still Human's turn!
+        CHECK(!tui.activeNotice().empty());
+
+        // Now remove playable hand[1], leaving ONLY unplayable Ignis -> Auto-Pass IS primed!
+        eng.playerMut(0).hand.pop_back();
+        CHECK(!eng.hasAnyPossibleAction(0));
+        CHECK(tui.isAutoPassPrimed());
+        tui.render(canvas, fonts, 1.0f);
+        CHECK(canvasVaried(canvas));
+
+        // Pressing Accept in BrowseHand with !hasAnyPossibleAction(0) auto-passes to Opponent turn!
+        tui.handleInput(accept);
+        CHECK(eng.activePlayer() == 1);
+        CHECK(tui.activeNotice().find("Sem ações") != std::string::npos);
+
+        // Also test Auto-Pass from BrowseBoard AND via clicking L.endTurnBtn!
+        CHECK(eng.endTurn(1));
+        tui.fastForwardDuelAnimations();
+        CHECK(eng.activePlayer() == 0);
+        eng.playerMut(0).hand.clear();
+        eng.playerMut(0).freeEnergies.clear();
+        CHECK(!eng.hasAnyPossibleAction(0));
+        CHECK(tui.isAutoPassPrimed());
+
+        tui.handleInput(ui::NavInput{.up = true}); // Enter BrowseBoard -> FASE DE COMBATE
+        CHECK(tui.isDuelBrowsingBoard());
+        CHECK(tui.duelPhaseLabel() == "FASE DE COMBATE");
+        tui.render(canvas, fonts, 1.4f); // Tucked floating hand + Auto-Pass highlighted!
+        CHECK(canvasVaried(canvas));
+
+        tui.handleInput(accept); // Auto-Pass from BrowseBoard!
+        CHECK(eng.activePlayer() == 1);
+
+        // Clicking L.endTurnBtn (1114..1450, 366..410 -> 1282, 388) also triggers Auto-Pass when primed!
+        CHECK(eng.endTurn(1));
+        tui.fastForwardDuelAnimations();
+        eng.playerMut(0).hand.clear();
+        eng.playerMut(0).freeEnergies.clear();
+        CHECK(tui.isAutoPassPrimed());
+        CHECK(tui.handlePointer(1282, 388, true, 0));
+        CHECK(eng.activePlayer() == 1);
+
+        // Return to Human turn and verify Attack Lunge, Floating -DMG, Destroy->Graveyard flight, and fastForwardDuelAnimations()
+        CHECK(eng.endTurn(1));
+        tui.fastForwardDuelAnimations();
+        TcgFieldCreature pCr;
+        pCr.card = {7100, "s01_051", false, false};
+        pCr.baseAtk = 1100; pCr.maxHp = 800; pCr.currentHp = 800; pCr.summonedThisTurn = false;
+        pCr.attachedEnergies.push_back({7101, "s01_096", false, false});
+        eng.playerMut(0).creatures[0] = pCr;
+
+        TcgFieldCreature eCr;
+        eCr.card = {7102, "s01_054", false, false};
+        eCr.baseAtk = 500; eCr.maxHp = 600; eCr.currentHp = 600;
+        eng.playerMut(1).creatures[0] = eCr;
+
+        CHECK(eng.declareAttack(0, 0, 0));
+        tui.update(0.16f); // Consume attack events and step into AttackLunge + CombatHit floating text!
+        CHECK(tui.hasActiveDuelAnimations());
+        CHECK(tui.hasPendingFloatingText());
+        CHECK(tui.duelPhaseLabel() == "FASE DE COMBATE");
+        tui.render(canvas, fonts, 2.0f);
+        CHECK(canvasVaried(canvas));
+
+        tui.update(0.10f); // Step into DestroyFlight (delay 0.18s elapsed -> active!)
+        tui.render(canvas, fonts, 2.1f);
+        CHECK(canvasVaried(canvas));
+
+        tui.fastForwardDuelAnimations();
+        CHECK(!tui.hasActiveDuelAnimations());
+        CHECK(!tui.isDuelBannerActive());
+    }
+}
+
+void testTcgCardZoomAndArtworkShowcase() {
+    using namespace xc::loft::tcg;
+    xc::ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    xc::ui::Canvas canvas(1920, 1080);
+
+    TcgProfile prof{};
+    TcgUi tui;
+    tui.openMainMenu(prof, 500, "ZoomTester", 0x7001u);
+
+    // 1. Deck Builder: R3 cycles Card80 -> FullScreenArt -> Off, and L1 auto-completes incomplete deck
+    tui.openDeckBuilderScreen();
+    CHECK(!tui.isCardZoomOpen());
+    {
+        xc::ui::NavInput r3{}; r3.r3 = true;
+        tui.handleInput(r3);
+        CHECK(tui.isCardZoomOpen());
+        CHECK(!tui.isCardZoomFullScreenArt());
+        tui.render(canvas, fonts, 1.0f);
+        CHECK(canvasVaried(canvas));
+
+        tui.handleInput(r3);
+        CHECK(tui.isCardZoomOpen());
+        CHECK(tui.isCardZoomFullScreenArt());
+        tui.render(canvas, fonts, 1.1f);
+        CHECK(canvasVaried(canvas));
+
+        tui.handleInput(r3);
+        CHECK(!tui.isCardZoomOpen());
+
+        // Remove 1 card with Square, then verify L1 auto-completes back to 30
+        xc::ui::NavInput sq{}; sq.square = true;
+        tui.handleInput(sq);
+        CHECK(tui.profile().decks[0].cards.size() == 29u);
+        xc::ui::NavInput l1{}; l1.l1 = true;
+        tui.handleInput(l1);
+        CHECK(tui.profile().decks[0].cards.size() == 30u);
+    }
+
+    // 2. Album: Mystery card #1 refuses R3 and [X] zoom; owned cards allow [X] & R3 zoom
+    tui.openAlbumScreen();
+    {
+        xc::ui::NavInput r3{}; r3.r3 = true;
+        tui.handleInput(r3);
+        CHECK(!tui.isCardZoomOpen()); // #1 s01_001 is unowned in starter profile -> zero spoilers!
+
+        xc::ui::NavInput acc{}; acc.accept = true;
+        tui.handleInput(acc);
+        CHECK(!tui.isCardZoomOpen());
+
+        // Filter to Possuídas (R1 twice: All -> Missing -> Owned) and press [X] to zoom!
+        xc::ui::NavInput r1{}; r1.r1 = true;
+        tui.handleInput(r1);
+        tui.handleInput(r1);
+        CHECK(tui.albumCatalogFilterIndex() == 2);
+
+        tui.handleInput(acc);
+        CHECK(tui.isCardZoomOpen());
+        CHECK(!tui.isCardZoomFullScreenArt());
+
+        tui.handleInput(acc);
+        CHECK(tui.isCardZoomFullScreenArt());
+
+        xc::ui::NavInput back{}; back.back = true;
+        tui.handleInput(back);
+        CHECK(!tui.isCardZoomOpen());
+    }
+
+    // 3. Booster Shop: unrevealed card refuses zoom; revealed card opens zoom
+    tui.openBoosterShopScreen();
+    CHECK(tui.buyAndOpenOneBooster());
+    tui.fastForwardBoosterAnimations();
+    {
+        xc::ui::NavInput r3{}; r3.r3 = true;
+        tui.handleInput(r3);
+        CHECK(!tui.isCardZoomOpen()); // Not revealed yet!
+
+        tui.revealAllBoosterCards();
+        tui.handleInput(r3);
+        CHECK(tui.isCardZoomOpen());
+        CHECK(!tui.isCardZoomFullScreenArt());
+
+        xc::ui::NavInput back{}; back.back = true;
+        tui.handleInput(back);
+        CHECK(!tui.isCardZoomOpen());
+    }
+
+    // 4. Duel Arena: R3 opens zoom on focused hand card and pauses AI turn advancement while open
+    CHECK(tui.startDuelNow(TcgAiTier::Apprentice, 0x9001u));
+    {
+        xc::ui::NavInput r3{}; r3.r3 = true;
+        tui.handleInput(r3);
+        CHECK(tui.isCardZoomOpen());
+        tui.render(canvas, fonts, 2.0f);
+        CHECK(canvasVaried(canvas));
+        tui.closeCardZoom();
+        CHECK(!tui.isCardZoomOpen());
+    }
+}
+
+void testLoftProportionsCollidersCurtainsRugsAndNeon() {
+    const std::string path = "/tmp/psbox_loft_proportions_curtains_rugs_test.json";
+    std::remove(path.c_str());
+
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    ui::Canvas canvas(1920, 1080, ui::rgba(14, 18, 28));
+
+    // 1. Lamp placement at ty = 2 right beside/below trophy_wall (ty = 1) + Inventory cursor clamp + RGB/Fixed cycling
+    {
+        loft::LoftScreen screen(fonts);
+        screen.open(path, "LoftSpecialist");
+        auto& map = screen.map();
+        map.wallet().gold = 9000;
+
+        // trophy_wall is at (12, 1) [5x2 Window]. Placing lamp_neon at (11, 2), (12, 2), and (17, 2) MUST succeed!
+        map.addInventory("lamp_neon", 3);
+        CHECK(map.canPlaceItem("lamp_neon", 11, 2, 0).ok);
+        CHECK(map.canPlaceItem("lamp_neon", 12, 2, 0).ok);
+        CHECK(map.canPlaceItem("lamp_neon", 17, 2, 0).ok);
+        CHECK(map.placeFromInventory("lamp_neon", 11, 2, 0));
+
+        // Verify Inventory carrying cursor allows stepping UP all the way to ty = 2 for lamp_neon!
+        screen.avatar().resetPosition(16.5f * loft::kTileSize, 4.2f * loft::kTileSize, loft::Facing::Up);
+        screen.setMode(loft::LoftScreen::Mode::Inventory);
+        auto invList = map.inventory();
+        // Select lamp_neon in Inventory and press Accept -> step Up repeatedly to ty = 2 -> Place!
+        int stepsGuard = 0;
+        for (const auto& [k, v] : invList) {
+            if (k == "lamp_neon") break;
+            ui::NavInput dn{}; dn.down = true;
+            screen.handleInput(dn);
+            ++stepsGuard;
+        }
+        (void)stepsGuard;
+        {
+            ui::NavInput acc{}; acc.accept = true;
+            screen.handleInput(acc); // Start carrying lamp_neon
+            ui::NavInput up{}; up.up = true;
+            for (int i = 0; i < 6; ++i) screen.handleInput(up); // Clamps to minTy = 2!
+            screen.handleInput(acc); // Place at ty = 2!
+        }
+        const loft::PlacedItem* neonLeft = nullptr;
+        const loft::PlacedItem* neonRight = nullptr;
+        for (const auto& it : map.placedItems()) {
+            if (it.catalogId == "lamp_neon" && it.tx == 11 && it.ty == 2) neonLeft = &it;
+            if (it.catalogId == "lamp_neon" && it.tx == 16 && it.ty == 2) neonRight = &it;
+        }
+        CHECK(neonLeft != nullptr);
+        CHECK(neonRight != nullptr);
+
+        // Interact with lamp_neon at (11, 2): cycles 0 (Ciclo RGB) -> Roxo Neon -> Rosa Magenta -> ... -> Ciclo RGB
+        screen.setMode(loft::LoftScreen::Mode::Explore);
+        screen.avatar().resetPosition(11.5f * loft::kTileSize, 3.25f * loft::kTileSize, loft::Facing::Up);
+        CHECK(neonLeft->primaryColor == 0);
+        CHECK(screen.interactNearest());
+        neonLeft = map.findPlacedByUid(neonLeft->uid);
+        CHECK(neonLeft != nullptr && neonLeft->primaryColor == loft::neonLampPresetPalette()[0].color);
+        CHECK(screen.activeToast().find("Roxo Neon") != std::string::npos);
+
+        CHECK(screen.interactNearest());
+        neonLeft = map.findPlacedByUid(neonLeft->uid);
+        CHECK(neonLeft != nullptr && neonLeft->primaryColor == loft::neonLampPresetPalette()[1].color);
+        CHECK(screen.activeToast().find("Rosa Magenta") != std::string::npos);
+
+        // Step remaining 7 times -> wraps cleanly back to 0 (Ciclo RGB)
+        for (int i = 0; i < 7; ++i) {
+            CHECK(screen.interactNearest());
+        }
+        neonLeft = map.findPlacedByUid(neonLeft->uid);
+        CHECK(neonLeft != nullptr && neonLeft->primaryColor == 0);
+        CHECK(screen.activeToast().find("Ciclo RGB") != std::string::npos);
+
+        // Neon lamp preset colors cost standard base price (zero +50% HSL surcharge!)
+        const auto* neonSpec = loft::findFurnitureSpec("lamp_neon");
+        CHECK(neonSpec != nullptr && neonSpec->colorChannels == 1 && neonSpec->interactive);
+        CHECK(loft::furnitureCustomColorPrice(*neonSpec, loft::neonLampPresetPalette()[1].color) == neonSpec->price);
+    }
+
+    // 2. Rug-on-rug layering + 8x5 <-> 5x8 rotation + multi-color Shop purchase + topmost pickup priority
+    {
+        loft::LoftMap map;
+        map.wallet().gold = 5000;
+        const auto* rbSpec = loft::findFurnitureSpec("rug_blue");
+        const auto* reSpec = loft::findFurnitureSpec("rug_emerald");
+        CHECK(rbSpec != nullptr && rbSpec->rotatable && rbSpec->colorChannels == 1);
+        CHECK(reSpec != nullptr && reSpec->rotatable && reSpec->colorChannels == 1);
+        CHECK((loft::rotatedItemDims("rug_blue", 0) == std::pair<int, int>{8, 5}));
+        CHECK((loft::rotatedItemDims("rug_blue", 1) == std::pair<int, int>{5, 8}));
+        CHECK((loft::rotatedItemDims("rug_emerald", 0) == std::pair<int, int>{5, 4}));
+        CHECK((loft::rotatedItemDims("rug_emerald", 1) == std::pair<int, int>{4, 5}));
+
+        const ui::Color crimson = loft::rugPresetPalette()[0].color; // Vermelho Carmim
+        const ui::Color mustard = loft::rugPresetPalette()[3].color; // Mostarda Dourado
+        CHECK(loft::furnitureCustomColorPrice(*rbSpec, crimson) == rbSpec->price);
+        CHECK(loft::furnitureCustomColorPrice(*reSpec, mustard) == reSpec->price);
+
+        CHECK(map.checkoutCart({
+            {"furn", "rug_blue", "Tapete Vermelho", loft::Currency::Gold, rbSpec->price, 1, crimson, 0},
+            {"furn", "rug_emerald", "Tapete Dourado", loft::Currency::Gold, reSpec->price, 1, mustard, 0},
+        }));
+
+        const std::string keyCrimson = loft::encodeFurnitureVariantKey("rug_blue", crimson);
+        const std::string keyMustard = loft::encodeFurnitureVariantKey("rug_emerald", mustard);
+        CHECK(map.inventoryCount(keyCrimson) == 1);
+        CHECK(map.inventoryCount(keyMustard) == 1);
+
+        // Place rotated 5x8 crimson rug_blue at (3, 3) OVERLAPPING default rug_blue at (2, 6),
+        // then layer rotated 4x5 mustard rug_emerald at (4, 5) ON TOP of both!
+        CHECK(map.canPlaceItem("rug_blue", 3, 3, 1).ok);
+        CHECK(map.placeFromInventory(keyCrimson, 3, 3, 1));
+        CHECK(map.canPlaceItem("rug_emerald", 4, 5, 1).ok);
+        CHECK(map.placeFromInventory(keyMustard, 4, 5, 1));
+
+        // Probe inside overlap (5.5, 6.5): findNearbyItem(..., false) MUST return the TOPMOST rug (rug_emerald)!
+        // (Use empty furniture spot away from sofa/table: (4.5, 6.5) is purely overlapping rugs!)
+        const loft::PlacedItem* picked = map.findNearbyItem(4.5f * loft::kTileSize, 6.5f * loft::kTileSize, false);
+        CHECK(picked != nullptr);
+        CHECK(picked->catalogId == "rug_emerald");
+        CHECK(picked->primaryColor == mustard);
+        CHECK(picked->rot == 1);
+
+        // Verify rotated & colored rug rendering produces distinct non-blank pixels without stretching artifacts
+        loft::LoftRenderer renderer;
+        ui::Canvas cOrig(320, 320, ui::rgba(20, 24, 34));
+        ui::Canvas cTintRot(320, 320, ui::rgba(20, 24, 34));
+        loft::PlacedItem r0{"r0", "rug_blue", 0, 0, 0, false, "", -1, 0, 0};
+        loft::PlacedItem r1{"r1", "rug_blue", 0, 0, 1, false, "", -1, crimson, 0};
+        renderer.drawPlacedFurniture(cOrig, &fonts, r0, map, map.roomStyle(), 16, 16, 32, 0.0f);
+        renderer.drawPlacedFurniture(cTintRot, &fonts, r1, map, map.roomStyle(), 16, 16, 32, 0.0f);
+        CHECK(canvasVaried(cOrig));
+        CHECK(canvasVaried(cTintRot));
+        CHECK(std::memcmp(cOrig.data(), cTintRot.data(), static_cast<size_t>(320) * 320 * 4) != 0);
+    }
+
+    // 3. Interactive Curtains & Venetian Blinds open/close + JSON persistence + distinct visual rendering
+    {
+        const std::string winPath = "/tmp/psbox_loft_curtains_test.json";
+        std::remove(winPath.c_str());
+
+        loft::LoftScreen screen(fonts);
+        screen.open(winPath, "CurtainTester");
+        auto& map = screen.map();
+        CHECK(map.roomStyle().windowDecor == "curtains"); // Default is curtains!
+
+        // Default window_city is at (8, 1) [3x2]. Stand on floor in front at (9.5, 3.1) facing Up!
+        screen.avatar().resetPosition(9.5f * loft::kTileSize, 3.1f * loft::kTileSize, loft::Facing::Up);
+        const loft::PlacedItem* nearWin = screen.avatar().checkInteraction(map, true);
+        CHECK(nearWin != nullptr && nearWin->catalogId == "window_city");
+        CHECK(!nearWin->closed);
+        CHECK(loft::interactionPromptLabel(*nearWin, map) == "Fechar Cortina");
+
+        ui::Canvas cOpen(480, 360, ui::rgba(14, 18, 28));
+        ui::Canvas cClosed(480, 360, ui::rgba(14, 18, 28));
+        loft::LoftRenderer renderer;
+        renderer.drawPlacedFurniture(cOpen, &fonts, *nearWin, map, map.roomStyle(), 120, 140, 48, 1.0f);
+
+        // Press [X] -> closes curtain & saves!
+        CHECK(screen.interactNearest());
+        nearWin = screen.avatar().checkInteraction(map, true);
+        CHECK(nearWin != nullptr && nearWin->closed);
+        CHECK(loft::interactionPromptLabel(*nearWin, map) == "Abrir Cortina");
+        renderer.drawPlacedFurniture(cClosed, &fonts, *nearWin, map, map.roomStyle(), 120, 140, 48, 1.0f);
+        CHECK(std::memcmp(cOpen.data(), cClosed.data(), static_cast<size_t>(480) * 360 * 4) != 0);
+
+        // Switch roomStyle to blinds -> prompt switches to Abrir Persiana / Fechar Persiana & renders distinctly!
+        map.roomStyle().windowDecor = "blinds";
+        CHECK(loft::interactionPromptLabel(*nearWin, map) == "Abrir Persiana");
+        ui::Canvas cBlindsClosed(480, 360, ui::rgba(14, 18, 28));
+        ui::Canvas cBlindsOpen(480, 360, ui::rgba(14, 18, 28));
+        renderer.drawPlacedFurniture(cBlindsClosed, &fonts, *nearWin, map, map.roomStyle(), 120, 140, 48, 1.0f);
+
+        CHECK(screen.interactNearest()); // Opens blinds
+        nearWin = screen.avatar().checkInteraction(map, true);
+        CHECK(nearWin != nullptr && !nearWin->closed);
+        CHECK(loft::interactionPromptLabel(*nearWin, map) == "Fechar Persiana");
+        renderer.drawPlacedFurniture(cBlindsOpen, &fonts, *nearWin, map, map.roomStyle(), 120, 140, 48, 1.0f);
+        CHECK(std::memcmp(cBlindsClosed.data(), cBlindsOpen.data(), static_cast<size_t>(480) * 360 * 4) != 0);
+
+        // Close again and verify saveToJson / loadFromJson persistence of closed == true!
+        CHECK(screen.interactNearest());
+        const std::string saved = map.saveToJson();
+        CHECK(saved.find("\"closed\":true") != std::string::npos);
+        loft::LoftMap reloaded;
+        CHECK(reloaded.loadFromJson(saved));
+        const loft::PlacedItem* relWin = reloaded.findPlacedByUid(nearWin->uid);
+        CHECK(relWin != nullptr && relWin->closed);
+
+        // When windowDecor == "none", window is NOT interactive
+        reloaded.roomStyle().windowDecor = "none";
+        CHECK(reloaded.findNearbyItem(9.5f * loft::kTileSize, 2.35f * loft::kTileSize, true) == nullptr);
+
+        std::remove(winPath.c_str());
+    }
+
+    // 4. Empty round tables have ZERO direct interaction, while games/consumables on top are reachable from ALL 4 sides!
+    {
+        const std::string tblPath = "/tmp/psbox_loft_table_no_btn_test.json";
+        std::remove(tblPath.c_str());
+
+        loft::LoftScreen screen(fonts);
+        screen.open(tblPath, "TableTester");
+        auto& map = screen.map();
+        map.placedItems().clear();
+        map.rebuildColliders();
+
+        CHECK(!loft::findFurnitureSpec("table_wood")->interactive);
+        CHECK(!loft::findFurnitureSpec("table_casino")->interactive);
+        CHECK(!loft::findFurnitureSpec("table_neon")->interactive);
+        CHECK(!loft::findFurnitureSpec("counter")->interactive);
+        CHECK(loft::findFurnitureSpec("table_tcg")->interactive);
+
+        map.addInventory("table_wood", 1);
+        CHECK(map.placeFromInventory("table_wood", 10, 6, 0)); // 3x2 at tx=10..12, ty=6..7
+
+        const struct SideProbe { float ax; float ay; loft::Facing f; } kSides[4] = {
+            {11.5f * 32.0f, 5.75f * 32.0f, loft::Facing::Down},  // North
+            {11.5f * 32.0f, 8.25f * 32.0f, loft::Facing::Up},    // South
+            { 9.75f * 32.0f, 7.0f * 32.0f, loft::Facing::Right}, // West
+            {13.25f * 32.0f, 7.0f * 32.0f, loft::Facing::Left},  // East
+        };
+        for (const auto& s : kSides) {
+            screen.avatar().resetPosition(s.ax, s.ay, s.f);
+            CHECK(screen.avatar().checkInteraction(map, true) == nullptr);
+            CHECK(!screen.interactNearest());
+        }
+
+        // Place 1x1 food_pizza on the round table -> reachable from ALL 4 sides!
+        map.addInventory("food_pizza", 1);
+        CHECK(map.placeFromInventory("food_pizza", 11, 6, 0));
+        for (const auto& s : kSides) {
+            screen.avatar().resetPosition(s.ax, s.ay, s.f);
+            const auto* hit = screen.avatar().checkInteraction(map, true);
+            CHECK(hit != nullptr && hit->catalogId == "food_pizza");
+        }
+        // Remove food_pizza and place game_uno -> reachable from ALL 4 sides AND from rotated chair facing away!
+        for (const auto& it : map.placedItems()) {
+            if (it.catalogId == "food_pizza") {
+                CHECK(map.removePlacedToInventory(it.uid));
+                break;
+            }
+        }
+        map.addInventory("game_uno", 1);
+        map.addInventory("chair_gamer", 1);
+        map.addInventory("sofa", 1);
+        CHECK(map.placeFromInventory("game_uno", 10, 6, 0));
+        CHECK(map.placeFromInventory("chair_gamer", 11, 5, 0)); // rot=0 faces UP (away from table!)
+        CHECK(map.placeFromInventory("sofa", 4, 6, 2));         // nearby sofa
+
+        for (const auto& s : kSides) {
+            screen.avatar().resetPosition(s.ax, s.ay, s.f);
+            const auto* hit = screen.avatar().checkInteraction(map, true);
+            CHECK(hit != nullptr && hit->catalogId == "game_uno");
+        }
+
+        // Sit on chair_gamer (facing UP away from table): toast mentions Jogo de UM (never "Sentado na mesa!"),
+        // and pressing [X] launches Mode::UnoGame!
+        screen.avatar().resetPosition(11.5f * 32.0f, 4.7f * 32.0f, loft::Facing::Down);
+        CHECK(screen.interactNearest());
+        CHECK(screen.avatar().isSitting());
+        CHECK(screen.activeToast().find("Sentado na mesa") == std::string::npos);
+        CHECK(screen.activeToast().find("Jogo de UM") != std::string::npos);
+        CHECK(screen.interactNearest());
+        CHECK(screen.mode() == loft::LoftScreen::Mode::UnoGame);
+        screen.setMode(loft::LoftScreen::Mode::Explore);
+
+        // Sitting on a sofa does NOT trigger a table game on [X]
+        const loft::PlacedItem* sofaPtr = nullptr;
+        for (const auto& it : map.placedItems()) {
+            if (it.catalogId == "sofa") sofaPtr = &it;
+        }
+        CHECK(sofaPtr != nullptr && screen.avatar().sitOnSofa(*sofaPtr));
+        screen.interactNearest();
+        CHECK(screen.mode() == loft::LoftScreen::Mode::Explore);
+
+        std::remove(tblPath.c_str());
+    }
+
+    // 5. Snug world-space colliders: free passage behind tucked stools & around round-table corners & rescaled furniture!
+    {
+        loft::LoftMap map;
+        // Default starter table_wood is at (9, 8) with North stool at (10, 7) [tucks dy=+0.60] and West stool at (8, 8) [tucks dy=+0.92].
+        // Upper portion of tile (10, 7) at y = 7.15 * 32 and upper portion of tile (8, 8) at y = 8.15 * 32 MUST be walkable!
+        CHECK(map.isWorldFootWalkable(10.5f * loft::kTileSize, 7.15f * loft::kTileSize));
+        CHECK(map.isWorldFootWalkable(8.5f * loft::kTileSize, 8.15f * loft::kTileSize));
+        // Actual tucked stool cushion centers at (10.5, 7 + 0.78 + 0.60 = 8.38) and (8.47, 8 + 0.78 + 0.92 = 9.70) MUST collide!
+        CHECK(!map.isWorldFootWalkable(10.5f * loft::kTileSize, 8.38f * loft::kTileSize));
+        CHECK(!map.isWorldFootWalkable(8.47f * loft::kTileSize, 9.70f * loft::kTileSize));
+        // Center of table_wood (10.5, 9.0) collides, while outer corner of 3x2 box (9.12, 8.12) is open!
+        CHECK(!map.isWorldFootWalkable(10.5f * loft::kTileSize, 9.0f * loft::kTileSize));
+        CHECK(map.isWorldFootWalkable(9.12f * loft::kTileSize, 8.12f * loft::kTileSize));
+        // Front of rescaled tv_rack at (1, 2) [anchorBotY = 3.52 * 32]: y = 3.72 * 32 is now walkable!
+        CHECK(map.isWorldFootWalkable(3.5f * loft::kTileSize, 3.72f * loft::kTileSize));
+    }
+
+    // Optional visual QA showcase dump for concept-art proportions, vivid RGB neon, curtains, blinds & layered rugs!
+    if (const char* qaDir = std::getenv("PSBOX_LOFT_PROPORTIONS_QA_DIR"); qaDir && qaDir[0] != '\0') {
+        loft::LoftScreen qaScreen(fonts);
+        const std::string qaProfile = std::string(qaDir) + "/qa_loft_profile.json";
+        std::remove(qaProfile.c_str());
+        qaScreen.open(qaProfile, "RafaelNGP");
+        auto& m = qaScreen.map();
+        m.wallet().gold = 50000;
+        m.wallet().roomLightOn = false; // Real Dynamic Lighting!
+
+        // Turn TV ON and add 2 neon towers at ty=2 flanking trophy_wall (12..16, 1): at (11, 2) Magenta & (17, 2) Cyan, plus Fridge Slim!
+        for (auto& it : m.placedItems()) {
+            if (it.catalogId == "tv_wall") it.usesLeft = 1;
+            if (it.catalogId == "plant" && it.tx == 17 && it.ty == 3) { it.tx = 18; it.ty = 3; }
+        }
+        m.placedItems().push_back({"qa_neon_l", "lamp_neon", 11, 2, 0, false, "", -1, ui::rgba(255, 42, 185), 0});
+        m.placedItems().push_back({"qa_neon_r", "lamp_neon", 17, 2, 0, false, "", -1, ui::rgba(24, 232, 255), 0});
+        m.placedItems().push_back({"qa_rug_over", "rug_emerald", 4, 7, 1, false, "", -1, ui::rgba(0xb9, 0x1c, 0x1c), 0});
+        m.rebuildColliders();
+
+        qaScreen.avatar().resetPosition(10.6f * loft::kTileSize, 3.55f * loft::kTileSize, loft::Facing::Down);
+        qaScreen.render(canvas, 1500);
+        writeCanvasPpm(canvas, std::string(qaDir) + "/1_room_dynamic_neon_open_curtains.ppm");
+
+        // Close curtains & switch right neon to Purple, render shot 2
+        for (auto& it : m.placedItems()) {
+            if (it.catalogId == "window_city") it.closed = true;
+            if (it.uid == "qa_neon_r") it.primaryColor = ui::rgba(168, 55, 255);
+        }
+        qaScreen.avatar().resetPosition(9.5f * loft::kTileSize, 3.15f * loft::kTileSize, loft::Facing::Up);
+        qaScreen.render(canvas, 2500);
+        writeCanvasPpm(canvas, std::string(qaDir) + "/2_room_closed_curtains_prompt.ppm");
+
+        // Switch to Blinds (closed & open) with full room light ON to inspect crisp proportions & doorway!
+        m.wallet().roomLightOn = true;
+        m.roomStyle().windowDecor = "blinds";
+        qaScreen.render(canvas, 3500);
+        writeCanvasPpm(canvas, std::string(qaDir) + "/3_room_bright_closed_blinds_proportions.ppm");
+
+        // Shot 4: Place fridge_slim beside arcade_kart + fridge (moving table_tcg down slightly if needed) and stand avatar right at arcade_kart!
+        for (auto& it : m.placedItems()) {
+            if (it.catalogId == "plant" && it.tx == 18 && it.ty == 3) { it.tx = 16; it.ty = 4; }
+        }
+        m.placedItems().push_back({"qa_fslim", "fridge_slim", 18, 2, 0, false, "", -1, 0, 0});
+        m.rebuildColliders();
+        qaScreen.avatar().resetPosition(19.9f * loft::kTileSize, 3.85f * loft::kTileSize, loft::Facing::Up);
+        qaScreen.render(canvas, 4500);
+        writeCanvasPpm(canvas, std::string(qaDir) + "/4_avatar_at_arcade_and_both_fridges.ppm");
+
+        std::remove(qaProfile.c_str());
+    }
+
+    std::remove(path.c_str());
+}
+
 } // namespace
 
 void runLoftTests() {
@@ -3544,4 +5514,12 @@ void runLoftTests() {
     testPokerEngine();
     testLoftPokerIntegrationAndMiniConsoleMenu();
     testLoftKartEngineAndIntegration();
+    testTcgCatalogAndBoosterEconomy();
+    testTcgDuelRulesAndInteractiveTraps();
+    testTcgLoftIntegrationAndPersistence();
+    testTcgRegressionsAndAiSimulations();
+    testTcgM3LobbyBoosterShopDeckBuilderAndAlbum();
+    testTcgM4DuelArenaAnimationsAndAutoPass();
+    testTcgCardZoomAndArtworkShowcase();
+    testLoftProportionsCollidersCurtainsRugsAndNeon();
 }

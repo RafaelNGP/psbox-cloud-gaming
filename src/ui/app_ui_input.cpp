@@ -252,6 +252,12 @@ UiEvent AppUi::onMouseMove(float x, float y) {
     if (screen_ == Screen::Streaming || screen_ == Screen::Splash) {
         return ev;
     }
+    if (screen_ == Screen::Loft && !reportOpen_) {
+        if (loft_) {
+            loft_->handlePointer(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)), false, 0);
+        }
+        return ev;
+    }
     if (screen_ == Screen::Home && quitPrompt_) {
         constexpr int kButtonW = 300, kButtonH = 72, kPanelW = 2 * kButtonW + 24 + 112, kPanelH = 250;
         Rect panel{(kW - kPanelW) / 2, (kH - kPanelH) / 2 - 30, kPanelW, kPanelH};

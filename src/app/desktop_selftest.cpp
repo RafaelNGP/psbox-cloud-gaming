@@ -588,6 +588,349 @@ int desktopSelftest(const std::string& dir) {
         }
         ui.loftScreen()->setMode(loft::LoftScreen::Mode::Explore);
 
+        // PSBox TCG (Set #01: Crônicas do Reino) via MiniConsoleMenu index 3 (8m..8q)
+        ui.loftScreen()->setMode(loft::LoftScreen::Mode::MiniConsoleMenu);
+        sendNav([](ui::NavInput& n) { n.down = true; });
+        sendNav([](ui::NavInput& n) { n.down = true; });
+        sendNav([](ui::NavInput& n) { n.down = true; });
+        sendNav([](ui::NavInput& n) { n.accept = true; });
+        check(ui.loftScreen()->mode() == loft::LoftScreen::Mode::TcgGame, "Loft TcgGame opens from MiniConsoleMenu");
+        check(ui.loftScreen()->tcgUi().screen() == loft::tcg::TcgScreen::MainMenu, "Loft TCG opens on MainMenu");
+        {
+            loftT += 50;
+            ui.render(canvas, loftT);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8m-loft-tcg-menu.png", shot) && varied(shot),
+                  "Loft PSBox TCG Home Lobby & Carousel (8m-loft-tcg-menu.png)");
+
+            // Booster Shop Idle (3 columns) -> buy 1 pack (50 Gold) -> PackOpen anim -> Unrevealed CardReveal -> Revealed
+            ui.loftScreen()->tcgUi().openBoosterShopScreen();
+            check(!ui.loftScreen()->tcgUi().isRevelarTodasVisible(),
+                  "Revelar Todas hidden in BoosterShop Idle");
+            loftT += 100;
+            ui.render(canvas, loftT);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8m2-loft-tcg-booster-idle.png", shot) && varied(shot),
+                  "Loft PSBox TCG Booster Shop 3-Col Idle (8m2-loft-tcg-booster-idle.png)");
+
+            check(ui.loftScreen()->tcgUi().buyAndOpenOneBooster(), "Loft TCG buys 50G booster pack");
+            check(!ui.loftScreen()->tcgUi().isRevelarTodasVisible(),
+                  "Revelar Todas hidden during pack opening animation");
+            for (int st = 0; st < 3; ++st) { // 3 x 200ms = 0.60s -> PackOpen
+                loftT += 200;
+                ui.render(canvas, loftT);
+            }
+            drawCanvas(canvas);
+            check(screenshot(dir, "8n0-loft-tcg-booster-open.png", shot) && varied(shot),
+                  "Loft PSBox TCG Booster Pack Opening Animation (8n0-loft-tcg-booster-open.png)");
+
+            for (int st = 0; st < 3; ++st) { // +0.60s -> PackOpen tear-open
+                loftT += 200;
+                ui.render(canvas, loftT);
+            }
+            drawCanvas(canvas);
+            check(screenshot(dir, "8n0b-loft-tcg-booster-deal.png", shot) && varied(shot),
+                  "Loft PSBox TCG Booster Pack Tear-Open (8n0b-loft-tcg-booster-deal.png)");
+
+            for (int st = 0; st < 2; ++st) { // +0.40s -> PackDeal (5 cards emerging from pack!)
+                loftT += 200;
+                ui.render(canvas, loftT);
+            }
+            drawCanvas(canvas);
+            check(screenshot(dir, "8n0c-loft-tcg-booster-cards-deal.png", shot) && varied(shot),
+                  "Loft PSBox TCG Booster 5-Card Deal Mid-Flight (8n0c-loft-tcg-booster-cards-deal.png)");
+
+            ui.loftScreen()->tcgUi().fastForwardBoosterAnimations();
+            check(ui.loftScreen()->tcgUi().isRevelarTodasVisible(),
+                  "Revelar Todas visible during active unrevealed CardReveal");
+            loftT += 100;
+            ui.render(canvas, loftT);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8n1-loft-tcg-booster-unrevealed.png", shot) && varied(shot),
+                  "Loft PSBox TCG Booster Unrevealed 5 Cards (8n1-loft-tcg-booster-unrevealed.png)");
+
+            ui.loftScreen()->tcgUi().revealAllBoosterCards();
+            check(!ui.loftScreen()->tcgUi().isRevelarTodasVisible(),
+                  "Revelar Todas hidden once all cards are revealed");
+            loftT += 200;
+            ui.render(canvas, loftT);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8n-loft-tcg-booster.png", shot) && varied(shot),
+                  "Loft PSBox TCG Booster Revealed (8n-loft-tcg-booster.png)");
+
+            // Start Menu quick access -> Decoupled DeckBuilder (starts on Possuidas, no Todas/Foil/Full-Art tabs!)
+            ui.loftScreen()->setMode(loft::LoftScreen::Mode::Explore);
+            ui.loftScreen()->openTcgQuickAlbum();
+            check(ui.loftScreen()->tcgUi().screen() == loft::tcg::TcgScreen::DeckBuilder &&
+                      ui.loftScreen()->tcgUi().isQuickAlbumOnly(),
+                  "Loft StartMenu quick access opens decoupled TCG DeckBuilder ONLY");
+            loftT += 100;
+            ui.render(canvas, loftT);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8o-loft-tcg-deckbuilder.png", shot) && varied(shot),
+                  "Loft PSBox TCG Deck Builder (8o-loft-tcg-deckbuilder.png)");
+
+            // Open Album in Deck-Add Picker mode via Triangle, capture screenshot, then return to DeckBuilder
+            sendNav([](ui::NavInput& n) { n.triangle = true; });
+            check(ui.loftScreen()->tcgUi().screen() == loft::tcg::TcgScreen::Album &&
+                      ui.loftScreen()->tcgUi().isAlbumDeckPickerMode(),
+                  "DeckBuilder Triangle opens Album in Deck-Add Picker mode");
+            loftT += 100;
+            ui.render(canvas, loftT);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8o3-loft-tcg-album-picker.png", shot) && varied(shot),
+                  "Loft PSBox TCG Album Deck-Add Picker Mode (8o3-loft-tcg-album-picker.png)");
+            sendNav([](ui::NavInput& n) { n.back = true; });
+            check(ui.loftScreen()->tcgUi().screen() == loft::tcg::TcgScreen::DeckBuilder &&
+                      !ui.loftScreen()->tcgUi().isAlbumDeckPickerMode(),
+                  "Back from Album Deck-Add Picker returns cleanly to DeckBuilder");
+
+            // Test 2-Stage Card Zoom in Deck Builder (R3 -> 80% Card -> R3 -> Fullscreen Uncut Art -> R3 -> Off)
+            sendNav([](ui::NavInput& n) { n.r3 = true; });
+            check(ui.loftScreen()->tcgUi().isCardZoomOpen() &&
+                      !ui.loftScreen()->tcgUi().isCardZoomFullScreenArt(),
+                  "DeckBuilder R3 opens 80% full-card zoom");
+            loftT += 50;
+            ui.render(canvas, loftT);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8o4-loft-tcg-zoom-card80.png", shot) && varied(shot),
+                  "Loft PSBox TCG 80% Card Zoom (8o4-loft-tcg-zoom-card80.png)");
+
+            sendNav([](ui::NavInput& n) { n.r3 = true; });
+            check(ui.loftScreen()->tcgUi().isCardZoomOpen() &&
+                      ui.loftScreen()->tcgUi().isCardZoomFullScreenArt(),
+                  "DeckBuilder second R3 switches to 100% uncut Fullscreen Art mode");
+            loftT += 50;
+            ui.render(canvas, loftT);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8o5-loft-tcg-zoom-art-landscape.png", shot) && varied(shot),
+                  "Loft PSBox TCG Fullscreen Uncut Landscape Art (8o5-loft-tcg-zoom-art-landscape.png)");
+
+            sendNav([](ui::NavInput& n) { n.r3 = true; });
+            check(!ui.loftScreen()->tcgUi().isCardZoomOpen(),
+                  "DeckBuilder third R3 exits Card Zoom cleanly");
+
+            // Switch to decoupled Album screen via L3 (still inside quickAlbumOnly_!)
+            sendNav([](ui::NavInput& n) { n.l3 = true; });
+            check(ui.loftScreen()->tcgUi().screen() == loft::tcg::TcgScreen::Album &&
+                      ui.loftScreen()->tcgUi().isQuickAlbumOnly(),
+                  "Quick access L3 toggles cleanly to decoupled Album screen");
+            // Verify Mystery Card #1 refuses Zoom (zero spoilers!)
+            sendNav([](ui::NavInput& n) { n.r3 = true; });
+            check(!ui.loftScreen()->tcgUi().isCardZoomOpen(),
+                  "Album mystery slot refuses Card Zoom without spoiling card");
+            loftT += 100;
+            ui.render(canvas, loftT);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8o2-loft-tcg-album.png", shot) && varied(shot),
+                  "Loft PSBox TCG Album Collection Screen (8o2-loft-tcg-album.png)");
+
+            // Live Duel Arena: populate creatures, free energy reserve, and equipment for rich visual audit!
+            ui.loftScreen()->setMode(loft::LoftScreen::Mode::TcgGame);
+            check(ui.loftScreen()->tcgUi().startDuelNow(loft::tcg::TcgAiTier::Knight, 0x2026u),
+                  "Loft TCG starts Duel Arena vs Cavaleiro IA");
+            {
+                auto& eng = ui.loftScreen()->tcg();
+                // Put realistic Turn 3 board state: player Paladino FA + Goblin + 2 set traps, AI Glacius FA
+                eng.playerMut(0).freeEnergies.push_back({{8001, "s01_096", false, false}, loft::tcg::TcgElement::Fire, false});
+                eng.playerMut(0).freeEnergies.push_back({{8002, "s01_099", false, false}, loft::tcg::TcgElement::Light, false});
+                eng.playerMut(0).freeEnergies.push_back({{8003, "s01_096", true, false}, loft::tcg::TcgElement::Fire, true});
+                eng.playerMut(0).fieldCard = loft::tcg::TcgCardInstance{8004, "s01_086", false, false};
+
+                loft::tcg::TcgFieldCreature p0;
+                p0.card = {8010, "s01_044", false, true}; // Paladino da Aurora Full-Art (never Foil!)
+                p0.baseAtk = 1200; p0.maxHp = 1600; p0.currentHp = 1600; p0.summonedThisTurn = false;
+                p0.attachedEnergies.push_back({8011, "s01_099", false, false});
+                p0.equipments.push_back({8012, "s01_076", false, false});
+                eng.playerMut(0).creatures[0] = p0;
+
+                loft::tcg::TcgFieldCreature p1;
+                p1.card = {8013, "s01_051", false, false}; // Goblin Saqueador
+                p1.baseAtk = 1100; p1.maxHp = 800; p1.currentHp = 500; p1.summonedThisTurn = false;
+                p1.attachedEnergies.push_back({8014, "s01_096", false, false});
+                eng.playerMut(0).creatures[1] = p1;
+
+                eng.playerMut(0).traps[0] = loft::tcg::TcgCardInstance{8020, "s01_094", false, false}; // Escudo Divino
+                eng.playerMut(0).traps[1] = loft::tcg::TcgCardInstance{8021, "s01_093", true, false};  // Armadilha de Espinhos Foil
+
+                loft::tcg::TcgFieldCreature e0;
+                e0.card = {8030, "s01_002", false, true}; // Glacius Full-Art (never Foil!)
+                e0.baseAtk = 2400; e0.maxHp = 2900; e0.currentHp = 2300; e0.summonedThisTurn = false;
+                e0.attachedEnergies.push_back({8031, "s01_097", false, false});
+                eng.playerMut(1).creatures[0] = e0;
+                eng.playerMut(1).traps[0] = loft::tcg::TcgCardInstance{8032, "s01_091", false, false};
+
+                // Settle opening draw animations so 8p shows the full stylized playmat, portrait slots, physical piles & floating hand
+                ui.loftScreen()->tcgUi().fastForwardDuelAnimations();
+                loftT += 100;
+                ui.render(canvas, loftT);
+                drawCanvas(canvas);
+                check(screenshot(dir, "8p-loft-tcg-duel.png", shot) && varied(shot),
+                      "Loft PSBox TCG Duel Arena (8p-loft-tcg-duel.png)");
+
+                // Verify live AppUi::onMouseMove -> LoftScreen -> TcgUi hover inspection over enemy Glacius!
+                ui.onMouseMove(420.0f, 213.0f);
+                loftT += 50;
+                ui.render(canvas, loftT);
+                drawCanvas(canvas);
+                check(screenshot(dir, "8p3-loft-tcg-hover.png", shot) && varied(shot),
+                      "Loft PSBox TCG Live Hover Inspector over Enemy Creature (8p3-loft-tcg-hover.png)");
+
+                // Verify Duel Arena Zoom on hovered Full-Art Glacius (80% Full-Art + 100% Uncut Portrait Art!)
+                sendNav([](ui::NavInput& n) { n.r3 = true; });
+                check(ui.loftScreen()->tcgUi().isCardZoomOpen() &&
+                          !ui.loftScreen()->tcgUi().isCardZoomFullScreenArt(),
+                      "Duel Arena R3 opens 80% zoom on hovered Full-Art creature");
+                sendNav([](ui::NavInput& n) { n.r3 = true; });
+                check(ui.loftScreen()->tcgUi().isCardZoomFullScreenArt(),
+                      "Duel Arena second R3 opens 100% uncut vertical Full-Art showcase");
+                loftT += 50;
+                ui.render(canvas, loftT);
+                drawCanvas(canvas);
+                check(screenshot(dir, "8p7-loft-tcg-zoom-art-fullart.png", shot) && varied(shot),
+                      "Loft PSBox TCG Fullscreen Uncut Vertical Full-Art (8p7-loft-tcg-zoom-art-fullart.png)");
+                sendNav([](ui::NavInput& n) { n.back = true; });
+                check(!ui.loftScreen()->tcgUi().isCardZoomOpen(),
+                      "Back closes Duel Arena Fullscreen Art zoom cleanly");
+
+                ui.onMouseMove(10.0f, 10.0f);
+
+                // M4 Duel Animation Capture 1: Turn/Phase Banner + DrawCard flight from Deck -> Floating Hand
+                check(eng.endTurn(0), "Pass to AI turn to test Turn/Draw banner");
+                check(eng.endTurn(1), "Return to Human turn triggering TurnStarted + DrawCard events");
+                for (int step = 0; step < 3; ++step) { // ~0.225s: mid DrawFlight (face-up) + animated Turn/Phase Banner!
+                    loftT += 75;
+                    ui.render(canvas, loftT);
+                }
+                check(ui.loftScreen()->tcgUi().isDuelBannerActive(),
+                      "Turn/Phase animated banner active on turn start");
+                drawCanvas(canvas);
+                check(screenshot(dir, "8p4-loft-tcg-anim-banner.png", shot) && varied(shot),
+                      "Loft PSBox TCG Animated Turn/Phase Banner & Draw Flight (8p4-loft-tcg-anim-banner.png)");
+                ui.loftScreen()->tcgUi().fastForwardDuelAnimations();
+
+                // M4 Duel Animation Capture 2: Attack Lunge + Floating -DMG + Impact Ring + Spell Ripple
+                eng.playerMut(0).creatures[0]->attackedThisTurn = false;
+                eng.playerMut(0).creatures[0]->summonedThisTurn = false;
+                check(eng.declareAttack(0, 0, 0), "Human Paladino attacks AI Glacius");
+                for (int step = 0; step < 3; ++step) { // ~0.21s: AttackLunge + CombatHit floating -1200 + ImpactRing!
+                    loftT += 70;
+                    ui.render(canvas, loftT);
+                }
+                check(ui.loftScreen()->tcgUi().hasPendingFloatingText(),
+                      "Floating combat damage text active after attack");
+                drawCanvas(canvas);
+                check(screenshot(dir, "8p5-loft-tcg-anim-attack.png", shot) && varied(shot),
+                      "Loft PSBox TCG Attack Lunge & Floating Damage (8p5-loft-tcg-anim-attack.png)");
+                ui.loftScreen()->tcgUi().fastForwardDuelAnimations();
+
+                // M4 Duel Animation Capture 3: Destroy -> Graveyard Flight + Tucked Floating Hand + Auto-Pass Highlight!
+                eng.playerMut(0).hand.clear();
+                for (auto& fe : eng.playerMut(0).freeEnergies) fe.spent = true;
+                for (int cs = 0; cs < 4; ++cs) {
+                    if (eng.playerMut(0).creatures[static_cast<size_t>(cs)].has_value()) {
+                        eng.playerMut(0).creatures[static_cast<size_t>(cs)]->attackedThisTurn = true;
+                        eng.playerMut(0).creatures[static_cast<size_t>(cs)]->usedAbilityThisTurn = true;
+                    }
+                }
+                // Put AI creature low HP and trigger direct lethal spell/hit or combat kill while Human has 1 ready attacker,
+                // then exhaust it so Auto-Pass highlights!
+                if (eng.playerMut(1).creatures[0].has_value()) {
+                    eng.playerMut(1).creatures[0]->currentHp = 400;
+                }
+                if (eng.playerMut(0).creatures[1].has_value()) {
+                    eng.playerMut(0).creatures[1]->attackedThisTurn = false;
+                    eng.playerMut(0).creatures[1]->summonedThisTurn = false;
+                    check(eng.declareAttack(0, 1, 0), "Goblin destroys low-HP Glacius to trigger DestroyFlight");
+                }
+                // Exhaust slot 0 as well so Auto-Pass button primes while DestroyFlight travels to Graveyard
+                eng.playerMut(0).creatures[0]->attackedThisTurn = true;
+                check(!eng.hasAnyPossibleAction(0), "Human has zero remaining actions -> Auto-Pass primed");
+                check(ui.loftScreen()->tcgUi().isAutoPassPrimed(), "TcgUi Auto-Pass button highlighted");
+                // Re-seed 2 cards in hand visually tucked by entering BrowseBoard (still unplayable Cost-3 with 0 ready energy)
+                check(eng.injectCardToHandForTest(0, "s01_001"), "Inject unplayable Cost-3 card for tucked hand visual");
+                check(eng.injectCardToHandForTest(0, "s01_002"), "Inject unplayable Cost-3 card 2 for tucked hand visual");
+                check(!eng.hasAnyPossibleAction(0), "Auto-Pass remains primed with only unplayable cards");
+                sendNav([](ui::NavInput& n) { n.up = true; }); // BrowseBoard -> tucks floating hand down!
+                for (int step = 0; step < 3; ++step) { // ~0.24s: DestroyFlight mid-flight to Graveyard!
+                    loftT += 80;
+                    ui.render(canvas, loftT);
+                }
+                drawCanvas(canvas);
+                check(screenshot(dir, "8p6-loft-tcg-anim-grave-autopass.png", shot) && varied(shot),
+                      "Loft PSBox TCG Destroy->Graveyard, Tucked Hand & Auto-Pass (8p6-loft-tcg-anim-grave-autopass.png)");
+                ui.loftScreen()->tcgUi().fastForwardDuelAnimations();
+                sendNav([](ui::NavInput& n) { n.down = true; }); // Back to BrowseHand
+
+                // Capture Energy Choice Modal with AI-painted Energia Sombria (Attach to Creature vs Free Field Reserve)
+                eng.playerMut(0).energyPlaysUsedThisTurn = 0;
+                eng.playerMut(0).hand.insert(eng.playerMut(0).hand.begin(),
+                                             loft::tcg::TcgCardInstance{8040, "s01_100", false, false});
+                sendNav([](ui::NavInput& n) { n.accept = true; });
+                loftT += 100;
+                ui.render(canvas, loftT);
+                drawCanvas(canvas);
+                check(screenshot(dir, "8p2-loft-tcg-energy-choice.png", shot) && varied(shot),
+                      "Loft PSBox TCG Energy Choice Modal (8p2-loft-tcg-energy-choice.png)");
+                // Cancel modal cleanly with Esc!
+                sendNav([](ui::NavInput& n) { n.esc = true; });
+
+                // Restore board combatants consumed by 8p6 before triggering 8q/8q3 Trap prompt captures
+                eng.playerMut(0).creatures[0] = p0;
+                eng.playerMut(0).creatures[1] = p1;
+                eng.playerMut(1).creatures[0] = e0;
+                if (eng.playerMut(1).creatures[0].has_value()) {
+                    eng.playerMut(1).creatures[0]->attackedThisTurn = false;
+                    eng.playerMut(1).creatures[0]->summonedThisTurn = false;
+                }
+
+                // Trigger non-automatic Multi-Trap Activation prompt (2 simultaneous eligible traps!)
+                check(eng.endTurn(0), "Loft TCG ends player turn");
+                check(eng.declareAttack(1, 0, 0), "AI declares attack triggering Human Multi-Trap prompt");
+                check(eng.hasPendingTrapPrompt() && eng.pendingTrapPrompt().eligibleTrapSlots.size() == 2,
+                      "Interactive Optional Multi-Trap prompt is active with 2 choices");
+                loftT += 100;
+                ui.render(canvas, loftT);
+                drawCanvas(canvas);
+                check(screenshot(dir, "8q-loft-tcg-trap-prompt.png", shot) && varied(shot),
+                      "Loft PSBox TCG Optional Multi-Trap Prompt (8q-loft-tcg-trap-prompt.png)");
+
+                // Also verify 3-simultaneous-trap modal layout visually!
+                check(eng.respondToTrapPrompt(false), "Human keeps traps saved to test 3-trap prompt");
+                eng.playerMut(0).traps[2] = loft::tcg::TcgCardInstance{8022, "s01_092", false, false}; // Espelho Gélido
+                if (eng.playerMut(1).creatures[0].has_value()) {
+                    eng.playerMut(1).creatures[0]->attackedThisTurn = false;
+                }
+                check(eng.declareAttack(1, 0, 1), "AI declares 2nd attack triggering 3-Trap prompt");
+                check(eng.hasPendingTrapPrompt() && eng.pendingTrapPrompt().eligibleTrapSlots.size() == 3,
+                      "Interactive Optional 3-Trap prompt is active with 3 choices");
+                loftT += 100;
+                ui.render(canvas, loftT);
+                drawCanvas(canvas);
+                check(screenshot(dir, "8q3-loft-tcg-3traps.png", shot) && varied(shot),
+                      "Loft PSBox TCG Optional 3-Trap Prompt (8q3-loft-tcg-3traps.png)");
+
+                // Resolve trap & trigger Duel Victory Result overlay (+5 Gold)
+                check(eng.respondToTrapPrompt(true, 0), "Human activates Escudo Divino");
+                eng.concede(1);
+                loftT += 100;
+                ui.render(canvas, loftT);
+                drawCanvas(canvas);
+                check(screenshot(dir, "8q2-loft-tcg-result.png", shot) && varied(shot),
+                      "Loft PSBox TCG Victory Result Overlay (8q2-loft-tcg-result.png)");
+            }
+        }
+        // Return to Loft Explore standing right beside relocated Mesa de TCG (21,5) for room layout check!
+        ui.loftScreen()->setMode(loft::LoftScreen::Mode::Explore);
+        ui.loftScreen()->avatar().resetPosition(20.4f * loft::kTileSize, 5.8f * loft::kTileSize, loft::Facing::Right);
+        for (int f = 0; f < 20; ++f) {
+            loftT += 33;
+            ui.render(canvas, loftT);
+        }
+        drawCanvas(canvas);
+        check(screenshot(dir, "8r-loft-tcg-table.png", shot) && varied(shot),
+              "Loft Room with relocated Mesa de TCG, Fridge & Kart Arcade (8r-loft-tcg-table.png)");
+
         ui.closeLoft();
         check(ui.screen() == ui::Screen::Home, "Loft closes back to Home");
         ui.showHome();

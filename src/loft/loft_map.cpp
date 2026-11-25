@@ -216,7 +216,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
         FurnitureSpec{
             "table_wood", "Mesa Redonda de Madeira",
             "Mesa redonda 3x2 de madeira maciça estilo loft para decorações 1x1 ou jogos de cartas.",
-            3, 2, PlacementType::Floor, true, true, false, true, false, false, 0,
+            3, 2, PlacementType::Floor, true, false, false, true, false, false, 0,
             Currency::Gold, 260,
             LightEmitterSpec{},
             ConsumableSpec{}
@@ -224,7 +224,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
         FurnitureSpec{
             "table_casino", "Mesa Redonda Cassino",
             "Mesa redonda 3x2 de mogno com aro dourado e feltro personalizável na cor que quiser.",
-            3, 2, PlacementType::Floor, true, true, false, true, false, false, 0,
+            3, 2, PlacementType::Floor, true, false, false, true, false, false, 0,
             Currency::Gold, 340,
             LightEmitterSpec{},
             ConsumableSpec{},
@@ -233,7 +233,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
         FurnitureSpec{
             "table_neon", "Mesa Redonda Neon",
             "Mesa redonda gamer 3x2 com material e aro de luz neon personalizáveis.",
-            3, 2, PlacementType::Floor, true, true, false, true, false, false, 0,
+            3, 2, PlacementType::Floor, true, false, false, true, false, false, 0,
             Currency::Gold, 130,
             LightEmitterSpec{true, 85, ui::rgba(56, 189, 248, 115)},
             ConsumableSpec{},
@@ -354,6 +354,14 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             ConsumableSpec{}
         },
         FurnitureSpec{
+            "table_tcg", "Mesa de TCG",
+            "Mesa arcana dedicada ao PSBox TCG com playmat e decks integrados. Interaja para jogar e abrir boosters.",
+            3, 2, PlacementType::Floor, true, true, false, false, false, true, 0,
+            Currency::Gold, 280,
+            LightEmitterSpec{true, 96, ui::rgba(250, 204, 21, 110)},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
             "plant", "Planta Monstera",
             "Planta Monstera em vaso terracota para o chão ou sobre mesas.",
             1, 1, PlacementType::Floor, true, false, false, false, true, false, 0,
@@ -395,11 +403,12 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
         },
         FurnitureSpec{
             "lamp_neon", "Luminária Neon RGB",
-            "Coluna LED RGB minimalista com ciclo de cores dinâmico e iluminação ambiente.",
-            1, 1, PlacementType::Floor, true, false, false, false, true, false, 0,
+            "Coluna LED RGB com ciclo dinâmico ou cor fixa vibrante. Interaja com [X] para trocar a cor.",
+            1, 1, PlacementType::Floor, true, true, false, false, true, false, 0,
             Currency::Gold, 120,
-            LightEmitterSpec{true, 92, ui::rgba(40, 225, 255, 255)},
-            ConsumableSpec{}
+            LightEmitterSpec{true, 155, ui::rgba(40, 225, 255, 255)},
+            ConsumableSpec{},
+            1, "Modo / Cor", "", ui::rgba(40, 225, 255), 0
         },
         FurnitureSpec{
             "mini_console", "Mini Videogame",
@@ -547,32 +556,34 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
         },
         FurnitureSpec{
             "rug_blue", "Tapete Lounge Azul",
-            "Tapete amplo azul (8x5 grids) para compor a área de estar.",
-            8, 5, PlacementType::Rug, false, false, false, false, false, false, 0,
+            "Tapete amplo (8x5 grids, giratório e sobreponível) com cores personalizáveis.",
+            8, 5, PlacementType::Rug, false, false, true, false, false, false, 0,
             Currency::Gold, 220,
             LightEmitterSpec{},
-            ConsumableSpec{}
+            ConsumableSpec{},
+            1, "Tecido", "", ui::rgba(0x2b, 0x4c, 0x7e), 0
         },
         FurnitureSpec{
             "rug_emerald", "Tapete Neon Luxo",
-            "Tapete esmeralda premium com bordas iluminadas.",
-            5, 4, PlacementType::Rug, false, false, false, false, false, false, 0,
+            "Tapete premium (5x4 grids, giratório e sobreponível) com cores personalizáveis.",
+            5, 4, PlacementType::Rug, false, false, true, false, false, false, 0,
             Currency::Gold, 110,
             LightEmitterSpec{},
-            ConsumableSpec{}
+            ConsumableSpec{},
+            1, "Tecido", "", ui::rgba(0x10, 0xb9, 0x81), 0
         },
         FurnitureSpec{
             "window_city", "Janela Skyline",
-            "Janela panorâmica com vista noturna da cidade.",
-            3, 2, PlacementType::Window, false, false, false, false, false, false, 0,
+            "Janela panorâmica com vista noturna da cidade. Interaja para abrir ou fechar cortina/persiana.",
+            3, 2, PlacementType::Window, false, true, false, false, false, false, 0,
             Currency::Gold, 300,
             LightEmitterSpec{true, 105, ui::rgba(125, 211, 252, 110)},
             ConsumableSpec{}
         },
         FurnitureSpec{
             "window_rain", "Janela Chuva Lo-Fi",
-            "Janela aconchegante com chuva suave e brilho violeta.",
-            3, 2, PlacementType::Window, false, false, false, false, false, false, 0,
+            "Janela aconchegante com chuva suave e brilho violeta. Interaja para abrir ou fechar cortina/persiana.",
+            3, 2, PlacementType::Window, false, true, false, false, false, false, 0,
             Currency::Gold, 140,
             LightEmitterSpec{true, 110, ui::rgba(167, 139, 250, 115)},
             ConsumableSpec{}
@@ -612,7 +623,7 @@ SeatWorldPos sofaSeatWorldPos(const PlacedItem& sofaItem, int slotIdx) {
     const int seats = (spec && spec->seatCount > 0) ? spec->seatCount : 3;
     const int slot = std::clamp(slotIdx, 0, seats - 1);
 
-    int w = spec ? spec->w : 4;
+    int w = spec ? spec->w : 5;
     int h = spec ? spec->h : 2;
     if ((!spec || spec->rotatable) && (normRot % 2 != 0)) {
         std::swap(w, h);
@@ -621,16 +632,194 @@ SeatWorldPos sofaSeatWorldPos(const PlacedItem& sofaItem, int slotIdx) {
     SeatWorldPos out;
     out.facing = static_cast<Facing>(normRot);
 
+    // Cushions scale proportionally (~0.785x) around the sofa footprint center to match rescaled sofa sprites
+    constexpr float kSofaScale = 0.785f;
     if (normRot == 0 || normRot == 2) {
-        const float offsetX = (static_cast<float>(slot + 1) / static_cast<float>(seats + 1)) * static_cast<float>(w);
+        const float rawFrac = (static_cast<float>(slot + 1) / static_cast<float>(seats + 1)) - 0.5f;
+        const float offsetX = (0.5f + rawFrac * kSofaScale) * static_cast<float>(w);
+        const float cushionY = (normRot == 0) ? 1.25f : 1.31f;
         out.x = (static_cast<float>(sofaItem.tx) + offsetX) * static_cast<float>(kTileSize);
-        out.y = (static_cast<float>(sofaItem.ty) + static_cast<float>(h) * 0.6f) * static_cast<float>(kTileSize);
+        out.y = (static_cast<float>(sofaItem.ty) + std::min(static_cast<float>(h) - 0.25f, cushionY)) *
+                static_cast<float>(kTileSize);
     } else {
-        const float offsetY = (static_cast<float>(slot + 1) / static_cast<float>(seats + 1)) * static_cast<float>(h);
-        out.x = (static_cast<float>(sofaItem.tx) + static_cast<float>(w) * 0.5f) * static_cast<float>(kTileSize);
+        // Vertical 2x5 sofa has rendered span [1.09 .. 4.82] tiles -> cushions centered around ~3.03 tiles
+        const float centerFrac = 0.605f;
+        const float rawFrac = (static_cast<float>(slot + 1) / static_cast<float>(seats + 1)) - 0.5f;
+        const float offsetY = (centerFrac + rawFrac * 0.72f) * static_cast<float>(h);
+        const float seatShiftX = (normRot == 1) ? 0.08f : -0.08f;
+        out.x = (static_cast<float>(sofaItem.tx) + static_cast<float>(w) * 0.5f + seatShiftX) *
+                static_cast<float>(kTileSize);
         out.y = (static_cast<float>(sofaItem.ty) + offsetY) * static_cast<float>(kTileSize);
     }
     return out;
+}
+
+StoolTuckTiles computeStoolTuckTiles(const PlacedItem& item, const LoftMap& map) {
+    StoolTuckTiles out{};
+    if (item.onSurface) return out;
+    const bool isChair = isChairId(item.catalogId);
+    for (const PlacedItem& tbl : map.placedItems()) {
+        if (tbl.onSurface || !(isRoundTableId(tbl.catalogId) || tbl.catalogId == "table_tcg")) continue;
+        const auto [tw, th] = rotatedItemDims(tbl.catalogId, tbl.rot);
+        if (item.tx >= tbl.tx && item.tx < tbl.tx + tw && item.ty == tbl.ty - 1) {
+            out.dy = isChair ? 0.56f : 0.60f;   // North: tucks behind back tabletop rim
+            return out;
+        }
+        if (item.tx >= tbl.tx && item.tx < tbl.tx + tw && item.ty == tbl.ty + th) {
+            out.dy = isChair ? 0.34f : 0.30f;   // South: nestled between front table legs
+            return out;
+        }
+        if (item.ty >= tbl.ty && item.ty < tbl.ty + th && item.tx == tbl.tx - 1) {
+            out.dx = isChair ? -0.08f : -0.03f;
+            out.dy = (item.ty == tbl.ty) ? 0.92f : -0.08f;
+            return out;
+        }
+        if (item.ty >= tbl.ty && item.ty < tbl.ty + th && item.tx == tbl.tx + tw) {
+            out.dx = isChair ? 0.08f : 0.03f;
+            out.dy = (item.ty == tbl.ty) ? 0.92f : -0.08f;
+            return out;
+        }
+    }
+    return out;
+}
+
+WorldColliderShape computeItemWorldCollider(const PlacedItem& item, const LoftMap& map) {
+    if (item.onSurface) return {};
+    const FurnitureSpec* spec = findFurnitureSpec(item.catalogId);
+    if (!spec || !spec->collides) return {};
+
+    const float tw = static_cast<float>(map.tileWidth() > 0 ? map.tileWidth() : kTileSize);
+    const float th = static_cast<float>(map.tileHeight() > 0 ? map.tileHeight() : kTileSize);
+    const auto [iw, ih] = rotatedItemDims(item.catalogId, item.rot);
+    const std::string& id = item.catalogId;
+    const float footCx = (static_cast<float>(item.tx) + static_cast<float>(iw) * 0.5f) * tw;
+    const float footBotY = static_cast<float>(item.ty + ih) * th;
+
+    // 1. Round tables & TCG table (3x2): snug floor projection ellipse leaving all 4 corners open!
+    if (isRoundTableId(id) || id == "table_tcg") {
+        const float cx = footCx;
+        const float cy = (static_cast<float>(item.ty) + static_cast<float>(ih) * 0.53f) * th;
+        const float rx = static_cast<float>(iw) * tw * 0.425f; // ~40.8 world px on 96px table
+        const float ry = static_cast<float>(ih) * th * 0.390f; // ~25.0 world px on 64px depth
+        return {true, true, cx, cy, rx, ry};
+    }
+
+    // 2. Single-tile stools & chairs: compact 18x14 world px ellipse centered at actual tucked visual position!
+    if (isSingleSeatId(id)) {
+        const StoolTuckTiles tuck = computeStoolTuckTiles(item, map);
+        const float cx = (static_cast<float>(item.tx) + 0.5f + tuck.dx) * tw;
+        const float cy = (static_cast<float>(item.ty) + 0.78f + tuck.dy) * th;
+        return {true, true, cx, cy, 0.28f * tw, 0.22f * th}; // 9.0 x 7.0 semi-axes -> 18x14 world px
+    }
+
+    // 3. Floor lamps (lamp, lamp_tripod, lamp_neon): compact 14x11 base disk accounting for ty==2 / ty==3 wallSnug!
+    if (isLampId(id)) {
+        float baseBotY = footBotY;
+        if (item.ty == 2) {
+            baseBotY = 2.82f * th;
+        } else if (item.ty == 3) {
+            baseBotY = footBotY - 0.24f * th;
+        }
+        return {true, true, footCx, baseBotY - 0.16f * th, 0.22f * tw, 0.17f * th}; // ~14x11 world px
+    }
+
+    // 4. Floor plants: compact 18x14 pot base accounting for wallSnug!
+    if (isPlantId(id)) {
+        const float snug = (item.ty == 3) ? (0.24f * th) : 0.0f;
+        const float potCy = (footBotY - snug) - 0.20f * th;
+        return {true, true, footCx, potCy, 0.28f * tw, 0.22f * th}; // ~18x14 world px
+    }
+
+    // 5. Sofas (horizontal 5x2 and vertical 2x5): snug AABB matching 0.785x rescaled base!
+    if (isSofaId(id)) {
+        const int normRot = normalizeRot(item.rot);
+        if (normRot % 2 == 0) {
+            const float halfW = static_cast<float>(iw) * tw * 0.385f; // ~61.6 -> 123 world px wide
+            const float botY = footBotY - 0.06f * th;
+            const float topY = botY - 1.15f * th; // ~37 world px deep
+            return {true, false, footCx - halfW, topY, footCx + halfW, botY - 1.5f};
+        } else {
+            const float halfW = static_cast<float>(iw) * tw * 0.375f; // ~24 -> 48 world px wide
+            const float botY = footBotY - 0.18f * th;
+            const float topY = static_cast<float>(item.ty) * th + 1.38f * th; // leaves top row walkable!
+            return {true, false, footCx - halfW, topY, footCx + halfW, botY - 1.5f};
+        }
+    }
+
+    // 6. TV Rack & TV Console (5x2, rescaled to ~124x44 world px with wallSnug)
+    if (id == "tv_rack" || id == "tv_console") {
+        const float snug = (item.ty > 0 && item.ty <= 2) ? 0.48f : 0.18f;
+        const float botY = footBotY - snug * th;
+        const float halfW = 1.90f * tw; // ~121.6 world px total width
+        return {true, false, footCx - halfW, botY - 0.88f * th, footCx + halfW, botY - 1.5f};
+    }
+
+    // 7. Counter (4x2 or 2x4, rescaled ~0.84x)
+    if (id == "counter") {
+        const int normRot = normalizeRot(item.rot);
+        if (normRot % 2 == 0) {
+            const float halfW = static_cast<float>(iw) * tw * 0.41f; // ~105 world px
+            const float botY = footBotY - 0.14f * th;
+            return {true, false, footCx - halfW, botY - 0.98f * th, footCx + halfW, botY - 1.5f};
+        } else {
+            const float halfW = static_cast<float>(iw) * tw * 0.39f; // ~50 world px
+            const float botY = footBotY - 0.12f * th;
+            const float topY = static_cast<float>(item.ty) * th + 0.55f * th;
+            return {true, false, footCx - halfW, topY, footCx + halfW, botY - 1.5f};
+        }
+    }
+
+    // 8. Fridges, Arcade Kart & Bookshelf (Tall wall-snug cabinets)
+    if (id == "fridge") {
+        const float snug = (item.ty > 0 && item.ty <= 2) ? 0.45f : 0.16f;
+        const float botY = footBotY - snug * th;
+        const float halfW = 0.86f * tw; // ~55 world px total width
+        return {true, false, footCx - halfW, botY - 0.86f * th, footCx + halfW, botY - 1.5f};
+    }
+    if (id == "fridge_slim") {
+        const float snug = (item.ty > 0 && item.ty <= 2) ? 0.45f : 0.16f;
+        const float botY = footBotY - snug * th;
+        const float halfW = 0.49f * tw; // ~31.4 world px total width
+        return {true, false, footCx - halfW, botY - 0.82f * th, footCx + halfW, botY - 1.5f};
+    }
+    if (id == "arcade_kart") {
+        const float snug = (item.ty > 0 && item.ty <= 2) ? 0.36f : 0.12f;
+        const float botY = footBotY - snug * th;
+        const float halfW = 0.72f * tw; // ~46 world px total width
+        return {true, false, footCx - halfW, botY - 0.92f * th, footCx + halfW, botY - 1.5f};
+    }
+    if (id == "bookshelf") {
+        const float snug = (item.ty > 0 && item.ty <= 2) ? 0.42f : 0.16f;
+        const float botY = footBotY - snug * th;
+        const float halfW = 0.82f * tw; // ~52.5 world px total width
+        return {true, false, footCx - halfW, botY - 0.86f * th, footCx + halfW, botY - 1.5f};
+    }
+
+    // Fallback compact AABB (e.g. floor mini_console)
+    const float padX = std::min(5.0f, static_cast<float>(iw) * tw * 0.16f);
+    const float padY = std::min(5.0f, static_cast<float>(ih) * th * 0.18f);
+    return {true, false,
+            static_cast<float>(item.tx) * tw + padX,
+            static_cast<float>(item.ty) * th + padY,
+            static_cast<float>(item.tx + iw) * tw - padX,
+            footBotY - padY};
+}
+
+std::string interactionPromptLabel(const PlacedItem& item, const LoftMap& map) {
+    if (isWindowId(item.catalogId)) {
+        const std::string& dec = map.roomStyle().windowDecor;
+        if (dec == "blinds") {
+            return item.closed ? "Abrir Persiana" : "Fechar Persiana";
+        }
+        return item.closed ? "Abrir Cortina" : "Fechar Cortina";
+    }
+    if (item.catalogId == "table_tcg") {
+        return "PSBox TCG";
+    }
+    if (const FurnitureSpec* spec = findFurnitureSpec(item.catalogId)) {
+        return spec->name;
+    }
+    return item.catalogId;
 }
 
 const std::vector<SurfaceOptionSpec>& floorPatternsCatalog() {
@@ -698,6 +887,70 @@ const std::array<OutfitPresetColor, 16>& outfitPresetPalette() {
         {"Roxo Violeta", ui::rgba(0x8b, 0x5c, 0xf6)},
     }};
     return kPalette;
+}
+
+const std::array<OutfitPresetColor, 16>& neonLampPresetPalette() {
+    static constexpr std::array<OutfitPresetColor, 16> kNeonPalette = {{
+        {"Roxo Neon", ui::rgba(168, 55, 255)},
+        {"Rosa Magenta", ui::rgba(255, 42, 185)},
+        {"Ciano Neon", ui::rgba(24, 232, 255)},
+        {"Azul Elétrico", ui::rgba(45, 110, 255)},
+        {"Verde Neon", ui::rgba(34, 242, 118)},
+        {"Amarelo Âmbar", ui::rgba(255, 184, 28)},
+        {"Vermelho Laser", ui::rgba(255, 38, 68)},
+        {"Branco Frio", ui::rgba(224, 242, 255)},
+        {"Laranja Solar", ui::rgba(255, 108, 24)},
+        {"Violeta Cyber", ui::rgba(124, 58, 237)},
+        {"Turquesa Laser", ui::rgba(20, 224, 186)},
+        {"Verde Lima", ui::rgba(148, 255, 42)},
+        {"Coral Neon", ui::rgba(255, 86, 118)},
+        {"Índigo Profundo", ui::rgba(82, 92, 255)},
+        {"Ouro Quente", ui::rgba(255, 214, 92)},
+        {"Lavanda Suave", ui::rgba(216, 168, 255)},
+    }};
+    return kNeonPalette;
+}
+
+const std::array<OutfitPresetColor, 16>& rugPresetPalette() {
+    static constexpr std::array<OutfitPresetColor, 16> kRugPalette = {{
+        {"Vermelho Carmim", ui::rgba(0xb9, 0x1c, 0x1c)},
+        {"Verde Esmeralda", ui::rgba(0x05, 0x96, 0x69)},
+        {"Azul Marinho", ui::rgba(0x1e, 0x3a, 0x8a)},
+        {"Mostarda Dourado", ui::rgba(0xd9, 0x77, 0x06)},
+        {"Roxo Ametista", ui::rgba(0x6d, 0x28, 0xd9)},
+        {"Cinza Grafite", ui::rgba(0x33, 0x41, 0x55)},
+        {"Creme Areia", ui::rgba(0xd6, 0xc7, 0xb2)},
+        {"Rosa Antigo", ui::rgba(0xbe, 0x5b, 0x7b)},
+        {"Terracota", ui::rgba(0xc2, 0x41, 0x0c)},
+        {"Azul Petróleo", ui::rgba(0x0f, 0x76, 0x6e)},
+        {"Verde Musgo", ui::rgba(0x3f, 0x62, 0x12)},
+        {"Vinho Borgonha", ui::rgba(0x7f, 0x1d, 0x1d)},
+        {"Marrom Cacau", ui::rgba(0x5c, 0x3a, 0x21)},
+        {"Azul Celeste", ui::rgba(0x25, 0x63, 0xeb)},
+        {"Cinza Prata", ui::rgba(0x94, 0xa3, 0xb8)},
+        {"Carvão Noite", ui::rgba(0x18, 0x1f, 0x2c)},
+    }};
+    return kRugPalette;
+}
+
+const std::array<OutfitPresetColor, 16>& furniturePresetPaletteForItem(const std::string& catalogId) {
+    if (catalogId == "lamp_neon") return neonLampPresetPalette();
+    if (isRugId(catalogId)) return rugPresetPalette();
+    return outfitPresetPalette();
+}
+
+bool isStandardFurniturePresetColor(const std::string& catalogId, ui::Color color, std::string* outName) {
+    const uint32_t rgb = color & 0x00FFFFFFu;
+    for (const auto& sw : furniturePresetPaletteForItem(catalogId)) {
+        if ((sw.color & 0x00FFFFFFu) == rgb) {
+            if (outName) *outName = sw.name;
+            return true;
+        }
+    }
+    if (LoftMap::isStandardOutfitPresetColor(color, outName)) {
+        return true;
+    }
+    return false;
 }
 
 std::string formatRgbHexKey(ui::Color c) {
@@ -792,9 +1045,9 @@ bool decodeFurnitureVariantKey(const std::string& key, std::string& outCatalogId
 
 int furnitureCustomColorPrice(const FurnitureSpec& spec, ui::Color primaryColor, ui::Color secondaryColor) {
     if (spec.colorChannels <= 0 || spec.price <= 0) return spec.price;
-    const bool custom1 = (primaryColor != 0 && !LoftMap::isStandardOutfitPresetColor(primaryColor));
+    const bool custom1 = (primaryColor != 0 && !isStandardFurniturePresetColor(spec.id, primaryColor));
     const bool custom2 = (spec.colorChannels >= 2 && secondaryColor != 0 &&
-                          !LoftMap::isStandardOutfitPresetColor(secondaryColor));
+                          !isStandardFurniturePresetColor(spec.id, secondaryColor));
     if (custom1 || custom2) {
         return spec.price + std::max(1, spec.price / 2);
     }
@@ -902,11 +1155,13 @@ void LoftMap::resetDefault() {
     tileWidth_ = kTileSize;
     tileHeight_ = kTileSize;
     nextUidCounter_ = 100;
+    hasCustomColliderGrid_ = false;
 
     wallet_ = LoftWallet{};
     roomStyle_ = RoomStyle{};
     avatarConfig_ = AvatarConfig{};
     kartStyle_ = KartStyle{};
+    tcgProfile_ = tcg::TcgProfile{};
     placedItems_.clear();
     inventory_.clear();
     unlockedKeys_.clear();
@@ -934,6 +1189,7 @@ void LoftMap::resetDefault() {
     placedItems_.push_back(PlacedItem{"item_2", "tv_rack", 1, 2, 0, false, "", -1});
     placedItems_.push_back(PlacedItem{"item_3", "window_city", 8, 1, 0, false, "", -1});
     placedItems_.push_back(PlacedItem{"item_4", "trophy_wall", 12, 1, 0, false, "", -1});
+    placedItems_.push_back(PlacedItem{"item_25", "table_tcg", 21, 5, 0, false, "", -1});
     placedItems_.push_back(PlacedItem{"item_5", "plant", 17, 3, 0, false, "", -1});
     placedItems_.push_back(PlacedItem{"item_6", "arcade_kart", 19, 2, 0, false, "", -1});
     placedItems_.push_back(PlacedItem{"item_7", "fridge", 21, 2, 0, false, "", -1});
@@ -969,22 +1225,65 @@ bool LoftMap::isTileWalkable(int tx, int ty) const {
 bool LoftMap::isWorldFootWalkable(float worldX, float worldY) const {
     if (tileWidth_ <= 0 || tileHeight_ <= 0) return false;
 
-    // 20x12 foot hitbox centered at (worldX, worldY)
-    const float minX = worldX - 10.0f;
-    const float maxX = worldX + 10.0f - 0.001f;
-    const float minY = worldY - 6.0f;
-    const float maxY = worldY + 6.0f - 0.001f;
+    if (hasCustomColliderGrid_) {
+        const float minX = worldX - 10.0f;
+        const float maxX = worldX + 10.0f - 0.001f;
+        const float minY = worldY - 6.0f;
+        const float maxY = worldY + 6.0f - 0.001f;
 
-    const int minTx = static_cast<int>(std::floor(minX / static_cast<float>(tileWidth_)));
-    const int maxTx = static_cast<int>(std::floor(maxX / static_cast<float>(tileWidth_)));
-    const int minTy = static_cast<int>(std::floor(minY / static_cast<float>(tileHeight_)));
-    const int maxTy = static_cast<int>(std::floor(maxY / static_cast<float>(tileHeight_)));
+        const int minTx = static_cast<int>(std::floor(minX / static_cast<float>(tileWidth_)));
+        const int maxTx = static_cast<int>(std::floor(maxX / static_cast<float>(tileWidth_)));
+        const int minTy = static_cast<int>(std::floor(minY / static_cast<float>(tileHeight_)));
+        const int maxTy = static_cast<int>(std::floor(maxY / static_cast<float>(tileHeight_)));
 
-    for (int ty = minTy; ty <= maxTy; ++ty) {
-        for (int tx = minTx; tx <= maxTx; ++tx) {
-            if (!isTileWalkable(tx, ty)) return false;
+        for (int ty = minTy; ty <= maxTy; ++ty) {
+            for (int tx = minTx; tx <= maxTx; ++tx) {
+                if (!isTileWalkable(tx, ty)) return false;
+            }
+        }
+        return true;
+    }
+
+    // Compact 15x9 world-px foot hitbox centered at avatar's feet (worldX, worldY)
+    constexpr float kFootHalfW = 7.5f;
+    constexpr float kFootHalfH = 4.5f;
+    const float tw = static_cast<float>(tileWidth_);
+    const float th = static_cast<float>(tileHeight_);
+
+    // 1. Exact interior architectural wall boundaries
+    if (worldX - kFootHalfW < 1.0f * tw) return false;
+    if (worldX + kFootHalfW > static_cast<float>(width_ - 1) * tw) return false;
+    if (worldY - kFootHalfH < 2.66f * th) return false;
+
+    const bool inDoorwayX = (width_ >= 15) &&
+                            ((worldX - kFootHalfW) >= 11.15f * tw) &&
+                            ((worldX + kFootHalfW) <= 13.85f * tw);
+    const float maxFloorY = (static_cast<float>(height_ - 1) + (inDoorwayX ? 0.22f : 0.0f)) * th;
+    if (worldY + kFootHalfH > maxFloorY) return false;
+
+    // 2. Exact world-space visual base colliders of placed solid furniture
+    const float avMinX = worldX - kFootHalfW;
+    const float avMaxX = worldX + kFootHalfW;
+    const float avMinY = worldY - kFootHalfH;
+    const float avMaxY = worldY + kFootHalfH;
+
+    for (const auto& item : placedItems_) {
+        if (item.onSurface) continue;
+        const WorldColliderShape col = computeItemWorldCollider(item, *this);
+        if (!col.active) continue;
+        if (col.isEllipse) {
+            const float rx = std::max(1.0f, col.c + kFootHalfW);
+            const float ry = std::max(1.0f, col.d + kFootHalfH);
+            const float dx = (worldX - col.a) / rx;
+            const float dy = (worldY - col.b) / ry;
+            if (dx * dx + dy * dy < 1.0f) return false;
+        } else {
+            if (avMaxX > col.a && avMinX < col.c && avMaxY > col.b && avMinY < col.d) {
+                return false;
+            }
         }
     }
+
     return true;
 }
 
@@ -1052,17 +1351,9 @@ PlacementResult LoftMap::canPlaceItem(const std::string& catalogId, int tx, int 
         return {true, false, ""};
     }
 
-    // 2. Rug (carpet layer below furniture & avatars)
+    // 2. Rug (carpet layer below furniture & avatars — rugs may freely layer on top of other rugs!)
     if (spec->placement == PlacementType::Rug) {
         if (ty < 3 || ty + ih > height_ - 1) return {};
-        for (const auto& existing : placedItems_) {
-            const FurnitureSpec* es = findFurnitureSpec(existing.catalogId);
-            if (!es || es->placement != PlacementType::Rug) continue;
-            auto [ew, eh] = rotatedItemDims(existing.catalogId, existing.rot);
-            if (rectsOverlap(tx, ty, iw, ih, existing.tx, existing.ty, ew, eh)) {
-                return {};
-            }
-        }
         return {true, false, ""};
     }
 
@@ -1136,9 +1427,9 @@ PlacementResult LoftMap::canPlaceItem(const std::string& catalogId, int tx, int 
         }
     }
 
-    // 4. Tall (ty >= 2) and Floor (ty >= 3) placement on the room grid
+    // 4. Tall (ty >= 2), Lamps (ty >= 2 near baseboard) and Floor (ty >= 3) placement on the room grid
     // Floor items may tuck 1 row behind the front cutaway wall (ty + ih == height_), except across doorway tx=11..13
-    const int minTy = (spec->placement == PlacementType::Tall) ? 2 : 3;
+    const int minTy = (spec->placement == PlacementType::Tall || isLampId(catalogId)) ? 2 : 3;
     const int maxEndY = (spec->placement == PlacementType::Floor) ? height_ : (height_ - 1);
     if (ty < minTy || ty + ih > maxEndY) return {};
     if (ty + ih == height_ && width_ >= 15 && tx < 14 && (tx + iw) > 11) {
@@ -1155,20 +1446,29 @@ PlacementResult LoftMap::canPlaceItem(const std::string& catalogId, int tx, int 
         }
     }
 
-    // Prevent trapping the avatar inside solid furniture
+    // Prevent trapping the avatar inside solid furniture (using exact world-space visual base shape)
     if (spec->collides && avatarWorldX > -500.0f && avatarWorldY > -500.0f) {
-        const float itemMinX = static_cast<float>(tx * tileWidth_);
-        const float itemMaxX = static_cast<float>((tx + iw) * tileWidth_);
-        const float itemMinY = static_cast<float>(ty * tileHeight_);
-        const float itemMaxY = static_cast<float>((ty + ih) * tileHeight_);
-
-        const float avMinX = avatarWorldX - 10.0f;
-        const float avMaxX = avatarWorldX + 10.0f;
-        const float avMinY = avatarWorldY - 6.0f;
-        const float avMaxY = avatarWorldY + 6.0f;
-
-        if (avMaxX > itemMinX && avMinX < itemMaxX && avMaxY > itemMinY && avMinY < itemMaxY) {
-            return {};
+        PlacedItem cand{};
+        cand.catalogId = catalogId;
+        cand.tx = tx;
+        cand.ty = ty;
+        cand.rot = rot;
+        const WorldColliderShape col = computeItemWorldCollider(cand, *this);
+        if (col.active) {
+            constexpr float kFootHalfW = 7.5f;
+            constexpr float kFootHalfH = 4.5f;
+            if (col.isEllipse) {
+                const float rx = std::max(1.0f, col.c + kFootHalfW);
+                const float ry = std::max(1.0f, col.d + kFootHalfH);
+                const float dx = (avatarWorldX - col.a) / rx;
+                const float dy = (avatarWorldY - col.b) / ry;
+                if (dx * dx + dy * dy < 1.0f) return {};
+            } else {
+                if ((avatarWorldX + kFootHalfW) > col.a && (avatarWorldX - kFootHalfW) < col.c &&
+                    (avatarWorldY + kFootHalfH) > col.b && (avatarWorldY - kFootHalfH) < col.d) {
+                    return {};
+                }
+            }
         }
     }
 
@@ -1276,7 +1576,8 @@ bool LoftMap::removePlacedToInventory(const std::string& uid) {
 }
 
 const PlacedItem* LoftMap::findNearbyItem(float probeWorldX, float probeWorldY, bool onlyInteractive) const {
-    const float maxRadius = static_cast<float>(std::max(tileWidth_, tileHeight_)) * 0.65f;
+    const float tileSpan = static_cast<float>(std::max(tileWidth_, tileHeight_));
+    const float baseMaxRadius = tileSpan * 0.65f;
 
     const PlacedItem* best = nullptr;
     float bestDist = std::numeric_limits<float>::max();
@@ -1286,21 +1587,57 @@ const PlacedItem* LoftMap::findNearbyItem(float probeWorldX, float probeWorldY, 
     for (const auto& item : placedItems_) {
         const FurnitureSpec* spec = findFurnitureSpec(item.catalogId);
         if (!spec) continue;
-        if (onlyInteractive && !spec->interactive) continue;
+
+        bool interactive = spec->interactive;
+        if (isWindowId(item.catalogId)) {
+            interactive = (roomStyle_.windowDecor == "curtains" || roomStyle_.windowDecor == "blinds");
+        }
+        if (onlyInteractive && !interactive) continue;
 
         auto [iw, ih] = rotatedItemDims(item.catalogId, item.rot);
-        const float x0 = static_cast<float>(item.tx * tileWidth_);
-        const float y0 = static_cast<float>(item.ty * tileHeight_);
-        const float x1 = static_cast<float>((item.tx + iw) * tileWidth_);
-        const float y1 = static_cast<float>((item.ty + ih) * tileHeight_);
+        float x0 = static_cast<float>(item.tx * tileWidth_);
+        float y0 = static_cast<float>(item.ty * tileHeight_);
+        float x1 = static_cast<float>((item.tx + iw) * tileWidth_);
+        float y1 = static_cast<float>((item.ty + ih) * tileHeight_);
+
+        // Account for visual stool/chair tucking so picking up or sitting matches visual position!
+        if (!item.onSurface && isSingleSeatId(item.catalogId)) {
+            const StoolTuckTiles tuck = computeStoolTuckTiles(item, *this);
+            x0 += tuck.dx * static_cast<float>(tileWidth_);
+            x1 += tuck.dx * static_cast<float>(tileWidth_);
+            y0 += tuck.dy * static_cast<float>(tileHeight_);
+            y1 += tuck.dy * static_cast<float>(tileHeight_);
+        }
 
         const float dx = std::max({x0 - probeWorldX, 0.0f, probeWorldX - x1});
         const float dy = std::max({y0 - probeWorldY, 0.0f, probeWorldY - y1});
-        const float dist = std::hypot(dx, dy);
+        float dist = std::hypot(dx, dy);
+        float maxRadius = baseMaxRadius;
+
+        if (spec->placement == PlacementType::Window) {
+            maxRadius = tileSpan * 0.95f;
+        }
+
+        // Tabletop games & 1x1 items placed on a 3x2 round table are reachable from ALL 4 sides of the parent table!
+        if (item.onSurface && !item.parentUid.empty()) {
+            if (const PlacedItem* parent = findPlacedByUid(item.parentUid)) {
+                if (isRoundTableId(parent->catalogId)) {
+                    const auto [pw, ph] = rotatedItemDims(parent->catalogId, parent->rot);
+                    const float px0 = static_cast<float>(parent->tx * tileWidth_);
+                    const float py0 = static_cast<float>(parent->ty * tileHeight_);
+                    const float px1 = static_cast<float>((parent->tx + pw) * tileWidth_);
+                    const float py1 = static_cast<float>((parent->ty + ph) * tileHeight_);
+                    const float pdx = std::max({px0 - probeWorldX, 0.0f, probeWorldX - px1});
+                    const float pdy = std::max({py0 - probeWorldY, 0.0f, probeWorldY - py1});
+                    dist = std::min(dist, std::hypot(pdx, pdy));
+                    maxRadius = std::max(maxRadius, tileSpan * 0.85f);
+                }
+            }
+        }
+
         if (dist > maxRadius) continue;
 
         const int tier = itemPriorityTier(item, spec);
-        const bool interactive = spec->interactive;
 
         if (!best) {
             best = &item;
@@ -1310,10 +1647,13 @@ const PlacedItem* LoftMap::findNearbyItem(float probeWorldX, float probeWorldY, 
             continue;
         }
 
-        // Non-rugs always beat rugs underneath furniture; tabletop items beat their parent surface
+        // Non-rugs always beat rugs underneath furniture; tabletop items beat their parent surface;
+        // stacked rugs (tier == 0) prefer the topmost (latest in placedItems_) rug!
         bool takeNew = false;
         if ((tier == 0) != (bestTier == 0)) {
             takeNew = (tier > bestTier);
+        } else if (tier == 0 && bestTier == 0 && std::fabs(dist - bestDist) <= 2.0f) {
+            takeNew = true;
         } else if (item.onSurface && item.parentUid == best->uid) {
             takeNew = true;
         } else if (best->onSurface && best->parentUid == item.uid) {
@@ -1492,6 +1832,27 @@ bool LoftMap::awardMinigameWinGold(int amount, const std::string& gameName) {
     tx.date = todayDateString();
     tx.description = "Vitoria em minigame: " + (gameName.empty() ? std::string("Minigame") : gameName);
     tx.delta = amount;
+    tx.currency = Currency::Gold;
+    wallet_.transactions.push_back(std::move(tx));
+    constexpr size_t kMaxTransactions = 100;
+    if (wallet_.transactions.size() > kMaxTransactions) {
+        wallet_.transactions.erase(
+            wallet_.transactions.begin(),
+            wallet_.transactions.begin() + static_cast<std::ptrdiff_t>(wallet_.transactions.size() - kMaxTransactions));
+    }
+    return true;
+}
+
+bool LoftMap::applyGoldDelta(int delta, const std::string& description) {
+    if (delta == 0) return true;
+    const int64_t nextGold = static_cast<int64_t>(wallet_.gold) + static_cast<int64_t>(delta);
+    if (nextGold < 0) return false;
+    wallet_.gold = static_cast<int>(std::min<int64_t>(nextGold, std::numeric_limits<int>::max()));
+
+    TransactionRecord tx;
+    tx.date = todayDateString();
+    tx.description = description.empty() ? "PSBox TCG" : description;
+    tx.delta = delta;
     tx.currency = Currency::Gold;
     wallet_.transactions.push_back(std::move(tx));
     constexpr size_t kMaxTransactions = 100;
@@ -1757,6 +2118,7 @@ bool LoftMap::loadFromJson(const std::string& jsonString) {
         height_ = h;
         tileWidth_ = tw;
         tileHeight_ = th;
+        hasCustomColliderGrid_ = true;
         placedItems_.clear();
 
         const auto& rawColliders = root["colliders"].items();
@@ -1875,6 +2237,60 @@ bool LoftMap::loadFromJson(const std::string& jsonString) {
         next.kartStyle_.retroShader = ks["retroShader"].asBool(next.kartStyle_.retroShader);
     }
 
+    if (root["tcgProfile"].isObject()) {
+        const auto& tp = root["tcgProfile"];
+        next.tcgProfile_.starterGranted = tp["starterGranted"].asBool(false);
+        next.tcgProfile_.activeDeckIdx = std::max(0, static_cast<int>(tp["activeDeckIdx"].asInt(0)));
+        next.tcgProfile_.wins = std::max(0, static_cast<int>(tp["wins"].asInt(0)));
+        next.tcgProfile_.losses = std::max(0, static_cast<int>(tp["losses"].asInt(0)));
+        next.tcgProfile_.packsOpened = std::max(0, static_cast<int>(tp["packsOpened"].asInt(0)));
+        next.tcgProfile_.collection.clear();
+        if (tp["collection"].isArray()) {
+            for (const auto& ce : tp["collection"].items()) {
+                if (!ce.isObject()) continue;
+                tcg::TcgCollectionEntry e;
+                e.cardId = ce["id"].str();
+                e.foil = ce["foil"].asBool(false);
+                e.fullArt = ce["fullArt"].asBool(false);
+                if (e.fullArt) e.foil = false;
+                e.count = static_cast<int>(ce["count"].asInt(0));
+                if (!e.cardId.empty() && e.count > 0) {
+                    bool merged = false;
+                    for (auto& existing : next.tcgProfile_.collection) {
+                        if (existing.cardId == e.cardId && existing.foil == e.foil && existing.fullArt == e.fullArt) {
+                            existing.count += e.count;
+                            merged = true;
+                            break;
+                        }
+                    }
+                    if (!merged) {
+                        next.tcgProfile_.collection.push_back(std::move(e));
+                    }
+                }
+            }
+        }
+        next.tcgProfile_.decks.clear();
+        if (tp["decks"].isArray()) {
+            for (const auto& dk : tp["decks"].items()) {
+                if (!dk.isObject()) continue;
+                tcg::TcgDeck d;
+                d.name = dk["name"].str("Deck");
+                if (dk["cards"].isArray()) {
+                    for (const auto& dc : dk["cards"].items()) {
+                        if (!dc.isObject()) continue;
+                        tcg::TcgCardVariantKey ck;
+                        ck.cardId = dc["id"].str();
+                        ck.foil = dc["foil"].asBool(false);
+                        ck.fullArt = dc["fullArt"].asBool(false);
+                        if (ck.fullArt) ck.foil = false;
+                        if (!ck.cardId.empty()) d.cards.push_back(std::move(ck));
+                    }
+                }
+                next.tcgProfile_.decks.push_back(std::move(d));
+            }
+        }
+    }
+
     if (root["placedItems"].isArray()) {
         next.placedItems_.clear();
         for (const auto& pi : root["placedItems"].items()) {
@@ -1894,6 +2310,7 @@ bool LoftMap::loadFromJson(const std::string& jsonString) {
             item.onSurface = pi["onSurface"].asBool(false);
             item.parentUid = pi["parentUid"].str();
             item.usesLeft = static_cast<int>(pi["usesLeft"].asInt(-1));
+            item.closed = pi["closed"].asBool(false);
             item.primaryColor = readColor(pi["primaryColor"], 0);
             item.secondaryColor = readColor(pi["secondaryColor"], 0);
             if (item.catalogId == "trophy_wall" && item.ty == 2) {
@@ -2025,6 +2442,41 @@ std::string LoftMap::saveToJson() const {
     ksVal.set("retroShader", kartStyle_.retroShader);
     root.set("kartStyle", std::move(ksVal));
 
+    json::Value tcgVal = json::Value::object();
+    tcgVal.set("starterGranted", tcgProfile_.starterGranted);
+    tcgVal.set("activeDeckIdx", tcgProfile_.activeDeckIdx);
+    tcgVal.set("wins", tcgProfile_.wins);
+    tcgVal.set("losses", tcgProfile_.losses);
+    tcgVal.set("packsOpened", tcgProfile_.packsOpened);
+    json::Value colArr = json::Value::array();
+    for (const auto& e : tcgProfile_.collection) {
+        if (e.cardId.empty() || e.count <= 0) continue;
+        json::Value co = json::Value::object();
+        co.set("id", e.cardId);
+        if (e.foil && !e.fullArt) co.set("foil", true);
+        if (e.fullArt) co.set("fullArt", true);
+        co.set("count", e.count);
+        colArr.push(std::move(co));
+    }
+    tcgVal.set("collection", std::move(colArr));
+    json::Value deckArr = json::Value::array();
+    for (const auto& d : tcgProfile_.decks) {
+        json::Value dk = json::Value::object();
+        dk.set("name", d.name);
+        json::Value dcArr = json::Value::array();
+        for (const auto& ck : d.cards) {
+            json::Value cko = json::Value::object();
+            cko.set("id", ck.cardId);
+            if (ck.foil && !ck.fullArt) cko.set("foil", true);
+            if (ck.fullArt) cko.set("fullArt", true);
+            dcArr.push(std::move(cko));
+        }
+        dk.set("cards", std::move(dcArr));
+        deckArr.push(std::move(dk));
+    }
+    tcgVal.set("decks", std::move(deckArr));
+    root.set("tcgProfile", std::move(tcgVal));
+
     json::Value placedArr = json::Value::array();
     for (const auto& item : placedItems_) {
         json::Value pi = json::Value::object();
@@ -2036,6 +2488,9 @@ std::string LoftMap::saveToJson() const {
         pi.set("onSurface", item.onSurface);
         pi.set("parentUid", item.parentUid);
         pi.set("usesLeft", item.usesLeft);
+        if (item.closed) {
+            pi.set("closed", true);
+        }
         if (item.primaryColor != 0) {
             pi.set("primaryColor", static_cast<int64_t>(item.primaryColor));
         }

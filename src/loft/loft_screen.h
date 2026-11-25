@@ -14,6 +14,7 @@
 #include "loft/minigames/cards/poker_ui.h"
 #include "loft/minigames/cards/uno_engine.h"
 #include "loft/minigames/kart/kart_ui.h"
+#include "loft/minigames/tcg/tcg_ui.h"
 #include "ui/app_ui.h"
 #include "ui/canvas.h"
 #include "ui/font.h"
@@ -37,7 +38,8 @@ public:
         Settings,
         MiniConsoleMenu,
         PokerGame,
-        KartGame
+        KartGame,
+        TcgGame
     };
 
     enum class UnoAnimPhase {
@@ -108,6 +110,12 @@ public:
     kart::KartEngine& kart() { return kartUi_.engine(); }
     const kart::KartEngine& kart() const { return kartUi_.engine(); }
 
+    tcg::TcgUi& tcgUi() { return tcgUi_; }
+    const tcg::TcgUi& tcgUi() const { return tcgUi_; }
+    tcg::TcgEngine& tcg() { return tcgUi_.engine(); }
+    const tcg::TcgEngine& tcg() const { return tcgUi_.engine(); }
+    void openTcgQuickAlbum();
+
     UnoAnimPhase unoAnimPhase() const { return unoAnim_.phase; }
     const cards::UnoTurnEvent& unoLastAnimEvent() const { return unoAnim_.event; }
     cards::Card unoDisplayTopCard() const { return unoAnim_.displayTopCard; }
@@ -151,6 +159,7 @@ private:
     void awardUnoVictoryIfNeeded();
     void awardPokerVictoryIfNeeded();
     void awardKartVictoryIfNeeded();
+    void syncTcgState();
 
     void openDesignMode();
     void cancelDesignMode();
@@ -167,6 +176,7 @@ private:
     cards::UnoEngine uno_;
     cards::PokerUi pokerUi_;
     kart::KartUi kartUi_;
+    tcg::TcgUi tcgUi_;
 
     std::string profilePath_;
     Mode mode_ = Mode::Explore;

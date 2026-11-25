@@ -549,39 +549,163 @@ void drawWindowDecorOverlay(ui::Canvas& canvas,
                             ui::Rect winRect,
                             const RoomStyle& style,
                             float nowSeconds,
-                            uint8_t alpha) {
+                            uint8_t alpha,
+                            bool closed = false) {
     if (winRect.w <= 0 || winRect.h <= 0 || alpha == 0) return;
     const std::string& dec = style.windowDecor;
 
     if (dec == "curtains") {
-        // Sleek side curtains + thin brass rod so the glowing night cityscape shines clearly
         const ui::Color cc = style.curtainColor | 0xFF000000u;
-        const ui::Color ccDark = shiftColor(cc, -34, -34, -34);
-        const ui::Color ccLight = shiftColor(cc, +24, +24, +24);
-        const ui::Color rod = ui::rgba(190, 152, 96);
-        const int rodH = std::max(2, winRect.h / 34);
-        canvas.fillRect({winRect.x - 4, winRect.y - rodH, winRect.w + 8, rodH}, applyAlpha(rod, alpha), 1);
+        const ui::Color ccHi = applyAlpha(shiftColor(cc, +30, +30, +32), alpha);
+        const ui::Color ccMid = applyAlpha(cc, alpha);
+        const ui::Color ccDark = applyAlpha(shiftColor(cc, -34, -32, -30), alpha);
+        const ui::Color ccDeep = applyAlpha(shiftColor(cc, -58, -54, -50), alpha);
+        const ui::Color ink = applyAlpha(ui::rgba(18, 22, 34), alpha);
+        const ui::Color rod = applyAlpha(ui::rgba(196, 156, 96), alpha);
+        const ui::Color rodHi = applyAlpha(ui::rgba(238, 208, 146), alpha);
+        const ui::Color rodDark = applyAlpha(ui::rgba(108, 78, 42), alpha);
 
-        const int cw = std::max(6, winRect.w / 10);
-        auto drawSide = [&](int px) {
-            canvas.fillRect({px, winRect.y, cw, winRect.h}, applyAlpha(cc, alpha), 2);
-            canvas.fillRect({px + cw / 4, winRect.y, std::max(2, cw / 4), winRect.h}, applyAlpha(ccLight, alpha));
-            canvas.fillRect({px + (cw * 2) / 3, winRect.y, std::max(2, cw / 4), winRect.h}, applyAlpha(ccDark, alpha));
-            canvas.fillRect({px - 1, winRect.y + (winRect.h * 3) / 5, cw + 2, std::max(2, rodH)},
-                            applyAlpha(ui::rgba(235, 200, 130), alpha), 1);
-        };
-        drawSide(winRect.x - 2);
-        drawSide(winRect.x + winRect.w - cw + 2);
-    } else if (dec == "blinds") {
-        const ui::Color slat = applyAlpha(ui::rgba(226, 232, 240, 195), alpha);
-        const ui::Color slatShade = applyAlpha(ui::rgba(100, 116, 139, 170), alpha);
-        const int innerX = winRect.x + std::max(4, winRect.w / 22);
-        const int innerW = std::max(8, winRect.w - 2 * std::max(4, winRect.w / 22));
-        const int step = std::max(5, winRect.h / 18);
-        for (int sy = winRect.y + step; sy < winRect.y + winRect.h / 2; sy += step) {
-            canvas.fillRect({innerX, sy, innerW, std::max(2, step / 2)}, slat);
-            canvas.fillRect({innerX, sy + std::max(2, step / 2), innerW, 1}, slatShade);
+        const int rodH = std::max(3, winRect.h / 26);
+        const int rodX = winRect.x - 6;
+        const int rodW = winRect.w + 12;
+        const int rodY = winRect.y - rodH;
+
+        if (closed) {
+            // Closed curtains: rich 8-pleat full fabric drape covering the entire window glass
+            const int drapeX = winRect.x - 2;
+            const int drapeW = winRect.w + 4;
+            const int drapeY = winRect.y;
+            const int drapeH = winRect.h + 2;
+            canvas.fillRect({drapeX, drapeY, drapeW, drapeH}, ccMid, 2);
+
+            const int pleats = 8;
+            for (int p = 0; p < pleats; ++p) {
+                const int px0 = drapeX + (p * drapeW) / pleats;
+                const int px1 = drapeX + ((p + 1) * drapeW) / pleats;
+                const int pw = std::max(2, px1 - px0);
+                const int wHi = std::max(1, pw / 3);
+                const int wSh = std::max(1, pw / 3);
+                canvas.fillRect({px0, drapeY + 1, wHi, std::max(1, drapeH - 2)}, ccHi);
+                canvas.fillRect({px1 - wSh, drapeY + 1, wSh, std::max(1, drapeH - 2)}, ccDark);
+                canvas.fillRect({px1 - 1, drapeY + 1, 1, std::max(1, drapeH - 2)}, ccDeep);
+                // Brass ring on rod for each pleat
+                canvas.fillRect({px0 + pw / 2 - 1, rodY - 1, 2, rodH + 2}, rodHi);
+            }
+            // Center meeting seam between left and right curtain panels + bottom hem stitch
+            const int midX = drapeX + drapeW / 2;
+            canvas.fillRect({midX - 1, drapeY, 2, drapeH}, ink);
+            canvas.fillRect({drapeX + 1, drapeY + drapeH - 3, std::max(1, drapeW - 2), 1}, ccHi);
+            canvas.strokeRect({drapeX, drapeY, drapeW, drapeH}, ink, 1, 2);
+        } else {
+            // Open curtains: sculpted pleated side drapes gathered with golden tiebacks
+            const int cw = std::max(9, (winRect.w * 19) / 100);
+            const int ch = winRect.h + 2;
+            const int tieY = winRect.y + (ch * 60) / 100;
+            const int tieH = std::max(3, rodH);
+
+            auto drawOpenSide = [&](int sx, bool isLeft) {
+                const int topH = tieY - winRect.y;
+                const int botH = (winRect.y + ch) - (tieY + tieH);
+                const int cinchShift = isLeft ? -1 : +1;
+                // Upper drape above tieback
+                canvas.fillRect({sx, winRect.y, cw, topH}, ccMid, 2);
+                const int pStep = std::max(2, cw / 3);
+                canvas.fillRect({sx + 1, winRect.y + 1, std::max(1, pStep - 1), std::max(1, topH - 1)}, ccHi);
+                canvas.fillRect({sx + pStep, winRect.y + 1, 1, std::max(1, topH - 1)}, ccDeep);
+                canvas.fillRect({sx + cw - pStep, winRect.y + 1, std::max(1, pStep - 1), std::max(1, topH - 1)}, ccDark);
+                canvas.strokeRect({sx, winRect.y, cw, topH}, ink, 1, 2);
+
+                // Flared lower skirt below tieback
+                if (botH > 2) {
+                    const int bx = sx + cinchShift;
+                    canvas.fillRect({bx, tieY + tieH, cw, botH}, ccMid, 2);
+                    canvas.fillRect({bx + 1, tieY + tieH, std::max(1, pStep - 1), std::max(1, botH - 1)}, ccHi);
+                    canvas.fillRect({bx + pStep, tieY + tieH, 1, std::max(1, botH - 1)}, ccDeep);
+                    canvas.fillRect({bx + cw - pStep, tieY + tieH, std::max(1, pStep - 1), std::max(1, botH - 1)}, ccDark);
+                    canvas.strokeRect({bx, tieY + tieH, cw, botH}, ink, 1, 2);
+                }
+
+                // Golden tieback band
+                const int tx = sx + cinchShift - 1;
+                canvas.fillRect({tx, tieY, cw + 2, tieH}, rod, 1);
+                canvas.fillRect({tx + 1, tieY, std::max(1, cw), 1}, rodHi);
+                canvas.strokeRect({tx, tieY, cw + 2, tieH}, rodDark, 1, 1);
+
+                // Top rod rings
+                canvas.fillRect({sx + cw / 4, rodY - 1, 2, rodH + 2}, rodHi);
+                canvas.fillRect({sx + (cw * 3) / 4, rodY - 1, 2, rodH + 2}, rodHi);
+            };
+            drawOpenSide(winRect.x - 3, true);
+            drawOpenSide(winRect.x + winRect.w - cw + 3, false);
         }
+
+        // Curtain rod & end finials drawn cleanly across top
+        canvas.fillRect({rodX, rodY, rodW, rodH}, rod, 1);
+        canvas.fillRect({rodX + 1, rodY, std::max(1, rodW - 2), 1}, rodHi);
+        canvas.fillRect({rodX + 1, rodY + rodH - 1, std::max(1, rodW - 2), 1}, rodDark);
+        const int finSz = rodH + 2;
+        canvas.fillRect({rodX - 2, rodY - 1, finSz, finSz}, rodHi, 2);
+        canvas.strokeRect({rodX - 2, rodY - 1, finSz, finSz}, rodDark, 1, 2);
+        canvas.fillRect({rodX + rodW - finSz + 2, rodY - 1, finSz, finSz}, rodHi, 2);
+        canvas.strokeRect({rodX + rodW - finSz + 2, rodY - 1, finSz, finSz}, rodDark, 1, 2);
+    } else if (dec == "blinds") {
+        // Blend user's curtainColor subtly with crisp venetian slat tone so color customization works on blinds too!
+        const ui::Color tint = style.curtainColor | 0xFF000000u;
+        const uint8_t br = static_cast<uint8_t>((static_cast<int>(rOf(tint)) * 2 + 215 * 3) / 5);
+        const uint8_t bg = static_cast<uint8_t>((static_cast<int>(gOf(tint)) * 2 + 222 * 3) / 5);
+        const uint8_t bb = static_cast<uint8_t>((static_cast<int>(bOf(tint)) * 2 + 232 * 3) / 5);
+        const ui::Color slatBase = applyAlpha(ui::rgba(br, bg, bb, 245), alpha);
+        const ui::Color slatHi = applyAlpha(shiftColor(ui::rgba(br, bg, bb), +22, +22, +22), alpha);
+        const ui::Color slatShade = applyAlpha(shiftColor(ui::rgba(br, bg, bb), -58, -56, -52), alpha);
+        const ui::Color headCol = applyAlpha(shiftColor(ui::rgba(br, bg, bb), -26, -24, -22), alpha);
+        const ui::Color ink = applyAlpha(ui::rgba(18, 24, 36, 235), alpha);
+        const ui::Color tapeCol = applyAlpha(ui::rgba(241, 245, 249, 175), alpha);
+
+        const int padX = std::max(3, winRect.w / 24);
+        const int innerX = winRect.x + padX;
+        const int innerW = std::max(8, winRect.w - 2 * padX);
+        const int innerH = std::max(8, winRect.h - 2 * padX);
+        const int headH = std::max(4, winRect.h / 15);
+        const int step = std::max(4, winRect.h / 16);
+        const int slatH = std::max(2, step - 1);
+
+        if (closed) {
+            // Closed venetian blinds: opaque dark backing + full-height horizontal slats + ladder tapes
+            canvas.fillRect({innerX, winRect.y + padX, innerW, innerH}, applyAlpha(ui::rgba(20, 26, 40, 244), alpha));
+            const int botLimit = winRect.y + padX + innerH - 2;
+            for (int sy = winRect.y + headH + 1; sy + 2 <= botLimit; sy += step) {
+                const int curH = std::min(slatH, botLimit - sy);
+                canvas.fillRect({innerX, sy, innerW, curH}, slatBase);
+                canvas.fillRect({innerX, sy, innerW, 1}, slatHi);
+                canvas.fillRect({innerX, sy + curH - 1, innerW, 1}, slatShade);
+            }
+            // Vertical ladder tapes & bottom rail
+            const int tapeL = innerX + (innerW * 20) / 100;
+            const int tapeR = innerX + (innerW * 80) / 100;
+            canvas.fillRect({tapeL, winRect.y + headH, std::max(1, innerW / 42), botLimit - (winRect.y + headH)}, tapeCol);
+            canvas.fillRect({tapeR, winRect.y + headH, std::max(1, innerW / 42), botLimit - (winRect.y + headH)}, tapeCol);
+            canvas.fillRect({innerX, botLimit - 2, innerW, 3}, headCol);
+        } else {
+            // Open venetian blinds: compact gathered stack at top leaving night skyline clear
+            const int stackCount = 3;
+            const int openStep = std::max(2, step / 2 + 1);
+            for (int i = 0; i < stackCount; ++i) {
+                const int sy = winRect.y + headH + i * openStep;
+                canvas.fillRect({innerX, sy, innerW, std::max(2, openStep - 1)}, slatBase);
+                canvas.fillRect({innerX, sy, innerW, 1}, slatHi);
+                canvas.fillRect({innerX, sy + std::max(1, openStep - 1), innerW, 1}, slatShade);
+            }
+        }
+
+        // Top valance headrail + right-side pull cord & tassel
+        canvas.fillRect({innerX - 1, winRect.y, innerW + 2, headH}, headCol, 1);
+        canvas.fillRect({innerX, winRect.y + 1, innerW, 1}, slatHi);
+        canvas.strokeRect({innerX - 1, winRect.y, innerW + 2, headH}, ink, 1, 1);
+
+        const int cordX = innerX + innerW - std::max(4, innerW / 14);
+        const int cordLen = closed ? (winRect.h * 68) / 100 : (winRect.h * 40) / 100;
+        canvas.fillRect({cordX, winRect.y + headH, 1, cordLen}, tapeCol);
+        canvas.fillRect({cordX - 1, winRect.y + headH + cordLen, 3, 4}, applyAlpha(ui::rgba(218, 175, 108), alpha), 1);
     } else if (dec == "fairy") {
         const ui::Color wire = applyAlpha(ui::rgba(24, 30, 44, 210), alpha);
         const float xL = static_cast<float>(winRect.x + 4);
@@ -777,16 +901,17 @@ void drawTvWallScreenOverlay(ui::Canvas& canvas, const std::string& catalogId, u
                      applyAlpha(ui::rgba(12, 30, 62), alpha),
                      applyAlpha(ui::rgba(22, 62, 110), alpha));
 
-    // Gentle animated aurora wave + PSBox equalizer bars
+    // Gentle animated aurora wave + PSBox equalizer bars (proportional across all scales)
     const int waveY = bezel.y + (bezel.h * 2) / 3;
     const int segs = 10;
     const int segW = std::max(2, bezel.w / segs);
+    const int padBar = std::max(1, segW / 6);
     for (int i = 0; i < segs; ++i) {
         const float pulse = 0.5f + 0.5f * std::sin(nowSeconds * 2.4f + static_cast<float>(i) * 0.7f);
         const int barH = std::max(2, static_cast<int>(bezel.h * (0.14f + 0.24f * pulse)));
         const ui::Color col = (i % 3 == 0) ? ui::rgba(56, 189, 248, 175)
                             : ((i % 3 == 1) ? ui::rgba(34, 197, 94, 165) : ui::rgba(129, 140, 248, 175));
-        canvas.fillRect({bezel.x + i * segW + 2, waveY - barH, std::max(2, segW - 4), barH},
+        canvas.fillRect({bezel.x + i * segW + padBar, waveY - barH, std::max(1, segW - padBar * 2), barH},
                         applyAlpha(col, alpha), 1);
     }
     const int cardW = std::max(8, bezel.w / 3);
@@ -796,7 +921,11 @@ void drawTvWallScreenOverlay(ui::Canvas& canvas, const std::string& catalogId, u
     canvas.strokeRect({bezel.x + (bezel.w - cardW) / 2, bezel.y + bezel.h / 5, cardW, cardH},
                       applyAlpha(ui::rgba(186, 230, 253, 210), alpha), 1, 2);
 
-    // Subtle green power LED strictly on the TV's own bottom-right bezel rim (never floating on the wall)
+    // Subtle concept-art emerald/cyan ambient LED underglow strip beneath TV rim + power LED
+    const int glowW = std::max(8, (dst.w * 86) / 100);
+    const int glowH = std::max(2, dst.h / 32);
+    canvas.fillRect({dst.x + (dst.w - glowW) / 2, dst.y + dst.h, glowW, glowH},
+                    applyAlpha(ui::rgba(34, 211, 153, 135), alpha), 1);
     const int ledSz = std::max(2, bezel.h / 32);
     canvas.fillRect({bezel.x + bezel.w - std::max(6, bezel.w / 18),
                      bezel.y + bezel.h + 1,
@@ -844,22 +973,37 @@ RgbTriplet neonLampRgbColor(float nowSeconds) {
     };
 }
 
-void drawNeonLampRgbOverlay(ui::Canvas& canvas, ui::Rect dst, float nowSeconds, uint8_t alpha) {
+void resolveNeonLampColors(ui::Color fixedColor, float nowSeconds, RgbTriplet& outMain, RgbTriplet& outTop) {
+    if (fixedColor == 0) {
+        outMain = neonLampRgbColor(nowSeconds);
+        outTop = neonLampRgbColor(nowSeconds + 1.25f);
+        return;
+    }
+    outMain = {rOf(fixedColor), gOf(fixedColor), bOf(fixedColor)};
+    outTop = {
+        static_cast<uint8_t>(std::min(255, static_cast<int>(outMain.r) + 28)),
+        static_cast<uint8_t>(std::min(255, static_cast<int>(outMain.g) + 28)),
+        static_cast<uint8_t>(std::min(255, static_cast<int>(outMain.b) + 34))
+    };
+}
+
+void drawNeonLampRgbOverlay(ui::Canvas& canvas, ui::Rect dst, ui::Color fixedColor, float nowSeconds, uint8_t alpha) {
     // Exact frosted diffuser tube bounds inside lamp_neon.png (45x192):
     // x=[0.378..0.600], y=[0.064..0.914]
     const int tx = dst.x + static_cast<int>(std::round(dst.w * 0.378f));
     const int ty = dst.y + static_cast<int>(std::round(dst.h * 0.064f));
-    const int tw = std::max(3, static_cast<int>(std::round(dst.w * 0.222f)));
-    const int th = std::max(10, static_cast<int>(std::round(dst.h * 0.850f)));
+    const int tw = std::max(2, static_cast<int>(std::round(dst.w * 0.222f)));
+    const int th = std::max(8, static_cast<int>(std::round(dst.h * 0.850f)));
 
-    const RgbTriplet col = neonLampRgbColor(nowSeconds);
-    const RgbTriplet topCol = neonLampRgbColor(nowSeconds + 1.25f);
+    RgbTriplet col{};
+    RgbTriplet topCol{};
+    resolveNeonLampColors(fixedColor, nowSeconds, col, topCol);
 
     // Soft outer colored aura hugging the diffuser tube
-    const int haloPadX = std::max(2, tw / 2);
-    const int haloPadY = std::max(2, th / 24);
+    const int haloPadX = std::max(2, tw / 2 + 1);
+    const int haloPadY = std::max(2, th / 22);
     canvas.fillRect({tx - haloPadX, ty - haloPadY, tw + haloPadX * 2, th + haloPadY * 2},
-                    applyAlpha(ui::rgba(col.r, col.g, col.b, 58), alpha), std::max(2, haloPadX));
+                    applyAlpha(ui::rgba(col.r, col.g, col.b, 74), alpha), std::max(2, haloPadX));
 
     // Luminous vertical diffuser column with smooth subtle gradient
     const int bands = std::min(th, 24);
@@ -872,7 +1016,7 @@ void drawNeonLampRgbOverlay(ui::Canvas& canvas, ui::Rect dst, float nowSeconds, 
         const uint8_t br = static_cast<uint8_t>(std::clamp(static_cast<int>(std::round(col.r * (1.0f - wTop) + topCol.r * wTop)), 0, 255));
         const uint8_t bg = static_cast<uint8_t>(std::clamp(static_cast<int>(std::round(col.g * (1.0f - wTop) + topCol.g * wTop)), 0, 255));
         const uint8_t bb = static_cast<uint8_t>(std::clamp(static_cast<int>(std::round(col.b * (1.0f - wTop) + topCol.b * wTop)), 0, 255));
-        canvas.fillRect({tx, y0, tw, bh}, applyAlpha(ui::rgba(br, bg, bb, 215), alpha));
+        canvas.fillRect({tx, y0, tw, bh}, applyAlpha(ui::rgba(br, bg, bb, 228), alpha));
     }
 
     // Crisp bright incandescent inner diffuser core strip
@@ -882,7 +1026,7 @@ void drawNeonLampRgbOverlay(ui::Canvas& canvas, ui::Rect dst, float nowSeconds, 
     const uint8_t cg = static_cast<uint8_t>(std::min(255, static_cast<int>(col.g) + (255 - col.g) * 2 / 3));
     const uint8_t cb = static_cast<uint8_t>(std::min(255, static_cast<int>(col.b) + (255 - col.b) * 2 / 3));
     canvas.fillRect({coreX, ty + 1, coreW, std::max(2, th - 2)},
-                    applyAlpha(ui::rgba(cr, cg, cb, 235), alpha));
+                    applyAlpha(ui::rgba(cr, cg, cb, 242), alpha));
 }
 
 // --- Fast Scanline Dynamic Lighting (< 1.5 ms on 1080p) ---------------------
@@ -967,13 +1111,27 @@ void applyDynamicLighting(ui::Canvas& canvas,
         const int gy1 = std::min(gh - 1, static_cast<int>(std::ceil((ls.y + ls.radius - ry0) / kStep)));
         if (gx0 > gx1 || gy0 > gy1) continue;
 
-        const float boost = 248.0f * std::min(1.18f, 0.42f + ls.intensity * 0.78f);
-        const float tR = (0.55f + 0.45f * (ls.r / 255.0f)) * boost;
-        const float tG = (0.55f + 0.45f * (ls.g / 255.0f)) * boost;
-        const float tB = (0.55f + 0.45f * (ls.b / 255.0f)) * boost;
-        const float gR = (ls.r / 255.0f) * 42.0f * ls.intensity;
-        const float gG = (ls.g / 255.0f) * 42.0f * ls.intensity;
-        const float gB = (ls.b / 255.0f) * 42.0f * ls.intensity;
+        const float nr = static_cast<float>(ls.r) / 255.0f;
+        const float ng = static_cast<float>(ls.g) / 255.0f;
+        const float nb = static_cast<float>(ls.b) / 255.0f;
+        const float maxC = std::max({nr, ng, nb});
+        const float minC = std::min({nr, ng, nb});
+        const float sat = (maxC > 0.01f) ? ((maxC - minC) / maxC) : 0.0f;
+        // High-chroma RGB lights (lamp_neon, neon_sign, table_neon, arcade) shed white washout
+        // and project rich colored bounce via non-saturating Screen blend (never blowing out wood grain or avatars!)
+        const float chroma = std::clamp((sat - 0.52f) / 0.34f, 0.0f, 1.0f);
+        const float whiteBase = 0.55f * (1.0f - chroma) + 0.08f * chroma;
+        const float colorMul = 0.45f * (1.0f - chroma) + 0.96f * chroma;
+        const float boost = 248.0f * std::min(1.18f, 0.42f + ls.intensity * 0.72f);
+
+        const float tR = (whiteBase + colorMul * nr) * boost;
+        const float tG = (whiteBase + colorMul * ng) * boost;
+        const float tB = (whiteBase + colorMul * nb) * boost;
+
+        const float addPower = (38.0f * (1.0f - chroma) + 92.0f * chroma) * std::min(1.25f, ls.intensity);
+        const float gR = nr * addPower;
+        const float gG = ng * addPower;
+        const float gB = nb * addPower;
 
         for (int gy = gy0; gy <= gy1; ++gy) {
             const float py = static_cast<float>(ry0 + gy * kStep) - ls.y;
@@ -987,19 +1145,20 @@ void applyDynamicLighting(ui::Canvas& canvas,
                 const float falloff = oneMinus * oneMinus;
 
                 LightNode& n = row[gx];
-                n.mulR = static_cast<uint16_t>(std::min<int>(296, n.mulR + static_cast<int>(tR * falloff)));
-                n.mulG = static_cast<uint16_t>(std::min<int>(296, n.mulG + static_cast<int>(tG * falloff)));
-                n.mulB = static_cast<uint16_t>(std::min<int>(296, n.mulB + static_cast<int>(tB * falloff)));
+                n.mulR = static_cast<uint16_t>(std::min<int>(268, n.mulR + static_cast<int>(tR * falloff)));
+                n.mulG = static_cast<uint16_t>(std::min<int>(268, n.mulG + static_cast<int>(tG * falloff)));
+                n.mulB = static_cast<uint16_t>(std::min<int>(268, n.mulB + static_cast<int>(tB * falloff)));
 
-                const float core = falloff * falloff;
-                n.addR = static_cast<uint16_t>(std::min<int>(54, n.addR + static_cast<int>(gR * core)));
-                n.addG = static_cast<uint16_t>(std::min<int>(54, n.addG + static_cast<int>(gG * core)));
-                n.addB = static_cast<uint16_t>(std::min<int>(54, n.addB + static_cast<int>(gB * core)));
+                const float tintFalloff = (1.0f - chroma) * (falloff * falloff) +
+                                          chroma * (falloff * (0.62f + 0.38f * oneMinus));
+                n.addR = static_cast<uint16_t>(std::min<int>(124, n.addR + static_cast<int>(gR * tintFalloff)));
+                n.addG = static_cast<uint16_t>(std::min<int>(124, n.addG + static_cast<int>(gG * tintFalloff)));
+                n.addB = static_cast<uint16_t>(std::min<int>(124, n.addB + static_cast<int>(gB * tintFalloff)));
             }
         }
     }
 
-    // Scanline-ordered pixel shading over contiguous memory (8x8 grid with per-row lerp)
+    // Scanline-ordered pixel shading over contiguous memory (8x8 grid with non-clipping Screen tint bounce)
     uint32_t* __restrict__ pixels = canvas.data();
     const int fullBlocks = rw / kStep;
     const int tailStart = rx0 + fullBlocks * kStep;
@@ -1037,12 +1196,16 @@ void applyDynamicLighting(ui::Canvas& canvas,
             uint32_t* __restrict__ p = row + rx0 + bx * kStep;
             for (int k = 0; k < kStep; ++k) {
                 const uint32_t c = p[k];
-                const uint32_t pr = (((c & 0xFFu) * mR) >> 8) + aR;
-                const uint32_t pg = ((((c >> 8) & 0xFFu) * mG) >> 8) + aG;
-                const uint32_t pb = ((((c >> 16) & 0xFFu) * mB) >> 8) + aB;
-                const uint32_t r = pr > 255u ? 255u : pr;
-                const uint32_t g = pg > 255u ? 255u : pg;
-                const uint32_t b = pb > 255u ? 255u : pb;
+                const uint32_t sr = c & 0xFFu;
+                const uint32_t sg = (c >> 8) & 0xFFu;
+                const uint32_t sb = (c >> 16) & 0xFFu;
+                const uint32_t inkGuard = std::min(256u, 56u + ((sr + sg + sb) * 3u >> 1));
+                const uint32_t litR = std::min(255u, (sr * mR) >> 8);
+                const uint32_t litG = std::min(255u, (sg * mG) >> 8);
+                const uint32_t litB = std::min(255u, (sb * mB) >> 8);
+                const uint32_t r = litR + (((255u - litR) * ((aR * inkGuard) >> 8)) >> 8);
+                const uint32_t g = litG + (((255u - litG) * ((aG * inkGuard) >> 8)) >> 8);
+                const uint32_t b = litB + (((255u - litB) * ((aB * inkGuard) >> 8)) >> 8);
                 p[k] = (c & 0xFF000000u) | (b << 16) | (g << 8) | r;
             }
 
@@ -1052,12 +1215,16 @@ void applyDynamicLighting(ui::Canvas& canvas,
 
         for (int x = tailStart; x < rx1; ++x) {
             const uint32_t c = row[x];
-            const uint32_t pr = (((c & 0xFFu) * static_cast<uint32_t>(mR0)) >> 8) + static_cast<uint32_t>(aR0);
-            const uint32_t pg = ((((c >> 8) & 0xFFu) * static_cast<uint32_t>(mG0)) >> 8) + static_cast<uint32_t>(aG0);
-            const uint32_t pb = ((((c >> 16) & 0xFFu) * static_cast<uint32_t>(mB0)) >> 8) + static_cast<uint32_t>(aB0);
-            const uint32_t r = pr > 255u ? 255u : pr;
-            const uint32_t g = pg > 255u ? 255u : pg;
-            const uint32_t b = pb > 255u ? 255u : pb;
+            const uint32_t sr = c & 0xFFu;
+            const uint32_t sg = (c >> 8) & 0xFFu;
+            const uint32_t sb = (c >> 16) & 0xFFu;
+            const uint32_t inkGuard = std::min(256u, 56u + ((sr + sg + sb) * 3u >> 1));
+            const uint32_t litR = std::min(255u, (sr * static_cast<uint32_t>(mR0)) >> 8);
+            const uint32_t litG = std::min(255u, (sg * static_cast<uint32_t>(mG0)) >> 8);
+            const uint32_t litB = std::min(255u, (sb * static_cast<uint32_t>(mB0)) >> 8);
+            const uint32_t r = litR + (((255u - litR) * ((static_cast<uint32_t>(aR0) * inkGuard) >> 8)) >> 8);
+            const uint32_t g = litG + (((255u - litG) * ((static_cast<uint32_t>(aG0) * inkGuard) >> 8)) >> 8);
+            const uint32_t b = litB + (((255u - litB) * ((static_cast<uint32_t>(aB0) * inkGuard) >> 8)) >> 8);
             row[x] = (c & 0xFF000000u) | (b << 16) | (g << 8) | r;
         }
     }
@@ -1737,17 +1904,66 @@ bool furnitureSecondaryIsEmissive(const std::string& catalogId) {
            catalogId == "stool_cyber";
 }
 
+void tintRugFallbackLuminance(ui::Image& dst, ui::Color tintColor) {
+    if (dst.w <= 0 || dst.h <= 0 || tintColor == 0) return;
+    const float tr = static_cast<float>(rOf(tintColor));
+    const float tg = static_cast<float>(gOf(tintColor));
+    const float tb = static_cast<float>(bOf(tintColor));
+    const int fringeW = std::max(2, (dst.w * 21) / 448);
+
+    for (int y = 0; y < dst.h; ++y) {
+        uint32_t* row = &dst.px[static_cast<size_t>(y) * static_cast<size_t>(dst.w)];
+        for (int x = 0; x < dst.w; ++x) {
+            // Preserve side fringes untouched
+            if (x < fringeW || x >= dst.w - fringeW) continue;
+            const uint32_t p = row[x];
+            const uint32_t a = (p >> 24) & 0xFFu;
+            if (a == 0) continue;
+            const int sr = static_cast<int>(p & 0xFFu);
+            const int sg = static_cast<int>((p >> 8) & 0xFFu);
+            const int sb = static_cast<int>((p >> 16) & 0xFFu);
+            const float luma = 0.299f * static_cast<float>(sr) +
+                               0.587f * static_cast<float>(sg) +
+                               0.114f * static_cast<float>(sb);
+            // Preserve crisp dark outer ink line & neutral near-white highlights
+            if (luma < 22.0f) continue;
+            const int maxC = std::max({sr, sg, sb});
+            const int minC = std::min({sr, sg, sb});
+            if (luma > 195.0f && (maxC - minC) < 42) continue;
+
+            const float f = luma / 82.0f;
+            float nr = 0.0f, ng = 0.0f, nb = 0.0f;
+            if (f <= 1.0f) {
+                nr = tr * f;
+                ng = tg * f;
+                nb = tb * f;
+            } else {
+                const float hi = std::min(0.65f, (f - 1.0f) * 0.55f);
+                nr = tr + (255.0f - tr) * hi;
+                ng = tg + (255.0f - tg) * hi;
+                nb = tb + (255.0f - tb) * hi;
+            }
+            const uint32_t rr = static_cast<uint32_t>(std::clamp(static_cast<int>(std::round(nr)), 0, 255));
+            const uint32_t rg = static_cast<uint32_t>(std::clamp(static_cast<int>(std::round(ng)), 0, 255));
+            const uint32_t rb = static_cast<uint32_t>(std::clamp(static_cast<int>(std::round(nb)), 0, 255));
+            row[x] = (a << 24) | (rb << 16) | (rg << 8) | rr;
+        }
+    }
+}
+
 const ui::Image* getTintedFurnitureSprite(const std::string& catalogId,
                                           const std::string& spriteKey,
                                           ui::Color primaryColor,
                                           ui::Color secondaryColor) {
     const ui::Image* base = getEmbeddedSprite(spriteKey);
     if (!base) return nullptr;
+    if (catalogId == "lamp_neon") return base; // primaryColor drives the LED tube & room light
     if (primaryColor == 0 && secondaryColor == 0) return base;
 
     const ui::Image* m1 = (primaryColor != 0) ? getEmbeddedSprite(spriteKey + "_mask1") : nullptr;
     const ui::Image* m2 = (secondaryColor != 0) ? getEmbeddedSprite(spriteKey + "_mask2") : nullptr;
-    if (!m1 && !m2) return base;
+    const bool rugFallback = !m1 && (primaryColor != 0) && isRugId(catalogId);
+    if (!m1 && !m2 && !rugFallback) return base;
 
     static std::unordered_map<std::string, ui::Image> s_tintCache;
     if (s_tintCache.size() > 256) {
@@ -1763,47 +1979,52 @@ const ui::Image* getTintedFurnitureSprite(const std::string& catalogId,
     }
 
     ui::Image composed = *base;
-    if (m1) overlayTintedMask(composed, *m1, primaryColor, false);
+    if (m1) {
+        overlayTintedMask(composed, *m1, primaryColor, false);
+    } else if (rugFallback) {
+        tintRugFallbackLuminance(composed, primaryColor);
+    }
     if (m2) overlayTintedMask(composed, *m2, secondaryColor, furnitureSecondaryIsEmissive(catalogId));
     auto [insIt, ok] = s_tintCache.emplace(cacheKey, std::move(composed));
     return &insIt->second;
 }
 
-// Shared N/S/E/W visual tuck offsets (in tile units) for 1x1 stools & chairs adjacent to 3x2 round tables.
-// Shared by furniture rendering, Y-sorting, and seated-avatar anchoring so the avatar always locks
-// pixel-perfectly onto the seat cushion regardless of side, row placement, or zoom.
-struct StoolTuckTiles {
-    float dx = 0.0f;
-    float dy = 0.0f;
-};
+const ui::Image* getRotatedRugSprite(const ui::Image* src,
+                                     const std::string& spriteKey,
+                                     ui::Color primaryColor,
+                                     int rot) {
+    if (!src || src->w <= 0 || src->h <= 0) return src;
+    const int r = ((rot % 4) + 4) % 4;
+    if ((r % 2) == 0) return src;
 
-StoolTuckTiles computeStoolTuckTiles(const PlacedItem& item, const LoftMap& map) {
-    StoolTuckTiles out{};
-    if (item.onSurface) return out;
-    const bool isChair = isChairId(item.catalogId);
-    for (const PlacedItem& tbl : map.placedItems()) {
-        if (tbl.onSurface || !isRoundTableId(tbl.catalogId)) continue;
-        const auto [tw, th] = rotatedItemDims(tbl.catalogId, tbl.rot);
-        if (item.tx >= tbl.tx && item.tx < tbl.tx + tw && item.ty == tbl.ty - 1) {
-            out.dy = isChair ? 0.56f : 0.60f;   // North: tucks behind back tabletop rim
-            return out;
-        }
-        if (item.tx >= tbl.tx && item.tx < tbl.tx + tw && item.ty == tbl.ty + th) {
-            out.dy = isChair ? 0.34f : 0.30f;   // South: nestled between front table legs with clean head clearance
-            return out;
-        }
-        if (item.ty >= tbl.ty && item.ty < tbl.ty + th && item.tx == tbl.tx - 1) {
-            out.dx = isChair ? -0.08f : -0.03f;
-            out.dy = (item.ty == tbl.ty) ? 0.92f : -0.08f;
-            return out;
-        }
-        if (item.ty >= tbl.ty && item.ty < tbl.ty + th && item.tx == tbl.tx + tw) {
-            out.dx = isChair ? 0.08f : 0.03f;
-            out.dy = (item.ty == tbl.ty) ? 0.92f : -0.08f;
-            return out;
+    static std::unordered_map<std::string, ui::Image> s_rotRugCache;
+    if (s_rotRugCache.size() > 64) {
+        s_rotRugCache.clear();
+    }
+    char keyBuf[128];
+    std::snprintf(keyBuf, sizeof(keyBuf), "%s|%08X|r%d", spriteKey.c_str(),
+                  static_cast<unsigned>(primaryColor), r);
+    const std::string cacheKey(keyBuf);
+    auto it = s_rotRugCache.find(cacheKey);
+    if (it != s_rotRugCache.end()) {
+        return &it->second;
+    }
+
+    ui::Image rotated;
+    rotated.w = src->h;
+    rotated.h = src->w;
+    rotated.opaque = src->opaque;
+    rotated.px.resize(static_cast<size_t>(rotated.w) * static_cast<size_t>(rotated.h));
+    for (int y = 0; y < src->h; ++y) {
+        for (int x = 0; x < src->w; ++x) {
+            const uint32_t p = src->px[static_cast<size_t>(y) * static_cast<size_t>(src->w) + static_cast<size_t>(x)];
+            const int dx = (r == 1) ? (rotated.w - 1 - y) : y;
+            const int dy = (r == 1) ? x : (rotated.h - 1 - x);
+            rotated.px[static_cast<size_t>(dy) * static_cast<size_t>(rotated.w) + static_cast<size_t>(dx)] = p;
         }
     }
-    return out;
+    auto [insIt, ok] = s_rotRugCache.emplace(cacheKey, std::move(rotated));
+    return &insIt->second;
 }
 
 ui::Rect computeStoolDrawRect(const PlacedItem& item,
@@ -2311,21 +2532,48 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
         const int pFootBotY = pScreenY + pFootH;
 
         if (parent->catalogId == "counter") {
-            // Strictly 2 equally-spaced middle slots on the 4x2 wooden tabletop (left=30%, right=70%, centered Y=52%)
-            const bool isLeftSlot = (item.tx < parent->tx + 2);
-            outCx = pScreenX + (pFootW * (isLeftSlot ? 30 : 70)) / 100;
-            outBotY = pScreenY + (pFootH * 52) / 100;
+            // Strictly 2 equally-spaced middle slots on the rescaled counter tabletop
+            const bool horiz = ((parent->rot % 2) == 0);
+            if (horiz) {
+                const int cDstW = std::max(tilePx, static_cast<int>(std::round(pFootW * 0.84f)));
+                const int cDstH = std::max(tilePx, static_cast<int>(std::round(1.38f * tilePx)));
+                const int cDstX = pScreenX + (pFootW - cDstW) / 2;
+                const int cBotY = pFootBotY - static_cast<int>(std::round(0.14f * tilePx));
+                const int cDstY = cBotY - cDstH;
+                const bool isLeftSlot = (item.tx < parent->tx + 2);
+                outCx = cDstX + (cDstW * (isLeftSlot ? 30 : 70)) / 100;
+                outBotY = cDstY + (cDstH * 48) / 100;
+            } else {
+                const int cDstW = std::max(tilePx, static_cast<int>(std::round(pFootW * 0.82f)));
+                const int cDstH = std::max(tilePx, static_cast<int>(std::round(pFootH * 0.84f)));
+                const int cDstX = pScreenX + (pFootW - cDstW) / 2;
+                const int cBotY = pFootBotY - static_cast<int>(std::round(0.12f * tilePx));
+                const int cDstY = cBotY - cDstH;
+                const bool isTopSlot = (item.ty < parent->ty + 2);
+                outCx = cDstX + cDstW / 2;
+                outBotY = cDstY + (cDstH * (isTopSlot ? 34 : 68)) / 100;
+            }
             return true;
         }
         if (isFridgeId(parent->catalogId)) {
-            // Centered cleanly on top of fridge / fridge_slim's flat gray top lid
+            // Centered cleanly on top of rescaled fridge / fridge_slim flat top lid
             const ui::Image* fridgeSpr = getEmbeddedSprite(parent->catalogId);
-            const int fDstW = pFootW;
-            const int fDstH = fridgeSpr ? std::max(tilePx, (fDstW * fridgeSpr->h) / fridgeSpr->w) : tilePx * 2;
-            const int wallSnug = (parent->ty > 0 && parent->ty <= 2) ? static_cast<int>(std::round(0.28f * tilePx)) : 0;
+            const float maxW = (parent->catalogId == "fridge_slim") ? (1.10f * tilePx) : (1.8125f * tilePx);
+            const float maxH = (parent->catalogId == "fridge_slim") ? (1.50f * tilePx) : (1.5625f * tilePx);
+            int fDstW = static_cast<int>(std::round(maxW));
+            int fDstH = static_cast<int>(std::round(maxH));
+            if (fridgeSpr && fridgeSpr->w > 0 && fridgeSpr->h > 0) {
+                const float sc = std::min(maxW / static_cast<float>(fridgeSpr->w),
+                                          maxH / static_cast<float>(fridgeSpr->h));
+                fDstW = std::max(12, static_cast<int>(std::round(fridgeSpr->w * sc)));
+                fDstH = std::max(16, static_cast<int>(std::round(fridgeSpr->h * sc)));
+            }
+            const int wallSnug = (parent->ty > 0 && parent->ty <= 2)
+                                     ? static_cast<int>(std::round(0.45f * tilePx))
+                                     : static_cast<int>(std::round(0.16f * tilePx));
             const int fTopY = (pFootBotY - wallSnug) - fDstH;
             outCx = pScreenX + pFootW / 2;
-            outBotY = fTopY + (fDstH * 14) / 100;
+            outBotY = fTopY + std::max(2, (fDstH * 16) / 100);
             return true;
         }
         if (isRoundTableId(parent->catalogId)) {
@@ -2339,43 +2587,51 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
             return true;
         }
         if (parent->catalogId == "tv_rack") {
-            const ui::Image* rackSpr = getEmbeddedSprite("tv_rack");
-            const int rDstW = pFootW;
-            const int rDstH = rackSpr ? std::max(tilePx, (rDstW * rackSpr->h) / rackSpr->w) : tilePx * 2;
-            const int wallSnug = (parent->ty > 0 && parent->ty <= 2) ? static_cast<int>(std::round(0.28f * tilePx)) : 0;
+            const int rDstW = std::max(tilePx, static_cast<int>(std::round(3.875f * tilePx)));
+            const int rDstH = std::max(tilePx, static_cast<int>(std::round(1.375f * tilePx)));
+            const int rDstX = pScreenX + (pFootW - rDstW) / 2;
+            const int wallSnug = (parent->ty > 0 && parent->ty <= 2)
+                                     ? static_cast<int>(std::round(0.48f * tilePx))
+                                     : static_cast<int>(std::round(0.18f * tilePx));
             const int rTopY = (pFootBotY - wallSnug) - rDstH;
-            outCx = screenX + footW / 2;
-            outBotY = rTopY + (rDstH * 24) / 100;
+            const float slotFrac = (static_cast<float>(item.tx - parent->tx) + 0.5f) / static_cast<float>(std::max(1, pw));
+            outCx = rDstX + static_cast<int>(std::round((0.14f + slotFrac * 0.72f) * static_cast<float>(rDstW)));
+            outBotY = rTopY + (rDstH * 28) / 100;
             return true;
         }
         return false;
     };
 
     if (isWallTvId(id)) {
-        // Wall-mounted matte 4K TV above tv_rack (no overflowing box; soft room glow handled by dynamic lighting)
-        const int dstW = footW;
-        const int dstH = std::max(tilePx, (dstW * spr->h) / spr->w);
-        const int dstY = screenY - static_cast<int>(std::round(2.42f * tilePx));
-        dst = {screenX, dstY, dstW, dstH};
+        // Wall-mounted 4K TV (~0.76x = ~122 world px wide), centered cleanly above lowered tv_rack with ceiling breathing room
+        const int dstW = std::max(tilePx, static_cast<int>(std::round(3.8125f * tilePx)));
+        const int dstH = std::max(tilePx, (dstW * spr->h) / std::max(1, spr->w));
+        const int dstX = screenX + (footW - dstW) / 2;
+        const float botOffsetTiles = (id == "tv_cinema") ? 0.84f : 0.74f;
+        const int dstBotY = screenY + static_cast<int>(std::round(botOffsetTiles * tilePx));
+        dst = {dstX, dstBotY - dstH, dstW, dstH};
         drawScaledImage(canvas, *spr, dst, alpha, false);
         if (item.usesLeft > 0) {
             drawTvWallScreenOverlay(canvas, id, dst, nowSeconds, alpha);
         }
     } else if (id == "trophy_wall") {
-        // Wall-mounted illuminated trophy showcase cabinet hanging cleanly on the back wall
-        const int dstW = footW;
-        const int dstH = std::max(tilePx, (dstW * spr->h) / spr->w);
-        const int dstY = screenY - static_cast<int>(std::round(2.46f * tilePx));
-        dst = {screenX, dstY, dstW, dstH};
+        // Wall-mounted illuminated trophy showcase (~0.78x = ~125 world px wide) hanging cleanly above the baseboard
+        const int dstW = std::max(tilePx, static_cast<int>(std::round(footW * 0.78f)));
+        const int dstH = std::max(tilePx, (dstW * spr->h) / std::max(1, spr->w));
+        const int dstX = screenX + (footW - dstW) / 2;
+        const int dstBotY = screenY + static_cast<int>(std::round(1.18f * tilePx));
+        dst = {dstX, dstBotY - dstH, dstW, dstH};
         drawScaledImage(canvas, *spr, dst, alpha, false);
-    } else if (id == "tv_rack" || id == "tv_console" ||
-               id == "arcade_kart" || isFridgeId(id) || id == "bookshelf") {
-        // Tall wall/floor furniture anchored along baseboard (if ty == 2 in room) or tile bottom
-        const int dstW = footW;
-        const int dstH = std::max(tilePx, (dstW * spr->h) / spr->w);
-        const int wallSnug = (item.ty > 0 && item.ty <= 2) ? static_cast<int>(std::round(0.28f * tilePx)) : 0;
-        const int anchorBotY = footBotY - wallSnug;
-        dst = {screenX, anchorBotY - dstH, dstW, dstH};
+    } else if (id == "tv_rack" || id == "tv_console") {
+        // Low-profile gamer TV rack (~124 x 44 world px, waist/chest height matching concept art!)
+        const int dstW = std::max(tilePx, static_cast<int>(std::round(3.875f * tilePx)));
+        const int dstH = (id == "tv_rack")
+                             ? std::max(tilePx, static_cast<int>(std::round(1.375f * tilePx)))
+                             : std::max(tilePx, (dstW * spr->h) / std::max(1, spr->w));
+        const int dstX = screenX + (footW - dstW) / 2;
+        const float snugTiles = (item.ty > 0 && item.ty <= 2) ? ((id == "tv_rack") ? 0.48f : 0.42f) : 0.18f;
+        const int anchorBotY = footBotY - static_cast<int>(std::round(snugTiles * tilePx));
+        dst = {dstX, anchorBotY - dstH, dstW, dstH};
         drawScaledImage(canvas, *spr, dst, alpha, flipX);
         if (id == "tv_rack") {
             // Code-driven tech LEDs: Soundbar cyan status LED + VHS retro green digital clock
@@ -2383,14 +2639,13 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
             const uint8_t ledA = static_cast<uint8_t>(std::round(225.0f * pulse));
             const int sbX = dst.x + static_cast<int>(std::round(dst.w * 0.625f));
             const int sbY = dst.y + static_cast<int>(std::round(dst.h * 0.532f));
-            const int ledSz = std::max(2, dst.w / 100);
+            const int ledSz = std::max(2, dst.w / 96);
             canvas.fillRect({sbX, sbY, ledSz, ledSz}, applyAlpha(ui::rgba(72, 224, 255, ledA), alpha));
 
-            // VHS green digital VFD clock (x=[0.583..0.621], y=[0.722..0.754]) + blinking colon + power LED
             const int ckX = dst.x + static_cast<int>(std::round(dst.w * 0.583f));
             const int ckY = dst.y + static_cast<int>(std::round(dst.h * 0.726f));
-            const int ckW = std::max(6, static_cast<int>(std::round(dst.w * 0.038f)));
-            const int ckH = std::max(3, static_cast<int>(std::round(dst.h * 0.030f)));
+            const int ckW = std::max(5, static_cast<int>(std::round(dst.w * 0.038f)));
+            const int ckH = std::max(2, static_cast<int>(std::round(dst.h * 0.036f)));
             const ui::Color vfdGreen = applyAlpha(ui::rgba(46, 232, 132, 230), alpha);
             const int digW = std::max(1, ckW / 6);
             canvas.fillRect({ckX + 1, ckY, digW, ckH}, vfdGreen);
@@ -2406,6 +2661,48 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
             canvas.fillRect({pwrX, pwrY, std::max(2, ledSz), std::max(1, ledSz - 1)},
                             applyAlpha(ui::rgba(220, 235, 92, 210), alpha));
         }
+    } else if (id == "arcade_kart") {
+        // Compact PSBox Kart arcade (~48 x 92 world px): controls at waist/hands, screen at avatar eye level!
+        const float maxW = 1.625f * tilePx; // 52 world px max
+        const float maxH = 2.875f * tilePx; // 92 world px target height
+        const float sc = std::min(maxW / static_cast<float>(std::max(1, spr->w)),
+                                  maxH / static_cast<float>(std::max(1, spr->h)));
+        const int dstW = std::max(16, static_cast<int>(std::round(spr->w * sc)));
+        const int dstH = std::max(tilePx, static_cast<int>(std::round(spr->h * sc)));
+        const int wallSnug = (item.ty > 0 && item.ty <= 2)
+                                 ? static_cast<int>(std::round(0.36f * tilePx))
+                                 : static_cast<int>(std::round(0.12f * tilePx));
+        const int anchorBotY = footBotY - wallSnug;
+        dst = {screenX + (footW - dstW) / 2, anchorBotY - dstH, dstW, dstH};
+        drawScaledImage(canvas, *spr, dst, alpha, flipX);
+    } else if (isFridgeId(id)) {
+        // Low shoulder/chest-height gamer mini-fridges (fridge_slim ~35x48, fridge double ~58x50 world px)
+        const float maxW = (id == "fridge_slim") ? (1.10f * tilePx) : (1.8125f * tilePx);
+        const float maxH = (id == "fridge_slim") ? (1.50f * tilePx) : (1.5625f * tilePx);
+        const float sc = std::min(maxW / static_cast<float>(std::max(1, spr->w)),
+                                  maxH / static_cast<float>(std::max(1, spr->h)));
+        const int dstW = std::max(12, static_cast<int>(std::round(spr->w * sc)));
+        const int dstH = std::max(16, static_cast<int>(std::round(spr->h * sc)));
+        const int wallSnug = (item.ty > 0 && item.ty <= 2)
+                                 ? static_cast<int>(std::round(0.45f * tilePx))
+                                 : static_cast<int>(std::round(0.16f * tilePx));
+        const int anchorBotY = footBotY - wallSnug;
+        dst = {screenX + (footW - dstW) / 2, anchorBotY - dstH, dstW, dstH};
+        drawScaledImage(canvas, *spr, dst, alpha, flipX);
+    } else if (id == "bookshelf") {
+        // Bookshelf rescaled ~0.80x..0.85x (~55 x <=84 world px), centered horizontally & snug against wall
+        const float maxW = 1.72f * tilePx;
+        const float maxH = 2.62f * tilePx;
+        const float sc = std::min(maxW / static_cast<float>(std::max(1, spr->w)),
+                                  maxH / static_cast<float>(std::max(1, spr->h)));
+        const int dstW = std::max(tilePx, static_cast<int>(std::round(spr->w * sc)));
+        const int dstH = std::max(tilePx, static_cast<int>(std::round(spr->h * sc)));
+        const int wallSnug = (item.ty > 0 && item.ty <= 2)
+                                 ? static_cast<int>(std::round(0.42f * tilePx))
+                                 : static_cast<int>(std::round(0.16f * tilePx));
+        const int anchorBotY = footBotY - wallSnug;
+        dst = {screenX + (footW - dstW) / 2, anchorBotY - dstH, dstW, dstH};
+        drawScaledImage(canvas, *spr, dst, alpha, flipX);
     } else if (id == "window_city" || id == "window_rain") {
         // Hollow windows anchored cleanly ABOVE the baseboard (baseY <= wallBaseTop) with animated backdrop behind frame
         const bool isRain = (id == "window_rain");
@@ -2429,23 +2726,37 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
             drawCityWindowBackdrop(canvas, hole, nowSeconds, alpha);
         }
         drawScaledImage(canvas, *spr, dst, alpha, false);
-        drawWindowDecorOverlay(canvas, dst, style, nowSeconds, alpha);
+        drawWindowDecorOverlay(canvas, dst, style, nowSeconds, alpha, item.closed);
     } else if (id == "neon_sign") {
         const int dstW = footW;
         const int dstH = std::max(tilePx / 2, (dstW * spr->h) / spr->w);
         dst = {screenX, screenY + (footH - dstH) / 4, dstW, dstH};
         drawScaledImage(canvas, *spr, dst, alpha, false);
     } else if (id == "rug_blue" || id == "rug_emerald") {
-        // Render strictly 1:1 with grid footprint so placement never extends outside walls
+        // Render 1:1 with rotated grid footprint (cached 90-degree pixel rotation when item.rot % 2 != 0!)
+        const ui::Image* rugSpr = getRotatedRugSprite(spr, spriteKey, item.primaryColor, item.rot);
         dst = {screenX, screenY, footW, footH};
-        drawScaledImage(canvas, *spr, dst, alpha, false);
+        drawScaledImage(canvas, *(rugSpr ? rugSpr : spr), dst, alpha, false);
     } else if (isSofaId(id)) {
-        const int dstW = footW;
-        const int dstH = std::max(tilePx, (dstW * spr->h) / spr->w);
-        dst = {screenX, footBotY - dstH, dstW, dstH};
+        // Concept-art proportioned 3-seat sofa (~0.785x -> ~126 x 57 world px horizontal, below avatar head!)
+        constexpr float kSofaScale = 0.785f;
+        const bool isVert = ((item.rot % 2) != 0);
+        const int dstW = std::max(tilePx, static_cast<int>(std::round(footW * kSofaScale)));
+        const int dstH = std::max(tilePx, (dstW * spr->h) / std::max(1, spr->w));
+        const int botInset = static_cast<int>(std::round((isVert ? 0.18f : 0.06f) * tilePx));
+        dst = {screenX + (footW - dstW) / 2, (footBotY - botInset) - dstH, dstW, dstH};
         drawScaledImage(canvas, *spr, dst, alpha, flipX);
     } else if (id == "counter") {
-        // Exact 1:1 4x2 grid (256x128 sprite): zero overhang outside grid or bottom wall!
+        // Rescaled food counter (~0.84x width, ~44 world px waist-height tabletop)
+        const bool horiz = ((item.rot % 2) == 0);
+        const int dstW = std::max(tilePx, static_cast<int>(std::round(footW * (horiz ? 0.84f : 0.82f))));
+        const int dstH = horiz ? std::max(tilePx, static_cast<int>(std::round(1.38f * tilePx)))
+                               : std::max(tilePx, static_cast<int>(std::round(footH * 0.84f)));
+        const int botInset = static_cast<int>(std::round((horiz ? 0.14f : 0.12f) * tilePx));
+        dst = {screenX + (footW - dstW) / 2, (footBotY - botInset) - dstH, dstW, dstH};
+        drawScaledImage(canvas, *spr, dst, alpha, false);
+    } else if (id == "table_tcg") {
+        // Dedicated PSBox TCG 3x2 table — full size preserved per round-table rule!
         dst = {screenX, screenY, footW, footH};
         drawScaledImage(canvas, *spr, dst, alpha, false);
     } else if (isRoundTableId(id)) {
@@ -2559,18 +2870,26 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
         dst = {drawCx - dstW / 2, anchorBotY - dstH, dstW, dstH};
         drawScaledImage(canvas, *spr, dst, alpha, false);
     } else if (isLampId(id)) {
-        const float wTiles = (id == "lamp_tripod") ? 1.34f
-                           : ((id == "lamp_neon") ? 0.78f : 1.15f);
-        const int dstW = std::max(14, static_cast<int>(std::round(wTiles * tilePx)));
-        const int dstH = std::max(tilePx, (dstW * spr->h) / spr->w);
-        const int wallSnug = (!item.onSurface && item.ty == 3) ? static_cast<int>(std::round(0.24f * tilePx)) : 0;
+        // Sleek concept-art floor & neon lamps (~72..74 world px height; snug against baseboard at ty == 2!)
+        const float hTiles = (id == "lamp_neon") ? 2.25f
+                           : (item.onSurface ? 1.85f : ((id == "lamp_tripod") ? 2.32f : 2.30f));
+        const int dstH = std::max(tilePx, static_cast<int>(std::round(hTiles * tilePx)));
+        const int dstW = std::max(10, (dstH * spr->w) / std::max(1, spr->h));
+        int wallSnug = 0;
+        if (!item.onSurface) {
+            if (item.ty == 2) {
+                wallSnug = static_cast<int>(std::round(0.18f * tilePx)); // Base touches ty ~ 2.82 right below 2.60 baseboard!
+            } else if (item.ty == 3) {
+                wallSnug = static_cast<int>(std::round(0.24f * tilePx));
+            }
+        }
         int drawCx = screenX + footW / 2;
         int anchorBotY = footBotY - wallSnug;
         resolveSurfaceAnchor(drawCx, anchorBotY);
         dst = {drawCx - dstW / 2, anchorBotY - dstH, dstW, dstH};
         drawScaledImage(canvas, *spr, dst, alpha, false);
         if (id == "lamp_neon") {
-            drawNeonLampRgbOverlay(canvas, dst, nowSeconds, alpha);
+            drawNeonLampRgbOverlay(canvas, dst, item.primaryColor, nowSeconds, alpha);
         }
     } else if (isDrinkSixPackId(id)) {
         int drawCx = screenX + footW / 2;
@@ -3073,7 +3392,7 @@ void LoftRenderer::drawFurnitureThumbnail(ui::Canvas& canvas,
     if (isWallTvId(spec.id)) {
         drawTvWallScreenOverlay(canvas, spec.id, dst, nowSeconds, 255);
     } else if (spec.id == "lamp_neon") {
-        drawNeonLampRgbOverlay(canvas, dst, nowSeconds, 255);
+        drawNeonLampRgbOverlay(canvas, dst, primaryColor, nowSeconds, 255);
     }
 }
 
@@ -3149,25 +3468,30 @@ void LoftRenderer::drawShopItemPreview(ui::Canvas& canvas,
 
         if (spec->light.enabled) {
             const float zoomScale = static_cast<float>(tilePx) / static_cast<float>(kTileSize);
-            const float rad = std::max(tilePx * 2.5f, static_cast<float>(spec->light.radiusPx) * zoomScale);
+            const float rad = std::max(tilePx * 2.5f, static_cast<float>(spec->light.radiusPx) * zoomScale * 1.35f);
             uint8_t lr = rOf(spec->light.tint);
             uint8_t lg = gOf(spec->light.tint);
             uint8_t lb = bOf(spec->light.tint);
             if (itemId == "lamp_neon") {
-                const RgbTriplet rgb = neonLampRgbColor(nowSeconds);
-                lr = rgb.r;
-                lg = rgb.g;
-                lb = rgb.b;
-            } else if (itemId == "table_neon" && secondaryColor != 0) {
-                lr = rOf(secondaryColor);
-                lg = gOf(secondaryColor);
-                lb = bOf(secondaryColor);
+                RgbTriplet mainC{}, topC{};
+                resolveNeonLampColors(primaryColor, nowSeconds, mainC, topC);
+                lr = mainC.r;
+                lg = mainC.g;
+                lb = mainC.b;
+                previewLights.push_back({sx + itemW * 0.5f, sy + itemH * 0.65f, rad, lr, lg, lb, 1.30f});
+                previewLights.push_back({sx + itemW * 0.5f, sy - tilePx * 0.9f, rad * 0.95f, lr, lg, lb, 1.25f});
+            } else {
+                if (itemId == "table_neon" && secondaryColor != 0) {
+                    lr = rOf(secondaryColor);
+                    lg = gOf(secondaryColor);
+                    lb = bOf(secondaryColor);
+                }
+                previewLights.push_back({sx + itemW * 0.5f,
+                                         sy + itemH * 0.5f,
+                                         rad,
+                                         lr, lg, lb,
+                                         static_cast<float>(ui::alphaOf(spec->light.tint)) / 255.0f});
             }
-            previewLights.push_back({sx + itemW * 0.5f,
-                                     sy + itemH * 0.5f,
-                                     rad,
-                                     lr, lg, lb,
-                                     static_cast<float>(ui::alphaOf(spec->light.tint)) / 255.0f});
         }
     }
 
@@ -3277,46 +3601,39 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
         canvas.fillRect({innerX0 - rimThick, by, innerW + rimThick * 2, rimThick}, wallTrim);
         canvas.fillRect({innerX0, by, innerW, 2}, wallLip);
 
-        // Recessed exit corridor at tx = 11..13 (3 tiles wide) matching v9
+        // Recessed exit corridor at tx = 11..13 (3 tiles wide): threshold pushed lower, zero chevron arrow!
         if (map.width() >= 15) {
             const int doorX = tileScreenX(11.0f);
             const int doorX1 = tileScreenX(14.0f);
             const int doorW = std::max(1, doorX1 - doorX);
             const int corrH = botWallH + outerPad;
             const int jambW = std::max(4, tilePx / 5);
+            const int sillOffset = std::max(3, static_cast<int>(std::round(0.28f * effTilePx)));
+            const int sillY = by + sillOffset;
 
-            // Cutaway frame & outer jamb notches
-            canvas.fillRect({doorX - jambW - 2, by - 2, doorW + jambW * 2 + 4, corrH + 2}, wallEdge, 2);
+            // Cutaway frame below by
+            canvas.fillRect({doorX - jambW - 2, by, doorW + jambW * 2 + 4, corrH}, wallEdge, 2);
             {
                 ClipGuard corrClip(canvas, {doorX, by, doorW, corrH});
                 drawFloorRegionScaled(canvas, innerX0f, static_cast<float>(by), map.width() - 2, 2,
                                       effTilePx, innerW, corrH, activeStyle);
-                // Progressive smooth corridor shadow fading into exterior dark (#141822)
-                for (int y = by; y < by + corrH; ++y) {
-                    const float t = static_cast<float>(y - by) / static_cast<float>(std::max(1, corrH - 1));
-                    const uint8_t shadeA = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(42.0f + t * t * 198.0f)), 0, 240));
+                // Progressive smooth corridor shadow starting BELOW the lowered wooden sill
+                const int fadeH = std::max(1, (by + corrH) - sillY);
+                for (int y = sillY; y < by + corrH; ++y) {
+                    const float t = static_cast<float>(y - sillY) / static_cast<float>(std::max(1, fadeH - 1));
+                    const uint8_t shadeA = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(38.0f + t * t * 204.0f)), 0, 242));
                     canvas.fillRect({doorX, y, doorW, 1}, ui::rgba(0x14, 0x18, 0x22, shadeA));
                 }
             }
 
-            // Doorway jambs & threshold sill strip
+            // Doorway jambs & lowered wooden threshold sill strip (matching concept art!)
             canvas.fillRect({doorX - jambW, by, jambW, corrH}, wallTrim);
             canvas.fillRect({doorX - 1, by, 1, corrH}, wallLip);
             canvas.fillRect({doorX + doorW, by, jambW, corrH}, wallTrim);
             canvas.fillRect({doorX + doorW, by, 1, corrH}, wallLip);
-            canvas.fillRect({doorX, by, doorW, std::max(2, tilePx / 12)}, ui::rgba(0x3b, 0x1e, 0x0e));
-            canvas.fillRect({doorX, by + std::max(2, tilePx / 12), doorW, std::max(1, tilePx / 24)}, ui::rgba(0x7c, 0x48, 0x28, 175));
-
-            // Subtle cream downward exit chevron centered cleanly inside doorway tile above HUD bar
-            const float chevCx = static_cast<float>(doorX) + static_cast<float>(doorW) * 0.5f;
-            const float chevCy = static_cast<float>(by) + effTilePx * 0.34f;
-            const float cs = std::max(5.0f, effTilePx * 0.19f);
-            const ui::Color chevShadow = ui::rgba(0x14, 0x18, 0x22, 215);
-            const ui::Color chevCol = ui::rgba(241, 245, 249, 228);
-            canvas.line(chevCx - cs, chevCy - cs * 0.45f + 1.5f, chevCx, chevCy + cs * 0.45f + 1.5f, 2.5f, chevShadow);
-            canvas.line(chevCx, chevCy + cs * 0.45f + 1.5f, chevCx + cs, chevCy - cs * 0.45f + 1.5f, 2.5f, chevShadow);
-            canvas.line(chevCx - cs, chevCy - cs * 0.45f, chevCx, chevCy + cs * 0.45f, 2.2f, chevCol);
-            canvas.line(chevCx, chevCy + cs * 0.45f, chevCx + cs, chevCy - cs * 0.45f, 2.2f, chevCol);
+            const int sillThick = std::max(2, tilePx / 10);
+            canvas.fillRect({doorX, sillY, doorW, sillThick}, ui::rgba(0x3b, 0x1e, 0x0e));
+            canvas.fillRect({doorX, sillY + sillThick, doorW, std::max(1, tilePx / 20)}, ui::rgba(0x7c, 0x48, 0x28, 195));
         }
     }
 
@@ -3398,6 +3715,31 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
     std::vector<RenderEntry> drawList;
     drawList.reserve(items.size() + 2);
 
+    auto itemVisualSortY = [&](const PlacedItem& src) -> float {
+        const auto d = rotatedItemDims(src.catalogId, src.rot);
+        float sy = static_cast<float>((src.ty + d.second) * kTileSize);
+        if (isSingleSeatId(src.catalogId)) {
+            const StoolTuckTiles tuck = computeStoolTuckTiles(src, map);
+            sy = (static_cast<float>(src.ty + d.second) + tuck.dy) * static_cast<float>(kTileSize);
+        } else if (isLampId(src.catalogId)) {
+            if (src.ty == 2) sy = 2.82f * static_cast<float>(kTileSize);
+            else if (src.ty == 3) sy -= 0.24f * static_cast<float>(kTileSize);
+        } else if (isPlantId(src.catalogId) && src.ty == 3) {
+            sy -= 0.24f * static_cast<float>(kTileSize);
+        } else if (src.catalogId == "tv_rack" || src.catalogId == "tv_console") {
+            sy -= ((src.ty > 0 && src.ty <= 2) ? 0.48f : 0.18f) * static_cast<float>(kTileSize);
+        } else if (isFridgeId(src.catalogId)) {
+            sy -= ((src.ty > 0 && src.ty <= 2) ? 0.45f : 0.16f) * static_cast<float>(kTileSize);
+        } else if (src.catalogId == "arcade_kart") {
+            sy -= ((src.ty > 0 && src.ty <= 2) ? 0.36f : 0.12f) * static_cast<float>(kTileSize);
+        } else if (src.catalogId == "bookshelf") {
+            sy -= ((src.ty > 0 && src.ty <= 2) ? 0.42f : 0.16f) * static_cast<float>(kTileSize);
+        } else if (src.catalogId == "counter") {
+            sy -= 0.14f * static_cast<float>(kTileSize);
+        }
+        return sy;
+    };
+
     for (const PlacedItem& it : items) {
         const FurnitureSpec* spec = findFurnitureSpec(it.catalogId);
         if (spec && (spec->placement == PlacementType::Window || spec->placement == PlacementType::Rug)) {
@@ -3407,21 +3749,14 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
             float parentSortY = 0.0f;
             const PlacedItem* parent = it.parentUid.empty() ? nullptr : map.findPlacedByUid(it.parentUid);
             if (parent) {
-                const auto pdims = rotatedItemDims(parent->catalogId, parent->rot);
-                parentSortY = static_cast<float>((parent->ty + pdims.second) * kTileSize);
+                parentSortY = itemVisualSortY(*parent);
             } else {
                 const auto dims = rotatedItemDims(it.catalogId, it.rot);
                 parentSortY = static_cast<float>((it.ty + dims.second) * kTileSize);
             }
             drawList.push_back({parentSortY, 1, false, false, &it});
         } else {
-            const auto dims = rotatedItemDims(it.catalogId, it.rot);
-            float sortY = static_cast<float>((it.ty + dims.second) * kTileSize);
-            if (isSingleSeatId(it.catalogId)) {
-                const StoolTuckTiles tuck = computeStoolTuckTiles(it, map);
-                sortY = (static_cast<float>(it.ty + dims.second) + tuck.dy) * static_cast<float>(kTileSize);
-            }
-            drawList.push_back({sortY, 0, false, false, &it});
+            drawList.push_back({itemVisualSortY(it), 0, false, false, &it});
         }
     }
 
@@ -3542,27 +3877,51 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
             if (!spec || !spec->light.enabled) continue;
             const auto dims = rotatedItemDims(it.catalogId, it.rot);
             const float wx = (static_cast<float>(it.tx) + dims.first * 0.5f) * kTileSize;
-            const float wy = (static_cast<float>(it.ty) + dims.second * 0.5f) * kTileSize;
+            float wy = (static_cast<float>(it.ty) + dims.second * 0.5f) * kTileSize;
             float rad = std::max(static_cast<float>(tilePx) * 2.4f,
                                  static_cast<float>(spec->light.radiusPx) * effZoom * 1.45f);
-            const float lx = static_cast<float>(worldToScreenX(wx));
-            const float ly = static_cast<float>(worldToScreenY(wy));
             float intens = static_cast<float>(ui::alphaOf(spec->light.tint)) / 255.0f;
             uint8_t lr = rOf(spec->light.tint);
             uint8_t lg = gOf(spec->light.tint);
             uint8_t lb = bOf(spec->light.tint);
+
             if (it.catalogId == "lamp_neon") {
-                const RgbTriplet rgb = neonLampRgbColor(nowSeconds);
-                lr = rgb.r;
-                lg = rgb.g;
-                lb = rgb.b;
-                rad = static_cast<float>(spec->light.radiusPx) * effZoom * 1.15f; // Tighter, focused neon pool
-                intens = 1.65f; // Much higher vivid intensity right around the RGB column
+                RgbTriplet mainC{}, topC{};
+                resolveNeonLampColors(it.primaryColor, nowSeconds, mainC, topC);
+                lr = mainC.r;
+                lg = mainC.g;
+                lb = mainC.b;
+                const float baseWy = (!it.onSurface && it.ty == 2) ? (2.82f * kTileSize)
+                                   : ((!it.onSurface && it.ty == 3) ? (3.76f * kTileSize)
+                                                                    : (static_cast<float>(it.ty + 1) * kTileSize));
+                const float lx = static_cast<float>(worldToScreenX(wx));
+                const float lyLow = static_cast<float>(worldToScreenY(baseWy - 14.0f));
+                const float lyHigh = static_cast<float>(worldToScreenY(baseWy - 56.0f));
+                const float radFloor = static_cast<float>(spec->light.radiusPx) * effZoom * 1.45f;
+                const float radWall = static_cast<float>(spec->light.radiusPx) * effZoom * 1.32f;
+                lights.push_back({lx, lyLow, radFloor, lr, lg, lb, 0.92f});
+                lights.push_back({lx, lyHigh, radWall, lr, lg, lb, 0.88f});
+                shadowLights.push_back({lx, static_cast<float>(worldToScreenY(baseWy - 26.0f)), radFloor * 1.15f, 1.15f});
+                continue;
+            }
+            if (isLampId(it.catalogId)) {
+                const float baseWy = (!it.onSurface && it.ty == 2) ? (2.82f * kTileSize)
+                                   : ((!it.onSurface && it.ty == 3) ? (3.76f * kTileSize)
+                                                                    : (static_cast<float>(it.ty + 1) * kTileSize));
+                wy = baseWy - (it.onSurface ? 42.0f : 56.0f); // Emit from glowing yellow lampshade!
+            } else if (isWindowId(it.catalogId)) {
+                wy = static_cast<float>(it.ty) * kTileSize;
+                if (it.closed && (activeStyle.windowDecor == "curtains" || activeStyle.windowDecor == "blinds")) {
+                    intens *= 0.22f;
+                    rad *= 0.65f;
+                }
             } else if (it.catalogId == "table_neon" && it.secondaryColor != 0) {
                 lr = rOf(it.secondaryColor);
                 lg = gOf(it.secondaryColor);
                 lb = bOf(it.secondaryColor);
             }
+            const float lx = static_cast<float>(worldToScreenX(wx));
+            const float ly = static_cast<float>(worldToScreenY(wy));
             lights.push_back({lx, ly, rad, lr, lg, lb, intens});
             shadowLights.push_back({lx, ly, rad * 1.15f, intens});
         }
@@ -3689,17 +4048,18 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
         drawPlacedFurniture(canvas, &fonts, ghostItem, map, activeStyle, gx, gy, tilePx, nowSeconds, 165);
     }
 
-    // Deep Real Dynamic Lighting (near-pitch-black unlit areas + rich radial light pools)
+    // Deep Real Dynamic Lighting restricted cleanly inside the architectural Loft walls (zero outer-border light bleed!)
     if (!map.wallet().roomLightOn) {
-        applyDynamicLighting(canvas, {0, 0, canvas.width(), canvas.height()}, lights, true);
+        const ui::Rect lightClip{innerX0, wallTopY, innerW, std::max(1, (by + botWallH + outerPad) - wallTopY)};
+        applyDynamicLighting(canvas, lightClip, lights, true);
     }
 
     // Floating concept-art interaction prompt balloon above nearby interactive furniture / avatar
     if (!player.isSitting() && !showGrid) {
         if (const PlacedItem* near = player.checkInteraction(map, true)) {
-            const FurnitureSpec* spec = findFurnitureSpec(near->catalogId);
-            if (spec) {
-                drawInteractionBalloon(canvas, fonts, avScreenX, avHeadTopY, spec->name);
+            const std::string promptTxt = interactionPromptLabel(*near, map);
+            if (!promptTxt.empty()) {
+                drawInteractionBalloon(canvas, fonts, avScreenX, avHeadTopY, promptTxt);
             }
         }
     }

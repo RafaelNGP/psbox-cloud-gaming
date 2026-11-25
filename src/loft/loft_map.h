@@ -11,8 +11,11 @@
 #include <vector>
 
 #include "loft/loft_types.h"
+#include "loft/minigames/tcg/tcg_types.h"
 
 namespace xc::loft {
+
+class LoftMap;
 
 struct PlacementResult {
     bool ok = false;
@@ -26,11 +29,30 @@ struct SeatWorldPos {
     Facing facing = Facing::Up;
 };
 
+// Shared N/S/E/W visual tuck offsets (in tile units) for 1x1 stools & chairs adjacent to round tables.
+struct StoolTuckTiles {
+    float dx = 0.0f;
+    float dy = 0.0f;
+};
+
+// Exact world-space floor footprint collider shape (AABB when !isEllipse; (cx, cy, rx, ry) when isEllipse).
+struct WorldColliderShape {
+    bool active = false;
+    bool isEllipse = false;
+    float a = 0.0f; // x0 or cx
+    float b = 0.0f; // y0 or cy
+    float c = 0.0f; // x1 or rx
+    float d = 0.0f; // y1 or ry
+};
+
 // Static catalog lookup & helpers
 const std::vector<FurnitureSpec>& furnitureCatalog();
 const FurnitureSpec* findFurnitureSpec(const std::string& id);
 std::pair<int, int> rotatedItemDims(const std::string& catalogId, int rot);
 SeatWorldPos sofaSeatWorldPos(const PlacedItem& sofaItem, int slotIdx);
+StoolTuckTiles computeStoolTuckTiles(const PlacedItem& item, const LoftMap& map);
+WorldColliderShape computeItemWorldCollider(const PlacedItem& item, const LoftMap& map);
+std::string interactionPromptLabel(const PlacedItem& item, const LoftMap& map);
 
 const std::vector<SurfaceOptionSpec>& floorPatternsCatalog();
 const std::vector<SurfaceOptionSpec>& wallPatternsCatalog();
@@ -43,6 +65,10 @@ struct OutfitPresetColor {
 };
 
 const std::array<OutfitPresetColor, 16>& outfitPresetPalette();
+const std::array<OutfitPresetColor, 16>& neonLampPresetPalette();
+const std::array<OutfitPresetColor, 16>& rugPresetPalette();
+const std::array<OutfitPresetColor, 16>& furniturePresetPaletteForItem(const std::string& catalogId);
+bool isStandardFurniturePresetColor(const std::string& catalogId, ui::Color color, std::string* outName = nullptr);
 std::string formatRgbHexKey(ui::Color c);
 ui::Color parseRgbHexColor(const std::string& hex);
 
@@ -118,6 +144,7 @@ public:
     void unlockOutfitColor(const std::string& outfitId, ui::Color color);
     void unlockOutfitAllColors(const std::string& outfitId);
     bool awardMinigameWinGold(int amount, const std::string& gameName = "Minigame");
+    bool applyGoldDelta(int delta, const std::string& description);
     bool recordActiveUsageSeconds(int seconds, const std::string& activityName = "PSBox", int* outGoldEarned = nullptr);
     bool addActiveUsageMinutes(int minutes, const std::string& activityName = "PSBox", int* outGoldEarned = nullptr);
 
@@ -138,6 +165,9 @@ public:
 
     KartStyle& kartStyle() { return kartStyle_; }
     const KartStyle& kartStyle() const { return kartStyle_; }
+
+    tcg::TcgProfile& tcgProfile() { return tcgProfile_; }
+    const tcg::TcgProfile& tcgProfile() const { return tcgProfile_; }
 
     std::vector<PlacedItem>& placedItems() { return placedItems_; }
     const std::vector<PlacedItem>& placedItems() const { return placedItems_; }
@@ -164,11 +194,13 @@ private:
     RoomStyle roomStyle_;
     AvatarConfig avatarConfig_;
     KartStyle kartStyle_;
+    tcg::TcgProfile tcgProfile_;
     std::vector<PlacedItem> placedItems_;
     std::map<std::string, int> inventory_;
     std::set<std::string> unlockedKeys_; // format: "<kind>:<id>"
     std::array<TrophyShowcaseSlot, 6> trophyShowcase_;
     std::vector<uint8_t> colliders_;
+    bool hasCustomColliderGrid_ = false;
 };
 
 } // namespace xc::loft

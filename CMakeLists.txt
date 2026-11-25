@@ -233,6 +233,10 @@ add_library(xcloud_ui STATIC
     src/loft/minigames/kart/kart_tracks.cpp
     src/loft/minigames/kart/kart_engine.cpp
     src/loft/minigames/kart/kart_ui.cpp
+    src/loft/minigames/tcg/tcg_catalog.cpp
+    src/loft/minigames/tcg/tcg_engine.cpp
+    src/loft/minigames/tcg/tcg_card_renderer.cpp
+    src/loft/minigames/tcg/tcg_ui.cpp
     extern/qrcodegen/qrcodegen.c
 )
 target_compile_definitions(xcloud_ui PUBLIC XC_APP_VERSION="${PROJECT_VERSION}")
@@ -496,9 +500,16 @@ if(XC_DESKTOP_APP)
     endif()
     # The fonts and certificates beside the executable (platform::assetDir()).
     if(NOT ANDROID)
-        add_custom_command(TARGET psbox POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:psbox>/assets"
-            COMMENT "Copying assets/ beside psbox")
+        if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.26)
+            set(_xc_copy_dir_cmd copy_directory_if_different)
+        else()
+            set(_xc_copy_dir_cmd copy_directory)
+        endif()
+        add_custom_target(psbox_assets
+            COMMAND ${CMAKE_COMMAND} -E ${_xc_copy_dir_cmd}
+                "${CMAKE_CURRENT_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:psbox>/assets"
+            COMMENT "Syncing assets/ beside psbox")
+        add_dependencies(psbox psbox_assets)
     endif()
 
     # install() rules: the Linux AppImage or Windows portable package.
