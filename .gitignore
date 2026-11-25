@@ -27,3 +27,6 @@ android/.gradle/
 *.jks
 *.keystore
 keystore.properties
+docs/CLOUDFLARE_API_TOKEN
+.ai_art_manifest.json
+.ai_redo_v2_manifest.json
