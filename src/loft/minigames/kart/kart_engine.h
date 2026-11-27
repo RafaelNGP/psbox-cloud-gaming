@@ -30,7 +30,7 @@ inline constexpr float kInnerBarrierRadius = 300.0f;
 inline constexpr float kOuterBarrierRadius = 548.0f;
 
 inline constexpr float kKartRadius = 8.5f;        // Snug pixel-accurate tire footprint collider (~17u wide!)
-inline constexpr float kMaxRoadSpeed = 235.0f;    // 100cc default class speed (50cc=205, 100cc=235, 150cc=265)
+inline constexpr float kMaxRoadSpeed = 265.0f;    // Default road speed at 100cc
 inline constexpr float kMaxGrassSpeed = 118.0f;   // Heavy off-road drag so understeering wide punishes!
 inline constexpr float kReverseMaxSpeed = -105.0f;
 inline constexpr float kShellSpeed = 460.0f;
@@ -45,10 +45,12 @@ inline constexpr float kShellTtlSec = 8.0f;
 inline constexpr std::array<int, 8> kCupPointsByPlace = {{15, 12, 10, 8, 6, 4, 2, 1}};
 
 enum class KartDifficulty : uint8_t {
-    Cc50 = 0,  // Iniciante: pace suave, bots amigaveis
-    Cc100 = 1, // Normal (Padrao): velocidade equilibrada, bots competitivos
-    Cc150 = 2  // Expert: alta velocidade, drift/freio essenciais, bots agressivos
+    Cc50 = 0,  // Standard
+    Cc100 = 1, // Expert (default)
+    Cc150 = 2  // Professional
 };
+
+int cupPodiumGold(KartDifficulty difficulty, int rank);
 
 inline const char* difficultyLabel(KartDifficulty d) {
     switch (d) {
@@ -61,11 +63,11 @@ inline const char* difficultyLabel(KartDifficulty d) {
 
 inline const char* difficultyDesc(KartDifficulty d) {
     switch (d) {
-        case KartDifficulty::Cc50:  return "Iniciante • Ritmo suave";
-        case KartDifficulty::Cc100: return "Normal • Use freio e drift";
-        case KartDifficulty::Cc150: return "Expert • Bots Pro e velozes";
+        case KartDifficulty::Cc50:  return "Normal • Use freio e drift";
+        case KartDifficulty::Cc100: return "Expert • Rivais velozes";
+        case KartDifficulty::Cc150: return "Profissional • Pressão máxima";
     }
-    return "Normal • Use freio e drift";
+    return "Expert • Rivais velozes";
 }
 
 // ============================================================================
@@ -107,6 +109,7 @@ struct KartRaceConfig {
     uint32_t seed = 0x50534258u;
     bool isCupRace = false;
     int cupRaceIndex = 0; // 0..3 within 4-race Campeonato
+    bool allCpu = false; // Spectator race: all slots use the regular racing AI.
 };
 
 struct KartState {
@@ -273,7 +276,8 @@ public:
 
     void setPlayerKartStyle(const KartStyle& style);
 
-    // Gold win reward query (returns kMinigameWinGold = 5 once when Player wins 1st place)
+    // The final podium keeps showing its prize after the wallet claims it.
+    int championshipGold() const;
     bool hasPendingWinGold() const { return pendingWinGold_ > 0 && !winGoldAwarded_; }
     int consumePendingWinGold();
 
@@ -286,6 +290,7 @@ public:
     bool grantItemForTest(int racerIndex, KartItem item);
 
 private:
+    void beginRace(const KartRaceConfig& config);
     uint32_t nextRand();
     AvatarConfig makeRandomOpponentAvatar(int botIdx, uint32_t raceSeed);
     void spawnGrid(const KartRaceConfig& config, bool preserveCupRoster);
@@ -323,6 +328,7 @@ private:
     KartDifficulty difficulty_ = KartDifficulty::Cc100;
     bool isCupMode_ = false;
     int cupRaceIndex_ = 0;
+    int completedCupRaces_ = 0;
     int cupLapsPerRace_ = 3;
     uint32_t cupSeed_ = 0x50534258u;
     KartRaceConfig lastRaceConfig_{};

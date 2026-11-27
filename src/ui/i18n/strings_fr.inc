@@ -594,4 +594,37 @@ constexpr Column kFrench = {
     "Grand (115%)",                                                                   // UiScaleLarge
     "Très grand (130%)",                                                              // UiScaleExtraLarge
     "Agrandit les menus, les textes et les lignes pour faciliter la lecture sur téléviseurs, consoles portables et mobiles.", // SettingDescUiScale
+    "SÉRIE 01 • LANCEMENT", // TcgLaunch
+    "Chroniques du royaume", // TcgChronicles
+    "100 cartes à collectionner entre Feu, Glace, Nature, Lumière et Ombre, dont 10 illustrations panoramiques exclusives.", // TcgSetDescription
+    "Visiter la boutique", // TcgGoShop
+    "Duel contre IA", // TcgAI
+    "Duel local", // TcgLocal
+    "Duel en ligne", // TcgOnline
+    "Boutique de boosters", // TcgBoosters
+    "Éditeur de decks", // TcgBuilder
+    "Album", // TcgAlbum
+    "Apprenti", // TcgApprentice
+    "Chevalier", // TcgKnight
+    "Archimage", // TcgArchmage
+    "Difficulté IA", // TcgDifficulty
+    "Indisponible", // TcgUnavailable
+    "[Flèches] Naviguer   •   [X / Entrée] Confirmer", // TcgNav
+    "[O / Échap] Quitter le Loft", // TcgExit
+    "Votre collection", // TcgCollection
+    "Probabilités", // TcgOdds
+    "Feu", // TcgFire
+    "Glace", // TcgFrost
+    "Nature", // TcgNature
+    "Lumière", // TcgLight
+    "Ombre", // TcgShadow
+    "Commune", // TcgCommon
+    "Peu commune", // TcgUncommon
+    "Rare", // TcgRare
+    "Épique", // TcgEpic
+    "Légendaire", // TcgLegendary
+    "Boosters ouverts : %s", // TcgOpened
+    "Ouvrir 1 booster · %s cartes · %s Gold", // TcgBuyPack
+    "Faites un don sur Ko-fi pour soutenir le développement de PSBox Cloud Gaming et recevez du PSBox Gold en remerciement !", // TcgSupportGold
+    "Soutenir sur Ko-fi",
 };

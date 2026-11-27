@@ -118,6 +118,11 @@ AvatarConfig KartEngine::makeRandomOpponentAvatar(int botIdx, uint32_t raceSeed)
 }
 
 void KartEngine::startNewRace(const KartRaceConfig& config) {
+    completedCupRaces_ = 0;
+    beginRace(config);
+}
+
+void KartEngine::beginRace(const KartRaceConfig& config) {
     lastRaceConfig_ = config;
     difficulty_ = config.difficulty;
     if (config.seed != 0u) {
@@ -224,15 +229,15 @@ float KartEngine::introProgress() const {
 
 float KartEngine::classMaxRoadSpeed() const {
     switch (difficulty_) {
-        case KartDifficulty::Cc50:  return 205.0f;
-        case KartDifficulty::Cc100: return 235.0f;
-        case KartDifficulty::Cc150: return 265.0f;
+        case KartDifficulty::Cc50:  return 235.0f;
+        case KartDifficulty::Cc100: return kMaxRoadSpeed;
+        case KartDifficulty::Cc150: return 295.0f;
     }
     return kMaxRoadSpeed;
 }
 
 bool KartEngine::advanceToNextCupRace() {
-    if (!isCupMode_ || cupRaceIndex_ + 1 >= kCupTrackCount) return false;
+    if (!isCupMode_ || !isFinished() || cupRaceIndex_ + 1 >= kCupTrackCount) return false;
     ++cupRaceIndex_;
     KartRaceConfig next = lastRaceConfig_;
     next.trackId = static_cast<TrackId>(cupRaceIndex_);
@@ -241,7 +246,7 @@ bool KartEngine::advanceToNextCupRace() {
     next.seed = cupSeed_ + static_cast<uint32_t>(cupRaceIndex_) * 0x9E3779B9u;
     next.isCupRace = true;
     next.cupRaceIndex = cupRaceIndex_;
-    startNewRace(next);
+    beginRace(next);
     return true;
 }
 
@@ -266,18 +271,18 @@ void KartEngine::spawnGrid(const KartRaceConfig& config, bool preserveCupRoster)
         ui::rgba(56, 189, 248),  // 6: Sky Blue
         ui::rgba(250, 204, 21)   // 7: Gold
     }};
-    static constexpr std::array<const char*, 7> kBotNames = {{
-        "Rival Blue", "Turbo Green", "Spark Gold", "Nova Violet",
+    static constexpr std::array<const char*, 8> kBotNames = {{
+        "Rocket Red", "Rival Blue", "Turbo Green", "Spark Gold", "Nova Violet",
         "Drift Cyan", "Blaze Orange", "Shadow Pink"
     }};
     static constexpr std::array<float, 7> kAiSpeed50cc = {{
-        0.93f, 0.91f, 0.89f, 0.87f, 0.85f, 0.83f, 0.81f
-    }};
-    static constexpr std::array<float, 7> kAiSpeed100cc = {{
         1.015f, 0.995f, 0.975f, 0.955f, 0.935f, 0.915f, 0.895f
     }};
-    static constexpr std::array<float, 7> kAiSpeed150cc = {{
+    static constexpr std::array<float, 7> kAiSpeed100cc = {{
         1.055f, 1.035f, 1.015f, 0.995f, 0.975f, 0.955f, 0.935f
+    }};
+    static constexpr std::array<float, 7> kAiSpeed150cc = {{
+        1.085f, 1.073f, 1.061f, 1.049f, 1.037f, 1.025f, 1.013f
     }};
     const auto& kAiSpeedFactors = (difficulty_ == KartDifficulty::Cc50)  ? kAiSpeed50cc
                                 : (difficulty_ == KartDifficulty::Cc150) ? kAiSpeed150cc
@@ -311,13 +316,19 @@ void KartEngine::spawnGrid(const KartRaceConfig& config, bool preserveCupRoster)
     } else {
         // Default: racer 0 (player) starts in back slot 0, bots ahead in slots 1..n-1
         for (int i = 0; i < n; ++i) gridSlotForRacer[static_cast<size_t>(i)] = i;
+        if (config.allCpu) {
+            for (int i = n - 1; i > 0; --i) {
+                const int j = static_cast<int>(nextRand() % static_cast<uint32_t>(i + 1));
+                std::swap(gridSlotForRacer[i], gridSlotForRacer[j]);
+            }
+        }
     }
 
     const uint32_t raceSeed = (config.seed != 0u) ? config.seed : rngState_;
     for (int i = 0; i < n; ++i) {
         KartState k;
         k.index = i;
-        k.isPlayer = (i == 0);
+        k.isPlayer = (i == 0 && !config.allCpu);
         if (!oldRoster.empty()) {
             k.name = oldRoster[static_cast<size_t>(i)].name;
             k.avatar = oldRoster[static_cast<size_t>(i)].avatar;
@@ -326,17 +337,17 @@ void KartEngine::spawnGrid(const KartRaceConfig& config, bool preserveCupRoster)
             k.matchDriverSuit = oldRoster[static_cast<size_t>(i)].matchDriverSuit;
             k.cupPoints = oldRoster[static_cast<size_t>(i)].cupPoints;
             k.cupRank = oldRoster[static_cast<size_t>(i)].cupRank;
-            if (i == 0) {
+            if (k.isPlayer) {
                 k.kartColor = config.playerKartStyle.primaryColor;
                 k.kartSecondaryColor = config.playerKartStyle.effectiveSecondary();
                 k.matchDriverSuit = config.playerKartStyle.matchDriverSuit;
             }
         } else {
-            k.name = (i == 0)
+            k.name = k.isPlayer
                          ? (config.playerName.empty() ? "Player" : config.playerName)
-                         : kBotNames[static_cast<size_t>((i - 1) % static_cast<int>(kBotNames.size()))];
-            k.avatar = (i == 0) ? config.playerAvatar : makeRandomOpponentAvatar(i, raceSeed);
-            if (i == 0) {
+                         : kBotNames[static_cast<size_t>(i)];
+            k.avatar = k.isPlayer ? config.playerAvatar : makeRandomOpponentAvatar(i, raceSeed);
+            if (k.isPlayer) {
                 k.kartColor = config.playerKartStyle.primaryColor;
                 k.kartSecondaryColor = config.playerKartStyle.effectiveSecondary();
                 k.matchDriverSuit = config.playerKartStyle.matchDriverSuit;
@@ -362,8 +373,9 @@ void KartEngine::spawnGrid(const KartRaceConfig& config, bool preserveCupRoster)
         k.completedLaps = 0;
         k.place = slotFromFront + 1;
         k.aiLaneOffset = latOff * 0.85f;
-        if (i > 0) {
-            k.aiSkillSpeedFactor = kAiSpeedFactors[static_cast<size_t>((i - 1) % static_cast<int>(kAiSpeedFactors.size()))];
+        if (!k.isPlayer) {
+            const int skill = std::max(0, i - 1);
+            k.aiSkillSpeedFactor = kAiSpeedFactors[static_cast<size_t>(skill)];
         }
         karts_.push_back(std::move(k));
     }
@@ -427,7 +439,7 @@ void KartEngine::stepSubstep(float dt, const KartInput& playerInput, bool allowP
     }
 
     if (phase_ == RacePhase::Countdown) {
-        if (!karts_.empty()) {
+        if (!karts_.empty() && karts_[0].isPlayer) {
             KartState& p = karts_[0];
             p.accelerating = playerInput.accelerate;
             if (playerInput.accelerate) {
@@ -463,7 +475,7 @@ void KartEngine::stepSubstep(float dt, const KartInput& playerInput, bool allowP
     // 1. Step each kart
     for (int i = 0; i < static_cast<int>(karts_.size()); ++i) {
         KartInput in{};
-        if (i == 0) {
+        if (karts_[static_cast<size_t>(i)].isPlayer) {
             in = playerInput;
             in.useItem = allowPlayerUseItem;
         } else {
@@ -500,23 +512,24 @@ void KartEngine::stepSubstep(float dt, const KartInput& playerInput, bool allowP
     // 5. Standings & player race completion
     updateStandings();
 
-    if (!karts_.empty() && karts_[0].finished && phase_ != RacePhase::Finished) {
+    if (lastRaceConfig_.allCpu) {
+        if (finishedCount_ == numRacers()) {
+            phase_ = RacePhase::Finished;
+            finalizeRaceCupPoints();
+        }
+        return;
+    }
+    if (!karts_.empty() && karts_[0].finished) {
         phase_ = RacePhase::Finished;
         finalizeRaceCupPoints();
-        if (karts_[0].place == 1) {
-            statusBanner_ = "1o Lugar! (+5 Gold)";
-            if (!winGoldAwarded_) {
-                pendingWinGold_ = kMinigameWinGold;
-            }
-        } else {
-            statusBanner_ = std::to_string(karts_[0].place) + "o Lugar!";
-        }
+        statusBanner_ = std::to_string(karts_[0].place) + "o Lugar!";
+        pendingWinGold_ = championshipGold();
     }
 }
 
 void KartEngine::setPlayerKartStyle(const KartStyle& style) {
     lastRaceConfig_.playerKartStyle = style;
-    if (karts_.empty()) return;
+    if (karts_.empty() || !karts_[0].isPlayer) return;
     karts_[0].kartColor = style.primaryColor;
     karts_[0].kartSecondaryColor = style.effectiveSecondary();
     karts_[0].matchDriverSuit = style.matchDriverSuit;
@@ -565,18 +578,16 @@ void KartEngine::stepKartPhysics(int index, float dt, const KartInput& input) {
 
         // Competitive difficulty-tuned AI rubberbanding so 8-racer battles stay thrilling!
         float capScale = k.isPlayer ? 1.0f : k.aiSkillSpeedFactor;
-        if (!k.isPlayer && !karts_.empty()) {
+        if (!k.isPlayer && karts_[0].isPlayer) {
             const float deltaLaps = k.progressLaps - karts_[0].progressLaps;
             if (difficulty_ == KartDifficulty::Cc50) {
-                if (deltaLaps > 0.08f) capScale *= 0.90f;
-                else if (deltaLaps < -0.14f) capScale *= 1.04f;
-            } else if (difficulty_ == KartDifficulty::Cc100) {
                 if (deltaLaps > 0.14f) capScale *= 0.96f;
                 else if (deltaLaps < -0.09f) capScale *= 1.06f;
-            } else {
-                // 150cc Expert: ruthless pack pressure!
+            } else if (difficulty_ == KartDifficulty::Cc100) {
                 if (deltaLaps > 0.18f) capScale *= 0.98f;
                 else if (deltaLaps < -0.07f) capScale *= 1.08f;
+            } else if (deltaLaps < -0.06f) {
+                capScale *= 1.08f;
             }
         }
 
@@ -782,14 +793,11 @@ KartInput KartEngine::computeBotInput(int index, float dt) {
     const float W = track_.roadHalfWidth;
     float targetLat = std::clamp(self.aiLaneOffset, -W * 0.58f, W * 0.58f);
 
-    // 1. Boost Pad hunting on 100cc & 150cc when ahead on road!
-    if (difficulty_ != KartDifficulty::Cc50) {
-        for (const auto& bp : track_.boostPads) {
-            const float dn = wrapNormTDelta(bp.normT, q.normT);
-            if (dn > 0.004f && dn < 0.042f) {
-                targetLat = std::clamp(bp.lateralOffset, -W * 0.60f, W * 0.60f);
-                break;
-            }
+    for (const auto& bp : track_.boostPads) {
+        const float dn = wrapNormTDelta(bp.normT, q.normT);
+        if (dn > 0.004f && dn < 0.042f) {
+            targetLat = std::clamp(bp.lateralOffset, -W * 0.60f, W * 0.60f);
+            break;
         }
     }
 
@@ -849,9 +857,11 @@ KartInput KartEngine::computeBotInput(int index, float dt) {
 
     // Bots actively power-slide drift hairpins & RELEASE exiting the corner to earn real Mini-Turbos!
     const bool sharpTurnNow = (std::fabs(err) > 0.28f || std::fabs(upcomingCurve) > 0.38f);
+    const float chargeLimit = difficulty_ == KartDifficulty::Cc50 ? 1.05f
+                            : difficulty_ == KartDifficulty::Cc100 ? 1.45f : 2.15f;
     const bool shouldContinueDrift = self.drifting &&
                                      (std::fabs(upcomingCurve) > 0.18f || std::fabs(err) > 0.16f) &&
-                                     self.driftChargeSec < (difficulty_ == KartDifficulty::Cc150 ? 1.45f : 1.05f);
+                                     self.driftChargeSec < chargeLimit;
     if (!self.offRoad && self.speed > 135.0f && (sharpTurnNow || shouldContinueDrift)) {
         in.drift = true;
         if (!self.drifting && std::fabs(in.steer) < 0.25f) {
@@ -870,8 +880,8 @@ KartInput KartEngine::computeBotInput(int index, float dt) {
     // 4. Lower, realistic item usage cadence
     if (self.heldItem != KartItem::None) {
         selfMut.aiItemHoldTimer += dt;
-        const float minWait = (difficulty_ == KartDifficulty::Cc50) ? 3.2f : 1.8f;
-        const float maxWait = (difficulty_ == KartDifficulty::Cc50) ? 8.5f : 6.5f;
+        const float minWait = (difficulty_ == KartDifficulty::Cc150) ? 0.65f : 1.8f;
+        const float maxWait = (difficulty_ == KartDifficulty::Cc150) ? 3.75f : 6.5f;
         if (selfMut.aiItemHoldTimer >= minWait) {
             if (self.heldItem == KartItem::Shield) {
                 if (!self.shieldActive) in.useItem = true;
@@ -1267,6 +1277,7 @@ void KartEngine::updateStandings() {
 void KartEngine::finalizeRaceCupPoints() {
     if (cupPointsFinalized_) return;
     cupPointsFinalized_ = true;
+    if (isCupMode_) ++completedCupRaces_;
     for (auto& k : karts_) {
         k.prevCupPoints = (isCupMode_ && cupRaceIndex_ > 0) ? k.cupPoints : 0;
         k.prevCupRank = (isCupMode_ && cupRaceIndex_ > 0) ? k.cupRank : k.place;
@@ -1291,6 +1302,24 @@ void KartEngine::finalizeRaceCupPoints() {
     for (int r = 0; r < n; ++r) {
         karts_[static_cast<size_t>(cupOrder[static_cast<size_t>(r)])].cupRank = r + 1;
     }
+}
+
+int KartEngine::championshipGold() const {
+    if (!isCupComplete() || completedCupRaces_ != kCupTrackCount || !playerKart().isPlayer) return 0;
+    return cupPodiumGold(difficulty_, playerKart().cupRank);
+}
+
+int cupPodiumGold(KartDifficulty difficulty, int rank) {
+    if (rank < 1 || rank > 3) return 0;
+    constexpr std::array<int, 3> standard = {3, 2, 1};
+    constexpr std::array<int, 3> expert = {10, 7, 5};
+    constexpr std::array<int, 3> professional = {25, 20, 15};
+    switch (difficulty) {
+        case KartDifficulty::Cc50:  return standard[rank - 1];
+        case KartDifficulty::Cc100: return expert[rank - 1];
+        case KartDifficulty::Cc150: return professional[rank - 1];
+    }
+    return 0;
 }
 
 int KartEngine::consumePendingWinGold() {

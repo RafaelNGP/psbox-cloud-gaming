@@ -624,7 +624,17 @@ void padSdlEvent(const SDL_Event& event) {
                event.type == SDL_EVENT_JOYSTICK_BUTTON_UP ||
                (event.type == SDL_EVENT_JOYSTICK_HAT_MOTION && event.jhat.value != 0) ||
                (event.type == SDL_EVENT_JOYSTICK_AXIS_MOTION && std::abs(static_cast<int>(event.jaxis.value)) > 5000)) {
-        notePadActivity(0);
+        const SDL_JoystickID id = event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION ? event.gaxis.which :
+                                  event.type == SDL_EVENT_JOYSTICK_AXIS_MOTION ? event.jaxis.which :
+                                  event.type == SDL_EVENT_JOYSTICK_HAT_MOTION ? event.jhat.which :
+                                  (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || event.type == SDL_EVENT_GAMEPAD_BUTTON_UP)
+                                      ? event.gbutton.which : event.jbutton.which;
+        for (int i = 0; i < kMaxPads; ++i) {
+            if (g_slots[i].pad && g_slots[i].id == id) {
+                notePadActivity(i);
+                break;
+            }
+        }
     }
 }
 

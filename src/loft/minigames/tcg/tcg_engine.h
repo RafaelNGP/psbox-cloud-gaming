@@ -107,6 +107,7 @@ enum class TcgVisualEventKind {
 };
 
 struct TcgVisualEvent {
+    bool energyFromHand = false;
     TcgVisualEventKind kind = TcgVisualEventKind::DrawCard;
     int playerIdx = 0;       // 0 = human/bottom, 1 = opponent/top
     int srcSlot = -1;        // hand index or board slot
@@ -119,6 +120,8 @@ struct TcgVisualEvent {
     bool foil = false;
     bool fullArt = false;
 };
+
+enum class TurnStage { Main, Combat, Final };
 
 class TcgEngine {
 public:
@@ -134,6 +137,10 @@ public:
     bool isActive() const { return active_; }
     bool isGameOver() const { return gameOver_; }
     int winner() const { return winner_; } // -1 none, 0 human, 1 AI
+    void enableTurnStages() { stagedTurns_ = true; }
+    bool turnStagesEnabled() const { return stagedTurns_; }
+    void advanceStage();
+    TurnStage stage() const { return stage_; }
     int activePlayer() const { return activePlayer_; }
     int turnNumber() const { return turnNumber_; }
     TcgAiTier aiTier() const { return aiTier_; }
@@ -160,6 +167,7 @@ public:
     bool canPlayCardFromHand(int playerIdx, int handIdx, std::string* outReason = nullptr) const;
     bool canEquipOnCreature(int playerIdx, int handIdx, int creatureSlot, std::string* outReason = nullptr) const;
     bool canCreatureAttack(int playerIdx, int slot, std::string* outReason = nullptr) const;
+    bool hasReadyAttacker() const;
     bool canAttackDirect(int playerIdx, int attackerSlot) const;
     bool canActivateCreatureAbility(int playerIdx, int slot) const;
     int findFirstEmptyCreatureSlot(int playerIdx) const;
@@ -233,6 +241,8 @@ private:
     bool active_ = false;
     bool gameOver_ = false;
     int winner_ = -1;
+    bool stagedTurns_ = false;
+    TurnStage stage_ = TurnStage::Main;
     int activePlayer_ = 0;
     int turnNumber_ = 1;
     TcgAiTier aiTier_ = TcgAiTier::Apprentice;

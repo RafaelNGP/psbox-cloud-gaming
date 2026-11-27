@@ -594,4 +594,37 @@ constexpr Column kPortugueseBR = {
     "Grande (115%)",                                                                  // UiScaleLarge
     "Muito Grande (130%)",                                                            // UiScaleExtraLarge
     "Aumenta textos, menus e espaçamento das listas para facilitar a leitura em TVs, portáteis e celulares.", // SettingDescUiScale
+    "SET #01 • LANÇAMENTO", // TcgLaunch
+    "Crônicas do Reino", // TcgChronicles
+    "100 cartas colecionáveis entre Fogo, Gelo, Natureza, Luz e Sombra — com 10 Full-Arts panorâmicas exclusivas!", // TcgSetDescription
+    "Ir para Loja de Boosters", // TcgGoShop
+    "Duelo contra IA", // TcgAI
+    "Duelo Local", // TcgLocal
+    "Duelo Online", // TcgOnline
+    "Loja de Boosters", // TcgBoosters
+    "Deck Builder", // TcgBuilder
+    "Álbum", // TcgAlbum
+    "Aprendiz", // TcgApprentice
+    "Cavaleiro", // TcgKnight
+    "Arquimago", // TcgArchmage
+    "Dificuldade IA", // TcgDifficulty
+    "Indisponível", // TcgUnavailable
+    "[Setas] Navegar   •   [X / Enter] Confirmar", // TcgNav
+    "[O / Esc] Sair do Loft", // TcgExit
+    "Sua coleção", // TcgCollection
+    "Probabilidades", // TcgOdds
+    "Fogo", // TcgFire
+    "Gelo", // TcgFrost
+    "Natureza", // TcgNature
+    "Luz", // TcgLight
+    "Sombra", // TcgShadow
+    "Comum", // TcgCommon
+    "Incomum", // TcgUncommon
+    "Rara", // TcgRare
+    "Épica", // TcgEpic
+    "Lendária", // TcgLegendary
+    "Pacotes abertos: %s", // TcgOpened
+    "Abrir 1 booster · %s cartas · %s Gold", // TcgBuyPack
+    "Doe no Ko-fi para apoiar o desenvolvimento do PSBox Cloud Gaming e receba PSBox Gold como agradecimento!", // TcgSupportGold
+    "Apoiar no Ko-fi",
 };

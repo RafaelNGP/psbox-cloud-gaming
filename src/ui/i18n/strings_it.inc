@@ -594,4 +594,37 @@ constexpr Column kItalian = {
     "Grande (115%)",                                                                  // UiScaleLarge
     "Molto grande (130%)",                                                            // UiScaleExtraLarge
     "Ingrandisce menu, testi e righe per facilitare la lettura su TV, console portatili e smartphone.", // SettingDescUiScale
+    "SET 01 • LANCIO", // TcgLaunch
+    "Cronache del regno", // TcgChronicles
+    "100 carte collezionabili tra Fuoco, Ghiaccio, Natura, Luce e Ombra, con 10 illustrazioni panoramiche esclusive.", // TcgSetDescription
+    "Vai al negozio di buste", // TcgGoShop
+    "Duello contro IA", // TcgAI
+    "Duello locale", // TcgLocal
+    "Duello online", // TcgOnline
+    "Negozio di buste", // TcgBoosters
+    "Editor di mazzi", // TcgBuilder
+    "Album", // TcgAlbum
+    "Apprendista", // TcgApprentice
+    "Cavaliere", // TcgKnight
+    "Arcimago", // TcgArchmage
+    "Difficoltà IA", // TcgDifficulty
+    "Non disponibile", // TcgUnavailable
+    "[Frecce] Naviga   •   [X / Invio] Conferma", // TcgNav
+    "[O / Esc] Esci dal Loft", // TcgExit
+    "La tua collezione", // TcgCollection
+    "Probabilità", // TcgOdds
+    "Fuoco", // TcgFire
+    "Ghiaccio", // TcgFrost
+    "Natura", // TcgNature
+    "Luce", // TcgLight
+    "Ombra", // TcgShadow
+    "Comune", // TcgCommon
+    "Non comune", // TcgUncommon
+    "Rara", // TcgRare
+    "Epica", // TcgEpic
+    "Leggendaria", // TcgLegendary
+    "Buste aperte: %s", // TcgOpened
+    "Apri 1 busta · %s carte · %s Gold", // TcgBuyPack
+    "Fai una donazione su Ko-fi per sostenere lo sviluppo di PSBox Cloud Gaming e ricevi PSBox Gold come ringraziamento!", // TcgSupportGold
+    "Sostieni su Ko-fi",
 };

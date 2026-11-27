@@ -594,4 +594,37 @@ constexpr Column kEnglish = {
     "Large (115%)",                                                                   // UiScaleLarge
     "Extra Large (130%)",                                                             // UiScaleExtraLarge
     "Scales menus, text and list rows for easier reading on TVs, handhelds and phones.", // SettingDescUiScale
+    "SET #01 • LAUNCH", // TcgLaunch
+    "Chronicles of the Realm", // TcgChronicles
+    "100 collectible cards across Fire, Ice, Nature, Light and Shadow, including 10 exclusive panoramic full-art cards!", // TcgSetDescription
+    "Visit Booster Shop", // TcgGoShop
+    "Duel against AI", // TcgAI
+    "Local Duel", // TcgLocal
+    "Online Duel", // TcgOnline
+    "Booster Shop", // TcgBoosters
+    "Deck Builder", // TcgBuilder
+    "Album", // TcgAlbum
+    "Apprentice", // TcgApprentice
+    "Knight", // TcgKnight
+    "Archmage", // TcgArchmage
+    "AI difficulty", // TcgDifficulty
+    "Unavailable", // TcgUnavailable
+    "[Arrows] Navigate   •   [X / Enter] Confirm", // TcgNav
+    "[O / Esc] Leave Loft", // TcgExit
+    "Your collection", // TcgCollection
+    "Rarity odds", // TcgOdds
+    "Fire", // TcgFire
+    "Ice", // TcgFrost
+    "Nature", // TcgNature
+    "Light", // TcgLight
+    "Shadow", // TcgShadow
+    "Common", // TcgCommon
+    "Uncommon", // TcgUncommon
+    "Rare", // TcgRare
+    "Epic", // TcgEpic
+    "Legendary", // TcgLegendary
+    "Packs opened: %s", // TcgOpened
+    "Open 1 booster · %s cards · %s Gold", // TcgBuyPack
+    "Donate on Ko-fi to support the development of PSBox Cloud Gaming and receive PSBox Gold as a thank-you!", // TcgSupportGold
+    "Support on Ko-fi",
 };

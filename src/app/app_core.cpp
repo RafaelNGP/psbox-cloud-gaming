@@ -12,6 +12,9 @@
 #include "build_id.h"  // generated: XC_BUILD_ID (cmake/build_id.cmake)
 
 #include "app/app_state.h"
+#ifdef PSBOX_LOFT_ECONOMY_ORIGIN
+#include "app/loft_presence.h"
+#endif
 #include "app/autoplay.h"
 #include "app/crash_guard.h"
 #include "app/library.h"
@@ -222,6 +225,9 @@ struct Core {
     std::optional<ui::Canvas> canvas;           // made once the UI has its settings
     std::optional<StreamScreen> streamScreen;   // the game's menu and what is laid over it; made once the worker runs
     input::ControllerState prev{}, pad{};
+#if defined(__linux__) && !defined(__ANDROID__)
+    bool spaceHeldBefore = false, spaceControlsHand = false;
+#endif
     bool appMenuKeyBefore = false, homeKeyBefore = false, backKeyBefore = false, escKeyBefore = false;  // F12 / Home / Back / Esc held at the last pass
     uint8_t mouseButtonsBefore = 0;      // the mouse buttons at the last pass (a press chooses a key)
     std::vector<uint8_t> swallowedKeys;  // keys pressed to be chosen, kept from the screens until let go
@@ -1368,7 +1374,15 @@ bool Core::frame() {
     if (g_restartWanted) shell::restartOrExit();
     // Gyro aiming moves the aim in a game, not the app's menu.
     input::setGyroActive(g_ui->screen() == ui::Screen::Streaming && (!streamScreen->menuOpen() || streamScreen->gyroLiveTest()));
-    input::poll(pad);
+    const bool tcgOpen = g_ui->screen() == ui::Screen::Loft && g_ui->isLoftTcgMode();
+    int tcgPad = -1;
+    if (tcgOpen) {
+        for (int i = 0; i < input::kMaxPads; ++i) {
+            if (input::padConnected(i) && (tcgPad < 0 || input::padActiveAt(i) > input::padActiveAt(tcgPad)))
+                tcgPad = i;
+        }
+    }
+    if (tcgPad < 0 || !input::pollPad(tcgPad, pad)) input::poll(pad);
     autoplayPad(pad);
     input::ControllerState vpad0;
     bool vconn0 = false;
@@ -1416,7 +1430,7 @@ bool Core::frame() {
         // switches them to the keyboard's keys, the controller back.
         bool keyPressed = std::any_of(kbm.keys.begin(), kbm.keys.end(), [](const input::KeyEvent& k) { return k.pressed; });
         bool padUsed = pad.btnA || pad.btnB || pad.btnX || pad.btnY || pad.dpadUp || pad.dpadDown || pad.dpadLeft ||
-                       pad.dpadRight || pad.btnL1 || pad.btnR1 || pad.btnOptions || pad.btnTouchpad ||
+                       pad.dpadRight || pad.btnR3 || pad.btnL3 || pad.triggerL2 > 0.5f || pad.triggerR2 > 0.5f || pad.btnL1 || pad.btnR1 || pad.btnOptions || pad.btnTouchpad ||
                        std::abs(pad.leftStickX) > 0.5f || std::abs(pad.leftStickY) > 0.5f ||
                        std::abs(pad.rightStickX) > 0.5f || std::abs(pad.rightStickY) > 0.5f;
         bool keyboard = ui::g_keyboardHints;
@@ -1435,7 +1449,7 @@ bool Core::frame() {
         // The controller's glyphs: those of the pad driving the menus (the
         // first connected one, which input::poll() reads), kept while none
         // is connected. The PS5's pads are DualSense: always PlayStation.
-        const input::PadKind kind = input::anyPadCaps().kind;
+        const input::PadKind kind = tcgPad >= 0 ? input::padCaps(tcgPad).kind : input::anyPadCaps().kind;
         const ui::GlyphStyle style = ui::glyphStyleFor(kind);
         if (kind != input::PadKind::None && style != ui::g_glyphStyle) {
             ui::g_glyphStyle = style;
@@ -1557,7 +1571,8 @@ bool Core::frame() {
             if (std::find(swallowedKeys.begin(), swallowedKeys.end(), vk) == swallowedKeys.end()) navKeys.push_back(vk);
         if (shell::caps().window && typing) {
             navKeys.clear();
-        } else if (shell::caps().window) {
+        } else if (shell::caps().window &&
+                   (inGame || (g_ui->screen() != ui::Screen::Home && g_ui->screen() != ui::Screen::Error))) {
             navKeys.erase(std::remove(navKeys.begin(), navKeys.end(), uint8_t{0x2E}), navKeys.end());
         }
         if (g_ui->isLoftInventoryMode()) {
@@ -1568,9 +1583,23 @@ bool Core::frame() {
         escKeyBefore = escKey;
         shiftHeld = std::any_of(navKeys.begin(), navKeys.end(),
                                 [](uint8_t vk) { return vk == 0x10 || vk == 0xA0 || vk == 0xA1; });
+#if defined(__linux__) && !defined(__ANDROID__)
+        auto space = std::find(navKeys.begin(), navKeys.end(), uint8_t{0x20});
+        const bool spaceHeld = space != navKeys.end();
+        if (spaceHeld && !spaceHeldBefore) spaceControlsHand = g_ui->isLoftTcgMode(true);
+        spaceHeldBefore = spaceHeld;
+        if (spaceHeld && spaceControlsHand) {
+            navKeys.erase(space);
+            pad.btnTouchpad = true;
+        }
+#endif
         input::keyboardToPad(navKeys, pad);
+        if (tcgOpen && shiftHeld) pad.btnL3 = true;
     } else {
         escKeyBefore = false;
+#if defined(__linux__) && !defined(__ANDROID__)
+        spaceHeldBefore = false;
+#endif
     }
     kbmConnected = kbm.keyboard || kbm.mouse || g_autoplay.kbHints;
     if (int shown = keyboardIconSlot(); shown != keyboardIconShown) {
@@ -1725,6 +1754,7 @@ bool Core::frame() {
     nav.l3 = pad.btnL3 && !prev.btnL3;
     nav.l2 = pad.triggerL2 > 0.5f && prev.triggerL2 <= 0.5f;
     nav.r2 = pad.triggerR2 > 0.5f && prev.triggerR2 <= 0.5f;
+    nav.viewPressed = pad.btnTouchpad && !prev.btnTouchpad;
     nav.touchpad = pad.btnTouchpad;
     nav.stickX = pad.leftStickX;
     nav.stickY = pad.leftStickY;
@@ -1877,10 +1907,18 @@ bool Core::frame() {
     return true;
 }
 
-bool coreFrame() { return g_core->frame(); }
+bool coreFrame() {
+#ifdef PSBOX_LOFT_ECONOMY_ORIGIN
+    pollLoftPresence();
+#endif
+    return g_core->frame();
+}
 
 void onEnteredBackground() {
     XC_LOGI("lifecycle: onEnteredBackground");
+#ifdef PSBOX_LOFT_ECONOMY_ORIGIN
+    stopLoftPresence();
+#endif
     if (g_ui) g_ui->flushActiveUsage();
     {
         std::lock_guard<std::mutex> lock(g_settingsMutex);
@@ -1907,6 +1945,9 @@ void onEnteredForeground() {
 
 void onSystemPressure(bool terminating) {
     XC_LOGI("lifecycle: onSystemPressure (terminating=%d)", terminating);
+#ifdef PSBOX_LOFT_ECONOMY_ORIGIN
+    stopLoftPresence();
+#endif
     if (g_ui) g_ui->flushActiveUsage();
     {
         std::lock_guard<std::mutex> lock(g_settingsMutex);
@@ -1928,6 +1969,9 @@ void coreShutdown() {
     // _exit() afterwards, so no static destructor races a thread still
     // running.
     XC_LOGI("=== PSBox Cloud Gaming closing ===");
+#ifdef PSBOX_LOFT_ECONOMY_ORIGIN
+    stopLoftPresence();
+#endif
     if (g_ui) g_ui->flushActiveUsage();
     stopWebServer();
     const uint64_t start = platform::nowMs();

@@ -187,6 +187,7 @@ struct LoftWallet {
     std::string gamertag = "Player";
     int gold = 2100;
     int totalPlaySeconds = 0;
+    int activeGoldRemainderSeconds = 0;
     bool roomLightOn = false; // false = Real Dynamic Lighting; true = Full Bright General Light
     std::string p2pRoomCode;
     std::vector<TransactionRecord> transactions;

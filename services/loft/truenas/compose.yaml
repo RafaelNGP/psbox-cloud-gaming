@@ -1,0 +1,31 @@
+services:
+  database-init:
+    image: python:3.13-slim
+    user: "0:0"
+    restart: "no"
+    network_mode: none
+    volumes:
+      - /mnt/NAS/psbox/database:/data
+    command: ["sh", "-ec", "chown 10001:10001 /data && chmod u+rwx /data"]
+  api:
+    depends_on:
+      database-init:
+        condition: service_completed_successfully
+    build:
+      context: /mnt/NAS/psbox/loft
+      dockerfile: truenas/Dockerfile
+    restart: unless-stopped
+    volumes:
+      - /mnt/NAS/psbox/database:/data
+      - /mnt/NAS/psbox/loft/economy.py:/app/economy.py:ro
+      - /mnt/NAS/psbox/loft/catalog.json:/app/catalog.json:ro
+  https:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "192.168.15.29:8443:443"
+    volumes:
+      - /mnt/NAS/psbox/loft/truenas/Caddyfile:/etc/caddy/Caddyfile:ro
+      - /mnt/NAS/psbox/tls:/data

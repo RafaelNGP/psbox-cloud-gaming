@@ -14,6 +14,7 @@
 namespace xc::loft::tcg {
 
 struct TcgCardRenderOptions {
+    int handElementCost = -1, handAnyCost = 0;
     bool foil = false;
     bool fullArt = false;
     bool focused = false;

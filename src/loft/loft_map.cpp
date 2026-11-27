@@ -99,13 +99,20 @@ bool parseNonNegInt(std::string_view sv, int& out) {
 
 } // namespace
 
+// Keep the Linux economy catalog independent from the console release.
+#if defined(__linux__) && !defined(__ANDROID__)
+#define LOFT_PRICE(id, linuxPrice, legacyPrice) linuxPrice
+#else
+#define LOFT_PRICE(id, linuxPrice, legacyPrice) legacyPrice
+#endif
+
 const std::vector<FurnitureSpec>& furnitureCatalog() {
     static const std::vector<FurnitureSpec> kCatalog = {
         FurnitureSpec{
             "tv_wall", "TV 4K OLED",
             "TV OLED ultrafina sem bordas na parede do loft. Interaja para ligar ou desligar.",
             5, 2, PlacementType::Window, false, true, false, false, false, false, 0,
-            Currency::Gold, 420,
+            Currency::Gold, LOFT_PRICE(tv_wall, 840, 420),
             LightEmitterSpec{false, 0, ui::rgba(56, 189, 248, 140)},
             ConsumableSpec{}
         },
@@ -113,7 +120,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "tv_cinema", "TV 4K Cinema",
             "TV 4K widescreen com soundbar integrada. Interaja para ligar ou desligar.",
             5, 2, PlacementType::Window, false, true, false, false, false, false, 0,
-            Currency::Gold, 540,
+            Currency::Gold, LOFT_PRICE(tv_cinema, 1440, 540),
             LightEmitterSpec{false, 0, ui::rgba(56, 189, 248, 140)},
             ConsumableSpec{}
         },
@@ -121,7 +128,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "tv_frame", "TV Galeria Frame",
             "TV 4K com moldura chanfrada estilo galeria. Interaja para ligar ou desligar.",
             5, 2, PlacementType::Window, false, true, false, false, false, false, 0,
-            Currency::Gold, 160,
+            Currency::Gold, LOFT_PRICE(tv_frame, 720, 160),
             LightEmitterSpec{false, 0, ui::rgba(56, 189, 248, 140)},
             ConsumableSpec{}
         },
@@ -129,7 +136,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "tv_rack", "Rack da TV",
             "Rack de madeira amplo com 3 apoios superiores para consoles e itens.",
             5, 2, PlacementType::Tall, true, false, false, true, false, false, 0,
-            Currency::Gold, 260,
+            Currency::Gold, LOFT_PRICE(tv_rack, 400, 260),
             LightEmitterSpec{},
             ConsumableSpec{}
         },
@@ -137,7 +144,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "tv_console", "TV & Console",
             "TV 4K conectada ao Xbox Cloud Gaming e console PSBox.",
             5, 2, PlacementType::Tall, true, true, false, false, false, false, 0,
-            Currency::Gold, 600,
+            Currency::Gold, LOFT_PRICE(tv_console, 1200, 600),
             LightEmitterSpec{true, 120, ui::rgba(56, 189, 248, 140)},
             ConsumableSpec{}
         },
@@ -145,7 +152,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "trophy_wall", "Mural de Troféus",
             "Vitrine iluminada de parede para exibir até 6 troféus conquistados.",
             5, 2, PlacementType::Window, false, true, false, false, false, false, 0,
-            Currency::Gold, 500,
+            Currency::Gold, LOFT_PRICE(trophy_wall, 1800, 500),
             LightEmitterSpec{true, 110, ui::rgba(250, 204, 21, 120)},
             ConsumableSpec{}
         },
@@ -153,7 +160,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "arcade_kart", "Fliperama Kart",
             "Cabine arcade retrô de corrida com iluminação neon rosa.",
             2, 2, PlacementType::Tall, true, true, false, false, false, true, 0,
-            Currency::Gold, 220,
+            Currency::Gold, LOFT_PRICE(arcade_kart, 1200, 220),
             LightEmitterSpec{true, 105, ui::rgba(236, 72, 153, 140)},
             ConsumableSpec{}
         },
@@ -161,7 +168,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "fridge", "Frigobar Gamer",
             "Frigobar iluminado com bebidas geladas e espaço no topo para 1 item 1x1.",
             2, 2, PlacementType::Tall, true, true, false, true, false, false, 0,
-            Currency::Gold, 320,
+            Currency::Gold, LOFT_PRICE(fridge, 960, 320),
             LightEmitterSpec{true, 80, ui::rgba(34, 197, 94, 120)},
             ConsumableSpec{}
         },
@@ -169,7 +176,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "fridge_slim", "Frigobar Slim",
             "Frigobar estreito 1x2 com porta de vidro iluminada e espaço no topo para 1 item 1x1.",
             1, 2, PlacementType::Tall, true, true, false, true, false, false, 0,
-            Currency::Gold, 260,
+            Currency::Gold, LOFT_PRICE(fridge_slim, 720, 260),
             LightEmitterSpec{true, 70, ui::rgba(34, 197, 94, 115)},
             ConsumableSpec{}
         },
@@ -177,7 +184,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "bookshelf", "Estante Retrô",
             "Estante de madeira com livros, discos e colecionáveis.",
             2, 2, PlacementType::Tall, true, false, false, false, false, false, 0,
-            Currency::Gold, 280,
+            Currency::Gold, LOFT_PRICE(bookshelf, 360, 280),
             LightEmitterSpec{},
             ConsumableSpec{}
         },
@@ -185,7 +192,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "sofa", "Sofá Azul-Grafite",
             "Sofá moderno de 3 lugares em tecido azul-grafite. Rotacionável em 4 direções.",
             5, 2, PlacementType::Floor, true, true, true, false, false, false, 3,
-            Currency::Gold, 380,
+            Currency::Gold, LOFT_PRICE(sofa, 480, 380),
             LightEmitterSpec{},
             ConsumableSpec{}
         },
@@ -193,7 +200,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "sofa_leather", "Sofá Couro Caramelo",
             "Sofá retrô de 3 lugares em couro caramelo com almofadas. Rotacionável em 4 direções.",
             5, 2, PlacementType::Floor, true, true, true, false, false, false, 3,
-            Currency::Gold, 460,
+            Currency::Gold, LOFT_PRICE(sofa_leather, 720, 460),
             LightEmitterSpec{},
             ConsumableSpec{}
         },
@@ -201,7 +208,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "sofa_cream", "Sofá Creme Linho",
             "Sofá minimalista de 3 lugares em linho creme com base em madeira. Rotacionável em 4 direções.",
             5, 2, PlacementType::Floor, true, true, true, false, false, false, 3,
-            Currency::Gold, 140,
+            Currency::Gold, LOFT_PRICE(sofa_cream, 420, 140),
             LightEmitterSpec{},
             ConsumableSpec{}
         },
@@ -209,7 +216,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "counter", "Mesa de Comidas",
             "Mesa ampla de 4 grids para apoiar comidas, plantas e luminárias.",
             4, 2, PlacementType::Floor, true, false, true, true, false, false, 0,
-            Currency::Gold, 240,
+            Currency::Gold, LOFT_PRICE(counter, 420, 240),
             LightEmitterSpec{},
             ConsumableSpec{}
         },
@@ -217,7 +224,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "table_wood", "Mesa Redonda de Madeira",
             "Mesa redonda 3x2 de madeira maciça estilo loft para decorações 1x1 ou jogos de cartas.",
             3, 2, PlacementType::Floor, true, false, false, true, false, false, 0,
-            Currency::Gold, 260,
+            Currency::Gold, LOFT_PRICE(table_wood, 320, 260),
             LightEmitterSpec{},
             ConsumableSpec{}
         },
@@ -225,7 +232,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "table_casino", "Mesa Redonda Cassino",
             "Mesa redonda 3x2 de mogno com aro dourado e feltro personalizável na cor que quiser.",
             3, 2, PlacementType::Floor, true, false, false, true, false, false, 0,
-            Currency::Gold, 340,
+            Currency::Gold, LOFT_PRICE(table_casino, 600, 340),
             LightEmitterSpec{},
             ConsumableSpec{},
             1, "Feltro", "", ui::rgba(0x10, 0xb9, 0x81), 0
@@ -234,7 +241,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "table_neon", "Mesa Redonda Neon",
             "Mesa redonda gamer 3x2 com material e aro de luz neon personalizáveis.",
             3, 2, PlacementType::Floor, true, false, false, true, false, false, 0,
-            Currency::Gold, 130,
+            Currency::Gold, LOFT_PRICE(table_neon, 720, 130),
             LightEmitterSpec{true, 85, ui::rgba(56, 189, 248, 115)},
             ConsumableSpec{},
             2, "Material", "Luz Neon", ui::rgba(0x28, 0x32, 0x46), ui::rgba(0x06, 0xb6, 0xd4)
@@ -243,7 +250,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "stool_wood", "Banqueta de Madeira",
             "Banqueta redonda 1x1 de madeira com almofada personalizável para mesas redondas.",
             1, 1, PlacementType::Floor, true, true, false, false, false, false, 1,
-            Currency::Gold, 80,
+            Currency::Gold, LOFT_PRICE(stool_wood, 120, 80),
             LightEmitterSpec{},
             ConsumableSpec{},
             1, "Almofada", "", ui::rgba(0xd6, 0xc7, 0xb2), 0
@@ -252,7 +259,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "stool_casino", "Banqueta Clube Veludo",
             "Banqueta 1x1 baixa com aro dourado e estofado de veludo na cor que escolher.",
             1, 1, PlacementType::Floor, true, true, false, false, false, false, 1,
-            Currency::Gold, 110,
+            Currency::Gold, LOFT_PRICE(stool_casino, 200, 110),
             LightEmitterSpec{},
             ConsumableSpec{},
             1, "Estofado", "", ui::rgba(0x10, 0xb9, 0x81), 0
@@ -261,7 +268,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "stool_leather", "Banqueta Cassino Couro",
             "Banqueta 1x1 baixa estofada em couro capitonê com tachas e aro dourados.",
             1, 1, PlacementType::Floor, true, true, false, false, false, false, 1,
-            Currency::Gold, 120,
+            Currency::Gold, LOFT_PRICE(stool_leather, 240, 120),
             LightEmitterSpec{},
             ConsumableSpec{},
             1, "Couro", "", ui::rgba(0x4a, 0x30, 0x22), 0
@@ -270,7 +277,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "stool_classic", "Banqueta Madeira Clássica",
             "Banqueta 1x1 de madeira torneada com apoio circular reforçado.",
             1, 1, PlacementType::Floor, true, true, false, false, false, false, 1,
-            Currency::Gold, 75,
+            Currency::Gold, LOFT_PRICE(stool_classic, 140, 75),
             LightEmitterSpec{},
             ConsumableSpec{},
             1, "Assento", "", ui::rgba(0x6b, 0x47, 0x30), 0
@@ -279,7 +286,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "stool_scandi", "Banqueta Escandinava",
             "Banqueta 1x1 leve de madeira clara com almofada macia personalizável.",
             1, 1, PlacementType::Floor, true, true, false, false, false, false, 1,
-            Currency::Gold, 95,
+            Currency::Gold, LOFT_PRICE(stool_scandi, 180, 95),
             LightEmitterSpec{},
             ConsumableSpec{},
             1, "Almofada", "", ui::rgba(0xd6, 0xc7, 0xb2), 0
@@ -288,7 +295,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "stool_neon", "Banqueta Neon Aro",
             "Banqueta gamer 1x1 com apoio circular, material e aro neon personalizáveis.",
             1, 1, PlacementType::Floor, true, true, false, false, false, false, 1,
-            Currency::Gold, 60,
+            Currency::Gold, LOFT_PRICE(stool_neon, 260, 60),
             LightEmitterSpec{},
             ConsumableSpec{},
             2, "Material", "Luz Neon", ui::rgba(0x28, 0x32, 0x46), ui::rgba(0x06, 0xb6, 0xd4)
@@ -297,7 +304,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "stool_cyber", "Banqueta Cyber Barra",
             "Banqueta gamer 1x1 com barra reta, material e faixa neon personalizáveis.",
             1, 1, PlacementType::Floor, true, true, false, false, false, false, 1,
-            Currency::Gold, 65,
+            Currency::Gold, LOFT_PRICE(stool_cyber, 300, 65),
             LightEmitterSpec{},
             ConsumableSpec{},
             2, "Material", "Luz Neon", ui::rgba(0x28, 0x32, 0x46), ui::rgba(0x8b, 0x5c, 0xf6)
@@ -306,7 +313,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "chair_cafe", "Cadeira Café c/ Encosto",
             "Cadeira 1x1 girável em 4 direções com encosto de ripas e almofada personalizável.",
             1, 1, PlacementType::Floor, true, true, true, false, false, false, 1,
-            Currency::Gold, 130,
+            Currency::Gold, LOFT_PRICE(chair_cafe, 160, 130),
             LightEmitterSpec{},
             ConsumableSpec{},
             1, "Almofada", "", ui::rgba(0xd6, 0xc7, 0xb2), 0
@@ -315,7 +322,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "chair_lounge", "Cadeira Lounge Veludo",
             "Cadeira 1x1 girável em 4 direções com encosto e assento de veludo personalizáveis.",
             1, 1, PlacementType::Floor, true, true, true, false, false, false, 1,
-            Currency::Gold, 160,
+            Currency::Gold, LOFT_PRICE(chair_lounge, 240, 160),
             LightEmitterSpec{},
             ConsumableSpec{},
             1, "Veludo", "", ui::rgba(0xdc, 0x26, 0x26), 0
@@ -324,7 +331,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "chair_gamer", "Cadeira Gamer Pro",
             "Cadeira gamer 1x1 girável com rodinhas, material e faixas neon personalizáveis.",
             1, 1, PlacementType::Floor, true, true, true, false, false, false, 1,
-            Currency::Gold, 95,
+            Currency::Gold, LOFT_PRICE(chair_gamer, 300, 95),
             LightEmitterSpec{},
             ConsumableSpec{},
             2, "Material", "Detalhe", ui::rgba(0x1e, 0x29, 0x3b), ui::rgba(0x06, 0xb6, 0xd4)
@@ -333,7 +340,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "game_uno", "Jogo de UM",
             "Kit de cartas UM para mesas redondas. Gire para escolher modo Dinâmico ou 1P-4P fixo.",
             3, 2, PlacementType::Floor, false, true, true, false, true, true, 0,
-            Currency::Gold, 180,
+            Currency::Gold, LOFT_PRICE(game_uno, 600, 180),
             LightEmitterSpec{},
             ConsumableSpec{}
         },
@@ -341,7 +348,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "game_poker", "Jogo de Poker",
             "Kit de Texas Hold'em com fichas para mesas redondas. Gire para Dinâmico ou 1P-4P fixo.",
             3, 2, PlacementType::Floor, false, true, true, false, true, true, 0,
-            Currency::Gold, 220,
+            Currency::Gold, LOFT_PRICE(game_poker, 600, 220),
             LightEmitterSpec{},
             ConsumableSpec{}
         },
@@ -349,7 +356,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "game_tcg", "Jogo PSBox TCG",
             "Playmat de duelo TCG para mesas redondas. Gire para Dinâmico/1P/2P em N/S ou L/O.",
             3, 2, PlacementType::Floor, false, true, true, false, true, true, 0,
-            Currency::Gold, 110,
+            Currency::Gold, LOFT_PRICE(game_tcg, 110, 110),
             LightEmitterSpec{},
             ConsumableSpec{}
         },
@@ -357,7 +364,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "table_tcg", "Mesa de TCG",
             "Mesa arcana dedicada ao PSBox TCG com playmat e decks integrados. Interaja para jogar e abrir boosters.",
             3, 2, PlacementType::Floor, true, true, false, false, false, true, 0,
-            Currency::Gold, 280,
+            Currency::Gold, LOFT_PRICE(table_tcg, 960, 280),
             LightEmitterSpec{true, 96, ui::rgba(250, 204, 21, 110)},
             ConsumableSpec{}
         },
@@ -365,7 +372,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "plant", "Planta Monstera",
             "Planta Monstera em vaso terracota para o chão ou sobre mesas.",
             1, 1, PlacementType::Floor, true, false, false, false, true, false, 0,
-            Currency::Gold, 120,
+            Currency::Gold, LOFT_PRICE(plant, 60, 120),
             LightEmitterSpec{},
             ConsumableSpec{}
         },
@@ -373,7 +380,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "plant_snake", "Espada-de-São-Jorge",
             "Planta moderna em vaso de cerâmica branca com suporte de madeira.",
             1, 1, PlacementType::Floor, true, false, false, false, true, false, 0,
-            Currency::Gold, 150,
+            Currency::Gold, LOFT_PRICE(plant_snake, 80, 150),
             LightEmitterSpec{},
             ConsumableSpec{}
         },
@@ -381,7 +388,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "plant_bonsai", "Bonsai Japonês",
             "Miniatura esculpida de bonsai em bandeja cerâmica azul-escura.",
             1, 1, PlacementType::Floor, true, false, false, false, true, false, 0,
-            Currency::Gold, 90,
+            Currency::Gold, LOFT_PRICE(plant_bonsai, 120, 90),
             LightEmitterSpec{},
             ConsumableSpec{}
         },
@@ -389,7 +396,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "lamp", "Luminária Quente",
             "Abajur aconchegante com luz quente para o ambiente.",
             1, 1, PlacementType::Floor, true, false, false, false, true, false, 0,
-            Currency::Gold, 150,
+            Currency::Gold, LOFT_PRICE(lamp, 160, 150),
             LightEmitterSpec{true, 145, ui::rgba(255, 205, 120, 210)},
             ConsumableSpec{}
         },
@@ -397,7 +404,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "lamp_tripod", "Luminária Tripé",
             "Luminária de chão com tripé de madeira e luz quente aconchegante.",
             1, 1, PlacementType::Floor, true, false, false, false, true, false, 0,
-            Currency::Gold, 220,
+            Currency::Gold, LOFT_PRICE(lamp_tripod, 240, 220),
             LightEmitterSpec{true, 155, ui::rgba(255, 200, 125, 215)},
             ConsumableSpec{}
         },
@@ -405,7 +412,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "lamp_neon", "Luminária Neon RGB",
             "Coluna LED RGB com ciclo dinâmico ou cor fixa vibrante. Interaja com [X] para trocar a cor.",
             1, 1, PlacementType::Floor, true, true, false, false, true, false, 0,
-            Currency::Gold, 120,
+            Currency::Gold, LOFT_PRICE(lamp_neon, 300, 120),
             LightEmitterSpec{true, 155, ui::rgba(40, 225, 255, 255)},
             ConsumableSpec{},
             1, "Modo / Cor", "", ui::rgba(40, 225, 255), 0
@@ -414,7 +421,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "mini_console", "Mini Videogame",
             "Console retrô compacto para jogar minigames sobre a mesa.",
             1, 1, PlacementType::Floor, true, true, false, false, true, true, 0,
-            Currency::Gold, 110,
+            Currency::Gold, LOFT_PRICE(mini_console, 600, 110),
             LightEmitterSpec{true, 65, ui::rgba(56, 189, 248, 130)},
             ConsumableSpec{}
         },
@@ -422,7 +429,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "food_pizza", "Pizza Inteira",
             "Pizza quentinha com 6 fatias para compartilhar no loft.",
             1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
-            Currency::Gold, 60,
+            Currency::Gold, LOFT_PRICE(food_pizza, 60, 60),
             LightEmitterSpec{},
             ConsumableSpec{true, 6, "food", ui::rgba(245, 158, 11), "uma fatia de pizza"}
         },
@@ -430,7 +437,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "food_cake", "Bolo Festivo",
             "Bolo confeitado com 5 fatias para celebrar conquistas.",
             1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
-            Currency::Gold, 75,
+            Currency::Gold, LOFT_PRICE(food_cake, 75, 75),
             LightEmitterSpec{},
             ConsumableSpec{true, 5, "food", ui::rgba(244, 114, 182), "um pedaço de bolo"}
         },
@@ -438,7 +445,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "food_choco", "Chocolates",
             "Caixa de chocolates artesanais com 4 porções.",
             1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
-            Currency::Gold, 45,
+            Currency::Gold, LOFT_PRICE(food_choco, 45, 45),
             LightEmitterSpec{},
             ConsumableSpec{true, 4, "food", ui::rgba(120, 53, 15), "um chocolate"}
         },
@@ -446,7 +453,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "food_bread", "Cesta de Pães",
             "Cesta de pães frescos com 4 porções.",
             1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
-            Currency::Gold, 40,
+            Currency::Gold, LOFT_PRICE(food_bread, 40, 40),
             LightEmitterSpec{},
             ConsumableSpec{true, 4, "food", ui::rgba(217, 119, 6), "um pão quentinho"}
         },
@@ -454,7 +461,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "drink_pack", "Pack Bebidas",
             "Pack de refrigerantes gelados com 5 latas.",
             1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
-            Currency::Gold, 50,
+            Currency::Gold, LOFT_PRICE(drink_pack, 50, 50),
             LightEmitterSpec{},
             ConsumableSpec{true, 5, "drink", ui::rgba(56, 189, 248), "um refrigerante"}
         },
@@ -462,7 +469,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "drink_soda_cola", "Pack Refri Cola",
             "Pack com 6 latas de refrigerante cola gelado. Cada uso retira 1 lata do pack.",
             1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
-            Currency::Gold, 50,
+            Currency::Gold, LOFT_PRICE(drink_soda_cola, 50, 50),
             LightEmitterSpec{},
             ConsumableSpec{true, 6, "drink", ui::rgba(220, 38, 38), "um refri cola"}
         },
@@ -470,7 +477,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "drink_soda_orange", "Pack Refri Laranja",
             "Pack com 6 latas de refrigerante sabor laranja. Cada uso retira 1 lata do pack.",
             1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
-            Currency::Gold, 50,
+            Currency::Gold, LOFT_PRICE(drink_soda_orange, 50, 50),
             LightEmitterSpec{},
             ConsumableSpec{true, 6, "drink", ui::rgba(249, 115, 22), "um refri laranja"}
         },
@@ -478,7 +485,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "drink_soda_lime", "Pack Refri Limão",
             "Pack com 6 latas de refrigerante sabor limão. Cada uso retira 1 lata do pack.",
             1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
-            Currency::Gold, 50,
+            Currency::Gold, LOFT_PRICE(drink_soda_lime, 50, 50),
             LightEmitterSpec{},
             ConsumableSpec{true, 6, "drink", ui::rgba(34, 197, 94), "um refri limão"}
         },
@@ -486,7 +493,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "drink_soda_blue", "Pack Refri Cola Azul",
             "Pack com 6 latas de refrigerante cola azul. Cada uso retira 1 lata do pack.",
             1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
-            Currency::Gold, 50,
+            Currency::Gold, LOFT_PRICE(drink_soda_blue, 50, 50),
             LightEmitterSpec{},
             ConsumableSpec{true, 6, "drink", ui::rgba(37, 99, 235), "um refri cola azul"}
         },
@@ -494,7 +501,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "drink_juice_orange", "Pack Suco Laranja",
             "Pack com 6 caixinhas de suco de laranja com canudinho.",
             1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
-            Currency::Gold, 50,
+            Currency::Gold, LOFT_PRICE(drink_juice_orange, 50, 50),
             LightEmitterSpec{},
             ConsumableSpec{true, 6, "drink", ui::rgba(245, 158, 11), "um suco de laranja"}
         },
@@ -502,7 +509,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "drink_juice_grape", "Pack Suco Uva",
             "Pack com 6 caixinhas de suco de uva com canudinho.",
             1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
-            Currency::Gold, 50,
+            Currency::Gold, LOFT_PRICE(drink_juice_grape, 50, 50),
             LightEmitterSpec{},
             ConsumableSpec{true, 6, "drink", ui::rgba(147, 51, 234), "um suco de uva"}
         },
@@ -510,7 +517,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "drink_juice_strawberry", "Pack Suco Morango",
             "Pack com 6 caixinhas de suco de morango com canudinho.",
             1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
-            Currency::Gold, 50,
+            Currency::Gold, LOFT_PRICE(drink_juice_strawberry, 50, 50),
             LightEmitterSpec{},
             ConsumableSpec{true, 6, "drink", ui::rgba(244, 63, 94), "um suco de morango"}
         },
@@ -518,7 +525,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "drink_juice_tropical", "Pack Suco Tropical",
             "Pack com 6 caixinhas de suco tropical com canudinho.",
             1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
-            Currency::Gold, 50,
+            Currency::Gold, LOFT_PRICE(drink_juice_tropical, 50, 50),
             LightEmitterSpec{},
             ConsumableSpec{true, 6, "drink", ui::rgba(250, 204, 21), "um suco tropical"}
         },
@@ -526,7 +533,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "drink_energy_neon", "Pack Energético Neon",
             "Pack com 6 latas de energético neon. Cada uso retira 1 lata do pack.",
             1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
-            Currency::Gold, 50,
+            Currency::Gold, LOFT_PRICE(drink_energy_neon, 50, 50),
             LightEmitterSpec{},
             ConsumableSpec{true, 6, "drink", ui::rgba(74, 222, 128), "um energético neon"}
         },
@@ -534,7 +541,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "drink_energy_silver", "Pack Energético Prata",
             "Pack com 6 latas de energético prata. Cada uso retira 1 lata do pack.",
             1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
-            Currency::Gold, 50,
+            Currency::Gold, LOFT_PRICE(drink_energy_silver, 50, 50),
             LightEmitterSpec{},
             ConsumableSpec{true, 6, "drink", ui::rgba(56, 189, 248), "um energético prata"}
         },
@@ -542,7 +549,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "drink_energy_volt", "Pack Energético Volt",
             "Pack com 6 latas de energético volt. Cada uso retira 1 lata do pack.",
             1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
-            Currency::Gold, 50,
+            Currency::Gold, LOFT_PRICE(drink_energy_volt, 50, 50),
             LightEmitterSpec{},
             ConsumableSpec{true, 6, "drink", ui::rgba(99, 102, 241), "um energético volt"}
         },
@@ -550,7 +557,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "drink_energy_blaze", "Pack Energético Blaze",
             "Pack com 6 latas de energético blaze. Cada uso retira 1 lata do pack.",
             1, 1, PlacementType::Floor, false, true, false, false, true, false, 0,
-            Currency::Gold, 50,
+            Currency::Gold, LOFT_PRICE(drink_energy_blaze, 50, 50),
             LightEmitterSpec{},
             ConsumableSpec{true, 6, "drink", ui::rgba(239, 68, 68), "um energético blaze"}
         },
@@ -558,7 +565,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "rug_blue", "Tapete Lounge Azul",
             "Tapete amplo (8x5 grids, giratório e sobreponível) com cores personalizáveis.",
             8, 5, PlacementType::Rug, false, false, true, false, false, false, 0,
-            Currency::Gold, 220,
+            Currency::Gold, LOFT_PRICE(rug_blue, 100, 220),
             LightEmitterSpec{},
             ConsumableSpec{},
             1, "Tecido", "", ui::rgba(0x2b, 0x4c, 0x7e), 0
@@ -567,7 +574,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "rug_emerald", "Tapete Neon Luxo",
             "Tapete premium (5x4 grids, giratório e sobreponível) com cores personalizáveis.",
             5, 4, PlacementType::Rug, false, false, true, false, false, false, 0,
-            Currency::Gold, 110,
+            Currency::Gold, LOFT_PRICE(rug_emerald, 1440, 110),
             LightEmitterSpec{},
             ConsumableSpec{},
             1, "Tecido", "", ui::rgba(0x10, 0xb9, 0x81), 0
@@ -576,7 +583,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "window_city", "Janela Skyline",
             "Janela panorâmica com vista noturna da cidade. Interaja para abrir ou fechar cortina/persiana.",
             3, 2, PlacementType::Window, false, true, false, false, false, false, 0,
-            Currency::Gold, 300,
+            Currency::Gold, LOFT_PRICE(window_city, 780, 300),
             LightEmitterSpec{true, 105, ui::rgba(125, 211, 252, 110)},
             ConsumableSpec{}
         },
@@ -584,7 +591,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "window_rain", "Janela Chuva Lo-Fi",
             "Janela aconchegante com chuva suave e brilho violeta. Interaja para abrir ou fechar cortina/persiana.",
             3, 2, PlacementType::Window, false, true, false, false, false, false, 0,
-            Currency::Gold, 140,
+            Currency::Gold, LOFT_PRICE(window_rain, 840, 140),
             LightEmitterSpec{true, 110, ui::rgba(167, 139, 250, 115)},
             ConsumableSpec{}
         },
@@ -592,13 +599,15 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             "neon_sign", "Placa Neon PSBox",
             "Letreiro neon decorativo PSBox para a parede do fundo.",
             3, 2, PlacementType::Window, false, false, false, false, false, false, 0,
-            Currency::Gold, 130,
+            Currency::Gold, LOFT_PRICE(neon_sign, 120, 130),
             LightEmitterSpec{true, 115, ui::rgba(74, 222, 128, 145)},
             ConsumableSpec{}
         }
     };
     return kCatalog;
 }
+
+#undef LOFT_PRICE
 
 const FurnitureSpec* findFurnitureSpec(const std::string& id) {
     for (const auto& spec : furnitureCatalog()) {
@@ -1324,13 +1333,29 @@ void LoftMap::rebuildColliders() {
     }
 }
 
+bool LoftMap::overlapsSouthEntrance(int tx, int ty, int w, int h) const {
+    const int center = width_ / 2;
+    return tx <= center + 1 && tx + w > center - 1 && ty + h > height_ - 2;
+}
+
+bool LoftMap::clearSouthEntrance() {
+    std::vector<std::string> obstructing;
+    for (const auto& item : placedItems_) {
+        const auto [w, h] = rotatedItemDims(item.catalogId, item.rot);
+        if (!item.onSurface && overlapsSouthEntrance(item.tx, item.ty, w, h))
+            obstructing.push_back(item.uid);
+    }
+    for (const auto& uid : obstructing) removePlacedToInventory(uid);
+    return !obstructing.empty();
+}
+
 PlacementResult LoftMap::canPlaceItem(const std::string& catalogId, int tx, int ty, int rot,
                                       float avatarWorldX, float avatarWorldY) const {
     const FurnitureSpec* spec = findFurnitureSpec(catalogId);
     if (!spec) return {};
 
     auto [iw, ih] = rotatedItemDims(catalogId, rot);
-    if (iw <= 0 || ih <= 0) return {};
+    if (iw <= 0 || ih <= 0 || overlapsSouthEntrance(tx, ty, iw, ih)) return {};
 
     // Horizontal interior room bounds
     if (tx < 1 || tx + iw > width_ - 1) return {};
@@ -1428,13 +1453,10 @@ PlacementResult LoftMap::canPlaceItem(const std::string& catalogId, int tx, int 
     }
 
     // 4. Tall (ty >= 2), Lamps (ty >= 2 near baseboard) and Floor (ty >= 3) placement on the room grid
-    // Floor items may tuck 1 row behind the front cutaway wall (ty + ih == height_), except across doorway tx=11..13
+    // Floor items may tuck one row behind the front cutaway wall.
     const int minTy = (spec->placement == PlacementType::Tall || isLampId(catalogId)) ? 2 : 3;
     const int maxEndY = (spec->placement == PlacementType::Floor) ? height_ : (height_ - 1);
     if (ty < minTy || ty + ih > maxEndY) return {};
-    if (ty + ih == height_ && width_ >= 15 && tx < 14 && (tx + iw) > 11) {
-        return {}; // Keep front exit doorway (tx=11..13) unobstructed
-    }
 
     for (const auto& existing : placedItems_) {
         if (existing.onSurface) continue;
@@ -1865,13 +1887,17 @@ bool LoftMap::applyGoldDelta(int delta, const std::string& description) {
 }
 
 bool LoftMap::recordActiveUsageSeconds(int seconds, const std::string& activityName, int* outGoldEarned) {
+    return recordActiveUsageSeconds(seconds, seconds, activityName, outGoldEarned);
+}
+
+bool LoftMap::recordActiveUsageSeconds(int seconds, int goldEligibleSeconds, const std::string& activityName, int* outGoldEarned) {
     if (outGoldEarned) *outGoldEarned = 0;
-    if (seconds <= 0) return false;
-    const int prevMinutes = wallet_.totalPlaySeconds / 60;
+    if (seconds < 0 || goldEligibleSeconds < 0) return false;
     const int64_t nextSec = static_cast<int64_t>(wallet_.totalPlaySeconds) + static_cast<int64_t>(seconds);
     wallet_.totalPlaySeconds = static_cast<int>(std::min<int64_t>(nextSec, std::numeric_limits<int>::max()));
-    const int newMinutes = wallet_.totalPlaySeconds / 60;
-    const int earnedMinutes = newMinutes - prevMinutes;
+    const int64_t eligible = static_cast<int64_t>(wallet_.activeGoldRemainderSeconds) + goldEligibleSeconds;
+    wallet_.activeGoldRemainderSeconds = static_cast<int>(eligible % 60);
+    const int earnedMinutes = static_cast<int>(eligible / 60);
     if (earnedMinutes <= 0) return false;
 
     const int64_t earnedGold64 = static_cast<int64_t>(earnedMinutes) * static_cast<int64_t>(kGoldPerMinute);
@@ -2177,6 +2203,9 @@ bool LoftMap::loadFromJson(const std::string& jsonString) {
         }
 
         next.wallet_.totalPlaySeconds = std::max(0, static_cast<int>(w["totalPlaySeconds"].asInt(0)));
+        const int legacyRemainder = next.wallet_.totalPlaySeconds % 60;
+        next.wallet_.activeGoldRemainderSeconds = static_cast<int>(
+            std::clamp<int64_t>(w["activeGoldRemainderSeconds"].asInt(legacyRemainder), 0, 59));
         next.wallet_.roomLightOn = w["roomLightOn"].asBool(false);
         next.wallet_.p2pRoomCode = w["p2pRoomCode"].str();
         next.wallet_.transactions.clear();
@@ -2203,30 +2232,7 @@ bool LoftMap::loadFromJson(const std::string& jsonString) {
         next.roomStyle_.curtainColor = readColor(rs["curtainColor"], next.roomStyle_.curtainColor);
     }
 
-    if (root["avatarConfig"].isObject()) {
-        const auto& ac = root["avatarConfig"];
-        next.avatarConfig_.bodyType = ac["bodyType"].str(next.avatarConfig_.bodyType);
-        next.avatarConfig_.skinColor = readColor(ac["skinColor"], next.avatarConfig_.skinColor);
-        next.avatarConfig_.hairStyle = ac["hairStyle"].str(next.avatarConfig_.hairStyle);
-        next.avatarConfig_.hairColor = readColor(ac["hairColor"], next.avatarConfig_.hairColor);
-        next.avatarConfig_.eyeStyle = ac["eyeStyle"].str(next.avatarConfig_.eyeStyle);
-        next.avatarConfig_.eyeColor = readColor(ac["eyeColor"], next.avatarConfig_.eyeColor);
-        next.avatarConfig_.mouthStyle = ac["mouthStyle"].str(next.avatarConfig_.mouthStyle);
-        next.avatarConfig_.outfitStyle = ac["outfitStyle"].str(next.avatarConfig_.outfitStyle);
-        next.avatarConfig_.outfitColor = readColor(ac["outfitColor"], next.avatarConfig_.outfitColor);
-        next.avatarConfig_.pantsStyle = ac["pantsStyle"].str(next.avatarConfig_.pantsStyle);
-        next.avatarConfig_.pantsColor = readColor(ac["pantsColor"], next.avatarConfig_.pantsColor);
-        next.avatarConfig_.shoeStyle = ac["shoeStyle"].str(next.avatarConfig_.shoeStyle);
-        next.avatarConfig_.shoeColor = readColor(ac["shoeColor"], next.avatarConfig_.shoeColor);
-        next.avatarConfig_.accessoryStyle = ac["accessoryStyle"].str(next.avatarConfig_.accessoryStyle);
-        next.avatarConfig_.accessoryColor = readColor(ac["accessoryColor"], next.avatarConfig_.accessoryColor);
-        if (next.avatarConfig_.eyeStyle == "glasses") {
-            next.avatarConfig_.eyeStyle = "classic";
-            if (next.avatarConfig_.accessoryStyle.empty() || next.avatarConfig_.accessoryStyle == "none") {
-                next.avatarConfig_.accessoryStyle = "glasses";
-            }
-        }
-    }
+    next.applyAvatarJson(root["avatarConfig"]);
 
     if (root["kartStyle"].isObject()) {
         const auto& ks = root["kartStyle"];
@@ -2380,6 +2386,51 @@ bool LoftMap::loadFromJson(const std::string& jsonString) {
     return true;
 }
 
+void LoftMap::applyAvatarJson(const json::Value& ac) {
+    if (!ac.isObject()) return;
+    avatarConfig_.bodyType = ac["bodyType"].str(avatarConfig_.bodyType);
+    avatarConfig_.skinColor = readColor(ac["skinColor"], avatarConfig_.skinColor);
+    avatarConfig_.hairStyle = ac["hairStyle"].str(avatarConfig_.hairStyle);
+    avatarConfig_.hairColor = readColor(ac["hairColor"], avatarConfig_.hairColor);
+    avatarConfig_.eyeStyle = ac["eyeStyle"].str(avatarConfig_.eyeStyle);
+    avatarConfig_.eyeColor = readColor(ac["eyeColor"], avatarConfig_.eyeColor);
+    avatarConfig_.mouthStyle = ac["mouthStyle"].str(avatarConfig_.mouthStyle);
+    avatarConfig_.outfitStyle = ac["outfitStyle"].str(avatarConfig_.outfitStyle);
+    avatarConfig_.outfitColor = readColor(ac["outfitColor"], avatarConfig_.outfitColor);
+    avatarConfig_.pantsStyle = ac["pantsStyle"].str(avatarConfig_.pantsStyle);
+    avatarConfig_.pantsColor = readColor(ac["pantsColor"], avatarConfig_.pantsColor);
+    avatarConfig_.shoeStyle = ac["shoeStyle"].str(avatarConfig_.shoeStyle);
+    avatarConfig_.shoeColor = readColor(ac["shoeColor"], avatarConfig_.shoeColor);
+    avatarConfig_.accessoryStyle = ac["accessoryStyle"].str(avatarConfig_.accessoryStyle);
+    avatarConfig_.accessoryColor = readColor(ac["accessoryColor"], avatarConfig_.accessoryColor);
+    if (avatarConfig_.eyeStyle == "glasses") {
+        avatarConfig_.eyeStyle = "classic";
+        if (avatarConfig_.accessoryStyle.empty() || avatarConfig_.accessoryStyle == "none") {
+            avatarConfig_.accessoryStyle = "glasses";
+        }
+    }
+}
+
+json::Value LoftMap::avatarJson() const {
+    json::Value acVal = json::Value::object();
+    acVal.set("bodyType", avatarConfig_.bodyType);
+    acVal.set("skinColor", static_cast<int64_t>(avatarConfig_.skinColor));
+    acVal.set("hairStyle", avatarConfig_.hairStyle);
+    acVal.set("hairColor", static_cast<int64_t>(avatarConfig_.hairColor));
+    acVal.set("eyeStyle", avatarConfig_.eyeStyle);
+    acVal.set("eyeColor", static_cast<int64_t>(avatarConfig_.eyeColor));
+    acVal.set("mouthStyle", avatarConfig_.mouthStyle);
+    acVal.set("outfitStyle", avatarConfig_.outfitStyle);
+    acVal.set("outfitColor", static_cast<int64_t>(avatarConfig_.outfitColor));
+    acVal.set("pantsStyle", avatarConfig_.pantsStyle);
+    acVal.set("pantsColor", static_cast<int64_t>(avatarConfig_.pantsColor));
+    acVal.set("shoeStyle", avatarConfig_.shoeStyle);
+    acVal.set("shoeColor", static_cast<int64_t>(avatarConfig_.shoeColor));
+    acVal.set("accessoryStyle", avatarConfig_.accessoryStyle);
+    acVal.set("accessoryColor", static_cast<int64_t>(avatarConfig_.accessoryColor));
+    return acVal;
+}
+
 std::string LoftMap::saveToJson() const {
     json::Value root = json::Value::object();
     root.set("width", width_);
@@ -2392,6 +2443,7 @@ std::string LoftMap::saveToJson() const {
     walletVal.set("gamertag", wallet_.gamertag);
     walletVal.set("gold", wallet_.gold);
     walletVal.set("totalPlaySeconds", wallet_.totalPlaySeconds);
+    walletVal.set("activeGoldRemainderSeconds", wallet_.activeGoldRemainderSeconds);
     walletVal.set("roomLightOn", wallet_.roomLightOn);
     walletVal.set("p2pRoomCode", wallet_.p2pRoomCode);
 
@@ -2416,23 +2468,7 @@ std::string LoftMap::saveToJson() const {
     rsVal.set("curtainColor", static_cast<int64_t>(roomStyle_.curtainColor));
     root.set("roomStyle", std::move(rsVal));
 
-    json::Value acVal = json::Value::object();
-    acVal.set("bodyType", avatarConfig_.bodyType);
-    acVal.set("skinColor", static_cast<int64_t>(avatarConfig_.skinColor));
-    acVal.set("hairStyle", avatarConfig_.hairStyle);
-    acVal.set("hairColor", static_cast<int64_t>(avatarConfig_.hairColor));
-    acVal.set("eyeStyle", avatarConfig_.eyeStyle);
-    acVal.set("eyeColor", static_cast<int64_t>(avatarConfig_.eyeColor));
-    acVal.set("mouthStyle", avatarConfig_.mouthStyle);
-    acVal.set("outfitStyle", avatarConfig_.outfitStyle);
-    acVal.set("outfitColor", static_cast<int64_t>(avatarConfig_.outfitColor));
-    acVal.set("pantsStyle", avatarConfig_.pantsStyle);
-    acVal.set("pantsColor", static_cast<int64_t>(avatarConfig_.pantsColor));
-    acVal.set("shoeStyle", avatarConfig_.shoeStyle);
-    acVal.set("shoeColor", static_cast<int64_t>(avatarConfig_.shoeColor));
-    acVal.set("accessoryStyle", avatarConfig_.accessoryStyle);
-    acVal.set("accessoryColor", static_cast<int64_t>(avatarConfig_.accessoryColor));
-    root.set("avatarConfig", std::move(acVal));
+    root.set("avatarConfig", avatarJson());
 
     json::Value ksVal = json::Value::object();
     ksVal.set("primaryColor", static_cast<int64_t>(kartStyle_.primaryColor));

@@ -166,8 +166,16 @@ bool AppUi::reportOpen() const {
     return reportOpen_;
 }
 
-void AppUi::setProfile(const std::string& gamertag, const std::string& gamerpicUrl, const std::string& gamerscore) {
+void AppUi::setProfile(const std::string& gamertag, const std::string& gamerpicUrl, const std::string& gamerscore,
+                       const std::string& xuid) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (loftXuid_ != xuid) {
+        if (loft_ && loft_->isOpened()) closeLoftLocked();
+        loftXuid_ = xuid;
+        loftSnapshot_ = {};
+        loftWriter_ = {};
+        resetLoftUsageLocked();
+    }
     gamertag_ = gamertag;
     gamerpicUrl_ = gamerpicUrl;
     gamerscore_ = gamerscore;
@@ -1035,6 +1043,8 @@ void AppUi::openLoft(const std::string& profilePath) {
 std::string AppUi::resolvedLoftProfilePathLocked() const {
     if (!loftProfilePathOverride_.empty()) return loftProfilePathOverride_;
     if (platform::dataDir().empty()) return "";
+    if (onlineLoft_ && !loftXuid_.empty())
+        return platform::dataDir() + "/loft_profiles/" + loftXuid_ + ".json";
     return platform::dataDir() + "/loft_profile.json";
 }
 
@@ -1076,20 +1086,27 @@ bool AppUi::isActiveUsageScreen(Screen s) {
 }
 
 int AppUi::recordActiveUsageMsLocked(uint64_t elapsedMs) {
-    activeAccumMs_ += elapsedMs;
-    const uint64_t sec64 = activeAccumMs_ / 1000;
-    activeAccumMs_ %= 1000;
-    if (sec64 == 0) return 0;
+    const bool inKart = screen_ == Screen::Loft && loft_ && loft_->mode() == xc::loft::LoftScreen::Mode::KartGame;
+    // Keep fractional seconds separate so switching modes cannot turn kart time into Gold.
+    auto accumulateSeconds = [](uint64_t& remainderMs, uint64_t deltaMs) {
+        remainderMs += deltaMs % 1000;
+        const uint64_t seconds = deltaMs / 1000 + remainderMs / 1000;
+        remainderMs %= 1000;
+        return static_cast<int>(std::min<uint64_t>(seconds, std::numeric_limits<int>::max()));
+    };
+    const int wholeSec = accumulateSeconds(activeAccumMs_, elapsedMs);
+    const int eligibleSec = (onlineLoft_ || inKart) ? 0 : accumulateSeconds(goldEligibleAccumMs_, elapsedMs);
+    if (wholeSec == 0 && eligibleSec == 0) return 0;
 
-    const int wholeSec = static_cast<int>(std::min<uint64_t>(sec64, static_cast<uint64_t>(std::numeric_limits<int>::max())));
     const std::string label = activeUsageLabelLocked();
 
     if (loft_ && loft_->isOpened()) {
         int earnedGold = 0;
-        loft_->map().recordActiveUsageSeconds(wholeSec, label, &earnedGold);
+        loft_->map().recordActiveUsageSeconds(wholeSec, eligibleSec, label, &earnedGold);
         if (earnedGold > 0) {
             loft_->saveProfile();
             activeBasePlaySeconds_ = loft_->map().wallet().totalPlaySeconds;
+            activeBaseGoldRemainder_ = loft_->map().wallet().activeGoldRemainderSeconds;
             activeProfileBaseLoaded_ = true;
             dirty_ = true;
         }
@@ -1097,30 +1114,33 @@ int AppUi::recordActiveUsageMsLocked(uint64_t elapsedMs) {
     }
 
     const std::string path = resolvedLoftProfilePathLocked();
-    pendingActiveSeconds_ += wholeSec;
+    pendingActiveSeconds_ += std::min(wholeSec, std::numeric_limits<int>::max() - pendingActiveSeconds_);
+    pendingGoldEligibleSeconds_ += std::min(eligibleSec, std::numeric_limits<int>::max() - pendingGoldEligibleSeconds_);
     pendingActivityLabel_ = label;
     if (path.empty()) return 0;
 
     if (!activeProfileBaseLoaded_) {
         xc::loft::LoftMap probe;
-        activeBasePlaySeconds_ = probe.loadFromFile(path) ? probe.wallet().totalPlaySeconds : 0;
+        probe.loadFromFile(path);
+        activeBasePlaySeconds_ = probe.wallet().totalPlaySeconds;
+        activeBaseGoldRemainder_ = probe.wallet().activeGoldRemainderSeconds;
         activeProfileBaseLoaded_ = true;
     }
 
-    const int prevMin = activeBasePlaySeconds_ / 60;
-    const int nextMin = (activeBasePlaySeconds_ + pendingActiveSeconds_) / 60;
-    if (nextMin > prevMin) {
+    if (pendingGoldEligibleSeconds_ >= 60 - activeBaseGoldRemainder_) {
         xc::loft::LoftMap diskMap;
         if (!diskMap.loadFromFile(path)) {
             diskMap.resetDefault();
             if (!gamertag_.empty()) diskMap.wallet().gamertag = gamertag_;
         }
         int earnedGold = 0;
-        diskMap.recordActiveUsageSeconds(pendingActiveSeconds_, label, &earnedGold);
+        diskMap.recordActiveUsageSeconds(pendingActiveSeconds_, pendingGoldEligibleSeconds_, label, &earnedGold);
         diskMap.saveToFile(path);
         activeBasePlaySeconds_ = diskMap.wallet().totalPlaySeconds;
+        activeBaseGoldRemainder_ = diskMap.wallet().activeGoldRemainderSeconds;
         activeProfileBaseLoaded_ = true;
         pendingActiveSeconds_ = 0;
+        pendingGoldEligibleSeconds_ = 0;
         pendingActivityLabel_.clear();
         if (earnedGold > 0) dirty_ = true;
         return earnedGold;
@@ -1133,10 +1153,11 @@ void AppUi::flushActiveUsageLocked() {
     if (loft_ && loft_->isOpened()) {
         loft_->saveProfile();
         activeBasePlaySeconds_ = loft_->map().wallet().totalPlaySeconds;
+        activeBaseGoldRemainder_ = loft_->map().wallet().activeGoldRemainderSeconds;
         activeProfileBaseLoaded_ = true;
         return;
     }
-    if (pendingActiveSeconds_ <= 0) return;
+    if (pendingActiveSeconds_ == 0 && pendingGoldEligibleSeconds_ == 0) return;
     const std::string path = resolvedLoftProfilePathLocked();
     if (path.empty()) return;
 
@@ -1146,13 +1167,15 @@ void AppUi::flushActiveUsageLocked() {
         if (!gamertag_.empty()) diskMap.wallet().gamertag = gamertag_;
     }
     diskMap.recordActiveUsageSeconds(
-        pendingActiveSeconds_,
+        pendingActiveSeconds_, pendingGoldEligibleSeconds_,
         pendingActivityLabel_.empty() ? std::string("Menus") : pendingActivityLabel_,
         nullptr);
     diskMap.saveToFile(path);
     activeBasePlaySeconds_ = diskMap.wallet().totalPlaySeconds;
+    activeBaseGoldRemainder_ = diskMap.wallet().activeGoldRemainderSeconds;
     activeProfileBaseLoaded_ = true;
     pendingActiveSeconds_ = 0;
+    pendingGoldEligibleSeconds_ = 0;
     pendingActivityLabel_.clear();
 }
 
@@ -1199,11 +1222,18 @@ void AppUi::flushActiveUsage() {
 void AppUi::setLoftProfilePath(const std::string& profilePath) {
     std::lock_guard<std::mutex> lock(mutex_);
     loftProfilePathOverride_ = profilePath;
+    resetLoftUsageLocked();
+}
+
+void AppUi::resetLoftUsageLocked() {
     activeBasePlaySeconds_ = 0;
+    activeBaseGoldRemainder_ = 0;
     activeProfileBaseLoaded_ = false;
     pendingActiveSeconds_ = 0;
+    pendingGoldEligibleSeconds_ = 0;
     pendingActivityLabel_.clear();
     activeAccumMs_ = 0;
+    goldEligibleAccumMs_ = 0;
     activeLastTickMs_ = 0;
 }
 
@@ -1225,11 +1255,47 @@ int AppUi::activeUsageTotalSeconds() const {
             if (probe.loadFromFile(path)) baseSec = probe.wallet().totalPlaySeconds;
         }
     }
-    return baseSec + pendingActiveSeconds_;
+    return baseSec + std::min(pendingActiveSeconds_, std::numeric_limits<int>::max() - baseSec);
+}
+
+void AppUi::bindLoftWriterLocked() {
+    if (!loft_) return;
+    loft_->onlineWriter = [this](json::Value edit) {
+        if (!loftWriter_) return json::Value{};
+        auto reply = loftWriter_(std::move(edit));
+        if (reply.has("revision")) {
+            loftSnapshot_ = reply;
+            dirty_ = true;
+        }
+        return reply;
+    };
+}
+
+void AppUi::setOnlineLoftSnapshot(json::Value snapshot, LoftWriter writer) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!snapshot.isNull() && !loftXuid_.empty() && snapshot["xuid"].str() != loftXuid_) return;
+    if (!snapshot.isNull() && snapshot["xuid"].str() == loftSnapshot_["xuid"].str() &&
+        snapshot["revision"].asInt() < loftSnapshot_["revision"].asInt()) return;
+    loftWriter_ = std::move(writer);
+    bindLoftWriterLocked();
+    onlineLoft_ = true;
+    loftSnapshot_ = std::move(snapshot);
+    if (loft_ && loft_->isOpened()) {
+        bool liveCheckout = false;
+#if defined(__linux__) && !defined(__ANDROID__)
+        liveCheckout = loftSnapshot_["stripeLiveCheckout"].asBool();
+#endif
+        loft_->tcgUi().setSupportCheckoutEnabled(
+            caps_.openUrl && (liveCheckout || loftSnapshot_["stripeTestCheckout"].asBool()),
+            liveCheckout, liveCheckout && loftSnapshot_["stripeLivePilot"].asBool());
+        loft_->applyOnlineSnapshot(loftSnapshot_);
+    }
+    dirty_ = true;
 }
 
 int AppUi::activeUsageGold() const {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (onlineLoft_) return static_cast<int>(loftSnapshot_["gold"].asInt());
     if (loft_ && loft_->isOpened()) {
         return loft_->map().wallet().gold;
     }
@@ -1245,20 +1311,33 @@ void AppUi::openLoftLocked(const std::string& profilePath) {
     leaveLoftIfOpenLocked();
     if (!loft_) loft_ = std::make_unique<xc::loft::LoftScreen>(fonts_);
     const std::string path = !profilePath.empty() ? profilePath : resolvedLoftProfilePathLocked();
-    loft_->open(path, gamertag_.empty() ? std::string("Player") : gamertag_);
-    if (pendingActiveSeconds_ > 0) {
+    loft_->open(path, gamertag_.empty() ? std::string("Player") : gamertag_, onlineLoft_);
+    if (onlineLoft_) {
+        bindLoftWriterLocked();
+        bool liveCheckout = false;
+#if defined(__linux__) && !defined(__ANDROID__)
+        liveCheckout = loftSnapshot_["stripeLiveCheckout"].asBool();
+#endif
+        loft_->tcgUi().setSupportCheckoutEnabled(
+            caps_.openUrl && (liveCheckout || loftSnapshot_["stripeTestCheckout"].asBool()),
+            liveCheckout, liveCheckout && loftSnapshot_["stripeLivePilot"].asBool());
+        loft_->applyOnlineSnapshot(loftSnapshot_);
+    }
+    if (pendingActiveSeconds_ > 0 || pendingGoldEligibleSeconds_ > 0) {
         int earned = 0;
         loft_->map().recordActiveUsageSeconds(
-            pendingActiveSeconds_,
+            pendingActiveSeconds_, pendingGoldEligibleSeconds_,
             pendingActivityLabel_.empty() ? std::string("Menus") : pendingActivityLabel_,
             &earned);
         pendingActiveSeconds_ = 0;
+        pendingGoldEligibleSeconds_ = 0;
         pendingActivityLabel_.clear();
         if (earned > 0) {
             loft_->saveProfile();
         }
     }
     activeBasePlaySeconds_ = loft_->map().wallet().totalPlaySeconds;
+    activeBaseGoldRemainder_ = loft_->map().wallet().activeGoldRemainderSeconds;
     activeProfileBaseLoaded_ = true;
     searching_ = false;
     searchOnKeys_ = false;
@@ -1272,8 +1351,10 @@ void AppUi::leaveLoftIfOpenLocked() {
         loft_->saveProfile();
         loft_->close();
         activeBasePlaySeconds_ = loft_->map().wallet().totalPlaySeconds;
+        activeBaseGoldRemainder_ = loft_->map().wallet().activeGoldRemainderSeconds;
         activeProfileBaseLoaded_ = true;
         pendingActiveSeconds_ = 0;
+        pendingGoldEligibleSeconds_ = 0;
         pendingActivityLabel_.clear();
     }
 }
@@ -1305,6 +1386,12 @@ bool AppUi::isLoftInventoryMode() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return screen_ == Screen::Loft && loft_ && loft_->isOpened() &&
            loft_->isInventoryWalkActive();
+}
+
+bool AppUi::isLoftTcgMode(bool duelOnly) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return screen_ == Screen::Loft && loft_ && loft_->mode() == xc::loft::LoftScreen::Mode::TcgGame &&
+           (!duelOnly || loft_->tcgUi().screen() == xc::loft::tcg::TcgScreen::DuelArena);
 }
 
 bool AppUi::isLoftKartMode() const {

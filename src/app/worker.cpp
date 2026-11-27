@@ -292,7 +292,7 @@ void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
     if (g_ui->screen() == ui::Screen::SignIn) {
         g_ui->showSplash(ui::tr(ui::Str::LoadingGames));
     }
-    g_ui->setProfile(am.profile().gamertag, am.profile().gamerpicUrl, am.profile().gamerscore);
+    g_ui->setProfile(am.profile().gamertag, am.profile().gamerpicUrl, am.profile().gamerscore, am.profile().xuid);
     g_subscription = am.profile().subscription;
     if (!g_subscription.empty()) g_ui->setSubscription(g_subscription);
     s_playtimeRemainingSeconds = am.profile().playtimeRemainingSeconds;

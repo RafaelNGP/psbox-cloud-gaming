@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "util/json.h"
+
 #include <array>
 #include <map>
 #include <set>
@@ -115,6 +117,8 @@ public:
                                  float avatarWorldX = -1000.0f, float avatarWorldY = -1000.0f) const;
     bool placeFromInventory(const std::string& catalogId, int tx, int ty, int rot,
                             float avatarWorldX = -1000.0f, float avatarWorldY = -1000.0f);
+    bool clearSouthEntrance();
+    bool overlapsSouthEntrance(int tx, int ty, int w, int h) const;
     bool removePlacedToInventory(const std::string& uid);
     const PlacedItem* findNearbyItem(float probeWorldX, float probeWorldY, bool onlyInteractive) const;
     PlacedItem* findPlacedByUid(const std::string& uid);
@@ -146,6 +150,7 @@ public:
     bool awardMinigameWinGold(int amount, const std::string& gameName = "Minigame");
     bool applyGoldDelta(int delta, const std::string& description);
     bool recordActiveUsageSeconds(int seconds, const std::string& activityName = "PSBox", int* outGoldEarned = nullptr);
+    bool recordActiveUsageSeconds(int seconds, int goldEligibleSeconds, const std::string& activityName, int* outGoldEarned);
     bool addActiveUsageMinutes(int minutes, const std::string& activityName = "PSBox", int* outGoldEarned = nullptr);
 
     // Draft cart computation for Design & Avatar editors
@@ -160,6 +165,8 @@ public:
     RoomStyle& roomStyle() { return roomStyle_; }
     const RoomStyle& roomStyle() const { return roomStyle_; }
 
+    json::Value avatarJson() const;
+    void applyAvatarJson(const json::Value& value);
     AvatarConfig& avatarConfig() { return avatarConfig_; }
     const AvatarConfig& avatarConfig() const { return avatarConfig_; }
 

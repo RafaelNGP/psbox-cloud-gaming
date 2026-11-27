@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
 
+#include "loft/minigames/tcg/tcg_text.h"
+#include "ui/input_mode.h"
+#include "ui/pad_glyphs.h"
 #include "loft/minigames/tcg/tcg_ui.h"
 
 #include <algorithm>
@@ -16,6 +19,8 @@
 
 #include "loft/minigames/tcg/tcg_card_renderer.h"
 #include "ui/image_cache.h"
+#include "ui/app_ui_internal.h"
+#include "ui/strings.h"
 #include "util/fs.h"
 
 namespace xc::loft::tcg {
@@ -23,8 +28,16 @@ namespace {
 
 constexpr int kW = 1920;
 constexpr int kH = 1080;
-constexpr int kLobbyCarouselSlides = 1;
-constexpr float kCarouselAutoAdvanceSec = 5.5f;
+constexpr int kLobbyCarouselSlides = 2;
+constexpr std::array<int, 3> kSupportSteps{100, 1000, 10000};
+constexpr ui::Rect kSupportMinus{640, 510, 100, 56};
+constexpr ui::Rect kSupportPlus{1180, 510, 100, 56};
+constexpr ui::Rect kSupportStep{840, 585, 240, 46};
+constexpr ui::Rect kSupportConfirm{970, 660, 310, 56};
+constexpr ui::Rect kSupportCancel{640, 660, 310, 56};
+
+constexpr float kCarouselAutoAdvanceSec = 5.0f;
+constexpr float kCarouselSlideSec = 0.45f;
 constexpr float kBoosterShakeSec = 0.40f;
 constexpr float kBoosterOpenSec = 0.55f;
 constexpr float kBoosterDealSec = 0.65f;
@@ -166,7 +179,7 @@ void drawButton(ui::Canvas& c, const ui::Fonts& fonts, ui::Rect r, const std::st
 }
 
 void drawGoldPill(ui::Canvas& c, const ui::Fonts& fonts, int rightX, int cy, int gold) {
-    const std::string txt = fmtDots(gold) + " Gold";
+    const std::string txt = fmtDots(gold) + tcgText(" Gold");
     const int px = 19;
     const int w = fonts.bold.measure(txt, px) + 42;
     const ui::Rect r{rightX - w, cy - 21, w, 42};
@@ -227,32 +240,48 @@ void drawMysteryAlbumSlot(ui::Canvas& c, const ui::Fonts& fonts, ui::Rect r,
 
 // Shared Home Lobby Geometry (Top bar removed — full vertical canvas utilization!)
 struct LobbyLayout {
-    ui::Rect carousel{56, 62, 1808, 412};
-    ui::Rect leftArrow{0, 0, 0, 0};
-    ui::Rect rightArrow{0, 0, 0, 0};
+    std::array<float, 3> expansion{1, 0, 0};
     ui::Rect unavailCloseBtn{kW / 2 - 140, 648, 280, 54};
-
-    ui::Rect dotRect(int /*idx*/) const {
-        return {0, 0, 0, 0};
+    ui::Rect carousel{32, 16, 1856, 420};
+    ui::Rect actionCardRect(int i) const {
+        if (i == 6) return {1580, 1020, 308, 48};
+        if (i >= 3) return {32 + (i - 3) * 624, 835, 608, 175};
+        int x = 32;
+        for (int j = 0; j < i; ++j)
+            x += 456 + static_cast<int>(std::round(456 * expansion[j])) + 16;
+        const int extra = static_cast<int>(std::round(54 * expansion[i]));
+        return {x, 475 - extra / 2, 456 + static_cast<int>(std::round(456 * expansion[i])), 318 + extra};
     }
-
-    ui::Rect actionCardRect(int idx) const {
-        switch (idx) {
-            case 0: return {56, 498, 680, 250};   // Duelo contra IA
-            case 1: return {760, 498, 540, 250};  // Duelo Local
-            case 2: return {1324, 498, 540, 250}; // Duelo Online
-            case 3: return {56, 772, 480, 232};   // Loja de Boosters
-            case 4: return {560, 772, 440, 232};  // Deck Builder
-            case 5: return {1024, 772, 440, 232}; // Álbum
-            case 6: return {1488, 772, 376, 232}; // Sair do Loft
-            default: return {56, 498, 680, 250};
-        }
+    ui::Rect aiTierPill() const {
+        const auto r = actionCardRect(0);
+        return {r.x + 22, r.y + r.h - 50, 334, 38};
     }
-
-    ui::Rect aiPrevBtn{486, 690, 36, 38};
-    ui::Rect aiNextBtn{684, 690, 36, 38};
-    ui::Rect aiTierPill{486, 690, 234, 38};
 };
+
+void drawLobbyArt(ui::Canvas& canvas, int index, ui::Rect rect) {
+    static constexpr const char* files[] = {"lobby/ai.jpg", "lobby/local.jpg", "lobby/online.jpg",
+        "lobby/boosters.jpg", "lobby/deck.jpg", "lobby/album.jpg", "lobby/chronicles.jpg", "duel_ai_arcade.png",
+        "lobby/booster_counter.jpg", "arena/result-victory.jpg", "arena/result-defeat.jpg", "arena/energy-frame.jpg", "arena/trap-frame-2.jpg", "arena/trap-frame-3.jpg", "arena/result-frame.png", "lobby/support.jpg"};
+    struct Slot { bool loaded = false; ui::Image source, scaled; };
+    static std::array<Slot, std::size(files)> slots;
+    auto& slot = slots[index];
+    if (!slot.loaded) {
+        std::string bytes;
+        if (fs::readFile(platform::assetDir() + "/loft/tcg/" + files[index], bytes))
+            ui::decodeImage(bytes, slot.source);
+        if (index == 1 || index == 2) {
+            for (auto& pixel : slot.source.px) {
+                const unsigned gray = (54 * (pixel & 255) + 183 * ((pixel >> 8) & 255) + 19 * ((pixel >> 16) & 255)) >> 8;
+                pixel = ui::rgba(gray, gray, gray);
+            }
+        }
+        slot.loaded = true;
+    }
+    if (slot.source.w == 0) return;
+    if (slot.scaled.w != rect.w || slot.scaled.h != rect.h)
+        slot.scaled = ui::coverResize(slot.source, rect.w, rect.h);
+    canvas.drawImage(slot.scaled, rect.x, rect.y, 255, index == 9 || index == 10 ? 16 : (index >= 7 ? 0 : 14));
+}
 
 // Shared 3-Column Booster Shop Geometry
 struct BoosterLayout {
@@ -260,16 +289,35 @@ struct BoosterLayout {
     ui::Rect centerCol{600, 112, 680, 768};
     ui::Rect rightCol{1312, 112, 560, 768};
 
+#if defined(__linux__) && !defined(__ANDROID__)
+    ui::Rect packIdle{806, 384, 308, 440};
+    ui::Rect buyBtn{1128, 989, 764, 68};
+    ui::Rect backBtn{29, 996, 259, 58};
+#else
     ui::Rect packIdle{600 + (680 - 308) / 2, 112 + 42, 308, 440};
     ui::Rect buyBtn{600 + 30, 112 + 656, 400, 62};
     ui::Rect backBtn{600 + 448, 112 + 656, 202, 62};
 
+#endif
     ui::Rect revealAllBtn{kW / 2 - 170, 790, 340, 62};
     ui::Rect buyAgainBtn{kW / 2 - 310, 790, 340, 62};
     ui::Rect backMenuBtn{kW / 2 + 54, 790, 256, 62};
 };
 
 // Shared Duel Arena Geometry (exact 1920x1080 coordinates shared by render & pointer!)
+#if defined(__linux__) && !defined(__ANDROID__)
+constexpr bool kExpandedArena = true;
+#else
+constexpr bool kExpandedArena = false;
+#endif
+
+const char* deckDisplayName(const std::string& name) {
+    constexpr const char* defaults[] = {"Chama da Aurora", "Deck Personalizado 2", "Deck Personalizado 3", "Deck Personalizado 4"};
+    for (const auto* value : defaults)
+        if (name == value) return tcgText(value);
+    return name.c_str();
+}
+
 struct DuelLayout {
     ui::Rect oppPvBox{24, 12, 396, 54};
     ui::Rect oppHandArea{436, 4, 520, 68};
@@ -314,6 +362,27 @@ struct DuelLayout {
             oppTraps[static_cast<size_t>(i)] = {1108 + i * (trW + 8), 164, trW, trH};
             plyTraps[static_cast<size_t>(i)] = {1108 + i * (trW + 8), 514, trW, trH};
         }
+        if (kExpandedArena) {
+            playmat = {0, 0, kW, kH};
+            centerStrip = {28, 454, 1864, 60};
+            endTurnBtn = {1548, 462, 336, 44};
+            plyBar = {28, 959, 1864, 60};
+            oppPvBox = {50, 37, 730, 32};
+            plyPvBox = {50, 969, 730, 32};
+            oppHandArea = {1130, 23, 450, 78};
+            for (int side = 0; side < 2; ++side) {
+                const int centerY = side == 0 ? 757 : 281;
+                constexpr int mainWidth = 226, mainHeight = 320;
+                const int mainY = centerY - mainHeight / 2;
+                (side == 0 ? plyGrave : oppGrave) = {1462, centerY - 98, 138, 196};
+                (side == 0 ? plyField : oppField) = {220, centerY - 98, 138, 196};
+                (side == 0 ? plyDeck : oppDeck) = {1646, mainY, mainWidth, mainHeight};
+                auto& creatures = side == 0 ? plyCreatures : oppCreatures;
+                auto& traps = side == 0 ? plyTraps : oppTraps;
+                for (int i = 0; i < 4; ++i) creatures[i] = {406 + i * 260, mainY, mainWidth, mainHeight};
+                for (int i = 0; i < 3; ++i) traps[i] = {44, centerY - 158 + i * 108, 142, 100};
+            }
+        }
     }
 };
 
@@ -336,6 +405,7 @@ ui::Rect duelHandCardRect(const DuelLayout& L, int count, int idx, bool focused,
 
     int cx = x0 + idx * step + (baseCw - cw) / 2;
     int cy = tucked ? (884 + arcDrop) : (focused ? 768 : std::min(798, 790 + arcDrop));
+    if (kExpandedArena) cy = tucked ? kH : (focused ? 696 : 717 + std::min(12, arcDrop));
     return {cx, cy, cw, ch};
 }
 
@@ -388,62 +458,104 @@ void drawZoneCornerBrackets(ui::Canvas& c, ui::Rect r, int len, int thick, ui::C
     c.fillRect({r.x + r.w - thick, r.y + r.h - len, thick, len}, col);
 }
 
-std::shared_ptr<const ui::Image> getCachedStylizedPlaymat(const DuelLayout& L) {
+bool drawTavernTable(ui::Canvas& mat, const std::array<std::string, 2>& fields) {
+    static const ui::Image table = [] {
+        ui::Image image;
+        std::string bytes;
+        if (fs::readFile(platform::assetDir() + "/loft/tcg/arena/tavern-aligned.jpg", bytes))
+            ui::decodeImage(bytes, image);
+        return image;
+    }();
+    static const ui::Image edge = [] {
+        ui::Image image;
+        std::string bytes;
+        if (fs::readFile(platform::assetDir() + "/loft/tcg/arena/table-edge.jpg", bytes))
+            ui::decodeImage(bytes, image);
+        return image;
+    }();
+    if (table.w != mat.width() || table.h + edge.h != mat.height()) return false;
+    mat.drawImage(edge, 0, table.h);
+    mat.drawImage(table, 0, 0);
+    // Cover the stitching up to the cloth edges, in player order (human first).
+    constexpr ui::Rect cloth[] = {{30, 521, 1860, 504}, {30, 25, 1860, 445}};
+    for (size_t side = 0; side < fields.size(); ++side) {
+        if (fields[side].empty()) continue;
+        std::string bytes;
+        ui::Image illustration;
+        const auto path = TcgCatalog::shared().resolveCardArtPath(fields[side], false);
+        if (fs::readFile(path, bytes) && ui::decodeImage(bytes, illustration)) {
+            const auto r = cloth[side];
+            mat.drawImage(ui::coverResize(illustration, r.w, r.h), r.x, r.y, 255, 0);
+        }
+    }
+    mat.fillRect({0, 0, mat.width(), mat.height()}, ui::rgba(24, 17, 13, 52));
+    return true;
+}
+
+std::shared_ptr<const ui::Image> getCachedStylizedPlaymat(const DuelLayout& L,
+                                                       const std::array<std::string, 2>& fields) {
     static std::mutex sMutex;
     static std::shared_ptr<const ui::Image> sMat;
     std::lock_guard<std::mutex> lock(sMutex);
-    if (sMat && sMat->w == L.playmat.w && sMat->h == L.playmat.h) {
+    static std::array<std::string, 2> cachedFields;
+    if (sMat && cachedFields == fields && sMat->w == L.playmat.w && sMat->h == L.playmat.h) {
         return sMat;
     }
 
     const int W = L.playmat.w;
     const int H = L.playmat.h;
     ui::Canvas pm(W, H, ui::rgba(9, 15, 29, 255));
-    pm.gradientV({0, 0, W, H}, ui::rgba(13, 21, 40, 255), ui::rgba(7, 13, 26, 255));
+    const bool tavern = kExpandedArena && drawTavernTable(pm, fields);
+    if (!tavern) {
+        pm.gradientV({0, 0, W, H}, ui::rgba(13, 21, 40, 255), ui::rgba(7, 13, 26, 255));
 
-    // Subtle tabletop felt weave lines
-    for (int y = 0; y < H; y += 6) {
-        pm.fillRect({0, y, W, 1}, ui::rgba(255, 255, 255, (y % 24 == 0) ? 7 : 3));
+        // Subtle tabletop felt weave lines
+        for (int y = 0; y < H; y += 6) {
+            pm.fillRect({0, y, W, 1}, ui::rgba(255, 255, 255, (y % 24 == 0) ? 7 : 3));
+        }
+        for (int x = 0; x < W; x += 28) {
+            pm.fillRect({x, 0, 1, H}, ui::rgba(56, 189, 248, 4));
+        }
+
+        // Faction ambient halos (crimson/arcane top half vs emerald/teal bottom half)
+        pm.fillCircle(static_cast<float>(W) * 0.50f, 155.0f, 380.0f, ui::rgba(185, 28, 28, 22));
+        pm.fillCircle(static_cast<float>(W) * 0.25f, 190.0f, 220.0f, ui::rgba(147, 51, 234, 16));
+        pm.fillCircle(static_cast<float>(W) * 0.50f, 520.0f, 410.0f, ui::rgba(16, 185, 129, 22));
+        pm.fillCircle(static_cast<float>(W) * 0.75f, 520.0f, 240.0f, ui::rgba(14, 165, 233, 18));
+
+        // Subtle inner apron arc at bottom where player's floating hand rests
+        if (!kExpandedArena) {
+            pm.fillRect({12, H - 156, W - 24, 144}, ui::rgba(5, 10, 20, 115), 14);
+            pm.fillRect({24, H - 156, W - 48, 2}, ui::rgba(56, 189, 248, 45));
+
+        }
+
+        // Outer metallic tabletop frame
+        pm.strokeRect({0, 0, W, H}, ui::rgba(45, 58, 86, 220), 4, 20);
+        pm.strokeRect({5, 5, W - 10, H - 10}, ui::rgba(250, 204, 21, 95), 1, 16);
+
+        // Center arcane divider & clash medallion (between Opponent row and Player row)
+        const int divY = (L.centerStrip.y - L.playmat.y) + L.centerStrip.h / 2;
+        const int cx = W / 2;
+        pm.fillRect({16, divY - 24, W - 32, 48}, ui::rgba(8, 14, 28, 145), 12);
+        pm.fillRect({16, divY - 2, W - 32, 4}, ui::rgba(56, 189, 248, 42));
+        pm.fillRect({48, divY - 1, W - 96, 2}, ui::rgba(250, 204, 21, 130));
+        pm.fillCircle(static_cast<float>(cx), static_cast<float>(divY), 58.0f, ui::rgba(56, 189, 248, 26));
+        pm.strokeCircle(static_cast<float>(cx), static_cast<float>(divY), 46.0f, 2.0f, ui::rgba(250, 204, 21, 110));
+        pm.strokeCircle(static_cast<float>(cx), static_cast<float>(divY), 31.0f, 1.5f, ui::rgba(56, 189, 248, 120));
+        fillTriangleScan(pm, static_cast<float>(cx), static_cast<float>(divY - 52),
+                         static_cast<float>(cx - 12), static_cast<float>(divY - 32),
+                         static_cast<float>(cx + 12), static_cast<float>(divY - 32), ui::rgba(250, 204, 21, 130));
+        fillTriangleScan(pm, static_cast<float>(cx), static_cast<float>(divY + 52),
+                         static_cast<float>(cx - 12), static_cast<float>(divY + 32),
+                         static_cast<float>(cx + 12), static_cast<float>(divY + 32), ui::rgba(56, 189, 248, 130));
     }
-    for (int x = 0; x < W; x += 28) {
-        pm.fillRect({x, 0, 1, H}, ui::rgba(56, 189, 248, 4));
-    }
-
-    // Faction ambient halos (crimson/arcane top half vs emerald/teal bottom half)
-    pm.fillCircle(static_cast<float>(W) * 0.50f, 155.0f, 380.0f, ui::rgba(185, 28, 28, 22));
-    pm.fillCircle(static_cast<float>(W) * 0.25f, 190.0f, 220.0f, ui::rgba(147, 51, 234, 16));
-    pm.fillCircle(static_cast<float>(W) * 0.50f, 520.0f, 410.0f, ui::rgba(16, 185, 129, 22));
-    pm.fillCircle(static_cast<float>(W) * 0.75f, 520.0f, 240.0f, ui::rgba(14, 165, 233, 18));
-
-    // Subtle inner apron arc at bottom where player's floating hand rests
-    pm.fillRect({12, H - 156, W - 24, 144}, ui::rgba(5, 10, 20, 115), 14);
-    pm.fillRect({24, H - 156, W - 48, 2}, ui::rgba(56, 189, 248, 45));
-
-    // Outer metallic tabletop frame
-    pm.strokeRect({0, 0, W, H}, ui::rgba(45, 58, 86, 220), 4, 20);
-    pm.strokeRect({5, 5, W - 10, H - 10}, ui::rgba(250, 204, 21, 95), 1, 16);
-
-    // Center arcane divider & clash medallion (between Opponent row and Player row)
-    const int divY = (L.centerStrip.y - L.playmat.y) + L.centerStrip.h / 2;
-    const int cx = W / 2;
-    pm.fillRect({16, divY - 24, W - 32, 48}, ui::rgba(8, 14, 28, 145), 12);
-    pm.fillRect({16, divY - 2, W - 32, 4}, ui::rgba(56, 189, 248, 42));
-    pm.fillRect({48, divY - 1, W - 96, 2}, ui::rgba(250, 204, 21, 130));
-    pm.fillCircle(static_cast<float>(cx), static_cast<float>(divY), 58.0f, ui::rgba(56, 189, 248, 26));
-    pm.strokeCircle(static_cast<float>(cx), static_cast<float>(divY), 46.0f, 2.0f, ui::rgba(250, 204, 21, 110));
-    pm.strokeCircle(static_cast<float>(cx), static_cast<float>(divY), 31.0f, 1.5f, ui::rgba(56, 189, 248, 120));
-    fillTriangleScan(pm, static_cast<float>(cx), static_cast<float>(divY - 52),
-                     static_cast<float>(cx - 12), static_cast<float>(divY - 32),
-                     static_cast<float>(cx + 12), static_cast<float>(divY - 32), ui::rgba(250, 204, 21, 130));
-    fillTriangleScan(pm, static_cast<float>(cx), static_cast<float>(divY + 52),
-                     static_cast<float>(cx - 12), static_cast<float>(divY + 32),
-                     static_cast<float>(cx + 12), static_cast<float>(divY + 32), ui::rgba(56, 189, 248, 130));
 
     // Bake recessed zoned pads for all board positions
     auto bakeZone = [&](ui::Rect screenR, ui::Color accent, ui::Color fill, bool isCreaturePad) {
         const ui::Rect r{screenR.x - L.playmat.x, screenR.y - L.playmat.y, screenR.w, screenR.h};
         pm.fillRect({r.x + 2, r.y + 4, r.w, r.h}, ui::rgba(0, 0, 0, 80), 12);
-        pm.fillRect(r, fill, 12);
+        pm.fillRect(r, tavern ? ui::rgba(31, 25, 25, 110) : fill, 12);
         pm.strokeRect(r, ui::withAlpha(accent, 75), 1, 12);
         drawZoneCornerBrackets(pm, {r.x + 3, r.y + 3, r.w - 6, r.h - 6}, isCreaturePad ? 16 : 11, 2,
                                ui::withAlpha(accent, 155));
@@ -481,6 +593,7 @@ std::shared_ptr<const ui::Image> getCachedStylizedPlaymat(const DuelLayout& L) {
     img->h = H;
     img->opaque = false;
     img->px.assign(pm.data(), pm.data() + static_cast<size_t>(W) * H);
+    cachedFields = fields;
     sMat = img;
     return sMat;
 }
@@ -519,7 +632,22 @@ struct AlbumCatalogLayout {
     }
 };
 
+ui::Rect resultButton(int choice) {
+    if (kExpandedArena) return {kW / 2 + 22 + choice * 232, kH / 2 + 152, 214, 60};
+    return {kW / 2 + (choice ? 20 : -250), 620, 230, 58};
+}
+
+ui::Rect trapChoiceButton(int count, int choice) {
+    const bool single = kExpandedArena && count == 1;
+    return {kW / 2 + (choice ? 20 : -330), single ? 560 : (kExpandedArena ? 598 : 742), 310, single ? 64 : 60};
+}
+
 ui::Rect trapPromptCardRect(int eligCount, int idx) {
+    if (kExpandedArena && eligCount == 1) return {kW / 2 - 251, 343, 152, 200};
+    if (kExpandedArena) {
+        const int panelWidth = eligCount == 2 ? 920 : 1100;
+        return {(kW - panelWidth) / 2 + 50 + idx * 180, 326, 164, 234};
+    }
     const ui::Rect box{kW / 2 - 440, 168, 880, 664};
     const int cardW = (eligCount >= 3) ? 246 : 264;
     const int cardH = (eligCount >= 3) ? 352 : 378;
@@ -531,6 +659,7 @@ ui::Rect trapPromptCardRect(int eligCount, int idx) {
 }
 
 ui::Rect duelAbilityBtnRect(const DuelLayout& L) {
+    if (kExpandedArena) return {1100, 547, 300, 38};
     return {L.sidebar.x + 20, L.sidebar.y + 572, L.sidebar.w - 40, 38};
 }
 
@@ -543,7 +672,7 @@ void TcgUi::openMainMenu(const TcgProfile& profile,
                          const std::string& p2pRoomCode) {
     profile_ = profile;
     gold_ = currentGold;
-    playerName_ = playerName.empty() ? "Jogador" : playerName;
+    playerName_ = playerName.empty() ? tcgText("Jogador") : playerName;
     p2pRoomCode_ = p2pRoomCode;
     rngState_ = (seed != 0u) ? seed : 0x54434755u;
     quickAlbumOnly_ = false;
@@ -552,8 +681,13 @@ void TcgUi::openMainMenu(const TcgProfile& profile,
     zoomMode_ = CardZoomMode::Off;
     zoomVariantIdx_ = 0;
     menuFocusIdx_ = 0;
+    duelExpansion_ = {1, 0, 0};
     menuCarouselFocused_ = false;
+    supportRequested_ = supportQr_ = false;
+    supportLinkCode_.clear();
+    supportAmountOpen_ = false;
     lobbyCarouselIdx_ = 0;
+    carouselSlideRemaining_ = 0.0f;
     lobbyCarouselTimer_ = 0.0f;
     unavailableModalKind_ = 0;
     screen_ = TcgScreen::MainMenu;
@@ -570,10 +704,10 @@ void TcgUi::openMainMenu(const TcgProfile& profile,
                 cat.addCardToCollection(profile_, {c.id, false, true}, 1);
             }
         }
-        showNotice("Modo Revisão Ativo (100/100 liberadas só em memória — save intacto)!", 4.5f);
+        showNotice(tcgText("Modo Revisão Ativo (100/100 liberadas só em memória — save intacto)!"), 4.5f);
     } else if (cat.ensureStarterDeckGranted(profile_)) {
         markProfileDirty();
-        showNotice("Deck Inicial 'Chama da Aurora' (30 cartas) recebido gratuitamente!", 4.0f);
+        showNotice(tcgText("Deck Inicial 'Chama da Aurora' (30 cartas) recebido gratuitamente!"), 4.0f);
     }
 }
 
@@ -582,7 +716,7 @@ void TcgUi::openQuickAlbumAndDeck(const TcgProfile& profile,
                                   const std::string& playerName) {
     profile_ = profile;
     gold_ = currentGold;
-    playerName_ = playerName.empty() ? "Jogador" : playerName;
+    playerName_ = playerName.empty() ? tcgText("Jogador") : playerName;
     quickAlbumOnly_ = true;
     exitRequested_ = false;
     duelPaused_ = false;
@@ -601,10 +735,10 @@ void TcgUi::openQuickAlbumAndDeck(const TcgProfile& profile,
                 cat.addCardToCollection(profile_, {c.id, false, true}, 1);
             }
         }
-        showNotice("Modo Revisão Ativo (100/100 no Álbum sem alterar seu save)!", 4.5f);
+        showNotice(tcgText("Modo Revisão Ativo (100/100 no Álbum sem alterar seu save)!"), 4.5f);
     } else if (cat.ensureStarterDeckGranted(profile_)) {
         markProfileDirty();
-        showNotice("Deck Inicial 'Chama da Aurora' (30 cartas) recebido!", 3.5f);
+        showNotice(tcgText("Deck Inicial 'Chama da Aurora' (30 cartas) recebido!"), 3.5f);
     }
 }
 
@@ -657,7 +791,19 @@ void TcgUi::openAlbumForDeckPicker() {
     albumElementFilter_ = -1;
     albumFocusIdx_ = 0;
     albumScrollRow_ = 0;
-    showNotice("Selecione cartas possuídas para adicionar ao Deck Ativo!", 2.8f);
+    showNotice(tcgText("Selecione cartas possuídas para adicionar ao Deck Ativo!"), 2.8f);
+}
+
+bool TcgUi::performDuelMove(DuelMove move, int first, int second) {
+    const bool accepted = executeDuelMove(engine_, move, first, second);
+    if (accepted && recordingDuel_ && duelReplay_.items().size() <= 4096) {
+        auto row = json::Value::array();
+        row.push(static_cast<int>(move));
+        row.push(first);
+        row.push(second);
+        duelReplay_.push(std::move(row));
+    }
+    return accepted;
 }
 
 bool TcgUi::startDuelNow(TcgAiTier tier, uint32_t seed) {
@@ -670,18 +816,24 @@ bool TcgUi::startDuelNow(TcgAiTier tier, uint32_t seed) {
 
     std::string reason;
     if (!cat.validateDeck(playerDeck, profile_, reason)) {
-        showNotice("Deck inválido: " + reason, 3.8f);
+        showNotice(tcgText("Deck inválido: ") + reason, 3.8f);
         return false;
     }
 
     const TcgDeck aiDeck = cat.buildAiDeck(tier);
-    const uint32_t useSeed = (seed != 0u) ? seed : (rngState_ ^ 0x9E3779B9u);
+    duelGoldAwarded_ = 0;
+    const uint32_t serverSeed = kExpandedArena && beginVerifiedDuel ? beginVerifiedDuel(tier, playerDeck) : 0;
+    recordingDuel_ = serverSeed != 0;
+    duelReplay_ = json::Value::array();
+    const uint32_t useSeed = recordingDuel_ ? serverSeed : seed != 0u ? seed : (rngState_ ^ 0x9E3779B9u);
     rngState_ = useSeed + 1013904223u;
     if (!engine_.startDuel(cat, playerDeck, aiDeck, playerName_, tier, useSeed)) {
-        showNotice("Erro ao iniciar duelo TCG.", 3.0f);
+        showNotice(tcgText("Erro ao iniciar duelo TCG."), 3.0f);
         return false;
     }
 
+    if (kExpandedArena) engine_.enableTurnStages();
+    showDuelHistory_ = false;
     selectedAiTier_ = tier;
     screen_ = TcgScreen::DuelArena;
     zoomMode_ = CardZoomMode::Off;
@@ -705,7 +857,7 @@ bool TcgUi::startDuelNow(TcgAiTier tier, uint32_t seed) {
     noticeTimer_ = 0.0f;
 
     resetDuelVisualState();
-    consumeEngineVisualEvents();
+    consumeEngineVisualEvents(true);
     return true;
 }
 
@@ -721,13 +873,18 @@ void TcgUi::resetDuelVisualState() {
 }
 
 std::string TcgUi::duelPhaseLabel() const {
-    switch (duelPhase_) {
-        case DuelPhase::Draw:   return "FASE DE COMPRA";
-        case DuelPhase::Main:   return "FASE PRINCIPAL";
-        case DuelPhase::Combat: return "FASE DE COMBATE";
-        case DuelPhase::End:    return "FIM DE TURNO";
+    if (kExpandedArena) {
+        if (engine_.stage() == TurnStage::Final) return tcgText("FINALIZAÇÃO");
+        if (engine_.stage() == TurnStage::Combat) return tcgText("COMBATE");
+        return tcgText("PRINCIPAL");
     }
-    return "FASE PRINCIPAL";
+    switch (duelPhase_) {
+        case DuelPhase::Draw:   return tcgText("FASE DE COMPRA");
+        case DuelPhase::Main:   return tcgText("FASE PRINCIPAL");
+        case DuelPhase::Combat: return tcgText("FASE DE COMBATE");
+        case DuelPhase::End:    return tcgText("FIM DE TURNO");
+    }
+    return tcgText("FASE PRINCIPAL");
 }
 
 bool TcgUi::isAutoPassPrimed() const {
@@ -774,13 +931,30 @@ void TcgUi::triggerDuelBanner(const std::string& turnTitle,
     duelBanner_.active = true;
 }
 
+void TcgUi::advanceHumanPhase() {
+    if (engine_.activePlayer() != 0 || engine_.hasPendingTrapPrompt()) return;
+    if (engine_.stage() == TurnStage::Final) {
+        performDuelMove(DuelMove::EndTurn);
+        aiThinkTimer_ = 0.55f;
+        duelMode_ = DuelInputMode::BrowseHand;
+        consumeEngineVisualEvents();
+        checkAndAwardDuelResult();
+        return;
+    }
+    performDuelMove(DuelMove::Stage);
+    const bool combat = engine_.stage() == TurnStage::Combat;
+    duelMode_ = combat ? DuelInputMode::BrowseBoard : DuelInputMode::BrowseHand;
+    duelHoverKind_ = DuelHoverKind::None;
+    setDuelPhase(combat ? DuelPhase::Combat : DuelPhase::End, true);
+}
+
 void TcgUi::setDuelPhase(DuelPhase phase, bool showBanner) {
     if (duelPhase_ == phase) return;
     duelPhase_ = phase;
     if (!showBanner || !engine_.isActive() || engine_.isGameOver()) return;
     const std::string turnTxt = (engine_.activePlayer() == 0)
-                                    ? ("SEU TURNO • TURNO " + std::to_string(engine_.turnNumber()))
-                                    : ("TURNO DO OPONENTE • TURNO " + std::to_string(engine_.turnNumber()));
+                                    ? (tcgText("SEU TURNO • TURNO ") + std::to_string(engine_.turnNumber()))
+                                    : (tcgText("TURNO DO OPONENTE • TURNO ") + std::to_string(engine_.turnNumber()));
     const ui::Color acc = (phase == DuelPhase::Combat)
                               ? kGold
                               : ((engine_.activePlayer() == 0) ? kEmerald : kDanger);
@@ -789,12 +963,13 @@ void TcgUi::setDuelPhase(DuelPhase phase, bool showBanner) {
 
 bool TcgUi::tryAutoPassIfNoActions() {
     if (!isAutoPassPrimed()) return false;
+    if (kExpandedArena) { advanceHumanPhase(); return true; }
     duelPhase_ = DuelPhase::End;
-    if (engine_.endTurn(0)) {
+    if (performDuelMove(DuelMove::EndTurn)) {
         aiThinkTimer_ = 0.55f;
         duelMode_ = DuelInputMode::BrowseHand;
         pendingHandCardIdx_ = -1;
-        showNotice("Sem ações possíveis — passando turno automaticamente.", 2.6f);
+        showNotice(tcgText("Sem ações possíveis — passando turno automaticamente."), 2.6f);
         consumeEngineVisualEvents();
         checkAndAwardDuelResult();
         return true;
@@ -802,7 +977,7 @@ bool TcgUi::tryAutoPassIfNoActions() {
     return false;
 }
 
-void TcgUi::consumeEngineVisualEvents() {
+void TcgUi::consumeEngineVisualEvents(bool openingDeal) {
     if (!engine_.isActive()) return;
     const auto events = engine_.consumeVisualEvents();
     if (events.empty()) return;
@@ -814,15 +989,21 @@ void TcgUi::consumeEngineVisualEvents() {
                 duelPhase_ = DuelPhase::Draw;
                 duelDrawPhaseTimer_ = 0.65f;
                 const bool isHuman = (ev.playerIdx == 0);
+                if (kExpandedArena && isHuman) {
+                    duelMode_ = DuelInputMode::BrowseHand;
+                    duelHoverKind_ = DuelHoverKind::None;
+                    pendingHandCardIdx_ = -1;
+                }
                 const std::string turnTitle = isHuman
-                                                  ? ("SEU TURNO • TURNO " + std::to_string(std::max(1, ev.amount)))
-                                                  : ("TURNO DO OPONENTE • TURNO " + std::to_string(std::max(1, ev.amount)));
-                triggerDuelBanner(turnTitle, "FASE DE COMPRA", isHuman ? kEmerald : kDanger, 1.30f);
+                                                  ? (tcgText("SEU TURNO • TURNO ") + std::to_string(std::max(1, ev.amount)))
+                                                  : (tcgText("TURNO DO OPONENTE • TURNO ") + std::to_string(std::max(1, ev.amount)));
+                triggerDuelBanner(turnTitle, kExpandedArena ? duelPhaseLabel() : tcgText("FASE DE COMPRA"), isHuman ? kEmerald : kDanger, 1.30f);
                 break;
             }
             case TcgVisualEventKind::DrawCard: {
                 const int p = (ev.playerIdx == 0) ? 0 : 1;
                 DuelAnimItem item;
+                if (kExpandedArena && openingDeal && p == 0) break;
                 item.kind = DuelAnimKind::DrawFlight;
                 item.playerIdx = p;
                 item.srcSlot = -1;
@@ -871,6 +1052,8 @@ void TcgUi::consumeEngineVisualEvents() {
             case TcgVisualEventKind::AddFreeEnergy: {
                 DuelAnimItem item;
                 item.kind = DuelAnimKind::EnergyOrb;
+                item.reserveDestination = ev.kind == TcgVisualEventKind::AddFreeEnergy;
+                item.energyFromHand = ev.energyFromHand;
                 item.playerIdx = ev.playerIdx;
                 item.srcSlot = ev.srcSlot;
                 item.dstPlayerIdx = ev.dstPlayerIdx;
@@ -1011,7 +1194,7 @@ void TcgUi::consumeEngineVisualEvents() {
                 DuelFloatingText ft;
                 ft.playerIdx = dp;
                 ft.slot = -1;
-                ft.text = "-" + std::to_string(std::max(0, ev.amount)) + " PV";
+                ft.text = "-" + std::to_string(std::max(0, ev.amount)) + tcgText(" PV");
                 ft.color = kDanger;
                 ft.delaySec = (ev.srcSlot >= 0) ? 0.14f : 0.02f;
                 ft.durationSec = 1.10f;
@@ -1031,7 +1214,7 @@ void TcgUi::consumeEngineVisualEvents() {
                 DuelFloatingText ft;
                 ft.playerIdx = dp;
                 ft.slot = -1;
-                ft.text = "+" + std::to_string(std::max(0, ev.amount)) + " PV";
+                ft.text = "+" + std::to_string(std::max(0, ev.amount)) + tcgText(" PV");
                 ft.color = kEmerald;
                 ft.delaySec = 0.04f;
                 ft.durationSec = 1.05f;
@@ -1074,6 +1257,25 @@ void TcgUi::consumeEngineVisualEvents() {
             }
         }
     }
+    if (kExpandedArena && engine_.stage() == TurnStage::Main && duelMode_ == DuelInputMode::BrowseHand && engine_.activePlayer() == 0 &&
+        !engine_.isGameOver() && !engine_.hasPendingTrapPrompt() &&
+        std::any_of(events.begin(), events.end(), [](const auto& event) {
+            using K = TcgVisualEventKind;
+            return event.playerIdx == 0 && (event.kind == K::PlayToBoard || event.kind == K::AttachEnergy ||
+                   event.kind == K::AddFreeEnergy || event.kind == K::SpellCast);
+        })) {
+        for (int i = 0; i < static_cast<int>(engine_.player(0).hand.size()); ++i)
+            if (engine_.canPlayCardFromHand(0, i)) return;
+        for (int i = 0; i < 4; ++i) {
+            if (engine_.canCreatureAttack(0, i) || engine_.canActivateCreatureAbility(0, i)) {
+                duelBoardSlot_ = i;
+                duelMode_ = DuelInputMode::BrowseBoard;
+                duelHoverKind_ = DuelHoverKind::None;
+                advanceHumanPhase();
+                break;
+            }
+        }
+    }
 }
 
 bool TcgUi::buyAndOpenOneBooster() {
@@ -1081,20 +1283,29 @@ bool TcgUi::buyAndOpenOneBooster() {
     const auto& cat = TcgCatalog::shared();
     const int price = cat.balance().boosterPriceGold;
     if (gold_ < price) {
-        showNotice("Gold insuficiente! Precisa de " + fmtDots(price) + " Gold.", 3.0f);
+        showNotice(tcgText("Gold insuficiente! Precisa de ") + fmtDots(price) + tcgText(" Gold."), 3.0f);
         return false;
     }
 
-    gold_ -= price;
-    queueGoldDelta(-price, "PSBox TCG: Booster Set #01");
-    lastPack_ = cat.openBoosterPack(profile_, rngState_);
+    if (onlineBooster) {
+        auto pack = onlineBooster();
+        if (pack.empty()) {
+            showNotice(tcgText("Compra de booster não confirmada pelo servidor."));
+            return false;
+        }
+        lastPack_ = std::move(pack);
+    } else {
+        gold_ -= price;
+        queueGoldDelta(-price, tcgText("PSBox TCG: Booster Set #01"));
+        lastPack_ = cat.openBoosterPack(profile_, rngState_);
+        markProfileDirty();
+    }
     revealedCards_.assign(lastPack_.size(), false);
     boosterPhase_ = BoosterPhase::PackShake;
     zoomMode_ = CardZoomMode::Off;
     boosterAnimSec_ = 0.0f;
     boosterFocusBtn_ = 0;
     boosterRevealFocusIdx_ = 0;
-    markProfileDirty();
     return true;
 }
 
@@ -1158,8 +1369,28 @@ void TcgUi::markProfileDirty() {
     profileDirty_ = true;
 }
 
-void TcgUi::activateCarouselSlide(int /*slideIdx*/) {
-    // Only the Launch Set #01 banner is active right now -> opens Booster Shop directly!
+void TcgUi::showCheckoutUnavailable() {
+    showNotice(tcgText("Não foi possível abrir o checkout."));
+}
+
+bool TcgUi::consumeSupportRequest() {
+    return std::exchange(supportRequested_, false);
+}
+
+void TcgUi::moveCarousel(int direction) {
+    carouselDirection_ = direction;
+    lobbyCarouselIdx_ = (lobbyCarouselIdx_ + direction + kLobbyCarouselSlides) % kLobbyCarouselSlides;
+    lobbyCarouselTimer_ = 0.0f;
+    carouselSlideRemaining_ = kCarouselSlideSec;
+}
+
+void TcgUi::activateCarouselSlide(int slideIdx) {
+    if (slideIdx == 1) {
+        supportAmountOpen_ = true;
+        supportAmountMinor_ = 100;
+        supportStepIndex_ = 0;
+        return;
+    }
     openBoosterShopScreen();
 }
 
@@ -1170,14 +1401,14 @@ void TcgUi::triggerMainMenuAction(int actionIdx) {
             break;
         case 1:
             unavailableModalKind_ = 1;
-            showNotice("Duelo Local (2 jogadores) indisponível nesta versão.", 3.2f);
+            showNotice(tcgText("Duelo Local (2 jogadores) indisponível nesta versão."), 3.2f);
             break;
         case 2:
             unavailableModalKind_ = 2;
             if (!p2pRoomCode_.empty()) {
-                showNotice("Duelo Online indisponível (Sala P2P " + p2pRoomCode_ + " sem transporte de rede).", 3.4f);
+                showNotice(tcgText("Duelo Online indisponível (Sala P2P ") + p2pRoomCode_ + tcgText(" sem transporte de rede)."), 3.4f);
             } else {
-                showNotice("Duelo Online indisponível nesta versão.", 3.2f);
+                showNotice(tcgText("Duelo Online indisponível nesta versão."), 3.2f);
             }
             break;
         case 3:
@@ -1200,12 +1431,15 @@ void TcgUi::checkAndAwardDuelResult() {
     if (!engine_.isActive() || !engine_.isGameOver() || duelResultRecorded_) return;
     duelResultRecorded_ = true;
     const auto& cat = TcgCatalog::shared();
+    const bool online = bool(finishVerifiedDuel);
+    const int verified = online && recordingDuel_ ? finishVerifiedDuel(duelReplay_) : 0;
     if (engine_.winner() == 0) {
         profile_.wins += 1;
-        const int reward = cat.balance().winGoldReward;
-        gold_ += reward;
-        queueGoldDelta(reward, "Vitória PSBox TCG (" + std::string(aiTierLabel(engine_.aiTier())) + ")");
-        showNotice("Vitória no PSBox TCG! +" + std::to_string(reward) + " Gold!", 4.0f);
+        const int reward = online ? verified : cat.balance().winGoldFor(engine_.aiTier());
+        duelGoldAwarded_ = reward;
+        if (!online) gold_ += reward;
+        if (!online) queueGoldDelta(reward, tcgText("Vitória PSBox TCG (") + std::string(aiTierLabel(engine_.aiTier())) + ")");
+        if (reward > 0) showNotice(tcgText("Vitória no PSBox TCG! +") + std::to_string(reward) + tcgText(" Gold!"), 4.0f);
     } else {
         profile_.losses += 1;
     }
@@ -1222,10 +1456,23 @@ void TcgUi::update(float dtSeconds) {
     }
 
     if (screen_ == TcgScreen::MainMenu && unavailableModalKind_ == 0) {
-        lobbyCarouselTimer_ += dtSeconds;
-        if (lobbyCarouselTimer_ >= kCarouselAutoAdvanceSec) {
-            lobbyCarouselTimer_ = std::fmod(lobbyCarouselTimer_, kCarouselAutoAdvanceSec);
-            lobbyCarouselIdx_ = (lobbyCarouselIdx_ + 1) % kLobbyCarouselSlides;
+        if (!menuCarouselFocused_ && menuFocusIdx_ < 3) {
+            const float blend = std::min(1.0f, dtSeconds * 13.0f);
+            for (int i = 0; i < 3; ++i) {
+                const float target = i == menuFocusIdx_ ? 1.0f : 0.0f;
+                duelExpansion_[i] += (target - duelExpansion_[i]) * blend;
+                if (std::abs(target - duelExpansion_[i]) < 0.001f) duelExpansion_[i] = target;
+            }
+        }
+        if (!supportQr_ && !supportAmountOpen_) {
+            lobbyCarouselTimer_ += dtSeconds;
+            carouselSlideRemaining_ = std::max(0.0f, carouselSlideRemaining_ - dtSeconds);
+            if (lobbyCarouselTimer_ >= kCarouselAutoAdvanceSec) {
+                const float elapsed = lobbyCarouselTimer_;
+                moveCarousel(1);
+                lobbyCarouselTimer_ = std::fmod(elapsed, kCarouselAutoAdvanceSec);
+                carouselSlideRemaining_ = std::max(0.0f, kCarouselSlideSec - lobbyCarouselTimer_);
+            }
         }
     }
 
@@ -1292,11 +1539,15 @@ void TcgUi::update(float dtSeconds) {
             checkAndAwardDuelResult();
             return;
         }
+        if (kExpandedArena && engine_.activePlayer() == 0 && engine_.stage() == TurnStage::Combat &&
+            !engine_.hasPendingTrapPrompt() && !hasActiveDuelAnimations() && !engine_.hasReadyAttacker()) {
+            advanceHumanPhase();
+        }
         // Never step AI while a Human Trap prompt or Card Zoom inspection is active!
         if (engine_.activePlayer() == 1 && !engine_.hasPendingTrapPrompt() && zoomMode_ == CardZoomMode::Off) {
             aiThinkTimer_ -= dtSeconds;
             if (aiThinkTimer_ <= 0.0f) {
-                engine_.stepAiAction();
+                performDuelMove(DuelMove::AiStep);
                 consumeEngineVisualEvents();
                 aiThinkTimer_ = 0.52f;
                 clampDuelSelection();
@@ -1415,7 +1666,7 @@ void TcgUi::beginPlayingHandCard(int handIdx) {
     if (handIdx < 0 || handIdx >= static_cast<int>(hum.hand.size())) return;
     std::string reason;
     if (!engine_.canPlayCardFromHand(0, handIdx, &reason)) {
-        showNotice(reason.empty() ? "Não é possível jogar esta carta agora." : reason, 2.6f);
+        showNotice(reason.empty() ? tcgText("Não é possível jogar esta carta agora.") : reason, 2.6f);
         return;
     }
     const TcgCardDef* def = cat.findCard(hum.hand[static_cast<size_t>(handIdx)].cardId);
@@ -1428,18 +1679,18 @@ void TcgUi::beginPlayingHandCard(int handIdx) {
         return;
     }
     if (def->kind == TcgCardKind::Creature) {
-        engine_.summonCreature(0, handIdx);
+        performDuelMove(DuelMove::Summon, handIdx);
         clampDuelSelection();
         checkAndAwardDuelResult();
         return;
     }
     if (def->kind == TcgCardKind::Field) {
-        engine_.playFieldCard(0, handIdx);
+        performDuelMove(DuelMove::Field, handIdx);
         clampDuelSelection();
         return;
     }
     if (def->kind == TcgCardKind::Trap) {
-        engine_.setTrap(0, handIdx);
+        performDuelMove(DuelMove::Trap, handIdx);
         clampDuelSelection();
         return;
     }
@@ -1496,7 +1747,7 @@ void TcgUi::beginPlayingHandCard(int handIdx) {
             }
             return;
         }
-        engine_.playSpell(0, handIdx);
+        performDuelMove(DuelMove::Spell, handIdx);
         clampDuelSelection();
         checkAndAwardDuelResult();
     }
@@ -1512,6 +1763,23 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
 
     switch (screen_) {
         case TcgScreen::MainMenu: {
+            if (supportAmountOpen_) {
+                if (nav.back || nav.esc) supportAmountOpen_ = false;
+                else if (!supportPilotCheckout_ && nav.up) supportStepIndex_ = (supportStepIndex_ + 1) % kSupportSteps.size();
+                else if (!supportPilotCheckout_ && nav.down) supportStepIndex_ = (supportStepIndex_ + kSupportSteps.size() - 1) % kSupportSteps.size();
+                else if (!supportPilotCheckout_ && (nav.left || nav.right)) {
+                    const int delta = kSupportSteps[supportStepIndex_] * (nav.right ? 1 : -1);
+                    supportAmountMinor_ = std::clamp(supportAmountMinor_ + delta, 100, 100000);
+                } else if (nav.accept && supportCheckoutEnabled_ && gold_ > 0) {
+                    supportAmountOpen_ = false;
+                    supportRequested_ = true;
+                }
+                break;
+            }
+            if (supportQr_) {
+                if (nav.back || nav.esc || nav.accept) supportQr_ = false;
+                break;
+            }
             if (unavailableModalKind_ != 0) {
                 if (nav.accept || nav.back || nav.esc || nav.options) {
                     unavailableModalKind_ = 0;
@@ -1519,11 +1787,9 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                 break;
             }
             if (nav.l1) {
-                lobbyCarouselIdx_ = (lobbyCarouselIdx_ + kLobbyCarouselSlides - 1) % kLobbyCarouselSlides;
-                lobbyCarouselTimer_ = 0.0f;
+                moveCarousel(-1);
             } else if (nav.r1) {
-                lobbyCarouselIdx_ = (lobbyCarouselIdx_ + 1) % kLobbyCarouselSlides;
-                lobbyCarouselTimer_ = 0.0f;
+                moveCarousel(1);
             } else if (nav.l2 || nav.r2 || (nav.triangle && !menuCarouselFocused_ && menuFocusIdx_ == 0)) {
                 const int step = nav.l2 ? 2 : 1;
                 selectedAiTier_ = static_cast<TcgAiTier>((static_cast<int>(selectedAiTier_) + step) % 3);
@@ -1531,11 +1797,9 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                 exitRequested_ = true;
             } else if (menuCarouselFocused_) {
                 if (nav.left) {
-                    lobbyCarouselIdx_ = (lobbyCarouselIdx_ + kLobbyCarouselSlides - 1) % kLobbyCarouselSlides;
-                    lobbyCarouselTimer_ = 0.0f;
+                    moveCarousel(-1);
                 } else if (nav.right) {
-                    lobbyCarouselIdx_ = (lobbyCarouselIdx_ + 1) % kLobbyCarouselSlides;
-                    lobbyCarouselTimer_ = 0.0f;
+                    moveCarousel(1);
                 } else if (nav.down) {
                     menuCarouselFocused_ = false;
                 } else if (nav.accept) {
@@ -1545,23 +1809,17 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                 if (nav.up) {
                     if (menuFocusIdx_ <= 2) {
                         menuCarouselFocused_ = true;
-                    } else if (menuFocusIdx_ == 3) {
-                        menuFocusIdx_ = 0;
-                    } else if (menuFocusIdx_ == 4 || menuFocusIdx_ == 5) {
-                        menuFocusIdx_ = 1;
+                    } else if (menuFocusIdx_ == 6) {
+                        menuFocusIdx_ = 5;
                     } else {
-                        menuFocusIdx_ = 2;
+                        menuFocusIdx_ -= 3;
                     }
                 } else if (nav.down) {
-                    if (menuFocusIdx_ == 0) menuFocusIdx_ = 3;
-                    else if (menuFocusIdx_ == 1) menuFocusIdx_ = 4;
-                    else if (menuFocusIdx_ == 2) menuFocusIdx_ = 6;
-                } else if (nav.left) {
-                    if (menuFocusIdx_ <= 2) menuFocusIdx_ = (menuFocusIdx_ + 2) % 3;
-                    else menuFocusIdx_ = 3 + ((menuFocusIdx_ - 3 + 3) % 4);
-                } else if (nav.right) {
-                    if (menuFocusIdx_ <= 2) menuFocusIdx_ = (menuFocusIdx_ + 1) % 3;
-                    else menuFocusIdx_ = 3 + ((menuFocusIdx_ - 3 + 1) % 4);
+                    menuFocusIdx_ = menuFocusIdx_ < 3 ? menuFocusIdx_ + 3 : 6;
+                } else if (nav.left || nav.right) {
+                    const int row = menuFocusIdx_ < 3 ? 0 : 3;
+                    const int count = row == 0 ? 3 : 4;
+                    menuFocusIdx_ = row + (menuFocusIdx_ - row + (nav.right ? 1 : count - 1)) % count;
                 } else if (nav.accept) {
                     triggerMainMenuAction(menuFocusIdx_);
                 }
@@ -1658,9 +1916,9 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                 if (static_cast<int>(profile_.decks[static_cast<size_t>(dIdx)].cards.size()) < cat.balance().maxDeckSize) {
                     cat.autoCompleteDeck(profile_.decks[static_cast<size_t>(dIdx)], profile_);
                     markProfileDirty();
-                    showNotice("Deck preenchido automaticamente!", 2.2f);
+                    showNotice(tcgText("Deck preenchido automaticamente!"), 2.2f);
                 } else {
-                    showNotice("Deck já está completo!", 1.8f);
+                    showNotice(tcgText("Deck já está completo!"), 1.8f);
                 }
             } else if (nav.back || nav.esc) {
                 if (quickAlbumOnly_) exitRequested_ = true;
@@ -1692,7 +1950,7 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                         profile_.decks[static_cast<size_t>(dIdx)].cards.push_back(vk);
                         markProfileDirty();
                         const TcgCardDef* def = cat.findCard(sel.cardId);
-                        showNotice("Adicionada +1 cópia: " + (def ? def->name : sel.cardId), 1.8f);
+                        showNotice(tcgText("Adicionada +1 cópia: ") + (def ? def->name : sel.cardId), 1.8f);
                     } else if (!why.empty()) {
                         showNotice(why, 2.4f);
                     }
@@ -1704,7 +1962,7 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                         markProfileDirty();
                         auto refreshed = buildDeckOwnedEntries();
                         clampDeckSelection(refreshed);
-                        showNotice("Removida 1 cópia do deck.", 1.6f);
+                        showNotice(tcgText("Removida 1 cópia do deck."), 1.6f);
                     }
                 }
             }
@@ -1759,7 +2017,7 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
 
                 if (albumDeckPickerMode_ && nav.accept && !profile_.decks.empty()) {
                     if (sel.totalOwned() <= 0) {
-                        showNotice("Carta misteriosa ainda não descoberta!", 2.2f);
+                        showNotice(tcgText("Carta misteriosa ainda não descoberta!"), 2.2f);
                     } else {
                         const std::array<TcgCardVariantKey, 3> cands = {{
                             {sel.cardId, false, true},
@@ -1776,7 +2034,7 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                                 markProfileDirty();
                                 const TcgCardDef* def = cat.findCard(sel.cardId);
                                 const int sz = static_cast<int>(profile_.decks[static_cast<size_t>(dIdx)].cards.size());
-                                showNotice("+1 " + (def ? def->name : sel.cardId) + " no Deck (" +
+                                showNotice("+1 " + (def ? def->name : sel.cardId) + tcgText(" no Deck (") +
                                            std::to_string(sz) + "/" + std::to_string(cat.balance().maxDeckSize) + ")!", 2.0f);
                                 added = true;
                                 break;
@@ -1784,7 +2042,7 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                             if (!why.empty()) lastWhy = why;
                         }
                         if (!added) {
-                            showNotice(lastWhy.empty() ? "Todas as cópias possuídas já estão no deck." : lastWhy, 2.4f);
+                            showNotice(lastWhy.empty() ? tcgText("Todas as cópias possuídas já estão no deck.") : lastWhy, 2.4f);
                         }
                     }
                 } else if (albumDeckPickerMode_ && nav.square && !profile_.decks.empty()) {
@@ -1794,7 +2052,7 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                     if (it != dcards.rend()) {
                         dcards.erase(std::next(it).base());
                         markProfileDirty();
-                        showNotice("Removida 1 cópia do deck.", 1.6f);
+                        showNotice(tcgText("Removida 1 cópia do deck."), 1.6f);
                     }
                 } else if (!albumDeckPickerMode_ && nav.accept) {
                     tryCycleOrOpenZoom();
@@ -1804,24 +2062,31 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                         {sel.cardId, true,  false},
                         {sel.cardId, false, true}
                     }};
-                    bool sold = false;
+                    bool attempted = false;
                     for (const auto& vk : sellOrder) {
-                        if (cat.ownedCount(profile_, vk) <= 0) continue;
+                        int available = 0;
+                        if (!cat.canSellVariant(profile_, vk, available)) continue;
+                        attempted = true;
                         int earned = 0;
-                        if (cat.sellOneFromCollection(profile_, vk, earned)) {
+                        if (onlineSale) {
+                            earned = onlineSale(vk);
+                        } else if (cat.sellOneFromCollection(profile_, vk, earned)) {
                             gold_ += earned;
-                            const TcgCardDef* def = cat.findCard(sel.cardId);
-                            queueGoldDelta(earned, "Venda TCG: " + (def ? def->name : sel.cardId));
+                            const TcgCardDef* def = cat.findCard(vk.cardId);
+                            queueGoldDelta(earned, tcgText("Venda TCG: ") + (def ? def->name : vk.cardId));
                             markProfileDirty();
+                        }
+                        if (earned > 0) {
                             auto refreshed = buildAlbumCatalogEntries();
                             clampAlbumSelection(refreshed);
-                            showNotice("Carta vendida por +" + fmtDots(earned) + " Gold!", 2.4f);
-                            sold = true;
-                            break;
+                            showNotice(tcgText("Carta vendida por +") + fmtDots(earned) + tcgText(" Gold!"), 2.4f);
+                        } else {
+                            showNotice(tcgText("Venda não confirmada."), 2.6f);
                         }
+                        break;
                     }
-                    if (!sold) {
-                        showNotice("Remova do deck antes de vender esta cópia.", 2.6f);
+                    if (!attempted) {
+                        showNotice(tcgText("Remova do deck antes de vender esta cópia."), 2.6f);
                     }
                 }
             }
@@ -1862,7 +2127,7 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                     if (duelPauseIdx_ == 0) duelPaused_ = false;
                     else if (duelPauseIdx_ == 1) {
                         duelPaused_ = false;
-                        engine_.concede(0);
+                        performDuelMove(DuelMove::Concede);
                         checkAndAwardDuelResult();
                     } else {
                         duelPaused_ = false;
@@ -1871,6 +2136,8 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                 }
                 break;
             }
+
+            if (kExpandedArena && nav.square) { showDuelHistory_ = !showDuelHistory_; break; }
 
             // Universal R3 Card Zoom in Duel Arena (works on Hand, Board, Hover, Energy Choice & Trap Prompt!)
             if (nav.r3) {
@@ -1889,14 +2156,14 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                     trapChoiceBtn_ = 1 - trapChoiceBtn_;
                 } else if (nav.back || nav.esc) {
                     // Explicit Decline -> keep Trap face-down for later!
-                    engine_.respondToTrapPrompt(false);
+                    performDuelMove(DuelMove::Respond, false);
                     consumeEngineVisualEvents();
                     checkAndAwardDuelResult();
                 } else if (nav.accept) {
                     const int slot = (eligCount > 0)
                                          ? tp.eligibleTrapSlots[static_cast<size_t>(std::clamp(trapSelectedEligibleIdx_, 0, eligCount - 1))]
                                          : -1;
-                    engine_.respondToTrapPrompt(trapChoiceBtn_ == 0, slot);
+                    performDuelMove(DuelMove::Respond, trapChoiceBtn_ == 0, slot);
                     consumeEngineVisualEvents();
                     checkAndAwardDuelResult();
                 }
@@ -1928,14 +2195,14 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                     pendingHandCardIdx_ = -1;
                 } else if (nav.accept) {
                     if (energyChoiceIdx_ == 1) {
-                        engine_.playEnergyToFreeReserve(0, pendingHandCardIdx_);
+                        performDuelMove(DuelMove::Reserve, pendingHandCardIdx_);
                         duelMode_ = DuelInputMode::BrowseHand;
                         pendingHandCardIdx_ = -1;
                         clampDuelSelection();
                         consumeEngineVisualEvents();
                     } else {
                         if (!engine_.hasAnyFriendlyCreature(0)) {
-                            showNotice("Invoque uma criatura primeiro ou coloque na Reserva Livre!", 2.4f);
+                            showNotice(tcgText("Invoque uma criatura primeiro ou coloque na Reserva Livre!"), 2.4f);
                         } else {
                             duelMode_ = DuelInputMode::SelectFriendlySlot;
                             duelTargetSlot_ = 0;
@@ -1963,11 +2230,11 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                         const TcgCardDef* def = cat.findCard(hum.hand[static_cast<size_t>(pendingHandCardIdx_)].cardId);
                         bool ok = false;
                         if (def && def->kind == TcgCardKind::Energy) {
-                            ok = engine_.playEnergyAttachToCreature(0, pendingHandCardIdx_, duelTargetSlot_);
+                            ok = performDuelMove(DuelMove::Attach, pendingHandCardIdx_, duelTargetSlot_);
                         } else if (def && def->kind == TcgCardKind::Equipment) {
                             std::string why;
                             if (engine_.canEquipOnCreature(0, pendingHandCardIdx_, duelTargetSlot_, &why)) {
-                                ok = engine_.playEquipment(0, pendingHandCardIdx_, duelTargetSlot_);
+                                ok = performDuelMove(DuelMove::Equipment, pendingHandCardIdx_, duelTargetSlot_);
                             } else {
                                 showNotice(why, 2.4f);
                             }
@@ -1984,19 +2251,19 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                                         }
                                     }
                                     if (!validTransfer) {
-                                        showNotice("Escolha outra criatura: não há outra Energia disponível para mover.", 2.4f);
+                                        showNotice(tcgText("Escolha outra criatura: não há outra Energia disponível para mover."), 2.4f);
                                     }
                                 }
                                 if (validTransfer) {
                                     std::string why;
                                     if (engine_.canPlayCardFromHand(0, pendingHandCardIdx_, &why)) {
-                                        ok = engine_.playSpell(0, pendingHandCardIdx_, duelTargetSlot_);
+                                        ok = performDuelMove(DuelMove::Spell, pendingHandCardIdx_, duelTargetSlot_);
                                     } else if (!why.empty()) {
                                         showNotice(why, 2.4f);
                                     }
                                 }
                             } else {
-                                showNotice("Escolha uma criatura aliada ocupada.", 2.0f);
+                                showNotice(tcgText("Escolha uma criatura aliada ocupada."), 2.0f);
                             }
                         }
                         if (ok) {
@@ -2028,9 +2295,9 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                                                      : nullptr;
                         if (sdef && sdef->effectId == TcgEffectId::SpellDestroyWeakCreature &&
                             opp.creatures[static_cast<size_t>(duelTargetSlot_)]->currentHp > sdef->effectParam) {
-                            showNotice("Alvo precisa ter " + std::to_string(sdef->effectParam) + " HP ou menos.", 2.4f);
+                            showNotice(tcgText("Alvo precisa ter ") + std::to_string(sdef->effectParam) + tcgText(" HP ou menos."), 2.4f);
                         } else {
-                            engine_.playSpell(0, pendingHandCardIdx_, duelTargetSlot_);
+                            performDuelMove(DuelMove::Spell, pendingHandCardIdx_, duelTargetSlot_);
                             duelMode_ = DuelInputMode::BrowseHand;
                             pendingHandCardIdx_ = -1;
                             clampDuelSelection();
@@ -2038,7 +2305,7 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                             checkAndAwardDuelResult();
                         }
                     } else {
-                        showNotice("Escolha uma criatura inimiga ocupada.", 2.0f);
+                        showNotice(tcgText("Escolha uma criatura inimiga ocupada."), 2.0f);
                     }
                 }
                 break;
@@ -2072,7 +2339,7 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                 } else if (nav.back || nav.esc) {
                     duelMode_ = DuelInputMode::BrowseBoard;
                 } else if (nav.accept) {
-                    if (engine_.declareAttack(0, duelBoardSlot_, duelTargetSlot_)) {
+                    if (performDuelMove(DuelMove::Attack, duelBoardSlot_, duelTargetSlot_)) {
                         duelMode_ = DuelInputMode::BrowseBoard;
                         clampDuelSelection();
                         consumeEngineVisualEvents();
@@ -2082,6 +2349,11 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                 break;
             }
 
+            if (kExpandedArena && nav.viewPressed) {
+                duelMode_ = duelMode_ == DuelInputMode::BrowseHand ? DuelInputMode::BrowseBoard : DuelInputMode::BrowseHand;
+                duelHoverKind_ = DuelHoverKind::None;
+                break;
+            }
             // Pause trigger when in base BrowseHand / BrowseBoard mode
             if (nav.options || nav.esc) {
                 duelPaused_ = true;
@@ -2091,9 +2363,10 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
 
             // 8. End Turn shortcut (R1) — also acknowledges Auto-Pass when no actions remain
             if (nav.r1) {
+                if (kExpandedArena) { advanceHumanPhase(); break; }
                 if (!tryAutoPassIfNoActions()) {
                     duelPhase_ = DuelPhase::End;
-                    engine_.endTurn(0);
+                    performDuelMove(DuelMove::EndTurn);
                     aiThinkTimer_ = 0.55f;
                     duelMode_ = DuelInputMode::BrowseHand;
                     pendingHandCardIdx_ = -1;
@@ -2114,9 +2387,9 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                     for (int s = 0; s < 4; ++s) {
                         if (hum.creatures[static_cast<size_t>(s)].has_value()) { duelBoardSlot_ = s; break; }
                     }
-                    setDuelPhase(DuelPhase::Combat, true);
+                    if (!kExpandedArena) setDuelPhase(DuelPhase::Combat, true);
                 } else if (nav.accept) {
-                    if (tryAutoPassIfNoActions()) break;
+                    if ((!kExpandedArena || engine_.stage() != TurnStage::Combat || hum.hand.empty()) && tryAutoPassIfNoActions()) break;
                     if (!hum.hand.empty()) {
                         beginPlayingHandCard(duelHandIdx_);
                         consumeEngineVisualEvents();
@@ -2130,15 +2403,16 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                     setDuelPhase(DuelPhase::Main, false);
                 } else if (nav.triangle) {
                     if (engine_.canActivateCreatureAbility(0, duelBoardSlot_)) {
-                        engine_.activateCreatureAbility(0, duelBoardSlot_);
+                        performDuelMove(DuelMove::Ability, duelBoardSlot_);
                         consumeEngineVisualEvents();
                     } else {
-                        showNotice("Esta criatura não possui habilidade ativável pronta.", 2.2f);
+                        showNotice(tcgText("Esta criatura não possui habilidade ativável pronta."), 2.2f);
                     }
                 } else if (nav.accept) {
                     if (tryAutoPassIfNoActions()) break;
                     std::string why;
                     if (engine_.canCreatureAttack(0, duelBoardSlot_, &why)) {
+                        if (kExpandedArena && engine_.stage() == TurnStage::Main) advanceHumanPhase();
                         duelMode_ = DuelInputMode::SelectAttackTarget;
                         if (engine_.canAttackDirect(0, duelBoardSlot_) && !engine_.hasAnyEnemyCreature(0)) {
                             duelTargetSlot_ = -1;
@@ -2193,6 +2467,19 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
             duelHoverKind_ = DuelHoverKind::None;
             duelHoverSlot_ = -1;
 
+            if (kExpandedArena && duelMode_ == DuelInputMode::BrowseHand && engine_.activePlayer() == 0) {
+                const int count = static_cast<int>(hum.hand.size());
+                const int top = prevKind == DuelHoverKind::HandCard ? prevSlot : duelHandIdx_;
+                int hit = -1;
+                if (top >= 0 && top < count && ptIn(x, y, duelHandCardRect(L, count, top, true))) hit = top;
+                for (int i = count - 1; hit < 0 && i >= 0; --i)
+                    if (i != top && ptIn(x, y, duelHandCardRect(L, count, i, false))) hit = i;
+                if (hit >= 0) {
+                    duelHoverKind_ = DuelHoverKind::HandCard;
+                    duelHoverSlot_ = hit;
+                    return prevKind != duelHoverKind_ || prevSlot != hit;
+                }
+            }
             if (opp.fieldCard.has_value() && ptIn(x, y, L.oppField)) {
                 duelHoverKind_ = DuelHoverKind::EnemyField;
             } else if (hum.fieldCard.has_value() && ptIn(x, y, L.plyField)) {
@@ -2227,7 +2514,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                         }
                     }
                 }
-                if (!found) {
+                if (!found && !kExpandedArena) {
                     const int hc = static_cast<int>(hum.hand.size());
                     const bool tucked = (duelMode_ != DuelInputMode::BrowseHand);
                     // Test visually topmost hand card first (matches renderDuelArena z-order & prevents overlap flicker!)
@@ -2264,38 +2551,33 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
 
     switch (screen_) {
         case TcgScreen::MainMenu: {
-            LobbyLayout LL;
+            LobbyLayout LL{duelExpansion_};
+            if (supportAmountOpen_) {
+                if (!supportPilotCheckout_ && (ptIn(x, y, kSupportMinus) || ptIn(x, y, kSupportPlus))) {
+                    const int delta = kSupportSteps[supportStepIndex_] * (ptIn(x, y, kSupportPlus) ? 1 : -1);
+                    supportAmountMinor_ = std::clamp(supportAmountMinor_ + delta, 100, 100000);
+                } else if (!supportPilotCheckout_ && ptIn(x, y, kSupportStep)) {
+                    supportStepIndex_ = (supportStepIndex_ + 1) % kSupportSteps.size();
+                } else if (ptIn(x, y, kSupportConfirm) && supportCheckoutEnabled_ && gold_ > 0) {
+                    supportAmountOpen_ = false;
+                    supportRequested_ = true;
+                } else if (ptIn(x, y, kSupportCancel)) {
+                    supportAmountOpen_ = false;
+                }
+                return true;
+            }
+            if (supportQr_) { supportQr_ = false; return true; }
             if (unavailableModalKind_ != 0) {
                 unavailableModalKind_ = 0;
                 return true;
-            }
-            if (ptIn(x, y, LL.leftArrow)) {
-                lobbyCarouselIdx_ = (lobbyCarouselIdx_ + kLobbyCarouselSlides - 1) % kLobbyCarouselSlides;
-                lobbyCarouselTimer_ = 0.0f;
-                menuCarouselFocused_ = true;
-                return true;
-            }
-            if (ptIn(x, y, LL.rightArrow)) {
-                lobbyCarouselIdx_ = (lobbyCarouselIdx_ + 1) % kLobbyCarouselSlides;
-                lobbyCarouselTimer_ = 0.0f;
-                menuCarouselFocused_ = true;
-                return true;
-            }
-            for (int d = 0; d < kLobbyCarouselSlides; ++d) {
-                if (ptIn(x, y, LL.dotRect(d))) {
-                    lobbyCarouselIdx_ = d;
-                    lobbyCarouselTimer_ = 0.0f;
-                    menuCarouselFocused_ = true;
-                    return true;
-                }
             }
             if (ptIn(x, y, LL.carousel)) {
                 menuCarouselFocused_ = true;
                 activateCarouselSlide(lobbyCarouselIdx_);
                 return true;
             }
-            if (ptIn(x, y, LL.aiTierPill)) {
-                const bool goPrev = x < (LL.aiTierPill.x + LL.aiTierPill.w / 2);
+            if (menuFocusIdx_ == 0 && ptIn(x, y, LL.aiTierPill())) {
+                const bool goPrev = x < (LL.aiTierPill().x + LL.aiTierPill().w / 2);
                 const int step = goPrev ? 2 : 1;
                 selectedAiTier_ = static_cast<TcgAiTier>((static_cast<int>(selectedAiTier_) + step) % 3);
                 menuCarouselFocused_ = false;
@@ -2304,9 +2586,10 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
             }
             for (int i = 0; i < 7; ++i) {
                 if (ptIn(x, y, LL.actionCardRect(i))) {
+                    const bool selectOnly = i < 3 && menuFocusIdx_ != i;
                     menuCarouselFocused_ = false;
                     menuFocusIdx_ = i;
-                    triggerMainMenuAction(i);
+                    if (!selectOnly) triggerMainMenuAction(i);
                     return true;
                 }
             }
@@ -2431,9 +2714,9 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                 if (static_cast<int>(profile_.decks[static_cast<size_t>(dIdx)].cards.size()) < cat.balance().maxDeckSize) {
                     cat.autoCompleteDeck(profile_.decks[static_cast<size_t>(dIdx)], profile_);
                     markProfileDirty();
-                    showNotice("Deck preenchido automaticamente!", 2.2f);
+                    showNotice(tcgText("Deck preenchido automaticamente!"), 2.2f);
                 } else {
-                    showNotice("Deck já está completo!", 1.8f);
+                    showNotice(tcgText("Deck já está completo!"), 1.8f);
                 }
                 return true;
             }
@@ -2530,8 +2813,8 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
         case TcgScreen::DuelArena: {
             if (!engine_.isActive()) return true;
             if (engine_.isGameOver()) {
-                if (ptIn(x, y, {kW / 2 - 250, 620, 230, 58})) { startDuelNow(selectedAiTier_); return true; }
-                if (ptIn(x, y, {kW / 2 + 20, 620, 230, 58})) { screen_ = TcgScreen::MainMenu; return true; }
+                if (ptIn(x, y, resultButton(0))) { startDuelNow(selectedAiTier_); return true; }
+                if (ptIn(x, y, resultButton(1))) { screen_ = TcgScreen::MainMenu; return true; }
                 return true;
             }
             if (duelPaused_) {
@@ -2559,8 +2842,8 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                         return true;
                     }
                 }
-                const ui::Rect actBtn{kW / 2 - 330, 742, 310, 60};
-                const ui::Rect keepBtn{kW / 2 + 20, 742, 310, 60};
+                const auto actBtn = trapChoiceButton(eligCount, 0);
+                const auto keepBtn = trapChoiceButton(eligCount, 1);
                 if (ptIn(x, y, actBtn)) {
                     trapChoiceBtn_ = 0;
                     ui::NavInput n{}; n.accept = true; handleInput(n);
@@ -2568,7 +2851,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                 }
                 if (ptIn(x, y, keepBtn)) {
                     trapChoiceBtn_ = 1;
-                    engine_.respondToTrapPrompt(false);
+                    performDuelMove(DuelMove::Respond, false);
                     consumeEngineVisualEvents();
                     checkAndAwardDuelResult();
                     return true;
@@ -2588,10 +2871,20 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
             }
 
             DuelLayout L;
+            if (kExpandedArena && ptIn(x, y, {1660, 1035, 232, 42})) {
+                tryCycleOrOpenZoom();
+                return true;
+            }
+            if (kExpandedArena && duelMode_ == DuelInputMode::BrowseBoard && engine_.stage() != TurnStage::Combat && ptIn(x, y, {780, 920, 360, 48})) {
+                duelMode_ = DuelInputMode::BrowseHand;
+                setDuelPhase(DuelPhase::Main, false);
+                return true;
+            }
             if (ptIn(x, y, L.endTurnBtn)) {
+                if (kExpandedArena) { advanceHumanPhase(); return true; }
                 if (!tryAutoPassIfNoActions()) {
                     duelPhase_ = DuelPhase::End;
-                    engine_.endTurn(0);
+                    performDuelMove(DuelMove::EndTurn);
                     aiThinkTimer_ = 0.55f;
                     duelMode_ = DuelInputMode::BrowseHand;
                     pendingHandCardIdx_ = -1;
@@ -2603,10 +2896,45 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
             // Sidebar clickable Ability button for focused friendly creature
             if (duelMode_ == DuelInputMode::BrowseBoard && engine_.canActivateCreatureAbility(0, duelBoardSlot_) &&
                 ptIn(x, y, duelAbilityBtnRect(L))) {
-                engine_.activateCreatureAbility(0, duelBoardSlot_);
+                performDuelMove(DuelMove::Ability, duelBoardSlot_);
                 clampDuelSelection();
                 consumeEngineVisualEvents();
                 return true;
+            }
+            if (!kExpandedArena || duelMode_ == DuelInputMode::BrowseHand) {
+                // Click hand cards: test visually topmost hovered/focused card first, then right-to-left
+                const int hc = static_cast<int>(engine_.player(0).hand.size());
+                const bool tucked = (duelMode_ != DuelInputMode::BrowseHand);
+                const int topHandIdx = (duelHoverKind_ == DuelHoverKind::HandCard && duelHoverSlot_ >= 0 && duelHoverSlot_ < hc)
+                                           ? duelHoverSlot_
+                                           : ((duelMode_ == DuelInputMode::BrowseHand && duelHandIdx_ >= 0 && duelHandIdx_ < hc)
+                                                  ? duelHandIdx_
+                                                  : -1);
+                if (topHandIdx >= 0 && ptIn(x, y, duelHandCardRect(L, hc, topHandIdx, !tucked, tucked))) {
+                    duelMode_ = DuelInputMode::BrowseHand;
+                    setDuelPhase(DuelPhase::Main, false);
+                    pendingHandCardIdx_ = -1;
+                    const bool selectOnly = kExpandedArena && duelHandIdx_ != topHandIdx;
+                    duelHandIdx_ = topHandIdx;
+                    if (selectOnly) return true;
+                    beginPlayingHandCard(topHandIdx);
+                    consumeEngineVisualEvents();
+                    return true;
+                }
+                for (int i = hc - 1; i >= 0; --i) {
+                    if (i == topHandIdx) continue;
+                    if (ptIn(x, y, duelHandCardRect(L, hc, i, false, tucked))) {
+                        duelMode_ = DuelInputMode::BrowseHand;
+                        setDuelPhase(DuelPhase::Main, false);
+                        pendingHandCardIdx_ = -1;
+                        const bool selectOnly = kExpandedArena && duelHandIdx_ != i;
+                        duelHandIdx_ = i;
+                        if (selectOnly) return true;
+                        beginPlayingHandCard(i);
+                        consumeEngineVisualEvents();
+                        return true;
+                    }
+                }
             }
             // Click opponent PV box when selecting attack target (direct attack!)
             if (duelMode_ == DuelInputMode::SelectAttackTarget && ptIn(x, y, L.oppPvBox)) {
@@ -2645,9 +2973,10 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                     }
                     duelMode_ = DuelInputMode::BrowseBoard;
                     duelBoardSlot_ = s;
-                    setDuelPhase(DuelPhase::Combat, false);
+                    if (!kExpandedArena) setDuelPhase(DuelPhase::Combat, false);
                     std::string why;
                     if (engine_.canCreatureAttack(0, duelBoardSlot_, &why)) {
+                        if (kExpandedArena && engine_.stage() == TurnStage::Main) advanceHumanPhase();
                         duelMode_ = DuelInputMode::SelectAttackTarget;
                         const auto& opp = engine_.player(1);
                         if (engine_.canAttackDirect(0, duelBoardSlot_) && !engine_.hasAnyEnemyCreature(0)) {
@@ -2667,37 +2996,8 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                     return true;
                 }
             }
-            // Click hand cards: test visually topmost hovered/focused card first, then right-to-left
-            const int hc = static_cast<int>(engine_.player(0).hand.size());
-            const bool tucked = (duelMode_ != DuelInputMode::BrowseHand);
-            const int topHandIdx = (duelHoverKind_ == DuelHoverKind::HandCard && duelHoverSlot_ >= 0 && duelHoverSlot_ < hc)
-                                       ? duelHoverSlot_
-                                       : ((duelMode_ == DuelInputMode::BrowseHand && duelHandIdx_ >= 0 && duelHandIdx_ < hc)
-                                              ? duelHandIdx_
-                                              : -1);
-            if (topHandIdx >= 0 && ptIn(x, y, duelHandCardRect(L, hc, topHandIdx, !tucked, tucked))) {
-                duelMode_ = DuelInputMode::BrowseHand;
-                setDuelPhase(DuelPhase::Main, false);
-                pendingHandCardIdx_ = -1;
-                duelHandIdx_ = topHandIdx;
-                beginPlayingHandCard(topHandIdx);
-                consumeEngineVisualEvents();
-                return true;
-            }
-            for (int i = hc - 1; i >= 0; --i) {
-                if (i == topHandIdx) continue;
-                if (ptIn(x, y, duelHandCardRect(L, hc, i, false, tucked))) {
-                    duelMode_ = DuelInputMode::BrowseHand;
-                    setDuelPhase(DuelPhase::Main, false);
-                    pendingHandCardIdx_ = -1;
-                    duelHandIdx_ = i;
-                    beginPlayingHandCard(i);
-                    consumeEngineVisualEvents();
-                    return true;
-                }
-            }
             // Click right sidebar Inspector preview card -> Zoom!
-            if (ptIn(x, y, {L.sidebar.x + (L.sidebar.w - 280) / 2, L.sidebar.y + 42, 280, 400})) {
+            if (!kExpandedArena && ptIn(x, y, {L.sidebar.x + (L.sidebar.w - 280) / 2, L.sidebar.y + 42, 280, 400})) {
                 tryCycleOrOpenZoom();
                 return true;
             }
@@ -2934,11 +3234,11 @@ bool TcgUi::tryCycleOrOpenZoom() {
                 if (!entries.empty()) {
                     const int f = std::clamp(albumFocusIdx_, 0, static_cast<int>(entries.size()) - 1);
                     if (entries[static_cast<size_t>(f)].totalOwned() <= 0) {
-                        showNotice("Carta misteriosa ainda não descoberta!", 2.2f);
+                        showNotice(tcgText("Carta misteriosa ainda não descoberta!"), 2.2f);
                     }
                 }
             } else if (screen_ == TcgScreen::BoosterShop && boosterPhase_ == BoosterPhase::CardReveal) {
-                showNotice("Revele a carta primeiro para dar zoom!", 2.0f);
+                showNotice(tcgText("Revele a carta primeiro para dar zoom!"), 2.0f);
             }
             return false;
         }
@@ -2967,6 +3267,10 @@ void TcgUi::handleZoomInput(const ui::NavInput& nav) {
     if (nav.back || nav.esc) {
         zoomMode_ = CardZoomMode::Off;
         return;
+    }
+    if (kExpandedArena && screen_ == TcgScreen::DuelArena) {
+        if (nav.r3) zoomMode_ = CardZoomMode::Off;
+        if (nav.r3 || nav.accept || nav.triangle) return;
     }
     if (nav.r3 || nav.accept) {
         tryCycleOrOpenZoom();
@@ -3086,6 +3390,10 @@ bool TcgUi::handleZoomPointer(int x, int y, bool clicked, int wheelDelta) {
         const int zw = (zh * 280) / 400;
         const ui::Rect cardR{(kW - zw) / 2, (kH - 52 - zh) / 2 + 8, zw, zh};
 
+        if (kExpandedArena && screen_ == TcgScreen::DuelArena) {
+            if (!ptIn(x, y, cardR)) zoomMode_ = CardZoomMode::Off;
+            return true;
+        }
         // Album variant switcher pills above card when >1 owned variant
         if (screen_ == TcgScreen::Album && albumVars.size() > 1) {
             const int pillW = 128, gap = 10;
@@ -3120,7 +3428,21 @@ bool TcgUi::handleZoomPointer(int x, int y, bool clicked, int wheelDelta) {
     return true;
 }
 
-void TcgUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds) const {
+void TcgUi::render(ui::Canvas& canvas, const ui::Fonts& defaultFonts, float nowSeconds) const {
+    const ui::Fonts* selectedFonts = &defaultFonts;
+    if (kExpandedArena && screen_ == TcgScreen::DuelArena) {
+        static ui::Fonts arenaFonts;
+        static const bool loaded = [] {
+            const auto path = platform::assetDir() + "/loft/tcg/arena/fonts/InterDisplay-";
+            return arenaFonts.regular.load(path + "Regular.ttf") &&
+                   arenaFonts.semibold.load(path + "SemiBold.ttf") && arenaFonts.bold.load(path + "Bold.ttf");
+        }();
+        if (loaded) {
+            arenaFonts.setScale(defaultFonts.scale());
+            selectedFonts = &arenaFonts;
+        }
+    }
+    const auto& fonts = *selectedFonts;
     canvas.gradientV({0, 0, canvas.width(), canvas.height()}, kBgTop, kBgBot);
 
     switch (screen_) {
@@ -3148,192 +3470,119 @@ void TcgUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds)
     renderNoticeBanner(canvas, fonts);
 }
 
-void TcgUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
-    const auto& cat = TcgCatalog::shared();
-    const auto& bal = cat.balance();
-    LobbyLayout LL;
+// A metal-edged decision tray sits on top of the live playmat.
+static void drawDecisionTray(ui::Canvas& canvas, ui::Rect box, int frameIndex) {
+    canvas.fillRect({0, 0, kW, kH}, ui::rgba(8, 12, 20, 90));
+    canvas.fillRect({box.x + 3, box.y + 8, box.w, box.h}, ui::rgba(8, 7, 12, 164), 14);
+    canvas.fillRect(box, ui::rgba(24, 26, 37), 14);
+    drawLobbyArt(canvas, frameIndex, box);
+}
 
-    // Atmospheric ambient glows
-    canvas.fillCircle(420.0f, 280.0f, 320.0f, ui::rgba(249, 115, 22, 22));
-    canvas.fillCircle(1480.0f, 320.0f, 340.0f, ui::rgba(56, 189, 248, 22));
-    canvas.fillCircle(960.0f, 820.0f, 340.0f, ui::rgba(168, 85, 247, 18));
-
-    const int dIdx = profile_.decks.empty() ? 0 : std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
-    const std::string deckShort = profile_.decks.empty()
-                                      ? "Sem deck"
-                                      : (profile_.decks[static_cast<size_t>(dIdx)].name + " (" +
-                                         std::to_string(profile_.decks[static_cast<size_t>(dIdx)].cards.size()) + "/" +
-                                         std::to_string(bal.maxDeckSize) + ")");
-
-    // Top bar removed — keep ONLY the Gold pill floating cleanly in the top-right corner!
-    drawGoldPill(canvas, fonts, kW - 56, 31, gold_);
-
-    // 1. TOP HORIZONTAL PROMOTIONAL BANNER (Launch Set #01 ONLY for now)
-    const ui::Rect car = LL.carousel;
-    const ui::Color bannerAccent = kGold;
-    canvas.fillRect({car.x + 4, car.y + 8, car.w, car.h}, ui::rgba(0, 0, 0, 120), 22);
-    canvas.fillRect(car, kPanel, 22);
-    canvas.setClip({car.x + 2, car.y + 2, car.w - 4, car.h - 4});
-    canvas.gradientH(car, ui::rgba(46, 20, 18, 245), ui::rgba(14, 24, 52, 245));
-    canvas.fillCircle(static_cast<float>(car.x + 1320), static_cast<float>(car.y + 206), 290.0f, ui::withAlpha(bannerAccent, 34));
-    canvas.fillCircle(static_cast<float>(car.x + 1620), static_cast<float>(car.y + 168), 220.0f, ui::rgba(56, 189, 248, 26));
-
-    // Left text & CTA inside Launch Banner
-    const int tx = car.x + 76;
-    const char* tagTxt = "SET #01 • LANÇAMENTO";
-    const int badgeW = fonts.bold.measure(tagTxt, 14) + 26;
-    canvas.fillRect({tx, car.y + 46, badgeW, 30}, ui::withAlpha(bannerAccent, 48), 15);
-    canvas.strokeRect({tx, car.y + 46, badgeW, 30}, bannerAccent, 1, 15);
-    fonts.bold.draw(canvas, tagTxt, tx + 13, fonts.bold.centeredY(car.y + 46, 30, 14), 14, bannerAccent);
-
-    fonts.bold.draw(canvas, "CRÔNICAS DO REINO", tx, car.y + 98, 46, kTextPrimary);
-    const std::string bodyTxt = "100 cartas colecionáveis entre Fogo, Gelo, Natureza, Luz e Sombra — com 10 Full-Arts panorâmicas exclusivas!";
-    auto bLines = fonts.regular.wrap(bodyTxt, 20, 760, 2);
-    int by = car.y + 168;
-    for (const auto& bl : bLines) {
-        fonts.regular.draw(canvas, bl, tx, by, 20, kTextSec);
-        by += 29;
-    }
-
-    const char* ctaTxt = "[X] Ir para Loja de Boosters";
-    const int ctaW = fonts.bold.measure(ctaTxt, 18) + 44;
-    drawButton(canvas, fonts, {tx, car.y + 284, std::max(288, ctaW), 56}, ctaTxt,
-               menuCarouselFocused_, bannerAccent, false, 18);
-
-    // Right visual stage (dedicated booster_pack.png & Set #01 Full-Art cards, never Full-Art+Foil!)
-    const float floatY = std::sin(nowSec * 2.1f) * 6.0f;
-    if (const TcgCardDef* c1 = cat.findCard("s01_004")) {
-        TcgCardRenderOptions o{}; o.fullArt = true; o.foil = false; o.compact = true;
-        drawTcgCard(canvas, fonts, cat, *c1, {car.x + 1040, car.y + 58 + static_cast<int>(floatY), 214, 304}, nowSec, o);
-    }
-    if (const TcgCardDef* c2 = cat.findCard("s01_001")) {
-        TcgCardRenderOptions o{}; o.fullArt = true; o.foil = false; o.compact = true; o.focused = true;
-        drawTcgCard(canvas, fonts, cat, *c2, {car.x + 1510, car.y + 58 - static_cast<int>(floatY), 214, 304}, nowSec, o);
-    }
-    if (auto packImg = loadBoosterPackArt(cat, bal.setCode, 234, 334)) {
-        canvas.drawImage(*packImg, car.x + 1270, car.y + 38 + static_cast<int>(-floatY * 0.6f));
-    }
-    canvas.resetClip();
-
-    canvas.strokeRect(car, menuCarouselFocused_ ? bannerAccent : ui::withAlpha(bannerAccent, 110),
-                      menuCarouselFocused_ ? 3 : 1, 22);
-
-    // 2. STYLED ACTION CARDS BELOW (Only keep DECK and INDISPONÍVEL badges!)
-    struct LobbyCardInfo {
-        std::string title;
-        std::string desc;
-        std::string badge;
-        ui::Color accent;
-        bool unavailable;
+void TcgUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, float /*nowSec*/) const {
+    using ui::Str;
+    const LobbyLayout layout{duelExpansion_};
+    const auto banner = layout.carousel;
+    auto drawSlide = [&](int index, int offset) {
+        auto slide = banner;
+        slide.x += offset;
+        const bool support = index == 1;
+        drawLobbyArt(canvas, support ? 15 : 6, slide);
+        canvas.gradientH({slide.x, banner.y, 850, banner.h}, ui::rgba(19, 16, 27, 235), ui::rgba(19, 16, 27, 0));
+        const int x = slide.x + 42;
+        fonts.semibold.draw(canvas, ui::tr(support ? Str::SupportKoFi : Str::TcgLaunch), x, 69, 19, kGold);
+        fonts.bold.draw(canvas, ui::tr(support ? Str::SupportProject : Str::TcgChronicles), x, 111, 54, kTextPrimary);
+        int y = 196;
+        for (const auto& line : fonts.regular.wrap(ui::tr(support ? Str::TcgSupportGold : Str::TcgSetDescription), 21, 550, 4)) {
+            fonts.regular.draw(canvas, line, x, y, 21, kTextPrimary);
+            y += 29;
+        }
+        const std::string shop = support ? ui::tr(Str::TcgSupportCta) : std::string(tcgText("[X] ")) + ui::tr(Str::TcgGoShop);
+        drawButton(canvas, fonts, {x, 327, fonts.bold.measure(shop, 20) + 44, 54}, shop, menuCarouselFocused_, kGold, false, 20);
     };
-    const std::string onlineSub = !p2pRoomCode_.empty()
-                                      ? ("Sala P2P: " + p2pRoomCode_ + " — transporte online indisponível.")
-                                      : "Duelos em rede P2P indisponíveis nesta versão.";
-    const std::array<LobbyCardInfo, 7> cards = {{
-        {"Duelo contra IA",
-         "Enfrente decks temáticos do Set #01 • +" + std::to_string(bal.winGoldReward) + " Gold/vitória",
-         "DECK " + deckShort, kEmerald, false},
-        {"Duelo Local",
-         "Partida para 2 jogadores no mesmo console.",
-         "INDISPONÍVEL", ui::rgba(148, 163, 184), true},
-        {"Duelo Online",
-         onlineSub,
-         "INDISPONÍVEL", ui::rgba(168, 85, 247), true},
-        {"Loja de Boosters",
-         "Pacotes de " + std::to_string(bal.cardsPerPack) + " cartas do Set #01.",
-         "", kGold, false},
-        {"Deck Builder",
-         "Visualize as cartas do seu deck e monte sua estratégia.",
-         "", kBorderFocus, false},
-        {"Álbum",
-         "Explore sua coleção Set #01 e descubra cartas misteriosas.",
-         "", ui::rgba(192, 132, 252), false},
-        {"Sair do Loft",
-         "Salvar progresso e voltar ao PSBox Loft.",
-         "", kDanger, false},
-    }};
-
-    for (int i = 0; i < 7; ++i) {
-        const ui::Rect r = LL.actionCardRect(i);
-        const auto& ci = cards[static_cast<size_t>(i)];
-        const bool sel = (!menuCarouselFocused_ && menuFocusIdx_ == i);
-        const ui::Color bg = ci.unavailable
-                                 ? (sel ? ui::rgba(28, 34, 52, 240) : ui::rgba(16, 22, 38, 220))
-                                 : (sel ? kRowFocus : kRowBg);
-        canvas.fillRect({r.x + 3, r.y + 6, r.w, r.h}, ui::rgba(0, 0, 0, 110), 18);
-        canvas.fillRect(r, bg, 18);
-        canvas.strokeRect(r, sel ? ci.accent : (ci.unavailable ? ui::rgba(71, 85, 105, 130) : kBorderMuted),
-                          sel ? 3 : 1, 18);
-        canvas.fillRect({r.x + 18, r.y + 14, 52, 5}, ci.accent, 2);
-
-        // Badge in top-right corner (strictly DECK and INDISPONÍVEL only!)
-        if (!ci.badge.empty()) {
-            const int bw = std::min(r.w - 40, fonts.bold.measure(ci.badge, 13) + 22);
-            const ui::Rect bp{r.x + r.w - bw - 18, r.y + 16, bw, 28};
-            const ui::Color bBg = ci.unavailable ? ui::rgba(100, 116, 139, 55) : ui::withAlpha(ci.accent, 42);
-            const ui::Color bBd = ci.unavailable ? ui::rgba(148, 163, 184, 175) : ui::withAlpha(ci.accent, 195);
-            const ui::Color bFg = ci.unavailable ? ui::rgba(226, 232, 240) : ci.accent;
-            canvas.fillRect(bp, bBg, 10);
-            canvas.strokeRect(bp, bBd, 1, 10);
-            fonts.bold.drawTruncated(canvas, ci.badge, bp.x + 10, fonts.bold.centeredY(bp.y, bp.h, 13), 13, bw - 20, bFg);
-        }
-
-        int textMaxW = r.w - 44;
-        if (i == 0) {
-            if (const TcgCardDef* ignis = cat.findCard("s01_001")) {
-                TcgCardRenderOptions po{}; po.fullArt = true; po.foil = false; po.compact = true; po.showGlow = false;
-                drawTcgCard(canvas, fonts, cat, *ignis, {r.x + 20, r.y + 38, 126, 180}, nowSec, po);
-            }
-            const int tx0 = r.x + 164;
-            textMaxW = r.w - 186;
-            fonts.bold.draw(canvas, ci.title, tx0, r.y + 56, 28, sel ? kTextPrimary : kTextSec);
-            auto dl = fonts.regular.wrap(ci.desc, 16, textMaxW, 2);
-            int dy = r.y + 100;
-            for (const auto& l : dl) {
-                fonts.regular.draw(canvas, l, tx0, dy, 16, kTextDim);
-                dy += 23;
-            }
-            fonts.semibold.draw(canvas, "Dificuldade IA [L2/R2]:", tx0, LL.aiTierPill.y + 9, 15, kTextSec);
-            const std::string tLbl = std::string("<  ") + aiTierLabel(selectedAiTier_) + "  >";
-            drawButton(canvas, fonts, LL.aiTierPill, tLbl, sel, kEmerald, false, 16);
-        } else if (i == 3) {
-            int tx0 = r.x + 22;
-            if (auto packMini = loadBoosterPackArt(cat, bal.setCode, 112, 160)) {
-                canvas.drawImage(*packMini, r.x + 18, r.y + 42);
-                tx0 = r.x + 146;
-                textMaxW = r.w - 164;
-            }
-            fonts.bold.draw(canvas, ci.title, tx0, r.y + 62, 25, sel ? kTextPrimary : kTextSec);
-            auto dl = fonts.regular.wrap(ci.desc, 15, textMaxW, 3);
-            int dy = r.y + 102;
-            for (const auto& l : dl) {
-                fonts.regular.draw(canvas, l, tx0, dy, 15, kTextDim);
-                dy += 22;
-            }
-        } else {
-            fonts.bold.draw(canvas, ci.title, r.x + 22, r.y + 60, 25,
-                            ci.unavailable ? kTextSec : (sel ? kTextPrimary : kTextSec));
-            auto dl = fonts.regular.wrap(ci.desc, 15, textMaxW, 3);
-            int dy = r.y + 102;
-            for (const auto& l : dl) {
-                fonts.regular.draw(canvas, l, r.x + 22, dy, 15, kTextDim);
-                dy += 22;
-            }
-        }
+    canvas.setClip(banner);
+    const float t = carouselSlideRemaining_ / kCarouselSlideSec;
+    const int offset = carouselDirection_ * int(std::lround(banner.w * t * t * (3.0f - 2.0f * t)));
+    if (offset != 0) {
+        const int previous = (lobbyCarouselIdx_ - carouselDirection_ + kLobbyCarouselSlides) % kLobbyCarouselSlides;
+        drawSlide(previous, offset - carouselDirection_ * banner.w);
     }
+    drawSlide(lobbyCarouselIdx_, offset);
+    canvas.resetClip();
+    canvas.strokeRect(banner, menuCarouselFocused_ ? kEmerald : kGold, menuCarouselFocused_ ? 3 : 1, 14);
+    drawGoldPill(canvas, fonts, banner.x + banner.w - 18, banner.y + 36, gold_);
 
-    // Bottom HUD
-    canvas.fillRect({0, kH - 54, kW, 54}, ui::rgba(8, 13, 24, 238));
-    fonts.semibold.draw(canvas, "[Setas] Navegar   •   [L2/R2] Dificuldade IA   •   [X / Enter] Confirmar   •   [O / Esc] Voltar ao Loft",
-                        54, kH - 36, 16, kTextSec);
+    constexpr Str titles[] = {Str::TcgAI, Str::TcgLocal, Str::TcgOnline, Str::TcgBoosters, Str::TcgBuilder, Str::TcgAlbum};
+    constexpr Str tiers[] = {Str::TcgApprentice, Str::TcgKnight, Str::TcgArchmage};
+    for (int i = 0; i < 6; ++i) {
+        const auto r = layout.actionCardRect(i);
+        const bool focus = !menuCarouselFocused_ && menuFocusIdx_ == i;
+        drawLobbyArt(canvas, i, r);
+        if (i != 4)
+            canvas.gradientV({r.x, r.y + r.h / 2, r.w, r.h - r.h / 2}, ui::rgba(8, 12, 17, 0), ui::rgba(8, 12, 17, 215));
+        canvas.strokeRect(r, focus ? kEmerald : kBorderMuted, focus ? 3 : 1, 14);
+        const bool difficulty = i == 0 && menuFocusIdx_ == 0;
+        const int titleY = r.y + r.h - (difficulty || i == 1 || i == 2 ? 100 : 64);
+        fonts.bold.drawTruncated(canvas, ui::tr(titles[i]), r.x + 22, titleY, focus ? 40 : 32, r.w - 80, kTextPrimary);
+        if (difficulty) {
+            const auto pill = layout.aiTierPill();
+            const std::string text = std::string(ui::tr(Str::TcgDifficulty)) + tcgText(" [L2/R2]   ‹ ") +
+                                     ui::tr(tiers[static_cast<int>(selectedAiTier_)]) + " ›";
+            drawButton(canvas, fonts, pill, text, false, kEmerald, false, 16);
+        }
+        if (i == 0) drawLobbyArt(canvas, 7, {r.x + r.w - 77, r.y + r.h - 77, 61, 66});
+        if (i == 1 || i == 2)
+            fonts.semibold.draw(canvas, ui::tr(Str::TcgUnavailable), r.x + 23, r.y + r.h - 44, 20, kTextSec);
+    }
+    fonts.semibold.draw(canvas, tcgText("[Setas] Navegar   •   [X] Confirmar"), 34, 1031, 18, kTextSec);
+    drawButton(canvas, fonts, layout.actionCardRect(6), tcgText("[O] Sair do Loft"), !menuCarouselFocused_ && menuFocusIdx_ == 6, kDanger, false, 18);
 
+    if (supportAmountOpen_) {
+        const ui::Rect panel{580, 338, 760, 428};
+        drawDecisionTray(canvas, panel, 11);
+        fonts.bold.draw(canvas, tcgText("Escolha quanto apoiar"), 640, 384, 38, kTextPrimary);
+        fonts.semibold.draw(canvas, tcgText(supportPilotCheckout_ ? "Piloto de R$ 1,00" : "R$ 1,00 a R$ 1.000,00"), 640, 445, 24, kTextSec);
+        const auto brl = [](int cents) {
+            return "R$ " + fmtDots(cents / 100) + "," + (cents % 100 < 10 ? "0" : "") + std::to_string(cents % 100);
+        };
+        const auto value = brl(supportAmountMinor_) + "  •  " + fmtDots(supportAmountMinor_) + " Gold";
+        fonts.bold.draw(canvas, value, 960 - fonts.bold.measure(value, 28) / 2, 523, 28, kTextPrimary);
+        if (!supportPilotCheckout_) {
+            drawButton(canvas, fonts, kSupportMinus, "−", false, kGold);
+            drawButton(canvas, fonts, kSupportPlus, "+", false, kGold);
+            drawButton(canvas, fonts, kSupportStep, brl(kSupportSteps[supportStepIndex_]), false, kGold);
+        }
+        drawButton(canvas, fonts, kSupportCancel, tcgText("Voltar"), false, kGold);
+        const auto status = !supportCheckoutEnabled_ ? tcgText("Checkout desativado") :
+                            gold_ <= 0 ? tcgText("Saldo insuficiente") :
+                            supportLiveCheckout_ ? tcgText("Continuar para pagar") : tcgText("Checkout de teste");
+        drawButton(canvas, fonts, kSupportConfirm, status, true, kGold, !supportCheckoutEnabled_ || gold_ <= 0);
+    }
+    if (supportQr_) {
+        canvas.fillRect({0, 0, kW, kH}, ui::rgba(5, 10, 18, 170));
+        const ui::Rect panel{410, 300, 1100, 470};
+        canvas.fillRect(panel, kPanel, 18);
+        canvas.strokeRect(panel, kGold, 2, 18);
+        fonts.bold.draw(canvas, ui::tr(Str::TcgSupportCta), 462, 375, 40, kGold);
+        const auto lines = fonts.regular.wrap(ui::tr(Str::TcgSupportGold), 24, 550, 4);
+        int lineY = 460;
+        for (const auto& line : lines) {
+            fonts.regular.draw(canvas, line, 462, lineY, 24, kTextPrimary);
+            lineY += 34;
+        }
+        if (!supportLinkCode_.empty()) {
+            fonts.semibold.draw(canvas, tcgText("Inclua este código na mensagem do Ko-fi:"), 462, 620, 22, kTextPrimary);
+            fonts.bold.draw(canvas, supportLinkCode_, 462, 652, 24, kGold);
+        }
+        fonts.semibold.draw(canvas, supportUrl, 462, supportLinkCode_.empty() ? 632 : 702, 20, kTextSec);
+        ui::drawQr(canvas, supportUrl, 1460, 350, 336);
+    }
     if (unavailableModalKind_ != 0) {
         renderUnavailableModal(canvas, fonts);
     }
 }
 
 void TcgUi::renderUnavailableModal(ui::Canvas& canvas, const ui::Fonts& fonts) const {
-    LobbyLayout LL;
+    LobbyLayout LL{duelExpansion_};
     const bool isOnline = (unavailableModalKind_ == 2);
     const ui::Color accent = isOnline ? ui::rgba(168, 85, 247) : ui::rgba(148, 163, 184);
 
@@ -3343,23 +3592,23 @@ void TcgUi::renderUnavailableModal(ui::Canvas& canvas, const ui::Fonts& fonts) c
     canvas.fillRect(box, kPanel, 22);
     canvas.strokeRect(box, accent, 3, 22);
 
-    const char* badge = "MODO INDISPONÍVEL";
+    const char* badge = tcgText("MODO INDISPONÍVEL");
     const int bw = fonts.bold.measure(badge, 14) + 28;
     const ui::Rect bp{kW / 2 - bw / 2, box.y + 28, bw, 30};
     canvas.fillRect(bp, ui::withAlpha(accent, 48), 15);
     canvas.strokeRect(bp, accent, 1, 15);
     fonts.bold.draw(canvas, badge, bp.x + 14, fonts.bold.centeredY(bp.y, bp.h, 14), 14, accent);
 
-    const char* title = isOnline ? "Duelo Online (P2P)" : "Duelo Local (2 Jogadores)";
+    const char* title = isOnline ? tcgText("Duelo Online (P2P)") : tcgText("Duelo Local (2 Jogadores)");
     fonts.bold.draw(canvas, title, box.x + (box.w - fonts.bold.measure(title, 30)) / 2, box.y + 78, 30, kTextPrimary);
 
     std::string msg;
     if (isOnline) {
         msg = !p2pRoomCode_.empty()
-                  ? ("Sala P2P do Loft detectada (" + p2pRoomCode_ + "), porém o transporte de duelo online em rede para o PSBox TCG ainda está indisponível nesta versão.")
-                  : "O transporte de duelo online em rede para o PSBox TCG ainda está indisponível nesta versão. Use Duelo contra IA para jogar e ganhar Gold!";
+                  ? (tcgText("Sala P2P do Loft detectada (") + p2pRoomCode_ + tcgText("), porém o transporte de duelo online em rede para o PSBox TCG ainda está indisponível nesta versão."))
+                  : tcgText("O transporte de duelo online em rede para o PSBox TCG ainda está indisponível nesta versão. Use Duelo contra IA para jogar e ganhar Gold!");
     } else {
-        msg = "O duelo local para 2 jogadores no mesmo console ainda está indisponível nesta versão do PSBox TCG. Utilize Duelo contra IA (Aprendiz, Cavaleiro ou Arquimago).";
+        msg = tcgText("O duelo local para 2 jogadores no mesmo console ainda está indisponível nesta versão do PSBox TCG. Utilize Duelo contra IA (Aprendiz, Cavaleiro ou Arquimago).");
     }
     auto lines = fonts.regular.wrap(msg, 18, box.w - 84, 4);
     int ly = box.y + 142;
@@ -3368,7 +3617,7 @@ void TcgUi::renderUnavailableModal(ui::Canvas& canvas, const ui::Fonts& fonts) c
         ly += 28;
     }
 
-    drawButton(canvas, fonts, LL.unavailCloseBtn, "[X / O] Entendido", true, accent, false, 19);
+    drawButton(canvas, fonts, LL.unavailCloseBtn, tcgText("[X / O] Entendido"), true, accent, false, 19);
 }
 
 void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
@@ -3378,8 +3627,8 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
 
     canvas.fillRect({0, 0, kW, 88}, ui::rgba(10, 16, 30, 235));
     canvas.fillRect({0, 88, kW, 2}, ui::rgba(250, 204, 21, 100));
-    fonts.bold.draw(canvas, "LOJA DE BOOSTERS — SET #01: " + bal.setName, 54, 26, 28, kGold);
-    const std::string pStr = "Pacotes Abertos: " + std::to_string(profile_.packsOpened);
+    fonts.bold.draw(canvas, tcgText("LOJA DE BOOSTERS — SET #01: ") + bal.setName, 54, 26, 28, kGold);
+    const std::string pStr = tcgText("Pacotes Abertos: ") + std::to_string(profile_.packsOpened);
     const int pw = fonts.semibold.measure(pStr, 17);
     fonts.semibold.draw(canvas, pStr, kW - 260 - pw, 33, 17, kTextSec);
     drawGoldPill(canvas, fonts, kW - 42, 44, gold_);
@@ -3401,7 +3650,6 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             if (e.count > 0) uniqueOwned.insert(e.cardId);
         }
         const int totalCatalogCards = static_cast<int>(cat.cards().size());
-        const int ownedUniqueCount = static_cast<int>(uniqueOwned.size());
         std::array<int, kElementCount> elemOwned{};
         std::array<int, kElementCount> elemTotal{};
         for (const auto& c : cat.cards()) {
@@ -3412,18 +3660,72 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             }
         }
 
+#if defined(__linux__) && !defined(__ANDROID__)
+        using ui::Str;
+        drawLobbyArt(canvas, 8, {0, 0, kW, kH});
+        const auto ink = ui::rgba(69, 39, 24);
+        constexpr Str elements[] = {Str::TcgFire, Str::TcgFrost, Str::TcgNature, Str::TcgLight, Str::TcgShadow};
+        constexpr Str rarities[] = {Str::TcgCommon, Str::TcgUncommon, Str::TcgRare, Str::TcgEpic, Str::TcgLegendary};
+        fonts.bold.drawTruncated(canvas, ui::tr(Str::TcgCollection), 1305, 410, 24, 221, ink);
+        fonts.bold.drawTruncated(canvas, ui::tr(Str::TcgOdds), 1574, 410, 24, 230, ink);
+        int ownedInSet = 0;
+        for (int count : elemOwned) ownedInSet += count;
+        fonts.bold.draw(canvas, std::to_string(ownedInSet) + "/" + std::to_string(totalCatalogCards),
+                        1305, 452, 32, ink);
+        auto bookRow = [&](int x, int y, Str label, const std::string& value) {
+            const int valueWidth = fonts.semibold.measure(value, 20);
+            fonts.regular.drawTruncated(canvas, ui::tr(label), x, y, 20, 223 - valueWidth - 9, ink);
+            fonts.semibold.draw(canvas, value, x + 223 - valueWidth, y, 20, ink);
+        };
+        for (int i = 0; i < kElementCount; ++i)
+            bookRow(1305, 510 + i * 40, elements[i], std::to_string(elemOwned[i]) + "/" + std::to_string(elemTotal[i]));
+        double totalWeight = 0;
+        for (double weight : bal.rarityProbPct) totalWeight += std::max(0.0, weight);
+        for (int i = 0; i < kRarityCount; ++i) {
+            const double pct = totalWeight > 0 ? 100 * std::max(0.0, bal.rarityProbPct[i]) / totalWeight
+                                                : (i == 0 ? 100.0 : 0.0);
+            auto rate = fmtPct(pct);
+            if (ui::language() != ui::Language::English) std::replace(rate.begin(), rate.end(), '.', ',');
+            bookRow(1574, 470 + i * 50, rarities[i], rate);
+        }
+
+        auto pack = BL.packIdle;
+        if (shaking) {
+            pack.x += static_cast<int>(std::sin(boosterAnimSec_ * 68.0f) * 14);
+            pack.y += static_cast<int>(std::cos(boosterAnimSec_ * 56.0f) * 6);
+        } else {
+            pack.y += static_cast<int>(std::sin(nowSec * 2.1f) * 7.0f) - 14;
+        }
+        if (auto image = loadBoosterPackArt(cat, bal.setCode, pack.w, pack.h))
+            canvas.drawImage(*image, pack.x, pack.y);
+
+        const auto plaque = ui::rgba(29, 24, 27, 247);
+        canvas.fillRect({29, 19, 640, 74}, plaque, 12);
+        fonts.bold.draw(canvas, ui::tr(Str::TcgBoosters), 49, 36, 31, kTextPrimary);
+        const int setX = 67 + fonts.bold.measure(ui::tr(Str::TcgBoosters), 31);
+        fonts.semibold.drawTruncated(canvas, bal.setName + " · " + bal.setCode, setX, 46, 18, 650 - setX, kGold);
+        canvas.fillRect({1410, 19, 480, 64}, plaque, 12);
+        fonts.semibold.draw(canvas, ui::trf(Str::TcgOpened, std::to_string(profile_.packsOpened)), 1432, 39, 20, kTextPrimary);
+        drawGoldPill(canvas, fonts, 1876, 51, gold_);
+        drawButton(canvas, fonts, BL.backBtn, std::string(tcgText("[O / Esc] ")) + ui::tr(Str::Back),
+                   boosterFocusBtn_ == 1, kBorderFocus, shaking, 19);
+        drawButton(canvas, fonts, BL.buyBtn, tcgText("[X] ") + ui::trf(Str::TcgBuyPack, std::to_string(bal.cardsPerPack),
+                   fmtDots(bal.boosterPriceGold)), boosterFocusBtn_ == 0, kGold, shaking || gold_ < bal.boosterPriceGold, 22);
+        return;
+#else
+        const int ownedUniqueCount = static_cast<int>(uniqueOwned.size());
         // COLUMN 1 (LEFT): Collection Progress Summary (X/100 + 5 Element Icons owned/20)
         canvas.fillRect(BL.leftCol, kPanel, 22);
         canvas.strokeRect(BL.leftCol, kBorderMuted, 2, 22);
-        fonts.bold.draw(canvas, "SUA COLEÇÃO", BL.leftCol.x + 28, BL.leftCol.y + 26, 23, kTextPrimary);
-        fonts.semibold.draw(canvas, "Set #01: " + bal.setName, BL.leftCol.x + 28, BL.leftCol.y + 58, 15, kTextSec);
+        fonts.bold.draw(canvas, tcgText("SUA COLEÇÃO"), BL.leftCol.x + 28, BL.leftCol.y + 26, 23, kTextPrimary);
+        fonts.semibold.draw(canvas, tcgText("Set #01: ") + bal.setName, BL.leftCol.x + 28, BL.leftCol.y + 58, 15, kTextSec);
 
         const ui::Rect progBox{BL.leftCol.x + 26, BL.leftCol.y + 94, BL.leftCol.w - 52, 114};
         canvas.fillRect(progBox, kPanelSub, 14);
         canvas.strokeRect(progBox, kGoldBorder, 1, 14);
         const std::string fracStr = std::to_string(ownedUniqueCount) + "/" + std::to_string(totalCatalogCards);
         fonts.bold.draw(canvas, fracStr, progBox.x + 20, progBox.y + 14, 34, kGold);
-        fonts.semibold.draw(canvas, "cartas únicas obtidas", progBox.x + 20, progBox.y + 54, 15, kTextSec);
+        fonts.semibold.draw(canvas, tcgText("cartas únicas obtidas"), progBox.x + 20, progBox.y + 54, 15, kTextSec);
         const int pctCol = (totalCatalogCards > 0) ? (ownedUniqueCount * 100 / totalCatalogCards) : 0;
         const std::string pctStr = std::to_string(pctCol) + "%";
         fonts.bold.draw(canvas, pctStr, progBox.x + progBox.w - 20 - fonts.bold.measure(pctStr, 22), progBox.y + 22, 22, kEmerald);
@@ -3434,7 +3736,7 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         }
 
         canvas.fillRect({BL.leftCol.x + 28, BL.leftCol.y + 228, BL.leftCol.w - 56, 1}, ui::rgba(255, 255, 255, 26));
-        fonts.bold.draw(canvas, "Progresso por Elemento", BL.leftCol.x + 28, BL.leftCol.y + 246, 18, kTextPrimary);
+        fonts.bold.draw(canvas, tcgText("Progresso por Elemento"), BL.leftCol.x + 28, BL.leftCol.y + 246, 18, kTextPrimary);
 
         for (int ei = 0; ei < kElementCount; ++ei) {
             const TcgElement elem = static_cast<TcgElement>(ei);
@@ -3484,20 +3786,20 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             canvas.fillRect({pack.x + 8, pack.y + 10, pack.w, pack.h}, ui::rgba(0, 0, 0, 145), 16);
             canvas.gradientV(pack, ui::rgba(42, 20, 18), ui::rgba(14, 20, 44));
             canvas.strokeRect(pack, kGold, 4, 14);
-            fonts.bold.draw(canvas, "PSBOX TCG", pack.x + 68, pack.y + 180, 28, kGold);
+            fonts.bold.draw(canvas, tcgText("PSBOX TCG"), pack.x + 68, pack.y + 180, 28, kGold);
         }
 
         // ONLY "5 cartas" caption below the booster pack!
-        const std::string packCap = std::to_string(bal.cardsPerPack) + " cartas";
+        const std::string packCap = std::to_string(bal.cardsPerPack) + tcgText(" cartas");
         fonts.bold.draw(canvas, packCap,
                         BL.centerCol.x + (BL.centerCol.w - fonts.bold.measure(packCap, 24)) / 2,
                         BL.packIdle.y + BL.packIdle.h + 26, 24, kTextPrimary);
 
         const bool canAfford = (gold_ >= bal.boosterPriceGold);
         drawButton(canvas, fonts, BL.buyBtn,
-                   "Abrir 1 Booster (" + fmtDots(bal.boosterPriceGold) + " Gold)",
+                   tcgText("Abrir 1 Booster (") + fmtDots(bal.boosterPriceGold) + tcgText(" Gold)"),
                    boosterFocusBtn_ == 0, kGold, !canAfford || shaking, 20);
-        drawButton(canvas, fonts, BL.backBtn, "Voltar", boosterFocusBtn_ == 1, kBorderFocus, shaking, 19);
+        drawButton(canvas, fonts, BL.backBtn, tcgText("Voltar"), boosterFocusBtn_ == 1, kBorderFocus, shaking, 19);
 
         if (shaking) {
             // Charging golden seam line & converging sparks right along the top foil crimp!
@@ -3519,7 +3821,7 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         canvas.fillRect(BL.rightCol, kPanel, 22);
         canvas.strokeRect(BL.rightCol, kBorderMuted, 2, 22);
 
-        fonts.bold.draw(canvas, "Taxas por Raridade", BL.rightCol.x + 28, BL.rightCol.y + 26, 23, kTextPrimary);
+        fonts.bold.draw(canvas, tcgText("Taxas por Raridade"), BL.rightCol.x + 28, BL.rightCol.y + 26, 23, kTextPrimary);
         canvas.fillRect({BL.rightCol.x + 28, BL.rightCol.y + 68, BL.rightCol.w - 56, 1}, ui::rgba(255, 255, 255, 26));
 
         for (int r = 0; r < kRarityCount; ++r) {
@@ -3541,7 +3843,7 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         }
 
         canvas.fillRect({BL.rightCol.x + 28, BL.rightCol.y + 492, BL.rightCol.w - 56, 1}, ui::rgba(255, 255, 255, 26));
-        fonts.bold.draw(canvas, "Variantes Especiais", BL.rightCol.x + 28, BL.rightCol.y + 510, 20, kTextPrimary);
+        fonts.bold.draw(canvas, tcgText("Variantes Especiais"), BL.rightCol.x + 28, BL.rightCol.y + 510, 20, kTextPrimary);
 
         struct VariantRateRow { const char* name; double pct; ui::Color col; };
         const std::array<VariantRateRow, 2> varRates = {{
@@ -3563,6 +3865,7 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             const int fillW = std::max(6, static_cast<int>(std::lround(barW * std::clamp(vr.pct / 15.0, 0.0, 1.0))));
             canvas.fillRect({barX, row.y + 41, fillW, 12}, vr.col, 6);
         }
+#endif
     } else if (boosterPhase_ == BoosterPhase::PackOpen) {
         const float t = std::clamp(boosterAnimSec_ / kBoosterOpenSec, 0.0f, 1.0f);
         const float e = easeOutCubic(t);
@@ -3645,7 +3948,7 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                               ui::withAlpha((sp % 2 == 0) ? kGold : packRarityGlow, static_cast<uint8_t>(235 * (1.0f - t))));
         }
 
-        const char* openMsg = "Abrindo pacote...";
+        const char* openMsg = tcgText("Abrindo pacote...");
         fonts.bold.draw(canvas, openMsg, (kW - fonts.bold.measure(openMsg, 22)) / 2, 742, 22, kGold);
     } else if (boosterPhase_ == BoosterPhase::PackDeal) {
         const float t = std::clamp(boosterAnimSec_ / kBoosterDealSec, 0.0f, 1.0f);
@@ -3688,7 +3991,7 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         const int startX = (kW - (n * cw + std::max(0, n - 1) * gap)) / 2;
         const int cardY = 232;
 
-        const std::string heading = "SEU BOOSTER — SET #01: " + bal.setName;
+        const std::string heading = tcgText("SEU BOOSTER — SET #01: ") + bal.setName;
         fonts.bold.draw(canvas, heading, (kW - fonts.bold.measure(heading, 26)) / 2, 132, 26, kTextPrimary);
 
         for (int i = 0; i < n; ++i) {
@@ -3700,7 +4003,7 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             if (!rev) {
                 const bool cardFoc = (i == boosterRevealFocusIdx_);
                 drawTcgCardBack(canvas, fonts, cr, nowSec, cardFoc, cardFoc ? kGold : rv.border);
-                const char* tap = "[X] Revelar";
+                const char* tap = tcgText("[X] Revelar");
                 fonts.bold.draw(canvas, tap, cr.x + (cr.w - fonts.bold.measure(tap, 16)) / 2, cr.y + cr.h + 16, 16,
                                 cardFoc ? kGold : kTextSec);
             } else {
@@ -3726,11 +4029,11 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                     fonts.bold.draw(canvas, txt, bx + 8, fonts.bold.centeredY(cr.y - 34, 24, 13), 13, fg);
                     bx += tw + 6;
                 };
-                if (pull.isNew)   drawTag("NOVO!", kEmeraldBg, kEmerald);
-                if (pull.fullArt) drawTag("FULL ART", kGoldBg, kGold);
-                if (pull.foil)    drawTag("* FOIL", ui::rgba(56, 189, 248, 56), kBorderFocus);
+                if (pull.isNew)   drawTag(tcgText("NOVO!"), kEmeraldBg, kEmerald);
+                if (pull.fullArt) drawTag(tcgText("FULL ART"), kGoldBg, kGold);
+                if (pull.foil)    drawTag(tcgText("* FOIL"), ui::rgba(56, 189, 248, 56), kBorderFocus);
 
-                const std::string cardLbl = "Carta " + std::to_string(i + 1) + " • " + rv.name;
+                const std::string cardLbl = tcgText("Carta ") + std::to_string(i + 1) + " • " + rv.name;
                 fonts.semibold.draw(canvas, cardLbl, cr.x + (cr.w - fonts.semibold.measure(cardLbl, 15)) / 2,
                                     cr.y + cr.h + 16, 15, rv.border);
             }
@@ -3739,25 +4042,25 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         const bool allRev = std::all_of(revealedCards_.begin(), revealedCards_.end(), [](bool b) { return b; });
         if (allRev) {
             drawButton(canvas, fonts, BL.buyAgainBtn,
-                       "Abrir Outro Booster (" + fmtDots(bal.boosterPriceGold) + "G)",
+                       tcgText("Abrir Outro Booster (") + fmtDots(bal.boosterPriceGold) + tcgText("G)"),
                        boosterFocusBtn_ == 0, kGold, gold_ < bal.boosterPriceGold, 19);
             drawButton(canvas, fonts, BL.backMenuBtn,
-                       "Voltar ao Menu", boosterFocusBtn_ == 1, kBorderFocus, false, 19);
+                       tcgText("Voltar ao Menu"), boosterFocusBtn_ == 1, kBorderFocus, false, 19);
         } else {
             drawButton(canvas, fonts, BL.revealAllBtn,
-                       "[△] Revelar Todas", true, kGold, false, 19);
+                       tcgText("[△] Revelar Todas"), true, kGold, false, 19);
         }
     }
 
     // Contextual Footer Hint Bar ("Revelar Todas" ONLY while cards are actively in reveal with unrevealed cards!)
     canvas.fillRect({0, kH - 54, kW, 54}, ui::rgba(8, 13, 24, 238));
-    const char* footerHint = "[X] Abrir Booster   •   [O / Esc] Voltar";
+    const char* footerHint = tcgText("[X] Abrir Booster   •   [O / Esc] Voltar");
     if (isBoosterAnimating()) {
-        footerHint = "[X] Pular Animação   •   [O / Esc] Voltar";
+        footerHint = tcgText("[X] Pular Animação   •   [O / Esc] Voltar");
     } else if (boosterPhase_ == BoosterPhase::CardReveal) {
         footerHint = isRevelarTodasVisible()
-                         ? "[Esq/Dir] Escolher   •   [X] Revelar Carta   •   [△] Revelar Todas   •   [R3] Zoom   •   [O / Esc] Voltar"
-                         : "[Esq/Dir] Botões   •   [Cima/Baixo] Carta   •   [R3 / Clique] Zoom Carta   •   [X] Confirmar   •   [O] Voltar";
+                         ? tcgText("[Esq/Dir] Escolher   •   [X] Revelar Carta   •   [△] Revelar Todas   •   [R3] Zoom   •   [O / Esc] Voltar")
+                         : tcgText("[Esq/Dir] Botões   •   [Cima/Baixo] Carta   •   [R3 / Clique] Zoom Carta   •   [X] Confirmar   •   [O] Voltar");
     }
     fonts.semibold.draw(canvas, footerHint, 54, kH - 36, 16, kTextSec);
 }
@@ -3771,22 +4074,22 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
     canvas.fillRect({0, 0, kW, 82}, ui::rgba(10, 16, 30, 238));
     canvas.fillRect({0, 82, kW, 2}, ui::rgba(56, 189, 248, 85));
 
-    drawButton(canvas, fonts, {28, 20, 130, 42}, "< Voltar", false, kBorderFocus, false, 16);
-    fonts.bold.draw(canvas, "DECK BUILDER — SET #01", 180, 24, 26, kTextPrimary);
+    drawButton(canvas, fonts, {28, 20, 130, 42}, tcgText("< Voltar"), false, kBorderFocus, false, 16);
+    fonts.bold.draw(canvas, tcgText("DECK BUILDER — SET #01"), 180, 24, 26, kTextPrimary);
 
     if (quickAlbumOnly_) {
         const ui::Rect qPill{568, 23, 496, 36};
         canvas.fillRect(qPill, kGoldBg, 10);
         canvas.strokeRect(qPill, kGoldBorder, 1, 10);
-        const char* qTxt = "Acesso Rápido (Menu Loft) • Use a Mesa de TCG para Duelar";
+        const char* qTxt = tcgText("Acesso Rápido (Menu Loft) • Use a Mesa de TCG para Duelar");
         fonts.semibold.draw(canvas, qTxt, qPill.x + 14, fonts.semibold.centeredY(qPill.y, qPill.h, 13), 13, kGold);
     }
 
-    drawButton(canvas, fonts, {1090, 20, 218, 42}, "[L3] Ver Álbum", false, ui::rgba(192, 132, 252), false, 15);
+    drawButton(canvas, fonts, {1090, 20, 218, 42}, tcgText("[L3] Ver Álbum"), false, ui::rgba(192, 132, 252), false, 15);
 
     if (!profile_.decks.empty()) {
         const auto& dk = profile_.decks[static_cast<size_t>(dIdx)];
-        const std::string dTitle = "< Deck " + std::to_string(dIdx + 1) + ": " + dk.name + " (" +
+        const std::string dTitle = tcgText("< Deck ") + std::to_string(dIdx + 1) + ": " + std::string(deckDisplayName(dk.name)) + " (" +
                                    std::to_string(dk.cards.size()) + "/" + std::to_string(bal.maxDeckSize) + ") >";
         const ui::Rect dBtn{1332, 20, 340, 42};
         const bool okDeck = (static_cast<int>(dk.cards.size()) == bal.maxDeckSize);
@@ -3795,14 +4098,14 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
     drawGoldPill(canvas, fonts, kW - 28, 41, gold_);
 
     // Toolbar (y=92): Element filters for active deck + prominent "Adicionar Carta do Álbum" CTA button!
-    static constexpr std::array<const char*, 6> kElemLabels = {"Todos", "Fogo", "Gelo", "Natureza", "Luz", "Sombra"};
+    const std::array<const char*, 6> kElemLabels = {tcgText("Todos"), tcgText("Fogo"), tcgText("Gelo"), tcgText("Natureza"), tcgText("Luz"), tcgText("Sombra")};
     for (int i = 0; i < 6; ++i) {
         const ui::Color ec = (i == 0) ? kGold : elementVisual(static_cast<TcgElement>(i - 1)).color;
         drawButton(canvas, fonts, {28 + i * 116, 92, 108, 38}, kElemLabels[static_cast<size_t>(i)],
                    deckElementFilter_ == (i - 1), ec, false, 14);
     }
 
-    drawButton(canvas, fonts, {932, 92, 376, 38}, "[△] + Adicionar Carta do Álbum", true, kEmerald, false, 15);
+    drawButton(canvas, fonts, {932, 92, 376, 38}, tcgText("[△] + Adicionar Carta do Álbum"), true, kEmerald, false, 15);
 
     auto entries = buildDeckOwnedEntries();
 
@@ -3815,13 +4118,13 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         canvas.fillRect(AL.gridArea, kPanel, 18);
         canvas.strokeRect(AL.gridArea, kBorderMuted, 1, 18);
         const char* emptyMsg = (deckElementFilter_ >= 0)
-                                   ? "Nenhuma carta deste elemento no seu Deck atual."
-                                   : "Seu Deck está vazio. Adicione cartas possuídas diretamente pelo Álbum!";
+                                   ? tcgText("Nenhuma carta deste elemento no seu Deck atual.")
+                                   : tcgText("Seu Deck está vazio. Adicione cartas possuídas diretamente pelo Álbum!");
         fonts.semibold.draw(canvas, emptyMsg,
                             AL.gridArea.x + (AL.gridArea.w - fonts.semibold.measure(emptyMsg, 20)) / 2,
                             AL.gridArea.y + AL.gridArea.h / 2 - 42, 20, kTextSec);
         drawButton(canvas, fonts, {AL.gridArea.x + AL.gridArea.w / 2 - 190, AL.gridArea.y + AL.gridArea.h / 2 + 18, 380, 50},
-                   "[△ / X] Abrir Álbum para Adicionar", true, kEmerald, false, 16);
+                   tcgText("[△ / X] Abrir Álbum para Adicionar"), true, kEmerald, false, 16);
     } else {
         for (int r = 0; r < AlbumLayout::kVisRows; ++r) {
             for (int c = 0; c < AlbumLayout::kCols; ++c) {
@@ -3847,10 +4150,10 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                 canvas.fillRect(metaR, isFoc ? kRowFocus : kPanelSub, 8);
                 canvas.strokeRect(metaR, isFoc ? kGold : kBorderMuted, 1, 8);
 
-                const std::string dkTxt = "No Deck: x" + std::to_string(e.inActiveDeck);
+                const std::string dkTxt = tcgText("No Deck: x") + std::to_string(e.inActiveDeck);
                 fonts.bold.draw(canvas, dkTxt, metaR.x + 10, fonts.bold.centeredY(metaR.y, metaR.h, 13), 13, kEmerald);
 
-                const std::string ownTxt = "Possui: x" + std::to_string(e.owned);
+                const std::string ownTxt = tcgText("Possui: x") + std::to_string(e.owned);
                 const int ow = fonts.regular.measure(ownTxt, 12);
                 fonts.regular.draw(canvas, ownTxt, metaR.x + metaR.w - ow - 10,
                                    fonts.regular.centeredY(metaR.y, metaR.h, 12), 12, kTextSec);
@@ -3874,7 +4177,7 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             const ui::Rect zTag{dock.x + 178, dock.y + 390, 98, 24};
             canvas.fillRect(zTag, ui::rgba(15, 23, 42, 225), 7);
             canvas.strokeRect(zTag, kBorderFocus, 1, 7);
-            fonts.bold.draw(canvas, "[R3] Zoom", zTag.x + (zTag.w - fonts.bold.measure("[R3] Zoom", 11)) / 2,
+            fonts.bold.draw(canvas, tcgText("[R3] Zoom"), zTag.x + (zTag.w - fonts.bold.measure(tcgText("[R3] Zoom"), 11)) / 2,
                             fonts.bold.centeredY(zTag.y, zTag.h, 11), 11, kBorderFocus);
 
             const int ix = dock.x + 292;
@@ -3885,10 +4188,10 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             fonts.semibold.draw(canvas, std::string(ev.name) + " • " + rv.name, ix, dock.y + 54, 15, rv.border);
 
             if (!def->isBasicEnergy()) {
-                std::string costStr = "Custo: " + std::to_string(def->cost);
+                std::string costStr = tcgText("Custo: ") + std::to_string(def->cost);
                 if (def->elementCost > 0 && def->anyCost > 0) {
                     costStr += " (" + std::to_string(def->elementCost) + " " + ev.name + " + " +
-                               std::to_string(def->anyCost) + " Qualquer)";
+                               std::to_string(def->anyCost) + tcgText(" Qualquer)");
                 } else if (def->elementCost > 0) {
                     costStr += " (" + std::to_string(def->elementCost) + " " + ev.name + ")";
                 }
@@ -3899,14 +4202,14 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                     cy += 19;
                 }
             } else {
-                fonts.regular.draw(canvas, "Energia Básica (1 por turno)", ix, dock.y + 84, 14, kTextSec);
+                fonts.regular.draw(canvas, tcgText("Energia Básica (1 por turno)"), ix, dock.y + 84, 14, kTextSec);
             }
 
-            const std::string varLbl = std::string("Variante: ") +
-                                       (sel.fullArt ? "Full-Art" : (sel.foil ? "Foil" : "Padrão"));
+            const std::string varLbl = std::string(tcgText("Variante: ")) +
+                                       (sel.fullArt ? "Full-Art" : (sel.foil ? "Foil" : tcgText("Padrão")));
             fonts.semibold.draw(canvas, varLbl, ix, dock.y + 134, 14, sel.fullArt || sel.foil ? kGold : kTextSec);
-            fonts.semibold.draw(canvas, "No deck ativo: x" + std::to_string(sel.inActiveDeck), ix, dock.y + 166, 15, kEmerald);
-            fonts.semibold.draw(canvas, "Na coleção: x" + std::to_string(sel.owned), ix, dock.y + 194, 15, kTextPrimary);
+            fonts.semibold.draw(canvas, tcgText("No deck ativo: x") + std::to_string(sel.inActiveDeck), ix, dock.y + 166, 15, kEmerald);
+            fonts.semibold.draw(canvas, tcgText("Na coleção: x") + std::to_string(sel.owned), ix, dock.y + 194, 15, kTextPrimary);
 
             if (!def->text.empty()) {
                 auto tl = fonts.regular.wrap(def->text, 12, iw, 5);
@@ -3921,15 +4224,15 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             if (!profile_.decks.empty()) {
                 canAdd = cat.canAddToDeck(profile_.decks[static_cast<size_t>(dIdx)], profile_, {sel.cardId, sel.foil, sel.fullArt});
             }
-            drawButton(canvas, fonts, {dock.x + 20, dock.y + 422, 122, 44}, "[X] +1", canAdd, kEmerald, !canAdd, 15);
-            drawButton(canvas, fonts, {dock.x + 150, dock.y + 422, 134, 44}, "[□] Remover", false, kDanger, sel.inActiveDeck <= 0, 15);
-            drawButton(canvas, fonts, {dock.x + 292, dock.y + 422, 248, 44}, "[△] + do Álbum", true, kGold, false, 15);
+            drawButton(canvas, fonts, {dock.x + 20, dock.y + 422, 122, 44}, tcgText("[X] +1"), canAdd, kEmerald, !canAdd, 15);
+            drawButton(canvas, fonts, {dock.x + 150, dock.y + 422, 134, 44}, tcgText("[□] Remover"), false, kDanger, sel.inActiveDeck <= 0, 15);
+            drawButton(canvas, fonts, {dock.x + 292, dock.y + 422, 248, 44}, tcgText("[△] + do Álbum"), true, kGold, false, 15);
         }
     } else {
-        fonts.bold.draw(canvas, "Monte seu Deck", dock.x + 24, dock.y + 32, 22, kTextPrimary);
-        fonts.regular.draw(canvas, "Use [△] para abrir o Álbum e escolher cartas.", dock.x + 24, dock.y + 68, 15, kTextSec);
+        fonts.bold.draw(canvas, tcgText("Monte seu Deck"), dock.x + 24, dock.y + 32, 22, kTextPrimary);
+        fonts.regular.draw(canvas, tcgText("Use [△] para abrir o Álbum e escolher cartas."), dock.x + 24, dock.y + 68, 15, kTextSec);
         drawButton(canvas, fonts, {dock.x + 20, dock.y + 422, dock.w - 40, 44},
-                   "[△] + Adicionar Carta do Álbum", true, kEmerald, false, 15);
+                   tcgText("[△] + Adicionar Carta do Álbum"), true, kEmerald, false, 15);
     }
 
     // Active Deck Composition Charts (Replaces textual card list with Type & Element visual charts!)
@@ -3938,8 +4241,8 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         const auto& dk = profile_.decks[static_cast<size_t>(dIdx)];
         const int sz = static_cast<int>(dk.cards.size());
         const bool valid = (sz == bal.maxDeckSize);
-        fonts.bold.drawTruncated(canvas, "Deck: " + dk.name, dock.x + 20, dock.y + 492, 18, 340, kTextPrimary);
-        const std::string st = std::to_string(sz) + "/" + std::to_string(bal.maxDeckSize) + (valid ? " PRONTO" : " INCOMPLETO");
+        fonts.bold.drawTruncated(canvas, tcgText("Deck: ") + std::string(deckDisplayName(dk.name)), dock.x + 20, dock.y + 492, 18, 340, kTextPrimary);
+        const std::string st = std::to_string(sz) + "/" + std::to_string(bal.maxDeckSize) + (valid ? tcgText(" PRONTO") : tcgText(" INCOMPLETO"));
         fonts.bold.draw(canvas, st, dock.x + dock.w - 20 - fonts.bold.measure(st, 15), dock.y + 494, 15,
                         valid ? kEmerald : kGold);
 
@@ -3965,15 +4268,15 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         // Left Sub-Chart: Por Tipo (Criaturas, Energias, Equipamentos, Magias, Armadilhas, Campos)
         const int colLx = dock.x + 20;
         const int colLw = 250;
-        fonts.bold.draw(canvas, "POR CATEGORIA", colLx, dock.y + 524, 13, kTextSec);
+        fonts.bold.draw(canvas, tcgText("POR CATEGORIA"), colLx, dock.y + 524, 13, kTextSec);
         struct KindBar { const char* label; int val; ui::Color col; };
         const std::array<KindBar, 6> kindBars = {{
-            {"Criaturas",    nCr, kEmerald},
-            {"Energias",     nEn, kGold},
-            {"Equipamentos", nEq, ui::rgba(56, 189, 248)},
-            {"Magias",       nSp, ui::rgba(192, 132, 252)},
-            {"Armadilhas",   nTr, ui::rgba(248, 113, 113)},
-            {"Campos",       nFi, ui::rgba(251, 146, 60)}
+            {tcgText("Criaturas"),    nCr, kEmerald},
+            {tcgText("Energias"),     nEn, kGold},
+            {tcgText("Equipamentos"), nEq, ui::rgba(56, 189, 248)},
+            {tcgText("Magias"),       nSp, ui::rgba(192, 132, 252)},
+            {tcgText("Armadilhas"),   nTr, ui::rgba(248, 113, 113)},
+            {tcgText("Campos"),       nFi, ui::rgba(251, 146, 60)}
         }};
         for (int ki = 0; ki < 6; ++ki) {
             const auto& kb = kindBars[static_cast<size_t>(ki)];
@@ -3994,7 +4297,7 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         // Right Sub-Chart: Por Elemento (Fogo, Gelo, Natureza, Luz, Sombra)
         const int colRx = dock.x + 286;
         const int colRw = 254;
-        fonts.bold.draw(canvas, "POR ELEMENTO", colRx, dock.y + 524, 13, kTextSec);
+        fonts.bold.draw(canvas, tcgText("POR ELEMENTO"), colRx, dock.y + 524, 13, kTextSec);
         for (int ei = 0; ei < kElementCount; ++ei) {
             const TcgElement elem = static_cast<TcgElement>(ei);
             const auto& ev = elementVisual(elem);
@@ -4015,12 +4318,12 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         }
 
         drawButton(canvas, fonts, {dock.x + 20, dock.y + dock.h - 56, dock.w - 40, 42},
-                   "[L1] Auto-Completar Deck (" + std::to_string(bal.maxDeckSize) + " cartas)",
+                   tcgText("[L1] Auto-Completar Deck (") + std::to_string(bal.maxDeckSize) + tcgText(" cartas)"),
                    false, kBorderFocus, sz >= bal.maxDeckSize, 15);
     }
 
     canvas.fillRect({0, kH - 54, kW, 54}, ui::rgba(8, 13, 24, 238));
-    fonts.semibold.draw(canvas, "[R3] Zoom  •  [△] Adicionar do Álbum  •  [X] +1  •  [□] Remover  •  [L1] Auto-Deck  •  [L2/R2] Deck  •  [L3] Álbum  •  [O] Voltar",
+    fonts.semibold.draw(canvas, tcgText("[R3] Zoom  •  [△] Adicionar do Álbum  •  [X] +1  •  [□] Remover  •  [L1] Auto-Deck  •  [L2/R2] Deck  •  [L3] Álbum  •  [O] Voltar"),
                         34, kH - 36, 14, kTextSec);
 }
 
@@ -4053,31 +4356,31 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
     canvas.fillRect({0, 0, kW, 82}, ui::rgba(10, 16, 30, 238));
     canvas.fillRect({0, 82, kW, 2}, albumDeckPickerMode_ ? kEmeraldBd : ui::rgba(192, 132, 252, 95));
 
-    drawButton(canvas, fonts, {28, 20, 160, 42}, albumDeckPickerMode_ ? "< Deck" : "< Voltar",
+    drawButton(canvas, fonts, {28, 20, 160, 42}, albumDeckPickerMode_ ? tcgText("< Deck") : tcgText("< Voltar"),
                false, albumDeckPickerMode_ ? kEmerald : kBorderFocus, false, 16);
 
     if (albumDeckPickerMode_ && !profile_.decks.empty()) {
         const auto& dk = profile_.decks[static_cast<size_t>(dIdx)];
-        fonts.bold.draw(canvas, "ADICIONAR AO DECK — " + dk.name + " (" +
+        fonts.bold.draw(canvas, tcgText("ADICIONAR AO DECK — ") + std::string(deckDisplayName(dk.name)) + " (" +
                                     std::to_string(dk.cards.size()) + "/" + std::to_string(bal.maxDeckSize) + ")",
                         206, 24, 25, kEmerald);
     } else {
-        fonts.bold.draw(canvas, "ÁLBUM DE COLEÇÃO — SET #01: " + bal.setName, 206, 24, 26, kGold);
+        fonts.bold.draw(canvas, tcgText("ÁLBUM DE COLEÇÃO — SET #01: ") + bal.setName, 206, 24, 26, kGold);
     }
     drawButton(canvas, fonts, {1056, 20, 252, 42},
-               albumDeckPickerMode_ ? "Concluir Deck [O]" : "[L3] Deck Builder",
+               albumDeckPickerMode_ ? tcgText("Concluir Deck [O]") : tcgText("[L3] Deck Builder"),
                albumDeckPickerMode_, kEmerald, false, 15);
     drawGoldPill(canvas, fonts, kW - 28, 41, gold_);
 
     // Collection Summary Banner
     canvas.fillRect(ACL.summaryBanner, kPanel, 14);
     canvas.strokeRect(ACL.summaryBanner, albumDeckPickerMode_ ? kEmeraldBd : kBorderMuted, 1, 14);
-    const std::string colTitle = "Set #01 (" + bal.setCode + "): " + std::to_string(ownedUnique) + "/" +
-                                 std::to_string(totalCards) + " descobertas";
+    const std::string colTitle = tcgText("Set #01 (") + bal.setCode + "): " + std::to_string(ownedUnique) + "/" +
+                                 std::to_string(totalCards) + tcgText(" descobertas");
     fonts.bold.draw(canvas, colTitle, ACL.summaryBanner.x + 22, ACL.summaryBanner.y + 12, 18, kTextPrimary);
     const std::string subBanner = albumDeckPickerMode_
-                                      ? "Clique ou aperte [X] em uma carta possuída para adicioná-la ao Deck!"
-                                      : ("Misteriosas (??\?): " + std::to_string(missingUnique));
+                                      ? tcgText("Clique ou aperte [X] em uma carta possuída para adicioná-la ao Deck!")
+                                      : (tcgText("Misteriosas (??\?): ") + std::to_string(missingUnique));
     fonts.semibold.drawTruncated(canvas, subBanner, ACL.summaryBanner.x + 22, ACL.summaryBanner.y + 38, 14, 380,
                                  albumDeckPickerMode_ ? kEmerald : (missingUnique > 0 ? kGold : kEmerald));
 
@@ -4107,26 +4410,26 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
     canvas.fillRect(tabTodas, ui::rgba(30, 44, 72, 245), 10);
     canvas.strokeRect(tabTodas, kBorderFocus, 2, 10);
     canvas.fillRect({tabTodas.x + 18, tabTodas.y + tabTodas.h - 4, tabTodas.w - 36, 4}, kBorderFocus, 2);
-    const char* tabLbl = "Todas";
+    const char* tabLbl = tcgText("Todas");
     fonts.bold.draw(canvas, tabLbl, tabTodas.x + (tabTodas.w - fonts.bold.measure(tabLbl, 15)) / 2,
                     fonts.bold.centeredY(tabTodas.y, tabTodas.h, 15), 15, kTextPrimary);
 
     // Subtle divider between Tab and Filters
     canvas.fillRect({214, 177, 2, 28}, ui::rgba(148, 163, 184, 75));
 
-    std::string filtName = "Exibir: Todas (" + std::to_string(totalCards) + ")";
+    std::string filtName = tcgText("Exibir: Todas (") + std::to_string(totalCards) + ")";
     ui::Color filtCol = kBorderFocus;
     if (albumCatalogFilter_ == AlbumCatalogFilter::Missing) {
-        filtName = "Filtro: Misteriosas (" + std::to_string(missingUnique) + ")";
+        filtName = tcgText("Filtro: Misteriosas (") + std::to_string(missingUnique) + ")";
         filtCol = kGold;
     } else if (albumCatalogFilter_ == AlbumCatalogFilter::Owned) {
-        filtName = "Filtro: Possuídas (" + std::to_string(ownedUnique) + ")";
+        filtName = tcgText("Filtro: Possuídas (") + std::to_string(ownedUnique) + ")";
         filtCol = kEmerald;
     }
-    drawButton(canvas, fonts, {236, 172, 304, 38}, filtName + " [R1]",
+    drawButton(canvas, fonts, {236, 172, 304, 38}, filtName + tcgText(" [R1]"),
                albumCatalogFilter_ != AlbumCatalogFilter::All, filtCol, false, 13);
 
-    static constexpr std::array<const char*, 6> kElemLabels = {"Todos", "Fogo", "Gelo", "Natureza", "Luz", "Sombra"};
+    const std::array<const char*, 6> kElemLabels = {tcgText("Todos"), tcgText("Fogo"), tcgText("Gelo"), tcgText("Natureza"), tcgText("Luz"), tcgText("Sombra")};
     for (int i = 0; i < 6; ++i) {
         const ui::Color ec = (i == 0) ? kGold : elementVisual(static_cast<TcgElement>(i - 1)).color;
         drawButton(canvas, fonts, {564 + i * 110, 172, 102, 38}, kElemLabels[static_cast<size_t>(i)],
@@ -4141,7 +4444,7 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
     if (entries.empty()) {
         canvas.fillRect(ACL.gridArea, kPanel, 18);
         canvas.strokeRect(ACL.gridArea, kBorderMuted, 1, 18);
-        const char* emptyMsg = "Nenhuma carta corresponde a este filtro.";
+        const char* emptyMsg = tcgText("Nenhuma carta corresponde a este filtro.");
         fonts.semibold.draw(canvas, emptyMsg,
                             ACL.gridArea.x + (ACL.gridArea.w - fonts.semibold.measure(emptyMsg, 20)) / 2,
                             ACL.gridArea.y + ACL.gridArea.h / 2 - 12, 20, kTextSec);
@@ -4191,8 +4494,8 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
                         }
                     }
                     const std::string rightTxt = (albumDeckPickerMode_ && deckUsed > 0)
-                                                     ? ("Deck: " + std::to_string(deckUsed) + "  •  x" + std::to_string(tot))
-                                                     : ("Possui: x" + std::to_string(tot));
+                                                     ? (tcgText("Deck: ") + std::to_string(deckUsed) + tcgText("  •  x") + std::to_string(tot))
+                                                     : (tcgText("Possui: x") + std::to_string(tot));
                     const int ow = fonts.bold.measure(rightTxt, 12);
                     fonts.bold.draw(canvas, rightTxt, metaR.x + metaR.w - ow - 10,
                                     fonts.bold.centeredY(metaR.y, metaR.h, 12), 12, kEmerald);
@@ -4218,16 +4521,16 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
                 drawMysteryAlbumSlot(canvas, fonts, {dock.x + 20, dock.y + 18, 256, 368}, def->num, true, true);
 
                 fonts.bold.draw(canvas, shortNum + "  •  ???", ix, dock.y + 26, 22, kTextPrimary);
-                fonts.semibold.draw(canvas, "Carta Misteriosa", ix, dock.y + 60, 16, kGold);
-                fonts.regular.draw(canvas, "Set #01: " + bal.setName, ix, dock.y + 90, 14, kTextSec);
+                fonts.semibold.draw(canvas, tcgText("Carta Misteriosa"), ix, dock.y + 60, 16, kGold);
+                fonts.regular.draw(canvas, tcgText("Set #01: ") + bal.setName, ix, dock.y + 90, 14, kTextSec);
 
                 const ui::Rect stPill{ix, dock.y + 128, iw, 34};
                 canvas.fillRect(stPill, ui::rgba(30, 41, 59, 220), 10);
                 canvas.strokeRect(stPill, ui::rgba(100, 116, 144, 180), 1, 10);
-                const char* stTxt = "NÃO DESCOBERTA (??\?)";
+                const char* stTxt = tcgText("NÃO DESCOBERTA (??\?)");
                 fonts.bold.draw(canvas, stTxt, stPill.x + 12, fonts.bold.centeredY(stPill.y, stPill.h, 13), 13, kTextSec);
 
-                const char* mysDesc = "Esta entrada do Álbum ainda é um mistério. Abra pacotes na Loja de Boosters para descobrir qual carta se esconde neste espaço!";
+                const char* mysDesc = tcgText("Esta entrada do Álbum ainda é um mistério. Abra pacotes na Loja de Boosters para descobrir qual carta se esconde neste espaço!");
                 auto mLines = fonts.regular.wrap(mysDesc, 14, iw, 6);
                 int my = dock.y + 184;
                 for (const auto& ml : mLines) {
@@ -4236,8 +4539,8 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
                 }
 
                 canvas.fillRect({dock.x + 20, dock.y + 408, dock.w - 40, 1}, ui::rgba(255, 255, 255, 28));
-                fonts.bold.draw(canvas, "REGISTRO NO ÁLBUM (" + def->setCode + ")", dock.x + 24, dock.y + 424, 17, kTextSec);
-                static constexpr std::array<const char*, 3> kVarNames = {"Padrão", "Foil", "Full-Art"};
+                fonts.bold.draw(canvas, tcgText("REGISTRO NO ÁLBUM (") + def->setCode + ")", dock.x + 24, dock.y + 424, 17, kTextSec);
+                const std::array<const char*, 3> kVarNames = {tcgText("Padrão"), "Foil", "Full-Art"};
                 for (int vi = 0; vi < 3; ++vi) {
                     const ui::Rect vr{dock.x + 24, dock.y + 462 + vi * 64, dock.w - 48, 52};
                     canvas.fillRect(vr, kPanelSub, 10);
@@ -4252,8 +4555,8 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
                 const ui::Rect tipBox{dock.x + 24, dock.y + 668, dock.w - 48, 86};
                 canvas.fillRect(tipBox, ui::rgba(22, 32, 54, 180), 12);
                 canvas.strokeRect(tipBox, kBorderMuted, 1, 12);
-                fonts.semibold.draw(canvas, "Onde descobrir: Loja de Boosters — Set #01", tipBox.x + 16, tipBox.y + 18, 15, kTextPrimary);
-                fonts.regular.draw(canvas, "Número no Set: " + shortNum + " de " + std::to_string(totalCards),
+                fonts.semibold.draw(canvas, tcgText("Onde descobrir: Loja de Boosters — Set #01"), tipBox.x + 16, tipBox.y + 18, 15, kTextPrimary);
+                fonts.regular.draw(canvas, tcgText("Número no Set: ") + shortNum + tcgText(" de ") + std::to_string(totalCards),
                                    tipBox.x + 16, tipBox.y + 48, 14, kTextSec);
             } else {
                 TcgCardRenderOptions iOpt{};
@@ -4262,7 +4565,7 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
                 iOpt.focused = true;
                 iOpt.dimmed = false;
                 drawTcgCard(canvas, fonts, cat, *def, {dock.x + 20, dock.y + 18, 256, 368}, nowSec, iOpt);
-                const char* zLbl = albumDeckPickerMode_ ? "[R3] Zoom" : "[R3 / X] Zoom";
+                const char* zLbl = albumDeckPickerMode_ ? tcgText("[R3] Zoom") : tcgText("[R3 / X] Zoom");
                 const int zw = fonts.bold.measure(zLbl, 11) + 18;
                 const ui::Rect zTag{dock.x + 276 - zw, dock.y + 387, zw, 20};
                 canvas.fillRect(zTag, ui::rgba(15, 23, 42, 235), 6);
@@ -4273,13 +4576,13 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
                 const auto& ev = elementVisual(def->element);
                 const auto& rv = rarityVisual(def->rarity);
                 fonts.semibold.draw(canvas, std::string(ev.name) + " • " + rv.name, ix, dock.y + 52, 15, rv.border);
-                fonts.regular.draw(canvas, "Set #01: " + bal.setName, ix, dock.y + 78, 14, kTextSec);
-                fonts.regular.draw(canvas, std::string("Tipo: ") + cardKindLabel(def->kind), ix, dock.y + 102, 14, kTextSec);
+                fonts.regular.draw(canvas, tcgText("Set #01: ") + bal.setName, ix, dock.y + 78, 14, kTextSec);
+                fonts.regular.draw(canvas, std::string(tcgText("Tipo: ")) + cardKindLabel(def->kind), ix, dock.y + 102, 14, kTextSec);
 
                 const ui::Rect stPill{ix, dock.y + 134, iw, 34};
                 canvas.fillRect(stPill, kEmeraldBg, 10);
                 canvas.strokeRect(stPill, kEmeraldBd, 1, 10);
-                const std::string stTxt = "NA COLEÇÃO (x" + std::to_string(tot) + ")";
+                const std::string stTxt = tcgText("NA COLEÇÃO (x") + std::to_string(tot) + ")";
                 fonts.bold.drawTruncated(canvas, stTxt, stPill.x + 12, fonts.bold.centeredY(stPill.y, stPill.h, 14),
                                          14, iw - 24, kEmerald);
 
@@ -4291,7 +4594,7 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
                         ty += 18;
                     }
                 } else {
-                    fonts.regular.draw(canvas, "Energia Básica do elemento " + std::string(ev.name) + ".", ix, dock.y + 186, 13, kTextSec);
+                    fonts.regular.draw(canvas, tcgText("Energia Básica do elemento ") + std::string(ev.name) + ".", ix, dock.y + 186, 13, kTextSec);
                 }
 
                 if (!def->flavor.empty()) {
@@ -4305,20 +4608,20 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
 
                 // Bottom Variant Ownership Breakdown Panel
                 canvas.fillRect({dock.x + 20, dock.y + 408, dock.w - 40, 1}, ui::rgba(255, 255, 255, 28));
-                fonts.bold.draw(canvas, "VARIANTES DESTA CARTA (" + def->setCode + ")", dock.x + 24, dock.y + 424, 17, kGold);
+                fonts.bold.draw(canvas, tcgText("VARIANTES DESTA CARTA (") + def->setCode + ")", dock.x + 24, dock.y + 424, 17, kGold);
 
                 struct VarStatus { const char* name; std::string status; ui::Color col; };
                 std::array<VarStatus, 3> vars = {{
-                    {"Padrão",
-                     sel.ownedNormal > 0 ? ("Possuída: x" + std::to_string(sel.ownedNormal)) : "—",
+                    {tcgText("Padrão"),
+                     sel.ownedNormal > 0 ? (tcgText("Possuída: x") + std::to_string(sel.ownedNormal)) : "—",
                      sel.ownedNormal > 0 ? kEmerald : kTextDim},
                     {"Foil",
-                     sel.ownedFoil > 0 ? ("Possuída: x" + std::to_string(sel.ownedFoil)) : "—",
+                     sel.ownedFoil > 0 ? (tcgText("Possuída: x") + std::to_string(sel.ownedFoil)) : "—",
                      sel.ownedFoil > 0 ? kBorderFocus : kTextDim},
                     {"Full-Art",
                      !def->hasFullArt
                          ? "—"
-                         : (sel.ownedFullArt > 0 ? ("Possuída: x" + std::to_string(sel.ownedFullArt)) : "???"),
+                         : (sel.ownedFullArt > 0 ? (tcgText("Possuída: x") + std::to_string(sel.ownedFullArt)) : "???"),
                      !def->hasFullArt ? kTextDim : (sel.ownedFullArt > 0 ? kGold : kTextDim)}
                 }};
                 for (int vi = 0; vi < 3; ++vi) {
@@ -4341,9 +4644,9 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
                         }
                     }
                     drawButton(canvas, fonts, {dock.x + 24, dock.y + 668, 336, 46},
-                               "[X] + Adicionar ao Deck (" + std::to_string(deckCopies) + ")", true, kEmerald, false, 15);
+                               tcgText("[X] + Adicionar ao Deck (") + std::to_string(deckCopies) + ")", true, kEmerald, false, 15);
                     drawButton(canvas, fonts, {dock.x + 370, dock.y + 668, 166, 46},
-                               "[□] -1 Deck", false, kDanger, deckCopies <= 0, 15);
+                               tcgText("[□] -1 Deck"), false, kDanger, deckCopies <= 0, 15);
                 } else {
                     int sellVal = cat.sellValueGold(def->id, false, false);
                     int availTotal = 0;
@@ -4362,9 +4665,9 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
                         }
                     }
                     drawButton(canvas, fonts, {dock.x + 24, dock.y + 668, dock.w - 48, 46},
-                               "[△] Vender Cópia Extra (+" + fmtDots(sellVal) + "G • disp: " + std::to_string(availTotal) + ")",
+                               tcgText("[△] Vender Cópia Extra (+") + fmtDots(sellVal) + tcgText("G • disp: ") + std::to_string(availTotal) + ")",
                                canAnySell, kGold, !canAnySell, 15);
-                    fonts.regular.draw(canvas, "Raridade: " + std::string(rv.name) + "  •  Set #01 (" + bal.setCode + ")",
+                    fonts.regular.draw(canvas, tcgText("Raridade: ") + std::string(rv.name) + tcgText("  •  Set #01 (") + bal.setCode + ")",
                                        dock.x + 28, dock.y + 728, 13, kTextSec);
                 }
             }
@@ -4373,10 +4676,10 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
 
     canvas.fillRect({0, kH - 54, kW, 54}, ui::rgba(8, 13, 24, 238));
     if (albumDeckPickerMode_) {
-        fonts.semibold.draw(canvas, "[X / Clique] Adicionar ao Deck  •  [□] Remover  •  [R3] Zoom  •  [L1/R1] Filtro  •  [Options] Elem.  •  [O] Voltar ao Deck",
+        fonts.semibold.draw(canvas, tcgText("[X / Clique] Adicionar ao Deck  •  [□] Remover  •  [R3] Zoom  •  [L1/R1] Filtro  •  [Options] Elem.  •  [O] Voltar ao Deck"),
                             34, kH - 36, 14, kTextSec);
     } else {
-        fonts.semibold.draw(canvas, "[R3 / X] Zoom Carta  •  [L1/R1] Filtro  •  [Options] Elemento  •  [△] Vender Extra  •  [L3] Deck Builder  •  [O / Esc] Voltar",
+        fonts.semibold.draw(canvas, tcgText("[R3 / X] Zoom Carta  •  [L1/R1] Filtro  •  [Options] Elemento  •  [△] Vender Extra  •  [L3] Deck Builder  •  [O / Esc] Voltar"),
                             34, kH - 36, 14, kTextSec);
     }
 }
@@ -4403,23 +4706,49 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                 static_cast<float>(r.y) + static_cast<float>(r.h) * 0.5f};
     };
 
+    // 2. CACHED STYLIZED TCG PLAYMAT (854px tall, zero plain PowerPoint boxes)
+    if (auto mat = getCachedStylizedPlaymat(L, {hum.fieldCard ? hum.fieldCard->cardId : "",
+                                               opp.fieldCard ? opp.fieldCard->cardId : ""})) {
+        canvas.drawImage(*mat, L.playmat.x, L.playmat.y, 255, kExpandedArena ? 0 : 20);
+    } else {
+        canvas.fillRect(L.playmat, ui::rgba(11, 18, 34, 240), 20);
+        canvas.strokeRect(L.playmat, ui::rgba(56, 189, 248, 80), 2, 20);
+    }
+
     // 1. TOP OPPONENT COMPACT HUD + OPPONENT HAND FAN
     const int oppShakeX = (pvShakeSec_[1] > 0.0f) ? static_cast<int>(std::sin(nowSec * 68.0f) * 6.0f) : 0;
     const ui::Rect oppPv{L.oppPvBox.x + oppShakeX, L.oppPvBox.y, L.oppPvBox.w, L.oppPvBox.h};
     const bool directSelected = (duelMode_ == DuelInputMode::SelectAttackTarget && duelTargetSlot_ < 0);
     const bool directAllowed  = (duelMode_ == DuelInputMode::SelectAttackTarget && engine_.canAttackDirect(0, duelBoardSlot_));
-    canvas.fillRect(oppPv, directSelected ? ui::rgba(220, 38, 38, 130) : kPanel, 12);
-    canvas.strokeRect(oppPv, directSelected ? kGold : (directAllowed ? kDanger : (engine_.activePlayer() == 1 ? kDanger : kBorderMuted)),
-                      directSelected ? 3 : 2, 12);
-    const float oppRatio = std::clamp(static_cast<float>(opp.hp) / static_cast<float>(cat.balance().startingPlayerHp), 0.0f, 1.0f);
-    canvas.fillRect({oppPv.x + 10, oppPv.y + 34, oppPv.w - 20, 11}, ui::rgba(15, 23, 42, 220), 5);
-    canvas.fillRect({oppPv.x + 10, oppPv.y + 34, static_cast<int>((oppPv.w - 20) * oppRatio), 11}, kDanger, 5);
-    fonts.bold.drawTruncated(canvas, opp.name, oppPv.x + 12, oppPv.y + 6, 17, 230, kTextPrimary);
-    const std::string oppPvTxt = std::to_string(opp.hp) + " PV";
-    fonts.bold.draw(canvas, oppPvTxt, oppPv.x + oppPv.w - 12 - fonts.bold.measure(oppPvTxt, 19), oppPv.y + 5, 19,
-                    directSelected ? kGold : ui::rgba(254, 202, 202));
+    auto drawClothStatus = [&](const auto& player, ui::Rect bar, ui::Color color, bool targeted) {
+        canvas.fillRect(bar, ui::rgba(32, 22, 24, 225), 8);
+        const float ratio = std::clamp(float(player.hp) / cat.balance().startingPlayerHp, 0.f, 1.f);
+        canvas.fillRect({bar.x, bar.y, int(bar.w * ratio), bar.h}, color, 8);
+        canvas.strokeRect(bar, targeted ? kGold : ui::rgba(211, 177, 115), targeted ? 4 : 2, 8);
+        drawOutlinedText(canvas, fonts.bold, std::to_string(player.hp) + tcgText(" PV"), bar.x + 16, bar.y + 4, 20,
+                         kTextPrimary, ui::rgba(28, 21, 22), 1);
+        const int step = std::min(31, 314 / std::max(1, int(player.freeEnergies.size())));
+        for (int i = 0; i < int(player.freeEnergies.size()); ++i)
+            drawElementHexBadge(canvas, fonts, 807 + i * step, bar.y + 16, 13,
+                                player.freeEnergies[i].element, "", player.freeEnergies[i].spent);
+        drawOutlinedText(canvas, fonts.bold, player.name, 1870 - fonts.bold.measure(player.name, 21),
+                         bar.y + 2, 21, kTextPrimary, ui::rgba(28, 21, 22), 2);
+    };
+    if (kExpandedArena) drawClothStatus(opp, oppPv, kDanger, directSelected);
+    else {
+        canvas.fillRect(oppPv, directSelected ? ui::rgba(220, 38, 38, 130) : kPanel, 12);
+        canvas.strokeRect(oppPv, directSelected ? kGold : (directAllowed ? kDanger : (engine_.activePlayer() == 1 ? kDanger : kBorderMuted)),
+                          directSelected ? 3 : 2, 12);
+        const float oppRatio = std::clamp(static_cast<float>(opp.hp) / static_cast<float>(cat.balance().startingPlayerHp), 0.0f, 1.0f);
+        canvas.fillRect({oppPv.x + 10, oppPv.y + 34, oppPv.w - 20, 11}, ui::rgba(15, 23, 42, 220), 5);
+        canvas.fillRect({oppPv.x + 10, oppPv.y + 34, static_cast<int>((oppPv.w - 20) * oppRatio), 11}, kDanger, 5);
+        fonts.bold.drawTruncated(canvas, opp.name, oppPv.x + 12, oppPv.y + 6, 17, 230, kTextPrimary);
+        const std::string oppPvTxt = std::to_string(opp.hp) + tcgText(" PV");
+        fonts.bold.draw(canvas, oppPvTxt, oppPv.x + oppPv.w - 12 - fonts.bold.measure(oppPvTxt, 19), oppPv.y + 5, 19,
+                        directSelected ? kGold : ui::rgba(254, 202, 202));
+    }
     if (directAllowed) {
-        const char* dirTag = directSelected ? "ATACAR PV DIRETO [X]" : "PV DIRETO ALVO";
+        const char* dirTag = directSelected ? tcgText("ATACAR PV DIRETO [X]") : tcgText("PV DIRETO ALVO");
         const int dw = fonts.bold.measure(dirTag, 13) + 20;
         const ui::Rect dPill{oppPv.x + (oppPv.w - dw) / 2, oppPv.y + oppPv.h + 2, dw, 22};
         canvas.fillRect(dPill, ui::rgba(127, 29, 29, 235), 8);
@@ -4443,7 +4772,7 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
             if (inDraw) continue;
             drawTcgCardBack(canvas, fonts, oppHandCardRect(L, ohc, i), nowSec, false, ui::rgba(248, 113, 113));
         }
-        const std::string ohLbl = "Mão: " + std::to_string(ohc);
+        const std::string ohLbl = tcgText("Mão: ") + std::to_string(ohc);
         const int ohw = fonts.bold.measure(ohLbl, 13) + 18;
         const ui::Rect ohPill{L.oppHandArea.x + L.oppHandArea.w - ohw, L.oppHandArea.y + 18, ohw, 26};
         canvas.fillRect(ohPill, kPanel, 13);
@@ -4452,28 +4781,22 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
     }
 
     // Opponent Free Energy Reserve & Counts Pod
-    canvas.fillRect(L.oppResBox, kPanel, 12);
-    canvas.strokeRect(L.oppResBox, engine_.activePlayer() == 1 ? kDanger : kBorderMuted, 1, 12);
-    fonts.semibold.draw(canvas, "Reserva IA (" + std::to_string(engine_.readyFreeEnergyCount(1)) + "/" +
-                                std::to_string(opp.freeEnergies.size()) + ")",
-                        L.oppResBox.x + 14, L.oppResBox.y + 8, 13, kTextSec);
-    for (size_t i = 0; i < opp.freeEnergies.size() && i < 10; ++i) {
-        drawElementHexBadge(canvas, fonts, L.oppResBox.x + 24 + static_cast<int>(i) * 28, L.oppResBox.y + 38, 11,
-                            opp.freeEnergies[i].element, "", opp.freeEnergies[i].spent);
-    }
-    const std::string oppPileTxt = "Deck: " + std::to_string(opp.deck.size()) + "  •  Cem: " + std::to_string(opp.graveyard.size());
-    fonts.semibold.draw(canvas, oppPileTxt,
-                        L.oppResBox.x + L.oppResBox.w - 14 - fonts.semibold.measure(oppPileTxt, 13),
-                        L.oppResBox.y + 8, 13, kTextDim);
+    if (!kExpandedArena) {
+        canvas.fillRect(L.oppResBox, kPanel, 12);
+        canvas.strokeRect(L.oppResBox, engine_.activePlayer() == 1 ? kDanger : kBorderMuted, 1, 12);
+        fonts.semibold.draw(canvas, tcgText("Reserva IA (") + std::to_string(engine_.readyFreeEnergyCount(1)) + "/" +
+                                    std::to_string(opp.freeEnergies.size()) + ")",
+                            L.oppResBox.x + 14, L.oppResBox.y + 8, 13, kTextSec);
+        for (size_t i = 0; i < opp.freeEnergies.size() && i < 10; ++i) {
+            drawElementHexBadge(canvas, fonts, L.oppResBox.x + 24 + static_cast<int>(i) * 28, L.oppResBox.y + 38, 11,
+                                opp.freeEnergies[i].element, "", opp.freeEnergies[i].spent);
+        }
+        const std::string oppPileTxt = tcgText("Deck: ") + std::to_string(opp.deck.size()) + tcgText("  •  Cem: ") + std::to_string(opp.graveyard.size());
+        fonts.semibold.draw(canvas, oppPileTxt,
+                            L.oppResBox.x + L.oppResBox.w - 14 - fonts.semibold.measure(oppPileTxt, 13),
+                            L.oppResBox.y + 8, 13, kTextDim);
 
-    // 2. CACHED STYLIZED TCG PLAYMAT (854px tall, zero plain PowerPoint boxes)
-    if (auto mat = getCachedStylizedPlaymat(L)) {
-        canvas.drawImage(*mat, L.playmat.x, L.playmat.y, 255, 20);
-    } else {
-        canvas.fillRect(L.playmat, ui::rgba(11, 18, 34, 240), 20);
-        canvas.strokeRect(L.playmat, ui::rgba(56, 189, 248, 80), 2, 20);
     }
-
     // 3. PHYSICAL DECK & GRAVEYARD PILES (both players)
     auto drawDeckPile = [&](ui::Rect r, size_t deckCount, ui::Color accent, const char* tag) {
         if (deckCount == 0) {
@@ -4511,7 +4834,7 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
             }
         }
         if (visibleCount == 0) {
-            const char* em = "VAZIO";
+            const char* em = tcgText("VAZIO");
             fonts.semibold.draw(canvas, em, r.x + (r.w - fonts.semibold.measure(em, 12)) / 2,
                                 fonts.semibold.centeredY(r.y, r.h, 12), 12, kTextDim);
             return;
@@ -4533,7 +4856,7 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
             drawTcgCard(canvas, fonts, cat, *gd, r, nowSec, go);
             canvas.strokeRect(r, hovered ? kBorderFocus : ui::rgba(168, 85, 247, 175), hovered ? 2 : 1, 10);
         }
-        const std::string cnt = "Cem: " + std::to_string(visibleCount);
+        const std::string cnt = tcgText("Cem: ") + std::to_string(visibleCount);
         const int bw = fonts.bold.measure(cnt, 11) + 14;
         const ui::Rect badge{r.x + (r.w - bw) / 2, r.y + r.h + 4, bw, 19};
         canvas.fillRect(badge, ui::rgba(24, 14, 44, 240), 9);
@@ -4541,10 +4864,10 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
         fonts.bold.draw(canvas, cnt, badge.x + 7, fonts.bold.centeredY(badge.y, badge.h, 11), 11, ui::rgba(233, 213, 255));
     };
 
-    drawDeckPile(L.oppDeck, opp.deck.size(), ui::rgba(248, 113, 113), "DECK IA");
+    drawDeckPile(L.oppDeck, opp.deck.size(), ui::rgba(248, 113, 113), tcgText("DECK IA"));
     drawDeckPile(L.plyDeck, hum.deck.size(), kGold, "DECK");
-    drawGraveyardPile(1, L.oppGrave, opp.graveyard, duelHoverKind_ == DuelHoverKind::EnemyGraveTop, "CEM. IA");
-    drawGraveyardPile(0, L.plyGrave, hum.graveyard, duelHoverKind_ == DuelHoverKind::PlayerGraveTop, "CEMITÉRIO");
+    drawGraveyardPile(1, L.oppGrave, opp.graveyard, duelHoverKind_ == DuelHoverKind::EnemyGraveTop, tcgText("CEM. IA"));
+    drawGraveyardPile(0, L.plyGrave, hum.graveyard, duelHoverKind_ == DuelHoverKind::PlayerGraveTop, tcgText("CEMITÉRIO"));
 
     // 4. FIELD CARDS
     auto drawFieldSlot = [&](int ownerIdx, ui::Rect r, const std::optional<TcgCardInstance>& fc, const char* emptyLbl, bool hovered) {
@@ -4566,11 +4889,11 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                 return;
             }
         }
-        fonts.semibold.draw(canvas, "CAMPO", r.x + (r.w - fonts.semibold.measure("CAMPO", 12)) / 2,
+        fonts.semibold.draw(canvas, tcgText("CAMPO"), r.x + (r.w - fonts.semibold.measure(tcgText("CAMPO"), 12)) / 2,
                             fonts.semibold.centeredY(r.y, r.h, 12), 12, kTextDim);
     };
-    drawFieldSlot(1, L.oppField, opp.fieldCard, "CAMPO IA", duelHoverKind_ == DuelHoverKind::EnemyField);
-    drawFieldSlot(0, L.plyField, hum.fieldCard, "SEU CAMPO", duelHoverKind_ == DuelHoverKind::PlayerField);
+    drawFieldSlot(1, L.oppField, opp.fieldCard, tcgText("CAMPO IA"), duelHoverKind_ == DuelHoverKind::EnemyField);
+    drawFieldSlot(0, L.plyField, hum.fieldCard, tcgText("SEU CAMPO"), duelHoverKind_ == DuelHoverKind::PlayerField);
 
     // 5. PORTRAIT CREATURE SLOTS (with snapshot suppression, Ready-to-Attack pulsing aura, lunge & shake!)
     auto drawCreatureSlot = [&](int ownerIdx, int s, ui::Rect baseR) {
@@ -4596,7 +4919,7 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
             if (isBoardFoc) {
                 canvas.strokeRect(baseR, kBorderFocus, 2, 12);
             }
-            const char* em = (ownerIdx == 0) ? "CRIATURA" : "SLOT IA";
+            const char* em = (ownerIdx == 0) ? tcgText("CRIATURA") : tcgText("SLOT IA");
             fonts.semibold.draw(canvas, em, baseR.x + (baseR.w - fonts.semibold.measure(em, 12)) / 2,
                                 fonts.semibold.centeredY(baseR.y, baseR.h, 12), 12, ui::rgba(100, 116, 139, 130));
             return;
@@ -4652,7 +4975,12 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
         o.overrideMaxHp = cr.maxHp;
         drawTcgCard(canvas, fonts, cat, *def, r, nowSec, o);
 
-        if (isTargetFoc) {
+        if (kExpandedArena && (isBoardFoc || isTargetFoc)) {
+            const ui::Rect frame{r.x - 7, r.y - 7, r.w + 14, r.h + 14};
+            canvas.strokeRect(frame, ui::rgba(25, 18, 14), 7, 14);
+            drawZoneCornerBrackets(canvas, frame, 35, 6, kGold);
+            canvas.strokeRect({r.x - 3, r.y - 3, r.w + 6, r.h + 6}, kTextPrimary, 2, 12);
+        } else if (isTargetFoc) {
             canvas.strokeRect({r.x - 4, r.y - 4, r.w + 8, r.h + 8}, kGold, 3, 14);
         } else if (isHovered) {
             canvas.strokeRect({r.x - 3, r.y - 3, r.w + 6, r.h + 6}, kBorderFocus, 2, 14);
@@ -4674,13 +5002,13 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
             fonts.bold.draw(canvas, txt, tagX + 5, fonts.bold.centeredY(r.y - 10, 17, 10), 10, fg);
             tagX -= 3;
         };
-        if (cr.frozenTurns > 0) drawRightTag("CONGELADO", ui::rgba(2, 132, 199, 235), ui::rgba(224, 242, 254));
-        else if (cr.shieldThisTurn) drawRightTag("ESCUDO", ui::rgba(161, 98, 7, 235), kGold);
-        else if (cr.attachedEnergies.empty()) drawRightTag("0 ENERG.", ui::rgba(51, 65, 85, 235), ui::rgba(203, 213, 225));
-        else if (readyToAtk && engine_.activePlayer() == 0) drawRightTag("PRONTO", ui::rgba(6, 95, 70, 240), kGold);
+        if (cr.frozenTurns > 0) drawRightTag(tcgText("CONGELADO"), ui::rgba(2, 132, 199, 235), ui::rgba(224, 242, 254));
+        else if (cr.shieldThisTurn) drawRightTag(tcgText("ESCUDO"), ui::rgba(161, 98, 7, 235), kGold);
+        else if (cr.attachedEnergies.empty()) drawRightTag(tcgText("0 ENERG."), ui::rgba(51, 65, 85, 235), ui::rgba(203, 213, 225));
+        else if (readyToAtk && engine_.activePlayer() == 0) drawRightTag(tcgText("PRONTO"), ui::rgba(6, 95, 70, 240), kGold);
 
         if (!cr.equipments.empty()) {
-            const std::string eqTxt = "EQ:" + std::to_string(cr.equipments.size()) + "/2";
+            const std::string eqTxt = tcgText("EQ:") + std::to_string(cr.equipments.size()) + "/2";
             drawRightTag(eqTxt.c_str(), ui::rgba(88, 28, 135, 235), ui::rgba(233, 213, 255));
         }
         if (readyAbility && engine_.activePlayer() == 0) {
@@ -4707,9 +5035,14 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
             return false;
         };
 
+        auto singleTrap = [&](ui::Rect slot) {
+            if (!kExpandedArena) return slot;
+            return ui::Rect{slot.x + 5, slot.y + 3, slot.w - 10, slot.h - 7};
+        };
+
         const ui::Rect otr = L.oppTraps[static_cast<size_t>(t)];
         if (opp.traps[static_cast<size_t>(t)].has_value() && !trapSuppressed(1, t)) {
-            drawTcgCardBack(canvas, fonts, otr, nowSec, false, ui::rgba(168, 85, 247));
+            drawTcgCardBack(canvas, fonts, singleTrap(otr), nowSec, false, ui::rgba(168, 85, 247));
         } else {
             fonts.regular.draw(canvas, "ARM.", otr.x + 15, fonts.regular.centeredY(otr.y, otr.h, 10), 10, kTextDim);
         }
@@ -4721,8 +5054,8 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                                           engine_.pendingTrapPrompt().eligibleTrapSlots.end(), t) !=
                                     engine_.pendingTrapPrompt().eligibleTrapSlots.end();
             const bool isTrapHov = (duelHoverKind_ == DuelHoverKind::PlayerTrap && duelHoverSlot_ == t);
-            drawTcgCardBack(canvas, fonts, ptr, nowSec, isElig || isTrapHov, isElig ? kGold : (isTrapHov ? kBorderFocus : kEmerald));
-            const char* armLbl = isElig ? "PRONTA!" : "ARMADA";
+            drawTcgCardBack(canvas, fonts, singleTrap(ptr), nowSec, isElig || isTrapHov, isElig ? kGold : (isTrapHov ? kBorderFocus : kEmerald));
+            const char* armLbl = isElig ? tcgText("PRONTA!") : tcgText("ARMADA");
             fonts.bold.draw(canvas, armLbl, ptr.x + (ptr.w - fonts.bold.measure(armLbl, 11)) / 2,
                             ptr.y + ptr.h + 4, 11, isElig ? kGold : kEmerald);
         } else {
@@ -4735,7 +5068,7 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
     canvas.strokeRect(L.centerStrip, engine_.activePlayer() == 0 ? kEmeraldBd : kDanger, 1, 12);
 
     const std::string turnPhaseTxt = "T" + std::to_string(engine_.turnNumber()) + " • " +
-                                     (engine_.activePlayer() == 0 ? "SUA VEZ" : "VEZ DA IA") + " • " +
+                                     (engine_.activePlayer() == 0 ? tcgText("SUA VEZ") : tcgText("VEZ DA IA")) + " • " +
                                      duelPhaseLabel();
     const int tpW = std::min(430, fonts.bold.measure(turnPhaseTxt, 14) + 28);
     const ui::Rect turnPill{L.centerStrip.x + 10, L.centerStrip.y + 11, tpW, 38};
@@ -4759,46 +5092,52 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                         ui::withAlpha(kGold, static_cast<uint8_t>(40 + pulse * 48)), 14);
     }
     const std::string endLbl = autoPassReady
-                                   ? "Sem Ações — Passar Turno [X/R1]"
-                                   : (engine_.activePlayer() == 0 ? "Encerrar Turno [R1]" : "Vez da IA...");
-    drawButton(canvas, fonts, L.endTurnBtn, endLbl, engine_.activePlayer() == 0,
+                                   ? tcgText("Sem Ações — Passar Turno [X/R1]")
+                                   : (engine_.activePlayer() == 0 ? tcgText("Encerrar Turno [R1]") : tcgText("Vez da IA..."));
+    drawButton(canvas, fonts, L.endTurnBtn, kExpandedArena && engine_.activePlayer() == 0 ? (engine_.stage() == TurnStage::Main ? tcgText("Entrar em combate") : engine_.stage() == TurnStage::Combat ? tcgText("Ir para finalização") : tcgText("Encerrar turno")) : endLbl, engine_.activePlayer() == 0,
                autoPassReady ? kGold : kEmerald, engine_.activePlayer() != 0, autoPassReady ? 14 : 15);
 
     // 8. COMPACT PLAYER PV & FREE FIELD ENERGY RESERVE STRIP (integrated inside lower playmat)
     const int plyShakeX = (pvShakeSec_[0] > 0.0f) ? static_cast<int>(std::sin(nowSec * 68.0f) * 6.0f) : 0;
-    canvas.fillRect(L.plyBar, ui::rgba(11, 18, 34, 224), 12);
-    canvas.strokeRect(L.plyBar, engine_.activePlayer() == 0 ? kEmeraldBd : kBorderMuted, 1, 12);
-
-    const ui::Rect plyPv{L.plyPvBox.x + plyShakeX, L.plyPvBox.y, L.plyPvBox.w, L.plyPvBox.h};
-    canvas.fillRect(plyPv, kPanelSub, 10);
-    const float plyRatio = std::clamp(static_cast<float>(hum.hp) / static_cast<float>(cat.balance().startingPlayerHp), 0.0f, 1.0f);
-    canvas.fillRect({plyPv.x + 10, plyPv.y + 30, plyPv.w - 20, 10}, ui::rgba(10, 16, 30, 220), 5);
-    canvas.fillRect({plyPv.x + 10, plyPv.y + 30, static_cast<int>((plyPv.w - 20) * plyRatio), 10}, kEmerald, 5);
-    fonts.bold.drawTruncated(canvas, hum.name, plyPv.x + 12, plyPv.y + 5, 16, 220, kTextPrimary);
-    const std::string plyPvTxt = std::to_string(hum.hp) + " PV";
-    fonts.bold.draw(canvas, plyPvTxt, plyPv.x + plyPv.w - 12 - fonts.bold.measure(plyPvTxt, 18), plyPv.y + 4, 18, kEmerald);
-
-    const int resX = 432;
-    fonts.bold.draw(canvas, "RESERVA LIVRE (" + std::to_string(engine_.readyFreeEnergyCount(0)) + "/" +
-                            std::to_string(hum.freeEnergies.size()) + ")",
-                    resX, L.plyBar.y + 6, 13, kGold);
-    if (hum.freeEnergies.empty()) {
-        fonts.regular.draw(canvas, "Vazia — jogue 1 Energia/turno aqui ou em uma criatura", resX, L.plyBar.y + 28, 13, kTextDim);
+    if (kExpandedArena) {
+        auto bar = L.plyPvBox;
+        bar.x += plyShakeX;
+        drawClothStatus(hum, bar, kEmerald, false);
     } else {
-        for (size_t i = 0; i < hum.freeEnergies.size() && i < 14; ++i) {
-            drawElementHexBadge(canvas, fonts, resX + 14 + static_cast<int>(i) * 30, L.plyBar.y + 37, 11,
-                                hum.freeEnergies[i].element, "", hum.freeEnergies[i].spent);
-        }
-    }
-    const std::string energyTurnStr = "Energia/Turno: " + std::to_string(engine_.canPlayEnergyThisTurn(0) ? 1 : 0) + "/1";
-    fonts.semibold.draw(canvas, energyTurnStr,
-                        L.plyBar.x + L.plyBar.w - 16 - fonts.semibold.measure(energyTurnStr, 14),
-                        fonts.semibold.centeredY(L.plyBar.y, L.plyBar.h, 14), 14,
-                        engine_.canPlayEnergyThisTurn(0) ? kGold : kTextDim);
+        canvas.fillRect(L.plyBar, ui::rgba(11, 18, 34, 224), 12);
+        canvas.strokeRect(L.plyBar, engine_.activePlayer() == 0 ? kEmeraldBd : kBorderMuted, 1, 12);
 
+        const ui::Rect plyPv{L.plyPvBox.x + plyShakeX, L.plyPvBox.y, L.plyPvBox.w, L.plyPvBox.h};
+        canvas.fillRect(plyPv, kPanelSub, 10);
+        const float plyRatio = std::clamp(static_cast<float>(hum.hp) / static_cast<float>(cat.balance().startingPlayerHp), 0.0f, 1.0f);
+        canvas.fillRect({plyPv.x + 10, plyPv.y + 30, plyPv.w - 20, 10}, ui::rgba(10, 16, 30, 220), 5);
+        canvas.fillRect({plyPv.x + 10, plyPv.y + 30, static_cast<int>((plyPv.w - 20) * plyRatio), 10}, kEmerald, 5);
+        fonts.bold.drawTruncated(canvas, hum.name, plyPv.x + 12, plyPv.y + 5, 16, 220, kTextPrimary);
+        const std::string plyPvTxt = std::to_string(hum.hp) + tcgText(" PV");
+        fonts.bold.draw(canvas, plyPvTxt, plyPv.x + plyPv.w - 12 - fonts.bold.measure(plyPvTxt, 18), plyPv.y + 4, 18, kEmerald);
+
+        const int resX = 432;
+        fonts.bold.draw(canvas, tcgText("RESERVA LIVRE (") + std::to_string(engine_.readyFreeEnergyCount(0)) + "/" +
+                                std::to_string(hum.freeEnergies.size()) + ")",
+                        resX, L.plyBar.y + 6, 13, kGold);
+        if (hum.freeEnergies.empty()) {
+            fonts.regular.draw(canvas, tcgText("Vazia — jogue 1 Energia/turno aqui ou em uma criatura"), resX, L.plyBar.y + 28, 13, kTextDim);
+        } else {
+            for (size_t i = 0; i < hum.freeEnergies.size() && i < 14; ++i) {
+                drawElementHexBadge(canvas, fonts, resX + 14 + static_cast<int>(i) * 30, L.plyBar.y + 37, 11,
+                                    hum.freeEnergies[i].element, "", hum.freeEnergies[i].spent);
+            }
+        }
+        const std::string energyTurnStr = tcgText("Energia/Turno: ") + std::to_string(engine_.canPlayEnergyThisTurn(0) ? 1 : 0) + "/1";
+        fonts.semibold.draw(canvas, energyTurnStr,
+                            L.plyBar.x + L.plyBar.w - 16 - fonts.semibold.measure(energyTurnStr, 14),
+                            fonts.semibold.centeredY(L.plyBar.y, L.plyBar.h, 14), 14,
+                            engine_.canPlayEnergyThisTurn(0) ? kGold : kTextDim);
+
+    }
     // 9. FLOATING PLAYER HAND (Zero opaque dock! Tucks smoothly during Board/Target modes)
-    {
-        canvas.setClip({0, 0, L.sidebar.x, L.bottomHud.y});
+    if (!kExpandedArena || (duelMode_ == DuelInputMode::BrowseHand && engine_.activePlayer() == 0)) {
+        canvas.setClip({0, 0, kExpandedArena ? kW : L.sidebar.x, L.bottomHud.y});
         const int hc = static_cast<int>(hum.hand.size());
         const bool tucked = (duelMode_ != DuelInputMode::BrowseHand);
         const int topHandIdx = (duelHoverKind_ == DuelHoverKind::HandCard && duelHoverSlot_ >= 0 && duelHoverSlot_ < hc)
@@ -4806,10 +5145,10 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                                    : ((duelMode_ == DuelInputMode::BrowseHand && duelHandIdx_ >= 0 && duelHandIdx_ < hc)
                                           ? duelHandIdx_
                                           : -1);
-        auto isHandCardInFlight = [&](int idx, const std::string& cid) {
+        auto isHandCardInFlight = [&](int idx) {
             for (const auto& a : duelAnims_) {
                 if (a.kind == DuelAnimKind::DrawFlight && a.playerIdx == 0 &&
-                    (a.dstSlot == idx || a.cardId == cid)) {
+                    a.dstSlot == idx) {
                     return true;
                 }
             }
@@ -4818,7 +5157,7 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
         for (int i = 0; i < hc; ++i) {
             if (i == topHandIdx) continue;
             const auto& inst = hum.hand[static_cast<size_t>(i)];
-            if (isHandCardInFlight(i, inst.cardId)) continue;
+            if (isHandCardInFlight(i)) continue;
             if (const TcgCardDef* def = cat.findCard(inst.cardId)) {
                 const ui::Rect r = duelHandCardRect(L, hc, i, false, tucked);
                 const bool playable = engine_.canPlayCardFromHand(0, i);
@@ -4826,6 +5165,7 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                 o.foil = inst.foil;
                 o.fullArt = inst.fullArt;
                 o.compact = true;
+                if (kExpandedArena) engine_.effectiveCost(0, *def, &o.handElementCost, &o.handAnyCost);
                 o.dimmed = (engine_.activePlayer() == 0 && !playable);
                 canvas.fillRect({r.x + 4, r.y + 8, r.w, r.h}, ui::rgba(0, 0, 0, 125), 12);
                 drawTcgCard(canvas, fonts, cat, *def, r, nowSec, o);
@@ -4836,7 +5176,7 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
         }
         if (topHandIdx >= 0 && topHandIdx < hc) {
             const auto& inst = hum.hand[static_cast<size_t>(topHandIdx)];
-            if (!isHandCardInFlight(topHandIdx, inst.cardId)) {
+            if (!isHandCardInFlight(topHandIdx)) {
                 if (const TcgCardDef* def = cat.findCard(inst.cardId)) {
                     const ui::Rect r = duelHandCardRect(L, hc, topHandIdx, !tucked, tucked);
                     const bool playable = engine_.canPlayCardFromHand(0, topHandIdx);
@@ -4844,6 +5184,7 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                     o.foil = inst.foil;
                     o.fullArt = inst.fullArt;
                     o.compact = true;
+                    if (kExpandedArena) engine_.effectiveCost(0, *def, &o.handElementCost, &o.handAnyCost);
                     o.focused = true;
                     canvas.fillRect({r.x + 6, r.y + 12, r.w, r.h}, ui::rgba(0, 0, 0, 155), 13);
                     drawTcgCard(canvas, fonts, cat, *def, r, nowSec, o);
@@ -4942,13 +5283,22 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                 drawTcgCard(canvas, fonts, cat, *def, fr, nowSec, fo);
             }
         } else if (a.kind == DuelAnimKind::EnergyOrb) {
-            const auto [sx, sy] = (a.srcSlot >= 0 && a.srcSlot < 4)
+            const int handCount = static_cast<int>(engine_.player(a.playerIdx).hand.size()) + 1;
+            const ui::Rect sourceCard = a.playerIdx == 0 ? duelHandCardRect(L, handCount, a.srcSlot, true)
+                                                        : oppHandCardRect(L, handCount, a.srcSlot);
+            const auto [sx, sy] = a.energyFromHand ? std::pair<float,float>{sourceCard.x + sourceCard.w * 0.5f, sourceCard.y + sourceCard.h * 0.5f} :
+                                  (a.srcSlot >= 0 && a.srcSlot < 4)
                                       ? slotCenter(a.playerIdx, a.srcSlot)
                                       : std::pair<float, float>{static_cast<float>(L.playmat.x + L.playmat.w / 2),
                                                                 static_cast<float>(a.playerIdx == 0 ? 840 : 45)};
-            const auto [dx, dy] = (a.dstSlot >= 0 && a.dstSlot < 4)
+            const auto& reserve = engine_.player(a.dstPlayerIdx).freeEnergies;
+            const int step = std::min(31, 314 / std::max(1, int(reserve.size())));
+            const auto [dx, dy] = kExpandedArena && a.reserveDestination ?
+                                    std::pair<float,float>{float(807 + std::max(0, a.dstSlot) * step),
+                                        float((a.dstPlayerIdx == 0 ? L.plyPvBox : L.oppPvBox).y + 16)} :
+                                  (!a.reserveDestination && a.dstSlot >= 0 && a.dstSlot < 4)
                                       ? slotCenter(a.dstPlayerIdx, a.dstSlot)
-                                      : std::pair<float, float>{static_cast<float>(a.dstPlayerIdx == 0 ? 520 : 1080),
+                                      : std::pair<float, float>{static_cast<float>(kExpandedArena ? 807 : (a.dstPlayerIdx == 0 ? 520 : 1080)),
                                                                 static_cast<float>(a.dstPlayerIdx == 0 ? L.plyBar.y + 34 : L.oppResBox.y + 36)};
             const float ox = sx + (dx - sx) * u;
             const float oy = sy + (dy - sy) * u + arc * 0.7f;
@@ -5048,129 +5398,70 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                          ui::withAlpha(duelBanner_.accent, ba), ui::rgba(6, 10, 20, ba), 1);
     }
 
-    // 11. RIGHT SIDEBAR: FULL HIGH-DETAIL CARD INSPECTOR + DUEL LOG
-    canvas.fillRect(L.sidebar, kPanel, 18);
-    canvas.strokeRect(L.sidebar, kBorderMuted, 2, 18);
-    fonts.bold.draw(canvas, "INSPETOR DE CARTA", L.sidebar.x + 20, L.sidebar.y + 14, 15, kTextDim);
-
-    const TcgCardDef* inspDef = nullptr;
-    bool inspFoil = false, inspFA = false;
-    int inspAtk = -1, inspHp = -1, inspMaxHp = -1;
-    const TcgFieldCreature* inspCr = nullptr;
-    resolveCardInspector(inspDef, inspFoil, inspFA, inspAtk, inspHp, inspMaxHp, inspCr);
-
-    if (inspDef) {
-        TcgCardRenderOptions io{};
-        io.foil = inspFoil;
-        io.fullArt = inspFA;
-        io.overrideAtk = inspAtk;
-        io.overrideHp = inspHp;
-        io.overrideMaxHp = inspMaxHp;
-        const ui::Rect inspRect{L.sidebar.x + (L.sidebar.w - 280) / 2, L.sidebar.y + 42, 280, 400};
-        drawTcgCard(canvas, fonts, cat, *inspDef, inspRect, nowSec, io);
-        const ui::Rect zTag{L.sidebar.x + L.sidebar.w - 114, L.sidebar.y + 11, 96, 22};
-        canvas.fillRect(zTag, ui::rgba(15, 23, 42, 230), 7);
-        canvas.strokeRect(zTag, kBorderFocus, 1, 7);
-        fonts.bold.draw(canvas, "[R3] Zoom", zTag.x + (zTag.w - fonts.bold.measure("[R3] Zoom", 11)) / 2,
-                        fonts.bold.centeredY(zTag.y, zTag.h, 11), 11, kBorderFocus);
-
-        int dy = L.sidebar.y + 452;
-        const auto& ev = elementVisual(inspDef->element);
-        const auto& rv = rarityVisual(inspDef->rarity);
-        fonts.semibold.drawTruncated(canvas, std::string(ev.name) + " • " + rv.name + " • " + cardKindLabel(inspDef->kind),
-                                     L.sidebar.x + 20, dy, 14, L.sidebar.w - 40, rv.border);
-        dy += 22;
-        if (!inspDef->isBasicEnergy()) {
-            std::string costLine = "Custo: " + std::to_string(inspDef->cost);
-            if (inspDef->elementCost > 0 && inspDef->anyCost > 0) {
-                costLine += " (" + std::to_string(inspDef->elementCost) + " " + ev.name + " + " +
-                            std::to_string(inspDef->anyCost) + " Qualquer)";
-            } else if (inspDef->elementCost > 0) {
-                costLine += " (" + std::to_string(inspDef->elementCost) + " " + ev.name + ")";
-            }
-            fonts.semibold.drawTruncated(canvas, costLine, L.sidebar.x + 20, dy, 15, L.sidebar.w - 40, kGold);
-            dy += 24;
-        }
-        if (inspCr) {
-            fonts.semibold.draw(canvas, "Energias ligadas: " + std::to_string(inspCr->attachedEnergies.size()) +
-                                        "  •  Equip.: " + std::to_string(inspCr->equipments.size()) + "/2",
-                                L.sidebar.x + 20, dy, 14, kEmerald);
-            dy += 22;
-            for (const auto& eq : inspCr->equipments) {
-                if (const TcgCardDef* ed = cat.findCard(eq.cardId)) {
-                    fonts.regular.drawTruncated(canvas, "• " + ed->name, L.sidebar.x + 24, dy, 13, L.sidebar.w - 48, kTextSec);
-                    dy += 18;
+    if (kExpandedArena) {
+        if (duelMode_ == DuelInputMode::BrowseBoard && engine_.canActivateCreatureAbility(0, duelBoardSlot_))
+            drawButton(canvas, fonts, duelAbilityBtnRect(L), tcgText("Ativar habilidade"), true, kBorderFocus, false, 16);
+    } else {
+        renderDuelInspector(canvas, fonts, nowSec);
+    }
+    // 12. BOTTOM CONTEXTUAL CONTROLS BAR
+    if (!kExpandedArena) canvas.fillRect(L.bottomHud, ui::rgba(8, 13, 24, 244));
+    const char* hint = tcgText("[Esq/Dir] Selecionar  •  [Cima/Baixo] Mão / Campo  •  [X] Jogar / Atacar  •  [△] Habilidade  •  [R3] Zoom  •  [R1] Fim Turno  •  [Options] Menu");
+    if (autoPassReady) {
+        hint = tcgText("SEM AÇÕES POSSÍVEIS: [X / R1] Passar Turno Automaticamente   •   [Cima/Baixo] Inspecionar Tabuleiro   •   [Options] Menu");
+    } else if (duelMode_ == DuelInputMode::SelectAttackTarget) {
+        hint = tcgText("ESCOLHA O ALVO DO ATAQUE: [Esq/Dir] Criatura ou PV Direto   •   [X] Confirmar Ataque   •   [O / Esc] Cancelar");
+    } else if (duelMode_ == DuelInputMode::SelectFriendlySlot) {
+        hint = tcgText("ESCOLHA UMA CRIATURA ALIADA: [Esq/Dir] Selecionar Slot   •   [X] Confirmar   •   [O / Esc] Cancelar");
+    } else if (duelMode_ == DuelInputMode::SelectEnemySlot) {
+        hint = tcgText("ESCOLHA UMA CRIATURA INIMIGA: [Esq/Dir] Selecionar Alvo   •   [X] Confirmar   •   [O / Esc] Cancelar");
+    }
+    if (kExpandedArena) {
+        const bool targeting = duelMode_ == DuelInputMode::SelectAttackTarget ||
+                               duelMode_ == DuelInputMode::SelectFriendlySlot || duelMode_ == DuelInputMode::SelectEnemySlot;
+        std::string controls = tcgText("[D-pad] Navegar");
+        controls += tcgText("    [×] ");
+        controls += targeting ? tcgText("Confirmar alvo") : autoPassReady ? tcgText("Avançar") : tcgText("Jogar / Atacar");
+        controls += tcgText("    [○] Voltar    [△] Habilidade    [R1] Avançar fase    [Options] Menu");
+        controls += tcgText("    [Touchpad] Mão    [□] Histórico");
+        drawOutlinedText(canvas, fonts.semibold, controls, 34, L.bottomHud.y + 13, 16, kTextPrimary, ui::rgba(28, 16, 9), 1);
+        if (engine_.activePlayer() == 0) {
+            drawOutlinedText(canvas, fonts.semibold, tcgText("[R3] Inspecionar"),
+                             1680, L.bottomHud.y + 13, 16, kTextPrimary, ui::rgba(28, 16, 9), 1);
+            if (duelMode_ == DuelInputMode::BrowseBoard && engine_.stage() != TurnStage::Combat &&
+                !duelPaused_ && !engine_.isGameOver() && !engine_.hasPendingTrapPrompt()) {
+                const std::string label = tcgText("Mão escondida  ·  [Touchpad] Mostrar");
+                const int y = 950 + int(3 * std::sin(nowSec * 3));
+                const int x = kW / 2;
+                drawOutlinedText(canvas, fonts.semibold, label, x - fonts.semibold.measure(label, 18) / 2,
+                                 y - 32, 18, ui::rgba(184, 235, 255), ui::rgba(12, 30, 52), 2);
+                for (int i = 0; i < 2; ++i) {
+                    const int top = y + i * 9;
+                    const auto glow = ui::rgba(82, 198, 255, i ? 230 : 115);
+                    canvas.line(x - 16, top, x, top + 10, 5, glow);
+                    canvas.line(x, top + 10, x + 16, top, 5, glow);
                 }
             }
-            const TcgFieldCreature* ownFocusedCr =
-                (duelBoardSlot_ >= 0 && duelBoardSlot_ < 4 && hum.creatures[static_cast<size_t>(duelBoardSlot_)].has_value())
-                    ? &(*hum.creatures[static_cast<size_t>(duelBoardSlot_)])
-                    : nullptr;
-            if (duelMode_ == DuelInputMode::BrowseBoard && inspCr == ownFocusedCr &&
-                engine_.canActivateCreatureAbility(0, duelBoardSlot_)) {
-                const int abCost = (inspDef->effectId == TcgEffectId::OnEnterFreezeAndDrawAbility)
-                                       ? std::max(1, inspDef->effectParam2)
-                                       : std::max(1, inspDef->effectParam);
-                drawButton(canvas, fonts, duelAbilityBtnRect(L),
-                           "[△] Ativar Habilidade (" + std::to_string(abCost) + " Energia Livre)",
-                           true, kBorderFocus, false, 14);
-            }
-        } else {
-            const char* ruleTip = "Paga custo usando a Reserva Livre.";
-            if (inspDef->kind == TcgCardKind::Energy) {
-                ruleTip = "1 Energia/turno: ligue em Criatura ou envie à Reserva Livre.";
-            } else if (inspDef->kind == TcgCardKind::Creature) {
-                ruleTip = (inspDef->cost == 0)
-                              ? "Criatura Base (0): invoque grátis; requer 1+ Energia para atacar."
-                              : "Invoque pagando da Reserva Livre; requer 1+ Energia p/ atacar.";
-            } else if (inspDef->kind == TcgCardKind::Equipment) {
-                ruleTip = "Máx. 2 equipamentos por criatura (1 Arma + 1 Armadura).";
-            } else if (inspDef->kind == TcgCardKind::Trap) {
-                ruleTip = "Fica virada p/ baixo e pergunta se deseja ativar no gatilho.";
-            } else if (inspDef->kind == TcgCardKind::Field) {
-                ruleTip = "Ativa um bônus contínuo no slot de Campo do seu lado.";
-            }
-            auto tipLines = fonts.regular.wrap(ruleTip, 13, L.sidebar.w - 40, 3);
-            for (const auto& tl : tipLines) {
-                if (dy + 17 >= L.sidebar.y + 616) break;
-                fonts.regular.draw(canvas, tl, L.sidebar.x + 20, dy, 13, kTextSec);
-                dy += 18;
+        }
+    } else fonts.semibold.draw(canvas, hint, 34, L.bottomHud.y + 13, 15, autoPassReady ? kGold : kTextSec);
+
+    if (kExpandedArena && showDuelHistory_ && zoomMode_ == CardZoomMode::Off) {
+        const ui::Rect panel{1402, 100, 482, 315};
+        canvas.fillRect(panel, ui::rgba(14, 20, 31, 246), 12);
+        fonts.bold.draw(canvas, tcgText("Histórico do duelo"), panel.x + 16, panel.y + 12, 18, kGold);
+        const auto& log = engine_.log();
+        int y = panel.y + panel.h - 12;
+        for (auto it = log.rbegin(); it != log.rend(); ++it) {
+            const auto lines = fonts.regular.wrap(it->message, 15, panel.w - 32, 3);
+            y -= int(lines.size()) * 19 + 5;
+            if (y < panel.y + 43) break;
+            int row = y;
+            for (const auto& line : lines) {
+                fonts.regular.draw(canvas, line, panel.x + 16, row, 15, it->important ? kGold : kTextPrimary);
+                row += 19;
             }
         }
     }
-
-    // Live Battle Log at bottom of sidebar
-    const int logTop = L.sidebar.y + 620;
-    canvas.fillRect({L.sidebar.x + 16, logTop, L.sidebar.w - 32, 1}, ui::rgba(255, 255, 255, 26));
-    fonts.bold.draw(canvas, "HISTÓRICO DO DUELO", L.sidebar.x + 20, logTop + 12, 14, kTextDim);
-
-    const auto& logs = engine_.log();
-    int ly = logTop + 40;
-    const int startLog = std::max(0, static_cast<int>(logs.size()) - 8);
-    for (int i = startLog; i < static_cast<int>(logs.size()) && ly < L.sidebar.y + L.sidebar.h - 28; ++i) {
-        const auto& ev = logs[static_cast<size_t>(i)];
-        const ui::Color col = ev.important ? (ev.actorPlayer == 0 ? kGold : ui::rgba(252, 165, 165)) : kTextSec;
-        auto wrapped = fonts.regular.wrap(ev.message, 13, L.sidebar.w - 40, 2);
-        for (const auto& line : wrapped) {
-            fonts.regular.draw(canvas, line, L.sidebar.x + 20, ly, 13, col);
-            ly += 17;
-        }
-        ly += 4;
-    }
-
-    // 12. BOTTOM CONTEXTUAL CONTROLS BAR
-    canvas.fillRect(L.bottomHud, ui::rgba(8, 13, 24, 244));
-    const char* hint = "[Esq/Dir] Selecionar  •  [Cima/Baixo] Mão / Campo  •  [X] Jogar / Atacar  •  [△] Habilidade  •  [R3] Zoom  •  [R1] Fim Turno  •  [Esc] Menu";
-    if (autoPassReady) {
-        hint = "SEM AÇÕES POSSÍVEIS: [X / R1] Passar Turno Automaticamente   •   [Cima/Baixo] Inspecionar Tabuleiro   •   [Esc] Menu";
-    } else if (duelMode_ == DuelInputMode::SelectAttackTarget) {
-        hint = "ESCOLHA O ALVO DO ATAQUE: [Esq/Dir] Criatura ou PV Direto   •   [X] Confirmar Ataque   •   [O / Esc] Cancelar";
-    } else if (duelMode_ == DuelInputMode::SelectFriendlySlot) {
-        hint = "ESCOLHA UMA CRIATURA ALIADA: [Esq/Dir] Selecionar Slot   •   [X] Confirmar   •   [O / Esc] Cancelar";
-    } else if (duelMode_ == DuelInputMode::SelectEnemySlot) {
-        hint = "ESCOLHA UMA CRIATURA INIMIGA: [Esq/Dir] Selecionar Alvo   •   [X] Confirmar   •   [O / Esc] Cancelar";
-    }
-    fonts.semibold.draw(canvas, hint, 34, L.bottomHud.y + 13, 15, autoPassReady ? kGold : kTextSec);
 
     // 13. SUB-MODALS (Energy Choice, Optional Trap Prompt, Pause, Result)
     if (duelMode_ == DuelInputMode::EnergyChoice) {
@@ -5189,32 +5480,44 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
 
 void TcgUi::renderEnergyChoiceOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
     const auto& cat = TcgCatalog::shared();
-    canvas.fillRect({0, 0, kW, kH}, ui::rgba(4, 8, 18, 175));
+    if (!kExpandedArena) canvas.fillRect({0, 0, kW, kH}, ui::rgba(4, 8, 18, 175));
     const ui::Rect box{kW / 2 - 380, 245, 760, 428};
+    if (kExpandedArena) {
+        drawDecisionTray(canvas, box, 11);
+        fonts.bold.draw(canvas, tcgText("Onde jogar esta energia?"), box.x + 94, box.y + 25, 30, kTextPrimary);
+        const int x = box.x + 332;
+        fonts.bold.draw(canvas, tcgText("Ligar em criatura"), x, box.y + 114, 23, kTextPrimary);
+        fonts.regular.draw(canvas, tcgText("Habilita ataques e efeitos da criatura escolhida."), x, box.y + 149, 17, kTextSec);
+        canvas.fillRect({x, box.y + 192, 366, 1}, ui::rgba(70, 75, 90));
+        fonts.bold.draw(canvas, tcgText("Reserva livre"), x, box.y + 215, 23, kTextPrimary);
+        fonts.regular.draw(canvas, tcgText("Paga o custo das próximas cartas."), x, box.y + 250, 17, kTextSec);
+    } else {
     canvas.fillRect(box, kPanel, 22);
     canvas.strokeRect(box, kGold, 3, 22);
 
-    fonts.bold.draw(canvas, "ONDE JOGAR ESTA ENERGIA? (1 POR TURNO)",
-                    box.x + (box.w - fonts.bold.measure("ONDE JOGAR ESTA ENERGIA? (1 POR TURNO)", 23)) / 2,
+    fonts.bold.draw(canvas, tcgText("ONDE JOGAR ESTA ENERGIA? (1 POR TURNO)"),
+                    box.x + (box.w - fonts.bold.measure(tcgText("ONDE JOGAR ESTA ENERGIA? (1 POR TURNO)"), 23)) / 2,
                     box.y + 24, 23, kGold);
-    const char* sub = "Ligar em Criatura libera ataques/efeitos; Reserva Livre paga custos de cartas.";
+    const char* sub = tcgText("Ligar em Criatura libera ataques/efeitos; Reserva Livre paga custos de cartas.");
     fonts.regular.draw(canvas, sub, box.x + (box.w - fonts.regular.measure(sub, 16)) / 2, box.y + 60, 16, kTextSec);
 
+    }
     const auto& hum = engine_.player(0);
     if (pendingHandCardIdx_ >= 0 && pendingHandCardIdx_ < static_cast<int>(hum.hand.size())) {
         const auto& inst = hum.hand[static_cast<size_t>(pendingHandCardIdx_)];
         if (const TcgCardDef* def = cat.findCard(inst.cardId)) {
             TcgCardRenderOptions o{}; o.foil = inst.foil; o.fullArt = inst.fullArt; o.compact = true;
-            drawTcgCard(canvas, fonts, cat, *def, {kW / 2 - 76, box.y + 98, 152, 200}, nowSec, o);
+            drawTcgCard(canvas, fonts, cat, *def, {kExpandedArena ? box.x + 129 : kW / 2 - 76, box.y + 98, 152, 200}, nowSec, o);
         }
     }
 
     drawButton(canvas, fonts, {kW / 2 - 330, 560, 310, 64},
-               "Ligar em Criatura", energyChoiceIdx_ == 0, kEmerald, !engine_.hasAnyFriendlyCreature(0), 19);
+               tcgText("Ligar em Criatura"), energyChoiceIdx_ == 0, kEmerald, !engine_.hasAnyFriendlyCreature(0), 19);
     drawButton(canvas, fonts, {kW / 2 + 20, 560, 310, 64},
-               "Colocar na Reserva Livre", energyChoiceIdx_ == 1, kGold, false, 19);
+               tcgText("Colocar na Reserva Livre"), energyChoiceIdx_ == 1, kGold, false, 19);
 
-    const char* cancelHint = "[Esq/Dir] Escolher   •   [X] Confirmar   •   [O / Esc] Cancelar";
+    if (kExpandedArena) return;
+    const char* cancelHint = tcgText("[D-pad] Escolher    [×] Confirmar    [○] Cancelar");
     fonts.regular.draw(canvas, cancelHint, box.x + (box.w - fonts.regular.measure(cancelHint, 14)) / 2,
                        box.y + box.h - 30, 14, kTextDim);
 }
@@ -5224,9 +5527,16 @@ void TcgUi::renderTrapPromptOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, 
     const auto& tp = engine_.pendingTrapPrompt();
     const auto& owner = engine_.player(tp.trapOwner);
 
-    canvas.fillRect({0, 0, kW, kH}, ui::rgba(4, 8, 18, 196));
+    if (!kExpandedArena) canvas.fillRect({0, 0, kW, kH}, ui::rgba(4, 8, 18, 196));
 
-    const ui::Rect box{kW / 2 - 440, 168, 880, 664};
+    const int eligCount = static_cast<int>(tp.eligibleTrapSlots.size());
+    const bool single = kExpandedArena && eligCount == 1;
+    const int panelWidth = eligCount == 2 ? 920 : 1100;
+    const ui::Rect box = single ? ui::Rect{kW / 2 - 380, 245, 760, 428} : kExpandedArena ? ui::Rect{(kW - panelWidth) / 2, 230, panelWidth, 474} : ui::Rect{kW / 2 - 440, 168, 880, 664};
+    if (kExpandedArena) {
+        drawDecisionTray(canvas, box, single ? 11 : (eligCount == 2 ? 12 : 13));
+        fonts.bold.draw(canvas, tcgText("Ativar armadilha?"), box.x + 94, box.y + 24, 30, kTextPrimary);
+    } else {
     canvas.fillRect({box.x + 8, box.y + 12, box.w, box.h}, ui::rgba(0, 0, 0, 160), 24);
     canvas.fillRect(box, ui::rgba(15, 22, 40, 248), 24);
     canvas.strokeRect(box, kGold, 4, 24);
@@ -5235,23 +5545,23 @@ void TcgUi::renderTrapPromptOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, 
     const ui::Rect hdr{box.x + 24, box.y + 22, box.w - 48, 56};
     canvas.fillRect(hdr, kGoldBg, 14);
     canvas.strokeRect(hdr, kGoldBorder, 2, 14);
-    const char* title = "!  ARMADILHA DISPONÍVEL — DESEJA ATIVAR?  !";
+    const char* title = tcgText("!  ARMADILHA DISPONÍVEL — DESEJA ATIVAR?  !");
     fonts.bold.draw(canvas, title, hdr.x + (hdr.w - fonts.bold.measure(title, 24)) / 2,
                     fonts.bold.centeredY(hdr.y, hdr.h, 24), 24, kGold);
 
+    }
     // Event trigger description
     auto evLines = fonts.semibold.wrap(tp.eventSummary, 18, box.w - 72, 2);
     int ey = box.y + 92;
-    for (const auto& l : evLines) {
+    if (!kExpandedArena) for (const auto& l : evLines) {
         fonts.semibold.draw(canvas, l, box.x + (box.w - fonts.semibold.measure(l, 18)) / 2, ey, 18, kTextPrimary);
         ey += 24;
     }
 
     // Render eligible Trap card(s) crystal-clear in the center (shared geometry with handlePointer!)
-    const int eligCount = static_cast<int>(tp.eligibleTrapSlots.size());
     const int selElig = std::clamp(trapSelectedEligibleIdx_, 0, std::max(0, eligCount - 1));
-    if (eligCount > 1) {
-        const std::string multiHint = "[Cima/Baixo ou Clique] Escolher qual Armadilha ativar (" +
+    if (!kExpandedArena && eligCount > 1) {
+        const std::string multiHint = tcgText("[Cima/Baixo ou Clique] Escolher qual Armadilha ativar (") +
                                       std::to_string(selElig + 1) + "/" + std::to_string(eligCount) + ")";
         fonts.bold.draw(canvas, multiHint, box.x + (box.w - fonts.bold.measure(multiHint, 14)) / 2,
                         box.y + 132, 14, kGold);
@@ -5266,20 +5576,38 @@ void TcgUi::renderTrapPromptOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, 
             opt.foil = inst.foil;
             opt.fullArt = inst.fullArt;
             opt.focused = (i == selElig);
-            opt.compact = (eligCount >= 3);
-            drawTcgCard(canvas, fonts, cat, *def, trapPromptCardRect(eligCount, i), nowSec, opt);
+            opt.compact = kExpandedArena || eligCount >= 3;
+            if (kExpandedArena && i == selElig) {
+                const int x = single ? box.x + 332 : box.x + 70 + eligCount * 180;
+                const int width = box.x + box.w - 48 - x;
+                fonts.bold.drawTruncated(canvas, def->name, x, box.y + 106, 24, width, kTextPrimary);
+                int y = box.y + 149;
+                for (const auto& line : fonts.regular.wrap(def->text, 18, width, 5)) {
+                    fonts.regular.draw(canvas, line, x, y, 18, kTextPrimary);
+                    y += 23;
+                }
+                y += 12;
+                for (const auto& line : fonts.regular.wrap(tp.eventSummary, 15, width, 2)) {
+                    fonts.regular.draw(canvas, line, x, y, 15, kTextSec);
+                    y += 19;
+                }
+            }
+            const auto card = trapPromptCardRect(eligCount, i);
+            drawTcgCard(canvas, fonts, cat, *def, card, nowSec, opt);
+            if (kExpandedArena && !single && i == selElig)
+                drawZoneCornerBrackets(canvas, {card.x - 4, card.y - 4, card.w + 8, card.h + 8}, 20, 4, kGold);
         }
     }
 
-    const char* choiceHint = "A ativação é opcional: você pode disparar agora ou manter virada para baixo.";
-    fonts.regular.draw(canvas, choiceHint, box.x + (box.w - fonts.regular.measure(choiceHint, 15)) / 2,
+    const char* choiceHint = tcgText("A ativação é opcional: você pode disparar agora ou manter virada para baixo.");
+    if (!kExpandedArena) fonts.regular.draw(canvas, choiceHint, box.x + (box.w - fonts.regular.measure(choiceHint, 15)) / 2,
                        box.y + 548, 15, kTextSec);
 
     // Explicit User Choice Buttons: ATIVAR vs GUARDAR!
-    drawButton(canvas, fonts, {kW / 2 - 330, 742, 310, 60},
-               "[X] ATIVAR ARMADILHA", trapChoiceBtn_ == 0, kEmerald, false, 20);
-    drawButton(canvas, fonts, {kW / 2 + 20, 742, 310, 60},
-               "[O] GUARDAR (NÃO ATIVAR)", trapChoiceBtn_ == 1, kDanger, false, 19);
+    drawButton(canvas, fonts, trapChoiceButton(eligCount, 0),
+               kExpandedArena ? tcgText("Ativar") : tcgText("[×] Ativar armadilha"), trapChoiceBtn_ == 0, kEmerald, false, 20);
+    drawButton(canvas, fonts, trapChoiceButton(eligCount, 1),
+               kExpandedArena ? tcgText("Guardar") : tcgText("[○] Guardar"), trapChoiceBtn_ == 1, kDanger, false, 19);
 }
 
 void TcgUi::renderDuelPauseOverlay(ui::Canvas& canvas, const ui::Fonts& fonts) const {
@@ -5287,43 +5615,180 @@ void TcgUi::renderDuelPauseOverlay(ui::Canvas& canvas, const ui::Fonts& fonts) c
     const ui::Rect box{kW / 2 - 260, 320, 520, 380};
     canvas.fillRect(box, kPanel, 20);
     canvas.strokeRect(box, kBorderFocus, 2, 20);
-    const char* title = "PAUSA — PSBOX TCG";
+    const char* title = tcgText("PAUSA — PSBOX TCG");
     fonts.bold.draw(canvas, title, box.x + (box.w - fonts.bold.measure(title, 26)) / 2, box.y + 30, 26, kTextPrimary);
 
-    drawButton(canvas, fonts, {kW / 2 - 210, 430, 420, 58}, "Continuar Duelo", duelPauseIdx_ == 0, kEmerald, false, 20);
-    drawButton(canvas, fonts, {kW / 2 - 210, 504, 420, 58}, "Render-se", duelPauseIdx_ == 1, kDanger, false, 20);
-    drawButton(canvas, fonts, {kW / 2 - 210, 578, 420, 58}, "Sair ao Menu TCG", duelPauseIdx_ == 2, kBorderFocus, false, 20);
+    drawButton(canvas, fonts, {kW / 2 - 210, 430, 420, 58}, tcgText("Continuar Duelo"), duelPauseIdx_ == 0, kEmerald, false, 20);
+    drawButton(canvas, fonts, {kW / 2 - 210, 504, 420, 58}, tcgText("Render-se"), duelPauseIdx_ == 1, kDanger, false, 20);
+    drawButton(canvas, fonts, {kW / 2 - 210, 578, 420, 58}, tcgText("Sair ao Menu TCG"), duelPauseIdx_ == 2, kBorderFocus, false, 20);
 }
 
 void TcgUi::renderDuelResultOverlay(ui::Canvas& canvas, const ui::Fonts& fonts) const {
     const bool won = (engine_.winner() == 0);
     const auto& st = engine_.stats();
+    if (kExpandedArena) {
+        const ui::Rect panel{(kW - 1080) / 2, (kH - 530) / 2, 1080, 530};
+        canvas.fillRect({0, 0, kW, kH}, ui::rgba(6, 9, 16, 130));
+        drawLobbyArt(canvas, won ? 9 : 10, panel);
+        drawLobbyArt(canvas, 14, panel);
+        const int x = panel.x + 628;
+        const auto accent = won ? kGold : ui::rgba(201, 226, 253);
+        const char* title = won ? tcgText("Vitória") : tcgText("Derrota");
+        fonts.bold.draw(canvas, title, panel.x + 793 - fonts.bold.measure(title, 64) / 2, panel.y + 44, 64, accent);
+        canvas.fillRect({panel.x + 564, panel.y + 137, 446, 1}, ui::rgba(170, 139, 87));
+        fonts.semibold.drawTruncated(canvas, engine_.player(1).name, x, panel.y + 171, 27, 394, kTextPrimary);
+        fonts.regular.draw(canvas, std::to_string(st.turnsPlayed) + (st.turnsPlayed == 1 ? tcgText(" turno") : tcgText(" turnos")),
+                           x, panel.y + 237, 25, kTextPrimary);
+        if (won && duelGoldAwarded_ > 0) {
+            const int reward = duelGoldAwarded_;
+            fonts.bold.draw(canvas, "+" + std::to_string(reward) + tcgText(" Gold"), x, panel.y + 303, 27, kGold);
+        }
+        drawButton(canvas, fonts, resultButton(0), tcgText("Revanche"), duelResultIdx_ == 0, kEmerald, false, 21);
+        drawButton(canvas, fonts, resultButton(1), tcgText("Menu TCG"), duelResultIdx_ == 1, kGold, false, 21);
+        return;
+    }
     canvas.fillRect({0, 0, kW, kH}, ui::rgba(4, 8, 18, 196));
 
     const ui::Rect box{kW / 2 - 340, 260, 680, 460};
-    canvas.fillRect(box, kPanel, 24);
+    canvas.fillRect(box, kExpandedArena ? ui::rgba(12, 21, 32, 210) : kPanel, 24);
     canvas.strokeRect(box, won ? kGold : kDanger, 3, 24);
 
-    const char* title = won ? "VITÓRIA NO DUELO!" : "DERROTA NO DUELO";
+    const char* title = won ? tcgText("VITÓRIA NO DUELO!") : tcgText("DERROTA NO DUELO");
     fonts.bold.draw(canvas, title, box.x + (box.w - fonts.bold.measure(title, 36)) / 2, box.y + 38, 36,
                     won ? kGold : kDanger);
 
-    if (won) {
-        const std::string rew = "+" + std::to_string(TcgCatalog::shared().balance().winGoldReward) + " Gold adicionado à carteira do Loft!";
+    if (won && duelGoldAwarded_ > 0) {
+        const std::string rew = "+" + std::to_string(duelGoldAwarded_) + tcgText(" Gold adicionado à carteira do Loft!");
         fonts.bold.draw(canvas, rew, box.x + (box.w - fonts.bold.measure(rew, 20)) / 2, box.y + 96, 20, kEmerald);
     }
 
     const ui::Rect statBox{box.x + 48, box.y + 148, box.w - 96, 174};
     canvas.fillRect(statBox, kPanelSub, 14);
-    fonts.semibold.draw(canvas, "Oponente: " + engine_.player(1).name, statBox.x + 24, statBox.y + 20, 18, kTextPrimary);
-    fonts.regular.draw(canvas, "Turnos jogados: " + std::to_string(st.turnsPlayed), statBox.x + 24, statBox.y + 58, 17, kTextSec);
-    fonts.regular.draw(canvas, "Dano direto causado: " + std::to_string(st.damageDealtByHuman) + " PV", statBox.x + 24, statBox.y + 92, 17, kTextSec);
-    fonts.regular.draw(canvas, "Criaturas abatidas: " + std::to_string(st.creaturesDestroyedByHuman) +
-                               "   •   Armadilhas ativadas: " + std::to_string(st.trapsActivatedByHuman),
+    fonts.semibold.draw(canvas, tcgText("Oponente: ") + engine_.player(1).name, statBox.x + 24, statBox.y + 20, 18, kTextPrimary);
+    fonts.regular.draw(canvas, tcgText("Turnos jogados: ") + std::to_string(st.turnsPlayed), statBox.x + 24, statBox.y + 58, 17, kTextSec);
+    fonts.regular.draw(canvas, tcgText("Dano direto causado: ") + std::to_string(st.damageDealtByHuman) + tcgText(" PV"), statBox.x + 24, statBox.y + 92, 17, kTextSec);
+    fonts.regular.draw(canvas, tcgText("Criaturas abatidas: ") + std::to_string(st.creaturesDestroyedByHuman) +
+                               tcgText("   •   Armadilhas ativadas: ") + std::to_string(st.trapsActivatedByHuman),
                        statBox.x + 24, statBox.y + 126, 17, kTextSec);
 
-    drawButton(canvas, fonts, {kW / 2 - 250, 620, 230, 58}, "Revanche", duelResultIdx_ == 0, kEmerald, false, 20);
-    drawButton(canvas, fonts, {kW / 2 + 20, 620, 230, 58}, "Menu TCG", duelResultIdx_ == 1, kBorderFocus, false, 20);
+    drawButton(canvas, fonts, {kW / 2 - 250, 620, 230, 58}, tcgText("Revanche"), duelResultIdx_ == 0, kEmerald, false, 20);
+    drawButton(canvas, fonts, {kW / 2 + 20, 620, 230, 58}, tcgText("Menu TCG"), duelResultIdx_ == 1, kBorderFocus, false, 20);
+}
+
+void TcgUi::renderDuelInspector(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
+    const DuelLayout L;
+    const auto& cat = TcgCatalog::shared();
+    const auto& hum = engine_.player(0);
+    // 11. RIGHT SIDEBAR: FULL HIGH-DETAIL CARD INSPECTOR + DUEL LOG
+    canvas.fillRect(L.sidebar, kPanel, 18);
+    canvas.strokeRect(L.sidebar, kBorderMuted, 2, 18);
+    fonts.bold.draw(canvas, tcgText("INSPETOR DE CARTA"), L.sidebar.x + 20, L.sidebar.y + 14, 15, kTextDim);
+
+    const TcgCardDef* inspDef = nullptr;
+    bool inspFoil = false, inspFA = false;
+    int inspAtk = -1, inspHp = -1, inspMaxHp = -1;
+    const TcgFieldCreature* inspCr = nullptr;
+    resolveCardInspector(inspDef, inspFoil, inspFA, inspAtk, inspHp, inspMaxHp, inspCr);
+
+    if (inspDef) {
+        if (!kExpandedArena) {
+            TcgCardRenderOptions io{};
+            io.foil = inspFoil;
+            io.fullArt = inspFA;
+            io.overrideAtk = inspAtk;
+            io.overrideHp = inspHp;
+            io.overrideMaxHp = inspMaxHp;
+            const ui::Rect inspRect{L.sidebar.x + (L.sidebar.w - 280) / 2, L.sidebar.y + 42, 280, 400};
+            drawTcgCard(canvas, fonts, cat, *inspDef, inspRect, nowSec, io);
+            const ui::Rect zTag{L.sidebar.x + L.sidebar.w - 114, L.sidebar.y + 11, 96, 22};
+            canvas.fillRect(zTag, ui::rgba(15, 23, 42, 230), 7);
+            canvas.strokeRect(zTag, kBorderFocus, 1, 7);
+            fonts.bold.draw(canvas, tcgText("[R3] Zoom"), zTag.x + (zTag.w - fonts.bold.measure(tcgText("[R3] Zoom"), 11)) / 2,
+                            fonts.bold.centeredY(zTag.y, zTag.h, 11), 11, kBorderFocus);
+        }
+        int dy = L.sidebar.y + (kExpandedArena ? 64 : 452);
+        const auto& ev = elementVisual(inspDef->element);
+        const auto& rv = rarityVisual(inspDef->rarity);
+        fonts.semibold.drawTruncated(canvas, std::string(ev.name) + " • " + rv.name + " • " + cardKindLabel(inspDef->kind),
+                                     L.sidebar.x + 20, dy, 14, L.sidebar.w - 40, rv.border);
+        dy += 22;
+        if (!inspDef->isBasicEnergy()) {
+            std::string costLine = tcgText("Custo: ") + std::to_string(inspDef->cost);
+            if (inspDef->elementCost > 0 && inspDef->anyCost > 0) {
+                costLine += " (" + std::to_string(inspDef->elementCost) + " " + ev.name + " + " +
+                            std::to_string(inspDef->anyCost) + tcgText(" Qualquer)");
+            } else if (inspDef->elementCost > 0) {
+                costLine += " (" + std::to_string(inspDef->elementCost) + " " + ev.name + ")";
+            }
+            fonts.semibold.drawTruncated(canvas, costLine, L.sidebar.x + 20, dy, 15, L.sidebar.w - 40, kGold);
+            dy += 24;
+        }
+        if (inspCr) {
+            fonts.semibold.draw(canvas, tcgText("Energias ligadas: ") + std::to_string(inspCr->attachedEnergies.size()) +
+                                        tcgText("  •  Equip.: ") + std::to_string(inspCr->equipments.size()) + "/2",
+                                L.sidebar.x + 20, dy, 14, kEmerald);
+            dy += 22;
+            for (const auto& eq : inspCr->equipments) {
+                if (const TcgCardDef* ed = cat.findCard(eq.cardId)) {
+                    fonts.regular.drawTruncated(canvas, "• " + ed->name, L.sidebar.x + 24, dy, 13, L.sidebar.w - 48, kTextSec);
+                    dy += 18;
+                }
+            }
+            const TcgFieldCreature* ownFocusedCr =
+                (duelBoardSlot_ >= 0 && duelBoardSlot_ < 4 && hum.creatures[static_cast<size_t>(duelBoardSlot_)].has_value())
+                    ? &(*hum.creatures[static_cast<size_t>(duelBoardSlot_)])
+                    : nullptr;
+            if (!kExpandedArena && duelMode_ == DuelInputMode::BrowseBoard && inspCr == ownFocusedCr &&
+                engine_.canActivateCreatureAbility(0, duelBoardSlot_)) {
+                const int abCost = (inspDef->effectId == TcgEffectId::OnEnterFreezeAndDrawAbility)
+                                       ? std::max(1, inspDef->effectParam2)
+                                       : std::max(1, inspDef->effectParam);
+                drawButton(canvas, fonts, duelAbilityBtnRect(L),
+                           tcgText("[△] Ativar Habilidade (") + std::to_string(abCost) + tcgText(" Energia Livre)"),
+                           true, kBorderFocus, false, 14);
+            }
+        } else {
+            const char* ruleTip = tcgText("Paga custo usando a Reserva Livre.");
+            if (inspDef->kind == TcgCardKind::Energy) {
+                ruleTip = tcgText("1 Energia/turno: ligue em Criatura ou envie à Reserva Livre.");
+            } else if (inspDef->kind == TcgCardKind::Creature) {
+                ruleTip = (inspDef->cost == 0)
+                              ? tcgText("Criatura Base (0): invoque grátis; requer 1+ Energia para atacar.")
+                              : tcgText("Invoque pagando da Reserva Livre; requer 1+ Energia p/ atacar.");
+            } else if (inspDef->kind == TcgCardKind::Equipment) {
+                ruleTip = tcgText("Máx. 2 equipamentos por criatura (1 Arma + 1 Armadura).");
+            } else if (inspDef->kind == TcgCardKind::Trap) {
+                ruleTip = tcgText("Fica virada p/ baixo e pergunta se deseja ativar no gatilho.");
+            } else if (inspDef->kind == TcgCardKind::Field) {
+                ruleTip = tcgText("Ativa um bônus contínuo no slot de Campo do seu lado.");
+            }
+            auto tipLines = fonts.regular.wrap(ruleTip, 13, L.sidebar.w - 40, 3);
+            for (const auto& tl : tipLines) {
+                if (dy + 17 >= L.sidebar.y + 616) break;
+                fonts.regular.draw(canvas, tl, L.sidebar.x + 20, dy, 13, kTextSec);
+                dy += 18;
+            }
+        }
+    }
+
+    // Live Battle Log at bottom of sidebar
+    const int logTop = L.sidebar.y + (kExpandedArena ? 320 : 620);
+    canvas.fillRect({L.sidebar.x + 16, logTop, L.sidebar.w - 32, 1}, ui::rgba(255, 255, 255, 26));
+    fonts.bold.draw(canvas, tcgText("HISTÓRICO DO DUELO"), L.sidebar.x + 20, logTop + 12, 14, kTextDim);
+
+    const auto& logs = engine_.log();
+    int ly = logTop + 40;
+    const int startLog = std::max(0, static_cast<int>(logs.size()) - 8);
+    for (int i = startLog; i < static_cast<int>(logs.size()) && ly < L.sidebar.y + L.sidebar.h - 28; ++i) {
+        const auto& ev = logs[static_cast<size_t>(i)];
+        const ui::Color col = ev.important ? (ev.actorPlayer == 0 ? kGold : ui::rgba(252, 165, 165)) : kTextSec;
+        auto wrapped = fonts.regular.wrap(ev.message, 13, L.sidebar.w - 40, 2);
+        for (const auto& line : wrapped) {
+            fonts.regular.draw(canvas, line, L.sidebar.x + 20, ly, 13, col);
+            ly += 17;
+        }
+        ly += 4;
+    }
 }
 
 void TcgUi::renderCardZoomOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
@@ -5345,7 +5810,7 @@ void TcgUi::renderCardZoomOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, fl
                                    {0, 0, canvas.width(), canvas.height()}, nowSec);
 
         // Ultra-discreet exit hint pill tucked into bottom-right corner (never touches artwork!)
-        const char* exitHint = "[R3 / X / O] Sair   •   [△] Carta";
+        const char* exitHint = tcgText("[R3 / X / O] Sair   •   [△] Carta");
         const int hw = fonts.semibold.measure(exitHint, 13) + 26;
         const ui::Rect pill{kW - 22 - hw, kH - 42, hw, 28};
         canvas.fillRect(pill, ui::rgba(6, 10, 22, 168), 14);
@@ -5380,7 +5845,7 @@ void TcgUi::renderCardZoomOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, fl
         for (size_t i = 0; i < albumVars.size(); ++i) {
             const bool vFoil = albumVars[i].first;
             const bool vFA = albumVars[i].second;
-            const char* lbl = vFA ? "Full-Art" : (vFoil ? "* Foil" : "Padrão");
+            const char* lbl = vFA ? "Full-Art" : (vFoil ? tcgText("* Foil") : tcgText("Padrão"));
             const ui::Color col = vFA ? kGold : (vFoil ? kBorderFocus : kEmerald);
             drawButton(canvas, fonts, {sx + static_cast<int>(i) * (pillW + gap), 16, pillW, 34},
                        lbl, static_cast<int>(i) == selVi, col, false, 13);
@@ -5396,18 +5861,26 @@ void TcgUi::renderCardZoomOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, fl
     zOpt.overrideMaxHp = maxHp;
     drawTcgCard(canvas, fonts, cat, *def, cardR, nowSec, zOpt);
 
+
+
+    if (kExpandedArena && screen_ == TcgScreen::DuelArena) {
+        drawButton(canvas, fonts, {kW / 2 - 110, kH - 56, 220, 42},
+                   tcgText("[○] Fechar"), true, kGold, false, 16);
+        return;
+    }
+
     // Sleek bottom controls bar + clickable buttons
     canvas.fillRect({0, kH - 66, kW, 66}, ui::rgba(6, 10, 22, 232));
     canvas.fillRect({0, kH - 66, kW, 1}, ui::rgba(255, 255, 255, 32));
 
     drawButton(canvas, fonts, {kW / 2 - 270, kH - 56, 286, 42},
-               "[R3 / X] Arte em Tela Cheia", true, kGold, false, 15);
+               tcgText("[R3 / X] Arte em Tela Cheia"), true, kGold, false, 15);
     drawButton(canvas, fonts, {kW / 2 + 30, kH - 56, 220, 42},
-               "[O / Esc] Fechar Zoom", false, kBorderFocus, false, 15);
+               tcgText("[O / Esc] Fechar Zoom"), false, kBorderFocus, false, 15);
 
     const char* navHint = (screen_ == TcgScreen::Album && albumVars.size() > 1)
-                              ? "[Setas] Outra Carta  •  [L1/R1] Variante"
-                              : "[Setas / Roda] Outra Carta";
+                              ? tcgText("[Setas] Outra Carta  •  [L1/R1] Variante")
+                              : tcgText("[Setas / Roda] Outra Carta");
     fonts.semibold.draw(canvas, navHint, 34, kH - 42, 14, kTextSec);
 }
 
@@ -5420,7 +5893,11 @@ void TcgUi::renderNoticeBanner(ui::Canvas& canvas, const ui::Fonts& fonts) const
     }
     const int px = 15;
     const int w = std::min(820, fonts.bold.measure(noticeText_, px) + 40);
-    const ui::Rect pill{kW - 24 - w, kH - 46, w, 38};
+    ui::Rect pill{kW - 24 - w, kH - 46, w, 38};
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (screen_ == TcgScreen::BoosterShop && (boosterPhase_ == BoosterPhase::Idle || boosterPhase_ == BoosterPhase::PackShake))
+        pill.y = BoosterLayout{}.buyBtn.y - pill.h - 10;
+#endif
     canvas.fillRect(pill, ui::rgba(22, 30, 52, 248), 19);
     canvas.strokeRect(pill, kGoldBorder, 2, 19);
     fonts.bold.drawTruncated(canvas, noticeText_, pill.x + 20,

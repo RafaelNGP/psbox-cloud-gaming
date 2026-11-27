@@ -7,6 +7,30 @@
 
 namespace xc::ui {
 
+UiEvent AppUi::takeLoftSupportEvent() {
+    UiEvent event;
+    if (!loft_ || !loft_->tcgUi().consumeSupportRequest()) return event;
+    bool liveCheckout = false;
+#if defined(__linux__) && !defined(__ANDROID__)
+    liveCheckout = loftSnapshot_["stripeLiveCheckout"].asBool();
+#endif
+    if ((liveCheckout || loftSnapshot_["stripeTestCheckout"].asBool()) && caps_.openUrl && loftWriter_) {
+        auto request = json::Value::object();
+        request.set(liveCheckout ? "stripeLiveCheckout" : "stripeTestCheckout", true);
+        request.set("amountMinor", loft_->tcgUi().supportAmountMinor());
+        const auto reply = loftWriter_(std::move(request));
+        const auto url = reply["checkoutUrl"].str();
+        if (reply["amountMinor"].asInt() == loft_->tcgUi().supportAmountMinor() &&
+            url.starts_with("https://checkout.stripe.com/")) {
+            event.action = Action::OpenUrl;
+            event.url = url;
+            return event;
+        }
+    }
+    loft_->tcgUi().showCheckoutUnavailable();
+    return event;
+}
+
 void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
     // Caller holds mutex_.
     if ((in.scrollRows || in.scrollCards) && !(searching_ && searchOnKeys_)) {
@@ -444,6 +468,7 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
             if (loft_) {
                 loft_->handlePointer(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)), true, 0);
                 if (loft_->wantsClose()) closeLoftLocked();
+                ev = takeLoftSupportEvent();
             }
             dirty_ = true;
             return ev;
@@ -2058,6 +2083,7 @@ UiEvent AppUi::handleLocked(const NavInput& in) {
             if (loft_ && loft_->handleInput(in)) {
                 closeLoftLocked();
             }
+            ev = takeLoftSupportEvent();
             dirty_ = true;
             return ev;
         default: break;

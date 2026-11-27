@@ -594,4 +594,37 @@ constexpr Column kGerman = {
     "Groß (115%)",                                                                    // UiScaleLarge
     "Sehr groß (130%)",                                                               // UiScaleExtraLarge
     "Vergrößert Menüs, Texte und Zeilen für bessere Lesbarkeit auf Fernsehern, Handhelds und Smartphones.", // SettingDescUiScale
+    "SET 01 • NEU", // TcgLaunch
+    "Chroniken des Reiches", // TcgChronicles
+    "100 Sammelkarten aus Feuer, Eis, Natur, Licht und Schatten, darunter 10 exklusive Panoramakarten.", // TcgSetDescription
+    "Zum Booster-Shop", // TcgGoShop
+    "Duell gegen KI", // TcgAI
+    "Lokales Duell", // TcgLocal
+    "Online-Duell", // TcgOnline
+    "Booster-Shop", // TcgBoosters
+    "Deck-Editor", // TcgBuilder
+    "Album", // TcgAlbum
+    "Lehrling", // TcgApprentice
+    "Ritter", // TcgKnight
+    "Erzmagier", // TcgArchmage
+    "KI-Stufe", // TcgDifficulty
+    "Nicht verfügbar", // TcgUnavailable
+    "[Pfeile] Navigieren   •   [X / Enter] Bestätigen", // TcgNav
+    "[O / Esc] Loft verlassen", // TcgExit
+    "Deine Sammlung", // TcgCollection
+    "Seltenheitschancen", // TcgOdds
+    "Feuer", // TcgFire
+    "Eis", // TcgFrost
+    "Natur", // TcgNature
+    "Licht", // TcgLight
+    "Schatten", // TcgShadow
+    "Gewöhnlich", // TcgCommon
+    "Ungewöhnlich", // TcgUncommon
+    "Selten", // TcgRare
+    "Episch", // TcgEpic
+    "Legendär", // TcgLegendary
+    "Geöffnete Booster: %s", // TcgOpened
+    "1 Booster öffnen · %s Karten · %s Gold", // TcgBuyPack
+    "Unterstütze die Entwicklung von PSBox Cloud Gaming mit einer Spende auf Ko-fi und erhalte PSBox Gold als Dankeschön!", // TcgSupportGold
+    "Auf Ko-fi unterstützen",
 };

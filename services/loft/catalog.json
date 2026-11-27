@@ -1,0 +1,814 @@
+{
+  "prices": {
+    "tv_wall": 840,
+    "tv_cinema": 1440,
+    "tv_frame": 720,
+    "tv_rack": 400,
+    "tv_console": 1200,
+    "trophy_wall": 1800,
+    "arcade_kart": 1200,
+    "fridge": 960,
+    "fridge_slim": 720,
+    "bookshelf": 360,
+    "sofa": 480,
+    "sofa_leather": 720,
+    "sofa_cream": 420,
+    "counter": 420,
+    "table_wood": 320,
+    "table_casino": 600,
+    "table_neon": 720,
+    "stool_wood": 120,
+    "stool_casino": 200,
+    "stool_leather": 240,
+    "stool_classic": 140,
+    "stool_scandi": 180,
+    "stool_neon": 260,
+    "stool_cyber": 300,
+    "chair_cafe": 160,
+    "chair_lounge": 240,
+    "chair_gamer": 300,
+    "game_uno": 600,
+    "game_poker": 600,
+    "game_tcg": 110,
+    "table_tcg": 960,
+    "plant": 60,
+    "plant_snake": 80,
+    "plant_bonsai": 120,
+    "lamp": 160,
+    "lamp_tripod": 240,
+    "lamp_neon": 300,
+    "mini_console": 600,
+    "food_pizza": 60,
+    "food_cake": 75,
+    "food_choco": 45,
+    "food_bread": 40,
+    "drink_pack": 50,
+    "drink_soda_cola": 50,
+    "drink_soda_orange": 50,
+    "drink_soda_lime": 50,
+    "drink_soda_blue": 50,
+    "drink_juice_orange": 50,
+    "drink_juice_grape": 50,
+    "drink_juice_strawberry": 50,
+    "drink_juice_tropical": 50,
+    "drink_energy_neon": 50,
+    "drink_energy_silver": 50,
+    "drink_energy_volt": 50,
+    "drink_energy_blaze": 50,
+    "rug_blue": 100,
+    "rug_emerald": 1440,
+    "window_city": 780,
+    "window_rain": 840,
+    "neon_sign": 120
+  },
+  "starter_deck": {
+    "s01_096": 5,
+    "s01_099": 5,
+    "s01_051": 2,
+    "s01_041": 2,
+    "s01_054": 2,
+    "s01_059": 1,
+    "s01_044": 2,
+    "s01_016": 1,
+    "s01_031": 1,
+    "s01_061": 2,
+    "s01_064": 1,
+    "s01_066": 1,
+    "s01_076": 1,
+    "s01_084": 1,
+    "s01_086": 1,
+    "s01_091": 1,
+    "s01_094": 1
+  },
+  "options": {
+    "floor:planks": 0,
+    "floor:herringbone": 0,
+    "floor:checker": 250,
+    "floor:tatami": 300,
+    "floor:slate": 120,
+    "wall:solid": 0,
+    "wall:brick": 0,
+    "wall:woodSlat": 250,
+    "wall:stripes": 200,
+    "wall:cyberGrid": 150,
+    "winDecor:none": 0,
+    "winDecor:curtains": 0,
+    "winDecor:blinds": 180,
+    "winDecor:fairy": 90,
+    "hair:short": 0,
+    "hair:spiky": 0,
+    "hair:bob": 0,
+    "hair:bald": 0,
+    "hair:long": 180,
+    "hair:ponytail": 90,
+    "eye:classic": 0,
+    "eye:wide": 0,
+    "eye:determined": 120,
+    "eye:relaxed": 0,
+    "eye:happy": 0,
+    "mouth:calm": 0,
+    "mouth:smile": 0,
+    "mouth:happy": 0,
+    "mouth:smirk": 0,
+    "mouth:surprised": 0,
+    "outfit:none": 0,
+    "outfit:hoodie": 0,
+    "outfit:tee": 80,
+    "outfit:jacket": 150,
+    "outfit:dress": 140,
+    "outfit:cyber": 60,
+    "outfit:kimono": 70,
+    "pants:none": 0,
+    "pants:jeans": 0,
+    "pants:shorts": 0,
+    "pants:skirt": 140,
+    "pants:cargo": 160,
+    "shoe:none": 0,
+    "shoe:sneakers": 0,
+    "shoe:highTops": 150,
+    "shoe:boots": 75,
+    "accessory:none": 0,
+    "accessory:glasses": 80,
+    "accessory:headset": 0,
+    "accessory:cap": 150,
+    "emote:wave": 0,
+    "emote:heart": 0,
+    "emote:dance": 200,
+    "emote:cool": 80
+  },
+  "palettes": {
+    "default": [
+      "#6B4730",
+      "#283246",
+      "#A16C3B",
+      "#4A3022",
+      "#64748B",
+      "#1E293B",
+      "#E2E8F0",
+      "#D6C7B2",
+      "#3B82F6",
+      "#06B6D4",
+      "#10B981",
+      "#4D7C0F",
+      "#DC2626",
+      "#EA580C",
+      "#F59E0B",
+      "#8B5CF6"
+    ],
+    "lamp": [
+      "#A837FF",
+      "#FF2AB9",
+      "#18E8FF",
+      "#2D6EFF",
+      "#22F276",
+      "#FFB81C",
+      "#FF2644",
+      "#E0F2FF",
+      "#FF6C18",
+      "#7C3AED",
+      "#14E0BA",
+      "#94FF2A",
+      "#FF5676",
+      "#525CFF",
+      "#FFD65C",
+      "#D8A8FF"
+    ],
+    "rug": [
+      "#B91C1C",
+      "#059669",
+      "#1E3A8A",
+      "#D97706",
+      "#6D28D9",
+      "#334155",
+      "#D6C7B2",
+      "#BE5B7B",
+      "#C2410C",
+      "#0F766E",
+      "#3F6212",
+      "#7F1D1D",
+      "#5C3A21",
+      "#2563EB",
+      "#94A3B8",
+      "#181F2C"
+    ]
+  },
+  "booster": {
+    "sellGoldByRarity": {"common": 2, "uncommon": 5, "rare": 12, "epic": 30, "legendary": 80},
+    "foilSellMultiplier": 2.0,
+    "fullArtSellMultiplier": 3.0,
+    "boosterPriceGold": 50,
+    "cardsPerPack": 5,
+    "guaranteedEnergySlots": 1,
+    "rarityProbabilities": {
+      "common": 75.0,
+      "uncommon": 18.0,
+      "rare": 5.5,
+      "epic": 1.35,
+      "legendary": 0.15
+    },
+    "foilChancePct": 1.5,
+    "fullArtChancePct": 1.5,
+    "cards": [
+      [
+        "s01_001",
+        "legendary",
+        false,
+        true
+      ],
+      [
+        "s01_002",
+        "legendary",
+        false,
+        true
+      ],
+      [
+        "s01_003",
+        "legendary",
+        false,
+        true
+      ],
+      [
+        "s01_004",
+        "legendary",
+        false,
+        true
+      ],
+      [
+        "s01_005",
+        "legendary",
+        false,
+        true
+      ],
+      [
+        "s01_006",
+        "epic",
+        false,
+        true
+      ],
+      [
+        "s01_007",
+        "epic",
+        false,
+        true
+      ],
+      [
+        "s01_008",
+        "epic",
+        false,
+        true
+      ],
+      [
+        "s01_009",
+        "epic",
+        false,
+        false
+      ],
+      [
+        "s01_010",
+        "epic",
+        false,
+        false
+      ],
+      [
+        "s01_011",
+        "epic",
+        false,
+        false
+      ],
+      [
+        "s01_012",
+        "epic",
+        false,
+        false
+      ],
+      [
+        "s01_013",
+        "epic",
+        false,
+        false
+      ],
+      [
+        "s01_014",
+        "epic",
+        false,
+        false
+      ],
+      [
+        "s01_015",
+        "epic",
+        false,
+        false
+      ],
+      [
+        "s01_016",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_017",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_018",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_019",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_020",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_021",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_022",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_023",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_024",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_025",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_026",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_027",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_028",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_029",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_030",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_031",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_032",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_033",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_034",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_035",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_036",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_037",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_038",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_039",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_040",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_041",
+        "uncommon",
+        false,
+        false
+      ],
+      [
+        "s01_042",
+        "uncommon",
+        false,
+        false
+      ],
+      [
+        "s01_043",
+        "uncommon",
+        false,
+        false
+      ],
+      [
+        "s01_044",
+        "uncommon",
+        false,
+        true
+      ],
+      [
+        "s01_045",
+        "uncommon",
+        false,
+        false
+      ],
+      [
+        "s01_046",
+        "uncommon",
+        false,
+        false
+      ],
+      [
+        "s01_047",
+        "uncommon",
+        false,
+        false
+      ],
+      [
+        "s01_048",
+        "uncommon",
+        false,
+        false
+      ],
+      [
+        "s01_049",
+        "uncommon",
+        false,
+        false
+      ],
+      [
+        "s01_050",
+        "uncommon",
+        false,
+        false
+      ],
+      [
+        "s01_051",
+        "common",
+        false,
+        false
+      ],
+      [
+        "s01_052",
+        "common",
+        false,
+        false
+      ],
+      [
+        "s01_053",
+        "common",
+        false,
+        false
+      ],
+      [
+        "s01_054",
+        "common",
+        false,
+        false
+      ],
+      [
+        "s01_055",
+        "common",
+        false,
+        false
+      ],
+      [
+        "s01_056",
+        "common",
+        false,
+        false
+      ],
+      [
+        "s01_057",
+        "common",
+        false,
+        false
+      ],
+      [
+        "s01_058",
+        "common",
+        false,
+        false
+      ],
+      [
+        "s01_059",
+        "common",
+        false,
+        false
+      ],
+      [
+        "s01_060",
+        "common",
+        false,
+        false
+      ],
+      [
+        "s01_061",
+        "common",
+        false,
+        false
+      ],
+      [
+        "s01_062",
+        "common",
+        false,
+        false
+      ],
+      [
+        "s01_063",
+        "common",
+        false,
+        false
+      ],
+      [
+        "s01_064",
+        "common",
+        false,
+        false
+      ],
+      [
+        "s01_065",
+        "common",
+        false,
+        false
+      ],
+      [
+        "s01_066",
+        "uncommon",
+        false,
+        false
+      ],
+      [
+        "s01_067",
+        "uncommon",
+        false,
+        false
+      ],
+      [
+        "s01_068",
+        "uncommon",
+        false,
+        false
+      ],
+      [
+        "s01_069",
+        "uncommon",
+        false,
+        false
+      ],
+      [
+        "s01_070",
+        "uncommon",
+        false,
+        false
+      ],
+      [
+        "s01_071",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_072",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_073",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_074",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_075",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_076",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_077",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_078",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_079",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_080",
+        "rare",
+        false,
+        true
+      ],
+      [
+        "s01_081",
+        "common",
+        false,
+        false
+      ],
+      [
+        "s01_082",
+        "common",
+        false,
+        false
+      ],
+      [
+        "s01_083",
+        "common",
+        false,
+        false
+      ],
+      [
+        "s01_084",
+        "common",
+        false,
+        false
+      ],
+      [
+        "s01_085",
+        "common",
+        false,
+        false
+      ],
+      [
+        "s01_086",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_087",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_088",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_089",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_090",
+        "rare",
+        false,
+        false
+      ],
+      [
+        "s01_091",
+        "uncommon",
+        false,
+        false
+      ],
+      [
+        "s01_092",
+        "uncommon",
+        false,
+        false
+      ],
+      [
+        "s01_093",
+        "uncommon",
+        false,
+        false
+      ],
+      [
+        "s01_094",
+        "uncommon",
+        false,
+        false
+      ],
+      [
+        "s01_095",
+        "uncommon",
+        false,
+        false
+      ],
+      [
+        "s01_096",
+        "common",
+        true,
+        false
+      ],
+      [
+        "s01_097",
+        "common",
+        true,
+        false
+      ],
+      [
+        "s01_098",
+        "common",
+        true,
+        false
+      ],
+      [
+        "s01_099",
+        "common",
+        true,
+        false
+      ],
+      [
+        "s01_100",
+        "common",
+        true,
+        false
+      ]
+    ]
+  }
+}

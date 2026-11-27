@@ -25,6 +25,9 @@ struct Request {
     std::vector<std::pair<std::string, std::string>> headers;
     std::string body;
     int timeoutMs = 20000;
+    // Private HTTPS service: isolate its CA and dial address from public services.
+    std::string privateCaPath;
+    std::string connectAddress;
     // Follows 301/302/303/307/308 (five at most), without the Authorization
     // header once on another host.
     bool followRedirects = false;

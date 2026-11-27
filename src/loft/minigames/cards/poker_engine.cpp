@@ -612,6 +612,8 @@ bool PokerEngine::applyActionInternal(int seatIndex, const PokerAction& action) 
     cachedSidePots_.clear();
 
     switch (action.type) {
+        case PokerActionType::NextHand:
+            return false;
         case PokerActionType::Fold:
             if (!la.canFold) return false;
             s.folded = true;

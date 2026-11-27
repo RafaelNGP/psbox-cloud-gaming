@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
 
+#include "loft/minigames/tcg/tcg_text.h"
 #include "loft/minigames/tcg/tcg_card_renderer.h"
 
 #include <algorithm>
@@ -45,12 +46,31 @@ std::shared_ptr<ui::Image> loadRawCardArt(const TcgCatalog& catalog,
     }
 
     auto decoded = std::make_shared<ui::Image>();
-    const std::string path = catalog.resolveCardArtPath(cardId, fullArt);
+    const std::string path = cardId == "@back" ? platform::assetDir() + "/loft/tcg/card_back_astrolabe.png"
+                                               : catalog.resolveCardArtPath(cardId, fullArt);
     if (!path.empty()) {
         std::string bytes;
         if (fs::readFile(path, bytes)) {
             ui::Image tmp;
             if (ui::decodeImage(bytes, tmp) && tmp.w > 0 && tmp.h > 0) {
+#if defined(__linux__) && !defined(__ANDROID__)
+                if (cardId == "@back") {
+                    // Reframe the astrolabe inside its printed border before scaling or rotating.
+                    const auto original = tmp.px;
+                    const int offset = static_cast<int>(std::lround(tmp.h * 0.054));
+                    for (int y = 0; y < tmp.h; ++y) {
+                        const float v = (y + 0.5f) / tmp.h;
+                        const float vertical = std::clamp(std::min((v - 0.055f) / 0.11f,
+                                                                    (0.945f - v) / 0.11f), 0.f, 1.f);
+                        for (int x = 0; x < tmp.w; ++x) {
+                            const float edge = static_cast<float>(std::min(x, tmp.w - 1 - x)) / tmp.w;
+                            const float weight = std::clamp((edge - 0.055f) / 0.035f, 0.f, 1.f);
+                            const int sourceY = y - static_cast<int>(std::lround(offset * vertical * weight));
+                            tmp.px[y * tmp.w + x] = original[sourceY * tmp.w + x];
+                        }
+                    }
+                }
+#endif
                 *decoded = std::move(tmp);
             }
         }
@@ -388,11 +408,11 @@ void drawStatPills(ui::Canvas& canvas,
                                        : (isFullArt ? ui::rgba(240, 249, 255) : ui::rgba(125, 211, 252));
 
         const std::string atkLbl = (def.kind == TcgCardKind::Equipment)
-                                       ? ("+" + std::to_string(atkVal) + " ATK")
-                                       : ("ATK " + std::to_string(atkVal));
+                                       ? ("+" + std::to_string(atkVal) + tcgText(" ATK"))
+                                       : (tcgText("ATK ") + std::to_string(atkVal));
         const std::string hpLbl = (def.kind == TcgCardKind::Equipment)
-                                      ? ("+" + std::to_string(hpVal) + " HP")
-                                      : ("HP " + std::to_string(hpVal));
+                                      ? ("+" + std::to_string(hpVal) + tcgText(" HP"))
+                                      : (tcgText("HP ") + std::to_string(hpVal));
 
         auto drawPill = [&](ui::Rect r, ui::Color bg, ui::Color bd, ui::Color fg, const std::string& lbl) {
             canvas.fillRect(r, bg, pillRad);
@@ -422,12 +442,12 @@ void drawStatPills(ui::Canvas& canvas,
     }
 
     // Non-stat cards (Spell / Field / Trap / special Energy)
-    const char* kindUpper = "CARTA";
-    if (def.kind == TcgCardKind::Spell)     kindUpper = "MAGIA";
-    else if (def.kind == TcgCardKind::Field) kindUpper = "CAMPO";
-    else if (def.kind == TcgCardKind::Trap)  kindUpper = "ARMADILHA";
-    else if (def.kind == TcgCardKind::Energy) kindUpper = "ENERGIA";
-    else if (def.kind == TcgCardKind::Equipment) kindUpper = "EQUIPAMENTO";
+    const char* kindUpper = tcgText("CARTA");
+    if (def.kind == TcgCardKind::Spell)     kindUpper = tcgText("MAGIA");
+    else if (def.kind == TcgCardKind::Field) kindUpper = tcgText("CAMPO");
+    else if (def.kind == TcgCardKind::Trap)  kindUpper = tcgText("ARMADILHA");
+    else if (def.kind == TcgCardKind::Energy) kindUpper = tcgText("ENERGIA");
+    else if (def.kind == TcgCardKind::Equipment) kindUpper = tcgText("EQUIPAMENTO");
 
     const ui::Color bg = isFullArt ? ui::withAlpha(ev.dark, 150) : ui::rgba(255, 255, 255, 20);
     canvas.fillRect(box, bg, pillRad);
@@ -519,6 +539,11 @@ void drawTcgCard(ui::Canvas& canvas,
 
     const auto& ev = elementVisual(def.element);
     const auto& rv = rarityVisual(def.rarity);
+    const bool showHandCost = opt.handElementCost >= 0;
+    const int elementCost = showHandCost ? opt.handElementCost : def.elementCost;
+    const int anyCost = showHandCost ? opt.handAnyCost : def.anyCost;
+    const bool showPips = (elementCost + anyCost > 0) &&
+                          (showHandCost || (!opt.compact && elementCost > 0 && anyCost > 0));
     const bool isBasicEnergy = def.isBasicEnergy();
     const bool isFullArt = opt.fullArt && !isBasicEnergy;
     const bool isFoil = opt.foil && !isFullArt;
@@ -543,7 +568,7 @@ void drawTcgCard(ui::Canvas& canvas,
     const ui::Rect inner{rect.x + borderThick, rect.y + borderThick,
                          std::max(1, rect.w - borderThick * 2), std::max(1, rect.h - borderThick * 2)};
 
-    const std::string setCode = def.setCode + "•#" + def.num + (isFullArt ? " FA" : "");
+    const std::string setCode = def.setCode + "•#" + def.num + (isFullArt ? tcgText(" FA") : "");
 
     // =========================================================================
     // 1. POKEMON-STYLE BASIC ENERGY CARD (Clean iconic crest, ZERO text box!)
@@ -570,7 +595,7 @@ void drawTcgCard(ui::Canvas& canvas,
 
         const int microPx = opt.compact ? 9 : sc(11);
         const int namePx = opt.compact ? std::clamp(inner.w / 12, 11, 14) : std::clamp(inner.w / 13, 14, sc(19));
-        drawOutlinedTruncatedText(canvas, fonts.bold, "ENERGIA BÁSICA", inner.x + padX, inner.y + padX - 1,
+        drawOutlinedTruncatedText(canvas, fonts.bold, tcgText("ENERGIA BÁSICA"), inner.x + padX, inner.y + padX - 1,
                                   microPx, inner.w - padX * 2 - hexR * 2 - sc(6), ev.light, ui::rgba(6, 10, 20, 225), outThickBody);
         drawOutlinedTruncatedText(canvas, fonts.bold, ev.name, inner.x + padX, inner.y + padX + microPx + sc(2),
                                   namePx, inner.w - padX * 2 - hexR * 2 - sc(6), ui::rgba(255, 255, 255), ui::rgba(6, 10, 20, 235),
@@ -579,7 +604,7 @@ void drawTcgCard(ui::Canvas& canvas,
         // Clean minimal footer ONLY (Basic Energies are never Full-Art)
         const int footPx = opt.compact ? 9 : sc(11);
         const int footY = inner.y + inner.h - footPx - std::max(5, inner.h / 46);
-        const char* rightTag = isFoil ? "* FOIL" : "Básica";
+        const char* rightTag = isFoil ? tcgText("* FOIL") : tcgText("Básica");
         const int rtw = fonts.semibold.measure(rightTag, footPx);
         drawOutlinedText(canvas, fonts.semibold, setCode, inner.x + padX, footY, footPx,
                          ui::rgba(241, 245, 249, 230), ui::rgba(6, 10, 20, 225), outThickBody);
@@ -611,20 +636,20 @@ void drawTcgCard(ui::Canvas& canvas,
         const int hexCx = inner.x + inner.w - padX - hexR;
         const int topCy = inner.y + padX + hexR;
         drawElementHexBadge(canvas, fonts, hexCx, topCy, hexR, def.element,
-                            std::to_string(def.cost));
+                            std::to_string(elementCost + anyCost));
 
         int pipsReserveW = 0;
-        if (!opt.compact && def.cost > 0 && def.elementCost > 0 && def.anyCost > 0) {
+        if (showPips) {
             const int dotR = sc(3);
             const int step = sc(10);
             int dx = hexCx - hexR - sc(9);
-            for (int i = 0; i < def.anyCost; ++i) {
+            for (int i = 0; i < anyCost; ++i) {
                 canvas.fillCircle(static_cast<float>(dx), static_cast<float>(topCy), static_cast<float>(dotR) + 1.5f * zoomScale, ui::rgba(6, 10, 20, 230));
                 canvas.fillCircle(static_cast<float>(dx), static_cast<float>(topCy), static_cast<float>(dotR), ui::rgba(241, 245, 249, 245));
                 dx -= step;
                 pipsReserveW += step;
             }
-            for (int i = 0; i < def.elementCost; ++i) {
+            for (int i = 0; i < elementCost; ++i) {
                 canvas.fillCircle(static_cast<float>(dx), static_cast<float>(topCy), static_cast<float>(dotR) + 1.5f * zoomScale, ui::rgba(6, 10, 20, 230));
                 canvas.fillCircle(static_cast<float>(dx), static_cast<float>(topCy), static_cast<float>(dotR), ev.color);
                 dx -= step;
@@ -712,7 +737,7 @@ void drawTcgCard(ui::Canvas& canvas,
         drawStatPills(canvas, fonts, def, {inner.x + padX, statY, inner.w - padX * 2, statH},
                       true, opt.compact, opt.overrideAtk, opt.overrideHp, opt.overrideMaxHp);
 
-        const char* rightTag = "FULL ART";
+        const char* rightTag = tcgText("FULL ART");
         const int rtw = fonts.semibold.measure(rightTag, footPx);
         drawOutlinedText(canvas, fonts.semibold, setCode, inner.x + padX, footY, footPx,
                          ui::rgba(241, 245, 249), ui::rgba(6, 10, 20, 240), outThickBody);
@@ -750,20 +775,20 @@ void drawTcgCard(ui::Canvas& canvas,
     const int hexR = std::clamp((headerH - sc(4)) / 2, 8, sc(15));
     const int hexCx = headerR.x + headerR.w - sc(6) - hexR;
     const int hexCy = headerR.y + headerR.h / 2;
-    drawElementHexBadge(canvas, fonts, hexCx, hexCy, hexR, def.element, std::to_string(def.cost));
+    drawElementHexBadge(canvas, fonts, hexCx, hexCy, hexR, def.element, std::to_string(elementCost + anyCost));
 
     // Tiny hybrid cost pips (e.g. 1 Fire + 1 Any) when non-compact
     int pipsReserveW = 0;
-    if (!opt.compact && def.cost > 0 && def.elementCost > 0 && def.anyCost > 0) {
+    if (showPips) {
         const int dotR = sc(3);
         const int step = sc(9);
         int dx = hexCx - hexR - sc(8);
-        for (int i = 0; i < def.anyCost; ++i) {
+        for (int i = 0; i < anyCost; ++i) {
             canvas.fillCircle(static_cast<float>(dx), static_cast<float>(hexCy), static_cast<float>(dotR), ui::rgba(203, 213, 225, 220));
             dx -= step;
             pipsReserveW += step;
         }
-        for (int i = 0; i < def.elementCost; ++i) {
+        for (int i = 0; i < elementCost; ++i) {
             canvas.fillCircle(static_cast<float>(dx), static_cast<float>(hexCy), static_cast<float>(dotR), ev.color);
             dx -= step;
             pipsReserveW += step;
@@ -870,7 +895,7 @@ void drawTcgCard(ui::Canvas& canvas,
                   false, opt.compact, opt.overrideAtk, opt.overrideHp, opt.overrideMaxHp);
 
     // Ultra-discreet set indicator in subtle footnote
-    const char* rightFoot = opt.foil ? "* FOIL" : "Padrão";
+    const char* rightFoot = opt.foil ? tcgText("* FOIL") : tcgText("Padrão");
     const int rfw = fonts.regular.measure(rightFoot, footPx);
     fonts.regular.draw(canvas, setCode, bodyR.x + sc(7), footY, footPx, ui::rgba(148, 163, 184, 155));
     fonts.regular.draw(canvas, rightFoot, bodyR.x + bodyR.w - sc(7) - rfw, footY, footPx,
@@ -1003,7 +1028,28 @@ void drawTcgCardBack(ui::Canvas& canvas,
                      ui::Color accent) {
     if (rect.w < 24 || rect.h < 32) return;
     const int rad = std::min(12, std::min(rect.w, rect.h) / 10);
-    canvas.fillRect({rect.x + 3, rect.y + 5, rect.w, rect.h}, ui::rgba(0, 0, 0, 120), rad);
+    if (rect.w <= rect.h) canvas.fillRect({rect.x + 3, rect.y + 5, rect.w, rect.h}, ui::rgba(0, 0, 0, 120), rad);
+    if (rect.w > rect.h) {
+        if (auto portrait = loadResizedCardArt(TcgCatalog::shared(), "@back", false, rect.h, rect.w)) {
+            static thread_local ui::Image landscape;
+            if (landscape.w != rect.w || landscape.h != rect.h) {
+                landscape.w = rect.w;
+                landscape.h = rect.h;
+                landscape.px.resize(portrait->px.size());
+                for (int y = 0; y < rect.h; ++y)
+                    for (int x = 0; x < rect.w; ++x)
+                        landscape.px[y * rect.w + x] = portrait->px[(rect.w - 1 - x) * rect.h + y];
+            }
+            canvas.drawImage(landscape, rect.x, rect.y, 255, rad);
+            canvas.strokeRect(rect, highlighted ? ui::rgba(250, 204, 21) : accent, highlighted ? 3 : 1, rad);
+            return;
+        }
+    }
+    if (auto back = loadResizedCardArt(TcgCatalog::shared(), "@back", false, rect.w, rect.h)) {
+        canvas.drawImage(*back, rect.x, rect.y, 255, rad);
+        canvas.strokeRect(rect, highlighted ? ui::rgba(250, 204, 21) : accent, highlighted ? 3 : 1, rad);
+        return;
+    }
     canvas.fillRect(rect, ui::rgba(12, 18, 36), rad);
 
     const ui::Rect in{rect.x + 4, rect.y + 4, std::max(1, rect.w - 8), std::max(1, rect.h - 8)};

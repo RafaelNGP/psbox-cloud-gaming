@@ -5,12 +5,16 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <vector>
 
 #include "loft/loft_renderer.h"
+
+extern const unsigned char xc_kart_font[];
+extern const std::size_t xc_kart_font_size;
 
 namespace xc::loft::kart {
 namespace {
@@ -46,6 +50,92 @@ constexpr ui::Color kDanger = ui::rgba(239, 68, 68);
 constexpr ui::Color kPinkNeon = ui::rgba(236, 72, 153);
 constexpr ui::Color kBorderMuted = ui::rgba(71, 85, 105, 195);
 constexpr ui::Color kScrim = ui::rgba(6, 10, 18, 178);
+
+// Monochrome pixel art stays legible both on the focus stripe and on dark ink.
+struct KartMenuMode {
+    const char* title;
+    const char* icon[12];
+    bool upcoming = false;
+};
+
+constexpr KartMenuMode kMenuModes[] = {
+    {"Campeonato", {
+        "..########..",
+        "############",
+        "#.########.#",
+        "#.########.#",
+        ".##.####.##.",
+        "....####....",
+        ".....##.....",
+        ".....##.....",
+        "....####....",
+        "...######...",
+        "..########..",
+        "............"}},
+    {"Co-op", {
+        "............",
+        "..###...###.",
+        ".#####.#####",
+        ".#####.#####",
+        "..###...###.",
+        "............",
+        "..###...###.",
+        ".#####.#####",
+        "######.#####",
+        "######.#####",
+        "............",
+        "............"}, true},
+    {"Online", {
+        "....####....",
+        "..##.##.##..",
+        ".##.#..#.##.",
+        ".#..#..#..#.",
+        "#...#..#...#",
+        "############",
+        "#...#..#...#",
+        "#...#..#...#",
+        ".#..#..#..#.",
+        ".##.#..#.##.",
+        "..##.##.##..",
+        "....####...."}, true},
+    {"Garagem", {
+        ".......###..",
+        "......###...",
+        "......##...#",
+        "......###.##",
+        "......######",
+        ".....#####..",
+        "....###.....",
+        "...###......",
+        "..###.......",
+        ".###........",
+        "###.........",
+        ".#.........."}},
+    {"Voltar ao Loft", {
+        ".######.....",
+        ".##...#.....",
+        ".##.........",
+        ".##.....#...",
+        ".##.....##..",
+        ".##.#######.",
+        ".##.########",
+        ".##.....###.",
+        ".##.....##..",
+        ".##.....#...",
+        ".##...#.....",
+        ".######....."}},
+};
+
+void drawKartMenuIcon(ui::Canvas& canvas, const KartMenuMode& mode, int x, int y, ui::Color color) {
+    constexpr int pixel = 3;
+    for (int row = 0; row < 12; ++row) {
+        const char* line = mode.icon[row];
+        for (int col = 0; col < 12; ++col) {
+            if (line[col] == '#')
+                canvas.fillRect({x + col * pixel, y + row * pixel, pixel, pixel}, color);
+        }
+    }
+}
 
 struct KartSwatch {
     const char* name;
@@ -108,6 +198,21 @@ bool pointInRect(int x, int y, ui::Rect r) {
 ui::Rect kartViewportRect(int cw, int ch) {
     return {0, 0, cw, ch};
 }
+
+// The menu is drawn and hit-tested in the Loft's 1920 x 1080 logical space.
+struct KartMenuLayout {
+    ui::Rect box;
+
+    ui::Rect mode(int index) const {
+        return {box.x + 104, box.y + 306 + index * 89, 540, 78};
+    }
+    ui::Rect difficulty(int index) const {
+        return {box.x + 104 + index * 126, box.y + 834, 116, 48};
+    }
+    ui::Rect crt() const {
+        return {box.x + box.w - 334, box.y + box.h - 83, 230, 48};
+    }
+};
 
 ui::Rect pauseModalRect(ui::Rect box) {
     const int mw = std::min(510, box.w - 40);
@@ -491,26 +596,14 @@ void KartUi::openMainMenu(const AvatarConfig& playerAvatar,
     baseSeed_ = (seed != 0u) ? seed : 0x4B415254u;
     playerKartStyle_ = playerKartStyle;
 
-    // Prepare Track 0 backdrop + cached player showcase kart immediately!
-    KartRaceConfig previewCfg;
-    previewCfg.trackId = TrackId::CircuitoPsbox;
-    previewCfg.playerAvatar = playerAvatar_;
-    previewCfg.playerName = playerName_;
-    previewCfg.playerKartStyle = playerKartStyle_;
-    previewCfg.seed = baseSeed_;
-    previewCfg.numRacers = kDefaultRacers;
-    previewCfg.totalLaps = 3;
-    engine_.startNewRace(previewCfg);
-
     started_ = true;
-    screen_ = KartScreen::MainMenu;
+    startMenuRace();
     paused_ = false;
     garageOpen_ = false;
     exitRequested_ = false;
     menuFocusIdx_ = 0;
     menuNotice_.clear();
     menuNoticeTimer_ = 0.0f;
-    menuAnimSec_ = 0.0f;
     podiumTransSec_ = 0.0f;
     podiumAnimSec_ = 0.0f;
     camHeadingInit_ = false;
@@ -519,6 +612,22 @@ void KartUi::openMainMenu(const AvatarConfig& playerAvatar,
     prevSkidValid_.fill(false);
 
     mode7Fb_.assign(static_cast<size_t>(kIntW * kIntH), 0xFF000000u);
+}
+
+// Start in mid-race. Advance the same simulation a spectator will keep watching.
+void KartUi::startMenuRace() {
+    screen_ = KartScreen::MainMenu;
+    const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
+    KartRaceConfig config;
+    config.seed = baseSeed_ ^ static_cast<uint32_t>(ticks) ^ (++menuRaceSerial_ * 0x9e3779b9u);
+    config.allCpu = true;
+    config.countdownSeconds = 0.0f;
+    engine_.startNewRace(config);
+    skidMarks_.clear();
+    prevSkidValid_.fill(false);
+    skidEmitAccum_ = 0.0f;
+    const int warmupFrames = 240 + static_cast<int>(config.seed % 360u);
+    for (int i = 0; i < warmupFrames; ++i) engine_.step(1.0f / 60.0f, {});
     rebuildAllKartCaches();
 }
 
@@ -578,11 +687,47 @@ void KartUi::startNewRace(const AvatarConfig& playerAvatar,
     rebuildAllKartCaches();
 }
 
+void KartUi::recordReplay(int micros, int steering, unsigned flags) {
+    if (!recordingCup_) return;
+    if (micros > 0 && !replayRuns_.empty()) {
+        auto& previous = replayRuns_.back();
+        if (previous.micros == micros && previous.steering == steering &&
+            previous.flags == flags && previous.repeats < 65535) {
+            ++previous.repeats;
+            return;
+        }
+    }
+    if (replayRuns_.size() <= 16000) replayRuns_.push_back({micros, steering, flags, 1});
+}
+
+std::string KartUi::serializedReplay() const {
+    if (replayRuns_.size() > 16000) return {};
+    std::string output;
+    output.reserve(replayRuns_.size() * 12);
+    for (const auto& run : replayRuns_) {
+        char encoded[13];
+        std::snprintf(encoded, sizeof(encoded), "%04x%02x%02x%04x", static_cast<unsigned>(run.micros + 1),
+                      static_cast<unsigned>(run.steering & 255), run.flags, run.repeats);
+        output += encoded;
+    }
+    return output;
+}
+
+bool KartUi::advanceCupRace() {
+    if (!engine_.advanceToNextCupRace()) return false;
+    recordReplay(0);
+    return true;
+}
+
 void KartUi::startChampionship(float introSeconds) {
     ++rematchCounter_;
     const uint32_t cupSeed = baseSeed_ + rematchCounter_ * 0x9E3779B9u;
-    engine_.startChampionship(playerAvatar_, playerName_, playerKartStyle_, cupSeed, 3,
-                              selectedDifficulty_, std::max(0.0f, introSeconds));
+    const uint32_t serverSeed = beginVerifiedCup ? beginVerifiedCup(selectedDifficulty_) : 0;
+    recordingCup_ = serverSeed != 0;
+    replayRuns_.clear();
+    verifiedReward_ = 0;
+    engine_.startChampionship(playerAvatar_, playerName_, playerKartStyle_, recordingCup_ ? serverSeed : cupSeed, 3,
+                              selectedDifficulty_, recordingCup_ ? 3.6f : std::max(0.0f, introSeconds));
     started_ = true;
     screen_ = KartScreen::Racing;
     paused_ = false;
@@ -624,7 +769,9 @@ void KartUi::openChampionshipPodium() {
 
 void KartUi::setPlayerKartStyle(const KartStyle& style) {
     playerKartStyle_ = style;
-    if (started_) {
+    if (started_ && screen_ == KartScreen::MainMenu) {
+        if (garageOpen_) rebuildMenuGaragePreview();
+    } else if (started_) {
         engine_.setPlayerKartStyle(playerKartStyle_);
         rebuildKartCacheForRacer(0);
     }
@@ -640,6 +787,7 @@ bool KartUi::consumeStyleChanged(KartStyle& outStyle) {
 void KartUi::openGarage() {
     if (!started_) return;
     garageOpen_ = true;
+    if (screen_ == KartScreen::MainMenu) rebuildMenuGaragePreview();
     garageFocusRow_ = 0;
     garagePreviewDir_ = 3;
     garagePreviewTimer_ = 0.0f;
@@ -649,14 +797,11 @@ void KartUi::openGarage() {
 
 void KartUi::applyDraftStyleChange() {
     styleChanged_ = true;
-    engine_.setPlayerKartStyle(playerKartStyle_);
-    rebuildKartCacheForRacer(0);
+    setPlayerKartStyle(playerKartStyle_);
 }
 
-void KartUi::rebuildKartCacheForRacer(int racerIndex) {
-    if (racerIndex < 0 || racerIndex >= engine_.numRacers() || racerIndex >= kMaxRacers) return;
-    const KartState& k = engine_.kart(racerIndex);
-
+static void bakeKartDirections(const KartState& k, std::array<ui::Image, 12>& directions,
+                               ui::Image* parkedKart) {
     const HsvColor primHsv = rgbToHsv(static_cast<uint8_t>(k.kartColor & 0xFFu),
                                       static_cast<uint8_t>((k.kartColor >> 8) & 0xFFu),
                                       static_cast<uint8_t>((k.kartColor >> 16) & 0xFFu));
@@ -672,16 +817,6 @@ void KartUi::rebuildKartCacheForRacer(int racerIndex) {
         k.avatar, Facing::Left, true, k.kartColor, k.kartSecondaryColor, k.matchDriverSuit);
     const ui::Image drvRight = LoftRenderer::renderKartDriverSprite(
         k.avatar, Facing::Right, true, k.kartColor, k.kartSecondaryColor, k.matchDriverSuit);
-
-    // Full standing racing-matched avatar for the Visual Podium Ceremony!
-    AvatarConfig standCfg = k.avatar;
-    if (k.matchDriverSuit) {
-        standCfg.outfitStyle = "jacket";
-        standCfg.outfitColor = k.kartColor;
-        standCfg.pantsStyle = "jeans";
-        standCfg.pantsColor = ui::rgba(32, 38, 52);
-    }
-    cachedStandingAvatars_[static_cast<size_t>(racerIndex)] = LoftRenderer::renderAvatarSprite(standCfg, Facing::Down, 64);
 
     ui::Image recoloredN;
     for (int d = 0; d < 8; ++d) {
@@ -699,7 +834,7 @@ void KartUi::rebuildKartCacheForRacer(int racerIndex) {
                 px = recolorKartPixel(px, primHsv, secHsv);
             }
             if (d == 0) recoloredN = recoloredKart;
-            if (d == 3) cachedKartEmptySE_[static_cast<size_t>(racerIndex)] = recoloredKart;
+            if (d == 3 && parkedKart) *parkedKart = recoloredKart;
             compositeOver(comp, recoloredKart, kKartPasteX, kKartPasteY);
         }
 
@@ -712,7 +847,7 @@ void KartUi::rebuildKartCacheForRacer(int racerIndex) {
         if (recoloredKart.w > 0 && recoloredKart.h > 0) {
             compositeOver(comp, recoloredKart, kKartPasteX, kKartPasteY, lay.kartFgCutY, recoloredKart.h);
         }
-        cachedKartDirs_[static_cast<size_t>(racerIndex)][static_cast<size_t>(d)] = std::move(comp);
+        directions[static_cast<size_t>(d)] = std::move(comp);
     }
 
     // Bake 4 smooth progressive steering frames (8=N_L1 -9 deg, 9=N_R1 +9 deg, 10=NNW -18 deg, 11=NNE +18 deg)
@@ -727,11 +862,37 @@ void KartUi::rebuildKartCacheForRacer(int racerIndex) {
             compositeOver(comp, turnedKart, kKartPasteX, kKartPasteY, fgCut, turnedKart.h);
             return comp;
         };
-        cachedKartDirs_[static_cast<size_t>(racerIndex)][8]  = makeTurnFrame(shearSteerKart(recoloredN, -2.6f), -1, 35);
-        cachedKartDirs_[static_cast<size_t>(racerIndex)][9]  = makeTurnFrame(shearSteerKart(recoloredN, +2.6f), +1, 35);
-        cachedKartDirs_[static_cast<size_t>(racerIndex)][10] = makeTurnFrame(rotatePixelKart(recoloredN, -18.0f), -2, 36);
-        cachedKartDirs_[static_cast<size_t>(racerIndex)][11] = makeTurnFrame(rotatePixelKart(recoloredN, +18.0f), +2, 36);
+        directions[8]  = makeTurnFrame(shearSteerKart(recoloredN, -2.6f), -1, 35);
+        directions[9]  = makeTurnFrame(shearSteerKart(recoloredN, +2.6f), +1, 35);
+        directions[10] = makeTurnFrame(rotatePixelKart(recoloredN, -18.0f), -2, 36);
+        directions[11] = makeTurnFrame(rotatePixelKart(recoloredN, +18.0f), +2, 36);
     }
+}
+
+void KartUi::rebuildKartCacheForRacer(int racerIndex) {
+    if (racerIndex < 0 || racerIndex >= engine_.numRacers() || racerIndex >= kMaxRacers) return;
+    const KartState& k = engine_.kart(racerIndex);
+
+    // Full standing racing-matched avatar for the Visual Podium Ceremony!
+    AvatarConfig standCfg = k.avatar;
+    if (k.matchDriverSuit) {
+        standCfg.outfitStyle = "jacket";
+        standCfg.outfitColor = k.kartColor;
+        standCfg.pantsStyle = "jeans";
+        standCfg.pantsColor = ui::rgba(32, 38, 52);
+    }
+    cachedStandingAvatars_[static_cast<size_t>(racerIndex)] = LoftRenderer::renderAvatarSprite(standCfg, Facing::Down, 64);
+
+    bakeKartDirections(k, cachedKartDirs_[racerIndex], &cachedKartEmptySE_[racerIndex]);
+}
+
+void KartUi::rebuildMenuGaragePreview() {
+    KartState driver;
+    driver.avatar = playerAvatar_;
+    driver.kartColor = playerKartStyle_.primaryColor;
+    driver.kartSecondaryColor = playerKartStyle_.effectiveSecondary();
+    driver.matchDriverSuit = playerKartStyle_.matchDriverSuit;
+    bakeKartDirections(driver, menuGarageDirs_, nullptr);
 }
 
 void KartUi::rebuildAllKartCaches() {
@@ -770,6 +931,12 @@ void KartUi::update(float dtSeconds) {
     const float dt = std::clamp(dtSeconds, 0.0f, 0.05f);
     if (dt <= 0.0f) return;
 
+    if (screen_ == KartScreen::MainMenu) {
+        engine_.step(dt, {});
+        if (engine_.isFinished()) startMenuRace();
+        updateSkidMarks(dt);
+    }
+
     if (garageOpen_) {
         if (garageAutoRotate_) {
             garagePreviewTimer_ += dt;
@@ -782,7 +949,6 @@ void KartUi::update(float dtSeconds) {
     }
 
     if (screen_ == KartScreen::MainMenu) {
-        menuAnimSec_ += dt;
         if (menuNoticeTimer_ > 0.0f) {
             menuNoticeTimer_ = std::max(0.0f, menuNoticeTimer_ - dt);
         }
@@ -811,7 +977,19 @@ void KartUi::update(float dtSeconds) {
     const RacePhase prevPhase = engine_.phase();
     const KartItem prevHeld = engine_.playerKart().heldItem;
 
-    engine_.step(dt, pendingInput_);
+    if (recordingCup_) {
+        const int micros = std::clamp(static_cast<int>(std::lround(dt * 1000000.0f)), 1, 50000);
+        const int steering = std::clamp(static_cast<int>(std::lround(pendingInput_.steer * 127.0f)), -127, 127);
+        pendingInput_.steer = steering / 127.0f;
+        const unsigned flags = (pendingInput_.accelerate ? 1u : 0u) |
+                               (pendingInput_.brakeOrReverse ? 2u : 0u) |
+                               (pendingInput_.useItem ? 4u : 0u) |
+                               (pendingInput_.drift ? 8u : 0u);
+        recordReplay(micros, steering, flags);
+        engine_.step(micros / 1000000.0f, pendingInput_);
+    } else {
+        engine_.step(dt, pendingInput_);
+    }
     pendingInput_.useItem = false;
 
     // Smooth spring-arm camera heading follow (creates authentic Mario Kart turn-in feel!)
@@ -845,6 +1023,10 @@ void KartUi::update(float dtSeconds) {
     }
     if (rouletteTimer_ > 0.0f) rouletteTimer_ = std::max(0.0f, rouletteTimer_ - dt);
 
+    updateSkidMarks(dt);
+}
+
+void KartUi::updateSkidMarks(float dt) {
     // Continuous dual rear-tire asphalt skidmark ribbons during drift / spinout
     for (auto& sm : skidMarks_) sm.ageSec += dt;
     skidMarks_.erase(std::remove_if(skidMarks_.begin(), skidMarks_.end(),
@@ -963,10 +1145,10 @@ void KartUi::handleInput(const ui::NavInput& nav) {
             if (menuFocusIdx_ == 0) {
                 startChampionship();
             } else if (menuFocusIdx_ == 1) {
-                menuNotice_ = "Co-op (amigos no Loft) chegara em breve!";
+                menuNotice_ = "Co-op com amigos chegará em breve.";
                 menuNoticeTimer_ = 3.0f;
             } else if (menuFocusIdx_ == 2) {
-                menuNotice_ = "Online Play (Casual e Rankeadas) chegara em breve!";
+                menuNotice_ = "As corridas online chegarão em breve.";
                 menuNoticeTimer_ = 3.0f;
             } else if (menuFocusIdx_ == 3) {
                 openGarage();
@@ -985,7 +1167,7 @@ void KartUi::handleInput(const ui::NavInput& nav) {
         }
         pendingInput_ = KartInput{};
         if (nav.back || nav.esc) {
-            screen_ = KartScreen::MainMenu;
+            startMenuRace();
             return;
         }
         if (nav.left || nav.up) {
@@ -1002,7 +1184,7 @@ void KartUi::handleInput(const ui::NavInput& nav) {
             }
             if (standingsFocusBtn_ == 0) {
                 if (engine_.isCupMode()) {
-                    if (!engine_.isCupComplete() && engine_.advanceToNextCupRace()) {
+                    if (!engine_.isCupComplete() && advanceCupRace()) {
                         screen_ = KartScreen::Racing;
                         camHeading_ = engine_.playerKart().heading;
                         camHeadingInit_ = true;
@@ -1022,7 +1204,7 @@ void KartUi::handleInput(const ui::NavInput& nav) {
             } else if (standingsFocusBtn_ == 1) {
                 openGarage();
             } else {
-                screen_ = KartScreen::MainMenu;
+                startMenuRace();
             }
         }
         return;
@@ -1032,7 +1214,7 @@ void KartUi::handleInput(const ui::NavInput& nav) {
     if (screen_ == KartScreen::Podium) {
         pendingInput_ = KartInput{};
         if (nav.back || nav.esc) {
-            screen_ = KartScreen::MainMenu;
+            startMenuRace();
             return;
         }
         if (nav.left || nav.up) {
@@ -1047,7 +1229,7 @@ void KartUi::handleInput(const ui::NavInput& nav) {
             } else if (podiumFocusBtn_ == 1) {
                 openGarage();
             } else {
-                screen_ = KartScreen::MainMenu;
+                startMenuRace();
             }
         }
         return;
@@ -1090,7 +1272,7 @@ void KartUi::handleInput(const ui::NavInput& nav) {
             else if (pauseFocusBtn_ == 1) setRetroShaderEnabled(!playerKartStyle_.retroShader);
             else if (pauseFocusBtn_ == 2) openGarage();
             else if (pauseFocusBtn_ == 3) triggerRematch();
-            else if (pauseFocusBtn_ == 4) { paused_ = false; screen_ = KartScreen::MainMenu; }
+            else if (pauseFocusBtn_ == 4) { paused_ = false; startMenuRace(); }
             else exitRequested_ = true;
         }
         return;
@@ -1101,6 +1283,7 @@ void KartUi::handleInput(const ui::NavInput& nav) {
         pendingInput_ = KartInput{};
         if (nav.accept) {
             engine_.skipIntro();
+            recordReplay(-1);
             camHeading_ = engine_.playerKart().heading;
             camHeadingInit_ = true;
         }
@@ -1199,33 +1382,26 @@ bool KartUi::handlePointer(int x, int y, bool clicked, int /*wheelDelta*/) {
     }
 
     if (screen_ == KartScreen::MainMenu) {
-        const int menuX = box.x + 110;
-        const int menuW = 580;
-        // Retro CRT Shader Toggle Pill beside header tag
-        ui::Rect crtBtn{menuX + 236, box.y + 64, 210, 32};
-        if (pointInRect(x, y, crtBtn)) {
+        const KartMenuLayout layout{box};
+        if (pointInRect(x, y, layout.crt())) {
             if (clicked) setRetroShaderEnabled(!playerKartStyle_.retroShader);
             return true;
         }
-        // Difficulty Class Selector Pills (50cc / 100cc / 150cc)
-        const int pillGap = 10;
-        const int pillW = 92;
-        const int pillStartX = menuX + menuW - (pillW * 3 + pillGap * 2) - 12;
         for (int d = 0; d < 3; ++d) {
-            ui::Rect p{pillStartX + d * (pillW + pillGap), box.y + 240, pillW, 36};
+            const ui::Rect p = layout.difficulty(d);
             if (pointInRect(x, y, p)) {
                 if (clicked) selectedDifficulty_ = static_cast<KartDifficulty>(d);
                 return true;
             }
         }
         for (int i = 0; i < 5; ++i) {
-            ui::Rect row{menuX, box.y + 314 + i * 96, menuW, 82};
+            const ui::Rect row = layout.mode(i);
             if (pointInRect(x, y, row)) {
                 menuFocusIdx_ = i;
                 if (clicked) {
                     if (i == 0) startChampionship();
-                    else if (i == 1) { menuNotice_ = "Co-op (amigos no Loft) chegara em breve!"; menuNoticeTimer_ = 3.0f; }
-                    else if (i == 2) { menuNotice_ = "Online Play (Casual e Rankeadas) chegara em breve!"; menuNoticeTimer_ = 3.0f; }
+                    else if (i == 1) { menuNotice_ = "Co-op com amigos chegará em breve."; menuNoticeTimer_ = 3.0f; }
+                    else if (i == 2) { menuNotice_ = "As corridas online chegarão em breve."; menuNoticeTimer_ = 3.0f; }
                     else if (i == 3) openGarage();
                     else exitRequested_ = true;
                 }
@@ -1251,7 +1427,7 @@ bool KartUi::handlePointer(int x, int y, bool clicked, int /*wheelDelta*/) {
                         return true;
                     }
                     if (i == 0) {
-                        if (engine_.isCupMode() && !engine_.isCupComplete() && engine_.advanceToNextCupRace()) {
+                        if (engine_.isCupMode() && !engine_.isCupComplete() && advanceCupRace()) {
                             screen_ = KartScreen::Racing;
                             camHeading_ = engine_.playerKart().heading;
                             camHeadingInit_ = true;
@@ -1267,7 +1443,7 @@ bool KartUi::handlePointer(int x, int y, bool clicked, int /*wheelDelta*/) {
                     } else if (i == 1) {
                         openGarage();
                     } else {
-                        screen_ = KartScreen::MainMenu;
+                        startMenuRace();
                     }
                 }
                 return true;
@@ -1289,7 +1465,7 @@ bool KartUi::handlePointer(int x, int y, bool clicked, int /*wheelDelta*/) {
                 if (clicked) {
                     if (i == 0) startChampionship();
                     else if (i == 1) openGarage();
-                    else screen_ = KartScreen::MainMenu;
+                    else startMenuRace();
                 }
                 return true;
             }
@@ -1312,7 +1488,7 @@ bool KartUi::handlePointer(int x, int y, bool clicked, int /*wheelDelta*/) {
                     else if (i == 1) setRetroShaderEnabled(!playerKartStyle_.retroShader);
                     else if (i == 2) openGarage();
                     else if (i == 3) triggerRematch();
-                    else if (i == 4) { paused_ = false; screen_ = KartScreen::MainMenu; }
+                    else if (i == 4) { paused_ = false; startMenuRace(); }
                     else exitRequested_ = true;
                 }
                 return true;
@@ -1383,10 +1559,14 @@ void KartUi::renderMode7Background(ui::Canvas& canvas, ui::Rect box,
     } else {
         const uint32_t cloudWhite = ui::rgba(248, 251, 255);
         const uint32_t cloudShade = lerpColor(cloudWhite, th.skyBot, 86);
+        // One camera revolution spans exactly one cloud panorama, including
+        // the offscreen margins where clouds wrap out of view.
+        constexpr int margin = 48;
+        constexpr int panoramaWidth = kIntW + 2 * margin;
+        const int skyOffset = static_cast<int>(std::lround(camTheta * (panoramaWidth / (2.0f * kPi))));
         for (int c = 0; c < 6; ++c) {
-            const float rawCx = static_cast<float>(c) * 86.0f - camTheta * 58.0f + 32.0f;
-            const float wrapW = static_cast<float>(kIntW + 96);
-            const int cx = static_cast<int>(std::fmod(std::fmod(rawCx, wrapW) + wrapW, wrapW)) - 48;
+            const int column = (c * 86 + 32 - skyOffset) % panoramaWidth;
+            const int cx = (column < 0 ? column + panoramaWidth : column) - margin;
             const int cy = 10 + (c % 3) * 8;
             const int rw = 22 + (c % 2) * 8;
             const int rh = 5 + (c % 2) * 2;
@@ -1481,169 +1661,467 @@ void KartUi::renderMode7Background(ui::Canvas& canvas, ui::Rect box,
     }
 }
 
+void KartUi::renderRaceWorld(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect box, float nowSeconds,
+                             float camX, float camY, float camTheta, float camH, float focal) const {
+    const float fwdX = std::cos(camTheta);
+    const float fwdY = std::sin(camTheta);
+    const float rightX = -fwdY;
+    const float rightY = fwdX;
+
+    renderMode7Background(canvas, box, camX, camY, camTheta, camH, focal, nowSeconds);
+
+    // 4. Grounded Asphalt Skidmarks & Far-to-Near 3D Billboard Sprites
+    {
+        KartClipGuard vpClip(canvas, box);
+        const float scaleX = static_cast<float>(box.w) / static_cast<float>(kIntW);
+        const float scaleY = static_cast<float>(box.h) / static_cast<float>(kIntH);
+
+        for (const auto& sm : skidMarks_) {
+            const float dx0 = sm.x0 - camX, dy0 = sm.y0 - camY;
+            const float dx1 = sm.x1 - camX, dy1 = sm.y1 - camY;
+            const float d0 = dx0 * fwdX + dy0 * fwdY;
+            const float d1 = dx1 * fwdX + dy1 * fwdY;
+            if (d0 <= 10.0f || d1 <= 10.0f || (d0 > 460.0f && d1 > 460.0f)) continue;
+            const float lat0 = dx0 * rightX + dy0 * rightY;
+            const float lat1 = dx1 * rightX + dy1 * rightY;
+            const float sx0 = static_cast<float>(box.x) + (static_cast<float>(kIntW) * 0.5f + (lat0 / d0) * focal) * scaleX;
+            const float sy0 = static_cast<float>(box.y) + (static_cast<float>(kHorizonY) + (camH * focal) / d0) * scaleY;
+            const float sx1 = static_cast<float>(box.x) + (static_cast<float>(kIntW) * 0.5f + (lat1 / d1) * focal) * scaleX;
+            const float sy1 = static_cast<float>(box.y) + (static_cast<float>(kHorizonY) + (camH * focal) / d1) * scaleY;
+            const float avgD = (d0 + d1) * 0.5f;
+            const float thick = std::clamp((focal / avgD) * scaleX * 1.65f, 2.0f, 15.0f);
+            const float life = std::clamp(1.0f - sm.ageSec / 2.6f, 0.0f, 1.0f);
+            canvas.line(sx0, sy0, sx1, sy1, thick, ui::rgba(14, 16, 22, static_cast<uint8_t>(std::lround(life * 112.0f))));
+        }
+
+        enum class BillboardKind : uint8_t { ItemBox, Obstacle, Banana, Shell, Kart };
+        struct Billboard {
+            BillboardKind kind;
+            int index;
+            float depth;
+            int screenX;
+            int groundY;
+            float pxPerWorld;
+        };
+        std::vector<Billboard> billboards;
+        billboards.reserve(64);
+
+        auto project = [&](float wx, float wy, BillboardKind kind, int idx) {
+            const float dx = wx - camX;
+            const float dy = wy - camY;
+            const float depth = dx * fwdX + dy * fwdY;
+            if (depth <= 10.0f || depth > 920.0f) return;
+            const float lat = dx * rightX + dy * rightY;
+            const float sxInt = static_cast<float>(kIntW) * 0.5f + (lat / depth) * focal;
+            const float syInt = static_cast<float>(kHorizonY) + (camH * focal) / depth;
+            const int screenX = box.x + static_cast<int>(std::lround(sxInt * scaleX));
+            const int groundY = box.y + static_cast<int>(std::lround(syInt * scaleY));
+            const float pxPerWorld = (focal / depth) * scaleX;
+            if (screenX < box.x - 220 || screenX > box.x + box.w + 220) return;
+            if (groundY < box.y + 40 || groundY > box.y + box.h + 220) return;
+            billboards.push_back(Billboard{kind, idx, depth, screenX, groundY, pxPerWorld});
+        };
+
+        for (int i = 0; i < static_cast<int>(engine_.itemBoxes().size()); ++i) {
+            const auto& b = engine_.itemBoxes()[static_cast<size_t>(i)];
+            if (b.active) project(b.x, b.y, BillboardKind::ItemBox, i);
+        }
+        for (int i = 0; i < static_cast<int>(engine_.track().obstacles.size()); ++i) {
+            const auto& ob = engine_.track().obstacles[static_cast<size_t>(i)];
+            project(ob.x, ob.y, BillboardKind::Obstacle, i);
+        }
+        for (int i = 0; i < static_cast<int>(engine_.bananas().size()); ++i) {
+            const auto& b = engine_.bananas()[static_cast<size_t>(i)];
+            project(b.x, b.y, BillboardKind::Banana, i);
+        }
+        for (int i = 0; i < static_cast<int>(engine_.shells().size()); ++i) {
+            const auto& s = engine_.shells()[static_cast<size_t>(i)];
+            project(s.x, s.y, BillboardKind::Shell, i);
+        }
+        for (int i = 0; i < engine_.numRacers(); ++i) {
+            const auto& k = engine_.kart(i);
+            project(k.x, k.y, BillboardKind::Kart, i);
+        }
+
+        std::sort(billboards.begin(), billboards.end(), [](const Billboard& a, const Billboard& b) {
+            return a.depth > b.depth;
+        });
+
+        for (const auto& bb : billboards) {
+            switch (bb.kind) {
+                case BillboardKind::ItemBox: {
+                    const int sz = std::clamp(static_cast<int>(std::lround(bb.pxPerWorld * 16.5f)), 14, 108);
+                    const int bob = static_cast<int>(std::lround(std::sin(nowSeconds * 4.5f + static_cast<float>(bb.index) * 1.1f) *
+                                                                static_cast<float>(sz) * 0.14f));
+                    canvas.fillRect({bb.screenX - sz / 3, bb.groundY - std::max(2, sz / 8),
+                                     std::max(4, sz * 2 / 3), std::max(3, sz / 4)},
+                                    ui::rgba(0, 0, 0, 98), std::max(2, sz / 8));
+                    const int cy = bb.groundY - sz / 2 - std::max(6, sz / 5) + bob;
+                    canvas.fillCircle(static_cast<float>(bb.screenX), static_cast<float>(cy),
+                                      static_cast<float>(sz) * 0.54f, ui::rgba(56, 189, 248, 34));
+                    drawItemSpriteCentered(canvas, "kart_item_box", bb.screenX, cy, sz, kGold);
+                    break;
+                }
+                case BillboardKind::Obstacle: {
+                    const auto& ob = engine_.track().obstacles[static_cast<size_t>(bb.index)];
+                    const float visWorld = (ob.kind == ObstacleKind::TrafficCone)  ? 18.0f
+                                         : (ob.kind == ObstacleKind::BarrierCrate) ? 21.5f
+                                         : (ob.kind == ObstacleKind::CanyonRock)   ? 22.0f
+                                                                                   : 17.0f;
+                    const int sz = std::clamp(static_cast<int>(std::lround(bb.pxPerWorld * visWorld)), 10, 148);
+                    // Ground contact shadow
+                    canvas.fillRect({bb.screenX - sz * 5 / 9, bb.groundY - std::max(2, sz / 9),
+                                     std::max(6, sz * 10 / 9), std::max(4, sz / 4)},
+                                    ui::rgba(6, 10, 18, 150), std::max(2, sz / 8));
+                    const int baseY = bb.groundY;
+                    if (ob.kind == ObstacleKind::TrafficCone) {
+                        // Retro striped orange/white racing traffic cone on dark rubber pad
+                        const int baseW = std::max(8, sz * 9 / 10);
+                        canvas.fillRect({bb.screenX - baseW / 2, baseY - std::max(4, sz / 5), baseW, std::max(4, sz / 5)},
+                                        ui::rgba(28, 34, 48), 2);
+                        const int h1 = std::max(4, sz * 3 / 10);
+                        const int h2 = std::max(3, sz * 2 / 10);
+                        const int h3 = std::max(4, sz * 3 / 10);
+                        const int w1 = std::max(6, sz * 7 / 10);
+                        const int w2 = std::max(4, sz * 5 / 10);
+                        const int w3 = std::max(3, sz * 3 / 10);
+                        const int y1 = baseY - std::max(4, sz / 5) - h1;
+                        const int y2 = y1 - h2;
+                        const int y3 = y2 - h3;
+                        canvas.fillRect({bb.screenX - w1 / 2, y1, w1, h1}, ui::rgba(249, 115, 22), 2);
+                        canvas.fillRect({bb.screenX - w2 / 2, y2, w2, h2}, ui::rgba(248, 250, 252), 1);
+                        canvas.fillRect({bb.screenX - w3 / 2, y3, w3, h3}, ui::rgba(234, 88, 12), 2);
+                        canvas.strokeRect({bb.screenX - w1 / 2, y1, w1, h1}, ui::rgba(15, 23, 42, 190), 1, 2);
+                    } else if (ob.kind == ObstacleKind::BarrierCrate) {
+                        // Beach striped hazard wooden sawhorse / crate barrier
+                        const int bw = std::max(10, sz);
+                        const int bh = std::max(8, sz * 4 / 5);
+                        ui::Rect cr{bb.screenX - bw / 2, baseY - bh, bw, bh};
+                        canvas.fillRect(cr, ui::rgba(180, 83, 9), 4);
+                        canvas.fillRect({cr.x + 2, cr.y + bh / 5, bw - 4, std::max(3, bh / 4)}, ui::rgba(250, 204, 21), 2);
+                        canvas.fillRect({cr.x + bw / 4, cr.y + bh / 5, std::max(3, bw / 5), std::max(3, bh / 4)}, ui::rgba(15, 23, 42), 1);
+                        canvas.fillRect({cr.x + bw * 2 / 3, cr.y + bh / 5, std::max(3, bw / 5), std::max(3, bh / 4)}, ui::rgba(15, 23, 42), 1);
+                        canvas.strokeRect(cr, ui::rgba(24, 24, 34), 2, 4);
+                    } else if (ob.kind == ObstacleKind::CanyonRock) {
+                        // Faceted terracotta desert boulder pillar
+                        const int bw = std::max(10, sz);
+                        const int bh = std::max(10, sz * 9 / 10);
+                        ui::Rect rk{bb.screenX - bw / 2, baseY - bh, bw, bh};
+                        canvas.fillRect(rk, ui::rgba(154, 68, 38), std::max(4, bw / 4));
+                        canvas.fillRect({rk.x + bw / 6, rk.y + 3, bw * 2 / 3, std::max(3, bh / 3)},
+                                        ui::rgba(217, 119, 68), std::max(3, bw / 5));
+                        canvas.strokeRect(rk, ui::rgba(54, 24, 18), 2, std::max(4, bw / 4));
+                    } else {
+                        // Cyber Neon glowing lane bollard
+                        const int bw = std::max(6, sz * 5 / 10);
+                        const int bh = std::max(10, sz * 10 / 9);
+                        ui::Rect py{bb.screenX - bw / 2, baseY - bh, bw, bh};
+                        canvas.fillRect(py, ui::rgba(20, 28, 52), 3);
+                        canvas.fillRect({py.x + 1, py.y + bh / 4, std::max(2, bw - 2), std::max(3, bh / 5)}, kPinkNeon, 1);
+                        canvas.fillRect({py.x + 1, py.y + bh * 3 / 5, std::max(2, bw - 2), std::max(3, bh / 5)}, kCyanNeon, 1);
+                        canvas.fillCircle(static_cast<float>(bb.screenX), static_cast<float>(py.y),
+                                          std::max(3.0f, static_cast<float>(bw) * 0.55f), kCyanNeon);
+                        canvas.strokeRect(py, ui::rgba(226, 232, 240, 180), 1, 3);
+                    }
+                    break;
+                }
+                case BillboardKind::Banana: {
+                    const int sz = std::clamp(static_cast<int>(std::lround(bb.pxPerWorld * 15.0f)), 12, 88);
+                    canvas.fillRect({bb.screenX - sz * 2 / 5, bb.groundY - std::max(2, sz / 10),
+                                     std::max(4, sz * 4 / 5), std::max(3, sz / 4)},
+                                    ui::rgba(8, 10, 16, 138), std::max(2, sz / 8));
+                    drawItemSpriteCentered(canvas, "kart_item_banana", bb.screenX, bb.groundY - sz * 3 / 8, sz, kGold);
+                    break;
+                }
+                case BillboardKind::Shell: {
+                    const int sz = std::clamp(static_cast<int>(std::lround(bb.pxPerWorld * 14.0f)), 12, 82);
+                    const int pulseW = sz + static_cast<int>(std::lround(std::sin(nowSeconds * 26.0f) * std::max(1.0f, sz * 0.06f)));
+                    canvas.fillRect({bb.screenX - sz * 2 / 5, bb.groundY - std::max(2, sz / 10),
+                                     std::max(4, sz * 4 / 5), std::max(3, sz / 4)},
+                                    ui::rgba(8, 10, 16, 145), std::max(2, sz / 8));
+                    const ui::Rect dst{bb.screenX - pulseW / 2, bb.groundY - sz * 7 / 8, pulseW, sz};
+                    if (const ui::Image* spr = LoftRenderer::embeddedSprite("kart_item_shell")) {
+                        LoftRenderer::drawScaledSubImage(canvas, *spr, {0, 0, spr->w, spr->h}, dst, 255);
+                    }
+                    break;
+                }
+                case BillboardKind::Kart: {
+                    const KartState& k = engine_.kart(bb.index);
+                    // Matches tight kKartRadius = 8.5u (~17u tire-to-tire footprint in 80x80 frame!)
+                    const int sprSz = std::clamp(static_cast<int>(std::lround(bb.pxPerWorld * 25.0f)), 22, 260);
+                    const int bodyW = (sprSz * 56) / kCompW;
+
+                    // 7-Stage Smooth Player Steering Progression (0 -> 9 -> 18 deg normal; 45 deg ONLY on Drift!)
+                    // During Track Intro flyover, show player kart from true 3D relative camera angle!
+                    int frameIdx = 0;
+                    if (k.spinTimer > 0.0f) {
+                        frameIdx = static_cast<int>(std::floor(k.spinVisualAngle / (kPi * 0.25f))) & 7;
+                    } else if (k.isPlayer && !engine_.isIntro()) {
+                        const float yaw = k.visualYawDeg;
+                        if (yaw <= -31.0f)      frameIdx = 7;  // NW (-45 deg Drift Left)
+                        else if (yaw <= -14.5f) frameIdx = 10; // NNW (-18 deg Medium Turn Left)
+                        else if (yaw <= -5.5f)  frameIdx = 8;  // N_L1 (-9 deg Mild Turn-in Left)
+                        else if (yaw < 5.5f)    frameIdx = 0;  // N (0 deg Straight)
+                        else if (yaw < 14.5f)   frameIdx = 9;  // N_R1 (+9 deg Mild Turn-in Right)
+                        else if (yaw < 31.0f)   frameIdx = 11; // NNE (+18 deg Medium Turn Right)
+                        else                    frameIdx = 1;  // NE (+45 deg Drift Right)
+                    } else {
+                        const float rel = KartEngine::wrapAnglePi(k.heading - camTheta + k.driftYawVisual * 0.42f);
+                        const float norm = KartEngine::normalizeAngle0To2Pi(rel + kPi * 0.125f);
+                        frameIdx = static_cast<int>(std::floor(norm / (kPi * 0.25f))) & 7;
+                    }
+
+                    const int hopPx = static_cast<int>(std::lround(k.hopOffset * bb.pxPerWorld * 0.48f));
+                    const int vibAmp = std::max(1, sprSz / 92);
+                    const int vibY = (k.accelerating || k.boostTimer > 0.0f)
+                                         ? ((static_cast<int>(k.engineVibPhase) & 1) ? -vibAmp : 0)
+                                         : 0;
+                    const int leanPx = k.isPlayer
+                                           ? static_cast<int>(std::lround((k.steerVisual * 0.04f - k.driftYawVisual * 0.06f) *
+                                                                          static_cast<float>(bodyW)))
+                                           : 0;
+
+                    const int dstX = bb.screenX - sprSz / 2 + leanPx;
+                    const int groundDstY = bb.groundY - static_cast<int>(std::lround(static_cast<float>(sprSz) * 0.72f));
+                    const int dstY = groundDstY - hopPx + vibY;
+
+                    // Pixel-accurate contact shadow for all 12 frames (pinned flat to asphalt during hop!)
+                    const ui::Image& shadSpr = cachedKartShadows_[static_cast<size_t>(frameIdx)];
+                    if (shadSpr.w > 0 && shadSpr.h > 0) {
+                        LoftRenderer::drawScaledSubImage(canvas, shadSpr, {0, 0, shadSpr.w, shadSpr.h},
+                                                         {dstX, groundDstY, sprSz, sprSz}, (hopPx > 2) ? 190 : 255);
+                    }
+
+                    const bool showDriftFx = (k.drifting && k.speed > 75.0f && k.spinTimer <= 0.0f);
+                    const bool showBoostFx = (k.boostTimer > 0.0f);
+                    const bool showAccelFx = (k.accelerating && k.speed > 55.0f && k.spinTimer <= 0.0f);
+
+                    auto compPt = [&](float cx80, float cy80, float& outX, float& outY) {
+                        outX = static_cast<float>(dstX) + (cx80 / static_cast<float>(kCompW)) * static_cast<float>(sprSz);
+                        outY = static_cast<float>(groundDstY - hopPx) + (cy80 / static_cast<float>(kCompH)) * static_cast<float>(sprSz);
+                    };
+                    float rlX = 0.0f, rlY = 0.0f, rrX = 0.0f, rrY = 0.0f;
+                    if (frameIdx == 1) {       compPt(26.0f, 48.0f, rlX, rlY); compPt(43.0f, 66.0f, rrX, rrY); }
+                    else if (frameIdx == 7) {  compPt(37.0f, 66.0f, rlX, rlY); compPt(54.0f, 48.0f, rrX, rrY); }
+                    else if (frameIdx == 11) { compPt(23.0f, 60.0f, rlX, rlY); compPt(55.0f, 67.0f, rrX, rrY); }
+                    else if (frameIdx == 10) { compPt(25.0f, 67.0f, rlX, rlY); compPt(57.0f, 60.0f, rrX, rrY); }
+                    else {                     compPt(22.0f, 65.0f, rlX, rlY); compPt(58.0f, 65.0f, rrX, rrY); }
+
+                    if (showDriftFx && sprSz >= 48) {
+                        for (int p = 0; p < 3; ++p) {
+                            const float phase = std::fmod(nowSeconds * 7.5f + static_cast<float>(p) * 0.33f + static_cast<float>(k.index), 1.0f);
+                            const float smokeR = std::max(3.0f, static_cast<float>(bodyW) * (0.055f + 0.065f * phase));
+                            const uint8_t alpha = static_cast<uint8_t>(std::clamp(static_cast<int>((1.0f - phase) * 155.0f), 14, 155));
+                            const float driftSign = (k.driftDir != 0) ? static_cast<float>(k.driftDir) : 1.0f;
+                            const float driftShiftX = -driftSign * phase * static_cast<float>(bodyW) * 0.36f;
+                            const float liftY = -phase * static_cast<float>(bodyW) * 0.14f;
+                            canvas.fillCircle(rlX + driftShiftX, rlY + liftY, smokeR, ui::rgba(226, 232, 240, alpha));
+                            canvas.fillCircle(rrX + driftShiftX, rrY + liftY, smokeR, ui::rgba(203, 213, 225, alpha));
+                        }
+                    }
+
+                    const ui::Image& compSpr = cachedKartDirs_[static_cast<size_t>(k.index)][static_cast<size_t>(frameIdx)];
+                    if (compSpr.w > 0 && compSpr.h > 0) {
+                        LoftRenderer::drawScaledSubImage(canvas, compSpr, {0, 0, compSpr.w, compSpr.h},
+                                                         {dstX, dstY, sprSz, sprSz}, 255);
+                    }
+
+                    const bool rearVisible = (frameIdx == 0 || frameIdx == 1 || frameIdx == 7 || frameIdx >= 8);
+                    if ((showAccelFx || showBoostFx) && rearVisible && sprSz >= 52) {
+                        const int flick = static_cast<int>(k.engineVibPhase * 1.4f) & 1;
+                        const float fR = std::max(2.5f, static_cast<float>(bodyW) * (showBoostFx ? (flick ? 0.115f : 0.085f)
+                                                                                                 : (flick ? 0.048f : 0.034f)));
+                        const ui::Color flameOuter = showBoostFx
+                                                         ? (flick ? kCyanNeon : kGold)
+                                                         : (flick ? ui::rgba(249, 115, 22, 205) : ui::rgba(250, 204, 21, 185));
+                        const ui::Color flameCore = ui::rgba(255, 255, 255, showBoostFx ? 235 : 170);
+                        float exL = 0.0f, exLY = 0.0f, exR = 0.0f, exRY = 0.0f;
+                        if (frameIdx == 1)      { compPt(30.0f, 54.0f, exL, exLY); compPt(36.0f, 59.0f, exR, exRY); }
+                        else if (frameIdx == 7) { compPt(44.0f, 59.0f, exL, exLY); compPt(50.0f, 54.0f, exR, exRY); }
+                        else                    { compPt(34.0f, 62.0f, exL, exLY); compPt(46.0f, 62.0f, exR, exRY); }
+                        canvas.fillCircle(exL, exLY + static_cast<float>(vibY), fR, flameOuter);
+                        canvas.fillCircle(exR, exRY + static_cast<float>(vibY), fR, flameOuter);
+                        canvas.fillCircle(exL, exLY + static_cast<float>(vibY), fR * 0.45f, flameCore);
+                        canvas.fillCircle(exR, exRY + static_cast<float>(vibY), fR * 0.45f, flameCore);
+                    }
+
+                    // 3-Tier Mario Kart Drift Sparks (Yellow -> Blue -> Orange -> Purple Ultra!)
+                    if (showDriftFx && sprSz >= 52) {
+                        const bool ultraSparks = (k.driftChargeSec >= 2.05f);
+                        const bool superSparks = (k.driftChargeSec >= 1.25f);
+                        const bool blueSparks  = (k.driftChargeSec >= 0.55f);
+                        const ui::Color sparkCol = ultraSparks ? kPurpleNeon
+                                                 : superSparks ? ui::rgba(251, 146, 60, 245)
+                                                 : blueSparks  ? kCyanNeon
+                                                               : ui::rgba(254, 240, 138, 235);
+                        const ui::Color sparkTip = ultraSparks ? ui::rgba(250, 232, 255, 245) : ui::rgba(240, 249, 255, 240);
+                        const float dSign = (k.driftDir != 0) ? static_cast<float>(k.driftDir) : 1.0f;
+                        const float sparkLen = static_cast<float>(bodyW) * (ultraSparks ? 0.28f : (superSparks ? 0.24f : (blueSparks ? 0.19f : 0.13f)));
+                        const std::array<std::pair<float, float>, 2> tires = {{{rlX, rlY}, {rrX, rrY}}};
+                        for (int side = 0; side < 2; ++side) {
+                            const float tx = tires[static_cast<size_t>(side)].first;
+                            const float ty = tires[static_cast<size_t>(side)].second;
+                            for (int sp = 0; sp < 2; ++sp) {
+                                const float ang = (sp == 0 ? 0.35f : 0.78f) + 0.18f * std::sin(nowSeconds * 34.0f + static_cast<float>(sp * 3 + side));
+                                const float ex = tx - dSign * std::cos(ang) * sparkLen;
+                                const float ey = ty - std::sin(ang) * sparkLen * 0.72f;
+                                canvas.line(tx, ty, ex, ey, std::max(2.0f, static_cast<float>(bodyW) * 0.028f), sparkCol);
+                                canvas.fillCircle(ex, ey, std::max(1.8f, static_cast<float>(bodyW) * 0.026f), sparkTip);
+                            }
+                        }
+                    }
+
+                    // Protective Energy Shield Bubble around kart (absorbs NEXT Banana / Shell / Obstacle!)
+                    if (k.shieldActive && sprSz >= 26) {
+                        const float scx = static_cast<float>(dstX + sprSz / 2);
+                        const float scy = static_cast<float>(dstY + sprSz * 52 / 100);
+                        const float sr = static_cast<float>(bodyW) * (0.64f + 0.04f * std::sin(nowSeconds * 7.5f));
+                        canvas.fillCircle(scx, scy, sr, ui::rgba(56, 189, 248, 42));
+                        canvas.strokeCircle(scx, scy, sr, std::max(2.0f, static_cast<float>(bodyW) * 0.032f), kCyanNeon);
+                        canvas.strokeCircle(scx, scy, sr * 0.84f, std::max(1.5f, static_cast<float>(bodyW) * 0.02f),
+                                            ui::rgba(16, 185, 129, 200));
+                        // Two orbiting energy sparkle glints
+                        for (int g = 0; g < 2; ++g) {
+                            const float ga = nowSeconds * 3.8f + static_cast<float>(g) * kPi;
+                            canvas.fillCircle(scx + std::cos(ga) * sr * 0.78f,
+                                              scy + std::sin(ga) * sr * 0.45f,
+                                              std::max(2.5f, static_cast<float>(bodyW) * 0.045f),
+                                              ui::rgba(240, 253, 250, 235));
+                        }
+                    } else if (k.shieldBreakFlash > 0.0f && sprSz >= 26) {
+                        // Expanding energy shockwave ring when Shield blocks a hit!
+                        const float frac = 1.0f - std::clamp(k.shieldBreakFlash / 0.55f, 0.0f, 1.0f);
+                        const float scx = static_cast<float>(dstX + sprSz / 2);
+                        const float scy = static_cast<float>(dstY + sprSz * 52 / 100);
+                        const float sr = static_cast<float>(bodyW) * (0.62f + frac * 0.65f);
+                        const uint8_t al = static_cast<uint8_t>(std::lround((1.0f - frac) * 230.0f));
+                        canvas.strokeCircle(scx, scy, sr, 3.5f, ui::rgba(56, 189, 248, al));
+                    }
+
+                    if (!k.isPlayer && bb.depth < 380.0f && sprSz >= 34) {
+                        const std::string tag = "#" + std::to_string(k.place);
+                        const int tw = fonts.bold.measure(tag, 12) + 12;
+                        ui::Rect tagR{bb.screenX - tw / 2, dstY - 4, tw, 18};
+                        canvas.fillRect(tagR, ui::rgba(10, 15, 25, 195), 9);
+                        canvas.strokeRect(tagR, ui::withAlpha(k.kartColor, 225), 1, 9);
+                        fonts.bold.draw(canvas, tag, tagR.x + 6, fonts.bold.centeredY(tagR.y, tagR.h, 12), 12, kTextPrimary);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}
+
+void KartUi::renderMenuRace(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect box, float nowSeconds) const {
+    // Follow the middle of the leading pack. Absolute lap progress stays
+    // continuous at the finish line and when two adjacent racers trade places.
+    std::array<float, kMaxRacers> progress{};
+    int finishers = 0;
+    for (const auto& kart : engine_.karts()) {
+        progress[kart.place - 1] = kart.progressLaps;
+        if (kart.finished) ++finishers;
+    }
+    const int anchor = std::min(engine_.numRacers() - 1, finishers + 3);
+    const auto& track = engine_.track();
+    const float gap = progress[anchor - 1] - progress[anchor];
+    const float focusT = progress[anchor] + std::clamp(gap * 0.5f, 0.0f, 30.0f / track.totalLength);
+    const auto camera = track.sampleAtNormT(focusT - 122.0f / track.totalLength);
+    const auto ahead = track.sampleAtNormT(focusT + 24.0f / track.totalLength);
+    const float heading = std::atan2(ahead.y - camera.y, ahead.x - camera.x) - 0.31f;
+    renderRaceWorld(canvas, fonts, box, nowSeconds, camera.x, camera.y, heading, kCamHeight + 12.0f, kFocalLen);
+}
+
 void KartUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect box, float nowSeconds) const {
-    // Live sweeping Mode-7 track flyover in the background!
-    const float flyT = std::fmod(nowSeconds * 0.045f + menuAnimSec_ * 0.03f, 1.0f);
-    float cx = 0.0f, cy = 0.0f, ch = 0.0f;
-    engine_.track().worldPosAt(flyT, 0.0f, cx, cy, ch);
-    renderMode7Background(canvas, box, cx, cy, ch, kCamHeight + 12.0f, kFocalLen, nowSeconds);
+    renderMenuRace(canvas, fonts, box, nowSeconds);
 
-    // Rich dark glass gradient overlay so title & options pop crisply in Full Screen!
-    canvas.fillRect(box, ui::rgba(8, 12, 24, 152));
-
-    // Title Header Banner + Live Retro CRT Toggle Pill!
-    const int leftX = box.x + 110;
-    ui::Rect titleTag{leftX, box.y + 64, 224, 32};
-    canvas.fillRect(titleTag, ui::rgba(236, 72, 153, 55), 16);
-    canvas.strokeRect(titleTag, kPinkNeon, 1, 16);
-    fonts.bold.draw(canvas, "GRAND PRIX 16-BIT", titleTag.x + 18,
-                    fonts.bold.centeredY(titleTag.y, titleTag.h, 13), 13, ui::rgba(251, 207, 232));
-
-    // Toggleable Retro CRT Shader Pill (clickable or [F / ^])
-    {
-        ui::Rect crtBtn{leftX + 236, box.y + 64, 210, 32};
-        const bool on = playerKartStyle_.retroShader;
-        const ui::Color col = on ? kCyanNeon : kTextDim;
-        canvas.fillRect(crtBtn, on ? ui::rgba(56, 189, 248, 42) : ui::rgba(15, 23, 42, 210), 16);
-        canvas.strokeRect(crtBtn, col, 1, 16);
-        const char* crtTxt = on ? "SHADER CRT: ON [F]" : "SHADER CRT: OFF [F]";
-        const int cw = fonts.bold.measure(crtTxt, 12);
-        fonts.bold.draw(canvas, crtTxt, crtBtn.x + (crtBtn.w - cw) / 2,
-                        fonts.bold.centeredY(crtBtn.y, crtBtn.h, 12), 12, col);
+    static ui::Font silkscreen;
+    static const bool loaded = silkscreen.loadMemory(xc_kart_font, xc_kart_font_size - 1, "Silkscreen");
+    const ui::Font& pixel = loaded ? silkscreen : fonts.bold;
+    const KartMenuLayout layout{box};
+    const int left = layout.mode(0).x;
+    constexpr ui::Color ink = ui::rgba(13, 29, 55);
+    const ui::Color red = engine_.track().theme.curbA;
+    constexpr ui::Color yellow = ui::rgba(255, 213, 42);
+    // Build the diagonal from square pixels at the circuit's rendering scale.
+    constexpr int pixelSize = 2 * kScale;
+    constexpr int stepHeight = 8 * pixelSize;
+    const int topEdge = (box.w * 43 / 100 / pixelSize) * pixelSize;
+    for (int y = 0; y < box.h; y += stepHeight) {
+        const int edge = topEdge - (y / stepHeight) * pixelSize;
+        const int height = std::min(stepHeight, box.h - y);
+        canvas.fillRect({box.x, box.y + y, edge, height}, ink);
+        canvas.fillRect({box.x + edge, box.y + y, 2 * pixelSize, height}, red);
     }
 
-    fonts.bold.draw(canvas, "PSBox Kart", leftX, box.y + 106, 68, kGold);
-    fonts.regular.draw(canvas, "8 pilotos • 4 pistas variadas • Drift & Mini-Turbo • Banana, Casco, Nitro & Escudo",
-                       leftX, box.y + 188, 17, kTextSecondary);
-
-    // Difficulty Class Selector Bar (50cc / 100cc / 150cc — selectable via Left/Right or Mouse Click!)
-    const int menuW = 580;
-    {
-        ui::Rect diffBar{leftX, box.y + 230, menuW, 58};
-        canvas.fillRect(diffBar, ui::rgba(13, 21, 36, 232), 14);
-        canvas.strokeRect(diffBar, kBorderMuted, 1, 14);
-        fonts.bold.draw(canvas, "CLASSE", diffBar.x + 16, diffBar.y + 10, 13, kGold);
-        fonts.regular.draw(canvas, difficultyDesc(selectedDifficulty_), diffBar.x + 16, diffBar.y + 31, 12, kTextDim);
-
-        static constexpr std::array<ui::Color, 3> kDiffCols = {{kEmerald, kGold, kPinkNeon}};
-        const int pillGap = 10;
-        const int pillW = 92;
-        const int pillStartX = diffBar.x + diffBar.w - (pillW * 3 + pillGap * 2) - 12;
-        for (int d = 0; d < 3; ++d) {
-            const auto diffVal = static_cast<KartDifficulty>(d);
-            const bool active = (selectedDifficulty_ == diffVal);
-            const ui::Color col = kDiffCols[static_cast<size_t>(d)];
-            ui::Rect p{pillStartX + d * (pillW + pillGap), diffBar.y + 10, pillW, 36};
-            canvas.fillRect(p, active ? ui::withAlpha(col, 68) : ui::rgba(255, 255, 255, 10), 10);
-            canvas.strokeRect(p, active ? col : kBorderMuted, active ? 2 : 1, 10);
-            const char* lbl = difficultyLabel(diffVal);
-            const int lw = fonts.bold.measure(lbl, 15);
-            fonts.bold.draw(canvas, lbl, p.x + (p.w - lw) / 2, fonts.bold.centeredY(p.y, p.h, 15), 15,
-                            active ? col : kTextSecondary);
+    pixel.draw(canvas, "PSBox", left, box.y + 51, 51, kTextPrimary);
+    pixel.draw(canvas, "KART", left + 8, box.y + 102, 164, red);
+    const int logoEnd = pixel.draw(canvas, "KART", left, box.y + 94, 164, kTextPrimary);
+    for (int col = 0; col < 4; ++col) {
+        for (int row = 0; row < 3; ++row) {
+            if ((col + row) % 2 == 0) {
+                canvas.fillRect({logoEnd + 12 + col * 15, box.y + 150 + row * 15, 15, 15}, yellow);
+            }
         }
     }
 
-    // Exact 5 Main Menu Options
-    struct MenuOpt {
-        const char* title;
-        const char* sub;
-        const char* badge;
-        ui::Color accent;
-        bool comingSoon;
-    };
-    const std::string cupBadge = std::string("4 PISTAS • ") + difficultyLabel(selectedDifficulty_);
-    const std::array<MenuOpt, 5> kMenuOpts = {{
-        {"Campeonato",  "Copa Grand Prix • 4 pistas variadas (+5 Gold/vitoria)", cupBadge.c_str(), kGold,       false},
-        {"Co-op",       "Jogue com outros jogadores no seu Loft",                "EM BREVE",       kCyanNeon,   true},
-        {"Online Play", "Partidas Casuais e Rankeadas contra jogadores online",  "EM BREVE",       kPurpleNeon, true},
-        {"Garagem",     "Personalize cores (1 ou 2 canais) e o piloto",          "CORES",          kEmerald,    false},
-        {"Sair",        "Voltar para o PSBox Loft",                              nullptr,          kDanger,     false}
-    }};
-
-    for (int i = 0; i < 5; ++i) {
-        const auto& opt = kMenuOpts[static_cast<size_t>(i)];
-        ui::Rect row{leftX, box.y + 314 + i * 96, menuW, 82};
-        const bool sel = (menuFocusIdx_ == i);
-        canvas.fillRect(row, sel ? ui::withAlpha(opt.accent, 46) : ui::rgba(15, 23, 42, 224), 14);
-        canvas.strokeRect(row, sel ? opt.accent : kBorderMuted, sel ? 2 : 1, 14);
-
-        fonts.bold.draw(canvas, opt.title, row.x + 22, row.y + 14, 24,
-                        opt.comingSoon ? (sel ? kTextPrimary : kTextSecondary) : kTextPrimary);
-        fonts.regular.draw(canvas, opt.sub, row.x + 22, row.y + 49, 14, sel ? kTextSecondary : kTextDim);
-
-        if (opt.badge) {
-            const int bw = fonts.bold.measure(opt.badge, 12) + 20;
-            ui::Rect b{row.x + row.w - bw - 16, row.y + 18, bw, 26};
-            canvas.fillRect(b, ui::withAlpha(opt.accent, opt.comingSoon ? 32 : 52), 13);
-            canvas.strokeRect(b, ui::withAlpha(opt.accent, 210), 1, 13);
-            fonts.bold.draw(canvas, opt.badge, b.x + 10, fonts.bold.centeredY(b.y, b.h, 12), 12, opt.accent);
+    for (int i = 0; i < static_cast<int>(std::size(kMenuModes)); ++i) {
+        const auto& mode = kMenuModes[i];
+        const ui::Rect row = layout.mode(i);
+        const bool selected = i == menuFocusIdx_;
+        if (selected) {
+            for (int y = 0; y < row.h; y += 2) {
+                const int x = row.x + (row.h - y) / 5;
+                canvas.fillRect({x, row.y + y, row.w - 16, 2}, red);
+                canvas.fillRect({x, row.y + y, 8, 2}, yellow);
+            }
+        }
+        const auto color = mode.upcoming && !selected ? kTextDim : kTextPrimary;
+        drawKartMenuIcon(canvas, mode, row.x + 34, row.y + (row.h - 36) / 2, selected ? yellow : color);
+        pixel.draw(canvas, mode.title, row.x + 92, pixel.centeredY(row.y, row.h, 40), 40, color);
+        if (mode.upcoming) {
+            pixel.draw(canvas, "Em breve", row.x + 384,
+                                pixel.centeredY(row.y, row.h, 21), 21, color);
         }
     }
 
-    // Right Showcase Card: Live Rotating Customized Kart + 4 Championship Track Chips!
-    const int rightX = box.x + 750;
-    const int rightW = box.w - 860;
-    ui::Rect showcase{rightX, box.y + 230, rightW, 594};
-    canvas.fillRect(showcase, ui::rgba(13, 21, 35, 226), 20);
-    canvas.strokeRect(showcase, kBorderMuted, 1, 20);
-
-    fonts.semibold.draw(canvas, "SEU PILOTO & KART", showcase.x + 28, showcase.y + 24, 14, kTextDim);
-    fonts.bold.draw(canvas, playerName_, showcase.x + 28, showcase.y + 48, 26, kTextPrimary);
-
-    // Revolving 8-direction kart preview
-    const int prevDir = (static_cast<int>(nowSeconds * 1.35f) + 3) & 7;
-    const int stageCx = showcase.x + showcase.w / 2;
-    const int stageCy = showcase.y + 250;
-    canvas.fillCircle(static_cast<float>(stageCx), static_cast<float>(stageCy + 34), 124.0f,
-                      ui::withAlpha(playerKartStyle_.primaryColor, 34));
-    const ui::Image& shadSpr = cachedKartShadows_[static_cast<size_t>(prevDir)];
-    const ui::Image& kartSpr = cachedKartDirs_[0][static_cast<size_t>(prevDir)];
-    const int kSz = 280;
-    if (shadSpr.w > 0) {
-        LoftRenderer::drawScaledSubImage(canvas, shadSpr, {0, 0, shadSpr.w, shadSpr.h},
-                                         {stageCx - kSz / 2, stageCy - kSz / 2, kSz, kSz}, 255);
-    }
-    if (kartSpr.w > 0) {
-        LoftRenderer::drawScaledSubImage(canvas, kartSpr, {0, 0, kartSpr.w, kartSpr.h},
-                                         {stageCx - kSz / 2, stageCy - kSz / 2, kSz, kSz}, 255);
+    pixel.draw(canvas, "CILINDRADA", left, box.y + 786, 22, kTextSecondary);
+    for (int d = 0; d < 3; ++d) {
+        const ui::Rect r = layout.difficulty(d);
+        const auto diff = static_cast<KartDifficulty>(d);
+        const bool selected = selectedDifficulty_ == diff;
+        const char* label = difficultyLabel(diff);
+        pixel.draw(canvas, label, r.x + (r.w - pixel.measure(label, 27)) / 2,
+                        pixel.centeredY(r.y, r.h, 27), 27, selected ? yellow : kTextSecondary);
+        if (selected) canvas.fillRect({r.x, r.y + r.h - 3, r.w, 3}, yellow);
     }
 
-    // 4 Championship Tracks Preview Strip
-    fonts.semibold.draw(canvas, "COPA PSBOX — 4 CORRIDAS EM SEQUENCIA", showcase.x + 28, showcase.y + 414, 13, kGold);
-    const int chipGap = 14;
-    const int chipW = (showcase.w - 56 - chipGap) / 2;
-    for (int t = 0; t < kCupTrackCount; ++t) {
-        const TrackId tid = static_cast<TrackId>(t);
-        const TrackTheme tt = trackTheme(tid);
-        const int col = t % 2;
-        const int row = t / 2;
-        ui::Rect chip{showcase.x + 28 + col * (chipW + chipGap), showcase.y + 442 + row * 68, chipW, 56};
-        canvas.fillRect(chip, ui::rgba(255, 255, 255, 12), 10);
-        canvas.strokeRect(chip, ui::withAlpha(tt.accentColor, 165), 1, 10);
-        canvas.fillRect({chip.x + 10, chip.y + 11, 8, chip.h - 22}, tt.accentColor, 4);
-        const std::string tLabel = std::to_string(t + 1) + ". " + trackName(tid);
-        fonts.semibold.draw(canvas, tLabel, chip.x + 28, chip.y + 10, 15, kTextPrimary);
-        fonts.regular.draw(canvas, trackSubtitle(tid), chip.x + 28, chip.y + 32, 12, kTextDim);
-    }
+    const std::string prizes = "Gold no pódio: 1º +" + std::to_string(cupPodiumGold(selectedDifficulty_, 1)) +
+                              "   2º +" + std::to_string(cupPodiumGold(selectedDifficulty_, 2)) +
+                              "   3º +" + std::to_string(cupPodiumGold(selectedDifficulty_, 3));
+    pixel.draw(canvas, prizes, left, box.y + 902, 23, kTextSecondary);
 
-    // Compact full-screen bottom control strip
-    {
-        const char* hint = "</> Classe (50-150cc)   •   [F / ^] Shader CRT   •   [X / Enter] Selecionar   •   [O / Esc] Voltar ao Loft";
-        const int hw = fonts.semibold.measure(hint, 14) + 44;
-        ui::Rect bar{box.x + (box.w - hw) / 2, box.y + box.h - 56, hw, 36};
-        canvas.fillRect(bar, ui::rgba(10, 15, 25, 210), 18);
-        canvas.strokeRect(bar, ui::rgba(255, 255, 255, 32), 1, 18);
-        fonts.semibold.draw(canvas, hint, bar.x + 22, fonts.semibold.centeredY(bar.y, bar.h, 14), 14, kTextSecondary);
-    }
+    const ui::Rect footer{box.x, box.y + box.h - 108, box.w, 108};
+    canvas.fillRect(footer, ink);
+    const int hintY = pixel.centeredY(footer.y, footer.h, 23);
+    int hintX = pixel.draw(canvas, "X / Enter  Selecionar", left, hintY, 23, kTextSecondary);
+    hintX = fonts.bold.draw(canvas, "← →", hintX + 44, fonts.bold.centeredY(footer.y, footer.h, 23), 23, yellow);
+    hintX = pixel.draw(canvas, "Cilindrada", hintX + 12, hintY, 23, kTextSecondary);
+    pixel.draw(canvas, "O / Esc  Voltar", hintX + 44, hintY, 23, kTextSecondary);
+    const ui::Rect crt = layout.crt();
+    const char* crtText = playerKartStyle_.retroShader ? "/ F  CRT ligado" : "/ F  CRT desligado";
+    const int crtX = crt.x + crt.w - pixel.measure(crtText, 22);
+    fonts.bold.draw(canvas, "△", crtX - 26, fonts.bold.centeredY(crt.y, crt.h, 23), 23, yellow);
+    pixel.draw(canvas, crtText, crtX, pixel.centeredY(crt.y, crt.h, 22), 22, kTextPrimary);
 
     // Notice toast if user clicked Co-op or Online Play
     if (menuNoticeTimer_ > 0.0f && !menuNotice_.empty()) {
-        const int nw = fonts.semibold.measure(menuNotice_, 16) + 44;
+        const int nw = pixel.measure(menuNotice_, 21) + 44;
         ui::Rect pill{box.x + (box.w - nw) / 2, box.y + box.h - 114, nw, 44};
-        canvas.fillRect(pill, ui::rgba(15, 23, 42, 244), 22);
-        canvas.strokeRect(pill, kCyanNeon, 2, 22);
-        fonts.semibold.draw(canvas, menuNotice_, pill.x + 22,
-                            fonts.semibold.centeredY(pill.y, pill.h, 16), 16, kTextPrimary);
+        canvas.fillRect(pill, ink, 3);
+        canvas.strokeRect(pill, yellow, 2, 3);
+        pixel.draw(canvas, menuNotice_, pill.x + 22,
+                            pixel.centeredY(pill.y, pill.h, 21), 21, kTextPrimary);
     }
 }
 
@@ -1712,8 +2190,7 @@ void KartUi::renderRaceStandingsScene(ui::Canvas& canvas, const ui::Fonts& fonts
 
         const std::string sub = std::string("Classe ") + difficultyLabel(engine_.difficulty()) +
                                 "  •  Voce chegou em " + std::to_string(player.place) + "o Lugar (+" +
-                                std::to_string(player.lastRacePoints) + " pts)" +
-                                ((player.place == 1) ? "  •  +5 Gold!" : "");
+                                std::to_string(player.lastRacePoints) + " pts)";
         fonts.semibold.draw(canvas, sub, hdr.x + 24, hdr.y + 54, 16,
                             (player.place == 1) ? kGold : kTextSecondary);
 
@@ -2094,12 +2571,14 @@ void KartUi::renderPodiumScene(ui::Canvas& canvas, const ui::Fonts& fonts, ui::R
         std::string headline;
         std::string subline;
         if (showFinalCup) {
-            if (playerWon) headline = "CAMPEAO DA COPA PSBOX! (+5 Gold)";
+            if (playerWon) headline = "CAMPEAO DA COPA PSBOX!";
             else if (playerOnPodium) headline = "PODIO DA COPA — " + std::to_string(playerDisplayRank) + "o Lugar!";
             else headline = "Copa Finalizada — " + std::to_string(playerDisplayRank) + "o Lugar (Nao foi dessa vez...)";
+            const int prize = onlineRewards_ ? verifiedReward_ : engine_.championshipGold();
+            if (prize > 0) headline += " (+" + std::to_string(prize) + " PSBox Gold)";
             subline = "Classificacao Geral Final das 4 Corridas • Total: " + std::to_string(player.cupPoints) + " pts";
         } else {
-            if (playerWon) headline = "VITORIA! 1o Lugar! (+5 Gold)";
+            if (playerWon) headline = "VITORIA! 1o Lugar!";
             else if (playerOnPodium) headline = "PODIO! " + std::to_string(playerDisplayRank) + "o Lugar!";
             else headline = "Nao foi dessa vez... " + std::to_string(playerDisplayRank) + "o Lugar";
             subline = engine_.track().name + " (" + std::to_string(engine_.totalLaps()) +
@@ -2200,7 +2679,8 @@ void KartUi::renderGarageModal(ui::Canvas& canvas, const ui::Fonts& fonts, ui::R
                       ui::withAlpha(playerKartStyle_.primaryColor, 34));
     canvas.fillRect({previewCard.x + 64, previewCard.y + 234, 160, 22}, ui::rgba(0, 0, 0, 118), 11);
 
-    const ui::Image& prevImg = cachedKartDirs_[0][static_cast<size_t>(garagePreviewDir_ & 7)];
+    const auto& garageDirs = screen_ == KartScreen::MainMenu ? menuGarageDirs_ : cachedKartDirs_[0];
+    const ui::Image& prevImg = garageDirs[static_cast<size_t>(garagePreviewDir_ & 7)];
     if (prevImg.w > 0 && prevImg.h > 0) {
         const int pSz = 240;
         LoftRenderer::drawScaledSubImage(canvas, prevImg, {0, 0, prevImg.w, prevImg.h},
@@ -2365,354 +2845,7 @@ void KartUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds
         }
     }
 
-    const float fwdX = std::cos(camTheta);
-    const float fwdY = std::sin(camTheta);
-    const float rightX = -fwdY;
-    const float rightY = fwdX;
-
-    renderMode7Background(canvas, box, camX, camY, camTheta, camH, focal, nowSeconds);
-
-    // 4. Grounded Asphalt Skidmarks & Far-to-Near 3D Billboard Sprites
-    {
-        KartClipGuard vpClip(canvas, box);
-        const float scaleX = static_cast<float>(box.w) / static_cast<float>(kIntW);
-        const float scaleY = static_cast<float>(box.h) / static_cast<float>(kIntH);
-
-        for (const auto& sm : skidMarks_) {
-            const float dx0 = sm.x0 - camX, dy0 = sm.y0 - camY;
-            const float dx1 = sm.x1 - camX, dy1 = sm.y1 - camY;
-            const float d0 = dx0 * fwdX + dy0 * fwdY;
-            const float d1 = dx1 * fwdX + dy1 * fwdY;
-            if (d0 <= 10.0f || d1 <= 10.0f || (d0 > 460.0f && d1 > 460.0f)) continue;
-            const float lat0 = dx0 * rightX + dy0 * rightY;
-            const float lat1 = dx1 * rightX + dy1 * rightY;
-            const float sx0 = static_cast<float>(box.x) + (static_cast<float>(kIntW) * 0.5f + (lat0 / d0) * focal) * scaleX;
-            const float sy0 = static_cast<float>(box.y) + (static_cast<float>(kHorizonY) + (camH * focal) / d0) * scaleY;
-            const float sx1 = static_cast<float>(box.x) + (static_cast<float>(kIntW) * 0.5f + (lat1 / d1) * focal) * scaleX;
-            const float sy1 = static_cast<float>(box.y) + (static_cast<float>(kHorizonY) + (camH * focal) / d1) * scaleY;
-            const float avgD = (d0 + d1) * 0.5f;
-            const float thick = std::clamp((focal / avgD) * scaleX * 1.65f, 2.0f, 15.0f);
-            const float life = std::clamp(1.0f - sm.ageSec / 2.6f, 0.0f, 1.0f);
-            canvas.line(sx0, sy0, sx1, sy1, thick, ui::rgba(14, 16, 22, static_cast<uint8_t>(std::lround(life * 112.0f))));
-        }
-
-        enum class BillboardKind : uint8_t { ItemBox, Obstacle, Banana, Shell, Kart };
-        struct Billboard {
-            BillboardKind kind;
-            int index;
-            float depth;
-            int screenX;
-            int groundY;
-            float pxPerWorld;
-        };
-        std::vector<Billboard> billboards;
-        billboards.reserve(64);
-
-        auto project = [&](float wx, float wy, BillboardKind kind, int idx) {
-            const float dx = wx - camX;
-            const float dy = wy - camY;
-            const float depth = dx * fwdX + dy * fwdY;
-            if (depth <= 10.0f || depth > 920.0f) return;
-            const float lat = dx * rightX + dy * rightY;
-            const float sxInt = static_cast<float>(kIntW) * 0.5f + (lat / depth) * focal;
-            const float syInt = static_cast<float>(kHorizonY) + (camH * focal) / depth;
-            const int screenX = box.x + static_cast<int>(std::lround(sxInt * scaleX));
-            const int groundY = box.y + static_cast<int>(std::lround(syInt * scaleY));
-            const float pxPerWorld = (focal / depth) * scaleX;
-            if (screenX < box.x - 220 || screenX > box.x + box.w + 220) return;
-            if (groundY < box.y + 40 || groundY > box.y + box.h + 220) return;
-            billboards.push_back(Billboard{kind, idx, depth, screenX, groundY, pxPerWorld});
-        };
-
-        for (int i = 0; i < static_cast<int>(engine_.itemBoxes().size()); ++i) {
-            const auto& b = engine_.itemBoxes()[static_cast<size_t>(i)];
-            if (b.active) project(b.x, b.y, BillboardKind::ItemBox, i);
-        }
-        for (int i = 0; i < static_cast<int>(engine_.track().obstacles.size()); ++i) {
-            const auto& ob = engine_.track().obstacles[static_cast<size_t>(i)];
-            project(ob.x, ob.y, BillboardKind::Obstacle, i);
-        }
-        for (int i = 0; i < static_cast<int>(engine_.bananas().size()); ++i) {
-            const auto& b = engine_.bananas()[static_cast<size_t>(i)];
-            project(b.x, b.y, BillboardKind::Banana, i);
-        }
-        for (int i = 0; i < static_cast<int>(engine_.shells().size()); ++i) {
-            const auto& s = engine_.shells()[static_cast<size_t>(i)];
-            project(s.x, s.y, BillboardKind::Shell, i);
-        }
-        for (int i = 0; i < engine_.numRacers(); ++i) {
-            const auto& k = engine_.kart(i);
-            project(k.x, k.y, BillboardKind::Kart, i);
-        }
-
-        std::sort(billboards.begin(), billboards.end(), [](const Billboard& a, const Billboard& b) {
-            return a.depth > b.depth;
-        });
-
-        for (const auto& bb : billboards) {
-            switch (bb.kind) {
-                case BillboardKind::ItemBox: {
-                    const int sz = std::clamp(static_cast<int>(std::lround(bb.pxPerWorld * 16.5f)), 14, 108);
-                    const int bob = static_cast<int>(std::lround(std::sin(nowSeconds * 4.5f + static_cast<float>(bb.index) * 1.1f) *
-                                                                static_cast<float>(sz) * 0.14f));
-                    canvas.fillRect({bb.screenX - sz / 3, bb.groundY - std::max(2, sz / 8),
-                                     std::max(4, sz * 2 / 3), std::max(3, sz / 4)},
-                                    ui::rgba(0, 0, 0, 98), std::max(2, sz / 8));
-                    const int cy = bb.groundY - sz / 2 - std::max(6, sz / 5) + bob;
-                    canvas.fillCircle(static_cast<float>(bb.screenX), static_cast<float>(cy),
-                                      static_cast<float>(sz) * 0.54f, ui::rgba(56, 189, 248, 34));
-                    drawItemSpriteCentered(canvas, "kart_item_box", bb.screenX, cy, sz, kGold);
-                    break;
-                }
-                case BillboardKind::Obstacle: {
-                    const auto& ob = engine_.track().obstacles[static_cast<size_t>(bb.index)];
-                    const float visWorld = (ob.kind == ObstacleKind::TrafficCone)  ? 18.0f
-                                         : (ob.kind == ObstacleKind::BarrierCrate) ? 21.5f
-                                         : (ob.kind == ObstacleKind::CanyonRock)   ? 22.0f
-                                                                                   : 17.0f;
-                    const int sz = std::clamp(static_cast<int>(std::lround(bb.pxPerWorld * visWorld)), 10, 148);
-                    // Ground contact shadow
-                    canvas.fillRect({bb.screenX - sz * 5 / 9, bb.groundY - std::max(2, sz / 9),
-                                     std::max(6, sz * 10 / 9), std::max(4, sz / 4)},
-                                    ui::rgba(6, 10, 18, 150), std::max(2, sz / 8));
-                    const int baseY = bb.groundY;
-                    if (ob.kind == ObstacleKind::TrafficCone) {
-                        // Retro striped orange/white racing traffic cone on dark rubber pad
-                        const int baseW = std::max(8, sz * 9 / 10);
-                        canvas.fillRect({bb.screenX - baseW / 2, baseY - std::max(4, sz / 5), baseW, std::max(4, sz / 5)},
-                                        ui::rgba(28, 34, 48), 2);
-                        const int h1 = std::max(4, sz * 3 / 10);
-                        const int h2 = std::max(3, sz * 2 / 10);
-                        const int h3 = std::max(4, sz * 3 / 10);
-                        const int w1 = std::max(6, sz * 7 / 10);
-                        const int w2 = std::max(4, sz * 5 / 10);
-                        const int w3 = std::max(3, sz * 3 / 10);
-                        const int y1 = baseY - std::max(4, sz / 5) - h1;
-                        const int y2 = y1 - h2;
-                        const int y3 = y2 - h3;
-                        canvas.fillRect({bb.screenX - w1 / 2, y1, w1, h1}, ui::rgba(249, 115, 22), 2);
-                        canvas.fillRect({bb.screenX - w2 / 2, y2, w2, h2}, ui::rgba(248, 250, 252), 1);
-                        canvas.fillRect({bb.screenX - w3 / 2, y3, w3, h3}, ui::rgba(234, 88, 12), 2);
-                        canvas.strokeRect({bb.screenX - w1 / 2, y1, w1, h1}, ui::rgba(15, 23, 42, 190), 1, 2);
-                    } else if (ob.kind == ObstacleKind::BarrierCrate) {
-                        // Beach striped hazard wooden sawhorse / crate barrier
-                        const int bw = std::max(10, sz);
-                        const int bh = std::max(8, sz * 4 / 5);
-                        ui::Rect cr{bb.screenX - bw / 2, baseY - bh, bw, bh};
-                        canvas.fillRect(cr, ui::rgba(180, 83, 9), 4);
-                        canvas.fillRect({cr.x + 2, cr.y + bh / 5, bw - 4, std::max(3, bh / 4)}, ui::rgba(250, 204, 21), 2);
-                        canvas.fillRect({cr.x + bw / 4, cr.y + bh / 5, std::max(3, bw / 5), std::max(3, bh / 4)}, ui::rgba(15, 23, 42), 1);
-                        canvas.fillRect({cr.x + bw * 2 / 3, cr.y + bh / 5, std::max(3, bw / 5), std::max(3, bh / 4)}, ui::rgba(15, 23, 42), 1);
-                        canvas.strokeRect(cr, ui::rgba(24, 24, 34), 2, 4);
-                    } else if (ob.kind == ObstacleKind::CanyonRock) {
-                        // Faceted terracotta desert boulder pillar
-                        const int bw = std::max(10, sz);
-                        const int bh = std::max(10, sz * 9 / 10);
-                        ui::Rect rk{bb.screenX - bw / 2, baseY - bh, bw, bh};
-                        canvas.fillRect(rk, ui::rgba(154, 68, 38), std::max(4, bw / 4));
-                        canvas.fillRect({rk.x + bw / 6, rk.y + 3, bw * 2 / 3, std::max(3, bh / 3)},
-                                        ui::rgba(217, 119, 68), std::max(3, bw / 5));
-                        canvas.strokeRect(rk, ui::rgba(54, 24, 18), 2, std::max(4, bw / 4));
-                    } else {
-                        // Cyber Neon glowing lane bollard
-                        const int bw = std::max(6, sz * 5 / 10);
-                        const int bh = std::max(10, sz * 10 / 9);
-                        ui::Rect py{bb.screenX - bw / 2, baseY - bh, bw, bh};
-                        canvas.fillRect(py, ui::rgba(20, 28, 52), 3);
-                        canvas.fillRect({py.x + 1, py.y + bh / 4, std::max(2, bw - 2), std::max(3, bh / 5)}, kPinkNeon, 1);
-                        canvas.fillRect({py.x + 1, py.y + bh * 3 / 5, std::max(2, bw - 2), std::max(3, bh / 5)}, kCyanNeon, 1);
-                        canvas.fillCircle(static_cast<float>(bb.screenX), static_cast<float>(py.y),
-                                          std::max(3.0f, static_cast<float>(bw) * 0.55f), kCyanNeon);
-                        canvas.strokeRect(py, ui::rgba(226, 232, 240, 180), 1, 3);
-                    }
-                    break;
-                }
-                case BillboardKind::Banana: {
-                    const int sz = std::clamp(static_cast<int>(std::lround(bb.pxPerWorld * 15.0f)), 12, 88);
-                    canvas.fillRect({bb.screenX - sz * 2 / 5, bb.groundY - std::max(2, sz / 10),
-                                     std::max(4, sz * 4 / 5), std::max(3, sz / 4)},
-                                    ui::rgba(8, 10, 16, 138), std::max(2, sz / 8));
-                    drawItemSpriteCentered(canvas, "kart_item_banana", bb.screenX, bb.groundY - sz * 3 / 8, sz, kGold);
-                    break;
-                }
-                case BillboardKind::Shell: {
-                    const int sz = std::clamp(static_cast<int>(std::lround(bb.pxPerWorld * 14.0f)), 12, 82);
-                    const int pulseW = sz + static_cast<int>(std::lround(std::sin(nowSeconds * 26.0f) * std::max(1.0f, sz * 0.06f)));
-                    canvas.fillRect({bb.screenX - sz * 2 / 5, bb.groundY - std::max(2, sz / 10),
-                                     std::max(4, sz * 4 / 5), std::max(3, sz / 4)},
-                                    ui::rgba(8, 10, 16, 145), std::max(2, sz / 8));
-                    const ui::Rect dst{bb.screenX - pulseW / 2, bb.groundY - sz * 7 / 8, pulseW, sz};
-                    if (const ui::Image* spr = LoftRenderer::embeddedSprite("kart_item_shell")) {
-                        LoftRenderer::drawScaledSubImage(canvas, *spr, {0, 0, spr->w, spr->h}, dst, 255);
-                    }
-                    break;
-                }
-                case BillboardKind::Kart: {
-                    const KartState& k = engine_.kart(bb.index);
-                    // Matches tight kKartRadius = 8.5u (~17u tire-to-tire footprint in 80x80 frame!)
-                    const int sprSz = std::clamp(static_cast<int>(std::lround(bb.pxPerWorld * 25.0f)), 22, 260);
-                    const int bodyW = (sprSz * 56) / kCompW;
-
-                    // 7-Stage Smooth Player Steering Progression (0 -> 9 -> 18 deg normal; 45 deg ONLY on Drift!)
-                    // During Track Intro flyover, show player kart from true 3D relative camera angle!
-                    int frameIdx = 0;
-                    if (k.spinTimer > 0.0f) {
-                        frameIdx = static_cast<int>(std::floor(k.spinVisualAngle / (kPi * 0.25f))) & 7;
-                    } else if (k.isPlayer && !engine_.isIntro()) {
-                        const float yaw = k.visualYawDeg;
-                        if (yaw <= -31.0f)      frameIdx = 7;  // NW (-45 deg Drift Left)
-                        else if (yaw <= -14.5f) frameIdx = 10; // NNW (-18 deg Medium Turn Left)
-                        else if (yaw <= -5.5f)  frameIdx = 8;  // N_L1 (-9 deg Mild Turn-in Left)
-                        else if (yaw < 5.5f)    frameIdx = 0;  // N (0 deg Straight)
-                        else if (yaw < 14.5f)   frameIdx = 9;  // N_R1 (+9 deg Mild Turn-in Right)
-                        else if (yaw < 31.0f)   frameIdx = 11; // NNE (+18 deg Medium Turn Right)
-                        else                    frameIdx = 1;  // NE (+45 deg Drift Right)
-                    } else {
-                        const float rel = KartEngine::wrapAnglePi(k.heading - camTheta + k.driftYawVisual * 0.42f);
-                        const float norm = KartEngine::normalizeAngle0To2Pi(rel + kPi * 0.125f);
-                        frameIdx = static_cast<int>(std::floor(norm / (kPi * 0.25f))) & 7;
-                    }
-
-                    const int hopPx = static_cast<int>(std::lround(k.hopOffset * bb.pxPerWorld * 0.48f));
-                    const int vibAmp = std::max(1, sprSz / 92);
-                    const int vibY = (k.accelerating || k.boostTimer > 0.0f)
-                                         ? ((static_cast<int>(k.engineVibPhase) & 1) ? -vibAmp : 0)
-                                         : 0;
-                    const int leanPx = k.isPlayer
-                                           ? static_cast<int>(std::lround((k.steerVisual * 0.04f - k.driftYawVisual * 0.06f) *
-                                                                          static_cast<float>(bodyW)))
-                                           : 0;
-
-                    const int dstX = bb.screenX - sprSz / 2 + leanPx;
-                    const int groundDstY = bb.groundY - static_cast<int>(std::lround(static_cast<float>(sprSz) * 0.72f));
-                    const int dstY = groundDstY - hopPx + vibY;
-
-                    // Pixel-accurate contact shadow for all 12 frames (pinned flat to asphalt during hop!)
-                    const ui::Image& shadSpr = cachedKartShadows_[static_cast<size_t>(frameIdx)];
-                    if (shadSpr.w > 0 && shadSpr.h > 0) {
-                        LoftRenderer::drawScaledSubImage(canvas, shadSpr, {0, 0, shadSpr.w, shadSpr.h},
-                                                         {dstX, groundDstY, sprSz, sprSz}, (hopPx > 2) ? 190 : 255);
-                    }
-
-                    const bool showDriftFx = (k.drifting && k.speed > 75.0f && k.spinTimer <= 0.0f);
-                    const bool showBoostFx = (k.boostTimer > 0.0f);
-                    const bool showAccelFx = (k.accelerating && k.speed > 55.0f && k.spinTimer <= 0.0f);
-
-                    auto compPt = [&](float cx80, float cy80, float& outX, float& outY) {
-                        outX = static_cast<float>(dstX) + (cx80 / static_cast<float>(kCompW)) * static_cast<float>(sprSz);
-                        outY = static_cast<float>(groundDstY - hopPx) + (cy80 / static_cast<float>(kCompH)) * static_cast<float>(sprSz);
-                    };
-                    float rlX = 0.0f, rlY = 0.0f, rrX = 0.0f, rrY = 0.0f;
-                    if (frameIdx == 1) {       compPt(26.0f, 48.0f, rlX, rlY); compPt(43.0f, 66.0f, rrX, rrY); }
-                    else if (frameIdx == 7) {  compPt(37.0f, 66.0f, rlX, rlY); compPt(54.0f, 48.0f, rrX, rrY); }
-                    else if (frameIdx == 11) { compPt(23.0f, 60.0f, rlX, rlY); compPt(55.0f, 67.0f, rrX, rrY); }
-                    else if (frameIdx == 10) { compPt(25.0f, 67.0f, rlX, rlY); compPt(57.0f, 60.0f, rrX, rrY); }
-                    else {                     compPt(22.0f, 65.0f, rlX, rlY); compPt(58.0f, 65.0f, rrX, rrY); }
-
-                    if (showDriftFx && sprSz >= 48) {
-                        for (int p = 0; p < 3; ++p) {
-                            const float phase = std::fmod(nowSeconds * 7.5f + static_cast<float>(p) * 0.33f + static_cast<float>(k.index), 1.0f);
-                            const float smokeR = std::max(3.0f, static_cast<float>(bodyW) * (0.055f + 0.065f * phase));
-                            const uint8_t alpha = static_cast<uint8_t>(std::clamp(static_cast<int>((1.0f - phase) * 155.0f), 14, 155));
-                            const float driftSign = (k.driftDir != 0) ? static_cast<float>(k.driftDir) : 1.0f;
-                            const float driftShiftX = -driftSign * phase * static_cast<float>(bodyW) * 0.36f;
-                            const float liftY = -phase * static_cast<float>(bodyW) * 0.14f;
-                            canvas.fillCircle(rlX + driftShiftX, rlY + liftY, smokeR, ui::rgba(226, 232, 240, alpha));
-                            canvas.fillCircle(rrX + driftShiftX, rrY + liftY, smokeR, ui::rgba(203, 213, 225, alpha));
-                        }
-                    }
-
-                    const ui::Image& compSpr = cachedKartDirs_[static_cast<size_t>(k.index)][static_cast<size_t>(frameIdx)];
-                    if (compSpr.w > 0 && compSpr.h > 0) {
-                        LoftRenderer::drawScaledSubImage(canvas, compSpr, {0, 0, compSpr.w, compSpr.h},
-                                                         {dstX, dstY, sprSz, sprSz}, 255);
-                    }
-
-                    const bool rearVisible = (frameIdx == 0 || frameIdx == 1 || frameIdx == 7 || frameIdx >= 8);
-                    if ((showAccelFx || showBoostFx) && rearVisible && sprSz >= 52) {
-                        const int flick = static_cast<int>(k.engineVibPhase * 1.4f) & 1;
-                        const float fR = std::max(2.5f, static_cast<float>(bodyW) * (showBoostFx ? (flick ? 0.115f : 0.085f)
-                                                                                                 : (flick ? 0.048f : 0.034f)));
-                        const ui::Color flameOuter = showBoostFx
-                                                         ? (flick ? kCyanNeon : kGold)
-                                                         : (flick ? ui::rgba(249, 115, 22, 205) : ui::rgba(250, 204, 21, 185));
-                        const ui::Color flameCore = ui::rgba(255, 255, 255, showBoostFx ? 235 : 170);
-                        float exL = 0.0f, exLY = 0.0f, exR = 0.0f, exRY = 0.0f;
-                        if (frameIdx == 1)      { compPt(30.0f, 54.0f, exL, exLY); compPt(36.0f, 59.0f, exR, exRY); }
-                        else if (frameIdx == 7) { compPt(44.0f, 59.0f, exL, exLY); compPt(50.0f, 54.0f, exR, exRY); }
-                        else                    { compPt(34.0f, 62.0f, exL, exLY); compPt(46.0f, 62.0f, exR, exRY); }
-                        canvas.fillCircle(exL, exLY + static_cast<float>(vibY), fR, flameOuter);
-                        canvas.fillCircle(exR, exRY + static_cast<float>(vibY), fR, flameOuter);
-                        canvas.fillCircle(exL, exLY + static_cast<float>(vibY), fR * 0.45f, flameCore);
-                        canvas.fillCircle(exR, exRY + static_cast<float>(vibY), fR * 0.45f, flameCore);
-                    }
-
-                    // 3-Tier Mario Kart Drift Sparks (Yellow -> Blue -> Orange -> Purple Ultra!)
-                    if (showDriftFx && sprSz >= 52) {
-                        const bool ultraSparks = (k.driftChargeSec >= 2.05f);
-                        const bool superSparks = (k.driftChargeSec >= 1.25f);
-                        const bool blueSparks  = (k.driftChargeSec >= 0.55f);
-                        const ui::Color sparkCol = ultraSparks ? kPurpleNeon
-                                                 : superSparks ? ui::rgba(251, 146, 60, 245)
-                                                 : blueSparks  ? kCyanNeon
-                                                               : ui::rgba(254, 240, 138, 235);
-                        const ui::Color sparkTip = ultraSparks ? ui::rgba(250, 232, 255, 245) : ui::rgba(240, 249, 255, 240);
-                        const float dSign = (k.driftDir != 0) ? static_cast<float>(k.driftDir) : 1.0f;
-                        const float sparkLen = static_cast<float>(bodyW) * (ultraSparks ? 0.28f : (superSparks ? 0.24f : (blueSparks ? 0.19f : 0.13f)));
-                        const std::array<std::pair<float, float>, 2> tires = {{{rlX, rlY}, {rrX, rrY}}};
-                        for (int side = 0; side < 2; ++side) {
-                            const float tx = tires[static_cast<size_t>(side)].first;
-                            const float ty = tires[static_cast<size_t>(side)].second;
-                            for (int sp = 0; sp < 2; ++sp) {
-                                const float ang = (sp == 0 ? 0.35f : 0.78f) + 0.18f * std::sin(nowSeconds * 34.0f + static_cast<float>(sp * 3 + side));
-                                const float ex = tx - dSign * std::cos(ang) * sparkLen;
-                                const float ey = ty - std::sin(ang) * sparkLen * 0.72f;
-                                canvas.line(tx, ty, ex, ey, std::max(2.0f, static_cast<float>(bodyW) * 0.028f), sparkCol);
-                                canvas.fillCircle(ex, ey, std::max(1.8f, static_cast<float>(bodyW) * 0.026f), sparkTip);
-                            }
-                        }
-                    }
-
-                    // Protective Energy Shield Bubble around kart (absorbs NEXT Banana / Shell / Obstacle!)
-                    if (k.shieldActive && sprSz >= 26) {
-                        const float scx = static_cast<float>(dstX + sprSz / 2);
-                        const float scy = static_cast<float>(dstY + sprSz * 52 / 100);
-                        const float sr = static_cast<float>(bodyW) * (0.64f + 0.04f * std::sin(nowSeconds * 7.5f));
-                        canvas.fillCircle(scx, scy, sr, ui::rgba(56, 189, 248, 42));
-                        canvas.strokeCircle(scx, scy, sr, std::max(2.0f, static_cast<float>(bodyW) * 0.032f), kCyanNeon);
-                        canvas.strokeCircle(scx, scy, sr * 0.84f, std::max(1.5f, static_cast<float>(bodyW) * 0.02f),
-                                            ui::rgba(16, 185, 129, 200));
-                        // Two orbiting energy sparkle glints
-                        for (int g = 0; g < 2; ++g) {
-                            const float ga = nowSeconds * 3.8f + static_cast<float>(g) * kPi;
-                            canvas.fillCircle(scx + std::cos(ga) * sr * 0.78f,
-                                              scy + std::sin(ga) * sr * 0.45f,
-                                              std::max(2.5f, static_cast<float>(bodyW) * 0.045f),
-                                              ui::rgba(240, 253, 250, 235));
-                        }
-                    } else if (k.shieldBreakFlash > 0.0f && sprSz >= 26) {
-                        // Expanding energy shockwave ring when Shield blocks a hit!
-                        const float frac = 1.0f - std::clamp(k.shieldBreakFlash / 0.55f, 0.0f, 1.0f);
-                        const float scx = static_cast<float>(dstX + sprSz / 2);
-                        const float scy = static_cast<float>(dstY + sprSz * 52 / 100);
-                        const float sr = static_cast<float>(bodyW) * (0.62f + frac * 0.65f);
-                        const uint8_t al = static_cast<uint8_t>(std::lround((1.0f - frac) * 230.0f));
-                        canvas.strokeCircle(scx, scy, sr, 3.5f, ui::rgba(56, 189, 248, al));
-                    }
-
-                    if (!k.isPlayer && bb.depth < 380.0f && sprSz >= 34) {
-                        const std::string tag = "#" + std::to_string(k.place);
-                        const int tw = fonts.bold.measure(tag, 12) + 12;
-                        ui::Rect tagR{bb.screenX - tw / 2, dstY - 4, tw, 18};
-                        canvas.fillRect(tagR, ui::rgba(10, 15, 25, 195), 9);
-                        canvas.strokeRect(tagR, ui::withAlpha(k.kartColor, 225), 1, 9);
-                        fonts.bold.draw(canvas, tag, tagR.x + 6, fonts.bold.centeredY(tagR.y, tagR.h, 12), 12, kTextPrimary);
-                    }
-                    break;
-                }
-            }
-        }
-    }
+    renderRaceWorld(canvas, fonts, box, nowSeconds, camX, camY, camTheta, camH, focal);
 
     // 4b. Nitro Speed Lines along screen edges during NitroBoost!
     if (engine_.isRacing() && player.nitroTimer > 0.0f) {

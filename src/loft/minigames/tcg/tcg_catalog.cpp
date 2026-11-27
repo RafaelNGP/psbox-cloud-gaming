@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
 
+#include "loft/minigames/tcg/tcg_text.h"
+#include "ui/strings.h"
 #include "loft/minigames/tcg/tcg_catalog.h"
 
 #include <algorithm>
@@ -244,13 +246,18 @@ bool TcgCatalog::parseBalanceJson(const std::string& text) {
     if (!parsed || !parsed->isObject()) return false;
     const auto& r = *parsed;
 
-    balance_.setName = r["setName"].str(balance_.setName);
+    balance_.setName = tcgText(r["setName"].str(balance_.setName).c_str());
     balance_.setCode = r["setCode"].str(balance_.setCode);
     balance_.boosterPriceGold = std::max(1, static_cast<int>(r["boosterPriceGold"].asInt(balance_.boosterPriceGold)));
     balance_.cardsPerPack = std::clamp(static_cast<int>(r["cardsPerPack"].asInt(balance_.cardsPerPack)), 1, 15);
     balance_.guaranteedEnergySlots = std::clamp(static_cast<int>(r["guaranteedEnergySlots"].asInt(balance_.guaranteedEnergySlots)),
                                                 0, balance_.cardsPerPack);
-    balance_.winGoldReward = std::max(0, static_cast<int>(r["winGoldReward"].asInt(balance_.winGoldReward)));
+    if (r["winGoldRewardByTier"].isObject()) {
+        const auto& wg = r["winGoldRewardByTier"];
+        balance_.winGoldRewardByTier[0] = std::max(0, static_cast<int>(wg["apprentice"].asInt(balance_.winGoldRewardByTier[0])));
+        balance_.winGoldRewardByTier[1] = std::max(0, static_cast<int>(wg["knight"].asInt(balance_.winGoldRewardByTier[1])));
+        balance_.winGoldRewardByTier[2] = std::max(0, static_cast<int>(wg["archmage"].asInt(balance_.winGoldRewardByTier[2])));
+    }
 
     if (r["rarityProbabilities"].isObject()) {
         const auto& rp = r["rarityProbabilities"];
@@ -313,10 +320,10 @@ bool TcgCatalog::parseCardsJson(const std::string& text) {
             c.num = nb;
         }
         c.setCode = obj["set"].str(defaultSet);
-        c.name = obj["name"].str(c.id);
+        c.name = tcgText(obj["name"].str(c.id).c_str());
         c.element = parseTcgElement(obj["element"].str("fire"));
         c.kind = parseCardKind(obj["kind"].str("creature"));
-        c.subtype = obj["subtype"].str(cardKindLabel(c.kind));
+        c.subtype = tcgText(obj["subtype"].str(cardKindLabel(c.kind)).c_str());
         c.rarity = parseTcgRarity(obj["rarity"].str("common"));
         c.cost = std::max(0, static_cast<int>(obj["cost"].asInt(0)));
         c.elementCost = std::max(0, static_cast<int>(obj["elementCost"].asInt(0)));
@@ -332,8 +339,8 @@ bool TcgCatalog::parseCardsJson(const std::string& text) {
         c.effectParam = static_cast<int>(obj["effectParam"].asInt(0));
         c.effectParam2 = static_cast<int>(obj["effectParam2"].asInt(0));
         c.hasFullArt = obj["hasFullArt"].asBool(false);
-        c.text = obj["text"].str();
-        c.flavor = obj["flavor"].str();
+        c.text = tcgText(obj["text"].str().c_str());
+        c.flavor = tcgText(obj["flavor"].str().c_str());
         if (c.isBasicEnergy()) c.hasFullArt = false;
 
         if (obj["keywords"].isArray()) {
@@ -556,8 +563,8 @@ bool TcgCatalog::ensureStarterDeckGranted(TcgProfile& profile) const {
 
 bool TcgCatalog::validateDeck(const TcgDeck& deck, const TcgProfile& profile, std::string& outReason) const {
     if (static_cast<int>(deck.cards.size()) != balance_.maxDeckSize) {
-        outReason = "O deck precisa ter exatamente " + std::to_string(balance_.maxDeckSize) +
-                    " cartas (atual: " + std::to_string(deck.cards.size()) + ").";
+        outReason = tcgText("O deck precisa ter exatamente ") + std::to_string(balance_.maxDeckSize) +
+                    tcgText(" cartas (atual: ") + std::to_string(deck.cards.size()) + ").";
         return false;
     }
 
@@ -566,7 +573,7 @@ bool TcgCatalog::validateDeck(const TcgDeck& deck, const TcgProfile& profile, st
     for (const auto& ck : deck.cards) {
         const TcgCardDef* def = findCard(ck.cardId);
         if (!def) {
-            outReason = "Carta desconhecida no deck: " + ck.cardId;
+            outReason = tcgText("Carta desconhecida no deck: ") + ck.cardId;
             return false;
         }
         perCardId[ck.cardId]++;
@@ -577,8 +584,8 @@ bool TcgCatalog::validateDeck(const TcgDeck& deck, const TcgProfile& profile, st
         const TcgCardDef* def = findCard(cid);
         const bool exempt = def && def->isBasicEnergy() && balance_.basicEnergyExemptFromCopyLimit;
         if (!exempt && cnt > balance_.maxCopiesPerCard) {
-            outReason = "Máximo de " + std::to_string(balance_.maxCopiesPerCard) +
-                        " cópias por carta: " + (def ? def->name : cid);
+            outReason = tcgText("Máximo de ") + std::to_string(balance_.maxCopiesPerCard) +
+                        tcgText(" cópias por carta: ") + (def ? def->name : cid);
             return false;
         }
     }
@@ -586,7 +593,7 @@ bool TcgCatalog::validateDeck(const TcgDeck& deck, const TcgProfile& profile, st
     for (const auto& [vk, cnt] : perVariant) {
         if (cnt > ownedCount(profile, vk)) {
             const TcgCardDef* def = findCard(vk.cardId);
-            outReason = "Cópias insuficientes na coleção: " + (def ? def->name : vk.cardId);
+            outReason = tcgText("Cópias insuficientes na coleção: ") + (def ? def->name : vk.cardId);
             return false;
         }
     }
@@ -599,11 +606,11 @@ bool TcgCatalog::canAddToDeck(const TcgDeck& deck, const TcgProfile& profile,
                               const TcgCardVariantKey& key, std::string* outReason) const {
     const TcgCardDef* def = findCard(key.cardId);
     if (!def) {
-        if (outReason) *outReason = "Carta inválida.";
+        if (outReason) *outReason = tcgText("Carta inválida.");
         return false;
     }
     if (static_cast<int>(deck.cards.size()) >= balance_.maxDeckSize) {
-        if (outReason) *outReason = "Deck cheio (" + std::to_string(balance_.maxDeckSize) + " cartas).";
+        if (outReason) *outReason = tcgText("Deck cheio (") + std::to_string(balance_.maxDeckSize) + tcgText(" cartas).");
         return false;
     }
 
@@ -616,13 +623,13 @@ bool TcgCatalog::canAddToDeck(const TcgDeck& deck, const TcgProfile& profile,
 
     const int owned = ownedCount(profile, key);
     if (variantInDeck >= owned) {
-        if (outReason) *outReason = "Você não possui mais cópias desta variante.";
+        if (outReason) *outReason = tcgText("Você não possui mais cópias desta variante.");
         return false;
     }
 
     const bool exempt = def->isBasicEnergy() && balance_.basicEnergyExemptFromCopyLimit;
     if (!exempt && cardIdInDeck >= balance_.maxCopiesPerCard) {
-        if (outReason) *outReason = "Limite de " + std::to_string(balance_.maxCopiesPerCard) + " cópias desta carta no deck.";
+        if (outReason) *outReason = tcgText("Limite de ") + std::to_string(balance_.maxCopiesPerCard) + tcgText(" cópias desta carta no deck.");
         return false;
     }
 
@@ -749,7 +756,7 @@ TcgDeck TcgCatalog::buildAiDeck(TcgAiTier tier) const {
     TcgDeck deck;
 
     if (tier == TcgAiTier::Apprentice) {
-        deck.name = "Guardas da Floresta";
+        deck.name = tcgText("Guardas da Floresta");
         list = {
             {"s01_098", 5, false, false}, {"s01_097", 5, false, false},
             {"s01_053", 3, false, false}, {"s01_052", 3, false, false},
@@ -760,7 +767,7 @@ TcgDeck TcgCatalog::buildAiDeck(TcgAiTier tier) const {
             {"s01_093", 1, false, false},
         };
     } else if (tier == TcgAiTier::Knight) {
-        deck.name = "Lâmina Rubra e Sombra";
+        deck.name = tcgText("Lâmina Rubra e Sombra");
         list = {
             {"s01_096", 5, false, false}, {"s01_100", 5, false, false},
             {"s01_041", 2, false, false}, {"s01_045", 2, false, false},
@@ -772,7 +779,7 @@ TcgDeck TcgCatalog::buildAiDeck(TcgAiTier tier) const {
             {"s01_086", 1, false, false}, {"s01_091", 1, false, false},
         };
     } else {
-        deck.name = "Conselho Lendário";
+        deck.name = tcgText("Conselho Lendário");
         list = {
             {"s01_096", 5, true,  false}, {"s01_099", 5, true,  false},
             {"s01_044", 3, false, true},  {"s01_041", 2, false, false},
@@ -846,11 +853,13 @@ namespace {
 std::mutex g_sharedCatalogMutex;
 TcgCatalog g_sharedCatalog;
 bool g_sharedLoaded = false;
+ui::Language g_catalogLanguage = ui::Language::Count;
 } // namespace
 
 const TcgCatalog& TcgCatalog::shared() {
     std::lock_guard<std::mutex> lock(g_sharedCatalogMutex);
-    if (!g_sharedLoaded) {
+    if (!g_sharedLoaded || g_catalogLanguage != ui::language()) {
+        g_catalogLanguage = ui::language();
         g_sharedCatalog.loadDefault();
         g_sharedLoaded = true;
     }
@@ -859,6 +868,7 @@ const TcgCatalog& TcgCatalog::shared() {
 
 bool TcgCatalog::reloadShared() {
     std::lock_guard<std::mutex> lock(g_sharedCatalogMutex);
+    g_catalogLanguage = ui::language();
     const bool ok = g_sharedCatalog.loadDefault();
     g_sharedLoaded = true;
     return ok;

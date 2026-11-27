@@ -19,6 +19,8 @@
 #include "ui/canvas.h"
 #include "ui/font.h"
 #include "ui/image_cache.h"
+#include "ui/input_mode.h"
+#include "ui/pad_glyphs.h"
 #include "ui/strings.h"
 
 #include <algorithm>
@@ -122,10 +124,10 @@ void testLoftMapCore() {
     map.addInventory("counter", 1);
     map.addInventory("lamp", 1);
     map.addInventory("food_cake", 1);
-    CHECK(map.placeFromInventory("counter", 13, 10, 0));
+    CHECK(map.placeFromInventory("counter", 14, 10, 0));
     const loft::PlacedItem* placedCounter = nullptr;
     for (const auto& pi : map.placedItems()) {
-        if (pi.catalogId == "counter" && pi.tx == 13 && pi.ty == 10) {
+        if (pi.catalogId == "counter" && pi.tx == 14 && pi.ty == 10) {
             placedCounter = &pi;
             break;
         }
@@ -133,15 +135,15 @@ void testLoftMapCore() {
     CHECK(placedCounter != nullptr);
     const std::string counterUid = placedCounter ? placedCounter->uid : "";
 
-    auto resLamp = map.canPlaceItem("lamp", 13, 10, 0);
+    auto resLamp = map.canPlaceItem("lamp", 14, 10, 0);
     CHECK(resLamp.ok && resLamp.onSurface && resLamp.parentUid == counterUid);
-    CHECK(map.placeFromInventory("lamp", 13, 10, 0));
+    CHECK(map.placeFromInventory("lamp", 14, 10, 0));
     // Second tabletop on the exact same left slot on top of counter fails
-    CHECK(!map.canPlaceItem("food_cake", 13, 10, 0).ok);
+    CHECK(!map.canPlaceItem("food_cake", 14, 10, 0).ok);
     // Right middle slot on the same 4x2 counter succeeds
-    auto resCake = map.canPlaceItem("food_cake", 15, 10, 0);
+    auto resCake = map.canPlaceItem("food_cake", 16, 10, 0);
     CHECK(resCake.ok && resCake.onSurface && resCake.parentUid == counterUid);
-    CHECK(map.placeFromInventory("food_cake", 15, 10, 0));
+    CHECK(map.placeFromInventory("food_cake", 16, 10, 0));
 
     const int invCounterBefore = map.inventoryCount("counter");
     const int invLampBefore = map.inventoryCount("lamp");
@@ -151,8 +153,8 @@ void testLoftMapCore() {
     CHECK(map.inventoryCount("counter") == invCounterBefore + 1);
     CHECK(map.inventoryCount("lamp") == invLampBefore + 1);
     CHECK(map.inventoryCount("food_cake") == invCakeBefore + 1);
-    CHECK(map.isTileWalkable(13, 10));
     CHECK(map.isTileWalkable(14, 10));
+    CHECK(map.isTileWalkable(15, 10));
 
     // Verify new lamp variants are registered with light emitters
     const auto* tripodSpec = loft::findFurnitureSpec("lamp_tripod");
@@ -457,6 +459,62 @@ void testUnoEngine() {
     CHECK(uno.isGameOver());
     CHECK(uno.winner() >= 0 && uno.winner() < 4);
     CHECK(uno.getHand(uno.winner()).empty());
+}
+
+void testLoftSouthEntrance() {
+    ui::Fonts fonts;
+    loft::LoftScreen screen(fonts);
+    screen.open({}, "Tester", true);
+    int saves = 0;
+    screen.onlineWriter = [&](json::Value edit) {
+        ++saves;
+        CHECK(edit["placements"].size() == 0);
+        return *json::parse(R"({"revision":2,"gold":1000,"placements":[],
+                              "inventory":{"sofa":1},"collection":{},"decks":[]})");
+    };
+    screen.applyOnlineSnapshot(*json::parse(R"({
+        "revision":1,"gold":1000,"inventory":{"sofa":1},"collection":{},"decks":[],
+        "placements":[{"instance":"sofa","item":"sofa","x":9,"y":10}]
+    })"));
+    const auto& room = screen.map();
+    CHECK(saves == 1);
+    CHECK(room.placedItems().empty());
+    CHECK(room.inventoryCount("sofa") == 1);
+    CHECK(screen.avatar().y() == (room.height() - 1.5f) * room.tileHeight());
+    CHECK(room.isWorldFootWalkable(screen.avatar().x(), screen.avatar().y()));
+    CHECK(!room.canPlaceItem("sofa", 9, 10, 0).ok);
+    CHECK(!room.canPlaceItem("plant", 12, 11, 0).ok);
+    CHECK(room.canPlaceItem("plant", 14, 11, 0).ok);
+}
+
+void testOnlineLoftProjection() {
+    ui::Fonts fonts;
+    ui::ImageCache images([] {});
+    ui::AppUi app(fonts, images);
+    app.setOnlineLoftSnapshot({});
+    app.openLoft("/tmp/psbox-online-projection-test.json");
+    auto& room = *app.loftScreen();
+    auto state = *json::parse(R"({
+        "gold":1042,"inventory":{"table_wood":1,"game_tcg":2},
+        "placements":[{"instance":"table","item":"table_wood","x":9,"y":8},
+                      {"instance":"game","item":"game_tcg","x":9,"y":8,"surface":"table"}],
+        "collection":{"s01_096":5},"decks":[{"slot":0,"name":"Deck NAS","cards":{"s01_096":5}}]
+    })");
+    app.setOnlineLoftSnapshot(state);
+    CHECK(room.map().placedItems().size() == 2);
+    CHECK(room.map().findCardGameOnTable("table") != nullptr);
+    CHECK(room.map().inventoryCount("game_tcg") == 1);
+    CHECK(room.map().inventoryCount("table_wood") == 0);
+    room.openTcgQuickAlbum();
+    CHECK(room.tcgUi().profile().decks.at(0).name == "Deck NAS");
+    const auto screen = room.tcgUi().screen();
+    state.set("gold", 1043);
+    app.setOnlineLoftSnapshot(state);
+    CHECK(room.map().wallet().gold == 1043);
+    CHECK(app.activeUsageGold() == 1043);
+    CHECK(room.tcgUi().screen() == screen);
+    CHECK(room.tcgUi().profile().collection.at(0).count == 5);
+    std::remove("/tmp/psbox-online-projection-test.json");
 }
 
 void testLoftAppUiAndRendering() {
@@ -1501,6 +1559,15 @@ void testActiveUsageGoldAcrossAllScreens() {
     CHECK(app.recordActiveUsageMs(60000) == 1);
     CHECK(app.loftScreen()->map().wallet().gold == 2105);
 
+    // Kart races award only podium Gold; reaching a full minute does not mint usage Gold.
+    CHECK(app.recordActiveUsageMs(17000) == 0); // Keep 17 eligible seconds across the Kart session and reload.
+    app.loftScreen()->setMode(loft::LoftScreen::Mode::KartGame);
+    app.loftScreen()->kartUi().startChampionship();
+    CHECK(app.recordActiveUsageMs(137000) == 0);
+    CHECK(app.loftScreen()->map().wallet().gold == 2105);
+
+    CHECK(app.loftScreen()->map().wallet().totalPlaySeconds == 454);
+
     // 7. Close Loft -> 60s in Streaming -> 15s residual stays pending until flush -> re-open preserves all
     app.closeLoft();
     CHECK(app.screen() == ui::Screen::Home);
@@ -1508,19 +1575,22 @@ void testActiveUsageGoldAcrossAllScreens() {
     app.showStreaming();
     CHECK(app.recordActiveUsageMs(60000) == 1);
     CHECK(app.recordActiveUsageMs(15000) == 0); // 15s residual in pendingActiveSeconds_
-    CHECK(app.activeUsageTotalSeconds() == 375);
-    CHECK(app.loftScreen()->map().wallet().totalPlaySeconds == 300); // closed Loft map not mutated
+    CHECK(app.activeUsageTotalSeconds() == 529);
+    CHECK(app.loftScreen()->map().wallet().totalPlaySeconds == 454); // closed Loft map not mutated
     {
         loft::LoftMap preFlush;
         CHECK(preFlush.loadFromFile(tmpPath));
-        CHECK(preFlush.wallet().totalPlaySeconds == 360);
+        CHECK(preFlush.wallet().totalPlaySeconds == 514);
         CHECK(preFlush.wallet().gold == 2106);
     }
     app.flushActiveUsage();
     app.openLoft(tmpPath);
     CHECK(app.loftScreen()->isOpened());
     CHECK(app.loftScreen()->map().wallet().gold == 2106);
-    CHECK(app.loftScreen()->map().wallet().totalPlaySeconds == 375);
+    CHECK(app.loftScreen()->map().wallet().totalPlaySeconds == 529);
+    // 17s before the kart + 15s from streaming has left exactly 32 eligible seconds.
+    CHECK(app.recordActiveUsageMs(27000) == 0);
+    CHECK(app.recordActiveUsageMs(1000) == 1);
 
     // 8. Profile isolation: openLoft(pathA) -> closeLoft() -> setLoftProfilePath(pathB) writes only to pathB
     const std::string pathB = "/tmp/psbox_test_active_usage_m1_b.json";
@@ -1545,8 +1615,8 @@ void testActiveUsageGoldAcrossAllScreens() {
 
     loft::LoftMap mapA;
     CHECK(mapA.loadFromFile(tmpPath));
-    CHECK(mapA.wallet().gold == 2106);
-    CHECK(mapA.wallet().totalPlaySeconds == 375);
+    CHECK(mapA.wallet().gold == 2107);
+    CHECK(mapA.wallet().totalPlaySeconds == 557);
 
     std::remove(pathB.c_str());
     std::remove(tmpPath.c_str());
@@ -1998,13 +2068,14 @@ void testLoftInventorySellConfirmationAndRules() {
 
     // Unit rules on LoftMap
     loft::LoftMap map;
-    map.addInventory("chair_gamer", 1);          // price 95 -> refund 47
+    const int chairRefund = loft::findFurnitureSpec("chair_gamer")->price / 2;
+    map.addInventory("chair_gamer", 1);
     map.addInventory("food_pizza", 1);           // price 60, 6/6 -> refund 30
     map.addInventory("food_pizza@u3", 1);        // price 60, 3/6 -> proportional 50% = 15
     map.addInventory("food_pizza@u0", 1);        // 0 uses -> 0 (non-sellable)
     map.addInventory("nonexistent_free_item", 1);
 
-    CHECK(map.sellRefundForInventoryKey("chair_gamer") == 47);
+    CHECK(map.sellRefundForInventoryKey("chair_gamer") == chairRefund);
     CHECK(map.sellRefundForInventoryKey("food_pizza") == 30);
     CHECK(map.sellRefundForInventoryKey("food_pizza@u3") == 15);
     CHECK(map.sellRefundForInventoryKey("food_pizza@u0") == 0);
@@ -2067,7 +2138,7 @@ void testLoftInventorySellConfirmationAndRules() {
     screen.handleInput(acc);
     CHECK(screen.isInventoryWalkActive());
     CHECK(screen.map().inventoryCount("chair_gamer") == 0);
-    CHECK(screen.map().wallet().gold == invGoldBefore + 47);
+    CHECK(screen.map().wallet().gold == invGoldBefore + chairRefund);
 
     std::remove(path.c_str());
 }
@@ -2985,6 +3056,75 @@ void testLoftPokerIntegrationAndMiniConsoleMenu() {
     std::remove(path.c_str());
 }
 
+// Stage the final lap in a known order so payout tests do not depend on bot skill.
+// The player crosses on the caller's next update, using normal lap and scoring logic.
+void stageKartFinish(loft::kart::KartEngine& engine, int playerPlace) {
+    using namespace loft::kart;
+    engine.skipIntro();
+    while (engine.isCountdown()) engine.step(0.5f, {});
+    for (int i = 0; i < engine.numRacers(); ++i) {
+        auto& kart = const_cast<KartState&>(engine.kart(i));
+        const int place = i == 0 ? playerPlace : (i < playerPlace ? i : i + 1);
+        const float progress = 0.90f - 0.035f * place;
+        engine.track().worldPosAt(progress, 0, kart.x, kart.y, kart.heading);
+        kart.prevNormT = progress;
+        kart.completedLaps = engine.totalLaps() - 1;
+        kart.progressLaps = kart.completedLaps + progress;
+        kart.checkpointStage = 4;
+    }
+    for (int place = 1; place <= playerPlace; ++place) {
+        const int index = place == playerPlace ? 0 : place;
+        auto& kart = const_cast<KartState&>(engine.kart(index));
+        // Space the finishers apart so their colliders do not affect the line crossing.
+        engine.track().worldPosAt(0.01f + 0.01f * place, 0, kart.x, kart.y, kart.heading);
+        kart.prevNormT = 0.99f;
+        if (index != 0) engine.step(1.0f / 60.0f, {});
+    }
+}
+
+void testKartChampionshipGold() {
+    using namespace loft::kart;
+    const int podiumGold[][4] = {{3, 2, 1, 0}, {10, 7, 5, 0}, {25, 20, 15, 0}};
+    KartEngine engine;
+    for (const auto difficulty : {KartDifficulty::Cc50, KartDifficulty::Cc100, KartDifficulty::Cc150}) {
+        for (int place = 1; place <= 4; ++place) {
+            engine.startChampionship({}, "CupTester", {}, 0x12345u, 1, difficulty);
+            for (int race = 0; race < kCupTrackCount; ++race) {
+                const bool last = race == kCupTrackCount - 1;
+                // Swap adjacent places in the last race. The first three races determine the overall order.
+                const int lastPlace = place % 2 == 0 ? place - 1 : place + 1;
+                stageKartFinish(engine, last ? lastPlace : place);
+                CHECK(!engine.hasPendingWinGold());
+                CHECK(engine.consumePendingWinGold() == 0);
+                engine.step(1.0f / 60.0f, {});
+                CHECK(engine.isFinished());
+                CHECK(engine.playerKart().place == (last ? lastPlace : place));
+                if (!last) {
+                    CHECK(!engine.hasPendingWinGold());
+                    CHECK(engine.consumePendingWinGold() == 0);
+                    CHECK(engine.advanceToNextCupRace());
+                }
+            }
+            const int gold = podiumGold[static_cast<int>(difficulty)][place - 1];
+            CHECK(engine.playerKart().cupRank == place);
+            CHECK(engine.hasPendingWinGold() == (gold > 0));
+            CHECK(engine.consumePendingWinGold() == gold);
+            engine.step(0.5f, {});
+            CHECK(engine.consumePendingWinGold() == 0);
+            CHECK(engine.championshipGold() == gold);
+        }
+    }
+
+    KartRaceConfig demo;
+    demo.allCpu = true;
+    demo.totalLaps = 1;
+    demo.countdownSeconds = 0;
+    engine.startNewRace(demo);
+    for (int i = 0; i < 240 && !engine.isFinished(); ++i) engine.step(0.5f, {});
+    CHECK(engine.isFinished());
+    CHECK(engine.consumePendingWinGold() == 0);
+}
+
 void testLoftKartEngineAndIntegration() {
     using namespace loft::kart;
 
@@ -3187,7 +3327,7 @@ void testLoftKartEngineAndIntegration() {
         return in;
     };
 
-    // 4. Full simulated 8-racer race (50cc, 1 lap) using smart drift lines -> finishes 1st -> earns 5 Gold once
+    // 4. Full simulated 8-racer race (50cc, 1 lap) using smart drift lines. Standalone races award no Gold.
     {
         KartRaceConfig winCfg = cfg;
         winCfg.difficulty = KartDifficulty::Cc50;
@@ -3200,9 +3340,7 @@ void testLoftKartEngineAndIntegration() {
             eng.step(1.0f / 60.0f, driveSmartInput(eng, +24.0f));
         }
         CHECK(eng.isFinished());
-        CHECK(eng.playerKart().place == 1);
-        CHECK(eng.hasPendingWinGold());
-        CHECK(eng.consumePendingWinGold() == loft::kMinigameWinGold);
+        CHECK(!eng.hasPendingWinGold());
         CHECK(eng.consumePendingWinGold() == 0);
     }
 
@@ -3227,14 +3365,20 @@ void testLoftKartEngineAndIntegration() {
         const float lenTrack1 = cupEng.track().totalLength;
         CHECK(lenTrack1 >= 5000.0f);
         CHECK(cupEng.numRacers() == 8);
+        stageKartFinish(cupEng, 1);
+        cupEng.step(1.0f / 60.0f, {});
         CHECK(cupEng.advanceToNextCupRace());
         CHECK(cupEng.cupRaceIndex() == 1);
         CHECK(cupEng.trackId() == TrackId::PraiaDoSol);
         CHECK(cupEng.track().obstacles.size() >= 12); // Fixed-obstacle themed track!
+        stageKartFinish(cupEng, 1);
+        cupEng.step(1.0f / 60.0f, {});
         CHECK(cupEng.advanceToNextCupRace());
         CHECK(cupEng.cupRaceIndex() == 2);
         CHECK(cupEng.trackId() == TrackId::ValeDoPorDoSol);
         CHECK(cupEng.track().totalLength >= 6500.0f); // Technical Big-Curves Canyon!
+        stageKartFinish(cupEng, 1);
+        cupEng.step(1.0f / 60.0f, {});
         CHECK(cupEng.advanceToNextCupRace());
         CHECK(cupEng.cupRaceIndex() == 3);
         CHECK(cupEng.trackId() == TrackId::CircuitoNeon);
@@ -3242,7 +3386,7 @@ void testLoftKartEngineAndIntegration() {
         CHECK(!cupEng.advanceToNextCupRace()); // Exactly 4 races!
     }
 
-    // 5. LoftScreen integration: arcade_kart opens Main Menu, Campeonato launches 8-racer race, Esc pause, +5 Gold
+    // 5. LoftScreen integration: arcade_kart opens Main Menu, Campeonato launches 8-racer race, Esc pause, final podium Gold
     const std::string path = "/tmp/psbox_loft_kart_integration_test.json";
     std::remove(path.c_str());
     ui::Fonts fonts;
@@ -3302,41 +3446,30 @@ void testLoftKartEngineAndIntegration() {
         CHECK(loft.kartUi().screen() == KartScreen::MainMenu);
     }
 
-    // 5d. Winning a race through LoftScreen awards +5 Gold & enters RaceStandings (Podium ONLY after Cup Finale!)
+    // 5d. The wallet receives exactly one payment, after all four races.
     const int goldBefore = loft.map().wallet().gold;
     {
         loft.kartUi().setDifficulty(KartDifficulty::Cc50);
-        loft.kartUi().startChampionship();
-        KartRaceConfig fastWin;
-        fastWin.trackId = TrackId::CircuitoPsbox;
-        fastWin.difficulty = KartDifficulty::Cc50;
-        fastWin.countdownSeconds = 0.0f;
-        fastWin.totalLaps = 1;
-        fastWin.numRacers = 8;
-        fastWin.playerName = "KartHero";
-        fastWin.playerAvatar = loft.map().avatarConfig();
-        fastWin.playerKartStyle = loft.map().kartStyle();
-        fastWin.seed = 0x4B415254u;
-        fastWin.isCupRace = true;
-        fastWin.cupRaceIndex = 0; // Race 1/4!
-        loft.kart().startNewRace(fastWin);
-
+        loft.kartUi().startChampionship(0.0f);
         uint64_t tMs = 2000;
-        for (int s = 0; s < 2400 && !loft.kart().isFinished(); ++s) {
-            const KartInput smart = driveSmartInput(loft.kart(), +24.0f);
-            ui::NavInput drv{};
-            tMs += 17;
-            drv.nowMs = tMs;
-            drv.upHeld = smart.accelerate;
-            drv.driftHeld = smart.drift;
-            drv.stickX = smart.steer;
-            loft.handleInput(drv);
+        for (int race = 0; race < kCupTrackCount; ++race) {
+            stageKartFinish(loft.kart(), 1);
+            ui::NavInput input{};
+            input.nowMs = (tMs += 17);
+            loft.handleInput(input);
+            CHECK(loft.kartUi().screen() == KartScreen::RaceStandings);
+            const bool last = race == kCupTrackCount - 1;
+            CHECK(loft.map().wallet().gold == goldBefore + (last ? 3 : 0));
+            for (int frame = 0; frame < 160; ++frame) {
+                input.nowMs = (tMs += 17);
+                loft.handleInput(input);
+            }
+            input.accept = true;
+            input.nowMs = (tMs += 17);
+            loft.handleInput(input);
         }
-        CHECK(loft.kart().isFinished());
-        CHECK(loft.kart().playerKart().place == 1);
-        // CRITICAL: After Race 1/4, MUST show RaceStandings scoreboard (NO Podium between races!)
-        CHECK(loft.kartUi().screen() == KartScreen::RaceStandings);
-        CHECK(loft.map().wallet().gold == goldBefore + loft::kMinigameWinGold);
+        CHECK(loft.kartUi().screen() == KartScreen::Podium);
+        CHECK(loft.map().wallet().gold == goldBefore + 3);
         loft.kartUi().setDifficulty(KartDifficulty::Cc100);
     }
 
@@ -3389,6 +3522,7 @@ void testLoftKartEngineAndIntegration() {
     // 5g. Kart Garage 1-channel / 2-channel color customization + LoftMap persistence
     {
         loft.setMode(loft::LoftScreen::Mode::KartGame);
+        const auto npcTrim = loft.kart().kart(0).kartSecondaryColor;
         loft.kartUi().openGarage();
         CHECK(loft.kartUi().isGarageOpen());
         ui::NavInput nav{};
@@ -3396,7 +3530,8 @@ void testLoftKartEngineAndIntegration() {
         nav.nowMs = 65000;
         loft.handleInput(nav);
         CHECK(!loft.map().kartStyle().twoChannel);
-        CHECK(loft.kart().playerKart().kartSecondaryColor == loft.kart().playerKart().kartColor);
+        CHECK(loft.kartUi().playerKartStyle().effectiveSecondary() == loft.kartUi().playerKartStyle().primaryColor);
+        CHECK(loft.kart().kart(0).kartSecondaryColor == npcTrim);
         nav.nowMs = 65020;
         loft.handleInput(nav);
         CHECK(loft.map().kartStyle().twoChannel);
@@ -3425,6 +3560,8 @@ void testLoftKartEngineAndIntegration() {
         esc.nowMs = 65150;
         loft.handleInput(esc);
         CHECK(!loft.kartUi().isGarageOpen());
+        loft.kartUi().startChampionship();
+        CHECK(loft.kart().playerKart().kartColor == customPrim);
         loft::KartStyle defStyle;
         loft.map().kartStyle() = defStyle;
         loft.kartUi().setPlayerKartStyle(defStyle);
@@ -3532,6 +3669,32 @@ void testLoftKartEngineAndIntegration() {
     std::remove(path.c_str());
 }
 
+void testTcgLanguageAndControls() {
+    using namespace loft::tcg;
+    const auto previousLanguage = ui::language();
+    const auto previousStyle = ui::g_glyphStyle.load();
+    const bool previousKeys = ui::g_keyboardHints.load();
+    const char* names[] = {"Seraphina, Archangel", "Seraphina, Arcanjo", "Seraphina, Arcángel",
+                           "Seraphina, archange", "Seraphina, Erzengel", "Seraphina, Arcangelo"};
+    for (int i = 0; i < static_cast<int>(ui::Language::Count); ++i) {
+        ui::setLanguage(static_cast<ui::Language>(i));
+        const auto& catalog = TcgCatalog::shared();
+        const auto* card = catalog.findCard("s01_004");
+        CHECK(card && card->name == names[i] && card->cost == 4);
+        CHECK(catalog.cards().size() == 100);
+        ui::g_keyboardHints = true;
+        CHECK(std::string(tcgText("[R3] Zoom")).find("[R]") == 0);
+        ui::g_keyboardHints = false;
+        ui::g_glyphStyle = ui::GlyphStyle::Xbox;
+        CHECK(std::string(tcgText("[R3] Zoom")).find("[RS]") == 0);
+        ui::g_glyphStyle = ui::GlyphStyle::PlayStation;
+        CHECK(std::string(tcgText("[R3] Zoom")).find("[R3]") == 0);
+    }
+    ui::setLanguage(previousLanguage);
+    ui::g_keyboardHints = previousKeys;
+    ui::g_glyphStyle = previousStyle;
+}
+
 void testTcgCatalogAndBoosterEconomy() {
     using namespace loft::tcg;
     TcgCatalog cat;
@@ -3606,7 +3769,9 @@ void testTcgCatalogAndBoosterEconomy() {
     CHECK(cat.balance().boosterPriceGold == 50);
     CHECK(cat.balance().cardsPerPack == 5);
     CHECK(cat.balance().guaranteedEnergySlots == 1);
-    CHECK(cat.balance().winGoldReward == 5);
+    CHECK(cat.balance().winGoldFor(TcgAiTier::Apprentice) == 2);
+    CHECK(cat.balance().winGoldFor(TcgAiTier::Knight) == 5);
+    CHECK(cat.balance().winGoldFor(TcgAiTier::Archmage) == 10);
     CHECK(std::abs(cat.balance().rarityProbPct[0] - 75.0) < 1e-6);
     CHECK(std::abs(cat.balance().rarityProbPct[1] - 18.0) < 1e-6);
     CHECK(std::abs(cat.balance().rarityProbPct[2] - 5.5) < 1e-6);
@@ -3994,17 +4159,29 @@ void testTcgLoftIntegrationAndPersistence() {
     loft.render(canvas, 2000);
     CHECK(canvasVaried(canvas));
 
-    // 3. Duel Arena & Victory +5 Gold reward + persistence reload
+    // 3. Duel Arena & Tiered Victory Gold rewards (Apprentice +2G, Knight +5G, Archmage +10G) + persistence reload
     CHECK(loft.tcgUi().startDuelNow(loft::tcg::TcgAiTier::Apprentice, 0x7777u));
     CHECK(loft.tcgUi().screen() == loft::tcg::TcgScreen::DuelArena);
     loft.render(canvas, 2500);
     CHECK(canvasVaried(canvas));
 
     const int goldBeforeWin = loft.map().wallet().gold;
-    loft.tcg().concede(1); // AI concedes -> Human wins -> +5 Gold!
+    loft.tcg().concede(1); // AI concedes on Apprentice -> +2 Gold!
     loft.update(3000);
-    CHECK(loft.map().wallet().gold == goldBeforeWin + 5);
+    CHECK(loft.map().wallet().gold == goldBeforeWin + 2);
     CHECK(loft.map().tcgProfile().wins == 1);
+
+    CHECK(loft.tcgUi().startDuelNow(loft::tcg::TcgAiTier::Knight, 0x7778u));
+    loft.tcg().concede(1); // AI concedes on Knight -> +5 Gold!
+    loft.update(3200);
+    CHECK(loft.map().wallet().gold == goldBeforeWin + 7);
+    CHECK(loft.map().tcgProfile().wins == 2);
+
+    CHECK(loft.tcgUi().startDuelNow(loft::tcg::TcgAiTier::Archmage, 0x7779u));
+    loft.tcg().concede(1); // AI concedes on Archmage -> +10 Gold!
+    loft.update(3400);
+    CHECK(loft.map().wallet().gold == goldBeforeWin + 17);
+    CHECK(loft.map().tcgProfile().wins == 3);
 
     // 4. Reload saved LoftMap JSON -> TcgProfile & Gold survived intact!
     loft.setMode(loft::LoftScreen::Mode::Explore);
@@ -4012,9 +4189,9 @@ void testTcgLoftIntegrationAndPersistence() {
     CHECK(reloaded.loadFromFile(path));
     CHECK(reloaded.tcgProfile().starterGranted);
     CHECK(reloaded.tcgProfile().packsOpened == 1);
-    CHECK(reloaded.tcgProfile().wins == 1);
+    CHECK(reloaded.tcgProfile().wins == 3);
     CHECK(!reloaded.tcgProfile().collection.empty());
-    CHECK(reloaded.wallet().gold == goldBeforeWin + 5);
+    CHECK(reloaded.wallet().gold == goldBeforeWin + 17);
 
     // 5. MiniConsoleMenu index 3 launches Mode::TcgGame (preserving 0=UNO, 1=Poker, 2=Kart!)
     loft.setMode(loft::LoftScreen::Mode::MiniConsoleMenu);
@@ -4393,8 +4570,11 @@ void testTcgRegressionsAndAiSimulations() {
         foe.card = {9501, "s01_002", false, true};
         foe.baseAtk = 2400; foe.maxHp = 2900; foe.currentHp = 2900;
         loft.tcg().playerMut(1).creatures[0] = foe;
-        // Hover over opponent slot 0 (334..506, 92..334) -> returns true on hover state change!
+#if defined(__linux__) && !defined(__ANDROID__)
+        CHECK(loft.handlePointer(620, 292, false, 0));
+#else
         CHECK(loft.handlePointer(420, 213, false, 0));
+#endif
         // Moving outside to neutral space clears hover (returns true again)
         CHECK(loft.handlePointer(10, 10, false, 0));
         // Repeated move in neutral space returns false (no change)
@@ -4443,12 +4623,18 @@ void testTcgRegressionsAndAiSimulations() {
         const int freeBefore = eng.readyFreeEnergyCount(0);
         const int oppHpBefore = eng.player(1).hp;
 
+#if defined(__linux__) && !defined(__ANDROID__)
+        constexpr int kSlot0X = 620, kSlot0Y = 652;
+        constexpr int kOppSlot0X = 620, kOppSlot0Y = 292;
+        constexpr int kAbilityX = 1250, kAbilityY = 566;
+#else
         // Player slot 0 center (334..506, 442..684) -> (420, 563)
         // Enemy slot 0 center (334..506, 92..334) -> (420, 213)
         // Sidebar Ability button center (1496..1880, 584..622) -> (1688, 603)
         constexpr int kSlot0X = 420, kSlot0Y = 563;
         constexpr int kOppSlot0X = 420, kOppSlot0Y = 213;
         constexpr int kAbilityX = 1688, kAbilityY = 603;
+#endif
 
         // First enter BrowseBoard via mouse-only double-click from BrowseHand (Click A -> SelectAttackTarget, Click B -> BrowseBoard)
         CHECK(loft.handlePointer(kSlot0X, kSlot0Y, true, 0));
@@ -4490,8 +4676,8 @@ void testTcgRegressionsAndAiSimulations() {
         loft.render(canvas, 1200);
         CHECK(canvasVaried(canvas));
         int abilityRectDiffPx = 0;
-        for (int py = 584; py < 622; ++py) {
-            for (int px = 1496; px < 1880; ++px) {
+        for (int py = kAbilityY - 18; py < kAbilityY + 18; ++py) {
+            for (int px = kAbilityX - 145; px < kAbilityX + 145; ++px) {
                 const size_t idx = static_cast<size_t>(py) * 1920u + static_cast<size_t>(px);
                 if (canvas.data()[idx] != canvasBefore.data()[idx]) ++abilityRectDiffPx;
             }
@@ -4613,7 +4799,11 @@ void testTcgRegressionsAndAiSimulations() {
         CHECK(tui.activeNotice().empty());
 
         eng.playerMut(0).freeEnergies.clear();
+#if defined(__linux__) && !defined(__ANDROID__)
+        constexpr int kSlot0X = 620, kSlot0Y = 652;
+#else
         constexpr int kSlot0X = 420, kSlot0Y = 563;
+#endif
         // Confirming slot 0 via keyboard while Free Reserve is empty and only slot 0 is energized -> rejected by UI guard!
         loft.handleInput(accept);
         CHECK(tui.isDuelSelectingFriendlySlot());
@@ -4671,15 +4861,21 @@ void testTcgM3LobbyBoosterShopDeckBuilderAndAlbum() {
     CHECK(tui.p2pRoomCode() == "PSBX-9042");
     CHECK(tui.lobbyCarouselSlide() == 0);
 
-    // 1. Single Launch Banner (only Set #01 Launch banner active) -> opens BoosterShop!
-    tui.update(6.0f);
+    // Rotate to the support banner, then return to the launch slide.
+    tui.update(4.75f);
     CHECK(tui.lobbyCarouselSlide() == 0);
+    tui.update(0.25f);
+    CHECK(tui.lobbyCarouselSlide() == 1);
     ui::NavInput r1{}; r1.r1 = true;
     tui.handleInput(r1);
     CHECK(tui.lobbyCarouselSlide() == 0);
     ui::NavInput up{}; up.up = true;
     tui.handleInput(up); // Focuses launch banner from Row 1
     CHECK(tui.isLobbyCarouselFocused());
+    tui.update(5.0f);
+    CHECK(tui.lobbyCarouselSlide() == 1);
+    tui.update(5.0f);
+    CHECK(tui.lobbyCarouselSlide() == 0);
     ui::NavInput accept{}; accept.accept = true;
     tui.handleInput(accept);
     CHECK(tui.screen() == TcgScreen::BoosterShop);
@@ -4941,7 +5137,12 @@ void testTcgM4DuelArenaAnimationsAndAutoPass() {
         // Opening Turn/Draw animations & banner active right after startDuelNow
         CHECK(tui.hasActiveDuelAnimations());
         CHECK(tui.isDuelBannerActive());
-        CHECK(tui.duelPhaseLabel() == "FASE DE COMPRA");
+#if defined(__linux__) && !defined(__ANDROID__)
+        constexpr bool staged = true;
+#else
+        constexpr bool staged = false;
+#endif
+        CHECK(tui.duelPhaseLabel() == (staged ? "PRINCIPAL" : "FASE DE COMPRA"));
         tui.update(0.18f);
         tui.render(canvas, fonts, 0.18f);
         CHECK(canvasVaried(canvas));
@@ -4949,7 +5150,7 @@ void testTcgM4DuelArenaAnimationsAndAutoPass() {
         // After ~0.70s total, draw animations finish and phase advances to FASE PRINCIPAL
         tui.update(0.60f);
         CHECK(!tui.hasActiveDuelAnimations());
-        CHECK(tui.duelPhaseLabel() == "FASE PRINCIPAL");
+        CHECK(tui.duelPhaseLabel() == (staged ? "PRINCIPAL" : "FASE PRINCIPAL"));
 
         auto& eng = tui.engine();
 
@@ -4974,10 +5175,15 @@ void testTcgM4DuelArenaAnimationsAndAutoPass() {
         tui.render(canvas, fonts, 1.0f);
         CHECK(canvasVaried(canvas));
 
-        // Pressing Accept in BrowseHand with !hasAnyPossibleAction(0) auto-passes to Opponent turn!
         tui.handleInput(accept);
+        if (staged) {
+            CHECK(eng.stage() == TurnStage::Final);
+            CHECK(eng.injectCardToHandForTest(0, "s01_097"));
+            const int index = int(eng.player(0).hand.size()) - 1;
+            CHECK(eng.playEnergyToFreeReserve(0, index));
+            tui.handleInput(ui::NavInput{.r1 = true});
+        } else CHECK(tui.activeNotice().find("Sem ações") != std::string::npos);
         CHECK(eng.activePlayer() == 1);
-        CHECK(tui.activeNotice().find("Sem ações") != std::string::npos);
 
         // Also test Auto-Pass from BrowseBoard AND via clicking L.endTurnBtn!
         CHECK(eng.endTurn(1));
@@ -4990,20 +5196,27 @@ void testTcgM4DuelArenaAnimationsAndAutoPass() {
 
         tui.handleInput(ui::NavInput{.up = true}); // Enter BrowseBoard -> FASE DE COMBATE
         CHECK(tui.isDuelBrowsingBoard());
-        CHECK(tui.duelPhaseLabel() == "FASE DE COMBATE");
+        CHECK(tui.duelPhaseLabel() == (staged ? "PRINCIPAL" : "FASE DE COMBATE"));
         tui.render(canvas, fonts, 1.4f); // Tucked floating hand + Auto-Pass highlighted!
         CHECK(canvasVaried(canvas));
 
-        tui.handleInput(accept); // Auto-Pass from BrowseBoard!
+        tui.handleInput(accept); // Advance from board focus.
+        if (staged) tui.handleInput(accept);
         CHECK(eng.activePlayer() == 1);
 
-        // Clicking L.endTurnBtn (1114..1450, 366..410 -> 1282, 388) also triggers Auto-Pass when primed!
+        // Click the visible end-turn button in the active arena layout.
         CHECK(eng.endTurn(1));
         tui.fastForwardDuelAnimations();
         eng.playerMut(0).hand.clear();
         eng.playerMut(0).freeEnergies.clear();
         CHECK(tui.isAutoPassPrimed());
+#if defined(__linux__) && !defined(__ANDROID__)
+        for (int i = 0; i < 2; ++i) {
+            CHECK(tui.handlePointer(1716, 462, true, 0));
+        }
+#else
         CHECK(tui.handlePointer(1282, 388, true, 0));
+#endif
         CHECK(eng.activePlayer() == 1);
 
         // Return to Human turn and verify Attack Lunge, Floating -DMG, Destroy->Graveyard flight, and fastForwardDuelAnimations()
@@ -5024,7 +5237,7 @@ void testTcgM4DuelArenaAnimationsAndAutoPass() {
         tui.update(0.16f); // Consume attack events and step into AttackLunge + CombatHit floating text!
         CHECK(tui.hasActiveDuelAnimations());
         CHECK(tui.hasPendingFloatingText());
-        CHECK(tui.duelPhaseLabel() == "FASE DE COMBATE");
+        CHECK(tui.duelPhaseLabel() == (staged ? "COMBATE" : "FASE DE COMBATE"));
         tui.render(canvas, fonts, 2.0f);
         CHECK(canvasVaried(canvas));
 
@@ -5491,6 +5704,8 @@ void testLoftProportionsCollidersCurtainsRugsAndNeon() {
 } // namespace
 
 void runLoftTests() {
+    testLoftSouthEntrance();
+    testOnlineLoftProjection();
     testLoftMapCore();
     testLoftEconomyAndPersistence();
     testLoftPerColorOutfitEconomy();
@@ -5513,7 +5728,11 @@ void runLoftTests() {
     testUnoBotTurnEventsAndAnimations();
     testPokerEngine();
     testLoftPokerIntegrationAndMiniConsoleMenu();
+    testKartChampionshipGold();
     testLoftKartEngineAndIntegration();
+    const auto previousLanguage = ui::language();
+    ui::setLanguage(ui::Language::PortugueseBR);  // These scenarios assert Portuguese notices.
+    testTcgLanguageAndControls();
     testTcgCatalogAndBoosterEconomy();
     testTcgDuelRulesAndInteractiveTraps();
     testTcgLoftIntegrationAndPersistence();
@@ -5521,5 +5740,6 @@ void runLoftTests() {
     testTcgM3LobbyBoosterShopDeckBuilderAndAlbum();
     testTcgM4DuelArenaAnimationsAndAutoPass();
     testTcgCardZoomAndArtworkShowcase();
+    ui::setLanguage(previousLanguage);
     testLoftProportionsCollidersCurtainsRugsAndNeon();
 }

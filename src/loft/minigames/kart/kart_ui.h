@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -27,7 +28,7 @@ class KartUi {
 public:
     KartUi() = default;
 
-    // Default Loft entry: opens PSBox Kart Title / Main Menu with live animated track & showcase kart
+    // Default Loft entry: opens PSBox Kart Title / Main Menu with a live CPU race
     void openMainMenu(const AvatarConfig& playerAvatar,
                       const std::string& playerName,
                       uint32_t seed = 0x4B415254u,
@@ -44,6 +45,10 @@ public:
                       float introSeconds = 3.6f);
 
     void startChampionship(float introSeconds = 3.6f);
+    std::function<uint32_t(KartDifficulty)> beginVerifiedCup;
+    void setOnlineRewards(bool enabled) { onlineRewards_ = enabled; }
+    void setVerifiedReward(int reward) { verifiedReward_ = reward; }
+    std::string serializedReplay() const;
     void setDifficulty(KartDifficulty d) { selectedDifficulty_ = d; }
     KartDifficulty difficulty() const { return selectedDifficulty_; }
     bool retroShaderEnabled() const { return playerKartStyle_.retroShader; }
@@ -72,6 +77,22 @@ public:
     const KartEngine& engine() const { return engine_; }
 
 private:
+    struct ReplayRun {
+        int micros;
+        int steering;
+        unsigned flags;
+        unsigned repeats;
+    };
+    void recordReplay(int micros, int steering = 0, unsigned flags = 0);
+    bool advanceCupRace();
+    bool recordingCup_ = false;
+    bool onlineRewards_ = false;
+    int verifiedReward_ = 0;
+    std::vector<ReplayRun> replayRuns_;
+
+    void startMenuRace();
+    void updateSkidMarks(float dt);
+    void rebuildMenuGaragePreview();
     void rebuildAllKartCaches();
     void rebuildKartCacheForRacer(int racerIndex);
     void applyDraftStyleChange();
@@ -80,6 +101,9 @@ private:
                                float camX, float camY, float camTheta,
                                float camHeight, float focalLen,
                                float nowSeconds) const;
+    void renderRaceWorld(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect box, float nowSeconds,
+                         float camX, float camY, float camTheta, float camH, float focal) const;
+    void renderMenuRace(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect box, float nowSeconds) const;
     void renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect box, float nowSeconds) const;
     void renderRaceStandingsScene(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect box, float nowSeconds) const;
     void renderPodiumScene(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect box, float nowSeconds) const;
@@ -103,7 +127,7 @@ private:
     KartDifficulty selectedDifficulty_ = KartDifficulty::Cc100;
     std::string menuNotice_;
     float menuNoticeTimer_ = 0.0f;
-    float menuAnimSec_ = 0.0f;
+    uint32_t menuRaceSerial_ = 0;
 
     int pauseFocusBtn_ = 0;      // 0=Continuar, 1=Personalizar Kart, 2=Reiniciar, 3=Menu Inicial, 4=Sair ao Loft
     int standingsFocusBtn_ = 0;  // 0=Proxima Corrida/Cerimonia Podio, 1=Garagem, 2=Menu Inicial
@@ -127,6 +151,7 @@ private:
     // 0..7 = N, NE, E, SE, S, SW, W, NW
     // 8 = N_L1 (-9 deg mild steer), 9 = N_R1 (+9 deg), 10 = NNW (-22 deg turn), 11 = NNE (+22 deg turn)
     std::array<std::array<ui::Image, 12>, kMaxRacers> cachedKartDirs_{};
+    std::array<ui::Image, 12> menuGarageDirs_{};
     std::array<ui::Image, 12> cachedKartShadows_{};
     std::array<ui::Image, kMaxRacers> cachedStandingAvatars_{}; // Full standing chibi for visual Podium!
     std::array<ui::Image, kMaxRacers> cachedKartEmptySE_{};     // Empty parked kart for Podium stage!

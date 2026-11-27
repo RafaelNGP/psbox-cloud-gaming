@@ -603,6 +603,29 @@ int desktopSelftest(const std::string& dir) {
             check(screenshot(dir, "8m-loft-tcg-menu.png", shot) && varied(shot),
                   "Loft PSBox TCG Home Lobby & Carousel (8m-loft-tcg-menu.png)");
 
+            if (ui.loftScreen()->tcgUi().lobbyCarouselSlide() == 0)
+                sendNav([](ui::NavInput& n) { n.r1 = true; });
+            ui.loftScreen()->tcgUi().update(0.5f);
+            ui.render(canvas, loftT += 50);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8m-support.png", shot), "Loft Ko-fi support banner");
+            sendNav([](ui::NavInput& n) { n.up = true; });
+            ui::NavInput chooseSupport{};
+            chooseSupport.accept = true;
+            const auto supportEvent = ui.handle(chooseSupport);
+            check(supportEvent.action == ui::Action::None &&
+                      ui.loftScreen()->tcgUi().supportAmountMinor() == 100,
+                  "Support banner opens the amount selector at R$ 1 without a checkout");
+            auto consoleCaps = caps;
+            consoleCaps.console = true;
+            consoleCaps.openUrl = false;
+            ui.setCaps(consoleCaps);
+            check(ui.handle(chooseSupport).action != ui::Action::OpenUrl, "Console support stays in Loft");
+            ui.render(canvas, loftT += 50);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8m-support-selector.png", shot), "Support amount selector preview");
+            sendNav([](ui::NavInput& n) { n.back = true; });
+            ui.setCaps(caps);
             // Booster Shop Idle (3 columns) -> buy 1 pack (50 Gold) -> PackOpen anim -> Unrevealed CardReveal -> Revealed
             ui.loftScreen()->tcgUi().openBoosterShopScreen();
             check(!ui.loftScreen()->tcgUi().isRevelarTodasVisible(),
@@ -768,8 +791,27 @@ int desktopSelftest(const std::string& dir) {
                 check(screenshot(dir, "8p-loft-tcg-duel.png", shot) && varied(shot),
                       "Loft PSBox TCG Duel Arena (8p-loft-tcg-duel.png)");
 
+#if defined(__linux__) && !defined(__ANDROID__)
+                sendNav([](ui::NavInput& n) { n.up = true; });
+                ui.loftScreen()->tcgUi().fastForwardDuelAnimations();
+                ui.render(canvas, loftT += 50);
+                drawCanvas(canvas);
+                check(ui.loftScreen()->tcgUi().isDuelBrowsingBoard() &&
+                          screenshot(dir, "8p-board-focus.png", shot),
+                      "Expanded TCG board in combat focus");
+                sendNav([](ui::NavInput& n) { n.square = true; });
+                ui.render(canvas, loftT += 50);
+                drawCanvas(canvas);
+                check(screenshot(dir, "8p-history.png", shot), "Duel history over opponent deck");
+                sendNav([](ui::NavInput& n) { n.square = true; });
+                sendNav([](ui::NavInput& n) { n.viewPressed = true; });
+#endif
                 // Verify live AppUi::onMouseMove -> LoftScreen -> TcgUi hover inspection over enemy Glacius!
+#if defined(__linux__) && !defined(__ANDROID__)
+                ui.onMouseMove(620.0f, 292.0f);
+#else
                 ui.onMouseMove(420.0f, 213.0f);
+#endif
                 loftT += 50;
                 ui.render(canvas, loftT);
                 drawCanvas(canvas);
@@ -781,6 +823,17 @@ int desktopSelftest(const std::string& dir) {
                 check(ui.loftScreen()->tcgUi().isCardZoomOpen() &&
                           !ui.loftScreen()->tcgUi().isCardZoomFullScreenArt(),
                       "Duel Arena R3 opens 80% zoom on hovered Full-Art creature");
+                ui.render(canvas, loftT += 50);
+                drawCanvas(canvas);
+                check(screenshot(dir, "8p-inspector.png", shot), "Duel card inspector");
+#if defined(__linux__) && !defined(__ANDROID__)
+                sendNav([](ui::NavInput& n) { n.accept = true; });
+                sendNav([](ui::NavInput& n) { n.triangle = true; });
+                check(ui.loftScreen()->tcgUi().isCardZoomOpen() && !ui.loftScreen()->tcgUi().isCardZoomFullScreenArt(),
+                      "Duel inspection keeps the complete card visible");
+                sendNav([](ui::NavInput& n) { n.r3 = true; });
+                check(!ui.loftScreen()->tcgUi().isCardZoomOpen(), "R3 closes duel inspection");
+#else
                 sendNav([](ui::NavInput& n) { n.r3 = true; });
                 check(ui.loftScreen()->tcgUi().isCardZoomFullScreenArt(),
                       "Duel Arena second R3 opens 100% uncut vertical Full-Art showcase");
@@ -793,6 +846,7 @@ int desktopSelftest(const std::string& dir) {
                 check(!ui.loftScreen()->tcgUi().isCardZoomOpen(),
                       "Back closes Duel Arena Fullscreen Art zoom cleanly");
 
+#endif
                 ui.onMouseMove(10.0f, 10.0f);
 
                 // M4 Duel Animation Capture 1: Turn/Phase Banner + DrawCard flight from Deck -> Floating Hand
@@ -862,6 +916,10 @@ int desktopSelftest(const std::string& dir) {
                 ui.loftScreen()->tcgUi().fastForwardDuelAnimations();
                 sendNav([](ui::NavInput& n) { n.down = true; }); // Back to BrowseHand
 
+#if defined(__linux__) && !defined(__ANDROID__)
+                ui.loftScreen()->tcgUi().update(0.01f);
+                check(eng.stage() == loft::tcg::TurnStage::Final, "Exhausted attackers automatically advance to final phase");
+#endif
                 // Capture Energy Choice Modal with AI-painted Energia Sombria (Attach to Creature vs Free Field Reserve)
                 eng.playerMut(0).energyPlaysUsedThisTurn = 0;
                 eng.playerMut(0).hand.insert(eng.playerMut(0).hand.begin(),
@@ -886,6 +944,19 @@ int desktopSelftest(const std::string& dir) {
 
                 // Trigger non-automatic Multi-Trap Activation prompt (2 simultaneous eligible traps!)
                 check(eng.endTurn(0), "Loft TCG ends player turn");
+#if defined(__linux__) && !defined(__ANDROID__)
+                const auto secondTrap = eng.player(0).traps[1];
+                eng.playerMut(0).traps[1].reset();
+                check(eng.declareAttack(1, 0, 0) && eng.pendingTrapPrompt().eligibleTrapSlots.size() == 1,
+                      "Single eligible trap opens the activation window");
+                ui.render(canvas, loftT += 100);
+                drawCanvas(canvas);
+                check(screenshot(dir, "8q-single-trap.png", shot) && varied(shot), "Single trap with effect and choices");
+                check(eng.respondToTrapPrompt(false), "Keep the single trap");
+                eng.playerMut(0).creatures[0] = p0;
+                eng.playerMut(1).creatures[0] = e0;
+                eng.playerMut(0).traps[1] = secondTrap;
+#endif
                 check(eng.declareAttack(1, 0, 0), "AI declares attack triggering Human Multi-Trap prompt");
                 check(eng.hasPendingTrapPrompt() && eng.pendingTrapPrompt().eligibleTrapSlots.size() == 2,
                       "Interactive Optional Multi-Trap prompt is active with 2 choices");
@@ -904,6 +975,9 @@ int desktopSelftest(const std::string& dir) {
                 check(eng.declareAttack(1, 0, 1), "AI declares 2nd attack triggering 3-Trap prompt");
                 check(eng.hasPendingTrapPrompt() && eng.pendingTrapPrompt().eligibleTrapSlots.size() == 3,
                       "Interactive Optional 3-Trap prompt is active with 3 choices");
+#if defined(__linux__) && !defined(__ANDROID__)
+                sendNav([](ui::NavInput& n) { n.down = true; });
+#endif
                 loftT += 100;
                 ui.render(canvas, loftT);
                 drawCanvas(canvas);
@@ -918,6 +992,14 @@ int desktopSelftest(const std::string& dir) {
                 drawCanvas(canvas);
                 check(screenshot(dir, "8q2-loft-tcg-result.png", shot) && varied(shot),
                       "Loft PSBox TCG Victory Result Overlay (8q2-loft-tcg-result.png)");
+#if defined(__linux__) && !defined(__ANDROID__)
+                if (ui.loftScreen()->tcgUi().startDuelNow(loft::tcg::TcgAiTier::Knight, 0xC014u)) {
+                    eng.concede(0);
+                    ui.render(canvas, loftT += 100);
+                    drawCanvas(canvas);
+                    check(eng.winner() == 1 && screenshot(dir, "8q4-loft-tcg-defeat.png", shot), "Loft TCG defeat dialog");
+                } else check(false, "Start duel for defeat dialog");
+#endif
             }
         }
         // Return to Loft Explore standing right beside relocated Mesa de TCG (21,5) for room layout check!

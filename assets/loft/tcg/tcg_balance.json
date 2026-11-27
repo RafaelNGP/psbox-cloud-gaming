@@ -5,7 +5,11 @@
   "boosterPriceGold": 50,
   "cardsPerPack": 5,
   "guaranteedEnergySlots": 1,
-  "winGoldReward": 5,
+  "winGoldRewardByTier": {
+    "apprentice": 2,
+    "knight": 5,
+    "archmage": 10
+  },
   "rarityProbabilities": {
     "common": 75.0,
     "uncommon": 18.0,

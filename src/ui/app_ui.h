@@ -9,6 +9,7 @@
 #pragma once
 
 #include <cstddef>
+#include "util/json.h"
 #include "app/settings.h"
 #include "ui/canvas.h"
 #include "ui/font.h"
@@ -107,6 +108,7 @@ struct NavInput {
     bool l1 = false, l1Held = false, r1 = false, r1Held = false, driftHeld = false;
     bool square = false, squareHeld = false, triangle = false, r3 = false, l3 = false;
     bool l2 = false, r2 = false;  // pressed (triggers past halfway)
+    bool viewPressed = false;
     bool touchpad = false;  // held right now (sign out needs a 5 s hold)
     float stickX = 0, stickY = 0;  // the left stick, -1..1 (the colour picker)
     // For the Settings testers: the D-pad alone (with repeat), the sticks
@@ -321,7 +323,8 @@ public:
     void showSplash(const std::string& status);
     void showSignIn(const std::string& code, const std::string& url);
     // The signed-in account, top right; `gamerscore` (digits) under the name.
-    void setProfile(const std::string& gamertag, const std::string& gamerpicUrl, const std::string& gamerscore = {});
+    void setProfile(const std::string& gamertag, const std::string& gamerpicUrl, const std::string& gamerscore = {},
+                    const std::string& xuid = {});
     // The account's Game Pass plan under the name ("Ultimate", "Premium",
     // "Essential"...; "GamePass" for a member whose plan isn't known); empty
     // for none (nothing shown).
@@ -504,6 +507,7 @@ public:
     bool isLoftExploreMode() const;
     bool isLoftInventoryMode() const;
     bool isLoftKartMode() const;
+    bool isLoftTcgMode(bool duelOnly = false) const;
 
     static bool isActiveUsageScreen(Screen s);
     int stepActiveUsage(uint64_t nowMs, bool hasFocus = true, bool suspended = false, uint64_t restThresholdMs = 5000);
@@ -514,6 +518,8 @@ public:
     void setLoftProfilePath(const std::string& profilePath);
     std::string loftProfilePath() const;
     int activeUsageTotalSeconds() const;
+    using LoftWriter = std::function<json::Value(json::Value)>;
+    void setOnlineLoftSnapshot(json::Value snapshot, LoftWriter writer = {});
     int activeUsageGold() const;
     // Autoplay tests: a tab's search with these filters (`mode` and
     // `language` as their lists' index, `genre` "" for all), optionally with
@@ -674,6 +680,7 @@ private:
     void drawTouchpadTester(Canvas& c);
     void drawSignInCheck(Canvas& c, uint64_t nowMs);
     void drawNetworkTest(Canvas& c, uint64_t nowMs);
+    UiEvent takeLoftSupportEvent();
     void drawDonationModal(Canvas& c);
     void drawTrophyDisclaimerModal(Canvas& c);
     void drawRemoveTrophiesConfirmModal(Canvas& c);
@@ -704,6 +711,8 @@ private:
     bool dirty_ = true;
     std::string status_;
     std::string code_, codeUrl_;
+    std::string loftXuid_;
+    void resetLoftUsageLocked();
     std::string gamertag_, gamerpicUrl_, gamerscore_, subscription_;
     int64_t playtimeRemaining_ = -1, playtimeMax_ = -1;
     bool playtimeUnlimited_ = false;
@@ -900,13 +909,20 @@ private:
     };
     TouchTracker touchTracker_;
 
+    bool onlineLoft_ = false;
+    json::Value loftSnapshot_;
+    LoftWriter loftWriter_;
+    void bindLoftWriterLocked();
     std::unique_ptr<xc::loft::LoftScreen> loft_;
     std::string loftProfilePathOverride_;
     uint64_t activeLastTickMs_ = 0;
     uint64_t activeAccumMs_ = 0;
+    uint64_t goldEligibleAccumMs_ = 0;
     int pendingActiveSeconds_ = 0;
+    int pendingGoldEligibleSeconds_ = 0;
     std::string pendingActivityLabel_;
     int activeBasePlaySeconds_ = 0;
+    int activeBaseGoldRemainder_ = 0;
     bool activeProfileBaseLoaded_ = false;
 
     std::string resolvedLoftProfilePathLocked() const;

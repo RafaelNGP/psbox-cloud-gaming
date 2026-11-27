@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
 
 #include "loft/loft_types.h"
@@ -32,6 +33,11 @@ public:
     bool consumeExitRequest();
     bool consumePendingWinGold(int& outGold); // Returns true once when human wins match (outGold = kMinigameWinGold)
 
+    std::function<uint32_t()> beginVerifiedMatch;
+    void setOnlineRewards(bool enabled) { onlineRewards_ = enabled; }
+    void setVerifiedReward(int reward) { verifiedReward_ = reward; }
+    const std::vector<PokerAction>& replayMoves() const { return replayMoves_; }
+
     PokerEngine& engine() { return engine_; }
     const PokerEngine& engine() const { return engine_; }
 
@@ -50,12 +56,17 @@ private:
         ExitToLoft = 10
     };
 
+    void recordAction(int seat, PokerAction action);
     void syncTurnDefaults();
     void adjustRaiseTarget(int delta);
     bool executeFocusedAction();
     void rebuildAvatarCache();
 
     PokerEngine engine_;
+    std::vector<PokerAction> replayMoves_;
+    bool recording_ = false;
+    bool onlineRewards_ = false;
+    int verifiedReward_ = 0;
     std::array<AvatarConfig, 6> seatAvatars_{};
     std::array<ui::Image, 6> cachedAvatars_{};
     bool started_ = false;

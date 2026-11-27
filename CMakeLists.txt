@@ -148,6 +148,14 @@ foreach(face Regular SemiBold Bold)
     list(APPEND XC_BUILTIN_FONTS "${out}")
 endforeach()
 
+set(kart_font "${CMAKE_CURRENT_BINARY_DIR}/generated/builtin_font_Silkscreen.cpp")
+add_custom_command(
+    OUTPUT "${kart_font}"
+    COMMAND ${CMAKE_COMMAND} -DIN=${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/Silkscreen-Regular.ttf
+            -DOUT=${kart_font} -DNAME=xc_kart_font -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_file.cmake
+    DEPENDS assets/fonts/Silkscreen-Regular.ttf cmake/embed_file.cmake)
+list(APPEND XC_BUILTIN_FONTS "${kart_font}")
+
 # The icons drawn from SVG (src/ui/svg_icon.h), inside the binary as well.
 set(XC_BUILTIN_ICONS)
 foreach(icon guitar)
@@ -236,6 +244,7 @@ add_library(xcloud_ui STATIC
     src/loft/minigames/tcg/tcg_catalog.cpp
     src/loft/minigames/tcg/tcg_engine.cpp
     src/loft/minigames/tcg/tcg_card_renderer.cpp
+    src/loft/minigames/tcg/tcg_text.cpp
     src/loft/minigames/tcg/tcg_ui.cpp
     extern/qrcodegen/qrcodegen.c
 )
@@ -258,6 +267,17 @@ add_library(xcloud_appcore OBJECT
     src/app/stream_player.cpp
     src/app/stream_player_diag.cpp
 )
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(PSBOX_LOFT_ECONOMY_ORIGIN "" CACHE STRING "Trusted HTTPS origin of the PSBox Loft service")
+    if(PSBOX_LOFT_ECONOMY_ORIGIN AND NOT PSBOX_LOFT_ECONOMY_ORIGIN MATCHES "^https://[a-zA-Z0-9.-]+(:[0-9]+)?$")
+        message(FATAL_ERROR "PSBOX_LOFT_ECONOMY_ORIGIN must be an HTTPS origin")
+    endif()
+    set(PSBOX_LOFT_CA_FILE "" CACHE FILEPATH "Public PEM trust anchor for the private Loft service")
+    set(PSBOX_LOFT_CONNECT_ADDRESS "" CACHE STRING "Optional LAN address; certificate checks still use the origin hostname")
+    target_compile_definitions(xcloud_appcore PRIVATE PSBOX_LOFT_CA_FILE="${PSBOX_LOFT_CA_FILE}" PSBOX_LOFT_CONNECT_ADDRESS="${PSBOX_LOFT_CONNECT_ADDRESS}")
+    target_sources(xcloud_appcore PRIVATE src/app/loft_presence.cpp)
+    target_compile_definitions(xcloud_appcore PRIVATE PSBOX_LOFT_ECONOMY_ORIGIN="${PSBOX_LOFT_ECONOMY_ORIGIN}")
+endif()
 target_link_libraries(xcloud_appcore PUBLIC xcloud_stream xcloud_media xcloud_ui)
 if(NOT MSVC)
     # Code every platform shares: its warnings show on every build and in CI.

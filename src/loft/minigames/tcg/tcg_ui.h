@@ -3,12 +3,15 @@
 
 #pragma once
 
+#include <functional>
+
 #include <cstdint>
 #include <string>
 #include <vector>
 
 #include "loft/minigames/tcg/tcg_catalog.h"
-#include "loft/minigames/tcg/tcg_engine.h"
+#include "loft/minigames/tcg/tcg_replay.h"
+#include "util/json.h"
 #include "loft/minigames/tcg/tcg_types.h"
 #include "ui/app_ui.h"
 #include "ui/canvas.h"
@@ -40,6 +43,7 @@ public:
                                int currentGold,
                                const std::string& playerName);
 
+    void syncExternalProfile(const TcgProfile& profile) { profile_ = profile; }
     void syncExternalGold(int currentGold) { gold_ = currentGold; }
     void setP2pRoomCode(const std::string& code) { p2pRoomCode_ = code; }
 
@@ -51,6 +55,18 @@ public:
     TcgScreen screen() const { return screen_; }
     bool isQuickAlbumOnly() const { return quickAlbumOnly_; }
     bool consumeExitRequest();
+    static constexpr const char* supportUrl = "https://ko-fi.com/RafaelNGP";
+    bool consumeSupportRequest();
+    int supportAmountMinor() const { return supportAmountMinor_; }
+    void setSupportCheckoutEnabled(bool enabled, bool live = false, bool pilot = false) {
+        supportCheckoutEnabled_ = enabled;
+        supportLiveCheckout_ = live;
+        supportPilotCheckout_ = pilot;
+        if (pilot) supportAmountMinor_ = 100;
+    }
+    void showCheckoutUnavailable();
+    void showSupportLink(std::string code) { supportLinkCode_ = std::move(code); supportQr_ = true; }
+    void showSupportQr() { supportQr_ = true; }
     bool consumeProfileDirty(TcgProfile& outProfile);
     bool consumeGoldDelta(int& outDelta, std::string& outDescription);
 
@@ -67,6 +83,11 @@ public:
     TcgEngine& engine() { return engine_; }
     const TcgEngine& engine() const { return engine_; }
     const TcgProfile& profile() const { return profile_; }
+    std::function<std::vector<TcgBoosterPull>()> onlineBooster;
+    std::function<int(const TcgCardVariantKey&)> onlineSale;
+    std::function<uint32_t(TcgAiTier, const TcgDeck&)> beginVerifiedDuel;
+    std::function<int(const json::Value&)> finishVerifiedDuel;
+
     const std::vector<TcgBoosterPull>& lastBoosterPack() const { return lastPack_; }
     const std::vector<bool>& revealedBoosterCards() const { return revealedCards_; }
     bool isDuelPaused() const { return duelPaused_; }
@@ -106,6 +127,10 @@ public:
     void closeCardZoom() { zoomMode_ = CardZoomMode::Off; }
 
 private:
+    bool performDuelMove(DuelMove move, int first = -1, int second = -1);
+    json::Value duelReplay_;
+    bool recordingDuel_ = false;
+    int duelGoldAwarded_ = 0;
     enum class CardZoomMode : uint8_t {
         Off = 0,
         Card80 = 1,
@@ -154,6 +179,8 @@ private:
     };
 
     struct DuelAnimItem {
+        bool reserveDestination = false;
+        bool energyFromHand = false;
         DuelAnimKind kind = DuelAnimKind::DrawFlight;
         int playerIdx = 0;
         int srcSlot = -1;
@@ -222,6 +249,7 @@ private:
     void showNotice(const std::string& msg, float seconds = 2.8f);
     void queueGoldDelta(int delta, const std::string& desc);
     void markProfileDirty();
+    void moveCarousel(int direction);
     void activateCarouselSlide(int slideIdx);
     void triggerMainMenuAction(int actionIdx);
     std::vector<AlbumRowEntry> buildDeckOwnedEntries() const;
@@ -241,9 +269,10 @@ private:
     bool handleZoomPointer(int x, int y, bool clicked, int wheelDelta);
     void checkAndAwardDuelResult();
     void resetDuelVisualState();
-    void consumeEngineVisualEvents();
+    void consumeEngineVisualEvents(bool openingDeal = false);
     void triggerDuelBanner(const std::string& turnTitle, const std::string& phaseLabel,
                            ui::Color accent, float durationSec = 1.25f);
+    void advanceHumanPhase();
     void setDuelPhase(DuelPhase phase, bool showBanner);
     bool tryAutoPassIfNoActions();
 
@@ -253,6 +282,7 @@ private:
     void renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     void renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     void renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
+    void renderDuelInspector(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     void renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     void renderTrapPromptOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     void renderEnergyChoiceOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
@@ -282,8 +312,19 @@ private:
     // Main Menu / Lobby state (Carousel + 7 action cards + unavailable notice modal)
     // 0=Duelo IA, 1=Duelo Local, 2=Duelo Online, 3=Loja Boosters, 4=Deck Builder, 5=Album, 6=Sair
     int menuFocusIdx_ = 0;
+    std::array<float, 3> duelExpansion_{1, 0, 0};
     bool menuCarouselFocused_ = false;
+    bool supportRequested_ = false, supportQr_ = false;
+    std::string supportLinkCode_;
+    bool supportCheckoutEnabled_ = false;
+    bool supportLiveCheckout_ = false;
+    bool supportPilotCheckout_ = false;
+    bool supportAmountOpen_ = false;
+    int supportAmountMinor_ = 100;
+    int supportStepIndex_ = 0;
     int lobbyCarouselIdx_ = 0;
+    int carouselDirection_ = 1;
+    float carouselSlideRemaining_ = 0.0f;
     float lobbyCarouselTimer_ = 0.0f;
     int unavailableModalKind_ = 0; // 0=None, 1=Local, 2=Online
     TcgAiTier selectedAiTier_ = TcgAiTier::Apprentice;
@@ -335,6 +376,7 @@ private:
     int trapSelectedEligibleIdx_ = 0;
     DuelHoverKind duelHoverKind_ = DuelHoverKind::None;
     int duelHoverSlot_ = -1;
+    bool showDuelHistory_ = false;
     bool duelPaused_ = false;
     int duelPauseIdx_ = 0;         // 0=Continuar, 1=Render-se, 2=Sair ao Menu TCG
     int duelResultIdx_ = 0;        // 0=Revanche, 1=Menu TCG

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "loft/minigames/tcg/tcg_text.h"
 #include <array>
 #include <cstdint>
 #include <string>
@@ -188,12 +189,17 @@ struct TcgProfile {
 };
 
 struct TcgBalanceConfig {
-    std::string setName = "Crônicas do Reino";
+    std::string setName = tcgText("Crônicas do Reino");
     std::string setCode = "S01";
     int boosterPriceGold = 50;
     int cardsPerPack = 5;
     int guaranteedEnergySlots = 1;
-    int winGoldReward = 5;
+    // Gold per AI duel victory, indexed by TcgAiTier (Aprendiz, Cavaleiro, Arquimago).
+    std::array<int, 3> winGoldRewardByTier = {2, 5, 10};
+    int winGoldFor(TcgAiTier tier) const {
+        const int idx = static_cast<int>(tier);
+        return (idx >= 0 && idx < 3) ? winGoldRewardByTier[static_cast<size_t>(idx)] : winGoldRewardByTier[0];
+    }
     std::array<double, kRarityCount> rarityProbPct = {75.0, 18.0, 5.5, 1.35, 0.15};
     double foilChancePct = 1.5;
     double fullArtChancePct = 1.5;
@@ -242,7 +248,7 @@ struct TcgRarityVisual {
     ui::Color glow;
 };
 
-inline const TcgElementVisual& elementVisual(TcgElement e) {
+inline TcgElementVisual elementVisual(TcgElement e) {
     static constexpr std::array<TcgElementVisual, kElementCount> kVis = {{
         {"fire",   "Fogo",     "F", ui::rgba(0xf9, 0x73, 0x16), ui::rgba(0x43, 0x14, 0x07), ui::rgba(0x9a, 0x34, 0x12), ui::rgba(0xfd, 0xba, 0x74)},
         {"frost",  "Gelo",     "G", ui::rgba(0x38, 0xbd, 0xf8), ui::rgba(0x08, 0x2f, 0x49), ui::rgba(0x03, 0x69, 0xa1), ui::rgba(0xba, 0xe6, 0xfd)},
@@ -251,10 +257,12 @@ inline const TcgElementVisual& elementVisual(TcgElement e) {
         {"shadow", "Sombra",   "S", ui::rgba(0xa8, 0x55, 0xf7), ui::rgba(0x1e, 0x1b, 0x4b), ui::rgba(0x58, 0x1c, 0x87), ui::rgba(0xe9, 0xd5, 0xff)},
     }};
     const size_t idx = static_cast<size_t>(e);
-    return kVis[idx < kVis.size() ? idx : 0];
+    auto visual = kVis[idx < kVis.size() ? idx : 0];
+    visual.name = tcgText(visual.name);
+    return visual;
 }
 
-inline const TcgRarityVisual& rarityVisual(TcgRarity r) {
+inline TcgRarityVisual rarityVisual(TcgRarity r) {
     static constexpr std::array<TcgRarityVisual, kRarityCount> kVis = {{
         {"common",    "Comum",    ui::rgba(0x64, 0x74, 0x8b), ui::rgba(0x33, 0x41, 0x55), ui::rgba(0xe2, 0xe8, 0xf0), ui::rgba(0x64, 0x74, 0x8b, 0x48)},
         {"uncommon",  "Incomum",  ui::rgba(0x10, 0xb9, 0x81), ui::rgba(0x06, 0x5f, 0x46), ui::rgba(0xa7, 0xf3, 0xd0), ui::rgba(0x10, 0xb9, 0x81, 0x58)},
@@ -263,37 +271,39 @@ inline const TcgRarityVisual& rarityVisual(TcgRarity r) {
         {"legendary", "Lendária", ui::rgba(0xfa, 0xcc, 0x15), ui::rgba(0x85, 0x4d, 0x0e), ui::rgba(0xfe, 0xf0, 0x8a), ui::rgba(0xfa, 0xcc, 0x15, 0x9e)},
     }};
     const size_t idx = static_cast<size_t>(r);
-    return kVis[idx < kVis.size() ? idx : 0];
+    auto visual = kVis[idx < kVis.size() ? idx : 0];
+    visual.name = tcgText(visual.name);
+    return visual;
 }
 
 inline const char* cardKindLabel(TcgCardKind k) {
     switch (k) {
-        case TcgCardKind::Creature:  return "Criatura";
-        case TcgCardKind::Spell:     return "Magia";
-        case TcgCardKind::Equipment: return "Equipamento";
-        case TcgCardKind::Field:     return "Campo";
-        case TcgCardKind::Trap:      return "Armadilha";
-        case TcgCardKind::Energy:    return "Energia Básica";
+        case TcgCardKind::Creature:  return tcgText("Criatura");
+        case TcgCardKind::Spell:     return tcgText("Magia");
+        case TcgCardKind::Equipment: return tcgText("Equipamento");
+        case TcgCardKind::Field:     return tcgText("Campo");
+        case TcgCardKind::Trap:      return tcgText("Armadilha");
+        case TcgCardKind::Energy:    return tcgText("Energia Básica");
     }
-    return "Carta";
+    return tcgText("Carta");
 }
 
 inline const char* aiTierLabel(TcgAiTier t) {
     switch (t) {
-        case TcgAiTier::Apprentice: return "Aprendiz";
-        case TcgAiTier::Knight:     return "Cavaleiro";
-        case TcgAiTier::Archmage:   return "Arquimago";
+        case TcgAiTier::Apprentice: return tcgText("Aprendiz");
+        case TcgAiTier::Knight:     return tcgText("Cavaleiro");
+        case TcgAiTier::Archmage:   return tcgText("Arquimago");
     }
-    return "Aprendiz";
+    return tcgText("Aprendiz");
 }
 
 inline const char* aiTierFullName(TcgAiTier t) {
     switch (t) {
-        case TcgAiTier::Apprentice: return "Aprendiz da Taverna";
-        case TcgAiTier::Knight:     return "Cavaleiro Real";
-        case TcgAiTier::Archmage:   return "Arquimago Lendário";
+        case TcgAiTier::Apprentice: return tcgText("Aprendiz da Taverna");
+        case TcgAiTier::Knight:     return tcgText("Cavaleiro Real");
+        case TcgAiTier::Archmage:   return tcgText("Arquimago Lendário");
     }
-    return "Aprendiz da Taverna";
+    return tcgText("Aprendiz da Taverna");
 }
 
 } // namespace xc::loft::tcg

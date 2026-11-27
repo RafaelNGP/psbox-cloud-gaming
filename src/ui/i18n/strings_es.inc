@@ -594,4 +594,37 @@ constexpr Column kSpanish = {
     "Grande (115%)",                                                                  // UiScaleLarge
     "Muy Grande (130%)",                                                              // UiScaleExtraLarge
     "Aumenta el tamaño de los textos, menús y filas para facilitar la lectura en televisores, portátiles y móviles.", // SettingDescUiScale
+    "SET #01 • LANZAMIENTO", // TcgLaunch
+    "Crónicas del Reino", // TcgChronicles
+    "100 cartas coleccionables de Fuego, Hielo, Naturaleza, Luz y Sombra, con 10 ilustraciones panorámicas exclusivas.", // TcgSetDescription
+    "Ir a la tienda de sobres", // TcgGoShop
+    "Duelo contra IA", // TcgAI
+    "Duelo local", // TcgLocal
+    "Duelo en línea", // TcgOnline
+    "Tienda de sobres", // TcgBoosters
+    "Editor de mazos", // TcgBuilder
+    "Álbum", // TcgAlbum
+    "Aprendiz", // TcgApprentice
+    "Caballero", // TcgKnight
+    "Archimago", // TcgArchmage
+    "Dificultad IA", // TcgDifficulty
+    "No disponible", // TcgUnavailable
+    "[Flechas] Navegar   •   [X / Enter] Confirmar", // TcgNav
+    "[O / Esc] Salir del Loft", // TcgExit
+    "Tu colección", // TcgCollection
+    "Probabilidades", // TcgOdds
+    "Fuego", // TcgFire
+    "Hielo", // TcgFrost
+    "Naturaleza", // TcgNature
+    "Luz", // TcgLight
+    "Sombra", // TcgShadow
+    "Común", // TcgCommon
+    "Poco común", // TcgUncommon
+    "Rara", // TcgRare
+    "Épica", // TcgEpic
+    "Legendaria", // TcgLegendary
+    "Sobres abiertos: %s", // TcgOpened
+    "Abrir 1 sobre · %s cartas · %s Gold", // TcgBuyPack
+    "¡Dona en Ko-fi para apoyar el desarrollo de PSBox Cloud Gaming y recibe PSBox Gold como agradecimiento!", // TcgSupportGold
+    "Apoyar en Ko-fi",
 };

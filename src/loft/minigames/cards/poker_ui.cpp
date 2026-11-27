@@ -301,7 +301,11 @@ void drawActionButton(ui::Canvas& c, const ui::Fonts& fonts, ui::Rect r,
 void PokerUi::startNewMatch(const AvatarConfig& humanAvatar,
                             const std::string& humanName,
                             uint32_t seed) {
-    engine_.reseed(seed);
+    const uint32_t serverSeed = beginVerifiedMatch ? beginVerifiedMatch() : 0;
+    recording_ = serverSeed != 0;
+    replayMoves_.clear();
+    verifiedReward_ = 0;
+    engine_.reseed(recording_ ? serverSeed : seed);
     engine_.startNewMatch(4, 1000, 10, 20, humanName, &humanAvatar);
     started_ = true;
     exitRequested_ = false;
@@ -311,6 +315,12 @@ void PokerUi::startNewMatch(const AvatarConfig& humanAvatar,
     lastSyncedStreet_ = PokerStreet::MatchOver;
     rebuildAvatarCache();
     syncTurnDefaults();
+}
+
+void PokerUi::recordAction(int seat, PokerAction action) {
+    if (engine_.submitAction(seat, action) && recording_) {
+        replayMoves_.push_back(action);
+    }
 }
 
 void PokerUi::rebuildAvatarCache() {
@@ -378,7 +388,9 @@ bool PokerUi::executeFocusedAction() {
                                       (++rematchCounter_ * 0x9E3779B9u);
             startNewMatch(av, name, nextSeed);
         } else {
-            engine_.startNextHand();
+            if (engine_.startNextHand() && recording_) {
+                replayMoves_.push_back({PokerActionType::NextHand, 0});
+            }
             botThinkTimer_ = 0.0f;
             syncTurnDefaults();
         }
@@ -396,7 +408,7 @@ bool PokerUi::executeFocusedAction() {
     switch (target) {
         case FocusTarget::Fold:
             if (la.canFold) {
-                engine_.submitAction(seat, PokerAction{PokerActionType::Fold, 0});
+                recordAction(seat, PokerAction{PokerActionType::Fold, 0});
                 syncTurnDefaults();
                 return true;
             }
@@ -404,12 +416,12 @@ bool PokerUi::executeFocusedAction() {
 
         case FocusTarget::CheckCall:
             if (la.canCheck) {
-                engine_.submitAction(seat, PokerAction{PokerActionType::Check, 0});
+                recordAction(seat, PokerAction{PokerActionType::Check, 0});
                 syncTurnDefaults();
                 return true;
             }
             if (la.canCall) {
-                engine_.submitAction(seat, PokerAction{PokerActionType::Call, 0});
+                recordAction(seat, PokerAction{PokerActionType::Call, 0});
                 syncTurnDefaults();
                 return true;
             }
@@ -418,18 +430,18 @@ bool PokerUi::executeFocusedAction() {
         case FocusTarget::BetRaise:
             if (la.canBet) {
                 const int amt = std::clamp(raiseTarget_, la.minBetOrRaiseTo, la.maxBetOrRaiseTo);
-                engine_.submitAction(seat, PokerAction{PokerActionType::Bet, amt});
+                recordAction(seat, PokerAction{PokerActionType::Bet, amt});
                 syncTurnDefaults();
                 return true;
             }
             if (la.canRaise) {
                 const int amt = std::clamp(raiseTarget_, la.minBetOrRaiseTo, la.maxBetOrRaiseTo);
-                engine_.submitAction(seat, PokerAction{PokerActionType::Raise, amt});
+                recordAction(seat, PokerAction{PokerActionType::Raise, amt});
                 syncTurnDefaults();
                 return true;
             }
             if (la.canAllIn && !la.canBet && !la.canRaise) {
-                engine_.submitAction(seat, PokerAction{PokerActionType::AllIn, 0});
+                recordAction(seat, PokerAction{PokerActionType::AllIn, 0});
                 syncTurnDefaults();
                 return true;
             }
@@ -471,7 +483,7 @@ bool PokerUi::executeFocusedAction() {
             if (la.canBet || la.canRaise) {
                 raiseTarget_ = la.maxBetOrRaiseTo;
             } else if (la.canAllIn) {
-                engine_.submitAction(seat, PokerAction{PokerActionType::AllIn, 0});
+                recordAction(seat, PokerAction{PokerActionType::AllIn, 0});
                 syncTurnDefaults();
             }
             return true;
@@ -546,9 +558,9 @@ void PokerUi::handleInput(const ui::NavInput& nav) {
 
     if (nav.square) {
         if (la.canCheck) {
-            engine_.submitAction(seat, PokerAction{PokerActionType::Check, 0});
+            recordAction(seat, PokerAction{PokerActionType::Check, 0});
         } else if (la.canCall) {
-            engine_.submitAction(seat, PokerAction{PokerActionType::Call, 0});
+            recordAction(seat, PokerAction{PokerActionType::Call, 0});
         }
         syncTurnDefaults();
         return;
@@ -803,7 +815,12 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
     std::string tableBanner;
     ui::Color tableBannerCol = kTextSecondary;
     if (engine_.isHandOver()) {
-        tableBanner = engine_.statusMessage();
+        if (onlineRewards_ && engine_.isMatchOver() && engine_.matchWinnerSeat() == 0) {
+            tableBanner = "Voce venceu a mesa de Poker!";
+            if (verifiedReward_ > 0) tableBanner += " (+" + std::to_string(verifiedReward_) + " Gold)";
+        } else {
+            tableBanner = engine_.statusMessage();
+        }
         tableBannerCol = kGold;
     } else if (!cc.empty()) {
         const int humanIdx = engine_.tableConfig().localHumanSeatIndex;

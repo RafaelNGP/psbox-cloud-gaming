@@ -114,7 +114,8 @@ enum class PokerActionType : uint8_t {
     Call = 2,
     Bet = 3,
     Raise = 4,
-    AllIn = 5
+    AllIn = 5,
+    NextHand = 6
 };
 
 struct PokerAction {

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
 
-#include "loft/minigames/tcg/tcg_engine.h"
+#include "loft/minigames/tcg/tcg_text.h"
+#include "loft/minigames/tcg/tcg_replay.h"
 
 #include <algorithm>
 #include <cmath>
@@ -64,13 +65,15 @@ bool TcgEngine::startDuel(const TcgCatalog& catalog,
     hasPendingSpell_ = false;
     gameOver_ = false;
     winner_ = -1;
+    stagedTurns_ = false;
+    stage_ = TurnStage::Main;
     activePlayer_ = 0;
     turnNumber_ = 1;
 
     auto initPlayer = [&](int idx, const TcgDeck& srcDeck, const std::string& pname) {
         TcgPlayerState& p = players_[static_cast<size_t>(idx)];
         p = TcgPlayerState{};
-        p.name = pname.empty() ? (idx == 0 ? "Jogador" : aiTierFullName(aiTier)) : pname;
+        p.name = pname.empty() ? (idx == 0 ? tcgText("Jogador") : aiTierFullName(aiTier)) : pname;
         p.hp = bal_.startingPlayerHp;
         p.maxHp = bal_.maxPlayerHp;
         p.deck.reserve(srcDeck.cards.size());
@@ -88,7 +91,7 @@ bool TcgEngine::startDuel(const TcgCatalog& catalog,
     initPlayer(1, aiDeck, aiTierFullName(aiTier));
 
     active_ = true;
-    pushLog("Duelo iniciado contra " + players_[1].name + "! Sua vez (Turno 1).", 0, true);
+    pushLog(tcgText("Duelo iniciado contra ") + players_[1].name + tcgText("! Sua vez (Turno 1)."), 0, true);
     TcgVisualEvent turnEv;
     turnEv.kind = TcgVisualEventKind::TurnStarted;
     turnEv.playerIdx = activePlayer_;
@@ -113,7 +116,7 @@ bool TcgEngine::drawCard(int playerIdx, bool allowDeckOut) {
                 dmgEv.amount = prevHp;
                 pushVisualEvent(dmgEv);
             }
-            pushLog(p.name + " ficou sem cartas no deck!", playerIdx, true);
+            pushLog(p.name + tcgText(" ficou sem cartas no deck!"), playerIdx, true);
             checkGameOver();
         }
         return false;
@@ -187,8 +190,16 @@ bool TcgEngine::canAffordCard(int playerIdx, const TcgCardDef& def) const {
            readyFreeEnergyCount(playerIdx) >= total;
 }
 
+void TcgEngine::advanceStage() {
+    if (!stagedTurns_) return;
+    if (stage_ == TurnStage::Main) {
+        stage_ = hasReadyAttacker() ? TurnStage::Combat : TurnStage::Final;
+    }
+    else if (stage_ == TurnStage::Combat) stage_ = TurnStage::Final;
+}
+
 bool TcgEngine::canPlayEnergyThisTurn(int playerIdx) const {
-    return players_[static_cast<size_t>(playerIdx)].energyPlaysUsedThisTurn < bal_.energyPlaysPerTurn;
+    return (!stagedTurns_ || stage_ != TurnStage::Combat) && players_[static_cast<size_t>(playerIdx)].energyPlaysUsedThisTurn < bal_.energyPlaysPerTurn;
 }
 
 bool TcgEngine::payFreeEnergy(int playerIdx, const TcgCardDef& def) {
@@ -456,14 +467,14 @@ bool TcgEngine::canEquipOnCreature(int playerIdx, int handIdx, int creatureSlot,
     const auto& p = players_[static_cast<size_t>(playerIdx)];
     if (handIdx < 0 || handIdx >= static_cast<int>(p.hand.size())) return false;
     if (creatureSlot < 0 || creatureSlot >= 4 || !p.creatures[static_cast<size_t>(creatureSlot)].has_value()) {
-        if (outReason) *outReason = "Selecione uma criatura aliada.";
+        if (outReason) *outReason = tcgText("Selecione uma criatura aliada.");
         return false;
     }
     const TcgCardDef* def = catalog_->findCard(p.hand[static_cast<size_t>(handIdx)].cardId);
     if (!def || def->kind != TcgCardKind::Equipment) return false;
     const auto& cr = *p.creatures[static_cast<size_t>(creatureSlot)];
     if (static_cast<int>(cr.equipments.size()) >= bal_.maxEquipPerCreature) {
-        if (outReason) *outReason = "Esta criatura já possui 2 Equipamentos.";
+        if (outReason) *outReason = tcgText("Esta criatura já possui 2 Equipamentos.");
         return false;
     }
     if (def->equipSlot != TcgEquipSlot::None) {
@@ -472,8 +483,8 @@ bool TcgEngine::canEquipOnCreature(int playerIdx, int handIdx, int creatureSlot,
             if (edef && edef->equipSlot == def->equipSlot) {
                 if (outReason) {
                     *outReason = (def->equipSlot == TcgEquipSlot::Weapon)
-                                     ? "Esta criatura já empunha uma Arma."
-                                     : "Esta criatura já usa uma Armadura/Acessório.";
+                                     ? tcgText("Esta criatura já empunha uma Arma.")
+                                     : tcgText("Esta criatura já usa uma Armadura/Acessório.");
                 }
                 return false;
             }
@@ -483,6 +494,10 @@ bool TcgEngine::canEquipOnCreature(int playerIdx, int handIdx, int creatureSlot,
 }
 
 bool TcgEngine::canPlayCardFromHand(int playerIdx, int handIdx, std::string* outReason) const {
+    if (stagedTurns_ && stage_ == TurnStage::Combat) {
+        if (outReason) *outReason = tcgText("Não é possível baixar cartas durante o combate.");
+        return false;
+    }
     if (!active_ || gameOver_ || trapPrompt_.active || activePlayer_ != playerIdx) return false;
     const auto& p = players_[static_cast<size_t>(playerIdx)];
     if (handIdx < 0 || handIdx >= static_cast<int>(p.hand.size())) return false;
@@ -491,25 +506,25 @@ bool TcgEngine::canPlayCardFromHand(int playerIdx, int handIdx, std::string* out
 
     if (def->kind == TcgCardKind::Energy) {
         if (!canPlayEnergyThisTurn(playerIdx)) {
-            if (outReason) *outReason = "Limite de 1 Energia por turno atingido.";
+            if (outReason) *outReason = tcgText("Limite de 1 Energia por turno atingido.");
             return false;
         }
         return true;
     }
     if (!canAffordCard(playerIdx, *def)) {
-        if (outReason) *outReason = "Energia livre insuficiente (cheque elemento + custo).";
+        if (outReason) *outReason = tcgText("Energia livre insuficiente (cheque elemento + custo).");
         return false;
     }
     switch (def->kind) {
         case TcgCardKind::Creature:
             if (findFirstEmptyCreatureSlot(playerIdx) < 0) {
-                if (outReason) *outReason = "Campo de criaturas cheio (4/4).";
+                if (outReason) *outReason = tcgText("Campo de criaturas cheio (4/4).");
                 return false;
             }
             return true;
         case TcgCardKind::Trap:
             if (findFirstEmptyTrapSlot(playerIdx) < 0) {
-                if (outReason) *outReason = "Espaços de armadilhas cheios (3/3).";
+                if (outReason) *outReason = tcgText("Espaços de armadilhas cheios (3/3).");
                 return false;
             }
             return true;
@@ -517,7 +532,7 @@ bool TcgEngine::canPlayCardFromHand(int playerIdx, int handIdx, std::string* out
             for (int s = 0; s < 4; ++s) {
                 if (canEquipOnCreature(playerIdx, handIdx, s)) return true;
             }
-            if (outReason) *outReason = "Nenhuma criatura aliada disponível para equipar.";
+            if (outReason) *outReason = tcgText("Nenhuma criatura aliada disponível para equipar.");
             return false;
         }
         case TcgCardKind::Field:
@@ -528,7 +543,7 @@ bool TcgEngine::canPlayCardFromHand(int playerIdx, int handIdx, std::string* out
                 case TcgEffectId::SpellFreezeEnemy:
                 case TcgEffectId::SpellDamageAllEnemies:
                     if (!hasAnyEnemyCreature(playerIdx)) {
-                        if (outReason) *outReason = "Não há criaturas inimigas em campo.";
+                        if (outReason) *outReason = tcgText("Não há criaturas inimigas em campo.");
                         return false;
                     }
                     return true;
@@ -537,13 +552,13 @@ bool TcgEngine::canPlayCardFromHand(int playerIdx, int handIdx, std::string* out
                     for (const auto& c : opp.creatures) {
                         if (c.has_value() && c->currentHp <= def->effectParam) return true;
                     }
-                    if (outReason) *outReason = "Nenhuma criatura inimiga com HP baixo o suficiente.";
+                    if (outReason) *outReason = tcgText("Nenhuma criatura inimiga com HP baixo o suficiente.");
                     return false;
                 }
                 case TcgEffectId::SpellHealCreature:
                 case TcgEffectId::SpellBuffCreature:
                     if (!hasAnyFriendlyCreature(playerIdx)) {
-                        if (outReason) *outReason = "Nenhuma criatura aliada em campo.";
+                        if (outReason) *outReason = tcgText("Nenhuma criatura aliada em campo.");
                         return false;
                     }
                     return true;
@@ -557,26 +572,26 @@ bool TcgEngine::canPlayCardFromHand(int playerIdx, int handIdx, std::string* out
                         }
                     }
                     if (friendlyCount == 0) {
-                        if (outReason) *outReason = "Precisa de uma criatura aliada para receber Energia.";
+                        if (outReason) *outReason = tcgText("Precisa de uma criatura aliada para receber Energia.");
                         return false;
                     }
                     const bool hasSource = !p.freeEnergies.empty() || (friendlyCount >= 2 && energizedCount > 0);
                     if (!hasSource) {
-                        if (outReason) *outReason = "Nenhuma Energia disponível no campo para mover.";
+                        if (outReason) *outReason = tcgText("Nenhuma Energia disponível no campo para mover.");
                         return false;
                     }
                     return true;
                 }
                 case TcgEffectId::SpellReviveCreature: {
                     if (findFirstEmptyCreatureSlot(playerIdx) < 0) {
-                        if (outReason) *outReason = "Campo de criaturas cheio.";
+                        if (outReason) *outReason = tcgText("Campo de criaturas cheio.");
                         return false;
                     }
                     for (const auto& g : p.graveyard) {
                         const TcgCardDef* gd = catalog_->findCard(g.cardId);
                         if (gd && gd->kind == TcgCardKind::Creature && gd->cost <= def->effectParam) return true;
                     }
-                    if (outReason) *outReason = "Nenhuma criatura elegível no cemitério.";
+                    if (outReason) *outReason = tcgText("Nenhuma criatura elegível no cemitério.");
                     return false;
                 }
                 default:
@@ -590,28 +605,38 @@ bool TcgEngine::canPlayCardFromHand(int playerIdx, int handIdx, std::string* out
 }
 
 bool TcgEngine::canCreatureAttack(int playerIdx, int slot, std::string* outReason) const {
+    if (stagedTurns_ && stage_ == TurnStage::Final) {
+        if (outReason) *outReason = tcgText("O combate já terminou.");
+        return false;
+    }
     if (!active_ || gameOver_ || trapPrompt_.active || activePlayer_ != playerIdx) return false;
     if (slot < 0 || slot >= 4) return false;
     const auto& p = players_[static_cast<size_t>(playerIdx)];
     if (!p.creatures[static_cast<size_t>(slot)].has_value()) return false;
     const auto& cr = *p.creatures[static_cast<size_t>(slot)];
     if (cr.summonedThisTurn) {
-        if (outReason) *outReason = "Recém-invocada (aguarde o próximo turno).";
+        if (outReason) *outReason = tcgText("Recém-invocada (aguarde o próximo turno).");
         return false;
     }
     if (cr.attackedThisTurn) {
-        if (outReason) *outReason = "Já atacou neste turno.";
+        if (outReason) *outReason = tcgText("Já atacou neste turno.");
         return false;
     }
     if (cr.frozenTurns > 0) {
-        if (outReason) *outReason = "Congelada neste turno.";
+        if (outReason) *outReason = tcgText("Congelada neste turno.");
         return false;
     }
     if (cr.attachedEnergies.empty()) {
-        if (outReason) *outReason = "Precisa de pelo menos 1 Energia ligada para atacar.";
+        if (outReason) *outReason = tcgText("Precisa de pelo menos 1 Energia ligada para atacar.");
         return false;
     }
     return true;
+}
+
+bool TcgEngine::hasReadyAttacker() const {
+    for (int slot = 0; slot < 4; ++slot)
+        if (canCreatureAttack(activePlayer_, slot)) return true;
+    return false;
 }
 
 bool TcgEngine::canAttackDirect(int playerIdx, int attackerSlot) const {
@@ -653,6 +678,7 @@ bool TcgEngine::playEnergyToFreeReserve(int playerIdx, int handIdx) {
 
     TcgVisualEvent ev;
     ev.kind = TcgVisualEventKind::AddFreeEnergy;
+    ev.energyFromHand = true;
     ev.playerIdx = playerIdx;
     ev.srcSlot = handIdx;
     ev.dstPlayerIdx = playerIdx;
@@ -665,7 +691,7 @@ bool TcgEngine::playEnergyToFreeReserve(int playerIdx, int handIdx) {
     ev.fullArt = inst.fullArt;
     pushVisualEvent(ev);
 
-    pushLog(p.name + " colocou " + def->name + " na Reserva Livre.", playerIdx);
+    pushLog(p.name + tcgText(" colocou ") + def->name + tcgText(" na Reserva Livre."), playerIdx);
     return true;
 }
 
@@ -691,6 +717,7 @@ bool TcgEngine::playEnergyAttachToCreature(int playerIdx, int handIdx, int creat
 
     TcgVisualEvent ev;
     ev.kind = TcgVisualEventKind::AttachEnergy;
+    ev.energyFromHand = true;
     ev.playerIdx = playerIdx;
     ev.srcSlot = handIdx;
     ev.dstPlayerIdx = playerIdx;
@@ -703,7 +730,7 @@ bool TcgEngine::playEnergyAttachToCreature(int playerIdx, int handIdx, int creat
     ev.fullArt = inst.fullArt;
     pushVisualEvent(ev);
 
-    pushLog(p.name + " ligou " + def->name + " em " + (cdef ? cdef->name : cr.card.cardId) + ".", playerIdx);
+    pushLog(p.name + tcgText(" ligou ") + def->name + tcgText(" em ") + (cdef ? cdef->name : cr.card.cardId) + ".", playerIdx);
     return true;
 }
 
@@ -733,7 +760,7 @@ void TcgEngine::applyEnterEffects(int playerIdx, int slot) {
                 hitEv.foil = opp.fieldCard->foil;
                 hitEv.fullArt = opp.fieldCard->fullArt;
                 pushVisualEvent(hitEv);
-                pushLog("Cidadela Glacial causou " + std::to_string(fdef->effectParam2) + " de dano em " + def->name + "!", 1 - playerIdx);
+                pushLog(tcgText("Cidadela Glacial causou ") + std::to_string(fdef->effectParam2) + tcgText(" de dano em ") + def->name + "!", 1 - playerIdx);
                 if (cr.currentHp <= 0) {
                     destroyCreature(playerIdx, slot, 1 - playerIdx, -1);
                     return;
@@ -765,7 +792,7 @@ void TcgEngine::applyEnterEffects(int playerIdx, int slot) {
             for (auto& ally : p.creatures) {
                 if (ally.has_value()) ally->shieldThisTurn = true;
             }
-            pushLog(def->name + ": +" + std::to_string(def->effectParam) + " PV e Escudo para aliados!", playerIdx, true);
+            pushLog(def->name + ": +" + std::to_string(def->effectParam) + tcgText(" PV e Escudo para aliados!"), playerIdx, true);
             break;
         }
         case TcgEffectId::OnEnterHealPlayer: {
@@ -787,19 +814,19 @@ void TcgEngine::applyEnterEffects(int playerIdx, int slot) {
                 healEv.fullArt = cr.card.fullArt;
                 pushVisualEvent(healEv);
             }
-            pushLog(def->name + " restaurou " + std::to_string(def->effectParam) + " PV.", playerIdx);
+            pushLog(def->name + tcgText(" restaurou ") + std::to_string(def->effectParam) + tcgText(" PV."), playerIdx);
             break;
         }
         case TcgEffectId::OnEnterDraw: {
             for (int i = 0; i < def->effectParam; ++i) drawCard(playerIdx, false);
-            pushLog(def->name + ": comprou " + std::to_string(def->effectParam) + " carta(s).", playerIdx);
+            pushLog(def->name + tcgText(": comprou ") + std::to_string(def->effectParam) + tcgText(" carta(s)."), playerIdx);
             break;
         }
         case TcgEffectId::OnEnterGainFreeEnergy: {
             const int cnt = std::max(1, def->effectParam);
             conjureFreeEnergy(playerIdx, def->element, cnt);
             drawCard(playerIdx, false);
-            pushLog(def->name + ": +" + std::to_string(cnt) + " Energia(s) Livre(s) e comprou 1 carta!", playerIdx);
+            pushLog(def->name + ": +" + std::to_string(cnt) + tcgText(" Energia(s) Livre(s) e comprou 1 carta!"), playerIdx);
             break;
         }
         case TcgEffectId::OnEnterBuffAllies: {
@@ -808,7 +835,7 @@ void TcgEngine::applyEnterEffects(int playerIdx, int slot) {
                     p.creatures[static_cast<size_t>(i)]->permAtkBonus += def->effectParam;
                 }
             }
-            pushLog(def->name + " fortaleceu aliados (+" + std::to_string(def->effectParam) + " ATK).", playerIdx);
+            pushLog(def->name + tcgText(" fortaleceu aliados (+") + std::to_string(def->effectParam) + tcgText(" ATK)."), playerIdx);
             break;
         }
         case TcgEffectId::OnEnterAttachFreeEnergy: {
@@ -832,7 +859,7 @@ void TcgEngine::applyEnterEffects(int playerIdx, int slot) {
                 attEv.element = def->element;
                 attEv.cardId = lastMoved.cardId;
                 pushVisualEvent(attEv);
-                pushLog(def->name + " religou " + std::to_string(moved) + " Energia(s) livre(s)!", playerIdx);
+                pushLog(def->name + tcgText(" religou ") + std::to_string(moved) + tcgText(" Energia(s) livre(s)!"), playerIdx);
             }
             break;
         }
@@ -850,7 +877,7 @@ void TcgEngine::applyEnterEffects(int playerIdx, int slot) {
             if (bestSlot >= 0) {
                 applyFreeze(1 - playerIdx, bestSlot, def->effectParam);
                 const TcgCardDef* td = catalog_->findCard(opp.creatures[static_cast<size_t>(bestSlot)]->card.cardId);
-                pushLog(def->name + " congelou " + (td ? td->name : std::string("inimigo")) + "!", playerIdx, true);
+                pushLog(def->name + tcgText(" congelou ") + (td ? td->name : std::string(tcgText("inimigo"))) + "!", playerIdx, true);
             }
             break;
         }
@@ -881,8 +908,8 @@ void TcgEngine::applyEnterEffects(int playerIdx, int slot) {
                 hitEv.foil = cr.card.foil;
                 hitEv.fullArt = cr.card.fullArt;
                 pushVisualEvent(hitEv);
-                pushLog(def->name + " causou " + std::to_string(def->effectParam) + " de dano em " +
-                        (td ? td->name : std::string("inimigo")) + "!", playerIdx);
+                pushLog(def->name + tcgText(" causou ") + std::to_string(def->effectParam) + tcgText(" de dano em ") +
+                        (td ? td->name : std::string(tcgText("inimigo"))) + "!", playerIdx);
                 if (oc.currentHp <= 0 && !oc.shieldThisTurn) {
                     destroyCreature(1 - playerIdx, target, playerIdx, slot);
                 } else if (oc.currentHp <= 0 && oc.shieldThisTurn) {
@@ -904,7 +931,7 @@ void TcgEngine::applyEnterEffects(int playerIdx, int slot) {
                 dmgEv.foil = cr.card.foil;
                 dmgEv.fullArt = cr.card.fullArt;
                 pushVisualEvent(dmgEv);
-                pushLog(def->name + " causou " + std::to_string(def->effectParam) + " de dano nos PV de " + opp.name + "!", playerIdx);
+                pushLog(def->name + tcgText(" causou ") + std::to_string(def->effectParam) + tcgText(" de dano nos PV de ") + opp.name + "!", playerIdx);
                 checkGameOver();
             }
             break;
@@ -937,7 +964,7 @@ void TcgEngine::applyEnterEffects(int playerIdx, int slot) {
                         revEv.foil = rev.foil;
                         revEv.fullArt = rev.fullArt;
                         pushVisualEvent(revEv);
-                        pushLog(def->name + " reviveu " + gd->name + " do cemitério!", playerIdx, true);
+                        pushLog(def->name + tcgText(" reviveu ") + gd->name + tcgText(" do cemitério!"), playerIdx, true);
                         break;
                     }
                 }
@@ -986,14 +1013,14 @@ bool TcgEngine::summonCreature(int playerIdx, int handIdx, int targetSlot) {
     playEv.fullArt = inst.fullArt;
     pushVisualEvent(playEv);
 
-    pushLog(p.name + " invocou " + def->name + " (" + std::to_string(def->atk) + "/" + std::to_string(def->hp) + ")!", playerIdx, true);
+    pushLog(p.name + tcgText(" invocou ") + def->name + " (" + std::to_string(def->atk) + "/" + std::to_string(def->hp) + ")!", playerIdx, true);
     applyEnterEffects(playerIdx, slot);
 
     // Check defending player's OnEnemySummon Traps (optional prompt!)
     if (!gameOver_ && p.creatures[static_cast<size_t>(slot)].has_value()) {
-        const std::string summary = p.name + " invocou " + def->name + " (" +
-                                    std::to_string(effectiveAtk(playerIdx, slot)) + " ATK / " +
-                                    std::to_string(p.creatures[static_cast<size_t>(slot)]->currentHp) + " HP)!";
+        const std::string summary = p.name + tcgText(" invocou ") + def->name + " (" +
+                                    std::to_string(effectiveAtk(playerIdx, slot)) + tcgText(" ATK / ") +
+                                    std::to_string(p.creatures[static_cast<size_t>(slot)]->currentHp) + tcgText(" HP)!");
         openTrapWindowOrContinue(1 - playerIdx, TcgTrapTrigger::OnEnemySummon, playerIdx, -1, -1, slot, summary);
     }
     return true;
@@ -1031,7 +1058,7 @@ bool TcgEngine::playEquipment(int playerIdx, int handIdx, int creatureSlot) {
     pushVisualEvent(playEv);
 
     const TcgCardDef* cdef = catalog_->findCard(cr.card.cardId);
-    pushLog(p.name + " equipou " + def->name + " em " + (cdef ? cdef->name : cr.card.cardId) + "!", playerIdx);
+    pushLog(p.name + tcgText(" equipou ") + def->name + tcgText(" em ") + (cdef ? cdef->name : cr.card.cardId) + "!", playerIdx);
     return true;
 }
 
@@ -1065,7 +1092,7 @@ bool TcgEngine::playFieldCard(int playerIdx, int handIdx) {
     playEv.fullArt = inst.fullArt;
     pushVisualEvent(playEv);
 
-    pushLog(p.name + " ativou o Campo: " + def->name + "!", playerIdx, true);
+    pushLog(p.name + tcgText(" ativou o Campo: ") + def->name + "!", playerIdx, true);
     return true;
 }
 
@@ -1097,7 +1124,7 @@ bool TcgEngine::setTrap(int playerIdx, int handIdx, int trapSlot) {
     playEv.fullArt = inst.fullArt;
     pushVisualEvent(playEv);
 
-    pushLog(p.name + " preparou uma Armadilha virada para baixo.", playerIdx);
+    pushLog(p.name + tcgText(" preparou uma Armadilha virada para baixo."), playerIdx);
     return true;
 }
 
@@ -1161,7 +1188,7 @@ bool TcgEngine::playSpell(int playerIdx, int handIdx, int targetSlot, int source
     spellEv.fullArt = inst.fullArt;
     pushVisualEvent(spellEv);
 
-    pushLog(p.name + " conjurou Magia: " + def->name + "!", playerIdx, true);
+    pushLog(p.name + tcgText(" conjurou Magia: ") + def->name + "!", playerIdx, true);
 
     // Check defending player's OnEnemySpell traps before resolving!
     // Note: For AI defender, openTrapWindowOrContinue calls respondToTrapPrompt() synchronously,
@@ -1173,7 +1200,7 @@ bool TcgEngine::playSpell(int playerIdx, int handIdx, int targetSlot, int source
         pendingSpellCardId_ = def->id;
         pendingSpellTargetSlot_ = targetSlot;
         pendingSpellSourceEnergySlot_ = sourceEnergySlot;
-        const std::string summary = p.name + " conjurou a Magia " + def->name + "!";
+        const std::string summary = p.name + tcgText(" conjurou a Magia ") + def->name + "!";
         openTrapWindowOrContinue(1 - playerIdx, TcgTrapTrigger::OnEnemySpell,
                                  playerIdx, -1, -1, -1, summary);
         return true;
@@ -1258,13 +1285,13 @@ void TcgEngine::resolveSpellEffect(int casterIdx, const TcgCardDef& def, int tar
                 attEv.foil = movedInst.foil;
                 attEv.fullArt = movedInst.fullArt;
                 pushVisualEvent(attEv);
-                pushLog("Energia transferida para " + (ddef ? ddef->name : dstCr.card.cardId) + "!", casterIdx);
+                pushLog(tcgText("Energia transferida para ") + (ddef ? ddef->name : dstCr.card.cardId) + "!", casterIdx);
             }
             break;
         }
         case TcgEffectId::SpellGainFreeEnergy: {
             conjureFreeEnergy(casterIdx, def.element, std::max(1, def.effectParam));
-            pushLog(p.name + " conjurou +" + std::to_string(def.effectParam) + " Energia Livre!", casterIdx);
+            pushLog(p.name + tcgText(" conjurou +") + std::to_string(def.effectParam) + tcgText(" Energia Livre!"), casterIdx);
             break;
         }
         case TcgEffectId::SpellHealCreature: {
@@ -1273,7 +1300,7 @@ void TcgEngine::resolveSpellEffect(int casterIdx, const TcgCardDef& def, int tar
                 auto& cr = *p.creatures[static_cast<size_t>(dst)];
                 cr.currentHp = std::min(cr.maxHp, cr.currentHp + def.effectParam);
                 const TcgCardDef* ddef = catalog_->findCard(cr.card.cardId);
-                pushLog((ddef ? ddef->name : cr.card.cardId) + " recuperou +" + std::to_string(def.effectParam) + " HP!", casterIdx);
+                pushLog((ddef ? ddef->name : cr.card.cardId) + tcgText(" recuperou +") + std::to_string(def.effectParam) + tcgText(" HP!"), casterIdx);
             }
             break;
         }
@@ -1294,7 +1321,7 @@ void TcgEngine::resolveSpellEffect(int casterIdx, const TcgCardDef& def, int tar
                 hitEv.element = def.element;
                 hitEv.cardId = def.id;
                 pushVisualEvent(hitEv);
-                pushLog(def.name + " causou " + std::to_string(def.effectParam) + " de dano em " +
+                pushLog(def.name + tcgText(" causou ") + std::to_string(def.effectParam) + tcgText(" de dano em ") +
                         (odef ? odef->name : oc.card.cardId) + "!", casterIdx);
                 if (oc.currentHp <= 0 && !oc.shieldThisTurn) {
                     destroyCreature(1 - casterIdx, dst, casterIdx, -1);
@@ -1322,7 +1349,7 @@ void TcgEngine::resolveSpellEffect(int casterIdx, const TcgCardDef& def, int tar
                 hitEv.element = def.element;
                 hitEv.cardId = def.id;
                 pushVisualEvent(hitEv);
-                pushLog((odef ? odef->name : oc.card.cardId) + " sofreu " + std::to_string(def.effectParam) + " e foi congelado!", casterIdx);
+                pushLog((odef ? odef->name : oc.card.cardId) + tcgText(" sofreu ") + std::to_string(def.effectParam) + tcgText(" e foi congelado!"), casterIdx);
                 if (oc.currentHp <= 0 && !oc.shieldThisTurn) {
                     destroyCreature(1 - casterIdx, dst, casterIdx, -1);
                 } else if (oc.currentHp <= 0) {
@@ -1340,8 +1367,8 @@ void TcgEngine::resolveSpellEffect(int casterIdx, const TcgCardDef& def, int tar
                 cr.maxHp += def.effectParam2;
                 cr.currentHp += def.effectParam2;
                 const TcgCardDef* ddef = catalog_->findCard(cr.card.cardId);
-                pushLog((ddef ? ddef->name : cr.card.cardId) + " ganhou +" + std::to_string(def.effectParam) +
-                        " ATK / +" + std::to_string(def.effectParam2) + " HP!", casterIdx);
+                pushLog((ddef ? ddef->name : cr.card.cardId) + tcgText(" ganhou +") + std::to_string(def.effectParam) +
+                        tcgText(" ATK / +") + std::to_string(def.effectParam2) + tcgText(" HP!"), casterIdx);
             }
             break;
         }
@@ -1363,7 +1390,7 @@ void TcgEngine::resolveSpellEffect(int casterIdx, const TcgCardDef& def, int tar
                 pushVisualEvent(healEv);
             }
             for (int i = 0; i < def.effectParam2; ++i) drawCard(casterIdx, false);
-            pushLog(p.name + " restaurou +" + std::to_string(def.effectParam) + " PV!", casterIdx);
+            pushLog(p.name + tcgText(" restaurou +") + std::to_string(def.effectParam) + tcgText(" PV!"), casterIdx);
             break;
         }
         case TcgEffectId::SpellDamagePlayer: {
@@ -1380,7 +1407,7 @@ void TcgEngine::resolveSpellEffect(int casterIdx, const TcgCardDef& def, int tar
             dmgEv.element = def.element;
             dmgEv.cardId = def.id;
             pushVisualEvent(dmgEv);
-            pushLog(def.name + " causou " + std::to_string(def.effectParam) + " de dano direto!", casterIdx, true);
+            pushLog(def.name + tcgText(" causou ") + std::to_string(def.effectParam) + tcgText(" de dano direto!"), casterIdx, true);
             checkGameOver();
             break;
         }
@@ -1406,12 +1433,12 @@ void TcgEngine::resolveSpellEffect(int casterIdx, const TcgCardDef& def, int tar
                     oc.currentHp = 100;
                 }
             }
-            pushLog(def.name + " atingiu todas as criaturas inimigas (" + std::to_string(def.effectParam) + " dano)!", casterIdx, true);
+            pushLog(def.name + tcgText(" atingiu todas as criaturas inimigas (") + std::to_string(def.effectParam) + tcgText(" dano)!"), casterIdx, true);
             break;
         }
         case TcgEffectId::SpellDrawCards: {
             for (int i = 0; i < def.effectParam; ++i) drawCard(casterIdx, false);
-            pushLog(p.name + " comprou " + std::to_string(def.effectParam) + " cartas!", casterIdx);
+            pushLog(p.name + tcgText(" comprou ") + std::to_string(def.effectParam) + tcgText(" cartas!"), casterIdx);
             break;
         }
         case TcgEffectId::SpellDestroyWeakCreature: {
@@ -1464,7 +1491,7 @@ void TcgEngine::resolveSpellEffect(int casterIdx, const TcgCardDef& def, int tar
                         revEv.foil = rev.foil;
                         revEv.fullArt = rev.fullArt;
                         pushVisualEvent(revEv);
-                        pushLog(p.name + " reviveu " + gd->name + "!", casterIdx, true);
+                        pushLog(p.name + tcgText(" reviveu ") + gd->name + "!", casterIdx, true);
                         break;
                     }
                 }
@@ -1508,7 +1535,7 @@ bool TcgEngine::activateCreatureAbility(int playerIdx, int creatureSlot) {
     pushVisualEvent(abEv);
 
     drawCard(playerIdx, false);
-    pushLog(def->name + ": pagou " + std::to_string(cost) + " Energia livre e comprou 1 carta!", playerIdx);
+    pushLog(def->name + tcgText(": pagou ") + std::to_string(cost) + tcgText(" Energia livre e comprou 1 carta!"), playerIdx);
     return true;
 }
 
@@ -1570,9 +1597,9 @@ void TcgEngine::destroyCreature(int ownerIdx, int slot, int killerPlayer, int ki
         pushVisualEvent(retEv);
     }
 
-    std::string msg = deadName + " foi destruído!";
+    std::string msg = deadName + tcgText(" foi destruído!");
     if (returnedCount > 0) {
-        msg += " (" + std::to_string(returnedCount) + " Energia(s) retornaram à Reserva Livre)";
+        msg += " (" + std::to_string(returnedCount) + tcgText(" Energia(s) retornaram à Reserva Livre)");
     }
     pushLog(msg, ownerIdx, true);
 
@@ -1580,7 +1607,7 @@ void TcgEngine::destroyCreature(int ownerIdx, int slot, int killerPlayer, int ki
     if (ddef) {
         if (ddef->effectId == TcgEffectId::OnDeathDraw) {
             for (int i = 0; i < ddef->effectParam; ++i) drawCard(ownerIdx, false);
-            pushLog(deadName + " (ao morrer): " + owner.name + " comprou " + std::to_string(ddef->effectParam) + " carta.", ownerIdx);
+            pushLog(deadName + tcgText(" (ao morrer): ") + owner.name + tcgText(" comprou ") + std::to_string(ddef->effectParam) + tcgText(" carta."), ownerIdx);
         } else if (ddef->effectId == TcgEffectId::OnDeathHealPlayer) {
             const int prevHp = owner.hp;
             owner.hp = std::min(owner.maxHp, owner.hp + ddef->effectParam);
@@ -1600,7 +1627,7 @@ void TcgEngine::destroyCreature(int ownerIdx, int slot, int killerPlayer, int ki
                 healEv.fullArt = dead.card.fullArt;
                 pushVisualEvent(healEv);
             }
-            pushLog(deadName + " (ao morrer): +" + std::to_string(ddef->effectParam) + " PV.", ownerIdx);
+            pushLog(deadName + tcgText(" (ao morrer): +") + std::to_string(ddef->effectParam) + tcgText(" PV."), ownerIdx);
         } else if (ddef->effectId == TcgEffectId::OnDeathDamageAttacker &&
                    killerPlayer >= 0 && killerSlot >= 0 && killerSlot < 4) {
             auto& killerOwner = players_[static_cast<size_t>(killerPlayer)];
@@ -1620,7 +1647,7 @@ void TcgEngine::destroyCreature(int ownerIdx, int slot, int killerPlayer, int ki
                 hitEv.foil = dead.card.foil;
                 hitEv.fullArt = dead.card.fullArt;
                 pushVisualEvent(hitEv);
-                pushLog(deadName + " causou " + std::to_string(ddef->effectParam) + " de contra-dano ao morrer!", ownerIdx);
+                pushLog(deadName + tcgText(" causou ") + std::to_string(ddef->effectParam) + tcgText(" de contra-dano ao morrer!"), ownerIdx);
                 if (kc.currentHp <= 0 && !kc.shieldThisTurn) {
                     destroyCreature(killerPlayer, killerSlot, ownerIdx, -1);
                 } else if (kc.currentHp <= 0) {
@@ -1659,7 +1686,7 @@ void TcgEngine::destroyCreature(int ownerIdx, int slot, int killerPlayer, int ki
                     stealEv.cardKind = TcgCardKind::Energy;
                     stealEv.element = stolenElem;
                     pushVisualEvent(stealEv);
-                    pushLog(kdef->name + " roubou " + std::to_string(stolenCnt) + " Energia(s) livre(s) de " + owner.name + "!", killerPlayer, true);
+                    pushLog(kdef->name + tcgText(" roubou ") + std::to_string(stolenCnt) + tcgText(" Energia(s) livre(s) de ") + owner.name + "!", killerPlayer, true);
                 }
             }
             for (const auto& eq : kc.equipments) {
@@ -1690,7 +1717,7 @@ void TcgEngine::destroyCreature(int ownerIdx, int slot, int killerPlayer, int ki
                         attEv.element = pref;
                         attEv.cardId = lastMoved.cardId;
                         pushVisualEvent(attEv);
-                        pushLog("Espada Vorpal ligou " + std::to_string(moved) + " Energia(s) livre(s) ao portador!", killerPlayer);
+                        pushLog(tcgText("Espada Vorpal ligou ") + std::to_string(moved) + tcgText(" Energia(s) livre(s) ao portador!"), killerPlayer);
                     }
                     break;
                 }
@@ -1756,7 +1783,7 @@ bool TcgEngine::executeTrapEffect(int trapOwner, int trapSlot) {
     trapEv.fullArt = trapInst.fullArt;
     pushVisualEvent(trapEv);
 
-    pushLog("ARMADILHA ATIVADA! " + owner.name + " revelou " + def->name + "!", trapOwner, true);
+    pushLog(tcgText("ARMADILHA ATIVADA! ") + owner.name + tcgText(" revelou ") + def->name + "!", trapOwner, true);
 
     bool cancelsAttack = false;
     switch (def->effectId) {
@@ -1778,7 +1805,7 @@ bool TcgEngine::executeTrapEffect(int trapOwner, int trapSlot) {
                 hitEv.foil = trapInst.foil;
                 hitEv.fullArt = trapInst.fullArt;
                 pushVisualEvent(hitEv);
-                pushLog(def->name + " causou " + std::to_string(def->effectParam) + " de dano ao atacante!", trapOwner, true);
+                pushLog(def->name + tcgText(" causou ") + std::to_string(def->effectParam) + tcgText(" de dano ao atacante!"), trapOwner, true);
                 if (att.currentHp <= 0 && !att.shieldThisTurn) {
                     destroyCreature(1 - trapOwner, trapPrompt_.attackerSlot, trapOwner, -1);
                     cancelsAttack = true;
@@ -1796,7 +1823,7 @@ bool TcgEngine::executeTrapEffect(int trapOwner, int trapSlot) {
                 applyFreeze(1 - trapOwner, trapPrompt_.attackerSlot, def->effectParam);
                 att.attackedThisTurn = true;
             }
-            pushLog(def->name + " anulou o ataque e congelou o atacante!", trapOwner, true);
+            pushLog(def->name + tcgText(" anulou o ataque e congelou o atacante!"), trapOwner, true);
             break;
         }
         case TcgEffectId::TrapDivineBarrier: {
@@ -1823,7 +1850,7 @@ bool TcgEngine::executeTrapEffect(int trapOwner, int trapSlot) {
                 foe.creatures[static_cast<size_t>(trapPrompt_.attackerSlot)].has_value()) {
                 foe.creatures[static_cast<size_t>(trapPrompt_.attackerSlot)]->attackedThisTurn = true;
             }
-            pushLog(def->name + " anulou o ataque e restaurou +" + std::to_string(def->effectParam) + " PV!", trapOwner, true);
+            pushLog(def->name + tcgText(" anulou o ataque e restaurou +") + std::to_string(def->effectParam) + tcgText(" PV!"), trapOwner, true);
             break;
         }
         case TcgEffectId::TrapCounterBurn: {
@@ -1867,8 +1894,8 @@ bool TcgEngine::executeTrapEffect(int trapOwner, int trapSlot) {
                 dmgEv.fullArt = trapInst.fullArt;
                 pushVisualEvent(dmgEv);
             }
-            pushLog(def->name + ": " + std::to_string(def->effectParam) + " dano na criatura e " +
-                    std::to_string(def->effectParam2) + " nos PV!", trapOwner, true);
+            pushLog(def->name + ": " + std::to_string(def->effectParam) + tcgText(" dano na criatura e ") +
+                    std::to_string(def->effectParam2) + tcgText(" nos PV!"), trapOwner, true);
             checkGameOver();
             break;
         }
@@ -1913,8 +1940,8 @@ bool TcgEngine::executeTrapEffect(int trapOwner, int trapSlot) {
                 dmgEv.fullArt = trapInst.fullArt;
                 pushVisualEvent(dmgEv);
             }
-            pushLog(def->name + ": roubou " + std::to_string(stolenCnt) + " Energia(s) livre(s) e causou " +
-                    std::to_string(def->effectParam) + " PV!", trapOwner, true);
+            pushLog(def->name + tcgText(": roubou ") + std::to_string(stolenCnt) + tcgText(" Energia(s) livre(s) e causou ") +
+                    std::to_string(def->effectParam) + tcgText(" PV!"), trapOwner, true);
             checkGameOver();
             break;
         }
@@ -1942,7 +1969,7 @@ bool TcgEngine::openTrapWindowOrContinue(int defenderIdx, TcgTrapTrigger trigger
 
     // For Human (player 0): ALWAYS pause and let the user explicitly choose Activate vs Keep!
     if (defenderIdx == 0) {
-        pushLog("⚡ Armadilha pronta para ativar! Escolha ativar ou guardar.", 0, true);
+        pushLog(tcgText("⚡ Armadilha pronta para ativar! Escolha ativar ou guardar."), 0, true);
         return true;
     }
 
@@ -1970,7 +1997,7 @@ bool TcgEngine::respondToTrapPrompt(bool activate, int chosenTrapSlot) {
         }
         attackNegated = executeTrapEffect(snap.trapOwner, slot);
     } else if (snap.trapOwner == 0) {
-        pushLog("Você guardou sua Armadilha para outro momento.", 0);
+        pushLog(tcgText("Você guardou sua Armadilha para outro momento."), 0);
     }
 
     trapPrompt_ = TcgPendingTrapPrompt{};
@@ -2006,6 +2033,7 @@ bool TcgEngine::declareAttack(int playerIdx, int attackerSlot, int defenderSlot)
         if (defenderSlot >= 4 || !opp.creatures[static_cast<size_t>(defenderSlot)].has_value()) return false;
     }
 
+    if (stagedTurns_ && stage_ == TurnStage::Main) advanceStage();
     const auto& attCr = *players_[static_cast<size_t>(playerIdx)].creatures[static_cast<size_t>(attackerSlot)];
     const TcgCardDef* adef = catalog_->findCard(attCr.card.cardId);
     const int atkVal = effectiveAtk(playerIdx, attackerSlot);
@@ -2024,13 +2052,13 @@ bool TcgEngine::declareAttack(int playerIdx, int attackerSlot, int defenderSlot)
     atkEv.fullArt = attCr.card.fullArt;
     pushVisualEvent(atkEv);
 
-    std::string targetDesc = "seus PV diretamente";
+    std::string targetDesc = tcgText("seus PV diretamente");
     if (defenderSlot >= 0) {
         const TcgCardDef* ddef = catalog_->findCard(opp.creatures[static_cast<size_t>(defenderSlot)]->card.cardId);
-        targetDesc = ddef ? ddef->name : std::string("sua criatura");
+        targetDesc = ddef ? ddef->name : std::string(tcgText("sua criatura"));
     }
-    const std::string summary = (adef ? adef->name : std::string("Criatura")) +
-                                " (" + std::to_string(atkVal) + " ATK) declarou ataque contra " + targetDesc + "!";
+    const std::string summary = (adef ? adef->name : std::string(tcgText("Criatura"))) +
+                                " (" + std::to_string(atkVal) + tcgText(" ATK) declarou ataque contra ") + targetDesc + "!";
 
     const auto eligible = findEligibleTraps(oppIdx, TcgTrapTrigger::OnEnemyAttack);
     if (!eligible.empty()) {
@@ -2068,7 +2096,7 @@ void TcgEngine::resolveCombatAfterTraps(int attackerPlayer, int attackerSlot, in
 
     // OnAttackAreaDamage (Ignis: 3+ attached energies -> 600 damage to all enemy creatures!)
     if (areaDmg > 0) {
-        pushLog(attName + " disparou Sopro Rubro (" + std::to_string(areaDmg) + " dano em área)!", attackerPlayer, true);
+        pushLog(attName + tcgText(" disparou Sopro Rubro (") + std::to_string(areaDmg) + tcgText(" dano em área)!"), attackerPlayer, true);
         for (int i = 0; i < 4; ++i) {
             if (!defOwner.creatures[static_cast<size_t>(i)].has_value()) continue;
             auto& ec = *defOwner.creatures[static_cast<size_t>(i)];
@@ -2156,7 +2184,7 @@ void TcgEngine::resolveCombatAfterTraps(int attackerPlayer, int attackerSlot, in
         dmgEv.foil = attInst.foil;
         dmgEv.fullArt = attInst.fullArt;
         pushVisualEvent(dmgEv);
-        pushLog(attName + " atacou diretamente " + defOwner.name + " por " + std::to_string(atkDmg) + " de dano!", attackerPlayer, true);
+        pushLog(attName + tcgText(" atacou diretamente ") + defOwner.name + tcgText(" por ") + std::to_string(atkDmg) + tcgText(" de dano!"), attackerPlayer, true);
         checkGameOver();
         return;
     }
@@ -2218,8 +2246,8 @@ void TcgEngine::resolveCombatAfterTraps(int attackerPlayer, int attackerSlot, in
         pushVisualEvent(counterEv);
     }
 
-    pushLog(attName + " (" + std::to_string(atkToDef) + ") bateu em " + defName +
-            " (contra-dano " + std::to_string(defToAtk) + ")!", attackerPlayer, true);
+    pushLog(attName + " (" + std::to_string(atkToDef) + tcgText(") bateu em ") + defName +
+            tcgText(" (contra-dano ") + std::to_string(defToAtk) + ")!", attackerPlayer, true);
 
     if (pierceExcess > 0) {
         defOwner.hp -= pierceExcess;
@@ -2237,7 +2265,7 @@ void TcgEngine::resolveCombatAfterTraps(int attackerPlayer, int attackerSlot, in
         dmgEv.foil = attInst.foil;
         dmgEv.fullArt = attInst.fullArt;
         pushVisualEvent(dmgEv);
-        pushLog("Perfurar! " + std::to_string(pierceExcess) + " de dano excedente nos PV de " + defOwner.name + "!", attackerPlayer, true);
+        pushLog(tcgText("Perfurar! ") + std::to_string(pierceExcess) + tcgText(" de dano excedente nos PV de ") + defOwner.name + "!", attackerPlayer, true);
     }
 
     // Combat freeze triggers (Glacius, Alabarda de Cristal)
@@ -2274,6 +2302,7 @@ void TcgEngine::resolveCombatAfterTraps(int attackerPlayer, int attackerSlot, in
 
 void TcgEngine::startTurn(int playerIdx) {
     if (gameOver_) return;
+    stage_ = TurnStage::Main;
     activePlayer_ = playerIdx;
     auto& p = players_[static_cast<size_t>(playerIdx)];
     auto& opp = players_[static_cast<size_t>(1 - playerIdx)];
@@ -2320,7 +2349,7 @@ void TcgEngine::startTurn(int playerIdx) {
                     healEv.fullArt = p.fieldCard->fullArt;
                     pushVisualEvent(healEv);
                 }
-                pushLog("Catedral da Aurora: +" + std::to_string(fdef->effectParam2) + " PV!", playerIdx);
+                pushLog(tcgText("Catedral da Aurora: +") + std::to_string(fdef->effectParam2) + tcgText(" PV!"), playerIdx);
             } else if (fdef->effectId == TcgEffectId::FieldNatureGrove) {
                 for (auto& opt : p.creatures) {
                     if (opt.has_value()) {
@@ -2350,7 +2379,7 @@ void TcgEngine::startTurn(int playerIdx) {
                     dmgEv.fullArt = opp.fieldCard->fullArt;
                     pushVisualEvent(dmgEv);
                 }
-                pushLog("Cripta das Sombras drenou " + std::to_string(fdef->effectParam2) + " PV de " + p.name + "!", 1 - playerIdx);
+                pushLog(tcgText("Cripta das Sombras drenou ") + std::to_string(fdef->effectParam2) + tcgText(" PV de ") + p.name + "!", 1 - playerIdx);
                 checkGameOver();
                 if (gameOver_) return;
             }
@@ -2360,7 +2389,7 @@ void TcgEngine::startTurn(int playerIdx) {
     // Draw 1 card at start of turn
     drawCard(playerIdx, true);
     if (!gameOver_) {
-        pushLog("Turno " + std::to_string(turnNumber_) + " — Vez de " + p.name + ".", playerIdx);
+        pushLog(tcgText("Turno ") + std::to_string(turnNumber_) + tcgText(" — Vez de ") + p.name + ".", playerIdx);
     }
 }
 
@@ -2386,7 +2415,7 @@ bool TcgEngine::endTurn(int playerIdx) {
                 if (injuredSlot >= 0) {
                     auto& ally = *p.creatures[static_cast<size_t>(injuredSlot)];
                     ally.currentHp = std::min(ally.maxHp, ally.currentHp + def->effectParam);
-                    pushLog(def->name + " curou +" + std::to_string(def->effectParam) + " HP de um aliado.", playerIdx);
+                    pushLog(def->name + tcgText(" curou +") + std::to_string(def->effectParam) + tcgText(" HP de um aliado."), playerIdx);
                 }
             } else if (def->effectId == TcgEffectId::OnTurnEndBurnOpponent) {
                 opp.hp -= def->effectParam;
@@ -2406,7 +2435,7 @@ bool TcgEngine::endTurn(int playerIdx) {
                     dmgEv.fullArt = cr.card.fullArt;
                     pushVisualEvent(dmgEv);
                 }
-                pushLog(def->name + " causou " + std::to_string(def->effectParam) + " PV de queimadura!", playerIdx);
+                pushLog(def->name + tcgText(" causou ") + std::to_string(def->effectParam) + tcgText(" PV de queimadura!"), playerIdx);
                 checkGameOver();
                 if (gameOver_) return true;
             }
@@ -2430,7 +2459,7 @@ void TcgEngine::concede(int playerIdx) {
     winner_ = 1 - playerIdx;
     trapPrompt_ = TcgPendingTrapPrompt{};
     hasPendingSpell_ = false;
-    pushLog(players_[static_cast<size_t>(playerIdx)].name + " rendeu-se.", playerIdx, true);
+    pushLog(players_[static_cast<size_t>(playerIdx)].name + tcgText(" rendeu-se."), playerIdx, true);
 }
 
 void TcgEngine::checkGameOver() {
@@ -2441,14 +2470,14 @@ void TcgEngine::checkGameOver() {
         winner_ = 0;
         trapPrompt_ = TcgPendingTrapPrompt{};
         hasPendingSpell_ = false;
-        pushLog("VITÓRIA! Você derrotou " + players_[1].name + "!", 0, true);
+        pushLog(tcgText("VITÓRIA! Você derrotou ") + players_[1].name + "!", 0, true);
     } else if (players_[0].hp <= 0) {
         players_[0].hp = 0;
         gameOver_ = true;
         winner_ = 1;
         trapPrompt_ = TcgPendingTrapPrompt{};
         hasPendingSpell_ = false;
-        pushLog("DERROTA! " + players_[1].name + " venceu o duelo.", 1, true);
+        pushLog(tcgText("DERROTA! ") + players_[1].name + tcgText(" venceu o duelo."), 1, true);
     }
 }
 
@@ -2640,6 +2669,8 @@ bool TcgEngine::stepAiAction() {
         }
     }
 
+    if (stagedTurns_ && stage_ != TurnStage::Final) { advanceStage(); return true; }
+
     // 10. Nothing more to do -> End AI Turn!
     return endTurn(1);
 }
@@ -2649,6 +2680,38 @@ bool TcgEngine::injectCardToHandForTest(int playerIdx, const std::string& cardId
     auto& p = players_[static_cast<size_t>(playerIdx == 0 ? 0 : 1)];
     p.hand.push_back(TcgCardInstance{nextInstanceId_++, cardId, foil, fullArt});
     return true;
+}
+
+bool executeDuelMove(TcgEngine& engine, DuelMove move, int first, int second) {
+    if (!engine.isActive() || engine.isGameOver()) return false;
+    if (move == DuelMove::AiStep) return engine.stepAiAction();
+    if (move == DuelMove::Respond) {
+        if (!engine.hasPendingTrapPrompt() || engine.pendingTrapPrompt().trapOwner != 0) return false;
+        return engine.respondToTrapPrompt(first != 0, second);
+    }
+    if (move == DuelMove::Concede) {
+        engine.concede(0);
+        return true;
+    }
+    if (engine.activePlayer() != 0 || engine.hasPendingTrapPrompt()) return false;
+    switch (move) {
+        case DuelMove::Stage:
+            if (engine.stage() == TurnStage::Final) return false;
+            engine.advanceStage();
+            return true;
+        case DuelMove::EndTurn:
+            return (!engine.turnStagesEnabled() || engine.stage() == TurnStage::Final) && engine.endTurn(0);
+        case DuelMove::Field: return engine.playFieldCard(0, first);
+        case DuelMove::Spell: return engine.playSpell(0, first, second);
+        case DuelMove::Reserve: return engine.playEnergyToFreeReserve(0, first);
+        case DuelMove::Attach: return engine.playEnergyAttachToCreature(0, first, second);
+        case DuelMove::Equipment: return engine.playEquipment(0, first, second);
+        case DuelMove::Summon: return engine.summonCreature(0, first, second);
+        case DuelMove::Trap: return engine.setTrap(0, first, second);
+        case DuelMove::Ability: return engine.activateCreatureAbility(0, first);
+        case DuelMove::Attack: return engine.declareAttack(0, first, second);
+        default: return false;
+    }
 }
 
 } // namespace xc::loft::tcg

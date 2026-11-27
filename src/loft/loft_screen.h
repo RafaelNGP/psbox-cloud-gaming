@@ -71,9 +71,11 @@ public:
 
     explicit LoftScreen(const ui::Fonts& fonts);
 
-    void open(const std::string& profilePath = "", const std::string& gamertag = "Player");
+    void open(const std::string& profilePath = "", const std::string& gamertag = "Player", bool online = false);
+    void applyOnlineSnapshot(const json::Value& snapshot);
     void close();
-    void saveProfile() const;
+    bool saveProfile();
+    ui::AppUi::LoftWriter onlineWriter;
 
     // Returns true when the user exits the Loft back to the PSBox Home screen
     bool handleInput(const ui::NavInput& nav);
@@ -170,11 +172,28 @@ private:
     void commitAvatarOrOpenCart();
 
     const ui::Fonts& fonts_;
+    json::Value lastSnapshot_;
+    json::Value savedEdit_;
+    json::Value editableState() const;
+    bool commitOnlineEdit(json::Value edit);
+    int sellOnlineItem(const char* kind, const std::string& key);
+    bool checkout(const std::vector<CartEntry>& cart);
+    bool repairingEntrance_ = false;
+    bool onlineAccount_ = false;
+    int onlineGold_ = 0;
+    bool waitingForAccount_ = false;
+    std::string onlineContents_;
+    int displayedGold() const { return onlineAccount_ ? onlineGold_ : map_.wallet().gold; }
     LoftMap map_;
     LoftAvatar avatar_;
     LoftRenderer renderer_;
     cards::UnoEngine uno_;
     cards::PokerUi pokerUi_;
+    std::string pokerMatch_;
+    std::string kartMatch_;
+    std::string tcgMatch_;
+    bool kartSettled_ = false;
+    bool pokerSettled_ = false;
     kart::KartUi kartUi_;
     tcg::TcgUi tcgUi_;
 
@@ -261,6 +280,8 @@ private:
     // UNO UI state
     int unoHandIdx_ = 0;
     bool unoWinAwarded_ = false;
+    std::string unoMatch_;
+    json::Value unoMoves_;
     UnoAnimState unoAnim_{};
 
     // Settings state
