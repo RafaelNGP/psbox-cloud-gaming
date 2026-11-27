@@ -22,6 +22,7 @@
 #include "ui/canvas.h"
 #include "ui/font.h"
 #include "ui/image_cache.h"
+#include "ui/input_mode.h"
 #include "ui/pad_glyphs.h"
 #include "ui/stream_menu.h"
 #include "util/log.h"
@@ -551,6 +552,22 @@ int desktopSelftest(const std::string& dir) {
             drawCanvas(canvas);
             check(screenshot(dir, "8j-loft-poker-table.png", shot) && varied(shot),
                   "Loft Poker Hold'em table (8j-loft-poker-table.png)");
+
+            const bool prevKb = ui::g_keyboardHints.load();
+            const ui::GlyphStyle prevStyle = ui::g_glyphStyle.load();
+            ui::g_keyboardHints = true;
+            ui.render(canvas, loftT);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8j2-loft-poker-kb.png", shot) && varied(shot),
+                  "Loft Poker Hold'em table Keyboard prompts (8j2-loft-poker-kb.png)");
+            ui::g_keyboardHints = false;
+            ui::g_glyphStyle = ui::GlyphStyle::Xbox;
+            ui.render(canvas, loftT);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8j3-loft-poker-xbox.png", shot) && varied(shot),
+                  "Loft Poker Hold'em table Xbox prompts (8j3-loft-poker-xbox.png)");
+            ui::g_keyboardHints = prevKb;
+            ui::g_glyphStyle = prevStyle;
         }
         sendNav([](ui::NavInput& n) { n.back = true; });
 
@@ -562,10 +579,28 @@ int desktopSelftest(const std::string& dir) {
         check(ui.loftScreen()->mode() == loft::LoftScreen::Mode::KartGame, "Loft KartGame opens from MiniConsoleMenu");
         check(ui.loftScreen()->kartUi().screen() == loft::kart::KartScreen::MainMenu, "Loft Kart opens on MainMenu");
         {
+            const bool prevKb = ui::g_keyboardHints.load();
+            const ui::GlyphStyle prevStyle = ui::g_glyphStyle.load();
             ui.render(canvas, loftT);
             drawCanvas(canvas);
             check(screenshot(dir, "8k-loft-kart-menu.png", shot) && varied(shot),
                   "Loft PSBox Kart Main Menu (8k-loft-kart-menu.png)");
+
+            ui::g_keyboardHints = true;
+            ui.render(canvas, loftT);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8k2-loft-kart-menu-kb.png", shot) && varied(shot),
+                  "Loft PSBox Kart Main Menu Keyboard prompts (8k2-loft-kart-menu-kb.png)");
+
+            ui::g_keyboardHints = false;
+            ui::g_glyphStyle = ui::GlyphStyle::Xbox;
+            ui.render(canvas, loftT);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8k3-loft-kart-menu-xbox.png", shot) && varied(shot),
+                  "Loft PSBox Kart Main Menu Xbox prompts (8k3-loft-kart-menu-xbox.png)");
+            ui::g_keyboardHints = prevKb;
+            ui::g_glyphStyle = prevStyle;
+
             // Press Accept on Campeonato (index 0) -> starts 8-racer Championship Race 1/4!
             sendNav([](ui::NavInput& n) { n.accept = true; });
             check(ui.loftScreen()->kartUi().screen() == loft::kart::KartScreen::Racing,
@@ -585,6 +620,21 @@ int desktopSelftest(const std::string& dir) {
             drawCanvas(canvas);
             check(screenshot(dir, "8l-loft-kart-race.png", shot) && varied(shot),
                   "Loft PSBox Kart SNES Mode-7 race (8l-loft-kart-race.png)");
+
+            ui::g_keyboardHints = true;
+            ui.render(canvas, loftT);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8l2-loft-kart-race-kb.png", shot) && varied(shot),
+                  "Loft PSBox Kart race Keyboard prompts (8l2-loft-kart-race-kb.png)");
+
+            ui::g_keyboardHints = false;
+            ui::g_glyphStyle = ui::GlyphStyle::Xbox;
+            ui.render(canvas, loftT);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8l3-loft-kart-race-xbox.png", shot) && varied(shot),
+                  "Loft PSBox Kart race Xbox prompts (8l3-loft-kart-race-xbox.png)");
+            ui::g_keyboardHints = prevKb;
+            ui::g_glyphStyle = prevStyle;
         }
         ui.loftScreen()->setMode(loft::LoftScreen::Mode::Explore);
 
@@ -1012,6 +1062,23 @@ int desktopSelftest(const std::string& dir) {
         drawCanvas(canvas);
         check(screenshot(dir, "8r-loft-tcg-table.png", shot) && varied(shot),
               "Loft Room with relocated Mesa de TCG, Fridge & Kart Arcade (8r-loft-tcg-table.png)");
+        {
+            const bool prevKb = ui::g_keyboardHints.load();
+            const ui::GlyphStyle prevStyle = ui::g_glyphStyle.load();
+            ui::g_keyboardHints = true;
+            ui.render(canvas, loftT);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8r2-loft-explore-kb.png", shot) && varied(shot),
+                  "Loft Explore Keyboard balloon & HUD prompts (8r2-loft-explore-kb.png)");
+            ui::g_keyboardHints = false;
+            ui::g_glyphStyle = ui::GlyphStyle::Xbox;
+            ui.render(canvas, loftT);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8r3-loft-explore-xbox.png", shot) && varied(shot),
+                  "Loft Explore Xbox balloon & HUD prompts (8r3-loft-explore-xbox.png)");
+            ui::g_keyboardHints = prevKb;
+            ui::g_glyphStyle = prevStyle;
+        }
 
         ui.closeLoft();
         check(ui.screen() == ui::Screen::Home, "Loft closes back to Home");

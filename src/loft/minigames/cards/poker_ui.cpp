@@ -11,6 +11,8 @@
 #include <vector>
 
 #include "loft/loft_renderer.h"
+#include "ui/input_mode.h"
+#include "ui/pad_glyphs.h"
 
 namespace xc::loft::cards {
 namespace {
@@ -762,7 +764,7 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
     // Header New Match pill
     canvas.fillRect(layout.newMatchBtn, ui::rgba(59, 130, 246, 36), 15);
     canvas.strokeRect(layout.newMatchBtn, ui::rgba(59, 130, 246, 175), 1, 15);
-    const std::string nmTxt = "[Triangulo] Nova Mesa";
+    const std::string nmTxt = ui::formatPromptText("[Triangulo] Nova Mesa");
     const int nmW = fonts.semibold.measure(nmTxt, 13);
     fonts.semibold.draw(canvas, nmTxt, layout.newMatchBtn.x + (layout.newMatchBtn.w - nmW) / 2,
                         fonts.semibold.centeredY(layout.newMatchBtn.y, layout.newMatchBtn.h, 13), 13, kTextPrimary);
@@ -993,10 +995,10 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
     canvas.strokeRect(actionBar, kBorderMuted, 1, 14);
 
     if (engine_.isHandOver()) {
-        const std::string nextLbl = engine_.isMatchOver() ? "Nova Mesa [X]" : "Proxima Mao [X]";
+        const std::string nextLbl = ui::formatPromptText(engine_.isMatchOver() ? "Nova Mesa [X]" : "Proxima Mao [X]");
         drawActionButton(canvas, fonts, layout.nextHandBtn, nextLbl, true,
                          focusIdx_ == static_cast<int>(FocusTarget::NextHandOrMatch), kEmerald);
-        drawActionButton(canvas, fonts, layout.exitBtn, "Sair ao Loft [O]", true,
+        drawActionButton(canvas, fonts, layout.exitBtn, ui::formatPromptText("Sair ao Loft [O]"), true,
                          focusIdx_ == static_cast<int>(FocusTarget::ExitToLoft), kDanger);
     } else if (engine_.isWaitingForHuman()) {
         const int seat = engine_.currentSeat();
@@ -1039,7 +1041,8 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
         drawActionButton(canvas, fonts, layout.presetAllInBtn, "All-In", canAggro || la.canAllIn,
                          focusIdx_ == static_cast<int>(FocusTarget::PresetAllIn), kGold);
 
-        const std::string legend = "</> Escolher  •  L1/R1 Aposta  •  [X] Confirmar  •  [Quadrado] Call/Check  •  [O] Sair";
+        const std::string legend = ui::formatPromptText(
+            "[</>] Escolher  •  [L1/R1] Aposta  •  [X] Confirmar  •  [Quadrado] Call/Check  •  [O] Sair");
         fonts.regular.drawTruncated(canvas, legend, layout.presetAllInBtn.x + layout.presetAllInBtn.w + 22,
                                     fonts.regular.centeredY(layout.presetAllInBtn.y, layout.presetAllInBtn.h, 14),
                                     14, actionBar.x + actionBar.w - (layout.presetAllInBtn.x + layout.presetAllInBtn.w + 38),

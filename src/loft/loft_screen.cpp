@@ -287,8 +287,28 @@ void drawHudHintsRight(ui::Canvas& c, const ui::Fonts& fonts, int rightX, int cy
     const int textPx = 18;
     const int gap = 24;
     const float r = 13.0f;
+    const bool kb = ui::g_keyboardHints.load();
     const ui::GlyphStyle style = ui::g_glyphStyle.load();
     int x = rightX;
+
+    auto resolvePill = [&](std::string_view raw) -> std::string {
+        if (raw == "L1/R1" || raw == "L1 / R1") {
+            return kb ? "Q / E" : (style == ui::GlyphStyle::Xbox ? "LB / RB" : "L1 / R1");
+        }
+        if (raw == "R1") {
+            return kb ? "E" : (style == ui::GlyphStyle::Xbox ? "RB" : "R1");
+        }
+        if (raw == "L1") {
+            return kb ? "Q" : (style == ui::GlyphStyle::Xbox ? "LB" : "L1");
+        }
+        if (raw == "OPTIONS" || raw == "Options" || raw == "ESC / TAB") {
+            return kb ? "Tab / Esc" : (style == ui::GlyphStyle::Xbox ? "Menu" : "OPTIONS");
+        }
+        if (raw == "</>") {
+            return kb ? "← / →" : "</>";
+        }
+        return std::string(raw);
+    };
 
     for (auto it = hints.rbegin(); it != hints.rend(); ++it) {
         int lw = fonts.semibold.measure(it->label, textPx);
@@ -297,12 +317,18 @@ void drawHudHintsRight(ui::Canvas& c, const ui::Fonts& fonts, int rightX, int cy
         x -= 10;
 
         if (it->kind == HudHint::Kind::Face) {
-            float btnCx = static_cast<float>(x) - r;
-            ui::drawFaceButton(c, fonts.bold, style, it->face, btnCx, static_cast<float>(cy), r);
-            x -= static_cast<int>(2.0f * r);
+            if (kb) {
+                int leftX = x;
+                drawKeyPill(c, fonts, x, cy, ui::keyLabelForButton(it->face), leftX);
+                x = leftX;
+            } else {
+                float btnCx = static_cast<float>(x) - r;
+                ui::drawFaceButton(c, fonts.bold, style, it->face, btnCx, static_cast<float>(cy), r);
+                x -= static_cast<int>(2.0f * r);
+            }
         } else {
             int leftX = x;
-            drawKeyPill(c, fonts, x, cy, it->pillText, leftX);
+            drawKeyPill(c, fonts, x, cy, resolvePill(it->pillText), leftX);
             x = leftX;
         }
         x -= gap;
@@ -2090,7 +2116,7 @@ bool LoftScreen::interactNearest() {
                     if (!adj.gameCatalogId.empty()) {
                         const FurnitureSpec* gSpec = findFurnitureSpec(adj.gameCatalogId);
                         const std::string gName = gSpec ? gSpec->name : std::string("o jogo");
-                        showToast("Sentado! Aperte X para jogar " + gName + " ou mova para levantar.");
+                        showToast(ui::formatPromptText("Sentado! Aperte [X] para jogar " + gName + " ou mova para levantar."));
                         return true;
                     }
                 }
@@ -4457,7 +4483,7 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
         const ui::Rect backBtn{card.x + (card.w - 240) / 2, card.y + card.h - 74, 240, 46};
         canvas.fillRect(backBtn, ui::rgba(30, 41, 59, 235), 23);
         canvas.strokeRect(backBtn, kGold, 2, 23);
-        const std::string backLabel = "[O / Esc] Voltar";
+        const std::string backLabel = ui::formatPromptText("[O] Voltar");
         fonts_.bold.draw(canvas, backLabel, backBtn.x + (backBtn.w - fonts_.bold.measure(backLabel, 17)) / 2,
                          fonts_.bold.centeredY(backBtn.y, backBtn.h, 17), 17, kGold);
         return;
@@ -4657,9 +4683,10 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
                          " (" + std::to_string(carryingTx_) + "," + std::to_string(carryingTy_) + ")";
             dotColor = pr.ok ? kEmerald : kDanger;
         } else {
-            statusText = ui::g_keyboardHints.load()
-                             ? "Inventario: WASD anda • Setas lista • F recolhe • H vende"
-                             : "Inventario: ande com o analogico • △ recolhe • Quadrado vende";
+            statusText = ui::formatPromptText(
+                ui::g_keyboardHints.load()
+                    ? "Inventario: WASD anda • Setas lista • [Triangulo] recolhe • [Quadrado] vende"
+                    : "Inventario: ande com o analogico • [Triangulo] recolhe • [Quadrado] vende");
             dotColor = kAccentBlue;
         }
     } else if (mode_ == Mode::Explore) {
@@ -4735,8 +4762,7 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
             hints = {
                 {HudHint::Kind::Face, ui::PadButton::Cross, "", "Interagir"},
                 {HudHint::Kind::Face, ui::PadButton::Triangle, "", "Emote"},
-                {HudHint::Kind::Pill, ui::PadButton::Options,
-                 ui::g_keyboardHints.load() ? "ESC / TAB" : "OPTIONS", "Menu"},
+                {HudHint::Kind::Pill, ui::PadButton::Options, "OPTIONS", "Menu"},
                 {HudHint::Kind::Face, ui::PadButton::Circle, "", "Sair"},
             };
             break;
@@ -4844,41 +4870,7 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
             };
             break;
         case Mode::KartGame:
-            if (kartUi_.isGarageOpen()) {
-                hints = {
-                    {HudHint::Kind::Pill, ui::PadButton::L1, ui::g_keyboardHints.load() ? "Q/E" : "L1/R1", "Girar 360"},
-                    {HudHint::Kind::Pill, ui::PadButton::R1, "</>", "Cor / Modo"},
-                    {HudHint::Kind::Face, ui::PadButton::Circle, "", "Fechar"},
-                };
-            } else if (kartUi_.screen() == kart::KartScreen::MainMenu) {
-                hints = {
-                    {HudHint::Kind::Pill, ui::PadButton::L1, "</>", "Classe (50-150cc)"},
-                    {HudHint::Kind::Face, ui::PadButton::Cross, "", "Selecionar"},
-                    {HudHint::Kind::Face, ui::PadButton::Circle, "", "Sair pro Loft"},
-                };
-            } else if (kartUi_.screen() == kart::KartScreen::RaceStandings ||
-                       kartUi_.screen() == kart::KartScreen::Podium) {
-                hints = {
-                    {HudHint::Kind::Pill, ui::PadButton::L1, "</>", "Opcao"},
-                    {HudHint::Kind::Face, ui::PadButton::Cross, "", "Confirmar"},
-                    {HudHint::Kind::Face, ui::PadButton::Circle, "", "Menu Inicial"},
-                };
-            } else {
-                hints = {
-                    {HudHint::Kind::Pill, ui::PadButton::R2, ui::g_keyboardHints.load() ? "W/UP" : "R2/X", "Acelerar"},
-                    {HudHint::Kind::Pill, ui::PadButton::L2, ui::g_keyboardHints.load() ? "S/DOWN" : "L2/[]", "Frear/Re"},
-                    {HudHint::Kind::Pill, ui::PadButton::L1, ui::g_keyboardHints.load() ? "SHIFT/Q" : "L1", "Pulo/Drift"},
-                    {HudHint::Kind::Pill, ui::PadButton::R1, ui::g_keyboardHints.load() ? "E/F" : "R1/^", "Item"},
-                    {HudHint::Kind::Pill, ui::PadButton::Options, ui::g_keyboardHints.load() ? "ESC" : "OPTIONS", "Pausar/Cores"},
-                    {HudHint::Kind::Face, ui::PadButton::Circle, "", "Pausar"},
-                };
-            }
-            break;
         case Mode::TcgGame:
-            hints = {
-                {HudHint::Kind::Face, ui::PadButton::Cross, "", "Confirmar"},
-                {HudHint::Kind::Face, ui::PadButton::Circle, "", "Voltar"},
-            };
             break;
         case Mode::Multiplayer:
         case Mode::Settings:
@@ -4967,9 +4959,11 @@ void LoftScreen::renderInventoryDrawer(ui::Canvas& canvas) {
 
     if (inv.empty()) {
         fonts_.semibold.draw(canvas, "Inventário vazio", box.x + 18, listY + 20, 17, kTextSecondary);
-        auto wrapped = fonts_.regular.wrap(
-            "Ande com WASD / analogico ate um movel e aperte Triangulo para recolher.",
-            14, box.w - 36, 3);
+        const std::string emptyHint = ui::formatPromptText(
+            ui::g_keyboardHints.load()
+                ? "Ande com WASD ate um movel e aperte [Triangulo] para recolher."
+                : "Ande com o analogico ate um movel e aperte [Triangulo] para recolher.");
+        auto wrapped = fonts_.regular.wrap(emptyHint, 14, box.w - 36, 3);
         int wy = listY + 52;
         for (const auto& l : wrapped) {
             fonts_.regular.draw(canvas, l, box.x + 18, wy, 14, kTextDim);
@@ -5067,7 +5061,8 @@ void LoftScreen::renderInventoryDrawer(ui::Canvas& canvas) {
     if (carryingActive_) {
         const auto pr = map_.canPlaceItem(carryingCatalogId_, carryingTx_, carryingTy_,
                                           carryingRot_, avatar_.x(), avatar_.y());
-        const char* status = pr.ok ? "Local livre [X] Colocar" : "Bloqueado • Mova o cursor";
+        const std::string status = pr.ok ? ui::formatPromptText("Local livre [X] Colocar")
+                                         : "Bloqueado • Mova o cursor";
         fonts_.semibold.drawTruncated(canvas, status, info.x + 12,
                                       fonts_.semibold.centeredY(info.y, info.h, 15),
                                       15, info.w - 24, pr.ok ? kEmerald : kDanger);
@@ -5138,7 +5133,7 @@ void LoftScreen::renderDesignDrawer(ui::Canvas& canvas, float nowSec) {
 
     fonts_.bold.draw(canvas, "Design do Loft", box.x + 20, box.y + 16, 24, kTextPrimary);
     fonts_.regular.draw(canvas,
-                        "Miniaturas a esquerda  •  Cores a direita  •  [Quadrado] Cor Livre HSL",
+                        ui::formatPromptText("Miniaturas a esquerda  •  Cores a direita  •  [Quadrado] Cor Livre HSL"),
                         box.x + 20, box.y + 46, 14, kTextDim);
     canvas.fillRect({box.x + 16, box.y + 70, box.w - 32, 1}, ui::rgba(255, 255, 255, 24));
 
@@ -5153,7 +5148,8 @@ void LoftScreen::renderDesignDrawer(ui::Canvas& canvas, float nowSec) {
         canvas.fillRect(bigSw, curCol, 10);
         canvas.strokeRect(bigSw, ui::rgba(255, 255, 255, 220), 2, 10);
         fonts_.bold.draw(canvas, targetLabel, hdr.x + 76, hdr.y + 12, 20, kTextPrimary);
-        const std::string hslSub = formatHexColor(curCol) + "   (D-Pad ou clique na barra  •  [O] Cancelar)";
+        const std::string hslSub = formatHexColor(curCol) +
+                                   ui::formatPromptText("   ([D-Pad] ou clique na barra  •  [O] Cancelar)");
         fonts_.semibold.drawTruncated(canvas, hslSub, hdr.x + 76, hdr.y + 42, 14, hdr.w - 90, kTextSecondary);
 
         const int barX = box.x + 36;
@@ -5203,7 +5199,7 @@ void LoftScreen::renderDesignDrawer(ui::Canvas& canvas, float nowSec) {
         const int btnW = (box.w - 52) / 2;
         ui::Rect okBtn{box.x + 20, box.y + box.h - 70, btnW, 48};
         ui::Rect cancelBtn{okBtn.x + btnW + 12, okBtn.y, btnW, 48};
-        drawPillButton(canvas, fonts_, okBtn, "[X] Confirmar Cor Livre", colorPickerRow_ == 3, kEmerald);
+        drawPillButton(canvas, fonts_, okBtn, ui::formatPromptText("[X] Confirmar Cor Livre"), colorPickerRow_ == 3, kEmerald);
         drawPillButton(canvas, fonts_, cancelBtn, "Cancelar", false, kBorderMuted);
         return;
     }
@@ -5355,7 +5351,7 @@ void LoftScreen::renderShopModal(ui::Canvas& canvas, float nowSec) {
     const auto items = filterShopItems(shopTab_);
     const int count = static_cast<int>(items.size());
 
-    const std::string hdrInfo = "[L1 / R1] Categoria  •  " + std::to_string(count) +
+    const std::string hdrInfo = ui::formatPromptText("[L1 / R1] Categoria") + "  •  " + std::to_string(count) +
                                 (count == 1 ? " item" : " itens");
     const int hiw = fonts_.regular.measure(hdrInfo, 15);
     fonts_.regular.draw(canvas, hdrInfo, box.x + box.w - hiw - 28, box.y + 25, 15, kTextDim);
@@ -5722,7 +5718,7 @@ void LoftScreen::renderAvatarEditorModal(ui::Canvas& canvas) {
     drawModalFrame(canvas, box, kBorderFocus);
 
     fonts_.bold.draw(canvas, "Editar Avatar", box.x + 24, box.y + 18, 26, kTextPrimary);
-    const std::string subHint = "Miniaturas a esquerda  •  Cores a direita  •  [Quadrado] Cor Livre HSL";
+    const std::string subHint = ui::formatPromptText("Miniaturas a esquerda  •  Cores a direita  •  [Quadrado] Cor Livre HSL");
     const int shW = fonts_.regular.measure(subHint, 15);
     fonts_.regular.draw(canvas, subHint, box.x + box.w - shW - 26, box.y + 25, 15, kTextDim);
 
@@ -5739,8 +5735,8 @@ void LoftScreen::renderAvatarEditorModal(ui::Canvas& canvas) {
     const int dw = fonts_.semibold.measure(dirTxt, 15);
     fonts_.semibold.draw(canvas, dirTxt, L.avatarCx - dw / 2, L.dirTextY, 15, kTextSecondary);
 
-    drawPillButton(canvas, fonts_, L.rotL, "[L1] Girar", false, kBorderMuted);
-    drawPillButton(canvas, fonts_, L.rotR, "Girar [R1]", false, kBorderMuted);
+    drawPillButton(canvas, fonts_, L.rotL, ui::formatPromptText("[L1] Girar"), false, kBorderMuted);
+    drawPillButton(canvas, fonts_, L.rotR, ui::formatPromptText("Girar [R1]"), false, kBorderMuted);
 
     canvas.fillRect({L.pane.x + 18, L.dividerY, L.pane.w - 36, 1}, ui::rgba(255, 255, 255, 24));
 
@@ -5818,7 +5814,8 @@ void LoftScreen::renderAvatarEditorModal(ui::Canvas& canvas) {
         canvas.fillRect(bigSw, curCol, 10);
         canvas.strokeRect(bigSw, ui::rgba(255, 255, 255, 220), 2, 10);
         fonts_.bold.draw(canvas, targetLabel, hdr.x + 76, hdr.y + 12, 21, kTextPrimary);
-        std::string hslSub = formatHexColor(curCol) + "   (D-Pad ou clique na barra  •  [O] Cancelar)";
+        std::string hslSub = formatHexColor(curCol) +
+                             ui::formatPromptText("   ([D-Pad] ou clique na barra  •  [O] Cancelar)");
         if (colorPickerTargetSec_ == 4 && !map_.isOutfitAllColorsUnlocked(draftAvatarCfg_.outfitStyle)) {
             if (const AvatarOptionSpec* os = findAvatarOption("outfit", draftAvatarCfg_.outfitStyle)) {
                 hslSub = formatHexColor(curCol) + "   •   Cor Especial libera TODAS as cores (-50%): " +
@@ -5871,7 +5868,7 @@ void LoftScreen::renderAvatarEditorModal(ui::Canvas& canvas) {
         }
 
         ui::Rect okBtn{rightX, box.y + box.h - 74, rightW, 50};
-        drawPillButton(canvas, fonts_, okBtn, "[X] Confirmar Cor Livre", colorPickerRow_ == 3, kEmerald);
+        drawPillButton(canvas, fonts_, okBtn, ui::formatPromptText("[X] Confirmar Cor Livre"), colorPickerRow_ == 3, kEmerald);
         return;
     }
 
@@ -6076,7 +6073,8 @@ void LoftScreen::renderCartModal(ui::Canvas& canvas) {
     drawModalFrame(canvas, box, kGoldBorder);
 
     fonts_.bold.draw(canvas, "Carrinho de Compras", box.x + 28, box.y + 20, 26, kTextPrimary);
-    fonts_.regular.draw(canvas, "[</>] Ajustar quantidade   [Quadrado/Triangulo] Remover item",
+    fonts_.regular.draw(canvas,
+                        ui::formatPromptText("[</>] Ajustar quantidade   [Quadrado/Triangulo] Remover item"),
                         box.x + 28, box.y + 52, 15, kTextDim);
 
     int totalGold = 0;
@@ -6179,7 +6177,8 @@ void LoftScreen::renderTrophyWallModal(ui::Canvas& canvas) {
     canvas.fillRect(poolBox, kPanelSubBg, 14);
     canvas.strokeRect(poolBox, kBorderMuted, 1, 14);
 
-    fonts_.semibold.draw(canvas, "Conquistas Disponiveis ([</>] Escolher  •  [X] Exibir  •  [Triangulo] Limpar)",
+    fonts_.semibold.draw(canvas,
+                         ui::formatPromptText("Conquistas Disponiveis ([</>] Escolher  •  [X] Exibir  •  [Triangulo] Limpar)"),
                          poolBox.x + 18, poolBox.y + 14, 16, kTextSecondary);
 
     if (!pool.empty()) {
@@ -6293,7 +6292,7 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
         const std::string title = unoAnim_.bannerTitle.empty()
                                       ? (uno_.currentPlayer() == 0 ? "Sua vez!" : ("Vez de Bot " + std::to_string(uno_.currentPlayer())))
                                       : unoAnim_.bannerTitle;
-        const std::string sub = unoAnim_.bannerSubtitle;
+        const std::string sub = ui::formatPromptText(unoAnim_.bannerSubtitle);
         if (sub.empty()) {
             fonts_.bold.drawTruncated(canvas, title, banner.x + 42,
                                       fonts_.bold.centeredY(banner.y, banner.h, 18),
@@ -6370,6 +6369,7 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
             status = "Bot " + std::to_string(uno_.winner()) + " venceu! ([X] ou [Triangulo] para Novo Jogo)";
         }
     }
+    status = ui::formatPromptText(status);
     const int sw = std::min(box.w - 80, fonts_.semibold.measure(status, 17));
     fonts_.semibold.drawTruncated(canvas, status, box.x + (box.w - sw) / 2, box.y + box.h / 2 + 84,
                                   17, box.w - 80, uno_.isGameOver() ? kGold : kTextPrimary);
@@ -6475,7 +6475,7 @@ void LoftScreen::renderMiniConsoleModal(ui::Canvas& canvas) {
     static constexpr std::array<MiniOption, 4> kOptions = {{
         {"PSBox Cards (UNO)", "Partida 4 jogadores com bots e jogadas animadas", kEmerald},
         {"Texas Hold'em Poker", "Mesa 4 assentos com blinds, all-in, side pots e bots", kGold},
-        {"PSBox Kart (SNES)", "Copa de 4 pistas • PSBox Gold pelo pódio final", ui::rgba(236, 72, 153)},
+        {"PSBox Kart (SNES)", "Copa de 4 pistas • Campeonato Mode-7 SNES", ui::rgba(236, 72, 153)},
         {"PSBox TCG (Crônicas do Reino)", "Set #01 (100 cartas) • Duelos 4000 PV • Boosters 50G & Álbum", ui::rgba(56, 189, 248)},
     }};
 
@@ -6494,7 +6494,7 @@ void LoftScreen::renderMiniConsoleModal(ui::Canvas& canvas) {
                                      14, row.w - 58, kTextDim);
     }
 
-    const char* footer = "Aperte [X] para jogar ou [O] para voltar ao Loft";
+    const std::string footer = ui::formatPromptText("Aperte [X] para jogar ou [O] para voltar ao Loft");
     const int fw = fonts_.semibold.measure(footer, 14);
     fonts_.semibold.draw(canvas, footer, box.x + (box.w - fw) / 2, box.y + box.h - 42, 14, kTextSecondary);
 }

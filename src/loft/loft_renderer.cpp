@@ -18,6 +18,7 @@
 #define STBI_NO_STDIO
 #include "stb_image.h"
 #include "loft/loft_sprites_data.inc"
+#include "ui/input_mode.h"
 #include "ui/pad_glyphs.h"
 
 namespace xc::loft {
@@ -1798,12 +1799,16 @@ void drawInteractionBalloon(ui::Canvas& canvas,
                             int anchorTopY,
                             const std::string& itemName) {
     if (itemName.empty()) return;
+    const bool kb = ui::g_keyboardHints.load();
     const int textPx = 19;
     const int padX = 16;
     const int iconR = 12;
+    const int keyPx = 13;
+    const int keyBadgeW = kb && fonts.bold.loaded() ? (fonts.bold.measure("Enter", keyPx) + 16) : (iconR * 2);
+    const int keyBadgeH = 24;
     const int textW = fonts.semibold.loaded() ? fonts.semibold.measure(itemName, textPx)
                                               : static_cast<int>(itemName.size()) * 11;
-    const int pillW = std::clamp(padX * 2 + iconR * 2 + 18 + textW, 120, 380);
+    const int pillW = std::clamp(padX * 2 + keyBadgeW + 18 + textW, kb ? 136 : 120, kb ? 410 : 380);
     const int pillH = 42;
     const int px = std::clamp(anchorX - pillW / 2, 14, std::max(14, canvas.width() - pillW - 14));
     const int py = std::clamp(anchorTopY - pillH - 12, 84, std::max(84, canvas.height() - pillH - 76));
@@ -1822,11 +1827,20 @@ void drawInteractionBalloon(ui::Canvas& canvas,
     const float btnCx = static_cast<float>(px + padX + iconR);
     const float btnCy = static_cast<float>(py + pillH / 2);
     if (fonts.bold.loaded()) {
-        ui::drawFaceButton(canvas, fonts.bold, ui::g_glyphStyle.load(), ui::PadButton::Cross, btnCx, btnCy, static_cast<float>(iconR));
+        if (kb) {
+            ui::Rect keyRect{px + padX, py + (pillH - keyBadgeH) / 2, keyBadgeW, keyBadgeH};
+            canvas.fillRect(keyRect, ui::rgba(255, 255, 255, 38), 7);
+            canvas.strokeRect(keyRect, ui::rgba(255, 255, 255, 115), 1, 7);
+            fonts.bold.draw(canvas, "Enter", keyRect.x + 8,
+                            fonts.bold.centeredY(keyRect.y, keyRect.h, keyPx), keyPx,
+                            ui::rgba(248, 250, 252));
+        } else {
+            ui::drawFaceButton(canvas, fonts.bold, ui::g_glyphStyle.load(), ui::PadButton::Cross, btnCx, btnCy, static_cast<float>(iconR));
+        }
         fonts.semibold.drawTruncated(canvas, itemName,
-                                     px + padX + iconR * 2 + 10,
+                                     px + padX + keyBadgeW + 10,
                                      fonts.semibold.centeredY(py, pillH, textPx),
-                                     textPx, pillW - padX * 2 - iconR * 2 - 12,
+                                     textPx, pillW - padX * 2 - keyBadgeW - 12,
                                      ui::rgba(248, 250, 252));
     } else {
         canvas.fillCircle(btnCx, btnCy, static_cast<float>(iconR), ui::rgba(59, 130, 246));

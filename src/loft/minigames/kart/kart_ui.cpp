@@ -12,6 +12,8 @@
 #include <vector>
 
 #include "loft/loft_renderer.h"
+#include "ui/input_mode.h"
+#include "ui/pad_glyphs.h"
 
 extern const unsigned char xc_kart_font[];
 extern const std::size_t xc_kart_font_size;
@@ -210,13 +212,13 @@ struct KartMenuLayout {
         return {box.x + 104 + index * 126, box.y + 834, 116, 48};
     }
     ui::Rect crt() const {
-        return {box.x + box.w - 334, box.y + box.h - 83, 230, 48};
+        return {box.x + box.w - 364, box.y + box.h - 83, 260, 48};
     }
 };
 
 ui::Rect pauseModalRect(ui::Rect box) {
     const int mw = std::min(510, box.w - 40);
-    const int mh = std::min(556, box.h - 40);
+    const int mh = std::min(574, box.h - 40);
     return {box.x + (box.w - mw) / 2, box.y + (box.h - mh) / 2, mw, mh};
 }
 
@@ -2075,13 +2077,15 @@ void KartUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect
         canvas.fillRect({box.x + edge, box.y + y, 2 * pixelSize, height}, red);
     }
 
-    pixel.draw(canvas, "PSBox", left, box.y + 51, 51, kTextPrimary);
-    pixel.draw(canvas, "KART", left + 8, box.y + 102, 164, red);
-    const int logoEnd = pixel.draw(canvas, "KART", left, box.y + 94, 164, kTextPrimary);
+    const int psboxLsb = loaded ? 5 : 0;
+    const int kartLsb = loaded ? 16 : 0;
+    pixel.draw(canvas, "PSBox", left - psboxLsb, box.y + 62, 52, kTextPrimary);
+    pixel.draw(canvas, "KART", left - kartLsb + 8, box.y + 76, 164, red);
+    const int logoEnd = pixel.draw(canvas, "KART", left - kartLsb, box.y + 68, 164, kTextPrimary);
     for (int col = 0; col < 4; ++col) {
         for (int row = 0; row < 3; ++row) {
             if ((col + row) % 2 == 0) {
-                canvas.fillRect({logoEnd + 12 + col * 15, box.y + 150 + row * 15, 15, 15}, yellow);
+                canvas.fillRect({logoEnd - 4 + col * 15, box.y + 138 + row * 15, 15, 15}, yellow);
             }
         }
     }
@@ -2117,23 +2121,52 @@ void KartUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect
         if (selected) canvas.fillRect({r.x, r.y + r.h - 3, r.w, 3}, yellow);
     }
 
-    const std::string prizes = "Gold no pódio: 1º +" + std::to_string(cupPodiumGold(selectedDifficulty_, 1)) +
-                              "   2º +" + std::to_string(cupPodiumGold(selectedDifficulty_, 2)) +
-                              "   3º +" + std::to_string(cupPodiumGold(selectedDifficulty_, 3));
-    pixel.draw(canvas, prizes, left, box.y + 902, 23, kTextSecondary);
-
     const ui::Rect footer{box.x, box.y + box.h - 108, box.w, 108};
     canvas.fillRect(footer, ink);
+    const bool kb = ui::g_keyboardHints.load();
+    const ui::GlyphStyle style = ui::g_glyphStyle.load();
+    const int footerCy = footer.y + footer.h / 2;
     const int hintY = pixel.centeredY(footer.y, footer.h, 23);
-    int hintX = pixel.draw(canvas, "X / Enter  Selecionar", left, hintY, 23, kTextSecondary);
-    hintX = fonts.bold.draw(canvas, "← →", hintX + 44, fonts.bold.centeredY(footer.y, footer.h, 23), 23, yellow);
-    hintX = pixel.draw(canvas, "Cilindrada", hintX + 12, hintY, 23, kTextSecondary);
-    pixel.draw(canvas, "O / Esc  Voltar", hintX + 44, hintY, 23, kTextSecondary);
+    auto drawKeyCap = [&](const char* keyLabel, int x, int cy) {
+        const int kw = fonts.bold.measure(keyLabel, 16) + 20;
+        const int kh = 30;
+        const ui::Rect r{x, cy - kh / 2, kw, kh};
+        canvas.fillRect(r, ui::rgba(255, 255, 255, 34), 6);
+        canvas.strokeRect(r, ui::rgba(255, 255, 255, 110), 1, 6);
+        fonts.bold.draw(canvas, keyLabel, r.x + 10, fonts.bold.centeredY(r.y, r.h, 16), 16, yellow);
+        return kw;
+    };
     const ui::Rect crt = layout.crt();
-    const char* crtText = playerKartStyle_.retroShader ? "/ F  CRT ligado" : "/ F  CRT desligado";
-    const int crtX = crt.x + crt.w - pixel.measure(crtText, 22);
-    fonts.bold.draw(canvas, "△", crtX - 26, fonts.bold.centeredY(crt.y, crt.h, 23), 23, yellow);
-    pixel.draw(canvas, crtText, crtX, pixel.centeredY(crt.y, crt.h, 22), 22, kTextPrimary);
+    const char* crtText = playerKartStyle_.retroShader ? "CRT ligado" : "CRT desligado";
+    const int crtTextX = crt.x + crt.w - pixel.measure(crtText, 22);
+    const int crtCy = crt.y + crt.h / 2;
+    if (kb) {
+        int hintX = left;
+        hintX += drawKeyCap("Enter", hintX, footerCy) + 12;
+        hintX = pixel.draw(canvas, "Selecionar", hintX, hintY, 23, kTextSecondary) + 40;
+        hintX += drawKeyCap("← →", hintX, footerCy) + 12;
+        hintX = pixel.draw(canvas, "Cilindrada", hintX, hintY, 23, kTextSecondary) + 40;
+        hintX += drawKeyCap("Esc", hintX, footerCy) + 12;
+        pixel.draw(canvas, "Voltar", hintX, hintY, 23, kTextSecondary);
+
+        const int fCapW = fonts.bold.measure("F", 16) + 20;
+        drawKeyCap("F", crtTextX - fCapW - 12, crtCy);
+        pixel.draw(canvas, crtText, crtTextX, pixel.centeredY(crt.y, crt.h, 22), 22, kTextPrimary);
+    } else {
+        int hintX = left;
+        ui::drawFaceButton(canvas, fonts.bold, style, ui::PadButton::Cross,
+                           static_cast<float>(hintX + 15), static_cast<float>(footerCy), 15.0f);
+        hintX = pixel.draw(canvas, "Selecionar", hintX + 42, hintY, 23, kTextSecondary) + 44;
+        hintX = fonts.bold.draw(canvas, "← →", hintX, fonts.bold.centeredY(footer.y, footer.h, 23), 23, yellow);
+        hintX = pixel.draw(canvas, "Cilindrada", hintX + 12, hintY, 23, kTextSecondary) + 44;
+        ui::drawFaceButton(canvas, fonts.bold, style, ui::PadButton::Circle,
+                           static_cast<float>(hintX + 15), static_cast<float>(footerCy), 15.0f);
+        pixel.draw(canvas, "Voltar", hintX + 42, hintY, 23, kTextSecondary);
+
+        ui::drawFaceButton(canvas, fonts.bold, style, ui::PadButton::Triangle,
+                           static_cast<float>(crtTextX - 27), static_cast<float>(crtCy), 15.0f);
+        pixel.draw(canvas, crtText, crtTextX, pixel.centeredY(crt.y, crt.h, 22), 22, kTextPrimary);
+    }
 
     // Notice toast if user clicked Co-op or Online Play
     if (menuNoticeTimer_ > 0.0f && !menuNotice_.empty()) {
@@ -2363,7 +2396,11 @@ void KartUi::renderRaceStandingsScene(ui::Canvas& canvas, const ui::Fonts& fonts
             btn0 = "Cerimonia do Podio! [X]";
         }
     }
-    const std::array<std::string, 3> btnLabels = {{btn0, "Garagem [F]", "Menu Inicial [O]"}};
+    const std::array<std::string, 3> btnLabels = {{
+        ui::formatPromptText(btn0),
+        ui::formatPromptText("Garagem [Triangulo]"),
+        ui::formatPromptText("Menu Inicial [O]")
+    }};
     for (int i = 0; i < 3; ++i) {
         ui::Rect btn{barX + i * (btnW + btnGap), btnY, btnW, 54};
         const bool sel = (standingsFocusBtn_ == i);
@@ -2658,7 +2695,11 @@ void KartUi::renderPodiumScene(ui::Canvas& canvas, const ui::Fonts& fonts, ui::R
                 btn0 = "Novo Campeonato [X]";
             }
         }
-        const std::array<std::string, 3> btnLabels = {{btn0, "Garagem [F]", "Menu Inicial [O]"}};
+        const std::array<std::string, 3> btnLabels = {{
+            ui::formatPromptText(btn0),
+            ui::formatPromptText("Garagem [Triangulo]"),
+            ui::formatPromptText("Menu Inicial [O]")
+        }};
         for (int i = 0; i < 3; ++i) {
             ui::Rect btn{barX + i * (btnW + btnGap), btnY, btnW, 54};
             const bool sel = (podiumFocusBtn_ == i);
@@ -2720,14 +2761,21 @@ void KartUi::renderGarageModal(ui::Canvas& canvas, const ui::Fonts& fonts, ui::R
     ui::Rect rotR{leftPaneX + leftPaneW - 132, modal.y + 422, 108, 40};
     canvas.fillRect(rotL, ui::rgba(255, 255, 255, 18), 10);
     canvas.strokeRect(rotL, kBorderMuted, 1, 10);
-    const int rlW = fonts.semibold.measure("< Girar [L1]", 13);
-    fonts.semibold.draw(canvas, "< Girar [L1]", rotL.x + (rotL.w - rlW) / 2,
+    const std::string rotLTxt = ui::formatPromptText("< Girar [L1]");
+    const int rlW = fonts.semibold.measure(rotLTxt, 13);
+    fonts.semibold.draw(canvas, rotLTxt, rotL.x + (rotL.w - rlW) / 2,
                         fonts.semibold.centeredY(rotL.y, rotL.h, 13), 13, kTextSecondary);
     canvas.fillRect(rotR, ui::rgba(255, 255, 255, 18), 10);
     canvas.strokeRect(rotR, kBorderMuted, 1, 10);
-    const int rrW = fonts.semibold.measure("Girar [R1] >", 13);
-    fonts.semibold.draw(canvas, "Girar [R1] >", rotR.x + (rotR.w - rrW) / 2,
+    const std::string rotRTxt = ui::formatPromptText("Girar [R1] >");
+    const int rrW = fonts.semibold.measure(rotRTxt, 13);
+    fonts.semibold.draw(canvas, rotRTxt, rotR.x + (rotR.w - rrW) / 2,
                         fonts.semibold.centeredY(rotR.y, rotR.h, 13), 13, kTextSecondary);
+
+    const std::string closeHint = ui::formatPromptText("[O] Voltar");
+    const int closeW = fonts.semibold.measure(closeHint, 14);
+    fonts.semibold.draw(canvas, closeHint, leftPaneX + (leftPaneW - closeW) / 2,
+                        fonts.semibold.centeredY(modal.y + 474, 50, 14), 14, kTextDim);
 
     const int rx = modal.x + 344;
     const int rw = modal.w - 372;
@@ -2783,7 +2831,7 @@ void KartUi::renderGarageModal(ui::Canvas& canvas, const ui::Fonts& fonts, ui::R
     const bool f4 = (garageFocusRow_ == 4);
     canvas.fillRect(doneBtn, f4 ? ui::rgba(16, 185, 129, 72) : ui::rgba(16, 185, 129, 32), 12);
     canvas.strokeRect(doneBtn, f4 ? kEmerald : kEmeraldBorder, f4 ? 2 : 1, 12);
-    const char* okTxt = "Aplicar e Voltar [X / Esc]";
+    const std::string okTxt = ui::formatPromptText("Aplicar e Voltar [X]");
     const int okW = fonts.bold.measure(okTxt, 17);
     fonts.bold.draw(canvas, okTxt, doneBtn.x + (doneBtn.w - okW) / 2,
                     fonts.bold.centeredY(doneBtn.y, doneBtn.h, 17), 17, kTextPrimary);
@@ -2962,9 +3010,12 @@ void KartUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds
                                 ui::withAlpha(kTextSecondary, txtA));
 
             // Progress line + Skip hint
-            ui::Rect skipPill{card.x + card.w - 176, card.y + 18, 154, 28};
+            const std::string skipTxt = ui::formatPromptText("[X] Pular Intro");
+            const int skipW = std::max(154, fonts.semibold.measure(skipTxt, 13) + 34);
+            ui::Rect skipPill{card.x + card.w - skipW - 22, card.y + 18, skipW, 28};
             canvas.fillRect(skipPill, ui::rgba(255, 255, 255, static_cast<uint8_t>(fadeOut * 24.0f)), 14);
-            fonts.semibold.draw(canvas, "[X] Pular Intro", skipPill.x + 18,
+            const int stw = fonts.semibold.measure(skipTxt, 13);
+            fonts.semibold.draw(canvas, skipTxt, skipPill.x + (skipPill.w - stw) / 2,
                                 fonts.semibold.centeredY(skipPill.y, skipPill.h, 13), 13,
                                 ui::withAlpha(kTextSecondary, txtA));
         }
@@ -3029,22 +3080,22 @@ void KartUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds
             const int icy = itemBox.y + 60;
             if (shown == KartItem::Banana) {
                 drawItemSpriteCentered(canvas, "kart_item_banana", icx, icy, 56, kGold);
-                const char* lbl = "Banana [E]";
+                const std::string lbl = ui::formatPromptText("Banana [R1]");
                 const int lw = fonts.semibold.measure(lbl, 13);
                 fonts.semibold.draw(canvas, lbl, itemBox.x + (itemBox.w - lw) / 2, itemBox.y + 96, 13, kGold);
             } else if (shown == KartItem::ForwardShell) {
                 drawItemSpriteCentered(canvas, "kart_item_shell", icx, icy, 56, kEmerald);
-                const char* lbl = "Casco [E]";
+                const std::string lbl = ui::formatPromptText("Casco [R1]");
                 const int lw = fonts.semibold.measure(lbl, 13);
                 fonts.semibold.draw(canvas, lbl, itemBox.x + (itemBox.w - lw) / 2, itemBox.y + 96, 13, kEmerald);
             } else if (shown == KartItem::NitroBoost) {
                 drawNitroIcon(canvas, icx, icy, 52);
-                const char* lbl = "Nitro [E]";
+                const std::string lbl = ui::formatPromptText("Nitro [R1]");
                 const int lw = fonts.semibold.measure(lbl, 13);
                 fonts.semibold.draw(canvas, lbl, itemBox.x + (itemBox.w - lw) / 2, itemBox.y + 96, 13, kCyanNeon);
             } else if (shown == KartItem::Shield) {
                 drawShieldIcon(canvas, icx, icy, 52);
-                const char* lbl = "Escudo [E]";
+                const std::string lbl = ui::formatPromptText("Escudo [R1]");
                 const int lw = fonts.semibold.measure(lbl, 13);
                 fonts.semibold.draw(canvas, lbl, itemBox.x + (itemBox.w - lw) / 2, itemBox.y + 96, 13, kEmerald);
             } else {
@@ -3114,7 +3165,7 @@ void KartUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds
 
         // 5d. Bottom-Right Speedometer + Nitro / Turbo / Shield / 3-Tier Drift Badge
         {
-            ui::Rect spdCard{box.x + box.w - 366, box.y + box.h - 122, 338, 98};
+            ui::Rect spdCard{box.x + box.w - 374, box.y + box.h - 122, 346, 98};
             canvas.fillRect(spdCard, ui::rgba(10, 15, 25, 212), 14);
             const ui::Color borderCol = (player.nitroTimer > 0.0f) ? kGold
                                       : (player.boostTimer > 0.0f) ? kCyanNeon
@@ -3169,7 +3220,12 @@ void KartUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds
                 fonts.semibold.draw(canvas, "FORA DA PISTA", spdCard.x + spdCard.w - 126, spdCard.y + 22, 12, ui::rgba(251, 146, 60));
             }
 
-            fonts.regular.draw(canvas, "W/R2 Gas • S/L2 Freio • Shift/L1 Drift • ESC Pausa", spdCard.x + 18, spdCard.y + 62, 12, kTextDim);
+            const char* ctrlLine = ui::g_keyboardHints.load()
+                                       ? "W Acelerar • S Frear • Shift Drift • Esc Pausa"
+                                       : (ui::g_glyphStyle.load() == ui::GlyphStyle::Xbox
+                                              ? "RT/A Acelerar • LT/X Frear • LB Drift • Menu Pausa"
+                                              : "R2/× Acelerar • L2/□ Frear • L1 Drift • Options Pausa");
+            fonts.regular.draw(canvas, ctrlLine, spdCard.x + 18, spdCard.y + 62, 12, kTextDim);
         }
 
         // 5e. Countdown / GO! / Rocket Start / Shield Block / Spinout / Wrong-Way Banners
@@ -3251,6 +3307,13 @@ void KartUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds
                                 fonts.semibold.centeredY(row.y, row.h, 18), 18,
                                 sel ? kTextPrimary : kTextSecondary);
         }
+        const char* pauseHint = ui::g_keyboardHints.load()
+                                    ? "[↑↓] Navegar • [Enter] Confirmar • [Esc] Continuar"
+                                    : (ui::g_glyphStyle.load() == ui::GlyphStyle::Xbox
+                                           ? "[D-pad] Navegar • [A] Confirmar • [B] Continuar"
+                                           : "[D-pad] Navegar • [×] Confirmar • [○] Continuar");
+        const int phw = fonts.semibold.measure(pauseHint, 13);
+        fonts.semibold.draw(canvas, pauseHint, modal.x + (modal.w - phw) / 2, modal.y + 532, 13, kTextDim);
     }
 
     // 7. Garage Modal

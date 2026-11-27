@@ -5988,6 +5988,193 @@ void testOnlineLoftHardeningAndMinigames() {
     std::remove(path.c_str());
 }
 
+void testDynamicInputPromptsAndKartAlignment() {
+    const bool prevKb = ui::g_keyboardHints.load();
+    const ui::GlyphStyle prevStyle = ui::g_glyphStyle.load();
+
+    // 1. Verify keyLabelForButton & shortButtonGlyph
+    CHECK(std::string(ui::keyLabelForButton(ui::PadButton::Cross)) == "Enter");
+    CHECK(std::string(ui::keyLabelForButton(ui::PadButton::Circle)) == "Esc");
+    CHECK(std::string(ui::keyLabelForButton(ui::PadButton::Square)) == "H");
+    CHECK(std::string(ui::keyLabelForButton(ui::PadButton::Triangle)) == "F");
+    CHECK(std::string(ui::keyLabelForButton(ui::PadButton::Options)) == "Tab");
+    CHECK(std::string(ui::keyLabelForButton(ui::PadButton::Touchpad)) == "Del");
+    CHECK(std::string(ui::keyLabelForButton(ui::PadButton::L1)) == "Q");
+    CHECK(std::string(ui::keyLabelForButton(ui::PadButton::R1)) == "E");
+    CHECK(std::string(ui::keyLabelForButton(ui::PadButton::L2)) == "Z");
+    CHECK(std::string(ui::keyLabelForButton(ui::PadButton::R2)) == "C");
+    CHECK(std::string(ui::keyLabelForButton(ui::PadButton::L3)) == "Shift");
+    CHECK(std::string(ui::keyLabelForButton(ui::PadButton::R3)) == "R");
+
+    CHECK(std::string(ui::shortButtonGlyph(ui::GlyphStyle::PlayStation, ui::PadButton::Cross)) == "×");
+    CHECK(std::string(ui::shortButtonGlyph(ui::GlyphStyle::Xbox, ui::PadButton::Cross)) == "A");
+    CHECK(std::string(ui::shortButtonGlyph(ui::GlyphStyle::PlayStation, ui::PadButton::Triangle)) == "△");
+    CHECK(std::string(ui::shortButtonGlyph(ui::GlyphStyle::Xbox, ui::PadButton::Triangle)) == "Y");
+    CHECK(std::string(ui::shortButtonGlyph(ui::GlyphStyle::PlayStation, ui::PadButton::L1)) == "L1");
+    CHECK(std::string(ui::shortButtonGlyph(ui::GlyphStyle::Xbox, ui::PadButton::L1)) == "LB");
+
+    // 2. Verify formatPromptText across Keyboard, Xbox, and PlayStation modes
+    const char* sample = "[X] [O] [Quadrado] [□] [Triangulo] [△] [Quadrado/Triangulo] [X / O] [O / Esc] "
+                         "[L1] [R1] [L1/R1] [L1 / R1] [L2] [R2] [L2/R2] [L3] [R3] [Options] [OPTIONS] [Touchpad] [D-Pad] [D-pad] [</>]";
+
+    ui::g_keyboardHints = true;
+    CHECK(ui::formatPromptText(sample) ==
+          "[Enter] [Esc] [H] [H] [F] [F] [H/F] [Enter / Esc] [Esc] "
+          "[Q] [E] [Q/E] [Q / E] [Z] [C] [Z/C] [Shift] [R] [Tab] [TAB] [Del] [↑↓←→] [↑↓←→] [←/→]");
+
+    ui::g_keyboardHints = false;
+    ui::g_glyphStyle = ui::GlyphStyle::Xbox;
+    CHECK(ui::formatPromptText(sample) ==
+          "[A] [B] [X] [X] [Y] [Y] [X/Y] [A / B] [B] "
+          "[LB] [RB] [LB/RB] [LB / RB] [LT] [RT] [LT/RT] [LS] [RS] [Menu] [MENU] [View] [D-Pad] [D-pad] [</>]");
+
+    ui::g_glyphStyle = ui::GlyphStyle::PlayStation;
+    CHECK(ui::formatPromptText(sample) ==
+          "[×] [○] [□] [□] [△] [△] [□/△] [× / ○] [○] "
+          "[L1] [R1] [L1/R1] [L1 / R1] [L2] [R2] [L2/R2] [L3] [R3] [Options] [OPTIONS] [Touchpad] [D-Pad] [D-pad] [</>]");
+
+    // 3. Verify Kart Main Menu: PSBox & KART pixel-exact left ink alignment at x=104, NO "Gold no pódio", and dynamic footer
+    const std::string path = "/tmp/psbox_loft_dynamic_prompts_test.json";
+    std::remove(path.c_str());
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    loft::LoftScreen loft(fonts);
+    loft.open(path, "PromptTester");
+    loft.setMode(loft::LoftScreen::Mode::KartGame);
+    loft::KartStyle cleanStyle;
+    cleanStyle.retroShader = false; // Disable CRT scanlines for exact ink-pixel inspection
+    loft.kartUi().openMainMenu(loft.map().avatarConfig(), "PromptTester", 0x50534258u, cleanStyle);
+
+    auto canvasHash = [](const ui::Canvas& c, ui::Rect r) {
+        uint64_t h = 1469598103934665603ULL;
+        const uint32_t* px = c.data();
+        const int cw = c.width();
+        for (int y = r.y; y < r.y + r.h; ++y) {
+            for (int x = r.x; x < r.x + r.w; ++x) {
+                h ^= px[static_cast<size_t>(y) * static_cast<size_t>(cw) + static_cast<size_t>(x)];
+                h *= 1099511628211ULL;
+            }
+        }
+        return h;
+    };
+
+    ui::Canvas cPs(1920, 1080), cKb(1920, 1080), cXb(1920, 1080);
+    ui::g_keyboardHints = false;
+    ui::g_glyphStyle = ui::GlyphStyle::PlayStation;
+    loft.render(cPs, 1000);
+
+    ui::g_keyboardHints = true;
+    loft.render(cKb, 1000);
+
+    ui::g_keyboardHints = false;
+    ui::g_glyphStyle = ui::GlyphStyle::Xbox;
+    loft.render(cXb, 1000);
+
+    // Find leftmost white ink pixel of "PSBox" (y = 74..108) and "KART" (y = 115..205)
+    auto findLeftmostBrightX = [&](const ui::Canvas& c, int y0, int y1) {
+        int minX = 9999;
+        const uint32_t* px = c.data();
+        for (int y = y0; y <= y1; ++y) {
+            for (int x = 60; x < 300; ++x) {
+                const uint32_t col = px[static_cast<size_t>(y) * 1920u + static_cast<size_t>(x)];
+                const int r = static_cast<int>(col & 0xFFu);
+                const int g = static_cast<int>((col >> 8) & 0xFFu);
+                const int b = static_cast<int>((col >> 16) & 0xFFu);
+                if (r > 200 && g > 200 && b > 200) {
+                    minX = std::min(minX, x);
+                    break;
+                }
+            }
+        }
+        return minX;
+    };
+    const int psboxLeftInk = findLeftmostBrightX(cPs, 74, 108);
+    const int kartLeftInk = findLeftmostBrightX(cPs, 115, 205);
+    CHECK(psboxLeftInk == 104);
+    CHECK(kartLeftInk == 104);
+
+    // Verify "Gold no pódio" band (y = 900..955, x = 90..580) is pure dark navy ink (13, 29, 55) with zero text!
+    bool anyPodiumGoldInk = false;
+    for (int y = 900; y <= 955 && !anyPodiumGoldInk; ++y) {
+        for (int x = 90; x <= 580; ++x) {
+            const uint32_t col = cPs.data()[static_cast<size_t>(y) * 1920u + static_cast<size_t>(x)];
+            if (col != ui::rgba(13, 29, 55)) {
+                anyPodiumGoldInk = true;
+                break;
+            }
+        }
+    }
+    CHECK(!anyPodiumGoldInk);
+
+    // Verify Kart Main Menu footer differs across PlayStation, Keyboard, and Xbox
+    const ui::Rect kartFooter{0, 972, 1920, 108};
+    CHECK(canvasHash(cPs, kartFooter) != canvasHash(cKb, kartFooter));
+    CHECK(canvasHash(cPs, kartFooter) != canvasHash(cXb, kartFooter));
+    CHECK(canvasHash(cKb, kartFooter) != canvasHash(cXb, kartFooter));
+
+    // 4. Verify Kart Race HUD (item slot + speedometer) reacts across PS / KB / Xbox
+    loft.kartUi().startNewRace(loft.map().avatarConfig(), "PromptTester", 0x50534258u, cleanStyle,
+                               loft::kart::TrackId::CircuitoPsbox, 8, loft::kart::KartDifficulty::Cc100, 0.0f);
+    for (int s = 0; s < 190; ++s) loft.kartUi().update(1.0f / 60.0f);
+    loft.kart().grantItemForTest(0, loft::kart::KartItem::ForwardShell);
+
+    ui::g_keyboardHints = false;
+    ui::g_glyphStyle = ui::GlyphStyle::PlayStation;
+    loft.render(cPs, 2000);
+    ui::g_keyboardHints = true;
+    loft.render(cKb, 2000);
+    ui::g_keyboardHints = false;
+    ui::g_glyphStyle = ui::GlyphStyle::Xbox;
+    loft.render(cXb, 2000);
+
+    const ui::Rect itemHud{880, 20, 160, 130};
+    const ui::Rect speedoHud{1540, 950, 360, 110};
+    CHECK(canvasHash(cPs, itemHud) != canvasHash(cKb, itemHud));
+    CHECK(canvasHash(cPs, itemHud) != canvasHash(cXb, itemHud));
+    CHECK(canvasHash(cPs, speedoHud) != canvasHash(cKb, speedoHud));
+    CHECK(canvasHash(cPs, speedoHud) != canvasHash(cXb, speedoHud));
+
+    // 5. Verify Poker Table prompts react across PS / KB / Xbox
+    loft.setMode(loft::LoftScreen::Mode::PokerGame);
+    for (int f = 0; f < 40 && !loft.poker().isWaitingForHuman(); ++f) {
+        loft.update(3000 + static_cast<uint64_t>(f * 100));
+    }
+    ui::g_keyboardHints = false;
+    ui::g_glyphStyle = ui::GlyphStyle::PlayStation;
+    loft.render(cPs, 8000);
+    ui::g_keyboardHints = true;
+    loft.render(cKb, 8000);
+    ui::g_keyboardHints = false;
+    ui::g_glyphStyle = ui::GlyphStyle::Xbox;
+    loft.render(cXb, 8000);
+    const ui::Rect pokerBottom{240, 920, 1440, 150};
+    CHECK(canvasHash(cPs, pokerBottom) != canvasHash(cKb, pokerBottom));
+    CHECK(canvasHash(cPs, pokerBottom) != canvasHash(cXb, pokerBottom));
+
+    // 6. Verify Loft Explore HUD & Floating Interaction Balloon react across PS / KB / Xbox
+    loft.setMode(loft::LoftScreen::Mode::Explore);
+    loft.avatar().resetPosition(20.4f * loft::kTileSize, 5.8f * loft::kTileSize, loft::Facing::Right);
+    loft.update(9000);
+    ui::g_keyboardHints = false;
+    ui::g_glyphStyle = ui::GlyphStyle::PlayStation;
+    loft.render(cPs, 9100);
+    ui::g_keyboardHints = true;
+    loft.render(cKb, 9100);
+    ui::g_keyboardHints = false;
+    ui::g_glyphStyle = ui::GlyphStyle::Xbox;
+    loft.render(cXb, 9100);
+    const ui::Rect loftHud{960, 1008, 960, 72};
+    const ui::Rect fullScreen{0, 0, 1920, 1008}; // room + floating interaction balloon
+    CHECK(canvasHash(cPs, loftHud) != canvasHash(cKb, loftHud));
+    CHECK(canvasHash(cPs, loftHud) != canvasHash(cXb, loftHud));
+    CHECK(canvasHash(cPs, fullScreen) != canvasHash(cKb, fullScreen));
+    CHECK(canvasHash(cPs, fullScreen) != canvasHash(cXb, fullScreen));
+
+    ui::g_keyboardHints = prevKb;
+    ui::g_glyphStyle = prevStyle;
+    std::remove(path.c_str());
+}
+
 } // namespace
 
 void runLoftTests() {
@@ -6030,4 +6217,5 @@ void runLoftTests() {
     testTcgCardZoomAndArtworkShowcase();
     ui::setLanguage(previousLanguage);
     testLoftProportionsCollidersCurtainsRugsAndNeon();
+    testDynamicInputPromptsAndKartAlignment();
 }

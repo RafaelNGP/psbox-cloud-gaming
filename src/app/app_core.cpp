@@ -225,9 +225,7 @@ struct Core {
     std::optional<ui::Canvas> canvas;           // made once the UI has its settings
     std::optional<StreamScreen> streamScreen;   // the game's menu and what is laid over it; made once the worker runs
     input::ControllerState prev{}, pad{};
-#if defined(__linux__) && !defined(__ANDROID__)
     bool spaceHeldBefore = false, spaceControlsHand = false;
-#endif
     bool appMenuKeyBefore = false, homeKeyBefore = false, backKeyBefore = false, escKeyBefore = false;  // F12 / Home / Back / Esc held at the last pass
     uint8_t mouseButtonsBefore = 0;      // the mouse buttons at the last pass (a press chooses a key)
     std::vector<uint8_t> swallowedKeys;  // keys pressed to be chosen, kept from the screens until let go
@@ -1074,8 +1072,36 @@ bool coreStartup() {
     }
     g_ui->setCaps(uiCaps());
     g_core->canvas.emplace(display::kWidth, display::kHeight);
+    if (shell::caps().window && input::anyPadCaps().kind == input::PadKind::None) {
+        ui::g_keyboardHints = true;
+    }
     shell::setMouseHandler([](const shell::MouseEvent& mev) {
         if (!g_ui || g_ui->screen() == ui::Screen::Streaming) return;
+        static float s_lastMx = -1000.0f, s_lastMy = -1000.0f;
+        bool activateKb = false;
+        if (mev.kind == shell::MouseEvent::Kind::Move) {
+            if (s_lastMx < -500.0f) {
+                s_lastMx = mev.x;
+                s_lastMy = mev.y;
+            } else if (std::hypot(mev.x - s_lastMx, mev.y - s_lastMy) >= 4.0f) {
+                s_lastMx = mev.x;
+                s_lastMy = mev.y;
+                activateKb = true;
+            }
+        } else if (mev.kind == shell::MouseEvent::Kind::ButtonDown ||
+                   mev.kind == shell::MouseEvent::Kind::Wheel) {
+            s_lastMx = mev.x;
+            s_lastMy = mev.y;
+            activateKb = true;
+        }
+        if (activateKb) {
+            if (g_core) g_core->keyboardActiveAt = Core::now0();
+            if (!ui::g_keyboardHints.load()) {
+                ui::g_keyboardHints = true;
+                g_ui->invalidate();
+                if (g_core && g_core->streamScreen) g_core->streamScreen->redrawMenu();
+            }
+        }
         ui::UiEvent ev;
         if (mev.kind == shell::MouseEvent::Kind::Move) {
             ev = g_ui->onMouseMove(mev.x, mev.y);
@@ -1433,9 +1459,9 @@ bool Core::frame() {
         // switches them to the keyboard's keys, the controller back.
         bool keyPressed = std::any_of(kbm.keys.begin(), kbm.keys.end(), [](const input::KeyEvent& k) { return k.pressed; });
         bool padUsed = pad.btnA || pad.btnB || pad.btnX || pad.btnY || pad.dpadUp || pad.dpadDown || pad.dpadLeft ||
-                       pad.dpadRight || pad.btnR3 || pad.btnL3 || pad.triggerL2 > 0.5f || pad.triggerR2 > 0.5f || pad.btnL1 || pad.btnR1 || pad.btnOptions || pad.btnTouchpad ||
-                       std::abs(pad.leftStickX) > 0.5f || std::abs(pad.leftStickY) > 0.5f ||
-                       std::abs(pad.rightStickX) > 0.5f || std::abs(pad.rightStickY) > 0.5f;
+                       pad.dpadRight || pad.btnR3 || pad.btnL3 || pad.triggerL2 > 0.25f || pad.triggerR2 > 0.25f || pad.btnL1 || pad.btnR1 || pad.btnOptions || pad.btnTouchpad ||
+                       std::abs(pad.leftStickX) > 0.25f || std::abs(pad.leftStickY) > 0.25f ||
+                       std::abs(pad.rightStickX) > 0.25f || std::abs(pad.rightStickY) > 0.25f;
         bool keyboard = ui::g_keyboardHints;
         if (keyPressed || kbm.moved) keyboard = true, keyboardActiveAt = now0();
         else if (padUsed) {
@@ -1586,7 +1612,6 @@ bool Core::frame() {
         escKeyBefore = escKey;
         shiftHeld = std::any_of(navKeys.begin(), navKeys.end(),
                                 [](uint8_t vk) { return vk == 0x10 || vk == 0xA0 || vk == 0xA1; });
-#if defined(__linux__) && !defined(__ANDROID__)
         auto space = std::find(navKeys.begin(), navKeys.end(), uint8_t{0x20});
         const bool spaceHeld = space != navKeys.end();
         if (spaceHeld && !spaceHeldBefore) spaceControlsHand = g_ui->isLoftTcgMode(true);
@@ -1595,14 +1620,11 @@ bool Core::frame() {
             navKeys.erase(space);
             pad.btnTouchpad = true;
         }
-#endif
         input::keyboardToPad(navKeys, pad);
         if (tcgOpen && shiftHeld) pad.btnL3 = true;
     } else {
         escKeyBefore = false;
-#if defined(__linux__) && !defined(__ANDROID__)
         spaceHeldBefore = false;
-#endif
     }
     kbmConnected = kbm.keyboard || kbm.mouse || g_autoplay.kbHints;
     if (int shown = keyboardIconSlot(); shown != keyboardIconShown) {

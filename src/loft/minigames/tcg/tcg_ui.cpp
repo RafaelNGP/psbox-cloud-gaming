@@ -3523,7 +3523,7 @@ void TcgUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, float /*n
             fonts.regular.draw(canvas, line, x, y, 21, kTextPrimary);
             y += 29;
         }
-        const std::string shop = support ? ui::tr(Str::TcgSupportCta) : std::string(tcgText("[X] ")) + ui::tr(Str::TcgGoShop);
+        const std::string shop = std::string(tcgText("[X] ")) + ui::tr(support ? Str::TcgSupportCta : Str::TcgGoShop);
         drawButton(canvas, fonts, {x, 327, fonts.bold.measure(shop, 20) + 44, 54}, shop, menuCarouselFocused_, kGold, false, 20);
     };
     canvas.setClip(banner);
