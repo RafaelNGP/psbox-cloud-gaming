@@ -82,7 +82,7 @@ No bloco `api.environment` do app TrueNAS, configure:
 ```yaml
 PSBOX_STRIPE_TEST_KEY: "sk_test_..."
 PSBOX_STRIPE_TEST_WEBHOOK_SECRET: "whsec_..."
-PSBOX_STRIPE_TEST_RETURN_URL: "https://zoning-unison-canine.ngrok-free.dev/v1/stripe/test-return"
+PSBOX_STRIPE_TEST_RETURN_URL: "https://psboxcloudgaming.duckdns.org/v1/stripe/test-return"
 ```
 
 Use a chave e o segredo do mesmo ambiente de teste. O botão de apoio no
@@ -99,7 +99,7 @@ Configure no bloco `api.environment` do TrueNAS:
 PSBOX_STRIPE_LIVE_ENABLED: "0"
 PSBOX_STRIPE_LIVE_KEY: "rk_live_..."
 PSBOX_STRIPE_LIVE_WEBHOOK_SECRET: "whsec_..."
-PSBOX_STRIPE_LIVE_RETURN_URL: "https://zoning-unison-canine.ngrok-free.dev/v1/stripe/return"
+PSBOX_STRIPE_LIVE_RETURN_URL: "https://psboxcloudgaming.duckdns.org/v1/stripe/return"
 ```
 
 Cadastre o destino live `/v1/stripe/webhook` para os mesmos três eventos do

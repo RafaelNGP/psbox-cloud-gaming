@@ -1,0 +1,10 @@
+{
+    auto_https disable_redirects
+}
+
+{$PSBOX_DOMAIN:psboxcloudgaming.duckdns.org} {
+    tls {
+        dns duckdns {env.DUCKDNS_TOKEN}
+    }
+    reverse_proxy api:8000
+}

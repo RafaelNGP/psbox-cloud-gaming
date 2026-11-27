@@ -1,0 +1,72 @@
+services:
+  database-init:
+    image: python:3.13-slim
+    user: "0:0"
+    restart: "no"
+    network_mode: none
+    volumes:
+      - /mnt/NAS/psbox/database:/data
+      - /mnt/NAS/psbox/loft/truenas:/truenas
+    command: ["sh", "-ec", "chown 10001:10001 /data && chmod u+rwx /data && chmod 0755 /truenas/caddy-duckdns /truenas/psbox-loft-replay"]
+
+  api:
+    environment:
+      PSBOX_KOFI_TEST: "0"
+      PSBOX_KOFI_PRODUCTION: "0"
+      PSBOX_LOFT_REPLAY_BINARY: "/app/psbox-loft-replay"
+      PSBOX_STRIPE_LIVE_ENABLED: "1"
+      PSBOX_STRIPE_LIVE_PUBLIC: "1"
+      PSBOX_STRIPE_LIVE_KEY: "COLE_A_CHAVE_RK_LIVE"
+      PSBOX_STRIPE_LIVE_WEBHOOK_SECRET: "COLE_O_WHSEC_DO_DESTINO_LIVE"
+      PSBOX_STRIPE_LIVE_RETURN_URL: "https://psboxcloudgaming.duckdns.org/v1/stripe/return"
+    depends_on:
+      database-init:
+        condition: service_completed_successfully
+    build:
+      context: /mnt/NAS/psbox/loft
+      dockerfile: truenas/Dockerfile
+    restart: unless-stopped
+    volumes:
+      - /mnt/NAS/psbox/database:/data
+      - /mnt/NAS/psbox/loft/economy.py:/app/economy.py:ro
+      - /mnt/NAS/psbox/loft/catalog.json:/app/catalog.json:ro
+      - /mnt/NAS/psbox/loft/truenas/psbox-loft-replay:/app/psbox-loft-replay:ro
+
+  https:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      database-init:
+        condition: service_completed_successfully
+      api:
+        condition: service_started
+    environment:
+      PSBOX_DOMAIN: "psboxcloudgaming.duckdns.org"
+      DUCKDNS_TOKEN: "COLE_O_TOKEN_DO_DUCKDNS"
+    ports:
+      - "192.168.15.29:8443:443"
+    volumes:
+      - /mnt/NAS/psbox/loft/truenas/caddy-duckdns:/usr/bin/caddy:ro
+      - /mnt/NAS/psbox/loft/truenas/Caddyfile.duckdns:/etc/caddy/Caddyfile:ro
+      - /mnt/NAS/psbox/tls:/data
+
+  duckdns:
+    image: python:3.13-slim
+    restart: unless-stopped
+    environment:
+      DUCKDNS_SUBDOMAINS: "psboxcloudgaming"
+      DUCKDNS_TOKEN: "COLE_O_TOKEN_DO_DUCKDNS"
+    command:
+      - python3
+      - -u
+      - -c
+      - |
+        import os, time, urllib.request
+        url = f"https://www.duckdns.org/update?domains={os.environ['DUCKDNS_SUBDOMAINS']}&token={os.environ['DUCKDNS_TOKEN']}&ip="
+        while True:
+            try:
+                with urllib.request.urlopen(url, timeout=15) as r:
+                    print("duckdns:", r.read().decode().strip())
+            except Exception as e:
+                print("duckdns err:", e)
+            time.sleep(300)

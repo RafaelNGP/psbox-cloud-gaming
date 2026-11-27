@@ -268,7 +268,7 @@ add_library(xcloud_appcore OBJECT
     src/app/stream_player_diag.cpp
 )
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    set(PSBOX_LOFT_ECONOMY_ORIGIN "" CACHE STRING "Trusted HTTPS origin of the PSBox Loft service")
+    set(PSBOX_LOFT_ECONOMY_ORIGIN "https://psboxcloudgaming.duckdns.org" CACHE STRING "Trusted HTTPS origin of the PSBox Loft service")
     if(PSBOX_LOFT_ECONOMY_ORIGIN AND NOT PSBOX_LOFT_ECONOMY_ORIGIN MATCHES "^https://[a-zA-Z0-9.-]+(:[0-9]+)?$")
         message(FATAL_ERROR "PSBOX_LOFT_ECONOMY_ORIGIN must be an HTTPS origin")
     endif()
