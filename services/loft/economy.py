@@ -1,6 +1,9 @@
 """PSBox Loft account economy. Serve application behind HTTPS with a WSGI server."""
 from collections import Counter
+from contextlib import closing
+from datetime import datetime, timezone
 import hashlib
+from hmac import compare_digest, digest as hmac_digest
 import http.client
 import json
 import os
@@ -8,18 +11,23 @@ from pathlib import Path
 import random
 import re
 import secrets
-from hmac import compare_digest, digest as hmac_digest
-from urllib.parse import parse_qs, urlencode, urlsplit
-import sys
-import sqlite3
-import subprocess
-import struct
-import tempfile
 import shutil
-from contextlib import closing
+import sqlite3
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
 from time import time
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 CATALOG = json.loads(Path(__file__).with_name("catalog.json").read_text())
+XBOX_SEMAPHORE = threading.BoundedSemaphore(3)
+REPLAY_SEMAPHORE = threading.BoundedSemaphore(2)
+MINIGAME_MIN_SECONDS = {"uno": 8, "poker": 8, "tcg": 10, "kart": 25}
+MINIGAME_HOURLY_CAP = 300
+_INITIALIZED_DBS = set()
+_INIT_LOCK = threading.Lock()
 # IDs are stable so the playmat can refer to the table it sits on.
 STARTER_LAYOUT = (
     ("sofa", 10, 7, None),
@@ -40,23 +48,30 @@ CREATE TABLE IF NOT EXISTS accounts (
 CREATE TABLE IF NOT EXISTS tcg_matches (
     xuid TEXT NOT NULL REFERENCES accounts, id TEXT NOT NULL, seed INTEGER NOT NULL,
     tier INTEGER NOT NULL, deck TEXT NOT NULL, expires INTEGER NOT NULL, finished INTEGER NOT NULL,
+    started INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(xuid,id)
 );
 CREATE TABLE IF NOT EXISTS kart_matches (
     xuid TEXT NOT NULL REFERENCES accounts, id TEXT NOT NULL, seed INTEGER NOT NULL,
     difficulty INTEGER NOT NULL, expires INTEGER NOT NULL, finished INTEGER NOT NULL,
+    started INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(xuid,id)
 );
 CREATE TABLE IF NOT EXISTS poker_matches (
     xuid TEXT NOT NULL REFERENCES accounts, id TEXT NOT NULL, seed INTEGER NOT NULL,
-    expires INTEGER NOT NULL, finished INTEGER NOT NULL, PRIMARY KEY(xuid,id)
+    expires INTEGER NOT NULL, finished INTEGER NOT NULL,
+    started INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(xuid,id)
 );
 CREATE TABLE IF NOT EXISTS uno_matches (
     xuid TEXT NOT NULL REFERENCES accounts, id TEXT NOT NULL, seed INTEGER NOT NULL,
-    expires INTEGER NOT NULL, finished INTEGER NOT NULL, PRIMARY KEY(xuid,id)
+    expires INTEGER NOT NULL, finished INTEGER NOT NULL,
+    started INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(xuid,id)
 );
 CREATE TABLE IF NOT EXISTS ledger (
     xuid TEXT NOT NULL REFERENCES accounts, ref TEXT NOT NULL, delta INTEGER NOT NULL,
+    created INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(xuid, ref)
 );
 CREATE TABLE IF NOT EXISTS inventory (
@@ -81,6 +96,7 @@ CREATE TABLE IF NOT EXISTS room_edits (
 );
 CREATE TABLE IF NOT EXISTS edit_receipts (
     xuid TEXT NOT NULL REFERENCES accounts, request_id TEXT NOT NULL, digest TEXT NOT NULL,
+    created INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(xuid,request_id)
 );
 CREATE TABLE IF NOT EXISTS legacy_loft_imports (
@@ -139,17 +155,66 @@ CREATE TABLE IF NOT EXISTS purchases (
     xuid TEXT NOT NULL REFERENCES accounts, request_id TEXT NOT NULL, item TEXT NOT NULL,
     PRIMARY KEY(xuid, request_id)
 );
+CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires);
+CREATE INDEX IF NOT EXISTS idx_uno_matches_expires ON uno_matches(expires);
+CREATE INDEX IF NOT EXISTS idx_poker_matches_expires ON poker_matches(expires);
+CREATE INDEX IF NOT EXISTS idx_kart_matches_expires ON kart_matches(expires);
+CREATE INDEX IF NOT EXISTS idx_tcg_matches_expires ON tcg_matches(expires);
 """
+
+
+def init_db(db):
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA synchronous=NORMAL")
+    db.executescript(SCHEMA)
+    migrations = (
+        ("ledger", "created", "INTEGER NOT NULL DEFAULT 0"),
+        ("edit_receipts", "created", "INTEGER NOT NULL DEFAULT 0"),
+        ("uno_matches", "started", "INTEGER NOT NULL DEFAULT 0"),
+        ("poker_matches", "started", "INTEGER NOT NULL DEFAULT 0"),
+        ("kart_matches", "started", "INTEGER NOT NULL DEFAULT 0"),
+        ("tcg_matches", "started", "INTEGER NOT NULL DEFAULT 0"),
+    )
+    with db:
+        for table, column, spec in migrations:
+            columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+            if column not in columns:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {spec}")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires)")
+        for table in ("uno_matches", "poker_matches", "kart_matches", "tcg_matches"):
+            db.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_expires ON {table}(expires)")
+
+
+def open_db(path=None):
+    target = path or os.environ["PSBOX_ECONOMY_DB"]
+    db = sqlite3.connect(target, timeout=10)
+    try:
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA busy_timeout=10000")
+        if target != ":memory:":
+            resolved = os.path.abspath(target)
+            stat = os.stat(resolved)
+            if (resolved, stat.st_ino) not in _INITIALIZED_DBS or stat.st_size == 0:
+                with _INIT_LOCK:
+                    stat = os.stat(resolved)
+                    if (resolved, stat.st_ino) not in _INITIALIZED_DBS or stat.st_size == 0:
+                        init_db(db)
+                        stat = os.stat(resolved)
+                        _INITIALIZED_DBS.add((resolved, stat.st_ino))
+        else:
+            init_db(db)
+        return db
+    except Exception:
+        db.close()
+        raise
 
 
 def provision(db, xuid, now):
     created = db.execute("INSERT OR IGNORE INTO accounts(xuid,last_seen) VALUES(?,?)", (xuid, now))
     if not created.rowcount:
         return
-    db.execute("INSERT INTO ledger VALUES(?, 'starter', 1000)", (xuid,))
+    db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?, 'starter', 1000, ?)", (xuid, now))
     db.executemany("INSERT INTO inventory VALUES(?,?,1)", [(xuid, item) for item, *_ in STARTER_LAYOUT])
-    db.executemany("INSERT INTO placements VALUES(?,?,?,?,?,?)",
-                   [(xuid, item, item, x, y, surface) for item, x, y, surface in STARTER_LAYOUT])
     cards = CATALOG["starter_deck"]
     db.executemany("INSERT INTO collection VALUES(?,?,?)", [(xuid, k, v) for k, v in cards.items()])
     db.execute("INSERT INTO decks VALUES(?,0,?,?)", (xuid, "Chama da Aurora", json.dumps(cards)))
@@ -172,15 +237,16 @@ def heartbeat(db, xuid, session_digest, now):
         return
     minutes, remainder = divmod(remainder + elapsed, 60)
     if minutes:
-        db.execute("INSERT INTO ledger VALUES(?,?,?)", (xuid, f"presence:{now}", minutes))
+        db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
+                   (xuid, f"presence:{now}", minutes, now))
     db.execute("UPDATE accounts SET last_seen=?,remainder=? WHERE xuid=?", (now, remainder, xuid))
 
 
 def balance(db, xuid):
-    return db.execute("SELECT SUM(delta) FROM ledger WHERE xuid=?", (xuid,)).fetchone()[0]
+    return db.execute("SELECT COALESCE(SUM(delta), 0) FROM ledger WHERE xuid=?", (xuid,)).fetchone()[0]
 
 
-def purchase(db, xuid, item, request_id):
+def purchase(db, xuid, item, request_id, now=None):
     if item not in CATALOG["prices"] or not re.fullmatch(r"[a-f0-9]{32}", request_id):
         raise ValueError
     prev = db.execute("SELECT item FROM purchases WHERE xuid=? AND request_id=?", (xuid, request_id)).fetchone()
@@ -191,8 +257,10 @@ def purchase(db, xuid, item, request_id):
     price = CATALOG["prices"][item]
     if balance(db, xuid) < max(1, price):
         raise Conflict
+    now = int(time()) if now is None else now
     db.execute("INSERT INTO purchases VALUES(?,?,?)", (xuid, request_id, item))
-    db.execute("INSERT INTO ledger VALUES(?,?,?)", (xuid, "purchase:" + request_id, -price))
+    db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
+               (xuid, "purchase:" + request_id, -price, now))
     db.execute("""INSERT INTO inventory VALUES(?,?,1) ON CONFLICT(xuid,item)
                   DO UPDATE SET quantity=quantity+1""", (xuid, item))
 
@@ -221,17 +289,64 @@ def verify_xbox(authorization):
         conn.close()
 
 
+def describe_ledger_ref(ref):
+    if ref == "starter":
+        return "Pacote Inicial do Loft"
+    prefix = ref.partition(":")[0]
+    if prefix in ("cart", "purchase"):
+        return "Compra na Loja do Loft"
+    if prefix == "sale":
+        return "Venda de Item"
+    if prefix == "booster":
+        return "Pacote de Booster TCG"
+    if prefix == "uno":
+        return "Vitória no PSBox Cards (UNO)"
+    if prefix == "poker":
+        return "Vitória no PSBox Poker"
+    if prefix == "kart":
+        return "Copa PSBox Kart"
+    if prefix == "tcg":
+        return "Duelo PSBox TCG"
+    if prefix in ("stripe_refund", "stripe-live-refund", "stripe-test-refund"):
+        return "Estorno de Pagamento (Stripe)"
+    if prefix in ("stripe", "stripe-live", "stripe-test"):
+        return "Apoio ao Projeto (Stripe)"
+    if prefix in ("kofi", "kofi-test"):
+        return "Apoio Ko-fi"
+    return prefix
+
+
+def starter_placements():
+    return [dict(instance=item, item=item, x=x, y=y, surface=surface,
+                 rot=1 if item == "chair_cafe" else 0)
+            for item, x, y, surface in STARTER_LAYOUT]
+
+
 def snapshot(db, xuid):
     def amounts(table, column):
         return dict(db.execute(f"SELECT {column},quantity FROM {table} WHERE xuid=?", (xuid,)))
     decks = [{"slot": slot, "name": name, "cards": json.loads(cards)} for slot, name, cards in
              db.execute("SELECT slot,name,cards FROM decks WHERE xuid=? ORDER BY slot", (xuid,))]
-    placed = [dict(instance=uid, item=item, x=x, y=y, surface=surface) for uid, item, x, y, surface in
-              db.execute("SELECT instance,item,x,y,surface FROM placements WHERE xuid=?", (xuid,))]
-    revision, state = db.execute("SELECT revision,state FROM room_edits WHERE xuid=?", (xuid,)).fetchone()
-    result = dict(xuid=xuid, gold=balance(db, xuid), placements=placed, inventory=amounts("inventory", "item"),
-                collection=amounts("collection", "card"), decks=decks)
-    result.update(json.loads(state), revision=revision)
+    room_row = db.execute("SELECT revision,state FROM room_edits WHERE xuid=?", (xuid,)).fetchone()
+    if room_row:
+        revision, parsed_state = room_row[0], json.loads(room_row[1])
+    else:
+        revision, parsed_state = 0, dict(placements=starter_placements(), style=STARTER_STYLE, activeDeck=0)
+    ledger_rows = db.execute(
+        "SELECT ref, delta, created FROM ledger WHERE xuid=? AND NOT ref LIKE 'presence:%' ORDER BY rowid DESC LIMIT 10",
+        (xuid,),
+    ).fetchall()
+    transactions = [
+        dict(
+            date=datetime.fromtimestamp(created, timezone.utc).strftime("%d/%m %H:%M") if created > 0 else "",
+            description=describe_ledger_ref(ref),
+            delta=delta,
+        )
+        for ref, delta, created in reversed(ledger_rows)
+    ]
+    result = dict(xuid=xuid, gold=balance(db, xuid), placements=[], inventory=amounts("inventory", "item"),
+                  collection=amounts("collection", "card"), decks=decks, transactions=transactions)
+    result.update(parsed_state, revision=revision)
     for deck, order in zip(decks, result.pop("deckOrders", [])):
         if order is not None:
             deck["order"] = order
@@ -246,11 +361,8 @@ def initial_state(db, xuid):
     if db.execute("SELECT 1 FROM room_edits WHERE xuid=?", (xuid,)).fetchone():
         return
     db.execute("INSERT OR IGNORE INTO inventory VALUES(?, 'window_city', 1)", (xuid,))
-    rows = [dict(instance=item, item=item, x=x, y=y, surface=surface,
-                 rot=1 if item == "chair_cafe" else 0)
-            for item, x, y, surface in STARTER_LAYOUT]
     db.execute("INSERT INTO room_edits VALUES(?,0,?)",
-               (xuid,json.dumps(dict(placements=rows,style=STARTER_STYLE,activeDeck=0))))
+               (xuid, json.dumps(dict(placements=starter_placements(), style=STARTER_STYLE, activeDeck=0))))
 
 
 def integer(value, low, high):
@@ -259,11 +371,12 @@ def integer(value, low, high):
     return value
 
 
-def open_booster(db, xuid, request_id, state):
+def open_booster(db, xuid, request_id, state, now=None):
     config = CATALOG["booster"]
     price = config["boosterPriceGold"]
     if balance(db, xuid) < max(1, price):
         raise Conflict
+    now = int(time()) if now is None else now
     rng = random.SystemRandom()
     cards = config["cards"]
     energy = [card for card in cards if card[2]]
@@ -282,25 +395,29 @@ def open_booster(db, xuid, request_id, state):
         db.execute("""INSERT INTO collection VALUES(?,?,1) ON CONFLICT(xuid,card)
                       DO UPDATE SET quantity=quantity+1""", (xuid, key))
         pulls.append(dict(card=key, new=new))
-    db.execute("INSERT INTO ledger VALUES(?,?,?)", (xuid, "booster:" + request_id, -price))
+    db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
+               (xuid, "booster:" + request_id, -price, now))
     state["packsOpened"] = state.get("packsOpened", 0) + 1
     return pulls
 
 
 def furniture_price(key):
-    match = re.fullmatch(r"(\w+)(?:@(#(?:[A-F0-9]{6})|-)(?::(#[A-F0-9]{6}))?)?",key)
+    match = re.fullmatch(r"(\w+)(?:@(#(?:[A-F0-9]{6})|-)(?::(#[A-F0-9]{6}))?)?", key)
     if not match or match[1] not in CATALOG["prices"]:
         raise ValueError
+    if match[2] == "-" and match[3] is None:
+        raise ValueError
     price = CATALOG["prices"][match[1]]
-    palette = "rug" if match[1].startswith("rug_") else "lamp" if match[1]=="lamp_neon" else "default"
-    if any(c not in (None,"-") and c not in CATALOG["palettes"][palette] for c in match.groups()[1:]):
-        price += max(1,price//2)
+    palette = "rug" if match[1].startswith("rug_") else "lamp" if match[1] == "lamp_neon" else "default"
+    if any(c not in (None, "-") and c not in CATALOG["palettes"][palette] for c in match.groups()[1:]):
+        price += max(1, price // 2)
     return price
 
 
-def sell_item(db, xuid, request_id, state, sale):
+def sell_item(db, xuid, request_id, state, sale, now=None):
     if not isinstance(sale, dict) or set(sale) != {"kind", "key"} or not isinstance(sale["key"], str):
         raise ValueError
+    now = int(time()) if now is None else now
     kind, key = sale["kind"], sale["key"]
     if kind == "furn":
         price = furniture_price(key)
@@ -352,7 +469,33 @@ def sell_item(db, xuid, request_id, state, sale):
                 orders[slot] = order
             db.execute("UPDATE decks SET cards=? WHERE xuid=? AND slot=?", (json.dumps(cards), xuid, slot))
     earned = max(1, price // 2) if kind == "furn" else price
-    db.execute("INSERT INTO ledger VALUES(?,?,?)", (xuid, "sale:"+request_id, earned))
+    db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
+               (xuid, "sale:" + request_id, earned, now))
+
+
+def valid_match_id(match):
+    if not isinstance(match, str) or not re.fullmatch(r"[a-f0-9]{32}", match):
+        raise ValueError
+    return match
+
+
+def minigame_min_seconds(game):
+    override = os.environ.get("PSBOX_MINIGAME_MIN_SECONDS")
+    if override is not None and override != "":
+        return max(0, int(override))
+    return MINIGAME_MIN_SECONDS[game]
+
+
+def cap_minigame_reward(db, xuid, now, reward):
+    if reward <= 0:
+        return 0
+    earned = db.execute(
+        """SELECT COALESCE(SUM(delta), 0) FROM ledger
+           WHERE xuid=? AND created > 0 AND created >= ?
+           AND (ref LIKE 'uno:%' OR ref LIKE 'poker:%' OR ref LIKE 'kart:%' OR ref LIKE 'tcg:%')""",
+        (xuid, now - 3600),
+    ).fetchone()[0]
+    return max(0, min(reward, MINIGAME_HOURLY_CAP - earned))
 
 
 def replay_uno(seed, moves):
@@ -451,35 +594,35 @@ def replay_uno(seed, moves):
 
 def uno_match(db, xuid, now, payload, result):
     if set(payload) == {"start"} and payload["start"] is True:
-        row = db.execute(
-            "SELECT id,seed FROM uno_matches WHERE xuid=? AND finished=0 AND expires>?",
-            (xuid, now)).fetchone()
-        if row is None:
-            db.execute("DELETE FROM uno_matches WHERE expires<=?", (now,))
-            match = secrets.token_hex(16)
-            seed = secrets.randbelow(0xffffffff) + 1
-            db.execute("INSERT INTO uno_matches VALUES(?,?,?,?,0)", (xuid, match, seed, now + 3600))
-            row = match, seed
-        result.update(unoMatch=row[0], unoSeed=row[1])
+        db.execute("DELETE FROM uno_matches WHERE expires<=? OR (xuid=? AND finished=0)", (now, xuid))
+        match = secrets.token_hex(16)
+        seed = secrets.randbelow(0xffffffff) + 1
+        db.execute("INSERT INTO uno_matches(xuid, id, seed, expires, finished, started) VALUES(?,?,?,?,0,?)",
+                   (xuid, match, seed, now + 3600, now))
+        result.update(unoMatch=match, unoSeed=seed)
         return
     if set(payload) != {"match", "moves"}:
         raise ValueError
-    match = payload["match"]
-    row = db.execute("SELECT seed,finished FROM uno_matches WHERE xuid=? AND id=? AND expires>?",
+    match = valid_match_id(payload["match"])
+    row = db.execute("SELECT seed,finished,started FROM uno_matches WHERE xuid=? AND id=? AND expires>?",
                      (xuid, match, now)).fetchone()
     if not row:
         raise Conflict
     ref = "uno:" + match
     if not row[1]:
+        if row[2] > 0 and now - row[2] < minigame_min_seconds("uno"):
+            raise Conflict
         winner = replay_uno(row[0], payload["moves"])
-        if winner == 0:
-            db.execute("INSERT INTO ledger VALUES(?,?,5)", (xuid, ref))
+        reward = cap_minigame_reward(db, xuid, now, 5 if winner == 0 else 0)
+        if reward:
+            db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
+                       (xuid, ref, reward, now))
         db.execute("UPDATE uno_matches SET finished=1 WHERE xuid=? AND id=?", (xuid, match))
     reward = db.execute("SELECT delta FROM ledger WHERE xuid=? AND ref=?", (xuid, ref)).fetchone()
     result["unoReward"] = reward[0] if reward else 0
 
 
-def verify_poker_replay(seed, moves):
+def build_poker_lines(seed, moves):
     if not isinstance(moves, list) or not 1 <= len(moves) <= 2048:
         raise ValueError
     lines = [f"poker {seed} {len(moves)}"]
@@ -489,20 +632,60 @@ def verify_poker_replay(seed, moves):
         action = integer(move[0], -1, 5)
         amount = integer(move[1], 0, 4000)
         lines.append(f"{action} {amount}")
-    return run_native_replay(lines, (0, 5))
+    return lines
+
+
+def verify_poker_replay(seed, moves):
+    return run_native_replay(build_poker_lines(seed, moves), (0, 5))
+
+
+def build_kart_lines(seed, difficulty, data):
+    if not isinstance(data, str) or len(data) % 12 or not 12 <= len(data) <= 16000 * 12:
+        raise ValueError
+    raw = bytes.fromhex(data)
+    if len(raw) * 2 != len(data):
+        raise ValueError
+    lines = [f"kart {seed} {len(raw) // 6} {difficulty}"]
+    for offset in range(0, len(raw), 6):
+        micros, steering, flags, repeats = struct.unpack_from(">HbBH", raw, offset)
+        lines.append(f"{micros - 1} {steering} {flags} {repeats}")
+    return lines
+
+
+def build_tcg_lines(seed, tier, deck_json, moves):
+    if not isinstance(moves, list) or not 1 <= len(moves) <= 4096:
+        raise ValueError
+    lines = [f"tcg {seed} {len(moves)} {tier}", " ".join(json.loads(deck_json))]
+    for move in moves:
+        if not isinstance(move, list) or len(move) != 3:
+            raise ValueError
+        action = integer(move[0], 0, 13)
+        first, second = (integer(index, -1, 30) for index in move[1:])
+        lines.append(f"{action} {first} {second}")
+    return lines
 
 
 def run_native_replay(lines, rewards):
+    source = os.environ["PSBOX_LOFT_REPLAY_BINARY"]
+    if not REPLAY_SEMAPHORE.acquire(timeout=10):
+        raise OSError("Minigame verifier busy")
     try:
-        with tempfile.TemporaryDirectory(prefix="loft-replay-") as directory:
-            binary = Path(directory) / "replay"
-            shutil.copyfile(os.environ["PSBOX_LOFT_REPLAY_BINARY"], binary)
-            binary.chmod(0o500)
+        if os.access(source, os.X_OK):
             reply = subprocess.run(
-                [binary], input="\n".join(lines) + "\n",
+                [source], input="\n".join(lines) + "\n",
                 text=True, capture_output=True, timeout=2, check=False)
+        else:
+            with tempfile.TemporaryDirectory(prefix="loft-replay-") as directory:
+                binary = Path(directory) / "replay"
+                shutil.copyfile(source, binary)
+                binary.chmod(0o500)
+                reply = subprocess.run(
+                    [binary], input="\n".join(lines) + "\n",
+                    text=True, capture_output=True, timeout=2, check=False)
     except subprocess.TimeoutExpired as error:
         raise OSError("Minigame verification timed out") from error
+    finally:
+        REPLAY_SEMAPHORE.release()
     if reply.returncode != 0 or reply.stdout.strip() not in tuple(map(str, rewards)):
         raise ValueError
     return int(reply.stdout)
@@ -513,34 +696,81 @@ def replay_rewards_available():
     return os.path.isfile(binary) and os.access(binary, os.R_OK)
 
 
+def prepare_native_settlement(db, game, xuid, now, payload):
+    match = valid_match_id(payload["match"])
+    if game == "poker":
+        row = db.execute("SELECT seed,finished,started FROM poker_matches WHERE xuid=? AND id=? AND expires>?",
+                         (xuid, match, now)).fetchone()
+        if not row:
+            raise Conflict
+        seed, finished, started = row
+        if finished:
+            return match, None
+        if started > 0 and now - started < minigame_min_seconds("poker"):
+            raise Conflict
+        return match, run_native_replay(build_poker_lines(seed, payload["moves"]), (0, 5))
+    if game == "kart":
+        row = db.execute(
+            "SELECT seed,difficulty,finished,started FROM kart_matches WHERE xuid=? AND id=? AND expires>?",
+            (xuid, match, now)).fetchone()
+        if not row:
+            raise Conflict
+        seed, difficulty, finished, started = row
+        if finished:
+            return match, None
+        if started > 0 and now - started < minigame_min_seconds("kart"):
+            raise Conflict
+        rewards = ((0, 1, 2, 3), (0, 5, 7, 10), (0, 15, 20, 25))
+        return match, run_native_replay(build_kart_lines(seed, difficulty, payload["replay"]), rewards[difficulty])
+    if game == "tcg":
+        row = db.execute(
+            "SELECT seed,tier,deck,finished,started FROM tcg_matches WHERE xuid=? AND id=? AND expires>?",
+            (xuid, match, now)).fetchone()
+        if not row:
+            raise Conflict
+        seed, tier, deck_json, finished, started = row
+        if finished:
+            return match, None
+        if started > 0 and now - started < minigame_min_seconds("tcg"):
+            raise Conflict
+        return match, run_native_replay(build_tcg_lines(seed, tier, deck_json, payload["moves"]), (0, (2, 5, 10)[tier]))
+    raise ValueError
+
+
+def finish_native_settlement(db, game, xuid, now, pre_now, match, computed_reward, result):
+    table = f"{game}_matches"
+    cur = db.execute(f"SELECT finished,started FROM {table} WHERE xuid=? AND id=? AND expires>?",
+                     (xuid, match, pre_now)).fetchone()
+    if not cur:
+        raise Conflict
+    ref = f"{game}:{match}"
+    if not cur[0]:
+        if cur[1] > 0 and now - cur[1] < minigame_min_seconds(game):
+            raise Conflict
+        reward = cap_minigame_reward(db, xuid, now, computed_reward or 0)
+        if reward:
+            db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
+                       (xuid, ref, reward, now))
+        db.execute(f"UPDATE {table} SET finished=1 WHERE xuid=? AND id=?", (xuid, match))
+    saved = db.execute("SELECT delta FROM ledger WHERE xuid=? AND ref=?", (xuid, ref)).fetchone()
+    result[f"{game}Reward"] = saved[0] if saved else 0
+
+
 def poker_match(db, xuid, now, payload, result):
     if not replay_rewards_available():
         raise LookupError
-    if payload == {"start": True} and payload["start"] is True:
-        row = db.execute(
-            "SELECT id,seed FROM poker_matches WHERE xuid=? AND finished=0 AND expires>?",
-            (xuid, now)).fetchone()
-        if row is None:
-            db.execute("DELETE FROM poker_matches WHERE expires<=?", (now,))
-            row = secrets.token_hex(16), secrets.randbelow(0xffffffff) + 1
-            db.execute("INSERT INTO poker_matches VALUES(?,?,?,?,0)", (xuid, *row, now + 7200))
-        result.update(pokerMatch=row[0], pokerSeed=row[1])
+    if set(payload) == {"start"} and payload["start"] is True:
+        db.execute("DELETE FROM poker_matches WHERE expires<=? OR (xuid=? AND finished=0)", (now, xuid))
+        match = secrets.token_hex(16)
+        seed = secrets.randbelow(0xffffffff) + 1
+        db.execute("INSERT INTO poker_matches(xuid, id, seed, expires, finished, started) VALUES(?,?,?,?,0,?)",
+                   (xuid, match, seed, now + 7200, now))
+        result.update(pokerMatch=match, pokerSeed=seed)
         return
     if set(payload) != {"match", "moves"}:
         raise ValueError
-    match = payload["match"]
-    row = db.execute("SELECT seed,finished FROM poker_matches WHERE xuid=? AND id=? AND expires>?",
-                     (xuid, match, now)).fetchone()
-    if not row:
-        raise Conflict
-    ref = "poker:" + match
-    if not row[1]:
-        reward = verify_poker_replay(row[0], payload["moves"])
-        if reward:
-            db.execute("INSERT INTO ledger VALUES(?,?,?)", (xuid, ref, reward))
-        db.execute("UPDATE poker_matches SET finished=1 WHERE xuid=? AND id=?", (xuid, match))
-    reward = db.execute("SELECT delta FROM ledger WHERE xuid=? AND ref=?", (xuid, ref)).fetchone()
-    result["pokerReward"] = reward[0] if reward else 0
+    match, reward = prepare_native_settlement(db, "poker", xuid, now, payload)
+    finish_native_settlement(db, "poker", xuid, now, now, match, reward, result)
 
 
 def kart_match(db, xuid, now, payload, result):
@@ -548,42 +778,18 @@ def kart_match(db, xuid, now, payload, result):
         raise LookupError
     if set(payload) == {"difficulty"}:
         difficulty = integer(payload["difficulty"], 0, 2)
-        row = db.execute(
-            "SELECT id,seed FROM kart_matches WHERE xuid=? AND difficulty=? AND finished=0 AND expires>?",
-            (xuid, difficulty, now)).fetchone()
-        if row is None:
-            db.execute("DELETE FROM kart_matches WHERE expires<=?", (now,))
-            row = secrets.token_hex(16), secrets.randbelow(0xffffffff) + 1
-            db.execute("INSERT INTO kart_matches VALUES(?,?,?,?,?,0)", (xuid, *row, difficulty, now + 7200))
-        result.update(kartMatch=row[0], kartSeed=row[1])
+        db.execute("DELETE FROM kart_matches WHERE expires<=? OR (xuid=? AND finished=0)", (now, xuid))
+        match = secrets.token_hex(16)
+        seed = secrets.randbelow(0xffffffff) + 1
+        db.execute(
+            "INSERT INTO kart_matches(xuid, id, seed, difficulty, expires, finished, started) VALUES(?,?,?,?,?,0,?)",
+            (xuid, match, seed, difficulty, now + 7200, now))
+        result.update(kartMatch=match, kartSeed=seed)
         return
     if set(payload) != {"match", "replay"}:
         raise ValueError
-    match = payload["match"]
-    row = db.execute(
-        "SELECT seed,difficulty,finished FROM kart_matches WHERE xuid=? AND id=? AND expires>?",
-        (xuid, match, now)).fetchone()
-    if not row:
-        raise Conflict
-    ref = "kart:" + match
-    if not row[2]:
-        data = payload["replay"]
-        if not isinstance(data, str) or len(data) % 12 or not 12 <= len(data) <= 16000 * 12:
-            raise ValueError
-        raw = bytes.fromhex(data)
-        if len(raw) * 2 != len(data):
-            raise ValueError
-        lines = [f"kart {row[0]} {len(raw) // 6} {row[1]}"]
-        for offset in range(0, len(raw), 6):
-            micros, steering, flags, repeats = struct.unpack_from(">HbBH", raw, offset)
-            lines.append(f"{micros - 1} {steering} {flags} {repeats}")
-        rewards = ((0, 1, 2, 3), (0, 5, 7, 10), (0, 15, 20, 25))
-        reward = run_native_replay(lines, rewards[row[1]])
-        if reward:
-            db.execute("INSERT INTO ledger VALUES(?,?,?)", (xuid, ref, reward))
-        db.execute("UPDATE kart_matches SET finished=1 WHERE xuid=? AND id=?", (xuid, match))
-    reward = db.execute("SELECT delta FROM ledger WHERE xuid=? AND ref=?", (xuid, ref)).fetchone()
-    result["kartReward"] = reward[0] if reward else 0
+    match, reward = prepare_native_settlement(db, "kart", xuid, now, payload)
+    finish_native_settlement(db, "kart", xuid, now, now, match, reward, result)
 
 
 def tcg_match(db, xuid, now, payload, result):
@@ -604,49 +810,28 @@ def tcg_match(db, xuid, now, payload, result):
                 count > collection.get(card, 0) for card, count in Counter(deck).items()):
             raise Conflict
         serialized = json.dumps(deck)
-        row = db.execute(
-            "SELECT id,seed FROM tcg_matches WHERE xuid=? AND tier=? AND deck=? AND finished=0 AND expires>?",
-            (xuid, tier, serialized, now)).fetchone()
-        if row is None:
-            db.execute("DELETE FROM tcg_matches WHERE expires<=? OR (xuid=? AND finished=0)", (now, xuid))
-            row = secrets.token_hex(16), secrets.randbelow(0xffffffff) + 1
-            db.execute("INSERT INTO tcg_matches VALUES(?,?,?,?,?,?,0)", (xuid, *row, tier, serialized, now + 7200))
-        result.update(tcgMatch=row[0], tcgSeed=row[1])
+        db.execute("DELETE FROM tcg_matches WHERE expires<=? OR (xuid=? AND finished=0)", (now, xuid))
+        match = secrets.token_hex(16)
+        seed = secrets.randbelow(0xffffffff) + 1
+        db.execute(
+            "INSERT INTO tcg_matches(xuid, id, seed, tier, deck, expires, finished, started) VALUES(?,?,?,?,?,?,0,?)",
+            (xuid, match, seed, tier, serialized, now + 7200, now))
+        result.update(tcgMatch=match, tcgSeed=seed)
         return
     if set(payload) != {"match", "moves"}:
         raise ValueError
-    match = payload["match"]
-    row = db.execute("SELECT seed,tier,deck,finished FROM tcg_matches WHERE xuid=? AND id=? AND expires>?",
-                     (xuid, match, now)).fetchone()
-    if not row:
-        raise Conflict
-    ref = "tcg:" + match
-    if not row[3]:
-        moves = payload["moves"]
-        if not isinstance(moves, list) or not 1 <= len(moves) <= 4096:
-            raise ValueError
-        lines = [f"tcg {row[0]} {len(moves)} {row[1]}", " ".join(json.loads(row[2]))]
-        for move in moves:
-            if not isinstance(move, list) or len(move) != 3:
-                raise ValueError
-            action = integer(move[0], 0, 13)
-            first, second = (integer(index, -1, 30) for index in move[1:])
-            lines.append(f"{action} {first} {second}")
-        reward = run_native_replay(lines, (0, (2, 5, 10)[row[1]]))
-        if reward:
-            db.execute("INSERT INTO ledger VALUES(?,?,?)", (xuid, ref, reward))
-        db.execute("UPDATE tcg_matches SET finished=1 WHERE xuid=? AND id=?", (xuid, match))
-    reward = db.execute("SELECT delta FROM ledger WHERE xuid=? AND ref=?", (xuid, ref)).fetchone()
-    result["tcgReward"] = reward[0] if reward else 0
+    match, reward = prepare_native_settlement(db, "tcg", xuid, now, payload)
+    finish_native_settlement(db, "tcg", xuid, now, now, match, reward, result)
 
 
-def edit_account(db, xuid, payload):
+def edit_account(db, xuid, payload, now=None):
+    now = int(time()) if now is None else now
     request_id = payload.get("request_id", "")
-    if not re.fullmatch(r"[a-f0-9]{32}", request_id):
+    if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id):
         raise ValueError
     signature = digest(json.dumps(payload, sort_keys=True))
     receipt = db.execute("SELECT digest FROM edit_receipts WHERE xuid=? AND request_id=?",
-                         (xuid,request_id)).fetchone()
+                         (xuid, request_id)).fetchone()
     if receipt:
         if receipt[0] != signature:
             raise Conflict
@@ -660,55 +845,131 @@ def edit_account(db, xuid, payload):
     if "sale" in payload:
         if payload.keys() != {"sale", "request_id", "revision"}:
             raise ValueError
-        sell_item(db, xuid, request_id, state, payload["sale"])
+        sell_item(db, xuid, request_id, state, payload["sale"], now=now)
     cart = payload.get("cart", [])
-    if not isinstance(cart,list) or len(cart)>100:
+    if not isinstance(cart, list) or len(cart) > 100:
         raise ValueError
     total = 0
     for entry in cart:
-        key, qty = entry["key"], integer(entry["qty"],1,99)
-        if entry["kind"] == "furn":
+        if not isinstance(entry, dict) or not isinstance(entry.get("key"), str) or not isinstance(entry.get("kind"), str):
+            raise ValueError
+        kind = entry["kind"]
+        key, qty = entry["key"], integer(entry["qty"], 1, 99)
+        if kind == "furn":
             price = furniture_price(key)
-            db.execute("INSERT INTO inventory VALUES(?,?,?) ON CONFLICT(xuid,item) DO UPDATE SET quantity=quantity+excluded.quantity",(xuid,key,qty))
+            db.execute("INSERT INTO inventory VALUES(?,?,?) ON CONFLICT(xuid,item) DO UPDATE SET quantity=quantity+excluded.quantity",
+                       (xuid, key, qty))
         else:
-            option = entry["kind"]+":"+key
+            if kind == "outfit":
+                raise ValueError
+            option = kind + ":" + key
             price = CATALOG["options"].get(option)
-            if entry["kind"] == "outfit_all":
-                price = CATALOG["options"].get("outfit:"+key)
+            if kind == "outfit_all":
+                price = CATALOG["options"].get("outfit:" + key)
                 if price is not None:
                     price *= 8
-            if entry["kind"] == "outfit_color":
-                outfit, _, color = key.partition(":")
-                if color in CATALOG["palettes"]["default"]:
-                    price = CATALOG["options"].get("outfit:"+outfit)
-            if price is None or qty != 1:
+            elif kind == "outfit_color":
+                outfit, sep, color = key.partition(":")
+                if sep and color in CATALOG["palettes"]["default"]:
+                    price = CATALOG["options"].get("outfit:" + outfit)
+            if price is None or price <= 0 or qty != 1:
                 raise ValueError
-            unlocked = state.setdefault("unlocks",[])
+            unlocked = state.setdefault("unlocks", [])
             if option in unlocked:
                 raise Conflict
+            if kind == "outfit_color" and f"outfit_all:{outfit}" in unlocked:
+                raise Conflict
             unlocked.append(option)
-        total += price*qty
-    if cart and balance(db,xuid) < max(1, total):
+        total += price * qty
+    if cart and balance(db, xuid) < max(1, total):
         raise Conflict
     if total:
-        db.execute("INSERT INTO ledger VALUES(?,?,?)",(xuid,"cart:"+request_id,-total))
+        db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
+                   (xuid, "cart:" + request_id, -total, now))
+    if "consumed" in payload:
+        consumed = payload["consumed"]
+        if not isinstance(consumed, list) or not 1 <= len(consumed) <= 50:
+            raise ValueError
+        target_placements = payload["placements"] if "placements" in payload else state["placements"]
+        if not isinstance(target_placements, list):
+            raise ValueError
+        placed_counts = Counter(
+            row["item"] for row in target_placements
+            if isinstance(row, dict) and isinstance(row.get("item"), str)
+        )
+        for key in consumed:
+            if not isinstance(key, str):
+                raise ValueError
+            furniture_price(key)
+            if key.partition("@")[0] not in CATALOG["consumables"]:
+                raise ValueError
+            inv_row = db.execute("SELECT quantity FROM inventory WHERE xuid=? AND item=?",
+                                 (xuid, key)).fetchone()
+            if not inv_row or inv_row[0] - 1 < placed_counts[key]:
+                raise Conflict
+            remaining = inv_row[0] - 1
+            if remaining:
+                db.execute("UPDATE inventory SET quantity=? WHERE xuid=? AND item=?",
+                           (remaining, xuid, key))
+            else:
+                db.execute("DELETE FROM inventory WHERE xuid=? AND item=?", (xuid, key))
     if "placements" in payload:
         rows = payload["placements"]
-        if not isinstance(rows,list) or len(rows)>500:
+        if not isinstance(rows, list) or len(rows) > 500:
             raise ValueError
-        owned = dict(db.execute("SELECT item,quantity FROM inventory WHERE xuid=?",(xuid,)))
+        required_keys = {"instance", "item", "x", "y", "rot", "surface"}
+        allowed_keys = required_keys | {"usesLeft", "closed"}
+        for row in rows:
+            if not isinstance(row, dict) or not required_keys.issubset(row) or not set(row).issubset(allowed_keys):
+                raise ValueError
+            if (not isinstance(row["instance"], str) or not isinstance(row["item"], str)
+                    or (row["surface"] is not None and not isinstance(row["surface"], str))):
+                raise ValueError
+        owned = dict(db.execute("SELECT item,quantity FROM inventory WHERE xuid=?", (xuid,)))
+        remaining_needed = Counter(row["item"] for row in rows)
+        lamp_presets = ("lamp_neon", *(f"lamp_neon@{c}" for c in CATALOG["palettes"]["lamp"]))
+        lamp_preset_set = set(lamp_presets)
         ids = set()
         for row in rows:
             uid, item = row["instance"], row["item"]
-            if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}",uid) or uid in ids or owned.get(item,0)<1:
+            remaining_needed[item] -= 1
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", uid) or uid in ids:
+                raise ValueError
+            base_id = item.partition("@")[0]
+            if owned.get(item, 0) < 1 and item in lamp_preset_set:
+                donor = next((k for k in lamp_presets if owned.get(k, 0) > remaining_needed[k]), None)
+                if donor is not None:
+                    owned[donor] -= 1
+                    if owned[donor]:
+                        db.execute("UPDATE inventory SET quantity=? WHERE xuid=? AND item=?",
+                                   (owned[donor], xuid, donor))
+                    else:
+                        db.execute("DELETE FROM inventory WHERE xuid=? AND item=?", (xuid, donor))
+                        del owned[donor]
+                    db.execute(
+                        "INSERT INTO inventory VALUES(?,?,1) ON CONFLICT(xuid,item) DO UPDATE SET quantity=quantity+1",
+                        (xuid, item))
+                    owned[item] = owned.get(item, 0) + 1
+            if owned.get(item, 0) < 1:
                 raise ValueError
             ids.add(uid)
             owned[item] -= 1
-            integer(row["x"],0,24)
-            integer(row["y"],0,12)
-            integer(row["rot"],0,3)
+            max_rot = 5 if base_id == "game_tcg" else 4 if base_id in ("game_uno", "game_poker") else 3
+            integer(row["x"], 0, 24)
+            integer(row["y"], 0, 12)
+            integer(row["rot"], 0, max_rot)
+            if "usesLeft" in row:
+                if base_id in CATALOG["consumables"]:
+                    integer(row["usesLeft"], 1, CATALOG["consumables"][base_id])
+                elif base_id in ("tv_wall", "tv_cinema", "tv_frame"):
+                    integer(row["usesLeft"], 0, 1)
+                else:
+                    integer(row["usesLeft"], -1, -1)
+            if "closed" in row and type(row["closed"]) is not bool:
+                raise ValueError
         for row in rows:
-            if row.get("surface") and not any(r["instance"]==row["surface"] and not r.get("surface") for r in rows):
+            if row["surface"] is not None and not any(
+                    r["instance"] == row["surface"] and r["surface"] is None for r in rows):
                 raise ValueError
         state["placements"] = rows
     if "avatarConfig" in payload:
@@ -728,45 +989,87 @@ def edit_account(db, xuid, payload):
             option = avatar[name]
             if not isinstance(option, str) or f"{kind}:{option}" not in CATALOG["options"]:
                 raise ValueError
+        unlocked = state.get("unlocks", [])
+        for name, kind in styles.items():
+            if kind == "outfit":
+                continue
+            option = avatar[name]
+            if CATALOG["options"][f"{kind}:{option}"] != 0 and f"{kind}:{option}" not in unlocked:
+                raise ValueError
+        outfit = avatar["outfitStyle"]
+        if CATALOG["options"][f"outfit:{outfit}"] != 0:
+            c = avatar["outfitColor"]
+            hex_rgb = f"#{c & 255:02X}{(c >> 8) & 255:02X}{(c >> 16) & 255:02X}"
+            if not (
+                f"outfit_all:{outfit}" in unlocked
+                or f"outfit:{outfit}" in unlocked
+                or (hex_rgb in CATALOG["palettes"]["default"] and f"outfit_color:{outfit}:{hex_rgb}" in unlocked)
+            ):
+                raise ValueError
         state["avatarConfig"] = avatar
     if "style" in payload:
         style = payload["style"]
-        for field in ("floorColor","wallColor","curtainColor"):
-            integer(style[field],0,2**32-1)
-        for field,kind in (("floorPattern","floor"),("wallPattern","wall"),("windowDecor","winDecor")):
-            key = kind+":"+style[field]
-            if CATALOG["options"].get(key) != 0 and key not in state.get("unlocks",[]):
+        if not isinstance(style, dict):
+            raise ValueError
+        for field in ("floorColor", "wallColor", "curtainColor"):
+            integer(style[field], 0, 2**32 - 1)
+        for field, kind in (("floorPattern", "floor"), ("wallPattern", "wall"), ("windowDecor", "winDecor")):
+            if not isinstance(style[field], str):
+                raise ValueError
+            key = kind + ":" + style[field]
+            if key not in CATALOG["options"]:
+                raise ValueError
+            if CATALOG["options"].get(key) != 0 and key not in state.get("unlocks", []):
                 raise ValueError
         if type(style["roomLightOn"]) is not bool:
             raise ValueError
         state["style"] = style
+    if "trophyShowcase" in payload:
+        showcase = payload["trophyShowcase"]
+        if not isinstance(showcase, list) or not 1 <= len(showcase) <= 6:
+            raise ValueError
+        str_fields = ("achievementId", "gameTitle", "achievementTitle", "tier")
+        color_fields = ("artBg", "artAccent")
+        expected_keys = {*str_fields, *color_fields}
+        for slot in showcase:
+            if not isinstance(slot, dict) or set(slot) != expected_keys:
+                raise ValueError
+            for field in str_fields:
+                if not isinstance(slot[field], str) or len(slot[field]) > 160:
+                    raise ValueError
+            for field in color_fields:
+                integer(slot[field], 0, 0xFFFFFFFF)
+        state["trophyShowcase"] = showcase
     if "decks" in payload:
         decks = payload["decks"]
-        if not isinstance(decks,list) or not 1<=len(decks)<=4:
+        if not isinstance(decks, list) or not 1 <= len(decks) <= 4:
             raise ValueError
-        owned = dict(db.execute("SELECT card,quantity FROM collection WHERE xuid=?",(xuid,)))
-        db.execute("DELETE FROM decks WHERE xuid=?",(xuid,))
+        owned = dict(db.execute("SELECT card,quantity FROM collection WHERE xuid=?", (xuid,)))
+        db.execute("DELETE FROM decks WHERE xuid=?", (xuid,))
         orders = []
-        for slot,deck in enumerate(decks):
-            cards = deck["cards"]
-            if not isinstance(cards,dict) or sum(cards.values())>30 or not isinstance(deck["name"],str) or len(deck["name"])>128:
+        for slot, deck in enumerate(decks):
+            if not isinstance(deck, dict):
                 raise ValueError
-            for card,qty in cards.items():
-                integer(qty,1,owned.get(card,0))
+            cards = deck["cards"]
+            if not isinstance(cards, dict) or sum(cards.values()) > 30 or not isinstance(deck["name"], str) or len(deck["name"]) > 128:
+                raise ValueError
+            for card, qty in cards.items():
+                integer(qty, 1, owned.get(card, 0))
             order = deck.get("order")
-            if order is not None and (not isinstance(order,list) or Counter(order) != cards):
+            if order is not None and (not isinstance(order, list) or Counter(order) != cards):
                 raise ValueError
             orders.append(order)
-            db.execute("INSERT INTO decks VALUES(?,?,?,?)",(xuid,slot,deck["name"],json.dumps(cards)))
+            db.execute("INSERT INTO decks VALUES(?,?,?,?)", (xuid, slot, deck["name"], json.dumps(cards)))
         state["deckOrders"] = orders
-        state["activeDeck"] = integer(payload["activeDeck"],0,len(decks)-1)
+        state["activeDeck"] = integer(payload["activeDeck"], 0, len(decks) - 1)
     pulls = None
     if payload.get("booster") is True:
         if payload.keys() != {"booster", "request_id", "revision"}:
             raise ValueError
-        pulls = open_booster(db, xuid, request_id, state)
-    db.execute("UPDATE room_edits SET revision=revision+1,state=? WHERE xuid=?",(json.dumps(state),xuid))
-    db.execute("INSERT INTO edit_receipts VALUES(?,?,?)",(xuid,request_id,signature))
+        pulls = open_booster(db, xuid, request_id, state, now=now)
+    db.execute("UPDATE room_edits SET revision=revision+1,state=? WHERE xuid=?", (json.dumps(state), xuid))
+    db.execute("INSERT INTO edit_receipts(xuid, request_id, digest, created) VALUES(?,?,?,?)",
+               (xuid, request_id, signature, now))
     if pulls is not None:
         db.execute("INSERT INTO booster_receipts VALUES(?,?,?)", (xuid, request_id, json.dumps(pulls)))
     return pulls
@@ -816,7 +1119,8 @@ def credit_kofi_test_event(db, event, now, *, verified_webhook=False):
     gold = 100
     db.execute("INSERT INTO kofi_test_events VALUES(?,?,?)", (event_id, link, xuid))
     db.execute("DELETE FROM kofi_test_links WHERE digest=?", (link,))
-    db.execute("INSERT INTO ledger VALUES(?,?,?)", (xuid, "kofi-test:" + event_id, gold))
+    db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
+               (xuid, "kofi-test:" + event_id, gold, now))
     return {"credited": gold, "gold": balance(db, xuid)}
 
 
@@ -838,7 +1142,7 @@ def kofi_link(db, xuid):
     return db.execute("SELECT code FROM kofi_links WHERE xuid=?", (xuid,)).fetchone()[0]
 
 
-def credit_kofi_payment(db, event, rates):
+def credit_kofi_payment(db, event, rates, now=None):
     if event.get("type") not in ("Tip", "Donation") or event.get("is_subscription_payment"):
         return 0
     message = event.get("message")
@@ -860,13 +1164,15 @@ def credit_kofi_payment(db, event, rates):
     gold = amount_minor * rates[currency] // 100
     if not gold:
         return 0
+    now = int(time()) if now is None else now
     transaction = transaction.lower()
     xuid = row[0]
     saved = db.execute("INSERT OR IGNORE INTO kofi_payments VALUES(?,?,?,?,?)",
                        (transaction, xuid, currency, amount_minor, gold))
     if not saved.rowcount:
         return 0
-    db.execute("INSERT INTO ledger VALUES(?,?,?)", (xuid, "kofi:" + transaction, gold))
+    db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
+               (xuid, "kofi:" + transaction, gold, now))
     return gold
 
 
@@ -912,6 +1218,8 @@ def audit_paused_stripe_live():
 
 
 def stripe_test_enabled():
+    if stripe_live_configured() and os.environ.get("PSBOX_STRIPE_ALLOW_MIXED_MODES") != "1":
+        return False
     return (os.environ.get("PSBOX_STRIPE_TEST_KEY", "").startswith("sk_test_")
             and os.environ.get("PSBOX_STRIPE_TEST_WEBHOOK_SECRET", "").startswith("whsec_"))
 
@@ -986,7 +1294,7 @@ def verify_stripe_event(raw, header, *, live=False):
     return event
 
 
-def reconcile_stripe_refund(db, intent, *, live=False):
+def reconcile_stripe_refund(db, intent, *, live=False, now=None):
     mode = "live" if live else "test"
     row = db.execute(f"""
         SELECT orders.xuid, orders.amount_minor, payments.reversed_minor, refunds.refunded_minor
@@ -1001,13 +1309,15 @@ def reconcile_stripe_refund(db, intent, *, live=False):
     target = min(paid, refunded)
     if target <= reversed_minor:
         return 0
+    now = int(time()) if now is None else now
     delta = (target - reversed_minor) * STRIPE_GOLD_PER_REAL // 100
     db.execute(f"UPDATE stripe_{mode}_payments SET reversed_minor=? WHERE payment_intent=?", (target, intent))
-    db.execute("INSERT INTO ledger VALUES(?,?,?)", (xuid, f"stripe-{mode}-refund:{intent}:{target}", -delta))
+    db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
+               (xuid, f"stripe-{mode}-refund:{intent}:{target}", -delta, now))
     return delta
 
 
-def record_stripe_refund(db, charge, *, live=False):
+def record_stripe_refund(db, charge, *, live=False, now=None):
     mode = "live" if live else "test"
     intent, refunded = charge.get("payment_intent"), charge.get("amount_refunded")
     if (charge.get("livemode") is not live or charge.get("currency") != "brl"
@@ -1018,10 +1328,10 @@ def record_stripe_refund(db, charge, *, live=False):
         INSERT INTO stripe_{mode}_refunds VALUES(?,?)
         ON CONFLICT(payment_intent) DO UPDATE SET refunded_minor=max(refunded_minor, excluded.refunded_minor)
     """, (intent, refunded))
-    return reconcile_stripe_refund(db, intent, live=live)
+    return reconcile_stripe_refund(db, intent, live=live, now=now)
 
 
-def credit_stripe_payment(db, event, *, live=False):
+def credit_stripe_payment(db, event, *, live=False, now=None):
     mode = "live" if live else "test"
     if event.get("type") not in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
         return 0
@@ -1045,11 +1355,26 @@ def credit_stripe_payment(db, event, *, live=False):
         return 0
     if db.execute(f"SELECT 1 FROM stripe_{mode}_payments WHERE payment_intent=?", (intent,)).fetchone():
         return 0
+    now = int(time()) if now is None else now
     db.execute(f"INSERT INTO stripe_{mode}_payments(payment_intent,reference) VALUES(?,?)", (intent, reference))
     gold = row[1] * STRIPE_GOLD_PER_REAL // 100
     db.execute(f"UPDATE stripe_{mode}_orders SET credited_session=? WHERE reference=?", (session_id, reference))
-    db.execute("INSERT INTO ledger VALUES(?,?,?)", (row[0], f"stripe-{mode}:{session_id}", gold))
-    return gold - reconcile_stripe_refund(db, intent, live=live)
+    db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
+               (row[0], f"stripe-{mode}:{session_id}", gold, now))
+    return gold - reconcile_stripe_refund(db, intent, live=live, now=now)
+
+
+def prune_old_receipts(db, now):
+    cutoff = now - 604800
+    db.execute("""
+        DELETE FROM booster_receipts WHERE EXISTS (
+            SELECT 1 FROM edit_receipts
+            WHERE edit_receipts.xuid = booster_receipts.xuid
+              AND edit_receipts.request_id = booster_receipts.request_id
+              AND edit_receipts.created > 0 AND edit_receipts.created < ?
+        )
+    """, (cutoff,))
+    db.execute("DELETE FROM edit_receipts WHERE created > 0 AND created < ?", (cutoff,))
 
 
 def application(env, respond):
@@ -1076,10 +1401,14 @@ def application(env, respond):
         if env["REQUEST_METHOD"] != "POST" or path not in ("/v1/session", "/v1/presence", "/v1/uno", "/v1/poker", "/v1/kart", "/v1/tcg", "/v1/purchase", "/v1/edit", "/v1/kofi/test-link", "/v1/kofi/test-webhook", "/v1/kofi/webhook", "/v1/stripe/test-checkout", "/v1/stripe/test-webhook", "/v1/stripe/checkout", "/v1/stripe/webhook"):
             raise LookupError
         auth = env.get("HTTP_AUTHORIZATION", "")
-        size = int(env.get("CONTENT_LENGTH") or 0)
-        if not 0 <= size <= (200000 if path == "/v1/kart" else 131072):
-            raise ValueError
-        raw = env["wsgi.input"].read(size) if size else b""
+        limit = 200000 if path == "/v1/kart" else 131072
+        if env.get("CONTENT_LENGTH"):
+            size = integer(int(env["CONTENT_LENGTH"]), 0, limit)
+            raw = env["wsgi.input"].read(size) if size else b""
+        else:
+            raw = env["wsgi.input"].read(limit + 1)
+            if len(raw) > limit:
+                raise ValueError
         stripe_webhook = path in ("/v1/stripe/test-webhook", "/v1/stripe/webhook")
         webhook = path in ("/v1/kofi/test-webhook", "/v1/kofi/webhook")
         rates = kofi_rates()
@@ -1095,57 +1424,95 @@ def application(env, respond):
         if not isinstance(payload, dict):
             raise ValueError
         if path == "/v1/session":
-            xuid = verify_xbox(auth)
-        db = sqlite3.connect(os.environ["PSBOX_ECONOMY_DB"], timeout=10)
+            if not XBOX_SEMAPHORE.acquire(timeout=10):
+                raise OSError("Xbox verification busy")
+            try:
+                xuid = verify_xbox(auth)
+            finally:
+                XBOX_SEMAPHORE.release()
+        elif not stripe_webhook and not webhook:
+            if not auth.startswith("Bearer ") or len(auth) <= 7:
+                raise PermissionError
+        native_game = {"/v1/poker": "poker", "/v1/kart": "kart", "/v1/tcg": "tcg"}.get(path)
+        is_native_settle = (
+            (native_game in ("poker", "tcg") and set(payload) == {"match", "moves"})
+            or (native_game == "kart" and set(payload) == {"match", "replay"})
+        )
+        db = open_db()
         try:
-            db.execute("PRAGMA foreign_keys=ON")
+            if is_native_settle:
+                token_digest = digest(auth[7:])
+                pre_now = int(time())
+                session_row = db.execute("SELECT xuid FROM sessions WHERE digest=? AND expires>?",
+                                         (token_digest, pre_now)).fetchone()
+                if not session_row:
+                    raise PermissionError
+                if not replay_rewards_available():
+                    raise LookupError
+                settle_match, computed_reward = prepare_native_settlement(
+                    db, native_game, session_row[0], pre_now, payload
+                )
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 now = int(time())
                 if stripe_webhook and payload.get("type") == "charge.refunded":
-                    result["reversed"] = record_stripe_refund(db, payload["data"]["object"], live=stripe_live)
+                    result["reversed"] = record_stripe_refund(db, payload["data"]["object"], live=stripe_live, now=now)
                 elif stripe_webhook:
-                    result["credited"] = credit_stripe_payment(db, payload, live=stripe_live)
+                    result["credited"] = credit_stripe_payment(db, payload, live=stripe_live, now=now)
                 elif path == "/v1/kofi/webhook":
-                    result["credited"] = credit_kofi_payment(db, payload, rates)
+                    result["credited"] = credit_kofi_payment(db, payload, rates, now=now)
                 elif webhook:
                     result["credited"] = credit_kofi_test_event(db, payload, now, verified_webhook=True)["credited"]
                 elif path == "/v1/session":
                     provision(db, xuid, now)
                     token = secrets.token_urlsafe(32)
+                    token_digest = digest(token)
                     db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
-                    db.execute("INSERT INTO sessions VALUES(?,?,?)", (digest(token), xuid, now + 3600))
-                    db.execute("INSERT INTO session_presence VALUES(?,?)", (digest(token), now))
+                    db.execute("INSERT INTO sessions(digest, xuid, expires) VALUES(?,?,?)",
+                               (token_digest, xuid, now + 3600))
+                    db.execute("INSERT INTO session_presence(digest, last_seen) VALUES(?,?)",
+                               (token_digest, now))
+                    db.execute("""
+                        DELETE FROM sessions WHERE xuid=? AND digest NOT IN (
+                            SELECT digest FROM sessions WHERE xuid=? ORDER BY expires DESC, rowid DESC LIMIT 8
+                        )
+                    """, (xuid, xuid))
+                    prune_old_receipts(db, now)
                     result["token"] = token
                 else:
-                    if not auth.startswith("Bearer "):
-                        raise PermissionError
+                    token_digest = digest(auth[7:])
                     row = db.execute("SELECT xuid FROM sessions WHERE digest=? AND expires>?",
-                                     (digest(auth[7:]), now)).fetchone()
+                                     (token_digest, now)).fetchone()
                     if not row:
                         raise PermissionError
                     xuid = row[0]
+                    db.execute("UPDATE sessions SET expires=? WHERE digest=?", (now + 3600, token_digest))
                 if not webhook and not stripe_webhook:
                     initial_state(db, xuid)
                     if path == "/v1/presence":
                         heartbeat(db, xuid, digest(auth[7:]), now)
                     if path == "/v1/uno":
                         uno_match(db, xuid, now, payload, result)
-                    if path == "/v1/poker":
+                    if is_native_settle:
+                        finish_native_settlement(
+                            db, native_game, xuid, now, pre_now, settle_match, computed_reward, result
+                        )
+                    elif path == "/v1/poker":
                         poker_match(db, xuid, now, payload, result)
-                    if path == "/v1/kart":
+                    elif path == "/v1/kart":
                         kart_match(db, xuid, now, payload, result)
-                    if path == "/v1/tcg":
+                    elif path == "/v1/tcg":
                         tcg_match(db, xuid, now, payload, result)
                     if path == "/v1/edit":
-                        pulls = edit_account(db, xuid, payload)
+                        prune_old_receipts(db, now)
+                        pulls = edit_account(db, xuid, payload, now=now)
                         if pulls is not None:
                             result["boosterPulls"] = pulls
                         if "sale" in payload:
                             result["saleGold"] = db.execute("SELECT delta FROM ledger WHERE xuid=? AND ref=?",
-                                (xuid, "sale:"+payload["request_id"])).fetchone()[0]
+                                (xuid, "sale:" + payload["request_id"])).fetchone()[0]
                     if path == "/v1/purchase":
-                        purchase(db, xuid, payload.get("item"), payload.get("request_id", ""))
+                        purchase(db, xuid, payload.get("item"), payload.get("request_id", ""), now=now)
                     if stripe_checkout:
                         if not stripe_checkout_enabled(stripe_live) or (stripe_live and not (stripe_live_public() or stripe_live_pilot_allows(xuid))):
                             raise LookupError
@@ -1157,7 +1524,7 @@ def application(env, respond):
                             raise ValueError
                         if stripe_live and not stripe_live_public() and amount_minor != 100:
                             raise ValueError
-                        if balance(db, xuid) <= 0:
+                        if balance(db, xuid) < 0:
                             raise Conflict
                         reference = digest(xuid + ":" + request_id)
                         existing = db.execute(f"SELECT amount_minor,credited_session FROM stripe_{stripe_mode}_orders WHERE reference=?",
@@ -1293,13 +1660,12 @@ def run_configured_legacy_import(db):
 
 
 if __name__ == "__main__":
-    with closing(sqlite3.connect(os.environ["PSBOX_ECONOMY_DB"])) as database:
+    with closing(open_db()) as database:
         if sys.argv[1:] == ["kofi-test"]:
             if os.environ.get("PSBOX_KOFI_TEST") != "1":
                 sys.exit("Ko-fi test mode is disabled")
             try:
                 event = json.load(sys.stdin)
-                database.execute("PRAGMA foreign_keys=ON")
                 with database:
                     database.execute("BEGIN IMMEDIATE")
                     result = credit_kofi_test_event(database, event, int(time()))
@@ -1307,7 +1673,7 @@ if __name__ == "__main__":
             except (ValueError, TypeError, KeyError, Conflict) as error:
                 sys.exit(str(error))
         elif not sys.argv[1:]:
-            database.executescript(SCHEMA)
+            init_db(database)
             run_configured_legacy_import(database)
             audit_paused_stripe_live()
         else:

@@ -49,6 +49,7 @@ public:
     void setOnlineRewards(bool enabled) { onlineRewards_ = enabled; }
     void setVerifiedReward(int reward) { verifiedReward_ = reward; }
     std::string serializedReplay() const;
+    size_t replayRunCount() const { return replayRuns_.size(); }
     void setDifficulty(KartDifficulty d) { selectedDifficulty_ = d; }
     KartDifficulty difficulty() const { return selectedDifficulty_; }
     bool retroShaderEnabled() const { return playerKartStyle_.retroShader; }
@@ -86,6 +87,7 @@ private:
     void recordReplay(int micros, int steering = 0, unsigned flags = 0);
     bool advanceCupRace();
     bool recordingCup_ = false;
+    bool replayOverflow_ = false;
     bool onlineRewards_ = false;
     int verifiedReward_ = 0;
     std::vector<ReplayRun> replayRuns_;
@@ -145,6 +147,7 @@ private:
     float podiumAnimSec_ = 0.0f;
     float goBannerTimer_ = 0.0f;
     float rouletteTimer_ = 0.0f;
+    float physicsAccumSec_ = 0.0f;
     KartInput pendingInput_{};
 
     // 12 pre-composited 80x80 PixelLab Kart + Seated Driver sprites per racer (up to 8 racers):

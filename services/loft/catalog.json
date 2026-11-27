@@ -61,6 +61,25 @@
     "window_rain": 840,
     "neon_sign": 120
   },
+  "consumables": {
+    "food_pizza": 6,
+    "food_cake": 5,
+    "food_choco": 4,
+    "food_bread": 4,
+    "drink_pack": 5,
+    "drink_soda_cola": 6,
+    "drink_soda_orange": 6,
+    "drink_soda_lime": 6,
+    "drink_soda_blue": 6,
+    "drink_juice_orange": 6,
+    "drink_juice_grape": 6,
+    "drink_juice_strawberry": 6,
+    "drink_juice_tropical": 6,
+    "drink_energy_neon": 6,
+    "drink_energy_silver": 6,
+    "drink_energy_volt": 6,
+    "drink_energy_blaze": 6
+  },
   "starter_deck": {
     "s01_096": 5,
     "s01_099": 5,

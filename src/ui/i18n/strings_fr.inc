@@ -625,6 +625,7 @@ constexpr Column kFrench = {
     "Légendaire", // TcgLegendary
     "Boosters ouverts : %s", // TcgOpened
     "Ouvrir 1 booster · %s cartes · %s Gold", // TcgBuyPack
-    "Faites un don sur Ko-fi pour soutenir le développement de PSBox Cloud Gaming et recevez du PSBox Gold en remerciement !", // TcgSupportGold
-    "Soutenir sur Ko-fi",
+    "Soutenez le projet en toute sécurité via Stripe et recevez automatiquement du PSBox Gold sur votre compte.", // TcgSupportGold
+    "Soutenir le Projet", // TcgSupportCta
+    "SOUTIEN OFFICIEL", // TcgSupportBadge
 };

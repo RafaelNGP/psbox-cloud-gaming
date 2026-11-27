@@ -1,10 +1,22 @@
 {
     auto_https disable_redirects
+    servers {
+        protocols h1 h2
+    }
 }
 
 {$PSBOX_DOMAIN:psboxcloudgaming.duckdns.org} {
     tls {
         dns duckdns {env.DUCKDNS_TOKEN}
+    }
+    request_body {
+        max_size 256KB
+    }
+    header {
+        Strict-Transport-Security "max-age=31536000"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "no-referrer"
+        -Server
     }
     reverse_proxy api:8000
 }

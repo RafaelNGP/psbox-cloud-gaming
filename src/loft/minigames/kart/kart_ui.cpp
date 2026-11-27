@@ -606,6 +606,9 @@ void KartUi::openMainMenu(const AvatarConfig& playerAvatar,
     menuNoticeTimer_ = 0.0f;
     podiumTransSec_ = 0.0f;
     podiumAnimSec_ = 0.0f;
+    physicsAccumSec_ = 0.0f;
+    recordingCup_ = false;
+    replayOverflow_ = false;
     camHeadingInit_ = false;
     pendingInput_ = KartInput{};
     skidMarks_.clear();
@@ -678,6 +681,9 @@ void KartUi::startNewRace(const AvatarConfig& playerAvatar,
     podiumAnimSec_ = 0.0f;
     goBannerTimer_ = 0.0f;
     rouletteTimer_ = 0.0f;
+    physicsAccumSec_ = 0.0f;
+    recordingCup_ = false;
+    replayOverflow_ = false;
     pendingInput_ = KartInput{};
     skidMarks_.clear();
     prevSkidValid_.fill(false);
@@ -688,7 +694,7 @@ void KartUi::startNewRace(const AvatarConfig& playerAvatar,
 }
 
 void KartUi::recordReplay(int micros, int steering, unsigned flags) {
-    if (!recordingCup_) return;
+    if (!recordingCup_ || replayOverflow_) return;
     if (micros > 0 && !replayRuns_.empty()) {
         auto& previous = replayRuns_.back();
         if (previous.micros == micros && previous.steering == steering &&
@@ -697,11 +703,12 @@ void KartUi::recordReplay(int micros, int steering, unsigned flags) {
             return;
         }
     }
-    if (replayRuns_.size() <= 16000) replayRuns_.push_back({micros, steering, flags, 1});
+    if (replayRuns_.size() < 16000) replayRuns_.push_back({micros, steering, flags, 1});
+    else replayOverflow_ = true;
 }
 
 std::string KartUi::serializedReplay() const {
-    if (replayRuns_.size() > 16000) return {};
+    if (replayOverflow_ || replayRuns_.size() > 16000) return {};
     std::string output;
     output.reserve(replayRuns_.size() * 12);
     for (const auto& run : replayRuns_) {
@@ -715,6 +722,7 @@ std::string KartUi::serializedReplay() const {
 
 bool KartUi::advanceCupRace() {
     if (!engine_.advanceToNextCupRace()) return false;
+    physicsAccumSec_ = 0.0f;
     recordReplay(0);
     return true;
 }
@@ -724,6 +732,7 @@ void KartUi::startChampionship(float introSeconds) {
     const uint32_t cupSeed = baseSeed_ + rematchCounter_ * 0x9E3779B9u;
     const uint32_t serverSeed = beginVerifiedCup ? beginVerifiedCup(selectedDifficulty_) : 0;
     recordingCup_ = serverSeed != 0;
+    replayOverflow_ = false;
     replayRuns_.clear();
     verifiedReward_ = 0;
     engine_.startChampionship(playerAvatar_, playerName_, playerKartStyle_, recordingCup_ ? serverSeed : cupSeed, 3,
@@ -744,6 +753,7 @@ void KartUi::startChampionship(float introSeconds) {
     podiumAnimSec_ = 0.0f;
     goBannerTimer_ = 0.0f;
     rouletteTimer_ = 0.0f;
+    physicsAccumSec_ = 0.0f;
     pendingInput_ = KartInput{};
     skidMarks_.clear();
     prevSkidValid_.fill(false);
@@ -928,13 +938,14 @@ void KartUi::triggerRematch() {
 
 void KartUi::update(float dtSeconds) {
     if (!started_) return;
-    const float dt = std::clamp(dtSeconds, 0.0f, 0.05f);
+    const float dt = std::clamp(dtSeconds, 0.0f, 0.1f);
     if (dt <= 0.0f) return;
 
     if (screen_ == KartScreen::MainMenu) {
-        engine_.step(dt, {});
+        const float menuDt = std::min(dt, 0.05f);
+        engine_.step(menuDt, {});
         if (engine_.isFinished()) startMenuRace();
-        updateSkidMarks(dt);
+        updateSkidMarks(menuDt);
     }
 
     if (garageOpen_) {
@@ -977,20 +988,29 @@ void KartUi::update(float dtSeconds) {
     const RacePhase prevPhase = engine_.phase();
     const KartItem prevHeld = engine_.playerKart().heldItem;
 
-    if (recordingCup_) {
-        const int micros = std::clamp(static_cast<int>(std::lround(dt * 1000000.0f)), 1, 50000);
-        const int steering = std::clamp(static_cast<int>(std::lround(pendingInput_.steer * 127.0f)), -127, 127);
-        pendingInput_.steer = steering / 127.0f;
-        const unsigned flags = (pendingInput_.accelerate ? 1u : 0u) |
-                               (pendingInput_.brakeOrReverse ? 2u : 0u) |
-                               (pendingInput_.useItem ? 4u : 0u) |
-                               (pendingInput_.drift ? 8u : 0u);
-        recordReplay(micros, steering, flags);
-        engine_.step(micros / 1000000.0f, pendingInput_);
-    } else {
-        engine_.step(dt, pendingInput_);
+    constexpr int kFixedStepMicros = 16667;
+    constexpr float kFixedStepSec = 0.016667f;
+    physicsAccumSec_ = std::min(physicsAccumSec_ + dt, kFixedStepSec * 6.0f);
+    int steps = 0;
+    while (physicsAccumSec_ >= kFixedStepSec && steps < 6 && !engine_.isFinished()) {
+        physicsAccumSec_ -= kFixedStepSec;
+        ++steps;
+        KartInput stepInput = pendingInput_;
+        if (recordingCup_) {
+            const int steering = std::clamp(static_cast<int>(std::lround(stepInput.steer * 127.0f)), -127, 127);
+            stepInput.steer = steering / 127.0f;
+            const unsigned flags = (stepInput.accelerate ? 1u : 0u) |
+                                   (stepInput.brakeOrReverse ? 2u : 0u) |
+                                   (stepInput.useItem ? 4u : 0u) |
+                                   (stepInput.drift ? 8u : 0u);
+            recordReplay(kFixedStepMicros, steering, flags);
+        }
+        engine_.step(kFixedStepSec, stepInput);
+        pendingInput_.useItem = false;
     }
-    pendingInput_.useItem = false;
+    if (engine_.isFinished()) {
+        physicsAccumSec_ = 0.0f;
+    }
 
     // Smooth spring-arm camera heading follow (creates authentic Mario Kart turn-in feel!)
     const KartState& pl = engine_.playerKart();
@@ -1283,6 +1303,7 @@ void KartUi::handleInput(const ui::NavInput& nav) {
         pendingInput_ = KartInput{};
         if (nav.accept) {
             engine_.skipIntro();
+            physicsAccumSec_ = 0.0f;
             recordReplay(-1);
             camHeading_ = engine_.playerKart().heading;
             camHeadingInit_ = true;

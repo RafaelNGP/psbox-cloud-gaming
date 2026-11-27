@@ -161,6 +161,7 @@ private:
     void awardUnoVictoryIfNeeded();
     void awardPokerVictoryIfNeeded();
     void awardKartVictoryIfNeeded();
+    void bindOnlineTcgCallbacks();
     void syncTcgState();
 
     void openDesignMode();
@@ -179,10 +180,14 @@ private:
     int sellOnlineItem(const char* kind, const std::string& key);
     bool checkout(const std::vector<CartEntry>& cart);
     bool repairingEntrance_ = false;
+    bool committingOnlineEdit_ = false;
     bool onlineAccount_ = false;
     int onlineGold_ = 0;
     bool waitingForAccount_ = false;
+    uint64_t waitingSinceMs_ = 0;
+    bool welcomeToastPending_ = false;
     std::string onlineContents_;
+    std::vector<std::string> pendingConsumedKeys_;
     int displayedGold() const { return onlineAccount_ ? onlineGold_ : map_.wallet().gold; }
     LoftMap map_;
     LoftAvatar avatar_;
@@ -280,6 +285,7 @@ private:
     // UNO UI state
     int unoHandIdx_ = 0;
     bool unoWinAwarded_ = false;
+    int unoVerifiedGold_ = 0;
     std::string unoMatch_;
     json::Value unoMoves_;
     UnoAnimState unoAnim_{};

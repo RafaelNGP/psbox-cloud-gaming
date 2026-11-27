@@ -1224,6 +1224,9 @@ void Core::dispatchUiAction(const ui::UiEvent& ev) {
             // A desktop: the sign-in page, the report form, the release page.
             bool ok = shell::openUrl(ev.url);
             XC_LOGI("browser: %s (a link of %zu characters)", ok ? "opened" : "could not be opened", ev.url.size());
+            if (g_ui && ev.url.starts_with("https://checkout.stripe.com/")) {
+                g_ui->notifyLoftSupportBrowserResult(ok);
+            }
             break;
         }
         case ui::Action::CopyClipboard: {
@@ -1916,10 +1919,10 @@ bool coreFrame() {
 
 void onEnteredBackground() {
     XC_LOGI("lifecycle: onEnteredBackground");
-#ifdef PSBOX_LOFT_ECONOMY_ORIGIN
-    stopLoftPresence();
-#endif
     if (g_ui) g_ui->flushActiveUsage();
+#ifdef PSBOX_LOFT_ECONOMY_ORIGIN
+    pauseLoftPresence();
+#endif
     {
         std::lock_guard<std::mutex> lock(g_settingsMutex);
         g_settings.save(settingsPath());
@@ -1945,10 +1948,11 @@ void onEnteredForeground() {
 
 void onSystemPressure(bool terminating) {
     XC_LOGI("lifecycle: onSystemPressure (terminating=%d)", terminating);
-#ifdef PSBOX_LOFT_ECONOMY_ORIGIN
-    stopLoftPresence();
-#endif
     if (g_ui) g_ui->flushActiveUsage();
+#ifdef PSBOX_LOFT_ECONOMY_ORIGIN
+    if (terminating) stopLoftPresence();
+    else pauseLoftPresence();
+#endif
     {
         std::lock_guard<std::mutex> lock(g_settingsMutex);
         g_settings.save(settingsPath());
@@ -1969,10 +1973,10 @@ void coreShutdown() {
     // _exit() afterwards, so no static destructor races a thread still
     // running.
     XC_LOGI("=== PSBox Cloud Gaming closing ===");
+    if (g_ui) g_ui->flushActiveUsage();
 #ifdef PSBOX_LOFT_ECONOMY_ORIGIN
     stopLoftPresence();
 #endif
-    if (g_ui) g_ui->flushActiveUsage();
     stopWebServer();
     const uint64_t start = platform::nowMs();
     requestQuit();

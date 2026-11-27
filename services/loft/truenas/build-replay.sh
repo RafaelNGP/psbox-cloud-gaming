@@ -16,8 +16,8 @@ Path(argv[1]).write_text(
     f'constexpr char kReplayCards[] = R"psbox_replay({cards})psbox_replay";\n')
 PY
 
-"${CXX:-clang++}" -O3 -std=c++20 -ffunction-sections -fdata-sections ${CXXFLAGS:-} \
+"${CXX:-clang++}" -O3 -std=c++20 -ffp-contract=off -ffunction-sections -fdata-sections ${CXXFLAGS:-} \
     -Isrc -I"$asset_include" services/loft/truenas/replay{,_tcg}.cpp \
     src/loft/minigames/cards/poker_engine.cpp src/loft/minigames/kart/kart_{engine,tracks}.cpp \
     src/loft/minigames/tcg/tcg_{catalog,engine}.cpp src/util/json.cpp \
-    -Wl,--gc-sections ${LDFLAGS:-} -o "$output"
+    -Wl,--gc-sections -s ${LDFLAGS:-} -o "$output"

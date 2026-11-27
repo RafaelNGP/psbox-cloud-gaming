@@ -1158,6 +1158,23 @@ LoftMap::LoftMap() {
     resetDefault();
 }
 
+void LoftMap::resetUnlocksToDefault() {
+    unlockedKeys_.clear();
+
+    for (const auto& opt : floorPatternsCatalog()) {
+        if (opt.defaultUnlocked) unlockedKeys_.insert(makeOptionKey(opt.kind, opt.id));
+    }
+    for (const auto& opt : wallPatternsCatalog()) {
+        if (opt.defaultUnlocked) unlockedKeys_.insert(makeOptionKey(opt.kind, opt.id));
+    }
+    for (const auto& opt : windowDecorsCatalog()) {
+        if (opt.defaultUnlocked) unlockedKeys_.insert(makeOptionKey(opt.kind, opt.id));
+    }
+    for (const auto& opt : avatarOptionsCatalog()) {
+        if (opt.defaultUnlocked) unlockedKeys_.insert(makeOptionKey(opt.category, opt.id));
+    }
+}
+
 void LoftMap::resetDefault() {
     width_ = kMapWidth;
     height_ = kMapHeight;
@@ -1173,20 +1190,7 @@ void LoftMap::resetDefault() {
     tcgProfile_ = tcg::TcgProfile{};
     placedItems_.clear();
     inventory_.clear();
-    unlockedKeys_.clear();
-
-    for (const auto& opt : floorPatternsCatalog()) {
-        if (opt.defaultUnlocked) unlockedKeys_.insert(makeOptionKey(opt.kind, opt.id));
-    }
-    for (const auto& opt : wallPatternsCatalog()) {
-        if (opt.defaultUnlocked) unlockedKeys_.insert(makeOptionKey(opt.kind, opt.id));
-    }
-    for (const auto& opt : windowDecorsCatalog()) {
-        if (opt.defaultUnlocked) unlockedKeys_.insert(makeOptionKey(opt.kind, opt.id));
-    }
-    for (const auto& opt : avatarOptionsCatalog()) {
-        if (opt.defaultUnlocked) unlockedKeys_.insert(makeOptionKey(opt.category, opt.id));
-    }
+    resetUnlocksToDefault();
 
     const auto& pool = defaultEarnedTrophiesPool();
     for (size_t i = 0; i < trophyShowcase_.size(); ++i) {

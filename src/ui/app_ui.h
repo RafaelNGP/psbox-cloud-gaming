@@ -520,6 +520,8 @@ public:
     int activeUsageTotalSeconds() const;
     using LoftWriter = std::function<json::Value(json::Value)>;
     void setOnlineLoftSnapshot(json::Value snapshot, LoftWriter writer = {});
+    void setLoftPresenceNudge(std::function<void()> nudge);
+    void notifyLoftSupportBrowserResult(bool opened);
     int activeUsageGold() const;
     // Autoplay tests: a tab's search with these filters (`mode` and
     // `language` as their lists' index, `genre` "" for all), optionally with
@@ -912,6 +914,7 @@ private:
     bool onlineLoft_ = false;
     json::Value loftSnapshot_;
     LoftWriter loftWriter_;
+    std::function<void()> loftPresenceNudge_;
     void bindLoftWriterLocked();
     std::unique_ptr<xc::loft::LoftScreen> loft_;
     std::string loftProfilePathOverride_;

@@ -683,9 +683,9 @@ void TcgUi::openMainMenu(const TcgProfile& profile,
     menuFocusIdx_ = 0;
     duelExpansion_ = {1, 0, 0};
     menuCarouselFocused_ = false;
-    supportRequested_ = supportQr_ = false;
-    supportLinkCode_.clear();
+    supportRequested_ = false;
     supportAmountOpen_ = false;
+    supportHoverBtn_ = -1;
     lobbyCarouselIdx_ = 0;
     carouselSlideRemaining_ = 0.0f;
     lobbyCarouselTimer_ = 0.0f;
@@ -1373,6 +1373,16 @@ void TcgUi::showCheckoutUnavailable() {
     showNotice(tcgText("Não foi possível abrir o checkout."));
 }
 
+void TcgUi::notifySupportBrowserResult(bool opened) {
+    showNotice(opened ? tcgText("Checkout aberto no navegador! O Gold cairá automaticamente após a confirmação.")
+                      : tcgText("Não foi possível abrir o navegador externo."),
+               opened ? 5.0f : 4.0f);
+}
+
+void TcgUi::showExternalNotice(const std::string& msg, float durationSec) {
+    showNotice(msg, durationSec);
+}
+
 bool TcgUi::consumeSupportRequest() {
     return std::exchange(supportRequested_, false);
 }
@@ -1389,6 +1399,7 @@ void TcgUi::activateCarouselSlide(int slideIdx) {
         supportAmountOpen_ = true;
         supportAmountMinor_ = 100;
         supportStepIndex_ = 0;
+        supportHoverBtn_ = -1;
         return;
     }
     openBoosterShopScreen();
@@ -1464,7 +1475,7 @@ void TcgUi::update(float dtSeconds) {
                 if (std::abs(target - duelExpansion_[i]) < 0.001f) duelExpansion_[i] = target;
             }
         }
-        if (!supportQr_ && !supportAmountOpen_) {
+        if (!supportAmountOpen_) {
             lobbyCarouselTimer_ += dtSeconds;
             carouselSlideRemaining_ = std::max(0.0f, carouselSlideRemaining_ - dtSeconds);
             if (lobbyCarouselTimer_ >= kCarouselAutoAdvanceSec) {
@@ -1764,20 +1775,19 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
     switch (screen_) {
         case TcgScreen::MainMenu: {
             if (supportAmountOpen_) {
-                if (nav.back || nav.esc) supportAmountOpen_ = false;
-                else if (!supportPilotCheckout_ && nav.up) supportStepIndex_ = (supportStepIndex_ + 1) % kSupportSteps.size();
+                if (nav.back || nav.esc) {
+                    supportAmountOpen_ = false;
+                    supportHoverBtn_ = -1;
+                } else if (!supportPilotCheckout_ && nav.up) supportStepIndex_ = (supportStepIndex_ + 1) % kSupportSteps.size();
                 else if (!supportPilotCheckout_ && nav.down) supportStepIndex_ = (supportStepIndex_ + kSupportSteps.size() - 1) % kSupportSteps.size();
                 else if (!supportPilotCheckout_ && (nav.left || nav.right)) {
                     const int delta = kSupportSteps[supportStepIndex_] * (nav.right ? 1 : -1);
                     supportAmountMinor_ = std::clamp(supportAmountMinor_ + delta, 100, 100000);
-                } else if (nav.accept && supportCheckoutEnabled_ && gold_ > 0) {
+                } else if (nav.accept && supportCheckoutEnabled_ && gold_ >= 0) {
                     supportAmountOpen_ = false;
+                    supportHoverBtn_ = -1;
                     supportRequested_ = true;
                 }
-                break;
-            }
-            if (supportQr_) {
-                if (nav.back || nav.esc || nav.accept) supportQr_ = false;
                 break;
             }
             if (unavailableModalKind_ != 0) {
@@ -2457,6 +2467,16 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
 
     // Hover inspection inside Duel Arena (allows peeking at enemy creatures, Field cards, Graveyards, Traps & floating hand!)
     if (!clicked) {
+        if (screen_ == TcgScreen::MainMenu && supportAmountOpen_) {
+            const int prevHover = supportHoverBtn_;
+            supportHoverBtn_ = -1;
+            if (!supportPilotCheckout_ && ptIn(x, y, kSupportMinus)) supportHoverBtn_ = 0;
+            else if (!supportPilotCheckout_ && ptIn(x, y, kSupportPlus)) supportHoverBtn_ = 1;
+            else if (!supportPilotCheckout_ && ptIn(x, y, kSupportStep)) supportHoverBtn_ = 2;
+            else if (ptIn(x, y, kSupportCancel)) supportHoverBtn_ = 3;
+            else if (ptIn(x, y, kSupportConfirm)) supportHoverBtn_ = 4;
+            return prevHover != supportHoverBtn_;
+        }
         const DuelHoverKind prevKind = duelHoverKind_;
         const int prevSlot = duelHoverSlot_;
         if (screen_ == TcgScreen::DuelArena && engine_.isActive() && !duelPaused_ && !engine_.isGameOver() &&
@@ -2553,20 +2573,27 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
         case TcgScreen::MainMenu: {
             LobbyLayout LL{duelExpansion_};
             if (supportAmountOpen_) {
+                const ui::Rect panel{580, 338, 760, 428};
+                if (!ptIn(x, y, panel)) {
+                    supportAmountOpen_ = false;
+                    supportHoverBtn_ = -1;
+                    return true;
+                }
                 if (!supportPilotCheckout_ && (ptIn(x, y, kSupportMinus) || ptIn(x, y, kSupportPlus))) {
                     const int delta = kSupportSteps[supportStepIndex_] * (ptIn(x, y, kSupportPlus) ? 1 : -1);
                     supportAmountMinor_ = std::clamp(supportAmountMinor_ + delta, 100, 100000);
                 } else if (!supportPilotCheckout_ && ptIn(x, y, kSupportStep)) {
                     supportStepIndex_ = (supportStepIndex_ + 1) % kSupportSteps.size();
-                } else if (ptIn(x, y, kSupportConfirm) && supportCheckoutEnabled_ && gold_ > 0) {
+                } else if (ptIn(x, y, kSupportConfirm) && supportCheckoutEnabled_ && gold_ >= 0) {
                     supportAmountOpen_ = false;
+                    supportHoverBtn_ = -1;
                     supportRequested_ = true;
                 } else if (ptIn(x, y, kSupportCancel)) {
                     supportAmountOpen_ = false;
+                    supportHoverBtn_ = -1;
                 }
                 return true;
             }
-            if (supportQr_) { supportQr_ = false; return true; }
             if (unavailableModalKind_ != 0) {
                 unavailableModalKind_ = 0;
                 return true;
@@ -3489,7 +3516,7 @@ void TcgUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, float /*n
         drawLobbyArt(canvas, support ? 15 : 6, slide);
         canvas.gradientH({slide.x, banner.y, 850, banner.h}, ui::rgba(19, 16, 27, 235), ui::rgba(19, 16, 27, 0));
         const int x = slide.x + 42;
-        fonts.semibold.draw(canvas, ui::tr(support ? Str::SupportKoFi : Str::TcgLaunch), x, 69, 19, kGold);
+        fonts.semibold.draw(canvas, ui::tr(support ? Str::TcgSupportBadge : Str::TcgLaunch), x, 69, 19, kGold);
         fonts.bold.draw(canvas, ui::tr(support ? Str::SupportProject : Str::TcgChronicles), x, 111, 54, kTextPrimary);
         int y = 196;
         for (const auto& line : fonts.regular.wrap(ui::tr(support ? Str::TcgSupportGold : Str::TcgSetDescription), 21, 550, 4)) {
@@ -3547,34 +3574,18 @@ void TcgUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, float /*n
         const auto value = brl(supportAmountMinor_) + "  •  " + fmtDots(supportAmountMinor_) + " Gold";
         fonts.bold.draw(canvas, value, 960 - fonts.bold.measure(value, 28) / 2, 523, 28, kTextPrimary);
         if (!supportPilotCheckout_) {
-            drawButton(canvas, fonts, kSupportMinus, "−", false, kGold);
-            drawButton(canvas, fonts, kSupportPlus, "+", false, kGold);
-            drawButton(canvas, fonts, kSupportStep, brl(kSupportSteps[supportStepIndex_]), false, kGold);
+            drawButton(canvas, fonts, kSupportMinus, "−", supportHoverBtn_ == 0, kGold);
+            drawButton(canvas, fonts, kSupportPlus, "+", supportHoverBtn_ == 1, kGold);
+            drawButton(canvas, fonts, kSupportStep, brl(kSupportSteps[supportStepIndex_]), supportHoverBtn_ == 2, kGold);
         }
-        drawButton(canvas, fonts, kSupportCancel, tcgText("Voltar"), false, kGold);
+        drawButton(canvas, fonts, kSupportCancel, tcgText("Voltar"), supportHoverBtn_ == 3, kGold);
         const auto status = !supportCheckoutEnabled_ ? tcgText("Checkout desativado") :
-                            gold_ <= 0 ? tcgText("Saldo insuficiente") :
+                            gold_ < 0 ? tcgText("Conta com pendência") :
                             supportLiveCheckout_ ? tcgText("Continuar para pagar") : tcgText("Checkout de teste");
-        drawButton(canvas, fonts, kSupportConfirm, status, true, kGold, !supportCheckoutEnabled_ || gold_ <= 0);
-    }
-    if (supportQr_) {
-        canvas.fillRect({0, 0, kW, kH}, ui::rgba(5, 10, 18, 170));
-        const ui::Rect panel{410, 300, 1100, 470};
-        canvas.fillRect(panel, kPanel, 18);
-        canvas.strokeRect(panel, kGold, 2, 18);
-        fonts.bold.draw(canvas, ui::tr(Str::TcgSupportCta), 462, 375, 40, kGold);
-        const auto lines = fonts.regular.wrap(ui::tr(Str::TcgSupportGold), 24, 550, 4);
-        int lineY = 460;
-        for (const auto& line : lines) {
-            fonts.regular.draw(canvas, line, 462, lineY, 24, kTextPrimary);
-            lineY += 34;
-        }
-        if (!supportLinkCode_.empty()) {
-            fonts.semibold.draw(canvas, tcgText("Inclua este código na mensagem do Ko-fi:"), 462, 620, 22, kTextPrimary);
-            fonts.bold.draw(canvas, supportLinkCode_, 462, 652, 24, kGold);
-        }
-        fonts.semibold.draw(canvas, supportUrl, 462, supportLinkCode_.empty() ? 632 : 702, 20, kTextSec);
-        ui::drawQr(canvas, supportUrl, 1460, 350, 336);
+        drawButton(canvas, fonts, kSupportConfirm, status, supportHoverBtn_ < 0 || supportHoverBtn_ == 4, kGold,
+                   !supportCheckoutEnabled_ || gold_ < 0);
+        const auto hint = tcgText("[Esq/Dir] Valor  •  [Cima/Baixo] Passo  •  [X] Continuar  •  [O] Voltar");
+        fonts.semibold.draw(canvas, hint, 960 - fonts.semibold.measure(hint, 16) / 2, 728, 16, kTextSec);
     }
     if (unavailableModalKind_ != 0) {
         renderUnavailableModal(canvas, fonts);

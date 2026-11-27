@@ -55,8 +55,8 @@ public:
     TcgScreen screen() const { return screen_; }
     bool isQuickAlbumOnly() const { return quickAlbumOnly_; }
     bool consumeExitRequest();
-    static constexpr const char* supportUrl = "https://ko-fi.com/RafaelNGP";
     bool consumeSupportRequest();
+    bool supportAmountOpen() const { return supportAmountOpen_; }
     int supportAmountMinor() const { return supportAmountMinor_; }
     void setSupportCheckoutEnabled(bool enabled, bool live = false, bool pilot = false) {
         supportCheckoutEnabled_ = enabled;
@@ -65,8 +65,8 @@ public:
         if (pilot) supportAmountMinor_ = 100;
     }
     void showCheckoutUnavailable();
-    void showSupportLink(std::string code) { supportLinkCode_ = std::move(code); supportQr_ = true; }
-    void showSupportQr() { supportQr_ = true; }
+    void notifySupportBrowserResult(bool opened);
+    void showExternalNotice(const std::string& msg, float durationSec = 4.0f);
     bool consumeProfileDirty(TcgProfile& outProfile);
     bool consumeGoldDelta(int& outDelta, std::string& outDescription);
 
@@ -314,14 +314,14 @@ private:
     int menuFocusIdx_ = 0;
     std::array<float, 3> duelExpansion_{1, 0, 0};
     bool menuCarouselFocused_ = false;
-    bool supportRequested_ = false, supportQr_ = false;
-    std::string supportLinkCode_;
+    bool supportRequested_ = false;
     bool supportCheckoutEnabled_ = false;
     bool supportLiveCheckout_ = false;
     bool supportPilotCheckout_ = false;
     bool supportAmountOpen_ = false;
     int supportAmountMinor_ = 100;
     int supportStepIndex_ = 0;
+    int supportHoverBtn_ = -1;
     int lobbyCarouselIdx_ = 0;
     int carouselDirection_ = 1;
     float carouselSlideRemaining_ = 0.0f;

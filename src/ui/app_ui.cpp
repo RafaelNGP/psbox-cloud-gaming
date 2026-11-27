@@ -6,6 +6,7 @@
 #include "ui/components/gyro_wheel_dialog.h"
 #include "loft/loft_map.h"
 #include "loft/loft_screen.h"
+#include "util/fs.h"
 
 namespace xc::ui {
 
@@ -179,6 +180,9 @@ void AppUi::setProfile(const std::string& gamertag, const std::string& gamerpicU
     gamertag_ = gamertag;
     gamerpicUrl_ = gamerpicUrl;
     gamerscore_ = gamerscore;
+    if (loft_ && loft_->isOpened() && !gamertag_.empty()) {
+        loft_->map().wallet().gamertag = gamertag_;
+    }
     dirty_ = true;
 }
 
@@ -1307,12 +1311,46 @@ int AppUi::activeUsageGold() const {
     return xc::loft::LoftWallet{}.gold;
 }
 
+void AppUi::setLoftPresenceNudge(std::function<void()> nudge) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    loftPresenceNudge_ = std::move(nudge);
+}
+
+void AppUi::notifyLoftSupportBrowserResult(bool opened) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (loft_ && loft_->isOpened()) {
+        loft_->tcgUi().notifySupportBrowserResult(opened);
+        dirty_ = true;
+    }
+}
+
 void AppUi::openLoftLocked(const std::string& profilePath) {
     leaveLoftIfOpenLocked();
     if (!loft_) loft_ = std::make_unique<xc::loft::LoftScreen>(fonts_);
     const std::string path = !profilePath.empty() ? profilePath : resolvedLoftProfilePathLocked();
-    loft_->open(path, gamertag_.empty() ? std::string("Player") : gamertag_, onlineLoft_);
+    if (onlineLoft_ && profilePath.empty() && !loftXuid_.empty() && !path.empty() &&
+        !platform::dataDir().empty() && !fs::exists(path)) {
+        const std::string legacyPath = platform::dataDir() + "/loft_profile.json";
+        if (fs::exists(legacyPath)) {
+            xc::loft::LoftMap legacy;
+            if (legacy.loadFromFile(legacyPath)) {
+                xc::loft::LoftMap seeded;
+                seeded.kartStyle() = legacy.kartStyle();
+                seeded.trophyShowcase() = legacy.trophyShowcase();
+                seeded.wallet().totalPlaySeconds = legacy.wallet().totalPlaySeconds;
+                seeded.wallet().p2pRoomCode = legacy.wallet().p2pRoomCode;
+                seeded.tcgProfile().wins = legacy.tcgProfile().wins;
+                seeded.tcgProfile().losses = legacy.tcgProfile().losses;
+                seeded.saveToFile(path);
+            }
+        }
+    }
+    const std::string initialTag = onlineLoft_ ? gamertag_ : (gamertag_.empty() ? std::string("Player") : gamertag_);
+    loft_->open(path, initialTag, onlineLoft_);
     if (onlineLoft_) {
+        if (loftSnapshot_.isNull() && loftPresenceNudge_) {
+            loftPresenceNudge_();
+        }
         bindLoftWriterLocked();
         bool liveCheckout = false;
 #if defined(__linux__) && !defined(__ANDROID__)

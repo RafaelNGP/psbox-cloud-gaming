@@ -1147,18 +1147,25 @@ void LoftScreen::open(const std::string& profilePath, const std::string& gamerta
     previewItemId_.clear();
 
     onlineContents_.clear();
+    pendingConsumedKeys_.clear();
+    committingOnlineEdit_ = false;
     onlineAccount_ = false;
+    onlineGold_ = 0;
     tcgUi_.onlineBooster = {};
     tcgUi_.onlineSale = {};
     tcgUi_.beginVerifiedDuel = {};
     tcgUi_.finishVerifiedDuel = {};
     tcgMatch_.clear();
     waitingForAccount_ = false;
+    waitingSinceMs_ = 0;
+    welcomeToastPending_ = online;
     map_.resetDefault();
     if (!profilePath_.empty()) {
         map_.loadFromFile(profilePath_);
     }
-    if (!gamertag.empty()) {
+    if (online && gamertag.empty()) {
+        map_.wallet().gamertag.clear();
+    } else if (!gamertag.empty()) {
         map_.wallet().gamertag = gamertag;
     }
 
@@ -1175,37 +1182,81 @@ void LoftScreen::open(const std::string& profilePath, const std::string& gamerta
     savedAvatarCfg_ = map_.avatarConfig();
     draftAvatarCfg_ = savedAvatarCfg_;
     unoWinAwarded_ = true;
+    unoVerifiedGold_ = 0;
     resetUnoUiState(true);
+    onlineAccount_ = online;
+    waitingForAccount_ = online;
+    if (online) {
+        bindOnlineTcgCallbacks();
+    }
 
-    if (clearedEntrance && saveProfile())
-        showToast("Entrada liberada. Móveis devolvidos ao inventário.");
-    else
-        showToast("Bem-vindo ao PSBox Loft!");
+    if (!online) {
+        if (clearedEntrance && saveProfile())
+            showToast("Entrada liberada. Móveis devolvidos ao inventário.");
+        else
+            showToast("Bem-vindo ao PSBox Loft!");
+    }
 }
 
 void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
-    if (!onlineAccount_) {
-        tcgUi_.onlineSale = [this](const tcg::TcgCardVariantKey& card) {
-            return sellOnlineItem("card", card.cardId + (card.fullArt ? "@fullart" : card.foil ? "@foil" : ""));
-        };
-    }
     onlineAccount_ = true;
+    bindOnlineTcgCallbacks();
+    const bool wasWaiting = waitingForAccount_;
+    const int prevOnlineGold = onlineGold_;
     lastSnapshot_ = snapshot;
     waitingForAccount_ = snapshot.isNull();
     if (waitingForAccount_) {
+        if (!wasWaiting) waitingSinceMs_ = lastUpdateMs_;
         onlineContents_.clear();
         onlineGold_ = 0;
+        carryingActive_ = false;
+        carryingInventoryKey_.clear();
+        carryingCatalogId_.clear();
+        carryingPrimaryColor_ = 0;
+        carryingSecondaryColor_ = 0;
+        carryingUsesLeft_ = -1;
+        confirmSellOpen_ = false;
+        confirmSellKey_.clear();
+        confirmSellFocusBtn_ = 0;
+        colorPickerOpen_ = false;
         mode_ = Mode::Explore;
         return;
     }
+    waitingSinceMs_ = 0;
     onlineGold_ = static_cast<int>(snapshot["gold"].asInt());
     map_.wallet().gold = onlineGold_;
     tcgUi_.syncExternalGold(onlineGold_);
+    if (snapshot["transactions"].isArray()) {
+        map_.wallet().transactions.clear();
+        for (const auto& tx : snapshot["transactions"].items()) {
+            if (!tx.isObject()) continue;
+            map_.wallet().transactions.push_back(TransactionRecord{
+                tx["date"].str(),
+                tx["description"].str(),
+                static_cast<int>(tx["delta"].asInt()),
+                Currency::Gold
+            });
+        }
+    }
+    if (!wasWaiting && !committingOnlineEdit_ && onlineGold_ - prevOnlineGold >= 100) {
+        const std::string creditMsg = "+" + formatIntDots(onlineGold_ - prevOnlineGold) + " Gold creditados na sua conta!";
+        showToast(creditMsg, 5000);
+        if (mode_ == Mode::TcgGame) {
+            tcgUi_.showExternalNotice(creditMsg, 5.0f);
+        }
+    }
     // A presence tick that only changes Gold must not interrupt a duel or a deck edit.
     const auto contents = snapshot["placements"].dump() + snapshot["inventory"].dump() +
                           snapshot["collection"].dump() + snapshot["decks"].dump() + snapshot["revision"].dump() +
-                          snapshot["avatarConfig"].dump() + snapshot["avatarSync"].dump();
-    if (contents == onlineContents_) return;
+                          snapshot["avatarConfig"].dump() + snapshot["avatarSync"].dump() +
+                          snapshot["trophyShowcase"].dump() + snapshot["style"].dump() + snapshot["unlocks"].dump();
+    if (contents == onlineContents_) {
+        if (welcomeToastPending_) {
+            welcomeToastPending_ = false;
+            if (toastText_.empty()) showToast("Bem-vindo ao PSBox Loft!");
+        }
+        return;
+    }
     onlineContents_ = contents;
     auto& inventory = map_.inventory();
     inventory.clear();
@@ -1223,13 +1274,19 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
         item.ty = static_cast<int>(row["y"].asInt());
         item.parentUid = row["surface"].str();
         item.onSurface = !item.parentUid.empty();
+        item.usesLeft = row.has("usesLeft") && row["usesLeft"].isNumber() ? static_cast<int>(row["usesLeft"].asInt()) : -1;
+        item.closed = row["closed"].asBool(false);
         placed.push_back(item);
         // Server inventory counts owned copies, drawer counts unplaced copies.
         map_.addInventory(key, -1);
     }
     map_.rebuildColliders();
+    const int prevWins = map_.tcgProfile().wins;
+    const int prevLosses = map_.tcgProfile().losses;
     tcg::TcgProfile profile;
     profile.starterGranted = true;
+    profile.wins = prevWins;
+    profile.losses = prevLosses;
     profile.packsOpened = static_cast<int>(snapshot["packsOpened"].asInt());
     for (const auto& [id, count] : snapshot["collection"].members()) {
         const auto card = cardVariant(id);
@@ -1258,16 +1315,46 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
         room.wallColor = static_cast<ui::Color>(style["wallColor"].asInt());
         room.curtainColor = static_cast<ui::Color>(style["curtainColor"].asInt());
         map_.wallet().roomLightOn = style["roomLightOn"].asBool();
+        savedRoomStyle_ = room;
+        if (mode_ != Mode::Design &&
+            !(mode_ == Mode::ShopPreview && previewFromDesign_) &&
+            !(mode_ == Mode::Cart && cartReturnMode_ == Mode::Design)) {
+            draftRoomStyle_ = savedRoomStyle_;
+        }
     }
+    map_.resetUnlocksToDefault();
     for (const auto& unlock : snapshot["unlocks"].items()) {
         auto key = unlock.str();
         auto sep = key.find(':');
-        auto kind = key.substr(0,sep);
-        auto id = key.substr(sep+1);
+        if (sep == std::string::npos) continue;
+        auto kind = key.substr(0, sep);
+        auto id = key.substr(sep + 1);
         if (kind == "outfit_all") map_.unlockOutfitAllColors(id);
-        else map_.unlockOption(kind == "outfit_color" ? "outfit" : kind,id);
+        else map_.unlockOption(kind == "outfit_color" ? "outfit" : kind, id);
     }
     map_.applyAvatarJson(snapshot["avatarConfig"]);
+    savedAvatarCfg_ = map_.avatarConfig();
+    if (mode_ != Mode::AvatarEditor &&
+        !(mode_ == Mode::Cart && cartReturnMode_ == Mode::AvatarEditor)) {
+        draftAvatarCfg_ = savedAvatarCfg_;
+    }
+    if (snapshot["trophyShowcase"].isArray()) {
+        map_.trophyShowcase().fill(TrophyShowcaseSlot{});
+        const auto& arr = snapshot["trophyShowcase"].items();
+        const size_t n = std::min(arr.size(), map_.trophyShowcase().size());
+        for (size_t i = 0; i < n; ++i) {
+            const auto& slot = arr[i];
+            if (!slot.isObject()) continue;
+            TrophyShowcaseSlot ts;
+            ts.achievementId = slot["achievementId"].str();
+            ts.gameTitle = slot["gameTitle"].str();
+            ts.achievementTitle = slot["achievementTitle"].str();
+            ts.tier = slot["tier"].str();
+            ts.artBg = static_cast<ui::Color>(slot["artBg"].asInt());
+            ts.artAccent = static_cast<ui::Color>(slot["artAccent"].asInt());
+            map_.trophyShowcase()[i] = std::move(ts);
+        }
+    }
     savedEdit_ = editableState();
     if (mode_ == Mode::TcgGame) tcgUi_.syncExternalProfile(map_.tcgProfile());
     if (!repairingEntrance_ && map_.clearSouthEntrance()) {
@@ -1278,12 +1365,18 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
             map_.clearSouthEntrance(); // Keep this visit playable when the NAS rejects the write.
         repairingEntrance_ = false;
     }
-
+    if (welcomeToastPending_) {
+        welcomeToastPending_ = false;
+        if (toastText_.empty()) {
+            showToast("Bem-vindo ao PSBox Loft!");
+        }
+    }
 }
 
 void LoftScreen::close() {
     isOpened_ = false;
     wantsClose_ = false;
+    pendingConsumedKeys_.clear();
     carryingActive_ = false;
     carryingInventoryKey_.clear();
     carryingCatalogId_.clear();
@@ -1303,28 +1396,30 @@ json::Value LoftScreen::editableState() const {
     for (const auto& item : map_.placedItems()) {
         auto row = json::Value::object();
         row.set("instance", item.uid);
-        row.set("item", encodeFurnitureVariantKey(item.catalogId,item.primaryColor,item.secondaryColor));
-        row.set("x",item.tx);
-        row.set("y",item.ty);
-        row.set("rot",item.rot);
-        row.set("surface",item.onSurface ? json::Value(item.parentUid) : json::Value{});
+        row.set("item", encodeFurnitureVariantKey(item.catalogId, item.primaryColor, item.secondaryColor));
+        row.set("x", item.tx);
+        row.set("y", item.ty);
+        row.set("rot", item.rot);
+        row.set("surface", item.onSurface ? json::Value(item.parentUid) : json::Value{});
+        if (item.usesLeft >= 0) row.set("usesLeft", item.usesLeft);
+        if (item.closed) row.set("closed", true);
         placements.push(std::move(row));
     }
-    state.set("placements",std::move(placements));
+    state.set("placements", std::move(placements));
     const auto& room = map_.roomStyle();
     auto style = json::Value::object();
-    style.set("floorPattern",room.floorPattern);
-    style.set("floorColor",int64_t(room.floorColor));
-    style.set("wallPattern",room.wallPattern);
-    style.set("wallColor",int64_t(room.wallColor));
-    style.set("windowDecor",room.windowDecor);
-    style.set("curtainColor",int64_t(room.curtainColor));
-    style.set("roomLightOn",map_.wallet().roomLightOn);
-    state.set("style",std::move(style));
+    style.set("floorPattern", room.floorPattern);
+    style.set("floorColor", int64_t(room.floorColor));
+    style.set("wallPattern", room.wallPattern);
+    style.set("wallColor", int64_t(room.wallColor));
+    style.set("windowDecor", room.windowDecor);
+    style.set("curtainColor", int64_t(room.curtainColor));
+    style.set("roomLightOn", map_.wallet().roomLightOn);
+    state.set("style", std::move(style));
     auto decks = json::Value::array();
     for (const auto& deck : map_.tcgProfile().decks) {
         auto row = json::Value::object();
-        row.set("name",deck.name);
+        row.set("name", deck.name);
         auto counts = json::Value::object();
         auto order = json::Value::array();
         for (const auto& card : deck.cards) {
@@ -1333,21 +1428,35 @@ json::Value LoftScreen::editableState() const {
             order.push(key);
         }
         row.set("order", std::move(order));
-        row.set("cards",std::move(counts));
+        row.set("cards", std::move(counts));
         decks.push(std::move(row));
     }
-    state.set("decks",std::move(decks));
-    state.set("activeDeck",map_.tcgProfile().activeDeckIdx);
+    state.set("decks", std::move(decks));
+    state.set("activeDeck", map_.tcgProfile().activeDeckIdx);
+    auto trophyArr = json::Value::array();
+    for (const auto& slot : map_.trophyShowcase()) {
+        auto ts = json::Value::object();
+        ts.set("achievementId", slot.achievementId);
+        ts.set("gameTitle", slot.gameTitle);
+        ts.set("achievementTitle", slot.achievementTitle);
+        ts.set("tier", slot.tier);
+        ts.set("artBg", static_cast<int64_t>(slot.artBg));
+        ts.set("artAccent", static_cast<int64_t>(slot.artAccent));
+        trophyArr.push(std::move(ts));
+    }
+    state.set("trophyShowcase", std::move(trophyArr));
     if (lastSnapshot_["avatarSync"].asBool()) state.set("avatarConfig", map_.avatarJson());
     return state;
 }
 
 bool LoftScreen::commitOnlineEdit(json::Value edit) {
-    edit.set("revision",lastSnapshot_["revision"].asInt());
+    edit.set("revision", lastSnapshot_["revision"].asInt());
+    committingOnlineEdit_ = true;
     auto reply = onlineWriter ? onlineWriter(std::move(edit)) : json::Value{};
     bool ok = reply.has("revision");
     onlineContents_.clear();
     applyOnlineSnapshot(ok ? reply : json::Value(lastSnapshot_));
+    committingOnlineEdit_ = false;
     if (!ok) showToast("Alteração não confirmada pela NAS.");
     return ok;
 }
@@ -1367,14 +1476,14 @@ bool LoftScreen::checkout(const std::vector<CartEntry>& cart) {
     auto rows = json::Value::array();
     for (const auto& entry : cart) {
         auto row = json::Value::object();
-        row.set("kind",entry.kind);
-        row.set("key",entry.kind == "furn" ?
-            encodeFurnitureVariantKey(entry.id,entry.primaryColor,entry.secondaryColor) : entry.id);
-        row.set("qty",entry.qty);
+        row.set("kind", entry.kind);
+        row.set("key", entry.kind == "furn" ?
+            encodeFurnitureVariantKey(entry.id, entry.primaryColor, entry.secondaryColor) : entry.id);
+        row.set("qty", entry.qty);
         rows.push(std::move(row));
     }
     auto edit = json::Value::object();
-    edit.set("cart",std::move(rows));
+    edit.set("cart", std::move(rows));
     return commitOnlineEdit(std::move(edit));
 }
 
@@ -1386,14 +1495,23 @@ bool LoftScreen::saveProfile() {
     if (!waitingForAccount_ && onlineWriter) {
         const auto current = editableState();
         auto edit = json::Value::object();
-        for (const auto& [key,value] : current.members()) {
-            if (value.dump() != savedEdit_[key].dump()) edit.set(key,value);
+        for (const auto& [key, value] : current.members()) {
+            if (value.dump() != savedEdit_[key].dump()) edit.set(key, value);
         }
         if (edit.has("decks") || edit.has("activeDeck")) {
-            edit.set("decks",current["decks"]);
-            edit.set("activeDeck",current["activeDeck"]);
+            edit.set("decks", current["decks"]);
+            edit.set("activeDeck", current["activeDeck"]);
+        }
+        if (!pendingConsumedKeys_.empty()) {
+            auto consumed = json::Value::array();
+            for (const auto& k : pendingConsumedKeys_) consumed.push(k);
+            edit.set("consumed", std::move(consumed));
+            edit.set("placements", current["placements"]);
+            pendingConsumedKeys_.clear();
         }
         if (!edit.members().empty() && !commitOnlineEdit(std::move(edit))) return false;
+    } else {
+        pendingConsumedKeys_.clear();
     }
     if (profilePath_.empty()) return true;
     // Personal preferences and play time still belong to the local profile.
@@ -1402,6 +1520,9 @@ bool LoftScreen::saveProfile() {
     local.avatarConfig() = map_.avatarConfig();
     local.roomStyle() = map_.roomStyle();
     local.kartStyle() = map_.kartStyle();
+    local.trophyShowcase() = map_.trophyShowcase();
+    local.tcgProfile().wins = map_.tcgProfile().wins;
+    local.tcgProfile().losses = map_.tcgProfile().losses;
     local.wallet().totalPlaySeconds = map_.wallet().totalPlaySeconds;
     local.wallet().roomLightOn = map_.wallet().roomLightOn;
     local.wallet().p2pRoomCode = map_.wallet().p2pRoomCode;
@@ -1502,16 +1623,22 @@ void LoftScreen::setMode(Mode m) {
         pokerUi_.beginVerifiedMatch = [this]() -> uint32_t {
             pokerMatch_.clear();
             pokerSettled_ = false;
-            if (!onlineAccount_ || !onlineWriter || !lastSnapshot_["minigameRewards"].asBool(lastSnapshot_["pokerPilot"].asBool())) return 0;
-            auto start = json::Value::object();
-            start.set("start", true);
-            auto request = json::Value::object();
-            request.set("poker", std::move(start));
-            auto reply = onlineWriter(std::move(request));
-            if (reply["pokerMatch"].str().empty()) return 0;
-            pokerMatch_ = reply["pokerMatch"].str();
-            applyOnlineSnapshot(reply);
-            return static_cast<uint32_t>(reply["pokerSeed"].asInt());
+            if (!onlineAccount_) return 0;
+            uint32_t seed = 0;
+            if (onlineWriter && lastSnapshot_["minigameRewards"].asBool(lastSnapshot_["pokerPilot"].asBool())) {
+                auto start = json::Value::object();
+                start.set("start", true);
+                auto request = json::Value::object();
+                request.set("poker", std::move(start));
+                auto reply = onlineWriter(std::move(request));
+                if (!reply["pokerMatch"].str().empty()) {
+                    pokerMatch_ = reply["pokerMatch"].str();
+                    applyOnlineSnapshot(reply);
+                    seed = static_cast<uint32_t>(reply["pokerSeed"].asInt());
+                }
+            }
+            if (seed == 0) showToast("Partida sem recompensa online.");
+            return seed;
         };
         if (!pokerUi_.hasActiveMatch() || pokerUi_.engine().isMatchOver()) {
             const std::string pName = map_.wallet().gamertag.empty() ? "Player" : map_.wallet().gamertag;
@@ -1522,16 +1649,22 @@ void LoftScreen::setMode(Mode m) {
         kartUi_.beginVerifiedCup = [this](kart::KartDifficulty difficulty) -> uint32_t {
             kartMatch_.clear();
             kartSettled_ = false;
-            if (!onlineAccount_ || !onlineWriter || !lastSnapshot_["minigameRewards"].asBool(lastSnapshot_["pokerPilot"].asBool())) return 0;
-            auto start = json::Value::object();
-            start.set("difficulty", static_cast<int>(difficulty));
-            auto request = json::Value::object();
-            request.set("kart", std::move(start));
-            auto reply = onlineWriter(std::move(request));
-            kartMatch_ = reply["kartMatch"].str();
-            if (kartMatch_.empty()) return 0;
-            applyOnlineSnapshot(reply);
-            return static_cast<uint32_t>(reply["kartSeed"].asInt());
+            if (!onlineAccount_) return 0;
+            uint32_t seed = 0;
+            if (onlineWriter && lastSnapshot_["minigameRewards"].asBool(lastSnapshot_["pokerPilot"].asBool())) {
+                auto start = json::Value::object();
+                start.set("difficulty", static_cast<int>(difficulty));
+                auto request = json::Value::object();
+                request.set("kart", std::move(start));
+                auto reply = onlineWriter(std::move(request));
+                kartMatch_ = reply["kartMatch"].str();
+                if (!kartMatch_.empty()) {
+                    applyOnlineSnapshot(reply);
+                    seed = static_cast<uint32_t>(reply["kartSeed"].asInt());
+                }
+            }
+            if (seed == 0) showToast("Partida sem recompensa online.");
+            return seed;
         };
         const std::string pName = map_.wallet().gamertag.empty() ? "Player" : map_.wallet().gamertag;
         const uint32_t seed = static_cast<uint32_t>(lastUpdateMs_ ^ (lastUpdateMs_ >> 32)) ^
@@ -1543,54 +1676,7 @@ void LoftScreen::setMode(Mode m) {
         const uint32_t seed = static_cast<uint32_t>(lastUpdateMs_ ^ (lastUpdateMs_ >> 32)) ^
                               static_cast<uint32_t>(map_.wallet().totalPlaySeconds * 2654435761u) ^
                               0x54434755u;
-        if (onlineAccount_) {
-            tcgUi_.beginVerifiedDuel = [this](tcg::TcgAiTier tier, const tcg::TcgDeck& deck) -> uint32_t {
-                tcgMatch_.clear();
-                if (!onlineWriter || !lastSnapshot_["minigameRewards"].asBool(lastSnapshot_["pokerPilot"].asBool())) return 0;
-                auto keys = json::Value::array();
-                for (const auto& card : deck.cards)
-                    keys.push(card.cardId + (card.fullArt ? "@fullart" : card.foil ? "@foil" : ""));
-                auto start = json::Value::object();
-                start.set("tier", static_cast<int>(tier));
-                start.set("deck", std::move(keys));
-                auto request = json::Value::object();
-                request.set("tcg", std::move(start));
-                auto reply = onlineWriter(std::move(request));
-                tcgMatch_ = reply["tcgMatch"].str();
-                // The UI still holds a reference to its active deck while starting the duel.
-                return tcgMatch_.empty() ? 0 : static_cast<uint32_t>(reply["tcgSeed"].asInt());
-            };
-            tcgUi_.finishVerifiedDuel = [this](const json::Value& moves) {
-                if (!onlineWriter || tcgMatch_.empty()) return 0;
-                auto submission = json::Value::object();
-                submission.set("match", tcgMatch_);
-                submission.set("moves", moves);
-                auto request = json::Value::object();
-                request.set("tcg", std::move(submission));
-                const auto reply = onlineWriter(std::move(request));
-                if (!reply.has("tcgReward")) {
-                    showToast("Resultado do TCG não confirmado pela NAS.");
-                    return 0;
-                }
-                applyOnlineSnapshot(reply);
-                return static_cast<int>(reply["tcgReward"].asInt());
-            };
-            tcgUi_.onlineBooster = [this] {
-                std::vector<tcg::TcgBoosterPull> pulls;
-                auto edit = json::Value::object();
-                edit.set("booster", true);
-                edit.set("revision", lastSnapshot_["revision"].asInt());
-                auto reply = onlineWriter ? onlineWriter(std::move(edit)) : json::Value{};
-                for (const auto& row : reply["boosterPulls"].items()) {
-                    const auto key = cardVariant(row["card"].str());
-                    const auto* card = tcg::TcgCatalog::shared().findCard(key.cardId);
-                    if (card) pulls.push_back({key.cardId, card->rarity, key.foil, key.fullArt,
-                                               row["new"].asBool()});
-                }
-                if (!pulls.empty()) applyOnlineSnapshot(reply);
-                return pulls;
-            };
-        }
+        bindOnlineTcgCallbacks();
         tcgUi_.openMainMenu(map_.tcgProfile(), displayedGold(), pName, seed, map_.wallet().p2pRoomCode);
         syncTcgState();
     } else if (m == Mode::Multiplayer) {
@@ -1602,8 +1688,72 @@ void LoftScreen::setMode(Mode m) {
     mode_ = m;
 }
 
+void LoftScreen::bindOnlineTcgCallbacks() {
+    if (!onlineAccount_) return;
+    tcgUi_.onlineSale = [this](const tcg::TcgCardVariantKey& card) {
+        return sellOnlineItem("card", card.cardId + (card.fullArt ? "@fullart" : card.foil ? "@foil" : ""));
+    };
+    tcgUi_.beginVerifiedDuel = [this](tcg::TcgAiTier tier, const tcg::TcgDeck& deck) -> uint32_t {
+        tcgMatch_.clear();
+        if (!onlineAccount_) return 0;
+        uint32_t seed = 0;
+        if (onlineWriter && lastSnapshot_["minigameRewards"].asBool(lastSnapshot_["pokerPilot"].asBool())) {
+            auto keys = json::Value::array();
+            for (const auto& card : deck.cards)
+                keys.push(card.cardId + (card.fullArt ? "@fullart" : card.foil ? "@foil" : ""));
+            auto start = json::Value::object();
+            start.set("tier", static_cast<int>(tier));
+            start.set("deck", std::move(keys));
+            auto request = json::Value::object();
+            request.set("tcg", std::move(start));
+            auto reply = onlineWriter(std::move(request));
+            tcgMatch_ = reply["tcgMatch"].str();
+            // The UI still holds a reference to its active deck while starting the duel.
+            if (!tcgMatch_.empty()) {
+                seed = static_cast<uint32_t>(reply["tcgSeed"].asInt());
+            }
+        }
+        if (seed == 0) {
+            showToast("Partida sem recompensa online.");
+            tcgUi_.showExternalNotice("Partida sem recompensa online.", 3.5f);
+        }
+        return seed;
+    };
+    tcgUi_.finishVerifiedDuel = [this](const json::Value& moves) {
+        if (!onlineWriter || tcgMatch_.empty()) return 0;
+        auto submission = json::Value::object();
+        submission.set("match", tcgMatch_);
+        submission.set("moves", moves);
+        auto request = json::Value::object();
+        request.set("tcg", std::move(submission));
+        const auto reply = onlineWriter(std::move(request));
+        if (!reply.has("tcgReward")) {
+            showToast("Resultado do TCG não confirmado pela NAS.");
+            return 0;
+        }
+        applyOnlineSnapshot(reply);
+        return static_cast<int>(reply["tcgReward"].asInt());
+    };
+    tcgUi_.onlineBooster = [this] {
+        std::vector<tcg::TcgBoosterPull> pulls;
+        auto edit = json::Value::object();
+        edit.set("booster", true);
+        edit.set("revision", lastSnapshot_["revision"].asInt());
+        auto reply = onlineWriter ? onlineWriter(std::move(edit)) : json::Value{};
+        for (const auto& row : reply["boosterPulls"].items()) {
+            const auto key = cardVariant(row["card"].str());
+            const auto* card = tcg::TcgCatalog::shared().findCard(key.cardId);
+            if (card) pulls.push_back({key.cardId, card->rarity, key.foil, key.fullArt,
+                                       row["new"].asBool()});
+        }
+        if (!pulls.empty()) applyOnlineSnapshot(reply);
+        return pulls;
+    };
+}
+
 void LoftScreen::openTcgQuickAlbum() {
     const std::string pName = map_.wallet().gamertag.empty() ? "Player" : map_.wallet().gamertag;
+    bindOnlineTcgCallbacks();
     tcgUi_.openQuickAlbumAndDeck(map_.tcgProfile(), displayedGold(), pName);
     syncTcgState();
     mode_ = Mode::TcgGame;
@@ -1755,10 +1905,12 @@ bool LoftScreen::interactNearest() {
         if (dec == "curtains" || dec == "blinds") {
             if (PlacedItem* mut = map_.findPlacedByUid(uid)) {
                 mut->closed = !mut->closed;
-                saveProfile();
+                const bool closedNow = mut->closed;
                 const bool isBlinds = (dec == "blinds");
-                showToast(mut->closed ? (isBlinds ? "Persiana fechada!" : "Cortina fechada!")
-                                      : (isBlinds ? "Persiana aberta!" : "Cortina aberta!"));
+                if (saveProfile()) {
+                    showToast(closedNow ? (isBlinds ? "Persiana fechada!" : "Cortina fechada!")
+                                        : (isBlinds ? "Persiana aberta!" : "Cortina aberta!"));
+                }
                 return true;
             }
         }
@@ -1897,6 +2049,10 @@ bool LoftScreen::interactNearest() {
             }
             remain = mut->usesLeft;
             if (remain <= 0) {
+                if (onlineAccount_) {
+                    pendingConsumedKeys_.push_back(
+                        encodeFurnitureVariantKey(mut->catalogId, mut->primaryColor, mut->secondaryColor));
+                }
                 auto& items = map_.placedItems();
                 items.erase(std::remove_if(items.begin(), items.end(),
                                            [&](const PlacedItem& p) { return p.uid == uid; }),
@@ -1905,7 +2061,9 @@ bool LoftScreen::interactNearest() {
             }
         }
 
-        saveProfile();
+        if (!saveProfile() && onlineAccount_) {
+            return true;
+        }
         if (remain > 0) {
             const std::string verb = spec->consumable.verb.empty() ? spec->name : spec->consumable.verb;
             showToast("Voce pegou " + verb + "! (" + std::to_string(remain) +
@@ -1979,6 +2137,26 @@ bool LoftScreen::pickupNearestInInventoryMode() {
         return false;
     }
 
+    if (onlineAccount_) {
+        auto hasPartialConsumable = [&](const PlacedItem& p) {
+            const FurnitureSpec* s = findFurnitureSpec(p.catalogId);
+            return s && s->consumable.enabled && p.usesLeft > 0 && p.usesLeft < s->consumable.maxUses;
+        };
+        bool blocked = hasPartialConsumable(*item);
+        if (!blocked) {
+            for (const auto& other : map_.placedItems()) {
+                if (other.onSurface && other.parentUid == item->uid && hasPartialConsumable(other)) {
+                    blocked = true;
+                    break;
+                }
+            }
+        }
+        if (blocked) {
+            showToast("Termine de consumir na mesa antes de guardar!");
+            return false;
+        }
+    }
+
     const std::string uid = item->uid;
     const std::string catalogId = item->catalogId;
     const std::string variantKey = encodeFurnitureVariantKey(
@@ -2005,6 +2183,7 @@ bool LoftScreen::pickupNearestInInventoryMode() {
 
 void LoftScreen::awardUnoVictoryIfNeeded() {
     if (!uno_.isGameOver() || unoWinAwarded_) return;
+    unoWinAwarded_ = true;
     if (onlineAccount_) {
         if (unoMatch_.empty() || !onlineWriter) return;
         auto submission = json::Value::object();
@@ -2017,11 +2196,10 @@ void LoftScreen::awardUnoVictoryIfNeeded() {
             showToast("Resultado do UNO não confirmado pela NAS.");
             return;
         }
-        unoWinAwarded_ = true;
+        unoVerifiedGold_ = static_cast<int>(reply["unoReward"].asInt());
         applyOnlineSnapshot(reply);
-        if (reply["unoReward"].asInt() > 0) showToast("Voce venceu o UNO! (+5 Gold)");
+        if (unoVerifiedGold_ > 0) showToast("Voce venceu o UNO! (+" + std::to_string(unoVerifiedGold_) + " Gold)");
     } else {
-        unoWinAwarded_ = true;
         if (uno_.winner() != 0) return;
         map_.awardMinigameWinGold(kMinigameWinGold, "PSBox Cards (UNO)");
         if (saveProfile())
@@ -2139,6 +2317,7 @@ void LoftScreen::resetUnoUiState(bool startNew) {
             uno_.startNewGame(4);
         }
         unoWinAwarded_ = false;
+        unoVerifiedGold_ = 0;
         unoHandIdx_ = 0;
     }
     unoAnim_ = UnoAnimState{};
@@ -2367,7 +2546,13 @@ void LoftScreen::update(uint64_t nowMs) {
 }
 
 bool LoftScreen::handleInput(const ui::NavInput& nav) {
-    if (waitingForAccount_) return nav.back || nav.esc;
+    if (waitingForAccount_) {
+        if (nav.back || nav.esc) {
+            wantsClose_ = true;
+            return true;
+        }
+        return false;
+    }
     const uint64_t effectiveNow = nav.nowMs > 0 ? nav.nowMs : lastUpdateMs_;
 
     // Advance frame timers when handleInput arrives with a newer timestamp
@@ -3513,7 +3698,17 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
 }
 
 bool LoftScreen::handlePointer(int x, int y, bool clicked, int wheelDelta) {
-    if (waitingForAccount_) return false;
+    if (waitingForAccount_) {
+        if (clicked) {
+            const ui::Rect card{(kVirtualW - 760) / 2, (kVirtualH - 300) / 2, 760, 300};
+            const ui::Rect backBtn{card.x + (card.w - 240) / 2, card.y + card.h - 74, 240, 46};
+            if (pointInRect(x, y, backBtn)) {
+                wantsClose_ = true;
+                return true;
+            }
+        }
+        return false;
+    }
     if (wheelDelta != 0) {
         if (mode_ == Mode::TcgGame) {
             const bool handled = tcgUi_.handlePointer(x, y, false, wheelDelta);
@@ -4043,6 +4238,7 @@ bool LoftScreen::handlePointer(int x, int y, bool clicked, int wheelDelta) {
         case Mode::TrophyWall: {
             ui::Rect box = trophyModalRect(kVirtualW, kVirtualH);
             if (!pointInRect(x, y, box)) {
+                saveProfile();
                 setMode(Mode::Explore);
                 return true;
             }
@@ -4230,8 +4426,40 @@ bool LoftScreen::handlePointer(int x, int y, bool clicked, int wheelDelta) {
 
 void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
     if (waitingForAccount_) {
-        canvas.clear(kPanelBg);
-        fonts_.bold.draw(canvas, "Conectando ao Loft...", 76, 80, 30, kTextPrimary);
+        if (waitingSinceMs_ == 0 && nowMs > 0) {
+            waitingSinceMs_ = nowMs;
+        }
+        canvas.clear(ui::rgba(10, 14, 22));
+        canvas.fillCircle(static_cast<float>(kVirtualW) * 0.5f, static_cast<float>(kVirtualH) * 0.5f,
+                          320.0f, ui::rgba(56, 189, 248, 18));
+        const ui::Rect card{(kVirtualW - 760) / 2, (kVirtualH - 300) / 2, 760, 300};
+        canvas.fillRect({card.x + 4, card.y + 8, card.w, card.h}, ui::rgba(4, 8, 16, 175), 18);
+        canvas.fillRect(card, kPanelBg, 18);
+        canvas.strokeRect(card, kBorderMuted, 2, 18);
+        canvas.strokeRect({card.x + 2, card.y + 2, card.w - 4, card.h - 4}, ui::rgba(250, 204, 21, 90), 1, 16);
+
+        const std::string title = "Conectando ao PSBox Loft...";
+        fonts_.bold.draw(canvas, title, card.x + (card.w - fonts_.bold.measure(title, 30)) / 2,
+                         card.y + 52, 30, kTextPrimary);
+
+        std::string subtitle;
+        if (map_.wallet().gamertag.empty()) {
+            subtitle = "Aguardando autenticação Xbox Live...";
+        } else if (waitingSinceMs_ > 0 && nowMs > waitingSinceMs_ && (nowMs - waitingSinceMs_) > 6000) {
+            subtitle = "Servidor na NAS indisponível no momento — tentando reconectar...";
+        } else {
+            subtitle = "Sincronizando sua carteira, móveis e coleção...";
+        }
+        fonts_.regular.drawTruncated(canvas, subtitle,
+                                     card.x + (card.w - std::min(card.w - 64, fonts_.regular.measure(subtitle, 19))) / 2,
+                                     card.y + 124, 19, card.w - 64, kTextSecondary);
+
+        const ui::Rect backBtn{card.x + (card.w - 240) / 2, card.y + card.h - 74, 240, 46};
+        canvas.fillRect(backBtn, ui::rgba(30, 41, 59, 235), 23);
+        canvas.strokeRect(backBtn, kGold, 2, 23);
+        const std::string backLabel = "[O / Esc] Voltar";
+        fonts_.bold.draw(canvas, backLabel, backBtn.x + (backBtn.w - fonts_.bold.measure(backLabel, 17)) / 2,
+                         fonts_.bold.centeredY(backBtn.y, backBtn.h, 17), 17, kGold);
         return;
     }
     if (!toastText_.empty() && (toastUntilMs_ & kToastPendingFlag)) {
@@ -6129,9 +6357,18 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
                              ? unoAnim_.bannerTitle
                              : uno_.statusMessage();
     if (uno_.isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle) {
-        status = (uno_.winner() == 0)
-                     ? "PARABENS! Voce venceu a partida! (+5 Gold) ([X] ou [Triangulo] para Novo Jogo)"
-                     : ("Bot " + std::to_string(uno_.winner()) + " venceu! ([X] ou [Triangulo] para Novo Jogo)");
+        if (uno_.winner() == 0) {
+            if (onlineAccount_) {
+                status = unoVerifiedGold_ > 0
+                             ? ("PARABENS! Voce venceu a partida! (+" + std::to_string(unoVerifiedGold_) +
+                                " Gold) ([X] ou [Triangulo] para Novo Jogo)")
+                             : "PARABENS! Voce venceu a partida! ([X] ou [Triangulo] para Novo Jogo)";
+            } else {
+                status = "PARABENS! Voce venceu a partida! (+5 Gold) ([X] ou [Triangulo] para Novo Jogo)";
+            }
+        } else {
+            status = "Bot " + std::to_string(uno_.winner()) + " venceu! ([X] ou [Triangulo] para Novo Jogo)";
+        }
     }
     const int sw = std::min(box.w - 80, fonts_.semibold.measure(status, 17));
     fonts_.semibold.drawTruncated(canvas, status, box.x + (box.w - sw) / 2, box.y + box.h / 2 + 84,

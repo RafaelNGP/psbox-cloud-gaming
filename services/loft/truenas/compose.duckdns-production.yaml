@@ -7,7 +7,7 @@ services:
     volumes:
       - /mnt/NAS/psbox/database:/data
       - /mnt/NAS/psbox/loft/truenas:/truenas
-    command: ["sh", "-ec", "chown 10001:10001 /data && chmod u+rwx /data && chmod 0755 /truenas/caddy-duckdns /truenas/psbox-loft-replay"]
+    command: ["sh", "-ec", "mkdir -p /data/backups && chown -R 10001:10001 /data && chmod u+rwx /data /data/backups && chmod 0755 /truenas/caddy-duckdns /truenas/psbox-loft-replay"]
 
   api:
     environment:
@@ -43,6 +43,7 @@ services:
     environment:
       PSBOX_DOMAIN: "psboxcloudgaming.duckdns.org"
       DUCKDNS_TOKEN: "COLE_O_TOKEN_DO_DUCKDNS"
+      XDG_CONFIG_HOME: "/data/config"
     ports:
       - "192.168.15.29:8443:443"
     volumes:
@@ -66,7 +67,34 @@ services:
         while True:
             try:
                 with urllib.request.urlopen(url, timeout=15) as r:
-                    print("duckdns:", r.read().decode().strip())
+                    body = r.read(64).decode("utf-8", "replace").strip()
+                    if body != "OK":
+                        print("duckdns unexpected:", body[:32])
+                    else:
+                        print("duckdns: OK")
             except Exception as e:
-                print("duckdns err:", e)
+                print("duckdns err:", type(e).__name__)
             time.sleep(300)
+
+  backup:
+    image: python:3.13-slim
+    user: "10001:10001"
+    restart: unless-stopped
+    network_mode: none
+    depends_on:
+      database-init:
+        condition: service_completed_successfully
+      api:
+        condition: service_started
+    volumes:
+      - /mnt/NAS/psbox/database:/data
+      - /mnt/NAS/psbox/loft/truenas/backup-verify.py:/app/backup-verify.py:ro
+    command:
+      - sh
+      - -c
+      - |
+        while [ ! -s /data/economy.sqlite ]; do sleep 2; done
+        while true; do
+          python3 /app/backup-verify.py /data/economy.sqlite /data/backups --keep 30 || echo "LOFT_BACKUP_ERR"
+          sleep 21600
+        done

@@ -636,6 +636,7 @@ enum class Str {
     TcgBuyPack,
     TcgSupportGold,
     TcgSupportCta,
+    TcgSupportBadge,
     Count
 };
 

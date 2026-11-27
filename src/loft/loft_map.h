@@ -135,6 +135,7 @@ public:
     AdjacentTableSide findAdjacentRoundTableSide(float worldX, float worldY) const;
 
     // Economy & Unlocks
+    void resetUnlocksToDefault();
     bool isOptionUnlocked(const std::string& kindOrCategory, const std::string& id) const;
     void unlockOption(const std::string& kindOrCategory, const std::string& id);
     // Per-color outfit economy: Hoodie ("hoodie") is 100% free in all colors; every other outfit

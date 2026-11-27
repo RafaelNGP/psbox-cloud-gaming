@@ -2,5 +2,7 @@
 #pragma once
 namespace xc::app {
 void pollLoftPresence();
+void pauseLoftPresence();
+void nudgeLoftPresencePoll();
 void stopLoftPresence();
 }

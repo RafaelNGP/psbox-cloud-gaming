@@ -5701,11 +5701,299 @@ void testLoftProportionsCollidersCurtainsRugsAndNeon() {
     std::remove(path.c_str());
 }
 
+void testOnlineLoftHardeningAndMinigames() {
+    const std::string path = "/tmp/psbox_test_online_hardening.json";
+    std::remove(path.c_str());
+
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    ui::ImageCache images([] {});
+    ui::AppUi app(fonts, images);
+    ui::UiCaps desktopCaps = app.caps();
+    desktopCaps.console = false;
+    desktopCaps.openUrl = true;
+    app.setCaps(desktopCaps);
+
+    bool nudgeCalled = false;
+    app.setLoftPresenceNudge([&] { nudgeCalled = true; });
+    app.setProfile("OnlineTester", "", "1200", "xuid-hardening");
+    app.setOnlineLoftSnapshot({});
+    app.openLoft(path);
+    CHECK(nudgeCalled);
+    CHECK(app.screen() == ui::Screen::Loft);
+
+    auto* room = app.loftScreen();
+    CHECK(room != nullptr);
+    CHECK(room->activeToast().empty()); // Welcome toast deferred while waiting for snapshot!
+
+    ui::Canvas canvas(1920, 1080);
+    app.render(canvas, 1000);
+    CHECK(canvasVaried(canvas));
+    app.render(canvas, 8000); // >6000ms NAS unavailable subtitle branch
+    CHECK(canvasVaried(canvas));
+
+    // Clicking [O / Esc] Voltar pill on waiting screen (card={580,390,760,300}, backBtn={840,616,240,46}) exits Loft!
+    app.onMouseDown(960.0f, 639.0f, 1);
+    CHECK(app.screen() == ui::Screen::Home);
+
+    // Re-open Loft and deliver initial online snapshot with usesLeft, closed, trophyShowcase, transactions, unlocks, 0 Gold
+    app.openLoft(path);
+    room = app.loftScreen();
+    json::Value lastSentEdit;
+    int editCalls = 0;
+    int unoCalls = 0;
+
+    auto serverState = *json::parse(R"({
+        "xuid":"xuid-hardening",
+        "revision":5,
+        "gold":0,
+        "stripeTestCheckout":true,
+        "inventory":{"counter":1,"food_pizza":1,"window_city":1,"tv_wall":1},
+        "placements":[
+            {"instance":"cnt","item":"counter","x":17,"y":7,"rot":0,"surface":null},
+            {"instance":"piz","item":"food_pizza","x":18,"y":7,"rot":0,"surface":"cnt","usesLeft":2},
+            {"instance":"win","item":"window_city","x":8,"y":1,"rot":0,"surface":null,"closed":true},
+            {"instance":"tv","item":"tv_wall","x":1,"y":1,"rot":0,"surface":null,"usesLeft":1}
+        ],
+        "style":{"floorPattern":"checker","floorColor":7030576,"wallPattern":"solid","wallColor":2634310,"windowDecor":"curtains","curtainColor":3899638,"roomLightOn":false},
+        "unlocks":["floor:checker"],
+        "trophyShowcase":[
+            {"achievementId":"halo_legend","gameTitle":"Halo Infinite","achievementTitle":"Legend","tier":"gold","artBg":1118481,"artAccent":16436245},
+            {"achievementId":"","gameTitle":"","achievementTitle":"","tier":"","artBg":0,"artAccent":0},
+            {"achievementId":"","gameTitle":"","achievementTitle":"","tier":"","artBg":0,"artAccent":0},
+            {"achievementId":"","gameTitle":"","achievementTitle":"","tier":"","artBg":0,"artAccent":0},
+            {"achievementId":"","gameTitle":"","achievementTitle":"","tier":"","artBg":0,"artAccent":0},
+            {"achievementId":"","gameTitle":"","achievementTitle":"","tier":"","artBg":0,"artAccent":0}
+        ],
+        "transactions":[
+            {"date":"27/11 04:00","description":"Bônus Inicial","delta":1000},
+            {"date":"27/11 04:10","description":"Compra Loja","delta":-1000}
+        ],
+        "collection":{"s01_001":4,"s01_096":30},
+        "decks":[{"slot":0,"name":"Deck Online","cards":{"s01_096":30},"order":["s01_096","s01_096"]}],
+        "activeDeck":0,
+        "packsOpened":3
+    })");
+
+    auto writer = [&](json::Value req) -> json::Value {
+        if (req.has("stripeTestCheckout")) {
+            auto rep = json::Value::object();
+            rep.set("xuid", "xuid-hardening");
+            rep.set("amountMinor", req["amountMinor"].asInt());
+            rep.set("checkoutUrl", "https://checkout.stripe.com/c/pay/cs_test_123");
+            return rep;
+        }
+        if (req.has("uno")) {
+            ++unoCalls;
+            if (req["uno"]["start"].asBool()) {
+                serverState.set("unoMatch", "uno-m1");
+                serverState.set("unoSeed", 7);
+                return serverState;
+            }
+            // Simulate network failure on victory submission -> must NOT loop at 60 Hz!
+            return json::Value{};
+        }
+        ++editCalls;
+        lastSentEdit = req;
+        serverState.set("revision", serverState["revision"].asInt() + 1);
+        if (req.has("placements")) serverState.set("placements", req["placements"]);
+        if (req.has("trophyShowcase")) serverState.set("trophyShowcase", req["trophyShowcase"]);
+        if (req.has("consumed") && req["consumed"].isArray()) {
+            json::Value inv = serverState["inventory"];
+            for (const auto& k : req["consumed"].items()) {
+                const int cur = static_cast<int>(inv[k.str()].asInt());
+                if (cur > 1) inv.set(k.str(), cur - 1);
+                else inv.set(k.str(), 0);
+            }
+            serverState.set("inventory", std::move(inv));
+        }
+        if (req.has("sale")) {
+            serverState.set("saleGold", 10);
+            serverState.set("gold", serverState["gold"].asInt() + 10);
+        }
+        return serverState;
+    };
+
+    app.setOnlineLoftSnapshot(serverState, writer);
+    CHECK(room->activeToast() == "Bem-vindo ao PSBox Loft!");
+    CHECK(room->map().wallet().transactions.size() == 2);
+    CHECK(room->map().wallet().transactions[0].description == "Bônus Inicial");
+    CHECK(room->map().trophyShowcase()[0].achievementId == "halo_legend");
+    CHECK(room->map().isOptionUnlocked("floor", "checker"));
+
+    // Revoking floor:checker in next snapshot must reset unlocks cleanly via resetUnlocksToDefault()
+    serverState.set("unlocks", json::Value::array());
+    serverState.set("revision", 6);
+    app.setOnlineLoftSnapshot(serverState, writer);
+    CHECK(!room->map().isOptionUnlocked("floor", "checker"));
+
+    // Verify placements restored usesLeft and closed
+    const auto* piz = room->map().findPlacedByUid("piz");
+    const auto* win = room->map().findPlacedByUid("win");
+    const auto* tv = room->map().findPlacedByUid("tv");
+    CHECK(piz != nullptr && piz->usesLeft == 2);
+    CHECK(win != nullptr && win->closed);
+    CHECK(tv != nullptr && tv->usesLeft == 1);
+
+    // Partial consumable cannot be picked up into inventory online (neither directly nor via parent surface)
+    room->setMode(loft::LoftScreen::Mode::Inventory);
+    room->avatar().resetPosition(18.5f * loft::kTileSize, 9.2f * loft::kTileSize, loft::Facing::Up);
+    CHECK(!room->pickupNearestInInventoryMode());
+    CHECK(room->activeToast().find("Termine de consumir") != std::string::npos);
+    room->setMode(loft::LoftScreen::Mode::Explore);
+
+    // Eat slice 1 (usesLeft: 2 -> 1): sends usesLeft=1 without "consumed"
+    CHECK(room->interactNearest());
+    CHECK(editCalls == 1);
+    CHECK(!lastSentEdit.has("consumed"));
+    CHECK(room->map().findPlacedByUid("piz") != nullptr);
+    CHECK(room->map().findPlacedByUid("piz")->usesLeft == 1);
+
+    // Clear held food and eat final slice (usesLeft: 1 -> 0): sends "consumed": ["food_pizza"] and removes item!
+    room->avatar().update(100.0f, {}, room->map());
+    room->avatar().tickPassive(100.0f);
+    room->avatar().resetPosition(18.5f * loft::kTileSize, 9.2f * loft::kTileSize, loft::Facing::Up);
+    CHECK(room->interactNearest());
+    CHECK(editCalls == 2);
+    CHECK(lastSentEdit.has("consumed") && lastSentEdit["consumed"].size() == 1);
+    CHECK(lastSentEdit["consumed"][0].str() == "food_pizza");
+    CHECK(room->map().findPlacedByUid("piz") == nullptr);
+    CHECK(room->map().inventoryCount("food_pizza") == 0);
+
+    // Trophy Wall edit sends trophyShowcase to NAS and persists in local profile
+    room->setMode(loft::LoftScreen::Mode::TrophyWall);
+    ui::NavInput tri{};
+    tri.triangle = true; // clear slot 0
+    room->handleInput(tri);
+    CHECK(editCalls == 3);
+    CHECK(lastSentEdit.has("trophyShowcase"));
+    CHECK(lastSentEdit["trophyShowcase"][0]["achievementId"].str().empty());
+    room->setMode(loft::LoftScreen::Mode::Explore);
+
+    // Preserve TCG wins/losses across online snapshots & saveProfile()
+    room->map().tcgProfile().wins = 7;
+    room->map().tcgProfile().losses = 3;
+    CHECK(room->saveProfile());
+    serverState.set("revision", serverState["revision"].asInt() + 1);
+    app.setOnlineLoftSnapshot(serverState, writer);
+    CHECK(room->map().tcgProfile().wins == 7);
+    CHECK(room->map().tcgProfile().losses == 3);
+    loft::LoftMap localReloaded;
+    CHECK(localReloaded.loadFromFile(path));
+    CHECK(localReloaded.tcgProfile().wins == 7);
+    CHECK(localReloaded.tcgProfile().losses == 3);
+
+    // openTcgQuickAlbum wires online callbacks
+    room->openTcgQuickAlbum();
+    CHECK(static_cast<bool>(room->tcgUi().onlineSale));
+    CHECK(static_cast<bool>(room->tcgUi().onlineBooster));
+    CHECK(static_cast<bool>(room->tcgUi().beginVerifiedDuel));
+    CHECK(static_cast<bool>(room->tcgUi().finishVerifiedDuel));
+
+    // Support checkout with 0 Gold is ALLOWED; click-outside closes modal; browser feedback sets TCG notice!
+    room->setMode(loft::LoftScreen::Mode::TcgGame);
+    CHECK(app.activeUsageGold() == 0);
+    if (room->tcgUi().lobbyCarouselSlide() == 0) {
+        ui::NavInput r1{};
+        r1.r1 = true;
+        app.handle(r1);
+    }
+    ui::NavInput up{};
+    up.up = true;
+    app.handle(up);
+    ui::NavInput acc{};
+    acc.accept = true;
+    CHECK(app.handle(acc).action == ui::Action::None);
+    CHECK(room->tcgUi().supportAmountOpen());
+
+    // Click outside panel ({580, 338, 760, 428}) closes supportAmountOpen()
+    app.onMouseDown(100.0f, 100.0f, 1);
+    CHECK(!room->tcgUi().supportAmountOpen());
+
+    // Re-open support modal with 0 Gold and confirm -> emits Action::OpenUrl!
+    app.handle(acc);
+    CHECK(room->tcgUi().supportAmountOpen());
+    const auto checkoutEv = app.handle(acc);
+    CHECK(checkoutEv.action == ui::Action::OpenUrl);
+    CHECK(checkoutEv.url.starts_with("https://checkout.stripe.com/"));
+
+    app.notifyLoftSupportBrowserResult(true);
+    CHECK(room->tcgUi().activeNotice().find("Checkout aberto") != std::string::npos);
+    app.notifyLoftSupportBrowserResult(false);
+    CHECK(room->tcgUi().activeNotice().find("navegador") != std::string::npos);
+
+    // Negative Gold (< 0) blocks checkout confirmation
+    serverState.set("gold", -50);
+    app.setOnlineLoftSnapshot(serverState, writer);
+    app.handle(acc);
+    CHECK(room->tcgUi().supportAmountOpen());
+    CHECK(app.handle(acc).action == ui::Action::None);
+    CHECK(room->tcgUi().supportAmountOpen());
+    ui::NavInput back{};
+    back.back = true;
+    app.handle(back);
+    CHECK(!room->tcgUi().supportAmountOpen());
+
+    // Background Stripe top-up (+500 Gold) triggers celebratory toast & TCG notice!
+    serverState.set("gold", 450); // -50 -> +450 = +500 Gold
+    app.setOnlineLoftSnapshot(serverState, writer);
+    CHECK(room->activeToast().find("+500 Gold creditados") != std::string::npos);
+    CHECK(room->tcgUi().activeNotice().find("+500 Gold creditados") != std::string::npos);
+    room->setMode(loft::LoftScreen::Mode::Explore);
+
+    // UNO online victory submission failure NEVER loops at 60 Hz!
+    room->setMode(loft::LoftScreen::Mode::UnoGame);
+    CHECK(unoCalls == 1); // start=true
+    int guard = 0;
+    while (!room->uno().isGameOver() && guard < 500) {
+        ++guard;
+        if (room->uno().currentPlayer() == 0) {
+            const auto& h = room->uno().getHand(0);
+            int p = -1;
+            for (int i = 0; i < static_cast<int>(h.size()); ++i) {
+                if (room->uno().canPlayCard(0, i)) { p = i; break; }
+            }
+            if (p >= 0) room->uno().playCard(0, p, loft::cards::CardColor::Red);
+            else room->uno().drawCard(0);
+        } else {
+            room->uno().updateBots();
+        }
+    }
+    for (int tick = 0; tick < 60; ++tick) {
+        room->update(10000 + static_cast<uint64_t>(tick * 16));
+    }
+    CHECK(unoCalls == 2); // Exactly 1 submission attempt, zero 60 Hz retry storm!
+
+    // Kart 144 Hz / 240 Hz fixed-timestep RLE keeps replay compact
+    {
+        loft::kart::KartUi kartUi;
+        kartUi.beginVerifiedCup = [](loft::kart::KartDifficulty) -> uint32_t { return 12345u; };
+        kartUi.openMainMenu({}, "Racer", 12345u);
+        kartUi.startChampionship();
+        ui::NavInput skip{};
+        skip.accept = true;
+        kartUi.handleInput(skip); // skip intro -> recordReplay(-1)
+        ui::NavInput drive{};
+        drive.acceptHeld = true;
+        // Simulate 10 seconds at 240 Hz (2,400 render frames with jittered dt ~4.1ms..4.2ms)
+        for (int f = 0; f < 2400; ++f) {
+            kartUi.handleInput(drive);
+            kartUi.update((f % 2 == 0) ? 0.0041f : 0.0042f);
+        }
+        // All ~600 fixed 60 Hz physics steps share identical (16667, 0, 1) -> merged into just 2 runs (-1 and 16667)!
+        CHECK(kartUi.replayRunCount() <= 4);
+        CHECK(!kartUi.serializedReplay().empty());
+    }
+
+    std::remove(path.c_str());
+}
+
 } // namespace
 
 void runLoftTests() {
     testLoftSouthEntrance();
     testOnlineLoftProjection();
+    testOnlineLoftHardeningAndMinigames();
     testLoftMapCore();
     testLoftEconomyAndPersistence();
     testLoftPerColorOutfitEconomy();
