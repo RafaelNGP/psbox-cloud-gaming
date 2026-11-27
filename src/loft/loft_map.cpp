@@ -704,13 +704,20 @@ WorldColliderShape computeItemWorldCollider(const PlacedItem& item, const LoftMa
     const float footCx = (static_cast<float>(item.tx) + static_cast<float>(iw) * 0.5f) * tw;
     const float footBotY = static_cast<float>(item.ty + ih) * th;
 
-    // 1. Round tables & TCG table (3x2): snug floor projection ellipse leaving all 4 corners open!
-    if (isRoundTableId(id) || id == "table_tcg") {
-        const float cx = footCx;
-        const float cy = (static_cast<float>(item.ty) + static_cast<float>(ih) * 0.53f) * th;
-        const float rx = static_cast<float>(iw) * tw * 0.425f; // ~40.8 world px on 96px table
-        const float ry = static_cast<float>(ih) * th * 0.390f; // ~25.0 world px on 64px depth
-        return {true, true, cx, cy, rx, ry};
+    // 1a. Rectangular PSBox TCG 3x2 table (96x64 world px solid rectangular tabletop & legs, full chibi shoulder clearance)
+    if (id == "table_tcg") {
+        const float halfW = static_cast<float>(iw) * tw * 0.500f; // 48.0 world px (+ 13.5 avatar halfW = 61.5 px side stop)
+        const float topY = static_cast<float>(item.ty) * th + 2.0f;
+        const float botY = footBotY - 2.0f;
+        return {true, false, footCx - halfW, topY, footCx + halfW, botY};
+    }
+
+    // 1b. Round tables (3x2): full 2.5D AABB preventing corner/side torso slicing behind the 96px tabletop
+    if (isRoundTableId(id)) {
+        const float halfW = 50.0f; // + 13.5 avatar halfW = 63.5 px side stop (zero tabletop overlap & keeps 8.5 tile corridor open)
+        const float topY = static_cast<float>(item.ty) * th - 1.5f;
+        const float botY = footBotY - 2.0f;
+        return {true, false, footCx - halfW, topY, footCx + halfW, botY};
     }
 
     // 2. Single-tile stools & chairs: compact 18x14 world px ellipse centered at actual tucked visual position!
@@ -739,18 +746,18 @@ WorldColliderShape computeItemWorldCollider(const PlacedItem& item, const LoftMa
         return {true, true, footCx, potCy, 0.28f * tw, 0.22f * th}; // ~18x14 world px
     }
 
-    // 5. Sofas (horizontal 5x2 and vertical 2x5): snug AABB matching 0.785x rescaled base!
+    // 5. Sofas (horizontal 5x2 and vertical 2x5): AABB including full chibi shoulder clearance on armrests
     if (isSofaId(id)) {
         const int normRot = normalizeRot(item.rot);
         if (normRot % 2 == 0) {
-            const float halfW = static_cast<float>(iw) * tw * 0.385f; // ~61.6 -> 123 world px wide
+            const float halfW = static_cast<float>(iw) * tw * 0.422f; // 67.5 world px (+ 13.5 = 81.0 > 62.8 + 18)
             const float botY = footBotY - 0.06f * th;
-            const float topY = botY - 1.15f * th; // ~37 world px deep
+            const float topY = botY - 1.30f * th;
             return {true, false, footCx - halfW, topY, footCx + halfW, botY - 1.5f};
         } else {
-            const float halfW = static_cast<float>(iw) * tw * 0.375f; // ~24 -> 48 world px wide
+            const float halfW = static_cast<float>(iw) * tw * 0.469f; // 30.0 world px (+ 13.5 = 43.5 > 25.1 + 18)
             const float botY = footBotY - 0.18f * th;
-            const float topY = static_cast<float>(item.ty) * th + 1.38f * th; // leaves top row walkable!
+            const float topY = static_cast<float>(item.ty) * th + 1.28f * th; // leaves top row walkable!
             return {true, false, footCx - halfW, topY, footCx + halfW, botY - 1.5f};
         }
     }
@@ -759,49 +766,54 @@ WorldColliderShape computeItemWorldCollider(const PlacedItem& item, const LoftMa
     if (id == "tv_rack" || id == "tv_console") {
         const float snug = (item.ty > 0 && item.ty <= 2) ? 0.48f : 0.18f;
         const float botY = footBotY - snug * th;
-        const float halfW = 1.90f * tw; // ~121.6 world px total width
-        return {true, false, footCx - halfW, botY - 0.88f * th, footCx + halfW, botY - 1.5f};
+        const float topY = (item.ty <= 2) ? (2.55f * th) : (botY - 1.08f * th);
+        const float halfW = 2.08f * tw; // 66.5 world px (+ 13.5 = 80.0 > 62.0 + 18)
+        return {true, false, footCx - halfW, topY, footCx + halfW, botY - 1.5f};
     }
 
     // 7. Counter (4x2 or 2x4, rescaled ~0.84x)
     if (id == "counter") {
         const int normRot = normalizeRot(item.rot);
         if (normRot % 2 == 0) {
-            const float halfW = static_cast<float>(iw) * tw * 0.41f; // ~105 world px
+            const float halfW = static_cast<float>(iw) * tw * 0.457f; // 58.5 world px (+ 13.5 = 72.0 > 53.8 + 18)
             const float botY = footBotY - 0.14f * th;
-            return {true, false, footCx - halfW, botY - 0.98f * th, footCx + halfW, botY - 1.5f};
+            return {true, false, footCx - halfW, botY - 1.16f * th, footCx + halfW, botY - 1.5f};
         } else {
-            const float halfW = static_cast<float>(iw) * tw * 0.39f; // ~50 world px
+            const float halfW = static_cast<float>(iw) * tw * 0.484f; // 31.0 world px (+ 13.5 = 44.5 > 26.3 + 18)
             const float botY = footBotY - 0.12f * th;
-            const float topY = static_cast<float>(item.ty) * th + 0.55f * th;
+            const float topY = static_cast<float>(item.ty) * th + 0.42f * th;
             return {true, false, footCx - halfW, topY, footCx + halfW, botY - 1.5f};
         }
     }
 
-    // 8. Fridges, Arcade Kart & Bookshelf (Tall wall-snug cabinets)
+    // 8. Fridges, Arcade Kart & Bookshelf (Tall wall-snug cabinets with side shoulder clearance)
     if (id == "fridge") {
         const float snug = (item.ty > 0 && item.ty <= 2) ? 0.45f : 0.16f;
         const float botY = footBotY - snug * th;
-        const float halfW = 0.86f * tw; // ~55 world px total width
-        return {true, false, footCx - halfW, botY - 0.86f * th, footCx + halfW, botY - 1.5f};
+        const float topY = (item.ty <= 2) ? (2.55f * th) : (botY - 1.12f * th);
+        const float halfW = 1.05f * tw; // 33.6 world px (+ 13.5 = 47.1 > 29.0 + 18)
+        return {true, false, footCx - halfW, topY, footCx + halfW, botY - 1.5f};
     }
     if (id == "fridge_slim") {
         const float snug = (item.ty > 0 && item.ty <= 2) ? 0.45f : 0.16f;
         const float botY = footBotY - snug * th;
-        const float halfW = 0.49f * tw; // ~31.4 world px total width
-        return {true, false, footCx - halfW, botY - 0.82f * th, footCx + halfW, botY - 1.5f};
+        const float topY = (item.ty <= 2) ? (2.55f * th) : (botY - 1.06f * th);
+        const float halfW = 0.69f * tw; // 22.1 world px (+ 13.5 = 35.6 > 17.6 + 18)
+        return {true, false, footCx - halfW, topY, footCx + halfW, botY - 1.5f};
     }
     if (id == "arcade_kart") {
         const float snug = (item.ty > 0 && item.ty <= 2) ? 0.36f : 0.12f;
         const float botY = footBotY - snug * th;
-        const float halfW = 0.72f * tw; // ~46 world px total width
-        return {true, false, footCx - halfW, botY - 0.92f * th, footCx + halfW, botY - 1.5f};
+        const float topY = (item.ty <= 2) ? (2.55f * th) : (botY - 1.12f * th);
+        const float halfW = 0.91f * tw; // 29.1 world px (+ 13.5 = 42.6 > 24.2 + 18)
+        return {true, false, footCx - halfW, topY, footCx + halfW, botY - 1.5f};
     }
     if (id == "bookshelf") {
         const float snug = (item.ty > 0 && item.ty <= 2) ? 0.42f : 0.16f;
         const float botY = footBotY - snug * th;
-        const float halfW = 0.82f * tw; // ~52.5 world px total width
-        return {true, false, footCx - halfW, botY - 0.86f * th, footCx + halfW, botY - 1.5f};
+        const float topY = (item.ty <= 2) ? (2.55f * th) : (botY - 1.10f * th);
+        const float halfW = 1.00f * tw; // 32.0 world px (+ 13.5 = 45.5 > 27.5 + 18)
+        return {true, false, footCx - halfW, topY, footCx + halfW, botY - 1.5f};
     }
 
     // Fallback compact AABB (e.g. floor mini_console)
@@ -1257,15 +1269,16 @@ bool LoftMap::isWorldFootWalkable(float worldX, float worldY) const {
         return true;
     }
 
-    // Compact 15x9 world-px foot hitbox centered at avatar's feet (worldX, worldY)
-    constexpr float kFootHalfW = 7.5f;
-    constexpr float kFootHalfH = 4.5f;
+    // 27x11 world-px body/foot hitbox (keeps 1-tile 32px corridors walkable while preventing side body clipping!)
+    constexpr float kFootHalfW = 13.5f;
+    constexpr float kFootHalfH = 5.5f;
+    constexpr float kWallHalfW = 18.5f;
     const float tw = static_cast<float>(tileWidth_);
     const float th = static_cast<float>(tileHeight_);
 
-    // 1. Exact interior architectural wall boundaries
-    if (worldX - kFootHalfW < 1.0f * tw) return false;
-    if (worldX + kFootHalfW > static_cast<float>(width_ - 1) * tw) return false;
+    // 1. Exact interior architectural wall boundaries (full chibi shoulder/head clearance on side walls)
+    if (worldX - kWallHalfW < 1.0f * tw) return false;
+    if (worldX + kWallHalfW > static_cast<float>(width_ - 1) * tw) return false;
     if (worldY - kFootHalfH < 2.66f * th) return false;
 
     const bool inDoorwayX = (width_ >= 15) &&
@@ -1481,8 +1494,8 @@ PlacementResult LoftMap::canPlaceItem(const std::string& catalogId, int tx, int 
         cand.rot = rot;
         const WorldColliderShape col = computeItemWorldCollider(cand, *this);
         if (col.active) {
-            constexpr float kFootHalfW = 7.5f;
-            constexpr float kFootHalfH = 4.5f;
+            constexpr float kFootHalfW = 13.5f;
+            constexpr float kFootHalfH = 5.5f;
             if (col.isEllipse) {
                 const float rx = std::max(1.0f, col.c + kFootHalfW);
                 const float ry = std::max(1.0f, col.d + kFootHalfH);

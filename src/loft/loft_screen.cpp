@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "ui/brand.h"
 #include "ui/input_mode.h"
 #include "ui/pad_glyphs.h"
 
@@ -4614,12 +4615,9 @@ void LoftScreen::renderTopBar(ui::Canvas& canvas) {
     canvas.fillRect({0, 0, cw, kTopBarH}, ui::rgba(10, 15, 25, 212));
     canvas.fillRect({0, kTopBarH - 1, cw, 1}, ui::rgba(255, 255, 255, 28));
 
-    // Left: PSBox Loft brand & player tag
+    // Left: Official PSBox brand mark & player tag
     int x = 32;
-    ui::Rect emblem{x, 22, 32, 32};
-    canvas.fillRect(emblem, ui::rgba(16, 185, 129, 44), 8);
-    canvas.strokeRect(emblem, kEmerald, 2, 8);
-    fonts_.bold.draw(canvas, "L", emblem.x + 10, fonts_.bold.centeredY(emblem.y, emblem.h, 18), 18, kEmerald);
+    ui::drawBrandMark(canvas, static_cast<float>(x) + 16.0f, static_cast<float>(kTopBarH) * 0.5f, 16.0f);
 
     x += 44;
     const std::string title = "PSBox Loft";
@@ -4699,10 +4697,6 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
         } else if (!map_.wallet().p2pRoomCode.empty()) {
             statusText = "Sala P2P ativa: " + map_.wallet().p2pRoomCode;
             dotColor = kEmerald;
-        } else {
-            statusText = std::string(map_.wallet().roomLightOn ? "Luz Geral Acesa" : "Luz Real Dinamica") +
-                         " • " + std::to_string(map_.placedItems().size()) + " itens no Loft";
-            dotColor = map_.wallet().roomLightOn ? kGold : kAccentBlue;
         }
     } else if (mode_ == Mode::Design) {
         statusText = "Design do Loft • Previa ao vivo";
@@ -4743,17 +4737,19 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
         dotColor = kAccentBlue;
     }
 
-    const int statusPx = 16;
-    const int maxStatusW = std::max(240, cw / 2 - 80);
-    const int rawStatusW = fonts_.semibold.measure(statusText, statusPx) + 48;
-    const int pillW = std::min(maxStatusW, rawStatusW);
-    ui::Rect statusPill{32, cy - 18, pillW, 36};
-    canvas.fillRect(statusPill, ui::rgba(255, 255, 255, 18), 18);
-    canvas.strokeRect(statusPill, ui::rgba(255, 255, 255, 42), 1, 18);
-    canvas.fillCircle(static_cast<float>(statusPill.x + 17), static_cast<float>(cy), 5.0f, dotColor);
-    fonts_.semibold.drawTruncated(canvas, statusText, statusPill.x + 30,
-                                  fonts_.semibold.centeredY(statusPill.y, statusPill.h, statusPx),
-                                  statusPx, pillW - 42, kTextPrimary);
+    if (!statusText.empty()) {
+        const int statusPx = 16;
+        const int maxStatusW = std::max(240, cw / 2 - 80);
+        const int rawStatusW = fonts_.semibold.measure(statusText, statusPx) + 48;
+        const int pillW = std::min(maxStatusW, rawStatusW);
+        ui::Rect statusPill{32, cy - 18, pillW, 36};
+        canvas.fillRect(statusPill, ui::rgba(255, 255, 255, 18), 18);
+        canvas.strokeRect(statusPill, ui::rgba(255, 255, 255, 42), 1, 18);
+        canvas.fillCircle(static_cast<float>(statusPill.x + 17), static_cast<float>(cy), 5.0f, dotColor);
+        fonts_.semibold.drawTruncated(canvas, statusText, statusPill.x + 30,
+                                      fonts_.semibold.centeredY(statusPill.y, statusPill.h, statusPx),
+                                      statusPx, pillW - 42, kTextPrimary);
+    }
 
     // Bottom-right: Contextual button legends
     std::vector<HudHint> hints;

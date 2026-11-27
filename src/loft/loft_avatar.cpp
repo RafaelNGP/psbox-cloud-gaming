@@ -140,6 +140,31 @@ void LoftAvatar::update(float dtSeconds, const ui::NavInput& input, const LoftMa
     const float stepX = moveX / static_cast<float>(steps);
     const float stepY = moveY / static_cast<float>(steps);
 
+    // Gently push out if avatar spawned or loaded slightly inside a side-wall or tightened furniture collider
+    const float tw = static_cast<float>(map.tileWidth() > 0 ? map.tileWidth() : kTileSize);
+    if (map.width() > 2) {
+        x_ = std::clamp(x_, 1.0f * tw + 18.5f, static_cast<float>(map.width() - 1) * tw - 18.5f);
+    }
+    if (!map.isWorldFootWalkable(x_, y_)) {
+        bool nudged = false;
+        for (int rad = 2; rad <= 36 && !nudged; rad += 2) {
+            const float r = static_cast<float>(rad);
+            const std::pair<float, float> dirs[] = {
+                {0.0f, r}, {-r, 0.0f}, {r, 0.0f}, {0.0f, -r},
+                {-r * 0.707f, r * 0.707f}, {r * 0.707f, r * 0.707f},
+                {-r * 0.707f, -r * 0.707f}, {r * 0.707f, -r * 0.707f}
+            };
+            for (const auto& [dx, dy] : dirs) {
+                if (map.isWorldFootWalkable(x_ + dx, y_ + dy)) {
+                    x_ += dx;
+                    y_ += dy;
+                    nudged = true;
+                    break;
+                }
+            }
+        }
+    }
+
     for (int i = 0; i < steps; ++i) {
         if (stepX != 0.0f) {
             const float nx = x_ + stepX;
@@ -258,7 +283,7 @@ void LoftAvatar::triggerEmote(const std::string& emoteId, float durationSec) {
 }
 
 std::pair<float, float> LoftAvatar::interactionProbePoint() const {
-    constexpr float kProbeDist = 24.0f;
+    constexpr float kProbeDist = 30.0f;
     switch (facing_) {
         case Facing::Up:    return {x_, y_ - kProbeDist};
         case Facing::Right: return {x_ + kProbeDist, y_};

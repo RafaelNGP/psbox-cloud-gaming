@@ -1073,11 +1073,10 @@ void applyDynamicLighting(ui::Canvas& canvas,
     const size_t needed = static_cast<size_t>(gw) * static_cast<size_t>(gh);
     if (s_grid.size() < needed) s_grid.resize(needed);
 
-    // Deep dark-room ambient (~13% visibility: "quase um breu" where no light reaches)
-    // so lamps, TVs, trophy wall, arcade, fridge, and neon tables truly illuminate the Loft!
-    constexpr uint16_t kBaseAmbR = 32;
-    constexpr uint16_t kBaseAmbG = 34;
-    constexpr uint16_t kBaseAmbB = 44;
+    // Balanced nocturnal ambient (~20% base visibility) so unlit areas stay atmospheric yet readable (zero pitch-black holes)
+    constexpr uint16_t kBaseAmbR = 48;
+    constexpr uint16_t kBaseAmbG = 53;
+    constexpr uint16_t kBaseAmbB = 70;
     if (subtleVignette) {
         const float halfW = static_cast<float>(rw) * 0.5f;
         const float halfH = static_cast<float>(rh) * 0.5f;
@@ -1089,7 +1088,7 @@ void applyDynamicLighting(ui::Canvas& canvas,
             LightNode* row = &s_grid[static_cast<size_t>(gy) * gw];
             for (int gx = 0; gx < gw; ++gx) {
                 const float dx = static_cast<float>(gx * kStep) - halfW;
-                const float vig = std::clamp(1.0f - 0.24f * (dx * dx * invW2 + vy), 0.62f, 1.0f);
+                const float vig = std::clamp(1.0f - 0.16f * (dx * dx * invW2 + vy), 0.78f, 1.0f);
                 row[gx] = {static_cast<uint16_t>(kBaseAmbR * vig),
                            static_cast<uint16_t>(kBaseAmbG * vig),
                            static_cast<uint16_t>(kBaseAmbB * vig),
@@ -1101,6 +1100,12 @@ void applyDynamicLighting(ui::Canvas& canvas,
             s_grid[i] = {kBaseAmbR, kBaseAmbG, kBaseAmbB, 0, 0, 0};
         }
     }
+
+    auto softAccum = [](uint16_t cur, int delta, int cap) -> uint16_t {
+        if (delta <= 0 || cur >= cap) return cur;
+        const int next = static_cast<int>(cur) + ((cap - static_cast<int>(cur)) * std::min(delta, cap)) / cap;
+        return static_cast<uint16_t>(std::min(cap, next));
+    };
 
     for (const LightSource& ls : lights) {
         if (ls.radius <= 1.0f || ls.intensity <= 0.01f) continue;
@@ -1118,21 +1123,22 @@ void applyDynamicLighting(ui::Canvas& canvas,
         const float maxC = std::max({nr, ng, nb});
         const float minC = std::min({nr, ng, nb});
         const float sat = (maxC > 0.01f) ? ((maxC - minC) / maxC) : 0.0f;
-        // High-chroma RGB lights (lamp_neon, neon_sign, table_neon, arcade) shed white washout
-        // and project rich colored bounce via non-saturating Screen blend (never blowing out wood grain or avatars!)
-        const float chroma = std::clamp((sat - 0.52f) / 0.34f, 0.0f, 1.0f);
-        const float whiteBase = 0.55f * (1.0f - chroma) + 0.08f * chroma;
-        const float colorMul = 0.45f * (1.0f - chroma) + 0.96f * chroma;
-        const float boost = 248.0f * std::min(1.18f, 0.42f + ls.intensity * 0.72f);
+        // Soft-knee chromatic lighting: preserves warm/RGB hue on pure white walls (zero #FFFFFF blowout) AND crisp contrast on wood!
+        const float chroma = std::clamp((sat - 0.20f) / 0.52f, 0.0f, 1.0f);
+        const float whiteBase = 0.14f * (1.0f - chroma) + 0.03f * chroma;
+        const float colorMul = 0.86f * (1.0f - chroma) + 0.97f * chroma;
+        const float boost = 224.0f * std::min(1.12f, 0.48f + ls.intensity * 0.62f);
 
         const float tR = (whiteBase + colorMul * nr) * boost;
         const float tG = (whiteBase + colorMul * ng) * boost;
         const float tB = (whiteBase + colorMul * nb) * boost;
 
-        const float addPower = (38.0f * (1.0f - chroma) + 92.0f * chroma) * std::min(1.25f, ls.intensity);
-        const float gR = nr * addPower;
-        const float gG = ng * addPower;
-        const float gB = nb * addPower;
+        // Purely chromatic bounce (subtracts neutral grey floor) so overlapping lights NEVER create milky wash over dark surfaces!
+        const float addPower = (36.0f * (1.0f - chroma) + 96.0f * chroma) * std::min(1.18f, 0.35f + ls.intensity * 0.82f);
+        const float chromFloor = minC * 0.65f;
+        const float gR = std::max(0.0f, nr - chromFloor) * addPower;
+        const float gG = std::max(0.0f, ng - chromFloor) * addPower;
+        const float gB = std::max(0.0f, nb - chromFloor) * addPower;
 
         for (int gy = gy0; gy <= gy1; ++gy) {
             const float py = static_cast<float>(ry0 + gy * kStep) - ls.y;
@@ -1143,20 +1149,28 @@ void applyDynamicLighting(ui::Canvas& canvas,
                 const float nd2 = (px * px + py2) * invRad2;
                 if (nd2 >= 1.0f) continue;
                 const float oneMinus = 1.0f - nd2;
-                const float falloff = oneMinus * oneMinus;
+                const float falloff = oneMinus * (0.38f + 0.62f * oneMinus);
 
                 LightNode& n = row[gx];
-                n.mulR = static_cast<uint16_t>(std::min<int>(268, n.mulR + static_cast<int>(tR * falloff)));
-                n.mulG = static_cast<uint16_t>(std::min<int>(268, n.mulG + static_cast<int>(tG * falloff)));
-                n.mulB = static_cast<uint16_t>(std::min<int>(268, n.mulB + static_cast<int>(tB * falloff)));
+                n.mulR = softAccum(n.mulR, static_cast<int>(tR * falloff), 226);
+                n.mulG = softAccum(n.mulG, static_cast<int>(tG * falloff), 226);
+                n.mulB = softAccum(n.mulB, static_cast<int>(tB * falloff), 226);
 
-                const float tintFalloff = (1.0f - chroma) * (falloff * falloff) +
-                                          chroma * (falloff * (0.62f + 0.38f * oneMinus));
-                n.addR = static_cast<uint16_t>(std::min<int>(124, n.addR + static_cast<int>(gR * tintFalloff)));
-                n.addG = static_cast<uint16_t>(std::min<int>(124, n.addG + static_cast<int>(gG * tintFalloff)));
-                n.addB = static_cast<uint16_t>(std::min<int>(124, n.addB + static_cast<int>(gB * tintFalloff)));
+                const float tintFalloff = falloff * (0.50f + 0.50f * oneMinus);
+                n.addR = softAccum(n.addR, static_cast<int>(gR * tintFalloff), 108);
+                n.addG = softAccum(n.addG, static_cast<int>(gG * tintFalloff), 108);
+                n.addB = softAccum(n.addB, static_cast<int>(gB * tintFalloff), 108);
             }
         }
+    }
+
+    // Cancel any residual neutral grey accumulation where warm + cool lights overlap (zero milky fog!)
+    for (size_t i = 0; i < needed; ++i) {
+        LightNode& n = s_grid[i];
+        const uint16_t grey = (std::min({n.addR, n.addG, n.addB}) * 3u) >> 2;
+        n.addR -= grey;
+        n.addG -= grey;
+        n.addB -= grey;
     }
 
     // Scanline-ordered pixel shading over contiguous memory (8x8 grid with non-clipping Screen tint bounce)
@@ -1200,7 +1214,7 @@ void applyDynamicLighting(ui::Canvas& canvas,
                 const uint32_t sr = c & 0xFFu;
                 const uint32_t sg = (c >> 8) & 0xFFu;
                 const uint32_t sb = (c >> 16) & 0xFFu;
-                const uint32_t inkGuard = std::min(256u, 56u + ((sr + sg + sb) * 3u >> 1));
+                const uint32_t inkGuard = std::min(256u, 16u + sr + sg + sb);
                 const uint32_t litR = std::min(255u, (sr * mR) >> 8);
                 const uint32_t litG = std::min(255u, (sg * mG) >> 8);
                 const uint32_t litB = std::min(255u, (sb * mB) >> 8);
@@ -3878,11 +3892,11 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
                 if (it.usesLeft > 0) {
                     const auto dims = rotatedItemDims(it.catalogId, it.rot);
                     const float wx = (static_cast<float>(it.tx) + dims.first * 0.5f) * kTileSize;
-                    const float wy = (static_cast<float>(it.ty) - 0.5f) * kTileSize;
-                    const float rad = std::max(static_cast<float>(tilePx) * 2.8f, 145.0f * effZoom * 1.35f);
+                    const float wy = (static_cast<float>(it.ty) - 0.3f) * kTileSize;
+                    const float rad = std::max(static_cast<float>(tilePx) * 3.8f, 155.0f * effZoom * 2.05f);
                     const float lx = static_cast<float>(worldToScreenX(wx));
                     const float ly = static_cast<float>(worldToScreenY(wy));
-                    lights.push_back({lx, ly, rad, 56, 189, 248, 175.0f / 255.0f});
+                    lights.push_back({lx, ly, rad, 56, 189, 248, 185.0f / 255.0f});
                     shadowLights.push_back({lx, ly, rad * 1.15f, 0.72f});
                 }
                 continue;
@@ -3892,8 +3906,8 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
             const auto dims = rotatedItemDims(it.catalogId, it.rot);
             const float wx = (static_cast<float>(it.tx) + dims.first * 0.5f) * kTileSize;
             float wy = (static_cast<float>(it.ty) + dims.second * 0.5f) * kTileSize;
-            float rad = std::max(static_cast<float>(tilePx) * 2.4f,
-                                 static_cast<float>(spec->light.radiusPx) * effZoom * 1.45f);
+            float rad = std::max(static_cast<float>(tilePx) * 3.6f,
+                                 static_cast<float>(spec->light.radiusPx) * effZoom * 1.95f);
             float intens = static_cast<float>(ui::alphaOf(spec->light.tint)) / 255.0f;
             uint8_t lr = rOf(spec->light.tint);
             uint8_t lg = gOf(spec->light.tint);
@@ -3909,12 +3923,12 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
                                    : ((!it.onSurface && it.ty == 3) ? (3.76f * kTileSize)
                                                                     : (static_cast<float>(it.ty + 1) * kTileSize));
                 const float lx = static_cast<float>(worldToScreenX(wx));
-                const float lyLow = static_cast<float>(worldToScreenY(baseWy - 14.0f));
-                const float lyHigh = static_cast<float>(worldToScreenY(baseWy - 56.0f));
-                const float radFloor = static_cast<float>(spec->light.radiusPx) * effZoom * 1.45f;
-                const float radWall = static_cast<float>(spec->light.radiusPx) * effZoom * 1.32f;
-                lights.push_back({lx, lyLow, radFloor, lr, lg, lb, 0.92f});
-                lights.push_back({lx, lyHigh, radWall, lr, lg, lb, 0.88f});
+                const float lyLow = static_cast<float>(worldToScreenY(baseWy - 10.0f));
+                const float lyHigh = static_cast<float>(worldToScreenY(baseWy - 48.0f));
+                const float radFloor = static_cast<float>(spec->light.radiusPx) * effZoom * 1.95f;
+                const float radWall = static_cast<float>(spec->light.radiusPx) * effZoom * 1.75f;
+                lights.push_back({lx, lyLow, radFloor, lr, lg, lb, 0.96f});
+                lights.push_back({lx, lyHigh, radWall, lr, lg, lb, 0.90f});
                 shadowLights.push_back({lx, static_cast<float>(worldToScreenY(baseWy - 26.0f)), radFloor * 1.15f, 1.15f});
                 continue;
             }
@@ -3922,9 +3936,11 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
                 const float baseWy = (!it.onSurface && it.ty == 2) ? (2.82f * kTileSize)
                                    : ((!it.onSurface && it.ty == 3) ? (3.76f * kTileSize)
                                                                     : (static_cast<float>(it.ty + 1) * kTileSize));
-                wy = baseWy - (it.onSurface ? 42.0f : 56.0f); // Emit from glowing yellow lampshade!
+                wy = baseWy - (it.onSurface ? 36.0f : 44.0f);
+            } else if (it.catalogId == "trophy_wall") {
+                wy = (static_cast<float>(it.ty) - 0.30f) * kTileSize;
             } else if (isWindowId(it.catalogId)) {
-                wy = static_cast<float>(it.ty) * kTileSize;
+                wy = (static_cast<float>(it.ty) - 0.45f) * kTileSize;
                 if (it.closed && (activeStyle.windowDecor == "curtains" || activeStyle.windowDecor == "blinds")) {
                     intens *= 0.22f;
                     rad *= 0.65f;
@@ -3942,8 +3958,8 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
         if (!hasRightWallWindow) {
             const float lx = static_cast<float>(worldToScreenX(19.9f * kTileSize));
             const float ly = static_cast<float>(worldToScreenY(-1.05f * kTileSize));
-            const float rad = std::max(static_cast<float>(tilePx) * 2.2f, 105.0f * effZoom);
-            lights.push_back({lx, ly, rad, 56, 189, 248, 130.0f / 255.0f});
+            const float rad = std::max(static_cast<float>(tilePx) * 3.0f, 135.0f * effZoom * 1.65f);
+            lights.push_back({lx, ly, rad, 56, 189, 248, 145.0f / 255.0f});
             shadowLights.push_back({lx, ly, rad, 0.50f});
         }
     }
@@ -4001,6 +4017,19 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
     }
     g_shadowDynamicMode = false;
     g_shadowLights = nullptr;
+
+    // Real Dynamic Lighting strictly inside the interior wall & floor bounds BEFORE drawing the cutaway front wall cap!
+    if (!map.wallet().roomLightOn) {
+        const ui::Rect roomLightClip{innerX0, wallTopY, innerW, std::max(1, by - wallTopY)};
+        applyDynamicLighting(canvas, roomLightClip, lights, true);
+        if (map.height() > 1 && map.width() >= 15) {
+            const int doorX = tileScreenX(11.0f);
+            const int doorX1 = tileScreenX(14.0f);
+            const int doorW = std::max(1, doorX1 - doorX);
+            const ui::Rect doorLightClip{doorX, by, doorW, std::max(1, botWallH + outerPad)};
+            applyDynamicLighting(canvas, doorLightClip, lights, false);
+        }
+    }
 
     // Foreground cutaway front wall cap (ty == height-1, excluding central doorway tx=11..13)
     // Occludes the lower edge of any furniture tucked into the hidden bottom wall row for true 2.5D RPG layering
@@ -4060,12 +4089,6 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
         canvas.fillRect({gx, gy, gw, gh}, tintFill, 4);
         canvas.strokeRect({gx, gy, gw, gh}, tintBorder, std::max(2, tilePx / 16), 4);
         drawPlacedFurniture(canvas, &fonts, ghostItem, map, activeStyle, gx, gy, tilePx, nowSeconds, 165);
-    }
-
-    // Deep Real Dynamic Lighting restricted cleanly inside the architectural Loft walls (zero outer-border light bleed!)
-    if (!map.wallet().roomLightOn) {
-        const ui::Rect lightClip{innerX0, wallTopY, innerW, std::max(1, (by + botWallH + outerPad) - wallTopY)};
-        applyDynamicLighting(canvas, lightClip, lights, true);
     }
 
     // Floating concept-art interaction prompt balloon above nearby interactive furniture / avatar

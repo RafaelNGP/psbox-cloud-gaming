@@ -329,8 +329,8 @@ void testLoftAvatarMechanics() {
     CHECK(av.x() > startX + 10.0f);                 // slid along X!
     CHECK(av.y() >= 2.66f * loft::kTileSize + 4.5f - 0.01f); // stayed out of top wall
 
-    // Sliding collision against left wall (tx == 0 is solid, compact foot halfW = 7.5 -> min foot X is 1*32 + 7.5 = 39.5)
-    av.resetPosition(1.0f * loft::kTileSize + 12.0f, 5.5f * loft::kTileSize, loft::Facing::Left);
+    // Sliding collision against left wall (tx == 0 is solid, shoulder/hair wall margin = 18.5 -> min X is 1*32 + 18.5 = 50.5)
+    av.resetPosition(1.0f * loft::kTileSize + 22.0f, 5.5f * loft::kTileSize, loft::Facing::Left);
     const float startY = av.y();
     ui::NavInput diagLeft;
     diagLeft.stickX = -0.7f;
@@ -339,7 +339,7 @@ void testLoftAvatarMechanics() {
         av.update(1.0f / 60.0f, diagLeft, map);
     }
     CHECK(av.y() > startY + 10.0f);                 // slid along Y!
-    CHECK(av.x() >= 1.0f * loft::kTileSize + 7.5f - 0.01f);
+    CHECK(av.x() >= 1.0f * loft::kTileSize + 18.5f - 0.01f);
 
     // 2. Sitting on all 3 sofa slots across all 4 rotations aligns facing()
     for (int rot = 0; rot < 4; ++rot) {
@@ -5639,9 +5639,9 @@ void testLoftProportionsCollidersCurtainsRugsAndNeon() {
         // Actual tucked stool cushion centers at (10.5, 7 + 0.78 + 0.60 = 8.38) and (8.47, 8 + 0.78 + 0.92 = 9.70) MUST collide!
         CHECK(!map.isWorldFootWalkable(10.5f * loft::kTileSize, 8.38f * loft::kTileSize));
         CHECK(!map.isWorldFootWalkable(8.47f * loft::kTileSize, 9.70f * loft::kTileSize));
-        // Center of table_wood (10.5, 9.0) collides, while outer corner of 3x2 box (9.12, 8.12) is open!
+        // Center AND corner (9.12, 8.12) of table_wood (10.5, 9.0) collide so avatar never clips behind the 96px tabletop!
         CHECK(!map.isWorldFootWalkable(10.5f * loft::kTileSize, 9.0f * loft::kTileSize));
-        CHECK(map.isWorldFootWalkable(9.12f * loft::kTileSize, 8.12f * loft::kTileSize));
+        CHECK(!map.isWorldFootWalkable(9.12f * loft::kTileSize, 8.12f * loft::kTileSize));
         // Front of rescaled tv_rack at (1, 2) [anchorBotY = 3.52 * 32]: y = 3.72 * 32 is now walkable!
         CHECK(map.isWorldFootWalkable(3.5f * loft::kTileSize, 3.72f * loft::kTileSize));
     }
@@ -5694,6 +5694,65 @@ void testLoftProportionsCollidersCurtainsRugsAndNeon() {
         qaScreen.avatar().resetPosition(19.9f * loft::kTileSize, 3.85f * loft::kTileSize, loft::Facing::Up);
         qaScreen.render(canvas, 4500);
         writeCanvasPpm(canvas, std::string(qaDir) + "/4_avatar_at_arcade_and_both_fridges.ppm");
+
+        // Shot 5: Exact replica of User's White-Wall Loft + neon tubes + vertical counter + Poker/TCG tables + colliders!
+        m.placedItems().clear();
+        m.roomStyle().wallColor = ui::rgba(248, 250, 252);
+        m.roomStyle().windowDecor = "none";
+        m.wallet().roomLightOn = false;
+        m.placedItems().push_back({"u_lamp_l", "lamp", 1, 2, 0, false, "", -1, 0, 0});
+        m.placedItems().push_back({"u_fslim", "fridge_slim", 2, 2, 0, false, "", -1, 0, 0});
+        m.placedItems().push_back({"u_trophy", "trophy_wall", 4, 1, 0, false, "", -1, 0, 0});
+        m.placedItems().push_back({"u_kart", "arcade_kart", 8, 2, 0, false, "", -1, 0, 0});
+        m.placedItems().push_back({"u_tv", "tv_wall", 10, 1, 0, false, "", 0, 0, 0});
+        m.placedItems().push_back({"u_rack", "tv_rack", 10, 2, 0, false, "", -1, 0, 0});
+        m.placedItems().push_back({"u_fridge", "fridge", 15, 2, 0, false, "", -1, 0, 0});
+        m.placedItems().push_back({"u_win", "window_city", 18, 1, 0, false, "", -1, 0, 0});
+        m.placedItems().push_back({"u_lamp_r", "lamp", 23, 2, 0, false, "", -1, 0, 0});
+        m.placedItems().push_back({"u_tcg", "table_tcg", 4, 4, 0, false, "", -1, 0, 0});
+        m.placedItems().push_back({"u_tcg_sl", "stool_scandi", 3, 4, 0, false, "", -1, 0, 0});
+        m.placedItems().push_back({"u_tcg_sr", "stool_scandi", 7, 4, 0, false, "", -1, 0, 0});
+        m.placedItems().push_back({"u_rug", "rug_blue", 10, 4, 1, false, "", -1, 0, 0});
+        m.placedItems().push_back({"u_sofa", "sofa", 10, 4, 0, false, "", -1, 0, 0});
+        m.placedItems().push_back({"u_neon_s", "lamp_neon", 10, 5, 0, false, "", -1, ui::rgba(192, 132, 252), 0});
+        m.placedItems().push_back({"u_snake", "plant_snake", 15, 4, 0, false, "", -1, 0, 0});
+        m.placedItems().push_back({"u_cnt_v", "counter", 22, 4, 1, false, "", -1, 0, 0});
+        m.placedItems().push_back({"u_cnt_p", "plant", 22, 4, 0, true, "u_cnt_v", -1, 0, 0});
+        m.placedItems().push_back({"u_poker", "table_casino", 1, 9, 0, false, "", -1, 0, 0});
+        m.placedItems().push_back({"u_poker_g", "game_poker", 1, 9, 2, true, "u_poker", -1, 0, 0});
+        m.placedItems().push_back({"u_chair_n", "chair_gamer", 2, 8, 2, false, "", -1, 0, 0});
+        m.placedItems().push_back({"u_chair_s", "chair_gamer", 2, 11, 0, false, "", -1, 0, 0});
+        m.placedItems().push_back({"u_neon_bl", "lamp_neon", 1, 11, 0, false, "", -1, ui::rgba(192, 132, 252), 0});
+        m.placedItems().push_back({"u_uno", "table_wood", 6, 9, 0, false, "", -1, 0, 0});
+        m.placedItems().push_back({"u_neon_bm", "lamp_neon", 9, 11, 0, false, "", -1, ui::rgba(192, 132, 252), 0});
+        m.rebuildColliders();
+
+        // Walk avatar straight RIGHT into the vertical counter from (20.2, 5.5) until blocked!
+        qaScreen.avatar().resetPosition(20.2f * loft::kTileSize, 5.5f * loft::kTileSize, loft::Facing::Right);
+        ui::NavInput pushR{}; pushR.stickX = 1.0f;
+        for (int i = 0; i < 45; ++i) qaScreen.avatar().update(1.0f / 60.0f, pushR, m);
+        qaScreen.render(canvas, 5500);
+        writeCanvasPpm(canvas, std::string(qaDir) + "/5_white_wall_full_lighting_and_counter_collider.ppm");
+
+        // Shot 6: Walk avatar straight LEFT into fridge right side to verify zero clipping!
+        qaScreen.avatar().resetPosition(17.5f * loft::kTileSize, 3.35f * loft::kTileSize, loft::Facing::Left);
+        ui::NavInput pushL{}; pushL.stickX = -1.0f;
+        for (int i = 0; i < 45; ++i) qaScreen.avatar().update(1.0f / 60.0f, pushL, m);
+        qaScreen.render(canvas, 6500);
+        writeCanvasPpm(canvas, std::string(qaDir) + "/6_fridge_side_collider_check.ppm");
+
+        // Shot 7: Walk avatar straight LEFT into Poker round table from (5.0, 9.8) to verify zero corner/side clipping!
+        qaScreen.avatar().resetPosition(5.0f * loft::kTileSize, 9.8f * loft::kTileSize, loft::Facing::Left);
+        for (int i = 0; i < 45; ++i) qaScreen.avatar().update(1.0f / 60.0f, pushL, m);
+        qaScreen.render(canvas, 7500);
+        writeCanvasPpm(canvas, std::string(qaDir) + "/7_poker_table_collider_check.ppm");
+
+        // Shot 8: Walk avatar DOWN toward sofa+plant seam (14.8, 3.8 -> down) & left wall check!
+        qaScreen.avatar().resetPosition(14.8f * loft::kTileSize, 3.8f * loft::kTileSize, loft::Facing::Down);
+        ui::NavInput pushD{}; pushD.stickY = 1.0f;
+        for (int i = 0; i < 45; ++i) qaScreen.avatar().update(1.0f / 60.0f, pushD, m);
+        qaScreen.render(canvas, 8500);
+        writeCanvasPpm(canvas, std::string(qaDir) + "/8_sofa_plant_seam_collider_check.ppm");
 
         std::remove(qaProfile.c_str());
     }

@@ -3523,7 +3523,7 @@ void TcgUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, float /*n
             fonts.regular.draw(canvas, line, x, y, 21, kTextPrimary);
             y += 29;
         }
-        const std::string shop = std::string(tcgText("[X] ")) + ui::tr(support ? Str::TcgSupportCta : Str::TcgGoShop);
+        const std::string shop = ui::tr(support ? Str::TcgSupportCta : Str::TcgGoShop);
         drawButton(canvas, fonts, {x, 327, fonts.bold.measure(shop, 20) + 44, 54}, shop, menuCarouselFocused_, kGold, false, 20);
     };
     canvas.setClip(banner);
@@ -3560,8 +3560,10 @@ void TcgUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, float /*n
         if (i == 1 || i == 2)
             fonts.semibold.draw(canvas, ui::tr(Str::TcgUnavailable), r.x + 23, r.y + r.h - 44, 20, kTextSec);
     }
-    fonts.semibold.draw(canvas, tcgText("[Setas] Navegar   •   [X] Confirmar"), 34, 1031, 18, kTextSec);
-    drawButton(canvas, fonts, layout.actionCardRect(6), tcgText("[O] Sair do Loft"), !menuCarouselFocused_ && menuFocusIdx_ == 6, kDanger, false, 18);
+    const std::string lobbyNavHint = std::string(tcgText("[Setas] Navegar   •   [X] Confirmar")) +
+                                     "   •   " + tcgText("[O / Esc] ") + ui::tr(Str::Back);
+    fonts.semibold.draw(canvas, lobbyNavHint, 34, 1031, 18, kTextSec);
+    drawButton(canvas, fonts, layout.actionCardRect(6), tcgText("Sair do Loft"), !menuCarouselFocused_ && menuFocusIdx_ == 6, kDanger, false, 18);
 
     if (supportAmountOpen_) {
         const ui::Rect panel{580, 338, 760, 428};
@@ -3718,10 +3720,24 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         canvas.fillRect({1410, 19, 480, 64}, plaque, 12);
         fonts.semibold.draw(canvas, ui::trf(Str::TcgOpened, std::to_string(profile_.packsOpened)), 1432, 39, 20, kTextPrimary);
         drawGoldPill(canvas, fonts, 1876, 51, gold_);
-        drawButton(canvas, fonts, BL.backBtn, std::string(tcgText("[O / Esc] ")) + ui::tr(Str::Back),
+        drawButton(canvas, fonts, BL.backBtn, ui::tr(Str::Back),
                    boosterFocusBtn_ == 1, kBorderFocus, shaking, 19);
-        drawButton(canvas, fonts, BL.buyBtn, tcgText("[X] ") + ui::trf(Str::TcgBuyPack, std::to_string(bal.cardsPerPack),
+        drawButton(canvas, fonts, BL.buyBtn, ui::trf(Str::TcgBuyPack, std::to_string(bal.cardsPerPack),
                    fmtDots(bal.boosterPriceGold)), boosterFocusBtn_ == 0, kGold, shaking || gold_ < bal.boosterPriceGold, 22);
+        const std::string idleNavHint = std::string(tcgText("[Setas] Navegar   •   [X] Confirmar")) +
+                                        "   •   " + tcgText("[O / Esc] ") + ui::tr(Str::Back);
+        const int hintPx = 16;
+        const int hintW = fonts.semibold.measure(idleNavHint, hintPx);
+        const int gapLeft = BL.backBtn.x + BL.backBtn.w + 16;
+        const int gapRight = BL.buyBtn.x - 16;
+        if (gapRight > gapLeft + 120) {
+            const int pillW = std::min(gapRight - gapLeft, hintW + 32);
+            const ui::Rect hintPill{gapLeft + (gapRight - gapLeft - pillW) / 2, BL.backBtn.y + (BL.backBtn.h - 36) / 2, pillW, 36};
+            canvas.fillRect(hintPill, ui::rgba(14, 18, 28, 212), 18);
+            fonts.semibold.drawTruncated(canvas, idleNavHint, hintPill.x + 16,
+                                         fonts.semibold.centeredY(hintPill.y, hintPill.h, hintPx),
+                                         hintPx, pillW - 32, kTextSec);
+        }
         return;
 #else
         const int ownedUniqueCount = static_cast<int>(uniqueOwned.size());
@@ -4014,7 +4030,7 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             if (!rev) {
                 const bool cardFoc = (i == boosterRevealFocusIdx_);
                 drawTcgCardBack(canvas, fonts, cr, nowSec, cardFoc, cardFoc ? kGold : rv.border);
-                const char* tap = tcgText("[X] Revelar");
+                const char* tap = tcgText("Revelar");
                 fonts.bold.draw(canvas, tap, cr.x + (cr.w - fonts.bold.measure(tap, 16)) / 2, cr.y + cr.h + 16, 16,
                                 cardFoc ? kGold : kTextSec);
             } else {
@@ -4065,7 +4081,8 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
 
     // Contextual Footer Hint Bar ("Revelar Todas" ONLY while cards are actively in reveal with unrevealed cards!)
     canvas.fillRect({0, kH - 54, kW, 54}, ui::rgba(8, 13, 24, 238));
-    const char* footerHint = tcgText("[X] Abrir Booster   •   [O / Esc] Voltar");
+    std::string footerHint = std::string(tcgText("[Setas] Navegar   •   [X] Confirmar")) +
+                             "   •   " + tcgText("[O / Esc] ") + ui::tr(ui::Str::Back);
     if (isBoosterAnimating()) {
         footerHint = tcgText("[X] Pular Animação   •   [O / Esc] Voltar");
     } else if (boosterPhase_ == BoosterPhase::CardReveal) {
