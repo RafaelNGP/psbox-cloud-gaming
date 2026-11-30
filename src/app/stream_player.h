@@ -48,6 +48,8 @@ public:
     // Blocking: connects the stream and starts playback.
     bool start(std::string& err);
     bool running() const;
+    void setOutputEnabled(bool enabled);
+    bool hasDecodedVideo() const;
     std::string endReason() const;
     // From the input thread, once per polled pad state; `index` 0..3 is the
     // controller's slot (input::pollPad).

@@ -62,8 +62,30 @@ inline bool isCardGameId(const std::string& id) {
     return id == "game_uno" || id == "game_poker" || id == "game_tcg";
 }
 
+inline bool isDepletableFoodId(const std::string& id) {
+    return id == "food_bread" || id == "food_choco" || id == "food_cake" || id == "food_pizza";
+}
+
+inline int starterFurnitureGrantCount(const std::string& id) {
+    if (id == "lamp") return 2;
+    if (id == "window_rain" || id == "tv_wall" || id == "tv_rack" || id == "arcade_kart" ||
+        id == "rug_blue" || id == "counter" || id == "food_bread" || id == "sofa" ||
+        id == "table_wood" || id == "game_tcg" || id == "chair_cafe") {
+        return 1;
+    }
+    return 0;
+}
+
 inline bool isFridgeId(const std::string& id) {
     return id == "fridge" || id == "fridge_slim";
+}
+
+inline bool isConsolePropId(const std::string& id) {
+    return id.rfind("console_", 0) == 0;
+}
+
+inline bool isGamepadPropId(const std::string& id) {
+    return id.rfind("gamepad_", 0) == 0;
 }
 
 inline bool isDrinkSixPackId(const std::string& id) {
@@ -185,12 +207,13 @@ struct TransactionRecord {
 
 struct LoftWallet {
     std::string gamertag = "Player";
-    int gold = 2100;
+    int gold = 200;
     int totalPlaySeconds = 0;
     int activeGoldRemainderSeconds = 0;
     bool roomLightOn = false; // false = Real Dynamic Lighting; true = Full Bright General Light
     std::string p2pRoomCode;
     std::vector<TransactionRecord> transactions;
+    bool visitedLoft = false;
 };
 
 struct RoomStyle {
@@ -198,7 +221,7 @@ struct RoomStyle {
     ui::Color floorColor = ui::rgba(0x6b, 0x47, 0x30);
     std::string wallPattern = "solid";
     ui::Color wallColor = ui::rgba(0x28, 0x32, 0x46);
-    std::string windowDecor = "curtains";
+    std::string windowDecor = "none";
     ui::Color curtainColor = ui::rgba(0x3b, 0x82, 0xf6);
 
     bool operator==(const RoomStyle& o) const = default;
@@ -214,9 +237,9 @@ struct AvatarConfig {
     std::string mouthStyle = "calm";      // "calm" | "smile" | "happy" | "smirk" | "surprised"
     std::string outfitStyle = "hoodie";   // "none" | "hoodie" | "tee" | "jacket" | "dress" | "cyber" | "kimono"
     ui::Color outfitColor = ui::rgba(0x28, 0x32, 0x46);
-    std::string pantsStyle = "none";      // "none" | "jeans" | "shorts" | "skirt" | "cargo"
+    std::string pantsStyle = "jeans";     // "none" | "jeans" | "shorts" | "skirt" | "cargo"
     ui::Color pantsColor = ui::rgba(0x3a, 0x4b, 0x68);
-    std::string shoeStyle = "sneakers";   // "none" | "sneakers" | "highTops" | "boots"
+    std::string shoeStyle = "none";       // "none" | "sneakers" | "highTops" | "boots"
     ui::Color shoeColor = ui::rgba(0xe2, 0xe8, 0xf0);
     std::string accessoryStyle = "none";  // "none" | "glasses" | "headset" | "cap"
     ui::Color accessoryColor = ui::rgba(0x24, 0x2b, 0x3b);
@@ -291,7 +314,7 @@ inline ShopCategory furnitureShopCategory(const FurnitureSpec& s) {
     if (isSingleSeatId(s.id)) return ShopCategory::Chairs;
     if (isSofaId(s.id)) return ShopCategory::Sofas;
     if (isRoundTableId(s.id) || s.id == "counter") return ShopCategory::Tables;
-    if (isWallTvId(s.id) || s.id == "tv_rack" || s.id == "tv_console") return ShopCategory::TvsAndRacks;
+    if (isWallTvId(s.id) || s.id == "tv_rack" || s.id == "tv_console" || isConsolePropId(s.id) || isGamepadPropId(s.id)) return ShopCategory::TvsAndRacks;
     if (isFridgeId(s.id) || s.id == "bookshelf") return ShopCategory::Fridges;
     if (isLampId(s.id)) return ShopCategory::Lighting;
     return ShopCategory::Decor;

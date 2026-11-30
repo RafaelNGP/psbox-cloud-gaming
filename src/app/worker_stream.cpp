@@ -14,6 +14,7 @@
 #include "media/audio_out.h"
 #include "media/audio_queue.h"
 #include "media/hw_decoder.h"
+#include "media/loft_music.h"
 #include "platform/platform.h"
 #include "stream/net_diag.h"
 #include "stream/wifi_filler.h"
@@ -109,6 +110,7 @@ struct LowLatencyNetGuard {
 std::string stream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& cloudQuery) {
     crash::setStage(gssv.isHome() ? "streaming own Xbox" : ("streaming " + g_stageTitle).c_str());
     g_gameClosedOnServer = false;
+    media::LoftMusicStreamGuard loftMusicGuard;
     app::StreamPlayer player(gssv);
     if (g_autoplay.dump) player.dumpVideo(platform::dataDir() + "/stream.aus", g_autoplay.seconds + 15);
     player.setDecodeThreads(g_autoplay.decodeThreads);
@@ -158,14 +160,30 @@ std::string stream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& cloudQu
         int hapticLvl = hasCustom ? prof.audioHaptics : g_settings.audioHaptics;
         media::setAudioHapticsLevel(hapticLvl);
     }
+    // The stream can decode its first frame while the Loft still owns the display.
+    // Hold video, audio and microphone output until the UI completes its handoff.
+    const bool queuedLoft = g_ui->isWaitingInLoft();
+    if (queuedLoft) player.setOutputEnabled(false);
     std::string err;
     if (!player.start(err)) return "ERROR: " + ui::trf(ui::Str::StreamFailed, err);
     LowLatencyNetGuard netGuard;
+    if (queuedLoft) {
+        const uint64_t deadline = platform::nowMs() + 8000;
+        while (player.running() && !g_cancel && g_ui->isWaitingInLoft() &&
+               !player.hasDecodedVideo() && platform::nowMs() < deadline) {
+            platform::sleepMs(16);
+        }
+        if (g_cancel) return "cancelled";
+        if (player.running() && g_ui->beginQueuedLoftFade(platform::nowMs()))
+            platform::sleepMs(ui::AppUi::kQueuedLoftFadeMs);
+        if (g_cancel) return "cancelled";
+    }
     {
         std::lock_guard<std::mutex> lock(g_playerMutex);
         g_player = &player;
     }
     g_ui->showStreaming();
+    if (queuedLoft) player.setOutputEnabled(true);
     {
         // The touchpad's gestures, in the first three streams only.
         std::lock_guard<std::mutex> lock(g_settingsMutex);
@@ -919,6 +937,7 @@ std::string play(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::Game
     int pollErrors = 0;
     // The queue's estimate: the title's (the service has no per-session one),
     // asked every 15 s and counted down in between; -1 unknown.
+    bool showingQueue = false;
     int queueSeconds = -1;
     uint64_t queueAskedAt = 0;
     uint64_t queueStartedAt = 0;
@@ -944,7 +963,12 @@ std::string play(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::Game
         }
         pollErrors = 0;
         XC_LOGI("session state: %s", st.raw.c_str());
+        if (st.state != xcloud::SessionState::WaitingForResources && showingQueue) {
+            g_ui->setLaunchStatus(ui::tr(ui::Str::Connecting));
+            showingQueue = false;
+        }
         if (st.state == xcloud::SessionState::WaitingForResources) {
+            showingQueue = true;
             wasInQueue = true;
             uint64_t now = platform::nowMs();
             if (!queueStartedAt) queueStartedAt = now;
@@ -957,10 +981,10 @@ std::string play(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::Game
             }
             bool indeterminate = (queueSeconds < 0) || (queueSeconds <= 15 && elapsedSec >= 15);
             if (indeterminate) {
-                g_ui->setLaunchStatus(ui::trf(ui::Str::InQueueIndeterminate, formatWait(elapsedSec)));
+                g_ui->setLaunchQueueStatus(ui::trf(ui::Str::InQueueIndeterminate, formatWait(elapsedSec)));
             } else {
                 int left = std::max(0, queueSeconds - static_cast<int>((now - queueAskedAt) / 1000));
-                g_ui->setLaunchStatus(ui::trf(ui::Str::InQueueEstimated, formatWait(left), formatWait(elapsedSec)));
+                g_ui->setLaunchQueueStatus(ui::trf(ui::Str::InQueueEstimated, formatWait(left), formatWait(elapsedSec)));
             }
         }
         if (st.state == xcloud::SessionState::Provisioning && gssv.isHome())

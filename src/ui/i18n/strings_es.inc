@@ -366,6 +366,7 @@ constexpr Column kSpanish = {
     "Tu biblioteca se carga al instante desde la caché local persistente al abrir la aplicación", // TipInstantResume
     "Desliza hacia abajo en el touchpad durante la partida para ajustar volumen y bitrate", // TipInGameMenu
     "La sincronización en segundo plano mantiene tu catálogo y estantes siempre actualizados", // TipBackgroundSync
+    "Visita el Loft para decorar tu sala, jugar minijuegos y armar tu mazo.", // TipVisitLoft
     // Settings descriptions
     "Cambia el idioma de la interfaz de la aplicación y la preferencia de audio y subtítulos en juegos en la nube", // SettingDescLanguage
     "Establece la resolución máxima del stream de vídeo (1080p, 720p o Mejor disponible). Se aplica en el próximo juego", // SettingDescResolution
@@ -594,6 +595,8 @@ constexpr Column kSpanish = {
     "Grande (115%)",                                                                  // UiScaleLarge
     "Muy Grande (130%)",                                                              // UiScaleExtraLarge
     "Aumenta el tamaño de los textos, menús y filas para facilitar la lectura en televisores, portátiles y móviles.", // SettingDescUiScale
+    "Muestra la pestaña Loft y activa sus servicios en segundo plano.", // LoftSettingDescription
+    "Esperar en el Loft", // WaitInLoft
     "SET #01 • LANZAMIENTO", // TcgLaunch
     "Crónicas del Reino", // TcgChronicles
     "100 cartas coleccionables de Fuego, Hielo, Naturaleza, Luz y Sombra, con 10 ilustraciones panorámicas exclusivas.", // TcgSetDescription

@@ -375,6 +375,7 @@ enum class Str {
     TipInstantResume,
     TipInGameMenu,
     TipBackgroundSync,
+    TipVisitLoft,
     // Settings descriptions
     SettingDescLanguage,
     SettingDescResolution,
@@ -603,6 +604,8 @@ enum class Str {
     UiScaleLarge,
     UiScaleExtraLarge,
     SettingDescUiScale,
+    LoftSettingDescription,
+    WaitInLoft,
     TcgLaunch,
     TcgChronicles,
     TcgSetDescription,

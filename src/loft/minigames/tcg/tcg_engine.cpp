@@ -2,6 +2,7 @@
 // Copyright (C) 2026 RafaelNGP
 
 #include "loft/minigames/tcg/tcg_text.h"
+#include "loft/minigames/bot_names.h"
 #include "loft/minigames/tcg/tcg_replay.h"
 
 #include <algorithm>
@@ -73,7 +74,7 @@ bool TcgEngine::startDuel(const TcgCatalog& catalog,
     auto initPlayer = [&](int idx, const TcgDeck& srcDeck, const std::string& pname) {
         TcgPlayerState& p = players_[static_cast<size_t>(idx)];
         p = TcgPlayerState{};
-        p.name = pname.empty() ? (idx == 0 ? tcgText("Jogador") : aiTierFullName(aiTier)) : pname;
+        p.name = pname.empty() ? tcgText("Jogador") : pname;
         p.hp = bal_.startingPlayerHp;
         p.maxHp = bal_.maxPlayerHp;
         p.deck.reserve(srcDeck.cards.size());
@@ -88,7 +89,8 @@ bool TcgEngine::startDuel(const TcgCatalog& catalog,
     };
 
     initPlayer(0, humanDeck, humanName);
-    initPlayer(1, aiDeck, aiTierFullName(aiTier));
+    const auto botNames = shuffledBotNames(seed);
+    initPlayer(1, aiDeck, players_[0].name == botNames[0] ? botNames[1] : botNames[0]);
 
     active_ = true;
     pushLog(tcgText("Duelo iniciado contra ") + players_[1].name + tcgText("! Sua vez (Turno 1)."), 0, true);

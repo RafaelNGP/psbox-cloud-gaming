@@ -283,7 +283,7 @@ inline const char* cardKindLabel(TcgCardKind k) {
         case TcgCardKind::Equipment: return tcgText("Equipamento");
         case TcgCardKind::Field:     return tcgText("Campo");
         case TcgCardKind::Trap:      return tcgText("Armadilha");
-        case TcgCardKind::Energy:    return tcgText("Energia Básica");
+        case TcgCardKind::Energy:    return tcgText("Energia");
     }
     return tcgText("Carta");
 }

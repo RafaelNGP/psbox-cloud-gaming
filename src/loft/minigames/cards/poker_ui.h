@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "media/loft_music.h"
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -25,6 +26,7 @@ public:
                        uint32_t seed = 0x504F4B52u);
 
     void update(float dtSeconds);
+    media::CardAudioEvents takeAudioEvents();
     void handleInput(const ui::NavInput& nav);
     bool handlePointer(int x, int y, bool clicked, int wheelDelta = 0);
     void render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds) const;
@@ -40,6 +42,8 @@ public:
 
     PokerEngine& engine() { return engine_; }
     const PokerEngine& engine() const { return engine_; }
+    bool isBetDrawerOpen() const { return betDrawerOpen_; }
+    void setBetDrawerOpen(bool open);
 
 private:
     enum class FocusTarget {
@@ -52,13 +56,17 @@ private:
         PresetHalfPot = 6,
         PresetPot = 7,
         PresetAllIn = 8,
-        NextHandOrMatch = 9,
-        ExitToLoft = 10
+        ConfirmBet = 9,
+        CancelDrawer = 10,
+        NextHandOrMatch = 11,
+        ExitToLoft = 12
     };
 
+    void startRematchFromCurrentSeats();
     void recordAction(int seat, PokerAction action);
     void syncTurnDefaults();
     void adjustRaiseTarget(int delta);
+    bool submitCurrentBetOrRaise();
     bool executeFocusedAction();
     void rebuildAvatarCache();
 
@@ -71,11 +79,14 @@ private:
     std::array<ui::Image, 6> cachedAvatars_{};
     bool started_ = false;
     bool exitRequested_ = false;
+    bool betDrawerOpen_ = false;
 
-    int focusIdx_ = 1; // Default safe focus: Check/Call
+    int focusIdx_ = 2; // Default contextual prompt focus
     int raiseTarget_ = 20;
     int lastSyncedSeat_ = -1;
     int lastSyncedHand_ = -1;
+    int audioHand_ = 0;
+    size_t audioBoardSize_ = 0;
     PokerStreet lastSyncedStreet_ = PokerStreet::MatchOver;
     float botThinkTimer_ = 0.0f;
     uint32_t rematchCounter_ = 0;

@@ -10,6 +10,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -26,6 +27,21 @@
 namespace xc::loft::tcg {
 namespace {
 
+bool enableCollectionPreview(const TcgCatalog& catalog, TcgProfile& profile) {
+    const char* preview = std::getenv("PSBOX_TCG_PREVIEW_ALL");
+    if (!preview || preview[0] != '1') return false;
+
+    catalog.ensureStarterDeckGranted(profile);
+    for (const auto& card : catalog.cards()) {
+        catalog.addCardToCollection(profile, {card.id, false, false}, 1);
+        catalog.addCardToCollection(profile, {card.id, true, false}, 1);
+        if (card.hasFullArt && !card.isBasicEnergy()) {
+            catalog.addCardToCollection(profile, {card.id, false, true}, 1);
+        }
+    }
+    return true;
+}
+
 constexpr int kW = 1920;
 constexpr int kH = 1080;
 constexpr int kLobbyCarouselSlides = 2;
@@ -35,6 +51,8 @@ constexpr ui::Rect kSupportPlus{1180, 510, 100, 56};
 constexpr ui::Rect kSupportStep{840, 585, 240, 46};
 constexpr ui::Rect kSupportConfirm{970, 660, 310, 56};
 constexpr ui::Rect kSupportCancel{640, 660, 310, 56};
+constexpr ui::Rect kSupportQrPanel{300, 170, 1320, 740};
+constexpr ui::Rect kSupportQrClose{380, 768, 310, 58};
 
 constexpr float kCarouselAutoAdvanceSec = 5.0f;
 constexpr float kCarouselSlideSec = 0.45f;
@@ -167,26 +185,18 @@ std::string fmtPct(double v) {
 void drawButton(ui::Canvas& c, const ui::Fonts& fonts, ui::Rect r, const std::string& lbl,
                 bool focused, ui::Color accent, bool disabled = false, int px = 19) {
     const ui::Color bg = disabled ? ui::rgba(20, 26, 40, 200)
-                                  : (focused ? ui::withAlpha(accent, 68) : kPanelSub);
+                                  : (focused ? ui::withAlpha(accent, 68) : ui::rgba(37, 30, 34, 248));
     const ui::Color bd = disabled ? ui::rgba(60, 72, 92, 120)
-                                  : (focused ? accent : kBorderMuted);
+                                  : (focused ? accent : ui::rgba(151, 116, 77, 200));
     const ui::Color fg = disabled ? kTextDim : (focused ? kTextPrimary : kTextSec);
     c.fillRect(r, bg, 12);
     c.strokeRect(r, bd, focused && !disabled ? 2 : 1, 12);
-    const int tw = fonts.bold.measure(lbl, px);
+    if (!disabled && r.h >= 34 && r.w >= 40)
+        c.fillRect({r.x + 16, r.y + r.h - 5, r.w - 32, 1}, ui::withAlpha(bd, 115));
+    const std::string prompt = ui::formatPromptText(lbl);
+    const int tw = fonts.bold.measure(prompt, px);
     const int tx = r.x + std::max(10, (r.w - tw) / 2);
-    fonts.bold.drawTruncated(c, lbl, tx, fonts.bold.centeredY(r.y, r.h, px), px, r.w - 20, fg);
-}
-
-void drawGoldPill(ui::Canvas& c, const ui::Fonts& fonts, int rightX, int cy, int gold) {
-    const std::string txt = fmtDots(gold) + tcgText(" Gold");
-    const int px = 19;
-    const int w = fonts.bold.measure(txt, px) + 42;
-    const ui::Rect r{rightX - w, cy - 21, w, 42};
-    c.fillRect(r, kGoldBg, 21);
-    c.strokeRect(r, kGoldBorder, 2, 21);
-    c.fillCircle(static_cast<float>(r.x + 20), static_cast<float>(cy), 7.0f, kGold);
-    fonts.bold.draw(c, txt, r.x + 34, fonts.bold.centeredY(r.y, r.h, px), px, kGold);
+    fonts.bold.drawTruncated(c, prompt, tx, fonts.bold.centeredY(r.y, r.h, px), px, r.w - 20, fg);
 }
 
 std::string formatShortCardNum(const std::string& rawNum) {
@@ -197,10 +207,11 @@ std::string formatShortCardNum(const std::string& rawNum) {
 
 // Recessed TCG Binder Mystery Slot (inspired by Pokémon TCG Pocket / digital binders: empty pocket + #2 + ???)
 void drawMysteryAlbumSlot(ui::Canvas& c, const ui::Fonts& fonts, ui::Rect r,
-                          const std::string& rawNum, bool focused, bool largeInspector = false) {
+                          const std::string& rawNum, bool focused, bool largeInspector = false,
+                          bool fullArtBonus = false) {
     const ui::Color outerBg = focused ? ui::rgba(16, 26, 46, 248) : ui::rgba(9, 14, 26, 245);
     const ui::Color pocketBg = focused ? ui::rgba(12, 20, 36, 250) : ui::rgba(6, 10, 20, 250);
-    const ui::Color borderCol = focused ? kGold : ui::rgba(51, 65, 88, 175);
+    const ui::Color borderCol = focused ? kGold : (fullArtBonus ? ui::rgba(250, 204, 21, 115) : ui::rgba(51, 65, 88, 175));
     const ui::Color innerStitch = focused ? ui::rgba(250, 204, 21, 95) : ui::rgba(71, 85, 105, 90);
 
     c.fillRect(r, outerBg, 14);
@@ -223,13 +234,13 @@ void drawMysteryAlbumSlot(ui::Canvas& c, const ui::Fonts& fonts, ui::Rect r,
     c.strokeRect({static_cast<int>(cx) - dm, static_cast<int>(cy) - 10 - dm, dm * 2, dm * 2},
                  ui::rgba(100, 118, 150, 55), 1, 6);
 
-    const std::string numTxt = formatShortCardNum(rawNum);
-    const int numPx = largeInspector ? 38 : 28;
+    const std::string numTxt = fullArtBonus ? ("FA-" + rawNum) : formatShortCardNum(rawNum);
+    const int numPx = largeInspector ? (fullArtBonus ? 30 : 38) : (fullArtBonus ? 22 : 28);
     const int qPx = largeInspector ? 26 : 20;
     fonts.bold.draw(c, numTxt,
                     r.x + (r.w - fonts.bold.measure(numTxt, numPx)) / 2,
-                    static_cast<int>(cy) - (largeInspector ? 38 : 28),
-                    numPx, focused ? kTextPrimary : ui::rgba(148, 163, 184));
+                    static_cast<int>(cy) - (largeInspector ? 36 : 26),
+                    numPx, focused ? kTextPrimary : (fullArtBonus ? kGold : ui::rgba(148, 163, 184)));
 
     const char* qTxt = "???";
     fonts.bold.draw(c, qTxt,
@@ -261,7 +272,7 @@ struct LobbyLayout {
 void drawLobbyArt(ui::Canvas& canvas, int index, ui::Rect rect) {
     static constexpr const char* files[] = {"lobby/ai.jpg", "lobby/local.jpg", "lobby/online.jpg",
         "lobby/boosters.jpg", "lobby/deck.jpg", "lobby/album.jpg", "lobby/chronicles.jpg", "duel_ai_arcade.png",
-        "lobby/booster_counter.jpg", "arena/result-victory.jpg", "arena/result-defeat.jpg", "arena/energy-frame.jpg", "arena/trap-frame-2.jpg", "arena/trap-frame-3.jpg", "arena/result-frame.png", "lobby/support.jpg"};
+        "lobby/booster_counter.jpg", "arena/result-victory.jpg", "arena/result-defeat.jpg", "arena/energy-frame.jpg", "arena/trap-frame-2.jpg", "arena/trap-frame-3.jpg", "arena/result-frame.png", "lobby/support.jpg", "lobby/collection-s01.png"};
     struct Slot { bool loaded = false; ui::Image source, scaled; };
     static std::array<Slot, std::size(files)> slots;
     auto& slot = slots[index];
@@ -283,33 +294,18 @@ void drawLobbyArt(ui::Canvas& canvas, int index, ui::Rect rect) {
     canvas.drawImage(slot.scaled, rect.x, rect.y, 255, index == 9 || index == 10 ? 16 : (index >= 7 ? 0 : 14));
 }
 
-// Shared 3-Column Booster Shop Geometry
+// Shared Booster Shop geometry for rendering and input.
 struct BoosterLayout {
-    ui::Rect leftCol{48, 112, 520, 768};
-    ui::Rect centerCol{600, 112, 680, 768};
-    ui::Rect rightCol{1312, 112, 560, 768};
-
-#if defined(__linux__) && !defined(__ANDROID__)
     ui::Rect packIdle{806, 384, 308, 440};
     ui::Rect buyBtn{1128, 989, 764, 68};
     ui::Rect backBtn{29, 996, 259, 58};
-#else
-    ui::Rect packIdle{600 + (680 - 308) / 2, 112 + 42, 308, 440};
-    ui::Rect buyBtn{600 + 30, 112 + 656, 400, 62};
-    ui::Rect backBtn{600 + 448, 112 + 656, 202, 62};
-
-#endif
     ui::Rect revealAllBtn{kW / 2 - 170, 790, 340, 62};
     ui::Rect buyAgainBtn{kW / 2 - 310, 790, 340, 62};
     ui::Rect backMenuBtn{kW / 2 + 54, 790, 256, 62};
 };
 
 // Shared Duel Arena Geometry (exact 1920x1080 coordinates shared by render & pointer!)
-#if defined(__linux__) && !defined(__ANDROID__)
 constexpr bool kExpandedArena = true;
-#else
-constexpr bool kExpandedArena = false;
-#endif
 
 const char* deckDisplayName(const std::string& name) {
     constexpr const char* defaults[] = {"Chama da Aurora", "Deck Personalizado 2", "Deck Personalizado 3", "Deck Personalizado 4"};
@@ -684,6 +680,7 @@ void TcgUi::openMainMenu(const TcgProfile& profile,
     duelExpansion_ = {1, 0, 0};
     menuCarouselFocused_ = false;
     supportRequested_ = false;
+    supportCheckoutUrl_.clear();
     supportAmountOpen_ = false;
     supportHoverBtn_ = -1;
     lobbyCarouselIdx_ = 0;
@@ -693,17 +690,8 @@ void TcgUi::openMainMenu(const TcgProfile& profile,
     screen_ = TcgScreen::MainMenu;
 
     const auto& cat = TcgCatalog::shared();
-    const char* prevEnv = std::getenv("PSBOX_TCG_PREVIEW_ALL");
-    previewAllMode_ = (prevEnv && prevEnv[0] == '1');
+    previewAllMode_ = enableCollectionPreview(cat, profile_);
     if (previewAllMode_) {
-        cat.ensureStarterDeckGranted(profile_);
-        for (const auto& c : cat.cards()) {
-            cat.addCardToCollection(profile_, {c.id, false, false}, 1);
-            cat.addCardToCollection(profile_, {c.id, true, false}, 1);
-            if (c.hasFullArt && !c.isBasicEnergy()) {
-                cat.addCardToCollection(profile_, {c.id, false, true}, 1);
-            }
-        }
         showNotice(tcgText("Modo Revisão Ativo (100/100 liberadas só em memória — save intacto)!"), 4.5f);
     } else if (cat.ensureStarterDeckGranted(profile_)) {
         markProfileDirty();
@@ -724,17 +712,8 @@ void TcgUi::openQuickAlbumAndDeck(const TcgProfile& profile,
 
     openDeckBuilderScreen();
     const auto& cat = TcgCatalog::shared();
-    const char* prevEnv = std::getenv("PSBOX_TCG_PREVIEW_ALL");
-    previewAllMode_ = (prevEnv && prevEnv[0] == '1');
+    previewAllMode_ = enableCollectionPreview(cat, profile_);
     if (previewAllMode_) {
-        cat.ensureStarterDeckGranted(profile_);
-        for (const auto& c : cat.cards()) {
-            cat.addCardToCollection(profile_, {c.id, false, false}, 1);
-            cat.addCardToCollection(profile_, {c.id, true, false}, 1);
-            if (c.hasFullArt && !c.isBasicEnergy()) {
-                cat.addCardToCollection(profile_, {c.id, false, true}, 1);
-            }
-        }
         showNotice(tcgText("Modo Revisão Ativo (100/100 no Álbum sem alterar seu save)!"), 4.5f);
     } else if (cat.ensureStarterDeckGranted(profile_)) {
         markProfileDirty();
@@ -763,6 +742,7 @@ void TcgUi::openDeckBuilderScreen() {
     zoomVariantIdx_ = 0;
     albumDeckPickerMode_ = false;
     deckElementFilter_ = -1;
+    deckAvailableOnly_ = false;
     deckFocusIdx_ = 0;
     deckScrollRow_ = 0;
     noticeText_.clear();
@@ -861,7 +841,14 @@ bool TcgUi::startDuelNow(TcgAiTier tier, uint32_t seed) {
     return true;
 }
 
+media::CardAudioEvents TcgUi::takeAudioEvents() {
+    auto events = std::exchange(pendingAudio_, {});
+    events.active = screen_ == TcgScreen::DuelArena;
+    return events.active ? events : media::CardAudioEvents{};
+}
+
 void TcgUi::resetDuelVisualState() {
+    pendingAudio_ = {};
     duelAnims_.clear();
     duelFloatingTexts_.clear();
     duelImpactRings_.clear();
@@ -904,6 +891,9 @@ bool TcgUi::hasActiveDuelAnimations() const {
 
 void TcgUi::fastForwardDuelAnimations() {
     consumeEngineVisualEvents();
+    pendingAudio_.place |= std::any_of(duelAnims_.begin(), duelAnims_.end(), [](const auto& anim) {
+        return anim.kind == DuelAnimKind::PlayFlight && anim.elapsedSec < anim.durationSec;
+    });
     duelAnims_.clear();
     duelFloatingTexts_.clear();
     duelImpactRings_.clear();
@@ -1001,6 +991,7 @@ void TcgUi::consumeEngineVisualEvents(bool openingDeal) {
                 break;
             }
             case TcgVisualEventKind::DrawCard: {
+                if (!openingDeal) pendingAudio_.draw = true;
                 const int p = (ev.playerIdx == 0) ? 0 : 1;
                 DuelAnimItem item;
                 if (kExpandedArena && openingDeal && p == 0) break;
@@ -1144,6 +1135,7 @@ void TcgUi::consumeEngineVisualEvents(bool openingDeal) {
                 break;
             }
             case TcgVisualEventKind::AttackDeclare: {
+                pendingAudio_.attack = true;
                 DuelAnimItem item;
                 item.kind = DuelAnimKind::AttackLunge;
                 item.playerIdx = ev.playerIdx;
@@ -1346,10 +1338,11 @@ bool TcgUi::consumeProfileDirty(TcgProfile& outProfile) {
     return true;
 }
 
-bool TcgUi::consumeGoldDelta(int& outDelta, std::string& outDescription) {
+bool TcgUi::consumeGoldDelta(int& outDelta, std::string& outDescription, bool& outDuelReward) {
     if (pendingGoldOps_.empty()) return false;
     outDelta = pendingGoldOps_.front().delta;
     outDescription = pendingGoldOps_.front().description;
+    outDuelReward = pendingGoldOps_.front().duelReward;
     pendingGoldOps_.erase(pendingGoldOps_.begin());
     return true;
 }
@@ -1359,9 +1352,9 @@ void TcgUi::showNotice(const std::string& msg, float seconds) {
     noticeTimer_ = seconds;
 }
 
-void TcgUi::queueGoldDelta(int delta, const std::string& desc) {
+void TcgUi::queueGoldDelta(int delta, const std::string& desc, bool duelReward) {
     if (previewAllMode_) return;
-    pendingGoldOps_.push_back(PendingGoldOp{delta, desc});
+    pendingGoldOps_.push_back(PendingGoldOp{delta, desc, duelReward});
 }
 
 void TcgUi::markProfileDirty() {
@@ -1449,7 +1442,7 @@ void TcgUi::checkAndAwardDuelResult() {
         const int reward = online ? verified : cat.balance().winGoldFor(engine_.aiTier());
         duelGoldAwarded_ = reward;
         if (!online) gold_ += reward;
-        if (!online) queueGoldDelta(reward, tcgText("Vitória PSBox TCG (") + std::string(aiTierLabel(engine_.aiTier())) + ")");
+        if (!online) queueGoldDelta(reward, tcgText("Vitória PSBox TCG (") + std::string(aiTierLabel(engine_.aiTier())) + ")", true);
         if (reward > 0) showNotice(tcgText("Vitória no PSBox TCG! +") + std::to_string(reward) + tcgText(" Gold!"), 4.0f);
     } else {
         profile_.losses += 1;
@@ -1475,7 +1468,7 @@ void TcgUi::update(float dtSeconds) {
                 if (std::abs(target - duelExpansion_[i]) < 0.001f) duelExpansion_[i] = target;
             }
         }
-        if (!supportAmountOpen_) {
+        if (!supportAmountOpen_ && !supportQrOpen()) {
             lobbyCarouselTimer_ += dtSeconds;
             carouselSlideRemaining_ = std::max(0.0f, carouselSlideRemaining_ - dtSeconds);
             if (lobbyCarouselTimer_ >= kCarouselAutoAdvanceSec) {
@@ -1523,6 +1516,10 @@ void TcgUi::update(float dtSeconds) {
                                      [](const auto& it) { return it.delaySec <= 0.0f && it.elapsedSec >= it.durationSec; }),
                       vec.end());
         };
+        for (const auto& item : duelAnims_) {
+            if (item.kind == DuelAnimKind::PlayFlight && item.elapsedSec + dtSeconds - item.delaySec >= item.durationSec)
+                pendingAudio_.place = true;
+        }
         stepItems(duelAnims_);
         stepItems(duelFloatingTexts_);
         stepItems(duelImpactRings_);
@@ -1589,6 +1586,7 @@ std::vector<TcgUi::AlbumRowEntry> TcgUi::buildDeckOwnedEntries() const {
         if (!def) continue;
         if (deckElementFilter_ >= 0 && static_cast<int>(def->element) != deckElementFilter_) continue;
         const int owned = cat.ownedCount(profile_, vk);
+        if (deckAvailableOnly_ && owned <= inDeck) continue;
         out.push_back({vk.cardId, vk.foil, vk.fullArt, owned, inDeck});
     }
     auto kindOrder = [](TcgCardKind k) {
@@ -1616,17 +1614,51 @@ std::vector<TcgUi::AlbumRowEntry> TcgUi::buildDeckOwnedEntries() const {
 std::vector<TcgUi::AlbumCatalogEntry> TcgUi::buildAlbumCatalogEntries() const {
     const auto& cat = TcgCatalog::shared();
     std::vector<AlbumCatalogEntry> out;
+    auto pushIfMatches = [&](AlbumCatalogEntry row, TcgElement elem) {
+        if (albumElementFilter_ >= 0 && static_cast<int>(elem) != albumElementFilter_) return;
+        const int total = row.totalOwned();
+        if (albumCatalogFilter_ == AlbumCatalogFilter::Missing && total > 0) return;
+        if (albumCatalogFilter_ == AlbumCatalogFilter::Owned && total == 0) return;
+        out.push_back(std::move(row));
+    };
+
+    // 1. Base / Foil non-energy slots (#001 .. #095)
     for (const auto& def : cat.cards()) {
-        if (albumElementFilter_ >= 0 && static_cast<int>(def.element) != albumElementFilter_) continue;
+        if (def.isBasicEnergy()) continue;
         AlbumCatalogEntry row;
         row.cardId = def.id;
+        row.fullArtSlot = false;
         row.ownedNormal = cat.ownedCount(profile_, {def.id, false, false});
         row.ownedFoil = cat.ownedCount(profile_, {def.id, true, false});
         row.ownedFullArt = def.hasFullArt ? cat.ownedCount(profile_, {def.id, false, true}) : 0;
-        const int total = row.totalOwned();
-        if (albumCatalogFilter_ == AlbumCatalogFilter::Missing && total > 0) continue;
-        if (albumCatalogFilter_ == AlbumCatalogFilter::Owned && total == 0) continue;
-        out.push_back(std::move(row));
+        pushIfMatches(std::move(row), def.element);
+    }
+
+    // 2. Separate Bonus Full-Art slots (never overwrite normal slots!)
+    int bonusIdx = 0;
+    for (const auto& def : cat.cards()) {
+        if (def.isBasicEnergy() || !def.hasFullArt) continue;
+        ++bonusIdx;
+        AlbumCatalogEntry row;
+        row.cardId = def.id;
+        row.fullArtSlot = true;
+        row.bonusIndex = bonusIdx;
+        row.ownedNormal = cat.ownedCount(profile_, {def.id, false, false});
+        row.ownedFoil = cat.ownedCount(profile_, {def.id, true, false});
+        row.ownedFullArt = cat.ownedCount(profile_, {def.id, false, true});
+        pushIfMatches(std::move(row), def.element);
+    }
+
+    // 3. Basic Energy slots — ALWAYS the final elements of the set's Album!
+    for (const auto& def : cat.cards()) {
+        if (!def.isBasicEnergy()) continue;
+        AlbumCatalogEntry row;
+        row.cardId = def.id;
+        row.fullArtSlot = false;
+        row.ownedNormal = cat.ownedCount(profile_, {def.id, false, false});
+        row.ownedFoil = cat.ownedCount(profile_, {def.id, true, false});
+        row.ownedFullArt = 0;
+        pushIfMatches(std::move(row), def.element);
     }
     return out;
 }
@@ -1765,6 +1797,10 @@ void TcgUi::beginPlayingHandCard(int handIdx) {
 }
 
 void TcgUi::handleInput(const ui::NavInput& nav) {
+    if (supportQrOpen()) {
+        if (nav.back || nav.esc || nav.accept) supportCheckoutUrl_.clear();
+        return;
+    }
     if (zoomMode_ != CardZoomMode::Off) {
         handleZoomInput(nav);
         return;
@@ -1898,10 +1934,6 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
 
         case TcgScreen::DeckBuilder: {
             if (nav.r3) {
-                tryCycleOrOpenZoom();
-                break;
-            }
-            if (nav.l3) {
                 openAlbumScreen();
                 break;
             }
@@ -1909,22 +1941,26 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                 openAlbumForDeckPicker();
                 break;
             }
-            if (nav.options) {
-                deckElementFilter_ = (deckElementFilter_ + 2) % (kElementCount + 1) - 1;
+            if (nav.l2 || nav.r2) {
+                deckElementFilter_ = (deckElementFilter_ + 1 + (nav.r2 ? 1 : kElementCount))
+                                     % (kElementCount + 1) - 1;
                 deckFocusIdx_ = 0;
                 deckScrollRow_ = 0;
-            } else if (nav.l2 || nav.r2) {
-                if (!profile_.decks.empty()) {
-                    const int n = static_cast<int>(profile_.decks.size());
-                    profile_.activeDeckIdx = (profile_.activeDeckIdx + (nav.r2 ? 1 : n - 1)) % n;
-                    deckFocusIdx_ = 0;
-                    deckScrollRow_ = 0;
-                    markProfileDirty();
-                }
-            } else if (nav.l1 && !profile_.decks.empty()) {
+            } else if (nav.l3) {
+                deckAvailableOnly_ = !deckAvailableOnly_;
+                deckFocusIdx_ = 0;
+                deckScrollRow_ = 0;
+            } else if (nav.options && !profile_.decks.empty()) {
+                const int n = static_cast<int>(profile_.decks.size());
+                profile_.activeDeckIdx = (profile_.activeDeckIdx + 1) % n;
+                deckFocusIdx_ = 0;
+                deckScrollRow_ = 0;
+                markProfileDirty();
+            } else if (nav.square && !profile_.decks.empty()) {
                 const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
-                if (static_cast<int>(profile_.decks[static_cast<size_t>(dIdx)].cards.size()) < cat.balance().maxDeckSize) {
-                    cat.autoCompleteDeck(profile_.decks[static_cast<size_t>(dIdx)], profile_);
+                auto& deck = profile_.decks[static_cast<size_t>(dIdx)];
+                if (static_cast<int>(deck.cards.size()) < cat.balance().maxDeckSize) {
+                    cat.autoCompleteDeck(deck, profile_);
                     markProfileDirty();
                     showNotice(tcgText("Deck preenchido automaticamente!"), 2.2f);
                 } else {
@@ -1950,11 +1986,11 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                 if (nav.down)  deckFocusIdx_ = std::min(static_cast<int>(entries.size()) - 1, deckFocusIdx_ + AlbumLayout::kCols);
                 clampDeckSelection(entries);
 
-                const auto& sel = entries[static_cast<size_t>(deckFocusIdx_)];
+                const auto sel = entries[static_cast<size_t>(deckFocusIdx_)];
                 const TcgCardVariantKey vk{sel.cardId, sel.foil, sel.fullArt};
                 const int dIdx = profile_.decks.empty() ? 0 : std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
 
-                if (nav.accept && !profile_.decks.empty()) {
+                if (nav.r1 && !profile_.decks.empty()) {
                     std::string why;
                     if (cat.canAddToDeck(profile_.decks[static_cast<size_t>(dIdx)], profile_, vk, &why)) {
                         profile_.decks[static_cast<size_t>(dIdx)].cards.push_back(vk);
@@ -1964,7 +2000,7 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                     } else if (!why.empty()) {
                         showNotice(why, 2.4f);
                     }
-                } else if (nav.square && !profile_.decks.empty()) {
+                } else if (nav.l1 && !profile_.decks.empty()) {
                     auto& dcards = profile_.decks[static_cast<size_t>(dIdx)].cards;
                     auto it = std::find(dcards.begin(), dcards.end(), vk);
                     if (it != dcards.end()) {
@@ -1974,6 +2010,8 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                         clampDeckSelection(refreshed);
                         showNotice(tcgText("Removida 1 cópia do deck."), 1.6f);
                     }
+                } else if (nav.accept) {
+                    tryCycleOrOpenZoom();
                 }
             }
             break;
@@ -1981,25 +2019,17 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
 
         case TcgScreen::Album: {
             if (nav.r3) {
-                tryCycleOrOpenZoom();
-                break;
-            }
-            if (nav.l3) {
                 openDeckBuilderScreen();
                 break;
             }
-            if (nav.l1) {
-                int f = (static_cast<int>(albumCatalogFilter_) + 2) % 3;
+            if (nav.l3) {
+                const int f = (static_cast<int>(albumCatalogFilter_) + 1) % 3;
                 albumCatalogFilter_ = static_cast<AlbumCatalogFilter>(f);
                 albumFocusIdx_ = 0;
                 albumScrollRow_ = 0;
-            } else if (nav.r1) {
-                int f = (static_cast<int>(albumCatalogFilter_) + 1) % 3;
-                albumCatalogFilter_ = static_cast<AlbumCatalogFilter>(f);
-                albumFocusIdx_ = 0;
-                albumScrollRow_ = 0;
-            } else if (nav.options) {
-                albumElementFilter_ = (albumElementFilter_ + 2) % (kElementCount + 1) - 1;
+            } else if (nav.l2 || nav.r2) {
+                albumElementFilter_ = (albumElementFilter_ + 1 + (nav.r2 ? 1 : kElementCount))
+                                      % (kElementCount + 1) - 1;
                 albumFocusIdx_ = 0;
                 albumScrollRow_ = 0;
             } else if (nav.back || nav.esc) {
@@ -2025,15 +2055,17 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                 const auto& sel = entries[static_cast<size_t>(albumFocusIdx_)];
                 const int dIdx = profile_.decks.empty() ? 0 : std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
 
-                if (albumDeckPickerMode_ && nav.accept && !profile_.decks.empty()) {
+                if (nav.r1 && !profile_.decks.empty()) {
                     if (sel.totalOwned() <= 0) {
                         showNotice(tcgText("Carta misteriosa ainda não descoberta!"), 2.2f);
                     } else {
-                        const std::array<TcgCardVariantKey, 3> cands = {{
-                            {sel.cardId, false, true},
-                            {sel.cardId, true,  false},
-                            {sel.cardId, false, false}
-                        }};
+                        std::vector<TcgCardVariantKey> cands;
+                        if (sel.fullArtSlot) {
+                            cands.push_back({sel.cardId, false, true});
+                        } else {
+                            cands.push_back({sel.cardId, false, false});
+                            cands.push_back({sel.cardId, true,  false});
+                        }
                         bool added = false;
                         std::string lastWhy;
                         for (const auto& vk : cands) {
@@ -2055,23 +2087,27 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                             showNotice(lastWhy.empty() ? tcgText("Todas as cópias possuídas já estão no deck.") : lastWhy, 2.4f);
                         }
                     }
-                } else if (albumDeckPickerMode_ && nav.square && !profile_.decks.empty()) {
+                } else if (nav.l1 && !profile_.decks.empty()) {
                     auto& dcards = profile_.decks[static_cast<size_t>(dIdx)].cards;
                     auto it = std::find_if(dcards.rbegin(), dcards.rend(),
-                                           [&](const TcgCardVariantKey& k) { return k.cardId == sel.cardId; });
+                                           [&](const TcgCardVariantKey& k) {
+                                               return k.cardId == sel.cardId && k.fullArt == sel.fullArtSlot;
+                                           });
                     if (it != dcards.rend()) {
                         dcards.erase(std::next(it).base());
                         markProfileDirty();
                         showNotice(tcgText("Removida 1 cópia do deck."), 1.6f);
                     }
-                } else if (!albumDeckPickerMode_ && nav.accept) {
+                } else if (nav.accept) {
                     tryCycleOrOpenZoom();
                 } else if (!albumDeckPickerMode_ && nav.triangle && sel.totalOwned() > 0) {
-                    const std::array<TcgCardVariantKey, 3> sellOrder = {{
-                        {sel.cardId, false, false},
-                        {sel.cardId, true,  false},
-                        {sel.cardId, false, true}
-                    }};
+                    std::vector<TcgCardVariantKey> sellOrder;
+                    if (sel.fullArtSlot) {
+                        sellOrder.push_back({sel.cardId, false, true});
+                    } else {
+                        sellOrder.push_back({sel.cardId, false, false});
+                        sellOrder.push_back({sel.cardId, true,  false});
+                    }
                     bool attempted = false;
                     for (const auto& vk : sellOrder) {
                         int available = 0;
@@ -2446,6 +2482,10 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
 }
 
 bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
+    if (supportQrOpen()) {
+        if (clicked && (ptIn(x, y, kSupportQrClose) || !ptIn(x, y, kSupportQrPanel))) supportCheckoutUrl_.clear();
+        return true;
+    }
     if (zoomMode_ != CardZoomMode::Off) {
         return handleZoomPointer(x, y, clicked, wheelDelta);
     }
@@ -2688,6 +2728,12 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                     return true;
                 }
             }
+            if (ptIn(x, y, {727, 92, 189, 38})) {
+                ui::NavInput n{};
+                n.l3 = true;
+                handleInput(n);
+                return true;
+            }
             // Prominent "Adicionar Carta do Álbum" button on toolbar
             if (ptIn(x, y, {932, 92, 376, 38})) {
                 openAlbumForDeckPicker();
@@ -2733,18 +2779,13 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
             const ui::Rect remBtn{dock.x + 150, dock.y + 422, 134, 44};
             const ui::Rect albumAddBtn{dock.x + 292, dock.y + 422, 248, 44};
             const ui::Rect autoBtn{dock.x + 20, dock.y + dock.h - 56, dock.w - 40, 42};
-            if (ptIn(x, y, addBtn)) { ui::NavInput n{}; n.accept = true; handleInput(n); return true; }
-            if (ptIn(x, y, remBtn)) { ui::NavInput n{}; n.square = true; handleInput(n); return true; }
+            if (ptIn(x, y, addBtn)) { ui::NavInput n{}; n.r1 = true; handleInput(n); return true; }
+            if (ptIn(x, y, remBtn)) { ui::NavInput n{}; n.l1 = true; handleInput(n); return true; }
             if (ptIn(x, y, albumAddBtn)) { openAlbumForDeckPicker(); return true; }
-            if (ptIn(x, y, autoBtn) && !profile_.decks.empty()) {
-                const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
-                if (static_cast<int>(profile_.decks[static_cast<size_t>(dIdx)].cards.size()) < cat.balance().maxDeckSize) {
-                    cat.autoCompleteDeck(profile_.decks[static_cast<size_t>(dIdx)], profile_);
-                    markProfileDirty();
-                    showNotice(tcgText("Deck preenchido automaticamente!"), 2.2f);
-                } else {
-                    showNotice(tcgText("Deck já está completo!"), 1.8f);
-                }
+            if (ptIn(x, y, autoBtn)) {
+                ui::NavInput n{};
+                n.square = true;
+                handleInput(n);
                 return true;
             }
             return true;
@@ -2805,7 +2846,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                         const bool wasFocused = (albumFocusIdx_ == idx);
                         albumFocusIdx_ = idx;
                         if (albumDeckPickerMode_) {
-                            ui::NavInput n{}; n.accept = true; handleInput(n);
+                            ui::NavInput n{}; n.r1 = true; handleInput(n);
                         } else if (wasFocused) {
                             tryCycleOrOpenZoom();
                         }
@@ -2821,11 +2862,11 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
             }
             if (albumDeckPickerMode_) {
                 if (ptIn(x, y, {dock.x + 24, dock.y + 668, 336, 46})) {
-                    ui::NavInput n{}; n.accept = true; handleInput(n);
+                    ui::NavInput n{}; n.r1 = true; handleInput(n);
                     return true;
                 }
                 if (ptIn(x, y, {dock.x + 370, dock.y + 668, 166, 46})) {
-                    ui::NavInput n{}; n.square = true; handleInput(n);
+                    ui::NavInput n{}; n.l1 = true; handleInput(n);
                     return true;
                 }
             } else {
@@ -3211,10 +3252,13 @@ bool TcgUi::resolveZoomCard(const TcgCardDef*& outDef,
             if (!outDef) return false;
 
             std::vector<std::pair<bool, bool>> vars;
-            if (sel.ownedFullArt > 0 && outDef->hasFullArt && !outDef->isBasicEnergy()) vars.push_back({false, true});
-            if (sel.ownedFoil > 0) vars.push_back({true, false});
-            if (sel.ownedNormal > 0) vars.push_back({false, false});
-            if (vars.empty()) vars.push_back({false, false});
+            if (sel.fullArtSlot) {
+                if (sel.ownedFullArt > 0 && outDef->hasFullArt && !outDef->isBasicEnergy()) vars.push_back({false, true});
+            } else {
+                if (sel.ownedNormal > 0) vars.push_back({false, false});
+                if (sel.ownedFoil > 0) vars.push_back({true, false});
+            }
+            if (vars.empty()) vars.push_back({false, sel.fullArtSlot});
 
             const int vi = std::clamp(zoomVariantIdx_, 0, static_cast<int>(vars.size()) - 1);
             outFoil = vars[static_cast<size_t>(vi)].first;
@@ -3273,6 +3317,10 @@ bool TcgUi::tryCycleOrOpenZoom() {
         zoomMode_ = CardZoomMode::Card80;
         return true;
     }
+    if (screen_ == TcgScreen::Album || screen_ == TcgScreen::DeckBuilder) {
+        zoomMode_ = CardZoomMode::Off;
+        return true;
+    }
     if (zoomMode_ == CardZoomMode::Card80) {
         zoomMode_ = CardZoomMode::FullScreenArt;
         return true;
@@ -3293,6 +3341,16 @@ void TcgUi::handleZoomInput(const ui::NavInput& nav) {
 
     if (nav.back || nav.esc) {
         zoomMode_ = CardZoomMode::Off;
+        return;
+    }
+    if (screen_ == TcgScreen::Album || screen_ == TcgScreen::DeckBuilder) {
+        if (nav.r3) {
+            zoomMode_ = CardZoomMode::Off;
+            if (screen_ == TcgScreen::Album) openDeckBuilderScreen();
+            else openAlbumScreen();
+        } else if (nav.accept) {
+            zoomMode_ = CardZoomMode::Off;
+        }
         return;
     }
     if (kExpandedArena && screen_ == TcgScreen::DuelArena) {
@@ -3417,6 +3475,10 @@ bool TcgUi::handleZoomPointer(int x, int y, bool clicked, int wheelDelta) {
         const int zw = (zh * 280) / 400;
         const ui::Rect cardR{(kW - zw) / 2, (kH - 52 - zh) / 2 + 8, zw, zh};
 
+        if (screen_ == TcgScreen::Album || screen_ == TcgScreen::DeckBuilder) {
+            if (!ptIn(x, y, cardR)) zoomMode_ = CardZoomMode::Off;
+            return true;
+        }
         if (kExpandedArena && screen_ == TcgScreen::DuelArena) {
             if (!ptIn(x, y, cardR)) zoomMode_ = CardZoomMode::Off;
             return true;
@@ -3536,7 +3598,6 @@ void TcgUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, float /*n
     drawSlide(lobbyCarouselIdx_, offset);
     canvas.resetClip();
     canvas.strokeRect(banner, menuCarouselFocused_ ? kEmerald : kGold, menuCarouselFocused_ ? 3 : 1, 14);
-    drawGoldPill(canvas, fonts, banner.x + banner.w - 18, banner.y + 36, gold_);
 
     constexpr Str titles[] = {Str::TcgAI, Str::TcgLocal, Str::TcgOnline, Str::TcgBoosters, Str::TcgBuilder, Str::TcgAlbum};
     constexpr Str tiers[] = {Str::TcgApprentice, Str::TcgKnight, Str::TcgArchmage};
@@ -3565,6 +3626,24 @@ void TcgUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, float /*n
     fonts.semibold.draw(canvas, lobbyNavHint, 34, 1031, 18, kTextSec);
     drawButton(canvas, fonts, layout.actionCardRect(6), tcgText("Sair do Loft"), !menuCarouselFocused_ && menuFocusIdx_ == 6, kDanger, false, 18);
 
+    if (supportQrOpen()) {
+        drawDecisionTray(canvas, kSupportQrPanel, 11);
+        fonts.bold.drawTruncated(canvas, tcgText("Pagamento pelo celular"), 380, 286, 40, 570, kTextPrimary);
+        int textY = 398;
+        for (const char* message : {"Escaneie o QR Code com a câmera do celular para abrir o checkout.",
+                                    "Após a confirmação do pagamento, o Gold será creditado automaticamente na sua carteira."}) {
+            for (const auto& line : fonts.semibold.wrap(tcgText(message), 27, 545, 5)) {
+                fonts.semibold.draw(canvas, line, 380, textY, 27, kTextSec);
+                textY += 39;
+            }
+            textY += 30;
+        }
+        const auto code = ui::drawQr(canvas, supportCheckoutUrl_, 1542, 254, 520, qrcodegen_Ecc_LOW);
+        if (!code.w)
+            fonts.semibold.drawTruncated(canvas, tcgText("Não foi possível gerar o QR Code."), 980, 514, 25, 560, kTextSec);
+        drawButton(canvas, fonts, kSupportQrClose, tcgText("Voltar"), true, kGold);
+        return;
+    }
     if (supportAmountOpen_) {
         const ui::Rect panel{580, 338, 760, 428};
         drawDecisionTray(canvas, panel, 11);
@@ -3644,7 +3723,6 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
     const std::string pStr = tcgText("Pacotes Abertos: ") + std::to_string(profile_.packsOpened);
     const int pw = fonts.semibold.measure(pStr, 17);
     fonts.semibold.draw(canvas, pStr, kW - 260 - pw, 33, 17, kTextSec);
-    drawGoldPill(canvas, fonts, kW - 42, 44, gold_);
 
     // Determine inner pack rarity aura color for opening spectacle
     ui::Color packRarityGlow = kGold;
@@ -3673,7 +3751,6 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             }
         }
 
-#if defined(__linux__) && !defined(__ANDROID__)
         using ui::Str;
         drawLobbyArt(canvas, 8, {0, 0, kW, kH});
         const auto ink = ui::rgba(69, 39, 24);
@@ -3713,186 +3790,17 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             canvas.drawImage(*image, pack.x, pack.y);
 
         const auto plaque = ui::rgba(29, 24, 27, 247);
-        canvas.fillRect({29, 19, 640, 74}, plaque, 12);
+        canvas.fillRect({29, 19, 318, 64}, plaque, 12);
         fonts.bold.draw(canvas, ui::tr(Str::TcgBoosters), 49, 36, 31, kTextPrimary);
-        const int setX = 67 + fonts.bold.measure(ui::tr(Str::TcgBoosters), 31);
-        fonts.semibold.drawTruncated(canvas, bal.setName + " · " + bal.setCode, setX, 46, 18, 650 - setX, kGold);
-        canvas.fillRect({1410, 19, 480, 64}, plaque, 12);
-        fonts.semibold.draw(canvas, ui::trf(Str::TcgOpened, std::to_string(profile_.packsOpened)), 1432, 39, 20, kTextPrimary);
-        drawGoldPill(canvas, fonts, 1876, 51, gold_);
+        drawLobbyArt(canvas, 16, {kW / 2 - 333, 10, 666, 222});
+        canvas.fillRect({1570, 69, 318, 44}, plaque, 12);
+        fonts.semibold.drawTruncated(canvas, ui::trf(Str::TcgOpened, std::to_string(profile_.packsOpened)),
+                                     1590, 80, 18, 278, kTextPrimary);
         drawButton(canvas, fonts, BL.backBtn, ui::tr(Str::Back),
                    boosterFocusBtn_ == 1, kBorderFocus, shaking, 19);
         drawButton(canvas, fonts, BL.buyBtn, ui::trf(Str::TcgBuyPack, std::to_string(bal.cardsPerPack),
                    fmtDots(bal.boosterPriceGold)), boosterFocusBtn_ == 0, kGold, shaking || gold_ < bal.boosterPriceGold, 22);
-        const std::string idleNavHint = std::string(tcgText("[Setas] Navegar   •   [X] Confirmar")) +
-                                        "   •   " + tcgText("[O / Esc] ") + ui::tr(Str::Back);
-        const int hintPx = 16;
-        const int hintW = fonts.semibold.measure(idleNavHint, hintPx);
-        const int gapLeft = BL.backBtn.x + BL.backBtn.w + 16;
-        const int gapRight = BL.buyBtn.x - 16;
-        if (gapRight > gapLeft + 120) {
-            const int pillW = std::min(gapRight - gapLeft, hintW + 32);
-            const ui::Rect hintPill{gapLeft + (gapRight - gapLeft - pillW) / 2, BL.backBtn.y + (BL.backBtn.h - 36) / 2, pillW, 36};
-            canvas.fillRect(hintPill, ui::rgba(14, 18, 28, 212), 18);
-            fonts.semibold.drawTruncated(canvas, idleNavHint, hintPill.x + 16,
-                                         fonts.semibold.centeredY(hintPill.y, hintPill.h, hintPx),
-                                         hintPx, pillW - 32, kTextSec);
-        }
         return;
-#else
-        const int ownedUniqueCount = static_cast<int>(uniqueOwned.size());
-        // COLUMN 1 (LEFT): Collection Progress Summary (X/100 + 5 Element Icons owned/20)
-        canvas.fillRect(BL.leftCol, kPanel, 22);
-        canvas.strokeRect(BL.leftCol, kBorderMuted, 2, 22);
-        fonts.bold.draw(canvas, tcgText("SUA COLEÇÃO"), BL.leftCol.x + 28, BL.leftCol.y + 26, 23, kTextPrimary);
-        fonts.semibold.draw(canvas, tcgText("Set #01: ") + bal.setName, BL.leftCol.x + 28, BL.leftCol.y + 58, 15, kTextSec);
-
-        const ui::Rect progBox{BL.leftCol.x + 26, BL.leftCol.y + 94, BL.leftCol.w - 52, 114};
-        canvas.fillRect(progBox, kPanelSub, 14);
-        canvas.strokeRect(progBox, kGoldBorder, 1, 14);
-        const std::string fracStr = std::to_string(ownedUniqueCount) + "/" + std::to_string(totalCatalogCards);
-        fonts.bold.draw(canvas, fracStr, progBox.x + 20, progBox.y + 14, 34, kGold);
-        fonts.semibold.draw(canvas, tcgText("cartas únicas obtidas"), progBox.x + 20, progBox.y + 54, 15, kTextSec);
-        const int pctCol = (totalCatalogCards > 0) ? (ownedUniqueCount * 100 / totalCatalogCards) : 0;
-        const std::string pctStr = std::to_string(pctCol) + "%";
-        fonts.bold.draw(canvas, pctStr, progBox.x + progBox.w - 20 - fonts.bold.measure(pctStr, 22), progBox.y + 22, 22, kEmerald);
-        canvas.fillRect({progBox.x + 20, progBox.y + 84, progBox.w - 40, 12}, ui::rgba(10, 16, 30, 220), 6);
-        const float colRatio = (totalCatalogCards > 0) ? static_cast<float>(ownedUniqueCount) / static_cast<float>(totalCatalogCards) : 0.0f;
-        if (ownedUniqueCount > 0) {
-            canvas.fillRect({progBox.x + 20, progBox.y + 84, std::max(8, static_cast<int>((progBox.w - 40) * colRatio)), 12}, kEmerald, 6);
-        }
-
-        canvas.fillRect({BL.leftCol.x + 28, BL.leftCol.y + 228, BL.leftCol.w - 56, 1}, ui::rgba(255, 255, 255, 26));
-        fonts.bold.draw(canvas, tcgText("Progresso por Elemento"), BL.leftCol.x + 28, BL.leftCol.y + 246, 18, kTextPrimary);
-
-        for (int ei = 0; ei < kElementCount; ++ei) {
-            const TcgElement elem = static_cast<TcgElement>(ei);
-            const auto& ev = elementVisual(elem);
-            const ui::Rect row{BL.leftCol.x + 26, BL.leftCol.y + 286 + ei * 86, BL.leftCol.w - 52, 72};
-            canvas.fillRect(row, kPanelSub, 12);
-            canvas.strokeRect(row, ui::withAlpha(ev.color, 110), 1, 12);
-
-            drawElementHexBadge(canvas, fonts, row.x + 32, row.y + row.h / 2, 18, elem, "");
-            fonts.bold.draw(canvas, ev.name, row.x + 64, row.y + 14, 18, kTextPrimary);
-
-            const int eo = elemOwned[static_cast<size_t>(ei)];
-            const int et = std::max(1, elemTotal[static_cast<size_t>(ei)]);
-            const std::string eCountStr = std::to_string(eo) + "/" + std::to_string(et);
-            fonts.bold.draw(canvas, eCountStr, row.x + row.w - 18 - fonts.bold.measure(eCountStr, 19),
-                            row.y + 12, 19, ev.light);
-
-            const int barX = row.x + 64;
-            const int barW = row.w - 84;
-            canvas.fillRect({barX, row.y + 46, barW, 10}, ui::rgba(10, 16, 30, 220), 5);
-            if (eo > 0) {
-                const int fillW = std::max(6, static_cast<int>(std::lround(barW * static_cast<double>(eo) / static_cast<double>(et))));
-                canvas.fillRect({barX, row.y + 46, fillW, 10}, ev.color, 5);
-            }
-        }
-
-        // COLUMN 2 (CENTER): Static background circle + floating Booster Pack + ONLY "5 cartas"
-        canvas.fillRect(BL.centerCol, ui::rgba(14, 21, 40, 210), 22);
-        canvas.strokeRect(BL.centerCol, ui::rgba(250, 204, 21, 75), 2, 22);
-
-        // STATIC backdrop sphere — strictly anchored to BL.packIdle center (NEVER moves with the floating pack!)
-        const float fixedCx = static_cast<float>(BL.packIdle.x + BL.packIdle.w / 2);
-        const float fixedCy = static_cast<float>(BL.packIdle.y + BL.packIdle.h / 2);
-        canvas.fillCircle(fixedCx, fixedCy, 220.0f,
-                          shaking ? ui::rgba(250, 204, 21, 40) : ui::rgba(249, 115, 22, 34));
-        canvas.fillCircle(fixedCx, fixedCy, 168.0f, ui::rgba(250, 204, 21, shaking ? 32 : 16));
-
-        const float shakeProg = shaking ? std::clamp(boosterAnimSec_ / kBoosterShakeSec, 0.0f, 1.0f) : 0.0f;
-        const int shakeX = shaking ? static_cast<int>(std::sin(boosterAnimSec_ * 68.0f) * (8.0f + 12.0f * shakeProg)) : 0;
-        const int shakeY = shaking ? static_cast<int>(std::cos(boosterAnimSec_ * 56.0f) * 6.0f)
-                                   : static_cast<int>(std::sin(nowSec * 2.1f) * 7.0f);
-        const ui::Rect pack{BL.packIdle.x + shakeX, BL.packIdle.y + shakeY, BL.packIdle.w, BL.packIdle.h};
-
-        if (auto packImg = loadBoosterPackArt(cat, bal.setCode, pack.w, pack.h)) {
-            canvas.drawImage(*packImg, pack.x, pack.y);
-        } else {
-            canvas.fillRect({pack.x + 8, pack.y + 10, pack.w, pack.h}, ui::rgba(0, 0, 0, 145), 16);
-            canvas.gradientV(pack, ui::rgba(42, 20, 18), ui::rgba(14, 20, 44));
-            canvas.strokeRect(pack, kGold, 4, 14);
-            fonts.bold.draw(canvas, tcgText("PSBOX TCG"), pack.x + 68, pack.y + 180, 28, kGold);
-        }
-
-        // ONLY "5 cartas" caption below the booster pack!
-        const std::string packCap = std::to_string(bal.cardsPerPack) + tcgText(" cartas");
-        fonts.bold.draw(canvas, packCap,
-                        BL.centerCol.x + (BL.centerCol.w - fonts.bold.measure(packCap, 24)) / 2,
-                        BL.packIdle.y + BL.packIdle.h + 26, 24, kTextPrimary);
-
-        const bool canAfford = (gold_ >= bal.boosterPriceGold);
-        drawButton(canvas, fonts, BL.buyBtn,
-                   tcgText("Abrir 1 Booster (") + fmtDots(bal.boosterPriceGold) + tcgText(" Gold)"),
-                   boosterFocusBtn_ == 0, kGold, !canAfford || shaking, 20);
-        drawButton(canvas, fonts, BL.backBtn, tcgText("Voltar"), boosterFocusBtn_ == 1, kBorderFocus, shaking, 19);
-
-        if (shaking) {
-            // Charging golden seam line & converging sparks right along the top foil crimp!
-            const int seamY = pack.y + 66;
-            const int beamW = static_cast<int>((pack.w + 28) * shakeProg);
-            canvas.fillRect({pack.x - 14, seamY - 3, beamW, 6},
-                            ui::rgba(254, 249, 195, static_cast<uint8_t>(90 + 165 * shakeProg)), 3);
-            canvas.fillCircle(static_cast<float>(pack.x - 14 + beamW), static_cast<float>(seamY),
-                              12.0f + shakeProg * 14.0f, ui::rgba(255, 255, 255, 210));
-            for (int m = 0; m < 8; ++m) {
-                const float ang = static_cast<float>(m) * 0.785398f + boosterAnimSec_ * 5.0f;
-                const float dist = (1.0f - shakeProg) * 150.0f + 24.0f;
-                canvas.fillCircle(fixedCx + std::cos(ang) * dist, fixedCy - 120.0f + std::sin(ang) * dist * 0.45f,
-                                  4.5f, ui::rgba(250, 204, 21, 200));
-            }
-        }
-
-        // COLUMN 3 (RIGHT): ONLY Probability / Rate Graphs (no forbidden explanatory strings!)
-        canvas.fillRect(BL.rightCol, kPanel, 22);
-        canvas.strokeRect(BL.rightCol, kBorderMuted, 2, 22);
-
-        fonts.bold.draw(canvas, tcgText("Taxas por Raridade"), BL.rightCol.x + 28, BL.rightCol.y + 26, 23, kTextPrimary);
-        canvas.fillRect({BL.rightCol.x + 28, BL.rightCol.y + 68, BL.rightCol.w - 56, 1}, ui::rgba(255, 255, 255, 26));
-
-        for (int r = 0; r < kRarityCount; ++r) {
-            const auto& rv = rarityVisual(static_cast<TcgRarity>(r));
-            const ui::Rect row{BL.rightCol.x + 26, BL.rightCol.y + 88 + r * 78, BL.rightCol.w - 52, 62};
-            canvas.fillRect(row, kPanelSub, 12);
-            canvas.fillRect({row.x, row.y, 6, row.h}, rv.border, 3);
-
-            fonts.bold.draw(canvas, rv.name, row.x + 20, row.y + 10, 18, rv.border);
-            const double pct = bal.rarityProbPct[static_cast<size_t>(r)];
-            const std::string pTxt = fmtPct(pct);
-            fonts.bold.draw(canvas, pTxt, row.x + row.w - 18 - fonts.bold.measure(pTxt, 19), row.y + 10, 19, kTextPrimary);
-
-            const int barX = row.x + 20;
-            const int barW = row.w - 38;
-            canvas.fillRect({barX, row.y + 39, barW, 12}, ui::rgba(10, 16, 30, 220), 6);
-            const int fillW = std::max(4, static_cast<int>(std::lround(barW * std::clamp(pct / 80.0, 0.0, 1.0))));
-            canvas.fillRect({barX, row.y + 39, fillW, 12}, rv.border, 6);
-        }
-
-        canvas.fillRect({BL.rightCol.x + 28, BL.rightCol.y + 492, BL.rightCol.w - 56, 1}, ui::rgba(255, 255, 255, 26));
-        fonts.bold.draw(canvas, tcgText("Variantes Especiais"), BL.rightCol.x + 28, BL.rightCol.y + 510, 20, kTextPrimary);
-
-        struct VariantRateRow { const char* name; double pct; ui::Color col; };
-        const std::array<VariantRateRow, 2> varRates = {{
-            {"Foil", bal.foilChancePct, kBorderFocus},
-            {"Full-Art", bal.fullArtChancePct, kGold}
-        }};
-        for (int vi = 0; vi < 2; ++vi) {
-            const auto& vr = varRates[static_cast<size_t>(vi)];
-            const ui::Rect row{BL.rightCol.x + 26, BL.rightCol.y + 550 + vi * 84, BL.rightCol.w - 52, 66};
-            canvas.fillRect(row, kPanelSub, 12);
-            canvas.fillRect({row.x, row.y, 6, row.h}, vr.col, 3);
-            fonts.bold.draw(canvas, vr.name, row.x + 20, row.y + 10, 18, vr.col);
-            const std::string pTxt = fmtPct(vr.pct);
-            fonts.bold.draw(canvas, pTxt, row.x + row.w - 18 - fonts.bold.measure(pTxt, 19), row.y + 10, 19, kTextPrimary);
-
-            const int barX = row.x + 20;
-            const int barW = row.w - 38;
-            canvas.fillRect({barX, row.y + 41, barW, 12}, ui::rgba(10, 16, 30, 220), 6);
-            const int fillW = std::max(6, static_cast<int>(std::lround(barW * std::clamp(vr.pct / 15.0, 0.0, 1.0))));
-            canvas.fillRect({barX, row.y + 41, fillW, 12}, vr.col, 6);
-        }
-#endif
     } else if (boosterPhase_ == BoosterPhase::PackOpen) {
         const float t = std::clamp(boosterAnimSec_ / kBoosterOpenSec, 0.0f, 1.0f);
         const float e = easeOutCubic(t);
@@ -4113,7 +4021,7 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         fonts.semibold.draw(canvas, qTxt, qPill.x + 14, fonts.semibold.centeredY(qPill.y, qPill.h, 13), 13, kGold);
     }
 
-    drawButton(canvas, fonts, {1090, 20, 218, 42}, tcgText("[L3] Ver Álbum"), false, ui::rgba(192, 132, 252), false, 15);
+    drawButton(canvas, fonts, {1090, 20, 218, 42}, std::string("[R3] ") + tcgText("Álbum"), false, ui::rgba(192, 132, 252), false, 15);
 
     if (!profile_.decks.empty()) {
         const auto& dk = profile_.decks[static_cast<size_t>(dIdx)];
@@ -4123,7 +4031,6 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         const bool okDeck = (static_cast<int>(dk.cards.size()) == bal.maxDeckSize);
         drawButton(canvas, fonts, dBtn, dTitle, false, okDeck ? kEmerald : kGold, false, 15);
     }
-    drawGoldPill(canvas, fonts, kW - 28, 41, gold_);
 
     // Toolbar (y=92): Element filters for active deck + prominent "Adicionar Carta do Álbum" CTA button!
     const std::array<const char*, 6> kElemLabels = {tcgText("Todos"), tcgText("Fogo"), tcgText("Gelo"), tcgText("Natureza"), tcgText("Luz"), tcgText("Sombra")};
@@ -4131,8 +4038,12 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         const ui::Color ec = (i == 0) ? kGold : elementVisual(static_cast<TcgElement>(i - 1)).color;
         drawButton(canvas, fonts, {28 + i * 116, 92, 108, 38}, kElemLabels[static_cast<size_t>(i)],
                    deckElementFilter_ == (i - 1), ec, false, 14);
+        if (i > 0) drawTcgElementIcon(canvas, 28 + i * 116 + 14, 92 + 19, 9, static_cast<TcgElement>(i - 1));
     }
 
+    drawButton(canvas, fonts, {727, 92, 189, 38},
+               std::string("[L3] ") + tcgText(deckAvailableOnly_ ? "Disponíveis" : "Todos"),
+               deckAvailableOnly_, kGold, false, 14);
     drawButton(canvas, fonts, {932, 92, 376, 38}, tcgText("[△] + Adicionar Carta do Álbum"), true, kEmerald, false, 15);
 
     auto entries = buildDeckOwnedEntries();
@@ -4205,7 +4116,8 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             const ui::Rect zTag{dock.x + 178, dock.y + 390, 98, 24};
             canvas.fillRect(zTag, ui::rgba(15, 23, 42, 225), 7);
             canvas.strokeRect(zTag, kBorderFocus, 1, 7);
-            fonts.bold.draw(canvas, tcgText("[R3] Zoom"), zTag.x + (zTag.w - fonts.bold.measure(tcgText("[R3] Zoom"), 11)) / 2,
+            const auto inspectPrompt = ui::formatPromptText("[X]");
+            fonts.bold.draw(canvas, inspectPrompt, zTag.x + (zTag.w - fonts.bold.measure(inspectPrompt, 11)) / 2,
                             fonts.bold.centeredY(zTag.y, zTag.h, 11), 11, kBorderFocus);
 
             const int ix = dock.x + 292;
@@ -4230,7 +4142,7 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                     cy += 19;
                 }
             } else {
-                fonts.regular.draw(canvas, tcgText("Energia Básica (1 por turno)"), ix, dock.y + 84, 14, kTextSec);
+                fonts.regular.draw(canvas, tcgText("Energia (1 por turno)"), ix, dock.y + 84, 14, kTextSec);
             }
 
             const std::string varLbl = std::string(tcgText("Variante: ")) +
@@ -4252,8 +4164,8 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             if (!profile_.decks.empty()) {
                 canAdd = cat.canAddToDeck(profile_.decks[static_cast<size_t>(dIdx)], profile_, {sel.cardId, sel.foil, sel.fullArt});
             }
-            drawButton(canvas, fonts, {dock.x + 20, dock.y + 422, 122, 44}, tcgText("[X] +1"), canAdd, kEmerald, !canAdd, 15);
-            drawButton(canvas, fonts, {dock.x + 150, dock.y + 422, 134, 44}, tcgText("[□] Remover"), false, kDanger, sel.inActiveDeck <= 0, 15);
+            drawButton(canvas, fonts, {dock.x + 20, dock.y + 422, 122, 44}, "[R1] +1", canAdd, kEmerald, !canAdd, 15);
+            drawButton(canvas, fonts, {dock.x + 150, dock.y + 422, 134, 44}, "[L1] −1", false, kDanger, sel.inActiveDeck <= 0, 15);
             drawButton(canvas, fonts, {dock.x + 292, dock.y + 422, 248, 44}, tcgText("[△] + do Álbum"), true, kGold, false, 15);
         }
     } else {
@@ -4346,12 +4258,14 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         }
 
         drawButton(canvas, fonts, {dock.x + 20, dock.y + dock.h - 56, dock.w - 40, 42},
-                   tcgText("[L1] Auto-Completar Deck (") + std::to_string(bal.maxDeckSize) + tcgText(" cartas)"),
+                   std::string("[□] ") + tcgText("Auto-Completar Deck (") + std::to_string(bal.maxDeckSize) + tcgText(" cartas)"),
                    false, kBorderFocus, sz >= bal.maxDeckSize, 15);
     }
 
     canvas.fillRect({0, kH - 54, kW, 54}, ui::rgba(8, 13, 24, 238));
-    fonts.semibold.draw(canvas, tcgText("[R3] Zoom  •  [△] Adicionar do Álbum  •  [X] +1  •  [□] Remover  •  [L1] Auto-Deck  •  [L2/R2] Deck  •  [L3] Álbum  •  [O] Voltar"),
+    fonts.semibold.draw(canvas, ui::formatPromptText(std::string("[X] ") + tcgText("Ver carta") +
+                        "  •  [R1] +1  •  [L1] −1  •  [L2/R2] " + tcgText("Elemento") +
+                        "  •  [L3] " + tcgText("Filtro") + "  •  [R3] " + tcgText("Álbum")),
                         34, kH - 36, 14, kTextSec);
 }
 
@@ -4396,9 +4310,8 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
         fonts.bold.draw(canvas, tcgText("ÁLBUM DE COLEÇÃO — SET #01: ") + bal.setName, 206, 24, 26, kGold);
     }
     drawButton(canvas, fonts, {1056, 20, 252, 42},
-               albumDeckPickerMode_ ? tcgText("Concluir Deck [O]") : tcgText("[L3] Deck Builder"),
+               albumDeckPickerMode_ ? tcgText("Concluir Deck [O]") : std::string("[R3] ") + tcgText("Deck Builder"),
                albumDeckPickerMode_, kEmerald, false, 15);
-    drawGoldPill(canvas, fonts, kW - 28, 41, gold_);
 
     // Collection Summary Banner
     canvas.fillRect(ACL.summaryBanner, kPanel, 14);
@@ -4407,7 +4320,7 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
                                  std::to_string(totalCards) + tcgText(" descobertas");
     fonts.bold.draw(canvas, colTitle, ACL.summaryBanner.x + 22, ACL.summaryBanner.y + 12, 18, kTextPrimary);
     const std::string subBanner = albumDeckPickerMode_
-                                      ? tcgText("Clique ou aperte [X] em uma carta possuída para adicioná-la ao Deck!")
+                                      ? ui::formatPromptText(std::string("[R1] ") + tcgText("Adicionar ao Deck"))
                                       : (tcgText("Misteriosas (??\?): ") + std::to_string(missingUnique));
     fonts.semibold.drawTruncated(canvas, subBanner, ACL.summaryBanner.x + 22, ACL.summaryBanner.y + 38, 14, 380,
                                  albumDeckPickerMode_ ? kEmerald : (missingUnique > 0 ? kGold : kEmerald));
@@ -4445,16 +4358,34 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
     // Subtle divider between Tab and Filters
     canvas.fillRect({214, 177, 2, 28}, ui::rgba(148, 163, 184, 75));
 
-    std::string filtName = tcgText("Exibir: Todas (") + std::to_string(totalCards) + ")";
+    int totalSlots = 0, ownedSlots = 0, totalFullArtSlots = 0, ownedFullArtSlots = 0;
+    for (const auto& c : cat.cards()) {
+        if (albumElementFilter_ >= 0 && static_cast<int>(c.element) != albumElementFilter_) continue;
+        ++totalSlots;
+        if (cat.ownedCount(profile_, {c.id, false, false}) + cat.ownedCount(profile_, {c.id, true, false}) > 0) {
+            ++ownedSlots;
+        }
+        if (c.hasFullArt && !c.isBasicEnergy()) {
+            ++totalFullArtSlots;
+            ++totalSlots;
+            if (cat.ownedCount(profile_, {c.id, false, true}) > 0) {
+                ++ownedFullArtSlots;
+                ++ownedSlots;
+            }
+        }
+    }
+    const int missingSlots = std::max(0, totalSlots - ownedSlots);
+
+    std::string filtName = tcgText("Exibir: Todas (") + std::to_string(totalSlots) + ")";
     ui::Color filtCol = kBorderFocus;
     if (albumCatalogFilter_ == AlbumCatalogFilter::Missing) {
-        filtName = tcgText("Filtro: Misteriosas (") + std::to_string(missingUnique) + ")";
+        filtName = tcgText("Filtro: Misteriosas (") + std::to_string(missingSlots) + ")";
         filtCol = kGold;
     } else if (albumCatalogFilter_ == AlbumCatalogFilter::Owned) {
-        filtName = tcgText("Filtro: Possuídas (") + std::to_string(ownedUnique) + ")";
+        filtName = tcgText("Filtro: Possuídas (") + std::to_string(ownedSlots) + ")";
         filtCol = kEmerald;
     }
-    drawButton(canvas, fonts, {236, 172, 304, 38}, filtName + tcgText(" [R1]"),
+    drawButton(canvas, fonts, {236, 172, 304, 38}, filtName + " [L3]",
                albumCatalogFilter_ != AlbumCatalogFilter::All, filtCol, false, 13);
 
     const std::array<const char*, 6> kElemLabels = {tcgText("Todos"), tcgText("Fogo"), tcgText("Gelo"), tcgText("Natureza"), tcgText("Luz"), tcgText("Sombra")};
@@ -4462,6 +4393,7 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
         const ui::Color ec = (i == 0) ? kGold : elementVisual(static_cast<TcgElement>(i - 1)).color;
         drawButton(canvas, fonts, {564 + i * 110, 172, 102, 38}, kElemLabels[static_cast<size_t>(i)],
                    albumElementFilter_ == (i - 1), ec, false, 13);
+        if (i > 0) drawTcgElementIcon(canvas, 564 + i * 110 + 14, 172 + 19, 9, static_cast<TcgElement>(i - 1));
     }
 
     // Left Catalog Grid (5 cols x 2 visible rows)
@@ -4490,14 +4422,19 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
                 const ui::Rect cardR{cell.x + 4, cell.y + 4, cell.w - 8, cell.h - 46};
                 const int tot = e.totalOwned();
                 const std::string shortNum = formatShortCardNum(def->num);
+                const std::string slotBadge = e.fullArtSlot
+                                                  ? (tot > 0 ? ("FA " + shortNum) : ("FA-" + std::to_string(e.bonusIndex)))
+                                                  : shortNum;
 
                 if (tot == 0) {
-                    // Empty Mystery Binder Slot (#2 + ???) — NEVER reveals unowned card!
-                    drawMysteryAlbumSlot(canvas, fonts, cardR, def->num, isFoc, false);
+                    // Empty Mystery Binder Slot — NEVER reveals unowned card or spoils which # is Full-Art!
+                    drawMysteryAlbumSlot(canvas, fonts, cardR,
+                                         e.fullArtSlot ? std::to_string(e.bonusIndex) : def->num,
+                                         isFoc, false, e.fullArtSlot);
                 } else {
                     TcgCardRenderOptions opt{};
-                    opt.fullArt = (e.ownedFullArt > 0);
-                    opt.foil = !opt.fullArt && (e.ownedFoil > 0);
+                    opt.fullArt = e.fullArtSlot;
+                    opt.foil = !e.fullArtSlot && (e.ownedNormal == 0 && e.ownedFoil > 0);
                     opt.focused = isFoc;
                     opt.dimmed = false;
                     opt.compact = true;
@@ -4506,8 +4443,9 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
 
                 const ui::Rect metaR{cell.x + 4, cardR.y + cardR.h + 6, cell.w - 8, 30};
                 canvas.fillRect(metaR, isFoc ? kRowFocus : kPanelSub, 8);
-                canvas.strokeRect(metaR, isFoc ? kGold : kBorderMuted, 1, 8);
-                fonts.bold.draw(canvas, shortNum, metaR.x + 10, fonts.bold.centeredY(metaR.y, metaR.h, 13), 13, kTextDim);
+                canvas.strokeRect(metaR, isFoc ? kGold : (e.fullArtSlot ? ui::rgba(250, 204, 21, 130) : kBorderMuted), 1, 8);
+                fonts.bold.draw(canvas, slotBadge, metaR.x + 10, fonts.bold.centeredY(metaR.y, metaR.h, 13), 13,
+                                e.fullArtSlot ? kGold : kTextDim);
 
                 if (tot == 0) {
                     const char* mysTxt = "???";
@@ -4518,7 +4456,7 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
                     int deckUsed = 0;
                     if (!profile_.decks.empty()) {
                         for (const auto& ck : profile_.decks[static_cast<size_t>(dIdx)].cards) {
-                            if (ck.cardId == def->id) ++deckUsed;
+                            if (ck.cardId == def->id && ck.fullArt == e.fullArtSlot) ++deckUsed;
                         }
                     }
                     const std::string rightTxt = (albumDeckPickerMode_ && deckUsed > 0)
@@ -4542,14 +4480,17 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
         if (const TcgCardDef* def = cat.findCard(sel.cardId)) {
             const int tot = sel.totalOwned();
             const std::string shortNum = formatShortCardNum(def->num);
+            const std::string mysteryNum = sel.fullArtSlot ? ("FA-" + std::to_string(sel.bonusIndex)) : shortNum;
             const int ix = dock.x + 292;
             const int iw = dock.w - 310;
 
             if (tot == 0) {
-                drawMysteryAlbumSlot(canvas, fonts, {dock.x + 20, dock.y + 18, 256, 368}, def->num, true, true);
+                drawMysteryAlbumSlot(canvas, fonts, {dock.x + 20, dock.y + 18, 256, 368},
+                                     sel.fullArtSlot ? std::to_string(sel.bonusIndex) : def->num,
+                                     true, true, sel.fullArtSlot);
 
-                fonts.bold.draw(canvas, shortNum + "  •  ???", ix, dock.y + 26, 22, kTextPrimary);
-                fonts.semibold.draw(canvas, tcgText("Carta Misteriosa"), ix, dock.y + 60, 16, kGold);
+                fonts.bold.draw(canvas, mysteryNum + "  •  ???", ix, dock.y + 26, 22, kTextPrimary);
+                fonts.semibold.draw(canvas, sel.fullArtSlot ? "Full-Art • ???" : tcgText("Carta Misteriosa"), ix, dock.y + 60, 16, kGold);
                 fonts.regular.draw(canvas, tcgText("Set #01: ") + bal.setName, ix, dock.y + 90, 14, kTextSec);
 
                 const ui::Rect stPill{ix, dock.y + 128, iw, 34};
@@ -4584,26 +4525,29 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
                 canvas.fillRect(tipBox, ui::rgba(22, 32, 54, 180), 12);
                 canvas.strokeRect(tipBox, kBorderMuted, 1, 12);
                 fonts.semibold.draw(canvas, tcgText("Onde descobrir: Loja de Boosters — Set #01"), tipBox.x + 16, tipBox.y + 18, 15, kTextPrimary);
-                fonts.regular.draw(canvas, tcgText("Número no Set: ") + shortNum + tcgText(" de ") + std::to_string(totalCards),
+                fonts.regular.draw(canvas, sel.fullArtSlot ? ("Full-Art: " + mysteryNum)
+                                                           : (tcgText("Número no Set: ") + shortNum + tcgText(" de ") + std::to_string(totalCards)),
                                    tipBox.x + 16, tipBox.y + 48, 14, kTextSec);
             } else {
                 TcgCardRenderOptions iOpt{};
-                iOpt.fullArt = (sel.ownedFullArt > 0);
-                iOpt.foil = !iOpt.fullArt && (sel.ownedFoil > 0);
+                iOpt.fullArt = sel.fullArtSlot;
+                iOpt.foil = !sel.fullArtSlot && (sel.ownedNormal == 0 && sel.ownedFoil > 0);
                 iOpt.focused = true;
                 iOpt.dimmed = false;
                 drawTcgCard(canvas, fonts, cat, *def, {dock.x + 20, dock.y + 18, 256, 368}, nowSec, iOpt);
-                const char* zLbl = albumDeckPickerMode_ ? tcgText("[R3] Zoom") : tcgText("[R3 / X] Zoom");
+                const auto zLbl = ui::formatPromptText("[X]");
                 const int zw = fonts.bold.measure(zLbl, 11) + 18;
                 const ui::Rect zTag{dock.x + 276 - zw, dock.y + 387, zw, 20};
                 canvas.fillRect(zTag, ui::rgba(15, 23, 42, 235), 6);
                 canvas.strokeRect(zTag, kBorderFocus, 1, 6);
                 fonts.bold.draw(canvas, zLbl, zTag.x + 9, fonts.bold.centeredY(zTag.y, zTag.h, 11), 11, kBorderFocus);
 
-                fonts.bold.drawTruncated(canvas, shortNum + " • " + def->name, ix, dock.y + 22, 19, iw, kTextPrimary);
+                const std::string titlePrefix = sel.fullArtSlot ? ("FA " + shortNum) : shortNum;
+                fonts.bold.drawTruncated(canvas, titlePrefix + " • " + def->name, ix, dock.y + 22, 19, iw, kTextPrimary);
                 const auto& ev = elementVisual(def->element);
                 const auto& rv = rarityVisual(def->rarity);
-                fonts.semibold.draw(canvas, std::string(ev.name) + " • " + rv.name, ix, dock.y + 52, 15, rv.border);
+                fonts.semibold.draw(canvas, std::string(ev.name) + " • " + rv.name + (sel.fullArtSlot ? " • Full-Art" : ""), ix, dock.y + 52, 15,
+                                    sel.fullArtSlot ? kGold : rv.border);
                 fonts.regular.draw(canvas, tcgText("Set #01: ") + bal.setName, ix, dock.y + 78, 14, kTextSec);
                 fonts.regular.draw(canvas, std::string(tcgText("Tipo: ")) + cardKindLabel(def->kind), ix, dock.y + 102, 14, kTextSec);
 
@@ -4621,8 +4565,8 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
                         fonts.regular.draw(canvas, tl, ix, ty, 13, kTextSec);
                         ty += 18;
                     }
-                } else {
-                    fonts.regular.draw(canvas, tcgText("Energia Básica do elemento ") + std::string(ev.name) + ".", ix, dock.y + 186, 13, kTextSec);
+                } else if (def->isBasicEnergy()) {
+                    fonts.regular.draw(canvas, tcgText("Energia do elemento ") + std::string(ev.name) + ".", ix, dock.y + 186, 13, kTextSec);
                 }
 
                 if (!def->flavor.empty()) {
@@ -4672,15 +4616,19 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
                         }
                     }
                     drawButton(canvas, fonts, {dock.x + 24, dock.y + 668, 336, 46},
-                               tcgText("[X] + Adicionar ao Deck (") + std::to_string(deckCopies) + ")", true, kEmerald, false, 15);
+                               std::string("[R1] +1 (") + std::to_string(deckCopies) + ")", true, kEmerald, false, 15);
                     drawButton(canvas, fonts, {dock.x + 370, dock.y + 668, 166, 46},
-                               tcgText("[□] -1 Deck"), false, kDanger, deckCopies <= 0, 15);
+                               "[L1] -1", false, kDanger, deckCopies <= 0, 15);
                 } else {
-                    int sellVal = cat.sellValueGold(def->id, false, false);
+                    int sellVal = cat.sellValueGold(def->id, false, sel.fullArtSlot);
                     int availTotal = 0;
-                    const std::array<TcgCardVariantKey, 3> sOrd = {{
-                        {def->id, false, false}, {def->id, true, false}, {def->id, false, true}
-                    }};
+                    std::vector<TcgCardVariantKey> sOrd;
+                    if (sel.fullArtSlot) {
+                        sOrd.push_back({def->id, false, true});
+                    } else {
+                        sOrd.push_back({def->id, false, false});
+                        sOrd.push_back({def->id, true, false});
+                    }
                     bool canAnySell = false;
                     for (const auto& vk : sOrd) {
                         int av = 0;
@@ -4703,13 +4651,10 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
     }
 
     canvas.fillRect({0, kH - 54, kW, 54}, ui::rgba(8, 13, 24, 238));
-    if (albumDeckPickerMode_) {
-        fonts.semibold.draw(canvas, tcgText("[X / Clique] Adicionar ao Deck  •  [□] Remover  •  [R3] Zoom  •  [L1/R1] Filtro  •  [Options] Elem.  •  [O] Voltar ao Deck"),
-                            34, kH - 36, 14, kTextSec);
-    } else {
-        fonts.semibold.draw(canvas, tcgText("[R3 / X] Zoom Carta  •  [L1/R1] Filtro  •  [Options] Elemento  •  [△] Vender Extra  •  [L3] Deck Builder  •  [O / Esc] Voltar"),
-                            34, kH - 36, 14, kTextSec);
-    }
+    fonts.semibold.draw(canvas, ui::formatPromptText(std::string("[X] ") + tcgText("Ver carta") +
+                        "  •  [R1] +1  •  [L1] −1  •  [L2/R2] " + tcgText("Elemento") +
+                        "  •  [L3] " + tcgText("Filtro") + "  •  [R3] " + tcgText("Deck Builder")),
+                        34, kH - 36, 14, kTextSec);
 }
 
 void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
@@ -5095,8 +5040,9 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
     canvas.fillRect(L.centerStrip, ui::rgba(8, 14, 28, 224), 12);
     canvas.strokeRect(L.centerStrip, engine_.activePlayer() == 0 ? kEmeraldBd : kDanger, 1, 12);
 
+    const std::string opponentTurn = tcgText("Vez de ") + opp.name;
     const std::string turnPhaseTxt = "T" + std::to_string(engine_.turnNumber()) + " • " +
-                                     (engine_.activePlayer() == 0 ? tcgText("SUA VEZ") : tcgText("VEZ DA IA")) + " • " +
+                                     (engine_.activePlayer() == 0 ? std::string(tcgText("SUA VEZ")) : opponentTurn) + " • " +
                                      duelPhaseLabel();
     const int tpW = std::min(430, fonts.bold.measure(turnPhaseTxt, 14) + 28);
     const ui::Rect turnPill{L.centerStrip.x + 10, L.centerStrip.y + 11, tpW, 38};
@@ -5121,7 +5067,7 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
     }
     const std::string endLbl = autoPassReady
                                    ? tcgText("Sem Ações — Passar Turno [X/R1]")
-                                   : (engine_.activePlayer() == 0 ? tcgText("Encerrar Turno [R1]") : tcgText("Vez da IA..."));
+                                   : (engine_.activePlayer() == 0 ? std::string(tcgText("Encerrar Turno [R1]")) : opponentTurn);
     drawButton(canvas, fonts, L.endTurnBtn, kExpandedArena && engine_.activePlayer() == 0 ? (engine_.stage() == TurnStage::Main ? tcgText("Entrar em combate") : engine_.stage() == TurnStage::Combat ? tcgText("Ir para finalização") : tcgText("Encerrar turno")) : endLbl, engine_.activePlayer() == 0,
                autoPassReady ? kGold : kEmerald, engine_.activePlayer() != 0, autoPassReady ? 14 : 15);
 
@@ -5781,7 +5727,7 @@ void TcgUi::renderDuelInspector(ui::Canvas& canvas, const ui::Fonts& fonts, floa
                 ruleTip = tcgText("1 Energia/turno: ligue em Criatura ou envie à Reserva Livre.");
             } else if (inspDef->kind == TcgCardKind::Creature) {
                 ruleTip = (inspDef->cost == 0)
-                              ? tcgText("Criatura Base (0): invoque grátis; requer 1+ Energia para atacar.")
+                              ? tcgText("Invocação grátis. Requer 1+ Energia para atacar.")
                               : tcgText("Invoque pagando da Reserva Livre; requer 1+ Energia p/ atacar.");
             } else if (inspDef->kind == TcgCardKind::Equipment) {
                 ruleTip = tcgText("Máx. 2 equipamentos por criatura (1 Arma + 1 Armadura).");
@@ -5897,6 +5843,8 @@ void TcgUi::renderCardZoomOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, fl
         return;
     }
 
+    if (screen_ == TcgScreen::Album || screen_ == TcgScreen::DeckBuilder) return;
+
     // Sleek bottom controls bar + clickable buttons
     canvas.fillRect({0, kH - 66, kW, 66}, ui::rgba(6, 10, 22, 232));
     canvas.fillRect({0, kH - 66, kW, 1}, ui::rgba(255, 255, 255, 32));
@@ -5922,10 +5870,8 @@ void TcgUi::renderNoticeBanner(ui::Canvas& canvas, const ui::Fonts& fonts) const
     const int px = 15;
     const int w = std::min(820, fonts.bold.measure(noticeText_, px) + 40);
     ui::Rect pill{kW - 24 - w, kH - 46, w, 38};
-#if defined(__linux__) && !defined(__ANDROID__)
     if (screen_ == TcgScreen::BoosterShop && (boosterPhase_ == BoosterPhase::Idle || boosterPhase_ == BoosterPhase::PackShake))
         pill.y = BoosterLayout{}.buyBtn.y - pill.h - 10;
-#endif
     canvas.fillRect(pill, ui::rgba(22, 30, 52, 248), 19);
     canvas.strokeRect(pill, kGoldBorder, 2, 19);
     fonts.bold.drawTruncated(canvas, noticeText_, pill.x + 20,

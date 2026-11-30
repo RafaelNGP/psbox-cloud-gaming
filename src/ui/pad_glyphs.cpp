@@ -155,6 +155,14 @@ void drawFaceButton(Canvas& c, const Font& letters, GlyphStyle style, PadButton 
     }
 }
 
+void drawPlayStationOptionsButton(Canvas& c, float cx, float cy, float r, Color color) {
+    const int halfWidth = static_cast<int>(r) + 4;
+    c.fillRect({static_cast<int>(cx) - halfWidth, static_cast<int>(cy) - 11,
+                2 * halfWidth, 22}, rgba(255, 255, 255, 40), 11);
+    for (int row = -1; row <= 1; ++row)
+        c.line(cx - 8, cy + row * 5, cx + 8, cy + row * 5, 2, color);
+}
+
 void drawXboxMenuButton(Canvas& c, float cx, float cy, float r, Color color) {
     const float k = r / 14.0f;
     c.fillCircle(cx, cy, r, rgba(255, 255, 255, 40));

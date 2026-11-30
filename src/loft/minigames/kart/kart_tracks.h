@@ -23,13 +23,33 @@ enum class TrackId : uint8_t {
     CircuitoNeon = 3
 };
 
+enum class KartRules : uint8_t { Original, Coastal, Desert, EqualPace, NeonTunnel, TwinTunnels, NeonItems };
+
+struct TrackRamp {
+    float startT;
+    float lipT;
+    float lateral;
+    float halfWidth;
+    float height;
+};
+
+struct TrackTunnel {
+    float entryT;
+    float exitT;
+    float landingT;
+};
+
 enum class SurfaceType : uint8_t {
     OutOfBounds = 0, // Beyond barrier wall
     OffRoad = 1,     // Grass / Sand / Canyon / Dark Grid (slows kart)
     Curb = 2,        // Red-white / Cyan-white / Amber-white / Neon curb
     Asphalt = 3,     // Main racing tarmac
     BoostPad = 4,    // Turbo zipper chevrons on road!
-    FinishLine = 5   // Checkered start/finish band
+    FinishLine = 5,  // Checkered start/finish band
+    ShallowWater,
+    JumpRamp,
+    TunnelBoost,
+    Gap
 };
 
 struct Vec2 {
@@ -87,7 +107,9 @@ enum class ObstacleKind : uint8_t {
     TrafficCone = 0,  // Striped orange/white racing pylon
     BarrierCrate = 1, // Beach striped hazard block / wooden barrier
     CanyonRock = 2,   // Desert canyon boulder pillar
-    NeonPylon = 3     // Cyber glowing magenta/cyan lane bollard
+    NeonPylon = 3,    // Cyber glowing magenta/cyan lane bollard
+    Cactus,
+    Palm
 };
 
 struct TrackObstacle {
@@ -128,19 +150,24 @@ struct BakedTrackMap {
     std::vector<TrackItemRow> itemRows;
     std::vector<TrackObstacle> obstacles;
 
-    // 768x768 pre-baked Mode-7 textures covering [-kTrackWorldHalf .. +kTrackWorldHalf]^2
+    std::vector<TrackRamp> ramps;
+    std::vector<TrackTunnel> tunnels;
+    int textureSize = kTrackTexSize;
+    float worldHalf = kTrackWorldHalf;
+
+    // Pre-baked Mode-7 textures covering [-worldHalf .. +worldHalf]^2
     std::vector<uint32_t> colorTex;
     std::vector<uint8_t> surfaceTex;
     std::vector<int16_t> nearestSpineTex;
 
     // Fast O(1) world-coordinate queries
     inline uint32_t sampleColor(float wx, float wy) const {
-        const float u = (wx + kTrackWorldHalf) * (static_cast<float>(kTrackTexSize) / (2.0f * kTrackWorldHalf));
-        const float v = (wy + kTrackWorldHalf) * (static_cast<float>(kTrackTexSize) / (2.0f * kTrackWorldHalf));
+        const float u = (wx + worldHalf) * (static_cast<float>(textureSize) / (2.0f * worldHalf));
+        const float v = (wy + worldHalf) * (static_cast<float>(textureSize) / (2.0f * worldHalf));
         const int ix = static_cast<int>(u);
         const int iy = static_cast<int>(v);
-        if (ix >= 0 && ix < kTrackTexSize && iy >= 0 && iy < kTrackTexSize) {
-            return colorTex[static_cast<size_t>(iy) * static_cast<size_t>(kTrackTexSize) + static_cast<size_t>(ix)];
+        if (ix >= 0 && ix < textureSize && iy >= 0 && iy < textureSize) {
+            return colorTex[static_cast<size_t>(iy) * static_cast<size_t>(textureSize) + static_cast<size_t>(ix)];
         }
         const int gx = static_cast<int>(wx * 0.045f);
         const int gy = static_cast<int>(wy * 0.045f);
@@ -156,6 +183,6 @@ struct BakedTrackMap {
 const char* trackName(TrackId id);
 const char* trackSubtitle(TrackId id);
 TrackTheme trackTheme(TrackId id);
-BakedTrackMap bakeTrack(TrackId id);
+BakedTrackMap bakeTrack(TrackId id, KartRules rules = KartRules::NeonItems);
 
 } // namespace xc::loft::kart

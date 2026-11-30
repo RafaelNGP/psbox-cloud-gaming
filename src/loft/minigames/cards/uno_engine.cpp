@@ -2,6 +2,7 @@
 // Copyright (C) 2026 RafaelNGP
 
 #include "loft/minigames/cards/uno_engine.h"
+#include "loft/minigames/bot_names.h"
 
 #include <algorithm>
 #include <array>
@@ -71,13 +72,6 @@ const char* colorName(CardColor color) {
     return "?";
 }
 
-std::string playerLabel(int playerIndex) {
-    if (playerIndex == 0) {
-        return "Player 0";
-    }
-    return "Bot " + std::to_string(playerIndex);
-}
-
 } // namespace
 
 std::string Card::label() const {
@@ -99,6 +93,8 @@ UnoEngine::UnoEngine(uint32_t seed)
 
 void UnoEngine::startNewGame(int numPlayers) {
     numPlayers_ = std::clamp(numPlayers, 2, 4);
+    const auto botNames = shuffledBotNames(rngState_);
+    std::copy_n(botNames.begin(), numPlayers_ - 1, botNames_.begin());
     currentPlayer_ = 0;
     direction_ = 1;
     winner_ = -1;
@@ -138,6 +134,13 @@ void UnoEngine::startNewGame(int numPlayers) {
     statusMessage_ = "New " + std::to_string(numPlayers_) + "-player UNO game! Top card: " +
                      colorName(activeColor_) + " " + topCard_.label() + ".";
     lastEvent_ = UnoTurnEvent{};
+}
+
+std::string UnoEngine::playerLabel(int playerIndex) const {
+    if (playerIndex > 0 && playerIndex < numPlayers_) {
+        return botNames_[static_cast<std::size_t>(playerIndex - 1)];
+    }
+    return "You";
 }
 
 bool UnoEngine::canPlayCard(int playerIndex, int cardHandIndex) const {

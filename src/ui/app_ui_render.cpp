@@ -321,8 +321,7 @@ void AppUi::drawHints(Canvas& c, const std::vector<std::pair<int, const char*>>&
             c.strokeRect(pad, kGray, 2, 6);
             x -= 10;
         } else if (icon == kIconOptions) {
-            c.fillRect({x - 4, static_cast<int>(cy) - 11, 2 * kR + 8, 22}, rgba(255, 255, 255, 40), 11);
-            for (int k = -1; k <= 1; ++k) c.line(cx - 8, cy + k * 5, cx + 8, cy + k * 5, 2, kGray);
+            drawPlayStationOptionsButton(c, cx, cy, kR, kGray);
         } else {
             drawFaceButton(c, fonts_.bold, icon, cx, cy, kR);
         }
@@ -491,8 +490,9 @@ void AppUi::drawTabs(Canvas& c) {
     // Centred pills in the top bar, between "L1" and "R1".
     const char* labels[4] = {tr(Str::TabGamePass), tr(Str::YourGames), tr(Str::TabConsoles), "Loft"};
     constexpr int kPx = 22, kPad = 26, kGap = 12, kH = 44, kY = 50;
+    const int tabCount = settings_.loftEnabled ? 4 : 3;
     int widths[4], total = 0;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < tabCount; ++i) {
         widths[i] = fonts_.semibold.measure(labels[i], kPx) + 2 * kPad;
         total += widths[i] + (i ? kGap : 0);
     }
@@ -504,7 +504,7 @@ void AppUi::drawTabs(Canvas& c) {
         fonts_.bold.draw(c, name, cx - fonts_.bold.measure(name, 16) / 2, fonts_.bold.centeredY(r.y, r.h, 16), 16, kGray);
     };
     shoulder(g_keyboardHints ? "Q" : buttonName(g_glyphStyle, PadButton::L1), x - 40);
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < tabCount; ++i) {
         bool on = (i < 3) && (static_cast<int>(tab_) == i);
         Rect r{x, kY, widths[i], kH};
         if (on) c.fillRect(r, kWhite, kH / 2);
@@ -1518,6 +1518,11 @@ void AppUi::drawLaunching(Canvas& c, uint64_t nowMs) {
     drawCentered(c, fonts_.bold, launching_.name, 500, 48, kWhite);
     drawCentered(c, fonts_.semibold, tr(Str::GettingReady), 576, 30, kGray);
     drawCentered(c, fonts_.regular, status_, 630, 26, kDim);
+    if (canEnterQueueLoft()) {
+        c.fillRect({740, 700, 440, 60}, rgba(28, 52, 65, 240), 18);
+        c.strokeRect({740, 700, 440, 60}, kGreen, 2, 18);
+        drawCentered(c, fonts_.semibold, tr(Str::WaitInLoft), 717, 22, kWhite);
+    }
     // Helpful tips rotating every ~7 seconds from when the launching screen opened.
     static constexpr Str kTips[] = {
         Str::TipTouchpadMenu,
@@ -1540,6 +1545,7 @@ void AppUi::drawLaunching(Canvas& c, uint64_t nowMs) {
         Str::TipInstantResume,
         Str::TipInGameMenu,
         Str::TipBackgroundSync,
+        Str::TipVisitLoft,
     };
     constexpr size_t kTipCount = sizeof(kTips) / sizeof(kTips[0]);
     if (!launchingStartMs_) {
@@ -1552,8 +1558,10 @@ void AppUi::drawLaunching(Canvas& c, uint64_t nowMs) {
     }
     uint64_t elapsedMs = nowMs >= launchingStartMs_ ? (nowMs - launchingStartMs_) : 0;
     size_t tipIndex = (launchingSeed_ + (elapsedMs / 7000)) % kTipCount;
+    if (!settings_.loftEnabled && kTips[tipIndex] == Str::TipVisitLoft) tipIndex = (tipIndex + 1) % kTipCount;
     drawCentered(c, fonts_.regular, tr(kTips[tipIndex]), 900, 22, kDim);
-    drawHints(c, {{kIconCircle, tr(Str::Cancel)}});
+    if (canEnterQueueLoft()) drawHints(c, {{kIconCross, tr(Str::WaitInLoft)}, {kIconCircle, tr(Str::Cancel)}});
+    else drawHints(c, {{kIconCircle, tr(Str::Cancel)}});
 }
 
 void AppUi::drawError(Canvas& c) {
@@ -1953,6 +1961,21 @@ void AppUi::drawAchievementsModal(Canvas& c, uint64_t nowMs) {
     drawHints(c, {{kIconCircle, tr(Str::Back)}});
 }
 
+void AppUi::drawLoftBackgroundProgress(Canvas& c, uint64_t nowMs) {
+    if (!loading_ && !trophySyncing_) return;
+
+    constexpr int x = 32;
+    constexpr int w = 420;
+    int y = 88;
+    auto draw = [&](const std::string& label, size_t done, size_t total) {
+        c.fillRect({x, y, w, 54}, rgba(15, 23, 42, 238), 10);
+        drawProgressBar(c, x + 12, y + 8, w - 24, nowMs, label, done, total);
+        y += 62;
+    };
+    if (loading_) draw(libraryProgressLabel(), loadingDone_, loadingTotal_);
+    if (trophySyncing_) draw(trophySyncLabel_, trophySyncDone_, trophySyncTotal_);
+}
+
 void AppUi::render(Canvas& c, uint64_t nowMs) {
     std::lock_guard<std::mutex> lock(mutex_);
     hintRects_.clear();
@@ -1980,6 +2003,19 @@ void AppUi::render(Canvas& c, uint64_t nowMs) {
             if (loft_) {
                 loft_->update(nowMs);
                 loft_->render(c, nowMs);
+                drawLoftBackgroundProgress(c, nowMs);
+                if (loftDuringLaunch_) {
+                    using Mode = loft::LoftScreen::Mode;
+                    const auto mode = loft_->mode();
+                    const bool minigame = mode == Mode::UnoGame || mode == Mode::PokerGame ||
+                                          mode == Mode::KartGame || mode == Mode::TcgGame;
+                    const int x = minigame ? kW - 552 : kW / 2 - 260;
+                    const int y = minigame ? 132 : 16;
+                    c.fillRect({x, y, 520, 44}, rgba(15, 23, 42, 240), 12);
+                    const int textW = std::min(488, fonts_.semibold.measure(status_, 19));
+                    fonts_.semibold.drawTruncated(c, status_, x + (520 - textW) / 2,
+                                                  fonts_.semibold.centeredY(y, 44, 19), 19, 488, kWhite);
+                }
             }
             break;
         case Screen::Streaming: break;
@@ -2003,6 +2039,11 @@ void AppUi::render(Canvas& c, uint64_t nowMs) {
     }
     if (mouseCursorVisible_ && screen_ != Screen::Streaming && screen_ != Screen::Splash) {
         drawMouseCursor(c, mouseCursorX_, mouseCursorY_);
+    }
+    if (queuedLoftFadeStart_ != 0) {
+        const uint64_t elapsed = nowMs > queuedLoftFadeStart_ ? nowMs - queuedLoftFadeStart_ : 0;
+        const int alpha = static_cast<int>(255 * std::min(elapsed, kQueuedLoftFadeMs) / kQueuedLoftFadeMs);
+        c.fillRect({0, 0, c.width(), c.height()}, rgba(0, 0, 0, alpha));
     }
 }
 

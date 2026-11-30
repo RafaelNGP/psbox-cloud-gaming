@@ -10,20 +10,23 @@ namespace xc::ui {
 UiEvent AppUi::takeLoftSupportEvent() {
     UiEvent event;
     if (!loft_ || !loft_->tcgUi().consumeSupportRequest()) return event;
-    bool liveCheckout = false;
-#if defined(__linux__) && !defined(__ANDROID__)
-    liveCheckout = loftSnapshot_["stripeLiveCheckout"].asBool();
-#endif
-    if ((liveCheckout || loftSnapshot_["stripeTestCheckout"].asBool()) && caps_.openUrl && loftWriter_) {
+    const bool liveCheckout = loftSnapshot_["stripeLiveCheckout"].asBool();
+    if ((liveCheckout || loftSnapshot_["stripeTestCheckout"].asBool()) && loftWriter_) {
         auto request = json::Value::object();
         request.set(liveCheckout ? "stripeLiveCheckout" : "stripeTestCheckout", true);
         request.set("amountMinor", loft_->tcgUi().supportAmountMinor());
         const auto reply = loftWriter_(std::move(request));
         const auto url = reply["checkoutUrl"].str();
         if (reply["amountMinor"].asInt() == loft_->tcgUi().supportAmountMinor() &&
-            url.starts_with("https://checkout.stripe.com/")) {
-            event.action = Action::OpenUrl;
-            event.url = url;
+            url.starts_with("https://checkout.stripe.com/") && url.find_first_of("\r\n") == std::string::npos &&
+            url.find('\0') == std::string::npos) {
+            if (caps_.console || !caps_.openUrl) {
+                loft_->tcgUi().showSupportQr(url);
+                dirty_ = true;
+            } else {
+                event.action = Action::OpenUrl;
+                event.url = url;
+            }
             return event;
         }
     }
@@ -54,7 +57,7 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
         return;
     }
     if (in.l1 || in.r1) {
-        if ((tab_ == Tab::Consoles && in.r1) || (tab_ == Tab::GamePass && in.l1)) {
+        if (settings_.loftEnabled && ((tab_ == Tab::Consoles && in.r1) || (tab_ == Tab::GamePass && in.l1))) {
             openLoftLocked();
             return;
         }
@@ -454,6 +457,11 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
     if (screen_ == Screen::Streaming || screen_ == Screen::Splash) {
         return ev;
     }
+    if (button == 1 && canEnterQueueLoft() && x >= 740 && x < 1180 && y >= 700 && y < 760) {
+        enterQueueLoftLocked();
+        return ev;
+    }
+    if (queuedLoftFadeStart_ != 0) return ev;
     if (screen_ == Screen::Loft && !reportOpen_) {
         if (button == 3) {
             NavInput backIn{};
@@ -744,13 +752,14 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
     if (screen_ == Screen::Home && !updatePrompt_ && !quitPrompt_ && !reportOpen_ && y >= 34 && y <= 110) {
         const char* labels[4] = {tr(Str::TabGamePass), tr(Str::YourGames), tr(Str::TabConsoles), "Loft"};
         constexpr int kPx = 22, kPad = 26, kGap = 12;
+        const int tabCount = settings_.loftEnabled ? 4 : 3;
         int widths[4], total = 0;
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < tabCount; ++i) {
             widths[i] = fonts_.semibold.measure(labels[i], kPx) + 2 * kPad;
             total += widths[i] + (i ? kGap : 0);
         }
         int tabX = (kW - total) / 2;
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < tabCount; ++i) {
             if (x >= tabX - 8 && x < tabX + widths[i] + 8) {
                 if (i == 3) {
                     openLoftLocked();
@@ -1317,6 +1326,10 @@ UiEvent AppUi::onTouch(const app::shell::TouchEvent& ev) {
     if (screen_ == Screen::Streaming || screen_ == Screen::Splash) return uiEv;
 
     uint64_t now = platform::nowMs();
+    if (screen_ == Screen::Loft && loft_ && loft_->handleTouch(ev)) {
+        if (touchTracker_.active && touchTracker_.fingerId == ev.fingerId) touchTracker_ = {};
+        return uiEv;
+    }
     constexpr float kTouchSlopSq = 256.0f; // 16px threshold
 
     if (ev.kind == app::shell::TouchEvent::Kind::Down) {
@@ -2033,6 +2046,7 @@ UiEvent AppUi::handleLocked(const NavInput& in) {
             break;
         case Screen::Launching:
             if (in.back) ev.action = Action::CancelLaunch;
+            else if (in.accept) enterQueueLoftLocked();
             break;
         case Screen::Error:
             if (!errorGame_.titleId.empty() || !errorGame_.productId.empty()) {
@@ -2080,6 +2094,7 @@ UiEvent AppUi::handleLocked(const NavInput& in) {
             }
             break;
         case Screen::Loft:
+            if (queuedLoftFadeStart_ != 0) return ev;
             if (loft_ && loft_->handleInput(in)) {
                 closeLoftLocked();
             }

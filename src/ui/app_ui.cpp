@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include "ui/app_ui_internal.h"
@@ -296,11 +297,9 @@ void AppUi::setCatalogState(std::vector<GameRow> rows, std::vector<GameTile> own
     }
     gamePassPool_ = std::move(gpPool);
     libraryPool_ = std::move(libPool);
-    if (!trophySyncing_) {
-        loading_ = loadingActive;
-        loadingDone_ = loadingDone;
-        loadingTotal_ = loadingTotal;
-    }
+    loading_ = loadingActive;
+    loadingDone_ = loadingDone;
+    loadingTotal_ = loadingTotal;
     rebuild(true);
 }
 
@@ -469,39 +468,43 @@ void AppUi::setConsoles(std::vector<ConsoleTile> consoles, bool known) {
     dirty_ = true;
 }
 
-void AppUi::setLoading(bool active, size_t done, size_t total, const std::string& customLabel) {
+void AppUi::setLoading(bool active, size_t done, size_t total) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (trophySyncing_ && customLabel.empty()) return;
-    if (active == loading_ && done == loadingDone_ && total == loadingTotal_ && customLabel == loadingLabel_) return;
+    if (active == loading_ && done == loadingDone_ && total == loadingTotal_) return;
     loading_ = active;
     loadingDone_ = done;
     loadingTotal_ = total;
-    loadingLabel_ = customLabel;
     dirty_ = true;
 }
 
-void AppUi::drawLoadingBar(Canvas& c, int x, int y, int w, uint64_t nowMs) {
-    // "Updating the game list..." or custom status over a thin bar: the share done, or a
-    // sliding segment while there's no measure yet.
-    if (!loading_) return;
-    std::string text = loadingLabel_.empty() ? tr(Str::UpdatingList) : loadingLabel_;
-    if (loadingLabel_.empty() && loadingTotal_) text += "  " + std::to_string(loadingDone_ * 100 / loadingTotal_) + "%";
-    if (w > 40 && fonts_.semibold.measure(text, 20) > w) {
-        while (!text.empty() && fonts_.semibold.measure(text + "...", 20) > w) {
-            text.pop_back();
-        }
-        text += "...";
+std::string AppUi::libraryProgressLabel() const {
+    std::string label = tr(Str::UpdatingList);
+    if (loadingTotal_ > 0) {
+        label += "  " + std::to_string(std::min(loadingDone_, loadingTotal_) * 100 / loadingTotal_) + "%";
     }
-    fonts_.semibold.draw(c, text, x, y, 20, kGray);
+    return label;
+}
+
+void AppUi::drawLoadingBar(Canvas& c, int x, int y, int w, uint64_t nowMs) {
+    if (trophySyncing_) {
+        drawProgressBar(c, x, y, w, nowMs, trophySyncLabel_, trophySyncDone_, trophySyncTotal_);
+    } else if (loading_) {
+        drawProgressBar(c, x, y, w, nowMs, libraryProgressLabel(), loadingDone_, loadingTotal_);
+    }
+}
+
+void AppUi::drawProgressBar(Canvas& c, int x, int y, int w, uint64_t nowMs,
+                            const std::string& label, size_t done, size_t total) {
+    fonts_.semibold.drawTruncated(c, label, x, y, 20, w, kGray);
     Rect track{x, y + 32, w, 6};
     c.fillRect(track, rgba(255, 255, 255, 40), 3);
-    if (loadingTotal_) {
-        int fill = static_cast<int>(static_cast<double>(w) * loadingDone_ / loadingTotal_);
+    if (total > 0) {
+        const int fill = static_cast<int>(static_cast<double>(w) * std::min(done, total) / total);
         if (fill > 0) c.fillRect({x, track.y, fill, track.h}, kGreen, 3);
     } else {
-        int seg = w / 4;
-        int pos = static_cast<int>((nowMs % 1400) * static_cast<uint64_t>(w + seg) / 1400) - seg;
-        int a = std::max(x, x + pos), b = std::min(x + w, x + pos + seg);
+        const int seg = w / 4;
+        const int pos = static_cast<int>((nowMs % 1400) * static_cast<uint64_t>(w + seg) / 1400) - seg;
+        const int a = std::max(x, x + pos), b = std::min(x + w, x + pos + seg);
         if (b > a) c.fillRect({a, track.y, b - a, track.h}, kGreen, 3);
     }
     animating_ = true;
@@ -524,10 +527,14 @@ void AppUi::setPlaytime(int64_t remainingSeconds, int64_t maxSeconds, bool unlim
     dirty_ = true;
 }
 
-void AppUi::setTrophySyncing(bool active) {
+void AppUi::setTrophySyncProgress(bool active, size_t done, size_t total, const std::string& label) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (trophySyncing_ == active) return;
+    if (active == trophySyncing_ && done == trophySyncDone_ && total == trophySyncTotal_ &&
+        label == trophySyncLabel_) return;
     trophySyncing_ = active;
+    trophySyncDone_ = done;
+    trophySyncTotal_ = total;
+    trophySyncLabel_ = label;
     dirty_ = true;
 }
 
@@ -1090,6 +1097,7 @@ bool AppUi::isActiveUsageScreen(Screen s) {
 }
 
 int AppUi::recordActiveUsageMsLocked(uint64_t elapsedMs) {
+    if (!settings_.loftEnabled) return 0;
     const bool inKart = screen_ == Screen::Loft && loft_ && loft_->mode() == xc::loft::LoftScreen::Mode::KartGame;
     // Keep fractional seconds separate so switching modes cannot turn kart time into Gold.
     auto accumulateSeconds = [](uint64_t& remainderMs, uint64_t deltaMs) {
@@ -1264,6 +1272,17 @@ int AppUi::activeUsageTotalSeconds() const {
 
 void AppUi::bindLoftWriterLocked() {
     if (!loft_) return;
+    // The copied transport has no UI capture and is safe to run away from the frame loop.
+    loft_->kartSettlementWriter = loftWriter_;
+    loft_->acceptKartSettlementSnapshot = [this](const json::Value& snapshot) {
+        if (snapshot["xuid"].str() != loftSnapshot_["xuid"].str() ||
+            snapshot["revision"].asInt() < loftSnapshot_["revision"].asInt() ||
+            (snapshot["goldLedgerVersion"].isNumber() && loftSnapshot_["goldLedgerVersion"].isNumber() &&
+             snapshot["goldLedgerVersion"].asInt() < loftSnapshot_["goldLedgerVersion"].asInt())) return false;
+        loftSnapshot_ = snapshot;
+        dirty_ = true;
+        return true;
+    };
     loft_->onlineWriter = [this](json::Value edit) {
         if (!loftWriter_) return json::Value{};
         auto reply = loftWriter_(std::move(edit));
@@ -1277,20 +1296,21 @@ void AppUi::bindLoftWriterLocked() {
 
 void AppUi::setOnlineLoftSnapshot(json::Value snapshot, LoftWriter writer) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!settings_.loftEnabled) return;
     if (!snapshot.isNull() && !loftXuid_.empty() && snapshot["xuid"].str() != loftXuid_) return;
-    if (!snapshot.isNull() && snapshot["xuid"].str() == loftSnapshot_["xuid"].str() &&
-        snapshot["revision"].asInt() < loftSnapshot_["revision"].asInt()) return;
+    if (!snapshot.isNull() && snapshot["xuid"].str() == loftSnapshot_["xuid"].str()) {
+        if (snapshot["revision"].asInt() < loftSnapshot_["revision"].asInt()) return;
+        if (snapshot["goldLedgerVersion"].isNumber() && loftSnapshot_["goldLedgerVersion"].isNumber() &&
+            snapshot["goldLedgerVersion"].asInt() < loftSnapshot_["goldLedgerVersion"].asInt()) return;
+    }
     loftWriter_ = std::move(writer);
     bindLoftWriterLocked();
     onlineLoft_ = true;
     loftSnapshot_ = std::move(snapshot);
     if (loft_ && loft_->isOpened()) {
-        bool liveCheckout = false;
-#if defined(__linux__) && !defined(__ANDROID__)
-        liveCheckout = loftSnapshot_["stripeLiveCheckout"].asBool();
-#endif
+        const bool liveCheckout = loftSnapshot_["stripeLiveCheckout"].asBool();
         loft_->tcgUi().setSupportCheckoutEnabled(
-            caps_.openUrl && (liveCheckout || loftSnapshot_["stripeTestCheckout"].asBool()),
+            loftWriter_ && (liveCheckout || loftSnapshot_["stripeTestCheckout"].asBool()),
             liveCheckout, liveCheckout && loftSnapshot_["stripeLivePilot"].asBool());
         loft_->applyOnlineSnapshot(loftSnapshot_);
     }
@@ -1324,7 +1344,38 @@ void AppUi::notifyLoftSupportBrowserResult(bool opened) {
     }
 }
 
+bool AppUi::loftEnabled() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return settings_.loftEnabled;
+}
+
+void AppUi::setLoftEnabledLocked(bool enabled) {
+    if (settings_.loftEnabled == enabled) return;
+    settings_.loftEnabled = enabled;
+    if (!enabled) {
+        flushActiveUsageLocked();
+        if (loft_ && loft_->isOpened()) closeLoftLocked();
+        loft_.reset();
+        loftSnapshot_ = {};
+        loftWriter_ = {};
+        onlineLoft_ = false;
+        resetLoftUsageLocked();
+    }
+    dirty_ = true;
+}
+
+bool AppUi::canEnterQueueLoft() const {
+    return screen_ == Screen::Launching && launchQueued_ && settings_.loftEnabled;
+}
+
+void AppUi::enterQueueLoftLocked() {
+    if (!canEnterQueueLoft()) return;
+    openLoftLocked();
+    loftDuringLaunch_ = true;
+}
+
 void AppUi::openLoftLocked(const std::string& profilePath) {
+    if (!settings_.loftEnabled) return;
     leaveLoftIfOpenLocked();
     if (!loft_) loft_ = std::make_unique<xc::loft::LoftScreen>(fonts_);
     const std::string path = !profilePath.empty() ? profilePath : resolvedLoftProfilePathLocked();
@@ -1352,12 +1403,9 @@ void AppUi::openLoftLocked(const std::string& profilePath) {
             loftPresenceNudge_();
         }
         bindLoftWriterLocked();
-        bool liveCheckout = false;
-#if defined(__linux__) && !defined(__ANDROID__)
-        liveCheckout = loftSnapshot_["stripeLiveCheckout"].asBool();
-#endif
+        const bool liveCheckout = loftSnapshot_["stripeLiveCheckout"].asBool();
         loft_->tcgUi().setSupportCheckoutEnabled(
-            caps_.openUrl && (liveCheckout || loftSnapshot_["stripeTestCheckout"].asBool()),
+            loftWriter_ && (liveCheckout || loftSnapshot_["stripeTestCheckout"].asBool()),
             liveCheckout, liveCheckout && loftSnapshot_["stripeLivePilot"].asBool());
         loft_->applyOnlineSnapshot(loftSnapshot_);
     }
@@ -1385,6 +1433,8 @@ void AppUi::openLoftLocked(const std::string& profilePath) {
 }
 
 void AppUi::leaveLoftIfOpenLocked() {
+    loftDuringLaunch_ = false;
+    queuedLoftFadeStart_ = 0;
     if (loft_ && loft_->isOpened()) {
         loft_->saveProfile();
         loft_->close();
@@ -1403,13 +1453,15 @@ void AppUi::closeLoft() {
 }
 
 void AppUi::closeLoftLocked() {
+    const bool resumeLaunch = loftDuringLaunch_;
     leaveLoftIfOpenLocked();
-    screen_ = Screen::Home;
+    screen_ = resumeLaunch ? Screen::Launching : Screen::Home;
     dirty_ = true;
 }
 
 xc::loft::LoftScreen* AppUi::loftScreen() {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!settings_.loftEnabled) return nullptr;
     if (!loft_) loft_ = std::make_unique<xc::loft::LoftScreen>(fonts_);
     return loft_.get();
 }
@@ -1432,10 +1484,65 @@ bool AppUi::isLoftTcgMode(bool duelOnly) const {
            (!duelOnly || loft_->tcgUi().screen() == xc::loft::tcg::TcgScreen::DuelArena);
 }
 
-bool AppUi::isLoftKartMode() const {
+bool AppUi::isLoftKartMode(bool drivingOnly) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return screen_ == Screen::Loft && loft_ && loft_->isOpened() &&
-           loft_->mode() == xc::loft::LoftScreen::Mode::KartGame;
+    if (screen_ != Screen::Loft || !loft_ || !loft_->isOpened() ||
+        loft_->mode() != loft::LoftScreen::Mode::KartGame) return false;
+    const auto& kart = loft_->kartUi();
+    return !drivingOnly || (kart.screen() == loft::kart::KartScreen::Racing && !kart.isPaused() &&
+                            !kart.engine().isIntro() && !kart.engine().isFinished());
+}
+
+media::LoftAudioScene AppUi::loftAudioScene() {
+    using media::LoftTrack;
+    using Mode = loft::LoftScreen::Mode;
+    using loft::kart::KartScreen;
+    using loft::kart::TrackId;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!settings_.loftEnabled || screen_ != Screen::Loft || !loft_ || !loft_->isOpened()) return {LoftTrack::None};
+    switch (loft_->mode()) {
+        case Mode::UnoGame: return {LoftTrack::Uno, {}, loft_->takeUnoAudioEvents()};
+        case Mode::PokerGame: return {LoftTrack::Poker, {}, loft_->pokerUi().takeAudioEvents()};
+        case Mode::TcgGame: {
+            auto& tcg = loft_->tcgUi();
+            media::LoftAudioScene scene{LoftTrack::Tcg};
+            scene.cards = tcg.takeAudioEvents();
+            if (scene.cards.active && tcg.engine().isGameOver())
+                scene.track = tcg.engine().winner() == 0 ? LoftTrack::TcgVictory : LoftTrack::TcgDefeat;
+            return scene;
+        }
+        case Mode::KartGame: {
+            const auto& kart = loft_->kartUi();
+            if (kart.screen() == KartScreen::Podium) return {LoftTrack::KartPodium};
+            if (kart.screen() == KartScreen::MainMenu || kart.isGarageOpen())
+                return {LoftTrack::KartMenu};
+            media::LoftAudioScene scene{LoftTrack::KartMenu};
+            const auto& engine = kart.engine();
+            switch (engine.trackId()) {
+                case TrackId::CircuitoPsbox: scene.track = LoftTrack::KartPsbox; break;
+                case TrackId::PraiaDoSol: scene.track = LoftTrack::KartPalmeiras; break;
+                case TrackId::ValeDoPorDoSol: scene.track = LoftTrack::KartCanion; break;
+                case TrackId::CircuitoNeon: scene.track = LoftTrack::KartNeon; break;
+            }
+            if (kart.screen() == KartScreen::Racing && engine.numRacers() > 0) {
+                const auto& player = engine.playerKart();
+                scene.kart = {
+                    .inRace = true,
+                    .active = !kart.isPaused() && (engine.isCountdown() || engine.isRacing()) &&
+                              player.gapRecoverySec <= 0.0f,
+                    .throttle = player.accelerating,
+                    .drifting = player.drifting,
+                    .boosting = player.boostTimer > 0.0f || player.nitroTimer > 0.0f,
+                    .inWater = player.inWater && player.hopOffset < 4.0f,
+                    .speed = std::fabs(player.speed) / engine.classMaxRoadSpeed(),
+                    .impacts = player.impactSounds,
+                    .jumps = player.jumpSounds,
+                };
+            }
+            return scene;
+        }
+        default: return {LoftTrack::Apartment};
+    }
 }
 
 void AppUi::openDetails(const GameTile& tile) {
@@ -1664,6 +1771,13 @@ void AppUi::markUnclaimable(const std::string& productId) {
 
 void AppUi::showLaunching(const GameTile& game, const std::string& status) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (loftDuringLaunch_) {
+        launching_ = game;
+        status_ = status;
+        dirty_ = true;
+        return;
+    }
+    if (screen_ != Screen::Launching) launchQueued_ = false;
     leaveLoftIfOpenLocked();
     if (screen_ != Screen::Launching) {
         launchingStartMs_ = 0;
@@ -1677,8 +1791,30 @@ void AppUi::showLaunching(const GameTile& game, const std::string& status) {
 
 void AppUi::setLaunchStatus(const std::string& status) {
     std::lock_guard<std::mutex> lock(mutex_);
+    launchQueued_ = false;
     status_ = status;
     dirty_ = true;
+}
+
+void AppUi::setLaunchQueueStatus(const std::string& status) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    launchQueued_ = true;
+    status_ = status;
+    dirty_ = true;
+}
+
+bool AppUi::isWaitingInLoft() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return loftDuringLaunch_;
+}
+
+bool AppUi::beginQueuedLoftFade(uint64_t nowMs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    launchQueued_ = false;
+    if (!loftDuringLaunch_) return false;
+    queuedLoftFadeStart_ = std::max<uint64_t>(1, nowMs);
+    dirty_ = true;
+    return true;
 }
 
 void AppUi::showStreaming() {
@@ -1818,6 +1954,7 @@ void AppUi::setUpdateStatus(const std::string& status, float fraction) {
 
 void AppUi::setSettings(const SettingsChoice& choice) {
     std::lock_guard<std::mutex> lock(mutex_);
+    setLoftEnabledLocked(choice.loftEnabled);
     settings_ = choice;
     fonts_.setScale(app::uiScaleFactor(choice.uiScale));
     gyroMode_ = choice.gyroMode;

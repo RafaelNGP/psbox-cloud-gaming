@@ -7,6 +7,7 @@
 
 #include <array>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -84,7 +85,8 @@ std::string encodeFurnitureVariantKey(const std::string& catalogId, ui::Color pr
 bool decodeFurnitureVariantKey(const std::string& key, std::string& outCatalogId,
                                ui::Color& outPrimaryColor, ui::Color& outSecondaryColor,
                                int* outUsesLeft = nullptr);
-int furnitureCustomColorPrice(const FurnitureSpec& spec, ui::Color primaryColor, ui::Color secondaryColor = 0);
+int furnitureCustomColorPrice(const FurnitureSpec& spec, ui::Color primaryColor, ui::Color secondaryColor = 0,
+                              int basePrice = -1);
 
 const std::vector<AvatarOptionSpec>& avatarOptionsCatalog();
 const AvatarOptionSpec* findAvatarOption(const std::string& category, const std::string& id);
@@ -131,6 +133,7 @@ public:
         uint8_t sideBit = 0;          // kTableSideNorth / East / South / West
         Facing faceTable = Facing::Down;
     };
+    std::string gameAtSeat(const PlacedItem& seat) const;
     const PlacedItem* findCardGameOnTable(const std::string& tableUid) const;
     AdjacentTableSide findAdjacentRoundTableSide(float worldX, float worldY) const;
 
@@ -138,9 +141,7 @@ public:
     void resetUnlocksToDefault();
     bool isOptionUnlocked(const std::string& kindOrCategory, const std::string& id) const;
     void unlockOption(const std::string& kindOrCategory, const std::string& id);
-    // Per-color outfit economy: Hoodie ("hoodie") is 100% free in all colors; every other outfit
-    // is purchased per individual preset color, OR unlocked across ALL colors (including custom HSL)
-    // via a discounted Master All-Colors Bundle (8x single-color price = 50% off 16 colors).
+    // Paid outfit styles and their palette or HSL unlocks are purchased separately.
     static bool isStandardOutfitPresetColor(ui::Color color, std::string* outName = nullptr);
     bool isOutfitAllColorsUnlocked(const std::string& outfitId) const;
     bool isOutfitColorUnlocked(const std::string& outfitId, ui::Color color) const;
@@ -156,6 +157,7 @@ public:
 
     // Draft cart computation for Design & Avatar editors
     std::vector<CartEntry> unownedInRoomStyle(const RoomStyle& draft) const;
+    std::optional<CartEntry> pendingAvatarColor(const std::string& category, const AvatarConfig& draft) const;
     std::vector<CartEntry> unownedInAvatarConfig(const AvatarConfig& draft) const;
     bool checkoutCart(const std::vector<CartEntry>& cart);
 
@@ -166,7 +168,8 @@ public:
     RoomStyle& roomStyle() { return roomStyle_; }
     const RoomStyle& roomStyle() const { return roomStyle_; }
 
-    json::Value avatarJson() const;
+    json::Value avatarJson() const { return avatarJson(avatarConfig_); }
+    static json::Value avatarJson(const AvatarConfig& config);
     void applyAvatarJson(const json::Value& value);
     AvatarConfig& avatarConfig() { return avatarConfig_; }
     const AvatarConfig& avatarConfig() const { return avatarConfig_; }

@@ -366,6 +366,7 @@ constexpr Column kEnglish = {
     "Your library loads instantly from persistent local cache without boot loading screens", // TipInstantResume
     "Swipe down on the touchpad during gameplay to adjust volume, bitrate, and stream settings", // TipInGameMenu
     "Background delta sync keeps your catalog and shelf lists updated automatically", // TipBackgroundSync
+    "Visit the Loft to decorate your room, play minigames and build your deck.", // TipVisitLoft
     // Settings descriptions
     "Changes the language of the application interface and the preferred audio and subtitles in cloud games", // SettingDescLanguage
     "Sets the maximum streaming video resolution (1080p, 720p, or Best available). Takes effect on the next launch", // SettingDescResolution
@@ -594,6 +595,8 @@ constexpr Column kEnglish = {
     "Large (115%)",                                                                   // UiScaleLarge
     "Extra Large (130%)",                                                             // UiScaleExtraLarge
     "Scales menus, text and list rows for easier reading on TVs, handhelds and phones.", // SettingDescUiScale
+    "Show the Loft tab and enable Loft background services.", // LoftSettingDescription
+    "Wait in the Loft", // WaitInLoft
     "SET #01 • LAUNCH", // TcgLaunch
     "Chronicles of the Realm", // TcgChronicles
     "100 collectible cards across Fire, Ice, Nature, Light and Shadow, including 10 exclusive panoramic full-art cards!", // TcgSetDescription

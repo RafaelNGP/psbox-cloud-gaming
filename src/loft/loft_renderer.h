@@ -45,7 +45,9 @@ public:
                     float nowSeconds,
                     bool showGrid,
                     const GhostPlacementPreview& ghost = {},
-                    const std::unordered_map<std::string, uint8_t>* activeTableSides = nullptr);
+                    const std::unordered_map<std::string, uint8_t>* activeTableSides = nullptr,
+                    bool inventoryOpen = false, const PlacedItem* pickup = nullptr,
+                    bool showInteraction = true);
 
     // Shared building blocks (also used for large Shop Item Preview & Avatar Creator thumbnails!)
     static void drawFloorRegion(ui::Canvas& canvas, int x0, int y0, int cols, int rows,
@@ -56,7 +58,7 @@ public:
                                     const PlacedItem& item, const LoftMap& map,
                                     const RoomStyle& style, int screenX, int screenY,
                                     int tilePx, float nowSeconds, uint8_t alpha = 255,
-                                    uint8_t activeTableSides = 0);
+                                    uint8_t activeTableSides = 0, ui::Rect rugFootprint = {});
     static void drawModularAvatar(ui::Canvas& canvas, const ui::Fonts* fonts,
                                   int centerX, int footY, float scale,
                                   const AvatarConfig& cfg, Facing facing,

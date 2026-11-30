@@ -197,6 +197,7 @@ bool Settings::load(const std::string& path) {
     regionRtt.clear();
     for (const auto& [name, ms] : (*j)["regionRtt"].members())
         if (ms.asInt() > 0) regionRtt[name] = static_cast<int>(ms.asInt());
+    loftEnabled = (*j)["loftEnabled"].asBool(loftEnabled);
     queueReadyAlert = (*j)["queueReadyAlert"].asBool(queueReadyAlert);
     previewFeatures = (*j)["previewFeatures"].asBool(previewFeatures);
     syncTrophies = (*j)["syncTrophies"].asBool(syncTrophies);
@@ -441,6 +442,7 @@ bool Settings::save(const std::string& path) const {
     v.set("audioRoute", audioRoute);
     v.set("voiceRouting", voiceRouting);
     v.set("padSpeakerVolume", padSpeakerVolume);
+    v.set("loftEnabled", loftEnabled);
     v.set("queueReadyAlert", queueReadyAlert);
     v.set("previewFeatures", previewFeatures);
     v.set("syncTrophies", syncTrophies);

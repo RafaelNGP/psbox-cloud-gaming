@@ -123,8 +123,11 @@ void LoftAvatar::update(float dtSeconds, const ui::NavInput& input, const LoftMa
         standUp();
     }
 
-    // Update facing direction toward the dominant input axis even when blocked.
-    if (std::abs(ax) > std::abs(ay)) {
+    // Diagonal steps face sideways. Keep that facing through small stick
+    // variations until the vertical component clearly dominates.
+    const bool facingSideways = facing_ == Facing::Left || facing_ == Facing::Right;
+    const float sidewaysThreshold = facingSideways ? 0.50f : 0.65f;
+    if (std::abs(ax) >= std::abs(ay) * sidewaysThreshold) {
         facing_ = (ax > 0.0f) ? Facing::Right : Facing::Left;
     } else {
         facing_ = (ay > 0.0f) ? Facing::Down : Facing::Up;

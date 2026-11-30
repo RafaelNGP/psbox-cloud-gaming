@@ -366,6 +366,7 @@ constexpr Column kItalian = {
     "La libreria si carica all'istante dalla cache locale persistente all'avvio dell'app", // TipInstantResume
     "Scorri verso il basso sul touchpad durante il gioco per regolare volume, bitrate e stream", // TipInGameMenu
     "La sincronizzazione in background mantiene il catalogo e le liste sempre aggiornati", // TipBackgroundSync
+    "Visita il Loft per arredare la stanza, giocare ai minigiochi e creare il tuo mazzo.", // TipVisitLoft
     // Settings descriptions
     "Modifica la lingua dell'interfaccia dell'applicazione e le preferenze di audio e sottotitoli nei giochi cloud", // SettingDescLanguage
     "Imposta la risoluzione video massima (1080p, 720p o Migliore disponibile). Ha effetto al prossimo avvio", // SettingDescResolution
@@ -594,6 +595,8 @@ constexpr Column kItalian = {
     "Grande (115%)",                                                                  // UiScaleLarge
     "Molto grande (130%)",                                                            // UiScaleExtraLarge
     "Ingrandisce menu, testi e righe per facilitare la lettura su TV, console portatili e smartphone.", // SettingDescUiScale
+    "Mostra la scheda Loft e attiva i suoi servizi in background.", // LoftSettingDescription
+    "Attendi nel Loft", // WaitInLoft
     "SET 01 • LANCIO", // TcgLaunch
     "Cronache del regno", // TcgChronicles
     "100 carte collezionabili tra Fuoco, Ghiaccio, Natura, Luce e Ombra, con 10 illustrazioni panoramiche esclusive.", // TcgSetDescription

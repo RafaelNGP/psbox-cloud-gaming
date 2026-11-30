@@ -58,6 +58,7 @@ void drawFaceButton(Canvas& c, const Font& letters, GlyphStyle style, PadButton 
 
 // Xbox Menu (three lines) and View (two overlapping windows) on a round
 // key of radius `r`, lines in `color`.
+void drawPlayStationOptionsButton(Canvas& c, float cx, float cy, float r, Color color);
 void drawXboxMenuButton(Canvas& c, float cx, float cy, float r, Color color);
 void drawXboxViewButton(Canvas& c, float cx, float cy, float r, Color color);
 

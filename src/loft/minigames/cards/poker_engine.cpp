@@ -2,6 +2,7 @@
 // Copyright (C) 2026 RafaelNGP
 
 #include "loft/minigames/cards/poker_engine.h"
+#include "loft/minigames/bot_names.h"
 
 #include <algorithm>
 #include <array>
@@ -216,7 +217,6 @@ void PokerEngine::startNewMatch(int numSeats,
         } else {
             sc.type = PokerSeatType::Bot;
             sc.playerId = "bot_" + std::to_string(i);
-            sc.displayName = "Bot " + std::to_string(i);
             sc.avatarSeed = static_cast<uint32_t>(i * 97u + 13u);
             sc.hasAvatarConfig = true;
             sc.avatarConfig = makePresetBotAvatar(i, sc.avatarSeed);
@@ -239,10 +239,20 @@ void PokerEngine::startCustomMatch(const PokerTableConfig& config) {
         tableConfig_.seats[0].displayName = "Player";
         tableConfig_.seats[0].startingChips = tableConfig_.defaultStartingChips;
         tableConfig_.seats[1].type = PokerSeatType::Bot;
-        tableConfig_.seats[1].displayName = "Bot 1";
         tableConfig_.seats[1].startingChips = tableConfig_.defaultStartingChips;
     } else if (tableConfig_.seats.size() > 6) {
         tableConfig_.seats.resize(6);
+    }
+
+    const auto botNames = shuffledBotNames(rngState_);
+    auto nextName = botNames.begin();
+    for (auto& seat : tableConfig_.seats) {
+        if (seat.type != PokerSeatType::Bot || !seat.displayName.empty()) continue;
+        while (std::any_of(tableConfig_.seats.begin(), tableConfig_.seats.end(),
+                           [&](const auto& other) { return other.displayName == *nextName; })) {
+            ++nextName;
+        }
+        seat.displayName = *nextName++;
     }
 
     seats_.clear();
@@ -255,7 +265,7 @@ void PokerEngine::startCustomMatch(const PokerTableConfig& config) {
         s.type = sc.type;
         s.playerId = sc.playerId.empty() ? ("seat_" + std::to_string(i)) : sc.playerId;
         s.displayName = sc.displayName.empty()
-                            ? (sc.type == PokerSeatType::Human ? ("Player " + std::to_string(i)) : ("Bot " + std::to_string(i)))
+                            ? ("Player " + std::to_string(i))
                             : sc.displayName;
         s.avatarSeed = sc.avatarSeed;
         s.hasAvatarConfig = sc.hasAvatarConfig;

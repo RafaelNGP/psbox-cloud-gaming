@@ -3,6 +3,8 @@
 
 #include "test_harness.h"
 
+#include "loft/minigames/tcg/tcg_text.h"
+#include "loft/loft_text.h"
 #include "loft/loft_avatar.h"
 #include "loft/loft_map.h"
 #include "loft/loft_renderer.h"
@@ -98,19 +100,19 @@ void testLoftMapCore() {
     // Out-of-bounds or wall tile should fail
     CHECK(!map.canPlaceItem("sofa", 0, 10, 0).ok);
     CHECK(!map.canPlaceItem("sofa", 12, 2, 0).ok);
-    // Overlapping default sofa at (2, 9) 5x2 should fail
-    CHECK(!map.canPlaceItem("sofa", 2, 9, 0).ok);
-    // Empty floor area at (13, 5) with rot=1 (2x5 -> ty 5..9; max interior ty is 11 since height=13 and ty=12 is wall)
-    CHECK(map.canPlaceItem("sofa", 13, 5, 1).ok);
-    CHECK(map.placeFromInventory("sofa", 13, 5, 1));
+    // Overlapping default sofa at (10, 6) 5x2 should fail
+    CHECK(!map.canPlaceItem("sofa", 10, 6, 0).ok);
+    // Empty floor area at (6, 5) with rot=1 (2x5 -> ty 5..9; max interior ty is 11 since height=13 and ty=12 is wall)
+    CHECK(map.canPlaceItem("sofa", 6, 5, 1).ok);
+    CHECK(map.placeFromInventory("sofa", 6, 5, 1));
     CHECK(map.inventoryCount("sofa") == 0);
     // Vertical sofa top row (dy=0 -> ty=5) is walkable behind the headrest; body rows (ty=6..9) are solid
-    CHECK(map.isTileWalkable(13, 5));
-    CHECK(!map.isTileWalkable(13, 6));
-    CHECK(!map.isTileWalkable(14, 9));
+    CHECK(map.isTileWalkable(6, 5));
+    CHECK(!map.isTileWalkable(6, 6));
+    CHECK(!map.isTileWalkable(7, 9));
     // Overlapping newly placed sofa fails
     map.addInventory("plant", 1);
-    CHECK(!map.canPlaceItem("plant", 13, 6, 0).ok);
+    CHECK(!map.canPlaceItem("plant", 6, 6, 0).ok);
 
     // Tall furniture at ty=2 (back wall/floor) and ty>=3, but NOT at ty=1
     map.addInventory("bookshelf", 2);
@@ -166,7 +168,7 @@ void testLoftMapCore() {
 void testLoftEconomyAndPersistence() {
     loft::LoftMap map;
     const int startGold = map.wallet().gold;
-    CHECK(startGold == 2100);
+    CHECK(startGold == 200);
 
     // Economy: +1 Gold per full minute of active usage
     CHECK(!map.recordActiveUsageSeconds(0, "Menus"));
@@ -193,36 +195,47 @@ void testLoftEconomyAndPersistence() {
 
     // Unowned room style & avatar config detection + checkoutCart
     loft::RoomStyle draftStyle = map.roomStyle();
-    draftStyle.floorPattern = "checker";    // 250 Gold
-    draftStyle.wallPattern = "cyberGrid";   // 150 Gold
-    draftStyle.windowDecor = "blinds";      // 180 Gold
+    draftStyle.floorPattern = "checker";
+    draftStyle.wallPattern = "cyberGrid";
+    draftStyle.windowDecor = "blinds";
     auto styleCart = map.unownedInRoomStyle(draftStyle);
     CHECK(styleCart.size() == 3);
 
+    auto colored = draftStyle;
+    colored.floorColor = ui::rgba(0x3b, 0x82, 0xf6);
+    colored.wallColor = ui::rgba(1, 2, 3);
+    colored.windowDecor = "none";
+    colored.curtainColor = colored.wallColor;
+    const auto colors = map.unownedInRoomStyle(colored);
+    CHECK(colors.size() == 4);
+    CHECK(colors.at(2).kind == "surface_color" && colors.at(2).id == "floor:#3B82F6" && colors.at(2).unitPrice == 100);
+    CHECK(colors.at(3).kind == "surface_all" && colors.at(3).id == "wall" && colors.at(3).unitPrice == 1000);
+
     loft::AvatarConfig draftAvatar = map.avatarConfig();
-    draftAvatar.hairStyle = "long";         // 180 Gold
-    draftAvatar.eyeStyle = "wide";          // Free (independent of mouth & accessories!)
-    draftAvatar.mouthStyle = "happy";       // Free (mix-and-match mouth!)
-    draftAvatar.accessoryStyle = "glasses"; // 80 Gold (moved to independent Accessories layer)
-    draftAvatar.outfitStyle = "cyber";      // 60 Gold (per preset color!)
+    draftAvatar.hairStyle = "long";
+    draftAvatar.eyeStyle = "wide";
+    draftAvatar.mouthStyle = "happy";
+    draftAvatar.accessoryStyle = "glasses";
+    draftAvatar.outfitStyle = "cyber";
     draftAvatar.outfitColor = ui::rgba(0x3b, 0x82, 0xf6); // Azul Royal preset
-    draftAvatar.shoeStyle = "boots";        // 75 Gold
+    draftAvatar.shoeStyle = "boots";
     auto avatarCart = map.unownedInAvatarConfig(draftAvatar);
-    CHECK(avatarCart.size() == 4);
+    CHECK(avatarCart.size() == 6);
 
     // Insufficient funds check leaves wallet untouched
     std::vector<loft::CartEntry> tooExpensive = {
         {"furn", "arcade_kart", "Fliperama Kart", loft::Currency::Gold, 999999, 1}
     };
+    map.wallet().gold = 3000;
     const int goldBeforeFail = map.wallet().gold;
     CHECK(!map.checkoutCart(tooExpensive));
     CHECK(map.wallet().gold == goldBeforeFail);
 
-    // Checkout style + avatar carts (total: 250+150+180 + 180+80+60+75 = 975 Gold)
+    // Room styles, avatar pieces and one separate outfit color.
     std::vector<loft::CartEntry> combined = styleCart;
     combined.insert(combined.end(), avatarCart.begin(), avatarCart.end());
     CHECK(map.checkoutCart(combined));
-    CHECK(map.wallet().gold == goldBeforeFail - 975);
+    CHECK(map.wallet().gold == goldBeforeFail - 1700);
     CHECK(map.unownedInRoomStyle(draftStyle).empty());
     CHECK(map.unownedInAvatarConfig(draftAvatar).empty());
 
@@ -256,6 +269,43 @@ void testLoftEconomyAndPersistence() {
     CHECK(!reloaded.isOutfitColorUnlocked("cyber", ui::rgba(0x10, 0xb9, 0x81))); // Other colors remain locked!
 }
 
+void testOnlineDesignCart() {
+    ui::Fonts fonts;
+    loft::LoftScreen screen(fonts);
+    screen.open({}, "Design", true);
+    auto state = *json::parse(R"({"revision":1,"gold":300,"unlocks":[],"placements":[],"inventory":{}})");
+    screen.applyOnlineSnapshot(state);
+    int calls = 0;
+    screen.onlineWriter = [&](json::Value edit) {
+        ++calls;
+        const auto& cart = edit["cart"];
+        CHECK(cart.size() == 2);
+        CHECK(cart[0]["kind"].str() == "floor" && cart[0]["key"].str() == "herringbone");
+        CHECK(cart[1]["kind"].str() == "surface_color" && cart[1]["key"].str() == "floor:#06B6D4");
+        CHECK(edit["style"]["floorPattern"].str() == "herringbone");
+        state.set("style", edit["style"]);
+        state.set("unlocks", *json::parse(R"(["floor:herringbone","surface_color:floor:#06B6D4"])"));
+        state.set("gold", 0);
+        state.set("revision", 2);
+        return state;
+    };
+    screen.setMode(loft::LoftScreen::Mode::Design);
+    const ui::NavInput right{.right = true};
+    const ui::NavInput accept{.accept = true};
+    screen.handleInput(right);
+    screen.handleInput(accept);
+    for (int i = 0; i < 5; ++i) screen.handleInput(right);
+    screen.handleInput(ui::NavInput{.down = true}); // Same column, second row of floor colors.
+    screen.handleInput(accept);
+    screen.handleInput(ui::NavInput{.options = true});
+    CHECK(screen.mode() == loft::LoftScreen::Mode::Cart);
+    screen.handleInput(accept);
+    screen.handleInput(accept);
+    CHECK(calls == 1);
+    CHECK(screen.mode() == loft::LoftScreen::Mode::Explore);
+    CHECK(screen.map().isOptionUnlocked("surface_color", "floor:#06B6D4"));
+}
+
 void testLoftPerColorOutfitEconomy() {
     loft::LoftMap map;
     map.wallet().gold = 7000;
@@ -268,7 +318,7 @@ void testLoftPerColorOutfitEconomy() {
     CHECK(map.isOutfitColorUnlocked("hoodie", cfg.outfitColor));
     CHECK(map.unownedInAvatarConfig(cfg).empty());
 
-    // 2. Paid outfit (e.g. "jacket" = 150P/color) unlocks STRICTLY per purchased color
+    // 2. Buying a jacket and blue dye unlocks the jacket and that swatch.
     const ui::Color blue = ui::rgba(0x3b, 0x82, 0xf6);
     const ui::Color green = ui::rgba(0x10, 0xb9, 0x81);
     const ui::Color customHsl = ui::rgba(0x99, 0x22, 0xee);
@@ -276,24 +326,24 @@ void testLoftPerColorOutfitEconomy() {
     cfg.outfitStyle = "jacket";
     cfg.outfitColor = blue;
     auto cartBlue = map.unownedInAvatarConfig(cfg);
-    CHECK(cartBlue.size() == 1);
-    CHECK(cartBlue[0].kind == "outfit_color");
-    CHECK(cartBlue[0].unitPrice == 150);
+    CHECK(cartBlue.size() == 2);
+    CHECK(cartBlue.at(0).kind == "outfit" && cartBlue.at(1).kind == "outfit_color");
+    CHECK(cartBlue.at(0).unitPrice == 200 && cartBlue.at(1).unitPrice == 100);
     CHECK(map.checkoutCart(cartBlue));
 
     CHECK(map.isOutfitColorUnlocked("jacket", blue));
     CHECK(!map.isOutfitColorUnlocked("jacket", green));
     CHECK(!map.isOutfitColorUnlocked("jacket", customHsl));
     CHECK(!map.isOutfitAllColorsUnlocked("jacket"));
-    CHECK(map.countOwnedOutfitPresetColors("jacket") == 1);
+    CHECK(map.countOwnedOutfitPresetColors("jacket") == 2);
 
-    // 3. Picking a custom HSL special color charges the discounted All-Colors Bundle (50% off 16 colors = 8x = 1200P)
-    //    and unlocks ALL 16 preset colors + ALL 16.7M HSL colors forever!
+    // 3. A custom color buys the 1,000 Gold bundle
+    //    and unlocks all preset and custom colors.
     cfg.outfitColor = customHsl;
     auto cartAll = map.unownedInAvatarConfig(cfg);
     CHECK(cartAll.size() == 1);
     CHECK(cartAll[0].kind == "outfit_all");
-    CHECK(cartAll[0].unitPrice == 150 * 8);
+    CHECK(cartAll[0].unitPrice == 1000);
     CHECK(map.checkoutCart(cartAll));
 
     CHECK(map.isOutfitAllColorsUnlocked("jacket"));
@@ -340,6 +390,20 @@ void testLoftAvatarMechanics() {
     }
     CHECK(av.y() > startY + 10.0f);                 // slid along Y!
     CHECK(av.x() >= 1.0f * loft::kTileSize + 18.5f - 0.01f);
+
+    // Diagonal movement keeps the side pose even when the vertical input varies.
+    av.update(1.0f / 60.0f, {.stickY = -1.0f}, map);
+    CHECK(av.facing() == loft::Facing::Up);
+    for (float y : {-0.70f, -0.75f, -1.0f, -0.68f}) {
+        av.update(1.0f / 60.0f, {.stickX = 0.70f, .stickY = y}, map);
+        CHECK(av.facing() == loft::Facing::Right);
+    }
+    av.update(1.0f / 60.0f, {.stickX = 0.55f, .stickY = -1.0f}, map);
+    CHECK(av.facing() == loft::Facing::Right);
+    av.update(1.0f / 60.0f, {.stickX = 0.25f, .stickY = 1.0f}, map);
+    CHECK(av.facing() == loft::Facing::Down);
+    av.update(1.0f / 60.0f, {.stickX = -0.70f, .stickY = 0.75f}, map);
+    CHECK(av.facing() == loft::Facing::Left);
 
     // 2. Sitting on all 3 sofa slots across all 4 rotations aligns facing()
     for (int rot = 0; rot < 4; ++rot) {
@@ -524,7 +588,7 @@ void testLoftAppUiAndRendering() {
     ui::AppUi app(fonts, images);
     ui::Canvas canvas(1920, 1080);
 
-    // 1. Direct openLoft() + close via Circle
+    // 1. Direct openLoft() + explicit exit through the menu
     app.setProfile("TesterTag", "", "1000");
     app.showHome();
     CHECK(app.screen() == ui::Screen::Home);
@@ -539,7 +603,15 @@ void testLoftAppUiAndRendering() {
     ui::NavInput back;
     back.back = true;
     back.nowMs = 1100;
+    if (app.loftScreen()->mode() == loft::LoftScreen::Mode::AvatarEditor) app.handle(back);
     app.handle(back);
+    CHECK(app.screen() == ui::Screen::Loft);
+    const auto exitThroughMenu = [&] {
+        app.handle(ui::NavInput{.options = true});
+        app.handle(ui::NavInput{.up = true});
+        app.handle(ui::NavInput{.accept = true});
+    };
+    exitThroughMenu();
     CHECK(app.screen() == ui::Screen::Home);
     CHECK(!app.loftScreen()->isOpened());
 
@@ -555,7 +627,7 @@ void testLoftAppUiAndRendering() {
     CHECK(app.screen() == ui::Screen::Loft);
 
     // Exit back to Home, then test L1 from GamePass -> Loft
-    app.handle(back);
+    exitThroughMenu();
     CHECK(app.screen() == ui::Screen::Home);
     app.showTab(ui::Tab::GamePass);
     ui::NavInput l1;
@@ -563,7 +635,7 @@ void testLoftAppUiAndRendering() {
     l1.nowMs = 1300;
     app.handle(l1);
     CHECK(app.screen() == ui::Screen::Loft);
-    app.handle(back);
+    exitThroughMenu();
     CHECK(app.screen() == ui::Screen::Home);
 
     // 3. Top-bar 4th tab ("Loft") mouse click opens Loft
@@ -635,20 +707,78 @@ void testLoftAppUiAndRendering() {
         app.handle(nextTab);
     }
 
-    // AvatarEditor mode (3)
+    // AvatarEditor mode (3): cursor navigation MUST NOT auto-apply; [X] applies & multi-item cart sums total
     openStartMenuAndPick(3);
     CHECK(loft->mode() == loft::LoftScreen::Mode::AvatarEditor);
-    app.render(canvas, 3000);
+    {
+        loft->map().wallet().gold = 5000;
+        const std::string hairInitial = loft->draftAvatarConfig().hairStyle;
+        const ui::Color hairColorInitial = loft->draftAvatarConfig().hairColor;
+
+        // Moving cursor right across hairstyles to reach color swatches MUST NOT mutate draftAvatarConfig()
+        for (int step = 0; step < 5; ++step) {
+            ui::NavInput rNav{};
+            rNav.right = true;
+            app.handle(rNav);
+        }
+        CHECK(loft->draftAvatarConfig().hairStyle == hairInitial);
+        CHECK(loft->draftAvatarConfig().hairColor == hairColorInitial);
+
+        // Pressing [X] (accept) applies the focused locked hairstyle
+        ui::NavInput applyNav{};
+        applyNav.accept = true;
+        app.handle(applyNav);
+        CHECK(loft->draftAvatarConfig().hairStyle != hairInitial);
+
+        // Cross both lines of Olhos to reach Boca, then move right and apply a mouth.
+        for (int d = 0; d < 3; ++d) {
+            ui::NavInput dNav{};
+            dNav.down = true;
+            app.handle(dNav);
+        }
+        {
+            ui::NavInput rNav{};
+            rNav.right = true;
+            app.handle(rNav);
+            CHECK(loft->draftAvatarConfig().mouthStyle == loft->map().avatarConfig().mouthStyle);
+            app.handle(applyNav);
+            CHECK(loft->draftAvatarConfig().mouthStyle != loft->map().avatarConfig().mouthStyle);
+        }
+
+        // Cross the second line of Boca, then apply a paid outfit in Roupa.
+        {
+            ui::NavInput dNav{};
+            dNav.down = true;
+            app.handle(dNav);
+            app.handle(dNav);
+            ui::NavInput rNav{};
+            rNav.right = true;
+            app.handle(rNav);
+            app.handle(applyNav);
+            CHECK(loft->draftAvatarConfig().outfitStyle != loft->map().avatarConfig().outfitStyle);
+        }
+
+        // Press [Options] -> opens Mode::Cart with all 3 unowned items accumulated together!
+        const int goldBeforeMulti = loft->map().wallet().gold;
+        ui::NavInput optNav{};
+        optNav.options = true;
+        app.handle(optNav);
+        CHECK(loft->mode() == loft::LoftScreen::Mode::Cart);
+        app.render(canvas, 3050);
+        CHECK(canvasVaried(canvas));
+
+        // First accept focuses Finalizar Compra, second accept buys ALL items at once & saves Avatar
+        app.handle(applyNav);
+        app.handle(applyNav);
+        CHECK(loft->mode() == loft::LoftScreen::Mode::Explore);
+        CHECK(loft->map().wallet().gold < goldBeforeMulti);
+        CHECK(loft->map().avatarConfig().hairStyle != hairInitial);
+    }
+    app.render(canvas, 3080);
     CHECK(canvasVaried(canvas));
 
-    // Multiplayer mode (4)
+    // Settings mode (4)
     openStartMenuAndPick(4);
-    CHECK(loft->mode() == loft::LoftScreen::Mode::Multiplayer);
-    app.render(canvas, 3100);
-    CHECK(canvasVaried(canvas));
-
-    // Settings mode (5)
-    openStartMenuAndPick(5);
     CHECK(loft->mode() == loft::LoftScreen::Mode::Settings);
     const bool lightBefore = loft->map().wallet().roomLightOn;
     ui::NavInput acc;
@@ -667,24 +797,175 @@ void testLoftAppUiAndRendering() {
     app.render(canvas, 3400);
     CHECK(canvasVaried(canvas));
 
-    // StartMenu -> Deck & Álbum TCG (6) opens quick Deck/Album ONLY mode
-    openStartMenuAndPick(6);
+    // StartMenu -> Deck & Álbum TCG (5) opens quick Deck/Album ONLY mode
+    openStartMenuAndPick(5);
     CHECK(loft->mode() == loft::LoftScreen::Mode::TcgGame);
     CHECK(loft->tcgUi().screen() == loft::tcg::TcgScreen::DeckBuilder);
     CHECK(loft->tcgUi().isQuickAlbumOnly());
     app.render(canvas, 3450);
     CHECK(canvasVaried(canvas));
 
-    // StartMenu -> Sair do Loft (7) exits back to Home
-    openStartMenuAndPick(7);
+    // StartMenu -> Sair do Loft (6) exits back to Home
+    openStartMenuAndPick(6);
     CHECK(app.screen() == ui::Screen::Home);
     CHECK(!app.loftScreen()->isOpened());
+}
+
+void testLoftToggleAndQueueHandoff() {
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    ui::ImageCache images([] {});
+    ui::AppUi app(fonts, images);
+    ui::GameTile game;
+    game.titleId = "queued";
+    game.name = "Queued Game";
+    auto settings = app.settings();
+    settings.loftEnabled = false;
+    app.setSettings(settings);
+    app.showHome();
+    app.openLoft();
+    CHECK(app.screen() == ui::Screen::Home);
+    CHECK(app.loftScreen() == nullptr);
+    CHECK(app.recordActiveUsageMs(60000) == 0);
+
+    app.showLaunching(game, "Connecting");
+    app.setLaunchQueueStatus("In queue");
+    const ui::NavInput enter{.accept = true};
+    CHECK(app.handle(enter).action == ui::Action::None);
+    CHECK(app.screen() == ui::Screen::Launching);
+    settings.loftEnabled = true;
+    app.setSettings(settings);
+    CHECK(app.handle(enter).action == ui::Action::None);
+    CHECK(app.screen() == ui::Screen::Loft);
+    CHECK(app.isWaitingInLoft());
+
+    app.setLaunchQueueStatus("Still in queue");
+    app.closeLoft();
+    CHECK(app.screen() == ui::Screen::Launching);
+    CHECK(app.handle(enter).action == ui::Action::None);
+    CHECK(app.isWaitingInLoft());
+
+    app.setLaunchStatus("Starting stream");
+    CHECK(app.beginQueuedLoftFade(1000));
+    const ui::NavInput back{.back = true};
+    CHECK(app.handle(back).action == ui::Action::None);
+    CHECK(app.screen() == ui::Screen::Loft);
+    ui::Canvas canvas(1920, 1080);
+    app.render(canvas, 1240);
+    CHECK(canvas.data()[0] == ui::rgba(0, 0, 0));
+    app.showStreaming();
+    CHECK(app.screen() == ui::Screen::Streaming);
+    CHECK(!app.isWaitingInLoft());
+    CHECK(!app.loftScreen()->isOpened());
+}
+
+void testLoftBackgroundProgressAndGoldCredits() {
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    ui::ImageCache images([] {});
+    ui::AppUi app(fonts, images);
+    auto starting = *json::parse(R"({"xuid":"123","revision":1,"gold":201,"goldLedgerVersion":2,
+        "placements":[],"inventory":{},"goldCredits":[{"id":"presence:100","amount":1,"earnedAt":100}]})");
+    app.setOnlineLoftSnapshot(starting);
+    app.setLoading(true, 2, 10);
+    app.setTrophySyncProgress(true, 3, 10, "Sincronizando conquistas");
+    app.openLoft();
+    app.loftScreen()->setMode(loft::LoftScreen::Mode::Explore);
+
+    ui::Canvas canvas(1920, 1080);
+    const auto pixel = [&](int x, int y) { return canvas.data()[y * canvas.width() + x]; };
+    app.render(canvas, 1000);
+    const auto notFilled = pixel(300, 130);
+    const auto trophyFill = pixel(75, 192);
+    CHECK(pixel(75, 130) == trophyFill);
+    CHECK(notFilled != trophyFill);
+    const int popupEdge = 1920 - 32 - fonts.bold.measure("207 Gold", 18) - 46 - 10 - 1;
+    const auto noPopup = pixel(popupEdge, 38);
+    const auto balanceBorder = pixel(1887, 38);
+    CHECK(balanceBorder != noPopup);
+
+    app.setCatalogState({}, {}, {}, false, false, {}, {}, true, 8, 10);
+    auto credited = *json::parse(R"({"xuid":"123","revision":1,"gold":207,"goldLedgerVersion":4,
+        "placements":[],"inventory":{},"goldCredits":[{"id":"presence:100","amount":1,"earnedAt":100},
+        {"id":"presence:160","amount":1,"earnedAt":160},{"id":"uno:win","amount":5,"earnedAt":161}]})");
+    app.setOnlineLoftSnapshot(credited);
+    app.render(canvas, 1016);
+    CHECK(pixel(300, 130) == trophyFill);
+    CHECK(pixel(75, 192) == trophyFill);
+    const auto creditPopup = pixel(popupEdge, 38);
+    CHECK(creditPopup != noPopup);
+    CHECK(pixel(1887, 38) == balanceBorder);
+
+    app.setOnlineLoftSnapshot(starting); // A delayed presence reply cannot rewind the wallet.
+    CHECK(app.activeUsageGold() == 207);
+    app.setOnlineLoftSnapshot(credited); // The same receipts must not enqueue again.
+    app.render(canvas, 2620);
+    CHECK(pixel(popupEdge, 38) != noPopup); // The second queued credit follows the first.
+    app.render(canvas, 4240);
+    CHECK(pixel(popupEdge, 38) == noPopup);
+    CHECK(pixel(1887, 38) == balanceBorder);
+    app.setTrophySyncProgress(false);
+    app.render(canvas, 4256);
+    CHECK(pixel(300, 130) == trophyFill);
+    CHECK(pixel(75, 192) != trophyFill);
+}
+
+void testLoftAvatarFirstVisitAndWrappedGrid() {
+    const std::string path = "/tmp/psbox-loft-avatar-intro-" + std::to_string(getpid()) + ".json";
+    std::remove(path.c_str());
+    ui::Fonts fonts;
+    loft::LoftMap profile;
+    profile.wallet().totalPlaySeconds = 120;
+    CHECK(profile.saveToFile(path));
+
+    loft::LoftScreen screen(fonts);
+    screen.open(path, "AvatarTester", true);
+    screen.applyOnlineSnapshot(json::Value{});
+    CHECK(screen.mode() == loft::LoftScreen::Mode::Explore);
+    const auto snapshot = *json::parse(R"({"revision":1,"gold":200,"placements":[],"inventory":{}})");
+    screen.applyOnlineSnapshot(snapshot);
+    CHECK(screen.mode() == loft::LoftScreen::Mode::AvatarEditor);
+    const ui::NavInput accept{.accept = true};
+    screen.handleInput(ui::NavInput{.right = true});
+    screen.handleInput(accept);
+    CHECK(screen.draftAvatarConfig().hairStyle == "bob");
+
+    const ui::NavInput down{.down = true};
+    screen.handleInput(down); // Olhos, first line
+    screen.handleInput(down); // Olhos, second line
+    screen.handleInput(down); // Boca, first line
+    screen.handleInput(down); // Boca, second line
+    screen.handleInput(accept);
+    CHECK(screen.draftAvatarConfig().mouthStyle == "cat");
+
+    screen.setMode(loft::LoftScreen::Mode::AvatarEditor);
+    CHECK(screen.handlePointer(1365, 231, true, 0)); // First hair swatch.
+    screen.handleInput(down);
+    screen.handleInput(accept);
+    CHECK(screen.draftAvatarConfig().hairColor == ui::rgba(0x94, 0xa3, 0xb8));
+    screen.handleInput(ui::NavInput{.up = true});
+    screen.handleInput(accept);
+    CHECK(screen.draftAvatarConfig().hairColor == ui::rgba(0x24, 0x19, 0x14));
+
+    CHECK(screen.handlePointer(234, 693, true, 0)); // First skin swatch.
+    screen.handleInput(down);
+    screen.handleInput(accept);
+    CHECK(screen.draftAvatarConfig().skinColor == ui::rgba(0xd9, 0x9b, 0x6e));
+    screen.handleInput(ui::NavInput{.back = true});
+    screen.close();
+
+    loft::LoftScreen reopened(fonts);
+    reopened.open(path, "AvatarTester", true);
+    reopened.applyOnlineSnapshot(snapshot);
+    CHECK(reopened.mode() == loft::LoftScreen::Mode::Explore);
+    std::remove(path.c_str());
 }
 
 void testLoftWalkAnimationCyclesContinuously() {
     ui::Fonts fonts;
     loft::LoftScreen screen(fonts);
     screen.open("/tmp/psbox_loft_walk_anim_test.json", "WalkTester");
+    screen.setMode(loft::LoftScreen::Mode::Explore);
     // Place avatar in open walkable floor area
     screen.avatar().resetPosition(13.5f * loft::kTileSize, 8.5f * loft::kTileSize, loft::Facing::Down);
 
@@ -737,6 +1018,70 @@ void writeCanvasPpm(const ui::Canvas& c, const std::string& path) {
     f.write(reinterpret_cast<const char*>(rgb.data()), static_cast<std::streamsize>(rgb.size()));
 }
 
+void testLoftPickupPromptsAndArcadeAnimation() {
+    ui::Fonts fonts;
+    CHECK(fonts.load("assets/fonts"));
+    loft::LoftMap map;
+    map.wallet().roomLightOn = true;
+    map.placedItems().clear();
+    map.placedItems().push_back({"pickup", "plant", 8, 7});
+    loft::LoftAvatar avatar;
+    avatar.resetPosition(8.5f * loft::kTileSize, 8.2f * loft::kTileSize, loft::Facing::Up);
+    const auto* pickup = avatar.checkInteraction(map, false);
+    CHECK(pickup && pickup->uid == "pickup");
+    const char* qaDir = std::getenv("PSBOX_LOFT_INTERACTION_QA_DIR");
+    auto capture = [&](const ui::Canvas& canvas, const char* name) {
+        if (qaDir && *qaDir) writeCanvasPpm(canvas, std::string(qaDir) + "/" + name + ".ppm");
+    };
+    loft::LoftRenderer renderer;
+    auto prompt = [&](bool keyboard, ui::GlyphStyle style, const char* name) {
+        ui::g_keyboardHints = keyboard;
+        ui::g_glyphStyle = style;
+        ui::Canvas canvas(540, 360);
+        renderer.renderRoom(canvas, fonts, map, avatar, map.roomStyle(), map.avatarConfig(),
+                            0, 0, 1.0f, 1.0f, false, {}, nullptr, true, pickup);
+        capture(canvas, name);
+        return canvas;
+    };
+    const auto savedKeys = ui::g_keyboardHints.load();
+    const auto savedStyle = ui::g_glyphStyle.load();
+    const auto keyboard = prompt(true, savedStyle, "pickup_keyboard");
+    const auto playstation = prompt(false, ui::GlyphStyle::PlayStation, "pickup_playstation");
+    const auto xbox = prompt(false, ui::GlyphStyle::Xbox, "pickup_xbox");
+    ui::g_keyboardHints = savedKeys;
+    ui::g_glyphStyle = savedStyle;
+
+    auto changedPixels = [](const ui::Canvas& a, const ui::Canvas& b, ui::Rect region) {
+        int count = 0;
+        for (int y = region.y; y < region.y + region.h; ++y) {
+            for (int x = region.x; x < region.x + region.w; ++x) {
+                const int offset = y * a.width() + x;
+                if (a.data()[offset] != b.data()[offset]) ++count;
+            }
+        }
+        return count;
+    };
+    const ui::Rect balloon{100, 125, 345, 71};
+    CHECK(changedPixels(keyboard, playstation, balloon) > 20);
+    CHECK(changedPixels(keyboard, xbox, balloon) > 20);
+    CHECK(changedPixels(playstation, xbox, balloon) > 20);
+
+    loft::PlacedItem arcade{"arcade", "arcade_kart", 4, 4};
+    auto frame = [&](float time, const char* name) {
+        ui::Canvas canvas(224, 280, ui::rgba(34, 44, 54));
+        renderer.drawPlacedFurniture(canvas, &fonts, arcade, map, map.roomStyle(), 48, 128, 64, time);
+        capture(canvas, name);
+        return canvas;
+    };
+    const auto first = frame(0.0f, "arcade_start");
+    const auto second = frame(2.0f, "arcade_racing");
+    // At this scale the cabinet is 97x184 at (63,64). Only the CRT may change.
+    const ui::Rect crt{81, 110, 62, 44};
+    const auto animated = changedPixels(first, second, crt);
+    CHECK(animated > 100);
+    CHECK(animated == changedPixels(first, second, {0, 0, first.width(), first.height()}));
+}
+
 void testLoftStoolSeatingFourSides() {
     ui::Fonts fonts;
     loft::LoftMap map;
@@ -755,24 +1100,16 @@ void testLoftStoolSeatingFourSides() {
     cfg.shoeStyle = "sneakers";
     cfg.shoeColor = ui::rgba(46, 52, 66);
 
-    // Find starter table_wood and its 4 surrounding stools (N, S, W, E)
-    const loft::PlacedItem* table = nullptr;
-    const loft::PlacedItem* stoolN = nullptr;
-    const loft::PlacedItem* stoolS = nullptr;
-    const loft::PlacedItem* stoolW = nullptr;
-    const loft::PlacedItem* stoolE = nullptr;
-    for (const auto& it : map.placedItems()) {
-        if (it.catalogId == "table_wood") table = &it;
-    }
-    CHECK(table != nullptr);
-    for (const auto& it : map.placedItems()) {
-        if (it.catalogId != "stool_wood") continue;
-        if (it.ty == table->ty - 1) stoolN = &it;
-        else if (it.ty == table->ty + 2) stoolS = &it;
-        else if (it.tx == table->tx - 1) stoolW = &it;
-        else if (it.tx == table->tx + 3) stoolE = &it;
-    }
-    CHECK(stoolN != nullptr && stoolS != nullptr && stoolW != nullptr && stoolE != nullptr);
+    auto& placements = map.placedItems();
+    placements = {{"table", "table_wood", 9, 8},
+                  {"north", "stool_wood", 10, 7}, {"south", "stool_wood", 10, 10},
+                  {"west", "stool_wood", 8, 8}, {"east", "stool_wood", 12, 8}};
+    map.rebuildColliders();
+    const auto* table = &placements[0];
+    const auto* stoolN = &placements[1];
+    const auto* stoolS = &placements[2];
+    const auto* stoolW = &placements[3];
+    const auto* stoolE = &placements[4];
 
     const char* qaDir = std::getenv("PSBOX_LOFT_SEAT_QA_DIR");
     ui::Canvas canvas(640, 480, ui::rgba(14, 18, 28));
@@ -1091,7 +1428,7 @@ void testLoftDrinkSixPacksAndAtlases() {
         const loft::FurnitureSpec* spec = loft::findFurnitureSpec(id);
         CHECK(spec != nullptr);
         CHECK(spec->currency == loft::Currency::Gold);
-        CHECK(spec->price == 50);
+        CHECK(spec->price == (std::string_view(id).starts_with("drink_energy_") ? 60 : 50));
         CHECK(spec->consumable.enabled);
         CHECK(spec->consumable.maxUses == 6);
         CHECK(spec->consumable.kind == "drink");
@@ -1426,7 +1763,7 @@ void testLoftGoldMigrationFromLegacyProfile() {
 
     loft::LoftMap emptyWallet;
     CHECK(emptyWallet.loadFromJson(R"({"wallet":{"gamertag":"Min"}})"));
-    CHECK(emptyWallet.wallet().gold == 2100);
+    CHECK(emptyWallet.wallet().gold == 200);
 
     loft::LoftMap clampedNeg;
     CHECK(clampedNeg.loadFromJson(R"({"wallet":{"gold":-50,"points":-200}})"));
@@ -1456,7 +1793,7 @@ void testLoftGoldMigrationFromLegacyProfile() {
     int earned = 0;
     CHECK(!emptyWallet.addActiveUsageMinutes(0, "Streaming", &earned) && earned == 0);
     CHECK(emptyWallet.addActiveUsageMinutes(3, "Streaming", &earned) && earned == 3);
-    CHECK(emptyWallet.wallet().gold == 2103);
+    CHECK(emptyWallet.wallet().gold == 203);
 }
 
 void testActiveUsageGoldAcrossAllScreens() {
@@ -1480,7 +1817,7 @@ void testActiveUsageGoldAcrossAllScreens() {
     app.showUpdating("1.8.0");
     CHECK(app.recordActiveUsageMs(60000) == 0);
     CHECK(app.activeUsageTotalSeconds() == 0);
-    CHECK(app.activeUsageGold() == 2100);
+    CHECK(app.activeUsageGold() == 200);
 
     // 2. Unfocused, suspended, and Rest Mode (>5000 ms) jumps earn 0 Gold and reset anchor
     app.showHome();
@@ -1491,7 +1828,7 @@ void testActiveUsageGoldAcrossAllScreens() {
     CHECK(app.stepActiveUsage(123000, true, false) == 0); // resuming from suspend does not credit gap
     CHECK(app.stepActiveUsage(135000, true, false) == 0); // >5000ms Rest Mode jump discarded
     CHECK(app.activeUsageTotalSeconds() == 0);
-    CHECK(app.activeUsageGold() == 2100);
+    CHECK(app.activeUsageGold() == 200);
 
     // 3. Active screens before Loft is opened: Home + Details + Settings + Launching (15s each = 60s -> +1 Gold)
     ui::GameTile sampleGame;
@@ -1531,14 +1868,14 @@ void testActiveUsageGoldAcrossAllScreens() {
     CHECK(app.screen() == ui::Screen::Launching);
     CHECK(app.recordActiveUsageMs(15000) == 1); // 4 * 15s = 60s -> +1 Gold persisted to tmpPath!
     CHECK(app.activeUsageTotalSeconds() == 60);
-    CHECK(app.activeUsageGold() == 2101);
+    CHECK(app.activeUsageGold() == 201);
 
     // 4. Streaming (120s -> +2 Gold) before Loft is ever opened
     app.showStreaming();
     CHECK(app.screen() == ui::Screen::Streaming);
     CHECK(app.recordActiveUsageMs(120000) == 2);
     CHECK(app.activeUsageTotalSeconds() == 180);
-    CHECK(app.activeUsageGold() == 2103);
+    CHECK(app.activeUsageGold() == 203);
 
     // 5. Partial minute (35s in Home) -> openLoft merges seamlessly -> 25s in Loft earns +1 Gold
     app.showHome();
@@ -1548,23 +1885,23 @@ void testActiveUsageGoldAcrossAllScreens() {
     CHECK(app.screen() == ui::Screen::Loft);
     CHECK(app.loftScreen() != nullptr && app.loftScreen()->isOpened());
     CHECK(app.loftScreen()->map().wallet().totalPlaySeconds == 215);
-    CHECK(app.loftScreen()->map().wallet().gold == 2103);
+    CHECK(app.loftScreen()->map().wallet().gold == 203);
     CHECK(app.recordActiveUsageMs(25000) == 1); // 215 + 25 = 240s -> +1 Gold
-    CHECK(app.loftScreen()->map().wallet().gold == 2104);
+    CHECK(app.loftScreen()->map().wallet().gold == 204);
 
     // 6. Mode::UnoGame for 60s earns exactly +1 Gold (zero double-counting!)
     app.loftScreen()->setMode(loft::LoftScreen::Mode::UnoGame);
     app.loftScreen()->update(500000);
     app.loftScreen()->update(560000);
     CHECK(app.recordActiveUsageMs(60000) == 1);
-    CHECK(app.loftScreen()->map().wallet().gold == 2105);
+    CHECK(app.loftScreen()->map().wallet().gold == 205);
 
     // Kart races award only podium Gold; reaching a full minute does not mint usage Gold.
     CHECK(app.recordActiveUsageMs(17000) == 0); // Keep 17 eligible seconds across the Kart session and reload.
     app.loftScreen()->setMode(loft::LoftScreen::Mode::KartGame);
     app.loftScreen()->kartUi().startChampionship();
     CHECK(app.recordActiveUsageMs(137000) == 0);
-    CHECK(app.loftScreen()->map().wallet().gold == 2105);
+    CHECK(app.loftScreen()->map().wallet().gold == 205);
 
     CHECK(app.loftScreen()->map().wallet().totalPlaySeconds == 454);
 
@@ -1581,12 +1918,12 @@ void testActiveUsageGoldAcrossAllScreens() {
         loft::LoftMap preFlush;
         CHECK(preFlush.loadFromFile(tmpPath));
         CHECK(preFlush.wallet().totalPlaySeconds == 514);
-        CHECK(preFlush.wallet().gold == 2106);
+        CHECK(preFlush.wallet().gold == 206);
     }
     app.flushActiveUsage();
     app.openLoft(tmpPath);
     CHECK(app.loftScreen()->isOpened());
-    CHECK(app.loftScreen()->map().wallet().gold == 2106);
+    CHECK(app.loftScreen()->map().wallet().gold == 206);
     CHECK(app.loftScreen()->map().wallet().totalPlaySeconds == 529);
     // 17s before the kart + 15s from streaming has left exactly 32 eligible seconds.
     CHECK(app.recordActiveUsageMs(27000) == 0);
@@ -1601,21 +1938,21 @@ void testActiveUsageGoldAcrossAllScreens() {
 
     app.setLoftProfilePath(pathB);
     CHECK(app.activeUsageTotalSeconds() == 0);
-    CHECK(app.activeUsageGold() == 2100);
+    CHECK(app.activeUsageGold() == 200);
     CHECK(app.recordActiveUsageMs(60000) == 1);
     CHECK(app.recordActiveUsageMs(15000) == 0);
     CHECK(app.activeUsageTotalSeconds() == 75);
-    CHECK(app.activeUsageGold() == 2101);
+    CHECK(app.activeUsageGold() == 201);
     app.flushActiveUsage();
 
     loft::LoftMap mapB;
     CHECK(mapB.loadFromFile(pathB));
-    CHECK(mapB.wallet().gold == 2101);
+    CHECK(mapB.wallet().gold == 201);
     CHECK(mapB.wallet().totalPlaySeconds == 75);
 
     loft::LoftMap mapA;
     CHECK(mapA.loadFromFile(tmpPath));
-    CHECK(mapA.wallet().gold == 2107);
+    CHECK(mapA.wallet().gold == 207);
     CHECK(mapA.wallet().totalPlaySeconds == 557);
 
     std::remove(pathB.c_str());
@@ -1641,6 +1978,8 @@ void testLoftLifecycleCloseAndWorkerTransitions() {
     app.openLoft(pathA);
     CHECK(app.screen() == ui::Screen::Loft);
     CHECK(app.loftScreen() != nullptr && app.loftScreen()->isOpened());
+    CHECK(app.loftScreen()->mode() == loft::LoftScreen::Mode::AvatarEditor);
+    app.handle(ui::NavInput{.back = true});
     CHECK(app.isLoftExploreMode());
     app.loftScreen()->setMode(loft::LoftScreen::Mode::StartMenu);
     CHECK(!app.isLoftExploreMode());
@@ -1655,27 +1994,27 @@ void testLoftLifecycleCloseAndWorkerTransitions() {
     loft::LoftMap checkA;
     CHECK(checkA.loadFromFile(pathA));
     CHECK(checkA.wallet().totalPlaySeconds == 60);
-    CHECK(checkA.wallet().gold == 2101);
+    CHECK(checkA.wallet().gold == 201);
 
     // 2. Switching profile via setLoftProfilePath(pathB) after closeLoft() isolates usage & Gold to pathB
     app.setLoftProfilePath(pathB);
     CHECK(app.activeUsageTotalSeconds() == 0);
-    CHECK(app.activeUsageGold() == 2100);
+    CHECK(app.activeUsageGold() == 200);
     app.showHome();
     CHECK(app.recordActiveUsageMs(60000) == 1);
     CHECK(app.activeUsageTotalSeconds() == 60);
-    CHECK(app.activeUsageGold() == 2101);
+    CHECK(app.activeUsageGold() == 201);
     app.flushActiveUsage();
 
     loft::LoftMap checkAAfter;
     CHECK(checkAAfter.loadFromFile(pathA));
     CHECK(checkAAfter.wallet().totalPlaySeconds == 60);
-    CHECK(checkAAfter.wallet().gold == 2101);
+    CHECK(checkAAfter.wallet().gold == 201);
 
     loft::LoftMap checkB;
     CHECK(checkB.loadFromFile(pathB));
     CHECK(checkB.wallet().totalPlaySeconds == 60);
-    CHECK(checkB.wallet().gold == 2101);
+    CHECK(checkB.wallet().gold == 201);
 
     // 3. Overlay calls (showReport, showToast) must NOT leave Loft
     app.openLoft(pathB);
@@ -1698,7 +2037,7 @@ void testLoftLifecycleCloseAndWorkerTransitions() {
     CHECK(afterError.loadFromFile(pathB));
     CHECK(afterError.wallet().totalPlaySeconds == 90);
     CHECK(afterError.wallet().roomLightOn == true);
-    CHECK(afterError.wallet().gold == 2101);
+    CHECK(afterError.wallet().gold == 201);
 
     // 5. All other Screen-changing show*() transitions close Loft cleanly
     ui::GameTile g;
@@ -1763,6 +2102,8 @@ void testLoftConsumablePartialUsesPersistence() {
 
     // Place a counter at open tiles (8, 4) and full 6-use food_pizza + drink_soda_cola on top
     auto& map = screen.map();
+    map.placedItems().clear();
+    map.rebuildColliders();
     map.addInventory("counter", 1);
     map.addInventory("food_pizza", 2);
     map.addInventory("drink_soda_cola", 1);
@@ -1849,6 +2190,8 @@ void testLoftFridgeRandomDrinkFree() {
     screen.open(path, "FridgeTester");
 
     auto& map = screen.map();
+    map.placedItems() = {{"fridge", "fridge", 21, 2}};
+    map.rebuildColliders();
     const int goldBefore = map.wallet().gold;
     const auto invBefore = map.inventory();
 
@@ -1869,7 +2212,7 @@ void testLoftFridgeRandomDrinkFree() {
         if (i == 0) {
             // Duplicate-hold guard while already holding a drink
             CHECK(screen.interactNearest());
-            CHECK(screen.activeToast().find("Termine primeiro") != std::string::npos);
+            CHECK(screen.activeToast().find(loft::loftText("Termine primeiro o que ja esta na sua mao!")) != std::string::npos);
             CHECK(map.wallet().gold == goldBefore);
             CHECK(map.inventory() == invBefore);
         }
@@ -1977,18 +2320,22 @@ void testLoftDesignZoomStabilityAndPicker() {
     CHECK(screen.map().roomStyle() == savedBefore);
     CHECK(screen.map().wallet().gold == goldBefore);
 
-    // Re-enter Design, select "checker" (index 2 in floorPatternsCatalog), press Options -> ShopPreview -> buy
+    // Re-enter Design, select "checker" (index 2 in floorPatternsCatalog), confirm selection, then open the cart and buy
     screen.setMode(loft::LoftScreen::Mode::Design);
     nav = {};
     nav.right = true; // planks (0) -> herringbone (1) -> checker (2)
     screen.handleInput(nav);
     screen.handleInput(nav);
     nav = {};
+    nav.accept = true;
+    screen.handleInput(nav);
+    nav = {};
     nav.options = true;
     screen.handleInput(nav);
-    CHECK(screen.mode() == loft::LoftScreen::Mode::ShopPreview);
+    CHECK(screen.mode() == loft::LoftScreen::Mode::Cart);
     nav = {};
     nav.accept = true;
+    screen.handleInput(nav);
     screen.handleInput(nav);
     CHECK(screen.map().isOptionUnlocked("floor", "checker"));
     CHECK(screen.map().wallet().gold < goldBefore);
@@ -2002,7 +2349,7 @@ void testLoftShopGridCategoriesAndNavigation() {
 
     // Partition check: every catalog item belongs to one of ShopCategory 1..9
     const auto& cat = loft::furnitureCatalog();
-    CHECK(cat.size() == 60);
+    CHECK(cat.size() >= 60);
     CHECK(loft::findFurnitureSpec("table_tcg") != nullptr);
     CHECK(loft::furnitureShopCategory(*loft::findFurnitureSpec("table_tcg")) == loft::ShopCategory::Minigames);
     std::array<int, loft::kShopTabCount> counts{};
@@ -2068,26 +2415,36 @@ void testLoftInventorySellConfirmationAndRules() {
 
     // Unit rules on LoftMap
     loft::LoftMap map;
-    const int chairRefund = loft::findFurnitureSpec("chair_gamer")->price / 2;
+    const int chairRefund = loft::findFurnitureSpec("chair_gamer")->price / 4;
     map.addInventory("chair_gamer", 1);
-    map.addInventory("food_pizza", 1);           // price 60, 6/6 -> refund 30
-    map.addInventory("food_pizza@u3", 1);        // price 60, 3/6 -> proportional 50% = 15
-    map.addInventory("food_pizza@u0", 1);        // 0 uses -> 0 (non-sellable)
+    map.addInventory("food_pizza", 1);
+    map.addInventory("food_pizza@u3", 1);
+    map.addInventory("food_pizza@u0", 1);
     map.addInventory("nonexistent_free_item", 1);
 
     CHECK(map.sellRefundForInventoryKey("chair_gamer") == chairRefund);
-    CHECK(map.sellRefundForInventoryKey("food_pizza") == 30);
-    CHECK(map.sellRefundForInventoryKey("food_pizza@u3") == 15);
-    CHECK(map.sellRefundForInventoryKey("food_pizza@u0") == 0);
+    CHECK(map.sellRefundForInventoryKey("food_pizza") == 18);
+    CHECK(map.sellRefundForInventoryKey("food_pizza@u3") == 18);
+    CHECK(map.sellRefundForInventoryKey("food_pizza@u0") == 18);
     CHECK(map.sellRefundForInventoryKey("nonexistent_free_item") == 0);
+
+    loft::LoftMap starter;
+    starter.placedItems().clear();
+    starter.inventory().clear();
+    starter.addInventory("chair_cafe", 1);
+    int starterRefund = 0;
+    CHECK(!starter.sellInventoryItem("chair_cafe", starterRefund));
+    starter.placedItems().push_back({"chair", "chair_cafe", 5, 5});
+    CHECK(starter.sellInventoryItem("chair_cafe", starterRefund));
+    CHECK(starterRefund == loft::findFurnitureSpec("chair_cafe")->price / 4);
 
     int earned = 0;
     CHECK(!map.sellInventoryItem("nonexistent_free_item", earned) && earned == 0);
-    CHECK(!map.sellInventoryItem("food_pizza@u0", earned) && earned == 0);
+    CHECK(!map.sellInventoryItem("food_cake", earned) && earned == 0);
     const int g0 = map.wallet().gold;
     CHECK(map.sellInventoryItem("food_pizza@u3", earned));
-    CHECK(earned == 15);
-    CHECK(map.wallet().gold == g0 + 15);
+    CHECK(earned == 18);
+    CHECK(map.wallet().gold == g0 + 18);
     CHECK(map.inventoryCount("food_pizza@u3") == 0);
     CHECK(map.inventoryTotalCountForCatalog("food_pizza") == 2); // full pack + empty pack
 
@@ -2158,6 +2515,7 @@ void testLoftPcControlsEscAndInventoryWalk() {
     auto* loft = app.loftScreen();
     CHECK(loft != nullptr);
 
+    app.handle(ui::NavInput{.back = true}); // Dismiss the first-visit editor.
     // F7a: Esc (nav.back + nav.esc) in Explore opens StartMenu without closing Loft
     ui::NavInput esc{};
     esc.back = true;
@@ -2174,18 +2532,18 @@ void testLoftPcControlsEscAndInventoryWalk() {
     CHECK(app.screen() == ui::Screen::Loft);
     CHECK(loft->mode() == loft::LoftScreen::Mode::Explore);
 
-    // Circle/(B) (nav.back = true, nav.esc = false) in Explore still exits Loft to Home
+    // Circle/(B) alone keeps Explore open.
     ui::NavInput circle{};
     circle.back = true;
     circle.esc = false;
     circle.nowMs = 300;
     app.handle(circle);
-    CHECK(app.screen() == ui::Screen::Home);
+    CHECK(app.screen() == ui::Screen::Loft);
+    CHECK(loft->mode() == loft::LoftScreen::Mode::Explore);
 
-    // Re-open Loft, enter Inventory (F7b)
-    app.openLoft(path);
-    loft = app.loftScreen();
+    // Enter Inventory (F7b).
     loft->setMode(loft::LoftScreen::Mode::Inventory);
+    loft->map().addInventory("plant", 1);
     CHECK(app.isLoftInventoryMode());
 
     // Move avatar with stickX (+1.0f right into open floor) while !carryingActive_
@@ -2416,7 +2774,7 @@ void testUnoBotTurnEventsAndAnimations() {
             }
             CHECK(loft.uno().currentPlayer() == 0);
             ui::NavInput unoNav;
-            unoNav.left = true;
+            unoNav.up = true;
             unoNav.nowMs = t + 33;
             loft.handleInput(unoNav);
             unoNav = {};
@@ -2426,6 +2784,43 @@ void testUnoBotTurnEventsAndAnimations() {
             CHECK(loft.unoLastAnimEvent().valid);
             CHECK(loft.unoLastAnimEvent().action == loft::cards::UnoTurnAction::PassNoCards);
             CHECK(loft.unoAnimPhase() == loft::LoftScreen::UnoAnimPhase::TurnBanner);
+        }
+
+        // 5. Verify Human Wild card opens 4-Color Picker & applies chosen color
+        {
+            loft.uno() = loft::cards::UnoEngine(0x50534258u);
+            loft.setMode(loft::LoftScreen::Mode::UnoGame);
+            const auto& h = loft.uno().getHand(0);
+            int wildIdx = -1;
+            for (int i = 0; i < static_cast<int>(h.size()); ++i) {
+                if (h[static_cast<size_t>(i)].color == loft::cards::CardColor::Wild) {
+                    wildIdx = i;
+                    break;
+                }
+            }
+            if (wildIdx >= 0) {
+                for (int i = 0; i < wildIdx; ++i) {
+                    ui::NavInput rn{};
+                    rn.right = true;
+                    rn.nowMs = t + 100 + static_cast<uint64_t>(i * 16);
+                    loft.handleInput(rn);
+                }
+                ui::NavInput an{};
+                an.accept = true;
+                an.nowMs = t + 300;
+                loft.handleInput(an);
+                CHECK(loft.isUnoWildPickerOpen());
+
+                // Choose next color via right & confirm
+                ui::NavInput cn{};
+                cn.right = true;
+                cn.nowMs = t + 320;
+                loft.handleInput(cn);
+                an.nowMs = t + 340;
+                loft.handleInput(an);
+                CHECK(!loft.isUnoWildPickerOpen());
+                CHECK(loft.unoAnimPhase() == loft::LoftScreen::UnoAnimPhase::CardFlight);
+            }
         }
 
         std::remove(path.c_str());
@@ -2868,6 +3263,8 @@ void testLoftPokerIntegrationAndMiniConsoleMenu() {
 
     loft::LoftScreen loft(fonts);
     loft.open(path, "PokerTester");
+    loft.map().placedItems().clear();
+    loft.map().rebuildColliders();
     ui::Canvas canvas(1920, 1080);
 
     // Verify LoftRenderer::renderAvatarSprite & drawScaledSubImage
@@ -3020,9 +3417,9 @@ void testLoftPokerIntegrationAndMiniConsoleMenu() {
         CHECK(loft.poker().handNumber() == 1);
         CHECK(loft.poker().numSeats() == 4);
 
-        // Also confirm header pointer click on "Nova Mesa" stays in Mode::PokerGame & starts a fresh match
-        // PokerLayout(1920, 1080): box={110, 88, 1700, 904}, newMatchBtn={box.x+box.w-208, box.y+14, 184, 34} -> {1602, 102, 184, 34}
-        CHECK(loft.handlePointer(1620, 118, true, 0));
+        // Also confirm top-right diegetic pointer click on "Nova Mesa" stays in Mode::PokerGame & starts a fresh match
+        // PokerLayout(1920, 1080): box={0, 0, 1920, 1080}, newMatchBtn={1568, 22, 196, 38}
+        CHECK(loft.handlePointer(1666, 41, true, 0));
         CHECK(loft.mode() == loft::LoftScreen::Mode::PokerGame);
         CHECK(!loft.poker().isMatchOver());
         CHECK(loft.poker().handNumber() == 1);
@@ -3051,6 +3448,68 @@ void testLoftPokerIntegrationAndMiniConsoleMenu() {
             }
         }
         CHECK(pokerWinTxCount == 2);
+
+        // 4. Contextual Direct Triggers & Chip Tray Drawer ("Gaveta de Fichas") UX flow
+        {
+            PokerTableConfig deepCfg{};
+            deepCfg.smallBlind = 10;
+            deepCfg.bigBlind = 20;
+            deepCfg.localHumanSeatIndex = 0;
+            deepCfg.seats = {
+                {0, PokerSeatType::Human, "local", "Tester", 1000},
+                {1, PokerSeatType::Bot, "bot1", "Bot Dealer", 1000},
+            };
+            loft.poker().startCustomMatch(deepCfg);
+            for (int f = 0; f < 20 && !loft.poker().isWaitingForHuman(); ++f) {
+                pt += 100;
+                loft.update(pt);
+            }
+            CHECK(loft.poker().isWaitingForHuman());
+            CHECK(!loft.pokerUi().isBetDrawerOpen());
+
+            // [X] on default Bet/Raise opens the Chip Tray Drawer without submitting yet
+            nav = {};
+            nav.accept = true;
+            nav.nowMs = pt + 30;
+            loft.handleInput(nav);
+            CHECK(loft.pokerUi().isBetDrawerOpen());
+            CHECK(loft.poker().isWaitingForHuman());
+
+            // [O] (back) closes the Chip Tray Drawer without exiting Mode::PokerGame
+            nav = {};
+            nav.back = true;
+            nav.nowMs = pt + 60;
+            loft.handleInput(nav);
+            CHECK(!loft.pokerUi().isBetDrawerOpen());
+            CHECK(loft.mode() == loft::LoftScreen::Mode::PokerGame);
+
+            // [R1] opens drawer directly & steps chip target; [X] confirms Raise/Bet!
+            nav = {};
+            nav.r1 = true;
+            nav.nowMs = pt + 90;
+            loft.handleInput(nav);
+            CHECK(loft.pokerUi().isBetDrawerOpen());
+            nav = {};
+            nav.accept = true;
+            nav.nowMs = pt + 120;
+            loft.handleInput(nav);
+            CHECK(!loft.pokerUi().isBetDrawerOpen());
+
+            // On a fresh hand where folding is legal, [Triangle] folds directly in 1 press
+            loft.poker().startCustomMatch(deepCfg);
+            for (int f = 0; f < 20 && !loft.poker().isWaitingForHuman(); ++f) {
+                pt += 100;
+                loft.update(pt);
+            }
+            if (loft.poker().isWaitingForHuman() &&
+                loft.poker().legalActions(loft.poker().currentSeat()).canFold) {
+                nav = {};
+                nav.triangle = true;
+                nav.nowMs = pt + 150;
+                loft.handleInput(nav);
+                CHECK(loft.poker().seat(0).folded || loft.poker().isHandOver());
+            }
+        }
     }
 
     std::remove(path.c_str());
@@ -3370,7 +3829,9 @@ void testLoftKartEngineAndIntegration() {
         CHECK(cupEng.advanceToNextCupRace());
         CHECK(cupEng.cupRaceIndex() == 1);
         CHECK(cupEng.trackId() == TrackId::PraiaDoSol);
-        CHECK(cupEng.track().obstacles.size() >= 12); // Fixed-obstacle themed track!
+        CHECK(std::count_if(cupEng.track().obstacles.begin(), cupEng.track().obstacles.end(),
+                            [](const TrackObstacle& obstacle) { return obstacle.kind != ObstacleKind::Palm; }) == 6);
+        CHECK(cupEng.track().ramps.size() == 2);
         stageKartFinish(cupEng, 1);
         cupEng.step(1.0f / 60.0f, {});
         CHECK(cupEng.advanceToNextCupRace());
@@ -3382,7 +3843,10 @@ void testLoftKartEngineAndIntegration() {
         CHECK(cupEng.advanceToNextCupRace());
         CHECK(cupEng.cupRaceIndex() == 3);
         CHECK(cupEng.trackId() == TrackId::CircuitoNeon);
-        CHECK(cupEng.track().totalLength >= lenTrack1 * 1.45f); // Simple & MUCH longer endurance finale!
+        CHECK(cupEng.track().totalLength >= lenTrack1 * 1.45f);
+        CHECK(cupEng.track().tunnels.size() == 2);
+        CHECK(cupEng.track().itemRows.size() == 15);
+        CHECK(cupEng.track().ramps.size() == 2);
         CHECK(!cupEng.advanceToNextCupRace()); // Exactly 4 races!
     }
 
@@ -3594,7 +4058,7 @@ void testLoftKartEngineAndIntegration() {
         // Accelerate smoothly for 1.8s, activate Protective Shield, then drop a Banana right behind our rear tires!
         for (int s = 0; s < 105; ++s) {
             ui::NavInput drv{};
-            drv.upHeld = true;
+            drv.r2Analog = 1.0f;
             drv.stickX = driveSplineSteer(loft.kart(), 0.0f);
             loft.kartUi().handleInput(drv);
             loft.kartUi().update(1.0f / 60.0f);
@@ -3602,12 +4066,12 @@ void testLoftKartEngineAndIntegration() {
         loft.kart().grantItemForTest(0, KartItem::Shield);
         {
             ui::NavInput useSh{};
-            useSh.upHeld = true;
-            useSh.r1 = true;
+            useSh.r2Analog = 1.0f;
+            useSh.l1 = true;
             loft.kartUi().handleInput(useSh);
             loft.kartUi().update(1.0f / 60.0f);
             ui::NavInput rel{};
-            rel.upHeld = true;
+            rel.r2Analog = 1.0f;
             loft.kartUi().handleInput(rel);
             loft.kartUi().update(1.0f / 60.0f);
         }
@@ -3616,8 +4080,8 @@ void testLoftKartEngineAndIntegration() {
         loft.kart().grantItemForTest(0, KartItem::Banana);
         {
             ui::NavInput dropB{};
-            dropB.upHeld = true;
-            dropB.r1 = true;
+            dropB.r2Analog = 1.0f;
+            dropB.l1 = true;
             loft.kartUi().handleInput(dropB);
             loft.kartUi().update(1.0f / 60.0f);
         }
@@ -3630,18 +4094,18 @@ void testLoftKartEngineAndIntegration() {
         loft.kart().grantItemForTest(0, KartItem::NitroBoost);
         {
             ui::NavInput rel{};
-            rel.upHeld = true;
+            rel.r2Analog = 1.0f;
             loft.kartUi().handleInput(rel);
             loft.kartUi().update(1.0f / 60.0f);
             ui::NavInput fireN{};
-            fireN.upHeld = true;
-            fireN.r1 = true;
+            fireN.r2Analog = 1.0f;
+            fireN.l1 = true;
             loft.kartUi().handleInput(fireN);
             loft.kartUi().update(1.0f / 60.0f);
         }
         for (int s = 0; s < 20; ++s) {
             ui::NavInput drv{};
-            drv.upHeld = true;
+            drv.r2Analog = 1.0f;
             drv.stickX = driveSplineSteer(loft.kart(), 0.0f);
             loft.kartUi().handleInput(drv);
             loft.kartUi().update(1.0f / 60.0f);
@@ -4107,7 +4571,7 @@ void testTcgLoftIntegrationAndPersistence() {
     loft.open(path, "TcgTester");
     ui::Canvas canvas(1920, 1080, ui::rgba(10, 14, 22));
 
-    // 1. Verify BFS walkability from Loft spawn to Fridge (21,2), Kart Arcade (19,2), AND Mesa de TCG (21,5)!
+    // 1. Verify BFS walkability from Loft spawn to Kart and the TCG table.
     {
         const auto& m = loft.map();
         const int w = m.width();
@@ -4132,15 +4596,12 @@ void testTcgLoftIntegrationAndPersistence() {
                 }
             }
         }
-        // Adjacent tiles in front of arcade_kart (19,4), fridge (21,4), and table_tcg (20,5) & (22,7) must ALL be reachable!
-        CHECK(vis[static_cast<size_t>(4 * w + 19)] == 1);
-        CHECK(vis[static_cast<size_t>(4 * w + 21)] == 1);
-        CHECK(vis[static_cast<size_t>(5 * w + 20)] == 1);
-        CHECK(vis[static_cast<size_t>(7 * w + 22)] == 1);
+        CHECK(vis[static_cast<size_t>(4 * w + 16)] == 1);
+        CHECK(vis[static_cast<size_t>(7 * w + 20)] == 1);
     }
 
-    // Interacting with starter Mesa de TCG (table_tcg at 21,5) from walkable tile launches Mode::TcgGame MainMenu!
-    loft.avatar().resetPosition(20.4f * loft::kTileSize, 5.8f * loft::kTileSize, loft::Facing::Right);
+    // The TCG overlay on the new starter table opens the minigame.
+    loft.avatar().resetPosition(20.5f * loft::kTileSize, 7.4f * loft::kTileSize, loft::Facing::Up);
     CHECK(loft.interactNearest());
     CHECK(loft.mode() == loft::LoftScreen::Mode::TcgGame);
     CHECK(loft.tcgUi().screen() == loft::tcg::TcgScreen::MainMenu);
@@ -4213,7 +4674,7 @@ void testTcgLoftIntegrationAndPersistence() {
     loft.tcgUi().openBoosterShopScreen();
     CHECK(loft.tcgUi().screen() == loft::tcg::TcgScreen::DeckBuilder); // Strictly blocked!
     CHECK(!loft.tcgUi().startDuelNow(loft::tcg::TcgAiTier::Apprentice)); // Strictly blocked!
-    ui::NavInput toggleAlbum{}; toggleAlbum.l3 = true;
+    ui::NavInput toggleAlbum{}; toggleAlbum.r3 = true;
     loft.handleInput(toggleAlbum);
     CHECK(loft.tcgUi().screen() == loft::tcg::TcgScreen::Album);
     loft.handleInput(toggleAlbum);
@@ -4543,12 +5004,12 @@ void testTcgRegressionsAndAiSimulations() {
         cat.addCardToCollection(loft.map().tcgProfile(), {"s01_001", false, false}, 1);
         cat.addCardToCollection(loft.map().tcgProfile(), {"s01_099", false, false}, 1);
         loft.openTcgQuickAlbum();
-        // Switch to Album (L3) and filter to Possuidas (R1 x2 -> AlbumCatalogFilter::Owned = 18 unique owned cards: rows 0..3).
+        // Switch to Album (R3) and filter to Possuidas (L3 x2 -> AlbumCatalogFilter::Owned = 18 unique owned cards: rows 0..3).
         // Index 0 = s01_001 (owned 1, not in deck -> sellable for 80G).
         // Index 17 = s01_099 (owned 6, 5 in deck -> 1 extra sellable for 2G) at row=3, col=2.
+        loft.handleInput(ui::NavInput{.r3 = true});
         loft.handleInput(ui::NavInput{.l3 = true});
-        loft.handleInput(ui::NavInput{.r1 = true});
-        loft.handleInput(ui::NavInput{.r1 = true});
+        loft.handleInput(ui::NavInput{.l3 = true});
         CHECK(loft.tcgUi().screen() == TcgScreen::Album);
         CHECK(loft.tcgUi().albumCatalogFilterIndex() == 2);
         // Wheel scroll down 2 rows (wheelDelta = -2 -> albumScrollRow_ = 2 -> visible rows 2 & 3).
@@ -4964,7 +5425,7 @@ void testTcgM3LobbyBoosterShopDeckBuilderAndAlbum() {
     CHECK(!tui.isAlbumDeckPickerMode());
     // Remove 1 card from active deck (30 -> 29), then open Album in Deck-Add Picker mode via Triangle
     const size_t beforeSz = tui.profile().decks[0].cards.size();
-    tui.handleInput(ui::NavInput{.square = true});
+    tui.handleInput(ui::NavInput{.l1 = true});
     CHECK(tui.profile().decks[0].cards.size() == beforeSz - 1);
     tui.handleInput(ui::NavInput{.triangle = true}); // Opens Album in Deck-Add Picker mode!
     CHECK(tui.screen() == TcgScreen::Album);
@@ -4981,21 +5442,21 @@ void testTcgM3LobbyBoosterShopDeckBuilderAndAlbum() {
     // Pressing L1/R1 in DeckBuilder must NEVER activate hidden Todas/Foil/Full-Art tabs or switch screens
     tui.handleInput(r1);
     CHECK(tui.screen() == TcgScreen::DeckBuilder);
-    tui.handleInput(ui::NavInput{.options = true}); // Cycles element filter (-1 -> 0 Fire)
+    tui.handleInput(ui::NavInput{.r2 = true}); // Cycles element filter (-1 -> 0 Fire)
     CHECK(tui.deckElementFilterIndex() == 0);
     tui.render(canvas, fonts, 5.0f);
     CHECK(canvasVaried(canvas));
 
-    // L3 toggles cleanly to separate Collection Album screen (with #2 / ??? mystery slots)
-    tui.handleInput(ui::NavInput{.l3 = true});
+    // R3 toggles cleanly to separate Collection Album screen (with #2 / ??? mystery slots)
+    tui.handleInput(ui::NavInput{.r3 = true});
     CHECK(tui.screen() == TcgScreen::Album);
     CHECK(!tui.isAlbumDeckPickerMode());
     CHECK(tui.albumCatalogFilterIndex() == 0); // Todas (100)
-    tui.handleInput(r1);
+    tui.handleInput(ui::NavInput{.l3 = true});
     CHECK(tui.albumCatalogFilterIndex() == 1); // Misteriosas (???)
     tui.render(canvas, fonts, 5.5f);
     CHECK(canvasVaried(canvas));
-    tui.handleInput(r1);
+    tui.handleInput(ui::NavInput{.l3 = true});
     CHECK(tui.albumCatalogFilterIndex() == 2); // Possuidas
     tui.render(canvas, fonts, 5.7f);
     CHECK(canvasVaried(canvas));
@@ -5261,63 +5722,36 @@ void testTcgCardZoomAndArtworkShowcase() {
     TcgUi tui;
     tui.openMainMenu(prof, 500, "ZoomTester", 0x7001u);
 
-    // 1. Deck Builder: R3 cycles Card80 -> FullScreenArt -> Off, and L1 auto-completes incomplete deck
+    const xc::ui::NavInput accept{.accept = true};
+    const xc::ui::NavInput r3{.r3 = true};
+    const xc::ui::NavInput l3{.l3 = true};
     tui.openDeckBuilderScreen();
+    tui.handleInput(accept);
+    CHECK(tui.isCardZoomOpen());
+    CHECK(!tui.isCardZoomFullScreenArt());
+    tui.handleInput(xc::ui::NavInput{.triangle = true});
+    CHECK(!tui.isCardZoomFullScreenArt());
+    tui.render(canvas, fonts, 1.0f);
+    CHECK(canvasVaried(canvas));
+
+    tui.handleInput(r3);
     CHECK(!tui.isCardZoomOpen());
-    {
-        xc::ui::NavInput r3{}; r3.r3 = true;
-        tui.handleInput(r3);
-        CHECK(tui.isCardZoomOpen());
-        CHECK(!tui.isCardZoomFullScreenArt());
-        tui.render(canvas, fonts, 1.0f);
-        CHECK(canvasVaried(canvas));
+    CHECK(tui.screen() == TcgScreen::Album);
+    tui.handleInput(accept);
+    CHECK(!tui.isCardZoomOpen()); // The first card is undiscovered in the starter profile.
+    tui.handleInput(l3);
+    tui.handleInput(l3);
+    CHECK(tui.albumCatalogFilterIndex() == 2);
+    tui.handleInput(accept);
+    CHECK(tui.isCardZoomOpen());
+    tui.handleInput(accept);
+    CHECK(!tui.isCardZoomOpen());
 
-        tui.handleInput(r3);
-        CHECK(tui.isCardZoomOpen());
-        CHECK(tui.isCardZoomFullScreenArt());
-        tui.render(canvas, fonts, 1.1f);
-        CHECK(canvasVaried(canvas));
-
-        tui.handleInput(r3);
-        CHECK(!tui.isCardZoomOpen());
-
-        // Remove 1 card with Square, then verify L1 auto-completes back to 30
-        xc::ui::NavInput sq{}; sq.square = true;
-        tui.handleInput(sq);
-        CHECK(tui.profile().decks[0].cards.size() == 29u);
-        xc::ui::NavInput l1{}; l1.l1 = true;
-        tui.handleInput(l1);
-        CHECK(tui.profile().decks[0].cards.size() == 30u);
-    }
-
-    // 2. Album: Mystery card #1 refuses R3 and [X] zoom; owned cards allow [X] & R3 zoom
-    tui.openAlbumScreen();
-    {
-        xc::ui::NavInput r3{}; r3.r3 = true;
-        tui.handleInput(r3);
-        CHECK(!tui.isCardZoomOpen()); // #1 s01_001 is unowned in starter profile -> zero spoilers!
-
-        xc::ui::NavInput acc{}; acc.accept = true;
-        tui.handleInput(acc);
-        CHECK(!tui.isCardZoomOpen());
-
-        // Filter to Possuídas (R1 twice: All -> Missing -> Owned) and press [X] to zoom!
-        xc::ui::NavInput r1{}; r1.r1 = true;
-        tui.handleInput(r1);
-        tui.handleInput(r1);
-        CHECK(tui.albumCatalogFilterIndex() == 2);
-
-        tui.handleInput(acc);
-        CHECK(tui.isCardZoomOpen());
-        CHECK(!tui.isCardZoomFullScreenArt());
-
-        tui.handleInput(acc);
-        CHECK(tui.isCardZoomFullScreenArt());
-
-        xc::ui::NavInput back{}; back.back = true;
-        tui.handleInput(back);
-        CHECK(!tui.isCardZoomOpen());
-    }
+    tui.handleInput(r3);
+    CHECK(tui.screen() == TcgScreen::DeckBuilder);
+    const auto before = tui.profile().decks[0].cards.size();
+    tui.handleInput(xc::ui::NavInput{.l1 = true});
+    CHECK(tui.profile().decks[0].cards.size() == before - 1);
 
     // 3. Booster Shop: unrevealed card refuses zoom; revealed card opens zoom
     tui.openBoosterShopScreen();
@@ -5339,6 +5773,7 @@ void testTcgCardZoomAndArtworkShowcase() {
     }
 
     // 4. Duel Arena: R3 opens zoom on focused hand card and pauses AI turn advancement while open
+    tui.openMainMenu(prof, 500, "ZoomTester", 0x7001u);
     CHECK(tui.startDuelNow(TcgAiTier::Apprentice, 0x9001u));
     {
         xc::ui::NavInput r3{}; r3.r3 = true;
@@ -5363,6 +5798,8 @@ void testLoftProportionsCollidersCurtainsRugsAndNeon() {
     {
         loft::LoftScreen screen(fonts);
         screen.open(path, "LoftSpecialist");
+        screen.map().placedItems() = {{"trophy", "trophy_wall", 12, 1}};
+        screen.map().rebuildColliders();
         auto& map = screen.map();
         map.wallet().gold = 9000;
 
@@ -5422,7 +5859,7 @@ void testLoftProportionsCollidersCurtainsRugsAndNeon() {
         }
         neonLeft = map.findPlacedByUid(neonLeft->uid);
         CHECK(neonLeft != nullptr && neonLeft->primaryColor == 0);
-        CHECK(screen.activeToast().find("Ciclo RGB") != std::string::npos);
+        CHECK(screen.activeToast().find(loft::loftText("Luminária Neon: Ciclo RGB")) != std::string::npos);
 
         // Neon lamp preset colors cost standard base price (zero +50% HSL surcharge!)
         const auto* neonSpec = loft::findFurnitureSpec("lamp_neon");
@@ -5430,7 +5867,7 @@ void testLoftProportionsCollidersCurtainsRugsAndNeon() {
         CHECK(loft::furnitureCustomColorPrice(*neonSpec, loft::neonLampPresetPalette()[1].color) == neonSpec->price);
     }
 
-    // 2. Rug-on-rug layering + 8x5 <-> 5x8 rotation + multi-color Shop purchase + topmost pickup priority
+    // 2. Rug-on-rug layering + 9x5 <-> 5x9 rotation + multi-color Shop purchase + topmost pickup priority
     {
         loft::LoftMap map;
         map.wallet().gold = 5000;
@@ -5438,8 +5875,8 @@ void testLoftProportionsCollidersCurtainsRugsAndNeon() {
         const auto* reSpec = loft::findFurnitureSpec("rug_emerald");
         CHECK(rbSpec != nullptr && rbSpec->rotatable && rbSpec->colorChannels == 1);
         CHECK(reSpec != nullptr && reSpec->rotatable && reSpec->colorChannels == 1);
-        CHECK((loft::rotatedItemDims("rug_blue", 0) == std::pair<int, int>{8, 5}));
-        CHECK((loft::rotatedItemDims("rug_blue", 1) == std::pair<int, int>{5, 8}));
+        CHECK((loft::rotatedItemDims("rug_blue", 0) == std::pair<int, int>{9, 5}));
+        CHECK((loft::rotatedItemDims("rug_blue", 1) == std::pair<int, int>{5, 9}));
         CHECK((loft::rotatedItemDims("rug_emerald", 0) == std::pair<int, int>{5, 4}));
         CHECK((loft::rotatedItemDims("rug_emerald", 1) == std::pair<int, int>{4, 5}));
 
@@ -5458,7 +5895,7 @@ void testLoftProportionsCollidersCurtainsRugsAndNeon() {
         CHECK(map.inventoryCount(keyCrimson) == 1);
         CHECK(map.inventoryCount(keyMustard) == 1);
 
-        // Place rotated 5x8 crimson rug_blue at (3, 3) OVERLAPPING default rug_blue at (2, 6),
+        // Place rotated 5x9 crimson rug_blue at (3, 3) OVERLAPPING default rug_blue at (2, 6),
         // then layer rotated 4x5 mustard rug_emerald at (4, 5) ON TOP of both!
         CHECK(map.canPlaceItem("rug_blue", 3, 3, 1).ok);
         CHECK(map.placeFromInventory(keyCrimson, 3, 3, 1));
@@ -5493,15 +5930,18 @@ void testLoftProportionsCollidersCurtainsRugsAndNeon() {
 
         loft::LoftScreen screen(fonts);
         screen.open(winPath, "CurtainTester");
+        screen.map().placedItems() = {{"window", "window_city", 8, 1}};
+        screen.map().rebuildColliders();
         auto& map = screen.map();
-        CHECK(map.roomStyle().windowDecor == "curtains"); // Default is curtains!
+        CHECK(map.roomStyle().windowDecor == "none");
+        map.roomStyle().windowDecor = "curtains";
 
         // Default window_city is at (8, 1) [3x2]. Stand on floor in front at (9.5, 3.1) facing Up!
         screen.avatar().resetPosition(9.5f * loft::kTileSize, 3.1f * loft::kTileSize, loft::Facing::Up);
         const loft::PlacedItem* nearWin = screen.avatar().checkInteraction(map, true);
         CHECK(nearWin != nullptr && nearWin->catalogId == "window_city");
         CHECK(!nearWin->closed);
-        CHECK(loft::interactionPromptLabel(*nearWin, map) == "Fechar Cortina");
+        CHECK(loft::interactionPromptLabel(*nearWin, map) == loft::loftText("Fechar Cortina"));
 
         ui::Canvas cOpen(480, 360, ui::rgba(14, 18, 28));
         ui::Canvas cClosed(480, 360, ui::rgba(14, 18, 28));
@@ -5512,7 +5952,7 @@ void testLoftProportionsCollidersCurtainsRugsAndNeon() {
         CHECK(screen.interactNearest());
         nearWin = screen.avatar().checkInteraction(map, true);
         CHECK(nearWin != nullptr && nearWin->closed);
-        CHECK(loft::interactionPromptLabel(*nearWin, map) == "Abrir Cortina");
+        CHECK(loft::interactionPromptLabel(*nearWin, map) == loft::loftText("Abrir Cortina"));
         renderer.drawPlacedFurniture(cClosed, &fonts, *nearWin, map, map.roomStyle(), 120, 140, 48, 1.0f);
         CHECK(std::memcmp(cOpen.data(), cClosed.data(), static_cast<size_t>(480) * 360 * 4) != 0);
 
@@ -5603,7 +6043,9 @@ void testLoftProportionsCollidersCurtainsRugsAndNeon() {
         for (const auto& s : kSides) {
             screen.avatar().resetPosition(s.ax, s.ay, s.f);
             const auto* hit = screen.avatar().checkInteraction(map, true);
-            CHECK(hit != nullptr && hit->catalogId == "game_uno");
+            const bool facesChair = s.f == loft::Facing::Down;
+            CHECK(hit != nullptr && hit->catalogId == (facesChair ? "chair_gamer" : "game_uno"));
+            if (hit && facesChair) CHECK(loft::interactionPromptLabel(*hit, map) == loft::loftText("Sentar na cadeira"));
         }
 
         // Sit on chair_gamer (facing UP away from table): toast mentions Jogo de UM (never "Sentado na mesa!"),
@@ -5612,7 +6054,7 @@ void testLoftProportionsCollidersCurtainsRugsAndNeon() {
         CHECK(screen.interactNearest());
         CHECK(screen.avatar().isSitting());
         CHECK(screen.activeToast().find("Sentado na mesa") == std::string::npos);
-        CHECK(screen.activeToast().find("Jogo de UM") != std::string::npos);
+        CHECK(screen.activeToast().find(loft::loftText("Jogo de UM")) != std::string::npos);
         CHECK(screen.interactNearest());
         CHECK(screen.mode() == loft::LoftScreen::Mode::UnoGame);
         screen.setMode(loft::LoftScreen::Mode::Explore);
@@ -5632,7 +6074,10 @@ void testLoftProportionsCollidersCurtainsRugsAndNeon() {
     // 5. Snug world-space colliders: free passage behind tucked stools & around round-table corners & rescaled furniture!
     {
         loft::LoftMap map;
-        // Default starter table_wood is at (9, 8) with North stool at (10, 7) [tucks dy=+0.60] and West stool at (8, 8) [tucks dy=+0.92].
+        map.placedItems() = {{"table", "table_wood", 9, 8},
+                             {"north", "stool_wood", 10, 7}, {"west", "stool_wood", 8, 8},
+                             {"rack", "tv_rack", 1, 2}};
+        map.rebuildColliders();
         // Upper portion of tile (10, 7) at y = 7.15 * 32 and upper portion of tile (8, 8) at y = 8.15 * 32 MUST be walkable!
         CHECK(map.isWorldFootWalkable(10.5f * loft::kTileSize, 7.15f * loft::kTileSize));
         CHECK(map.isWorldFootWalkable(8.5f * loft::kTileSize, 8.15f * loft::kTileSize));
@@ -5834,8 +6279,10 @@ void testOnlineLoftHardeningAndMinigames() {
         "packsOpened":3
     })");
 
+    int liveRequests = 0;
     auto writer = [&](json::Value req) -> json::Value {
-        if (req.has("stripeTestCheckout")) {
+        if (req.has("stripeTestCheckout") || req.has("stripeLiveCheckout")) {
+            if (req["stripeLiveCheckout"].asBool()) ++liveRequests;
             auto rep = json::Value::object();
             rep.set("xuid", "xuid-hardening");
             rep.set("amountMinor", req["amountMinor"].asInt());
@@ -5874,7 +6321,7 @@ void testOnlineLoftHardeningAndMinigames() {
     };
 
     app.setOnlineLoftSnapshot(serverState, writer);
-    CHECK(room->activeToast() == "Bem-vindo ao PSBox Loft!");
+    CHECK(room->activeToast() == xc::loft::loftText("Bem-vindo ao PSBox Loft!"));
     CHECK(room->map().wallet().transactions.size() == 2);
     CHECK(room->map().wallet().transactions[0].description == "Bônus Inicial");
     CHECK(room->map().trophyShowcase()[0].achievementId == "halo_legend");
@@ -5898,7 +6345,7 @@ void testOnlineLoftHardeningAndMinigames() {
     room->setMode(loft::LoftScreen::Mode::Inventory);
     room->avatar().resetPosition(18.5f * loft::kTileSize, 9.2f * loft::kTileSize, loft::Facing::Up);
     CHECK(!room->pickupNearestInInventoryMode());
-    CHECK(room->activeToast().find("Termine de consumir") != std::string::npos);
+    CHECK(room->activeToast().find(loft::loftText("Termine de consumir na mesa antes de guardar!")) != std::string::npos);
     room->setMode(loft::LoftScreen::Mode::Explore);
 
     // Eat slice 1 (usesLeft: 2 -> 1): sends usesLeft=1 without "consumed"
@@ -5977,9 +6424,29 @@ void testOnlineLoftHardeningAndMinigames() {
     CHECK(checkoutEv.url.starts_with("https://checkout.stripe.com/"));
 
     app.notifyLoftSupportBrowserResult(true);
-    CHECK(room->tcgUi().activeNotice().find("Checkout aberto") != std::string::npos);
+    CHECK(room->tcgUi().activeNotice() == loft::tcg::tcgText("Checkout aberto no navegador! O Gold cairá automaticamente após a confirmação."));
     app.notifyLoftSupportBrowserResult(false);
-    CHECK(room->tcgUi().activeNotice().find("navegador") != std::string::npos);
+    CHECK(room->tcgUi().activeNotice() == loft::tcg::tcgText("Não foi possível abrir o navegador externo."));
+
+    auto consoleCaps = desktopCaps;
+    consoleCaps.console = true;
+    consoleCaps.openUrl = false;
+    app.setCaps(consoleCaps);
+    serverState.set("stripeTestCheckout", false);
+    serverState.set("stripeLiveCheckout", true);
+    app.setOnlineLoftSnapshot(serverState, writer);
+    app.handle(acc);
+    CHECK(room->tcgUi().supportAmountOpen());
+    CHECK(app.handle(acc).action == ui::Action::None);
+    CHECK(liveRequests == 1 && room->tcgUi().supportQrOpen());
+    app.render(canvas, 10000);
+    if (const char* dir = std::getenv("PSBOX_LOFT_STRIPE_QA_DIR"); dir && *dir)
+        writeCanvasPpm(canvas, std::string(dir) + "/stripe-checkout.ppm");
+    app.handle(ui::NavInput{.back = true});
+    CHECK(!room->tcgUi().supportQrOpen());
+    app.setCaps(desktopCaps);
+    serverState.set("stripeTestCheckout", true);
+    serverState.set("stripeLiveCheckout", false);
 
     // Negative Gold (< 0) blocks checkout confirmation
     serverState.set("gold", -50);
@@ -6042,6 +6509,24 @@ void testOnlineLoftHardeningAndMinigames() {
         // All ~600 fixed 60 Hz physics steps share identical (16667, 0, 1) -> merged into just 2 runs (-1 and 16667)!
         CHECK(kartUi.replayRunCount() <= 4);
         CHECK(!kartUi.serializedReplay().empty());
+
+        // Every driving action is recorded as a separate flag by the race loop.
+        auto checkDrivingFlags = [&](const ui::NavInput& nav, const char* flags) {
+            kartUi.handleInput(nav);
+            kartUi.update(0.016667f);
+            const auto replay = kartUi.serializedReplay();
+            CHECK(replay.size() >= 15 && replay.substr(replay.size() - 6, 2) == flags);
+        };
+        checkDrivingFlags({.up = true, .upHeld = true, .stickY = -1.f}, "00");
+        checkDrivingFlags({.down = true, .downHeld = true, .stickY = 1.f}, "00");
+        checkDrivingFlags({.accept = true, .acceptHeld = true}, "01");
+        checkDrivingFlags({.r2Analog = 0.8f}, "01");
+        checkDrivingFlags({.r1 = true, .r1Held = true}, "08");
+        checkDrivingFlags({.l1 = true, .l1Held = true}, "04");
+        checkDrivingFlags({.l1Held = true}, "00");
+        checkDrivingFlags({.square = true, .squareHeld = true}, "04");
+        checkDrivingFlags({.squareHeld = true}, "00");
+        checkDrivingFlags({.l2Analog = 0.8f, .r2Analog = 0.8f}, "03");
     }
 
     std::remove(path.c_str());
@@ -6171,7 +6656,7 @@ void testDynamicInputPromptsAndKartAlignment() {
     CHECK(canvasHash(cPs, kartFooter) != canvasHash(cXb, kartFooter));
     CHECK(canvasHash(cKb, kartFooter) != canvasHash(cXb, kartFooter));
 
-    // 4. Verify Kart Race HUD (item slot + speedometer) reacts across PS / KB / Xbox
+    // 4. Verify that the race HUD stays the same across input devices.
     loft.kartUi().startNewRace(loft.map().avatarConfig(), "PromptTester", 0x50534258u, cleanStyle,
                                loft::kart::TrackId::CircuitoPsbox, 8, loft::kart::KartDifficulty::Cc100, 0.0f);
     for (int s = 0; s < 190; ++s) loft.kartUi().update(1.0f / 60.0f);
@@ -6186,12 +6671,15 @@ void testDynamicInputPromptsAndKartAlignment() {
     ui::g_glyphStyle = ui::GlyphStyle::Xbox;
     loft.render(cXb, 2000);
 
-    const ui::Rect itemHud{880, 20, 160, 130};
-    const ui::Rect speedoHud{1540, 950, 360, 110};
-    CHECK(canvasHash(cPs, itemHud) != canvasHash(cKb, itemHud));
-    CHECK(canvasHash(cPs, itemHud) != canvasHash(cXb, itemHud));
-    CHECK(canvasHash(cPs, speedoHud) != canvasHash(cKb, speedoHud));
-    CHECK(canvasHash(cPs, speedoHud) != canvasHash(cXb, speedoHud));
+    const ui::Rect itemHud{860, 28, 200, 172};
+    const ui::Rect speedoHud{1510, 866, 370, 190};
+    const ui::Rect minimapHud{1600, 28, 290, 370};
+    CHECK(canvasHash(cPs, itemHud) == canvasHash(cKb, itemHud));
+    CHECK(canvasHash(cPs, itemHud) == canvasHash(cXb, itemHud));
+    CHECK(canvasHash(cPs, speedoHud) == canvasHash(cKb, speedoHud));
+    CHECK(canvasHash(cPs, speedoHud) == canvasHash(cXb, speedoHud));
+    CHECK(canvasHash(cPs, minimapHud) == canvasHash(cKb, minimapHud));
+    CHECK(canvasHash(cPs, minimapHud) == canvasHash(cXb, minimapHud));
 
     // 5. Verify Poker Table prompts react across PS / KB / Xbox
     loft.setMode(loft::LoftScreen::Mode::PokerGame);
@@ -6243,10 +6731,15 @@ void runLoftTests() {
     testLoftMapCore();
     testLoftEconomyAndPersistence();
     testLoftPerColorOutfitEconomy();
+    testOnlineDesignCart();
     testLoftAvatarMechanics();
     testUnoEngine();
     testLoftAppUiAndRendering();
+    testLoftAvatarFirstVisitAndWrappedGrid();
+    testLoftBackgroundProgressAndGoldCredits();
+    testLoftToggleAndQueueHandoff();
     testLoftWalkAnimationCyclesContinuously();
+    testLoftPickupPromptsAndArcadeAnimation();
     testLoftStoolSeatingFourSides();
     testLoftFurnitureColorEconomyAndChairs();
     testLoftDrinkSixPacksAndAtlases();

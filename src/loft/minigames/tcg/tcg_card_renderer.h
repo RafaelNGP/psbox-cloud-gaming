@@ -29,6 +29,8 @@ struct TcgCardRenderOptions {
 
 // Draws a PSBox TCG card using the approved Hybrid (Arcano Moderno B + Cyber Arcade C) layout,
 // Pokémon-style Basic Energy layout, genuinely expanded Full-Art layout, and independent Foil layer.
+void drawTcgElementIcon(ui::Canvas& canvas, int cx, int cy, int radius, TcgElement element);
+
 void drawTcgCard(ui::Canvas& canvas,
                  const ui::Fonts& fonts,
                  const TcgCatalog& catalog,

@@ -194,7 +194,8 @@ void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
     }
     if (g_installIncomplete.exchange(false))
         platform::notify(ui::trf(ui::Str::InstallIncomplete, platform::assetDir()), "install incomplete (notification)");
-    if (g_ui->screen() != ui::Screen::Home) {
+    const auto screen = g_ui->screen();
+    if (screen != ui::Screen::Home && screen != ui::Screen::Loft) {
         g_ui->showSplash(ui::tr(am.hasStoredAccount() ? ui::Str::SigningIn : ui::Str::RequestingCode));
     } else {
         g_ui->setLoading(true, 0, 0);
@@ -212,7 +213,8 @@ void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
     gssv.setPreviewFeatures(preview);
     if (!am.signIn(gssv, onCode, err, &g_cancel)) {
         XC_LOGE("sign-in failed: %s", err.c_str());
-        if (g_ui->screen() == ui::Screen::Home) {
+        const auto currentScreen = g_ui->screen();
+        if (currentScreen == ui::Screen::Home || currentScreen == ui::Screen::Loft) {
             platform::notify(ui::tr(ui::Str::OfflineMode));
             g_ui->setLoading(false, 0, 0);
             if (!g_autoplay.title.empty()) XC_LOGI("AUTOPLAY END: sign-in failed");
@@ -502,7 +504,7 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
                             forceRefresh, storeMarket);
     if (!ok) {
         ui::GameTile dummy;
-        if (g_ui->screen() == ui::Screen::Home || g_ui->firstTile(dummy)) {
+        if (g_ui->screen() == ui::Screen::Home || g_ui->screen() == ui::Screen::Loft || g_ui->firstTile(dummy)) {
             if (g_ui->screen() == ui::Screen::Splash || g_ui->screen() == ui::Screen::SignIn) {
                 g_ui->showHome();
             }

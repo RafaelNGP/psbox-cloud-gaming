@@ -3,7 +3,12 @@
 
 #pragma once
 
+#include <memory>
+#include <optional>
+
 #include <cstdint>
+#include <deque>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -66,7 +71,6 @@ public:
 
         std::string bannerTitle;
         std::string bannerSubtitle;
-        ui::Color bannerAccent = 0;
     };
 
     explicit LoftScreen(const ui::Fonts& fonts);
@@ -76,9 +80,12 @@ public:
     void close();
     bool saveProfile();
     ui::AppUi::LoftWriter onlineWriter;
+    ui::AppUi::LoftWriter kartSettlementWriter;
+    std::function<bool(const json::Value&)> acceptKartSettlementSnapshot;
 
     // Returns true when the user exits the Loft back to the PSBox Home screen
     bool handleInput(const ui::NavInput& nav);
+    bool handleTouch(const app::shell::TouchEvent& ev);
     bool handlePointer(int x, int y, bool clicked, int wheelDelta = 0);
     void update(uint64_t nowMs);
     void render(ui::Canvas& canvas, uint64_t nowMs);
@@ -118,6 +125,7 @@ public:
     const tcg::TcgEngine& tcg() const { return tcgUi_.engine(); }
     void openTcgQuickAlbum();
 
+    media::CardAudioEvents takeUnoAudioEvents();
     UnoAnimPhase unoAnimPhase() const { return unoAnim_.phase; }
     const cards::UnoTurnEvent& unoLastAnimEvent() const { return unoAnim_.event; }
     cards::Card unoDisplayTopCard() const { return unoAnim_.displayTopCard; }
@@ -125,6 +133,8 @@ public:
     int unoHighlightedSeat() const { return unoAnim_.highlightedSeat; }
     const std::string& unoBannerTitle() const { return unoAnim_.bannerTitle; }
     const std::string& unoBannerSubtitle() const { return unoAnim_.bannerSubtitle; }
+    bool isUnoWildPickerOpen() const { return unoWildPickerOpen_; }
+    const AvatarConfig& draftAvatarConfig() const { return draftAvatarCfg_; }
     void fastForwardUnoAnimation();
 
     const std::string& activeToast() const { return toastText_; }
@@ -132,13 +142,18 @@ public:
 
     // Direct helpers for unit/selftest verification
     bool interactNearest();
+    const PlacedItem* nearestPickupItem() const;
+    bool pickupBlocked(const PlacedItem& item) const;
     bool pickupNearestInInventoryMode();
     int shopTab() const { return shopTab_; }
     void setShopTab(int tab);
     const std::vector<CartEntry>& cart() const { return cart_; }
 
 private:
-    void renderTopBar(ui::Canvas& canvas);
+    void renderTopBar(ui::Canvas& canvas, uint64_t nowMs);
+    enum class GoldHud { CreditsOnly, BoosterShop, Loft };
+    void renderGoldHud(ui::Canvas& canvas, uint64_t nowMs, GoldHud style);
+    void trackGoldCredits(const json::Value& snapshot);
     void renderBottomHud(ui::Canvas& canvas);
     void renderToast(ui::Canvas& canvas);
     void renderStartMenu(ui::Canvas& canvas);
@@ -161,6 +176,7 @@ private:
     void awardUnoVictoryIfNeeded();
     void awardPokerVictoryIfNeeded();
     void awardKartVictoryIfNeeded();
+    void pollKartSettlement();
     void bindOnlineTcgCallbacks();
     void syncTcgState();
 
@@ -169,6 +185,7 @@ private:
     void commitDesignOrOpenCart();
 
     void openAvatarEditorMode();
+    void openAvatarEditorOnFirstVisit();
     void cancelAvatarEditorMode();
     void commitAvatarOrOpenCart();
 
@@ -179,10 +196,18 @@ private:
     bool commitOnlineEdit(json::Value edit);
     int sellOnlineItem(const char* kind, const std::string& key);
     bool checkout(const std::vector<CartEntry>& cart);
+    int shopBasePrice(const FurnitureSpec& spec) const;
+    int cartUnitPrice(const CartEntry& entry) const;
+    int inventoryRefund(const std::string& key) const;
     bool repairingEntrance_ = false;
     bool committingOnlineEdit_ = false;
     bool onlineAccount_ = false;
     int onlineGold_ = 0;
+    std::string goldCreditAccount_;
+    int64_t goldCreditBaseline_ = -1;
+    std::set<std::string> seenGoldCredits_;
+    std::deque<int> pendingGoldCredits_;
+    uint64_t goldCreditStartMs_ = 0;
     bool waitingForAccount_ = false;
     uint64_t waitingSinceMs_ = 0;
     bool welcomeToastPending_ = false;
@@ -196,6 +221,8 @@ private:
     cards::PokerUi pokerUi_;
     std::string pokerMatch_;
     std::string kartMatch_;
+    struct KartSettlement;
+    std::shared_ptr<KartSettlement> pendingKartSettlement_;
     std::string tcgMatch_;
     bool kartSettled_ = false;
     bool pokerSettled_ = false;
@@ -203,12 +230,17 @@ private:
     tcg::TcgUi tcgUi_;
 
     std::string profilePath_;
+    bool visitedWithoutProfile_ = false;
     Mode mode_ = Mode::Explore;
     bool isOpened_ = false;
     bool wantsClose_ = false;
 
     uint64_t lastUpdateMs_ = 0;
     uint64_t lastMoveMs_ = 0;
+    std::optional<uint64_t> touchMoveFinger_;
+    float touchMoveX_ = 0.0f;
+    float touchMoveY_ = 0.0f;
+    void renderExploreTouchControls(ui::Canvas& canvas) const;
     uint32_t fridgeRngState_ = 0;
 
     // Camera state
@@ -261,6 +293,9 @@ private:
     // Avatar Editor mode (fixed left 360 preview + all-at-once right thumbnail/swatch gallery + inline HSL color picker)
     AvatarConfig savedAvatarCfg_;
     AvatarConfig draftAvatarCfg_;
+    std::string draftEmote_;
+    std::vector<std::string> draftEmotes_;
+    std::vector<CartEntry> pendingAvatarCart() const;
     Facing previewFacing_ = Facing::Down;
     int avatarSectionIdx_ = 0; // 0..13 visual rows (Skin, Eyes, EyeColor, Mouth, Acc, AccColor, Hair, HairColor, Outfit, OutfitColor, Pants, PantsColor, Shoes, ShoeColor) + 14=Save
     int avatarColIdx_ = 0;     // Focused thumbnail card or color swatch within current row
@@ -284,11 +319,16 @@ private:
 
     // UNO UI state
     int unoHandIdx_ = 0;
+    bool unoResultExitFocused_ = false;
+    bool unoWildPickerOpen_ = false;
+    int unoWildPendingCardIdx_ = -1;
+    int unoWildColorFocus_ = 0;
     bool unoWinAwarded_ = false;
     int unoVerifiedGold_ = 0;
     std::string unoMatch_;
     json::Value unoMoves_;
     UnoAnimState unoAnim_{};
+    media::CardAudioEvents unoAudio_{};
 
     // Settings state
     int settingsFocusIdx_ = 0;

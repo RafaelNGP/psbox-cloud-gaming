@@ -170,6 +170,7 @@ struct Settings {
     int audioRoute = 0;     // 0: TV/HDMI (Main), 1: DualSense Speaker / Headset (Pad)
     int voiceRouting = 0;   // 0: Auto (DualSense Speaker if available), 1: Always TV/Headset
     int padSpeakerVolume = 100; // 0 to 100% (DualSense controller speaker)
+    bool loftEnabled = true;
     bool queueReadyAlert = true; // Queue-ready chime and rumble alert
     bool previewFeatures = true; // xCloud preview client identification & ad-supported F2P streaming
     bool syncTrophies = false;   // Xbox achievement to PlayStation trophy conversion

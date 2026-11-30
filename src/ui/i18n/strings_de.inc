@@ -366,6 +366,7 @@ constexpr Column kGerman = {
     "Ihre Spielebibliothek lädt sofort aus dem lokalen Cache ohne Wartezeiten beim Start", // TipInstantResume
     "Beim Spielen auf dem Touchpad nach unten wischen, um Lautstärke und Bitrate anzupassen", // TipInGameMenu
     "Hintergrund-Delta-Sync hält Katalog und Regallisten automatisch auf dem neuesten Stand", // TipBackgroundSync
+    "Besuche das Loft, dekoriere dein Zimmer, spiele Minispiele und baue dein Deck.", // TipVisitLoft
     // Settings descriptions
     "Ändert die Sprache der Benutzeroberfläche sowie die bevorzugte Audio- und Untertitelsprache in Cloud-Spielen", // SettingDescLanguage
     "Legt die maximale Streaming-Auflösung fest (1080p, 720p oder Beste). Wird beim nächsten Spielstart wirksam", // SettingDescResolution
@@ -594,6 +595,8 @@ constexpr Column kGerman = {
     "Groß (115%)",                                                                    // UiScaleLarge
     "Sehr groß (130%)",                                                               // UiScaleExtraLarge
     "Vergrößert Menüs, Texte und Zeilen für bessere Lesbarkeit auf Fernsehern, Handhelds und Smartphones.", // SettingDescUiScale
+    "Zeigt den Loft-Tab an und aktiviert seine Hintergrunddienste.", // LoftSettingDescription
+    "Im Loft warten", // WaitInLoft
     "SET 01 • NEU", // TcgLaunch
     "Chroniken des Reiches", // TcgChronicles
     "100 Sammelkarten aus Feuer, Eis, Natur, Licht und Schatten, darunter 10 exklusive Panoramakarten.", // TcgSetDescription

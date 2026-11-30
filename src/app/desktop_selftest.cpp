@@ -5,6 +5,7 @@
 // screenshots read back from the renderer. No account, no network: the data
 // folder is <dir> unless XCLOUD_DATA_DIR says otherwise.
 #include <cstdint>
+#include "ui/strings.h"
 #include "app/desktop_selftest.h"
 
 #include "app/app_core.h"
@@ -56,7 +57,10 @@ int g_failures = 0;
 void check(bool ok, const char* what) {
     std::printf("selftest: %-52s %s\n", what, ok ? "ok" : "FAILED");
     std::fflush(stdout);
-    if (!ok) ++g_failures;
+    if (!ok) {
+        ++g_failures;
+        XC_LOGE("self-test failed: %s", what);
+    }
 }
 
 struct Shot {
@@ -131,8 +135,11 @@ void drawVideo(const Yuv& f) {
 }
 
 // The bar's colour, full range (what the screen shows of the limited-range bars).
-bool barMatches(const Shot& s, int bar, int y) {
-    int x = bar * s.w / 8 + s.w / 16;
+bool barMatches(const Shot& s, int bar, int y, int minLogicalX = 0) {
+    const int left = std::max(bar * s.w / 8, minLogicalX * s.w / static_cast<int>(display::kWidth));
+    const int right = (bar + 1) * s.w / 8;
+    if (left >= right) return false;
+    const int x = left + (right - left) / 2;
     const uint8_t* p = s.at(x, y * s.h / static_cast<int>(display::kHeight));
     for (int c = 0; c < 3; ++c) {
         int want = std::clamp((kBars[bar][c] - 16) * 255 / 219, 0, 255);
@@ -181,7 +188,13 @@ int desktopSelftest(const std::string& dir) {
     ui.setLoftProfilePath(dir + "/loft_profile.json");
     const ui::UiCaps caps = uiCaps();
     ui.setCaps(caps);
-    ui.setSettings(ui::SettingsChoice{});
+    ui::SettingsChoice settings;
+    if (const char* code = std::getenv("PSBOX_SELFTEST_LANGUAGE")) {
+        const auto language = ui::languageFromCode(code);
+        settings.language = static_cast<int>(language);
+        ui::setLanguage(language);
+    }
+    ui.setSettings(settings);
     ui.setUpdateState(XC_APP_VERSION, {}, false);
     const display::DisplayCaps dc = display::caps();
     check(!caps.console && caps.openUrl && !caps.selfUpdate && !caps.highRefresh &&
@@ -378,6 +391,9 @@ int desktopSelftest(const std::string& dir) {
         sendNav([](ui::NavInput& n) { n.r1 = true; });
         sendNav([](ui::NavInput& n) { n.r1 = true; });
         check(ui.screen() == ui::Screen::Loft && ui.loftScreen() != nullptr, "Loft opens via R1 past Consoles");
+        if (ui.loftScreen() && ui.loftScreen()->mode() == loft::LoftScreen::Mode::AvatarEditor) {
+            sendNav([](ui::NavInput& n) { n.back = true; });
+        }
 
         for (int f = 0; f < 10; ++f) {
             loftT += 33;
@@ -422,6 +438,27 @@ int desktopSelftest(const std::string& dir) {
         sendNav([](ui::NavInput& n) { n.down = true; });
         sendNav([](ui::NavInput& n) { n.accept = true; });
         check(ui.loftScreen()->mode() == loft::LoftScreen::Mode::AvatarEditor, "Loft Avatar Editor opens");
+        {
+            const std::string eqHair0 = ui.loftScreen()->draftAvatarConfig().hairStyle;
+            sendNav([](ui::NavInput& n) { n.right = true; }); // Chanel
+            sendNav([](ui::NavInput& n) { n.right = true; }); // Espetado (100G)
+            check(ui.loftScreen()->draftAvatarConfig().hairStyle == eqHair0,
+                  "AvatarEditor cursor moves without auto-applying item");
+            sendNav([](ui::NavInput& n) { n.accept = true; }); // Apply Espetado
+            sendNav([](ui::NavInput& n) { n.right = true; });  // Careca
+            check(ui.loftScreen()->draftAvatarConfig().hairStyle == "spiky",
+                  "AvatarEditor keeps applied item when cursor continues moving");
+            sendNav([](ui::NavInput& n) { n.down = true; });   // Olhos
+            sendNav([](ui::NavInput& n) { n.right = true; });  // Focus Aberto (100G)
+            sendNav([](ui::NavInput& n) { n.accept = true; }); // Apply Aberto (100G)
+            sendNav([](ui::NavInput& n) { n.down = true; });   // Olhos, second line
+            sendNav([](ui::NavInput& n) { n.down = true; });   // Boca, first line
+            sendNav([](ui::NavInput& n) { n.down = true; });   // Boca, second line
+            sendNav([](ui::NavInput& n) { n.down = true; });   // Roupa
+            sendNav([](ui::NavInput& n) { n.right = true; });  // Focus Camiseta (200G)
+            sendNav([](ui::NavInput& n) { n.accept = true; }); // Apply Camiseta (200G) -> 3 items = 400G in cart!
+            sendNav([](ui::NavInput& n) { n.right = true; });  // Move cursor to Jaqueta without overwriting Camiseta!
+        }
         loftT += 33;
         ui.render(canvas, loftT);
         drawCanvas(canvas);
@@ -482,6 +519,10 @@ int desktopSelftest(const std::string& dir) {
             for (int i = 0; i < pick; ++i) {
                 sendNav([](ui::NavInput& n) { n.right = true; });
             }
+            ui.render(canvas, loftT);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8g2-loft-uno-player-turn.png", shot) && varied(shot),
+                  "Loft UNO fullscreen player turn (8g2-loft-uno-player-turn.png)");
             sendNav([](ui::NavInput& n) { n.accept = true; });
 
             bool capturedFlight = false;
@@ -568,6 +609,21 @@ int desktopSelftest(const std::string& dir) {
                   "Loft Poker Hold'em table Xbox prompts (8j3-loft-poker-xbox.png)");
             ui::g_keyboardHints = prevKb;
             ui::g_glyphStyle = prevStyle;
+
+            if (ui.loftScreen()->poker().isWaitingForHuman()) {
+                const auto la = ui.loftScreen()->poker().legalActions(ui.loftScreen()->poker().currentSeat());
+                if (la.canBet || la.canRaise) {
+                    sendNav([](ui::NavInput& n) { n.r1 = true; }); // Open Chip Tray Drawer & step +1 BB
+                    check(ui.loftScreen()->pokerUi().isBetDrawerOpen(), "Loft Poker chip tray drawer opens via R1");
+                    ui.render(canvas, loftT);
+                    drawCanvas(canvas);
+                    check(screenshot(dir, "8j4-loft-poker-drawer.png", shot) && varied(shot),
+                          "Loft Poker Hold'em chip tray drawer (8j4-loft-poker-drawer.png)");
+                    sendNav([](ui::NavInput& n) { n.back = true; }); // Close drawer without leaving PokerGame
+                    check(!ui.loftScreen()->pokerUi().isBetDrawerOpen(), "Loft Poker chip tray drawer closes via Circle");
+                    check(ui.loftScreen()->mode() == loft::LoftScreen::Mode::PokerGame, "Loft Poker stays in match when closing drawer");
+                }
+            }
         }
         sendNav([](ui::NavInput& n) { n.back = true; });
 
@@ -610,8 +666,7 @@ int desktopSelftest(const std::string& dir) {
                 loftT += 40;
                 ui::NavInput n{};
                 n.nowMs = loftT;
-                n.upHeld = true;
-                n.stickY = -1.0f;
+                n.r2Analog = 1.0f;
                 ui.handle(n);
                 ui.render(canvas, loftT);
             }
@@ -758,40 +813,27 @@ int desktopSelftest(const std::string& dir) {
                       !ui.loftScreen()->tcgUi().isAlbumDeckPickerMode(),
                   "Back from Album Deck-Add Picker returns cleanly to DeckBuilder");
 
-            // Test 2-Stage Card Zoom in Deck Builder (R3 -> 80% Card -> R3 -> Fullscreen Uncut Art -> R3 -> Off)
-            sendNav([](ui::NavInput& n) { n.r3 = true; });
+            sendNav([](ui::NavInput& n) { n.accept = true; });
             check(ui.loftScreen()->tcgUi().isCardZoomOpen() &&
                       !ui.loftScreen()->tcgUi().isCardZoomFullScreenArt(),
-                  "DeckBuilder R3 opens 80% full-card zoom");
+                  "Deck Builder confirm inspects the card");
             loftT += 50;
             ui.render(canvas, loftT);
             drawCanvas(canvas);
             check(screenshot(dir, "8o4-loft-tcg-zoom-card80.png", shot) && varied(shot),
-                  "Loft PSBox TCG 80% Card Zoom (8o4-loft-tcg-zoom-card80.png)");
+                  "Loft PSBox TCG card inspection (8o4-loft-tcg-zoom-card80.png)");
 
+            sendNav([](ui::NavInput& n) { n.triangle = true; });
+            check(!ui.loftScreen()->tcgUi().isCardZoomFullScreenArt(),
+                  "Deck Builder inspection stays on the full card");
             sendNav([](ui::NavInput& n) { n.r3 = true; });
-            check(ui.loftScreen()->tcgUi().isCardZoomOpen() &&
-                      ui.loftScreen()->tcgUi().isCardZoomFullScreenArt(),
-                  "DeckBuilder second R3 switches to 100% uncut Fullscreen Art mode");
-            loftT += 50;
-            ui.render(canvas, loftT);
-            drawCanvas(canvas);
-            check(screenshot(dir, "8o5-loft-tcg-zoom-art-landscape.png", shot) && varied(shot),
-                  "Loft PSBox TCG Fullscreen Uncut Landscape Art (8o5-loft-tcg-zoom-art-landscape.png)");
-
-            sendNav([](ui::NavInput& n) { n.r3 = true; });
-            check(!ui.loftScreen()->tcgUi().isCardZoomOpen(),
-                  "DeckBuilder third R3 exits Card Zoom cleanly");
-
-            // Switch to decoupled Album screen via L3 (still inside quickAlbumOnly_!)
-            sendNav([](ui::NavInput& n) { n.l3 = true; });
-            check(ui.loftScreen()->tcgUi().screen() == loft::tcg::TcgScreen::Album &&
+            check(!ui.loftScreen()->tcgUi().isCardZoomOpen() &&
+                      ui.loftScreen()->tcgUi().screen() == loft::tcg::TcgScreen::Album &&
                       ui.loftScreen()->tcgUi().isQuickAlbumOnly(),
-                  "Quick access L3 toggles cleanly to decoupled Album screen");
-            // Verify Mystery Card #1 refuses Zoom (zero spoilers!)
-            sendNav([](ui::NavInput& n) { n.r3 = true; });
+                  "Quick access R3 closes inspection and switches to Album");
+            sendNav([](ui::NavInput& n) { n.accept = true; });
             check(!ui.loftScreen()->tcgUi().isCardZoomOpen(),
-                  "Album mystery slot refuses Card Zoom without spoiling card");
+                  "Album mystery slot stays concealed on confirm");
             loftT += 100;
             ui.render(canvas, loftT);
             drawCanvas(canvas);
@@ -841,7 +883,6 @@ int desktopSelftest(const std::string& dir) {
                 check(screenshot(dir, "8p-loft-tcg-duel.png", shot) && varied(shot),
                       "Loft PSBox TCG Duel Arena (8p-loft-tcg-duel.png)");
 
-#if defined(__linux__) && !defined(__ANDROID__)
                 sendNav([](ui::NavInput& n) { n.up = true; });
                 ui.loftScreen()->tcgUi().fastForwardDuelAnimations();
                 ui.render(canvas, loftT += 50);
@@ -855,13 +896,8 @@ int desktopSelftest(const std::string& dir) {
                 check(screenshot(dir, "8p-history.png", shot), "Duel history over opponent deck");
                 sendNav([](ui::NavInput& n) { n.square = true; });
                 sendNav([](ui::NavInput& n) { n.viewPressed = true; });
-#endif
                 // Verify live AppUi::onMouseMove -> LoftScreen -> TcgUi hover inspection over enemy Glacius!
-#if defined(__linux__) && !defined(__ANDROID__)
                 ui.onMouseMove(620.0f, 292.0f);
-#else
-                ui.onMouseMove(420.0f, 213.0f);
-#endif
                 loftT += 50;
                 ui.render(canvas, loftT);
                 drawCanvas(canvas);
@@ -876,27 +912,12 @@ int desktopSelftest(const std::string& dir) {
                 ui.render(canvas, loftT += 50);
                 drawCanvas(canvas);
                 check(screenshot(dir, "8p-inspector.png", shot), "Duel card inspector");
-#if defined(__linux__) && !defined(__ANDROID__)
                 sendNav([](ui::NavInput& n) { n.accept = true; });
                 sendNav([](ui::NavInput& n) { n.triangle = true; });
                 check(ui.loftScreen()->tcgUi().isCardZoomOpen() && !ui.loftScreen()->tcgUi().isCardZoomFullScreenArt(),
                       "Duel inspection keeps the complete card visible");
                 sendNav([](ui::NavInput& n) { n.r3 = true; });
                 check(!ui.loftScreen()->tcgUi().isCardZoomOpen(), "R3 closes duel inspection");
-#else
-                sendNav([](ui::NavInput& n) { n.r3 = true; });
-                check(ui.loftScreen()->tcgUi().isCardZoomFullScreenArt(),
-                      "Duel Arena second R3 opens 100% uncut vertical Full-Art showcase");
-                loftT += 50;
-                ui.render(canvas, loftT);
-                drawCanvas(canvas);
-                check(screenshot(dir, "8p7-loft-tcg-zoom-art-fullart.png", shot) && varied(shot),
-                      "Loft PSBox TCG Fullscreen Uncut Vertical Full-Art (8p7-loft-tcg-zoom-art-fullart.png)");
-                sendNav([](ui::NavInput& n) { n.back = true; });
-                check(!ui.loftScreen()->tcgUi().isCardZoomOpen(),
-                      "Back closes Duel Arena Fullscreen Art zoom cleanly");
-
-#endif
                 ui.onMouseMove(10.0f, 10.0f);
 
                 // M4 Duel Animation Capture 1: Turn/Phase Banner + DrawCard flight from Deck -> Floating Hand
@@ -966,10 +987,8 @@ int desktopSelftest(const std::string& dir) {
                 ui.loftScreen()->tcgUi().fastForwardDuelAnimations();
                 sendNav([](ui::NavInput& n) { n.down = true; }); // Back to BrowseHand
 
-#if defined(__linux__) && !defined(__ANDROID__)
                 ui.loftScreen()->tcgUi().update(0.01f);
                 check(eng.stage() == loft::tcg::TurnStage::Final, "Exhausted attackers automatically advance to final phase");
-#endif
                 // Capture Energy Choice Modal with AI-painted Energia Sombria (Attach to Creature vs Free Field Reserve)
                 eng.playerMut(0).energyPlaysUsedThisTurn = 0;
                 eng.playerMut(0).hand.insert(eng.playerMut(0).hand.begin(),
@@ -994,7 +1013,6 @@ int desktopSelftest(const std::string& dir) {
 
                 // Trigger non-automatic Multi-Trap Activation prompt (2 simultaneous eligible traps!)
                 check(eng.endTurn(0), "Loft TCG ends player turn");
-#if defined(__linux__) && !defined(__ANDROID__)
                 const auto secondTrap = eng.player(0).traps[1];
                 eng.playerMut(0).traps[1].reset();
                 check(eng.declareAttack(1, 0, 0) && eng.pendingTrapPrompt().eligibleTrapSlots.size() == 1,
@@ -1006,7 +1024,6 @@ int desktopSelftest(const std::string& dir) {
                 eng.playerMut(0).creatures[0] = p0;
                 eng.playerMut(1).creatures[0] = e0;
                 eng.playerMut(0).traps[1] = secondTrap;
-#endif
                 check(eng.declareAttack(1, 0, 0), "AI declares attack triggering Human Multi-Trap prompt");
                 check(eng.hasPendingTrapPrompt() && eng.pendingTrapPrompt().eligibleTrapSlots.size() == 2,
                       "Interactive Optional Multi-Trap prompt is active with 2 choices");
@@ -1025,9 +1042,7 @@ int desktopSelftest(const std::string& dir) {
                 check(eng.declareAttack(1, 0, 1), "AI declares 2nd attack triggering 3-Trap prompt");
                 check(eng.hasPendingTrapPrompt() && eng.pendingTrapPrompt().eligibleTrapSlots.size() == 3,
                       "Interactive Optional 3-Trap prompt is active with 3 choices");
-#if defined(__linux__) && !defined(__ANDROID__)
                 sendNav([](ui::NavInput& n) { n.down = true; });
-#endif
                 loftT += 100;
                 ui.render(canvas, loftT);
                 drawCanvas(canvas);
@@ -1042,14 +1057,12 @@ int desktopSelftest(const std::string& dir) {
                 drawCanvas(canvas);
                 check(screenshot(dir, "8q2-loft-tcg-result.png", shot) && varied(shot),
                       "Loft PSBox TCG Victory Result Overlay (8q2-loft-tcg-result.png)");
-#if defined(__linux__) && !defined(__ANDROID__)
                 if (ui.loftScreen()->tcgUi().startDuelNow(loft::tcg::TcgAiTier::Knight, 0xC014u)) {
                     eng.concede(0);
                     ui.render(canvas, loftT += 100);
                     drawCanvas(canvas);
                     check(eng.winner() == 1 && screenshot(dir, "8q4-loft-tcg-defeat.png", shot), "Loft TCG defeat dialog");
                 } else check(false, "Start duel for defeat dialog");
-#endif
             }
         }
         // Return to Loft Explore standing right beside relocated Mesa de TCG (21,5) for room layout check!
@@ -1153,8 +1166,10 @@ int desktopSelftest(const std::string& dir) {
     drawVideo(bars);
     bool overlayOk = screenshot(dir, "4-overlay.png", shot);
     // Beside the menu the bars are untouched; under it they are covered.
-    // The menu panel and side companion card extend across bars 0..4 (x=80 to x=1280).
-    for (int b = 5; b < 8 && overlayOk; ++b) overlayOk = barMatches(shot, b, 540);
+    // Sample the uncovered part of the rightmost bars. The wider Android
+    // menu covers the center of bar 5.
+    const int menuRight = ui::StreamMenu::kMenuX + mc.width();
+    for (int b = 5; b < 8 && overlayOk; ++b) overlayOk = barMatches(shot, b, 540, menuRight);
     overlayOk = overlayOk && !barMatches(shot, 1, 540);
     check(overlayOk, "game menu over the video (4-overlay.png)");
     display::setOverlay(nullptr, 0, 0, 0, 0, 0);

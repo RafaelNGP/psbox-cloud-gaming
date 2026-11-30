@@ -52,6 +52,7 @@ public:
     bool handlePointer(int x, int y, bool clicked, int wheelDelta = 0);
     void render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds) const;
 
+    media::CardAudioEvents takeAudioEvents();
     TcgScreen screen() const { return screen_; }
     bool isQuickAlbumOnly() const { return quickAlbumOnly_; }
     bool consumeExitRequest();
@@ -64,11 +65,13 @@ public:
         supportPilotCheckout_ = pilot;
         if (pilot) supportAmountMinor_ = 100;
     }
+    bool supportQrOpen() const { return !supportCheckoutUrl_.empty(); }
+    void showSupportQr(const std::string& url) { supportCheckoutUrl_ = url; }
     void showCheckoutUnavailable();
     void notifySupportBrowserResult(bool opened);
     void showExternalNotice(const std::string& msg, float durationSec = 4.0f);
     bool consumeProfileDirty(TcgProfile& outProfile);
-    bool consumeGoldDelta(int& outDelta, std::string& outDescription);
+    bool consumeGoldDelta(int& outDelta, std::string& outDescription, bool& outDuelReward);
 
     // Direct helpers for selftests & unit verification
     void openBoosterShopScreen();
@@ -235,19 +238,22 @@ private:
 
     struct AlbumCatalogEntry {
         std::string cardId;
+        bool fullArtSlot = false;
+        int bonusIndex = 0;
         int ownedNormal = 0;
         int ownedFoil = 0;
         int ownedFullArt = 0;
-        int totalOwned() const { return ownedNormal + ownedFoil + ownedFullArt; }
+        int totalOwned() const { return fullArtSlot ? ownedFullArt : (ownedNormal + ownedFoil); }
     };
 
     struct PendingGoldOp {
         int delta = 0;
         std::string description;
+        bool duelReward = false;
     };
 
     void showNotice(const std::string& msg, float seconds = 2.8f);
-    void queueGoldDelta(int delta, const std::string& desc);
+    void queueGoldDelta(int delta, const std::string& desc, bool duelReward = false);
     void markProfileDirty();
     void moveCarousel(int direction);
     void activateCarouselSlide(int slideIdx);
@@ -319,6 +325,7 @@ private:
     bool supportLiveCheckout_ = false;
     bool supportPilotCheckout_ = false;
     bool supportAmountOpen_ = false;
+    std::string supportCheckoutUrl_;
     int supportAmountMinor_ = 100;
     int supportStepIndex_ = 0;
     int supportHoverBtn_ = -1;
@@ -339,6 +346,7 @@ private:
     std::vector<bool> revealedCards_;
 
     // Decoupled Deck Builder state (strictly Possuidas only; NO Todas/Foil/Full-Art tabs)
+    bool deckAvailableOnly_ = false;
     int deckElementFilter_ = -1; // -1=All, 0..4=Element
     int deckFocusIdx_ = 0;
     int deckScrollRow_ = 0;
@@ -385,6 +393,7 @@ private:
 
     // Event-driven Duel Animation state
     std::vector<DuelAnimItem> duelAnims_;
+    media::CardAudioEvents pendingAudio_{};
     std::vector<DuelFloatingText> duelFloatingTexts_;
     std::vector<DuelImpactRing> duelImpactRings_;
     DuelBannerAnim duelBanner_{};

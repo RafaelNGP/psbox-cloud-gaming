@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -69,6 +70,7 @@ public:
     void drawCard(int playerIndex);
     void drawCard(int playerIndex, UnoTurnEvent* outEvent);
 
+    std::string playerLabel(int playerIndex) const;
     int numPlayers() const { return numPlayers_; }
     int currentPlayer() const { return currentPlayer_; }
     int direction() const { return direction_; }
@@ -101,6 +103,7 @@ private:
     int direction_ = 1; // +1 or -1
     int winner_ = -1;
 
+    std::array<const char*, 3> botNames_{};
     std::vector<Card> deck_;
     std::vector<Card> discardPile_;
     std::vector<std::vector<Card>> hands_;

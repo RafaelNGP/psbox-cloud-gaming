@@ -2,6 +2,8 @@
 // Copyright (C) 2026 RafaelNGP
 
 #include "loft/loft_renderer.h"
+#include "loft/loft_text.h"
+#include "loft/minigames/kart/kart_tracks.h"
 
 #include <algorithm>
 #include <array>
@@ -821,6 +823,16 @@ void drawCityWindowBackdrop(ui::Canvas& canvas, ui::Rect hole, float nowSeconds,
                 static_cast<float>(hole.y + hole.h * 0.18f),
                 static_cast<float>(hole.x + hole.w * 0.78f + dLen * 0.8f),
                 static_cast<float>(hole.y + hole.h * 0.18f + dLen * 0.7f), 1.5f, sheen);
+}
+
+ui::Rect windowGlassBounds(ui::Rect frame, const ui::Image& sprite, bool rain) {
+    const int side = rain ? 11 : 5;
+    const int top = rain ? 8 : 6;
+    const int bottom = rain ? 17 : 6;
+    const int left = frame.w * side / sprite.w;
+    const int upper = frame.h * top / sprite.h;
+    return {frame.x + left, frame.y + upper, frame.w - 2 * left,
+            frame.h - upper - frame.h * bottom / sprite.h};
 }
 
 void drawRainWindowBackdrop(ui::Canvas& canvas, ui::Rect hole, float nowSeconds, uint8_t alpha) {
@@ -1811,14 +1823,14 @@ void drawInteractionBalloon(ui::Canvas& canvas,
                             const ui::Fonts& fonts,
                             int anchorX,
                             int anchorTopY,
-                            const std::string& itemName) {
+                            const std::string& itemName, bool pickup = false) {
     if (itemName.empty()) return;
     const bool kb = ui::g_keyboardHints.load();
     const int textPx = 19;
     const int padX = 16;
     const int iconR = 12;
     const int keyPx = 13;
-    const int keyBadgeW = kb && fonts.bold.loaded() ? (fonts.bold.measure("Enter", keyPx) + 16) : (iconR * 2);
+    const int keyBadgeW = kb && fonts.bold.loaded() ? (fonts.bold.measure(pickup ? "F" : "Enter", keyPx) + 16) : (iconR * 2);
     const int keyBadgeH = 24;
     const int textW = fonts.semibold.loaded() ? fonts.semibold.measure(itemName, textPx)
                                               : static_cast<int>(itemName.size()) * 11;
@@ -1845,11 +1857,11 @@ void drawInteractionBalloon(ui::Canvas& canvas,
             ui::Rect keyRect{px + padX, py + (pillH - keyBadgeH) / 2, keyBadgeW, keyBadgeH};
             canvas.fillRect(keyRect, ui::rgba(255, 255, 255, 38), 7);
             canvas.strokeRect(keyRect, ui::rgba(255, 255, 255, 115), 1, 7);
-            fonts.bold.draw(canvas, "Enter", keyRect.x + 8,
+            fonts.bold.draw(canvas, pickup ? "F" : "Enter", keyRect.x + 8,
                             fonts.bold.centeredY(keyRect.y, keyRect.h, keyPx), keyPx,
                             ui::rgba(248, 250, 252));
         } else {
-            ui::drawFaceButton(canvas, fonts.bold, ui::g_glyphStyle.load(), ui::PadButton::Cross, btnCx, btnCy, static_cast<float>(iconR));
+            ui::drawFaceButton(canvas, fonts.bold, ui::g_glyphStyle.load(), pickup ? ui::PadButton::Triangle : ui::PadButton::Cross, btnCx, btnCy, static_cast<float>(iconR));
         }
         fonts.semibold.drawTruncated(canvas, itemName,
                                      px + padX + keyBadgeW + 10,
@@ -2507,7 +2519,7 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
                                        int tilePx,
                                        float nowSeconds,
                                        uint8_t alpha,
-                                       uint8_t activeTableSides) {
+                                       uint8_t activeTableSides, ui::Rect rugFootprint) {
     if (tilePx <= 0 || alpha == 0) return;
 
     const auto [dw, dh] = rotatedItemDims(item.catalogId, item.rot);
@@ -2521,7 +2533,10 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
     bool flipX = false;
     const std::string spriteKey = resolveFurnitureSpriteKey(id, item.rot, flipX);
 
-    const ui::Image* spr = getTintedFurnitureSprite(id, spriteKey, item.primaryColor, item.secondaryColor);
+    const ui::Image* spr = nullptr;
+    if (item.usesLeft > 0 && (id == "food_pizza" || id == "food_cake" || id == "food_choco" || id == "food_bread"))
+        spr = getEmbeddedSprite(id + "_" + std::to_string(item.usesLeft));
+    if (!spr) spr = getTintedFurnitureSprite(id, spriteKey, item.primaryColor, item.secondaryColor);
     if (!spr) {
         // Clean fallback for any non-sprite item
         canvas.fillRect({screenX + 4, baseY + 4, std::max(4, footW - 8), std::max(4, footH - 8)},
@@ -2624,7 +2639,7 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
             const int rTopY = (pFootBotY - wallSnug) - rDstH;
             const float slotFrac = (static_cast<float>(item.tx - parent->tx) + 0.5f) / static_cast<float>(std::max(1, pw));
             outCx = rDstX + static_cast<int>(std::round((0.14f + slotFrac * 0.72f) * static_cast<float>(rDstW)));
-            outBotY = rTopY + (rDstH * 28) / 100;
+            outBotY = rTopY + (rDstH * ((isConsolePropId(id) || isGamepadPropId(id)) ? 33 : 28)) / 100;
             return true;
         }
         return false;
@@ -2703,6 +2718,82 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
         const int anchorBotY = footBotY - wallSnug;
         dst = {screenX + (footW - dstW) / 2, anchorBotY - dstH, dstW, dstH};
         drawScaledImage(canvas, *spr, dst, alpha, flipX);
+        ui::Image frame;
+        frame.w = 56;
+        frame.h = 42;
+        frame.px.resize(static_cast<size_t>(frame.w * frame.h), ui::rgba(58, 106, 190));
+        // Clean artifact-free Mode-7 attract preview: crisp sky, stadium horizon, lush green grass,
+        // red/white rumble curbs, and smooth curving asphalt road (zero deformed boost-pad/barrier blocks!).
+        const float scrollArc = nowSeconds * 168.0f;
+        const float roadCurve = 10.5f * std::sin(nowSeconds * 0.85f) + 4.5f * std::sin(nowSeconds * 0.41f + 1.1f);
+        for (int y = 0; y < frame.h; ++y) {
+            if (y < 11) {
+                const ui::Color skyCol = (y < 4) ? ui::rgba(52, 98, 184)
+                                       : ((y < 9) ? ui::rgba(82, 138, 218) : ui::rgba(40, 114, 72));
+                for (int x = 0; x < frame.w; ++x) {
+                    frame.px[static_cast<size_t>(y * frame.w + x)] = skyCol;
+                }
+                continue;
+            }
+            const float rowT = static_cast<float>(y - 11) / 30.0f;
+            const float depth = 250.0f / (static_cast<float>(y) - 9.2f);
+            const float arc = scrollArc + depth;
+            const int band = (static_cast<int>(std::floor(arc * 0.085f)) & 1);
+            const float centerShift = (1.0f - rowT) * (1.0f - rowT) * roadCurve;
+            const float halfRoad = 6.8f + rowT * 17.8f;
+            const float curbWidth = std::max(1.2f, 0.95f + rowT * 2.3f);
+            const float edgeLineW = std::max(0.85f, rowT * 1.35f);
+            for (int x = 0; x < frame.w; ++x) {
+                const float dx = (static_cast<float>(x) - 27.5f) - centerShift;
+                const float adx = std::fabs(dx);
+                ui::Color col;
+                if (adx <= halfRoad) {
+                    if (adx < 0.75f && band == 0 && y > 14) {
+                        col = ui::rgba(234, 240, 248);
+                    } else if (adx >= halfRoad - edgeLineW) {
+                        col = ui::rgba(214, 222, 236);
+                    } else {
+                        col = band ? ui::rgba(66, 72, 88) : ui::rgba(74, 80, 96);
+                    }
+                } else if (adx <= halfRoad + curbWidth) {
+                    col = band ? ui::rgba(230, 54, 68) : ui::rgba(246, 248, 252);
+                } else {
+                    col = band ? ui::rgba(46, 138, 72) : ui::rgba(58, 154, 82);
+                }
+                frame.px[static_cast<size_t>(y * frame.w + x)] = col;
+            }
+        }
+        // Preserve 1px dark curved CRT tube corners matching arcade_kart.png bezel (x=18..73, y=42..83).
+        const ui::Color bezelCorner = ui::rgba(14, 10, 26);
+        frame.px[0] = bezelCorner;
+        frame.px[static_cast<size_t>(frame.w - 1)] = bezelCorner;
+        frame.px[static_cast<size_t>((frame.h - 1) * frame.w)] = bezelCorner;
+        frame.px[static_cast<size_t>(frame.h * frame.w - 1)] = bezelCorner;
+
+        // Map both exclusive edges with the same nearest-neighbor rule as the cabinet blit (x=18..74, y=42..84).
+        const auto edgeX = [&](int x) { return dst.x + (x * dst.w + 91) / 92; };
+        const auto edgeY = [&](int y) { return dst.y + (y * dst.h + 174) / 175; };
+        const ui::Rect crt{edgeX(18), edgeY(42), edgeX(74) - edgeX(18), edgeY(84) - edgeY(42)};
+        drawScaledImage(canvas, frame, crt, alpha, false);
+        const float sway = std::sin(nowSeconds * 1.7f);
+        auto drawRacer = [&](const char* sprite, ui::Rect crop, float center, int top, int w, int h,
+                             ui::Color helmetColor) {
+            const auto* kartImage = getEmbeddedSprite(sprite);
+            if (!kartImage) return;
+            const ui::Rect car{crt.x + static_cast<int>((center - 0.5f * w) * crt.w / frame.w),
+                               crt.y + top * crt.h / frame.h,
+                               std::max(1, w * crt.w / frame.w), std::max(1, h * crt.h / frame.h)};
+            blitScaledSubImage(canvas, *kartImage, crop, car, alpha);
+            const int helmetW = std::max(1, car.w / 3);
+            canvas.fillRect({car.x + (car.w - helmetW) / 2, car.y + car.h / 4,
+                             helmetW, std::max(1, car.h / 3)}, applyAlpha(helmetColor, alpha));
+        };
+        // Crop the transparent margins of the 64x64 sprites before scaling to CRT pixels.
+        const float curveLead = -0.32f * roadCurve;
+        drawRacer("kart_ne", {3, 10, 57, 46}, 25.5f + curveLead - 3.8f * sway, 18, 6, 5, ui::rgba(250, 190, 60));
+        drawRacer("kart_n", {10, 13, 43, 40}, 28.0f + 2.6f * sway, 28, 12, 10, ui::rgba(62, 218, 246));
+        for (int y = 1; y < crt.h; y += 3)
+            canvas.fillRect({crt.x, crt.y + y, crt.w, 1}, applyAlpha(ui::rgba(0, 0, 0, 26), alpha));
     } else if (isFridgeId(id)) {
         // Low shoulder/chest-height gamer mini-fridges (fridge_slim ~35x48, fridge double ~58x50 world px)
         const float maxW = (id == "fridge_slim") ? (1.10f * tilePx) : (1.8125f * tilePx);
@@ -2742,12 +2833,7 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
         const int dstY = dstBotY - dstH;
         dst = {dstX, dstY, dstW, dstH};
 
-        const ui::Rect hole{
-            dst.x + (dst.w * 4) / std::max(1, spr->w),
-            dst.y + (dst.h * 4) / std::max(1, spr->h),
-            std::max(8, (dst.w * (spr->w - 8)) / std::max(1, spr->w)),
-            std::max(8, (dst.h * (spr->h - (isRain ? 20 : 8))) / std::max(1, spr->h))
-        };
+        const ui::Rect hole = windowGlassBounds(dst, *spr, isRain);
         if (isRain) {
             drawRainWindowBackdrop(canvas, hole, nowSeconds, alpha);
         } else {
@@ -2758,12 +2844,12 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
     } else if (id == "neon_sign") {
         const int dstW = footW;
         const int dstH = std::max(tilePx / 2, (dstW * spr->h) / spr->w);
-        dst = {screenX, screenY + (footH - dstH) / 4, dstW, dstH};
+        dst = {screenX, screenY - tilePx - dstH / 2, dstW, dstH};
         drawScaledImage(canvas, *spr, dst, alpha, false);
     } else if (id == "rug_blue" || id == "rug_emerald") {
         // Render 1:1 with rotated grid footprint (cached 90-degree pixel rotation when item.rot % 2 != 0!)
         const ui::Image* rugSpr = getRotatedRugSprite(spr, spriteKey, item.primaryColor, item.rot);
-        dst = {screenX, screenY, footW, footH};
+        dst = rugFootprint.w > 0 ? rugFootprint : ui::Rect{screenX, screenY, footW, footH};
         drawScaledImage(canvas, *(rugSpr ? rugSpr : spr), dst, alpha, false);
     } else if (isSofaId(id)) {
         // Concept-art proportioned 3-seat sofa (~0.785x -> ~126 x 57 world px horizontal, below avatar head!)
@@ -2925,17 +3011,19 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
         resolveSurfaceAnchor(drawCx, drawBotY);
         drawDrinkSixPack(canvas, fonts, *spr, spec, drawCx, drawBotY, tilePx, item.usesLeft, item.onSurface, alpha);
     } else {
-        // Tabletop items & 1x1 consumables (food_pizza, food_cake, food_choco, food_bread, drink_pack, mini_console)
+        // Tabletop items & 1x1 consumables (food_pizza, food_cake, food_choco, food_bread, drink_pack, mini_console, console_*, gamepad_*)
         int drawCx = screenX + footW / 2;
         int drawBotY = footBotY - tilePx / 12;
-        const float itemScaleW = (id == "mini_console") ? 1.06f : 1.08f;
+        const float itemScaleW = isConsolePropId(id)
+                                     ? ((spr->h > spr->w) ? 0.48f : 0.86f)
+                                     : (isGamepadPropId(id) ? 0.42f : ((id == "mini_console") ? 1.06f : 1.08f));
         resolveSurfaceAnchor(drawCx, drawBotY);
 
         const int dstW = std::max(12, static_cast<int>(std::round(itemScaleW * tilePx)));
         const int dstH = std::max(12, (dstW * spr->h) / spr->w);
         dst = {drawCx - dstW / 2, drawBotY - dstH, dstW, dstH};
         drawScaledImage(canvas, *spr, dst, alpha, false);
-        if (spec && spec->consumable.enabled && item.usesLeft >= 0) {
+        if (spec && spec->consumable.enabled && spec->consumable.kind != "food" && item.usesLeft >= 0) {
             drawUsesBadge(canvas, fonts, dst.x + 4, dst.y - tilePx / 12, std::max(22, (dstW * 3) / 4), item.usesLeft, alpha);
         }
     }
@@ -2951,11 +3039,9 @@ void drawHeldConsumableAtHand(ui::Canvas& canvas,
                               int headDx,
                               int headDy) {
     if (!held.active()) return;
-    std::string holdSprName = held.catalogId;
-    const ui::Image* holdSpr = getEmbeddedSprite(holdSprName);
-    if (!holdSpr) {
-        holdSpr = getEmbeddedSprite(held.kind == "drink" ? "drink_pack" : "food_pizza");
-    }
+    const bool isFood = held.kind == "food";
+    const ui::Image* holdSpr = getEmbeddedSprite(isFood ? held.catalogId + "_portion" : held.catalogId);
+    if (!holdSpr && held.kind == "drink") holdSpr = getEmbeddedSprite("drink_pack");
 
     // Exact 64x64 sprite palm coordinates matching loft_gen_eat_poses.py (hold & eat arms).
     // When Facing::Up (back view), the drink is held in the SAME physical arm (screen-LEFT,
@@ -2998,8 +3084,15 @@ void drawHeldConsumableAtHand(ui::Canvas& canvas,
         const bool flipStraw = isJuice && !onLeft;
         drawScaledImage(canvas, *holdSpr, {hx, hy, iw, ih}, 255, flipStraw);
     } else {
-        const int iw = std::max(12, static_cast<int>(std::round(19.0f * scale)));
-        const int ih = holdSpr ? std::max(9, (iw * holdSpr->h) / std::max(1, holdSpr->w)) : iw;
+        int iw = std::max(isFood ? 6 : 12, static_cast<int>(std::round((isFood ? 13.0f : 19.0f) * scale)));
+        int ih = holdSpr ? std::max(isFood ? 5 : 9, (iw * holdSpr->h) / std::max(1, holdSpr->w)) : iw;
+        if (isFood && holdSpr) {
+            const int maxHeight = std::max(6, static_cast<int>(std::round(12.0f * scale)));
+            if (ih > maxHeight) {
+                iw = std::max(1, (maxHeight * holdSpr->w) / std::max(1, holdSpr->h));
+                ih = maxHeight;
+            }
+        }
         const int nudgeX = isBack ? 0
                                   : (held.sipping
                                          ? static_cast<int>(std::round((isSide ? 2.5f : 3.0f) * scale)) * inwardSign
@@ -3192,8 +3285,11 @@ void LoftRenderer::drawAvatarPartThumbnail(ui::Canvas& canvas,
     ClipGuard clip(canvas, box);
 
     const bool isFaceCloseUp = (category == "eye" || category == "mouth");
-    const ui::Color bg = isFaceCloseUp ? ui::rgba(26, 34, 52) : ui::rgba(20, 26, 40);
+    const ui::Color bg = isFaceCloseUp ? ui::rgba(28, 38, 58) : ui::rgba(20, 26, 40);
     canvas.fillRect(box, bg, 8);
+    if (isFaceCloseUp && box.w > 12 && box.h > 12) {
+        canvas.fillRect({box.x + 4, box.y + 4, box.w - 8, box.h - 8}, ui::rgba(36, 48, 72, 140), 6);
+    }
 
     AvatarConfig cfg = baseCfg;
     ui::Rect srcCrop{16, 6, 32, 32};
@@ -3203,13 +3299,15 @@ void LoftRenderer::drawAvatarPartThumbnail(ui::Canvas& canvas,
         cfg.mouthStyle = "none";
         cfg.accessoryStyle = "none";
         cfg.eyeStyle = optionId;
-        srcCrop = {21, 18, 22, 13};
+        // Frame cheek/ear/chin contour cleanly around brows & eyes for clear spatial orientation
+        srcCrop = {19, 15, 26, 18};
     } else if (category == "mouth") {
         cfg.hairStyle = "bald";
         cfg.eyeStyle = "none";
         cfg.accessoryStyle = "none";
         cfg.mouthStyle = optionId;
-        srcCrop = {22, 24, 20, 10};
+        // Frame full cheek & jaw/chin contour around mouth, with gentle reference eyes blended below
+        srcCrop = {20, 19, 24, 14};
     } else if (category == "hair") {
         cfg.hairStyle = optionId;
         cfg.accessoryStyle = "none";
@@ -3230,6 +3328,31 @@ void LoftRenderer::drawAvatarPartThumbnail(ui::Canvas& canvas,
 
     std::array<uint32_t, kAvW * kAvH> buf;
     composeModularAvatar(buf, cfg, Facing::Down, 0.0f, false, false);
+
+    // Subtle facial reference guides at soft opacity so close-ups never look like disembodied skin blobs!
+    if (category == "eye") {
+        if (const ui::Image* refMouth = getEmbeddedSprite("chibi_mouth_calm_f_idle")) {
+            for (int i = 0; i < kAvW * kAvH && i < static_cast<int>(refMouth->px.size()); ++i) {
+                const uint32_t mp = refMouth->px[static_cast<size_t>(i)];
+                const uint8_t ma = ui::alphaOf(mp);
+                if (ma > 18) {
+                    blendPixel(buf[static_cast<size_t>(i)], mp, static_cast<uint8_t>((ma * 85) / 255));
+                }
+            }
+        }
+    } else if (category == "mouth") {
+        std::array<uint32_t, kAvW * kAvH> refEyeBuf{};
+        if (const ui::Image* refEyes = getEmbeddedSprite("chibi_eyes_classic_f_idle")) {
+            blitModularChibiLayer(refEyeBuf, refEyes, baseCfg.eyeColor, false, LayerTintMode::EyeTint);
+            for (int i = 0; i < kAvW * kAvH; ++i) {
+                const uint32_t ep = refEyeBuf[static_cast<size_t>(i)];
+                const uint8_t ea = ui::alphaOf(ep);
+                if (ea > 18) {
+                    blendPixel(buf[static_cast<size_t>(i)], ep, static_cast<uint8_t>((ea * 75) / 255));
+                }
+            }
+        }
+    }
     ui::Image composed;
     composed.w = kAvW;
     composed.h = kAvH;
@@ -3313,12 +3436,7 @@ void LoftRenderer::drawDesignOptionThumbnail(ui::Canvas& canvas,
             const int dw = std::max(8, static_cast<int>(std::lround(winSpr->w * sc)));
             const int dh = std::max(8, static_cast<int>(std::lround(winSpr->h * sc)));
             const ui::Rect winDst{box.x + (box.w - dw) / 2, box.y + (box.h - dh) / 2, dw, dh};
-            const ui::Rect hole{
-                winDst.x + (winDst.w * 4) / winSpr->w,
-                winDst.y + (winDst.h * 4) / winSpr->h,
-                std::max(4, (winDst.w * (winSpr->w - 8)) / winSpr->w),
-                std::max(4, (winDst.h * (winSpr->h - 8)) / winSpr->h)
-            };
+            const ui::Rect hole = windowGlassBounds(winDst, *winSpr, false);
             drawCityWindowBackdrop(canvas, hole, nowSeconds, 255);
             drawScaledImage(canvas, *winSpr, winDst, 255, false);
             drawWindowDecorOverlay(canvas, winDst, thumbStyle, nowSeconds, 255);
@@ -3407,12 +3525,7 @@ void LoftRenderer::drawFurnitureThumbnail(ui::Canvas& canvas,
 
     if (spec.id == "window_city" || spec.id == "window_rain") {
         const bool isRain = (spec.id == "window_rain");
-        const ui::Rect hole{
-            dst.x + (dst.w * 4) / std::max(1, spr->w),
-            dst.y + (dst.h * 4) / std::max(1, spr->h),
-            std::max(6, (dst.w * (spr->w - 8)) / std::max(1, spr->w)),
-            std::max(6, (dst.h * (spr->h - (isRain ? 20 : 8))) / std::max(1, spr->h))
-        };
+        const ui::Rect hole = windowGlassBounds(dst, *spr, isRain);
         if (isRain) drawRainWindowBackdrop(canvas, hole, nowSeconds, 255);
         else drawCityWindowBackdrop(canvas, hole, nowSeconds, 255);
     }
@@ -3482,8 +3595,9 @@ void LoftRenderer::drawShopItemPreview(ui::Canvas& canvas,
         previewItem.usesLeft = isWallTvId(itemId) ? 0
                              : (spec->consumable.enabled ? spec->consumable.maxUses : -1);
 
-        const int itemW = dw * tilePx;
-        const int itemH = dh * tilePx;
+        const int previewTilePx = (isConsolePropId(itemId) || isGamepadPropId(itemId)) ? (tilePx * 5) / 2 : tilePx;
+        const int itemW = dw * previewTilePx;
+        const int itemH = dh * previewTilePx;
         const int sx = box.x + (box.w - itemW) / 2;
         int sy = box.y + wallH + std::max(tilePx / 4, (box.h - wallH - itemH) / 2);
         if (spec->placement == PlacementType::Window) {
@@ -3492,7 +3606,7 @@ void LoftRenderer::drawShopItemPreview(ui::Canvas& canvas,
             sy = box.y + static_cast<int>(std::round(4.1f * tilePx));
         }
 
-        drawPlacedFurniture(canvas, &fonts, previewItem, map, previewStyle, sx, sy, tilePx, nowSeconds);
+        drawPlacedFurniture(canvas, &fonts, previewItem, map, previewStyle, sx, sy, previewTilePx, nowSeconds);
 
         if (spec->light.enabled) {
             const float zoomScale = static_cast<float>(tilePx) / static_cast<float>(kTileSize);
@@ -3545,7 +3659,7 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
                               float nowSeconds,
                               bool showGrid,
                               const GhostPlacementPreview& ghost,
-                              const std::unordered_map<std::string, uint8_t>* activeTableSides) {
+                              const std::unordered_map<std::string, uint8_t>* activeTableSides, bool inventoryOpen, const PlacedItem* pickup, bool showInteraction) {
     if (canvas.width() <= 0 || canvas.height() <= 0) return;
 
     canvas.clear(ui::rgba(0x14, 0x18, 0x22));
@@ -3681,53 +3795,27 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
         }
     }
 
-    // Layer 1: Back-wall Windows, Neon Signs, Architectural Posters & Floor Rugs
+    // Layer 1: Back-wall furniture and floor rugs
     const auto& items = map.placedItems();
-    bool hasRightWallWindow = false;
     for (const PlacedItem& it : items) {
         const FurnitureSpec* spec = findFurnitureSpec(it.catalogId);
         if (spec && spec->placement == PlacementType::Window) {
-            if (it.tx + rotatedItemDims(it.catalogId, it.rot).first > 17) {
-                hasRightWallWindow = true;
-            }
             drawPlacedFurniture(canvas, &fonts, it, map, activeStyle,
                                 worldToScreenX(static_cast<float>(it.tx * kTileSize)),
                                 worldToScreenY(static_cast<float>(it.ty * kTileSize)),
                                 tilePx, nowSeconds);
-        }
-    }
-
-    // Architectural game posters & PSBox neon sign on right back wall when unobstructed by window items
-    if (!hasRightWallWindow) {
-        if (const ui::Image* p1 = getEmbeddedSprite("poster_1")) {
-            const int pw = static_cast<int>(std::round(1.35f * tilePx));
-            const int ph = std::max(tilePx, (pw * p1->h) / p1->w);
-            drawScaledImage(canvas, *p1,
-                            {worldToScreenX(17.25f * kTileSize), worldToScreenY(-1.75f * kTileSize), pw, ph});
-        }
-        if (const ui::Image* ns = getEmbeddedSprite("neon_sign")) {
-            const int nw = static_cast<int>(std::round(2.15f * tilePx));
-            const int nh = std::max(tilePx / 2, (nw * ns->h) / ns->w);
-            const int nx = worldToScreenX(18.85f * kTileSize);
-            const int ny = worldToScreenY(-1.55f * kTileSize);
-            canvas.fillRect({nx - 4, ny - 4, nw + 8, nh + 8}, ui::rgba(56, 189, 248, 28), 6);
-            drawScaledImage(canvas, *ns, {nx, ny, nw, nh});
-        }
-        if (const ui::Image* p2 = getEmbeddedSprite("poster_2")) {
-            const int pw = static_cast<int>(std::round(1.35f * tilePx));
-            const int ph = std::max(tilePx, (pw * p2->h) / p2->w);
-            drawScaledImage(canvas, *p2,
-                            {worldToScreenX(21.30f * kTileSize), worldToScreenY(-1.75f * kTileSize), pw, ph});
         }
     }
 
     for (const PlacedItem& it : items) {
         const FurnitureSpec* spec = findFurnitureSpec(it.catalogId);
         if (spec && spec->placement == PlacementType::Rug) {
-            drawPlacedFurniture(canvas, &fonts, it, map, activeStyle,
-                                worldToScreenX(static_cast<float>(it.tx * kTileSize)),
-                                worldToScreenY(static_cast<float>(it.ty * kTileSize)),
-                                tilePx, nowSeconds);
+            const auto [w, h] = rotatedItemDims(it.catalogId, it.rot);
+            const int x = tileScreenX(it.tx);
+            const int y = tileScreenY(it.ty);
+            const ui::Rect footprint{x, y, tileScreenX(it.tx + w) - x, tileScreenY(it.ty + h) - y};
+            drawPlacedFurniture(canvas, &fonts, it, map, activeStyle, x, y, tilePx,
+                                nowSeconds, 255, 0, footprint);
         }
     }
 
@@ -3955,13 +4043,6 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
             lights.push_back({lx, ly, rad, lr, lg, lb, intens});
             shadowLights.push_back({lx, ly, rad * 1.15f, intens});
         }
-        if (!hasRightWallWindow) {
-            const float lx = static_cast<float>(worldToScreenX(19.9f * kTileSize));
-            const float ly = static_cast<float>(worldToScreenY(-1.05f * kTileSize));
-            const float rad = std::max(static_cast<float>(tilePx) * 3.0f, 135.0f * effZoom * 1.65f);
-            lights.push_back({lx, ly, rad, 56, 189, 248, 145.0f / 255.0f});
-            shadowLights.push_back({lx, ly, rad, 0.50f});
-        }
     }
 
     g_shadowDynamicMode = !map.wallet().roomLightOn;
@@ -4092,7 +4173,19 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
     }
 
     // Floating concept-art interaction prompt balloon above nearby interactive furniture / avatar
-    if (!player.isSitting() && !showGrid) {
+    if (inventoryOpen) {
+        if (pickup) {
+            if (const auto* spec = findFurnitureSpec(pickup->catalogId))
+                drawInteractionBalloon(canvas, fonts, avScreenX, avHeadTopY, std::string(loftText("Recolher ")) + spec->name, true);
+        }
+    } else if (showInteraction && player.isSitting() && !showGrid) {
+        if (const auto* seat = map.findPlacedByUid(player.sittingOnUid())) {
+            const auto game = map.gameAtSeat(*seat);
+            if (!game.empty())
+                drawInteractionBalloon(canvas, fonts, avScreenX, avHeadTopY,
+                                      game == "game_uno" ? "Jogar UM" : game == "game_poker" ? "Jogar Poker" : "Jogar PSBox TCG");
+        }
+    } else if (showInteraction && !showGrid) {
         if (const PlacedItem* near = player.checkInteraction(map, true)) {
             const std::string promptTxt = interactionPromptLabel(*near, map);
             if (!promptTxt.empty()) {

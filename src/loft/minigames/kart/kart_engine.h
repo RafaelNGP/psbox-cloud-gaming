@@ -141,6 +141,14 @@ struct KartState {
     float driftYawVisual = 0.0f;  // smoothed [-1..+1] tail-out drift slip
     float hopOffset = 0.0f;       // vertical hop arc height (SNES jump)
     float hopVel = 0.0f;
+    bool onJumpRamp = false;
+    bool rampAirborne = false;
+    bool inWater = false;
+    uint32_t impactSounds = 0;
+    uint32_t jumpSounds = 0;
+    float gapRecoverySec = 0.0f;
+    float gapRecoveryEntryT = 0.0f;
+    static constexpr float kGapFadeSec = 0.36f;
     float boostTimer = 0.0f;      // >0 during Mini-Turbo / Boost Pad / Rocket Start / Nitro
     float boostSpeedBonus = 0.20f;// active boost multiplier bonus (+0.18..+0.38)
     float nitroTimer = 0.0f;      // >0 during NitroBoost power-up (also ignores off-road drag!)
@@ -212,8 +220,9 @@ struct ProjectileShell {
 };
 
 class KartEngine {
+    KartRules rules_;
 public:
-    explicit KartEngine(uint32_t seed = 0x50534258u);
+    explicit KartEngine(uint32_t seed = 0x50534258u, KartRules rules = KartRules::NeonItems);
 
     void reseed(uint32_t seed);
     void startNewRace(const KartRaceConfig& config = KartRaceConfig{});
@@ -223,7 +232,7 @@ public:
                       int totalLaps = 3,
                       int numRacers = kDefaultRacers);
 
-    // 4-race Grand Prix Championship (Circuito PSBox -> Praia dos Obstaculos -> Canion das Curvas -> Autodromo Neon)
+    // 4-race Grand Prix Championship (Circuito PSBox -> Praia das Palmeiras -> Canion das Curvas -> Autodromo Neon)
     void startChampionship(const AvatarConfig& playerAvatar,
                            const std::string& playerName,
                            const KartStyle& playerKartStyle,
@@ -301,6 +310,7 @@ private:
     void useKartItem(int index);
     void resolveKartToKartCollisions();
     void resolveObstacleCollisions();
+    bool recoverFromGap(KartState& kart, float dt);
     void updateLapAndProgress(KartState& k);
     void updateItemBoxes(float dt);
     void updateBananas(float dt);

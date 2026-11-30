@@ -40,6 +40,7 @@
 #include "net/http.h"
 #include "media/audio_out.h"
 #include "media/audio_queue.h"
+#include "media/loft_music.h"
 #include "platform/platform.h"
 #include "ui/app_ui.h"
 #include "ui/strings.h"
@@ -444,22 +445,20 @@ bool coreStartup() {
         ctx.progressCb = [](bool loading, int done, int total, const std::string& title) {
             if (g_ui) {
                 if (g_ui->screen() == ui::Screen::Streaming || g_ui->screen() == ui::Screen::Launching) {
-                    g_ui->setTrophySyncing(false);
+                    g_ui->setTrophySyncProgress(false);
                     return;
                 }
-                g_ui->setTrophySyncing(loading);
                 std::string label = ui::tr(ui::Str::SyncingTrophies);
                 if (total > 0) label += " (" + std::to_string(done) + "/" + std::to_string(total) + ")";
                 if (!title.empty()) label += " - " + title;
-                g_ui->setLoading(loading, done, total, label);
+                g_ui->setTrophySyncProgress(loading, std::max(0, done), std::max(0, total), label);
             }
         };
 
         ctx.completeCb = [](int totalTitles, int totalTrophies, const std::string& err) {
             if (g_ui) {
-                g_ui->setTrophySyncing(false);
+                g_ui->setTrophySyncProgress(false);
                 if (g_ui->screen() != ui::Screen::Streaming && g_ui->screen() != ui::Screen::Launching) {
-                    g_ui->setLoading(false, totalTitles, totalTitles);
                     if (!err.empty()) {
                         std::string failMsg = ui::trf(ui::Str::TrophySyncFailedToast, err);
                         platform::notify(failMsg);
@@ -1423,9 +1422,10 @@ bool Core::frame() {
     // playing as player 1 join pad 0 (the others: stream_screen.cpp), but
     // the one whose in-game menu is up.
     const bool streaming = g_ui->screen() == ui::Screen::Streaming;
-    // A library refresh that came back incomplete is tried again by itself, on the home screen only
-    // (never over a game, a dialog or another command).
-    if (uint64_t due = g_libraryRetryAt.load(); due && platform::nowMs() >= due && g_ui->screen() == ui::Screen::Home) {
+    // Keep retrying an incomplete library while browsing or using the Loft.
+    const auto currentScreen = g_ui->screen();
+    if (uint64_t due = g_libraryRetryAt.load(); due && platform::nowMs() >= due &&
+        (currentScreen == ui::Screen::Home || currentScreen == ui::Screen::Loft)) {
         int none = kNone;
         if (g_command.compare_exchange_strong(none, kReloadLibrary)) {
             g_libraryRetryAt = 0;
@@ -1593,6 +1593,13 @@ bool Core::frame() {
     }
     bool escPressed = false;
     bool shiftHeld = false;
+    const bool loftKart = g_ui->isLoftKartMode();
+    // The race uses the physical Cross/A and Circle/B even if they swap in menus.
+    const bool kartPhysicalButtons = loftKart && input::circleConfirms() && g_ui->isLoftKartMode(true);
+    const bool kartCross = pad.btnB;
+    const bool kartCircle = pad.btnA;
+    bool kartKeyboardConfirm = false;
+    bool kartKeyboardBack = false;
     float wasdStickX = 0.0f, wasdStickY = 0.0f;
     if ((!inGame || streamScreen->menuOpen()) && !capturing) {
         std::vector<uint8_t> navKeys;
@@ -1621,6 +1628,15 @@ bool Core::frame() {
             pad.btnTouchpad = true;
         }
         input::keyboardToPad(navKeys, pad);
+        if (loftKart) {
+            const auto keyHeld = [&](uint8_t key) {
+                return std::find(navKeys.begin(), navKeys.end(), key) != navKeys.end();
+            };
+            if (keyHeld('W') || keyHeld(0x26)) pad.triggerR2 = 1.0f;
+            if (keyHeld('S') || keyHeld(0x28)) pad.triggerL2 = 1.0f;
+            kartKeyboardConfirm = keyHeld(0x0D) || keyHeld(0x20);
+            kartKeyboardBack = keyHeld(0x08);
+        }
         if (tcgOpen && shiftHeld) pad.btnL3 = true;
     } else {
         escKeyBefore = false;
@@ -1765,13 +1781,18 @@ bool Core::frame() {
     nav.accept = pad.btnA && !prev.btnA;
     nav.acceptHeld = pad.btnA;
     nav.back = (pad.btnB && !prev.btnB) || (!inGame && backPressed);
+    if (kartPhysicalButtons) {
+        nav.accept = kartCross && !prev.btnB;
+        nav.acceptHeld = kartCross || kartKeyboardConfirm;
+        nav.back = (kartCircle && !prev.btnA) || (kartKeyboardBack && !prev.btnB) || backPressed;
+    }
     nav.esc = escPressed;
     nav.options = pad.btnOptions && !prev.btnOptions;
     nav.l1 = pad.btnL1 && !prev.btnL1;
     nav.l1Held = pad.btnL1;
     nav.r1 = pad.btnR1 && !prev.btnR1;
     nav.r1Held = pad.btnR1;
-    nav.driftHeld = shiftHeld || pad.btnL1;
+    nav.driftHeld = shiftHeld;
     nav.square = pad.btnX && !prev.btnX;    // Square (Xbox X)
     nav.squareHeld = pad.btnX;
     nav.triangle = pad.btnY && !prev.btnY;  // Triangle (Xbox Y)
@@ -1787,12 +1808,9 @@ bool Core::frame() {
         if (std::abs(wasdStickX) > std::abs(nav.stickX)) nav.stickX = wasdStickX;
         if (std::abs(wasdStickY) > std::abs(nav.stickY)) nav.stickY = wasdStickY;
     }
-    if (g_ui->isLoftKartMode()) {
+    if (loftKart) {
         if (std::abs(nav.stickX) < 0.05f && (pad.dpadLeft || pad.dpadRight)) {
             nav.stickX = (pad.dpadRight ? 1.f : 0.f) - (pad.dpadLeft ? 1.f : 0.f);
-        }
-        if (std::abs(nav.stickY) < 0.05f && (pad.dpadUp || pad.dpadDown)) {
-            nav.stickY = (pad.dpadDown ? 1.f : 0.f) - (pad.dpadUp ? 1.f : 0.f);
         }
     } else if (std::abs(nav.stickX) < 0.05f && std::abs(nav.stickY) < 0.05f &&
                (pad.dpadLeft || pad.dpadRight || pad.dpadUp || pad.dpadDown) &&
@@ -1936,11 +1954,14 @@ bool coreFrame() {
 #ifdef PSBOX_LOFT_ECONOMY_ORIGIN
     pollLoftPresence();
 #endif
-    return g_core->frame();
+    const bool keepRunning = g_core->frame();
+    media::updateLoftMusic(keepRunning && g_ui ? g_ui->loftAudioScene() : media::LoftAudioScene{});
+    return keepRunning;
 }
 
 void onEnteredBackground() {
     XC_LOGI("lifecycle: onEnteredBackground");
+    media::setLoftMusicBackgrounded(true);
     if (g_ui) g_ui->flushActiveUsage();
 #ifdef PSBOX_LOFT_ECONOMY_ORIGIN
     pauseLoftPresence();
@@ -1956,6 +1977,7 @@ void onEnteredBackground() {
 
 void onEnteredForeground() {
     XC_LOGI("lifecycle: onEnteredForeground");
+    media::setLoftMusicBackgrounded(false);
     if (g_ui) g_ui->resetActiveUsageAnchor();
     if (g_player && g_player->running()) {
         bool micEnabled = false;
@@ -1995,6 +2017,7 @@ void coreShutdown() {
     // _exit() afterwards, so no static destructor races a thread still
     // running.
     XC_LOGI("=== PSBox Cloud Gaming closing ===");
+    media::stopLoftMusic();
     if (g_ui) g_ui->flushActiveUsage();
 #ifdef PSBOX_LOFT_ECONOMY_ORIGIN
     stopLoftPresence();

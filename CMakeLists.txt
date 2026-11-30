@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 RafaelNGP
 cmake_minimum_required(VERSION 3.20)
-project(xcloud_ps5 VERSION 1.8.0 LANGUAGES C CXX)
+project(xcloud_ps5 VERSION 1.9.0 LANGUAGES C CXX)
 if(WIN32)
     enable_language(RC)
 endif()
@@ -130,7 +130,7 @@ include(cmake/deps/ffmpeg.cmake)
 # The audio queue and the microphone's framing are shared; the sound
 # devices are backends (audio_*_ps5.cpp, audio_*_sdl.cpp, audio_*_null.cpp).
 add_library(xcloud_media STATIC src/media/decoder.cpp src/media/audio_queue.cpp src/media/audio_in_common.cpp
-                                src/media/audio_encoder.cpp)
+                                src/media/audio_encoder.cpp src/media/loft_music.cpp src/media/kart_sfx.cpp)
 target_link_libraries(xcloud_media PUBLIC xcloud_core PRIVATE xc_ffmpeg)
 
 # --- Menus: software-rendered UI, Game Pass library ---------------------------
@@ -237,6 +237,7 @@ add_library(xcloud_ui STATIC
     src/loft/loft_screen.cpp
     src/loft/minigames/cards/uno_engine.cpp
     src/loft/minigames/cards/poker_engine.cpp
+    src/loft/minigames/cards/card_assets.cpp
     src/loft/minigames/cards/poker_ui.cpp
     src/loft/minigames/kart/kart_tracks.cpp
     src/loft/minigames/kart/kart_engine.cpp
@@ -263,21 +264,19 @@ add_library(xcloud_appcore OBJECT
     src/app/worker_diagnostics.cpp
     src/app/stream_screen.cpp
     src/app/price_loop.cpp
+    src/app/loft_presence.cpp
     src/app/autoplay.cpp
     src/app/stream_player.cpp
     src/app/stream_player_diag.cpp
 )
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    set(PSBOX_LOFT_ECONOMY_ORIGIN "https://psboxcloudgaming.duckdns.org" CACHE STRING "Trusted HTTPS origin of the PSBox Loft service")
-    if(PSBOX_LOFT_ECONOMY_ORIGIN AND NOT PSBOX_LOFT_ECONOMY_ORIGIN MATCHES "^https://[a-zA-Z0-9.-]+(:[0-9]+)?$")
-        message(FATAL_ERROR "PSBOX_LOFT_ECONOMY_ORIGIN must be an HTTPS origin")
-    endif()
-    set(PSBOX_LOFT_CA_FILE "" CACHE FILEPATH "Public PEM trust anchor for the private Loft service")
-    set(PSBOX_LOFT_CONNECT_ADDRESS "" CACHE STRING "Optional LAN address; certificate checks still use the origin hostname")
-    target_compile_definitions(xcloud_appcore PRIVATE PSBOX_LOFT_CA_FILE="${PSBOX_LOFT_CA_FILE}" PSBOX_LOFT_CONNECT_ADDRESS="${PSBOX_LOFT_CONNECT_ADDRESS}")
-    target_sources(xcloud_appcore PRIVATE src/app/loft_presence.cpp)
-    target_compile_definitions(xcloud_appcore PRIVATE PSBOX_LOFT_ECONOMY_ORIGIN="${PSBOX_LOFT_ECONOMY_ORIGIN}")
+set(PSBOX_LOFT_ECONOMY_ORIGIN "https://psboxcloudgaming.duckdns.org:10443" CACHE STRING "Trusted HTTPS origin of the PSBox Loft service")
+if(PSBOX_LOFT_ECONOMY_ORIGIN AND NOT PSBOX_LOFT_ECONOMY_ORIGIN MATCHES "^https://[a-zA-Z0-9.-]+(:[0-9]+)?$")
+    message(FATAL_ERROR "PSBOX_LOFT_ECONOMY_ORIGIN must be an HTTPS origin")
 endif()
+set(PSBOX_LOFT_CA_FILE "" CACHE FILEPATH "Public PEM trust anchor for the private Loft service")
+set(PSBOX_LOFT_CONNECT_ADDRESS "" CACHE STRING "Optional LAN address; certificate checks still use the origin hostname")
+target_compile_definitions(xcloud_appcore PRIVATE PSBOX_LOFT_CA_FILE="${PSBOX_LOFT_CA_FILE}" PSBOX_LOFT_CONNECT_ADDRESS="${PSBOX_LOFT_CONNECT_ADDRESS}")
+target_compile_definitions(xcloud_appcore PRIVATE PSBOX_LOFT_ECONOMY_ORIGIN="${PSBOX_LOFT_ECONOMY_ORIGIN}")
 target_link_libraries(xcloud_appcore PUBLIC xcloud_stream xcloud_media xcloud_ui)
 if(NOT MSVC)
     # Code every platform shares: its warnings show on every build and in CI.

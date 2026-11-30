@@ -240,6 +240,7 @@ struct StreamPlayer::Impl {
             windowUs = endUs, packets = skips = 0, maxWorkUs = 0;
         }
     } micStats;
+    std::atomic<bool> outputEnabled{true};
     bool encoderInitialized = false;
     platform::Thread inputThread;
     struct LatestPicture {
@@ -278,7 +279,7 @@ struct StreamPlayer::Impl {
     void updateMicState() {
         std::lock_guard<std::mutex> lock(micMutex);
         if (!running) return;
-        bool shouldRecord = micEnabled && !micMuted.load();
+        bool shouldRecord = outputEnabled && micEnabled && !micMuted.load();
         if (!shouldRecord) {
             if (audioIn.isRecording()) {
                 audioIn.close();
@@ -429,6 +430,7 @@ struct StreamPlayer::Impl {
                 remainingPackets = audioPackets_.size();
                 holdMs = std::exchange(pendingHoldMs_, 0);
             }
+            if (!outputEnabled) continue;
             if (holdMs) audioLatency.noteHold(platform::nowMs(), holdMs);
             if (stream::netdiag::enabled() && stream::netdiag::abAudioSeconds() > 0) {
                 const uint64_t half = static_cast<uint64_t>(stream::netdiag::abAudioSeconds()) * 1000;
@@ -828,6 +830,7 @@ struct StreamPlayer::Impl {
                 ++qpCount;
             }
             pictureSize = (static_cast<uint32_t>(pic.width) << 16) | static_cast<uint32_t>(pic.height);
+            if (!outputEnabled) continue;
             if (useAsyncPresent) {
                 {
                     std::lock_guard<std::mutex> lock(presentMutex);
@@ -1253,7 +1256,12 @@ StreamPlayer::StreamPlayer(xcloud::GssvClient& gssv) : impl_(std::make_unique<Im
 StreamPlayer::~StreamPlayer() { impl_->stop(); }
 
 bool StreamPlayer::start(std::string& err) { return impl_->start(err); }
+void StreamPlayer::setOutputEnabled(bool enabled) {
+    if (impl_->outputEnabled.exchange(enabled) != enabled && enabled)
+        impl_->updateMicState();
+}
 bool StreamPlayer::running() const { return impl_->running; }
+bool StreamPlayer::hasDecodedVideo() const { return impl_->decodedFrames.load() != 0; }
 
 std::string StreamPlayer::endReason() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);

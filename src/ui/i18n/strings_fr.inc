@@ -366,6 +366,7 @@ constexpr Column kFrench = {
     "Votre bibliothèque se charge instantanément depuis le cache local sans écran d'attente", // TipInstantResume
     "Glissez vers le bas sur le pavé tactile en jeu pour ajuster volume, débit et diffusion", // TipInGameMenu
     "La synchronisation en arrière-plan maintient votre catalogue et vos listes à jour", // TipBackgroundSync
+    "Visitez le Loft pour décorer votre salon, jouer aux mini-jeux et créer votre deck.", // TipVisitLoft
     // Settings descriptions
     "Modifie la langue de l'interface de l'application et les préférences audio et sous-titres dans les jeux du cloud", // SettingDescLanguage
     "Définit la résolution vidéo maximale (1080p, 720p ou Meilleure disponible). Prend effet au prochain lancement", // SettingDescResolution
@@ -594,6 +595,8 @@ constexpr Column kFrench = {
     "Grand (115%)",                                                                   // UiScaleLarge
     "Très grand (130%)",                                                              // UiScaleExtraLarge
     "Agrandit les menus, les textes et les lignes pour faciliter la lecture sur téléviseurs, consoles portables et mobiles.", // SettingDescUiScale
+    "Affiche l’onglet Loft et active ses services en arrière-plan.", // LoftSettingDescription
+    "Attendre dans le Loft", // WaitInLoft
     "SÉRIE 01 • LANCEMENT", // TcgLaunch
     "Chroniques du royaume", // TcgChronicles
     "100 cartes à collectionner entre Feu, Glace, Nature, Lumière et Ombre, dont 10 illustrations panoramiques exclusives.", // TcgSetDescription

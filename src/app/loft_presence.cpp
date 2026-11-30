@@ -5,11 +5,11 @@
 #include "app/worker_internal.h"
 #include "net/http.h"
 #include "platform/platform.h"
+#include "util/fs.h"
 #include "util/json.h"
 #include "util/log.h"
-#include <chrono>
+#include <atomic>
 #include <cstdlib>
-#include <future>
 #include <mutex>
 
 namespace xc::app {
@@ -21,11 +21,23 @@ struct PresenceReply {
     json::Value snapshot{};
 };
 std::mutex g_presenceMutex;
-std::future<PresenceReply> pending;
+platform::Thread pending;
+std::atomic<bool> replyReady{false};
+bool discardPending = false;
+PresenceReply pendingReply;
+
 std::string owner;
 std::string token;
 uint64_t nextPoll = 0;
 bool configured = false;
+
+void configureTransport(net::Request& request) {
+    // With no optional PEM file on this device, the HTTPS client uses its
+    // normal verified roots. The origin hostname still governs SNI and TLS.
+    const std::string caPath = PSBOX_LOFT_CA_FILE;
+    if (!caPath.empty() && fs::isFile(caPath)) request.privateCaPath = caPath;
+    request.connectAddress = PSBOX_LOFT_CONNECT_ADDRESS;
+}
 
 std::string refreshSessionToken(const std::string& expectedXuid, const std::string& xblAuth) {
     if (expectedXuid.empty() || xblAuth.empty()) return {};
@@ -33,8 +45,7 @@ std::string refreshSessionToken(const std::string& expectedXuid, const std::stri
     request.method = "POST";
     request.url = std::string(PSBOX_LOFT_ECONOMY_ORIGIN) + "/v1/session";
     request.headers = {{"Authorization", xblAuth}};
-    request.privateCaPath = PSBOX_LOFT_CA_FILE;
-    request.connectAddress = PSBOX_LOFT_CONNECT_ADDRESS;
+    configureTransport(request);
     request.timeoutMs = 5000;
     auto reply = net::perform(request);
     if (!reply.ok()) return {};
@@ -93,8 +104,7 @@ json::Value sendEdit(json::Value edit) {
     request.method = "POST";
     request.url = std::string(PSBOX_LOFT_ECONOMY_ORIGIN) + (liveCheckout ? "/v1/stripe/checkout" : checkout ? "/v1/stripe/test-checkout" : uno ? "/v1/uno" : poker ? "/v1/poker" : kart ? "/v1/kart" : tcg ? "/v1/tcg" : "/v1/edit");
     request.headers = {{"Authorization", "Bearer " + bearer}, {"Content-Type", "application/json"}};
-    request.privateCaPath = PSBOX_LOFT_CA_FILE;
-    request.connectAddress = PSBOX_LOFT_CONNECT_ADDRESS;
+    configureTransport(request);
     request.timeoutMs = checkout ? 10000 : 2500;
     request.body = edit.dump();
 
@@ -129,10 +139,54 @@ json::Value sendEdit(json::Value edit) {
     if (!state || (*state)["xuid"].str() != currentOwner) return {};
     return *state;
 }
+
+PresenceReply fetchPresence(const std::string& xuid, const std::string& bearer, const std::string& xbox) {
+    net::Request request;
+    request.method = "POST";
+    request.url = std::string(PSBOX_LOFT_ECONOMY_ORIGIN) + (bearer.empty() ? "/v1/session" : "/v1/presence");
+    request.headers = {{"Authorization", bearer.empty() ? xbox : "Bearer " + bearer}};
+    configureTransport(request);
+    request.timeoutMs = 6000;
+    auto response = net::perform(request);
+    if (response.status == 401) return PresenceReply{xuid, bearer, {}};
+    if (response.ok()) {
+        auto body = json::parse(response.body);
+        if (body && (*body)["xuid"].str() == xuid && (*body)["gold"].isNumber() &&
+            (*body)["placements"].isArray() && (*body)["inventory"].isObject() &&
+            (*body)["collection"].isObject() && (*body)["decks"].isArray()) {
+            const auto& deck = (*body)["decks"][0];
+            long long cards = 0;
+            for (const auto& entry : deck["cards"].members()) cards += entry.second.asInt();
+            XC_LOGI("Loft online: Gold=%lld, placements=%zu, deck=%s (%lld cards)",
+                    static_cast<long long>((*body)["gold"].asInt()),
+                    (*body)["placements"].size(), deck["name"].str().c_str(), cards);
+            auto session = bearer.empty() ? (*body)["token"].str() : bearer;
+            body->set("token", {});
+            return PresenceReply{xuid, bearer, std::move(session), std::move(*body)};
+        }
+    }
+    return PresenceReply{xuid, bearer, bearer};
+}
+
 }
 
 void pollLoftPresence() {
     if (!*PSBOX_LOFT_ECONOMY_ORIGIN) return;
+    if (g_ui && !g_ui->loftEnabled()) {
+        // The transport is blocking. Retire an in-flight request without waiting on the UI thread.
+        if (pending.joinable()) discardPending = true;
+        if (pending.joinable() && replyReady.load(std::memory_order_acquire)) {
+            pending.join();
+            pendingReply = {};
+        }
+        std::lock_guard<std::mutex> lock(g_presenceMutex);
+        if (!configured) return;
+        owner.clear();
+        token.clear();
+        configured = false;
+        nextPoll = 0;
+        return;
+    }
     std::string activeXuid, xbox;
     {
         std::lock_guard<std::mutex> lock(g_argMutex);
@@ -160,18 +214,24 @@ void pollLoftPresence() {
         g_ui->setOnlineLoftSnapshot({});
     }
 
-    if (pending.valid()) {
-        if (pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-        auto response = pending.get();
+    if (pending.joinable()) {
+        if (!replyReady.load(std::memory_order_acquire)) return;
+        pending.join();
+        auto response = std::move(pendingReply);
+        if (discardPending) response = {};
+        discardPending = false;
         bool deliverSnapshot = false;
         bool wipeToWaiting = false;
         {
             std::lock_guard<std::mutex> lock(g_presenceMutex);
             if (response.xuid == owner) {
                 if (response.token.empty()) {
-                    if (token == response.sentBearer) token.clear();
-                    nextPoll = 0;
-                    // Do not wipe an active session/duel/race when signed in; re-run /v1/session immediately.
+                    if (!response.sentBearer.empty() && token == response.sentBearer) {
+                        // An expired bearer can be replaced immediately. Failed initial
+                        // session requests keep the regular polling interval.
+                        token.clear();
+                        nextPoll = 0;
+                    }
                     wipeToWaiting = owner.empty() || xbox.empty();
                 } else {
                     if (token.empty() || token == response.sentBearer) {
@@ -201,33 +261,11 @@ void pollLoftPresence() {
         launchBearer = token;
     }
 
-    pending = std::async(std::launch::async, [xuid = std::move(launchXuid), bearer = std::move(launchBearer), xbox = std::move(xbox)] {
-        net::Request request;
-        request.method = "POST";
-        request.url = std::string(PSBOX_LOFT_ECONOMY_ORIGIN) + (bearer.empty() ? "/v1/session" : "/v1/presence");
-        request.headers = {{"Authorization", bearer.empty() ? xbox : "Bearer " + bearer}};
-        request.privateCaPath = PSBOX_LOFT_CA_FILE;
-        request.connectAddress = PSBOX_LOFT_CONNECT_ADDRESS;
-        request.timeoutMs = 6000;
-        auto response = net::perform(request);
-        if (response.status == 401) return PresenceReply{xuid, bearer, {}};
-        if (response.ok()) {
-            auto body = json::parse(response.body);
-            if (body && (*body)["xuid"].str() == xuid && (*body)["gold"].isNumber() &&
-                (*body)["placements"].isArray() && (*body)["inventory"].isObject() &&
-                (*body)["collection"].isObject() && (*body)["decks"].isArray()) {
-                const auto& deck = (*body)["decks"][0];
-                long long cards = 0;
-                for (const auto& entry : deck["cards"].members()) cards += entry.second.asInt();
-                XC_LOGI("Loft online: Gold=%lld, placements=%zu, deck=%s (%lld cards)",
-                        static_cast<long long>((*body)["gold"].asInt()),
-                        (*body)["placements"].size(), deck["name"].str().c_str(), cards);
-                auto session = bearer.empty() ? (*body)["token"].str() : bearer;
-                body->set("token", {});
-                return PresenceReply{xuid, bearer, std::move(session), std::move(*body)};
-            }
-        }
-        return PresenceReply{xuid, bearer, bearer};
+    discardPending = false;
+    replyReady.store(false);
+    platform::startThread(pending, [xuid = std::move(launchXuid), bearer = std::move(launchBearer), xbox = std::move(xbox)] {
+        pendingReply = fetchPresence(xuid, bearer, xbox);
+        replyReady.store(true, std::memory_order_release);
     });
 }
 
@@ -237,8 +275,9 @@ void nudgeLoftPresencePoll() {
 }
 
 void pauseLoftPresence() {
-    if (pending.valid()) {
-        auto response = pending.get();
+    if (pending.joinable()) {
+        pending.join();
+        auto response = std::move(pendingReply);
         std::lock_guard<std::mutex> lock(g_presenceMutex);
         if (response.xuid == owner && !response.token.empty() && (token.empty() || token == response.sentBearer)) {
             token = std::move(response.token);
@@ -251,7 +290,8 @@ void pauseLoftPresence() {
 }
 
 void stopLoftPresence() {
-    if (pending.valid()) pending.get();
+    if (pending.joinable()) pending.join();
+    pendingReply = {};
     std::lock_guard<std::mutex> lock(g_presenceMutex);
     token.clear();
     configured = false;

@@ -6,9 +6,11 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "app/shell.h"
 #include "loft/loft_types.h"
 #include "loft/minigames/kart/kart_engine.h"
 #include "ui/app_ui.h"
@@ -46,8 +48,10 @@ public:
 
     void startChampionship(float introSeconds = 3.6f);
     std::function<uint32_t(KartDifficulty)> beginVerifiedCup;
+    std::function<bool()> canStartCup;
     void setOnlineRewards(bool enabled) { onlineRewards_ = enabled; }
-    void setVerifiedReward(int reward) { verifiedReward_ = reward; }
+    void setVerifiedReward(int reward) { verifiedReward_ = reward; rewardPending_ = false; }
+    void setRewardPending(bool pending) { rewardPending_ = pending; }
     std::string serializedReplay() const;
     size_t replayRunCount() const { return replayRuns_.size(); }
     void setDifficulty(KartDifficulty d) { selectedDifficulty_ = d; }
@@ -66,6 +70,7 @@ public:
 
     void update(float dtSeconds);
     void handleInput(const ui::NavInput& nav);
+    bool handleTouch(const app::shell::TouchEvent& ev);
     bool handlePointer(int x, int y, bool clicked, int wheelDelta = 0);
     void render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds) const;
 
@@ -90,6 +95,7 @@ private:
     bool replayOverflow_ = false;
     bool onlineRewards_ = false;
     int verifiedReward_ = 0;
+    bool rewardPending_ = false;
     std::vector<ReplayRun> replayRuns_;
 
     void startMenuRace();
@@ -149,6 +155,13 @@ private:
     float rouletteTimer_ = 0.0f;
     float physicsAccumSec_ = 0.0f;
     KartInput pendingInput_{};
+    enum TouchControl { Left, Right, Brake, Item, Drift, Gas, Pause, TouchControlCount };
+    static ui::Rect touchControlRect(TouchControl control, const ui::Rect& box);
+    bool touchControlsActive() const;
+    void resetTouchControls();
+    std::array<std::optional<uint64_t>, TouchControlCount> touchFingers_{};
+    bool touchItemPressed_ = false;
+    bool touchDriftPressed_ = false;
 
     // 12 pre-composited 80x80 PixelLab Kart + Seated Driver sprites per racer (up to 8 racers):
     // 0..7 = N, NE, E, SE, S, SW, W, NW

@@ -35,6 +35,7 @@ SettingsChoice choiceFromSettings(const app::Settings& s) {
     c.highRefresh = s.highRefresh;
     c.maxBitrateMbps = s.maxBitrateMbps;
     c.gameVolume = s.gameVolume;
+    c.loftEnabled = s.loftEnabled;
     c.queueReadyAlert = s.queueReadyAlert;
     c.previewFeatures = s.previewFeatures;
     c.syncTrophies = s.syncTrophies;
@@ -81,6 +82,7 @@ void applyChoice(const SettingsChoice& c, app::Settings& s) {
     s.highRefresh = c.highRefresh;
     s.maxBitrateMbps = c.maxBitrateMbps;
     s.gameVolume = c.gameVolume;
+    s.loftEnabled = c.loftEnabled;
     s.queueReadyAlert = c.queueReadyAlert;
     s.previewFeatures = c.previewFeatures;
     s.syncTrophies = c.syncTrophies;

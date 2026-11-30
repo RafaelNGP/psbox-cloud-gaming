@@ -91,7 +91,7 @@
       "rarity": "epic", "cost": 3, "elementCost": 1, "anyCost": 2, "atk": 2200, "hp": 1700,
       "keywords": [], "effectId": "on_enter_revive_base", "effectParam": 0, "effectParam2": 0,
       "hasFullArt": false,
-      "text": "Ao entrar: reviva 1 Criatura Base (Custo 0) do seu cemitério em campo.",
+      "text": "Ao entrar: reviva 1 criatura de custo 0 do seu cemitério em campo.",
       "flavor": "No silêncio das catacumbas, nenhum soldado descansa para sempre."
     },
     {
@@ -372,20 +372,20 @@
 
     {
       "id": "s01_041", "num": "041", "set": "S01", "name": "Batedor Ígneo",
-      "element": "fire", "kind": "creature", "subtype": "Criatura • Base",
+      "element": "fire", "kind": "creature", "subtype": "Criatura",
       "rarity": "uncommon", "cost": 0, "elementCost": 0, "anyCost": 0, "atk": 1200, "hp": 1000,
       "keywords": [], "effectId": "on_attach_energy_buff_atk", "effectParam": 300, "effectParam2": 0,
       "hasFullArt": false,
-      "text": "Base (0). Ganha +300 ATK no turno em que recebe Energia.",
+      "text": "Ganha +300 ATK no turno em que recebe Energia.",
       "flavor": "Corre à frente das tropas com tochas em cada mão."
     },
     {
       "id": "s01_042", "num": "042", "set": "S01", "name": "Patrulheiro Glacial",
-      "element": "frost", "kind": "creature", "subtype": "Criatura • Base",
+      "element": "frost", "kind": "creature", "subtype": "Criatura",
       "rarity": "uncommon", "cost": 0, "elementCost": 0, "anyCost": 0, "atk": 1000, "hp": 1400,
       "keywords": [], "effectId": "on_death_draw", "effectParam": 1, "effectParam2": 0,
       "hasFullArt": false,
-      "text": "Base (0). Ao morrer em batalha, compre 1 carta.",
+      "text": "Ao morrer em batalha, compre 1 carta.",
       "flavor": "Sempre envia um corvo ao forte antes de cair."
     },
     {
@@ -399,20 +399,20 @@
     },
     {
       "id": "s01_044", "num": "044", "set": "S01", "name": "Paladino da Aurora",
-      "element": "light", "kind": "creature", "subtype": "Criatura • Cavaleiro Base",
+      "element": "light", "kind": "creature", "subtype": "Criatura • Cavaleiro",
       "rarity": "uncommon", "cost": 0, "elementCost": 0, "anyCost": 0, "atk": 1200, "hp": 1600,
       "keywords": [], "effectId": "on_turn_end_heal_ally", "effectParam": 400, "effectParam2": 1,
       "hasFullArt": true,
-      "text": "Criatura Base (Custo 0). Com 1+ Energia ligada: cura 400 HP de um aliado ao fim do seu turno.",
+      "text": "Com 1+ Energia ligada: cura 400 HP de um aliado ao fim do seu turno.",
       "flavor": "Seu escudo reluz como o primeiro raio sobre a muralha."
     },
     {
       "id": "s01_045", "num": "045", "set": "S01", "name": "Espião da Guilda",
-      "element": "shadow", "kind": "creature", "subtype": "Criatura • Base",
+      "element": "shadow", "kind": "creature", "subtype": "Criatura",
       "rarity": "uncommon", "cost": 0, "elementCost": 0, "anyCost": 0, "atk": 1100, "hp": 1000,
       "keywords": ["stealth"], "effectId": "none", "effectParam": 0, "effectParam2": 0,
       "hasFullArt": false,
-      "text": "Criatura Base (0). Furtivo.",
+      "text": "Furtivo.",
       "flavor": "Sabe todas as passagens secretas do castelo."
     },
     {
@@ -435,11 +435,11 @@
     },
     {
       "id": "s01_048", "num": "048", "set": "S01", "name": "Batedor da Copa",
-      "element": "nature", "kind": "creature", "subtype": "Criatura • Base",
+      "element": "nature", "kind": "creature", "subtype": "Criatura",
       "rarity": "uncommon", "cost": 0, "elementCost": 0, "anyCost": 0, "atk": 1100, "hp": 1200,
       "keywords": [], "effectId": "aura_per_ally_atk", "effectParam": 200, "effectParam2": 0,
       "hasFullArt": false,
-      "text": "Base (0). Ganha +200 ATK para cada outra criatura aliada.",
+      "text": "Ganha +200 ATK para cada outra criatura aliada.",
       "flavor": "Salta de galho em galho acompanhando a matilha."
     },
     {
@@ -463,92 +463,92 @@
 
     {
       "id": "s01_051", "num": "051", "set": "S01", "name": "Goblin Saqueador",
-      "element": "fire", "kind": "creature", "subtype": "Criatura • Base",
+      "element": "fire", "kind": "creature", "subtype": "Criatura",
       "rarity": "common", "cost": 0, "elementCost": 0, "anyCost": 0, "atk": 1100, "hp": 800,
       "keywords": [], "effectId": "on_attach_energy_buff_atk", "effectParam": 300, "effectParam2": 0,
       "hasFullArt": false,
-      "text": "Criatura Base (0). Ganha +300 ATK no turno em que recebe Energia.",
+      "text": "Ganha +300 ATK no turno em que recebe Energia.",
       "flavor": "Rápido no saque, ainda mais rápido com uma tocha."
     },
     {
       "id": "s01_052", "num": "052", "set": "S01", "name": "Aprendiz Glacial",
-      "element": "frost", "kind": "creature", "subtype": "Criatura • Base",
+      "element": "frost", "kind": "creature", "subtype": "Criatura",
       "rarity": "common", "cost": 0, "elementCost": 0, "anyCost": 0, "atk": 800, "hp": 1200,
       "keywords": [], "effectId": "on_death_draw", "effectParam": 1, "effectParam2": 0,
       "hasFullArt": false,
-      "text": "Criatura Base (0). Ao morrer, compre 1 carta.",
+      "text": "Ao morrer, compre 1 carta.",
       "flavor": "Ainda tropeça nos feitiços, mas nunca perde um livro."
     },
     {
       "id": "s01_053", "num": "053", "set": "S01", "name": "Lobo da Mata",
-      "element": "nature", "kind": "creature", "subtype": "Criatura • Base",
+      "element": "nature", "kind": "creature", "subtype": "Criatura",
       "rarity": "common", "cost": 0, "elementCost": 0, "anyCost": 0, "atk": 1000, "hp": 1000,
       "keywords": [], "effectId": "aura_per_ally_atk", "effectParam": 200, "effectParam2": 0,
       "hasFullArt": false,
-      "text": "Criatura Base (0). +200 ATK para cada outra criatura aliada em campo.",
+      "text": "+200 ATK para cada outra criatura aliada em campo.",
       "flavor": "Um lobo vigia; uma alcateia conquista."
     },
     {
       "id": "s01_054", "num": "054", "set": "S01", "name": "Escudeiro do Reino",
-      "element": "light", "kind": "creature", "subtype": "Criatura • Base",
+      "element": "light", "kind": "creature", "subtype": "Criatura",
       "rarity": "common", "cost": 0, "elementCost": 0, "anyCost": 0, "atk": 900, "hp": 1300,
       "keywords": [], "effectId": "aura_damage_reduction", "effectParam": 200, "effectParam2": 1,
       "hasFullArt": false,
-      "text": "Criatura Base (0). Com 1+ Energia ligada, reduz 200 de dano recebido.",
+      "text": "Com 1+ Energia ligada, reduz 200 de dano recebido.",
       "flavor": "Sonha em um dia carregar a espada de um paladino."
     },
     {
       "id": "s01_055", "num": "055", "set": "S01", "name": "Ladino da Taverna",
-      "element": "shadow", "kind": "creature", "subtype": "Criatura • Base",
+      "element": "shadow", "kind": "creature", "subtype": "Criatura",
       "rarity": "common", "cost": 0, "elementCost": 0, "anyCost": 0, "atk": 1000, "hp": 900,
       "keywords": [], "effectId": "stealth_if_attached", "effectParam": 2, "effectParam2": 0,
       "hasFullArt": false,
-      "text": "Criatura Base (0). Ganha Furtivo se tiver 2+ Energias ligadas.",
+      "text": "Ganha Furtivo se tiver 2+ Energias ligadas.",
       "flavor": "Sempre senta de costas para a parede e perto da saída."
     },
     {
       "id": "s01_056", "num": "056", "set": "S01", "name": "Diabrete de Brasa",
-      "element": "fire", "kind": "creature", "subtype": "Criatura • Base",
+      "element": "fire", "kind": "creature", "subtype": "Criatura",
       "rarity": "common", "cost": 0, "elementCost": 0, "anyCost": 0, "atk": 1000, "hp": 900,
       "keywords": [], "effectId": "on_death_damage_attacker", "effectParam": 300, "effectParam2": 0,
       "hasFullArt": false,
-      "text": "Criatura Base (0). Ao morrer em batalha, cause 300 de dano ao atacante.",
+      "text": "Ao morrer em batalha, cause 300 de dano ao atacante.",
       "flavor": "Risos agudos e faíscas por toda a taverna."
     },
     {
       "id": "s01_057", "num": "057", "set": "S01", "name": "Pinguim Escudeiro",
-      "element": "frost", "kind": "creature", "subtype": "Criatura • Base",
+      "element": "frost", "kind": "creature", "subtype": "Criatura",
       "rarity": "common", "cost": 0, "elementCost": 0, "anyCost": 0, "atk": 900, "hp": 1200,
       "keywords": [], "effectId": "aura_damage_reduction", "effectParam": 100, "effectParam2": 1,
       "hasFullArt": false,
-      "text": "Criatura Base (0). Com 1+ Energia ligada, reduz 100 de dano recebido.",
+      "text": "Com 1+ Energia ligada, reduz 100 de dano recebido.",
       "flavor": "Pequeno no tamanho, gigante na teimosia."
     },
     {
       "id": "s01_058", "num": "058", "set": "S01", "name": "Fada do Orvalho",
-      "element": "nature", "kind": "creature", "subtype": "Criatura • Base",
+      "element": "nature", "kind": "creature", "subtype": "Criatura",
       "rarity": "common", "cost": 0, "elementCost": 0, "anyCost": 0, "atk": 700, "hp": 1100,
       "keywords": [], "effectId": "on_turn_end_heal_ally", "effectParam": 200, "effectParam2": 1,
       "hasFullArt": false,
-      "text": "Criatura Base (0). Com 1+ Energia ligada: cura 200 HP de um aliado por turno.",
+      "text": "Com 1+ Energia ligada: cura 200 HP de um aliado por turno.",
       "flavor": "Dança sobre as folhas logo antes do nascer do sol."
     },
     {
       "id": "s01_059", "num": "059", "set": "S01", "name": "Acólito da Luz",
-      "element": "light", "kind": "creature", "subtype": "Criatura • Base",
+      "element": "light", "kind": "creature", "subtype": "Criatura",
       "rarity": "common", "cost": 0, "elementCost": 0, "anyCost": 0, "atk": 800, "hp": 1200,
       "keywords": [], "effectId": "on_enter_heal_player", "effectParam": 300, "effectParam2": 0,
       "hasFullArt": false,
-      "text": "Criatura Base (0). Ao entrar, restaure 300 PV do seu jogador.",
+      "text": "Ao entrar, restaure 300 PV do seu jogador.",
       "flavor": "Carrega uma lanterna que jamais se apaga no vento."
     },
     {
       "id": "s01_060", "num": "060", "set": "S01", "name": "Morcego das Criptas",
-      "element": "shadow", "kind": "creature", "subtype": "Criatura • Base",
+      "element": "shadow", "kind": "creature", "subtype": "Criatura",
       "rarity": "common", "cost": 0, "elementCost": 0, "anyCost": 0, "atk": 900, "hp": 900,
       "keywords": ["lifesteal"], "effectId": "none", "effectParam": 200, "effectParam2": 0,
       "hasFullArt": false,
-      "text": "Criatura Base (0). Drenar: ao atacar, restaure 200 PV.",
+      "text": "Drenar: ao atacar, restaure 200 PV.",
       "flavor": "Bate as asas em silêncio absoluto entre os arcos de pedra."
     },
 
@@ -876,7 +876,7 @@
 
     {
       "id": "s01_096", "num": "096", "set": "S01", "name": "Energia de Fogo",
-      "element": "fire", "kind": "energy", "subtype": "Energia Básica",
+      "element": "fire", "kind": "energy", "subtype": "Energia",
       "rarity": "common", "cost": 0, "elementCost": 0, "anyCost": 0, "atk": 0, "hp": 0,
       "keywords": [], "effectId": "none", "effectParam": 0, "effectParam2": 0,
       "hasFullArt": false,
@@ -885,7 +885,7 @@
     },
     {
       "id": "s01_097", "num": "097", "set": "S01", "name": "Energia de Gelo",
-      "element": "frost", "kind": "energy", "subtype": "Energia Básica",
+      "element": "frost", "kind": "energy", "subtype": "Energia",
       "rarity": "common", "cost": 0, "elementCost": 0, "anyCost": 0, "atk": 0, "hp": 0,
       "keywords": [], "effectId": "none", "effectParam": 0, "effectParam2": 0,
       "hasFullArt": false,
@@ -894,7 +894,7 @@
     },
     {
       "id": "s01_098", "num": "098", "set": "S01", "name": "Energia da Natureza",
-      "element": "nature", "kind": "energy", "subtype": "Energia Básica",
+      "element": "nature", "kind": "energy", "subtype": "Energia",
       "rarity": "common", "cost": 0, "elementCost": 0, "anyCost": 0, "atk": 0, "hp": 0,
       "keywords": [], "effectId": "none", "effectParam": 0, "effectParam2": 0,
       "hasFullArt": false,
@@ -903,7 +903,7 @@
     },
     {
       "id": "s01_099", "num": "099", "set": "S01", "name": "Energia da Luz",
-      "element": "light", "kind": "energy", "subtype": "Energia Básica",
+      "element": "light", "kind": "energy", "subtype": "Energia",
       "rarity": "common", "cost": 0, "elementCost": 0, "anyCost": 0, "atk": 0, "hp": 0,
       "keywords": [], "effectId": "none", "effectParam": 0, "effectParam2": 0,
       "hasFullArt": false,
@@ -912,7 +912,7 @@
     },
     {
       "id": "s01_100", "num": "100", "set": "S01", "name": "Energia Sombria",
-      "element": "shadow", "kind": "energy", "subtype": "Energia Básica",
+      "element": "shadow", "kind": "energy", "subtype": "Energia",
       "rarity": "common", "cost": 0, "elementCost": 0, "anyCost": 0, "atk": 0, "hp": 0,
       "keywords": [], "effectId": "none", "effectParam": 0, "effectParam2": 0,
       "hasFullArt": false,
