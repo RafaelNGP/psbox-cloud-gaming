@@ -8,6 +8,7 @@
 #include "app/app_core.h"
 #include "app/app_state.h"
 #include "app/library.h"
+#include "app/shell.h"
 #include "display/display.h"
 #include "media/audio_in.h"
 #include "media/decoder.h"
@@ -228,6 +229,7 @@ void loadAutoplay() {
         if (opt == "v150test") g_autoplay.v150Test = true;
         if (opt == "claimtest") g_autoplay.claimTest = true;
         if (opt == "gyrosettingstest") g_autoplay.gyroSettingsTest = true;
+        if (opt == "sessionmenutest") g_autoplay.sessionMenuTest = true;
         if (opt == "streammenutest") g_autoplay.streamMenuTest = true;
         if (opt == "storecountrytest") g_autoplay.storeCountryTest = true;
         if (opt == "regiontest") g_autoplay.regionTest = true;
@@ -2075,6 +2077,60 @@ void autoplayScreens(const ui::Canvas& canvas, uint64_t now) {
             XC_LOGI("AUTOPLAY END: block3 test");
             ++step;
         }
+    }
+    if (g_autoplay.sessionMenuTest && display::kWidth == static_cast<unsigned>(canvas.width())) {
+        g_autoplay.sessionMenuTest = false;
+        ui::StreamMenu menu(g_ui->fonts());
+        menu.open(0, false);
+        ui::StreamInfo info;
+        info.sessionElapsed = 1210;
+        info.sessionLeft = 290;
+
+        const auto savePanel = [&](const char* file) {
+            const auto panel = menu.renderMenu(info);
+            std::string ppm = "P6\n" + std::to_string(panel.width()) + " " + std::to_string(panel.height()) + "\n255\n";
+            const auto pixels = static_cast<size_t>(panel.width()) * panel.height();
+            ppm.reserve(ppm.size() + pixels * 3);
+            for (size_t i = 0; i < pixels; ++i) {
+                const uint32_t pixel = panel.data()[i];
+                ppm += static_cast<char>(pixel & 0xff);
+                ppm += static_cast<char>((pixel >> 8) & 0xff);
+                ppm += static_cast<char>((pixel >> 16) & 0xff);
+            }
+            return platform::writeFileAtomic(platform::dataDir() + "/" + file, ppm);
+        };
+
+#if defined(__ANDROID__)
+        const auto tap = [&](float x, float y) {
+            using Touch = shell::TouchEvent;
+            ui::NavInput nav;
+            menu.onTouch({Touch::Kind::Down, 0, x, y}, nav);
+            menu.onTouch({Touch::Kind::Up, 0, x, y}, nav);
+            return menu.handle(nav);
+        };
+        // The cloud timer is the third row in the Android menu.
+        tap(ui::StreamMenu::kMenuX + 320, ui::StreamMenu::kMenuY + 220);
+#else
+        ui::NavInput previousTab;
+        previousTab.l1 = true;
+        menu.handle(previousTab);
+#endif
+        bool ok = menu.tab() == ui::MenuTab::Timer;
+        ok = savePanel("session_timer.ppm") && ok;
+        ui::NavInput previous;
+        previous.l1 = true;
+        menu.handle(previous);
+        ok = menu.tab() == ui::MenuTab::Reconnect && ok;
+        ok = savePanel("session_reconnect.ppm") && ok;
+
+        ui::NavInput select;
+        select.accept = true;
+        ui::NavInput down;
+        down.down = true;
+        ok = menu.handle(select) == ui::MenuAction::SessionOptions && ok;
+        menu.handle(down);
+        ok = menu.handle(select) == ui::MenuAction::SkipOnce && menu.skipOnce && ok;
+        XC_LOGI("AUTOPLAY END: session menu %s", ok ? "passed" : "FAILED");
     }
     if (g_autoplay.streamMenuTest && uiSaved) {
         static uint64_t since = 0;

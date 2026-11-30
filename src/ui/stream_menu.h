@@ -281,7 +281,7 @@ public:
 
     app::SessionChoices sessionGeneral = app::defaultSession, sessionOverrides = app::inheritedSession;
     bool skipOnce = false;
-    Canvas renderTimer(const app::SessionChoices& style, int64_t seconds) const;
+    Canvas renderTimer(const app::SessionChoices& style, int64_t seconds, bool elapsed = false) const;
     Canvas renderMenu(const StreamInfo& info) const;
     Canvas renderStats(const StreamInfo& info) const;
     void recordFrametime(float ms) const;
@@ -362,6 +362,7 @@ private:
         if (activeTab_ == MenuTab::Reconnect) return row == 0 ? app::Reconnect : app::SessionChoiceCount;
         return app::ShowClock + row;
     }
+    static constexpr int kSessionPanelW = 810;
     int sessionTop() const { return activeTab_ == MenuTab::Reconnect ? 128 : 190; }
     int sessionRow_ = 0;
     Canvas renderSessionPanel(const StreamInfo& info) const;
@@ -433,6 +434,7 @@ private:
     static constexpr int kAndroidOrder[] = {
         XboxButton,
         Stats,
+        SessionItem,
         TouchOverlayItem,
         TouchOpacityItem,
         TouchLayoutStudioItem,

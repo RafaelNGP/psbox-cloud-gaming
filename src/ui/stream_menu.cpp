@@ -113,7 +113,7 @@ bool StreamMenu::itemInTab(int item, MenuTab tab) const {
         return false;
     }
     if (tab == MenuTab::General) {
-        return item == SessionItem || item == XboxButton || item == TouchOverlayItem || item == TouchInvertSticksItem ||
+        return item == XboxButton || item == TouchOverlayItem || item == TouchInvertSticksItem ||
                item == TouchLayoutStudioItem || item == MicMuteItem ||
                item == Stats || item == Upscaler || item == Sharpness || item == Deband ||
                item == Resolution || item == VideoDecoderItem || item == FpsLimiterItem ||
@@ -254,7 +254,7 @@ MenuAction StreamMenu::handle(const NavInput& navIn) {
     if (!open_) return MenuAction::None;
     if (onSessionTab()) {
         if (in.l1 || in.r1) { stepTab(in.l1 ? -1 : 1); return MenuAction::None; }
-        if (in.back || in.options) { setTab(MenuTab::General); selected_ = SessionItem; return MenuAction::None; }
+        if (in.back || in.options) { setTab(MenuTab::General); if (kPolicy.unifiedMenu) selected_ = SessionItem; return MenuAction::None; }
         const int rows = sessionRows();
         if (in.up || in.down) sessionRow_ = (sessionRow_ + (in.up ? -1 : 1) + rows) % rows;
         if (in.left || in.right || in.accept) {
@@ -824,9 +824,9 @@ static Color digitColor(int index) {
     return colors[index];
 }
 
-Canvas StreamMenu::renderTimer(const app::SessionChoices& style, int64_t seconds) const {
+Canvas StreamMenu::renderTimer(const app::SessionChoices& style, int64_t seconds, bool elapsed) const {
     const int px = 22 + 6 * style[app::ClockSize];
-    const auto text = clockText(seconds);
+    const auto text = (elapsed ? "+" : "") + clockText(seconds);
     const int textWidth = fonts_.semibold.measure(text, px);
     const int height = std::max(px + 16, fonts_.semibold.scaledPx(px) + 12);
     const int skin = style[app::ClockSkin];
@@ -862,6 +862,9 @@ Canvas StreamMenu::renderTimer(const app::SessionChoices& style, int64_t seconds
 }
 
 std::vector<StreamMenu::TabEntry> StreamMenu::visibleTabs() const {
+    if (kPolicy.unifiedMenu)
+        return {{MenuTab::General, Str::MenuTabGeneral}, {MenuTab::Reconnect, Str::ReconnectTab},
+                {MenuTab::Timer, Str::TimerTab}};
     std::vector<TabEntry> tabs{{MenuTab::General, Str::MenuTabGeneral}, {MenuTab::Controls, Str::Controllers}};
     if (!homeConsole_) {
         tabs.push_back({MenuTab::Reconnect, Str::ReconnectTab});
@@ -879,7 +882,7 @@ void StreamMenu::stepTab(int direction) {
 
 void StreamMenu::drawTabs(Canvas& c) const {
     constexpr int kPad = 40;
-    if (kPolicy.showTabBar) {
+    if (kPolicy.showTabBar || onSessionTab()) {
         int tabY = 66, tabH = 34;
         if (activeTab_ == MenuTab::Guitar) {
             const char* tabGuitar = tr(Str::MenuTabGuitar);
@@ -938,7 +941,7 @@ void StreamMenu::drawTabs(Canvas& c) const {
 }
 
 Canvas StreamMenu::renderSessionPanel(const StreamInfo& info) const {
-    const int panelW = 810;
+    const int panelW = kSessionPanelW;
     Canvas c(panelW,kMenuH);
     c.fillRect({0,0,panelW,kMenuH}, kPanel);
     c.fillRect({0,0,panelW,6}, kGreen);
@@ -1288,7 +1291,7 @@ Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
             if (sel) value = "< " + value + " >";
         }
         if (i == ConfirmItem) {
-            value = circleConfirms_ ? "â—‹" : "Ã—";
+            value = circleConfirms_ ? "○" : "×";
             if (sel) value = "< " + value + " >";
         }
         if (i == Triggers) {
@@ -1689,6 +1692,7 @@ bool StreamMenu::onTouch(const app::shell::TouchEvent& ev, NavInput& outNav) {
             touchDragging_ = true;
         }
         if (touchDragging_) {
+            if (onSessionTab()) return true;
             float dy = ev.y - touchLastY_;
             touchLastY_ = ev.y;
             int totalShown = 0;
@@ -1725,7 +1729,7 @@ bool StreamMenu::onTouch(const app::shell::TouchEvent& ev, NavInput& outNav) {
 
         // Tap detected!
         // Tapping outside closes the menu
-        if (mx < 0 || mx > (onSessionTab() ? 810 : kMenuW) || my < 0 || my > kMenuH) {
+        if (mx < 0 || mx > (onSessionTab() ? kSessionPanelW : kMenuW) || my < 0 || my > kMenuH) {
             outNav.back = true;
             return true;
         }
@@ -1752,7 +1756,7 @@ bool StreamMenu::onTouch(const app::shell::TouchEvent& ev, NavInput& outNav) {
             return false;
         }
 
-        if (kPolicy.showTabBar && activeTab_ != MenuTab::Guitar) {
+        if ((kPolicy.showTabBar || onSessionTab()) && activeTab_ != MenuTab::Guitar) {
             for (auto entry : visibleTabs()) {
                 const Rect& r = tabRects_[static_cast<size_t>(entry.tab)];
                 if (mx >= r.x && mx < r.x+r.w && my >= r.y && my < r.y+r.h) {

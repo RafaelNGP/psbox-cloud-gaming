@@ -30,20 +30,16 @@ struct SessionPreferences {
 };
 
 struct SessionClockRecord {
-    std::string id, title, account;
+    std::string key;
     int64_t startUtc = 0;
     int limit = 0;
     bool skipReconnect = false;
 
     // Update once after provisioning, before the stream menu is shown.
-    int64_t open(const std::string& path, const std::string& game, const std::string& user,
-                 int reportedLimit, int64_t now, bool knownNew) {
-        const bool same = !path.empty() && !user.empty() && path == id && game == title && user == account;
-        if (!same) {
-            id = path;
-            title = game;
-            account = user;
-            startUtc = knownNew ? now : 0;
+    int64_t open(const std::string& sessionKey, int reportedLimit, int64_t now, bool knownNew) {
+        if (sessionKey.empty() || sessionKey != key) {
+            key = sessionKey;
+            startUtc = knownNew && !key.empty() ? now : 0;
             limit = reportedLimit;
             skipReconnect = false;
         } else if (reportedLimit > 0) {
@@ -59,14 +55,13 @@ inline int64_t estimatedSessionLeft(int64_t elapsed, int limit) {
 inline bool timerVisible(int64_t left, int mode) {
     return left >= 0 && (mode == ClockWholeSession || (mode == ClockLastFive && left <= 300));
 }
-inline bool restartableEnd(const std::string& reason, bool reachedGame, bool outOfAccountTime) {
-    if (!reachedGame) return false;
-    for (const char* stop : {"KickForStopCommand", "KickForClosedGame", "KickByNewSession",
-                             "KickForBeingIdle", "MonthlyLimitExceeded"})
-        if (reason.find(stop) != std::string::npos) return false;
-    if (outOfAccountTime && reason.find("OutOfStreamingTime") != std::string::npos) return false;
-    return reason.find("the server ended the session") == 0 ||
-           reason.find("the session ended on the server") == 0 ||
-           reason == "the connection was lost and couldn't be restored";
+inline constexpr int maxSessionRequeues = 2;
+
+inline bool canRequeueSession(bool retryableEnd, bool reachedGame, int64_t accountTimeLeft) {
+    return retryableEnd && reachedGame && accountTimeLeft != 0;
+}
+
+inline int64_t sessionRequeueDelayMs(int requeues) {
+    return requeues >= 0 && requeues < maxSessionRequeues ? 2000LL << requeues : 0;
 }
 } // namespace xc::app

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include "app/library_internal.h"
@@ -763,7 +764,11 @@ bool Library::loadCache(bool withLayout) {
     // "freeTierSession" field came with that): an older cache's membership is not trusted.
     gamePassMember_ = j->has("freeTierSession") && (*j)["gamePassMember"].asBool();
     sessionLimits_.clear();
-    for (const auto& [id, value] : (*j)["sessionLimits"].members()) sessionLimits_[id] = static_cast<int>(value.asInt());
+    for (const auto& [id, value] : (*j)["sessionLimits"].members()) {
+        const auto seconds = value.asInt();
+        if (!id.empty() && seconds > 0 && seconds <= INT_MAX)
+            sessionLimits_[id] = static_cast<int>(seconds);
+    }
     freeTierSessionSeconds_ = static_cast<int>((*j)["freeTierSession"].asInt(0));
     if (subscription_.empty()) subscription_ = (*j)["subscription"].str();
     for (const auto& p : (*j)["ownedProducts"].items()) ownedProducts_.insert(p.str());

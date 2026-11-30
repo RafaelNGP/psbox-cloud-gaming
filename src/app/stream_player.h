@@ -49,6 +49,7 @@ public:
     bool start(std::string& err);
     bool running() const;
     std::string endReason() const;
+    stream::SessionEndCause endCause() const;
     // From the input thread, once per polled pad state; `index` 0..3 is the
     // controller's slot (input::pollPad).
     void sendInput(const input::ControllerState& pad, int index = 0);

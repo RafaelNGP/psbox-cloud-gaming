@@ -96,6 +96,74 @@ static void testVersions() {
     CHECK(!isNewerVersion("", "0.3.0"));
 }
 
+static void testSessionOptions() {
+    using namespace xc::app;
+    SessionPreferences prefs;
+    prefs.general[Reconnect] = 1;
+    auto override = prefs.overrides("A");
+    override[Reconnect] = 0;
+    override[ClockPosition] = 4;
+    prefs.games["A"] = override;
+    prefs.general[ClockSize] = 2;
+    CHECK(!prefs.effective("A")[Reconnect] && prefs.effective("B")[Reconnect]);
+    CHECK(prefs.effective("A")[ClockPosition] == 4 && prefs.effective("A")[ClockSize] == 2);
+
+    SessionClockRecord clock;
+    const std::string keyA = sha256Hex("session A");
+    const std::string keyB = sha256Hex("session B");
+    CHECK(clock.open(keyA, 1800, 10000, true) == 0);
+    clock.skipReconnect = true;
+    CHECK(clock.open(keyA, 0, 11560, false) == 1560);
+    CHECK(clock.skipReconnect && estimatedSessionLeft(1560, clock.limit) == 240);
+    CHECK(clock.open(keyB, 1800, 11600, true) == 0 && !clock.skipReconnect);
+    CHECK(clock.open(keyA, 1800, 11700, false) == -1);
+    CHECK(clock.open({}, 1800, 11800, true) == -1);
+    CHECK(estimatedSessionLeft(-1, 1800) == -1 && estimatedSessionLeft(100, 0) == -1);
+    CHECK(estimatedSessionLeft(1801, 1800) == 0);
+    for (int seconds : {1800, 301, 300, 0}) {
+        CHECK(timerVisible(seconds, ClockWholeSession));
+        CHECK(timerVisible(seconds, ClockLastFive) == (seconds <= 300));
+        CHECK(!timerVisible(seconds, ClockHidden));
+    }
+    CHECK(!timerVisible(-1, ClockWholeSession));
+    CHECK(defaultSession[ShowClock] == ClockLastFive && !defaultSession[Reconnect]);
+
+    const std::string path = "/tmp/xcloud-tests-session-options.json";
+    Settings saved;
+    saved.sessionPrefs = prefs;
+    CHECK(saved.sessionClock.open(keyA, 1800, 10000, true) == 0);
+    saved.sessionClock.skipReconnect = true;
+    CHECK(saved.save(path));
+    std::string raw;
+    CHECK(platform::readFile(path, raw));
+    CHECK(raw.find(keyA) != std::string::npos);
+    for (const auto* field : {"clockSessionId", "clockAccount", "clockTitle"})
+        CHECK(raw.find(field) == std::string::npos);
+    Settings loaded;
+    CHECK(loaded.load(path));
+    CHECK(loaded.sessionPrefs.effective("A") == prefs.effective("A"));
+    CHECK(loaded.sessionClock.open(keyA, 0, 11560, false) == 1560);
+    CHECK(loaded.sessionClock.skipReconnect && loaded.sessionClock.limit == 1800);
+    CHECK(platform::writeFileAtomic(path, R"({"clockSessionId":"/raw/path","clockAccount":"raw-account","clockLimit":1800})"));
+    CHECK(loaded.load(path));
+    CHECK(loaded.sessionClock.key.empty() && !loaded.sessionClock.skipReconnect);
+    fs::removeFile(path);
+
+    using stream::SessionEndCause;
+    auto retryable = [](const std::string& code) {
+        return stream::streamingTimeEndCause(code) == SessionEndCause::StreamingTimeExpired;
+    };
+    CHECK(canRequeueSession(retryable("KickForOutOfStreamingTime"), true, -1));
+    CHECK(!canRequeueSession(retryable("KickForOutOfStreamingTime"), true, 0));
+    CHECK(!canRequeueSession(retryable("KickForOutOfStreamingTime"), false, 900));
+    for (const auto* code : {"", "KickForStopCommand", "KickByNewSession", "KickForClosedGame",
+                             "KickForBeingIdle", "KickForServerShutdown", "MonthlyLimitExceeded", "0x87DD043A",
+                             "UnknownKickForOutOfStreamingTime"})
+        CHECK(!canRequeueSession(retryable(code), true, 900));
+    CHECK(sessionRequeueDelayMs(0) == 2000 && sessionRequeueDelayMs(1) == 4000);
+    CHECK(sessionRequeueDelayMs(maxSessionRequeues) == 0);
+}
+
 static void testSettingsMigration() {
     // A file from before v0.8.0 at the old defaults gets the new ones; other
     // choices, and files already saved by v0.8.0, stay as they are.
@@ -3178,6 +3246,7 @@ static void testPs4MemoryOptimizations() {
 
 void runAppTests() {
     testVersions();
+    testSessionOptions();
     testSettingsMigration();
     testSettingsChoiceRoundTrip();
     testGeneralSettingsR2();

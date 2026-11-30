@@ -327,7 +327,6 @@ public:
     void setMembership(bool member);
     // The free tier with ads: one session's length in seconds (0: not this account's way to play).
     void setFreeTierSession(int seconds);
-    int freeTierLimitEstimate() { std::lock_guard<std::mutex> lock(mutex_); return freeTierSessionSeconds_; }
     std::string gamertag() const;  // for keeping it out of reports
     std::vector<std::string> consoleNames() const;  // the same: the user's names for their consoles
     // "Report a problem": a QR code of `url` (the GitHub bug form, filled

@@ -145,6 +145,7 @@ struct StreamPlayer::Impl {
     std::deque<VideoFrame> frames;
     std::atomic<bool> running{false};
     std::string endReason;
+    stream::SessionEndCause endCause = stream::SessionEndCause::Other;
     platform::Thread videoThread, audioThread;
     struct QueuedAudioPacket {
         std::vector<uint8_t> data;
@@ -322,11 +323,14 @@ struct StreamPlayer::Impl {
 
     explicit Impl(xcloud::GssvClient& g) : gssv(g) {}
 
-    void end(const std::string& reason) {
+    void end(const std::string& reason, stream::SessionEndCause cause = stream::SessionEndCause::Other) {
         closeMic();
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (endReason.empty()) endReason = reason;
+            if (endReason.empty()) {
+                endReason = reason;
+                endCause = cause;
+            }
         }
         running = false;
         cv.notify_all();
@@ -1048,7 +1052,7 @@ struct StreamPlayer::Impl {
         cb.idleWarning = [](int seconds) {
             platform::notify(ui::trf(ui::Str::IdleWarning, std::to_string(seconds)));
         };
-        cb.closed = [this](const std::string& reason, bool recoverable) {
+        cb.closed = [this](const std::string& reason, bool recoverable, stream::SessionEndCause cause) {
             if (std::string res = platform::diagnostics(); !res.empty())
                 XC_LOGI("resources at stream close: %s", res.c_str());
             // A lost connection: the worker's tick() reconnects. The server
@@ -1056,7 +1060,7 @@ struct StreamPlayer::Impl {
             if (recoverable && running) {
                 if (!reconnecting.exchange(true)) XC_LOGW("connection lost (%s): reconnecting", reason.c_str());
             } else {
-                end(reason);
+                end(reason, cause);
             }
         };
         // With the console's keyboard, the game's text fields use it;
@@ -1128,7 +1132,7 @@ struct StreamPlayer::Impl {
     void reconnect() {
         if (reconnectAttempts == 0) platform::notify(ui::tr(ui::Str::Reconnecting));
         if (++reconnectAttempts > 20) {
-            end("the connection was lost and couldn't be restored");
+            end("the connection was lost and couldn't be restored", stream::SessionEndCause::ConnectionLost);
             return;
         }
         // Only while the cloud session is still there to connect to.
@@ -1148,7 +1152,8 @@ struct StreamPlayer::Impl {
             return;
         }
         if (status.state != xcloud::SessionState::Provisioned && status.state != xcloud::SessionState::ReadyToConnect) {
-            end("the session ended on the server while reconnecting (" + status.raw + ")");
+            end("the session ended on the server while reconnecting (" + status.raw + ")",
+                stream::streamingTimeEndCause(status.errorCode));
             return;
         }
         std::shared_ptr<stream::StreamSession> old;
@@ -1258,6 +1263,11 @@ bool StreamPlayer::running() const { return impl_->running; }
 std::string StreamPlayer::endReason() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->endReason;
+}
+
+stream::SessionEndCause StreamPlayer::endCause() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->endCause;
 }
 
 void StreamPlayer::sendInput(const input::ControllerState& p, int index) {

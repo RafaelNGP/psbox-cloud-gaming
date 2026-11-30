@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
+#include <climits>
 #include <cstdint>
 #include "app/settings.h"
 #include "app/settings_manager.h"
@@ -208,12 +209,14 @@ bool Settings::load(const std::string& path) {
     sessionPrefs.general = readChoices((*j)["sessionDisplay"], sessionPrefs.general, 0);
     for (const auto& [key, val] : (*j)["gameSessionOptions"].members())
         sessionPrefs.games[key] = readChoices(val, inheritedSession, -1);
-    sessionClock.id = (*j)["clockSessionId"].str();
-    sessionClock.title = (*j)["clockTitle"].str();
-    sessionClock.account = (*j)["clockAccount"].str();
-    sessionClock.startUtc = (*j)["clockStartUtc"].asInt();
-    sessionClock.limit = static_cast<int>((*j)["clockLimit"].asInt());
-    sessionClock.skipReconnect = (*j)["skipSessionReconnect"].asBool(false);
+    sessionClock = {};
+    auto clockKey = (*j)["clockSessionKey"].str();
+    if (clockKey.size() == 64 && clockKey.find_first_not_of("0123456789abcdef") == std::string::npos) {
+        sessionClock.key = std::move(clockKey);
+        sessionClock.startUtc = (*j)["clockStartUtc"].asInt();
+        sessionClock.limit = static_cast<int>(std::clamp<int64_t>((*j)["clockLimit"].asInt(), 0, INT_MAX));
+        sessionClock.skipReconnect = (*j)["skipSessionReconnect"].asBool(false);
+    }
     previewFeatures = (*j)["previewFeatures"].asBool(previewFeatures);
     syncTrophies = (*j)["syncTrophies"].asBool(syncTrophies);
     usbControllers = (*j)["usbControllers"].asBool((*j)["usb_controllers"].asBool((*j)["enable_onefamily"].asBool(usbControllers)));
@@ -469,12 +472,12 @@ bool Settings::save(const std::string& path) const {
     for (const auto& [key, values] : sessionPrefs.games)
         if (values != inheritedSession) gameChoices.set(key, writeChoices(values));
     v.set("gameSessionOptions", gameChoices);
-    v.set("clockSessionId", sessionClock.id);
-    v.set("clockTitle", sessionClock.title);
-    v.set("clockAccount", sessionClock.account);
-    v.set("clockStartUtc", sessionClock.startUtc);
-    v.set("clockLimit", sessionClock.limit);
-    v.set("skipSessionReconnect", sessionClock.skipReconnect);
+    if (!sessionClock.key.empty()) {
+        v.set("clockSessionKey", sessionClock.key);
+        v.set("clockStartUtc", sessionClock.startUtc);
+        v.set("clockLimit", sessionClock.limit);
+        v.set("skipSessionReconnect", sessionClock.skipReconnect);
+    }
     v.set("previewFeatures", previewFeatures);
     v.set("syncTrophies", syncTrophies);
     v.set("usbControllers", usbControllers);
