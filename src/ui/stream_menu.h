@@ -73,8 +73,8 @@ enum class MenuTab {
     General = 0,
     Controls,
     Guitar,  // opened by a USB guitar: what it needs, in one tab (it has no L1 / R1 to switch)
-    Reconnect,
-    Timer,
+    Session,
+    SessionAppearance,
     TabCount
 };
 
@@ -292,7 +292,6 @@ public:
     enum Item {
         // Tab General
         XboxButton = 0,
-        SessionItem,
         TouchOverlayItem,
         TouchOpacityItem,
         TouchInvertSticksItem,
@@ -308,6 +307,7 @@ public:
         FpsLimiterItem,
         BitrateLimiterItem,
         VrrItem,
+        SessionItem,
         ReloadStreamItem,
 
         // Tab Controls
@@ -356,14 +356,18 @@ private:
     struct TabEntry { MenuTab tab; Str label; };
     std::vector<TabEntry> visibleTabs() const;
     mutable std::array<Rect,static_cast<size_t>(MenuTab::TabCount)> tabRects_{};
-    bool onSessionTab() const { return activeTab_ == MenuTab::Reconnect || activeTab_ == MenuTab::Timer; }
-    int sessionRows() const { return activeTab_ == MenuTab::Reconnect ? 2 : app::SessionChoiceCount - 1; }
+    bool onSessionTab() const { return activeTab_ == MenuTab::Session || activeTab_ == MenuTab::SessionAppearance; }
+    bool onAppearance() const { return activeTab_ == MenuTab::SessionAppearance; }
+    static constexpr int kSkipReconnectRow = app::SessionChoiceCount;
+    static constexpr int kAppearanceRow = kSkipReconnectRow + 1;
+    int sessionRows() const { return onAppearance() ? app::SessionChoiceCount - app::ClockSize : 4; }
     int sessionOption(int row) const {
-        if (activeTab_ == MenuTab::Reconnect) return row == 0 ? app::Reconnect : app::SessionChoiceCount;
-        return app::ShowClock + row;
+        constexpr int options[]{app::Reconnect, kSkipReconnectRow, app::ShowClock, kAppearanceRow};
+        return onAppearance() ? app::ClockSize + row : options[row];
     }
     static constexpr int kSessionPanelW = 810;
-    int sessionTop() const { return activeTab_ == MenuTab::Reconnect ? 128 : 190; }
+    int sessionPanelHeight() const { return onAppearance() ? 866 : 384; }
+    int sessionTop() const { return onAppearance() ? 104 : 190; }
     int sessionRow_ = 0;
     Canvas renderSessionPanel(const StreamInfo& info) const;
     bool open_ = false, stats_ = false;

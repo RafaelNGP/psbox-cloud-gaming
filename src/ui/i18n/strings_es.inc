@@ -597,9 +597,6 @@ constexpr Column kSpanish = {
     "Reconexión automática", // AutoReconnect
     "Al terminar la sesión, vuelve a poner el mismo juego en la cola.", // SettingDescAutoReconnect
     "Sesión y contador", // SessionPanel
-    "Ajustes adicionales", // MySettings
-    "Reconexión aut.", // ReconnectTab
-    "Contador", // TimerTab
     "Mostrar contador", // ShowSessionClock
     "Tamaño del contador", // ClockTextSize
     "Posición del contador", // ClockPlacement
@@ -651,4 +648,5 @@ constexpr Column kSpanish = {
     "Océano", // SkinOcean
     "Órbita", // SkinOrbit
     "Sakura", // SkinSakura
+    "Apariencia", // SessionAppearance
 };

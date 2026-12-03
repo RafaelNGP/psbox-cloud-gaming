@@ -203,7 +203,7 @@ struct SettingsRowPos {
 };
 // Settings' rows on screen with `caps`, in order: those it rules out are
 // hidden (their setting stays as it is in settings.json).
-std::vector<SettingsRowPos> visibleSettingsRows(const UiCaps& caps, bool personal = false);
+std::vector<SettingsRowPos> visibleSettingsRows(const UiCaps& caps);
 // Where row `row` (its id) is among them: the presses of down from the top
 // that reach it; -1 when it is hidden with `caps`.
 int settingsRowPosition(const UiCaps& caps, int row);
@@ -221,7 +221,7 @@ constexpr int kSettingRows = 29;  // language, resolution, region, dead zone, tr
                                   // touchpad shortcuts, restore defaults, sync trophies, remove trophies, fps limit,
                                   // store country, interface & text scale
 
-constexpr int kMySettings = kSettingRows + app::SessionChoiceCount;
+constexpr int kAutoReconnectSetting = kSettingRows;
 struct SignInStage {
     std::string name;
     bool ok = false;
@@ -823,9 +823,6 @@ private:
     uint64_t pickerLastMs_ = 0;
     std::vector<uint32_t> wheel_;  // the wheel's pixels at wheelValue_
     float wheelValue_ = -1;
-    bool personalSettings_ = false;
-    float parentScroll_ = 0;
-    void showPersonalSettings(bool open);
     int settingsRow_ = 0;
     float settingsScrollY_ = 0.0f;
     bool dropdownOpen_ = false;  // the list of the focused settings row

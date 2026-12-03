@@ -597,9 +597,6 @@ constexpr Column kFrench = {
     "Reconnexion automatique", // AutoReconnect
     "À la fin de la session, rejoint la file pour le même jeu.", // SettingDescAutoReconnect
     "Session et compteur", // SessionPanel
-    "Paramètres supplémentaires", // MySettings
-    "Reconnexion auto.", // ReconnectTab
-    "Compteur", // TimerTab
     "Afficher le compteur", // ShowSessionClock
     "Taille du compteur", // ClockTextSize
     "Position du compteur", // ClockPlacement
@@ -651,4 +648,5 @@ constexpr Column kFrench = {
     "Océan", // SkinOcean
     "Orbite", // SkinOrbit
     "Sakura", // SkinSakura
+    "Apparence", // SessionAppearance
 };

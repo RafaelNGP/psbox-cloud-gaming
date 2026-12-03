@@ -597,9 +597,6 @@ constexpr Column kEnglish = {
     "Automatic reconnection", // AutoReconnect
     "When a session ends, queue for the same game again.", // SettingDescAutoReconnect
     "Session and timer", // SessionPanel
-    "Additional settings", // MySettings
-    "Auto reconnect", // ReconnectTab
-    "Timer", // TimerTab
     "Show timer", // ShowSessionClock
     "Timer size", // ClockTextSize
     "Timer position", // ClockPlacement
@@ -651,4 +648,5 @@ constexpr Column kEnglish = {
     "Ocean", // SkinOcean
     "Orbit", // SkinOrbit
     "Sakura", // SkinSakura
+    "Appearance", // SessionAppearance
 };

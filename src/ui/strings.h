@@ -606,9 +606,6 @@ enum class Str {
     AutoReconnect,
     SettingDescAutoReconnect,
     SessionPanel,
-    MySettings,
-    ReconnectTab,
-    TimerTab,
     ShowSessionClock,
     ClockTextSize,
     ClockPlacement,
@@ -660,6 +657,7 @@ enum class Str {
     SkinOcean,
     SkinOrbit,
     SkinSakura,
+    SessionAppearance,
     Count
 };
 

@@ -287,6 +287,7 @@ static void testStreamMenu() {
     press([](xc::ui::NavInput& n) { n.down = true; }); // VrrItem
     CHECK(press([](xc::ui::NavInput& n) { n.right = true; }) == MenuAction::VrrToggle);
     CHECK(menu.highRefresh());
+    press([](xc::ui::NavInput& n) { n.down = true; });  // Automatic reconnection
     press([](xc::ui::NavInput& n) { n.down = true; });  // Reload Stream
     CHECK(press([](xc::ui::NavInput& n) { n.accept = true; }) == MenuAction::ReloadStream);
     CHECK(!menu.isOpen());
@@ -395,7 +396,8 @@ static void testSmartGlassInGameMenuInvariants() {
 
     menu.handle(navUp); // Up from XboxButton wraps to Leave
     menu.handle(navUp); // Up from Leave moves to ReloadStreamItem
-    menu.handle(navUp); // Up from ReloadStreamItem moves to VrrItem (no SmartGlassItem)
+    menu.handle(navUp); // Up from ReloadStreamItem moves to the session item
+    menu.handle(navUp); // Up from the session item moves to VrrItem
     CHECK(menu.handle(navRight) == MenuAction::VrrToggle);
 
     // Customization collapse invariants: stats customization collapses width to 620
@@ -714,21 +716,21 @@ static void testVisibleSettingsRows() {
     };
     const ui::UiCaps ps5;
     auto all = ui::visibleSettingsRows(ps5);
-    CHECK((ids(all) == std::vector<int>{0, 28, 2, 8, 27, 17, 18, 24, 25, 1, 20, 9, 26, 10, 14, 12, 3, 15, 4, 21, 5, 6, 16, 22, 19, 7, 23, ui::kMySettings}));
-    CHECK((groups(all) == std::vector<bool>{false, false, false, false, false, false, false, false, false, true, false, false, false, false, true, false, false, false, false, false, false, false, false, false, true, false, true, true}));
+    CHECK((ids(all) == std::vector<int>{0, 28, 2, 8, 27, 17, 18, 24, 25, ui::kAutoReconnectSetting, 1, 20, 9, 26, 10, 14, 12, 3, 15, 4, 21, 5, 6, 16, 22, 19, 7, 23}));
+    CHECK((groups(all) == std::vector<bool>{false, false, false, false, false, false, false, false, false, false, true, false, false, false, false, true, false, false, false, false, false, false, false, false, false, true, false, true}));
     ui::UiCaps pc;
     pc.lightBar = pc.triggerRumble = pc.adaptiveTriggers = pc.gyro = pc.touchpad = false;
     pc.upscalers = pc.sharpen = pc.deband = pc.highRefresh = pc.console = pc.selfUpdate = pc.trophies = false;
     pc.openUrl = true;
     auto desk = ui::visibleSettingsRows(pc);
-    CHECK((ids(desk) == std::vector<int>{0, 28, 2, 8, 27, 17, 18, 1, 20, 26, 10, 14, 12, 3, 5, 16, 22, 19, 7, 23, ui::kMySettings}));
-    CHECK((groups(desk) == std::vector<bool>{false, false, false, false, false, false, false, true, false, false, false, true, false, false, false, false, false, true, false, true, true}));
+    CHECK((ids(desk) == std::vector<int>{0, 28, 2, 8, 27, 17, 18, ui::kAutoReconnectSetting, 1, 20, 26, 10, 14, 12, 3, 5, 16, 22, 19, 7, 23}));
+    CHECK((groups(desk) == std::vector<bool>{false, false, false, false, false, false, false, false, true, false, false, false, true, false, false, false, false, false, true, false, true}));
     // The desktop app's window: Display mode after the resolution, in the stream's group.
     ui::UiCaps win = pc;
     win.desktopWindow = true;
     auto w = ui::visibleSettingsRows(win);
-    CHECK((ids(w) == std::vector<int>{0, 28, 2, 8, 27, 17, 18, 1, 20, 13, 26, 10, 14, 12, 3, 5, 16, 22, 19, 7, 23, ui::kMySettings}));
-    CHECK((groups(w) == std::vector<bool>{false, false, false, false, false, false, false, true, false, false, false, false, true, false, false, false, false, false, true, false, true, true}));
+    CHECK((ids(w) == std::vector<int>{0, 28, 2, 8, 27, 17, 18, ui::kAutoReconnectSetting, 1, 20, 13, 26, 10, 14, 12, 3, 5, 16, 22, 19, 7, 23}));
+    CHECK((groups(w) == std::vector<bool>{false, false, false, false, false, false, false, false, true, false, false, false, false, true, false, false, false, false, false, true, false, true}));
     auto deskIds = ids(desk);
     CHECK(std::find(deskIds.begin(), deskIds.end(), 24) == deskIds.end());
     CHECK(std::find(deskIds.begin(), deskIds.end(), 25) == deskIds.end());
@@ -772,29 +774,29 @@ static void testVisibleSettingsRows() {
     CHECK(std::find(ps4Game.begin(), ps4Game.end(), 8) == ps4Game.end());
     CHECK(std::find(ps4Game.begin(), ps4Game.end(), 13) != ps4Game.end());
     // A game's settings.
-    CHECK((ids(ui::visibleGameSettingsRows(ps5, true, false)) == std::vector<int>{0, 19, 4, 8, 15, 14, 18, 1, 2, 3, 5, 6, 16, 7, 12, 11, 9, 10}));
-    CHECK((ids(ui::visibleGameSettingsRows(ps5, true, true)) == std::vector<int>{0, 19, 4, 8, 15, 14, 18, 1, 2, 3, 5, 6, 16, 7, 12, 11, 13, 9, 10}));
+    CHECK((ids(ui::visibleGameSettingsRows(ps5, true, false)) == std::vector<int>{0, 4, 8, 15, 14, 18, 1, 2, 3, 5, 6, 16, 7, 12, 11, 9, 10}));
+    CHECK((ids(ui::visibleGameSettingsRows(ps5, true, true)) == std::vector<int>{0, 4, 8, 15, 14, 18, 1, 2, 3, 5, 6, 16, 7, 12, 11, 13, 9, 10}));
     CHECK((groups(ui::visibleGameSettingsRows(ps5, true, true)) ==
-           std::vector<bool>{false, false, true, false, false, false, false, true, false, false, true, false, false, false, false, false, false, false, true}));
-    CHECK((ids(ui::visibleGameSettingsRows(ps5, false)) == std::vector<int>{0, 19, 4, 8, 15, 14, 18, 1, 2, 3, 5, 6, 16, 7, 12, 11, 9}));
+           std::vector<bool>{false, true, false, false, false, false, true, false, false, true, false, false, false, false, false, false, false, true}));
+    CHECK((ids(ui::visibleGameSettingsRows(ps5, false)) == std::vector<int>{0, 4, 8, 15, 14, 18, 1, 2, 3, 5, 6, 16, 7, 12, 11, 9}));
     ui::UiCaps noTouch = ps5;
     noTouch.touchpad = false;
-    CHECK((ids(ui::visibleGameSettingsRows(noTouch, true, true)) == std::vector<int>{0, 19, 4, 8, 15, 14, 18, 1, 2, 3, 5, 6, 16, 7, 12, 11, 9, 10}));
+    CHECK((ids(ui::visibleGameSettingsRows(noTouch, true, true)) == std::vector<int>{0, 4, 8, 15, 14, 18, 1, 2, 3, 5, 6, 16, 7, 12, 11, 9, 10}));
     auto game = ui::visibleGameSettingsRows(pc, false);
-    CHECK((ids(game) == std::vector<int>{0, 19, 4, 15, 14, 18, 5, 7, 11, 9}));
-    CHECK((groups(game) == std::vector<bool>{false, false, true, false, false, false, true, false, false, false}));
+    CHECK((ids(game) == std::vector<int>{0, 4, 15, 14, 18, 5, 7, 11, 9}));
+    CHECK((groups(game) == std::vector<bool>{false, true, false, false, false, true, false, false, false}));
     // How far down the autoplay tests walk to each row (autoplay.cpp's downsTo).
     CHECK(ui::settingsRowPosition(ps5, 28) == 1);
     CHECK(ui::settingsRowPosition(ps5, 24) == 7);
     CHECK(ui::settingsRowPosition(ps5, 25) == 8);
-    CHECK(ui::settingsRowPosition(ps5, 27) == 4 && ui::settingsRowPosition(ps5, 1) == 9 && ui::settingsRowPosition(ps5, 3) == 16);
-    CHECK(ui::settingsRowPosition(ps5, 16) == 22);
-    CHECK(ui::settingsRowPosition(ps5, 5) == 20 && ui::settingsRowPosition(ps5, 6) == 21);
-    CHECK(ui::settingsRowPosition(ps5, 12) == 15 && ui::settingsRowPosition(ps5, 14) == 14);
-    CHECK(ui::settingsRowPosition(ps5, 22) == 23);
-    CHECK(ui::settingsRowPosition(ps5, 7) == 25 && ui::settingsRowPosition(ps5, 19) == 24 && ui::settingsRowPosition(ps5, 2) == 2);
-    CHECK(ui::settingsRowPosition(ps5, 21) == 19);
-    CHECK(ui::settingsRowPosition(pc, 5) == 14 && ui::settingsRowPosition(pc, 6) == -1 && ui::settingsRowPosition(pc, 4) == -1);
+    CHECK(ui::settingsRowPosition(ps5, 27) == 4 && ui::settingsRowPosition(ps5, 1) == 10 && ui::settingsRowPosition(ps5, 3) == 17);
+    CHECK(ui::settingsRowPosition(ps5, 16) == 23);
+    CHECK(ui::settingsRowPosition(ps5, 5) == 21 && ui::settingsRowPosition(ps5, 6) == 22);
+    CHECK(ui::settingsRowPosition(ps5, 12) == 16 && ui::settingsRowPosition(ps5, 14) == 15);
+    CHECK(ui::settingsRowPosition(ps5, 22) == 24);
+    CHECK(ui::settingsRowPosition(ps5, 7) == 26 && ui::settingsRowPosition(ps5, 19) == 25 && ui::settingsRowPosition(ps5, 2) == 2);
+    CHECK(ui::settingsRowPosition(ps5, 21) == 20);
+    CHECK(ui::settingsRowPosition(pc, 5) == 15 && ui::settingsRowPosition(pc, 6) == -1 && ui::settingsRowPosition(pc, 4) == -1);
 }
 
 // The controller's glyphs by pad kind (ui/pad_glyphs.h).

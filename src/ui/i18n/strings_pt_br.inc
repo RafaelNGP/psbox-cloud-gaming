@@ -594,12 +594,9 @@ constexpr Column kPortugueseBR = {
     "Grande (115%)",                                                                  // UiScaleLarge
     "Muito Grande (130%)",                                                            // UiScaleExtraLarge
     "Aumenta textos, menus e espaçamento das listas para facilitar a leitura em TVs, portáteis e celulares.", // SettingDescUiScale
-    "Reconexão automática", // AutoReconnect
+    "Reconexão Automática", // AutoReconnect
     "Entra na fila do mesmo jogo quando a sessão termina.", // SettingDescAutoReconnect
     "Sessão e contador", // SessionPanel
-    "Ajustes adicionais", // MySettings
-    "Reconexão aut.", // ReconnectTab
-    "Contador", // TimerTab
     "Mostrar contador", // ShowSessionClock
     "Tamanho do contador", // ClockTextSize
     "Posição do contador", // ClockPlacement
@@ -651,4 +648,5 @@ constexpr Column kPortugueseBR = {
     "Oceano", // SkinOcean
     "Órbita", // SkinOrbit
     "Sakura", // SkinSakura
+    "Aparência", // SessionAppearance
 };

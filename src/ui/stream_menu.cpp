@@ -87,8 +87,8 @@ int effectiveMaxVisible(const Fonts& fonts) {
     return std::max(6, availH / rowH);
 }
 
-int computeStartIndex(int totalShown, int selIdx, float scrollPixelOffset, const Fonts& fonts, int reserved = 0) {
-    const int maxVis = effectiveMaxVisible(fonts) - reserved;
+int computeStartIndex(int totalShown, int selIdx, float scrollPixelOffset, const Fonts& fonts) {
+    const int maxVis = effectiveMaxVisible(fonts);
     const int rowH = effectiveRowHeight(fonts);
     if (totalShown <= maxVis) return 0;
     const int maxStart = totalShown - maxVis;
@@ -118,7 +118,7 @@ bool StreamMenu::itemInTab(int item, MenuTab tab) const {
                item == Stats || item == Upscaler || item == Sharpness || item == Deband ||
                item == Resolution || item == VideoDecoderItem || item == FpsLimiterItem ||
                item == BitrateLimiterItem || item == VrrItem ||
-               item == ReloadStreamItem || item == Leave;
+               item == SessionItem || item == ReloadStreamItem || item == Leave;
     }
     // Controls
     return item == PlayerItem || item == ConfirmItem || item == Triggers ||
@@ -253,13 +253,25 @@ MenuAction StreamMenu::handle(const NavInput& navIn) {
     NavInput in = navIn;
     if (!open_) return MenuAction::None;
     if (onSessionTab()) {
-        if (in.l1 || in.r1) { stepTab(in.l1 ? -1 : 1); return MenuAction::None; }
-        if (in.back || in.options) { setTab(MenuTab::General); if (kPolicy.unifiedMenu) selected_ = SessionItem; return MenuAction::None; }
+        if (in.back || in.options) {
+            if (onAppearance()) {
+                setTab(MenuTab::Session);
+                sessionRow_ = 3;
+            } else {
+                setTab(MenuTab::General);
+                selected_ = SessionItem;
+            }
+            return MenuAction::None;
+        }
         const int rows = sessionRows();
         if (in.up || in.down) sessionRow_ = (sessionRow_ + (in.up ? -1 : 1) + rows) % rows;
         if (in.left || in.right || in.accept) {
             const int option = sessionOption(sessionRow_);
-            if (option == app::SessionChoiceCount) {
+            if (option == kAppearanceRow) {
+                if (in.accept) setTab(MenuTab::SessionAppearance);
+                return MenuAction::None;
+            }
+            if (option == kSkipReconnectRow) {
                 skipOnce = !skipOnce;
                 return MenuAction::SkipOnce;
             }
@@ -624,7 +636,7 @@ MenuAction StreamMenu::handle(const NavInput& navIn) {
         touchpadCustomIndex_ = 0;
         return MenuAction::TouchpadShortcuts;
     }
-    if (selected_ == SessionItem && in.accept) { setTab(MenuTab::Timer); return MenuAction::None; }
+    if (selected_ == SessionItem && in.accept) { setTab(MenuTab::Session); return MenuAction::None; }
     if (selected_ == Stats && (in.left || in.right)) {
         stats_ = !stats_;
         return MenuAction::Stats;
@@ -782,7 +794,6 @@ const char* StreamMenu::itemDescription(int item) const {
         case TouchLayoutStudioItem: return tr(Str::SettingDescTouchLayoutStudio);
         case VibrationItem: return tr(Str::SettingDescVibration);
         case MicMuteItem: return tr(Str::MenuDescMicrophone);
-        case SessionItem: return tr(Str::ClockHelp);
         case Stats: return tr(Str::MenuDescStats);
         case Upscaler: return tr(Str::MenuDescUpscaler);
         case Sharpness: return tr(Str::MenuDescSharpness);
@@ -862,15 +873,7 @@ Canvas StreamMenu::renderTimer(const app::SessionChoices& style, int64_t seconds
 }
 
 std::vector<StreamMenu::TabEntry> StreamMenu::visibleTabs() const {
-    if (kPolicy.unifiedMenu)
-        return {{MenuTab::General, Str::MenuTabGeneral}, {MenuTab::Reconnect, Str::ReconnectTab},
-                {MenuTab::Timer, Str::TimerTab}};
-    std::vector<TabEntry> tabs{{MenuTab::General, Str::MenuTabGeneral}, {MenuTab::Controls, Str::Controllers}};
-    if (!homeConsole_) {
-        tabs.push_back({MenuTab::Reconnect, Str::ReconnectTab});
-        tabs.push_back({MenuTab::Timer, Str::TimerTab});
-    }
-    return tabs;
+    return {{MenuTab::General, Str::MenuTabGeneral}, {MenuTab::Controls, Str::Controllers}};
 }
 
 void StreamMenu::stepTab(int direction) {
@@ -882,7 +885,7 @@ void StreamMenu::stepTab(int direction) {
 
 void StreamMenu::drawTabs(Canvas& c) const {
     constexpr int kPad = 40;
-    if (kPolicy.showTabBar || onSessionTab()) {
+    if (kPolicy.showTabBar) {
         int tabY = 66, tabH = 34;
         if (activeTab_ == MenuTab::Guitar) {
             const char* tabGuitar = tr(Str::MenuTabGuitar);
@@ -942,44 +945,49 @@ void StreamMenu::drawTabs(Canvas& c) const {
 
 Canvas StreamMenu::renderSessionPanel(const StreamInfo& info) const {
     const int panelW = kSessionPanelW;
-    Canvas c(panelW,kMenuH);
-    c.fillRect({0,0,panelW,kMenuH}, kPanel);
+    Canvas c(panelW, sessionPanelHeight());
+    c.fillRect({0, 0, panelW, c.height()}, kPanel);
     c.fillRect({0,0,panelW,6}, kGreen);
-    fonts_.bold.draw(c,tr(Str::MenuTitle),40,30,28,kWhite);
-    drawTabs(c);
-    if (activeTab_ == MenuTab::Timer) {
+    const Rect back{28, 22, 120, 42};
+    c.fillRect(back, rgba(255, 255, 255, 24), 6);
+    fonts_.semibold.drawTruncated(c, tr(Str::Back), back.x + 14, back.y + 9, 19, back.w - 28, kWhite);
+    fonts_.bold.draw(c, tr(onAppearance() ? Str::SessionAppearance : Str::AutoReconnect), 170, 28, 28, kWhite);
+    if (!onAppearance()) {
         fonts_.bold.draw(c,std::string(tr(Str::SessionPlayed))+"   "+clockText(info.sessionElapsed),32,110,23,kWhite);
         fonts_.bold.draw(c,std::string(tr(Str::SessionLeft))+"   "+clockText(info.sessionLeft),32,150,23,kWhite);
     }
     auto style = sessionGeneral;
+    for (size_t i = 0; i < style.size(); ++i)
+        if (sessionOverrides[i] >= 0) style[i] = sessionOverrides[i];
     for (int row=0; row<sessionRows(); ++row) {
         const int i = sessionOption(row);
-        const bool once = i == app::SessionChoiceCount;
+        const bool once = i == kSkipReconnectRow;
+        const bool appearance = i == kAppearanceRow;
         const int y = sessionTop() + 43*row;
-        if (!once && sessionOverrides[i] >= 0) style[i] = sessionOverrides[i];
-        auto value = once ? std::string(tr(skipOnce ? Str::Activated : Str::Deactivated))
-                                : sessionChoiceLabel(i,sessionOverrides[i]);
-        if (i == app::ClockSkin && sessionOverrides[i] < 0)
-            value += " (" + sessionChoiceLabel(i, sessionGeneral[i]) + ")";
+        auto value = appearance ? std::string("›")
+            : once ? std::string(tr(skipOnce ? Str::Activated : Str::Deactivated))
+            : i != app::Reconnect && sessionOverrides[i] < 0 ? std::string(tr(Str::ProfileDefault))
+            : sessionChoiceLabel(i, sessionOverrides[i]);
+        if ((i == app::Reconnect || i == app::ShowClock || i == app::ClockSkin) && sessionOverrides[i] < 0)
+            value += " (" + sessionChoiceLabel(i, style[i]) + ")";
         const bool selected = sessionRow_ == row;
         c.fillRect({20,y,panelW-40,41},selected ? kWhite : rgba(39,40,42),6);
         const int textY = fonts_.semibold.centeredY(y,44,19);
-        fonts_.semibold.drawTruncated(c,tr(once ? Str::SkipRestart : sessionLabels[i]),36,textY,19,
+        fonts_.semibold.drawTruncated(c,tr(appearance ? Str::SessionAppearance : once ? Str::SkipRestart : sessionLabels[i]),36,textY,19,
                                       panelW/2+30,selected?kDark:kWhite);
-        fonts_.regular.drawTruncated(c,value,panelW/2+84,textY,19,panelW/2-115,selected?kDark:kDim);
+        const int valueX = appearance ? panelW - 52 : panelW / 2 + 84;
+        fonts_.regular.drawTruncated(c, value, valueX, textY, 19, panelW - valueX - 30, selected ? kDark : kDim);
     }
-    if (activeTab_ == MenuTab::Reconnect) return c;
-    fonts_.regular.draw(c,tr(Str::SessionPreview),32,678,21,kDim);
-    Rect screen{32,720,544,306};
+    if (!onAppearance()) return c;
+    fonts_.regular.draw(c,tr(Str::SessionPreview),32,490,21,kDim);
+    Rect screen{32,528,544,306};
     c.fillRect(screen,rgba(50,59,68),6);
-    if (style[app::ShowClock]) {
-        auto preview = renderTimer(style,299);
-        const int w=preview.width(), h=preview.height(), pos=style[app::ClockPosition];
-        const int x = pos%3 == 0 ? 10 : pos%3 == 1 ? (screen.w-w)/2 : screen.w-w-10;
-        const int y = pos<3 ? 10 : screen.h-h-10;
-        Image img{w,h,false,std::vector<uint32_t>(preview.data(),preview.data()+w*h)};
-        c.drawImage(img,screen.x+x,screen.y+y,(style[app::ClockOpacity]+1)*255/4);
-    }
+    auto preview = renderTimer(style, 299);
+    const int w = preview.width(), h = preview.height(), pos = style[app::ClockPosition];
+    const int x = pos % 3 == 0 ? 10 : pos % 3 == 1 ? (screen.w - w) / 2 : screen.w - w - 10;
+    const int y = pos < 3 ? 10 : screen.h - h - 10;
+    Image img{w, h, false, std::vector<uint32_t>(preview.data(), preview.data() + w * h)};
+    c.drawImage(img, screen.x + x, screen.y + y, (style[app::ClockOpacity] + 1) * 255 / 4);
     return c;
 }
 
@@ -1151,14 +1159,12 @@ Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
     const int kRowH = effectiveRowHeight(fonts_);
     const int kTop = kPolicy.listTop;
     const int kPx = kPolicy.fontPx;
-    const bool showClockSummary = !kPolicy.unifiedMenu && !homeConsole_ && activeTab_ == MenuTab::General;
-    const int kMaxVisible = effectiveMaxVisible(fonts_) - int(showClockSummary);
+    const int kMaxVisible = effectiveMaxVisible(fonts_);
     int shownList[ItemCount];
     int selIdx = 0;
     int totalShown = collectShownItems(shownList, selIdx);
-    int startIdx = computeStartIndex(totalShown, selIdx, scrollPixelOffset_, fonts_, int(showClockSummary));
+    int startIdx = computeStartIndex(totalShown, selIdx, scrollPixelOffset_, fonts_);
     int visibleCount = std::min(totalShown, kMaxVisible);
-    int summaryOffset = 0;
 
     for (int v = 0; v < visibleCount && activeTab_ != MenuTab::Guitar; ++v) {  // the guitar's: drawGuitarTab
         int i = shownList[startIdx + v];
@@ -1166,25 +1172,16 @@ Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
         constexpr int kLeaveMarginBottom = 18;
         const int kLeaveTargetY = kStatsSepY - kLeaveMarginBottom - (kRowH - 4); // 704 - 18 - 34 = 652
         int rowY = (kPolicy.pinLeaveRowToBottom && activeTab_ != MenuTab::Controls && i == Leave)
-            ? std::max(kTop + v * kRowH + summaryOffset + 16, kLeaveTargetY)
-            : (kTop + v * kRowH + summaryOffset);
+            ? std::max(kTop + v * kRowH + 16, kLeaveTargetY)
+            : (kTop + v * kRowH);
         Rect row{kPad - 16, rowY, kMenuW - 2 * (kPad - 16), kRowH - 4};
-        if (showClockSummary && i == ReloadStreamItem) {
-            const int split = row.w / 2;
-            const int y = fonts_.bold.centeredY(rowY+kRowH, kRowH, 16);
-            fonts_.bold.drawTruncated(c, std::string(tr(Str::SessionPlayed))+"  "+clockText(info.sessionElapsed),
-                                      row.x+16,y,16,split-20,kWhite);
-            fonts_.bold.drawTruncated(c, std::string(tr(Str::SessionLeft))+"  "+clockText(info.sessionLeft),
-                                      row.x+split,y,16,split-16,kWhite);
-            summaryOffset = kRowH;
-        }
         bool sel = i == selected_;
         if (sel) c.fillRect(row, kWhite, 8);
         Color fg = sel ? kDark : kWhite;
         int ty = fonts_.semibold.centeredY(row.y, row.h, kPx);
 
         const char* label = i == XboxButton            ? tr(Str::MenuXboxButton)
-                            : i == SessionItem           ? tr(Str::TimerTab)
+                            : i == SessionItem           ? tr(Str::AutoReconnect)
                             : i == TouchOverlayItem      ? tr(Str::TouchOverlay)
                             : i == TouchOpacityItem      ? tr(Str::TouchOpacity)
                             : i == TouchInvertSticksItem ? tr(Str::TouchInvertSticks)
@@ -1729,7 +1726,7 @@ bool StreamMenu::onTouch(const app::shell::TouchEvent& ev, NavInput& outNav) {
 
         // Tap detected!
         // Tapping outside closes the menu
-        if (mx < 0 || mx > (onSessionTab() ? kSessionPanelW : kMenuW) || my < 0 || my > kMenuH) {
+        if (mx < 0 || mx > (onSessionTab() ? kSessionPanelW : kMenuW) || my < 0 || my > (onSessionTab() ? sessionPanelHeight() : kMenuH)) {
             outNav.back = true;
             return true;
         }
@@ -1756,7 +1753,7 @@ bool StreamMenu::onTouch(const app::shell::TouchEvent& ev, NavInput& outNav) {
             return false;
         }
 
-        if ((kPolicy.showTabBar || onSessionTab()) && activeTab_ != MenuTab::Guitar) {
+        if (kPolicy.showTabBar && !onSessionTab() && activeTab_ != MenuTab::Guitar) {
             for (auto entry : visibleTabs()) {
                 const Rect& r = tabRects_[static_cast<size_t>(entry.tab)];
                 if (mx >= r.x && mx < r.x+r.w && my >= r.y && my < r.y+r.h) {
@@ -1766,6 +1763,10 @@ bool StreamMenu::onTouch(const app::shell::TouchEvent& ev, NavInput& outNav) {
             }
         }
         if (onSessionTab()) {
+            if (mx >= 28 && mx < 148 && my >= 22 && my < 64) {
+                outNav.back = true;
+                return true;
+            }
             if (my >= sessionTop() && my < sessionTop() + 43*sessionRows()) {
                 sessionRow_ = static_cast<int>((my-sessionTop())/43);
                 outNav.accept = true;
@@ -1776,21 +1777,18 @@ bool StreamMenu::onTouch(const app::shell::TouchEvent& ev, NavInput& outNav) {
         // Items List tap
         const int kRowH = effectiveRowHeight(fonts_);
         const int kTop = kPolicy.listTop;
-        const bool showClockSummary = !kPolicy.unifiedMenu && !homeConsole_ && activeTab_ == MenuTab::General;
-        const int kMaxVisible = effectiveMaxVisible(fonts_) - int(showClockSummary);
+        const int kMaxVisible = effectiveMaxVisible(fonts_);
         int shownList[ItemCount];
         int selIdx = 0;
         int totalShown = collectShownItems(shownList, selIdx);
-        int startIdx = computeStartIndex(totalShown, selIdx, scrollPixelOffset_, fonts_, int(showClockSummary));
+        int startIdx = computeStartIndex(totalShown, selIdx, scrollPixelOffset_, fonts_);
         int visibleCount = std::min(totalShown, kMaxVisible);
-        int summaryOffset = 0;
 
         for (int v = 0; v < visibleCount && activeTab_ != MenuTab::Guitar; ++v) {
             int i = shownList[startIdx + v];
-            int rowY = kTop + v * kRowH + summaryOffset;
+            int rowY = kTop + v * kRowH;
             if (kPolicy.pinLeaveRowToBottom && activeTab_ != MenuTab::Controls && i == Leave)
                 rowY = std::max(rowY + 16, 704 - 18 - (kRowH - 4));
-            if (showClockSummary && i == ReloadStreamItem) summaryOffset = kRowH;
             if (my >= rowY && my < rowY + kRowH && mx >= 16 && mx <= kMenuW - 16) {
                 selected_ = i;
                 // Value cycling items advance with right

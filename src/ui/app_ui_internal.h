@@ -67,18 +67,18 @@ constexpr int kResolutionOrder[3] = {1, 0, 2};
 // stream (resolution, a desktop's display mode, 120 Hz, bitrate, region, network test);
 // the controller, keyboard and queue-ready alert; support and updates last. A group starts at each
 // kSettingsGroupStart.
-constexpr int kSettingsCount = 28;
-constexpr int kSettingsOrder[kSettingsCount] = {0, 28, 2, 8, 27, 17, 18, 24, 25, 1, 20, 13, 9, 26, 10, 14, 12, 3, 15, 4, 21, 5, 6, 16, 22, 19, 7, 23};
-constexpr bool kSettingsGroupStart[kSettingsCount] = {false, false, false, false, false, false, false, false, false, true, false, false, false, false, false,
+constexpr int kSettingsCount = 29;
+constexpr int kSettingsOrder[kSettingsCount] = {0, 28, 2, 8, 27, 17, 18, 24, 25, kAutoReconnectSetting, 1, 20, 13, 9, 26, 10, 14, 12, 3, 15, 4, 21, 5, 6, 16, 22, 19, 7, 23};
+constexpr bool kSettingsGroupStart[kSettingsCount] = {false, false, false, false, false, false, false, false, false, false, true, false, false, false, false, false,
                                                       true, false, false, false, false, false, false, false, false, false, true, false, true};
 // The game settings' rows on screen (ids: 0 profile, 1 upscaler, 2
 // sharpness, 3 block smoothing, 4 resolution, 5 dead zone, 6 triggers, 7
 // confirm, 8 120 Hz, 9 keyboard keys, 10 back to the default, 11 controller
 // buttons, 12 gyro aiming, 13 touchpad as mouse, 14 game language, 15 video decoder,
 // 16 audio-to-haptics, 17 touchpad shortcuts, 18 trophy sync).
-constexpr int kGameRowCount = 19;
-constexpr int kGameRowOrder[kGameRowCount] = {0, 19, 4, 8, 15, 14, 18, 1, 2, 3, 5, 6, 16, 7, 12, 11, 13, 9, 10};
-constexpr bool kGameGroupStart[kGameRowCount] = {false, false, true, false, false, false, false, true, false, false, true, false, false, false, false, false, false, false, true};
+constexpr int kGameRowCount = 18;
+constexpr int kGameRowOrder[kGameRowCount] = {0, 4, 8, 15, 14, 18, 1, 2, 3, 5, 6, 16, 7, 12, 11, 13, 9, 10};
+constexpr bool kGameGroupStart[kGameRowCount] = {false, true, false, false, false, false, true, false, false, true, false, false, false, false, false, false, false, true};
 // The keyboard keys' screen: two columns of inputs, then "Reset to default".
 constexpr int kKeysPerColumn = input::kKeyActions / 2;
 // Updates on a desktop: the newest release's page (the app doesn't install it there).
@@ -118,21 +118,21 @@ inline int settingsClipBottom(int scaleChoice = 0) {
     return kH - (scaleChoice >= 2 ? 118 : (scaleChoice == 1 ? 104 : 80));
 }
 
-inline int settingsTotalHeight(const UiCaps& caps, int scaleChoice = 0, bool personal = false) {
+inline int settingsTotalHeight(const UiCaps& caps, int scaleChoice = 0) {
     int totalH = 0;
     const int rowH = settingsRowH(scaleChoice);
     const int gap = settingsGap(scaleChoice);
     const int groupGap = settingsGroupGap(scaleChoice);
-    for (const auto& [i, groupStart] : visibleSettingsRows(caps, personal)) {
+    for (const auto& [i, groupStart] : visibleSettingsRows(caps)) {
         if (groupStart) totalH += groupGap;
         totalH += rowH + gap;
     }
     return totalH;
 }
 
-inline float settingsMaxScroll(const UiCaps& caps, int scaleChoice = 0, bool personal = false) {
+inline float settingsMaxScroll(const UiCaps& caps, int scaleChoice = 0) {
     const float viewportH = static_cast<float>(settingsClipBottom(scaleChoice) - kSettingsListTop);
-    return std::max(0.0f, static_cast<float>(settingsTotalHeight(caps, scaleChoice, personal)) - viewportH);
+    return std::max(0.0f, static_cast<float>(settingsTotalHeight(caps, scaleChoice)) - viewportH);
 }
 
 // The rows of `order` that `shown` keeps. A group starts on screen where the

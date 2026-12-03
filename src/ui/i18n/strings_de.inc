@@ -597,9 +597,6 @@ constexpr Column kGerman = {
     "Automatisch neu verbinden", // AutoReconnect
     "Nach Sitzungsende erneut für dasselbe Spiel anstellen.", // SettingDescAutoReconnect
     "Sitzung und Timer", // SessionPanel
-    "Zusätzliche Einstellungen", // MySettings
-    "Auto-Verbindung", // ReconnectTab
-    "Timer", // TimerTab
     "Timer anzeigen", // ShowSessionClock
     "Timergröße", // ClockTextSize
     "Timerposition", // ClockPlacement
@@ -651,4 +648,5 @@ constexpr Column kGerman = {
     "Ozean", // SkinOcean
     "Umlaufbahn", // SkinOrbit
     "Sakura", // SkinSakura
+    "Darstellung", // SessionAppearance
 };

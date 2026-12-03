@@ -2086,8 +2086,7 @@ void autoplayScreens(const ui::Canvas& canvas, uint64_t now) {
         info.sessionElapsed = 1210;
         info.sessionLeft = 290;
 
-        const auto savePanel = [&](const char* file) {
-            const auto panel = menu.renderMenu(info);
+        const auto savePanel = [&](const char* file, const ui::Canvas& panel) {
             std::string ppm = "P6\n" + std::to_string(panel.width()) + " " + std::to_string(panel.height()) + "\n255\n";
             const auto pixels = static_cast<size_t>(panel.width()) * panel.height();
             ppm.reserve(ppm.size() + pixels * 3);
@@ -2108,21 +2107,18 @@ void autoplayScreens(const ui::Canvas& canvas, uint64_t now) {
             menu.onTouch({Touch::Kind::Up, 0, x, y}, nav);
             return menu.handle(nav);
         };
-        // The cloud timer is the third row in the Android menu.
+        // The session item is the third row in the Android menu.
         tap(ui::StreamMenu::kMenuX + 320, ui::StreamMenu::kMenuY + 220);
 #else
-        ui::NavInput previousTab;
-        previousTab.l1 = true;
-        menu.handle(previousTab);
+        ui::NavInput up;
+        up.up = true;
+        for (int i = 0; i < 3; ++i) menu.handle(up);
+        ui::NavInput enter;
+        enter.accept = true;
+        menu.handle(enter);
 #endif
-        bool ok = menu.tab() == ui::MenuTab::Timer;
-        ok = savePanel("session_timer.ppm") && ok;
-        ui::NavInput previous;
-        previous.l1 = true;
-        menu.handle(previous);
-        ok = menu.tab() == ui::MenuTab::Reconnect && ok;
-        ok = savePanel("session_reconnect.ppm") && ok;
-
+        bool ok = menu.tab() == ui::MenuTab::Session;
+        ok = savePanel("session_reconnect.ppm", menu.renderMenu(info)) && ok;
         ui::NavInput select;
         select.accept = true;
         ui::NavInput down;
@@ -2130,6 +2126,34 @@ void autoplayScreens(const ui::Canvas& canvas, uint64_t now) {
         ok = menu.handle(select) == ui::MenuAction::SessionOptions && ok;
         menu.handle(down);
         ok = menu.handle(select) == ui::MenuAction::SkipOnce && menu.skipOnce && ok;
+        menu.handle(down);
+        ok = menu.handle(select) == ui::MenuAction::SessionOptions && ok;
+        menu.handle(down);
+        menu.handle(select);
+        ok = menu.tab() == ui::MenuTab::SessionAppearance && ok;
+        ok = savePanel("session_appearance.ppm", menu.renderMenu(info)) && ok;
+        ui::NavInput back;
+        back.back = true;
+        menu.handle(back);
+        ok = menu.tab() == ui::MenuTab::Session && ok;
+        menu.handle(back);
+        ok = menu.tab() == ui::MenuTab::General && ok;
+        ui::ImageCache images([] {});
+        ui::AppUi settingsUi(g_ui->fonts(), images);
+        settingsUi.showHome();
+        ui::NavInput options;
+        options.options = true;
+        settingsUi.handle(options);
+        const int position = ui::settingsRowPosition(settingsUi.caps(), ui::kAutoReconnectSetting);
+        for (int i = 0; i < position; ++i) settingsUi.handle(down);
+        ui::Canvas settingsCanvas(display::kWidth, display::kHeight);
+        settingsUi.render(settingsCanvas, now);
+        ok = savePanel("session_global_settings.ppm", settingsCanvas) && ok;
+        ui::NavInput right;
+        right.right = true;
+        const auto changed = settingsUi.handle(right);
+        ok = changed.action == ui::Action::SettingsChanged &&
+             changed.settings.sessionPrefs.general[app::Reconnect] == 1 && ok;
         XC_LOGI("AUTOPLAY END: session menu %s", ok ? "passed" : "FAILED");
     }
     if (g_autoplay.streamMenuTest && uiSaved) {
