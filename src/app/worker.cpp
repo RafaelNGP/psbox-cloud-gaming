@@ -180,6 +180,10 @@ std::string friendlyDeviceList(const std::vector<std::string>& kinds) {
     return out;
 }
 
+const char* dnsLookupMessage() {
+    return ui::tr(platform::isPS4() ? ui::Str::DnsLookupFailedPs4 : ui::Str::DnsBlockedNanoDns);
+}
+
 bool isDnsOrSinkholeError(const std::string& err) {
     return err.find("DNS lookup failed") != std::string::npos ||
            err.find("0x8041013d") != std::string::npos ||
@@ -232,7 +236,7 @@ void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
                    net::lastTlsProblem() == net::TlsProblem::NameMismatch) {
             g_ui->showError(ui::tr(ui::Str::ConnectionIntercepted));
         } else if (isDnsOrSinkholeError(err)) {
-            g_ui->showError(ui::tr(ui::Str::DnsBlockedNanoDns));
+            g_ui->showError(dnsLookupMessage());
         } else if (err.find("2148916227") != std::string::npos ||
                    err.find("suspended or banned") != std::string::npos) {
             g_ui->showError(ui::tr(ui::Str::XboxAccountBanned),
@@ -514,7 +518,7 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
             return;
         }
         if (isDnsOrSinkholeError(err)) {
-            g_ui->showError(ui::tr(ui::Str::DnsBlockedNanoDns));
+            g_ui->showError(dnsLookupMessage());
         } else {
             g_ui->showError(ui::trf(ui::Str::LibraryFailed, err));
         }
@@ -890,7 +894,7 @@ void worker() {
                                net::lastTlsProblem() == net::TlsProblem::NameMismatch) {
                         g_ui->showError(ui::tr(ui::Str::ConnectionIntercepted));
                     } else if (isDnsOrSinkholeError(result)) {
-                        g_ui->showError(ui::tr(ui::Str::DnsBlockedNanoDns));
+                        g_ui->showError(dnsLookupMessage());
                     } else if (result.find("OutOfStreamingTime") != std::string::npos ||
                                result == ui::tr(ui::Str::MonthlyLimitExceeded)) {
                         // The cloud time ran out (Xbox's monthly limits since

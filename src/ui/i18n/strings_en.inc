@@ -651,4 +651,5 @@ constexpr Column kEnglish = {
     "Appearance", // SessionAppearance
     "Secure connections were refused because this device's date and time look wrong (it says %s). Correct them in the system's settings, then try again.", // ClockWrongDevice
     "Check this device’s date and time (%s).", // ClockWrongNoticeDevice
+    "DNS lookup failed for Microsoft servers. On a jailbroken PS4, try 45.56.67.85 or 62.210.38.117 as Primary DNS. Check that it resolves login.microsoftonline.com, then retry.", // DnsLookupFailedPs4
 };

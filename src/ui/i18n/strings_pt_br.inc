@@ -651,4 +651,5 @@ constexpr Column kPortugueseBR = {
     "Aparência", // SessionAppearance
     "As conexões seguras foram recusadas porque a data e a hora deste dispositivo parecem erradas (ele diz %s). Acerte nas configurações do sistema e tente de novo.", // ClockWrongDevice
     "Confira a data e a hora deste dispositivo (%s).", // ClockWrongNoticeDevice
+    "Falha no DNS dos servidores da Microsoft. No PS4 com jailbreak, teste 45.56.67.85 ou 62.210.38.117 como DNS primário. Confira se ele resolve login.microsoftonline.com e tente de novo.", // DnsLookupFailedPs4
 };

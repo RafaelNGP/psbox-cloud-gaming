@@ -651,4 +651,5 @@ constexpr Column kFrench = {
     "Apparence", // SessionAppearance
     "Les connexions sécurisées ont été refusées car la date et l'heure de cet appareil semblent fausses (il indique %s). Corrigez-les dans les paramètres du système, puis réessayez.", // ClockWrongDevice
     "Vérifiez la date et l’heure de cet appareil (%s).", // ClockWrongNoticeDevice
+    "Échec de la résolution DNS des serveurs Microsoft. Sur PS4 jailbreakée, essayez 45.56.67.85 ou 62.210.38.117 comme DNS primaire. Vérifiez qu’il résout login.microsoftonline.com, puis réessayez.", // DnsLookupFailedPs4
 };
