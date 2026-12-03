@@ -228,9 +228,9 @@ constexpr Column kGerman = {
     "Südkorea",
     "Polen",
     "USA",
-    "Sichere Verbindungen wurden abgelehnt, weil Datum und Uhrzeit der PS5 falsch zu sein scheinen (sie zeigt %s). Stelle sie unter Einstellungen > System > Datum und Uhrzeit ein und versuche es erneut.",
+    "Sichere Verbindungen wurden abgelehnt, weil Datum und Uhrzeit dieser Konsole falsch zu sein scheinen (angezeigtes Datum: %s). Korrigiere beides in den Systemeinstellungen und versuche es erneut.",
     "Eine sichere Verbindung wurde abgelehnt: Etwas im Netzwerk (DNS-Server, Proxy oder Filter) antwortet anstelle der Microsoft-Seiten. Versuche es ohne und dann erneut.",
-    "Datum und Uhrzeit der PS5 scheinen falsch zu sein (%s): Einige Inhalte laden nicht. Stelle sie unter Einstellungen > System > Datum und Uhrzeit ein.",
+    "Datum und Uhrzeit dieser Konsole scheinen falsch zu sein (%s): Einige Inhalte laden nicht. Korrigiere beides in den Systemeinstellungen.",
     "Die Anmeldung konnte nicht auf der Konsole gespeichert werden und wird beim nächsten Mal erneut abgefragt. Bitte melde das (Einstellungen > △).",
     "Geschätzte Wartezeit: %s s", // QueueSeconds
     "Geschätzte Wartezeit: %s Min.", // QueueMinutes
@@ -429,8 +429,8 @@ constexpr Column kGerman = {
     "Erfordert Xbox Game Pass Ultimate für Cloud-Streaming", // GamePassRequired
     "In Warteschlange (Wartezeit unbestimmt • wartet seit %s)", // InQueueIndeterminate
     "In Warteschlange (geschätzte Wartezeit: %s • wartet seit %s)", // InQueueEstimated
-    "Um kostenlose Spiele außer Fortnite ohne Game Pass zu streamen, aktivieren Sie 'Preview-Funktionen' in den App-Einstellungen und auf xbox.com/play.", // F2pPreviewRequiredDesc
-    "Dieses Konto muss 'Preview-Funktionen' im Profil auf xbox.com/play aktivieren, um werbefinanziertes Free-to-Play-Streaming freizuschalten.", // F2pPreviewAccountNeededDesc
+    "Xbox hat diesem Konto den Streamingzugriff auf das Spiel verweigert. Falls das Spiel über Preview-Funktionen angeboten wird, prüfe, ob sie in der App und auf xbox.com/play aktiviert sind.", // F2pPreviewRequiredDesc
+    "Xbox hat diesem Konto den Streamingzugriff auf das Spiel verweigert. Falls das Spiel über Preview-Funktionen angeboten wird, prüfe, ob sie auf xbox.com/play aktiviert sind.", // F2pPreviewAccountNeededDesc
     "Spieler",                                   // MenuPlayer
     "Anschlag", // MenuStrum
     "Star Power durch Anheben", // MenuTilt

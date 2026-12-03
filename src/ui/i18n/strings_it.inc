@@ -228,9 +228,9 @@ constexpr Column kItalian = {
     "Corea del Sud",
     "Polonia",
     "Stati Uniti",
-    "Le connessioni sicure sono state rifiutate perché la data e l'ora della PS5 sembrano errate (indica %s). Impostale in Impostazioni > Sistema > Data e ora, poi riprova.",
+    "Le connessioni sicure sono state rifiutate perché la data e l’ora di questa console sembrano errate (indica %s). Correggile nelle impostazioni di sistema e riprova.",
     "Una connessione sicura è stata rifiutata: qualcosa nella rete (un server DNS, proxy o filtro) risponde al posto dei siti Microsoft. Prova senza e riprova.",
-    "La data e l'ora della PS5 sembrano errate (%s): alcuni contenuti non si caricano. Impostale in Impostazioni > Sistema > Data e ora.",
+    "La data e l’ora di questa console sembrano errate (%s): alcuni contenuti non vengono caricati. Correggile nelle impostazioni di sistema.",
     "Impossibile salvare l'accesso sulla console: verrà richiesto di nuovo la prossima volta. Segnalalo (Impostazioni > △).",
     "Attesa stimata: %s s", // QueueSeconds
     "Attesa stimata: %s min", // QueueMinutes
@@ -429,8 +429,8 @@ constexpr Column kItalian = {
     "Richiede abbonamento Xbox Game Pass Ultimate per il gioco nel cloud", // GamePassRequired
     "In coda (tempo stimato indeterminato • in attesa da %s)", // InQueueIndeterminate
     "In coda (tempo stimato: %s • in attesa da %s)",  // InQueueEstimated
-    "Per giocare a titoli gratuiti oltre a Fortnite senza Game Pass, abilita 'Funzionalità Preview' nelle Impostazioni e su xbox.com/play.", // F2pPreviewRequiredDesc
-    "Questo account deve abilitare le 'Funzionalità Preview' nel profilo su xbox.com/play per sbloccare lo streaming gratuito supportato da annunci.", // F2pPreviewAccountNeededDesc
+    "Xbox ha negato a questo account l’accesso al gioco in streaming. Se il gioco è disponibile tramite le Funzionalità Preview, verifica che siano attive nell’app e su xbox.com/play.", // F2pPreviewRequiredDesc
+    "Xbox ha negato a questo account l’accesso al gioco in streaming. Se il gioco è disponibile tramite le Funzionalità Preview, verifica che siano attive su xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Giocatore",                                 // MenuPlayer
     "Plettrata", // MenuStrum
     "Star Power alzandola", // MenuTilt

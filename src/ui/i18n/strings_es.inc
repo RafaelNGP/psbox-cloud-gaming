@@ -228,9 +228,9 @@ constexpr Column kSpanish = {
     "Corea del Sur",
     "Polonia",
     "Estados Unidos",
-    "Se rechazaron las conexiones seguras porque la fecha y la hora de la PS5 parecen incorrectas (indica %s). Ajústalas en Ajustes > Sistema > Fecha y hora y vuelve a intentarlo.",
+    "Se rechazaron las conexiones seguras porque la fecha y la hora de esta consola parecen incorrectas (indica %s). Corrígelas en los ajustes del sistema y vuelve a intentarlo.",
     "Se rechazó una conexión segura: algo en la red (un servidor DNS, proxy o filtro) responde en lugar de los sitios de Microsoft. Prueba sin él y vuelve a intentarlo.",
-    "La fecha y la hora de la PS5 parecen incorrectas (%s): parte del contenido no carga. Ajústalas en Ajustes > Sistema > Fecha y hora.",
+    "La fecha y la hora de esta consola parecen incorrectas (%s): parte del contenido no carga. Corrígelas en los ajustes del sistema.",
     "No se pudo guardar el inicio de sesión en la consola, así que se pedirá de nuevo la próxima vez. Infórmalo (Ajustes > △).",
     "Espera estimada: %s s", // QueueSeconds
     "Espera estimada: %s min", // QueueMinutes
@@ -429,8 +429,8 @@ constexpr Column kSpanish = {
     "Requiere suscripción a Xbox Game Pass Ultimate para jugar en la nube", // GamePassRequired
     "En cola (tiempo indeterminado • esperando desde hace %s)", // InQueueIndeterminate
     "En cola (tiempo estimado: %s • esperando desde hace %s)", // InQueueEstimated
-    "Para transmitir juegos gratuitos además de Fortnite en cuentas sin Game Pass, activa 'Funciones Preview' en Ajustes y en xbox.com/play.", // F2pPreviewRequiredDesc
-    "Esta cuenta necesita habilitar 'Funciones Preview' en su perfil en xbox.com/play para desbloquear el streaming con anuncios de juegos gratuitos.", // F2pPreviewAccountNeededDesc
+    "Xbox denegó a esta cuenta el acceso al juego en la nube. Si el juego está disponible mediante Funciones Preview, comprueba que estén activadas en la aplicación y en xbox.com/play.", // F2pPreviewRequiredDesc
+    "Xbox denegó a esta cuenta el acceso al juego en la nube. Si el juego está disponible mediante Funciones Preview, comprueba que estén activadas en xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Jugador",                                   // MenuPlayer
     "Rasgueo", // MenuStrum
     "Star Power al levantar", // MenuTilt
