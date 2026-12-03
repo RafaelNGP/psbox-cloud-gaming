@@ -429,8 +429,8 @@ constexpr Column kGerman = {
     "Erfordert Xbox Game Pass Ultimate für Cloud-Streaming", // GamePassRequired
     "In Warteschlange (Wartezeit unbestimmt • wartet seit %s)", // InQueueIndeterminate
     "In Warteschlange (geschätzte Wartezeit: %s • wartet seit %s)", // InQueueEstimated
-    "Xbox hat diesem Konto den Streamingzugriff auf das Spiel verweigert. Falls das Spiel über Preview-Funktionen angeboten wird, prüfe, ob sie in der App und auf xbox.com/play aktiviert sind.", // F2pPreviewRequiredDesc
-    "Xbox hat diesem Konto den Streamingzugriff auf das Spiel verweigert. Falls das Spiel über Preview-Funktionen angeboten wird, prüfe, ob sie auf xbox.com/play aktiviert sind.", // F2pPreviewAccountNeededDesc
+    "Xbox hat den Streamingzugriff auf dieses Spiel verweigert. Falls das Spiel in der Preview verfügbar ist, aktiviere die Preview-Funktionen in den PSBox-Einstellungen > Anmeldung prüfen oder in deinem Profil auf xbox.com/play.", // F2pPreviewRequiredDesc
+    "Xbox hat den Streamingzugriff auf dieses Spiel verweigert. Prüfe bei Spielen in der Preview, ob die Preview-Funktionen in den PSBox-Einstellungen > Anmeldung prüfen oder in deinem Profil auf xbox.com/play aktiviert sind.", // F2pPreviewAccountNeededDesc
     "Spieler",                                   // MenuPlayer
     "Anschlag", // MenuStrum
     "Star Power durch Anheben", // MenuTilt
@@ -652,4 +652,9 @@ constexpr Column kGerman = {
     "Sichere Verbindungen wurden abgelehnt, weil Datum und Uhrzeit dieses Geräts falsch zu sein scheinen (er zeigt %s). Korrigiere sie in den Systemeinstellungen und versuche es erneut.", // ClockWrongDevice
     "Prüfe Datum und Uhrzeit dieses Geräts (%s).", // ClockWrongNoticeDevice
     "DNS-Auflösung für Microsoft-Server fehlgeschlagen. Probiere auf der PS4 mit Jailbreak 45.56.67.85 oder 62.210.38.117 als primären DNS. Prüfe, ob er login.microsoftonline.com auflöst, und versuche es erneut.", // DnsLookupFailedPs4
+    "Preview-Funktionen aktivieren", // EnablePreview
+    "Preview-Anfrage akzeptiert", // PreviewVerified
+    "Preview konnte nicht bestätigt werden", // PreviewUnconfirmed
+    "Preview-Einstellung konnte nicht gespeichert werden", // PreviewSaveFailed
+    "Preview erneut testen in %s", // PreviewRetryIn
 };

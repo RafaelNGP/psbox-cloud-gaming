@@ -429,8 +429,8 @@ constexpr Column kSpanish = {
     "Requiere suscripción a Xbox Game Pass Ultimate para jugar en la nube", // GamePassRequired
     "En cola (tiempo indeterminado • esperando desde hace %s)", // InQueueIndeterminate
     "En cola (tiempo estimado: %s • esperando desde hace %s)", // InQueueEstimated
-    "Xbox denegó a esta cuenta el acceso al juego en la nube. Si el juego está disponible mediante Funciones Preview, comprueba que estén activadas en la aplicación y en xbox.com/play.", // F2pPreviewRequiredDesc
-    "Xbox denegó a esta cuenta el acceso al juego en la nube. Si el juego está disponible mediante Funciones Preview, comprueba que estén activadas en xbox.com/play.", // F2pPreviewAccountNeededDesc
+    "Xbox denegó el acceso a este juego en la nube. Si el juego está disponible en Preview, activa Funciones Preview en la Configuración de PSBox > Comprobar mi inicio de sesión o en tu perfil de xbox.com/play.", // F2pPreviewRequiredDesc
+    "Xbox denegó el acceso a este juego en la nube. Para juegos disponibles en Preview, comprueba que Funciones Preview esté activado en la Configuración de PSBox > Comprobar mi inicio de sesión o en tu perfil de xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Jugador",                                   // MenuPlayer
     "Rasgueo", // MenuStrum
     "Star Power al levantar", // MenuTilt
@@ -652,4 +652,9 @@ constexpr Column kSpanish = {
     "Se rechazaron las conexiones seguras porque la fecha y la hora de este dispositivo parecen incorrectas (indica %s). Corrígelas en los ajustes del sistema y vuelve a intentarlo.", // ClockWrongDevice
     "Revisa la fecha y la hora de este dispositivo (%s).", // ClockWrongNoticeDevice
     "Falló el DNS de los servidores de Microsoft. En PS4 con jailbreak, prueba 45.56.67.85 o 62.210.38.117 como DNS primario. Comprueba que resuelva login.microsoftonline.com y vuelve a intentarlo.", // DnsLookupFailedPs4
+    "Activar Funciones Preview", // EnablePreview
+    "Solicitud Preview aceptada", // PreviewVerified
+    "No se pudo confirmar Preview", // PreviewUnconfirmed
+    "No se pudo guardar el ajuste de Preview", // PreviewSaveFailed
+    "Vuelve a probar Preview en %s", // PreviewRetryIn
 };

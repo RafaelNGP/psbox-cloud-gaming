@@ -429,8 +429,8 @@ constexpr Column kEnglish = {
     "Requires Xbox Game Pass Ultimate for cloud streaming", // GamePassRequired
     "In queue (wait time indeterminate • waiting for %s)", // InQueueIndeterminate
     "In queue (estimated wait: %s • waiting for %s)", // InQueueEstimated
-    "Xbox denied streaming access for this account. If the game is offered through Preview Features, check that the option is enabled in the app and on xbox.com/play.", // F2pPreviewRequiredDesc
-    "Xbox denied streaming access for this account. If the game is offered through Preview Features, check that the option is enabled on xbox.com/play.", // F2pPreviewAccountNeededDesc
+    "Xbox denied access to stream this game. If the game is available in Preview, enable Preview features in PSBox Settings > Check my sign-in or from your profile on xbox.com/play.", // F2pPreviewRequiredDesc
+    "Xbox denied access to stream this game. For games available in Preview, check that Preview features are enabled in PSBox Settings > Check my sign-in or in your profile on xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Player",                                    // MenuPlayer
     "Strum", // MenuStrum
     "Star power by raising", // MenuTilt
@@ -652,4 +652,9 @@ constexpr Column kEnglish = {
     "Secure connections were refused because this device's date and time look wrong (it says %s). Correct them in the system's settings, then try again.", // ClockWrongDevice
     "Check this device’s date and time (%s).", // ClockWrongNoticeDevice
     "DNS lookup failed for Microsoft servers. On a jailbroken PS4, try 45.56.67.85 or 62.210.38.117 as Primary DNS. Check that it resolves login.microsoftonline.com, then retry.", // DnsLookupFailedPs4
+    "Enable Preview features", // EnablePreview
+    "Preview request accepted", // PreviewVerified
+    "Preview could not be confirmed", // PreviewUnconfirmed
+    "Could not save Preview settings", // PreviewSaveFailed
+    "Try Preview again in %s", // PreviewRetryIn
 };

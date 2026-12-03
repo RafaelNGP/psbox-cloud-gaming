@@ -5,6 +5,7 @@
 
 #include "app/autoplay.h"
 #include "app/shell.h"
+#include "app/settings_manager.h"
 #include "app/update_check.h"
 #include "app/updater.h"
 #include "platform/platform.h"
@@ -19,6 +20,7 @@
 #include <cerrno>
 #include <cmath>
 #include <map>
+#include <optional>
 #include <vector>
 
 namespace xc::app {
@@ -116,7 +118,7 @@ void skipOfferedUpdate() {
     XC_LOGI("update %s: not now", tag.c_str());
 }
 
-void runSignInCheck(auth::AuthManager& am, xcloud::GssvClient& gssv) {
+void runSignInCheck(auth::AuthManager& am, xcloud::GssvClient& gssv, bool enablePreview) {
     ui::SignInCheckState st;
     st.running = true;
     st.stages = {
@@ -125,7 +127,7 @@ void runSignInCheck(auth::AuthManager& am, xcloud::GssvClient& gssv) {
         {"3. Xbox Live User Token", false, true, "Waiting..."},
         {"4. XSTS Security Token", false, true, "Waiting..."},
         {"5. xCloud Offering (xgpuweb)", false, true, "Waiting..."},
-        {"6. Recursos Preview (xCloud & Ads)", false, true, "Waiting..."},
+        {std::string("6. ") + ui::tr(ui::Str::PreviewFeatures), false, true, "Waiting..."},
     };
     g_ui->setSignInCheckState(st);
 
@@ -188,16 +190,49 @@ void runSignInCheck(auth::AuthManager& am, xcloud::GssvClient& gssv) {
         XC_LOGI("sign-in check: stage %d (%s) -> %s: %s", i + 1, s.name.c_str(), s.ok ? "OK" : "FAIL", s.detail.c_str());
     }
 
-    bool previewActive = false;
+    auto& preview = st.stages[5];
+    preview.pending = false;
+    bool active;
+    bool saved = true;
+    std::optional<Settings> activatedSettings;
     {
         std::lock_guard<std::mutex> lock(g_settingsMutex);
-        previewActive = g_settings.previewFeatures;
+        st.previewRetryAt = g_settings.previewRetryAt;
+        if (ok && enablePreview && !g_settings.previewFeatures && !st.previewRetrySeconds(auth::unixNow())) {
+            g_settings.previewFeatures = true;
+            saved = g_settings.save(settingsPath());
+            if (!saved) g_settings.previewFeatures = false;
+            refreshSettingsUiLocked();
+            if (saved) activatedSettings = g_settings;
+        }
+        active = g_settings.previewFeatures;
     }
-    auto& s5 = st.stages[5];
-    s5.pending = false;
-    s5.ok = previewActive;
-    s5.detail = previewActive ? "OK (Ativo - Streaming de F2P habilitado)" : "Desativado (Requer ativação nas opções)";
-    XC_LOGI("sign-in check: stage 6 (%s) -> %s: %s", s5.name.c_str(), s5.ok ? "OK" : "FAIL", s5.detail.c_str());
+
+    if (activatedSettings) SettingsManager::instance().syncFrom(*activatedSettings);
+    gssv.setPreviewFeatures(active);
+    st.canEnablePreview = ok && !active;
+    if (!saved) {
+        preview.detail = ui::tr(ui::Str::PreviewSaveFailed);
+    } else if (st.previewRetrySeconds(auth::unixNow())) {
+        preview.detail = ui::tr(ui::Str::PreviewUnconfirmed);
+    } else if (!active) {
+        preview.detail = ui::tr(ui::Str::Deactivated);
+    } else {
+        preview.ok = ok && gssv.checkPreviewRequest();
+        preview.detail = ui::tr(preview.ok ? ui::Str::PreviewVerified : ui::Str::PreviewUnconfirmed);
+        // An activation that could not be confirmed can be retried in five minutes.
+        // A routine sign-in failure before the Preview check does not impose a wait.
+        if (ok) {
+            const int64_t retryAt = preview.ok ? 0 : auth::unixNow() + ui::kPreviewRetrySeconds;
+            std::lock_guard<std::mutex> lock(g_settingsMutex);
+            if (g_settings.previewRetryAt != retryAt) {
+                g_settings.previewRetryAt = retryAt;
+                if (!g_settings.save(settingsPath())) preview.detail = ui::tr(ui::Str::PreviewSaveFailed);
+            }
+            st.previewRetryAt = g_settings.previewRetryAt;
+        }
+    }
+    XC_LOGI("sign-in check: preview -> %s", preview.ok ? "OK" : "unconfirmed");
 
     st.running = false;
     g_ui->setSignInCheckState(st);

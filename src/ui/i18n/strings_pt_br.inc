@@ -429,8 +429,8 @@ constexpr Column kPortugueseBR = {
     "Requer assinatura Xbox Game Pass Ultimate para streaming na nuvem", // GamePassRequired
     "Na fila (tempo estimado indeterminado • aguardando há %s)", // InQueueIndeterminate
     "Na fila (tempo estimado: %s • aguardando há %s)", // InQueueEstimated
-    "O Xbox recusou o acesso desta conta ao streaming do jogo. Se ele estiver disponível pelos Recursos Preview, confira se a opção está ativa no app e em xbox.com/play.", // F2pPreviewRequiredDesc
-    "O Xbox recusou o acesso desta conta ao streaming do jogo. Se ele estiver disponível pelos Recursos Preview, confira se a opção está ativa em xbox.com/play.", // F2pPreviewAccountNeededDesc
+    "O Xbox recusou o acesso ao streaming deste jogo. Se o jogo estiver disponível em Preview, ative Recursos Preview nas Configurações do PSBox > Verificar meu login ou no seu perfil em xbox.com/play.", // F2pPreviewRequiredDesc
+    "O Xbox recusou o acesso ao streaming deste jogo. Para jogos disponíveis em Preview, confira se os Recursos Preview estão ativados nas Configurações do PSBox > Verificar meu login ou no seu perfil em xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Jogador",                                   // MenuPlayer
     "Palhetada", // MenuStrum
     "Star Power ao levantar", // MenuTilt
@@ -652,4 +652,9 @@ constexpr Column kPortugueseBR = {
     "As conexões seguras foram recusadas porque a data e a hora deste dispositivo parecem erradas (ele diz %s). Acerte nas configurações do sistema e tente de novo.", // ClockWrongDevice
     "Confira a data e a hora deste dispositivo (%s).", // ClockWrongNoticeDevice
     "Falha no DNS dos servidores da Microsoft. No PS4 com jailbreak, teste 45.56.67.85 ou 62.210.38.117 como DNS primário. Confira se ele resolve login.microsoftonline.com e tente de novo.", // DnsLookupFailedPs4
+    "Ativar Recursos Preview", // EnablePreview
+    "Solicitação Preview aceita", // PreviewVerified
+    "Não foi possível confirmar o Preview", // PreviewUnconfirmed
+    "Não foi possível salvar o ajuste de Preview", // PreviewSaveFailed
+    "Teste o Preview novamente em %s", // PreviewRetryIn
 };

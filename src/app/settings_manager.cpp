@@ -80,6 +80,7 @@ bool SettingsManager::load(const std::string& path) {
 static void keepSessionState(Settings& destination, const Settings& live) {
     destination.sessionPrefs = live.sessionPrefs;
     destination.sessionClock = live.sessionClock;
+    destination.previewRetryAt = live.previewRetryAt;
     if (destination.listsAccount != live.listsAccount) {
         destination.listsAccount = live.listsAccount;
         destination.accountLists = live.accountLists;

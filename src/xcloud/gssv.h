@@ -129,6 +129,8 @@ public:
     const Region& region() const { return region_; }
     bool isHome() const { return offering_ == "xhome"; }
 
+    bool checkPreviewRequest();
+
     // Titles available to stream (entitled + Game Pass) and recently played.
     bool listTitles(std::vector<Title>& out, std::string& err, bool recentOnly = false);
     // Fills name/imageUrl from the public Microsoft Store display catalog.

@@ -700,7 +700,8 @@ void worker() {
                 break;
             case kConsoles: loadConsoles(am, home); break;
             case kUpdate: runUpdate(); break;
-            case kCheckSignIn: runSignInCheck(am, gssv); break;
+            case kCheckSignIn: runSignInCheck(am, gssv, false); break;
+            case kEnablePreview: runSignInCheck(am, gssv, true); break;
             case kNetworkTest: runNetworkTest(gssv); break;
             case kSyncTrophies: trophy::requestTrophySync(true); break;
             case kRemoveTrophies: trophy::requestRemoveTrophies(); break;
@@ -715,11 +716,13 @@ void worker() {
                 stopHydration();
                 setQueueClient(nullptr);
                 am.signOut();
+                g_ui->setSignInCheckState({});
                 gssv = xcloud::GssvClient{};
                 home = xcloud::GssvClient{"xhome"};
                 {
                     std::lock_guard<std::mutex> lock(g_settingsMutex);
                     g_settings.sessionClock = {};
+                    g_settings.previewRetryAt = 0;
                     g_settings.save(settingsPath());
                 }
                 fs::removeFile(platform::dataDir() + "/library.json");
