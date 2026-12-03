@@ -267,25 +267,26 @@ void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
         std::vector<xcloud::Console> consoles;
         if (!am.loginOffering(home, err) || !home.listConsoles(consoles, err)) {
             XC_LOGI("AUTOPLAY END: consoles: %s", err.c_str());
-            return;
+        } else {
+            XC_LOGI("xhome: %zu console(s), region %s", consoles.size(), home.region().name.c_str());
+            for (const auto& c : consoles)
+                XC_LOGI("xhome console %.4s...: %s, power %s, path %s%s%s", c.serverId.c_str(), c.consoleType.c_str(),
+                        c.powerState.c_str(), c.playPath.c_str(), c.outOfHomeWarning ? ", out-of-home warning" : "",
+                        c.wirelessWarning ? ", wireless warning" : "");
+            if (g_autoplay.title == "XHOME" && !consoles.empty()) {
+                // Remote Play: the first console, as "My consoles" plays it.
+                std::lock_guard<std::mutex> lock(g_argMutex);
+                g_playTile = {};
+                g_playTile.titleId = consoles.front().serverId;
+                g_playTile.name = "Xbox";
+                g_playTile.homeConsole = true;
+                g_command = kPlay;
+                return;
+            }
+            XC_LOGI("AUTOPLAY END: consoles listed");
         }
-        XC_LOGI("xhome: %zu console(s), region %s", consoles.size(), home.region().name.c_str());
-        for (const auto& c : consoles)
-            XC_LOGI("xhome console %.4s...: %s, power %s, path %s%s%s", c.serverId.c_str(), c.consoleType.c_str(),
-                    c.powerState.c_str(), c.playPath.c_str(), c.outOfHomeWarning ? ", out-of-home warning" : "",
-                    c.wirelessWarning ? ", wireless warning" : "");
-        if (g_autoplay.title == "XHOME" && !consoles.empty()) {
-            // Remote Play: the first console, as "My consoles" plays it.
-            std::lock_guard<std::mutex> lock(g_argMutex);
-            g_playTile = {};
-            g_playTile.titleId = consoles.front().serverId;
-            g_playTile.name = "Xbox";
-            g_playTile.homeConsole = true;
-            g_command = kPlay;
-            return;
-        }
-        XC_LOGI("AUTOPLAY END: consoles listed");
-        return;
+        // Listing consoles is diagnostic only. Finish normal sign-in so
+        // the splash and its loading state are cleared.
     }
     if (!am.saved())  // the next start would ask for a code again: said now, not then
         platform::notify(ui::tr(ui::Str::SignInNotSaved), "the sign-in couldn't be saved (notification)");
@@ -426,6 +427,7 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
             if (!g_stopHydration) libraryRefreshEnded(existingLib->incomplete());
         });
         if (!g_autoplay.title.empty() && g_autoplay.title != "BENCH" && g_autoplay.title != "UPDATE" && g_autoplay.title != "AUTOTEST" &&
+            g_autoplay.title != "XHOME" && !g_autoplay.consoles &&
             !g_autoplay.detailTest && !g_autoplay.libraryTest &&
             !g_autoplay.consolesTab && !g_autoplay.settingsTest && !g_autoplay.keysTest && !g_autoplay.padMapTest &&
             !g_autoplay.imeTest && !g_autoplay.vibeTest && !g_autoplay.searchTest && !g_autoplay.quickTest && !g_autoplay.crashTest && !g_autoplay.scrollTest &&
@@ -566,6 +568,7 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
         if (!g_stopHydration) libraryRefreshEnded(library->incomplete());
     });
     if (!g_autoplay.title.empty() && g_autoplay.title != "BENCH" && g_autoplay.title != "UPDATE" && g_autoplay.title != "AUTOTEST" &&
+        g_autoplay.title != "XHOME" && !g_autoplay.consoles &&
         !g_autoplay.detailTest && !g_autoplay.libraryTest &&
         !g_autoplay.consolesTab && !g_autoplay.settingsTest && !g_autoplay.keysTest && !g_autoplay.padMapTest &&
         !g_autoplay.imeTest && !g_autoplay.vibeTest && !g_autoplay.searchTest && !g_autoplay.quickTest && !g_autoplay.crashTest && !g_autoplay.scrollTest &&
