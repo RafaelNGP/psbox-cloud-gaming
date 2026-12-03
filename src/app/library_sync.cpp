@@ -499,6 +499,7 @@ void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const s
     std::set<std::string> seenMine;
     std::map<std::string, std::string> toBuy;  // productId -> titleId
     bool member = false;
+    std::map<std::string, int> sessionLimits;
     int freeTierSession = 0;  // the shortest session among the titles played through the free tier
     auto registerCloudTitle = [&](const std::string& pid, const std::string& tid, const std::string& xboxId, bool freeStore, bool mkb) {
         if (pid.empty()) return;
@@ -525,6 +526,8 @@ void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const s
         if (entitled && t.freeTier && t.maxSessionSeconds > 0 && (freeTierSession == 0 || t.maxSessionSeconds < freeTierSession))
             freeTierSession = t.maxSessionSeconds;
         if (xcloud::isNonGameAddon(t.titleId)) continue;
+        if (entitled && t.freeTier && t.maxSessionSeconds > 0 && !t.titleId.empty())
+            sessionLimits[t.titleId] = t.maxSessionSeconds;
         if (entitled) ownedTitles.insert(t.titleId);
 
         registerCloudTitle(t.productId, t.titleId, t.xboxTitleId, t.isFreeInStore, t.mouseKeyboard);
@@ -664,6 +667,7 @@ void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const s
     }
     ownershipKnown_ = true;
     gamePassMember_ = member;
+    sessionLimits_ = std::move(sessionLimits);
     freeTierSessionSeconds_ = member ? 0 : freeTierSession;
     sortOwned();
     saveCache();

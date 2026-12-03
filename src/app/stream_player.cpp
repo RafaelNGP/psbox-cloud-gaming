@@ -126,7 +126,8 @@ struct StreamPlayer::Impl {
     // Reconnecting after a lost connection, as the xbox.com client does: up
     // to 20 attempts a second apart while the cloud session is still there.
     std::atomic<bool> reconnecting{false};
-    std::atomic<bool> titleFocused{true};
+    enum class TitleFocus { Unknown, Unfocused, Focused };
+    std::atomic<TitleFocus> titleFocus{TitleFocus::Unknown};
     int reconnectAttempts = 0;
     std::atomic<uint32_t> reconnects{0};
     uint64_t lastRtpPackets = 0, lastAudioPackets = 0;
@@ -145,6 +146,7 @@ struct StreamPlayer::Impl {
     std::deque<VideoFrame> frames;
     std::atomic<bool> running{false};
     std::string endReason;
+    stream::SessionEndCause endCause = stream::SessionEndCause::Other;
     platform::Thread videoThread, audioThread;
     struct QueuedAudioPacket {
         std::vector<uint8_t> data;
@@ -322,11 +324,14 @@ struct StreamPlayer::Impl {
 
     explicit Impl(xcloud::GssvClient& g) : gssv(g) {}
 
-    void end(const std::string& reason) {
+    void end(const std::string& reason, stream::SessionEndCause cause = stream::SessionEndCause::Other) {
         closeMic();
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (endReason.empty()) endReason = reason;
+            if (endReason.empty()) {
+                endReason = reason;
+                endCause = cause;
+            }
         }
         running = false;
         cv.notify_all();
@@ -1043,12 +1048,13 @@ struct StreamPlayer::Impl {
             input::setTriggerRumble(scale(v.leftTrigger), scale(v.rightTrigger), v.durationMs, v.gamepadIndex);
         };
         cb.titleFocus = [this](bool focused) {
-            if (titleFocused.exchange(focused) != focused) XC_LOGI("title %s the focus", focused ? "has" : "lost");
+            const auto next = focused ? TitleFocus::Focused : TitleFocus::Unfocused;
+            if (titleFocus.exchange(next) != next) XC_LOGI("title %s the focus", focused ? "has" : "lost");
         };
         cb.idleWarning = [](int seconds) {
             platform::notify(ui::trf(ui::Str::IdleWarning, std::to_string(seconds)));
         };
-        cb.closed = [this](const std::string& reason, bool recoverable) {
+        cb.closed = [this](const std::string& reason, bool recoverable, stream::SessionEndCause cause) {
             if (std::string res = platform::diagnostics(); !res.empty())
                 XC_LOGI("resources at stream close: %s", res.c_str());
             // A lost connection: the worker's tick() reconnects. The server
@@ -1056,7 +1062,7 @@ struct StreamPlayer::Impl {
             if (recoverable && running) {
                 if (!reconnecting.exchange(true)) XC_LOGW("connection lost (%s): reconnecting", reason.c_str());
             } else {
-                end(reason);
+                end(reason, cause);
             }
         };
         // With the console's keyboard, the game's text fields use it;
@@ -1128,7 +1134,7 @@ struct StreamPlayer::Impl {
     void reconnect() {
         if (reconnectAttempts == 0) platform::notify(ui::tr(ui::Str::Reconnecting));
         if (++reconnectAttempts > 20) {
-            end("the connection was lost and couldn't be restored");
+            end("the connection was lost and couldn't be restored", stream::SessionEndCause::ConnectionLost);
             return;
         }
         // Only while the cloud session is still there to connect to.
@@ -1148,7 +1154,8 @@ struct StreamPlayer::Impl {
             return;
         }
         if (status.state != xcloud::SessionState::Provisioned && status.state != xcloud::SessionState::ReadyToConnect) {
-            end("the session ended on the server while reconnecting (" + status.raw + ")");
+            end("the session ended on the server while reconnecting (" + status.raw + ")",
+                stream::streamingTimeEndCause(status.errorCode));
             return;
         }
         std::shared_ptr<stream::StreamSession> old;
@@ -1260,6 +1267,11 @@ std::string StreamPlayer::endReason() const {
     return impl_->endReason;
 }
 
+stream::SessionEndCause StreamPlayer::endCause() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->endCause;
+}
+
 void StreamPlayer::sendInput(const input::ControllerState& p, int index) {
     if (!impl_->running || index < 0 || index >= input::kMaxPads) return;
     stream::GamepadFrame f;
@@ -1318,7 +1330,9 @@ void StreamPlayer::sendKbm(const input::KbmInput& in) {
     impl_->inputCv.notify_one();
 }
 
-bool StreamPlayer::titleFocused() const { return impl_->titleFocused; }
+bool StreamPlayer::titleFocused() const { return impl_->titleFocus != Impl::TitleFocus::Unfocused; }
+
+bool StreamPlayer::titleFocusConfirmed() const { return impl_->titleFocus == Impl::TitleFocus::Focused; }
 
 void StreamPlayer::setTouchEnabled(bool on) {
     if (auto s = impl_->current(); s && impl_->running) s->setTouchEnabled(on);

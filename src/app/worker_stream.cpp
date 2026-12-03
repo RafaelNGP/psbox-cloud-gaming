@@ -7,6 +7,7 @@
 #include "app/crash_guard.h"
 #include "app/shell.h"
 #include "app/stream_player.h"
+#include "app/updater.h"
 #include "app/web_server.h"
 #include "display/display.h"
 #include "input/controller.h"
@@ -106,7 +107,8 @@ struct LowLatencyNetGuard {
 };
 }  // namespace
 
-std::string stream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& cloudQuery) {
+std::string playStream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& cloudQuery, bool& restart,
+                       const std::string& account, int limit, bool knownNewSession) {
     crash::setStage(gssv.isHome() ? "streaming own Xbox" : ("streaming " + g_stageTitle).c_str());
     g_gameClosedOnServer = false;
     app::StreamPlayer player(gssv);
@@ -158,9 +160,32 @@ std::string stream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& cloudQu
         int hapticLvl = hasCustom ? prof.audioHaptics : g_settings.audioHaptics;
         media::setAudioHapticsLevel(hapticLvl);
     }
+    int64_t initialElapsed = -1;
+    uint64_t clockStarted = platform::nowMs();
+    std::string sessionKey;
+    if (!gssv.isHome()) {
+        const auto& path = gssv.activeSessionPath();
+        if (!path.empty() && !account.empty()) {
+            // Only retain the derived key used to recognize a resumed session.
+            const std::string material = account + '\0' + g_stageTitle + '\0' + path;
+            sessionKey = sha256Hex(material);
+        }
+        std::lock_guard<std::mutex> lock(g_settingsMutex);
+        initialElapsed = g_settings.sessionClock.open(sessionKey, limit, auth::unixNow(), knownNewSession && limit <= 0);
+        limit = g_settings.sessionClock.limit;
+        g_settings.save(settingsPath());
+    }
+    bool waitingForTitle = knownNewSession && limit > 0 && initialElapsed < 0 && !sessionKey.empty();
     std::string err;
     if (!player.start(err)) return "ERROR: " + ui::trf(ui::Str::StreamFailed, err);
     LowLatencyNetGuard netGuard;
+    {
+        std::lock_guard<std::mutex> lock(g_infoMutex);
+        g_streamInfo.sessionElapsed = initialElapsed < 0 ? -1
+            : initialElapsed + static_cast<int64_t>((platform::nowMs() - clockStarted) / 1000);
+        g_streamInfo.sessionLeft = estimatedSessionLeft(g_streamInfo.sessionElapsed, limit);
+        ++g_infoSeq;
+    }
     {
         std::lock_guard<std::mutex> lock(g_playerMutex);
         g_player = &player;
@@ -312,6 +337,14 @@ std::string stream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& cloudQu
     stream::wifiFillerStart();  // finds the router to ask; idle until a rate is set
     while (player.running() && !g_cancel) {
         beat("loop");
+        if (waitingForTitle && player.titleFocusConfirmed()) {
+            clockStarted = platform::nowMs();
+            std::lock_guard<std::mutex> lock(g_settingsMutex);
+            initialElapsed = g_settings.sessionClock.open(sessionKey, limit, auth::unixNow(), true);
+            g_settings.save(settingsPath());
+            waitingForTitle = false;
+            XC_LOGI("session timer: game gained focus; countdown started");
+        }
         // netdiag: R1 and, 3 s later, L1 (back to the same tab) every N
         // seconds, so an idle lobby is not dropped; logged, to leave those
         // moments out of the analysis.
@@ -653,6 +686,10 @@ std::string stream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& cloudQu
                     if (st.rttMs > 0) session.rttSum += static_cast<uint64_t>(st.rttMs), ++session.rttCount;
                 }
                 info.cloudTimeSeconds = cloud.left(platform::nowMs());
+                if (initialElapsed >= 0) {
+                    info.sessionElapsed = initialElapsed + static_cast<int64_t>((tickNow - clockStarted) / 1000);
+                    info.sessionLeft = estimatedSessionLeft(info.sessionElapsed, limit);
+                }
                 info.playtimeSeconds = prevPlaytime + session.seconds;
                 player.getRecentFrametimes(info.frametimes);
                 StreamTelemetry tel;
@@ -788,6 +825,25 @@ std::string stream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& cloudQu
                      reason.find("KickByNewSession") != std::string::npos ||
                      reason.find("KickForServerShutdown") != std::string::npos ||
                      reason.find("KickForBeingIdle") != std::string::npos;
+    // Recoverable drops have already been handled by StreamPlayer. Only a
+    // session that reached gameplay may start another trip through the queue.
+    const auto cause = player.endCause();
+    const bool retryableEnd = cause == stream::SessionEndCause::ConnectionLost ||
+                              cause == stream::SessionEndCause::StreamingTimeExpired;
+    if (!gssv.isHome() && !g_cancel && !g_quit && !autoplayDone &&
+        canRequeueSession(retryableEnd, st.decodedFrames > 0, s_playtimeRemainingSeconds)) {
+        std::lock_guard<std::mutex> lock(g_settingsMutex);
+        const auto key = gameProfileKey(g_stageProduct, g_stageTitle);
+        restart = g_settings.sessionPrefs.effective(key)[Reconnect] && !g_settings.sessionClock.skipReconnect;
+    }
+    if (restart && cause == stream::SessionEndCause::StreamingTimeExpired) {
+        auth::ContentAccessPlaytime quota;
+        restart = !g_cancel && !g_quit && !cloudQuery.marketplace.token.empty() &&
+                  auth::queryCloudTime(cloudQuery, quota, 3000) &&
+                  std::any_of(quota.accountBuckets.begin(), quota.accountBuckets.end(), [](const auto& bucket) {
+                      return bucket.second.first >= 0 || bucket.second.second >= 0;
+                  }) && (quota.unlimited || quota.accountRemaining > 0);
+    }
     if (!normalEnd) {
         g_gameClosedOnServer = reason.rfind("the game closed on the server", 0) == 0;
         return "ERROR: " + ui::trf(ui::Str::StreamFailed, reason);
@@ -801,8 +857,9 @@ std::string stream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& cloudQu
 
 }  // namespace
 
-std::string play(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::GameTile& game, bool& failed,
-                 const std::string& regionName) {
+static std::string playOnce(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::GameTile& game, bool& failed,
+                 const std::string& regionName, bool& restart, const std::string& retryAccount) {
+    g_gameClosedOnServer = false;
     failed = true;
     // A home session's id is the console's: only its start in the log.
     XC_LOGI("starting %s (%s)", gssv.isHome() ? "own Xbox" : game.name.c_str(),  // not the console's name
@@ -877,12 +934,25 @@ std::string play(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::Game
     crash::setStage(gssv.isHome() ? "starting own Xbox" : ("starting " + game.titleId).c_str());
     if (std::string res = platform::diagnostics(); !res.empty()) XC_LOGI("resources before the stream: %s", res.c_str());
     int status = 0;
+    const auto cancelled = [&] {
+        return g_cancel || g_quit || (!retryAccount.empty() && am.profile().xuid != retryAccount);
+    };
+    if (cancelled()) {
+        failed = false;
+        return "cancelled";
+    }
     bool started = gssv.startSession(game.titleId, streamLocale, err, &status);
     if (!started && status == 401 && !g_cancel) {
         // The token refused before its time: renewed once, asked again.
         XC_LOGW("%s; renewing the sign-in and asking again", err.c_str());
         std::string renewErr;
-        if (keepSignedIn(am, gssv, renewErr, true)) started = gssv.startSession(game.titleId, streamLocale, err, &status);
+        if (keepSignedIn(am, gssv, renewErr, true)) {
+            if (cancelled()) {
+                failed = false;
+                return "cancelled";
+            }
+            started = gssv.startSession(game.titleId, streamLocale, err, &status);
+        }
         else XC_LOGW("sign-in renewal: %s", renewErr.c_str());
     }
     if (!started) {
@@ -912,6 +982,7 @@ std::string play(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::Game
     }
     bool connected = false;
     bool wasInQueue = false;
+    bool sawProvisioning = false;
     std::string result = "cancelled";  // the loop below ends otherwise with its own reason
     // A console that is off for good (not asleep) never comes out of
     // Provisioning: give up after a minute (the cloud's queue may take long).
@@ -944,6 +1015,7 @@ std::string play(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::Game
         }
         pollErrors = 0;
         XC_LOGI("session state: %s", st.raw.c_str());
+        if (st.state == xcloud::SessionState::Provisioning) sawProvisioning = true;
         if (st.state == xcloud::SessionState::WaitingForResources) {
             wasInQueue = true;
             uint64_t now = platform::nowMs();
@@ -993,7 +1065,8 @@ std::string play(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::Game
                 playQueueReadyAlert(true);
             }
             g_ui->setLaunchStatus(ui::tr(ui::Str::StartingStream));
-            result = stream(gssv, am.cloudTimeQuery());
+            result = playStream(gssv, am.cloudTimeQuery(), restart, am.profile().xuid, game.sessionLimitSeconds,
+                                sawProvisioning || wasInQueue || status == 201);
             failed = result.rfind("ERROR", 0) == 0;
             break;
         }
@@ -1005,6 +1078,27 @@ std::string play(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::Game
     }
     gssv.stopSession();
     return result;
+}
+
+std::string play(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::GameTile& game, bool& failed,
+                 const std::string& regionName) {
+    const auto account = am.profile().xuid;
+    for (int requeues = 0;; ++requeues) {
+        bool restart = false;
+        auto result = playOnce(am, gssv, game, failed, regionName, restart, requeues ? account : std::string{});
+        const int64_t delayMs = sessionRequeueDelayMs(requeues);
+        if (!restart || delayMs == 0 || g_cancel || g_quit || account.empty() || am.profile().xuid != account)
+            return result;
+        g_ui->showLaunching(game, ui::tr(ui::Str::Reconnecting));
+        const uint64_t retryAt = platform::nowMs() + static_cast<uint64_t>(delayMs);
+        while (!g_cancel && !g_quit && platform::nowMs() < retryAt)
+            platform::sleepMs(100);
+        if (g_cancel || g_quit) {
+            failed = false;
+            return "cancelled";
+        }
+        XC_LOGI("cloud session ended: queuing again for %s", game.titleId.c_str());
+    }
 }
 
 // The name of the game being played (the stream screen's dialogs show it).

@@ -29,6 +29,12 @@ struct TextInputRequest {
     int maxLength = 0;   // 0: no limit
 };
 
+enum class SessionEndCause { Other, ConnectionLost, StreamingTimeExpired };
+
+inline SessionEndCause streamingTimeEndCause(const std::string& code) {
+    return code == "KickForOutOfStreamingTime" ? SessionEndCause::StreamingTimeExpired : SessionEndCause::Other;
+}
+
 struct StreamCallbacks {
     // `firstPacketUs`: when the frame's first packet came (platform::nowUs()), 0 if unknown.
     std::function<void(const uint8_t* data, size_t len, uint32_t rtpTimestamp, uint64_t firstPacketUs)> video;
@@ -47,7 +53,7 @@ struct StreamCallbacks {
     // The stream ended. Called once. `recoverable`: the connection was lost
     // (the cloud session may still be there to reconnect to); false when
     // the server ended it (idle kick, the game closed).
-    std::function<void(const std::string& reason, bool recoverable)> closed;
+    std::function<void(const std::string& reason, bool recoverable, SessionEndCause cause)> closed;
 };
 
 struct StreamOptions {

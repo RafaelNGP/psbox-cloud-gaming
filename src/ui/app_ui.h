@@ -74,6 +74,7 @@ struct GameTile {
     std::vector<std::string> ratingDescriptors;
     // Active friends playing this game now
     std::vector<FriendPlaying> friends;
+    int sessionLimitSeconds = 0;
 };
 
 // One of the user's own consoles, as "My consoles" shows it.
@@ -144,6 +145,7 @@ struct SettingsChoice {
     int maxBitrateMbps = 0;    // 0 automatic, else 5 / 10 / 15 / 20 / 25 / 30 / 35 / 40 / 45 / 50
     int gameVolume = 100;      // percent: 25 / 50 / 75 / 100 / 150
     bool queueReadyAlert = true; // Queue-ready chime and rumble alert
+    app::SessionPreferences sessionPrefs;
     bool previewFeatures = true; // xCloud preview client identification & ad-supported F2P streaming
     input::KeyMap keyMap = input::defaultKeyMap();  // the keyboard as a player's controller
     input::PadMap padMap = input::defaultPadMap();  // the controller's buttons toward the game (always complete)
@@ -219,6 +221,7 @@ constexpr int kSettingRows = 29;  // language, resolution, region, dead zone, tr
                                   // touchpad shortcuts, restore defaults, sync trophies, remove trophies, fps limit,
                                   // store country, interface & text scale
 
+constexpr int kAutoReconnectSetting = kSettingRows;
 struct SignInStage {
     std::string name;
     bool ok = false;

@@ -513,8 +513,14 @@ static void testAccountLists() {
     CHECK(s.useListsOf("111") == Settings::ListsSwitch::Adopted);
     CHECK(s.hidden.size() == 1 && s.listsAccount == "111");
     CHECK(s.useListsOf("111") == Settings::ListsSwitch::Same);
+    s.sessionPrefs.general[xc::app::Reconnect] = 1;
+    s.sessionPrefs.games["A"] = xc::app::inheritedSession;
+    s.sessionPrefs.games["A"][xc::app::ClockSize] = 2;
+    s.sessionClock.key = "session-of-111";
     CHECK(s.useListsOf("222") == Settings::ListsSwitch::Changed);
     CHECK(s.hidden.empty() && s.favorites.empty() && s.titlePlaytime.empty());
+    CHECK(s.sessionClock.key.empty());
+    CHECK(!s.sessionPrefs.effective("A")[xc::app::Reconnect] && s.sessionPrefs.games.empty());
     s.hidden = {"C", "D"};
     s.titlePlaytime["C"] = 30;
     const std::string path = "/tmp/xc_test_account_lists.json";
@@ -525,6 +531,9 @@ static void testAccountLists() {
     CHECK(back.listsAccount == "222" && back.hidden.size() == 2 && back.accountLists.count("111") == 1);
     CHECK(back.useListsOf("111") == Settings::ListsSwitch::Changed);
     CHECK(back.hidden == std::vector<std::string>{"A"} && back.favorites == std::vector<std::string>{"B"});
+    CHECK(back.sessionPrefs.effective("A")[xc::app::Reconnect] == 1);
+    CHECK(back.sessionPrefs.effective("A")[xc::app::ClockSize] == 2);
+    CHECK(back.sessionClock.key.empty());
     CHECK(back.titlePlaytime["A"] == 120 && back.accountLists.count("111") == 0);
     CHECK(back.accountLists["222"].hidden.size() == 2 && back.accountLists["222"].titlePlaytime["C"] == 30);
 }

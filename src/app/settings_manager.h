@@ -106,7 +106,7 @@ private:
     SettingsManager& operator=(const SettingsManager&) = delete;
 
     void notifyListeners(const SettingsChangeEvent& ev);
-    bool saveLocked() const;
+    bool saveLocked();
 
     mutable std::shared_mutex mutex_;
     Settings settings_;

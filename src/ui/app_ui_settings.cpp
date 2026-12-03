@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include "ui/app_ui_internal.h"
+#include "ui/session_choices.h"
 #include "ui/stream_menu.h"
 #include "input/gyro.h"
 #include "input/controller_backend.h"
@@ -658,6 +659,8 @@ std::vector<std::string> AppUi::settingOptions(int row) const {
     } else if (row == 14) {
         // So do the controller buttons'.
         out = {tr(settings_.padMap == input::defaultPadMap() ? Str::ProfileDefault : Str::ProfileCustom)};
+    } else if (row == kAutoReconnectSetting) {
+        for (int i = 0; i < app::sessionChoiceCounts[app::Reconnect]; ++i) out.push_back(sessionChoiceLabel(app::Reconnect, i));
     } else if (row == 22) {
         out = {tr(Str::Deactivated), tr(Str::Activated)};
     } else if (row == 15) {
@@ -720,6 +723,7 @@ int AppUi::settingSelected(int row) const {
     if (row == 16) return settings_.queueReadyAlert ? 1 : 0;
     if (row == 20) return std::clamp(settings_.videoDecoder, 0, 1);
     if (row == 21) return std::clamp(settings_.audioHaptics, 0, 3);
+    if (row == kAutoReconnectSetting) return settings_.sessionPrefs.general[app::Reconnect];
     if (row == 22) return settings_.previewFeatures ? 1 : 0;
     if (row == 24) return settings_.syncTrophies ? 1 : 0;
     if (row == 26) {
@@ -846,6 +850,8 @@ void AppUi::applySetting(int row, int index) {
         settings_.audioHaptics = std::clamp(index, 0, 3);
     } else if (row == 22) {
         settings_.previewFeatures = (index == 1);
+    } else if (row == kAutoReconnectSetting) {
+        settings_.sessionPrefs.general[app::Reconnect] = index;
     } else if (row == 27) {
         settings_.storeCountry = index == 0 ? std::string() : kLoginCountries[index - 1];
     } else if (row == 28) {
@@ -1252,7 +1258,7 @@ void AppUi::drawSettings(Canvas& c) {
     const int kGroupGap = settingsGroupGap(settings_.uiScale);
     constexpr int kListTop = kSettingsListTop, kClipTop = kSettingsClipTop;
     const int clipBottom = settingsClipBottom(settings_.uiScale);
-    Rect rows[kSettingRows];  // by row id
+    Rect rows[kAutoReconnectSetting+1];  // by row id
     int y = kListTop - static_cast<int>(std::lround(settingsScrollY_));
     c.setClip({kMargin - 8, kClipTop, kRowW + 16, clipBottom - kClipTop});
     for (const auto& [i, groupStart] : visibleSettingsRows(caps_)) {  // what caps_ rules out is hidden
@@ -1284,7 +1290,7 @@ void AppUi::drawSettings(Canvas& c) {
         } else {
             c.fillRect(r, focused ? rgba(255, 255, 255, 36) : rgba(255, 255, 255, 14), 12);
             if (focused && !dropdownOpen_) c.strokeRect({r.x - 4, r.y - 4, r.w + 8, r.h + 8}, kWhite, 3, 16);
-            int labelEnd = fonts_.semibold.drawTruncated(c, labels[i], r.x + 32, ty, kRowPx, r.w / 2 + 100, kWhite);
+            int labelEnd = fonts_.semibold.drawTruncated(c, i == kAutoReconnectSetting ? tr(Str::AutoReconnect) : labels[i], r.x + 32, ty, kRowPx, r.w / 2 + 100, kWhite);
             float cx = static_cast<float>(r.x + r.w - 40), cy = static_cast<float>(r.y + r.h / 2);
             const bool isSubmenuRow = (i == 3 || i == 4 || i == 12 || i == 14 || i == 15);
             if (isSubmenuRow) {
@@ -1394,8 +1400,9 @@ void AppUi::drawSettings(Canvas& c) {
         Str::SettingDescStoreCountry,
         Str::SettingDescUiScale,
     };
-    if (settingsRow_ >= 0 && settingsRow_ < kSettingRows) {
-        const char* desc = tr(kSettingDescs[settingsRow_]);
+    if (settingsRow_ >= 0 && settingsRow_ <= kAutoReconnectSetting) {
+        const char* desc = settingsRow_ < kSettingRows ? tr(kSettingDescs[settingsRow_]) :
+            tr(Str::SettingDescAutoReconnect);
         const int descMaxW = settings_.uiScale > 0 ? (kRowW - 20) : (kRowW - 40);
         auto lines = fonts_.regular.wrap(desc, 22, descMaxW, 2);
         const int hintBaseline = kH - 64;

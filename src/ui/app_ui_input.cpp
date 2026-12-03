@@ -1994,7 +1994,7 @@ UiEvent AppUi::handleLocked(const NavInput& in) {
                 countryIndex_ = settingSelected(8);
                 dirty_ = true;
             } else if (regionRefused_ && in.options) {  // Settings, on the sign-in country
-                screen_ = Screen::Settings;
+            screen_ = Screen::Settings;
                 settingsRow_ = 8;
                 settingsFromError_ = true;
                 settingsCountry_ = settings_.loginCountry;
