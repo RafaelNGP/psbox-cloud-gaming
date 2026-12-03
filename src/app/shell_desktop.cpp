@@ -97,7 +97,9 @@ bool pumpEvents() {
             display::sdlRepaint();
             break;
         case SDL_EVENT_WILL_ENTER_BACKGROUND:
+#if !defined(__ANDROID__)
             app::crash::setSuspended(true);
+#endif
             display::sdlSetSuspended(true);
             media::audioPause();
             break;
@@ -107,7 +109,9 @@ bool pumpEvents() {
         case SDL_EVENT_WILL_ENTER_FOREGROUND:
             break;
         case SDL_EVENT_DID_ENTER_FOREGROUND:
+#if !defined(__ANDROID__)
             app::crash::setSuspended(false);
+#endif
             display::sdlSetSuspended(false);
             media::audioResume();
             app::onEnteredForeground();
