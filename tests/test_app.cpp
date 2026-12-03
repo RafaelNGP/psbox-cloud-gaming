@@ -118,6 +118,12 @@ static void testSessionOptions() {
     CHECK(clock.open(keyB, 1800, 11600, true) == 0 && !clock.skipReconnect);
     CHECK(clock.open(keyA, 1800, 11700, false) == -1);
     CHECK(clock.open({}, 1800, 11800, true) == -1);
+    SessionClockRecord preroll;
+    CHECK(preroll.open(keyA, 1800, 10000, false) == -1);
+    preroll.skipReconnect = true;
+    CHECK(preroll.open(keyA, 1800, 10110, true) == 0);
+    CHECK(preroll.open(keyA, 1800, 10120, true) == 10);
+    CHECK(preroll.skipReconnect && estimatedSessionLeft(10, preroll.limit) == 1790);
     CHECK(estimatedSessionLeft(-1, 1800) == -1 && estimatedSessionLeft(100, 0) == -1);
     CHECK(estimatedSessionLeft(1801, 1800) == 0);
     for (int seconds : {1800, 301, 300, 0}) {

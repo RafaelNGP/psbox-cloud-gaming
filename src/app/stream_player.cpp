@@ -126,7 +126,8 @@ struct StreamPlayer::Impl {
     // Reconnecting after a lost connection, as the xbox.com client does: up
     // to 20 attempts a second apart while the cloud session is still there.
     std::atomic<bool> reconnecting{false};
-    std::atomic<bool> titleFocused{true};
+    enum class TitleFocus { Unknown, Unfocused, Focused };
+    std::atomic<TitleFocus> titleFocus{TitleFocus::Unknown};
     int reconnectAttempts = 0;
     std::atomic<uint32_t> reconnects{0};
     uint64_t lastRtpPackets = 0, lastAudioPackets = 0;
@@ -1047,7 +1048,8 @@ struct StreamPlayer::Impl {
             input::setTriggerRumble(scale(v.leftTrigger), scale(v.rightTrigger), v.durationMs, v.gamepadIndex);
         };
         cb.titleFocus = [this](bool focused) {
-            if (titleFocused.exchange(focused) != focused) XC_LOGI("title %s the focus", focused ? "has" : "lost");
+            const auto next = focused ? TitleFocus::Focused : TitleFocus::Unfocused;
+            if (titleFocus.exchange(next) != next) XC_LOGI("title %s the focus", focused ? "has" : "lost");
         };
         cb.idleWarning = [](int seconds) {
             platform::notify(ui::trf(ui::Str::IdleWarning, std::to_string(seconds)));
@@ -1328,7 +1330,9 @@ void StreamPlayer::sendKbm(const input::KbmInput& in) {
     impl_->inputCv.notify_one();
 }
 
-bool StreamPlayer::titleFocused() const { return impl_->titleFocused; }
+bool StreamPlayer::titleFocused() const { return impl_->titleFocus != Impl::TitleFocus::Unfocused; }
+
+bool StreamPlayer::titleFocusConfirmed() const { return impl_->titleFocus == Impl::TitleFocus::Focused; }
 
 void StreamPlayer::setTouchEnabled(bool on) {
     if (auto s = impl_->current(); s && impl_->running) s->setTouchEnabled(on);

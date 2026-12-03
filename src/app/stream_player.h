@@ -58,6 +58,7 @@ public:
     // False while another window has the focus on the cloud console (the
     // account picker, a publisher's page).
     bool titleFocused() const;
+    bool titleFocusConfirmed() const;
     // Touch input announced on or off (off at the start).
     void setTouchEnabled(bool on);
     // Controllers 1..3 coming and going (0 is there from the start).

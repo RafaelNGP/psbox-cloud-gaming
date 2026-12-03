@@ -161,20 +161,21 @@ std::string playStream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& clo
         media::setAudioHapticsLevel(hapticLvl);
     }
     int64_t initialElapsed = -1;
-    const uint64_t clockStarted = platform::nowMs();
+    uint64_t clockStarted = platform::nowMs();
+    std::string sessionKey;
     if (!gssv.isHome()) {
         const auto& path = gssv.activeSessionPath();
-        std::string sessionKey;
         if (!path.empty() && !account.empty()) {
             // Only retain the derived key used to recognize a resumed session.
             const std::string material = account + '\0' + g_stageTitle + '\0' + path;
             sessionKey = sha256Hex(material);
         }
         std::lock_guard<std::mutex> lock(g_settingsMutex);
-        initialElapsed = g_settings.sessionClock.open(sessionKey, limit, auth::unixNow(), knownNewSession);
+        initialElapsed = g_settings.sessionClock.open(sessionKey, limit, auth::unixNow(), knownNewSession && limit <= 0);
         limit = g_settings.sessionClock.limit;
         g_settings.save(settingsPath());
     }
+    bool waitingForTitle = knownNewSession && limit > 0 && initialElapsed < 0 && !sessionKey.empty();
     std::string err;
     if (!player.start(err)) return "ERROR: " + ui::trf(ui::Str::StreamFailed, err);
     LowLatencyNetGuard netGuard;
@@ -336,6 +337,14 @@ std::string playStream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& clo
     stream::wifiFillerStart();  // finds the router to ask; idle until a rate is set
     while (player.running() && !g_cancel) {
         beat("loop");
+        if (waitingForTitle && player.titleFocusConfirmed()) {
+            clockStarted = platform::nowMs();
+            std::lock_guard<std::mutex> lock(g_settingsMutex);
+            initialElapsed = g_settings.sessionClock.open(sessionKey, limit, auth::unixNow(), true);
+            g_settings.save(settingsPath());
+            waitingForTitle = false;
+            XC_LOGI("session timer: game gained focus; countdown started");
+        }
         // netdiag: R1 and, 3 s later, L1 (back to the same tab) every N
         // seconds, so an idle lobby is not dropped; logged, to leave those
         // moments out of the analysis.

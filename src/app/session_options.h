@@ -35,16 +35,18 @@ struct SessionClockRecord {
     int limit = 0;
     bool skipReconnect = false;
 
-    // Update once after provisioning, before the stream menu is shown.
-    int64_t open(const std::string& sessionKey, int reportedLimit, int64_t now, bool knownNew) {
+    // Record a known start at provisioning for uncapped sessions, or when a
+    // capped session first gives focus to the game after its preroll.
+    int64_t open(const std::string& sessionKey, int reportedLimit, int64_t now, bool startKnown) {
         if (sessionKey.empty() || sessionKey != key) {
             key = sessionKey;
-            startUtc = knownNew && !key.empty() ? now : 0;
+            startUtc = 0;
             limit = reportedLimit;
             skipReconnect = false;
         } else if (reportedLimit > 0) {
             limit = reportedLimit;
         }
+        if (!key.empty() && startUtc == 0 && startKnown) startUtc = now;
         return startUtc > 0 && now >= startUtc ? now - startUtc : -1;
     }
 };

@@ -374,7 +374,7 @@ struct StreamSession::Impl {
         XC_LOGI("message %s %s", type.c_str(), target.c_str());
         if (target == "/streaming/properties/titleinfo") {
             auto info = json::parse((*j)["content"].str());
-            if (info && cb.titleFocus) cb.titleFocus((*info)["focused"].asBool());
+            if (info && (*info)["focused"].isBool() && cb.titleFocus) cb.titleFocus((*info)["focused"].asBool());
         }
         if (target == "/streaming/sessionLifetimeManagement/serverInitiatedDisconnect") {
             std::string body = (*j)["content"].str();
