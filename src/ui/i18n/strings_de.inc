@@ -649,4 +649,6 @@ constexpr Column kGerman = {
     "Umlaufbahn", // SkinOrbit
     "Sakura", // SkinSakura
     "Darstellung", // SessionAppearance
+    "Sichere Verbindungen wurden abgelehnt, weil Datum und Uhrzeit dieses Geräts falsch zu sein scheinen (er zeigt %s). Korrigiere sie in den Systemeinstellungen und versuche es erneut.", // ClockWrongDevice
+    "Prüfe Datum und Uhrzeit dieses Geräts (%s).", // ClockWrongNoticeDevice
 };

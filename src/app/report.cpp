@@ -120,6 +120,7 @@ std::string logExcerpt(const std::string& logText, bool previousSession, size_t 
         if (i == 0 || lines[i].find("[E]") != std::string::npos || lines[i].find("[W]") != std::string::npos ||
             lines[i].find("session summary:") != std::string::npos || lines[i].find("crash:") != std::string::npos ||
             lines[i].find("network test:") != std::string::npos || lines[i].find("sign-in check:") != std::string::npos ||
+            lines[i].find("library delta:") != std::string::npos ||
             i + lastLines >= lines.size())
             keep.insert(i);
     std::string out;

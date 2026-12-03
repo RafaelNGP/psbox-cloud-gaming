@@ -649,4 +649,6 @@ constexpr Column kEnglish = {
     "Orbit", // SkinOrbit
     "Sakura", // SkinSakura
     "Appearance", // SessionAppearance
+    "Secure connections were refused because this device's date and time look wrong (it says %s). Correct them in the system's settings, then try again.", // ClockWrongDevice
+    "Check this device’s date and time (%s).", // ClockWrongNoticeDevice
 };

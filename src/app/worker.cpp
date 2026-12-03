@@ -227,7 +227,7 @@ void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
         } else if (net::lastTlsProblem() == net::TlsProblem::Clock) {
             // The console's clock: a certificate isn't valid at its date (the
             // log line above has the details).
-            g_ui->showError(ui::trf(shell::caps().console ? ui::Str::ClockWrong : ui::Str::ClockWrongPc, net::todayText()));
+            g_ui->showError(ui::clockWarning(shell::caps().console, false, net::todayText()));
         } else if (net::lastTlsProblem() == net::TlsProblem::Untrusted ||
                    net::lastTlsProblem() == net::TlsProblem::NameMismatch) {
             g_ui->showError(ui::tr(ui::Str::ConnectionIntercepted));
@@ -882,7 +882,7 @@ void worker() {
                         g_ui->showPlayError(ui::trf(ui::Str::DeviceTypeRestrictedOn, tile.name, devices), tile);
                 } else if (failed) {
                     if (net::lastTlsProblem() == net::TlsProblem::Clock) {
-                        g_ui->showError(ui::trf(shell::caps().console ? ui::Str::ClockWrong : ui::Str::ClockWrongPc, net::todayText()));
+                        g_ui->showError(ui::clockWarning(shell::caps().console, false, net::todayText()));
                     } else if (net::lastTlsProblem() == net::TlsProblem::Untrusted ||
                                net::lastTlsProblem() == net::TlsProblem::NameMismatch) {
                         g_ui->showError(ui::tr(ui::Str::ConnectionIntercepted));

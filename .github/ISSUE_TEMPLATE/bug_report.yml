@@ -5,13 +5,13 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for testing! The log is the most useful thing you can send:
-        it is at `/data/psbox/xcloud.log` on the PS5 (copy it over FTP;
-        before v0.9.7 it was at `/data/homebrew/PPSA99810/xcloud.log`).
-        Recent versions keep nothing that identifies you in it (no sign-in
-        code, gamertag or PS5 user names); still, have a look before posting it.
+        After reproducing the issue, choose **Report a problem** in the app's
+        settings or on the error screen. It opens this form with a sanitized log
+        excerpt already filled in. After a crash, use the report offered on restart.
 
-        **Never attach `account.json`**: it gives access to your Microsoft account.
+        If you cannot open the app on PS4 or PS5, you can copy
+        `/data/psbox/xcloud.log` over FTP. Review any log before posting it.
+        **Never attach account files (`account*.json`) or include sign-in codes.**
         For security problems, use the private report link in SECURITY.md instead.
   - type: textarea
     id: what
@@ -24,11 +24,14 @@ body:
     id: platform
     attributes:
       label: Platform
-      description: Platform where you run the application.
+      description: Select every platform where you reproduced the problem.
+      multiple: true
       options:
         - PlayStation 4
         - PlayStation 5
         - Linux
+        - Windows
+        - Android
         - Other
     validations:
       required: true
@@ -43,9 +46,8 @@ body:
     id: firmware
     attributes:
       label: PlayStation Firmware
+      description: For PlayStation reports only.
       placeholder: e.g. 4.03
-    validations:
-      required: true
   - type: input
     id: game
     attributes:
@@ -66,7 +68,7 @@ body:
     id: log
     attributes:
       label: xcloud.log
-      description: Paste the full contents of /data/psbox/xcloud.log (or /data/homebrew/PPSA99810/xcloud.log before v0.9.7, or attach the file).
+      description: Keep the log excerpt prefilled by the app, or paste the relevant lines from the affected session. For several platforms, identify each log. If you cannot get a log, explain why.
       render: text
     validations:
       required: true

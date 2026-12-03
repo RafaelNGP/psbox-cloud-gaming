@@ -79,6 +79,15 @@ const char* tr(Str id) {
     return s && *s ? s : kEnglish[i];
 }
 
+std::string clockWarning(bool console, bool partialContent, const std::string& date) {
+    if (console) return trf(partialContent ? Str::ClockWrongNotice : Str::ClockWrong, date);
+#if defined(__ANDROID__)
+    return trf(partialContent ? Str::ClockWrongNoticeDevice : Str::ClockWrongDevice, date);
+#else
+    return trf(partialContent ? Str::ClockWrongNoticePc : Str::ClockWrongPc, date);
+#endif
+}
+
 std::string trf(Str id, const std::string& arg) {
     std::string s = tr(id);
     size_t at = s.find("%s");

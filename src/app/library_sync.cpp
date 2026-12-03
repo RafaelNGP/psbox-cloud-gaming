@@ -23,12 +23,15 @@ size_t Library::syncDelta(xcloud::GssvClient& gssv, const Changed& changed, std:
     if (!language.empty()) language_ = language;
     std::vector<xcloud::Title> titles;
     std::string listErr;
+    const bool ps4 = platform::isPS4();
+    if (ps4) XC_LOGI("library delta: before title list: %s", platform::diagnostics().c_str());
     if (!gssv.listTitles(titles, listErr, false)) {
         err = listErr;
         incomplete_ = true;  // the cache stays on the screen; the caller says so and tries again
         return 0;
     }
     incomplete_ = false;
+    if (ps4) XC_LOGI("library delta: before indexing %zu titles: %s", titles.size(), platform::diagnostics().c_str());
     for (const auto& t : titles) {
         if (!t.productId.empty()) {
             if (!t.titleId.empty() && t.titleId != "None") {
@@ -64,6 +67,7 @@ size_t Library::syncDelta(xcloud::GssvClient& gssv, const Changed& changed, std:
     }
 
     // 1. Fetch All Games catalog feed
+    if (ps4) XC_LOGI("library delta: before catalog feeds: %s", platform::diagnostics().c_str());
     xcloud::ProductList allSigl;
     std::string siglErr;
     if (xcloud::fetchList(xcloud::sigl::kAllGames, market_, language_, allSigl, siglErr)) {

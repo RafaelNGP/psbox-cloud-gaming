@@ -658,6 +658,8 @@ enum class Str {
     SkinOrbit,
     SkinSakura,
     SessionAppearance,
+    ClockWrongDevice,
+    ClockWrongNoticeDevice,
     Count
 };
 
@@ -676,6 +678,7 @@ const char* catalogLanguage();
 const char* gameLocale();
 
 const char* tr(Str id);
+std::string clockWarning(bool console, bool partialContent, const std::string& date);
 // tr() with one "%s" substituted.
 std::string trf(Str id, const std::string& arg);
 // tr() with two "%s" substituted in order.
