@@ -666,6 +666,7 @@ enum class Str {
     PreviewUnconfirmed,
     PreviewSaveFailed,
     PreviewRetryIn,
+    ModernWarfareIIICloudAccess,
     Count
 };
 

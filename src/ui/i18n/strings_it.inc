@@ -657,4 +657,5 @@ constexpr Column kItalian = {
     "Impossibile confermare Preview", // PreviewUnconfirmed
     "Impossibile salvare l’impostazione Preview", // PreviewSaveFailed
     "Riprova Preview tra %s", // PreviewRetryIn
+    "Game Pass Premium o Ultimate. Se acquisti il gioco, puoi giocare in streaming con annunci.", // ModernWarfareIIICloudAccess
 };

@@ -657,4 +657,5 @@ constexpr Column kGerman = {
     "Preview konnte nicht bestätigt werden", // PreviewUnconfirmed
     "Preview-Einstellung konnte nicht gespeichert werden", // PreviewSaveFailed
     "Preview erneut testen in %s", // PreviewRetryIn
+    "Game Pass Premium oder Ultimate. Wenn du das Spiel kaufst, kannst du es mit Werbung streamen.", // ModernWarfareIIICloudAccess
 };
