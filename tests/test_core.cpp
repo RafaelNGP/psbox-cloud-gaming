@@ -665,11 +665,13 @@ static void testReport() {
 
     // The excerpt: the session wanted, its warnings / errors and last lines.
     std::string log = "10:00 [I] === PSBox Cloud Gaming starting ===\n10:00 [E] old error\n"
-                      "11:00 [I] === PSBox Cloud Gaming starting ===\n";
+                      "11:00 [I] === PSBox Cloud Gaming starting ===\n"
+                      "11:01 [I] library delta: before indexing 2863 titles\n";
     for (int i = 0; i < 40; ++i) log += "11:01 [I] line " + std::to_string(i) + "\n";
     log += "11:02 [W] a warning\n11:03 [I] tail\n";
     std::string now = logExcerpt(log, false, 5), before = logExcerpt(log, true, 5);
     CHECK(now.find("old error") == std::string::npos && now.find("a warning") != std::string::npos);
+    CHECK(now.find("library delta: before indexing 2863 titles") != std::string::npos);
     CHECK(now.find("line 39") != std::string::npos && now.find("line 3\n") == std::string::npos && now.find("...") != std::string::npos);
     CHECK(before.find("old error") != std::string::npos && before.find("line") == std::string::npos);
     CHECK(logExcerpt("no sessions\n", true).empty());

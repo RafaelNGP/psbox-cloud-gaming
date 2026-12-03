@@ -649,4 +649,6 @@ constexpr Column kPortugueseBR = {
     "Órbita", // SkinOrbit
     "Sakura", // SkinSakura
     "Aparência", // SessionAppearance
+    "As conexões seguras foram recusadas porque a data e a hora deste dispositivo parecem erradas (ele diz %s). Acerte nas configurações do sistema e tente de novo.", // ClockWrongDevice
+    "Confira a data e a hora deste dispositivo (%s).", // ClockWrongNoticeDevice
 };

@@ -1356,9 +1356,11 @@ bool Core::frame() {
         ui::Screen now = g_ui->screen();
         if (now == ui::Screen::Home || now == ui::Screen::Details || now == ui::Screen::Settings) {
             clockTold = true;
-            platform::notify(ui::trf(shell::caps().console ? ui::Str::ClockWrongNotice : ui::Str::ClockWrongNoticePc,
-                                     net::todayText()),
-                             "the console's clock looks wrong (notification)");
+            auto warning = ui::clockWarning(shell::caps().console, true, net::todayText());
+#if defined(__ANDROID__)
+            g_ui->showToast(warning);
+#endif
+            platform::notify(warning, "the system clock looks wrong (notification)");
         }
     }
     // After an update: the new version, started in place of this one.

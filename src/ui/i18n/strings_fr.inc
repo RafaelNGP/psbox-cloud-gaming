@@ -649,4 +649,6 @@ constexpr Column kFrench = {
     "Orbite", // SkinOrbit
     "Sakura", // SkinSakura
     "Apparence", // SessionAppearance
+    "Les connexions sécurisées ont été refusées car la date et l'heure de cet appareil semblent fausses (il indique %s). Corrigez-les dans les paramètres du système, puis réessayez.", // ClockWrongDevice
+    "Vérifiez la date et l’heure de cet appareil (%s).", // ClockWrongNoticeDevice
 };
