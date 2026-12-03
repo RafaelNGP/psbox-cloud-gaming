@@ -660,6 +660,7 @@ enum class Str {
     SessionAppearance,
     ClockWrongDevice,
     ClockWrongNoticeDevice,
+    DnsLookupFailedPs4,
     Count
 };
 

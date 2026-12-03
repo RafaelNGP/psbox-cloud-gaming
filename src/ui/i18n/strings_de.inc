@@ -651,4 +651,5 @@ constexpr Column kGerman = {
     "Darstellung", // SessionAppearance
     "Sichere Verbindungen wurden abgelehnt, weil Datum und Uhrzeit dieses Geräts falsch zu sein scheinen (er zeigt %s). Korrigiere sie in den Systemeinstellungen und versuche es erneut.", // ClockWrongDevice
     "Prüfe Datum und Uhrzeit dieses Geräts (%s).", // ClockWrongNoticeDevice
+    "DNS-Auflösung für Microsoft-Server fehlgeschlagen. Probiere auf der PS4 mit Jailbreak 45.56.67.85 oder 62.210.38.117 als primären DNS. Prüfe, ob er login.microsoftonline.com auflöst, und versuche es erneut.", // DnsLookupFailedPs4
 };
