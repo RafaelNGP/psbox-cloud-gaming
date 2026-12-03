@@ -228,9 +228,9 @@ constexpr Column kEnglish = {
     "South Korea",                                    // CountryKR
     "Poland",                                         // CountryPL
     "United States",                                  // CountryUS
-    "Secure connections were refused because the PS5's date and time look wrong (it says %s). Set them in Settings > System > Date and Time, then try again.", // ClockWrong
+    "Secure connections were refused because this console's date and time look wrong (it says %s). Correct them in the system settings, then try again.", // ClockWrong
     "A secure connection was refused: something on the network (a DNS server, proxy or filter) is answering for Microsoft's sites. Try without it, then try again.", // ConnectionIntercepted
-    "PS5 date and time look wrong (%s): some content can't load. Set them in Settings > System > Date and Time.", // ClockWrongNotice
+    "This console's date and time look wrong (%s): some content can't load. Correct them in the system settings.", // ClockWrongNotice
     "Your sign-in couldn't be saved on the console, so it will be asked again next time. Please report it (Settings > △).", // SignInNotSaved
     "Estimated wait: %s s", // QueueSeconds
     "Estimated wait: %s min", // QueueMinutes
@@ -429,8 +429,8 @@ constexpr Column kEnglish = {
     "Requires Xbox Game Pass Ultimate for cloud streaming", // GamePassRequired
     "In queue (wait time indeterminate • waiting for %s)", // InQueueIndeterminate
     "In queue (estimated wait: %s • waiting for %s)", // InQueueEstimated
-    "To stream free-to-play games beyond Fortnite without Game Pass, enable 'Preview Features' in app Settings and on xbox.com/play.", // F2pPreviewRequiredDesc
-    "This account needs to enable 'Preview Features' in its profile on xbox.com/play to unlock ad-supported free-to-play streaming.", // F2pPreviewAccountNeededDesc
+    "Xbox denied streaming access for this account. If the game is offered through Preview Features, check that the option is enabled in the app and on xbox.com/play.", // F2pPreviewRequiredDesc
+    "Xbox denied streaming access for this account. If the game is offered through Preview Features, check that the option is enabled on xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Player",                                    // MenuPlayer
     "Strum", // MenuStrum
     "Star power by raising", // MenuTilt

@@ -228,9 +228,9 @@ constexpr Column kFrench = {
     "Corée du Sud",
     "Pologne",
     "États-Unis",
-    "Les connexions sécurisées ont été refusées car la date et l'heure de la PS5 semblent fausses (elle indique %s). Réglez-les dans Paramètres > Système > Date et heure, puis réessayez.",
+    "Les connexions sécurisées ont été refusées car la date et l’heure de cette console semblent incorrectes (date affichée : %s). Corrigez-les dans les paramètres système, puis réessayez.",
     "Une connexion sécurisée a été refusée : quelque chose sur le réseau (serveur DNS, proxy ou filtre) répond à la place des sites de Microsoft. Essayez sans, puis réessayez.",
-    "La date et l'heure de la PS5 semblent fausses (%s) : une partie du contenu ne se charge pas. Réglez-les dans Paramètres > Système > Date et heure.",
+    "La date et l’heure de cette console semblent incorrectes (%s) : certains contenus ne se chargent pas. Corrigez-les dans les paramètres système.",
     "Impossible d'enregistrer la connexion sur la console : elle sera redemandée la prochaine fois. Signalez-le (Paramètres > △).",
     "Attente estimée : %s s", // QueueSeconds
     "Attente estimée : %s min", // QueueMinutes
@@ -429,8 +429,8 @@ constexpr Column kFrench = {
     "Nécessite un abonnement Xbox Game Pass Ultimate pour le cloud gaming", // GamePassRequired
     "En file d'attente (temps indéterminé • attente depuis %s)", // InQueueIndeterminate
     "En file d'attente (temps estimé : %s • attente depuis %s)", // InQueueEstimated
-    "Pour jouer aux jeux gratuits autres que Fortnite sans Game Pass, activez les 'Fonctionnalités Preview' dans les Paramètres et sur xbox.com/play.", // F2pPreviewRequiredDesc
-    "Ce compte doit activer les 'Fonctionnalités Preview' sur son profil sur xbox.com/play pour débloquer le streaming gratuit avec publicités.", // F2pPreviewAccountNeededDesc
+    "Xbox a refusé à ce compte l’accès au jeu en streaming. Si le jeu est proposé via les Fonctionnalités Preview, vérifiez qu’elles sont activées dans l’application et sur xbox.com/play.", // F2pPreviewRequiredDesc
+    "Xbox a refusé à ce compte l’accès au jeu en streaming. Si le jeu est proposé via les Fonctionnalités Preview, vérifiez qu’elles sont activées sur xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Joueur",                                    // MenuPlayer
     "Grattage", // MenuStrum
     "Star Power en levant", // MenuTilt

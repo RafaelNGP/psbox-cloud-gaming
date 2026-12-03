@@ -228,9 +228,9 @@ constexpr Column kPortugueseBR = {
     "Coreia do Sul",
     "Polônia",
     "Estados Unidos",
-    "As conexões seguras foram recusadas porque a data e a hora do PS5 parecem erradas (ele diz %s). Acerte em Configurações > Sistema > Data e hora e tente de novo.",
+    "As conexões seguras foram recusadas porque a data e a hora deste console parecem erradas (data detectada: %s). Corrija nas configurações do sistema e tente de novo.",
     "Uma conexão segura foi recusada: algo na rede (um servidor DNS, proxy ou filtro) está respondendo no lugar dos sites da Microsoft. Tente sem ele e tente de novo.",
-    "A data e a hora do PS5 parecem erradas (%s): parte do conteúdo não carrega. Acerte em Configurações > Sistema > Data e hora.",
+    "A data e a hora deste console parecem erradas (%s): parte do conteúdo não carrega. Corrija nas configurações do sistema.",
     "Não foi possível salvar o login no console, então ele será pedido de novo na próxima vez. Relate o problema (Configurações > △).",
     "Espera estimada: %s s", // QueueSeconds
     "Espera estimada: %s min", // QueueMinutes
@@ -429,8 +429,8 @@ constexpr Column kPortugueseBR = {
     "Requer assinatura Xbox Game Pass Ultimate para streaming na nuvem", // GamePassRequired
     "Na fila (tempo estimado indeterminado • aguardando há %s)", // InQueueIndeterminate
     "Na fila (tempo estimado: %s • aguardando há %s)", // InQueueEstimated
-    "Para transmitir jogos gratuitos além de Fortnite em contas sem Game Pass, ative os 'Recursos Preview' nas Configurações do app e no site xbox.com/play.", // F2pPreviewRequiredDesc
-    "Esta conta precisa habilitar os 'Recursos Preview' no perfil em xbox.com/play para liberar o streaming com anúncios de jogos gratuitos.", // F2pPreviewAccountNeededDesc
+    "O Xbox recusou o acesso desta conta ao streaming do jogo. Se ele estiver disponível pelos Recursos Preview, confira se a opção está ativa no app e em xbox.com/play.", // F2pPreviewRequiredDesc
+    "O Xbox recusou o acesso desta conta ao streaming do jogo. Se ele estiver disponível pelos Recursos Preview, confira se a opção está ativa em xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Jogador",                                   // MenuPlayer
     "Palhetada", // MenuStrum
     "Star Power ao levantar", // MenuTilt
