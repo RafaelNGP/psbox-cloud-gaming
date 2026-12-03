@@ -1386,12 +1386,26 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
     }
     if (!effectivePlayable) {
         // Bought separately or outside the subscription: no Play button.
-        std::string msg = (isFreePlayer && !isF2P) ? tr(Str::GamePassRequired) : (planName ? trf(Str::IncludedWithPlan, planName) : std::string(tr(Str::NotPlayable)));
-        int w = std::max(560, fonts_.semibold.measure(msg, 28) + 124);
-        Rect note{kMargin, std::max(y + 48, 620), w, 76};
+        std::string msg;
+        if (g->titleId == "CALLOFDUTYMODERNWARFAREIII")
+            msg = tr(Str::ModernWarfareIIICloudAccess);
+        else if (isFreePlayer && !isF2P)
+            msg = tr(Str::GamePassRequired);
+        else
+            msg = planName ? trf(Str::IncludedWithPlan, planName) : tr(Str::NotPlayable);
+
+        const auto lines = fonts_.semibold.wrap(msg, 28, 1040, 3);
+        int textWidth = 0;
+        for (const auto& line : lines) textWidth = std::max(textWidth, fonts_.semibold.measure(line, 28));
+        Rect note{kMargin, std::max(y + 48, 620), std::max(560, textWidth + 124),
+                  76 + 36 * std::max(0, static_cast<int>(lines.size()) - 1)};
         c.fillRect(note, rgba(255, 255, 255, 40), 38);
         drawLock(c, note.x + 52, note.y + note.h / 2);
-        fonts_.semibold.draw(c, msg, note.x + 90, note.y + 22, 28, kGray);
+        int textY = note.y + 22;
+        for (const auto& line : lines) {
+            fonts_.semibold.draw(c, line, note.x + 90, textY, 28, kGray);
+            textY += 36;
+        }
 
         int nextBadgeX = note.x + note.w + 24;
         uint64_t playedSeconds = 0;
