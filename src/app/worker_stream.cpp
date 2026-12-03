@@ -827,6 +827,14 @@ std::string playStream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& clo
         const auto key = gameProfileKey(g_stageProduct, g_stageTitle);
         restart = g_settings.sessionPrefs.effective(key)[Reconnect] && !g_settings.sessionClock.skipReconnect;
     }
+    if (restart && cause == stream::SessionEndCause::StreamingTimeExpired) {
+        auth::ContentAccessPlaytime quota;
+        restart = !g_cancel && !g_quit && !cloudQuery.marketplace.token.empty() &&
+                  auth::queryCloudTime(cloudQuery, quota, 3000) &&
+                  std::any_of(quota.accountBuckets.begin(), quota.accountBuckets.end(), [](const auto& bucket) {
+                      return bucket.second.first >= 0 || bucket.second.second >= 0;
+                  }) && (quota.unlimited || quota.accountRemaining > 0);
+    }
     if (!normalEnd) {
         g_gameClosedOnServer = reason.rfind("the game closed on the server", 0) == 0;
         return "ERROR: " + ui::trf(ui::Str::StreamFailed, reason);
@@ -841,7 +849,7 @@ std::string playStream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& clo
 }  // namespace
 
 static std::string playOnce(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::GameTile& game, bool& failed,
-                 const std::string& regionName, bool& restart) {
+                 const std::string& regionName, bool& restart, const std::string& retryAccount) {
     g_gameClosedOnServer = false;
     failed = true;
     // A home session's id is the console's: only its start in the log.
@@ -917,12 +925,25 @@ static std::string playOnce(auth::AuthManager& am, xcloud::GssvClient& gssv, con
     crash::setStage(gssv.isHome() ? "starting own Xbox" : ("starting " + game.titleId).c_str());
     if (std::string res = platform::diagnostics(); !res.empty()) XC_LOGI("resources before the stream: %s", res.c_str());
     int status = 0;
+    const auto cancelled = [&] {
+        return g_cancel || g_quit || (!retryAccount.empty() && am.profile().xuid != retryAccount);
+    };
+    if (cancelled()) {
+        failed = false;
+        return "cancelled";
+    }
     bool started = gssv.startSession(game.titleId, streamLocale, err, &status);
     if (!started && status == 401 && !g_cancel) {
         // The token refused before its time: renewed once, asked again.
         XC_LOGW("%s; renewing the sign-in and asking again", err.c_str());
         std::string renewErr;
-        if (keepSignedIn(am, gssv, renewErr, true)) started = gssv.startSession(game.titleId, streamLocale, err, &status);
+        if (keepSignedIn(am, gssv, renewErr, true)) {
+            if (cancelled()) {
+                failed = false;
+                return "cancelled";
+            }
+            started = gssv.startSession(game.titleId, streamLocale, err, &status);
+        }
         else XC_LOGW("sign-in renewal: %s", renewErr.c_str());
     }
     if (!started) {
@@ -1052,11 +1073,13 @@ static std::string playOnce(auth::AuthManager& am, xcloud::GssvClient& gssv, con
 
 std::string play(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::GameTile& game, bool& failed,
                  const std::string& regionName) {
+    const auto account = am.profile().xuid;
     for (int requeues = 0;; ++requeues) {
         bool restart = false;
-        auto result = playOnce(am, gssv, game, failed, regionName, restart);
+        auto result = playOnce(am, gssv, game, failed, regionName, restart, requeues ? account : std::string{});
         const int64_t delayMs = sessionRequeueDelayMs(requeues);
-        if (!restart || delayMs == 0 || g_cancel || g_quit) return result;
+        if (!restart || delayMs == 0 || g_cancel || g_quit || account.empty() || am.profile().xuid != account)
+            return result;
         g_ui->showLaunching(game, ui::tr(ui::Str::Reconnecting));
         const uint64_t retryAt = platform::nowMs() + static_cast<uint64_t>(delayMs);
         while (!g_cancel && !g_quit && platform::nowMs() < retryAt)

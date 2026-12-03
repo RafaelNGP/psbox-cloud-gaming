@@ -199,16 +199,21 @@ bool Settings::load(const std::string& path) {
     for (const auto& [name, ms] : (*j)["regionRtt"].members())
         if (ms.asInt() > 0) regionRtt[name] = static_cast<int>(ms.asInt());
     queueReadyAlert = (*j)["queueReadyAlert"].asBool(queueReadyAlert);
-    sessionPrefs = {};
-    auto readChoices = [](const json::Value& obj, SessionChoices values, int minimum) {
-        for (size_t i = 0; i < values.size() && i < obj.items().size(); ++i)
-            values[i] = static_cast<int>(std::clamp<int64_t>(obj.items()[i].asInt(values[i]), minimum, sessionChoiceCounts[i]-1));
-        return values;
+    auto readSessionPrefs = [](const json::Value& object) {
+        auto readChoices = [](const json::Value& choices, SessionChoices values, int minimum) {
+            for (size_t i = 0; i < values.size() && i < choices.items().size(); ++i)
+                values[i] = static_cast<int>(std::clamp<int64_t>(choices.items()[i].asInt(values[i]), minimum,
+                                                                 sessionChoiceCounts[i] - 1));
+            return values;
+        };
+        SessionPreferences prefs;
+        prefs.general = readChoices(object["sessionDisplay"], prefs.general, 0);
+        prefs.general[Reconnect] = object["autoReconnect"].asBool(false);
+        for (const auto& [key, value] : object["gameSessionOptions"].members())
+            if (!key.empty()) prefs.games[key] = readChoices(value, inheritedSession, -1);
+        return prefs;
     };
-    sessionPrefs.general[Reconnect] = (*j)["autoReconnect"].asBool(false);
-    sessionPrefs.general = readChoices((*j)["sessionDisplay"], sessionPrefs.general, 0);
-    for (const auto& [key, val] : (*j)["gameSessionOptions"].members())
-        sessionPrefs.games[key] = readChoices(val, inheritedSession, -1);
+    sessionPrefs = readSessionPrefs(*j);
     sessionClock = {};
     auto clockKey = (*j)["clockSessionKey"].str();
     if (clockKey.size() == 64 && clockKey.find_first_not_of("0123456789abcdef") == std::string::npos) {
@@ -240,6 +245,7 @@ bool Settings::load(const std::string& path) {
     for (const auto& [xuid, lists] : (*j)["accountLists"].members()) {
         if (xuid.empty() || xuid == listsAccount) continue;
         AccountLists& l = accountLists[xuid];
+        l.sessionPrefs = readSessionPrefs(lists);
         for (const auto& id : lists["hidden"].items())
             if (!id.str().empty()) l.hidden.push_back(id.str());
         for (const auto& id : lists["favorites"].items())
@@ -371,12 +377,14 @@ GameProfile Settings::profileForGame(const std::string& productId, const std::st
 
 Settings::ListsSwitch Settings::useListsOf(const std::string& xuid) {
     if (xuid.empty() || xuid == listsAccount) return ListsSwitch::Same;
+    sessionClock = {};
     if (listsAccount.empty()) {  // from before the lists had an owner: this account's
         listsAccount = xuid;
         accountLists.erase(xuid);
         return ListsSwitch::Adopted;
     }
-    accountLists[listsAccount] = AccountLists{std::move(hidden), std::move(favorites), std::move(titlePlaytime)};
+    accountLists[listsAccount] = AccountLists{std::move(hidden), std::move(favorites), std::move(titlePlaytime),
+                                              std::move(sessionPrefs)};
     AccountLists mine;
     if (auto it = accountLists.find(xuid); it != accountLists.end()) {
         mine = std::move(it->second);
@@ -385,6 +393,7 @@ Settings::ListsSwitch Settings::useListsOf(const std::string& xuid) {
     hidden = std::move(mine.hidden);
     favorites = std::move(mine.favorites);
     titlePlaytime = std::move(mine.titlePlaytime);
+    sessionPrefs = std::move(mine.sessionPrefs);
     listsAccount = xuid;
     return ListsSwitch::Changed;
 }
@@ -461,17 +470,20 @@ bool Settings::save(const std::string& path) const {
     v.set("voiceRouting", voiceRouting);
     v.set("padSpeakerVolume", padSpeakerVolume);
     v.set("queueReadyAlert", queueReadyAlert);
-    auto writeChoices = [](const SessionChoices& values) {
-        auto list = json::Value::array();
-        for (int value : values) list.push(value);
-        return list;
+    const auto writeSessionPrefs = [](json::Value& object, const SessionPreferences& prefs) {
+        auto writeChoices = [](const SessionChoices& values) {
+            auto list = json::Value::array();
+            for (int value : values) list.push(value);
+            return list;
+        };
+        object.set("autoReconnect", prefs.general[Reconnect] != 0);
+        object.set("sessionDisplay", writeChoices(prefs.general));
+        auto games = json::Value::object();
+        for (const auto& [key, values] : prefs.games)
+            if (!key.empty() && values != inheritedSession) games.set(key, writeChoices(values));
+        object.set("gameSessionOptions", games);
     };
-    v.set("autoReconnect", sessionPrefs.general[Reconnect] != 0);
-    v.set("sessionDisplay", writeChoices(sessionPrefs.general));
-    auto gameChoices = json::Value::object();
-    for (const auto& [key, values] : sessionPrefs.games)
-        if (values != inheritedSession) gameChoices.set(key, writeChoices(values));
-    v.set("gameSessionOptions", gameChoices);
+    writeSessionPrefs(v, sessionPrefs);
     if (!sessionClock.key.empty()) {
         v.set("clockSessionKey", sessionClock.key);
         v.set("clockStartUtc", sessionClock.startUtc);
@@ -506,6 +518,7 @@ bool Settings::save(const std::string& path) const {
         o.set("hidden", h);
         o.set("favorites", f);
         o.set("titlePlaytime", t);
+        writeSessionPrefs(o, l.sessionPrefs);
         others.set(xuid, o);
     }
     v.set("accountLists", others);

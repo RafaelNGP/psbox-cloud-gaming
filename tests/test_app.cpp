@@ -394,6 +394,23 @@ static void testGeneralSettingsR2() {
             CHECK(mgr.get().fpsLimit == 60);
         }
         mgr.unsubscribe(&dummyTag);
+
+        // A stale web-settings snapshot must not restore the previous account or its clock.
+        xc::app::Settings previous = mgr.get();
+        {
+            std::lock_guard<std::mutex> lock(xc::app::g_settingsMutex);
+            previous.listsAccount = "previous-account";
+            previous.sessionClock.key = xc::app::sha256Hex("previous-session");
+            previous.sessionPrefs.general[xc::app::Reconnect] = 1;
+            mgr.syncFrom(previous);
+        }
+        json::Value unrelated = json::Value::object();
+        unrelated.set("fpsLimit", static_cast<int64_t>(30));
+        CHECK(mgr.updateFromJson(unrelated, true));
+        const auto current = mgr.get();
+        CHECK(current.listsAccount != previous.listsAccount);
+        CHECK(current.sessionClock.key.empty());
+        CHECK(!current.sessionPrefs.general[xc::app::Reconnect]);
     }
 
     // 4. StreamPlayer FPS Limit & Bitrate Cap API

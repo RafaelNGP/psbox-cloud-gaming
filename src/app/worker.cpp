@@ -321,6 +321,7 @@ void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
             if (sw == Settings::ListsSwitch::Changed) {
                 changed = true;
                 favorites = g_settings.favorites;
+                g_ui->setSettings(ui::choiceFromSettings(g_settings));
                 g_ui->setPrefs(g_settings.hidden, g_settings.librarySort == "az"        ? ui::LibrarySort::AZ
                                                   : g_settings.librarySort == "console" ? ui::LibrarySort::Console
                                                                                         : ui::LibrarySort::Recent,
@@ -707,6 +708,13 @@ void worker() {
                 stopHydration();
                 setQueueClient(nullptr);
                 am.signOut();
+                gssv = xcloud::GssvClient{};
+                home = xcloud::GssvClient{"xhome"};
+                {
+                    std::lock_guard<std::mutex> lock(g_settingsMutex);
+                    g_settings.sessionClock = {};
+                    g_settings.save(settingsPath());
+                }
                 fs::removeFile(platform::dataDir() + "/library.json");
                 fs::removeFile(libraryCachePath());
                 {
