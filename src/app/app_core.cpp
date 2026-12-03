@@ -1238,20 +1238,14 @@ void Core::dispatchUiAction(const ui::UiEvent& ev) {
             platform::notify(ui::tr(ui::Str::RefreshingLibrary));
             break;
         }
-        case ui::Action::CheckSignIn: {
-            XC_LOGI("sign-in check: requested from Settings");
-            bool sent = false;
-            for (int i = 0; i < 20; ++i) {
-                int idle = kNone;
-                if (g_command.compare_exchange_strong(idle, kCheckSignIn)) {
-                    sent = true;
-                    break;
-                }
-                platform::sleepMs(5);
-            }
-            if (!sent) {
-                XC_LOGW("sign-in check: worker was busy, overwriting command queue");
-                g_command.store(kCheckSignIn);
+        case ui::Action::CheckSignIn:
+        case ui::Action::EnablePreview: {
+            const int check = ev.action == ui::Action::EnablePreview ? kEnablePreview : kCheckSignIn;
+            int idle = kNone;
+            if (!g_command.compare_exchange_strong(idle, check)) {
+                auto state = g_ui->signInCheckState();
+                state.running = false;
+                g_ui->setSignInCheckState(state);
             }
             break;
         }

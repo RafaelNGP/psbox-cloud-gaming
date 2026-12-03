@@ -429,8 +429,8 @@ constexpr Column kFrench = {
     "Nécessite un abonnement Xbox Game Pass Ultimate pour le cloud gaming", // GamePassRequired
     "En file d'attente (temps indéterminé • attente depuis %s)", // InQueueIndeterminate
     "En file d'attente (temps estimé : %s • attente depuis %s)", // InQueueEstimated
-    "Xbox a refusé à ce compte l’accès au jeu en streaming. Si le jeu est proposé via les Fonctionnalités Preview, vérifiez qu’elles sont activées dans l’application et sur xbox.com/play.", // F2pPreviewRequiredDesc
-    "Xbox a refusé à ce compte l’accès au jeu en streaming. Si le jeu est proposé via les Fonctionnalités Preview, vérifiez qu’elles sont activées sur xbox.com/play.", // F2pPreviewAccountNeededDesc
+    "Xbox a refusé l’accès à ce jeu en streaming. Si le jeu est disponible en Preview, activez les Fonctionnalités Preview dans les Paramètres de PSBox > Vérifier ma connexion ou dans votre profil sur xbox.com/play.", // F2pPreviewRequiredDesc
+    "Xbox a refusé l’accès à ce jeu en streaming. Pour les jeux disponibles en Preview, vérifiez que les Fonctionnalités Preview sont activées dans les Paramètres de PSBox > Vérifier ma connexion ou dans votre profil sur xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Joueur",                                    // MenuPlayer
     "Grattage", // MenuStrum
     "Star Power en levant", // MenuTilt
@@ -652,4 +652,9 @@ constexpr Column kFrench = {
     "Les connexions sécurisées ont été refusées car la date et l'heure de cet appareil semblent fausses (il indique %s). Corrigez-les dans les paramètres du système, puis réessayez.", // ClockWrongDevice
     "Vérifiez la date et l’heure de cet appareil (%s).", // ClockWrongNoticeDevice
     "Échec de la résolution DNS des serveurs Microsoft. Sur PS4 jailbreakée, essayez 45.56.67.85 ou 62.210.38.117 comme DNS primaire. Vérifiez qu’il résout login.microsoftonline.com, puis réessayez.", // DnsLookupFailedPs4
+    "Activer les Fonctionnalités Preview", // EnablePreview
+    "Requête Preview acceptée", // PreviewVerified
+    "Preview non confirmé", // PreviewUnconfirmed
+    "Impossible d’enregistrer le réglage Preview", // PreviewSaveFailed
+    "Réessayer Preview dans %s", // PreviewRetryIn
 };

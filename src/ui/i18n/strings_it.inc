@@ -429,8 +429,8 @@ constexpr Column kItalian = {
     "Richiede abbonamento Xbox Game Pass Ultimate per il gioco nel cloud", // GamePassRequired
     "In coda (tempo stimato indeterminato • in attesa da %s)", // InQueueIndeterminate
     "In coda (tempo stimato: %s • in attesa da %s)",  // InQueueEstimated
-    "Xbox ha negato a questo account l’accesso al gioco in streaming. Se il gioco è disponibile tramite le Funzionalità Preview, verifica che siano attive nell’app e su xbox.com/play.", // F2pPreviewRequiredDesc
-    "Xbox ha negato a questo account l’accesso al gioco in streaming. Se il gioco è disponibile tramite le Funzionalità Preview, verifica che siano attive su xbox.com/play.", // F2pPreviewAccountNeededDesc
+    "Xbox ha negato l’accesso a questo gioco in streaming. Se il gioco è disponibile in Preview, attiva le Funzionalità Preview nelle Impostazioni di PSBox > Verifica il mio accesso o nel tuo profilo su xbox.com/play.", // F2pPreviewRequiredDesc
+    "Xbox ha negato l’accesso a questo gioco in streaming. Per i giochi disponibili in Preview, verifica che le Funzionalità Preview siano attive nelle Impostazioni di PSBox > Verifica il mio accesso o nel tuo profilo su xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Giocatore",                                 // MenuPlayer
     "Plettrata", // MenuStrum
     "Star Power alzandola", // MenuTilt
@@ -652,4 +652,9 @@ constexpr Column kItalian = {
     "Le connessioni sicure sono state rifiutate perché la data e l'ora di questo dispositivo sembrano errate (indica %s). Correggile nelle impostazioni di sistema, poi riprova.", // ClockWrongDevice
     "Controlla la data e l’ora di questo dispositivo (%s).", // ClockWrongNoticeDevice
     "Risoluzione DNS dei server Microsoft non riuscita. Su PS4 con jailbreak, prova 45.56.67.85 o 62.210.38.117 come DNS primario. Verifica che risolva login.microsoftonline.com e riprova.", // DnsLookupFailedPs4
+    "Attiva le Funzionalità Preview", // EnablePreview
+    "Richiesta Preview accettata", // PreviewVerified
+    "Impossibile confermare Preview", // PreviewUnconfirmed
+    "Impossibile salvare l’impostazione Preview", // PreviewSaveFailed
+    "Riprova Preview tra %s", // PreviewRetryIn
 };

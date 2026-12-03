@@ -229,9 +229,15 @@ struct SignInStage {
     std::string detail;
 };
 
+inline constexpr int kPreviewRetrySeconds = 5 * 60;
+
 struct SignInCheckState {
     bool running = false;
     std::vector<SignInStage> stages;
+    bool canEnablePreview = false;
+    int64_t previewRetryAt = 0;
+
+    int previewRetrySeconds(int64_t now) const;
 };
 
 struct RegionNetStat {
@@ -265,6 +271,7 @@ enum class Action {
     ClaimFreeGame, // claim a free-to-play game license directly
     RefreshLibrary, // manual library refresh
     CheckSignIn,    // run sign-in diagnostic stages
+    EnablePreview,  // save the local option and run the diagnostic again
     RunNetworkTest, // run regional RTT/jitter & NAT probe
     SyncTrophies,   // synchronize Xbox achievements to PlayStation trophies
     RemoveTrophies, // remove local PSBox trophy packages
@@ -652,6 +659,7 @@ private:
     void handleTouchpadTester(const NavInput& in);
     void drawTouchpadTester(Canvas& c);
     void drawSignInCheck(Canvas& c, uint64_t nowMs);
+    void requestSignInCheck(UiEvent& ev, bool fromDialog);
     void drawNetworkTest(Canvas& c, uint64_t nowMs);
     void drawDonationModal(Canvas& c);
     void drawTrophyDisclaimerModal(Canvas& c);

@@ -51,7 +51,7 @@ bool allow1440Locked();
 void refreshSettingsUiLocked();
 
 // --- Worker commands (worker.cpp) ----------------------------------------------
-enum Command { kNone, kSignIn, kPlay, kSignOut, kReloadLibrary, kConsoles, kUpdate, kClaimFree, kCheckSignIn, kNetworkTest, kSyncTrophies, kRemoveTrophies };
+enum Command { kNone, kSignIn, kPlay, kSignOut, kReloadLibrary, kConsoles, kUpdate, kClaimFree, kCheckSignIn, kEnablePreview, kNetworkTest, kSyncTrophies, kRemoveTrophies };
 extern std::atomic<int> g_command;
 // A library refresh that came back incomplete: when (platform::nowMs) the next try is due, 0 none.
 extern std::atomic<uint64_t> g_libraryRetryAt;

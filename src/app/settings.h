@@ -174,6 +174,7 @@ struct Settings {
     bool queueReadyAlert = true; // Queue-ready chime and rumble alert
     SessionPreferences sessionPrefs;
     SessionClockRecord sessionClock;
+    int64_t previewRetryAt = 0; // Unix timestamp for the next Preview verification
     bool previewFeatures = true; // xCloud preview client identification & ad-supported F2P streaming
     bool syncTrophies = false;   // Xbox achievement to PlayStation trophy conversion
     // `hidden`, `favorites`, `titlePlaytime` and `sessionPrefs` belong to the Xbox account signed in, not to the

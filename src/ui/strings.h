@@ -661,6 +661,11 @@ enum class Str {
     ClockWrongDevice,
     ClockWrongNoticeDevice,
     DnsLookupFailedPs4,
+    EnablePreview,
+    PreviewVerified,
+    PreviewUnconfirmed,
+    PreviewSaveFailed,
+    PreviewRetryIn,
     Count
 };
 

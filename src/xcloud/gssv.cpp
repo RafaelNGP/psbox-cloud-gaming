@@ -325,6 +325,14 @@ bool GssvClient::login(const auth::XblToken& gssvXsts, std::string& err) {
     return true;
 }
 
+bool GssvClient::checkPreviewRequest() {
+    if (!previewFeatures_) return false;
+    const auto response = net::perform(authed(resolution_, previewFeatures_, login_, "GET", url("/v2/titles?mr=1")));
+    if (!response.ok()) return false;
+    const auto body = json::parse(response.body);
+    return body && (*body)["results"].isArray();
+}
+
 bool GssvClient::listTitles(std::vector<Title>& out, std::string& err, bool recentOnly) {
     out.clear();
     uint64_t started = platform::nowMs();

@@ -39,7 +39,7 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
 void checkForUpdate();
 void runUpdate();
 void skipOfferedUpdate();
-void runSignInCheck(auth::AuthManager& am, xcloud::GssvClient& gssv);
+void runSignInCheck(auth::AuthManager& am, xcloud::GssvClient& gssv, bool enablePreview);
 void runNetworkTest(xcloud::GssvClient& gssv);
 void runTrophySync(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceFetchIcons = false);
 void runRemoveTrophies();

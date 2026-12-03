@@ -2,6 +2,8 @@
 // Copyright (C) 2026 RafaelNGP
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <ctime>
 #include "ui/app_ui_internal.h"
 #include "ui/session_choices.h"
 #include "ui/stream_menu.h"
@@ -136,17 +138,7 @@ void AppUi::openTester(Tester t) {
     keysRow_ = keysCol_ = 0;
     captureSince_ = 0;
     keyRefused_ = 0;
-    if (t == Tester::SignInCheck) {
-        signInCheck_.running = true;
-        signInCheck_.stages = {
-            {"1. Account Storage", false, true, "Checking..."},
-            {"2. Microsoft OAuth (MSA)", false, true, "Waiting..."},
-            {"3. Xbox Live User Token", false, true, "Waiting..."},
-            {"4. XSTS Security Token", false, true, "Waiting..."},
-            {"5. xCloud Offering (xgpuweb)", false, true, "Waiting..."},
-            {"6. Recursos Preview (xCloud & Ads)", false, true, "Waiting..."},
-        };
-    } else if (t == Tester::Gyro) {
+    if (t == Tester::Gyro) {
         if (!gyroDialog_) gyroDialog_ = std::make_unique<GyroWheelDialog>();
         if (gameSettingsOpen_) {
             // The game's profile lives in this screen until it is saved: the dialog edits a copy.
@@ -661,8 +653,6 @@ std::vector<std::string> AppUi::settingOptions(int row) const {
         out = {tr(settings_.padMap == input::defaultPadMap() ? Str::ProfileDefault : Str::ProfileCustom)};
     } else if (row == kAutoReconnectSetting) {
         for (int i = 0; i < app::sessionChoiceCounts[app::Reconnect]; ++i) out.push_back(sessionChoiceLabel(app::Reconnect, i));
-    } else if (row == 22) {
-        out = {tr(Str::Deactivated), tr(Str::Activated)};
     } else if (row == 15) {
         out = {
             tr(Str::Off),
@@ -724,7 +714,6 @@ int AppUi::settingSelected(int row) const {
     if (row == 20) return std::clamp(settings_.videoDecoder, 0, 1);
     if (row == 21) return std::clamp(settings_.audioHaptics, 0, 3);
     if (row == kAutoReconnectSetting) return settings_.sessionPrefs.general[app::Reconnect];
-    if (row == 22) return settings_.previewFeatures ? 1 : 0;
     if (row == 24) return settings_.syncTrophies ? 1 : 0;
     if (row == 26) {
         if (settings_.fpsLimit == 30) return 1;
@@ -848,8 +837,6 @@ void AppUi::applySetting(int row, int index) {
         settings_.videoDecoder = index;
     } else if (row == 21) {
         settings_.audioHaptics = std::clamp(index, 0, 3);
-    } else if (row == 22) {
-        settings_.previewFeatures = (index == 1);
     } else if (row == kAutoReconnectSetting) {
         settings_.sessionPrefs.general[app::Reconnect] = index;
     } else if (row == 27) {
@@ -1916,8 +1903,20 @@ void AppUi::drawTouchpadTester(Canvas& c) {
     drawPadTester(c);
 }
 
+int SignInCheckState::previewRetrySeconds(int64_t now) const {
+    if (now < 0 || previewRetryAt <= now) return 0;
+    return static_cast<int>(std::min<int64_t>(previewRetryAt - now, kPreviewRetrySeconds));
+}
+
+void AppUi::requestSignInCheck(UiEvent& ev, bool fromDialog) {
+    if (signInCheck_.running || signInCheck_.previewRetrySeconds(std::time(nullptr))) return;
+    ev.action = fromDialog && signInCheck_.canEnablePreview ? Action::EnablePreview : Action::CheckSignIn;
+    signInCheck_.running = true;
+    dirty_ = true;
+}
+
 void AppUi::drawSignInCheck(Canvas& c, uint64_t nowMs) {
-    Rect panel = drawModal(c, 1180, 680, tr(Str::CheckSignIn));
+    Rect panel = drawModal(c, kSignInCheckW, kSignInCheckH, tr(Str::CheckSignIn));
     if (signInCheck_.running) {
         drawSpinner(c, static_cast<float>(panel.x + panel.w - 76), static_cast<float>(panel.y + 64), 14.0f, nowMs);
         animating_ = true;
@@ -1953,10 +1952,23 @@ void AppUi::drawSignInCheck(Canvas& c, uint64_t nowMs) {
         y += kRowH + kGap;
     }
     c.fillRect({0, kH - 80, kW, 80}, kBg);
-    if (signInCheck_.running)
+    const int remaining = signInCheck_.previewRetrySeconds(std::time(nullptr));
+    if (signInCheck_.running) {
         drawHints(c, {{kIconCircle, tr(Str::Back)}});
-    else
-        drawHints(c, {{kIconCross, tr(Str::TryAgain)}, {kIconCircle, tr(Str::Back)}});
+    } else if (remaining > 0) {
+        char timer[8];
+        std::snprintf(timer, sizeof(timer), "%d:%02d", remaining / 60, remaining % 60);
+        const auto& r = kSignInCheckAction;
+        fonts_.semibold.draw(c, trf(Str::PreviewRetryIn, timer), r.x, fonts_.semibold.centeredY(r.y, r.h, 26), 26, kWhite);
+        animating_ = true;
+        drawHints(c, {{kIconCircle, tr(Str::Back)}});
+    } else {
+        const char* label = tr(signInCheck_.canEnablePreview ? Str::EnablePreview : Str::TryAgain);
+        const auto& r = kSignInCheckAction;
+        c.fillRect(r, kGreen, 14);
+        fonts_.semibold.draw(c, label, r.x + 24, fonts_.semibold.centeredY(r.y, r.h, 26), 26, kWhite);
+        drawHints(c, {{kIconCross, label}, {kIconCircle, tr(Str::Back)}});
+    }
 }
 
 void AppUi::drawNetworkTest(Canvas& c, uint64_t nowMs) {
