@@ -396,23 +396,6 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         updateTextInput(g_player);
         if (pad.touching) touchLastX_ = pad.touchX;
 
-        // L3 + R3 simultaneous press toggles HUD statistics overlay
-        bool l3r3 = pad.btnL3 && pad.btnR3;
-        if (l3r3 && !prevL3R3_ && !menu_.isOpen()) {
-            showStats_ = !showStats_;
-            menu_.setStatsOn(showStats_);
-            {
-                std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
-                g_settings.streamStats = showStats_;
-                g_settings.save(settingsPath());
-                refreshSettingsUiLocked();
-            }
-            overlaySeq_ = 0;
-            platform::notify(ui::tr(showStats_ ? ui::Str::TelemetryOnToast : ui::Str::TelemetryOffToast),
-                             showStats_ ? "stats on" : "stats off");
-        }
-        prevL3R3_ = l3r3;
-
         // OPTIONS + TOUCHPAD opens the menu (and closes it again); so does a
         // USB controller's Xbox / Home button, for that controller.
         const int usbMenu = pendingUsbMenu_;

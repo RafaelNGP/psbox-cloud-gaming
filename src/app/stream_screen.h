@@ -147,7 +147,6 @@ private:
     bool lastTouchOverlayVisible_ = false;
     uint64_t toastsShown_ = 0;    // platform::toasts()'s version in the overlay
     bool mouseCaptured_ = false;  // as last asked of input::kbmSetCaptured
-    bool prevL3R3_ = false;       // L3 + R3 HUD telemetry shortcut
     ui::NavInput pendingTouchNav_{};
     std::vector<uint64_t> activeTouchFingers_;
     std::map<uint64_t, uint64_t> fingerDownTimeMs_;
