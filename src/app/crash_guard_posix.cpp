@@ -14,6 +14,15 @@
 #include <thread>
 #include <unistd.h>
 
+#if defined(__ANDROID__)
+#include <jni.h>
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_rafaelngp_psbox_MainActivity_setWatchdogSuspended(JNIEnv*, jclass, jboolean suspended) {
+    xc::app::crash::setSuspended(suspended == JNI_TRUE);
+}
+#endif
+
 namespace xc::app::crash {
 
 namespace {
@@ -206,8 +215,8 @@ static std::atomic<bool> g_suspended{false};
 void heartbeat() { g_beat = platform::nowMs(); }
 
 void setSuspended(bool suspended) {
-    g_suspended.store(suspended, std::memory_order_relaxed);
     if (!suspended) heartbeat();
+    g_suspended.store(suspended, std::memory_order_release);
 }
 
 void startWatchdog(uint32_t stallMs) {
@@ -226,7 +235,7 @@ void startWatchdog(uint32_t stallMs) {
                 continue;
             }
             last = now;
-            if (g_suspended.load(std::memory_order_relaxed)) {
+            if (g_suspended.load(std::memory_order_acquire)) {
                 heartbeat();
                 continue;
             }
