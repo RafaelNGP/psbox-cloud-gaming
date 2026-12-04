@@ -1719,6 +1719,23 @@ class EconomyTest(unittest.TestCase):
             )
 
     def test_tcg_four_tiers_dynamic_opponents_and_native_verifier(self):
+        # 1. Verify bit-exact parity with C++ TcgCatalog::pickAiOpponentForTier(tier, seed)
+        #    and guarantee all 3 opponents of every tier (0..11) are covered as seed varies!
+        expected_vectors = {
+            0x00000000: (2, 5, 8, 11),
+            0x00000001: (2, 5, 7, 9),
+            0x00000006: (0, 5, 7, 9),
+            0x0000000A: (1, 5, 7, 9),
+            0x12345678: (2, 3, 6, 9),
+            0x778899AA: (0, 3, 7, 9),
+            0xFFFFFFFF: (2, 3, 7, 11),
+        }
+        for seed, row in expected_vectors.items():
+            self.assertEqual(tuple(economy.opponent_from_seed(t, seed) for t in range(4)), row)
+        for tier in range(4):
+            covered = {economy.opponent_from_seed(tier, s) for s in range(1, 32)}
+            self.assertEqual(covered, {tier * 3, tier * 3 + 1, tier * 3 + 2})
+
         # Compile the real native C++ replay verifier via build-replay.sh and verify tcg2 end-to-end!
         replay_bin = Path(self.temp.name) / "psbox-loft-replay"
         build_script = Path(__file__).with_name("truenas") / "build-replay.sh"
@@ -1730,17 +1747,27 @@ class EconomyTest(unittest.TestCase):
             auth = "Bearer " + session["token"]
             deck_cards = [card for card, count in session["decks"][0]["cards"].items() for _ in range(count)]
 
-            # Reject out-of-range tier/opponent and mismatched tier <-> opponent!
+            # Reject out-of-range tier!
             self.assertEqual(self.post("tcg", auth, tier=4, deck=deck_cards)[0], 400)
             self.assertEqual(self.post("tcg", auth, tier=-1, deck=deck_cards)[0], 400)
-            self.assertEqual(self.post("tcg", auth, tier=0, opponent=3, deck=deck_cards)[0], 400)
-            self.assertEqual(self.post("tcg", auth, tier=3, opponent=8, deck=deck_cards)[0], 400)
-            self.assertEqual(self.post("tcg", auth, tier=3, opponent=12, deck=deck_cards)[0], 400)
 
-            # Verify tcg2 native settlement (DuelMove::Concede = 13 -> valid 0 Gold settlement across all 4 tiers!)
-            for tier, opp in ((0, 0), (1, 4), (2, 8), (3, 11)):
-                code, started = self.post("tcg", auth, tier=tier, opponent=opp, deck=deck_cards)
-                self.assertEqual((code, started["tcgOpponent"]), (200, opp))
+            # Server MUST ignore any manual/spoofed client opponent and enforce opponent_from_seed(tier, seed)!
+            for tier, fixed_seed, spoofed_opp in ((0, 0x00000006, 2), (1, 0x12345678, 5), (2, 0x778899AA, 0), (3, 0xFFFFFFFF, 9)):
+                expected_opp = economy.opponent_from_seed(tier, fixed_seed)
+                self.assertNotEqual(expected_opp, spoofed_opp)
+                with patch.object(economy.secrets, "randbelow", return_value=fixed_seed - 1):
+                    code, started = self.post("tcg", auth, tier=tier, opponent=spoofed_opp, deck=deck_cards)
+                self.assertEqual((code, started["tcgSeed"], started["tcgOpponent"]), (200, fixed_seed, expected_opp))
+
+                # Native verifier rejects mismatched opponent in tcg2 header, and accepts exact seeded opponent!
+                wrong_opp = tier * 3 + ((expected_opp + 1) % 3)
+                bad_run = economy.subprocess.run(
+                    [str(replay_bin)],
+                    input=f"tcg2 {fixed_seed} 1 {tier} {wrong_opp}\n{' '.join(deck_cards)}\n13 -1 -1\n",
+                    capture_output=True, text=True, timeout=5,
+                )
+                self.assertNotEqual(bad_run.returncode, 0)
+
                 code, settled = self.post("tcg", auth, match=started["tcgMatch"], moves=[[13, -1, -1]])
                 self.assertEqual((code, settled["tcgReward"]), (200, 0))
 
@@ -1748,9 +1775,10 @@ class EconomyTest(unittest.TestCase):
             expected = (1, 3, 5, 8)
             self.assertEqual(economy.TCG_REWARDS_BY_TIER, expected)
             running_gold = 200
-            for tier, opp in ((0, 1), (1, 5), (2, 7), (3, 9)):
-                code, started = self.post("tcg", auth, tier=tier, opponent=opp, deck=deck_cards)
+            for tier in range(4):
+                code, started = self.post("tcg", auth, tier=tier, deck=deck_cards)
                 self.assertEqual(code, 200)
+                self.assertEqual(started["tcgOpponent"], economy.opponent_from_seed(tier, started["tcgSeed"]))
                 # Spoofed wrong reward from binary must be rejected with HTTP 400
                 with patch.object(economy.subprocess, "run", return_value=economy.subprocess.CompletedProcess(
                     args=[str(replay_bin)], returncode=0, stdout="10\n", stderr=""

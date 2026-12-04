@@ -18,12 +18,14 @@ int replayTcg(uint32_t seed, unsigned count, bool hasOpponent) {
     int opponent = -1;
     auto catalog = TcgCatalog{};
     if (count == 0 || count > 4096 || !(std::cin >> tier) || tier < 0 || tier >= kAiTierCount) return 1;
+    const auto aiTier = static_cast<TcgAiTier>(tier);
+    const int seededOpponent = TcgCatalog::pickAiOpponentForTier(aiTier, seed);
     if (hasOpponent) {
-        if (!(std::cin >> opponent) || opponent < 0 || opponent >= kAiOpponentCount ||
-            static_cast<int>(TcgCatalog::aiOpponent(opponent).tier) != tier) return 1;
+        if (!(std::cin >> opponent) || opponent != seededOpponent) return 1;
+    } else {
+        opponent = seededOpponent;
     }
     if (!catalog.loadFromJsonStrings(kReplayBalance, kReplayCards)) return 1;
-    const auto aiTier = static_cast<TcgAiTier>(tier);
     TcgDeck deck;
     TcgProfile available;
     for (int i = 0; i < catalog.balance().maxDeckSize; ++i) {
@@ -41,8 +43,7 @@ int replayTcg(uint32_t seed, unsigned count, bool hasOpponent) {
     std::string reason;
     if (!catalog.validateDeck(deck, available, reason)) return 1;
     TcgEngine engine;
-    const TcgDeck aiDeck = hasOpponent ? catalog.buildAiOpponentDeck(opponent, seed)
-                                       : catalog.buildAiDeck(aiTier);
+    const TcgDeck aiDeck = catalog.buildAiOpponentDeck(opponent, seed);
     if (!engine.startDuel(catalog, deck, aiDeck, "Player", aiTier, seed)) return 1;
     engine.enableTurnStages();
     for (unsigned i = 0; i < count; ++i) {

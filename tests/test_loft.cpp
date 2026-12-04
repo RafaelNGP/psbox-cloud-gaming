@@ -7090,7 +7090,31 @@ void testTcgDynamicOpponentsAndUiGallery() {
         CHECK(steps >= 2);
     }
 
-    // 4. Full OpponentSelect UI navigation (D-Pad, L1/R1 tabs, mouse wheel, zoom, duel launch & rematch)
+    // 3b. Verify bit-exact C++ <-> Python parity of pickAiOpponentForTier(tier, seed) across all 4 tiers!
+    struct SeedVec { uint32_t seed; std::array<int, 4> opp; };
+    static constexpr SeedVec kVectors[] = {
+        {0x00000000u, {2, 5, 8, 11}},
+        {0x00000001u, {2, 5, 7,  9}},
+        {0x00000006u, {0, 5, 7,  9}},
+        {0x0000000Au, {1, 5, 7,  9}},
+        {0x12345678u, {2, 3, 6,  9}},
+        {0x778899AAu, {0, 3, 7,  9}},
+        {0xFFFFFFFFu, {2, 3, 7, 11}},
+    };
+    for (const auto& v : kVectors) {
+        for (int t = 0; t < kAiTierCount; ++t) {
+            CHECK(TcgCatalog::pickAiOpponentForTier(static_cast<TcgAiTier>(t), v.seed) == v.opp[static_cast<size_t>(t)]);
+        }
+    }
+    for (int t = 0; t < kAiTierCount; ++t) {
+        std::set<int> covered;
+        for (uint32_t s = 1; s < 32; ++s) {
+            covered.insert(TcgCatalog::pickAiOpponentForTier(static_cast<TcgAiTier>(t), s));
+        }
+        CHECK(covered == std::set<int>({t * 3, t * 3 + 1, t * 3 + 2}));
+    }
+
+    // 4. Ranked AI Tier Select (random opponent draw, +1G/+3G/+5G/+8G) vs Practice Mode (0 Gold, manual NPC gallery)
     ui::Fonts fonts;
     CHECK(fonts.load("assets/fonts"));
     ui::Canvas canvas(1920, 1080, ui::rgba(10, 14, 22));
@@ -7098,21 +7122,6 @@ void testTcgDynamicOpponentsAndUiGallery() {
     cat.ensureStarterDeckGranted(uiProf);
     uiProf.wins = 12;
     uiProf.losses = 4;
-
-    TcgUi tui;
-    tui.openMainMenu(uiProf, 245, "Duelista", 0xABCD1234u);
-    CHECK(tui.screen() == TcgScreen::MainMenu);
-    // Cycle 4 tiers on MainMenu Card 0 via R2, then press Accept -> opens OpponentSelect!
-    tui.handleInput(ui::NavInput{.r2 = true}); // Knight
-    tui.handleInput(ui::NavInput{.r2 = true}); // Archmage
-    tui.handleInput(ui::NavInput{.r2 = true}); // Grandmaster
-    tui.handleInput(ui::NavInput{.r2 = true}); // wraps back to Apprentice
-    tui.handleInput(ui::NavInput{.accept = true});
-    CHECK(tui.screen() == TcgScreen::OpponentSelect);
-    CHECK(tui.opponentTierFilterIndex() == 0);
-    CHECK(tui.selectedOpponentIndex() == 0);
-    tui.render(canvas, fonts, 1.0f);
-    CHECK(canvasVaried(canvas));
 
     // Optional PNG/PPM screenshot capture hook for visual verification
     auto dumpCanvasPpm = [&](const char* filename) {
@@ -7133,12 +7142,49 @@ void testTcgDynamicOpponentsAndUiGallery() {
         std::fwrite(rgb.data(), 1, rgb.size(), fp);
         std::fclose(fp);
     };
+
+    TcgUi tui;
+    tui.openMainMenu(uiProf, 245, "Duelista", 0xABCD1234u);
+    CHECK(tui.screen() == TcgScreen::MainMenu);
+    // Cycle 4 tiers on MainMenu Card 0 via R2, then press Accept -> opens Ranked AiTierSelect (NOT NPC gallery)!
+    tui.handleInput(ui::NavInput{.r2 = true}); // Knight
+    tui.handleInput(ui::NavInput{.r2 = true}); // Archmage
+    tui.handleInput(ui::NavInput{.r2 = true}); // Grandmaster
+    tui.handleInput(ui::NavInput{.r2 = true}); // wraps back to Apprentice
+    tui.handleInput(ui::NavInput{.accept = true});
+    CHECK(tui.screen() == TcgScreen::AiTierSelect);
+    CHECK(tui.selectedAiTier() == TcgAiTier::Apprentice);
+    tui.handleInput(ui::NavInput{.right = true});
+    tui.handleInput(ui::NavInput{.right = true}); // Focus Archmage (+5G)
+    CHECK(tui.selectedAiTier() == TcgAiTier::Archmage);
+    tui.render(canvas, fonts, 0.8f);
+    CHECK(canvasVaried(canvas));
+    dumpCanvasPpm("tcg_ai_tier_select.ppm");
+
+    // Verify all 6 languages render cleanly on both AiTierSelect and Practice OpponentSelect
+    for (int li = 0; li < static_cast<int>(ui::Language::Count); ++li) {
+        ui::setLanguage(static_cast<ui::Language>(li));
+        tui.render(canvas, fonts, 0.9f);
+        CHECK(canvasVaried(canvas));
+    }
+    ui::setLanguage(savedLang);
+
+    // Press Triangle inside AiTierSelect -> opens OpponentSelect in Practice Mode (0 Gold)!
+    tui.handleInput(ui::NavInput{.triangle = true});
+    CHECK(tui.screen() == TcgScreen::OpponentSelect);
+    CHECK(tui.opponentTierFilterIndex() == 0);
+    CHECK(tui.selectedOpponentIndex() == 6); // Archmage row pre-focused!
+    tui.handleInput(ui::NavInput{.up = true});
+    tui.handleInput(ui::NavInput{.up = true}); // Back to top row (Apprentice & Knight)
+    CHECK(tui.selectedOpponentIndex() == 0);
+    tui.render(canvas, fonts, 1.0f);
+    CHECK(canvasVaried(canvas));
     dumpCanvasPpm("tcg_opponents_page1.ppm");
 
     // Navigate down to rows 2 & 3 (Archmage & Grandmaster!), verify auto-scroll and render page 2
     tui.handleInput(ui::NavInput{.down = true});
     tui.handleInput(ui::NavInput{.down = true});
-    tui.handleInput(ui::NavInput{.down = true}); // Row 3 -> Solaris (Grandmaster, +8G)
+    tui.handleInput(ui::NavInput{.down = true}); // Row 3 -> Solaris (Grandmaster, Practice 0 Gold)
     CHECK(tui.selectedOpponentIndex() == 9);
     tui.render(canvas, fonts, 1.5f);
     CHECK(canvasVaried(canvas));
@@ -7157,19 +7203,73 @@ void testTcgDynamicOpponentsAndUiGallery() {
     tui.handleInput(ui::NavInput{.back = true});
     CHECK(!tui.isCardZoomOpen());
 
-    // Start duel against Malakor (id=11, Grandmaster) and verify online beginVerifiedDuel receives tier=3, opponent=11
-    int capturedTier = -1, capturedOpp = -1;
-    tui.beginVerifiedDuel = [&](TcgAiTier t, int oppIdx, const TcgDeck&) -> uint32_t {
+    // Back from Practice Mode returns cleanly to AiTierSelect
+    tui.handleInput(ui::NavInput{.back = true});
+    CHECK(tui.screen() == TcgScreen::AiTierSelect);
+
+    // 5. Practice Mode (0 Gold): choose ANY of the 12 NPCs -> NEVER invokes online duel settlement and awards 0 Gold!
+    int beginCalls = 0, finishCalls = 0;
+    int capturedTier = -1;
+    tui.beginVerifiedDuel = [&](TcgAiTier t, const TcgDeck&) -> uint32_t {
+        ++beginCalls;
         capturedTier = static_cast<int>(t);
-        capturedOpp = oppIdx;
         return 0x778899AAu;
     };
-    tui.finishVerifiedDuel = [&](const json::Value&) -> int { return 8; };
-    CHECK(tui.startDuelAgainstOpponent(11));
-    CHECK(capturedTier == 3 && capturedOpp == 11);
+    tui.finishVerifiedDuel = [&](const json::Value&) -> int {
+        ++finishCalls;
+        return 8;
+    };
+    for (int oppId = 0; oppId < kAiOpponentCount; ++oppId) {
+        CHECK(tui.startDuelAgainstOpponent(oppId, 0xBEEF0000u + static_cast<uint32_t>(oppId)));
+        CHECK(tui.isPracticeMatch());
+        CHECK(tui.selectedOpponentIndex() == oppId);
+        CHECK(tui.engine().player(1).name.find(tcgText(TcgCatalog::aiOpponent(oppId).name)) != std::string::npos);
+        tui.engine().concede(1); // Human wins Practice Duel!
+        tui.update(0.05f);
+        CHECK(tui.duelGoldAwarded() == 0);
+        int delta = 0; std::string desc; bool duelRew = false;
+        CHECK(!tui.consumeGoldDelta(delta, desc, duelRew));
+    }
+    CHECK(beginCalls == 0 && finishCalls == 0);
+    tui.render(canvas, fonts, 2.0f);
+    CHECK(canvasVaried(canvas));
+    dumpCanvasPpm("tcg_practice_victory_0gold.ppm");
+
+    // Verify Practice Mode through full LoftScreen offline wallet as well (strictly 0 Gold!)
+    {
+        const std::string pracPath = "/tmp/psbox_loft_tcg_practice_zero_gold.json";
+        std::remove(pracPath.c_str());
+        loft::LoftScreen loftScreen(fonts);
+        loftScreen.open(pracPath, "PracticeHero");
+        loftScreen.setMode(loft::LoftScreen::Mode::TcgGame);
+        const int walletBefore = loftScreen.map().wallet().gold;
+        const int winsBefore = loftScreen.map().tcgProfile().wins;
+        CHECK(loftScreen.tcgUi().startDuelAgainstOpponent(11, 0xCAFE1234u));
+        CHECK(loftScreen.tcgUi().isPracticeMatch());
+        loftScreen.tcg().concede(1);
+        loftScreen.update(1000);
+        CHECK(loftScreen.map().wallet().gold == walletBefore);
+        CHECK(loftScreen.map().tcgProfile().wins == winsBefore);
+        std::remove(pracPath.c_str());
+    }
+
+    // 6. Ranked AI Duel via AiTierSelect / startDuelNow: server-seeded random opponent, awards +8 Gold!
+    tui.openAiTierSelectScreen();
+    tui.handleInput(ui::NavInput{.right = true}); // Grandmaster (was Archmage? wait: after loop selectedAiTier_ == Grandmaster from oppId=11!)
+    // Explicitly test startDuelNow(Grandmaster) -> serverSeed 0x778899AAu deterministically picks opponent 9 (Solaris)!
+    CHECK(tui.startDuelNow(TcgAiTier::Grandmaster));
+    CHECK(!tui.isPracticeMatch());
+    CHECK(beginCalls == 1 && capturedTier == 3);
     CHECK(tui.screen() == TcgScreen::DuelArena);
     CHECK(tui.engine().aiTier() == TcgAiTier::Grandmaster);
-    CHECK(tui.engine().player(1).name.find("Malakor") != std::string::npos);
+    const int expectedGmOpp = TcgCatalog::pickAiOpponentForTier(TcgAiTier::Grandmaster, 0x778899AAu);
+    CHECK(expectedGmOpp == 9);
+    CHECK(tui.selectedOpponentIndex() == expectedGmOpp);
+    CHECK(tui.engine().player(1).name.find("Solaris") != std::string::npos);
+    tui.engine().concede(1);
+    tui.update(0.05f);
+    CHECK(finishCalls == 1);
+    CHECK(tui.duelGoldAwarded() == 8);
 }
 
 } // namespace

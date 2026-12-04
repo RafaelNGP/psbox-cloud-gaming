@@ -25,7 +25,8 @@ enum class TcgScreen : uint8_t {
     DeckBuilder = 2,
     Album = 3,
     DuelArena = 4,
-    OpponentSelect = 5
+    OpponentSelect = 5,
+    AiTierSelect = 6
 };
 
 class TcgUi {
@@ -75,13 +76,19 @@ public:
     bool consumeGoldDelta(int& outDelta, std::string& outDescription, bool& outDuelReward);
 
     // Direct helpers for selftests & unit verification
+    void openAiTierSelectScreen();
     void openOpponentSelectScreen();
     void openBoosterShopScreen();
     void openDeckBuilderScreen();
     void openAlbumScreen();
     void openAlbumForDeckPicker();
+    // Practice Mode (0 Gold): choose any of the 12 duelists freely without Gold settlement
     bool startDuelAgainstOpponent(int opponentIdx, uint32_t seed = 0);
+    // Ranked AI Duel (Valendo Gold): opponent deterministically drawn from (tier, seed)
     bool startDuelNow(TcgAiTier tier, uint32_t seed = 0);
+    TcgAiTier selectedAiTier() const { return selectedAiTier_; }
+    bool isPracticeMatch() const { return isPracticeMatch_; }
+    int duelGoldAwarded() const { return duelGoldAwarded_; }
     int selectedOpponentIndex() const { return selectedOpponentIdx_; }
     int opponentTierFilterIndex() const { return opponentTierFilter_; }
     bool buyAndOpenOneBooster();
@@ -93,7 +100,7 @@ public:
     const TcgProfile& profile() const { return profile_; }
     std::function<std::vector<TcgBoosterPull>()> onlineBooster;
     std::function<int(const TcgCardVariantKey&)> onlineSale;
-    std::function<uint32_t(TcgAiTier, int, const TcgDeck&)> beginVerifiedDuel;
+    std::function<uint32_t(TcgAiTier, const TcgDeck&)> beginVerifiedDuel;
     std::function<int(const json::Value&)> finishVerifiedDuel;
 
     const std::vector<TcgBoosterPull>& lastBoosterPack() const { return lastPack_; }
@@ -135,9 +142,15 @@ public:
     void closeCardZoom() { zoomMode_ = CardZoomMode::Off; }
 
 private:
+    bool launchPreparedDuel(const TcgCatalog& cat,
+                            const TcgDeck& playerDeck,
+                            int opponentIdx,
+                            uint32_t useSeed,
+                            bool practiceMatch);
     bool performDuelMove(DuelMove move, int first = -1, int second = -1);
     json::Value duelReplay_;
     bool recordingDuel_ = false;
+    bool isPracticeMatch_ = false;
     int duelGoldAwarded_ = 0;
     enum class CardZoomMode : uint8_t {
         Off = 0,
@@ -291,6 +304,7 @@ private:
 
     // Renderers per screen
     void renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
+    void renderAiTierSelect(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     void renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     void renderUnavailableModal(ui::Canvas& canvas, const ui::Fonts& fonts) const;
     void renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
@@ -343,6 +357,8 @@ private:
     float lobbyCarouselTimer_ = 0.0f;
     int unavailableModalKind_ = 0; // 0=None, 1=Local, 2=Online
     TcgAiTier selectedAiTier_ = TcgAiTier::Apprentice;
+    TcgScreen practiceReturnScreen_ = TcgScreen::MainMenu;
+    int aiTierHoverAction_ = -1;   // -1=None, 0..3=TierCard, 4=PracticeBtn, 5=BackBtn
     int selectedOpponentIdx_ = 0;
     int opponentTierFilter_ = 0;   // 0=All, 1..4=Tier+1
     int opponentFocusIdx_ = 0;

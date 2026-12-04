@@ -1051,10 +1051,32 @@ def build_kart_lines(seed, difficulty, data):
     return lines
 
 
-def build_tcg_lines(seed, tier, deck_json, moves, opponent=-1):
+def _tcg_next_rng(state):
+    x = state & 0xFFFFFFFF
+    if x == 0:
+        x = 0x54434731
+    x = (x ^ ((x << 13) & 0xFFFFFFFF)) & 0xFFFFFFFF
+    x = (x ^ (x >> 17)) & 0xFFFFFFFF
+    x = (x ^ ((x << 5) & 0xFFFFFFFF)) & 0xFFFFFFFF
+    return x
+
+
+def opponent_from_seed(tier, seed):
+    t = max(0, min(len(TCG_REWARDS_BY_TIER) - 1, int(tier)))
+    raw_seed = int(seed) & 0xFFFFFFFF
+    eff_seed = raw_seed if raw_seed != 0 else 0x5443474F
+    s = (eff_seed ^ (((t + 1) * 0x9E3779B9) & 0xFFFFFFFF)) & 0xFFFFFFFF
+    s = _tcg_next_rng(s)
+    s = _tcg_next_rng(s)
+    s = _tcg_next_rng(s)
+    return t * TCG_OPPONENTS_PER_TIER + (s % TCG_OPPONENTS_PER_TIER)
+
+
+def build_tcg_lines(seed, tier, deck_json, moves, opponent=None):
     if not isinstance(moves, list) or not 1 <= len(moves) <= 4096:
         raise ValueError
-    header = f"tcg2 {seed} {len(moves)} {tier} {opponent}" if opponent >= 0 else f"tcg {seed} {len(moves)} {tier}"
+    seeded_opp = opponent_from_seed(tier, seed) if opponent is None or opponent < 0 else int(opponent)
+    header = f"tcg2 {seed} {len(moves)} {tier} {seeded_opp}"
     lines = [header, " ".join(json.loads(deck_json))]
     for move in moves:
         if not isinstance(move, list) or len(move) != 3:
@@ -1130,11 +1152,12 @@ def prepare_native_settlement(db, game, xuid, now, payload):
             (xuid, match, now)).fetchone()
         if not row:
             raise Conflict
-        seed, tier, opponent, deck_json, finished, started = row
+        seed, tier, _stored_opponent, deck_json, finished, started = row
         if finished:
             return match, None
         if started > 0 and now - started < minigame_min_seconds("tcg"):
             raise Conflict
+        opponent = opponent_from_seed(tier, seed)
         return match, run_native_replay(
             build_tcg_lines(seed, tier, deck_json, payload["moves"], opponent),
             (0, TCG_REWARDS_BY_TIER[tier]))
@@ -1205,11 +1228,6 @@ def tcg_match(db, xuid, now, payload, result):
         raise LookupError
     if set(payload) in ({"tier", "deck"}, {"tier", "opponent", "deck"}):
         tier = integer(payload["tier"], 0, len(TCG_REWARDS_BY_TIER) - 1)
-        opponent = -1
-        if "opponent" in payload:
-            opponent = integer(payload["opponent"], 0, TCG_OPPONENT_COUNT - 1)
-            if opponent // TCG_OPPONENTS_PER_TIER != tier:
-                raise ValueError
         deck = payload["deck"]
         if not isinstance(deck, list) or len(deck) != 30 or any(
                 not isinstance(key, str) or not re.fullmatch(r"s01_[0-9]{3}(?:@foil|@fullart)?", key)
@@ -1228,6 +1246,8 @@ def tcg_match(db, xuid, now, payload, result):
             db.execute("DELETE FROM tcg_matches WHERE expires<=?", (now,))
         match = secrets.token_hex(16)
         seed = secrets.randbelow(0xffffffff) + 1
+        # Ranked Gold matches NEVER allow client-chosen opponents: always derive deterministically from (tier, seed).
+        opponent = opponent_from_seed(tier, seed)
         db.execute(
             "INSERT INTO tcg_matches(xuid, id, seed, tier, opponent, deck, expires, finished, started) VALUES(?,?,?,?,?,?,?,0,?)",
             (xuid, match, seed, tier, opponent, serialized, now + 7200, now))

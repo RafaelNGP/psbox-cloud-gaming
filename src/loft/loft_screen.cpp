@@ -1895,10 +1895,10 @@ void LoftScreen::bindOnlineTcgCallbacks() {
     tcgUi_.onlineSale = [this](const tcg::TcgCardVariantKey& card) {
         return sellOnlineItem("card", card.cardId + (card.fullArt ? "@fullart" : card.foil ? "@foil" : ""));
     };
-    tcgUi_.beginVerifiedDuel = [this](tcg::TcgAiTier tier, int opponentIdx, const tcg::TcgDeck& deck) -> uint32_t {
+    tcgUi_.beginVerifiedDuel = [this](tcg::TcgAiTier tier, const tcg::TcgDeck& deck) -> uint32_t {
         tcgMatch_.clear();
         tcgMatchElapsedSec_ = 0.0f;
-        if (!onlineAccount_) return 0;
+        if (!onlineAccount_ || tcgUi_.isPracticeMatch()) return 0;
         uint32_t seed = 0;
         if (onlineWriter && lastSnapshot_["minigameRewards"].asBool(lastSnapshot_["pokerPilot"].asBool())) {
             auto keys = json::Value::array();
@@ -1906,7 +1906,6 @@ void LoftScreen::bindOnlineTcgCallbacks() {
                 keys.push(card.cardId + (card.fullArt ? "@fullart" : card.foil ? "@foil" : ""));
             auto start = json::Value::object();
             start.set("tier", static_cast<int>(tier));
-            start.set("opponent", opponentIdx);
             start.set("deck", std::move(keys));
             auto request = json::Value::object();
             request.set("tcg", std::move(start));
@@ -1924,6 +1923,11 @@ void LoftScreen::bindOnlineTcgCallbacks() {
         return seed;
     };
     tcgUi_.finishVerifiedDuel = [this](const json::Value& moves) {
+        if (tcgUi_.isPracticeMatch()) {
+            tcgMatch_.clear();
+            tcgMatchElapsedSec_ = 0.0f;
+            return 0;
+        }
         if (!onlineWriter || tcgMatch_.empty()) return 0;
         auto submission = json::Value::object();
         submission.set("match", tcgMatch_);
@@ -2543,6 +2547,7 @@ void LoftScreen::syncTcgState() {
     bool duelReward = false;
     std::vector<int> rewards;
     while (tcgUi_.consumeGoldDelta(delta, desc, duelReward)) {
+        if (duelReward && tcgUi_.isPracticeMatch()) continue;
         const int before = map_.wallet().gold;
         if (map_.applyGoldDelta(delta, desc)) {
             dirty = true;
@@ -2824,8 +2829,11 @@ void LoftScreen::update(uint64_t nowMs) {
         }
         awardKartVictoryIfNeeded();
     } else if (mode_ == Mode::TcgGame) {
-        if (dt > 0.0f && !tcgMatch_.empty() && tcgUi_.engine().isActive() &&
-            !tcgUi_.isDuelPaused() && !tcgUi_.engine().isGameOver()) {
+        if (tcgUi_.isPracticeMatch() && !tcgMatch_.empty()) {
+            tcgMatch_.clear();
+            tcgMatchElapsedSec_ = 0.0f;
+        } else if (dt > 0.0f && !tcgMatch_.empty() && tcgUi_.engine().isActive() &&
+                   !tcgUi_.isDuelPaused() && !tcgUi_.engine().isGameOver()) {
             tcgMatchElapsedSec_ += dt;
         }
         tcgUi_.update(dt);

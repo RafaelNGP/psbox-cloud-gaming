@@ -269,6 +269,20 @@ struct LobbyLayout {
     }
 };
 
+struct AiTierSelectLayout {
+    ui::Rect infoBanner{40, 98, 1344, 48};
+    ui::Rect practiceBtn{1400, 98, 480, 48};
+    ui::Rect backBtn{40, 1004, 224, 54};
+
+    ui::Rect tierCardRect(int tierIdx) const {
+        return {40 + tierIdx * 466, 166, 442, 816};
+    }
+    ui::Rect tierStartBtn(int tierIdx) const {
+        const ui::Rect r = tierCardRect(tierIdx);
+        return {r.x + 22, r.y + r.h - 74, r.w - 44, 54};
+    }
+};
+
 struct OpponentSelectLayout {
     static constexpr int kCols = 3;
     static constexpr int kVisRows = 2;
@@ -724,6 +738,9 @@ void TcgUi::openMainMenu(const TcgProfile& profile,
     carouselSlideRemaining_ = 0.0f;
     lobbyCarouselTimer_ = 0.0f;
     unavailableModalKind_ = 0;
+    isPracticeMatch_ = false;
+    practiceReturnScreen_ = TcgScreen::MainMenu;
+    aiTierHoverAction_ = -1;
     screen_ = TcgScreen::MainMenu;
 
     const auto& cat = TcgCatalog::shared();
@@ -758,8 +775,19 @@ void TcgUi::openQuickAlbumAndDeck(const TcgProfile& profile,
     }
 }
 
+void TcgUi::openAiTierSelectScreen() {
+    if (quickAlbumOnly_) return;
+    screen_ = TcgScreen::AiTierSelect;
+    zoomMode_ = CardZoomMode::Off;
+    zoomVariantIdx_ = 0;
+    aiTierHoverAction_ = -1;
+    noticeText_.clear();
+    noticeTimer_ = 0.0f;
+}
+
 void TcgUi::openOpponentSelectScreen() {
     if (quickAlbumOnly_) return;
+    practiceReturnScreen_ = (screen_ == TcgScreen::AiTierSelect) ? TcgScreen::AiTierSelect : TcgScreen::MainMenu;
     screen_ = TcgScreen::OpponentSelect;
     zoomMode_ = CardZoomMode::Off;
     zoomVariantIdx_ = 0;
@@ -838,36 +866,23 @@ bool TcgUi::performDuelMove(DuelMove move, int first, int second) {
     return accepted;
 }
 
-bool TcgUi::startDuelAgainstOpponent(int opponentIdx, uint32_t seed) {
-    if (quickAlbumOnly_) return false; // Start Menu quick access strictly forbids Duels!
-    const auto& cat = TcgCatalog::shared();
-    cat.ensureStarterDeckGranted(profile_);
-    if (profile_.decks.empty()) return false;
-    const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
-    const TcgDeck& playerDeck = profile_.decks[static_cast<size_t>(dIdx)];
-
-    std::string reason;
-    if (!cat.validateDeck(playerDeck, profile_, reason)) {
-        showNotice(tcgText("Deck inválido: ") + reason, 3.8f);
-        return false;
-    }
-
+bool TcgUi::launchPreparedDuel(const TcgCatalog& cat,
+                               const TcgDeck& playerDeck,
+                               int opponentIdx,
+                               uint32_t useSeed,
+                               bool practiceMatch) {
     const auto& opp = TcgCatalog::aiOpponent(opponentIdx);
     const TcgAiTier tier = opp.tier;
-    duelGoldAwarded_ = 0;
-    const uint32_t serverSeed = kExpandedArena && beginVerifiedDuel ? beginVerifiedDuel(tier, opp.id, playerDeck) : 0;
-    recordingDuel_ = serverSeed != 0;
-    duelReplay_ = json::Value::array();
-    const uint32_t useSeed = recordingDuel_ ? serverSeed : seed != 0u ? seed : (rngState_ ^ 0x9E3779B9u);
-    rngState_ = useSeed + 1013904223u;
     const TcgDeck aiDeck = cat.buildAiOpponentDeck(opp.id, useSeed);
     const std::string oppDisplay = std::string(tcgText(opp.name)) + " • " + tcgText(opp.title);
     if (!engine_.startDuel(cat, playerDeck, aiDeck, playerName_, tier, useSeed, oppDisplay)) {
+        recordingDuel_ = false;
         showNotice(tcgText("Erro ao iniciar duelo TCG."), 3.0f);
         return false;
     }
 
     if (kExpandedArena) engine_.enableTurnStages();
+    isPracticeMatch_ = practiceMatch;
     showDuelHistory_ = false;
     selectedAiTier_ = tier;
     selectedOpponentIdx_ = opp.id;
@@ -889,17 +904,63 @@ bool TcgUi::startDuelAgainstOpponent(int opponentIdx, uint32_t seed) {
     duelResultIdx_ = 0;
     duelResultRecorded_ = false;
     aiThinkTimer_ = 0.55f;
-    noticeText_.clear();
-    noticeTimer_ = 0.0f;
 
     resetDuelVisualState();
     consumeEngineVisualEvents(true);
     return true;
 }
 
+bool TcgUi::startDuelAgainstOpponent(int opponentIdx, uint32_t seed) {
+    if (quickAlbumOnly_) return false; // Start Menu quick access strictly forbids Duels!
+    const auto& cat = TcgCatalog::shared();
+    cat.ensureStarterDeckGranted(profile_);
+    if (profile_.decks.empty()) return false;
+    const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+    const TcgDeck& playerDeck = profile_.decks[static_cast<size_t>(dIdx)];
+
+    std::string reason;
+    if (!cat.validateDeck(playerDeck, profile_, reason)) {
+        showNotice(tcgText("Deck inválido: ") + reason, 3.8f);
+        return false;
+    }
+
+    // Practice Mode (0 Gold): never call beginVerifiedDuel or record Gold settlement!
+    isPracticeMatch_ = true;
+    duelGoldAwarded_ = 0;
+    recordingDuel_ = false;
+    duelReplay_ = json::Value::array();
+    noticeText_.clear();
+    noticeTimer_ = 0.0f;
+    const uint32_t useSeed = seed != 0u ? seed : (rngState_ ^ 0x9E3779B9u);
+    rngState_ = useSeed + 1013904223u;
+    return launchPreparedDuel(cat, playerDeck, opponentIdx, useSeed, true);
+}
+
 bool TcgUi::startDuelNow(TcgAiTier tier, uint32_t seed) {
-    const uint32_t pickSeed = seed != 0u ? seed : (rngState_ ^ 0x517CC1B7u);
-    return startDuelAgainstOpponent(TcgCatalog::pickAiOpponentForTier(tier, pickSeed), seed);
+    if (quickAlbumOnly_) return false; // Start Menu quick access strictly forbids Duels!
+    const auto& cat = TcgCatalog::shared();
+    cat.ensureStarterDeckGranted(profile_);
+    if (profile_.decks.empty()) return false;
+    const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+    const TcgDeck& playerDeck = profile_.decks[static_cast<size_t>(dIdx)];
+
+    std::string reason;
+    if (!cat.validateDeck(playerDeck, profile_, reason)) {
+        showNotice(tcgText("Deck inválido: ") + reason, 3.8f);
+        return false;
+    }
+
+    isPracticeMatch_ = false;
+    duelGoldAwarded_ = 0;
+    noticeText_.clear();
+    noticeTimer_ = 0.0f;
+    const uint32_t serverSeed = kExpandedArena && beginVerifiedDuel ? beginVerifiedDuel(tier, playerDeck) : 0;
+    recordingDuel_ = serverSeed != 0;
+    duelReplay_ = json::Value::array();
+    const uint32_t useSeed = recordingDuel_ ? serverSeed : (seed != 0u ? seed : (rngState_ ^ 0x9E3779B9u));
+    rngState_ = useSeed + 1013904223u;
+    const int pickedOpponent = TcgCatalog::pickAiOpponentForTier(tier, useSeed);
+    return launchPreparedDuel(cat, playerDeck, pickedOpponent, useSeed, false);
 }
 
 media::CardAudioEvents TcgUi::takeAudioEvents() {
@@ -1462,7 +1523,7 @@ void TcgUi::activateCarouselSlide(int slideIdx) {
 void TcgUi::triggerMainMenuAction(int actionIdx) {
     switch (actionIdx) {
         case 0:
-            openOpponentSelectScreen();
+            openAiTierSelectScreen();
             break;
         case 1:
             unavailableModalKind_ = 1;
@@ -1495,6 +1556,14 @@ void TcgUi::triggerMainMenuAction(int actionIdx) {
 void TcgUi::checkAndAwardDuelResult() {
     if (!engine_.isActive() || !engine_.isGameOver() || duelResultRecorded_) return;
     duelResultRecorded_ = true;
+    if (isPracticeMatch_) {
+        duelGoldAwarded_ = 0;
+        recordingDuel_ = false;
+        if (engine_.winner() == 0) {
+            showNotice(tcgText("Vitória no Modo Prática (0 Gold)."), 3.5f);
+        }
+        return;
+    }
     const auto& cat = TcgCatalog::shared();
     const bool online = bool(finishVerifiedDuel);
     const int verified = online && recordingDuel_ ? finishVerifiedDuel(duelReplay_) : 0;
@@ -1926,9 +1995,11 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                 moveCarousel(-1);
             } else if (nav.r1) {
                 moveCarousel(1);
-            } else if (nav.l2 || nav.r2 || (nav.triangle && !menuCarouselFocused_ && menuFocusIdx_ == 0)) {
+            } else if (nav.l2 || nav.r2) {
                 const int step = nav.l2 ? (kAiTierCount - 1) : 1;
                 selectedAiTier_ = static_cast<TcgAiTier>((static_cast<int>(selectedAiTier_) + step) % kAiTierCount);
+            } else if (nav.triangle && !menuCarouselFocused_ && menuFocusIdx_ == 0) {
+                openOpponentSelectScreen();
             } else if (nav.back || nav.esc) {
                 exitRequested_ = true;
             } else if (menuCarouselFocused_) {
@@ -1963,11 +2034,35 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
             break;
         }
 
+        case TcgScreen::AiTierSelect: {
+            if (nav.back || nav.esc) {
+                screen_ = TcgScreen::MainMenu;
+                break;
+            }
+            if (nav.left || nav.l2) {
+                selectedAiTier_ = static_cast<TcgAiTier>((static_cast<int>(selectedAiTier_) + kAiTierCount - 1) % kAiTierCount);
+                break;
+            }
+            if (nav.right || nav.r2) {
+                selectedAiTier_ = static_cast<TcgAiTier>((static_cast<int>(selectedAiTier_) + 1) % kAiTierCount);
+                break;
+            }
+            if (nav.triangle) {
+                openOpponentSelectScreen();
+                break;
+            }
+            if (nav.accept) {
+                startDuelNow(selectedAiTier_);
+                break;
+            }
+            break;
+        }
+
         case TcgScreen::OpponentSelect: {
             auto opps = buildFilteredOpponentIndices();
             clampOpponentSelection(opps);
             if (nav.back || nav.esc) {
-                screen_ = TcgScreen::MainMenu;
+                screen_ = practiceReturnScreen_;
                 break;
             }
             if (nav.l1 || nav.r1) {
@@ -2300,8 +2395,12 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                 if (nav.left || nav.right || nav.up || nav.down) {
                     duelResultIdx_ = 1 - duelResultIdx_;
                 } else if (nav.accept) {
-                    if (duelResultIdx_ == 0) startDuelAgainstOpponent(selectedOpponentIdx_);
-                    else screen_ = TcgScreen::MainMenu;
+                    if (duelResultIdx_ == 0) {
+                        if (isPracticeMatch_) startDuelAgainstOpponent(selectedOpponentIdx_);
+                        else startDuelNow(selectedAiTier_);
+                    } else {
+                        screen_ = TcgScreen::MainMenu;
+                    }
                 } else if (nav.back || nav.esc) {
                     screen_ = TcgScreen::MainMenu;
                 }
@@ -2658,6 +2757,22 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
 
     // Hover inspection inside Duel Arena (allows peeking at enemy creatures, Field cards, Graveyards, Traps & floating hand!)
     if (!clicked) {
+        if (screen_ == TcgScreen::AiTierSelect) {
+            AiTierSelectLayout AL;
+            const int prevHover = aiTierHoverAction_;
+            aiTierHoverAction_ = -1;
+            for (int t = 0; t < kAiTierCount; ++t) {
+                if (ptIn(x, y, AL.tierCardRect(t))) {
+                    aiTierHoverAction_ = t;
+                    break;
+                }
+            }
+            if (aiTierHoverAction_ < 0) {
+                if (ptIn(x, y, AL.practiceBtn)) aiTierHoverAction_ = 4;
+                else if (ptIn(x, y, AL.backBtn)) aiTierHoverAction_ = 5;
+            }
+            return prevHover != aiTierHoverAction_;
+        }
         if (screen_ == TcgScreen::OpponentSelect) {
             OpponentSelectLayout OL;
             const int prevHover = opponentHoverAction_;
@@ -2823,12 +2938,40 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
             return true;
         }
 
+        case TcgScreen::AiTierSelect: {
+            AiTierSelectLayout AL;
+            if (ptIn(x, y, AL.backBtn)) {
+                screen_ = TcgScreen::MainMenu;
+                return true;
+            }
+            if (ptIn(x, y, AL.practiceBtn)) {
+                openOpponentSelectScreen();
+                return true;
+            }
+            for (int t = 0; t < kAiTierCount; ++t) {
+                if (ptIn(x, y, AL.tierStartBtn(t))) {
+                    selectedAiTier_ = static_cast<TcgAiTier>(t);
+                    startDuelNow(selectedAiTier_);
+                    return true;
+                }
+                if (ptIn(x, y, AL.tierCardRect(t))) {
+                    const bool alreadySelected = (static_cast<int>(selectedAiTier_) == t);
+                    selectedAiTier_ = static_cast<TcgAiTier>(t);
+                    if (alreadySelected) {
+                        startDuelNow(selectedAiTier_);
+                    }
+                    return true;
+                }
+            }
+            return true;
+        }
+
         case TcgScreen::OpponentSelect: {
             OpponentSelectLayout OL;
             auto opps = buildFilteredOpponentIndices();
             clampOpponentSelection(opps);
             if (ptIn(x, y, OL.backBtn)) {
-                screen_ = TcgScreen::MainMenu;
+                screen_ = practiceReturnScreen_;
                 return true;
             }
             for (int t = 0; t <= kAiTierCount; ++t) {
@@ -3090,7 +3233,11 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
         case TcgScreen::DuelArena: {
             if (!engine_.isActive()) return true;
             if (engine_.isGameOver()) {
-                if (ptIn(x, y, resultButton(0))) { startDuelAgainstOpponent(selectedOpponentIdx_); return true; }
+                if (ptIn(x, y, resultButton(0))) {
+                    if (isPracticeMatch_) startDuelAgainstOpponent(selectedOpponentIdx_);
+                    else startDuelNow(selectedAiTier_);
+                    return true;
+                }
                 if (ptIn(x, y, resultButton(1))) { screen_ = TcgScreen::MainMenu; return true; }
                 return true;
             }
@@ -3772,6 +3919,9 @@ void TcgUi::render(ui::Canvas& canvas, const ui::Fonts& defaultFonts, float nowS
         case TcgScreen::MainMenu:
             renderMainMenu(canvas, fonts, nowSeconds);
             break;
+        case TcgScreen::AiTierSelect:
+            renderAiTierSelect(canvas, fonts, nowSeconds);
+            break;
         case TcgScreen::OpponentSelect:
             renderOpponentSelect(canvas, fonts, nowSeconds);
             break;
@@ -3950,15 +4100,15 @@ void TcgUi::renderUnavailableModal(ui::Canvas& canvas, const ui::Fonts& fonts) c
     drawButton(canvas, fonts, LL.unavailCloseBtn, tcgText("[X / O] Entendido"), true, accent, false, 19);
 }
 
-void TcgUi::renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
+void TcgUi::renderAiTierSelect(ui::Canvas& canvas, const ui::Fonts& fonts, float /*nowSec*/) const {
     const auto& cat = TcgCatalog::shared();
     const auto& bal = cat.balance();
-    OpponentSelectLayout OL;
+    AiTierSelectLayout AL;
 
     // 1. Top Header Bar
     canvas.fillRect({0, 0, kW, 84}, ui::rgba(10, 16, 30, 238));
     canvas.fillRect({0, 84, kW, 2}, ui::rgba(250, 204, 21, 110));
-    fonts.bold.drawTruncated(canvas, tcgText("DUELAR CONTRA IA — GALERIA DE OPONENTES"), 40, 24, 27, 940, kGold);
+    fonts.bold.drawTruncated(canvas, tcgText("DUELAR CONTRA IA — SORTEIO POR DIFICULDADE"), 40, 24, 27, 960, kGold);
 
     std::string activeDeckName = tcgText("Chama da Aurora");
     if (!profile_.decks.empty()) {
@@ -3990,30 +4140,198 @@ void TcgUi::renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, flo
                              fonts.bold.centeredY(goldPill.y, goldPill.h, 18),
                              18, goldPill.w - 24, kGold);
 
-    // 2. Tier Filter Tabs (0 = All, 1..4 = Apprentice..Grandmaster)
+    // 2. Random Draw Rule Banner + Practice Mode (0 Gold) Button
+    canvas.fillRect(AL.infoBanner, ui::rgba(15, 23, 42, 230), 12);
+    canvas.strokeRect(AL.infoBanner, ui::rgba(250, 204, 21, 95), 1, 12);
+    const char* ruleMsg = tcgText("O duelista adversário é sorteado aleatoriamente no início do duelo! Escolha apenas a dificuldade.");
+    fonts.semibold.drawTruncated(canvas, ruleMsg, AL.infoBanner.x + 18,
+                                 fonts.semibold.centeredY(AL.infoBanner.y, AL.infoBanner.h, 16),
+                                 16, AL.infoBanner.w - 36, kTextPrimary);
+
+    drawButton(canvas, fonts, AL.practiceBtn, ui::formatPromptText(tcgText("[△] Modo Prática · 0 Gold")),
+               aiTierHoverAction_ == 4, kBorderFocus, false, 17);
+
+    // 3. Four Difficulty Tier Cards (Ranked Gold Rewards, Random Opponent Draw)
+    static constexpr const char* kTierDescriptions[kAiTierCount] = {
+        "Decks equilibrados de entrada e IA direta. Ideal para aprender combos com o Deck Inicial.",
+        "Sinergias elementais agressivas, equipamentos de forja e controle tático de recursos.",
+        "Grimórios avançados com congelamento contínuo, ramp acelerado e ressurreição.",
+        "Chefes míticos com cartas Lendárias Full-Art, combos letais e decisões implacáveis."
+    };
+
+    for (int t = 0; t < kAiTierCount; ++t) {
+        const auto tier = static_cast<TcgAiTier>(t);
+        const bool focused = (selectedAiTier_ == tier);
+        const ui::Rect r = AL.tierCardRect(t);
+        const ui::Color tierCol = aiTierAccentColor(tier);
+        const int winGold = bal.winGoldFor(tier);
+
+        canvas.fillRect({r.x + 5, r.y + 8, r.w, r.h}, ui::rgba(0, 0, 0, 135), 18);
+        canvas.fillRect(r, focused ? ui::rgba(19, 29, 50, 252) : ui::rgba(12, 18, 32, 244), 18);
+        canvas.gradientV({r.x + 2, r.y + 2, r.w - 4, 108},
+                         ui::withAlpha(tierCol, focused ? 88 : 44),
+                         ui::rgba(12, 18, 32, 0));
+        canvas.strokeRect(r, focused ? tierCol : kBorderMuted, focused ? 3 : 1, 18);
+
+        // Tier label left + Gold reward right
+        const ui::Rect tierPill{r.x + 20, r.y + 18, 190, 32};
+        canvas.fillRect(tierPill, ui::rgba(9, 14, 26, 230), 9);
+        canvas.strokeRect(tierPill, tierCol, 1, 9);
+        fonts.bold.drawTruncated(canvas, aiTierLabel(tier), tierPill.x + 12,
+                                 fonts.bold.centeredY(tierPill.y, tierPill.h, 14),
+                                 14, tierPill.w - 24, tierCol);
+
+        const std::string rewBadge = "+" + std::to_string(winGold) + " Gold";
+        const ui::Rect rewPill{r.x + r.w - 138, r.y + 18, 118, 32};
+        canvas.fillRect(rewPill, ui::rgba(42, 32, 12, 240), 9);
+        canvas.strokeRect(rewPill, kGold, 1, 9);
+        fonts.bold.drawTruncated(canvas, rewBadge,
+                                 rewPill.x + std::max(8, (rewPill.w - fonts.bold.measure(rewBadge, 15)) / 2),
+                                 fonts.bold.centeredY(rewPill.y, rewPill.h, 15),
+                                 15, rewPill.w - 16, kGold);
+
+        fonts.bold.drawTruncated(canvas, aiTierFullName(tier), r.x + 22, r.y + 66, 24, r.w - 44, kTextPrimary);
+
+        // Mystery Random Opponent Vault
+        const ui::Rect mysBox{r.x + 22, r.y + 112, r.w - 44, 272};
+        canvas.fillRect(mysBox, ui::rgba(8, 13, 24, 232), 14);
+        canvas.strokeRect(mysBox, ui::withAlpha(tierCol, focused ? 175 : 90), 1, 14);
+
+        const float cx = static_cast<float>(mysBox.x + mysBox.w / 2);
+        const float cy = static_cast<float>(mysBox.y + 92);
+        canvas.fillCircle(cx, cy, 62.0f, ui::withAlpha(tierCol, focused ? 46 : 24));
+        canvas.fillCircle(cx, cy, 46.0f, ui::rgba(14, 22, 40, 235));
+        canvas.strokeRect({static_cast<int>(cx) - 46, static_cast<int>(cy) - 46, 92, 92},
+                          ui::withAlpha(tierCol, focused ? 210 : 120), 2, 46);
+        const char* qMark = "?";
+        fonts.bold.draw(canvas, qMark,
+                        static_cast<int>(cx) - fonts.bold.measure(qMark, 54) / 2,
+                        static_cast<int>(cy) - 34, 54, focused ? tierCol : kGold);
+
+        // 3 elemental crests of the tier's secret duelist pool
+        for (int k = 0; k < 3; ++k) {
+            const auto& poolOpp = TcgCatalog::aiOpponent(t * 3 + k);
+            const auto pev = elementVisual(poolOpp.primaryElement);
+            const float ox = cx + static_cast<float>((k - 1) * 34);
+            const float oy = static_cast<float>(mysBox.y + 172);
+            canvas.fillCircle(ox, oy, 9.0f, ui::rgba(9, 14, 26, 240));
+            canvas.fillCircle(ox, oy, 6.5f, pev.color);
+        }
+
+        const char* drawnBadge = tcgText("OPONENTE SORTEADO");
+        fonts.bold.drawTruncated(canvas, drawnBadge,
+                                 mysBox.x + std::max(12, (mysBox.w - fonts.bold.measure(drawnBadge, 15)) / 2),
+                                 mysBox.y + 194, 15, mysBox.w - 24, tierCol);
+        const char* sub1 = tcgText("1 de 3 duelistas aleatórios");
+        fonts.semibold.drawTruncated(canvas, sub1,
+                                     mysBox.x + std::max(12, (mysBox.w - fonts.semibold.measure(sub1, 14)) / 2),
+                                     mysBox.y + 219, 14, mysBox.w - 24, kTextPrimary);
+        const char* sub2 = tcgText("Sorteio determinístico pela seed");
+        fonts.regular.drawTruncated(canvas, sub2,
+                                    mysBox.x + std::max(12, (mysBox.w - fonts.regular.measure(sub2, 13)) / 2),
+                                    mysBox.y + 243, 13, mysBox.w - 24, kTextSec);
+
+        // Challenge description box
+        const ui::Rect descBox{r.x + 22, r.y + 402, r.w - 44, 212};
+        canvas.fillRect(descBox, ui::rgba(8, 13, 24, 225), 12);
+        canvas.strokeRect(descBox, ui::rgba(51, 65, 88, 150), 1, 12);
+        fonts.bold.drawTruncated(canvas, tcgText("DESAFIO DA DIFICULDADE"),
+                                 descBox.x + 16, descBox.y + 14, 14, descBox.w - 32, kGold);
+        int dy = descBox.y + 42;
+        for (const auto& line : fonts.regular.wrap(tcgText(kTierDescriptions[t]), 15, descBox.w - 32, 4)) {
+            fonts.regular.draw(canvas, line, descBox.x + 16, dy, 15, kTextPrimary);
+            dy += 23;
+        }
+        fonts.semibold.drawTruncated(canvas, tcgText("• Baralho dinâmico sorteado a cada duelo"),
+                                     descBox.x + 16, descBox.y + descBox.h - 32, 13, descBox.w - 32, kEmerald);
+
+        // Victory reward highlight box
+        const ui::Rect rewBox{r.x + 22, r.y + 632, r.w - 44, 72};
+        canvas.fillRect(rewBox, ui::rgba(42, 32, 12, 235), 12);
+        canvas.strokeRect(rewBox, focused ? kGold : ui::withAlpha(kGold, 140), focused ? 2 : 1, 12);
+        const std::string rewLine = std::string(tcgText("Vitória: +")) + std::to_string(winGold) + " Gold";
+        fonts.bold.drawTruncated(canvas, rewLine,
+                                 rewBox.x + std::max(14, (rewBox.w - fonts.bold.measure(rewLine, 21)) / 2),
+                                 fonts.bold.centeredY(rewBox.y, rewBox.h, 21),
+                                 21, rewBox.w - 28, kGold);
+
+        const std::string btnLbl = focused
+                                       ? ui::formatPromptText(tcgText("[×] Sortear & Duelar"))
+                                       : std::string(tcgText("Selecionar"));
+        drawButton(canvas, fonts, AL.tierStartBtn(t), btnLbl, focused || aiTierHoverAction_ == t,
+                   focused ? tierCol : kBorderMuted, false, 18);
+    }
+
+    // 4. Bottom Bar
+    drawButton(canvas, fonts, AL.backBtn, tcgText("[○] Voltar"), aiTierHoverAction_ == 5, kBorderFocus, false, 18);
+    const std::string bottomHint = ui::formatPromptText(
+        tcgText("[Esq/Dir] Escolher Dificuldade   •   [×] Sortear Oponente & Duelar   •   [△] Modo Prática (0 Gold)"));
+    fonts.semibold.drawTruncated(canvas, bottomHint, 284, 1020, 17, kW - 316, kTextSec);
+}
+
+void TcgUi::renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
+    const auto& cat = TcgCatalog::shared();
+    OpponentSelectLayout OL;
+
+    // 1. Top Header Bar (Practice Mode — 0 Gold)
+    canvas.fillRect({0, 0, kW, 84}, ui::rgba(10, 16, 30, 238));
+    canvas.fillRect({0, 84, kW, 2}, ui::rgba(56, 189, 248, 125));
+    fonts.bold.drawTruncated(canvas, tcgText("MODO PRÁTICA — ESCOLHER OPONENTE (0 GOLD)"), 40, 24, 26, 960, kBorderFocus);
+
+    std::string activeDeckName = tcgText("Chama da Aurora");
+    if (!profile_.decks.empty()) {
+        const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+        activeDeckName = deckDisplayName(profile_.decks[static_cast<size_t>(dIdx)].name);
+    }
+    const ui::Rect deckPill{1020, 20, 420, 44};
+    canvas.fillRect(deckPill, ui::rgba(18, 26, 44, 235), 10);
+    canvas.strokeRect(deckPill, kBorderMuted, 1, 10);
+    fonts.semibold.drawTruncated(canvas, std::string(tcgText("Deck: ")) + activeDeckName,
+                                 deckPill.x + 16, fonts.semibold.centeredY(deckPill.y, deckPill.h, 16),
+                                 16, deckPill.w - 32, kTextPrimary);
+
+    const ui::Rect recordPill{1454, 20, 198, 44};
+    canvas.fillRect(recordPill, ui::rgba(18, 26, 44, 235), 10);
+    canvas.strokeRect(recordPill, kBorderMuted, 1, 10);
+    const std::string recTxt = std::string("V: ") + std::to_string(profile_.wins) + "  •  D: " + std::to_string(profile_.losses);
+    fonts.semibold.drawTruncated(canvas, recTxt,
+                                 recordPill.x + (recordPill.w - fonts.semibold.measure(recTxt, 16)) / 2,
+                                 fonts.semibold.centeredY(recordPill.y, recordPill.h, 16),
+                                 16, recordPill.w - 20, kTextSec);
+
+    const ui::Rect goldPill{1666, 20, 214, 44};
+    canvas.fillRect(goldPill, ui::rgba(14, 24, 42, 235), 10);
+    canvas.strokeRect(goldPill, kBorderFocus, 1, 10);
+    const char* zeroGoldPill = tcgText("Prática · 0 Gold");
+    fonts.bold.drawTruncated(canvas, zeroGoldPill,
+                             goldPill.x + std::max(10, (goldPill.w - fonts.bold.measure(zeroGoldPill, 16)) / 2),
+                             fonts.bold.centeredY(goldPill.y, goldPill.h, 16),
+                             16, goldPill.w - 20, kBorderFocus);
+
+    // 2. Tier Filter Tabs (0 = All, 1..4 = Apprentice..Grandmaster — strictly 0 Gold Practice labels!)
     for (int t = 0; t <= kAiTierCount; ++t) {
         const ui::Rect tr = OL.tierTab(t);
         const bool active = (opponentTierFilter_ == t);
         std::string label;
-        ui::Color accent = kGold;
+        ui::Color accent = kBorderFocus;
         if (t == 0) {
             label = std::string(tcgText("Todos")) + " (" + std::to_string(kAiOpponentCount) + ")";
         } else {
             const auto tier = static_cast<TcgAiTier>(t - 1);
             accent = aiTierAccentColor(tier);
-            label = std::string(aiTierLabel(tier)) + " (+" + std::to_string(bal.winGoldFor(tier)) + "G)";
+            label = aiTierLabel(tier);
         }
         drawButton(canvas, fonts, tr, label, active, accent, false, 16);
     }
 
     const ui::Rect infoPill{1306, 98, 574, 48};
     canvas.fillRect(infoPill, ui::rgba(15, 23, 42, 225), 12);
-    canvas.strokeRect(infoPill, kBorderMuted, 1, 12);
-    const std::string filterHint = ui::formatPromptText(tcgText("[L1/R1] Filtrar Dificuldade   •   Decks Dinâmicos por Partida"));
+    canvas.strokeRect(infoPill, kBorderFocus, 1, 12);
+    const std::string filterHint = ui::formatPromptText(tcgText("Prática · 0 Gold   •   [L1/R1] Filtrar Dificuldade"));
     fonts.semibold.drawTruncated(canvas, filterHint,
                                  infoPill.x + std::max(14, (infoPill.w - fonts.semibold.measure(filterHint, 15)) / 2),
                                  fonts.semibold.centeredY(infoPill.y, infoPill.h, 15),
-                                 15, infoPill.w - 28, kTextSec);
+                                 15, infoPill.w - 28, kBorderFocus);
 
     // 3. Scrollable 3x2 Opponent Gallery Grid
     const auto opps = buildFilteredOpponentIndices();
@@ -4032,7 +4350,6 @@ void TcgUi::renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, flo
             const auto ev1 = elementVisual(opp.primaryElement);
             const auto ev2 = elementVisual(opp.secondaryElement);
             const ui::Color tierCol = aiTierAccentColor(opp.tier);
-            const int winGold = bal.winGoldFor(opp.tier);
 
             canvas.fillRect({r.x + 4, r.y + 6, r.w, r.h}, ui::rgba(0, 0, 0, 120), 16);
             canvas.fillRect(r, focused ? ui::rgba(19, 28, 48, 250) : ui::rgba(12, 18, 32, 244), 16);
@@ -4041,22 +4358,22 @@ void TcgUi::renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, flo
                              ui::withAlpha(ev2.dark, focused ? 145 : 95));
             canvas.strokeRect(r, focused ? tierCol : kBorderMuted, focused ? 3 : 1, 16);
 
-            // Top badges: Tier left, +Gold right
-            const ui::Rect tierPill{r.x + 14, r.y + 12, 168, 28};
+            // Top badges: Tier left, Prática · 0 Gold right
+            const ui::Rect tierPill{r.x + 14, r.y + 12, 152, 28};
             canvas.fillRect(tierPill, ui::rgba(9, 14, 26, 225), 8);
             canvas.strokeRect(tierPill, tierCol, 1, 8);
             fonts.bold.drawTruncated(canvas, aiTierLabel(opp.tier), tierPill.x + 10,
                                      fonts.bold.centeredY(tierPill.y, tierPill.h, 13),
                                      13, tierPill.w - 20, tierCol);
 
-            const std::string rewardBadge = "+" + std::to_string(winGold) + " Gold";
-            const ui::Rect rewPill{r.x + r.w - 112, r.y + 12, 98, 28};
-            canvas.fillRect(rewPill, ui::rgba(40, 30, 10, 235), 8);
-            canvas.strokeRect(rewPill, kGold, 1, 8);
+            const char* rewardBadge = tcgText("Prática · 0 Gold");
+            const ui::Rect rewPill{r.x + r.w - 170, r.y + 12, 156, 28};
+            canvas.fillRect(rewPill, ui::rgba(14, 24, 42, 235), 8);
+            canvas.strokeRect(rewPill, kBorderFocus, 1, 8);
             fonts.bold.drawTruncated(canvas, rewardBadge,
-                                     rewPill.x + std::max(8, (rewPill.w - fonts.bold.measure(rewardBadge, 14)) / 2),
-                                     fonts.bold.centeredY(rewPill.y, rewPill.h, 14),
-                                     14, rewPill.w - 16, kGold);
+                                     rewPill.x + std::max(8, (rewPill.w - fonts.bold.measure(rewardBadge, 13)) / 2),
+                                     fonts.bold.centeredY(rewPill.y, rewPill.h, 13),
+                                     13, rewPill.w - 16, kBorderFocus);
 
             // Miniature signature card preview
             const ui::Rect miniRect{r.x + 16, r.y + 52, 126, 180};
@@ -4108,7 +4425,7 @@ void TcgUi::renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, flo
         canvas.fillRect(OL.scrollTrack, ui::rgba(15, 23, 42, 220), 5);
         const int thumbH = std::max(64, (OL.scrollTrack.h * OpponentSelectLayout::kVisRows) / totalRows);
         const int thumbY = OL.scrollTrack.y + ((OL.scrollTrack.h - thumbH) * scrollRow) / std::max(1, maxScroll);
-        canvas.fillRect({OL.scrollTrack.x, thumbY, OL.scrollTrack.w, thumbH}, kGold, 5);
+        canvas.fillRect({OL.scrollTrack.x, thumbY, OL.scrollTrack.w, thumbH}, kBorderFocus, 5);
     }
 
     // 4. Right Matchup Inspector Panel
@@ -4119,7 +4436,6 @@ void TcgUi::renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, flo
         const ui::Color tierCol = aiTierAccentColor(opp.tier);
         const auto ev1 = elementVisual(opp.primaryElement);
         const auto ev2 = elementVisual(opp.secondaryElement);
-        const int winGold = bal.winGoldFor(opp.tier);
 
         if (const TcgCardDef* iconDef = cat.findCard(opp.iconCardId)) {
             TcgCardRenderOptions io{};
@@ -4143,12 +4459,12 @@ void TcgUi::renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, flo
         fonts.semibold.drawTruncated(canvas, tcgText(opp.title), ix, 258, 17, iw, kTextSec);
 
         const ui::Rect rewBox{ix, 294, iw, 54};
-        canvas.fillRect(rewBox, ui::rgba(42, 32, 12, 235), 12);
-        canvas.strokeRect(rewBox, kGold, 1, 12);
-        const std::string rewLine = std::string(tcgText("Vitória: +")) + std::to_string(winGold) + " Gold";
+        canvas.fillRect(rewBox, ui::rgba(14, 24, 42, 235), 12);
+        canvas.strokeRect(rewBox, kBorderFocus, 1, 12);
+        const char* rewLine = tcgText("Prática · 0 Gold");
         fonts.bold.drawTruncated(canvas, rewLine, rewBox.x + 14,
-                                 fonts.bold.centeredY(rewBox.y, rewBox.h, 19),
-                                 19, rewBox.w - 28, kGold);
+                                 fonts.bold.centeredY(rewBox.y, rewBox.h, 18),
+                                 18, rewBox.w - 28, kBorderFocus);
 
         std::string elemFull = ev1.name;
         if (opp.secondaryElement != opp.primaryElement) elemFull += std::string(" • ") + ev2.name;
@@ -4196,15 +4512,15 @@ void TcgUi::renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, flo
             ny += 20;
         }
 
-        const std::string duelLbl = std::string(tcgText("[×] Duelar contra ")) + tcgText(opp.name);
+        const std::string duelLbl = std::string(tcgText("[×] Praticar contra ")) + tcgText(opp.name);
         drawButton(canvas, fonts, OL.startBtn, duelLbl, opponentHoverAction_ <= 0, kEmerald, false, 19);
-        drawButton(canvas, fonts, OL.randomBtn, tcgText("[△] Oponente Aleatório"), opponentHoverAction_ == 1, kGold, false, 18);
+        drawButton(canvas, fonts, OL.randomBtn, tcgText("[△] Oponente Aleatório (0 Gold)"), opponentHoverAction_ == 1, kBorderFocus, false, 18);
     }
 
     // 5. Bottom Bar
     drawButton(canvas, fonts, OL.backBtn, tcgText("[○] Voltar"), opponentHoverAction_ == 2, kBorderFocus, false, 18);
     const std::string bottomHint = ui::formatPromptText(
-        tcgText("[Setas / Roda] Navegar   •   [L1/R1] Filtrar Tier   •   [×] Iniciar Duelo   •   [△] Aleatório   •   [R3] Zoom"));
+        tcgText("[Setas / Roda] Navegar   •   [L1/R1] Filtrar Tier   •   [×] Iniciar Prática (0G)   •   [△] Aleatório   •   [R3] Zoom"));
     fonts.semibold.drawTruncated(canvas, bottomHint, 284, 1020, 17, kW - 316, kTextSec);
 }
 
@@ -6109,7 +6425,9 @@ void TcgUi::renderDuelResultOverlay(ui::Canvas& canvas, const ui::Fonts& fonts) 
         fonts.semibold.drawTruncated(canvas, engine_.player(1).name, x, panel.y + 171, 27, 394, kTextPrimary);
         fonts.regular.draw(canvas, std::to_string(st.turnsPlayed) + (st.turnsPlayed == 1 ? tcgText(" turno") : tcgText(" turnos")),
                            x, panel.y + 237, 25, kTextPrimary);
-        if (won && duelGoldAwarded_ > 0) {
+        if (isPracticeMatch_) {
+            fonts.bold.draw(canvas, tcgText("Prática · 0 Gold"), x, panel.y + 303, 25, kBorderFocus);
+        } else if (won && duelGoldAwarded_ > 0) {
             const int reward = duelGoldAwarded_;
             fonts.bold.draw(canvas, "+" + std::to_string(reward) + tcgText(" Gold"), x, panel.y + 303, 27, kGold);
         }
@@ -6127,7 +6445,10 @@ void TcgUi::renderDuelResultOverlay(ui::Canvas& canvas, const ui::Fonts& fonts) 
     fonts.bold.draw(canvas, title, box.x + (box.w - fonts.bold.measure(title, 36)) / 2, box.y + 38, 36,
                     won ? kGold : kDanger);
 
-    if (won && duelGoldAwarded_ > 0) {
+    if (isPracticeMatch_) {
+        const char* prac = tcgText("Prática · 0 Gold");
+        fonts.bold.draw(canvas, prac, box.x + (box.w - fonts.bold.measure(prac, 20)) / 2, box.y + 96, 20, kBorderFocus);
+    } else if (won && duelGoldAwarded_ > 0) {
         const std::string rew = "+" + std::to_string(duelGoldAwarded_) + tcgText(" Gold adicionado à carteira do Loft!");
         fonts.bold.draw(canvas, rew, box.x + (box.w - fonts.bold.measure(rew, 20)) / 2, box.y + 96, 20, kEmerald);
     }
