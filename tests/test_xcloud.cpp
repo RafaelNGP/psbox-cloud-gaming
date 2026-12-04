@@ -1033,7 +1033,7 @@ static void testCallOfDutyModernWarfare4CatalogAndRefresh() {
         CHECK(res[0].first == "Call of Duty®: Warzone™");
     }
 
-    // 4. Test loadOwned entitles COD games for Game Pass members
+    // 4. HQ is launchable with a reported entitlement, without granting other titles
     {
         app::Library lib;
         lib.setCachePath(cacheFile);
@@ -1065,18 +1065,28 @@ static void testCallOfDutyModernWarfare4CatalogAndRefresh() {
         std::atomic<bool> stop{false};
         lib.loadOwned(gssv, [] {}, &stop);
 
-        // Verify MW4 is owned and playable
-        bool mw4Playable = false;
-        for (const auto& t : lib.owned()) {
-            if (t.productId == "9NCPSQQD1Z66") {
-                mw4Playable = t.playable;
-                break;
-            }
-        }
-        CHECK(mw4Playable);
+        const auto mw4 = lib.tile("9NCPSQQD1Z66", "CALLOFDUTYHQ");
+        CHECK(mw4.playable);
+        ui::Fonts fonts;
+        ui::ImageCache images([] {});
+        ui::AppUi app(fonts, images);
+        app.setOwned(lib.owned(), {}, true);
+        CHECK(app.isEffectivePlayable(mw4));
+        CHECK(!app.isAcquired(mw4));
+        CHECK(!lib.tile("9N1N0NQNGK9W", "CALLOFDUTYBLACKOPS6").playable);
+        CHECK(!lib.tile("9NLZZ74TFD7P", "CALLOFDUTYMODERNWARFAREIII").playable);
+
+        xcloud::Title unrelatedSubscriptionTitle;
+        unrelatedSubscriptionTitle.productId = "TESTPASS";
+        unrelatedSubscriptionTitle.titleId = "TESTPASS";
+        unrelatedSubscriptionTitle.hasEntitlement = true;
+        unrelatedSubscriptionTitle.viaSubscription = true;
+        const std::vector<xcloud::Title> unrelatedTitles{unrelatedSubscriptionTitle};
+        lib.loadOwned(gssv, [] {}, &stop, &unrelatedTitles);
+        CHECK(!lib.tile("9NCPSQQD1Z66", "CALLOFDUTYHQ").playable);
     }
 
-    // 5. Test plan tier checking: Essential does not play Ultimate-tier games, Ultimate does
+    // 5. Neither Essential nor Ultimate alone grants access to the HQ launcher
     {
         net::setTestTransport([](const net::Request& req) {
             net::Response r;
@@ -1109,8 +1119,8 @@ static void testCallOfDutyModernWarfare4CatalogAndRefresh() {
         libPlan.setSubscription("Ultimate");
         for (const auto& t : libPlan.gamePassSearchPool()) {
             if (t.productId == "9NCPSQQD1Z66") {
-                // Playable on Ultimate plan
-                CHECK(t.playable);
+                // The service did not report an HQ entitlement.
+                CHECK(!t.playable);
             }
         }
     }

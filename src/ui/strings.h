@@ -667,6 +667,8 @@ enum class Str {
     PreviewSaveFailed,
     PreviewRetryIn,
     ModernWarfareIIICloudAccess,
+    OpenCallOfDutyLauncher,
+    CallOfDutyLauncherAccess,
     Count
 };
 

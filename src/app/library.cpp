@@ -396,7 +396,8 @@ ui::GameTile Library::tile(const std::string& productId, const std::string& titl
             else t.name = productId;
         }
     }
-    t.freeInStore = freeInStore_.count(productId) > 0;
+    // The MWIII launcher can be free in the Store while its cloud game needs a license.
+    t.freeInStore = t.titleId != "CALLOFDUTYMODERNWARFAREIII" && freeInStore_.count(productId) > 0;
     // Free-to-play games are open to every plan and to no plan, even those
     // also tagged with a Pass product id in the catalog.
     t.plan = (!t.freeInStore && gamePass_.count(productId)) ? p.plan : 0;
@@ -418,6 +419,10 @@ ui::GameTile Library::tile(const std::string& productId, const std::string& titl
     if (t.playable && !ownershipKnown_) {
         if (myPlan > 0 && !xcloud::planIncludes(myPlan, t.plan, t.freeInStore)) t.playable = false;
     }
+    // These titles need their own entitlement, even when the account has Game Pass.
+    // HQ opens the shared launcher, which checks access to its individual games.
+    if (requiresOwnCloudEntitlement(t.titleId))
+        t.playable = ownedTitles_.count(t.titleId) || ownedProducts_.count(t.productId);
     t.mouseKeyboard = mouseKeyboard_.count(productId) > 0;
     if (auto it = allowedDevices_.find(productId); it != allowedDevices_.end()) t.allowedDeviceTypes = it->second;
     // A free-to-play game not on the account yet is got like one bought
@@ -724,7 +729,7 @@ bool Library::loadCache(bool withLayout) {
     std::string().swap(text);
     if (!j) return false;
     int ver = (*j)["version"].asInt();
-    if (ver != 2 && ver != 3 && ver != kCacheVersion) return false;
+    if (ver < 2 || ver > kCacheVersion) return false;
     if (market_.empty()) market_ = (*j)["market"].str();
     else if ((*j)["market"].str() != market_) return false;
     if (language_.empty()) language_ = (*j)["language"].str();
@@ -874,6 +879,25 @@ bool Library::loadCache(bool withLayout) {
             }
         }
     }
+    size_t codCount = 0;
+    for (const auto& o : owned_) {
+        if (o.second.find("CALLOFDUTY") != std::string::npos) ++codCount;
+    }
+    bool corruptedOwned = (codCount > 20);
+    if (ver < 4) {
+        // Older caches cannot distinguish service results from inferred CoD access.
+        for (auto title : kCallOfDutyIndependentTitles) ownedTitles_.erase(std::string(title));
+        for (const auto& game : kKnownCloudGames) {
+            if (requiresOwnCloudEntitlement(game.cloudTitleId)) ownedProducts_.erase(game.productId);
+        }
+        for (const auto& [product, title] : cloudTitleOf_) {
+            if (requiresOwnCloudEntitlement(title))
+                ownedProducts_.erase(product);
+        }
+        std::erase_if(owned_, [&](const Item& item) {
+            return requiresOwnCloudEntitlement(item.second) && !acquiredProducts_.count(item.first);
+        });
+    }
     // Release the parsed JSON DOM before post-processing and sorting.
     j.reset();
     for (const auto& pid : acquiredProducts_) {
@@ -903,7 +927,7 @@ bool Library::loadCache(bool withLayout) {
         if (!tid.empty()) {
             ownedTitles_.insert(tid);
             for (const auto& [p, t] : cloudTitleOf_) {
-                if (t == tid) {
+                if (t == tid && tid != "CALLOFDUTYHQ") {
                     acquiredProducts_.insert(p);
                     ownedProducts_.insert(p);
                     purchasableSet_.erase(p);
@@ -919,11 +943,6 @@ bool Library::loadCache(bool withLayout) {
         }), purchasable_.end());
     purchasableSet_.clear();
     for (const auto& p : purchasable_) purchasableSet_.insert(p.first);
-    size_t codCount = 0;
-    for (const auto& o : owned_) {
-        if (o.second.find("CALLOFDUTY") != std::string::npos) ++codCount;
-    }
-    bool corruptedOwned = (codCount > 20);
     if (corruptedOwned) {
         XC_LOGW("library: cache owned has %zu duplicate Call of Duty entries (v1.5.0 bug), invalidating cached ownership",
                 codCount);
@@ -1110,7 +1129,7 @@ void Library::markAsOwned(const std::string& productId, const std::string& title
         acquiredTitles_.insert(tid);
         ownedTitles_.insert(tid);
         for (const auto& [p, t] : cloudTitleOf_) {
-            if (t == tid) {
+            if (t == tid && tid != "CALLOFDUTYHQ") {
                 acquiredProducts_.insert(p);
                 ownedProducts_.insert(p);
                 purchasableSet_.erase(p);

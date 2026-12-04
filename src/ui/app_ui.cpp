@@ -209,7 +209,8 @@ bool AppUi::isFreeAccount() const {
 
 bool AppUi::isEffectivePlayableLocked(const GameTile& t) const {
     if (!t.playable) return false;
-    if (!isFreeAccountLocked()) return true;
+    if (!isFreeAccountLocked() || t.titleId == "CALLOFDUTYHQ" ||
+        t.titleId == "CALLOFDUTYBLACKOPS6" || t.titleId == "CALLOFDUTYMODERNWARFAREIII") return true;
     return isFreeGame(t) || isAcquired(t);
 }
 
@@ -569,7 +570,7 @@ bool AppUi::isAcquired(const GameTile& t) const {
         for (const auto& o : allOwned_)
             if (o.productId == t.productId) return true;
     }
-    if (!t.titleId.empty()) {
+    if (!t.titleId.empty() && t.titleId != "CALLOFDUTYHQ") {
         for (const auto& o : allOwned_)
             if (o.titleId == t.titleId) return true;
     }
@@ -577,6 +578,7 @@ bool AppUi::isAcquired(const GameTile& t) const {
 }
 
 bool AppUi::isFreeGame(const GameTile& t) const {
+    if (t.titleId == "CALLOFDUTYMODERNWARFAREIII") return false;
     if (unclaimable_.count(t.productId)) return false;
     if (t.freeInStore) return true;
     auto price = prices_.find(t.productId);
