@@ -11,13 +11,19 @@ import tempfile
 def copy_database(source, destination):
     with closing(sqlite3.connect(f"file:{source}?mode=ro", timeout=10, uri=True)) as original:
         original.execute("PRAGMA busy_timeout=10000")
+        original.execute("PRAGMA temp_store=MEMORY")
+        original.execute("PRAGMA cache_size=-4000")
         with closing(sqlite3.connect(destination, timeout=10)) as copy:
+            copy.execute("PRAGMA synchronous=NORMAL")
+            copy.execute("PRAGMA temp_store=MEMORY")
             original.backup(copy)
 
 
 def inspect(database):
     with closing(sqlite3.connect(f"file:{database}?mode=ro", timeout=10, uri=True)) as connection:
         connection.execute("PRAGMA busy_timeout=10000")
+        connection.execute("PRAGMA temp_store=MEMORY")
+        connection.execute("PRAGMA cache_size=-4000")
         if connection.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
             raise RuntimeError("SQLite integrity check failed")
         if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:

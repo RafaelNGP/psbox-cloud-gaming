@@ -3,6 +3,7 @@ import base64
 import binascii
 from contextlib import closing
 from datetime import datetime, timezone
+from functools import lru_cache
 import hashlib
 from html import escape
 from hmac import compare_digest, digest
@@ -39,10 +40,35 @@ CARD_NAMES = {item["id"]: item["name"] for item in json.loads(card_file.read_tex
 def connect(write=False):
     path = Path(os.environ["PSBOX_ECONOMY_DB"]).resolve().as_uri()
     # Prefer the player API if a write transaction is already in progress.
-    db = sqlite3.connect(path + ("?mode=rw" if write else "?mode=ro"), uri=True, timeout=0)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA foreign_keys=ON")
-    return db
+    db = sqlite3.connect(path + ("?mode=rw" if write else "?mode=ro"), uri=True, timeout=0 if write else 2)
+    try:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA busy_timeout=" + ("0" if write else "2000"))
+        if write:
+            db.execute("PRAGMA synchronous=NORMAL")
+        db.execute("PRAGMA temp_store=MEMORY")
+        db.execute("PRAGMA cache_size=-4000")
+        return db
+    except Exception:
+        db.close()
+        raise
+
+
+@lru_cache(maxsize=128)
+def _read_cached_bytes(resolved_path):
+    return Path(resolved_path).read_bytes()
+
+
+def static_asset_bytes(path):
+    if not path.is_file():
+        raise LookupError
+    return _read_cached_bytes(str(path.resolve()))
+
+
+@lru_cache(maxsize=8)
+def _card_options_html(_lang):
+    return "".join(f'<option value="{key}">{escape(label_card(key))} ({key})</option>' for key in CARDS)
 
 
 def label_card(card):
@@ -179,7 +205,7 @@ def account_detail(db, xuid, query, now, password):
                             f'<strong class="{delta_class}">{delta:+,}</strong>'))
     more = f'<p><a href="?antes={ledger[PAGE_SIZE-1]["rowid"]}#gold">Transações anteriores →</a></p>' if len(ledger) > PAGE_SIZE else ""
     cards = db.execute("SELECT card,quantity FROM collection WHERE xuid=? ORDER BY card", (xuid,)).fetchall()
-    options = "".join(f'<option value="{key}">{escape(label_card(key))} ({key})</option>' for key in CARDS)
+    options = _card_options_html(language.get())
     audit = db.execute("""SELECT kind, card, amount, reason, created FROM admin_grants
                           WHERE xuid=? ORDER BY created DESC,rowid DESC LIMIT 50""", (xuid,)).fetchall()
     audit_rows = [(timestamp(item["created"]), f'+{item["amount"]:,} Gold' if item["kind"] == "gold"
@@ -534,13 +560,16 @@ def handle_request(env, respond):
         ])
         return [body.encode() if isinstance(body, str) else body]
 
+    path, method = env["PATH_INFO"], env["REQUEST_METHOD"]
+    if path == "/healthz" and method in ("GET", "HEAD"):
+        respond("200 OK", [("Content-Type", "text/plain; charset=utf-8"), ("Cache-Control", "no-store")])
+        return [b"" if method == "HEAD" else b"ok"]
     password = os.environ.get("PSBOX_LOFT_ADMIN_PASSWORD", "").encode()
     if len(password) < 24:
         return reply("503 Service Unavailable", tr("Configure a credencial do painel."))
     if not authorized(env.get("HTTP_AUTHORIZATION", ""), password):
         return reply("401 Unauthorized", tr("Acesso administrativo."),
                      extra=(("WWW-Authenticate", 'Basic realm="PSBox Loft Admin", charset="UTF-8"'),))
-    path, method = env["PATH_INFO"], env["REQUEST_METHOD"]
     match = re.fullmatch(r"/usuarios/([1-9][0-9]{0,19})(?:/(ajuste|avatar\.png))?", path)
     now = int(time())
     try:
@@ -577,15 +606,13 @@ def handle_request(env, respond):
                 return reply("403 Forbidden", tr("Formulário inválido."))
             return reply("303 See Other", extra=(("Location", "/relatorios?estado=all"),))
         if method == "GET" and path == "/estilo.css":
-            return reply("200 OK", (ROOT / "admin.css").read_bytes(), "text/css; charset=utf-8")
+            return reply("200 OK", static_asset_bytes(ROOT / "admin.css"), "text/css; charset=utf-8")
         if method == "GET" and path == "/loja.js":
-            return reply("200 OK", (ROOT / "admin_shop.js").read_bytes(), "text/javascript; charset=utf-8")
+            return reply("200 OK", static_asset_bytes(ROOT / "admin_shop.js"), "text/javascript; charset=utf-8")
         sprite = re.fullmatch(r"/loja/sprite/([a-z0-9_]+)\.png", path)
         if method == "GET" and sprite and sprite[1] in CATALOG["prices"]:
             thumbnail = ROOT / "admin-assets" / "shop-sprites" / f"{sprite[1]}.png"
-            if not thumbnail.is_file():
-                raise LookupError
-            return reply("200 OK", thumbnail.read_bytes(), "image/png")
+            return reply("200 OK", static_asset_bytes(thumbnail), "image/png")
         if method == "GET":
             query = parse_qs(env.get("QUERY_STRING", ""), max_num_fields=8)
             with closing(connect()) as db:

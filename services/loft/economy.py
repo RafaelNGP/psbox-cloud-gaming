@@ -30,6 +30,22 @@ PASSIVE_SECONDS_PER_GOLD = 300
 PASSIVE_DAILY_GOLD_CAP = 100
 _INITIALIZED_DBS = set()
 _INIT_LOCK = threading.Lock()
+_GC_LAST_RUN = {}
+_GC_LOCK = threading.Lock()
+GC_INTERVAL_SECONDS = 300
+SESSION_REFRESH_SECONDS = 60
+
+
+def _reset_locks_after_fork():
+    global XBOX_SEMAPHORE, REPLAY_SEMAPHORE, _INIT_LOCK, _GC_LOCK
+    XBOX_SEMAPHORE = threading.BoundedSemaphore(3)
+    REPLAY_SEMAPHORE = threading.BoundedSemaphore(2)
+    _INIT_LOCK = threading.Lock()
+    _GC_LOCK = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_locks_after_fork)
 STARTER_GOLD = 200
 # IDs are stable so the playmat can refer to the table it sits on.
 STARTER_LAYOUT = (
@@ -237,6 +253,7 @@ CREATE INDEX IF NOT EXISTS idx_tcg_matches_expires ON tcg_matches(expires);
 def init_db(db):
     db.execute("PRAGMA journal_mode=WAL")
     db.execute("PRAGMA synchronous=NORMAL")
+    db.execute("PRAGMA wal_autocheckpoint=1000")
     db.executescript(SCHEMA)
     migrations = (
         ("ledger", "created", "INTEGER NOT NULL DEFAULT 0"),
@@ -252,11 +269,28 @@ def init_db(db):
             if column not in columns:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {spec}")
         db.execute("CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_edit_receipts_created ON edit_receipts(created) WHERE created > 0")
         db.execute("CREATE INDEX IF NOT EXISTS idx_admin_presence_seen ON admin_presence(last_seen)")
         db.execute("CREATE INDEX IF NOT EXISTS idx_admin_large_credits ON ledger(created DESC) WHERE delta>=100")
         db.execute("CREATE INDEX IF NOT EXISTS idx_ledger_xuid_created ON ledger(xuid, created)")
         for table in ("uno_matches", "poker_matches", "kart_matches", "tcg_matches"):
             db.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_expires ON {table}(expires)")
+
+
+def _should_run_gc(db, bucket, now, interval=GC_INTERVAL_SECONDS):
+    row = db.execute("PRAGMA database_list").fetchone()
+    db_path = row[2] if row else ""
+    if not db_path:
+        return True
+    key = (db_path, bucket)
+    with _GC_LOCK:
+        last = _GC_LAST_RUN.get(key)
+        if last is None or now - last >= interval or now < last:
+            if len(_GC_LAST_RUN) >= 256:
+                _GC_LAST_RUN.clear()
+            _GC_LAST_RUN[key] = now
+            return True
+        return False
 
 
 def open_db(path=None):
@@ -265,6 +299,9 @@ def open_db(path=None):
     try:
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA busy_timeout=10000")
+        db.execute("PRAGMA synchronous=NORMAL")
+        db.execute("PRAGMA temp_store=MEMORY")
+        db.execute("PRAGMA cache_size=-4000")
         if target != ":memory:":
             resolved = os.path.abspath(target)
             stat = os.stat(resolved)
@@ -351,6 +388,7 @@ def heartbeat(db, xuid, session_digest, now):
         db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
                    (xuid, f"presence:{now}", credited, now))
     db.execute("UPDATE accounts SET last_seen=?,remainder=? WHERE xuid=?", (now, remainder, xuid))
+    return earned_today + credited
 
 
 def balance(db, xuid):
@@ -475,7 +513,7 @@ def starter_room_state():
     )
 
 
-def snapshot(db, xuid, now=None):
+def snapshot(db, xuid, now=None, *, passive_today=None):
     now = int(time()) if now is None else now
     def amounts(table, column):
         return dict(db.execute(f"SELECT {column},quantity FROM {table} WHERE xuid=?", (xuid,)))
@@ -520,7 +558,7 @@ def snapshot(db, xuid, now=None):
             deck["order"] = order
     result["shopPrices"] = shop_price_overrides(db)
     result["shopHiddenItems"] = shop_hidden_items(db)
-    result["passiveGoldToday"] = passive_gold_today(db, xuid, now)
+    result["passiveGoldToday"] = passive_gold_today(db, xuid, now) if passive_today is None else passive_today
     result["passiveDailyCap"] = PASSIVE_DAILY_GOLD_CAP
     result["passiveSecondsPerGold"] = PASSIVE_SECONDS_PER_GOLD
     result["avatarSync"] = True
@@ -786,7 +824,9 @@ def replay_uno(seed, moves):
 
 def uno_match(db, xuid, now, payload, result):
     if set(payload) == {"start"} and payload["start"] is True:
-        db.execute("DELETE FROM uno_matches WHERE expires<=? OR (xuid=? AND finished=0)", (now, xuid))
+        db.execute("DELETE FROM uno_matches WHERE xuid=? AND finished=0", (xuid,))
+        if _should_run_gc(db, "uno_matches", now):
+            db.execute("DELETE FROM uno_matches WHERE expires<=?", (now,))
         match = secrets.token_hex(16)
         seed = secrets.randbelow(0xffffffff) + 1
         db.execute("INSERT INTO uno_matches(xuid, id, seed, expires, finished, started) VALUES(?,?,?,?,0,?)",
@@ -958,7 +998,9 @@ def poker_match(db, xuid, now, payload, result):
     if not replay_rewards_available():
         raise LookupError
     if set(payload) == {"start"} and payload["start"] is True:
-        db.execute("DELETE FROM poker_matches WHERE expires<=? OR (xuid=? AND finished=0)", (now, xuid))
+        db.execute("DELETE FROM poker_matches WHERE xuid=? AND finished=0", (xuid,))
+        if _should_run_gc(db, "poker_matches", now):
+            db.execute("DELETE FROM poker_matches WHERE expires<=?", (now,))
         match = secrets.token_hex(16)
         seed = secrets.randbelow(0xffffffff) + 1
         db.execute("INSERT INTO poker_matches(xuid, id, seed, expires, finished, started) VALUES(?,?,?,?,0,?)",
@@ -976,7 +1018,9 @@ def kart_match(db, xuid, now, payload, result):
         raise LookupError
     if set(payload) == {"difficulty"}:
         difficulty = integer(payload["difficulty"], 0, 2)
-        db.execute("DELETE FROM kart_matches WHERE expires<=? OR (xuid=? AND finished=0)", (now, xuid))
+        db.execute("DELETE FROM kart_matches WHERE xuid=? AND finished=0", (xuid,))
+        if _should_run_gc(db, "kart_matches", now):
+            db.execute("DELETE FROM kart_matches WHERE expires<=?", (now,))
         match = secrets.token_hex(16)
         seed = secrets.randbelow(0xffffffff) + 1
         db.execute(
@@ -1008,7 +1052,9 @@ def tcg_match(db, xuid, now, payload, result):
                 count > collection.get(card, 0) for card, count in Counter(deck).items()):
             raise Conflict
         serialized = json.dumps(deck)
-        db.execute("DELETE FROM tcg_matches WHERE expires<=? OR (xuid=? AND finished=0)", (now, xuid))
+        db.execute("DELETE FROM tcg_matches WHERE xuid=? AND finished=0", (xuid,))
+        if _should_run_gc(db, "tcg_matches", now):
+            db.execute("DELETE FROM tcg_matches WHERE expires<=?", (now,))
         match = secrets.token_hex(16)
         seed = secrets.randbelow(0xffffffff) + 1
         db.execute(
@@ -1714,7 +1760,9 @@ def credit_stripe_payment(db, event, *, live=False, now=None):
     return gold - reconcile_stripe_refund(db, intent, live=live, now=now)
 
 
-def prune_old_receipts(db, now):
+def prune_old_receipts(db, now, *, force=False):
+    if not force and not _should_run_gc(db, "receipts", now):
+        return
     cutoff = now - 604800
     db.execute("""
         DELETE FROM booster_receipts WHERE EXISTS (
@@ -1729,6 +1777,9 @@ def prune_old_receipts(db, now):
 
 def application(env, respond):
     path = env["PATH_INFO"]
+    if path == "/healthz" and env["REQUEST_METHOD"] in ("GET", "HEAD"):
+        respond("200 OK", [("Content-Type", "text/plain; charset=utf-8"), ("Cache-Control", "no-store")])
+        return [b"" if env["REQUEST_METHOD"] == "HEAD" else b"ok"]
     if path in ("/v1/stripe/test-return", "/v1/stripe/return") and env["REQUEST_METHOD"] == "GET":
         respond("200 OK", [("Content-Type", "text/plain; charset=utf-8"), ("Cache-Control", "no-store")])
         return ["Checkout encerrado. Volte ao Loft para consultar o saldo.".encode()]
@@ -1820,7 +1871,8 @@ def application(env, respond):
                                   last_seen=MAX(last_seen,excluded.last_seen)""", (xuid, gamertag, now))
                     token = secrets.token_urlsafe(32)
                     token_digest = digest(token)
-                    db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
+                    if _should_run_gc(db, "sessions", now):
+                        db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
                     db.execute("INSERT INTO sessions(digest, xuid, expires) VALUES(?,?,?)",
                                (token_digest, xuid, now + 3600))
                     db.execute("INSERT INTO session_presence(digest, last_seen) VALUES(?,?)",
@@ -1834,16 +1886,18 @@ def application(env, respond):
                     result["token"] = token
                 else:
                     token_digest = digest(auth[7:])
-                    row = db.execute("SELECT xuid FROM sessions WHERE digest=? AND expires>?",
+                    row = db.execute("SELECT xuid, expires FROM sessions WHERE digest=? AND expires>?",
                                      (token_digest, now)).fetchone()
                     if not row:
                         raise PermissionError
-                    xuid = row[0]
-                    db.execute("UPDATE sessions SET expires=? WHERE digest=?", (now + 3600, token_digest))
+                    xuid, session_expires = row
+                    if abs((now + 3600) - session_expires) >= SESSION_REFRESH_SECONDS:
+                        db.execute("UPDATE sessions SET expires=? WHERE digest=?", (now + 3600, token_digest))
                 if not webhook and not stripe_webhook:
                     initial_state(db, xuid)
+                    passive_today = None
                     if path == "/v1/presence":
-                        heartbeat(db, xuid, digest(auth[7:]), now)
+                        passive_today = heartbeat(db, xuid, token_digest, now)
                     if path == "/v1/uno":
                         uno_match(db, xuid, now, payload, result)
                     if is_native_settle:
@@ -1904,7 +1958,7 @@ def application(env, respond):
                             raise LookupError
                         result["linkCode"] = create_kofi_test_link(db, xuid, now)
                     else:
-                        result.update(snapshot(db, xuid, now=now))
+                        result.update(snapshot(db, xuid, now=now, passive_today=passive_today))
                         if stripe_test_enabled():
                             result["stripeTestCheckout"] = True
                         if stripe_checkout_enabled(True) and (stripe_live_public() or stripe_live_pilot_allows(xuid)):

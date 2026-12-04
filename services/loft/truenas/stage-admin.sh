@@ -9,6 +9,7 @@ fi
 repo=$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd)
 target=$1
 mkdir -p "$target/truenas" "$target/admin-assets/sprites"
+cp "$repo/services/loft/.dockerignore" "$target/.dockerignore"
 cp "$repo/services/loft/"economy.py "$repo/services/loft/"catalog.json \
    "$repo/services/loft/"admin.py "$repo/services/loft/"admin_avatar.py "$repo/services/loft/"admin.css "$repo/services/loft/"admin_shop.js "$repo/services/loft/"admin_i18n.py "$target/"
 cp "$repo/services/loft/truenas/"Dockerfile.admin "$repo/services/loft/truenas/"Dockerfile.admin.dockerignore \

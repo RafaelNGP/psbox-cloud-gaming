@@ -26,6 +26,33 @@ services:
       context: /mnt/NAS/psbox/loft
       dockerfile: truenas/Dockerfile
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 192m
+    cpus: 1.0
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -I
+        - -S
+        - -c
+        - 'import socket; s=socket.create_connection(("127.0.0.1", 8000), 2); s.sendall(b"GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n"); ok=b"200 OK" in s.recv(64); s.close(); raise SystemExit(0 if ok else 1)'
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     volumes:
       - /mnt/NAS/psbox/database:/data
       - /mnt/NAS/psbox/loft/economy.py:/app/economy.py:ro
@@ -40,6 +67,16 @@ services:
         condition: service_completed_successfully
       api:
         condition: service_started
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       PSBOX_DOMAIN: "psboxcloudgaming.duckdns.org"
       DUCKDNS_TOKEN: "COLE_O_TOKEN_DO_DUCKDNS"
@@ -52,35 +89,62 @@ services:
       - /mnt/NAS/psbox/tls:/data
 
   duckdns:
-    image: python:3.13-slim
+    image: caddy:2-alpine
+    user: "10001:10001"
     restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 32m
+    cpus: 0.1
+    pids_limit: 16
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       DUCKDNS_SUBDOMAINS: "psboxcloudgaming"
       DUCKDNS_TOKEN: "COLE_O_TOKEN_DO_DUCKDNS"
     command:
-      - python3
-      - -u
+      - sh
       - -c
       - |
-        import os, time, urllib.request
-        url = f"https://www.duckdns.org/update?domains={os.environ['DUCKDNS_SUBDOMAINS']}&token={os.environ['DUCKDNS_TOKEN']}&ip="
-        while True:
-            try:
-                with urllib.request.urlopen(url, timeout=15) as r:
-                    body = r.read(64).decode("utf-8", "replace").strip()
-                    if body != "OK":
-                        print("duckdns unexpected:", body[:32])
-                    else:
-                        print("duckdns: OK")
-            except Exception as e:
-                print("duckdns err:", type(e).__name__)
-            time.sleep(300)
+        last=""
+        while true; do
+          body=$$(curl -fsS --max-time 15 "https://www.duckdns.org/update?domains=$${DUCKDNS_SUBDOMAINS}&token=$${DUCKDNS_TOKEN}&ip=" 2>/dev/null | head -c 64 || echo ERR)
+          if [ "$$body" != "OK" ]; then
+            echo "duckdns unexpected: $$body"
+            last="ERR"
+          elif [ "$$last" != "OK" ]; then
+            echo "duckdns: OK"
+            last="OK"
+          fi
+          sleep 300
+        done
 
   backup:
     image: python:3.13-slim
     user: "10001:10001"
     restart: unless-stopped
     network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 96m
+    cpus: 0.25
+    pids_limit: 32
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     depends_on:
       database-init:
         condition: service_completed_successfully

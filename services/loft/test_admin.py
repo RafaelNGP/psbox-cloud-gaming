@@ -217,6 +217,57 @@ class AdminTest(unittest.TestCase):
                              (None, 20))
             self.assertEqual(db.execute("SELECT starts FROM admin_activity WHERE xuid='123' AND game='uno'").fetchone()[0], 1)
 
+    def test_admin_healthz_readonly_pragmas_and_stdlib_avatar_cache(self):
+        import admin_avatar
+        import sqlite3
+
+        # Unauthenticated /healthz works for GET and HEAD.
+        self.assertEqual(self.request("/healthz", auth="")[0::2], (200, b"ok"))
+        self.assertEqual(self.request("/healthz", "HEAD", auth="")[0::2], (200, b""))
+
+        # Read-only URI enforcement + low-memory PRAGMAs on admin.connect().
+        with closing(admin.connect(write=False)) as ro_db:
+            self.assertEqual(ro_db.execute("PRAGMA temp_store").fetchone()[0], 2)
+            self.assertEqual(ro_db.execute("PRAGMA cache_size").fetchone()[0], -4000)
+            self.assertEqual(ro_db.execute("PRAGMA busy_timeout").fetchone()[0], 2000)
+            with self.assertRaises(sqlite3.OperationalError):
+                ro_db.execute("DELETE FROM accounts")
+        with closing(admin.connect(write=True)) as rw_db:
+            self.assertEqual(rw_db.execute("PRAGMA busy_timeout").fetchone()[0], 0)
+            self.assertEqual(rw_db.execute("PRAGMA synchronous").fetchone()[0], 1)
+
+        # Every bundled frontal sprite decodes via stdlib PNG decoder (zero Pillow dependency) and LRU caches hits.
+        self.assertNotIn("PIL", admin_avatar.__dict__)
+        repo_avatar_dir = Path(__file__).resolve().parents[2] / "assets" / "loft" / "sprites" / "avatar"
+        sprite_files = sorted(repo_avatar_dir.rglob("*_f_idle.png"))
+        self.assertGreater(len(sprite_files), 0)
+        with TemporaryDirectory() as flat_dir:
+            flat_path = Path(flat_dir)
+            for sprite_file in sprite_files:
+                raw = sprite_file.read_bytes()
+                size, rgba = admin_avatar._decode_png_rgba(raw)
+                self.assertEqual((size, len(rgba)), ((64, 64), 64 * 64 * 4))
+                (flat_path / sprite_file.name).write_bytes(raw)
+            with patch.object(admin_avatar, "SPRITES", flat_path):
+                admin_avatar.sprite.cache_clear()
+                admin_avatar.render.cache_clear()
+                cfg_cap = dict(economy.STARTER_AVATAR, accessoryStyle="cap", accessoryColor=0xFF2626DC)
+                png1 = admin_avatar.portrait(cfg_cap)
+                png2 = admin_avatar.portrait(cfg_cap)
+                self.assertEqual(png1, png2)
+                self.assertGreaterEqual(admin_avatar.render.cache_info().hits, 1)
+                size, out_rgba = admin_avatar._decode_png_rgba(png1)
+                self.assertEqual(size, (64, 64))
+                self.assertTrue(any(out_rgba[3::4]))
+            admin_avatar.sprite.cache_clear()
+            admin_avatar.render.cache_clear()
+
+        # Static asset LRU cache serves CSS/JS without re-reading disk on cache hit.
+        admin._read_cached_bytes.cache_clear()
+        self.assertEqual(self.request("/estilo.css")[0], 200)
+        self.assertEqual(self.request("/estilo.css")[0], 200)
+        self.assertGreaterEqual(admin._read_cached_bytes.cache_info().hits, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

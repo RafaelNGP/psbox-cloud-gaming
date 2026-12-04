@@ -1455,6 +1455,81 @@ class EconomyTest(unittest.TestCase):
         day2_300 = advance_presence(1)
         self.assertEqual((day2_300["gold"], day2_300["passiveGoldToday"], remainder_in_db()), (343, 1, 0))
 
+    def test_lightweight_container_optimizations(self):
+        # /healthz responds without auth or JSON body for both GET and HEAD.
+        for method, expected in (("GET", b"ok"), ("HEAD", b"")):
+            meta = []
+            body = b"".join(economy.application(
+                {"PATH_INFO": "/healthz", "REQUEST_METHOD": method},
+                lambda status, headers: meta.append((status, dict(headers))),
+            ))
+            self.assertEqual((meta[0][0], meta[0][1].get("Cache-Control"), body), ("200 OK", "no-store", expected))
+
+        # SQLite connection PRAGMAs tuned for low NAS RAM/IOPS.
+        with closing(economy.open_db(self.db)) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0].lower(), "wal")
+            self.assertEqual(db.execute("PRAGMA synchronous").fetchone()[0], 1)
+            self.assertEqual(db.execute("PRAGMA temp_store").fetchone()[0], 2)
+            self.assertEqual(db.execute("PRAGMA cache_size").fetchone()[0], -4000)
+            self.assertEqual(db.execute("PRAGMA wal_autocheckpoint").fetchone()[0], 1000)
+
+        # Session expiry write throttling + strict expiry enforcement before GC.
+        economy._GC_LAST_RUN.clear()
+        with patch.object(economy, "time", return_value=1000):
+            session = self.post("session", "test-A")[1]
+        token = session["token"]
+        auth = "Bearer " + token
+        token_digest = economy.digest(token)
+
+        def session_expires():
+            with closing(sqlite3.connect(self.db)) as db:
+                row = db.execute("SELECT expires FROM sessions WHERE digest=?", (token_digest,)).fetchone()
+                return row[0] if row else None
+
+        self.assertEqual(session_expires(), 4600)
+        with patch.object(economy, "time", return_value=1020):
+            self.assertEqual(self.post("presence", auth)[0], 200)
+        self.assertEqual(session_expires(), 4600)
+        with patch.object(economy, "time", return_value=1060):
+            self.assertEqual(self.post("presence", auth)[0], 200)
+        self.assertEqual(session_expires(), 4660)
+        with patch.object(economy, "time", return_value=4660):
+            self.assertEqual(self.post("presence", auth)[0], 401)
+
+        # Throttled match/receipt GC preserves immediate own-match replacement and real expiration.
+        with patch.object(economy, "time", return_value=605000):
+            fresh_auth = "Bearer " + self.post("session", "test-A")[1]["token"]
+            m1 = self.post("uno", fresh_auth, start=True)[1]["unoMatch"]
+        with closing(economy.open_db(self.db)) as db, db:
+            economy.provision(db, "999", 605000)
+            db.execute("INSERT INTO uno_matches(xuid, id, seed, expires, finished, started) VALUES('999','other_exp',7,605005,0,605000)")
+            db.execute("INSERT INTO edit_receipts(xuid, request_id, digest, created) VALUES('123','old_rcpt','d',100)")
+
+        with patch.object(economy, "time", return_value=605010):
+            m2 = self.post("uno", fresh_auth, start=True)[1]["unoMatch"]
+        self.assertNotEqual(m1, m2)
+        with closing(economy.open_db(self.db)) as db:
+            # Own unfinished m1 replaced immediately; other user's expired match waits for GC window.
+            ids = {r[0] for r in db.execute("SELECT id FROM uno_matches").fetchall()}
+            self.assertEqual(ids, {m2, "other_exp"})
+            with db:
+                economy.prune_old_receipts(db, 605010)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM edit_receipts WHERE request_id='old_rcpt'").fetchone()[0], 1)
+            with db:
+                economy.prune_old_receipts(db, 605010, force=True)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM edit_receipts WHERE request_id='old_rcpt'").fetchone()[0], 0)
+
+        with patch.object(economy, "time", return_value=605305):
+            m3 = self.post("uno", fresh_auth, start=True)[1]["unoMatch"]
+        with closing(economy.open_db(self.db)) as db:
+            ids = {r[0] for r in db.execute("SELECT id FROM uno_matches").fetchall()}
+            self.assertEqual(ids, {m3})
+
+        old_locks = (economy._INIT_LOCK, economy._GC_LOCK, economy.XBOX_SEMAPHORE, economy.REPLAY_SEMAPHORE)
+        economy._reset_locks_after_fork()
+        for prev, curr in zip(old_locks, (economy._INIT_LOCK, economy._GC_LOCK, economy.XBOX_SEMAPHORE, economy.REPLAY_SEMAPHORE)):
+            self.assertIsNot(prev, curr)
+
 
 if __name__ == "__main__":
     unittest.main()
