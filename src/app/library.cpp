@@ -879,6 +879,11 @@ bool Library::loadCache(bool withLayout) {
             }
         }
     }
+    size_t codCount = 0;
+    for (const auto& o : owned_) {
+        if (o.second.find("CALLOFDUTY") != std::string::npos) ++codCount;
+    }
+    bool corruptedOwned = (codCount > 20);
     if (ver < 4) {
         // Older caches cannot distinguish service results from inferred CoD access.
         for (auto title : kCallOfDutyIndependentTitles) ownedTitles_.erase(std::string(title));
@@ -938,11 +943,6 @@ bool Library::loadCache(bool withLayout) {
         }), purchasable_.end());
     purchasableSet_.clear();
     for (const auto& p : purchasable_) purchasableSet_.insert(p.first);
-    size_t codCount = 0;
-    for (const auto& o : owned_) {
-        if (o.second.find("CALLOFDUTY") != std::string::npos) ++codCount;
-    }
-    bool corruptedOwned = (codCount > 20);
     if (corruptedOwned) {
         XC_LOGW("library: cache owned has %zu duplicate Call of Duty entries (v1.5.0 bug), invalidating cached ownership",
                 codCount);

@@ -1086,7 +1086,7 @@ static void testCallOfDutyModernWarfare4CatalogAndRefresh() {
         CHECK(!lib.tile("9NCPSQQD1Z66", "CALLOFDUTYHQ").playable);
     }
 
-    // 5. Test plan tier checking: Essential does not play Ultimate-tier games, Ultimate does
+    // 5. Neither Essential nor Ultimate alone grants access to the HQ launcher
     {
         net::setTestTransport([](const net::Request& req) {
             net::Response r;
@@ -1119,8 +1119,8 @@ static void testCallOfDutyModernWarfare4CatalogAndRefresh() {
         libPlan.setSubscription("Ultimate");
         for (const auto& t : libPlan.gamePassSearchPool()) {
             if (t.productId == "9NCPSQQD1Z66") {
-                // Playable on Ultimate plan
-                CHECK(t.playable);
+                // The service did not report an HQ entitlement.
+                CHECK(!t.playable);
             }
         }
     }
