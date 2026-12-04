@@ -658,4 +658,6 @@ constexpr Column kPortugueseBR = {
     "Não foi possível salvar o ajuste de Preview", // PreviewSaveFailed
     "Teste o Preview novamente em %s", // PreviewRetryIn
     "Game Pass Premium ou Ultimate. Se comprar o jogo, você pode jogar na nuvem com anúncios.", // ModernWarfareIIICloudAccess
+    "Abrir launcher", // OpenCallOfDutyLauncher
+    "Alguns jogos e modos podem exigir compra ou assinatura.", // CallOfDutyLauncherAccess
 };

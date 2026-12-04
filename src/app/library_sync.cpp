@@ -546,8 +546,10 @@ void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const s
 
         if (entitled) {
             if (!t.productId.empty()) ownedProducts.insert(t.productId);
-            for (const auto& alt : t.alternateProductIds) {
-                if (!alt.empty()) ownedProducts.insert(alt);
+            if (t.titleId != "CALLOFDUTYHQ") {
+                for (const auto& alt : t.alternateProductIds) {
+                    if (!alt.empty()) ownedProducts.insert(alt);
+                }
             }
             // Game Pass games the account owns itself (free-to-play ones
             // like Fortnite, without the subscription) are its games too.
@@ -564,18 +566,11 @@ void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const s
         }
     }
 
-    bool hasCod = member || ownedTitles.count("CALLOFDUTYHQ") || ownedTitles.count("CALLOFDUTYBLACKOPS6") ||
-                  ownedTitles.count("CALLOFDUTYMODERNWARFAREIII");
-    if (hasCod) {
-        ownedTitles.insert("CALLOFDUTYHQ");
-        ownedTitles.insert("CALLOFDUTYBLACKOPS6");
-        ownedTitles.insert("CALLOFDUTYMODERNWARFAREIII");
-    }
     for (const auto& g : kKnownCloudGames) {
         registerCloudTitle(g.productId, g.cloudTitleId, g.xboxTitleId ? g.xboxTitleId : "", g.isFree, false);
         if (ownedTitles.count(g.cloudTitleId)) {
-            ownedProducts.insert(g.productId);
-            if (g.isFree || std::string_view(g.productId) == "9NCPSQQD1Z66") {
+            if (std::string_view(g.cloudTitleId) != "CALLOFDUTYHQ") ownedProducts.insert(g.productId);
+            if (g.isFree && std::string_view(g.cloudTitleId) != "CALLOFDUTYHQ") {
                 if (seenMine.insert(g.productId).second) {
                     mine.emplace_back(g.productId, g.cloudTitleId);
                 }
@@ -604,7 +599,7 @@ void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const s
         if (!tid.empty()) {
             ownedTitles.insert(tid);
             for (const auto& [p, t] : cloudTitleOf_) {
-                if (t == tid) {
+                if (t == tid && tid != "CALLOFDUTYHQ") {
                     ownedProducts.insert(p);
                     toBuy.erase(p);
                 }

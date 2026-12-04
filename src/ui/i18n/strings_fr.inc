@@ -658,4 +658,6 @@ constexpr Column kFrench = {
     "Impossible d’enregistrer le réglage Preview", // PreviewSaveFailed
     "Réessayer Preview dans %s", // PreviewRetryIn
     "Game Pass Premium ou Ultimate. Si vous achetez le jeu, vous pouvez y jouer en streaming avec des pubs.", // ModernWarfareIIICloudAccess
+    "Ouvrir le lanceur", // OpenCallOfDutyLauncher
+    "Certains jeux et modes peuvent nécessiter un achat ou un abonnement.", // CallOfDutyLauncherAccess
 };

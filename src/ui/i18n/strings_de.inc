@@ -658,4 +658,6 @@ constexpr Column kGerman = {
     "Preview-Einstellung konnte nicht gespeichert werden", // PreviewSaveFailed
     "Preview erneut testen in %s", // PreviewRetryIn
     "Game Pass Premium oder Ultimate. Wenn du das Spiel kaufst, kannst du es mit Werbung streamen.", // ModernWarfareIIICloudAccess
+    "Launcher öffnen", // OpenCallOfDutyLauncher
+    "Einzelne Spiele und Modi können einen Kauf oder ein Abo erfordern.", // CallOfDutyLauncherAccess
 };

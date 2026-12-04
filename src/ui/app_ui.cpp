@@ -209,7 +209,7 @@ bool AppUi::isFreeAccount() const {
 
 bool AppUi::isEffectivePlayableLocked(const GameTile& t) const {
     if (!t.playable) return false;
-    if (!isFreeAccountLocked()) return true;
+    if (!isFreeAccountLocked() || t.titleId == "CALLOFDUTYHQ") return true;
     return isFreeGame(t) || isAcquired(t);
 }
 
@@ -569,7 +569,7 @@ bool AppUi::isAcquired(const GameTile& t) const {
         for (const auto& o : allOwned_)
             if (o.productId == t.productId) return true;
     }
-    if (!t.titleId.empty()) {
+    if (!t.titleId.empty() && t.titleId != "CALLOFDUTYHQ") {
         for (const auto& o : allOwned_)
             if (o.titleId == t.titleId) return true;
     }

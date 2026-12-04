@@ -1441,8 +1441,15 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
     bool playFocused = (detailButtonFocus_ == 0);
     bool achFocused = (detailButtonFocus_ == 1 && hasAchievements);
 
-    // Play button
-    int playW = std::max(300, 108 + fonts_.semibold.measure(tr(Str::Play), 32) + 36);
+    const bool opensLauncher = g->titleId == "CALLOFDUTYHQ";
+    const auto playLabel = opensLauncher ? Str::OpenCallOfDutyLauncher : Str::Play;
+    if (opensLauncher) {
+        for (const auto& line : fonts_.regular.wrap(tr(Str::CallOfDutyLauncherAccess), 24, 1000, 2)) {
+            fonts_.regular.draw(c, line, kMargin, y + 12, 24, kGray);
+            y += fonts_.scaleMetric(30);
+        }
+    }
+    int playW = std::max(300, 108 + fonts_.semibold.measure(tr(playLabel), 32) + 36);
     Rect play{kMargin, std::max(y + 48, 620), playW, 76};
     playRect_ = play;
     if (playFocused) {
@@ -1455,7 +1462,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
     c.line(tx - 8, ty - 13, tx - 8, ty + 13, 4, kWhite);
     c.line(tx - 8, ty - 13, tx + 13, ty, 4, kWhite);
     c.line(tx - 8, ty + 13, tx + 13, ty, 4, kWhite);
-    fonts_.semibold.draw(c, tr(Str::Play), play.x + 108, fonts_.semibold.centeredY(play.y, play.h, 32), 32, kWhite);
+    fonts_.semibold.draw(c, tr(playLabel), play.x + 108, fonts_.semibold.centeredY(play.y, play.h, 32), 32, kWhite);
 
     int nextBadgeX = play.x + play.w + 24;
 
@@ -1511,7 +1518,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
         nextBadgeX += pill.w + 16;
     }
     std::vector<Hint> hints = {
-        {kIconCross, tr(achFocused ? Str::Achievements : Str::Play)},
+        {kIconCross, tr(achFocused ? Str::Achievements : playLabel)},
         {kIconOptions, tr(Str::GameSettings)},
         {kIconTriangle, tr(favorites_.count(g->productId) ? Str::RemoveFavorite : Str::AddFavorite)},
         {kIconSquare, tr(hidden_.count(g->productId) ? Str::Unhide : Str::Hide)}
