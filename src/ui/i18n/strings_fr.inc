@@ -660,4 +660,6 @@ constexpr Column kFrench = {
     "Game Pass Premium ou Ultimate. Si vous achetez le jeu, vous pouvez y jouer en streaming avec des pubs.", // ModernWarfareIIICloudAccess
     "Ouvrir le lanceur", // OpenCallOfDutyLauncher
     "Certains jeux et modes peuvent nécessiter un achat ou un abonnement.", // CallOfDutyLauncherAccess
+    "Rapports d’erreur automatiques", // AutomaticReports
+    "Envoie des données techniques sur les erreurs et plantages, sans données de compte ni journaux complets.", // SettingDescAutomaticReports
 };

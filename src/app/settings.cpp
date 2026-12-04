@@ -223,6 +223,7 @@ bool Settings::load(const std::string& path) {
         sessionClock.skipReconnect = (*j)["skipSessionReconnect"].asBool(false);
     }
     previewRetryAt = (*j)["previewRetryAt"].asInt(0);
+    automaticReports = (*j)["automaticReports"].asBool(true);
     previewFeatures = (*j)["previewFeatures"].asBool(previewFeatures);
     syncTrophies = (*j)["syncTrophies"].asBool(syncTrophies);
     usbControllers = (*j)["usbControllers"].asBool((*j)["usb_controllers"].asBool((*j)["enable_onefamily"].asBool(usbControllers)));
@@ -492,6 +493,7 @@ bool Settings::save(const std::string& path) const {
         v.set("skipSessionReconnect", sessionClock.skipReconnect);
     }
     if (previewRetryAt > 0) v.set("previewRetryAt", previewRetryAt);
+    v.set("automaticReports", automaticReports);
     v.set("previewFeatures", previewFeatures);
     v.set("syncTrophies", syncTrophies);
     v.set("usbControllers", usbControllers);

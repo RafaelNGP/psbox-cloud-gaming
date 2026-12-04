@@ -146,6 +146,7 @@ struct SettingsChoice {
     int gameVolume = 100;      // percent: 25 / 50 / 75 / 100 / 150
     bool queueReadyAlert = true; // Queue-ready chime and rumble alert
     app::SessionPreferences sessionPrefs;
+    bool automaticReports = true;
     bool previewFeatures = true; // xCloud preview client identification & ad-supported F2P streaming
     input::KeyMap keyMap = input::defaultKeyMap();  // the keyboard as a player's controller
     input::PadMap padMap = input::defaultPadMap();  // the controller's buttons toward the game (always complete)

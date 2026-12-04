@@ -716,21 +716,21 @@ static void testVisibleSettingsRows() {
     };
     const ui::UiCaps ps5;
     auto all = ui::visibleSettingsRows(ps5);
-    CHECK((ids(all) == std::vector<int>{0, 28, 2, 8, 27, 17, 18, 24, 25, ui::kAutoReconnectSetting, 1, 20, 9, 26, 10, 14, 12, 3, 15, 4, 21, 5, 6, 16, 19, 7, 23}));
-    CHECK((groups(all) == std::vector<bool>{false, false, false, false, false, false, false, false, false, false, true, false, false, false, false, true, false, false, false, false, false, false, false, false, true, false, true}));
+    CHECK((ids(all) == std::vector<int>{0, 28, 2, 8, 27, 17, 18, 24, 25, ui::kAutoReconnectSetting, 1, 20, 9, 26, 10, 14, 12, 3, 15, 4, 21, 5, 6, 16, 19, 7, 23, 22}));
+    CHECK((groups(all) == std::vector<bool>{false, false, false, false, false, false, false, false, false, false, true, false, false, false, false, true, false, false, false, false, false, false, false, false, true, false, true, false}));
     ui::UiCaps pc;
     pc.lightBar = pc.triggerRumble = pc.adaptiveTriggers = pc.gyro = pc.touchpad = false;
     pc.upscalers = pc.sharpen = pc.deband = pc.highRefresh = pc.console = pc.selfUpdate = pc.trophies = false;
     pc.openUrl = true;
     auto desk = ui::visibleSettingsRows(pc);
-    CHECK((ids(desk) == std::vector<int>{0, 28, 2, 8, 27, 17, 18, ui::kAutoReconnectSetting, 1, 20, 26, 10, 14, 12, 3, 5, 16, 19, 7, 23}));
-    CHECK((groups(desk) == std::vector<bool>{false, false, false, false, false, false, false, false, true, false, false, false, true, false, false, false, false, true, false, true}));
+    CHECK((ids(desk) == std::vector<int>{0, 28, 2, 8, 27, 17, 18, ui::kAutoReconnectSetting, 1, 20, 26, 10, 14, 12, 3, 5, 16, 19, 7, 23, 22}));
+    CHECK((groups(desk) == std::vector<bool>{false, false, false, false, false, false, false, false, true, false, false, false, true, false, false, false, false, true, false, true, false}));
     // The desktop app's window: Display mode after the resolution, in the stream's group.
     ui::UiCaps win = pc;
     win.desktopWindow = true;
     auto w = ui::visibleSettingsRows(win);
-    CHECK((ids(w) == std::vector<int>{0, 28, 2, 8, 27, 17, 18, ui::kAutoReconnectSetting, 1, 20, 13, 26, 10, 14, 12, 3, 5, 16, 19, 7, 23}));
-    CHECK((groups(w) == std::vector<bool>{false, false, false, false, false, false, false, false, true, false, false, false, false, true, false, false, false, false, true, false, true}));
+    CHECK((ids(w) == std::vector<int>{0, 28, 2, 8, 27, 17, 18, ui::kAutoReconnectSetting, 1, 20, 13, 26, 10, 14, 12, 3, 5, 16, 19, 7, 23, 22}));
+    CHECK((groups(w) == std::vector<bool>{false, false, false, false, false, false, false, false, true, false, false, false, false, true, false, false, false, false, true, false, true, false}));
     auto deskIds = ids(desk);
     CHECK(std::find(deskIds.begin(), deskIds.end(), 24) == deskIds.end());
     CHECK(std::find(deskIds.begin(), deskIds.end(), 25) == deskIds.end());
@@ -793,7 +793,7 @@ static void testVisibleSettingsRows() {
     CHECK(ui::settingsRowPosition(ps5, 16) == 23);
     CHECK(ui::settingsRowPosition(ps5, 5) == 21 && ui::settingsRowPosition(ps5, 6) == 22);
     CHECK(ui::settingsRowPosition(ps5, 12) == 16 && ui::settingsRowPosition(ps5, 14) == 15);
-    CHECK(ui::settingsRowPosition(ps5, 22) == -1);
+    CHECK(ui::settingsRowPosition(ps5, 22) == 27);
     CHECK(ui::settingsRowPosition(ps5, 7) == 25 && ui::settingsRowPosition(ps5, 19) == 24 && ui::settingsRowPosition(ps5, 2) == 2);
     CHECK(ui::settingsRowPosition(ps5, 21) == 20);
     CHECK(ui::settingsRowPosition(pc, 5) == 15 && ui::settingsRowPosition(pc, 6) == -1 && ui::settingsRowPosition(pc, 4) == -1);
