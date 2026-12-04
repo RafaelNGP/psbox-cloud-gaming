@@ -396,7 +396,8 @@ ui::GameTile Library::tile(const std::string& productId, const std::string& titl
             else t.name = productId;
         }
     }
-    t.freeInStore = freeInStore_.count(productId) > 0;
+    // The MWIII launcher can be free in the Store while its cloud game needs a license.
+    t.freeInStore = t.titleId != "CALLOFDUTYMODERNWARFAREIII" && freeInStore_.count(productId) > 0;
     // Free-to-play games are open to every plan and to no plan, even those
     // also tagged with a Pass product id in the catalog.
     t.plan = (!t.freeInStore && gamePass_.count(productId)) ? p.plan : 0;
