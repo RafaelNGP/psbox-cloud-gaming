@@ -669,6 +669,8 @@ enum class Str {
     ModernWarfareIIICloudAccess,
     OpenCallOfDutyLauncher,
     CallOfDutyLauncherAccess,
+    AutomaticReports,
+    SettingDescAutomaticReports,
     Count
 };
 

@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
 #include "app/report.h"
+#include "net/http.h"
+#include "platform/platform.h"
+#include "util/json.h"
+#include "util/log.h"
+
+#include <cstdio>
+#include <mutex>
 
 #include <cctype>
 #include <cstring>
@@ -182,6 +189,95 @@ std::string shorten(const std::string& text, size_t maxBytes) {
     size_t n = maxBytes;
     while (n > 0 && (static_cast<unsigned char>(text[n]) & 0xC0) == 0x80) --n;  // a continuation byte
     return text.substr(0, n);
+}
+
+}  // namespace xc::app::report
+
+namespace xc::app::report {
+namespace {
+
+std::mutex automaticMutex;
+constexpr size_t kPendingLimit = 32;
+std::string automaticPath() { return platform::dataDir() + "/pending-reports.json"; }
+
+json::Value::Array pendingReports() {
+    std::string text;
+    if (!platform::readFile(automaticPath(), text) || text.size() > 32768) return {};
+    const auto parsed = json::parse(text);
+    return parsed && parsed->isArray() ? parsed->items() : json::Value::Array{};
+}
+
+void saveReports(const json::Value::Array& pending) {
+    if (pending.empty()) std::remove(automaticPath().c_str());
+    else if (!platform::writeFileAtomic(automaticPath(), json::Value(pending).dump()))
+        XC_LOGW("automatic reports: could not save pending reports");
+}
+
+}  // namespace
+
+void queueAutomatic(std::string_view kind, std::string_view stage, std::string_view context) {
+    static const std::string_view knownStages[] = {
+        "splash", "sign-in", "home", "game page", "launching", "streaming", "error", "settings", "updating",
+        "return to catalog", "catalog render", "catalog present",
+    };
+    std::string_view safeStage = "unknown";
+    for (auto name : knownStages) {
+        if (stage == name || (name == "streaming" && stage.starts_with("streaming ")) ||
+            (name == "launching" && stage.starts_with("starting "))) {
+            safeStage = name;
+            break;
+        }
+    }
+    const char* safeKind = kind == "stalled" ? "stall" : kind.starts_with("signal ") ? "signal" :
+                           kind == "uncaught exception" ? "exception" : kind == "ui-error" ? "ui-error" : "crash";
+    uint8_t random[16];
+    if (!platform::randomBytes(random, sizeof random)) return;
+    char id[33];
+    for (size_t i = 0; i < sizeof random; ++i) std::snprintf(id + i * 2, 3, "%02x", unsigned(random[i]));
+
+    auto report = json::Value::object();
+    report.set("id", id);
+    report.set("kind", safeKind);
+    report.set("stage", std::string(safeStage));
+    report.set("platform", platform::platformName());
+    report.set("release", XC_APP_VERSION);
+    report.set("context", context.find("server ended the session (KickForStopCommand)") != std::string_view::npos
+                              ? "server-stop" : "none");
+    std::lock_guard<std::mutex> lock(automaticMutex);
+    auto pending = pendingReports();
+    if (pending.size() >= kPendingLimit) pending.erase(pending.begin(), pending.end() - (kPendingLimit - 1));
+    pending.push_back(std::move(report));
+    saveReports(pending);
+}
+
+void sendAutomatic() {
+    json::Value entry;
+    {
+        std::lock_guard<std::mutex> lock(automaticMutex);
+        const auto pending = pendingReports();
+        if (pending.empty()) return;
+        entry = pending.front();
+    }
+    net::Request req;
+    req.method = "POST";
+    req.url = "https://psboxcloudgaming.duckdns.org:10443/v1/bug-reports";
+    req.headers.emplace_back("Content-Type", "application/json");
+    req.body = entry.dump();
+    req.timeoutMs = 5000;
+    req.trackTlsProblem = false;
+    const auto response = net::perform(req);
+    if (response.status != 204 && response.status != 400) return;
+    std::lock_guard<std::mutex> lock(automaticMutex);
+    auto pending = pendingReports();
+    if (!pending.empty() && pending.front()["id"].str() == entry["id"].str()) {
+        pending.erase(pending.begin());
+        saveReports(pending);
+    }
+}
+
+void clearAutomatic() {
+    std::lock_guard<std::mutex> lock(automaticMutex);
+    saveReports({});
 }
 
 }  // namespace xc::app::report

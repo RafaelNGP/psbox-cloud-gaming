@@ -676,7 +676,7 @@ std::vector<std::string> AppUi::settingOptions(int row) const {
         out = {tr(Str::Off), tr(Str::SharpLow), tr(Str::SharpMedium), tr(Str::SharpHigh)};
     } else if (row == 23) {
         out = {tr(Str::ResetSettings)};
-    } else if (row == 24) {
+    } else if (row == 22 || row == 24) {
         out = {tr(Str::Deactivated), tr(Str::Activated)};
     } else if (row == 25) {
         out = {tr(Str::RemoveTrophiesConfirm)};
@@ -697,6 +697,7 @@ std::vector<std::string> AppUi::settingOptions(int row) const {
 int AppUi::settingSelected(int row) const {
     // Caller holds mutex_.
     if (row == 0) return settings_.language;
+    if (row == 22) return settings_.automaticReports ? 1 : 0;
     if (row == 28) return std::clamp(settings_.uiScale, 0, 2);
     if (row == 1) {
         for (int i = 0; i < 3; ++i)
@@ -835,6 +836,8 @@ void AppUi::applySetting(int row, int index) {
         settings_.queueReadyAlert = (index == 1);
     } else if (row == 20) {
         settings_.videoDecoder = index;
+    } else if (row == 22) {
+        settings_.automaticReports = (index == 1);
     } else if (row == 21) {
         settings_.audioHaptics = std::clamp(index, 0, 3);
     } else if (row == kAutoReconnectSetting) {
@@ -1236,7 +1239,7 @@ void AppUi::drawSettings(Canvas& c) {
                                         tr(Str::KeyboardKeys),  tr(Str::DisplayMode),   tr(Str::ControllerButtons),
                                         tr(Str::Gyro),          tr(Str::QueueReadyNotification),
                                         tr(Str::CheckSignIn),   tr(Str::NetworkTest),   tr(Str::SupportProject),
-                                        tr(Str::VideoDecoder),  tr(Str::AudioHaptics),  tr(Str::PreviewFeatures),
+                                        tr(Str::VideoDecoder),  tr(Str::AudioHaptics),  tr(Str::AutomaticReports),
                                         tr(Str::ResetSettings), tr(Str::SyncTrophies),  tr(Str::RemoveTrophies),
                                         tr(Str::FpsLimit),      tr(Str::StoreCountry),  tr(Str::UiScale)};
     constexpr int kRowW = kSettingsRowW, kRowPx = kSettingsRowPx;
@@ -1379,7 +1382,7 @@ void AppUi::drawSettings(Canvas& c) {
         Str::SettingDescSupportProject,
         Str::SettingDescVideoDecoder,
         Str::SettingDescAudioHaptics,
-        Str::SettingDescPreviewFeatures,
+        Str::SettingDescAutomaticReports,
         Str::SettingDescResetSettings,
         Str::SettingDescSyncTrophies,
         Str::SettingDescRemoveTrophies,

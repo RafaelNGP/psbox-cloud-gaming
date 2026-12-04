@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace xc::app::report {
@@ -39,5 +40,10 @@ std::string sanitize(const std::string& text, const std::vector<std::string>& pr
 
 // `text` cut to `maxBytes` at most, not inside a UTF-8 character.
 std::string shorten(const std::string& text, size_t maxBytes);
+
+// Automatic reports use only allowlisted technical fields and a durable local queue.
+void queueAutomatic(std::string_view kind, std::string_view stage, std::string_view context = {});
+void sendAutomatic();
+void clearAutomatic();
 
 }  // namespace xc::app::report

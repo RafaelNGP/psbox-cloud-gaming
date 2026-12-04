@@ -661,7 +661,7 @@ Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
                                  : flags & MBEDTLS_X509_BADCERT_CN_MISMATCH ? TlsProblem::NameMismatch
                                  : flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED ? TlsProblem::Untrusted
                                                                             : TlsProblem::Other;
-            g_tlsProblem = static_cast<int>(problem);
+            if (req.trackTlsProblem) g_tlsProblem = static_cast<int>(problem);
             if (problem == TlsProblem::Clock && microsoftHost(url.host)) ++g_clockRefusals;
             char info[512];
             int n = mbedtls_x509_crt_verify_info(info, sizeof info, "", flags);
@@ -672,7 +672,7 @@ Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
             return finish("TLS handshake with " + url.host + ": certificate refused (" + why + "; console date " +
                           todayText() + ") " + tlsError(rc));
         }
-        g_tlsProblem = static_cast<int>(TlsProblem::None);
+        if (req.trackTlsProblem) g_tlsProblem = static_cast<int>(TlsProblem::None);
         tHandshake = platform::nowMs();
     }
 

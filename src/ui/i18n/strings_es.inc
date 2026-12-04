@@ -660,4 +660,6 @@ constexpr Column kSpanish = {
     "Game Pass Premium o Ultimate. Si compras el juego, puedes jugar en la nube con anuncios.", // ModernWarfareIIICloudAccess
     "Abrir iniciador", // OpenCallOfDutyLauncher
     "Algunos juegos y modos pueden requerir una compra o suscripción.", // CallOfDutyLauncherAccess
+    "Informes automáticos de errores", // AutomaticReports
+    "Envía datos técnicos de errores y bloqueos, sin datos de la cuenta ni registros completos.", // SettingDescAutomaticReports
 };

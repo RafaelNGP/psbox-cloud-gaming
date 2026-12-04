@@ -64,6 +64,11 @@ namespace {
 
 std::unique_ptr<ui::ImageCache> g_images;
 crash::Previous g_lastCrash;
+bool automaticReportsEnabled() {
+    std::lock_guard<std::mutex> lock(g_settingsMutex);
+    return g_settings.automaticReports;
+}
+
 std::string crashMarkerPath() { return platform::dataDir() + "/crash.marker"; }
 
 // "Report a problem": the bug form's link, filled in, as a QR code. `what`
@@ -153,6 +158,7 @@ bool saveSettings(const ui::SettingsChoice& choice) {
                 g_settings.region.empty() ? "auto" : g_settings.region.c_str());
     }
     SettingsManager::instance().syncFrom(snapshot);
+    if (!snapshot.automaticReports) report::clearAutomatic();
     applyControllerSettings();
     if (queueAlertToggledOn) {
         XC_LOGI("settings: queue-ready alert toggled on; playing test chime and rumble");
@@ -246,6 +252,7 @@ struct Core {
     uint64_t lightBarAt = 0;
     bool lightBarSet = false;  // false from the menu/keyboard until the buttons are let go
     ui::Screen stageScreen = ui::Screen::Splash;
+    bool postStreamFramePending = false;
 };
 std::unique_ptr<Core> g_core;
 
@@ -1098,6 +1105,15 @@ bool coreStartup() {
         }
     });
 
+    if (g_autoplay.title.empty()) {
+        if (!automaticReportsEnabled()) {
+            report::clearAutomatic();
+        } else if (g_lastCrash.found) {
+            std::string previous;
+            platform::readFile(platform::dataDir() + "/xcloud.prev.log", previous);
+            report::queueAutomatic(g_lastCrash.kind, g_lastCrash.stage, report::logExcerpt(previous, false, 30));
+        }
+    }
     if (!net::initTls(g_autoplay.badCa ? platform::assetDir() + "/missing.pem" : platform::caBundlePath())) {
         // The step that failed, and where the log is: what a bug report needs.
         platform::notify(ui::tr(ui::Str::SecureConnUnavailableToast));
@@ -1108,6 +1124,19 @@ bool coreStartup() {
         if (g_autoplay.badCa) XC_LOGI("AUTOPLAY END: missing CA bundle, built-in copy %s", net::usingBuiltinCa() ? "used" : "NOT used");
         if (g_autoplay.testCa) net::addTrustedCa(platform::dataDir() + "/test-ca.pem");
         startWorker();
+        if (g_autoplay.title.empty()) {
+            static platform::Thread uploader;
+            platform::startThread(uploader, [] {
+                unsigned ticks = 29;
+                while (!g_quit) {
+                    if (++ticks >= 30) {
+                        ticks = 0;
+                        if (automaticReportsEnabled()) report::sendAutomatic();
+                    }
+                    platform::sleepMs(1000);
+                }
+            });
+        }
     }
     g_core->streamScreen.emplace(fonts);
     g_core->streamScreen->setCaps(uiCaps());
@@ -1326,11 +1355,19 @@ bool Core::frame() {
     if (ui::Screen sc = g_ui->screen(); sc != stageScreen) {
         // What the app is doing, for a crash marker (the worker names
         // the stream itself).
+        const auto previousScreen = stageScreen;
         stageScreen = sc;
         static const char* const kNames[] = {"splash", "sign-in", "home", "game page", "launching",
                                              "streaming", "error", "settings", "updating"};
         size_t i = static_cast<size_t>(sc);
         if (sc != ui::Screen::Streaming && sc != ui::Screen::Launching && i < std::size(kNames)) crash::setStage(kNames[i]);
+        if (sc == ui::Screen::Error && g_autoplay.title.empty() && automaticReportsEnabled())
+            report::queueAutomatic("ui-error", kNames[static_cast<size_t>(previousScreen)]);
+        postStreamFramePending = previousScreen == ui::Screen::Streaming && sc == ui::Screen::Home;
+        if (postStreamFramePending) {
+            crash::setStage("return to catalog");
+            XC_LOGI("post-stream: main loop returned to catalog");
+        }
         // After a crash: its report, once the app is up again.
         if (g_lastCrash.found && !g_autoplay.crashTest && (sc == ui::Screen::Home || sc == ui::Screen::Error)) {
             g_lastCrash.found = false;
@@ -1807,6 +1844,7 @@ bool Core::frame() {
         lastUiPresentMs = now;
 #endif
         uint64_t t0 = platform::nowMs();
+        if (postStreamFramePending) crash::setStage("catalog render");
         g_ui->render(*canvas, now);
         uint64_t t1 = platform::nowMs();
         static int logged = 0;
@@ -1814,6 +1852,7 @@ bool Core::frame() {
             ++logged;
             XC_LOGI("ui render %llu ms", static_cast<unsigned long long>(t1 - t0));
         }
+        if (postStreamFramePending) crash::setStage("catalog present");
         std::lock_guard<std::recursive_mutex> lock(display::frameMutex());
         if (g_ui->screen() != ui::Screen::Streaming) {
             display::drawRgba(canvas->data());
@@ -1827,6 +1866,11 @@ bool Core::frame() {
 #endif
     }
     display::pump();  // the desktop shows the menu here (paced by its vsync); nothing on the PS5
+    if (postStreamFramePending) {
+        postStreamFramePending = false;
+        XC_LOGI("post-stream: first catalog frame completed");
+        crash::setStage("home");
+    }
     return true;
 }
 
