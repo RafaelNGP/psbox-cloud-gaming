@@ -15,3 +15,10 @@ random event ID. The summary groups by platform, type, stage, context and app
 version. It shows a 30-day window, and the receiver prunes expired events
 when reports arrive. Storage and ingestion have fixed limits. There is no public read API. The client has a 32-event retry queue and
 lets users turn off automatic reporting and clear the queue in Settings.
+
+For the private Loft dashboard, create the summary directory under its
+existing database mount at `/mnt/NAS/psbox/database/bug-reports`, with owner
+3000, group 10001 and mode 2750. The collector publishes a bounded JSON
+snapshot there every 15 seconds. The admin panel reads that snapshot at
+`/relatorios` through its existing authenticated loopback listener. Keep the
+raw reports database in the collector's private directory.

@@ -1,0 +1,21 @@
+services:
+  loft-admin:
+    build:
+      context: ..
+      dockerfile: truenas/Dockerfile.admin
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8010:8010"
+    environment:
+      PSBOX_LOFT_ADMIN_PASSWORD: "${PSBOX_LOFT_ADMIN_PASSWORD:?Configure a senha do painel}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 160m
+    cpus: 0.5
+    volumes:
+      - "${PSBOX_LOFT_DATABASE_DIR:-/mnt/NAS/psbox/database}:/data"

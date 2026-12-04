@@ -28,6 +28,7 @@ MINIGAME_MIN_SECONDS = {"uno": 8, "poker": 8, "tcg": 10, "kart": 25}
 MINIGAME_HOURLY_CAP = 300
 _INITIALIZED_DBS = set()
 _INIT_LOCK = threading.Lock()
+STARTER_GOLD = 200
 # IDs are stable so the playmat can refer to the table it sits on.
 STARTER_LAYOUT = (
     ("sofa", 10, 7, None),
@@ -38,13 +39,81 @@ STARTER_LAYOUT = (
     ("chair_cafe", 18, 7, None),
     ("game_tcg", 19, 6, "table_wood"),
 )
-STARTER_STYLE = dict(floorPattern="planks", floorColor=4281354091, wallPattern="solid",
-                     wallColor=4293978338, windowDecor="none", curtainColor=4282790440,
+STARTER_FURNITURE = {
+    "sofa": 1,
+    "tv_wall": 1,
+    "tv_rack": 1,
+    "window_city": 1,
+    "table_wood": 1,
+    "chair_cafe": 1,
+    "game_tcg": 1,
+}
+STARTER_STYLE = dict(floorPattern="planks", floorColor=0xFF30476B, wallPattern="solid",
+                     wallColor=0xFF463228, windowDecor="none", curtainColor=0xFFF6823B,
                      roomLightOn=False)
+STARTER_AVATAR = dict(
+    bodyType="male",
+    skinColor=0xFFA0BFF0,
+    hairStyle="short",
+    hairColor=0xFF223352,
+    eyeStyle="classic",
+    eyeColor=0xFFA8643A,
+    mouthStyle="calm",
+    outfitStyle="hoodie",
+    outfitColor=0xFF463228,
+    pantsStyle="jeans",
+    pantsColor=0xFF684B3A,
+    shoeStyle="none",
+    shoeColor=0xFFF0E8E2,
+    accessoryStyle="none",
+    accessoryColor=0xFF3B2B24,
+)
+SURFACE_DEFAULT_COLORS = {
+    "floor": "#6B4730",
+    "wall": "#283246",
+    "winDecor": "#3B82F6",
+}
+HAIR_FREE_COLORS = ("#523322", "#241914")
+PIECE_BASE_COLORS = {
+    "outfit": ("#283246",),
+    "pants": ("#3A4B68", "#283246"),
+    "shoe": ("#E2E8F0",),
+    "accessory": ("#242B3B", "#1E293B"),
+}
+COLOR_OPTION_PRICE = 100
+ALL_COLORS_BUNDLE_PRICE = 1000
+MAX_SHOP_PRICE = 100_000
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
     xuid TEXT PRIMARY KEY, last_seen INTEGER NOT NULL, remainder INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS admin_presence (
+    xuid TEXT PRIMARY KEY REFERENCES accounts, gamertag TEXT,
+    last_seen INTEGER NOT NULL DEFAULT 0, seconds INTEGER NOT NULL DEFAULT 0,
+    activity TEXT, activity_since INTEGER, match_id TEXT,
+    chilling_seconds INTEGER NOT NULL DEFAULT 0,
+    uno_seconds INTEGER NOT NULL DEFAULT 0, poker_seconds INTEGER NOT NULL DEFAULT 0,
+    kart_seconds INTEGER NOT NULL DEFAULT 0, tcg_seconds INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS admin_activity (
+    xuid TEXT NOT NULL REFERENCES accounts, game TEXT NOT NULL, starts INTEGER NOT NULL,
+    PRIMARY KEY(xuid,game)
+);
+CREATE TABLE IF NOT EXISTS admin_grants (
+    request_id TEXT PRIMARY KEY, xuid TEXT NOT NULL REFERENCES accounts,
+    kind TEXT NOT NULL, card TEXT, amount INTEGER NOT NULL, reason TEXT NOT NULL, created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_admin_grants_account ON admin_grants(xuid, created);
+CREATE TABLE IF NOT EXISTS shop_hidden_items (
+    item TEXT PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS shop_price_changes (
+    id INTEGER PRIMARY KEY, request_id TEXT NOT NULL UNIQUE,
+    item TEXT NOT NULL, previous_price INTEGER NOT NULL,
+    price INTEGER CHECK(price BETWEEN 1 AND 100000),
+    reason TEXT NOT NULL, created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_shop_prices_item ON shop_price_changes(item, id DESC);
 CREATE TABLE IF NOT EXISTS tcg_matches (
     xuid TEXT NOT NULL REFERENCES accounts, id TEXT NOT NULL, seed INTEGER NOT NULL,
     tier INTEGER NOT NULL, deck TEXT NOT NULL, expires INTEGER NOT NULL, finished INTEGER NOT NULL,
@@ -181,6 +250,8 @@ def init_db(db):
             if column not in columns:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {spec}")
         db.execute("CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_admin_presence_seen ON admin_presence(last_seen)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_admin_large_credits ON ledger(created DESC) WHERE delta>=100")
         for table in ("uno_matches", "poker_matches", "kart_matches", "tcg_matches"):
             db.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_expires ON {table}(expires)")
 
@@ -213,7 +284,8 @@ def provision(db, xuid, now):
     created = db.execute("INSERT OR IGNORE INTO accounts(xuid,last_seen) VALUES(?,?)", (xuid, now))
     if not created.rowcount:
         return
-    db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?, 'starter', 1000, ?)", (xuid, now))
+    db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?, 'starter', ?, ?)",
+               (xuid, STARTER_GOLD, now))
     db.executemany("INSERT INTO inventory VALUES(?,?,1)", [(xuid, item) for item, *_ in STARTER_LAYOUT])
     cards = CATALOG["starter_deck"]
     db.executemany("INSERT INTO collection VALUES(?,?,?)", [(xuid, k, v) for k, v in cards.items()])
@@ -227,12 +299,23 @@ def heartbeat(db, xuid, session_digest, now):
         return
     db.execute("""INSERT INTO session_presence VALUES(?,?) ON CONFLICT(digest)
                   DO UPDATE SET last_seen=excluded.last_seen""", (session_digest, now))
-    # After migration or a missed heartbeat window, establish a new baseline.
-    if previous is None or now - previous[0] > 60:
-        return
     last, remainder = db.execute("SELECT last_seen,remainder FROM accounts WHERE xuid=?", (xuid,)).fetchone()
+    # Count only confirmed intervals, once per account even with several clients.
+    elapsed = max(0, now - max(last, previous[0])) if previous and now - previous[0] <= 60 else 0
+    db.execute("""INSERT INTO admin_presence(xuid,last_seen,seconds,chilling_seconds) VALUES(?,?,?,?)
+                  ON CONFLICT(xuid) DO UPDATE SET last_seen=MAX(last_seen,excluded.last_seen),
+                  seconds=seconds+excluded.seconds,
+                  chilling_seconds=chilling_seconds+CASE WHEN activity IS NULL OR activity_since<excluded.last_seen-600
+                    THEN excluded.seconds ELSE 0 END,
+                  uno_seconds=uno_seconds+CASE WHEN activity='uno' AND activity_since>=excluded.last_seen-600
+                    THEN excluded.seconds ELSE 0 END,
+                  poker_seconds=poker_seconds+CASE WHEN activity='poker' AND activity_since>=excluded.last_seen-600
+                    THEN excluded.seconds ELSE 0 END,
+                  kart_seconds=kart_seconds+CASE WHEN activity='kart' AND activity_since>=excluded.last_seen-600
+                    THEN excluded.seconds ELSE 0 END,
+                  tcg_seconds=tcg_seconds+CASE WHEN activity='tcg' AND activity_since>=excluded.last_seen-600
+                    THEN excluded.seconds ELSE 0 END""", (xuid, now, elapsed, elapsed))
     # Credit only this session's confirmed interval, excluding time already credited by another client.
-    elapsed = now - max(last, previous[0])
     if elapsed <= 0:
         return
     minutes, remainder = divmod(remainder + elapsed, 60)
@@ -246,6 +329,27 @@ def balance(db, xuid):
     return db.execute("SELECT COALESCE(SUM(delta), 0) FROM ledger WHERE xuid=?", (xuid,)).fetchone()[0]
 
 
+def shop_price_overrides(db):
+    rows = db.execute("""SELECT c.item, c.price FROM shop_price_changes AS c
+                         JOIN (SELECT MAX(id) AS id FROM shop_price_changes GROUP BY item) AS latest USING(id)
+                         WHERE c.price IS NOT NULL""")
+    return {item: price for item, price in rows if item in CATALOG["prices"]}
+
+
+def shop_hidden_items(db):
+    return {item: True for (item,) in db.execute("SELECT item FROM shop_hidden_items")
+            if item in CATALOG["prices"]}
+
+
+def is_shop_item_hidden(db, item):
+    return db.execute("SELECT 1 FROM shop_hidden_items WHERE item=?", (item,)).fetchone() is not None
+
+
+def shop_base_price(db, item):
+    row = db.execute("SELECT price FROM shop_price_changes WHERE item=? ORDER BY id DESC LIMIT 1", (item,)).fetchone()
+    return row[0] if row and row[0] is not None else CATALOG["prices"][item]
+
+
 def purchase(db, xuid, item, request_id, now=None):
     if item not in CATALOG["prices"] or not re.fullmatch(r"[a-f0-9]{32}", request_id):
         raise ValueError
@@ -254,7 +358,12 @@ def purchase(db, xuid, item, request_id, now=None):
         if prev[0] != item:
             raise Conflict
         return
-    price = CATALOG["prices"][item]
+    if is_shop_item_hidden(db, item):
+        raise Conflict
+    price = shop_base_price(db, item)
+    # Legacy purchases carry no quote or per-item paid-price history.
+    if price != CATALOG["prices"][item]:
+        raise Conflict
     if balance(db, xuid) < max(1, price):
         raise Conflict
     now = int(time()) if now is None else now
@@ -284,7 +393,12 @@ def verify_xbox(authorization):
         users = json.loads(response.read(65536)).get("profileUsers", [])
         if len(users) != 1 or not re.fullmatch(r"[1-9][0-9]{0,19}", str(users[0].get("id", ""))):
             raise PermissionError
-        return str(users[0]["id"])
+        settings = users[0].get("settings")
+        gamertag = next((item.get("value") for item in settings
+                         if isinstance(item, dict) and item.get("id") == "Gamertag"), None) if isinstance(settings, list) else None
+        if not isinstance(gamertag, str) or not gamertag.strip() or len(gamertag) > 64:
+            gamertag = None
+        return str(users[0]["id"]), gamertag
     finally:
         conn.close()
 
@@ -295,6 +409,8 @@ def describe_ledger_ref(ref):
     prefix = ref.partition(":")[0]
     if prefix in ("cart", "purchase"):
         return "Compra na Loja do Loft"
+    if prefix == "admin-grant":
+        return "Ajuste de suporte"
     if prefix == "sale":
         return "Venda de Item"
     if prefix == "booster":
@@ -322,6 +438,15 @@ def starter_placements():
             for item, x, y, surface in STARTER_LAYOUT]
 
 
+def starter_room_state():
+    return dict(
+        placements=starter_placements(),
+        style=dict(STARTER_STYLE),
+        avatarConfig=dict(STARTER_AVATAR),
+        activeDeck=0,
+    )
+
+
 def snapshot(db, xuid):
     def amounts(table, column):
         return dict(db.execute(f"SELECT {column},quantity FROM {table} WHERE xuid=?", (xuid,)))
@@ -331,9 +456,9 @@ def snapshot(db, xuid):
     if room_row:
         revision, parsed_state = room_row[0], json.loads(room_row[1])
     else:
-        revision, parsed_state = 0, dict(placements=starter_placements(), style=STARTER_STYLE, activeDeck=0)
+        revision, parsed_state = 0, starter_room_state()
     ledger_rows = db.execute(
-        "SELECT ref, delta, created FROM ledger WHERE xuid=? AND NOT ref LIKE 'presence:%' ORDER BY rowid DESC LIMIT 10",
+        "SELECT ref, delta, created FROM ledger WHERE xuid=? AND delta != 0 AND NOT ref LIKE 'presence:%' ORDER BY rowid DESC LIMIT 10",
         (xuid,),
     ).fetchall()
     transactions = [
@@ -344,12 +469,28 @@ def snapshot(db, xuid):
         )
         for ref, delta, created in reversed(ledger_rows)
     ]
-    result = dict(xuid=xuid, gold=balance(db, xuid), placements=[], inventory=amounts("inventory", "item"),
-                  collection=amounts("collection", "card"), decks=decks, transactions=transactions)
+    credit_rows = db.execute("""
+        SELECT ref, delta, created FROM ledger
+        WHERE xuid=? AND delta > 0 AND (
+            ref LIKE 'presence:%' OR ref LIKE 'uno:%' OR ref LIKE 'poker:%'
+            OR ref LIKE 'kart:%' OR ref LIKE 'tcg:%'
+        )
+        ORDER BY created DESC, rowid DESC LIMIT 32
+    """, (xuid,)).fetchall()
+    gold_credits = [dict(id=ref, amount=delta, earnedAt=created)
+                    for ref, delta, created in reversed(credit_rows)]
+    gold, ledger_version = db.execute(
+        "SELECT COALESCE(SUM(delta), 0), COUNT(*) FROM ledger WHERE xuid=?", (xuid,)
+    ).fetchone()
+    result = dict(xuid=xuid, gold=gold, goldLedgerVersion=ledger_version, placements=[],
+                  inventory=amounts("inventory", "item"), collection=amounts("collection", "card"),
+                  decks=decks, transactions=transactions, goldCredits=gold_credits)
     result.update(parsed_state, revision=revision)
     for deck, order in zip(decks, result.pop("deckOrders", [])):
         if order is not None:
             deck["order"] = order
+    result["shopPrices"] = shop_price_overrides(db)
+    result["shopHiddenItems"] = shop_hidden_items(db)
     result["avatarSync"] = True
     result["minigameRewards"] = replay_rewards_available()
     result["pokerPilot"] = result["minigameRewards"]  # Compatibility with existing builds.
@@ -362,7 +503,7 @@ def initial_state(db, xuid):
         return
     db.execute("INSERT OR IGNORE INTO inventory VALUES(?, 'window_city', 1)", (xuid,))
     db.execute("INSERT INTO room_edits VALUES(?,0,?)",
-               (xuid, json.dumps(dict(placements=starter_placements(), style=STARTER_STYLE, activeDeck=0))))
+               (xuid, json.dumps(starter_room_state())))
 
 
 def integer(value, low, high):
@@ -401,17 +542,21 @@ def open_booster(db, xuid, request_id, state, now=None):
     return pulls
 
 
-def furniture_price(key):
+def furniture_price(key, base_price=None):
     match = re.fullmatch(r"(\w+)(?:@(#(?:[A-F0-9]{6})|-)(?::(#[A-F0-9]{6}))?)?", key)
     if not match or match[1] not in CATALOG["prices"]:
         raise ValueError
     if match[2] == "-" and match[3] is None:
         raise ValueError
-    price = CATALOG["prices"][match[1]]
+    price = CATALOG["prices"][match[1]] if base_price is None else base_price
     palette = "rug" if match[1].startswith("rug_") else "lamp" if match[1] == "lamp_neon" else "default"
     if any(c not in (None, "-") and c not in CATALOG["palettes"][palette] for c in match.groups()[1:]):
         price += max(1, price // 2)
     return price
+
+
+def rgb_hex(c):
+    return f"#{c & 255:02X}{(c >> 8) & 255:02X}{(c >> 16) & 255:02X}"
 
 
 def sell_item(db, xuid, request_id, state, sale, now=None):
@@ -420,8 +565,23 @@ def sell_item(db, xuid, request_id, state, sale, now=None):
     now = int(time()) if now is None else now
     kind, key = sale["kind"], sale["key"]
     if kind == "furn":
-        price = furniture_price(key)
+        furniture_price(key)
+        base_id = key.partition("@")[0]
+        price = shop_base_price(db, base_id)
         reserved = sum(row["item"] == key for row in state["placements"])
+        placed_base_count = sum(row["item"].partition("@")[0] == base_id for row in state["placements"])
+        total_base_owned = sum(
+            qty for item, qty in db.execute("SELECT item, quantity FROM inventory WHERE xuid=?", (xuid,))
+            if item.partition("@")[0] == base_id
+        )
+        if total_base_owned - 1 < max(placed_base_count, STARTER_FURNITURE.get(base_id, 0)):
+            raise Conflict
+        base_payout = max(1, price // 4)
+        paid_prices = state.get("paid_prices", {})
+        if isinstance(paid_prices, dict) and isinstance(paid_prices.get(key), int):
+            earned = min(base_payout, max(1, paid_prices[key] // 4))
+        else:
+            earned = min(base_payout, max(1, CATALOG["prices"][base_id] // 4))
         table, column = "inventory", "item"
     elif kind == "card":
         card_id, _, variant = key.partition("@")
@@ -435,6 +595,7 @@ def sell_item(db, xuid, request_id, state, sale, now=None):
         if variant:
             multiplier = "fullArtSellMultiplier" if variant == "fullart" else "foilSellMultiplier"
             price = int(price * config[multiplier] + 0.5)
+        earned = price
         active_slot = state.get("activeDeck", 0)
         decks = [(slot, json.loads(cards)) for slot, cards in db.execute(
             "SELECT slot,cards FROM decks WHERE xuid=?", (xuid,))]
@@ -468,7 +629,6 @@ def sell_item(db, xuid, request_id, state, sale, now=None):
                         order.append(entry)
                 orders[slot] = order
             db.execute("UPDATE decks SET cards=? WHERE xuid=? AND slot=?", (json.dumps(cards), xuid, slot))
-    earned = max(1, price // 2) if kind == "furn" else price
     db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
                (xuid, "sale:" + request_id, earned, now))
 
@@ -640,12 +800,18 @@ def verify_poker_replay(seed, moves):
 
 
 def build_kart_lines(seed, difficulty, data):
-    if not isinstance(data, str) or len(data) % 12 or not 12 <= len(data) <= 16000 * 12:
+    if not isinstance(data, str):
+        raise ValueError
+    mode = {"v2:": "kart2", "v3:": "kart3", "v4:": "kart4", "v5:": "kart5", "v6:": "kart6", "v7:": "kart7"}.get(data[:3], "kart")
+    if mode != "kart":
+        data = data[3:]
+    max_runs = 24000 if mode in ("kart5", "kart6", "kart7") else 16000
+    if len(data) % 12 or not 12 <= len(data) <= max_runs * 12:
         raise ValueError
     raw = bytes.fromhex(data)
     if len(raw) * 2 != len(data):
         raise ValueError
-    lines = [f"kart {seed} {len(raw) // 6} {difficulty}"]
+    lines = [f"{mode} {seed} {len(raw) // 6} {difficulty}"]
     for offset in range(0, len(raw), 6):
         micros, steering, flags, repeats = struct.unpack_from(">HbBH", raw, offset)
         lines.append(f"{micros - 1} {steering} {flags} {repeats}")
@@ -849,6 +1015,9 @@ def edit_account(db, xuid, payload, now=None):
     cart = payload.get("cart", [])
     if not isinstance(cart, list) or len(cart) > 100:
         raise ValueError
+    pre_unlocked = set(state.get("unlocks", []))
+    cart_added_unlocks = set()
+    outfit_color_targets = set()
     total = 0
     for entry in cart:
         if not isinstance(entry, dict) or not isinstance(entry.get("key"), str) or not isinstance(entry.get("kind"), str):
@@ -856,31 +1025,108 @@ def edit_account(db, xuid, payload, now=None):
         kind = entry["kind"]
         key, qty = entry["key"], integer(entry["qty"], 1, 99)
         if kind == "furn":
-            price = furniture_price(key)
+            default_quote = furniture_price(key)
+            base_id = key.partition("@")[0]
+            if is_shop_item_hidden(db, base_id):
+                raise Conflict
+            base_unit = shop_base_price(db, base_id)
+            price = furniture_price(key, base_unit)
+            if "expectedUnitPrice" in entry:
+                if integer(entry["expectedUnitPrice"], 1, MAX_SHOP_PRICE * 3 // 2) != price:
+                    raise Conflict
+            elif price > default_quote:
+                raise Conflict
+            paid_prices = state.setdefault("paid_prices", {})
+            paid_prices[key] = min(paid_prices[key], base_unit) if key in paid_prices else base_unit
             db.execute("INSERT INTO inventory VALUES(?,?,?) ON CONFLICT(xuid,item) DO UPDATE SET quantity=quantity+excluded.quantity",
                        (xuid, key, qty))
         else:
-            if kind == "outfit":
+            if qty != 1:
                 raise ValueError
-            option = kind + ":" + key
-            price = CATALOG["options"].get(option)
-            if kind == "outfit_all":
-                price = CATALOG["options"].get("outfit:" + key)
-                if price is not None:
-                    price *= 8
-            elif kind == "outfit_color":
-                outfit, sep, color = key.partition(":")
-                if sep and color in CATALOG["palettes"]["default"]:
-                    price = CATALOG["options"].get("outfit:" + outfit)
-            if price is None or price <= 0 or qty != 1:
+            all_bundle_opt = None
+            same_cart_color_prefix = None
+            if kind == "surface_color":
+                cat, sep, color = key.partition(":")
+                if (sep != ":" or cat not in SURFACE_DEFAULT_COLORS
+                        or color not in CATALOG["palettes"]["default"]
+                        or color == SURFACE_DEFAULT_COLORS[cat]):
+                    raise ValueError
+                option = f"surface_color:{cat}:{color}"
+                price = COLOR_OPTION_PRICE
+                all_bundle_opt = f"surface_all:{cat}"
+            elif kind == "surface_all":
+                if key not in SURFACE_DEFAULT_COLORS:
+                    raise ValueError
+                option = f"surface_all:{key}"
+                price = ALL_COLORS_BUNDLE_PRICE
+                same_cart_color_prefix = f"surface_color:{key}:"
+            elif kind == "hair_color":
+                if key not in CATALOG["palettes"]["hair"] or key in HAIR_FREE_COLORS:
+                    raise ValueError
+                option = f"hair_color:{key}"
+                price = COLOR_OPTION_PRICE
+                all_bundle_opt = "hair_all:all"
+            elif kind == "hair_all":
+                if key != "all":
+                    raise ValueError
+                option = "hair_all:all"
+                price = ALL_COLORS_BUNDLE_PRICE
+                same_cart_color_prefix = "hair_color:"
+            elif kind in ("outfit_color", "pants_color", "shoe_color", "accessory_color"):
+                piece_kind = kind[:-6]
+                piece, sep, color = key.partition(":")
+                if (sep != ":" or CATALOG["options"].get(f"{piece_kind}:{piece}", 0) <= 0
+                        or color not in CATALOG["palettes"]["default"]
+                        or color in PIECE_BASE_COLORS[piece_kind]):
+                    raise ValueError
+                option = f"{kind}:{piece}:{color}"
+                price = COLOR_OPTION_PRICE
+                all_bundle_opt = f"{piece_kind}_all:{piece}"
+                if piece_kind == "outfit":
+                    outfit_color_targets.add(piece)
+            elif kind in ("outfit_all", "pants_all", "shoe_all", "accessory_all"):
+                piece_kind = kind[:-4]
+                if CATALOG["options"].get(f"{piece_kind}:{key}", 0) <= 0:
+                    raise ValueError
+                option = f"{kind}:{key}"
+                price = ALL_COLORS_BUNDLE_PRICE
+                same_cart_color_prefix = f"{piece_kind}_color:{key}:"
+                if piece_kind == "outfit":
+                    outfit_color_targets.add(key)
+            elif kind in ("floor", "wall", "winDecor", "hair", "eye", "mouth",
+                          "outfit", "pants", "shoe", "accessory", "emote"):
+                option = f"{kind}:{key}"
+                price = CATALOG["options"].get(option)
+                if price is None or price <= 0:
+                    raise ValueError
+                if kind == "outfit" and (
+                    f"outfit_all:{key}" in pre_unlocked
+                    or any(u.startswith(f"outfit_color:{key}:") for u in pre_unlocked)
+                ):
+                    raise Conflict
+            else:
                 raise ValueError
             unlocked = state.setdefault("unlocks", [])
             if option in unlocked:
                 raise Conflict
-            if kind == "outfit_color" and f"outfit_all:{outfit}" in unlocked:
+            if all_bundle_opt and all_bundle_opt in unlocked:
+                raise Conflict
+            if same_cart_color_prefix and any(u.startswith(same_cart_color_prefix) for u in cart_added_unlocks):
                 raise Conflict
             unlocked.append(option)
+            cart_added_unlocks.add(option)
         total += price * qty
+    if outfit_color_targets:
+        unlocked_now = set(state.get("unlocks", []))
+        prev_outfit = state.get("avatarConfig", {}).get("outfitStyle") if isinstance(state.get("avatarConfig"), dict) else None
+        for piece in outfit_color_targets:
+            if not (
+                f"outfit:{piece}" in unlocked_now
+                or f"outfit_all:{piece}" in pre_unlocked
+                or any(u.startswith(f"outfit_color:{piece}:") for u in pre_unlocked)
+                or prev_outfit == piece
+            ):
+                raise ValueError
     if cart and balance(db, xuid) < max(1, total):
         raise Conflict
     if total:
@@ -950,6 +1196,10 @@ def edit_account(db, xuid, payload, now=None):
                         "INSERT INTO inventory VALUES(?,?,1) ON CONFLICT(xuid,item) DO UPDATE SET quantity=quantity+1",
                         (xuid, item))
                     owned[item] = owned.get(item, 0) + 1
+                    paid_prices = state.get("paid_prices")
+                    if isinstance(paid_prices, dict) and isinstance(paid_prices.get(donor), int):
+                        donor_price = paid_prices[donor]
+                        paid_prices[item] = min(paid_prices[item], donor_price) if item in paid_prices else donor_price
             if owned.get(item, 0) < 1:
                 raise ValueError
             ids.add(uid)
@@ -989,37 +1239,105 @@ def edit_account(db, xuid, payload, now=None):
             option = avatar[name]
             if not isinstance(option, str) or f"{kind}:{option}" not in CATALOG["options"]:
                 raise ValueError
-        unlocked = state.get("unlocks", [])
+        unlocked = set(state.get("unlocks", []))
+        prev_avatar = state.get("avatarConfig") if isinstance(state.get("avatarConfig"), dict) else {}
         for name, kind in styles.items():
             if kind == "outfit":
                 continue
             option = avatar[name]
-            if CATALOG["options"][f"{kind}:{option}"] != 0 and f"{kind}:{option}" not in unlocked:
+            if (CATALOG["options"][f"{kind}:{option}"] != 0
+                    and f"{kind}:{option}" not in unlocked
+                    and prev_avatar.get(name) != option):
+                raise ValueError
+        hair = avatar["hairStyle"]
+        if hair not in ("short", "bob", "bald"):
+            hair_hex = rgb_hex(avatar["hairColor"])
+            if not (
+                hair_hex in HAIR_FREE_COLORS
+                or "hair_all:all" in unlocked
+                or (hair_hex in CATALOG["palettes"]["hair"] and f"hair_color:{hair_hex}" in unlocked)
+                or (prev_avatar.get("hairStyle") == hair
+                    and isinstance(prev_avatar.get("hairColor"), int)
+                    and rgb_hex(prev_avatar["hairColor"]) == hair_hex)
+            ):
                 raise ValueError
         outfit = avatar["outfitStyle"]
         if CATALOG["options"][f"outfit:{outfit}"] != 0:
-            c = avatar["outfitColor"]
-            hex_rgb = f"#{c & 255:02X}{(c >> 8) & 255:02X}{(c >> 16) & 255:02X}"
+            outfit_hex = rgb_hex(avatar["outfitColor"])
+            has_legacy_outfit = (
+                f"outfit_all:{outfit}" in pre_unlocked
+                or any(u.startswith(f"outfit_color:{outfit}:") for u in pre_unlocked)
+            )
+            if not (f"outfit:{outfit}" in unlocked or has_legacy_outfit or prev_avatar.get("outfitStyle") == outfit):
+                raise ValueError
             if not (
-                f"outfit_all:{outfit}" in unlocked
-                or f"outfit:{outfit}" in unlocked
-                or (hex_rgb in CATALOG["palettes"]["default"] and f"outfit_color:{outfit}:{hex_rgb}" in unlocked)
+                outfit_hex in PIECE_BASE_COLORS["outfit"]
+                or f"outfit_all:{outfit}" in unlocked
+                or (outfit_hex in CATALOG["palettes"]["default"] and f"outfit_color:{outfit}:{outfit_hex}" in unlocked)
+                or (prev_avatar.get("outfitStyle") == outfit
+                    and isinstance(prev_avatar.get("outfitColor"), int)
+                    and rgb_hex(prev_avatar["outfitColor"]) == outfit_hex)
             ):
                 raise ValueError
+        for style_field, color_field, kind in (
+            ("pantsStyle", "pantsColor", "pants"),
+            ("shoeStyle", "shoeColor", "shoe"),
+            ("accessoryStyle", "accessoryColor", "accessory"),
+        ):
+            piece = avatar[style_field]
+            if CATALOG["options"][f"{kind}:{piece}"] != 0:
+                piece_hex = rgb_hex(avatar[color_field])
+                if not (
+                    piece_hex in PIECE_BASE_COLORS[kind]
+                    or f"{kind}_all:{piece}" in unlocked
+                    or (piece_hex in CATALOG["palettes"]["default"]
+                        and f"{kind}_color:{piece}:{piece_hex}" in unlocked)
+                    or (prev_avatar.get(style_field) == piece
+                        and isinstance(prev_avatar.get(color_field), int)
+                        and rgb_hex(prev_avatar[color_field]) == piece_hex)
+                ):
+                    raise ValueError
         state["avatarConfig"] = avatar
     if "style" in payload:
         style = payload["style"]
-        if not isinstance(style, dict):
+        expected_style_keys = {
+            "floorPattern", "floorColor", "wallPattern", "wallColor",
+            "windowDecor", "curtainColor", "roomLightOn",
+        }
+        if not isinstance(style, dict) or set(style) != expected_style_keys:
             raise ValueError
         for field in ("floorColor", "wallColor", "curtainColor"):
             integer(style[field], 0, 2**32 - 1)
+        unlocked = set(state.get("unlocks", []))
+        prev_style = state.get("style") if isinstance(state.get("style"), dict) else {}
         for field, kind in (("floorPattern", "floor"), ("wallPattern", "wall"), ("windowDecor", "winDecor")):
             if not isinstance(style[field], str):
                 raise ValueError
             key = kind + ":" + style[field]
             if key not in CATALOG["options"]:
                 raise ValueError
-            if CATALOG["options"].get(key) != 0 and key not in state.get("unlocks", []):
+            if CATALOG["options"].get(key) != 0 and key not in unlocked and prev_style.get(field) != style[field]:
+                raise ValueError
+        for color_field, cat in (("floorColor", "floor"), ("wallColor", "wall")):
+            surf_hex = rgb_hex(style[color_field])
+            if not (
+                surf_hex == SURFACE_DEFAULT_COLORS[cat]
+                or f"surface_all:{cat}" in unlocked
+                or (surf_hex in CATALOG["palettes"]["default"] and f"surface_color:{cat}:{surf_hex}" in unlocked)
+                or (isinstance(prev_style.get(color_field), int) and rgb_hex(prev_style[color_field]) == surf_hex)
+            ):
+                raise ValueError
+        if style["windowDecor"] != "none":
+            curtain_hex = rgb_hex(style["curtainColor"])
+            if not (
+                curtain_hex == SURFACE_DEFAULT_COLORS["winDecor"]
+                or "surface_all:winDecor" in unlocked
+                or (curtain_hex in CATALOG["palettes"]["default"]
+                    and f"surface_color:winDecor:{curtain_hex}" in unlocked)
+                or (prev_style.get("windowDecor") == style["windowDecor"]
+                    and isinstance(prev_style.get("curtainColor"), int)
+                    and rgb_hex(prev_style["curtainColor"]) == curtain_hex)
+            ):
                 raise ValueError
         if type(style["roomLightOn"]) is not bool:
             raise ValueError
@@ -1401,7 +1719,7 @@ def application(env, respond):
         if env["REQUEST_METHOD"] != "POST" or path not in ("/v1/session", "/v1/presence", "/v1/uno", "/v1/poker", "/v1/kart", "/v1/tcg", "/v1/purchase", "/v1/edit", "/v1/kofi/test-link", "/v1/kofi/test-webhook", "/v1/kofi/webhook", "/v1/stripe/test-checkout", "/v1/stripe/test-webhook", "/v1/stripe/checkout", "/v1/stripe/webhook"):
             raise LookupError
         auth = env.get("HTTP_AUTHORIZATION", "")
-        limit = 200000 if path == "/v1/kart" else 131072
+        limit = 300000 if path == "/v1/kart" else 131072
         if env.get("CONTENT_LENGTH"):
             size = integer(int(env["CONTENT_LENGTH"]), 0, limit)
             raw = env["wsgi.input"].read(size) if size else b""
@@ -1427,7 +1745,7 @@ def application(env, respond):
             if not XBOX_SEMAPHORE.acquire(timeout=10):
                 raise OSError("Xbox verification busy")
             try:
-                xuid = verify_xbox(auth)
+                xuid, gamertag = verify_xbox(auth)
             finally:
                 XBOX_SEMAPHORE.release()
         elif not stripe_webhook and not webhook:
@@ -1465,6 +1783,9 @@ def application(env, respond):
                     result["credited"] = credit_kofi_test_event(db, payload, now, verified_webhook=True)["credited"]
                 elif path == "/v1/session":
                     provision(db, xuid, now)
+                    db.execute("""INSERT INTO admin_presence(xuid,gamertag,last_seen) VALUES(?,?,?)
+                                  ON CONFLICT(xuid) DO UPDATE SET gamertag=COALESCE(excluded.gamertag,gamertag),
+                                  last_seen=MAX(last_seen,excluded.last_seen)""", (xuid, gamertag, now))
                     token = secrets.token_urlsafe(32)
                     token_digest = digest(token)
                     db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
@@ -1503,6 +1824,19 @@ def application(env, respond):
                         kart_match(db, xuid, now, payload, result)
                     elif path == "/v1/tcg":
                         tcg_match(db, xuid, now, payload, result)
+                    if path == "/v1/uno" or native_game:
+                        game = native_game or "uno"
+                        match = result.get(game + "Match")
+                        if match:
+                            db.execute("""INSERT INTO admin_presence(xuid,activity,activity_since,match_id)
+                                          VALUES(?,?,?,?) ON CONFLICT(xuid) DO UPDATE SET
+                                          activity=excluded.activity, activity_since=excluded.activity_since,
+                                          match_id=excluded.match_id""", (xuid, game, now, match))
+                            db.execute("""INSERT INTO admin_activity VALUES(?,?,1)
+                                          ON CONFLICT(xuid,game) DO UPDATE SET starts=starts+1""", (xuid, game))
+                        elif "match" in payload:
+                            db.execute("""UPDATE admin_presence SET activity=NULL,activity_since=NULL,match_id=NULL
+                                          WHERE xuid=? AND match_id=?""", (xuid, payload["match"]))
                     if path == "/v1/edit":
                         prune_old_receipts(db, now)
                         pulls = edit_account(db, xuid, payload, now=now)
@@ -1659,6 +1993,33 @@ def run_configured_legacy_import(db):
     print("Loft legacy import: " + ("applied" if applied else "already applied"), flush=True)
 
 
+def grant_set01_cards(db, xuid, *, include_fullart=True):
+    if not re.fullmatch(r"[1-9][0-9]{0,19}", xuid):
+        raise ValueError("Invalid XUID")
+    db.execute("PRAGMA foreign_keys=ON")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        now = int(time())
+        provision(db, xuid, now)
+        initial_state(db, xuid)
+        receipt = "admin:grant_set01_v1"
+        if db.execute("SELECT 1 FROM ledger WHERE xuid=? AND ref=?", (xuid, receipt)).fetchone():
+            return False
+        targets = []
+        for card_id, _rarity, _basic, has_full_art in CATALOG["booster"]["cards"]:
+            targets.append(card_id)
+            if include_fullart and has_full_art:
+                targets.append(f"{card_id}@fullart")
+        db.executemany(
+            """INSERT INTO collection VALUES(?,?,1) ON CONFLICT(xuid,card)
+               DO UPDATE SET quantity=MAX(collection.quantity, 1)""",
+            [(xuid, key) for key in targets],
+        )
+        db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,0,?)", (xuid, receipt, now))
+        db.execute("UPDATE room_edits SET revision=revision+1 WHERE xuid=?", (xuid,))
+    return True
+
+
 if __name__ == "__main__":
     with closing(open_db()) as database:
         if sys.argv[1:] == ["kofi-test"]:
@@ -1672,9 +2033,16 @@ if __name__ == "__main__":
                 print(json.dumps(result))
             except (ValueError, TypeError, KeyError, Conflict) as error:
                 sys.exit(str(error))
+        elif len(sys.argv) == 3 and sys.argv[1] == "grant-set01":
+            applied = grant_set01_cards(database, sys.argv[2])
+            print("Loft Set #01 grant: " + ("applied" if applied else "already applied"), flush=True)
         elif not sys.argv[1:]:
             init_db(database)
             run_configured_legacy_import(database)
+            owner_grant_xuid = os.environ.get("PSBOX_LOFT_OWNER_GRANT_SET01_XUID", "").strip()
+            if owner_grant_xuid:
+                applied = grant_set01_cards(database, owner_grant_xuid)
+                print("Loft owner Set #01 grant: " + ("applied" if applied else "already applied"), flush=True)
             audit_paused_stripe_live()
         else:
-            sys.exit("Usage: economy.py [kofi-test]")
+            sys.exit("Usage: economy.py [kofi-test | grant-set01 <xuid>]")

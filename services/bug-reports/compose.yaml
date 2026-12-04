@@ -1,8 +1,9 @@
 services:
   reports:
     image: python:3.12-alpine
-    command: ["python", "/app/server.py", "serve"]
+    command: ["python", "/app/server.py", "serve", "--snapshot", "/summary/summary.json"]
     user: "3000:3000"
+    group_add: ["10001"]
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -11,6 +12,7 @@ services:
     volumes:
       - ./server.py:/app/server.py:ro
       - ./database:/data
+      - "${PSBOX_REPORT_SUMMARY_DIR:-/mnt/NAS/psbox/database/bug-reports}:/summary"
     networks:
       loft_proxy:
         aliases: [psbox-bug-reports]

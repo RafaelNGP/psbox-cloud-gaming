@@ -5,6 +5,7 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
+from pathlib import Path
 import re
 import sqlite3
 import time
@@ -18,6 +19,24 @@ STAGES = {
     "catalog present", "unknown",
 }
 FIELDS = ("id", "platform", "kind", "stage", "context", "release")
+EVENTS = {"device-code-used", "invalid-grant", "device-code-timeout", "dns-failed",
+          "server-stop", "session-stopped", "catalog-entered", "catalog-presented", "watchdog-stall"}
+LOG_MESSAGES = {
+    " [E] sign-in failed: HTTP 400 invalid_grant: AADSTS70000: The provided value for the input parameter 'device_code' has already been used.",
+    " [I] post-stream: main loop returned to catalog",
+    " [I] post-stream: first catalog frame completed",
+    " [I] session stopped (ok)",
+    ' [W] server disconnect: {"reason":"KickForStopCommand"}',
+    " [W] device code poll: TLS read: SSL - The operation timed out (-26624)",
+}
+
+
+def valid_log(log):
+    return (type(log) is str and len(log) <= 2048 and len(log.splitlines()) <= 12
+            and all(re.fullmatch(r"[0-9]{2}:[0-9]{2}:[0-9]{2}", line[:8])
+                    and line[8:] in LOG_MESSAGES for line in log.splitlines()))
+
+
 RETENTION_SECONDS = 30 * 86400
 MAX_EVENTS = 20000
 MAX_PER_MINUTE = 120
@@ -25,8 +44,12 @@ MAX_PER_MINUTE = 120
 
 def valid(report):
     return (
-        type(report) is dict and set(report) == set(FIELDS)
-        and all(type(value) is str for value in report.values())
+        type(report) is dict and set(report) - {"events", "log"} == set(FIELDS)
+        and all(type(report[field]) is str for field in FIELDS)
+        and valid_log(report.get("log", ""))
+        and type(report.get("events", [])) is list
+        and len(report.get("events", [])) <= 12
+        and all(type(event) is str and event in EVENTS for event in report.get("events", []))
         and re.fullmatch(r"[a-f0-9]{32}", report["id"])
         and report["platform"] in PLATFORMS
         and report["kind"] in KINDS
@@ -42,6 +65,10 @@ def connect(path):
         id TEXT PRIMARY KEY, platform TEXT NOT NULL, kind TEXT NOT NULL,
         stage TEXT NOT NULL, context TEXT NOT NULL, release TEXT NOT NULL, received INTEGER NOT NULL
     )""")
+    if not any(column[1] == "events" for column in db.execute("PRAGMA table_info(reports)")):
+        db.execute("ALTER TABLE reports ADD COLUMN events TEXT NOT NULL DEFAULT '[]'")
+    if not any(column[1] == "log" for column in db.execute("PRAGMA table_info(reports)")):
+        db.execute("ALTER TABLE reports ADD COLUMN log TEXT NOT NULL DEFAULT ''")
     db.execute("CREATE INDEX IF NOT EXISTS reports_received ON reports(received)")
     return db
 
@@ -55,8 +82,8 @@ def store(db, report, now):
             return 429
         if db.execute("SELECT count(*) FROM reports").fetchone()[0] >= MAX_EVENTS:
             return 429
-        db.execute("INSERT INTO reports VALUES (?, ?, ?, ?, ?, ?, ?)",
-                   tuple(report[key] for key in FIELDS) + (now,))
+        db.execute("INSERT INTO reports VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                   tuple(report[key] for key in FIELDS) + (now, json.dumps(report.get("events", [])), report.get("log", "")))
     return 204
 
 
@@ -74,7 +101,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 1024 or self.headers.get("Transfer-Encoding"):
+            if not 0 < length <= 4096 or self.headers.get("Transfer-Encoding"):
                 self.respond(400)
                 return
             if self.headers.get_content_type() != "application/json":
@@ -104,16 +131,51 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
 
-def summary(path):
+def grouped(path, now, limit=-1):
     with closing(connect(path)) as db:
         rows = db.execute("""SELECT platform, kind, stage, context, release, count(*) AS occurrences,
-                                    min(received) AS first_seen, max(received) AS last_seen
+                                    min(received) AS first_seen, max(received) AS last_seen,
+                                    (SELECT sample.events FROM reports AS sample
+                                     WHERE sample.platform = reports.platform AND sample.kind = reports.kind
+                                       AND sample.stage = reports.stage AND sample.context = reports.context
+                                       AND sample.release = reports.release AND sample.events != '[]'
+                                       AND sample.received >= ?
+                                     ORDER BY sample.received DESC, sample.id LIMIT 1) AS events,
+                                    (SELECT sample.log FROM reports AS sample
+                                     WHERE sample.platform = reports.platform AND sample.kind = reports.kind
+                                       AND sample.stage = reports.stage AND sample.context = reports.context
+                                       AND sample.release = reports.release AND sample.log != ''
+                                       AND sample.received >= ?
+                                     ORDER BY sample.received DESC, sample.id LIMIT 1) AS log
                              FROM reports WHERE received >= ?
                              GROUP BY platform, kind, stage, context, release
-                             ORDER BY last_seen DESC""", (int(time.time()) - RETENTION_SECONDS,))
+                             ORDER BY last_seen DESC, platform, kind, stage, context, release LIMIT ?""",
+                          (now - RETENTION_SECONDS, now - RETENTION_SECONDS, now - RETENTION_SECONDS, limit))
         keys = [column[0] for column in rows.description]
-        for row in rows:
-            print(json.dumps(dict(zip(keys, row))))
+        groups = [dict(zip(keys, row)) for row in rows]
+        for group in groups:
+            group["events"] = json.loads(group["events"] or "[]")
+        return groups
+
+
+class ReportServer(HTTPServer):
+    snapshot = None
+    next_export = 0
+
+    def service_actions(self):
+        if not self.snapshot or time.monotonic() < self.next_export:
+            return
+        self.next_export = time.monotonic() + 15
+        now = int(time.time())
+        try:
+            groups = grouped(self.database, now, 201)
+            payload = {"generated_at": now, "groups": groups[:200], "truncated": len(groups) > 200}
+            temporary = self.snapshot.with_suffix(".tmp")
+            temporary.write_text(json.dumps(payload), encoding="utf-8")
+            temporary.chmod(0o640)
+            temporary.replace(self.snapshot)
+        except (OSError, sqlite3.Error) as error:
+            print(f"Could not refresh report summary: {type(error).__name__}", flush=True)
 
 
 if __name__ == "__main__":
@@ -121,10 +183,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("serve", "summary"))
     parser.add_argument("--db", default="/data/reports.sqlite3")
+    parser.add_argument("--snapshot", type=Path)
     args = parser.parse_args()
     if args.action == "summary":
-        summary(args.db)
+        for row in grouped(args.db, int(time.time())):
+            print(json.dumps(row))
     else:
-        with HTTPServer(("0.0.0.0", 8080), Handler) as server:
+        with ReportServer(("0.0.0.0", 8080), Handler) as server:
             server.database = args.db
+            server.snapshot = args.snapshot
             server.serve_forever()

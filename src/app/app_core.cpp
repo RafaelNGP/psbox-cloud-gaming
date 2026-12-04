@@ -1396,7 +1396,7 @@ bool Core::frame() {
         size_t i = static_cast<size_t>(sc);
         if (sc != ui::Screen::Streaming && sc != ui::Screen::Launching && i < std::size(kNames)) crash::setStage(kNames[i]);
         if (sc == ui::Screen::Error && g_autoplay.title.empty() && automaticReportsEnabled())
-            report::queueAutomatic("ui-error", kNames[static_cast<size_t>(previousScreen)]);
+            report::queueAutomatic("ui-error", kNames[static_cast<size_t>(previousScreen)], log::recentLogs());
         postStreamFramePending = previousScreen == ui::Screen::Streaming && sc == ui::Screen::Home;
         if (postStreamFramePending) {
             crash::setStage("return to catalog");

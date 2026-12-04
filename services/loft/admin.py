@@ -1,0 +1,675 @@
+"""Private Loft operations UI. Run as a separate WSGI service."""
+import base64
+import binascii
+from contextlib import closing
+from datetime import datetime, timezone
+import hashlib
+from html import escape
+from hmac import compare_digest, digest
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+from time import time
+from urllib.parse import parse_qs, urlencode
+
+from economy import CATALOG, MAX_SHOP_PRICE, STARTER_AVATAR, balance, describe_ledger_ref, shop_hidden_items, shop_price_overrides
+from admin_avatar import portrait
+from admin_i18n import language, select_language, tr
+
+ROOT = Path(__file__).parent
+GAMES = {"uno": "UNO", "poker": "Poker", "kart": "Kart", "tcg": "TCG"}
+PAGE_SIZE = 50
+CARDS = {}
+for card, _, _, fullart in CATALOG["booster"]["cards"]:
+    CARDS.update({card: "", card + "@foil": "Foil"})
+    if fullart:
+        CARDS[card + "@fullart"] = "Full art"
+card_file = ROOT / "admin-assets" / "cards.json"
+shop_file = ROOT / "admin-assets" / "shop.json"
+SHOP_NAMES = json.loads(shop_file.read_text()) if shop_file.exists() else {}
+description_file = ROOT / "admin-assets" / "shop-descriptions.json"
+SHOP_DESCRIPTIONS = json.loads(description_file.read_text()) if description_file.exists() else {}
+CARD_NAMES = {item["id"]: item["name"] for item in json.loads(card_file.read_text())["cards"]} if card_file.exists() else {}
+
+
+def connect(write=False):
+    path = Path(os.environ["PSBOX_ECONOMY_DB"]).resolve().as_uri()
+    # Prefer the player API if a write transaction is already in progress.
+    db = sqlite3.connect(path + ("?mode=rw" if write else "?mode=ro"), uri=True, timeout=0)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys=ON")
+    return db
+
+
+def label_card(card):
+    key = card.split("@", 1)[0]
+    variant = CARDS.get(card, "")
+    return tr(CARD_NAMES.get(key, key)) + (f" · {tr(variant)}" if variant else "")
+
+
+def timestamp(value):
+    return datetime.fromtimestamp(value, timezone.utc).strftime("%d/%m/%Y %H:%M:%S") if value else "—"
+
+
+def duration(seconds):
+    hours, remainder = divmod(seconds or 0, 3600)
+    return f"{hours} h {remainder // 60:02d} min"
+
+
+def status(row, now):
+    if not row["last_seen"] or now - row["last_seen"] > 60:
+        return '<span class="state">Offline</span>', "—"
+    game = row["activity"]
+    if game in GAMES and row["activity_since"] >= now - 600:
+        return '<span class="state online">Online</span>', GAMES[game] + " · " + tr("estimado")
+    return '<span class="state online">Online</span>', tr("Chilling") + " · " + tr("estimado")
+
+
+def table(headers, rows, empty="Nenhum registro."):
+    if not rows:
+        return f'<p class="muted">{tr(empty)}</p>'
+    head = "".join(f"<th>{tr(value)}</th>" for value in headers)
+    body = "".join("<tr>" + "".join(f"<td>{value}</td>" for value in row) + "</tr>" for row in rows)
+    return f'<div class="table"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
+
+
+def page(title, content, *, refresh_seconds=None):
+    title = tr(title)
+    refresh = f'<meta http-equiv="refresh" content="{refresh_seconds}">' if refresh_seconds else ""
+    return f'''<!doctype html><html lang="{language.get()}"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">{refresh}
+<title>{title} · PSBox Loft</title><link rel="stylesheet" href="/estilo.css">
+<header><a href="/">PSBox Loft</a><nav><a href="/">{tr("Contas")}</a> · <a href="/loja">{tr("Preços da loja")}</a> · <a href="/relatorios">{tr("Relatórios de falha")}</a></nav></header>
+<main><h1>{title}</h1>{content}</main></html>'''
+
+
+def account_list(db, query, now):
+    search = query.get("q", [""])[0][:64].strip()
+    view = query.get("status", ["todos"])[0]
+    cursor = query.get("depois", [""])[0]
+    if cursor and not re.fullmatch(r"[1-9][0-9]{0,19}", cursor):
+        raise ValueError
+    counts = db.execute("""SELECT (SELECT COUNT(*) FROM accounts),
+                         (SELECT COUNT(*) FROM admin_presence WHERE last_seen>=?)""", (now - 60,)).fetchone()
+    games = dict(db.execute("SELECT game,SUM(starts) FROM admin_activity GROUP BY game"))
+    activity_time = db.execute("""SELECT SUM(chilling_seconds),SUM(uno_seconds),SUM(poker_seconds),
+                                 SUM(kart_seconds),SUM(tcg_seconds) FROM admin_presence""").fetchone()
+    activities = {"chilling": tr("Chilling"), **GAMES}
+    def match_count(game):
+        count = games.get(game, 0)
+        return tr("%1 partida" if count == 1 else "%1 partidas").replace("%1", f"{count:,}")
+
+    activity = "".join(f"<div><strong>{duration(total)}</strong><span>{name}"
+                       + (f" · {match_count(key)}" if key in GAMES else "") + "</span></div>"
+                       for (key, name), total in zip(activities.items(), activity_time))
+    rows = db.execute("""SELECT a.xuid,p.gamertag,p.last_seen,p.seconds,p.activity,p.activity_since,
+                          (SELECT COALESCE(SUM(delta),0) FROM ledger WHERE xuid=a.xuid) AS gold
+                          FROM accounts a LEFT JOIN admin_presence p USING (xuid)
+                          WHERE a.xuid>? AND (?='' OR instr(lower(COALESCE(p.gamertag,'')), lower(?))>0
+                                              OR instr(a.xuid,?)>0)
+                          AND (? NOT IN ('online','offline') OR
+                               (?='online')=(COALESCE(p.last_seen,0)>=?))
+                          ORDER BY a.xuid LIMIT ?""",
+                      (cursor, search, search, search, view, view, now - 60, PAGE_SIZE + 1)).fetchall()
+    users = []
+    for row in rows[:PAGE_SIZE]:
+        xuid = row["xuid"]
+        presence, game = status(row, now)
+        gamertag = escape(row["gamertag"] or tr("Gamertag pendente"))
+        users.append((f'<a href="/usuarios/{xuid}">{gamertag}</a><small>{xuid}</small>',
+                      presence, game, duration(row["seconds"]), f'{row["gold"]:+,}' if row["gold"] < 0 else f'{row["gold"]:,}',
+                      timestamp(row["last_seen"])))
+    options = "".join(f'<option value="{value}" {"selected" if value == view else ""}>{tr(name)}</option>'
+                      for value, name in (("todos", "Todos"), ("online", "Online"), ("offline", "Offline")))
+    credits = db.execute("""SELECT l.xuid,p.gamertag,l.ref,l.delta,l.created
+                            FROM ledger l LEFT JOIN admin_presence p USING (xuid)
+                            WHERE l.delta>=100 AND l.ref!='starter'
+                            ORDER BY l.created DESC LIMIT 20""").fetchall()
+    large_credits = [(timestamp(row["created"]),
+                      f'<a href="/usuarios/{row["xuid"]}#gold">{escape(row["gamertag"] or row["xuid"])}</a>',
+                      escape(tr(describe_ledger_ref(row["ref"]))), f'<strong class="attention">+{row["delta"]:,}</strong>')
+                     for row in credits]
+    more = ""
+    if len(rows) > PAGE_SIZE:
+        link = urlencode({"q": search, "status": view, "depois": rows[PAGE_SIZE-1]["xuid"]})
+        more = f'<p><a href="/?{escape(link)}">{tr("Próxima página →")}</a></p>'
+    return page("Usuários do Loft", f"""
+<div class="metrics"><div><strong>{counts[0]:,}</strong><span>{tr("Cadastrados")}</span></div>
+<div><strong>{counts[1]:,}</strong><span>Online</span></div>
+<div><strong>{counts[0]-counts[1]:,}</strong><span>Offline</span></div></div>
+<section><h2>{tr("Atividade observada")}</h2><div class="metrics">{activity}</div></section>
+<section><h2>{tr("Contas")}</h2>
+<form class="filters" method="get" action="/"><label>{tr("Gamertag ou XUID")} <input name="q" value="{escape(search)}" maxlength="64"></label>
+<label>{tr("Presença")} <select name="status">{options}</select></label><button>{tr("Buscar")}</button></form>
+<p class="muted">{tr("A presença do PSBox expira após 60 s. Chilling indica ausência de partida recente (até 10 min). Horários em UTC.")}</p>
+{table(("Conta", "Presença", "Atividade", "Tempo online observado", "Gold", "Último sinal UTC"), users)}
+{more}</section>
+<section><h2>{tr("Créditos recentes de 100 Gold ou mais")}</h2>
+{table(("Data UTC", "Conta", "Origem", "Variação"), large_credits)}</section>""", refresh_seconds=60)
+
+
+def avatar_config(db, xuid):
+    row = db.execute("SELECT state FROM room_edits WHERE xuid=?", (xuid,)).fetchone()
+    return {**STARTER_AVATAR, **(json.loads(row[0]).get("avatarConfig") or {})} if row else STARTER_AVATAR
+
+
+def account_detail(db, xuid, query, now, password):
+    row = db.execute("""SELECT a.xuid,p.* FROM accounts a LEFT JOIN admin_presence p USING (xuid)
+                        WHERE a.xuid=?""", (xuid,)).fetchone()
+    if row is None:
+        raise LookupError
+    presence, game = status(row, now)
+    name = escape(row["gamertag"] or xuid)
+    gold = balance(db, xuid)
+    ledger = db.execute("""SELECT rowid,ref,delta,created FROM ledger
+                           WHERE xuid=? AND delta!=0 AND rowid<?
+                           ORDER BY rowid DESC LIMIT ?""",
+                        (xuid, int(query.get("antes", [str(1 << 62)])[0]), PAGE_SIZE + 1)).fetchall()
+    ledger_rows = []
+    for item in ledger[:PAGE_SIZE]:
+        ref, delta = item["ref"], item["delta"]
+        source = tr("Tempo online") if ref.startswith("presence:") else tr(describe_ledger_ref(ref))
+        delta_class = "attention" if delta >= 100 else "positive" if delta > 0 else ""
+        ledger_rows.append((timestamp(item["created"]), escape(source), f'<code>{escape(ref)}</code>',
+                            f'<strong class="{delta_class}">{delta:+,}</strong>'))
+    more = f'<p><a href="?antes={ledger[PAGE_SIZE-1]["rowid"]}#gold">Transações anteriores →</a></p>' if len(ledger) > PAGE_SIZE else ""
+    cards = db.execute("SELECT card,quantity FROM collection WHERE xuid=? ORDER BY card", (xuid,)).fetchall()
+    options = "".join(f'<option value="{key}">{escape(label_card(key))} ({key})</option>' for key in CARDS)
+    audit = db.execute("""SELECT kind, card, amount, reason, created FROM admin_grants
+                          WHERE xuid=? ORDER BY created DESC,rowid DESC LIMIT 50""", (xuid,)).fetchall()
+    audit_rows = [(timestamp(item["created"]), f'+{item["amount"]:,} Gold' if item["kind"] == "gold"
+                   else f'+{item["amount"]} × {escape(label_card(item["card"]))}', escape(item["reason"])) for item in audit]
+    request_id = secrets.token_hex(16)
+    csrf = grant_token(password, xuid, request_id)
+    result = f'<p class="positive" role="status">{tr("Ajuste registrado.")}</p>' if query.get("ajuste") == ["ok"] else ""
+    return page(name, f"""
+<p><a href="/">{tr("← Todas as contas")}</a></p>
+<section class="profile"><img src="/usuarios/{xuid}/avatar.png" alt="{tr('Avatar do Loft')}" width="128" height="128">
+<div><p>{presence} · {game}</p><p class="muted">XUID {xuid} · {tr("Último sinal")} {timestamp(row["last_seen"])} UTC</p>
+<div class="metrics"><div><strong>{gold:,}</strong><span>Gold</span></div>
+<div><strong>{duration(row["seconds"])}</strong><span>{tr("Tempo online observado")}</span></div>
+<div><strong>{len(cards)}</strong><span>{tr("Cartas e variantes distintas")}</span></div></div></div></section>
+<section id="ajustes"><h2>{tr("Ajuste de suporte")}</h2>{result}
+<form method="post" action="/usuarios/{xuid}/ajuste" class="adjust">
+<input type="hidden" name="request_id" value="{request_id}"><input type="hidden" name="csrf" value="{csrf}">
+<label>{tr("Crédito")} <select name="card"><option value="">Gold</option>{options}</select></label>
+<label>{tr("Quantidade")} <input required type="number" name="amount" min="1" max="1000000"></label>
+<label>{tr("Motivo")} <input required name="reason" minlength="3" maxlength="240"></label>
+<button>{tr("Aplicar ajuste positivo")}</button></form>
+{table(("Data UTC", "Ajuste", "Motivo"), audit_rows, "Nenhum ajuste manual registrado.")}</section>
+<section id="gold"><h2>{tr("Histórico de Gold")}</h2><p class="muted">{tr("Créditos individuais de pelo menos 100 Gold aparecem destacados para revisão.")}</p>
+{table(("Data UTC", "Origem", "Referência", "Variação"), ledger_rows)}{more}</section>
+<section><h2>{tr("Coleção TCG")}</h2>{table(("Carta", "ID e variante", "Quantidade"),
+    [(escape(label_card(item["card"])), escape(item["card"]), item["quantity"]) for item in cards])}</section>""")
+
+
+def grant_token(password, xuid, request_id):
+    return digest(password, f"grant:{xuid}:{request_id}".encode(), "sha256").hex()
+
+
+def grant(db, xuid, request_id, card, amount, reason, now):
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        previous = db.execute("SELECT xuid,card,amount,reason FROM admin_grants WHERE request_id=?",
+                              (request_id,)).fetchone()
+        if previous:
+            if tuple(previous) != (xuid, card, amount, reason):
+                raise ValueError
+            return
+        if not db.execute("SELECT 1 FROM accounts WHERE xuid=?", (xuid,)).fetchone():
+            raise LookupError
+        db.execute("INSERT INTO admin_grants VALUES(?,?,?,?,?,?,?)",
+                   (request_id, xuid, "card" if card else "gold", card, amount, reason, now))
+        if card:
+            db.execute("""INSERT INTO collection VALUES(?,?,?) ON CONFLICT(xuid,card)
+                          DO UPDATE SET quantity=quantity+excluded.quantity""", (xuid, card, amount))
+        # Advance the snapshot version without causing a conflict in an open room editor.
+        db.execute("INSERT INTO ledger(xuid,ref,delta,created) VALUES(?,?,?,?)",
+                   (xuid, "admin-grant:" + request_id, 0 if card else amount, now))
+
+
+def shop_token(password, request_id, version):
+    return digest(password, f"shop-price:{request_id}:{version}".encode(), "sha256").hex()
+
+
+def visibility_token(password, item, action):
+    return digest(password, f"shop-visibility:{item}:{action}".encode(), "sha256").hex()
+
+
+def shop_page(db, query, password):
+    search = query.get("busca", [""])[0].strip()[:80]
+    prices = shop_price_overrides(db)
+    hidden_items = shop_hidden_items(db)
+    versions = dict(db.execute("SELECT item, MAX(id) FROM shop_price_changes GROUP BY item"))
+    columns = {False: [], True: []}
+    search_field = f'<input type="hidden" name="busca" value="{escape(search)}">'
+    for item, default in sorted(CATALOG["prices"].items()):
+        original = SHOP_NAMES.get(item, item)
+        label = tr(original)
+        description = tr(SHOP_DESCRIPTIONS.get(item, ""))
+        if search.casefold() not in f"{item} {label} {original}".casefold():
+            continue
+        current = prices.get(item, default)
+        request_id = secrets.token_hex(16)
+        version = versions.get(item, 0)
+        csrf = shop_token(password, request_id, version)
+        form = f'''<form action="/loja" method="post" class="price-form">{search_field}
+<input type="hidden" name="item" value="{escape(item)}">
+<input type="hidden" name="request_id" value="{request_id}">
+<input type="hidden" name="version" value="{version}">
+<input type="hidden" name="csrf" value="{csrf}">
+<input type="number" name="price" min="1" max="{MAX_SHOP_PRICE}" value="{current}" required aria-label="{tr('Novo preço')}">
+<button name="action" value="save">{tr("Salvar")}</button>
+{(f'<button name="action" value="reset">{tr("Restaurar padrão")}</button>' if item in prices else '')}
+</form>'''
+        hidden = item in hidden_items
+        action = "show" if hidden else "hide"
+        visibility = f'''<form action="/loja/visibilidade" method="post" class="price-form">{search_field}
+<input type="hidden" name="item" value="{escape(item)}">
+<input type="hidden" name="action" value="{action}">
+<input type="hidden" name="csrf" value="{visibility_token(password, item, action)}">
+<span>{tr("Oculto" if hidden else "Visível")}</span>
+<button>{tr("Mostrar na loja" if hidden else "Esconder da loja")}</button>
+</form>'''
+        picture = f'<img src="/loja/sprite/{escape(item)}.png" width="72" height="60" loading="lazy" alt="">'
+        columns[hidden].append(f'''<article class="shop-card" id="item-{escape(item)}">
+<div class="shop-item">{picture}<div><strong>{escape(label)}</strong><small>{escape(item)}</small>
+<span>{current} Gold · {tr("Padrão")} {default} Gold</span><small>{escape(description)}</small></div></div>
+{form}{visibility}</article>''')
+    history = db.execute("""SELECT item, previous_price, price, created
+                            FROM shop_price_changes ORDER BY id DESC LIMIT 30""")
+    log = [(timestamp(row["created"]), escape(tr(SHOP_NAMES.get(row["item"], row["item"]))),
+            str(row["previous_price"]), str(row["price"]) if row["price"] is not None else tr("Padrão")) for row in history]
+    notices = {"1": "Preço atualizado.", "hide": "Item escondido da loja.", "show": "Item visível na loja."}
+    message = notices.get(query.get("salvo", [""])[0])
+    notice = f'<p class="notice">{tr(message)}</p>' if message else ""
+    return page("Preços da loja", notice + f'''<form action="/loja" class="filters">
+<input name="busca" value="{escape(search)}" placeholder="{tr('Buscar item')}" aria-label="{tr('Buscar item')}">
+<button>{tr("Buscar")}</button></form>
+<p id="shop-feedback" role="status" aria-live="polite"
+data-updated="{escape(tr('Item atualizado.'))}"
+data-failed="{escape(tr('Não foi possível salvar. Tente novamente.'))}"
+data-refresh-failed="{escape(tr('Não foi possível atualizar a tela. Confira o catálogo antes de reenviar.'))}"
+data-conflict="{escape(tr('O preço mudou em outra sessão. Atualize o catálogo antes de tentar novamente.'))}"></p>
+<div class="shop-columns">
+<section><h2>{tr("Em exibição")}</h2><div id="shop-visible" class="shop-list" data-empty="{tr('Nenhum item')}">{''.join(columns[False])}</div></section>
+<section><h2>{tr("Ocultos")}</h2><div id="shop-hidden" class="shop-list" data-empty="{tr('Nenhum item')}">{''.join(columns[True])}</div></section>
+</div>
+<script src="/loja.js" defer></script>
+<section id="shop-history"><h2>{tr("Histórico de alterações")}</h2>
+{table(("Data UTC", "Item", "Anterior", "Novo"), log)}</section>''')
+
+
+def change_shop_price(db, item, request_id, version, price, now):
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        previous = db.execute("SELECT item, price FROM shop_price_changes WHERE request_id=?",
+                              (request_id,)).fetchone()
+        if previous:
+            if tuple(previous) != (item, price):
+                raise ValueError
+            return True
+        current = db.execute("SELECT id, price FROM shop_price_changes WHERE item=? ORDER BY id DESC LIMIT 1",
+                             (item,)).fetchone()
+        if version != (current["id"] if current else 0):
+            return False
+        default = CATALOG["prices"][item]
+        before = current["price"] if current and current["price"] is not None else default
+        db.execute("INSERT INTO shop_price_changes(request_id,item,previous_price,price,reason,created) VALUES(?,?,?,?,?,?)",
+                   (request_id, item, before, price, "", now))
+        return True
+
+
+REPORT_STATES = {"open": "Em aberto", "resolved": "Resolvido", "archived": "Arquivado"}
+REPORT_CATEGORIES = {"": "Sem classificação", "crash": "Travamento ou crash", "network": "Rede",
+                     "stream": "Streaming", "ui": "Interface", "other": "Outro"}
+REPORT_ORDER = {"recent": "Mais recentes", "count": "Mais ocorrências", "oldest": "Mais antigos"}
+
+
+def report_snapshot():
+    path = Path(os.environ["PSBOX_ECONOMY_DB"]).parent / "bug-reports" / "summary.json"
+    with path.open("rb") as source:
+        raw = source.read(768 * 1024 + 1)
+    if len(raw) > 768 * 1024:
+        raise ValueError
+    summary = json.loads(raw)
+    if not isinstance(summary["generated_at"], int) or not isinstance(summary["groups"], list) or len(summary["groups"]) > 200:
+        raise ValueError
+    return summary
+
+
+def report_group_id(group):
+    fields = ("platform", "release", "kind", "stage", "context")
+    return hashlib.sha256(json.dumps([group[key] for key in fields]).encode()).hexdigest()
+
+
+def report_token(password, group_id):
+    return digest(password, f"report-triage:{group_id}".encode(), "sha256").hex()
+
+
+def select_options(choices, selected):
+    return "".join(f'<option value="{key}"{" selected" if key == selected else ""}>{tr(label)}</option>'
+                   for key, label in choices.items())
+
+
+def report_log_directory(group_id):
+    return Path(os.environ["PSBOX_ECONOMY_DB"]).parent / "report-attachments" / group_id
+
+
+def report_log_page(group_id, occurrence, path, query):
+    term = query.get("q", [""])[0][:160].strip()
+    requested_page = max(1, int(query.get("pagina", ["1"])[0]))
+    matched, shown = 0, []
+    offset = (requested_page - 1) * 250
+    with path.open("r", encoding="utf-8", errors="replace") as source:
+        for number, line in enumerate(source, 1):
+            if term and term.casefold() not in line.casefold():
+                continue
+            if offset <= matched < offset + 250:
+                shown.append(f"{number:>6}  {escape(line.rstrip())}")
+            matched += 1
+    base = f"/relatorios/log/{group_id}/{occurrence}"
+    navigation = []
+    if requested_page > 1:
+        navigation.append(f'<a href="{base}?{escape(urlencode({"q":term,"pagina":requested_page-1}))}">Página anterior</a>')
+    if offset + len(shown) < matched and shown:
+        navigation.append(f'<a href="{base}?{escape(urlencode({"q":term,"pagina":requested_page+1}))}">Próxima página</a>')
+    lines = "\n".join(shown)
+    return page("xcloud.log", f"""
+<p><a href="/relatorios?estado=all">Voltar aos relatórios</a> ·
+<a href="{base}/baixar">Baixar xcloud.log completo</a></p>
+<p class="muted">Ocorrência <code>{occurrence}</code></p>
+<form class="filters" action="{base}">
+<label>Buscar no log <input name="q" maxlength="160" value="{escape(term)}"></label>
+<button>Buscar</button> <a href="{base}">Limpar</a>
+</form>
+<p>{matched} linhas encontradas · Página {requested_page} · {' · '.join(navigation)}</p>
+<div class="table"><pre>{lines}</pre></div>""")
+
+
+def reports_page(now, query, password):
+    title = "Relatórios de falha"
+    try:
+        summary = report_snapshot()
+        date = summary["generated_at"]
+        updated = timestamp(date)
+    except (OSError, ValueError, OverflowError, TypeError, KeyError):
+        return page(title, f'<p class="muted">{tr("Resumo dos relatórios indisponível.")}</p>')
+    with closing(connect()) as db:
+        overrides = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bug_report_triage'").fetchone():
+            ids = [report_group_id(group) for group in summary["groups"]]
+            if ids:
+                placeholders = ",".join("?" for _ in ids)
+                overrides = {row["group_id"]: row for row in db.execute(
+                    f"SELECT * FROM bug_report_triage WHERE group_id IN ({placeholders})", ids)}
+    state = query.get("estado", ["open"])[0]
+    category = query.get("categoria", ["all"])[0]
+    order = query.get("ordem", ["recent"])[0]
+    if state not in REPORT_STATES and state != "all":
+        state = "open"
+    if category not in REPORT_CATEGORIES and category != "all":
+        category = "all"
+    if order not in REPORT_ORDER:
+        order = "recent"
+    keys = {
+        "recent": lambda group: -group["last_seen"],
+        "count": lambda group: (-group["occurrences"], -group["last_seen"]),
+        "oldest": lambda group: group["first_seen"],
+    }
+    rows = []
+    for group in sorted(summary["groups"], key=keys[order]):
+        group_id = report_group_id(group)
+        meta = overrides.get(group_id)
+        current_state, current_category, custom_title, note = (
+            (meta["state"], meta["category"], meta["title"], meta["note"]) if meta else ("open", "", "", ""))
+        if state != "all" and current_state != state or category != "all" and current_category != category:
+            continue
+        edit = f'''<details><summary>{tr("Editar triagem")}</summary>
+<form class="filters" action="/relatorios" method="post">
+<input type="hidden" name="id" value="{group_id}">
+<input type="hidden" name="csrf" value="{report_token(password, group_id)}">
+<label>{tr("Título")} <input name="title" maxlength="100" value="{escape(custom_title)}"></label>
+<label>{tr("Classificação")} <select name="category">{select_options(REPORT_CATEGORIES, current_category)}</select></label>
+<label>{tr("Notas")} <textarea name="note" maxlength="800">{escape(note)}</textarea></label>
+<button name="action" value="save">{tr("Salvar")}</button>
+<button name="action" value="{'open' if current_state == 'resolved' else 'resolved'}">{tr("Reabrir" if current_state == "resolved" else "Marcar como resolvido")}</button>
+<button name="action" value="{'open' if current_state == 'archived' else 'archived'}">{tr("Restaurar" if current_state == "archived" else "Arquivar")}</button>
+</form></details>'''
+        event_names = {
+            "device-code-used": "Microsoft recusou o código de login já utilizado (AADSTS70000)",
+            "invalid-grant": "Microsoft recusou a autorização (invalid_grant)",
+            "device-code-timeout": "Tempo esgotado ao consultar o código de login",
+            "dns-failed": "Falha de resolução DNS",
+            "server-stop": "Xbox encerrou a transmissão (KickForStopCommand)",
+            "session-stopped": "Sessão encerrada",
+            "catalog-entered": "O app voltou ao catálogo",
+            "catalog-presented": "Primeiro quadro do catálogo exibido",
+            "watchdog-stall": "Watchdog detectou travamento",
+        }
+        events = group.get("events", [])
+        diagnostics = ''.join(f"<li>{escape(tr(event_names[event]))}</li>" for event in events if event in event_names)
+        trace = (f'<details><summary>{tr("Log de diagnóstico")}</summary><ol>{diagnostics}</ol></details>'
+                 if diagnostics else f'<p class="muted">{tr("Sem log de diagnóstico")}</p>')
+        excerpt = group.get("log") or ""
+        original_log = (f'<details open><summary>xcloud.log</summary><pre>{escape(excerpt)}</pre></details>'
+                        if excerpt else "")
+        full_logs = []
+        for path in sorted(report_log_directory(group_id).glob("*.log"), reverse=True):
+            if not re.fullmatch(r"[a-f0-9]{32}", path.stem):
+                continue
+            href = f"/relatorios/log/{group_id}/{path.stem}"
+            date_label = timestamp(int(path.stat().st_mtime))
+            full_logs.append(f'<li><a href="{href}">Abrir xcloud.log completo</a> · {date_label} UTC</li>')
+        attachments = ("<ul>" + "".join(full_logs) + "</ul>") if full_logs else ""
+        caption = f"<strong>{escape(custom_title)}</strong><br>" if custom_title else ""
+        rows.append((
+            caption + escape(group["platform"]) + " · " + escape(group["release"]),
+            " · ".join(escape(group[key]) for key in ("kind", "stage", "context")),
+            str(group["occurrences"]), timestamp(group["first_seen"]), timestamp(group["last_seen"]),
+            tr(REPORT_STATES[current_state]) + "<br>" + tr(REPORT_CATEGORIES[current_category]) + (attachments or original_log or trace) + edit,
+        ))
+    filters = f'''<form class="filters" action="/relatorios">
+<label>{tr("Estado")} <select name="estado">{select_options({"all": "Todos", **REPORT_STATES}, state)}</select></label>
+<label>{tr("Classificação")} <select name="categoria">{select_options({"all": "Todas", **REPORT_CATEGORIES}, category)}</select></label>
+<label>{tr("Ordenar por")} <select name="ordem">{select_options(REPORT_ORDER, order)}</select></label>
+<button>{tr("Aplicar filtros")}</button></form>'''
+    stale = f'<p class="muted">{tr("Resumo desatualizado.")}</p>' if now - date > 60 else ""
+    limit = f'<p class="muted">{tr("Exibindo os 200 grupos mais recentes.")}</p>' if summary.get("truncated") else ""
+    headers = ("Plataforma", "Diagnóstico", "Ocorrências", "Primeiro registro", "Último registro", "Triagem")
+    return page(title, f'<p class="muted">{tr("Últimos 30 dias")} · {updated} UTC</p>' + stale + limit + filters +
+                table(headers, rows, "Nenhum relatório para os filtros selecionados."))
+
+
+def update_report_triage(form, password):
+    group_id = form["id"]
+    if not re.fullmatch(r"[a-f0-9]{64}", group_id) or not compare_digest(form["csrf"], report_token(password, group_id)):
+        return False
+    if (form["action"] not in {"save", *REPORT_STATES} or form["category"] not in REPORT_CATEGORIES or
+            len(form["title"]) > 100 or len(form["note"]) > 800):
+        raise ValueError
+    initial_state = "open" if form["action"] == "save" else form["action"]
+    with closing(connect(write=True)) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS bug_report_triage (
+            group_id TEXT PRIMARY KEY, state TEXT NOT NULL, category TEXT NOT NULL, title TEXT NOT NULL, note TEXT NOT NULL
+        )""")
+        db.execute("""INSERT INTO bug_report_triage VALUES (?, ?, ?, ?, ?)
+                      ON CONFLICT(group_id) DO UPDATE SET
+                        state=CASE WHEN ?='save' THEN bug_report_triage.state ELSE excluded.state END,
+                        category=excluded.category, title=excluded.title, note=excluded.note""",
+                   (group_id, initial_state, form["category"], form["title"].strip(), form["note"].strip(), form["action"]))
+    return True
+
+
+def authorized(header, password):
+    if not header.startswith("Basic ") or len(header) > 1024:
+        return False
+    try:
+        return compare_digest(base64.b64decode(header[6:], validate=True), b"loft-admin:" + password)
+    except (ValueError, binascii.Error):
+        return False
+
+
+def application(env, respond):
+    token = language.set(select_language(env.get("HTTP_ACCEPT_LANGUAGE", "")))
+    try:
+        return handle_request(env, respond)
+    finally:
+        language.reset(token)
+
+
+def handle_request(env, respond):
+    def reply(status, body=b"", kind="text/html; charset=utf-8", extra=()):
+        respond(status, [
+            ("Content-Type", kind), ("Cache-Control", "no-store"), ("Content-Language", language.get()),
+            ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"),
+            ("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
+            *extra,
+        ])
+        return [body.encode() if isinstance(body, str) else body]
+
+    password = os.environ.get("PSBOX_LOFT_ADMIN_PASSWORD", "").encode()
+    if len(password) < 24:
+        return reply("503 Service Unavailable", tr("Configure a credencial do painel."))
+    if not authorized(env.get("HTTP_AUTHORIZATION", ""), password):
+        return reply("401 Unauthorized", tr("Acesso administrativo."),
+                     extra=(("WWW-Authenticate", 'Basic realm="PSBox Loft Admin", charset="UTF-8"'),))
+    path, method = env["PATH_INFO"], env["REQUEST_METHOD"]
+    match = re.fullmatch(r"/usuarios/([1-9][0-9]{0,19})(?:/(ajuste|avatar\.png))?", path)
+    now = int(time())
+    try:
+        attached = re.fullmatch(r"/relatorios/log/([a-f0-9]{64})/([a-f0-9]{32})(/baixar)?", path)
+        if method == "GET" and attached:
+            group_id, occurrence, download = attached.groups()
+            attached_path = report_log_directory(group_id) / (occurrence + ".log")
+            if not attached_path.is_file():
+                raise LookupError
+            if download:
+                respond("200 OK", [
+                    ("Content-Type", "text/plain; charset=utf-8"),
+                    ("Content-Disposition", 'attachment; filename="xcloud.log"'),
+                    ("Content-Length", str(attached_path.stat().st_size)),
+                    ("Cache-Control", "no-store"),
+                    ("X-Content-Type-Options", "nosniff"),
+                ])
+                def chunks():
+                    with attached_path.open("rb") as source:
+                        yield from iter(lambda: source.read(65536), b"")
+                return chunks()
+            return reply("200 OK", report_log_page(group_id, occurrence, attached_path,
+                                                   parse_qs(env.get("QUERY_STRING", ""), max_num_fields=4)))
+        if method == "GET" and path == "/relatorios":
+            return reply("200 OK", reports_page(now, parse_qs(env.get("QUERY_STRING", ""), max_num_fields=8), password))
+        if method == "POST" and path == "/relatorios":
+            size = int(env.get("CONTENT_LENGTH") or 0)
+            if not 0 < size <= 8192 or env.get("CONTENT_TYPE", "").partition(";")[0].strip().lower() != "application/x-www-form-urlencoded":
+                raise ValueError
+            data = parse_qs(env["wsgi.input"].read(size).decode(), keep_blank_values=True, max_num_fields=6)
+            if set(data) != {"id", "csrf", "title", "category", "note", "action"} or any(len(v) != 1 for v in data.values()):
+                raise ValueError
+            if not update_report_triage({key: value[0] for key, value in data.items()}, password):
+                return reply("403 Forbidden", tr("Formulário inválido."))
+            return reply("303 See Other", extra=(("Location", "/relatorios?estado=all"),))
+        if method == "GET" and path == "/estilo.css":
+            return reply("200 OK", (ROOT / "admin.css").read_bytes(), "text/css; charset=utf-8")
+        if method == "GET" and path == "/loja.js":
+            return reply("200 OK", (ROOT / "admin_shop.js").read_bytes(), "text/javascript; charset=utf-8")
+        sprite = re.fullmatch(r"/loja/sprite/([a-z0-9_]+)\.png", path)
+        if method == "GET" and sprite and sprite[1] in CATALOG["prices"]:
+            thumbnail = ROOT / "admin-assets" / "shop-sprites" / f"{sprite[1]}.png"
+            if not thumbnail.is_file():
+                raise LookupError
+            return reply("200 OK", thumbnail.read_bytes(), "image/png")
+        if method == "GET":
+            query = parse_qs(env.get("QUERY_STRING", ""), max_num_fields=8)
+            with closing(connect()) as db:
+                # Keep each page internally consistent while the player API writes to WAL.
+                db.execute("BEGIN")
+                if path == "/loja":
+                    return reply("200 OK", shop_page(db, query, password))
+                if path == "/":
+                    return reply("200 OK", account_list(db, query, now))
+                if match and match[2] is None:
+                    return reply("200 OK", account_detail(db, match[1], query, now, password))
+                if match and match[2] == "avatar.png":
+                    if not db.execute("SELECT 1 FROM accounts WHERE xuid=?", (match[1],)).fetchone():
+                        raise LookupError
+                    config = avatar_config(db, match[1])
+                else:
+                    raise LookupError
+            return reply("200 OK", portrait(config), "image/png")
+        if method == "POST" and path == "/loja/visibilidade":
+            size = int(env.get("CONTENT_LENGTH") or 0)
+            if not 0 < size <= 1024 or env.get("CONTENT_TYPE", "").partition(";")[0].strip().lower() != "application/x-www-form-urlencoded":
+                raise ValueError
+            data = parse_qs(env["wsgi.input"].read(size).decode(), max_num_fields=4)
+            if set(data) - {"busca"} != {"item", "action", "csrf"} or any(len(value) != 1 for value in data.values()):
+                raise ValueError
+            item, action, csrf = (data[key][0] for key in ("item", "action", "csrf"))
+            if item not in CATALOG["prices"] or action not in ("hide", "show"):
+                raise ValueError
+            if not compare_digest(csrf, visibility_token(password, item, action)):
+                return reply("403 Forbidden", tr("Formulário inválido. Abra a loja novamente."))
+            with closing(connect(write=True)) as db, db:
+                if action == "hide":
+                    db.execute("INSERT OR IGNORE INTO shop_hidden_items VALUES(?)", (item,))
+                else:
+                    db.execute("DELETE FROM shop_hidden_items WHERE item=?", (item,))
+            return reply("303 See Other", extra=(("Location", "/loja?" + urlencode({"salvo": action, "busca": data.get("busca", [""])[0][:80]}) + "#item-" + item),))
+        if method == "POST" and path == "/loja":
+            size = int(env.get("CONTENT_LENGTH") or 0)
+            if not 0 < size <= 4096 or env.get("CONTENT_TYPE", "").partition(";")[0].strip().lower() != "application/x-www-form-urlencoded":
+                raise ValueError
+            data = parse_qs(env["wsgi.input"].read(size).decode(), keep_blank_values=True, max_num_fields=8)
+            fields = {"item", "request_id", "version", "csrf", "price", "action"}
+            if set(data) - {"busca"} != fields or any(len(value) != 1 for value in data.values()):
+                raise ValueError
+            form = {key: value[0] for key, value in data.items()}
+            item, request_id = form["item"], form["request_id"]
+            version = int(form["version"])
+            if not re.fullmatch(r"[a-f0-9]{32}", request_id) or not compare_digest(
+                    form["csrf"], shop_token(password, request_id, version)):
+                return reply("403 Forbidden", tr("Formulário inválido. Abra a loja novamente."))
+            price = None if form["action"] == "reset" else int(form["price"])
+            if (item not in CATALOG["prices"] or
+                    form["action"] not in ("save", "reset") or (price is not None and not 1 <= price <= MAX_SHOP_PRICE)):
+                raise ValueError
+            with closing(connect(write=True)) as db:
+                if not change_shop_price(db, item, request_id, version, price, now):
+                    return reply("409 Conflict", page("Preço alterado", f'<p>{tr("O preço mudou desde que você abriu esta página.")} <a href="/loja">{tr("Reabra a loja")}</a>.</p>'))
+            return reply("303 See Other", extra=(("Location", "/loja?" + urlencode({"salvo": 1, "busca": form.get("busca", "")[:80]}) + "#item-" + item),))
+        if method != "POST" or not match or match[2] != "ajuste":
+            raise LookupError
+        size = int(env.get("CONTENT_LENGTH") or 0)
+        if not 0 < size <= 4096 or env.get("CONTENT_TYPE", "").partition(";")[0].strip().lower() != "application/x-www-form-urlencoded":
+            raise ValueError
+        data = parse_qs(env["wsgi.input"].read(size).decode(), keep_blank_values=True, max_num_fields=5)
+        if set(data) != {"csrf", "request_id", "card", "amount", "reason"} or any(len(value) != 1 for value in data.values()):
+            raise ValueError
+        xuid = match[1]
+        request_id = data["request_id"][0]
+        csrf = data["csrf"][0]
+        if (not re.fullmatch(r"[a-f0-9]{32}", request_id) or not re.fullmatch(r"[a-f0-9]{64}", csrf)
+                or not compare_digest(csrf, grant_token(password, xuid, request_id))):
+            return reply("403 Forbidden", tr("Formulário inválido. Abra a conta novamente."))
+        amount, reason, card = int(data["amount"][0]), data["reason"][0].strip(), data["card"][0] or None
+        if not 3 <= len(reason) <= 240 or not 1 <= amount <= (1000 if card else 1000000) or (card and card not in CARDS):
+            raise ValueError
+        with closing(connect(write=True)) as db:
+            grant(db, xuid, request_id, card, amount, reason, now)
+        return reply("303 See Other", extra=(("Location", f"/usuarios/{xuid}?ajuste=ok#ajustes"),))
+    except LookupError:
+        return reply("404 Not Found", tr("Página ou conta não encontrada."))
+    except (ValueError, OverflowError):
+        if path == "/relatorios":
+            return reply("400 Bad Request", tr("Dados inválidos para a triagem."))
+        return reply("400 Bad Request", tr("Dados inválidos. Confira o preço.") if path.startswith("/loja")
+                     else tr("Dados inválidos. Confira a quantidade, a carta e o motivo."))
+    except sqlite3.OperationalError as error:
+        if error.sqlite_errorcode & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            return reply("503 Service Unavailable", tr("Banco ocupado. Aguarde um instante e reenvie o mesmo formulário."),
+                         extra=(("Retry-After", "1"),))
+        raise

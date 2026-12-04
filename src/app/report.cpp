@@ -202,7 +202,7 @@ std::string automaticPath() { return platform::dataDir() + "/pending-reports.jso
 
 json::Value::Array pendingReports() {
     std::string text;
-    if (!platform::readFile(automaticPath(), text) || text.size() > 32768) return {};
+    if (!platform::readFile(automaticPath(), text) || text.size() > 128 * 1024) return {};
     const auto parsed = json::parse(text);
     return parsed && parsed->isArray() ? parsed->items() : json::Value::Array{};
 }
@@ -243,6 +243,67 @@ void queueAutomatic(std::string_view kind, std::string_view stage, std::string_v
     report.set("release", XC_APP_VERSION);
     report.set("context", context.find("server ended the session (KickForStopCommand)") != std::string_view::npos
                               ? "server-stop" : "none");
+    // Only known events leave the device. Raw lines may include account or network data.
+    constexpr std::pair<std::string_view, const char*> checkpoints[] = {
+        {"device_code' has already been used", "device-code-used"},
+        {"invalid_grant", "invalid-grant"},
+        {"device code poll: TLS read:", "device-code-timeout"},
+        {"DNS lookup failed", "dns-failed"},
+        {"server ended the session (KickForStopCommand)", "server-stop"},
+        {"session stopped (ok)", "session-stopped"},
+        {"post-stream: main loop returned to catalog", "catalog-entered"},
+        {"post-stream: first catalog frame completed", "catalog-presented"},
+        {"crash guard: the main loop has not run", "watchdog-stall"},
+    };
+    std::vector<std::string> events;
+    std::vector<std::string> logLines;
+    while (!context.empty()) {
+        auto end = context.find('\n');
+        auto line = context.substr(0, end);
+        for (const auto& [pattern, event] : checkpoints) {
+            if (line.find(pattern) == std::string_view::npos) continue;
+            if (events.empty() || events.back() != event) events.emplace_back(event);
+            break;
+        }
+        constexpr std::string_view used = " [E] sign-in failed: HTTP 400 invalid_grant: AADSTS70000: The provided value for the input parameter 'device_code' has already been used.";
+        constexpr std::string_view messages[] = {
+            used,
+            " [I] post-stream: main loop returned to catalog",
+            " [I] post-stream: first catalog frame completed",
+            " [I] session stopped (ok)",
+            R"( [W] server disconnect: {"reason":"KickForStopCommand"})",
+            " [W] device code poll: TLS read: SSL - The operation timed out (-26624)",
+        };
+        // Keep original xcloud.log lines with an exact, known message. Strip the
+        // trailing OAuth trace fields and never upload arbitrary log text.
+        const auto clock = line.substr(0, 8);
+        bool timePrefix = clock.size() == 8;
+        for (size_t digit = 0; digit < clock.size(); ++digit) {
+            const bool valid = digit == 2 || digit == 5 ? clock[digit] == ':' :
+                               clock[digit] >= '0' && clock[digit] <= '9';
+            timePrefix = timePrefix && valid;
+        }
+        if (timePrefix) {
+            for (auto message : messages) {
+                if (line.substr(8) == message || (message == used && line.substr(8).starts_with(message))) {
+                    logLines.emplace_back(line.substr(0, 8 + message.size()));
+                    break;
+                }
+            }
+        }
+        if (end == std::string_view::npos) break;
+        context.remove_prefix(end + 1);
+    }
+    auto timeline = json::Value::array();
+    const size_t first = events.size() > 12 ? events.size() - 12 : 0;
+    for (size_t i = first; i < events.size(); ++i) timeline.push(events[i]);
+    if (first < events.size()) report.set("events", timeline);
+    std::string excerpt;
+    for (size_t i = logLines.size() > 12 ? logLines.size() - 12 : 0; i < logLines.size(); ++i) {
+        if (!excerpt.empty()) excerpt += '\n';
+        excerpt += logLines[i];
+    }
+    if (!excerpt.empty()) report.set("log", excerpt);
     std::lock_guard<std::mutex> lock(automaticMutex);
     auto pending = pendingReports();
     if (pending.size() >= kPendingLimit) pending.erase(pending.begin(), pending.end() - (kPendingLimit - 1));

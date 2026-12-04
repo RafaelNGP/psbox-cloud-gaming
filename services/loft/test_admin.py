@@ -1,0 +1,220 @@
+import base64
+from contextlib import closing
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import re
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+from urllib.parse import urlencode
+
+import admin
+import economy
+
+
+class AdminTest(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(TemporaryDirectory())
+        self.password = "local-test-password-at-least-24"
+        self.enterContext(patch.dict(os.environ, {
+            "PSBOX_LOFT_ADMIN_PASSWORD": self.password,
+            "PSBOX_ECONOMY_DB": str(Path(directory) / "economy.sqlite"),
+        }))
+        self.enterContext(patch.object(admin, "time", return_value=1200))
+        self.auth = "Basic " + base64.b64encode(f"loft-admin:{self.password}".encode()).decode()
+        with closing(economy.open_db()) as db, db:
+            economy.provision(db, "123", 1000)
+            economy.provision(db, "456", 1000)
+            db.execute("INSERT INTO admin_presence(xuid,gamertag) VALUES('123','<Player>')")
+            db.execute("INSERT INTO sessions VALUES('session','123',3000)")
+            economy.heartbeat(db, "123", "session", 1160)
+            economy.heartbeat(db, "123", "session", 1180)
+
+    def request(self, path, method="GET", query="", data=None, auth=None, app=admin.application, language=""):
+        encoded = urlencode(data).encode() if data else b""
+        response = []
+        body = b"".join(app({
+            "PATH_INFO": path, "QUERY_STRING": query, "REQUEST_METHOD": method,
+            "HTTP_ACCEPT_LANGUAGE": language,
+            "CONTENT_TYPE": "application/x-www-form-urlencoded;charset=UTF-8", "CONTENT_LENGTH": str(len(encoded)),
+            "wsgi.input": BytesIO(encoded), "HTTP_AUTHORIZATION": self.auth if auth is None else auth,
+        }, lambda status, headers: response.extend((status, dict(headers)))))
+        return int(response[0].split()[0]), response[1], body
+
+    def form(self):
+        status, _, page = self.request("/usuarios/123")
+        self.assertEqual(status, 200)
+        return {key: re.search(rb'name="' + key.encode() + rb'" value="([a-f0-9]+)"', page)[1].decode()
+                for key in ("request_id", "csrf")}
+
+    def test_shop_follows_browser_language(self):
+        status, headers, body = self.request("/loja", query="busca=plant", language="fr-CA,en;q=0.8")
+        self.assertEqual((status, headers["Content-Language"]), (200, "fr"))
+        self.assertIn(b'<html lang="fr">', body)
+        self.assertIn(b"Masquer dans la boutique", body)
+        self.assertIn(b"Prix de la boutique", body)
+        self.assertIn(b'<html lang="pt-BR">', self.request("/loja", language="ja")[2])
+
+    def test_private_presence_and_account_pages(self):
+        self.assertEqual(self.request("/", auth="")[0], 401)
+        self.assertEqual(self.request("/usuarios/123/avatar.png", auth="Bearer session")[0], 401)
+        self.assertEqual(self.request("/usuarios/123", app=economy.application)[0], 404)
+        status, headers, page = self.request("/", query="status=online")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertIn(b"&lt;Player&gt;", page)
+        self.assertIn(b"Chilling", page)
+        self.assertIn(b'<meta http-equiv="refresh" content="60">', page)
+        self.assertNotIn(b'http-equiv="refresh"', self.request("/usuarios/123")[2])
+        self.assertNotIn(b"/usuarios/456", page)
+        offline_page = self.request("/", query="status=offline")[2]
+        self.assertIn(b'href="/usuarios/456">Gamertag pendente</a><small>456</small>', offline_page)
+        self.assertEqual(self.request("/usuarios/999")[0], 404)
+        with closing(admin.connect()) as db:
+            self.assertEqual(db.execute("SELECT seconds,chilling_seconds FROM admin_presence").fetchone()[:], (20, 20))
+
+    def test_gold_and_card_grants_are_atomic_idempotent_and_audited(self):
+        path = "/usuarios/123/ajuste"
+        gold = dict(self.form(), card="", amount="150", reason="<Repayment>")
+        self.assertEqual(self.request(path, "POST", data=dict(gold, csrf="bad"))[0], 403)
+        self.assertEqual(self.request("/usuarios/456/ajuste", "POST", data=gold)[0], 403)
+        self.assertEqual(self.request(path, "POST", data=gold)[0], 303)
+        self.assertEqual(self.request(path, "POST", data=gold)[0], 303)
+        self.assertEqual(self.request(path, "POST", data=dict(gold, amount="350"))[0], 400)
+        with closing(economy.open_db()) as db, db:
+            economy.initial_state(db, "123")
+        card = next(iter(admin.CARDS))
+        cards = dict(self.form(), card=card, amount="2", reason="Compensação")
+        self.assertEqual(self.request(path, "POST", data=dict(cards, card="unknown"))[0], 400)
+        with closing(admin.connect(write=True)) as db, db:
+            before = db.execute("SELECT quantity FROM collection WHERE xuid='123' AND card=?", (card,)).fetchone()
+            db.execute("BEGIN IMMEDIATE")
+            self.assertEqual(self.request(path, "POST", data=cards)[0], 503)
+        self.assertEqual(self.request(path, "POST", data=cards)[0], 303)
+        with closing(admin.connect()) as db:
+            self.assertEqual(economy.balance(db, "123"), economy.STARTER_GOLD + 150)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM admin_grants").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT revision FROM room_edits WHERE xuid='123'").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM ledger WHERE xuid='123'").fetchone()[0], 3)
+            self.assertEqual(db.execute("SELECT quantity FROM collection WHERE xuid='123' AND card=?", (card,)).fetchone()[0],
+                             (before[0] if before else 0) + 2)
+        detail = self.request("/usuarios/123")[2]
+        self.assertIn(b"&lt;Repayment&gt;", detail)
+        self.assertIn(b"admin-grant:", detail)
+        self.assertIn(b"+150", self.request("/")[2])
+
+    def test_shop_price_quotes_and_restore(self):
+        self.assertEqual(self.request("/loja", auth="")[0], 401)
+        self.assertEqual(self.request("/loja", app=economy.application)[0], 404)
+
+        def form():
+            status, _, page = self.request("/loja", query="busca=plant")
+            self.assertEqual(status, 200)
+            return {key: re.search(rb'name="' + key.encode() + rb'" value="([a-f0-9]+)"', page)[1].decode()
+                    for key in ("request_id", "csrf", "version")}
+
+        def change(values, price, action="save"):
+            return dict(values, item="plant", price=str(price), action=action)
+
+        stale = form()
+        default = economy.CATALOG["prices"]["plant"]
+        new_price = default + 50
+        payload = change(form(), new_price)
+        self.assertEqual(self.request("/loja", "POST", data=dict(payload, csrf="bad"))[0], 403)
+        self.assertEqual(self.request("/loja", "POST", data=dict(payload, price="0"))[0], 400)
+        self.assertEqual(self.request("/loja", "POST", data=payload)[0], 303)
+        self.assertEqual(self.request("/loja", "POST", data=payload)[0], 303)
+        self.assertEqual(self.request("/loja", "POST", data=change(stale, default))[0], 409)
+        with closing(economy.open_db()) as db:
+            with db:
+                economy.initial_state(db, "123")
+            before = economy.snapshot(db, "123")
+            self.assertEqual(before["shopPrices"], {"plant": new_price})
+            cart = dict(request_id="d" * 32, revision=before["revision"],
+                        cart=[dict(kind="furn", key="plant", qty=1, expectedUnitPrice=default)])
+            with self.assertRaises(economy.Conflict), db:
+                economy.edit_account(db, "123", cart)
+            cart["cart"][0]["expectedUnitPrice"] = new_price
+            with db:
+                economy.edit_account(db, "123", cart)
+            after = economy.snapshot(db, "123")
+            self.assertEqual(before["gold"] - after["gold"], new_price)
+            self.assertEqual(after["paid_prices"]["plant"], new_price)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM shop_price_changes").fetchone()[0], 1)
+        self.assertEqual(self.request("/loja", "POST", data=change(form(), new_price, "reset"))[0], 303)
+        with closing(economy.open_db()) as db:
+            self.assertEqual(economy.snapshot(db, "123")["shopPrices"], {})
+            self.assertEqual(economy.shop_base_price(db, "plant"), default)
+
+    def test_shop_sprite_and_visibility(self):
+        item = "plant"
+        self.assertIn(b'/loja/sprite/plant.png', self.request("/loja", query="busca=plant")[2])
+        self.assertEqual(self.request("/loja/sprite/plant.png", auth="")[0], 401)
+        with TemporaryDirectory() as directory, patch.object(admin, "ROOT", Path(directory)):
+            folder = Path(directory) / "admin-assets" / "shop-sprites"
+            folder.mkdir(parents=True)
+            (folder / "plant.png").write_bytes(b"test sprite")
+            status, headers, sprite = self.request("/loja/sprite/plant.png")
+            self.assertEqual((status, headers["Content-Type"], sprite), (200, "image/png", b"test sprite"))
+            self.assertEqual(self.request("/loja/sprite/unknown.png")[0], 404)
+
+        def visibility(action, csrf=None):
+            return self.request("/loja/visibilidade", "POST", data=dict(
+                item=item, action=action,
+                csrf=csrf or admin.visibility_token(self.password.encode(), item, action)))[0]
+
+        self.assertEqual(visibility("hide", csrf="bad"), 403)
+        self.assertEqual(visibility("hide"), 303)
+        self.assertEqual(visibility("hide"), 303)
+        self.assertIn(b"Mostrar na loja", self.request("/loja", query="busca=plant")[2])
+        with closing(economy.open_db()) as db:
+            with db:
+                economy.initial_state(db, "123")
+            before = economy.snapshot(db, "123")
+            self.assertEqual(before["shopHiddenItems"], {item: True})
+            cart = dict(request_id="e" * 32, revision=before["revision"],
+                        cart=[dict(kind="furn", key=item, qty=1)])
+            with self.assertRaises(economy.Conflict), db:
+                economy.edit_account(db, "123", cart)
+            with self.assertRaises(economy.Conflict), db:
+                economy.purchase(db, "123", item, "f" * 32)
+            self.assertEqual(economy.snapshot(db, "123")["inventory"], before["inventory"])
+            self.assertEqual(visibility("show"), 303)
+            self.assertEqual(economy.snapshot(db, "123")["shopHiddenItems"], {})
+            with db:
+                economy.edit_account(db, "123", cart)
+            self.assertEqual(economy.snapshot(db, "123")["inventory"].get(item, 0),
+                             before["inventory"].get(item, 0) + 1)
+
+    def test_activity_tracks_start_and_settlement(self):
+        def submit(endpoint, when, payload):
+            with patch.object(economy, "time", return_value=when):
+                response = []
+                data = json.dumps(payload).encode()
+                content = b"".join(economy.application({
+                    "PATH_INFO": "/v1/" + endpoint, "REQUEST_METHOD": "POST",
+                    "CONTENT_LENGTH": str(len(data)), "wsgi.input": BytesIO(data),
+                    "HTTP_AUTHORIZATION": "Bearer " + "game-test",
+                }, lambda status, _: response.append(status)))
+                self.assertEqual(response, ["200 OK"])
+                return json.loads(content)
+
+        with closing(economy.open_db()) as db, db:
+            token = economy.digest("game-test")
+            db.execute("INSERT INTO sessions VALUES(?,'123',3000)", (token,))
+            db.execute("INSERT INTO session_presence VALUES(?,1180)", (token,))
+        match = submit("uno", 1182, {"start": True})["unoMatch"]
+        submit("presence", 1200, {})
+        self.assertIn(b"UNO", self.request("/usuarios/123")[2])
+        with patch.object(economy, "replay_uno", return_value=1):
+            submit("uno", 1201, {"match": match, "moves": []})
+        with closing(admin.connect()) as db:
+            self.assertEqual(db.execute("SELECT activity,uno_seconds FROM admin_presence WHERE xuid='123'").fetchone()[:],
+                             (None, 20))
+            self.assertEqual(db.execute("SELECT starts FROM admin_activity WHERE xuid='123' AND game='uno'").fetchone()[0], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
