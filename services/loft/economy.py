@@ -111,7 +111,9 @@ CREATE TABLE IF NOT EXISTS admin_presence (
     activity TEXT, activity_since INTEGER, match_id TEXT,
     chilling_seconds INTEGER NOT NULL DEFAULT 0,
     uno_seconds INTEGER NOT NULL DEFAULT 0, poker_seconds INTEGER NOT NULL DEFAULT 0,
-    kart_seconds INTEGER NOT NULL DEFAULT 0, tcg_seconds INTEGER NOT NULL DEFAULT 0
+    kart_seconds INTEGER NOT NULL DEFAULT 0, tcg_seconds INTEGER NOT NULL DEFAULT 0,
+    platform TEXT, subscription TEXT, stream_game TEXT,
+    streaming_seconds INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS admin_activity (
     xuid TEXT NOT NULL REFERENCES accounts, game TEXT NOT NULL, starts INTEGER NOT NULL,
@@ -262,6 +264,10 @@ def init_db(db):
         ("poker_matches", "started", "INTEGER NOT NULL DEFAULT 0"),
         ("kart_matches", "started", "INTEGER NOT NULL DEFAULT 0"),
         ("tcg_matches", "started", "INTEGER NOT NULL DEFAULT 0"),
+        ("admin_presence", "platform", "TEXT"),
+        ("admin_presence", "subscription", "TEXT"),
+        ("admin_presence", "stream_game", "TEXT"),
+        ("admin_presence", "streaming_seconds", "INTEGER NOT NULL DEFAULT 0"),
     )
     with db:
         for table, column, spec in migrations:
@@ -342,30 +348,126 @@ def passive_gold_today(db, xuid, now):
     ).fetchone()[0]
 
 
-def heartbeat(db, xuid, session_digest, now):
+PLATFORMS = {
+    "ps5": "PS5",
+    "playstation 5": "PS5",
+    "playstation5": "PS5",
+    "ps4": "PS4",
+    "playstation 4": "PS4",
+    "playstation4": "PS4",
+    "steam deck": "Steam Deck",
+    "steamdeck": "Steam Deck",
+    "steam_deck": "Steam Deck",
+    "linux": "Linux",
+    "windows": "Windows",
+    "win32": "Windows",
+    "android": "Android",
+}
+SUBSCRIPTIONS = {
+    "free": "free",
+    "f2p": "free",
+    "essential": "essential",
+    "core": "essential",
+    "standard": "standard",
+    "premium": "premium",
+    "ultimate": "ultimate",
+    "pc": "pc",
+    "gamepass": "gamepass",
+    "game_pass": "gamepass",
+    "console": "console",
+    "remote_play": "remote_play",
+}
+
+
+def clean_platform(value):
+    if not isinstance(value, str):
+        return None
+    return PLATFORMS.get(" ".join(value.split()).casefold())
+
+
+def clean_subscription(value):
+    if not isinstance(value, str):
+        return None
+    key = re.sub(r"[\s-]+", "_", value.strip().casefold()).strip("_")
+    return SUBSCRIPTIONS.get(key)
+
+
+def clean_stream_game(value):
+    if not isinstance(value, str):
+        return None
+    text = " ".join("".join(ch if ord(ch) >= 32 and ord(ch) != 127 else " " for ch in value).split())
+    return text[:80].rstrip() or None
+
+
+def parse_presence_meta(payload):
+    data = payload if isinstance(payload, dict) else {}
+    raw_activity = data.get("activity")
+    is_streaming = isinstance(raw_activity, str) and raw_activity.strip().casefold() == "streaming"
+    return (
+        clean_platform(data.get("platform")),
+        clean_subscription(data.get("subscription")),
+        is_streaming,
+        clean_stream_game(data.get("streamGame")) if is_streaming else None,
+    )
+
+
+def heartbeat(db, xuid, session_digest, now, payload=None):
+    platform, subscription, is_streaming, stream_game = parse_presence_meta(payload)
     previous = db.execute("SELECT last_seen FROM session_presence WHERE digest=?",
                           (session_digest,)).fetchone()
-    if previous and now <= previous[0]:
+    if previous and now < previous[0]:
         return
-    db.execute("""INSERT INTO session_presence VALUES(?,?) ON CONFLICT(digest)
-                  DO UPDATE SET last_seen=excluded.last_seen""", (session_digest, now))
-    last, remainder = db.execute("SELECT last_seen,remainder FROM accounts WHERE xuid=?", (xuid,)).fetchone()
-    prev_tick = max(last, previous[0]) if previous else last
-    # Count only confirmed intervals, once per account even with several clients.
-    elapsed = max(0, now - prev_tick) if previous and now - previous[0] <= 60 else 0
-    db.execute("""INSERT INTO admin_presence(xuid,last_seen,seconds,chilling_seconds) VALUES(?,?,?,?)
-                  ON CONFLICT(xuid) DO UPDATE SET last_seen=MAX(last_seen,excluded.last_seen),
-                  seconds=seconds+excluded.seconds,
-                  chilling_seconds=chilling_seconds+CASE WHEN activity IS NULL OR activity_since<excluded.last_seen-600
-                    THEN excluded.seconds ELSE 0 END,
-                  uno_seconds=uno_seconds+CASE WHEN activity='uno' AND activity_since>=excluded.last_seen-600
-                    THEN excluded.seconds ELSE 0 END,
-                  poker_seconds=poker_seconds+CASE WHEN activity='poker' AND activity_since>=excluded.last_seen-600
-                    THEN excluded.seconds ELSE 0 END,
-                  kart_seconds=kart_seconds+CASE WHEN activity='kart' AND activity_since>=excluded.last_seen-600
-                    THEN excluded.seconds ELSE 0 END,
-                  tcg_seconds=tcg_seconds+CASE WHEN activity='tcg' AND activity_since>=excluded.last_seen-600
-                    THEN excluded.seconds ELSE 0 END""", (xuid, now, elapsed, elapsed))
+    same_second = bool(previous and now == previous[0])
+    if not same_second:
+        db.execute("""INSERT INTO session_presence VALUES(?,?) ON CONFLICT(digest)
+                      DO UPDATE SET last_seen=excluded.last_seen""", (session_digest, now))
+        last, remainder = db.execute("SELECT last_seen,remainder FROM accounts WHERE xuid=?", (xuid,)).fetchone()
+        prev_tick = max(last, previous[0]) if previous else last
+        # Count only confirmed intervals, once per account even with several clients.
+        elapsed = max(0, now - prev_tick) if previous and now - previous[0] <= 60 else 0
+    else:
+        elapsed = 0
+    if is_streaming:
+        db.execute("""INSERT INTO admin_presence(
+                          xuid,last_seen,seconds,activity,activity_since,match_id,
+                          chilling_seconds,streaming_seconds,platform,subscription,stream_game)
+                      VALUES(?,?,?,'streaming',?,NULL,0,?,?,?,?)
+                      ON CONFLICT(xuid) DO UPDATE SET
+                          last_seen=MAX(last_seen,excluded.last_seen),
+                          seconds=seconds+excluded.seconds,
+                          streaming_seconds=streaming_seconds+excluded.streaming_seconds,
+                          activity='streaming',
+                          activity_since=excluded.activity_since,
+                          match_id=NULL,
+                          platform=COALESCE(excluded.platform,admin_presence.platform),
+                          subscription=COALESCE(excluded.subscription,admin_presence.subscription),
+                          stream_game=COALESCE(excluded.stream_game,
+                              CASE WHEN admin_presence.activity='streaming' THEN admin_presence.stream_game ELSE NULL END)""",
+                   (xuid, now, elapsed, now, elapsed, platform, subscription, stream_game))
+    else:
+        db.execute("""INSERT INTO admin_presence(
+                          xuid,last_seen,seconds,chilling_seconds,platform,subscription,stream_game)
+                      VALUES(?,?,?,?,?,?,NULL)
+                      ON CONFLICT(xuid) DO UPDATE SET
+                          last_seen=MAX(last_seen,excluded.last_seen),
+                          seconds=seconds+excluded.seconds,
+                          chilling_seconds=chilling_seconds+CASE
+                              WHEN activity IS NULL OR activity='streaming' OR activity_since<excluded.last_seen-600
+                              THEN excluded.seconds ELSE 0 END,
+                          uno_seconds=uno_seconds+CASE WHEN activity='uno' AND activity_since>=excluded.last_seen-600
+                              THEN excluded.seconds ELSE 0 END,
+                          poker_seconds=poker_seconds+CASE WHEN activity='poker' AND activity_since>=excluded.last_seen-600
+                              THEN excluded.seconds ELSE 0 END,
+                          kart_seconds=kart_seconds+CASE WHEN activity='kart' AND activity_since>=excluded.last_seen-600
+                              THEN excluded.seconds ELSE 0 END,
+                          tcg_seconds=tcg_seconds+CASE WHEN activity='tcg' AND activity_since>=excluded.last_seen-600
+                              THEN excluded.seconds ELSE 0 END,
+                          activity=CASE WHEN activity='streaming' THEN NULL ELSE activity END,
+                          activity_since=CASE WHEN activity='streaming' THEN NULL ELSE activity_since END,
+                          platform=COALESCE(excluded.platform,admin_presence.platform),
+                          subscription=COALESCE(excluded.subscription,admin_presence.subscription),
+                          stream_game=NULL""",
+                   (xuid, now, elapsed, elapsed, platform, subscription))
     # Credit only this session's confirmed interval, excluding time already credited by another client.
     if elapsed <= 0:
         return
@@ -1866,9 +1968,26 @@ def application(env, respond):
                     result["credited"] = credit_kofi_test_event(db, payload, now, verified_webhook=True)["credited"]
                 elif path == "/v1/session":
                     provision(db, xuid, now)
-                    db.execute("""INSERT INTO admin_presence(xuid,gamertag,last_seen) VALUES(?,?,?)
-                                  ON CONFLICT(xuid) DO UPDATE SET gamertag=COALESCE(excluded.gamertag,gamertag),
-                                  last_seen=MAX(last_seen,excluded.last_seen)""", (xuid, gamertag, now))
+                    sess_plat, sess_sub, sess_stream, sess_game = parse_presence_meta(payload)
+                    db.execute("""INSERT INTO admin_presence(
+                                      xuid,gamertag,last_seen,activity,activity_since,match_id,
+                                      platform,subscription,stream_game)
+                                  VALUES(?,?,?, ?,?,NULL, ?,?,?)
+                                  ON CONFLICT(xuid) DO UPDATE SET
+                                      gamertag=COALESCE(excluded.gamertag,admin_presence.gamertag),
+                                      last_seen=MAX(admin_presence.last_seen,excluded.last_seen),
+                                      activity=CASE WHEN excluded.activity='streaming' THEN 'streaming' ELSE admin_presence.activity END,
+                                      activity_since=CASE WHEN excluded.activity='streaming' THEN excluded.activity_since ELSE admin_presence.activity_since END,
+                                      match_id=CASE WHEN excluded.activity='streaming' THEN NULL ELSE admin_presence.match_id END,
+                                      platform=COALESCE(excluded.platform,admin_presence.platform),
+                                      subscription=COALESCE(excluded.subscription,admin_presence.subscription),
+                                      stream_game=CASE WHEN excluded.activity='streaming'
+                                          THEN COALESCE(excluded.stream_game,admin_presence.stream_game)
+                                          WHEN admin_presence.activity='streaming' THEN admin_presence.stream_game
+                                          ELSE NULL END""",
+                               (xuid, gamertag, now,
+                                "streaming" if sess_stream else None, now if sess_stream else None,
+                                sess_plat, sess_sub, sess_game))
                     token = secrets.token_urlsafe(32)
                     token_digest = digest(token)
                     if _should_run_gc(db, "sessions", now):
@@ -1897,7 +2016,7 @@ def application(env, respond):
                     initial_state(db, xuid)
                     passive_today = None
                     if path == "/v1/presence":
-                        passive_today = heartbeat(db, xuid, token_digest, now)
+                        passive_today = heartbeat(db, xuid, token_digest, now, payload)
                     if path == "/v1/uno":
                         uno_match(db, xuid, now, payload, result)
                     if is_native_settle:
@@ -1914,10 +2033,10 @@ def application(env, respond):
                         game = native_game or "uno"
                         match = result.get(game + "Match")
                         if match:
-                            db.execute("""INSERT INTO admin_presence(xuid,activity,activity_since,match_id)
-                                          VALUES(?,?,?,?) ON CONFLICT(xuid) DO UPDATE SET
+                            db.execute("""INSERT INTO admin_presence(xuid,activity,activity_since,match_id,stream_game)
+                                          VALUES(?,?,?,?,NULL) ON CONFLICT(xuid) DO UPDATE SET
                                           activity=excluded.activity, activity_since=excluded.activity_since,
-                                          match_id=excluded.match_id""", (xuid, game, now, match))
+                                          match_id=excluded.match_id, stream_game=NULL""", (xuid, game, now, match))
                             db.execute("""INSERT INTO admin_activity VALUES(?,?,1)
                                           ON CONFLICT(xuid,game) DO UPDATE SET starts=starts+1""", (xuid, game))
                         elif "match" in payload:

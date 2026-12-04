@@ -3,6 +3,7 @@
 
 #include "test_harness.h"
 
+#include "app/loft_presence.h"
 #include "loft/minigames/tcg/tcg_text.h"
 #include "loft/loft_text.h"
 #include "loft/loft_avatar.h"
@@ -6805,6 +6806,50 @@ void testPassiveGoldOneToFiveAndDailyHundredCap() {
     std::remove(path.c_str());
 }
 
+void testLoftPresenceTelemetryHelpers() {
+    CHECK(app::detectLoftPlatform("PlayStation 5", false) == "PS5");
+    CHECK(app::detectLoftPlatform("PlayStation 4", false) == "PS4");
+    CHECK(app::detectLoftPlatform("Linux", false) == "Linux");
+    CHECK(app::detectLoftPlatform("Linux", true) == "Steam Deck");
+    CHECK(app::detectLoftPlatform("Windows", false) == "Windows");
+    CHECK(app::detectLoftPlatform("Android", false) == "Android");
+
+    CHECK(app::normalizeLoftSubscription("Ultimate") == "ultimate");
+    CHECK(app::normalizeLoftSubscription("Premium") == "premium");
+    CHECK(app::normalizeLoftSubscription("Standard") == "standard");
+    CHECK(app::normalizeLoftSubscription("Essential") == "essential");
+    CHECK(app::normalizeLoftSubscription("PC") == "pc");
+    CHECK(app::normalizeLoftSubscription("GamePass") == "gamepass");
+    CHECK(app::normalizeLoftSubscription("") == "free");
+
+    CHECK(app::formatLoftStreamGame("  Fortnite \n Zero Build  ", "FORTNITE", false) == "Fortnite Zero Build");
+    CHECK(app::formatLoftStreamGame("", "HALOINFINITE", false) == "HALOINFINITE");
+    CHECK(app::formatLoftStreamGame("Xbox", "SRV1", true) == "Remote Play");
+    CHECK(app::formatLoftStreamGame("Series X", "SRV1", true) == "Remote Play · Series X");
+
+    // UTF-8 multi-byte safe truncation around 80 bytes without splitting codepoints.
+    std::string utf8Title;
+    for (int i = 0; i < 25; ++i) utf8Title += "Épico ";
+    const std::string truncated = app::formatLoftStreamGame(utf8Title, "", false);
+    CHECK(!truncated.empty());
+    CHECK(truncated.size() <= 80);
+    CHECK((static_cast<unsigned char>(truncated.back()) & 0xC0) != 0xC0);
+
+    app::LoftPresenceMeta idle{"PS5", "ultimate", false, ""};
+    const json::Value idleJson = app::buildLoftPresencePayload(idle);
+    CHECK(idleJson["platform"].str() == "PS5");
+    CHECK(idleJson["subscription"].str() == "ultimate");
+    CHECK(!idleJson.has("activity"));
+    CHECK(!idleJson.has("streamGame"));
+
+    app::LoftPresenceMeta live{"Steam Deck", "free", true, "Fortnite"};
+    const json::Value liveJson = app::buildLoftPresencePayload(live);
+    CHECK(liveJson["platform"].str() == "Steam Deck");
+    CHECK(liveJson["subscription"].str() == "free");
+    CHECK(liveJson["activity"].str() == "streaming");
+    CHECK(liveJson["streamGame"].str() == "Fortnite");
+}
+
 } // namespace
 
 void runLoftTests() {
@@ -6854,4 +6899,5 @@ void runLoftTests() {
     testLoftProportionsCollidersCurtainsRugsAndNeon();
     testDynamicInputPromptsAndKartAlignment();
     testPassiveGoldOneToFiveAndDailyHundredCap();
+    testLoftPresenceTelemetryHelpers();
 }

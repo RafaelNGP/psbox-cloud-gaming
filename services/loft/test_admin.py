@@ -268,6 +268,74 @@ class AdminTest(unittest.TestCase):
         self.assertEqual(self.request("/estilo.css")[0], 200)
         self.assertGreaterEqual(admin._read_cached_bytes.cache_info().hits, 1)
 
+    def test_dashboard_platforms_subscriptions_streaming_filters_and_i18n(self):
+        with closing(economy.open_db()) as db, db:
+            economy.provision(db, "789", 1000)
+            db.execute("INSERT INTO sessions VALUES('sess-ps5','123',3000)")
+            db.execute("INSERT INTO sessions VALUES('sess-deck','789',3000)")
+            db.execute("INSERT INTO session_presence VALUES('sess-deck',1140)")
+            economy.heartbeat(db, "123", "session", 1195, {
+                "platform": "PS5",
+                "subscription": "ultimate",
+                "activity": "streaming",
+                "streamGame": "Fortnite <Zero Build>",
+            })
+            economy.heartbeat(db, "789", "sess-deck", 1190, {
+                "platform": "Steam Deck",
+                "subscription": "free",
+            })
+
+        status, _, overview = self.request("/")
+        self.assertEqual(status, 200)
+        self.assertIn(b"plat-ps5\">PS5</span>", overview)
+        self.assertIn(b"plat-deck\">Steam Deck</span>", overview)
+        self.assertIn(b"sub-ultimate\">Ultimate</span>", overview)
+        self.assertIn(b"sub-free\">Free</span>", overview)
+        self.assertIn(b"Transmitindo: Fortnite &lt;Zero Build&gt;", overview)
+        self.assertIn(b"Transmitindo agora", overview)
+        self.assertIn(b"1 ao vivo", overview)
+        self.assertIn(b"1 online", overview)
+
+        # Platform, subscription, and live-streaming filters narrow down results accurately.
+        ps5_only = self.request("/", query="plataforma=PS5")[2]
+        self.assertIn(b"/usuarios/123", ps5_only)
+        self.assertNotIn(b"/usuarios/789", ps5_only)
+        self.assertNotIn(b"/usuarios/456", ps5_only)
+
+        free_only = self.request("/", query="assinatura=free")[2]
+        self.assertIn(b"/usuarios/789", free_only)
+        self.assertNotIn(b"/usuarios/123", free_only)
+
+        streaming_only = self.request("/", query="status=streaming")[2]
+        self.assertIn(b"/usuarios/123", streaming_only)
+        self.assertNotIn(b"/usuarios/789", streaming_only)
+
+        unreported_plat = self.request("/", query="plataforma=sem-plataforma")[2]
+        self.assertIn(b"/usuarios/456", unreported_plat)
+        self.assertNotIn(b"/usuarios/123", unreported_plat)
+
+        # Player detail page shows platform, subscription, live game, and streaming time.
+        detail = self.request("/usuarios/123")[2]
+        self.assertIn(b"plat-ps5\">PS5</span>", detail)
+        self.assertIn(b"sub-ultimate\">Ultimate</span>", detail)
+        self.assertIn(b"Transmitindo: Fortnite &lt;Zero Build&gt;", detail)
+        self.assertIn(b"Tempo em transmiss\xc3\xa3o", detail)
+
+        # Verify translations across all 6 supported dashboard languages.
+        expected_i18n = {
+            "pt-BR": (b"Plataformas", b"Assinatura", b"Transmitindo: Fortnite"),
+            "en": (b"Platforms", b"Subscription", b"Streaming: Fortnite"),
+            "es": (b"Plataformas", b"Suscripci\xc3\xb3n", b"Transmitiendo: Fortnite"),
+            "fr": (b"Plateformes", b"Abonnement", b"En streaming: Fortnite"),
+            "de": (b"Plattformen", b"Abonnement", b"Streamt: Fortnite"),
+            "it": (b"Piattaforme", b"Abbonamento", b"In streaming: Fortnite"),
+        }
+        for lang_code, needles in expected_i18n.items():
+            _, headers, localized = self.request("/", language=lang_code)
+            self.assertEqual(headers["Content-Language"], lang_code)
+            for needle in needles:
+                self.assertIn(needle, localized)
+
 
 if __name__ == "__main__":
     unittest.main()

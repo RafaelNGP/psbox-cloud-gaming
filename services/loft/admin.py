@@ -23,6 +23,27 @@ from admin_i18n import language, select_language, tr
 
 ROOT = Path(__file__).parent
 GAMES = {"uno": "UNO", "poker": "Poker", "kart": "Kart", "tcg": "TCG"}
+PLATFORM_ORDER = ("PS5", "PS4", "Steam Deck", "Linux", "Windows", "Android")
+PLATFORM_STYLES = {
+    "PS5": "plat-ps5",
+    "PS4": "plat-ps4",
+    "Steam Deck": "plat-deck",
+    "Linux": "plat-linux",
+    "Windows": "plat-windows",
+    "Android": "plat-android",
+}
+SUBSCRIPTION_ORDER = ("ultimate", "premium", "standard", "essential", "pc", "gamepass", "free")
+SUBSCRIPTION_LABELS = {
+    "free": ("Free", "sub-free"),
+    "essential": ("Essential", "sub-essential"),
+    "standard": ("Standard", "sub-standard"),
+    "premium": ("Premium", "sub-premium"),
+    "ultimate": ("Ultimate", "sub-ultimate"),
+    "pc": ("PC", "sub-pc"),
+    "gamepass": ("Game Pass", "sub-gamepass"),
+    "console": ("Console", "sub-console"),
+    "remote_play": ("Remote Play", "sub-console"),
+}
 PAGE_SIZE = 50
 CARDS = {}
 for card, _, _, fullart in CATALOG["booster"]["cards"]:
@@ -86,11 +107,42 @@ def duration(seconds):
     return f"{hours} h {remainder // 60:02d} min"
 
 
+def _has_presence_telemetry(db):
+    return any(row[1] == "platform" for row in db.execute("PRAGMA table_info(admin_presence)"))
+
+
+def platform_badge(value):
+    if not value:
+        return '<span class="muted">—</span>'
+    cls = PLATFORM_STYLES.get(value, "plat-other")
+    return f'<span class="badge {cls}">{escape(value)}</span>'
+
+
+def subscription_badge(value):
+    if not value:
+        return '<span class="muted">—</span>'
+    label, cls = SUBSCRIPTION_LABELS.get(value, (value, "sub-free"))
+    return f'<span class="badge {cls}">{escape(label)}</span>'
+
+
+def is_active_streaming(row, now):
+    return (
+        bool(row["last_seen"])
+        and now - row["last_seen"] <= 60
+        and row["activity"] == "streaming"
+        and (row["activity_since"] or 0) >= now - 600
+    )
+
+
 def status(row, now):
     if not row["last_seen"] or now - row["last_seen"] > 60:
         return '<span class="state">Offline</span>', "—"
+    if is_active_streaming(row, now):
+        stream_game = row["stream_game"] if "stream_game" in row.keys() else None
+        label = f'{tr("Transmitindo")}: {escape(stream_game)}' if stream_game else escape(tr("Transmitindo"))
+        return '<span class="state online">Online</span>', f'<span class="badge live">● {label}</span>'
     game = row["activity"]
-    if game in GAMES and row["activity_since"] >= now - 600:
+    if game in GAMES and (row["activity_since"] or 0) >= now - 600:
         return '<span class="state online">Online</span>', GAMES[game] + " · " + tr("estimado")
     return '<span class="state online">Online</span>', tr("Chilling") + " · " + tr("estimado")
 
@@ -116,41 +168,107 @@ def page(title, content, *, refresh_seconds=None):
 def account_list(db, query, now):
     search = query.get("q", [""])[0][:64].strip()
     view = query.get("status", ["todos"])[0]
+    plat_filter = query.get("plataforma", ["todos"])[0]
+    sub_filter = query.get("assinatura", ["todas"])[0]
+    if view not in ("todos", "online", "streaming", "offline"):
+        view = "todos"
+    if plat_filter not in ("todos", "sem-plataforma", *PLATFORM_ORDER):
+        plat_filter = "todos"
+    if sub_filter not in ("todas", "sem-assinatura", *SUBSCRIPTION_LABELS):
+        sub_filter = "todas"
     cursor = query.get("depois", [""])[0]
     if cursor and not re.fullmatch(r"[1-9][0-9]{0,19}", cursor):
         raise ValueError
+    has_telemetry = _has_presence_telemetry(db)
     counts = db.execute("""SELECT (SELECT COUNT(*) FROM accounts),
-                         (SELECT COUNT(*) FROM admin_presence WHERE last_seen>=?)""", (now - 60,)).fetchone()
+                         (SELECT COUNT(*) FROM admin_presence WHERE last_seen>=?),
+                         (SELECT COUNT(*) FROM admin_presence WHERE last_seen>=? AND activity='streaming' AND activity_since>=?)""",
+                        (now - 60, now - 60, now - 600)).fetchone()
     games = dict(db.execute("SELECT game,SUM(starts) FROM admin_activity GROUP BY game"))
-    activity_time = db.execute("""SELECT SUM(chilling_seconds),SUM(uno_seconds),SUM(poker_seconds),
+    if has_telemetry:
+        activity_time = db.execute("""SELECT SUM(chilling_seconds),SUM(streaming_seconds),SUM(uno_seconds),
+                                     SUM(poker_seconds),SUM(kart_seconds),SUM(tcg_seconds) FROM admin_presence""").fetchone()
+        plat_rows = db.execute("""SELECT platform, COUNT(*),
+                                         SUM(CASE WHEN last_seen>=? THEN 1 ELSE 0 END)
+                                  FROM admin_presence WHERE platform IS NOT NULL AND platform!=''
+                                  GROUP BY platform""", (now - 60,)).fetchall()
+    else:
+        raw_time = db.execute("""SELECT SUM(chilling_seconds),SUM(uno_seconds),SUM(poker_seconds),
                                  SUM(kart_seconds),SUM(tcg_seconds) FROM admin_presence""").fetchone()
-    activities = {"chilling": tr("Chilling"), **GAMES}
+        activity_time = (raw_time[0], 0, *raw_time[1:])
+        plat_rows = []
+    plat_totals = {row[0]: (row[1], row[2] or 0) for row in plat_rows}
+    plat_cards = "".join(
+        f'<div><strong>{plat_totals.get(p, (0, 0))[0]:,}</strong>'
+        f'<span><a href="/?{escape(urlencode({"plataforma": p}))}">{platform_badge(p)}</a>'
+        + (f' · <em class="online">{escape(tr("%1 online").replace("%1", str(plat_totals[p][1])))}</em>'
+           if plat_totals.get(p, (0, 0))[1] else "")
+        + "</span></div>"
+        for p in PLATFORM_ORDER
+    )
+    activities = {"chilling": tr("Chilling"), "streaming": tr("Transmissão"), **GAMES}
     def match_count(game):
         count = games.get(game, 0)
         return tr("%1 partida" if count == 1 else "%1 partidas").replace("%1", f"{count:,}")
 
-    activity = "".join(f"<div><strong>{duration(total)}</strong><span>{name}"
-                       + (f" · {match_count(key)}" if key in GAMES else "") + "</span></div>"
+    def activity_suffix(key):
+        if key in GAMES:
+            return f" · {match_count(key)}"
+        if key == "streaming" and counts[2]:
+            return f' · <em class="live-inline">{escape(tr("%1 ao vivo").replace("%1", f"{counts[2]:,}"))}</em>'
+        return ""
+
+    activity = "".join(f"<div><strong>{duration(total)}</strong><span>{name}{activity_suffix(key)}</span></div>"
                        for (key, name), total in zip(activities.items(), activity_time))
-    rows = db.execute("""SELECT a.xuid,p.gamertag,p.last_seen,p.seconds,p.activity,p.activity_since,
+    telemetry_cols = ("p.platform,p.subscription,p.stream_game,p.streaming_seconds"
+                      if has_telemetry else "NULL AS platform,NULL AS subscription,NULL AS stream_game,0 AS streaming_seconds")
+    plat_expr = "COALESCE(p.platform,'')" if has_telemetry else "''"
+    sub_expr = "COALESCE(p.subscription,'')" if has_telemetry else "''"
+    rows = db.execute(f"""SELECT a.xuid,p.gamertag,p.last_seen,p.seconds,p.activity,p.activity_since,
+                          {telemetry_cols},
                           (SELECT COALESCE(SUM(delta),0) FROM ledger WHERE xuid=a.xuid) AS gold
                           FROM accounts a LEFT JOIN admin_presence p USING (xuid)
                           WHERE a.xuid>? AND (?='' OR instr(lower(COALESCE(p.gamertag,'')), lower(?))>0
                                               OR instr(a.xuid,?)>0)
-                          AND (? NOT IN ('online','offline') OR
-                               (?='online')=(COALESCE(p.last_seen,0)>=?))
+                          AND (?='todos'
+                               OR (?='online' AND COALESCE(p.last_seen,0)>=?)
+                               OR (?='streaming' AND COALESCE(p.last_seen,0)>=? AND p.activity='streaming' AND COALESCE(p.activity_since,0)>=?)
+                               OR (?='offline' AND COALESCE(p.last_seen,0)<?))
+                          AND (?='todos'
+                               OR (?='sem-plataforma' AND {plat_expr}='')
+                               OR {plat_expr}=?)
+                          AND (?='todas'
+                               OR (?='sem-assinatura' AND {sub_expr}='')
+                               OR {sub_expr}=?)
                           ORDER BY a.xuid LIMIT ?""",
-                      (cursor, search, search, search, view, view, now - 60, PAGE_SIZE + 1)).fetchall()
+                      (cursor, search, search, search,
+                       view, view, now - 60, view, now - 60, now - 600, view, now - 60,
+                       plat_filter, plat_filter, plat_filter,
+                       sub_filter, sub_filter, sub_filter,
+                       PAGE_SIZE + 1)).fetchall()
     users = []
     for row in rows[:PAGE_SIZE]:
         xuid = row["xuid"]
         presence, game = status(row, now)
         gamertag = escape(row["gamertag"] or tr("Gamertag pendente"))
         users.append((f'<a href="/usuarios/{xuid}">{gamertag}</a><small>{xuid}</small>',
+                      platform_badge(row["platform"]),
+                      subscription_badge(row["subscription"]),
                       presence, game, duration(row["seconds"]), f'{row["gold"]:+,}' if row["gold"] < 0 else f'{row["gold"]:,}',
                       timestamp(row["last_seen"])))
     options = "".join(f'<option value="{value}" {"selected" if value == view else ""}>{tr(name)}</option>'
-                      for value, name in (("todos", "Todos"), ("online", "Online"), ("offline", "Offline")))
+                      for value, name in (("todos", "Todos"), ("online", "Online"),
+                                          ("streaming", "Transmitindo"), ("offline", "Offline")))
+    plat_options = "".join(
+        f'<option value="{escape(value)}" {"selected" if value == plat_filter else ""}>{escape(label)}</option>'
+        for value, label in (("todos", tr("Todos")), *((p, p) for p in PLATFORM_ORDER), ("sem-plataforma", tr("Não informada")))
+    )
+    sub_options = "".join(
+        f'<option value="{escape(value)}" {"selected" if value == sub_filter else ""}>{escape(label)}</option>'
+        for value, label in (("todas", tr("Todas")),
+                             *((k, SUBSCRIPTION_LABELS[k][0]) for k in SUBSCRIPTION_ORDER),
+                             ("sem-assinatura", tr("Não informada")))
+    )
     credits = db.execute("""SELECT l.xuid,p.gamertag,l.ref,l.delta,l.created
                             FROM ledger l LEFT JOIN admin_presence p USING (xuid)
                             WHERE l.delta>=100 AND l.ref!='starter'
@@ -161,18 +279,27 @@ def account_list(db, query, now):
                      for row in credits]
     more = ""
     if len(rows) > PAGE_SIZE:
-        link = urlencode({"q": search, "status": view, "depois": rows[PAGE_SIZE-1]["xuid"]})
-        more = f'<p><a href="/?{escape(link)}">{tr("Próxima página →")}</a></p>'
+        params = {"q": search, "status": view, "depois": rows[PAGE_SIZE-1]["xuid"]}
+        if plat_filter != "todos":
+            params["plataforma"] = plat_filter
+        if sub_filter != "todas":
+            params["assinatura"] = sub_filter
+        more = f'<p><a href="/?{escape(urlencode(params))}">{tr("Próxima página →")}</a></p>'
+    streaming_cls = ' class="live-metric"' if counts[2] else ""
     return page("Usuários do Loft", f"""
 <div class="metrics"><div><strong>{counts[0]:,}</strong><span>{tr("Cadastrados")}</span></div>
 <div><strong>{counts[1]:,}</strong><span>Online</span></div>
+<div{streaming_cls}><strong>{counts[2]:,}</strong><span>{tr("Transmitindo agora")}</span></div>
 <div><strong>{counts[0]-counts[1]:,}</strong><span>Offline</span></div></div>
+<section><h2>{tr("Plataformas")}</h2><div class="metrics">{plat_cards}</div></section>
 <section><h2>{tr("Atividade observada")}</h2><div class="metrics">{activity}</div></section>
 <section><h2>{tr("Contas")}</h2>
 <form class="filters" method="get" action="/"><label>{tr("Gamertag ou XUID")} <input name="q" value="{escape(search)}" maxlength="64"></label>
+<label>{tr("Plataforma")} <select name="plataforma">{plat_options}</select></label>
+<label>{tr("Assinatura")} <select name="assinatura">{sub_options}</select></label>
 <label>{tr("Presença")} <select name="status">{options}</select></label><button>{tr("Buscar")}</button></form>
 <p class="muted">{tr("A presença do PSBox expira após 60 s. Chilling indica ausência de partida recente (até 10 min). Horários em UTC.")}</p>
-{table(("Conta", "Presença", "Atividade", "Tempo online observado", "Gold", "Último sinal UTC"), users)}
+{table(("Conta", "Plataforma", "Assinatura", "Presença", "Atividade", "Tempo online observado", "Gold", "Último sinal UTC"), users)}
 {more}</section>
 <section><h2>{tr("Créditos recentes de 100 Gold ou mais")}</h2>
 {table(("Data UTC", "Conta", "Origem", "Variação"), large_credits)}</section>""", refresh_seconds=60)
@@ -213,13 +340,20 @@ def account_detail(db, xuid, query, now, password):
     request_id = secrets.token_hex(16)
     csrf = grant_token(password, xuid, request_id)
     result = f'<p class="positive" role="status">{tr("Ajuste registrado.")}</p>' if query.get("ajuste") == ["ok"] else ""
+    row_keys = row.keys()
+    user_plat = row["platform"] if "platform" in row_keys else None
+    user_sub = row["subscription"] if "subscription" in row_keys else None
+    streaming_secs = row["streaming_seconds"] if "streaming_seconds" in row_keys else 0
     return page(name, f"""
 <p><a href="/">{tr("← Todas as contas")}</a></p>
 <section class="profile"><img src="/usuarios/{xuid}/avatar.png" alt="{tr('Avatar do Loft')}" width="128" height="128">
-<div><p>{presence} · {game}</p><p class="muted">XUID {xuid} · {tr("Último sinal")} {timestamp(row["last_seen"])} UTC</p>
+<div><p>{presence} · {game}</p>
+<p class="profile-meta">{tr("Plataforma")}: {platform_badge(user_plat)} · {tr("Assinatura")}: {subscription_badge(user_sub)}</p>
+<p class="muted">XUID {xuid} · {tr("Último sinal")} {timestamp(row["last_seen"])} UTC</p>
 <div class="metrics"><div><strong>{gold:,}</strong><span>Gold</span></div>
 <div><strong>{passive_today:,} / {PASSIVE_DAILY_GOLD_CAP:,}</strong><span>{tr("Gold passivo hoje (UTC)")}</span></div>
 <div><strong>{duration(row["seconds"])}</strong><span>{tr("Tempo online observado")}</span></div>
+<div><strong>{duration(streaming_secs)}</strong><span>{tr("Tempo em transmissão")}</span></div>
 <div><strong>{len(cards)}</strong><span>{tr("Cartas e variantes distintas")}</span></div></div></div></section>
 <section id="ajustes"><h2>{tr("Ajuste de suporte")}</h2>{result}
 <form method="post" action="/usuarios/{xuid}/ajuste" class="adjust">

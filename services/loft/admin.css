@@ -60,6 +60,38 @@ th { white-space: nowrap; color: var(--muted); }
 .state { color: var(--muted); white-space: nowrap; }
 .online, .positive { color: var(--accent); }
 .attention { color: #f4cd7d; }
+.badge {
+    display: inline-block;
+    padding: .18rem .52rem;
+    border-radius: 999px;
+    font-size: .82rem;
+    font-weight: 700;
+    line-height: 1.3;
+    white-space: nowrap;
+    border: 1px solid #42545b;
+    background: #1d2a30;
+    color: #eaf0f4;
+}
+.metrics a { text-decoration: none; }
+.plat-ps5 { background: #162e52; border-color: #4c8bf5; color: #c7ddff; }
+.plat-ps4 { background: #1a2448; border-color: #6b7df2; color: #d3daff; }
+.plat-deck { background: #261f3f; border-color: #9b7bf7; color: #e2d6ff; }
+.plat-linux { background: #332915; border-color: #e2b34c; color: #ffe5a3; }
+.plat-windows { background: #14323f; border-color: #4cc2ff; color: #c4ecff; }
+.plat-android { background: #163524; border-color: #4ddc88; color: #c2f7d6; }
+.sub-ultimate { background: #14382c; border-color: #4be3a6; color: #b6ffe0; }
+.sub-premium, .sub-standard { background: #17323c; border-color: #5cc7e8; color: #c8f0fc; }
+.sub-essential { background: #252f38; border-color: #8ca4b8; color: #dce8f2; }
+.sub-pc, .sub-gamepass, .sub-console { background: #1b3326; border-color: #6ccf8a; color: #d0f7dc; }
+.sub-free { background: #222a2e; border-color: #5a6970; color: #c6d2d8; }
+.badge.live {
+    background: #3a1920;
+    border-color: #ff6b81;
+    color: #ffd6dc;
+}
+.live-inline { color: #ff8fa0; font-style: normal; font-weight: 700; }
+.metrics div.live-metric { border: 1px solid #ff6b81; background: #2a1820; }
+.profile-meta { margin: .4rem 0; }
 code { color: var(--muted); overflow-wrap: anywhere; }
 @media (max-width: 480px) { .profile { grid-template-columns: 1fr; } }
 

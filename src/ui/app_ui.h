@@ -344,6 +344,7 @@ public:
     // "Essential"...; "GamePass" for a member whose plan isn't known); empty
     // for none (nothing shown).
     void setSubscription(const std::string& plan);
+    std::string subscription() const;
     // From the title list: a Game Pass member or not; only when the plan
     // itself isn't known ("GamePass" or nothing).
     void setMembership(bool member);

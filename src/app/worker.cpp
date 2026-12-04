@@ -300,13 +300,14 @@ void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
         g_ui->showSplash(ui::tr(ui::Str::LoadingGames));
     }
     g_ui->setProfile(am.profile().gamertag, am.profile().gamerpicUrl, am.profile().gamerscore, am.profile().xuid);
-    g_subscription = am.profile().subscription;
-    if (!g_subscription.empty()) g_ui->setSubscription(g_subscription);
+    const std::string signedInSub = am.profile().subscription;
+    g_ui->setSubscription(signedInSub);
     s_playtimeRemainingSeconds = am.profile().playtimeRemainingSeconds;
     g_ui->setPlaytime(am.profile().playtimeRemainingSeconds, am.profile().playtimeMaxSeconds,
                       am.profile().playtimeUnlimited);
     {
         std::lock_guard<std::mutex> lock(g_argMutex);
+        g_subscription = signedInSub;
         g_xblAuth = am.profile().xblAuthorization;
         g_xuid = am.profile().xuid;
     }
@@ -735,6 +736,7 @@ void worker() {
                 }
                 {
                     std::lock_guard<std::mutex> lock(g_argMutex);
+                    g_subscription.clear();
                     g_xblAuth.clear();
                     g_xuid.clear();
                 }

@@ -203,6 +203,11 @@ void AppUi::setSubscription(const std::string& plan) {
     dirty_ = true;
 }
 
+std::string AppUi::subscription() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return subscription_;
+}
+
 void AppUi::setFreeTierSession(int seconds) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (freeTierSessionSeconds_ == seconds) return;

@@ -1530,6 +1530,80 @@ class EconomyTest(unittest.TestCase):
         for prev, curr in zip(old_locks, (economy._INIT_LOCK, economy._GC_LOCK, economy.XBOX_SEMAPHORE, economy.REPLAY_SEMAPHORE)):
             self.assertIsNot(prev, curr)
 
+    def test_presence_platform_subscription_streaming_and_legacy_compat(self):
+        # Verify idempotent ALTER TABLE migration on a pre-v1.9.2 admin_presence schema.
+        with tempfile.TemporaryDirectory() as tmp:
+            legacy_db = os.path.join(tmp, "legacy.sqlite")
+            with closing(sqlite3.connect(legacy_db)) as raw_db, raw_db:
+                raw_db.executescript("""
+                    CREATE TABLE accounts (xuid TEXT PRIMARY KEY, last_seen INTEGER NOT NULL, remainder INTEGER NOT NULL DEFAULT 0);
+                    CREATE TABLE admin_presence (
+                        xuid TEXT PRIMARY KEY REFERENCES accounts, gamertag TEXT,
+                        last_seen INTEGER NOT NULL DEFAULT 0, seconds INTEGER NOT NULL DEFAULT 0,
+                        activity TEXT, activity_since INTEGER, match_id TEXT,
+                        chilling_seconds INTEGER NOT NULL DEFAULT 0,
+                        uno_seconds INTEGER NOT NULL DEFAULT 0, poker_seconds INTEGER NOT NULL DEFAULT 0,
+                        kart_seconds INTEGER NOT NULL DEFAULT 0, tcg_seconds INTEGER NOT NULL DEFAULT 0
+                    );
+                """)
+            with closing(economy.open_db(legacy_db)) as migrated:
+                cols = {row[1] for row in migrated.execute("PRAGMA table_info(admin_presence)")}
+                self.assertTrue({"platform", "subscription", "stream_game", "streaming_seconds"}.issubset(cols))
+                economy.init_db(migrated)  # Idempotent second run
+
+        # /v1/session records initial platform + subscription; /v1/presence accumulates streaming_seconds + passive Gold.
+        with patch.object(economy, "time", return_value=1000):
+            _, s1 = self.post("session", "test-A", platform="PlayStation 5", subscription="Ultimate")
+        auth = "Bearer " + s1["token"]
+
+        def row_123():
+            with closing(sqlite3.connect(self.db)) as db:
+                db.row_factory = sqlite3.Row
+                return dict(db.execute("SELECT * FROM admin_presence WHERE xuid='123'").fetchone())
+
+        self.assertEqual((row_123()["platform"], row_123()["subscription"], row_123()["stream_game"]),
+                         ("PS5", "ultimate", None))
+
+        # Stream Fortnite for 5 intervals of 60s (= 300s -> +1 passive Gold, 300 streaming_seconds, 0 chilling_seconds).
+        long_title = "  Fortnite\n\tCapítulo 6 — " + ("Épico " * 20)
+        for tick in (1060, 1120, 1180, 1240, 1300):
+            with patch.object(economy, "time", return_value=tick):
+                code, state = self.post("presence", auth, platform="PS5", subscription="Ultimate",
+                                        activity="streaming", streamGame=long_title)
+                self.assertEqual(code, 200)
+        self.assertEqual((state["gold"], state["passiveGoldToday"]), (201, 1))
+        r = row_123()
+        self.assertEqual((r["platform"], r["subscription"], r["activity"], r["streaming_seconds"], r["chilling_seconds"]),
+                         ("PS5", "ultimate", "streaming", 300, 0))
+        self.assertTrue(r["stream_game"].startswith("Fortnite Capítulo 6 — Épico"))
+        self.assertLessEqual(len(r["stream_game"]), 80)
+
+        # Legacy v1.9.1 heartbeat ({}) preserves last known platform & subscription, clears streaming & stream_game,
+        # and counts non-streaming time under chilling_seconds.
+        with patch.object(economy, "time", return_value=1340):
+            self.assertEqual(self.post("presence", auth)[0], 200)
+        r2 = row_123()
+        self.assertEqual((r2["platform"], r2["subscription"], r2["activity"], r2["stream_game"],
+                          r2["streaming_seconds"], r2["chilling_seconds"]),
+                         ("PS5", "ultimate", None, None, 300, 40))
+
+        # Same-second transition into Remote Play updates metadata immediately without double-counting time or Gold.
+        with patch.object(economy, "time", return_value=1340):
+            _, same_sec = self.post("presence", auth, platform="Steam Deck", subscription="free",
+                                    activity="streaming", streamGame="Remote Play")
+        self.assertEqual((same_sec["gold"], same_sec["passiveGoldToday"]), (201, 1))
+        r3 = row_123()
+        self.assertEqual((r3["platform"], r3["subscription"], r3["activity"], r3["stream_game"],
+                          r3["seconds"], r3["streaming_seconds"]),
+                         ("Steam Deck", "free", "streaming", "Remote Play", 340, 300))
+
+        # Unknown/invalid platform or subscription values are ignored safely without wiping valid stored values.
+        with patch.object(economy, "time", return_value=1360):
+            self.assertEqual(self.post("presence", auth, platform="ToasterOS", subscription="invalid_tier")[0], 200)
+        r4 = row_123()
+        self.assertEqual((r4["platform"], r4["subscription"], r4["activity"], r4["stream_game"]),
+                         ("Steam Deck", "free", None, None))
+
 
 if __name__ == "__main__":
     unittest.main()

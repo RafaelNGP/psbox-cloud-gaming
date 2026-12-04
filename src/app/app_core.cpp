@@ -1068,6 +1068,7 @@ bool coreStartup() {
         initialLib->setWishlist(g_settings.wishlist);
         if (initialLib->loadCache(true)) {
             setInitialLibrary(initialLib);
+            if (!initialLib->subscription().empty()) g_ui->setSubscription(initialLib->subscription());
             g_ui->setCatalogState(initialLib->rows(), initialLib->owned(), initialLib->purchasable(),
                                   initialLib->ownedKnown(), initialLib->gamePassMember(),
                                   initialLib->gamePassSearchPool(), initialLib->librarySearchPool());
@@ -1404,6 +1405,11 @@ bool Core::frame() {
                                    platform::dataDir() + "/xcloud.log", names);
         }
         postStreamFramePending = previousScreen == ui::Screen::Streaming && sc == ui::Screen::Home;
+#ifdef PSBOX_LOFT_ECONOMY_ORIGIN
+        if (sc == ui::Screen::Streaming || previousScreen == ui::Screen::Streaming) {
+            nudgeLoftPresencePoll();
+        }
+#endif
         if (postStreamFramePending) {
             crash::setStage("return to catalog");
             XC_LOGI("post-stream: main loop returned to catalog");

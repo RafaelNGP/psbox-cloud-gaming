@@ -30,6 +30,31 @@ std::string owner;
 std::string token;
 uint64_t nextPoll = 0;
 bool configured = false;
+bool hasLastMeta = false;
+LoftPresenceMeta lastSentMeta{};
+
+LoftPresenceMeta collectPresenceMeta() {
+    LoftPresenceMeta meta;
+    meta.platform = detectLoftPlatform(platform::platformName(), platform::isHandheld());
+
+    std::string rawSub;
+    ui::GameTile playTile;
+    {
+        std::lock_guard<std::mutex> lock(g_argMutex);
+        rawSub = g_subscription;
+        playTile = g_playTile;
+    }
+    if (rawSub.empty() && g_ui) {
+        rawSub = g_ui->subscription();
+    }
+    meta.subscription = normalizeLoftSubscription(rawSub);
+    meta.streaming = (g_ui && g_ui->screen() == ui::Screen::Streaming);
+    if (meta.streaming) {
+        const bool remotePlay = playTile.homeConsole || g_playingHome.load(std::memory_order_relaxed);
+        meta.streamGame = formatLoftStreamGame(playTile.name, playTile.titleId, remotePlay);
+    }
+    return meta;
+}
 
 void configureTransport(net::Request& request) {
     // With no optional PEM file on this device, the HTTPS client uses its
@@ -39,12 +64,14 @@ void configureTransport(net::Request& request) {
     request.connectAddress = PSBOX_LOFT_CONNECT_ADDRESS;
 }
 
-std::string refreshSessionToken(const std::string& expectedXuid, const std::string& xblAuth) {
+std::string refreshSessionToken(const std::string& expectedXuid, const std::string& xblAuth,
+                                const LoftPresenceMeta& meta) {
     if (expectedXuid.empty() || xblAuth.empty()) return {};
     net::Request request;
     request.method = "POST";
     request.url = std::string(PSBOX_LOFT_ECONOMY_ORIGIN) + "/v1/session";
-    request.headers = {{"Authorization", xblAuth}};
+    request.headers = {{"Authorization", xblAuth}, {"Content-Type", "application/json"}};
+    request.body = buildLoftPresencePayload(meta).dump();
     configureTransport(request);
     request.timeoutMs = 5000;
     auto reply = net::perform(request);
@@ -71,6 +98,7 @@ json::Value sendEdit(json::Value edit) {
     }
     if (xuid.empty() || xblAuth.empty()) return {};
 
+    const LoftPresenceMeta meta = collectPresenceMeta();
     std::string currentOwner, bearer;
     {
         std::lock_guard<std::mutex> lock(g_presenceMutex);
@@ -79,7 +107,7 @@ json::Value sendEdit(json::Value edit) {
     }
     if (currentOwner != xuid) return {};
     if (bearer.empty()) {
-        bearer = refreshSessionToken(currentOwner, xblAuth);
+        bearer = refreshSessionToken(currentOwner, xblAuth, meta);
         if (bearer.empty()) return {};
     }
 
@@ -120,7 +148,7 @@ json::Value sendEdit(json::Value edit) {
             if (g_xuid != currentOwner || g_xblAuth.empty()) return {};
             xblAuth = g_xblAuth;
         }
-        bearer = refreshSessionToken(currentOwner, xblAuth);
+        bearer = refreshSessionToken(currentOwner, xblAuth, meta);
         if (!bearer.empty()) {
             request.headers = {{"Authorization", "Bearer " + bearer}, {"Content-Type", "application/json"}};
             reply = net::perform(request);
@@ -140,11 +168,14 @@ json::Value sendEdit(json::Value edit) {
     return *state;
 }
 
-PresenceReply fetchPresence(const std::string& xuid, const std::string& bearer, const std::string& xbox) {
+PresenceReply fetchPresence(const std::string& xuid, const std::string& bearer, const std::string& xbox,
+                            const LoftPresenceMeta& meta) {
     net::Request request;
     request.method = "POST";
     request.url = std::string(PSBOX_LOFT_ECONOMY_ORIGIN) + (bearer.empty() ? "/v1/session" : "/v1/presence");
-    request.headers = {{"Authorization", bearer.empty() ? xbox : "Bearer " + bearer}};
+    request.headers = {{"Authorization", bearer.empty() ? xbox : "Bearer " + bearer},
+                       {"Content-Type", "application/json"}};
+    request.body = buildLoftPresencePayload(meta).dump();
     configureTransport(request);
     request.timeoutMs = 6000;
     auto response = net::perform(request);
@@ -185,6 +216,8 @@ void pollLoftPresence() {
         token.clear();
         configured = false;
         nextPoll = 0;
+        hasLastMeta = false;
+        lastSentMeta = {};
         return;
     }
     std::string activeXuid, xbox;
@@ -203,6 +236,8 @@ void pollLoftPresence() {
             owner = activeXuid;
             token.clear();
             nextPoll = 0;
+            hasLastMeta = false;
+            lastSentMeta = {};
         }
         if (g_ui && (!configured || changed)) {
             configured = true;
@@ -250,21 +285,28 @@ void pollLoftPresence() {
         }
     }
 
+    const LoftPresenceMeta currentMeta = collectPresenceMeta();
     const uint64_t now = platform::nowMs();
     std::string launchXuid, launchBearer;
     {
         std::lock_guard<std::mutex> lock(g_presenceMutex);
+        if (hasLastMeta && currentMeta != lastSentMeta) {
+            nextPoll = 0;
+        }
         if (now < nextPoll) return;
         nextPoll = now + 20000;
         if (owner.empty() || (token.empty() && xbox.empty())) return;
         launchXuid = owner;
         launchBearer = token;
+        hasLastMeta = true;
+        lastSentMeta = currentMeta;
     }
 
     discardPending = false;
     replyReady.store(false);
-    platform::startThread(pending, [xuid = std::move(launchXuid), bearer = std::move(launchBearer), xbox = std::move(xbox)] {
-        pendingReply = fetchPresence(xuid, bearer, xbox);
+    platform::startThread(pending, [xuid = std::move(launchXuid), bearer = std::move(launchBearer),
+                                    xbox = std::move(xbox), meta = currentMeta] {
+        pendingReply = fetchPresence(xuid, bearer, xbox, meta);
         replyReady.store(true, std::memory_order_release);
     });
 }
@@ -297,5 +339,7 @@ void stopLoftPresence() {
     configured = false;
     owner.clear();
     nextPoll = 0;
+    hasLastMeta = false;
+    lastSentMeta = {};
 }
 }
