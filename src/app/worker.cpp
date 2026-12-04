@@ -217,19 +217,24 @@ void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
     gssv.setPreviewFeatures(preview);
     if (!am.signIn(gssv, onCode, err, &g_cancel)) {
         XC_LOGE("sign-in failed: %s", err.c_str());
+        std::string loginMessage;
+        if (gssv.invalidCountry()) {
+            loginMessage = country.empty() ? ui::tr(ui::Str::RegionRefused)
+                                           : ui::trf(ui::Str::RegionRefusedAs, ui::loginCountryName(country));
+        } else if (gssv.loginStatus() == 429) {
+            loginMessage = ui::tr(ui::Str::LoginRateLimited);
+        }
         const auto currentScreen = g_ui->screen();
         if (currentScreen == ui::Screen::Home || currentScreen == ui::Screen::Loft) {
-            platform::notify(ui::tr(ui::Str::OfflineMode));
+            platform::notify(loginMessage.empty() ? ui::tr(ui::Str::OfflineMode) : loginMessage);
             g_ui->setLoading(false, 0, 0);
             if (!g_autoplay.title.empty()) XC_LOGI("AUTOPLAY END: sign-in failed");
             return;
         }
-        if (gssv.loginRefused()) {
-            // xCloud said no: maybe not offered in this country. Offers to
-            // sign in as another (or, already as one, says it's likely the
-            // subscription).
-            g_ui->showRegionRefused(country.empty() ? ui::tr(ui::Str::RegionRefused)
-                                                    : ui::trf(ui::Str::RegionRefusedAs, ui::loginCountryName(country)));
+        if (gssv.invalidCountry()) {
+            g_ui->showRegionRefused(loginMessage);
+        } else if (gssv.loginStatus() == 429) {
+            g_ui->showError(loginMessage);
         } else if (net::lastTlsProblem() == net::TlsProblem::Clock) {
             // The console's clock: a certificate isn't valid at its date (the
             // log line above has the details).

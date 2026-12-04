@@ -221,8 +221,9 @@ constexpr Column kEnglish = {
     "Off (this console's)",                           // LoginCountryOff
     "Sign in as another country",                     // TryOtherCountry
     "xCloud will be told the sign-in comes from the chosen country. Microsoft doesn't allow this: use it at your own risk. Games may then come from servers far away, with more delay. You can change it later in Settings.", // LoginCountryWarning
-    "xCloud refused the sign-in. Cloud gaming may not be offered in your country, or the account may not have a Game Pass plan with cloud gaming.", // RegionRefused
-    "xCloud refused the sign-in, even as %s. The account probably doesn't have a Game Pass plan with cloud gaming.", // RegionRefusedAs
+    "Xbox rejected the detected sign-in country (InvalidCountry). Use “Sign in as another country” and choose a country to try again.",
+    "Xbox received too many sign-in requests (HTTP 429). Wait before trying again.",
+    "Xbox rejected the selected sign-in country (%s) (InvalidCountry). Turn off country selection to use your connection’s region.",
     "Brazil",                                         // CountryBR
     "Japan",                                          // CountryJP
     "South Korea",                                    // CountryKR

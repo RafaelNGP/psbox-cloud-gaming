@@ -231,6 +231,7 @@ enum class Str {
     TryOtherCountry,    // button hint on the refused sign-in
     LoginCountryWarning,  // the country list's warning
     RegionRefused,      // the sign-in refused by xCloud
+    LoginRateLimited,
     RegionRefusedAs,    // "%s" = the country it was tried as
     CountryBR,
     CountryJP,

@@ -288,6 +288,8 @@ void queueAutomatic(std::string_view kind, std::string_view stage, std::string_v
     // Only known events leave the device. Raw lines may include account or network data.
     constexpr std::pair<std::string_view, const char*> checkpoints[] = {
         {"device_code' has already been used", "device-code-used"},
+        {"sign-in failed: xCloud login failed: HTTP 403 InvalidCountry", "login-invalid-country"},
+        {"sign-in failed: xCloud login failed: HTTP 429", "login-http-429"},
         {"invalid_grant", "invalid-grant"},
         {"device code poll: TLS read:", "device-code-timeout"},
         {"DNS lookup failed", "dns-failed"},

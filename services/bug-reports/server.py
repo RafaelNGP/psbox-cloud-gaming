@@ -20,7 +20,7 @@ STAGES = {
     "catalog present", "unknown",
 }
 FIELDS = ("id", "platform", "kind", "stage", "context", "release")
-EVENTS = {"device-code-used", "invalid-grant", "device-code-timeout", "dns-failed",
+EVENTS = {"login-invalid-country", "login-http-429", "device-code-used", "invalid-grant", "device-code-timeout", "dns-failed",
           "server-stop", "session-stopped", "catalog-entered", "catalog-presented", "watchdog-stall"}
 LOG_MESSAGES = {
     " [E] sign-in failed: HTTP 400 invalid_grant: AADSTS70000: The provided value for the input parameter 'device_code' has already been used.",

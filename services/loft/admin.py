@@ -694,6 +694,8 @@ def reports_page(now, query, password):
             "device-code-used": "Microsoft recusou o código de login já utilizado (AADSTS70000)",
             "invalid-grant": "Microsoft recusou a autorização (invalid_grant)",
             "device-code-timeout": "Tempo esgotado ao consultar o código de login",
+            "login-invalid-country": "Login recusado por região (InvalidCountry)",
+            "login-http-429": "Limite de tentativas de login (HTTP 429)",
             "dns-failed": "Falha de resolução DNS",
             "server-stop": "Xbox encerrou a transmissão (KickForStopCommand)",
             "session-stopped": "Sessão encerrada",
