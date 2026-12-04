@@ -704,7 +704,8 @@ Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
 
     size_t sent = 0;
     while (sent < out.size()) {
-        int rc = mbedtls_ssl_write(&conn->ssl, reinterpret_cast<const unsigned char*>(out.data() + sent), out.size() - sent);
+        int rc = mbedtls_ssl_write(&conn->ssl, reinterpret_cast<const unsigned char*>(out.data() + sent),
+                                   std::min<size_t>(out.size() - sent, 16384));
         if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
         if (rc < 0) {
             if (isReused) return staleReuse();  // the server never got the whole request

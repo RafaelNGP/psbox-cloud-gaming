@@ -42,7 +42,8 @@ std::string sanitize(const std::string& text, const std::vector<std::string>& pr
 std::string shorten(const std::string& text, size_t maxBytes);
 
 // Automatic reports use only allowlisted technical fields and a durable local queue.
-void queueAutomatic(std::string_view kind, std::string_view stage, std::string_view context = {});
+void queueAutomatic(std::string_view kind, std::string_view stage, std::string_view context = {},
+                    const std::string& logPath = {}, const std::vector<std::string>& privateWords = {});
 void sendAutomatic();
 void clearAutomatic();
 

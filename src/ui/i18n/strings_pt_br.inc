@@ -698,5 +698,5 @@ constexpr Column kPortugueseBR = {
     "Abrir launcher", // OpenCallOfDutyLauncher
     "Alguns jogos e modos podem exigir compra ou assinatura.", // CallOfDutyLauncherAccess
     "Relatórios automáticos de falha", // AutomaticReports
-    "Envia dados técnicos sobre erros detectados e travamentos, sem dados da conta ou logs completos.", // SettingDescAutomaticReports
+    "Envia automaticamente diagnósticos e o log da sessão com os dados sensíveis removidos.", // SettingDescAutomaticReports
 };

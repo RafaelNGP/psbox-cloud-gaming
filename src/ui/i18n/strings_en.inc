@@ -698,5 +698,5 @@ constexpr Column kEnglish = {
     "Open launcher", // OpenCallOfDutyLauncher
     "Individual games and modes may require a purchase or subscription.", // CallOfDutyLauncherAccess
     "Automatic problem reports", // AutomaticReports
-    "Send technical data about recognised errors and crashes. No account details or full logs are included.", // SettingDescAutomaticReports
+    "Automatically sends diagnostics and the session log with sensitive entries removed.", // SettingDescAutomaticReports
 };

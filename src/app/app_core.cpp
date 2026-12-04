@@ -1142,7 +1142,7 @@ bool coreStartup() {
         } else if (g_lastCrash.found) {
             std::string previous;
             platform::readFile(platform::dataDir() + "/xcloud.prev.log", previous);
-            report::queueAutomatic(g_lastCrash.kind, g_lastCrash.stage, report::logExcerpt(previous, false, 30));
+            report::queueAutomatic(g_lastCrash.kind, g_lastCrash.stage, report::logExcerpt(previous, false, 30), prevLogPath);
         }
     }
     if (!net::initTls(g_autoplay.badCa ? platform::assetDir() + "/missing.pem" : platform::caBundlePath())) {
@@ -1395,8 +1395,14 @@ bool Core::frame() {
                                              "streaming", "error", "settings", "updating", "loft"};
         size_t i = static_cast<size_t>(sc);
         if (sc != ui::Screen::Streaming && sc != ui::Screen::Launching && i < std::size(kNames)) crash::setStage(kNames[i]);
-        if (sc == ui::Screen::Error && g_autoplay.title.empty() && automaticReportsEnabled())
-            report::queueAutomatic("ui-error", kNames[static_cast<size_t>(previousScreen)], log::recentLogs());
+        if (sc == ui::Screen::Error && g_autoplay.title.empty() && automaticReportsEnabled()) {
+            auto names = g_ui->consoleNames();
+            names.push_back(g_ui->gamertag());
+            for (int padIndex = 0; padIndex < input::kMaxPads; ++padIndex)
+                names.push_back(input::padUserName(padIndex));
+            report::queueAutomatic("ui-error", kNames[static_cast<size_t>(previousScreen)], log::recentLogs(),
+                                   platform::dataDir() + "/xcloud.log", names);
+        }
         postStreamFramePending = previousScreen == ui::Screen::Streaming && sc == ui::Screen::Home;
         if (postStreamFramePending) {
             crash::setStage("return to catalog");

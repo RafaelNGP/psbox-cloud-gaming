@@ -698,5 +698,5 @@ constexpr Column kSpanish = {
     "Abrir iniciador", // OpenCallOfDutyLauncher
     "Algunos juegos y modos pueden requerir una compra o suscripción.", // CallOfDutyLauncherAccess
     "Informes automáticos de errores", // AutomaticReports
-    "Envía datos técnicos de errores y bloqueos, sin datos de la cuenta ni registros completos.", // SettingDescAutomaticReports
+    "Envía automáticamente diagnósticos y el registro de la sesión con los datos sensibles eliminados.", // SettingDescAutomaticReports
 };

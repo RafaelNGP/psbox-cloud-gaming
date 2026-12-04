@@ -698,5 +698,5 @@ constexpr Column kGerman = {
     "Launcher öffnen", // OpenCallOfDutyLauncher
     "Einzelne Spiele und Modi können einen Kauf oder ein Abo erfordern.", // CallOfDutyLauncherAccess
     "Automatische Fehlerberichte", // AutomaticReports
-    "Sendet technische Daten zu Fehlern und Abstürzen ohne Kontodaten oder vollständige Protokolle.", // SettingDescAutomaticReports
+    "Sendet Diagnosedaten und das Sitzungsprotokoll automatisch nach Entfernung sensibler Daten.", // SettingDescAutomaticReports
 };

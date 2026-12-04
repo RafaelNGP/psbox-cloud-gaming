@@ -4,6 +4,7 @@ import argparse
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -39,14 +40,20 @@ def valid_log(log):
 
 RETENTION_SECONDS = 30 * 86400
 MAX_EVENTS = 20000
+MAX_SESSION_LOG = 4 * 1024 * 1024
+MAX_BODY = 8 * 1024 * 1024
+MAX_ATTACHMENT_BYTES = 256 * 1024 * 1024
+
 MAX_PER_MINUTE = 120
 
 
 def valid(report):
     return (
-        type(report) is dict and set(report) - {"events", "log"} == set(FIELDS)
+        type(report) is dict and set(report) - {"events", "log", "session_log"} == set(FIELDS)
         and all(type(report[field]) is str for field in FIELDS)
         and valid_log(report.get("log", ""))
+        and type(report.get("session_log", "")) is str
+        and len(report.get("session_log", "").encode("utf-8", errors="replace")) <= MAX_SESSION_LOG
         and type(report.get("events", [])) is list
         and len(report.get("events", [])) <= 12
         and all(type(event) is str and event in EVENTS for event in report.get("events", []))
@@ -73,7 +80,39 @@ def connect(path):
     return db
 
 
-def store(db, report, now):
+def attach_log(directory, report, now):
+    log = report.get("session_log", "")
+    if not log:
+        return
+    if directory is None:
+        raise OSError("attachment directory is not configured")
+    data = log.encode("utf-8", errors="replace")
+    size = 0
+    for attachment in directory.glob("*/*.log"):
+        stat = attachment.stat()
+        if stat.st_mtime < now - RETENTION_SECONDS:
+            attachment.unlink()
+        else:
+            size += stat.st_size
+    if size + len(data) > MAX_ATTACHMENT_BYTES:
+        raise OSError("report attachment storage limit")
+    fields = ("platform", "release", "kind", "stage", "context")
+    group = hashlib.sha256(json.dumps([report[field] for field in fields]).encode()).hexdigest()
+    target = directory / group
+    if not target.exists():
+        target.mkdir(mode=0o750)
+        target.chmod(0o2750)
+    destination = target / (report["id"] + ".log")
+    temporary = destination.with_suffix(".tmp")
+    try:
+        temporary.write_bytes(data)
+        temporary.chmod(0o640)
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def store(db, report, now, attachments=None):
     with db:
         db.execute("DELETE FROM reports WHERE received < ?", (now - RETENTION_SECONDS,))
         if db.execute("SELECT 1 FROM reports WHERE id = ?", (report["id"],)).fetchone():
@@ -84,6 +123,7 @@ def store(db, report, now):
             return 429
         db.execute("INSERT INTO reports VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    tuple(report[key] for key in FIELDS) + (now, json.dumps(report.get("events", [])), report.get("log", "")))
+        attach_log(attachments, report, now)
     return 204
 
 
@@ -101,7 +141,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 4096 or self.headers.get("Transfer-Encoding"):
+            if not 0 < length <= MAX_BODY or self.headers.get("Transfer-Encoding"):
                 self.respond(400)
                 return
             if self.headers.get_content_type() != "application/json":
@@ -116,8 +156,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             with closing(connect(self.server.database)) as db:
-                result = store(db, report, int(time.time()))
-        except sqlite3.Error:
+                result = store(db, report, int(time.time()), self.server.attachments)
+        except (sqlite3.Error, OSError):
             result = 503
         self.respond(result)
 
@@ -184,6 +224,7 @@ if __name__ == "__main__":
     parser.add_argument("action", choices=("serve", "summary"))
     parser.add_argument("--db", default="/data/reports.sqlite3")
     parser.add_argument("--snapshot", type=Path)
+    parser.add_argument("--attachments", type=Path)
     args = parser.parse_args()
     if args.action == "summary":
         for row in grouped(args.db, int(time.time())):
@@ -192,4 +233,5 @@ if __name__ == "__main__":
         with ReportServer(("0.0.0.0", 8080), Handler) as server:
             server.database = args.db
             server.snapshot = args.snapshot
+            server.attachments = args.attachments
             server.serve_forever()
