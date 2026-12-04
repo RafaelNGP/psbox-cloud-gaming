@@ -1107,6 +1107,14 @@ bool AppUi::isActiveUsageScreen(Screen s) {
     return false;
 }
 
+void AppUi::syncActiveBaseFromWalletLocked(const xc::loft::LoftWallet& wallet) {
+    activeBasePlaySeconds_ = wallet.totalPlaySeconds;
+    activeBaseGoldRemainder_ = wallet.activeGoldRemainderSeconds;
+    activeBasePassiveDate_ = wallet.passiveGoldUtcDate;
+    activeBasePassiveToday_ = wallet.passiveGoldEarnedToday;
+    activeProfileBaseLoaded_ = true;
+}
+
 int AppUi::recordActiveUsageMsLocked(uint64_t elapsedMs) {
     if (!settings_.loftEnabled) return 0;
     const bool inKart = screen_ == Screen::Loft && loft_ && loft_->mode() == xc::loft::LoftScreen::Mode::KartGame;
@@ -1118,50 +1126,79 @@ int AppUi::recordActiveUsageMsLocked(uint64_t elapsedMs) {
         return static_cast<int>(std::min<uint64_t>(seconds, std::numeric_limits<int>::max()));
     };
     const int wholeSec = accumulateSeconds(activeAccumMs_, elapsedMs);
-    const int eligibleSec = (onlineLoft_ || inKart) ? 0 : accumulateSeconds(goldEligibleAccumMs_, elapsedMs);
-    if (wholeSec == 0 && eligibleSec == 0) return 0;
-
+    const std::string todayUtc = passiveUtcDateOverride_.empty()
+        ? xc::loft::LoftMap::currentUtcDateString()
+        : passiveUtcDateOverride_;
     const std::string label = activeUsageLabelLocked();
 
     if (loft_ && loft_->isOpened()) {
+        const auto& w = loft_->map().wallet();
+        const bool cappedNow = !onlineLoft_ && w.passiveGoldUtcDate == todayUtc &&
+                               w.passiveGoldEarnedToday >= xc::loft::kPassiveDailyGoldCap;
+        if (cappedNow) goldEligibleAccumMs_ = 0;
+        const int eligibleSec = (onlineLoft_ || inKart || cappedNow)
+            ? 0
+            : accumulateSeconds(goldEligibleAccumMs_, elapsedMs);
+        if (wholeSec == 0 && eligibleSec == 0) return 0;
+
         int earnedGold = 0;
-        loft_->map().recordActiveUsageSeconds(wholeSec, eligibleSec, label, &earnedGold);
+        loft_->map().recordActiveUsageSeconds(wholeSec, eligibleSec, label, &earnedGold, todayUtc);
+        if (loft_->map().wallet().passiveGoldEarnedToday >= xc::loft::kPassiveDailyGoldCap) {
+            goldEligibleAccumMs_ = 0;
+        }
+        syncActiveBaseFromWalletLocked(loft_->map().wallet());
         if (earnedGold > 0) {
             loft_->saveProfile();
-            activeBasePlaySeconds_ = loft_->map().wallet().totalPlaySeconds;
-            activeBaseGoldRemainder_ = loft_->map().wallet().activeGoldRemainderSeconds;
-            activeProfileBaseLoaded_ = true;
             dirty_ = true;
         }
         return earnedGold;
     }
 
     const std::string path = resolvedLoftProfilePathLocked();
+    if (!activeProfileBaseLoaded_ && !path.empty()) {
+        xc::loft::LoftMap probe;
+        probe.loadFromFile(path);
+        syncActiveBaseFromWalletLocked(probe.wallet());
+    }
+    if (activeProfileBaseLoaded_ && activeBasePassiveDate_ != todayUtc) {
+        if (activeBasePassiveToday_ >= xc::loft::kPassiveDailyGoldCap) {
+            activeBaseGoldRemainder_ = 0;
+        }
+        activeBasePassiveDate_ = todayUtc;
+        activeBasePassiveToday_ = 0;
+    }
+    const bool cappedOutsideLoft = !onlineLoft_ && activeProfileBaseLoaded_ &&
+                                   activeBasePassiveDate_ == todayUtc &&
+                                   activeBasePassiveToday_ >= xc::loft::kPassiveDailyGoldCap;
+    if (cappedOutsideLoft) {
+        goldEligibleAccumMs_ = 0;
+        pendingGoldEligibleSeconds_ = 0;
+        activeBaseGoldRemainder_ = 0;
+    }
+    const int eligibleSec = (onlineLoft_ || inKart || cappedOutsideLoft)
+        ? 0
+        : accumulateSeconds(goldEligibleAccumMs_, elapsedMs);
+    if (wholeSec == 0 && eligibleSec == 0) return 0;
+
     pendingActiveSeconds_ += std::min(wholeSec, std::numeric_limits<int>::max() - pendingActiveSeconds_);
     pendingGoldEligibleSeconds_ += std::min(eligibleSec, std::numeric_limits<int>::max() - pendingGoldEligibleSeconds_);
     pendingActivityLabel_ = label;
     if (path.empty()) return 0;
 
-    if (!activeProfileBaseLoaded_) {
-        xc::loft::LoftMap probe;
-        probe.loadFromFile(path);
-        activeBasePlaySeconds_ = probe.wallet().totalPlaySeconds;
-        activeBaseGoldRemainder_ = probe.wallet().activeGoldRemainderSeconds;
-        activeProfileBaseLoaded_ = true;
-    }
-
-    if (pendingGoldEligibleSeconds_ >= 60 - activeBaseGoldRemainder_) {
+    if (!cappedOutsideLoft &&
+        pendingGoldEligibleSeconds_ >= xc::loft::kPassiveGoldIntervalSeconds - activeBaseGoldRemainder_) {
         xc::loft::LoftMap diskMap;
         if (!diskMap.loadFromFile(path)) {
             diskMap.resetDefault();
             if (!gamertag_.empty()) diskMap.wallet().gamertag = gamertag_;
         }
         int earnedGold = 0;
-        diskMap.recordActiveUsageSeconds(pendingActiveSeconds_, pendingGoldEligibleSeconds_, label, &earnedGold);
+        diskMap.recordActiveUsageSeconds(pendingActiveSeconds_, pendingGoldEligibleSeconds_, label, &earnedGold, todayUtc);
         diskMap.saveToFile(path);
-        activeBasePlaySeconds_ = diskMap.wallet().totalPlaySeconds;
-        activeBaseGoldRemainder_ = diskMap.wallet().activeGoldRemainderSeconds;
-        activeProfileBaseLoaded_ = true;
+        syncActiveBaseFromWalletLocked(diskMap.wallet());
+        if (activeBasePassiveToday_ >= xc::loft::kPassiveDailyGoldCap) {
+            goldEligibleAccumMs_ = 0;
+        }
         pendingActiveSeconds_ = 0;
         pendingGoldEligibleSeconds_ = 0;
         pendingActivityLabel_.clear();
@@ -1175,15 +1212,16 @@ void AppUi::flushActiveUsageLocked() {
     activeLastTickMs_ = 0;
     if (loft_ && loft_->isOpened()) {
         loft_->saveProfile();
-        activeBasePlaySeconds_ = loft_->map().wallet().totalPlaySeconds;
-        activeBaseGoldRemainder_ = loft_->map().wallet().activeGoldRemainderSeconds;
-        activeProfileBaseLoaded_ = true;
+        syncActiveBaseFromWalletLocked(loft_->map().wallet());
         return;
     }
     if (pendingActiveSeconds_ == 0 && pendingGoldEligibleSeconds_ == 0) return;
     const std::string path = resolvedLoftProfilePathLocked();
     if (path.empty()) return;
 
+    const std::string todayUtc = passiveUtcDateOverride_.empty()
+        ? xc::loft::LoftMap::currentUtcDateString()
+        : passiveUtcDateOverride_;
     xc::loft::LoftMap diskMap;
     if (!diskMap.loadFromFile(path)) {
         diskMap.resetDefault();
@@ -1192,11 +1230,9 @@ void AppUi::flushActiveUsageLocked() {
     diskMap.recordActiveUsageSeconds(
         pendingActiveSeconds_, pendingGoldEligibleSeconds_,
         pendingActivityLabel_.empty() ? std::string("Menus") : pendingActivityLabel_,
-        nullptr);
+        nullptr, todayUtc);
     diskMap.saveToFile(path);
-    activeBasePlaySeconds_ = diskMap.wallet().totalPlaySeconds;
-    activeBaseGoldRemainder_ = diskMap.wallet().activeGoldRemainderSeconds;
-    activeProfileBaseLoaded_ = true;
+    syncActiveBaseFromWalletLocked(diskMap.wallet());
     pendingActiveSeconds_ = 0;
     pendingGoldEligibleSeconds_ = 0;
     pendingActivityLabel_.clear();
@@ -1248,9 +1284,16 @@ void AppUi::setLoftProfilePath(const std::string& profilePath) {
     resetLoftUsageLocked();
 }
 
+void AppUi::setPassiveGoldUtcDateForTesting(std::string utcDate) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    passiveUtcDateOverride_ = std::move(utcDate);
+}
+
 void AppUi::resetLoftUsageLocked() {
     activeBasePlaySeconds_ = 0;
     activeBaseGoldRemainder_ = 0;
+    activeBasePassiveDate_.clear();
+    activeBasePassiveToday_ = 0;
     activeProfileBaseLoaded_ = false;
     pendingActiveSeconds_ = 0;
     pendingGoldEligibleSeconds_ = 0;
@@ -1421,11 +1464,14 @@ void AppUi::openLoftLocked(const std::string& profilePath) {
         loft_->applyOnlineSnapshot(loftSnapshot_);
     }
     if (pendingActiveSeconds_ > 0 || pendingGoldEligibleSeconds_ > 0) {
+        const std::string todayUtc = passiveUtcDateOverride_.empty()
+            ? xc::loft::LoftMap::currentUtcDateString()
+            : passiveUtcDateOverride_;
         int earned = 0;
         loft_->map().recordActiveUsageSeconds(
             pendingActiveSeconds_, pendingGoldEligibleSeconds_,
             pendingActivityLabel_.empty() ? std::string("Menus") : pendingActivityLabel_,
-            &earned);
+            &earned, todayUtc);
         pendingActiveSeconds_ = 0;
         pendingGoldEligibleSeconds_ = 0;
         pendingActivityLabel_.clear();
@@ -1433,9 +1479,7 @@ void AppUi::openLoftLocked(const std::string& profilePath) {
             loft_->saveProfile();
         }
     }
-    activeBasePlaySeconds_ = loft_->map().wallet().totalPlaySeconds;
-    activeBaseGoldRemainder_ = loft_->map().wallet().activeGoldRemainderSeconds;
-    activeProfileBaseLoaded_ = true;
+    syncActiveBaseFromWalletLocked(loft_->map().wallet());
     searching_ = false;
     searchOnKeys_ = false;
     filterList_ = -1;
@@ -1449,9 +1493,7 @@ void AppUi::leaveLoftIfOpenLocked() {
     if (loft_ && loft_->isOpened()) {
         loft_->saveProfile();
         loft_->close();
-        activeBasePlaySeconds_ = loft_->map().wallet().totalPlaySeconds;
-        activeBaseGoldRemainder_ = loft_->map().wallet().activeGoldRemainderSeconds;
-        activeProfileBaseLoaded_ = true;
+        syncActiveBaseFromWalletLocked(loft_->map().wallet());
         pendingActiveSeconds_ = 0;
         pendingGoldEligibleSeconds_ = 0;
         pendingActivityLabel_.clear();

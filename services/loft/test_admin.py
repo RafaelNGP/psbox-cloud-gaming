@@ -103,6 +103,8 @@ class AdminTest(unittest.TestCase):
         detail = self.request("/usuarios/123")[2]
         self.assertIn(b"&lt;Repayment&gt;", detail)
         self.assertIn(b"admin-grant:", detail)
+        self.assertIn(b"0 / 100", detail)
+        self.assertIn(b"Gold passivo hoje (UTC)", detail)
         self.assertIn(b"+150", self.request("/")[2])
 
     def test_shop_price_quotes_and_restore(self):

@@ -170,19 +170,21 @@ void testLoftEconomyAndPersistence() {
     const int startGold = map.wallet().gold;
     CHECK(startGold == 200);
 
-    // Economy: +1 Gold per full minute of active usage
+    // Economy: +1 Gold per 5 minutes (300s) of active usage
     CHECK(!map.recordActiveUsageSeconds(0, "Menus"));
-    CHECK(!map.recordActiveUsageSeconds(59, "Halo Infinite"));
+    CHECK(!map.recordActiveUsageSeconds(299, "Halo Infinite"));
     CHECK(map.wallet().gold == startGold);
+    CHECK(map.wallet().activeGoldRemainderSeconds == 299);
     CHECK(map.wallet().transactions.empty());
 
-    CHECK(map.recordActiveUsageSeconds(1, "Halo Infinite")); // reaches 60s
+    CHECK(map.recordActiveUsageSeconds(1, "Halo Infinite")); // reaches 300s
     CHECK(map.wallet().gold == startGold + 1);
+    CHECK(map.wallet().activeGoldRemainderSeconds == 0);
     CHECK(map.wallet().transactions.size() == 1);
     CHECK(map.wallet().transactions[0].delta == 1);
     CHECK(map.wallet().transactions[0].currency == loft::Currency::Gold);
 
-    CHECK(map.recordActiveUsageSeconds(120, "Forza Horizon 5")); // +2 min -> +2 Gold
+    CHECK(map.recordActiveUsageSeconds(600, "Forza Horizon 5")); // +10 min -> +2 Gold
     CHECK(map.wallet().gold == startGold + 3);
 
     // Minigame win reward: +5 Gold
@@ -1789,10 +1791,11 @@ void testLoftGoldMigrationFromLegacyProfile() {
     for (const auto& s : loft::windowDecorsCatalog()) CHECK(s.currency == loft::Currency::Gold);
     for (const auto& a : loft::avatarOptionsCatalog()) CHECK(a.currency == loft::Currency::Gold);
 
-    // 5. addActiveUsageMinutes credits 1 Gold/min
+    // 5. addActiveUsageMinutes credits 1 Gold / 5 min
     int earned = 0;
     CHECK(!emptyWallet.addActiveUsageMinutes(0, "Streaming", &earned) && earned == 0);
-    CHECK(emptyWallet.addActiveUsageMinutes(3, "Streaming", &earned) && earned == 3);
+    CHECK(!emptyWallet.addActiveUsageMinutes(4, "Streaming", &earned) && earned == 0);
+    CHECK(emptyWallet.addActiveUsageMinutes(11, "Streaming", &earned) && earned == 3);
     CHECK(emptyWallet.wallet().gold == 203);
 }
 
@@ -1830,7 +1833,7 @@ void testActiveUsageGoldAcrossAllScreens() {
     CHECK(app.activeUsageTotalSeconds() == 0);
     CHECK(app.activeUsageGold() == 200);
 
-    // 3. Active screens before Loft is opened: Home + Details + Settings + Launching (15s each = 60s -> +1 Gold)
+    // 3. Active screens before Loft is opened: Home + Details + Settings + Launching (75s each = 300s -> +1 Gold)
     ui::GameTile sampleGame;
     sampleGame.productId = "PROD1";
     sampleGame.titleId = "TEST1";
@@ -1838,14 +1841,14 @@ void testActiveUsageGoldAcrossAllScreens() {
     sampleGame.playable = true;
     app.setRows({{"Destaque", {sampleGame}}});
     app.showHome();
-    CHECK(app.recordActiveUsageMs(15000) == 0);
+    CHECK(app.recordActiveUsageMs(75000) == 0);
     {
         ui::NavInput nav;
         nav.accept = true;
         nav.nowMs = 200000;
         app.handle(nav);
         CHECK(app.screen() == ui::Screen::Details);
-        CHECK(app.recordActiveUsageMs(15000) == 0);
+        CHECK(app.recordActiveUsageMs(75000) == 0);
 
         ui::NavInput back;
         back.back = true;
@@ -1853,80 +1856,80 @@ void testActiveUsageGoldAcrossAllScreens() {
         app.handle(back);
         CHECK(app.screen() == ui::Screen::Home);
 
-        // Open Settings via options, earn 15s, return to Home
+        // Open Settings via options, earn 75s, return to Home
         ui::NavInput opt;
         opt.options = true;
         opt.nowMs = 200020;
         app.handle(opt);
         CHECK(app.screen() == ui::Screen::Settings);
-        CHECK(app.recordActiveUsageMs(15000) == 0);
+        CHECK(app.recordActiveUsageMs(75000) == 0);
         back.nowMs = 200030;
         app.handle(back);
         CHECK(app.screen() == ui::Screen::Home);
     }
     app.showLaunching(sampleGame, "Iniciando...");
     CHECK(app.screen() == ui::Screen::Launching);
-    CHECK(app.recordActiveUsageMs(15000) == 1); // 4 * 15s = 60s -> +1 Gold persisted to tmpPath!
-    CHECK(app.activeUsageTotalSeconds() == 60);
+    CHECK(app.recordActiveUsageMs(75000) == 1); // 4 * 75s = 300s -> +1 Gold persisted to tmpPath!
+    CHECK(app.activeUsageTotalSeconds() == 300);
     CHECK(app.activeUsageGold() == 201);
 
-    // 4. Streaming (120s -> +2 Gold) before Loft is ever opened
+    // 4. Streaming (600s -> +2 Gold) before Loft is ever opened
     app.showStreaming();
     CHECK(app.screen() == ui::Screen::Streaming);
-    CHECK(app.recordActiveUsageMs(120000) == 2);
-    CHECK(app.activeUsageTotalSeconds() == 180);
+    CHECK(app.recordActiveUsageMs(600000) == 2);
+    CHECK(app.activeUsageTotalSeconds() == 900);
     CHECK(app.activeUsageGold() == 203);
 
-    // 5. Partial minute (35s in Home) -> openLoft merges seamlessly -> 25s in Loft earns +1 Gold
+    // 5. Partial 5-min window (175s in Home) -> openLoft merges seamlessly -> 125s in Loft earns +1 Gold
     app.showHome();
-    CHECK(app.recordActiveUsageMs(35000) == 0);
-    CHECK(app.activeUsageTotalSeconds() == 215);
+    CHECK(app.recordActiveUsageMs(175000) == 0);
+    CHECK(app.activeUsageTotalSeconds() == 1075);
     app.openLoft(tmpPath);
     CHECK(app.screen() == ui::Screen::Loft);
     CHECK(app.loftScreen() != nullptr && app.loftScreen()->isOpened());
-    CHECK(app.loftScreen()->map().wallet().totalPlaySeconds == 215);
+    CHECK(app.loftScreen()->map().wallet().totalPlaySeconds == 1075);
     CHECK(app.loftScreen()->map().wallet().gold == 203);
-    CHECK(app.recordActiveUsageMs(25000) == 1); // 215 + 25 = 240s -> +1 Gold
+    CHECK(app.recordActiveUsageMs(125000) == 1); // 1075 + 125 = 1200s -> +1 Gold
     CHECK(app.loftScreen()->map().wallet().gold == 204);
 
-    // 6. Mode::UnoGame for 60s earns exactly +1 Gold (zero double-counting!)
+    // 6. Mode::UnoGame for 300s earns exactly +1 Gold (zero double-counting!)
     app.loftScreen()->setMode(loft::LoftScreen::Mode::UnoGame);
     app.loftScreen()->update(500000);
     app.loftScreen()->update(560000);
-    CHECK(app.recordActiveUsageMs(60000) == 1);
+    CHECK(app.recordActiveUsageMs(300000) == 1);
     CHECK(app.loftScreen()->map().wallet().gold == 205);
 
-    // Kart races award only podium Gold; reaching a full minute does not mint usage Gold.
-    CHECK(app.recordActiveUsageMs(17000) == 0); // Keep 17 eligible seconds across the Kart session and reload.
+    // Kart races award only podium Gold; reaching 5+ minutes does not mint usage Gold.
+    CHECK(app.recordActiveUsageMs(85000) == 0); // Keep 85 eligible seconds across the Kart session and reload.
     app.loftScreen()->setMode(loft::LoftScreen::Mode::KartGame);
     app.loftScreen()->kartUi().startChampionship();
-    CHECK(app.recordActiveUsageMs(137000) == 0);
+    CHECK(app.recordActiveUsageMs(337000) == 0);
     CHECK(app.loftScreen()->map().wallet().gold == 205);
 
-    CHECK(app.loftScreen()->map().wallet().totalPlaySeconds == 454);
+    CHECK(app.loftScreen()->map().wallet().totalPlaySeconds == 1922);
 
-    // 7. Close Loft -> 60s in Streaming -> 15s residual stays pending until flush -> re-open preserves all
+    // 7. Close Loft -> 300s in Streaming -> 75s residual stays pending until flush -> re-open preserves all
     app.closeLoft();
     CHECK(app.screen() == ui::Screen::Home);
     CHECK(app.loftScreen() != nullptr && !app.loftScreen()->isOpened());
     app.showStreaming();
-    CHECK(app.recordActiveUsageMs(60000) == 1);
-    CHECK(app.recordActiveUsageMs(15000) == 0); // 15s residual in pendingActiveSeconds_
-    CHECK(app.activeUsageTotalSeconds() == 529);
-    CHECK(app.loftScreen()->map().wallet().totalPlaySeconds == 454); // closed Loft map not mutated
+    CHECK(app.recordActiveUsageMs(300000) == 1);
+    CHECK(app.recordActiveUsageMs(75000) == 0); // 75s residual in pendingActiveSeconds_
+    CHECK(app.activeUsageTotalSeconds() == 2297);
+    CHECK(app.loftScreen()->map().wallet().totalPlaySeconds == 1922); // closed Loft map not mutated
     {
         loft::LoftMap preFlush;
         CHECK(preFlush.loadFromFile(tmpPath));
-        CHECK(preFlush.wallet().totalPlaySeconds == 514);
+        CHECK(preFlush.wallet().totalPlaySeconds == 2222);
         CHECK(preFlush.wallet().gold == 206);
     }
     app.flushActiveUsage();
     app.openLoft(tmpPath);
     CHECK(app.loftScreen()->isOpened());
     CHECK(app.loftScreen()->map().wallet().gold == 206);
-    CHECK(app.loftScreen()->map().wallet().totalPlaySeconds == 529);
-    // 17s before the kart + 15s from streaming has left exactly 32 eligible seconds.
-    CHECK(app.recordActiveUsageMs(27000) == 0);
+    CHECK(app.loftScreen()->map().wallet().totalPlaySeconds == 2297);
+    // 85s before the kart + 75s from streaming has left exactly 160 eligible seconds.
+    CHECK(app.recordActiveUsageMs(139000) == 0);
     CHECK(app.recordActiveUsageMs(1000) == 1);
 
     // 8. Profile isolation: openLoft(pathA) -> closeLoft() -> setLoftProfilePath(pathB) writes only to pathB
@@ -1939,21 +1942,21 @@ void testActiveUsageGoldAcrossAllScreens() {
     app.setLoftProfilePath(pathB);
     CHECK(app.activeUsageTotalSeconds() == 0);
     CHECK(app.activeUsageGold() == 200);
-    CHECK(app.recordActiveUsageMs(60000) == 1);
-    CHECK(app.recordActiveUsageMs(15000) == 0);
-    CHECK(app.activeUsageTotalSeconds() == 75);
+    CHECK(app.recordActiveUsageMs(300000) == 1);
+    CHECK(app.recordActiveUsageMs(75000) == 0);
+    CHECK(app.activeUsageTotalSeconds() == 375);
     CHECK(app.activeUsageGold() == 201);
     app.flushActiveUsage();
 
     loft::LoftMap mapB;
     CHECK(mapB.loadFromFile(pathB));
     CHECK(mapB.wallet().gold == 201);
-    CHECK(mapB.wallet().totalPlaySeconds == 75);
+    CHECK(mapB.wallet().totalPlaySeconds == 375);
 
     loft::LoftMap mapA;
     CHECK(mapA.loadFromFile(tmpPath));
     CHECK(mapA.wallet().gold == 207);
-    CHECK(mapA.wallet().totalPlaySeconds == 557);
+    CHECK(mapA.wallet().totalPlaySeconds == 2437);
 
     std::remove(pathB.c_str());
     std::remove(tmpPath.c_str());
@@ -1972,7 +1975,7 @@ void testLoftLifecycleCloseAndWorkerTransitions() {
     ui::AppUi app(fonts, images);
     app.setProfile("LifecycleTester", "", "100");
 
-    // 1. Open Loft on pathA, verify isLoftExploreMode(), earn +1 Gold (60s), then closeLoft()
+    // 1. Open Loft on pathA, verify isLoftExploreMode(), earn +1 Gold (300s), then closeLoft()
     CHECK(!app.isLoftExploreMode());
     app.setLoftProfilePath(pathA);
     app.openLoft(pathA);
@@ -1985,7 +1988,7 @@ void testLoftLifecycleCloseAndWorkerTransitions() {
     CHECK(!app.isLoftExploreMode());
     app.loftScreen()->setMode(loft::LoftScreen::Mode::Explore);
     CHECK(app.isLoftExploreMode());
-    CHECK(app.recordActiveUsageMs(60000) == 1);
+    CHECK(app.recordActiveUsageMs(300000) == 1);
     app.closeLoft();
     CHECK(app.screen() == ui::Screen::Home);
     CHECK(app.loftScreen() != nullptr && !app.loftScreen()->isOpened());
@@ -1993,7 +1996,7 @@ void testLoftLifecycleCloseAndWorkerTransitions() {
 
     loft::LoftMap checkA;
     CHECK(checkA.loadFromFile(pathA));
-    CHECK(checkA.wallet().totalPlaySeconds == 60);
+    CHECK(checkA.wallet().totalPlaySeconds == 300);
     CHECK(checkA.wallet().gold == 201);
 
     // 2. Switching profile via setLoftProfilePath(pathB) after closeLoft() isolates usage & Gold to pathB
@@ -2001,19 +2004,19 @@ void testLoftLifecycleCloseAndWorkerTransitions() {
     CHECK(app.activeUsageTotalSeconds() == 0);
     CHECK(app.activeUsageGold() == 200);
     app.showHome();
-    CHECK(app.recordActiveUsageMs(60000) == 1);
-    CHECK(app.activeUsageTotalSeconds() == 60);
+    CHECK(app.recordActiveUsageMs(300000) == 1);
+    CHECK(app.activeUsageTotalSeconds() == 300);
     CHECK(app.activeUsageGold() == 201);
     app.flushActiveUsage();
 
     loft::LoftMap checkAAfter;
     CHECK(checkAAfter.loadFromFile(pathA));
-    CHECK(checkAAfter.wallet().totalPlaySeconds == 60);
+    CHECK(checkAAfter.wallet().totalPlaySeconds == 300);
     CHECK(checkAAfter.wallet().gold == 201);
 
     loft::LoftMap checkB;
     CHECK(checkB.loadFromFile(pathB));
-    CHECK(checkB.wallet().totalPlaySeconds == 60);
+    CHECK(checkB.wallet().totalPlaySeconds == 300);
     CHECK(checkB.wallet().gold == 201);
 
     // 3. Overlay calls (showReport, showToast) must NOT leave Loft
@@ -2027,7 +2030,7 @@ void testLoftLifecycleCloseAndWorkerTransitions() {
 
     // 4. Worker-thread showError() while Screen::Loft saves unsaved in-memory state and closes Loft
     app.loftScreen()->map().wallet().roomLightOn = true;
-    CHECK(app.recordActiveUsageMs(30000) == 0); // <60s -> unsaved in memory until leave/close
+    CHECK(app.recordActiveUsageMs(150000) == 0); // <300s -> unsaved in memory until leave/close
     app.showError("Simulated worker error");
     CHECK(app.screen() == ui::Screen::Error);
     CHECK(!app.loftScreen()->isOpened());
@@ -2035,7 +2038,7 @@ void testLoftLifecycleCloseAndWorkerTransitions() {
 
     loft::LoftMap afterError;
     CHECK(afterError.loadFromFile(pathB));
-    CHECK(afterError.wallet().totalPlaySeconds == 90);
+    CHECK(afterError.wallet().totalPlaySeconds == 450);
     CHECK(afterError.wallet().roomLightOn == true);
     CHECK(afterError.wallet().gold == 201);
 
@@ -6722,6 +6725,86 @@ void testDynamicInputPromptsAndKartAlignment() {
     std::remove(path.c_str());
 }
 
+void testPassiveGoldOneToFiveAndDailyHundredCap() {
+    const std::string path = "/tmp/psbox-loft-passive-cap-" + std::to_string(getpid()) + ".json";
+    std::remove(path.c_str());
+
+    // 1. Direct LoftMap verification: 1:5 rate (300s = 1g) and 100g/day UTC cap with zero remainder leak.
+    loft::LoftMap map;
+    int earned = -1;
+    CHECK(!map.recordActiveUsageSeconds(299, "Streaming", &earned, "2026-12-04") && earned == 0);
+    CHECK(map.wallet().activeGoldRemainderSeconds == 299);
+    CHECK(map.wallet().passiveGoldEarnedToday == 0);
+    CHECK(map.recordActiveUsageSeconds(1, "Streaming", &earned, "2026-12-04") && earned == 1);
+    CHECK(map.wallet().activeGoldRemainderSeconds == 0);
+    CHECK(map.wallet().passiveGoldEarnedToday == 1);
+    CHECK(map.recordActiveUsageSeconds(1500, "Streaming", &earned, "2026-12-04") && earned == 5);
+    CHECK(map.wallet().passiveGoldEarnedToday == 6);
+    CHECK(map.wallet().gold == 206);
+
+    // Hit 100g/day with excess seconds in the same call (94g needed = 28,200s; pass 30,000s = 100g worth):
+    CHECK(map.recordActiveUsageSeconds(30000, "Streaming", &earned, "2026-12-04") && earned == 94);
+    CHECK(map.wallet().passiveGoldEarnedToday == 100);
+    CHECK(map.wallet().activeGoldRemainderSeconds == 0);
+    CHECK(map.wallet().gold == 300);
+
+    // Subsequent sessions on the same UTC day award 0g and keep activeGoldRemainderSeconds locked at 0.
+    CHECK(!map.recordActiveUsageSeconds(899, "Loft", &earned, "2026-12-04") && earned == 0);
+    CHECK(map.wallet().activeGoldRemainderSeconds == 0);
+    CHECK(map.wallet().passiveGoldEarnedToday == 100);
+    CHECK(map.wallet().gold == 300);
+
+    // Active Gold rewards (minigame win, TCG/card delta) are unaffected by the passive ceiling.
+    CHECK(map.awardMinigameWinGold(5, "PSBox Cards (UNO)"));
+    CHECK(map.applyGoldDelta(30, "Venda de carta"));
+    CHECK(map.wallet().gold == 335);
+    CHECK(map.wallet().passiveGoldEarnedToday == 100);
+
+    // JSON persistence preserves daily passive ceiling and zeroed remainder.
+    CHECK(map.saveToFile(path));
+    loft::LoftMap reloaded;
+    CHECK(reloaded.loadFromFile(path));
+    CHECK(reloaded.wallet().passiveGoldUtcDate == "2026-12-04");
+    CHECK(reloaded.wallet().passiveGoldEarnedToday == 100);
+    CHECK(reloaded.wallet().activeGoldRemainderSeconds == 0);
+
+    // Next UTC day ("2026-12-05") resets passive cap cleanly with zero carried-over remainder.
+    CHECK(!reloaded.recordActiveUsageSeconds(299, "Streaming", &earned, "2026-12-05") && earned == 0);
+    CHECK(reloaded.wallet().passiveGoldEarnedToday == 0);
+    CHECK(reloaded.wallet().activeGoldRemainderSeconds == 299);
+    CHECK(reloaded.recordActiveUsageSeconds(1, "Streaming", &earned, "2026-12-05") && earned == 1);
+    CHECK(reloaded.wallet().passiveGoldEarnedToday == 1);
+    CHECK(reloaded.wallet().gold == 336);
+    std::remove(path.c_str());
+
+    // 2. AppUi end-to-end across Streaming (Loft closed) -> Loft open -> UTC midnight rollover.
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    ui::ImageCache images([] {});
+    ui::AppUi app(fonts, images);
+    app.setLoftProfilePath(path);
+    app.setProfile("CapTester", "", "777");
+    app.setPassiveGoldUtcDateForTesting("2026-12-04");
+
+    app.showStreaming();
+    CHECK(app.recordActiveUsageMs(299000) == 0);
+    CHECK(app.recordActiveUsageMs(1000) == 1);
+    CHECK(app.recordActiveUsageMs(29700 * 1000ULL + 180000ULL) == 99); // reaches 100g + 180s extra -> capped at 100g!
+    CHECK(app.activeUsageGold() == 300);
+
+    // Extra streaming time while capped must not bank pending seconds into the next UTC day!
+    CHECK(app.recordActiveUsageMs(250000) == 0);
+    CHECK(app.activeUsageGold() == 300);
+
+    // Roll over to next UTC day while still in Streaming (without restarting):
+    app.setPassiveGoldUtcDateForTesting("2026-12-05");
+    CHECK(app.recordActiveUsageMs(299000) == 0); // Must require full 300s (0 leaked from capped Day 1!)
+    CHECK(app.recordActiveUsageMs(1000) == 1);
+    CHECK(app.activeUsageGold() == 301);
+
+    std::remove(path.c_str());
+}
+
 } // namespace
 
 void runLoftTests() {
@@ -6770,4 +6853,5 @@ void runLoftTests() {
     ui::setLanguage(previousLanguage);
     testLoftProportionsCollidersCurtainsRugsAndNeon();
     testDynamicInputPromptsAndKartAlignment();
+    testPassiveGoldOneToFiveAndDailyHundredCap();
 }

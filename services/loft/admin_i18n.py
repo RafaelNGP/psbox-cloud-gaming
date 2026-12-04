@@ -508,6 +508,13 @@ MESSAGES = {
         "Onlinezeit",
         "Tempo online"
     ],
+    "Gold passivo hoje (UTC)": [
+        "Passive Gold today (UTC)",
+        "Gold pasivo hoy (UTC)",
+        "Gold passif aujourd’hui (UTC)",
+        "Passives Gold heute (UTC)",
+        "Gold passivo oggi (UTC)"
+    ],
     "Último sinal": [
         "Last seen",
         "Última señal",

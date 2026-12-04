@@ -1365,6 +1365,14 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
     waitingSinceMs_ = 0;
     onlineGold_ = static_cast<int>(snapshot["gold"].asInt());
     map_.wallet().gold = onlineGold_;
+    if (snapshot["passiveGoldToday"].isNumber()) {
+        map_.wallet().passiveGoldEarnedToday = static_cast<int>(
+            std::clamp<int64_t>(snapshot["passiveGoldToday"].asInt(0), 0, kPassiveDailyGoldCap));
+        map_.wallet().passiveGoldUtcDate = LoftMap::currentUtcDateString();
+        if (map_.wallet().passiveGoldEarnedToday >= kPassiveDailyGoldCap) {
+            map_.wallet().activeGoldRemainderSeconds = 0;
+        }
+    }
     tcgUi_.syncExternalGold(onlineGold_);
     trackGoldCredits(snapshot);
     if (snapshot["transactions"].isArray()) {

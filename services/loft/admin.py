@@ -15,7 +15,8 @@ import sqlite3
 from time import time
 from urllib.parse import parse_qs, urlencode
 
-from economy import CATALOG, MAX_SHOP_PRICE, STARTER_AVATAR, balance, describe_ledger_ref, shop_hidden_items, shop_price_overrides
+from economy import (CATALOG, MAX_SHOP_PRICE, PASSIVE_DAILY_GOLD_CAP, STARTER_AVATAR,
+                     balance, describe_ledger_ref, passive_gold_today, shop_hidden_items, shop_price_overrides)
 from admin_avatar import portrait
 from admin_i18n import language, select_language, tr
 
@@ -164,6 +165,7 @@ def account_detail(db, xuid, query, now, password):
     presence, game = status(row, now)
     name = escape(row["gamertag"] or xuid)
     gold = balance(db, xuid)
+    passive_today = passive_gold_today(db, xuid, now)
     ledger = db.execute("""SELECT rowid,ref,delta,created FROM ledger
                            WHERE xuid=? AND delta!=0 AND rowid<?
                            ORDER BY rowid DESC LIMIT ?""",
@@ -190,6 +192,7 @@ def account_detail(db, xuid, query, now, password):
 <section class="profile"><img src="/usuarios/{xuid}/avatar.png" alt="{tr('Avatar do Loft')}" width="128" height="128">
 <div><p>{presence} · {game}</p><p class="muted">XUID {xuid} · {tr("Último sinal")} {timestamp(row["last_seen"])} UTC</p>
 <div class="metrics"><div><strong>{gold:,}</strong><span>Gold</span></div>
+<div><strong>{passive_today:,} / {PASSIVE_DAILY_GOLD_CAP:,}</strong><span>{tr("Gold passivo hoje (UTC)")}</span></div>
 <div><strong>{duration(row["seconds"])}</strong><span>{tr("Tempo online observado")}</span></div>
 <div><strong>{len(cards)}</strong><span>{tr("Cartas e variantes distintas")}</span></div></div></div></section>
 <section id="ajustes"><h2>{tr("Ajuste de suporte")}</h2>{result}

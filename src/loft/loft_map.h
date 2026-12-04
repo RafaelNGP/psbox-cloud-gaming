@@ -10,6 +10,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -149,11 +150,15 @@ public:
     int outfitAllColorsBundlePrice(const std::string& outfitId) const;
     void unlockOutfitColor(const std::string& outfitId, ui::Color color);
     void unlockOutfitAllColors(const std::string& outfitId);
+    static std::string currentUtcDateString();
     bool awardMinigameWinGold(int amount, const std::string& gameName = "Minigame");
     bool applyGoldDelta(int delta, const std::string& description);
-    bool recordActiveUsageSeconds(int seconds, const std::string& activityName = "PSBox", int* outGoldEarned = nullptr);
-    bool recordActiveUsageSeconds(int seconds, int goldEligibleSeconds, const std::string& activityName, int* outGoldEarned);
-    bool addActiveUsageMinutes(int minutes, const std::string& activityName = "PSBox", int* outGoldEarned = nullptr);
+    bool recordActiveUsageSeconds(int seconds, const std::string& activityName = "PSBox",
+                                  int* outGoldEarned = nullptr, std::string_view utcDateOverride = {});
+    bool recordActiveUsageSeconds(int seconds, int goldEligibleSeconds, const std::string& activityName,
+                                  int* outGoldEarned, std::string_view utcDateOverride = {});
+    bool addActiveUsageMinutes(int minutes, const std::string& activityName = "PSBox",
+                               int* outGoldEarned = nullptr, std::string_view utcDateOverride = {});
 
     // Draft cart computation for Design & Avatar editors
     std::vector<CartEntry> unownedInRoomStyle(const RoomStyle& draft) const;

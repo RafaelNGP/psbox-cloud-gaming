@@ -15,8 +15,11 @@ Linux aceita a origem confiável no build, por exemplo via
   devolve token de sessão, XUID, saldo, itens, posições, coleção e decks.
 - POST /v1/presence usa o token Bearer e o relógio do servidor. O Linux envia
   presença a cada 20 segundos em qualquer tela. O tempo coberto por aparelhos
-  simultâneos conta uma vez por conta. Intervalos superiores a 60 segundos
-  interrompem a contagem e preservam os segundos acumulados.
+  simultâneos conta uma vez por conta. O ganho passivo rende 1 Gold a cada
+  5 minutos (300 s), com teto máximo de 100 Gold por dia UTC (ao atingir o teto,
+  o acumulador passivo fica zerado até a virada UTC; ganhos ativos não entram
+  nesse limite). Intervalos superiores a 60 segundos interrompem a contagem e
+  preservam os segundos acumulados.
 - POST /v1/purchase aceita um item e um request_id de 32 dígitos hexadecimais
   na mesma sessão. O servidor consulta seu catálogo, debita e entrega o item
   em uma transação. Uma repetição recupera a conta sem cobrar novamente.

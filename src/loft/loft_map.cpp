@@ -2158,30 +2158,57 @@ bool LoftMap::applyGoldDelta(int delta, const std::string& description) {
     return true;
 }
 
-bool LoftMap::recordActiveUsageSeconds(int seconds, const std::string& activityName, int* outGoldEarned) {
-    return recordActiveUsageSeconds(seconds, seconds, activityName, outGoldEarned);
+std::string LoftMap::currentUtcDateString() {
+    return todayDateString();
 }
 
-bool LoftMap::recordActiveUsageSeconds(int seconds, int goldEligibleSeconds, const std::string& activityName, int* outGoldEarned) {
+bool LoftMap::recordActiveUsageSeconds(int seconds, const std::string& activityName,
+                                       int* outGoldEarned, std::string_view utcDateOverride) {
+    return recordActiveUsageSeconds(seconds, seconds, activityName, outGoldEarned, utcDateOverride);
+}
+
+bool LoftMap::recordActiveUsageSeconds(int seconds, int goldEligibleSeconds, const std::string& activityName,
+                                       int* outGoldEarned, std::string_view utcDateOverride) {
     if (outGoldEarned) *outGoldEarned = 0;
     if (seconds < 0 || goldEligibleSeconds < 0) return false;
     const int64_t nextSec = static_cast<int64_t>(wallet_.totalPlaySeconds) + static_cast<int64_t>(seconds);
     wallet_.totalPlaySeconds = static_cast<int>(std::min<int64_t>(nextSec, std::numeric_limits<int>::max()));
-    const int64_t eligible = static_cast<int64_t>(wallet_.activeGoldRemainderSeconds) + goldEligibleSeconds;
-    wallet_.activeGoldRemainderSeconds = static_cast<int>(eligible % 60);
-    const int earnedMinutes = static_cast<int>(eligible / 60);
-    if (earnedMinutes <= 0) return false;
 
-    const int64_t earnedGold64 = static_cast<int64_t>(earnedMinutes) * static_cast<int64_t>(kGoldPerMinute);
-    const int earnedGold = static_cast<int>(std::min<int64_t>(earnedGold64, std::numeric_limits<int>::max()));
+    const std::string today = utcDateOverride.empty() ? todayDateString() : std::string(utcDateOverride);
+    if (wallet_.passiveGoldUtcDate != today) {
+        if (wallet_.passiveGoldEarnedToday >= kPassiveDailyGoldCap) {
+            wallet_.activeGoldRemainderSeconds = 0;
+        }
+        wallet_.passiveGoldUtcDate = today;
+        wallet_.passiveGoldEarnedToday = 0;
+    }
+
+    const int remainingCap = std::max(0, kPassiveDailyGoldCap - wallet_.passiveGoldEarnedToday);
+    if (remainingCap <= 0) {
+        wallet_.activeGoldRemainderSeconds = 0;
+        return false;
+    }
+
+    const int64_t eligible = static_cast<int64_t>(wallet_.activeGoldRemainderSeconds) + goldEligibleSeconds;
+    const int64_t rawIntervals = eligible / kPassiveGoldIntervalSeconds;
+    wallet_.activeGoldRemainderSeconds = static_cast<int>(eligible % kPassiveGoldIntervalSeconds);
+    if (rawIntervals <= 0) return false;
+
+    const int earnedGold = static_cast<int>(std::min<int64_t>(rawIntervals, remainingCap));
+    wallet_.passiveGoldEarnedToday += earnedGold;
+    if (wallet_.passiveGoldEarnedToday >= kPassiveDailyGoldCap) {
+        wallet_.activeGoldRemainderSeconds = 0;
+    }
+
     const int64_t nextGold = static_cast<int64_t>(wallet_.gold) + static_cast<int64_t>(earnedGold);
     wallet_.gold = static_cast<int>(std::min<int64_t>(nextGold, std::numeric_limits<int>::max()));
     if (outGoldEarned) *outGoldEarned = earnedGold;
 
+    const int creditedMinutes = earnedGold * kPassiveGoldIntervalMinutes;
     TransactionRecord tx;
-    tx.date = todayDateString();
+    tx.date = today;
     tx.description = "Uso ativo: " + (activityName.empty() ? std::string("PSBox") : activityName) +
-                     " (" + std::to_string(earnedMinutes) + " min)";
+                     " (" + std::to_string(creditedMinutes) + " min)";
     tx.delta = earnedGold;
     tx.currency = Currency::Gold;
     wallet_.transactions.push_back(std::move(tx));
@@ -2194,14 +2221,15 @@ bool LoftMap::recordActiveUsageSeconds(int seconds, int goldEligibleSeconds, con
     return true;
 }
 
-bool LoftMap::addActiveUsageMinutes(int minutes, const std::string& activityName, int* outGoldEarned) {
+bool LoftMap::addActiveUsageMinutes(int minutes, const std::string& activityName,
+                                    int* outGoldEarned, std::string_view utcDateOverride) {
     if (minutes <= 0) {
         if (outGoldEarned) *outGoldEarned = 0;
         return false;
     }
     const int clampedSec = static_cast<int>(std::min<int64_t>(
         static_cast<int64_t>(minutes) * 60, std::numeric_limits<int>::max()));
-    return recordActiveUsageSeconds(clampedSec, activityName, outGoldEarned);
+    return recordActiveUsageSeconds(clampedSec, activityName, outGoldEarned, utcDateOverride);
 }
 
 std::vector<CartEntry> LoftMap::unownedInRoomStyle(const RoomStyle& draft) const {
@@ -2498,9 +2526,16 @@ bool LoftMap::loadFromJson(const std::string& jsonString) {
         }
 
         next.wallet_.totalPlaySeconds = std::max(0, static_cast<int>(w["totalPlaySeconds"].asInt(0)));
-        const int legacyRemainder = next.wallet_.totalPlaySeconds % 60;
+        const int legacyRemainder = next.wallet_.totalPlaySeconds % kPassiveGoldIntervalSeconds;
         next.wallet_.activeGoldRemainderSeconds = static_cast<int>(
-            std::clamp<int64_t>(w["activeGoldRemainderSeconds"].asInt(legacyRemainder), 0, 59));
+            std::clamp<int64_t>(w["activeGoldRemainderSeconds"].asInt(legacyRemainder),
+                                0, kPassiveGoldIntervalSeconds - 1));
+        next.wallet_.passiveGoldUtcDate = w["passiveGoldUtcDate"].str();
+        next.wallet_.passiveGoldEarnedToday = static_cast<int>(
+            std::clamp<int64_t>(w["passiveGoldEarnedToday"].asInt(0), 0, kPassiveDailyGoldCap));
+        if (next.wallet_.passiveGoldEarnedToday >= kPassiveDailyGoldCap) {
+            next.wallet_.activeGoldRemainderSeconds = 0;
+        }
         next.wallet_.roomLightOn = w["roomLightOn"].asBool(false);
         next.wallet_.visitedLoft = w["visitedLoft"].asBool(true);
         next.wallet_.p2pRoomCode = w["p2pRoomCode"].str();
@@ -2753,6 +2788,8 @@ std::string LoftMap::saveToJson() const {
     walletVal.set("gold", wallet_.gold);
     walletVal.set("totalPlaySeconds", wallet_.totalPlaySeconds);
     walletVal.set("activeGoldRemainderSeconds", wallet_.activeGoldRemainderSeconds);
+    walletVal.set("passiveGoldUtcDate", wallet_.passiveGoldUtcDate);
+    walletVal.set("passiveGoldEarnedToday", wallet_.passiveGoldEarnedToday);
     walletVal.set("roomLightOn", wallet_.roomLightOn);
     walletVal.set("visitedLoft", wallet_.visitedLoft);
     walletVal.set("p2pRoomCode", wallet_.p2pRoomCode);

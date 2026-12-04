@@ -34,6 +34,7 @@ struct TouchEvent;
 
 namespace xc::loft {
 class LoftScreen;
+struct LoftWallet;
 }
 
 namespace xc::ui {
@@ -537,6 +538,7 @@ public:
     void flushActiveUsage();
 
     void setLoftProfilePath(const std::string& profilePath);
+    void setPassiveGoldUtcDateForTesting(std::string utcDate);
     std::string loftProfilePath() const;
     int activeUsageTotalSeconds() const;
     using LoftWriter = std::function<json::Value(json::Value)>;
@@ -953,8 +955,12 @@ private:
     std::string pendingActivityLabel_;
     int activeBasePlaySeconds_ = 0;
     int activeBaseGoldRemainder_ = 0;
+    std::string activeBasePassiveDate_;
+    int activeBasePassiveToday_ = 0;
+    std::string passiveUtcDateOverride_;
     bool activeProfileBaseLoaded_ = false;
 
+    void syncActiveBaseFromWalletLocked(const xc::loft::LoftWallet& wallet);
     std::string resolvedLoftProfilePathLocked() const;
     std::string activeUsageLabelLocked() const;
     int recordActiveUsageMsLocked(uint64_t elapsedMs);

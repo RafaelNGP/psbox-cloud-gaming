@@ -26,6 +26,8 @@ XBOX_SEMAPHORE = threading.BoundedSemaphore(3)
 REPLAY_SEMAPHORE = threading.BoundedSemaphore(2)
 MINIGAME_MIN_SECONDS = {"uno": 8, "poker": 8, "tcg": 10, "kart": 25}
 MINIGAME_HOURLY_CAP = 300
+PASSIVE_SECONDS_PER_GOLD = 300
+PASSIVE_DAILY_GOLD_CAP = 100
 _INITIALIZED_DBS = set()
 _INIT_LOCK = threading.Lock()
 STARTER_GOLD = 200
@@ -252,6 +254,7 @@ def init_db(db):
         db.execute("CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires)")
         db.execute("CREATE INDEX IF NOT EXISTS idx_admin_presence_seen ON admin_presence(last_seen)")
         db.execute("CREATE INDEX IF NOT EXISTS idx_admin_large_credits ON ledger(created DESC) WHERE delta>=100")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_ledger_xuid_created ON ledger(xuid, created)")
         for table in ("uno_matches", "poker_matches", "kart_matches", "tcg_matches"):
             db.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_expires ON {table}(expires)")
 
@@ -292,6 +295,16 @@ def provision(db, xuid, now):
     db.execute("INSERT INTO decks VALUES(?,0,?,?)", (xuid, "Chama da Aurora", json.dumps(cards)))
 
 
+def passive_gold_today(db, xuid, now):
+    day_start = (now // 86400) * 86400
+    return db.execute(
+        """SELECT COALESCE(SUM(delta), 0) FROM ledger
+           WHERE xuid=? AND created > 0 AND created >= ? AND created < ?
+           AND ref LIKE 'presence:%'""",
+        (xuid, day_start, day_start + 86400),
+    ).fetchone()[0]
+
+
 def heartbeat(db, xuid, session_digest, now):
     previous = db.execute("SELECT last_seen FROM session_presence WHERE digest=?",
                           (session_digest,)).fetchone()
@@ -300,8 +313,9 @@ def heartbeat(db, xuid, session_digest, now):
     db.execute("""INSERT INTO session_presence VALUES(?,?) ON CONFLICT(digest)
                   DO UPDATE SET last_seen=excluded.last_seen""", (session_digest, now))
     last, remainder = db.execute("SELECT last_seen,remainder FROM accounts WHERE xuid=?", (xuid,)).fetchone()
+    prev_tick = max(last, previous[0]) if previous else last
     # Count only confirmed intervals, once per account even with several clients.
-    elapsed = max(0, now - max(last, previous[0])) if previous and now - previous[0] <= 60 else 0
+    elapsed = max(0, now - prev_tick) if previous and now - previous[0] <= 60 else 0
     db.execute("""INSERT INTO admin_presence(xuid,last_seen,seconds,chilling_seconds) VALUES(?,?,?,?)
                   ON CONFLICT(xuid) DO UPDATE SET last_seen=MAX(last_seen,excluded.last_seen),
                   seconds=seconds+excluded.seconds,
@@ -318,10 +332,24 @@ def heartbeat(db, xuid, session_digest, now):
     # Credit only this session's confirmed interval, excluding time already credited by another client.
     if elapsed <= 0:
         return
-    minutes, remainder = divmod(remainder + elapsed, 60)
-    if minutes:
+    day_start = (now // 86400) * 86400
+    eligible_elapsed = elapsed
+    if prev_tick < day_start and passive_gold_today(db, xuid, prev_tick) >= PASSIVE_DAILY_GOLD_CAP:
+        remainder = 0
+        eligible_elapsed = max(0, now - day_start)
+    earned_today = passive_gold_today(db, xuid, now)
+    remaining_cap = max(0, PASSIVE_DAILY_GOLD_CAP - earned_today)
+    if remaining_cap <= 0:
+        remainder = 0
+        credited = 0
+    else:
+        raw_gold, remainder = divmod(remainder + eligible_elapsed, PASSIVE_SECONDS_PER_GOLD)
+        credited = min(raw_gold, remaining_cap)
+        if earned_today + credited >= PASSIVE_DAILY_GOLD_CAP:
+            remainder = 0
+    if credited > 0:
         db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
-                   (xuid, f"presence:{now}", minutes, now))
+                   (xuid, f"presence:{now}", credited, now))
     db.execute("UPDATE accounts SET last_seen=?,remainder=? WHERE xuid=?", (now, remainder, xuid))
 
 
@@ -447,7 +475,8 @@ def starter_room_state():
     )
 
 
-def snapshot(db, xuid):
+def snapshot(db, xuid, now=None):
+    now = int(time()) if now is None else now
     def amounts(table, column):
         return dict(db.execute(f"SELECT {column},quantity FROM {table} WHERE xuid=?", (xuid,)))
     decks = [{"slot": slot, "name": name, "cards": json.loads(cards)} for slot, name, cards in
@@ -491,6 +520,9 @@ def snapshot(db, xuid):
             deck["order"] = order
     result["shopPrices"] = shop_price_overrides(db)
     result["shopHiddenItems"] = shop_hidden_items(db)
+    result["passiveGoldToday"] = passive_gold_today(db, xuid, now)
+    result["passiveDailyCap"] = PASSIVE_DAILY_GOLD_CAP
+    result["passiveSecondsPerGold"] = PASSIVE_SECONDS_PER_GOLD
     result["avatarSync"] = True
     result["minigameRewards"] = replay_rewards_available()
     result["pokerPilot"] = result["minigameRewards"]  # Compatibility with existing builds.
@@ -1872,7 +1904,7 @@ def application(env, respond):
                             raise LookupError
                         result["linkCode"] = create_kofi_test_link(db, xuid, now)
                     else:
-                        result.update(snapshot(db, xuid))
+                        result.update(snapshot(db, xuid, now=now))
                         if stripe_test_enabled():
                             result["stripeTestCheckout"] = True
                         if stripe_checkout_enabled(True) and (stripe_live_public() or stripe_live_pilot_allows(xuid)):

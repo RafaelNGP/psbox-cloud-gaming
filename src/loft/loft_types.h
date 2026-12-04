@@ -16,7 +16,9 @@ namespace xc::loft {
 constexpr int kTileSize = 32;
 constexpr int kMapWidth = 25;
 constexpr int kMapHeight = 13;
-constexpr int kGoldPerMinute = 1;
+constexpr int kPassiveGoldIntervalSeconds = 300;
+constexpr int kPassiveGoldIntervalMinutes = 5;
+constexpr int kPassiveDailyGoldCap = 100;
 constexpr int kMinigameWinGold = 5;
 constexpr float kConsumableHoldSeconds = 90.0f;
 
@@ -181,7 +183,7 @@ inline const char* shopCategoryShortTag(ShopCategory c) {
 }
 
 enum class Currency {
-    Gold = 1 // Unified Loft & PSBox currency (1 Gold/min active usage, +5 Gold/minigame win)
+    Gold = 1 // Unified Loft & PSBox currency (1 Gold / 5 min active usage up to 100/day, +5 Gold/minigame win)
 };
 
 enum class Facing {
@@ -210,6 +212,8 @@ struct LoftWallet {
     int gold = 200;
     int totalPlaySeconds = 0;
     int activeGoldRemainderSeconds = 0;
+    std::string passiveGoldUtcDate;
+    int passiveGoldEarnedToday = 0;
     bool roomLightOn = false; // false = Real Dynamic Lighting; true = Full Bright General Light
     std::string p2pRoomCode;
     std::vector<TransactionRecord> transactions;

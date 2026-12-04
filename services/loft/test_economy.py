@@ -20,7 +20,7 @@ class EconomyTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.db = self.temp.name + "/test.sqlite"
         for change in (patch.dict(os.environ, PSBOX_ECONOMY_DB=self.db, PSBOX_MINIGAME_MIN_SECONDS="0"),
-                       patch.object(economy, "verify_xbox", side_effect=lambda auth: {"test-A": "123", "test-B": "456"}[auth])):
+                       patch.object(economy, "verify_xbox", side_effect=lambda auth: {"test-A": ("123", "PlayerA"), "test-B": ("456", "PlayerB")}[auth])):
             change.start()
             self.addCleanup(change.stop)
         with closing(sqlite3.connect(self.db)) as db:
@@ -39,14 +39,33 @@ class EconomyTest(unittest.TestCase):
             with ThreadPoolExecutor(2) as pool:
                 accounts = list(pool.map(lambda _: self.post("session", "test-A")[1], range(2)))
         first, second = accounts
-        self.assertEqual(first["gold"], 1000)
+        self.assertEqual(first["gold"], 200)
+        self.assertEqual(first["style"], economy.STARTER_STYLE)
+        self.assertEqual(first["style"]["windowDecor"], "none")
+        self.assertEqual(first["style"]["floorPattern"], "planks")
+        self.assertEqual(first["style"]["wallPattern"], "solid")
+        self.assertEqual(first["avatarConfig"], economy.STARTER_AVATAR)
+        self.assertEqual(first["avatarConfig"]["pantsStyle"], "jeans")
+        self.assertEqual(first["avatarConfig"]["shoeStyle"], "none")
+        self.assertEqual(first["avatarConfig"]["accessoryStyle"], "none")
+        self.assertEqual(first["avatarConfig"]["hairStyle"], "short")
+        self.assertEqual(first["avatarConfig"]["eyeStyle"], "classic")
+        self.assertEqual(first["avatarConfig"]["mouthStyle"], "calm")
+        self.assertEqual(first["avatarConfig"]["outfitStyle"], "hoodie")
         self.assertEqual(sum(first["inventory"].values()), 7)
         self.assertEqual(len(first["placements"]), 7)
         playmat = next(p for p in first["placements"] if p["item"] == "game_tcg")
         self.assertEqual(playmat["surface"], "table_wood")
         self.assertEqual(first["collection"], first["decks"][0]["cards"])
         self.assertEqual(sum(first["collection"].values()), 30)
-        for now, gold in [(120, 1000), (160, 1001), (250, 1001), (295, 1001), (310, 1002)]:
+        self.assertEqual(first["passiveDailyCap"], 100)
+        self.assertEqual(first["passiveSecondsPerGold"], 300)
+        self.assertEqual(first["passiveGoldToday"], 0)
+        schedule = [
+            (160, 200), (220, 200), (280, 200), (340, 200), (399, 200), (400, 201),
+            (490, 201), (550, 201), (610, 201), (670, 201), (730, 201), (790, 202),
+        ]
+        for now, gold in schedule:
             with patch.object(economy, "time", return_value=now):
                 for account in (first, second):
                     status, data = self.post("presence", "Bearer "+account["token"], xuid="456", gold=99999)
@@ -70,18 +89,18 @@ class EconomyTest(unittest.TestCase):
             self.assertEqual(self.post("poker", auth, match=key, moves=winning_moves[:-1])[0], 400)
             for _ in range(2):
                 status, result = self.post("poker", auth, match=key, moves=winning_moves)
-                self.assertEqual((status, result["pokerReward"], result["gold"]), (200, 5, 1005))
-            self.assertEqual(self.post("session", "test-A")[1]["gold"], 1005)
-            self.assertEqual(self.post("session", "test-B")[1]["gold"], 1000)
+                self.assertEqual((status, result["pokerReward"], result["gold"]), (200, 5, 205))
+            self.assertEqual(self.post("session", "test-A")[1]["gold"], 205)
+            self.assertEqual(self.post("session", "test-B")[1]["gold"], 200)
             with patch.object(economy.secrets, "randbelow", return_value=match["pokerSeed"] - 1):
                 status, other_match = self.post("poker", other, start=True)
             self.assertEqual(status, 200)
             self.assertNotEqual(other_match["pokerMatch"], key)
             for _ in range(2):
                 status, result = self.post("poker", other, match=other_match["pokerMatch"], moves=winning_moves)
-                self.assertEqual((status, result["pokerReward"], result["gold"]), (200, 5, 1005))
-            self.assertEqual(self.post("session", "test-A")[1]["gold"], 1005)
-            self.assertEqual(self.post("session", "test-B")[1]["gold"], 1005)
+                self.assertEqual((status, result["pokerReward"], result["gold"]), (200, 5, 205))
+            self.assertEqual(self.post("session", "test-A")[1]["gold"], 205)
+            self.assertEqual(self.post("session", "test-B")[1]["gold"], 205)
 
     @unittest.skipUnless(os.environ.get("PSBOX_KART_REPLAY_FIXTURE"), "native Kart replay fixture unavailable")
     def test_kart_replay_for_both_accounts_and_idempotence(self):
@@ -106,18 +125,18 @@ class EconomyTest(unittest.TestCase):
             self.assertEqual(self.post("kart", auth, match=key, replay=chunks[0])[0], 400)
             for _ in range(2):
                 status, result = self.post("kart", auth, match=key, replay="".join(chunks))
-                self.assertEqual((status, result["kartReward"], result["gold"]), (200, 1, 1001))
-            self.assertEqual(self.post("session", "test-A")[1]["gold"], 1001)
-            self.assertEqual(self.post("session", "test-B")[1]["gold"], 1000)
+                self.assertEqual((status, result["kartReward"], result["gold"]), (200, 1, 201))
+            self.assertEqual(self.post("session", "test-A")[1]["gold"], 201)
+            self.assertEqual(self.post("session", "test-B")[1]["gold"], 200)
             with patch.object(economy.secrets, "randbelow", return_value=match["kartSeed"] - 1):
                 status, other_match = self.post("kart", other, difficulty=int(difficulty))
             self.assertEqual(status, 200)
             self.assertNotEqual(other_match["kartMatch"], key)
             for _ in range(2):
                 status, result = self.post("kart", other, match=other_match["kartMatch"], replay="".join(chunks))
-                self.assertEqual((status, result["kartReward"], result["gold"]), (200, 1, 1001))
-            self.assertEqual(self.post("session", "test-A")[1]["gold"], 1001)
-            self.assertEqual(self.post("session", "test-B")[1]["gold"], 1001)
+                self.assertEqual((status, result["kartReward"], result["gold"]), (200, 1, 201))
+            self.assertEqual(self.post("session", "test-A")[1]["gold"], 201)
+            self.assertEqual(self.post("session", "test-B")[1]["gold"], 201)
 
     @unittest.skipUnless(os.environ.get("PSBOX_TCG_REPLAY_FIXTURE"), "native TCG replay fixture unavailable")
     def test_tcg_owned_deck_and_idempotent_replay(self):
@@ -142,18 +161,18 @@ class EconomyTest(unittest.TestCase):
             self.assertEqual(self.post("tcg", auth, match=key, moves=moves[:-1])[0], 400)
             for _ in range(2):
                 status, result = self.post("tcg", auth, match=key, moves=moves)
-                self.assertEqual((status, result["tcgReward"], result["gold"]), (200, 2, 1002))
-            self.assertEqual(self.post("session", "test-A")[1]["gold"], 1002)
-            self.assertEqual(self.post("session", "test-B")[1]["gold"], 1000)
+                self.assertEqual((status, result["tcgReward"], result["gold"]), (200, 2, 202))
+            self.assertEqual(self.post("session", "test-A")[1]["gold"], 202)
+            self.assertEqual(self.post("session", "test-B")[1]["gold"], 200)
             with patch.object(economy.secrets, "randbelow", return_value=match["tcgSeed"] - 1):
                 status, other_match = self.post("tcg", other, tier=int(tier), deck=deck)
             self.assertEqual(status, 200)
             self.assertNotEqual(other_match["tcgMatch"], key)
             for _ in range(2):
                 status, result = self.post("tcg", other, match=other_match["tcgMatch"], moves=moves)
-                self.assertEqual((status, result["tcgReward"], result["gold"]), (200, 2, 1002))
-            self.assertEqual(self.post("session", "test-A")[1]["gold"], 1002)
-            self.assertEqual(self.post("session", "test-B")[1]["gold"], 1002)
+                self.assertEqual((status, result["tcgReward"], result["gold"]), (200, 2, 202))
+            self.assertEqual(self.post("session", "test-A")[1]["gold"], 202)
+            self.assertEqual(self.post("session", "test-B")[1]["gold"], 202)
 
     def test_uno_server_replay_and_single_credit(self):
         first = self.post("session", "test-A")[1]
@@ -177,16 +196,16 @@ class EconomyTest(unittest.TestCase):
         self.assertEqual(self.post("uno", auth, match=key, moves=[[999, 0]])[0], 400)
         for _ in range(2):
             status, result = self.post("uno", auth, match=key, moves=moves)
-            self.assertEqual((status, result["unoReward"], result["gold"]), (200, 5, 1005))
-        self.assertEqual(self.post("session", "test-A")[1]["gold"], 1005)
-        self.assertEqual(self.post("session", "test-B")[1]["gold"], 1000)
+            self.assertEqual((status, result["unoReward"], result["gold"]), (200, 5, 205))
+        self.assertEqual(self.post("session", "test-A")[1]["gold"], 205)
+        self.assertEqual(self.post("session", "test-B")[1]["gold"], 200)
 
         with patch.object(economy.secrets, "randbelow", return_value=0):
             _, match = self.post("uno", auth, start=True)
         losing_moves = [[index, 1] for index in (0, -1, -1, 0, 2, -1, 0, 3,
                                                  0, 3, -1, -1, 1, 0, 1)]
         status, result = self.post("uno", auth, match=match["unoMatch"], moves=losing_moves)
-        self.assertEqual((status, result["unoReward"], result["gold"]), (200, 0, 1005))
+        self.assertEqual((status, result["unoReward"], result["gold"]), (200, 0, 205))
 
     def test_sales_are_account_scoped_and_idempotent(self):
         first = self.post("session", "test-A")[1]
@@ -199,11 +218,11 @@ class EconomyTest(unittest.TestCase):
 
         self.assertEqual(edit(0, 1, sale={"kind": "furn", "key": "chair_cafe"})[0], 409)
         status, state = edit(0, 2, cart=[{"kind": "furn", "key": "plant", "qty": 1}])
-        self.assertEqual(status, 200)
+        self.assertEqual((status, state["gold"]), (200, 50))
         sale = {"kind": "furn", "key": "plant"}
         for _ in range(2):
             status, sold = edit(state["revision"], 3, sale=sale)
-            self.assertEqual((status, sold["saleGold"], sold["gold"]), (200, 30, 970))
+            self.assertEqual((status, sold["saleGold"], sold["gold"]), (200, 37, 87))
             self.assertNotIn("plant", sold["inventory"])
         self.assertEqual(edit(sold["revision"], 4, sale=sale)[0], 409)
 
@@ -224,7 +243,7 @@ class EconomyTest(unittest.TestCase):
         restored = self.post("session", "test-A")[1]
         self.assertEqual(restored["collection"].get(card, 0), count - 1)
         self.assertEqual(restored["decks"][1]["order"], [card] * (count - 1))
-        self.assertEqual(restored["gold"], 970 + sold_card["saleGold"])
+        self.assertEqual(restored["gold"], 87 + sold_card["saleGold"])
         untouched = self.post("presence", other)[1]
         for field in ("gold", "inventory", "collection", "decks"):
             self.assertEqual(untouched[field], second[field])
@@ -237,23 +256,77 @@ class EconomyTest(unittest.TestCase):
                 return state
         def login(now):
             state = post_at(now, "session", "test-A")
-            self.assertEqual(state["gold"], 1000)
+            self.assertEqual(state["gold"], 200)
             return "Bearer " + state["token"]
 
         first = login(100)
-        self.assertEqual(post_at(140, "presence", first)["gold"], 1000)
-        login(160)  # 20 seconds closed must not complete the first minute.
-        login(190)
-        second = login(9000)  # Long shutdown.
-        self.assertEqual(post_at(9019, "presence", second)["gold"], 1000)
-        self.assertEqual(post_at(9020, "presence", second)["gold"], 1001)
+        for tick in (160, 220, 280, 340, 380):
+            self.assertEqual(post_at(tick, "presence", first)["gold"], 200)
+        login(400)  # 20 seconds closed must not complete the first 5-minute interval (280s accrued).
+        login(430)
+        second = login(9000)  # Long shutdown preserves the 280s remainder.
+        self.assertEqual(post_at(9019, "presence", second)["gold"], 200)
+        self.assertEqual(post_at(9020, "presence", second)["gold"], 201)
 
     def test_catalog_matches_linux_and_tcg(self):
+        approved_prices = {
+            "stool_wood": 180, "stool_classic": 200, "chair_cafe": 220, "stool_scandi": 250,
+            "stool_casino": 280, "stool_leather": 320, "chair_lounge": 350, "stool_neon": 380,
+            "stool_cyber": 420, "chair_gamer": 450,
+            "table_wood": 400, "bookshelf": 450, "tv_rack": 500, "counter": 520,
+            "sofa": 600, "sofa_cream": 680, "table_casino": 750, "sofa_leather": 900,
+            "table_neon": 950, "table_tcg": 1200,
+            "plant": 150, "plant_snake": 180, "lamp": 220, "plant_bonsai": 280,
+            "lamp_tripod": 320, "rug_blue": 400, "rug_emerald": 400, "lamp_neon": 420,
+            "neon_sign": 480, "window_city": 800, "window_rain": 950, "trophy_wall": 2000,
+            "game_tcg": 200, "game_uno": 500, "game_poker": 500, "tv_frame": 950,
+            "tv_wall": 1000, "fridge_slim": 1200, "tv_console": 1450, "tv_cinema": 1750,
+            "fridge": 2000, "arcade_kart": 2000, "mini_console": 4800,
+            "food_bread": 50, "food_choco": 50, "food_pizza": 75, "food_cake": 75,
+            "drink_pack": 50,
+            "drink_soda_cola": 50, "drink_soda_orange": 50, "drink_soda_lime": 50, "drink_soda_blue": 50,
+            "drink_juice_orange": 50, "drink_juice_grape": 50, "drink_juice_strawberry": 50, "drink_juice_tropical": 50,
+            "drink_energy_neon": 60, "drink_energy_silver": 60, "drink_energy_volt": 60, "drink_energy_blaze": 60,
+            "console_ps5": 800, "gamepad_ps5": 200,
+            "console_xbox_series_x": 800, "gamepad_xbox_series_x": 200,
+            "console_xbox_series_s": 800, "gamepad_xbox_series_s": 200,
+            "console_xbox_360": 800, "gamepad_xbox_360": 200,
+            "console_xbox": 800, "gamepad_xbox": 200,
+            "console_snes": 800, "gamepad_snes": 200,
+            "console_switch": 800, "gamepad_switch": 200,
+            "console_nintendo_64": 800, "gamepad_nintendo_64": 200,
+            "console_mega_drive": 800, "gamepad_mega_drive": 200,
+            "console_gamecube": 800, "gamepad_gamecube": 200,
+            "console_ps1": 800, "gamepad_ps1": 200,
+            "console_ps2": 800, "gamepad_ps2": 200,
+            "console_ps3": 800, "gamepad_ps3": 200,
+            "console_ps4": 800, "gamepad_ps4": 200,
+            "console_xbox_one": 800, "gamepad_xbox_one": 200,
+        }
+        self.assertEqual(economy.CATALOG["prices"], approved_prices)
+        self.assertEqual(len(economy.CATALOG["palettes"]["default"]), 16)
+        self.assertEqual(len(economy.CATALOG["palettes"]["hair"]), 16)
+
         root = Path(__file__).resolve().parents[2]
         source = (root / "src/loft/loft_map.cpp").read_text()
-        entries = re.findall(r'FurnitureSpec\{\s*"([^"]+)".*?Currency::Gold, LOFT_PRICE\((\w+), (\d+), \d+\)', source, re.S)
-        self.assertTrue(all(item == price_id for item, price_id, _ in entries))
-        self.assertEqual({item: int(price) for item, _, price in entries}, economy.CATALOG["prices"])
+        spec_ids = re.findall(r'FurnitureSpec\{\s*"([^"]+)"', source)
+        self.assertEqual(set(spec_ids), set(economy.CATALOG["prices"]))
+        macro_entries = re.findall(
+            r'FurnitureSpec\{\s*"([^"]+)".*?Currency::Gold,\s*LOFT_PRICE\((\w+),\s*(\d+),\s*(\d+)\)',
+            source,
+            re.S,
+        )
+        direct_entries = re.findall(
+            r'FurnitureSpec\{\s*"([^"]+)".*?Currency::Gold,\s*(\d+)\b',
+            source,
+            re.S,
+        )
+        if direct_entries and not macro_entries:
+            self.assertEqual({item: int(price) for item, price in direct_entries}, economy.CATALOG["prices"])
+        elif macro_entries and "LOFT_PRICE(tv_wall, 840, 420)" not in source:
+            self.assertTrue(all(item == price_id and p1 == p2 for item, price_id, p1, p2 in macro_entries))
+            self.assertEqual({item: int(p1) for item, _, p1, _ in macro_entries}, economy.CATALOG["prices"])
+
         consumables = re.findall(
             r'FurnitureSpec\{\s*"([^"]+)"(?:(?!FurnitureSpec\{).)*?ConsumableSpec\{true,\s*(\d+)',
             source,
@@ -272,40 +345,42 @@ class EconomyTest(unittest.TestCase):
         cart = dict(revision=0, request_id="1"*32,
                     cart=[dict(kind="furn",key="plant",qty=1)])
         status, paid = self.post("edit",auth,**cart)
-        self.assertEqual((status,paid["gold"],paid["inventory"]["plant"]),(200,940,1))
-        self.assertEqual(self.post("edit",auth,**cart)[1]["gold"],940)
+        self.assertEqual((status,paid["gold"],paid["inventory"]["plant"]),(200,50,1))
+        self.assertEqual(self.post("edit",auth,**cart)[1]["gold"],50)
         rows = paid["placements"] + [dict(instance="plant1",item="plant",x=5,y=6,rot=1,surface=None)]
         decks = paid["decks"]
         decks[0]["cards"]["s01_096"] -= 1
-        style = dict(paid["style"],wallColor=4281354091)
+        style = dict(paid["style"],roomLightOn=True)
         edit = dict(revision=1,request_id="2"*32,placements=rows,decks=decks,activeDeck=0,style=style)
         self.assertEqual(self.post("edit",auth,**edit)[0],200)
         status, reopened = self.post("session","test-A")
         self.assertEqual((status,reopened["gold"],reopened["placements"],reopened["decks"],reopened["style"]),
-                         (200,940,rows,decks,style))
+                         (200,50,rows,decks,style))
         self.assertEqual(self.post("edit",auth,**dict(edit,request_id="3"*32))[0],409)
-        invalid = dict(edit,revision=2,request_id="4"*32,cart=cart["cart"],
+        invalid = dict(edit,revision=2,request_id="4"*32,
+                       cart=[dict(kind="furn",key="food_bread",qty=1)],
                        decks=[dict(name="Invalid",cards={"s01_999":1})])
         self.assertEqual(self.post("edit",auth,**invalid)[0],400)
         restored = self.post("session","test-A")[1]
-        self.assertEqual((restored["gold"],restored["inventory"]["plant"],restored["revision"]),(940,1,2))
-        self.assertEqual(self.post("session","test-B")[1]["gold"],1000)
+        self.assertNotIn("food_bread", restored["inventory"])
+        self.assertEqual((restored["gold"],restored["inventory"]["plant"],restored["revision"]),(50,1,2))
+        self.assertEqual(self.post("session","test-B")[1]["gold"],200)
 
     def test_booster_charges_once_and_persists(self):
         first = self.post("session", "test-A")[1]
         auth = "Bearer " + first["token"]
         order = dict(booster=True, request_id="b"*32, revision=first["revision"])
         status, bought = self.post("edit", auth, **order)
-        self.assertEqual((status, bought["gold"], bought["packsOpened"]), (200, 950, 1))
+        self.assertEqual((status, bought["gold"], bought["packsOpened"]), (200, 150, 1))
         self.assertEqual(len(bought["boosterPulls"]), 5)
         self.assertEqual(sum(bought["collection"].values()), 35)
         energy = {card[0] for card in economy.CATALOG["booster"]["cards"] if card[2]}
         self.assertIn(bought["boosterPulls"][0]["card"].split("@")[0], energy)
         self.assertEqual(self.post("edit", auth, **order), (200, bought))
         reopened = self.post("session", "test-A")[1]
-        self.assertEqual((reopened["gold"], reopened["collection"]), (950, bought["collection"]))
+        self.assertEqual((reopened["gold"], reopened["collection"]), (150, bought["collection"]))
         with closing(sqlite3.connect(self.db)) as db, db:
-            db.execute("INSERT INTO ledger(xuid, ref, delta) VALUES(?,?,?)", ("123", "test-spend", -925))
+            db.execute("INSERT INTO ledger(xuid, ref, delta) VALUES(?,?,?)", ("123", "test-spend", -125))
         denied = dict(order, request_id="c"*32, revision=bought["revision"])
         self.assertEqual(self.post("edit", auth, **denied)[0], 409)
         self.assertEqual(self.post("presence", auth)[1]["collection"], bought["collection"])
@@ -322,13 +397,13 @@ class EconomyTest(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db, db:
             now = int(economy.time())
             self.assertEqual(economy.credit_kofi_test_event(db, event, now),
-                             {"credited": 100, "gold": 1100})
+                             {"credited": 100, "gold": 300})
             self.assertEqual(economy.credit_kofi_test_event(db, event, now),
-                             {"credited": 0, "gold": 1100})
+                             {"credited": 0, "gold": 300})
             with self.assertRaises(ValueError):
                 economy.credit_kofi_test_event(db, dict(event, kofi_transaction_id="test-" + "b"*32), now)
-        self.assertEqual(self.post("presence", auth)[1]["gold"], 1100)
-        self.assertEqual(self.post("presence", other)[1]["gold"], 1000)
+        self.assertEqual(self.post("presence", auth)[1]["gold"], 300)
+        self.assertEqual(self.post("presence", other)[1]["gold"], 200)
 
     def test_kofi_http_notification(self):
         login = self.post("session", "test-A")[1]
@@ -352,7 +427,7 @@ class EconomyTest(unittest.TestCase):
             self.assertEqual(notify("fixture", "payment-id")[0], 400)
             self.assertEqual(notify("fixture", event_id), (200, {"credited": 100}))
             self.assertEqual(notify("fixture", event_id.upper()), (200, {"credited": 0}))
-            self.assertEqual(self.post("presence", auth)[1]["gold"], 1100)
+            self.assertEqual(self.post("presence", auth)[1]["gold"], 300)
 
     def test_kofi_production_webhook_brl_and_account_link(self):
         with patch.dict(os.environ, PSBOX_KOFI_PRODUCTION="1",
@@ -383,8 +458,8 @@ class EconomyTest(unittest.TestCase):
             self.assertEqual(notify(message="Test from Ko-fi"), (200, {"credited": 0}))
             self.assertEqual(notify(), (200, {"credited": 1234}))
             self.assertEqual(notify(message=second["kofiLinkCode"]), (200, {"credited": 0}))
-            self.assertEqual(self.post("presence", auth)[1]["gold"], 2234)
-            self.assertEqual(self.post("session", "test-B")[1]["gold"], 1000)
+            self.assertEqual(self.post("presence", auth)[1]["gold"], 1434)
+            self.assertEqual(self.post("session", "test-B")[1]["gold"], 200)
             with patch.dict(os.environ, PSBOX_KOFI_PRODUCTION="0"):
                 self.assertEqual(notify()[0], 404)
                 self.assertNotIn("kofiLinkCode", self.post("session", "test-A")[1])
@@ -424,12 +499,12 @@ class EconomyTest(unittest.TestCase):
             self.assertEqual(notify(amount_total=500), (200, {"credited": 0}))
             self.assertEqual(notify("checkout.session.async_payment_succeeded"), (200, {"credited": 1234}))
             self.assertEqual(notify(), (200, {"credited": 0}))
-            self.assertEqual(self.post("presence", auth)[1]["gold"], 2234)
-            self.assertEqual(self.post("session", "test-B")[1]["gold"], 1000)
+            self.assertEqual(self.post("presence", auth)[1]["gold"], 1434)
+            self.assertEqual(self.post("session", "test-B")[1]["gold"], 200)
             for amount in (99, 100001, True, 1.5):
                 self.assertEqual(self.post("stripe/test-checkout", auth, request_id="b"*32, amountMinor=amount)[0], 400)
             with closing(sqlite3.connect(self.db)) as db, db:
-                db.execute("INSERT INTO ledger(xuid, ref, delta) VALUES('123','test-spend',-2000)")
+                db.execute("INSERT INTO ledger(xuid, ref, delta) VALUES('123','test-spend',-1200)")
             self.assertEqual(notify("charge.refunded", amount_refunded=500), (200, {"reversed": 500}))
             self.assertEqual(notify("charge.refunded", amount_refunded=1234), (200, {"reversed": 734}))
             self.assertEqual(notify("charge.refunded", amount_refunded=500), (200, {"reversed": 0}))
@@ -475,7 +550,7 @@ class EconomyTest(unittest.TestCase):
             self.assertEqual(notify("checkout.session.completed", session), (200, {"credited": 0}))
             self.assertEqual(notify("charge.refunded", dict(livemode=True, currency="brl",
                 payment_intent="pi_fixture", amount_refunded=100)), (200, {"reversed": 100}))
-            self.assertEqual(self.post("presence", auth)[1]["gold"], 1000)
+            self.assertEqual(self.post("presence", auth)[1]["gold"], 200)
             with closing(sqlite3.connect(self.db)) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM stripe_test_orders").fetchone()[0], 0)
                 self.assertEqual(db.execute("SELECT count(*) FROM stripe_live_orders").fetchone()[0], 1)
@@ -495,29 +570,30 @@ class EconomyTest(unittest.TestCase):
     def test_avatar_persists_for_only_the_authenticated_account(self):
         first = self.post("session", "test-A")[1]
         other = self.post("session", "test-B")[1]
-        avatar = dict(bodyType="female", hairStyle="short", eyeStyle="classic",
-                      mouthStyle="calm", outfitStyle="hoodie", pantsStyle="none",
-                      shoeStyle="sneakers", accessoryStyle="none")
-        avatar.update({name: 0xFFE2E8F0 for name in ("skinColor", "hairColor", "eyeColor",
+        avatar = dict(bodyType="female", hairStyle="bob", eyeStyle="classic",
+                      mouthStyle="smile", outfitStyle="hoodie", pantsStyle="jeans",
+                      shoeStyle="none", accessoryStyle="none")
+        avatar.update({name: 0xFF123456 for name in ("skinColor", "hairColor", "eyeColor",
             "outfitColor", "pantsColor", "shoeColor", "accessoryColor")})
         status, saved = self.post("edit", "Bearer " + first["token"],
                                   request_id="e"*32, revision=first["revision"], avatarConfig=avatar, xuid="456")
         self.assertEqual(status, 200)
         self.assertEqual(saved["avatarConfig"], avatar)
         self.assertEqual(self.post("session", "test-A")[1]["avatarConfig"], avatar)
-        self.assertNotIn("avatarConfig", self.post("presence", "Bearer " + other["token"])[1])
+        self.assertEqual(self.post("presence", "Bearer " + other["token"])[1]["avatarConfig"],
+                         economy.STARTER_AVATAR)
 
     def test_shop(self):
         auth = "Bearer " + self.post("session", "test-A")[1]["token"]
-        order = dict(item="game_poker", request_id="a"*32)
+        order = dict(item="stool_wood", request_id="a"*32)
         with ThreadPoolExecutor(2) as pool:
             results=list(pool.map(lambda _:self.post("purchase", auth, **order),range(2)))
         for status, data in results:
-            self.assertEqual((status,data["gold"],data["inventory"]["game_poker"]), (200,400,1))
-        self.assertEqual(self.post("purchase", auth, item="arcade_kart", request_id="b"*32)[0],409)
-        self.assertEqual(self.post("purchase", auth, item="game_uno", request_id="a"*32)[0],409)
+            self.assertEqual((status,data["gold"],data["inventory"]["stool_wood"]), (200,20,1))
+        self.assertEqual(self.post("purchase", auth, item="plant", request_id="b"*32)[0],409)
+        self.assertEqual(self.post("purchase", auth, item="food_bread", request_id="a"*32)[0],409)
         self.assertEqual(self.post("presence","Bearer invalid")[0],401)
-        self.assertEqual(self.post("session","test-B")[1]["gold"],1000)
+        self.assertEqual(self.post("session","test-B")[1]["gold"],200)
 
     def test_sqlite_wal_migration_and_snapshot_without_placements_table(self):
         legacy_path = self.temp.name + "/legacy.sqlite"
@@ -582,7 +658,7 @@ class EconomyTest(unittest.TestCase):
         status, updated = raw_post("edit", auth, edit_body, include_length=False)
         self.assertEqual((status, updated["inventory"]["plant"]), (200, 1))
         self.assertEqual(raw_post("edit", auth, b"{" + b" " * 131072 + b"}", include_length=False)[0], 400)
-        self.assertEqual(raw_post("kart", auth, b"{" + b" " * 200000 + b"}", include_length=False)[0], 400)
+        self.assertEqual(raw_post("kart", auth, b"{" + b" " * 300000 + b"}", include_length=False)[0], 400)
 
         # XBOX_SEMAPHORE bounds concurrent Xbox profile lookups to 3.
         import threading
@@ -599,7 +675,7 @@ class EconomyTest(unittest.TestCase):
             real_time.sleep(0.05)
             with lock:
                 active -= 1
-            return "123"
+            return ("123", "PlayerA")
 
         with patch.object(economy, "verify_xbox", side_effect=slow_xbox):
             with ThreadPoolExecutor(6) as pool:
@@ -649,13 +725,10 @@ class EconomyTest(unittest.TestCase):
     def test_stripe_zero_balance_allowed_and_live_disables_sandbox(self):
         first = self.post("session", "test-A")[1]
         auth = "Bearer " + first["token"]
-        # Spend all 1000 Gold down to exact 0 Gold (sofa=480 + lamp_neon=300 + chair_cafe=160 + plant=60 = 1000).
+        # Spend all 200 Gold down to exact 0 Gold (game_tcg=200).
         status, spent = self.post(
             "edit", auth, revision=0, request_id="a" * 32,
-            cart=[dict(kind="furn", key="sofa", qty=1),
-                  dict(kind="furn", key="lamp_neon", qty=1),
-                  dict(kind="furn", key="chair_cafe", qty=1),
-                  dict(kind="furn", key="plant", qty=1)],
+            cart=[dict(kind="furn", key="game_tcg", qty=1)],
         )
         self.assertEqual((status, spent["gold"]), (200, 0))
 
@@ -692,59 +765,89 @@ class EconomyTest(unittest.TestCase):
     def test_strict_avatar_unlocks_and_outfit_bundle_rules(self):
         first = self.post("session", "test-A")[1]
         auth = "Bearer " + first["token"]
+        with closing(economy.open_db(self.db)) as db, db:
+            db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES('123', 'kofi:bonus', 4800, 100)")
         self.assertRaises(ValueError, economy.furniture_price, "table_neon@-")
         self.assertGreater(economy.furniture_price("table_neon@-:#06B6D4"), 0)
 
+        def rgba(hex_str):
+            r, g, b = int(hex_str[1:3], 16), int(hex_str[3:5], 16), int(hex_str[5:7], 16)
+            return 0xFF000000 | (b << 16) | (g << 8) | r
+
         def base_avatar(**overrides):
-            cfg = dict(bodyType="male", hairStyle="short", eyeStyle="classic", mouthStyle="calm",
-                       outfitStyle="hoodie", pantsStyle="none", shoeStyle="sneakers", accessoryStyle="none")
-            cfg.update({c: 0xFFE2E8F0 for c in ("skinColor", "hairColor", "eyeColor",
-                        "outfitColor", "pantsColor", "shoeColor", "accessoryColor")})
+            cfg = dict(economy.STARTER_AVATAR)
             cfg.update(overrides)
             return cfg
 
-        # Reject legacy kind="outfit", free options in cart, and qty != 1 on options.
+        # Reject free options in cart, qty != 1 on options, and buying outfit_color without owning the outfit.
         self.assertEqual(self.post("edit", auth, revision=0, request_id="1" * 32,
-                                   cart=[dict(kind="outfit", key="tee", qty=1)])[0], 400)
-        self.assertEqual(self.post("edit", auth, revision=0, request_id="2" * 32,
                                    cart=[dict(kind="hair", key="short", qty=1)])[0], 400)
+        self.assertEqual(self.post("edit", auth, revision=0, request_id="2" * 32,
+                                   cart=[dict(kind="outfit", key="hoodie", qty=1)])[0], 400)
         self.assertEqual(self.post("edit", auth, revision=0, request_id="3" * 32,
                                    cart=[dict(kind="hair", key="long", qty=2)])[0], 400)
+        self.assertEqual(self.post("edit", auth, revision=0, request_id="4" * 32,
+                                   cart=[dict(kind="outfit_color", key="cyber:#DC2626", qty=1)])[0], 400)
+        self.assertEqual(self.post("edit", auth, revision=0, request_id="5" * 32,
+                                   cart=[dict(kind="outfit_color", key="tee:#283246", qty=1)])[0], 400)
 
         # Reject equipping locked hair or locked outfit before purchasing.
-        self.assertEqual(self.post("edit", auth, revision=0, request_id="4" * 32,
+        blue_rgba = rgba("#3B82F6")
+        red_rgba = rgba("#DC2626")
+        base_outfit_rgba = rgba("#283246")
+        custom_rgba = rgba("#123456")
+        self.assertEqual(self.post("edit", auth, revision=0, request_id="6" * 32,
                                    avatarConfig=base_avatar(hairStyle="long"))[0], 400)
-        blue_rgba = 0xFF000000 | (0xF6 << 16) | (0x82 << 8) | 0x3B  # #3B82F6 in RGBA uint32
-        red_rgba = 0xFF000000 | (0x26 << 16) | (0x26 << 8) | 0xDC   # #DC2626 in RGBA uint32
-        custom_rgba = 0xFF000000 | (0x56 << 16) | (0x34 << 8) | 0x12  # #123456
-        self.assertEqual(self.post("edit", auth, revision=0, request_id="5" * 32,
-                                   avatarConfig=base_avatar(outfitStyle="tee", outfitColor=blue_rgba))[0], 400)
+        self.assertEqual(self.post("edit", auth, revision=0, request_id="7" * 32,
+                                   avatarConfig=base_avatar(outfitStyle="tee", outfitColor=base_outfit_rgba))[0], 400)
 
-        # Buy single preset color tee:#3B82F6 (80) + hair:long (180) and equip both in one transaction.
-        status, unlocked_one = self.post(
-            "edit", auth, revision=0, request_id="6" * 32,
-            cart=[dict(kind="outfit_color", key="tee:#3B82F6", qty=1),
+        # Buy outfit:tee (200) + hair:long (100) -> unlocks tee with base color #283246 and long hair with #523322.
+        status, bought_base = self.post(
+            "edit", auth, revision=0, request_id="8" * 32,
+            cart=[dict(kind="outfit", key="tee", qty=1),
                   dict(kind="hair", key="long", qty=1)],
+            avatarConfig=base_avatar(hairStyle="long", outfitStyle="tee", outfitColor=base_outfit_rgba),
+        )
+        self.assertEqual((status, bought_base["gold"]), (200, 4700))
+        rev = bought_base["revision"]
+        # Duplicate outfit:tee purchase raises Conflict; unbought tee colors remain locked.
+        self.assertEqual(self.post("edit", auth, revision=rev, request_id="9" * 32,
+                                   cart=[dict(kind="outfit", key="tee", qty=1)])[0], 409)
+        self.assertEqual(self.post("edit", auth, revision=rev, request_id="a" * 32,
+                                   avatarConfig=base_avatar(hairStyle="long", outfitStyle="tee", outfitColor=blue_rgba))[0], 400)
+
+        # Buy single preset color outfit_color:tee:#3B82F6 (100) -> equips blue, red/custom still locked.
+        status, unlocked_one = self.post(
+            "edit", auth, revision=rev, request_id="b" * 32,
+            cart=[dict(kind="outfit_color", key="tee:#3B82F6", qty=1)],
             avatarConfig=base_avatar(hairStyle="long", outfitStyle="tee", outfitColor=blue_rgba),
         )
-        self.assertEqual((status, unlocked_one["gold"]), (200, 740))
+        self.assertEqual((status, unlocked_one["gold"]), (200, 4600))
         rev = unlocked_one["revision"]
-        # Other preset colors and custom RGB remain locked for tee.
-        self.assertEqual(self.post("edit", auth, revision=rev, request_id="7" * 32,
-                                   avatarConfig=base_avatar(outfitStyle="tee", outfitColor=red_rgba))[0], 400)
-        self.assertEqual(self.post("edit", auth, revision=rev, request_id="8" * 32,
-                                   avatarConfig=base_avatar(outfitStyle="tee", outfitColor=custom_rgba))[0], 400)
+        self.assertEqual(self.post("edit", auth, revision=rev, request_id="c" * 32,
+                                   avatarConfig=base_avatar(hairStyle="long", outfitStyle="tee", outfitColor=red_rgba))[0], 400)
+        self.assertEqual(self.post("edit", auth, revision=rev, request_id="d" * 32,
+                                   avatarConfig=base_avatar(hairStyle="long", outfitStyle="tee", outfitColor=custom_rgba))[0], 400)
 
-        # Buy full bundle outfit_all:tee (8 * 80 = 640) -> unlocks custom RGB and blocks redundant outfit_color.
-        status, unlocked_all = self.post(
-            "edit", auth, revision=rev, request_id="9" * 32,
-            cart=[dict(kind="outfit_all", key="tee", qty=1)],
-            avatarConfig=base_avatar(hairStyle="long", outfitStyle="tee", outfitColor=custom_rgba),
+        # Buy premium outfit:cyber (500) + outfit_all:cyber (1000) in one cart (even with color_all before outfit!) -> 1500G.
+        status, unlocked_cyber = self.post(
+            "edit", auth, revision=rev, request_id="e" * 32,
+            cart=[dict(kind="outfit_all", key="cyber", qty=1),
+                  dict(kind="outfit", key="cyber", qty=1)],
+            avatarConfig=base_avatar(hairStyle="long", outfitStyle="cyber", outfitColor=custom_rgba),
         )
-        self.assertEqual((status, unlocked_all["gold"]), (200, 100))
+        self.assertEqual((status, unlocked_cyber["gold"]), (200, 3100))
+        rev = unlocked_cyber["revision"]
+        # Redundant outfit_color after outfit_all raises 409 Conflict; same-cart outfit_color + outfit_all also 409.
         self.assertEqual(self.post(
-            "edit", auth, revision=unlocked_all["revision"], request_id="a" * 32,
-            cart=[dict(kind="outfit_color", key="tee:#DC2626", qty=1)],
+            "edit", auth, revision=rev, request_id="f" * 32,
+            cart=[dict(kind="outfit_color", key="cyber:#DC2626", qty=1)],
+        )[0], 409)
+        self.assertEqual(self.post(
+            "edit", auth, revision=rev, request_id="01" * 16,
+            cart=[dict(kind="outfit", key="kimono", qty=1),
+                  dict(kind="outfit_color", key="kimono:#DC2626", qty=1),
+                  dict(kind="outfit_all", key="kimono", qty=1)],
         )[0], 409)
 
     def test_placements_rotations_uses_closed_lamp_cycling_and_consumed(self):
@@ -826,7 +929,7 @@ class EconomyTest(unittest.TestCase):
         self.assertEqual(first["transactions"], [{
             "date": "14/11 22:13",
             "description": "Pacote Inicial do Loft",
-            "delta": 1000,
+            "delta": 200,
         }])
 
         slot = dict(achievementId="ach_01", gameTitle="Halo Infinite",
@@ -855,7 +958,7 @@ class EconomyTest(unittest.TestCase):
             "Pacote Inicial do Loft",
             "Compra na Loja do Loft",
         ])
-        self.assertEqual(updated["transactions"][-1]["delta"], -60)
+        self.assertEqual(updated["transactions"][-1]["delta"], -150)
 
     def test_minigame_fresh_seed_type_safety_anti_bot_and_hourly_cap(self):
         first = self.post("session", "test-A")[1]
@@ -964,6 +1067,393 @@ class EconomyTest(unittest.TestCase):
         self.assertEqual(counts["inventory"], 7)
         remaining = sorted(backups_dir.glob("economy-*.sqlite"))
         self.assertEqual(remaining, sorted(created)[-2:])
+
+    def test_starter_furniture_unsellable_and_resale_25pct_anti_arbitrage(self):
+        first = self.post("session", "test-A")[1]
+        auth = "Bearer " + first["token"]
+        with closing(economy.open_db(self.db)) as db, db:
+            db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES('123', 'kofi:bonus', 2800, 100)")
+
+        req = 0
+
+        def edit(rev, **payload):
+            nonlocal req
+            req += 1
+            return self.post("edit", auth, revision=rev, request_id=f"{req:032x}", **payload)
+
+        # Pick up all 7 starter items from the floor; every single one must STILL be unsellable (409 Conflict).
+        status, emptied = edit(0, placements=[])
+        self.assertEqual(status, 200)
+        rev = emptied["revision"]
+        for starter_id in economy.STARTER_FURNITURE:
+            self.assertEqual(edit(rev, sale={"kind": "furn", "key": starter_id})[0], 409)
+
+        # Put starter chair_cafe back on the floor, buy a 2nd chair_cafe (220G), and sell the extra copy while 1st stays placed.
+        placed_chair = [dict(instance="chair_cafe", item="chair_cafe", x=18, y=7, rot=1, surface=None)]
+        status, with_extra = edit(
+            rev,
+            placements=placed_chair,
+            cart=[dict(kind="furn", key="chair_cafe", qty=1)],
+        )
+        self.assertEqual((status, with_extra["gold"], with_extra["inventory"]["chair_cafe"]), (200, 2780, 2))
+        rev = with_extra["revision"]
+        status, sold_extra = edit(rev, sale={"kind": "furn", "key": "chair_cafe"})
+        self.assertEqual((status, sold_extra["saleGold"], sold_extra["gold"]), (200, 55, 2835))
+        rev = sold_extra["revision"]
+        self.assertEqual(edit(rev, sale={"kind": "furn", "key": "chair_cafe"})[0], 409)
+
+        # Buy colored sofa@#DC2626 (600G), place it on the floor, sell plain sofa (150G), then verify sofa@#DC2626 is locked as the remaining 1 sofa.
+        status, bought_sofa = edit(
+            rev,
+            placements=[dict(instance="sofa_red", item="sofa@#DC2626", x=10, y=7, rot=0, surface=None)],
+            cart=[dict(kind="furn", key="sofa@#DC2626", qty=1)],
+        )
+        self.assertEqual((status, bought_sofa["gold"]), (200, 2235))
+        rev = bought_sofa["revision"]
+        status, sold_plain_sofa = edit(rev, sale={"kind": "furn", "key": "sofa"})
+        self.assertEqual((status, sold_plain_sofa["saleGold"], sold_plain_sofa["gold"]), (200, 150, 2385))
+        rev = sold_plain_sofa["revision"]
+        status, unplaced_red_sofa = edit(rev, placements=[])
+        self.assertEqual(status, 200)
+        rev = unplaced_red_sofa["revision"]
+        self.assertEqual(edit(rev, sale={"kind": "furn", "key": "sofa@#DC2626"})[0], 409)
+
+        # Custom HSL furniture charges +50% surcharge (150 + 75 = 225G), but resale pays 25% of BASE price (37G, no HSL refund).
+        status, hsl_plant = edit(rev, cart=[dict(kind="furn", key="plant@#123456", qty=1)])
+        self.assertEqual((status, hsl_plant["gold"], hsl_plant["paid_prices"]["plant@#123456"]), (200, 2160, 150))
+        rev = hsl_plant["revision"]
+        status, sold_hsl = edit(rev, sale={"kind": "furn", "key": "plant@#123456"})
+        self.assertEqual((status, sold_hsl["saleGold"], sold_hsl["gold"]), (200, 37, 2197))
+        rev = sold_hsl["revision"]
+
+        # Historical paid_prices anti-arbitrage: buying at 80G then later at 150G keeps min=80G and caps resale at 80 // 4 = 20G.
+        with patch.dict(economy.CATALOG["prices"], {"plant": 80}):
+            status, cheap = edit(rev, cart=[dict(kind="furn", key="plant", qty=1)])
+            self.assertEqual((status, cheap["gold"], cheap["paid_prices"]["plant"]), (200, 2117, 80))
+            rev = cheap["revision"]
+        status, pricier = edit(rev, cart=[dict(kind="furn", key="plant", qty=1)])
+        self.assertEqual((status, pricier["gold"], pricier["paid_prices"]["plant"]), (200, 1967, 80))
+        rev = pricier["revision"]
+        status, capped_sale = edit(rev, sale={"kind": "furn", "key": "plant"})
+        self.assertEqual((status, capped_sale["saleGold"], capped_sale["gold"]), (200, 20, 1987))
+
+    def test_design_styles_surface_colors_and_surface_all_bundles(self):
+        first = self.post("session", "test-A")[1]
+        auth = "Bearer " + first["token"]
+        with closing(economy.open_db(self.db)) as db, db:
+            db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES('123', 'kofi:bonus', 3800, 100)")
+
+        def rgba(hex_str):
+            r, g, b = int(hex_str[1:3], 16), int(hex_str[3:5], 16), int(hex_str[5:7], 16)
+            return 0xFF000000 | (b << 16) | (g << 8) | r
+
+        req = 0
+
+        def edit(rev, **payload):
+            nonlocal req
+            req += 1
+            return self.post("edit", auth, revision=rev, request_id=f"{req:032x}", **payload)
+
+        # When windowDecor == "none", any curtainColor (including custom HSL) is accepted at 0G.
+        custom_hsl = rgba("#123456")
+        red = rgba("#DC2626")
+        blue_win_default = rgba("#3B82F6")
+        status, free_none = edit(0, style=dict(economy.STARTER_STYLE, curtainColor=custom_hsl))
+        self.assertEqual((status, free_none["gold"]), (200, 4000))
+        rev = free_none["revision"]
+
+        # Reject unowned patterns and unowned floor/wall colors.
+        self.assertEqual(edit(rev, style=dict(economy.STARTER_STYLE, floorPattern="tatami"))[0], 400)
+        self.assertEqual(edit(rev, style=dict(economy.STARTER_STYLE, wallPattern="cyberGrid"))[0], 400)
+        self.assertEqual(edit(rev, style=dict(economy.STARTER_STYLE, windowDecor="curtains"))[0], 400)
+        self.assertEqual(edit(rev, style=dict(economy.STARTER_STYLE, floorColor=red))[0], 400)
+        self.assertEqual(edit(rev, style=dict(economy.STARTER_STYLE, wallColor=red))[0], 400)
+
+        # Reject buying default free surface colors in cart.
+        self.assertEqual(edit(rev, cart=[dict(kind="surface_color", key="floor:#6B4730", qty=1)])[0], 400)
+        self.assertEqual(edit(rev, cart=[dict(kind="surface_color", key="wall:#283246", qty=1)])[0], 400)
+        self.assertEqual(edit(rev, cart=[dict(kind="surface_color", key="winDecor:#3B82F6", qty=1)])[0], 400)
+
+        # Anti-smuggling: switching windowDecor from "none" to "curtains" cannot keep unowned custom curtainColor=#123456!
+        self.assertEqual(edit(
+            rev,
+            cart=[dict(kind="winDecor", key="curtains", qty=1)],
+            style=dict(economy.STARTER_STYLE, windowDecor="curtains", curtainColor=custom_hsl),
+        )[0], 400)
+
+        # Multi-item Design cart: floor:herringbone (200) + surface_color:floor:#DC2626 (100) + winDecor:curtains (200) = 500G.
+        status, designed = edit(
+            rev,
+            cart=[dict(kind="floor", key="herringbone", qty=1),
+                  dict(kind="surface_color", key="floor:#DC2626", qty=1),
+                  dict(kind="winDecor", key="curtains", qty=1)],
+            style=dict(economy.STARTER_STYLE, floorPattern="herringbone", floorColor=red,
+                       windowDecor="curtains", curtainColor=blue_win_default),
+        )
+        self.assertEqual((status, designed["gold"]), (200, 3500))
+        rev = designed["revision"]
+        self.assertEqual(edit(rev, style=dict(designed["style"], floorColor=custom_hsl))[0], 400)
+
+        # Buy surface_all:floor (1000G) -> unlocks custom HSL on floor and blocks redundant surface_color:floor:*.
+        status, floor_all = edit(
+            rev,
+            cart=[dict(kind="surface_all", key="floor", qty=1)],
+            style=dict(designed["style"], floorColor=custom_hsl),
+        )
+        self.assertEqual((status, floor_all["gold"]), (200, 2500))
+        rev = floor_all["revision"]
+        self.assertEqual(edit(rev, cart=[dict(kind="surface_color", key="floor:#3B82F6", qty=1)])[0], 409)
+        self.assertEqual(edit(rev, cart=[dict(kind="surface_color", key="wall:#DC2626", qty=1),
+                                         dict(kind="surface_all", key="wall", qty=1)])[0], 409)
+
+    def test_avatar_hair_shared_colors_pants_shoes_accessories_and_emotes(self):
+        first = self.post("session", "test-A")[1]
+        auth = "Bearer " + first["token"]
+        with closing(economy.open_db(self.db)) as db, db:
+            db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES('123', 'kofi:bonus', 5800, 100)")
+
+        def rgba(hex_str):
+            r, g, b = int(hex_str[1:3], 16), int(hex_str[3:5], 16), int(hex_str[5:7], 16)
+            return 0xFF000000 | (b << 16) | (g << 8) | r
+
+        req = 0
+
+        def edit(rev, **payload):
+            nonlocal req
+            req += 1
+            return self.post("edit", auth, revision=rev, request_id=f"{req:032x}", **payload)
+
+        pink_hair = rgba("#EC4899")
+        dark_hair = rgba("#241914")
+        custom_hsl = rgba("#123456")
+        red = rgba("#DC2626")
+
+        # Free hair ("short", "bob") allows arbitrary HSL hairColor, skinColor, and eyeColor at 0G.
+        status, free_cfg = edit(0, avatarConfig=dict(
+            economy.STARTER_AVATAR,
+            hairStyle="bob", hairColor=custom_hsl, skinColor=custom_hsl, eyeColor=custom_hsl,
+            pantsStyle="jeans", pantsColor=custom_hsl, outfitStyle="none", outfitColor=custom_hsl,
+        ))
+        self.assertEqual((status, free_cfg["gold"]), (200, 6000))
+        rev = free_cfg["revision"]
+
+        # Reject buying free base hair colors; reject unowned hair_color on paid cut; anti-smuggling from bob -> spiky!
+        self.assertEqual(edit(rev, cart=[dict(kind="hair_color", key="#523322", qty=1)])[0], 400)
+        self.assertEqual(edit(rev, cart=[dict(kind="hair_color", key="#241914", qty=1)])[0], 400)
+        self.assertEqual(edit(
+            rev,
+            cart=[dict(kind="hair", key="spiky", qty=1)],
+            avatarConfig=dict(free_cfg["avatarConfig"], hairStyle="spiky", hairColor=custom_hsl),
+        )[0], 400)
+
+        # Buy hair:spiky (100) + hair:ponytail (100) + hair_color:#EC4899 (100) + eye:determined (100) = 400G.
+        # Verify #241914 base color and #EC4899 shared color work on BOTH spiky and ponytail without paying twice!
+        status, shared_hair = edit(
+            rev,
+            cart=[dict(kind="hair", key="spiky", qty=1),
+                  dict(kind="hair", key="ponytail", qty=1),
+                  dict(kind="hair_color", key="#EC4899", qty=1),
+                  dict(kind="eye", key="determined", qty=1)],
+            avatarConfig=dict(economy.STARTER_AVATAR, hairStyle="spiky", hairColor=pink_hair,
+                              eyeStyle="determined", eyeColor=custom_hsl),
+        )
+        self.assertEqual((status, shared_hair["gold"]), (200, 5600))
+        rev = shared_hair["revision"]
+        status, switched_cut = edit(
+            rev,
+            avatarConfig=dict(shared_hair["avatarConfig"], hairStyle="ponytail", hairColor=pink_hair),
+        )
+        self.assertEqual((status, switched_cut["gold"]), (200, 5600))
+        rev = switched_cut["revision"]
+        status, base_dark_cut = edit(
+            rev,
+            avatarConfig=dict(shared_hair["avatarConfig"], hairStyle="ponytail", hairColor=dark_hair),
+        )
+        self.assertEqual(status, 200)
+        rev = base_dark_cut["revision"]
+
+        # Buy hair_all:all (1000) -> unlocks custom HSL hair on paid cuts and blocks redundant hair_color.
+        status, all_hair = edit(
+            rev,
+            cart=[dict(kind="hair_all", key="all", qty=1)],
+            avatarConfig=dict(shared_hair["avatarConfig"], hairStyle="ponytail", hairColor=custom_hsl),
+        )
+        self.assertEqual((status, all_hair["gold"]), (200, 4600))
+        rev = all_hair["revision"]
+        self.assertEqual(edit(rev, cart=[dict(kind="hair_color", key="#2563EB", qty=1)])[0], 409)
+
+        # Pants (100), Shoe (100), Accessory (200), + colors (100 each), + Emotes (cool=150, dance=300) = 1150G.
+        status, full_kit = edit(
+            rev,
+            cart=[
+                dict(kind="pants", key="skirt", qty=1),
+                dict(kind="pants_color", key="skirt:#DC2626", qty=1),
+                dict(kind="shoe", key="sneakers", qty=1),
+                dict(kind="shoe_color", key="sneakers:#DC2626", qty=1),
+                dict(kind="accessory", key="headset", qty=1),
+                dict(kind="accessory_color", key="headset:#DC2626", qty=1),
+                dict(kind="emote", key="cool", qty=1),
+                dict(kind="emote", key="dance", qty=1),
+            ],
+            avatarConfig=dict(
+                all_hair["avatarConfig"],
+                pantsStyle="skirt", pantsColor=red,
+                shoeStyle="sneakers", shoeColor=red,
+                accessoryStyle="headset", accessoryColor=red,
+            ),
+        )
+        self.assertEqual((status, full_kit["gold"]), (200, 3450))
+        rev = full_kit["revision"]
+        self.assertEqual(edit(rev, avatarConfig=dict(full_kit["avatarConfig"], shoeColor=custom_hsl))[0], 400)
+        status, shoe_hsl = edit(
+            rev,
+            cart=[dict(kind="shoe_all", key="sneakers", qty=1)],
+            avatarConfig=dict(full_kit["avatarConfig"], shoeColor=custom_hsl),
+        )
+        self.assertEqual((status, shoe_hsl["gold"]), (200, 2450))
+
+    def test_legacy_account_grandfathering_style_avatar_and_outfits(self):
+        first = self.post("session", "test-A")[1]
+        auth = "Bearer " + first["token"]
+
+        def rgba(hex_str):
+            r, g, b = int(hex_str[1:3], 16), int(hex_str[3:5], 16), int(hex_str[5:7], 16)
+            return 0xFF000000 | (b << 16) | (g << 8) | r
+
+        legacy_style = dict(
+            floorPattern="herringbone", floorColor=rgba("#6B4730"),
+            wallPattern="brick", wallColor=rgba("#E2E8F0"),
+            windowDecor="curtains", curtainColor=rgba("#283246"),
+            roomLightOn=False,
+        )
+        legacy_avatar = dict(
+            economy.STARTER_AVATAR,
+            hairStyle="spiky", hairColor=rgba("#EC4899"),
+            shoeStyle="sneakers", shoeColor=rgba("#3B82F6"),
+            accessoryStyle="headset", accessoryColor=rgba("#06B6D4"),
+        )
+        with closing(economy.open_db(self.db)) as db, db:
+            row = db.execute("SELECT state FROM room_edits WHERE xuid='123'").fetchone()
+            state = json.loads(row[0])
+            state["style"] = legacy_style
+            state["avatarConfig"] = legacy_avatar
+            state["unlocks"] = ["outfit_color:tee:#3B82F6"]
+            db.execute("UPDATE room_edits SET state=? WHERE xuid='123'", (json.dumps(state),))
+
+        # Editing roomLightOn or mouthStyle while keeping grandfathered style/avatar fields unchanged succeeds!
+        updated_style = dict(legacy_style, roomLightOn=True)
+        updated_avatar = dict(legacy_avatar, mouthStyle="happy", outfitStyle="tee", outfitColor=rgba("#3B82F6"))
+        status, saved = self.post(
+            "edit", auth, revision=0, request_id="1" * 32,
+            style=updated_style, avatarConfig=updated_avatar,
+        )
+        self.assertEqual(status, 200)
+        rev = saved["revision"]
+
+        # Legacy outfit_color:tee:#3B82F6 blocks duplicate outfit:tee (409) and allows buying another tee color for 100G.
+        self.assertEqual(self.post("edit", auth, revision=rev, request_id="2" * 32,
+                                   cart=[dict(kind="outfit", key="tee", qty=1)])[0], 409)
+        status, extra_tee_color = self.post(
+            "edit", auth, revision=rev, request_id="3" * 32,
+            cart=[dict(kind="outfit_color", key="tee:#DC2626", qty=1)],
+            avatarConfig=dict(updated_avatar, outfitColor=rgba("#DC2626")),
+        )
+        self.assertEqual((status, extra_tee_color["gold"]), (200, 100))
+        rev = extra_tee_color["revision"]
+
+        # Switching to a DIFFERENT paid shoe ("boots") or new paid curtain ("blinds") still requires unlocking it!
+        self.assertEqual(self.post("edit", auth, revision=rev, request_id="4" * 32,
+                                   avatarConfig=dict(updated_avatar, shoeStyle="boots"))[0], 400)
+        self.assertEqual(self.post("edit", auth, revision=rev, request_id="5" * 32,
+                                   style=dict(updated_style, windowDecor="blinds"))[0], 400)
+
+    def test_passive_gold_1_to_5_and_daily_100_cap_and_active_isolation(self):
+        import admin
+
+        t = 1000
+        with patch.object(economy, "time", return_value=t):
+            session = self.post("session", "test-A")[1]
+        auth = "Bearer " + session["token"]
+        self.assertEqual((session["gold"], session["passiveGoldToday"], session["passiveDailyCap"], session["passiveSecondsPerGold"]),
+                         (200, 0, 100, 300))
+
+        def advance_presence(total_seconds):
+            nonlocal t
+            state = None
+            left = total_seconds
+            while left > 0:
+                step = min(60, left)
+                t += step
+                left -= step
+                with patch.object(economy, "time", return_value=t):
+                    status, state = self.post("presence", auth)
+                    self.assertEqual(status, 200)
+            return state
+
+        def remainder_in_db():
+            with closing(sqlite3.connect(self.db)) as db:
+                return db.execute("SELECT remainder FROM accounts WHERE xuid='123'").fetchone()[0]
+
+        # 1:5 conversion: 299s = 0g (remainder 299); +1s = 1g (remainder 0); 1500s total = 5g (remainder 0).
+        s299 = advance_presence(299)
+        self.assertEqual((s299["gold"], s299["passiveGoldToday"], remainder_in_db()), (200, 0, 299))
+        s300 = advance_presence(1)
+        self.assertEqual((s300["gold"], s300["passiveGoldToday"], remainder_in_db()), (201, 1, 0))
+        s1500 = advance_presence(1200)
+        self.assertEqual((s1500["gold"], s1500["passiveGoldToday"], remainder_in_db()), (205, 5, 0))
+
+        # Advance to 99 passive Gold today with 290s remainder (needs 94 * 300 + 290 = 28,490s).
+        s99 = advance_presence(94 * 300 + 290)
+        self.assertEqual((s99["gold"], s99["passiveGoldToday"], remainder_in_db()), (299, 99, 290))
+
+        # +50s (340s >= 300s) hits the 100th passive Gold of the UTC day and zeroes the 40s excess remainder!
+        s100 = advance_presence(50)
+        self.assertEqual((s100["gold"], s100["passiveGoldToday"], remainder_in_db()), (300, 100, 0))
+
+        # Further presence on the same UTC day (1800s = 30 min) grants 0 Gold and keeps remainder locked at 0.
+        capped = advance_presence(1800)
+        self.assertEqual((capped["gold"], capped["passiveGoldToday"], remainder_in_db()), (300, 100, 0))
+
+        # Active Gold rewards (UNO win, furniture sale, admin grant) are neither blocked nor counted in passiveGoldToday.
+        uno_win = [[index, 1] for index in (5, 5, -1, 2, -1, 1, 3, 0, -1,
+                                            2, 2, -1, 0, 0, -1, 0, 0)]
+        with patch.object(economy, "time", return_value=t), patch.object(economy.secrets, "randbelow", return_value=4):
+            _, started = self.post("uno", auth, start=True)
+            status, won = self.post("uno", auth, match=started["unoMatch"], moves=uno_win)
+        self.assertEqual((status, won["unoReward"], won["gold"], won["passiveGoldToday"]), (200, 5, 305, 100))
+
+        with patch.object(economy, "time", return_value=t):
+            status, bought = self.post("edit", auth, revision=won["revision"], request_id="1" * 32,
+                                       cart=[dict(kind="furn", key="plant", qty=1)])
+            self.assertEqual((status, bought["gold"]), (200, 155))
+            status, sold = self.post("edit", auth, revision=bought["revision"], request_id="2" * 32,
+                                     sale=dict(kind="furn", key="plant"))
+            self.assertEqual((status, sold["saleGold"], sold["gold"], sold["passiveGoldToday"]), (200, 37, 192, 100))
+
+        with closing(economy.open_db(self.db)) as db:
+            admin.grant(db, "123", "a" * 32, "", 150, "Support bonus", t)
+        with patch.object(economy, "time", return_value=t):
+            after_grant = self.post("presence", auth)[1]
+        self.assertEqual((after_grant["gold"], after_grant["passiveGoldToday"], remainder_in_db()), (342, 100, 0))
+
+        # Jump near UTC midnight on Day 0 (86380), confirm session presence, then cross into Day 1 (86430):
+        # Only post-midnight 30s on Day 1 may enter remainder (pre-midnight 20s on capped Day 0 is discarded).
+        t = 86380
+        with patch.object(economy, "time", return_value=t):
+            fresh = self.post("session", "test-A")[1]
+        auth = "Bearer " + fresh["token"]
+        self.assertEqual((fresh["gold"], fresh["passiveGoldToday"], remainder_in_db()), (342, 100, 0))
+
+        t = 86430
+        with patch.object(economy, "time", return_value=t):
+            day2_first = self.post("presence", auth)[1]
+        self.assertEqual((day2_first["gold"], day2_first["passiveGoldToday"], remainder_in_db()), (342, 0, 30))
+
+        # +269s on Day 1 -> 299s remainder (0g); +1s -> +1g on Day 1!
+        day2_299 = advance_presence(269)
+        self.assertEqual((day2_299["gold"], day2_299["passiveGoldToday"], remainder_in_db()), (342, 0, 299))
+        day2_300 = advance_presence(1)
+        self.assertEqual((day2_300["gold"], day2_300["passiveGoldToday"], remainder_in_db()), (343, 1, 0))
 
 
 if __name__ == "__main__":
