@@ -1222,6 +1222,10 @@ void LoftScreen::open(const std::string& profilePath, const std::string& gamerta
     pendingKartSettlement_.reset();
     kartSettled_ = false;
     pokerSettled_ = false;
+    unoMatchElapsedSec_ = 0.0f;
+    pokerMatchElapsedSec_ = 0.0f;
+    kartMatchElapsedSec_ = 0.0f;
+    tcgMatchElapsedSec_ = 0.0f;
     pokerUi_ = cards::PokerUi{};
     toastText_.clear();
     toastUntilMs_ = 0;
@@ -1813,6 +1817,7 @@ void LoftScreen::setMode(Mode m) {
         pokerUi_.beginVerifiedMatch = [this]() -> uint32_t {
             pokerMatch_.clear();
             pokerSettled_ = false;
+            pokerMatchElapsedSec_ = 0.0f;
             if (!onlineAccount_) return 0;
             uint32_t seed = 0;
             if (onlineWriter && lastSnapshot_["minigameRewards"].asBool(lastSnapshot_["pokerPilot"].asBool())) {
@@ -1845,6 +1850,7 @@ void LoftScreen::setMode(Mode m) {
         kartUi_.beginVerifiedCup = [this](kart::KartDifficulty difficulty) -> uint32_t {
             kartMatch_.clear();
             kartSettled_ = false;
+            kartMatchElapsedSec_ = 0.0f;
             if (!onlineAccount_) return 0;
             uint32_t seed = 0;
             if (onlineWriter && lastSnapshot_["minigameRewards"].asBool(lastSnapshot_["pokerPilot"].asBool())) {
@@ -1891,6 +1897,7 @@ void LoftScreen::bindOnlineTcgCallbacks() {
     };
     tcgUi_.beginVerifiedDuel = [this](tcg::TcgAiTier tier, const tcg::TcgDeck& deck) -> uint32_t {
         tcgMatch_.clear();
+        tcgMatchElapsedSec_ = 0.0f;
         if (!onlineAccount_) return 0;
         uint32_t seed = 0;
         if (onlineWriter && lastSnapshot_["minigameRewards"].asBool(lastSnapshot_["pokerPilot"].asBool())) {
@@ -1920,6 +1927,7 @@ void LoftScreen::bindOnlineTcgCallbacks() {
         auto submission = json::Value::object();
         submission.set("match", tcgMatch_);
         submission.set("moves", moves);
+        submission.set("durationSeconds", std::max(1, static_cast<int>(std::lround(tcgMatchElapsedSec_))));
         auto request = json::Value::object();
         request.set("tcg", std::move(submission));
         const auto reply = onlineWriter(std::move(request));
@@ -2384,6 +2392,7 @@ void LoftScreen::awardUnoVictoryIfNeeded() {
         auto submission = json::Value::object();
         submission.set("match", unoMatch_);
         submission.set("moves", unoMoves_);
+        submission.set("durationSeconds", std::max(1, static_cast<int>(std::lround(unoMatchElapsedSec_))));
         auto request = json::Value::object();
         request.set("uno", std::move(submission));
         auto reply = onlineWriter(std::move(request));
@@ -2422,6 +2431,7 @@ void LoftScreen::awardPokerVictoryIfNeeded() {
         auto submission = json::Value::object();
         submission.set("match", pokerMatch_);
         submission.set("moves", std::move(moves));
+        submission.set("durationSeconds", std::max(1, static_cast<int>(std::lround(pokerMatchElapsedSec_))));
         auto request = json::Value::object();
         request.set("poker", std::move(submission));
         const auto reply = onlineWriter(std::move(request));
@@ -2485,15 +2495,17 @@ void LoftScreen::awardKartVictoryIfNeeded() {
             showToast(loftText("Resultado do Kart não confirmado pela NAS."));
             return;
         }
+        const int durationSeconds = std::max(1, static_cast<int>(std::lround(kartMatchElapsedSec_)));
         auto settlement = std::make_shared<KartSettlement>();
         settlement->match = kartMatch_;
         settlement->xuid = lastSnapshot_["xuid"].str();
         try {
-            std::thread([settlement, writer = kartSettlementWriter, replay = std::move(replay)]() mutable {
+            std::thread([settlement, writer = kartSettlementWriter, replay = std::move(replay), durationSeconds]() mutable {
                 try {
                     auto submission = json::Value::object();
                     submission.set("match", settlement->match);
                     submission.set("replay", std::move(replay));
+                    submission.set("durationSeconds", durationSeconds);
                     auto request = json::Value::object();
                     request.set("kart", std::move(submission));
                     settlement->reply = writer(std::move(request));
@@ -2560,6 +2572,7 @@ void LoftScreen::resetUnoUiState(bool startNew) {
     if (startNew) {
         awardUnoVictoryIfNeeded();
         unoMatch_.clear();
+        unoMatchElapsedSec_ = 0.0f;
         unoMoves_ = json::Value::array();
         if (onlineAccount_ && onlineWriter) {
             auto start = json::Value::object();
@@ -2790,11 +2803,18 @@ void LoftScreen::update(uint64_t nowMs) {
     }
 
     if (mode_ == Mode::UnoGame) {
+        if (dt > 0.0f && !unoMatch_.empty() && !uno_.isGameOver()) unoMatchElapsedSec_ += dt;
         updateUnoAnimation(dt);
     } else if (mode_ == Mode::PokerGame) {
+        if (dt > 0.0f && !pokerMatch_.empty() && pokerUi_.hasActiveMatch() && !pokerUi_.engine().isMatchOver())
+            pokerMatchElapsedSec_ += dt;
         pokerUi_.update(dt);
         awardPokerVictoryIfNeeded();
     } else if (mode_ == Mode::KartGame) {
+        if (dt > 0.0f && !kartMatch_.empty() && kartUi_.screen() != kart::KartScreen::MainMenu &&
+            !kartUi_.isPaused() && !kartUi_.engine().isCupComplete()) {
+            kartMatchElapsedSec_ += dt;
+        }
         kartUi_.update(dt);
         KartStyle updatedStyle;
         if (kartUi_.consumeStyleChanged(updatedStyle)) {
@@ -2803,6 +2823,10 @@ void LoftScreen::update(uint64_t nowMs) {
         }
         awardKartVictoryIfNeeded();
     } else if (mode_ == Mode::TcgGame) {
+        if (dt > 0.0f && !tcgMatch_.empty() && tcgUi_.engine().isActive() &&
+            !tcgUi_.isDuelPaused() && !tcgUi_.engine().isGameOver()) {
+            tcgMatchElapsedSec_ += dt;
+        }
         tcgUi_.update(dt);
         syncTcgState();
     }

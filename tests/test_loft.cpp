@@ -6850,6 +6850,146 @@ void testLoftPresenceTelemetryHelpers() {
     CHECK(liveJson["streamGame"].str() == "Fortnite");
 }
 
+void testMinigameActiveDurationTelemetry() {
+    const std::string path = "/tmp/psbox_test_minigame_duration.json";
+    std::remove(path.c_str());
+
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    ui::ImageCache images([] {});
+    ui::AppUi app(fonts, images);
+    app.setProfile("DurationTester", "", "500", "xuid-duration");
+    app.setOnlineLoftSnapshot({});
+    app.openLoft(path);
+
+    auto serverState = *json::parse(R"({
+        "xuid":"xuid-duration",
+        "revision":1,
+        "gold":200,
+        "minigameRewards":true,
+        "inventory":{"table_wood":1,"game_tcg":1},
+        "placements":[],
+        "style":{"floorPattern":"planks","floorColor":3164011,"wallPattern":"solid","wallColor":4600360,"windowDecor":"none","curtainColor":16155195,"roomLightOn":false},
+        "collection":{"s01_096":30},
+        "decks":[{"slot":0,"name":"Starter","cards":{"s01_096":30},"order":["s01_096"]}],
+        "activeDeck":0,
+        "packsOpened":0
+    })");
+
+    json::Value lastUnoSettle;
+    json::Value lastPokerSettle;
+    auto writer = [&](json::Value req) -> json::Value {
+        if (req.has("uno")) {
+            if (req["uno"]["start"].asBool()) {
+                auto rep = serverState;
+                rep.set("unoMatch", "0123456789abcdef0123456789abcdef");
+                rep.set("unoSeed", 7);
+                return rep;
+            }
+            lastUnoSettle = req["uno"];
+            auto rep = serverState;
+            rep.set("unoReward", 5);
+            return rep;
+        }
+        if (req.has("poker")) {
+            if (req["poker"]["start"].asBool()) {
+                auto rep = serverState;
+                rep.set("pokerMatch", "fedcba9876543210fedcba9876543210");
+                rep.set("pokerSeed", 2);
+                return rep;
+            }
+            lastPokerSettle = req["poker"];
+            auto rep = serverState;
+            rep.set("pokerReward", 5);
+            return rep;
+        }
+        return serverState;
+    };
+    app.setOnlineLoftSnapshot(serverState, writer);
+    auto* room = app.loftScreen();
+    CHECK(room != nullptr);
+
+    uint64_t nowMs = 1000;
+    room->update(nowMs);
+
+    // 1) UNO: play 12s, leave to Mode::Explore for 30s, return to UNO for 8s, then finish -> durationSeconds == 20!
+    room->setMode(loft::LoftScreen::Mode::UnoGame);
+    for (int i = 0; i < 120; ++i) {
+        nowMs += 100;
+        room->update(nowMs);
+    }
+    room->setMode(loft::LoftScreen::Mode::Explore);
+    for (int i = 0; i < 300; ++i) {
+        nowMs += 100;
+        room->update(nowMs);
+    }
+    room->setMode(loft::LoftScreen::Mode::UnoGame);
+    for (int i = 0; i < 80; ++i) {
+        nowMs += 100;
+        room->update(nowMs);
+    }
+    int guard = 0;
+    while (!room->uno().isGameOver() && guard < 500) {
+        ++guard;
+        if (room->uno().currentPlayer() == 0) {
+            const auto& h = room->uno().getHand(0);
+            int p = -1;
+            for (int i = 0; i < static_cast<int>(h.size()); ++i) {
+                if (room->uno().canPlayCard(0, i)) { p = i; break; }
+            }
+            if (p >= 0) room->uno().playCard(0, p, loft::cards::CardColor::Red);
+            else room->uno().drawCard(0);
+        } else {
+            room->uno().updateBots();
+        }
+    }
+    nowMs += 16;
+    room->update(nowMs); // triggers awardUnoVictoryIfNeeded() inside updateUnoAnimation / resetUnoUiState
+    room->setMode(loft::LoftScreen::Mode::Explore);
+    if (!lastUnoSettle.has("durationSeconds")) {
+        // Trigger settlement by re-entering UNO (resetUnoUiState(true) settles finished match first)
+        room->setMode(loft::LoftScreen::Mode::UnoGame);
+    }
+    CHECK(lastUnoSettle.has("durationSeconds"));
+    CHECK(lastUnoSettle["durationSeconds"].asInt() == 20);
+
+    // 2) Poker: play 15s, leave to Mode::Explore for 25s, return to Poker for 10s, finish match -> durationSeconds == 25!
+    room->setMode(loft::LoftScreen::Mode::PokerGame);
+    for (int i = 0; i < 150; ++i) {
+        nowMs += 100;
+        room->update(nowMs);
+    }
+    room->setMode(loft::LoftScreen::Mode::Explore);
+    for (int i = 0; i < 250; ++i) {
+        nowMs += 100;
+        room->update(nowMs);
+    }
+    room->setMode(loft::LoftScreen::Mode::PokerGame);
+    for (int i = 0; i < 100; ++i) {
+        nowMs += 100;
+        room->update(nowMs);
+    }
+    // Seed 2 wins in 4 all-in hands: (AllIn, NextHand, AllIn, NextHand, AllIn, NextHand, AllIn)
+    int pokerGuard = 0;
+    while (!room->pokerUi().engine().isMatchOver() && pokerGuard < 64) {
+        ++pokerGuard;
+        auto& eng = room->pokerUi().engine();
+        if (eng.isHandOver()) {
+            eng.startNextHand();
+        } else if (eng.currentSeat() == 0) {
+            eng.submitAction(0, {loft::cards::PokerActionType::AllIn, 0});
+        }
+        eng.updateBots();
+    }
+    CHECK(room->pokerUi().engine().isMatchOver());
+    nowMs += 16;
+    room->update(nowMs);
+    CHECK(lastPokerSettle.has("durationSeconds"));
+    CHECK(lastPokerSettle["durationSeconds"].asInt() == 25);
+
+    std::remove(path.c_str());
+}
+
 } // namespace
 
 void runLoftTests() {
@@ -6900,4 +7040,5 @@ void runLoftTests() {
     testDynamicInputPromptsAndKartAlignment();
     testPassiveGoldOneToFiveAndDailyHundredCap();
     testLoftPresenceTelemetryHelpers();
+    testMinigameActiveDurationTelemetry();
 }

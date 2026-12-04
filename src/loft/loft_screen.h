@@ -226,6 +226,10 @@ private:
     std::string tcgMatch_;
     bool kartSettled_ = false;
     bool pokerSettled_ = false;
+    float unoMatchElapsedSec_ = 0.0f;
+    float pokerMatchElapsedSec_ = 0.0f;
+    float kartMatchElapsedSec_ = 0.0f;
+    float tcgMatchElapsedSec_ = 0.0f;
     kart::KartUi kartUi_;
     tcg::TcgUi tcgUi_;
 

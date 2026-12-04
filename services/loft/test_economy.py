@@ -1604,6 +1604,119 @@ class EconomyTest(unittest.TestCase):
         self.assertEqual((r4["platform"], r4["subscription"], r4["activity"], r4["stream_game"]),
                          ("Steam Deck", "free", None, None))
 
+    def test_minigame_match_duration_telemetry_clamping_and_gc_survival(self):
+        with patch.dict(os.environ, {"PSBOX_MINIGAME_MIN_SECONDS": ""}):
+            with patch.object(economy, "time", return_value=1000):
+                sess = self.post("session", "test-A")[1]
+            auth = "Bearer " + sess["token"]
+            deck_cards = []
+            for card_id, qty in sorted(sess["decks"][0]["cards"].items()):
+                deck_cards.extend([card_id] * qty)
+
+            def post_at(endpoint, when, **body):
+                with patch.object(economy, "time", return_value=when):
+                    return self.post(endpoint, auth, **body)
+
+            # 1) UNO Match 1: started=1010, finished=1300 (wall=290s), active client durationSeconds=90s -> records 90s win (+5 Gold).
+            m_uno1 = post_at("uno", 1010, start=True)[1]["unoMatch"]
+            self.assertEqual(post_at("uno", 1100, match=m_uno1, moves=[[0, 0]], durationSeconds=True)[0], 400)
+            self.assertEqual(post_at("uno", 1100, match=m_uno1, moves=[[0, 0]], durationSeconds=0)[0], 400)
+            self.assertEqual(post_at("uno", 1100, match=m_uno1, moves=[[0, 0]], extra=1)[0], 400)
+            with patch.object(economy, "replay_uno", return_value=0):
+                code, res = post_at("uno", 1300, match=m_uno1, moves=[[0, 0]], durationSeconds=90)
+                self.assertEqual((code, res["unoReward"]), (200, 5))
+                # Idempotent retry must NOT double-count finishes, wins, duration, or Gold.
+                code2, res2 = post_at("uno", 1350, match=m_uno1, moves=[[0, 0]], durationSeconds=90)
+                self.assertEqual((code2, res2["unoReward"]), (200, 5))
+
+            # 2) UNO Match 2: started=1400, finished=1580 (wall=180s), spoofed inflated durationSeconds=999 -> clamped to 180s loss (0 Gold).
+            m_uno2 = post_at("uno", 1400, start=True)[1]["unoMatch"]
+            with patch.object(economy, "replay_uno", return_value=2):
+                code, res = post_at("uno", 1580, match=m_uno2, moves=[[0, 0]], durationSeconds=999)
+                self.assertEqual((code, res["unoReward"]), (200, 0))
+
+            # 3) UNO Match 3: started=2000, finished=4500 (AFK wall=2500s, legacy client without durationSeconds) -> clamped to 1800s!
+            m_uno3 = post_at("uno", 2000, start=True)[1]["unoMatch"]
+            with patch.object(economy, "replay_uno", return_value=0):
+                code, res = post_at("uno", 4500, match=m_uno3, moves=[[0, 0]])
+                self.assertEqual((code, res["unoReward"]), (200, 5))
+
+            # 4) Poker, Kart, and TCG end-to-end duration tracking (including floor clamp against spoofed tiny durationSeconds=1).
+            with patch.object(economy, "replay_rewards_available", return_value=True):
+                m_poker = post_at("poker", 5000, start=True)[1]["pokerMatch"]
+                self.assertEqual(post_at("poker", 5120, match=m_poker, moves=[[0, 0]], durationSeconds="bad")[0], 400)
+                with patch.object(economy, "run_native_replay", return_value=5):
+                    code, res = post_at("poker", 5240, match=m_poker, moves=[[0, 0]], durationSeconds=210)
+                    self.assertEqual((code, res["pokerReward"]), (200, 5))
+
+                m_kart1 = post_at("kart", 5300, difficulty=1)[1]["kartMatch"]
+                valid_kart_hex = "v7:" + ("001000000001" * 2)
+                with patch.object(economy, "run_native_replay", return_value=10):
+                    # Client spoofs durationSeconds=1 on Kart (min_seconds=25) -> clamped up to 25s!
+                    code, res = post_at("kart", 5500, match=m_kart1, replay=valid_kart_hex, durationSeconds=1)
+                    self.assertEqual((code, res["kartReward"]), (200, 10))
+                m_kart2 = post_at("kart", 5600, difficulty=1)[1]["kartMatch"]
+                with patch.object(economy, "run_native_replay", return_value=0):
+                    code, res = post_at("kart", 5815, match=m_kart2, replay=valid_kart_hex, durationSeconds=195)
+                    self.assertEqual((code, res["kartReward"]), (200, 0))
+
+                m_tcg = post_at("tcg", 6000, tier=2, deck=deck_cards)[1]["tcgMatch"]
+                with patch.object(economy, "run_native_replay", return_value=10):
+                    code, res = post_at("tcg", 6300, match=m_tcg, moves=[[0, -1, -1]], durationSeconds=240)
+                    self.assertEqual((code, res["tcgReward"]), (200, 10))
+
+                # Invalid legacy row with started=0 is ignored by duration telemetry without skewing averages.
+                with closing(sqlite3.connect(self.db)) as db, db:
+                    db.execute("INSERT INTO uno_matches(xuid, id, seed, expires, finished, started) VALUES('123', ?, 7, 9999, 0, 0)",
+                               ("c" * 32,))
+                with patch.object(economy, "replay_uno", return_value=1):
+                    self.assertEqual(post_at("uno", 6400, match="c" * 32, moves=[[0, 0]])[0], 200)
+
+                # Trigger match-table GC at t=20000 (after all previous matches expired) -> admin_activity aggregates must persist!
+                with patch.object(economy, "time", return_value=20000):
+                    auth = "Bearer " + self.post("session", "test-A")[1]["token"]
+                economy._GC_LAST_RUN.clear()
+                self.assertEqual(post_at("uno", 20000, start=True)[0], 200)
+                self.assertEqual(post_at("poker", 20000, start=True)[0], 200)
+                self.assertEqual(post_at("kart", 20000, difficulty=0)[0], 200)
+                self.assertEqual(post_at("tcg", 20000, tier=0, deck=deck_cards)[0], 200)
+
+            with closing(sqlite3.connect(self.db)) as db:
+                db.row_factory = sqlite3.Row
+                for tbl in ("uno_matches", "poker_matches", "kart_matches", "tcg_matches"):
+                    # Only the new unfinished match at t=20000 remains; all settled historical rows were GC'd.
+                    self.assertEqual(db.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0], 1)
+                stats = {
+                    r["game"]: dict(r)
+                    for r in db.execute("SELECT * FROM admin_activity WHERE xuid='123'").fetchall()
+                }
+            # UNO: 4 starts (3 settled + 1 started at t=20000), 3 finishes (90 + 180 + 1800 = 2070s), 2 wins, 10 Gold, min=90, max=1800.
+            self.assertEqual(
+                (stats["uno"]["starts"], stats["uno"]["finishes"], stats["uno"]["wins"],
+                 stats["uno"]["duration_seconds"], stats["uno"]["min_duration_seconds"],
+                 stats["uno"]["max_duration_seconds"], stats["uno"]["reward_gold"]),
+                (4, 3, 2, 2070, 90, 1800, 10),
+            )
+            # Poker: 2 starts, 1 finish (210s), 1 win, 5 Gold.
+            self.assertEqual(
+                (stats["poker"]["starts"], stats["poker"]["finishes"], stats["poker"]["wins"],
+                 stats["poker"]["duration_seconds"], stats["poker"]["reward_gold"]),
+                (2, 1, 1, 210, 5),
+            )
+            # Kart: 3 starts, 2 finishes (25 + 195 = 220s), 1 win, 10 Gold, min=25, max=195.
+            self.assertEqual(
+                (stats["kart"]["starts"], stats["kart"]["finishes"], stats["kart"]["wins"],
+                 stats["kart"]["duration_seconds"], stats["kart"]["min_duration_seconds"],
+                 stats["kart"]["max_duration_seconds"], stats["kart"]["reward_gold"]),
+                (3, 2, 1, 220, 25, 195, 10),
+            )
+            # TCG: 2 starts, 1 finish (240s), 1 win, 10 Gold.
+            self.assertEqual(
+                (stats["tcg"]["starts"], stats["tcg"]["finishes"], stats["tcg"]["wins"],
+                 stats["tcg"]["duration_seconds"], stats["tcg"]["reward_gold"]),
+                (2, 1, 1, 240, 10),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

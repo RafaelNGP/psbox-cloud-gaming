@@ -25,6 +25,7 @@ CATALOG = json.loads(Path(__file__).with_name("catalog.json").read_text())
 XBOX_SEMAPHORE = threading.BoundedSemaphore(3)
 REPLAY_SEMAPHORE = threading.BoundedSemaphore(2)
 MINIGAME_MIN_SECONDS = {"uno": 8, "poker": 8, "tcg": 10, "kart": 25}
+MINIGAME_MAX_DURATION_SECONDS = 1800
 MINIGAME_HOURLY_CAP = 300
 PASSIVE_SECONDS_PER_GOLD = 300
 PASSIVE_DAILY_GOLD_CAP = 100
@@ -117,6 +118,10 @@ CREATE TABLE IF NOT EXISTS admin_presence (
 );
 CREATE TABLE IF NOT EXISTS admin_activity (
     xuid TEXT NOT NULL REFERENCES accounts, game TEXT NOT NULL, starts INTEGER NOT NULL,
+    finishes INTEGER NOT NULL DEFAULT 0, wins INTEGER NOT NULL DEFAULT 0,
+    duration_seconds INTEGER NOT NULL DEFAULT 0,
+    min_duration_seconds INTEGER, max_duration_seconds INTEGER,
+    reward_gold INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(xuid,game)
 );
 CREATE TABLE IF NOT EXISTS admin_grants (
@@ -268,6 +273,12 @@ def init_db(db):
         ("admin_presence", "subscription", "TEXT"),
         ("admin_presence", "stream_game", "TEXT"),
         ("admin_presence", "streaming_seconds", "INTEGER NOT NULL DEFAULT 0"),
+        ("admin_activity", "finishes", "INTEGER NOT NULL DEFAULT 0"),
+        ("admin_activity", "wins", "INTEGER NOT NULL DEFAULT 0"),
+        ("admin_activity", "duration_seconds", "INTEGER NOT NULL DEFAULT 0"),
+        ("admin_activity", "min_duration_seconds", "INTEGER"),
+        ("admin_activity", "max_duration_seconds", "INTEGER"),
+        ("admin_activity", "reward_gold", "INTEGER NOT NULL DEFAULT 0"),
     )
     with db:
         for table, column, spec in migrations:
@@ -818,6 +829,50 @@ def minigame_min_seconds(game):
     return MINIGAME_MIN_SECONDS[game]
 
 
+def parse_match_duration_payload(payload, required_keys):
+    keys = set(payload)
+    if not (required_keys <= keys <= (required_keys | {"durationSeconds"})):
+        raise ValueError
+    if "durationSeconds" not in payload:
+        return None
+    return integer(payload["durationSeconds"], 1, 86400)
+
+
+def compute_match_duration(game, started, now, client_seconds=None):
+    if started <= 0 or now < started:
+        return None
+    elapsed = now - started
+    floor = min(elapsed, minigame_min_seconds(game))
+    raw = elapsed if client_seconds is None else max(floor, min(client_seconds, elapsed))
+    return min(raw, MINIGAME_MAX_DURATION_SECONDS)
+
+
+def record_match_finish(db, xuid, game, started, now, won, reward_gold, client_seconds=None):
+    duration = compute_match_duration(game, started, now, client_seconds)
+    if duration is None:
+        return
+    win_inc = 1 if won else 0
+    gold_inc = max(0, reward_gold)
+    db.execute(
+        """INSERT INTO admin_activity(
+               xuid, game, starts, finishes, wins,
+               duration_seconds, min_duration_seconds, max_duration_seconds, reward_gold)
+           VALUES(?, ?, 1, 1, ?, ?, ?, ?, ?)
+           ON CONFLICT(xuid, game) DO UPDATE SET
+               finishes = finishes + 1,
+               wins = wins + excluded.wins,
+               duration_seconds = duration_seconds + excluded.duration_seconds,
+               min_duration_seconds = CASE
+                   WHEN min_duration_seconds IS NULL OR excluded.min_duration_seconds < min_duration_seconds
+                   THEN excluded.min_duration_seconds ELSE min_duration_seconds END,
+               max_duration_seconds = CASE
+                   WHEN max_duration_seconds IS NULL OR excluded.max_duration_seconds > max_duration_seconds
+                   THEN excluded.max_duration_seconds ELSE max_duration_seconds END,
+               reward_gold = reward_gold + excluded.reward_gold""",
+        (xuid, game, win_inc, duration, duration, duration, gold_inc),
+    )
+
+
 def cap_minigame_reward(db, xuid, now, reward):
     if reward <= 0:
         return 0
@@ -935,8 +990,7 @@ def uno_match(db, xuid, now, payload, result):
                    (xuid, match, seed, now + 3600, now))
         result.update(unoMatch=match, unoSeed=seed)
         return
-    if set(payload) != {"match", "moves"}:
-        raise ValueError
+    client_seconds = parse_match_duration_payload(payload, {"match", "moves"})
     match = valid_match_id(payload["match"])
     row = db.execute("SELECT seed,finished,started FROM uno_matches WHERE xuid=? AND id=? AND expires>?",
                      (xuid, match, now)).fetchone()
@@ -952,6 +1006,7 @@ def uno_match(db, xuid, now, payload, result):
             db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
                        (xuid, ref, reward, now))
         db.execute("UPDATE uno_matches SET finished=1 WHERE xuid=? AND id=?", (xuid, match))
+        record_match_finish(db, xuid, "uno", row[2], now, winner == 0, reward, client_seconds)
     reward = db.execute("SELECT delta FROM ledger WHERE xuid=? AND ref=?", (xuid, ref)).fetchone()
     result["unoReward"] = reward[0] if reward else 0
 
@@ -1037,6 +1092,8 @@ def replay_rewards_available():
 
 
 def prepare_native_settlement(db, game, xuid, now, payload):
+    required = {"match", "replay"} if game == "kart" else {"match", "moves"}
+    parse_match_duration_payload(payload, required)
     match = valid_match_id(payload["match"])
     if game == "poker":
         row = db.execute("SELECT seed,finished,started FROM poker_matches WHERE xuid=? AND id=? AND expires>?",
@@ -1077,7 +1134,7 @@ def prepare_native_settlement(db, game, xuid, now, payload):
     raise ValueError
 
 
-def finish_native_settlement(db, game, xuid, now, pre_now, match, computed_reward, result):
+def finish_native_settlement(db, game, xuid, now, pre_now, match, computed_reward, result, client_seconds=None):
     table = f"{game}_matches"
     cur = db.execute(f"SELECT finished,started FROM {table} WHERE xuid=? AND id=? AND expires>?",
                      (xuid, match, pre_now)).fetchone()
@@ -1087,11 +1144,13 @@ def finish_native_settlement(db, game, xuid, now, pre_now, match, computed_rewar
     if not cur[0]:
         if cur[1] > 0 and now - cur[1] < minigame_min_seconds(game):
             raise Conflict
-        reward = cap_minigame_reward(db, xuid, now, computed_reward or 0)
+        raw_reward = computed_reward or 0
+        reward = cap_minigame_reward(db, xuid, now, raw_reward)
         if reward:
             db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
                        (xuid, ref, reward, now))
         db.execute(f"UPDATE {table} SET finished=1 WHERE xuid=? AND id=?", (xuid, match))
+        record_match_finish(db, xuid, game, cur[1], now, raw_reward > 0, reward, client_seconds)
     saved = db.execute("SELECT delta FROM ledger WHERE xuid=? AND ref=?", (xuid, ref)).fetchone()
     result[f"{game}Reward"] = saved[0] if saved else 0
 
@@ -1109,10 +1168,9 @@ def poker_match(db, xuid, now, payload, result):
                    (xuid, match, seed, now + 7200, now))
         result.update(pokerMatch=match, pokerSeed=seed)
         return
-    if set(payload) != {"match", "moves"}:
-        raise ValueError
+    client_seconds = parse_match_duration_payload(payload, {"match", "moves"})
     match, reward = prepare_native_settlement(db, "poker", xuid, now, payload)
-    finish_native_settlement(db, "poker", xuid, now, now, match, reward, result)
+    finish_native_settlement(db, "poker", xuid, now, now, match, reward, result, client_seconds)
 
 
 def kart_match(db, xuid, now, payload, result):
@@ -1130,10 +1188,9 @@ def kart_match(db, xuid, now, payload, result):
             (xuid, match, seed, difficulty, now + 7200, now))
         result.update(kartMatch=match, kartSeed=seed)
         return
-    if set(payload) != {"match", "replay"}:
-        raise ValueError
+    client_seconds = parse_match_duration_payload(payload, {"match", "replay"})
     match, reward = prepare_native_settlement(db, "kart", xuid, now, payload)
-    finish_native_settlement(db, "kart", xuid, now, now, match, reward, result)
+    finish_native_settlement(db, "kart", xuid, now, now, match, reward, result, client_seconds)
 
 
 def tcg_match(db, xuid, now, payload, result):
@@ -1164,10 +1221,9 @@ def tcg_match(db, xuid, now, payload, result):
             (xuid, match, seed, tier, serialized, now + 7200, now))
         result.update(tcgMatch=match, tcgSeed=seed)
         return
-    if set(payload) != {"match", "moves"}:
-        raise ValueError
+    client_seconds = parse_match_duration_payload(payload, {"match", "moves"})
     match, reward = prepare_native_settlement(db, "tcg", xuid, now, payload)
-    finish_native_settlement(db, "tcg", xuid, now, now, match, reward, result)
+    finish_native_settlement(db, "tcg", xuid, now, now, match, reward, result, client_seconds)
 
 
 def edit_account(db, xuid, payload, now=None):
@@ -1938,9 +1994,10 @@ def application(env, respond):
                 raise PermissionError
         native_game = {"/v1/poker": "poker", "/v1/kart": "kart", "/v1/tcg": "tcg"}.get(path)
         is_native_settle = (
-            (native_game in ("poker", "tcg") and set(payload) == {"match", "moves"})
-            or (native_game == "kart" and set(payload) == {"match", "replay"})
+            (native_game in ("poker", "tcg") and {"match", "moves"} <= set(payload) <= {"match", "moves", "durationSeconds"})
+            or (native_game == "kart" and {"match", "replay"} <= set(payload) <= {"match", "replay", "durationSeconds"})
         )
+        settle_client_seconds = None
         db = open_db()
         try:
             if is_native_settle:
@@ -1952,6 +2009,9 @@ def application(env, respond):
                     raise PermissionError
                 if not replay_rewards_available():
                     raise LookupError
+                settle_client_seconds = parse_match_duration_payload(
+                    payload, {"match", "replay"} if native_game == "kart" else {"match", "moves"}
+                )
                 settle_match, computed_reward = prepare_native_settlement(
                     db, native_game, session_row[0], pre_now, payload
                 )
@@ -2021,7 +2081,8 @@ def application(env, respond):
                         uno_match(db, xuid, now, payload, result)
                     if is_native_settle:
                         finish_native_settlement(
-                            db, native_game, xuid, now, pre_now, settle_match, computed_reward, result
+                            db, native_game, xuid, now, pre_now, settle_match, computed_reward, result,
+                            settle_client_seconds
                         )
                     elif path == "/v1/poker":
                         poker_match(db, xuid, now, payload, result)
@@ -2037,7 +2098,7 @@ def application(env, respond):
                                           VALUES(?,?,?,?,NULL) ON CONFLICT(xuid) DO UPDATE SET
                                           activity=excluded.activity, activity_since=excluded.activity_since,
                                           match_id=excluded.match_id, stream_game=NULL""", (xuid, game, now, match))
-                            db.execute("""INSERT INTO admin_activity VALUES(?,?,1)
+                            db.execute("""INSERT INTO admin_activity(xuid,game,starts) VALUES(?,?,1)
                                           ON CONFLICT(xuid,game) DO UPDATE SET starts=starts+1""", (xuid, game))
                         elif "match" in payload:
                             db.execute("""UPDATE admin_presence SET activity=NULL,activity_since=NULL,match_id=NULL

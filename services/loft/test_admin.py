@@ -336,6 +336,81 @@ class AdminTest(unittest.TestCase):
             for needle in needles:
                 self.assertIn(needle, localized)
 
+    def test_minigame_duration_dashboard_metrics_legacy_db_and_i18n(self):
+        with closing(economy.open_db()) as db, db:
+            # Player 123: UNO 2 finishes (120s + 150s = 270s -> avg 2m 15s, 1 win, +5 Gold -> 2.5 Gold/partida, 66.7 Gold/h)
+            economy.record_match_finish(db, "123", "uno", 1000, 1120, True, 5, 120)
+            economy.record_match_finish(db, "123", "uno", 1200, 1350, False, 0, 150)
+            db.execute("UPDATE admin_activity SET starts=3 WHERE xuid='123' AND game='uno'")
+            # Player 456: Kart 1 finish (210s -> 3m 30s, +10 Gold), TCG 1 start & 0 finishes -> shows '—'
+            economy.record_match_finish(db, "456", "kart", 1000, 1210, True, 10, 210)
+            db.execute("INSERT INTO admin_activity(xuid, game, starts) VALUES('456', 'tcg', 1)")
+
+        status, _, overview = self.request("/")
+        self.assertEqual(status, 200)
+        self.assertIn("média 2m 15s".encode(), overview)
+        self.assertIn(b"<strong>2m 15s</strong><small>2m 00s \xe2\x80\x93 2m 30s</small>", overview)
+        self.assertIn(b"2 / 3", overview)
+        self.assertIn(b"1 (50%)", overview)
+        self.assertIn(b"2.5 Gold", overview)
+        self.assertIn(b"66.7 Gold/h", overview)
+        self.assertIn(b"<strong>3m 30s</strong>", overview)
+        self.assertIn(b"0 / 1", overview)
+
+        # Individual player page (/usuarios/123) shows player 123's UNO stats and '0 / 0' for Kart.
+        status_u, _, detail_123 = self.request("/usuarios/123")
+        self.assertEqual(status_u, 200)
+        self.assertIn(b'id="minigames"', detail_123)
+        self.assertIn(b"<strong>2m 15s</strong><small>2m 00s \xe2\x80\x93 2m 30s</small>", detail_123)
+        self.assertIn(b"2 / 3", detail_123)
+        self.assertNotIn(b"<strong>3m 30s</strong>", detail_123)
+
+        # Verify all 6 languages translate minigame telemetry headers cleanly.
+        i18n_headers = {
+            "pt-BR": ("Tempo médio de partida", "Partidas concluídas", "Gold/hora efetivo", "média 2m 15s"),
+            "en": ("Avg. match duration", "Completed matches", "Effective Gold/h", "avg 2m 15s"),
+            "es": ("Tiempo medio por partida", "Partidas completadas", "Gold/h efectivo", "media 2m 15s"),
+            "fr": ("Durée moyenne de partie", "Parties terminées", "Gold/h effectif", "moy. 2m 15s"),
+            "de": ("Ø Spieldauer", "Abgeschlossene Spiele", "Effektiv Gold/Std.", "Ø 2m 15s"),
+            "it": ("Durata media partita", "Partite completate", "Gold/h effettivo", "media 2m 15s"),
+        }
+        for lang_code, phrases in i18n_headers.items():
+            _, hdrs, body = self.request("/", language=lang_code)
+            self.assertEqual(hdrs["Content-Language"], lang_code)
+            for phrase in phrases:
+                self.assertIn(phrase.encode(), body)
+
+        # Read-only legacy DB without new admin_activity columns still renders 200 OK with graceful fallback.
+        import sqlite3
+        with TemporaryDirectory() as legacy_dir:
+            legacy_db = Path(legacy_dir) / "legacy_ro.sqlite"
+            with closing(sqlite3.connect(legacy_db)) as db:
+                db.executescript("""
+                    CREATE TABLE accounts (xuid TEXT PRIMARY KEY, last_seen INTEGER NOT NULL, remainder INTEGER NOT NULL DEFAULT 0);
+                    CREATE TABLE admin_presence (
+                        xuid TEXT PRIMARY KEY, gamertag TEXT, last_seen INTEGER NOT NULL DEFAULT 0,
+                        seconds INTEGER NOT NULL DEFAULT 0, activity TEXT, activity_since INTEGER, match_id TEXT,
+                        chilling_seconds INTEGER NOT NULL DEFAULT 0, uno_seconds INTEGER NOT NULL DEFAULT 0,
+                        poker_seconds INTEGER NOT NULL DEFAULT 0, kart_seconds INTEGER NOT NULL DEFAULT 0,
+                        tcg_seconds INTEGER NOT NULL DEFAULT 0
+                    );
+                    CREATE TABLE admin_activity (xuid TEXT NOT NULL, game TEXT NOT NULL, starts INTEGER NOT NULL, PRIMARY KEY(xuid,game));
+                    CREATE TABLE admin_grants (request_id TEXT PRIMARY KEY, xuid TEXT NOT NULL, kind TEXT NOT NULL, card TEXT, amount INTEGER NOT NULL, reason TEXT NOT NULL, created INTEGER NOT NULL);
+                    CREATE TABLE ledger (xuid TEXT NOT NULL, ref TEXT NOT NULL, delta INTEGER NOT NULL, created INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(xuid, ref));
+                    CREATE TABLE collection (xuid TEXT NOT NULL, card TEXT NOT NULL, quantity INTEGER NOT NULL, PRIMARY KEY(xuid,card));
+                    CREATE TABLE room_edits (xuid TEXT PRIMARY KEY, revision INTEGER NOT NULL, state TEXT NOT NULL);
+                """)
+                db.execute("INSERT INTO accounts VALUES('123', 1000, 0)")
+                db.execute("INSERT INTO admin_presence(xuid, gamertag, last_seen, seconds) VALUES('123', 'LegacyUser', 1190, 60)")
+                db.execute("INSERT INTO admin_activity VALUES('123', 'uno', 4)")
+                db.commit()
+            with patch.dict(os.environ, {"PSBOX_ECONOMY_DB": str(legacy_db)}):
+                s_ov, _, b_ov = self.request("/")
+                s_dt, _, b_dt = self.request("/usuarios/123")
+                self.assertEqual((s_ov, s_dt), (200, 200))
+                self.assertIn(b"0 / 4", b_ov)
+                self.assertIn(b"0 / 4", b_dt)
+
 
 if __name__ == "__main__":
     unittest.main()

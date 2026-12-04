@@ -92,6 +92,9 @@ th { white-space: nowrap; color: var(--muted); }
 .live-inline { color: #ff8fa0; font-style: normal; font-weight: 700; }
 .metrics div.live-metric { border: 1px solid #ff6b81; background: #2a1820; }
 .profile-meta { margin: .4rem 0; }
+.subhead { font-size: 1rem; margin: 1.1rem 0 .35rem; color: #eaf0f4; }
+.subnote { margin: 0 0 .5rem; font-size: .88rem; }
+td { font-variant-numeric: tabular-nums; }
 code { color: var(--muted); overflow-wrap: anywhere; }
 @media (max-width: 480px) { .profile { grid-template-columns: 1fr; } }
 

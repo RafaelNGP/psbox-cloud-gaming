@@ -107,8 +107,88 @@ def duration(seconds):
     return f"{hours} h {remainder // 60:02d} min"
 
 
+def match_duration(seconds):
+    if seconds is None:
+        return "—"
+    seconds = max(0, int(round(seconds)))
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m {seconds % 60:02d}s"
+    return f"{seconds // 3600}h {(seconds % 3600) // 60:02d}m"
+
+
 def _has_presence_telemetry(db):
     return any(row[1] == "platform" for row in db.execute("PRAGMA table_info(admin_presence)"))
+
+
+def _has_activity_telemetry(db):
+    return any(row[1] == "finishes" for row in db.execute("PRAGMA table_info(admin_activity)"))
+
+
+def _minigame_stats(db, xuid=None):
+    has_ext = _has_activity_telemetry(db)
+    if xuid is None:
+        if has_ext:
+            rows = db.execute(
+                """SELECT game, COALESCE(SUM(starts),0), COALESCE(SUM(finishes),0),
+                          COALESCE(SUM(wins),0), COALESCE(SUM(duration_seconds),0),
+                          MIN(min_duration_seconds), MAX(max_duration_seconds),
+                          COALESCE(SUM(reward_gold),0)
+                   FROM admin_activity GROUP BY game"""
+            ).fetchall()
+        else:
+            rows = [(r[0], r[1], 0, 0, 0, None, None, 0)
+                    for r in db.execute("SELECT game, COALESCE(SUM(starts),0) FROM admin_activity GROUP BY game")]
+    else:
+        if has_ext:
+            rows = db.execute(
+                """SELECT game, starts, finishes, wins, duration_seconds,
+                          min_duration_seconds, max_duration_seconds, reward_gold
+                   FROM admin_activity WHERE xuid=?""",
+                (xuid,),
+            ).fetchall()
+        else:
+            rows = [(r[0], r[1], 0, 0, 0, None, None, 0)
+                    for r in db.execute("SELECT game, starts FROM admin_activity WHERE xuid=?", (xuid,))]
+    by_game = {r[0]: r[1:] for r in rows}
+    return {
+        game: dict(
+            zip(
+                ("starts", "finishes", "wins", "duration_seconds", "min_duration", "max_duration", "reward_gold"),
+                by_game.get(game, (0, 0, 0, 0, None, None, 0)),
+            )
+        )
+        for game in GAMES
+    }
+
+
+def minigame_telemetry_table(stats):
+    rows = []
+    for key, name in GAMES.items():
+        s = stats[key]
+        starts, finishes, wins = s["starts"], s["finishes"], s["wins"]
+        dur, gold = s["duration_seconds"], s["reward_gold"]
+        if finishes > 0:
+            avg_str = f'<strong>{match_duration(dur / finishes)}</strong>'
+            if s["min_duration"] is not None and s["max_duration"] is not None:
+                avg_str += f'<small>{match_duration(s["min_duration"])} – {match_duration(s["max_duration"])}</small>'
+            win_str = f"{wins:,} ({round(wins * 100 / finishes)}%)"
+            gold_match = f"{gold / finishes:.1f} Gold"
+            gold_hour = f"{gold * 3600 / dur:.1f} Gold/h" if dur > 0 else "—"
+        else:
+            avg_str = "—"
+            win_str = "—"
+            gold_match = "—"
+            gold_hour = "—"
+        rows.append((f"<strong>{escape(name)}</strong>", avg_str, f"{finishes:,} / {starts:,}", win_str, gold_match, gold_hour))
+    return (
+        f'<p class="muted subnote">{escape(tr("Concluídas / iniciadas"))}</p>'
+        + table(
+            ("Minigame", "Tempo médio de partida", "Partidas concluídas", "Vitórias", "Gold/partida", "Gold/hora efetivo"),
+            rows,
+        )
+    )
 
 
 def platform_badge(value):
@@ -184,7 +264,8 @@ def account_list(db, query, now):
                          (SELECT COUNT(*) FROM admin_presence WHERE last_seen>=?),
                          (SELECT COUNT(*) FROM admin_presence WHERE last_seen>=? AND activity='streaming' AND activity_since>=?)""",
                         (now - 60, now - 60, now - 600)).fetchone()
-    games = dict(db.execute("SELECT game,SUM(starts) FROM admin_activity GROUP BY game"))
+    game_stats = _minigame_stats(db)
+    games = {k: v["starts"] for k, v in game_stats.items()}
     if has_telemetry:
         activity_time = db.execute("""SELECT SUM(chilling_seconds),SUM(streaming_seconds),SUM(uno_seconds),
                                      SUM(poker_seconds),SUM(kart_seconds),SUM(tcg_seconds) FROM admin_presence""").fetchone()
@@ -213,7 +294,11 @@ def account_list(db, query, now):
 
     def activity_suffix(key):
         if key in GAMES:
-            return f" · {match_count(key)}"
+            avg_part = ""
+            if game_stats[key]["finishes"] > 0:
+                avg_lbl = match_duration(game_stats[key]["duration_seconds"] / game_stats[key]["finishes"])
+                avg_part = " · " + escape(tr("média %1").replace("%1", avg_lbl))
+            return f" · {match_count(key)}{avg_part}"
         if key == "streaming" and counts[2]:
             return f' · <em class="live-inline">{escape(tr("%1 ao vivo").replace("%1", f"{counts[2]:,}"))}</em>'
         return ""
@@ -292,7 +377,8 @@ def account_list(db, query, now):
 <div{streaming_cls}><strong>{counts[2]:,}</strong><span>{tr("Transmitindo agora")}</span></div>
 <div><strong>{counts[0]-counts[1]:,}</strong><span>Offline</span></div></div>
 <section><h2>{tr("Plataformas")}</h2><div class="metrics">{plat_cards}</div></section>
-<section><h2>{tr("Atividade observada")}</h2><div class="metrics">{activity}</div></section>
+<section><h2>{tr("Atividade observada")}</h2><div class="metrics">{activity}</div>
+<h3 class="subhead">{tr("Minigames")}</h3>{minigame_telemetry_table(game_stats)}</section>
 <section><h2>{tr("Contas")}</h2>
 <form class="filters" method="get" action="/"><label>{tr("Gamertag ou XUID")} <input name="q" value="{escape(search)}" maxlength="64"></label>
 <label>{tr("Plataforma")} <select name="plataforma">{plat_options}</select></label>
@@ -344,6 +430,7 @@ def account_detail(db, xuid, query, now, password):
     user_plat = row["platform"] if "platform" in row_keys else None
     user_sub = row["subscription"] if "subscription" in row_keys else None
     streaming_secs = row["streaming_seconds"] if "streaming_seconds" in row_keys else 0
+    user_game_stats = _minigame_stats(db, xuid)
     return page(name, f"""
 <p><a href="/">{tr("← Todas as contas")}</a></p>
 <section class="profile"><img src="/usuarios/{xuid}/avatar.png" alt="{tr('Avatar do Loft')}" width="128" height="128">
@@ -355,6 +442,7 @@ def account_detail(db, xuid, query, now, password):
 <div><strong>{duration(row["seconds"])}</strong><span>{tr("Tempo online observado")}</span></div>
 <div><strong>{duration(streaming_secs)}</strong><span>{tr("Tempo em transmissão")}</span></div>
 <div><strong>{len(cards)}</strong><span>{tr("Cartas e variantes distintas")}</span></div></div></div></section>
+<section id="minigames"><h2>{tr("Minigames")}</h2>{minigame_telemetry_table(user_game_stats)}</section>
 <section id="ajustes"><h2>{tr("Ajuste de suporte")}</h2>{result}
 <form method="post" action="/usuarios/{xuid}/ajuste" class="adjust">
 <input type="hidden" name="request_id" value="{request_id}"><input type="hidden" name="csrf" value="{csrf}">
