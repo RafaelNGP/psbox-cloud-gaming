@@ -134,7 +134,7 @@ if grep -aqE "$tokens" "$eboot"; then fail "eboot.bin holds something like a tok
 grep -aq "$version" "$eboot" || fail "eboot.bin doesn't carry version $version (stale build?)"
 ok "eboot.bin: no token, version $version compiled in"
 for f in assets/cacert.pem assets/PSBox_Trophies.elf licenses/THIRD_PARTY_NOTICES.md licenses/FFmpeg-LGPL-2.1.txt licenses/Anime4K-MIT.txt LICENSE; do
-    unzip -Z1 "$zip" | grep -qx "PPSA99810/$f" || fail "missing PPSA99810/$f"
+    unzip -Z1 "$zip" | grep -Fx "PPSA99810/$f" >/dev/null || fail "missing PPSA99810/$f"
 done
 ok "certificates, trophy payload and licenses in place"
 

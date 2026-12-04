@@ -138,7 +138,11 @@ jobs:
         run: build-app/psbox --selftest "$RUNNER_TEMP/psbox-selftest"
 
       - name: Package (AppImage, self-tested)
-        run: bash tools/desktop/package-appimage.sh build-app build-app/pkg
+        run: |
+          if [[ "$GITHUB_REF_NAME" =~ ^release/(v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            export XC_VERSION="${BASH_REMATCH[1]}"
+          fi
+          bash tools/desktop/package-appimage.sh build-app build-app/pkg
 
       - uses: actions/upload-artifact@v7
         with:
@@ -216,7 +220,11 @@ jobs:
             wine build-win/psbox.exe --selftest "$target_dir"
 
       - name: Package (portable zip and sha256)
-        run: bash tools/desktop/package-windows.sh build-win build-win/pkg
+        run: |
+          if [[ "$GITHUB_REF_NAME" =~ ^release/(v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            export XC_VERSION="${BASH_REMATCH[1]}"
+          fi
+          bash tools/desktop/package-windows.sh build-win build-win/pkg
 
       - uses: actions/upload-artifact@v7
         with:
