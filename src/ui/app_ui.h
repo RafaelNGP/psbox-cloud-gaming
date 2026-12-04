@@ -82,6 +82,7 @@ struct GameTile {
     std::vector<std::string> ratingDescriptors;
     // Active friends playing this game now
     std::vector<FriendPlaying> friends;
+    int sessionLimitSeconds = 0;
 };
 
 // One of the user's own consoles, as "My consoles" shows it.
@@ -156,6 +157,8 @@ struct SettingsChoice {
     int gameVolume = 100;      // percent: 25 / 50 / 75 / 100 / 150
     bool loftEnabled = true;
     bool queueReadyAlert = true; // Queue-ready chime and rumble alert
+    app::SessionPreferences sessionPrefs;
+    bool automaticReports = true;
     bool previewFeatures = true; // xCloud preview client identification & ad-supported F2P streaming
     input::KeyMap keyMap = input::defaultKeyMap();  // the keyboard as a player's controller
     input::PadMap padMap = input::defaultPadMap();  // the controller's buttons toward the game (always complete)
@@ -231,6 +234,7 @@ constexpr int kSettingRows = 30;  // language, resolution, region, dead zone, tr
                                   // touchpad shortcuts, restore defaults, sync trophies, remove trophies, fps limit,
                                   // store country, interface & text scale
 
+constexpr int kAutoReconnectSetting = kSettingRows;
 struct SignInStage {
     std::string name;
     bool ok = false;
@@ -238,9 +242,15 @@ struct SignInStage {
     std::string detail;
 };
 
+inline constexpr int kPreviewRetrySeconds = 5 * 60;
+
 struct SignInCheckState {
     bool running = false;
     std::vector<SignInStage> stages;
+    bool canEnablePreview = false;
+    int64_t previewRetryAt = 0;
+
+    int previewRetrySeconds(int64_t now) const;
 };
 
 struct RegionNetStat {
@@ -274,6 +284,7 @@ enum class Action {
     ClaimFreeGame, // claim a free-to-play game license directly
     RefreshLibrary, // manual library refresh
     CheckSignIn,    // run sign-in diagnostic stages
+    EnablePreview,  // save the local option and run the diagnostic again
     RunNetworkTest, // run regional RTT/jitter & NAT probe
     SyncTrophies,   // synchronize Xbox achievements to PlayStation trophies
     RemoveTrophies, // remove local PSBox trophy packages
@@ -691,6 +702,7 @@ private:
     void handleTouchpadTester(const NavInput& in);
     void drawTouchpadTester(Canvas& c);
     void drawSignInCheck(Canvas& c, uint64_t nowMs);
+    void requestSignInCheck(UiEvent& ev, bool fromDialog);
     void drawNetworkTest(Canvas& c, uint64_t nowMs);
     UiEvent takeLoftSupportEvent();
     void drawDonationModal(Canvas& c);

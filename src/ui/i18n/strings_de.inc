@@ -228,9 +228,9 @@ constexpr Column kGerman = {
     "Südkorea",
     "Polen",
     "USA",
-    "Sichere Verbindungen wurden abgelehnt, weil Datum und Uhrzeit der PS5 falsch zu sein scheinen (sie zeigt %s). Stelle sie unter Einstellungen > System > Datum und Uhrzeit ein und versuche es erneut.",
+    "Sichere Verbindungen wurden abgelehnt, weil Datum und Uhrzeit dieser Konsole falsch zu sein scheinen (angezeigtes Datum: %s). Korrigiere beides in den Systemeinstellungen und versuche es erneut.",
     "Eine sichere Verbindung wurde abgelehnt: Etwas im Netzwerk (DNS-Server, Proxy oder Filter) antwortet anstelle der Microsoft-Seiten. Versuche es ohne und dann erneut.",
-    "Datum und Uhrzeit der PS5 scheinen falsch zu sein (%s): Einige Inhalte laden nicht. Stelle sie unter Einstellungen > System > Datum und Uhrzeit ein.",
+    "Datum und Uhrzeit dieser Konsole scheinen falsch zu sein (%s): Einige Inhalte laden nicht. Korrigiere beides in den Systemeinstellungen.",
     "Die Anmeldung konnte nicht auf der Konsole gespeichert werden und wird beim nächsten Mal erneut abgefragt. Bitte melde das (Einstellungen > △).",
     "Geschätzte Wartezeit: %s s", // QueueSeconds
     "Geschätzte Wartezeit: %s Min.", // QueueMinutes
@@ -430,8 +430,8 @@ constexpr Column kGerman = {
     "Erfordert Xbox Game Pass Ultimate für Cloud-Streaming", // GamePassRequired
     "In Warteschlange (Wartezeit unbestimmt • wartet seit %s)", // InQueueIndeterminate
     "In Warteschlange (geschätzte Wartezeit: %s • wartet seit %s)", // InQueueEstimated
-    "Um kostenlose Spiele außer Fortnite ohne Game Pass zu streamen, aktivieren Sie 'Preview-Funktionen' in den App-Einstellungen und auf xbox.com/play.", // F2pPreviewRequiredDesc
-    "Dieses Konto muss 'Preview-Funktionen' im Profil auf xbox.com/play aktivieren, um werbefinanziertes Free-to-Play-Streaming freizuschalten.", // F2pPreviewAccountNeededDesc
+    "Xbox hat den Streamingzugriff auf dieses Spiel verweigert. Falls das Spiel in der Preview verfügbar ist, aktiviere die Preview-Funktionen in den PSBox-Einstellungen > Anmeldung prüfen oder in deinem Profil auf xbox.com/play.", // F2pPreviewRequiredDesc
+    "Xbox hat den Streamingzugriff auf dieses Spiel verweigert. Prüfe bei Spielen in der Preview, ob die Preview-Funktionen in den PSBox-Einstellungen > Anmeldung prüfen oder in deinem Profil auf xbox.com/play aktiviert sind.", // F2pPreviewAccountNeededDesc
     "Spieler",                                   // MenuPlayer
     "Anschlag", // MenuStrum
     "Star Power durch Anheben", // MenuTilt
@@ -631,4 +631,72 @@ constexpr Column kGerman = {
     "Unterstütze das Projekt sicher über Stripe und erhalte automatisch PSBox Gold auf dein Konto.", // TcgSupportGold
     "Projekt unterstützen", // TcgSupportCta
     "OFFIZIELLER SUPPORT", // TcgSupportBadge
+    "Automatisch neu verbinden", // AutoReconnect
+    "Nach Sitzungsende erneut für dasselbe Spiel anstellen.", // SettingDescAutoReconnect
+    "Sitzung und Timer", // SessionPanel
+    "Timer anzeigen", // ShowSessionClock
+    "Timergröße", // ClockTextSize
+    "Timerposition", // ClockPlacement
+    "Deckkraft", // ClockTransparency
+    "Allgemeine Einstellung", // InheritSession
+    "Neuverbindung einmal aussetzen", // SkipRestart
+    "Spielzeit", // SessionPlayed
+    "Verbleibende Zeit", // SessionLeft
+    "Unbekannt", // UnknownTime
+    "Klein", // ClockSmall
+    "Mittel", // ClockMedium
+    "Groß", // ClockLarge
+    "Oben links", // TopLeft
+    "Oben mittig", // TopCenter
+    "Oben rechts", // TopRight
+    "Unten links", // BottomLeft
+    "Unten mittig", // BottomCenter
+    "Unten rechts", // BottomRight
+    "Wähle, wann die verbleibende Sitzungszeit angezeigt wird.", // ClockHelp
+    "Vorschau", // SessionPreview
+    "Letzte 5 Minuten", // ClockLastFive
+    "Gesamte Sitzung", // ClockWholeSession
+    "Ziffernfarbe", // ClockDigitColor
+    "Weiß", // ClockWhite
+    "Gelb", // ClockYellow
+    "Grün", // ClockGreen
+    "Cyan", // ClockCyan
+    "Blau", // ClockBlue
+    "Orange", // ClockOrange
+    "Rosa", // ClockPink
+    "Rot", // ClockRed
+    "Timerstil", // ClockStyle
+    "Klassischer Hintergrund", // BasicFillLabel
+    "Deckkraft des klassischen Hintergrunds", // BasicAlphaLabel
+    "Klassisch", // SkinClassic
+    "Kristall", // SkinCrystal
+    "Anzeigetafel", // SkinScore
+    "Minimal", // SkinMinimal
+    "Anthrazit", // FillCarbon
+    "Nachtblau", // FillNavy
+    "Pflaume", // FillPlum
+    "Waldgrün", // FillForest
+    "Burgunderrot", // FillBurgundy
+    "Timer-Geste (5 s)", // PeekLabel
+    "Nach rechts wischen, um den Timer fünf Sekunden lang zu sehen.", // PeekHelp
+    "Polarlicht", // SkinAurora
+    "Radar", // SkinRadar
+    "Glut", // SkinEmber
+    "Ozean", // SkinOcean
+    "Umlaufbahn", // SkinOrbit
+    "Sakura", // SkinSakura
+    "Darstellung", // SessionAppearance
+    "Sichere Verbindungen wurden abgelehnt, weil Datum und Uhrzeit dieses Geräts falsch zu sein scheinen (er zeigt %s). Korrigiere sie in den Systemeinstellungen und versuche es erneut.", // ClockWrongDevice
+    "Prüfe Datum und Uhrzeit dieses Geräts (%s).", // ClockWrongNoticeDevice
+    "DNS-Auflösung für Microsoft-Server fehlgeschlagen. Probiere auf der PS4 mit Jailbreak 45.56.67.85 oder 62.210.38.117 als primären DNS. Prüfe, ob er login.microsoftonline.com auflöst, und versuche es erneut.", // DnsLookupFailedPs4
+    "Preview-Funktionen aktivieren", // EnablePreview
+    "Preview-Anfrage akzeptiert", // PreviewVerified
+    "Preview konnte nicht bestätigt werden", // PreviewUnconfirmed
+    "Preview-Einstellung konnte nicht gespeichert werden", // PreviewSaveFailed
+    "Preview erneut testen in %s", // PreviewRetryIn
+    "Game Pass Premium oder Ultimate. Wenn du das Spiel kaufst, kannst du es mit Werbung streamen.", // ModernWarfareIIICloudAccess
+    "Launcher öffnen", // OpenCallOfDutyLauncher
+    "Einzelne Spiele und Modi können einen Kauf oder ein Abo erfordern.", // CallOfDutyLauncherAccess
+    "Automatische Fehlerberichte", // AutomaticReports
+    "Sendet technische Daten zu Fehlern und Abstürzen ohne Kontodaten oder vollständige Protokolle.", // SettingDescAutomaticReports
 };

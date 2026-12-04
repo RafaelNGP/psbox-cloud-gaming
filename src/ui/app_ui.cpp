@@ -11,8 +11,16 @@
 
 namespace xc::ui {
 
+std::string loginCountryName(const std::string& country) {
+    static const std::pair<const char*, Str> kNames[] = {
+        {"br", Str::CountryBR}, {"jp", Str::CountryJP}, {"kr", Str::CountryKR}, {"pl", Str::CountryPL}, {"us", Str::CountryUS}};
+    for (const auto& [code, name] : kNames)
+        if (country == code) return tr(name);
+    return {};
+}
+
 std::vector<SettingsRowPos> visibleSettingsRows(const UiCaps& caps) {
-    return filterRows(kSettingsOrder, kSettingsGroupStart, [&](int row) {
+    auto rows = filterRows(kSettingsOrder, kSettingsGroupStart, [&](int row) {
 #if defined(__ANDROID__)
         if (row == 20) return false; // Hardware video decoder
         if (row == 5) return false;  // Confirm button (Cross/Circle swap)
@@ -31,6 +39,7 @@ std::vector<SettingsRowPos> visibleSettingsRows(const UiCaps& caps) {
         default: return true;
         }
     });
+    return rows;
 }
 
 int settingsRowPosition(const UiCaps& caps, int row) {
@@ -219,7 +228,8 @@ bool AppUi::isFreeAccount() const {
 
 bool AppUi::isEffectivePlayableLocked(const GameTile& t) const {
     if (!t.playable) return false;
-    if (!isFreeAccountLocked()) return true;
+    if (!isFreeAccountLocked() || t.titleId == "CALLOFDUTYHQ" ||
+        t.titleId == "CALLOFDUTYBLACKOPS6" || t.titleId == "CALLOFDUTYMODERNWARFAREIII") return true;
     return isFreeGame(t) || isAcquired(t);
 }
 
@@ -585,7 +595,7 @@ bool AppUi::isAcquired(const GameTile& t) const {
         for (const auto& o : allOwned_)
             if (o.productId == t.productId) return true;
     }
-    if (!t.titleId.empty()) {
+    if (!t.titleId.empty() && t.titleId != "CALLOFDUTYHQ") {
         for (const auto& o : allOwned_)
             if (o.titleId == t.titleId) return true;
     }
@@ -593,6 +603,7 @@ bool AppUi::isAcquired(const GameTile& t) const {
 }
 
 bool AppUi::isFreeGame(const GameTile& t) const {
+    if (t.titleId == "CALLOFDUTYMODERNWARFAREIII") return false;
     if (unclaimable_.count(t.productId)) return false;
     if (t.freeInStore) return true;
     auto price = prices_.find(t.productId);

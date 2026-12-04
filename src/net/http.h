@@ -36,6 +36,8 @@ struct Request {
     // `onProgress`: bytes so far, and the total (-1 unknown).
     std::function<bool(const char* data, size_t len)> onBody;
     std::function<void(size_t got, long total)> onProgress;
+    // Background services can keep their TLS status separate from Xbox sign-in.
+    bool trackTlsProblem = true;
 };
 
 struct Response {

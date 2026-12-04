@@ -37,6 +37,8 @@ SettingsChoice choiceFromSettings(const app::Settings& s) {
     c.gameVolume = s.gameVolume;
     c.loftEnabled = s.loftEnabled;
     c.queueReadyAlert = s.queueReadyAlert;
+    c.sessionPrefs = s.sessionPrefs;
+    c.automaticReports = s.automaticReports;
     c.previewFeatures = s.previewFeatures;
     c.syncTrophies = s.syncTrophies;
     c.keyMap = s.keyMap;
@@ -84,6 +86,8 @@ void applyChoice(const SettingsChoice& c, app::Settings& s) {
     s.gameVolume = c.gameVolume;
     s.loftEnabled = c.loftEnabled;
     s.queueReadyAlert = c.queueReadyAlert;
+    s.sessionPrefs = c.sessionPrefs;
+    s.automaticReports = c.automaticReports;
     s.previewFeatures = c.previewFeatures;
     s.syncTrophies = c.syncTrophies;
     s.keyMap = c.keyMap;

@@ -129,6 +129,8 @@ public:
     const Region& region() const { return region_; }
     bool isHome() const { return offering_ == "xhome"; }
 
+    bool checkPreviewRequest();
+
     // Titles available to stream (entitled + Game Pass) and recently played.
     bool listTitles(std::vector<Title>& out, std::string& err, bool recentOnly = false);
     // Fills name/imageUrl from the public Microsoft Store display catalog.
@@ -142,6 +144,7 @@ public:
     // `titleId` for a cloud game; for the xhome offering, the console's serverId.
     // `status`: the answer's HTTP status (0: none), e.g. 401 for a token refused.
     bool startSession(const std::string& titleId, const std::string& locale, std::string& err, int* status = nullptr);
+    const std::string& activeSessionPath() const { return sessionPath_; }
     bool hasSession() const { return !sessionPath_.empty(); }
     bool sessionState(SessionStatus& out, std::string& err);
     // Before a session: the estimated wait to start `titleId` (xCloud title

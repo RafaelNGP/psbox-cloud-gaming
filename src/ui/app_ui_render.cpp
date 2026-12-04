@@ -1303,6 +1303,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
         y += fonts_.scaleMetric(44);
     }
     y += 10;
+    const bool isModernWarfareIII = g->titleId == "CALLOFDUTYMODERNWARFAREIII";
     bool isFreePlayer = isFreeAccountLocked();
     bool isF2P = isFreeGame(*g);
     bool effectivePlayable = isEffectivePlayableLocked(*g);
@@ -1339,7 +1340,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
             }
             c.fillRect(claimBtn, kGreen, 38);
             fonts_.semibold.draw(c, label, claimBtn.x + (claimBtn.w - tw) / 2, claimBtn.y + 22, 30, kWhite);
-        } else if (price != prices_.end()) {
+        } else if (price != prices_.end() && (!isModernWarfareIII || price->second.list > 0)) {
             // The price, and the regular one crossed out while on sale.
             int px = kMargin;
             fonts_.bold.draw(c, price->second.now, px, ty, 52, kWhite);
@@ -1356,7 +1357,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
             drawBag(c, kMargin + 12, ty + 16, kGreen);
             fonts_.semibold.draw(c, tr(Str::BuyToPlay), kMargin + 36, ty, 28, kWhite);
             ty += 48;
-            for (const auto& line : fonts_.regular.wrap(tr(Str::BuyHint), 24, 820, 3)) {
+            for (const auto& line : fonts_.regular.wrap(tr(isModernWarfareIII ? Str::ModernWarfareIIICloudAccess : Str::BuyHint), 24, 820, 3)) {
                 fonts_.regular.draw(c, line, kMargin, ty, 24, kGray);
                 ty += 34;
             }
@@ -1366,7 +1367,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
             else if (settings_.storeCountry == "kr") storeLocale = "ko-KR/";
             else if (settings_.storeCountry == "pl") storeLocale = "pl-PL/";
             else if (settings_.storeCountry == "us") storeLocale = "en-US/";
-            Rect box = drawQr(c, "https://www.xbox.com/" + storeLocale + "games/store/p/" + g->productId,
+            Rect box = drawQr(c, "https://www.xbox.com/" + storeLocale + "games/store/p/" + (isModernWarfareIII ? "9NLZZ74TFD7P" : g->productId),
                               kW - kMargin, 190, 440);
             if (box.w > 0) {
                 const char* scan = tr(Str::ScanToBuy);
@@ -1388,12 +1389,26 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
     }
     if (!effectivePlayable) {
         // Bought separately or outside the subscription: no Play button.
-        std::string msg = (isFreePlayer && !isF2P) ? tr(Str::GamePassRequired) : (planName ? trf(Str::IncludedWithPlan, planName) : std::string(tr(Str::NotPlayable)));
-        int w = std::max(560, fonts_.semibold.measure(msg, 28) + 124);
-        Rect note{kMargin, std::max(y + 48, 620), w, 76};
+        std::string msg;
+        if (isModernWarfareIII)
+            msg = tr(Str::ModernWarfareIIICloudAccess);
+        else if (isFreePlayer && !isF2P)
+            msg = tr(Str::GamePassRequired);
+        else
+            msg = planName ? trf(Str::IncludedWithPlan, planName) : tr(Str::NotPlayable);
+
+        const auto lines = fonts_.semibold.wrap(msg, 28, 1040, 3);
+        int textWidth = 0;
+        for (const auto& line : lines) textWidth = std::max(textWidth, fonts_.semibold.measure(line, 28));
+        Rect note{kMargin, std::max(y + 48, 620), std::max(560, textWidth + 124),
+                  76 + 36 * std::max(0, static_cast<int>(lines.size()) - 1)};
         c.fillRect(note, rgba(255, 255, 255, 40), 38);
         drawLock(c, note.x + 52, note.y + note.h / 2);
-        fonts_.semibold.draw(c, msg, note.x + 90, note.y + 22, 28, kGray);
+        int textY = note.y + 22;
+        for (const auto& line : lines) {
+            fonts_.semibold.draw(c, line, note.x + 90, textY, 28, kGray);
+            textY += 36;
+        }
 
         int nextBadgeX = note.x + note.w + 24;
         uint64_t playedSeconds = 0;
@@ -1429,8 +1444,15 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
     bool playFocused = (detailButtonFocus_ == 0);
     bool achFocused = (detailButtonFocus_ == 1 && hasAchievements);
 
-    // Play button
-    int playW = std::max(300, 108 + fonts_.semibold.measure(tr(Str::Play), 32) + 36);
+    const bool opensLauncher = g->titleId == "CALLOFDUTYHQ";
+    const auto playLabel = opensLauncher ? Str::OpenCallOfDutyLauncher : Str::Play;
+    if (opensLauncher) {
+        for (const auto& line : fonts_.regular.wrap(tr(Str::CallOfDutyLauncherAccess), 24, 1000, 2)) {
+            fonts_.regular.draw(c, line, kMargin, y + 12, 24, kGray);
+            y += fonts_.scaleMetric(30);
+        }
+    }
+    int playW = std::max(300, 108 + fonts_.semibold.measure(tr(playLabel), 32) + 36);
     Rect play{kMargin, std::max(y + 48, 620), playW, 76};
     playRect_ = play;
     if (playFocused) {
@@ -1443,7 +1465,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
     c.line(tx - 8, ty - 13, tx - 8, ty + 13, 4, kWhite);
     c.line(tx - 8, ty - 13, tx + 13, ty, 4, kWhite);
     c.line(tx - 8, ty + 13, tx + 13, ty, 4, kWhite);
-    fonts_.semibold.draw(c, tr(Str::Play), play.x + 108, fonts_.semibold.centeredY(play.y, play.h, 32), 32, kWhite);
+    fonts_.semibold.draw(c, tr(playLabel), play.x + 108, fonts_.semibold.centeredY(play.y, play.h, 32), 32, kWhite);
 
     int nextBadgeX = play.x + play.w + 24;
 
@@ -1499,7 +1521,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
         nextBadgeX += pill.w + 16;
     }
     std::vector<Hint> hints = {
-        {kIconCross, tr(achFocused ? Str::Achievements : Str::Play)},
+        {kIconCross, tr(achFocused ? Str::Achievements : playLabel)},
         {kIconOptions, tr(Str::GameSettings)},
         {kIconTriangle, tr(favorites_.count(g->productId) ? Str::RemoveFavorite : Str::AddFavorite)},
         {kIconSquare, tr(hidden_.count(g->productId) ? Str::Unhide : Str::Hide)}

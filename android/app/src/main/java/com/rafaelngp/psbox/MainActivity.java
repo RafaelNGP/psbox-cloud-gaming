@@ -39,6 +39,8 @@ public class MainActivity extends SDLActivity {
     private static WifiManager.WifiLock sWifiLock = null;
     private static volatile String sPendingUpdateApkPath = null;
 
+    private static native void setWatchdogSuspended(boolean suspended);
+
     @Override
     protected String[] getLibraries() {
         return new String[] { "SDL3", "main" };
@@ -69,6 +71,9 @@ public class MainActivity extends SDLActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (!SDLActivity.mBrokenLibraries) {
+            setWatchdogSuspended(false);
+        }
         sIsForeground = true;
         updateWifiLock();
         setImmersiveFullscreen();
@@ -97,6 +102,10 @@ public class MainActivity extends SDLActivity {
 
     @Override
     protected void onPause() {
+        // The SDL main loop can stop before it reads the background event.
+        if (!SDLActivity.mBrokenLibraries) {
+            setWatchdogSuspended(true);
+        }
         sIsForeground = false;
         updateWifiLock();
         super.onPause();

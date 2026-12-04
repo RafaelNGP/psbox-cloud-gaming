@@ -228,9 +228,9 @@ constexpr Column kFrench = {
     "Corée du Sud",
     "Pologne",
     "États-Unis",
-    "Les connexions sécurisées ont été refusées car la date et l'heure de la PS5 semblent fausses (elle indique %s). Réglez-les dans Paramètres > Système > Date et heure, puis réessayez.",
+    "Les connexions sécurisées ont été refusées car la date et l’heure de cette console semblent incorrectes (date affichée : %s). Corrigez-les dans les paramètres système, puis réessayez.",
     "Une connexion sécurisée a été refusée : quelque chose sur le réseau (serveur DNS, proxy ou filtre) répond à la place des sites de Microsoft. Essayez sans, puis réessayez.",
-    "La date et l'heure de la PS5 semblent fausses (%s) : une partie du contenu ne se charge pas. Réglez-les dans Paramètres > Système > Date et heure.",
+    "La date et l’heure de cette console semblent incorrectes (%s) : certains contenus ne se chargent pas. Corrigez-les dans les paramètres système.",
     "Impossible d'enregistrer la connexion sur la console : elle sera redemandée la prochaine fois. Signalez-le (Paramètres > △).",
     "Attente estimée : %s s", // QueueSeconds
     "Attente estimée : %s min", // QueueMinutes
@@ -430,8 +430,8 @@ constexpr Column kFrench = {
     "Nécessite un abonnement Xbox Game Pass Ultimate pour le cloud gaming", // GamePassRequired
     "En file d'attente (temps indéterminé • attente depuis %s)", // InQueueIndeterminate
     "En file d'attente (temps estimé : %s • attente depuis %s)", // InQueueEstimated
-    "Pour jouer aux jeux gratuits autres que Fortnite sans Game Pass, activez les 'Fonctionnalités Preview' dans les Paramètres et sur xbox.com/play.", // F2pPreviewRequiredDesc
-    "Ce compte doit activer les 'Fonctionnalités Preview' sur son profil sur xbox.com/play pour débloquer le streaming gratuit avec publicités.", // F2pPreviewAccountNeededDesc
+    "Xbox a refusé l’accès à ce jeu en streaming. Si le jeu est disponible en Preview, activez les Fonctionnalités Preview dans les Paramètres de PSBox > Vérifier ma connexion ou dans votre profil sur xbox.com/play.", // F2pPreviewRequiredDesc
+    "Xbox a refusé l’accès à ce jeu en streaming. Pour les jeux disponibles en Preview, vérifiez que les Fonctionnalités Preview sont activées dans les Paramètres de PSBox > Vérifier ma connexion ou dans votre profil sur xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Joueur",                                    // MenuPlayer
     "Grattage", // MenuStrum
     "Star Power en levant", // MenuTilt
@@ -631,4 +631,72 @@ constexpr Column kFrench = {
     "Soutenez le projet en toute sécurité via Stripe et recevez automatiquement du PSBox Gold sur votre compte.", // TcgSupportGold
     "Soutenir le Projet", // TcgSupportCta
     "SOUTIEN OFFICIEL", // TcgSupportBadge
+    "Reconnexion automatique", // AutoReconnect
+    "À la fin de la session, rejoint la file pour le même jeu.", // SettingDescAutoReconnect
+    "Session et compteur", // SessionPanel
+    "Afficher le compteur", // ShowSessionClock
+    "Taille du compteur", // ClockTextSize
+    "Position du compteur", // ClockPlacement
+    "Opacité du compteur", // ClockTransparency
+    "Réglage général", // InheritSession
+    "Désactiver la reconnexion cette fois", // SkipRestart
+    "Temps joué", // SessionPlayed
+    "Temps restant", // SessionLeft
+    "Inconnu", // UnknownTime
+    "Petit", // ClockSmall
+    "Moyen", // ClockMedium
+    "Grand", // ClockLarge
+    "En haut à gauche", // TopLeft
+    "En haut au centre", // TopCenter
+    "En haut à droite", // TopRight
+    "En bas à gauche", // BottomLeft
+    "En bas au centre", // BottomCenter
+    "En bas à droite", // BottomRight
+    "Choisissez quand afficher le temps restant de la session.", // ClockHelp
+    "Aperçu", // SessionPreview
+    "5 dernières minutes", // ClockLastFive
+    "Toute la session", // ClockWholeSession
+    "Couleur des chiffres", // ClockDigitColor
+    "Blanc", // ClockWhite
+    "Jaune", // ClockYellow
+    "Vert", // ClockGreen
+    "Cyan", // ClockCyan
+    "Bleu", // ClockBlue
+    "Orange", // ClockOrange
+    "Rose", // ClockPink
+    "Rouge", // ClockRed
+    "Style du compteur", // ClockStyle
+    "Fond classique", // BasicFillLabel
+    "Opacité du fond classique", // BasicAlphaLabel
+    "Classique", // SkinClassic
+    "Cristal", // SkinCrystal
+    "Chrono sportif", // SkinScore
+    "Minimaliste", // SkinMinimal
+    "Anthracite", // FillCarbon
+    "Bleu nuit", // FillNavy
+    "Prune", // FillPlum
+    "Forêt", // FillForest
+    "Bordeaux", // FillBurgundy
+    "Geste du compteur (5 s)", // PeekLabel
+    "Balayez vers la droite pour afficher le compteur pendant cinq secondes.", // PeekHelp
+    "Aurore", // SkinAurora
+    "Radar", // SkinRadar
+    "Braise", // SkinEmber
+    "Océan", // SkinOcean
+    "Orbite", // SkinOrbit
+    "Sakura", // SkinSakura
+    "Apparence", // SessionAppearance
+    "Les connexions sécurisées ont été refusées car la date et l'heure de cet appareil semblent fausses (il indique %s). Corrigez-les dans les paramètres du système, puis réessayez.", // ClockWrongDevice
+    "Vérifiez la date et l’heure de cet appareil (%s).", // ClockWrongNoticeDevice
+    "Échec de la résolution DNS des serveurs Microsoft. Sur PS4 jailbreakée, essayez 45.56.67.85 ou 62.210.38.117 comme DNS primaire. Vérifiez qu’il résout login.microsoftonline.com, puis réessayez.", // DnsLookupFailedPs4
+    "Activer les Fonctionnalités Preview", // EnablePreview
+    "Requête Preview acceptée", // PreviewVerified
+    "Preview non confirmé", // PreviewUnconfirmed
+    "Impossible d’enregistrer le réglage Preview", // PreviewSaveFailed
+    "Réessayer Preview dans %s", // PreviewRetryIn
+    "Game Pass Premium ou Ultimate. Si vous achetez le jeu, vous pouvez y jouer en streaming avec des pubs.", // ModernWarfareIIICloudAccess
+    "Ouvrir le lanceur", // OpenCallOfDutyLauncher
+    "Certains jeux et modes peuvent nécessiter un achat ou un abonnement.", // CallOfDutyLauncherAccess
+    "Rapports d’erreur automatiques", // AutomaticReports
+    "Envoie des données techniques sur les erreurs et plantages, sans données de compte ni journaux complets.", // SettingDescAutomaticReports
 };

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
 #include <cstddef>
+#include <ctime>
 #include "ui/app_ui_internal.h"
 #include "app/shell.h"
 #include "loft/loft_screen.h"
@@ -1100,6 +1101,12 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
             }
             return ev;
         }
+        if (tester_ == Tester::SignInCheck) {
+            const auto& r = kSignInCheckAction;
+            if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+                requestSignInCheck(ev, true);
+            return ev;
+        }
         if (tester_ != Tester::None || pickerOpen_) {
             return ev;
         }
@@ -1163,7 +1170,7 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
                     return ev;
                 } else if (i == 17) {
                     openTester(Tester::SignInCheck);
-                    ev.action = Action::CheckSignIn;
+                    requestSignInCheck(ev, false);
                     return ev;
                 } else if (i == 18) {
                     openTester(Tester::NetworkTest);
@@ -1756,18 +1763,8 @@ UiEvent AppUi::handleLocked(const NavInput& in) {
                 if (in.back) {
                     tester_ = Tester::None;
                     dirty_ = true;
-                } else if (in.accept && !signInCheck_.running) {
-                    signInCheck_.running = true;
-                    signInCheck_.stages = {
-                        {"1. Account Storage", false, true, "Checking..."},
-                        {"2. Microsoft OAuth (MSA)", false, true, "Waiting..."},
-                        {"3. Xbox Live User Token", false, true, "Waiting..."},
-                        {"4. XSTS Security Token", false, true, "Waiting..."},
-                        {"5. xCloud Offering (xgpuweb)", false, true, "Waiting..."},
-                        {"6. Recursos Preview (xCloud & Ads)", false, true, "Waiting..."},
-                    };
-                    dirty_ = true;
-                    ev.action = Action::CheckSignIn;
+                } else if (in.accept) {
+                    requestSignInCheck(ev, true);
                 }
                 break;
             }
@@ -1915,7 +1912,7 @@ UiEvent AppUi::handleLocked(const NavInput& in) {
                 openTester(settingsRow_ == 3 ? Tester::Sticks : settingsRow_ == 4 ? Tester::Triggers : Tester::Keys);
             } else if (in.accept && settingsRow_ == 17) {
                 openTester(Tester::SignInCheck);
-                ev.action = Action::CheckSignIn;
+                requestSignInCheck(ev, false);
             } else if (in.accept && settingsRow_ == 18) {
                 openTester(Tester::NetworkTest);
                 ev.action = Action::RunNetworkTest;
@@ -2080,7 +2077,7 @@ UiEvent AppUi::handleLocked(const NavInput& in) {
                 countryIndex_ = settingSelected(8);
                 dirty_ = true;
             } else if (regionRefused_ && in.options) {  // Settings, on the sign-in country
-                screen_ = Screen::Settings;
+            screen_ = Screen::Settings;
                 settingsRow_ = 8;
                 settingsFromError_ = true;
                 settingsCountry_ = settings_.loginCountry;

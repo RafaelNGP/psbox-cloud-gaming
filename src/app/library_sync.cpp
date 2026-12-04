@@ -23,12 +23,15 @@ size_t Library::syncDelta(xcloud::GssvClient& gssv, const Changed& changed, std:
     if (!language.empty()) language_ = language;
     std::vector<xcloud::Title> titles;
     std::string listErr;
+    const bool ps4 = platform::isPS4();
+    if (ps4) XC_LOGI("library delta: before title list: %s", platform::diagnostics().c_str());
     if (!gssv.listTitles(titles, listErr, false)) {
         err = listErr;
         incomplete_ = true;  // the cache stays on the screen; the caller says so and tries again
         return 0;
     }
     incomplete_ = false;
+    if (ps4) XC_LOGI("library delta: before indexing %zu titles: %s", titles.size(), platform::diagnostics().c_str());
     for (const auto& t : titles) {
         if (!t.productId.empty()) {
             if (!t.titleId.empty() && t.titleId != "None") {
@@ -64,6 +67,7 @@ size_t Library::syncDelta(xcloud::GssvClient& gssv, const Changed& changed, std:
     }
 
     // 1. Fetch All Games catalog feed
+    if (ps4) XC_LOGI("library delta: before catalog feeds: %s", platform::diagnostics().c_str());
     xcloud::ProductList allSigl;
     std::string siglErr;
     if (xcloud::fetchList(xcloud::sigl::kAllGames, market_, language_, allSigl, siglErr)) {
@@ -499,6 +503,7 @@ void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const s
     std::set<std::string> seenMine;
     std::map<std::string, std::string> toBuy;  // productId -> titleId
     bool member = false;
+    std::map<std::string, int> sessionLimits;
     int freeTierSession = 0;  // the shortest session among the titles played through the free tier
     auto registerCloudTitle = [&](const std::string& pid, const std::string& tid, const std::string& xboxId, bool freeStore, bool mkb) {
         if (pid.empty()) return;
@@ -525,6 +530,8 @@ void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const s
         if (entitled && t.freeTier && t.maxSessionSeconds > 0 && (freeTierSession == 0 || t.maxSessionSeconds < freeTierSession))
             freeTierSession = t.maxSessionSeconds;
         if (xcloud::isNonGameAddon(t.titleId)) continue;
+        if (entitled && t.freeTier && t.maxSessionSeconds > 0 && !t.titleId.empty())
+            sessionLimits[t.titleId] = t.maxSessionSeconds;
         if (entitled) ownedTitles.insert(t.titleId);
 
         registerCloudTitle(t.productId, t.titleId, t.xboxTitleId, t.isFreeInStore, t.mouseKeyboard);
@@ -539,8 +546,10 @@ void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const s
 
         if (entitled) {
             if (!t.productId.empty()) ownedProducts.insert(t.productId);
-            for (const auto& alt : t.alternateProductIds) {
-                if (!alt.empty()) ownedProducts.insert(alt);
+            if (t.titleId != "CALLOFDUTYHQ") {
+                for (const auto& alt : t.alternateProductIds) {
+                    if (!alt.empty()) ownedProducts.insert(alt);
+                }
             }
             // Game Pass games the account owns itself (free-to-play ones
             // like Fortnite, without the subscription) are its games too.
@@ -557,18 +566,11 @@ void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const s
         }
     }
 
-    bool hasCod = member || ownedTitles.count("CALLOFDUTYHQ") || ownedTitles.count("CALLOFDUTYBLACKOPS6") ||
-                  ownedTitles.count("CALLOFDUTYMODERNWARFAREIII");
-    if (hasCod) {
-        ownedTitles.insert("CALLOFDUTYHQ");
-        ownedTitles.insert("CALLOFDUTYBLACKOPS6");
-        ownedTitles.insert("CALLOFDUTYMODERNWARFAREIII");
-    }
     for (const auto& g : kKnownCloudGames) {
         registerCloudTitle(g.productId, g.cloudTitleId, g.xboxTitleId ? g.xboxTitleId : "", g.isFree, false);
         if (ownedTitles.count(g.cloudTitleId)) {
-            ownedProducts.insert(g.productId);
-            if (g.isFree || std::string_view(g.productId) == "9NCPSQQD1Z66") {
+            if (std::string_view(g.cloudTitleId) != "CALLOFDUTYHQ") ownedProducts.insert(g.productId);
+            if (g.isFree && std::string_view(g.cloudTitleId) != "CALLOFDUTYHQ") {
                 if (seenMine.insert(g.productId).second) {
                     mine.emplace_back(g.productId, g.cloudTitleId);
                 }
@@ -597,7 +599,7 @@ void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const s
         if (!tid.empty()) {
             ownedTitles.insert(tid);
             for (const auto& [p, t] : cloudTitleOf_) {
-                if (t == tid) {
+                if (t == tid && tid != "CALLOFDUTYHQ") {
                     ownedProducts.insert(p);
                     toBuy.erase(p);
                 }
@@ -664,6 +666,7 @@ void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const s
     }
     ownershipKnown_ = true;
     gamePassMember_ = member;
+    sessionLimits_ = std::move(sessionLimits);
     freeTierSessionSeconds_ = member ? 0 : freeTierSession;
     sortOwned();
     saveCache();

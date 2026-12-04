@@ -75,6 +75,21 @@ bool SettingsManager::load(const std::string& path) {
     return ok;
 }
 
+// Session settings are edited through g_settings. Keep them current when the
+// web settings save races with a session change, sign-out or account switch.
+static void keepSessionState(Settings& destination, const Settings& live) {
+    destination.sessionPrefs = live.sessionPrefs;
+    destination.sessionClock = live.sessionClock;
+    destination.previewRetryAt = live.previewRetryAt;
+    if (destination.listsAccount != live.listsAccount) {
+        destination.listsAccount = live.listsAccount;
+        destination.accountLists = live.accountLists;
+        destination.hidden = live.hidden;
+        destination.favorites = live.favorites;
+        destination.titlePlaytime = live.titlePlaytime;
+    }
+}
+
 void SettingsManager::syncFrom(const Settings& s) {
     SettingsChangeEvent ev;
     {
@@ -91,14 +106,12 @@ bool SettingsManager::save() {
     return saveLocked();
 }
 
-bool SettingsManager::saveLocked() const {
-    bool ok = settings_.save(path_);
-    // Sync legacy g_settings so callers reading g_settings remain consistent
-    {
-        std::lock_guard<std::mutex> legacyLock(g_settingsMutex);
-        g_settings = settings_;
-        g_settingsVersion.store(version_.load(std::memory_order_relaxed), std::memory_order_relaxed);
-    }
+bool SettingsManager::saveLocked() {
+    std::lock_guard<std::mutex> legacyLock(g_settingsMutex);
+    keepSessionState(settings_, g_settings);
+    const bool ok = settings_.save(path_);
+    g_settings = settings_;
+    g_settingsVersion.store(version_.load(std::memory_order_relaxed), std::memory_order_relaxed);
     return ok;
 }
 

@@ -228,9 +228,9 @@ constexpr Column kItalian = {
     "Corea del Sud",
     "Polonia",
     "Stati Uniti",
-    "Le connessioni sicure sono state rifiutate perché la data e l'ora della PS5 sembrano errate (indica %s). Impostale in Impostazioni > Sistema > Data e ora, poi riprova.",
+    "Le connessioni sicure sono state rifiutate perché la data e l’ora di questa console sembrano errate (indica %s). Correggile nelle impostazioni di sistema e riprova.",
     "Una connessione sicura è stata rifiutata: qualcosa nella rete (un server DNS, proxy o filtro) risponde al posto dei siti Microsoft. Prova senza e riprova.",
-    "La data e l'ora della PS5 sembrano errate (%s): alcuni contenuti non si caricano. Impostale in Impostazioni > Sistema > Data e ora.",
+    "La data e l’ora di questa console sembrano errate (%s): alcuni contenuti non vengono caricati. Correggile nelle impostazioni di sistema.",
     "Impossibile salvare l'accesso sulla console: verrà richiesto di nuovo la prossima volta. Segnalalo (Impostazioni > △).",
     "Attesa stimata: %s s", // QueueSeconds
     "Attesa stimata: %s min", // QueueMinutes
@@ -430,8 +430,8 @@ constexpr Column kItalian = {
     "Richiede abbonamento Xbox Game Pass Ultimate per il gioco nel cloud", // GamePassRequired
     "In coda (tempo stimato indeterminato • in attesa da %s)", // InQueueIndeterminate
     "In coda (tempo stimato: %s • in attesa da %s)",  // InQueueEstimated
-    "Per giocare a titoli gratuiti oltre a Fortnite senza Game Pass, abilita 'Funzionalità Preview' nelle Impostazioni e su xbox.com/play.", // F2pPreviewRequiredDesc
-    "Questo account deve abilitare le 'Funzionalità Preview' nel profilo su xbox.com/play per sbloccare lo streaming gratuito supportato da annunci.", // F2pPreviewAccountNeededDesc
+    "Xbox ha negato l’accesso a questo gioco in streaming. Se il gioco è disponibile in Preview, attiva le Funzionalità Preview nelle Impostazioni di PSBox > Verifica il mio accesso o nel tuo profilo su xbox.com/play.", // F2pPreviewRequiredDesc
+    "Xbox ha negato l’accesso a questo gioco in streaming. Per i giochi disponibili in Preview, verifica che le Funzionalità Preview siano attive nelle Impostazioni di PSBox > Verifica il mio accesso o nel tuo profilo su xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Giocatore",                                 // MenuPlayer
     "Plettrata", // MenuStrum
     "Star Power alzandola", // MenuTilt
@@ -631,4 +631,72 @@ constexpr Column kItalian = {
     "Sostieni il progetto in modo sicuro tramite Stripe e ricevi automaticamente PSBox Gold sul tuo account.", // TcgSupportGold
     "Sostieni il Progetto", // TcgSupportCta
     "SUPPORTO UFFICIALE", // TcgSupportBadge
+    "Riconnessione automatica", // AutoReconnect
+    "Al termine della sessione, torna in coda per lo stesso gioco.", // SettingDescAutoReconnect
+    "Sessione e timer", // SessionPanel
+    "Mostra timer", // ShowSessionClock
+    "Dimensione del timer", // ClockTextSize
+    "Posizione del timer", // ClockPlacement
+    "Opacità del timer", // ClockTransparency
+    "Usa impostazione generale", // InheritSession
+    "Disattiva riconnessione solo stavolta", // SkipRestart
+    "Tempo giocato", // SessionPlayed
+    "Tempo rimasto", // SessionLeft
+    "Sconosciuto", // UnknownTime
+    "Piccolo", // ClockSmall
+    "Medio", // ClockMedium
+    "Grande", // ClockLarge
+    "In alto a sinistra", // TopLeft
+    "In alto al centro", // TopCenter
+    "In alto a destra", // TopRight
+    "In basso a sinistra", // BottomLeft
+    "In basso al centro", // BottomCenter
+    "In basso a destra", // BottomRight
+    "Scegli quando mostrare il tempo rimanente della sessione.", // ClockHelp
+    "Anteprima", // SessionPreview
+    "Ultimi 5 minuti", // ClockLastFive
+    "Intera sessione", // ClockWholeSession
+    "Colore delle cifre", // ClockDigitColor
+    "Bianco", // ClockWhite
+    "Giallo", // ClockYellow
+    "Verde", // ClockGreen
+    "Ciano", // ClockCyan
+    "Blu", // ClockBlue
+    "Arancione", // ClockOrange
+    "Rosa", // ClockPink
+    "Rosso", // ClockRed
+    "Stile del timer", // ClockStyle
+    "Sfondo classico", // BasicFillLabel
+    "Opacità dello sfondo classico", // BasicAlphaLabel
+    "Classico", // SkinClassic
+    "Cristallo", // SkinCrystal
+    "Tabellone", // SkinScore
+    "Minimalista", // SkinMinimal
+    "Antracite", // FillCarbon
+    "Blu notte", // FillNavy
+    "Prugna", // FillPlum
+    "Foresta", // FillForest
+    "Bordeaux", // FillBurgundy
+    "Gesto del timer (5 s)", // PeekLabel
+    "Scorri verso destra per mostrare il timer per cinque secondi.", // PeekHelp
+    "Aurora", // SkinAurora
+    "Radar", // SkinRadar
+    "Brace", // SkinEmber
+    "Oceano", // SkinOcean
+    "Orbita", // SkinOrbit
+    "Sakura", // SkinSakura
+    "Aspetto", // SessionAppearance
+    "Le connessioni sicure sono state rifiutate perché la data e l'ora di questo dispositivo sembrano errate (indica %s). Correggile nelle impostazioni di sistema, poi riprova.", // ClockWrongDevice
+    "Controlla la data e l’ora di questo dispositivo (%s).", // ClockWrongNoticeDevice
+    "Risoluzione DNS dei server Microsoft non riuscita. Su PS4 con jailbreak, prova 45.56.67.85 o 62.210.38.117 come DNS primario. Verifica che risolva login.microsoftonline.com e riprova.", // DnsLookupFailedPs4
+    "Attiva le Funzionalità Preview", // EnablePreview
+    "Richiesta Preview accettata", // PreviewVerified
+    "Impossibile confermare Preview", // PreviewUnconfirmed
+    "Impossibile salvare l’impostazione Preview", // PreviewSaveFailed
+    "Riprova Preview tra %s", // PreviewRetryIn
+    "Game Pass Premium o Ultimate. Se acquisti il gioco, puoi giocare in streaming con annunci.", // ModernWarfareIIICloudAccess
+    "Apri launcher", // OpenCallOfDutyLauncher
+    "Alcuni giochi e modalità possono richiedere un acquisto o un abbonamento.", // CallOfDutyLauncherAccess
+    "Segnalazioni automatiche di errori", // AutomaticReports
+    "Invia dati tecnici su errori e arresti anomali, senza dati dell’account o registri completi.", // SettingDescAutomaticReports
 };

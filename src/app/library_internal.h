@@ -15,7 +15,15 @@
 
 namespace xc::app {
 
-constexpr int kCacheVersion = 3;
+constexpr int kCacheVersion = 4;
+inline constexpr std::string_view kCallOfDutyLauncher = "CALLOFDUTYHQ";
+inline constexpr std::string_view kCallOfDutyIndependentTitles[] = {
+    kCallOfDutyLauncher, "CALLOFDUTYBLACKOPS6", "CALLOFDUTYMODERNWARFAREIII",
+};
+inline bool requiresOwnCloudEntitlement(std::string_view title) {
+    return std::find(std::begin(kCallOfDutyIndependentTitles), std::end(kCallOfDutyIndependentTitles), title)
+        != std::end(kCallOfDutyIndependentTitles);
+}
 
 struct ListSpec {
     const char* sigl;

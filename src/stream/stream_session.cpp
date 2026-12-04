@@ -148,7 +148,8 @@ struct StreamSession::Impl {
 
     double nowMs() const { return stream::clockMs(); }
 
-    void fail(const std::string& reason, bool recoverable = true) {
+    void fail(const std::string& reason, bool recoverable = true,
+              SessionEndCause cause = SessionEndCause::Other) {
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (!failed) {
@@ -160,7 +161,7 @@ struct StreamSession::Impl {
         open = false;
         if (!closedNotified.exchange(true)) {
             XC_LOGW("stream closed: %s", reason.c_str());
-            if (cb.closed) cb.closed(reason, recoverable);
+            if (cb.closed) cb.closed(reason, recoverable, cause);
         }
     }
 
@@ -373,7 +374,7 @@ struct StreamSession::Impl {
         XC_LOGI("message %s %s", type.c_str(), target.c_str());
         if (target == "/streaming/properties/titleinfo") {
             auto info = json::parse((*j)["content"].str());
-            if (info && cb.titleFocus) cb.titleFocus((*info)["focused"].asBool());
+            if (info && (*info)["focused"].isBool() && cb.titleFocus) cb.titleFocus((*info)["focused"].asBool());
         }
         if (target == "/streaming/sessionLifetimeManagement/serverInitiatedDisconnect") {
             std::string body = (*j)["content"].str();
@@ -392,7 +393,7 @@ struct StreamSession::Impl {
                 fail(std::string("the game closed on the server (") + hr + ")", false);
             } else {
                 fail(reason.empty() ? "the server ended the session" : "the server ended the session (" + reason + ")",
-                     false);
+                     false, streamingTimeEndCause(reason));
             }
         } else if (target == "/streaming/systemUi/messages/ShowVirtualKeyboard" && cb.textInput) {
             auto content = json::parse((*j)["content"].str());

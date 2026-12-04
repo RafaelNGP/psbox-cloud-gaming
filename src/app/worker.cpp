@@ -180,6 +180,10 @@ std::string friendlyDeviceList(const std::vector<std::string>& kinds) {
     return out;
 }
 
+const char* dnsLookupMessage() {
+    return ui::tr(platform::isPS4() ? ui::Str::DnsLookupFailedPs4 : ui::Str::DnsBlockedNanoDns);
+}
+
 bool isDnsOrSinkholeError(const std::string& err) {
     return err.find("DNS lookup failed") != std::string::npos ||
            err.find("0x8041013d") != std::string::npos ||
@@ -229,12 +233,12 @@ void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
         } else if (net::lastTlsProblem() == net::TlsProblem::Clock) {
             // The console's clock: a certificate isn't valid at its date (the
             // log line above has the details).
-            g_ui->showError(ui::trf(shell::caps().console ? ui::Str::ClockWrong : ui::Str::ClockWrongPc, net::todayText()));
+            g_ui->showError(ui::clockWarning(shell::caps().console, false, net::todayText()));
         } else if (net::lastTlsProblem() == net::TlsProblem::Untrusted ||
                    net::lastTlsProblem() == net::TlsProblem::NameMismatch) {
             g_ui->showError(ui::tr(ui::Str::ConnectionIntercepted));
         } else if (isDnsOrSinkholeError(err)) {
-            g_ui->showError(ui::tr(ui::Str::DnsBlockedNanoDns));
+            g_ui->showError(dnsLookupMessage());
         } else if (err.find("2148916227") != std::string::npos ||
                    err.find("suspended or banned") != std::string::npos) {
             g_ui->showError(ui::tr(ui::Str::XboxAccountBanned),
@@ -269,25 +273,26 @@ void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
         std::vector<xcloud::Console> consoles;
         if (!am.loginOffering(home, err) || !home.listConsoles(consoles, err)) {
             XC_LOGI("AUTOPLAY END: consoles: %s", err.c_str());
-            return;
+        } else {
+            XC_LOGI("xhome: %zu console(s), region %s", consoles.size(), home.region().name.c_str());
+            for (const auto& c : consoles)
+                XC_LOGI("xhome console %.4s...: %s, power %s, path %s%s%s", c.serverId.c_str(), c.consoleType.c_str(),
+                        c.powerState.c_str(), c.playPath.c_str(), c.outOfHomeWarning ? ", out-of-home warning" : "",
+                        c.wirelessWarning ? ", wireless warning" : "");
+            if (g_autoplay.title == "XHOME" && !consoles.empty()) {
+                // Remote Play: the first console, as "My consoles" plays it.
+                std::lock_guard<std::mutex> lock(g_argMutex);
+                g_playTile = {};
+                g_playTile.titleId = consoles.front().serverId;
+                g_playTile.name = "Xbox";
+                g_playTile.homeConsole = true;
+                g_command = kPlay;
+                return;
+            }
+            XC_LOGI("AUTOPLAY END: consoles listed");
         }
-        XC_LOGI("xhome: %zu console(s), region %s", consoles.size(), home.region().name.c_str());
-        for (const auto& c : consoles)
-            XC_LOGI("xhome console %.4s...: %s, power %s, path %s%s%s", c.serverId.c_str(), c.consoleType.c_str(),
-                    c.powerState.c_str(), c.playPath.c_str(), c.outOfHomeWarning ? ", out-of-home warning" : "",
-                    c.wirelessWarning ? ", wireless warning" : "");
-        if (g_autoplay.title == "XHOME" && !consoles.empty()) {
-            // Remote Play: the first console, as "My consoles" plays it.
-            std::lock_guard<std::mutex> lock(g_argMutex);
-            g_playTile = {};
-            g_playTile.titleId = consoles.front().serverId;
-            g_playTile.name = "Xbox";
-            g_playTile.homeConsole = true;
-            g_command = kPlay;
-            return;
-        }
-        XC_LOGI("AUTOPLAY END: consoles listed");
-        return;
+        // Listing consoles is diagnostic only. Finish normal sign-in so
+        // the splash and its loading state are cleared.
     }
     if (!am.saved())  // the next start would ask for a code again: said now, not then
         platform::notify(ui::tr(ui::Str::SignInNotSaved), "the sign-in couldn't be saved (notification)");
@@ -323,6 +328,7 @@ void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
             if (sw == Settings::ListsSwitch::Changed) {
                 changed = true;
                 favorites = g_settings.favorites;
+                g_ui->setSettings(ui::choiceFromSettings(g_settings));
                 g_ui->setPrefs(g_settings.hidden, g_settings.librarySort == "az"        ? ui::LibrarySort::AZ
                                                   : g_settings.librarySort == "console" ? ui::LibrarySort::Console
                                                                                         : ui::LibrarySort::Recent,
@@ -427,6 +433,7 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
             if (!g_stopHydration) libraryRefreshEnded(existingLib->incomplete());
         });
         if (!g_autoplay.title.empty() && g_autoplay.title != "BENCH" && g_autoplay.title != "UPDATE" && g_autoplay.title != "AUTOTEST" &&
+            g_autoplay.title != "XHOME" && !g_autoplay.consoles &&
             !g_autoplay.detailTest && !g_autoplay.libraryTest &&
             !g_autoplay.consolesTab && !g_autoplay.settingsTest && !g_autoplay.keysTest && !g_autoplay.padMapTest &&
             !g_autoplay.imeTest && !g_autoplay.vibeTest && !g_autoplay.searchTest && !g_autoplay.quickTest && !g_autoplay.crashTest && !g_autoplay.scrollTest &&
@@ -513,7 +520,7 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
             return;
         }
         if (isDnsOrSinkholeError(err)) {
-            g_ui->showError(ui::tr(ui::Str::DnsBlockedNanoDns));
+            g_ui->showError(dnsLookupMessage());
         } else {
             g_ui->showError(ui::trf(ui::Str::LibraryFailed, err));
         }
@@ -567,6 +574,7 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
         if (!g_stopHydration) libraryRefreshEnded(library->incomplete());
     });
     if (!g_autoplay.title.empty() && g_autoplay.title != "BENCH" && g_autoplay.title != "UPDATE" && g_autoplay.title != "AUTOTEST" &&
+        g_autoplay.title != "XHOME" && !g_autoplay.consoles &&
         !g_autoplay.detailTest && !g_autoplay.libraryTest &&
         !g_autoplay.consolesTab && !g_autoplay.settingsTest && !g_autoplay.keysTest && !g_autoplay.padMapTest &&
         !g_autoplay.imeTest && !g_autoplay.vibeTest && !g_autoplay.searchTest && !g_autoplay.quickTest && !g_autoplay.crashTest && !g_autoplay.scrollTest &&
@@ -694,7 +702,8 @@ void worker() {
                 break;
             case kConsoles: loadConsoles(am, home); break;
             case kUpdate: runUpdate(); break;
-            case kCheckSignIn: runSignInCheck(am, gssv); break;
+            case kCheckSignIn: runSignInCheck(am, gssv, false); break;
+            case kEnablePreview: runSignInCheck(am, gssv, true); break;
             case kNetworkTest: runNetworkTest(gssv); break;
             case kSyncTrophies: trophy::requestTrophySync(true); break;
             case kRemoveTrophies: trophy::requestRemoveTrophies(); break;
@@ -709,6 +718,15 @@ void worker() {
                 stopHydration();
                 setQueueClient(nullptr);
                 am.signOut();
+                g_ui->setSignInCheckState({});
+                gssv = xcloud::GssvClient{};
+                home = xcloud::GssvClient{"xhome"};
+                {
+                    std::lock_guard<std::mutex> lock(g_settingsMutex);
+                    g_settings.sessionClock = {};
+                    g_settings.previewRetryAt = 0;
+                    g_settings.save(settingsPath());
+                }
                 fs::removeFile(platform::dataDir() + "/library.json");
                 fs::removeFile(libraryCachePath());
                 {
@@ -876,12 +894,12 @@ void worker() {
                         g_ui->showPlayError(ui::trf(ui::Str::DeviceTypeRestrictedOn, tile.name, devices), tile);
                 } else if (failed) {
                     if (net::lastTlsProblem() == net::TlsProblem::Clock) {
-                        g_ui->showError(ui::trf(shell::caps().console ? ui::Str::ClockWrong : ui::Str::ClockWrongPc, net::todayText()));
+                        g_ui->showError(ui::clockWarning(shell::caps().console, false, net::todayText()));
                     } else if (net::lastTlsProblem() == net::TlsProblem::Untrusted ||
                                net::lastTlsProblem() == net::TlsProblem::NameMismatch) {
                         g_ui->showError(ui::tr(ui::Str::ConnectionIntercepted));
                     } else if (isDnsOrSinkholeError(result)) {
-                        g_ui->showError(ui::tr(ui::Str::DnsBlockedNanoDns));
+                        g_ui->showError(dnsLookupMessage());
                     } else if (result.find("OutOfStreamingTime") != std::string::npos ||
                                result == ui::tr(ui::Str::MonthlyLimitExceeded)) {
                         // The cloud time ran out (Xbox's monthly limits since

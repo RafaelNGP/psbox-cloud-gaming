@@ -228,9 +228,9 @@ constexpr Column kEnglish = {
     "South Korea",                                    // CountryKR
     "Poland",                                         // CountryPL
     "United States",                                  // CountryUS
-    "Secure connections were refused because the PS5's date and time look wrong (it says %s). Set them in Settings > System > Date and Time, then try again.", // ClockWrong
+    "Secure connections were refused because this console's date and time look wrong (it says %s). Correct them in the system settings, then try again.", // ClockWrong
     "A secure connection was refused: something on the network (a DNS server, proxy or filter) is answering for Microsoft's sites. Try without it, then try again.", // ConnectionIntercepted
-    "PS5 date and time look wrong (%s): some content can't load. Set them in Settings > System > Date and Time.", // ClockWrongNotice
+    "This console's date and time look wrong (%s): some content can't load. Correct them in the system settings.", // ClockWrongNotice
     "Your sign-in couldn't be saved on the console, so it will be asked again next time. Please report it (Settings > △).", // SignInNotSaved
     "Estimated wait: %s s", // QueueSeconds
     "Estimated wait: %s min", // QueueMinutes
@@ -430,8 +430,8 @@ constexpr Column kEnglish = {
     "Requires Xbox Game Pass Ultimate for cloud streaming", // GamePassRequired
     "In queue (wait time indeterminate • waiting for %s)", // InQueueIndeterminate
     "In queue (estimated wait: %s • waiting for %s)", // InQueueEstimated
-    "To stream free-to-play games beyond Fortnite without Game Pass, enable 'Preview Features' in app Settings and on xbox.com/play.", // F2pPreviewRequiredDesc
-    "This account needs to enable 'Preview Features' in its profile on xbox.com/play to unlock ad-supported free-to-play streaming.", // F2pPreviewAccountNeededDesc
+    "Xbox denied access to stream this game. If the game is available in Preview, enable Preview features in PSBox Settings > Check my sign-in or from your profile on xbox.com/play.", // F2pPreviewRequiredDesc
+    "Xbox denied access to stream this game. For games available in Preview, check that Preview features are enabled in PSBox Settings > Check my sign-in or in your profile on xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Player",                                    // MenuPlayer
     "Strum", // MenuStrum
     "Star power by raising", // MenuTilt
@@ -631,4 +631,72 @@ constexpr Column kEnglish = {
     "Support the project securely via Stripe and receive PSBox Gold automatically in your account.", // TcgSupportGold
     "Support Project", // TcgSupportCta
     "OFFICIAL SUPPORT", // TcgSupportBadge
+    "Automatic reconnection", // AutoReconnect
+    "When a session ends, queue for the same game again.", // SettingDescAutoReconnect
+    "Session and timer", // SessionPanel
+    "Show timer", // ShowSessionClock
+    "Timer size", // ClockTextSize
+    "Timer position", // ClockPlacement
+    "Timer opacity", // ClockTransparency
+    "Use general setting", // InheritSession
+    "Disable reconnect this session", // SkipRestart
+    "Time played", // SessionPlayed
+    "Time remaining", // SessionLeft
+    "Unknown", // UnknownTime
+    "Small", // ClockSmall
+    "Medium", // ClockMedium
+    "Large", // ClockLarge
+    "Top left", // TopLeft
+    "Top center", // TopCenter
+    "Top right", // TopRight
+    "Bottom left", // BottomLeft
+    "Bottom center", // BottomCenter
+    "Bottom right", // BottomRight
+    "Choose when to show the remaining session time.", // ClockHelp
+    "Preview", // SessionPreview
+    "Last 5 minutes", // ClockLastFive
+    "Whole session", // ClockWholeSession
+    "Digit color", // ClockDigitColor
+    "White", // ClockWhite
+    "Yellow", // ClockYellow
+    "Green", // ClockGreen
+    "Cyan", // ClockCyan
+    "Blue", // ClockBlue
+    "Orange", // ClockOrange
+    "Pink", // ClockPink
+    "Red", // ClockRed
+    "Timer style", // ClockStyle
+    "Classic background", // BasicFillLabel
+    "Classic background opacity", // BasicAlphaLabel
+    "Classic", // SkinClassic
+    "Crystal", // SkinCrystal
+    "Scoreboard", // SkinScore
+    "Minimal", // SkinMinimal
+    "Charcoal", // FillCarbon
+    "Midnight blue", // FillNavy
+    "Plum", // FillPlum
+    "Forest", // FillForest
+    "Burgundy", // FillBurgundy
+    "Timer gesture (5 s)", // PeekLabel
+    "Swipe right during play to show the session timer for five seconds.", // PeekHelp
+    "Aurora", // SkinAurora
+    "Radar", // SkinRadar
+    "Ember", // SkinEmber
+    "Ocean", // SkinOcean
+    "Orbit", // SkinOrbit
+    "Sakura", // SkinSakura
+    "Appearance", // SessionAppearance
+    "Secure connections were refused because this device's date and time look wrong (it says %s). Correct them in the system's settings, then try again.", // ClockWrongDevice
+    "Check this device’s date and time (%s).", // ClockWrongNoticeDevice
+    "DNS lookup failed for Microsoft servers. On a jailbroken PS4, try 45.56.67.85 or 62.210.38.117 as Primary DNS. Check that it resolves login.microsoftonline.com, then retry.", // DnsLookupFailedPs4
+    "Enable Preview features", // EnablePreview
+    "Preview request accepted", // PreviewVerified
+    "Preview could not be confirmed", // PreviewUnconfirmed
+    "Could not save Preview settings", // PreviewSaveFailed
+    "Try Preview again in %s", // PreviewRetryIn
+    "Game Pass Premium or Ultimate. If you buy the game, you can stream it with ads.", // ModernWarfareIIICloudAccess
+    "Open launcher", // OpenCallOfDutyLauncher
+    "Individual games and modes may require a purchase or subscription.", // CallOfDutyLauncherAccess
+    "Automatic problem reports", // AutomaticReports
+    "Send technical data about recognised errors and crashes. No account details or full logs are included.", // SettingDescAutomaticReports
 };

@@ -16,10 +16,7 @@ namespace xc::xcloud {
 
 namespace {
 std::mutex s_unclaimableMutex;
-std::set<std::string> s_unclaimable = {
-    // Known non-standalone / token bundles that lack purchase availability
-    "9PMFDKG5F9R7", "9N872NBW5XG5"
-};
+std::set<std::string> s_unclaimable;
 std::string s_unclaimablePath;
 }  // namespace
 
@@ -38,7 +35,7 @@ void resetUnclaimableProducts() {
     std::string path;
     {
         std::lock_guard<std::mutex> lock(s_unclaimableMutex);
-        s_unclaimable = {"9PMFDKG5F9R7", "9N872NBW5XG5"};
+        s_unclaimable.clear();
         path = s_unclaimablePath;
     }
     if (!path.empty()) saveUnclaimableProducts(path);

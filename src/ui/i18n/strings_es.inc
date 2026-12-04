@@ -228,9 +228,9 @@ constexpr Column kSpanish = {
     "Corea del Sur",
     "Polonia",
     "Estados Unidos",
-    "Se rechazaron las conexiones seguras porque la fecha y la hora de la PS5 parecen incorrectas (indica %s). Ajústalas en Ajustes > Sistema > Fecha y hora y vuelve a intentarlo.",
+    "Se rechazaron las conexiones seguras porque la fecha y la hora de esta consola parecen incorrectas (indica %s). Corrígelas en los ajustes del sistema y vuelve a intentarlo.",
     "Se rechazó una conexión segura: algo en la red (un servidor DNS, proxy o filtro) responde en lugar de los sitios de Microsoft. Prueba sin él y vuelve a intentarlo.",
-    "La fecha y la hora de la PS5 parecen incorrectas (%s): parte del contenido no carga. Ajústalas en Ajustes > Sistema > Fecha y hora.",
+    "La fecha y la hora de esta consola parecen incorrectas (%s): parte del contenido no carga. Corrígelas en los ajustes del sistema.",
     "No se pudo guardar el inicio de sesión en la consola, así que se pedirá de nuevo la próxima vez. Infórmalo (Ajustes > △).",
     "Espera estimada: %s s", // QueueSeconds
     "Espera estimada: %s min", // QueueMinutes
@@ -430,8 +430,8 @@ constexpr Column kSpanish = {
     "Requiere suscripción a Xbox Game Pass Ultimate para jugar en la nube", // GamePassRequired
     "En cola (tiempo indeterminado • esperando desde hace %s)", // InQueueIndeterminate
     "En cola (tiempo estimado: %s • esperando desde hace %s)", // InQueueEstimated
-    "Para transmitir juegos gratuitos además de Fortnite en cuentas sin Game Pass, activa 'Funciones Preview' en Ajustes y en xbox.com/play.", // F2pPreviewRequiredDesc
-    "Esta cuenta necesita habilitar 'Funciones Preview' en su perfil en xbox.com/play para desbloquear el streaming con anuncios de juegos gratuitos.", // F2pPreviewAccountNeededDesc
+    "Xbox denegó el acceso a este juego en la nube. Si el juego está disponible en Preview, activa Funciones Preview en la Configuración de PSBox > Comprobar mi inicio de sesión o en tu perfil de xbox.com/play.", // F2pPreviewRequiredDesc
+    "Xbox denegó el acceso a este juego en la nube. Para juegos disponibles en Preview, comprueba que Funciones Preview esté activado en la Configuración de PSBox > Comprobar mi inicio de sesión o en tu perfil de xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Jugador",                                   // MenuPlayer
     "Rasgueo", // MenuStrum
     "Star Power al levantar", // MenuTilt
@@ -631,4 +631,72 @@ constexpr Column kSpanish = {
     "Apoya el proyecto de forma segura vía Stripe y recibe PSBox Gold automáticamente en tu cuenta.", // TcgSupportGold
     "Apoyar el Proyecto", // TcgSupportCta
     "APOYO OFICIAL", // TcgSupportBadge
+    "Reconexión automática", // AutoReconnect
+    "Al terminar la sesión, vuelve a poner el mismo juego en la cola.", // SettingDescAutoReconnect
+    "Sesión y contador", // SessionPanel
+    "Mostrar contador", // ShowSessionClock
+    "Tamaño del contador", // ClockTextSize
+    "Posición del contador", // ClockPlacement
+    "Opacidad del contador", // ClockTransparency
+    "Usar ajuste general", // InheritSession
+    "Desactivar reconexión solo esta vez", // SkipRestart
+    "Tiempo jugado", // SessionPlayed
+    "Tiempo restante", // SessionLeft
+    "Desconocido", // UnknownTime
+    "Pequeño", // ClockSmall
+    "Mediano", // ClockMedium
+    "Grande", // ClockLarge
+    "Arriba izquierda", // TopLeft
+    "Arriba centro", // TopCenter
+    "Arriba derecha", // TopRight
+    "Abajo izquierda", // BottomLeft
+    "Abajo centro", // BottomCenter
+    "Abajo derecha", // BottomRight
+    "Elige cuándo ver el tiempo restante durante la partida.", // ClockHelp
+    "Vista previa", // SessionPreview
+    "Últimos 5 minutos", // ClockLastFive
+    "Toda la sesión", // ClockWholeSession
+    "Color de los números", // ClockDigitColor
+    "Blanco", // ClockWhite
+    "Amarillo", // ClockYellow
+    "Verde", // ClockGreen
+    "Cian", // ClockCyan
+    "Azul", // ClockBlue
+    "Naranja", // ClockOrange
+    "Rosa", // ClockPink
+    "Rojo", // ClockRed
+    "Estilo del contador", // ClockStyle
+    "Fondo del clásico", // BasicFillLabel
+    "Opacidad del fondo clásico", // BasicAlphaLabel
+    "Clásico", // SkinClassic
+    "Cristal", // SkinCrystal
+    "Marcador", // SkinScore
+    "Minimalista", // SkinMinimal
+    "Carbón", // FillCarbon
+    "Azul noche", // FillNavy
+    "Ciruela", // FillPlum
+    "Bosque", // FillForest
+    "Burdeos", // FillBurgundy
+    "Gesto del contador (5 s)", // PeekLabel
+    "Desliza el touchpad a la derecha durante el juego para consultar el contador durante cinco segundos.", // PeekHelp
+    "Aurora", // SkinAurora
+    "Radar", // SkinRadar
+    "Brasa", // SkinEmber
+    "Océano", // SkinOcean
+    "Órbita", // SkinOrbit
+    "Sakura", // SkinSakura
+    "Apariencia", // SessionAppearance
+    "Se rechazaron las conexiones seguras porque la fecha y la hora de este dispositivo parecen incorrectas (indica %s). Corrígelas en los ajustes del sistema y vuelve a intentarlo.", // ClockWrongDevice
+    "Revisa la fecha y la hora de este dispositivo (%s).", // ClockWrongNoticeDevice
+    "Falló el DNS de los servidores de Microsoft. En PS4 con jailbreak, prueba 45.56.67.85 o 62.210.38.117 como DNS primario. Comprueba que resuelva login.microsoftonline.com y vuelve a intentarlo.", // DnsLookupFailedPs4
+    "Activar Funciones Preview", // EnablePreview
+    "Solicitud Preview aceptada", // PreviewVerified
+    "No se pudo confirmar Preview", // PreviewUnconfirmed
+    "No se pudo guardar el ajuste de Preview", // PreviewSaveFailed
+    "Vuelve a probar Preview en %s", // PreviewRetryIn
+    "Game Pass Premium o Ultimate. Si compras el juego, puedes jugar en la nube con anuncios.", // ModernWarfareIIICloudAccess
+    "Abrir iniciador", // OpenCallOfDutyLauncher
+    "Algunos juegos y modos pueden requerir una compra o suscripción.", // CallOfDutyLauncherAccess
+    "Informes automáticos de errores", // AutomaticReports
+    "Envía datos técnicos de errores y bloqueos, sin datos de la cuenta ni registros completos.", // SettingDescAutomaticReports
 };
