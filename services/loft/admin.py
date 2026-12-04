@@ -18,7 +18,8 @@ from urllib.parse import parse_qs, urlencode
 
 from economy import (CATALOG, MAX_SHOP_PRICE, PASSIVE_DAILY_GOLD_CAP, STARTER_AVATAR,
                      balance, describe_ledger_ref, passive_gold_today, shop_hidden_items, shop_price_overrides)
-from admin_avatar import portrait
+import admin_avatar
+from admin_avatar import portrait, portrait_layers, render_data_uri
 from admin_i18n import language, select_language, tr
 
 ROOT = Path(__file__).parent
@@ -118,16 +119,35 @@ def match_duration(seconds):
     return f"{seconds // 3600}h {(seconds % 3600) // 60:02d}m"
 
 
-def _has_presence_telemetry(db):
-    return any(row[1] == "platform" for row in db.execute("PRAGMA table_info(admin_presence)"))
+def _schema_caps(db):
+    has_pres, has_act, has_rooms = db.execute(
+        """SELECT
+             (SELECT COUNT(*) FROM pragma_table_info('admin_presence') WHERE name='platform'),
+             (SELECT COUNT(*) FROM pragma_table_info('admin_activity') WHERE name='finishes'),
+             (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='room_edits')"""
+    ).fetchone()
+    return bool(has_pres), bool(has_act), bool(has_rooms)
 
 
-def _has_activity_telemetry(db):
-    return any(row[1] == "finishes" for row in db.execute("PRAGMA table_info(admin_activity)"))
+@lru_cache(maxsize=1024)
+def _layers_from_avatar_json(raw_json):
+    if raw_json:
+        try:
+            parsed = json.loads(raw_json)
+            if isinstance(parsed, dict):
+                return portrait_layers({**STARTER_AVATAR, **parsed})
+        except ValueError:
+            pass
+    return portrait_layers(STARTER_AVATAR)
 
 
-def _minigame_stats(db, xuid=None):
-    has_ext = _has_activity_telemetry(db)
+def avatar_data_uri_from_json(raw_json):
+    return render_data_uri(_layers_from_avatar_json(raw_json), str(admin_avatar.SPRITES))
+
+
+def _minigame_stats(db, xuid=None, has_ext=None):
+    if has_ext is None:
+        has_ext = bool(db.execute("SELECT COUNT(*) FROM pragma_table_info('admin_activity') WHERE name='finishes'").fetchone()[0])
     if xuid is None:
         if has_ext:
             rows = db.execute(
@@ -167,27 +187,22 @@ def minigame_telemetry_table(stats):
     rows = []
     for key, name in GAMES.items():
         s = stats[key]
-        starts, finishes, wins = s["starts"], s["finishes"], s["wins"]
+        starts, finishes = s["starts"], s["finishes"]
         dur, gold = s["duration_seconds"], s["reward_gold"]
         if finishes > 0:
             avg_str = f'<strong>{match_duration(dur / finishes)}</strong>'
             if s["min_duration"] is not None and s["max_duration"] is not None:
                 avg_str += f'<small>{match_duration(s["min_duration"])} – {match_duration(s["max_duration"])}</small>'
-            win_str = f"{wins:,} ({round(wins * 100 / finishes)}%)"
             gold_match = f"{gold / finishes:.1f} Gold"
             gold_hour = f"{gold * 3600 / dur:.1f} Gold/h" if dur > 0 else "—"
         else:
             avg_str = "—"
-            win_str = "—"
             gold_match = "—"
             gold_hour = "—"
-        rows.append((f"<strong>{escape(name)}</strong>", avg_str, f"{finishes:,} / {starts:,}", win_str, gold_match, gold_hour))
-    return (
-        f'<p class="muted subnote">{escape(tr("Concluídas / iniciadas"))}</p>'
-        + table(
-            ("Minigame", "Tempo médio de partida", "Partidas concluídas", "Vitórias", "Gold/partida", "Gold/hora efetivo"),
-            rows,
-        )
+        rows.append((f"<strong>{escape(name)}</strong>", avg_str, f"{starts:,}", gold_match, gold_hour))
+    return table(
+        ("Minigame", "Tempo médio de partida", "Partidas", "Gold/partida", "Gold/hora efetivo"),
+        rows,
     )
 
 
@@ -245,6 +260,22 @@ def page(title, content, *, refresh_seconds=None):
 <main><h1>{title}</h1>{content}</main></html>'''
 
 
+def card_activity(row, now):
+    last_seen = row["last_seen"]
+    if not last_seen or now - last_seen > 60:
+        seen = f' · {escape(tr("visto %1").replace("%1", timestamp(last_seen)))}' if last_seen else ""
+        return False, f'<span class="state">Offline{seen}</span>'
+    if is_active_streaming(row, now):
+        stream_game = row["stream_game"] if "stream_game" in row.keys() else None
+        label = f'{tr("Transmitindo")}: {escape(stream_game)}' if stream_game else escape(tr("Transmitindo"))
+        return True, f'<span class="badge live">● {label}</span>'
+    game = row["activity"]
+    if game in GAMES and (row["activity_since"] or 0) >= now - 600:
+        playing = escape(tr("Jogando %1").replace("%1", GAMES[game]))
+        return True, f'<span class="online account-live">● {playing}</span>'
+    return True, f'<span class="online account-live">● {escape(tr("No Loft"))}</span>'
+
+
 def account_list(db, query, now):
     search = query.get("q", [""])[0][:64].strip()
     view = query.get("status", ["todos"])[0]
@@ -256,29 +287,66 @@ def account_list(db, query, now):
         plat_filter = "todos"
     if sub_filter not in ("todas", "sem-assinatura", *SUBSCRIPTION_LABELS):
         sub_filter = "todas"
-    cursor = query.get("depois", [""])[0]
-    if cursor and not re.fullmatch(r"[1-9][0-9]{0,19}", cursor):
-        raise ValueError
-    has_telemetry = _has_presence_telemetry(db)
-    counts = db.execute("""SELECT (SELECT COUNT(*) FROM accounts),
-                         (SELECT COUNT(*) FROM admin_presence WHERE last_seen>=?),
-                         (SELECT COUNT(*) FROM admin_presence WHERE last_seen>=? AND activity='streaming' AND activity_since>=?)""",
-                        (now - 60, now - 60, now - 600)).fetchone()
-    game_stats = _minigame_stats(db)
+    has_telemetry, has_act_telemetry, has_rooms = _schema_caps(db)
+    stream_sec_expr = "COALESCE(SUM(streaming_seconds),0)" if has_telemetry else "0"
+    agg = db.execute(
+        f"""SELECT
+              (SELECT COUNT(*) FROM accounts),
+              COUNT(CASE WHEN last_seen>=? THEN 1 END),
+              COUNT(CASE WHEN last_seen>=? AND activity='streaming' AND activity_since>=? THEN 1 END),
+              COUNT(CASE WHEN last_seen>=? AND activity='uno' AND activity_since>=? THEN 1 END),
+              COUNT(CASE WHEN last_seen>=? AND activity='poker' AND activity_since>=? THEN 1 END),
+              COUNT(CASE WHEN last_seen>=? AND activity='kart' AND activity_since>=? THEN 1 END),
+              COUNT(CASE WHEN last_seen>=? AND activity='tcg' AND activity_since>=? THEN 1 END),
+              COALESCE(SUM(chilling_seconds),0),
+              {stream_sec_expr},
+              COALESCE(SUM(uno_seconds),0),
+              COALESCE(SUM(poker_seconds),0),
+              COALESCE(SUM(kart_seconds),0),
+              COALESCE(SUM(tcg_seconds),0)
+            FROM admin_presence""",
+        (
+            now - 60,
+            now - 60, now - 600,
+            now - 60, now - 600,
+            now - 60, now - 600,
+            now - 60, now - 600,
+            now - 60, now - 600,
+        ),
+    ).fetchone()
+    total_users, online_users = agg[0], agg[1]
+    offline_users = max(0, total_users - online_users)
+    live_streaming, live_uno, live_poker, live_kart, live_tcg = agg[2:7]
+    minigames_online = live_uno + live_poker + live_kart + live_tcg
+    live_chilling = max(0, online_users - live_streaming - minigames_online)
+    live_by_activity = {
+        "chilling": live_chilling,
+        "streaming": live_streaming,
+        "uno": live_uno,
+        "poker": live_poker,
+        "kart": live_kart,
+        "tcg": live_tcg,
+    }
+    activity_time = agg[7:13]
+    game_stats = _minigame_stats(db, has_ext=has_act_telemetry)
     games = {k: v["starts"] for k, v in game_stats.items()}
     if has_telemetry:
-        activity_time = db.execute("""SELECT SUM(chilling_seconds),SUM(streaming_seconds),SUM(uno_seconds),
-                                     SUM(poker_seconds),SUM(kart_seconds),SUM(tcg_seconds) FROM admin_presence""").fetchone()
-        plat_rows = db.execute("""SELECT platform, COUNT(*),
-                                         SUM(CASE WHEN last_seen>=? THEN 1 ELSE 0 END)
-                                  FROM admin_presence WHERE platform IS NOT NULL AND platform!=''
-                                  GROUP BY platform""", (now - 60,)).fetchall()
+        plat_rows = db.execute(
+            """SELECT platform, COUNT(*),
+                      SUM(CASE WHEN last_seen>=? THEN 1 ELSE 0 END)
+               FROM admin_presence WHERE platform IS NOT NULL AND platform!=''
+               GROUP BY platform""",
+            (now - 60,),
+        ).fetchall()
     else:
-        raw_time = db.execute("""SELECT SUM(chilling_seconds),SUM(uno_seconds),SUM(poker_seconds),
-                                 SUM(kart_seconds),SUM(tcg_seconds) FROM admin_presence""").fetchone()
-        activity_time = (raw_time[0], 0, *raw_time[1:])
         plat_rows = []
     plat_totals = {row[0]: (row[1], row[2] or 0) for row in plat_rows}
+    top_plat_html = "—"
+    online_plats = [(p, on, tot) for p, (tot, on) in plat_totals.items() if on > 0]
+    if online_plats:
+        order_idx = {p: idx for idx, p in enumerate(PLATFORM_ORDER)}
+        best_p, best_on, _ = max(online_plats, key=lambda item: (item[1], item[2], -order_idx.get(item[0], 999)))
+        top_plat_html = f"{escape(best_p)} ({best_on:,})"
     plat_cards = "".join(
         f'<div><strong>{plat_totals.get(p, (0, 0))[0]:,}</strong>'
         f'<span><a href="/?{escape(urlencode({"plataforma": p}))}">{platform_badge(p)}</a>'
@@ -293,54 +361,87 @@ def account_list(db, query, now):
         return tr("%1 partida" if count == 1 else "%1 partidas").replace("%1", f"{count:,}")
 
     def activity_suffix(key):
+        parts = []
         if key in GAMES:
-            avg_part = ""
+            parts.append(escape(match_count(key)))
             if game_stats[key]["finishes"] > 0:
                 avg_lbl = match_duration(game_stats[key]["duration_seconds"] / game_stats[key]["finishes"])
-                avg_part = " · " + escape(tr("média %1").replace("%1", avg_lbl))
-            return f" · {match_count(key)}{avg_part}"
-        if key == "streaming" and counts[2]:
-            return f' · <em class="live-inline">{escape(tr("%1 ao vivo").replace("%1", f"{counts[2]:,}"))}</em>'
-        return ""
+                parts.append(escape(tr("média %1").replace("%1", avg_lbl)))
+        live_n = live_by_activity.get(key, 0)
+        if live_n > 0:
+            parts.append(f'<em class="live-inline">{escape(tr("%1 jogando").replace("%1", f"{live_n:,}"))}</em>')
+        return (" · " + " · ".join(parts)) if parts else ""
 
-    activity = "".join(f"<div><strong>{duration(total)}</strong><span>{name}{activity_suffix(key)}</span></div>"
+    activity = "".join(f"<div><strong>{duration(total)}</strong><span>{escape(name)}{activity_suffix(key)}</span></div>"
                        for (key, name), total in zip(activities.items(), activity_time))
     telemetry_cols = ("p.platform,p.subscription,p.stream_game,p.streaming_seconds"
                       if has_telemetry else "NULL AS platform,NULL AS subscription,NULL AS stream_game,0 AS streaming_seconds")
     plat_expr = "COALESCE(p.platform,'')" if has_telemetry else "''"
     sub_expr = "COALESCE(p.subscription,'')" if has_telemetry else "''"
-    rows = db.execute(f"""SELECT a.xuid,p.gamertag,p.last_seen,p.seconds,p.activity,p.activity_since,
-                          {telemetry_cols},
-                          (SELECT COALESCE(SUM(delta),0) FROM ledger WHERE xuid=a.xuid) AS gold
-                          FROM accounts a LEFT JOIN admin_presence p USING (xuid)
-                          WHERE a.xuid>? AND (?='' OR instr(lower(COALESCE(p.gamertag,'')), lower(?))>0
-                                              OR instr(a.xuid,?)>0)
-                          AND (?='todos'
-                               OR (?='online' AND COALESCE(p.last_seen,0)>=?)
-                               OR (?='streaming' AND COALESCE(p.last_seen,0)>=? AND p.activity='streaming' AND COALESCE(p.activity_since,0)>=?)
-                               OR (?='offline' AND COALESCE(p.last_seen,0)<?))
-                          AND (?='todos'
-                               OR (?='sem-plataforma' AND {plat_expr}='')
-                               OR {plat_expr}=?)
-                          AND (?='todas'
-                               OR (?='sem-assinatura' AND {sub_expr}='')
-                               OR {sub_expr}=?)
-                          ORDER BY a.xuid LIMIT ?""",
-                      (cursor, search, search, search,
-                       view, view, now - 60, view, now - 60, now - 600, view, now - 60,
-                       plat_filter, plat_filter, plat_filter,
-                       sub_filter, sub_filter, sub_filter,
-                       PAGE_SIZE + 1)).fetchall()
-    users = []
-    for row in rows[:PAGE_SIZE]:
+    avatar_col = (
+        "CASE WHEN json_valid(r.state) THEN json_extract(r.state, '$.avatarConfig') END AS avatar_json"
+        if has_rooms else "NULL AS avatar_json"
+    )
+    avatar_join = "LEFT JOIN room_edits r USING (xuid)" if has_rooms else ""
+    rows = db.execute(
+        f"""SELECT a.xuid,p.gamertag,p.last_seen,p.seconds,p.activity,p.activity_since,
+                   {telemetry_cols},
+                   COALESCE(g.gold, 0) AS gold,
+                   {avatar_col}
+            FROM accounts a
+            LEFT JOIN admin_presence p USING (xuid)
+            LEFT JOIN (SELECT xuid, COALESCE(SUM(delta), 0) AS gold FROM ledger GROUP BY xuid) g USING (xuid)
+            {avatar_join}
+            WHERE (?='' OR instr(lower(COALESCE(p.gamertag,'')), lower(?))>0
+                        OR instr(a.xuid,?)>0)
+              AND (?='todos'
+                   OR (?='online' AND COALESCE(p.last_seen,0)>=?)
+                   OR (?='streaming' AND COALESCE(p.last_seen,0)>=? AND p.activity='streaming' AND COALESCE(p.activity_since,0)>=?)
+                   OR (?='offline' AND COALESCE(p.last_seen,0)<?))
+              AND (?='todos'
+                   OR (?='sem-plataforma' AND {plat_expr}='')
+                   OR {plat_expr}=?)
+              AND (?='todas'
+                   OR (?='sem-assinatura' AND {sub_expr}='')
+                   OR {sub_expr}=?)
+            ORDER BY CASE WHEN COALESCE(p.last_seen,0)>=? THEN 0 ELSE 1 END,
+                     COALESCE(p.last_seen,0) DESC,
+                     a.xuid""",
+        (search, search, search,
+         view, view, now - 60, view, now - 60, now - 600, view, now - 60,
+         plat_filter, plat_filter, plat_filter,
+         sub_filter, sub_filter, sub_filter,
+         now - 60),
+    ).fetchall()
+    cards_html = []
+    for row in rows:
         xuid = row["xuid"]
-        presence, game = status(row, now)
-        gamertag = escape(row["gamertag"] or tr("Gamertag pendente"))
-        users.append((f'<a href="/usuarios/{xuid}">{gamertag}</a><small>{xuid}</small>',
-                      platform_badge(row["platform"]),
-                      subscription_badge(row["subscription"]),
-                      presence, game, duration(row["seconds"]), f'{row["gold"]:+,}' if row["gold"] < 0 else f'{row["gold"]:,}',
-                      timestamp(row["last_seen"])))
+        is_online, activity_html = card_activity(row, now)
+        avatar_uri = avatar_data_uri_from_json(row["avatar_json"])
+        gamertag = escape(row["gamertag"] or xuid)
+        plat_html = (
+            platform_badge(row["platform"])
+            if row["platform"]
+            else f'<span class="badge">{escape(tr("Sem plataforma"))}</span>'
+        )
+        sub_html = f' {subscription_badge(row["subscription"])}' if row["subscription"] else ""
+        gold = row["gold"]
+        gold_val = f"{gold:+,}" if gold < 0 else f"{gold:,}"
+        online_cls = " is-online" if is_online else ""
+        cards_html.append(
+            f'<a class="account-card{online_cls}" href="/usuarios/{xuid}">'
+            f'<img src="{avatar_uri}" width="64" height="64" alt="" decoding="async">'
+            f'<div class="account-info">'
+            f'<div class="account-top"><strong class="account-name">{gamertag}</strong>'
+            f'<span class="account-gold">{gold_val} Gold</span></div>'
+            f'<div class="account-meta">{plat_html}{sub_html}</div>'
+            f'<div class="account-status">{activity_html}</div>'
+            f'</div></a>'
+        )
+    accounts_block = (
+        f'<div class="account-grid">{"".join(cards_html)}</div>'
+        if cards_html else f'<p class="muted">{escape(tr("Nenhum registro."))}</p>'
+    )
     options = "".join(f'<option value="{value}" {"selected" if value == view else ""}>{tr(name)}</option>'
                       for value, name in (("todos", "Todos"), ("online", "Online"),
                                           ("streaming", "Transmitindo"), ("offline", "Offline")))
@@ -362,38 +463,35 @@ def account_list(db, query, now):
                       f'<a href="/usuarios/{row["xuid"]}#gold">{escape(row["gamertag"] or row["xuid"])}</a>',
                       escape(tr(describe_ledger_ref(row["ref"]))), f'<strong class="attention">+{row["delta"]:,}</strong>')
                      for row in credits]
-    more = ""
-    if len(rows) > PAGE_SIZE:
-        params = {"q": search, "status": view, "depois": rows[PAGE_SIZE-1]["xuid"]}
-        if plat_filter != "todos":
-            params["plataforma"] = plat_filter
-        if sub_filter != "todas":
-            params["assinatura"] = sub_filter
-        more = f'<p><a href="/?{escape(urlencode(params))}">{tr("Próxima página →")}</a></p>'
-    streaming_cls = ' class="live-metric"' if counts[2] else ""
+    minigames_live_lbl = escape(tr("%1 nos minigames").replace("%1", f"{minigames_online:,}"))
     return page("Usuários do Loft", f"""
-<div class="metrics"><div><strong>{counts[0]:,}</strong><span>{tr("Cadastrados")}</span></div>
-<div><strong>{counts[1]:,}</strong><span>Online</span></div>
-<div{streaming_cls}><strong>{counts[2]:,}</strong><span>{tr("Transmitindo agora")}</span></div>
-<div><strong>{counts[0]-counts[1]:,}</strong><span>Offline</span></div></div>
+<div class="metrics top-metrics"><div><strong>{total_users:,}</strong><span>{tr("Usuários cadastrados")}</span></div>
+<div><strong>{online_users:,}</strong><span>Online</span><small class="online">{minigames_live_lbl}</small></div>
+<div><strong>{offline_users:,}</strong><span>Offline</span></div>
+<div><strong>{top_plat_html}</strong><span>{tr("Plataforma com mais pessoas online agora")}</span></div></div>
 <section><h2>{tr("Plataformas")}</h2><div class="metrics">{plat_cards}</div></section>
 <section><h2>{tr("Atividade observada")}</h2><div class="metrics">{activity}</div>
-<h3 class="subhead">{tr("Minigames")}</h3>{minigame_telemetry_table(game_stats)}</section>
+<h3 class="subhead">{tr("Minigames")} · <span class="online">{minigames_live_lbl}</span></h3>{minigame_telemetry_table(game_stats)}</section>
 <section><h2>{tr("Contas")}</h2>
 <form class="filters" method="get" action="/"><label>{tr("Gamertag ou XUID")} <input name="q" value="{escape(search)}" maxlength="64"></label>
 <label>{tr("Plataforma")} <select name="plataforma">{plat_options}</select></label>
 <label>{tr("Assinatura")} <select name="assinatura">{sub_options}</select></label>
 <label>{tr("Presença")} <select name="status">{options}</select></label><button>{tr("Buscar")}</button></form>
 <p class="muted">{tr("A presença do PSBox expira após 60 s. Chilling indica ausência de partida recente (até 10 min). Horários em UTC.")}</p>
-{table(("Conta", "Plataforma", "Assinatura", "Presença", "Atividade", "Tempo online observado", "Gold", "Último sinal UTC"), users)}
-{more}</section>
+{accounts_block}</section>
 <section><h2>{tr("Créditos recentes de 100 Gold ou mais")}</h2>
 {table(("Data UTC", "Conta", "Origem", "Variação"), large_credits)}</section>""", refresh_seconds=60)
 
 
 def avatar_config(db, xuid):
-    row = db.execute("SELECT state FROM room_edits WHERE xuid=?", (xuid,)).fetchone()
-    return {**STARTER_AVATAR, **(json.loads(row[0]).get("avatarConfig") or {})} if row else STARTER_AVATAR
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='room_edits'").fetchone():
+        return STARTER_AVATAR
+    row = db.execute(
+        "SELECT CASE WHEN json_valid(state) THEN json_extract(state, '$.avatarConfig') END FROM room_edits WHERE xuid=?",
+        (xuid,),
+    ).fetchone()
+    parsed = json.loads(row[0]) if row and row[0] else None
+    return {**STARTER_AVATAR, **parsed} if isinstance(parsed, dict) else STARTER_AVATAR
 
 
 def account_detail(db, xuid, query, now, password):
@@ -779,7 +877,7 @@ def handle_request(env, respond):
         respond(status, [
             ("Content-Type", kind), ("Cache-Control", "no-store"), ("Content-Language", language.get()),
             ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"),
-            ("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
+            ("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
             *extra,
         ])
         return [body.encode() if isinstance(body, str) else body]

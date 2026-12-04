@@ -1,4 +1,5 @@
 """Render a frontal Loft portrait from the synced avatar configuration (stdlib PNG, zero Pillow)."""
+import base64
 from functools import lru_cache
 from pathlib import Path
 import re
@@ -146,7 +147,7 @@ def sprite(name):
     return _decode_png_rgba(path.read_bytes())
 
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=1024)
 def render(layers):
     canvas = bytearray(64 * 64 * 4)
     for name, color, mode, clip in layers:
@@ -178,7 +179,12 @@ def render(layers):
     return _encode_png_rgba(64, 64, canvas)
 
 
-def portrait(config):
+@lru_cache(maxsize=1024)
+def render_data_uri(layers, sprites_root=""):
+    return "data:image/png;base64," + base64.b64encode(render(layers)).decode("ascii")
+
+
+def portrait_layers(config):
     layers = []
     hair_clip = 18 if config.get("accessoryStyle") == "cap" else 0
     for prefix, field, suffix, color_field, mode, clip in (
@@ -199,4 +205,12 @@ def portrait(config):
             continue
         color = config.get(color_field, 0)
         layers.append(("chibi_" + prefix + style + suffix, color if isinstance(color, int) else 0, mode, clip))
-    return render(tuple(layers))
+    return tuple(layers)
+
+
+def portrait(config):
+    return render(portrait_layers(config))
+
+
+def portrait_data_uri(config):
+    return render_data_uri(portrait_layers(config), str(SPRITES))

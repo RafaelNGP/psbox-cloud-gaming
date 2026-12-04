@@ -1,5 +1,7 @@
 services:
   loft-admin:
+    image: psbox-loft-admin:1.9.2-ui2
+    pull_policy: build
     build:
       context: ..
       dockerfile: truenas/Dockerfile.admin
@@ -31,9 +33,9 @@ services:
         - -S
         - -c
         - 'import socket; s=socket.create_connection(("127.0.0.1", 8010), 2); s.sendall(b"GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n"); ok=b"200 OK" in s.recv(64); s.close(); raise SystemExit(0 if ok else 1)'
-      interval: 60s
+      interval: 15s
       timeout: 5s
       retries: 3
-      start_period: 15s
+      start_period: 5s
     volumes:
       - "${PSBOX_LOFT_DATABASE_DIR:-/mnt/NAS/psbox/database}:/data"

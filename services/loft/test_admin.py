@@ -70,7 +70,8 @@ class AdminTest(unittest.TestCase):
         self.assertNotIn(b'http-equiv="refresh"', self.request("/usuarios/123")[2])
         self.assertNotIn(b"/usuarios/456", page)
         offline_page = self.request("/", query="status=offline")[2]
-        self.assertIn(b'href="/usuarios/456">Gamertag pendente</a><small>456</small>', offline_page)
+        self.assertIn(b'href="/usuarios/456"', offline_page)
+        self.assertIn(b'<strong class="account-name">456</strong>', offline_page)
         self.assertEqual(self.request("/usuarios/999")[0], 404)
         with closing(admin.connect()) as db:
             self.assertEqual(db.execute("SELECT seconds,chilling_seconds FROM admin_presence").fetchone()[:], (20, 20))
@@ -292,8 +293,13 @@ class AdminTest(unittest.TestCase):
         self.assertIn(b"sub-ultimate\">Ultimate</span>", overview)
         self.assertIn(b"sub-free\">Free</span>", overview)
         self.assertIn(b"Transmitindo: Fortnite &lt;Zero Build&gt;", overview)
-        self.assertIn(b"Transmitindo agora", overview)
-        self.assertIn(b"1 ao vivo", overview)
+        self.assertNotIn(b"Transmitindo agora", overview)
+        self.assertNotIn(b"ao vivo", overview)
+        self.assertIn("Usuários cadastrados".encode(), overview)
+        self.assertIn("Plataforma com mais pessoas online agora".encode(), overview)
+        self.assertIn(b"PS5 (1)", overview)
+        self.assertIn(b"1 jogando", overview)
+        self.assertIn(b"0 nos minigames", overview)
         self.assertIn(b"1 online", overview)
 
         # Platform, subscription, and live-streaming filters narrow down results accurately.
@@ -323,18 +329,18 @@ class AdminTest(unittest.TestCase):
 
         # Verify translations across all 6 supported dashboard languages.
         expected_i18n = {
-            "pt-BR": (b"Plataformas", b"Assinatura", b"Transmitindo: Fortnite"),
-            "en": (b"Platforms", b"Subscription", b"Streaming: Fortnite"),
-            "es": (b"Plataformas", b"Suscripci\xc3\xb3n", b"Transmitiendo: Fortnite"),
-            "fr": (b"Plateformes", b"Abonnement", b"En streaming: Fortnite"),
-            "de": (b"Plattformen", b"Abonnement", b"Streamt: Fortnite"),
-            "it": (b"Piattaforme", b"Abbonamento", b"In streaming: Fortnite"),
+            "pt-BR": ("Usuários cadastrados", "Plataforma com mais pessoas online agora", "1 jogando", "0 nos minigames", "Transmitindo: Fortnite"),
+            "en": ("Registered users", "Top platform online now", "1 playing", "0 in minigames", "Streaming: Fortnite"),
+            "es": ("Usuarios registrados", "Plataforma con más personas en línea ahora", "1 jugando", "0 en minijuegos", "Transmitiendo: Fortnite"),
+            "fr": ("Utilisateurs inscrits", "Plateforme avec le plus de joueurs en ligne", "1 en jeu", "0 dans les mini-jeux", "En streaming: Fortnite"),
+            "de": ("Registrierte Nutzer", "Plattform mit den meisten Nutzern online", "1 spielen", "0 in Minispielen", "Streamt: Fortnite"),
+            "it": ("Utenti registrati", "Piattaforma con più persone online ora", "1 in gioco", "0 nei minigiochi", "In streaming: Fortnite"),
         }
         for lang_code, needles in expected_i18n.items():
             _, headers, localized = self.request("/", language=lang_code)
             self.assertEqual(headers["Content-Language"], lang_code)
             for needle in needles:
-                self.assertIn(needle, localized)
+                self.assertIn(needle.encode(), localized)
 
     def test_minigame_duration_dashboard_metrics_legacy_db_and_i18n(self):
         with closing(economy.open_db()) as db, db:
@@ -342,6 +348,7 @@ class AdminTest(unittest.TestCase):
             economy.record_match_finish(db, "123", "uno", 1000, 1120, True, 5, 120)
             economy.record_match_finish(db, "123", "uno", 1200, 1350, False, 0, 150)
             db.execute("UPDATE admin_activity SET starts=3 WHERE xuid='123' AND game='uno'")
+            db.execute("UPDATE admin_presence SET activity='uno', activity_since=1190 WHERE xuid='123'")
             # Player 456: Kart 1 finish (210s -> 3m 30s, +10 Gold), TCG 1 start & 0 finishes -> shows '—'
             economy.record_match_finish(db, "456", "kart", 1000, 1210, True, 10, 210)
             db.execute("INSERT INTO admin_activity(xuid, game, starts) VALUES('456', 'tcg', 1)")
@@ -350,29 +357,37 @@ class AdminTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("média 2m 15s".encode(), overview)
         self.assertIn(b"<strong>2m 15s</strong><small>2m 00s \xe2\x80\x93 2m 30s</small>", overview)
-        self.assertIn(b"2 / 3", overview)
-        self.assertIn(b"1 (50%)", overview)
+        self.assertIn(b"<td>3</td>", overview)
+        self.assertIn(b"<td>1</td>", overview)
+        self.assertNotIn(b"2 / 3", overview)
+        self.assertNotIn(b"0 / 1", overview)
+        self.assertNotIn("Concluídas / iniciadas".encode(), overview)
+        self.assertNotIn("Vitórias".encode(), overview)
+        self.assertNotIn(b"1 (50%)", overview)
+        self.assertIn(b"1 nos minigames", overview)
+        self.assertIn(b"1 jogando", overview)
         self.assertIn(b"2.5 Gold", overview)
         self.assertIn(b"66.7 Gold/h", overview)
         self.assertIn(b"<strong>3m 30s</strong>", overview)
-        self.assertIn(b"0 / 1", overview)
 
-        # Individual player page (/usuarios/123) shows player 123's UNO stats and '0 / 0' for Kart.
+        # Individual player page (/usuarios/123) shows raw match count and omits Wins column.
         status_u, _, detail_123 = self.request("/usuarios/123")
         self.assertEqual(status_u, 200)
         self.assertIn(b'id="minigames"', detail_123)
         self.assertIn(b"<strong>2m 15s</strong><small>2m 00s \xe2\x80\x93 2m 30s</small>", detail_123)
-        self.assertIn(b"2 / 3", detail_123)
+        self.assertIn(b"<td>3</td>", detail_123)
+        self.assertNotIn(b"2 / 3", detail_123)
+        self.assertNotIn("Vitórias".encode(), detail_123)
         self.assertNotIn(b"<strong>3m 30s</strong>", detail_123)
 
         # Verify all 6 languages translate minigame telemetry headers cleanly.
         i18n_headers = {
-            "pt-BR": ("Tempo médio de partida", "Partidas concluídas", "Gold/hora efetivo", "média 2m 15s"),
-            "en": ("Avg. match duration", "Completed matches", "Effective Gold/h", "avg 2m 15s"),
-            "es": ("Tiempo medio por partida", "Partidas completadas", "Gold/h efectivo", "media 2m 15s"),
-            "fr": ("Durée moyenne de partie", "Parties terminées", "Gold/h effectif", "moy. 2m 15s"),
-            "de": ("Ø Spieldauer", "Abgeschlossene Spiele", "Effektiv Gold/Std.", "Ø 2m 15s"),
-            "it": ("Durata media partita", "Partite completate", "Gold/h effettivo", "media 2m 15s"),
+            "pt-BR": ("Tempo médio de partida", "<th>Partidas</th>", "Gold/hora efetivo", "média 2m 15s"),
+            "en": ("Avg. match duration", "<th>Matches</th>", "Effective Gold/h", "avg 2m 15s"),
+            "es": ("Tiempo medio por partida", "<th>Partidas</th>", "Gold/h efectivo", "media 2m 15s"),
+            "fr": ("Durée moyenne de partie", "<th>Parties</th>", "Gold/h effectif", "moy. 2m 15s"),
+            "de": ("Ø Spieldauer", "<th>Partien</th>", "Effektiv Gold/Std.", "Ø 2m 15s"),
+            "it": ("Durata media partita", "<th>Partite</th>", "Gold/h effettivo", "media 2m 15s"),
         }
         for lang_code, phrases in i18n_headers.items():
             _, hdrs, body = self.request("/", language=lang_code)
@@ -380,7 +395,7 @@ class AdminTest(unittest.TestCase):
             for phrase in phrases:
                 self.assertIn(phrase.encode(), body)
 
-        # Read-only legacy DB without new admin_activity columns still renders 200 OK with graceful fallback.
+        # Read-only legacy DB without new admin_activity columns OR room_edits still renders 200 OK with graceful fallback.
         import sqlite3
         with TemporaryDirectory() as legacy_dir:
             legacy_db = Path(legacy_dir) / "legacy_ro.sqlite"
@@ -398,7 +413,6 @@ class AdminTest(unittest.TestCase):
                     CREATE TABLE admin_grants (request_id TEXT PRIMARY KEY, xuid TEXT NOT NULL, kind TEXT NOT NULL, card TEXT, amount INTEGER NOT NULL, reason TEXT NOT NULL, created INTEGER NOT NULL);
                     CREATE TABLE ledger (xuid TEXT NOT NULL, ref TEXT NOT NULL, delta INTEGER NOT NULL, created INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(xuid, ref));
                     CREATE TABLE collection (xuid TEXT NOT NULL, card TEXT NOT NULL, quantity INTEGER NOT NULL, PRIMARY KEY(xuid,card));
-                    CREATE TABLE room_edits (xuid TEXT PRIMARY KEY, revision INTEGER NOT NULL, state TEXT NOT NULL);
                 """)
                 db.execute("INSERT INTO accounts VALUES('123', 1000, 0)")
                 db.execute("INSERT INTO admin_presence(xuid, gamertag, last_seen, seconds) VALUES('123', 'LegacyUser', 1190, 60)")
@@ -407,9 +421,98 @@ class AdminTest(unittest.TestCase):
             with patch.dict(os.environ, {"PSBOX_ECONOMY_DB": str(legacy_db)}):
                 s_ov, _, b_ov = self.request("/")
                 s_dt, _, b_dt = self.request("/usuarios/123")
-                self.assertEqual((s_ov, s_dt), (200, 200))
-                self.assertIn(b"0 / 4", b_ov)
-                self.assertIn(b"0 / 4", b_dt)
+                s_av, h_av, _ = self.request("/usuarios/123/avatar.png")
+                self.assertEqual((s_ov, s_dt, s_av, h_av["Content-Type"]), (200, 200, 200, "image/png"))
+                self.assertIn(b"<td>4</td>", b_ov)
+                self.assertIn(b"<td>4</td>", b_dt)
+                self.assertIn(b"<strong>\xe2\x80\x94</strong><span>Plataforma com mais pessoas online agora</span>", b_ov)
+
+    def test_clickable_account_cards_no_pagination_inline_avatars_and_o1_queries(self):
+        import admin_avatar
+
+        def count_overview_queries():
+            statements = []
+            orig_connect = admin.connect
+
+            def traced_connect(write=False):
+                conn = orig_connect(write=write)
+                conn.set_trace_callback(statements.append)
+                return conn
+
+            with patch.object(admin, "connect", side_effect=traced_connect):
+                status, headers, body = self.request("/")
+            self.assertEqual(status, 200)
+            return len(statements), headers, body
+
+        # Baseline query count with small DB (2 accounts from setUp + 3 more = 5 accounts).
+        with closing(economy.open_db()) as db, db:
+            for idx in range(3):
+                economy.provision(db, f"500{idx}", 1000)
+        queries_5, _, _ = count_overview_queries()
+        self.assertLessEqual(queries_5, 10)
+
+        # Populate up to 120 accounts (> old PAGE_SIZE=50), 8 PS5 online, 3 minigame players, custom & shared avatars.
+        custom_avatar = dict(economy.STARTER_AVATAR, accessoryStyle="cap", accessoryColor=0xFF2626DC)
+        with closing(economy.open_db()) as db, db:
+            for i in range(115):
+                xuid = f"900{i:03d}"
+                economy.provision(db, xuid, 1000)
+                if i < 8:
+                    act = ("tcg", "uno", "kart", "poker", "streaming", None, None, None)[i]
+                    stream_game = "Halo Infinite" if act == "streaming" else None
+                    db.execute(
+                        """INSERT INTO admin_presence(xuid, gamertag, last_seen, seconds, activity, activity_since, platform, subscription, stream_game)
+                           VALUES(?, ?, 1195, 300, ?, 1190, 'PS5', 'ultimate', ?)""",
+                        (xuid, f"PS5Hero{i}", act, stream_game),
+                    )
+                elif i < 10:
+                    db.execute(
+                        """INSERT INTO admin_presence(xuid, gamertag, last_seen, seconds, platform, subscription)
+                           VALUES(?, ?, 1192, 120, 'Steam Deck', 'pc')""",
+                        (xuid, f"DeckPlayer{i}"),
+                    )
+                elif i < 20:
+                    db.execute(
+                        """INSERT INTO admin_presence(xuid, gamertag, last_seen, seconds, platform)
+                           VALUES(?, ?, 900, 60, 'PS4')""",
+                        (xuid, f"OfflineVet{i}"),
+                    )
+                if i % 40 == 0:
+                    economy.initial_state(db, xuid)
+                    db.execute(
+                        "UPDATE room_edits SET state=? WHERE xuid=?",
+                        (json.dumps({"avatarConfig": custom_avatar}), xuid),
+                    )
+
+        admin._layers_from_avatar_json.cache_clear()
+        admin_avatar.render_data_uri.cache_clear()
+        queries_120, headers_120, body_120 = count_overview_queries()
+
+        # O(1) SQL queries: identical query count for 5 accounts and 120 accounts!
+        self.assertEqual(queries_120, queries_5)
+
+        # CSP permits inline data: avatars; zero /avatar.png HTTP storm URLs on overview; /usuarios/123/avatar.png still works.
+        self.assertIn("img-src 'self' data:", headers_120["Content-Security-Policy"])
+        self.assertNotIn(b"/avatar.png", body_120)
+        self.assertEqual(self.request("/usuarios/123/avatar.png")[0:2][0], 200)
+
+        # All 120 accounts rendered without pagination links, as clickable cards with inline base64 PNGs.
+        cards = re.findall(rb'<a class="account-card[^"]*" href="/usuarios/([0-9]+)">', body_120)
+        self.assertEqual(len(cards), 120)
+        self.assertNotIn("Próxima página".encode(), body_120)
+        inline_imgs = re.findall(rb'<img src="data:image/png;base64,[A-Za-z0-9+/=]+"', body_120)
+        self.assertEqual(len(inline_imgs), 120)
+        self.assertGreaterEqual(admin_avatar.render_data_uri.cache_info().hits, 115)
+
+        # Verify top-row metrics and rich card activity indicators.
+        self.assertIn(b"<strong>120</strong><span>Usu\xc3\xa1rios cadastrados</span>", body_120)
+        self.assertIn(b"4 nos minigames", body_120)
+        self.assertIn(b"<strong>PS5 (8)</strong><span>Plataforma com mais pessoas online agora</span>", body_120)
+        self.assertIn("● Jogando TCG".encode(), body_120)
+        self.assertIn("● Transmitindo: Halo Infinite".encode(), body_120)
+        self.assertIn("● No Loft".encode(), body_120)
+        self.assertIn("Offline · visto 01/01/1970 00:15:00".encode(), body_120)
+        self.assertIn(f"{economy.STARTER_GOLD:,} Gold".encode(), body_120)
 
 
 if __name__ == "__main__":
