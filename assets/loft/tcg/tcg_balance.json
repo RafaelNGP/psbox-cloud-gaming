@@ -6,9 +6,10 @@
   "cardsPerPack": 5,
   "guaranteedEnergySlots": 1,
   "winGoldRewardByTier": {
-    "apprentice": 2,
-    "knight": 5,
-    "archmage": 10
+    "apprentice": 1,
+    "knight": 3,
+    "archmage": 5,
+    "grandmaster": 8
   },
   "rarityProbabilities": {
     "common": 75.0,

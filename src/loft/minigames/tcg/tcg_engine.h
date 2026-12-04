@@ -132,7 +132,8 @@ public:
                    const TcgDeck& aiDeck,
                    const std::string& humanName,
                    TcgAiTier aiTier,
-                   uint32_t seed = 0x54434744u);
+                   uint32_t seed = 0x54434744u,
+                   const std::string& aiNameOverride = "");
 
     bool isActive() const { return active_; }
     bool isGameOver() const { return gameOver_; }

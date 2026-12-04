@@ -24,7 +24,8 @@ enum class TcgScreen : uint8_t {
     BoosterShop = 1,
     DeckBuilder = 2,
     Album = 3,
-    DuelArena = 4
+    DuelArena = 4,
+    OpponentSelect = 5
 };
 
 class TcgUi {
@@ -74,11 +75,15 @@ public:
     bool consumeGoldDelta(int& outDelta, std::string& outDescription, bool& outDuelReward);
 
     // Direct helpers for selftests & unit verification
+    void openOpponentSelectScreen();
     void openBoosterShopScreen();
     void openDeckBuilderScreen();
     void openAlbumScreen();
     void openAlbumForDeckPicker();
+    bool startDuelAgainstOpponent(int opponentIdx, uint32_t seed = 0);
     bool startDuelNow(TcgAiTier tier, uint32_t seed = 0);
+    int selectedOpponentIndex() const { return selectedOpponentIdx_; }
+    int opponentTierFilterIndex() const { return opponentTierFilter_; }
     bool buyAndOpenOneBooster();
     void fastForwardBoosterAnimations();
     void revealAllBoosterCards();
@@ -88,7 +93,7 @@ public:
     const TcgProfile& profile() const { return profile_; }
     std::function<std::vector<TcgBoosterPull>()> onlineBooster;
     std::function<int(const TcgCardVariantKey&)> onlineSale;
-    std::function<uint32_t(TcgAiTier, const TcgDeck&)> beginVerifiedDuel;
+    std::function<uint32_t(TcgAiTier, int, const TcgDeck&)> beginVerifiedDuel;
     std::function<int(const json::Value&)> finishVerifiedDuel;
 
     const std::vector<TcgBoosterPull>& lastBoosterPack() const { return lastPack_; }
@@ -258,6 +263,8 @@ private:
     void moveCarousel(int direction);
     void activateCarouselSlide(int slideIdx);
     void triggerMainMenuAction(int actionIdx);
+    std::vector<int> buildFilteredOpponentIndices() const;
+    void clampOpponentSelection(const std::vector<int>& oppIndices);
     std::vector<AlbumRowEntry> buildDeckOwnedEntries() const;
     std::vector<AlbumCatalogEntry> buildAlbumCatalogEntries() const;
     void clampDeckSelection(const std::vector<AlbumRowEntry>& entries);
@@ -284,6 +291,7 @@ private:
 
     // Renderers per screen
     void renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
+    void renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     void renderUnavailableModal(ui::Canvas& canvas, const ui::Fonts& fonts) const;
     void renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     void renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
@@ -335,6 +343,11 @@ private:
     float lobbyCarouselTimer_ = 0.0f;
     int unavailableModalKind_ = 0; // 0=None, 1=Local, 2=Online
     TcgAiTier selectedAiTier_ = TcgAiTier::Apprentice;
+    int selectedOpponentIdx_ = 0;
+    int opponentTierFilter_ = 0;   // 0=All, 1..4=Tier+1
+    int opponentFocusIdx_ = 0;
+    int opponentScrollRow_ = 0;
+    int opponentHoverAction_ = -1; // -1=None, 0=Start, 1=Random, 2=Back
     float menuAnimSec_ = 0.0f;
 
     // Booster Shop state

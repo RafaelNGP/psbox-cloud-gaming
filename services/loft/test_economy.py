@@ -159,10 +159,11 @@ class EconomyTest(unittest.TestCase):
             key = match["tcgMatch"]
             self.assertEqual(self.post("tcg", other, match=key, moves=moves)[0], 409)
             self.assertEqual(self.post("tcg", auth, match=key, moves=moves[:-1])[0], 400)
+            expected_reward = economy.TCG_REWARDS_BY_TIER[int(tier)]
             for _ in range(2):
                 status, result = self.post("tcg", auth, match=key, moves=moves)
-                self.assertEqual((status, result["tcgReward"], result["gold"]), (200, 2, 202))
-            self.assertEqual(self.post("session", "test-A")[1]["gold"], 202)
+                self.assertEqual((status, result["tcgReward"], result["gold"]), (200, expected_reward, 200 + expected_reward))
+            self.assertEqual(self.post("session", "test-A")[1]["gold"], 200 + expected_reward)
             self.assertEqual(self.post("session", "test-B")[1]["gold"], 200)
             with patch.object(economy.secrets, "randbelow", return_value=match["tcgSeed"] - 1):
                 status, other_match = self.post("tcg", other, tier=int(tier), deck=deck)
@@ -170,9 +171,9 @@ class EconomyTest(unittest.TestCase):
             self.assertNotEqual(other_match["tcgMatch"], key)
             for _ in range(2):
                 status, result = self.post("tcg", other, match=other_match["tcgMatch"], moves=moves)
-                self.assertEqual((status, result["tcgReward"], result["gold"]), (200, 2, 202))
-            self.assertEqual(self.post("session", "test-A")[1]["gold"], 202)
-            self.assertEqual(self.post("session", "test-B")[1]["gold"], 202)
+                self.assertEqual((status, result["tcgReward"], result["gold"]), (200, expected_reward, 200 + expected_reward))
+            self.assertEqual(self.post("session", "test-A")[1]["gold"], 200 + expected_reward)
+            self.assertEqual(self.post("session", "test-B")[1]["gold"], 200 + expected_reward)
 
     def test_uno_server_replay_and_single_credit(self):
         first = self.post("session", "test-A")[1]
@@ -1660,10 +1661,10 @@ class EconomyTest(unittest.TestCase):
                     code, res = post_at("kart", 5815, match=m_kart2, replay=valid_kart_hex, durationSeconds=195)
                     self.assertEqual((code, res["kartReward"]), (200, 0))
 
-                m_tcg = post_at("tcg", 6000, tier=2, deck=deck_cards)[1]["tcgMatch"]
-                with patch.object(economy, "run_native_replay", return_value=10):
+                m_tcg = post_at("tcg", 6000, tier=2, opponent=6, deck=deck_cards)[1]["tcgMatch"]
+                with patch.object(economy, "run_native_replay", return_value=5):
                     code, res = post_at("tcg", 6300, match=m_tcg, moves=[[0, -1, -1]], durationSeconds=240)
-                    self.assertEqual((code, res["tcgReward"]), (200, 10))
+                    self.assertEqual((code, res["tcgReward"]), (200, 5))
 
                 # Invalid legacy row with started=0 is ignored by duration telemetry without skewing averages.
                 with closing(sqlite3.connect(self.db)) as db, db:
@@ -1710,12 +1711,58 @@ class EconomyTest(unittest.TestCase):
                  stats["kart"]["max_duration_seconds"], stats["kart"]["reward_gold"]),
                 (3, 2, 1, 220, 25, 195, 10),
             )
-            # TCG: 2 starts, 1 finish (240s), 1 win, 10 Gold.
+            # TCG: 2 starts, 1 finish (240s), 1 win, 5 Gold (Archmage in 1:5 economy).
             self.assertEqual(
                 (stats["tcg"]["starts"], stats["tcg"]["finishes"], stats["tcg"]["wins"],
                  stats["tcg"]["duration_seconds"], stats["tcg"]["reward_gold"]),
-                (2, 1, 1, 240, 10),
+                (2, 1, 1, 240, 5),
             )
+
+    def test_tcg_four_tiers_dynamic_opponents_and_native_verifier(self):
+        # Compile the real native C++ replay verifier via build-replay.sh and verify tcg2 end-to-end!
+        replay_bin = Path(self.temp.name) / "psbox-loft-replay"
+        build_script = Path(__file__).with_name("truenas") / "build-replay.sh"
+        built = economy.subprocess.run(["bash", str(build_script), str(replay_bin)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(built.returncode, 0, built.stderr)
+
+        with patch.dict(os.environ, PSBOX_LOFT_REPLAY_BINARY=str(replay_bin)):
+            session = self.post("session", "test-A")[1]
+            auth = "Bearer " + session["token"]
+            deck_cards = [card for card, count in session["decks"][0]["cards"].items() for _ in range(count)]
+
+            # Reject out-of-range tier/opponent and mismatched tier <-> opponent!
+            self.assertEqual(self.post("tcg", auth, tier=4, deck=deck_cards)[0], 400)
+            self.assertEqual(self.post("tcg", auth, tier=-1, deck=deck_cards)[0], 400)
+            self.assertEqual(self.post("tcg", auth, tier=0, opponent=3, deck=deck_cards)[0], 400)
+            self.assertEqual(self.post("tcg", auth, tier=3, opponent=8, deck=deck_cards)[0], 400)
+            self.assertEqual(self.post("tcg", auth, tier=3, opponent=12, deck=deck_cards)[0], 400)
+
+            # Verify tcg2 native settlement (DuelMove::Concede = 13 -> valid 0 Gold settlement across all 4 tiers!)
+            for tier, opp in ((0, 0), (1, 4), (2, 8), (3, 11)):
+                code, started = self.post("tcg", auth, tier=tier, opponent=opp, deck=deck_cards)
+                self.assertEqual((code, started["tcgOpponent"]), (200, opp))
+                code, settled = self.post("tcg", auth, match=started["tcgMatch"], moves=[[13, -1, -1]])
+                self.assertEqual((code, settled["tcgReward"]), (200, 0))
+
+            # Verify reward schedule (1, 3, 5, 8) across all 4 tiers when native verifier reports winGoldFor(tier)
+            expected = (1, 3, 5, 8)
+            self.assertEqual(economy.TCG_REWARDS_BY_TIER, expected)
+            running_gold = 200
+            for tier, opp in ((0, 1), (1, 5), (2, 7), (3, 9)):
+                code, started = self.post("tcg", auth, tier=tier, opponent=opp, deck=deck_cards)
+                self.assertEqual(code, 200)
+                # Spoofed wrong reward from binary must be rejected with HTTP 400
+                with patch.object(economy.subprocess, "run", return_value=economy.subprocess.CompletedProcess(
+                    args=[str(replay_bin)], returncode=0, stdout="10\n", stderr=""
+                )):
+                    self.assertEqual(self.post("tcg", auth, match=started["tcgMatch"], moves=[[13, -1, -1]])[0], 400)
+                # Exact tier reward is accepted and credited once
+                with patch.object(economy.subprocess, "run", return_value=economy.subprocess.CompletedProcess(
+                    args=[str(replay_bin)], returncode=0, stdout=f"{expected[tier]}\n", stderr=""
+                )):
+                    code, settled = self.post("tcg", auth, match=started["tcgMatch"], moves=[[13, -1, -1]])
+                    running_gold += expected[tier]
+                    self.assertEqual((code, settled["tcgReward"], settled["gold"]), (200, expected[tier], running_gold))
 
 
 if __name__ == "__main__":

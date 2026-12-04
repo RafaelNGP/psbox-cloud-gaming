@@ -1895,7 +1895,7 @@ void LoftScreen::bindOnlineTcgCallbacks() {
     tcgUi_.onlineSale = [this](const tcg::TcgCardVariantKey& card) {
         return sellOnlineItem("card", card.cardId + (card.fullArt ? "@fullart" : card.foil ? "@foil" : ""));
     };
-    tcgUi_.beginVerifiedDuel = [this](tcg::TcgAiTier tier, const tcg::TcgDeck& deck) -> uint32_t {
+    tcgUi_.beginVerifiedDuel = [this](tcg::TcgAiTier tier, int opponentIdx, const tcg::TcgDeck& deck) -> uint32_t {
         tcgMatch_.clear();
         tcgMatchElapsedSec_ = 0.0f;
         if (!onlineAccount_) return 0;
@@ -1906,6 +1906,7 @@ void LoftScreen::bindOnlineTcgCallbacks() {
                 keys.push(card.cardId + (card.fullArt ? "@fullart" : card.foil ? "@foil" : ""));
             auto start = json::Value::object();
             start.set("tier", static_cast<int>(tier));
+            start.set("opponent", opponentIdx);
             start.set("deck", std::move(keys));
             auto request = json::Value::object();
             request.set("tcg", std::move(start));

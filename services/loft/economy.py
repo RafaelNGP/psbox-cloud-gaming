@@ -29,6 +29,9 @@ MINIGAME_MAX_DURATION_SECONDS = 1800
 MINIGAME_HOURLY_CAP = 300
 PASSIVE_SECONDS_PER_GOLD = 300
 PASSIVE_DAILY_GOLD_CAP = 100
+TCG_REWARDS_BY_TIER = (1, 3, 5, 8)
+TCG_OPPONENTS_PER_TIER = 3
+TCG_OPPONENT_COUNT = len(TCG_REWARDS_BY_TIER) * TCG_OPPONENTS_PER_TIER
 _INITIALIZED_DBS = set()
 _INIT_LOCK = threading.Lock()
 _GC_LAST_RUN = {}
@@ -142,7 +145,7 @@ CREATE INDEX IF NOT EXISTS idx_shop_prices_item ON shop_price_changes(item, id D
 CREATE TABLE IF NOT EXISTS tcg_matches (
     xuid TEXT NOT NULL REFERENCES accounts, id TEXT NOT NULL, seed INTEGER NOT NULL,
     tier INTEGER NOT NULL, deck TEXT NOT NULL, expires INTEGER NOT NULL, finished INTEGER NOT NULL,
-    started INTEGER NOT NULL DEFAULT 0,
+    started INTEGER NOT NULL DEFAULT 0, opponent INTEGER NOT NULL DEFAULT -1,
     PRIMARY KEY(xuid,id)
 );
 CREATE TABLE IF NOT EXISTS kart_matches (
@@ -269,6 +272,7 @@ def init_db(db):
         ("poker_matches", "started", "INTEGER NOT NULL DEFAULT 0"),
         ("kart_matches", "started", "INTEGER NOT NULL DEFAULT 0"),
         ("tcg_matches", "started", "INTEGER NOT NULL DEFAULT 0"),
+        ("tcg_matches", "opponent", "INTEGER NOT NULL DEFAULT -1"),
         ("admin_presence", "platform", "TEXT"),
         ("admin_presence", "subscription", "TEXT"),
         ("admin_presence", "stream_game", "TEXT"),
@@ -1047,10 +1051,11 @@ def build_kart_lines(seed, difficulty, data):
     return lines
 
 
-def build_tcg_lines(seed, tier, deck_json, moves):
+def build_tcg_lines(seed, tier, deck_json, moves, opponent=-1):
     if not isinstance(moves, list) or not 1 <= len(moves) <= 4096:
         raise ValueError
-    lines = [f"tcg {seed} {len(moves)} {tier}", " ".join(json.loads(deck_json))]
+    header = f"tcg2 {seed} {len(moves)} {tier} {opponent}" if opponent >= 0 else f"tcg {seed} {len(moves)} {tier}"
+    lines = [header, " ".join(json.loads(deck_json))]
     for move in moves:
         if not isinstance(move, list) or len(move) != 3:
             raise ValueError
@@ -1121,16 +1126,18 @@ def prepare_native_settlement(db, game, xuid, now, payload):
         return match, run_native_replay(build_kart_lines(seed, difficulty, payload["replay"]), rewards[difficulty])
     if game == "tcg":
         row = db.execute(
-            "SELECT seed,tier,deck,finished,started FROM tcg_matches WHERE xuid=? AND id=? AND expires>?",
+            "SELECT seed,tier,opponent,deck,finished,started FROM tcg_matches WHERE xuid=? AND id=? AND expires>?",
             (xuid, match, now)).fetchone()
         if not row:
             raise Conflict
-        seed, tier, deck_json, finished, started = row
+        seed, tier, opponent, deck_json, finished, started = row
         if finished:
             return match, None
         if started > 0 and now - started < minigame_min_seconds("tcg"):
             raise Conflict
-        return match, run_native_replay(build_tcg_lines(seed, tier, deck_json, payload["moves"]), (0, (2, 5, 10)[tier]))
+        return match, run_native_replay(
+            build_tcg_lines(seed, tier, deck_json, payload["moves"], opponent),
+            (0, TCG_REWARDS_BY_TIER[tier]))
     raise ValueError
 
 
@@ -1196,8 +1203,13 @@ def kart_match(db, xuid, now, payload, result):
 def tcg_match(db, xuid, now, payload, result):
     if not replay_rewards_available():
         raise LookupError
-    if set(payload) == {"tier", "deck"}:
-        tier = integer(payload["tier"], 0, 2)
+    if set(payload) in ({"tier", "deck"}, {"tier", "opponent", "deck"}):
+        tier = integer(payload["tier"], 0, len(TCG_REWARDS_BY_TIER) - 1)
+        opponent = -1
+        if "opponent" in payload:
+            opponent = integer(payload["opponent"], 0, TCG_OPPONENT_COUNT - 1)
+            if opponent // TCG_OPPONENTS_PER_TIER != tier:
+                raise ValueError
         deck = payload["deck"]
         if not isinstance(deck, list) or len(deck) != 30 or any(
                 not isinstance(key, str) or not re.fullmatch(r"s01_[0-9]{3}(?:@foil|@fullart)?", key)
@@ -1217,9 +1229,9 @@ def tcg_match(db, xuid, now, payload, result):
         match = secrets.token_hex(16)
         seed = secrets.randbelow(0xffffffff) + 1
         db.execute(
-            "INSERT INTO tcg_matches(xuid, id, seed, tier, deck, expires, finished, started) VALUES(?,?,?,?,?,?,0,?)",
-            (xuid, match, seed, tier, serialized, now + 7200, now))
-        result.update(tcgMatch=match, tcgSeed=seed)
+            "INSERT INTO tcg_matches(xuid, id, seed, tier, opponent, deck, expires, finished, started) VALUES(?,?,?,?,?,?,?,0,?)",
+            (xuid, match, seed, tier, opponent, serialized, now + 7200, now))
+        result.update(tcgMatch=match, tcgSeed=seed, tcgOpponent=opponent)
         return
     client_seconds = parse_match_duration_payload(payload, {"match", "moves"})
     match, reward = prepare_native_settlement(db, "tcg", xuid, now, payload)

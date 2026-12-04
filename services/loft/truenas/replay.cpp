@@ -73,7 +73,7 @@ int replayKart(uint32_t seed, unsigned count) {
     return 0;
 }
 
-int replayTcg(uint32_t seed, unsigned count);
+int replayTcg(uint32_t seed, unsigned count, bool hasOpponent);
 
 int main() {
     std::string game;
@@ -82,6 +82,6 @@ int main() {
     if (!(std::cin >> game >> seed >> count) || seed == 0) return 1;
     if (game == "poker") return replayPoker(seed, count);
     if (game == "kart") return replayKart(seed, count);
-    if (game == "tcg") return replayTcg(seed, count);
+    if (game == "tcg" || game == "tcg2") return replayTcg(seed, count, game == "tcg2");
     return 1;
 }

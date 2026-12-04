@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <map>
 #include <mutex>
+#include <string_view>
 
 #include "platform/platform.h"
 #include "util/fs.h"
@@ -257,6 +258,7 @@ bool TcgCatalog::parseBalanceJson(const std::string& text) {
         balance_.winGoldRewardByTier[0] = std::max(0, static_cast<int>(wg["apprentice"].asInt(balance_.winGoldRewardByTier[0])));
         balance_.winGoldRewardByTier[1] = std::max(0, static_cast<int>(wg["knight"].asInt(balance_.winGoldRewardByTier[1])));
         balance_.winGoldRewardByTier[2] = std::max(0, static_cast<int>(wg["archmage"].asInt(balance_.winGoldRewardByTier[2])));
+        balance_.winGoldRewardByTier[3] = std::max(0, static_cast<int>(wg["grandmaster"].asInt(balance_.winGoldRewardByTier[3])));
     }
 
     if (r["rarityProbabilities"].isObject()) {
@@ -750,7 +752,373 @@ std::vector<TcgBoosterPull> TcgCatalog::openBoosterPack(TcgProfile& profile, uin
     return pack;
 }
 
-TcgDeck TcgCatalog::buildAiDeck(TcgAiTier tier) const {
+const std::array<TcgAiOpponentDef, kAiOpponentCount>& TcgCatalog::aiOpponents() {
+    static constexpr std::array<TcgAiOpponentDef, kAiOpponentCount> kOpponents = {{
+        {0,  TcgAiTier::Apprentice,  TcgElement::Nature, TcgElement::Frost,  "s01_053", false,
+             "Bento",   "Escudeiro do Bosque",     "Patrulha da Mata",
+             "Bando ágil da floresta e recrutas glaciais que ganham força lado a lado.",
+             {"s01_053", "s01_043", "s01_088"}},
+        {1,  TcgAiTier::Apprentice,  TcgElement::Light,  TcgElement::Fire,   "s01_044", false,
+             "Íris",    "Noviça da Alvorada",      "Chama da Vigília",
+             "Acólitos e ferreiros de guarda que combinam cura leve com golpes ígneos.",
+             {"s01_044", "s01_046", "s01_089"}},
+        {2,  TcgAiTier::Apprentice,  TcgElement::Shadow, TcgElement::Fire,   "s01_055", false,
+             "Zeca",    "Vigia das Criptas",       "Beco das Brasas",
+             "Ladinos furtivos e diabretes de taverna focados em dano rápido e sifão.",
+             {"s01_055", "s01_050", "s01_090"}},
+
+        {3,  TcgAiTier::Knight,      TcgElement::Fire,   TcgElement::Fire,   "s01_019", false,
+             "Kael",    "Capitão da Forja",        "Forja Vulcânica",
+             "Ofensiva pura de Fogo com armas descontadas na forja e dano perfurante.",
+             {"s01_019", "s01_086", "s01_076"}},
+        {4,  TcgAiTier::Knight,      TcgElement::Frost,  TcgElement::Light,  "s01_021", false,
+             "Lyra",    "Sentinela do Fiorde",     "Muralha de Cristal",
+             "Controle tático de Gelo e Luz que congela atacantes e sustenta o campo.",
+             {"s01_021", "s01_031", "s01_092"}},
+        {5,  TcgAiTier::Knight,      TcgElement::Nature, TcgElement::Shadow, "s01_028", false,
+             "Thoran",  "Caçador Silvestre",       "Emboscada Furtiva",
+             "Predadores furtivos e vampiros que punem alvos energizados e aceleram mana.",
+             {"s01_028", "s01_036", "s01_080"}},
+
+        {6,  TcgAiTier::Archmage,    TcgElement::Frost,  TcgElement::Frost,  "s01_007", true,
+             "Vaelen",  "Arquimago Glacial",       "Zero Absoluto",
+             "Domínio arcano de Gelo puro com congelamento contínuo e compra de cartas.",
+             {"s01_007", "s01_012", "s01_002"}},
+        {7,  TcgAiTier::Archmage,    TcgElement::Nature, TcgElement::Nature, "s01_008", true,
+             "Maeve",   "Druidesa Ancestral",      "Despertar de Sylvanus",
+             "Ramp acelerado de Natureza que invoca colossos regenerativos e Sylvanus.",
+             {"s01_003", "s01_008", "s01_013"}},
+        {8,  TcgAiTier::Archmage,    TcgElement::Shadow, TcgElement::Fire,   "s01_010", false,
+             "Morgath", "Senhor Necromante",       "Pacto da Cripta Rubra",
+             "Ressurreição implacável do cemitério combinada com queima direta aos PV.",
+             {"s01_010", "s01_015", "s01_006"}},
+
+        {9,  TcgAiTier::Grandmaster, TcgElement::Fire,   TcgElement::Light,  "s01_001", true,
+             "Solaris", "Soberano da Coroa",       "Legião da Coroa Solar",
+             "Armada mítica liderada por Ignis e Seraphina com impacto devastador em área.",
+             {"s01_001", "s01_004", "s01_009"}},
+        {10, TcgAiTier::Grandmaster, TcgElement::Light,  TcgElement::Nature, "s01_004", true,
+             "Aurelia", "Matriarca Imortal",       "Santuário Eterno",
+             "Fortaleza sagrada de Seraphina e Sylvanus com escudos divinos e cura massiva.",
+             {"s01_004", "s01_003", "s01_014"}},
+        {11, TcgAiTier::Grandmaster, TcgElement::Shadow, TcgElement::Frost,  "s01_005", true,
+             "Malakor", "Imperador Umbral",        "Trono do Eclipse",
+             "Controle letal de Malakor e Glacius que rouba energias e congela defesas.",
+             {"s01_005", "s01_002", "s01_080"}},
+    }};
+    return kOpponents;
+}
+
+const TcgAiOpponentDef& TcgCatalog::aiOpponent(int opponentIdx) {
+    const auto& all = aiOpponents();
+    const int clamped = std::clamp(opponentIdx, 0, kAiOpponentCount - 1);
+    return all[static_cast<size_t>(clamped)];
+}
+
+int TcgCatalog::pickAiOpponentForTier(TcgAiTier tier, uint32_t seed) {
+    const int t = std::clamp(static_cast<int>(tier), 0, kAiTierCount - 1);
+    uint32_t s = (seed != 0u ? seed : 0x5443474Fu) ^ (static_cast<uint32_t>(t + 1) * 0x9E3779B9u);
+    nextRng(s);
+    nextRng(s);
+    return t * 3 + static_cast<int>(nextRng(s) % 3u);
+}
+
+TcgDeck TcgCatalog::buildAiOpponentDeck(int opponentIdx, uint32_t seed) const {
+    const auto& opp = aiOpponent(opponentIdx);
+    struct Spec { const char* id; int qty; bool foil; bool fullArt; };
+    struct ThemePool {
+        const char* primaryEnergy;
+        const char* secondaryEnergy;
+        bool foilEnergies;
+        std::vector<Spec> core;
+        std::array<std::vector<Spec>, 3> creatureMods;
+        std::array<std::vector<Spec>, 3> supportMods;
+        std::vector<Spec> flex;
+    };
+
+    ThemePool pool{};
+    switch (opp.id) {
+        case 0: // Bento — Nature + Frost (Apprentice)
+            pool = {"s01_098", "s01_097", false,
+                {{"s01_053", 2, false, false}, {"s01_052", 2, false, false}, {"s01_088", 1, false, false}},
+                {{
+                    {{"s01_048", 2, false, false}, {"s01_058", 2, false, false}},
+                    {{"s01_042", 2, false, false}, {"s01_057", 2, false, false}},
+                    {{"s01_043", 2, false, false}, {"s01_047", 2, false, false}},
+                }},
+                {{
+                    {{"s01_063", 2, false, false}, {"s01_083", 1, false, false}},
+                    {{"s01_062", 2, false, false}, {"s01_082", 1, false, false}},
+                    {{"s01_068", 1, false, false}, {"s01_067", 1, false, false}, {"s01_093", 1, false, false}},
+                }},
+                {{"s01_030", 1, false, false}, {"s01_024", 1, false, false}, {"s01_053", 1, false, false},
+                 {"s01_052", 1, false, false}, {"s01_083", 1, false, false}, {"s01_092", 1, false, false}}};
+            break;
+        case 1: // Íris — Light + Fire (Apprentice)
+            pool = {"s01_099", "s01_096", false,
+                {{"s01_059", 2, false, false}, {"s01_051", 2, false, false}, {"s01_089", 1, false, false}},
+                {{
+                    {{"s01_054", 2, false, false}, {"s01_044", 2, false, false}},
+                    {{"s01_041", 2, false, false}, {"s01_056", 2, false, false}},
+                    {{"s01_049", 2, false, false}, {"s01_046", 2, false, false}},
+                }},
+                {{
+                    {{"s01_064", 2, false, false}, {"s01_084", 1, false, false}},
+                    {{"s01_061", 2, false, false}, {"s01_081", 1, false, false}},
+                    {{"s01_069", 1, false, false}, {"s01_066", 1, false, false}, {"s01_094", 1, false, false}},
+                }},
+                {{"s01_034", 1, false, false}, {"s01_017", 1, false, false}, {"s01_054", 1, false, false},
+                 {"s01_059", 1, false, false}, {"s01_084", 1, false, false}, {"s01_091", 1, false, false}}};
+            break;
+        case 2: // Zeca — Shadow + Fire (Apprentice)
+            pool = {"s01_100", "s01_096", false,
+                {{"s01_055", 2, false, false}, {"s01_056", 2, false, false}, {"s01_090", 1, false, false}},
+                {{
+                    {{"s01_060", 2, false, false}, {"s01_045", 2, false, false}},
+                    {{"s01_051", 2, false, false}, {"s01_041", 2, false, false}},
+                    {{"s01_050", 2, false, false}, {"s01_020", 2, false, false}},
+                }},
+                {{
+                    {{"s01_065", 2, false, false}, {"s01_085", 1, false, false}},
+                    {{"s01_061", 2, false, false}, {"s01_070", 1, false, false}},
+                    {{"s01_066", 1, false, false}, {"s01_095", 1, false, false}, {"s01_091", 1, false, false}},
+                }},
+                {{"s01_040", 1, false, false}, {"s01_046", 1, false, false}, {"s01_055", 1, false, false},
+                 {"s01_060", 1, false, false}, {"s01_081", 1, false, false}, {"s01_070", 1, false, false}}};
+            break;
+        case 3: // Kael — Pure Fire (Knight)
+            pool = {"s01_096", "s01_096", false,
+                {{"s01_086", 2, false, false}, {"s01_019", 2, true, false}, {"s01_041", 2, false, false}},
+                {{
+                    {{"s01_051", 2, false, false}, {"s01_046", 2, false, false}},
+                    {{"s01_020", 2, false, false}, {"s01_016", 2, false, false}},
+                    {{"s01_056", 2, false, false}, {"s01_017", 1, false, false}, {"s01_018", 1, false, false}},
+                }},
+                {{
+                    {{"s01_076", 2, false, false}, {"s01_081", 1, false, false}},
+                    {{"s01_066", 2, false, false}, {"s01_061", 1, false, false}},
+                    {{"s01_091", 2, false, false}, {"s01_071", 1, false, false}},
+                }},
+                {{"s01_011", 1, true, false}, {"s01_006", 1, false, false}, {"s01_016", 1, false, false},
+                 {"s01_046", 1, false, false}, {"s01_061", 1, false, false}, {"s01_076", 1, false, false}}};
+            break;
+        case 4: // Lyra — Frost + Light (Knight)
+            pool = {"s01_097", "s01_099", false,
+                {{"s01_021", 2, true, false}, {"s01_044", 2, false, false}, {"s01_042", 2, false, false}},
+                {{
+                    {{"s01_022", 2, false, false}, {"s01_025", 2, false, false}},
+                    {{"s01_031", 2, false, false}, {"s01_034", 2, false, false}},
+                    {{"s01_023", 2, false, false}, {"s01_033", 1, false, false}, {"s01_049", 1, false, false}},
+                }},
+                {{
+                    {{"s01_087", 1, false, false}, {"s01_067", 2, false, false}},
+                    {{"s01_089", 1, false, false}, {"s01_069", 1, false, false}, {"s01_094", 1, false, false}},
+                    {{"s01_092", 2, false, false}, {"s01_077", 1, false, false}},
+                }},
+                {{"s01_032", 1, false, false}, {"s01_072", 1, false, false}, {"s01_082", 1, false, false},
+                 {"s01_084", 1, false, false}, {"s01_054", 1, false, false}, {"s01_047", 1, false, false}}};
+            break;
+        case 5: // Thoran — Nature + Shadow (Knight)
+            pool = {"s01_098", "s01_100", false,
+                {{"s01_028", 2, true, false}, {"s01_045", 2, false, false}, {"s01_048", 2, false, false}},
+                {{
+                    {{"s01_029", 2, false, false}, {"s01_026", 2, false, false}},
+                    {{"s01_036", 2, false, false}, {"s01_037", 2, false, false}},
+                    {{"s01_043", 2, false, false}, {"s01_055", 1, false, false}, {"s01_039", 1, false, false}},
+                }},
+                {{
+                    {{"s01_088", 1, false, false}, {"s01_063", 2, false, false}},
+                    {{"s01_080", 1, false, true},  {"s01_085", 1, false, false}, {"s01_070", 1, false, false}},
+                    {{"s01_068", 1, false, false}, {"s01_093", 1, false, false}, {"s01_095", 1, false, false}},
+                }},
+                {{"s01_027", 1, false, false}, {"s01_078", 1, false, false}, {"s01_050", 1, false, false},
+                 {"s01_065", 1, false, false}, {"s01_053", 1, false, false}, {"s01_060", 1, false, false}}};
+            break;
+        case 6: // Vaelen — Pure Frost (Archmage)
+            pool = {"s01_097", "s01_097", true,
+                {{"s01_007", 2, false, true}, {"s01_012", 2, true, false}, {"s01_002", 1, false, true}, {"s01_042", 2, false, false}},
+                {{
+                    {{"s01_025", 2, false, false}, {"s01_021", 2, false, false}},
+                    {{"s01_052", 2, false, false}, {"s01_023", 2, false, false}},
+                    {{"s01_047", 2, false, false}, {"s01_022", 1, false, false}, {"s01_024", 1, false, false}},
+                }},
+                {{
+                    {{"s01_087", 2, false, false}, {"s01_072", 1, false, false}},
+                    {{"s01_067", 2, false, false}, {"s01_092", 1, false, false}},
+                    {{"s01_077", 2, false, false}, {"s01_062", 1, false, false}},
+                }},
+                {{"s01_072", 1, false, false}, {"s01_092", 1, false, false}, {"s01_082", 1, false, false},
+                 {"s01_057", 1, false, false}, {"s01_021", 1, false, false}, {"s01_025", 1, false, false}}};
+            break;
+        case 7: // Maeve — Pure Nature (Archmage)
+            pool = {"s01_098", "s01_098", true,
+                {{"s01_003", 1, false, true}, {"s01_008", 2, false, true}, {"s01_013", 2, true, false}, {"s01_048", 2, false, false}},
+                {{
+                    {{"s01_053", 2, false, false}, {"s01_026", 2, false, false}},
+                    {{"s01_029", 2, false, false}, {"s01_027", 2, false, false}},
+                    {{"s01_058", 2, false, false}, {"s01_030", 1, false, false}, {"s01_028", 1, false, false}},
+                }},
+                {{
+                    {{"s01_073", 2, false, false}, {"s01_088", 1, false, false}},
+                    {{"s01_063", 2, false, false}, {"s01_078", 1, false, false}},
+                    {{"s01_068", 2, false, false}, {"s01_093", 1, false, false}},
+                }},
+                {{"s01_003", 1, false, true}, {"s01_088", 1, false, false}, {"s01_043", 1, false, false},
+                 {"s01_083", 1, false, false}, {"s01_093", 1, false, false}, {"s01_030", 1, false, false}}};
+            break;
+        case 8: // Morgath — Shadow + Fire (Archmage)
+            pool = {"s01_100", "s01_096", true,
+                {{"s01_010", 2, true, false}, {"s01_015", 1, true, false}, {"s01_006", 1, false, true},
+                 {"s01_045", 2, false, false}, {"s01_041", 2, false, false}},
+                {{
+                    {{"s01_060", 2, false, false}, {"s01_038", 2, false, false}},
+                    {{"s01_020", 2, false, false}, {"s01_018", 2, false, false}},
+                    {{"s01_056", 2, false, false}, {"s01_036", 1, false, false}, {"s01_037", 1, false, false}},
+                }},
+                {{
+                    {{"s01_075", 2, false, false}, {"s01_090", 1, false, false}},
+                    {{"s01_070", 2, false, false}, {"s01_066", 1, false, false}},
+                    {{"s01_080", 1, false, true},  {"s01_095", 1, false, false}, {"s01_091", 1, false, false}},
+                }},
+                {{"s01_005", 1, false, true}, {"s01_071", 1, false, false}, {"s01_050", 1, false, false},
+                 {"s01_065", 1, false, false}, {"s01_055", 1, false, false}, {"s01_017", 1, false, false}}};
+            break;
+        case 9: // Solaris — Fire + Light (Grandmaster)
+            pool = {"s01_096", "s01_099", true,
+                {{"s01_001", 2, false, true}, {"s01_004", 1, false, true}, {"s01_009", 2, true, false},
+                 {"s01_044", 2, false, true}, {"s01_041", 2, true, false}},
+                {{
+                    {{"s01_011", 1, true, false}, {"s01_006", 1, false, true}, {"s01_016", 1, true, false}},
+                    {{"s01_031", 2, true, false}, {"s01_035", 1, true, false}},
+                    {{"s01_032", 2, true, false}, {"s01_019", 1, true, false}},
+                }},
+                {{
+                    {{"s01_086", 1, true, false}, {"s01_076", 1, true, false}, {"s01_079", 1, true, false}},
+                    {{"s01_071", 1, true, false}, {"s01_074", 1, true, false}, {"s01_066", 1, true, false}},
+                    {{"s01_094", 2, true, false}, {"s01_061", 1, true, false}},
+                }},
+                {{"s01_004", 1, false, true}, {"s01_046", 1, true, false}, {"s01_034", 1, true, false},
+                 {"s01_089", 1, true, false}, {"s01_091", 1, true, false}, {"s01_069", 1, true, false}}};
+            break;
+        case 10: // Aurelia — Light + Nature (Grandmaster)
+            pool = {"s01_099", "s01_098", true,
+                {{"s01_004", 2, false, true}, {"s01_003", 1, false, true}, {"s01_014", 1, true, false},
+                 {"s01_044", 2, false, true}, {"s01_048", 2, true, false}},
+                {{
+                    {{"s01_008", 2, false, true}, {"s01_013", 1, true, false}},
+                    {{"s01_009", 2, true, false}, {"s01_031", 1, true, false}},
+                    {{"s01_027", 1, true, false}, {"s01_033", 1, true, false}, {"s01_030", 1, true, false}},
+                }},
+                {{
+                    {{"s01_089", 1, true, false}, {"s01_088", 1, true, false}, {"s01_063", 1, true, false}},
+                    {{"s01_073", 1, true, false}, {"s01_069", 1, true, false}, {"s01_074", 1, true, false}},
+                    {{"s01_079", 1, true, false}, {"s01_078", 1, true, false}, {"s01_094", 1, true, false}},
+                }},
+                {{"s01_003", 1, false, true}, {"s01_034", 1, true, false}, {"s01_029", 1, true, false},
+                 {"s01_093", 1, true, false}, {"s01_068", 1, true, false}, {"s01_059", 1, true, false}}};
+            break;
+        case 11: // Malakor — Shadow + Frost (Grandmaster)
+        default:
+            pool = {"s01_100", "s01_097", true,
+                {{"s01_005", 2, false, true}, {"s01_002", 1, false, true}, {"s01_007", 2, false, true},
+                 {"s01_045", 2, true, false}, {"s01_042", 2, true, false}},
+                {{
+                    {{"s01_015", 2, true, false}, {"s01_036", 1, true, false}},
+                    {{"s01_012", 2, true, false}, {"s01_021", 1, true, false}},
+                    {{"s01_010", 1, true, false}, {"s01_038", 1, true, false}, {"s01_023", 1, true, false}},
+                }},
+                {{
+                    {{"s01_080", 2, false, true}, {"s01_090", 1, true, false}},
+                    {{"s01_072", 1, true, false}, {"s01_067", 1, true, false}, {"s01_075", 1, true, false}},
+                    {{"s01_092", 2, true, false}, {"s01_095", 1, true, false}},
+                }},
+                {{"s01_002", 1, false, true}, {"s01_025", 1, true, false}, {"s01_040", 1, true, false},
+                 {"s01_087", 1, true, false}, {"s01_070", 1, true, false}, {"s01_060", 1, true, false}}};
+            break;
+    }
+
+    uint32_t rng = (seed != 0u ? seed : 0x54434744u) ^ (static_cast<uint32_t>(opp.id + 1) * 0x9E3779B9u);
+    for (int i = 0; i < 4; ++i) nextRng(rng);
+
+    TcgDeck deck;
+    deck.name = tcgText(opp.archetype);
+    const int targetSize = std::max(1, balance_.maxDeckSize);
+    std::unordered_map<std::string, int> counts;
+
+    auto appendSpec = [&](const Spec& sp) {
+        const TcgCardDef* def = findCard(sp.id);
+        if (!def) return;
+        const bool fa = sp.fullArt && !def->isBasicEnergy() && def->hasFullArt;
+        const bool foil = sp.foil && !fa;
+        const bool exempt = def->isBasicEnergy() && balance_.basicEnergyExemptFromCopyLimit;
+        for (int i = 0; i < sp.qty && static_cast<int>(deck.cards.size()) < targetSize; ++i) {
+            int& used = counts[sp.id];
+            if (!exempt && used >= balance_.maxCopiesPerCard) break;
+            deck.cards.push_back(TcgCardVariantKey{sp.id, foil, fa});
+            ++used;
+        }
+    };
+
+    // 1. Dynamic Basic Energy base (10 energies total for standard 30-card decks; scaled proportionally for custom rules)
+    const int energyTarget = std::clamp(targetSize / 3, 2, std::max(2, targetSize - 4));
+    const bool mono = std::string_view(pool.primaryEnergy) == std::string_view(pool.secondaryEnergy);
+    const int primaryQty = mono ? energyTarget : (energyTarget / 2 + static_cast<int>(nextRng(rng) % 2u));
+    const int secondaryQty = energyTarget - primaryQty;
+    appendSpec({pool.primaryEnergy, primaryQty, pool.foilEnergies, false});
+    if (secondaryQty > 0) {
+        appendSpec({pool.secondaryEnergy, secondaryQty, pool.foilEnergies, false});
+    }
+
+    // 2. Signature core cards
+    for (const auto& sp : pool.core) appendSpec(sp);
+
+    // 3. Pick 2 of 3 dynamic Creature modules in seed-shuffled order
+    std::array<int, 3> cOrder = {0, 1, 2};
+    for (int i = 2; i > 0; --i) std::swap(cOrder[static_cast<size_t>(i)], cOrder[nextRng(rng) % static_cast<size_t>(i + 1)]);
+    for (int k = 0; k < 2; ++k) {
+        for (const auto& sp : pool.creatureMods[static_cast<size_t>(cOrder[static_cast<size_t>(k)])]) appendSpec(sp);
+    }
+
+    // 4. Pick 2 of 3 dynamic Support/Tactical modules in seed-shuffled order
+    std::array<int, 3> sOrder = {0, 1, 2};
+    for (int i = 2; i > 0; --i) std::swap(sOrder[static_cast<size_t>(i)], sOrder[nextRng(rng) % static_cast<size_t>(i + 1)]);
+    for (int k = 0; k < 2; ++k) {
+        for (const auto& sp : pool.supportMods[static_cast<size_t>(sOrder[static_cast<size_t>(k)])]) appendSpec(sp);
+    }
+
+    // 5. Seed-shuffled Flex tech cards (plus 3rd module spillover if needed) to reach exact targetSize
+    std::vector<Spec> flexPool = pool.flex;
+    for (const auto& sp : pool.creatureMods[static_cast<size_t>(cOrder[2])]) flexPool.push_back(sp);
+    for (const auto& sp : pool.supportMods[static_cast<size_t>(sOrder[2])]) flexPool.push_back(sp);
+    for (size_t i = flexPool.size(); i > 1; --i) {
+        std::swap(flexPool[i - 1], flexPool[nextRng(rng) % i]);
+    }
+    for (const auto& sp : flexPool) {
+        if (static_cast<int>(deck.cards.size()) >= targetSize) break;
+        appendSpec(sp);
+    }
+
+    // 6. Safety fallback for custom/minimal cards.json in tests
+    if (static_cast<int>(deck.cards.size()) < targetSize && !cards_.empty()) {
+        for (const auto& c : cards_) {
+            if (static_cast<int>(deck.cards.size()) >= targetSize) break;
+            appendSpec({c.id.c_str(), balance_.maxCopiesPerCard, false, false});
+        }
+        while (static_cast<int>(deck.cards.size()) < targetSize && !energyPool_.empty()) {
+            const auto& en = cards_[energyPool_[nextRng(rng) % energyPool_.size()]];
+            deck.cards.push_back(TcgCardVariantKey{en.id, false, false});
+        }
+    }
+    return deck;
+}
+
+TcgDeck TcgCatalog::buildAiDeck(TcgAiTier tier, uint32_t seed) const {
+    if (seed != 0u || tier == TcgAiTier::Grandmaster) {
+        const uint32_t effSeed = seed != 0u ? seed : 0x54434744u;
+        return buildAiOpponentDeck(pickAiOpponentForTier(tier, effSeed), effSeed);
+    }
+
+    // Legacy deterministic decks for unseeded v1 replay verification compatibility
     struct Entry { const char* id; int qty; bool foil; bool fullArt; };
     std::vector<Entry> list;
     TcgDeck deck;

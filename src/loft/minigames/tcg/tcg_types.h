@@ -56,9 +56,27 @@ enum class TcgTrapTrigger : uint8_t {
 };
 
 enum class TcgAiTier : uint8_t {
-    Apprentice = 0, // Aprendiz da Taverna
-    Knight = 1,     // Cavaleiro Real
-    Archmage = 2    // Arquimago Lendário
+    Apprentice = 0,  // Aprendiz da Taverna
+    Knight = 1,      // Cavaleiro Real
+    Archmage = 2,    // Arquimago Lendário
+    Grandmaster = 3  // Grão-Mestre Imortal
+};
+
+constexpr int kAiTierCount = 4;
+constexpr int kAiOpponentCount = 12;
+
+struct TcgAiOpponentDef {
+    int id = 0;
+    TcgAiTier tier = TcgAiTier::Apprentice;
+    TcgElement primaryElement = TcgElement::Fire;
+    TcgElement secondaryElement = TcgElement::Fire;
+    const char* iconCardId = "s01_001";
+    bool iconFullArt = false;
+    const char* name = "";
+    const char* title = "";
+    const char* archetype = "";
+    const char* description = "";
+    std::array<const char*, 3> signatureCardIds{};
 };
 
 // Bitmask keywords on cards / creatures
@@ -194,11 +212,11 @@ struct TcgBalanceConfig {
     int boosterPriceGold = 50;
     int cardsPerPack = 5;
     int guaranteedEnergySlots = 1;
-    // Gold per AI duel victory, indexed by TcgAiTier (Aprendiz, Cavaleiro, Arquimago).
-    std::array<int, 3> winGoldRewardByTier = {2, 5, 10};
+    // Gold per AI duel victory, indexed by TcgAiTier (Aprendiz, Cavaleiro, Arquimago, Grão-Mestre).
+    std::array<int, kAiTierCount> winGoldRewardByTier = {1, 3, 5, 8};
     int winGoldFor(TcgAiTier tier) const {
         const int idx = static_cast<int>(tier);
-        return (idx >= 0 && idx < 3) ? winGoldRewardByTier[static_cast<size_t>(idx)] : winGoldRewardByTier[0];
+        return (idx >= 0 && idx < kAiTierCount) ? winGoldRewardByTier[static_cast<size_t>(idx)] : winGoldRewardByTier[0];
     }
     std::array<double, kRarityCount> rarityProbPct = {75.0, 18.0, 5.5, 1.35, 0.15};
     double foilChancePct = 1.5;
@@ -290,18 +308,20 @@ inline const char* cardKindLabel(TcgCardKind k) {
 
 inline const char* aiTierLabel(TcgAiTier t) {
     switch (t) {
-        case TcgAiTier::Apprentice: return tcgText("Aprendiz");
-        case TcgAiTier::Knight:     return tcgText("Cavaleiro");
-        case TcgAiTier::Archmage:   return tcgText("Arquimago");
+        case TcgAiTier::Apprentice:  return tcgText("Aprendiz");
+        case TcgAiTier::Knight:      return tcgText("Cavaleiro");
+        case TcgAiTier::Archmage:    return tcgText("Arquimago");
+        case TcgAiTier::Grandmaster: return tcgText("Grão-Mestre");
     }
     return tcgText("Aprendiz");
 }
 
 inline const char* aiTierFullName(TcgAiTier t) {
     switch (t) {
-        case TcgAiTier::Apprentice: return tcgText("Aprendiz da Taverna");
-        case TcgAiTier::Knight:     return tcgText("Cavaleiro Real");
-        case TcgAiTier::Archmage:   return tcgText("Arquimago Lendário");
+        case TcgAiTier::Apprentice:  return tcgText("Aprendiz da Taverna");
+        case TcgAiTier::Knight:      return tcgText("Cavaleiro Real");
+        case TcgAiTier::Archmage:    return tcgText("Arquimago Lendário");
+        case TcgAiTier::Grandmaster: return tcgText("Grão-Mestre Imortal");
     }
     return tcgText("Aprendiz da Taverna");
 }

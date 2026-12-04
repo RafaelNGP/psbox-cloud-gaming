@@ -52,7 +52,8 @@ bool TcgEngine::startDuel(const TcgCatalog& catalog,
                           const TcgDeck& aiDeck,
                           const std::string& humanName,
                           TcgAiTier aiTier,
-                          uint32_t seed) {
+                          uint32_t seed,
+                          const std::string& aiNameOverride) {
     if (!catalog.isLoaded()) return false;
     catalog_ = &catalog;
     bal_ = catalog.balance();
@@ -89,8 +90,12 @@ bool TcgEngine::startDuel(const TcgCatalog& catalog,
     };
 
     initPlayer(0, humanDeck, humanName);
-    const auto botNames = shuffledBotNames(seed);
-    initPlayer(1, aiDeck, players_[0].name == botNames[0] ? botNames[1] : botNames[0]);
+    if (!aiNameOverride.empty()) {
+        initPlayer(1, aiDeck, aiNameOverride);
+    } else {
+        const auto botNames = shuffledBotNames(seed);
+        initPlayer(1, aiDeck, players_[0].name == botNames[0] ? botNames[1] : botNames[0]);
+    }
 
     active_ = true;
     pushLog(tcgText("Duelo iniciado contra ") + players_[1].name + tcgText("! Sua vez (Turno 1)."), 0, true);
@@ -1752,7 +1757,8 @@ bool TcgEngine::decideAiShouldActivateTrap(int trapSlot) const {
         if (aiTier_ == TcgAiTier::Apprentice) return true;
         // Smarter AI saves negation barriers for meaningful attacks (>= 1100 ATK or lethal)
         if (def->effectId == TcgEffectId::TrapDivineBarrier || def->effectId == TcgEffectId::TrapNegateAndFreeze) {
-            return atk >= 1100 || (trapPrompt_.defenderSlot < 0 && atk >= ai.hp);
+            const int minAtk = (aiTier_ == TcgAiTier::Grandmaster) ? 1400 : 1100;
+            return atk >= minAtk || (trapPrompt_.defenderSlot < 0 && atk >= ai.hp);
         }
         return atk >= 800;
     }
@@ -2536,6 +2542,20 @@ bool TcgEngine::stepAiAction() {
             if (attachNow) {
                 return playEnergyAttachToCreature(1, energyHandIdx, needySlot);
             }
+            if (aiTier_ == TcgAiTier::Grandmaster && !needsMoreReserve && static_cast<int>(ai.freeEnergies.size()) >= 3) {
+                for (int s = 0; s < 4; ++s) {
+                    if (!ai.creatures[static_cast<size_t>(s)].has_value()) continue;
+                    const TcgCardDef* cd = catalog_->findCard(ai.creatures[static_cast<size_t>(s)]->card.cardId);
+                    if (!cd) continue;
+                    const int att = static_cast<int>(ai.creatures[static_cast<size_t>(s)]->attachedEnergies.size());
+                    if ((cd->effectId == TcgEffectId::OnAttackAreaDamage && att < cd->effectParam2) ||
+                        cd->effectId == TcgEffectId::DoubleElementEnergy ||
+                        cd->effectId == TcgEffectId::OnAttachEnergyBuffAtk ||
+                        (cd->effectId == TcgEffectId::StealthIfAttached && att < cd->effectParam)) {
+                        return playEnergyAttachToCreature(1, energyHandIdx, s);
+                    }
+                }
+            }
             return playEnergyToFreeReserve(1, energyHandIdx);
         }
     }
@@ -2619,6 +2639,26 @@ bool TcgEngine::stepAiAction() {
             for (int s = 0; s < 4; ++s) {
                 if (ai.creatures[static_cast<size_t>(s)].has_value()) { target = s; break; }
             }
+        } else if (d->effectId == TcgEffectId::SpellDestroyWeakCreature) {
+            int bestVal = -1;
+            for (int s = 0; s < 4; ++s) {
+                if (hum.creatures[static_cast<size_t>(s)].has_value() &&
+                    hum.creatures[static_cast<size_t>(s)]->currentHp <= d->effectParam) {
+                    const int v = effectiveAtk(0, s);
+                    if (v > bestVal) { bestVal = v; target = s; }
+                }
+            }
+            if (target < 0) continue;
+        } else if (aiTier_ == TcgAiTier::Grandmaster && d->effectId == TcgEffectId::SpellDamageAllEnemies) {
+            if (!hasAnyEnemyCreature(1)) continue;
+        } else if (aiTier_ == TcgAiTier::Grandmaster && d->effectId == TcgEffectId::SpellReviveCreature) {
+            if (findFirstEmptyCreatureSlot(1) < 0) continue;
+            bool hasRevivable = false;
+            for (const auto& g : ai.graveyard) {
+                const TcgCardDef* gd = catalog_->findCard(g.cardId);
+                if (gd && gd->kind == TcgCardKind::Creature && gd->cost <= d->effectParam) { hasRevivable = true; break; }
+            }
+            if (!hasRevivable) continue;
         }
         return playSpell(1, i, target);
     }

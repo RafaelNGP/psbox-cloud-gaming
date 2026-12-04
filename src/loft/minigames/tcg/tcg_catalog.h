@@ -52,8 +52,12 @@ public:
     TcgRarity rollRarityPureLuck(uint32_t& rngState) const;
     std::vector<TcgBoosterPull> openBoosterPack(TcgProfile& profile, uint32_t& rngState) const;
 
-    // AI Opponent decks for Duelar vs IA tiers
-    TcgDeck buildAiDeck(TcgAiTier tier) const;
+    // AI Opponent gallery & dynamic thematic decks for Duelar vs IA
+    static const std::array<TcgAiOpponentDef, kAiOpponentCount>& aiOpponents();
+    static const TcgAiOpponentDef& aiOpponent(int opponentIdx);
+    static int pickAiOpponentForTier(TcgAiTier tier, uint32_t seed);
+    TcgDeck buildAiOpponentDeck(int opponentIdx, uint32_t seed) const;
+    TcgDeck buildAiDeck(TcgAiTier tier, uint32_t seed = 0) const;
 
     // Resolve standard or full-art PNG path (checks user override dir then bundled assets dir)
     std::string resolveCardArtPath(const std::string& cardId, bool fullArt) const;

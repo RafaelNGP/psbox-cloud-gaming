@@ -4237,9 +4237,10 @@ void testTcgCatalogAndBoosterEconomy() {
     CHECK(cat.balance().boosterPriceGold == 50);
     CHECK(cat.balance().cardsPerPack == 5);
     CHECK(cat.balance().guaranteedEnergySlots == 1);
-    CHECK(cat.balance().winGoldFor(TcgAiTier::Apprentice) == 2);
-    CHECK(cat.balance().winGoldFor(TcgAiTier::Knight) == 5);
-    CHECK(cat.balance().winGoldFor(TcgAiTier::Archmage) == 10);
+    CHECK(cat.balance().winGoldFor(TcgAiTier::Apprentice) == 1);
+    CHECK(cat.balance().winGoldFor(TcgAiTier::Knight) == 3);
+    CHECK(cat.balance().winGoldFor(TcgAiTier::Archmage) == 5);
+    CHECK(cat.balance().winGoldFor(TcgAiTier::Grandmaster) == 8);
     CHECK(std::abs(cat.balance().rarityProbPct[0] - 75.0) < 1e-6);
     CHECK(std::abs(cat.balance().rarityProbPct[1] - 18.0) < 1e-6);
     CHECK(std::abs(cat.balance().rarityProbPct[2] - 5.5) < 1e-6);
@@ -4624,29 +4625,35 @@ void testTcgLoftIntegrationAndPersistence() {
     loft.render(canvas, 2000);
     CHECK(canvasVaried(canvas));
 
-    // 3. Duel Arena & Tiered Victory Gold rewards (Apprentice +2G, Knight +5G, Archmage +10G) + persistence reload
+    // 3. Duel Arena & 4-Tier Victory Gold rewards (Apprentice +1G, Knight +3G, Archmage +5G, Grandmaster +8G) + persistence reload
     CHECK(loft.tcgUi().startDuelNow(loft::tcg::TcgAiTier::Apprentice, 0x7777u));
     CHECK(loft.tcgUi().screen() == loft::tcg::TcgScreen::DuelArena);
     loft.render(canvas, 2500);
     CHECK(canvasVaried(canvas));
 
     const int goldBeforeWin = loft.map().wallet().gold;
-    loft.tcg().concede(1); // AI concedes on Apprentice -> +2 Gold!
+    loft.tcg().concede(1); // AI concedes on Apprentice -> +1 Gold!
     loft.update(3000);
-    CHECK(loft.map().wallet().gold == goldBeforeWin + 2);
+    CHECK(loft.map().wallet().gold == goldBeforeWin + 1);
     CHECK(loft.map().tcgProfile().wins == 1);
 
     CHECK(loft.tcgUi().startDuelNow(loft::tcg::TcgAiTier::Knight, 0x7778u));
-    loft.tcg().concede(1); // AI concedes on Knight -> +5 Gold!
+    loft.tcg().concede(1); // AI concedes on Knight -> +3 Gold!
     loft.update(3200);
-    CHECK(loft.map().wallet().gold == goldBeforeWin + 7);
+    CHECK(loft.map().wallet().gold == goldBeforeWin + 4);
     CHECK(loft.map().tcgProfile().wins == 2);
 
     CHECK(loft.tcgUi().startDuelNow(loft::tcg::TcgAiTier::Archmage, 0x7779u));
-    loft.tcg().concede(1); // AI concedes on Archmage -> +10 Gold!
+    loft.tcg().concede(1); // AI concedes on Archmage -> +5 Gold!
     loft.update(3400);
-    CHECK(loft.map().wallet().gold == goldBeforeWin + 17);
+    CHECK(loft.map().wallet().gold == goldBeforeWin + 9);
     CHECK(loft.map().tcgProfile().wins == 3);
+
+    CHECK(loft.tcgUi().startDuelNow(loft::tcg::TcgAiTier::Grandmaster, 0x777Au));
+    loft.tcg().concede(1); // AI concedes on Grandmaster -> +8 Gold!
+    loft.update(3600);
+    CHECK(loft.map().wallet().gold == goldBeforeWin + 17);
+    CHECK(loft.map().tcgProfile().wins == 4);
 
     // 4. Reload saved LoftMap JSON -> TcgProfile & Gold survived intact!
     loft.setMode(loft::LoftScreen::Mode::Explore);
@@ -4654,7 +4661,7 @@ void testTcgLoftIntegrationAndPersistence() {
     CHECK(reloaded.loadFromFile(path));
     CHECK(reloaded.tcgProfile().starterGranted);
     CHECK(reloaded.tcgProfile().packsOpened == 1);
-    CHECK(reloaded.tcgProfile().wins == 3);
+    CHECK(reloaded.tcgProfile().wins == 4);
     CHECK(!reloaded.tcgProfile().collection.empty());
     CHECK(reloaded.wallet().gold == goldBeforeWin + 17);
 
@@ -6990,6 +6997,181 @@ void testMinigameActiveDurationTelemetry() {
     std::remove(path.c_str());
 }
 
+void testTcgDynamicOpponentsAndUiGallery() {
+    using namespace loft::tcg;
+    const auto& cat = TcgCatalog::shared();
+    CHECK(cat.isLoaded());
+
+    // Build a full-collection profile to validate every generated dynamic AI deck against strict legality rules
+    TcgProfile fullProf;
+    for (const auto& c : cat.cards()) {
+        const int qty = c.isBasicEnergy() ? 30 : 3;
+        cat.addCardToCollection(fullProf, {c.id, false, false}, qty);
+        cat.addCardToCollection(fullProf, {c.id, true, false}, qty);
+        if (!c.isBasicEnergy() && c.hasFullArt) {
+            cat.addCardToCollection(fullProf, {c.id, false, true}, qty);
+        }
+    }
+
+    // 1. Verify all 12 AI opponents (3 per tier across 4 tiers) & 6-language localization
+    const auto& opps = TcgCatalog::aiOpponents();
+    CHECK(opps.size() == 12);
+    std::array<int, kAiTierCount> perTier{};
+    for (int i = 0; i < kAiOpponentCount; ++i) {
+        CHECK(opps[static_cast<size_t>(i)].id == i);
+        perTier[static_cast<size_t>(opps[static_cast<size_t>(i)].tier)]++;
+        CHECK(cat.findCard(opps[static_cast<size_t>(i)].iconCardId) != nullptr);
+    }
+    for (int cnt : perTier) CHECK(cnt == 3);
+
+    const auto savedLang = ui::language();
+    for (int li = 0; li < static_cast<int>(ui::Language::Count); ++li) {
+        ui::setLanguage(static_cast<ui::Language>(li));
+        CHECK(std::string(aiTierLabel(TcgAiTier::Grandmaster)).size() >= 6);
+        for (const auto& opp : opps) {
+            CHECK(std::string(tcgText(opp.name)).size() >= 3);
+            CHECK(std::string(tcgText(opp.title)).size() >= 5);
+            CHECK(std::string(tcgText(opp.archetype)).size() >= 5);
+            CHECK(std::string(tcgText(opp.description)).size() >= 20);
+        }
+    }
+    ui::setLanguage(savedLang);
+
+    // 2. Verify 12 opponents x 24 seeds = 288 dynamic decks are 100% legal, curve-healthy, deterministic, and varied!
+    for (int oppId = 0; oppId < kAiOpponentCount; ++oppId) {
+        std::set<std::vector<std::string>> distinctLists;
+        for (uint32_t s = 1; s <= 24; ++s) {
+            const uint32_t seed = 0x10000u * s + oppId * 977u;
+            const TcgDeck d1 = cat.buildAiOpponentDeck(oppId, seed);
+            const TcgDeck d2 = cat.buildAiOpponentDeck(oppId, seed);
+            CHECK(d1.cards == d2.cards); // 100% deterministic for identical (opponentIdx, seed)!
+            CHECK(d1.cards.size() == 30);
+
+            std::string reason;
+            CHECK(cat.validateDeck(d1, fullProf, reason));
+
+            int energies = 0, creatures = 0, earlyDrops = 0;
+            std::vector<std::string> sig;
+            sig.reserve(d1.cards.size());
+            for (const auto& ck : d1.cards) {
+                const TcgCardDef* def = cat.findCard(ck.cardId);
+                CHECK(def != nullptr);
+                if (def->isBasicEnergy()) ++energies;
+                if (def->kind == TcgCardKind::Creature) {
+                    ++creatures;
+                    if (def->cost <= 1) ++earlyDrops;
+                }
+                sig.push_back(ck.cardId);
+            }
+            std::sort(sig.begin(), sig.end());
+            distinctLists.insert(std::move(sig));
+            CHECK(energies == 10);
+            CHECK(creatures >= 10);
+            CHECK(earlyDrops >= 4);
+        }
+        CHECK(distinctLists.size() >= 3); // Dynamic tactical module rotation produces varied decklists!
+    }
+
+    // 3. Multi-turn simulation on Grandmaster (Tier 3) AI
+    {
+        TcgProfile hProf;
+        cat.ensureStarterDeckGranted(hProf);
+        TcgEngine gmEng;
+        const TcgDeck gmDeck = cat.buildAiOpponentDeck(9, 0x2026BEEFu);
+        CHECK(gmEng.startDuel(cat, hProf.decks[0], gmDeck, "Hero", TcgAiTier::Grandmaster, 0x2026BEEFu, "Solaris"));
+        CHECK(gmEng.player(1).name == "Solaris");
+        CHECK(gmEng.endTurn(0));
+        int steps = 0;
+        while (!gmEng.isGameOver() && gmEng.activePlayer() == 1) {
+            if (gmEng.hasPendingTrapPrompt()) CHECK(gmEng.respondToTrapPrompt(true));
+            else CHECK(gmEng.stepAiAction());
+            CHECK(++steps < 40);
+        }
+        CHECK(steps >= 2);
+    }
+
+    // 4. Full OpponentSelect UI navigation (D-Pad, L1/R1 tabs, mouse wheel, zoom, duel launch & rematch)
+    ui::Fonts fonts;
+    CHECK(fonts.load("assets/fonts"));
+    ui::Canvas canvas(1920, 1080, ui::rgba(10, 14, 22));
+    TcgProfile uiProf;
+    cat.ensureStarterDeckGranted(uiProf);
+    uiProf.wins = 12;
+    uiProf.losses = 4;
+
+    TcgUi tui;
+    tui.openMainMenu(uiProf, 245, "Duelista", 0xABCD1234u);
+    CHECK(tui.screen() == TcgScreen::MainMenu);
+    // Cycle 4 tiers on MainMenu Card 0 via R2, then press Accept -> opens OpponentSelect!
+    tui.handleInput(ui::NavInput{.r2 = true}); // Knight
+    tui.handleInput(ui::NavInput{.r2 = true}); // Archmage
+    tui.handleInput(ui::NavInput{.r2 = true}); // Grandmaster
+    tui.handleInput(ui::NavInput{.r2 = true}); // wraps back to Apprentice
+    tui.handleInput(ui::NavInput{.accept = true});
+    CHECK(tui.screen() == TcgScreen::OpponentSelect);
+    CHECK(tui.opponentTierFilterIndex() == 0);
+    CHECK(tui.selectedOpponentIndex() == 0);
+    tui.render(canvas, fonts, 1.0f);
+    CHECK(canvasVaried(canvas));
+
+    // Optional PNG/PPM screenshot capture hook for visual verification
+    auto dumpCanvasPpm = [&](const char* filename) {
+        const char* outDir = std::getenv("PSBOX_CAPTURE_TCG_OPPONENTS_DIR");
+        if (!outDir || !outDir[0]) return;
+        const std::string full = std::string(outDir) + "/" + filename;
+        FILE* fp = std::fopen(full.c_str(), "wb");
+        if (!fp) return;
+        std::fprintf(fp, "P6\n%d %d\n255\n", canvas.width(), canvas.height());
+        const uint32_t* px = canvas.data();
+        const size_t total = static_cast<size_t>(canvas.width()) * static_cast<size_t>(canvas.height());
+        std::vector<uint8_t> rgb(total * 3);
+        for (size_t i = 0; i < total; ++i) {
+            rgb[i * 3 + 0] = static_cast<uint8_t>(px[i] & 0xFFu);
+            rgb[i * 3 + 1] = static_cast<uint8_t>((px[i] >> 8) & 0xFFu);
+            rgb[i * 3 + 2] = static_cast<uint8_t>((px[i] >> 16) & 0xFFu);
+        }
+        std::fwrite(rgb.data(), 1, rgb.size(), fp);
+        std::fclose(fp);
+    };
+    dumpCanvasPpm("tcg_opponents_page1.ppm");
+
+    // Navigate down to rows 2 & 3 (Archmage & Grandmaster!), verify auto-scroll and render page 2
+    tui.handleInput(ui::NavInput{.down = true});
+    tui.handleInput(ui::NavInput{.down = true});
+    tui.handleInput(ui::NavInput{.down = true}); // Row 3 -> Solaris (Grandmaster, +8G)
+    CHECK(tui.selectedOpponentIndex() == 9);
+    tui.render(canvas, fonts, 1.5f);
+    CHECK(canvasVaried(canvas));
+    dumpCanvasPpm("tcg_opponents_page2_grandmaster.ppm");
+
+    // Filter tabs via R1 (1=Aprendiz, 2=Cavaleiro, 3=Arquimago, 4=Grão-Mestre)
+    tui.handleInput(ui::NavInput{.r1 = true});
+    CHECK(tui.opponentTierFilterIndex() == 1);
+    tui.handleInput(ui::NavInput{.l1 = true});
+    CHECK(tui.opponentTierFilterIndex() == 0);
+
+    // Mouse wheel scroll + R3 card zoom on opponent signature card
+    CHECK(tui.handlePointer(400, 400, false, -2));
+    tui.handleInput(ui::NavInput{.r3 = true});
+    CHECK(tui.isCardZoomOpen());
+    tui.handleInput(ui::NavInput{.back = true});
+    CHECK(!tui.isCardZoomOpen());
+
+    // Start duel against Malakor (id=11, Grandmaster) and verify online beginVerifiedDuel receives tier=3, opponent=11
+    int capturedTier = -1, capturedOpp = -1;
+    tui.beginVerifiedDuel = [&](TcgAiTier t, int oppIdx, const TcgDeck&) -> uint32_t {
+        capturedTier = static_cast<int>(t);
+        capturedOpp = oppIdx;
+        return 0x778899AAu;
+    };
+    tui.finishVerifiedDuel = [&](const json::Value&) -> int { return 8; };
+    CHECK(tui.startDuelAgainstOpponent(11));
+    CHECK(capturedTier == 3 && capturedOpp == 11);
+    CHECK(tui.screen() == TcgScreen::DuelArena);
+    CHECK(tui.engine().aiTier() == TcgAiTier::Grandmaster);
+    CHECK(tui.engine().player(1).name.find("Malakor") != std::string::npos);
+}
+
 } // namespace
 
 void runLoftTests() {
@@ -7035,6 +7217,7 @@ void runLoftTests() {
     testTcgM3LobbyBoosterShopDeckBuilderAndAlbum();
     testTcgM4DuelArenaAnimationsAndAutoPass();
     testTcgCardZoomAndArtworkShowcase();
+    testTcgDynamicOpponentsAndUiGallery();
     ui::setLanguage(previousLanguage);
     testLoftProportionsCollidersCurtainsRugsAndNeon();
     testDynamicInputPromptsAndKartAlignment();
