@@ -109,6 +109,17 @@ PIECE_BASE_COLORS = {
 COLOR_OPTION_PRICE = 100
 ALL_COLORS_BUNDLE_PRICE = 1000
 MAX_SHOP_PRICE = 100_000
+FEEDBACK_CATEGORIES = ("suggestion", "bug", "balance", "other")
+FEEDBACK_MIN_LENGTH = 5
+FEEDBACK_MAX_LENGTH = 500
+FEEDBACK_HOURLY_LIMIT = 3
+FEEDBACK_DAILY_LIMIT = 10
+
+
+class RateLimited(Exception):
+    pass
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
     xuid TEXT PRIMARY KEY, last_seen INTEGER NOT NULL, remainder INTEGER NOT NULL DEFAULT 0
@@ -267,6 +278,20 @@ CREATE TABLE IF NOT EXISTS purchases (
     xuid TEXT NOT NULL REFERENCES accounts, request_id TEXT NOT NULL, item TEXT NOT NULL,
     PRIMARY KEY(xuid, request_id)
 );
+CREATE TABLE IF NOT EXISTS player_feedback (
+    id INTEGER PRIMARY KEY,
+    request_id TEXT NOT NULL UNIQUE,
+    xuid TEXT NOT NULL REFERENCES accounts,
+    gamertag TEXT,
+    platform TEXT,
+    category TEXT NOT NULL,
+    message TEXT NOT NULL,
+    release TEXT,
+    status TEXT NOT NULL DEFAULT 'open',
+    created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_player_feedback_status_created ON player_feedback(status, created DESC);
+CREATE INDEX IF NOT EXISTS idx_player_feedback_xuid_created ON player_feedback(xuid, created DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires);
 CREATE INDEX IF NOT EXISTS idx_uno_matches_expires ON uno_matches(expires);
 CREATE INDEX IF NOT EXISTS idx_poker_matches_expires ON poker_matches(expires);
@@ -437,6 +462,103 @@ def clean_stream_game(value):
         return None
     text = " ".join("".join(ch if ord(ch) >= 32 and ord(ch) != 127 else " " for ch in value).split())
     return text[:80].rstrip() or None
+
+
+def clean_gamertag(value):
+    if not isinstance(value, str):
+        return None
+    text = " ".join(
+        "".join(ch if ord(ch) >= 32 and not (0x7F <= ord(ch) <= 0x9F) else " " for ch in value).split()
+    )
+    return text[:64].rstrip() or None
+
+
+def clean_release(value):
+    if not isinstance(value, str):
+        return None
+    text = re.sub(r"[^A-Za-z0-9._+-]", "", value.strip())
+    return text[:32] or None
+
+
+def sanitize_feedback_message(value):
+    if not isinstance(value, str) or len(value) > 8192:
+        raise ValueError
+    normalized = value.replace("\r\n", "\n").replace("\r", "\n")
+    filtered = "".join(
+        ch for ch in normalized
+        if ch == "\n" or (ord(ch) >= 32 and not (0x7F <= ord(ch) <= 0x9F))
+    )
+    lines = [line.rstrip() for line in filtered.split("\n")]
+    collapsed = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    if len(collapsed) > FEEDBACK_MAX_LENGTH:
+        collapsed = collapsed[:FEEDBACK_MAX_LENGTH].rstrip()
+    if len(collapsed) < FEEDBACK_MIN_LENGTH:
+        raise ValueError
+    return collapsed
+
+
+def submit_feedback(db, xuid, request_id, payload, *, now=None):
+    now = int(time()) if now is None else now
+    if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
+        raise ValueError
+    if not isinstance(payload, dict):
+        raise ValueError
+    allowed_keys = {"category", "message", "gamertag", "platform", "release", "request_id", "requestId"}
+    if not ({"category", "message"} <= set(payload) <= allowed_keys) or (
+        "request_id" in payload and "requestId" in payload
+    ):
+        raise ValueError
+    category = payload.get("category")
+    if not isinstance(category, str) or category not in FEEDBACK_CATEGORIES:
+        raise ValueError
+    message = sanitize_feedback_message(payload.get("message"))
+    existing = db.execute(
+        "SELECT id, xuid, category, message, status, created FROM player_feedback WHERE request_id=?",
+        (request_id,),
+    ).fetchone()
+    if existing:
+        if (existing[1], existing[2], existing[3]) != (xuid, category, message):
+            raise Conflict
+        return dict(
+            id=existing[0],
+            category=existing[2],
+            status=existing[4],
+            created=existing[5],
+            duplicate=True,
+        )
+    hourly = db.execute(
+        "SELECT COUNT(*) FROM player_feedback WHERE xuid=? AND created>?",
+        (xuid, now - 3600),
+    ).fetchone()[0]
+    if hourly >= FEEDBACK_HOURLY_LIMIT:
+        raise RateLimited("hourly")
+    day_start = now - (now % 86400)
+    daily = db.execute(
+        "SELECT COUNT(*) FROM player_feedback WHERE xuid=? AND created>=?",
+        (xuid, day_start),
+    ).fetchone()[0]
+    if daily >= FEEDBACK_DAILY_LIMIT:
+        raise RateLimited("daily")
+    pres = db.execute(
+        "SELECT gamertag, platform FROM admin_presence WHERE xuid=?",
+        (xuid,),
+    ).fetchone()
+    gamertag = (clean_gamertag(pres[0]) if pres and pres[0] else None) or clean_gamertag(payload.get("gamertag"))
+    platform = (clean_platform(pres[1]) if pres and pres[1] else None) or clean_platform(payload.get("platform"))
+    release = clean_release(payload.get("release"))
+    cur = db.execute(
+        """INSERT INTO player_feedback(
+               request_id, xuid, gamertag, platform, category, message, release, status, created
+           ) VALUES(?,?,?,?,?,?,?,'open',?)""",
+        (request_id, xuid, gamertag, platform, category, message, release, now),
+    )
+    return dict(
+        id=cur.lastrowid,
+        category=category,
+        status="open",
+        created=now,
+        duplicate=False,
+    )
 
 
 def parse_presence_meta(payload):
@@ -2211,7 +2333,7 @@ def application(env, respond):
         path = "/v1/kofi/test-webhook"
     status, result = "200 OK", {}
     try:
-        if env["REQUEST_METHOD"] != "POST" or path not in ("/v1/session", "/v1/presence", "/v1/uno", "/v1/poker", "/v1/kart", "/v1/tcg", "/v1/tcg/weekly-buy", "/v1/purchase", "/v1/edit", "/v1/kofi/test-link", "/v1/kofi/test-webhook", "/v1/kofi/webhook", "/v1/stripe/test-checkout", "/v1/stripe/test-webhook", "/v1/stripe/checkout", "/v1/stripe/webhook"):
+        if env["REQUEST_METHOD"] != "POST" or path not in ("/v1/session", "/v1/presence", "/v1/uno", "/v1/poker", "/v1/kart", "/v1/tcg", "/v1/tcg/weekly-buy", "/v1/feedback", "/v1/purchase", "/v1/edit", "/v1/kofi/test-link", "/v1/kofi/test-webhook", "/v1/kofi/webhook", "/v1/stripe/test-checkout", "/v1/stripe/test-webhook", "/v1/stripe/checkout", "/v1/stripe/webhook"):
             raise LookupError
         auth = env.get("HTTP_AUTHORIZATION", "")
         limit = 300000 if path == "/v1/kart" else 131072
@@ -2359,21 +2481,37 @@ def application(env, respond):
                                           WHERE xuid=? AND match_id=?""", (xuid, payload["match"]))
                     if path == "/v1/edit":
                         prune_old_receipts(db, now)
-                        pulls = edit_account(db, xuid, payload, now=now)
-                        if pulls is not None:
-                            result["boosterPulls"] = pulls
-                        if "sale" in payload:
-                            result["saleGold"] = db.execute("SELECT delta FROM ledger WHERE xuid=? AND ref=?",
-                                (xuid, "sale:" + payload["request_id"])).fetchone()[0]
-                        if "weeklyCard" in payload:
-                            wrow = db.execute(
-                                "SELECT week_key, slot, card, price FROM tcg_weekly_purchases WHERE xuid=? AND request_id=?",
-                                (xuid, payload["request_id"]),
-                            ).fetchone()
-                            if wrow:
-                                result["weeklyPurchase"] = dict(
-                                    weekKey=wrow[0], slot=wrow[1], card=wrow[2], price=wrow[3]
+                        if "feedback" in payload:
+                            if not ({"feedback", "request_id"} <= set(payload) <= {"feedback", "request_id", "revision"}):
+                                raise ValueError
+                            try:
+                                result["feedback"] = submit_feedback(
+                                    db, xuid, payload["request_id"], payload["feedback"], now=now
                                 )
+                            except RateLimited as rl:
+                                result["feedbackError"] = "rate_limit"
+                                result["feedbackLimitScope"] = str(rl)
+                        else:
+                            pulls = edit_account(db, xuid, payload, now=now)
+                            if pulls is not None:
+                                result["boosterPulls"] = pulls
+                            if "sale" in payload:
+                                result["saleGold"] = db.execute("SELECT delta FROM ledger WHERE xuid=? AND ref=?",
+                                    (xuid, "sale:" + payload["request_id"])).fetchone()[0]
+                            if "weeklyCard" in payload:
+                                wrow = db.execute(
+                                    "SELECT week_key, slot, card, price FROM tcg_weekly_purchases WHERE xuid=? AND request_id=?",
+                                    (xuid, payload["request_id"]),
+                                ).fetchone()
+                                if wrow:
+                                    result["weeklyPurchase"] = dict(
+                                        weekKey=wrow[0], slot=wrow[1], card=wrow[2], price=wrow[3]
+                                    )
+                    if path == "/v1/feedback":
+                        if "request_id" in payload and "requestId" in payload:
+                            raise ValueError
+                        req_id = payload.get("request_id") if "request_id" in payload else payload.get("requestId", "")
+                        result["feedback"] = submit_feedback(db, xuid, req_id, payload, now=now)
                     if path == "/v1/tcg/weekly-buy":
                         allowed_keys = {"slot", "request_id"} | {"slot", "requestId"} | {"slot", "weekKey", "request_id"} | {"slot", "weekKey", "requestId"}
                         if not ({"slot"} < set(payload) <= allowed_keys) or ("request_id" in payload and "requestId" in payload):
@@ -2426,6 +2564,8 @@ def application(env, respond):
     except KofiTestValidation as error:
         print(f"Ko-fi test webhook rejected: {error}", file=sys.stderr, flush=True)
         status, result = "400 Bad Request", {"error": str(error)}
+    except RateLimited as rl:
+        status, result = "429 Too Many Requests", {"error": "rate_limit", "scope": str(rl)}
     except KeyError:
         status = "400 Bad Request"
     except LookupError:
@@ -2439,7 +2579,10 @@ def application(env, respond):
     except (sqlite3.Error, OSError, http.client.HTTPException):
         status = "503 Service Unavailable"
     respond(status, [("Content-Type", "application/json"), ("Cache-Control", "no-store")])
-    return [json.dumps(result if status.startswith("200") else {"error": result.get("error", status)}).encode()]
+    err_body = {"error": result.get("error", status)}
+    if "scope" in result:
+        err_body["scope"] = result["scope"]
+    return [json.dumps(result if status.startswith("200") else err_body).encode()]
 
 
 def import_legacy_loft(db, xuid, source):

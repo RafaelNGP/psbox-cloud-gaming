@@ -534,6 +534,86 @@ class AdminTest(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertIn(label.encode("utf-8"), body)
 
+    def test_feedback_admin_listing_escaping_archiving_and_i18n(self):
+        with closing(economy.open_db()) as db, db:
+            db.execute("UPDATE admin_presence SET platform='PS5' WHERE xuid='123'")
+            economy.submit_feedback(
+                db, "123", "fb_admin_001",
+                {"category": "bug", "message": "Erro <script>alert(1)</script> na TV", "release": "v1.9.3"},
+                now=1190,
+            )
+            economy.submit_feedback(
+                db, "456", "fb_admin_002",
+                {"category": "suggestion", "message": "Mais tapetes neon no Loft!", "gamertag": "BetaTag", "platform": "Steam Deck"},
+                now=1195,
+            )
+
+        # Overview shows open feedback counter without leaking offline user links on filtered views
+        status_home, _, home_body = self.request("/", query="status=online")
+        self.assertEqual(status_home, 200)
+        self.assertIn("2 em aberto".encode(), home_body)
+        self.assertNotIn(b"/usuarios/456", home_body)
+
+        # Dedicated /feedback page shows both open feedbacks, escapes HTML, links to /usuarios/<xuid>, shows platform badges
+        status_fb, _, fb_body = self.request("/feedback")
+        self.assertEqual(status_fb, 200)
+        self.assertIn(b"&lt;script&gt;alert(1)&lt;/script&gt;", fb_body)
+        self.assertNotIn(b"<script>alert(1)</script>", fb_body)
+        self.assertIn(b'href="/usuarios/123"', fb_body)
+        self.assertIn(b'href="/usuarios/456"', fb_body)
+        self.assertIn(b"Steam Deck", fb_body)
+        self.assertIn(b"v1.9.3", fb_body)
+
+        # User detail page /usuarios/123 shows that player's feedback and keeps grant form working
+        status_u, _, user_body = self.request("/usuarios/123")
+        self.assertEqual(status_u, 200)
+        self.assertIn(b"Feedbacks enviados", user_body)
+        self.assertIn(b"&lt;script&gt;alert(1)&lt;/script&gt;", user_body)
+        self.assertNotIn(b"Mais tapetes neon", user_body)
+
+        # Archive feedback #1 via POST /feedback with CSRF validation
+        m = re.search(
+            rb'<form method="post" action="/feedback" class="inline-form">'
+            rb'<input type="hidden" name="id" value="1">'
+            rb'<input type="hidden" name="action" value="archived">'
+            rb'<input type="hidden" name="return_to" value="([^"]+)">'
+            rb'<input type="hidden" name="csrf" value="([a-f0-9]+)">',
+            fb_body,
+        )
+        self.assertIsNotNone(m)
+        ret_to, csrf_tok = m[1].decode(), m[2].decode()
+        self.assertEqual(
+            self.request("/feedback", "POST", data={"id": "1", "action": "archived", "return_to": ret_to, "csrf": "bad"})[0],
+            403,
+        )
+        st_post, hdr_post, _ = self.request(
+            "/feedback", "POST", data={"id": "1", "action": "archived", "return_to": ret_to, "csrf": csrf_tok}
+        )
+        self.assertEqual(st_post, 303)
+        self.assertTrue(hdr_post["Location"].startswith("/feedback?"))
+
+        # Open filter now shows only #2; archived filter shows #1
+        _, _, open_after = self.request("/feedback", query="estado=open")
+        self.assertNotIn(b"alert(1)", open_after)
+        self.assertIn(b"Mais tapetes neon", open_after)
+
+        _, _, arch_after = self.request("/feedback", query="estado=archived")
+        self.assertIn(b"alert(1)", arch_after)
+        self.assertNotIn(b"Mais tapetes neon", arch_after)
+
+        # Check all 6 languages on /feedback
+        for lang, expected in {
+            "pt-BR": "Feedbacks dos jogadores",
+            "en": "Player feedback",
+            "es": "Comentarios de jugadores",
+            "fr": "Avis des joueurs",
+            "de": "Spieler-Feedback",
+            "it": "Feedback dei giocatori",
+        }.items():
+            st_l, _, body_l = self.request("/feedback", language=lang)
+            self.assertEqual(st_l, 200)
+            self.assertIn(expected.encode("utf-8"), body_l)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3342,6 +3342,160 @@ MESSAGES = {
         "Aigle doré",
         "Goldadler",
         "Aquila Dorata"
+    ],
+    "Feedbacks": [
+        "Feedback",
+        "Comentarios",
+        "Avis",
+        "Feedback",
+        "Feedback"
+    ],
+    "Feedbacks dos jogadores": [
+        "Player feedback",
+        "Comentarios de jugadores",
+        "Avis des joueurs",
+        "Spieler-Feedback",
+        "Feedback dei giocatori"
+    ],
+    "%1 em aberto": [
+        "%1 open",
+        "%1 abiertos",
+        "%1 ouverts",
+        "%1 offen",
+        "%1 aperti"
+    ],
+    "Feedbacks enviados": [
+        "Submitted feedback",
+        "Comentarios enviados",
+        "Avis envoyés",
+        "Gesendetes Feedback",
+        "Feedback inviati"
+    ],
+    "Sugestão": [
+        "Suggestion",
+        "Sugerencia",
+        "Suggestion",
+        "Vorschlag",
+        "Suggerimento"
+    ],
+    "Problema / Bug": [
+        "Issue / Bug",
+        "Problema / Error",
+        "Problème / Bug",
+        "Problem / Bug",
+        "Problema / Bug"
+    ],
+    "Economia / Jogos": [
+        "Economy / Games",
+        "Economía / Juegos",
+        "Économie / Jeux",
+        "Wirtschaft / Spiele",
+        "Economia / Giochi"
+    ],
+    "Elogio / Outro": [
+        "Praise / Other",
+        "Elogio / Otro",
+        "Compliment / Autre",
+        "Lob / Sonstiges",
+        "Elogio / Altro"
+    ],
+    "Abertos": [
+        "Open",
+        "Abiertos",
+        "Ouverts",
+        "Offen",
+        "Aperti"
+    ],
+    "Arquivados": [
+        "Archived",
+        "Archivados",
+        "Archivés",
+        "Archiviert",
+        "Archiviati"
+    ],
+    "Total recebidos": [
+        "Total received",
+        "Total recibidos",
+        "Total reçus",
+        "Gesamt erhalten",
+        "Totale ricevuti"
+    ],
+    "Categoria": [
+        "Category",
+        "Categoría",
+        "Catégorie",
+        "Kategorie",
+        "Categoria"
+    ],
+    "Mensagem": [
+        "Message",
+        "Mensaje",
+        "Message",
+        "Nachricht",
+        "Messaggio"
+    ],
+    "Nenhum feedback enviado.": [
+        "No feedback submitted.",
+        "Ningún comentario enviado.",
+        "Aucun avis envoyé.",
+        "Kein Feedback gesendet.",
+        "Nessun feedback inviato."
+    ],
+    "Nenhum feedback para os filtros selecionados.": [
+        "No feedback matches the selected filters.",
+        "No hay comentarios para los filtros seleccionados.",
+        "Aucun avis pour les filtres sélectionnés.",
+        "Kein Feedback für die gewählten Filter.",
+        "Nessun feedback per i filtri selezionati."
+    ],
+    "Em aberto": [
+        "Open",
+        "Abierto",
+        "Ouvert",
+        "Offen",
+        "Aperto"
+    ],
+    "Arquivado": [
+        "Archived",
+        "Archivado",
+        "Archivé",
+        "Archiviert",
+        "Archiviato"
+    ],
+    "Arquivar": [
+        "Archive",
+        "Archivar",
+        "Archiver",
+        "Archivieren",
+        "Archivia"
+    ],
+    "Reabrir": [
+        "Reopen",
+        "Reabrir",
+        "Rouvrir",
+        "Wieder öffnen",
+        "Riapri"
+    ],
+    "Estado": [
+        "Status",
+        "Estado",
+        "Statut",
+        "Status",
+        "Stato"
+    ],
+    "Aplicar filtros": [
+        "Apply filters",
+        "Aplicar filtros",
+        "Appliquer les filtres",
+        "Filter anwenden",
+        "Applica filtri"
+    ],
+    "Formulário inválido.": [
+        "Invalid form.",
+        "Formulario no válido.",
+        "Formulaire invalide.",
+        "Ungültiges Formular.",
+        "Modulo non valido."
     ]
 }
 

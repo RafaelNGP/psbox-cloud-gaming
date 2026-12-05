@@ -839,8 +839,14 @@ void testLoftAppUiAndRendering() {
     app.render(canvas, 3450);
     CHECK(canvasVaried(canvas));
 
-    // StartMenu -> Sair do Loft (6) exits back to Home
+    // StartMenu -> Enviar Feedback (6) opens Feedback modal
     openStartMenuAndPick(6);
+    CHECK(loft->mode() == loft::LoftScreen::Mode::Feedback);
+    app.render(canvas, 3475);
+    CHECK(canvasVaried(canvas));
+
+    // StartMenu -> Sair do Loft (7) exits back to Home
+    openStartMenuAndPick(7);
     CHECK(app.screen() == ui::Screen::Home);
     CHECK(!app.loftScreen()->isOpened());
 }
@@ -7552,6 +7558,210 @@ void testTcgWeeklyShowcaseAndParity() {
     std::remove(path.c_str());
 }
 
+void writeCanvasPpmForTest(const ui::Canvas& canvas, const std::string& path) {
+    std::ofstream out(path, std::ios::binary);
+    if (!out) return;
+    out << "P6\n" << canvas.width() << " " << canvas.height() << "\n255\n";
+    std::vector<uint8_t> row(static_cast<size_t>(canvas.width()) * 3);
+    const uint32_t* px = canvas.data();
+    for (int y = 0; y < canvas.height(); ++y) {
+        for (int x = 0; x < canvas.width(); ++x) {
+            const uint32_t c = px[static_cast<size_t>(y) * canvas.width() + x];
+            row[static_cast<size_t>(x) * 3 + 0] = static_cast<uint8_t>(c & 0xFFu);
+            row[static_cast<size_t>(x) * 3 + 1] = static_cast<uint8_t>((c >> 8) & 0xFFu);
+            row[static_cast<size_t>(x) * 3 + 2] = static_cast<uint8_t>((c >> 16) & 0xFFu);
+        }
+        out.write(reinterpret_cast<const char*>(row.data()), static_cast<std::streamsize>(row.size()));
+    }
+}
+
+void testLoftFeedbackMenuModalInputAndSubmission() {
+    // 1. Verify 6-language translations for Feedback entries in sorted catalog
+    {
+        const auto prev = ui::language();
+        ui::setLanguage(ui::Language::PortugueseBR);
+        CHECK(std::string(loft::loftText("Enviar Feedback")) == "Enviar Feedback");
+        ui::setLanguage(ui::Language::English);
+        CHECK(std::string(loft::loftText("Enviar Feedback")) == "Send Feedback");
+        ui::setLanguage(ui::Language::Spanish);
+        CHECK(std::string(loft::loftText("Enviar Feedback")) == "Enviar comentarios");
+        ui::setLanguage(ui::Language::French);
+        CHECK(std::string(loft::loftText("Enviar Feedback")) == "Envoyer un avis");
+        ui::setLanguage(ui::Language::German);
+        CHECK(std::string(loft::loftText("Enviar Feedback")) == "Feedback senden");
+        ui::setLanguage(ui::Language::Italian);
+        CHECK(std::string(loft::loftText("Enviar Feedback")) == "Invia feedback");
+        ui::setLanguage(prev);
+    }
+
+    const auto savedLangForFeedback = ui::language();
+    ui::setLanguage(ui::Language::PortugueseBR);
+
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    ui::Canvas canvas(1920, 1080);
+
+    const std::string profPath = "/tmp/psbox_test_loft_feedback_profile.json";
+    std::remove(profPath.c_str());
+
+    loft::LoftScreen loft(fonts);
+    loft.open(profPath, "StormTester", false);
+    loft.map().wallet().visitedLoft = true;
+    loft.showToast("");
+    loft.setMode(loft::LoftScreen::Mode::Explore);
+
+    const std::string outboxPath = loft.offlineFeedbackPath();
+    if (!outboxPath.empty()) std::remove(outboxPath.c_str());
+
+    // 2. Open StartMenu, focus "Enviar Feedback" (index 6), optionally dump visual screenshot
+    loft.setMode(loft::LoftScreen::Mode::StartMenu);
+    for (int i = 0; i < 6; ++i) {
+        ui::NavInput down{};
+        down.down = true;
+        loft.handleInput(down);
+    }
+    loft.render(canvas, 1200);
+    CHECK(canvasVaried(canvas));
+    if (const char* dumpDir = std::getenv("PSBOX_LOFT_FEEDBACK_SCREENSHOT_DIR")) {
+        writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/loft_startmenu_feedback.ppm");
+    }
+
+    {
+        ui::NavInput acc{};
+        acc.accept = true;
+        loft.handleInput(acc);
+    }
+    CHECK(loft.mode() == loft::LoftScreen::Mode::Feedback);
+    CHECK(loft.wantsTextInput());
+    CHECK(loft.feedbackCategoryIndex() == 0);
+
+    // 3. Switch category via R1/L1 & reject too-short submission (<5 chars)
+    {
+        ui::NavInput r1{};
+        r1.r1 = true;
+        loft.handleInput(r1);
+        CHECK(loft.feedbackCategoryIndex() == 1); // Problema / Bug
+        loft.typeFeedbackText("Oi");
+        CHECK(!loft.submitFeedbackNow());
+        CHECK(loft.mode() == loft::LoftScreen::Mode::Feedback);
+        loft.typeFeedbackText("\b\b");
+        CHECK(loft.feedbackMessage().empty());
+    }
+
+    // 4. Test OSK typing (auto-shift first letter -> 'Q', Space via Triangle, Backspace via Square)
+    {
+        ui::NavInput down{};
+        down.down = true;
+        loft.handleInput(down);
+        ui::NavInput acc{};
+        acc.accept = true;
+        loft.handleInput(acc); // 'Q'
+        loft.handleInput(acc); // 'q' (auto-shift turned off!)
+        CHECK(loft.feedbackMessage() == "Qq");
+
+        ui::NavInput sq{};
+        sq.square = true;
+        loft.handleInput(sq); // Backspace -> "Q"
+        CHECK(loft.feedbackMessage() == "Q");
+
+        ui::NavInput tri{};
+        tri.triangle = true;
+        loft.handleInput(tri); // Space -> "Q "
+        CHECK(loft.feedbackMessage() == "Q ");
+        loft.typeFeedbackText("\b\b");
+        CHECK(loft.feedbackMessage().empty());
+    }
+
+    // 5. UTF-8 multibyte input, full codepoint backspace, control stripping & 500-codepoint cap
+    loft.typeFeedbackText("Sugestão\b");
+    CHECK(loft.feedbackMessage() == "Sugestã");
+    loft.typeFeedbackText("\b");
+    CHECK(loft.feedbackMessage() == "Sugest");
+    loft.typeFeedbackText("ão excelente para o menu do Loft!\r\nGostei muito do visual e dos minigames.");
+    loft.showToast("");
+    loft.render(canvas, 1400);
+    CHECK(canvasVaried(canvas));
+    if (const char* dumpDir = std::getenv("PSBOX_LOFT_FEEDBACK_SCREENSHOT_DIR")) {
+        writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/loft_feedback_modal.ppm");
+    }
+
+    // 6. Offline submission saves to local outbox JSON and closes modal cleanly
+    CHECK(loft.submitFeedbackNow());
+    CHECK(loft.mode() == loft::LoftScreen::Mode::Explore);
+    CHECK(loft.feedbackMessage().empty());
+    {
+        std::string savedRaw;
+        CHECK(platform::readFile(outboxPath, savedRaw));
+        auto parsed = json::parse(savedRaw);
+        CHECK(parsed && parsed->isArray() && parsed->size() == 1);
+        CHECK((*parsed)[0]["category"].str() == "bug");
+        CHECK((*parsed)[0]["message"].str().find("Sugestão excelente") == 0);
+    }
+
+    // 7. Online submission: rate-limit handling preserves message; valid reply clears & closes
+    loft.open(profPath, "StormOnline", true);
+    json::Value capturedReq{};
+    bool simulateRateLimit = true;
+    loft.onlineWriter = [&](json::Value req) -> json::Value {
+        capturedReq = req;
+        auto reply = *json::parse(R"({
+            "xuid":"xuid-fb",
+            "revision":2,
+            "gold":200,
+            "packsOpened":0,
+            "activeDeck":0,
+            "inventory":{},
+            "placements":[],
+            "collection":{},
+            "decks":[{"slot":0,"name":"Deck","cards":{}}]
+        })");
+        if (simulateRateLimit) {
+            reply.set("feedbackError", "rate_limit");
+        } else {
+            auto fb = json::Value::object();
+            fb.set("id", 42);
+            fb.set("category", req["feedback"]["category"].str());
+            fb.set("status", "open");
+            reply.set("feedback", std::move(fb));
+        }
+        return reply;
+    };
+    loft.applyOnlineSnapshot(*json::parse(R"({
+        "xuid":"xuid-fb",
+        "revision":2,
+        "gold":200,
+        "packsOpened":0,
+        "activeDeck":0,
+        "inventory":{},
+        "placements":[],
+        "collection":{},
+        "decks":[{"slot":0,"name":"Deck","cards":{}}]
+    })"));
+
+    loft.setMode(loft::LoftScreen::Mode::Feedback);
+    loft.setFeedbackCategoryIndex(2); // balance
+    loft.typeFeedbackText(std::string(530, 'X')); // Truncated to 500 codepoints
+    CHECK(loft.feedbackMessage().size() == 500);
+
+    // Rate-limited attempt keeps modal open and preserves typed message
+    CHECK(!loft.submitFeedbackNow());
+    CHECK(loft.mode() == loft::LoftScreen::Mode::Feedback);
+    CHECK(loft.feedbackMessage().size() == 500);
+    CHECK(!loft.feedbackStatusMessage().empty());
+
+    // Retry when allowed succeeds, sends category="balance", clears text & closes modal
+    simulateRateLimit = false;
+    CHECK(loft.submitFeedbackNow());
+    CHECK(capturedReq["feedback"]["category"].str() == "balance");
+    CHECK(capturedReq["feedback"]["message"].str().size() == 500);
+    CHECK(loft.mode() == loft::LoftScreen::Mode::Explore);
+    CHECK(loft.feedbackMessage().empty());
+
+    std::remove(profPath.c_str());
+    if (!outboxPath.empty()) std::remove(outboxPath.c_str());
+    ui::setLanguage(savedLangForFeedback);
+}
+
 void runLoftTests() {
     testLoftSouthEntrance();
     testOnlineLoftProjection();
@@ -7603,4 +7813,5 @@ void runLoftTests() {
     testPassiveGoldOneToFiveAndDailyHundredCap();
     testLoftPresenceTelemetryHelpers();
     testMinigameActiveDurationTelemetry();
+    testLoftFeedbackMenuModalInputAndSubmission();
 }

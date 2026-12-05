@@ -162,3 +162,25 @@ code { color: var(--muted); overflow-wrap: anywhere; }
 .shop-card { display: grid; gap: .65rem; padding: .8rem; border: 1px solid var(--line); border-radius: .65rem; }
 .shop-card input { max-width: 100%; }
 #shop-feedback { min-height: 1.5rem; color: var(--accent); }
+.feedback-callout {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    margin: 0 0 1rem;
+    padding: .65rem .95rem;
+    border-radius: 10px;
+    background: #1b282d;
+    border: 1px solid var(--line);
+}
+.feedback-msg {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-width: 44rem;
+    line-height: 1.45;
+}
+.inline-form { display: inline-flex; margin: .35rem 0 0; }
+.inline-form button { padding: .3rem .6rem; font-size: .84rem; }
+.fb-suggestion { background: #15342d; border-color: #4be3a6; color: #c4ffe5; }
+.fb-bug { background: #3b1920; border-color: #ff6b81; color: #ffd6dc; }
+.fb-balance { background: #352914; border-color: #e2b34c; color: #ffe7ad; }
+.fb-other { background: #1c2a3a; border-color: #6ab7ff; color: #d3eaff; }

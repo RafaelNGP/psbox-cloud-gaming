@@ -2002,6 +2002,104 @@ class EconomyTest(unittest.TestCase):
             self.assertEqual(bought_next["gold"], 425 - 250)
             self.assertEqual([it["bought"] for it in bought_next["tcgWeeklyShop"]["items"]], [False, False, True])
 
+    def test_player_feedback_sanitization_idempotency_and_rate_limits(self):
+        now = [1764547200]  # 2025-12-01 00:00:00 UTC
+        with patch.object(economy, "time", side_effect=lambda: now[0]):
+            _, session = self.post("session", "test-A", platform="PS5")
+            auth = "Bearer " + session["token"]
+
+            # Unauthorized / bad category / too short
+            self.assertEqual(self.post("feedback", "Bearer bad", category="bug", message="Teste ok", requestId="fb_00000001")[0], 401)
+            self.assertEqual(self.post("feedback", auth, category="invalid", message="Teste ok", requestId="fb_00000002")[0], 400)
+            self.assertEqual(self.post("feedback", auth, category="bug", message="   abc  ", requestId="fb_00000003")[0], 400)
+
+            # Sanitizes control characters, preserves clean newlines, truncates at 500 chars
+            raw_msg = "  \x00Sugestão\x07 incrível!\r\n\r\n\r\nLinha 2\x1blimpa   \n" + ("A" * 520)
+            code, res1 = self.post(
+                "feedback", auth,
+                category="suggestion",
+                message=raw_msg,
+                release="v1.9.3-loft!",
+                requestId="fb_req_0001",
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(res1["feedback"]["category"], "suggestion")
+            self.assertEqual(res1["feedback"]["status"], "open")
+            self.assertFalse(res1["feedback"]["duplicate"])
+
+            with closing(economy.open_db()) as db:
+                row = db.execute(
+                    "SELECT gamertag, platform, category, message, release, status FROM player_feedback WHERE request_id='fb_req_0001'"
+                ).fetchone()
+                self.assertEqual(row[0], "PlayerA")
+                self.assertEqual(row[1], "PS5")
+                self.assertEqual(row[2], "suggestion")
+                self.assertTrue(row[3].startswith("Sugestão incrível!\n\nLinha 2limpa\nAAAA"))
+                self.assertEqual(len(row[3]), 500)
+                self.assertEqual(row[4], "v1.9.3-loft")
+                self.assertEqual(row[5], "open")
+
+            # Idempotent retry with same requestId does NOT consume hourly quota or insert duplicate!
+            code, dup1 = self.post(
+                "feedback", auth,
+                category="suggestion",
+                message=raw_msg,
+                requestId="fb_req_0001",
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(dup1["feedback"]["duplicate"])
+            self.assertEqual(dup1["feedback"]["id"], res1["feedback"]["id"])
+
+            # Reusing same requestId with different message -> 409 Conflict
+            self.assertEqual(
+                self.post("feedback", auth, category="suggestion", message="Outra mensagem diferente", requestId="fb_req_0001")[0],
+                409,
+            )
+
+            # 2nd and 3rd feedbacks within the same hour succeed (including via /v1/edit transport)
+            code, res2 = self.post("feedback", auth, category="bug", message="Bug ao girar cadeira na parede", requestId="fb_req_0002")
+            self.assertEqual(code, 200)
+            code, res3 = self.post(
+                "edit", auth,
+                feedback={"category": "balance", "message": "Boosters poderiam dar carta brilhante garantida"},
+                request_id="a" * 32,
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(res3["feedback"]["category"], "balance")
+
+            # 4th feedback in the same hour hits hourly rate limit (429 on /v1/feedback, feedbackError on /v1/edit)
+            code4, err4 = self.post("feedback", auth, category="other", message="Quarto feedback na mesma hora", requestId="fb_req_0004")
+            self.assertEqual(code4, 429)
+            self.assertEqual((err4["error"], err4["scope"]), ("rate_limit", "hourly"))
+
+            code4e, err4e = self.post(
+                "edit", auth,
+                feedback={"category": "other", "message": "Quarto feedback via edit"},
+                request_id="b" * 32,
+            )
+            self.assertEqual(code4e, 200)
+            self.assertEqual((err4e["feedbackError"], err4e["feedbackLimitScope"]), ("rate_limit", "hourly"))
+
+            # Idempotent retry of #2 still succeeds even while hourly rate-limited!
+            code_retry, retry2 = self.post("feedback", auth, category="bug", message="Bug ao girar cadeira na parede", requestId="fb_req_0002")
+            self.assertEqual((code_retry, retry2["feedback"]["duplicate"]), (200, True))
+
+            # Advance >1h repeatedly in the same UTC day up to 10 total feedbacks -> 11th hits daily UTC cap!
+            for idx in range(4, 11):
+                if (idx - 1) % 3 == 0:
+                    now[0] += 3601
+                    _, s_new = self.post("session", "test-A", platform="PS5")
+                    auth = "Bearer " + s_new["token"]
+                code_i, _ = self.post("feedback", auth, category="other", message=f"Feedback valido numero {idx}", requestId=f"fb_req_{idx:04d}")
+                self.assertEqual(code_i, 200)
+
+            now[0] += 3601
+            _, s_cap = self.post("session", "test-A", platform="PS5")
+            auth = "Bearer " + s_cap["token"]
+            code11, err11 = self.post("feedback", auth, category="other", message="Decimo primeiro no mesmo dia UTC", requestId="fb_req_0011")
+            self.assertEqual(code11, 429)
+            self.assertEqual((err11["error"], err11["scope"]), ("rate_limit", "daily"))
+
 
 if __name__ == "__main__":
     unittest.main()

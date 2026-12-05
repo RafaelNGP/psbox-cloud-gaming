@@ -119,14 +119,19 @@ def match_duration(seconds):
     return f"{seconds // 3600}h {(seconds % 3600) // 60:02d}m"
 
 
+def _has_table(db, name):
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone())
+
+
 def _schema_caps(db):
-    has_pres, has_act, has_rooms = db.execute(
+    has_pres, has_act, has_rooms, has_fb = db.execute(
         """SELECT
              (SELECT COUNT(*) FROM pragma_table_info('admin_presence') WHERE name='platform'),
              (SELECT COUNT(*) FROM pragma_table_info('admin_activity') WHERE name='finishes'),
-             (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='room_edits')"""
+             (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='room_edits'),
+             (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='player_feedback')"""
     ).fetchone()
-    return bool(has_pres), bool(has_act), bool(has_rooms)
+    return bool(has_pres), bool(has_act), bool(has_rooms), bool(has_fb)
 
 
 @lru_cache(maxsize=1024)
@@ -256,7 +261,7 @@ def page(title, content, *, refresh_seconds=None):
     return f'''<!doctype html><html lang="{language.get()}"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">{refresh}
 <title>{title} · PSBox Loft</title><link rel="stylesheet" href="/estilo.css">
-<header><a href="/">PSBox Loft</a><nav><a href="/">{tr("Contas")}</a> · <a href="/loja">{tr("Preços da loja")}</a> · <a href="/relatorios">{tr("Relatórios de falha")}</a></nav></header>
+<header><a href="/">PSBox Loft</a><nav><a href="/">{tr("Contas")}</a> · <a href="/feedback">{tr("Feedbacks")}</a> · <a href="/loja">{tr("Preços da loja")}</a> · <a href="/relatorios">{tr("Relatórios de falha")}</a></nav></header>
 <main><h1>{title}</h1>{content}</main></html>'''
 
 
@@ -287,8 +292,9 @@ def account_list(db, query, now):
         plat_filter = "todos"
     if sub_filter not in ("todas", "sem-assinatura", *SUBSCRIPTION_LABELS):
         sub_filter = "todas"
-    has_telemetry, has_act_telemetry, has_rooms = _schema_caps(db)
+    has_telemetry, has_act_telemetry, has_rooms, has_feedback = _schema_caps(db)
     stream_sec_expr = "COALESCE(SUM(streaming_seconds),0)" if has_telemetry else "0"
+    open_fb_expr = "(SELECT COUNT(*) FROM player_feedback WHERE status='open')" if has_feedback else "0"
     agg = db.execute(
         f"""SELECT
               (SELECT COUNT(*) FROM accounts),
@@ -303,7 +309,8 @@ def account_list(db, query, now):
               COALESCE(SUM(uno_seconds),0),
               COALESCE(SUM(poker_seconds),0),
               COALESCE(SUM(kart_seconds),0),
-              COALESCE(SUM(tcg_seconds),0)
+              COALESCE(SUM(tcg_seconds),0),
+              {open_fb_expr}
             FROM admin_presence""",
         (
             now - 60,
@@ -464,7 +471,13 @@ def account_list(db, query, now):
                       escape(tr(describe_ledger_ref(row["ref"]))), f'<strong class="attention">+{row["delta"]:,}</strong>')
                      for row in credits]
     minigames_live_lbl = escape(tr("%1 nos minigames").replace("%1", f"{minigames_online:,}"))
-    return page("Usuários do Loft", f"""
+    open_feedback = agg[13]
+    feedback_banner = (
+        f'<p class="feedback-callout"><a href="/feedback">{escape(tr("Feedbacks dos jogadores"))}</a> · '
+        f'<strong class="{"attention" if open_feedback else "muted"}">'
+        f'{escape(tr("%1 em aberto").replace("%1", f"{open_feedback:,}"))}</strong></p>'
+    )
+    return page("Usuários do Loft", f"""{feedback_banner}
 <div class="metrics top-metrics"><div><strong>{total_users:,}</strong><span>{tr("Usuários cadastrados")}</span></div>
 <div><strong>{online_users:,}</strong><span>Online</span><small class="online">{minigames_live_lbl}</small></div>
 <div><strong>{offline_users:,}</strong><span>Offline</span></div>
@@ -529,6 +542,7 @@ def account_detail(db, xuid, query, now, password):
     user_sub = row["subscription"] if "subscription" in row_keys else None
     streaming_secs = row["streaming_seconds"] if "streaming_seconds" in row_keys else 0
     user_game_stats = _minigame_stats(db, xuid)
+    user_feedback_html = user_feedback_section(db, xuid, password)
     return page(name, f"""
 <p><a href="/">{tr("← Todas as contas")}</a></p>
 <section class="profile"><img src="/usuarios/{xuid}/avatar.png" alt="{tr('Avatar do Loft')}" width="128" height="128">
@@ -549,6 +563,7 @@ def account_detail(db, xuid, query, now, password):
 <label>{tr("Motivo")} <input required name="reason" minlength="3" maxlength="240"></label>
 <button>{tr("Aplicar ajuste positivo")}</button></form>
 {table(("Data UTC", "Ajuste", "Motivo"), audit_rows, "Nenhum ajuste manual registrado.")}</section>
+{user_feedback_html}
 <section id="gold"><h2>{tr("Histórico de Gold")}</h2><p class="muted">{tr("Créditos individuais de pelo menos 100 Gold aparecem destacados para revisão.")}</p>
 {table(("Data UTC", "Origem", "Referência", "Variação"), ledger_rows)}{more}</section>
 <section><h2>{tr("Coleção TCG")}</h2>{table(("Carta", "ID e variante", "Quantidade"),
@@ -855,6 +870,161 @@ def update_report_triage(form, password):
     return True
 
 
+FEEDBACK_CATEGORIES = {
+    "suggestion": ("Sugestão", "fb-suggestion"),
+    "bug": ("Problema / Bug", "fb-bug"),
+    "balance": ("Economia / Jogos", "fb-balance"),
+    "other": ("Elogio / Outro", "fb-other"),
+}
+FEEDBACK_STATES = {"open": "Abertos", "archived": "Arquivados", "all": "Todos"}
+
+
+def feedback_token(password, feedback_id, action):
+    return digest(password, f"feedback:{feedback_id}:{action}".encode(), "sha256").hex()
+
+
+def feedback_category_badge(category):
+    label, cls = FEEDBACK_CATEGORIES.get(category, ("Elogio / Outro", "fb-other"))
+    return f'<span class="badge {cls}">{escape(tr(label))}</span>'
+
+
+def feedback_action_form(row, password, return_to):
+    fid = int(row["id"])
+    is_open = row["status"] == "open"
+    target = "archived" if is_open else "open"
+    btn_label = tr("Arquivar") if is_open else tr("Reabrir")
+    state_html = (
+        f'<span class="attention">{escape(tr("Em aberto"))}</span>'
+        if is_open else f'<span class="muted">{escape(tr("Arquivado"))}</span>'
+    )
+    return (
+        f'{state_html}<form method="post" action="/feedback" class="inline-form">'
+        f'<input type="hidden" name="id" value="{fid}">'
+        f'<input type="hidden" name="action" value="{target}">'
+        f'<input type="hidden" name="return_to" value="{escape(return_to)}">'
+        f'<input type="hidden" name="csrf" value="{feedback_token(password, fid, target)}">'
+        f'<button>{escape(btn_label)}</button></form>'
+    )
+
+
+def user_feedback_section(db, xuid, password):
+    rows = []
+    if _has_table(db, "player_feedback"):
+        fetched = db.execute(
+            """SELECT id, platform, category, message, release, status, created
+               FROM player_feedback WHERE xuid=? ORDER BY created DESC, id DESC LIMIT 100""",
+            (xuid,),
+        ).fetchall()
+        for row in fetched:
+            plat = platform_badge(row["platform"])
+            if row["release"]:
+                plat += f' <small class="muted">{escape(row["release"])}</small>'
+            rows.append((
+                timestamp(row["created"]),
+                plat,
+                feedback_category_badge(row["category"]),
+                f'<div class="feedback-msg">{escape(row["message"])}</div>',
+                feedback_action_form(row, password, f"user:{xuid}"),
+            ))
+    return (
+        f'<section id="feedback"><h2>{tr("Feedbacks enviados")}</h2>'
+        + table(("Data UTC", "Plataforma", "Categoria", "Mensagem", "Estado"), rows, "Nenhum feedback enviado.")
+        + "</section>"
+    )
+
+
+def feedback_page(db, query, password):
+    state = query.get("estado", ["open"])[0]
+    category = query.get("categoria", ["all"])[0]
+    if state not in FEEDBACK_STATES:
+        state = "open"
+    if category not in FEEDBACK_CATEGORIES and category != "all":
+        category = "all"
+    open_count = archived_count = 0
+    rows = []
+    if _has_table(db, "player_feedback"):
+        counts = dict(db.execute("SELECT status, COUNT(*) FROM player_feedback GROUP BY status").fetchall())
+        open_count = counts.get("open", 0)
+        archived_count = counts.get("archived", 0)
+        fetched = db.execute(
+            """SELECT f.id, f.xuid, COALESCE(p.gamertag, f.gamertag) AS gamertag,
+                      COALESCE(f.platform, p.platform) AS platform,
+                      f.category, f.message, f.release, f.status, f.created
+               FROM player_feedback f
+               LEFT JOIN admin_presence p USING (xuid)
+               WHERE (?='all' OR f.status=?)
+                 AND (?='all' OR f.category=?)
+               ORDER BY f.created DESC, f.id DESC LIMIT 200""",
+            (state, state, category, category),
+        ).fetchall()
+        ret_query = f"list:{state}:{category}"
+        for row in fetched:
+            xuid = row["xuid"]
+            player_html = (
+                f'<a href="/usuarios/{xuid}">{escape(row["gamertag"] or xuid)}</a>'
+                f'<small class="muted">XUID {escape(xuid)}</small>'
+            )
+            plat_html = platform_badge(row["platform"])
+            if row["release"]:
+                plat_html += f'<small class="muted">{escape(row["release"])}</small>'
+            rows.append((
+                timestamp(row["created"]),
+                player_html,
+                plat_html,
+                feedback_category_badge(row["category"]),
+                f'<div class="feedback-msg">{escape(row["message"])}</div>',
+                feedback_action_form(row, password, ret_query),
+            ))
+    total_count = open_count + archived_count
+    cat_choices = {"all": "Todas", **{k: v[0] for k, v in FEEDBACK_CATEGORIES.items()}}
+    filters = f'''<form class="filters" method="get" action="/feedback">
+<label>{tr("Estado")} <select name="estado">{select_options(FEEDBACK_STATES, state)}</select></label>
+<label>{tr("Categoria")} <select name="categoria">{select_options(cat_choices, category)}</select></label>
+<button>{tr("Aplicar filtros")}</button></form>'''
+    metrics = (
+        f'<div class="metrics">'
+        f'<div><strong class="{"attention" if open_count else ""}">{open_count:,}</strong><span>{tr("Em aberto")}</span></div>'
+        f'<div><strong>{archived_count:,}</strong><span>{tr("Arquivados")}</span></div>'
+        f'<div><strong>{total_count:,}</strong><span>{tr("Total recebidos")}</span></div>'
+        f'</div>'
+    )
+    return page(
+        "Feedbacks dos jogadores",
+        metrics
+        + f'<section>{filters}'
+        + table(
+            ("Data UTC", "Conta", "Plataforma", "Categoria", "Mensagem", "Estado"),
+            rows,
+            "Nenhum feedback para os filtros selecionados.",
+        )
+        + "</section>",
+    )
+
+
+def update_feedback_status(form, password):
+    raw_id = form["id"]
+    action = form["action"]
+    if not re.fullmatch(r"[1-9][0-9]{0,12}", raw_id) or action not in ("open", "archived"):
+        raise ValueError
+    fid = int(raw_id)
+    if not compare_digest(form["csrf"], feedback_token(password, fid, action)):
+        return None
+    ret = form["return_to"]
+    user_ret = re.fullmatch(r"user:([1-9][0-9]{0,19})", ret)
+    list_ret = re.fullmatch(r"list:(open|archived|all):(all|suggestion|bug|balance|other)", ret)
+    if not user_ret and not list_ret:
+        raise ValueError
+    with closing(connect(write=True)) as db, db:
+        if not _has_table(db, "player_feedback"):
+            raise LookupError
+        cur = db.execute("UPDATE player_feedback SET status=? WHERE id=?", (action, fid))
+        if cur.rowcount == 0:
+            raise LookupError
+    if user_ret:
+        return f"/usuarios/{user_ret[1]}#feedback"
+    return "/feedback?" + urlencode({"estado": list_ret[1], "categoria": list_ret[2]})
+
+
 def authorized(header, password):
     if not header.startswith("Basic ") or len(header) > 1024:
         return False
@@ -927,6 +1097,17 @@ def handle_request(env, respond):
             if not update_report_triage({key: value[0] for key, value in data.items()}, password):
                 return reply("403 Forbidden", tr("Formulário inválido."))
             return reply("303 See Other", extra=(("Location", "/relatorios?estado=all"),))
+        if method == "POST" and path == "/feedback":
+            size = int(env.get("CONTENT_LENGTH") or 0)
+            if not 0 < size <= 2048 or env.get("CONTENT_TYPE", "").partition(";")[0].strip().lower() != "application/x-www-form-urlencoded":
+                raise ValueError
+            data = parse_qs(env["wsgi.input"].read(size).decode(), keep_blank_values=True, max_num_fields=4)
+            if set(data) != {"id", "action", "return_to", "csrf"} or any(len(v) != 1 for v in data.values()):
+                raise ValueError
+            location = update_feedback_status({k: v[0] for k, v in data.items()}, password)
+            if location is None:
+                return reply("403 Forbidden", tr("Formulário inválido."))
+            return reply("303 See Other", extra=(("Location", location),))
         if method == "GET" and path == "/estilo.css":
             return reply("200 OK", static_asset_bytes(ROOT / "admin.css"), "text/css; charset=utf-8")
         if method == "GET" and path == "/loja.js":
@@ -942,6 +1123,8 @@ def handle_request(env, respond):
                 db.execute("BEGIN")
                 if path == "/loja":
                     return reply("200 OK", shop_page(db, query, password))
+                if path == "/feedback":
+                    return reply("200 OK", feedback_page(db, query, password))
                 if path == "/":
                     return reply("200 OK", account_list(db, query, now))
                 if match and match[2] is None:
@@ -1018,6 +1201,8 @@ def handle_request(env, respond):
     except (ValueError, OverflowError):
         if path == "/relatorios":
             return reply("400 Bad Request", tr("Dados inválidos para a triagem."))
+        if path == "/feedback":
+            return reply("400 Bad Request", tr("Formulário inválido."))
         return reply("400 Bad Request", tr("Dados inválidos. Confira o preço.") if path.startswith("/loja")
                      else tr("Dados inválidos. Confira a quantidade, a carta e o motivo."))
     except sqlite3.OperationalError as error:

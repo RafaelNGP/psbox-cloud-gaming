@@ -44,7 +44,8 @@ public:
         MiniConsoleMenu,
         PokerGame,
         KartGame,
-        TcgGame
+        TcgGame,
+        Feedback
     };
 
     enum class UnoAnimPhase {
@@ -149,6 +150,17 @@ public:
     void setShopTab(int tab);
     const std::vector<CartEntry>& cart() const { return cart_; }
 
+    // Direct Feedback helpers & text input
+    bool wantsTextInput() const { return mode_ == Mode::Feedback && !pendingFeedback_; }
+    void typeFeedbackText(std::string_view utf8);
+    const std::string& feedbackMessage() const { return feedbackMessage_; }
+    int feedbackCategoryIndex() const { return feedbackCategoryIdx_; }
+    void setFeedbackCategoryIndex(int idx);
+    bool isFeedbackSubmitting() const { return pendingFeedback_ != nullptr; }
+    const std::string& feedbackStatusMessage() const { return feedbackStatusMsg_; }
+    std::string offlineFeedbackPath() const;
+    bool submitFeedbackNow();
+
 private:
     void renderTopBar(ui::Canvas& canvas, uint64_t nowMs);
     enum class GoldHud { CreditsOnly, BoosterShop, Loft };
@@ -169,6 +181,7 @@ private:
     void renderMiniConsoleModal(ui::Canvas& canvas);
     void renderMultiplayerModal(ui::Canvas& canvas);
     void renderSettingsModal(ui::Canvas& canvas);
+    void renderFeedbackModal(ui::Canvas& canvas, float nowSec);
 
     void resetUnoUiState(bool startNew);
     void beginUnoTurnLeadIn(int botPlayer);
@@ -177,6 +190,8 @@ private:
     void awardPokerVictoryIfNeeded();
     void awardKartVictoryIfNeeded();
     void pollKartSettlement();
+    void pollFeedbackSubmission();
+    bool saveOfflineFeedback(const std::string& category, const std::string& message);
     void bindOnlineTcgCallbacks();
     void syncTcgState();
 
@@ -336,6 +351,20 @@ private:
 
     // Settings state
     int settingsFocusIdx_ = 0;
+
+    // Feedback modal state
+    struct FeedbackSubmission;
+    std::shared_ptr<FeedbackSubmission> pendingFeedback_;
+    int feedbackCategoryIdx_ = 0; // 0=suggestion, 1=bug, 2=balance, 3=other
+    int feedbackFocusZone_ = 1;   // 0=Categories, 1..4=OSK rows, 5=Utility bar, 6=Submit footer
+    int feedbackFocusCol_ = 0;    // Column index within focused zone
+    bool feedbackShift_ = true;
+    bool feedbackAutoShift_ = true;
+    bool feedbackAccents_ = false;
+    bool feedbackSystemImeOpen_ = false;
+    std::string feedbackMessage_;
+    std::string feedbackStatusMsg_;
+    bool feedbackStatusError_ = false;
 };
 
 } // namespace xc::loft

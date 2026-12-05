@@ -367,7 +367,7 @@ void drawHudHintsRight(ui::Canvas& c, const ui::Fonts& fonts, int rightX, int cy
 // Geometry helpers shared between render*() and handlePointer()
 ui::Rect startMenuRect(int cw, int ch) {
     (void)ch;
-    return {cw - 340, 110, 300, 444};
+    return {cw - 352, 110, 312, 496};
 }
 
 ui::Rect inventoryDrawerRect(int cw, int ch, size_t count) {
@@ -961,6 +961,207 @@ ui::Rect settingsModalRect(int cw, int ch) {
     int w = std::min(900, cw - 80);
     int h = std::min(640, ch - 160);
     return {(cw - w) / 2, (ch - h) / 2, w, h};
+}
+
+constexpr int kFeedbackMinChars = 5;
+constexpr int kFeedbackMaxChars = 500;
+constexpr int kFeedbackCategoryCount = 4;
+constexpr int kFeedbackOskRows = 4;
+constexpr int kFeedbackOskCols = 12;
+constexpr int kFeedbackUtilCount = 6;
+
+struct FeedbackCategoryDef {
+    const char* id;
+    const char* label;
+    ui::Color accent;
+};
+
+constexpr std::array<FeedbackCategoryDef, kFeedbackCategoryCount> kFeedbackCategories = {{
+    {"suggestion", "Sugestão", kEmerald},
+    {"bug", "Problema / Bug", kDanger},
+    {"balance", "Economia / Jogos", kGold},
+    {"other", "Elogio / Outro", kAccentBlue},
+}};
+
+const char* feedbackOskKey(bool accents, bool shift, int row, int col) {
+    static constexpr const char* kStdLower[kFeedbackOskRows][kFeedbackOskCols] = {
+        {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "?"},
+        {"q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "!", "@"},
+        {"a", "s", "d", "f", "g", "h", "j", "k", "l", "ç", ".", ","},
+        {"z", "x", "c", "v", "b", "n", "m", ":", ";", "/", "(", ")"},
+    };
+    static constexpr const char* kStdUpper[kFeedbackOskRows][kFeedbackOskCols] = {
+        {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "?"},
+        {"Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "!", "@"},
+        {"A", "S", "D", "F", "G", "H", "J", "K", "L", "Ç", ".", ","},
+        {"Z", "X", "C", "V", "B", "N", "M", ":", ";", "/", "(", ")"},
+    };
+    static constexpr const char* kAccLower[kFeedbackOskRows][kFeedbackOskCols] = {
+        {"á", "à", "â", "ã", "é", "ê", "í", "ó", "ô", "õ", "ú", "ü"},
+        {"ñ", "ç", "+", "=", "*", "%", "#", "&", "\"", "'", "[", "]"},
+        {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "<", ">"},
+        {".", ",", "!", "?", ":", ";", "-", "_", "/", "(", ")", "$"},
+    };
+    static constexpr const char* kAccUpper[kFeedbackOskRows][kFeedbackOskCols] = {
+        {"Á", "À", "Â", "Ã", "É", "Ê", "Í", "Ó", "Ô", "Õ", "Ú", "Ü"},
+        {"Ñ", "Ç", "+", "=", "*", "%", "#", "&", "\"", "'", "[", "]"},
+        {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "<", ">"},
+        {".", ",", "!", "?", ":", ";", "-", "_", "/", "(", ")", "$"},
+    };
+    const int r = std::clamp(row, 0, kFeedbackOskRows - 1);
+    const int c = std::clamp(col, 0, kFeedbackOskCols - 1);
+    if (accents) return shift ? kAccUpper[r][c] : kAccLower[r][c];
+    return shift ? kStdUpper[r][c] : kStdLower[r][c];
+}
+
+int utf8CodepointCount(std::string_view text) {
+    int count = 0;
+    for (unsigned char ch : text) {
+        if ((ch & 0xC0u) != 0x80u) ++count;
+    }
+    return count;
+}
+
+bool popLastUtf8Codepoint(std::string& text) {
+    if (text.empty()) return false;
+    while (!text.empty() && (static_cast<unsigned char>(text.back()) & 0xC0u) == 0x80u) {
+        text.pop_back();
+    }
+    if (!text.empty()) text.pop_back();
+    return true;
+}
+
+std::string sanitizeFeedbackText(std::string_view raw) {
+    std::string filtered;
+    filtered.reserve(raw.size());
+    for (size_t i = 0; i < raw.size(); ++i) {
+        const unsigned char ch = static_cast<unsigned char>(raw[i]);
+        if (ch == '\r') {
+            if (i + 1 < raw.size() && raw[i + 1] == '\n') continue;
+            filtered.push_back('\n');
+        } else if (ch == '\n' || (ch >= 0x20u && ch != 0x7Fu)) {
+            filtered.push_back(static_cast<char>(ch));
+        }
+    }
+    std::string collapsed;
+    collapsed.reserve(filtered.size());
+    int consecutiveNewlines = 0;
+    for (char ch : filtered) {
+        if (ch == '\n') {
+            if (++consecutiveNewlines <= 2) collapsed.push_back('\n');
+        } else {
+            consecutiveNewlines = 0;
+            collapsed.push_back(ch);
+        }
+    }
+    size_t first = 0;
+    while (first < collapsed.size() && (collapsed[first] == ' ' || collapsed[first] == '\n')) ++first;
+    size_t last = collapsed.size();
+    while (last > first && (collapsed[last - 1] == ' ' || collapsed[last - 1] == '\n')) --last;
+    std::string trimmed = collapsed.substr(first, last - first);
+    while (utf8CodepointCount(trimmed) > kFeedbackMaxChars) {
+        popLastUtf8Codepoint(trimmed);
+    }
+    while (!trimmed.empty() && (trimmed.back() == ' ' || trimmed.back() == '\n')) {
+        trimmed.pop_back();
+    }
+    return trimmed;
+}
+
+ui::Rect feedbackModalRect(int cw, int ch) {
+    const int w = std::min(1120, cw - 80);
+    const int h = std::min(760, ch - 160);
+    return {(cw - w) / 2, (ch - h) / 2, w, h};
+}
+
+struct FeedbackModalLayout {
+    ui::Rect box{};
+    ui::Rect l1Pill{};
+    ui::Rect r1Pill{};
+    std::array<ui::Rect, kFeedbackCategoryCount> categories{};
+    ui::Rect textBox{};
+    std::array<std::array<ui::Rect, kFeedbackOskCols>, kFeedbackOskRows> oskKeys{};
+    std::array<ui::Rect, kFeedbackUtilCount> utilButtons{};
+    std::vector<ui::Rect> footerButtons{};
+};
+
+FeedbackModalLayout computeFeedbackLayout(int cw, int ch, bool hasSysKb) {
+    FeedbackModalLayout L{};
+    L.box = feedbackModalRect(cw, ch);
+    const int innerX = L.box.x + 28;
+    const int innerW = L.box.w - 56; // 1064 on 1080p
+
+    const int catY = L.box.y + 88;
+    const int catH = 44;
+    L.l1Pill = {innerX, catY + 4, 48, 36};
+    L.r1Pill = {innerX + innerW - 48, catY + 4, 48, 36};
+    const int catsStartX = innerX + 58;
+    const int catsTotalW = innerW - 116;
+    const int catGap = 10;
+    const int catW = (catsTotalW - catGap * (kFeedbackCategoryCount - 1)) / kFeedbackCategoryCount;
+    for (int i = 0; i < kFeedbackCategoryCount; ++i) {
+        L.categories[static_cast<size_t>(i)] = {catsStartX + i * (catW + catGap), catY, catW, catH};
+    }
+
+    L.textBox = {innerX, L.box.y + 146, innerW, 168};
+
+    const int oskStartY = L.box.y + 328;
+    const int keyH = 52;
+    const int rowGap = 8;
+    const int colGap = 8;
+    const int keyW = (innerW - colGap * (kFeedbackOskCols - 1)) / kFeedbackOskCols;
+    const int gridW = keyW * kFeedbackOskCols + colGap * (kFeedbackOskCols - 1);
+    const int gridX = innerX + (innerW - gridW) / 2;
+    for (int r = 0; r < kFeedbackOskRows; ++r) {
+        for (int c = 0; c < kFeedbackOskCols; ++c) {
+            L.oskKeys[static_cast<size_t>(r)][static_cast<size_t>(c)] = {
+                gridX + c * (keyW + colGap),
+                oskStartY + r * (keyH + rowGap),
+                keyW,
+                keyH,
+            };
+        }
+    }
+
+    const int utilY = oskStartY + kFeedbackOskRows * (keyH + rowGap) + 6; // box.y + 574
+    const int utilH = 48;
+    const int utilGap = 8;
+    // Proportional widths across gridW
+    static constexpr std::array<int, kFeedbackUtilCount> kWeights = {145, 165, 305, 140, 155, 110};
+    int weightSum = 0;
+    for (int w : kWeights) weightSum += w;
+    const int availUtilW = gridW - utilGap * (kFeedbackUtilCount - 1);
+    int curX = gridX;
+    for (int i = 0; i < kFeedbackUtilCount; ++i) {
+        int bw = (i == kFeedbackUtilCount - 1)
+                     ? (gridX + gridW - curX)
+                     : (availUtilW * kWeights[static_cast<size_t>(i)] / weightSum);
+        L.utilButtons[static_cast<size_t>(i)] = {curX, utilY, bw, utilH};
+        curX += bw + utilGap;
+    }
+
+    const int footerY = utilY + utilH + 18; // box.y + 640
+    const int footerH = 54;
+    if (hasSysKb) {
+        const int fGap = 14;
+        const int cancelW = 240;
+        const int sysW = 310;
+        const int sendW = gridW - cancelW - sysW - fGap * 2;
+        L.footerButtons = {
+            {gridX, footerY, cancelW, footerH},
+            {gridX + cancelW + fGap, footerY, sysW, footerH},
+            {gridX + cancelW + fGap + sysW + fGap, footerY, sendW, footerH},
+        };
+    } else {
+        const int fGap = 16;
+        const int cancelW = 320;
+        const int sendW = gridW - cancelW - fGap;
+        L.footerButtons = {
+            {gridX, footerY, cancelW, footerH},
+            {gridX + cancelW + fGap, footerY, sendW, footerH},
+        };
+    }
+    return L;
 }
 
 float cameraTopLeftXForFocus(float focusWorldX, float screenFocusX, float zoom) {
@@ -1927,6 +2128,15 @@ void LoftScreen::setMode(Mode m) {
         settingsFocusIdx_ = 0;
     } else if (m == Mode::Settings) {
         settingsFocusIdx_ = 0;
+    } else if (m == Mode::Feedback) {
+        feedbackFocusZone_ = 1;
+        feedbackFocusCol_ = 0;
+        feedbackAccents_ = false;
+        feedbackShift_ = feedbackMessage_.empty();
+        feedbackAutoShift_ = feedbackShift_;
+        feedbackSystemImeOpen_ = false;
+        feedbackStatusMsg_.clear();
+        feedbackStatusError_ = false;
     }
 
     mode_ = m;
@@ -2527,6 +2737,237 @@ struct LoftScreen::KartSettlement {
     std::atomic<bool> done{false};
 };
 
+struct LoftScreen::FeedbackSubmission {
+    std::string xuid;
+    std::string category;
+    std::string message;
+    json::Value reply;
+    std::atomic<bool> done{false};
+};
+
+void LoftScreen::setFeedbackCategoryIndex(int idx) {
+    feedbackCategoryIdx_ = std::clamp(idx, 0, kFeedbackCategoryCount - 1);
+}
+
+std::string LoftScreen::offlineFeedbackPath() const {
+    if (!profilePath_.empty()) {
+        const auto slash = profilePath_.find_last_of("/\\");
+        if (slash != std::string::npos) {
+            return profilePath_.substr(0, slash + 1) + "loft_feedback_outbox.json";
+        }
+    }
+    const std::string dir = platform::dataDir();
+    if (!dir.empty()) return dir + "/loft_feedback_outbox.json";
+    return {};
+}
+
+bool LoftScreen::saveOfflineFeedback(const std::string& category, const std::string& message) {
+    const std::string path = offlineFeedbackPath();
+    if (path.empty()) return false;
+    json::Value list = json::Value::array();
+    std::string raw;
+    if (platform::readFile(path, raw) && !raw.empty()) {
+        if (auto parsed = json::parse(raw); parsed && parsed->isArray()) {
+            for (const auto& item : parsed->items()) {
+                if (list.size() >= 19) break;
+                list.push(item);
+            }
+        }
+    }
+    auto entry = json::Value::object();
+    entry.set("category", category);
+    entry.set("message", message);
+    entry.set("gamertag", map_.wallet().gamertag.empty() ? std::string("Player") : map_.wallet().gamertag);
+    entry.set("platform", platform::isHandheld() ? std::string("Steam Deck") : platform::platformName());
+    entry.set("release", std::string(XC_APP_VERSION));
+    list.push(std::move(entry));
+    return platform::writeFileAtomic(path, list.dump());
+}
+
+void LoftScreen::typeFeedbackText(std::string_view utf8) {
+    if (pendingFeedback_) return;
+    feedbackStatusMsg_.clear();
+    feedbackStatusError_ = false;
+    size_t i = 0;
+    while (i < utf8.size()) {
+        const unsigned char b0 = static_cast<unsigned char>(utf8[i]);
+        if (b0 == '\b' || b0 == 0x7Fu) {
+            popLastUtf8Codepoint(feedbackMessage_);
+            ++i;
+            if (feedbackMessage_.empty()) {
+                feedbackShift_ = true;
+                feedbackAutoShift_ = true;
+            }
+            continue;
+        }
+        if (b0 == '\r') {
+            if (i + 1 < utf8.size() && utf8[i + 1] == '\n') ++i;
+            if (!feedbackMessage_.empty() && utf8CodepointCount(feedbackMessage_) < kFeedbackMaxChars) {
+                const size_t n = feedbackMessage_.size();
+                if (!(n >= 2 && feedbackMessage_[n - 1] == '\n' && feedbackMessage_[n - 2] == '\n')) {
+                    feedbackMessage_.push_back('\n');
+                    feedbackShift_ = true;
+                    feedbackAutoShift_ = true;
+                }
+            }
+            ++i;
+            continue;
+        }
+        if (b0 == '\n') {
+            if (!feedbackMessage_.empty() && utf8CodepointCount(feedbackMessage_) < kFeedbackMaxChars) {
+                const size_t n = feedbackMessage_.size();
+                if (!(n >= 2 && feedbackMessage_[n - 1] == '\n' && feedbackMessage_[n - 2] == '\n')) {
+                    feedbackMessage_.push_back('\n');
+                    feedbackShift_ = true;
+                    feedbackAutoShift_ = true;
+                }
+            }
+            ++i;
+            continue;
+        }
+        if (b0 < 0x20u) {
+            ++i;
+            continue;
+        }
+        size_t cpLen = 1;
+        if ((b0 & 0xE0u) == 0xC0u) cpLen = 2;
+        else if ((b0 & 0xF0u) == 0xE0u) cpLen = 3;
+        else if ((b0 & 0xF8u) == 0xF0u) cpLen = 4;
+        if (i + cpLen > utf8.size()) break;
+        bool validCont = true;
+        for (size_t k = 1; k < cpLen; ++k) {
+            if ((static_cast<unsigned char>(utf8[i + k]) & 0xC0u) != 0x80u) {
+                validCont = false;
+                break;
+            }
+        }
+        if (!validCont) {
+            ++i;
+            continue;
+        }
+        // Filter C1 control characters U+0080..U+009F (0xC2 0x80..0x9F)
+        if (cpLen == 2 && b0 == 0xC2u &&
+            static_cast<unsigned char>(utf8[i + 1]) >= 0x80u &&
+            static_cast<unsigned char>(utf8[i + 1]) <= 0x9Fu) {
+            i += cpLen;
+            continue;
+        }
+        if (utf8CodepointCount(feedbackMessage_) < kFeedbackMaxChars) {
+            feedbackMessage_.append(utf8.substr(i, cpLen));
+            if (feedbackAutoShift_ && b0 != ' ') {
+                feedbackShift_ = false;
+                feedbackAutoShift_ = false;
+            }
+        }
+        i += cpLen;
+    }
+}
+
+void LoftScreen::pollFeedbackSubmission() {
+    if (!pendingFeedback_ || !pendingFeedback_->done.load(std::memory_order_acquire)) return;
+    auto sub = std::move(pendingFeedback_);
+    const auto& reply = sub->reply;
+    if (reply.has("feedback") && reply["feedback"].isObject()) {
+        if (!acceptKartSettlementSnapshot || acceptKartSettlementSnapshot(reply)) {
+            applyOnlineSnapshot(reply);
+        }
+        feedbackMessage_.clear();
+        feedbackShift_ = true;
+        feedbackAutoShift_ = true;
+        feedbackStatusMsg_.clear();
+        feedbackStatusError_ = false;
+        if (mode_ == Mode::Feedback) setMode(Mode::Explore);
+        showToast(loftText("Feedback enviado! Obrigado pela colaboração."), 4000);
+        return;
+    }
+    if (reply["feedbackError"].str() == "rate_limit") {
+        feedbackStatusMsg_ = loftText("Limite de feedbacks atingido agora. Tente novamente mais tarde.");
+        feedbackStatusError_ = true;
+        showToast(feedbackStatusMsg_, 4500);
+        return;
+    }
+    saveOfflineFeedback(sub->category, sub->message);
+    feedbackStatusMsg_ = loftText("Sem conexão com o servidor do Loft. Seu rascunho foi salvo.");
+    feedbackStatusError_ = true;
+    showToast(feedbackStatusMsg_, 4500);
+}
+
+bool LoftScreen::submitFeedbackNow() {
+    pollFeedbackSubmission();
+    if (pendingFeedback_) return false;
+    const std::string cleaned = sanitizeFeedbackText(feedbackMessage_);
+    if (utf8CodepointCount(cleaned) < kFeedbackMinChars) {
+        feedbackStatusMsg_ = loftText("Escreva pelo menos 5 caracteres antes de enviar.");
+        feedbackStatusError_ = true;
+        showToast(feedbackStatusMsg_, 3200);
+        return false;
+    }
+    const std::string category = kFeedbackCategories[static_cast<size_t>(
+        std::clamp(feedbackCategoryIdx_, 0, kFeedbackCategoryCount - 1))].id;
+
+    if (!onlineAccount_ || (!kartSettlementWriter && !onlineWriter)) {
+        saveOfflineFeedback(category, cleaned);
+        feedbackMessage_.clear();
+        feedbackShift_ = true;
+        feedbackAutoShift_ = true;
+        feedbackStatusMsg_.clear();
+        feedbackStatusError_ = false;
+        if (mode_ == Mode::Feedback) setMode(Mode::Explore);
+        showToast(loftText("Modo offline: feedback salvo localmente no dispositivo."), 4000);
+        return true;
+    }
+
+    auto fbObj = json::Value::object();
+    fbObj.set("category", category);
+    fbObj.set("message", cleaned);
+    fbObj.set("gamertag", map_.wallet().gamertag.empty() ? std::string("Player") : map_.wallet().gamertag);
+    fbObj.set("platform", platform::isHandheld() ? std::string("Steam Deck") : platform::platformName());
+    fbObj.set("release", std::string(XC_APP_VERSION));
+
+    auto request = json::Value::object();
+    request.set("feedback", std::move(fbObj));
+    if (lastSnapshot_.has("revision")) {
+        request.set("revision", lastSnapshot_["revision"].asInt());
+    }
+
+    if (kartSettlementWriter) {
+        auto sub = std::make_shared<FeedbackSubmission>();
+        sub->xuid = lastSnapshot_["xuid"].str();
+        sub->category = category;
+        sub->message = cleaned;
+        try {
+            std::thread([sub, writer = kartSettlementWriter, req = std::move(request)]() mutable {
+                try {
+                    sub->reply = writer(std::move(req));
+                } catch (...) {
+                }
+                sub->done.store(true, std::memory_order_release);
+            }).detach();
+            pendingFeedback_ = std::move(sub);
+            feedbackStatusMsg_ = loftText("Enviando...");
+            feedbackStatusError_ = false;
+            return true;
+        } catch (const std::system_error&) {
+            saveOfflineFeedback(category, cleaned);
+            feedbackStatusMsg_ = loftText("Sem conexão com o servidor do Loft. Seu rascunho foi salvo.");
+            feedbackStatusError_ = true;
+            showToast(feedbackStatusMsg_, 4500);
+            return false;
+        }
+    }
+
+    // Synchronous writer path (unit tests or direct writer)
+    auto sub = std::make_shared<FeedbackSubmission>();
+    sub->xuid = lastSnapshot_["xuid"].str();
+    sub->category = category;
+    sub->message = cleaned;
+    sub->reply = onlineWriter(std::move(request));
+    sub->done.store(true, std::memory_order_release);
+    pendingFeedback_ = std::move(sub);
+    pollFeedbackSubmission();
+    return !feedbackStatusError_;
+}
+
 void LoftScreen::pollKartSettlement() {
     if (!pendingKartSettlement_ || !pendingKartSettlement_->done.load(std::memory_order_acquire)) return;
     auto settlement = std::move(pendingKartSettlement_);
@@ -2824,6 +3265,18 @@ void LoftScreen::fastForwardUnoAnimation() {
 
 void LoftScreen::update(uint64_t nowMs) {
     pollKartSettlement();
+    pollFeedbackSubmission();
+    if (feedbackSystemImeOpen_) {
+        std::string sysText;
+        const auto st = platform::pollSystemKeyboard(sysText);
+        if (st == platform::KeyboardStatus::Accepted) {
+            feedbackSystemImeOpen_ = false;
+            feedbackMessage_.clear();
+            typeFeedbackText(sysText);
+        } else if (st == platform::KeyboardStatus::Cancelled || st == platform::KeyboardStatus::Closed) {
+            feedbackSystemImeOpen_ = false;
+        }
+    }
     // Anchor any pending toast that was created before the first timestamp tick
     if (!toastText_.empty() && (toastUntilMs_ & kToastPendingFlag)) {
         uint64_t dur = toastUntilMs_ & ~kToastPendingFlag;
@@ -2989,9 +3442,9 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
 
         case Mode::StartMenu: {
             if (nav.up) {
-                startMenuIdx_ = (startMenuIdx_ + 6) % 7;
+                startMenuIdx_ = (startMenuIdx_ + 7) % 8;
             } else if (nav.down) {
-                startMenuIdx_ = (startMenuIdx_ + 1) % 7;
+                startMenuIdx_ = (startMenuIdx_ + 1) % 8;
             } else if (nav.back || nav.options) {
                 setMode(Mode::Explore);
             } else if (nav.accept) {
@@ -3002,7 +3455,8 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                     case 3: setMode(Mode::AvatarEditor); break;
                     case 4: setMode(Mode::Settings); break;
                     case 5: openTcgQuickAlbum(); break;
-                    case 6:
+                    case 6: setMode(Mode::Feedback); break;
+                    case 7:
                         saveProfile();
                         wantsClose_ = true;
                         return true;
@@ -4143,6 +4597,134 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
             }
             break;
         }
+
+        case Mode::Feedback: {
+            if (pendingFeedback_) {
+                if (nav.esc || (nav.back && !ui::g_keyboardHints.load())) {
+                    setMode(Mode::Explore);
+                }
+                break;
+            }
+            const bool hasSysKb = platform::systemKeyboardAvailable();
+            const int footerCount = hasSysKb ? 3 : 2;
+            auto zoneCols = [&](int z) -> int {
+                if (z == 0) return kFeedbackCategoryCount;
+                if (z >= 1 && z <= 4) return kFeedbackOskCols;
+                if (z == 5) return kFeedbackUtilCount;
+                return footerCount;
+            };
+            feedbackFocusZone_ = std::clamp(feedbackFocusZone_, 0, 6);
+            feedbackFocusCol_ = std::clamp(feedbackFocusCol_, 0, zoneCols(feedbackFocusZone_) - 1);
+
+            if (nav.l1) {
+                feedbackCategoryIdx_ = (feedbackCategoryIdx_ + kFeedbackCategoryCount - 1) % kFeedbackCategoryCount;
+                if (feedbackFocusZone_ == 0) feedbackFocusCol_ = feedbackCategoryIdx_;
+                break;
+            }
+            if (nav.r1) {
+                feedbackCategoryIdx_ = (feedbackCategoryIdx_ + 1) % kFeedbackCategoryCount;
+                if (feedbackFocusZone_ == 0) feedbackFocusCol_ = feedbackCategoryIdx_;
+                break;
+            }
+            if (nav.square) {
+                typeFeedbackText("\b");
+                break;
+            }
+            if (nav.triangle) {
+                typeFeedbackText(" ");
+                break;
+            }
+            if (nav.r2 || nav.options) {
+                submitFeedbackNow();
+                break;
+            }
+            if (nav.esc) {
+                setMode(Mode::Explore);
+                break;
+            }
+            if (nav.back) {
+                if (ui::g_keyboardHints.load() && !feedbackMessage_.empty()) {
+                    typeFeedbackText("\b");
+                } else {
+                    setMode(Mode::Explore);
+                }
+                break;
+            }
+            if (nav.up || nav.down) {
+                const int prevCols = zoneCols(feedbackFocusZone_);
+                const int nextZone = nav.up ? ((feedbackFocusZone_ + 6) % 7) : ((feedbackFocusZone_ + 1) % 7);
+                const int nextCols = zoneCols(nextZone);
+                if (nextZone == 0) {
+                    feedbackFocusCol_ = feedbackCategoryIdx_;
+                } else if (nextZone == 6) {
+                    const bool ready = utf8CodepointCount(sanitizeFeedbackText(feedbackMessage_)) >= kFeedbackMinChars;
+                    feedbackFocusCol_ = ready ? (footerCount - 1) : 0;
+                } else if (prevCols > 1 && nextCols > 1) {
+                    feedbackFocusCol_ = (feedbackFocusCol_ * (nextCols - 1) + (prevCols - 1) / 2) / (prevCols - 1);
+                } else {
+                    feedbackFocusCol_ = 0;
+                }
+                feedbackFocusZone_ = nextZone;
+                break;
+            }
+            if (nav.left || nav.right) {
+                const int cols = zoneCols(feedbackFocusZone_);
+                feedbackFocusCol_ = nav.left ? ((feedbackFocusCol_ + cols - 1) % cols)
+                                             : ((feedbackFocusCol_ + 1) % cols);
+                if (feedbackFocusZone_ == 0) {
+                    feedbackCategoryIdx_ = feedbackFocusCol_;
+                }
+                break;
+            }
+            if (nav.accept) {
+                if (feedbackFocusZone_ == 0) {
+                    feedbackCategoryIdx_ = std::clamp(feedbackFocusCol_, 0, kFeedbackCategoryCount - 1);
+                    feedbackFocusZone_ = 1;
+                    feedbackFocusCol_ = 0;
+                } else if (feedbackFocusZone_ >= 1 && feedbackFocusZone_ <= 4) {
+                    const char* keyStr = feedbackOskKey(
+                        feedbackAccents_, feedbackShift_, feedbackFocusZone_ - 1, feedbackFocusCol_);
+                    typeFeedbackText(keyStr);
+                } else if (feedbackFocusZone_ == 5) {
+                    switch (feedbackFocusCol_) {
+                        case 0:
+                            feedbackShift_ = !feedbackShift_;
+                            feedbackAutoShift_ = false;
+                            break;
+                        case 1:
+                            feedbackAccents_ = !feedbackAccents_;
+                            break;
+                        case 2:
+                            typeFeedbackText(" ");
+                            break;
+                        case 3:
+                            typeFeedbackText("\n");
+                            break;
+                        case 4:
+                            typeFeedbackText("\b");
+                            break;
+                        case 5:
+                            feedbackMessage_.clear();
+                            feedbackShift_ = true;
+                            feedbackAutoShift_ = true;
+                            feedbackStatusMsg_.clear();
+                            feedbackStatusError_ = false;
+                            break;
+                    }
+                } else if (feedbackFocusZone_ == 6) {
+                    if (feedbackFocusCol_ == 0) {
+                        setMode(Mode::Explore);
+                    } else if (hasSysKb && feedbackFocusCol_ == 1) {
+                        if (platform::openSystemKeyboard(loftText("Enviar Feedback"), feedbackMessage_, kFeedbackMaxChars)) {
+                            feedbackSystemImeOpen_ = true;
+                        }
+                    } else {
+                        submitFeedbackNow();
+                    }
+                }
+            }
+            break;
+        }
     }
 
     return wantsClose_;
@@ -4151,6 +4733,12 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
 bool LoftScreen::handleTouch(const app::shell::TouchEvent& ev) {
     using Kind = app::shell::TouchEvent::Kind;
     if (mode_ == Mode::KartGame) return kartUi_.handleTouch(ev);
+    if (mode_ == Mode::Feedback || mode_ == Mode::StartMenu) {
+        if (ev.kind == Kind::Down) {
+            return handlePointer(static_cast<int>(std::lround(ev.x)), static_cast<int>(std::lround(ev.y)), true, 0);
+        }
+        return true;
+    }
     if (mode_ != Mode::Explore || waitingForAccount_ || !hasLoftVirtualPad()) return false;
     if (ev.kind == Kind::Cancel) {
         touchMoveFinger_.reset();
@@ -4253,7 +4841,7 @@ bool LoftScreen::handlePointer(int x, int y, bool clicked, int wheelDelta) {
             }
             int listY = box.y + 48;
             int rowH = 52;
-            for (int i = 0; i < 7; ++i) {
+            for (int i = 0; i < 8; ++i) {
                 ui::Rect r{box.x + 12, listY + i * rowH, box.w - 24, rowH - 4};
                 if (pointInRect(x, y, r)) {
                     startMenuIdx_ = i;
@@ -4943,6 +5531,77 @@ bool LoftScreen::handlePointer(int x, int y, bool clicked, int wheelDelta) {
             return true;
         }
 
+        case Mode::Feedback: {
+            const bool hasSysKb = platform::systemKeyboardAvailable();
+            const FeedbackModalLayout L = computeFeedbackLayout(kVirtualW, kVirtualH, hasSysKb);
+            if (!pointInRect(x, y, L.box)) {
+                if (!pendingFeedback_) setMode(Mode::Explore);
+                return true;
+            }
+            if (pendingFeedback_) return true;
+            if (pointInRect(x, y, L.l1Pill)) {
+                ui::NavInput nav{};
+                nav.l1 = true;
+                handleInput(nav);
+                return true;
+            }
+            if (pointInRect(x, y, L.r1Pill)) {
+                ui::NavInput nav{};
+                nav.r1 = true;
+                handleInput(nav);
+                return true;
+            }
+            for (int i = 0; i < kFeedbackCategoryCount; ++i) {
+                if (pointInRect(x, y, L.categories[static_cast<size_t>(i)])) {
+                    feedbackCategoryIdx_ = i;
+                    feedbackFocusZone_ = 0;
+                    feedbackFocusCol_ = i;
+                    return true;
+                }
+            }
+            if (pointInRect(x, y, L.textBox)) {
+                if (hasSysKb && platform::openSystemKeyboard(loftText("Enviar Feedback"), feedbackMessage_, kFeedbackMaxChars)) {
+                    feedbackSystemImeOpen_ = true;
+                } else {
+                    feedbackFocusZone_ = 1;
+                }
+                return true;
+            }
+            for (int r = 0; r < kFeedbackOskRows; ++r) {
+                for (int c = 0; c < kFeedbackOskCols; ++c) {
+                    if (pointInRect(x, y, L.oskKeys[static_cast<size_t>(r)][static_cast<size_t>(c)])) {
+                        feedbackFocusZone_ = r + 1;
+                        feedbackFocusCol_ = c;
+                        ui::NavInput nav{};
+                        nav.accept = true;
+                        handleInput(nav);
+                        return true;
+                    }
+                }
+            }
+            for (int i = 0; i < kFeedbackUtilCount; ++i) {
+                if (pointInRect(x, y, L.utilButtons[static_cast<size_t>(i)])) {
+                    feedbackFocusZone_ = 5;
+                    feedbackFocusCol_ = i;
+                    ui::NavInput nav{};
+                    nav.accept = true;
+                    handleInput(nav);
+                    return true;
+                }
+            }
+            for (size_t i = 0; i < L.footerButtons.size(); ++i) {
+                if (pointInRect(x, y, L.footerButtons[i])) {
+                    feedbackFocusZone_ = 6;
+                    feedbackFocusCol_ = static_cast<int>(i);
+                    ui::NavInput nav{};
+                    nav.accept = true;
+                    handleInput(nav);
+                    return true;
+                }
+            }
+            return true;
+        }
+
         case Mode::Explore:
             return false;
     }
@@ -5123,6 +5782,9 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
             break;
         case Mode::Settings:
             renderSettingsModal(canvas);
+            break;
+        case Mode::Feedback:
+            renderFeedbackModal(canvas, nowSec);
             break;
     }
 
@@ -5307,6 +5969,9 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
     } else if (mode_ == Mode::Settings) {
         statusText = loftText("Configuracoes & Carteira");
         dotColor = kAccentBlue;
+    } else if (mode_ == Mode::Feedback) {
+        statusText = loftText("Feedback do Loft");
+        dotColor = kEmerald;
     }
 
     if (!statusText.empty()) {
@@ -5452,6 +6117,15 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
                 {HudHint::Kind::Face, ui::PadButton::Circle, "", loftText("Voltar")},
             };
             break;
+        case Mode::Feedback:
+            hints = {
+                {HudHint::Kind::Pill, ui::PadButton::L1, "L1/R1", loftText("Categorias")},
+                {HudHint::Kind::Face, ui::PadButton::Square, "", loftText("Apagar")},
+                {HudHint::Kind::Face, ui::PadButton::Triangle, "", loftText("Espaço")},
+                {HudHint::Kind::Face, ui::PadButton::Cross, "", loftText("Selecionar")},
+                {HudHint::Kind::Face, ui::PadButton::Circle, "", loftText("Voltar")},
+            };
+            break;
     }
 
     drawHudHintsRight(canvas, fonts_, cw - 32, cy, hints);
@@ -5488,32 +6162,43 @@ void LoftScreen::renderStartMenu(ui::Canvas& canvas) {
     fonts_.bold.draw(canvas, loftText("MENU DO LOFT"), box.x + 20, box.y + 15, 15, kTextDim);
     canvas.fillRect({box.x + 14, box.y + 40, box.w - 28, 1}, ui::rgba(255, 255, 255, 28));
 
-    static constexpr std::array<const char*, 7> kItems = {
+    static constexpr std::array<const char*, 8> kItems = {
         "Inventário",
         "Design",
         "Loja do Loft",
         "Editar Avatar",
         "Configurações",
         "Deck & Álbum TCG",
+        "Enviar Feedback",
         "Sair do Loft",
     };
 
     const int listY = box.y + 48;
     const int rowH = 52;
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < 8; ++i) {
         ui::Rect row{box.x + 12, listY + i * rowH, box.w - 24, rowH - 4};
         const bool sel = (i == startMenuIdx_);
-        const bool isExit = (i == 6);
+        const bool isExit = (i == 7);
         const bool isTcg = (i == 5);
+        const bool isFeedback = (i == 6);
         if (sel) {
             canvas.fillRect(row, isExit ? ui::rgba(220, 38, 38, 52)
-                                        : (isTcg ? kGoldBg : ui::rgba(59, 130, 246, 56)), 10);
-            canvas.strokeRect(row, isExit ? kDanger : (isTcg ? kGold : kBorderFocus), 2, 10);
-            drawPointerTriangle(canvas, row.x + 14, row.y + row.h / 2, 6, isExit ? kDanger : kGold);
+                                        : (isTcg ? kGoldBg : (isFeedback ? kEmeraldBg : ui::rgba(59, 130, 246, 56))), 10);
+            canvas.strokeRect(row, isExit ? kDanger : (isTcg ? kGold : (isFeedback ? kEmerald : kBorderFocus)), 2, 10);
+            drawPointerTriangle(canvas, row.x + 14, row.y + row.h / 2, 6,
+                                isExit ? kDanger : (isFeedback ? kEmerald : kGold));
         }
-        ui::Color ink = sel ? kTextPrimary : (isExit ? ui::rgba(252, 165, 165) : (isTcg ? kGold : kTextSecondary));
-        fonts_.semibold.draw(canvas, i == 5 ? tcg::tcgText(kItems[5]) : loftText(kItems[static_cast<size_t>(i)]), row.x + 34,
-                             fonts_.semibold.centeredY(row.y, row.h, 21), 21, ink);
+        ui::Color ink = sel ? kTextPrimary
+                            : (isExit ? ui::rgba(252, 165, 165)
+                                      : (isTcg ? kGold : (isFeedback ? ui::rgba(167, 243, 208) : kTextSecondary)));
+        fonts_.semibold.drawTruncated(
+            canvas,
+            i == 5 ? tcg::tcgText(kItems[5]) : loftText(kItems[static_cast<size_t>(i)]),
+            row.x + 34,
+            fonts_.semibold.centeredY(row.y, row.h, 21),
+            21,
+            row.w - 44,
+            ink);
     }
 }
 
@@ -7342,6 +8027,215 @@ void LoftScreen::renderSettingsModal(ui::Canvas& canvas) {
                                          15, row.w - dw - 36, kTextSecondary);
         }
     }
+}
+
+void LoftScreen::renderFeedbackModal(ui::Canvas& canvas, float nowSec) {
+    canvas.fillRect({0, 0, canvas.width(), canvas.height()}, kScrim);
+
+    const bool hasSysKb = platform::systemKeyboardAvailable();
+    const FeedbackModalLayout L = computeFeedbackLayout(canvas.width(), canvas.height(), hasSysKb);
+    const ui::Rect box = L.box;
+    const auto& activeCat = kFeedbackCategories[static_cast<size_t>(
+        std::clamp(feedbackCategoryIdx_, 0, kFeedbackCategoryCount - 1))];
+    drawModalFrame(canvas, box, activeCat.accent);
+
+    // Header
+    fonts_.bold.draw(canvas, loftText("Enviar Feedback"), box.x + 28, box.y + 18, 26, kTextPrimary);
+    fonts_.regular.drawTruncated(
+        canvas,
+        loftText("Envie sugestões, reporte problemas ou avalie sua experiência no Loft"),
+        box.x + 28, box.y + 50, 15, box.w - 300, kTextDim);
+
+    // Online / Offline status badge on header right
+    {
+        const bool isOnline = onlineAccount_ && (kartSettlementWriter || onlineWriter);
+        const std::string badgeTxt = isOnline ? loftText("Conectado ao Loft") : loftText("Modo Offline");
+        const int bw = fonts_.semibold.measure(badgeTxt, 14) + 38;
+        const ui::Rect badge{box.x + box.w - 28 - bw, box.y + 22, bw, 32};
+        canvas.fillRect(badge, isOnline ? kEmeraldBg : kGoldBg, 16);
+        canvas.strokeRect(badge, isOnline ? kEmeraldBorder : kGoldBorder, 1, 16);
+        canvas.fillCircle(static_cast<float>(badge.x + 15), static_cast<float>(badge.y + 16),
+                          4.5f, isOnline ? kEmerald : kGold);
+        fonts_.semibold.draw(canvas, badgeTxt, badge.x + 26,
+                             fonts_.semibold.centeredY(badge.y, badge.h, 14), 14,
+                             isOnline ? ui::rgba(167, 243, 208) : kGold);
+    }
+    canvas.fillRect({box.x + 24, box.y + 74, box.w - 48, 1}, ui::rgba(255, 255, 255, 24));
+
+    // Zone 0: Category selector with L1 / R1 bumper badges
+    auto drawBumperBadge = [&](ui::Rect r, const char* label) {
+        canvas.fillRect(r, ui::rgba(30, 41, 59, 220), 9);
+        canvas.strokeRect(r, ui::rgba(148, 163, 184, 140), 1, 9);
+        const int tw = fonts_.bold.measure(label, 13);
+        fonts_.bold.draw(canvas, label, r.x + (r.w - tw) / 2,
+                         fonts_.bold.centeredY(r.y, r.h, 13), 13, kTextSecondary);
+    };
+    const bool kbHints = ui::g_keyboardHints.load();
+    drawBumperBadge(L.l1Pill, kbHints ? "Q" : "L1");
+    drawBumperBadge(L.r1Pill, kbHints ? "E" : "R1");
+
+    for (int i = 0; i < kFeedbackCategoryCount; ++i) {
+        const ui::Rect cr = L.categories[static_cast<size_t>(i)];
+        const auto& cat = kFeedbackCategories[static_cast<size_t>(i)];
+        const bool selected = (feedbackCategoryIdx_ == i);
+        const bool focused = (!pendingFeedback_ && feedbackFocusZone_ == 0 && feedbackFocusCol_ == i);
+
+        canvas.fillRect(cr, selected ? ui::withAlpha(cat.accent, 48) : kRowBg, 11);
+        canvas.strokeRect(cr, focused ? ui::rgba(255, 255, 255)
+                                      : (selected ? cat.accent : kBorderMuted),
+                          (focused || selected) ? 2 : 1, 11);
+        canvas.fillCircle(static_cast<float>(cr.x + 18), static_cast<float>(cr.y + cr.h / 2),
+                          5.0f, selected ? cat.accent : kTextDim);
+        const std::string lbl = loftText(cat.label);
+        fonts_.bold.drawTruncated(
+            canvas, lbl, cr.x + 30, fonts_.bold.centeredY(cr.y, cr.h, 16),
+            16, cr.w - 40, selected ? kTextPrimary : kTextSecondary);
+    }
+
+    // Message input box with live word-wrap, blinking cursor & codepoint counter
+    const std::string sanitizedPreview = sanitizeFeedbackText(feedbackMessage_);
+    const int cpCount = utf8CodepointCount(feedbackMessage_);
+    const int cleanCount = utf8CodepointCount(sanitizedPreview);
+    const bool meetsMin = cleanCount >= kFeedbackMinChars;
+
+    canvas.fillRect(L.textBox, ui::rgba(10, 15, 25, 246), 14);
+    canvas.strokeRect(L.textBox, meetsMin ? kEmeraldBorder : kBorderFocus, 2, 14);
+
+    const bool cursorOn = !pendingFeedback_ && (std::fmod(nowSec, 1.0f) < 0.55f);
+    if (feedbackMessage_.empty()) {
+        const std::string ph = loftText("Digite sua mensagem com o teclado ou use as teclas abaixo (mín. 5 caracteres)...");
+        auto wrappedPh = fonts_.regular.wrap(ph, 18, L.textBox.w - 36, 3);
+        int py = L.textBox.y + 16;
+        for (size_t li = 0; li < wrappedPh.size(); ++li) {
+            fonts_.regular.draw(canvas, wrappedPh[li], L.textBox.x + 18, py, 18, kTextDim);
+            py += 25;
+        }
+        if (cursorOn) {
+            canvas.fillRect({L.textBox.x + 16, L.textBox.y + 18, 2, 20}, kEmerald);
+        }
+    } else {
+        std::string displayStr = feedbackMessage_;
+        if (cursorOn) displayStr += "|";
+        std::vector<std::string> allLines;
+        size_t start = 0;
+        while (start <= displayStr.size()) {
+            const size_t nl = displayStr.find('\n', start);
+            const std::string para = (nl == std::string::npos)
+                                         ? displayStr.substr(start)
+                                         : displayStr.substr(start, nl - start);
+            if (para.empty()) {
+                allLines.emplace_back("");
+            } else {
+                auto wrapped = fonts_.regular.wrap(para, 18, L.textBox.w - 36, 16);
+                for (auto& wl : wrapped) allLines.push_back(std::move(wl));
+            }
+            if (nl == std::string::npos) break;
+            start = nl + 1;
+        }
+        const int maxVisibleLines = 5;
+        const int firstLine = std::max(0, static_cast<int>(allLines.size()) - maxVisibleLines);
+        int ty = L.textBox.y + 14;
+        for (int li = firstLine; li < static_cast<int>(allLines.size()); ++li) {
+            fonts_.regular.draw(canvas, allLines[static_cast<size_t>(li)], L.textBox.x + 18, ty, 18, kTextPrimary);
+            ty += 24;
+        }
+    }
+
+    // Footer strip inside textBox: status / minimum hint on left, counter on right
+    canvas.fillRect({L.textBox.x + 14, L.textBox.y + L.textBox.h - 34, L.textBox.w - 28, 1},
+                    ui::rgba(255, 255, 255, 18));
+    const std::string counterStr = std::to_string(cpCount) + " / " + std::to_string(kFeedbackMaxChars);
+    const ui::Color counterCol = !meetsMin ? kTextDim : (cpCount >= 450 ? kGold : kEmerald);
+    const int cntW = fonts_.bold.measure(counterStr, 15);
+    fonts_.bold.draw(canvas, counterStr, L.textBox.x + L.textBox.w - 18 - cntW,
+                     L.textBox.y + L.textBox.h - 27, 15, counterCol);
+
+    const std::string leftInfo = !feedbackStatusMsg_.empty()
+                                     ? feedbackStatusMsg_
+                                     : (meetsMin ? std::string(loftText("Pronto para enviar"))
+                                                 : std::string(loftText("Mínimo de 5 caracteres")));
+    const ui::Color leftCol = !feedbackStatusMsg_.empty()
+                                  ? (feedbackStatusError_ ? ui::rgba(252, 165, 165) : kGold)
+                                  : (meetsMin ? ui::rgba(167, 243, 208) : kTextDim);
+    fonts_.semibold.drawTruncated(canvas, leftInfo, L.textBox.x + 18,
+                                  L.textBox.y + L.textBox.h - 27, 14,
+                                  L.textBox.w - cntW - 52, leftCol);
+
+    // Zones 1..4: Virtual On-Screen Keyboard (OSK)
+    for (int r = 0; r < kFeedbackOskRows; ++r) {
+        for (int c = 0; c < kFeedbackOskCols; ++c) {
+            const ui::Rect kr = L.oskKeys[static_cast<size_t>(r)][static_cast<size_t>(c)];
+            const bool focused = (!pendingFeedback_ && feedbackFocusZone_ == (r + 1) && feedbackFocusCol_ == c);
+            const char* keyLabel = feedbackOskKey(feedbackAccents_, feedbackShift_, r, c);
+
+            canvas.fillRect(kr, focused ? kRowFocusBg : ui::rgba(26, 35, 52, 232), 10);
+            canvas.strokeRect(kr, focused ? kGold : ui::rgba(71, 85, 105, 180), focused ? 2 : 1, 10);
+            const int kw = fonts_.bold.measure(keyLabel, 20);
+            fonts_.bold.draw(canvas, keyLabel, kr.x + (kr.w - kw) / 2,
+                             fonts_.bold.centeredY(kr.y, kr.h, 20), 20,
+                             focused ? kGold : kTextPrimary);
+        }
+    }
+
+    // Zone 5: OSK Utility Row (Shift, Symbols, Space, Newline, Backspace, Clear)
+    const std::array<std::string, kFeedbackUtilCount> utilLabels = {
+        std::string("Aa ") + loftText("Maiúsc."),
+        std::string("Áé# ") + loftText("Símbolos"),
+        loftText("Espaço"),
+        std::string("↵ ") + loftText("Linha"),
+        std::string("← ") + loftText("Apagar"),
+        loftText("Limpar"),
+    };
+    for (int i = 0; i < kFeedbackUtilCount; ++i) {
+        const ui::Rect ur = L.utilButtons[static_cast<size_t>(i)];
+        const bool focused = (!pendingFeedback_ && feedbackFocusZone_ == 5 && feedbackFocusCol_ == i);
+        const bool toggled = (i == 0 && feedbackShift_) || (i == 1 && feedbackAccents_);
+        const ui::Color bg = focused ? kRowFocusBg : (toggled ? ui::rgba(59, 130, 246, 64) : kRowBg);
+        const ui::Color border = focused ? kGold : (toggled ? kBorderFocus : kBorderMuted);
+        canvas.fillRect(ur, bg, 10);
+        canvas.strokeRect(ur, border, (focused || toggled) ? 2 : 1, 10);
+        const std::string& lbl = utilLabels[static_cast<size_t>(i)];
+        const int lw = std::min(ur.w - 14, fonts_.semibold.measure(lbl, 16));
+        fonts_.semibold.drawTruncated(
+            canvas, lbl, ur.x + (ur.w - lw) / 2,
+            fonts_.semibold.centeredY(ur.y, ur.h, 16), 16, ur.w - 12,
+            focused ? kGold : (toggled ? ui::rgba(191, 219, 254) : kTextSecondary));
+    }
+
+    // Zone 6: Primary Footer Buttons (Cancel, optional Console Keyboard, Send Feedback)
+    for (size_t i = 0; i < L.footerButtons.size(); ++i) {
+        const ui::Rect br = L.footerButtons[i];
+        const bool focused = (!pendingFeedback_ && feedbackFocusZone_ == 6 &&
+                              feedbackFocusCol_ == static_cast<int>(i));
+        const bool isSend = (i + 1 == L.footerButtons.size());
+        const bool isCancel = (i == 0);
+        if (isCancel) {
+            drawPillButton(canvas, fonts_, br, loftText("Cancelar"), focused, kDanger);
+        } else if (!isSend) {
+            drawPillButton(canvas, fonts_, br, loftText("Teclado do Console"), focused, kAccentBlue);
+        } else {
+            const std::string sendLabel = pendingFeedback_ ? loftText("Enviando...") : loftText("Enviar Feedback");
+            if (focused) {
+                drawPillButton(canvas, fonts_, br, sendLabel, true, meetsMin ? kEmerald : kBorderFocus);
+            } else if (meetsMin && !pendingFeedback_) {
+                canvas.fillRect(br, ui::rgba(16, 185, 129, 46), 12);
+                canvas.strokeRect(br, kEmerald, 2, 12);
+                const int tw = fonts_.bold.measure(sendLabel, 19);
+                fonts_.bold.draw(canvas, sendLabel, br.x + (br.w - tw) / 2,
+                                 fonts_.bold.centeredY(br.y, br.h, 19), 19, ui::rgba(209, 250, 229));
+            } else {
+                drawPillButton(canvas, fonts_, br, sendLabel, false, kBorderMuted);
+            }
+        }
+    }
+
+    // Bottom controller/keyboard shortcut legend inside modal
+    const std::string shortcutHint = ui::formatPromptText(
+        loftText("L1/R1 Categoria  •  [Quadrado] Apagar  •  [Triangulo] Espaço  •  R2 Enviar"));
+    const int shW = std::min(box.w - 56, fonts_.semibold.measure(shortcutHint, 14));
+    fonts_.semibold.drawTruncated(
+        canvas, shortcutHint, box.x + (box.w - shW) / 2,
+        box.y + box.h - 38, 14, box.w - 56, kTextDim);
 }
 
 } // namespace xc::loft
