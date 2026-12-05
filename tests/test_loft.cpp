@@ -7307,6 +7307,251 @@ void testTcgDynamicOpponentsAndUiGallery() {
 
 } // namespace
 
+void testTcgWeeklyShowcaseAndParity() {
+    using namespace xc;
+    using namespace xc::loft::tcg;
+
+    const auto& cat = TcgCatalog::shared();
+    CHECK(cat.isLoaded());
+
+    // 1. Exact Python <-> C++ deterministic parity across 12 consecutive weeks (including 2025->2026 ISO rollover)
+    constexpr int64_t kBaseMonday = 1764547200LL; // 2025-12-01 00:00:00 UTC
+    struct GoldenWeek {
+        int w;
+        const char* weekKey;
+        const char* themeId;
+        const char* cards[3];
+    };
+    static constexpr GoldenWeek kGolden[12] = {
+        {0,  "2025-W49", "frost",  {"s01_062", "s01_042", "s01_025"}},
+        {1,  "2025-W50", "nature", {"s01_083", "s01_048", "s01_026"}},
+        {2,  "2025-W51", "solar",  {"s01_059", "s01_044", "s01_074"}},
+        {3,  "2025-W52", "umbral", {"s01_085", "s01_045", "s01_036"}},
+        {4,  "2026-W01", "royal",  {"s01_084", "s01_044", "s01_028"}},
+        {5,  "2026-W02", "flame",  {"s01_056", "s01_041", "s01_071"}},
+        {6,  "2026-W03", "frost",  {"s01_052", "s01_047", "s01_072"}},
+        {7,  "2026-W04", "nature", {"s01_058", "s01_043", "s01_030"}},
+        {8,  "2026-W05", "solar",  {"s01_064", "s01_049", "s01_035"}},
+        {9,  "2026-W06", "umbral", {"s01_060", "s01_095", "s01_039"}},
+        {10, "2026-W07", "royal",  {"s01_054", "s01_048", "s01_033"}},
+        {11, "2026-W08", "flame",  {"s01_081", "s01_066", "s01_019"}},
+    };
+    for (const auto& g : kGolden) {
+        const auto st = cat.buildWeeklyShop(kBaseMonday + static_cast<int64_t>(g.w) * 604800LL);
+        CHECK(st.weekKey == g.weekKey);
+        CHECK(st.themeId == g.themeId);
+        CHECK(st.items[0].cardId == g.cards[0]);
+        CHECK(st.items[1].cardId == g.cards[1]);
+        CHECK(st.items[2].cardId == g.cards[2]);
+    }
+
+    // 2. Simulate 100 consecutive weeks: NEVER Epic, Legendary, Full-Art, Foil, or Basic Energy; never repeats previous week!
+    std::array<std::string, 3> prevCards{};
+    for (int w = 0; w < 100; ++w) {
+        const int64_t ts = kBaseMonday + static_cast<int64_t>(w) * 604800LL;
+        const auto st = cat.buildWeeklyShop(ts);
+        CHECK(st.renewsAt == ts + 604800LL);
+        CHECK(st.items[0].rarity == TcgRarity::Common   && st.items[0].priceGold == 35);
+        CHECK(st.items[1].rarity == TcgRarity::Uncommon && st.items[1].priceGold == 90);
+        CHECK(st.items[2].rarity == TcgRarity::Rare     && st.items[2].priceGold == 250);
+        for (int s = 0; s < 3; ++s) {
+            const auto& cid = st.items[static_cast<size_t>(s)].cardId;
+            CHECK(!cid.empty());
+            CHECK(cid.find('@') == std::string::npos);
+            const TcgCardDef* def = cat.findCard(cid);
+            CHECK(def != nullptr);
+            CHECK(!def->isBasicEnergy());
+            CHECK(def->kind != TcgCardKind::Energy);
+            CHECK(def->rarity != TcgRarity::Epic);
+            CHECK(def->rarity != TcgRarity::Legendary);
+            CHECK(def->rarity == st.items[static_cast<size_t>(s)].rarity);
+            if (w > 0) {
+                for (const auto& pc : prevCards) CHECK(cid != pc);
+            }
+        }
+        prevCards = {st.items[0].cardId, st.items[1].cardId, st.items[2].cardId};
+    }
+
+    // 3. Offline LoftScreen + BoosterShop UI, R3 Zoom, 1-copy/week limit, insufficient Gold, persistence & next-week rollover
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    ui::Canvas canvas(1920, 1080);
+    const std::string path = "/tmp/psbox_loft_weekly_tcg_test.json";
+    std::remove(path.c_str());
+
+    loft::LoftScreen loft(fonts);
+    loft.open(path, "DuelistaSemanal");
+    loft.map().wallet().gold = 160; // Enough for Common (35G) + Uncommon (90G) = 125G, leaving 35G (< 250G Rare)
+    loft.avatar().resetPosition(20.5f * loft::kTileSize, 7.4f * loft::kTileSize, loft::Facing::Up);
+    CHECK(loft.interactNearest());
+    auto& tui = loft.tcgUi();
+    tui.setWeeklyShopClock(kBaseMonday + 5 * 604800LL + 90000LL); // 2026-W02 (Coleção da Chama), ~5d 23h left
+    tui.syncExternalGold(loft.map().wallet().gold);
+    tui.openBoosterShopScreen();
+    CHECK(tui.screen() == TcgScreen::BoosterShop);
+
+    auto dumpShot = [&](const char* name) {
+        const char* outDir = std::getenv("PSBOX_CAPTURE_WEEKLY_SHOP_DIR");
+        if (!outDir || !outDir[0]) return;
+        writeCanvasPpm(canvas, std::string(outDir) + "/" + name + ".ppm");
+    };
+
+    loft.render(canvas, 1000);
+    CHECK(canvasVaried(canvas));
+    dumpShot("1_weekly_shop_before_buy");
+
+    // Navigate Left from Booster (0) -> Slot 2 Rare (btn=4), test R3 2-stage Zoom on weekly card
+    loft.handleInput(ui::NavInput{.left = true});
+    CHECK(tui.boosterFocusButton() == 4);
+    loft.render(canvas, 1100);
+    dumpShot("2_weekly_shop_focus_rare");
+
+    loft.handleInput(ui::NavInput{.r3 = true});
+    CHECK(tui.isCardZoomOpen());
+    CHECK(!tui.isCardZoomFullScreenArt());
+    loft.render(canvas, 1200);
+    dumpShot("3_weekly_shop_r3_zoom");
+    loft.handleInput(ui::NavInput{.r3 = true});
+    CHECK(tui.isCardZoomFullScreenArt());
+    loft.handleInput(ui::NavInput{.back = true});
+    CHECK(!tui.isCardZoomOpen());
+
+    // Navigate Left twice -> Slot 0 Common (btn=2, 35G) and buy with [x]!
+    loft.handleInput(ui::NavInput{.left = true});
+    loft.handleInput(ui::NavInput{.left = true});
+    CHECK(tui.boosterFocusButton() == 2);
+    const auto wkBefore = tui.currentWeeklyShop();
+    const std::string c0 = wkBefore.items[0].cardId;
+    const std::string c1 = wkBefore.items[1].cardId;
+    const int prevOwned0 = cat.ownedCount(loft.map().tcgProfile(), {c0, false, false});
+
+    loft.handleInput(ui::NavInput{.accept = true});
+    loft.update(1300);
+    CHECK(loft.map().wallet().gold == 125);
+    CHECK(cat.ownedCount(loft.map().tcgProfile(), {c0, false, false}) == prevOwned0 + 1);
+    CHECK(cat.ownedCount(loft.map().tcgProfile(), {c0, true, false}) == 0);
+    CHECK(cat.ownedCount(loft.map().tcgProfile(), {c0, false, true}) == 0);
+    CHECK(tui.currentWeeklyShop().items[0].bought);
+
+    // Second buy on same slot in same week is blocked!
+    CHECK(!tui.buyWeeklyCard(0));
+    CHECK(loft.map().wallet().gold == 125);
+
+    // Navigate Right -> Slot 1 Uncommon (btn=3, 90G) and buy -> leaves 35 Gold
+    loft.handleInput(ui::NavInput{.right = true});
+    CHECK(tui.boosterFocusButton() == 3);
+    loft.handleInput(ui::NavInput{.accept = true});
+    loft.update(1400);
+    CHECK(loft.map().wallet().gold == 35);
+    CHECK(tui.currentWeeklyShop().items[1].bought);
+
+    // Navigate Right -> Slot 2 Rare (btn=4, 250G) with only 35 Gold -> blocked for insufficient Gold!
+    loft.handleInput(ui::NavInput{.right = true});
+    CHECK(tui.boosterFocusButton() == 4);
+    loft.handleInput(ui::NavInput{.accept = true});
+    loft.update(1500);
+    CHECK(loft.map().wallet().gold == 35);
+    CHECK(!tui.currentWeeklyShop().items[2].bought);
+
+    loft.render(canvas, 1600);
+    CHECK(canvasVaried(canvas));
+    dumpShot("4_weekly_shop_after_buy");
+
+    // Verify all 6 languages render BoosterShop cleanly without crashes
+    const auto savedLang = ui::language();
+    for (int li = 0; li < static_cast<int>(ui::Language::Count); ++li) {
+        ui::setLanguage(static_cast<ui::Language>(li));
+        loft.render(canvas, 1700);
+        CHECK(canvasVaried(canvas));
+    }
+    ui::setLanguage(savedLang);
+
+    // Reload profile from JSON -> bought flags persist in same week, and automatically reset next week (+604800s)!
+    loft::LoftMap reloaded;
+    CHECK(reloaded.loadFromFile(path));
+    CHECK(reloaded.tcgProfile().weeklyShopWeekKey == wkBefore.weekKey);
+    CHECK(reloaded.tcgProfile().weeklyShopBought[0]);
+    CHECK(reloaded.tcgProfile().weeklyShopBought[1]);
+    CHECK(!reloaded.tcgProfile().weeklyShopBought[2]);
+
+    tui.setWeeklyShopClock(kBaseMonday + 6 * 604800LL + 90000LL);
+    const auto wkNext = tui.currentWeeklyShop();
+    CHECK(wkNext.weekKey != wkBefore.weekKey);
+    CHECK(!wkNext.items[0].bought && !wkNext.items[1].bought && !wkNext.items[2].bought);
+    CHECK(tui.buyWeeklyCard(0));
+    loft.update(1800);
+    CHECK(loft.map().wallet().gold == 0);
+    CHECK(tui.currentWeeklyShop().items[0].bought);
+
+    // 4. Online snapshot & onlineWeeklyBuy integration
+    json::Value lastReq;
+    loft.onlineWriter = [&](json::Value req) {
+        lastReq = req;
+        auto snap = *json::parse(R"({
+            "xuid":"xuid-wk",
+            "revision":2,
+            "gold":65,
+            "packsOpened":0,
+            "activeDeck":0,
+            "inventory":{},
+            "placements":[],
+            "collection":{"s01_056":1},
+            "decks":[{"slot":0,"name":"Deck","cards":{}}],
+            "tcgWeeklyShop":{
+                "weekIndex":2921,
+                "weekKey":"2026-W02",
+                "setId":"S01",
+                "themeId":"flame",
+                "renewsAt":1768176000,
+                "items":[
+                    {"slot":0,"card":"s01_056","rarity":"common","price":35,"bought":true},
+                    {"slot":1,"card":"s01_041","rarity":"uncommon","price":90,"bought":false},
+                    {"slot":2,"card":"s01_071","rarity":"rare","price":250,"bought":false}
+                ]
+            }
+        })");
+        auto wp = json::Value::object();
+        wp.set("weekKey", "2026-W02");
+        wp.set("slot", 0);
+        wp.set("card", "s01_056");
+        wp.set("price", 35);
+        snap.set("weeklyPurchase", std::move(wp));
+        return snap;
+    };
+    auto initSnap = *json::parse(R"({
+        "xuid":"xuid-wk",
+        "revision":1,
+        "gold":100,
+        "packsOpened":0,
+        "activeDeck":0,
+        "inventory":{},
+        "placements":[],
+        "collection":{},
+        "decks":[{"slot":0,"name":"Deck","cards":{}}],
+        "tcgWeeklyShop":{
+            "weekIndex":2921,
+            "weekKey":"2026-W02",
+            "setId":"S01",
+            "themeId":"flame",
+            "renewsAt":1768176000,
+            "items":[
+                {"slot":0,"card":"s01_056","rarity":"common","price":35,"bought":false},
+                {"slot":1,"card":"s01_041","rarity":"uncommon","price":90,"bought":false},
+                {"slot":2,"card":"s01_071","rarity":"rare","price":250,"bought":false}
+            ]
+        }
+    })");
+    loft.applyOnlineSnapshot(initSnap);
+    CHECK(static_cast<bool>(tui.onlineWeeklyBuy));
+    CHECK(tui.buyWeeklyCard(0));
+    CHECK(lastReq["weeklyCard"]["slot"].asInt() == 0);
+    CHECK(lastReq["weeklyCard"]["weekKey"].str() == "2026-W02");
+    CHECK(tui.currentGold() == 65);
+    CHECK(tui.currentWeeklyShop().items[0].bought);
+
+    std::remove(path.c_str());
+}
+
 void runLoftTests() {
     testLoftSouthEntrance();
     testOnlineLoftProjection();
@@ -7351,6 +7596,7 @@ void runLoftTests() {
     testTcgM4DuelArenaAnimationsAndAutoPass();
     testTcgCardZoomAndArtworkShowcase();
     testTcgDynamicOpponentsAndUiGallery();
+    testTcgWeeklyShowcaseAndParity();
     ui::setLanguage(previousLanguage);
     testLoftProportionsCollidersCurtainsRugsAndNeon();
     testDynamicInputPromptsAndKartAlignment();

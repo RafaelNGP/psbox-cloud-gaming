@@ -752,6 +752,211 @@ std::vector<TcgBoosterPull> TcgCatalog::openBoosterPack(TcgProfile& profile, uin
     return pack;
 }
 
+namespace {
+
+constexpr int64_t kWeeklyEpochOffsetUtc = 345600LL; // Monday 1970-01-05 00:00:00 UTC
+constexpr int64_t kWeeklySeconds = 604800LL;
+
+struct WeeklyThemeDef {
+    const char* id;
+    TcgElement element;
+    bool allElements;
+    const char* sourceTitle;
+};
+
+constexpr std::array<WeeklyThemeDef, kWeeklyThemeCount> kWeeklyThemes = {{
+    {"flame",  TcgElement::Fire,   false, "Coleção da Chama"},
+    {"frost",  TcgElement::Frost,  false, "Coleção Glacial"},
+    {"nature", TcgElement::Nature, false, "Coleção Silvestre"},
+    {"solar",  TcgElement::Light,  false, "Coleção Solar"},
+    {"umbral", TcgElement::Shadow, false, "Coleção Umbral"},
+    {"royal",  TcgElement::Light,  true,  "Coleção Real"},
+}};
+
+uint32_t weeklyMix32(uint32_t value) {
+    uint32_t x = value + 0x9E3779B9u;
+    x = (x ^ (x >> 16)) * 0x85EBCA6Bu;
+    x = (x ^ (x >> 13)) * 0xC2B2AE35u;
+    return x ^ (x >> 16);
+}
+
+std::string isoWeekKeyFromMonday(int64_t weekStart) {
+    const int64_t thuDays = (weekStart + 3 * 86400LL) / 86400LL;
+    const int64_t z = thuDays + 719468LL;
+    const int64_t era = (z >= 0 ? z : z - 146096LL) / 146097LL;
+    const int64_t doe = z - era * 146097LL;
+    const int64_t yoe = (doe - doe / 1460LL + doe / 36524LL - doe / 146096LL) / 365LL;
+    const int64_t y = yoe + era * 400LL;
+    const int64_t doy = doe - (365LL * yoe + yoe / 4LL - yoe / 100LL);
+    const int64_t mp = (5LL * doy + 2LL) / 153LL;
+    const int64_t m = mp + (mp < 10LL ? 3LL : -9LL);
+    const int64_t year = y + (m <= 2LL ? 1LL : 0LL);
+    const int64_t y0 = year - 1LL;
+    const int64_t leaps = y0 / 4LL - y0 / 100LL + y0 / 400LL - (1969LL / 4LL - 1969LL / 100LL + 1969LL / 400LL);
+    const int64_t jan1Days = (year - 1970LL) * 365LL + leaps;
+    const int64_t isoWeek = 1LL + (thuDays - jan1Days) / 7LL;
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%04lld-W%02lld",
+                  static_cast<long long>(year), static_cast<long long>(isoWeek));
+    return std::string(buf);
+}
+
+std::string extractCardSetCode(const std::string& cardId) {
+    const size_t pos = cardId.find('_');
+    if (pos == std::string::npos || pos == 0) return "S01";
+    std::string out = cardId.substr(0, pos);
+    for (char& ch : out) {
+        if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+    }
+    return out;
+}
+
+} // namespace
+
+const char* TcgCatalog::weeklyThemeSourceTitle(const std::string& themeId,
+                                               TcgElement* outElem,
+                                               bool* outAllElements) {
+    for (const auto& t : kWeeklyThemes) {
+        if (themeId == t.id) {
+            if (outElem) *outElem = t.element;
+            if (outAllElements) *outAllElements = t.allElements;
+            return t.sourceTitle;
+        }
+    }
+    if (outElem) *outElem = kWeeklyThemes[0].element;
+    if (outAllElements) *outAllElements = kWeeklyThemes[0].allElements;
+    return kWeeklyThemes[0].sourceTitle;
+}
+
+TcgWeeklyShopState TcgCatalog::buildWeeklyShop(int64_t nowEpochSec, const TcgProfile* profile) const {
+    const int64_t clamped = std::max<int64_t>(kWeeklyEpochOffsetUtc, nowEpochSec);
+    const int64_t weekIndex = (clamped - kWeeklyEpochOffsetUtc) / kWeeklySeconds;
+    const int64_t weekStart = kWeeklyEpochOffsetUtc + weekIndex * kWeeklySeconds;
+    const int64_t renewsAt = weekStart + kWeeklySeconds;
+
+    TcgWeeklyShopState out;
+    out.weekIndex = weekIndex;
+    out.weekKey = isoWeekKeyFromMonday(weekStart);
+    out.renewsAt = renewsAt;
+
+    constexpr std::array<TcgRarity, kWeeklyShopSlotCount> kSlotRarities = {
+        TcgRarity::Common, TcgRarity::Uncommon, TcgRarity::Rare
+    };
+    constexpr std::array<int, kWeeklyShopSlotCount> kSlotPrices = {35, 90, 250};
+
+    struct EligibleCard {
+        std::string id;
+        std::string setCode;
+        TcgRarity rarity;
+        TcgElement element;
+    };
+    std::vector<EligibleCard> sortedCards;
+    sortedCards.reserve(cards_.size());
+    for (const auto& c : cards_) {
+        if (c.isBasicEnergy() || c.kind == TcgCardKind::Energy) continue;
+        if (c.rarity != TcgRarity::Common && c.rarity != TcgRarity::Uncommon && c.rarity != TcgRarity::Rare) continue;
+        if (c.id.empty() || c.id.find('@') != std::string::npos) continue;
+        sortedCards.push_back({c.id, extractCardSetCode(c.id), c.rarity, c.element});
+    }
+    std::sort(sortedCards.begin(), sortedCards.end(),
+              [](const EligibleCard& a, const EligibleCard& b) { return a.id < b.id; });
+
+    std::vector<std::string> sets;
+    std::array<std::vector<const EligibleCard*>, kWeeklyShopSlotCount> globalPools;
+    std::map<std::pair<std::string, int>, std::vector<const EligibleCard*>> setPools;
+    for (const auto& ec : sortedCards) {
+        if (std::find(sets.begin(), sets.end(), ec.setCode) == sets.end()) {
+            sets.push_back(ec.setCode);
+        }
+        const int slotIdx = (ec.rarity == TcgRarity::Common) ? 0 : (ec.rarity == TcgRarity::Uncommon ? 1 : 2);
+        globalPools[static_cast<size_t>(slotIdx)].push_back(&ec);
+        setPools[{ec.setCode, slotIdx}].push_back(&ec);
+    }
+    std::sort(sets.begin(), sets.end());
+    if (sets.empty()) sets.push_back("S01");
+
+    std::vector<std::string> prevCards;
+    const int64_t startU = std::max<int64_t>(0, weekIndex - 6);
+    for (int64_t u = startU; u <= weekIndex; ++u) {
+        const size_t setIdx = static_cast<size_t>(u % static_cast<int64_t>(sets.size()));
+        const std::string& setCode = sets[setIdx];
+        const size_t themeIdx = static_cast<size_t>(((u / static_cast<int64_t>(sets.size())) + static_cast<int64_t>(setIdx))
+                                                    % static_cast<int64_t>(kWeeklyThemes.size()));
+        const auto& theme = kWeeklyThemes[themeIdx];
+
+        std::vector<std::string> usedThisWeek;
+        std::array<TcgWeeklyShopItem, kWeeklyShopSlotCount> weekPicks{};
+
+        for (int slot = 0; slot < kWeeklyShopSlotCount; ++slot) {
+            auto itSet = setPools.find({setCode, slot});
+            const auto& basePool = (itSet != setPools.end() && !itSet->second.empty())
+                                       ? itSet->second
+                                       : globalPools[static_cast<size_t>(slot)];
+
+            std::vector<std::string> themedPool;
+            for (const EligibleCard* ec : basePool) {
+                if (theme.allElements || ec->element == theme.element) {
+                    themedPool.push_back(ec->id);
+                }
+            }
+            if (themedPool.empty()) {
+                for (const EligibleCard* ec : basePool) themedPool.push_back(ec->id);
+            }
+
+            auto notUsed = [&](const std::string& cid) {
+                return std::find(prevCards.begin(), prevCards.end(), cid) == prevCards.end() &&
+                       std::find(usedThisWeek.begin(), usedThisWeek.end(), cid) == usedThisWeek.end();
+            };
+
+            std::vector<std::string> candidates;
+            for (const auto& cid : themedPool) {
+                if (notUsed(cid)) candidates.push_back(cid);
+            }
+            if (candidates.empty()) {
+                for (const EligibleCard* ec : basePool) {
+                    if (notUsed(ec->id)) candidates.push_back(ec->id);
+                }
+            }
+            if (candidates.empty()) {
+                candidates = themedPool;
+            }
+
+            std::string picked;
+            if (!candidates.empty()) {
+                const uint32_t u32 = static_cast<uint32_t>(static_cast<uint64_t>(u) & 0xFFFFFFFFull);
+                const uint32_t h = weeklyMix32(u32 * 0x045D9F3Bu + static_cast<uint32_t>(slot + 1) * 0x119DE1F3u);
+                picked = candidates[h % candidates.size()];
+                usedThisWeek.push_back(picked);
+            }
+
+            weekPicks[static_cast<size_t>(slot)] = TcgWeeklyShopItem{
+                slot,
+                picked,
+                kSlotRarities[static_cast<size_t>(slot)],
+                kSlotPrices[static_cast<size_t>(slot)],
+                false
+            };
+        }
+
+        prevCards = std::move(usedThisWeek);
+        if (u == weekIndex) {
+            out.setId = setCode;
+            out.themeId = theme.id;
+            out.themeTitle = tcgText(theme.sourceTitle);
+            out.themeElement = theme.element;
+            out.themeAllElements = theme.allElements;
+            out.items = std::move(weekPicks);
+        }
+    }
+
+    if (profile && profile->weeklyShopWeekKey == out.weekKey) {
+        for (int s = 0; s < kWeeklyShopSlotCount; ++s) {
+            out.items[static_cast<size_t>(s)].bought = profile->weeklyShopBought[static_cast<size_t>(s)];
+        }
+    }
+    return out;
+}
+
 const std::array<TcgAiOpponentDef, kAiOpponentCount>& TcgCatalog::aiOpponents() {
     static constexpr std::array<TcgAiOpponentDef, kAiOpponentCount> kOpponents = {{
         {0,  TcgAiTier::Apprentice,  TcgElement::Nature, TcgElement::Frost,  "s01_053", false,

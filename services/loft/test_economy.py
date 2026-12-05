@@ -1851,6 +1851,157 @@ class EconomyTest(unittest.TestCase):
                     running_gold += new_top
                     self.assertEqual((code, k_settled["kartReward"], k_settled["gold"]), (200, new_top, running_gold))
 
+    def test_tcg_weekly_showcase_100_weeks_limits_idempotency_and_rollover(self):
+        card_meta = {row[0]: (row[1], row[2], row[3]) for row in economy.CATALOG["booster"]["cards"]}
+        t0 = 1764547200  # Monday 2025-12-01 00:00:00 UTC
+        prev_cards = set()
+        seen_themes = set()
+
+        for w in range(100):
+            ts = t0 + w * 604800
+            shop = economy.weekly_tcg_shop(now=ts)
+            self.assertEqual(shop["renewsAt"], ts + 604800)
+            self.assertEqual(shop["setId"], "S01")
+            seen_themes.add(shop["themeId"])
+            items = shop["items"]
+            self.assertEqual(len(items), 3)
+            self.assertEqual([it["slot"] for it in items], [0, 1, 2])
+            self.assertEqual([it["rarity"] for it in items], ["common", "uncommon", "rare"])
+            self.assertEqual([it["price"] for it in items], [35, 90, 250])
+
+            week_cards = [it["card"] for it in items]
+            self.assertEqual(len(set(week_cards)), 3)
+            for cid, expected_rarity in zip(week_cards, ("common", "uncommon", "rare")):
+                self.assertNotIn("@", cid)
+                self.assertIn(cid, card_meta)
+                rarity, is_basic, _has_fa = card_meta[cid]
+                self.assertEqual(rarity, expected_rarity)
+                self.assertNotIn(rarity, ("epic", "legendary"))
+                self.assertFalse(is_basic)
+
+            if w > 0:
+                self.assertTrue(prev_cards.isdisjoint(week_cards), f"Repeated card at week {w}: {prev_cards} vs {week_cards}")
+            prev_cards = set(week_cards)
+
+        self.assertEqual(seen_themes, {"flame", "frost", "nature", "solar", "umbral", "royal"})
+
+        # Verify multi-set rotation readiness (e.g. when S02 cards join S01 in the future)
+        multi_cat = {
+            "booster": {
+                "cards": list(economy.CATALOG["booster"]["cards"]) + [
+                    ["s02_001", "common", False, False],
+                    ["s02_002", "common", False, False],
+                    ["s02_003", "uncommon", False, False],
+                    ["s02_004", "uncommon", False, False],
+                    ["s02_005", "rare", False, False],
+                    ["s02_006", "rare", False, False],
+                    ["s02_007", "epic", False, True],
+                    ["s02_008", "legendary", False, True],
+                    ["s02_009", "common", True, False],
+                ],
+                "weeklyShop": economy.CATALOG["booster"]["weeklyShop"],
+            }
+        }
+        multi_sets = {economy.weekly_tcg_shop(now=t0 + w * 604800, catalog=multi_cat)["setId"] for w in range(4)}
+        self.assertEqual(multi_sets, {"S01", "S02"})
+        for w in range(12):
+            ms = economy.weekly_tcg_shop(now=t0 + w * 604800, catalog=multi_cat)
+            for it in ms["items"]:
+                self.assertNotIn(it["card"], ("s02_007", "s02_008", "s02_009"))
+
+        # Authoritative weekly-buy endpoint, 1-per-slot weekly limit, idempotent retry, insufficient Gold & rollover
+        now = [t0 + 3600]
+        with patch.object(economy, "time", side_effect=lambda: now[0]):
+            _, session = self.post("session", "test-A")
+            auth = "Bearer " + session["token"]
+            with closing(economy.open_db()) as db, db:
+                # Set player balance to 150 Gold so Slot 0 (35G) + Slot 1 (90G) leaves 25G (< 250G Rare)
+                db.execute(
+                    "INSERT INTO ledger(xuid, ref, delta, created) VALUES('123', 'admin-adjust:wktest', ?, ?)",
+                    (150 - economy.STARTER_GOLD, now[0]),
+                )
+
+            code, snap0 = self.post("presence", auth)
+            self.assertEqual(code, 200)
+            self.assertEqual(snap0["gold"], 150)
+            wk0 = snap0["tcgWeeklyShop"]
+            self.assertEqual([it["bought"] for it in wk0["items"]], [False, False, False])
+            c0 = wk0["items"][0]["card"]
+            c1 = wk0["items"][1]["card"]
+            c2 = wk0["items"][2]["card"]
+            before_c0 = snap0["collection"].get(c0, 0)
+            before_c1 = snap0["collection"].get(c1, 0)
+
+            # 1) Buy Common slot 0 (35G) via POST /v1/tcg/weekly-buy with requestId
+            req0 = "7" * 32
+            code, bought0 = self.post("tcg/weekly-buy", auth, slot=0, weekKey=wk0["weekKey"], requestId=req0)
+            self.assertEqual(code, 200)
+            self.assertEqual(bought0["gold"], 115)
+            self.assertEqual(bought0["weeklyPurchase"], {"weekKey": wk0["weekKey"], "slot": 0, "card": c0, "rarity": "common", "price": 35})
+            self.assertEqual(bought0["collection"].get(c0, 0), before_c0 + 1)
+            self.assertNotIn(c0 + "@foil", bought0["collection"])
+            self.assertNotIn(c0 + "@fullart", bought0["collection"])
+            self.assertEqual([it["bought"] for it in bought0["tcgWeeklyShop"]["items"]], [True, False, False])
+            self.assertEqual(bought0["transactions"][-1]["description"], "Carta da Vitrine Semanal TCG")
+            self.assertEqual(bought0["transactions"][-1]["delta"], -35)
+
+            # 2) Idempotent retry with same requestId -> 200 OK, no double charge or extra card!
+            code, retry0 = self.post("tcg/weekly-buy", auth, slot=0, weekKey=wk0["weekKey"], requestId=req0)
+            self.assertEqual(code, 200)
+            self.assertEqual(retry0["gold"], 115)
+            self.assertEqual(retry0["collection"].get(c0, 0), before_c0 + 1)
+
+            # Reusing same requestId for a different slot -> 409 Conflict
+            self.assertEqual(self.post("tcg/weekly-buy", auth, slot=1, requestId=req0)[0], 409)
+
+            # 3) Second purchase of slot 0 in same week with new requestId -> 409 Conflict!
+            self.assertEqual(self.post("tcg/weekly-buy", auth, slot=0, requestId="8" * 32)[0], 409)
+
+            # 4) Buy Uncommon slot 1 (90G) via POST /v1/edit (weeklyCard) -> leaves 25 Gold
+            req1 = "9" * 32
+            code, bought1 = self.post(
+                "edit", auth,
+                weeklyCard={"slot": 1, "weekKey": wk0["weekKey"]},
+                request_id=req1,
+                revision=bought0["revision"],
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(bought1["gold"], 25)
+            self.assertEqual(bought1["collection"].get(c1, 0), before_c1 + 1)
+            self.assertEqual([it["bought"] for it in bought1["tcgWeeklyShop"]["items"]], [True, True, False])
+
+            # Idempotent retry on /v1/edit with same request_id & payload -> 200 OK, no double charge!
+            code, retry1 = self.post(
+                "edit", auth,
+                weeklyCard={"slot": 1, "weekKey": wk0["weekKey"]},
+                request_id=req1,
+                revision=bought0["revision"],
+            )
+            self.assertEqual((code, retry1["gold"], retry1["weeklyPurchase"]["card"]), (200, 25, c1))
+
+            # 5) Insufficient Gold for Rare slot 2 (250G vs 25G balance) -> 409 Conflict!
+            self.assertEqual(self.post("tcg/weekly-buy", auth, slot=2, requestId="a" * 32)[0], 409)
+            code, check_after = self.post("presence", auth)
+            self.assertEqual(check_after["gold"], 25)
+            self.assertNotIn(c2, {k for k in check_after["collection"] if k not in snap0["collection"] and k not in (c0, c1)})
+
+            # 6) Stale weekKey rejected with 409 Conflict when week rolls over; new week resets slots!
+            now[0] += 604800
+            _, session2 = self.post("session", "test-A")
+            auth2 = "Bearer " + session2["token"]
+            self.assertEqual(self.post("tcg/weekly-buy", auth2, slot=0, weekKey=wk0["weekKey"], requestId="c" * 32)[0], 409)
+
+            with closing(economy.open_db()) as db, db:
+                db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES('123', 'admin-grant:wk2', 400, ?)", (now[0],))
+            code, snap_next = self.post("presence", auth2)
+            wk1 = snap_next["tcgWeeklyShop"]
+            self.assertNotEqual(wk1["weekKey"], wk0["weekKey"])
+            self.assertEqual([it["bought"] for it in wk1["items"]], [False, False, False])
+            code, bought_next = self.post("tcg/weekly-buy", auth2, slot=2, weekKey=wk1["weekKey"], requestId="d" * 32)
+            self.assertEqual(code, 200)
+            self.assertEqual(bought_next["gold"], 425 - 250)
+            self.assertEqual([it["bought"] for it in bought_next["tcgWeeklyShop"]["items"]], [False, False, True])
+
 
 if __name__ == "__main__":
     unittest.main()

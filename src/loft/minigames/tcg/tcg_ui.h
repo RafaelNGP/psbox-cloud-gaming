@@ -47,6 +47,7 @@ public:
 
     void syncExternalProfile(const TcgProfile& profile) { profile_ = profile; }
     void syncExternalGold(int currentGold) { gold_ = currentGold; }
+    int currentGold() const { return gold_; }
     void setP2pRoomCode(const std::string& code) { p2pRoomCode_ = code; }
 
     void update(float dtSeconds);
@@ -92,6 +93,15 @@ public:
     int selectedOpponentIndex() const { return selectedOpponentIdx_; }
     int opponentTierFilterIndex() const { return opponentTierFilter_; }
     bool buyAndOpenOneBooster();
+    bool buyWeeklyCard(int slot);
+    TcgWeeklyShopState currentWeeklyShop() const;
+    void setWeeklyShopClock(int64_t nowEpochSec) { weeklyClockOverrideSec_ = nowEpochSec; }
+    void syncServerWeeklyShop(const TcgWeeklyShopState& state) {
+        serverWeeklyShop_ = state;
+        hasServerWeeklyShop_ = true;
+    }
+    void clearServerWeeklyShop() { hasServerWeeklyShop_ = false; }
+    int boosterFocusButton() const { return boosterFocusBtn_; }
     void fastForwardBoosterAnimations();
     void revealAllBoosterCards();
 
@@ -99,6 +109,7 @@ public:
     const TcgEngine& engine() const { return engine_; }
     const TcgProfile& profile() const { return profile_; }
     std::function<std::vector<TcgBoosterPull>()> onlineBooster;
+    std::function<bool(int slot, const std::string& weekKey)> onlineWeeklyBuy;
     std::function<int(const TcgCardVariantKey&)> onlineSale;
     std::function<uint32_t(TcgAiTier, const TcgDeck&)> beginVerifiedDuel;
     std::function<int(const json::Value&)> finishVerifiedDuel;
@@ -368,11 +379,14 @@ private:
 
     // Booster Shop state
     BoosterPhase boosterPhase_ = BoosterPhase::Idle;
-    int boosterFocusBtn_ = 0; // 0=Abrir 1 Booster, 1=Voltar
+    int boosterFocusBtn_ = 0; // 0=Abrir 1 Booster, 1=Voltar, 2..4=Vitrine Semanal (slots 0..2)
     int boosterRevealFocusIdx_ = 0;
     float boosterAnimSec_ = 0.0f;
     std::vector<TcgBoosterPull> lastPack_;
     std::vector<bool> revealedCards_;
+    int64_t weeklyClockOverrideSec_ = 0;
+    bool hasServerWeeklyShop_ = false;
+    TcgWeeklyShopState serverWeeklyShop_{};
 
     // Decoupled Deck Builder state (strictly Possuidas only; NO Todas/Foil/Full-Art tabs)
     bool deckAvailableOnly_ = false;

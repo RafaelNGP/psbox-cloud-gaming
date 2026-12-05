@@ -248,6 +248,17 @@ CREATE TABLE IF NOT EXISTS booster_receipts (
     PRIMARY KEY(xuid,request_id),
     FOREIGN KEY(xuid,request_id) REFERENCES edit_receipts(xuid,request_id)
 );
+CREATE TABLE IF NOT EXISTS tcg_weekly_purchases (
+    xuid TEXT NOT NULL REFERENCES accounts,
+    week_key TEXT NOT NULL,
+    slot INTEGER NOT NULL CHECK(slot BETWEEN 0 AND 2),
+    card TEXT NOT NULL,
+    price INTEGER NOT NULL,
+    request_id TEXT NOT NULL,
+    created INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(xuid, week_key, slot),
+    UNIQUE(xuid, request_id)
+);
 CREATE TABLE IF NOT EXISTS session_presence (
     digest TEXT PRIMARY KEY REFERENCES sessions(digest) ON DELETE CASCADE,
     last_seen INTEGER NOT NULL
@@ -612,6 +623,8 @@ def describe_ledger_ref(ref):
         return "Venda de Item"
     if prefix == "booster":
         return "Pacote de Booster TCG"
+    if prefix == "weekly-card":
+        return "Carta da Vitrine Semanal TCG"
     if prefix == "uno":
         return "Vitória no PSBox Cards (UNO)"
     if prefix == "poker":
@@ -698,6 +711,7 @@ def snapshot(db, xuid, now=None, *, passive_today=None):
     result["avatarSync"] = True
     result["minigameRewards"] = replay_rewards_available()
     result["pokerPilot"] = result["minigameRewards"]  # Compatibility with existing builds.
+    result["tcgWeeklyShop"] = player_weekly_tcg_shop(db, xuid, now=now)
     return result
 
 
@@ -714,6 +728,187 @@ def integer(value, low, high):
     if type(value) is not int or not low <= value <= high:
         raise ValueError
     return value
+
+
+WEEK_EPOCH_OFFSET_UTC = 345600  # Monday 1970-01-05 00:00:00 UTC
+WEEK_SECONDS = 604800
+WEEKLY_SHOP_SLOTS = (
+    (0, "common", 35),
+    (1, "uncommon", 90),
+    (2, "rare", 250),
+)
+WEEKLY_SHOP_THEMES = (
+    ("flame", "fire", "Coleção da Chama"),
+    ("frost", "frost", "Coleção Glacial"),
+    ("nature", "nature", "Coleção Silvestre"),
+    ("solar", "light", "Coleção Solar"),
+    ("umbral", "shadow", "Coleção Umbral"),
+    ("royal", "all", "Coleção Real"),
+)
+
+
+def _weekly_mix32(value):
+    x = (value + 0x9E3779B9) & 0xFFFFFFFF
+    x = ((x ^ (x >> 16)) * 0x85EBCA6B) & 0xFFFFFFFF
+    x = ((x ^ (x >> 13)) * 0xC2B2AE35) & 0xFFFFFFFF
+    return (x ^ (x >> 16)) & 0xFFFFFFFF
+
+
+def _iso_week_key_from_monday(week_start):
+    thu_days = (week_start + 3 * 86400) // 86400
+    z = thu_days + 719468
+    era = (z if z >= 0 else z - 146096) // 146097
+    doe = z - era * 146097
+    yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    y = yoe + era * 400
+    doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    mp = (5 * doy + 2) // 153
+    m = mp + (3 if mp < 10 else -9)
+    year = y + (1 if m <= 2 else 0)
+    y0 = year - 1
+    leaps = y0 // 4 - y0 // 100 + y0 // 400 - (1969 // 4 - 1969 // 100 + 1969 // 400)
+    jan1_days = (year - 1970) * 365 + leaps
+    iso_week = 1 + (thu_days - jan1_days) // 7
+    return f"{year:04d}-W{iso_week:02d}"
+
+
+def _card_set_code(card_id):
+    prefix, sep, _ = card_id.partition("_")
+    return prefix.upper() if sep and prefix else "S01"
+
+
+def weekly_tcg_shop(now=None, catalog=None):
+    now = int(time()) if now is None else int(now)
+    clamped = max(WEEK_EPOCH_OFFSET_UTC, now)
+    week_index = (clamped - WEEK_EPOCH_OFFSET_UTC) // WEEK_SECONDS
+    week_start = WEEK_EPOCH_OFFSET_UTC + week_index * WEEK_SECONDS
+    renews_at = week_start + WEEK_SECONDS
+    week_key = _iso_week_key_from_monday(week_start)
+
+    booster_cfg = (CATALOG if catalog is None else catalog)["booster"]
+    weekly_cfg = booster_cfg.get("weeklyShop", {})
+    prices = weekly_cfg.get("pricesByRarity", {})
+    elem_map = weekly_cfg.get("cardElements", {})
+
+    allowed_rarities = {"common", "uncommon", "rare"}
+    global_pools = {r: [] for r in allowed_rarities}
+    set_pools = {}
+    sets_found = set()
+    for card_id, rarity, is_basic, _has_fa in sorted(booster_cfg["cards"], key=lambda row: row[0]):
+        if is_basic or rarity not in allowed_rarities or "@" in card_id:
+            continue
+        set_code = _card_set_code(card_id)
+        sets_found.add(set_code)
+        global_pools[rarity].append(card_id)
+        set_pools.setdefault((set_code, rarity), []).append(card_id)
+    sets = sorted(sets_found) or ["S01"]
+
+    prev_cards = set()
+    chosen_items = []
+    active_set = sets[0]
+    active_theme = WEEKLY_SHOP_THEMES[0]
+    start_u = max(0, week_index - 6)
+    for u in range(start_u, week_index + 1):
+        set_idx = u % len(sets)
+        set_code = sets[set_idx]
+        theme_idx = ((u // len(sets)) + set_idx) % len(WEEKLY_SHOP_THEMES)
+        theme = WEEKLY_SHOP_THEMES[theme_idx]
+        theme_elem = theme[1]
+
+        week_picks = []
+        used_this_week = set()
+        for slot, rarity, default_price in WEEKLY_SHOP_SLOTS:
+            base_pool = set_pools.get((set_code, rarity)) or global_pools[rarity]
+            if theme_elem != "all":
+                themed_pool = [cid for cid in base_pool if elem_map.get(cid) == theme_elem]
+            else:
+                themed_pool = list(base_pool)
+            if not themed_pool:
+                themed_pool = list(base_pool)
+            candidates = [cid for cid in themed_pool if cid not in prev_cards and cid not in used_this_week]
+            if not candidates:
+                candidates = [cid for cid in base_pool if cid not in prev_cards and cid not in used_this_week]
+            if not candidates:
+                candidates = list(themed_pool)
+            h = _weekly_mix32(((u & 0xFFFFFFFF) * 0x045D9F3B + (slot + 1) * 0x119DE1F3) & 0xFFFFFFFF)
+            picked = candidates[h % len(candidates)]
+            used_this_week.add(picked)
+            price = int(prices.get(rarity, default_price))
+            week_picks.append(dict(slot=slot, card=picked, rarity=rarity, price=price))
+
+        prev_cards = used_this_week
+        if u == week_index:
+            chosen_items = week_picks
+            active_set = set_code
+            active_theme = theme
+
+    return dict(
+        weekIndex=week_index,
+        weekKey=week_key,
+        setId=active_set,
+        themeId=active_theme[0],
+        themeTitle=active_theme[2],
+        renewsAt=renews_at,
+        items=chosen_items,
+    )
+
+
+def player_weekly_tcg_shop(db, xuid, now=None):
+    shop = weekly_tcg_shop(now=now)
+    bought = {
+        row[0]
+        for row in db.execute(
+            "SELECT slot FROM tcg_weekly_purchases WHERE xuid=? AND week_key=?",
+            (xuid, shop["weekKey"]),
+        )
+    }
+    for item in shop["items"]:
+        item["bought"] = item["slot"] in bought
+    return shop
+
+
+def buy_weekly_card(db, xuid, request_id, slot, *, week_key=None, now=None):
+    now = int(time()) if now is None else int(now)
+    if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id):
+        raise ValueError
+    slot = integer(slot, 0, len(WEEKLY_SHOP_SLOTS) - 1)
+    if week_key is not None and (not isinstance(week_key, str) or not re.fullmatch(r"[0-9]{4}-W[0-9]{2}", week_key)):
+        raise ValueError
+    saved = db.execute(
+        "SELECT week_key, slot, card, price FROM tcg_weekly_purchases WHERE xuid=? AND request_id=?",
+        (xuid, request_id),
+    ).fetchone()
+    if saved:
+        if saved[1] != slot or (week_key is not None and saved[0] != week_key):
+            raise Conflict
+        return dict(weekKey=saved[0], slot=saved[1], card=saved[2], price=saved[3])
+
+    shop = weekly_tcg_shop(now=now)
+    if week_key is not None and week_key != shop["weekKey"]:
+        raise Conflict
+    if db.execute(
+        "SELECT 1 FROM tcg_weekly_purchases WHERE xuid=? AND week_key=? AND slot=?",
+        (xuid, shop["weekKey"], slot),
+    ).fetchone():
+        raise Conflict
+    offer = shop["items"][slot]
+    card_id = offer["card"]
+    price = offer["price"]
+    if balance(db, xuid) < price:
+        raise Conflict
+    db.execute(
+        "INSERT INTO tcg_weekly_purchases(xuid, week_key, slot, card, price, request_id, created) VALUES(?,?,?,?,?,?,?)",
+        (xuid, shop["weekKey"], slot, card_id, price, request_id, now),
+    )
+    db.execute(
+        "INSERT INTO collection VALUES(?,?,1) ON CONFLICT(xuid,card) DO UPDATE SET quantity=quantity+1",
+        (xuid, card_id),
+    )
+    db.execute(
+        "INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
+        (xuid, f"weekly-card:{shop['weekKey']}:{card_id}", -price, now),
+    )
+    return dict(weekKey=shop["weekKey"], slot=slot, card=card_id, rarity=offer["rarity"], price=price)
 
 
 def open_booster(db, xuid, request_id, state, now=None):
@@ -1673,6 +1868,13 @@ def edit_account(db, xuid, payload, now=None):
         if payload.keys() != {"booster", "request_id", "revision"}:
             raise ValueError
         pulls = open_booster(db, xuid, request_id, state, now=now)
+    if "weeklyCard" in payload:
+        if payload.keys() != {"weeklyCard", "request_id", "revision"}:
+            raise ValueError
+        wc = payload["weeklyCard"]
+        if not isinstance(wc, dict) or not ({"slot"} <= set(wc) <= {"slot", "weekKey"}):
+            raise ValueError
+        buy_weekly_card(db, xuid, request_id, wc["slot"], week_key=wc.get("weekKey"), now=now)
     db.execute("UPDATE room_edits SET revision=revision+1,state=? WHERE xuid=?", (json.dumps(state), xuid))
     db.execute("INSERT INTO edit_receipts(xuid, request_id, digest, created) VALUES(?,?,?,?)",
                (xuid, request_id, signature, now))
@@ -2009,7 +2211,7 @@ def application(env, respond):
         path = "/v1/kofi/test-webhook"
     status, result = "200 OK", {}
     try:
-        if env["REQUEST_METHOD"] != "POST" or path not in ("/v1/session", "/v1/presence", "/v1/uno", "/v1/poker", "/v1/kart", "/v1/tcg", "/v1/purchase", "/v1/edit", "/v1/kofi/test-link", "/v1/kofi/test-webhook", "/v1/kofi/webhook", "/v1/stripe/test-checkout", "/v1/stripe/test-webhook", "/v1/stripe/checkout", "/v1/stripe/webhook"):
+        if env["REQUEST_METHOD"] != "POST" or path not in ("/v1/session", "/v1/presence", "/v1/uno", "/v1/poker", "/v1/kart", "/v1/tcg", "/v1/tcg/weekly-buy", "/v1/purchase", "/v1/edit", "/v1/kofi/test-link", "/v1/kofi/test-webhook", "/v1/kofi/webhook", "/v1/stripe/test-checkout", "/v1/stripe/test-webhook", "/v1/stripe/checkout", "/v1/stripe/webhook"):
             raise LookupError
         auth = env.get("HTTP_AUTHORIZATION", "")
         limit = 300000 if path == "/v1/kart" else 131072
@@ -2163,6 +2365,23 @@ def application(env, respond):
                         if "sale" in payload:
                             result["saleGold"] = db.execute("SELECT delta FROM ledger WHERE xuid=? AND ref=?",
                                 (xuid, "sale:" + payload["request_id"])).fetchone()[0]
+                        if "weeklyCard" in payload:
+                            wrow = db.execute(
+                                "SELECT week_key, slot, card, price FROM tcg_weekly_purchases WHERE xuid=? AND request_id=?",
+                                (xuid, payload["request_id"]),
+                            ).fetchone()
+                            if wrow:
+                                result["weeklyPurchase"] = dict(
+                                    weekKey=wrow[0], slot=wrow[1], card=wrow[2], price=wrow[3]
+                                )
+                    if path == "/v1/tcg/weekly-buy":
+                        allowed_keys = {"slot", "request_id"} | {"slot", "requestId"} | {"slot", "weekKey", "request_id"} | {"slot", "weekKey", "requestId"}
+                        if not ({"slot"} < set(payload) <= allowed_keys) or ("request_id" in payload and "requestId" in payload):
+                            raise ValueError
+                        req_id = payload.get("request_id") if "request_id" in payload else payload.get("requestId", "")
+                        result["weeklyPurchase"] = buy_weekly_card(
+                            db, xuid, req_id, payload.get("slot"), week_key=payload.get("weekKey"), now=now
+                        )
                     if path == "/v1/purchase":
                         purchase(db, xuid, payload.get("item"), payload.get("request_id", ""), now=now)
                     if stripe_checkout:

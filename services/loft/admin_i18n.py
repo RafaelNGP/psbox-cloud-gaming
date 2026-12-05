@@ -2594,6 +2594,13 @@ MESSAGES = {
         "Booster Pack TCG",
         "Pacchetto booster TCG"
     ],
+    "Carta da Vitrine Semanal TCG": [
+        "Weekly TCG Showcase Card",
+        "Carta de la Vitrina Semanal TCG",
+        "Carte de la Vitrine Hebdo TCG",
+        "Karte der TCG-Wochenvitrine",
+        "Carta della Vetrina Settimanale TCG"
+    ],
     "Venda de Item": [
         "Item Sale",
         "Venta de artículos",

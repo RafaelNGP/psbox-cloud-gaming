@@ -2646,6 +2646,18 @@ bool LoftMap::loadFromJson(const std::string& jsonString) {
         next.tcgProfile_.wins = std::max(0, static_cast<int>(tp["wins"].asInt(0)));
         next.tcgProfile_.losses = std::max(0, static_cast<int>(tp["losses"].asInt(0)));
         next.tcgProfile_.packsOpened = std::max(0, static_cast<int>(tp["packsOpened"].asInt(0)));
+        next.tcgProfile_.weeklyShopWeekKey.clear();
+        next.tcgProfile_.weeklyShopBought = {false, false, false};
+        if (tp["weeklyShop"].isObject()) {
+            const auto& ws = tp["weeklyShop"];
+            next.tcgProfile_.weeklyShopWeekKey = ws["weekKey"].str();
+            if (ws["bought"].isArray()) {
+                const auto& bArr = ws["bought"].items();
+                for (size_t i = 0; i < std::min<size_t>(bArr.size(), tcg::kWeeklyShopSlotCount); ++i) {
+                    next.tcgProfile_.weeklyShopBought[i] = bArr[i].asBool(false);
+                }
+            }
+        }
         next.tcgProfile_.collection.clear();
         if (tp["collection"].isArray()) {
             for (const auto& ce : tp["collection"].items()) {
@@ -2907,6 +2919,14 @@ std::string LoftMap::saveToJson() const {
     tcgVal.set("wins", tcgProfile_.wins);
     tcgVal.set("losses", tcgProfile_.losses);
     tcgVal.set("packsOpened", tcgProfile_.packsOpened);
+    if (!tcgProfile_.weeklyShopWeekKey.empty()) {
+        json::Value wsVal = json::Value::object();
+        wsVal.set("weekKey", tcgProfile_.weeklyShopWeekKey);
+        json::Value bArr = json::Value::array();
+        for (bool b : tcgProfile_.weeklyShopBought) bArr.push(b);
+        wsVal.set("bought", std::move(bArr));
+        tcgVal.set("weeklyShop", std::move(wsVal));
+    }
     json::Value colArr = json::Value::array();
     for (const auto& e : tcgProfile_.collection) {
         if (e.cardId.empty() || e.count <= 0) continue;

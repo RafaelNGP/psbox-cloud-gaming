@@ -196,12 +196,37 @@ struct TcgDeck {
     std::vector<TcgCardVariantKey> cards;
 };
 
+constexpr int kWeeklyShopSlotCount = 3;
+constexpr int kWeeklyThemeCount = 6;
+
+struct TcgWeeklyShopItem {
+    int slot = 0;
+    std::string cardId;
+    TcgRarity rarity = TcgRarity::Common;
+    int priceGold = 35;
+    bool bought = false;
+};
+
+struct TcgWeeklyShopState {
+    int64_t weekIndex = 0;
+    std::string weekKey;
+    std::string setId = "S01";
+    std::string themeId = "flame";
+    std::string themeTitle = "Coleção da Chama";
+    TcgElement themeElement = TcgElement::Fire;
+    bool themeAllElements = false;
+    int64_t renewsAt = 0;
+    std::array<TcgWeeklyShopItem, kWeeklyShopSlotCount> items{};
+};
+
 struct TcgProfile {
     bool starterGranted = false;
     int activeDeckIdx = 0;
     int wins = 0;
     int losses = 0;
     int packsOpened = 0;
+    std::string weeklyShopWeekKey;
+    std::array<bool, kWeeklyShopSlotCount> weeklyShopBought{false, false, false};
     std::vector<TcgCollectionEntry> collection;
     std::vector<TcgDeck> decks;
 };

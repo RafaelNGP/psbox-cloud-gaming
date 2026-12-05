@@ -514,6 +514,26 @@ class AdminTest(unittest.TestCase):
         self.assertIn("Offline · visto 01/01/1970 00:15:00".encode(), body_120)
         self.assertIn(f"{economy.STARTER_GOLD:,} Gold".encode(), body_120)
 
+    def test_weekly_showcase_ledger_i18n_in_all_6_languages(self):
+        with closing(economy.open_db()) as db, db:
+            economy.provision(db, "123", 100)
+            db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES('123', 'admin-grant:seed', 300, 110)")
+            res = economy.buy_weekly_card(db, "123", "f" * 32, 2, now=1764547200)
+            self.assertEqual(res["price"], 250)
+
+        expected_labels = {
+            "pt-BR": "Carta da Vitrine Semanal TCG",
+            "en": "Weekly TCG Showcase Card",
+            "es": "Carta de la Vitrina Semanal TCG",
+            "fr": "Carte de la Vitrine Hebdo TCG",
+            "de": "Karte der TCG-Wochenvitrine",
+            "it": "Carta della Vetrina Settimanale TCG",
+        }
+        for lang, label in expected_labels.items():
+            status, _, body = self.request("/usuarios/123", language=lang)
+            self.assertEqual(status, 200)
+            self.assertIn(label.encode("utf-8"), body)
+
 
 if __name__ == "__main__":
     unittest.main()

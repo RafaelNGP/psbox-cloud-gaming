@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -349,7 +350,22 @@ void drawLobbyArt(ui::Canvas& canvas, int index, ui::Rect rect) {
 struct BoosterLayout {
     ui::Rect packIdle{806, 384, 308, 440};
     ui::Rect buyBtn{1128, 989, 764, 68};
-    ui::Rect backBtn{29, 996, 259, 58};
+    ui::Rect backBtn{29, 996, 176, 58};
+    ui::Rect weeklyPanel{220, 656, 548, 404};
+    static constexpr int kWeeklyCardW = 156;
+    static constexpr int kWeeklyCardH = 222;
+    static constexpr int kWeeklyGap = 18;
+    static constexpr int kWeeklyStartX = 220 + (548 - (3 * 156 + 2 * 18)) / 2; // 242
+    ui::Rect weeklyCard(int slot) const {
+        return {kWeeklyStartX + slot * (kWeeklyCardW + kWeeklyGap), 746, kWeeklyCardW, kWeeklyCardH};
+    }
+    ui::Rect weeklyBuyBtn(int slot) const {
+        return {kWeeklyStartX + slot * (kWeeklyCardW + kWeeklyGap), 974, kWeeklyCardW, 38};
+    }
+    ui::Rect weeklyZoomTag(int slot) const {
+        const auto cr = weeklyCard(slot);
+        return {cr.x + cr.w - 62, cr.y + cr.h - 24, 56, 20};
+    }
     ui::Rect revealAllBtn{kW / 2 - 170, 790, 340, 62};
     ui::Rect buyAgainBtn{kW / 2 - 310, 790, 340, 62};
     ui::Rect backMenuBtn{kW / 2 + 54, 790, 256, 62};
@@ -1423,6 +1439,59 @@ bool TcgUi::buyAndOpenOneBooster() {
     return true;
 }
 
+TcgWeeklyShopState TcgUi::currentWeeklyShop() const {
+    const int64_t nowEpoch = weeklyClockOverrideSec_ > 0
+                                 ? weeklyClockOverrideSec_
+                                 : static_cast<int64_t>(std::time(nullptr));
+    if (hasServerWeeklyShop_ && !serverWeeklyShop_.weekKey.empty()) {
+        TcgWeeklyShopState st = serverWeeklyShop_;
+        const char* srcTitle = TcgCatalog::weeklyThemeSourceTitle(
+            st.themeId, &st.themeElement, &st.themeAllElements);
+        st.themeTitle = tcgText(srcTitle);
+        return st;
+    }
+    return TcgCatalog::shared().buildWeeklyShop(nowEpoch, &profile_);
+}
+
+bool TcgUi::buyWeeklyCard(int slot) {
+    if (quickAlbumOnly_ || slot < 0 || slot >= kWeeklyShopSlotCount) return false;
+    const auto& cat = TcgCatalog::shared();
+    const auto shop = currentWeeklyShop();
+    const auto& item = shop.items[static_cast<size_t>(slot)];
+    if (item.cardId.empty()) return false;
+    if (item.bought) {
+        showNotice(tcgText("Você já adquiriu esta carta nesta semana!"), 2.6f);
+        return false;
+    }
+    if (gold_ < item.priceGold) {
+        showNotice(tcgText("Gold insuficiente! Precisa de ") + fmtDots(item.priceGold) + tcgText(" Gold."), 3.0f);
+        return false;
+    }
+
+    if (onlineWeeklyBuy) {
+        if (!onlineWeeklyBuy(slot, shop.weekKey)) {
+            showNotice(tcgText("Compra semanal não confirmada pelo servidor."), 3.0f);
+            return false;
+        }
+    } else {
+        gold_ -= item.priceGold;
+        queueGoldDelta(-item.priceGold, tcgText("Carta da Vitrine Semanal TCG"));
+        if (profile_.weeklyShopWeekKey != shop.weekKey) {
+            profile_.weeklyShopWeekKey = shop.weekKey;
+            profile_.weeklyShopBought = {false, false, false};
+        }
+        profile_.weeklyShopBought[static_cast<size_t>(slot)] = true;
+        cat.addCardToCollection(profile_, TcgCardVariantKey{item.cardId, false, false}, 1);
+        markProfileDirty();
+    }
+
+    pendingAudio_.place = true;
+    const TcgCardDef* def = cat.findCard(item.cardId);
+    const std::string cardName = def ? def->name : item.cardId;
+    showNotice(tcgText("Carta adquirida: ") + cardName + " (-" + fmtDots(item.priceGold) + tcgText(" Gold)!"), 3.2f);
+    return true;
+}
+
 void TcgUi::fastForwardBoosterAnimations() {
     if (boosterPhase_ == BoosterPhase::PackShake ||
         boosterPhase_ == BoosterPhase::PackOpen ||
@@ -2114,13 +2183,35 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
 
         case TcgScreen::BoosterShop: {
             if (boosterPhase_ == BoosterPhase::Idle) {
-                if (nav.left || nav.right || nav.up || nav.down) {
-                    boosterFocusBtn_ = 1 - boosterFocusBtn_;
+                // Spatial order Left -> Right: [1=Voltar, 2=Slot0(35G), 3=Slot1(90G), 4=Slot2(250G), 0=Booster(50G)]
+                static constexpr std::array<int, 5> kOrder = {1, 2, 3, 4, 0};
+                auto findPos = [&](int btn) {
+                    for (int i = 0; i < 5; ++i) {
+                        if (kOrder[static_cast<size_t>(i)] == btn) return i;
+                    }
+                    return 4;
+                };
+                if (nav.r3) {
+                    if (boosterFocusBtn_ < 2 || boosterFocusBtn_ > 4) boosterFocusBtn_ = 2;
+                    tryCycleOrOpenZoom();
+                } else if (nav.left || nav.right) {
+                    const int p = findPos(boosterFocusBtn_);
+                    const int nextP = (p + (nav.right ? 1 : 4)) % 5;
+                    boosterFocusBtn_ = kOrder[static_cast<size_t>(nextP)];
+                } else if (nav.up) {
+                    if (boosterFocusBtn_ == 1) boosterFocusBtn_ = 2;
+                    else if (boosterFocusBtn_ == 0) boosterFocusBtn_ = 4;
+                    else boosterFocusBtn_ = 0;
+                } else if (nav.down) {
+                    if (boosterFocusBtn_ >= 2 && boosterFocusBtn_ <= 4) boosterFocusBtn_ = 1;
+                    else if (boosterFocusBtn_ == 0) boosterFocusBtn_ = 4;
+                    else boosterFocusBtn_ = 2;
                 } else if (nav.back || nav.esc) {
                     screen_ = TcgScreen::MainMenu;
                 } else if (nav.accept) {
                     if (boosterFocusBtn_ == 0) buyAndOpenOneBooster();
-                    else screen_ = TcgScreen::MainMenu;
+                    else if (boosterFocusBtn_ == 1) screen_ = TcgScreen::MainMenu;
+                    else if (boosterFocusBtn_ >= 2 && boosterFocusBtn_ <= 4) buyWeeklyCard(boosterFocusBtn_ - 2);
                 }
             } else if (isBoosterAnimating()) {
                 if (nav.accept || nav.triangle) {
@@ -2757,6 +2848,21 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
 
     // Hover inspection inside Duel Arena (allows peeking at enemy creatures, Field cards, Graveyards, Traps & floating hand!)
     if (!clicked) {
+        if (screen_ == TcgScreen::BoosterShop && boosterPhase_ == BoosterPhase::Idle) {
+            BoosterLayout BL;
+            const int prevBtn = boosterFocusBtn_;
+            if (ptIn(x, y, BL.buyBtn) || ptIn(x, y, BL.packIdle)) boosterFocusBtn_ = 0;
+            else if (ptIn(x, y, BL.backBtn)) boosterFocusBtn_ = 1;
+            else {
+                for (int s = 0; s < kWeeklyShopSlotCount; ++s) {
+                    if (ptIn(x, y, BL.weeklyCard(s)) || ptIn(x, y, BL.weeklyBuyBtn(s))) {
+                        boosterFocusBtn_ = 2 + s;
+                        break;
+                    }
+                }
+            }
+            return prevBtn != boosterFocusBtn_;
+        }
         if (screen_ == TcgScreen::AiTierSelect) {
             AiTierSelectLayout AL;
             const int prevHover = aiTierHoverAction_;
@@ -3018,8 +3124,20 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
         case TcgScreen::BoosterShop: {
             BoosterLayout BL;
             if (boosterPhase_ == BoosterPhase::Idle) {
-                if (ptIn(x, y, BL.buyBtn)) { boosterFocusBtn_ = 0; buyAndOpenOneBooster(); return true; }
+                if (ptIn(x, y, BL.buyBtn) || ptIn(x, y, BL.packIdle)) { boosterFocusBtn_ = 0; buyAndOpenOneBooster(); return true; }
                 if (ptIn(x, y, BL.backBtn)) { boosterFocusBtn_ = 1; screen_ = TcgScreen::MainMenu; return true; }
+                for (int s = 0; s < kWeeklyShopSlotCount; ++s) {
+                    if (ptIn(x, y, BL.weeklyBuyBtn(s))) {
+                        boosterFocusBtn_ = 2 + s;
+                        buyWeeklyCard(s);
+                        return true;
+                    }
+                    if (ptIn(x, y, BL.weeklyCard(s)) || ptIn(x, y, BL.weeklyZoomTag(s))) {
+                        boosterFocusBtn_ = 2 + s;
+                        tryCycleOrOpenZoom();
+                        return true;
+                    }
+                }
             } else if (isBoosterAnimating()) {
                 fastForwardBoosterAnimations();
                 return true;
@@ -3573,6 +3691,15 @@ bool TcgUi::resolveZoomCard(const TcgCardDef*& outDef,
 
     switch (screen_) {
         case TcgScreen::BoosterShop: {
+            if (boosterPhase_ == BoosterPhase::Idle) {
+                if (boosterFocusBtn_ < 2 || boosterFocusBtn_ >= 2 + kWeeklyShopSlotCount) return false;
+                const auto shop = currentWeeklyShop();
+                const auto& item = shop.items[static_cast<size_t>(boosterFocusBtn_ - 2)];
+                outDef = cat.findCard(item.cardId);
+                outFoil = false;
+                outFullArt = false;
+                return outDef != nullptr;
+            }
             if (boosterPhase_ != BoosterPhase::CardReveal || lastPack_.empty()) return false;
             const int n = static_cast<int>(lastPack_.size());
             const int f = std::clamp(boosterRevealFocusIdx_, 0, n - 1);
@@ -3743,6 +3870,15 @@ void TcgUi::handleZoomInput(const ui::NavInput& nav) {
 
     // Seamless card browsing while staying inside Zoom!
     if (!(nav.left || nav.right || nav.up || nav.down)) return;
+
+    if (screen_ == TcgScreen::BoosterShop && boosterPhase_ == BoosterPhase::Idle &&
+        boosterFocusBtn_ >= 2 && boosterFocusBtn_ < 2 + kWeeklyShopSlotCount) {
+        if (nav.left || nav.right) {
+            const int cur = boosterFocusBtn_ - 2;
+            boosterFocusBtn_ = 2 + ((cur + (nav.right ? 1 : (kWeeklyShopSlotCount - 1))) % kWeeklyShopSlotCount);
+        }
+        return;
+    }
 
     if (screen_ == TcgScreen::BoosterShop && boosterPhase_ == BoosterPhase::CardReveal && !lastPack_.empty()) {
         if (nav.left || nav.right) {
@@ -4608,6 +4744,167 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         canvas.fillRect({1570, 69, 318, 44}, plaque, 12);
         fonts.semibold.drawTruncated(canvas, ui::trf(Str::TcgOpened, std::to_string(profile_.packsOpened)),
                                      1590, 80, 18, 278, kTextPrimary);
+
+        // Weekly Showcase ("Vitrine Semanal"): 3 rotating non-energy cards (Common 35G, Uncommon 90G, Rare 250G)
+        const auto shop = currentWeeklyShop();
+        const int64_t nowEpoch = weeklyClockOverrideSec_ > 0
+                                     ? weeklyClockOverrideSec_
+                                     : static_cast<int64_t>(std::time(nullptr));
+        const int64_t remSec = std::max<int64_t>(0, shop.renewsAt - nowEpoch);
+        std::string renewTime;
+        if (remSec >= 86400) {
+            const int64_t d = remSec / 86400;
+            const int64_t h = (remSec % 86400) / 3600;
+            renewTime = std::to_string(d) + "d " + (h < 10 ? "0" : "") + std::to_string(h) + "h";
+        } else {
+            const int64_t h = remSec / 3600;
+            const int64_t m = (remSec % 3600) / 60;
+            renewTime = std::to_string(h) + "h " + (m < 10 ? "0" : "") + std::to_string(m) + "m";
+        }
+
+        const auto themeEv = elementVisual(shop.themeElement);
+        const ui::Color themeAccent = shop.themeAllElements ? kGold : themeEv.color;
+        const bool anyWeeklyFocused = (!shaking && boosterFocusBtn_ >= 2 && boosterFocusBtn_ < 2 + kWeeklyShopSlotCount);
+
+        canvas.fillRect(BL.weeklyPanel, ui::rgba(14, 18, 30, 238), 14);
+        canvas.fillRect({BL.weeklyPanel.x + 2, BL.weeklyPanel.y + 2, BL.weeklyPanel.w - 4, 54},
+                        ui::withAlpha(shop.themeAllElements ? ui::rgba(120, 83, 18) : themeEv.dark, 155), 12);
+        canvas.strokeRect(BL.weeklyPanel, anyWeeklyFocused ? themeAccent : ui::withAlpha(themeAccent, 155),
+                          anyWeeklyFocused ? 2 : 1, 14);
+
+        // Header emblem + collection title + renewal countdown pill
+        const int badgeCx = BL.weeklyPanel.x + 28;
+        const int badgeCy = BL.weeklyPanel.y + 29;
+        if (shop.themeAllElements) {
+            canvas.fillCircle(static_cast<float>(badgeCx), static_cast<float>(badgeCy), 15.0f, ui::rgba(38, 28, 12, 240));
+            canvas.strokeCircle(static_cast<float>(badgeCx), static_cast<float>(badgeCy), 15.0f, 2.0f, kGold);
+            fonts.bold.draw(canvas, "★", badgeCx - 7, fonts.bold.centeredY(badgeCy - 15, 30, 15), 15, kGold);
+        } else {
+            drawElementHexBadge(canvas, fonts, badgeCx, badgeCy, 15, shop.themeElement, "");
+        }
+
+        const std::string eyebrow = std::string(tcgText("VITRINE SEMANAL")) + "  •  " + shop.setId;
+        fonts.bold.drawTruncated(canvas, eyebrow, BL.weeklyPanel.x + 52, BL.weeklyPanel.y + 10, 11, 314, kGold);
+        fonts.bold.drawTruncated(canvas, shop.themeTitle, BL.weeklyPanel.x + 52, BL.weeklyPanel.y + 26, 18, 314, kTextPrimary);
+
+        const ui::Rect renewPill{BL.weeklyPanel.x + BL.weeklyPanel.w - 178, BL.weeklyPanel.y + 13, 164, 30};
+        canvas.fillRect(renewPill, ui::rgba(8, 12, 22, 220), 9);
+        canvas.strokeRect(renewPill, ui::withAlpha(themeAccent, 130), 1, 9);
+        const std::string renewLbl = std::string(tcgText("Renova em ")) + renewTime;
+        const int rw = fonts.semibold.measure(renewLbl, 12);
+        fonts.semibold.drawTruncated(canvas, renewLbl,
+                                     renewPill.x + std::max(8, (renewPill.w - rw) / 2),
+                                     fonts.semibold.centeredY(renewPill.y, renewPill.h, 12),
+                                     12, renewPill.w - 14, kTextPrimary);
+
+        canvas.fillRect({BL.weeklyPanel.x + 16, BL.weeklyPanel.y + 56, BL.weeklyPanel.w - 32, 1},
+                        ui::rgba(255, 255, 255, 26));
+
+        constexpr Str slotRarityLabels[kWeeklyShopSlotCount] = {Str::TcgCommon, Str::TcgUncommon, Str::TcgRare};
+        const ui::Color slotRarityColors[kWeeklyShopSlotCount] = {
+            ui::rgba(203, 213, 225), // Common (Silver/Slate)
+            ui::rgba(52, 211, 153),  // Uncommon (Emerald)
+            ui::rgba(56, 189, 248)   // Rare (Sky Cyan)
+        };
+
+        for (int s = 0; s < kWeeklyShopSlotCount; ++s) {
+            const auto& item = shop.items[static_cast<size_t>(s)];
+            const bool slotFocused = (!shaking && boosterFocusBtn_ == 2 + s);
+            const ui::Color rCol = slotRarityColors[s];
+            const ui::Rect baseCardR = BL.weeklyCard(s);
+            const ui::Rect cardR{baseCardR.x, baseCardR.y - (slotFocused ? 4 : 0), baseCardR.w, baseCardR.h};
+            const ui::Rect tierBar{baseCardR.x, 719, baseCardR.w, 22};
+
+            // Rarity tier pill + owned count above card
+            canvas.fillRect(tierBar, ui::rgba(19, 26, 42, 225), 6);
+            canvas.strokeRect(tierBar, ui::withAlpha(rCol, slotFocused ? 220 : 110), 1, 6);
+            canvas.fillCircle(static_cast<float>(tierBar.x + 10), static_cast<float>(tierBar.y + tierBar.h / 2), 4.0f, rCol);
+            const int ownedCnt = cat.ownedTotalForCardId(profile_, item.cardId);
+            const std::string ownStr = ownedCnt > 0 ? ("x" + std::to_string(ownedCnt)) : "";
+            const int ownW = ownStr.empty() ? 0 : fonts.bold.measure(ownStr, 11);
+            fonts.bold.drawTruncated(canvas, ui::tr(slotRarityLabels[s]),
+                                     tierBar.x + 19, fonts.bold.centeredY(tierBar.y, tierBar.h, 11),
+                                     11, tierBar.w - 26 - ownW, rCol);
+            if (!ownStr.empty()) {
+                fonts.bold.draw(canvas, ownStr, tierBar.x + tierBar.w - ownW - 7,
+                                fonts.bold.centeredY(tierBar.y, tierBar.h, 11), 11, kTextSec);
+            }
+
+            if (const TcgCardDef* def = cat.findCard(item.cardId)) {
+                TcgCardRenderOptions opt{};
+                opt.foil = false;
+                opt.fullArt = false;
+                opt.compact = true;
+                opt.focused = slotFocused;
+                opt.dimmed = item.bought;
+                drawTcgCard(canvas, fonts, cat, *def, cardR, nowSec, opt);
+            }
+
+            if (item.bought) {
+                const ui::Rect ribbon{cardR.x + 10, cardR.y + cardR.h / 2 - 16, cardR.w - 20, 32};
+                canvas.fillRect(ribbon, ui::rgba(6, 38, 28, 232), 8);
+                canvas.strokeRect(ribbon, kEmerald, 1, 8);
+                const std::string acq = std::string("✓ ") + tcgText("ADQUIRIDA");
+                const int aw = fonts.bold.measure(acq, 12);
+                fonts.bold.drawTruncated(canvas, acq,
+                                         ribbon.x + std::max(6, (ribbon.w - aw) / 2),
+                                         fonts.bold.centeredY(ribbon.y, ribbon.h, 12),
+                                         12, ribbon.w - 12, kEmerald);
+            } else if (slotFocused) {
+                const ui::Rect zTag{cardR.x + cardR.w - 62, cardR.y + cardR.h - 24, 56, 20};
+                canvas.fillRect(zTag, ui::rgba(10, 16, 30, 235), 6);
+                canvas.strokeRect(zTag, kBorderFocus, 1, 6);
+                const std::string zPrompt = ui::formatPromptText("[R3]");
+                const int zw = fonts.bold.measure(zPrompt, 10);
+                fonts.bold.drawTruncated(canvas, zPrompt,
+                                         zTag.x + std::max(4, (zTag.w - zw) / 2),
+                                         fonts.bold.centeredY(zTag.y, zTag.h, 10),
+                                         10, zTag.w - 8, kBorderFocus);
+            }
+
+            // Buy / Owned button below card
+            const ui::Rect buyR = BL.weeklyBuyBtn(s);
+            if (item.bought) {
+                canvas.fillRect(buyR, slotFocused ? ui::rgba(16, 56, 42, 235) : ui::rgba(12, 36, 28, 215), 9);
+                canvas.strokeRect(buyR, slotFocused ? kEmerald : ui::withAlpha(kEmerald, 145), slotFocused ? 2 : 1, 9);
+                const std::string bTxt = std::string("✓ ") + tcgText("Adquirida") + " (1/1)";
+                const int bw = fonts.bold.measure(bTxt, 13);
+                fonts.bold.drawTruncated(canvas, bTxt,
+                                         buyR.x + std::max(8, (buyR.w - bw) / 2),
+                                         fonts.bold.centeredY(buyR.y, buyR.h, 13),
+                                         13, buyR.w - 16, kEmerald);
+            } else {
+                const bool canAfford = (gold_ >= item.priceGold);
+                const ui::Color bg = slotFocused
+                                         ? (canAfford ? ui::rgba(58, 44, 14, 245) : ui::rgba(44, 24, 28, 235))
+                                         : ui::rgba(22, 28, 44, 232);
+                const ui::Color brd = slotFocused
+                                          ? (canAfford ? kGold : ui::rgba(248, 113, 113))
+                                          : (canAfford ? ui::withAlpha(kGold, 150) : kBorderMuted);
+                canvas.fillRect(buyR, bg, 9);
+                canvas.strokeRect(buyR, brd, slotFocused ? 2 : 1, 9);
+                const std::string pTxt = fmtDots(item.priceGold) + tcgText(" Gold");
+                const int pw2 = fonts.bold.measure(pTxt, 15);
+                const int totalW2 = 22 + pw2;
+                const int startX2 = buyR.x + std::max(8, (buyR.w - totalW2) / 2);
+                const float coinCx = static_cast<float>(startX2 + 8);
+                const float coinCy = static_cast<float>(buyR.y + buyR.h / 2);
+                canvas.fillCircle(coinCx, coinCy, 8.0f, canAfford ? kGold : ui::rgba(148, 163, 184));
+                fonts.bold.draw(canvas, "G", startX2 + 4, fonts.bold.centeredY(buyR.y, buyR.h, 11), 11, ui::rgba(15, 23, 42));
+                fonts.bold.drawTruncated(canvas, pTxt, startX2 + 21,
+                                         fonts.bold.centeredY(buyR.y, buyR.h, 15),
+                                         15, buyR.w - 30,
+                                         canAfford ? kGold : ui::rgba(248, 113, 113));
+            }
+        }
+
+        const std::string wkHint = ui::formatPromptText(tcgText("[×] Comprar   •   [R3] Zoom   •   1 cópia/semana"));
+        const int hw = fonts.semibold.measure(wkHint, 13);
+        fonts.semibold.drawTruncated(canvas, wkHint,
+                                     BL.weeklyPanel.x + std::max(14, (BL.weeklyPanel.w - hw) / 2),
+                                     BL.weeklyPanel.y + BL.weeklyPanel.h - 24,
+                                     13, BL.weeklyPanel.w - 28, kTextSec);
+
         drawButton(canvas, fonts, BL.backBtn, ui::tr(Str::Back),
                    boosterFocusBtn_ == 1, kBorderFocus, shaking, 19);
         drawButton(canvas, fonts, BL.buyBtn, ui::trf(Str::TcgBuyPack, std::to_string(bal.cardsPerPack),

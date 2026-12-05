@@ -52,6 +52,12 @@ public:
     TcgRarity rollRarityPureLuck(uint32_t& rngState) const;
     std::vector<TcgBoosterPull> openBoosterPack(TcgProfile& profile, uint32_t& rngState) const;
 
+    // Deterministic Weekly Showcase (3 non-energy cards: 1 Common 35G, 1 Uncommon 90G, 1 Rare 250G; never Epic/Legendary/FullArt/Foil)
+    static const char* weeklyThemeSourceTitle(const std::string& themeId,
+                                              TcgElement* outElem = nullptr,
+                                              bool* outAllElements = nullptr);
+    TcgWeeklyShopState buildWeeklyShop(int64_t nowEpochSec, const TcgProfile* profile = nullptr) const;
+
     // AI Opponent gallery & dynamic thematic decks for Duelar vs IA
     static const std::array<TcgAiOpponentDef, kAiOpponentCount>& aiOpponents();
     static const TcgAiOpponentDef& aiOpponent(int opponentIdx);

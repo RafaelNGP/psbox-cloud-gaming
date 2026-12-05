@@ -1261,6 +1261,8 @@ void LoftScreen::open(const std::string& profilePath, const std::string& gamerta
     pendingGoldCredits_.clear();
     goldCreditStartMs_ = 0;
     tcgUi_.onlineBooster = {};
+    tcgUi_.onlineWeeklyBuy = {};
+    tcgUi_.clearServerWeeklyShop();
     tcgUi_.onlineSale = {};
     tcgUi_.beginVerifiedDuel = {};
     tcgUi_.finishVerifiedDuel = {};
@@ -1462,6 +1464,38 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
         profile.decks.push_back(std::move(deck));
     }
     profile.activeDeckIdx = static_cast<int>(snapshot["activeDeck"].asInt());
+    if (snapshot["tcgWeeklyShop"].isObject()) {
+        const auto& ws = snapshot["tcgWeeklyShop"];
+        tcg::TcgWeeklyShopState wsState;
+        wsState.weekIndex = ws["weekIndex"].asInt(0);
+        wsState.weekKey = ws["weekKey"].str();
+        wsState.setId = ws["setId"].str("S01");
+        wsState.themeId = ws["themeId"].str("flame");
+        const char* srcTitle = tcg::TcgCatalog::weeklyThemeSourceTitle(
+            wsState.themeId, &wsState.themeElement, &wsState.themeAllElements);
+        wsState.themeTitle = tcg::tcgText(srcTitle);
+        wsState.renewsAt = ws["renewsAt"].asInt(0);
+        profile.weeklyShopWeekKey = wsState.weekKey;
+        profile.weeklyShopBought = {false, false, false};
+        if (ws["items"].isArray()) {
+            for (const auto& item : ws["items"].items()) {
+                if (!item.isObject()) continue;
+                const int slot = static_cast<int>(item["slot"].asInt(-1));
+                if (slot < 0 || slot >= tcg::kWeeklyShopSlotCount) continue;
+                tcg::TcgWeeklyShopItem it;
+                it.slot = slot;
+                it.cardId = item["card"].str();
+                it.rarity = tcg::parseTcgRarity(item["rarity"].str("common"));
+                it.priceGold = static_cast<int>(item["price"].asInt(slot == 0 ? 35 : (slot == 1 ? 90 : 250)));
+                it.bought = item["bought"].asBool(false);
+                wsState.items[static_cast<size_t>(slot)] = std::move(it);
+                profile.weeklyShopBought[static_cast<size_t>(slot)] = wsState.items[static_cast<size_t>(slot)].bought;
+            }
+        }
+        tcgUi_.syncServerWeeklyShop(wsState);
+    } else {
+        tcgUi_.clearServerWeeklyShop();
+    }
     map_.tcgProfile() = std::move(profile);
     const auto& style = snapshot["style"];
     if (style.isObject()) {
@@ -1514,7 +1548,10 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
         }
     }
     savedEdit_ = editableState();
-    if (mode_ == Mode::TcgGame) tcgUi_.syncExternalProfile(map_.tcgProfile());
+    if (mode_ == Mode::TcgGame) {
+        tcgUi_.syncExternalProfile(map_.tcgProfile());
+        tcgUi_.syncExternalGold(displayedGold());
+    }
     if (!repairingEntrance_ && map_.clearSouthEntrance()) {
         repairingEntrance_ = true;
         if (saveProfile())
@@ -1964,6 +2001,22 @@ void LoftScreen::bindOnlineTcgCallbacks() {
         }
         if (!pulls.empty()) applyOnlineSnapshot(reply);
         return pulls;
+    };
+    tcgUi_.onlineWeeklyBuy = [this](int slot, const std::string& weekKey) {
+        auto wc = json::Value::object();
+        wc.set("slot", slot);
+        if (!weekKey.empty()) wc.set("weekKey", weekKey);
+        auto edit = json::Value::object();
+        edit.set("weeklyCard", std::move(wc));
+        edit.set("revision", lastSnapshot_["revision"].asInt());
+        auto reply = onlineWriter ? onlineWriter(std::move(edit)) : json::Value{};
+        const bool ok = reply.has("weeklyPurchase") && reply["weeklyPurchase"].isObject();
+        if (ok) {
+            applyOnlineSnapshot(reply);
+        } else if (reply.has("revision")) {
+            applyOnlineSnapshot(reply);
+        }
+        return ok;
     };
 }
 
