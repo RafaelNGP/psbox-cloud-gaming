@@ -324,7 +324,7 @@ ui::Color aiTierAccentColor(TcgAiTier tier) {
 void drawLobbyArt(ui::Canvas& canvas, int index, ui::Rect rect) {
     static constexpr const char* files[] = {"lobby/ai.jpg", "lobby/local.jpg", "lobby/online.jpg",
         "lobby/boosters.jpg", "lobby/deck.jpg", "lobby/album.jpg", "lobby/chronicles.jpg", "duel_ai_arcade.png",
-        "lobby/booster_counter.jpg", "arena/result-victory.jpg", "arena/result-defeat.jpg", "arena/energy-frame.jpg", "arena/trap-frame-2.jpg", "arena/trap-frame-3.jpg", "arena/result-frame.png", "lobby/support.jpg", "lobby/collection-s01.png"};
+        "lobby/booster_counter.jpg", "arena/result-victory.jpg", "arena/result-defeat.jpg", "arena/energy-frame.jpg", "arena/trap-frame-2.jpg", "arena/trap-frame-3.jpg", "arena/result-frame.png", "lobby/support.jpg", "lobby/collection-s01.png", "lobby/support_bg.jpg"};
     struct Slot { bool loaded = false; ui::Image source, scaled; };
     static std::array<Slot, std::size(files)> slots;
     auto& slot = slots[index];
@@ -4093,11 +4093,24 @@ void TcgUi::render(ui::Canvas& canvas, const ui::Fonts& defaultFonts, float nowS
     switch (screen_) {
         case TcgScreen::MainMenu:
             if (supportOnly_) {
-                // Plain backdrop: "Apoiar o Projeto" belongs to the Loft, not to the TCG lobby.
-                fonts.bold.draw(canvas, tcgText("Apoiar o Projeto"), 96, 92, 40, kTextPrimary);
-                fonts.semibold.draw(canvas, tcgText("Obrigado por manter o PSBox vivo! Cada apoio vira PSBox Gold na sua conta."),
-                                    96, 150, 22, kTextSec);
+                drawLobbyArt(canvas, 17, {0, 0, kW, kH});
                 renderSupportOverlays(canvas, fonts);
+                if (!supportQrOpen()) {
+                    const char* title = tcgText("Apoiar o Projeto");
+                    const char* sub = tcgText("Obrigado por manter o PSBox vivo! Cada apoio vira PSBox Gold extra na sua conta.");
+                    const auto subLines = fonts.semibold.wrap(sub, 21, 884, 2);
+                    const int boxH = subLines.size() > 1 ? 142 : 118;
+                    const ui::Rect hdr{490, 318 - boxH, 940, boxH};
+                    canvas.fillRect({hdr.x + 2, hdr.y + 5, hdr.w, hdr.h}, ui::rgba(6, 8, 14, 130), 16);
+                    canvas.fillRect(hdr, ui::rgba(16, 19, 30, 192), 16);
+                    canvas.strokeRect(hdr, ui::withAlpha(kGold, 135), 1, 16);
+                    fonts.bold.draw(canvas, title, kW / 2 - fonts.bold.measure(title, 36) / 2, hdr.y + 18, 36, kGold);
+                    int sy = hdr.y + 68;
+                    for (const auto& ln : subLines) {
+                        fonts.semibold.draw(canvas, ln, kW / 2 - fonts.semibold.measure(ln, 21) / 2, sy, 21, kTextPrimary);
+                        sy += 26;
+                    }
+                }
             } else {
                 renderMainMenu(canvas, fonts, nowSeconds);
             }

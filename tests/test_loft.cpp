@@ -7778,13 +7778,13 @@ void testLoftStartMenuSupportProject() {
         ui::setLanguage(lang);
         const std::string titleLoft = loft::loftText("Apoiar o Projeto");
         const std::string titleTcg = loft::tcg::tcgText("Apoiar o Projeto");
-        const std::string subLoft = loft::loftText("Obrigado por manter o PSBox vivo! Cada apoio vira PSBox Gold na sua conta.");
-        const std::string subTcg = loft::tcg::tcgText("Obrigado por manter o PSBox vivo! Cada apoio vira PSBox Gold na sua conta.");
+        const std::string subLoft = loft::loftText("Obrigado por manter o PSBox vivo! Cada apoio vira PSBox Gold extra na sua conta.");
+        const std::string subTcg = loft::tcg::tcgText("Obrigado por manter o PSBox vivo! Cada apoio vira PSBox Gold extra na sua conta.");
         CHECK(!titleLoft.empty() && titleLoft == titleTcg);
         CHECK(!subLoft.empty() && subLoft == subTcg);
         if (lang != ui::Language::PortugueseBR) {
             CHECK(titleLoft != "Apoiar o Projeto");
-            CHECK(subLoft != "Obrigado por manter o PSBox vivo! Cada apoio vira PSBox Gold na sua conta.");
+            CHECK(subLoft != "Obrigado por manter o PSBox vivo! Cada apoio vira PSBox Gold extra na sua conta.");
         }
     }
     ui::setLanguage(ui::Language::PortugueseBR);
