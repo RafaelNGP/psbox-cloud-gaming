@@ -125,6 +125,7 @@ public:
     tcg::TcgEngine& tcg() { return tcgUi_.engine(); }
     const tcg::TcgEngine& tcg() const { return tcgUi_.engine(); }
     void openTcgQuickAlbum();
+    void openSupportProject();
 
     media::CardAudioEvents takeUnoAudioEvents();
     UnoAnimPhase unoAnimPhase() const { return unoAnim_.phase; }

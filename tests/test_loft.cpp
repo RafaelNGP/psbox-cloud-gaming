@@ -831,13 +831,22 @@ void testLoftAppUiAndRendering() {
     app.render(canvas, 3400);
     CHECK(canvasVaried(canvas));
 
-    // StartMenu -> Deck & Álbum TCG (5) opens quick Deck/Album ONLY mode
+    // StartMenu -> Apoiar o Projeto (5) opens dedicated support modal without TCG lobby/deck/album
     openStartMenuAndPick(5);
     CHECK(loft->mode() == loft::LoftScreen::Mode::TcgGame);
-    CHECK(loft->tcgUi().screen() == loft::tcg::TcgScreen::DeckBuilder);
-    CHECK(loft->tcgUi().isQuickAlbumOnly());
+    CHECK(loft->tcgUi().screen() == loft::tcg::TcgScreen::MainMenu);
+    CHECK(loft->tcgUi().isSupportOnly());
+    CHECK(loft->tcgUi().supportAmountOpen());
+    CHECK(!loft->tcgUi().isQuickAlbumOnly());
     app.render(canvas, 3450);
     CHECK(canvasVaried(canvas));
+    {
+        ui::NavInput cancel{};
+        cancel.back = true;
+        cancel.esc = true;
+        app.handle(cancel);
+        CHECK(loft->mode() == loft::LoftScreen::Mode::Explore);
+    }
 
     // StartMenu -> Enviar Feedback (6) opens Feedback modal
     openStartMenuAndPick(6);
@@ -7762,6 +7771,112 @@ void testLoftFeedbackMenuModalInputAndSubmission() {
     ui::setLanguage(savedLangForFeedback);
 }
 
+void testLoftStartMenuSupportProject() {
+    const auto savedLang = ui::language();
+    for (auto lang : {ui::Language::PortugueseBR, ui::Language::English, ui::Language::Spanish,
+                      ui::Language::French, ui::Language::German, ui::Language::Italian}) {
+        ui::setLanguage(lang);
+        const std::string titleLoft = loft::loftText("Apoiar o Projeto");
+        const std::string titleTcg = loft::tcg::tcgText("Apoiar o Projeto");
+        const std::string subLoft = loft::loftText("Obrigado por manter o PSBox vivo! Cada apoio vira PSBox Gold na sua conta.");
+        const std::string subTcg = loft::tcg::tcgText("Obrigado por manter o PSBox vivo! Cada apoio vira PSBox Gold na sua conta.");
+        CHECK(!titleLoft.empty() && titleLoft == titleTcg);
+        CHECK(!subLoft.empty() && subLoft == subTcg);
+        if (lang != ui::Language::PortugueseBR) {
+            CHECK(titleLoft != "Apoiar o Projeto");
+            CHECK(subLoft != "Obrigado por manter o PSBox vivo! Cada apoio vira PSBox Gold na sua conta.");
+        }
+    }
+    ui::setLanguage(ui::Language::PortugueseBR);
+
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    ui::Canvas canvas(1920, 1080);
+
+    const std::string profPath = "/tmp/psbox_loft_support_menu_test.json";
+    std::remove(profPath.c_str());
+
+    loft::LoftScreen loft(fonts);
+    loft.open(profPath, "StormTester", false);
+    loft.map().wallet().visitedLoft = true;
+    loft.map().wallet().gold = 1250;
+    loft.tcgUi().setSupportCheckoutEnabled(true, true, false);
+    loft.showToast("");
+    loft.setMode(loft::LoftScreen::Mode::Explore);
+
+    // 1. Navigate StartMenu to slot 5 ("Apoiar o Projeto") and open via controller/keyboard
+    loft.setMode(loft::LoftScreen::Mode::StartMenu);
+    for (int i = 0; i < 5; ++i) {
+        ui::NavInput down{};
+        down.down = true;
+        loft.handleInput(down);
+    }
+    loft.render(canvas, 1500);
+    CHECK(canvasVaried(canvas));
+    if (const char* dumpDir = std::getenv("PSBOX_LOFT_SUPPORT_SCREENSHOT_DIR")) {
+        writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/loft_9_menu_support.ppm");
+    }
+
+    {
+        ui::NavInput acc{};
+        acc.accept = true;
+        loft.handleInput(acc);
+    }
+    CHECK(loft.mode() == loft::LoftScreen::Mode::TcgGame);
+    CHECK(loft.tcgUi().screen() == loft::tcg::TcgScreen::MainMenu);
+    CHECK(loft.tcgUi().isSupportOnly());
+    CHECK(loft.tcgUi().supportAmountOpen());
+    CHECK(!loft.tcgUi().isQuickAlbumOnly());
+
+    loft.render(canvas, 1600);
+    CHECK(canvasVaried(canvas));
+    if (const char* dumpDir = std::getenv("PSBOX_LOFT_SUPPORT_SCREENSHOT_DIR")) {
+        writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/loft_9_support_modal.ppm");
+    }
+
+    // Adjusting amount works; Esc/Back exits directly to Explore without TCG lobby/Deck/Album
+    {
+        ui::NavInput right{};
+        right.right = true;
+        loft.handleInput(right);
+        CHECK(loft.tcgUi().supportAmountMinor() == 200);
+
+        ui::NavInput back{};
+        back.back = true;
+        back.esc = true;
+        loft.handleInput(back);
+        CHECK(loft.mode() == loft::LoftScreen::Mode::Explore);
+    }
+
+    // 2. Mouse/pointer click on StartMenu row 5 opens "Apoiar o Projeto", and Voltar button returns to Explore
+    loft.setMode(loft::LoftScreen::Mode::StartMenu);
+    CHECK(loft.handlePointer(1680, 110 + 48 + 5 * 52 + 24, true, 0));
+    CHECK(loft.mode() == loft::LoftScreen::Mode::TcgGame);
+    CHECK(loft.tcgUi().isSupportOnly() && loft.tcgUi().supportAmountOpen());
+    CHECK(loft.handlePointer(795, 688, true, 0)); // kSupportCancel ("Voltar")
+    CHECK(loft.mode() == loft::LoftScreen::Mode::Explore);
+
+    // 3. Clicking outside the support modal also returns directly to Explore
+    loft.openSupportProject();
+    CHECK(loft.mode() == loft::LoftScreen::Mode::TcgGame);
+    CHECK(loft.handlePointer(200, 200, true, 0));
+    CHECK(loft.mode() == loft::LoftScreen::Mode::Explore);
+
+    // 4. Confirming checkout -> QR Code overlay -> closing QR returns directly to Explore
+    loft.openSupportProject();
+    CHECK(loft.handlePointer(1125, 688, true, 0)); // kSupportConfirm
+    CHECK(loft.tcgUi().consumeSupportRequest());
+    loft.tcgUi().showSupportQr("https://checkout.stripe.com/c/pay/cs_test_support");
+    CHECK(loft.tcgUi().supportQrOpen());
+    CHECK(loft.mode() == loft::LoftScreen::Mode::TcgGame);
+    CHECK(loft.handlePointer(535, 797, true, 0)); // kSupportQrClose ("Voltar")
+    CHECK(!loft.tcgUi().supportQrOpen());
+    CHECK(loft.mode() == loft::LoftScreen::Mode::Explore);
+
+    std::remove(profPath.c_str());
+    ui::setLanguage(savedLang);
+}
+
 void runLoftTests() {
     testLoftSouthEntrance();
     testOnlineLoftProjection();
@@ -7814,4 +7929,5 @@ void runLoftTests() {
     testLoftPresenceTelemetryHelpers();
     testMinigameActiveDurationTelemetry();
     testLoftFeedbackMenuModalInputAndSubmission();
+    testLoftStartMenuSupportProject();
 }

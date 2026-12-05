@@ -45,6 +45,11 @@ public:
                                int currentGold,
                                const std::string& playerName);
 
+    // "Apoiar o Projeto" from the Loft Start Menu: only the support amount / checkout flow,
+    // no TCG lobby behind it. Closing the modal (or the QR panel) returns to the Loft.
+    void openSupportOnly(int currentGold, const std::string& playerName);
+    bool isSupportOnly() const { return supportOnly_; }
+
     void syncExternalProfile(const TcgProfile& profile) { profile_ = profile; }
     void syncExternalGold(int currentGold) { gold_ = currentGold; }
     int currentGold() const { return gold_; }
@@ -315,6 +320,7 @@ private:
 
     // Renderers per screen
     void renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
+    void renderSupportOverlays(ui::Canvas& canvas, const ui::Fonts& fonts) const;
     void renderAiTierSelect(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     void renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     void renderUnavailableModal(ui::Canvas& canvas, const ui::Fonts& fonts) const;
@@ -339,6 +345,7 @@ private:
 
     TcgScreen screen_ = TcgScreen::MainMenu;
     bool quickAlbumOnly_ = false;
+    bool supportOnly_ = false;
     bool previewAllMode_ = false;
     bool exitRequested_ = false;
     bool profileDirty_ = false;

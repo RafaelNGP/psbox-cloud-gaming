@@ -2238,6 +2238,21 @@ void LoftScreen::openTcgQuickAlbum() {
     mode_ = Mode::TcgGame;
 }
 
+void LoftScreen::openSupportProject() {
+    const std::string pName = map_.wallet().gamertag.empty() ? "Player" : map_.wallet().gamertag;
+    bindOnlineTcgCallbacks();
+    if (onlineAccount_ && !lastSnapshot_.isNull()) {
+        const bool liveCheckout = lastSnapshot_["stripeLiveCheckout"].asBool();
+        tcgUi_.setSupportCheckoutEnabled(
+            static_cast<bool>(onlineWriter) && (liveCheckout || lastSnapshot_["stripeTestCheckout"].asBool()),
+            liveCheckout,
+            liveCheckout && lastSnapshot_["stripeLivePilot"].asBool());
+    }
+    tcgUi_.openSupportOnly(displayedGold(), pName);
+    syncTcgState();
+    mode_ = Mode::TcgGame;
+}
+
 void LoftScreen::openDesignMode() {
     savedRoomStyle_ = map_.roomStyle();
     draftRoomStyle_ = savedRoomStyle_;
@@ -3454,7 +3469,7 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                     case 2: setMode(Mode::Shop); break;
                     case 3: setMode(Mode::AvatarEditor); break;
                     case 4: setMode(Mode::Settings); break;
-                    case 5: openTcgQuickAlbum(); break;
+                    case 5: openSupportProject(); break;
                     case 6: setMode(Mode::Feedback); break;
                     case 7:
                         saveProfile();
@@ -4733,7 +4748,7 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
 bool LoftScreen::handleTouch(const app::shell::TouchEvent& ev) {
     using Kind = app::shell::TouchEvent::Kind;
     if (mode_ == Mode::KartGame) return kartUi_.handleTouch(ev);
-    if (mode_ == Mode::Feedback || mode_ == Mode::StartMenu) {
+    if (mode_ == Mode::Feedback || mode_ == Mode::StartMenu || (mode_ == Mode::TcgGame && tcgUi_.isSupportOnly())) {
         if (ev.kind == Kind::Down) {
             return handlePointer(static_cast<int>(std::lround(ev.x)), static_cast<int>(std::lround(ev.y)), true, 0);
         }
@@ -5703,7 +5718,7 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
     if (mode_ == Mode::TcgGame) {
         // PSBox TCG runs in true edge-to-edge Full Screen (1920x1080) like PSBox Kart!
         tcgUi_.render(canvas, fonts_, nowSec);
-        renderGoldHud(canvas, nowMs, tcgUi_.screen() == tcg::TcgScreen::BoosterShop
+        renderGoldHud(canvas, nowMs, (tcgUi_.screen() == tcg::TcgScreen::BoosterShop || tcgUi_.isSupportOnly())
                                       ? GoldHud::BoosterShop : GoldHud::CreditsOnly);
         renderToast(canvas);
         return;
@@ -6168,7 +6183,7 @@ void LoftScreen::renderStartMenu(ui::Canvas& canvas) {
         "Loja do Loft",
         "Editar Avatar",
         "Configurações",
-        "Deck & Álbum TCG",
+        "Apoiar o Projeto",
         "Enviar Feedback",
         "Sair do Loft",
     };
@@ -6179,21 +6194,21 @@ void LoftScreen::renderStartMenu(ui::Canvas& canvas) {
         ui::Rect row{box.x + 12, listY + i * rowH, box.w - 24, rowH - 4};
         const bool sel = (i == startMenuIdx_);
         const bool isExit = (i == 7);
-        const bool isTcg = (i == 5);
+        const bool isSupport = (i == 5);
         const bool isFeedback = (i == 6);
         if (sel) {
             canvas.fillRect(row, isExit ? ui::rgba(220, 38, 38, 52)
-                                        : (isTcg ? kGoldBg : (isFeedback ? kEmeraldBg : ui::rgba(59, 130, 246, 56))), 10);
-            canvas.strokeRect(row, isExit ? kDanger : (isTcg ? kGold : (isFeedback ? kEmerald : kBorderFocus)), 2, 10);
+                                        : (isSupport ? kGoldBg : (isFeedback ? kEmeraldBg : ui::rgba(59, 130, 246, 56))), 10);
+            canvas.strokeRect(row, isExit ? kDanger : (isSupport ? kGold : (isFeedback ? kEmerald : kBorderFocus)), 2, 10);
             drawPointerTriangle(canvas, row.x + 14, row.y + row.h / 2, 6,
                                 isExit ? kDanger : (isFeedback ? kEmerald : kGold));
         }
         ui::Color ink = sel ? kTextPrimary
                             : (isExit ? ui::rgba(252, 165, 165)
-                                      : (isTcg ? kGold : (isFeedback ? ui::rgba(167, 243, 208) : kTextSecondary)));
+                                      : (isSupport ? kGold : (isFeedback ? ui::rgba(167, 243, 208) : kTextSecondary)));
         fonts_.semibold.drawTruncated(
             canvas,
-            i == 5 ? tcg::tcgText(kItems[5]) : loftText(kItems[static_cast<size_t>(i)]),
+            loftText(kItems[static_cast<size_t>(i)]),
             row.x + 34,
             fonts_.semibold.centeredY(row.y, row.h, 21),
             21,

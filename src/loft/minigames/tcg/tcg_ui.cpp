@@ -739,6 +739,7 @@ void TcgUi::openMainMenu(const TcgProfile& profile,
     p2pRoomCode_ = p2pRoomCode;
     rngState_ = (seed != 0u) ? seed : 0x54434755u;
     quickAlbumOnly_ = false;
+    supportOnly_ = false;
     exitRequested_ = false;
     duelPaused_ = false;
     zoomMode_ = CardZoomMode::Off;
@@ -769,6 +770,24 @@ void TcgUi::openMainMenu(const TcgProfile& profile,
     }
 }
 
+void TcgUi::openSupportOnly(int currentGold, const std::string& playerName) {
+    gold_ = currentGold;
+    playerName_ = playerName.empty() ? tcgText("Jogador") : playerName;
+    quickAlbumOnly_ = false;
+    supportOnly_ = true;
+    exitRequested_ = false;
+    duelPaused_ = false;
+    zoomMode_ = CardZoomMode::Off;
+    unavailableModalKind_ = 0;
+    supportRequested_ = false;
+    supportCheckoutUrl_.clear();
+    supportAmountOpen_ = true;
+    supportAmountMinor_ = 100;
+    supportStepIndex_ = 0;
+    supportHoverBtn_ = -1;
+    screen_ = TcgScreen::MainMenu;
+}
+
 void TcgUi::openQuickAlbumAndDeck(const TcgProfile& profile,
                                   int currentGold,
                                   const std::string& playerName) {
@@ -776,6 +795,7 @@ void TcgUi::openQuickAlbumAndDeck(const TcgProfile& profile,
     gold_ = currentGold;
     playerName_ = playerName.empty() ? tcgText("Jogador") : playerName;
     quickAlbumOnly_ = true;
+    supportOnly_ = false;
     exitRequested_ = false;
     duelPaused_ = false;
     unavailableModalKind_ = 0;
@@ -2026,7 +2046,16 @@ void TcgUi::beginPlayingHandCard(int handIdx) {
 
 void TcgUi::handleInput(const ui::NavInput& nav) {
     if (supportQrOpen()) {
-        if (nav.back || nav.esc || nav.accept) supportCheckoutUrl_.clear();
+        if (nav.back || nav.esc || nav.accept) {
+            supportCheckoutUrl_.clear();
+            if (supportOnly_) exitRequested_ = true;
+        }
+        return;
+    }
+    if (supportOnly_ && !supportAmountOpen_) {
+        if (nav.back || nav.esc || nav.accept || nav.options || nav.up || nav.down || nav.left || nav.right) {
+            exitRequested_ = true;
+        }
         return;
     }
     if (zoomMode_ != CardZoomMode::Off) {
@@ -2042,6 +2071,7 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                 if (nav.back || nav.esc) {
                     supportAmountOpen_ = false;
                     supportHoverBtn_ = -1;
+                    if (supportOnly_) exitRequested_ = true;
                 } else if (!supportPilotCheckout_ && nav.up) supportStepIndex_ = (supportStepIndex_ + 1) % kSupportSteps.size();
                 else if (!supportPilotCheckout_ && nav.down) supportStepIndex_ = (supportStepIndex_ + kSupportSteps.size() - 1) % kSupportSteps.size();
                 else if (!supportPilotCheckout_ && (nav.left || nav.right)) {
@@ -2817,7 +2847,14 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
 
 bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
     if (supportQrOpen()) {
-        if (clicked && (ptIn(x, y, kSupportQrClose) || !ptIn(x, y, kSupportQrPanel))) supportCheckoutUrl_.clear();
+        if (clicked && (ptIn(x, y, kSupportQrClose) || !ptIn(x, y, kSupportQrPanel))) {
+            supportCheckoutUrl_.clear();
+            if (supportOnly_) exitRequested_ = true;
+        }
+        return true;
+    }
+    if (supportOnly_ && !supportAmountOpen_) {
+        if (clicked) exitRequested_ = true;
         return true;
     }
     if (zoomMode_ != CardZoomMode::Off) {
@@ -2998,6 +3035,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                 if (!ptIn(x, y, panel)) {
                     supportAmountOpen_ = false;
                     supportHoverBtn_ = -1;
+                    if (supportOnly_) exitRequested_ = true;
                     return true;
                 }
                 if (!supportPilotCheckout_ && (ptIn(x, y, kSupportMinus) || ptIn(x, y, kSupportPlus))) {
@@ -3012,6 +3050,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                 } else if (ptIn(x, y, kSupportCancel)) {
                     supportAmountOpen_ = false;
                     supportHoverBtn_ = -1;
+                    if (supportOnly_) exitRequested_ = true;
                 }
                 return true;
             }
@@ -4053,7 +4092,15 @@ void TcgUi::render(ui::Canvas& canvas, const ui::Fonts& defaultFonts, float nowS
 
     switch (screen_) {
         case TcgScreen::MainMenu:
-            renderMainMenu(canvas, fonts, nowSeconds);
+            if (supportOnly_) {
+                // Plain backdrop: "Apoiar o Projeto" belongs to the Loft, not to the TCG lobby.
+                fonts.bold.draw(canvas, tcgText("Apoiar o Projeto"), 96, 92, 40, kTextPrimary);
+                fonts.semibold.draw(canvas, tcgText("Obrigado por manter o PSBox vivo! Cada apoio vira PSBox Gold na sua conta."),
+                                    96, 150, 22, kTextSec);
+                renderSupportOverlays(canvas, fonts);
+            } else {
+                renderMainMenu(canvas, fonts, nowSeconds);
+            }
             break;
         case TcgScreen::AiTierSelect:
             renderAiTierSelect(canvas, fonts, nowSeconds);
@@ -4150,6 +4197,13 @@ void TcgUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, float /*n
     fonts.semibold.draw(canvas, lobbyNavHint, 34, 1031, 18, kTextSec);
     drawButton(canvas, fonts, layout.actionCardRect(6), tcgText("Sair do Loft"), !menuCarouselFocused_ && menuFocusIdx_ == 6, kDanger, false, 18);
 
+    renderSupportOverlays(canvas, fonts);
+    if (unavailableModalKind_ != 0) {
+        renderUnavailableModal(canvas, fonts);
+    }
+}
+
+void TcgUi::renderSupportOverlays(ui::Canvas& canvas, const ui::Fonts& fonts) const {
     if (supportQrOpen()) {
         drawDecisionTray(canvas, kSupportQrPanel, 11);
         fonts.bold.drawTruncated(canvas, tcgText("Pagamento pelo celular"), 380, 286, 40, 570, kTextPrimary);
@@ -4191,9 +4245,6 @@ void TcgUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, float /*n
                    !supportCheckoutEnabled_ || gold_ < 0);
         const auto hint = tcgText("[Esq/Dir] Valor  •  [Cima/Baixo] Passo  •  [X] Continuar  •  [O] Voltar");
         fonts.semibold.draw(canvas, hint, 960 - fonts.semibold.measure(hint, 16) / 2, 728, 16, kTextSec);
-    }
-    if (unavailableModalKind_ != 0) {
-        renderUnavailableModal(canvas, fonts);
     }
 }
 
