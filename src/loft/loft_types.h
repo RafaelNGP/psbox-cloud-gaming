@@ -19,7 +19,11 @@ constexpr int kMapHeight = 13;
 constexpr int kPassiveGoldIntervalSeconds = 300;
 constexpr int kPassiveGoldIntervalMinutes = 5;
 constexpr int kPassiveDailyGoldCap = 100;
-constexpr int kMinigameWinGold = 5;
+constexpr int kUnoWinGold = 2;
+constexpr int kPokerWinGold = 3;
+constexpr int kMinigameWinGold = kUnoWinGold;
+constexpr int kMinigameHourlyGoldCap = 60;
+constexpr int kMinigameDailyGoldCap = 120;
 constexpr float kConsumableHoldSeconds = 90.0f;
 
 inline bool isWallTvId(const std::string& id) {
@@ -183,7 +187,7 @@ inline const char* shopCategoryShortTag(ShopCategory c) {
 }
 
 enum class Currency {
-    Gold = 1 // Unified Loft & PSBox currency (1 Gold / 5 min active usage up to 100/day, +5 Gold/minigame win)
+    Gold = 1 // Unified Loft & PSBox currency (1 Gold / 5 min active usage up to 100/day, rebalanced 1:5 minigame rewards)
 };
 
 enum class Facing {
@@ -214,6 +218,9 @@ struct LoftWallet {
     int activeGoldRemainderSeconds = 0;
     std::string passiveGoldUtcDate;
     int passiveGoldEarnedToday = 0;
+    std::string minigameGoldUtcDate;
+    int minigameGoldEarnedToday = 0;
+    std::vector<std::pair<int64_t, int>> minigameHourlyAwards;
     bool roomLightOn = false; // false = Real Dynamic Lighting; true = Full Bright General Light
     std::string p2pRoomCode;
     std::vector<TransactionRecord> transactions;

@@ -20,6 +20,14 @@ Linux aceita a origem confiável no build, por exemplo via
   o acumulador passivo fica zerado até a virada UTC; ganhos ativos não entram
   nesse limite). Intervalos superiores a 60 segundos interrompem a contagem e
   preservam os segundos acumulados.
+- POST /v1/uno, /v1/poker, /v1/kart e /v1/tcg validam replays determinísticos no
+  servidor para economia 1:5: UNO paga 2 Gold na vitória; Poker paga 3 Gold ao
+  vencer a mesa; Copa PSBox Kart paga pódio (1º / 2º / 3º) de 2 / 1 / 1 Gold em
+  50cc, 4 / 3 / 2 Gold em 100cc e 9 / 7 / 5 Gold em 150cc; PSBox TCG paga
+  1 / 3 / 5 / 8 Gold por vitória nos 4 tiers ranqueados (0 Gold no Modo Prática).
+  Os ganhos somados de minigames (`uno:` + `poker:` + `kart:` + `tcg:`) respeitam
+  os tetos `MINIGAME_HOURLY_CAP = 60` Gold na janela móvel de 1 hora e
+  `MINIGAME_DAILY_CAP = 120` Gold por dia UTC.
 - POST /v1/purchase aceita um item e um request_id de 32 dígitos hexadecimais
   na mesma sessão. O servidor consulta seu catálogo, debita e entrega o item
   em uma transação. Uma repetição recupera a conta sem cobrar novamente.

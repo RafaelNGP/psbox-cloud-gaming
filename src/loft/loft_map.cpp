@@ -2117,15 +2117,62 @@ void LoftMap::unlockOutfitAllColors(const std::string& outfitId) {
     unlockOption("outfit_all", outfitId);
 }
 
-bool LoftMap::awardMinigameWinGold(int amount, const std::string& gameName) {
-    if (amount <= 0) return false;
-    const int64_t nextGold = static_cast<int64_t>(wallet_.gold) + static_cast<int64_t>(amount);
+int LoftMap::awardMinigameGold(int amount, const std::string& description,
+                               int64_t nowEpochOverride, std::string_view utcDateOverride) {
+    if (amount <= 0) return 0;
+    const int64_t nowEpoch = nowEpochOverride >= 0
+        ? nowEpochOverride
+        : static_cast<int64_t>(std::time(nullptr));
+    std::string today;
+    if (!utcDateOverride.empty()) {
+        today = std::string(utcDateOverride);
+    } else if (nowEpochOverride >= 0) {
+        std::time_t ts = static_cast<std::time_t>(nowEpoch);
+        std::tm utc{};
+#if defined(_WIN32)
+        gmtime_s(&utc, &ts);
+#else
+        gmtime_r(&ts, &utc);
+#endif
+        char buf[16];
+        today = (std::strftime(buf, sizeof(buf), "%Y-%m-%d", &utc) != 0) ? buf : "1970-01-01";
+    } else {
+        today = todayDateString();
+    }
+
+    if (wallet_.minigameGoldUtcDate != today) {
+        wallet_.minigameGoldUtcDate = today;
+        wallet_.minigameGoldEarnedToday = 0;
+    }
+
+    const int64_t cutoff = nowEpoch - 3600;
+    wallet_.minigameHourlyAwards.erase(
+        std::remove_if(wallet_.minigameHourlyAwards.begin(), wallet_.minigameHourlyAwards.end(),
+                       [cutoff](const std::pair<int64_t, int>& entry) {
+                           return entry.first < cutoff || entry.second <= 0;
+                       }),
+        wallet_.minigameHourlyAwards.end());
+
+    int earnedHour = 0;
+    for (const auto& entry : wallet_.minigameHourlyAwards) {
+        earnedHour += entry.second;
+    }
+
+    const int remainingHour = std::max(0, kMinigameHourlyGoldCap - earnedHour);
+    const int remainingDay = std::max(0, kMinigameDailyGoldCap - wallet_.minigameGoldEarnedToday);
+    const int credited = std::min({amount, remainingHour, remainingDay});
+    if (credited <= 0) return 0;
+
+    wallet_.minigameGoldEarnedToday += credited;
+    wallet_.minigameHourlyAwards.emplace_back(nowEpoch, credited);
+
+    const int64_t nextGold = static_cast<int64_t>(wallet_.gold) + static_cast<int64_t>(credited);
     wallet_.gold = static_cast<int>(std::min<int64_t>(nextGold, std::numeric_limits<int>::max()));
 
     TransactionRecord tx;
-    tx.date = todayDateString();
-    tx.description = "Vitoria em minigame: " + (gameName.empty() ? std::string("Minigame") : gameName);
-    tx.delta = amount;
+    tx.date = today;
+    tx.description = description.empty() ? "Vitoria em minigame: Minigame" : description;
+    tx.delta = credited;
     tx.currency = Currency::Gold;
     wallet_.transactions.push_back(std::move(tx));
     constexpr size_t kMaxTransactions = 100;
@@ -2134,7 +2181,13 @@ bool LoftMap::awardMinigameWinGold(int amount, const std::string& gameName) {
             wallet_.transactions.begin(),
             wallet_.transactions.begin() + static_cast<std::ptrdiff_t>(wallet_.transactions.size() - kMaxTransactions));
     }
-    return true;
+    return credited;
+}
+
+bool LoftMap::awardMinigameWinGold(int amount, const std::string& gameName) {
+    if (amount <= 0) return false;
+    const std::string desc = "Vitoria em minigame: " + (gameName.empty() ? std::string("Minigame") : gameName);
+    return awardMinigameGold(amount, desc) > 0;
 }
 
 bool LoftMap::applyGoldDelta(int delta, const std::string& description) {
@@ -2536,6 +2589,18 @@ bool LoftMap::loadFromJson(const std::string& jsonString) {
         if (next.wallet_.passiveGoldEarnedToday >= kPassiveDailyGoldCap) {
             next.wallet_.activeGoldRemainderSeconds = 0;
         }
+        next.wallet_.minigameGoldUtcDate = w["minigameGoldUtcDate"].str();
+        next.wallet_.minigameGoldEarnedToday = static_cast<int>(
+            std::clamp<int64_t>(w["minigameGoldEarnedToday"].asInt(0), 0, kMinigameDailyGoldCap));
+        next.wallet_.minigameHourlyAwards.clear();
+        if (w["minigameHourlyAwards"].isArray()) {
+            for (const auto& entry : w["minigameHourlyAwards"].items()) {
+                if (!entry.isArray() || entry.size() != 2) continue;
+                const int64_t ts = entry[0].asInt(0);
+                const int amt = static_cast<int>(std::clamp<int64_t>(entry[1].asInt(0), 0, kMinigameHourlyGoldCap));
+                if (ts > 0 && amt > 0) next.wallet_.minigameHourlyAwards.emplace_back(ts, amt);
+            }
+        }
         next.wallet_.roomLightOn = w["roomLightOn"].asBool(false);
         next.wallet_.visitedLoft = w["visitedLoft"].asBool(true);
         next.wallet_.p2pRoomCode = w["p2pRoomCode"].str();
@@ -2790,6 +2855,17 @@ std::string LoftMap::saveToJson() const {
     walletVal.set("activeGoldRemainderSeconds", wallet_.activeGoldRemainderSeconds);
     walletVal.set("passiveGoldUtcDate", wallet_.passiveGoldUtcDate);
     walletVal.set("passiveGoldEarnedToday", wallet_.passiveGoldEarnedToday);
+    walletVal.set("minigameGoldUtcDate", wallet_.minigameGoldUtcDate);
+    walletVal.set("minigameGoldEarnedToday", wallet_.minigameGoldEarnedToday);
+    json::Value hourlyArr = json::Value::array();
+    for (const auto& entry : wallet_.minigameHourlyAwards) {
+        if (entry.first <= 0 || entry.second <= 0) continue;
+        json::Value pair = json::Value::array();
+        pair.push(static_cast<int64_t>(entry.first));
+        pair.push(entry.second);
+        hourlyArr.push(std::move(pair));
+    }
+    walletVal.set("minigameHourlyAwards", std::move(hourlyArr));
     walletVal.set("roomLightOn", wallet_.roomLightOn);
     walletVal.set("visitedLoft", wallet_.visitedLoft);
     walletVal.set("p2pRoomCode", wallet_.p2pRoomCode);

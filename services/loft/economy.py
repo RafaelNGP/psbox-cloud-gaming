@@ -26,9 +26,13 @@ XBOX_SEMAPHORE = threading.BoundedSemaphore(3)
 REPLAY_SEMAPHORE = threading.BoundedSemaphore(2)
 MINIGAME_MIN_SECONDS = {"uno": 8, "poker": 8, "tcg": 10, "kart": 25}
 MINIGAME_MAX_DURATION_SECONDS = 1800
-MINIGAME_HOURLY_CAP = 300
+MINIGAME_HOURLY_CAP = 60
+MINIGAME_DAILY_CAP = 120
 PASSIVE_SECONDS_PER_GOLD = 300
 PASSIVE_DAILY_GOLD_CAP = 100
+UNO_WIN_GOLD = 2
+POKER_WIN_GOLD = 3
+KART_REWARDS_BY_DIFFICULTY = ((0, 1, 2), (0, 2, 3, 4), (0, 5, 7, 9))
 TCG_REWARDS_BY_TIER = (1, 3, 5, 8)
 TCG_OPPONENTS_PER_TIER = 3
 TCG_OPPONENT_COUNT = len(TCG_REWARDS_BY_TIER) * TCG_OPPONENTS_PER_TIER
@@ -363,6 +367,16 @@ def passive_gold_today(db, xuid, now):
     ).fetchone()[0]
 
 
+def minigame_gold_today(db, xuid, now):
+    day_start = (now // 86400) * 86400
+    return db.execute(
+        """SELECT COALESCE(SUM(delta), 0) FROM ledger
+           WHERE xuid=? AND created > 0 AND created >= ? AND created < ?
+           AND (ref LIKE 'uno:%' OR ref LIKE 'poker:%' OR ref LIKE 'kart:%' OR ref LIKE 'tcg:%')""",
+        (xuid, day_start, day_start + 86400),
+    ).fetchone()[0]
+
+
 PLATFORMS = {
     "ps5": "PS5",
     "playstation 5": "PS5",
@@ -678,6 +692,9 @@ def snapshot(db, xuid, now=None, *, passive_today=None):
     result["passiveGoldToday"] = passive_gold_today(db, xuid, now) if passive_today is None else passive_today
     result["passiveDailyCap"] = PASSIVE_DAILY_GOLD_CAP
     result["passiveSecondsPerGold"] = PASSIVE_SECONDS_PER_GOLD
+    result["minigameGoldToday"] = minigame_gold_today(db, xuid, now)
+    result["minigameHourlyCap"] = MINIGAME_HOURLY_CAP
+    result["minigameDailyCap"] = MINIGAME_DAILY_CAP
     result["avatarSync"] = True
     result["minigameRewards"] = replay_rewards_available()
     result["pokerPilot"] = result["minigameRewards"]  # Compatibility with existing builds.
@@ -880,13 +897,15 @@ def record_match_finish(db, xuid, game, started, now, won, reward_gold, client_s
 def cap_minigame_reward(db, xuid, now, reward):
     if reward <= 0:
         return 0
-    earned = db.execute(
+    earned_hour = db.execute(
         """SELECT COALESCE(SUM(delta), 0) FROM ledger
            WHERE xuid=? AND created > 0 AND created >= ?
            AND (ref LIKE 'uno:%' OR ref LIKE 'poker:%' OR ref LIKE 'kart:%' OR ref LIKE 'tcg:%')""",
         (xuid, now - 3600),
     ).fetchone()[0]
-    return max(0, min(reward, MINIGAME_HOURLY_CAP - earned))
+    earned_day = minigame_gold_today(db, xuid, now)
+    remaining = min(MINIGAME_HOURLY_CAP - earned_hour, MINIGAME_DAILY_CAP - earned_day)
+    return max(0, min(reward, remaining))
 
 
 def replay_uno(seed, moves):
@@ -1005,7 +1024,7 @@ def uno_match(db, xuid, now, payload, result):
         if row[2] > 0 and now - row[2] < minigame_min_seconds("uno"):
             raise Conflict
         winner = replay_uno(row[0], payload["moves"])
-        reward = cap_minigame_reward(db, xuid, now, 5 if winner == 0 else 0)
+        reward = cap_minigame_reward(db, xuid, now, UNO_WIN_GOLD if winner == 0 else 0)
         if reward:
             db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
                        (xuid, ref, reward, now))
@@ -1029,7 +1048,7 @@ def build_poker_lines(seed, moves):
 
 
 def verify_poker_replay(seed, moves):
-    return run_native_replay(build_poker_lines(seed, moves), (0, 5))
+    return run_native_replay(build_poker_lines(seed, moves), (0, POKER_WIN_GOLD))
 
 
 def build_kart_lines(seed, difficulty, data):
@@ -1132,7 +1151,7 @@ def prepare_native_settlement(db, game, xuid, now, payload):
             return match, None
         if started > 0 and now - started < minigame_min_seconds("poker"):
             raise Conflict
-        return match, run_native_replay(build_poker_lines(seed, payload["moves"]), (0, 5))
+        return match, run_native_replay(build_poker_lines(seed, payload["moves"]), (0, POKER_WIN_GOLD))
     if game == "kart":
         row = db.execute(
             "SELECT seed,difficulty,finished,started FROM kart_matches WHERE xuid=? AND id=? AND expires>?",
@@ -1144,8 +1163,9 @@ def prepare_native_settlement(db, game, xuid, now, payload):
             return match, None
         if started > 0 and now - started < minigame_min_seconds("kart"):
             raise Conflict
-        rewards = ((0, 1, 2, 3), (0, 5, 7, 10), (0, 15, 20, 25))
-        return match, run_native_replay(build_kart_lines(seed, difficulty, payload["replay"]), rewards[difficulty])
+        return match, run_native_replay(
+            build_kart_lines(seed, difficulty, payload["replay"]),
+            KART_REWARDS_BY_DIFFICULTY[difficulty])
     if game == "tcg":
         row = db.execute(
             "SELECT seed,tier,opponent,deck,finished,started FROM tcg_matches WHERE xuid=? AND id=? AND expires>?",

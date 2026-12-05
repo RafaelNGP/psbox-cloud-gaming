@@ -61,6 +61,9 @@ class EconomyTest(unittest.TestCase):
         self.assertEqual(first["passiveDailyCap"], 100)
         self.assertEqual(first["passiveSecondsPerGold"], 300)
         self.assertEqual(first["passiveGoldToday"], 0)
+        self.assertEqual(first["minigameHourlyCap"], 60)
+        self.assertEqual(first["minigameDailyCap"], 120)
+        self.assertEqual(first["minigameGoldToday"], 0)
         schedule = [
             (160, 200), (220, 200), (280, 200), (340, 200), (399, 200), (400, 201),
             (490, 201), (550, 201), (610, 201), (670, 201), (730, 201), (790, 202),
@@ -89,8 +92,8 @@ class EconomyTest(unittest.TestCase):
             self.assertEqual(self.post("poker", auth, match=key, moves=winning_moves[:-1])[0], 400)
             for _ in range(2):
                 status, result = self.post("poker", auth, match=key, moves=winning_moves)
-                self.assertEqual((status, result["pokerReward"], result["gold"]), (200, 5, 205))
-            self.assertEqual(self.post("session", "test-A")[1]["gold"], 205)
+                self.assertEqual((status, result["pokerReward"], result["gold"]), (200, 3, 203))
+            self.assertEqual(self.post("session", "test-A")[1]["gold"], 203)
             self.assertEqual(self.post("session", "test-B")[1]["gold"], 200)
             with patch.object(economy.secrets, "randbelow", return_value=match["pokerSeed"] - 1):
                 status, other_match = self.post("poker", other, start=True)
@@ -98,9 +101,9 @@ class EconomyTest(unittest.TestCase):
             self.assertNotEqual(other_match["pokerMatch"], key)
             for _ in range(2):
                 status, result = self.post("poker", other, match=other_match["pokerMatch"], moves=winning_moves)
-                self.assertEqual((status, result["pokerReward"], result["gold"]), (200, 5, 205))
-            self.assertEqual(self.post("session", "test-A")[1]["gold"], 205)
-            self.assertEqual(self.post("session", "test-B")[1]["gold"], 205)
+                self.assertEqual((status, result["pokerReward"], result["gold"]), (200, 3, 203))
+            self.assertEqual(self.post("session", "test-A")[1]["gold"], 203)
+            self.assertEqual(self.post("session", "test-B")[1]["gold"], 203)
 
     @unittest.skipUnless(os.environ.get("PSBOX_KART_REPLAY_FIXTURE"), "native Kart replay fixture unavailable")
     def test_kart_replay_for_both_accounts_and_idempotence(self):
@@ -197,8 +200,8 @@ class EconomyTest(unittest.TestCase):
         self.assertEqual(self.post("uno", auth, match=key, moves=[[999, 0]])[0], 400)
         for _ in range(2):
             status, result = self.post("uno", auth, match=key, moves=moves)
-            self.assertEqual((status, result["unoReward"], result["gold"]), (200, 5, 205))
-        self.assertEqual(self.post("session", "test-A")[1]["gold"], 205)
+            self.assertEqual((status, result["unoReward"], result["gold"]), (200, 2, 202))
+        self.assertEqual(self.post("session", "test-A")[1]["gold"], 202)
         self.assertEqual(self.post("session", "test-B")[1]["gold"], 200)
 
         with patch.object(economy.secrets, "randbelow", return_value=0):
@@ -206,7 +209,7 @@ class EconomyTest(unittest.TestCase):
         losing_moves = [[index, 1] for index in (0, -1, -1, 0, 2, -1, 0, 3,
                                                  0, 3, -1, -1, 1, 0, 1)]
         status, result = self.post("uno", auth, match=match["unoMatch"], moves=losing_moves)
-        self.assertEqual((status, result["unoReward"], result["gold"]), (200, 0, 205))
+        self.assertEqual((status, result["unoReward"], result["gold"]), (200, 0, 202))
 
     def test_sales_are_account_scoped_and_idempotent(self):
         first = self.post("session", "test-A")[1]
@@ -982,20 +985,20 @@ class EconomyTest(unittest.TestCase):
                 self.assertEqual(self.post("uno", auth, match=started["unoMatch"], moves=uno_win)[0], 409)
             with patch.object(economy, "time", return_value=1010):
                 status, won = self.post("uno", auth, match=started["unoMatch"], moves=uno_win)
-                self.assertEqual((status, won["unoReward"]), (200, 5))
+                self.assertEqual((status, won["unoReward"]), (200, 2))
 
-        # Rolling 1-hour 300 Gold cap across minigames.
+        # Rolling 1-hour 60 Gold cap across minigames (2 + 57 = 59 -> +1 capped, then 0).
         with closing(economy.open_db(self.db)) as db, db:
-            db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES('123', 'kart:prior', 293, 1020)")
+            db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES('123', 'kart:prior', 57, 1020)")
         with patch.object(economy, "time", return_value=1200), patch.object(
             economy.secrets, "randbelow", return_value=4
         ):
             _, m1 = self.post("uno", auth, start=True)
             status, capped = self.post("uno", auth, match=m1["unoMatch"], moves=uno_win)
-            self.assertEqual((status, capped["unoReward"]), (200, 2))
+            self.assertEqual((status, capped["unoReward"], capped["minigameGoldToday"]), (200, 1, 60))
             _, m2 = self.post("uno", auth, start=True)
             status, zeroed = self.post("uno", auth, match=m2["unoMatch"], moves=uno_win)
-            self.assertEqual((status, zeroed["unoReward"]), (200, 0))
+            self.assertEqual((status, zeroed["unoReward"], zeroed["minigameGoldToday"]), (200, 0, 60))
         # Keep session alive via sliding TTL at t=3000, then after 1 hour passes from t=1010/1020, cap window rolls forward.
         with patch.object(economy, "time", return_value=3000):
             self.assertEqual(self.post("presence", auth)[0], 200)
@@ -1004,11 +1007,36 @@ class EconomyTest(unittest.TestCase):
         ):
             _, m3 = self.post("uno", auth, start=True)
             status, restored = self.post("uno", auth, match=m3["unoMatch"], moves=uno_win)
-            self.assertEqual((status, restored["unoReward"]), (200, 5))
+            self.assertEqual((status, restored["unoReward"], restored["minigameGoldToday"]), (200, 2, 62))
+
+        # UTC daily 120 Gold cap across uno: + poker: + kart: + tcg: even when 1-hour window is clean!
+        with closing(economy.open_db(self.db)) as db, db:
+            db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES('123', 'tcg:prior', 57, 10000)")
+        for ping_t in (6600, 8400, 10200, 12000, 13800):
+            with patch.object(economy, "time", return_value=ping_t):
+                self.assertEqual(self.post("presence", auth)[0], 200)
+        with patch.object(economy, "time", return_value=15000), patch.object(
+            economy.secrets, "randbelow", return_value=4
+        ):
+            _, m4 = self.post("uno", auth, start=True)
+            status, day_capped = self.post("uno", auth, match=m4["unoMatch"], moves=uno_win)
+            self.assertEqual((status, day_capped["unoReward"], day_capped["minigameGoldToday"]), (200, 1, 120))
+            _, m5 = self.post("uno", auth, start=True)
+            status, day_zeroed = self.post("uno", auth, match=m5["unoMatch"], moves=uno_win)
+            self.assertEqual((status, day_zeroed["unoReward"], day_zeroed["minigameGoldToday"]), (200, 0, 120))
+
+        # Next UTC day (t=86500 >= 86400) resets minigameGoldToday and restores full rewards!
+        with patch.object(economy, "time", return_value=86500), patch.object(
+            economy.secrets, "randbelow", return_value=4
+        ):
+            auth = "Bearer " + self.post("session", "test-A")[1]["token"]
+            _, m6 = self.post("uno", auth, start=True)
+            status, next_day = self.post("uno", auth, match=m6["unoMatch"], moves=uno_win)
+            self.assertEqual((status, next_day["unoReward"], next_day["minigameGoldToday"]), (200, 2, 2))
 
         if os.environ.get("PSBOX_LOFT_REPLAY_BINARY"):
             # Verify poker restart mints fresh seed, non-string match is 400, and replay runs outside write lock.
-            with patch.object(economy, "time", return_value=5000):
+            with patch.object(economy, "time", return_value=86600):
                 self.assertEqual(self.post("poker", auth, match=["bad"], moves=[[5, 0]])[0], 400)
                 with patch.object(economy.secrets, "randbelow", side_effect=[10, 1]):
                     _, p1 = self.post("poker", auth, start=True)
@@ -1029,24 +1057,24 @@ class EconomyTest(unittest.TestCase):
                 concurrent_write_ok.append(True)
                 return real_run(*args, **kwargs)
 
-            with patch.object(economy, "time", return_value=6000), patch.object(
+            with patch.object(economy, "time", return_value=87000), patch.object(
                 economy.secrets, "randbelow", return_value=1
             ):
                 _, p3 = self.post("poker", auth, start=True)
                 with patch.object(economy.subprocess, "run", side_effect=check_unlocked):
                     status, settled = self.post("poker", auth, match=p3["pokerMatch"], moves=winning_poker)
-            self.assertEqual((status, settled["pokerReward"], concurrent_write_ok), (200, 5, [True]))
+            self.assertEqual((status, settled["pokerReward"], concurrent_write_ok), (200, 3, [True]))
 
             # Verify fallback temp-copy works when replay binary is readable (0400) without X_OK.
             ro_bin = Path(self.temp.name) / "replay_ro"
             ro_bin.write_bytes(Path(os.environ["PSBOX_LOFT_REPLAY_BINARY"]).read_bytes())
             ro_bin.chmod(0o400)
             with patch.dict(os.environ, PSBOX_LOFT_REPLAY_BINARY=str(ro_bin)), patch.object(
-                economy, "time", return_value=6100
+                economy, "time", return_value=87100
             ), patch.object(economy.secrets, "randbelow", return_value=1):
                 _, p4 = self.post("poker", auth, start=True)
                 status, fallback_settled = self.post("poker", auth, match=p4["pokerMatch"], moves=winning_poker)
-            self.assertEqual((status, fallback_settled["pokerReward"]), (200, 5))
+            self.assertEqual((status, fallback_settled["pokerReward"]), (200, 3))
 
     def test_backup_verify_counts_and_pruning(self):
         import importlib.util
@@ -1421,21 +1449,21 @@ class EconomyTest(unittest.TestCase):
         with patch.object(economy, "time", return_value=t), patch.object(economy.secrets, "randbelow", return_value=4):
             _, started = self.post("uno", auth, start=True)
             status, won = self.post("uno", auth, match=started["unoMatch"], moves=uno_win)
-        self.assertEqual((status, won["unoReward"], won["gold"], won["passiveGoldToday"]), (200, 5, 305, 100))
+        self.assertEqual((status, won["unoReward"], won["gold"], won["passiveGoldToday"]), (200, 2, 302, 100))
 
         with patch.object(economy, "time", return_value=t):
             status, bought = self.post("edit", auth, revision=won["revision"], request_id="1" * 32,
                                        cart=[dict(kind="furn", key="plant", qty=1)])
-            self.assertEqual((status, bought["gold"]), (200, 155))
+            self.assertEqual((status, bought["gold"]), (200, 152))
             status, sold = self.post("edit", auth, revision=bought["revision"], request_id="2" * 32,
                                      sale=dict(kind="furn", key="plant"))
-            self.assertEqual((status, sold["saleGold"], sold["gold"], sold["passiveGoldToday"]), (200, 37, 192, 100))
+            self.assertEqual((status, sold["saleGold"], sold["gold"], sold["passiveGoldToday"]), (200, 37, 189, 100))
 
         with closing(economy.open_db(self.db)) as db:
             admin.grant(db, "123", "a" * 32, "", 150, "Support bonus", t)
         with patch.object(economy, "time", return_value=t):
             after_grant = self.post("presence", auth)[1]
-        self.assertEqual((after_grant["gold"], after_grant["passiveGoldToday"], remainder_in_db()), (342, 100, 0))
+        self.assertEqual((after_grant["gold"], after_grant["passiveGoldToday"], remainder_in_db()), (339, 100, 0))
 
         # Jump near UTC midnight on Day 0 (86380), confirm session presence, then cross into Day 1 (86430):
         # Only post-midnight 30s on Day 1 may enter remainder (pre-midnight 20s on capped Day 0 is discarded).
@@ -1443,18 +1471,18 @@ class EconomyTest(unittest.TestCase):
         with patch.object(economy, "time", return_value=t):
             fresh = self.post("session", "test-A")[1]
         auth = "Bearer " + fresh["token"]
-        self.assertEqual((fresh["gold"], fresh["passiveGoldToday"], remainder_in_db()), (342, 100, 0))
+        self.assertEqual((fresh["gold"], fresh["passiveGoldToday"], remainder_in_db()), (339, 100, 0))
 
         t = 86430
         with patch.object(economy, "time", return_value=t):
             day2_first = self.post("presence", auth)[1]
-        self.assertEqual((day2_first["gold"], day2_first["passiveGoldToday"], remainder_in_db()), (342, 0, 30))
+        self.assertEqual((day2_first["gold"], day2_first["passiveGoldToday"], remainder_in_db()), (339, 0, 30))
 
         # +269s on Day 1 -> 299s remainder (0g); +1s -> +1g on Day 1!
         day2_299 = advance_presence(269)
-        self.assertEqual((day2_299["gold"], day2_299["passiveGoldToday"], remainder_in_db()), (342, 0, 299))
+        self.assertEqual((day2_299["gold"], day2_299["passiveGoldToday"], remainder_in_db()), (339, 0, 299))
         day2_300 = advance_presence(1)
-        self.assertEqual((day2_300["gold"], day2_300["passiveGoldToday"], remainder_in_db()), (343, 1, 0))
+        self.assertEqual((day2_300["gold"], day2_300["passiveGoldToday"], remainder_in_db()), (340, 1, 0))
 
     def test_lightweight_container_optimizations(self):
         # /healthz responds without auth or JSON body for both GET and HEAD.
@@ -1618,17 +1646,17 @@ class EconomyTest(unittest.TestCase):
                 with patch.object(economy, "time", return_value=when):
                     return self.post(endpoint, auth, **body)
 
-            # 1) UNO Match 1: started=1010, finished=1300 (wall=290s), active client durationSeconds=90s -> records 90s win (+5 Gold).
+            # 1) UNO Match 1: started=1010, finished=1300 (wall=290s), active client durationSeconds=90s -> records 90s win (+2 Gold).
             m_uno1 = post_at("uno", 1010, start=True)[1]["unoMatch"]
             self.assertEqual(post_at("uno", 1100, match=m_uno1, moves=[[0, 0]], durationSeconds=True)[0], 400)
             self.assertEqual(post_at("uno", 1100, match=m_uno1, moves=[[0, 0]], durationSeconds=0)[0], 400)
             self.assertEqual(post_at("uno", 1100, match=m_uno1, moves=[[0, 0]], extra=1)[0], 400)
             with patch.object(economy, "replay_uno", return_value=0):
                 code, res = post_at("uno", 1300, match=m_uno1, moves=[[0, 0]], durationSeconds=90)
-                self.assertEqual((code, res["unoReward"]), (200, 5))
+                self.assertEqual((code, res["unoReward"]), (200, 2))
                 # Idempotent retry must NOT double-count finishes, wins, duration, or Gold.
                 code2, res2 = post_at("uno", 1350, match=m_uno1, moves=[[0, 0]], durationSeconds=90)
-                self.assertEqual((code2, res2["unoReward"]), (200, 5))
+                self.assertEqual((code2, res2["unoReward"]), (200, 2))
 
             # 2) UNO Match 2: started=1400, finished=1580 (wall=180s), spoofed inflated durationSeconds=999 -> clamped to 180s loss (0 Gold).
             m_uno2 = post_at("uno", 1400, start=True)[1]["unoMatch"]
@@ -1640,22 +1668,22 @@ class EconomyTest(unittest.TestCase):
             m_uno3 = post_at("uno", 2000, start=True)[1]["unoMatch"]
             with patch.object(economy, "replay_uno", return_value=0):
                 code, res = post_at("uno", 4500, match=m_uno3, moves=[[0, 0]])
-                self.assertEqual((code, res["unoReward"]), (200, 5))
+                self.assertEqual((code, res["unoReward"]), (200, 2))
 
             # 4) Poker, Kart, and TCG end-to-end duration tracking (including floor clamp against spoofed tiny durationSeconds=1).
             with patch.object(economy, "replay_rewards_available", return_value=True):
                 m_poker = post_at("poker", 5000, start=True)[1]["pokerMatch"]
                 self.assertEqual(post_at("poker", 5120, match=m_poker, moves=[[0, 0]], durationSeconds="bad")[0], 400)
-                with patch.object(economy, "run_native_replay", return_value=5):
+                with patch.object(economy, "run_native_replay", return_value=3):
                     code, res = post_at("poker", 5240, match=m_poker, moves=[[0, 0]], durationSeconds=210)
-                    self.assertEqual((code, res["pokerReward"]), (200, 5))
+                    self.assertEqual((code, res["pokerReward"]), (200, 3))
 
                 m_kart1 = post_at("kart", 5300, difficulty=1)[1]["kartMatch"]
                 valid_kart_hex = "v7:" + ("001000000001" * 2)
-                with patch.object(economy, "run_native_replay", return_value=10):
+                with patch.object(economy, "run_native_replay", return_value=4):
                     # Client spoofs durationSeconds=1 on Kart (min_seconds=25) -> clamped up to 25s!
                     code, res = post_at("kart", 5500, match=m_kart1, replay=valid_kart_hex, durationSeconds=1)
-                    self.assertEqual((code, res["kartReward"]), (200, 10))
+                    self.assertEqual((code, res["kartReward"]), (200, 4))
                 m_kart2 = post_at("kart", 5600, difficulty=1)[1]["kartMatch"]
                 with patch.object(economy, "run_native_replay", return_value=0):
                     code, res = post_at("kart", 5815, match=m_kart2, replay=valid_kart_hex, durationSeconds=195)
@@ -1691,25 +1719,25 @@ class EconomyTest(unittest.TestCase):
                     r["game"]: dict(r)
                     for r in db.execute("SELECT * FROM admin_activity WHERE xuid='123'").fetchall()
                 }
-            # UNO: 4 starts (3 settled + 1 started at t=20000), 3 finishes (90 + 180 + 1800 = 2070s), 2 wins, 10 Gold, min=90, max=1800.
+            # UNO: 4 starts (3 settled + 1 started at t=20000), 3 finishes (90 + 180 + 1800 = 2070s), 2 wins, 4 Gold, min=90, max=1800.
             self.assertEqual(
                 (stats["uno"]["starts"], stats["uno"]["finishes"], stats["uno"]["wins"],
                  stats["uno"]["duration_seconds"], stats["uno"]["min_duration_seconds"],
                  stats["uno"]["max_duration_seconds"], stats["uno"]["reward_gold"]),
-                (4, 3, 2, 2070, 90, 1800, 10),
+                (4, 3, 2, 2070, 90, 1800, 4),
             )
-            # Poker: 2 starts, 1 finish (210s), 1 win, 5 Gold.
+            # Poker: 2 starts, 1 finish (210s), 1 win, 3 Gold.
             self.assertEqual(
                 (stats["poker"]["starts"], stats["poker"]["finishes"], stats["poker"]["wins"],
                  stats["poker"]["duration_seconds"], stats["poker"]["reward_gold"]),
-                (2, 1, 1, 210, 5),
+                (2, 1, 1, 210, 3),
             )
-            # Kart: 3 starts, 2 finishes (25 + 195 = 220s), 1 win, 10 Gold, min=25, max=195.
+            # Kart: 3 starts, 2 finishes (25 + 195 = 220s), 1 win, 4 Gold, min=25, max=195.
             self.assertEqual(
                 (stats["kart"]["starts"], stats["kart"]["finishes"], stats["kart"]["wins"],
                  stats["kart"]["duration_seconds"], stats["kart"]["min_duration_seconds"],
                  stats["kart"]["max_duration_seconds"], stats["kart"]["reward_gold"]),
-                (3, 2, 1, 220, 25, 195, 10),
+                (3, 2, 1, 220, 25, 195, 4),
             )
             # TCG: 2 starts, 1 finish (240s), 1 win, 5 Gold (Archmage in 1:5 economy).
             self.assertEqual(
@@ -1739,7 +1767,7 @@ class EconomyTest(unittest.TestCase):
         # Compile the real native C++ replay verifier via build-replay.sh and verify tcg2 end-to-end!
         replay_bin = Path(self.temp.name) / "psbox-loft-replay"
         build_script = Path(__file__).with_name("truenas") / "build-replay.sh"
-        built = economy.subprocess.run(["bash", str(build_script), str(replay_bin)], capture_output=True, text=True, timeout=60)
+        built = economy.subprocess.run(["bash", str(build_script), str(replay_bin)], capture_output=True, text=True, timeout=120)
         self.assertEqual(built.returncode, 0, built.stderr)
 
         with patch.dict(os.environ, PSBOX_LOFT_REPLAY_BINARY=str(replay_bin)):
@@ -1791,6 +1819,37 @@ class EconomyTest(unittest.TestCase):
                     code, settled = self.post("tcg", auth, match=started["tcgMatch"], moves=[[13, -1, -1]])
                     running_gold += expected[tier]
                     self.assertEqual((code, settled["tcgReward"], settled["gold"]), (200, expected[tier], running_gold))
+
+            # Verify real native Poker verifier outputs 3 Gold (never legacy 5 Gold) end-to-end!
+            self.assertEqual(economy.UNO_WIN_GOLD, 2)
+            self.assertEqual(economy.POKER_WIN_GOLD, 3)
+            self.assertEqual(economy.MINIGAME_HOURLY_CAP, 60)
+            self.assertEqual(economy.MINIGAME_DAILY_CAP, 120)
+            with patch.object(economy.secrets, "randbelow", return_value=1):
+                code, p_match = self.post("poker", auth, start=True)
+            self.assertEqual((code, p_match["pokerSeed"]), (200, 2))
+            winning_poker = [[action, 0] for action in (5, -1, 5, -1, 5, -1, 5)]
+            code, p_settled = self.post("poker", auth, match=p_match["pokerMatch"], moves=winning_poker)
+            running_gold += 3
+            self.assertEqual((code, p_settled["pokerReward"], p_settled["gold"]), (200, 3, running_gold))
+
+            # Verify Kart 1:5 podium schedules ((0, 1, 2), (0, 2, 3, 4), (0, 5, 7, 9)) & reject legacy payouts!
+            expected_kart = ((0, 1, 2), (0, 2, 3, 4), (0, 5, 7, 9))
+            self.assertEqual(economy.KART_REWARDS_BY_DIFFICULTY, expected_kart)
+            valid_kart_hex = "v7:" + ("001000000001" * 2)
+            for diff, legacy_bad, new_top in ((0, 3, 2), (1, 10, 4), (2, 25, 9)):
+                code, k_match = self.post("kart", auth, difficulty=diff)
+                self.assertEqual(code, 200)
+                with patch.object(economy.subprocess, "run", return_value=economy.subprocess.CompletedProcess(
+                    args=[str(replay_bin)], returncode=0, stdout=f"{legacy_bad}\n", stderr=""
+                )):
+                    self.assertEqual(self.post("kart", auth, match=k_match["kartMatch"], replay=valid_kart_hex)[0], 400)
+                with patch.object(economy.subprocess, "run", return_value=economy.subprocess.CompletedProcess(
+                    args=[str(replay_bin)], returncode=0, stdout=f"{new_top}\n", stderr=""
+                )):
+                    code, k_settled = self.post("kart", auth, match=k_match["kartMatch"], replay=valid_kart_hex)
+                    running_gold += new_top
+                    self.assertEqual((code, k_settled["kartReward"], k_settled["gold"]), (200, new_top, running_gold))
 
 
 if __name__ == "__main__":

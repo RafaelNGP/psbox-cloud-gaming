@@ -188,12 +188,16 @@ void testLoftEconomyAndPersistence() {
     CHECK(map.recordActiveUsageSeconds(600, "Forza Horizon 5")); // +10 min -> +2 Gold
     CHECK(map.wallet().gold == startGold + 3);
 
-    // Minigame win reward: +5 Gold
+    // Minigame win reward (1:5 economy): +2 Gold for UNO
+    CHECK(loft::kUnoWinGold == 2);
+    CHECK(loft::kPokerWinGold == 3);
+    CHECK(loft::kMinigameHourlyGoldCap == 60);
+    CHECK(loft::kMinigameDailyGoldCap == 120);
     CHECK(!map.awardMinigameWinGold(0, "PSBox Cards (UNO)"));
     CHECK(!map.awardMinigameWinGold(-5, "PSBox Cards (UNO)"));
-    CHECK(map.awardMinigameWinGold(loft::kMinigameWinGold, "PSBox Cards (UNO)"));
-    CHECK(map.wallet().gold == startGold + 8);
-    CHECK(map.wallet().transactions.back().delta == 5);
+    CHECK(map.awardMinigameWinGold(loft::kUnoWinGold, "PSBox Cards (UNO)"));
+    CHECK(map.wallet().gold == startGold + 5);
+    CHECK(map.wallet().transactions.back().delta == 2);
     CHECK(map.wallet().transactions.back().currency == loft::Currency::Gold);
 
     // Unowned room style & avatar config detection + checkoutCart
@@ -270,6 +274,33 @@ void testLoftEconomyAndPersistence() {
     CHECK(reloaded.isOptionUnlocked("floor", "checker"));
     CHECK(reloaded.isOutfitColorUnlocked("cyber", ui::rgba(0x3b, 0x82, 0xf6)));
     CHECK(!reloaded.isOutfitColorUnlocked("cyber", ui::rgba(0x10, 0xb9, 0x81))); // Other colors remain locked!
+
+    // Local minigame fallback caps: 60 Gold/hour rolling window + 120 Gold/UTC day + JSON persistence!
+    {
+        loft::LoftMap capMap;
+        const int baseG = capMap.wallet().gold;
+        CHECK(capMap.awardMinigameGold(58, "Copa PSBox Kart", 10000, "2026-12-05") == 58);
+        CHECK(capMap.awardMinigameGold(5, "PSBox TCG", 10500, "2026-12-05") == 2); // Capped to 60/h!
+        CHECK(capMap.awardMinigameGold(3, "PSBox Poker", 11000, "2026-12-05") == 0); // Hourly exhausted!
+        CHECK(capMap.wallet().gold == baseG + 60);
+        CHECK(capMap.wallet().minigameGoldEarnedToday == 60);
+
+        // Persist & reload: hourly & daily cap state survives saveToJson/loadFromJson!
+        loft::LoftMap capReloaded;
+        CHECK(capReloaded.loadFromJson(capMap.saveToJson()));
+        CHECK(capReloaded.awardMinigameGold(3, "PSBox Poker", 12000, "2026-12-05") == 0);
+
+        // After 1 hour passes (14200 > 10500 + 3600), hourly window rolls forward; earn 59 + 1 -> hits 120/day UTC cap!
+        CHECK(capReloaded.awardMinigameGold(59, "Copa PSBox Kart", 14200, "2026-12-05") == 59);
+        CHECK(capReloaded.awardMinigameGold(3, "PSBox Poker", 18000, "2026-12-05") == 1); // Capped to 120/day!
+        CHECK(capReloaded.awardMinigameGold(2, "PSBox UNO", 22000, "2026-12-05") == 0); // Daily exhausted!
+        CHECK(capReloaded.wallet().minigameGoldEarnedToday == 120);
+        CHECK(capReloaded.wallet().gold == baseG + 120);
+
+        // Next UTC day resets daily cap!
+        CHECK(capReloaded.awardMinigameGold(9, "Copa PSBox Kart 150cc", 90000, "2026-12-06") == 9);
+        CHECK(capReloaded.wallet().minigameGoldEarnedToday == 9);
+    }
 }
 
 void testOnlineDesignCart() {
@@ -2730,7 +2761,7 @@ void testUnoBotTurnEventsAndAnimations() {
         CHECK(renderedBanner);
         (void)verifiedSnapshotDelay;
 
-        // 3. Verify +5 Gold victory reward once on Player 0 win
+        // 3. Verify +2 Gold victory reward once on Player 0 win
         const int goldBefore = loft.map().wallet().gold;
         // Find a seeded game where we play to Player 0 victory or drive a match until Player 0 wins
         for (uint32_t seed = 1u; seed <= 64u; ++seed) {
@@ -2760,10 +2791,10 @@ void testUnoBotTurnEventsAndAnimations() {
         loft.update(t);
         t += 33;
         loft.update(t);
-        CHECK(loft.map().wallet().gold == goldBefore + loft::kMinigameWinGold);
+        CHECK(loft.map().wallet().gold == goldBefore + loft::kUnoWinGold);
         bool hasUnoTx = false;
         for (const auto& tx : loft.map().wallet().transactions) {
-            if (tx.description.find("PSBox Cards (UNO)") != std::string::npos && tx.delta == 5) {
+            if (tx.description.find("PSBox Cards (UNO)") != std::string::npos && tx.delta == loft::kUnoWinGold) {
                 hasUnoTx = true;
             }
         }
@@ -3150,7 +3181,7 @@ void testPokerEngine() {
         CHECK(winEng.isMatchOver());
         CHECK(winEng.matchWinnerSeat() == 0);
         CHECK(winEng.hasPendingWinGold());
-        CHECK(winEng.consumePendingWinGold() == loft::kMinigameWinGold);
+        CHECK(winEng.consumePendingWinGold() == loft::kPokerWinGold);
         CHECK(winEng.consumePendingWinGold() == 0);
     }
 
@@ -3394,7 +3425,7 @@ void testLoftPokerIntegrationAndMiniConsoleMenu() {
         const size_t txBefore = loft.map().wallet().transactions.size();
         uint64_t pt = t + 200;
 
-        // Match 1 win -> +5 Gold
+        // Match 1 win -> +3 Gold
         loft.poker().setForcedDeckForNextHand(winDeck);
         loft.poker().startCustomMatch(winCfg);
         CHECK(loft.mode() == loft::LoftScreen::Mode::PokerGame);
@@ -3409,7 +3440,7 @@ void testLoftPokerIntegrationAndMiniConsoleMenu() {
 
         pt += 50;
         loft.update(pt);
-        CHECK(loft.map().wallet().gold == goldBefore + loft::kMinigameWinGold);
+        CHECK(loft.map().wallet().gold == goldBefore + loft::kPokerWinGold);
 
         // Rematch inside Mode::PokerGame via Match Over "Nova Mesa [X]" (nav.accept)
         nav = {};
@@ -3428,7 +3459,7 @@ void testLoftPokerIntegrationAndMiniConsoleMenu() {
         CHECK(!loft.poker().isMatchOver());
         CHECK(loft.poker().handNumber() == 1);
 
-        // Match 2 win -> another +5 Gold (+10 Gold total)
+        // Match 2 win -> another +3 Gold (+6 Gold total)
         loft.poker().setForcedDeckForNextHand(winDeck);
         loft.poker().startCustomMatch(winCfg);
         nav = {};
@@ -3442,12 +3473,12 @@ void testLoftPokerIntegrationAndMiniConsoleMenu() {
         loft.update(pt);
         pt += 50;
         loft.update(pt); // Idempotent across repeat updates
-        CHECK(loft.map().wallet().gold == goldBefore + 2 * loft::kMinigameWinGold);
+        CHECK(loft.map().wallet().gold == goldBefore + 2 * loft::kPokerWinGold);
 
         int pokerWinTxCount = 0;
         for (size_t i = txBefore; i < loft.map().wallet().transactions.size(); ++i) {
             const auto& tx = loft.map().wallet().transactions[i];
-            if (tx.description.find("PSBox Poker") != std::string::npos && tx.delta == loft::kMinigameWinGold) {
+            if (tx.description.find("PSBox Poker") != std::string::npos && tx.delta == loft::kPokerWinGold) {
                 ++pokerWinTxCount;
             }
         }
@@ -3547,7 +3578,7 @@ void stageKartFinish(loft::kart::KartEngine& engine, int playerPlace) {
 
 void testKartChampionshipGold() {
     using namespace loft::kart;
-    const int podiumGold[][4] = {{3, 2, 1, 0}, {10, 7, 5, 0}, {25, 20, 15, 0}};
+    const int podiumGold[][4] = {{2, 1, 1, 0}, {4, 3, 2, 0}, {9, 7, 5, 0}};
     KartEngine engine;
     for (const auto difficulty : {KartDifficulty::Cc50, KartDifficulty::Cc100, KartDifficulty::Cc150}) {
         for (int place = 1; place <= 4; ++place) {
@@ -3927,7 +3958,9 @@ void testLoftKartEngineAndIntegration() {
             loft.handleInput(input);
             CHECK(loft.kartUi().screen() == KartScreen::RaceStandings);
             const bool last = race == kCupTrackCount - 1;
-            CHECK(loft.map().wallet().gold == goldBefore + (last ? 3 : 0));
+            const int expectedCc50Gold = cupPodiumGold(KartDifficulty::Cc50, 1);
+            CHECK(expectedCc50Gold == 2);
+            CHECK(loft.map().wallet().gold == goldBefore + (last ? expectedCc50Gold : 0));
             for (int frame = 0; frame < 160; ++frame) {
                 input.nowMs = (tMs += 17);
                 loft.handleInput(input);
@@ -3937,7 +3970,7 @@ void testLoftKartEngineAndIntegration() {
             loft.handleInput(input);
         }
         CHECK(loft.kartUi().screen() == KartScreen::Podium);
-        CHECK(loft.map().wallet().gold == goldBefore + 3);
+        CHECK(loft.map().wallet().gold == goldBefore + cupPodiumGold(KartDifficulty::Cc50, 1));
         loft.kartUi().setDifficulty(KartDifficulty::Cc100);
     }
 
@@ -6895,7 +6928,7 @@ void testMinigameActiveDurationTelemetry() {
             }
             lastUnoSettle = req["uno"];
             auto rep = serverState;
-            rep.set("unoReward", 5);
+            rep.set("unoReward", loft::kUnoWinGold);
             return rep;
         }
         if (req.has("poker")) {
@@ -6907,7 +6940,7 @@ void testMinigameActiveDurationTelemetry() {
             }
             lastPokerSettle = req["poker"];
             auto rep = serverState;
-            rep.set("pokerReward", 5);
+            rep.set("pokerReward", loft::kPokerWinGold);
             return rep;
         }
         return serverState;

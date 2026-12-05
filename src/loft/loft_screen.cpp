@@ -1377,6 +1377,11 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
             map_.wallet().activeGoldRemainderSeconds = 0;
         }
     }
+    if (snapshot["minigameGoldToday"].isNumber()) {
+        map_.wallet().minigameGoldEarnedToday = static_cast<int>(
+            std::clamp<int64_t>(snapshot["minigameGoldToday"].asInt(0), 0, kMinigameDailyGoldCap));
+        map_.wallet().minigameGoldUtcDate = LoftMap::currentUtcDateString();
+    }
     tcgUi_.syncExternalGold(onlineGold_);
     trackGoldCredits(snapshot);
     if (snapshot["transactions"].isArray()) {
@@ -2413,11 +2418,10 @@ void LoftScreen::awardUnoVictoryIfNeeded() {
         }
     } else {
         if (uno_.winner() != 0) return;
-        const int before = map_.wallet().gold;
-        map_.awardMinigameWinGold(kMinigameWinGold, "PSBox Cards (UNO)");
-        if (saveProfile()) {
-            if (map_.wallet().gold > before) pendingGoldCredits_.push_back(map_.wallet().gold - before);
-            showToast(loftText("Voce venceu o UNO! (+5 Gold)"));
+        unoVerifiedGold_ = map_.awardMinigameGold(kUnoWinGold, "Vitoria em minigame: PSBox Cards (UNO)");
+        if (saveProfile() && unoVerifiedGold_ > 0) {
+            pendingGoldCredits_.push_back(unoVerifiedGold_);
+            showToast(std::string(loftText("Voce venceu o UNO! (+")) + std::to_string(unoVerifiedGold_) + " Gold)");
         }
     }
 }
@@ -2455,11 +2459,10 @@ void LoftScreen::awardPokerVictoryIfNeeded() {
     }
     int winGold = 0;
     if (pokerUi_.consumePendingWinGold(winGold)) {
-        const int before = map_.wallet().gold;
-        map_.awardMinigameWinGold(winGold, "PSBox Poker (Texas Hold'em)");
-        if (saveProfile()) {
-            if (map_.wallet().gold > before) pendingGoldCredits_.push_back(map_.wallet().gold - before);
-            showToast(std::string(loftText("Voce venceu o Poker! (+")) + std::to_string(winGold) + " Gold)");
+        const int credited = map_.awardMinigameGold(winGold, "Vitoria em minigame: PSBox Poker (Texas Hold'em)");
+        if (saveProfile() && credited > 0) {
+            pendingGoldCredits_.push_back(credited);
+            showToast(std::string(loftText("Voce venceu o Poker! (+")) + std::to_string(credited) + " Gold)");
         }
     }
 }
@@ -2531,11 +2534,10 @@ void LoftScreen::awardKartVictoryIfNeeded() {
         const auto& race = kartUi_.engine();
         const std::string result = "Copa PSBox Kart " + std::string(kart::difficultyLabel(race.difficulty())) +
                                    " • " + std::to_string(race.playerKart().cupRank) + "º lugar";
-        const int before = map_.wallet().gold;
-        map_.applyGoldDelta(winGold, result);
-        if (saveProfile()) {
-            if (map_.wallet().gold > before) pendingGoldCredits_.push_back(map_.wallet().gold - before);
-            showToast(result + " (+" + std::to_string(winGold) + " PSBox Gold)");
+        const int credited = map_.awardMinigameGold(winGold, result);
+        if (saveProfile() && credited > 0) {
+            pendingGoldCredits_.push_back(credited);
+            showToast(result + " (+" + std::to_string(credited) + " PSBox Gold)");
         }
     }
 }
@@ -2548,6 +2550,14 @@ void LoftScreen::syncTcgState() {
     std::vector<int> rewards;
     while (tcgUi_.consumeGoldDelta(delta, desc, duelReward)) {
         if (duelReward && tcgUi_.isPracticeMatch()) continue;
+        if (!onlineAccount_ && duelReward && delta > 0) {
+            const int credited = map_.awardMinigameGold(delta, desc);
+            if (credited > 0) {
+                dirty = true;
+                rewards.push_back(credited);
+            }
+            continue;
+        }
         const int before = map_.wallet().gold;
         if (map_.applyGoldDelta(delta, desc)) {
             dirty = true;
@@ -6733,7 +6743,7 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
 
     if (uno_.isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle) {
         const bool won = uno_.winner() == 0;
-        const int reward = won ? (onlineAccount_ ? unoVerifiedGold_ : kMinigameWinGold) : 0;
+        const int reward = won ? ((onlineAccount_ || unoWinAwarded_) ? unoVerifiedGold_ : kUnoWinGold) : 0;
         const std::string winner = won && !map_.wallet().gamertag.empty()
             ? map_.wallet().gamertag : unoSeatNamePt(uno_, uno_.winner());
         cards::drawCardMatchResult(canvas, fonts_, false, won, winner, reward, unoResultExitFocused_);

@@ -66,7 +66,7 @@ struct PokerTableConfig {
     int bigBlind = 20;
     int defaultStartingChips = 1000;
     int blindIncreaseIntervalHands = 6; // 0 = fixed blinds; >0 doubles SB/BB every N hands
-    int targetWinGold = xc::loft::kMinigameWinGold; // 5 Gold
+    int targetWinGold = xc::loft::kPokerWinGold; // 3 Gold
     int localHumanSeatIndex = 0;        // Seat credited with Gold on match win (-1 = none)
     bool stopOnHumanBust = true;        // Ends SP match immediately if sole local human busts
     std::vector<PokerSeatConfig> seats; // If empty, startNewMatch(numSeats) builds 1 Human + (N-1) Bots

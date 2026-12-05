@@ -630,7 +630,7 @@
         {"Voce venceu o Poker! (+", {"You beat Poker! (+", "¡Has vencido al póquer! (+", "Vous avez battu le Poker ! (+", "Du hast Poker geschlagen! (+", "Hai battuto il poker! (+"}},
         {"Voce venceu o UNO!", {"You won at UNO!", "¡Ganaste al UNO!", "Vous avez gagné au UNO !", "Du hast UNO gewonnen!", "Hai vinto a UNO!"}},
         {"Voce venceu o UNO! (+", {"You beat UNO! (+", "¡Has vencido a UNO! (+", "Vous avez battu UNO ! (+", "Du hast UNO geschlagen! (+", "Hai battuto UNO! (+"}},
-        {"Voce venceu o UNO! (+5 Gold)", {"You beat UNO! (+5 Gold)", "¡Has vencido a UNO! (+5Gold)", "Vous avez battu UNO ! (+5 Gold)", "Du hast UNO besiegt! (+5 Gold)", "Hai battuto UNO! (+5Gold)"}},
+        {"Voce venceu o UNO! (+2 Gold)", {"You beat UNO! (+2 Gold)", "¡Has vencido a UNO! (+2 Gold)", "Vous avez battu UNO ! (+2 Gold)", "Du hast UNO besiegt! (+2 Gold)", "Hai battuto UNO! (+2 Gold)"}},
         {"Você", {"You", "Tú", "Vous", "Du", "Tu"}},
         {"Voltar", {"Back", "Volver", "Retour", "Zurück", "Indietro"}},
         {"Voltar ao Loft", {"Return to Loft", "Volver al Loft", "Retour au Loft", "Zurück zum Loft", "Torna al Loft"}},

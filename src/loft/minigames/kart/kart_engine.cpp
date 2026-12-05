@@ -1466,9 +1466,9 @@ int KartEngine::championshipGold() const {
 
 int cupPodiumGold(KartDifficulty difficulty, int rank) {
     if (rank < 1 || rank > 3) return 0;
-    constexpr std::array<int, 3> standard = {3, 2, 1};
-    constexpr std::array<int, 3> expert = {10, 7, 5};
-    constexpr std::array<int, 3> professional = {25, 20, 15};
+    constexpr std::array<int, 3> standard = {2, 1, 1};
+    constexpr std::array<int, 3> expert = {4, 3, 2};
+    constexpr std::array<int, 3> professional = {9, 7, 5};
     switch (difficulty) {
         case KartDifficulty::Cc50:  return standard[rank - 1];
         case KartDifficulty::Cc100: return expert[rank - 1];

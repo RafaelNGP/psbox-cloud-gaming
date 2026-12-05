@@ -35,10 +35,10 @@ int replayPoker(uint32_t seed, unsigned count) {
 }
 
 
-int replayKart(uint32_t seed, unsigned count) {
+int replayKart(uint32_t seed, unsigned count, unsigned maxRuns, unsigned maxFrames) {
     using namespace xc::loft::kart;
     int difficulty = 0;
-    if (count == 0 || count > 16000 || !(std::cin >> difficulty) ||
+    if (count == 0 || count > maxRuns || !(std::cin >> difficulty) ||
         difficulty < 0 || difficulty > 2) return 1;
     KartEngine kart;
     kart.startChampionship({}, "Player", {}, seed, 3, static_cast<KartDifficulty>(difficulty), 3.6f);
@@ -60,7 +60,7 @@ int replayKart(uint32_t seed, unsigned count) {
             continue;
         }
         frames += repeats;
-        if (frames > 100000) return 1;
+        if (frames > maxFrames) return 1;
         KartInput input{steering / 127.0f, bool(flags & 1), bool(flags & 2), bool(flags & 4), bool(flags & 8)};
         for (unsigned tick = 0; tick < repeats; ++tick) {
             if (kart.isFinished()) return 1;
@@ -81,7 +81,8 @@ int main() {
     unsigned count = 0;
     if (!(std::cin >> game >> seed >> count) || seed == 0) return 1;
     if (game == "poker") return replayPoker(seed, count);
-    if (game == "kart") return replayKart(seed, count);
+    if (game == "kart") return replayKart(seed, count, 16000u, 100000u);
+    if (game == "kart7") return replayKart(seed, count, 24000u, 150000u);
     if (game == "tcg" || game == "tcg2") return replayTcg(seed, count, game == "tcg2");
     return 1;
 }

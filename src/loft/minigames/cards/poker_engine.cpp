@@ -198,7 +198,7 @@ void PokerEngine::startNewMatch(int numSeats,
     cfg.bigBlind = bb;
     cfg.defaultStartingChips = chips;
     cfg.blindIncreaseIntervalHands = 6;
-    cfg.targetWinGold = xc::loft::kMinigameWinGold;
+    cfg.targetWinGold = xc::loft::kPokerWinGold;
     cfg.localHumanSeatIndex = 0;
     cfg.stopOnHumanBust = true;
 

@@ -33,7 +33,7 @@ public:
 
     bool hasActiveMatch() const { return started_; }
     bool consumeExitRequest();
-    bool consumePendingWinGold(int& outGold); // Returns true once when human wins match (outGold = kMinigameWinGold)
+    bool consumePendingWinGold(int& outGold); // Returns true once when human wins match (outGold = kPokerWinGold)
 
     std::function<uint32_t()> beginVerifiedMatch;
     void setOnlineRewards(bool enabled) { onlineRewards_ = enabled; }

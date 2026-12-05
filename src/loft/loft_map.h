@@ -151,6 +151,8 @@ public:
     void unlockOutfitColor(const std::string& outfitId, ui::Color color);
     void unlockOutfitAllColors(const std::string& outfitId);
     static std::string currentUtcDateString();
+    int awardMinigameGold(int amount, const std::string& description,
+                          int64_t nowEpochOverride = -1, std::string_view utcDateOverride = {});
     bool awardMinigameWinGold(int amount, const std::string& gameName = "Minigame");
     bool applyGoldDelta(int delta, const std::string& description);
     bool recordActiveUsageSeconds(int seconds, const std::string& activityName = "PSBox",
