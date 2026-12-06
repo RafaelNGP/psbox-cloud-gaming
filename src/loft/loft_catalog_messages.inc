@@ -531,6 +531,8 @@
         {"Recolher ", {"Collapse ", "Colapso ", "Réduire ", "Zusammenbruch ", "Comprimi "}},
         {"Recolhido ao inventario: ", {"Collected from inventory: ", "Recogido del inventario: ", "Récupéré de l'inventaire : ", "Aus dem Inventar entnommen: ", "Raccolto dall'inventario: "}},
         {"Regata", {"Tank Top", "Camiseta sin mangas", "Débardeur", "Tanktop", "Canotta"}},
+        {"Reiniciar Copa", {"Restart Cup", "Reiniciar copa", "Recommencer la coupe", "Cup neu starten", "Ricomincia coppa"}},
+        {"A NAS não confirmou o início da copa.", {"The NAS did not confirm the cup start.", "La NAS no confirmó el inicio de la copa.", "Le NAS n’a pas confirmé le départ de la coupe.", "Das NAS hat den Cup-Start nicht bestätigt.", "Il NAS non ha confermato l’inizio della coppa."}},
         {"Reiniciar Corrida", {"Restart Race", "Reiniciar carrera", "Recommencer la course", "Rennen neu starten", "Riavvia gara"}},
         {"Relaxado", {"Relaxed", "Relajado", "Détendu", "Entspannt", "Rilassato"}},
         {"Resultado do Kart não confirmado pela NAS.", {"Kart result not confirmed by NAS.", "Resultado del kart no confirmado por NAS.", "Résultat Kart non confirmé par NAS.", "Kart-Ergebnis nicht bestätigt von NAS.", "Risultato kart non confermato da NAS."}},

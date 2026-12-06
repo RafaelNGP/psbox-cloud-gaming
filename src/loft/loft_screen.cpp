@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "input/controller.h"
+#include "util/log.h"
 #include "loft/minigames/cards/card_assets.h"
 #include "platform/platform.h"
 #include "ui/brand.h"
@@ -2091,9 +2092,6 @@ void LoftScreen::setMode(Mode m) {
             return false;
         };
         kartUi_.beginVerifiedCup = [this](kart::KartDifficulty difficulty) -> uint32_t {
-            kartMatch_.clear();
-            kartSettled_ = false;
-            kartMatchElapsedSec_ = 0.0f;
             if (!onlineAccount_) return 0;
             uint32_t seed = 0;
             if (onlineWriter && lastSnapshot_["minigameRewards"].asBool(lastSnapshot_["pokerPilot"].asBool())) {
@@ -2102,13 +2100,16 @@ void LoftScreen::setMode(Mode m) {
                 auto request = json::Value::object();
                 request.set("kart", std::move(start));
                 auto reply = onlineWriter(std::move(request));
-                kartMatch_ = reply["kartMatch"].str();
-                if (!kartMatch_.empty()) {
+                if (!reply["kartMatch"].str().empty() && reply["kartSeed"].asInt() > 0) {
+                    kartMatch_ = reply["kartMatch"].str();
+                    kartSettled_ = false;
+                    kartMatchElapsedSec_ = 0.0f;
+                    XC_LOGI("Kart cup accepted: match=%.8s class=%s", kartMatch_.c_str(), kart::difficultyLabel(difficulty));
                     applyOnlineSnapshot(reply);
                     seed = static_cast<uint32_t>(reply["kartSeed"].asInt());
                 }
             }
-            if (seed == 0) showToast(loftText("Partida sem recompensa online."));
+            if (seed == 0) showToast(loftText("A NAS não confirmou o início da copa."));
             return seed;
         };
         const std::string pName = map_.wallet().gamertag.empty() ? "Player" : map_.wallet().gamertag;
@@ -3008,6 +3009,9 @@ void LoftScreen::awardKartVictoryIfNeeded() {
             pendingKartSettlement_ || !kartSettlementWriter) return;
         kartSettled_ = true;
         auto replay = kartUi_.serializedReplay();
+        XC_LOGI("Kart cup complete: match=%.8s class=%s rank=%d replayBytes=%zu",
+                kartMatch_.c_str(), kart::difficultyLabel(kartUi_.engine().difficulty()),
+                kartUi_.engine().playerKart().cupRank, replay.size());
         if (replay.empty()) {
             showToast(loftText("Resultado do Kart não confirmado pela NAS."));
             return;

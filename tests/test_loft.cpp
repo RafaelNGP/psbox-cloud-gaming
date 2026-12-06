@@ -6552,6 +6552,11 @@ void testOnlineLoftHardeningAndMinigames() {
     // Kart 144 Hz / 240 Hz fixed-timestep RLE keeps replay compact
     {
         loft::kart::KartUi kartUi;
+        kartUi.openMainMenu({}, "Racer", 12345u);
+        kartUi.setOnlineRewards(true);
+        kartUi.beginVerifiedCup = [](loft::kart::KartDifficulty) -> uint32_t { return 0; };
+        kartUi.startChampionship();
+        CHECK(kartUi.screen() == loft::kart::KartScreen::MainMenu);
         kartUi.beginVerifiedCup = [](loft::kart::KartDifficulty) -> uint32_t { return 12345u; };
         kartUi.openMainMenu({}, "Racer", 12345u);
         kartUi.startChampionship();

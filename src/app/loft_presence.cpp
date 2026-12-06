@@ -145,11 +145,17 @@ json::Value sendEdit(json::Value edit) {
     request.url = std::string(PSBOX_LOFT_ECONOMY_ORIGIN) + (liveCheckout ? "/v1/stripe/checkout" : checkout ? "/v1/stripe/test-checkout" : uno ? "/v1/uno" : poker ? "/v1/poker" : kart ? "/v1/kart" : tcg ? "/v1/tcg" : "/v1/edit");
     request.headers = {{"Authorization", "Bearer " + bearer}, {"Content-Type", "application/json"}};
     configureTransport(request);
-    request.timeoutMs = checkout ? 10000 : 2500;
+    const bool kartFinish = kart && edit.has("replay");
+    request.timeoutMs = (checkout || kartFinish) ? 10000 : 2500;
     request.body = edit.dump();
 
     auto reply = net::perform(request);
-    if (!reply.status) reply = net::perform(request); // Same receipt if the first response was lost.
+    // Starting a cup replaces the account's unfinished cup. Repeating a
+    // settlement is safe because the server credits the same match only once.
+    if ((!kart && !reply.status) ||
+        (kartFinish && (!reply.status || reply.status == 502 || reply.status == 503 || reply.status == 504))) {
+        reply = net::perform(request);
+    }
     if (reply.status == 401) {
         {
             std::lock_guard<std::mutex> lock(g_presenceMutex);
@@ -167,6 +173,13 @@ json::Value sendEdit(json::Value edit) {
         }
     }
 
+    if (kart) {
+        if (kartFinish) {
+            XC_LOGI("Kart settlement: match=%.8s HTTP=%d", edit["match"].str().c_str(), reply.status);
+        } else {
+            XC_LOGI("Kart start: class=%lld HTTP=%d", static_cast<long long>(edit["difficulty"].asInt()), reply.status);
+        }
+    }
     bool ownerStillMatches = false;
     {
         std::lock_guard<std::mutex> lock(g_presenceMutex);

@@ -18,6 +18,7 @@
 #include "platform/platform.h"
 #include "ui/input_mode.h"
 #include "ui/pad_glyphs.h"
+#include "util/log.h"
 
 extern const unsigned char xc_kart_font[];
 extern const std::size_t xc_kart_font_size;
@@ -748,7 +749,15 @@ void KartUi::startChampionship(float introSeconds) {
     if (canStartCup && !canStartCup()) return;
     ++rematchCounter_;
     const uint32_t cupSeed = baseSeed_ + rematchCounter_ * 0x9E3779B9u;
+    if (onlineRewards_) {
+        const char* source = "menu";
+        if (paused_) source = "pause-restart";
+        else if (screen_ == KartScreen::Podium) source = "podium-rematch";
+        else if (screen_ == KartScreen::RaceStandings) source = "standings";
+        XC_LOGI("Kart cup requested: source=%s class=%s", source, difficultyLabel(selectedDifficulty_));
+    }
     const uint32_t serverSeed = beginVerifiedCup ? beginVerifiedCup(selectedDifficulty_) : 0;
+    if (onlineRewards_ && !serverSeed) return;
     recordingCup_ = serverSeed != 0;
     replayOverflow_ = false;
     replayRuns_.clear();
@@ -1057,6 +1066,11 @@ void KartUi::update(float dtSeconds) {
         goBannerTimer_ = 1.15f;
     }
     if (prevPhase != RacePhase::Finished && engine_.phase() == RacePhase::Finished) {
+        if (recordingCup_) {
+            XC_LOGI("Kart race finished: class=%s track=%d/%d replayRuns=%zu overflow=%d",
+                    difficultyLabel(engine_.difficulty()), engine_.cupRaceIndex() + 1,
+                    kCupTrackCount, replayRuns_.size(), replayOverflow_ ? 1 : 0);
+        }
         // After EVERY race, show animated Race Standings & Cup Points tally!
         // Visual Podium ONLY appears after the final Race 4/4 of the Championship!
         screen_ = KartScreen::RaceStandings;
@@ -3650,7 +3664,7 @@ void KartUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds
         const std::array<std::string, 5> kPauseItems = {{
             loftText("Continuar Corrida"),
             crtItem,
-            loftText("Reiniciar Corrida"),
+            engine_.isCupMode() ? loftText("Reiniciar Copa") : loftText("Reiniciar Corrida"),
             loftText("Menu Inicial do Kart"),
             loftText("Sair ao Loft")
         }};
