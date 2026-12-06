@@ -1,6 +1,6 @@
 services:
   loft-admin:
-    image: psbox-loft-admin:1.9.2-ui2
+    image: psbox-loft-admin:1.9.2-fast1
     pull_policy: build
     build:
       context: ..

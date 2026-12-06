@@ -587,14 +587,14 @@ void AppUi::drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, b
     int maxLeftW = std::max(40, rightBadgeLeft - (x + 10) - 4);
     const char* planBadge = planBadgeLabel(t.plan);
     uint8_t myPlan = xcloud::planTier(subscription_);
-    bool otherPlan = planBadge && (!t.playable || (myPlan > 0 && !xcloud::planIncludes(myPlan, t.plan, isFreeGame(t))));
+    bool otherPlan = planBadge && (!t.playable || (myPlan > 0 && !xcloud::planIncludes(myPlan, t.plan, isFreeGameLocked(t))));
     bool showPlan = otherPlan || (planBadge && searching_ && tab_ == Tab::GamePass && filterPlan_ > 0 && t.friends.empty());
-    bool isF2P = isFreeGame(t);
+    bool isF2P = isFreeGameLocked(t);
     bool effectivePlayable = isEffectivePlayableLocked(t);
     if (!effectivePlayable && !t.playable && (isF2P || t.purchasable)) {
         c.fillRect({x, y, kCard, kCard}, rgba(0, 0, 0, 70), 10);
         auto price = prices_.find(t.productId);
-        bool free = isFreeGame(t);
+        bool free = isFreeGameLocked(t);
         std::string label = free                               ? tr(Str::Free)
                             : price != prices_.end()           ? price->second.now
                                                                : tr(Str::BuyBadge);
@@ -1226,7 +1226,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
     if (!drawHero(c, nowMs, g->heroUrl, true)) {
         // No hero art (yet): the cover, until the art arrives and fades in.
         drawBackground(c);
-        if (g->playable || !g->purchasable || isFreeGame(*g)) {  // paid games show their QR code there instead
+        if (g->playable || !g->purchasable || isFreeGameLocked(*g)) {  // paid games show their QR code there instead
             if (auto img = images_.get(g->tileUrl, kCover, kCover)) c.drawImage(*img, cover.x, cover.y, 255, 16);
             else c.fillRect(cover, kPlaceholder, 16);
         }
@@ -1305,7 +1305,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
     y += 10;
     const bool isModernWarfareIII = g->titleId == "CALLOFDUTYMODERNWARFAREIII";
     bool isFreePlayer = isFreeAccountLocked();
-    bool isF2P = isFreeGame(*g);
+    bool isF2P = isFreeGameLocked(*g);
     bool effectivePlayable = isEffectivePlayableLocked(*g);
     // Shorter for a free or purchasable game, whose page also has the hint and Play/price below.
     int descLines = !effectivePlayable && !g->playable && (isF2P || g->purchasable) ? 4 : 6;
@@ -1319,7 +1319,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
         // Free to play: "Get Free" button to claim license directly; Paid: price & store QR.
         int ty = y + 30;
         auto price = prices_.find(g->productId);
-        bool free = isFreeGame(*g);
+        bool free = isFreeGameLocked(*g);
         if (free) {
             // Free to play: "Get Free" button to claim license directly.
             fonts_.bold.draw(c, tr(Str::Free), kMargin, ty, 52, kWhite);
@@ -1610,7 +1610,7 @@ void AppUi::drawError(Canvas& c) {
         drawQr(c, errorUrl_, panel.x + panel.w - 56, panel.y + 56, 320, qrcodegen_Ecc_LOW);
     }
     if (!errorGame_.titleId.empty() || !errorGame_.productId.empty()) {
-        bool free = (isFreeGame(errorGame_) || errorGame_.freeInStore) && !errorGame_.playable;
+        bool free = (isFreeGameLocked(errorGame_) || errorGame_.freeInStore) && !errorGame_.playable;
         const char* acceptLabel = free ? tr(Str::ClaimFree) : tr(Str::TryAgain);
         drawHints(c, {{kIconCross, acceptLabel}, {kIconTriangle, tr(Str::ReportProblem)}, {kIconCircle, tr(Str::Back)}});
     }

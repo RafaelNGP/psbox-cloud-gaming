@@ -2100,6 +2100,135 @@ class EconomyTest(unittest.TestCase):
             self.assertEqual(code11, 429)
             self.assertEqual((err11["error"], err11["scope"]), ("rate_limit", "daily"))
 
+    def test_presence_ledger_single_row_consolidation_migration_and_client_toasts(self):
+        # 1. Legacy DB migration compacts hundreds of presence:<ts> rows into 1 row while preserving today's UTC cap.
+        with tempfile.TemporaryDirectory() as tmp:
+            legacy_path = os.path.join(tmp, "legacy_presence.sqlite")
+            day3_start = 3 * 86400
+            with closing(sqlite3.connect(legacy_path)) as raw_db, raw_db:
+                raw_db.executescript("""
+                    CREATE TABLE accounts (
+                        xuid TEXT PRIMARY KEY, last_seen INTEGER NOT NULL, remainder INTEGER NOT NULL DEFAULT 0
+                    );
+                    CREATE TABLE ledger (
+                        xuid TEXT NOT NULL, ref TEXT NOT NULL, delta INTEGER NOT NULL,
+                        created INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(xuid, ref)
+                    );
+                """)
+                raw_db.execute("INSERT INTO accounts VALUES('123', ?, 0)", (day3_start + 12000,))
+                raw_db.execute("INSERT INTO accounts VALUES('456', 1000, 0)")
+                raw_db.execute("INSERT INTO ledger VALUES('123', 'starter', 200, 100)")
+                # 280 passive Gold across days 0..2 + 40 passive Gold on day 3 = 320 total
+                for d in range(3):
+                    count = 100 if d < 2 else 80
+                    for i in range(count):
+                        ts = d * 86400 + 300 * (i + 1)
+                        raw_db.execute("INSERT INTO ledger VALUES('123', ?, 1, ?)", (f"presence:{ts}", ts))
+                last_ts = 0
+                for i in range(40):
+                    last_ts = day3_start + 300 * (i + 1)
+                    raw_db.execute("INSERT INTO ledger VALUES('123', ?, 1, ?)", (f"presence:{last_ts}", last_ts))
+                raw_db.execute("INSERT INTO ledger VALUES('456', 'presence:900', 0, 900)")
+
+            with closing(economy.open_db(legacy_path)) as mig_db:
+                pres_rows = mig_db.execute(
+                    "SELECT ref, delta, created FROM ledger WHERE xuid='123' AND ref LIKE 'presence:%'"
+                ).fetchall()
+                self.assertEqual(len(pres_rows), 1)
+                self.assertEqual(pres_rows[0], (f"presence:{last_ts}:1", 320, last_ts))
+                self.assertEqual(
+                    mig_db.execute("SELECT COUNT(*) FROM ledger WHERE xuid='456' AND ref LIKE 'presence:%'").fetchone()[0],
+                    0,
+                )
+                self.assertEqual(economy.passive_gold_today(mig_db, "123", last_ts + 60), 40)
+                self.assertEqual(economy.passive_gold_today(mig_db, "123", day3_start + 86400 + 10), 0)
+                snap_mig = economy.snapshot(mig_db, "123", now=last_ts + 60)
+                self.assertEqual(snap_mig["gold"], 520)
+                self.assertEqual(snap_mig["passiveGoldToday"], 40)
+                self.assertEqual(snap_mig["goldCredits"], [{"id": f"presence:{last_ts}:1", "amount": 1, "earnedAt": last_ts}])
+                self.assertEqual(economy.describe_ledger_ref(pres_rows[0][0]), "Tempo online")
+
+        # 2. Fresh account earning +400 passive Gold across 4 UTC days keeps strictly 1 presence row & monotonic goldLedgerVersion.
+        t = 1000
+        with patch.object(economy, "time", return_value=t):
+            sess = self.post("session", "test-A")[1]
+        auth = "Bearer " + sess["token"]
+        prev_ver = sess["goldLedgerVersion"]
+        seen_versions = [prev_ver]
+
+        for day in range(4):
+            t = day * 86400 + 1000
+            with patch.object(economy, "time", return_value=t):
+                sess = self.post("session", "test-A")[1]
+            auth = "Bearer " + sess["token"]
+            for tick in range(100):
+                for _ in range(5):
+                    t += 60
+                    with patch.object(economy, "time", return_value=t):
+                        code, state = self.post("presence", auth)
+                        self.assertEqual(code, 200)
+                self.assertGreater(state["goldLedgerVersion"], prev_ver)
+                prev_ver = state["goldLedgerVersion"]
+                seen_versions.append(prev_ver)
+                pres_credits = [c for c in state["goldCredits"] if c["id"].startswith("presence:")]
+                self.assertEqual(len(pres_credits), 1)
+                self.assertEqual(pres_credits[0]["amount"], 1)
+                self.assertEqual(pres_credits[0]["earnedAt"], t)
+            self.assertEqual(state["passiveGoldToday"], 100)
+            # Extra 10 min on capped day adds 0 Gold and keeps the single row untouched
+            for _ in range(10):
+                t += 60
+                with patch.object(economy, "time", return_value=t):
+                    _, capped_state = self.post("presence", auth)
+            self.assertEqual(capped_state["gold"], 200 + (day + 1) * 100)
+            self.assertEqual(capped_state["passiveGoldToday"], 100)
+
+        with closing(sqlite3.connect(self.db)) as check_db:
+            rows = check_db.execute(
+                "SELECT ref, delta, created FROM ledger WHERE xuid='123' AND (ref='presence' OR ref LIKE 'presence:%')"
+            ).fetchall()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0][1], 400)
+            self.assertTrue(rows[0][0].endswith(":1"))
+            total_rows = check_db.execute("SELECT COUNT(*) FROM ledger WHERE xuid='123'").fetchone()[0]
+            self.assertEqual(total_rows, 2)  # 'starter' + 1 consolidated 'presence:...'!
+        self.assertEqual(len(seen_versions), 401)
+        self.assertEqual(seen_versions, sorted(set(seen_versions)))
+
+        # 3. v1.9.2 TCG replay fallback: tcg2 tried first; tier < 3 falls back to legacy 'tcg' mode, tier 3 does not.
+        with closing(economy.open_db(self.db)) as db, db:
+            economy.initial_state(db, "123")
+            deck_cards = []
+            for cid, qty in sorted(economy.CATALOG["starter_deck"].items()):
+                deck_cards.extend([cid] * qty)
+            db.execute(
+                "INSERT INTO tcg_matches(xuid, id, seed, tier, opponent, deck, expires, finished, started) VALUES('123', ?, 42, 1, 4, ?, 9999999, 0, 100)",
+                ("a" * 32, json.dumps(deck_cards)),
+            )
+            db.execute(
+                "INSERT INTO tcg_matches(xuid, id, seed, tier, opponent, deck, expires, finished, started) VALUES('123', ?, 42, 3, 10, ?, 9999999, 0, 100)",
+                ("b" * 32, json.dumps(deck_cards)),
+            )
+            calls = []
+
+            def fake_replay(lines, rewards):
+                calls.append(lines[0])
+                if lines[0].startswith("tcg2 "):
+                    raise ValueError("v1.9.2 client used legacy AI deck")
+                return 3
+
+            with patch.object(economy, "run_native_replay", side_effect=fake_replay):
+                m_id, rew = economy.prepare_native_settlement(
+                    db, "tcg", "123", 200, {"match": "a" * 32, "moves": [[0, -1, -1]]}
+                )
+                self.assertEqual((m_id, rew), ("a" * 32, 3))
+                exp_opp = economy.opponent_from_seed(1, 42)
+                self.assertEqual(calls, [f"tcg2 42 1 1 {exp_opp}", "tcg 42 1 1"])
+                with self.assertRaises(ValueError):
+                    economy.prepare_native_settlement(
+                        db, "tcg", "123", 200, {"match": "b" * 32, "moves": [[0, -1, -1]]}
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

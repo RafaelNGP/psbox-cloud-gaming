@@ -184,3 +184,24 @@ code { color: var(--muted); overflow-wrap: anywhere; }
 .fb-bug { background: #3b1920; border-color: #ff6b81; color: #ffd6dc; }
 .fb-balance { background: #352914; border-color: #e2b34c; color: #ffe7ad; }
 .fb-other { background: #1c2a3a; border-color: #6ab7ff; color: #d3eaff; }
+
+.sale-preview,.investment{display:flex;align-items:center;gap:1rem}
+.sale-preview img{object-fit:contain}.sale-preview small{display:block}
+.sale-preview small svg,.investment li svg{vertical-align:middle}
+.investment ul{list-style:none;padding:0}.investment li{margin:.45rem 0}
+.metrics a:has(strong){display:block;color:inherit}
+
+.tcg-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .75rem; }
+.tcg-card { display: grid; grid-template-rows: minmax(2.5em,auto) 130px auto; align-items: center;
+    justify-items: center; gap: .5rem; padding: .8rem; background: #17212b; border: 1px solid #354553;
+    border-radius: .75rem; text-align: center; color: inherit; text-decoration: none; }
+.tcg-card:hover, .tcg-card:focus-visible { border-color: #55c9ab; }
+.tcg-card img { width: 100%; height: 130px; object-fit: contain; }
+.tcg-card strong { overflow-wrap: anywhere; }
+@media (max-width: 850px) { .tcg-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 550px) { .tcg-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+.tcg-filters { display:flex; flex-wrap:wrap; gap:.4rem; align-items:center; margin:.65rem 0; }
+.tcg-filters strong { min-width:5rem; }
+.tcg-filters a { border:1px solid #526275; border-radius:.5rem; padding:.35rem .7rem; text-decoration:none; }
+.tcg-filters a[aria-current="true"] { background:#b9efdd; color:#132921; border-color:#b9efdd; font-weight:700; }

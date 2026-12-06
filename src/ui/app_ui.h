@@ -362,6 +362,7 @@ public:
     // while the account's games load.
     void setOwned(std::vector<GameTile> owned, std::vector<GameTile> purchasable, bool known);
     // Coalesced update of rows, owned/purchasable, membership, search pools, and loading bar under a single lock and rebuild.
+    std::vector<GameTile> catalogForTrophySync() const;
     void setCatalogState(std::vector<GameRow> rows, std::vector<GameTile> owned, std::vector<GameTile> purchasable,
                          bool ownedKnown, bool member, std::vector<GameTile> gpPool, std::vector<GameTile> libPool,
                          bool loadingActive = false, size_t loadingDone = 0, size_t loadingTotal = 0);
@@ -642,6 +643,7 @@ private:
     // `keepPosition`: the cursor stays where it is on screen (same section
     // and place, same row and column) instead of following its game.
     void rebuild(bool keepPosition = false);
+    bool isFreeGameLocked(const GameTile& t) const;
     void setRowsLocked(std::vector<GameRow> rows);
     // Hides / shows a game; fills `ev` so the app saves it.
     void toggleHidden(const GameTile& tile, UiEvent& ev);

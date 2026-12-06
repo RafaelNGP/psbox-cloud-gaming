@@ -431,6 +431,7 @@ constexpr Column kFrench = {
     "Nécessite un abonnement Xbox Game Pass Ultimate pour le cloud gaming", // GamePassRequired
     "En file d'attente (temps indéterminé • attente depuis %s)", // InQueueIndeterminate
     "En file d'attente (temps estimé : %s • attente depuis %s)", // InQueueEstimated
+    "Xbox a refusé l’accès à Fortnite (NoEntitlement). Ouvrez le jeu via le QR code avec le même compte pour vérifier votre accès, puis réessayez dans PSBox.", // FortniteAccessDenied
     "Xbox a refusé l’accès à ce jeu en streaming. Si le jeu est disponible en Preview, activez les Fonctionnalités Preview dans les Paramètres de PSBox > Vérifier ma connexion ou dans votre profil sur xbox.com/play.", // F2pPreviewRequiredDesc
     "Xbox a refusé l’accès à ce jeu en streaming. Pour les jeux disponibles en Preview, vérifiez que les Fonctionnalités Preview sont activées dans les Paramètres de PSBox > Vérifier ma connexion ou dans votre profil sur xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Joueur",                                    // MenuPlayer

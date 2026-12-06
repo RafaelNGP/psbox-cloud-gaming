@@ -14,10 +14,12 @@ struct LoftPresenceMeta {
     std::string subscription;
     bool streaming = false;
     std::string streamGame;
+    std::string screen;
+    std::string appVersion;
 
     bool operator==(const LoftPresenceMeta& o) const {
         return platform == o.platform && subscription == o.subscription &&
-               streaming == o.streaming && streamGame == o.streamGame;
+               streaming == o.streaming && streamGame == o.streamGame && screen == o.screen && appVersion == o.appVersion;
     }
     bool operator!=(const LoftPresenceMeta& o) const { return !(*this == o); }
 };
@@ -92,6 +94,8 @@ inline std::string formatLoftStreamGame(std::string_view titleName, std::string_
 
 inline json::Value buildLoftPresencePayload(const LoftPresenceMeta& meta) {
     json::Value payload = json::Value::object();
+    if (!meta.screen.empty()) payload.set("screen", meta.screen);
+    if (!meta.appVersion.empty()) payload.set("appVersion", meta.appVersion);
     if (!meta.platform.empty()) payload.set("platform", meta.platform);
     if (!meta.subscription.empty()) payload.set("subscription", meta.subscription);
     if (meta.streaming) {

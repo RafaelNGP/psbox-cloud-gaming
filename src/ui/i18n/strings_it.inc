@@ -431,6 +431,7 @@ constexpr Column kItalian = {
     "Richiede abbonamento Xbox Game Pass Ultimate per il gioco nel cloud", // GamePassRequired
     "In coda (tempo stimato indeterminato • in attesa da %s)", // InQueueIndeterminate
     "In coda (tempo stimato: %s • in attesa da %s)",  // InQueueEstimated
+    "Xbox ha negato l’accesso a Fortnite (NoEntitlement). Apri il gioco tramite il codice QR con lo stesso account per verificare l’accesso, poi riprova in PSBox.", // FortniteAccessDenied
     "Xbox ha negato l’accesso a questo gioco in streaming. Se il gioco è disponibile in Preview, attiva le Funzionalità Preview nelle Impostazioni di PSBox > Verifica il mio accesso o nel tuo profilo su xbox.com/play.", // F2pPreviewRequiredDesc
     "Xbox ha negato l’accesso a questo gioco in streaming. Per i giochi disponibili in Preview, verifica che le Funzionalità Preview siano attive nelle Impostazioni di PSBox > Verifica il mio accesso o nel tuo profilo su xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Giocatore",                                 // MenuPlayer

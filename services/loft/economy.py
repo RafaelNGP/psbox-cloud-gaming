@@ -122,7 +122,8 @@ class RateLimited(Exception):
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
-    xuid TEXT PRIMARY KEY, last_seen INTEGER NOT NULL, remainder INTEGER NOT NULL DEFAULT 0
+    xuid TEXT PRIMARY KEY, last_seen INTEGER NOT NULL, remainder INTEGER NOT NULL DEFAULT 0,
+    passive_day INTEGER NOT NULL DEFAULT 0, passive_today INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS admin_presence (
     xuid TEXT PRIMARY KEY REFERENCES accounts, gamertag TEXT,
@@ -274,6 +275,23 @@ CREATE TABLE IF NOT EXISTS session_presence (
     digest TEXT PRIMARY KEY REFERENCES sessions(digest) ON DELETE CASCADE,
     last_seen INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS cart_spending (
+    category TEXT PRIMARY KEY, gold INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS loft_events (
+    id INTEGER PRIMARY KEY, xuid TEXT NOT NULL REFERENCES accounts, kind TEXT NOT NULL,
+    detail TEXT NOT NULL, created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_loft_event_profile ON loft_events(xuid,id DESC);
+CREATE INDEX IF NOT EXISTS idx_loft_visit_user ON loft_events(xuid,created) WHERE kind='visit';
+CREATE INDEX IF NOT EXISTS idx_loft_event_date ON loft_events(kind,created,xuid);
+CREATE TABLE IF NOT EXISTS loft_signals (
+    xuid TEXT NOT NULL, session TEXT NOT NULL, seen INTEGER NOT NULL, PRIMARY KEY(xuid,session)
+);
+CREATE TABLE IF NOT EXISTS cart_sales (
+    xuid TEXT NOT NULL REFERENCES accounts, category TEXT NOT NULL, item TEXT NOT NULL,
+    quantity INTEGER NOT NULL, PRIMARY KEY(xuid,category,item)
+);
 CREATE TABLE IF NOT EXISTS purchases (
     xuid TEXT NOT NULL REFERENCES accounts, request_id TEXT NOT NULL, item TEXT NOT NULL,
     PRIMARY KEY(xuid, request_id)
@@ -306,6 +324,8 @@ def init_db(db):
     db.execute("PRAGMA wal_autocheckpoint=1000")
     db.executescript(SCHEMA)
     migrations = (
+        ("accounts", "passive_day", "INTEGER NOT NULL DEFAULT 0"),
+        ("accounts", "passive_today", "INTEGER NOT NULL DEFAULT 0"),
         ("ledger", "created", "INTEGER NOT NULL DEFAULT 0"),
         ("edit_receipts", "created", "INTEGER NOT NULL DEFAULT 0"),
         ("uno_matches", "started", "INTEGER NOT NULL DEFAULT 0"),
@@ -313,6 +333,8 @@ def init_db(db):
         ("kart_matches", "started", "INTEGER NOT NULL DEFAULT 0"),
         ("tcg_matches", "started", "INTEGER NOT NULL DEFAULT 0"),
         ("tcg_matches", "opponent", "INTEGER NOT NULL DEFAULT -1"),
+        ("admin_presence", "screen", "TEXT"),
+        ("admin_presence", "app_version", "TEXT"),
         ("admin_presence", "platform", "TEXT"),
         ("admin_presence", "subscription", "TEXT"),
         ("admin_presence", "stream_game", "TEXT"),
@@ -325,14 +347,106 @@ def init_db(db):
         ("admin_activity", "reward_gold", "INTEGER NOT NULL DEFAULT 0"),
     )
     with db:
+        db.execute("BEGIN IMMEDIATE")
+        if any(col[1] == "is_first" for col in db.execute("PRAGMA table_info(loft_events)")):
+            db.execute("DROP INDEX IF EXISTS idx_loft_first_action")
+            db.execute("ALTER TABLE loft_events DROP COLUMN is_first")
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='pack_card_counts'").fetchone():
+            db.execute("CREATE TABLE pack_card_counts(card TEXT PRIMARY KEY, quantity INTEGER NOT NULL)")
+            db.execute("""INSERT INTO pack_card_counts
+                          SELECT json_extract(j.value,'$.card'), COUNT(*) FROM booster_receipts b,
+                          json_each(b.pulls) j GROUP BY 1""")
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='booster_sales'").fetchone():
+            # S01 was the only booster sold before collection tracking.
+            db.execute("""CREATE TABLE booster_sales(xuid TEXT NOT NULL, set_code TEXT NOT NULL,
+                       quantity INTEGER NOT NULL, PRIMARY KEY(xuid,set_code))""")
+            db.execute("""INSERT INTO booster_sales SELECT xuid,'S01',COUNT(*) FROM ledger
+                          WHERE ref GLOB 'booster:*' GROUP BY xuid""")
+            db.execute("ALTER TABLE pack_card_counts RENAME TO old_pack_card_counts")
+            db.execute("""CREATE TABLE pack_card_counts(set_code TEXT NOT NULL, card TEXT NOT NULL,
+                       quantity INTEGER NOT NULL, PRIMARY KEY(set_code,card))""")
+            db.execute("INSERT INTO pack_card_counts SELECT 'S01',card,quantity FROM old_pack_card_counts")
+            db.execute("DROP TABLE old_pack_card_counts")
+            db.execute("CREATE TABLE booster_sets(code TEXT PRIMARY KEY, name TEXT NOT NULL)")
+            db.execute("INSERT INTO booster_sets VALUES('S01','Crônicas do Reino')")
+        db.execute("INSERT INTO booster_sets VALUES(?,?) ON CONFLICT(code) DO UPDATE SET name=excluded.name",
+                   (CATALOG["booster"]["setCode"], CATALOG["booster"]["setName"]))
         for table, column, spec in migrations:
             columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
             if column not in columns:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {spec}")
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='gold_daily'").fetchone():
+            db.execute("""CREATE TABLE gold_daily(day INTEGER NOT NULL,source TEXT NOT NULL,
+                       incoming INTEGER NOT NULL,outgoing INTEGER NOT NULL,PRIMARY KEY(day,source))""")
+            # Recover dated rows before the old presence records are compacted.
+            category = "CASE WHEN instr(ref,':')>0 THEN substr(ref,1,instr(ref,':')-1) ELSE ref END"
+            db.execute(f"""INSERT INTO gold_daily SELECT created/86400*86400,{category},
+                        SUM(MAX(delta,0)),SUM(MAX(-delta,0)) FROM ledger
+                        WHERE created>0 AND delta!=0 AND ref NOT GLOB 'presence:*:*' GROUP BY 1,2""")
+            db.execute("""INSERT INTO gold_daily SELECT passive_day,'presence',SUM(passive_today),0
+                       FROM accounts a WHERE passive_today>0 AND EXISTS(SELECT 1 FROM ledger l
+                       WHERE l.xuid=a.xuid AND l.ref GLOB 'presence:*:*') GROUP BY passive_day
+                       ON CONFLICT(day,source) DO UPDATE SET incoming=incoming+excluded.incoming""")
+            db.execute("""CREATE TRIGGER gold_daily_insert AFTER INSERT ON ledger
+                       WHEN NEW.created>0 AND NEW.delta!=0 AND NEW.ref!='presence' AND NEW.ref NOT LIKE 'presence:%'
+                       BEGIN INSERT INTO gold_daily VALUES(NEW.created/86400*86400,
+                         CASE WHEN instr(NEW.ref,':')>0 THEN substr(NEW.ref,1,instr(NEW.ref,':')-1) ELSE NEW.ref END,
+                         MAX(NEW.delta,0),MAX(-NEW.delta,0)) ON CONFLICT(day,source) DO UPDATE SET
+                         incoming=incoming+excluded.incoming,outgoing=outgoing+excluded.outgoing; END""")
+        legacy_presence_xuids = [
+            row[0]
+            for row in db.execute(
+                """SELECT xuid FROM ledger
+                   WHERE ref = 'presence' OR ref LIKE 'presence:%'
+                   GROUP BY xuid
+                   HAVING COUNT(*) > 1 OR MIN(delta) = 0 OR MAX(
+                       CASE WHEN ref GLOB 'presence:[0-9]*:[0-9]*' THEN 0 ELSE 1 END
+                   ) = 1"""
+            ).fetchall()
+        ]
+        for xuid in legacy_presence_xuids:
+            total_delta, max_created = db.execute(
+                """SELECT COALESCE(SUM(delta), 0), COALESCE(MAX(created), 0)
+                   FROM ledger WHERE xuid=? AND (ref='presence' OR ref LIKE 'presence:%')""",
+                (xuid,),
+            ).fetchone()
+            if max_created > 0:
+                last_day = (max_created // 86400) * 86400
+                day_sum = db.execute(
+                    """SELECT COALESCE(SUM(delta), 0) FROM ledger
+                       WHERE xuid=? AND created > 0 AND created >= ? AND created < ?
+                       AND (ref='presence' OR ref LIKE 'presence:%')""",
+                    (xuid, last_day, last_day + 86400),
+                ).fetchone()[0]
+                acct_row = db.execute(
+                    "SELECT passive_day, passive_today FROM accounts WHERE xuid=?",
+                    (xuid,),
+                ).fetchone()
+                if acct_row is not None and (acct_row[1] == 0 or acct_row[0] < last_day):
+                    db.execute(
+                        "UPDATE accounts SET passive_day=?, passive_today=? WHERE xuid=?",
+                        (last_day, max(0, day_sum), xuid),
+                    )
+            if total_delta != 0:
+                cur = db.execute(
+                    "INSERT OR REPLACE INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
+                    (xuid, f"presence:{max_created}:1", total_delta, max_created),
+                )
+                db.execute(
+                    "DELETE FROM ledger WHERE xuid=? AND (ref='presence' OR ref LIKE 'presence:%') AND rowid != ?",
+                    (xuid, cur.lastrowid),
+                )
+            else:
+                db.execute(
+                    "DELETE FROM ledger WHERE xuid=? AND (ref='presence' OR ref LIKE 'presence:%')",
+                    (xuid,),
+                )
         db.execute("CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires)")
         db.execute("CREATE INDEX IF NOT EXISTS idx_edit_receipts_created ON edit_receipts(created) WHERE created > 0")
         db.execute("CREATE INDEX IF NOT EXISTS idx_admin_presence_seen ON admin_presence(last_seen)")
         db.execute("CREATE INDEX IF NOT EXISTS idx_admin_large_credits ON ledger(created DESC) WHERE delta>=100")
+        db.execute("""CREATE INDEX IF NOT EXISTS idx_ledger_tcg_spending ON ledger(delta)
+                      WHERE delta<0 AND (ref GLOB 'booster:*' OR ref GLOB 'weekly-card:*')""")
         db.execute("CREATE INDEX IF NOT EXISTS idx_ledger_xuid_created ON ledger(xuid, created)")
         for table in ("uno_matches", "poker_matches", "kart_matches", "tcg_matches"):
             db.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_expires ON {table}(expires)")
@@ -395,10 +509,19 @@ def provision(db, xuid, now):
 
 def passive_gold_today(db, xuid, now):
     day_start = (now // 86400) * 86400
+    try:
+        row = db.execute(
+            "SELECT passive_day, passive_today FROM accounts WHERE xuid=?",
+            (xuid,),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        row = None
+    if row is not None:
+        return row[1] if row[0] == day_start else 0
     return db.execute(
         """SELECT COALESCE(SUM(delta), 0) FROM ledger
            WHERE xuid=? AND created > 0 AND created >= ? AND created < ?
-           AND ref LIKE 'presence:%'""",
+           AND (ref = 'presence' OR ref LIKE 'presence:%')""",
         (xuid, day_start, day_start + 86400),
     ).fetchone()[0]
 
@@ -573,6 +696,28 @@ def parse_presence_meta(payload):
     )
 
 
+def record_event(db, xuid, kind, now, detail=""):
+    db.execute("INSERT INTO loft_events(xuid,kind,detail,created) VALUES(?,?,?,?)",
+               (xuid, kind, detail, now))
+
+
+def record_client_screen(db, xuid, now, payload, session):
+    data = payload or {}
+    version = data.get("appVersion")
+    screen = data.get("screen")
+    if screen == "loft":
+        if not db.execute("SELECT 1 FROM loft_signals WHERE xuid=? AND seen>=? LIMIT 1", (xuid, now-60)).fetchone():
+            record_event(db, xuid, "visit", now)
+        db.execute("DELETE FROM loft_signals WHERE xuid=? AND seen<?", (xuid, now-60))
+        db.execute("""INSERT INTO loft_signals VALUES(?,?,?) ON CONFLICT(xuid,session)
+                      DO UPDATE SET seen=MAX(seen,excluded.seen)""", (xuid, session, now))
+    else:
+        db.execute("DELETE FROM loft_signals WHERE xuid=? AND session=? AND seen<=?", (xuid, session, now))
+    db.execute("UPDATE admin_presence SET app_version=?,screen=? WHERE xuid=? AND last_seen=?",
+               (version if isinstance(version, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,39}", version) else None,
+                screen if screen in ("loft", "dashboard", "streaming", "other") else None, xuid, now))
+
+
 def heartbeat(db, xuid, session_digest, now, payload=None):
     platform, subscription, is_streaming, stream_game = parse_presence_meta(payload)
     previous = db.execute("SELECT last_seen FROM session_presence WHERE digest=?",
@@ -630,6 +775,7 @@ def heartbeat(db, xuid, session_digest, now, payload=None):
                           subscription=COALESCE(excluded.subscription,admin_presence.subscription),
                           stream_game=NULL""",
                    (xuid, now, elapsed, elapsed, platform, subscription))
+    record_client_screen(db, xuid, now, payload, session_digest)
     # Credit only this session's confirmed interval, excluding time already credited by another client.
     if elapsed <= 0:
         return
@@ -649,9 +795,26 @@ def heartbeat(db, xuid, session_digest, now, payload=None):
         if earned_today + credited >= PASSIVE_DAILY_GOLD_CAP:
             remainder = 0
     if credited > 0:
-        db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
-                   (xuid, f"presence:{now}", credited, now))
-    db.execute("UPDATE accounts SET last_seen=?,remainder=? WHERE xuid=?", (now, remainder, xuid))
+        db.execute("""INSERT INTO gold_daily VALUES(?,'presence',?,0) ON CONFLICT(day,source)
+                      DO UPDATE SET incoming=incoming+excluded.incoming""", (day_start, credited))
+        prev_passive_total = db.execute(
+            "SELECT COALESCE(SUM(delta), 0) FROM ledger WHERE xuid=? AND (ref='presence' OR ref LIKE 'presence:%')",
+            (xuid,),
+        ).fetchone()[0]
+        cur = db.execute(
+            "INSERT OR REPLACE INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
+            (xuid, f"presence:{now}:{credited}", prev_passive_total + credited, now),
+        )
+        db.execute(
+            "DELETE FROM ledger WHERE xuid=? AND (ref='presence' OR ref LIKE 'presence:%') AND rowid != ?",
+            (xuid, cur.lastrowid),
+        )
+        db.execute(
+            "UPDATE accounts SET last_seen=?, remainder=?, passive_day=?, passive_today=? WHERE xuid=?",
+            (now, remainder, day_start, earned_today + credited, xuid),
+        )
+    else:
+        db.execute("UPDATE accounts SET last_seen=?,remainder=? WHERE xuid=?", (now, remainder, xuid))
     return earned_today + credited
 
 
@@ -697,6 +860,7 @@ def purchase(db, xuid, item, request_id, now=None):
     if balance(db, xuid) < max(1, price):
         raise Conflict
     now = int(time()) if now is None else now
+    record_event(db, xuid, "purchase", now, item)
     db.execute("INSERT INTO purchases VALUES(?,?,?)", (xuid, request_id, item))
     db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
                (xuid, "purchase:" + request_id, -price, now))
@@ -736,6 +900,8 @@ def verify_xbox(authorization):
 def describe_ledger_ref(ref):
     if ref == "starter":
         return "Pacote Inicial do Loft"
+    if ref == "presence" or ref.startswith("presence:"):
+        return "Tempo online"
     prefix = ref.partition(":")[0]
     if prefix in ("cart", "purchase"):
         return "Compra na Loja do Loft"
@@ -779,6 +945,15 @@ def starter_room_state():
     )
 
 
+def _presence_credit_amount(ref, delta):
+    if ref.startswith("presence:") and ref.count(":") >= 2:
+        try:
+            return int(ref.rsplit(":", 1)[1])
+        except ValueError:
+            pass
+    return delta
+
+
 def snapshot(db, xuid, now=None, *, passive_today=None):
     now = int(time()) if now is None else now
     def amounts(table, column):
@@ -791,7 +966,7 @@ def snapshot(db, xuid, now=None, *, passive_today=None):
     else:
         revision, parsed_state = 0, starter_room_state()
     ledger_rows = db.execute(
-        "SELECT ref, delta, created FROM ledger WHERE xuid=? AND delta != 0 AND NOT ref LIKE 'presence:%' ORDER BY rowid DESC LIMIT 10",
+        "SELECT ref, delta, created FROM ledger WHERE xuid=? AND delta != 0 AND ref != 'presence' AND NOT ref LIKE 'presence:%' ORDER BY rowid DESC LIMIT 10",
         (xuid,),
     ).fetchall()
     transactions = [
@@ -805,15 +980,15 @@ def snapshot(db, xuid, now=None, *, passive_today=None):
     credit_rows = db.execute("""
         SELECT ref, delta, created FROM ledger
         WHERE xuid=? AND delta > 0 AND (
-            ref LIKE 'presence:%' OR ref LIKE 'uno:%' OR ref LIKE 'poker:%'
+            ref = 'presence' OR ref LIKE 'presence:%' OR ref LIKE 'uno:%' OR ref LIKE 'poker:%'
             OR ref LIKE 'kart:%' OR ref LIKE 'tcg:%'
         )
         ORDER BY created DESC, rowid DESC LIMIT 32
     """, (xuid,)).fetchall()
-    gold_credits = [dict(id=ref, amount=delta, earnedAt=created)
+    gold_credits = [dict(id=ref, amount=_presence_credit_amount(ref, delta), earnedAt=created)
                     for ref, delta, created in reversed(credit_rows)]
     gold, ledger_version = db.execute(
-        "SELECT COALESCE(SUM(delta), 0), COUNT(*) FROM ledger WHERE xuid=?", (xuid,)
+        "SELECT COALESCE(SUM(delta), 0), COALESCE(MAX(rowid), 0) FROM ledger WHERE xuid=?", (xuid,)
     ).fetchone()
     result = dict(xuid=xuid, gold=gold, goldLedgerVersion=ledger_version, placements=[],
                   inventory=amounts("inventory", "item"), collection=amounts("collection", "card"),
@@ -1030,6 +1205,7 @@ def buy_weekly_card(db, xuid, request_id, slot, *, week_key=None, now=None):
         "INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
         (xuid, f"weekly-card:{shop['weekKey']}:{card_id}", -price, now),
     )
+    record_event(db, xuid, "purchase", now, card_id)
     return dict(weekKey=shop["weekKey"], slot=slot, card=card_id, rarity=offer["rarity"], price=price)
 
 
@@ -1056,9 +1232,14 @@ def open_booster(db, xuid, request_id, state, now=None):
         new = db.execute("SELECT 1 FROM collection WHERE xuid=? AND card=?", (xuid, key)).fetchone() is None
         db.execute("""INSERT INTO collection VALUES(?,?,1) ON CONFLICT(xuid,card)
                       DO UPDATE SET quantity=quantity+1""", (xuid, key))
+        db.execute("""INSERT INTO pack_card_counts VALUES(?,?,1) ON CONFLICT(set_code,card)
+                      DO UPDATE SET quantity=quantity+1""", (config["setCode"], key))
         pulls.append(dict(card=key, new=new))
     db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
                (xuid, "booster:" + request_id, -price, now))
+    db.execute("""INSERT INTO booster_sales VALUES(?,?,1) ON CONFLICT(xuid,set_code)
+                  DO UPDATE SET quantity=quantity+1""", (xuid, config["setCode"]))
+    record_event(db, xuid, "purchase", now, "Booster " + config["setCode"])
     state["packsOpened"] = state.get("packsOpened", 0) + 1
     return pulls
 
@@ -1186,6 +1367,7 @@ def compute_match_duration(game, started, now, client_seconds=None):
 
 
 def record_match_finish(db, xuid, game, started, now, won, reward_gold, client_seconds=None):
+    record_event(db, xuid, "win" if won else "loss", now, game)
     duration = compute_match_duration(game, started, now, client_seconds)
     if duration is None:
         return
@@ -1408,11 +1590,14 @@ def opponent_from_seed(tier, seed):
     return t * TCG_OPPONENTS_PER_TIER + (s % TCG_OPPONENTS_PER_TIER)
 
 
-def build_tcg_lines(seed, tier, deck_json, moves, opponent=None):
+def build_tcg_lines(seed, tier, deck_json, moves, opponent=None, *, legacy=False):
     if not isinstance(moves, list) or not 1 <= len(moves) <= 4096:
         raise ValueError
-    seeded_opp = opponent_from_seed(tier, seed) if opponent is None or opponent < 0 else int(opponent)
-    header = f"tcg2 {seed} {len(moves)} {tier} {seeded_opp}"
+    if legacy:
+        header = f"tcg {seed} {len(moves)} {tier}"
+    else:
+        seeded_opp = opponent_from_seed(tier, seed) if opponent is None or opponent < 0 else int(opponent)
+        header = f"tcg2 {seed} {len(moves)} {tier} {seeded_opp}"
     lines = [header, " ".join(json.loads(deck_json))]
     for move in moves:
         if not isinstance(move, list) or len(move) != 3:
@@ -1495,9 +1680,20 @@ def prepare_native_settlement(db, game, xuid, now, payload):
         if started > 0 and now - started < minigame_min_seconds("tcg"):
             raise Conflict
         opponent = opponent_from_seed(tier, seed)
-        return match, run_native_replay(
-            build_tcg_lines(seed, tier, deck_json, payload["moves"], opponent),
-            (0, TCG_REWARDS_BY_TIER[tier]))
+        allowed_rewards = (0, TCG_REWARDS_BY_TIER[tier])
+        try:
+            reward = run_native_replay(
+                build_tcg_lines(seed, tier, deck_json, payload["moves"], opponent),
+                allowed_rewards,
+            )
+        except ValueError:
+            if tier >= 3:
+                raise
+            reward = run_native_replay(
+                build_tcg_lines(seed, tier, deck_json, payload["moves"], legacy=True),
+                allowed_rewards,
+            )
+        return match, reward
     raise ValueError
 
 
@@ -1720,6 +1916,19 @@ def edit_account(db, xuid, payload, now=None):
                 raise Conflict
             unlocked.append(option)
             cart_added_unlocks.add(option)
+        if kind == "furn":
+            category = "consumable" if base_id in CATALOG["consumables"] else "furniture"
+        elif kind in ("floor", "wall", "winDecor", "surface_color", "surface_all"):
+            category = "room"
+        elif kind.endswith(("_color", "_all")):
+            category = "color"
+        else:
+            category = "wear" if kind in ("outfit", "pants", "shoe", "accessory") else "avatar"
+        db.execute("""INSERT INTO cart_sales VALUES(?,?,?,?) ON CONFLICT(xuid,category,item)
+                      DO UPDATE SET quantity=quantity+excluded.quantity""",
+                   (xuid, category, key if kind == "furn" else option, qty))
+        db.execute("""INSERT INTO cart_spending VALUES(?,?) ON CONFLICT(category)
+                      DO UPDATE SET gold=gold+excluded.gold""", (category, price * qty))
         total += price * qty
     if outfit_color_targets:
         unlocked_now = set(state.get("unlocks", []))
@@ -1997,6 +2206,9 @@ def edit_account(db, xuid, payload, now=None):
         if not isinstance(wc, dict) or not ({"slot"} <= set(wc) <= {"slot", "weekKey"}):
             raise ValueError
         buy_weekly_card(db, xuid, request_id, wc["slot"], week_key=wc.get("weekKey"), now=now)
+    if cart:
+        details = ", ".join(f"{e['qty']} × {e['key']}" for e in cart)
+        record_event(db, xuid, "purchase", now, details)
     db.execute("UPDATE room_edits SET revision=revision+1,state=? WHERE xuid=?", (json.dumps(state), xuid))
     db.execute("INSERT INTO edit_receipts(xuid, request_id, digest, created) VALUES(?,?,?,?)",
                (xuid, request_id, signature, now))
@@ -2426,6 +2638,7 @@ def application(env, respond):
                                 sess_plat, sess_sub, sess_game))
                     token = secrets.token_urlsafe(32)
                     token_digest = digest(token)
+                    record_client_screen(db, xuid, now, payload, token_digest)
                     if _should_run_gc(db, "sessions", now):
                         db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
                     db.execute("INSERT INTO sessions(digest, xuid, expires) VALUES(?,?,?)",

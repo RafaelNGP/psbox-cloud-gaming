@@ -260,7 +260,7 @@ void queueAutomatic(std::string_view kind, std::string_view stage, std::string_v
                     const std::string& logPath, const std::vector<std::string>& privateWords) {
     static const std::string_view knownStages[] = {
         "splash", "sign-in", "home", "game page", "launching", "streaming", "error", "settings", "updating",
-        "return to catalog", "catalog render", "catalog present",
+        "return to catalog", "catalog render", "catalog present", "loft",
     };
     std::string_view safeStage = "unknown";
     for (auto name : knownStages) {

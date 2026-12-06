@@ -22,8 +22,8 @@ int replayTcg(uint32_t seed, unsigned count, bool hasOpponent) {
     const int seededOpponent = TcgCatalog::pickAiOpponentForTier(aiTier, seed);
     if (hasOpponent) {
         if (!(std::cin >> opponent) || opponent != seededOpponent) return 1;
-    } else {
-        opponent = seededOpponent;
+    } else if (tier >= 3) {
+        return 1;
     }
     if (!catalog.loadFromJsonStrings(kReplayBalance, kReplayCards)) return 1;
     TcgDeck deck;
@@ -43,7 +43,9 @@ int replayTcg(uint32_t seed, unsigned count, bool hasOpponent) {
     std::string reason;
     if (!catalog.validateDeck(deck, available, reason)) return 1;
     TcgEngine engine;
-    const TcgDeck aiDeck = catalog.buildAiOpponentDeck(opponent, seed);
+    const TcgDeck aiDeck = hasOpponent
+        ? catalog.buildAiOpponentDeck(opponent, seed)
+        : catalog.buildAiDeck(aiTier, 0u);
     if (!engine.startDuel(catalog, deck, aiDeck, "Player", aiTier, seed)) return 1;
     engine.enableTurnStages();
     for (unsigned i = 0; i < count; ++i) {

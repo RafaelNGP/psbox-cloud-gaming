@@ -397,22 +397,7 @@ bool coreStartup() {
         // in, and reading the account file it could write it at the same time as the real one.)
         if (ctx.xblAuth.empty()) return false;
 
-        auto lib = currentLibrary();
-        if (lib) {
-            std::unordered_set<std::string> seenKeys;
-            auto addTile = [&](const ui::GameTile& t) {
-                std::string k = !t.productId.empty() ? t.productId : (!t.xboxTitleId.empty() ? t.xboxTitleId : t.name);
-                if (!k.empty() && seenKeys.insert(k).second) {
-                    ctx.ownedGames.push_back(t);
-                }
-            };
-            for (const auto& t : lib->owned()) addTile(t);
-            for (const auto& t : lib->gamePassSearchPool()) addTile(t);
-            for (const auto& t : lib->librarySearchPool()) addTile(t);
-            for (const auto& r : lib->rows()) {
-                for (const auto& t : r.tiles) addTile(t);
-            }
-        }
+        if (g_ui) ctx.ownedGames = g_ui->catalogForTrophySync();
 
         std::unordered_set<std::string> disabledXboxIds;
         std::unordered_set<std::string> disabledNames;

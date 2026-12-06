@@ -147,22 +147,66 @@ def sprite(name):
     return _decode_png_rgba(path.read_bytes())
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=128)
+def _active_pixels(rgba):
+    return tuple(
+        (offset, rgba[offset], rgba[offset + 1], rgba[offset + 2], rgba[offset + 3])
+        for offset in range(0, len(rgba), 4)
+        if rgba[offset + 3] > 18
+    )
+
+
+@lru_cache(maxsize=2048)
 def render(layers):
     canvas = bytearray(64 * 64 * 4)
     for name, color, mode, clip in layers:
         loaded = sprite(name)
         if loaded is None or loaded[0] != (64, 64):
             continue
-        src = loaded[1]
-        target = tuple((color >> shift) & 255 for shift in (0, 8, 16))
-        for offset in range(clip * 256, 16384, 4):
-            sa_raw = src[offset + 3]
-            if sa_raw <= 18:
+        active = _active_pixels(loaded[1])
+        if not active:
+            continue
+        min_offset = clip * 256
+        tr_c = color & 255
+        tg_c = (color >> 8) & 255
+        tb_c = (color >> 16) & 255
+        inv_denom = 1.0 / 182.512 if mode == "skin" else (1.0 / 108.712 if mode == "eye" else 1.0 / 175.0)
+        for offset, r, g, b, sa in active:
+            if offset < min_offset:
                 continue
-            sr, sg, sb, sa = tint((src[offset], src[offset + 1], src[offset + 2], sa_raw), target, mode)
-            if sa == 0:
-                continue
+            if mode == "none":
+                sr, sg, sb = r, g, b
+            elif mode == "skin" and not (r > b + 22 and r > g + 8):
+                sr, sg, sb = r, g, b
+            elif mode == "eye" and not (b > r + 20 and b > g + 8):
+                sr, sg, sb = r, g, b
+            else:
+                luma = 0.299 * r + 0.587 * g + 0.114 * b
+                if luma < 44 or (mode == "full" and r > 224 and g > 224 and b > 224):
+                    sr, sg, sb = r, g, b
+                else:
+                    scale = luma * inv_denom
+                    if scale > 1.05:
+                        mix = (scale - 1.0) * 1.4
+                        if mix > 0.45:
+                            mix = 0.45
+                        keep = 1.0 - mix
+                        add = 255.0 * mix
+                        sr = round(tr_c * keep + add)
+                        sg = round(tg_c * keep + add)
+                        sb = round(tb_c * keep + add)
+                    else:
+                        if scale < 0.92:
+                            scale *= 0.92
+                        sr = round(tr_c * scale)
+                        sg = round(tg_c * scale)
+                        sb = round(tb_c * scale)
+                        if sr > 255:
+                            sr = 255
+                        if sg > 255:
+                            sg = 255
+                        if sb > 255:
+                            sb = 255
             da = canvas[offset + 3]
             if sa == 255 or da == 0:
                 canvas[offset] = sr
@@ -172,9 +216,10 @@ def render(layers):
             else:
                 inv = 255 - sa
                 oa255 = sa * 255 + da * inv
-                canvas[offset] = (sr * sa * 255 + canvas[offset] * da * inv + oa255 // 2) // oa255
-                canvas[offset + 1] = (sg * sa * 255 + canvas[offset + 1] * da * inv + oa255 // 2) // oa255
-                canvas[offset + 2] = (sb * sa * 255 + canvas[offset + 2] * da * inv + oa255 // 2) // oa255
+                half = oa255 >> 1
+                canvas[offset] = (sr * sa * 255 + canvas[offset] * da * inv + half) // oa255
+                canvas[offset + 1] = (sg * sa * 255 + canvas[offset + 1] * da * inv + half) // oa255
+                canvas[offset + 2] = (sb * sa * 255 + canvas[offset + 2] * da * inv + half) // oa255
                 canvas[offset + 3] = (oa255 + 127) // 255
     return _encode_png_rgba(64, 64, canvas)
 

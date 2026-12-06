@@ -48,6 +48,15 @@ LoftPresenceMeta collectPresenceMeta() {
         rawSub = g_ui->subscription();
     }
     meta.subscription = normalizeLoftSubscription(rawSub);
+    meta.appVersion = XC_APP_VERSION;
+    if (g_ui) {
+        switch (g_ui->screen()) {
+            case ui::Screen::Loft: meta.screen = "loft"; break;
+            case ui::Screen::Home: meta.screen = "dashboard"; break;
+            case ui::Screen::Streaming: meta.screen = "streaming"; break;
+            default: meta.screen = "other"; break;
+        }
+    }
     meta.streaming = (g_ui && g_ui->screen() == ui::Screen::Streaming);
     if (meta.streaming) {
         const bool remotePlay = playTile.homeConsole || g_playingHome.load(std::memory_order_relaxed);

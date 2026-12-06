@@ -17,7 +17,7 @@ KINDS = {"stall", "signal", "exception", "crash", "ui-error"}
 STAGES = {
     "splash", "sign-in", "home", "game page", "launching", "streaming",
     "error", "settings", "updating", "return to catalog", "catalog render",
-    "catalog present", "unknown",
+    "catalog present", "loft", "unknown",
 }
 FIELDS = ("id", "platform", "kind", "stage", "context", "release")
 EVENTS = {"login-invalid-country", "login-http-429", "device-code-used", "invalid-grant", "device-code-timeout", "dns-failed",

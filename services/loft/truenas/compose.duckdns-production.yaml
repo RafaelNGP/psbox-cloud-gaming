@@ -10,7 +10,7 @@ services:
     command: ["sh", "-ec", "mkdir -p /data/backups && chown -R 10001:10001 /data && chmod u+rwx /data /data/backups && chmod 0755 /truenas/caddy-duckdns /truenas/psbox-loft-replay"]
 
   api:
-    image: psbox-loft-api:1.9.2
+    image: psbox-loft-api:1.9.2-fast1
     pull_policy: build
     environment:
       PSBOX_KOFI_TEST: "0"

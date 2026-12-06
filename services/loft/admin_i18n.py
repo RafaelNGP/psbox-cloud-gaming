@@ -4,6 +4,10 @@ from contextvars import ContextVar
 LANGUAGES = ("en", "es", "fr", "de", "it")
 language = ContextVar("dashboard_language", default="pt-BR")
 MESSAGES = {
+    "Voltar aos relatórios": ["Back to reports", "Volver a informes", "Retour aux rapports", "Zurück zu Berichten", "Torna ai rapporti"],
+    "Próxima página": ["Next page", "Página siguiente", "Page suivante", "Nächste Seite", "Pagina successiva"],
+    "Página anterior": ["Previous page", "Página anterior", "Page précédente", "Vorherige Seite", "Pagina precedente"],
+    "Ver detalhes": ["View details", "Ver detalles", "Voir les détails", "Details anzeigen", "Vedi dettagli"],
     "Relatórios de falha": ["Problem reports", "Informes de fallos", "Rapports d’erreur", "Fehlerberichte", "Segnalazioni di errore"],
     "Resumo dos relatórios indisponível.": ["Report summary unavailable.", "Resumen de informes no disponible.", "Résumé indisponible.", "Berichtszusammenfassung nicht verfügbar.", "Riepilogo non disponibile."],
     "Resumo desatualizado.": ["Summary is out of date.", "Resumen desactualizado.", "Résumé obsolète.", "Zusammenfassung veraltet.", "Riepilogo non aggiornato."],
@@ -200,12 +204,12 @@ MESSAGES = {
         "Artikel im Shop sichtbar.",
         "Articolo visibile nel negozio."
     ],
-    "Data UTC": [
-        "UTC date",
-        "Fecha UTC",
-        "Date UTC",
-        "UTC-Datum",
-        "Data UTC"
+    "Data (Brasília)": [
+        "Date (Brasília)",
+        "Fecha (Brasília)",
+        "Date (Brasília)",
+        "Datum (Brasília)",
+        "Data (Brasília)"
     ],
     "Item": [
         "Item",
@@ -536,12 +540,12 @@ MESSAGES = {
         "Onlinezeit",
         "Tempo online"
     ],
-    "Gold passivo hoje (UTC)": [
-        "Passive Gold today (UTC)",
-        "Gold pasivo hoy (UTC)",
-        "Gold passif aujourd’hui (UTC)",
-        "Passives Gold heute (UTC)",
-        "Gold passivo oggi (UTC)"
+    "Gold passivo diário (renova às 21h de Brasília)": [
+        "Daily passive Gold (resets at 21:00 Brasília time)",
+        "Gold pasivo diario (reinicio a las 21:00 de Brasilia)",
+        "Gold passif quotidien (réinitialisation à 21 h, heure de Brasilia)",
+        "Tägliches passives Gold (Reset um 21 Uhr Brasília-Zeit)",
+        "Gold passivo giornaliero (azzeramento alle 21:00 di Brasilia)"
     ],
     "Último sinal": [
         "Last seen",
@@ -550,12 +554,12 @@ MESSAGES = {
         "Zuletzt gesehen",
         "Ultimo segnale"
     ],
-    "A presença do PSBox expira após 60 s. Chilling indica ausência de partida recente (até 10 min). Horários em UTC.": [
-        "PSBox presence expires after 60 seconds. Hanging out means no match in the past 10 minutes. Times are UTC.",
-        "La presencia de PSBox caduca tras 60 segundos. En el Loft indica que no hubo partida en los últimos 10 minutos. Horarios en UTC.",
-        "La présence PSBox expire après 60 secondes. Dans le Loft indique qu’aucune partie n’a été jouée depuis 10 minutes. Heures en UTC.",
-        "Die PSBox-Anwesenheit läuft nach 60 Sekunden ab. Im Loft bedeutet, dass in den letzten 10 Minuten keine Partie gespielt wurde. Uhrzeiten in UTC.",
-        "La presenza su PSBox scade dopo 60 secondi. Nel Loft indica che non ci sono state partite negli ultimi 10 minuti. Orari in UTC."
+    "A presença do PSBox expira após 60 s. Chilling indica ausência de partida recente (até 10 min). Horários de Brasília.": [
+        "PSBox presence expires after 60 seconds. Hanging out means no match in the past 10 minutes. Times are in Brasília time.",
+        "La presencia de PSBox caduca tras 60 segundos. En el Loft indica que no hubo partida en los últimos 10 minutos. Hora de Brasilia.",
+        "La présence PSBox expire après 60 secondes. Dans le Loft indique qu’aucune partie n’a été jouée depuis 10 minutes. Heure de Brasilia.",
+        "Die PSBox-Anwesenheit läuft nach 60 Sekunden ab. Im Loft bedeutet, dass in den letzten 10 Minuten keine Partie gespielt wurde. Uhrzeiten in Brasília-Zeit.",
+        "La presenza su PSBox scade dopo 60 secondi. Nel Loft indica che non ci sono state partite negli ultimi 10 minuti. Ora di Brasilia."
     ],
     "Créditos individuais de pelo menos 100 Gold aparecem destacados para revisão.": [
         "Individual credits of at least 100 Gold are highlighted for review.",

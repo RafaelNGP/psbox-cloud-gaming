@@ -431,6 +431,7 @@ constexpr Column kSpanish = {
     "Requiere suscripción a Xbox Game Pass Ultimate para jugar en la nube", // GamePassRequired
     "En cola (tiempo indeterminado • esperando desde hace %s)", // InQueueIndeterminate
     "En cola (tiempo estimado: %s • esperando desde hace %s)", // InQueueEstimated
+    "Xbox denegó el acceso a Fortnite (NoEntitlement). Abre el juego con el código QR y la misma cuenta para comprobar el acceso. Luego vuelve a intentarlo en PSBox.", // FortniteAccessDenied
     "Xbox denegó el acceso a este juego en la nube. Si el juego está disponible en Preview, activa Funciones Preview en la Configuración de PSBox > Comprobar mi inicio de sesión o en tu perfil de xbox.com/play.", // F2pPreviewRequiredDesc
     "Xbox denegó el acceso a este juego en la nube. Para juegos disponibles en Preview, comprueba que Funciones Preview esté activado en la Configuración de PSBox > Comprobar mi inicio de sesión o en tu perfil de xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Jugador",                                   // MenuPlayer

@@ -77,6 +77,13 @@ for item in catalog:
             dest.write_bytes(raw)
         except PermissionError:
             print(f"Aviso: sem permissão para sobrescrever {dest.name} (mantendo existente)", file=sys.stderr)
+for variant in ("cards", "fullart"):
+    folder = target / "tcg" / variant
+    folder.mkdir(parents=True, exist_ok=True)
+    for path in (repo / "assets/loft/tcg/set01" / variant).glob("*.png"):
+        with Image.open(path) as img:
+            img.thumbnail((100, 130), Image.Resampling.LANCZOS)
+            img.save(folder / path.name)
 PYLABELS
 find "$repo/assets/loft/sprites/avatar" -type f -name '*_f_idle.png' | while IFS= read -r sprite; do
     base=$(basename "$sprite")

@@ -431,6 +431,7 @@ constexpr Column kGerman = {
     "Erfordert Xbox Game Pass Ultimate für Cloud-Streaming", // GamePassRequired
     "In Warteschlange (Wartezeit unbestimmt • wartet seit %s)", // InQueueIndeterminate
     "In Warteschlange (geschätzte Wartezeit: %s • wartet seit %s)", // InQueueEstimated
+    "Xbox hat den Zugriff auf Fortnite verweigert (NoEntitlement). Öffne das Spiel über den QR-Code mit demselben Konto, um den Zugriff zu prüfen. Versuche es danach erneut in PSBox.", // FortniteAccessDenied
     "Xbox hat den Streamingzugriff auf dieses Spiel verweigert. Falls das Spiel in der Preview verfügbar ist, aktiviere die Preview-Funktionen in den PSBox-Einstellungen > Anmeldung prüfen oder in deinem Profil auf xbox.com/play.", // F2pPreviewRequiredDesc
     "Xbox hat den Streamingzugriff auf dieses Spiel verweigert. Prüfe bei Spielen in der Preview, ob die Preview-Funktionen in den PSBox-Einstellungen > Anmeldung prüfen oder in deinem Profil auf xbox.com/play aktiviert sind.", // F2pPreviewAccountNeededDesc
     "Spieler",                                   // MenuPlayer

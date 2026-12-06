@@ -431,6 +431,7 @@ constexpr Column kEnglish = {
     "Requires Xbox Game Pass Ultimate for cloud streaming", // GamePassRequired
     "In queue (wait time indeterminate • waiting for %s)", // InQueueIndeterminate
     "In queue (estimated wait: %s • waiting for %s)", // InQueueEstimated
+    "Xbox denied access to Fortnite (NoEntitlement). Open the game using the QR code with the same account to check access, then try again in PSBox.", // FortniteAccessDenied
     "Xbox denied access to stream this game. If the game is available in Preview, enable Preview features in PSBox Settings > Check my sign-in or from your profile on xbox.com/play.", // F2pPreviewRequiredDesc
     "Xbox denied access to stream this game. For games available in Preview, check that Preview features are enabled in PSBox Settings > Check my sign-in or in your profile on xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Player",                                    // MenuPlayer

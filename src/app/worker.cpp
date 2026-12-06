@@ -382,9 +382,9 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
         std::lock_guard<std::mutex> lock(g_settingsMutex);
         storeMarket = g_settings.storeMarket(gssv.session().market);
     }
+    stopHydration();
     if (existingLib && existingLib->market() != storeMarket) forceRefresh = true;
     if (!forceRefresh && existingLib && (existingLib->ownedKnown() || !existingLib->rows().empty())) {
-        stopHydration();
         existingLib->setSubscription(g_subscription);
         {
             std::lock_guard<std::mutex> lock(g_settingsMutex);
@@ -475,7 +475,7 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
     } else {
         g_ui->setLoading(true, 0, 0);
     }
-    stopHydration();
+    const bool keepCatalogVisible = existingLib && !onSplash;
     auto library = std::make_shared<app::Library>();
     {
         std::lock_guard<std::mutex> lock(s_libraryMutex);
@@ -484,6 +484,7 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
         }
         s_library = library;
     }
+    existingLib.reset();
     library->setCachePath(libraryCachePath());
     library->setSubscription(g_subscription);
     {
@@ -505,6 +506,8 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
     };
     bool ok = library->load(gssv, ui::catalogLanguage(),
                             [&] {
+                                // A refresh keeps the published catalog usable while the shelves arrive.
+                                if (keepCatalogVisible) return;
                                 publish(*library);
                                 if (!shown) {
                                     shown = true;
@@ -532,6 +535,7 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
         }
         return;
     }
+    if (keepCatalogVisible) publish(*library);
     if (forceRefresh) {
         std::string msg = ui::tr(ui::Str::LibraryUpToDate);
         if (!shell::caps().console) g_ui->showToast(msg);
@@ -870,7 +874,10 @@ void worker() {
                         std::lock_guard<std::mutex> lock(g_settingsMutex);
                         previewActive = g_settings.previewFeatures;
                     }
-                    if (isFreeUser && isF2P) {
+                    if (tile.titleId == "FORTNITE" && result.find("code=NoEntitlement") != std::string::npos) {
+                        g_ui->showPlayError(ui::tr(ui::Str::FortniteAccessDenied), tile,
+                                            "https://play.xbox.com/products/BT5P2X999VH2/fortnite");
+                    } else if (isFreeUser && isF2P) {
                         if (!previewActive) {
                             g_ui->showPlayError(ui::tr(ui::Str::F2pPreviewRequiredDesc), tile, "https://www.xbox.com/play");
                         } else {

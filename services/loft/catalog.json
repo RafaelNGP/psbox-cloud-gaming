@@ -270,6 +270,8 @@
     ]
   },
   "booster": {
+    "setCode": "S01",
+    "setName": "Crônicas do Reino",
     "sellGoldByRarity": {
       "common": 2,
       "uncommon": 5,

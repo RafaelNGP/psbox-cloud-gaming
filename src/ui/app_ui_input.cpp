@@ -1030,7 +1030,7 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
         }
         const GameTile* g = &detail_;
         if (g->productId.empty() && g->titleId.empty()) return ev;
-        bool isF2P = isFreeGame(*g);
+        bool isF2P = isFreeGameLocked(*g);
         bool effectivePlayable = isEffectivePlayableLocked(*g);
         auto inRect = [&](const Rect& r) {
             return r.w > 0 && r.h > 0 && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
@@ -2005,7 +2005,7 @@ UiEvent AppUi::handleLocked(const NavInput& in) {
                 break;
             }
             {
-                bool isF2P = isFreeGame(detail_);
+                bool isF2P = isFreeGameLocked(detail_);
                 bool effectivePlayable = isEffectivePlayableLocked(detail_);
                 bool hasAchievements = effectivePlayable && !detail_.xboxTitleId.empty();
                 if (!hasAchievements && detailButtonFocus_ == 1) {
@@ -2048,7 +2048,7 @@ UiEvent AppUi::handleLocked(const NavInput& in) {
         case Screen::Error:
             if (!errorGame_.titleId.empty() || !errorGame_.productId.empty()) {
                 if (in.accept) {
-                    if ((isFreeGame(errorGame_) || errorGame_.freeInStore) && !errorGame_.playable) {
+                    if ((isFreeGameLocked(errorGame_) || errorGame_.freeInStore) && !errorGame_.playable) {
                         ev.action = Action::ClaimFreeGame;
                         ev.game = errorGame_;
                         ev.game.freeInStore = true;

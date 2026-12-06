@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <unordered_set>
 #include "ui/app_ui_internal.h"
 #include "ui/components/gyro_wheel_dialog.h"
 #include "loft/loft_map.h"
@@ -235,7 +236,7 @@ bool AppUi::isEffectivePlayableLocked(const GameTile& t) const {
     if (!t.playable) return false;
     if (!isFreeAccountLocked() || t.titleId == "CALLOFDUTYHQ" ||
         t.titleId == "CALLOFDUTYBLACKOPS6" || t.titleId == "CALLOFDUTYMODERNWARFAREIII") return true;
-    return isFreeGame(t) || isAcquired(t);
+    return isFreeGameLocked(t) || isAcquired(t);
 }
 
 bool AppUi::isEffectivePlayable(const GameTile& t) const {
@@ -297,6 +298,24 @@ void AppUi::setOwned(std::vector<GameTile> owned, std::vector<GameTile> purchasa
     allPurchasable_ = std::move(purchasable);
     ownedKnown_ = known;
     rebuild(true);
+}
+
+std::vector<GameTile> AppUi::catalogForTrophySync() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<GameTile> games;
+    std::unordered_set<std::string> seen;
+    auto append = [&](const std::vector<GameTile>& tiles) {
+        for (const auto& tile : tiles) {
+            const auto& key = !tile.productId.empty() ? tile.productId
+                              : !tile.xboxTitleId.empty() ? tile.xboxTitleId : tile.name;
+            if (!key.empty() && seen.insert(key).second) games.push_back(tile);
+        }
+    };
+    append(allOwned_);
+    append(gamePassPool_);
+    append(libraryPool_);
+    for (const auto& row : allRows_) append(row.tiles);
+    return games;
 }
 
 void AppUi::setCatalogState(std::vector<GameRow> rows, std::vector<GameTile> owned, std::vector<GameTile> purchasable,
@@ -608,6 +627,11 @@ bool AppUi::isAcquired(const GameTile& t) const {
 }
 
 bool AppUi::isFreeGame(const GameTile& t) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return isFreeGameLocked(t);
+}
+
+bool AppUi::isFreeGameLocked(const GameTile& t) const {
     if (t.titleId == "CALLOFDUTYMODERNWARFAREIII") return false;
     if (unclaimable_.count(t.productId)) return false;
     if (t.freeInStore) return true;
