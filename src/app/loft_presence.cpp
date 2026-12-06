@@ -107,12 +107,15 @@ json::Value sendEdit(json::Value edit) {
     }
     if (xuid.empty() || xblAuth.empty()) return {};
 
-    const LoftPresenceMeta meta = collectPresenceMeta();
+    // UI callbacks can already hold AppUi::mutex_. Use the presence snapshot
+    // for token refresh instead of reading the screen again inside an edit.
+    LoftPresenceMeta meta;
     std::string currentOwner, bearer;
     {
         std::lock_guard<std::mutex> lock(g_presenceMutex);
         currentOwner = owner;
         bearer = token;
+        meta = lastSentMeta;
     }
     if (currentOwner != xuid) return {};
     if (bearer.empty()) {
