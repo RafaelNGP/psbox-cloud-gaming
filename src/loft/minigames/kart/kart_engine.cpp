@@ -2,6 +2,7 @@
 // Copyright (C) 2026 RafaelNGP
 
 #include "loft/minigames/kart/kart_engine.h"
+#include "loft/minigames/kart/kart_math.h"
 #include "loft/minigames/bot_names.h"
 
 #include <algorithm>
@@ -857,7 +858,7 @@ void KartEngine::stepKartPhysics(int index, float dt, const KartInput& input) {
         if (k.speed > 10.0f && radialDot > 0.1f) {
             if (k.isPlayer && k.speed * radialDot > 22.0f) ++k.impactSounds;
             k.speed *= 0.75f;
-            const float tangHeading = std::atan2(q.ty, q.tx);
+            const float tangHeading = kartHeading(q.ty, q.tx);
             k.heading = wrapAnglePi(k.heading + wrapAnglePi(tangHeading - k.heading) * 0.28f);
         } else if (k.speed < -10.0f && radialDot < -0.1f) {
             if (k.isPlayer && k.speed * radialDot > 12.0f) ++k.impactSounds;
@@ -885,7 +886,7 @@ KartInput KartEngine::computeBotInput(int index, float dt) {
     float approachCurve = 0.0f;
     if (racecraft) {
         const auto bend = track_.sampleAtNormT(q.normT + (95.0f + self.speed * 0.25f) / track_.totalLength);
-        approachCurve = std::atan2(q.tx * bend.ty - q.ty * bend.tx, q.tx * bend.tx + q.ty * bend.ty);
+        approachCurve = kartHeading(q.tx * bend.ty - q.ty * bend.tx, q.tx * bend.tx + q.ty * bend.ty);
         // Aim for the inside of a sustained bend. Keep a smaller driver-specific lane bias.
         targetLat = std::clamp(self.aiLaneOffset * 0.45f + approachCurve * W * 0.85f, -W * 0.47f, W * 0.47f);
     }
@@ -980,7 +981,7 @@ KartInput KartEngine::computeBotInput(int index, float dt) {
     track_.worldPosAt(lookT, targetLat, tx, ty, nearH);
     track_.worldPosAt(farT,  targetLat, fx, fy, farH);
 
-    const float desiredHeading = std::atan2(ty - self.y, tx - self.x);
+    const float desiredHeading = kartHeading(ty - self.y, tx - self.x);
     const float err = wrapAnglePi(desiredHeading - self.heading);
     const float upcomingCurve = wrapAnglePi(farH - nearH);
     in.steer = std::clamp(err * 2.6f, -1.0f, 1.0f);

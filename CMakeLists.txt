@@ -249,6 +249,11 @@ add_library(xcloud_ui STATIC
     src/loft/minigames/tcg/tcg_ui.cpp
     extern/qrcodegen/qrcodegen.c
 )
+# Use the same floating-point operations as the native Kart replay verifier.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_property(SOURCE src/loft/minigames/kart/kart_engine.cpp src/loft/minigames/kart/kart_tracks.cpp
+                 APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
+endif()
 target_compile_definitions(xcloud_ui PUBLIC XC_APP_VERSION="${PROJECT_VERSION}")
 target_include_directories(xcloud_ui PUBLIC extern/stb extern/qrcodegen PRIVATE extern/nanosvg)
 target_link_libraries(xcloud_ui PUBLIC xcloud_core)

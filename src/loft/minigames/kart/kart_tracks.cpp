@@ -2,6 +2,7 @@
 // Copyright (C) 2026 RafaelNGP
 
 #include "loft/minigames/kart/kart_tracks.h"
+#include "loft/minigames/kart/kart_math.h"
 
 #include <algorithm>
 #include <array>
@@ -777,7 +778,7 @@ void BakedTrackMap::worldPosAt(float normT, float lateralOffset, float& outX, fl
     const SpineSample sp = sampleAtNormT(normT);
     outX = sp.x + sp.nx * lateralOffset;
     outY = sp.y + sp.ny * lateralOffset;
-    outHeading = std::atan2(sp.ty, sp.tx);
+    outHeading = kartHeading(sp.ty, sp.tx);
 }
 
 } // namespace xc::loft::kart

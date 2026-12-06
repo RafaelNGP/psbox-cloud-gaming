@@ -1,3 +1,4 @@
+import gzip
 import io
 import json
 import os
@@ -104,6 +105,32 @@ class EconomyTest(unittest.TestCase):
                 self.assertEqual((status, result["pokerReward"], result["gold"]), (200, 3, 203))
             self.assertEqual(self.post("session", "test-A")[1]["gold"], 203)
             self.assertEqual(self.post("session", "test-B")[1]["gold"], 203)
+
+    @unittest.skipUnless(os.environ.get("PSBOX_LOFT_REPLAY_BINARY"), "native replay verifier unavailable")
+    def test_recorded_kart_championship_rewards(self):
+        fixtures = Path(__file__).with_name("fixtures")
+        auth = "Bearer " + self.post("session", "test-A")[1]["token"]
+        starting_gold = self.post("session", "test-A")[1]["gold"]
+        for difficulty, (cc, reward) in enumerate(((50, 2), (100, 4), (150, 7))):
+            with self.subTest(cc=cc):
+                with gzip.open(fixtures / f"kart-{cc}cc.txt.gz", "rt") as recording:
+                    game, seed, runs, tier = recording.readline().split()
+                    self.assertEqual((game, int(tier)), ("kart", difficulty))
+                    replay = bytearray()
+                    for line in recording:
+                        micros, steering, flags, repeats = map(int, line.split())
+                        replay.extend(struct.pack(">HbBH", micros + 1, steering, flags, repeats))
+                self.assertEqual(len(replay), 6 * int(runs))
+                with patch.object(economy.secrets, "randbelow", return_value=int(seed) - 1):
+                    status, match = self.post("kart", auth, difficulty=difficulty)
+                self.assertEqual(status, 200)
+                for _ in range(2):
+                    status, result = self.post("kart", auth, match=match["kartMatch"],
+                                               replay="v7:" + replay.hex())
+                    self.assertEqual(status, 200)
+                    self.assertEqual((result["kartReward"], result["gold"]),
+                                     (reward, starting_gold + reward))
+                starting_gold += reward
 
     @unittest.skipUnless(os.environ.get("PSBOX_KART_REPLAY_FIXTURE"), "native Kart replay fixture unavailable")
     def test_kart_replay_for_both_accounts_and_idempotence(self):
