@@ -4205,10 +4205,7 @@ void TcgUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, float /*n
         if (i == 1 || i == 2)
             fonts.semibold.draw(canvas, ui::tr(Str::TcgUnavailable), r.x + 23, r.y + r.h - 44, 20, kTextSec);
     }
-    const std::string lobbyNavHint = std::string(tcgText("[Setas] Navegar   •   [X] Confirmar")) +
-                                     "   •   " + tcgText("[O / Esc] ") + ui::tr(Str::Back);
-    fonts.semibold.draw(canvas, lobbyNavHint, 34, 1031, 18, kTextSec);
-    drawButton(canvas, fonts, layout.actionCardRect(6), tcgText("Sair do Loft"), !menuCarouselFocused_ && menuFocusIdx_ == 6, kDanger, false, 18);
+    drawButton(canvas, fonts, layout.actionCardRect(6), tcgText("Voltar ao Loft"), !menuCarouselFocused_ && menuFocusIdx_ == 6, kDanger, false, 18);
 
     renderSupportOverlays(canvas, fonts);
     if (unavailableModalKind_ != 0) {
@@ -5160,18 +5157,16 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         }
     }
 
-    // Contextual Footer Hint Bar ("Revelar Todas" ONLY while cards are actively in reveal with unrevealed cards!)
-    canvas.fillRect({0, kH - 54, kW, 54}, ui::rgba(8, 13, 24, 238));
-    std::string footerHint = std::string(tcgText("[Setas] Navegar   •   [X] Confirmar")) +
-                             "   •   " + tcgText("[O / Esc] ") + ui::tr(ui::Str::Back);
-    if (isBoosterAnimating()) {
-        footerHint = tcgText("[X] Pular Animação   •   [O / Esc] Voltar");
-    } else if (boosterPhase_ == BoosterPhase::CardReveal) {
-        footerHint = isRevelarTodasVisible()
-                         ? tcgText("[Esq/Dir] Escolher   •   [X] Revelar Carta   •   [△] Revelar Todas   •   [R3] Zoom   •   [O / Esc] Voltar")
-                         : tcgText("[Esq/Dir] Botões   •   [Cima/Baixo] Carta   •   [R3 / Clique] Zoom Carta   •   [X] Confirmar   •   [O] Voltar");
+    // Contextual Footer Hint Bar (shown only during active pack opening / card reveal)
+    if (isBoosterAnimating() || boosterPhase_ == BoosterPhase::CardReveal) {
+        canvas.fillRect({0, kH - 54, kW, 54}, ui::rgba(8, 13, 24, 238));
+        std::string footerHint = isBoosterAnimating()
+                                     ? tcgText("[X] Pular Animação   •   [O / Esc] Voltar")
+                                     : (isRevelarTodasVisible()
+                                            ? tcgText("[Esq/Dir] Escolher   •   [X] Revelar Carta   •   [△] Revelar Todas   •   [R3] Zoom   •   [O / Esc] Voltar")
+                                            : tcgText("[Esq/Dir] Botões   •   [Cima/Baixo] Carta   •   [R3 / Clique] Zoom Carta   •   [X] Confirmar   •   [O] Voltar"));
+        fonts.semibold.draw(canvas, footerHint, 54, kH - 36, 16, kTextSec);
     }
-    fonts.semibold.draw(canvas, footerHint, 54, kH - 36, 16, kTextSec);
 }
 
 void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {

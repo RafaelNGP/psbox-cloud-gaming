@@ -827,6 +827,7 @@
     {"Você já adquiriu esta carta nesta semana!", {"You already bought this card this week!", "¡Ya adquiriste esta carta esta semana!", "Vous avez déjà acheté cette carte cette semaine !", "Du hast diese Karte diese Woche bereits gekauft!", "Hai già acquistato questa carta questa settimana!"}},
     {"Você não possui mais cópias desta variante.", {"You don’t have any more copies of this version.", "No tiene más copias de esta variante.", "Vous n'avez plus de copies de cette variante.", "Sie haben keine weiteren Kopien dieser Variante.", "Non hai più copie di questa variante."}},
     {"Voltar", {"Back", "Volver", "Retour", "Zurück", "Indietro"}},
+    {"Voltar ao Loft", {"Return to Loft", "Volver al Loft", "Retour au Loft", "Zurück zum Loft", "Torna al Loft"}},
     {"Voltar ao Menu", {"Back to the menu", "Volver al menú", "Retour au menu", "Zurück zum Menü", "Torna al menu"}},
     {"Zeca", {"Zeca", "Zeca", "Zeca", "Zeca", "Zeca"}},
     {"Zero Absoluto", {"Absolute Zero", "Cero Absoluto", "Zéro Absolu", "Absoluter Nullpunkt", "Zero Assoluto"}},

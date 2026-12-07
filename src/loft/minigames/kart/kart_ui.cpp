@@ -3678,13 +3678,6 @@ void KartUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds
                                 fonts.semibold.centeredY(row.y, row.h, 18), 18,
                                 sel ? kTextPrimary : kTextSecondary);
         }
-        const char* pauseHint = ui::g_keyboardHints.load()
-                                    ? "[↑↓] Navegar • [Enter] Confirmar • [Esc] Continuar"
-                                    : (ui::g_glyphStyle.load() == ui::GlyphStyle::Xbox
-                                           ? "[D-pad] Navegar • [A] Confirmar • [B] Continuar"
-                                           : "[D-pad] Navegar • [×] Confirmar • [○] Continuar");
-        const int phw = fonts.semibold.measure(pauseHint, 13);
-        fonts.semibold.draw(canvas, pauseHint, modal.x + (modal.w - phw) / 2, modal.y + 458, 13, kTextDim);
     }
 
 }
