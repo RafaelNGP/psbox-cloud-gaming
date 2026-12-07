@@ -826,9 +826,9 @@ void drawCityWindowBackdrop(ui::Canvas& canvas, ui::Rect hole, float nowSeconds,
 }
 
 ui::Rect windowGlassBounds(ui::Rect frame, const ui::Image& sprite, bool rain) {
-    const int side = rain ? 11 : 5;
-    const int top = rain ? 8 : 6;
-    const int bottom = rain ? 17 : 6;
+    const int side = rain ? 11 : 8;
+    const int top = rain ? 8 : 9;
+    const int bottom = rain ? 17 : 10;
     const int left = frame.w * side / sprite.w;
     const int upper = frame.h * top / sprite.h;
     return {frame.x + left, frame.y + upper, frame.w - 2 * left,
