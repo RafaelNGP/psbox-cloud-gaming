@@ -2422,6 +2422,164 @@ class EconomyTest(unittest.TestCase):
         self.assertEqual(spin6["dailySpinResult"]["streak"], 2)
         self.assertEqual(spin6["inventory"].get(spin6["dailySpinResult"]["rewardId"]), 1)
 
+    def test_tcg_online_casual_queue_ranked_403_relay_and_pair_cap(self):
+        t0 = 1_760_000_000
+        starter_deck = [
+            cid
+            for cid, cnt in sorted(economy.CATALOG["starter_deck"].items())
+            for _ in range(cnt)
+        ]
+        self.assertEqual(len(starter_deck), 30)
+
+        with patch.object(economy, "time", return_value=t0):
+            s_a = self.post("session", "test-A")[1]
+            s_b = self.post("session", "test-B")[1]
+            auth_a = "Bearer " + s_a["token"]
+            auth_b = "Bearer " + s_b["token"]
+
+        # 1) Ranked mode is strictly rejected with 403 ranked_disabled
+        with patch.object(economy, "time", return_value=t0):
+            code_ranked, res_ranked = self.post(
+                "tcg/online", auth_a, op="queue", mode="ranked", deck=starter_deck
+            )
+        self.assertEqual((code_ranked, res_ranked), (403, {"error": "ranked_disabled"}))
+
+        # 2) Deck validation: unowned card -> 409, >3 copies of non-energy -> 400
+        unowned_deck = ["s01_002"] + starter_deck[1:]
+        quad_deck = ["s01_021"] * 4 + starter_deck[4:]
+        with patch.object(economy, "time", return_value=t0):
+            self.assertEqual(
+                self.post("tcg/online", auth_a, op="queue", mode="casual", deck=unowned_deck)[0],
+                409,
+            )
+            self.assertEqual(
+                self.post("tcg/online", auth_a, op="queue", mode="casual", deck=quad_deck)[0],
+                400,
+            )
+            self.assertEqual(
+                self.post("tcg/online", auth_a, op="queue", mode="casual", deck=starter_deck[:29])[0],
+                400,
+            )
+
+        # 3) Queue + cancel_queue
+        with patch.object(economy, "time", return_value=t0):
+            c1, q1 = self.post("tcg/online", auth_a, op="queue", mode="casual", deck=starter_deck)
+            self.assertEqual((c1, q1["status"]), (200, "searching"))
+            cc, qc = self.post("tcg/online", auth_a, op="cancel_queue")
+            self.assertEqual((cc, qc["status"]), (200, "cancelled"))
+
+        # 4) Pair A and B in Casual queue, relay actions, finish & settle (+4 Gold), and test pair cap (<=2/h)
+        gold_a = s_a["gold"]
+        for win_idx in range(3):
+            t_cur = t0 + win_idx * 120
+            with patch.object(economy, "time", return_value=t_cur):
+                ca, qa = self.post("tcg/online", auth_a, op="queue", mode="casual", deck=starter_deck)
+                self.assertEqual((ca, qa["status"]), (200, "searching"))
+                cb, qb = self.post("tcg/online", auth_b, op="queue", mode="casual", deck=starter_deck)
+                self.assertEqual((cb, qb["status"], qb["seat"]), (200, "active", 1))
+                match_id = qb["matchId"]
+                # A picks up the matched assignment on next queue poll
+                ca2, qa2 = self.post("tcg/online", auth_a, op="queue", mode="casual", deck=starter_deck)
+                self.assertEqual((ca2, qa2["status"], qa2["seat"], qa2["matchId"]), (200, "active", 0, match_id))
+                self.assertEqual(qa2["seed"], qb["seed"])
+                self.assertEqual(len(qa2["p0"]["deck"]), 30)
+                self.assertEqual(len(qa2["p1"]["deck"]), 30)
+
+                # Out-of-turn action by seat 1 rejected with 409
+                self.assertEqual(
+                    self.post(
+                        "tcg/online", auth_b, op="act", matchId=match_id, seq=0,
+                        action={"kind": "end_turn", "actor": 1},
+                    )[0],
+                    409,
+                )
+
+                # Seat 0 plays advance_stage + end_turn
+                c_act0, r_act0 = self.post(
+                    "tcg/online", auth_a, op="act", matchId=match_id, seq=0,
+                    action={"kind": "advance_stage", "actor": 0}, nextExpectedActor=0, turn=1,
+                )
+                self.assertEqual((c_act0, r_act0["totalActions"]), (200, 1))
+                c_act1, r_act1 = self.post(
+                    "tcg/online", auth_a, op="act", matchId=match_id, seq=1,
+                    action={"kind": "end_turn", "actor": 0}, nextExpectedActor=1, turn=2,
+                )
+                self.assertEqual((c_act1, r_act1["expectedActor"], r_act1["turnsPlayed"]), (200, 1, 2))
+
+                # Seat 1 polls incremental actions since afterSeq=1
+                c_poll, r_poll = self.post("tcg/online", auth_b, op="poll", matchId=match_id, afterSeq=1)
+                self.assertEqual((c_poll, len(r_poll["actions"]), r_poll["actions"][0]["kind"]), (200, 1, "end_turn"))
+
+                # Seat 1 concedes -> winnerSeat == 0
+                c_conc, r_conc = self.post(
+                    "tcg/online", auth_b, op="act", matchId=match_id, seq=2,
+                    action={"kind": "concede", "actor": 1},
+                )
+                self.assertEqual((c_conc, r_conc["status"], r_conc["winnerSeat"]), (200, "finished", 0))
+
+                # Settle both seats (idempotent on repeat calls!)
+                expected_gold = 4 if win_idx < 2 else 0
+                for _ in range(2):
+                    cs_a, rs_a = self.post("tcg/online", auth_a, op="settle", matchId=match_id)
+                    self.assertEqual((cs_a, rs_a["rewardGold"]), (200, expected_gold))
+                gold_a += expected_gold
+                self.assertEqual(rs_a["snapshot"]["gold"], gold_a)
+                cs_b, rs_b = self.post("tcg/online", auth_b, op="settle", matchId=match_id)
+                self.assertEqual((cs_b, rs_b["rewardGold"], rs_b["snapshot"]["gold"]), (200, 0, s_b["gold"]))
+
+        # Verify ledger description for tcg_online
+        self.assertTrue(
+            any(tx["description"] == "Duelo Online PSBox TCG (Casual)" for tx in rs_a["snapshot"]["transactions"])
+        )
+
+    def test_tcg_online_private_rooms_and_turn_timeout(self):
+        t0 = 1_760_010_000
+        starter_deck = [
+            cid
+            for cid, cnt in sorted(economy.CATALOG["starter_deck"].items())
+            for _ in range(cnt)
+        ]
+        with patch.object(economy, "time", return_value=t0):
+            s_a = self.post("session", "test-A")[1]
+            s_b = self.post("session", "test-B")[1]
+            auth_a = "Bearer " + s_a["token"]
+            auth_b = "Bearer " + s_b["token"]
+
+            # Create private room
+            cr, rr = self.post("tcg/online", auth_a, op="create_room", deck=starter_deck)
+            self.assertEqual((cr, rr["status"], rr["seat"], len(rr["roomCode"])), (200, "waiting", 0, 6))
+            room_code = rr["roomCode"]
+            room_match = rr["matchId"]
+
+            # Host joining own room returns waiting status
+            csame, rsame = self.post("tcg/online", auth_a, op="join_room", roomCode=room_code, deck=starter_deck)
+            self.assertEqual((csame, rsame["status"], rsame["seat"]), (200, "waiting", 0))
+
+            # Friend joins room -> active!
+            cj, rj = self.post("tcg/online", auth_b, op="join_room", roomCode=room_code.lower(), deck=starter_deck)
+            self.assertEqual((cj, rj["status"], rj["seat"], rj["matchId"]), (200, "active", 1, room_match))
+
+            # Host polls and sees active room with both players and 75s remaining
+            cp, rp = self.post("tcg/online", auth_a, op="poll", matchId=room_match, afterSeq=0)
+            self.assertEqual((cp, rp["status"], rp["turnRemainingSec"]), (200, "active", 75))
+            self.assertIn("p1", rp)
+
+            # Advance 1 turn so turns_played >= 2
+            self.post(
+                "tcg/online", auth_a, op="act", matchId=room_match, seq=0,
+                action={"kind": "end_turn", "actor": 0}, nextExpectedActor=1, turn=2,
+            )
+
+        # Now let seat 1 idle past 75s timeout -> seat 0 wins by timeout and earns +4 Gold!
+        with patch.object(economy, "time", return_value=t0 + 80):
+            cp2, rp2 = self.post("tcg/online", auth_a, op="poll", matchId=room_match, afterSeq=0)
+            self.assertEqual(
+                (cp2, rp2["status"], rp2["winnerSeat"], rp2["finishReason"]),
+                (200, "finished", 0, "timeout"),
+            )
+            cs, rs = self.post("tcg/online", auth_a, op="settle", matchId=room_match)
+            self.assertEqual((cs, rs["rewardGold"], rs["snapshot"]["gold"]), (200, 4, s_a["gold"] + 4))
+
 
 if __name__ == "__main__":
     unittest.main()

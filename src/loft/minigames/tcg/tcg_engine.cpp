@@ -65,6 +65,7 @@ bool TcgEngine::startDuel(const TcgCatalog& catalog,
     stats_ = TcgDuelStats{};
     trapPrompt_ = TcgPendingTrapPrompt{};
     hasPendingSpell_ = false;
+    pvpMode_ = false;
     gameOver_ = false;
     winner_ = -1;
     stagedTurns_ = false;
@@ -99,6 +100,64 @@ bool TcgEngine::startDuel(const TcgCatalog& catalog,
 
     active_ = true;
     pushLog(tcgText("Duelo iniciado contra ") + players_[1].name + tcgText("! Sua vez (Turno 1)."), 0, true);
+    TcgVisualEvent turnEv;
+    turnEv.kind = TcgVisualEventKind::TurnStarted;
+    turnEv.playerIdx = activePlayer_;
+    turnEv.dstPlayerIdx = activePlayer_;
+    turnEv.amount = turnNumber_;
+    pushVisualEvent(turnEv);
+    return true;
+}
+
+bool TcgEngine::startPvpDuel(const TcgCatalog& catalog,
+                             const TcgDeck& p0Deck,
+                             const TcgDeck& p1Deck,
+                             const std::string& p0Name,
+                             const std::string& p1Name,
+                             uint32_t seed) {
+    if (!catalog.isLoaded()) return false;
+    catalog_ = &catalog;
+    bal_ = catalog.balance();
+    aiTier_ = TcgAiTier::Apprentice;
+    rngState_ = (seed != 0u) ? seed : 0x54434744u;
+    nextInstanceId_ = 1;
+    log_.clear();
+    visualEvents_.clear();
+    stats_ = TcgDuelStats{};
+    trapPrompt_ = TcgPendingTrapPrompt{};
+    hasPendingSpell_ = false;
+    pvpMode_ = true;
+    gameOver_ = false;
+    winner_ = -1;
+    stagedTurns_ = true;
+    stage_ = TurnStage::Main;
+    activePlayer_ = 0;
+    turnNumber_ = 1;
+
+    auto initPlayer = [&](int idx, const TcgDeck& srcDeck, const std::string& pname) {
+        TcgPlayerState& p = players_[static_cast<size_t>(idx)];
+        p = TcgPlayerState{};
+        p.name = pname.empty() ? (std::string(tcgText("Duelista ")) + std::to_string(idx + 1)) : pname;
+        p.hp = bal_.startingPlayerHp;
+        p.maxHp = bal_.maxPlayerHp;
+        p.deck.reserve(srcDeck.cards.size());
+        for (const auto& ck : srcDeck.cards) {
+            if (!catalog_->findCard(ck.cardId)) continue;
+            p.deck.push_back(TcgCardInstance{nextInstanceId_++, ck.cardId, ck.foil, ck.fullArt});
+        }
+        shuffleDeck(p.deck);
+        for (int i = 0; i < bal_.startingHandSize; ++i) {
+            drawCard(idx, false);
+        }
+    };
+
+    initPlayer(0, p0Deck, p0Name);
+    initPlayer(1, p1Deck, p1Name);
+    if (players_[0].deck.empty() && players_[0].hand.empty()) return false;
+    if (players_[1].deck.empty() && players_[1].hand.empty()) return false;
+
+    active_ = true;
+    pushLog(tcgText("Duelo Online iniciado: ") + players_[0].name + " vs " + players_[1].name + "!", 0, true);
     TcgVisualEvent turnEv;
     turnEv.kind = TcgVisualEventKind::TurnStarted;
     turnEv.playerIdx = activePlayer_;
@@ -640,10 +699,15 @@ bool TcgEngine::canCreatureAttack(int playerIdx, int slot, std::string* outReaso
     return true;
 }
 
-bool TcgEngine::hasReadyAttacker() const {
+bool TcgEngine::hasReadyAttacker(int playerIdx) const {
+    if (playerIdx < 0 || playerIdx >= 2) return false;
     for (int slot = 0; slot < 4; ++slot)
-        if (canCreatureAttack(activePlayer_, slot)) return true;
+        if (canCreatureAttack(playerIdx, slot)) return true;
     return false;
+}
+
+bool TcgEngine::hasReadyAttacker() const {
+    return hasReadyAttacker(activePlayer_);
 }
 
 bool TcgEngine::canAttackDirect(int playerIdx, int attackerSlot) const {
@@ -924,7 +988,7 @@ void TcgEngine::applyEnterEffects(int playerIdx, int slot) {
                 }
             } else {
                 opp.hp -= def->effectParam;
-                if (playerIdx == 0) stats_.damageDealtByHuman += def->effectParam;
+                recordDamageStat(playerIdx, def->effectParam);
                 TcgVisualEvent dmgEv;
                 dmgEv.kind = TcgVisualEventKind::PlayerDamaged;
                 dmgEv.playerIdx = playerIdx;
@@ -1402,7 +1466,7 @@ void TcgEngine::resolveSpellEffect(int casterIdx, const TcgCardDef& def, int tar
         }
         case TcgEffectId::SpellDamagePlayer: {
             opp.hp -= def.effectParam;
-            if (casterIdx == 0) stats_.damageDealtByHuman += def.effectParam;
+            recordDamageStat(casterIdx, def.effectParam);
             TcgVisualEvent dmgEv;
             dmgEv.kind = TcgVisualEventKind::PlayerDamaged;
             dmgEv.playerIdx = casterIdx;
@@ -1573,9 +1637,7 @@ void TcgEngine::destroyCreature(int ownerIdx, int slot, int killerPlayer, int ki
         owner.freeEnergies.push_back(TcgFreeEnergy{std::move(en), elem, false});
     }
 
-    if (killerPlayer == 0 && ownerIdx == 1) {
-        stats_.creaturesDestroyedByHuman += 1;
-    }
+    recordKillStat(killerPlayer, ownerIdx);
 
     TcgVisualEvent destEv;
     destEv.kind = TcgVisualEventKind::CreatureDestroyed;
@@ -1776,7 +1838,7 @@ bool TcgEngine::executeTrapEffect(int trapOwner, int trapSlot) {
 
     const TcgCardDef* def = catalog_->findCard(trapInst.cardId);
     if (!def) return false;
-    if (trapOwner == 0) stats_.trapsActivatedByHuman += 1;
+    recordTrapStat(trapOwner);
 
     TcgVisualEvent trapEv;
     trapEv.kind = TcgVisualEventKind::TrapTriggered;
@@ -1886,7 +1948,7 @@ bool TcgEngine::executeTrapEffect(int trapOwner, int trapSlot) {
                 }
             }
             foe.hp -= def->effectParam2;
-            if (trapOwner == 0) stats_.damageDealtByHuman += def->effectParam2;
+            recordDamageStat(trapOwner, def->effectParam2);
             if (def->effectParam2 > 0) {
                 TcgVisualEvent dmgEv;
                 dmgEv.kind = TcgVisualEventKind::PlayerDamaged;
@@ -1932,7 +1994,7 @@ bool TcgEngine::executeTrapEffect(int trapOwner, int trapSlot) {
                 pushVisualEvent(stealEv);
             }
             foe.hp -= def->effectParam;
-            if (trapOwner == 0) stats_.damageDealtByHuman += def->effectParam;
+            recordDamageStat(trapOwner, def->effectParam);
             if (def->effectParam > 0) {
                 TcgVisualEvent dmgEv;
                 dmgEv.kind = TcgVisualEventKind::PlayerDamaged;
@@ -1975,9 +2037,9 @@ bool TcgEngine::openTrapWindowOrContinue(int defenderIdx, TcgTrapTrigger trigger
     trapPrompt_.summonedSlot = summonedSlot;
     trapPrompt_.eventSummary = summary;
 
-    // For Human (player 0): ALWAYS pause and let the user explicitly choose Activate vs Keep!
-    if (defenderIdx == 0) {
-        pushLog(tcgText("⚡ Armadilha pronta para ativar! Escolha ativar ou guardar."), 0, true);
+    // For Human (player 0) or ANY player in PvP mode: ALWAYS pause and let the player explicitly choose Activate vs Keep!
+    if (pvpMode_ || defenderIdx == 0) {
+        pushLog(tcgText("⚡ Armadilha pronta para ativar! Escolha ativar ou guardar."), defenderIdx, true);
         return true;
     }
 
@@ -2004,7 +2066,7 @@ bool TcgEngine::respondToTrapPrompt(bool activate, int chosenTrapSlot) {
             slot = snap.eligibleTrapSlots.front();
         }
         attackNegated = executeTrapEffect(snap.trapOwner, slot);
-    } else if (snap.trapOwner == 0) {
+    } else if (!pvpMode_ && snap.trapOwner == 0) {
         pushLog(tcgText("Você guardou sua Armadilha para outro momento."), 0);
     }
 
@@ -2178,7 +2240,7 @@ void TcgEngine::resolveCombatAfterTraps(int attackerPlayer, int attackerSlot, in
             return; // Defender already wiped by area damage
         }
         defOwner.hp -= atkDmg;
-        if (attackerPlayer == 0) stats_.damageDealtByHuman += atkDmg;
+        recordDamageStat(attackerPlayer, atkDmg);
         TcgVisualEvent dmgEv;
         dmgEv.kind = TcgVisualEventKind::PlayerDamaged;
         dmgEv.playerIdx = attackerPlayer;
@@ -2259,7 +2321,7 @@ void TcgEngine::resolveCombatAfterTraps(int attackerPlayer, int attackerSlot, in
 
     if (pierceExcess > 0) {
         defOwner.hp -= pierceExcess;
-        if (attackerPlayer == 0) stats_.damageDealtByHuman += pierceExcess;
+        recordDamageStat(attackerPlayer, pierceExcess);
         TcgVisualEvent dmgEv;
         dmgEv.kind = TcgVisualEventKind::PlayerDamaged;
         dmgEv.playerIdx = attackerPlayer;
@@ -2371,7 +2433,7 @@ void TcgEngine::startTurn(int playerIdx) {
         if (const TcgCardDef* fdef = catalog_->findCard(opp.fieldCard->cardId)) {
             if (fdef->effectId == TcgEffectId::FieldShadowCrypt) {
                 p.hp -= fdef->effectParam2;
-                if (1 - playerIdx == 0) stats_.damageDealtByHuman += fdef->effectParam2;
+                recordDamageStat(1 - playerIdx, fdef->effectParam2);
                 if (fdef->effectParam2 > 0) {
                     TcgVisualEvent dmgEv;
                     dmgEv.kind = TcgVisualEventKind::PlayerDamaged;
@@ -2427,7 +2489,7 @@ bool TcgEngine::endTurn(int playerIdx) {
                 }
             } else if (def->effectId == TcgEffectId::OnTurnEndBurnOpponent) {
                 opp.hp -= def->effectParam;
-                if (playerIdx == 0) stats_.damageDealtByHuman += def->effectParam;
+                recordDamageStat(playerIdx, def->effectParam);
                 if (def->effectParam > 0) {
                     TcgVisualEvent dmgEv;
                     dmgEv.kind = TcgVisualEventKind::PlayerDamaged;
@@ -2462,12 +2524,62 @@ bool TcgEngine::endTurn(int playerIdx) {
 }
 
 void TcgEngine::concede(int playerIdx) {
-    if (!active_ || gameOver_) return;
+    if (!active_ || gameOver_ || playerIdx < 0 || playerIdx > 1) return;
     gameOver_ = true;
     winner_ = 1 - playerIdx;
     trapPrompt_ = TcgPendingTrapPrompt{};
     hasPendingSpell_ = false;
     pushLog(players_[static_cast<size_t>(playerIdx)].name + tcgText(" rendeu-se."), playerIdx, true);
+}
+
+bool TcgEngine::applyNetAction(const TcgNetAction& act) {
+    if (!active_ || gameOver_ || act.actor < 0 || act.actor > 1) return false;
+    if (act.kind == "concede") {
+        concede(act.actor);
+        return true;
+    }
+    if (act.kind == "trap_resp") {
+        if (!trapPrompt_.active || trapPrompt_.trapOwner != act.actor) return false;
+        return respondToTrapPrompt(act.a != 0, act.b);
+    }
+    if (trapPrompt_.active || activePlayer_ != act.actor) return false;
+    if (act.kind == "energy_free")   return playEnergyToFreeReserve(act.actor, act.a);
+    if (act.kind == "energy_attach") return playEnergyAttachToCreature(act.actor, act.a, act.b);
+    if (act.kind == "summon")        return summonCreature(act.actor, act.a, act.b);
+    if (act.kind == "equip")         return playEquipment(act.actor, act.a, act.b);
+    if (act.kind == "field")         return playFieldCard(act.actor, act.a);
+    if (act.kind == "trap_set")      return setTrap(act.actor, act.a, act.b);
+    if (act.kind == "spell")         return playSpell(act.actor, act.a, act.b, act.c);
+    if (act.kind == "ability")       return activateCreatureAbility(act.actor, act.a);
+    if (act.kind == "attack")        return declareAttack(act.actor, act.a, act.b);
+    if (act.kind == "advance_stage") {
+        if (!stagedTurns_ || stage_ == TurnStage::Final) return false;
+        advanceStage();
+        return true;
+    }
+    if (act.kind == "end_turn") {
+        if (stagedTurns_ && stage_ != TurnStage::Final) return false;
+        return endTurn(act.actor);
+    }
+    return false;
+}
+
+void TcgEngine::recordDamageStat(int dealerIdx, int dmg) {
+    if (dmg <= 0 || dealerIdx < 0 || dealerIdx > 1) return;
+    stats_.damageDealtByPlayer[static_cast<size_t>(dealerIdx)] += dmg;
+    if (dealerIdx == 0) stats_.damageDealtByHuman += dmg;
+}
+
+void TcgEngine::recordKillStat(int killerIdx, int victimOwnerIdx) {
+    if (killerIdx < 0 || killerIdx > 1 || killerIdx == victimOwnerIdx) return;
+    stats_.creaturesDestroyedByPlayer[static_cast<size_t>(killerIdx)] += 1;
+    if (killerIdx == 0 && victimOwnerIdx == 1) stats_.creaturesDestroyedByHuman += 1;
+}
+
+void TcgEngine::recordTrapStat(int trapOwner) {
+    if (trapOwner < 0 || trapOwner > 1) return;
+    stats_.trapsActivatedByPlayer[static_cast<size_t>(trapOwner)] += 1;
+    if (trapOwner == 0) stats_.trapsActivatedByHuman += 1;
 }
 
 void TcgEngine::checkGameOver() {
@@ -2478,19 +2590,27 @@ void TcgEngine::checkGameOver() {
         winner_ = 0;
         trapPrompt_ = TcgPendingTrapPrompt{};
         hasPendingSpell_ = false;
-        pushLog(tcgText("VITÓRIA! Você derrotou ") + players_[1].name + "!", 0, true);
+        if (pvpMode_) {
+            pushLog(players_[0].name + tcgText(" venceu o duelo!"), 0, true);
+        } else {
+            pushLog(tcgText("VITÓRIA! Você derrotou ") + players_[1].name + "!", 0, true);
+        }
     } else if (players_[0].hp <= 0) {
         players_[0].hp = 0;
         gameOver_ = true;
         winner_ = 1;
         trapPrompt_ = TcgPendingTrapPrompt{};
         hasPendingSpell_ = false;
-        pushLog(tcgText("DERROTA! ") + players_[1].name + tcgText(" venceu o duelo."), 1, true);
+        if (pvpMode_) {
+            pushLog(players_[1].name + tcgText(" venceu o duelo!"), 1, true);
+        } else {
+            pushLog(tcgText("DERROTA! ") + players_[1].name + tcgText(" venceu o duelo."), 1, true);
+        }
     }
 }
 
 bool TcgEngine::stepAiAction() {
-    if (!active_ || gameOver_ || trapPrompt_.active || activePlayer_ != 1) return false;
+    if (!active_ || gameOver_ || pvpMode_ || trapPrompt_.active || activePlayer_ != 1) return false;
     const auto& ai = players_[1];
     const auto& hum = players_[0];
 

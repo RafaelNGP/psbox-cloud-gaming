@@ -1592,6 +1592,9 @@ void LoftScreen::open(const std::string& profilePath, const std::string& gamerta
     tcgUi_.onlineSale = {};
     tcgUi_.beginVerifiedDuel = {};
     tcgUi_.finishVerifiedDuel = {};
+    tcgUi_.onlinePvpAsyncRequest = {};
+    tcgUi_.setOnlinePvpEnabled(false);
+    pendingTcgOnline_.clear();
     tcgMatch_.clear();
     waitingForAccount_ = false;
     waitingSinceMs_ = 0;
@@ -1683,6 +1686,8 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
     const int prevOnlineGold = onlineGold_;
     lastSnapshot_ = snapshot;
     waitingForAccount_ = snapshot.isNull();
+    tcgUi_.setOnlinePvpEnabled(onlineAccount_ && !waitingForAccount_ &&
+                               (static_cast<bool>(kartSettlementWriter) || static_cast<bool>(onlineWriter)));
     if (waitingForAccount_) {
         if (!wasWaiting) waitingSinceMs_ = lastUpdateMs_;
         onlineContents_.clear();
@@ -2307,6 +2312,12 @@ void LoftScreen::setMode(Mode m) {
     mode_ = m;
 }
 
+struct LoftScreen::TcgOnlineSubmission {
+    json::Value reply;
+    std::function<void(json::Value)> callback;
+    std::atomic<bool> done{false};
+};
+
 void LoftScreen::bindOnlineTcgCallbacks() {
     if (!onlineAccount_) return;
     tcgUi_.onlineSale = [this](const tcg::TcgCardVariantKey& card) {
@@ -2392,6 +2403,46 @@ void LoftScreen::bindOnlineTcgCallbacks() {
             applyOnlineSnapshot(reply);
         }
         return ok;
+    };
+    tcgUi_.setOnlinePvpEnabled(onlineAccount_ && !waitingForAccount_ &&
+                               (static_cast<bool>(kartSettlementWriter) || static_cast<bool>(onlineWriter)));
+    tcgUi_.onlinePvpAsyncRequest = [this](json::Value payload, std::function<void(json::Value)> onReply) {
+        if (!onlineAccount_ || waitingForAccount_ || (!kartSettlementWriter && !onlineWriter)) {
+            if (onReply) {
+                auto err = json::Value::object();
+                err.set("error", "offline");
+                onReply(std::move(err));
+            }
+            return;
+        }
+        auto req = json::Value::object();
+        req.set("tcgOnline", std::move(payload));
+        auto sub = std::make_shared<TcgOnlineSubmission>();
+        sub->callback = std::move(onReply);
+        if (kartSettlementWriter) {
+            try {
+                std::thread([sub, writer = kartSettlementWriter, r = std::move(req)]() mutable {
+                    try {
+                        sub->reply = writer(std::move(r));
+                    } catch (...) {
+                    }
+                    sub->done.store(true, std::memory_order_release);
+                }).detach();
+                pendingTcgOnline_.push_back(std::move(sub));
+                return;
+            } catch (const std::system_error&) {
+                if (sub->callback) {
+                    auto err = json::Value::object();
+                    err.set("error", "thread_error");
+                    sub->callback(std::move(err));
+                }
+                return;
+            }
+        }
+        sub->reply = onlineWriter(std::move(req));
+        sub->done.store(true, std::memory_order_release);
+        pendingTcgOnline_.push_back(std::move(sub));
+        pollTcgOnlineSubmissions();
     };
 }
 
@@ -2930,6 +2981,31 @@ struct LoftScreen::DailySpinSubmission {
     json::Value reply;
     std::atomic<bool> done{false};
 };
+
+void LoftScreen::pollTcgOnlineSubmissions() {
+    if (pendingTcgOnline_.empty()) return;
+    std::vector<std::shared_ptr<TcgOnlineSubmission>> ready;
+    for (auto it = pendingTcgOnline_.begin(); it != pendingTcgOnline_.end();) {
+        if ((*it)->done.load(std::memory_order_acquire)) {
+            ready.push_back(std::move(*it));
+            it = pendingTcgOnline_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto& sub : ready) {
+        if (sub->reply.has("snapshot") && sub->reply["snapshot"].isObject()) {
+            const auto& snap = sub->reply["snapshot"];
+            if (!acceptKartSettlementSnapshot || acceptKartSettlementSnapshot(snap)) {
+                onlineContents_.clear();
+                applyOnlineSnapshot(snap);
+            }
+        }
+        if (sub->callback) {
+            sub->callback(std::move(sub->reply));
+        }
+    }
+}
 
 int LoftScreen::liveDailySpinResetSec(uint64_t nowMs) const {
     if (dailySpinState_.nextResetSec <= 0) return 0;
@@ -3589,6 +3665,7 @@ void LoftScreen::update(uint64_t nowMs) {
     pollKartSettlement();
     pollFeedbackSubmission();
     pollDailySpinSubmission();
+    pollTcgOnlineSubmissions();
     if (feedbackSystemImeOpen_) {
         std::string sysText;
         const auto st = platform::pollSystemKeyboard(sysText);

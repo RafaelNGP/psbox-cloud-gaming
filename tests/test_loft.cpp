@@ -5424,15 +5424,15 @@ void testTcgM3LobbyBoosterShopDeckBuilderAndAlbum() {
     tui.handleInput(back);
     CHECK(tui.unavailableModalKind() == 0);
 
-    tui.handleInput(ui::NavInput{.right = true}); // Card 2 = Duelo Online
+    tui.handleInput(ui::NavInput{.right = true}); // Card 2 = Duelo Online (Casual Ativo!)
     tui.handleInput(accept);
-    CHECK(tui.screen() == TcgScreen::MainMenu);
-    CHECK(tui.unavailableModalKind() == 2);
-    CHECK(tui.activeNotice().find("PSBX-9042") != std::string::npos);
+    CHECK(tui.screen() == TcgScreen::OnlineLobby);
+    CHECK(tui.unavailableModalKind() == 0);
+    CHECK(tui.onlineRoomCodeInput() == "PSBX90");
     tui.render(canvas, fonts, 1.2f);
     CHECK(canvasVaried(canvas));
-    tui.handleInput(accept);
-    CHECK(tui.unavailableModalKind() == 0);
+    tui.handleInput(back);
+    CHECK(tui.screen() == TcgScreen::MainMenu);
 
     // 3. Booster Shop 3-column layout, multi-stage opening animation, & contextual "Revelar Todas"
     tui.openBoosterShopScreen();
@@ -8118,6 +8118,142 @@ void testLoftDailyWheelModalSpinAndScreenshots() {
     ui::setLanguage(savedLang);
 }
 
+void testTcgOnlinePvpLobbyLockstepAndScreenshots() {
+    using namespace loft::tcg;
+    const auto savedLang = ui::language();
+    ui::setLanguage(ui::Language::PortugueseBR);
+
+    const auto& cat = TcgCatalog::shared();
+    TcgProfile prof0, prof1;
+    cat.ensureStarterDeckGranted(prof0);
+    cat.ensureStarterDeckGranted(prof1);
+    CHECK(!prof0.decks.empty() && !prof1.decks.empty());
+
+    // 1. Lockstep PvP TcgEngine determinism across seat 0 & seat 1 + PvP Trap window for seat 1!
+    TcgEngine eng0, eng1;
+    constexpr uint32_t kSeed = 0x50565031u;
+    CHECK(eng0.startPvpDuel(cat, prof0.decks[0], prof1.decks[0], "Alice", "Bruno", kSeed));
+    CHECK(eng1.startPvpDuel(cat, prof0.decks[0], prof1.decks[0], "Alice", "Bruno", kSeed));
+    CHECK(eng0.isPvpDuel() && eng1.isPvpDuel());
+    CHECK(eng0.activePlayer() == eng1.activePlayer());
+    CHECK(eng0.player(0).hand.size() == eng1.player(0).hand.size());
+    CHECK(eng0.player(1).hand.size() == eng1.player(1).hand.size());
+
+    auto syncAction = [&](const TcgNetAction& act) {
+        const bool ok0 = eng0.applyNetAction(act);
+        const bool ok1 = eng1.applyNetAction(act);
+        CHECK(ok0 == ok1);
+        CHECK(eng0.activePlayer() == eng1.activePlayer());
+        CHECK(eng0.expectedActor() == eng1.expectedActor());
+        CHECK(eng0.player(0).hp == eng1.player(0).hp);
+        CHECK(eng0.player(1).hp == eng1.player(1).hp);
+        return ok0;
+    };
+
+    // Inject an OnEnemyAttack trap (s01_091 Runic Explosion or OnEnemySummon/OnEnemyAttack trap) for seat 1 and a 0-cost/ready test setup
+    // Find an OnEnemyAttack trap in catalog so seat 1 gets an interactive PvP Trap Prompt (never auto-resolved by AI!)
+    std::string atkTrapId;
+    std::string zeroCreatureId;
+    for (const auto& c : cat.cards()) {
+        if (c.kind == TcgCardKind::Trap && c.trigger == TcgTrapTrigger::OnEnemyAttack && atkTrapId.empty()) {
+            atkTrapId = c.id;
+        }
+        if (c.kind == TcgCardKind::Creature && c.cost == 0 && zeroCreatureId.empty()) {
+            zeroCreatureId = c.id;
+        }
+    }
+    if (!atkTrapId.empty() && !zeroCreatureId.empty()) {
+        auto finishTurn = [&](int actor) {
+            while (eng0.stage() != TurnStage::Final) {
+                CHECK(syncAction({"advance_stage", actor}));
+            }
+            CHECK(syncAction({"end_turn", actor}));
+        };
+        // End seat 0 turn 1 -> seat 1 turn
+        if (eng0.activePlayer() == 0) {
+            finishTurn(0);
+        }
+        CHECK(eng0.activePlayer() == 1);
+        const TcgCardDef* trapDef = cat.findCard(atkTrapId);
+        CHECK(trapDef != nullptr);
+        for (int e = 0; e < std::max(2, trapDef->cost); ++e) {
+            TcgFreeEnergy fe;
+            fe.element = trapDef->element;
+            fe.spent = false;
+            eng0.playerMut(1).freeEnergies.push_back(fe);
+            eng1.playerMut(1).freeEnergies.push_back(fe);
+        }
+        CHECK(eng0.injectCardToHandForTest(1, atkTrapId));
+        CHECK(eng1.injectCardToHandForTest(1, atkTrapId));
+        const int trapHandIdx = static_cast<int>(eng0.player(1).hand.size()) - 1;
+        CHECK(syncAction({"trap_set", 1, trapHandIdx, 0}));
+        finishTurn(1);
+
+        // Seat 0 turn: summon 0-cost creature ("s01_051") + attach 1 energy ("s01_096"), pass turn cycle so it isn't summoning-sick, then attack!
+        CHECK(eng0.injectCardToHandForTest(0, "s01_051"));
+        CHECK(eng1.injectCardToHandForTest(0, "s01_051"));
+        CHECK(syncAction({"summon", 0, static_cast<int>(eng0.player(0).hand.size()) - 1, 0}));
+        CHECK(eng0.injectCardToHandForTest(0, "s01_096"));
+        CHECK(eng1.injectCardToHandForTest(0, "s01_096"));
+        CHECK(syncAction({"energy_attach", 0, static_cast<int>(eng0.player(0).hand.size()) - 1, 0}));
+        finishTurn(0);
+        finishTurn(1);
+
+        // Seat 0 advances to Combat and attacks direct PV -> MUST pause for seat 1's PvP trap prompt!
+        CHECK(syncAction({"advance_stage", 0}));
+        CHECK(syncAction({"attack", 0, 0, -1}));
+        CHECK(eng0.hasPendingTrapPrompt() && eng1.hasPendingTrapPrompt());
+        CHECK(eng0.pendingTrapPrompt().trapOwner == 1);
+        CHECK(eng0.expectedActor() == 1);
+        // Seat 1 chooses to keep trap saved (a=0) -> combat resolves identically on both engines!
+        CHECK(syncAction({"trap_resp", 1, 0, -1}));
+        CHECK(!eng0.hasPendingTrapPrompt() && !eng1.hasPendingTrapPrompt());
+        CHECK(eng0.player(1).hp < 4000 && eng0.player(1).hp == eng1.player(1).hp);
+    }
+
+    // 2. OnlineLobby UI (Casual Active + Ranked Greyed Out) & Seat-1 Perspective DuelArena + Screenshots
+    ui::Fonts fonts;
+    const bool fontsOk = fonts.load("assets/fonts");
+    CHECK(fontsOk);
+    ui::Canvas canvas(1920, 1080);
+
+    TcgUi tui;
+    tui.setOnlinePvpEnabled(true);
+    tui.openMainMenu(prof0, 420, "RafaelNGP", 0x1234u, "LOFT42");
+    // Focus Card 2 (Duelo Online) on MainMenu
+    tui.handleInput(ui::NavInput{.right = true});
+    tui.handleInput(ui::NavInput{.right = true});
+    tui.update(0.35f);
+    tui.render(canvas, fonts, 2.0f);
+    CHECK(canvasVaried(canvas));
+    if (const char* dumpDir = std::getenv("PSBOX_TCG_ONLINE_SCREENSHOT_DIR")) {
+        writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/tcg_main_online_card.ppm");
+    }
+
+    // Enter OnlineLobby
+    tui.handleInput(ui::NavInput{.accept = true});
+    CHECK(tui.screen() == TcgScreen::OnlineLobby);
+    CHECK(tui.onlineRoomCodeInput() == "LOFT42");
+    tui.render(canvas, fonts, 2.5f);
+    CHECK(canvasVaried(canvas));
+    if (const char* dumpDir = std::getenv("PSBOX_TCG_ONLINE_SCREENSHOT_DIR")) {
+        writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/tcg_online_lobby.ppm");
+    }
+
+    // Start Online PvP Duel from Seat 1 perspective!
+    CHECK(tui.startOnlinePvpDuel(prof0.decks[0], prof1.decks[0], "Alice", "RafaelNGP", kSeed, 1, "m_test1", ""));
+    CHECK(tui.screen() == TcgScreen::DuelArena);
+    CHECK(tui.localDuelSeat() == 1);
+    tui.fastForwardDuelAnimations();
+    tui.render(canvas, fonts, 3.0f);
+    CHECK(canvasVaried(canvas));
+    if (const char* dumpDir = std::getenv("PSBOX_TCG_ONLINE_SCREENSHOT_DIR")) {
+        writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/tcg_online_duel_seat1.ppm");
+    }
+
+    ui::setLanguage(savedLang);
+}
+
 void runLoftTests() {
     testLoftSouthEntrance();
     testOnlineLoftProjection();
@@ -8172,4 +8308,5 @@ void runLoftTests() {
     testLoftFeedbackMenuModalInputAndSubmission();
     testLoftStartMenuSupportProject();
     testLoftDailyWheelModalSpinAndScreenshots();
+    testTcgOnlinePvpLobbyLockstepAndScreenshots();
 }

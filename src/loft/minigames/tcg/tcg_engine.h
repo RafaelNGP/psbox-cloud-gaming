@@ -88,6 +88,17 @@ struct TcgDuelStats {
     int damageDealtByHuman = 0;
     int creaturesDestroyedByHuman = 0;
     int trapsActivatedByHuman = 0;
+    std::array<int, 2> damageDealtByPlayer{0, 0};
+    std::array<int, 2> creaturesDestroyedByPlayer{0, 0};
+    std::array<int, 2> trapsActivatedByPlayer{0, 0};
+};
+
+struct TcgNetAction {
+    std::string kind;
+    int actor = 0;
+    int a = -1;
+    int b = -1;
+    int c = -1;
 };
 
 enum class TcgVisualEventKind {
@@ -135,14 +146,26 @@ public:
                    uint32_t seed = 0x54434744u,
                    const std::string& aiNameOverride = "");
 
+    bool startPvpDuel(const TcgCatalog& catalog,
+                      const TcgDeck& p0Deck,
+                      const TcgDeck& p1Deck,
+                      const std::string& p0Name,
+                      const std::string& p1Name,
+                      uint32_t seed);
+
+    bool isPvpDuel() const { return pvpMode_; }
     bool isActive() const { return active_; }
     bool isGameOver() const { return gameOver_; }
-    int winner() const { return winner_; } // -1 none, 0 human, 1 AI
+    int winner() const { return winner_; } // -1 none, 0 p0/human, 1 p1/AI
     void enableTurnStages() { stagedTurns_ = true; }
     bool turnStagesEnabled() const { return stagedTurns_; }
     void advanceStage();
     TurnStage stage() const { return stage_; }
     int activePlayer() const { return activePlayer_; }
+    int expectedActor() const {
+        if (!active_ || gameOver_) return -1;
+        return trapPrompt_.active ? trapPrompt_.trapOwner : activePlayer_;
+    }
     int turnNumber() const { return turnNumber_; }
     TcgAiTier aiTier() const { return aiTier_; }
 
@@ -168,6 +191,7 @@ public:
     bool canPlayCardFromHand(int playerIdx, int handIdx, std::string* outReason = nullptr) const;
     bool canEquipOnCreature(int playerIdx, int handIdx, int creatureSlot, std::string* outReason = nullptr) const;
     bool canCreatureAttack(int playerIdx, int slot, std::string* outReason = nullptr) const;
+    bool hasReadyAttacker(int playerIdx) const;
     bool hasReadyAttacker() const;
     bool canAttackDirect(int playerIdx, int attackerSlot) const;
     bool canActivateCreatureAbility(int playerIdx, int slot) const;
@@ -191,6 +215,7 @@ public:
     bool declareAttack(int playerIdx, int attackerSlot, int defenderSlot); // defenderSlot == -1 for direct PV attack
     bool endTurn(int playerIdx);
     void concede(int playerIdx);
+    bool applyNetAction(const TcgNetAction& act);
 
     // Interactive Optional Trap Choice System (NEVER auto-activates for Human!)
     bool hasPendingTrapPrompt() const { return trapPrompt_.active; }
@@ -221,6 +246,9 @@ private:
     void destroyCreature(int ownerIdx, int slot, int killerPlayer, int killerSlot);
     void resolveCombatAfterTraps(int attackerPlayer, int attackerSlot, int defenderSlot);
     void resolveSpellEffect(int casterIdx, const TcgCardDef& def, int targetSlot, int sourceEnergySlot);
+    void recordDamageStat(int dealerIdx, int dmg);
+    void recordKillStat(int killerIdx, int victimOwnerIdx);
+    void recordTrapStat(int trapOwner);
     void checkGameOver();
 
     // Trap window helpers
@@ -240,6 +268,7 @@ private:
     TcgDuelStats stats_{};
 
     bool active_ = false;
+    bool pvpMode_ = false;
     bool gameOver_ = false;
     int winner_ = -1;
     bool stagedTurns_ = false;

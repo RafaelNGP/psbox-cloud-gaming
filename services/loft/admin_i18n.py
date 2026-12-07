@@ -2577,6 +2577,13 @@ MESSAGES = {
         "Duell PSBox TCG",
         "Duello PSBox TCG"
     ],
+    "Duelo Online PSBox TCG (Casual)": [
+        "Online Duel PSBox TCG (Casual)",
+        "Duelo Online PSBox TCG (Casual)",
+        "Duel en ligne PSBox TCG (Casual)",
+        "Online-Duell PSBox TCG (Casual)",
+        "Duello Online PSBox TCG (Casual)"
+    ],
     "Estorno de Pagamento (Stripe)": [
         "Payment Reversal (Stripe)",
         "Reversión de pago (banda)",

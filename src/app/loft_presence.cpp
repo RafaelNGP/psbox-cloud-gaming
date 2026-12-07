@@ -138,12 +138,25 @@ json::Value sendEdit(json::Value edit) {
     const bool poker = edit.has("poker");
     const bool kart = edit.has("kart");
     const bool tcg = edit.has("tcg");
-    if (uno || poker || kart || tcg) edit = json::Value(edit[uno ? "uno" : poker ? "poker" : kart ? "kart" : "tcg"]);
-    else edit.set("request_id", id);
+    const bool tcgOnline = edit.has("tcgOnline");
+    if (uno || poker || kart || tcg || tcgOnline) {
+        edit = json::Value(edit[uno ? "uno" : poker ? "poker" : kart ? "kart" : tcg ? "tcg" : "tcgOnline"]);
+    } else {
+        edit.set("request_id", id);
+    }
 
     net::Request request;
     request.method = "POST";
-    request.url = std::string(PSBOX_LOFT_ECONOMY_ORIGIN) + (liveCheckout ? "/v1/stripe/checkout" : checkout ? "/v1/stripe/test-checkout" : dailySpin ? "/v1/daily-spin" : uno ? "/v1/uno" : poker ? "/v1/poker" : kart ? "/v1/kart" : tcg ? "/v1/tcg" : "/v1/edit");
+    request.url = std::string(PSBOX_LOFT_ECONOMY_ORIGIN) +
+                  (liveCheckout ? "/v1/stripe/checkout"
+                   : checkout   ? "/v1/stripe/test-checkout"
+                   : dailySpin  ? "/v1/daily-spin"
+                   : uno        ? "/v1/uno"
+                   : poker      ? "/v1/poker"
+                   : kart       ? "/v1/kart"
+                   : tcg        ? "/v1/tcg"
+                   : tcgOnline  ? "/v1/tcg/online"
+                                : "/v1/edit");
     request.headers = {{"Authorization", "Bearer " + bearer}, {"Content-Type", "application/json"}};
     configureTransport(request);
     const bool kartFinish = kart && edit.has("replay");
@@ -153,7 +166,8 @@ json::Value sendEdit(json::Value edit) {
     auto reply = net::perform(request);
     // Starting a cup replaces the account's unfinished cup. Repeating a
     // settlement is safe because the server credits the same match only once.
-    if ((!kart && !reply.status) ||
+    if ((!kart && !tcgOnline && !reply.status) ||
+        (tcgOnline && edit["op"].str() == "settle" && !reply.status) ||
         (kartFinish && (!reply.status || reply.status == 502 || reply.status == 503 || reply.status == 504))) {
         reply = net::perform(request);
     }
@@ -184,11 +198,26 @@ json::Value sendEdit(json::Value edit) {
     bool ownerStillMatches = false;
     {
         std::lock_guard<std::mutex> lock(g_presenceMutex);
-        nextPoll = 0;
+        if (!tcgOnline || edit["op"].str() == "settle") nextPoll = 0;
         if (reply.status == 401 && owner == currentOwner && token == bearer) token.clear();
         ownerStillMatches = (owner == currentOwner);
     }
-    if (!ownerStillMatches || !reply.ok()) return {};
+    if (!ownerStillMatches) return {};
+    if (!reply.ok()) {
+        if (tcgOnline && reply.status > 0) {
+            auto errObj = json::Value::object();
+            errObj.set("xuid", currentOwner);
+            errObj.set("httpStatus", reply.status);
+            auto parsed = json::parse(reply.body);
+            if (parsed && (*parsed)["error"].isString()) {
+                errObj.set("error", (*parsed)["error"].str());
+            } else {
+                errObj.set("error", "http_" + std::to_string(reply.status));
+            }
+            return errObj;
+        }
+        return {};
+    }
     auto state = json::parse(reply.body);
     if (!state || (*state)["xuid"].str() != currentOwner) return {};
     return *state;
