@@ -1608,7 +1608,7 @@ def build_tcg_lines(seed, tier, deck_json, moves, opponent=None, *, legacy=False
     return lines
 
 
-def run_native_replay(lines, rewards):
+def run_native_replay(lines, rewards, *, timeout=2):
     source = os.environ["PSBOX_LOFT_REPLAY_BINARY"]
     if not REPLAY_SEMAPHORE.acquire(timeout=10):
         raise OSError("Minigame verifier busy")
@@ -1616,7 +1616,7 @@ def run_native_replay(lines, rewards):
         if os.access(source, os.X_OK):
             reply = subprocess.run(
                 [source], input="\n".join(lines) + "\n",
-                text=True, capture_output=True, timeout=2, check=False)
+                text=True, capture_output=True, timeout=timeout, check=False)
         else:
             with tempfile.TemporaryDirectory(prefix="loft-replay-") as directory:
                 binary = Path(directory) / "replay"
@@ -1624,7 +1624,7 @@ def run_native_replay(lines, rewards):
                 binary.chmod(0o500)
                 reply = subprocess.run(
                     [binary], input="\n".join(lines) + "\n",
-                    text=True, capture_output=True, timeout=2, check=False)
+                    text=True, capture_output=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired as error:
         raise OSError("Minigame verification timed out") from error
     finally:
@@ -1667,7 +1667,7 @@ def prepare_native_settlement(db, game, xuid, now, payload):
             raise Conflict
         return match, run_native_replay(
             build_kart_lines(seed, difficulty, payload["replay"]),
-            KART_REWARDS_BY_DIFFICULTY[difficulty])
+            KART_REWARDS_BY_DIFFICULTY[difficulty], timeout=6)
     if game == "tcg":
         row = db.execute(
             "SELECT seed,tier,opponent,deck,finished,started FROM tcg_matches WHERE xuid=? AND id=? AND expires>?",
