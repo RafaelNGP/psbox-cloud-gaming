@@ -3666,7 +3666,7 @@ void KartUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds
             crtItem,
             engine_.isCupMode() ? loftText("Reiniciar Copa") : loftText("Reiniciar Corrida"),
             loftText("Menu Inicial do Kart"),
-            loftText("Sair ao Loft")
+            loftText("Voltar ao Loft")
         }};
         for (int i = 0; i < 5; ++i) {
             ui::Rect row{modal.x + 28, modal.y + 82 + i * 74, modal.w - 56, 58};

@@ -404,8 +404,8 @@ struct OnlineLobbyLayout {
     ui::Rect deckPill{920, 20, 520, 44};
     ui::Rect casualCard{56, 108, 884, 852};
     ui::Rect rankedCard{980, 108, 884, 852};
-    ui::Rect queueBtn{92, 334, 812, 64};
-    ui::Rect createRoomBtn{92, 476, 812, 62};
+    ui::Rect queueBtn{92, 344, 812, 64};
+    ui::Rect createRoomBtn{92, 486, 812, 62};
     ui::Rect joinSection{92, 644, 812, 224};
     ui::Rect joinBtn{546, 760, 326, 58};
     ui::Rect rankedLockedBtn{1016, 876, 812, 56};

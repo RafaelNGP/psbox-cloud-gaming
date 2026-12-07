@@ -8251,6 +8251,108 @@ void testTcgOnlinePvpLobbyLockstepAndScreenshots() {
         writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/tcg_online_duel_seat1.ppm");
     }
 
+    if (const char* revDir = std::getenv("PSBOX_REVIEW_SHOTS_DIR")) {
+        const std::string out(revDir);
+        // A. TCG Main Menu focused on Duelo contra IA (clean knight visor, Set 01 Booster Shop art, "Voltar ao Loft" visible without toast, zero nav footer)
+        TcgUi revTcg;
+        revTcg.setOnlinePvpEnabled(true);
+        revTcg.openMainMenu(prof0, 420, "RafaelNGP", 0x1234u, "LOFT42");
+        revTcg.showExternalNotice("", 0.0f);
+        revTcg.update(6.0f); // clear any initial starter deck notice
+        revTcg.render(canvas, fonts, 10.0f);
+        writeCanvasPpmForTest(canvas, out + "/item13_14_tcg_main_ai_focus.ppm");
+
+        // A2. TCG Booster Shop in PT-BR (clean wooden counter bottom without redundant black footer bar)
+        revTcg.openBoosterShopScreen();
+        revTcg.render(canvas, fonts, 10.5f);
+        writeCanvasPpmForTest(canvas, out + "/item13_14_tcg_booster_shop_pt.ppm");
+
+        // B. TCG OnlineLobby Searching Queue state & Private Room Waiting state
+        revTcg.openOnlineLobbyScreen();
+        revTcg.onlinePvpAsyncRequest = [](json::Value req, std::function<void(json::Value)> cb) {
+            const std::string op = req["op"].str();
+            auto rep = json::Value::object();
+            if (op == "queue") {
+                rep.set("status", "searching");
+            } else if (op == "create_room") {
+                rep.set("status", "waiting");
+                rep.set("matchId", "m_room_rev");
+                rep.set("roomCode", "PSBX77");
+                rep.set("seat", 0);
+            } else {
+                rep.set("status", "cancelled");
+            }
+            if (cb) cb(std::move(rep));
+        };
+        revTcg.handleInput(ui::NavInput{.accept = true}); // click Buscar Oponente (Fila Casual)
+        revTcg.update(3.2f);
+        revTcg.render(canvas, fonts, 13.2f);
+        writeCanvasPpmForTest(canvas, out + "/item15_tcg_online_searching.ppm");
+
+        revTcg.handleInput(ui::NavInput{.accept = true}); // cancel search
+        revTcg.handleInput(ui::NavInput{.down = true});   // focus Criar Sala Privada
+        revTcg.handleInput(ui::NavInput{.accept = true}); // create room PSBX77
+        revTcg.render(canvas, fonts, 14.0f);
+        writeCanvasPpmForTest(canvas, out + "/item15_tcg_online_room_waiting.ppm");
+
+        // C. Loft Room with window_city installed + Avatar wearing the new PixelLab Crimson Jacket
+        const std::string revProf = "/tmp/xcloud_review_shots_loft.json";
+        std::remove(revProf.c_str());
+        {
+            loft::LoftMap preMap;
+            preMap.resetDefault();
+            preMap.wallet().gamertag = "RafaelNGP";
+            preMap.wallet().gold = 950;
+            preMap.wallet().visitedLoft = true;
+            preMap.roomStyle().wallColor = ui::rgba(0x3b, 0x48, 0x63);
+            for (auto& pl : preMap.placedItems()) {
+                if (pl.catalogId == "window_rain") {
+                    pl.catalogId = "window_city";
+                }
+            }
+            preMap.avatarConfig().outfitStyle = "jacket";
+            preMap.avatarConfig().outfitColor = ui::rgba(210, 52, 58);
+            preMap.avatarConfig().shoeStyle = "sneakers";
+            CHECK(preMap.saveToFile(revProf));
+        }
+        loft::LoftScreen revLoft(fonts);
+        revLoft.open(revProf, "RafaelNGP", false);
+        revLoft.setMode(loft::LoftScreen::Mode::Explore);
+        revLoft.avatar().resetPosition(6.0f * 64.0f, 5.4f * 64.0f, loft::Facing::Down);
+        revLoft.showToast("");
+        revLoft.render(canvas, 20000);
+        writeCanvasPpmForTest(canvas, out + "/item11_12_loft_room_window_city_and_jacket.ppm");
+
+        // D. Avatar Editor with PixelLab Jacket equipped (scrolled to Roupa row: Front, 3/4 Side, Back)
+        revLoft.setMode(loft::LoftScreen::Mode::AvatarEditor);
+        revLoft.showToast("");
+        for (int d = 0; d < 5; ++d) {
+            revLoft.handleInput(ui::NavInput{.down = true, .nowMs = static_cast<uint64_t>(20100 + d * 20)});
+        }
+        revLoft.render(canvas, 21000);
+        writeCanvasPpmForTest(canvas, out + "/item12_avatar_editor_jacket_front.ppm");
+
+        revLoft.handleInput(ui::NavInput{.r1 = true, .nowMs = 21100});
+        revLoft.render(canvas, 21200);
+        writeCanvasPpmForTest(canvas, out + "/item12_avatar_editor_jacket_side.ppm");
+
+        revLoft.handleInput(ui::NavInput{.r1 = true, .nowMs = 21300});
+        revLoft.render(canvas, 21400);
+        writeCanvasPpmForTest(canvas, out + "/item12_avatar_editor_jacket_back.ppm");
+
+        // E. Kart Pause Menu confirming Item 14 removal of bottom nav legend
+        loft::kart::KartUi revKart;
+        revKart.startNewRace(revLoft.map().avatarConfig(), "RafaelNGP", 0x4B415254u,
+                             loft::KartStyle{}, loft::kart::TrackId::CircuitoPsbox,
+                             loft::kart::kDefaultRacers, loft::kart::KartDifficulty::Cc100, 0.0f);
+        revKart.update(0.5f);
+        revKart.handleInput(ui::NavInput{.options = true}); // open Pause modal
+        revKart.render(canvas, fonts, 5.0f);
+        writeCanvasPpmForTest(canvas, out + "/item14_kart_pause_clean_footer.ppm");
+
+        std::remove(revProf.c_str());
+    }
+
     ui::setLanguage(savedLang);
 }
 
