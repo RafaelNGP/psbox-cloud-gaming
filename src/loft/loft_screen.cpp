@@ -368,7 +368,7 @@ void drawHudHintsRight(ui::Canvas& c, const ui::Fonts& fonts, int rightX, int cy
 // Geometry helpers shared between render*() and handlePointer()
 ui::Rect startMenuRect(int cw, int ch) {
     (void)ch;
-    return {cw - 352, 110, 312, 496};
+    return {cw - 384, 110, 344, 548};
 }
 
 ui::Rect inventoryDrawerRect(int cw, int ch, size_t count) {
@@ -1165,6 +1165,130 @@ FeedbackModalLayout computeFeedbackLayout(int cw, int ch, bool hasSysKb) {
     return L;
 }
 
+struct DailyWheelSliceSpec {
+    int index = 0;
+    const char* title = "";
+    const char* subtitle = "";
+    const char* oddsLabel = "";
+    const char* previewItemId = ""; // "" = gold or booster custom emblem
+    int goldAmount = 0;
+    bool isBooster = false;
+    ui::Color wedgeInner = 0;
+    ui::Color wedgeOuter = 0;
+    ui::Color accent = 0;
+};
+
+static constexpr std::array<DailyWheelSliceSpec, 8> kDailyWheelSlices = {{
+    {0, "+5 Gold",      "Moedas do Loft", "30%",   "",                5,  false, ui::rgba(51, 65, 85),   ui::rgba(30, 41, 59),   ui::rgba(251, 191, 36)},
+    {1, "Comida",       "4 lanches",      "12%",   "food_pizza",      0,  false, ui::rgba(154, 52, 18),  ui::rgba(124, 45, 18),  ui::rgba(251, 146, 60)},
+    {2, "+10 Gold",     "Moedas do Loft", "24%",   "",                10, false, ui::rgba(30, 64, 115),  ui::rgba(23, 37, 84),   ui::rgba(251, 191, 36)},
+    {3, "Bebida",       "13 bebidas",     "11%",   "drink_soda_cola", 0,  false, ui::rgba(14, 116, 144), ui::rgba(21, 94, 117),  ui::rgba(56, 189, 248)},
+    {4, "+20 Gold",     "Moedas do Loft", "14%",   "",                20, false, ui::rgba(6, 95, 70),    ui::rgba(6, 78, 59),    ui::rgba(52, 211, 153)},
+    {5, "Pacote TCG",   "5 cartas S01",   "3,5%",  "",                0,  true,  ui::rgba(109, 40, 217), ui::rgba(76, 29, 149),  ui::rgba(192, 132, 252)},
+    {6, "+35 Gold",     "Moedas do Loft", "4,5%",  "",                35, false, ui::rgba(146, 64, 14),  ui::rgba(120, 53, 15),  ui::rgba(252, 211, 77)},
+    {7, "Cadeira Rara", "6 modelos",      "1%",    "chair_gamer",     0,  false, ui::rgba(159, 18, 57),  ui::rgba(136, 19, 55),  ui::rgba(251, 113, 133)},
+}};
+
+ui::Rect dailyWheelModalRect(int cw, int ch) {
+    const int w = std::min(1260, cw - 80);
+    const int h = std::min(770, ch - 168);
+    return {(cw - w) / 2, (ch - h) / 2, w, h};
+}
+
+struct DailyWheelLayout {
+    ui::Rect box{};
+    int wheelCx = 0;
+    int wheelCy = 0;
+    int wheelRadius = 186;
+    ui::Rect spinBtn{};
+    ui::Rect closeBtn{};
+    ui::Rect bannerBox{};
+    std::array<ui::Rect, 8> legendCells{};
+};
+
+DailyWheelLayout computeDailyWheelLayout(int cw, int ch) {
+    DailyWheelLayout L{};
+    L.box = dailyWheelModalRect(cw, ch);
+    const int leftW = 516;
+    L.wheelCx = L.box.x + 28 + leftW / 2;
+    L.wheelCy = L.box.y + 322;
+    L.wheelRadius = 184;
+    L.spinBtn = {L.box.x + 48, L.box.y + L.box.h - 134, 336, 54};
+    L.closeBtn = {L.spinBtn.x + L.spinBtn.w + 12, L.spinBtn.y, 128, 54};
+
+    const int rightX = L.box.x + 28 + leftW + 24;
+    const int rightW = L.box.x + L.box.w - 28 - rightX;
+    L.bannerBox = {rightX, L.box.y + 100, rightW, 172};
+
+    const int gridTopY = L.bannerBox.y + L.bannerBox.h + 52;
+    const int colGap = 12;
+    const int rowGap = 10;
+    const int cellW = (rightW - colGap) / 2;
+    const int cellH = std::max(76, (L.box.y + L.box.h - 28 - gridTopY - rowGap * 3) / 4);
+    for (int i = 0; i < 8; ++i) {
+        const int r = i / 2;
+        const int c = i % 2;
+        L.legendCells[static_cast<size_t>(i)] = {
+            rightX + c * (cellW + colGap),
+            gridTopY + r * (cellH + rowGap),
+            cellW,
+            cellH,
+        };
+    }
+    return L;
+}
+
+LoftScreen::DailySpinReward parseDailySpinRewardJson(const json::Value& obj) {
+    LoftScreen::DailySpinReward r{};
+    if (!obj.isObject()) return r;
+    r.valid = true;
+    r.spinDay = obj["spinDay"].str();
+    r.streak = static_cast<int>(obj["streak"].asInt(0));
+    r.sliceIndex = std::clamp(static_cast<int>(obj["sliceIndex"].asInt(0)), 0, 7);
+    r.kind = obj["kind"].str();
+    r.rewardId = obj["rewardId"].str();
+    r.amount = static_cast<int>(obj["amount"].asInt(0));
+    if (obj["cards"].isArray()) {
+        for (const auto& entry : obj["cards"].items()) {
+            if (entry.isObject()) r.cards.push_back(entry["card"].str());
+            else if (entry.isString()) r.cards.push_back(entry.str());
+        }
+    }
+    return r;
+}
+
+std::string formatCountdownHms(int totalSec) {
+    totalSec = std::max(0, totalSec);
+    const int h = totalSec / 3600;
+    const int m = (totalSec % 3600) / 60;
+    const int s = totalSec % 60;
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d", h, m, s);
+    return buf;
+}
+
+std::string formatCountdownCompact(int totalSec) {
+    totalSec = std::max(0, totalSec);
+    const int h = totalSec / 3600;
+    const int m = (totalSec % 3600) / 60;
+    if (h > 0) return std::to_string(h) + "h " + (m < 10 ? "0" : "") + std::to_string(m) + "m";
+    return std::to_string(std::max(1, m)) + "m";
+}
+
+std::string describeDailySpinRewardTitle(const LoftScreen::DailySpinReward& r) {
+    if (!r.valid) return {};
+    if (r.kind == "gold") {
+        return "+" + std::to_string(r.amount) + " Gold";
+    }
+    if (r.kind == "booster") {
+        return std::string(loftText("Pacote de Booster TCG")) + " (5)";
+    }
+    if (const FurnitureSpec* spec = findFurnitureSpec(r.rewardId)) {
+        return loftText(spec->name);
+    }
+    return r.rewardId;
+}
+
 float cameraTopLeftXForFocus(float focusWorldX, float screenFocusX, float zoom) {
     return focusWorldX - screenFocusX / std::max(0.25f, zoom);
 }
@@ -1497,6 +1621,18 @@ void LoftScreen::open(const std::string& profilePath, const std::string& gamerta
     unoWinAwarded_ = true;
     unoVerifiedGold_ = 0;
     resetUnoUiState(true);
+    pendingDailySpin_.reset();
+    pendingDailySpinSnapshot_ = {};
+    dailySpinState_ = {};
+    dailySpinPhase_ = DailySpinPhase::Idle;
+    dailySpinResult_ = {};
+    dailyWheelAngleRad_ = 0.0f;
+    dailyWheelStartAngleRad_ = 0.0f;
+    dailyWheelTargetAngleRad_ = 0.0f;
+    dailySpinElapsedSec_ = 0.0f;
+    dailySpinDurationSec_ = 2.8f;
+    dailySpinFocusBtn_ = 0;
+    dailySpinErrorMsg_.clear();
     onlineAccount_ = online;
     waitingForAccount_ = online;
     if (online) {
@@ -1551,6 +1687,7 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
         if (!wasWaiting) waitingSinceMs_ = lastUpdateMs_;
         onlineContents_.clear();
         onlineGold_ = 0;
+        dailySpinState_ = {};
         carryingActive_ = false;
         carryingInventoryKey_.clear();
         carryingCatalogId_.clear();
@@ -1585,6 +1722,15 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
         map_.wallet().minigameGoldEarnedToday = static_cast<int>(
             std::clamp<int64_t>(snapshot["minigameGoldToday"].asInt(0), 0, kMinigameDailyGoldCap));
         map_.wallet().minigameGoldUtcDate = LoftMap::currentUtcDateString();
+    }
+    if (snapshot["dailySpin"].isObject()) {
+        const auto& ds = snapshot["dailySpin"];
+        dailySpinState_.canSpin = ds["canSpin"].asBool(false);
+        dailySpinState_.spinDay = ds["spinDay"].str();
+        dailySpinState_.streak = static_cast<int>(ds["streak"].asInt(0));
+        dailySpinState_.nextResetSec = std::max(0, static_cast<int>(ds["nextResetSec"].asInt(0)));
+        dailySpinState_.syncedAtMs = lastUpdateMs_;
+        dailySpinState_.lastReward = parseDailySpinRewardJson(ds["lastReward"]);
     }
     tcgUi_.syncExternalGold(onlineGold_);
     trackGoldCredits(snapshot);
@@ -1772,6 +1918,7 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
 }
 
 void LoftScreen::close() {
+    flushPendingDailySpinSnapshot();
     isOpened_ = false;
     wantsClose_ = false;
     pendingConsumedKeys_.clear();
@@ -2138,6 +2285,23 @@ void LoftScreen::setMode(Mode m) {
         feedbackSystemImeOpen_ = false;
         feedbackStatusMsg_.clear();
         feedbackStatusError_ = false;
+    } else if (m == Mode::DailyWheel) {
+        dailySpinErrorMsg_.clear();
+        const bool canSpinNow = onlineAccount_ && !waitingForAccount_ && dailySpinState_.canSpin;
+        dailySpinFocusBtn_ = canSpinNow ? 0 : 1;
+        if (!dailySpinState_.canSpin && dailySpinState_.lastReward.valid &&
+            dailySpinPhase_ == DailySpinPhase::Idle) {
+            constexpr float kSliceStep = 3.1415926535f * 0.25f;
+            dailyWheelAngleRad_ = -static_cast<float>(dailySpinState_.lastReward.sliceIndex) * kSliceStep;
+        }
+    }
+
+    if (mode_ == Mode::DailyWheel && m != Mode::DailyWheel) {
+        flushPendingDailySpinSnapshot();
+        if (dailySpinPhase_ == DailySpinPhase::Spinning) {
+            dailyWheelAngleRad_ = dailyWheelTargetAngleRad_;
+            dailySpinPhase_ = DailySpinPhase::Revealed;
+        }
     }
 
     mode_ = m;
@@ -2761,6 +2925,134 @@ struct LoftScreen::FeedbackSubmission {
     std::atomic<bool> done{false};
 };
 
+struct LoftScreen::DailySpinSubmission {
+    std::string xuid;
+    json::Value reply;
+    std::atomic<bool> done{false};
+};
+
+int LoftScreen::liveDailySpinResetSec(uint64_t nowMs) const {
+    if (dailySpinState_.nextResetSec <= 0) return 0;
+    if (dailySpinState_.syncedAtMs == 0 || nowMs <= dailySpinState_.syncedAtMs) {
+        return dailySpinState_.nextResetSec;
+    }
+    const int elapsed = static_cast<int>((nowMs - dailySpinState_.syncedAtMs) / 1000ULL);
+    return std::max(0, dailySpinState_.nextResetSec - elapsed);
+}
+
+void LoftScreen::flushPendingDailySpinSnapshot() {
+    if (pendingDailySpinSnapshot_.isNull()) return;
+    json::Value snap = std::move(pendingDailySpinSnapshot_);
+    pendingDailySpinSnapshot_ = {};
+    if (!acceptKartSettlementSnapshot || acceptKartSettlementSnapshot(snap)) {
+        onlineContents_.clear();
+        applyOnlineSnapshot(snap);
+    }
+}
+
+void LoftScreen::pollDailySpinSubmission() {
+    if (!pendingDailySpin_ || !pendingDailySpin_->done.load(std::memory_order_acquire)) return;
+    auto sub = std::move(pendingDailySpin_);
+    const auto& reply = sub->reply;
+    if (reply.has("dailySpinResult") && reply["dailySpinResult"].isObject()) {
+        dailySpinResult_ = parseDailySpinRewardJson(reply["dailySpinResult"]);
+        pendingDailySpinSnapshot_ = reply;
+        dailySpinErrorMsg_.clear();
+
+        constexpr float kTwoPi = 6.28318530718f;
+        constexpr float kSliceStep = 3.1415926535f * 0.25f;
+        float curMod = std::fmod(dailyWheelAngleRad_, kTwoPi);
+        if (curMod < 0.0f) curMod += kTwoPi;
+        float targetMod = std::fmod(static_cast<float>((8 - (dailySpinResult_.sliceIndex & 7)) % 8) * kSliceStep, kTwoPi);
+        float delta = targetMod - curMod;
+        if (delta < 0.0f) delta += kTwoPi;
+
+        dailyWheelStartAngleRad_ = dailyWheelAngleRad_;
+        dailyWheelTargetAngleRad_ = dailyWheelAngleRad_ + 5.0f * kTwoPi + delta;
+        dailySpinElapsedSec_ = 0.0f;
+        dailySpinDurationSec_ = 2.8f;
+        dailySpinPhase_ = DailySpinPhase::Spinning;
+        return;
+    }
+    dailySpinPhase_ = DailySpinPhase::Idle;
+    if (reply.has("revision")) {
+        applyOnlineSnapshot(reply);
+    }
+    dailySpinErrorMsg_ = loftText("Não foi possível confirmar o giro na NAS. Tente novamente.");
+    dailySpinFocusBtn_ = (onlineAccount_ && dailySpinState_.canSpin) ? 0 : 1;
+    showToast(dailySpinErrorMsg_, 4000);
+}
+
+bool LoftScreen::triggerDailySpinNow() {
+    pollDailySpinSubmission();
+    if (pendingDailySpin_ || dailySpinPhase_ == DailySpinPhase::Requesting ||
+        dailySpinPhase_ == DailySpinPhase::Spinning) {
+        return false;
+    }
+    if (!onlineAccount_ || waitingForAccount_ || (!kartSettlementWriter && !onlineWriter)) {
+        dailySpinErrorMsg_ = loftText("Conecte-se online ao Loft para girar a Roleta Diária.");
+        showToast(dailySpinErrorMsg_, 4000);
+        return false;
+    }
+    if (!dailySpinState_.canSpin) {
+        dailySpinErrorMsg_ = loftText("Você já girou a Roleta Diária hoje. Volte amanhã!");
+        showToast(dailySpinErrorMsg_, 3500);
+        return false;
+    }
+
+    auto request = json::Value::object();
+    request.set("dailySpin", true);
+    if (lastSnapshot_.has("revision")) {
+        request.set("revision", lastSnapshot_["revision"].asInt());
+    }
+
+    dailySpinErrorMsg_.clear();
+    dailySpinPhase_ = DailySpinPhase::Requesting;
+
+    if (kartSettlementWriter) {
+        auto sub = std::make_shared<DailySpinSubmission>();
+        sub->xuid = lastSnapshot_["xuid"].str();
+        try {
+            std::thread([sub, writer = kartSettlementWriter, req = std::move(request)]() mutable {
+                try {
+                    sub->reply = writer(std::move(req));
+                } catch (...) {
+                }
+                sub->done.store(true, std::memory_order_release);
+            }).detach();
+            pendingDailySpin_ = std::move(sub);
+            return true;
+        } catch (const std::system_error&) {
+            dailySpinPhase_ = DailySpinPhase::Idle;
+            dailySpinErrorMsg_ = loftText("Não foi possível confirmar o giro na NAS. Tente novamente.");
+            showToast(dailySpinErrorMsg_, 4000);
+            return false;
+        }
+    }
+
+    auto sub = std::make_shared<DailySpinSubmission>();
+    sub->xuid = lastSnapshot_["xuid"].str();
+    sub->reply = onlineWriter(std::move(request));
+    sub->done.store(true, std::memory_order_release);
+    pendingDailySpin_ = std::move(sub);
+    pollDailySpinSubmission();
+    return dailySpinPhase_ == DailySpinPhase::Spinning;
+}
+
+void LoftScreen::fastForwardDailySpinAnimation() {
+    pollDailySpinSubmission();
+    if (dailySpinPhase_ == DailySpinPhase::Spinning) {
+        dailySpinElapsedSec_ = dailySpinDurationSec_;
+        dailyWheelAngleRad_ = dailyWheelTargetAngleRad_;
+        dailySpinPhase_ = DailySpinPhase::Revealed;
+        dailySpinFocusBtn_ = 1;
+        flushPendingDailySpinSnapshot();
+        if (dailySpinResult_.valid) {
+            showToast(std::string(loftText("Roleta Diária")) + ": " + describeDailySpinRewardTitle(dailySpinResult_), 4200);
+        }
+    }
+}
+
 void LoftScreen::setFeedbackCategoryIndex(int idx) {
     feedbackCategoryIdx_ = std::clamp(idx, 0, kFeedbackCategoryCount - 1);
 }
@@ -3296,6 +3588,7 @@ void LoftScreen::fastForwardUnoAnimation() {
 void LoftScreen::update(uint64_t nowMs) {
     pollKartSettlement();
     pollFeedbackSubmission();
+    pollDailySpinSubmission();
     if (feedbackSystemImeOpen_) {
         std::string sysText;
         const auto st = platform::pollSystemKeyboard(sysText);
@@ -3326,6 +3619,28 @@ void LoftScreen::update(uint64_t nowMs) {
     }
 
     if (dt > 0.0f) {
+        if (dailySpinPhase_ == DailySpinPhase::Requesting) {
+            dailyWheelAngleRad_ += 11.0f * dt;
+        } else if (dailySpinPhase_ == DailySpinPhase::Spinning) {
+            dailySpinElapsedSec_ = std::min(dailySpinDurationSec_, dailySpinElapsedSec_ + dt);
+            const float t = std::clamp(dailySpinElapsedSec_ / std::max(0.01f, dailySpinDurationSec_), 0.0f, 1.0f);
+            const float inv = 1.0f - t;
+            const float easeOutCubic = 1.0f - inv * inv * inv;
+            dailyWheelAngleRad_ = dailyWheelStartAngleRad_ +
+                                  (dailyWheelTargetAngleRad_ - dailyWheelStartAngleRad_) * easeOutCubic;
+            if (dailySpinElapsedSec_ >= dailySpinDurationSec_) {
+                dailyWheelAngleRad_ = dailyWheelTargetAngleRad_;
+                dailySpinPhase_ = DailySpinPhase::Revealed;
+                dailySpinFocusBtn_ = 1;
+                flushPendingDailySpinSnapshot();
+                if (dailySpinResult_.valid) {
+                    showToast(std::string(loftText("Roleta Diária")) + ": " +
+                                  describeDailySpinRewardTitle(dailySpinResult_),
+                              4200);
+                }
+            }
+        }
+
         // Tick consumable/emote/walk-grace timers without wiping active walk animation phase
         avatar_.tickPassive(dt);
 
@@ -3472,9 +3787,9 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
 
         case Mode::StartMenu: {
             if (nav.up) {
-                startMenuIdx_ = (startMenuIdx_ + 7) % 8;
+                startMenuIdx_ = (startMenuIdx_ + 8) % 9;
             } else if (nav.down) {
-                startMenuIdx_ = (startMenuIdx_ + 1) % 8;
+                startMenuIdx_ = (startMenuIdx_ + 1) % 9;
             } else if (nav.back || nav.options) {
                 setMode(Mode::Explore);
             } else if (nav.accept) {
@@ -3486,7 +3801,8 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                     case 4: setMode(Mode::Settings); break;
                     case 5: openSupportProject(); break;
                     case 6: setMode(Mode::Feedback); break;
-                    case 7:
+                    case 7: setMode(Mode::DailyWheel); break;
+                    case 8:
                         saveProfile();
                         wantsClose_ = true;
                         return true;
@@ -4755,6 +5071,29 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
             }
             break;
         }
+
+        case Mode::DailyWheel: {
+            pollDailySpinSubmission();
+            const bool busy = (dailySpinPhase_ == DailySpinPhase::Requesting ||
+                               dailySpinPhase_ == DailySpinPhase::Spinning);
+            if (nav.back || nav.options) {
+                if (!busy) setMode(Mode::Explore);
+                break;
+            }
+            if (busy) break;
+            if (nav.left || nav.up) {
+                dailySpinFocusBtn_ = 0;
+            } else if (nav.right || nav.down) {
+                dailySpinFocusBtn_ = 1;
+            } else if (nav.accept) {
+                if (dailySpinFocusBtn_ == 1) {
+                    setMode(Mode::Explore);
+                } else {
+                    triggerDailySpinNow();
+                }
+            }
+            break;
+        }
     }
 
     return wantsClose_;
@@ -4763,7 +5102,8 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
 bool LoftScreen::handleTouch(const app::shell::TouchEvent& ev) {
     using Kind = app::shell::TouchEvent::Kind;
     if (mode_ == Mode::KartGame) return kartUi_.handleTouch(ev);
-    if (mode_ == Mode::Feedback || mode_ == Mode::StartMenu || (mode_ == Mode::TcgGame && tcgUi_.isSupportOnly())) {
+    if (mode_ == Mode::Feedback || mode_ == Mode::DailyWheel || mode_ == Mode::StartMenu ||
+        (mode_ == Mode::TcgGame && tcgUi_.isSupportOnly())) {
         if (ev.kind == Kind::Down) {
             return handlePointer(static_cast<int>(std::lround(ev.x)), static_cast<int>(std::lround(ev.y)), true, 0);
         }
@@ -4871,7 +5211,7 @@ bool LoftScreen::handlePointer(int x, int y, bool clicked, int wheelDelta) {
             }
             int listY = box.y + 48;
             int rowH = 52;
-            for (int i = 0; i < 8; ++i) {
+            for (int i = 0; i < 9; ++i) {
                 ui::Rect r{box.x + 12, listY + i * rowH, box.w - 24, rowH - 4};
                 if (pointInRect(x, y, r)) {
                     startMenuIdx_ = i;
@@ -5632,7 +5972,32 @@ bool LoftScreen::handlePointer(int x, int y, bool clicked, int wheelDelta) {
             return true;
         }
 
+        case Mode::DailyWheel: {
+            const DailyWheelLayout L = computeDailyWheelLayout(kVirtualW, kVirtualH);
+            const bool busy = (dailySpinPhase_ == DailySpinPhase::Requesting ||
+                               dailySpinPhase_ == DailySpinPhase::Spinning);
+            if (!pointInRect(x, y, L.box)) {
+                if (!busy) setMode(Mode::Explore);
+                return true;
+            }
+            if (!busy && pointInRect(x, y, L.spinBtn)) {
+                dailySpinFocusBtn_ = 0;
+                triggerDailySpinNow();
+                return true;
+            }
+            if (!busy && pointInRect(x, y, L.closeBtn)) {
+                dailySpinFocusBtn_ = 1;
+                setMode(Mode::Explore);
+                return true;
+            }
+            return true;
+        }
+
         case Mode::Explore:
+            if (onlineAccount_ && !waitingForAccount_ && dailySpinState_.canSpin && y >= 18 && y <= 58) {
+                setMode(Mode::DailyWheel);
+                return true;
+            }
             return false;
     }
 
@@ -5766,7 +6131,7 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
         case Mode::Explore:
             break;
         case Mode::StartMenu:
-            renderStartMenu(canvas);
+            renderStartMenu(canvas, nowMs);
             break;
         case Mode::Inventory:
             renderInventoryDrawer(canvas);
@@ -5816,6 +6181,9 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
         case Mode::Feedback:
             renderFeedbackModal(canvas, nowSec);
             break;
+        case Mode::DailyWheel:
+            renderDailyWheelModal(canvas, nowMs, nowSec);
+            break;
     }
 
     renderTopBar(canvas, nowMs);
@@ -5855,6 +6223,20 @@ void LoftScreen::renderTopBar(ui::Canvas& canvas, uint64_t nowMs) {
         canvas.strokeRect(holdPill, ui::withAlpha(avatar_.heldConsumable().color, 180), 1, 14);
         fonts_.semibold.draw(canvas, holdTxt, holdPill.x + 10,
                              fonts_.semibold.centeredY(holdPill.y, holdPill.h, 14), 14, kTextPrimary);
+        x += hw + 12;
+    }
+
+    if (onlineAccount_ && !waitingForAccount_ && dailySpinState_.canSpin && mode_ != Mode::DailyWheel) {
+        const std::string spinLbl = loftText("Roleta Diária");
+        const int sw = fonts_.semibold.measure(spinLbl, 14) + 34;
+        if (x + sw < cw - 300) {
+            ui::Rect spinPill{x, 24, sw, 28};
+            canvas.fillRect(spinPill, ui::rgba(251, 191, 36, 30), 14);
+            canvas.strokeRect(spinPill, ui::rgba(251, 191, 36, 138), 1, 14);
+            canvas.fillCircle(static_cast<float>(spinPill.x + 14), static_cast<float>(spinPill.y + 14), 4.5f, kGold);
+            fonts_.semibold.draw(canvas, spinLbl, spinPill.x + 24,
+                                 fonts_.semibold.centeredY(spinPill.y, spinPill.h, 14), 14, kGold);
+        }
     }
 
     renderGoldHud(canvas, nowMs, GoldHud::Loft);
@@ -6002,6 +6384,9 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
     } else if (mode_ == Mode::Feedback) {
         statusText = loftText("Feedback do Loft");
         dotColor = kEmerald;
+    } else if (mode_ == Mode::DailyWheel) {
+        statusText = loftText("Roleta Diária do Loft");
+        dotColor = kGold;
     }
 
     if (!statusText.empty()) {
@@ -6156,6 +6541,13 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
                 {HudHint::Kind::Face, ui::PadButton::Circle, "", loftText("Voltar")},
             };
             break;
+        case Mode::DailyWheel:
+            hints = {
+                {HudHint::Kind::Pill, ui::PadButton::L1, "</>", loftText("Escolher")},
+                {HudHint::Kind::Face, ui::PadButton::Cross, "", loftText("Selecionar")},
+                {HudHint::Kind::Face, ui::PadButton::Circle, "", loftText("Voltar")},
+            };
+            break;
     }
 
     drawHudHintsRight(canvas, fonts_, cw - 32, cy, hints);
@@ -6181,7 +6573,7 @@ void LoftScreen::renderToast(ui::Canvas& canvas) {
                                   px, pill.w - 54, kTextPrimary);
 }
 
-void LoftScreen::renderStartMenu(ui::Canvas& canvas) {
+void LoftScreen::renderStartMenu(ui::Canvas& canvas, uint64_t nowMs) {
     // Pokémon FireRed style right-anchored start menu without darkening the room
     const ui::Rect box = startMenuRect(canvas.width(), canvas.height());
     canvas.fillRect({box.x + 5, box.y + 7, box.w, box.h}, ui::rgba(0, 0, 0, 130), 14);
@@ -6192,7 +6584,7 @@ void LoftScreen::renderStartMenu(ui::Canvas& canvas) {
     fonts_.bold.draw(canvas, loftText("MENU DO LOFT"), box.x + 20, box.y + 15, 15, kTextDim);
     canvas.fillRect({box.x + 14, box.y + 40, box.w - 28, 1}, ui::rgba(255, 255, 255, 28));
 
-    static constexpr std::array<const char*, 8> kItems = {
+    static constexpr std::array<const char*, 9> kItems = {
         "Inventário",
         "Design",
         "Loja do Loft",
@@ -6200,34 +6592,71 @@ void LoftScreen::renderStartMenu(ui::Canvas& canvas) {
         "Configurações",
         "Apoiar o Projeto",
         "Enviar Feedback",
+        "Roleta Diária",
         "Sair do Loft",
     };
 
     const int listY = box.y + 48;
     const int rowH = 52;
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 9; ++i) {
         ui::Rect row{box.x + 12, listY + i * rowH, box.w - 24, rowH - 4};
         const bool sel = (i == startMenuIdx_);
-        const bool isExit = (i == 7);
+        const bool isExit = (i == 8);
         const bool isSupport = (i == 5);
         const bool isFeedback = (i == 6);
+        const bool isWheel = (i == 7);
         if (sel) {
-            canvas.fillRect(row, isExit ? ui::rgba(220, 38, 38, 52)
-                                        : (isSupport ? kGoldBg : (isFeedback ? kEmeraldBg : ui::rgba(59, 130, 246, 56))), 10);
-            canvas.strokeRect(row, isExit ? kDanger : (isSupport ? kGold : (isFeedback ? kEmerald : kBorderFocus)), 2, 10);
+            canvas.fillRect(
+                row,
+                isExit ? ui::rgba(220, 38, 38, 52)
+                       : ((isSupport || isWheel) ? kGoldBg
+                                                 : (isFeedback ? kEmeraldBg : ui::rgba(59, 130, 246, 56))),
+                10);
+            canvas.strokeRect(
+                row,
+                isExit ? kDanger
+                       : ((isSupport || isWheel) ? kGold : (isFeedback ? kEmerald : kBorderFocus)),
+                2, 10);
             drawPointerTriangle(canvas, row.x + 14, row.y + row.h / 2, 6,
                                 isExit ? kDanger : (isFeedback ? kEmerald : kGold));
         }
         ui::Color ink = sel ? kTextPrimary
                             : (isExit ? ui::rgba(252, 165, 165)
-                                      : (isSupport ? kGold : (isFeedback ? ui::rgba(167, 243, 208) : kTextSecondary)));
+                                      : ((isSupport || (isWheel && onlineAccount_ && dailySpinState_.canSpin))
+                                             ? kGold
+                                             : (isFeedback ? ui::rgba(167, 243, 208) : kTextSecondary)));
+
+        int rightReserve = 12;
+        if (isWheel && onlineAccount_ && !waitingForAccount_) {
+            if (dailySpinState_.canSpin) {
+                const std::string badgeTxt = loftText("GRÁTIS");
+                const int bw = fonts_.bold.measure(badgeTxt, 12) + 24;
+                const ui::Rect badge{row.x + row.w - bw - 8, row.y + (row.h - 24) / 2, bw, 24};
+                canvas.fillRect(badge, ui::rgba(251, 191, 36, 40), 12);
+                canvas.strokeRect(badge, ui::rgba(251, 191, 36, 175), 1, 12);
+                canvas.fillCircle(static_cast<float>(badge.x + 10), static_cast<float>(badge.y + 12), 3.8f, kGold);
+                fonts_.bold.draw(canvas, badgeTxt, badge.x + 17,
+                                 fonts_.bold.centeredY(badge.y, badge.h, 12), 12, kGold);
+                rightReserve = bw + 16;
+            } else {
+                const int rem = liveDailySpinResetSec(nowMs);
+                if (rem > 0) {
+                    const std::string cd = formatCountdownCompact(rem);
+                    const int cwTxt = fonts_.semibold.measure(cd, 13);
+                    fonts_.semibold.draw(canvas, cd, row.x + row.w - cwTxt - 10,
+                                         fonts_.semibold.centeredY(row.y, row.h, 13), 13, kTextDim);
+                    rightReserve = cwTxt + 18;
+                }
+            }
+        }
+
         fonts_.semibold.drawTruncated(
             canvas,
             loftText(kItems[static_cast<size_t>(i)]),
             row.x + 34,
-            fonts_.semibold.centeredY(row.y, row.h, 21),
-            21,
-            row.w - 44,
+            fonts_.semibold.centeredY(row.y, row.h, 20),
+            20,
+            row.w - 34 - rightReserve,
             ink);
     }
 }
@@ -8266,6 +8695,439 @@ void LoftScreen::renderFeedbackModal(ui::Canvas& canvas, float nowSec) {
     fonts_.semibold.drawTruncated(
         canvas, shortcutHint, box.x + (box.w - shW) / 2,
         box.y + box.h - 38, 14, box.w - 56, kTextDim);
+}
+
+namespace {
+
+ui::Color lerpColorRgba(ui::Color a, ui::Color b, float t) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    const auto ar = static_cast<float>(a & 0xFFu);
+    const auto ag = static_cast<float>((a >> 8) & 0xFFu);
+    const auto ab = static_cast<float>((a >> 16) & 0xFFu);
+    const auto br = static_cast<float>(b & 0xFFu);
+    const auto bg = static_cast<float>((b >> 8) & 0xFFu);
+    const auto bb = static_cast<float>((b >> 16) & 0xFFu);
+    return ui::rgba(
+        static_cast<uint8_t>(std::lround(ar + (br - ar) * t)),
+        static_cast<uint8_t>(std::lround(ag + (bg - ag) * t)),
+        static_cast<uint8_t>(std::lround(ab + (bb - ab) * t)),
+        255);
+}
+
+ui::Image buildDailyWheelImage(int radius, float wheelAngleRad, int highlightSlice) {
+    const float rWheel = static_cast<float>(radius);
+    const float rBezel = rWheel + 12.0f;
+    const float rHub = 36.0f;
+    const int imgSize = static_cast<int>(std::ceil((rBezel + 2.0f) * 2.0f));
+    const float cx = static_cast<float>(imgSize) * 0.5f;
+    const float cy = static_cast<float>(imgSize) * 0.5f;
+
+    ui::Image img;
+    img.w = imgSize;
+    img.h = imgSize;
+    img.opaque = false;
+    img.px.assign(static_cast<size_t>(imgSize) * static_cast<size_t>(imgSize), 0u);
+
+    constexpr float kHalfPi = 1.5707963268f;
+    constexpr float kTwoPi = 6.28318530718f;
+    constexpr float kSliceRad = 0.7853981634f;
+    constexpr float kHalfSliceRad = 0.3926990817f;
+
+    for (int py = 0; py < imgSize; ++py) {
+        const float dy = (static_cast<float>(py) + 0.5f) - cy;
+        for (int px = 0; px < imgSize; ++px) {
+            const float dx = (static_cast<float>(px) + 0.5f) - cx;
+            const float dist = std::hypot(dx, dy);
+            if (dist > rBezel + 1.0f) continue;
+
+            const float outerCov = std::clamp(rBezel + 0.65f - dist, 0.0f, 1.0f);
+            ui::Color col = ui::rgba(18, 26, 42);
+
+            if (dist >= rWheel) {
+                col = ui::rgba(22, 31, 48);
+                if (dist >= rBezel - 2.4f || dist <= rWheel + 2.2f) {
+                    col = ui::rgba(245, 188, 46);
+                }
+            } else if (dist <= rHub) {
+                col = (dist >= rHub - 3.0f) ? ui::rgba(251, 191, 36) : ui::rgba(15, 23, 42);
+            } else {
+                const float relAngle = std::atan2(dy, dx) + kHalfPi;
+                float local = std::fmod(relAngle - wheelAngleRad + kHalfSliceRad, kTwoPi);
+                if (local < 0.0f) local += kTwoPi;
+                const int idx = std::clamp(static_cast<int>(local / kSliceRad), 0, 7);
+                const auto& spec = kDailyWheelSlices[static_cast<size_t>(idx)];
+                const float u = std::clamp((dist - rHub) / (rWheel - rHub), 0.0f, 1.0f);
+                col = lerpColorRgba(spec.wedgeInner, spec.wedgeOuter, u);
+
+                if (idx == highlightSlice) {
+                    col = lerpColorRgba(col, spec.accent, 0.28f + 0.18f * u);
+                    if (dist >= rWheel - 4.5f) {
+                        col = ui::rgba(253, 224, 71);
+                    }
+                }
+
+                const float inSlice = std::fmod(local, kSliceRad);
+                const float angDist = std::min(inSlice, kSliceRad - inSlice);
+                const float spokeDistPx = angDist * dist;
+                if (spokeDistPx < 1.6f) {
+                    const float lineMix = std::clamp(1.6f - spokeDistPx, 0.0f, 1.0f);
+                    col = lerpColorRgba(col, ui::rgba(226, 232, 240), lineMix * 0.78f);
+                }
+            }
+
+            const auto a = static_cast<uint8_t>(std::lround(outerCov * 255.0f));
+            img.px[static_cast<size_t>(py) * static_cast<size_t>(imgSize) + static_cast<size_t>(px)] =
+                ui::withAlpha(col, a);
+        }
+    }
+    return img;
+}
+
+void drawBoosterPackEmblem(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect r) {
+    canvas.fillRect({r.x + 2, r.y + 3, r.w, r.h}, ui::rgba(0, 0, 0, 95), 8);
+    canvas.gradientV(r, ui::rgba(124, 58, 237), ui::rgba(67, 20, 130));
+    canvas.strokeRect(r, ui::rgba(251, 191, 36), 2, 8);
+    canvas.fillRect({r.x + 3, r.y + 3, r.w - 6, 4}, ui::rgba(251, 191, 36, 210), 2);
+    canvas.fillRect({r.x + 3, r.y + r.h - 7, r.w - 6, 4}, ui::rgba(251, 191, 36, 210), 2);
+    const bool large = (r.w >= 72);
+    const float mx = static_cast<float>(r.x + r.w / 2);
+    const float my = static_cast<float>(r.y + (large ? (r.h / 2 - 8) : 16));
+    const float mr = large ? 15.0f : 5.5f;
+    canvas.fillCircle(mx, my, mr, ui::rgba(251, 191, 36, 60));
+    canvas.strokeCircle(mx, my, mr, 1.5f, ui::rgba(253, 224, 71));
+    const std::string tag = large ? "TCG S01" : "TCG";
+    const int px = large ? 15 : 10;
+    const int tw = fonts.bold.measure(tag, px);
+    fonts.bold.draw(canvas, tag, r.x + (r.w - tw) / 2,
+                    r.y + r.h - (large ? 27 : 19), px, ui::rgba(254, 243, 199));
+}
+
+void drawGoldTreasureEmblem(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect r, int amount) {
+    canvas.fillRect(r, ui::rgba(251, 191, 36, 26), 14);
+    canvas.strokeRect(r, ui::rgba(251, 191, 36, 150), 1, 14);
+    const float cx = static_cast<float>(r.x + r.w / 2);
+    const float cy = static_cast<float>(r.y + r.h / 2 - 10);
+    const float cr = std::min(26.0f, static_cast<float>(std::min(r.w, r.h)) * 0.26f);
+    canvas.fillCircle(cx + 2.0f, cy + 3.0f, cr, ui::rgba(0, 0, 0, 90));
+    canvas.fillCircle(cx, cy, cr, ui::rgba(245, 158, 11));
+    canvas.fillCircle(cx, cy, cr - 3.0f, ui::rgba(251, 191, 36));
+    canvas.strokeCircle(cx, cy, cr - 5.0f, 1.5f, ui::rgba(254, 243, 199));
+    const int gPx = cr >= 20.0f ? 22 : 14;
+    const int gw = fonts.bold.measure("G", gPx);
+    fonts.bold.draw(canvas, "G", static_cast<int>(cx) - gw / 2,
+                    fonts.bold.centeredY(static_cast<int>(cy - cr), static_cast<int>(cr * 2.0f), gPx),
+                    gPx, ui::rgba(120, 53, 15));
+    const std::string amt = "+" + std::to_string(amount);
+    const int aPx = r.w >= 80 ? 18 : 13;
+    const int aw = fonts.bold.measure(amt, aPx);
+    fonts.bold.draw(canvas, amt, r.x + (r.w - aw) / 2, r.y + r.h - (r.w >= 80 ? 28 : 20), aPx, kGold);
+}
+
+void drawWrappedRegularText(ui::Canvas& canvas, const ui::Font& font, const std::string& text,
+                            int x, int y, int maxW, int px, int lineH, int maxLines, ui::Color col) {
+    std::vector<std::string> lines;
+    std::string current;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        while (pos < text.size() && text[pos] == ' ') ++pos;
+        if (pos >= text.size()) break;
+        size_t next = text.find(' ', pos);
+        if (next == std::string::npos) next = text.size();
+        std::string word = text.substr(pos, next - pos);
+        std::string candidate = current.empty() ? word : (current + " " + word);
+        if (!current.empty() && font.measure(candidate, px) > maxW) {
+            lines.push_back(std::move(current));
+            current = std::move(word);
+            if (static_cast<int>(lines.size()) >= maxLines - 1) {
+                if (next < text.size()) current += text.substr(next);
+                break;
+            }
+        } else {
+            current = std::move(candidate);
+        }
+        pos = next;
+    }
+    if (!current.empty() && static_cast<int>(lines.size()) < maxLines) {
+        lines.push_back(std::move(current));
+    }
+    for (size_t i = 0; i < lines.size(); ++i) {
+        font.drawTruncated(canvas, lines[i], x, y + static_cast<int>(i) * lineH, px, maxW, col);
+    }
+}
+
+} // namespace
+
+void LoftScreen::renderDailyWheelModal(ui::Canvas& canvas, uint64_t nowMs, float nowSec) {
+    const int cw = canvas.width();
+    const int ch = canvas.height();
+    canvas.fillRect({0, 0, cw, ch}, ui::rgba(6, 10, 18, 178));
+
+    const DailyWheelLayout L = computeDailyWheelLayout(cw, ch);
+    const ui::Rect box = L.box;
+    const bool spinning = (dailySpinPhase_ == DailySpinPhase::Requesting ||
+                           dailySpinPhase_ == DailySpinPhase::Spinning);
+    const bool justRevealed = (dailySpinPhase_ == DailySpinPhase::Revealed && dailySpinResult_.valid);
+    const bool hasTodayReward = justRevealed ||
+                                (onlineAccount_ && !dailySpinState_.canSpin && dailySpinState_.lastReward.valid);
+    const DailySpinReward& activeReward = justRevealed ? dailySpinResult_ : dailySpinState_.lastReward;
+    const int highlightSlice = (!spinning && hasTodayReward) ? activeReward.sliceIndex : -1;
+
+    drawModalFrame(canvas, box, justRevealed ? kGold : kBorderFocus);
+
+    // Header: Title + Subtitle + Streak badge
+    const int streakVal = onlineAccount_ ? dailySpinState_.streak : 0;
+    const std::string streakTxt = loftCountText("Sequência: %1 dia", "Sequência: %1 dias", streakVal);
+    const int streakW = fonts_.bold.measure(streakTxt, 16) + 38;
+    const ui::Rect streakPill{box.x + box.w - 28 - streakW, box.y + 22, streakW, 38};
+    canvas.fillRect(streakPill, streakVal > 0 ? kGoldBg : ui::rgba(255, 255, 255, 16), 19);
+    canvas.strokeRect(streakPill, streakVal > 0 ? kGoldBorder : kBorderMuted, 1, 19);
+    canvas.fillCircle(static_cast<float>(streakPill.x + 17), static_cast<float>(streakPill.y + 19),
+                      5.0f, streakVal > 0 ? kGold : kTextDim);
+    fonts_.bold.draw(canvas, streakTxt, streakPill.x + 28,
+                     fonts_.bold.centeredY(streakPill.y, streakPill.h, 16), 16,
+                     streakVal > 0 ? kGold : kTextSecondary);
+
+    const int headerMaxW = std::max(240, streakPill.x - (box.x + 28) - 20);
+    fonts_.bold.drawTruncated(canvas, loftText("Roleta Diária"), box.x + 28, box.y + 18, 28,
+                              headerMaxW, kTextPrimary);
+    fonts_.regular.drawTruncated(
+        canvas,
+        loftText("Gire uma vez por dia para ganhar Gold, lanches, boosters e cadeiras raras!"),
+        box.x + 28, box.y + 52, 15, headerMaxW, kTextSecondary);
+    canvas.fillRect({box.x + 24, box.y + 82, box.w - 48, 1}, ui::rgba(255, 255, 255, 28));
+
+    // Left column backdrop panel around the wheel
+    const ui::Rect wheelPanel{box.x + 28, box.y + 98, 516, box.h - 126};
+    canvas.fillRect(wheelPanel, ui::rgba(11, 17, 30, 196), 16);
+    canvas.strokeRect(wheelPanel, ui::rgba(71, 85, 105, 120), 1, 16);
+
+    // 8-slice circular wheel disc
+    const ui::Image wheelImg = buildDailyWheelImage(L.wheelRadius, dailyWheelAngleRad_, highlightSlice);
+    canvas.fillCircle(static_cast<float>(L.wheelCx + 3), static_cast<float>(L.wheelCy + 7),
+                      static_cast<float>(L.wheelRadius + 14), ui::rgba(0, 0, 0, 130));
+    canvas.drawImage(wheelImg, L.wheelCx - wheelImg.w / 2, L.wheelCy - wheelImg.h / 2);
+
+    // 16 carnival bezel lights
+    constexpr float kTwoPi = 6.28318530718f;
+    const float studR = static_cast<float>(L.wheelRadius) + 6.0f;
+    const int phaseTick = spinning ? static_cast<int>(nowSec * 10.0f) : 0;
+    for (int b = 0; b < 16; ++b) {
+        const float a = -1.5707963268f + static_cast<float>(b) * (kTwoPi / 16.0f);
+        const float bx = static_cast<float>(L.wheelCx) + std::cos(a) * studR;
+        const float by = static_cast<float>(L.wheelCy) + std::sin(a) * studR;
+        const bool lit = ((b + phaseTick) & 1) == 0;
+        canvas.fillCircle(bx, by, 3.3f, lit ? ui::rgba(254, 240, 138) : ui::rgba(148, 163, 184, 180));
+    }
+
+    // Center hub emblem
+    const int hubG = fonts_.bold.measure("G", 20);
+    fonts_.bold.draw(canvas, "G", L.wheelCx - hubG / 2, L.wheelCy - 12, 20, kGold);
+
+    // Radial slice badges / item sprite previews
+    const float iconRadius = static_cast<float>(L.wheelRadius) * 0.63f;
+    for (int i = 0; i < 8; ++i) {
+        const auto& s = kDailyWheelSlices[static_cast<size_t>(i)];
+        const float ang = -1.5707963268f + static_cast<float>(i) * 0.7853981634f + dailyWheelAngleRad_;
+        const int ix = static_cast<int>(std::lround(static_cast<float>(L.wheelCx) + std::cos(ang) * iconRadius));
+        const int iy = static_cast<int>(std::lround(static_cast<float>(L.wheelCy) + std::sin(ang) * iconRadius));
+
+        if (s.goldAmount > 0) {
+            const ui::Rect pill{ix - 30, iy - 16, 60, 32};
+            canvas.fillRect(pill, ui::rgba(15, 23, 42, 218), 16);
+            canvas.strokeRect(pill, s.accent, 1, 16);
+            const std::string lbl = "+" + std::to_string(s.goldAmount) + "G";
+            const int tw = fonts_.bold.measure(lbl, 14);
+            fonts_.bold.draw(canvas, lbl, pill.x + (pill.w - tw) / 2,
+                             fonts_.bold.centeredY(pill.y, pill.h, 14), 14, kGold);
+        } else if (s.isBooster) {
+            drawBoosterPackEmblem(canvas, fonts_, {ix - 18, iy - 22, 36, 44});
+        } else if (const FurnitureSpec* spec = findFurnitureSpec(s.previewItemId)) {
+            const ui::Rect badge{ix - 23, iy - 23, 46, 46};
+            canvas.fillRect(badge, ui::rgba(15, 23, 42, 198), 11);
+            canvas.strokeRect(badge, s.accent, 1, 11);
+            LoftRenderer::drawFurnitureThumbnail(canvas, fonts_, {ix - 20, iy - 20, 40, 40}, *spec, nowSec);
+        }
+    }
+
+    // Top 12-o'clock pointer arrow
+    const int ptrX = L.wheelCx;
+    const int ptrTopY = L.wheelCy - L.wheelRadius - 20;
+    for (int row = 0; row < 28; ++row) {
+        const int halfSpan = std::max(1, (28 - row) * 14 / 28);
+        canvas.fillRect({ptrX - halfSpan - 2, ptrTopY + row, (halfSpan + 2) * 2, 1}, ui::rgba(15, 23, 42));
+        canvas.fillRect({ptrX - halfSpan, ptrTopY + row, halfSpan * 2, 1},
+                        row < 8 ? ui::rgba(254, 240, 138) : ui::rgba(245, 158, 11));
+    }
+    canvas.fillCircle(static_cast<float>(ptrX), static_cast<float>(ptrTopY + 4), 5.5f, ui::rgba(251, 191, 36));
+    canvas.strokeCircle(static_cast<float>(ptrX), static_cast<float>(ptrTopY + 4), 5.5f, 1.5f, ui::rgba(15, 23, 42));
+
+    // Action CTA & Close buttons below wheel
+    const bool canSpinOnline = onlineAccount_ && !waitingForAccount_ && dailySpinState_.canSpin;
+    if (spinning) {
+        drawPillButton(canvas, fonts_, L.spinBtn, loftText("Girando..."), true, kGold);
+    } else if (!onlineAccount_ || waitingForAccount_) {
+        drawPillButton(canvas, fonts_, L.spinBtn, loftText("Conexão online necessária"),
+                       dailySpinFocusBtn_ == 0, kBorderMuted);
+    } else if (canSpinOnline) {
+        const bool spinFocused = (dailySpinFocusBtn_ == 0);
+        canvas.fillRect(L.spinBtn, spinFocused ? ui::rgba(245, 158, 11, 72) : kGoldBg, 12);
+        canvas.strokeRect(L.spinBtn, spinFocused ? kGold : kGoldBorder, spinFocused ? 2 : 1, 12);
+        const std::string cta = loftText("Girar Roleta Grátis");
+        const int tw = std::min(L.spinBtn.w - 24, fonts_.bold.measure(cta, 19));
+        fonts_.bold.drawTruncated(canvas, cta, L.spinBtn.x + (L.spinBtn.w - tw) / 2,
+                                  fonts_.bold.centeredY(L.spinBtn.y, L.spinBtn.h, 19),
+                                  19, L.spinBtn.w - 24, spinFocused ? ui::rgba(254, 249, 195) : kGold);
+    } else {
+        const std::string nextTxt = loftFormatText(
+            "Próximo giro em %1", formatCountdownHms(liveDailySpinResetSec(nowMs)));
+        drawPillButton(canvas, fonts_, L.spinBtn, nextTxt, dailySpinFocusBtn_ == 0, kEmerald);
+    }
+    drawPillButton(canvas, fonts_, L.closeBtn, loftText("Voltar"),
+                   !spinning && dailySpinFocusBtn_ == 1, kAccentBlue);
+
+    // Footer reset note under buttons
+    const std::string footerNote = !dailySpinErrorMsg_.empty()
+                                       ? dailySpinErrorMsg_
+                                       : std::string(loftText("Renova às 21h (Brasília) • 00h UTC"));
+    const ui::Color footerCol = !dailySpinErrorMsg_.empty() ? ui::rgba(252, 165, 165) : kTextDim;
+    const int fnW = std::min(wheelPanel.w - 24, fonts_.semibold.measure(footerNote, 13));
+    fonts_.semibold.drawTruncated(canvas, footerNote,
+                                  wheelPanel.x + (wheelPanel.w - fnW) / 2,
+                                  L.spinBtn.y + L.spinBtn.h + 14, 13, wheelPanel.w - 24, footerCol);
+
+    // Right column top: Celebratory Reward Reveal Banner OR Ready/Offline Card
+    const ui::Rect banner = L.bannerBox;
+    if (!onlineAccount_ || waitingForAccount_) {
+        canvas.fillRect(banner, ui::rgba(30, 41, 59, 215), 16);
+        canvas.strokeRect(banner, ui::rgba(248, 113, 113, 150), 2, 16);
+        fonts_.bold.drawTruncated(canvas, loftText("Conexão online necessária"),
+                                  banner.x + 22, banner.y + 20, 22, banner.w - 44, ui::rgba(252, 165, 165));
+        drawWrappedRegularText(
+            canvas, fonts_.regular,
+            loftText("Conecte-se online ao Loft para girar a Roleta Diária."),
+            banner.x + 22, banner.y + 58, banner.w - 44, 16, 24, 3, kTextSecondary);
+    } else if (hasTodayReward && !spinning) {
+        canvas.fillRect(banner, justRevealed ? ui::rgba(45, 34, 12, 232) : ui::rgba(16, 34, 32, 224), 16);
+        canvas.strokeRect(banner, justRevealed ? kGold : kEmerald, 2, 16);
+
+        const ui::Rect iconBox{banner.x + 18, banner.y + (banner.h - 124) / 2, 124, 124};
+        if (activeReward.kind == "gold") {
+            drawGoldTreasureEmblem(canvas, fonts_, iconBox, activeReward.amount);
+        } else if (activeReward.kind == "booster") {
+            canvas.fillRect(iconBox, ui::rgba(15, 23, 42, 180), 14);
+            canvas.strokeRect(iconBox, ui::rgba(192, 132, 252, 160), 1, 14);
+            drawBoosterPackEmblem(canvas, fonts_, {iconBox.x + 24, iconBox.y + 12, 76, 100});
+        } else if (const FurnitureSpec* spec = findFurnitureSpec(activeReward.rewardId)) {
+            canvas.fillRect(iconBox, ui::rgba(15, 23, 42, 195), 14);
+            canvas.strokeRect(iconBox, kGoldBorder, 1, 14);
+            LoftRenderer::drawFurnitureThumbnail(canvas, fonts_,
+                                                 {iconBox.x + 8, iconBox.y + 8, iconBox.w - 16, iconBox.h - 16},
+                                                 *spec, nowSec);
+        }
+
+        const int tx = iconBox.x + iconBox.w + 20;
+        const int twMax = banner.x + banner.w - 20 - tx;
+        const char* eyebrow = justRevealed ? "PRÊMIO CONQUISTADO!" : "PRÊMIO DE HOJE";
+        fonts_.bold.drawTruncated(canvas, loftText(eyebrow), tx, banner.y + 22, 14, twMax,
+                                  justRevealed ? kGold : kEmerald);
+
+        const std::string prizeTitle = describeDailySpinRewardTitle(activeReward);
+        fonts_.bold.drawTruncated(canvas, prizeTitle, tx, banner.y + 46, 25, twMax, kTextPrimary);
+
+        std::string desc;
+        if (activeReward.kind == "gold") {
+            desc = loftText("Creditado instantaneamente na sua carteira do Loft.");
+        } else if (activeReward.kind == "booster") {
+            desc = loftText("5 cartas adicionadas à sua coleção de PSBox TCG!");
+        } else {
+            desc = loftText("Adicionado ao seu Inventário do Loft (+1 unidade).");
+        }
+        drawWrappedRegularText(canvas, fonts_.regular, desc, tx, banner.y + 86, twMax, 15, 21, 2, kTextSecondary);
+
+        if (activeReward.kind == "booster" && !activeReward.cards.empty()) {
+            int cxChip = tx;
+            const int chipY = banner.y + 132;
+            for (size_t ci = 0; ci < std::min<size_t>(activeReward.cards.size(), 5); ++ci) {
+                const auto cv = cardVariant(activeReward.cards[ci]);
+                const auto* cSpec = tcg::TcgCatalog::shared().findCard(cv.cardId);
+                const std::string cLbl = cSpec ? tcg::tcgText(cSpec->name.c_str()) : cv.cardId;
+                const int wChip = std::min(92, fonts_.semibold.measure(cLbl, 11) + 14);
+                if (cxChip + wChip > banner.x + banner.w - 16) break;
+                ui::Rect cr{cxChip, chipY, wChip, 22};
+                canvas.fillRect(cr, ui::rgba(109, 40, 217, 52), 6);
+                canvas.strokeRect(cr, ui::rgba(192, 132, 252, 150), 1, 6);
+                fonts_.semibold.drawTruncated(canvas, cLbl, cr.x + 7,
+                                              fonts_.semibold.centeredY(cr.y, cr.h, 11),
+                                              11, cr.w - 12, ui::rgba(233, 213, 255));
+                cxChip += wChip + 6;
+            }
+        }
+    } else {
+        canvas.fillRect(banner, ui::rgba(15, 28, 38, 216), 16);
+        canvas.strokeRect(banner, kEmeraldBorder, 1, 16);
+        fonts_.bold.drawTruncated(canvas, loftText("CHECK-IN DIÁRIO DISPONÍVEL"),
+                                  banner.x + 22, banner.y + 20, 14, banner.w - 44, kEmerald);
+        fonts_.bold.drawTruncated(canvas, loftText("Sua tentativa grátis de hoje está pronta!"),
+                                  banner.x + 22, banner.y + 44, 22, banner.w - 44, kTextPrimary);
+        drawWrappedRegularText(
+            canvas, fonts_.regular,
+            loftText("Concorra a Gold, lanches, bebidas, pacotes S01 de PSBox TCG e cadeiras raras para o seu Loft."),
+            banner.x + 22, banner.y + 80, banner.w - 44, 15, 21, 2, kTextSecondary);
+        if (dailySpinState_.lastReward.valid) {
+            const std::string lastStr = loftFormatText(
+                "Último prêmio: %1", describeDailySpinRewardTitle(dailySpinState_.lastReward));
+            fonts_.semibold.drawTruncated(canvas, lastStr, banner.x + 22, banner.y + 134,
+                                          14, banner.w - 44, kGold);
+        }
+    }
+
+    // Right column bottom: 8-slice Odds & Prizes Legend
+    const int legendTitleY = L.bannerBox.y + L.bannerBox.h + 18;
+    fonts_.bold.draw(canvas, loftText("Prêmios e Probabilidades"),
+                     L.bannerBox.x, legendTitleY, 18, kTextPrimary);
+    const std::string countLbl = loftText("8 fatias");
+    const int cntW = fonts_.semibold.measure(countLbl, 14);
+    fonts_.semibold.draw(canvas, countLbl, L.bannerBox.x + L.bannerBox.w - cntW,
+                         legendTitleY + 3, 14, kTextDim);
+
+    for (int i = 0; i < 8; ++i) {
+        const auto& s = kDailyWheelSlices[static_cast<size_t>(i)];
+        const ui::Rect cell = L.legendCells[static_cast<size_t>(i)];
+        const bool won = (highlightSlice == i);
+
+        canvas.fillRect(cell, won ? ui::rgba(251, 191, 36, 34) : kRowBg, 12);
+        canvas.strokeRect(cell, won ? kGold : kBorderMuted, won ? 2 : 1, 12);
+
+        const ui::Rect miniBox{cell.x + 10, cell.y + (cell.h - 52) / 2, 52, 52};
+        if (s.goldAmount > 0) {
+            drawGoldTreasureEmblem(canvas, fonts_, miniBox, s.goldAmount);
+        } else if (s.isBooster) {
+            canvas.fillRect(miniBox, ui::rgba(15, 23, 42, 180), 10);
+            drawBoosterPackEmblem(canvas, fonts_, {miniBox.x + 8, miniBox.y + 4, 36, 44});
+        } else if (const FurnitureSpec* spec = findFurnitureSpec(s.previewItemId)) {
+            canvas.fillRect(miniBox, ui::rgba(15, 23, 42, 185), 10);
+            canvas.strokeRect(miniBox, ui::withAlpha(s.accent, 140), 1, 10);
+            LoftRenderer::drawFurnitureThumbnail(
+                canvas, fonts_, {miniBox.x + 4, miniBox.y + 4, 44, 44}, *spec, nowSec);
+        }
+
+        const std::string oddsStr = s.oddsLabel;
+        const int oddsW = fonts_.bold.measure(oddsStr, 13) + 16;
+        const ui::Rect oddsPill{cell.x + cell.w - oddsW - 10, cell.y + 10, oddsW, 24};
+        canvas.fillRect(oddsPill, ui::withAlpha(s.accent, 34), 12);
+        canvas.strokeRect(oddsPill, ui::withAlpha(s.accent, 155), 1, 12);
+        fonts_.bold.draw(canvas, oddsStr, oddsPill.x + 8,
+                         fonts_.bold.centeredY(oddsPill.y, oddsPill.h, 13), 13, s.accent);
+
+        const int textX = miniBox.x + miniBox.w + 12;
+        const int titleMaxW = std::max(60, oddsPill.x - textX - 8);
+        const int subMaxW = std::max(80, cell.x + cell.w - 12 - textX);
+        const std::string sliceTitle = s.goldAmount > 0 ? std::string(s.title) : std::string(loftText(s.title));
+        fonts_.bold.drawTruncated(canvas, sliceTitle, textX, cell.y + 13, 16, titleMaxW,
+                                  won ? kGold : kTextPrimary);
+        fonts_.regular.drawTruncated(canvas, loftText(s.subtitle), textX, cell.y + cell.h - 29,
+                                     13, subMaxW, kTextSecondary);
+    }
 }
 
 } // namespace xc::loft

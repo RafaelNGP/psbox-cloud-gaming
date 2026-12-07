@@ -2259,6 +2259,169 @@ class EconomyTest(unittest.TestCase):
                         db, "tcg", "123", 200, {"match": "b" * 32, "moves": [[0, -1, -1]]}
                     )
 
+    def get(self, path, auth):
+        status = []
+        response = economy.application(
+            dict(
+                PATH_INFO="/v1/" + path,
+                REQUEST_METHOD="GET",
+                HTTP_AUTHORIZATION=auth,
+                **{"wsgi.input": io.BytesIO(b"")},
+            ),
+            lambda code, headers: status.append(code),
+        )
+        return int(status[0][:3]), json.loads(response[0])
+
+    def test_daily_spin_wheel_limits_streaks_idempotency_and_rewards(self):
+        # Verify exact 8 slices and 1000 total weight
+        self.assertEqual(len(economy.DAILY_SPIN_SLICES), 8)
+        self.assertEqual([s[0] for s in economy.DAILY_SPIN_SLICES], list(range(8)))
+        self.assertEqual(sum(s[3] for s in economy.DAILY_SPIN_SLICES), 1000)
+
+        base_day = 1765065600  # 2025-12-07 00:00:00 UTC
+        with patch.object(economy, "time", return_value=base_day + 3600):
+            sess = self.post("session", "test-A")[1]
+        auth = "Bearer " + sess["token"]
+        self.assertEqual(
+            sess["dailySpin"],
+            {
+                "canSpin": True,
+                "spinDay": "2025-12-07",
+                "streak": 0,
+                "nextResetSec": 82800,
+                "lastReward": None,
+            },
+        )
+        with patch.object(economy, "time", return_value=base_day + 3600):
+            code_get, ds_get = self.get("daily-spin", auth)
+            code_me, me_get = self.get("me", auth)
+        self.assertEqual((code_get, ds_get["canSpin"], ds_get["dailySpin"]["streak"]), (200, True, 0))
+        self.assertEqual((code_me, me_get["dailySpin"]["canSpin"]), (200, True))
+        self.assertEqual(self.get("daily-spin", "Bearer invalid")[0], 401)
+
+        # Day 1: Force slice 4 (+20 Gold, roll=800) via POST /v1/daily-spin + test idempotent retry & 1/day limit
+        req_d1 = "1" * 32
+        with patch.object(economy, "time", return_value=base_day + 3610), patch.object(
+            economy.secrets, "randbelow", side_effect=[800]
+        ):
+            code, spin1 = self.post("daily-spin", auth, request_id=req_d1)
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            spin1["dailySpinResult"],
+            {
+                "spinDay": "2025-12-07",
+                "streak": 1,
+                "sliceIndex": 4,
+                "kind": "gold",
+                "rewardId": "gold",
+                "amount": 20,
+                "cards": [],
+                "createdAt": base_day + 3610,
+            },
+        )
+        self.assertEqual(spin1["gold"], 220)
+        self.assertFalse(spin1["dailySpin"]["canSpin"])
+        self.assertEqual(spin1["dailySpin"]["streak"], 1)
+        self.assertEqual(spin1["transactions"][-1]["description"], "Roleta diária")
+        self.assertEqual(spin1["transactions"][-1]["delta"], 20)
+        self.assertTrue(any(c["id"] == "daily_spin:2025-12-07" and c["amount"] == 20 for c in spin1["goldCredits"]))
+
+        # Idempotent retry with same request_id returns 200 and does NOT double-credit Gold
+        with patch.object(economy, "time", return_value=base_day + 3620):
+            code_retry, retry1 = self.post("daily-spin", auth, request_id=req_d1)
+        self.assertEqual((code_retry, retry1["gold"], retry1["dailySpinResult"]["sliceIndex"]), (200, 220, 4))
+
+        # Second spin on same day with new or empty request_id is rejected with 409 Conflict
+        with patch.object(economy, "time", return_value=base_day + 3630):
+            self.assertEqual(self.post("daily-spin", auth, request_id="2" * 32)[0], 409)
+            self.assertEqual(self.post("daily-spin", auth)[0], 409)
+
+        # Day 2 (consecutive): status shows streak=1 & canSpin=True; force slice 7 (Cadeira Rara -> chair_gamer)
+        day2 = base_day + 86400 + 500
+        with patch.object(economy, "time", return_value=day2):
+            sess = self.post("session", "test-A")[1]
+            auth = "Bearer " + sess["token"]
+        self.assertEqual((sess["dailySpin"]["canSpin"], sess["dailySpin"]["streak"]), (True, 1))
+        # Reusing Day 1's request_id on Day 2 is rejected with 409
+        with patch.object(economy, "time", return_value=day2):
+            self.assertEqual(self.post("daily-spin", auth, request_id=req_d1)[0], 409)
+
+        with patch.object(economy, "time", return_value=day2), patch.object(
+            economy.secrets, "randbelow", side_effect=[995, 99]
+        ):
+            code2, spin2 = self.post("daily-spin", auth, requestId="3" * 32)
+        self.assertEqual(code2, 200)
+        self.assertEqual(spin2["dailySpinResult"]["sliceIndex"], 7)
+        self.assertEqual(spin2["dailySpinResult"]["kind"], "item")
+        self.assertEqual(spin2["dailySpinResult"]["rewardId"], "chair_gamer")
+        self.assertEqual(spin2["dailySpinResult"]["streak"], 2)
+        self.assertEqual(spin2["inventory"].get("chair_gamer"), 1)
+
+        # Place won chair_gamer in room_edits and verify ownership persists cleanly across saves!
+        new_placements = list(spin2["placements"]) + [
+            {"instance": "won_chair_1", "item": "chair_gamer", "x": 6, "y": 6, "rot": 0, "surface": None}
+        ]
+        with patch.object(economy, "time", return_value=day2 + 10):
+            edit_code, edited = self.post(
+                "edit",
+                auth,
+                request_id="4" * 32,
+                revision=spin2["revision"],
+                placements=new_placements,
+            )
+        self.assertEqual(edit_code, 200)
+        self.assertEqual(edited["inventory"].get("chair_gamer"), 1)
+        self.assertTrue(any(p["instance"] == "won_chair_1" and p["item"] == "chair_gamer" for p in edited["placements"]))
+
+        # Day 3 (consecutive): force slice 5 (Pacote TCG -> 5 S01 cards) via /v1/edit dailySpin path
+        day3 = base_day + 2 * 86400 + 500
+        cards_before = sum(edited["collection"].values())
+        with patch.object(economy, "time", return_value=day3):
+            sess = self.post("session", "test-A")[1]
+            auth = "Bearer " + sess["token"]
+        with patch.object(economy, "time", return_value=day3), patch.object(
+            economy.secrets, "randbelow", side_effect=[920]
+        ):
+            code3, spin3 = self.post("edit", auth, dailySpin=True, request_id="5" * 32, revision=edited["revision"])
+        self.assertEqual(code3, 200)
+        self.assertEqual(spin3["dailySpinResult"]["sliceIndex"], 5)
+        self.assertEqual(spin3["dailySpinResult"]["kind"], "booster")
+        self.assertEqual(spin3["dailySpinResult"]["streak"], 3)
+        self.assertEqual(len(spin3["dailySpinResult"]["cards"]), 5)
+        self.assertEqual(sum(spin3["collection"].values()), cards_before + 5)
+        self.assertEqual(spin3["packsOpened"], 1)
+
+        # Skip Day 4 -> on Day 5 streak resets to 0 before spin, and becomes 1 after spin (Food slice 1)
+        day5 = base_day + 4 * 86400 + 500
+        with patch.object(economy, "time", return_value=day5):
+            sess = self.post("session", "test-A")[1]
+            auth = "Bearer " + sess["token"]
+        self.assertEqual((sess["dailySpin"]["canSpin"], sess["dailySpin"]["streak"]), (True, 0))
+        with patch.object(economy, "time", return_value=day5), patch.object(
+            economy.secrets, "randbelow", side_effect=[350, 3]
+        ):
+            code5, spin5 = self.post("daily-spin", auth, request_id="6" * 32)
+        self.assertEqual(code5, 200)
+        self.assertEqual(spin5["dailySpinResult"]["sliceIndex"], 1)
+        self.assertEqual(spin5["dailySpinResult"]["rewardId"], "food_pizza")
+        self.assertEqual(spin5["dailySpinResult"]["streak"], 1)
+        self.assertEqual(spin5["inventory"].get("food_pizza"), 1)
+
+        # Day 6: Drink slice 3
+        day6 = base_day + 5 * 86400 + 500
+        with patch.object(economy, "time", return_value=day6):
+            sess = self.post("session", "test-A")[1]
+            auth = "Bearer " + sess["token"]
+        with patch.object(economy, "time", return_value=day6), patch.object(
+            economy.secrets, "randbelow", side_effect=[700, 1]
+        ):
+            code6, spin6 = self.post("daily-spin", auth, request_id="7" * 32)
+        self.assertEqual(code6, 200)
+        self.assertEqual(spin6["dailySpinResult"]["sliceIndex"], 3)
+        self.assertTrue(spin6["dailySpinResult"]["rewardId"].startswith("drink_"))
+        self.assertEqual(spin6["dailySpinResult"]["streak"], 2)
+        self.assertEqual(spin6["inventory"].get(spin6["dailySpinResult"]["rewardId"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

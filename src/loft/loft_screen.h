@@ -45,7 +45,35 @@ public:
         PokerGame,
         KartGame,
         TcgGame,
-        Feedback
+        Feedback,
+        DailyWheel
+    };
+
+    enum class DailySpinPhase {
+        Idle = 0,
+        Requesting,
+        Spinning,
+        Revealed
+    };
+
+    struct DailySpinReward {
+        bool valid = false;
+        std::string spinDay;
+        int streak = 0;
+        int sliceIndex = 0;
+        std::string kind;
+        std::string rewardId;
+        int amount = 0;
+        std::vector<std::string> cards;
+    };
+
+    struct DailySpinStatus {
+        bool canSpin = false;
+        std::string spinDay;
+        int streak = 0;
+        int nextResetSec = 0;
+        uint64_t syncedAtMs = 0;
+        DailySpinReward lastReward{};
     };
 
     enum class UnoAnimPhase {
@@ -162,6 +190,15 @@ public:
     std::string offlineFeedbackPath() const;
     bool submitFeedbackNow();
 
+    // Daily Wheel helpers
+    const DailySpinStatus& dailySpinStatus() const { return dailySpinState_; }
+    DailySpinPhase dailySpinPhase() const { return dailySpinPhase_; }
+    const DailySpinReward& dailySpinResult() const { return dailySpinResult_; }
+    float dailyWheelAngleRad() const { return dailyWheelAngleRad_; }
+    const std::string& dailySpinErrorMessage() const { return dailySpinErrorMsg_; }
+    bool triggerDailySpinNow();
+    void fastForwardDailySpinAnimation();
+
 private:
     void renderTopBar(ui::Canvas& canvas, uint64_t nowMs);
     enum class GoldHud { CreditsOnly, BoosterShop, Loft };
@@ -169,7 +206,7 @@ private:
     void trackGoldCredits(const json::Value& snapshot);
     void renderBottomHud(ui::Canvas& canvas);
     void renderToast(ui::Canvas& canvas);
-    void renderStartMenu(ui::Canvas& canvas);
+    void renderStartMenu(ui::Canvas& canvas, uint64_t nowMs);
     void renderInventoryDrawer(ui::Canvas& canvas);
     void renderSellConfirmModal(ui::Canvas& canvas, float nowSec);
     void renderDesignDrawer(ui::Canvas& canvas, float nowSec);
@@ -183,6 +220,7 @@ private:
     void renderMultiplayerModal(ui::Canvas& canvas);
     void renderSettingsModal(ui::Canvas& canvas);
     void renderFeedbackModal(ui::Canvas& canvas, float nowSec);
+    void renderDailyWheelModal(ui::Canvas& canvas, uint64_t nowMs, float nowSec);
 
     void resetUnoUiState(bool startNew);
     void beginUnoTurnLeadIn(int botPlayer);
@@ -192,6 +230,9 @@ private:
     void awardKartVictoryIfNeeded();
     void pollKartSettlement();
     void pollFeedbackSubmission();
+    void pollDailySpinSubmission();
+    void flushPendingDailySpinSnapshot();
+    int liveDailySpinResetSec(uint64_t nowMs) const;
     bool saveOfflineFeedback(const std::string& category, const std::string& message);
     void bindOnlineTcgCallbacks();
     void syncTcgState();
@@ -366,6 +407,21 @@ private:
     std::string feedbackMessage_;
     std::string feedbackStatusMsg_;
     bool feedbackStatusError_ = false;
+
+    // Daily Wheel modal state
+    struct DailySpinSubmission;
+    std::shared_ptr<DailySpinSubmission> pendingDailySpin_;
+    json::Value pendingDailySpinSnapshot_;
+    DailySpinStatus dailySpinState_{};
+    DailySpinPhase dailySpinPhase_ = DailySpinPhase::Idle;
+    DailySpinReward dailySpinResult_{};
+    float dailyWheelAngleRad_ = 0.0f;
+    float dailyWheelStartAngleRad_ = 0.0f;
+    float dailyWheelTargetAngleRad_ = 0.0f;
+    float dailySpinElapsedSec_ = 0.0f;
+    float dailySpinDurationSec_ = 2.8f;
+    int dailySpinFocusBtn_ = 0; // 0=Spin CTA, 1=Close/Back
+    std::string dailySpinErrorMsg_;
 };
 
 } // namespace xc::loft

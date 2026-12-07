@@ -133,6 +133,7 @@ json::Value sendEdit(json::Value edit) {
     }
     const bool liveCheckout = edit["stripeLiveCheckout"].asBool();
     const bool checkout = liveCheckout || edit["stripeTestCheckout"].asBool();
+    const bool dailySpin = edit.has("dailySpin");
     const bool uno = edit.has("uno");
     const bool poker = edit.has("poker");
     const bool kart = edit.has("kart");
@@ -142,7 +143,7 @@ json::Value sendEdit(json::Value edit) {
 
     net::Request request;
     request.method = "POST";
-    request.url = std::string(PSBOX_LOFT_ECONOMY_ORIGIN) + (liveCheckout ? "/v1/stripe/checkout" : checkout ? "/v1/stripe/test-checkout" : uno ? "/v1/uno" : poker ? "/v1/poker" : kart ? "/v1/kart" : tcg ? "/v1/tcg" : "/v1/edit");
+    request.url = std::string(PSBOX_LOFT_ECONOMY_ORIGIN) + (liveCheckout ? "/v1/stripe/checkout" : checkout ? "/v1/stripe/test-checkout" : dailySpin ? "/v1/daily-spin" : uno ? "/v1/uno" : poker ? "/v1/poker" : kart ? "/v1/kart" : tcg ? "/v1/tcg" : "/v1/edit");
     request.headers = {{"Authorization", "Bearer " + bearer}, {"Content-Type", "application/json"}};
     configureTransport(request);
     const bool kartFinish = kart && edit.has("replay");

@@ -1277,7 +1277,8 @@ def tcg_pack_section(db, query):
 
 
 EVENT_LABELS = {"visit": "Entrou no Loft", "purchase": "Fez uma compra",
-                "win": "Ganhou a partida", "loss": "Perdeu a partida"}
+                "win": "Ganhou a partida", "loss": "Perdeu a partida",
+                "daily_spin": "Girou a roleta diária"}
 
 
 def visit_hour(value):
@@ -1291,11 +1292,11 @@ def user_timeline(db, xuid, query):
     last = visit_hour(latest) if latest is not None else "Ainda sem entrada confirmada"
     before = int(query.get("evento_antes", [str(1 << 62)])[0])
     events = db.execute("""SELECT id,kind,detail,created FROM loft_events WHERE xuid=? AND id<?
-                           AND kind IN ('visit','purchase','win','loss')
+                           AND kind IN ('visit','purchase','win','loss','daily_spin')
                            ORDER BY id DESC LIMIT 21""", (xuid, before)).fetchall()
     rows = []
     for _, kind, detail, at in events[:20]:
-        label = EVENT_LABELS[kind]
+        label = tr(EVENT_LABELS[kind])
         rows.append((visit_hour(at) if kind == "visit" else timestamp(at) + " (Brasília)", label,
                      escape(GAMES.get(detail, SHOP_NAMES.get(detail, detail)))))
     more = f'<a href="?evento_antes={events[19][0]}#linha-do-tempo">Eventos anteriores</a>' if len(events)>20 else ""

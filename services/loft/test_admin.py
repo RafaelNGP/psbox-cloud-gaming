@@ -909,6 +909,27 @@ class AdminTest(unittest.TestCase):
                 self.assertEqual(b_leg_d.count(b"<code>presence</code>"), 1)
                 self.assertIn(b'<strong class="positive">+150</strong>', b_leg_d)
 
+    def test_daily_spin_ledger_and_timeline_i18n_in_all_6_languages(self):
+        with closing(economy.open_db()) as db, db:
+            economy.provision(db, "123", 100)
+            with patch.object(economy.secrets, "randbelow", return_value=800):
+                res = economy.perform_daily_spin(db, "123", "e" * 32, now=1765069200)
+            self.assertEqual((res["sliceIndex"], res["kind"], res["amount"]), (4, "gold", 20))
+
+        expected_labels = {
+            "pt-BR": ("Roleta diária", "Girou a roleta diária"),
+            "en": ("Daily wheel", "Spun the daily wheel"),
+            "es": ("Ruleta diaria", "Giró la ruleta diaria"),
+            "fr": ("Roue quotidienne", "A tourné la roue quotidienne"),
+            "de": ("Tägliches Glücksrad", "Hat am täglichen Glücksrad gedreht"),
+            "it": ("Ruota giornaliera", "Ha girato la ruota giornaliera"),
+        }
+        for lang, (ledger_label, event_label) in expected_labels.items():
+            status, _, body = self.request("/usuarios/123", language=lang)
+            self.assertEqual(status, 200)
+            self.assertIn(ledger_label.encode("utf-8"), body)
+            self.assertIn(event_label.encode("utf-8"), body)
+
 
 if __name__ == "__main__":
     unittest.main()

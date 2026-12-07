@@ -2605,6 +2605,20 @@ MESSAGES = {
         "Karte der TCG-Wochenvitrine",
         "Carta della Vetrina Settimanale TCG"
     ],
+    "Roleta diária": [
+        "Daily wheel",
+        "Ruleta diaria",
+        "Roue quotidienne",
+        "Tägliches Glücksrad",
+        "Ruota giornaliera"
+    ],
+    "Girou a roleta diária": [
+        "Spun the daily wheel",
+        "Giró la ruleta diaria",
+        "A tourné la roue quotidienne",
+        "Hat am täglichen Glücksrad gedreht",
+        "Ha girato la ruota giornaliera"
+    ],
     "Venda de Item": [
         "Item Sale",
         "Venta de artículos",

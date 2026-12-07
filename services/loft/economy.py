@@ -114,6 +114,26 @@ FEEDBACK_MIN_LENGTH = 5
 FEEDBACK_MAX_LENGTH = 500
 FEEDBACK_HOURLY_LIMIT = 3
 FEEDBACK_DAILY_LIMIT = 10
+DAILY_SPIN_SLICES = (
+    (0, "gold", 5, 300),
+    (1, "item", 1, 120),
+    (2, "gold", 10, 240),
+    (3, "item", 1, 110),
+    (4, "gold", 20, 140),
+    (5, "booster", 1, 35),
+    (6, "gold", 35, 45),
+    (7, "item", 1, 10),
+)
+DAILY_SPIN_FOODS = ("food_choco", "food_bread", "food_cake", "food_pizza")
+DAILY_SPIN_DRINKS = tuple(k for k in CATALOG["prices"] if k.startswith("drink_"))
+DAILY_SPIN_RARE_CHAIRS = (
+    ("stool_wood", 26),
+    ("stool_classic", 22),
+    ("chair_cafe", 20),
+    ("stool_scandi", 16),
+    ("chair_lounge", 10),
+    ("chair_gamer", 6),
+)
 
 
 class RateLimited(Exception):
@@ -310,6 +330,20 @@ CREATE TABLE IF NOT EXISTS player_feedback (
 );
 CREATE INDEX IF NOT EXISTS idx_player_feedback_status_created ON player_feedback(status, created DESC);
 CREATE INDEX IF NOT EXISTS idx_player_feedback_xuid_created ON player_feedback(xuid, created DESC);
+CREATE TABLE IF NOT EXISTS daily_spins (
+    xuid TEXT NOT NULL REFERENCES accounts,
+    spin_day TEXT NOT NULL,
+    streak INTEGER NOT NULL,
+    slice_index INTEGER NOT NULL,
+    reward_kind TEXT NOT NULL,
+    reward_id TEXT NOT NULL,
+    reward_amount INTEGER NOT NULL,
+    reward_json TEXT NOT NULL,
+    request_id TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY(xuid, spin_day)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_spins_xuid_request ON daily_spins(xuid, request_id) WHERE request_id != '';
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires);
 CREATE INDEX IF NOT EXISTS idx_uno_matches_expires ON uno_matches(expires);
 CREATE INDEX IF NOT EXISTS idx_poker_matches_expires ON poker_matches(expires);
@@ -345,6 +379,7 @@ def init_db(db):
         ("admin_activity", "min_duration_seconds", "INTEGER"),
         ("admin_activity", "max_duration_seconds", "INTEGER"),
         ("admin_activity", "reward_gold", "INTEGER NOT NULL DEFAULT 0"),
+        ("daily_spins", "request_id", "TEXT NOT NULL DEFAULT ''"),
     )
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -913,6 +948,8 @@ def describe_ledger_ref(ref):
         return "Pacote de Booster TCG"
     if prefix == "weekly-card":
         return "Carta da Vitrine Semanal TCG"
+    if prefix == "daily_spin":
+        return "Roleta diária"
     if prefix == "uno":
         return "Vitória no PSBox Cards (UNO)"
     if prefix == "poker":
@@ -981,7 +1018,7 @@ def snapshot(db, xuid, now=None, *, passive_today=None):
         SELECT ref, delta, created FROM ledger
         WHERE xuid=? AND delta > 0 AND (
             ref = 'presence' OR ref LIKE 'presence:%' OR ref LIKE 'uno:%' OR ref LIKE 'poker:%'
-            OR ref LIKE 'kart:%' OR ref LIKE 'tcg:%'
+            OR ref LIKE 'kart:%' OR ref LIKE 'tcg:%' OR ref LIKE 'daily_spin:%'
         )
         ORDER BY created DESC, rowid DESC LIMIT 32
     """, (xuid,)).fetchall()
@@ -1009,6 +1046,7 @@ def snapshot(db, xuid, now=None, *, passive_today=None):
     result["minigameRewards"] = replay_rewards_available()
     result["pokerPilot"] = result["minigameRewards"]  # Compatibility with existing builds.
     result["tcgWeeklyShop"] = player_weekly_tcg_shop(db, xuid, now=now)
+    result["dailySpin"] = daily_spin_status(db, xuid, now=now)
     return result
 
 
@@ -1209,12 +1247,7 @@ def buy_weekly_card(db, xuid, request_id, slot, *, week_key=None, now=None):
     return dict(weekKey=shop["weekKey"], slot=slot, card=card_id, rarity=offer["rarity"], price=price)
 
 
-def open_booster(db, xuid, request_id, state, now=None):
-    config = CATALOG["booster"]
-    price = config["boosterPriceGold"]
-    if balance(db, xuid) < max(1, price):
-        raise Conflict
-    now = int(time()) if now is None else now
+def _roll_booster_pack(db, xuid, config):
     rng = random.SystemRandom()
     cards = config["cards"]
     energy = [card for card in cards if card[2]]
@@ -1235,6 +1268,16 @@ def open_booster(db, xuid, request_id, state, now=None):
         db.execute("""INSERT INTO pack_card_counts VALUES(?,?,1) ON CONFLICT(set_code,card)
                       DO UPDATE SET quantity=quantity+1""", (config["setCode"], key))
         pulls.append(dict(card=key, new=new))
+    return pulls
+
+
+def open_booster(db, xuid, request_id, state, now=None):
+    config = CATALOG["booster"]
+    price = config["boosterPriceGold"]
+    if balance(db, xuid) < max(1, price):
+        raise Conflict
+    now = int(time()) if now is None else now
+    pulls = _roll_booster_pack(db, xuid, config)
     db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
                (xuid, "booster:" + request_id, -price, now))
     db.execute("""INSERT INTO booster_sales VALUES(?,?,1) ON CONFLICT(xuid,set_code)
@@ -1242,6 +1285,170 @@ def open_booster(db, xuid, request_id, state, now=None):
     record_event(db, xuid, "purchase", now, "Booster " + config["setCode"])
     state["packsOpened"] = state.get("packsOpened", 0) + 1
     return pulls
+
+
+def _utc_spin_day(now):
+    now_i = int(now)
+    day_num = now_i // 86400
+    day_start = day_num * 86400
+    spin_day = datetime.fromtimestamp(day_start, timezone.utc).strftime("%Y-%m-%d")
+    prev_day = datetime.fromtimestamp((day_num - 1) * 86400, timezone.utc).strftime("%Y-%m-%d")
+    next_reset_sec = max(0, (day_start + 86400) - now_i)
+    return spin_day, prev_day, next_reset_sec
+
+
+def _format_daily_spin_row(row):
+    r_day, r_streak, r_slice, r_kind, r_id, r_amt, r_json, r_created = row
+    parsed = json.loads(r_json) if r_json else {}
+    return dict(
+        spinDay=r_day,
+        streak=r_streak,
+        sliceIndex=r_slice,
+        kind=r_kind,
+        rewardId=r_id,
+        amount=r_amt,
+        cards=parsed.get("cards", []),
+        createdAt=r_created,
+    )
+
+
+def daily_spin_status(db, xuid, now=None):
+    now = int(time()) if now is None else int(now)
+    spin_day, prev_day, next_reset_sec = _utc_spin_day(now)
+    row = db.execute(
+        """SELECT spin_day, streak, slice_index, reward_kind, reward_id, reward_amount, reward_json, created_at
+           FROM daily_spins WHERE xuid=? ORDER BY spin_day DESC LIMIT 1""",
+        (xuid,),
+    ).fetchone()
+    last_reward = None
+    can_spin = True
+    streak = 0
+    if row is not None:
+        last_reward = _format_daily_spin_row(row)
+        if row[0] == spin_day:
+            can_spin = False
+            streak = row[1]
+        elif row[0] == prev_day:
+            can_spin = True
+            streak = row[1]
+        else:
+            can_spin = True
+            streak = 0
+    return dict(
+        canSpin=can_spin,
+        spinDay=spin_day,
+        streak=streak,
+        nextResetSec=next_reset_sec,
+        lastReward=last_reward,
+    )
+
+
+def perform_daily_spin(db, xuid, request_id="", now=None):
+    now = int(time()) if now is None else int(now)
+    if request_id is None:
+        request_id = ""
+    if request_id != "" and (not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id)):
+        raise ValueError
+    spin_day, prev_day, _ = _utc_spin_day(now)
+    if request_id:
+        saved_req = db.execute(
+            """SELECT spin_day, streak, slice_index, reward_kind, reward_id, reward_amount, reward_json, created_at
+               FROM daily_spins WHERE xuid=? AND request_id=?""",
+            (xuid, request_id),
+        ).fetchone()
+        if saved_req is not None:
+            if saved_req[0] != spin_day:
+                raise Conflict
+            return _format_daily_spin_row(saved_req)
+
+    if db.execute("SELECT 1 FROM daily_spins WHERE xuid=? AND spin_day=?", (xuid, spin_day)).fetchone():
+        raise Conflict
+
+    initial_state(db, xuid)
+    prev_row = db.execute(
+        "SELECT spin_day, streak FROM daily_spins WHERE xuid=? ORDER BY spin_day DESC LIMIT 1",
+        (xuid,),
+    ).fetchone()
+    new_streak = (prev_row[1] + 1) if (prev_row is not None and prev_row[0] == prev_day) else 1
+
+    roll = secrets.randbelow(1000)
+    acc = 0
+    slice_index, reward_kind, reward_amount = 0, "gold", 5
+    for idx, kind, amount, weight in DAILY_SPIN_SLICES:
+        acc += weight
+        if roll < acc:
+            slice_index, reward_kind, reward_amount = idx, kind, amount
+            break
+
+    cards = []
+    gold_earned = 0
+    if reward_kind == "gold":
+        reward_id = "gold"
+        gold_earned = reward_amount
+        db.execute(
+            "INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
+            (xuid, f"daily_spin:{spin_day}", reward_amount, now),
+        )
+        detail = f"+{reward_amount} Gold"
+    elif reward_kind == "item":
+        if slice_index == 1:
+            reward_id = DAILY_SPIN_FOODS[secrets.randbelow(len(DAILY_SPIN_FOODS))]
+        elif slice_index == 3:
+            reward_id = DAILY_SPIN_DRINKS[secrets.randbelow(len(DAILY_SPIN_DRINKS))]
+        else:
+            chair_total = sum(weight for _, weight in DAILY_SPIN_RARE_CHAIRS)
+            chair_roll = secrets.randbelow(chair_total)
+            chair_acc = 0
+            reward_id = DAILY_SPIN_RARE_CHAIRS[0][0]
+            for cid, cweight in DAILY_SPIN_RARE_CHAIRS:
+                chair_acc += cweight
+                if chair_roll < chair_acc:
+                    reward_id = cid
+                    break
+        db.execute(
+            "INSERT INTO inventory VALUES(?,?,1) ON CONFLICT(xuid,item) DO UPDATE SET quantity=quantity+1",
+            (xuid, reward_id),
+        )
+        detail = reward_id
+    else:
+        config = CATALOG["booster"]
+        reward_id = "booster_" + config["setCode"].lower()
+        cards = _roll_booster_pack(db, xuid, config)
+        r_row = db.execute("SELECT state FROM room_edits WHERE xuid=?", (xuid,)).fetchone()
+        if r_row is not None:
+            st = json.loads(r_row[0])
+            st["packsOpened"] = st.get("packsOpened", 0) + 1
+            db.execute("UPDATE room_edits SET revision=revision+1, state=? WHERE xuid=?", (json.dumps(st), xuid))
+        detail = "Booster " + config["setCode"]
+
+    reward_json = json.dumps({"cards": cards})
+    db.execute(
+        """INSERT INTO daily_spins(
+               xuid, spin_day, streak, slice_index, reward_kind, reward_id, reward_amount,
+               reward_json, request_id, created_at
+           ) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+        (xuid, spin_day, new_streak, slice_index, reward_kind, reward_id, reward_amount,
+         reward_json, request_id, now),
+    )
+    record_event(db, xuid, "daily_spin", now, detail)
+    db.execute(
+        """INSERT INTO admin_activity(xuid, game, starts, finishes, wins, reward_gold)
+           VALUES(?, 'daily_spin', 1, 1, 1, ?)
+           ON CONFLICT(xuid, game) DO UPDATE SET
+               starts=starts+1, finishes=finishes+1, wins=wins+1,
+               reward_gold=reward_gold+excluded.reward_gold""",
+        (xuid, gold_earned),
+    )
+    return dict(
+        spinDay=spin_day,
+        streak=new_streak,
+        sliceIndex=slice_index,
+        kind=reward_kind,
+        rewardId=reward_id,
+        amount=reward_amount,
+        cards=cards,
+        createdAt=now,
+    )
 
 
 def furniture_price(key, base_price=None):
@@ -2545,11 +2752,14 @@ def application(env, respond):
         path = "/v1/kofi/test-webhook"
     status, result = "200 OK", {}
     try:
-        if env["REQUEST_METHOD"] != "POST" or path not in ("/v1/session", "/v1/presence", "/v1/uno", "/v1/poker", "/v1/kart", "/v1/tcg", "/v1/tcg/weekly-buy", "/v1/feedback", "/v1/purchase", "/v1/edit", "/v1/kofi/test-link", "/v1/kofi/test-webhook", "/v1/kofi/webhook", "/v1/stripe/test-checkout", "/v1/stripe/test-webhook", "/v1/stripe/checkout", "/v1/stripe/webhook"):
+        is_authed_get = env["REQUEST_METHOD"] == "GET" and path in ("/v1/daily-spin", "/v1/me")
+        if not is_authed_get and (env["REQUEST_METHOD"] != "POST" or path not in ("/v1/session", "/v1/presence", "/v1/uno", "/v1/poker", "/v1/kart", "/v1/tcg", "/v1/tcg/weekly-buy", "/v1/daily-spin", "/v1/feedback", "/v1/purchase", "/v1/edit", "/v1/kofi/test-link", "/v1/kofi/test-webhook", "/v1/kofi/webhook", "/v1/stripe/test-checkout", "/v1/stripe/test-webhook", "/v1/stripe/checkout", "/v1/stripe/webhook")):
             raise LookupError
         auth = env.get("HTTP_AUTHORIZATION", "")
         limit = 300000 if path == "/v1/kart" else 131072
-        if env.get("CONTENT_LENGTH"):
+        if is_authed_get:
+            raw = b""
+        elif env.get("CONTENT_LENGTH"):
             size = integer(int(env["CONTENT_LENGTH"]), 0, limit)
             raw = env["wsgi.input"].read(size) if size else b""
         else:
@@ -2704,6 +2914,15 @@ def application(env, respond):
                             except RateLimited as rl:
                                 result["feedbackError"] = "rate_limit"
                                 result["feedbackLimitScope"] = str(rl)
+                        elif "dailySpin" in payload:
+                            if (
+                                not ({"dailySpin", "request_id"} <= set(payload) <= {"dailySpin", "request_id", "revision"})
+                                or payload["dailySpin"] is not True
+                            ):
+                                raise ValueError
+                            result["dailySpinResult"] = perform_daily_spin(
+                                db, xuid, payload["request_id"], now=now
+                            )
                         else:
                             pulls = edit_account(db, xuid, payload, now=now)
                             if pulls is not None:
@@ -2720,6 +2939,15 @@ def application(env, respond):
                                     result["weeklyPurchase"] = dict(
                                         weekKey=wrow[0], slot=wrow[1], card=wrow[2], price=wrow[3]
                                     )
+                    if path == "/v1/daily-spin" and not is_authed_get:
+                        if not set(payload).issubset({"dailySpin", "request_id", "requestId"}) or (
+                            "request_id" in payload and "requestId" in payload
+                        ):
+                            raise ValueError
+                        if "dailySpin" in payload and payload["dailySpin"] is not True:
+                            raise ValueError
+                        req_id = payload.get("request_id") if "request_id" in payload else payload.get("requestId", "")
+                        result["dailySpinResult"] = perform_daily_spin(db, xuid, req_id, now=now)
                     if path == "/v1/feedback":
                         if "request_id" in payload and "requestId" in payload:
                             raise ValueError
@@ -2735,7 +2963,10 @@ def application(env, respond):
                         )
                     if path == "/v1/purchase":
                         purchase(db, xuid, payload.get("item"), payload.get("request_id", ""), now=now)
-                    if stripe_checkout:
+                    if is_authed_get and path == "/v1/daily-spin":
+                        spin_status = daily_spin_status(db, xuid, now=now)
+                        result.update(xuid=xuid, **spin_status, dailySpin=spin_status)
+                    elif stripe_checkout:
                         if not stripe_checkout_enabled(stripe_live) or (stripe_live and not (stripe_live_public() or stripe_live_pilot_allows(xuid))):
                             raise LookupError
                         request_id = payload.get("request_id", "")

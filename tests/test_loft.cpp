@@ -854,8 +854,14 @@ void testLoftAppUiAndRendering() {
     app.render(canvas, 3475);
     CHECK(canvasVaried(canvas));
 
-    // StartMenu -> Sair do Loft (7) exits back to Home
+    // StartMenu -> Roleta Diária (7) opens DailyWheel modal
     openStartMenuAndPick(7);
+    CHECK(loft->mode() == loft::LoftScreen::Mode::DailyWheel);
+    app.render(canvas, 3490);
+    CHECK(canvasVaried(canvas));
+
+    // StartMenu -> Sair do Loft (8) exits back to Home
+    openStartMenuAndPick(8);
     CHECK(app.screen() == ui::Screen::Home);
     CHECK(!app.loftScreen()->isOpened());
 }
@@ -7882,6 +7888,236 @@ void testLoftStartMenuSupportProject() {
     ui::setLanguage(savedLang);
 }
 
+void testLoftDailyWheelModalSpinAndScreenshots() {
+    const auto savedLang = ui::language();
+    // 1. Verify all 6 languages localize Daily Wheel strings cleanly
+    ui::setLanguage(ui::Language::English);
+    CHECK(std::string(loft::loftText("Roleta Diária")) == "Daily Wheel");
+    CHECK(std::string(loft::loftText("Girar Roleta Grátis")) == "Spin Free Wheel");
+    ui::setLanguage(ui::Language::Spanish);
+    CHECK(std::string(loft::loftText("Roleta Diária")) == "Ruleta diaria");
+    ui::setLanguage(ui::Language::French);
+    CHECK(std::string(loft::loftText("Roleta Diária")) == "Roue quotidienne");
+    ui::setLanguage(ui::Language::German);
+    CHECK(std::string(loft::loftText("Roleta Diária")) == "Tägliches Glücksrad");
+    ui::setLanguage(ui::Language::Italian);
+    CHECK(std::string(loft::loftText("Roleta Diária")) == "Ruota giornaliera");
+    ui::setLanguage(ui::Language::PortugueseBR);
+
+    ui::Fonts fonts;
+    CHECK(fonts.load("assets/fonts"));
+    ui::Canvas canvas(1920, 1080);
+
+    const std::string profPath = "/tmp/psbox_test_loft_daily_wheel_profile.json";
+    std::remove(profPath.c_str());
+
+    // 2. Offline mode NEVER mints rewards and displays clear online-only notice
+    loft::LoftScreen loft(fonts);
+    loft.open(profPath, "StormTester", false);
+    loft.map().wallet().visitedLoft = true;
+    loft.map().wallet().gold = 250;
+    loft.showToast("");
+    loft.setMode(loft::LoftScreen::Mode::DailyWheel);
+    loft.render(canvas, 1000);
+    CHECK(canvasVaried(canvas));
+    CHECK(!loft.triggerDailySpinNow());
+    CHECK(loft.map().wallet().gold == 250);
+    CHECK(!loft.dailySpinErrorMessage().empty());
+
+    // 3. Online snapshot with dailySpin ready (streak=4), StartMenu badge + Ready modal screenshot
+    loft.open(profPath, "StormTester", true);
+    loft.map().wallet().visitedLoft = true;
+    auto readySnap = *json::parse(R"({
+        "xuid":"xuid-wheel",
+        "revision":3,
+        "gold":340,
+        "packsOpened":1,
+        "activeDeck":0,
+        "inventory":{"sofa":1,"tv_wall":1,"tv_rack":1,"window_city":1,"table_wood":1,"chair_cafe":1,"game_tcg":1},
+        "placements":[
+            {"instance":"sofa","item":"sofa","x":10,"y":7,"rot":0,"surface":null},
+            {"instance":"tv_wall","item":"tv_wall","x":10,"y":1,"rot":0,"surface":null},
+            {"instance":"tv_rack","item":"tv_rack","x":10,"y":2,"rot":0,"surface":null},
+            {"instance":"window_city","item":"window_city","x":18,"y":1,"rot":0,"surface":null},
+            {"instance":"table_wood","item":"table_wood","x":19,"y":6,"rot":0,"surface":null},
+            {"instance":"chair_cafe","item":"chair_cafe","x":18,"y":7,"rot":1,"surface":null},
+            {"instance":"game_tcg","item":"game_tcg","x":19,"y":6,"rot":0,"surface":"table_wood"}
+        ],
+        "collection":{"s01_056":1},
+        "decks":[{"slot":0,"name":"Deck","cards":{"s01_056":1}}],
+        "dailySpin":{
+            "canSpin":true,
+            "spinDay":"2026-12-07",
+            "streak":4,
+            "nextResetSec":51240,
+            "lastReward":{
+                "spinDay":"2026-12-06",
+                "streak":4,
+                "sliceIndex":2,
+                "kind":"gold",
+                "rewardId":"gold",
+                "amount":10,
+                "cards":[],
+                "createdAt":1765000000
+            }
+        }
+    })");
+    loft.update(1000);
+    loft.applyOnlineSnapshot(readySnap);
+    loft.showToast("");
+    loft.setMode(loft::LoftScreen::Mode::Explore);
+    CHECK(loft.dailySpinStatus().canSpin);
+    CHECK(loft.dailySpinStatus().streak == 4);
+
+    // Open StartMenu and focus row 7 ("Roleta Diária")
+    loft.setMode(loft::LoftScreen::Mode::StartMenu);
+    for (int i = 0; i < 7; ++i) {
+        ui::NavInput down{};
+        down.down = true;
+        loft.handleInput(down);
+    }
+    loft.render(canvas, 1100);
+    CHECK(canvasVaried(canvas));
+    if (const char* dumpDir = std::getenv("PSBOX_LOFT_WHEEL_SCREENSHOT_DIR")) {
+        writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/loft_daily_wheel_startmenu.ppm");
+    }
+
+    ui::NavInput accept{};
+    accept.accept = true;
+    loft.handleInput(accept);
+    CHECK(loft.mode() == loft::LoftScreen::Mode::DailyWheel);
+    loft.render(canvas, 1200);
+    CHECK(canvasVaried(canvas));
+    if (const char* dumpDir = std::getenv("PSBOX_LOFT_WHEEL_SCREENSHOT_DIR")) {
+        writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/loft_daily_wheel_ready.ppm");
+    }
+
+    // 4. Spin wheel via server-authoritative onlineWriter -> lands on slice 7 (chair_gamer) after ~2.8s cubic ease-out
+    json::Value capturedSpinReq;
+    loft.onlineWriter = [&](json::Value req) -> json::Value {
+        capturedSpinReq = req;
+        auto reply = readySnap;
+        reply.set("revision", 4);
+        auto inv = reply["inventory"];
+        inv.set("chair_gamer", 1);
+        reply.set("inventory", std::move(inv));
+
+        auto res = json::Value::object();
+        res.set("spinDay", "2026-12-07");
+        res.set("streak", 5);
+        res.set("sliceIndex", 7);
+        res.set("kind", "item");
+        res.set("rewardId", "chair_gamer");
+        res.set("amount", 1);
+        res.set("cards", json::Value::array());
+        res.set("createdAt", 1765086400);
+
+        auto ds = json::Value::object();
+        ds.set("canSpin", false);
+        ds.set("spinDay", "2026-12-07");
+        ds.set("streak", 5);
+        ds.set("nextResetSec", 51230);
+        ds.set("lastReward", res);
+        reply.set("dailySpinResult", std::move(res));
+        reply.set("dailySpin", std::move(ds));
+        return reply;
+    };
+
+    loft.handleInput(accept); // Clicks "Girar Roleta Grátis"
+    CHECK(capturedSpinReq["dailySpin"].asBool());
+    CHECK(loft.dailySpinPhase() == loft::LoftScreen::DailySpinPhase::Spinning);
+    // Inventory not revealed yet mid-spin (no spoiler!)
+    CHECK(loft.map().inventoryCount("chair_gamer") == 0);
+
+    const float angleStart = loft.dailyWheelAngleRad();
+    uint64_t simMs = 1200;
+    for (int step = 0; step < 30; ++step) {
+        simMs += 100; // 30 * 100ms = 3.0s > 2.8s
+        loft.update(simMs);
+    }
+    CHECK(loft.dailySpinPhase() == loft::LoftScreen::DailySpinPhase::Revealed);
+    CHECK(loft.dailyWheelAngleRad() > angleStart + 25.0f);
+    // Verify deterministic landing angle points slice 7 at 12 o'clock (7 * PI/4 + angle == 0 mod 2*PI)
+    const float landedCheck = std::fmod(7.0f * (3.1415926535f * 0.25f) + loft.dailyWheelAngleRad(), 6.28318530718f);
+    CHECK(std::fabs(landedCheck) < 0.01f || std::fabs(std::fabs(landedCheck) - 6.28318530718f) < 0.01f);
+    CHECK(!loft.dailySpinStatus().canSpin);
+    CHECK(loft.dailySpinStatus().streak == 5);
+    CHECK(loft.map().inventoryCount("chair_gamer") == 1);
+
+    loft.showToast(""); // Keep modal header clean for screenshot inspection
+    loft.render(canvas, simMs);
+    CHECK(canvasVaried(canvas));
+    if (const char* dumpDir = std::getenv("PSBOX_LOFT_WHEEL_SCREENSHOT_DIR")) {
+        writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/loft_daily_wheel_won.ppm");
+    }
+
+    // Second spin attempt on the same day is blocked client-side too
+    CHECK(!loft.triggerDailySpinNow());
+
+    // 5. Booster slice 5 syncs 5 new TCG cards + Gold slice 4 syncs +20 Gold cleanly
+    auto nextDaySnap = readySnap;
+    nextDaySnap.set("revision", 5);
+    loft.applyOnlineSnapshot(nextDaySnap);
+    loft.setMode(loft::LoftScreen::Mode::DailyWheel);
+    loft.onlineWriter = [&](json::Value) -> json::Value {
+        auto reply = nextDaySnap;
+        reply.set("revision", 6);
+        reply.set("gold", 360);
+        reply.set("packsOpened", 2);
+        auto col = json::Value::object();
+        col.set("s01_056", 2);
+        col.set("s01_041", 1);
+        col.set("s01_071", 1);
+        col.set("s01_096", 1);
+        col.set("s01_099", 1);
+        reply.set("collection", std::move(col));
+
+        auto cards = json::Value::array();
+        for (const char* cid : {"s01_096", "s01_099", "s01_056", "s01_041", "s01_071"}) {
+            auto cObj = json::Value::object();
+            cObj.set("card", cid);
+            cObj.set("new", true);
+            cards.push(std::move(cObj));
+        }
+        auto res = json::Value::object();
+        res.set("spinDay", "2026-12-08");
+        res.set("streak", 6);
+        res.set("sliceIndex", 5);
+        res.set("kind", "booster");
+        res.set("rewardId", "booster_s01");
+        res.set("amount", 1);
+        res.set("cards", std::move(cards));
+        res.set("createdAt", 1765172800);
+
+        auto ds = json::Value::object();
+        ds.set("canSpin", false);
+        ds.set("spinDay", "2026-12-08");
+        ds.set("streak", 6);
+        ds.set("nextResetSec", 40000);
+        ds.set("lastReward", res);
+        reply.set("dailySpinResult", std::move(res));
+        reply.set("dailySpin", std::move(ds));
+        return reply;
+    };
+    CHECK(loft.triggerDailySpinNow());
+    loft.fastForwardDailySpinAnimation();
+    CHECK(loft.dailySpinPhase() == loft::LoftScreen::DailySpinPhase::Revealed);
+    CHECK(loft.dailySpinResult().sliceIndex == 5);
+    CHECK(loft.dailySpinResult().cards.size() == 5);
+    CHECK(loft.map().tcgProfile().packsOpened == 2);
+    int totalCards = 0;
+    for (const auto& entry : loft.map().tcgProfile().collection) totalCards += entry.count;
+    CHECK(totalCards == 6);
+    if (const char* dumpDir = std::getenv("PSBOX_LOFT_WHEEL_SCREENSHOT_DIR")) {
+        loft.showToast("");
+        loft.render(canvas, simMs + 500);
+        writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/loft_daily_wheel_booster.ppm");
+    }
+
+    std::remove(profPath.c_str());
+    ui::setLanguage(savedLang);
+}
+
 void runLoftTests() {
     testLoftSouthEntrance();
     testOnlineLoftProjection();
@@ -7935,4 +8171,5 @@ void runLoftTests() {
     testMinigameActiveDurationTelemetry();
     testLoftFeedbackMenuModalInputAndSubmission();
     testLoftStartMenuSupportProject();
+    testLoftDailyWheelModalSpinAndScreenshots();
 }
