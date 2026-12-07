@@ -249,6 +249,10 @@ add_library(xcloud_ui STATIC
     src/loft/minigames/tcg/tcg_ui.cpp
     extern/qrcodegen/qrcodegen.c
 )
+if(XCLOUD_PS5)
+    set_property(SOURCE src/loft/minigames/kart/kart_engine.cpp src/loft/minigames/kart/kart_tracks.cpp
+                 APPEND PROPERTY COMPILE_DEFINITIONS XC_KART_WIDE_MATH=1)
+endif()
 # Use the same floating-point operations as the native Kart replay verifier.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set_property(SOURCE src/loft/minigames/kart/kart_engine.cpp src/loft/minigames/kart/kart_tracks.cpp

@@ -111,11 +111,14 @@ class EconomyTest(unittest.TestCase):
         fixtures = Path(__file__).with_name("fixtures")
         auth = "Bearer " + self.post("session", "test-A")[1]["token"]
         starting_gold = self.post("session", "test-A")[1]["gold"]
-        for difficulty, (cc, reward) in enumerate(((50, 2), (100, 4), (150, 7))):
-            with self.subTest(cc=cc):
-                with gzip.open(fixtures / f"kart-{cc}cc.txt.gz", "rt") as recording:
+        races = (("kart-50cc", 0, 2), ("kart-100cc", 1, 4), ("kart-150cc", 2, 7),
+                 ("kart-ps5-50cc", 0, 2))
+        for name, difficulty, reward in races:
+            with self.subTest(recording=name):
+                with gzip.open(fixtures / f"{name}.txt.gz", "rt") as recording:
                     game, seed, runs, tier = recording.readline().split()
-                    self.assertEqual((game, int(tier)), ("kart", difficulty))
+                    self.assertIn(game, ("kart", "kart7"))
+                    self.assertEqual(int(tier), difficulty)
                     replay = bytearray()
                     for line in recording:
                         micros, steering, flags, repeats = map(int, line.split())

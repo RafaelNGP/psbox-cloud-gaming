@@ -604,8 +604,8 @@ void KartEngine::stepKartPhysics(int index, float dt, const KartInput& input) {
         k.rampAirborne = false;
         k.inWater = false;
         k.prevDriftHeld = false;
-        k.x += std::cos(k.heading) * k.speed * dt;
-        k.y += std::sin(k.heading) * k.speed * dt;
+        k.x += kartCos(k.heading) * k.speed * dt;
+        k.y += kartSin(k.heading) * k.speed * dt;
         if (k.spinTimer <= 0.0f) {
             k.spinVisualAngle = 0.0f;
         }
@@ -634,7 +634,7 @@ void KartEngine::stepKartPhysics(int index, float dt, const KartInput& input) {
         if (surf == SurfaceType::JumpRamp && !k.onJumpRamp && k.hopOffset <= 0.01f &&
             k.speed > (current ? 100.0f : 55.0f) && (!current || (ramp && [&] {
                 const auto tangent = track_.sampleAtNormT(ramp->lipT);
-                return std::cos(k.heading) * tangent.tx + std::sin(k.heading) * tangent.ty > 0.75f;
+                return kartCos(k.heading) * tangent.tx + kartSin(k.heading) * tangent.ty > 0.75f;
             }()))) {
             k.hopVel = current ? 355.0f : 220.0f;
             if (k.isPlayer) ++k.jumpSounds;
@@ -839,15 +839,15 @@ void KartEngine::stepKartPhysics(int index, float dt, const KartInput& input) {
         const float travelAngle = k.drifting
                                       ? wrapAnglePi(k.heading - static_cast<float>(k.driftDir) * 0.14f)
                                       : k.heading;
-        k.x += std::cos(travelAngle) * k.speed * dt;
-        k.y += std::sin(travelAngle) * k.speed * dt;
+        k.x += kartCos(travelAngle) * k.speed * dt;
+        k.y += kartSin(travelAngle) * k.speed * dt;
     }
 
     // Spline Barrier Wall Clamp & Smooth Tangent Deflection
     const TrackQuery q = track_.queryPoint(k.x, k.y);
     const float maxLat = track_.roadHalfWidth + track_.barrierMargin - kKartRadius;
-    const float fwdX = std::cos(k.heading);
-    const float fwdY = std::sin(k.heading);
+    const float fwdX = kartCos(k.heading);
+    const float fwdY = kartSin(k.heading);
     k.wrongWay = (fwdX * q.tx + fwdY * q.ty) < -0.45f;
 
     if (q.absLat > maxLat) {
@@ -1071,8 +1071,8 @@ void KartEngine::useKartItem(int index) {
     KartState& k = karts_[static_cast<size_t>(index)];
     if (k.heldItem == KartItem::None) return;
 
-    const float fx = std::cos(k.heading);
-    const float fy = std::sin(k.heading);
+    const float fx = kartCos(k.heading);
+    const float fy = kartSin(k.heading);
 
     if (k.heldItem == KartItem::Banana) {
         HazardBanana b;
@@ -1158,8 +1158,8 @@ void KartEngine::resolveObstacleCollisions() {
                 float nx = dx / d;
                 float ny = dy / d;
                 if (rules_ >= KartRules::Desert && d2 < 0.0001f) {
-                    nx = -std::cos(k.heading);
-                    ny = -std::sin(k.heading);
+                    nx = -kartCos(k.heading);
+                    ny = -kartSin(k.heading);
                 }
                 if (k.isPlayer && std::fabs(k.speed) > 26.0f) ++k.impactSounds;
                 // Push cleanly outside obstacle collider

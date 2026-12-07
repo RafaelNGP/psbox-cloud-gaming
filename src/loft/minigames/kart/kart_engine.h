@@ -242,6 +242,7 @@ public:
                            float introSeconds = 0.0f);
     bool advanceToNextCupRace(); // Returns true if next race started; false if all 4 races complete
     bool isCupMode() const { return isCupMode_; }
+    uint32_t cupSeed() const { return cupSeed_; }
     int cupRaceIndex() const { return cupRaceIndex_; } // 0..3
     bool isCupComplete() const { return isCupMode_ && phase_ == RacePhase::Finished && cupRaceIndex_ >= kCupTrackCount - 1; }
     KartDifficulty difficulty() const { return difficulty_; }

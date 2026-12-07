@@ -3021,15 +3021,26 @@ void LoftScreen::awardKartVictoryIfNeeded() {
         settlement->match = kartMatch_;
         settlement->xuid = lastSnapshot_["xuid"].str();
         try {
-            std::thread([settlement, writer = kartSettlementWriter, replay = std::move(replay), durationSeconds]() mutable {
+            std::thread([settlement, writer = kartSettlementWriter, replay = std::move(replay), durationSeconds,
+                         seed = kartUi_.engine().cupSeed(), difficulty = kartUi_.engine().difficulty()]() mutable {
                 try {
                     auto submission = json::Value::object();
                     submission.set("match", settlement->match);
                     submission.set("replay", std::move(replay));
                     submission.set("durationSeconds", durationSeconds);
                     auto request = json::Value::object();
-                    request.set("kart", std::move(submission));
+                    request.set("kart", submission);
                     settlement->reply = writer(std::move(request));
+                    if (!settlement->reply.has("kartReward")) {
+                        // Keep only the last unconfirmed replay for offline reproduction.
+                        auto capture = json::Value::object();
+                        capture.set("seed", static_cast<int64_t>(seed));
+                        capture.set("difficulty", static_cast<int>(difficulty));
+                        capture.set("replay", submission["replay"]);
+                        if (platform::writeFileAtomic(platform::dataDir() + "/kart-unconfirmed.json", capture.dump())) {
+                            XC_LOGI("Kart unconfirmed replay saved for match=%.8s", settlement->match.c_str());
+                        }
+                    }
                 } catch (...) {
                     // A failed transport is handled on the UI thread.
                 }

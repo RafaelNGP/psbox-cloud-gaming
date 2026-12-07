@@ -49,7 +49,7 @@ std::vector<SpineSample> buildClosedSpline(const std::vector<Vec2>& ctrl, int sa
     for (int i = 0; i < dn; ++i) {
         const Vec2 a = dense[static_cast<size_t>(i)];
         const Vec2 b = dense[static_cast<size_t>((i + 1) % dn)];
-        cum[static_cast<size_t>(i + 1)] = cum[static_cast<size_t>(i)] + std::hypot(b.x - a.x, b.y - a.y);
+        cum[static_cast<size_t>(i + 1)] = cum[static_cast<size_t>(i)] + kartLength(b.x - a.x, b.y - a.y);
     }
     const float totalLen = std::max(1.0f, cum[static_cast<size_t>(dn)]);
 
@@ -76,7 +76,7 @@ std::vector<SpineSample> buildClosedSpline(const std::vector<Vec2>& ctrl, int sa
         const SpineSample& next = out[static_cast<size_t>((i + 1) % sampleCount)];
         const float dx = next.x - prev.x;
         const float dy = next.y - prev.y;
-        const float len = std::max(1e-4f, std::hypot(dx, dy));
+        const float len = std::max(1e-4f, kartLength(dx, dy));
         out[static_cast<size_t>(i)].tx = dx / len;
         out[static_cast<size_t>(i)].ty = dy / len;
         // Right normal in +X right, +Y down screen/world coords: (-ty, tx)
@@ -392,7 +392,7 @@ BakedTrackMap bakeTrack(TrackId id, KartRules rules) {
     m.spine = buildClosedSpline(ctrl, extendedNeon ? kSpineSamples * 3 : kSpineSamples);
     const SpineSample& last = m.spine.back();
     const SpineSample& first = m.spine.front();
-    m.totalLength = last.arcLen + std::hypot(first.x - last.x, first.y - last.y);
+    m.totalLength = last.arcLen + kartLength(first.x - last.x, first.y - last.y);
 
     if (extendedNeon) {
         const auto addTunnel = [&](float entry, float exit) {
@@ -764,7 +764,7 @@ SpineSample BakedTrackMap::sampleAtNormT(float normT) const {
     s.y = a.y + (b.y - a.y) * frac;
     const float tx = a.tx + (b.tx - a.tx) * frac;
     const float ty = a.ty + (b.ty - a.ty) * frac;
-    const float tl = std::max(1e-4f, std::hypot(tx, ty));
+    const float tl = std::max(1e-4f, kartLength(tx, ty));
     s.tx = tx / tl;
     s.ty = ty / tl;
     s.nx = -s.ty;
