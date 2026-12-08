@@ -986,10 +986,8 @@ def account_detail(db, xuid, query, now, password):
     user_sub = row["subscription"] if "subscription" in row_keys else None
     user_plat_history = user_platforms(db, (xuid,)).get(xuid, [])
     if user_plat_history:
-        user_plat_html = " ".join(
-            f'<span style="white-space:nowrap">{platform_badge(plat)}'
-            + (f' <span class="muted">v{escape(version)}</span>' if version else "")
-            + "</span>"
+        user_plat_html = " · ".join(
+            platform_badge(plat) + (f' <span class="muted">v{escape(version)}</span>' if version else "")
             for plat, version, _seen in sorted(user_plat_history, key=lambda h: h[0] != user_plat)
         )
     else:
@@ -1219,85 +1217,83 @@ def item_preview(group, item):
     return f'<div class="sale-preview">{image}<span>{sale_label(item)}<small>{chips}</small></span></div>'
 
 
+INVESTMENT_JS = b"""document.addEventListener('click',function(e){
+var b=e.target.closest('button[data-inv-days]');if(!b)return;
+var s=b.closest('#investimento');if(!s)return;var d=b.dataset.invDays;
+s.querySelectorAll('button[data-inv-days]').forEach(function(x){
+var on=x.dataset.invDays===d;x.setAttribute('aria-pressed',on?'true':'false');x.disabled=on;});
+s.querySelectorAll('[data-inv-panel]').forEach(function(p){p.hidden=p.dataset.invPanel!==d;});
+});
+"""
+
+
 def investment_chart(db, query=None, now=None):
-    query = query or {}
     now = int(time()) if now is None else now
-    raw_days = query.get("investimento", ["7"])[0]
-    days = int(raw_days) if raw_days in ("1", "7", "30") else 7
     today = now // 86400 * 86400
-    start = today - (days - 1) * 86400
-    has_daily = _has_table(db, "cart_spending_daily")
-
-    base_params = {k: v[0] for k, v in query.items() if v and k != "investimento"}
-    tabs = []
-    for d, label in ((1, "1 dia"), (7, "7 dias"), (30, "30 dias")):
-        if d == days:
-            tabs.append(f"<strong>{label}</strong>")
-        else:
-            href = "/comportamento?" + escape(urlencode({**base_params, "investimento": str(d)})) + "#investimento"
-            tabs.append(f'<a href="{href}">{label}</a>')
-    period_nav = f'<p>{" · ".join(tabs)}</p>'
-
-    amounts = dict.fromkeys(("avatar", "furniture", "room", "consumable", "tcg"), 0)
-    cart_categorized = 0
-    if has_daily:
-        for category, gold in db.execute(
-            "SELECT category, SUM(gold) FROM cart_spending_daily WHERE day>=? GROUP BY category", (start,)
-        ):
-            cart_categorized += gold
-            group = "avatar" if category in ("wear", "color", "avatar") else category
-            if group in amounts:
-                amounts[group] += gold
-    cart_ledger_total = db.execute(
-        "SELECT COALESCE(-SUM(delta),0) FROM ledger WHERE delta<0 AND created>=? AND ref GLOB 'cart:*'", (start,)
-    ).fetchone()[0]
-    legacy_shop = max(0, cart_ledger_total - cart_categorized)
-    if legacy_shop:
-        amounts["legacy_shop"] = legacy_shop
-    amounts["tcg"] = db.execute(
-        """SELECT COALESCE(-SUM(delta),0) FROM ledger
-           WHERE delta<0 AND created>=? AND (ref GLOB 'booster:*' OR ref GLOB 'weekly-card:*')""",
-        (start,),
-    ).fetchone()[0]
-    cons_marks = ",".join("?" for _ in CATALOG["consumables"])
-    cons_tuple = tuple(CATALOG["consumables"])
-    amounts["furniture"] += db.execute(
-        f"""SELECT COALESCE(-SUM(l.delta),0) FROM purchases p JOIN ledger l
-            ON l.xuid=p.xuid AND l.ref='purchase:'||p.request_id
-            WHERE l.created>=? AND p.item NOT IN ({cons_marks})""",
-        (start, *cons_tuple),
-    ).fetchone()[0]
-    amounts["consumable"] += db.execute(
-        f"""SELECT COALESCE(-SUM(l.delta),0) FROM purchases p JOIN ledger l
-            ON l.xuid=p.xuid AND l.ref='purchase:'||p.request_id
-            WHERE l.created>=? AND p.item IN ({cons_marks})""",
-        (start, *cons_tuple),
-    ).fetchone()[0]
-    total = sum(amounts.values())
-    if not total:
-        return period_nav + "<p>Nenhum gasto registrado no período.</p>"
+    rows = (
+        db.execute(
+            "SELECT day, category, gold FROM gold_spending_daily WHERE day>=?",
+            (today - 29 * 86400,),
+        ).fetchall()
+        if _has_table(db, "gold_spending_daily")
+        else []
+    )
     palette = {
         "avatar": "#b99cff",
         "furniture": "#55c9ab",
         "room": "#f1b35d",
         "consumable": "#ff8fa0",
-        "legacy_shop": "#8b9bb4",
-        "tcg": "#76a9ff",
+        "tcg_booster": "#76a9ff",
+        "tcg_weekly": "#ffd166",
     }
-    labels = {**SALE_GROUPS, "tcg": "TCG", "legacy_shop": "Loja (sem categoria)"}
-    offset, arcs, legend = 0, [], []
-    for group, gold in sorted(amounts.items(), key=lambda pair: -pair[1]):
-        if not gold:
-            continue
-        color = palette.get(group, "#8b9bb4")
-        share = 100 * gold / total
-        arcs.append(f'<circle cx="50" cy="50" r="25" fill="none" stroke="{color}" stroke-width="50" '
-                    f'pathLength="100" stroke-dasharray="{share} {100-share}" stroke-dashoffset="{-offset}"/>')
-        offset += share
-        legend.append(f'<li>{swatch(color)} {labels.get(group, group)} · {gold:,} Gold ({share:.1f}%)</li>')
-    return (period_nav
-            + '<div class="investment"><svg viewBox="0 0 100 100" width="140" height="140" role="img" aria-label="Gastos em Gold">'
-            + '<g transform="rotate(-90 50 50)">' + "".join(arcs) + '</g></svg><ul>' + "".join(legend) + '</ul></div>')
+    labels = {
+        "avatar": "Itens de avatar",
+        "furniture": "Móveis",
+        "room": "Personalizações do Loft",
+        "consumable": "Consumíveis",
+        "tcg_booster": "Boosters TCG",
+        "tcg_weekly": "Carta da semana TCG",
+    }
+    default_days = 7
+    buttons = []
+    panels = []
+    for d, label in ((1, "1 dia"), (7, "7 dias"), (30, "30 dias")):
+        active = d == default_days
+        buttons.append(
+            f'<button type="button" data-inv-days="{d}" aria-pressed="{"true" if active else "false"}"'
+            + (" disabled" if active else "")
+            + f">{label}</button>"
+        )
+        start = today - (d - 1) * 86400
+        amounts = {}
+        for day, cat, gold in rows:
+            if day >= start and gold > 0:
+                group = "avatar" if cat in ("wear", "color", "avatar") else cat
+                amounts[group] = amounts.get(group, 0) + gold
+        total = sum(amounts.values())
+        if not total:
+            body = "<p class=\"muted\">Nenhum gasto registrado neste período.</p>"
+        else:
+            offset, arcs, legend = 0, [], []
+            for group, gold in sorted(amounts.items(), key=lambda pair: -pair[1]):
+                color = palette.get(group, "#8b9bb4")
+                share = 100 * gold / total
+                arcs.append(
+                    f'<circle cx="50" cy="50" r="25" fill="none" stroke="{color}" stroke-width="50" '
+                    f'pathLength="100" stroke-dasharray="{share} {100-share}" stroke-dashoffset="{-offset}"/>'
+                )
+                offset += share
+                legend.append(f'<li>{swatch(color)} {labels.get(group, group)} · {gold:,} Gold ({share:.1f}%)</li>')
+            body = (
+                '<div class="investment"><svg viewBox="0 0 100 100" width="140" height="140" role="img" aria-label="Gastos em Gold">'
+                + '<g transform="rotate(-90 50 50)">' + "".join(arcs) + '</g></svg><ul>' + "".join(legend) + '</ul></div>'
+            )
+        panels.append(f'<div data-inv-panel="{d}"{"" if active else " hidden"}>{body}</div>')
+    return (
+        f'<div class="filters">{"".join(buttons)}</div>'
+        + "".join(panels)
+        + '<script src="/comportamento.js" defer></script>'
+    )
 
 
 TCG_PAGE_SIZE = 20
@@ -2153,6 +2149,8 @@ def handle_request(env, respond):
         if method in ("GET", "HEAD") and path == "/loja.js":
             raw, etag, _ = static_asset_meta(ROOT / "admin_shop.js")
             return reply("200 OK", raw, "text/javascript; charset=utf-8", cache_control="private, max-age=86400", etag=etag)
+        if method in ("GET", "HEAD") and path == "/comportamento.js":
+            return reply("200 OK", INVESTMENT_JS, "text/javascript; charset=utf-8", cache_control="private, max-age=3600")
         sprite = re.fullmatch(r"/loja/sprite/([a-z0-9_]+)\.png", path)
         if method in ("GET", "HEAD") and sprite and sprite[1] in CATALOG["prices"]:
             thumbnail = ROOT / "admin-assets" / "shop-sprites" / f"{sprite[1]}.png"

@@ -332,7 +332,7 @@ CREATE TABLE IF NOT EXISTS session_presence (
 CREATE TABLE IF NOT EXISTS cart_spending (
     category TEXT PRIMARY KEY, gold INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS cart_spending_daily (
+CREATE TABLE IF NOT EXISTS gold_spending_daily (
     day INTEGER NOT NULL, category TEXT NOT NULL, gold INTEGER NOT NULL,
     PRIMARY KEY(day, category)
 ) WITHOUT ROWID;
@@ -874,6 +874,14 @@ def record_event(db, xuid, kind, now, detail=""):
                (xuid, kind, detail, now))
 
 
+def record_spending(db, category, gold, now):
+    if not category or gold <= 0:
+        return
+    db.execute("""INSERT INTO gold_spending_daily(day,category,gold) VALUES(?,?,?)
+                  ON CONFLICT(day,category) DO UPDATE SET gold=gold+excluded.gold""",
+               (now // 86400 * 86400, category, gold))
+
+
 def clean_app_version(version):
     return version if isinstance(version, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,39}", version) else None
 
@@ -1076,6 +1084,7 @@ def purchase(db, xuid, item, request_id, now=None):
     db.execute("INSERT INTO purchases VALUES(?,?,?)", (xuid, request_id, item))
     db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
                (xuid, "purchase:" + request_id, -price, now))
+    record_spending(db, "consumable" if item in CATALOG["consumables"] else "furniture", price, now)
     db.execute("""INSERT INTO inventory VALUES(?,?,1) ON CONFLICT(xuid,item)
                   DO UPDATE SET quantity=quantity+1""", (xuid, item))
 
@@ -1426,6 +1435,7 @@ def buy_weekly_card(db, xuid, request_id, slot, *, week_key=None, now=None):
         "INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
         (xuid, f"weekly-card:{shop['weekKey']}:{card_id}", -price, now),
     )
+    record_spending(db, "tcg_weekly", price, now)
     record_event(db, xuid, "purchase", now, card_id)
     return dict(weekKey=shop["weekKey"], slot=slot, card=card_id, rarity=offer["rarity"], price=price)
 
@@ -1463,6 +1473,7 @@ def open_booster(db, xuid, request_id, state, now=None):
     pulls = _roll_booster_pack(db, xuid, config)
     db.execute("INSERT INTO ledger(xuid, ref, delta, created) VALUES(?,?,?,?)",
                (xuid, "booster:" + request_id, -price, now))
+    record_spending(db, "tcg_booster", price, now)
     db.execute("""INSERT INTO booster_sales VALUES(?,?,1) ON CONFLICT(xuid,set_code)
                   DO UPDATE SET quantity=quantity+1""", (xuid, config["setCode"]))
     record_event(db, xuid, "purchase", now, "Booster " + config["setCode"])
@@ -3536,8 +3547,7 @@ def edit_account(db, xuid, payload, now=None):
                    (xuid, category, key if kind == "furn" else option, qty))
         db.execute("""INSERT INTO cart_spending VALUES(?,?) ON CONFLICT(category)
                       DO UPDATE SET gold=gold+excluded.gold""", (category, price * qty))
-        db.execute("""INSERT INTO cart_spending_daily VALUES(?,?,?) ON CONFLICT(day,category)
-                      DO UPDATE SET gold=gold+excluded.gold""", (now // 86400 * 86400, category, price * qty))
+        record_spending(db, "avatar" if category in ("wear", "color", "avatar") else category, price * qty, now)
         total += price * qty
     if outfit_color_targets:
         unlocked_now = set(state.get("unlocks", []))
