@@ -1353,35 +1353,39 @@ def economy_periods(db, query, now):
     today = now // 86400 * 86400
     sources = db.execute("""SELECT source,SUM(CASE WHEN day>=? THEN incoming ELSE 0 END),
                       SUM(CASE WHEN day>=? THEN outgoing ELSE 0 END),SUM(incoming),SUM(outgoing)
-                      FROM gold_daily WHERE day BETWEEN ? AND ? GROUP BY source""",
-                         (today-6*86400,today-6*86400,today-29*86400,today))
-    amounts = {}
-    for source, *values in sources:
-        label = describe_ledger_ref(source + ":") if source != "starter" else describe_ledger_ref(source)
-        current = amounts.setdefault(label, [0]*4)
-        for i, value in enumerate(values):
-            current[i] += value
-    totals = [sum(v[i] for v in amounts.values()) for i in range(4)]
-    rows = [(escape(name), *(f"{v:,}" for v in values)) for name,values in
-            sorted(amounts.items(), key=lambda pair: -sum(pair[1][2:]))]
-    rows.append(("Total", *(f"{v:,}" for v in totals)))
-    info = '<a href="?saldos=1#economia">Ver saldo mediano e poder de compra atual</a>'
-    if query.get("saldos") == ["1"]:
-        balances = [r[0] for r in db.execute("""SELECT COALESCE(SUM(l.delta),0) FROM accounts a
-                    LEFT JOIN ledger l USING(xuid) GROUP BY a.xuid""")]
-        if balances:
-            price = CATALOG["booster"]["boosterPriceGold"]
-            can_buy = sum(b >= price for b in balances)
-            info = (f'Saldo mediano atual: {median(balances):g} Gold · '
-                    f'{can_buy:,} de {len(balances):,} contas ({100*can_buy/len(balances):.1f}%) '
-                    f'podem comprar um booster de {price} Gold.')
-        else:
-            info = "Nenhuma conta registrada."
-    return ('<section id="economia"><h2>Economia · últimos 7 e 30 dias</h2>'
-            + table(("Origem ou destino", "Entradas · 7 dias", "Saídas · 7 dias", "Entradas · 30 dias", "Saídas · 30 dias"), rows)
-            + f'<p>Saldo do período: {totals[0]-totals[1]:+,} Gold em 7 dias · {totals[2]-totals[3]:+,} Gold em 30 dias.</p>'
-            + f'<p>{info}</p><p class="muted">O dia contábil começa às 21h de Brasília. Inclui o dia em andamento. Saídas incluem estornos. '
-              'Créditos antigos sem data e tempo online sem discriminação diária ficam fora do período.</p></section>')
+                      FROM gold_daily WHERE source!='starter' AND day BETWEEN ? AND ? GROUP BY source""",
+                         (today-6*86400, today-6*86400, today-29*86400, today))
+    incoming = {}
+    outgoing = {}
+    for source, in7, out7, in30, out30 in sources:
+        label = describe_ledger_ref(source + ":")
+        if in7 or in30:
+            cur = incoming.setdefault(label, [0, 0])
+            cur[0] += in7
+            cur[1] += in30
+        if out7 or out30:
+            cur = outgoing.setdefault(label, [0, 0])
+            cur[0] += out7
+            cur[1] += out30
+
+    def build_rows(bucket):
+        if not bucket:
+            return []
+        tot7 = sum(v[0] for v in bucket.values())
+        tot30 = sum(v[1] for v in bucket.values())
+        rows = []
+        for name, (v7, v30) in sorted(bucket.items(), key=lambda pair: (-pair[1][1], -pair[1][0], pair[0])):
+            pct = f"{100 * v30 / tot30:.1f}%" if tot30 else "—"
+            rows.append((escape(name), f"{v7:,}" if v7 else "—", f"{v30:,}" if v30 else "—", pct))
+        rows.append(("<strong>Total</strong>", f"<strong>{tot7:,}</strong>", f"<strong>{tot30:,}</strong>",
+                     "<strong>100%</strong>" if tot30 else "—"))
+        return rows
+
+    in_table = table(("Origem", "7 dias", "30 dias", "% (30d)"), build_rows(incoming), "Nenhuma entrada registrada.")
+    out_table = table(("Destino", "7 dias", "30 dias", "% (30d)"), build_rows(outgoing), "Nenhuma saída registrada.")
+    return (f'<section id="economia"><h2>{tr("Economia")}</h2>'
+            f'<h3>{tr("Entradas de Gold")}</h3>{in_table}'
+            f'<h3>{tr("Saídas de Gold")}</h3>{out_table}</section>')
 
 
 def visit_summary(db, now):
