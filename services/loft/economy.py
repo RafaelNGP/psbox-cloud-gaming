@@ -332,6 +332,10 @@ CREATE TABLE IF NOT EXISTS session_presence (
 CREATE TABLE IF NOT EXISTS cart_spending (
     category TEXT PRIMARY KEY, gold INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS cart_spending_daily (
+    day INTEGER NOT NULL, category TEXT NOT NULL, gold INTEGER NOT NULL,
+    PRIMARY KEY(day, category)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS loft_events (
     id INTEGER PRIMARY KEY, xuid TEXT NOT NULL REFERENCES accounts, kind TEXT NOT NULL,
     detail TEXT NOT NULL, created INTEGER NOT NULL
@@ -3532,6 +3536,8 @@ def edit_account(db, xuid, payload, now=None):
                    (xuid, category, key if kind == "furn" else option, qty))
         db.execute("""INSERT INTO cart_spending VALUES(?,?) ON CONFLICT(category)
                       DO UPDATE SET gold=gold+excluded.gold""", (category, price * qty))
+        db.execute("""INSERT INTO cart_spending_daily VALUES(?,?,?) ON CONFLICT(day,category)
+                      DO UPDATE SET gold=gold+excluded.gold""", (now // 86400 * 86400, category, price * qty))
         total += price * qty
     if outfit_color_targets:
         unlocked_now = set(state.get("unlocks", []))

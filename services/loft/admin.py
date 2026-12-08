@@ -1219,37 +1219,63 @@ def item_preview(group, item):
     return f'<div class="sale-preview">{image}<span>{sale_label(item)}<small>{chips}</small></span></div>'
 
 
-def investment_chart(db):
+def investment_chart(db, query=None, now=None):
+    query = query or {}
+    now = int(time()) if now is None else now
+    raw_days = query.get("investimento", ["7"])[0]
+    days = int(raw_days) if raw_days in ("1", "7", "30") else 7
+    today = now // 86400 * 86400
+    start = today - (days - 1) * 86400
+    has_daily = _has_table(db, "cart_spending_daily")
+
+    base_params = {k: v[0] for k, v in query.items() if v and k != "investimento"}
+    tabs = []
+    for d, label in ((1, "1 dia"), (7, "7 dias"), (30, "30 dias")):
+        if d == days:
+            tabs.append(f"<strong>{label}</strong>")
+        else:
+            href = "/comportamento?" + escape(urlencode({**base_params, "investimento": str(d)})) + "#investimento"
+            tabs.append(f'<a href="{href}">{label}</a>')
+    period_nav = f'<p>{" · ".join(tabs)}</p>'
+
     amounts = dict.fromkeys(("avatar", "furniture", "room", "consumable", "tcg"), 0)
     cart_categorized = 0
-    for category, gold in db.execute("SELECT category,gold FROM cart_spending"):
-        cart_categorized += gold
-        group = "avatar" if category in ("wear", "color", "avatar") else category
-        if group in amounts:
-            amounts[group] += gold
+    if has_daily:
+        for category, gold in db.execute(
+            "SELECT category, SUM(gold) FROM cart_spending_daily WHERE day>=? GROUP BY category", (start,)
+        ):
+            cart_categorized += gold
+            group = "avatar" if category in ("wear", "color", "avatar") else category
+            if group in amounts:
+                amounts[group] += gold
     cart_ledger_total = db.execute(
-        "SELECT COALESCE(-SUM(delta),0) FROM ledger WHERE delta<0 AND ref GLOB 'cart:*'"
+        "SELECT COALESCE(-SUM(delta),0) FROM ledger WHERE delta<0 AND created>=? AND ref GLOB 'cart:*'", (start,)
     ).fetchone()[0]
     legacy_shop = max(0, cart_ledger_total - cart_categorized)
     if legacy_shop:
         amounts["legacy_shop"] = legacy_shop
-    amounts["tcg"] = db.execute("""SELECT COALESCE(-SUM(delta),0) FROM ledger
-                                 WHERE delta<0 AND (ref GLOB 'booster:*' OR ref GLOB 'weekly-card:*')""").fetchone()[0]
+    amounts["tcg"] = db.execute(
+        """SELECT COALESCE(-SUM(delta),0) FROM ledger
+           WHERE delta<0 AND created>=? AND (ref GLOB 'booster:*' OR ref GLOB 'weekly-card:*')""",
+        (start,),
+    ).fetchone()[0]
     cons_marks = ",".join("?" for _ in CATALOG["consumables"])
     cons_tuple = tuple(CATALOG["consumables"])
     amounts["furniture"] += db.execute(
         f"""SELECT COALESCE(-SUM(l.delta),0) FROM purchases p JOIN ledger l
-            ON l.xuid=p.xuid AND l.ref='purchase:'||p.request_id WHERE p.item NOT IN ({cons_marks})""",
-        cons_tuple,
+            ON l.xuid=p.xuid AND l.ref='purchase:'||p.request_id
+            WHERE l.created>=? AND p.item NOT IN ({cons_marks})""",
+        (start, *cons_tuple),
     ).fetchone()[0]
     amounts["consumable"] += db.execute(
         f"""SELECT COALESCE(-SUM(l.delta),0) FROM purchases p JOIN ledger l
-            ON l.xuid=p.xuid AND l.ref='purchase:'||p.request_id WHERE p.item IN ({cons_marks})""",
-        cons_tuple,
+            ON l.xuid=p.xuid AND l.ref='purchase:'||p.request_id
+            WHERE l.created>=? AND p.item IN ({cons_marks})""",
+        (start, *cons_tuple),
     ).fetchone()[0]
     total = sum(amounts.values())
     if not total:
-        return "<p>Nenhum gasto classificado.</p>"
+        return period_nav + "<p>Nenhum gasto registrado no período.</p>"
     palette = {
         "avatar": "#b99cff",
         "furniture": "#55c9ab",
@@ -1269,7 +1295,8 @@ def investment_chart(db):
                     f'pathLength="100" stroke-dasharray="{share} {100-share}" stroke-dashoffset="{-offset}"/>')
         offset += share
         legend.append(f'<li>{swatch(color)} {labels.get(group, group)} · {gold:,} Gold ({share:.1f}%)</li>')
-    return ('<div class="investment"><svg viewBox="0 0 100 100" width="140" height="140" role="img" aria-label="Gastos em Gold">'
+    return (period_nav
+            + '<div class="investment"><svg viewBox="0 0 100 100" width="140" height="140" role="img" aria-label="Gastos em Gold">'
             + '<g transform="rotate(-90 50 50)">' + "".join(arcs) + '</g></svg><ul>' + "".join(legend) + '</ul></div>')
 
 
@@ -1463,7 +1490,7 @@ def behavior_page(db, query, now):
         sections.append(economy_periods(db, query, now))
         sections.append(visit_summary(db, now))
     if _has_table(db, "cart_spending"):
-        sections.append("<section><h2>Investimento em Gold</h2>" + investment_chart(db) + "</section>")
+        sections.append('<section id="investimento"><h2>Investimento em Gold</h2>' + investment_chart(db, query, now) + "</section>")
     rankings = {"avatar": [], "furniture": [], "room": []}
     for group, item, qty, buyers in sale_rows(db):
         if group in rankings:
