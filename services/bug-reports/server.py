@@ -2,7 +2,8 @@
 """Bounded, anonymous PSBox report intake. Read reports locally on the NAS."""
 import argparse
 from contextlib import closing
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import BoundedSemaphore, Lock
 import json
 import hashlib
 import os
@@ -112,7 +113,47 @@ def attach_log(directory, report, now):
         temporary.unlink(missing_ok=True)
 
 
+def occurrence_context(report):
+    # Earlier attempts share the same xcloud.log. Only classify a terminal
+    # message for the reported screen; keep crashes and ambiguous logs intact.
+    context = report["context"]
+    if report["kind"] != "ui-error" or report["stage"] not in {"streaming", "launching"}:
+        return context
+    tail = report.get("session_log", "").rstrip().rsplit("\n", 2)
+    last = tail[-1]
+    # A background Loft presence update can land just after the error.
+    if len(tail) >= 2 and re.match(r"^\d{2}:\d{2}:\d{2} \[I\] Loft online: ", last):
+        last = tail[-2]
+    if report["stage"] == "launching":
+        failure = re.match(r"^\d{2}:\d{2}:\d{2} \[I\] session start failed: HTTP \d{3}: "
+                           r"code=(NoEntitlement|CloudHoursExhausted|DuplicateSessionRequest)(?:,|$)", last)
+        if failure:
+            return failure[1]
+    elif re.fullmatch(r"\d{2}:\d{2}:\d{2} \[I\] ERROR: .*the server ended the session "
+                      r"\(KickForOutOfStreamingTime\)", last):
+        return "KickForOutOfStreamingTime"
+    return context
+
+
+def legacy_free_session(log):
+    # Old clients attached one log spanning several games. Check the latest
+    # launch and its subscription evidence before acknowledging without storage.
+    starts = list(re.finditer(r"^\d{2}:\d{2}:\d{2} \[I\] starting [^\n]+ \([^\n]+\)$", log, re.M))
+    if not starts:
+        return False
+    start = starts[-1].start()
+    plans = re.findall(r"^\d{2}:\d{2}:\d{2} \[[IW]\] subscription: ([^\n]*)$", log[:start], re.M)
+    if not plans or plans[-1] != "none":
+        return False
+    session = log[start:]
+    return ("cloud time:" not in session and
+            re.search(r"^\d{2}:\d{2}:\d{2} \[I\] session summary: (?:29|30|31|32) min,", session, re.M) is not None)
+
+
 def store(db, report, now, attachments=None):
+    context = occurrence_context(report)
+    if context == "KickForOutOfStreamingTime" and legacy_free_session(report["session_log"]):
+        return 204
     with db:
         db.execute("DELETE FROM reports WHERE received < ?", (now - RETENTION_SECONDS,))
         if db.execute("SELECT 1 FROM reports WHERE id = ?", (report["id"],)).fetchone():
@@ -121,6 +162,7 @@ def store(db, report, now, attachments=None):
             return 429
         if db.execute("SELECT count(*) FROM reports").fetchone()[0] >= MAX_EVENTS:
             return 429
+        report = dict(report, context=context)
         db.execute("INSERT INTO reports VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    tuple(report[key] for key in FIELDS) + (now, json.dumps(report.get("events", [])), report.get("log", "")))
         attach_log(attachments, report, now)
@@ -147,10 +189,22 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get_content_type() != "application/json":
                 self.respond(415)
                 return
-            report = json.loads(self.rfile.read(length))
+            body = self.rfile.read(length)
         except (ValueError, UnicodeError, OSError, RecursionError):
             self.respond(400)
             return
+        # Slow uploads can overlap. Decode and store one payload at a time
+        # within the collector's memory budget.
+        with self.server.intake_lock:
+            try:
+                report = json.loads(body)
+            except (ValueError, UnicodeError, RecursionError):
+                self.respond(400)
+                return
+            del body
+            self.accept_report(report)
+
+    def accept_report(self, report):
         if not valid(report):
             self.respond(400)
             return
@@ -198,9 +252,30 @@ def grouped(path, now, limit=-1):
         return groups
 
 
-class ReportServer(HTTPServer):
+class ReportServer(ThreadingHTTPServer):
     snapshot = None
     next_export = 0
+
+    request_queue_size = 64
+
+    def __init__(self, *args, **kwargs):
+        self.upload_slots = BoundedSemaphore(3)
+        self.intake_lock = Lock()
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        self.upload_slots.acquire()
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.upload_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.upload_slots.release()
 
     def service_actions(self):
         if not self.snapshot or time.monotonic() < self.next_export:
