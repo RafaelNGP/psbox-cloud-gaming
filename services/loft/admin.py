@@ -987,7 +987,9 @@ def account_detail(db, xuid, query, now, password):
     user_plat_history = user_platforms(db, (xuid,)).get(xuid, [])
     if user_plat_history:
         user_plat_html = " ".join(
-            platform_badge(plat) + (f' <small class="muted">v{escape(version)}</small>' if version else "")
+            f'<span style="white-space:nowrap">{platform_badge(plat)}'
+            + (f' <span class="muted">v{escape(version)}</span>' if version else "")
+            + "</span>"
             for plat, version, _seen in sorted(user_plat_history, key=lambda h: h[0] != user_plat)
         )
     else:
