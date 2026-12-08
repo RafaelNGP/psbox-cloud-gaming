@@ -710,6 +710,7 @@ enum class Str {
     CallOfDutyLauncherAccess,
     AutomaticReports,
     SettingDescAutomaticReports,
+    FreeSessionEnded,
     Count
 };
 

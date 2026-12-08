@@ -166,6 +166,15 @@ static void testSessionOptions() {
                              "KickForBeingIdle", "KickForServerShutdown", "MonthlyLimitExceeded", "0x87DD043A",
                              "UnknownKickForOutOfStreamingTime"})
         CHECK(!canRequeueSession(retryable(code), true, 900));
+    const bool expired = retryable("KickForOutOfStreamingTime");
+    CHECK(endedFreeSession(expired, true, true, 1800, true, false));
+    CHECK(canRequeueSession(expired, true, 600));  // a normal free end can still requeue
+    CHECK(!endedFreeSession(expired, true, true, 1800, true, true));
+    CHECK(!endedFreeSession(expired, true, true, 1800, false, false));
+    CHECK(!endedFreeSession(expired, true, true, 0, true, false));
+    CHECK(!endedFreeSession(expired, true, false, 1800, true, false));
+    CHECK(!endedFreeSession(expired, false, true, 1800, true, false));
+    CHECK(!endedFreeSession(false, true, true, 1800, true, false));
     CHECK(sessionRequeueDelayMs(0) == 2000 && sessionRequeueDelayMs(1) == 4000);
     CHECK(sessionRequeueDelayMs(maxSessionRequeues) == 0);
 }

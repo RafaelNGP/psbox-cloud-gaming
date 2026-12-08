@@ -122,6 +122,7 @@ namespace {
 
 // The note on the home screen after a stream: who ended it, when known.
 std::string endedToast(const std::string& result) {
+    if (result == "Free session time limit reached") return ui::tr(ui::Str::FreeSessionEnded);
     if (result.find("KickForStopCommand") != std::string::npos) return ui::tr(ui::Str::EndedOnXbox);
     if (result.find("KickByNewSession") != std::string::npos) return ui::tr(ui::Str::EndedByOtherDevice);
     if (result.find("KickForServerShutdown") != std::string::npos) return ui::tr(ui::Str::EndedXboxOff);
@@ -907,15 +908,9 @@ void worker() {
                     else
                         g_ui->showPlayError(ui::trf(ui::Str::DeviceTypeRestrictedOn, tile.name, devices), tile);
                 } else if (failed) {
-                    if (net::lastTlsProblem() == net::TlsProblem::Clock) {
-                        g_ui->showError(ui::clockWarning(shell::caps().console, false, net::todayText()));
-                    } else if (net::lastTlsProblem() == net::TlsProblem::Untrusted ||
-                               net::lastTlsProblem() == net::TlsProblem::NameMismatch) {
-                        g_ui->showError(ui::tr(ui::Str::ConnectionIntercepted));
-                    } else if (isDnsOrSinkholeError(result)) {
-                        g_ui->showError(dnsLookupMessage());
-                    } else if (result.find("OutOfStreamingTime") != std::string::npos ||
-                               result == ui::tr(ui::Str::MonthlyLimitExceeded)) {
+                    if (result.find("code=CloudHoursExhausted") != std::string::npos ||
+                        result.find("OutOfStreamingTime") != std::string::npos ||
+                        result == ui::tr(ui::Str::MonthlyLimitExceeded)) {
                         // The cloud time ran out (Xbox's monthly limits since
                         // November 2026), the stream ended for it or refused
                         // at the start: what it is and where to see the
@@ -929,6 +924,13 @@ void worker() {
                             s_playtimeRemainingSeconds = p.playtimeUnlimited ? -1 : p.playtimeRemainingSeconds;
                             g_ui->setPlaytime(p.playtimeRemainingSeconds, p.playtimeMaxSeconds, p.playtimeUnlimited);
                         }
+                    } else if (net::lastTlsProblem() == net::TlsProblem::Clock) {
+                        g_ui->showError(ui::clockWarning(shell::caps().console, false, net::todayText()));
+                    } else if (net::lastTlsProblem() == net::TlsProblem::Untrusted ||
+                               net::lastTlsProblem() == net::TlsProblem::NameMismatch) {
+                        g_ui->showError(ui::tr(ui::Str::ConnectionIntercepted));
+                    } else if (isDnsOrSinkholeError(result)) {
+                        g_ui->showError(dnsLookupMessage());
                     } else {
                         g_ui->showPlayError(result.rfind("ERROR: ", 0) == 0 ? result.substr(7) : result, tile);
                     }

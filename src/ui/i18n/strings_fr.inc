@@ -437,7 +437,7 @@ constexpr Column kFrench = {
     "Joueur",                                    // MenuPlayer
     "Grattage", // MenuStrum
     "Star Power en levant", // MenuTilt
-    "Votre temps de jeu dans le cloud Xbox est écoulé : le service Xbox a fermé la session. Depuis novembre 2026, Xbox limite le jeu dans le cloud chaque mois : 15 h avec le Game Pass Ultimate, 10 h avec Premium et 5 h avec Essential. Pour avoir plus de temps, consultez les options sur xbox.com, ou attendez les heures du mois prochain.", // CloudTimeUp
+    "Votre compte Xbox a atteint sa limite de jeu en nuage. Consultez votre solde sur xbox.com. Selon les options disponibles, achetez des heures, changez de formule ou attendez le renouvellement.", // CloudTimeUp
     "La session s’est terminée pour inactivité", // EndedIdle
     "%s restantes", // CloudTimeLeft
     "sur %s", // CloudTimeOf
@@ -701,4 +701,5 @@ constexpr Column kFrench = {
     "Certains jeux et modes peuvent nécessiter un achat ou un abonnement.", // CallOfDutyLauncherAccess
     "Rapports d’erreur automatiques", // AutomaticReports
     "Envoie automatiquement les diagnostics et le journal de session après suppression des données sensibles.", // SettingDescAutomaticReports
+    "Votre session gratuite de 30 minutes est terminée. Vous pouvez rejoindre la file à nouveau.", // FreeSessionEnded
 };

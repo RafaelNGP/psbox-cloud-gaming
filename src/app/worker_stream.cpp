@@ -854,14 +854,20 @@ std::string playStream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& clo
         const auto key = gameProfileKey(g_stageProduct, g_stageTitle);
         restart = g_settings.sessionPrefs.effective(key)[Reconnect] && !g_settings.sessionClock.skipReconnect;
     }
+    bool accountTimeExhausted = s_playtimeRemainingSeconds == 0;
     if (restart && cause == stream::SessionEndCause::StreamingTimeExpired) {
         auth::ContentAccessPlaytime quota;
-        restart = !g_cancel && !g_quit && !cloudQuery.marketplace.token.empty() &&
+        const bool quotaKnown = !g_cancel && !g_quit && !cloudQuery.marketplace.token.empty() &&
                   auth::queryCloudTime(cloudQuery, quota, 3000) &&
                   std::any_of(quota.accountBuckets.begin(), quota.accountBuckets.end(), [](const auto& bucket) {
                       return bucket.second.first >= 0 || bucket.second.second >= 0;
-                  }) && (quota.unlimited || quota.accountRemaining > 0);
+                  });
+        if (quotaKnown) accountTimeExhausted = !quota.unlimited && quota.accountRemaining == 0;
+        restart = quotaKnown && (quota.unlimited || quota.accountRemaining > 0);
     }
+    if (endedFreeSession(cause == stream::SessionEndCause::StreamingTimeExpired, !gssv.isHome(),
+                         st.decodedFrames > 0, limit, g_ui->isFreeAccount(), accountTimeExhausted))
+        return "Free session time limit reached";
     if (!normalEnd) {
         g_gameClosedOnServer = reason.rfind("the game closed on the server", 0) == 0;
         return "ERROR: " + ui::trf(ui::Str::StreamFailed, reason);
@@ -1063,6 +1069,7 @@ static std::string playOnce(auth::AuthManager& am, xcloud::GssvClient& gssv, con
             g_ui->setLaunchStatus(ui::tr(ui::Str::WakingConsole));  // a sleeping Xbox takes ~10 s
         if (st.state == xcloud::SessionState::Failed) {
             if (st.errorCode == "0x87DD043A" || st.errorCode == "MonthlyLimitExceeded" ||
+                st.errorCode == "CloudHoursExhausted" ||
                 st.raw.find("0x87DD043A") != std::string::npos || st.raw.find("MonthlyLimitExceeded") != std::string::npos) {
                 result = ui::tr(ui::Str::MonthlyLimitExceeded);
             } else {

@@ -437,7 +437,7 @@ constexpr Column kEnglish = {
     "Player",                                    // MenuPlayer
     "Strum", // MenuStrum
     "Star power by raising", // MenuTilt
-    "Your Xbox cloud gaming time has run out, so the Xbox service ended the session. Since November 2026, Xbox limits cloud play each month: 15 h with Game Pass Ultimate, 10 h with Premium and 5 h with Essential. To get more time, see your options at xbox.com, or new hours come next month.", // CloudTimeUp
+    "Your Xbox account has reached its cloud gaming time limit. Check your hours at xbox.com. If available, buy more hours, upgrade your subscription, or wait for your allowance to renew.", // CloudTimeUp
     "The stream ended after a while without input", // EndedIdle
     "%s left", // CloudTimeLeft
     "of %s", // CloudTimeOf
@@ -701,4 +701,5 @@ constexpr Column kEnglish = {
     "Individual games and modes may require a purchase or subscription.", // CallOfDutyLauncherAccess
     "Automatic problem reports", // AutomaticReports
     "Automatically sends diagnostics and the session log with sensitive entries removed.", // SettingDescAutomaticReports
+    "Your free 30-minute session ended. You can queue again.", // FreeSessionEnded
 };

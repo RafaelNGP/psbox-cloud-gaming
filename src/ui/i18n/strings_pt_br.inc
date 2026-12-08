@@ -437,7 +437,7 @@ constexpr Column kPortugueseBR = {
     "Jogador",                                   // MenuPlayer
     "Palhetada", // MenuStrum
     "Star Power ao levantar", // MenuTilt
-    "Seu tempo de jogo na nuvem do Xbox acabou, então o serviço do Xbox encerrou a sessão. Desde novembro de 2026, o Xbox limita o jogo na nuvem por mês: 15 h no Game Pass Ultimate, 10 h no Premium e 5 h no Essential. Para ter mais tempo, veja as opções em xbox.com, ou espere as horas do próximo mês.", // CloudTimeUp
+    "Sua conta Xbox atingiu o limite de horas de jogo na nuvem. Consulte seu saldo em xbox.com. Se disponível, compre mais horas, faça upgrade da assinatura ou aguarde a renovação do saldo.", // CloudTimeUp
     "O streaming foi encerrado por inatividade", // EndedIdle
     "%s restantes", // CloudTimeLeft
     "de %s", // CloudTimeOf
@@ -701,4 +701,5 @@ constexpr Column kPortugueseBR = {
     "Alguns jogos e modos podem exigir compra ou assinatura.", // CallOfDutyLauncherAccess
     "Relatórios automáticos de falha", // AutomaticReports
     "Envia automaticamente diagnósticos e o log da sessão com os dados sensíveis removidos.", // SettingDescAutomaticReports
+    "Sua sessão gratuita de 30 minutos terminou. Você pode entrar na fila novamente.", // FreeSessionEnded
 };

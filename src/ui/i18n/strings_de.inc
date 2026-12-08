@@ -437,7 +437,7 @@ constexpr Column kGerman = {
     "Spieler",                                   // MenuPlayer
     "Anschlag", // MenuStrum
     "Star Power durch Anheben", // MenuTilt
-    "Ihre Xbox-Cloud-Spielzeit ist aufgebraucht, deshalb hat der Xbox-Dienst die Sitzung beendet. Seit November 2026 begrenzt Xbox das Cloud-Gaming pro Monat: 15 Std. mit Game Pass Ultimate, 10 Std. mit Premium und 5 Std. mit Essential. Mehr Zeit: Ihre Optionen finden Sie auf xbox.com, oder Sie warten auf die Stunden des nächsten Monats.", // CloudTimeUp
+    "Dein Xbox-Konto hat das Zeitlimit für Cloud Gaming erreicht. Prüfe dein Guthaben auf xbox.com. Je nach Angebot kannst du Stunden kaufen, dein Abo upgraden oder auf die Erneuerung warten.", // CloudTimeUp
     "Die Sitzung wurde wegen Inaktivität beendet", // EndedIdle
     "%s verbleibend", // CloudTimeLeft
     "von %s", // CloudTimeOf
@@ -701,4 +701,5 @@ constexpr Column kGerman = {
     "Einzelne Spiele und Modi können einen Kauf oder ein Abo erfordern.", // CallOfDutyLauncherAccess
     "Automatische Fehlerberichte", // AutomaticReports
     "Sendet Diagnosedaten und das Sitzungsprotokoll automatisch nach Entfernung sensibler Daten.", // SettingDescAutomaticReports
+    "Deine kostenlose 30-Minuten-Sitzung ist beendet. Du kannst dich erneut einreihen.", // FreeSessionEnded
 };
