@@ -568,6 +568,30 @@ def platform_badge(value):
     return f'<span class="badge {cls}">{escape(value)}</span>'
 
 
+def _has_user_platforms(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='admin_user_platforms'").fetchone() is not None
+
+
+def user_platforms(db, xuids, has_table=None):
+    """Every platform per account (most recent first), with the app version seen there."""
+    if not xuids or not (has_table if has_table is not None else _has_user_platforms(db)):
+        return {}
+    marks = ",".join("?" * len(xuids))
+    found = {}
+    for xuid, plat, version, last_seen in db.execute(
+            f"""SELECT xuid,platform,app_version,last_seen FROM admin_user_platforms
+                WHERE xuid IN ({marks}) ORDER BY last_seen DESC""", tuple(xuids)):
+        found.setdefault(xuid, []).append((plat, version, last_seen))
+    return found
+
+
+def platform_badges(current, history):
+    """Current/last-seen platform first, then the others the account has used."""
+    names = [current] if current else []
+    names += [plat for plat, _version, _seen in history if plat and plat not in names]
+    return " ".join(platform_badge(p) for p in names)
+
+
 def subscription_badge(value):
     if not value:
         return '<span class="muted">—</span>'
@@ -743,6 +767,14 @@ def account_list(db, query, now):
     telemetry_cols += ",p.screen" if has_screen else ",NULL AS screen"
     plat_expr = "COALESCE(p.platform,'')" if has_telemetry else "''"
     sub_expr = "COALESCE(p.subscription,'')" if has_telemetry else "''"
+    # Filtering searches every platform the account has used; the summary cards above
+    # keep counting only the current/last-seen one so each account adds +1.
+    has_plat_history = _has_user_platforms(db)
+    if has_plat_history:
+        plat_any = "EXISTS(SELECT 1 FROM admin_user_platforms u WHERE u.xuid=a.xuid AND u.platform=?)"
+        plat_none = "NOT EXISTS(SELECT 1 FROM admin_user_platforms u WHERE u.xuid=a.xuid)"
+    else:
+        plat_any, plat_none = "0 AND ?=''", "1"
     filtered_accounts = f"""FROM accounts a
             LEFT JOIN admin_presence p USING (xuid)
             WHERE (?='' OR instr(lower(COALESCE(p.gamertag,'')), lower(?))>0
@@ -752,14 +784,14 @@ def account_list(db, query, now):
                    OR (?='streaming' AND COALESCE(p.last_seen,0)>=? AND p.activity='streaming' AND COALESCE(p.activity_since,0)>=?)
                    OR (?='offline' AND COALESCE(p.last_seen,0)<?))
               AND (?='todos'
-                   OR (?='sem-plataforma' AND {plat_expr}='')
-                   OR {plat_expr}=?)
+                   OR (?='sem-plataforma' AND {plat_expr}='' AND {plat_none})
+                   OR {plat_expr}=? OR {plat_any})
               AND (?='todas'
                    OR (?='sem-assinatura' AND {sub_expr}='')
                    OR {sub_expr}=?)"""
     params = (search, search, search,
               view, view, now - 60, view, now - 60, now - 600, view, now - 60,
-              plat_filter, plat_filter, plat_filter, sub_filter, sub_filter, sub_filter)
+              plat_filter, plat_filter, plat_filter, plat_filter, sub_filter, sub_filter, sub_filter)
     matched = total_users
     if search or view != "todos" or plat_filter != "todos" or sub_filter != "todas":
         matched = db.execute(f"SELECT COUNT(*) {filtered_accounts}", params).fetchone()[0]
@@ -782,6 +814,7 @@ def account_list(db, query, now):
     navigation = f'<p>{number} / {pages} · {" · ".join(links)}</p>' if links else ""
     xuids = tuple(row["xuid"] for row in rows)
     balances, avatar_hashes, cached_large_credits = _account_page_data(db, xuids, has_rooms)
+    plat_history = user_platforms(db, xuids, has_plat_history)
     gamertags_seen = {}
     cards_html = []
     for row in rows:
@@ -792,8 +825,8 @@ def account_list(db, query, now):
         avatar_hash = avatar_hashes.get(xuid, STARTER_AVATAR_HASH)
         gamertag = escape(row["gamertag"] or xuid)
         plat_html = (
-            platform_badge(row["platform"])
-            if row["platform"]
+            platform_badges(row["platform"], plat_history.get(xuid, ()))
+            if row["platform"] or plat_history.get(xuid)
             else f'<span class="badge">{escape(tr("Sem plataforma"))}</span>'
         )
         sub_html = f' {subscription_badge(row["subscription"])}' if row["subscription"] else ""
@@ -951,6 +984,14 @@ def account_detail(db, xuid, query, now, password):
     row_keys = row.keys()
     user_plat = row["platform"] if "platform" in row_keys else None
     user_sub = row["subscription"] if "subscription" in row_keys else None
+    user_plat_history = user_platforms(db, (xuid,)).get(xuid, [])
+    if user_plat_history:
+        user_plat_html = " ".join(
+            platform_badge(plat) + (f' <small class="muted">v{escape(version)}</small>' if version else "")
+            for plat, version, _seen in sorted(user_plat_history, key=lambda h: h[0] != user_plat)
+        )
+    else:
+        user_plat_html = platform_badge(user_plat)
     streaming_secs = row["streaming_seconds"] if "streaming_seconds" in row_keys else 0
     user_game_stats = _minigame_stats(db, xuid)
     user_feedback_html = user_feedback_section(db, xuid, password)
@@ -958,7 +999,7 @@ def account_detail(db, xuid, query, now, password):
 <p><a href="/">{tr("← Todas as contas")}</a></p>
 <section class="profile"><img src="/avatar/{avatar_hash}.png" alt="{tr('Avatar do Loft')}" width="128" height="128" decoding="async">
 <div><p>{presence} · {game}</p>
-<p class="profile-meta">{tr("Plataforma")}: {platform_badge(user_plat)} · {tr("Assinatura")}: {subscription_badge(user_sub)}</p>
+<p class="profile-meta">{tr("Plataforma")}: {user_plat_html} · {tr("Assinatura")}: {subscription_badge(user_sub)}</p>
 <p><a href="#comportamento">{tr("Comportamento")}</a> · {tr("Última versão")}: {escape((row["app_version"] if "app_version" in row_keys else None) or "—")}</p>
 <p class="muted">XUID {xuid} · {tr("Último sinal")} {timestamp(row["last_seen"])} (Brasília)</p>
 <div class="metrics"><div><strong>{gold:,}</strong><span>Gold</span></div>

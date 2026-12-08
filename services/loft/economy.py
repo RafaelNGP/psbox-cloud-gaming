@@ -181,6 +181,14 @@ CREATE TABLE IF NOT EXISTS admin_presence (
     platform TEXT, subscription TEXT, stream_game TEXT,
     streaming_seconds INTEGER NOT NULL DEFAULT 0
 );
+-- Every platform an account has used, with the last app version seen there.
+-- admin_presence.platform stays the current/last-seen one (one count per user).
+CREATE TABLE IF NOT EXISTS admin_user_platforms (
+    xuid TEXT NOT NULL REFERENCES accounts, platform TEXT NOT NULL, app_version TEXT,
+    first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL,
+    PRIMARY KEY(xuid, platform)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_admin_user_platforms_platform ON admin_user_platforms(platform, xuid);
 CREATE TABLE IF NOT EXISTS admin_activity (
     xuid TEXT NOT NULL REFERENCES accounts, game TEXT NOT NULL, starts INTEGER NOT NULL,
     finishes INTEGER NOT NULL DEFAULT 0, wins INTEGER NOT NULL DEFAULT 0,
@@ -600,6 +608,11 @@ def init_db(db):
         db.execute("CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires)")
         db.execute("CREATE INDEX IF NOT EXISTS idx_edit_receipts_created ON edit_receipts(created) WHERE created > 0")
         db.execute("CREATE INDEX IF NOT EXISTS idx_admin_presence_seen ON admin_presence(last_seen)")
+        if not db.execute("SELECT 1 FROM admin_user_platforms LIMIT 1").fetchone():
+            # One-time seed from the single last-seen platform recorded before 1.9.4.
+            db.execute("""INSERT OR IGNORE INTO admin_user_platforms
+                          SELECT xuid,platform,app_version,last_seen,last_seen FROM admin_presence
+                          WHERE platform IS NOT NULL AND platform!=''""")
         db.execute("CREATE INDEX IF NOT EXISTS idx_admin_large_credits ON ledger(created DESC) WHERE delta>=100")
         db.execute("""CREATE INDEX IF NOT EXISTS idx_ledger_tcg_spending ON ledger(delta)
                       WHERE delta<0 AND (ref GLOB 'booster:*' OR ref GLOB 'weekly-card:*')""")
@@ -857,9 +870,32 @@ def record_event(db, xuid, kind, now, detail=""):
                (xuid, kind, detail, now))
 
 
-def record_client_screen(db, xuid, now, payload, session):
+def clean_app_version(version):
+    return version if isinstance(version, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,39}", version) else None
+
+
+def clean_screen(screen):
+    return screen if screen in ("loft", "dashboard", "streaming", "other") else None
+
+
+def record_user_platform(db, xuid, platform, version, now):
+    """Remember each platform an account uses. Rewrites the row only when the version
+    changes or every 5 minutes, so the 20 s heartbeat rarely touches the page."""
+    if not platform:
+        return
+    db.execute("""INSERT INTO admin_user_platforms(xuid,platform,app_version,first_seen,last_seen)
+                  VALUES(?,?,?,?,?)
+                  ON CONFLICT(xuid,platform) DO UPDATE SET
+                      app_version=COALESCE(excluded.app_version,admin_user_platforms.app_version),
+                      last_seen=MAX(admin_user_platforms.last_seen,excluded.last_seen)
+                  WHERE admin_user_platforms.last_seen<=excluded.last_seen-300
+                     OR (excluded.app_version IS NOT NULL
+                         AND admin_user_platforms.app_version IS NOT excluded.app_version)""",
+               (xuid, platform, version, now, now))
+
+
+def record_client_screen(db, xuid, now, payload, session, update_presence=True):
     data = payload or {}
-    version = data.get("appVersion")
     screen = data.get("screen")
     if screen == "loft":
         if not db.execute("SELECT 1 FROM loft_signals WHERE xuid=? AND seen>=? LIMIT 1", (xuid, now-60)).fetchone():
@@ -869,13 +905,17 @@ def record_client_screen(db, xuid, now, payload, session):
                       DO UPDATE SET seen=MAX(seen,excluded.seen)""", (xuid, session, now))
     else:
         db.execute("DELETE FROM loft_signals WHERE xuid=? AND session=? AND seen<=?", (xuid, session, now))
-    db.execute("UPDATE admin_presence SET app_version=?,screen=? WHERE xuid=? AND last_seen=?",
-               (version if isinstance(version, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,39}", version) else None,
-                screen if screen in ("loft", "dashboard", "streaming", "other") else None, xuid, now))
+    if update_presence:
+        db.execute("""UPDATE admin_presence SET app_version=COALESCE(?,app_version),screen=?
+                      WHERE xuid=? AND last_seen=?""",
+                   (clean_app_version(data.get("appVersion")), clean_screen(screen), xuid, now))
 
 
 def heartbeat(db, xuid, session_digest, now, payload=None):
     platform, subscription, is_streaming, stream_game = parse_presence_meta(payload)
+    data = payload if isinstance(payload, dict) else {}
+    app_version = clean_app_version(data.get("appVersion"))
+    screen = clean_screen(data.get("screen"))
     previous = db.execute("SELECT last_seen FROM session_presence WHERE digest=?",
                           (session_digest,)).fetchone()
     if previous and now < previous[0]:
@@ -890,11 +930,20 @@ def heartbeat(db, xuid, session_digest, now, payload=None):
         elapsed = max(0, now - prev_tick) if previous and now - previous[0] <= 60 else 0
     else:
         elapsed = 0
+    # app_version/screen ride along in the same upsert. They follow only the newest
+    # request (SET expressions read the old row, so last_seen is pre-update here).
+    newest_meta = """,
+                          app_version=CASE WHEN excluded.last_seen>=admin_presence.last_seen
+                              THEN COALESCE(excluded.app_version,admin_presence.app_version)
+                              ELSE admin_presence.app_version END,
+                          screen=CASE WHEN excluded.last_seen>=admin_presence.last_seen
+                              THEN excluded.screen ELSE admin_presence.screen END"""
     if is_streaming:
         db.execute("""INSERT INTO admin_presence(
                           xuid,last_seen,seconds,activity,activity_since,match_id,
-                          chilling_seconds,streaming_seconds,platform,subscription,stream_game)
-                      VALUES(?,?,?,'streaming',?,NULL,0,?,?,?,?)
+                          chilling_seconds,streaming_seconds,platform,subscription,stream_game,
+                          app_version,screen)
+                      VALUES(?,?,?,'streaming',?,NULL,0,?,?,?,?,?,?)
                       ON CONFLICT(xuid) DO UPDATE SET
                           last_seen=MAX(last_seen,excluded.last_seen),
                           seconds=seconds+excluded.seconds,
@@ -905,12 +954,14 @@ def heartbeat(db, xuid, session_digest, now, payload=None):
                           platform=COALESCE(excluded.platform,admin_presence.platform),
                           subscription=COALESCE(excluded.subscription,admin_presence.subscription),
                           stream_game=COALESCE(excluded.stream_game,
-                              CASE WHEN admin_presence.activity='streaming' THEN admin_presence.stream_game ELSE NULL END)""",
-                   (xuid, now, elapsed, now, elapsed, platform, subscription, stream_game))
+                              CASE WHEN admin_presence.activity='streaming' THEN admin_presence.stream_game ELSE NULL END)"""
+                   + newest_meta,
+                   (xuid, now, elapsed, now, elapsed, platform, subscription, stream_game, app_version, screen))
     else:
         db.execute("""INSERT INTO admin_presence(
-                          xuid,last_seen,seconds,chilling_seconds,platform,subscription,stream_game)
-                      VALUES(?,?,?,?,?,?,NULL)
+                          xuid,last_seen,seconds,chilling_seconds,platform,subscription,stream_game,
+                          app_version,screen)
+                      VALUES(?,?,?,?,?,?,NULL,?,?)
                       ON CONFLICT(xuid) DO UPDATE SET
                           last_seen=MAX(last_seen,excluded.last_seen),
                           seconds=seconds+excluded.seconds,
@@ -929,9 +980,10 @@ def heartbeat(db, xuid, session_digest, now, payload=None):
                           activity_since=CASE WHEN activity='streaming' THEN NULL ELSE activity_since END,
                           platform=COALESCE(excluded.platform,admin_presence.platform),
                           subscription=COALESCE(excluded.subscription,admin_presence.subscription),
-                          stream_game=NULL""",
-                   (xuid, now, elapsed, elapsed, platform, subscription))
-    record_client_screen(db, xuid, now, payload, session_digest)
+                          stream_game=NULL""" + newest_meta,
+                   (xuid, now, elapsed, elapsed, platform, subscription, app_version, screen))
+    record_user_platform(db, xuid, platform, app_version, now)
+    record_client_screen(db, xuid, now, payload, session_digest, update_presence=False)
     # Credit only this session's confirmed interval, excluding time already credited by another client.
     if elapsed <= 0:
         return
@@ -4192,6 +4244,8 @@ def application(env, respond):
                                 sess_plat, sess_sub, sess_game))
                     token = secrets.token_urlsafe(32)
                     token_digest = digest(token)
+                    record_user_platform(db, xuid, sess_plat,
+                                         clean_app_version((payload or {}).get("appVersion")), now)
                     record_client_screen(db, xuid, now, payload, token_digest)
                     if _should_run_gc(db, "sessions", now):
                         db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
