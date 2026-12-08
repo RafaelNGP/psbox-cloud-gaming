@@ -1689,7 +1689,7 @@ def report_log_page(group_id, occurrence, path, query):
         navigation.append(f'<a href="{base}?{escape(urlencode({"q":term,"pagina":requested_page+1}))}">Próxima página</a>')
     lines = "\n".join(shown)
     return page("xcloud.log", f"""
-<p><a href="/relatorios?estado=all">Voltar aos relatórios</a> ·
+<p><a href="/relatorios">Voltar aos relatórios</a> ·
 <a href="{base}/baixar">Baixar xcloud.log completo</a></p>
 <p class="muted">Ocorrência <code>{occurrence}</code></p>
 <form class="filters" action="{base}">
@@ -1718,6 +1718,7 @@ def report_detail(group_id, password):
 <button name="action" value="save">{tr("Salvar")}</button>
 <button name="action" value="{'open' if current_state == 'resolved' else 'resolved'}">{tr("Reabrir" if current_state == "resolved" else "Marcar como resolvido")}</button>
 <button name="action" value="{'open' if current_state == 'archived' else 'archived'}">{tr("Restaurar" if current_state == "archived" else "Arquivar")}</button>
+<button name="action" value="deleted">{tr("Excluir")}</button>
 </form></details>'''
     event_names = {
         "device-code-used": "Microsoft recusou o código de login já utilizado (AADSTS70000)",
@@ -1787,11 +1788,16 @@ def reports_page(now, query, password):
         "oldest": lambda group: group["first_seen"],
     }
     matches = []
+    closed_count = 0
     for group in sorted(summary["groups"], key=keys[order]):
         group_id = report_group_id(group)
         meta = overrides.get(group_id)
         current_state, current_category, custom_title = (
             (meta["state"], meta["category"], meta["title"]) if meta else ("open", "", ""))
+        if current_state == "deleted":
+            continue
+        if current_state in ("resolved", "archived"):
+            closed_count += 1
         if state != "all" and current_state != state or category != "all" and current_category != category:
             continue
         matches.append((group, group_id, current_state, current_category, custom_title))
@@ -1813,6 +1819,12 @@ def reports_page(now, query, password):
 <label>{tr("Classificação")} <select name="categoria">{select_options({"all": "Todas", **REPORT_CATEGORIES}, category)}</select></label>
 <label>{tr("Ordenar por")} <select name="ordem">{select_options(REPORT_ORDER, order)}</select></label>
 <button>{tr("Aplicar filtros")}</button></form>'''
+    purge_btn = (
+        f'''<form class="filters" action="/relatorios/limpar" method="post">
+<input type="hidden" name="csrf" value="{report_token(password, 'purge-closed')}">
+<button>{tr("Excluir resolvidos e arquivados")} ({closed_count})</button></form>'''
+        if closed_count else ""
+    )
     stale = f'<p class="muted">{tr("Resumo desatualizado.")}</p>' if now - date > 60 else ""
     limit = f'<p class="muted">{tr("Exibindo os 200 grupos mais recentes.")}</p>' if summary.get("truncated") else ""
     headers = ("Plataforma", "Diagnóstico", "Ocorrências", "Primeiro registro", "Último registro", "Triagem")
@@ -1822,7 +1834,7 @@ def reports_page(now, query, password):
             params = urlencode(dict(estado=state, categoria=category, ordem=order, pagina=target))
             links.append(f'<a href="/relatorios?{escape(params)}">{tr(label)}</a>')
     navigation = f'<p>{number} / {pages} · {" · ".join(links)}</p>' if links else ""
-    return page(title, f'<p class="muted">{tr("Últimos 30 dias")} · {updated} (Brasília)</p>' + stale + limit + filters +
+    return page(title, f'<p class="muted">{tr("Últimos 30 dias")} · {updated} (Brasília)</p>' + stale + limit + filters + purge_btn +
                 table(headers, rows, "Nenhum relatório para os filtros selecionados.") + navigation)
 
 
@@ -1830,7 +1842,7 @@ def update_report_triage(form, password):
     group_id = form["id"]
     if not re.fullmatch(r"[a-f0-9]{64}", group_id) or not compare_digest(form["csrf"], report_token(password, group_id)):
         return False
-    if (form["action"] not in {"save", *REPORT_STATES} or form["category"] not in REPORT_CATEGORIES or
+    if (form["action"] not in {"save", "deleted", *REPORT_STATES} or form["category"] not in REPORT_CATEGORIES or
             len(form["title"]) > 100 or len(form["note"]) > 800):
         raise ValueError
     initial_state = "open" if form["action"] == "save" else form["action"]
@@ -1843,6 +1855,15 @@ def update_report_triage(form, password):
                         state=CASE WHEN ?='save' THEN bug_report_triage.state ELSE excluded.state END,
                         category=excluded.category, title=excluded.title, note=excluded.note""",
                    (group_id, initial_state, form["category"], form["title"].strip(), form["note"].strip(), form["action"]))
+    return True
+
+
+def purge_closed_reports(csrf, password):
+    if not compare_digest(csrf, report_token(password, "purge-closed")):
+        return False
+    with closing(connect(write=True)) as db, db:
+        if _has_table(db, "bug_report_triage"):
+            db.execute("UPDATE bug_report_triage SET state='deleted' WHERE state IN ('resolved', 'archived')")
     return True
 
 
@@ -2127,7 +2148,17 @@ def handle_request(env, respond):
                 raise ValueError
             if not update_report_triage({key: value[0] for key, value in data.items()}, password):
                 return reply("403 Forbidden", tr("Formulário inválido."))
-            return reply("303 See Other", extra=(("Location", "/relatorios?estado=all"),))
+            return reply("303 See Other", extra=(("Location", "/relatorios"),))
+        if method == "POST" and path == "/relatorios/limpar":
+            size = int(env.get("CONTENT_LENGTH") or 0)
+            if not 0 < size <= 1024 or env.get("CONTENT_TYPE", "").partition(";")[0].strip().lower() != "application/x-www-form-urlencoded":
+                raise ValueError
+            data = parse_qs(env["wsgi.input"].read(size).decode(), keep_blank_values=True, max_num_fields=2)
+            if set(data) != {"csrf"} or len(data["csrf"]) != 1:
+                raise ValueError
+            if not purge_closed_reports(data["csrf"][0], password):
+                return reply("403 Forbidden", tr("Formulário inválido."))
+            return reply("303 See Other", extra=(("Location", "/relatorios"),))
         if method == "POST" and path == "/feedback":
             size = int(env.get("CONTENT_LENGTH") or 0)
             if not 0 < size <= 2048 or env.get("CONTENT_TYPE", "").partition(";")[0].strip().lower() != "application/x-www-form-urlencoded":
