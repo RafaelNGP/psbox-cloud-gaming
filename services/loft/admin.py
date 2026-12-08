@@ -1220,27 +1220,55 @@ def item_preview(group, item):
 
 
 def investment_chart(db):
-    amounts = dict.fromkeys(("avatar","furniture","room","tcg"), 0)
+    amounts = dict.fromkeys(("avatar", "furniture", "room", "consumable", "tcg"), 0)
+    cart_categorized = 0
     for category, gold in db.execute("SELECT category,gold FROM cart_spending"):
-        group = "avatar" if category in ("wear","color","avatar") else category
+        cart_categorized += gold
+        group = "avatar" if category in ("wear", "color", "avatar") else category
         if group in amounts:
             amounts[group] += gold
+    cart_ledger_total = db.execute(
+        "SELECT COALESCE(-SUM(delta),0) FROM ledger WHERE delta<0 AND ref GLOB 'cart:*'"
+    ).fetchone()[0]
+    legacy_shop = max(0, cart_ledger_total - cart_categorized)
+    if legacy_shop:
+        amounts["legacy_shop"] = legacy_shop
     amounts["tcg"] = db.execute("""SELECT COALESCE(-SUM(delta),0) FROM ledger
                                  WHERE delta<0 AND (ref GLOB 'booster:*' OR ref GLOB 'weekly-card:*')""").fetchone()[0]
-    amounts["furniture"] += db.execute("""SELECT COALESCE(-SUM(l.delta),0) FROM purchases p JOIN ledger l
-        ON l.xuid=p.xuid AND l.ref='purchase:'||p.request_id WHERE p.item NOT IN ("""
-        + ",".join("?" for _ in CATALOG["consumables"]) + ")",tuple(CATALOG["consumables"])).fetchone()[0]
+    cons_marks = ",".join("?" for _ in CATALOG["consumables"])
+    cons_tuple = tuple(CATALOG["consumables"])
+    amounts["furniture"] += db.execute(
+        f"""SELECT COALESCE(-SUM(l.delta),0) FROM purchases p JOIN ledger l
+            ON l.xuid=p.xuid AND l.ref='purchase:'||p.request_id WHERE p.item NOT IN ({cons_marks})""",
+        cons_tuple,
+    ).fetchone()[0]
+    amounts["consumable"] += db.execute(
+        f"""SELECT COALESCE(-SUM(l.delta),0) FROM purchases p JOIN ledger l
+            ON l.xuid=p.xuid AND l.ref='purchase:'||p.request_id WHERE p.item IN ({cons_marks})""",
+        cons_tuple,
+    ).fetchone()[0]
     total = sum(amounts.values())
     if not total:
         return "<p>Nenhum gasto classificado.</p>"
+    palette = {
+        "avatar": "#b99cff",
+        "furniture": "#55c9ab",
+        "room": "#f1b35d",
+        "consumable": "#ff8fa0",
+        "legacy_shop": "#8b9bb4",
+        "tcg": "#76a9ff",
+    }
+    labels = {**SALE_GROUPS, "tcg": "TCG", "legacy_shop": "Loja (sem categoria)"}
     offset, arcs, legend = 0, [], []
-    for (group, gold), color in zip(amounts.items(), ("#b99cff","#55c9ab","#f1b35d","#76a9ff")):
-        share = 100*gold/total
-        if gold:
-            arcs.append(f'<circle cx="50" cy="50" r="25" fill="none" stroke="{color}" stroke-width="50" '
-                        f'pathLength="100" stroke-dasharray="{share} {100-share}" stroke-dashoffset="{-offset}"/>')
+    for group, gold in sorted(amounts.items(), key=lambda pair: -pair[1]):
+        if not gold:
+            continue
+        color = palette.get(group, "#8b9bb4")
+        share = 100 * gold / total
+        arcs.append(f'<circle cx="50" cy="50" r="25" fill="none" stroke="{color}" stroke-width="50" '
+                    f'pathLength="100" stroke-dasharray="{share} {100-share}" stroke-dashoffset="{-offset}"/>')
         offset += share
-        legend.append(f'<li>{swatch(color)} {SALE_GROUPS.get(group,"TCG")} · {gold:,} Gold ({share:.1f}%)</li>')
+        legend.append(f'<li>{swatch(color)} {labels.get(group, group)} · {gold:,} Gold ({share:.1f}%)</li>')
     return ('<div class="investment"><svg viewBox="0 0 100 100" width="140" height="140" role="img" aria-label="Gastos em Gold">'
             + '<g transform="rotate(-90 50 50)">' + "".join(arcs) + '</g></svg><ul>' + "".join(legend) + '</ul></div>')
 
@@ -1435,8 +1463,7 @@ def behavior_page(db, query, now):
         sections.append(economy_periods(db, query, now))
         sections.append(visit_summary(db, now))
     if _has_table(db, "cart_spending"):
-        sections.append("<section><h2>Investimento em Gold</h2>" + investment_chart(db)
-                        + "<p class=\"muted\">Participação no gasto identificado. Carrinhos antigos sem preço por item ficam fora do cálculo.</p></section>")
+        sections.append("<section><h2>Investimento em Gold</h2>" + investment_chart(db) + "</section>")
     rankings = {"avatar": [], "furniture": [], "room": []}
     for group, item, qty, buyers in sale_rows(db):
         if group in rankings:
