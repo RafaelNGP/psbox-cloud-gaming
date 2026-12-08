@@ -74,6 +74,7 @@ int replayKart(uint32_t seed, unsigned count, unsigned maxRuns, unsigned maxFram
 }
 
 int replayTcg(uint32_t seed, unsigned count, bool hasOpponent);
+int replayTcgPvp(uint32_t seed, unsigned count);
 
 int main() {
     std::string game;
@@ -84,5 +85,6 @@ int main() {
     if (game == "kart") return replayKart(seed, count, 16000u, 100000u);
     if (game == "kart7") return replayKart(seed, count, 24000u, 150000u);
     if (game == "tcg" || game == "tcg2") return replayTcg(seed, count, game == "tcg2");
+    if (game == "tcg_pvp") return replayTcgPvp(seed, count);
     return 1;
 }

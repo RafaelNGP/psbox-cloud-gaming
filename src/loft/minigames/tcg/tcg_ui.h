@@ -11,6 +11,7 @@
 
 #include "loft/minigames/tcg/tcg_catalog.h"
 #include "loft/minigames/tcg/tcg_replay.h"
+#include "loft/online_lobby_kit.h"
 #include "util/json.h"
 #include "loft/minigames/tcg/tcg_types.h"
 #include "ui/app_ui.h"
@@ -103,15 +104,37 @@ public:
                             int localSeat,
                             const std::string& matchId = "",
                             const std::string& roomCode = "");
+    bool startOnlineFogOfWarDuel(int localSeat,
+                                 const std::vector<TcgCardVariantKey>& localInitialHand,
+                                 int p0DeckCount,
+                                 int p1DeckCount,
+                                 int p0HandCount,
+                                 int p1HandCount,
+                                 const std::string& p0Name,
+                                 const std::string& p1Name,
+                                 const std::string& matchId = "",
+                                 const std::string& roomCode = "");
     void setOnlinePvpEnabled(bool enabled) { onlinePvpEnabled_ = enabled; }
     bool isOnlinePvpEnabled() const { return onlinePvpEnabled_; }
     int localDuelSeat() const { return localSeat_; }
     int onlineLobbyFocusButton() const { return onlineFocusBtn_; }
-    const std::string& onlineRoomCodeInput() const { return onlineJoinCode_; }
+    const std::string& onlineRoomCodeInput() const { return onlinePinPad_.code; }
     void setOnlineRoomCodeInput(const std::string& code);
     const std::string& onlineCreatedRoomCode() const { return onlineCreatedRoomCode_; }
     bool isOnlineSearching() const { return onlineState_ == OnlineLobbyState::SearchingQueue; }
     bool isOnlineWaitingRoom() const { return onlineState_ == OnlineLobbyState::WaitingRoom; }
+    bool isOnlineReadyCheckOpen() const { return onlineState_ == OnlineLobbyState::ReadyCheck; }
+    bool isOnlineNumpadOpen() const { return onlinePinPad_.editing; }
+    bool isOnlinePinModalOpen() const { return onlinePinModalOpen_; }
+    bool isOnlineRankedTab() const { return onlineRankedTab_; }
+    void setOnlineRankedTab(bool ranked) { onlineRankedTab_ = ranked; }
+    bool isOnlineRoomCodeHidden() const { return onlinePinPad_.hiddenForStream; }
+    bool isOnlineMuteTraps() const { return onlineMuteTraps_; }
+    int onlineMyBankSec() const { return onlineClockHud_.myBankSec; }
+    bool isOnlineOpponentReconnecting() const { return onlineClockHud_.opponentReconnecting; }
+    int onlineDuelistsCount() const { return onlineLiveDuelists_; }
+    int onlineQueueCount() const { return onlineLiveQueueCount_; }
+    bool consumeClipboardRequest(std::string& out) { return onlinePinPad_.consumePendingClipboard(out); }
     TcgAiTier selectedAiTier() const { return selectedAiTier_; }
     bool isPracticeMatch() const { return isPracticeMatch_; }
     int duelGoldAwarded() const { return duelGoldAwarded_; }
@@ -139,6 +162,7 @@ public:
     std::function<uint32_t(TcgAiTier, const TcgDeck&)> beginVerifiedDuel;
     std::function<int(const json::Value&)> finishVerifiedDuel;
     std::function<void(json::Value payload, std::function<void(json::Value)> onReply)> onlinePvpAsyncRequest;
+    std::function<void(const std::string&)> copyToClipboard;
 
     const std::vector<TcgBoosterPull>& lastBoosterPack() const { return lastPack_; }
     const std::vector<bool>& revealedBoosterCards() const { return revealedCards_; }
@@ -183,7 +207,24 @@ private:
         Idle = 0,
         SearchingQueue = 1,
         WaitingRoom = 2,
-        JoiningRoom = 3
+        JoiningRoom = 3,
+        ReadyCheck = 4
+    };
+
+    struct OnlineDirectPeer {
+        std::string xuid;
+        std::string gamertag;
+        std::string relation; // "loft" or "recent"
+    };
+
+    struct OnlineIncomingInvite {
+        bool active = false;
+        std::string inviteId;
+        std::string fromXuid;
+        std::string fromGamertag;
+        std::string matchId;
+        std::string roomCode;
+        int remainingSec = 0;
     };
 
     struct OnlinePendingNetAction {
@@ -198,14 +239,20 @@ private:
     int duelOppPlayerIdx() const { return 1 - duelMyPlayerIdx(); }
     bool buildSerializedActiveDeck(json::Value& outDeckArray, std::string& outError) const;
     void cycleOnlineActiveDeck(int step);
+    void requestOnlineLobbyStatus();
     void startCasualQueueSearch();
     void cancelOnlineLobbyWait(bool notifyServer = true);
-    void createOnlinePrivateRoom();
-    void joinOnlinePrivateRoom();
+    void createOnlinePrivateRoom(const std::string& targetXuid = "");
+    void joinOnlinePrivateRoom(const std::string& codeOverride = "");
+    void respondOnlineReadyCheck(bool accept);
+    void toggleOnlineMuteTraps();
+    void requestOnlineRematch();
     void handleOnlineMatchReply(const json::Value& reply);
     void pollOnlineLobbyOrDuel(float dtSeconds);
     void flushOnlinePvpOutbox();
     void sendOnlineSettleIfNeeded();
+    void renderOnlineReadyCheckModal(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
+    void renderOnlineBackgroundQueuePill(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
 
     bool launchPreparedDuel(const TcgCatalog& cat,
                             const TcgDeck& playerDeck,
@@ -501,25 +548,36 @@ private:
     std::array<float, 2> pvShakeSec_{};
     float duelDrawPhaseTimer_ = 0.0f;
 
-    // Online Casual / Room Lobby & PvP Duel state
+    // Online Casual / Room Lobby & PvP Duel state (powered by shared xc::loft::online kit)
     bool onlinePvpEnabled_ = false;
     uint64_t onlineSessionGen_ = 1;
     OnlineLobbyState onlineState_ = OnlineLobbyState::Idle;
-    int onlineFocusBtn_ = 0;       // 0=Queue, 1=CreateRoom, 2=CodeChars, 3=JoinBtn, 4=BackBtn
+    int onlineFocusBtn_ = 0;       // Stage: 0=Queue, 1=PrivateRoomBtn, 4=Back; Modal: 1=Host, 2=PIN, 3=Join, 4=Close
     int onlineHoverBtn_ = -1;
-    int onlineCodeCursor_ = 0;     // 0..5 character slot inside 6-char room code
-    bool onlineEditingCode_ = false;
-    std::string onlineJoinCode_ = "ABCDEF";
+    bool onlineRankedTab_ = false;
+    bool onlinePinModalOpen_ = false;
+    online::RoomPinPad onlinePinPad_{};
+    online::ReadyCheckOverlay onlineReadyOverlay_{};
+    online::TurnClockHudState onlineClockHud_{};
     std::string onlineCreatedRoomCode_;
     std::string onlineStatusMsg_;
     float onlineWaitElapsedSec_ = 0.0f;
     float onlinePollTimer_ = 0.0f;
+    float onlineLobbyStatusTimer_ = 0.0f;
     bool onlinePollInFlight_ = false;
     bool onlineActInFlight_ = false;
+    bool onlineFogOfWar_ = false;
+    int onlineLiveDuelists_ = 0;
+    int onlineLiveQueueCount_ = 0;
+    std::vector<OnlineDirectPeer> onlineDirectPeers_;
+    OnlineIncomingInvite onlineIncomingInvite_{};
     int localSeat_ = 0;
     std::string onlineMatchId_;
     int onlineAppliedSeq_ = 0;
-    float onlineTurnRemainingSec_ = 75.0f;
+    bool onlineMuteTraps_ = false;
+    bool onlineMyRematch_ = false;
+    bool onlineOppRematch_ = false;
+    float onlinePostMatchPollSec_ = 0.0f;
     std::vector<OnlinePendingNetAction> onlinePendingOutbox_;
     bool onlineSettleSent_ = false;
     bool onlineSettleDone_ = false;

@@ -2468,22 +2468,29 @@ class EconomyTest(unittest.TestCase):
             cc, qc = self.post("tcg/online", auth_a, op="cancel_queue")
             self.assertEqual((cc, qc["status"]), (200, "cancelled"))
 
-        # 4) Pair A and B in Casual queue, relay actions, finish & settle (+4 Gold), and test pair cap (<=2/h)
+        # 4) Pair A and B in Casual queue, verify Fog-of-War & server authority, finish & settle (+4 Gold), and test pair cap (<=2/h)
         gold_a = s_a["gold"]
         for win_idx in range(3):
             t_cur = t0 + win_idx * 120
             with patch.object(economy, "time", return_value=t_cur):
                 ca, qa = self.post("tcg/online", auth_a, op="queue", mode="casual", deck=starter_deck)
                 self.assertEqual((ca, qa["status"]), (200, "searching"))
+                self.assertGreaterEqual(qa["queueCount"], 1)
                 cb, qb = self.post("tcg/online", auth_b, op="queue", mode="casual", deck=starter_deck)
                 self.assertEqual((cb, qb["status"], qb["seat"]), (200, "active", 1))
                 match_id = qb["matchId"]
                 # A picks up the matched assignment on next queue poll
                 ca2, qa2 = self.post("tcg/online", auth_a, op="queue", mode="casual", deck=starter_deck)
                 self.assertEqual((ca2, qa2["status"], qa2["seat"], qa2["matchId"]), (200, "active", 0, match_id))
-                self.assertEqual(qa2["seed"], qb["seed"])
-                self.assertEqual(len(qa2["p0"]["deck"]), 30)
-                self.assertEqual(len(qa2["p1"]["deck"]), 30)
+
+                # Exploit #4 defense: seed and opponent 30-card deck MUST NOT be leaked in JSON!
+                self.assertNotIn("seed", qa2)
+                self.assertNotIn("seed", qb)
+                self.assertNotIn("deck", qa2["p0"])
+                self.assertNotIn("deck", qa2["p1"])
+                self.assertEqual(len(qa2["myInitialHand"]), 5)
+                self.assertEqual(len(qb["myInitialHand"]), 5)
+                self.assertEqual(qa2["p1"]["initialDeckCount"], 25)
 
                 # Out-of-turn action by seat 1 rejected with 409
                 self.assertEqual(
@@ -2494,21 +2501,41 @@ class EconomyTest(unittest.TestCase):
                     409,
                 )
 
-                # Seat 0 plays advance_stage + end_turn
+                # Exploit #1 & #3 defense: invalid engine action (end_turn from Main stage, or ability on empty slot)
+                # MUST be rejected with 409 and MUST NOT trust spoofed client winnerSeat / nextExpectedActor!
+                self.assertEqual(
+                    self.post(
+                        "tcg/online", auth_a, op="act", matchId=match_id, seq=0,
+                        action={"kind": "end_turn", "actor": 0}, winnerSeat=0,
+                    )[0],
+                    409,
+                )
+                self.assertEqual(
+                    self.post(
+                        "tcg/online", auth_a, op="act", matchId=match_id, seq=0,
+                        action={"kind": "ability", "actor": 0, "a": 0},
+                    )[0],
+                    409,
+                )
+
+                # Seat 0 plays advance_stage (Main->Final since no ready attackers) + end_turn; spoofed winnerSeat=0 is IGNORED!
                 c_act0, r_act0 = self.post(
                     "tcg/online", auth_a, op="act", matchId=match_id, seq=0,
-                    action={"kind": "advance_stage", "actor": 0}, nextExpectedActor=0, turn=1,
+                    action={"kind": "advance_stage", "actor": 0}, winnerSeat=0, nextExpectedActor=1,
                 )
-                self.assertEqual((c_act0, r_act0["totalActions"]), (200, 1))
+                self.assertEqual((c_act0, r_act0["status"], r_act0["expectedActor"], r_act0["turnStage"], r_act0["totalActions"]), (200, "active", 0, 2, 1))
                 c_act1, r_act1 = self.post(
                     "tcg/online", auth_a, op="act", matchId=match_id, seq=1,
-                    action={"kind": "end_turn", "actor": 0}, nextExpectedActor=1, turn=2,
+                    action={"kind": "end_turn", "actor": 0},
                 )
-                self.assertEqual((c_act1, r_act1["expectedActor"], r_act1["turnsPlayed"]), (200, 1, 2))
+                self.assertEqual((c_act1, r_act1["expectedActor"], r_act1["turnsPlayed"]), (200, 1, 1))
+                # Draw redaction: seat 0 sees "__hidden__" for seat 1's private turn draw, seat 1 sees real card!
+                self.assertEqual(r_act1["actions"][-1]["draws"][0]["card"], "__hidden__")
 
-                # Seat 1 polls incremental actions since afterSeq=1
+                # Seat 1 polls incremental actions since afterSeq=1 and sees their real drawn card!
                 c_poll, r_poll = self.post("tcg/online", auth_b, op="poll", matchId=match_id, afterSeq=1)
                 self.assertEqual((c_poll, len(r_poll["actions"]), r_poll["actions"][0]["kind"]), (200, 1, "end_turn"))
+                self.assertTrue(r_poll["actions"][0]["draws"][0]["card"].startswith("s01_"))
 
                 # Seat 1 concedes -> winnerSeat == 0
                 c_conc, r_conc = self.post(
@@ -2545,32 +2572,39 @@ class EconomyTest(unittest.TestCase):
             auth_a = "Bearer " + s_a["token"]
             auth_b = "Bearer " + s_b["token"]
 
-            # Create private room
-            cr, rr = self.post("tcg/online", auth_a, op="create_room", deck=starter_deck)
-            self.assertEqual((cr, rr["status"], rr["seat"], len(rr["roomCode"])), (200, "waiting", 0, 6))
+            # Create private room -> 4-digit numeric PIN for fast controller entry!
+            cr, rr = self.post("tcg/online", auth_a, op="create_room", deck=starter_deck, targetXuid="456")
+            self.assertEqual((cr, rr["status"], rr["seat"], len(rr["roomCode"])), (200, "waiting", 0, 4))
+            self.assertTrue(rr["roomCode"].isdigit())
             room_code = rr["roomCode"]
             room_match = rr["matchId"]
+
+            # Target friend sees 1-click incomingInvite via op="status"!
+            cst, rst = self.post("tcg/online", auth_b, op="status")
+            self.assertEqual((cst, rst["incomingInvite"]["roomCode"]), (200, room_code))
 
             # Host joining own room returns waiting status
             csame, rsame = self.post("tcg/online", auth_a, op="join_room", roomCode=room_code, deck=starter_deck)
             self.assertEqual((csame, rsame["status"], rsame["seat"]), (200, "waiting", 0))
 
             # Friend joins room -> active!
-            cj, rj = self.post("tcg/online", auth_b, op="join_room", roomCode=room_code.lower(), deck=starter_deck)
+            cj, rj = self.post("tcg/online", auth_b, op="join_room", roomCode=room_code, deck=starter_deck)
             self.assertEqual((cj, rj["status"], rj["seat"], rj["matchId"]), (200, "active", 1, room_match))
 
-            # Host polls and sees active room with both players and 75s remaining
+            # Host polls and sees active room with 30s opening clock + 150s Chess Clock bank
             cp, rp = self.post("tcg/online", auth_a, op="poll", matchId=room_match, afterSeq=0)
-            self.assertEqual((cp, rp["status"], rp["turnRemainingSec"]), (200, "active", 75))
+            self.assertEqual((cp, rp["status"], rp["turnRemainingSec"], rp["myBankSec"]), (200, "active", 30, 150))
             self.assertIn("p1", rp)
 
-            # Advance 1 turn so turns_played >= 2
-            self.post(
-                "tcg/online", auth_a, op="act", matchId=room_match, seq=0,
-                action={"kind": "end_turn", "actor": 0}, nextExpectedActor=1, turn=2,
-            )
+            # Advance Round 1 (Seat 0 ends turn, Seat 1 ends turn -> turns_played == 2, Seat 0 ends turn -> Seat 1 active)
+            self.post("tcg/online", auth_a, op="act", matchId=room_match, seq=0, action={"kind": "advance_stage", "actor": 0})
+            self.post("tcg/online", auth_a, op="act", matchId=room_match, seq=1, action={"kind": "end_turn", "actor": 0})
+            self.post("tcg/online", auth_b, op="act", matchId=room_match, seq=2, action={"kind": "advance_stage", "actor": 1})
+            self.post("tcg/online", auth_b, op="act", matchId=room_match, seq=3, action={"kind": "end_turn", "actor": 1})
+            self.post("tcg/online", auth_a, op="act", matchId=room_match, seq=4, action={"kind": "advance_stage", "actor": 0})
+            self.post("tcg/online", auth_a, op="act", matchId=room_match, seq=5, action={"kind": "end_turn", "actor": 0})
 
-        # Now let seat 1 idle past 75s timeout -> seat 0 wins by timeout and earns +4 Gold!
+        # Now let seat 1 idle past full timeout -> seat 0 wins by timeout and earns +4 Gold!
         with patch.object(economy, "time", return_value=t0 + 80):
             cp2, rp2 = self.post("tcg/online", auth_a, op="poll", matchId=room_match, afterSeq=0)
             self.assertEqual(
@@ -2579,6 +2613,76 @@ class EconomyTest(unittest.TestCase):
             )
             cs, rs = self.post("tcg/online", auth_a, op="settle", matchId=room_match)
             self.assertEqual((cs, rs["rewardGold"], rs["snapshot"]["gold"]), (200, 4, s_a["gold"] + 4))
+
+    def test_tcg_online_anti_roping_ready_check_disconnect_and_rematch(self):
+        t0 = 1_760_020_000
+        starter_deck = [
+            cid
+            for cid, cnt in sorted(economy.CATALOG["starter_deck"].items())
+            for _ in range(cnt)
+        ]
+        with patch.object(economy, "time", return_value=t0):
+            s_a = self.post("session", "test-A")[1]
+            s_b = self.post("session", "test-B")[1]
+            auth_a = "Bearer " + s_a["token"]
+            auth_b = "Bearer " + s_b["token"]
+
+            # 1) Ready Check flow (10s): B joins with readyCheck=True -> status='ready_check' until both accept!
+            self.post("tcg/online", auth_a, op="queue", mode="casual", deck=starter_deck, readyCheck=True)
+            _, qb = self.post("tcg/online", auth_b, op="queue", mode="casual", deck=starter_deck, readyCheck=True)
+            self.assertEqual(qb["status"], "ready_check")
+            mid = qb["matchId"]
+            _, ra = self.post("tcg/online", auth_a, op="ready", matchId=mid)
+            self.assertEqual((ra["status"], ra["myReady"], ra["oppReady"]), ("ready_check", True, False))
+            _, rb = self.post("tcg/online", auth_b, op="ready", matchId=mid)
+            self.assertEqual(rb["status"], "active")
+
+            # 2) Auto-resume via op="status" returns activeMatch!
+            _, st_a = self.post("tcg/online", auth_a, op="status")
+            self.assertEqual(st_a["activeMatch"]["matchId"], mid)
+
+            # 3) Mute traps toggle via op="set_trap_mode"
+            _, mt_b = self.post("tcg/online", auth_b, op="set_trap_mode", matchId=mid, muteTraps=True)
+            self.assertTrue(mt_b["muteTraps"])
+
+        # 4) Rope Escalation: Seat 0 goes AFK on Turn 1 (30s) while Seat 1 stays connected polling ->
+        #    Turn 1 auto-passes to Seat 1 (Seat 0 timeouts=1), Seat 1 passes back, Seat 0 gets 15s rope & forfeits on 2nd timeout!
+        with patch.object(economy, "time", return_value=t0 + 15):
+            self.post("tcg/online", auth_a, op="poll", matchId=mid)
+            self.post("tcg/online", auth_b, op="poll", matchId=mid)
+        with patch.object(economy, "time", return_value=t0 + 31):
+            self.post("tcg/online", auth_a, op="poll", matchId=mid)
+            _, p_b = self.post("tcg/online", auth_b, op="poll", matchId=mid)
+            self.assertEqual((p_b["status"], p_b["expectedActor"], p_b["turnsPlayed"]), ("active", 1, 1))
+            # Seat 1 passes turn back to Seat 0 -> Round 2 starts and Seat 0 now ONLY gets 15s escalated rope!
+            self.post("tcg/online", auth_b, op="act", matchId=mid, seq=p_b["totalActions"], action={"kind": "advance_stage", "actor": 1})
+            _, end_b = self.post("tcg/online", auth_b, op="act", matchId=mid, seq=p_b["totalActions"] + 1, action={"kind": "end_turn", "actor": 1})
+            self.assertEqual((end_b["expectedActor"], end_b["turnsPlayed"], end_b["turnRemainingSec"]), (0, 2, 15))
+        with patch.object(economy, "time", return_value=t0 + 42):
+            self.post("tcg/online", auth_a, op="poll", matchId=mid)
+            self.post("tcg/online", auth_b, op="poll", matchId=mid)
+        with patch.object(economy, "time", return_value=t0 + 47):
+            self.post("tcg/online", auth_a, op="poll", matchId=mid)
+            _, win_b = self.post("tcg/online", auth_b, op="poll", matchId=mid)
+            self.assertEqual((win_b["status"], win_b["winnerSeat"], win_b["finishReason"]), ("finished", 1, "timeout"))
+
+            # 5) Rematch with automatic first-turn seat swap (old seat 1 -> new seat 0)!
+            _, rem1 = self.post("tcg/online", auth_a, op="rematch", matchId=mid, deck=starter_deck)
+            self.assertEqual((rem1["status"], rem1["myRematch"], rem1["oppRematch"]), ("finished", True, False))
+            _, rem2 = self.post("tcg/online", auth_b, op="rematch", matchId=mid, deck=starter_deck)
+            self.assertEqual((rem2["status"], rem2["seat"]), ("active", 0))
+            rem_mid = rem2["matchId"]
+            self.assertNotEqual(rem_mid, mid)
+            _, rem_a_poll = self.post("tcg/online", auth_a, op="poll", matchId=rem_mid)
+            self.assertEqual(rem_a_poll["seat"], 1)
+
+        # 6) Silent disconnect (Alt+F4): Seat 1 (A) stops polling while Seat 0 (B) polls at +10s and +21s -> disconnect win in 20s!
+        with patch.object(economy, "time", return_value=t0 + 57):
+            _, recon_b = self.post("tcg/online", auth_b, op="poll", matchId=rem_mid)
+            self.assertTrue(recon_b["opponentReconnecting"])
+        with patch.object(economy, "time", return_value=t0 + 69):
+            _, disc_b = self.post("tcg/online", auth_b, op="poll", matchId=rem_mid)
+            self.assertEqual((disc_b["status"], disc_b["winnerSeat"], disc_b["finishReason"]), ("finished", 0, "disconnect"))
 
 
 if __name__ == "__main__":

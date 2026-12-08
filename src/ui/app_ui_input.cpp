@@ -10,7 +10,14 @@ namespace xc::ui {
 
 UiEvent AppUi::takeLoftSupportEvent() {
     UiEvent event;
-    if (!loft_ || !loft_->tcgUi().consumeSupportRequest()) return event;
+    if (!loft_) return event;
+    std::string copiedPin;
+    if (loft_->tcgUi().consumeClipboardRequest(copiedPin)) {
+        event.action = Action::CopyClipboard;
+        event.clipboardText = std::move(copiedPin);
+        return event;
+    }
+    if (!loft_->tcgUi().consumeSupportRequest()) return event;
     const bool liveCheckout = loftSnapshot_["stripeLiveCheckout"].asBool();
     if ((liveCheckout || loftSnapshot_["stripeTestCheckout"].asBool()) && loftWriter_) {
         auto request = json::Value::object();

@@ -31,6 +31,7 @@ constexpr Shortcut shortcuts[] = {
     {"O", "Esc", "B", "○"}, {"○", "Esc", "B", "○"}, {"O / Esc", "Esc", "B", "○"},
     {"□", "H", "X", "□"}, {"△", "F", "Y", "△"}, {"Options", "Tab", "Menu", "Options"},
     {"L1", "Q", "LB", "L1"}, {"R1", "E", "RB", "R1"}, {"L1/R1", "Q/E", "LB/RB", "L1/R1"},
+    {"L2", "Z", "LT", "L2"}, {"R2", "C", "RT", "R2"},
     {"L2/R2", "Z/C", "LT/RT", "L2/R2"}, {"L3", "Shift", "LS", "L3"}, {"R3", "R", "RS", "R3"},
     {"Setas", "↑↓←→", "D-pad", "D-pad"}, {"Esq/Dir", "← →", "← →", "← →"},
     {"Cima/Baixo", "↑ ↓", "↑ ↓", "↑ ↓"}, {"Setas / Roda", "↑↓←→", "D-pad", "D-pad"},

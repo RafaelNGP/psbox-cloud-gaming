@@ -8277,8 +8277,12 @@ void testTcgOnlinePvpLobbyLockstepAndScreenshots() {
             } else if (op == "create_room") {
                 rep.set("status", "waiting");
                 rep.set("matchId", "m_room_rev");
-                rep.set("roomCode", "PSBX77");
+                rep.set("roomCode", "4827");
                 rep.set("seat", 0);
+            } else if (op == "status") {
+                rep.set("status", "idle");
+                rep.set("onlineDuelists", 14);
+                rep.set("queueCount", 3);
             } else {
                 rep.set("status", "cancelled");
             }
@@ -8290,8 +8294,10 @@ void testTcgOnlinePvpLobbyLockstepAndScreenshots() {
         writeCanvasPpmForTest(canvas, out + "/item15_tcg_online_searching.ppm");
 
         revTcg.handleInput(ui::NavInput{.accept = true}); // cancel search
-        revTcg.handleInput(ui::NavInput{.down = true});   // focus Criar Sala Privada
-        revTcg.handleInput(ui::NavInput{.accept = true}); // create room PSBX77
+        revTcg.handleInput(ui::NavInput{.down = true});   // focus Sala Privada / PIN on Right Dock
+        revTcg.handleInput(ui::NavInput{.accept = true}); // open Private Room & PIN Modal
+        CHECK(revTcg.isOnlinePinModalOpen());
+        revTcg.handleInput(ui::NavInput{.accept = true}); // create room 4827
         revTcg.render(canvas, fonts, 14.0f);
         writeCanvasPpmForTest(canvas, out + "/item15_tcg_online_room_waiting.ppm");
 
@@ -8356,6 +8362,324 @@ void testTcgOnlinePvpLobbyLockstepAndScreenshots() {
     ui::setLanguage(savedLang);
 }
 
+static void testTcgOnlineHardeningFogOfWarAndUx() {
+    using namespace xc::loft::tcg;
+    const auto savedLang = ui::language();
+    ui::setLanguage(ui::Language::PortugueseBR);
+
+    const auto& cat = TcgCatalog::shared();
+    CHECK(cat.isLoaded());
+
+    // 1. Verify Fog-of-War PvP Engine Parity against Server Full Engine (hidden deck, hidden hand, hidden trap reveal!)
+    TcgProfile p0Prof{}, p1Prof{};
+    cat.ensureStarterDeckGranted(p0Prof);
+    cat.ensureStarterDeckGranted(p1Prof);
+    TcgEngine srv;
+    CHECK(srv.startPvpDuel(cat, p0Prof.decks[0], p1Prof.decks[0], "RafaelNGP", "Alice", 0xCAFE1234u));
+
+    std::vector<TcgCardVariantKey> p0Hand;
+    for (const auto& inst : srv.player(0).hand) p0Hand.push_back(inst.variantKey());
+    CHECK(p0Hand.size() == 5);
+
+    TcgEngine client0;
+    CHECK(client0.startFogOfWarPvpDuel(cat, 0, p0Hand, 25, 25, 5, 5, "RafaelNGP", "Alice"));
+    for (const auto& inst : client0.player(0).hand) CHECK(inst.cardId != kHiddenCardId);
+    for (const auto& inst : client0.player(1).hand) CHECK(inst.cardId == kHiddenCardId);
+    for (const auto& inst : client0.player(0).deck) CHECK(inst.cardId == kHiddenCardId);
+    for (const auto& inst : client0.player(1).deck) CHECK(inst.cardId == kHiddenCardId);
+
+    // Seat 0 ends Turn 1 -> Seat 1 draws 1 hidden card on client0
+    CHECK(srv.applyNetAction({"advance_stage", 0, -1, -1, -1}));
+    CHECK(client0.applyNetAction({"advance_stage", 0, -1, -1, -1}));
+    CHECK(srv.applyNetAction({"end_turn", 0, -1, -1, -1}));
+    TcgNetAction end0{"end_turn", 0, -1, -1, -1};
+    end0.draws.push_back({1, kHiddenCardId, false});
+    CHECK(client0.applyNetAction(end0));
+    CHECK(client0.player(1).hand.size() == 6);
+    CHECK(client0.player(1).deck.size() == 24);
+    CHECK(client0.player(1).hand.back().cardId == kHiddenCardId);
+
+    // Seat 1 sets a hidden face-down Trap (spending 1 free energy) -> client0 NEVER learns trap cardId until triggered!
+    srv.playerMut(1).freeEnergies.push_back({TcgCardInstance{900, "s01_096", false, false}, TcgElement::Fire, false});
+    client0.playerMut(1).freeEnergies.push_back({TcgCardInstance{900, "s01_096", false, false}, TcgElement::Fire, false});
+    // Find an OnEnemyAttack 1-cost trap in catalog
+    std::string trapId;
+    for (const auto& cd : cat.cards()) {
+        if (cd.kind == TcgCardKind::Trap && cd.trigger == TcgTrapTrigger::OnEnemyAttack && (cd.elementCost + cd.anyCost) <= 1) {
+            trapId = cd.id;
+            break;
+        }
+    }
+    if (!trapId.empty()) {
+        srv.injectCardToHandForTest(1, trapId);
+        client0.injectCardToHandForTest(1, kHiddenCardId);
+        const int hIdx = static_cast<int>(srv.player(1).hand.size()) - 1;
+        CHECK(srv.applyNetAction({"trap_set", 1, hIdx, 0, -1}));
+        uint64_t mask = 0;
+        for (size_t fi = 0; fi < srv.player(1).freeEnergies.size(); ++fi) {
+            if (srv.player(1).freeEnergies[fi].spent) mask |= (1ULL << fi);
+        }
+        TcgNetAction hidTrap{"trap_set", 1, hIdx, 0, -1};
+        hidTrap.revealedCardKey = kHiddenCardId;
+        hidTrap.spentFreeMask = mask;
+        CHECK(client0.applyNetAction(hidTrap));
+        CHECK(client0.player(1).traps[0].has_value());
+        CHECK(client0.player(1).traps[0]->cardId == kHiddenCardId);
+        CHECK(client0.player(1).freeEnergies[0].spent == srv.player(1).freeEnergies[0].spent);
+
+        // Seat 1 ends turn -> Seat 0 draws real revealed card
+        CHECK(srv.applyNetAction({"advance_stage", 1, -1, -1, -1}));
+        CHECK(client0.applyNetAction({"advance_stage", 1, -1, -1, -1}));
+        const std::string nextP0Draw = srv.player(0).deck.back().cardId;
+        CHECK(srv.applyNetAction({"end_turn", 1, -1, -1, -1}));
+        TcgNetAction end1{"end_turn", 1, -1, -1, -1};
+        end1.draws.push_back({0, nextP0Draw, false});
+        CHECK(client0.applyNetAction(end1));
+        CHECK(client0.player(0).hand.back().cardId == nextP0Draw);
+
+        // Give Seat 0 a ready attacker and attack -> opensTrapOverride=1 pauses client0, then trap_resp reveals trapId!
+        std::string freeCrId = "s01_001";
+        for (const auto& cd : cat.cards()) {
+            if (cd.kind == TcgCardKind::Creature && cd.elementCost == 0 && cd.anyCost == 0) { freeCrId = cd.id; break; }
+        }
+        srv.injectCardToHandForTest(0, freeCrId);
+        client0.injectCardToHandForTest(0, freeCrId);
+        const int crHand = static_cast<int>(srv.player(0).hand.size()) - 1;
+        CHECK(srv.applyNetAction({"summon", 0, crHand, 0, -1}));
+        TcgNetAction sum0{"summon", 0, crHand, 0, -1};
+        sum0.opensTrapOverride = 0;
+        sum0.revealedCardKey = freeCrId;
+        CHECK(client0.applyNetAction(sum0));
+        srv.playerMut(0).creatures[0]->summonedThisTurn = false;
+        srv.playerMut(0).creatures[0]->attachedEnergies.push_back({901, "s01_096", false, false});
+        client0.playerMut(0).creatures[0]->summonedThisTurn = false;
+        client0.playerMut(0).creatures[0]->attachedEnergies.push_back({901, "s01_096", false, false});
+
+        CHECK(srv.applyNetAction({"advance_stage", 0, -1, -1, -1}));
+        CHECK(client0.applyNetAction({"advance_stage", 0, -1, -1, -1}));
+        CHECK(srv.applyNetAction({"attack", 0, 0, -1, -1}));
+        CHECK(srv.hasPendingTrapPrompt());
+        TcgNetAction atk0{"attack", 0, 0, -1, -1};
+        atk0.opensTrapOverride = 1;
+        CHECK(client0.applyNetAction(atk0));
+        CHECK(client0.hasPendingTrapPrompt());
+        CHECK(client0.expectedActor() == 1);
+
+        CHECK(srv.applyNetAction({"trap_resp", 1, 1, 0, -1}));
+        TcgNetAction trResp{"trap_resp", 1, 1, 0, -1};
+        trResp.revealedCardKey = trapId;
+        CHECK(client0.applyNetAction(trResp));
+        CHECK(!client0.hasPendingTrapPrompt());
+        CHECK(client0.player(0).hp == srv.player(0).hp);
+        CHECK(client0.player(1).hp == srv.player(1).hp);
+        CHECK(client0.player(1).graveyard.back().cardId == trapId);
+    }
+
+    // 2. Test 4-Digit PIN Mini-Numpad, Background Queue, Ready Check, [L2] Mute Traps & Rematch + Screenshots!
+    ui::Fonts fonts;
+    CHECK(fonts.load("assets/fonts"));
+    ui::Canvas canvas(1920, 1080);
+
+    TcgUi uxUi;
+    uxUi.setOnlinePvpEnabled(true);
+    std::string copiedPin;
+    uxUi.copyToClipboard = [&](const std::string& s) { copiedPin = s; };
+    uxUi.onlinePvpAsyncRequest = [](json::Value req, std::function<void(json::Value)> cb) {
+        const std::string op = req["op"].str();
+        auto rep = json::Value::object();
+        if (op == "status") {
+            rep.set("status", "idle");
+            rep.set("onlineDuelists", 14);
+            rep.set("queueCount", 3);
+            auto peers = json::Value::array();
+            auto p = json::Value::object();
+            p.set("xuid", "456");
+            p.set("gamertag", "Alice");
+            p.set("relation", "loft");
+            peers.push(std::move(p));
+            rep.set("directPeers", std::move(peers));
+        } else if (op == "queue") {
+            rep.set("status", "searching");
+            rep.set("onlineDuelists", 14);
+            rep.set("queueCount", 4);
+        } else if (op == "create_room" || op == "poll") {
+            rep.set("status", "waiting");
+            rep.set("matchId", "0123456789abcdef0123456789abcdef");
+            rep.set("roomCode", "4827");
+            rep.set("seat", 0);
+        } else if (op == "set_trap_mode") {
+            rep.set("status", "active");
+            rep.set("muteTraps", req["muteTraps"].asBool(false));
+        } else if (op == "rematch") {
+            rep.set("status", "finished");
+            rep.set("myRematch", true);
+            rep.set("oppRematch", false);
+        } else {
+            rep.set("status", "cancelled");
+        }
+        if (cb) cb(std::move(rep));
+    };
+
+    uxUi.openMainMenu(p0Prof, 980, "RafaelNGP", 0x11223344u, "");
+    uxUi.update(6.0f);
+    uxUi.openOnlineLobbyScreen();
+    CHECK(uxUi.onlineDuelistsCount() == 14);
+    CHECK(uxUi.onlineQueueCount() == 3);
+    CHECK(uxUi.onlineRoomCodeInput() == "0000");
+    CHECK(!uxUi.isOnlineRankedTab());
+    CHECK(!uxUi.isOnlinePinModalOpen());
+
+    const char* dumpDir = std::getenv("PSBOX_TCG_ONLINE_SCREENSHOT_DIR");
+    if (dumpDir) {
+        // 1. Clean Casual Main Stage (Refined Concept A with Loft peer "Alice" on Right Dock!)
+        uxUi.render(canvas, fonts, 12.0f);
+        writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/tcg_online_lobby.ppm");
+
+        // 2. [R1] Switch to Ranked Season 1 Tab & capture screenshot, then [L1] back to Casual
+        uxUi.handleInput(ui::NavInput{.r1 = true});
+        CHECK(uxUi.isOnlineRankedTab());
+        uxUi.render(canvas, fonts, 13.0f);
+        writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/tcg_ux_lobby_ranked_tab.ppm");
+        uxUi.handleInput(ui::NavInput{.l1 = true});
+        CHECK(!uxUi.isOnlineRankedTab());
+    }
+
+    // Open Private Room & PIN Modal (btn 1) -> navigate to 4-digit PIN slots (btn 2) and enter "4827" via 3x4 Mini-Numpad!
+    uxUi.handleInput(ui::NavInput{.down = true});   // btn 1 (Sala Privada / PIN on Right Dock)
+    uxUi.handleInput(ui::NavInput{.accept = true}); // open Private Room & PIN Modal (focused on btn 1 = Host Room)
+    CHECK(uxUi.isOnlinePinModalOpen());
+    uxUi.handleInput(ui::NavInput{.down = true});   // btn 2 (PIN Slots inside Modal)
+    uxUi.handleInput(ui::NavInput{.accept = true}); // activate 3x4 Numpad (focused on key 0 = '1')
+    CHECK(uxUi.isOnlineNumpadOpen());
+    uxUi.handleInput(ui::NavInput{.down = true});   // key 3 = '4'
+    uxUi.handleInput(ui::NavInput{.accept = true}); // type '4'
+    uxUi.handleInput(ui::NavInput{.down = true});   // key 6 = '7'
+    uxUi.handleInput(ui::NavInput{.right = true});  // key 7 = '8'
+    uxUi.handleInput(ui::NavInput{.accept = true}); // type '8'
+    uxUi.handleInput(ui::NavInput{.up = true});     // key 4 = '5'
+    uxUi.handleInput(ui::NavInput{.up = true});     // key 1 = '2'
+    uxUi.handleInput(ui::NavInput{.accept = true}); // type '2'
+    uxUi.handleInput(ui::NavInput{.down = true});   // key 4 = '5'
+    uxUi.handleInput(ui::NavInput{.down = true});   // key 7 = '8'
+    uxUi.handleInput(ui::NavInput{.left = true});   // key 6 = '7'
+    uxUi.handleInput(ui::NavInput{.accept = true}); // type '7' -> auto-focuses key 11 (OK)!
+    CHECK(uxUi.onlineRoomCodeInput() == "4827");
+
+    uxUi.render(canvas, fonts, 15.0f);
+    CHECK(canvasVaried(canvas));
+    if (dumpDir) {
+        writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/tcg_ux_lobby_4digit_pin_numpad.ppm");
+    }
+    uxUi.handleInput(ui::NavInput{.accept = true}); // press OK on numpad -> closes numpad & focuses Join CTA (btn 3)
+    CHECK(!uxUi.isOnlineNumpadOpen());
+    CHECK(uxUi.onlineLobbyFocusButton() == 3);
+
+    // Create Private Room (PIN 4827), toggle Streamer Hide [□], and copy PIN [△]!
+    uxUi.handleInput(ui::NavInput{.left = true});   // btn 1 (Host Room inside Modal)
+    uxUi.handleInput(ui::NavInput{.accept = true});
+    CHECK(uxUi.isOnlineWaitingRoom());
+    CHECK(uxUi.onlineCreatedRoomCode() == "4827");
+    uxUi.handleInput(ui::NavInput{.triangle = true}); // Copy PIN
+    CHECK(copiedPin == "4827");
+    uxUi.handleInput(ui::NavInput{.square = true});   // Streamer Hide PIN (• • • •)
+    CHECK(uxUi.isOnlineRoomCodeHidden());
+    uxUi.update(5.0f); // clear notice banner for clean screenshot
+    uxUi.render(canvas, fonts, 16.0f);
+    if (dumpDir) {
+        writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/tcg_ux_room_streamer_hidden.ppm");
+    }
+    uxUi.handleInput(ui::NavInput{.accept = true}); // Cancel waiting room
+    uxUi.handleInput(ui::NavInput{.back = true});   // Close Private Room Modal back to Main Stage
+    CHECK(!uxUi.isOnlinePinModalOpen());
+
+    // Start Casual Queue on Main Stage, capture active Ghibli Astrolabe Search screenshot, then press Back for Background Queue!
+    uxUi.handleInput(ui::NavInput{.up = true});     // btn 0 (Hero ENCONTRAR PARTIDA)
+    uxUi.handleInput(ui::NavInput{.accept = true}); // start SearchingQueue
+    CHECK(uxUi.isOnlineSearching());
+    uxUi.update(18.4f);
+    uxUi.render(canvas, fonts, 18.4f);
+    if (dumpDir) {
+        writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/tcg_ux_lobby_searching_astrolabe.ppm");
+    }
+    uxUi.handleInput(ui::NavInput{.back = true});   // Return to MainMenu WITHOUT cancelling queue!
+    CHECK(uxUi.screen() == TcgScreen::MainMenu);
+    CHECK(uxUi.isOnlineSearching());
+    uxUi.openAlbumScreen();
+    uxUi.render(canvas, fonts, 18.4f);
+    if (dumpDir) {
+        writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/tcg_ux_background_queue_album.ppm");
+    }
+
+    // Trigger 10s Ready Check modal over Album!
+    uxUi.onlinePvpAsyncRequest = [](json::Value, std::function<void(json::Value)> cb) {
+        auto rep = json::Value::object();
+        rep.set("status", "ready_check");
+        rep.set("matchId", "fedcba9876543210fedcba9876543210");
+        rep.set("seat", 0);
+        rep.set("readyRemainingSec", 8);
+        rep.set("myReady", false);
+        rep.set("oppReady", true);
+        auto p1 = json::Value::object();
+        p1.set("gamertag", "Alice");
+        rep.set("p1", std::move(p1));
+        if (cb) cb(std::move(rep));
+    };
+    uxUi.update(1.5f);
+    CHECK(uxUi.isOnlineReadyCheckOpen());
+    uxUi.render(canvas, fonts, 20.0f);
+    if (dumpDir) {
+        writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/tcg_ux_ready_check_modal.ppm");
+    }
+
+    // Transition into Fog-of-War DuelArena with Chess Clock (38s + B:150s), [L2] Mute Traps & Reconnect Banner!
+    CHECK(uxUi.startOnlineFogOfWarDuel(0, p0Hand, 25, 25, 5, 5, "RafaelNGP", "Alice",
+                                       "fedcba9876543210fedcba9876543210", ""));
+    uxUi.fastForwardDuelAnimations();
+    uxUi.onlinePvpAsyncRequest = [](json::Value req, std::function<void(json::Value)> cb) {
+        auto rep = json::Value::object();
+        rep.set("status", "active");
+        rep.set("matchId", "fedcba9876543210fedcba9876543210");
+        rep.set("seat", 0);
+        rep.set("turnRemainingSec", 38);
+        rep.set("myBankSec", 150);
+        rep.set("oppBankSec", 142);
+        rep.set("muteTraps", req["op"].str() == "set_trap_mode" ? req["muteTraps"].asBool(true) : true);
+        rep.set("opponentReconnecting", true);
+        rep.set("opponentDisconnectRemainingSec", 14);
+        if (cb) cb(std::move(rep));
+    };
+    uxUi.handleInput(ui::NavInput{.l2 = true}); // Toggle [L2] Mute Traps ON!
+    CHECK(uxUi.isOnlineMuteTraps());
+    CHECK(uxUi.isOnlineOpponentReconnecting());
+    uxUi.showExternalNotice("", 0.0f);
+    uxUi.render(canvas, fonts, 22.0f);
+    if (dumpDir) {
+        writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/tcg_ux_duel_chess_clock_mute_traps.ppm");
+    }
+
+    // Opponent requests Rematch on Victory screen -> displays "Aceitar Revanche!" + "Lobby Online"
+    uxUi.engine().concede(1); // Seat 0 wins!
+    uxUi.onlinePvpAsyncRequest = [](json::Value req, std::function<void(json::Value)> cb) {
+        auto rep = json::Value::object();
+        rep.set("status", "finished");
+        rep.set("matchId", "fedcba9876543210fedcba9876543210");
+        rep.set("seat", 0);
+        rep.set("winnerSeat", 0);
+        rep.set("rewardGold", 4);
+        rep.set("myRematch", req["op"].str() == "rematch");
+        rep.set("oppRematch", true);
+        if (cb) cb(std::move(rep));
+    };
+    uxUi.update(1.2f);
+    uxUi.showExternalNotice("", 0.0f);
+    uxUi.render(canvas, fonts, 24.0f);
+    if (dumpDir) {
+        writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/tcg_ux_duel_result_rematch.ppm");
+    }
+
+    ui::setLanguage(savedLang);
+}
+
 void runLoftTests() {
     testLoftSouthEntrance();
     testOnlineLoftProjection();
@@ -8411,4 +8735,5 @@ void runLoftTests() {
     testLoftStartMenuSupportProject();
     testLoftDailyWheelModalSpinAndScreenshots();
     testTcgOnlinePvpLobbyLockstepAndScreenshots();
+    testTcgOnlineHardeningFogOfWarAndUx();
 }

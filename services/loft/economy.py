@@ -1,6 +1,7 @@
 """PSBox Loft account economy. Serve application behind HTTPS with a WSGI server."""
 from collections import Counter
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 from hmac import compare_digest, digest as hmac_digest
@@ -37,10 +38,23 @@ TCG_REWARDS_BY_TIER = (1, 3, 5, 8)
 TCG_OPPONENTS_PER_TIER = 3
 TCG_OPPONENT_COUNT = len(TCG_REWARDS_BY_TIER) * TCG_OPPONENTS_PER_TIER
 TCG_ONLINE_CASUAL_WIN_GOLD = 4
-TCG_ONLINE_QUEUE_WINDOW_SEC = 30
-TCG_ONLINE_TURN_TIMEOUT_SEC = 75
+TCG_ONLINE_QUEUE_WINDOW_SEC = 45
+TCG_ONLINE_TURN_BASE_SEC = 45
+TCG_ONLINE_OPENING_IDLE_SEC = 30
+TCG_ONLINE_ROPE_ESCALATED_SEC = 15
+TCG_ONLINE_ACTION_BONUS_SEC = 5
+TCG_ONLINE_MATCH_BANK_SEC = 150
+TCG_ONLINE_TRAP_WINDOW_SEC = 15
+TCG_ONLINE_READY_CHECK_SEC = 10
+TCG_ONLINE_RECONNECT_WARN_SEC = 6
+TCG_ONLINE_DISCONNECT_TIMEOUT_SEC = 20
+TCG_ONLINE_REMATCH_WINDOW_SEC = 30
+TCG_ONLINE_INVITE_TTL_SEC = 45
+TCG_ONLINE_TURN_TIMEOUT_SEC = TCG_ONLINE_TURN_BASE_SEC
 TCG_ONLINE_PAIR_HOURLY_WIN_CAP = 2
 TCG_ONLINE_ROOM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+_PVP_REPLAY_LOCK = threading.Lock()
+_CACHED_PVP_REPLAY_BIN = None
 TCG_ONLINE_ACTION_KINDS = frozenset({
     "energy_free", "energy_attach", "summon", "equip", "field",
     "trap_set", "spell", "ability", "attack", "advance_stage",
@@ -56,11 +70,12 @@ SESSION_REFRESH_SECONDS = 60
 
 
 def _reset_locks_after_fork():
-    global XBOX_SEMAPHORE, REPLAY_SEMAPHORE, _INIT_LOCK, _GC_LOCK
+    global XBOX_SEMAPHORE, REPLAY_SEMAPHORE, _INIT_LOCK, _GC_LOCK, _PVP_REPLAY_LOCK
     XBOX_SEMAPHORE = threading.BoundedSemaphore(3)
     REPLAY_SEMAPHORE = threading.BoundedSemaphore(2)
     _INIT_LOCK = threading.Lock()
     _GC_LOCK = threading.Lock()
+    _PVP_REPLAY_LOCK = threading.Lock()
 
 
 if hasattr(os, "register_at_fork"):
@@ -367,7 +382,9 @@ CREATE TABLE IF NOT EXISTS tcg_online_queue (
     deck TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
-    matched_id TEXT
+    matched_id TEXT,
+    loft_room TEXT,
+    want_ready_check INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS tcg_online_matches (
     id TEXT PRIMARY KEY,
@@ -393,11 +410,44 @@ CREATE TABLE IF NOT EXISTS tcg_online_matches (
     created_at INTEGER NOT NULL,
     started_at INTEGER NOT NULL DEFAULT 0,
     last_action_at INTEGER NOT NULL,
-    finished_at INTEGER NOT NULL DEFAULT 0
+    finished_at INTEGER NOT NULL DEFAULT 0,
+    in_trap_prompt INTEGER NOT NULL DEFAULT 0,
+    turn_stage INTEGER NOT NULL DEFAULT 0,
+    turn_budget_sec INTEGER NOT NULL DEFAULT 45,
+    turn_actions_taken INTEGER NOT NULL DEFAULT 0,
+    p0_bank_sec INTEGER NOT NULL DEFAULT 150,
+    p1_bank_sec INTEGER NOT NULL DEFAULT 150,
+    p0_timeouts INTEGER NOT NULL DEFAULT 0,
+    p1_timeouts INTEGER NOT NULL DEFAULT 0,
+    p0_mute_traps INTEGER NOT NULL DEFAULT 0,
+    p1_mute_traps INTEGER NOT NULL DEFAULT 0,
+    p0_last_poll_at INTEGER NOT NULL DEFAULT 0,
+    p1_last_poll_at INTEGER NOT NULL DEFAULT 0,
+    p0_ready INTEGER NOT NULL DEFAULT 0,
+    p1_ready INTEGER NOT NULL DEFAULT 0,
+    ready_deadline INTEGER NOT NULL DEFAULT 0,
+    p0_init_hand TEXT NOT NULL DEFAULT '[]',
+    p1_init_hand TEXT NOT NULL DEFAULT '[]',
+    p0_rematch INTEGER NOT NULL DEFAULT 0,
+    p1_rematch INTEGER NOT NULL DEFAULT 0,
+    rematch_match_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_tcg_online_room ON tcg_online_matches(room_code, status);
 CREATE INDEX IF NOT EXISTS idx_tcg_online_p0 ON tcg_online_matches(p0_xuid, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_tcg_online_p1 ON tcg_online_matches(p1_xuid, created_at DESC);
+CREATE TABLE IF NOT EXISTS tcg_online_invites (
+    id TEXT PRIMARY KEY,
+    from_xuid TEXT NOT NULL REFERENCES accounts,
+    from_gamertag TEXT NOT NULL,
+    to_xuid TEXT NOT NULL REFERENCES accounts,
+    match_id TEXT NOT NULL,
+    room_code TEXT NOT NULL,
+    loft_room TEXT,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+);
+CREATE INDEX IF NOT EXISTS idx_tcg_invites_to ON tcg_online_invites(to_xuid, status, expires_at DESC);
 """
 
 
@@ -429,6 +479,28 @@ def init_db(db):
         ("admin_activity", "max_duration_seconds", "INTEGER"),
         ("admin_activity", "reward_gold", "INTEGER NOT NULL DEFAULT 0"),
         ("daily_spins", "request_id", "TEXT NOT NULL DEFAULT ''"),
+        ("tcg_online_queue", "loft_room", "TEXT"),
+        ("tcg_online_queue", "want_ready_check", "INTEGER NOT NULL DEFAULT 0"),
+        ("tcg_online_matches", "in_trap_prompt", "INTEGER NOT NULL DEFAULT 0"),
+        ("tcg_online_matches", "turn_stage", "INTEGER NOT NULL DEFAULT 0"),
+        ("tcg_online_matches", "turn_budget_sec", "INTEGER NOT NULL DEFAULT 45"),
+        ("tcg_online_matches", "turn_actions_taken", "INTEGER NOT NULL DEFAULT 0"),
+        ("tcg_online_matches", "p0_bank_sec", "INTEGER NOT NULL DEFAULT 150"),
+        ("tcg_online_matches", "p1_bank_sec", "INTEGER NOT NULL DEFAULT 150"),
+        ("tcg_online_matches", "p0_timeouts", "INTEGER NOT NULL DEFAULT 0"),
+        ("tcg_online_matches", "p1_timeouts", "INTEGER NOT NULL DEFAULT 0"),
+        ("tcg_online_matches", "p0_mute_traps", "INTEGER NOT NULL DEFAULT 0"),
+        ("tcg_online_matches", "p1_mute_traps", "INTEGER NOT NULL DEFAULT 0"),
+        ("tcg_online_matches", "p0_last_poll_at", "INTEGER NOT NULL DEFAULT 0"),
+        ("tcg_online_matches", "p1_last_poll_at", "INTEGER NOT NULL DEFAULT 0"),
+        ("tcg_online_matches", "p0_ready", "INTEGER NOT NULL DEFAULT 0"),
+        ("tcg_online_matches", "p1_ready", "INTEGER NOT NULL DEFAULT 0"),
+        ("tcg_online_matches", "ready_deadline", "INTEGER NOT NULL DEFAULT 0"),
+        ("tcg_online_matches", "p0_init_hand", "TEXT NOT NULL DEFAULT '[]'"),
+        ("tcg_online_matches", "p1_init_hand", "TEXT NOT NULL DEFAULT '[]'"),
+        ("tcg_online_matches", "p0_rematch", "INTEGER NOT NULL DEFAULT 0"),
+        ("tcg_online_matches", "p1_rematch", "INTEGER NOT NULL DEFAULT 0"),
+        ("tcg_online_matches", "rematch_match_id", "TEXT"),
     )
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -2061,7 +2133,180 @@ _TCG_ONLINE_MATCH_COLS = (
     "winner_seat", "finish_reason",
     "p0_settled", "p1_settled", "p0_reward", "p1_reward",
     "created_at", "started_at", "last_action_at", "finished_at",
+    "in_trap_prompt", "turn_stage", "turn_budget_sec", "turn_actions_taken",
+    "p0_bank_sec", "p1_bank_sec", "p0_timeouts", "p1_timeouts",
+    "p0_mute_traps", "p1_mute_traps", "p0_last_poll_at", "p1_last_poll_at",
+    "p0_ready", "p1_ready", "ready_deadline",
+    "p0_init_hand", "p1_init_hand",
+    "p0_rematch", "p1_rematch", "rematch_match_id",
 )
+
+
+def _get_tcg_pvp_replay_binary():
+    global _CACHED_PVP_REPLAY_BIN
+    env_bin = os.environ.get("PSBOX_LOFT_REPLAY_BINARY", "")
+    if env_bin and os.path.isfile(env_bin) and os.access(env_bin, os.R_OK):
+        return env_bin
+    with _PVP_REPLAY_LOCK:
+        if _CACHED_PVP_REPLAY_BIN and os.path.isfile(_CACHED_PVP_REPLAY_BIN) and os.access(_CACHED_PVP_REPLAY_BIN, os.X_OK):
+            return _CACHED_PVP_REPLAY_BIN
+        build_script = Path(__file__).with_name("truenas") / "build-replay.sh"
+        if not build_script.is_file():
+            raise OSError("PvP replay verifier unavailable")
+        target = Path(tempfile.gettempdir()) / f"psbox-loft-pvp-replay-{os.getuid()}-{os.getpid()}"
+        built = subprocess.run(
+            ["bash", str(build_script), str(target)],
+            capture_output=True, text=True, timeout=90, check=False,
+        )
+        if built.returncode != 0 or not target.is_file():
+            raise OSError(f"Failed to build PvP replay verifier: {built.stderr[:200]}")
+        _CACHED_PVP_REPLAY_BIN = str(target)
+        return _CACHED_PVP_REPLAY_BIN
+
+
+def _run_tcg_pvp_verifier(seed, p0_deck, p1_deck, actions, p0_mute_traps=0, p1_mute_traps=0):
+    source = _get_tcg_pvp_replay_binary()
+    lines = [
+        f"tcg_pvp {int(seed)} {len(actions)} {1 if p0_mute_traps else 0} {1 if p1_mute_traps else 0}",
+        " ".join(p0_deck),
+        " ".join(p1_deck),
+    ]
+    for act in actions:
+        kind = act["kind"]
+        actor = int(act["actor"])
+        a = int(act.get("a", -1))
+        b = int(act.get("b", -1))
+        c = int(act.get("c", -1))
+        ot = int(act["opensTrap"]) if "opensTrap" in act else -1
+        lines.append(f"{kind} {actor} {a} {b} {c} {ot}")
+    payload = "\n".join(lines) + "\n"
+    if not REPLAY_SEMAPHORE.acquire(timeout=10):
+        raise OSError("PvP verifier busy")
+    try:
+        if os.access(source, os.X_OK):
+            reply = subprocess.run(
+                [source], input=payload, text=True, capture_output=True, timeout=3, check=False,
+            )
+        else:
+            with tempfile.TemporaryDirectory(prefix="loft-pvp-replay-") as directory:
+                binary = Path(directory) / "replay"
+                shutil.copyfile(source, binary)
+                binary.chmod(0o500)
+                reply = subprocess.run(
+                    [binary], input=payload, text=True, capture_output=True, timeout=3, check=False,
+                )
+    except subprocess.TimeoutExpired as error:
+        raise OSError("PvP verification timed out") from error
+    finally:
+        REPLAY_SEMAPHORE.release()
+    if reply.returncode != 0:
+        raise ValueError("invalid_pvp_action")
+    return json.loads(reply.stdout)
+
+
+@dataclass(frozen=True)
+class OnlineClockPolicy:
+    """Reusable 4-layer anti-roping clock configuration for any turn-based Loft mode or minigame."""
+    base_turn_sec: int = TCG_ONLINE_TURN_BASE_SEC
+    opening_idle_sec: int = TCG_ONLINE_OPENING_IDLE_SEC
+    opening_max_round: int = 1
+    rope_escalated_sec: int = TCG_ONLINE_ROPE_ESCALATED_SEC
+    action_bonus_sec: int = TCG_ONLINE_ACTION_BONUS_SEC
+    match_bank_sec: int = TCG_ONLINE_MATCH_BANK_SEC
+    reaction_window_sec: int = TCG_ONLINE_TRAP_WINDOW_SEC
+    reconnect_warn_sec: int = TCG_ONLINE_RECONNECT_WARN_SEC
+    disconnect_timeout_sec: int = TCG_ONLINE_DISCONNECT_TIMEOUT_SEC
+    max_inactive_timeouts: int = 2
+
+
+class OnlineClockEngine:
+    """Game-agnostic hybrid Chess Clock + Rope Escalation + Silent-Disconnect calculator."""
+
+    @staticmethod
+    def initial_budget(policy: OnlineClockPolicy, round_number: int, consecutive_timeouts: int) -> int:
+        if int(consecutive_timeouts) >= 1:
+            return policy.rope_escalated_sec
+        if int(round_number) <= policy.opening_max_round:
+            return policy.opening_idle_sec
+        return policy.base_turn_sec
+
+    @staticmethod
+    def visible_remaining(policy: OnlineClockPolicy, *, elapsed: int, budget: int, bank: int,
+                          actions_taken: int, in_reaction: bool):
+        if in_reaction:
+            return max(0, policy.reaction_window_sec - max(0, elapsed)), False, bank
+        if elapsed <= budget:
+            return budget - max(0, elapsed), False, bank
+        if actions_taken > 0:
+            rem_bank = max(0, bank - (elapsed - budget))
+            return rem_bank, True, rem_bank
+        return 0, False, bank
+
+    @staticmethod
+    def apply_turn_action(policy: OnlineClockPolicy, *, elapsed: int, cur_budget: int, my_bank: int,
+                          my_timeouts: int, next_opp_timeouts: int, round_before: int,
+                          round_after: int, actions_taken: int, is_turn_end: bool, is_zero_bonus_step: bool):
+        if elapsed <= cur_budget:
+            rem_budget = cur_budget - elapsed
+        else:
+            rem_budget = 0
+            my_bank = max(0, my_bank - (elapsed - cur_budget))
+        if is_turn_end:
+            if actions_taken > 0:
+                my_timeouts = 0
+            next_budget = OnlineClockEngine.initial_budget(policy, round_after, next_opp_timeouts)
+            return next_budget, my_bank, my_timeouts, 0
+        if is_zero_bonus_step:
+            return rem_budget, my_bank, my_timeouts, actions_taken
+        actions_taken += 1
+        my_timeouts = 0
+        unlock = (policy.base_turn_sec - policy.opening_idle_sec) if (
+            int(round_before) <= policy.opening_max_round and actions_taken == 1 and cur_budget <= policy.opening_idle_sec
+        ) else 0
+        new_budget = min(policy.base_turn_sec, rem_budget + unlock + policy.action_bonus_sec)
+        return new_budget, my_bank, my_timeouts, actions_taken
+
+
+class OnlineRoomPinService:
+    """Shared 4-digit controller PIN (+ 6-char Loft room code compatibility) allocator."""
+
+    @staticmethod
+    def normalize_and_validate(raw_code) -> str:
+        if not isinstance(raw_code, str):
+            raise ValueError
+        code = raw_code.strip().upper()
+        if not (re.fullmatch(r"[0-9]{4}", code) or re.fullmatch(r"[A-Z0-9]{6}", code)):
+            raise ValueError
+        return code
+
+    @staticmethod
+    def allocate_pin(is_taken_fn, *, attempts: int = 32) -> str:
+        for _ in range(attempts):
+            cand = f"{secrets.randbelow(10000):04d}"
+            if not is_taken_fn(cand):
+                return cand
+        raise Conflict
+
+
+ONLINE_CLOCK_POLICIES = {
+    "casual": OnlineClockPolicy(),
+    "room": OnlineClockPolicy(),
+    "ranked": OnlineClockPolicy(opening_idle_sec=25, match_bank_sec=120, reaction_window_sec=12),
+    "uno": OnlineClockPolicy(base_turn_sec=25, opening_idle_sec=20, rope_escalated_sec=10, action_bonus_sec=3, match_bank_sec=60, reaction_window_sec=10),
+    "poker": OnlineClockPolicy(base_turn_sec=25, opening_idle_sec=20, rope_escalated_sec=10, action_bonus_sec=0, match_bank_sec=60, reaction_window_sec=10),
+}
+
+
+def _clock_policy_for_mode(mode: str) -> OnlineClockPolicy:
+    return ONLINE_CLOCK_POLICIES.get(mode, ONLINE_CLOCK_POLICIES["casual"])
+
+
+def _initial_turn_budget_for_seat(turns_played, consecutive_timeouts, mode="casual"):
+    return OnlineClockEngine.initial_budget(_clock_policy_for_seat_mode(mode), turns_played, consecutive_timeouts)
+
+
+def _clock_policy_for_seat_mode(mode):
+    return ONLINE_CLOCK_POLICIES.get(mode or "casual", ONLINE_CLOCK_POLICIES["casual"])
 
 
 def _fetch_tcg_online_match(db, match_id):
@@ -2139,9 +2384,178 @@ def _record_tcg_online_start(db, xuid, match_id, now):
     )
 
 
-def _expire_tcg_online_match_if_needed(db, mrow, now):
-    if mrow["status"] == "active" and now - mrow["last_action_at"] >= TCG_ONLINE_TURN_TIMEOUT_SEC:
-        winner_seat = 1 - int(mrow["expected_actor"])
+def _append_verified_pvp_action(actions, seed, p0_deck, p1_deck, candidate, p0_mute=0, p1_mute=0):
+    seq = len(actions)
+    cand = {
+        "seq": seq,
+        "kind": candidate["kind"],
+        "actor": int(candidate["actor"]),
+        "a": int(candidate.get("a", -1)),
+        "b": int(candidate.get("b", -1)),
+        "c": int(candidate.get("c", -1)),
+    }
+    vstate = _run_tcg_pvp_verifier(seed, p0_deck, p1_deck, actions + [cand], p0_mute, p1_mute)
+    cand["opensTrap"] = int(vstate.get("lastOpensTrap", 0))
+    if vstate.get("lastCard"):
+        cand["card"] = vstate["lastCard"]
+    if cand["kind"] == "trap_set":
+        cand["spentFreeMask"] = int(vstate.get("lastSpentFreeMask", 0))
+    if vstate.get("lastDraws"):
+        cand["draws"] = vstate["lastDraws"]
+    actions.append(cand)
+    return vstate
+
+
+def _expire_tcg_online_match_if_needed(db, mrow, now, *, caller_seat=None, prev_caller_poll_at=0):
+    if not mrow:
+        return mrow
+    if mrow["status"] == "ready_check":
+        if mrow["ready_deadline"] > 0 and now >= mrow["ready_deadline"] and not (mrow["p0_ready"] and mrow["p1_ready"]):
+            db.execute(
+                """UPDATE tcg_online_matches
+                   SET status='cancelled', finish_reason='ready_timeout', finished_at=?
+                   WHERE id=? AND status='ready_check'""",
+                (now, mrow["id"]),
+            )
+            if mrow["p0_ready"] and not mrow["p1_ready"]:
+                db.execute(
+                    """INSERT INTO tcg_online_queue(xuid, gamertag, mode, deck, created_at, updated_at, matched_id, want_ready_check)
+                       VALUES(?, ?, 'casual', ?, ?, ?, NULL, 1)
+                       ON CONFLICT(xuid) DO UPDATE SET matched_id=NULL, updated_at=excluded.updated_at""",
+                    (mrow["p0_xuid"], mrow["p0_gamertag"], mrow["p0_deck"], mrow["created_at"], now),
+                )
+                db.execute("DELETE FROM tcg_online_queue WHERE xuid=?", (mrow["p1_xuid"],))
+            elif mrow["p1_ready"] and not mrow["p0_ready"]:
+                db.execute(
+                    """INSERT INTO tcg_online_queue(xuid, gamertag, mode, deck, created_at, updated_at, matched_id, want_ready_check)
+                       VALUES(?, ?, 'casual', ?, ?, ?, NULL, 1)
+                       ON CONFLICT(xuid) DO UPDATE SET matched_id=NULL, updated_at=excluded.updated_at""",
+                    (mrow["p1_xuid"], mrow["p1_gamertag"], mrow["p1_deck"], mrow["created_at"], now),
+                )
+                db.execute("DELETE FROM tcg_online_queue WHERE xuid=?", (mrow["p0_xuid"],))
+            return _fetch_tcg_online_match(db, mrow["id"])
+        return mrow
+
+    if mrow["status"] != "active":
+        return mrow
+
+    # 1. Silent disconnect heartbeat check (20s without poll while opponent is actively polling)
+    if caller_seat in (0, 1):
+        opp_seat = 1 - caller_seat
+        opp_poll = int(mrow["p0_last_poll_at" if opp_seat == 0 else "p1_last_poll_at"] or mrow["started_at"] or mrow["last_action_at"])
+        caller_prev_gap = max(0, now - int(prev_caller_poll_at or now))
+        opp_idle = max(0, now - opp_poll)
+        if opp_idle >= TCG_ONLINE_DISCONNECT_TIMEOUT_SEC and caller_prev_gap <= 15:
+            db.execute(
+                """UPDATE tcg_online_matches
+                   SET status='finished', winner_seat=?, finish_reason='disconnect', finished_at=?
+                   WHERE id=? AND status='active'""",
+                (caller_seat, now, mrow["id"]),
+            )
+            return _fetch_tcg_online_match(db, mrow["id"])
+
+    elapsed = max(0, now - int(mrow["last_action_at"]))
+
+    # 2. Fast 15s Trap Reaction Window: auto-keep trap saved instead of stalling!
+    if int(mrow["in_trap_prompt"]) == 1:
+        if elapsed >= TCG_ONLINE_TRAP_WINDOW_SEC:
+            actions = json.loads(mrow["actions"]) if mrow["actions"] else []
+            p0_deck = json.loads(mrow["p0_deck"])
+            p1_deck = json.loads(mrow["p1_deck"])
+            try:
+                vstate = _append_verified_pvp_action(
+                    actions, mrow["seed"], p0_deck, p1_deck,
+                    {"kind": "trap_resp", "actor": int(mrow["expected_actor"]), "a": 0, "b": -1, "c": -1},
+                    mrow["p0_mute_traps"], mrow["p1_mute_traps"],
+                )
+                new_status = "finished" if vstate["gameOver"] else "active"
+                win_seat = int(vstate["winnerSeat"]) if vstate["gameOver"] else -1
+                fin_reason = "ko" if vstate["gameOver"] else None
+                fin_at = now if vstate["gameOver"] else 0
+                db.execute(
+                    """UPDATE tcg_online_matches
+                       SET actions=?, expected_actor=?, in_trap_prompt=?, turn_stage=?, turns_played=?,
+                           status=?, winner_seat=?, finish_reason=?, last_action_at=?, finished_at=?
+                       WHERE id=? AND status='active'""",
+                    (json.dumps(actions), int(vstate["expectedActor"]), 1 if vstate["inTrapPrompt"] else 0,
+                     int(vstate["stage"]), int(vstate["turnsPlayed"]),
+                     new_status, win_seat, fin_reason, now, fin_at, mrow["id"]),
+                )
+                return _fetch_tcg_online_match(db, mrow["id"])
+            except ValueError:
+                pass
+        return mrow
+
+    # 3. Turn Clock + Chess Clock Reserve (150s) + Consecutive AFK Rope Escalation
+    actor = int(mrow["expected_actor"])
+    budget = int(mrow["turn_budget_sec"] or TCG_ONLINE_TURN_BASE_SEC)
+    actions_taken = int(mrow["turn_actions_taken"] or 0)
+    bank_col = "p0_bank_sec" if actor == 0 else "p1_bank_sec"
+    to_col = "p0_timeouts" if actor == 0 else "p1_timeouts"
+    bank = int(mrow[bank_col])
+    deadline = budget if actions_taken == 0 else (budget + bank)
+
+    if elapsed < deadline:
+        return mrow
+
+    new_timeouts = int(mrow[to_col]) + 1
+    new_bank = bank if actions_taken == 0 else 0
+    # Direct forfeit on 2nd inactive timeout OR dead silence >= base + escalated rope (60s+)
+    if new_timeouts >= 2 or elapsed >= (TCG_ONLINE_TURN_BASE_SEC + TCG_ONLINE_ROPE_ESCALATED_SEC):
+        winner_seat = 1 - actor
+        db.execute(
+            f"""UPDATE tcg_online_matches
+                SET status='finished', winner_seat=?, finish_reason='timeout', finished_at=?,
+                    {bank_col}=?, {to_col}=?
+                WHERE id=? AND status='active'""",
+            (winner_seat, now, new_bank, new_timeouts, mrow["id"]),
+        )
+        return _fetch_tcg_online_match(db, mrow["id"])
+
+    # 1st timeout: auto-advance stages & end turn, escalating next turn of `actor` to 15s rope!
+    actions = json.loads(mrow["actions"]) if mrow["actions"] else []
+    p0_deck = json.loads(mrow["p0_deck"])
+    p1_deck = json.loads(mrow["p1_deck"])
+    cur_stage = int(mrow["turn_stage"] or 0)
+    try:
+        vstate = None
+        while cur_stage < 2:
+            vstate = _append_verified_pvp_action(
+                actions, mrow["seed"], p0_deck, p1_deck,
+                {"kind": "advance_stage", "actor": actor, "a": -1, "b": -1, "c": -1},
+                mrow["p0_mute_traps"], mrow["p1_mute_traps"],
+            )
+            cur_stage = int(vstate["stage"])
+        vstate = _append_verified_pvp_action(
+            actions, mrow["seed"], p0_deck, p1_deck,
+            {"kind": "end_turn", "actor": actor, "a": -1, "b": -1, "c": -1},
+            mrow["p0_mute_traps"], mrow["p1_mute_traps"],
+        )
+        if vstate["gameOver"]:
+            db.execute(
+                f"""UPDATE tcg_online_matches
+                    SET actions=?, status='finished', winner_seat=?, finish_reason='ko',
+                        turns_played=?, last_action_at=?, finished_at=?, {bank_col}=?, {to_col}=?
+                    WHERE id=? AND status='active'""",
+                (json.dumps(actions), int(vstate["winnerSeat"]), int(vstate["turnsPlayed"]),
+                 now, now, new_bank, new_timeouts, mrow["id"]),
+            )
+        else:
+            next_actor = int(vstate["expectedActor"])
+            next_to = int(mrow["p0_timeouts" if next_actor == 0 else "p1_timeouts"])
+            next_budget = _initial_turn_budget_for_seat(vstate["turnsPlayed"], next_to)
+            db.execute(
+                f"""UPDATE tcg_online_matches
+                    SET actions=?, expected_actor=?, in_trap_prompt=0, turn_stage=0,
+                        turns_played=?, turn_budget_sec=?, turn_actions_taken=0,
+                        last_action_at=?, {bank_col}=?, {to_col}=?
+                    WHERE id=? AND status='active'""",
+                (json.dumps(actions), next_actor, int(vstate["turnsPlayed"]),
+                 next_budget, now, new_bank, new_timeouts, mrow["id"]),
+            )
+        return _fetch_tcg_online_match(db, mrow["id"])
+    except ValueError:
+        winner_seat = 1 - actor
         db.execute(
             """UPDATE tcg_online_matches
                SET status='finished', winner_seat=?, finish_reason='timeout', finished_at=?
@@ -2149,7 +2563,6 @@ def _expire_tcg_online_match_if_needed(db, mrow, now):
             (winner_seat, now, mrow["id"]),
         )
         return _fetch_tcg_online_match(db, mrow["id"])
-    return mrow
 
 
 def _tcg_online_seat(mrow, xuid):
@@ -2160,13 +2573,92 @@ def _tcg_online_seat(mrow, xuid):
     raise PermissionError
 
 
-def _tcg_online_match_payload(mrow, xuid, now, *, after_seq=0):
+def _redact_action_for_seat(act, seat):
+    out = {
+        "seq": act["seq"],
+        "kind": act["kind"],
+        "actor": act["actor"],
+        "a": act.get("a", -1),
+        "b": act.get("b", -1),
+        "c": act.get("c", -1),
+        "opensTrap": int(act.get("opensTrap", 0)),
+    }
+    kind = act["kind"]
+    card = act.get("card", "")
+    if card:
+        if kind == "trap_set" and act["actor"] != seat:
+            out["card"] = "__hidden__"
+            out["spentFreeMask"] = int(act.get("spentFreeMask", 0))
+        else:
+            out["card"] = card
+    elif kind == "trap_set" and act["actor"] != seat:
+        out["card"] = "__hidden__"
+        out["spentFreeMask"] = int(act.get("spentFreeMask", 0))
+    raw_draws = act.get("draws")
+    if raw_draws:
+        redacted_draws = []
+        for dr in raw_draws:
+            p = int(dr["p"])
+            milled = bool(dr.get("milled", False))
+            redacted_draws.append({
+                "p": p,
+                "card": dr["card"] if (p == seat or milled) else "__hidden__",
+                "milled": milled,
+            })
+        out["draws"] = redacted_draws
+    return out
+
+
+def _tcg_online_live_counts(db, now):
+    online_cnt = db.execute(
+        """SELECT COUNT(DISTINCT xuid) FROM (
+               SELECT xuid FROM admin_presence WHERE last_seen >= ?
+               UNION
+               SELECT xuid FROM tcg_online_queue WHERE updated_at >= ?
+           )""",
+        (now - 120, now - TCG_ONLINE_QUEUE_WINDOW_SEC),
+    ).fetchone()[0]
+    queue_cnt = db.execute(
+        "SELECT COUNT(*) FROM tcg_online_queue WHERE matched_id IS NULL AND updated_at >= ?",
+        (now - TCG_ONLINE_QUEUE_WINDOW_SEC,),
+    ).fetchone()[0]
+    return int(online_cnt), int(queue_cnt)
+
+
+def _tcg_online_match_payload(mrow, xuid, now, *, after_seq=0, db=None):
     seat = _tcg_online_seat(mrow, xuid)
     all_actions = json.loads(mrow["actions"]) if mrow["actions"] else []
-    turn_rem = (
-        max(0, TCG_ONLINE_TURN_TIMEOUT_SEC - max(0, now - mrow["last_action_at"]))
-        if mrow["status"] == "active" else 0
-    )
+    elapsed = max(0, now - int(mrow["last_action_at"]))
+    p0_bank = int(mrow["p0_bank_sec"])
+    p1_bank = int(mrow["p1_bank_sec"])
+    turn_rem = 0
+    using_bank = False
+    policy = _clock_policy_for_mode(mrow["mode"])
+    if mrow["status"] == "active":
+        actor = int(mrow["expected_actor"])
+        budget = int(mrow["turn_budget_sec"] or policy.base_turn_sec)
+        act_taken = int(mrow["turn_actions_taken"] or 0)
+        in_trap = int(mrow["in_trap_prompt"]) == 1
+        actor_bank = p0_bank if actor == 0 else p1_bank
+        turn_rem, using_bank, new_actor_bank = OnlineClockEngine.visible_remaining(
+            policy, elapsed=elapsed, budget=budget, bank=actor_bank,
+            actions_taken=act_taken, in_reaction=in_trap,
+        )
+        if not in_trap:
+            if actor == 0:
+                p0_bank = new_actor_bank
+            else:
+                p1_bank = new_actor_bank
+    elif mrow["status"] == "ready_check":
+        turn_rem = max(0, int(mrow["ready_deadline"]) - now)
+
+    my_init_hand = json.loads(mrow["p0_init_hand" if seat == 0 else "p1_init_hand"] or "[]")
+    my_mute_traps = bool(mrow["p0_mute_traps" if seat == 0 else "p1_mute_traps"])
+    opp_seat = 1 - seat
+    opp_poll = int(mrow["p0_last_poll_at" if opp_seat == 0 else "p1_last_poll_at"] or mrow["started_at"] or now)
+    opp_idle = max(0, now - opp_poll) if mrow["status"] == "active" else 0
+    opp_reconnecting = (mrow["status"] == "active" and opp_idle >= policy.reconnect_warn_sec)
+
     payload = {
         "xuid": xuid,
         "status": mrow["status"],
@@ -2174,30 +2666,105 @@ def _tcg_online_match_payload(mrow, xuid, now, *, after_seq=0):
         "mode": mrow["mode"],
         "roomCode": mrow["room_code"] or "",
         "seat": seat,
-        "seed": mrow["seed"],
         "expectedActor": mrow["expected_actor"],
+        "inTrapPrompt": bool(mrow["in_trap_prompt"]),
+        "turnStage": int(mrow["turn_stage"] or 0),
         "turnsPlayed": mrow["turns_played"],
         "winnerSeat": mrow["winner_seat"],
         "finishReason": mrow["finish_reason"] or "",
         "turnRemainingSec": turn_rem,
-        "actions": all_actions[after_seq:],
+        "usingBank": using_bank,
+        "myBankSec": p0_bank if seat == 0 else p1_bank,
+        "oppBankSec": p1_bank if seat == 0 else p0_bank,
+        "myTimeouts": int(mrow["p0_timeouts" if seat == 0 else "p1_timeouts"]),
+        "muteTraps": my_mute_traps,
+        "opponentReconnecting": opp_reconnecting,
+        "opponentDisconnectRemainingSec": max(0, TCG_ONLINE_DISCONNECT_TIMEOUT_SEC - opp_idle) if opp_reconnecting else TCG_ONLINE_DISCONNECT_TIMEOUT_SEC,
+        "myReady": bool(mrow["p0_ready" if seat == 0 else "p1_ready"]),
+        "oppReady": bool(mrow["p1_ready" if seat == 0 else "p0_ready"]),
+        "readyRemainingSec": max(0, int(mrow["ready_deadline"]) - now) if mrow["status"] == "ready_check" else 0,
+        "myInitialHand": my_init_hand,
+        "actions": [_redact_action_for_seat(a, seat) for a in all_actions[after_seq:]],
         "totalActions": len(all_actions),
+        "myRematch": bool(mrow["p0_rematch" if seat == 0 else "p1_rematch"]),
+        "oppRematch": bool(mrow["p1_rematch" if seat == 0 else "p0_rematch"]),
+        "rematchMatchId": mrow["rematch_match_id"] or "",
     }
     if mrow["p1_xuid"] is not None:
+        p0_hand_cnt = len(json.loads(mrow["p0_init_hand"] or "[]")) or 5
+        p1_hand_cnt = len(json.loads(mrow["p1_init_hand"] or "[]")) or 5
         payload["p0"] = {
             "gamertag": mrow["p0_gamertag"],
-            "deck": json.loads(mrow["p0_deck"]),
+            "initialDeckCount": 30 - p0_hand_cnt,
+            "initialHandCount": p0_hand_cnt,
         }
         payload["p1"] = {
             "gamertag": mrow["p1_gamertag"] or "Duelist",
-            "deck": json.loads(mrow["p1_deck"]) if mrow["p1_deck"] else [],
+            "initialDeckCount": 30 - p1_hand_cnt,
+            "initialHandCount": p1_hand_cnt,
         }
     settled_col = "p0_settled" if seat == 0 else "p1_settled"
     reward_col = "p0_reward" if seat == 0 else "p1_reward"
     if mrow[settled_col]:
         payload["settled"] = True
         payload["rewardGold"] = mrow[reward_col]
+    if db is not None and mrow["rematch_match_id"]:
+        next_m = _fetch_tcg_online_match(db, mrow["rematch_match_id"])
+        if next_m:
+            payload["rematchMatch"] = _tcg_online_match_payload(next_m, xuid, now)
     return payload
+
+
+def _create_initialized_pvp_match(
+    db, *, match_id, mode, room_code, seed,
+    p0_xuid, p0_gt, p0_deck,
+    p1_xuid, p1_gt, p1_deck,
+    status, now, ready_deadline=0,
+):
+    vstate = _run_tcg_pvp_verifier(seed, p0_deck, p1_deck, [])
+    p0_hand = json.dumps(vstate["p0InitialHand"])
+    p1_hand = json.dumps(vstate["p1InitialHand"])
+    init_budget = _initial_turn_budget_for_seat(1, 0)
+    started_at = now if status == "active" else 0
+    db.execute(
+        """INSERT INTO tcg_online_matches(
+               id, mode, room_code, seed,
+               p0_xuid, p0_gamertag, p0_deck,
+               p1_xuid, p1_gamertag, p1_deck,
+               status, actions, expected_actor, turns_played,
+               created_at, started_at, last_action_at,
+               in_trap_prompt, turn_stage, turn_budget_sec, turn_actions_taken,
+               p0_bank_sec, p1_bank_sec, p0_timeouts, p1_timeouts,
+               p0_mute_traps, p1_mute_traps, p0_last_poll_at, p1_last_poll_at,
+               p0_ready, p1_ready, ready_deadline, p0_init_hand, p1_init_hand
+           ) VALUES(
+               ?, ?, ?, ?,
+               ?, ?, ?,
+               ?, ?, ?,
+               ?, '[]', 0, 1,
+               ?, ?, ?,
+               0, 0, ?, 0,
+               ?, ?, 0, 0,
+               0, 0, ?, ?,
+               ?, ?, ?, ?, ?
+           )""",
+        (
+            match_id, mode, room_code, seed,
+            p0_xuid, p0_gt, json.dumps(p0_deck),
+            p1_xuid, p1_gt, json.dumps(p1_deck),
+            status,
+            now, started_at, now,
+            init_budget,
+            TCG_ONLINE_MATCH_BANK_SEC, TCG_ONLINE_MATCH_BANK_SEC,
+            now, now,
+            1 if status == "active" else 0,
+            1 if status == "active" else 0,
+            ready_deadline, p0_hand, p1_hand,
+        ),
+    )
+    if status == "active":
+        _record_tcg_online_start(db, p0_xuid, match_id, now)
+        _record_tcg_online_start(db, p1_xuid, match_id, now)
 
 
 def handle_tcg_online(db, xuid, gamertag, body, now):
@@ -2207,6 +2774,88 @@ def handle_tcg_online(db, xuid, gamertag, body, now):
     if not isinstance(op, str):
         raise ValueError
     gt = clean_gamertag(gamertag) or f"Duelist {xuid[-4:]}"
+    raw_loft_room = body.get("loftRoom")
+    loft_room = raw_loft_room.strip().upper()[:16] if isinstance(raw_loft_room, str) and raw_loft_room.strip() else None
+
+    if op == "status":
+        online_cnt, queue_cnt = _tcg_online_live_counts(db, now)
+        qrow = db.execute(
+            "SELECT matched_id FROM tcg_online_queue WHERE xuid=? AND updated_at >= ?",
+            (xuid, now - TCG_ONLINE_QUEUE_WINDOW_SEC),
+        ).fetchone()
+        out = {
+            "status": "idle",
+            "onlineDuelists": online_cnt,
+            "queueCount": queue_cnt,
+            "searching": bool(qrow and not qrow[0]),
+        }
+        # Auto-resume check for active or ready_check match
+        cols = ", ".join(_TCG_ONLINE_MATCH_COLS)
+        arow = db.execute(
+            f"""SELECT {cols} FROM tcg_online_matches
+                WHERE status IN ('active', 'ready_check') AND (p0_xuid=? OR p1_xuid=?)
+                ORDER BY created_at DESC LIMIT 1""",
+            (xuid, xuid),
+        ).fetchone()
+        if arow:
+            mrow = dict(zip(_TCG_ONLINE_MATCH_COLS, arow))
+            seat = _tcg_online_seat(mrow, xuid)
+            poll_col = "p0_last_poll_at" if seat == 0 else "p1_last_poll_at"
+            prev_poll = int(mrow[poll_col] or now)
+            db.execute(f"UPDATE tcg_online_matches SET {poll_col}=? WHERE id=?", (now, mrow["id"]))
+            mrow[poll_col] = now
+            mrow = _expire_tcg_online_match_if_needed(db, mrow, now, caller_seat=seat, prev_caller_poll_at=prev_poll)
+            if mrow and mrow["status"] in ("active", "ready_check"):
+                if qrow and qrow[0] == mrow["id"]:
+                    db.execute("DELETE FROM tcg_online_queue WHERE xuid=?", (xuid,))
+                out["activeMatch"] = _tcg_online_match_payload(mrow, xuid, now, db=db)
+
+        # Pending 1-click direct invite
+        inv = db.execute(
+            """SELECT i.id, i.from_xuid, i.from_gamertag, i.match_id, i.room_code, i.expires_at
+               FROM tcg_online_invites i
+               JOIN tcg_online_matches m ON m.id = i.match_id
+               WHERE i.to_xuid=? AND i.status='pending' AND i.expires_at > ? AND m.status='waiting'
+               ORDER BY i.created_at DESC LIMIT 1""",
+            (xuid, now),
+        ).fetchone()
+        if inv:
+            out["incomingInvite"] = {
+                "inviteId": inv[0],
+                "fromXuid": inv[1],
+                "fromGamertag": inv[2],
+                "matchId": inv[3],
+                "roomCode": inv[4],
+                "remainingSec": max(0, int(inv[5]) - now),
+            }
+
+        # Direct peers (same Loft room + recent opponents)
+        peers = []
+        seen_xuids = {xuid}
+        if loft_room:
+            for px, pgt in db.execute(
+                """SELECT xuid, gamertag FROM tcg_online_queue
+                   WHERE loft_room=? AND xuid != ? AND updated_at >= ? LIMIT 3""",
+                (loft_room, xuid, now - 120),
+            ):
+                if px not in seen_xuids:
+                    seen_xuids.add(px)
+                    peers.append({"xuid": px, "gamertag": pgt, "relation": "loft"})
+        for p0x, p0g, p1x, p1g in db.execute(
+            """SELECT p0_xuid, p0_gamertag, p1_xuid, p1_gamertag
+               FROM tcg_online_matches
+               WHERE (p0_xuid=? OR p1_xuid=?) AND p1_xuid IS NOT NULL AND created_at >= ?
+               ORDER BY created_at DESC LIMIT 4""",
+            (xuid, xuid, now - 1800),
+        ):
+            ox, og = (p1x, p1g) if p0x == xuid else (p0x, p0g)
+            if ox and ox not in seen_xuids:
+                seen_xuids.add(ox)
+                peers.append({"xuid": ox, "gamertag": og or "Duelist", "relation": "recent"})
+                if len(peers) >= 3:
+                    break
+        out["directPeers"] = peers
+        return out
 
     if op == "queue":
         mode = body.get("mode", "casual")
@@ -2214,6 +2863,7 @@ def handle_tcg_online(db, xuid, gamertag, body, now):
             raise Forbidden("ranked_disabled")
         if mode != "casual":
             raise ValueError
+        want_ready = 1 if body.get("readyCheck") else 0
         deck = _validate_tcg_online_deck(db, xuid, body.get("deck"))
         db.execute(
             "DELETE FROM tcg_online_queue WHERE matched_id IS NULL AND updated_at < ?",
@@ -2226,50 +2876,122 @@ def handle_tcg_online(db, xuid, gamertag, body, now):
         qrow = db.execute("SELECT matched_id FROM tcg_online_queue WHERE xuid=?", (xuid,)).fetchone()
         if qrow and qrow[0]:
             mrow = _fetch_tcg_online_match(db, qrow[0])
-            db.execute("DELETE FROM tcg_online_queue WHERE xuid=?", (xuid,))
-            if mrow and mrow["status"] in ("active", "finished"):
+            if mrow:
                 mrow = _expire_tcg_online_match_if_needed(db, mrow, now)
-                return _tcg_online_match_payload(mrow, xuid, now)
+            if mrow and mrow["status"] in ("ready_check", "active", "finished"):
+                if mrow["status"] != "ready_check":
+                    db.execute("DELETE FROM tcg_online_queue WHERE xuid=?", (xuid,))
+                res = _tcg_online_match_payload(mrow, xuid, now, db=db)
+                online_cnt, queue_cnt = _tcg_online_live_counts(db, now)
+                res["onlineDuelists"] = online_cnt
+                res["queueCount"] = queue_cnt
+                return res
+            db.execute("DELETE FROM tcg_online_queue WHERE xuid=?", (xuid,))
+
         opp = db.execute(
-            """SELECT xuid, gamertag, deck FROM tcg_online_queue
+            """SELECT xuid, gamertag, deck, want_ready_check FROM tcg_online_queue
                WHERE mode='casual' AND matched_id IS NULL AND xuid != ? AND updated_at >= ?
                ORDER BY created_at ASC, rowid ASC LIMIT 1""",
             (xuid, now - TCG_ONLINE_QUEUE_WINDOW_SEC),
         ).fetchone()
         if opp:
-            opp_xuid, opp_gt, opp_deck_json = opp
+            opp_xuid, opp_gt, opp_deck_json, opp_want_ready = opp
+            opp_deck = json.loads(opp_deck_json)
             match_id = secrets.token_hex(16)
             seed = secrets.randbelow(0xFFFFFFFF) + 1
-            db.execute(
-                """INSERT INTO tcg_online_matches(
-                       id, mode, room_code, seed,
-                       p0_xuid, p0_gamertag, p0_deck,
-                       p1_xuid, p1_gamertag, p1_deck,
-                       status, actions, expected_actor, turns_played,
-                       created_at, started_at, last_action_at
-                   ) VALUES(?, 'casual', NULL, ?, ?, ?, ?, ?, ?, ?, 'active', '[]', 0, 1, ?, ?, ?)""",
-                (match_id, seed, opp_xuid, opp_gt, opp_deck_json, xuid, gt, json.dumps(deck), now, now, now),
+            use_ready = bool(want_ready or opp_want_ready)
+            initial_status = "ready_check" if use_ready else "active"
+            r_deadline = (now + TCG_ONLINE_READY_CHECK_SEC) if use_ready else 0
+            _create_initialized_pvp_match(
+                db, match_id=match_id, mode="casual", room_code=None, seed=seed,
+                p0_xuid=opp_xuid, p0_gt=opp_gt, p0_deck=opp_deck,
+                p1_xuid=xuid, p1_gt=gt, p1_deck=deck,
+                status=initial_status, now=now, ready_deadline=r_deadline,
             )
             db.execute(
                 "UPDATE tcg_online_queue SET matched_id=?, updated_at=? WHERE xuid=?",
                 (match_id, now, opp_xuid),
             )
-            db.execute("DELETE FROM tcg_online_queue WHERE xuid=?", (xuid,))
-            _record_tcg_online_start(db, opp_xuid, match_id, now)
-            _record_tcg_online_start(db, xuid, match_id, now)
+            if use_ready:
+                db.execute(
+                    """INSERT INTO tcg_online_queue(xuid, gamertag, mode, deck, created_at, updated_at, matched_id, loft_room, want_ready_check)
+                       VALUES(?, ?, 'casual', ?, ?, ?, ?, ?, 1)
+                       ON CONFLICT(xuid) DO UPDATE SET matched_id=excluded.matched_id, updated_at=excluded.updated_at""",
+                    (xuid, gt, json.dumps(deck), now, now, match_id, loft_room),
+                )
+            else:
+                db.execute("DELETE FROM tcg_online_queue WHERE xuid=?", (xuid,))
             mrow = _fetch_tcg_online_match(db, match_id)
-            return _tcg_online_match_payload(mrow, xuid, now)
+            res = _tcg_online_match_payload(mrow, xuid, now, db=db)
+            online_cnt, queue_cnt = _tcg_online_live_counts(db, now)
+            res["onlineDuelists"] = online_cnt
+            res["queueCount"] = queue_cnt
+            return res
+
         db.execute(
-            """INSERT INTO tcg_online_queue(xuid, gamertag, mode, deck, created_at, updated_at, matched_id)
-               VALUES(?, ?, 'casual', ?, ?, ?, NULL)
+            """INSERT INTO tcg_online_queue(xuid, gamertag, mode, deck, created_at, updated_at, matched_id, loft_room, want_ready_check)
+               VALUES(?, ?, 'casual', ?, ?, ?, NULL, ?, ?)
                ON CONFLICT(xuid) DO UPDATE SET
                    gamertag=excluded.gamertag,
                    mode=excluded.mode,
                    deck=excluded.deck,
-                   updated_at=excluded.updated_at""",
-            (xuid, gt, json.dumps(deck), now, now),
+                   updated_at=excluded.updated_at,
+                   loft_room=excluded.loft_room,
+                   want_ready_check=excluded.want_ready_check""",
+            (xuid, gt, json.dumps(deck), now, now, loft_room, want_ready),
         )
-        return {"status": "searching", "mode": "casual"}
+        online_cnt, queue_cnt = _tcg_online_live_counts(db, now)
+        return {
+            "status": "searching",
+            "mode": "casual",
+            "onlineDuelists": online_cnt,
+            "queueCount": queue_cnt,
+        }
+
+    if op in ("ready", "decline_ready"):
+        match_id = valid_match_id(body.get("matchId"))
+        mrow = _fetch_tcg_online_match(db, match_id)
+        if not mrow:
+            raise LookupError
+        seat = _tcg_online_seat(mrow, xuid)
+        mrow = _expire_tcg_online_match_if_needed(db, mrow, now)
+        if mrow["status"] != "ready_check":
+            return _tcg_online_match_payload(mrow, xuid, now, db=db)
+        if op == "decline_ready":
+            db.execute(
+                """UPDATE tcg_online_matches
+                   SET status='cancelled', finish_reason='ready_declined', finished_at=?
+                   WHERE id=? AND status='ready_check'""",
+                (now, match_id),
+            )
+            other_seat = 1 - seat
+            ox = mrow["p0_xuid" if other_seat == 0 else "p1_xuid"]
+            og = mrow["p0_gamertag" if other_seat == 0 else "p1_gamertag"]
+            od = mrow["p0_deck" if other_seat == 0 else "p1_deck"]
+            db.execute(
+                """INSERT INTO tcg_online_queue(xuid, gamertag, mode, deck, created_at, updated_at, matched_id, want_ready_check)
+                   VALUES(?, ?, 'casual', ?, ?, ?, NULL, 1)
+                   ON CONFLICT(xuid) DO UPDATE SET matched_id=NULL, updated_at=excluded.updated_at""",
+                (ox, og, od, mrow["created_at"], now),
+            )
+            db.execute("DELETE FROM tcg_online_queue WHERE xuid=?", (xuid,))
+            return {"status": "cancelled", "finishReason": "ready_declined"}
+
+        rcol = "p0_ready" if seat == 0 else "p1_ready"
+        db.execute(f"UPDATE tcg_online_matches SET {rcol}=1 WHERE id=? AND status='ready_check'", (match_id,))
+        mrow = _fetch_tcg_online_match(db, match_id)
+        if mrow["p0_ready"] and mrow["p1_ready"]:
+            db.execute(
+                """UPDATE tcg_online_matches
+                   SET status='active', started_at=?, last_action_at=?, p0_last_poll_at=?, p1_last_poll_at=?
+                   WHERE id=? AND status='ready_check'""",
+                (now, now, now, now, match_id),
+            )
+            db.execute("DELETE FROM tcg_online_queue WHERE xuid IN (?, ?)", (mrow["p0_xuid"], mrow["p1_xuid"]))
+            _record_tcg_online_start(db, mrow["p0_xuid"], match_id, now)
+            _record_tcg_online_start(db, mrow["p1_xuid"], match_id, now)
+            mrow = _fetch_tcg_online_match(db, match_id)
+        return _tcg_online_match_payload(mrow, xuid, now, db=db)
 
     if op == "cancel_queue":
         db.execute("DELETE FROM tcg_online_queue WHERE xuid=? AND matched_id IS NULL", (xuid,))
@@ -2281,6 +3003,7 @@ def handle_tcg_online(db, xuid, gamertag, body, now):
                    WHERE id=? AND p0_xuid=? AND status='waiting'""",
                 (now, mid, xuid),
             )
+            db.execute("UPDATE tcg_online_invites SET status='cancelled' WHERE match_id=?", (mid,))
         return {"status": "cancelled"}
 
     if op == "create_room":
@@ -2294,30 +3017,15 @@ def handle_tcg_online(db, xuid, gamertag, body, now):
             (now, xuid, now - 1800),
         )
         req_code = body.get("roomCode")
+        is_code_taken = lambda cand: bool(
+            db.execute("SELECT 1 FROM tcg_online_matches WHERE room_code=? AND status='waiting'", (cand,)).fetchone()
+        )
         if req_code is not None and req_code != "":
-            if not isinstance(req_code, str):
-                raise ValueError
-            code = req_code.strip().upper()
-            if not re.fullmatch(r"[A-Z0-9]{6}", code):
-                raise ValueError
-            taken = db.execute(
-                "SELECT 1 FROM tcg_online_matches WHERE room_code=? AND status='waiting'",
-                (code,),
-            ).fetchone()
-            if taken:
+            code = OnlineRoomPinService.normalize_and_validate(req_code)
+            if is_code_taken(code):
                 raise Conflict
         else:
-            code = None
-            for _ in range(16):
-                cand = "".join(secrets.choice(TCG_ONLINE_ROOM_ALPHABET) for _ in range(6))
-                if not db.execute(
-                    "SELECT 1 FROM tcg_online_matches WHERE room_code=? AND status='waiting'",
-                    (cand,),
-                ).fetchone():
-                    code = cand
-                    break
-            if code is None:
-                raise Conflict
+            code = OnlineRoomPinService.allocate_pin(is_code_taken)
         match_id = secrets.token_hex(16)
         seed = secrets.randbelow(0xFFFFFFFF) + 1
         db.execute(
@@ -2325,19 +3033,27 @@ def handle_tcg_online(db, xuid, gamertag, body, now):
                    id, mode, room_code, seed,
                    p0_xuid, p0_gamertag, p0_deck,
                    status, actions, expected_actor, turns_played,
-                   created_at, started_at, last_action_at
-               ) VALUES(?, 'room', ?, ?, ?, ?, ?, 'waiting', '[]', 0, 1, ?, 0, ?)""",
-            (match_id, code, seed, xuid, gt, json.dumps(deck), now, now),
+                   created_at, started_at, last_action_at,
+                   turn_budget_sec, p0_bank_sec, p1_bank_sec, p0_last_poll_at
+               ) VALUES(?, 'room', ?, ?, ?, ?, ?, 'waiting', '[]', 0, 1, ?, 0, ?, ?, ?, ?, ?)""",
+            (match_id, code, seed, xuid, gt, json.dumps(deck), now, now,
+             TCG_ONLINE_OPENING_IDLE_SEC, TCG_ONLINE_MATCH_BANK_SEC, TCG_ONLINE_MATCH_BANK_SEC, now),
         )
+        target_xuid = body.get("targetXuid")
+        if isinstance(target_xuid, str) and target_xuid and target_xuid != xuid:
+            if db.execute("SELECT 1 FROM accounts WHERE xuid=?", (target_xuid,)).fetchone():
+                inv_id = secrets.token_hex(12)
+                db.execute(
+                    """INSERT INTO tcg_online_invites(
+                           id, from_xuid, from_gamertag, to_xuid, match_id, room_code,
+                           loft_room, created_at, expires_at, status
+                       ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
+                    (inv_id, xuid, gt, target_xuid, match_id, code, loft_room, now, now + TCG_ONLINE_INVITE_TTL_SEC),
+                )
         return {"status": "waiting", "matchId": match_id, "roomCode": code, "seat": 0, "mode": "room"}
 
     if op == "join_room":
-        raw_code = body.get("roomCode")
-        if not isinstance(raw_code, str):
-            raise ValueError
-        code = raw_code.strip().upper()
-        if not re.fullmatch(r"[A-Z0-9]{6}", code):
-            raise ValueError
+        code = OnlineRoomPinService.normalize_and_validate(body.get("roomCode"))
         deck = _validate_tcg_online_deck(db, xuid, body.get("deck"))
         cols = ", ".join(_TCG_ONLINE_MATCH_COLS)
         row = db.execute(
@@ -2354,22 +3070,44 @@ def handle_tcg_online(db, xuid, gamertag, body, now):
                 (code, xuid, xuid),
             ).fetchone()
             if active_row:
-                return _tcg_online_match_payload(dict(zip(_TCG_ONLINE_MATCH_COLS, active_row)), xuid, now)
+                return _tcg_online_match_payload(dict(zip(_TCG_ONLINE_MATCH_COLS, active_row)), xuid, now, db=db)
             raise LookupError
         mrow = dict(zip(_TCG_ONLINE_MATCH_COLS, row))
         if mrow["p0_xuid"] == xuid:
             return {"status": "waiting", "matchId": mrow["id"], "roomCode": code, "seat": 0, "mode": "room"}
+        p0_deck = json.loads(mrow["p0_deck"])
+        vstate = _run_tcg_pvp_verifier(mrow["seed"], p0_deck, deck, [])
+        init_budget = _initial_turn_budget_for_seat(1, 0)
         db.execute(
             """UPDATE tcg_online_matches
-               SET p1_xuid=?, p1_gamertag=?, p1_deck=?, status='active', started_at=?, last_action_at=?
+               SET p1_xuid=?, p1_gamertag=?, p1_deck=?, status='active',
+                   started_at=?, last_action_at=?, turn_budget_sec=?, turn_actions_taken=0,
+                   p0_last_poll_at=?, p1_last_poll_at=?, p0_ready=1, p1_ready=1,
+                   p0_init_hand=?, p1_init_hand=?
                WHERE id=? AND status='waiting'""",
-            (xuid, gt, json.dumps(deck), now, now, mrow["id"]),
+            (xuid, gt, json.dumps(deck), now, now, init_budget, now, now,
+             json.dumps(vstate["p0InitialHand"]), json.dumps(vstate["p1InitialHand"]), mrow["id"]),
         )
+        db.execute("UPDATE tcg_online_invites SET status='accepted' WHERE match_id=?", (mrow["id"],))
         db.execute("DELETE FROM tcg_online_queue WHERE xuid IN (?, ?) AND matched_id IS NULL", (mrow["p0_xuid"], xuid))
         _record_tcg_online_start(db, mrow["p0_xuid"], mrow["id"], now)
         _record_tcg_online_start(db, xuid, mrow["id"], now)
         mrow = _fetch_tcg_online_match(db, mrow["id"])
-        return _tcg_online_match_payload(mrow, xuid, now)
+        return _tcg_online_match_payload(mrow, xuid, now, db=db)
+
+    if op == "set_trap_mode":
+        match_id = valid_match_id(body.get("matchId"))
+        mrow = _fetch_tcg_online_match(db, match_id)
+        if not mrow:
+            raise LookupError
+        seat = _tcg_online_seat(mrow, xuid)
+        mute = 1 if body.get("muteTraps") else 0
+        mcol = "p0_mute_traps" if seat == 0 else "p1_mute_traps"
+        pcol = "p0_last_poll_at" if seat == 0 else "p1_last_poll_at"
+        db.execute(f"UPDATE tcg_online_matches SET {mcol}=?, {pcol}=? WHERE id=?", (mute, now, match_id))
+        mrow = _fetch_tcg_online_match(db, match_id)
+        after_seq = integer(body.get("afterSeq", 0), 0, 10000)
+        return _tcg_online_match_payload(mrow, xuid, now, after_seq=after_seq, db=db)
 
     if op == "act":
         match_id = valid_match_id(body.get("matchId"))
@@ -2377,11 +3115,15 @@ def handle_tcg_online(db, xuid, gamertag, body, now):
         if not mrow:
             raise LookupError
         seat = _tcg_online_seat(mrow, xuid)
-        mrow = _expire_tcg_online_match_if_needed(db, mrow, now)
+        poll_col = "p0_last_poll_at" if seat == 0 else "p1_last_poll_at"
+        prev_poll = int(mrow[poll_col] or now)
+        db.execute(f"UPDATE tcg_online_matches SET {poll_col}=? WHERE id=?", (now, match_id))
+        mrow[poll_col] = now
+        mrow = _expire_tcg_online_match_if_needed(db, mrow, now, caller_seat=seat, prev_caller_poll_at=prev_poll)
         if mrow["status"] != "active":
             if mrow["status"] == "finished":
                 after_seq = integer(body.get("afterSeq", 0), 0, 10000)
-                return _tcg_online_match_payload(mrow, xuid, now, after_seq=after_seq)
+                return _tcg_online_match_payload(mrow, xuid, now, after_seq=after_seq, db=db)
             raise Conflict
         act_obj = body["action"] if isinstance(body.get("action"), dict) else body
         actions = json.loads(mrow["actions"]) if mrow["actions"] else []
@@ -2397,7 +3139,7 @@ def handle_tcg_online(db, xuid, gamertag, body, now):
             prev = actions[seq]
             if prev.get("actor") == seat and prev.get("kind") == kind:
                 after_seq = integer(body.get("afterSeq", 0), 0, 10000)
-                return _tcg_online_match_payload(mrow, xuid, now, after_seq=after_seq)
+                return _tcg_online_match_payload(mrow, xuid, now, after_seq=after_seq, db=db)
             raise Conflict
         if seq != len(actions):
             raise Conflict
@@ -2406,58 +3148,138 @@ def handle_tcg_online(db, xuid, gamertag, body, now):
         a = integer(act_obj.get("a", -1), -1, 64)
         b = integer(act_obj.get("b", -1), -1, 64)
         c = integer(act_obj.get("c", -1), -1, 64)
-        actions.append({"seq": seq, "kind": kind, "actor": seat, "a": a, "b": b, "c": c})
-        if "nextExpectedActor" in body or "expectedActor" in body:
-            raw_next = body.get("nextExpectedActor", body.get("expectedActor"))
-            next_expected = integer(raw_next, 0, 1)
-        elif "nextExpectedActor" in act_obj:
-            next_expected = integer(act_obj["nextExpectedActor"], 0, 1)
-        else:
-            next_expected = (1 - seat) if kind == "end_turn" else seat
-        if "turn" in body:
-            turns_played = max(mrow["turns_played"], integer(body["turn"], 1, 999))
-        elif kind == "end_turn":
-            turns_played = mrow["turns_played"] + 1
-        else:
-            turns_played = mrow["turns_played"]
-        raw_winner = body.get("winnerSeat", act_obj.get("winnerSeat"))
+
+        p0_deck = json.loads(mrow["p0_deck"])
+        p1_deck = json.loads(mrow["p1_deck"])
+        was_in_trap = int(mrow["in_trap_prompt"]) == 1
+        try:
+            vstate = _append_verified_pvp_action(
+                actions, mrow["seed"], p0_deck, p1_deck,
+                {"kind": kind, "actor": seat, "a": a, "b": b, "c": c},
+                mrow["p0_mute_traps"], mrow["p1_mute_traps"],
+            )
+        except ValueError as err:
+            raise Conflict from err
+
+        # Authoritative outcome & 4-layer anti-roping clock accounting (client winnerSeat/nextExpectedActor ignored!)
+        elapsed = max(0, now - int(mrow["last_action_at"]))
+        p0_bank = int(mrow["p0_bank_sec"])
+        p1_bank = int(mrow["p1_bank_sec"])
+        p0_to = int(mrow["p0_timeouts"])
+        p1_to = int(mrow["p1_timeouts"])
+        cur_budget = int(mrow["turn_budget_sec"] or TCG_ONLINE_TURN_BASE_SEC)
+        actions_taken = int(mrow["turn_actions_taken"] or 0)
+
+        if not was_in_trap and kind != "concede":
+            policy = _clock_policy_for_mode(mrow["mode"])
+            my_bank = p0_bank if seat == 0 else p1_bank
+            my_to = p0_to if seat == 0 else p1_to
+            opp_to = p1_to if seat == 0 else p0_to
+            cur_budget, my_bank, my_to, actions_taken = OnlineClockEngine.apply_turn_action(
+                policy,
+                elapsed=elapsed,
+                cur_budget=cur_budget,
+                my_bank=my_bank,
+                my_timeouts=my_to,
+                next_opp_timeouts=opp_to,
+                round_before=int(mrow["turns_played"]),
+                round_after=int(vstate["turnsPlayed"]),
+                actions_taken=actions_taken,
+                is_turn_end=(kind == "end_turn"),
+                is_zero_bonus_step=(kind == "advance_stage"),
+            )
+            if seat == 0:
+                p0_bank, p0_to = my_bank, my_to
+            else:
+                p1_bank, p1_to = my_bank, my_to
+
         if kind == "concede":
             new_status = "finished"
             winner_seat = 1 - seat
             finish_reason = "concede"
             finished_at = now
-        elif raw_winner in (0, 1) and type(raw_winner) is int:
+        elif vstate["gameOver"]:
             new_status = "finished"
-            winner_seat = raw_winner
-            raw_reason = body.get("finishReason", act_obj.get("finishReason"))
-            finish_reason = str(raw_reason)[:32] if isinstance(raw_reason, str) and raw_reason else "ko"
+            winner_seat = int(vstate["winnerSeat"])
+            finish_reason = "ko"
             finished_at = now
         else:
             new_status = "active"
             winner_seat = -1
             finish_reason = None
             finished_at = 0
+
+        next_expected = int(vstate["expectedActor"]) if new_status == "active" else mrow["expected_actor"]
+        in_trap = 1 if (new_status == "active" and vstate["inTrapPrompt"]) else 0
+        new_stage = int(vstate["stage"])
+        turns_played = int(vstate["turnsPlayed"])
+
         db.execute(
             """UPDATE tcg_online_matches
-               SET actions=?, expected_actor=?, turns_played=?, status=?,
-                   winner_seat=?, finish_reason=?, last_action_at=?, finished_at=?
+               SET actions=?, expected_actor=?, in_trap_prompt=?, turn_stage=?, turns_played=?,
+                   turn_budget_sec=?, turn_actions_taken=?,
+                   p0_bank_sec=?, p1_bank_sec=?, p0_timeouts=?, p1_timeouts=?,
+                   status=?, winner_seat=?, finish_reason=?, last_action_at=?, finished_at=?
                WHERE id=?""",
-            (json.dumps(actions), next_expected, turns_played, new_status,
-             winner_seat, finish_reason, now, finished_at, match_id),
+            (json.dumps(actions), next_expected, in_trap, new_stage, turns_played,
+             cur_budget, actions_taken,
+             p0_bank, p1_bank, p0_to, p1_to,
+             new_status, winner_seat, finish_reason, now, finished_at, match_id),
         )
         mrow = _fetch_tcg_online_match(db, match_id)
         after_seq = integer(body.get("afterSeq", 0), 0, 10000)
-        return _tcg_online_match_payload(mrow, xuid, now, after_seq=after_seq)
+        return _tcg_online_match_payload(mrow, xuid, now, after_seq=after_seq, db=db)
 
     if op == "poll":
         match_id = valid_match_id(body.get("matchId"))
         mrow = _fetch_tcg_online_match(db, match_id)
         if not mrow:
             raise LookupError
-        _tcg_online_seat(mrow, xuid)
-        mrow = _expire_tcg_online_match_if_needed(db, mrow, now)
+        seat = _tcg_online_seat(mrow, xuid)
+        poll_col = "p0_last_poll_at" if seat == 0 else "p1_last_poll_at"
+        prev_poll = int(mrow[poll_col] or now)
+        db.execute(f"UPDATE tcg_online_matches SET {poll_col}=? WHERE id=?", (now, match_id))
+        mrow[poll_col] = now
+        mrow = _expire_tcg_online_match_if_needed(db, mrow, now, caller_seat=seat, prev_caller_poll_at=prev_poll)
         after_seq = integer(body.get("afterSeq", 0), 0, 10000)
-        return _tcg_online_match_payload(mrow, xuid, now, after_seq=after_seq)
+        return _tcg_online_match_payload(mrow, xuid, now, after_seq=after_seq, db=db)
+
+    if op == "rematch":
+        match_id = valid_match_id(body.get("matchId"))
+        mrow = _fetch_tcg_online_match(db, match_id)
+        if not mrow:
+            raise LookupError
+        seat = _tcg_online_seat(mrow, xuid)
+        if mrow["status"] != "finished" or mrow["p1_xuid"] is None:
+            raise Conflict
+        if mrow["finished_at"] and (now - int(mrow["finished_at"])) > TCG_ONLINE_REMATCH_WINDOW_SEC:
+            raise Conflict
+        if mrow["rematch_match_id"]:
+            next_m = _fetch_tcg_online_match(db, mrow["rematch_match_id"])
+            if next_m:
+                return _tcg_online_match_payload(next_m, xuid, now, db=db)
+        my_deck = _validate_tcg_online_deck(db, xuid, body.get("deck"))
+        dcol = "p0_deck" if seat == 0 else "p1_deck"
+        rcol = "p0_rematch" if seat == 0 else "p1_rematch"
+        db.execute(
+            f"UPDATE tcg_online_matches SET {rcol}=1, {dcol}=? WHERE id=?",
+            (json.dumps(my_deck), match_id),
+        )
+        mrow = _fetch_tcg_online_match(db, match_id)
+        if mrow["p0_rematch"] and mrow["p1_rematch"] and not mrow["rematch_match_id"]:
+            new_id = secrets.token_hex(16)
+            new_seed = secrets.randbelow(0xFFFFFFFF) + 1
+            # Swap seats so whoever went 2nd in Game 1 goes 1st in Game 2!
+            _create_initialized_pvp_match(
+                db, match_id=new_id, mode=mrow["mode"], room_code=None, seed=new_seed,
+                p0_xuid=mrow["p1_xuid"], p0_gt=mrow["p1_gamertag"] or "Duelist", p0_deck=json.loads(mrow["p1_deck"]),
+                p1_xuid=mrow["p0_xuid"], p1_gt=mrow["p0_gamertag"], p1_deck=json.loads(mrow["p0_deck"]),
+                status="active", now=now,
+            )
+            db.execute("UPDATE tcg_online_matches SET rematch_match_id=? WHERE id=?", (new_id, match_id))
+            next_m = _fetch_tcg_online_match(db, new_id)
+            return _tcg_online_match_payload(next_m, xuid, now, db=db)
+        return _tcg_online_match_payload(mrow, xuid, now, db=db)
 
     if op == "settle":
         match_id = valid_match_id(body.get("matchId"))

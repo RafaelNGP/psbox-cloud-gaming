@@ -93,12 +93,24 @@ struct TcgDuelStats {
     std::array<int, 2> trapsActivatedByPlayer{0, 0};
 };
 
+inline constexpr const char* kHiddenCardId = "__hidden__";
+
+struct TcgNetDraw {
+    int playerIdx = 0;
+    std::string cardKey;
+    bool milled = false;
+};
+
 struct TcgNetAction {
     std::string kind;
     int actor = 0;
     int a = -1;
     int b = -1;
     int c = -1;
+    int opensTrapOverride = -1; // -1 = compute locally, 0 = force skip trap window, 1 = force open trap window
+    uint64_t spentFreeMask = 0; // Bitmask of actor freeEnergies[i].spent after hidden opponent trap_set
+    std::string revealedCardKey;
+    std::vector<TcgNetDraw> draws;
 };
 
 enum class TcgVisualEventKind {
@@ -152,6 +164,16 @@ public:
                       const std::string& p0Name,
                       const std::string& p1Name,
                       uint32_t seed);
+
+    bool startFogOfWarPvpDuel(const TcgCatalog& catalog,
+                              int localSeat,
+                              const std::vector<TcgCardVariantKey>& localInitialHand,
+                              int p0DeckCount,
+                              int p1DeckCount,
+                              int p0HandCount,
+                              int p1HandCount,
+                              const std::string& p0Name,
+                              const std::string& p1Name);
 
     bool isPvpDuel() const { return pvpMode_; }
     bool isActive() const { return active_; }
@@ -285,6 +307,9 @@ private:
     std::string pendingSpellCardId_;
     int pendingSpellTargetSlot_ = -1;
     int pendingSpellSourceEnergySlot_ = -1;
+    int pendingOpensTrapOverride_ = -1;
+
+    bool setHiddenOpponentTrap(int playerIdx, int handIdx, int trapSlot, uint64_t spentFreeMask);
 };
 
 } // namespace xc::loft::tcg

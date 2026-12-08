@@ -235,6 +235,7 @@ add_library(xcloud_ui STATIC
     src/loft/loft_avatar.cpp
     src/loft/loft_renderer.cpp
     src/loft/loft_screen.cpp
+    src/loft/online_lobby_kit.cpp
     src/loft/minigames/cards/uno_engine.cpp
     src/loft/minigames/cards/poker_engine.cpp
     src/loft/minigames/cards/card_assets.cpp

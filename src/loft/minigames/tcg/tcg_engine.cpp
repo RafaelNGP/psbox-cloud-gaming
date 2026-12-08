@@ -167,6 +167,96 @@ bool TcgEngine::startPvpDuel(const TcgCatalog& catalog,
     return true;
 }
 
+bool TcgEngine::startFogOfWarPvpDuel(const TcgCatalog& catalog,
+                                     int localSeat,
+                                     const std::vector<TcgCardVariantKey>& localInitialHand,
+                                     int p0DeckCount,
+                                     int p1DeckCount,
+                                     int p0HandCount,
+                                     int p1HandCount,
+                                     const std::string& p0Name,
+                                     const std::string& p1Name) {
+    if (!catalog.isLoaded() || (localSeat != 0 && localSeat != 1)) return false;
+    catalog_ = &catalog;
+    bal_ = catalog.balance();
+    aiTier_ = TcgAiTier::Apprentice;
+    rngState_ = 0x54434744u;
+    nextInstanceId_ = 1;
+    log_.clear();
+    visualEvents_.clear();
+    stats_ = TcgDuelStats{};
+    trapPrompt_ = TcgPendingTrapPrompt{};
+    hasPendingSpell_ = false;
+    pendingOpensTrapOverride_ = -1;
+    pvpMode_ = true;
+    gameOver_ = false;
+    winner_ = -1;
+    stagedTurns_ = true;
+    stage_ = TurnStage::Main;
+    activePlayer_ = 0;
+    turnNumber_ = 1;
+
+    auto initFogPlayer = [&](int idx, int deckCnt, int handCnt, const std::string& pname) {
+        TcgPlayerState& p = players_[static_cast<size_t>(idx)];
+        p = TcgPlayerState{};
+        p.name = pname.empty() ? (std::string(tcgText("Duelista ")) + std::to_string(idx + 1)) : pname;
+        p.hp = bal_.startingPlayerHp;
+        p.maxHp = bal_.maxPlayerHp;
+        const int clampedDeck = std::clamp(deckCnt, 0, 60);
+        p.deck.reserve(static_cast<size_t>(clampedDeck));
+        for (int i = 0; i < clampedDeck; ++i) {
+            p.deck.push_back(TcgCardInstance{nextInstanceId_++, kHiddenCardId, false, false});
+        }
+        if (idx == localSeat) {
+            p.hand.reserve(localInitialHand.size());
+            for (const auto& ck : localInitialHand) {
+                p.hand.push_back(TcgCardInstance{nextInstanceId_++, ck.cardId, ck.foil, ck.fullArt});
+                TcgVisualEvent ev;
+                ev.kind = TcgVisualEventKind::DrawCard;
+                ev.playerIdx = idx;
+                ev.dstPlayerIdx = idx;
+                ev.dstSlot = static_cast<int>(p.hand.size()) - 1;
+                ev.cardId = ck.cardId;
+                ev.foil = ck.foil;
+                ev.fullArt = ck.fullArt;
+                if (const TcgCardDef* def = catalog_->findCard(ck.cardId)) {
+                    ev.cardKind = def->kind;
+                    ev.element = def->element;
+                }
+                pushVisualEvent(ev);
+            }
+        } else {
+            const int clampedHand = std::clamp(handCnt, 0, 20);
+            p.hand.reserve(static_cast<size_t>(clampedHand));
+            for (int i = 0; i < clampedHand; ++i) {
+                p.hand.push_back(TcgCardInstance{nextInstanceId_++, kHiddenCardId, false, false});
+                TcgVisualEvent ev;
+                ev.kind = TcgVisualEventKind::DrawCard;
+                ev.playerIdx = idx;
+                ev.dstPlayerIdx = idx;
+                ev.dstSlot = i;
+                ev.cardId = kHiddenCardId;
+                pushVisualEvent(ev);
+            }
+        }
+    };
+
+    initFogPlayer(0, p0DeckCount, p0HandCount, p0Name);
+    initFogPlayer(1, p1DeckCount, p1HandCount, p1Name);
+    if (players_[0].deck.empty() && players_[0].hand.empty()) return false;
+    if (players_[1].deck.empty() && players_[1].hand.empty()) return false;
+
+    active_ = true;
+    pushLog(tcgText("Duelo Online iniciado: ") + players_[0].name + " vs " + players_[1].name + "!", 0, true);
+    TcgVisualEvent turnEv;
+    turnEv.kind = TcgVisualEventKind::TurnStarted;
+    turnEv.playerIdx = activePlayer_;
+    turnEv.dstPlayerIdx = activePlayer_;
+    turnEv.amount = turnNumber_;
+    pushVisualEvent(turnEv);
+    return true;
+}
+
 bool TcgEngine::drawCard(int playerIdx, bool allowDeckOut) {
     TcgPlayerState& p = players_[static_cast<size_t>(playerIdx)];
     if (p.deck.empty()) {
@@ -1199,6 +1289,43 @@ bool TcgEngine::setTrap(int playerIdx, int handIdx, int trapSlot) {
     return true;
 }
 
+bool TcgEngine::setHiddenOpponentTrap(int playerIdx, int handIdx, int trapSlot, uint64_t spentFreeMask) {
+    if (!active_ || gameOver_ || trapPrompt_.active || activePlayer_ != playerIdx) return false;
+    if (stagedTurns_ && stage_ != TurnStage::Main) return false;
+    auto& p = players_[static_cast<size_t>(playerIdx)];
+    if (handIdx < 0 || handIdx >= static_cast<int>(p.hand.size())) return false;
+    const int slot = (trapSlot >= 0 && trapSlot < 3 && !p.traps[static_cast<size_t>(trapSlot)].has_value())
+                         ? trapSlot
+                         : findFirstEmptyTrapSlot(playerIdx);
+    if (slot < 0) return false;
+
+    for (size_t i = 0; i < p.freeEnergies.size() && i < 64; ++i) {
+        if ((spentFreeMask >> i) & 1ULL) {
+            p.freeEnergies[i].spent = true;
+        }
+    }
+
+    TcgCardInstance inst = p.hand[static_cast<size_t>(handIdx)];
+    inst.cardId = kHiddenCardId;
+    inst.foil = false;
+    inst.fullArt = false;
+    p.traps[static_cast<size_t>(slot)] = inst;
+    p.hand.erase(p.hand.begin() + handIdx);
+
+    TcgVisualEvent playEv;
+    playEv.kind = TcgVisualEventKind::PlayToBoard;
+    playEv.playerIdx = playerIdx;
+    playEv.srcSlot = handIdx;
+    playEv.dstPlayerIdx = playerIdx;
+    playEv.dstSlot = slot;
+    playEv.cardKind = TcgCardKind::Trap;
+    playEv.cardId = kHiddenCardId;
+    pushVisualEvent(playEv);
+
+    pushLog(p.name + tcgText(" preparou uma Armadilha virada para baixo."), playerIdx);
+    return true;
+}
+
 bool TcgEngine::playSpell(int playerIdx, int handIdx, int targetSlot, int sourceEnergySlot) {
     if (!canPlayCardFromHand(playerIdx, handIdx)) return false;
     auto& p = players_[static_cast<size_t>(playerIdx)];
@@ -2024,7 +2151,16 @@ bool TcgEngine::executeTrapEffect(int trapOwner, int trapSlot) {
 bool TcgEngine::openTrapWindowOrContinue(int defenderIdx, TcgTrapTrigger trigger, int sourcePlayer,
                                          int attackerSlot, int defenderSlot, int summonedSlot,
                                          const std::string& summary) {
-    const auto eligible = findEligibleTraps(defenderIdx, trigger);
+    if (pendingOpensTrapOverride_ == 0) return false;
+    auto eligible = findEligibleTraps(defenderIdx, trigger);
+    if (eligible.empty() && pendingOpensTrapOverride_ == 1) {
+        const auto& defP = players_[static_cast<size_t>(defenderIdx)];
+        for (int i = 0; i < 3; ++i) {
+            if (defP.traps[static_cast<size_t>(i)].has_value()) {
+                eligible.push_back(i);
+            }
+        }
+    }
     if (eligible.empty()) return false;
 
     trapPrompt_.active = true;
@@ -2534,15 +2670,81 @@ void TcgEngine::concede(int playerIdx) {
 
 bool TcgEngine::applyNetAction(const TcgNetAction& act) {
     if (!active_ || gameOver_ || act.actor < 0 || act.actor > 1) return false;
+
+    auto parseVariantKey = [](const std::string& raw) -> TcgCardVariantKey {
+        if (raw.empty() || raw == kHiddenCardId) return {kHiddenCardId, false, false};
+        const size_t sep = raw.find('@');
+        const std::string cid = raw.substr(0, sep);
+        const std::string var = (sep == std::string::npos) ? std::string{} : raw.substr(sep + 1);
+        return {cid, var == "foil", var == "fullart"};
+    };
+
+    if (!act.draws.empty()) {
+        size_t popOffset[2] = {0, 0};
+        for (const auto& dr : act.draws) {
+            if (dr.playerIdx < 0 || dr.playerIdx > 1) continue;
+            auto& dk = players_[static_cast<size_t>(dr.playerIdx)].deck;
+            const size_t off = popOffset[dr.playerIdx]++;
+            if (off < dk.size()) {
+                const auto vk = parseVariantKey(dr.cardKey);
+                auto& inst = dk[dk.size() - 1 - off];
+                inst.cardId = vk.cardId;
+                inst.foil = vk.foil;
+                inst.fullArt = vk.fullArt;
+            }
+        }
+    }
+
+    const int prevOverride = pendingOpensTrapOverride_;
+    pendingOpensTrapOverride_ = act.opensTrapOverride;
+    struct RestoreOverride {
+        int& ref;
+        int prev;
+        ~RestoreOverride() { ref = prev; }
+    } restoreOverride{pendingOpensTrapOverride_, prevOverride};
+
     if (act.kind == "concede") {
         concede(act.actor);
         return true;
     }
     if (act.kind == "trap_resp") {
         if (!trapPrompt_.active || trapPrompt_.trapOwner != act.actor) return false;
+        if (act.a != 0 && !act.revealedCardKey.empty() && act.b >= 0 && act.b < 3) {
+            auto& tr = players_[static_cast<size_t>(act.actor)].traps[static_cast<size_t>(act.b)];
+            if (tr.has_value()) {
+                const auto vk = parseVariantKey(act.revealedCardKey);
+                tr->cardId = vk.cardId;
+                tr->foil = vk.foil;
+                tr->fullArt = vk.fullArt;
+                auto refreshed = findEligibleTraps(trapPrompt_.trapOwner, trapPrompt_.trigger);
+                if (!refreshed.empty()) {
+                    trapPrompt_.eligibleTrapSlots = std::move(refreshed);
+                }
+            }
+        }
         return respondToTrapPrompt(act.a != 0, act.b);
     }
     if (trapPrompt_.active || activePlayer_ != act.actor) return false;
+
+    if (!act.revealedCardKey.empty() && act.a >= 0) {
+        auto& hand = players_[static_cast<size_t>(act.actor)].hand;
+        if (act.a < static_cast<int>(hand.size()) &&
+            (act.kind == "energy_free" || act.kind == "energy_attach" || act.kind == "summon" ||
+             act.kind == "equip" || act.kind == "field" || act.kind == "trap_set" || act.kind == "spell")) {
+            const auto vk = parseVariantKey(act.revealedCardKey);
+            hand[static_cast<size_t>(act.a)].cardId = vk.cardId;
+            hand[static_cast<size_t>(act.a)].foil = vk.foil;
+            hand[static_cast<size_t>(act.a)].fullArt = vk.fullArt;
+        }
+    }
+
+    if (act.kind == "trap_set" && act.a >= 0) {
+        const auto& hand = players_[static_cast<size_t>(act.actor)].hand;
+        if (act.a < static_cast<int>(hand.size()) && hand[static_cast<size_t>(act.a)].cardId == kHiddenCardId) {
+            return setHiddenOpponentTrap(act.actor, act.a, act.b, act.spentFreeMask);
+        }
+    }
+
     if (act.kind == "energy_free")   return playEnergyToFreeReserve(act.actor, act.a);
     if (act.kind == "energy_attach") return playEnergyAttachToCreature(act.actor, act.a, act.b);
     if (act.kind == "summon")        return summonCreature(act.actor, act.a, act.b);
