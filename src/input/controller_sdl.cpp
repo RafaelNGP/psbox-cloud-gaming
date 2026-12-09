@@ -29,6 +29,7 @@
 // driver off would lose every pad without hidraw access.
 // One pad seen twice (two instance ids for one HID device) never takes two
 // slots, and a pad SDL removes and adds again takes its slot back.
+#include <cstring>
 #include <cstdint>
 #include "input/controller.h"
 #include "input/controller_backend.h"
@@ -257,6 +258,17 @@ void openPad(SDL_JoystickID id, int preferred = -1) {
     // The same pad through another driver (another instance id, one HID
     // device): its HIDAPI instance takes over the slot of one without its
     // effects; otherwise the slot keeps the one it has.
+    {
+        // Android TVs list their own remote / search / keypad as "gamepads": they would take the
+        // 4 slots before a real pad is paired ("no free slot (4 in use)").
+        const char* nm = SDL_GetGamepadNameForID(id);
+        if (nm && (std::strncmp(nm, "virtual-", 8) == 0 || std::strcmp(nm, "Hisense") == 0 ||
+                   std::strstr(nm, "Remote") != nullptr || std::strstr(nm, "Keypad") != nullptr ||
+                   std::strstr(nm, "keyboard") != nullptr)) {
+            XC_LOGI("gamepad %s: a remote/keyboard, not given a slot", nm);
+            return;
+        }
+    }
     const char* newPath = SDL_GetGamepadPathForID(id);
     std::string hidDev = hidDeviceOf(newPath);
     if (!hidDev.empty()) {
