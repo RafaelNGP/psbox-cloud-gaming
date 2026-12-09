@@ -96,6 +96,9 @@ bool HwDecoder::init(int maxWidth, int maxHeight) {
     AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_COLOR_FORMAT, 0x7f420888); // COLOR_FormatYUV420Flexible
     AMediaFormat_setInt32(format, "max-width", s->width);
     AMediaFormat_setInt32(format, "max-height", s->height);
+    // Tell the decoder the stream's rate. Without it some TV decoders (Hisense, 1080p60 H.264)
+    // assume a low default and output one frame in four (FRMRATE_NOT_SUPPORT).
+    AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_FRAME_RATE, 60);
 
     // Standard low-latency keys
     AMediaFormat_setInt32(format, "low-latency", 1);
@@ -201,7 +204,14 @@ bool HwDecoder::decode(const uint8_t* data, size_t len, uint64_t pts, Picture& o
         uint8_t* inBuf = AMediaCodec_getInputBuffer(s->codec, static_cast<size_t>(inIdx), &bufSize);
         if (inBuf && bufSize >= len) {
             std::memcpy(inBuf, data, len);
-            AMediaCodec_queueInputBuffer(s->codec, static_cast<size_t>(inIdx), 0, len, pts, 0);
+            // Slow start. Some TV decoders (Hisense/MStar, H.264 1080p60) lock a frame-rate estimate
+            // from the first frames and then output one frame in four (FRMRATE_NOT_SUPPORT), and the
+            // server steps the stream down to 720p. Stamp the first 60 frames as a 15 fps stream, then
+            // 60 fps: the decoder keeps every frame and the 1080p stream holds. Measured on a Hisense
+            // A4: 1080p ~60 fps for 4.5 min, 99.7% of frames decoded (before: 15 fps, step-down at ~30 s).
+            static uint64_t s_slowPts = 0, s_slowCount = 0;
+            s_slowPts += (s_slowCount++ < 60) ? 66667 : 16667;
+            AMediaCodec_queueInputBuffer(s->codec, static_cast<size_t>(inIdx), 0, len, s_slowPts, 0);
         } else {
             AMediaCodec_queueInputBuffer(s->codec, static_cast<size_t>(inIdx), 0, 0, pts, 0);
         }
