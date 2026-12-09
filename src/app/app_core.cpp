@@ -1832,7 +1832,12 @@ bool Core::frame() {
     dispatchUiAction(ev);
     autoplayScreens(*canvas, now);
 
-    if (haveDisplay && g_ui->needsRedraw(now)) {
+    // A picture of the stream went to the display just now: the menu stays off the screen (the
+    // launch screen is still up for a moment after the video starts). Nothing is lost: the UI
+    // stays dirty and is drawn once the video has been quiet for a moment (e.g. a stream that ended).
+    const uint64_t lastVideoMs = app::g_lastVideoPresentMs.load(std::memory_order_relaxed);
+    const bool videoLive = lastVideoMs != 0 && static_cast<int64_t>(now) - static_cast<int64_t>(lastVideoMs) < 150;
+    if (haveDisplay && !videoLive && g_ui->needsRedraw(now)) {
 #if defined(__ANDROID__)
         // Frame pacing in UI menus: clamp redraws to 60 FPS (~16ms) to prevent Mailbox GPU churn
         static uint64_t lastUiPresentMs = 0;

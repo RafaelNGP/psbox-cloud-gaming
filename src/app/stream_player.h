@@ -12,6 +12,7 @@
 
 #include <functional>
 #include <cstddef>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -21,6 +22,12 @@ class AudioQueue;
 }
 
 namespace xc::app {
+
+// When (platform::nowMs()) the video last handed a picture to the display; 0 before the first.
+// The menu loop leaves the screen alone for a moment after one: a stream that starts while the
+// launch screen is still up (the screen changes once the connection call returns) would
+// otherwise flip between the two on every frame.
+extern std::atomic<uint64_t> g_lastVideoPresentMs;
 
 struct AudioLatency {
     uint64_t nextMs = 0, calmSinceMs = 0;
