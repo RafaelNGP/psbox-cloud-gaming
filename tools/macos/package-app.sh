@@ -20,6 +20,12 @@ done <<< "$dependencies"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$build/psbox" "$app/Contents/MacOS/psbox"
 cp -R "$build/assets" "$app/Contents/MacOS/assets"   # platform::assetDir() is beside the executable
+root=$(cd "$(dirname "$0")/../.." && pwd)
+licenses="$app/Contents/Resources/Licenses"
+mkdir -p "$licenses"
+cp "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$licenses/"
+cp "$root/deps/SDL/LICENSE.txt" "$licenses/SDL3.txt"
+cp "$root/deps/ffmpeg/COPYING.LGPLv2.1" "$licenses/FFmpeg.txt"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

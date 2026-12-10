@@ -875,6 +875,9 @@ bool installRelease(const Release& release, const std::string& dir, const std::s
         return installPs5Release(release, dir, report, err);
     case UpdatePlatform::PS4:
         return installPs4Release(release, dir, report, err);
+    case UpdatePlatform::MacOS:
+        err = "Download the macOS arm64 ZIP from GitHub Releases and replace the application manually.";
+        return false;
     case UpdatePlatform::Linux:
         return installLinuxRelease(release, dir, report, err);
     case UpdatePlatform::Windows:

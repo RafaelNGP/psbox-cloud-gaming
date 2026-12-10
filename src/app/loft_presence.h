@@ -56,6 +56,7 @@ inline std::string detectLoftPlatform(std::string_view rawPlatform, bool handhel
     if (key == "playstation 4" || key == "ps4") return "PS4";
     if (key == "steam deck" || key == "steamdeck" || key == "steam_deck") return "Steam Deck";
     if (key == "linux") return handheld ? "Steam Deck" : "Linux";
+    if (key == "macos") return "macOS";
     if (key == "windows" || key == "win32") return "Windows";
     if (key == "android") return "Android";
     return {};

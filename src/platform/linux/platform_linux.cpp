@@ -276,7 +276,13 @@ bool restartApp() {
 
 std::string firmwareVersion() { return {}; }
 std::string diagnostics() { return {}; }
-std::string platformName() { return "Linux"; }
+std::string platformName() {
+#ifdef __APPLE__
+    return "macOS";
+#else
+    return "Linux";
+#endif
+}
 bool isPS4() { return false; }
 bool hasTouchscreen() { return false; }
 bool isPS5() { return false; }
