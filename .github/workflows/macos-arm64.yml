@@ -1,7 +1,7 @@
 name: macOS Apple Silicon
 on:
   push:
-    branches: ['validation/macos-v1.9.4*']
+    branches: ['validation/macos-v1.9.4*', 'release/v*']
   workflow_dispatch:
 permissions:
   contents: read

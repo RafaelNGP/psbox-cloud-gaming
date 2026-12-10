@@ -269,9 +269,23 @@ class EconomyTest(unittest.TestCase):
         status, moved = edit(sold["revision"], 6, activeDeck=0, decks=[
             {"name": "Active", "cards": active},
             {"name": "Spare", "cards": {card: count}, "order": [card] * count},
+            {"name": "Slot3", "cards": {}},
+            {"name": "Slot4", "cards": {}},
+            {"name": "Slot5", "cards": {}},
         ])
         self.assertEqual(status, 200)
-        status, sold_card = edit(moved["revision"], 7, sale=sale)
+        # Cards used in ANY deck (including inactive decks) are protected from sale
+        self.assertEqual(edit(moved["revision"], 7, sale=sale)[0], 409)
+        spare_cards = {card: count - 1} if count > 1 else {}
+        status, freed = edit(moved["revision"], 8, activeDeck=0, decks=[
+            {"name": "Active", "cards": active},
+            {"name": "Spare", "cards": spare_cards, "order": [card] * (count - 1)},
+            {"name": "Slot3", "cards": {}},
+            {"name": "Slot4", "cards": {}},
+            {"name": "Slot5", "cards": {}},
+        ])
+        self.assertEqual(status, 200)
+        status, sold_card = edit(freed["revision"], 9, sale=sale)
         self.assertEqual(status, 200)
         self.assertGreater(sold_card["saleGold"], 0)
         restored = self.post("session", "test-A")[1]
@@ -336,6 +350,7 @@ class EconomyTest(unittest.TestCase):
             "console_ps3": 800, "gamepad_ps3": 200,
             "console_ps4": 800, "gamepad_ps4": 200,
             "console_xbox_one": 800, "gamepad_xbox_one": 200,
+            "tcg_booster_pack": 0,
         }
         self.assertEqual(economy.CATALOG["prices"], approved_prices)
         self.assertEqual(len(economy.CATALOG["palettes"]["default"]), 16)
@@ -2299,10 +2314,10 @@ class EconomyTest(unittest.TestCase):
         self.assertEqual((code_me, me_get["dailySpin"]["canSpin"]), (200, True))
         self.assertEqual(self.get("daily-spin", "Bearer invalid")[0], 401)
 
-        # Day 1: Force slice 4 (+20 Gold, roll=800) via POST /v1/daily-spin + test idempotent retry & 1/day limit
+        # Day 1: Force slice 2 (+50 Gold, roll=400) via POST /v1/daily-spin + test idempotent retry & 1/day limit
         req_d1 = "1" * 32
         with patch.object(economy, "time", return_value=base_day + 3610), patch.object(
-            economy.secrets, "randbelow", side_effect=[800]
+            economy.secrets, "randbelow", side_effect=[400]
         ):
             code, spin1 = self.post("daily-spin", auth, request_id=req_d1)
         self.assertEqual(code, 200)
@@ -2311,32 +2326,32 @@ class EconomyTest(unittest.TestCase):
             {
                 "spinDay": "2025-12-07",
                 "streak": 1,
-                "sliceIndex": 4,
+                "sliceIndex": 2,
                 "kind": "gold",
                 "rewardId": "gold",
-                "amount": 20,
+                "amount": 50,
                 "cards": [],
                 "createdAt": base_day + 3610,
             },
         )
-        self.assertEqual(spin1["gold"], 220)
+        self.assertEqual(spin1["gold"], 250)
         self.assertFalse(spin1["dailySpin"]["canSpin"])
         self.assertEqual(spin1["dailySpin"]["streak"], 1)
         self.assertEqual(spin1["transactions"][-1]["description"], "Roleta diária")
-        self.assertEqual(spin1["transactions"][-1]["delta"], 20)
-        self.assertTrue(any(c["id"] == "daily_spin:2025-12-07" and c["amount"] == 20 for c in spin1["goldCredits"]))
+        self.assertEqual(spin1["transactions"][-1]["delta"], 50)
+        self.assertTrue(any(c["id"] == "daily_spin:2025-12-07" and c["amount"] == 50 for c in spin1["goldCredits"]))
 
         # Idempotent retry with same request_id returns 200 and does NOT double-credit Gold
         with patch.object(economy, "time", return_value=base_day + 3620):
             code_retry, retry1 = self.post("daily-spin", auth, request_id=req_d1)
-        self.assertEqual((code_retry, retry1["gold"], retry1["dailySpinResult"]["sliceIndex"]), (200, 220, 4))
+        self.assertEqual((code_retry, retry1["gold"], retry1["dailySpinResult"]["sliceIndex"]), (200, 250, 2))
 
         # Second spin on same day with new or empty request_id is rejected with 409 Conflict
         with patch.object(economy, "time", return_value=base_day + 3630):
             self.assertEqual(self.post("daily-spin", auth, request_id="2" * 32)[0], 409)
             self.assertEqual(self.post("daily-spin", auth)[0], 409)
 
-        # Day 2 (consecutive): status shows streak=1 & canSpin=True; force slice 7 (Cadeira Rara -> chair_gamer)
+        # Day 2 (consecutive): status shows streak=1 & canSpin=True; force slice 5 (Mesa de TCG -> table_tcg, roll=840)
         day2 = base_day + 86400 + 500
         with patch.object(economy, "time", return_value=day2):
             sess = self.post("session", "test-A")[1]
@@ -2347,19 +2362,19 @@ class EconomyTest(unittest.TestCase):
             self.assertEqual(self.post("daily-spin", auth, request_id=req_d1)[0], 409)
 
         with patch.object(economy, "time", return_value=day2), patch.object(
-            economy.secrets, "randbelow", side_effect=[995, 99]
+            economy.secrets, "randbelow", side_effect=[840]
         ):
             code2, spin2 = self.post("daily-spin", auth, requestId="3" * 32)
         self.assertEqual(code2, 200)
-        self.assertEqual(spin2["dailySpinResult"]["sliceIndex"], 7)
+        self.assertEqual(spin2["dailySpinResult"]["sliceIndex"], 5)
         self.assertEqual(spin2["dailySpinResult"]["kind"], "item")
-        self.assertEqual(spin2["dailySpinResult"]["rewardId"], "chair_gamer")
+        self.assertEqual(spin2["dailySpinResult"]["rewardId"], "table_tcg")
         self.assertEqual(spin2["dailySpinResult"]["streak"], 2)
-        self.assertEqual(spin2["inventory"].get("chair_gamer"), 1)
+        self.assertEqual(spin2["inventory"].get("table_tcg"), 1)
 
-        # Place won chair_gamer in room_edits and verify ownership persists cleanly across saves!
+        # Place won table_tcg in room_edits and verify ownership persists cleanly across saves!
         new_placements = list(spin2["placements"]) + [
-            {"instance": "won_chair_1", "item": "chair_gamer", "x": 6, "y": 6, "rot": 0, "surface": None}
+            {"instance": "won_tcg_table_1", "item": "table_tcg", "x": 6, "y": 6, "rot": 0, "surface": None}
         ]
         with patch.object(economy, "time", return_value=day2 + 10):
             edit_code, edited = self.post(
@@ -2370,57 +2385,78 @@ class EconomyTest(unittest.TestCase):
                 placements=new_placements,
             )
         self.assertEqual(edit_code, 200)
-        self.assertEqual(edited["inventory"].get("chair_gamer"), 1)
-        self.assertTrue(any(p["instance"] == "won_chair_1" and p["item"] == "chair_gamer" for p in edited["placements"]))
+        self.assertEqual(edited["inventory"].get("table_tcg"), 1)
+        self.assertTrue(any(p["instance"] == "won_tcg_table_1" and p["item"] == "table_tcg" for p in edited["placements"]))
 
-        # Day 3 (consecutive): force slice 5 (Pacote TCG -> 5 S01 cards) via /v1/edit dailySpin path
+        # Day 3 (consecutive): force slice 4 (Pacote TCG -> tcg_booster_pack item in inventory, roll=700)
         day3 = base_day + 2 * 86400 + 500
         cards_before = sum(edited["collection"].values())
+        gold_before_booster = edited["gold"]
         with patch.object(economy, "time", return_value=day3):
             sess = self.post("session", "test-A")[1]
             auth = "Bearer " + sess["token"]
         with patch.object(economy, "time", return_value=day3), patch.object(
-            economy.secrets, "randbelow", side_effect=[920]
+            economy.secrets, "randbelow", side_effect=[700]
         ):
             code3, spin3 = self.post("edit", auth, dailySpin=True, request_id="5" * 32, revision=edited["revision"])
         self.assertEqual(code3, 200)
-        self.assertEqual(spin3["dailySpinResult"]["sliceIndex"], 5)
+        self.assertEqual(spin3["dailySpinResult"]["sliceIndex"], 4)
         self.assertEqual(spin3["dailySpinResult"]["kind"], "booster")
+        self.assertEqual(spin3["dailySpinResult"]["rewardId"], "tcg_booster_pack")
         self.assertEqual(spin3["dailySpinResult"]["streak"], 3)
-        self.assertEqual(len(spin3["dailySpinResult"]["cards"]), 5)
-        self.assertEqual(sum(spin3["collection"].values()), cards_before + 5)
-        self.assertEqual(spin3["packsOpened"], 1)
+        self.assertEqual(spin3["dailySpinResult"]["cards"], [])
+        self.assertEqual(spin3["inventory"].get("tcg_booster_pack"), 1)
+        self.assertEqual(sum(spin3["collection"].values()), cards_before)
 
-        # Skip Day 4 -> on Day 5 streak resets to 0 before spin, and becomes 1 after spin (Food slice 1)
+        # Using tcg_booster_pack from inventory opens 5 cards on server with 0 Gold spent and consumes the item!
+        with patch.object(economy, "time", return_value=day3 + 10):
+            use_code, opened = self.post(
+                "edit", auth, useBoosterItem=True, request_id="a" * 32, revision=spin3["revision"]
+            )
+        self.assertEqual(use_code, 200)
+        self.assertEqual(len(opened["boosterPulls"]), 5)
+        self.assertEqual(opened["gold"], gold_before_booster)
+        self.assertNotIn("tcg_booster_pack", opened["inventory"])
+        self.assertEqual(sum(opened["collection"].values()), cards_before + 5)
+        self.assertEqual(opened["packsOpened"], 1)
+        # Cannot use again when inventory has 0 booster packs
+        with patch.object(economy, "time", return_value=day3 + 12):
+            empty_code, _ = self.post(
+                "edit", auth, useBoosterItem=True, request_id="b" * 32, revision=opened["revision"]
+            )
+        self.assertEqual(empty_code, 409)
+
+        # Skip Day 4 -> on Day 5 streak resets to 0 before spin, and becomes 1 after spin (Jogo de UM slice 1, roll=350)
         day5 = base_day + 4 * 86400 + 500
         with patch.object(economy, "time", return_value=day5):
             sess = self.post("session", "test-A")[1]
             auth = "Bearer " + sess["token"]
         self.assertEqual((sess["dailySpin"]["canSpin"], sess["dailySpin"]["streak"]), (True, 0))
         with patch.object(economy, "time", return_value=day5), patch.object(
-            economy.secrets, "randbelow", side_effect=[350, 3]
+            economy.secrets, "randbelow", side_effect=[350]
         ):
             code5, spin5 = self.post("daily-spin", auth, request_id="6" * 32)
         self.assertEqual(code5, 200)
         self.assertEqual(spin5["dailySpinResult"]["sliceIndex"], 1)
-        self.assertEqual(spin5["dailySpinResult"]["rewardId"], "food_pizza")
+        self.assertEqual(spin5["dailySpinResult"]["rewardId"], "game_uno")
         self.assertEqual(spin5["dailySpinResult"]["streak"], 1)
-        self.assertEqual(spin5["inventory"].get("food_pizza"), 1)
+        self.assertEqual(spin5["inventory"].get("game_uno"), 1)
 
-        # Day 6: Drink slice 3
+        # Day 6: Rare Full-Art Card slice 7 (Espada Vorpal Runada #080 FA -> s01_080@fullart, roll=995)
         day6 = base_day + 5 * 86400 + 500
         with patch.object(economy, "time", return_value=day6):
             sess = self.post("session", "test-A")[1]
             auth = "Bearer " + sess["token"]
         with patch.object(economy, "time", return_value=day6), patch.object(
-            economy.secrets, "randbelow", side_effect=[700, 1]
+            economy.secrets, "randbelow", side_effect=[995]
         ):
             code6, spin6 = self.post("daily-spin", auth, request_id="7" * 32)
         self.assertEqual(code6, 200)
-        self.assertEqual(spin6["dailySpinResult"]["sliceIndex"], 3)
-        self.assertTrue(spin6["dailySpinResult"]["rewardId"].startswith("drink_"))
+        self.assertEqual(spin6["dailySpinResult"]["sliceIndex"], 7)
+        self.assertEqual(spin6["dailySpinResult"]["kind"], "card")
+        self.assertEqual(spin6["dailySpinResult"]["rewardId"], "s01_080@fullart")
         self.assertEqual(spin6["dailySpinResult"]["streak"], 2)
-        self.assertEqual(spin6["inventory"].get(spin6["dailySpinResult"]["rewardId"]), 1)
+        self.assertGreaterEqual(spin6["collection"].get("s01_080@fullart", 0), 1)
 
     def test_tcg_online_casual_queue_ranked_403_relay_and_pair_cap(self):
         t0 = 1_760_000_000
@@ -2544,15 +2580,16 @@ class EconomyTest(unittest.TestCase):
                 )
                 self.assertEqual((c_conc, r_conc["status"], r_conc["winnerSeat"]), (200, "finished", 0))
 
-                # Settle both seats (idempotent on repeat calls!)
-                expected_gold = 4 if win_idx < 2 else 0
+                # Settle both seats (idempotent on repeat calls!): +20 Gold win, +5 Gold loss (pair hourly cap = 2)
+                expected_gold = 20 if win_idx < 2 else 0
+                expected_loss_gold = 5 if win_idx < 2 else 0
                 for _ in range(2):
                     cs_a, rs_a = self.post("tcg/online", auth_a, op="settle", matchId=match_id)
                     self.assertEqual((cs_a, rs_a["rewardGold"]), (200, expected_gold))
                 gold_a += expected_gold
                 self.assertEqual(rs_a["snapshot"]["gold"], gold_a)
                 cs_b, rs_b = self.post("tcg/online", auth_b, op="settle", matchId=match_id)
-                self.assertEqual((cs_b, rs_b["rewardGold"], rs_b["snapshot"]["gold"]), (200, 0, s_b["gold"]))
+                self.assertEqual((cs_b, rs_b["rewardGold"]), (200, expected_loss_gold))
 
         # Verify ledger description for tcg_online
         self.assertTrue(
@@ -2612,7 +2649,7 @@ class EconomyTest(unittest.TestCase):
                 (200, "finished", 0, "timeout"),
             )
             cs, rs = self.post("tcg/online", auth_a, op="settle", matchId=room_match)
-            self.assertEqual((cs, rs["rewardGold"], rs["snapshot"]["gold"]), (200, 4, s_a["gold"] + 4))
+            self.assertEqual((cs, rs["rewardGold"], rs["snapshot"]["gold"]), (200, 20, s_a["gold"] + 20))
 
     def test_tcg_online_anti_roping_ready_check_disconnect_and_rematch(self):
         t0 = 1_760_020_000

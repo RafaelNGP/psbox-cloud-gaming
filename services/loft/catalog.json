@@ -31,6 +31,7 @@
     "game_poker": 500,
     "game_tcg": 200,
     "table_tcg": 1200,
+    "tcg_booster_pack": 0,
     "plant": 150,
     "plant_snake": 180,
     "plant_bonsai": 280,

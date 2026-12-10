@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <limits>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -51,11 +53,23 @@ int replayTcg(uint32_t seed, unsigned count, bool hasOpponent) {
         : catalog.buildAiDeck(aiTier, 0u);
     if (!engine.startDuel(catalog, deck, aiDeck, "Player", aiTier, seed)) return 1;
     engine.enableTurnStages();
+    std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
     for (unsigned i = 0; i < count; ++i) {
-        int move = 0, first = 0, second = 0;
-        if (!(std::cin >> move >> first >> second) || move < 0 || move > static_cast<int>(DuelMove::Concede) ||
+        std::string line;
+        if (!std::getline(std::cin, line)) return 1;
+        std::istringstream ls(line);
+        int move = 0, first = 0, second = 0, third = -2;
+        if (!(ls >> move >> first >> second)) return 1;
+        if (ls >> third) {
+            if (third < -3 || third > 1023) return 1;
+        } else {
+            third = -2;
+        }
+        std::string trailing;
+        if (ls >> trailing) return 1;
+        if (move < 0 || move > static_cast<int>(DuelMove::Concede) ||
             first < -1 || first > 30 || second < -1 || second > 30 ||
-            !executeDuelMove(engine, static_cast<DuelMove>(move), first, second)) return 1;
+            !executeDuelMove(engine, static_cast<DuelMove>(move), first, second, third)) return 1;
     }
     std::string extra;
     if (std::cin >> extra || !engine.isGameOver()) return 1;
@@ -124,7 +138,7 @@ int replayTcgPvp(uint32_t seed, unsigned count) {
         std::string kind;
         int actor = 0, a = -1, b = -1, c = -1, opensTrapHist = -1;
         if (!(std::cin >> kind >> actor >> a >> b >> c >> opensTrapHist)) return 1;
-        if (actor < 0 || actor > 1 || a < -1 || a > 64 || b < -1 || b > 64 || c < -1 || c > 64) return 1;
+        if (actor < 0 || actor > 1 || a < -1 || a > 64 || b < -1 || b > 64 || c < -3 || c > 1023) return 1;
 
         const bool isLast = (i + 1 == count);
         std::vector<TcgCardInstance> deckBefore[2];

@@ -37,7 +37,8 @@ KART_REWARDS_BY_DIFFICULTY = ((0, 1, 2), (0, 2, 3, 4), (0, 5, 7, 9))
 TCG_REWARDS_BY_TIER = (1, 3, 5, 8)
 TCG_OPPONENTS_PER_TIER = 3
 TCG_OPPONENT_COUNT = len(TCG_REWARDS_BY_TIER) * TCG_OPPONENTS_PER_TIER
-TCG_ONLINE_CASUAL_WIN_GOLD = 4
+TCG_ONLINE_CASUAL_WIN_GOLD = 20
+TCG_ONLINE_CASUAL_LOSS_GOLD = 5
 TCG_ONLINE_QUEUE_WINDOW_SEC = 45
 TCG_ONLINE_TURN_BASE_SEC = 45
 TCG_ONLINE_OPENING_IDLE_SEC = 30
@@ -141,25 +142,21 @@ FEEDBACK_MAX_LENGTH = 500
 FEEDBACK_HOURLY_LIMIT = 3
 FEEDBACK_DAILY_LIMIT = 10
 DAILY_SPIN_SLICES = (
-    (0, "gold", 5, 300),
-    (1, "item", 1, 120),
-    (2, "gold", 10, 240),
-    (3, "item", 1, 110),
-    (4, "gold", 20, 140),
-    (5, "booster", 1, 35),
-    (6, "gold", 35, 45),
-    (7, "item", 1, 10),
+    (0, "gold", 25, 340),
+    (1, "item", 1, 35),
+    (2, "gold", 50, 220),
+    (3, "item", 1, 35),
+    (4, "booster", 1, 200),
+    (5, "item", 1, 20),
+    (6, "gold", 75, 140),
+    (7, "card", 1, 10),
 )
-DAILY_SPIN_FOODS = ("food_choco", "food_bread", "food_cake", "food_pizza")
-DAILY_SPIN_DRINKS = tuple(k for k in CATALOG["prices"] if k.startswith("drink_"))
-DAILY_SPIN_RARE_CHAIRS = (
-    ("stool_wood", 26),
-    ("stool_classic", 22),
-    ("chair_cafe", 20),
-    ("stool_scandi", 16),
-    ("chair_lounge", 10),
-    ("chair_gamer", 6),
-)
+DAILY_SPIN_SLICE_ITEMS = {
+    1: "game_uno",
+    3: "game_poker",
+    5: "table_tcg",
+}
+DAILY_SPIN_RARE_CARD = "s01_080@fullart"
 
 
 class RateLimited(Exception):
@@ -1481,6 +1478,26 @@ def open_booster(db, xuid, request_id, state, now=None):
     return pulls
 
 
+def open_inventory_booster(db, xuid, request_id, state, now=None):
+    config = CATALOG["booster"]
+    row = db.execute("SELECT quantity FROM inventory WHERE xuid=? AND item=?",
+                     (xuid, "tcg_booster_pack")).fetchone()
+    if not row or row[0] < 1:
+        raise Conflict
+    remaining = row[0] - 1
+    if remaining:
+        db.execute("UPDATE inventory SET quantity=? WHERE xuid=? AND item=?",
+                   (remaining, xuid, "tcg_booster_pack"))
+    else:
+        db.execute("DELETE FROM inventory WHERE xuid=? AND item=?",
+                   (xuid, "tcg_booster_pack"))
+    now = int(time()) if now is None else now
+    pulls = _roll_booster_pack(db, xuid, config)
+    record_event(db, xuid, "daily_spin_booster", now, "Booster Inv " + config["setCode"])
+    state["packsOpened"] = state.get("packsOpened", 0) + 1
+    return pulls
+
+
 def _utc_spin_day(now):
     now_i = int(now)
     day_num = now_i // 86400
@@ -1585,35 +1602,28 @@ def perform_daily_spin(db, xuid, request_id="", now=None):
         )
         detail = f"+{reward_amount} Gold"
     elif reward_kind == "item":
-        if slice_index == 1:
-            reward_id = DAILY_SPIN_FOODS[secrets.randbelow(len(DAILY_SPIN_FOODS))]
-        elif slice_index == 3:
-            reward_id = DAILY_SPIN_DRINKS[secrets.randbelow(len(DAILY_SPIN_DRINKS))]
-        else:
-            chair_total = sum(weight for _, weight in DAILY_SPIN_RARE_CHAIRS)
-            chair_roll = secrets.randbelow(chair_total)
-            chair_acc = 0
-            reward_id = DAILY_SPIN_RARE_CHAIRS[0][0]
-            for cid, cweight in DAILY_SPIN_RARE_CHAIRS:
-                chair_acc += cweight
-                if chair_roll < chair_acc:
-                    reward_id = cid
-                    break
+        reward_id = DAILY_SPIN_SLICE_ITEMS.get(slice_index, "game_uno")
         db.execute(
             "INSERT INTO inventory VALUES(?,?,1) ON CONFLICT(xuid,item) DO UPDATE SET quantity=quantity+1",
             (xuid, reward_id),
         )
         detail = reward_id
+    elif reward_kind == "card":
+        reward_id = DAILY_SPIN_RARE_CARD
+        cards = [{"card": reward_id}]
+        db.execute(
+            "INSERT INTO collection(xuid, card, quantity) VALUES(?,?,1) ON CONFLICT(xuid,card) DO UPDATE SET quantity=quantity+1",
+            (xuid, reward_id),
+        )
+        detail = reward_id
     else:
-        config = CATALOG["booster"]
-        reward_id = "booster_" + config["setCode"].lower()
-        cards = _roll_booster_pack(db, xuid, config)
-        r_row = db.execute("SELECT state FROM room_edits WHERE xuid=?", (xuid,)).fetchone()
-        if r_row is not None:
-            st = json.loads(r_row[0])
-            st["packsOpened"] = st.get("packsOpened", 0) + 1
-            db.execute("UPDATE room_edits SET revision=revision+1, state=? WHERE xuid=?", (json.dumps(st), xuid))
-        detail = "Booster " + config["setCode"]
+        reward_id = "tcg_booster_pack"
+        reward_amount = 1
+        db.execute(
+            "INSERT INTO inventory VALUES(?,?,1) ON CONFLICT(xuid,item) DO UPDATE SET quantity=quantity+1",
+            (xuid, reward_id),
+        )
+        detail = "tcg_booster_pack"
 
     reward_json = json.dumps({"cards": cards})
     db.execute(
@@ -1699,10 +1709,9 @@ def sell_item(db, xuid, request_id, state, sale, now=None):
             multiplier = "fullArtSellMultiplier" if variant == "fullart" else "foilSellMultiplier"
             price = int(price * config[multiplier] + 0.5)
         earned = price
-        active_slot = state.get("activeDeck", 0)
         decks = [(slot, json.loads(cards)) for slot, cards in db.execute(
             "SELECT slot,cards FROM decks WHERE xuid=?", (xuid,))]
-        reserved = next((cards.get(key, 0) for slot, cards in decks if slot == active_slot), 0)
+        reserved = max((cards.get(key, 0) for _, cards in decks), default=0)
         table, column = "collection", "card"
     else:
         raise ValueError
@@ -2001,11 +2010,16 @@ def build_tcg_lines(seed, tier, deck_json, moves, opponent=None, *, legacy=False
         header = f"tcg2 {seed} {len(moves)} {tier} {seeded_opp}"
     lines = [header, " ".join(json.loads(deck_json))]
     for move in moves:
-        if not isinstance(move, list) or len(move) != 3:
+        if not isinstance(move, list) or len(move) not in (3, 4):
             raise ValueError
         action = integer(move[0], 0, 13)
-        first, second = (integer(index, -1, 30) for index in move[1:])
-        lines.append(f"{action} {first} {second}")
+        first = integer(move[1], -1, 30)
+        second = integer(move[2], -1, 30)
+        if len(move) == 4:
+            third = integer(move[3], -3, 1023)
+            lines.append(f"{action} {first} {second} {third}")
+        else:
+            lines.append(f"{action} {first} {second}")
     return lines
 
 
@@ -3214,7 +3228,7 @@ def handle_tcg_online(db, xuid, gamertag, body, now):
             raise Conflict
         a = integer(act_obj.get("a", -1), -1, 64)
         b = integer(act_obj.get("b", -1), -1, 64)
-        c = integer(act_obj.get("c", -1), -1, 64)
+        c = integer(act_obj.get("c", -1), -3, 1023)
 
         p0_deck = json.loads(mrow["p0_deck"])
         p1_deck = json.loads(mrow["p1_deck"])
@@ -3369,19 +3383,33 @@ def handle_tcg_online(db, xuid, gamertag, body, now):
                 mrow["mode"] == "casual"
                 or (mrow["mode"] == "room" and mrow["turns_played"] >= 2)
             )
-            if won and eligible_mode and opp_xuid:
-                paid_vs_opp = db.execute(
-                    """SELECT COUNT(*) FROM tcg_online_matches
-                       WHERE status='finished' AND finished_at >= ?
-                       AND (
-                           (p0_xuid=? AND p1_xuid=? AND winner_seat=0 AND p0_reward > 0)
-                           OR
-                           (p1_xuid=? AND p0_xuid=? AND winner_seat=1 AND p1_reward > 0)
-                       )""",
-                    (now - 3600, xuid, opp_xuid, xuid, opp_xuid),
-                ).fetchone()[0]
-                if paid_vs_opp < TCG_ONLINE_PAIR_HOURLY_WIN_CAP:
-                    raw_reward = TCG_ONLINE_CASUAL_WIN_GOLD
+            if eligible_mode and opp_xuid:
+                if won:
+                    paid_vs_opp = db.execute(
+                        """SELECT COUNT(*) FROM tcg_online_matches
+                           WHERE status='finished' AND finished_at >= ?
+                           AND (
+                               (p0_xuid=? AND p1_xuid=? AND winner_seat=0 AND p0_reward > 0)
+                               OR
+                               (p1_xuid=? AND p0_xuid=? AND winner_seat=1 AND p1_reward > 0)
+                           )""",
+                        (now - 3600, xuid, opp_xuid, xuid, opp_xuid),
+                    ).fetchone()[0]
+                    if paid_vs_opp < TCG_ONLINE_PAIR_HOURLY_WIN_CAP:
+                        raw_reward = TCG_ONLINE_CASUAL_WIN_GOLD
+                else:
+                    paid_loss_vs_opp = db.execute(
+                        """SELECT COUNT(*) FROM tcg_online_matches
+                           WHERE status='finished' AND finished_at >= ?
+                           AND (
+                               (p0_xuid=? AND p1_xuid=? AND winner_seat=1 AND p0_reward > 0)
+                               OR
+                               (p1_xuid=? AND p0_xuid=? AND winner_seat=0 AND p1_reward > 0)
+                           )""",
+                        (now - 3600, xuid, opp_xuid, xuid, opp_xuid),
+                    ).fetchone()[0]
+                    if paid_loss_vs_opp < TCG_ONLINE_PAIR_HOURLY_WIN_CAP:
+                        raw_reward = TCG_ONLINE_CASUAL_LOSS_GOLD
             reward = cap_minigame_reward(db, xuid, now, raw_reward)
             if reward > 0:
                 db.execute(
@@ -3793,7 +3821,7 @@ def edit_account(db, xuid, payload, now=None):
         state["trophyShowcase"] = showcase
     if "decks" in payload:
         decks = payload["decks"]
-        if not isinstance(decks, list) or not 1 <= len(decks) <= 4:
+        if not isinstance(decks, list) or not 1 <= len(decks) <= 5:
             raise ValueError
         owned = dict(db.execute("SELECT card,quantity FROM collection WHERE xuid=?", (xuid,)))
         db.execute("DELETE FROM decks WHERE xuid=?", (xuid,))
@@ -3818,6 +3846,10 @@ def edit_account(db, xuid, payload, now=None):
         if payload.keys() != {"booster", "request_id", "revision"}:
             raise ValueError
         pulls = open_booster(db, xuid, request_id, state, now=now)
+    if payload.get("useBoosterItem") is True:
+        if payload.keys() != {"useBoosterItem", "request_id", "revision"}:
+            raise ValueError
+        pulls = open_inventory_booster(db, xuid, request_id, state, now=now)
     if "weeklyCard" in payload:
         if payload.keys() != {"weeklyCard", "request_id", "revision"}:
             raise ValueError
@@ -4354,7 +4386,7 @@ def application(env, respond):
                                         weekKey=wrow[0], slot=wrow[1], card=wrow[2], price=wrow[3]
                                     )
                     if path == "/v1/daily-spin" and not is_authed_get:
-                        if not set(payload).issubset({"dailySpin", "request_id", "requestId"}) or (
+                        if not set(payload).issubset({"dailySpin", "request_id", "requestId", "revision"}) or (
                             "request_id" in payload and "requestId" in payload
                         ):
                             raise ValueError

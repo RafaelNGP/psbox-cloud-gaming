@@ -19,6 +19,14 @@ permissions:
   contents: read
 
 jobs:
+  loft-service:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test economy, catalog and native replay
+        working-directory: services/loft
+        run: python3 -m unittest -q test_economy test_admin
+
   triage-rules:
     runs-on: ubuntu-24.04
     steps:

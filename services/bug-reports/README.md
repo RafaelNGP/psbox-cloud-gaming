@@ -25,7 +25,7 @@ raw reports database in the collector's private directory.
 
 Automatic reports can carry the session log as an attachment up to 4 MiB
 after client-side redaction. The collector accepts requests up to 8 MiB
-and limits attachments to 256 MiB in total with 30-day retention.
+and limits attachments to 2 GiB in total with 30-day retention.
 Configure `/mnt/NAS/psbox/database/report-attachments` with owner 3000,
 group 10001 and mode 2750. The private Loft dashboard can read and download
 one log per occurrence. The public endpoint only accepts POST requests.

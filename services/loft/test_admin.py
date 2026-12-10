@@ -163,7 +163,11 @@ class AdminTest(unittest.TestCase):
                 ("uno:older",4,day-7*86400), ("uno:recent",8,day-6*86400),
                 ("uno:outside",16,day-30*86400)])
             eco = admin.economy_periods(db, {}, day+100)
-            self.assertIn("<td>8</td><td>0</td><td>12</td><td>0</td>",eco)
+            self.assertIn("<h3>Entradas de Gold</h3>", eco)
+            self.assertIn("<td>Vitória no PSBox Cards (UNO)</td><td>8</td><td>12</td><td>100.0%</td>", eco)
+            self.assertIn("<h3>Saídas de Gold</h3>", eco)
+            self.assertIn("<td>Compra na Loja do Loft</td><td>150</td><td>150</td><td>100.0%</td>", eco)
+            self.assertNotIn("Pacote inicial", eco)
             for won in (True, False):
                 economy.record_match_finish(db, "123", "uno", day, day+100, won, 0)
             timeline = admin.user_timeline(db, "123", {})
@@ -912,9 +916,9 @@ class AdminTest(unittest.TestCase):
     def test_daily_spin_ledger_and_timeline_i18n_in_all_6_languages(self):
         with closing(economy.open_db()) as db, db:
             economy.provision(db, "123", 100)
-            with patch.object(economy.secrets, "randbelow", return_value=800):
+            with patch.object(economy.secrets, "randbelow", return_value=400):
                 res = economy.perform_daily_spin(db, "123", "e" * 32, now=1765069200)
-            self.assertEqual((res["sliceIndex"], res["kind"], res["amount"]), (4, "gold", 20))
+            self.assertEqual((res["sliceIndex"], res["kind"], res["amount"]), (2, "gold", 50))
 
         expected_labels = {
             "pt-BR": ("Roleta diária", "Girou a roleta diária"),
