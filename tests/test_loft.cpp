@@ -8070,9 +8070,10 @@ void testLoftDailyWheelModalSpinAndScreenshots() {
     }
     CHECK(loft.dailySpinPhase() == loft::LoftScreen::DailySpinPhase::Revealed);
     CHECK(loft.dailyWheelAngleRad() > angleStart + 25.0f);
-    // Verify deterministic landing angle points slice 7 at 12 o'clock (7 * PI/4 + angle == 0 mod 2*PI)
-    const float landedCheck = std::fmod(7.0f * (3.1415926535f * 0.25f) + loft.dailyWheelAngleRad(), 6.28318530718f);
-    CHECK(std::fabs(landedCheck) < 0.01f || std::fabs(std::fabs(landedCheck) - 6.28318530718f) < 0.01f);
+    // The final sector spans 340–360 degrees. Its center must land on the top pointer.
+    constexpr float fullTurn = 6.28318530718f;
+    const float landedCheck = std::remainder(350.0f / 360.0f * fullTurn + loft.dailyWheelAngleRad(), fullTurn);
+    CHECK(std::fabs(landedCheck) < 0.01f);
     CHECK(!loft.dailySpinStatus().canSpin);
     CHECK(loft.dailySpinStatus().streak == 5);
     CHECK(loft.map().inventoryCount("chair_gamer") == 1);
