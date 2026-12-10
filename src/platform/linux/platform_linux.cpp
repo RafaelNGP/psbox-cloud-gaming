@@ -25,6 +25,8 @@
 #include <sched.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
+#include <mach-o/getsect.h>
+#include <dlfcn.h>
 #include <crt_externs.h>
 #include <sys/ucontext.h>
 #endif
@@ -363,8 +365,21 @@ void setThreadRealtimePriority() {
 void setLowLatencyNetwork(bool) {}
 
 #ifdef __APPLE__
-void getCodeBounds(uintptr_t& base, uintptr_t& end) { base = 0; end = 0; }
-bool findModuleByAddr(uintptr_t, char*, size_t, uintptr_t&) { return false; }
+void getCodeBounds(uintptr_t& base, uintptr_t& end) {
+    const auto* header = reinterpret_cast<const mach_header_64*>(_dyld_get_image_header(0));
+    base = reinterpret_cast<uintptr_t>(header);
+    const auto* segment = getsegbyname("__TEXT");
+    end = segment ? base + segment->vmsize : base;
+}
+bool findModuleByAddr(uintptr_t addr, char* name, size_t capacity, uintptr_t& base) {
+    Dl_info info{};
+    if (!capacity || !name || !dladdr(reinterpret_cast<void*>(addr), &info) || !info.dli_fname) return false;
+    base = reinterpret_cast<uintptr_t>(info.dli_fbase);
+    const char* slash = std::strrchr(info.dli_fname, '/');
+    std::strncpy(name, slash ? slash + 1 : info.dli_fname, capacity - 1);
+    name[capacity - 1] = 0;
+    return true;
+}
 void extractSignalContext(void* uctx, void* siginfo, uintptr_t& pc, uintptr_t& rbp, uintptr_t& rsp, uintptr_t& faultAddr) {
     auto* info = static_cast<siginfo_t*>(siginfo);
     faultAddr = info ? reinterpret_cast<uintptr_t>(info->si_addr) : 0;

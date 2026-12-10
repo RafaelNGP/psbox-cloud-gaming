@@ -2,10 +2,12 @@
 // Copyright (C) 2026 RafaelNGP
 // Offline unit test runner for the portable core (no network).
 #include "test_harness.h"
+#include "platform/platform.h"
 
 int g_failures = 0;
 
 int main() {
+    if (!xc::platform::init()) return 1;
     runCoreTests();
     runAuthTests();
     runXcloudTests();

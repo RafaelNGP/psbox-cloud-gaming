@@ -24,7 +24,7 @@ jobs:
           git clone -q --depth 1 --branch v1.4.309 https://github.com/KhronosGroup/Vulkan-Headers.git "$RUNNER_TEMP/headers"
           cmake -S . -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=Release -DXCLOUD_DESKTOP_APP=ON -DSDL3_DIR="$RUNNER_TEMP/sdl/lib/cmake/SDL3" -DCMAKE_CXX_FLAGS="-I$RUNNER_TEMP/headers/include"
           cmake --build build-mac --target psbox xcloud-tests
-          ctest --test-dir build-mac --output-on-failure
+          XCLOUD_DATA_DIR="$RUNNER_TEMP/unit-data" ctest --test-dir build-mac --output-on-failure
       - name: Package and exercise the extracted application
         env:
           SDL_AUDIO_DRIVER: dummy

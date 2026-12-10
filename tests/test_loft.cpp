@@ -5115,11 +5115,7 @@ void testTcgRegressionsAndAiSimulations() {
         foe.card = {9501, "s01_002", false, true};
         foe.baseAtk = 2400; foe.maxHp = 2900; foe.currentHp = 2900;
         loft.tcg().playerMut(1).creatures[0] = foe;
-#if defined(__linux__) && !defined(__ANDROID__)
         CHECK(loft.handlePointer(620, 292, false, 0));
-#else
-        CHECK(loft.handlePointer(420, 213, false, 0));
-#endif
         // Moving outside to neutral space clears hover (returns true again)
         CHECK(loft.handlePointer(10, 10, false, 0));
         // Repeated move in neutral space returns false (no change)
@@ -5168,18 +5164,9 @@ void testTcgRegressionsAndAiSimulations() {
         const int freeBefore = eng.readyFreeEnergyCount(0);
         const int oppHpBefore = eng.player(1).hp;
 
-#if defined(__linux__) && !defined(__ANDROID__)
         constexpr int kSlot0X = 620, kSlot0Y = 652;
         constexpr int kOppSlot0X = 620, kOppSlot0Y = 292;
         constexpr int kAbilityX = 1250, kAbilityY = 566;
-#else
-        // Player slot 0 center (334..506, 442..684) -> (420, 563)
-        // Enemy slot 0 center (334..506, 92..334) -> (420, 213)
-        // Sidebar Ability button center (1496..1880, 584..622) -> (1688, 603)
-        constexpr int kSlot0X = 420, kSlot0Y = 563;
-        constexpr int kOppSlot0X = 420, kOppSlot0Y = 213;
-        constexpr int kAbilityX = 1688, kAbilityY = 603;
-#endif
 
         // First enter BrowseBoard via mouse-only double-click from BrowseHand (Click A -> SelectAttackTarget, Click B -> BrowseBoard)
         CHECK(loft.handlePointer(kSlot0X, kSlot0Y, true, 0));
@@ -5344,11 +5331,7 @@ void testTcgRegressionsAndAiSimulations() {
         CHECK(tui.activeNotice().empty());
 
         eng.playerMut(0).freeEnergies.clear();
-#if defined(__linux__) && !defined(__ANDROID__)
         constexpr int kSlot0X = 620, kSlot0Y = 652;
-#else
-        constexpr int kSlot0X = 420, kSlot0Y = 563;
-#endif
         // Confirming slot 0 via keyboard while Free Reserve is empty and only slot 0 is energized -> rejected by UI guard!
         loft.handleInput(accept);
         CHECK(tui.isDuelSelectingFriendlySlot());
@@ -5692,11 +5675,7 @@ void testTcgM4DuelArenaAnimationsAndAutoPass() {
         // Opening Turn/Draw animations & banner active right after startDuelNow
         CHECK(tui.hasActiveDuelAnimations());
         CHECK(tui.isDuelBannerActive());
-#if defined(__linux__) && !defined(__ANDROID__)
         constexpr bool staged = true;
-#else
-        constexpr bool staged = false;
-#endif
         CHECK(tui.duelPhaseLabel() == (staged ? "PRINCIPAL" : "FASE DE COMPRA"));
         tui.update(0.18f);
         tui.render(canvas, fonts, 0.18f);
@@ -5765,13 +5744,9 @@ void testTcgM4DuelArenaAnimationsAndAutoPass() {
         eng.playerMut(0).hand.clear();
         eng.playerMut(0).freeEnergies.clear();
         CHECK(tui.isAutoPassPrimed());
-#if defined(__linux__) && !defined(__ANDROID__)
         for (int i = 0; i < 2; ++i) {
             CHECK(tui.handlePointer(1716, 462, true, 0));
         }
-#else
-        CHECK(tui.handlePointer(1282, 388, true, 0));
-#endif
         CHECK(eng.activePlayer() == 1);
 
         // Return to Human turn and verify Attack Lunge, Floating -DMG, Destroy->Graveyard flight, and fastForwardDuelAnimations()
