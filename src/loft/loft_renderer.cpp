@@ -4,11 +4,15 @@
 #include "loft/loft_renderer.h"
 #include "loft/loft_text.h"
 #include "loft/minigames/kart/kart_tracks.h"
+#include "platform/platform.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <ctime>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -926,6 +930,60 @@ void drawTvWallScreenOverlay(ui::Canvas& canvas, const std::string& catalogId, u
                             : ((i % 3 == 1) ? ui::rgba(34, 197, 94, 165) : ui::rgba(129, 140, 248, 175));
         canvas.fillRect({bezel.x + i * segW + padBar, waveY - barH, std::max(1, segW - padBar * 2), barH},
                         applyAlpha(col, alpha), 1);
+    }
+    // Cute live system clock (HH:MM) centered below the soundwaves!
+    if (bezel.w >= 44 && bezel.h >= 28) {
+        std::time_t nowT = std::time(nullptr);
+        std::tm localTm{};
+#if defined(_WIN32)
+        localtime_s(&localTm, &nowT);
+#else
+        localtime_r(&nowT, &localTm);
+#endif
+        const int digits[4] = {
+            (localTm.tm_hour / 10) % 10,
+            localTm.tm_hour % 10,
+            (localTm.tm_min / 10) % 10,
+            localTm.tm_min % 10
+        };
+        static constexpr uint8_t kSegMask[10] = {
+            0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F
+        };
+        const int availH = std::max(6, (bezel.y + bezel.h - 2) - (waveY + 2));
+        const int dh = std::clamp(availH - 4, 7, 16);
+        const int dw = std::max(4, (dh * 55) / 100);
+        const int th = std::max(1, dh / 6);
+        const int dGap = std::max(2, dw / 2);
+        const int colW = std::max(3, dw / 2);
+        const int totW = dw * 4 + dGap * 2 + colW + 4;
+        const int cx0 = bezel.x + (bezel.w - totW) / 2;
+        const int cy0 = waveY + 2 + std::max(0, (availH - dh) / 2);
+        const ui::Color clkCol = applyAlpha(ui::rgba(224, 244, 255, 240), alpha);
+        const ui::Color clkBg = applyAlpha(ui::rgba(6, 16, 36, 155), alpha);
+        canvas.fillRect({cx0 - 4, cy0 - 2, totW + 8, dh + 4}, clkBg, 2);
+
+        auto drawDigit = [&](int dx, int digit) {
+            const uint8_t m = kSegMask[std::clamp(digit, 0, 9)];
+            const int midY = cy0 + dh / 2;
+            if (m & 0x01) canvas.fillRect({dx, cy0, dw, th}, clkCol);                        // top
+            if (m & 0x02) canvas.fillRect({dx + dw - th, cy0, th, dh / 2}, clkCol);          // top-right
+            if (m & 0x04) canvas.fillRect({dx + dw - th, midY, th, dh - dh / 2}, clkCol);    // bot-right
+            if (m & 0x08) canvas.fillRect({dx, cy0 + dh - th, dw, th}, clkCol);              // bottom
+            if (m & 0x10) canvas.fillRect({dx, midY, th, dh - dh / 2}, clkCol);              // bot-left
+            if (m & 0x20) canvas.fillRect({dx, cy0, th, dh / 2}, clkCol);                    // top-left
+            if (m & 0x40) canvas.fillRect({dx, midY - th / 2, dw, th}, clkCol);              // middle
+        };
+        int curX = cx0;
+        drawDigit(curX, digits[0]); curX += dw + dGap;
+        drawDigit(curX, digits[1]); curX += dw + 2;
+        if ((static_cast<int>(nowSeconds * 2.0f) & 1) == 0) {
+            const int dotX = curX + colW / 2 - th / 2;
+            canvas.fillRect({dotX, cy0 + dh / 3 - th / 2, th, th}, clkCol);
+            canvas.fillRect({dotX, cy0 + (dh * 2) / 3 - th / 2, th, th}, clkCol);
+        }
+        curX += colW + 2;
+        drawDigit(curX, digits[2]); curX += dw + dGap;
+        drawDigit(curX, digits[3]);
     }
     const int cardW = std::max(8, bezel.w / 3);
     const int cardH = std::max(5, bezel.h / 4);
@@ -3474,6 +3532,36 @@ void LoftRenderer::drawFurnitureThumbnail(ui::Canvas& canvas,
             const int drawBotY = inner.y + inner.h - std::max(2, tilePx / 16);
             drawDrinkSixPack(canvas, &fonts, *spr, &spec,
                              inner.x + inner.w / 2, drawBotY, tilePx, -1, false, 255);
+        }
+        return;
+    }
+
+    if (spec.id == "tcg_booster_pack") {
+        static ui::Image cachedBooster;
+        static bool boosterTried = false;
+        if (!boosterTried) {
+            boosterTried = true;
+            std::ifstream f(platform::assetDir() + "/loft/tcg/set01/booster_pack.png", std::ios::binary);
+            if (f) {
+                std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                int w = 0, h = 0, ch = 0;
+                if (unsigned char* rgba = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &w, &h, &ch, 4)) {
+                    cachedBooster.w = w;
+                    cachedBooster.h = h;
+                    cachedBooster.px.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
+                    std::memcpy(cachedBooster.px.data(), rgba, static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+                    stbi_image_free(rgba);
+                }
+            }
+        }
+        const int bh = std::max(16, inner.h);
+        const int bw = std::max(12, (bh * 7) / 10);
+        const ui::Rect dst{inner.x + (inner.w - bw) / 2, inner.y + (inner.h - bh) / 2, bw, bh};
+        if (cachedBooster.w > 0 && cachedBooster.h > 0) {
+            drawScaledImage(canvas, cachedBooster, dst, 255, false);
+        } else {
+            canvas.fillRect(dst, ui::rgba(30, 58, 138), 4);
+            canvas.strokeRect(dst, ui::rgba(250, 204, 21), 2, 4);
         }
         return;
     }

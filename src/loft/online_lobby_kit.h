@@ -86,20 +86,27 @@ void drawOnlinePlaqueButton(ui::Canvas& canvas,
                             bool shimmer = false,
                             const ui::Image* leadingIcon = nullptr);
 
+// Standardized PSBox Gold pill across the entire experience:
+// [Gold Coin left] [formatted number left-aligned] ... wide space ... [PSBox Gold right-aligned]
+void drawPsBoxGoldPill(ui::Canvas& canvas,
+                       const ui::Fonts& fonts,
+                       const ui::Rect& rect,
+                       int goldAmount);
+
 struct PrivateRoomModalLabels {
     const char* eyebrow = "DUELO ENTRE AMIGOS";
     const char* title = "SALA PRIVADA & CÓDIGO PIN";
-    const char* closeBtn = "○ FECHAR";
+    const char* closeBtn = "FECHAR";
     const char* hostTitle = "1. HOSPEDAR SALA";
     const char* hostDesc = "Gere um PIN de 4 dígitos para seu amigo. Use Modo Streamer para ocultar na tela.";
     const char* hostPinHeader = "PIN DA SUA SALA";
     const char* hostCreateBtn = "Criar Sala (PIN)";
     const char* hostCancelBtn = "Cancelar Sala";
-    const char* streamerBtn = "□ Streamer";
-    const char* copyBtn = "△ Copiar PIN";
+    const char* streamerBtn = "Streamer";
+    const char* copyBtn = "Copiar PIN";
     const char* joinTitle = "2. ENTRAR COM PIN";
     const char* joinDesc = "Digite os 4 números no teclado ao lado:";
-    const char* joinBtn = "× ENTRAR";
+    const char* joinBtn = "ENTRAR";
 };
 
 // Reusable 4-digit numeric PIN (+ 6-char Loft room code compatibility) & 3x4 controller Mini-Numpad.
@@ -184,9 +191,9 @@ struct ReadyCheckLabels {
     const char* youWaitPrefix = "• Você (";
     const char* promptSubtitle = "Confirme presença para iniciar a partida";
     const char* waitingSubtitle = "Confirmado! Aguardando resposta do oponente...";
-    const char* acceptBtn = "× ACEITAR!";
+    const char* acceptBtn = "ACEITAR";
     const char* readyBtn = "PRONTO!";
-    const char* declineBtn = "○ RECUSAR";
+    const char* declineBtn = "RECUSAR";
 };
 
 // Reusable 10s Ready Check modal & floating Background Queue indicator across any Loft screen.

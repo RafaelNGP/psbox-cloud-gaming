@@ -12,6 +12,7 @@
 
 #include <functional>
 #include <cstddef>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -21,6 +22,11 @@ class AudioQueue;
 }
 
 namespace xc::app {
+
+#ifdef __APPLE__
+// Last presentation on the video thread, used during the macOS launch transition.
+extern std::atomic<uint64_t> g_lastVideoPresentMs;
+#endif
 
 struct AudioLatency {
     uint64_t nextMs = 0, calmSinceMs = 0;

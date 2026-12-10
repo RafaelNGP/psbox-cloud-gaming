@@ -23,11 +23,18 @@
 #include <netinet/in.h>
 #include <pthread.h>
 #include <sched.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#include <crt_externs.h>
+#include <sys/ucontext.h>
+#endif
 #include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#ifndef __APPLE__
 #include <link.h>
 #include <ucontext.h>
+#endif
 #include <unistd.h>
 
 namespace xc::platform {
@@ -42,6 +49,18 @@ bool isDir(const std::string& path) {
 }
 
 // mkdir -p; the folders it makes are the user's alone (the sign-in is kept there).
+#ifdef __APPLE__
+ssize_t selfExePath(char* buf, size_t cap) {
+    uint32_t n = static_cast<uint32_t>(cap);
+    if (_NSGetExecutablePath(buf, &n) != 0) return -1;
+    char* real = ::realpath(buf, nullptr);
+    if (real) { std::strncpy(buf, real, cap - 1); buf[cap - 1] = 0; std::free(real); }
+    return static_cast<ssize_t>(std::strlen(buf));
+}
+#else
+ssize_t selfExePath(char* buf, size_t cap) { return ::readlink("/proc/self/exe", buf, cap - 1); }
+#endif
+
 void makeDirs(const std::string& path) {
     for (size_t i = 1; i <= path.size(); ++i)
         if (i == path.size() || path[i] == '/') ::mkdir(path.substr(0, i).c_str(), 0700);
@@ -51,7 +70,7 @@ void makeDirs(const std::string& path) {
 const std::string& exeDir() {
     static const std::string dir = [] {
         char buf[4096];
-        ssize_t n = ::readlink("/proc/self/exe", buf, sizeof buf - 1);
+        ssize_t n = selfExePath(buf, sizeof buf);
         if (n <= 0) return std::string();
         std::string path(buf, static_cast<size_t>(n));
         size_t slash = path.rfind('/');
@@ -128,8 +147,14 @@ std::string caBundlePath() {
 bool randomBytes(void* out, size_t len) {
     auto* p = static_cast<unsigned char*>(out);
     while (len) {
+#ifdef __APPLE__
+        size_t chunk = len < 256 ? len : 256;
+        if (::getentropy(p, chunk) != 0) return false;
+        ssize_t n = static_cast<ssize_t>(chunk);
+#else
         ssize_t n = ::getrandom(p, len, 0);
         if (n <= 0) return false;
+#endif
         p += n;
         len -= static_cast<size_t>(n);
     }
@@ -199,7 +224,7 @@ bool restartApp() {
     std::string target = appImagePath();
     if (target.empty()) {
         char buf[4096];
-        ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+        ssize_t n = selfExePath(buf, sizeof(buf));
         if (n > 0) target.assign(buf, static_cast<size_t>(n));
     }
     if (target.empty()) {
@@ -209,7 +234,16 @@ bool restartApp() {
 
     std::vector<std::string> args;
     std::string cmdline;
+#ifdef __APPLE__
+    {
+        char** av = *_NSGetArgv();
+        int ac = *_NSGetArgc();
+        for (int i = 0; i < ac; ++i) { cmdline.append(av[i]); cmdline.push_back('\0'); }
+    }
+    if (!cmdline.empty()) {
+#else
     if (readFile("/proc/self/cmdline", cmdline) && !cmdline.empty()) {
+#endif
         size_t pos = 0;
         while (pos < cmdline.size()) {
             size_t nul = cmdline.find('\0', pos);
@@ -260,8 +294,15 @@ void setNoThreadPinning(bool on) { g_noThreadPinning = on; }
 
 void setThreadAffinity(ThreadRole role, const char* name) {
     if (name && *name) {
+#ifdef __APPLE__
+        pthread_setname_np(name);
+#else
         pthread_setname_np(pthread_self(), name);
+#endif
     }
+#ifdef __APPLE__
+    return;  // no thread affinity on macOS
+#else
     if (g_noThreadPinning) return;
     long numCores = sysconf(_SC_NPROCESSORS_ONLN);
     if (numCores < 4) return;  // Do not restrict on systems with few cores
@@ -287,6 +328,7 @@ void setThreadAffinity(ThreadRole role, const char* name) {
         break;
     }
     pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &mask);
+#endif
 }
 
 namespace {
@@ -314,6 +356,23 @@ void setThreadRealtimePriority() {
 
 void setLowLatencyNetwork(bool) {}
 
+#ifdef __APPLE__
+void getCodeBounds(uintptr_t& base, uintptr_t& end) { base = 0; end = 0; }
+bool findModuleByAddr(uintptr_t, char*, size_t, uintptr_t&) { return false; }
+void extractSignalContext(void* uctx, void* siginfo, uintptr_t& pc, uintptr_t& rbp, uintptr_t& rsp, uintptr_t& faultAddr) {
+    auto* info = static_cast<siginfo_t*>(siginfo);
+    faultAddr = info ? reinterpret_cast<uintptr_t>(info->si_addr) : 0;
+    if (uctx) {
+        const auto* uc = static_cast<const ucontext_t*>(uctx);
+#if defined(__aarch64__)
+        pc = uc->uc_mcontext->__ss.__pc; rbp = uc->uc_mcontext->__ss.__fp; rsp = uc->uc_mcontext->__ss.__sp;
+#else
+        pc = uc->uc_mcontext->__ss.__rip; rbp = uc->uc_mcontext->__ss.__rbp; rsp = uc->uc_mcontext->__ss.__rsp;
+#endif
+    }
+}
+}  // namespace xc::platform
+#else
 void getCodeBounds(uintptr_t& base, uintptr_t& end) {
     struct Bounds {
         uintptr_t base = 0;
@@ -392,3 +451,4 @@ void extractSignalContext(void* uctx, void* siginfo, uintptr_t& pc, uintptr_t& r
 }
 
 }  // namespace xc::platform
+#endif  // !__APPLE__ (crash helpers)

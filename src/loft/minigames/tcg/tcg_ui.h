@@ -28,7 +28,8 @@ enum class TcgScreen : uint8_t {
     DuelArena = 4,
     OpponentSelect = 5,
     AiTierSelect = 6,
-    OnlineLobby = 7
+    OnlineLobby = 7,
+    TutorialSelect = 8
 };
 
 class TcgUi {
@@ -47,6 +48,15 @@ public:
                                int currentGold,
                                const std::string& playerName);
 
+    // Free Daily-Wheel / Inventory Booster Reveal Theater (0 Gold charged; reveals server-granted pulls)
+    void openRewardBoosterReveal(const TcgProfile& profile,
+                                 int currentGold,
+                                 const std::string& playerName,
+                                 uint32_t rngSeed,
+                                 const std::string& p2pRoomCode,
+                                 const std::vector<TcgBoosterPull>& pulls,
+                                 bool returnToLoft = true);
+
     // "Apoiar o Projeto" from the Loft Start Menu: only the support amount / checkout flow,
     // no TCG lobby behind it. Closing the modal (or the QR panel) returns to the Loft.
     void openSupportOnly(int currentGold, const std::string& playerName);
@@ -59,8 +69,15 @@ public:
 
     void update(float dtSeconds);
     void handleInput(const ui::NavInput& nav);
-    bool handlePointer(int x, int y, bool clicked, int wheelDelta = 0);
+    bool handlePointer(int x, int y, bool clicked, int wheelDelta = 0, int mouseButton = 1);
+    void handlePointerUp(int x = -1, int y = -1);
+    void handleTouchDown(int x, int y);
+    bool wantsTextInput() const;
+    void typeText(std::string_view utf8);
     void render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds) const;
+    // Global background-queue pill & Ready Check overlay when the player roams the Loft freely
+    void renderGlobalOnlineOverlays(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds) const;
+    bool handleGlobalOnlinePointer(int x, int y, bool clicked);
 
     media::CardAudioEvents takeAudioEvents();
     TcgScreen screen() const { return screen_; }
@@ -91,6 +108,9 @@ public:
     void openDeckBuilderScreen();
     void openAlbumScreen();
     void openAlbumForDeckPicker();
+    void openTutorialSelectScreen();
+    bool startTutorialLesson(int lessonIdx);
+    bool isTutorialMatch() const { return tutorialLesson_ >= 0; }
     // Practice Mode (0 Gold): choose any of the 12 duelists freely without Gold settlement
     bool startDuelAgainstOpponent(int opponentIdx, uint32_t seed = 0);
     // Ranked AI Duel (Valendo Gold): opponent deterministically drawn from (tier, seed)
@@ -259,7 +279,7 @@ private:
                             int opponentIdx,
                             uint32_t useSeed,
                             bool practiceMatch);
-    bool performDuelMove(DuelMove move, int first = -1, int second = -1);
+    bool performDuelMove(DuelMove move, int first = -1, int second = -1, int third = -2);
     json::Value duelReplay_;
     bool recordingDuel_ = false;
     bool isPracticeMatch_ = false;
@@ -281,7 +301,8 @@ private:
     enum class AlbumCatalogFilter : uint8_t {
         All = 0,
         Missing = 1,
-        Owned = 2
+        Owned = 2,
+        Sellable = 3
     };
 
     enum class DuelInputMode : uint8_t {
@@ -290,7 +311,9 @@ private:
         EnergyChoice = 2,
         SelectFriendlySlot = 3,
         SelectEnemySlot = 4,
-        SelectAttackTarget = 5
+        SelectAttackTarget = 5,
+        SelectGraveyardCard = 6,
+        SelectFreeEnergyAttach = 7
     };
 
     enum class DuelPhase : uint8_t {
@@ -391,6 +414,10 @@ private:
     std::vector<int> buildFilteredOpponentIndices() const;
     void clampOpponentSelection(const std::vector<int>& oppIndices);
     std::vector<AlbumRowEntry> buildDeckOwnedEntries() const;
+    std::vector<AlbumRowEntry> buildDeckCollectionEntries() const;
+    bool resolveDeckInspectorCard(TcgCardVariantKey& outKey) const;
+    void sortDeckEnergiesToEnd(TcgDeck& deck, bool applySortMode = false) const;
+    void openDeckRenameFlow();
     std::vector<AlbumCatalogEntry> buildAlbumCatalogEntries() const;
     void clampDeckSelection(const std::vector<AlbumRowEntry>& entries);
     void clampAlbumSelection(const std::vector<AlbumCatalogEntry>& entries);
@@ -430,6 +457,9 @@ private:
     void renderEnergyChoiceOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     void renderDuelPauseOverlay(ui::Canvas& canvas, const ui::Fonts& fonts) const;
     void renderDuelResultOverlay(ui::Canvas& canvas, const ui::Fonts& fonts) const;
+    void renderFreeEnergyPickerOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
+    void renderTutorialSelect(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
+    void renderTutorialGuideBanner(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     void renderCardZoomOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     void renderNoticeBanner(ui::Canvas& canvas, const ui::Fonts& fonts) const;
 
@@ -483,6 +513,7 @@ private:
 
     // Booster Shop state
     BoosterPhase boosterPhase_ = BoosterPhase::Idle;
+    bool boosterReturnToLoft_ = false;
     int boosterFocusBtn_ = 0; // 0=Abrir 1 Booster, 1=Voltar, 2..4=Vitrine Semanal (slots 0..2)
     int boosterRevealFocusIdx_ = 0;
     float boosterAnimSec_ = 0.0f;
@@ -492,20 +523,85 @@ private:
     bool hasServerWeeklyShop_ = false;
     TcgWeeklyShopState serverWeeklyShop_{};
 
-    // Decoupled Deck Builder state (strictly Possuidas only; NO Todas/Foil/Full-Art tabs)
+    enum class DeckZone : uint8_t {
+        TopBar = 0,
+        DeckGrid = 1,
+        ElemTabs = 2,
+        CollectionGrid = 3,
+        Popover = 4,
+        DeckActions = 5,
+        FilterBar = 6,
+        Inspector = 7
+    };
+    enum class AlbumZone : uint8_t {
+        TopBar = 0,
+        ElemTabs = 1,
+        CardGrid = 2,
+        Inspector = 3
+    };
+
+    // 3-Column Strategist Desk Deck Builder state (v4)
     bool deckAvailableOnly_ = false;
-    int deckElementFilter_ = -1; // -1=All, 0..4=Element
+    int deckElementFilter_ = -1;     // -1=All or multi, 0..4=single Element (synced with deckElementMask_)
+    uint8_t deckElementMask_ = 0;    // Bitmask (bits 0..4 = Fire/Frost/Nature/Light/Shadow; 0 = All elements)
+    int deckKindFilter_ = -1;        // -1=All or multi, 0..5=TcgCardKind (synced with deckKindMask_)
+    uint8_t deckKindMask_ = 0;       // Bitmask (bits 0..4 = Creature/Spell/Equipment/Trap/Field; 0 = All types)
+    int deckSortMode_ = 0;       // 0=Custo ↑, 1=ATK ↓, 2=Raridade ↓, 3=A-Z
     int deckFocusIdx_ = 0;
     int deckScrollRow_ = 0;
+    int deckColFocusIdx_ = 0;
+    int deckColScrollRow_ = 0;
+    DeckZone deckZone_ = DeckZone::DeckGrid;
+    DeckZone deckPopoverReturnZone_ = DeckZone::DeckGrid;
+    int deckTopFocus_ = 0;       // 0=Voltar (header)
+    int deckBannerFocus_ = 0;    // 0=Deck Name (Confirm=Rename OSK, L1/R1=Switch Deck), 1=Abrir Album
+    int deckActionFocus_ = 0;    // 0=Auto-Completar, 1=Limpar Deck, 2=Ordenar, 3=Concluir
+    int deckElemTabFocus_ = 0;   // 0=Todos, 1..5=Elements
+    int deckFilterFocus_ = 0;    // 0=Tipo, 1=Ordem, 2=Disponiveis
+    int deckInspFocus_ = 0;      // 0=Keyword hyperlink, 1=Adicionar (+1), 2=Remover (-1), 3=Tela Cheia
+    bool deckKwHover_ = false;
+    bool deckKwPinned_ = false;
+    bool deckRenameKeyboardOpen_ = false;
+    bool deckRenameModalOpen_ = false;
+    std::string deckRenameBuffer_;
+    int deckRenameFocus_ = 0;    // 0=Salvar, 1=Cancelar
+    bool usingPointerInput_ = false;
+    int activeScrollbarDrag_ = 0; // 0=none, 1=deckGrid, 2=deckCollection, 3=albumGrid
+    int deckPopoverFocus_ = 0;   // legacy popover index
+    TcgCardVariantKey deckPopoverCard_{};
 
-    // Decoupled Album state (full collection + mystery missing slots + optional Deck-Add picker mode)
+    // Collector Binder + Sepia Encyclopedia Album state (v4)
     AlbumCatalogFilter albumCatalogFilter_ = AlbumCatalogFilter::All;
-    int albumElementFilter_ = -1; // -1=All, 0..4=Element
+    int albumElementFilter_ = -1; // -1=All or multi, 0..4=Element (synced with albumElementMask_)
+    uint8_t albumElementMask_ = 0; // Bitmask (bits 0..4 = Fire/Frost/Nature/Light/Shadow; 0 = All)
+    int albumKindFilter_ = -1;    // -1=All or multi, 0..5=TcgCardKind (synced with albumKindMask_)
+    uint8_t albumKindMask_ = 0;   // Bitmask (bits 0..4 = Creature/Spell/Equipment/Trap/Field; 0 = All)
+    int albumSortMode_ = 0;       // 0=Set #01 ↑, 1=Raridade ↓, 2=ATK ↓, 3=Copias ↓
     int albumFocusIdx_ = 0;
     int albumScrollRow_ = 0;
     bool albumDeckPickerMode_ = false;
+    AlbumZone albumZone_ = AlbumZone::CardGrid;
+    int albumTopFocus_ = 0;       // 0=Voltar, 1=Todas, 2=Obtidas, 3=Faltando, 4=Vendaveis, 5=Deck Builder
+    int albumElemFocus_ = 0;      // 0=Todos, 1..5=Elements, 6=Tipo, 7=Ordem
+    int albumInspFocus_ = 0;      // 0=Keyword hyperlink, 1=Tela Cheia, 2=Vender Extra
+    bool albumKwHover_ = false;
+    bool albumKwPinned_ = false;
+    bool albumCardSelected_ = false;
+    bool albumSellPointerHeld_ = false;
+    bool albumSellKeyHeld_ = false;
+    float albumSellHoldSec_ = 0.0f;
+    static constexpr float kAlbumSellHoldDuration = 3.0f;
+    bool executeAlbumSellSelectedCard();
+    int sellAllExtraCards();
+    bool tryInspectCardAtPoint(int x, int y);
+    void renderGraveyardPickerOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     CardZoomMode zoomMode_ = CardZoomMode::Off;
     int zoomVariantIdx_ = 0;
+    bool hasExplicitZoomCard_ = false;
+    TcgCardVariantKey explicitZoomCard_{};
+    int explicitZoomAtk_ = -1;
+    int explicitZoomHp_ = -1;
+    int explicitZoomMaxHp_ = -1;
 
     enum class DuelHoverKind : uint8_t {
         None = 0,
@@ -526,6 +622,28 @@ private:
     int duelBoardSlot_ = 0;
     int duelTargetSlot_ = 0;       // -1 = direct opponent PV when in SelectAttackTarget
     int pendingHandCardIdx_ = -1;
+    std::vector<int> pendingGraveyardChoices_;
+    int graveyardPickerFocusIdx_ = 0;
+    int dragPressHandIdx_ = -1;
+    bool draggingHandCard_ = false;
+    int dragAttackerSlot_ = -1;
+    bool draggingAttacker_ = false;
+    int dragStartX_ = 0;
+    int dragStartY_ = 0;
+    int dragCurX_ = 0;
+    int dragCurY_ = 0;
+    int dragHoverFriendlySlot_ = -1;
+    uint32_t freeEnergyAttachMask_ = 0;
+    int freeEnergyAttachMax_ = 2;
+    int freeEnergyPickerFocus_ = 0;
+    int tutorialLesson_ = -1;      // -1 = normal duel, 0..3 = guided tutorial lesson
+    int tutorialFocusIdx_ = 0;     // 0..3 = lesson card, 4 = back
+    int tutorialHoverIdx_ = -1;
+    std::array<bool, 4> tutorialCompleted_{false, false, false, false};
+    bool touchHoldActive_ = false;
+    float touchHoldSec_ = 0.0f;
+    int touchHoldStartX_ = 0;
+    int touchHoldStartY_ = 0;
     int energyChoiceIdx_ = 0;      // 0=Ligar em Criatura, 1=Reserva Livre
     int trapChoiceBtn_ = 0;        // 0=Ativar Armadilha, 1=Guardar (Não Ativar)
     int trapSelectedEligibleIdx_ = 0;

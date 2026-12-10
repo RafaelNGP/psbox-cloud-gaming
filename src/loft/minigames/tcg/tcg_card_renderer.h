@@ -31,6 +31,12 @@ struct TcgCardRenderOptions {
 // Pokémon-style Basic Energy layout, genuinely expanded Full-Art layout, and independent Foil layer.
 void drawTcgElementIcon(ui::Canvas& canvas, int cx, int cy, int radius, TcgElement element);
 
+// Draws the physical circular PixelLab keyword token medallion (Perfurar / Furtivo / Drenar) placed on top of a card.
+void drawTcgKeywordToken(ui::Canvas& canvas, int cx, int cy, int size, uint32_t keywords, bool focused = false);
+
+// Draws a cached PixelLab UI icon from assets/loft/tcg/ui/<name>.png.
+void drawTcgUiIcon(ui::Canvas& canvas, const char* name, int x, int y, int w, int h);
+
 void drawTcgCard(ui::Canvas& canvas,
                  const ui::Fonts& fonts,
                  const TcgCatalog& catalog,

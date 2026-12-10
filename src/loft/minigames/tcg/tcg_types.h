@@ -6,6 +6,7 @@
 #include "loft/minigames/tcg/tcg_text.h"
 #include <array>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -83,6 +84,7 @@ struct TcgAiOpponentDef {
 constexpr uint32_t kKwPierce    = 1u << 0; // Perfurar: excess damage pierces into opponent PV
 constexpr uint32_t kKwStealth   = 1u << 1; // Furtivo: can bypass enemy creatures and attack PV directly
 constexpr uint32_t kKwLifesteal = 1u << 2; // Drenar: heals player PV when attacking
+constexpr uint32_t kKwFreeze    = 1u << 3; // Congelar: freezes opposing creature for 1 turn in combat
 
 enum class TcgEffectId : uint8_t {
     None = 0,
@@ -167,6 +169,13 @@ struct TcgCardDef {
     std::string flavor;
 
     bool isBasicEnergy() const { return kind == TcgCardKind::Energy && text.empty(); }
+    uint32_t effectiveKeywords() const {
+        uint32_t kw = keywords;
+        if (effectId == TcgEffectId::OnCombatFreeze || effectId == TcgEffectId::EquipGrantFreezeOnHit) {
+            kw |= kKwFreeze;
+        }
+        return kw;
+    }
 };
 
 struct TcgCardVariantKey {
@@ -219,8 +228,17 @@ struct TcgWeeklyShopState {
     std::array<TcgWeeklyShopItem, kWeeklyShopSlotCount> items{};
 };
 
+struct TcgCardPerfStats {
+    int kills = 0;
+    int deaths = 0;
+    int ties = 0;
+    int matches = 0;
+    int wins = 0;
+};
+
 struct TcgProfile {
     bool starterGranted = false;
+    bool showKeywordHints = true;
     int activeDeckIdx = 0;
     int wins = 0;
     int losses = 0;
@@ -228,6 +246,7 @@ struct TcgProfile {
     std::string weeklyShopWeekKey;
     std::array<bool, kWeeklyShopSlotCount> weeklyShopBought{false, false, false};
     std::vector<TcgCollectionEntry> collection;
+    std::map<std::string, TcgCardPerfStats> cardStats;
     std::vector<TcgDeck> decks;
 };
 

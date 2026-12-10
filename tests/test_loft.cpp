@@ -934,7 +934,7 @@ void testLoftBackgroundProgressAndGoldCredits() {
     const auto trophyFill = pixel(75, 192);
     CHECK(pixel(75, 130) == trophyFill);
     CHECK(notFilled != trophyFill);
-    const int popupEdge = 1920 - 32 - fonts.bold.measure("207 Gold", 18) - 46 - 10 - 1;
+    const int popupEdge = 1920 - 32 - 274 - 10 - 1;
     const auto noPopup = pixel(popupEdge, 38);
     const auto balanceBorder = pixel(1887, 38);
     CHECK(balanceBorder != noPopup);
@@ -4533,7 +4533,7 @@ void testTcgDuelRulesAndInteractiveTraps() {
     // Equip 1 Weapon + 1 Armor (max 2; trying a 2nd Weapon must fail!)
     CHECK(eng.injectCardToHandForTest(0, "s01_076")); // Lança Flamejante (Weapon +600 ATK, Perfurar)
     CHECK(eng.playEquipment(0, static_cast<int>(eng.player(0).hand.size()) - 1, 0));
-    CHECK(eng.effectiveAtk(0, 0) == 900 + 600);
+    CHECK(eng.effectiveAtk(0, 0) == 900 + 600 + 200); // +100 ATK per attached energy (2 attached)
     // Refresh free energy for 2nd equip test
     for (auto& fe : eng.playerMut(0).freeEnergies) fe.spent = false;
     CHECK(eng.injectCardToHandForTest(0, "s01_084")); // Elmo do Guardião (Armor +400 HP, -200 dmg)
@@ -4576,13 +4576,13 @@ void testTcgDuelRulesAndInteractiveTraps() {
     CHECK(!eng.hasPendingTrapPrompt());
     CHECK(eng.player(0).traps[0].has_value()); // Trap STILL face-down & saved!
 
-    // Escudeiro took 2800 - 400 (aura 200 + elmo 200) = 2400 vs 1700 HP -> dies!
-    // Ignis has Perfurar -> 2400 - 1700 = 700 excess damage pierces Human PV (3000 -> 2300)!
-    // Simultaneous counter-damage: Ignis took 1500 dmg (2400 -> 900 persistent HP)!
+    // Escudeiro took (2800 + 100 energy) - 400 (aura 200 + elmo 200) = 2500 vs 1700 HP -> dies!
+    // Ignis has Perfurar -> 2500 - 1700 = 800 excess damage pierces Human PV (3000 -> 2200)!
+    // Simultaneous counter-damage: Ignis took 1700 dmg (900 + 600 equip + 200 energy) (2400 -> 700 persistent HP)!
     CHECK(!eng.player(0).creatures[0].has_value());
     CHECK(eng.player(1).creatures[0].has_value());
-    CHECK(eng.player(1).creatures[0]->currentHp == 900); // Persistent HP!
-    CHECK(eng.player(0).hp == 2300);                     // Perfurar excess damage!
+    CHECK(eng.player(1).creatures[0]->currentHp == 700); // Persistent HP!
+    CHECK(eng.player(0).hp == 2200);                     // Perfurar excess damage!
     // Attached Energies (2) returned to FREE FIELD ENERGY RESERVE (NOT graveyard!), while 1 creature + 2 equipments (3) went to graveyard!
     CHECK(eng.player(0).freeEnergies.size() == freeBeforeDeath + 2);
     CHECK(eng.player(0).graveyard.size() == graveBeforeDeath + 3);
@@ -4594,11 +4594,11 @@ void testTcgDuelRulesAndInteractiveTraps() {
     CHECK(eng.respondToTrapPrompt(true, 0)); // Human activates Escudo Divino!
     CHECK(!eng.hasPendingTrapPrompt());
     CHECK(!eng.player(0).traps[0].has_value()); // Consumed to graveyard!
-    CHECK(eng.player(0).hp == 2300 + 500);      // Attack negated & healed +500 PV!
+    CHECK(eng.player(0).hp == 2200 + 500);      // Attack negated & healed +500 PV!
 
     // Verify Furtivo (Stealth) bypasses enemy blockers while normal creature cannot
     CHECK(eng.endTurn(1));
-    CHECK(eng.player(1).creatures[0]->currentHp == 900); // Still 900 HP across turns!
+    CHECK(eng.player(1).creatures[0]->currentHp == 700); // Still 700 HP across turns!
     eng.playerMut(0).creatures[0] = TcgFieldCreature{};
     eng.playerMut(0).creatures[0]->card = {9300, "s01_051", false, false}; // Normal non-stealth
     eng.playerMut(0).creatures[0]->baseAtk = 1100;
@@ -4617,7 +4617,7 @@ void testTcgDuelRulesAndInteractiveTraps() {
     eng.playerMut(0).creatures[1]->attachedEnergies.push_back({9303, "s01_100", false, false});
     CHECK(eng.canAttackDirect(0, 1)); // Furtivo CAN bypass blockers!
     CHECK(eng.declareAttack(0, 1, -1));
-    CHECK(eng.player(1).hp == 4000 - 2900);
+    CHECK(eng.player(1).hp == 4000 - 3000); // 2900 base + 100 attached energy!
 }
 
 void testTcgLoftIntegrationAndPersistence() {
@@ -5021,17 +5021,38 @@ void testTcgRegressionsAndAiSimulations() {
         CHECK(eng.player(1).hp == 4000);
     }
 
-    // Regression 9: Same-turn tempAtkBonus (OnAttachEnergyBuffAtk) MUST expire at endTurn(0), not bleed into opponent's turn!
+    // Regression 9: Fire Voltron (OnAttachEnergyBuffAtk) now grants PERMANENT +ATK (persists across endTurn)!
     {
         TcgEngine eng;
         CHECK(eng.startDuel(cat, prof.decks[0], cat.buildAiDeck(TcgAiTier::Apprentice), "Tester", TcgAiTier::Apprentice, 0x9999u));
-        CHECK(eng.injectCardToHandForTest(0, "s01_051")); // Goblin Saqueador (1100 ATK, +300 ATK on turn receiving energy)
+        CHECK(eng.injectCardToHandForTest(0, "s01_051")); // Goblin Saqueador (1100 ATK, +300 permanent ATK on receiving energy)
         CHECK(eng.summonCreature(0, static_cast<int>(eng.player(0).hand.size()) - 1, 0));
+        // Also verify 1-creature-per-turn rule blocks summoning a 2nd creature in the same turn!
+        CHECK(eng.injectCardToHandForTest(0, "s01_041"));
+        CHECK(!eng.canPlayCardFromHand(0, static_cast<int>(eng.player(0).hand.size()) - 1));
         CHECK(eng.injectCardToHandForTest(0, "s01_096"));
         CHECK(eng.playEnergyAttachToCreature(0, static_cast<int>(eng.player(0).hand.size()) - 1, 0));
-        CHECK(eng.effectiveAtk(0, 0) == 1400);
+        CHECK(eng.effectiveAtk(0, 0) == 1500); // 1100 base + 100 energy + 300 permanent
+        CHECK(eng.player(0).creatures[0]->maxHp == 900); // 800 base + 100 energy
         CHECK(eng.endTurn(0));
-        CHECK(eng.effectiveAtk(0, 0) == 1100); // Expired cleanly at end of Human's turn!
+        CHECK(eng.effectiveAtk(0, 0) == 1500); // Permanent ATK persists across turns!
+    }
+
+    // Regression 9b: Valquíria Solar (s01_009) bitmask energy selection & scaling (+300/+300 total per energy, Pierce+Shield at 2+)
+    {
+        TcgEngine eng;
+        CHECK(eng.startDuel(cat, prof.decks[0], cat.buildAiDeck(TcgAiTier::Apprentice), "Tester", TcgAiTier::Apprentice, 0x999Au));
+        eng.conjureFreeEnergy(0, TcgElement::Light, 3);
+        CHECK(eng.injectCardToHandForTest(0, "s01_009")); // Valquíria Solar (cost 3, 2100/2200)
+        // Pick free energy indices 0 and 2 via bitmask (1<<0 | 1<<2 = 5)
+        CHECK(eng.summonCreature(0, static_cast<int>(eng.player(0).hand.size()) - 1, 0, 5));
+        CHECK(eng.player(0).creatures[0].has_value());
+        CHECK(eng.player(0).creatures[0]->attachedEnergies.size() == 2);
+        CHECK(eng.player(0).freeEnergies.size() == 1);
+        CHECK(eng.effectiveAtk(0, 0) == 2100 + 2 * 300); // +100 base +200 Valquíria per energy
+        CHECK(eng.player(0).creatures[0]->maxHp == 2200 + 2 * 300);
+        CHECK((eng.effectiveKeywords(0, 0) & kKwPierce) != 0);
+        CHECK(eng.player(0).creatures[0]->shieldThisTurn);
     }
 
     // Regression 10: Selling ALL cards after starterGranted MUST NOT re-populate phantom unowned cards in decks[0]
@@ -5043,7 +5064,7 @@ void testTcgRegressionsAndAiSimulations() {
         sellAll.collection.clear();
         CHECK(!cat.ensureStarterDeckGranted(sellAll));
         CHECK(sellAll.decks[0].cards.empty());
-        CHECK(sellAll.decks.size() == 4);
+        CHECK(sellAll.decks.size() == 5);
 
         loft::LoftMap m;
         m.resetDefault();
@@ -5071,16 +5092,14 @@ void testTcgRegressionsAndAiSimulations() {
         loft.openTcgQuickAlbum();
         // Switch to Album (R3) and filter to Possuidas (L3 x2 -> AlbumCatalogFilter::Owned = 18 unique owned cards: rows 0..3).
         // Index 0 = s01_001 (owned 1, not in deck -> sellable for 80G).
-        // Index 17 = s01_099 (owned 6, 5 in deck -> 1 extra sellable for 2G) at row=3, col=2.
+        // Index 17 = s01_099 (owned 6, 5 in deck -> 1 extra sellable for 2G) at row=2, col=5 (6-col Binder grid).
         loft.handleInput(ui::NavInput{.r3 = true});
-        loft.handleInput(ui::NavInput{.l3 = true});
-        loft.handleInput(ui::NavInput{.l3 = true});
+        CHECK(loft.handlePointer(835, 38, true, 0)); // Obtidas filter tab
         CHECK(loft.tcgUi().screen() == TcgScreen::Album);
         CHECK(loft.tcgUi().albumCatalogFilterIndex() == 2);
-        // Wheel scroll down 2 rows (wheelDelta = -2 -> albumScrollRow_ = 2 -> visible rows 2 & 3).
         CHECK(loft.handlePointer(500, 350, false, -2));
-        // Click visible row=1 (actual row 3), col=2 -> ACL.cellRect(1, 2): x=28+2*258=544, y=224+402=626 -> center (660, 800)
-        CHECK(loft.handlePointer(660, 800, true, 0));
+        // Click visible row=2, col=5 -> ACL.cellRect(2, 5): x=84+5*192=1044, y=194+2*262=718 -> center (1134, 837)
+        CHECK(loft.handlePointer(1134, 837, true, 0));
         // Sell selected card via Triangle -> MUST sell s01_099 (+2G), NEVER snap back and sell row 1 col 2 or index 0 (s01_001)!
         const int goldBefore = loft.map().wallet().gold;
         ui::NavInput sell{}; sell.triangle = true;
@@ -5488,16 +5507,16 @@ void testTcgM3LobbyBoosterShopDeckBuilderAndAlbum() {
     tui.openDeckBuilderScreen();
     CHECK(tui.screen() == TcgScreen::DeckBuilder);
     CHECK(!tui.isAlbumDeckPickerMode());
-    // Remove 1 card from active deck (30 -> 29), then open Album in Deck-Add Picker mode via Triangle
+    // Remove 1 card from active deck via R1 (throws right -> Collection: 30 -> 29), then open Album in Deck-Add Picker mode via Triangle
     const size_t beforeSz = tui.profile().decks[0].cards.size();
-    tui.handleInput(ui::NavInput{.l1 = true});
+    tui.handleInput(ui::NavInput{.r1 = true});
     CHECK(tui.profile().decks[0].cards.size() == beforeSz - 1);
     tui.handleInput(ui::NavInput{.triangle = true}); // Opens Album in Deck-Add Picker mode!
     CHECK(tui.screen() == TcgScreen::Album);
     CHECK(tui.isAlbumDeckPickerMode());
     CHECK(tui.albumCatalogFilterIndex() == 2); // Starts filtered to Possuidas!
-    // Clicking an owned card in Album picker mode immediately adds 1 copy to the deck!
-    CHECK(tui.handlePointer(140, 360, true, 0));
+    // Clicking an owned card in Album picker mode immediately adds 1 copy to the deck! (cell 0,0 at x=84..264, y=194..432)
+    CHECK(tui.handlePointer(174, 313, true, 0));
     CHECK(tui.profile().decks[0].cards.size() == beforeSz);
     // Back returns to DeckBuilder (not MainMenu!)
     tui.handleInput(back);
@@ -5512,24 +5531,34 @@ void testTcgM3LobbyBoosterShopDeckBuilderAndAlbum() {
     tui.render(canvas, fonts, 5.0f);
     CHECK(canvasVaried(canvas));
 
-    // R3 toggles cleanly to separate Collection Album screen (with #2 / ??? mystery slots)
+    // R3 toggles cleanly to separate Collection Album screen; L3 toggles keyword hints ON/OFF; filter tabs switch All/Missing/Owned
     tui.handleInput(ui::NavInput{.r3 = true});
     CHECK(tui.screen() == TcgScreen::Album);
     CHECK(!tui.isAlbumDeckPickerMode());
     CHECK(tui.albumCatalogFilterIndex() == 0); // Todas (100)
+    const bool hintsBefore = tui.profile().showKeywordHints;
     tui.handleInput(ui::NavInput{.l3 = true});
-    CHECK(tui.albumCatalogFilterIndex() == 1); // Misteriosas (???)
+    CHECK(tui.profile().showKeywordHints == !hintsBefore);
+    tui.handleInput(ui::NavInput{.l3 = true});
+    CHECK(tui.profile().showKeywordHints == hintsBefore);
+    CHECK(tui.handlePointer(1006, 38, true, 0)); // Faltando
+    CHECK(tui.albumCatalogFilterIndex() == 1);
     tui.render(canvas, fonts, 5.5f);
     CHECK(canvasVaried(canvas));
-    tui.handleInput(ui::NavInput{.l3 = true});
-    CHECK(tui.albumCatalogFilterIndex() == 2); // Possuidas
+    CHECK(tui.handlePointer(835, 38, true, 0)); // Obtidas
+    CHECK(tui.albumCatalogFilterIndex() == 2);
     tui.render(canvas, fonts, 5.7f);
     CHECK(canvasVaried(canvas));
 
-    // Action Card 6 (Sair do Loft) sets exitRequested_
+    // Action Card 7 (Tutorial) opens TutorialSelect, and Action Card 6 (Voltar ao Loft) sets exitRequested_
     tui.openMainMenu(prof, 500, "M3Tester");
-    tui.handleInput(ui::NavInput{.down = true});
-    tui.handleInput(ui::NavInput{.left = true}); // Row 2 wraps 3 -> 6 (Sair do Loft)
+    tui.handleInput(ui::NavInput{.down = true}); // Row 0 -> Row 1 (index 3)
+    tui.handleInput(ui::NavInput{.down = true}); // Row 1 -> Row 2 (index 7: Tutorial)
+    tui.handleInput(accept);
+    CHECK(tui.screen() == TcgScreen::TutorialSelect);
+    tui.handleInput(ui::NavInput{.back = true});
+    CHECK(tui.screen() == TcgScreen::MainMenu);
+    tui.handleInput(ui::NavInput{.right = true}); // index 7 -> index 6 (Voltar ao Loft)
     tui.handleInput(accept);
     CHECK(tui.consumeExitRequest());
 }
@@ -5592,11 +5621,11 @@ void testTcgM4DuelArenaAnimationsAndAutoPass() {
         CHECK(!eng.hasAnyPossibleAction(0));
         eng.playerMut(0).hand.clear();
 
-        // Creature ready to attack => true, unless frozen / 0 attached energy / attackedThisTurn
+        // Creature ready to attack => true even with 0 attached energies, unless frozen / attackedThisTurn
         eng.playerMut(0).creatures[0]->summonedThisTurn = false;
-        CHECK(!eng.hasAnyPossibleAction(0)); // 0 attached energies
+        CHECK(eng.hasAnyPossibleAction(0));  // Ready to attack without energy!
         eng.playerMut(0).creatures[0]->attachedEnergies.push_back({7010, "s01_096", false, false});
-        CHECK(eng.hasAnyPossibleAction(0));  // Ready to attack!
+        CHECK(eng.hasAnyPossibleAction(0));  // Ready to attack with +100/+100!
         eng.playerMut(0).creatures[0]->frozenTurns = 1;
         CHECK(!eng.hasAnyPossibleAction(0)); // Frozen!
         eng.playerMut(0).creatures[0]->frozenTurns = 0;
@@ -5791,6 +5820,11 @@ void testTcgCardZoomAndArtworkShowcase() {
     const xc::ui::NavInput r3{.r3 = true};
     const xc::ui::NavInput l3{.l3 = true};
     tui.openDeckBuilderScreen();
+    // Accept jumps focus to Inspector (0=Keyword, 1=Add, 2=Remove, 3=Tela Cheia); navigate down 3x -> Zoom
+    tui.handleInput(accept);
+    tui.handleInput(xc::ui::NavInput{.down = true});
+    tui.handleInput(xc::ui::NavInput{.down = true});
+    tui.handleInput(xc::ui::NavInput{.down = true});
     tui.handleInput(accept);
     CHECK(tui.isCardZoomOpen());
     CHECK(!tui.isCardZoomFullScreenArt());
@@ -5804,8 +5838,7 @@ void testTcgCardZoomAndArtworkShowcase() {
     CHECK(tui.screen() == TcgScreen::Album);
     tui.handleInput(accept);
     CHECK(!tui.isCardZoomOpen()); // The first card is undiscovered in the starter profile.
-    tui.handleInput(l3);
-    tui.handleInput(l3);
+    CHECK(tui.handlePointer(835, 38, true, 0)); // Obtidas filter tab
     CHECK(tui.albumCatalogFilterIndex() == 2);
     tui.handleInput(accept);
     CHECK(tui.isCardZoomOpen());
@@ -5815,7 +5848,7 @@ void testTcgCardZoomAndArtworkShowcase() {
     tui.handleInput(r3);
     CHECK(tui.screen() == TcgScreen::DeckBuilder);
     const auto before = tui.profile().decks[0].cards.size();
-    tui.handleInput(xc::ui::NavInput{.l1 = true});
+    tui.handleInput(xc::ui::NavInput{.r1 = true});
     CHECK(tui.profile().decks[0].cards.size() == before - 1);
 
     // 3. Booster Shop: unrevealed card refuses zoom; revealed card opens zoom
@@ -8102,7 +8135,7 @@ void testLoftDailyWheelModalSpinAndScreenshots() {
     CHECK(loft.triggerDailySpinNow());
     loft.fastForwardDailySpinAnimation();
     CHECK(loft.dailySpinPhase() == loft::LoftScreen::DailySpinPhase::Revealed);
-    CHECK(loft.dailySpinResult().sliceIndex == 5);
+    CHECK(loft.dailySpinResult().sliceIndex == 4); // Reconciled legacy slice 5 -> current booster slice 4!
     CHECK(loft.dailySpinResult().cards.size() == 5);
     CHECK(loft.map().tcgProfile().packsOpened == 2);
     int totalCards = 0;

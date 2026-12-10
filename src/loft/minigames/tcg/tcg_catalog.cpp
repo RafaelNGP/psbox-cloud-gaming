@@ -440,8 +440,15 @@ int TcgCatalog::copiesUsedInActiveDeck(const TcgProfile& profile, const TcgCardV
 
 bool TcgCatalog::canSellVariant(const TcgProfile& profile, const TcgCardVariantKey& key, int& outAvailableToSell) const {
     const int owned = ownedCount(profile, key);
-    const int lockedInActive = copiesUsedInActiveDeck(profile, key);
-    outAvailableToSell = std::max(0, owned - lockedInActive);
+    int lockedInDecks = copiesUsedInActiveDeck(profile, key);
+    for (const auto& dk : profile.decks) {
+        int cnt = 0;
+        for (const auto& ck : dk.cards) {
+            if (ck == key) ++cnt;
+        }
+        lockedInDecks = std::max(lockedInDecks, cnt);
+    }
+    outAvailableToSell = std::max(0, owned - lockedInDecks);
     return outAvailableToSell > 0;
 }
 
@@ -493,14 +500,14 @@ bool TcgCatalog::sellOneFromCollection(TcgProfile& profile, const TcgCardVariant
 }
 
 bool TcgCatalog::ensureStarterDeckGranted(TcgProfile& profile) const {
-    static constexpr const char* kDefaultDeckNames[4] = {
-        "Chama da Aurora", "Deck Personalizado 2", "Deck Personalizado 3", "Deck Personalizado 4"
+    static constexpr const char* kDefaultDeckNames[5] = {
+        "Chama da Aurora", "Deck Personalizado 2", "Deck Personalizado 3", "Deck Personalizado 4", "Deck Personalizado 5"
     };
 
     if (profile.starterGranted) {
-        // Starter was already granted once: only guarantee the 4 deck slots exist;
+        // Starter was already granted once: only guarantee the 5 deck slots exist (1 per element);
         // NEVER re-populate phantom unowned cards if the user emptied their deck / sold cards.
-        while (profile.decks.size() < 4) {
+        while (profile.decks.size() < 5) {
             TcgDeck d;
             d.name = kDefaultDeckNames[profile.decks.size()];
             profile.decks.push_back(std::move(d));
@@ -552,8 +559,8 @@ bool TcgCatalog::ensureStarterDeckGranted(TcgProfile& profile) const {
         profile.decks[0] = std::move(starter);
     }
 
-    // Ensure 4 deck slots exist for easy customization
-    while (profile.decks.size() < 4) {
+    // Ensure 5 deck slots exist (1 per element) for easy customization
+    while (profile.decks.size() < 5) {
         TcgDeck d;
         d.name = kDefaultDeckNames[profile.decks.size()];
         profile.decks.push_back(std::move(d));
@@ -638,9 +645,20 @@ bool TcgCatalog::canAddToDeck(const TcgDeck& deck, const TcgProfile& profile,
     return true;
 }
 
-void TcgCatalog::autoCompleteDeck(TcgDeck& deck, const TcgProfile& profile) const {
-    // Fill remaining deck slots cleanly with owned cards (prioritizing Basic Energies up to 10, then Cost-0 creatures, then highest rarity)
-    std::vector<TcgCollectionEntry> sorted = profile.collection;
+void TcgCatalog::autoCompleteDeck(TcgDeck& deck, const TcgProfile& profile, uint8_t allowedElemMask) const {
+    // Fill remaining deck slots cleanly with owned cards (respecting allowedElemMask when != 0),
+    // prioritizing Basic Energies up to 10, then highest rarity & low cost, and ALWAYS grouping Basic Energies at the end!
+    auto matchesMask = [&](const TcgCardDef* d) {
+        if (!d) return false;
+        if (allowedElemMask == 0) return true;
+        return (allowedElemMask & (1u << static_cast<int>(d->element))) != 0;
+    };
+
+    std::vector<TcgCollectionEntry> sorted;
+    sorted.reserve(profile.collection.size());
+    for (const auto& e : profile.collection) {
+        if (matchesMask(findCard(e.cardId))) sorted.push_back(e);
+    }
     std::sort(sorted.begin(), sorted.end(), [&](const TcgCollectionEntry& a, const TcgCollectionEntry& b) {
         const TcgCardDef* da = findCard(a.cardId);
         const TcgCardDef* db = findCard(b.cardId);
@@ -658,7 +676,7 @@ void TcgCatalog::autoCompleteDeck(TcgDeck& deck, const TcgProfile& profile) cons
         if (d && d->isBasicEnergy()) ++energyInDeck;
     }
 
-    // Pass 1: bring Basic Energies up to ~10
+    // Pass 1: bring Basic Energies up to ~10 (matching active element filters!)
     for (const auto& e : sorted) {
         if (static_cast<int>(deck.cards.size()) >= balance_.maxDeckSize || energyInDeck >= 10) break;
         const TcgCardDef* d = findCard(e.cardId);
@@ -671,7 +689,7 @@ void TcgCatalog::autoCompleteDeck(TcgDeck& deck, const TcgProfile& profile) cons
         }
     }
 
-    // Pass 2: fill non-energies (preferring creatures & spells)
+    // Pass 2: fill non-energies (creatures, spells, equipment, fields, traps matching active element filters!)
     for (const auto& e : sorted) {
         if (static_cast<int>(deck.cards.size()) >= balance_.maxDeckSize) break;
         const TcgCardDef* d = findCard(e.cardId);
@@ -683,7 +701,7 @@ void TcgCatalog::autoCompleteDeck(TcgDeck& deck, const TcgProfile& profile) cons
         }
     }
 
-    // Pass 3: top up with remaining energies if still under 30
+    // Pass 3: top up with remaining matching energies if still under 30
     for (const auto& e : sorted) {
         if (static_cast<int>(deck.cards.size()) >= balance_.maxDeckSize) break;
         const TcgCardVariantKey key = e.key();
@@ -692,6 +710,17 @@ void TcgCatalog::autoCompleteDeck(TcgDeck& deck, const TcgProfile& profile) cons
             deck.cards.push_back(key);
         }
     }
+
+    // Always place Basic Energies grouped cleanly at the END of the deck!
+    std::stable_sort(deck.cards.begin(), deck.cards.end(), [&](const TcgCardVariantKey& a, const TcgCardVariantKey& b) {
+        const TcgCardDef* da = findCard(a.cardId);
+        const TcgCardDef* db = findCard(b.cardId);
+        const bool ea = da && da->isBasicEnergy();
+        const bool eb = db && db->isBasicEnergy();
+        if (ea != eb) return !ea; // Non-energies first, Basic Energies always at the END!
+        if (ea && eb && da->element != db->element) return static_cast<int>(da->element) < static_cast<int>(db->element);
+        return false;
+    });
 }
 
 TcgRarity TcgCatalog::rollRarityPureLuck(uint32_t& rngState) const {

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <map>
 #include <mutex>
 
 #include "platform/platform.h"
@@ -225,6 +226,107 @@ void renderAstrolabeStage(ui::Canvas& canvas,
     }
 }
 
+namespace {
+
+// Cached 9-slice / bilinear plaque resizer so sculpted TCG plaques render at ANY button size (never flat fallback!)
+const ui::Image* getScaledPlaqueArt(OnlineArtId plaqueArt, int targetW, int targetH) {
+    const ui::Image* src = loadOnlineUiArt(plaqueArt);
+    if (!src || src->w <= 0 || src->h <= 0 || targetW <= 0 || targetH <= 0) return nullptr;
+    if (src->w == targetW && src->h == targetH) return src;
+
+    struct CacheKey {
+        uint8_t id;
+        int w;
+        int h;
+        bool operator<(const CacheKey& o) const {
+            if (id != o.id) return id < o.id;
+            if (w != o.w) return w < o.w;
+            return h < o.h;
+        }
+    };
+    static std::mutex sMtx;
+    static std::map<CacheKey, ui::Image> sCache;
+    std::lock_guard<std::mutex> lk(sMtx);
+    const CacheKey key{static_cast<uint8_t>(plaqueArt), targetW, targetH};
+    if (auto it = sCache.find(key); it != sCache.end()) return &it->second;
+
+    // 9-slice horizontal (preserve ornate beveled left/right caps proportionally) + vertical bilinear
+    ui::Image out;
+    out.w = targetW;
+    out.h = targetH;
+    out.px.resize(static_cast<size_t>(targetW) * static_cast<size_t>(targetH));
+
+    const int srcCap = std::min(src->w / 4, 42);
+    const float syScale = static_cast<float>(targetH) / static_cast<float>(src->h);
+    const int dstCap = std::min(targetW / 3, std::max(8, static_cast<int>(srcCap * syScale)));
+
+    auto sampleSrc = [&](float sx, float sy) -> uint32_t {
+        const float cx = std::clamp(sx, 0.0f, static_cast<float>(src->w - 1));
+        const float cy = std::clamp(sy, 0.0f, static_cast<float>(src->h - 1));
+        const int x0 = static_cast<int>(cx);
+        const int y0 = static_cast<int>(cy);
+        const int x1 = std::min(x0 + 1, src->w - 1);
+        const int y1 = std::min(y0 + 1, src->h - 1);
+        const float fx = cx - static_cast<float>(x0);
+        const float fy = cy - static_cast<float>(y0);
+        const uint32_t c00 = src->px[static_cast<size_t>(y0) * src->w + x0];
+        const uint32_t c10 = src->px[static_cast<size_t>(y0) * src->w + x1];
+        const uint32_t c01 = src->px[static_cast<size_t>(y1) * src->w + x0];
+        const uint32_t c11 = src->px[static_cast<size_t>(y1) * src->w + x1];
+        auto lerpCh = [&](int shift) -> uint32_t {
+            const float a = static_cast<float>((c00 >> shift) & 0xFFu);
+            const float b = static_cast<float>((c10 >> shift) & 0xFFu);
+            const float c = static_cast<float>((c01 >> shift) & 0xFFu);
+            const float d = static_cast<float>((c11 >> shift) & 0xFFu);
+            const float top = a + (b - a) * fx;
+            const float bot = c + (d - c) * fx;
+            return static_cast<uint32_t>(std::clamp(top + (bot - top) * fy + 0.5f, 0.0f, 255.0f));
+        };
+        return (lerpCh(24) << 24) | (lerpCh(16) << 16) | (lerpCh(8) << 8) | lerpCh(0);
+    };
+
+    const int dstMidW = std::max(1, targetW - 2 * dstCap);
+    const int srcMidW = std::max(1, src->w - 2 * srcCap);
+    for (int y = 0; y < targetH; ++y) {
+        const float sy = (static_cast<float>(y) + 0.5f) * static_cast<float>(src->h) / static_cast<float>(targetH) - 0.5f;
+        uint32_t* dstRow = out.px.data() + static_cast<size_t>(y) * targetW;
+        for (int x = 0; x < targetW; ++x) {
+            float sx = 0.0f;
+            if (x < dstCap) {
+                sx = (static_cast<float>(x) + 0.5f) * static_cast<float>(srcCap) / static_cast<float>(dstCap) - 0.5f;
+            } else if (x >= targetW - dstCap) {
+                const int rx = x - (targetW - dstCap);
+                sx = static_cast<float>(src->w - srcCap) +
+                     (static_cast<float>(rx) + 0.5f) * static_cast<float>(srcCap) / static_cast<float>(dstCap) - 0.5f;
+            } else {
+                sx = static_cast<float>(srcCap) +
+                     (static_cast<float>(x - dstCap) + 0.5f) * static_cast<float>(srcMidW) / static_cast<float>(dstMidW) - 0.5f;
+            }
+            dstRow[x] = sampleSrc(sx, sy);
+        }
+    }
+    if (sCache.size() > 160) sCache.clear();
+    auto [it, _] = sCache.emplace(key, std::move(out));
+    return &it->second;
+}
+
+std::string formatGoldDots(int value) {
+    const bool neg = value < 0;
+    std::string raw = std::to_string(neg ? -value : value);
+    std::string out;
+    int cnt = 0;
+    for (int i = static_cast<int>(raw.size()) - 1; i >= 0; --i) {
+        if (cnt > 0 && cnt % 3 == 0) out.push_back('.');
+        out.push_back(raw[static_cast<size_t>(i)]);
+        ++cnt;
+    }
+    if (neg) out.push_back('-');
+    std::reverse(out.begin(), out.end());
+    return out;
+}
+
+} // namespace
+
 void drawOnlinePlaqueButton(ui::Canvas& canvas,
                             const ui::Fonts& fonts,
                             const ui::Rect& rect,
@@ -237,21 +339,29 @@ void drawOnlinePlaqueButton(ui::Canvas& canvas,
                             float nowSec,
                             bool shimmer,
                             const ui::Image* leadingIcon) {
-    if (const auto* img = loadOnlineUiArt(plaqueArt); img && img->w == rect.w && img->h == rect.h) {
+    if (const auto* img = getScaledPlaqueArt(plaqueArt, rect.w, rect.h)) {
         if (focused && !disabled) {
-            const float pulse = 0.5f + 0.5f * std::sin(nowSec * 5.2f);
-            const uint8_t ga = static_cast<uint8_t>(75 + pulse * 70.0f);
-            canvas.strokeRect({rect.x + 12, rect.y - 2, rect.w - 24, rect.h + 4},
-                              ui::rgba(253, 232, 146, ga), 2, 18);
+            const float pulse = 0.5f + 0.5f * std::sin(nowSec * 5.6f);
+            const uint8_t outerA = static_cast<uint8_t>(110 + pulse * 95.0f);
+            // Unmistakable golden outer aura + crisp bright focus frame
+            canvas.strokeRect({rect.x - 4, rect.y - 4, rect.w + 8, rect.h + 8},
+                              ui::rgba(253, 224, 71, outerA), 3, 12);
+            canvas.strokeRect({rect.x - 2, rect.y - 2, rect.w + 4, rect.h + 4},
+                              ui::rgba(255, 248, 196, 255), 2, 11);
         }
-        canvas.drawImage(*img, rect.x, rect.y, disabled ? 168 : 255);
+        canvas.drawImage(*img, rect.x, rect.y, disabled ? 148 : 255);
+        if (focused && !disabled) {
+            // Subtle warm inner highlight wash so focused button visibly illuminates
+            canvas.fillRect({rect.x + 6, rect.y + 4, std::max(4, rect.w - 12), std::max(4, rect.h - 8)},
+                            ui::rgba(255, 245, 190, 42), 8);
+        }
         if (shimmer && !disabled) {
             const float phase = std::fmod(nowSec * 0.34f, 1.0f);
             if (phase < 0.62f) {
                 const float t = phase / 0.62f;
                 const int sw = std::max(36, rect.w / 5);
                 const int sx = rect.x + 26 + static_cast<int>((rect.w - 52 - sw) * t);
-                const ui::Rect clipBox{rect.x + 28, rect.y + 10, rect.w - 56, rect.h - 20};
+                const ui::Rect clipBox{rect.x + 28, rect.y + 10, std::max(4, rect.w - 56), std::max(4, rect.h - 20)};
                 const ui::Rect prevClip = canvas.clip();
                 canvas.setClip(clipBox);
                 canvas.gradientH({sx, clipBox.y, sw / 2, clipBox.h},
@@ -269,14 +379,14 @@ void drawOnlinePlaqueButton(ui::Canvas& canvas,
     }
 
     const ui::Color fg = disabled
-                             ? ui::rgba(218, 198, 152, 195)
-                             : (focused ? ui::rgba(255, 252, 236) : kColGoldWarm);
+                             ? ui::rgba(218, 198, 152, 185)
+                             : (focused ? ui::rgba(255, 255, 242) : kColGoldWarm);
     if (leadingIcon && leadingIcon->w > 0) {
         const int gap = 8;
-        const int availW = std::max(10, rect.w - 44 - leadingIcon->w - gap);
+        const int availW = std::max(10, rect.w - 32 - leadingIcon->w - gap);
         const int tw = std::min(availW, fonts.bold.measure(label, fontSize));
         const int totalW = leadingIcon->w + gap + tw;
-        const int sx = rect.x + std::max(18, (rect.w - totalW) / 2);
+        const int sx = rect.x + std::max(12, (rect.w - totalW) / 2);
         canvas.drawImage(*leadingIcon, sx, rect.y + (rect.h - leadingIcon->h) / 2, disabled ? 190 : 255);
         const int ty = fonts.bold.centeredY(rect.y, rect.h, fontSize);
         fonts.bold.drawTruncated(canvas, label, sx + leadingIcon->w + gap, ty + 2, fontSize, availW, ui::rgba(3, 8, 18, 225));
@@ -284,6 +394,31 @@ void drawOnlinePlaqueButton(ui::Canvas& canvas,
     } else {
         drawEmbossedCentered(canvas, fonts.bold, label, rect, fontSize, fg);
     }
+}
+
+void drawPsBoxGoldPill(ui::Canvas& canvas,
+                       const ui::Fonts& fonts,
+                       const ui::Rect& rect,
+                       int goldAmount) {
+    const int rad = rect.h / 2;
+    canvas.fillRect(rect, ui::rgba(20, 15, 13, 236), rad);
+    canvas.strokeRect(rect, ui::rgba(228, 184, 86, 235), 2, rad);
+    int numX = rect.x + 14;
+    if (const auto* coin = loadOnlineUiArt(OnlineArtId::IconGoldCoin22)) {
+        canvas.drawImage(*coin, rect.x + 13, rect.y + (rect.h - coin->h) / 2);
+        numX = rect.x + 13 + coin->w + 9;
+    }
+    const std::string numStr = formatGoldDots(goldAmount);
+    const int numPx = rect.h >= 46 ? 17 : 15;
+    const int lblPx = rect.h >= 46 ? 13 : 12;
+    const std::string lblStr = "PSBox Gold";
+    const int lblW = fonts.semibold.measure(lblStr, lblPx);
+    const int lblX = rect.x + rect.w - 16 - lblW;
+    const int numMaxW = std::max(40, lblX - numX - 10);
+    fonts.bold.drawTruncated(canvas, numStr, numX, fonts.bold.centeredY(rect.y, rect.h, numPx),
+                             numPx, numMaxW, ui::rgba(255, 246, 214));
+    fonts.semibold.draw(canvas, lblStr, lblX, fonts.semibold.centeredY(rect.y, rect.h, lblPx),
+                        lblPx, ui::rgba(232, 192, 102));
 }
 
 void RoomPinPad::setCode(std::string_view raw) {

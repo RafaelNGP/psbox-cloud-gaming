@@ -257,6 +257,7 @@ struct LobbyLayout {
     ui::Rect carousel{32, 16, 1856, 420};
     ui::Rect actionCardRect(int i) const {
         if (i == 6) return {1580, 1020, 308, 48};
+        if (i == 7) return {1248, 1020, 316, 48};
         if (i >= 3) return {32 + (i - 3) * 624, 835, 608, 175};
         int x = 32;
         for (int j = 0; j < i; ++j)
@@ -271,16 +272,16 @@ struct LobbyLayout {
 };
 
 struct AiTierSelectLayout {
-    ui::Rect infoBanner{40, 98, 1344, 48};
-    ui::Rect practiceBtn{1400, 98, 480, 48};
-    ui::Rect backBtn{40, 1004, 224, 54};
+    ui::Rect backBtn{36, 22, 172, 44};
+    ui::Rect practiceBtn{1536, 106, 344, 52};
+    ui::Rect infoBanner{44, 108, 1472, 48};
 
     ui::Rect tierCardRect(int tierIdx) const {
-        return {40 + tierIdx * 466, 166, 442, 816};
+        return {48 + tierIdx * 462, 196, 438, 796};
     }
     ui::Rect tierStartBtn(int tierIdx) const {
         const ui::Rect r = tierCardRect(tierIdx);
-        return {r.x + 22, r.y + r.h - 74, r.w - 44, 54};
+        return {r.x + (r.w - 344) / 2, r.y + r.h - 110, 344, 54};
     }
 };
 
@@ -404,7 +405,7 @@ struct OnlineLobbyLayout {
     ui::Rect backBtn{38, 22, 172, 46};
     ui::Rect casualTab{710, 20, 240, 50};
     ui::Rect rankedTab{962, 20, 240, 50};
-    ui::Rect presencePill{1352, 22, 306, 46};
+    ui::Rect presencePill{1546, 22, 336, 46};
     ui::Rect goldPill{1670, 22, 212, 46};
 
     ui::Rect deckPanel{64, 196, 412, 540};
@@ -437,7 +438,7 @@ inline ui::Rect onlineTrapModePillRect() {
 }
 
 const char* deckDisplayName(const std::string& name) {
-    constexpr const char* defaults[] = {"Chama da Aurora", "Deck Personalizado 2", "Deck Personalizado 3", "Deck Personalizado 4"};
+    constexpr const char* defaults[] = {"Chama da Aurora", "Deck Personalizado 2", "Deck Personalizado 3", "Deck Personalizado 4", "Deck Personalizado 5"};
     for (const auto* value : defaults)
         if (name == value) return tcgText(value);
     return name.c_str();
@@ -492,8 +493,8 @@ struct DuelLayout {
             centerStrip = {28, 454, 1864, 60};
             endTurnBtn = {1548, 462, 336, 44};
             plyBar = {28, 959, 1864, 60};
-            oppPvBox = {50, 37, 730, 32};
-            plyPvBox = {50, 969, 730, 32};
+            oppPvBox = {48, 28, 368, 42};
+            plyPvBox = {48, 962, 368, 42};
             oppHandArea = {1130, 23, 450, 78};
             for (int side = 0; side < 2; ++side) {
                 const int centerY = side == 0 ? 757 : 281;
@@ -512,26 +513,102 @@ struct DuelLayout {
 };
 
 ui::Rect duelHandCardRect(const DuelLayout& L, int count, int idx, bool focused, bool tucked = false) {
-    const int cw = tucked ? 164 : (focused ? 182 : 168);
-    const int ch = tucked ? 232 : (focused ? 258 : 238);
-    const int spanW = 1320;
+    const int cw = tucked ? 172 : (focused ? 206 : 192);
+    const int ch = tucked ? 242 : (focused ? 290 : 270);
+    const int spanW = 1420;
     const int centerX = L.playmat.x + L.playmat.w / 2;
     if (count <= 0) return {centerX - cw / 2, 794, cw, ch};
 
-    const int baseCw = tucked ? 164 : 168;
-    const int step = (count <= 1) ? 0 : std::min(baseCw + 12, std::max(84, (spanW - baseCw) / (count - 1)));
+    const int baseCw = tucked ? 172 : 192;
+    const int step = (count <= 1) ? 0 : std::min(baseCw + 12, std::max(92, (spanW - baseCw) / (count - 1)));
     const int totalW = baseCw + step * (count - 1);
     const int x0 = centerX - totalW / 2;
 
     // Gentle hand arc across cards (edges curve slightly lower)
     const float mid = 0.5f * static_cast<float>(count - 1);
     const float dist = std::abs(static_cast<float>(idx) - mid);
-    const int arcDrop = tucked ? 0 : static_cast<int>(std::lround(dist * dist * 1.4f));
+    const int arcDrop = tucked ? 0 : static_cast<int>(std::lround(dist * dist * 1.2f));
 
     int cx = x0 + idx * step + (baseCw - cw) / 2;
     int cy = tucked ? (884 + arcDrop) : (focused ? 768 : std::min(798, 790 + arcDrop));
-    if (kExpandedArena) cy = tucked ? kH : (focused ? 696 : 717 + std::min(12, arcDrop));
+    if (kExpandedArena) cy = tucked ? kH : (focused ? 748 : 776 + std::min(12, arcDrop));
     return {cx, cy, cw, ch};
+}
+
+// Reusable Option B: Sculpted 8-Segment Chamfered Antique-Gold PV Bar (500 PV per segment)
+void drawSegmentedPvBar(ui::Canvas& canvas,
+                        const ui::Fonts& fonts,
+                        ui::Rect bar,
+                        int hp,
+                        int maxBaseHp,
+                        bool isEnemy,
+                        bool targeted,
+                        float nowSec) {
+    const float pulse = 0.5f + 0.5f * std::sin(nowSec * 6.0f);
+    const ui::Color goldOuter = targeted ? ui::rgba(254, 240, 138, 255) : ui::rgba(218, 178, 94, 248);
+    const ui::Color goldInner = targeted ? ui::rgba(250, 204, 21, 245) : ui::rgba(148, 114, 52, 230);
+    const ui::Color segTop = isEnemy ? ui::rgba(239, 68, 68, 255) : ui::rgba(52, 211, 153, 255);
+    const ui::Color segBot = isEnemy ? ui::rgba(153, 27, 27, 255) : ui::rgba(5, 150, 105, 255);
+    const ui::Color segGlow = isEnemy ? ui::rgba(252, 165, 165, 220) : ui::rgba(167, 243, 208, 220);
+
+    // Subtle drop shadow & target pulse halo
+    if (targeted) {
+        const uint8_t haloA = static_cast<uint8_t>(55 + static_cast<int>(pulse * 70.0f));
+        canvas.fillRect({bar.x - 6, bar.y - 6, bar.w + 12, bar.h + 12}, ui::rgba(250, 204, 21, haloA), 12);
+    }
+    canvas.fillRect({bar.x + 2, bar.y + 4, bar.w, bar.h}, ui::rgba(0, 0, 0, 155), 9);
+
+    // Sculpted chamfered antique-gold metallic outer plaque
+    canvas.fillRect(bar, ui::rgba(16, 22, 38, 246), 8);
+    canvas.strokeRect(bar, goldOuter, targeted ? 3 : 2, 8);
+    canvas.strokeRect({bar.x + 3, bar.y + 3, bar.w - 6, bar.h - 6}, goldInner, 1, 6);
+
+    // Decorative left/right corner filigree diamonds
+    const float midY = static_cast<float>(bar.y) + static_cast<float>(bar.h) * 0.5f;
+    canvas.fillCircle(static_cast<float>(bar.x + 6), midY, 3.0f, goldOuter);
+    canvas.fillCircle(static_cast<float>(bar.x + bar.w - 6), midY, 3.0f, goldOuter);
+
+    // Right-side sculpted PV numeric readout capsule (leaves clean space for 8 segments on the left)
+    const std::string pvText = std::to_string(std::max(0, hp)) + tcgText(" PV");
+    const int pvBadgeW = 104;
+    const ui::Rect pvBadge{bar.x + bar.w - pvBadgeW - 10, bar.y + 6, pvBadgeW, bar.h - 12};
+    canvas.fillRect(pvBadge, ui::rgba(10, 14, 26, 235), 5);
+    canvas.strokeRect(pvBadge, ui::withAlpha(goldOuter, 175), 1, 5);
+    const int tw = fonts.bold.measure(pvText, 17);
+    drawOutlinedText(canvas, fonts.bold, pvText,
+                     pvBadge.x + (pvBadge.w - tw) / 2,
+                     fonts.bold.centeredY(pvBadge.y, pvBadge.h, 17), 17,
+                     targeted ? ui::rgba(254, 240, 138) : kTextPrimary, ui::rgba(10, 12, 18), 1);
+
+    // 8 Discrete Glowing Segments inside dark recessed channel (500 PV each)
+    constexpr int kSegments = 8;
+    const int chanX = bar.x + 14;
+    const int chanY = bar.y + 9;
+    const int chanW = pvBadge.x - chanX - 10;
+    const int chanH = bar.h - 18;
+    canvas.fillRect({chanX - 2, chanY - 2, chanW + 4, chanH + 4}, ui::rgba(7, 10, 18, 240), 5);
+    canvas.strokeRect({chanX - 2, chanY - 2, chanW + 4, chanH + 4}, ui::rgba(90, 74, 44, 175), 1, 5);
+
+    const int gap = 4;
+    const int segW = std::max(8, (chanW - gap * (kSegments - 1)) / kSegments);
+    const float denom = static_cast<float>(std::max(1, maxBaseHp));
+    const float exactFilled = std::clamp(static_cast<float>(hp) / denom, 0.0f, 1.0f) * static_cast<float>(kSegments);
+
+    for (int i = 0; i < kSegments; ++i) {
+        const ui::Rect sr{chanX + i * (segW + gap), chanY, segW, chanH};
+        canvas.fillRect(sr, ui::rgba(24, 30, 44, 220), 3);
+        const float frac = std::clamp(exactFilled - static_cast<float>(i), 0.0f, 1.0f);
+        if (frac > 0.01f) {
+            const int fw = std::max(3, static_cast<int>(std::lround(static_cast<float>(sr.w) * frac)));
+            const ui::Rect fr{sr.x, sr.y, fw, sr.h};
+            canvas.gradientV(fr, segTop, segBot);
+            // Crisp specular top highlight inside segment
+            canvas.fillRect({fr.x + 1, fr.y + 1, std::max(1, fr.w - 2), 4}, ui::withAlpha(segGlow, 145), 1);
+            canvas.strokeRect(fr, ui::withAlpha(segGlow, 175), 1, 2);
+        } else {
+            canvas.strokeRect(sr, ui::rgba(56, 68, 92, 130), 1, 2);
+        }
+    }
 }
 
 ui::Rect oppHandCardRect(const DuelLayout& L, int count, int idx) {
@@ -724,47 +801,1424 @@ std::shared_ptr<const ui::Image> getCachedStylizedPlaymat(const DuelLayout& L,
 }
 
 
-// Shared Deck Builder Grid Geometry (5 cols x 2 visible rows)
+// Unified Strategist Desk Geometry (v11 — 2x3 element tabs aligning Collection & Deck grids at y=294, K/D/T stats, L3 keyword hints!)
 struct AlbumLayout {
-    static constexpr int kCols = 5;
-    static constexpr int kVisRows = 2;
-    ui::Rect gridArea{28, 152, 1280, 848};
-    ui::Rect rightDock{1332, 152, 560, 848};
-    int cellW = 242;
-    int cellH = 408;
-    int colGap = 16;
-    int rowGap = 24;
+    static constexpr int kCols = 5;       // 5x3 visible + 4th-row peek + vertical scroll
+    static constexpr int kVisRows = 3;
+    static constexpr int kColCols = 3;    // 3x3 visible + 4th-row peek — EXACT SAME 144x202 card size as Deck!
+    static constexpr int kColVisRows = 3;
 
+    // Slim Top Sculpted Wood Header Bar (y=0..58 gold trim; buttons centered cleanly at y=8..48!)
+    ui::Rect backBtn{32, 8, 148, 40};
+    ui::Rect goldPill{1596, 8, 292, 40};
+
+    // Unified Playmat Left Division (EXACT vertical centering inside stitched teal mat y=102..1050: 55px top = 55px bottom!)
+    ui::Rect inspPanel{50, 112, 348, 922};
+    ui::Rect inspCardRect{52, 209, 344, 482};   // Vertically centered 5:7 card with 18px margin from stitched edge!
+    ui::Rect kwLinkRect{334, 469, 56, 56};      // Hit rect over circular Keyword token at bottom-right of artwork/type bar!
+    ui::Rect statsBoxRect{52, 747, 344, 94};    // Card Performance (Abates / Mortes / Empates / Vitórias)
+    ui::Rect inspAddRemRect{52, 865, 344, 54};  // Unified sculpted split button: Left=Adicionar (green), Right=Remover (red)!
+    ui::Rect inspBtnAdd{52, 865, 172, 54};      // Left half hit rect
+    ui::Rect inspBtnRem{224, 865, 172, 54};     // Right half hit rect
+    ui::Rect inspBtnZoom{52, 941, 344, 54};
+
+    // Unified Playmat Center Division (x=416..1238, y=110..1038)
+    ui::Rect deckHeaderRect{416, 110, 822, 126};
+    ui::Rect editDeckBtn{432, 155, 36, 36};     // Vertically centered inside deckHeaderRect (y=110..236)!
+    // 4 Action Buttons in exact requested order: 0=Deck Ativo, 1=Ordem, 2=Auto-Completar, 3=Limpar Deck
+    ui::Rect deckSwitchBtn{416, 250, 264, 44};
+    ui::Rect sortDeckBtn{688, 250, 186, 44};
+    ui::Rect autoCompleteBtn{882, 250, 182, 44};
+    ui::Rect clearDeckBtn{1072, 250, 166, 44};
+    ui::Rect gridArea{416, 308, 800, 730};
+    int cellW = 152;
+    int cellH = 213;
+    int colGap = 10;
+    int rowGap = 14;
+
+    // Right Clean Mitered Walnut & Felt Collection Tray (snug 8px next to Teal Mat! Felt x=1312..1870, y=116..1034!)
+    ui::Rect rightDock{1312, 116, 558, 918};
+    ui::Rect collectionArea{1320, 252, 534, 774};
+    int colCellW = 168;
+    int colCellH = 235;
+    int colCellGapX = 15;
+    int colCellGapY = 14;
+
+    ui::Rect deckActionRect(int idx) const {
+        if (idx == 0) return deckSwitchBtn;
+        if (idx == 1) return sortDeckBtn;
+        if (idx == 2) return autoCompleteBtn;
+        if (idx == 3) return clearDeckBtn;
+        return editDeckBtn;
+    }
     ui::Rect cellRect(int visRow, int col) const {
         return {gridArea.x + col * (cellW + colGap), gridArea.y + visRow * (cellH + rowGap), cellW, cellH};
     }
+    ui::Rect colCellRect(int visRow, int col) const {
+        return {collectionArea.x + col * (colCellW + colCellGapX), collectionArea.y + visRow * (colCellH + colCellGapY), colCellW, colCellH};
+    }
+    // Stacked Dual 5-Segment Toggle Ribbons FLUSH at the top of the Right Walnut Tray (aligned with Deck Info Box y=110..236!)
+    ui::Rect elemRibbonRect{1318, 120, 546, 58};
+    ui::Rect kindRibbonRect{1318, 184, 546, 52};
+    ui::Rect elemTabRect(int idx) const {
+        const int clamped = std::clamp(idx, 0, 4);
+        const int tipW = 6;
+        const int innerX = elemRibbonRect.x + tipW;
+        const int innerW = elemRibbonRect.w - tipW * 2;
+        const int x0 = (clamped == 0) ? elemRibbonRect.x : (innerX + (clamped * innerW) / 5);
+        const int x1 = (clamped == 4) ? (elemRibbonRect.x + elemRibbonRect.w) : (innerX + ((clamped + 1) * innerW) / 5);
+        return {x0, elemRibbonRect.y, x1 - x0, elemRibbonRect.h};
+    }
+    ui::Rect colFilterRect(int idx) const {
+        const int clamped = std::clamp(idx, 0, 4);
+        const int tipW = 6;
+        const int innerX = kindRibbonRect.x + tipW;
+        const int innerW = kindRibbonRect.w - tipW * 2;
+        const int x0 = (clamped == 0) ? kindRibbonRect.x : (innerX + (clamped * innerW) / 5);
+        const int x1 = (clamped == 4) ? (kindRibbonRect.x + kindRibbonRect.w) : (innerX + ((clamped + 1) * innerW) / 5);
+        return {x0, kindRibbonRect.y, x1 - x0, kindRibbonRect.h};
+    }
+    ui::Rect inspBtnRect(int idx) const {
+        // 0=Keyword token, 1=Add, 2=Remove, 3=Zoom
+        if (idx == 0) return kwLinkRect;
+        if (idx == 1) return inspBtnAdd;
+        if (idx == 2) return inspBtnRem;
+        return inspBtnZoom;
+    }
 };
 
-// Dedicated Album Catalog Grid Geometry (5 cols x 2 visible rows below summary banner)
+// Collector Binder + Sepia Encyclopedia Album Geometry (v8 — slim 76px top bar, expanded 6x3 binder + folio!)
 struct AlbumCatalogLayout {
-    static constexpr int kCols = 5;
-    static constexpr int kVisRows = 2;
-    ui::Rect summaryBanner{28, 92, 1864, 68};
-    ui::Rect gridArea{28, 224, 1280, 790};
-    ui::Rect rightDock{1332, 224, 560, 790};
-    int cellW = 242;
-    int cellH = 384;
-    int colGap = 16;
+    static constexpr int kCols = 6;
+    static constexpr int kVisRows = 3;
+
+    // Slim Top Sculpted Wood Header Bar (y=0..76, buttons centered at y=16..60!)
+    ui::Rect backBtn{32, 16, 148, 44};
+    ui::Rect goldPill{1596, 16, 292, 44};
+
+    // Left Stitched Navy Binder safe interior (expanded 6x3 original 5:7 normal-format cards!)
+    ui::Rect gridArea{60, 194, 1176, 816};
+    int cellW = 186;
+    int cellH = 260;
+    int colGap = 12;
     int rowGap = 18;
 
+    // Right Sepia Encyclopedia Folio:
+    // - No card selected: Collection Statistics (overall + 5 elements + Normal/Foil/Full-Art bars)
+    // - Card selected: Enlarged 448x628 card (no Set Progress box!) + 70%/30% Split Inspect/Sell button
+    ui::Rect rightDock{1324, 130, 536, 904};
+    ui::Rect progCardRect{1352, 146, 480, 62};
+    ui::Rect inspCardRect{1368, 196, 448, 628}; // Majestic 448x628 5:7 card filling the freed vertical space!
+    ui::Rect kwLinkRect{1742, 536, 68, 68};     // Hit rect over circular Keyword token at bottom-right of artwork/type bar!
+    ui::Rect inspSplitRect{1352, 876, 480, 58}; // 70% Inspect (w=336) | 30% Hold-to-Sell (w=144)
+
+    // Unified Sculpted Toggle Ribbons in Album (matching Deck Builder ribbon style 100%!)
+    ui::Rect catalogRibbonRect{548, 16, 732, 44}; // 4-segment: Todas | Obtidas | Faltando | Vendáveis
+    ui::Rect elemRibbonRect{60, 138, 452, 46};    // 5-segment: Fire | Frost | Nature | Light | Shadow
+    ui::Rect kindRibbonRect{524, 138, 452, 46};   // 5-segment: Creatures | Spells | Equipment | Traps | Fields
+    ui::Rect sortRibbonRect{988, 138, 248, 46};   // 1-segment: Ordem: Set #01 ↑
+
+    ui::Rect filterTabRect(int idx) const {
+        const int clamped = std::clamp(idx, 0, 3);
+        const int tipW = 6;
+        const int innerX = catalogRibbonRect.x + tipW;
+        const int innerW = catalogRibbonRect.w - tipW * 2;
+        const int x0 = (clamped == 0) ? catalogRibbonRect.x : (innerX + (clamped * innerW) / 4);
+        const int x1 = (clamped == 3) ? (catalogRibbonRect.x + catalogRibbonRect.w) : (innerX + ((clamped + 1) * innerW) / 4);
+        return {x0, catalogRibbonRect.y, x1 - x0, catalogRibbonRect.h};
+    }
+    ui::Rect elemTabRect(int idx) const {
+        // 0..4 = Elemental Ribbon, 5..9 = Card-Type Ribbon, 10 = Sort Ribbon
+        if (idx < 5) {
+            const int tipW = 6;
+            const int innerX = elemRibbonRect.x + tipW;
+            const int innerW = elemRibbonRect.w - tipW * 2;
+            const int x0 = (idx == 0) ? elemRibbonRect.x : (innerX + (idx * innerW) / 5);
+            const int x1 = (idx == 4) ? (elemRibbonRect.x + elemRibbonRect.w) : (innerX + ((idx + 1) * innerW) / 5);
+            return {x0, elemRibbonRect.y, x1 - x0, elemRibbonRect.h};
+        }
+        if (idx < 10) {
+            const int k = idx - 5;
+            const int tipW = 6;
+            const int innerX = kindRibbonRect.x + tipW;
+            const int innerW = kindRibbonRect.w - tipW * 2;
+            const int x0 = (k == 0) ? kindRibbonRect.x : (innerX + (k * innerW) / 5);
+            const int x1 = (k == 4) ? (kindRibbonRect.x + kindRibbonRect.w) : (innerX + ((k + 1) * innerW) / 5);
+            return {x0, kindRibbonRect.y, x1 - x0, kindRibbonRect.h};
+        }
+        return sortRibbonRect;
+    }
     ui::Rect cellRect(int visRow, int col) const {
         return {gridArea.x + col * (cellW + colGap), gridArea.y + visRow * (cellH + rowGap), cellW, cellH};
     }
+    ui::Rect inspBtnRect(int idx) const {
+        // 0 = Keyword token, 1 = 70% Tela Cheia, 2 = 30% Vender Extra (hold 3s)
+        if (idx == 0) return kwLinkRect;
+        const int leftW = (inspSplitRect.w * 70) / 100;
+        if (idx == 1) return {inspSplitRect.x, inspSplitRect.y, leftW, inspSplitRect.h};
+        return {inspSplitRect.x + leftW, inspSplitRect.y, inspSplitRect.w - leftW, inspSplitRect.h};
+    }
 };
 
+void desaturateCanvasRect(ui::Canvas& canvas, ui::Rect r, float brightness = 0.56f) {
+    const int x0 = std::max(0, r.x);
+    const int y0 = std::max(0, r.y);
+    const int x1 = std::min(canvas.width(), r.x + r.w);
+    const int y1 = std::min(canvas.height(), r.y + r.h);
+    uint32_t* px = canvas.data();
+    const int w = canvas.width();
+    for (int y = y0; y < y1; ++y) {
+        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(w);
+        for (int x = x0; x < x1; ++x) {
+            const uint32_t c = row[x];
+            const uint32_t r8 = (c >> 0) & 0xFFu;
+            const uint32_t g8 = (c >> 8) & 0xFFu;
+            const uint32_t b8 = (c >> 16) & 0xFFu;
+            const uint32_t a8 = (c >> 24) & 0xFFu;
+            const uint32_t lum = static_cast<uint32_t>((0.299f * r8 + 0.587f * g8 + 0.114f * b8) * brightness);
+            const uint32_t l = lum > 255u ? 255u : lum;
+            row[x] = (a8 << 24) | (l << 16) | (l << 8) | l;
+        }
+    }
+}
+
+void desaturateCanvasCircle(ui::Canvas& canvas, int cx, int cy, int rad, float brightness = 0.62f) {
+    const int x0 = std::max(0, cx - rad);
+    const int y0 = std::max(0, cy - rad);
+    const int x1 = std::min(canvas.width(), cx + rad + 1);
+    const int y1 = std::min(canvas.height(), cy + rad + 1);
+    const int r2 = rad * rad;
+    uint32_t* px = canvas.data();
+    const int w = canvas.width();
+    for (int y = y0; y < y1; ++y) {
+        const int dy = y - cy;
+        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(w);
+        for (int x = x0; x < x1; ++x) {
+            const int dx = x - cx;
+            if (dx * dx + dy * dy > r2) continue;
+            const uint32_t c = row[x];
+            const uint32_t r8 = (c >> 0) & 0xFFu;
+            const uint32_t g8 = (c >> 8) & 0xFFu;
+            const uint32_t b8 = (c >> 16) & 0xFFu;
+            const uint32_t a8 = (c >> 24) & 0xFFu;
+            const uint32_t lum = static_cast<uint32_t>((0.299f * r8 + 0.587f * g8 + 0.114f * b8) * brightness);
+            const uint32_t l = lum > 255u ? 255u : lum;
+            row[x] = (a8 << 24) | (l << 16) | (l << 8) | l;
+        }
+    }
+}
+
+int syncDeckElementFilterFromMask(uint8_t mask) {
+    int count = 0;
+    int lastIdx = -1;
+    for (int i = 0; i < 5; ++i) {
+        if (mask & (1u << i)) {
+            ++count;
+            lastIdx = i;
+        }
+    }
+    return (count == 1) ? lastIdx : -1;
+}
+
+bool matchesDeckElementMask(uint8_t mask, TcgElement elem) {
+    if (mask == 0) return true;
+    return (mask & (1u << static_cast<int>(elem))) != 0;
+}
+
+// Refined Sculpted 5-Segment Multi-Toggle Elemental Filter Ribbon (Fire | Frost | Nature | Light | Shadow)
+void drawElementalToggleRibbon(ui::Canvas& canvas, ui::Rect r, uint8_t activeMask,
+                               bool zoneFocused, int focusIdx, float nowSec) {
+    if (r.w < 120 || r.h < 28) return;
+    const float tipW = 6.0f;
+    const float slant = 12.0f; // Forward diagonal slant (bottom-left to top-right)
+    const float halfH = static_cast<float>(r.h) * 0.5f;
+    const float innerLeft = static_cast<float>(r.x) + tipW;
+    const float innerRight = static_cast<float>(r.x + r.w) - tipW;
+    const float innerW = innerRight - innerLeft;
+    const float segW = innerW / 5.0f;
+
+    struct ElemGrad {
+        uint8_t topR, topG, topB;
+        uint8_t botR, botG, botB;
+    };
+    static constexpr std::array<ElemGrad, 5> kGrads = {{
+        {236, 98, 32,   148, 22, 18},   // Fire: glowing amber-crimson -> deep ruby
+        {64, 188, 240,  16, 72, 138},   // Frost: luminous glacier cyan -> deep cobalt
+        {68, 190, 92,   18, 92, 42},    // Nature: lush jade-emerald -> deep forest
+        {246, 212, 98,  156, 106, 20},  // Light: sunlit gold -> warm antique ochre
+        {162, 68, 226,  64, 20, 108},   // Shadow: luminous amethyst -> deep obsidian violet
+    }};
+
+    auto blendPx = [](uint32_t dst, uint8_t sr, uint8_t sg, uint8_t sb, float alpha) -> uint32_t {
+        if (alpha <= 0.001f) return dst;
+        if (alpha >= 0.999f) return (0xFFu << 24) | (uint32_t(sb) << 16) | (uint32_t(sg) << 8) | uint32_t(sr);
+        const uint32_t dr = (dst >> 0) & 0xFFu;
+        const uint32_t dg = (dst >> 8) & 0xFFu;
+        const uint32_t db = (dst >> 16) & 0xFFu;
+        const float inv = 1.0f - alpha;
+        const uint32_t rr = static_cast<uint32_t>(sr * alpha + dr * inv);
+        const uint32_t rg = static_cast<uint32_t>(sg * alpha + dg * inv);
+        const uint32_t rb = static_cast<uint32_t>(sb * alpha + db * inv);
+        return (0xFFu << 24) | (rb << 16) | (rg << 8) | rr;
+    };
+
+    const int cw = canvas.width();
+    const int ch = canvas.height();
+    uint32_t* px = canvas.data();
+
+    // 1. Soft sculpted drop shadow beneath the pointed ribbon
+    const int shY0 = std::max(0, r.y + 3);
+    const int shY1 = std::min(ch, r.y + r.h + 6);
+    const int shX0 = std::max(0, r.x - 2);
+    const int shX1 = std::min(cw, r.x + r.w + 4);
+    for (int y = shY0; y < shY1; ++y) {
+        const float ly = static_cast<float>(y - (r.y + 3));
+        const float dy = std::abs(ly - halfH);
+        const float tTip = std::clamp(dy / halfH, 0.0f, 1.0f);
+        const float leftEdge = static_cast<float>(r.x) + tTip * tipW;
+        const float rightEdge = static_cast<float>(r.x + r.w) - tTip * tipW;
+        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(cw);
+        for (int x = shX0; x < shX1; ++x) {
+            const float fx = static_cast<float>(x);
+            if (fx < leftEdge - 2.0f || fx > rightEdge + 2.0f) continue;
+            const float edgeD = std::min({fx - (leftEdge - 2.0f), (rightEdge + 2.0f) - fx,
+                                          static_cast<float>(shY1 - y), static_cast<float>(y - shY0 + 1)});
+            const float a = std::clamp(edgeD * 0.25f, 0.0f, 0.45f);
+            row[x] = blendPx(row[x], 0, 0, 0, a);
+        }
+    }
+
+    // 2. Main sculpted ribbon body: 5 diagonal segments + metallic antique-gold outer frame & dividers
+    const int y0 = std::max(0, r.y);
+    const int y1 = std::min(ch, r.y + r.h);
+    const int x0 = std::max(0, r.x);
+    const int x1 = std::min(cw, r.x + r.w);
+    const float borderW = 3.2f;
+    const float divHalfW = 1.65f;
+    const float pulse = 0.5f + 0.5f * std::sin(nowSec * 5.0f);
+
+    for (int y = y0; y < y1; ++y) {
+        const float ly = static_cast<float>(y - r.y) + 0.5f;
+        const float vFrac = ly / static_cast<float>(r.h); // 0 = top, 1 = bottom
+        const float dy = std::abs(ly - halfH);
+        const float tTip = std::clamp(dy / halfH, 0.0f, 1.0f);
+        const float leftEdge = static_cast<float>(r.x) + tTip * tipW;
+        const float rightEdge = static_cast<float>(r.x + r.w) - tTip * tipW;
+        // Diagonal boundary x-offset: shifts right toward top, left toward bottom
+        const float diagShift = (0.5f - vFrac) * slant;
+        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(cw);
+
+        for (int x = x0; x < x1; ++x) {
+            const float fx = static_cast<float>(x) + 0.5f;
+            const float dLeft = fx - leftEdge;
+            const float dRight = rightEdge - fx;
+            const float dTop = ly;
+            const float dBot = static_cast<float>(r.h) - ly;
+            // Perpendicular distance to angled tips (scaled by cos(atan(tipW/halfH)) ~ 0.81)
+            const float dOuter = std::min({dLeft * 0.81f, dRight * 0.81f, dTop, dBot});
+            if (dOuter <= 0.0f) continue;
+
+            const float cov = std::clamp(dOuter, 0.0f, 1.0f);
+
+            // Determine segment index 0..4 and distance to nearest diagonal divider
+            int seg = 0;
+            float minDivDist = 999.0f;
+            for (int d = 1; d < 5; ++d) {
+                const float divX = innerLeft + static_cast<float>(d) * segW + diagShift;
+                const float dist = std::abs(fx - divX) * 0.94f;
+                if (dist < minDivDist) minDivDist = dist;
+                if (fx >= divX) seg = d;
+            }
+
+            const bool isActive = (activeMask & (1u << seg)) != 0;
+            const bool isFoc = zoneFocused && (focusIdx == seg);
+
+            // Outer sculpted antique-gold frame
+            if (dOuter < borderW) {
+                uint8_t br = 196, bg = 158, bb = 76;
+                if (dOuter < 1.1f) {
+                    // Crisp dark bronze hairline outside
+                    br = 54; bg = 38; bb = 18;
+                } else if (vFrac < 0.45f) {
+                    // Sunlit champagne-gold upper bevel
+                    br = 242; bg = 212; bb = 128;
+                } else {
+                    // Warm brushed antique brass lower bevel
+                    br = 158; bg = 120; bb = 50;
+                }
+                if (isFoc) {
+                    const float boost = 0.65f + 0.35f * pulse;
+                    br = static_cast<uint8_t>(std::min(255.0f, br + 55.0f * boost));
+                    bg = static_cast<uint8_t>(std::min(255.0f, bg + 55.0f * boost));
+                    bb = static_cast<uint8_t>(std::min(255.0f, bb + 18.0f * boost));
+                }
+                row[x] = blendPx(row[x], br, bg, bb, cov);
+                continue;
+            }
+
+            // Diagonal antique-gold divider bars between segments
+            if (minDivDist < divHalfW) {
+                const bool brightSide = (vFrac < 0.5f);
+                uint8_t dr = brightSide ? 228 : 162;
+                uint8_t dg = brightSide ? 194 : 128;
+                uint8_t db = brightSide ? 106 : 56;
+                if (minDivDist > divHalfW - 0.65f) {
+                    dr = 52; dg = 38; db = 18;
+                }
+                row[x] = blendPx(row[x], dr, dg, db, cov);
+                continue;
+            }
+
+            // Segment interior fill
+            uint8_t fr = 0, fg = 0, fb = 0;
+            if (isActive) {
+                const auto& g = kGrads[static_cast<size_t>(seg)];
+                fr = static_cast<uint8_t>(g.topR * (1.0f - vFrac) + g.botR * vFrac);
+                fg = static_cast<uint8_t>(g.topG * (1.0f - vFrac) + g.botG * vFrac);
+                fb = static_cast<uint8_t>(g.topB * (1.0f - vFrac) + g.botB * vFrac);
+                // Subtle top glass gloss band
+                if (vFrac < 0.38f) {
+                    const float gloss = (0.38f - vFrac) / 0.38f * 0.28f;
+                    fr = static_cast<uint8_t>(std::min(255.0f, fr + (255.0f - fr) * gloss));
+                    fg = static_cast<uint8_t>(std::min(255.0f, fg + (255.0f - fg) * gloss));
+                    fb = static_cast<uint8_t>(std::min(255.0f, fb + (255.0f - fb) * gloss));
+                }
+            } else {
+                // Sleek dark desaturated slate-charcoal when inactive
+                fr = static_cast<uint8_t>(36.0f * (1.0f - vFrac) + 20.0f * vFrac);
+                fg = static_cast<uint8_t>(40.0f * (1.0f - vFrac) + 23.0f * vFrac);
+                fb = static_cast<uint8_t>(48.0f * (1.0f - vFrac) + 30.0f * vFrac);
+            }
+
+            // Subtle inner dark vignette near frame edges for engraved depth
+            if (dOuter < borderW + 2.2f) {
+                fr = static_cast<uint8_t>(fr * 0.72f);
+                fg = static_cast<uint8_t>(fg * 0.72f);
+                fb = static_cast<uint8_t>(fb * 0.72f);
+            }
+
+            // Focused segment luminous gold inner rim highlight
+            if (isFoc && (dOuter < borderW + 3.0f || minDivDist < divHalfW + 2.6f)) {
+                const float gA = 0.72f + 0.28f * pulse;
+                fr = static_cast<uint8_t>(fr * (1.0f - gA) + 253.0f * gA);
+                fg = static_cast<uint8_t>(fg * (1.0f - gA) + 224.0f * gA);
+                fb = static_cast<uint8_t>(fb * (1.0f - gA) + 71.0f * gA);
+            }
+
+            row[x] = blendPx(row[x], fr, fg, fb, cov);
+        }
+    }
+
+    // 3. Draw the 5 centered element icons (full vivid color when active, desaturated grey when inactive!)
+    const int cy = r.y + r.h / 2;
+    const int iconR = 17;
+    for (int i = 0; i < 5; ++i) {
+        const TcgElement elem = static_cast<TcgElement>(i);
+        const bool isActive = (activeMask & (1u << i)) != 0;
+        const bool isFoc = zoneFocused && (focusIdx == i);
+        const int cx = static_cast<int>(innerLeft + (static_cast<float>(i) + 0.5f) * segW);
+
+        // Subtle circular socket backdrop so icons sit cleanly like inlaid gems
+        canvas.fillCircle(static_cast<float>(cx), static_cast<float>(cy), static_cast<float>(iconR + 2),
+                          isActive ? ui::rgba(14, 16, 22, 165) : ui::rgba(14, 16, 22, 195));
+        drawTcgElementIcon(canvas, cx, cy, iconR, elem);
+        if (!isActive) {
+            desaturateCanvasCircle(canvas, cx, cy, iconR + 1, isFoc ? 0.80f : 0.56f);
+        }
+        canvas.strokeCircle(static_cast<float>(cx), static_cast<float>(cy), static_cast<float>(iconR + 2),
+                            isFoc ? 2.2f : 1.4f,
+                            isFoc ? ui::rgba(253, 224, 71, 255)
+                                  : (isActive ? ui::rgba(255, 244, 200, 235) : ui::rgba(128, 134, 146, 150)));
+    }
+
+    // 4. Tiny antique-gold diamond ornaments at the left & right pointed tips (matching the plaques below!)
+    auto drawTipStar = [&](int tx, int ty) {
+        canvas.fillCircle(static_cast<float>(tx), static_cast<float>(ty), 3.2f, ui::rgba(252, 232, 156, 245));
+        canvas.fillCircle(static_cast<float>(tx), static_cast<float>(ty), 1.4f, ui::rgba(255, 255, 240, 255));
+    };
+    drawTipStar(r.x + 5, cy);
+    drawTipStar(r.x + r.w - 5, cy);
+}
+
+int syncDeckKindFilterFromMask(uint8_t mask) {
+    static constexpr std::array<TcgCardKind, 5> kSlotKinds = {{
+        TcgCardKind::Creature, TcgCardKind::Spell, TcgCardKind::Equipment, TcgCardKind::Trap, TcgCardKind::Field
+    }};
+    int count = 0;
+    int lastKind = -1;
+    for (int i = 0; i < 5; ++i) {
+        if (mask & (1u << i)) {
+            ++count;
+            lastKind = static_cast<int>(kSlotKinds[static_cast<size_t>(i)]);
+        }
+    }
+    return (count == 1) ? lastKind : -1;
+}
+
+bool matchesDeckKindMask(uint8_t mask, TcgCardKind kind) {
+    if (mask == 0) return true;
+    switch (kind) {
+        case TcgCardKind::Creature:  return (mask & (1u << 0)) != 0;
+        case TcgCardKind::Spell:     return (mask & (1u << 1)) != 0;
+        case TcgCardKind::Equipment: return (mask & (1u << 2)) != 0;
+        case TcgCardKind::Trap:      return (mask & (1u << 3)) != 0;
+        case TcgCardKind::Field:     return (mask & (1u << 4)) != 0;
+        case TcgCardKind::Energy:    return false;
+    }
+    return false;
+}
+
+// Refined Sculpted 5-Segment Multi-Toggle Card-Type Ribbon (Creatures | Spells | Equipment | Traps | Fields)
+void drawCardTypeToggleRibbon(ui::Canvas& canvas, ui::Rect r, uint8_t activeMask,
+                              bool zoneFocused, int focusIdx, float nowSec) {
+    if (r.w < 120 || r.h < 28) return;
+    const float tipW = 6.0f;
+    const float slant = 11.0f;
+    const float halfH = static_cast<float>(r.h) * 0.5f;
+    const float innerLeft = static_cast<float>(r.x) + tipW;
+    const float innerRight = static_cast<float>(r.x + r.w) - tipW;
+    const float innerW = innerRight - innerLeft;
+    const float segW = innerW / 5.0f;
+
+    struct KindGrad {
+        uint8_t topR, topG, topB;
+        uint8_t botR, botG, botB;
+    };
+    static constexpr std::array<KindGrad, 5> kGrads = {{
+        {222, 86, 48,   138, 26, 22},   // 0: Creatures (crimson-amber dragon)
+        {52, 168, 232,  18, 66, 138},   // 1: Spells (arcane sapphire-cyan)
+        {218, 178, 76,  112, 78, 24},   // 2: Equipment (forged steel-gold)
+        {230, 96, 36,   136, 32, 16},   // 3: Traps (fiery ember-crimson)
+        {64, 184, 96,   20, 90, 44},    // 4: Fields (emerald sanctuary)
+    }};
+    static constexpr std::array<const char*, 5> kIcons = {{
+        "icon_creatures", "icon_spells", "icon_equipment", "icon_traps", "icon_fields"
+    }};
+
+    auto blendPx = [](uint32_t dst, uint8_t sr, uint8_t sg, uint8_t sb, float alpha) -> uint32_t {
+        if (alpha <= 0.001f) return dst;
+        if (alpha >= 0.999f) return (0xFFu << 24) | (uint32_t(sb) << 16) | (uint32_t(sg) << 8) | uint32_t(sr);
+        const uint32_t dr = (dst >> 0) & 0xFFu;
+        const uint32_t dg = (dst >> 8) & 0xFFu;
+        const uint32_t db = (dst >> 16) & 0xFFu;
+        const float inv = 1.0f - alpha;
+        const uint32_t rr = static_cast<uint32_t>(sr * alpha + dr * inv);
+        const uint32_t rg = static_cast<uint32_t>(sg * alpha + dg * inv);
+        const uint32_t rb = static_cast<uint32_t>(sb * alpha + db * inv);
+        return (0xFFu << 24) | (rb << 16) | (rg << 8) | rr;
+    };
+
+    const int cw = canvas.width();
+    const int ch = canvas.height();
+    uint32_t* px = canvas.data();
+
+    // 1. Drop shadow
+    const int shY0 = std::max(0, r.y + 3);
+    const int shY1 = std::min(ch, r.y + r.h + 5);
+    const int shX0 = std::max(0, r.x - 2);
+    const int shX1 = std::min(cw, r.x + r.w + 4);
+    for (int y = shY0; y < shY1; ++y) {
+        const float ly = static_cast<float>(y - (r.y + 3));
+        const float dy = std::abs(ly - halfH);
+        const float tTip = std::clamp(dy / halfH, 0.0f, 1.0f);
+        const float leftEdge = static_cast<float>(r.x) + tTip * tipW;
+        const float rightEdge = static_cast<float>(r.x + r.w) - tTip * tipW;
+        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(cw);
+        for (int x = shX0; x < shX1; ++x) {
+            const float fx = static_cast<float>(x);
+            if (fx < leftEdge - 2.0f || fx > rightEdge + 2.0f) continue;
+            const float edgeD = std::min({fx - (leftEdge - 2.0f), (rightEdge + 2.0f) - fx,
+                                          static_cast<float>(shY1 - y), static_cast<float>(y - shY0 + 1)});
+            const float a = std::clamp(edgeD * 0.25f, 0.0f, 0.42f);
+            row[x] = blendPx(row[x], 0, 0, 0, a);
+        }
+    }
+
+    // 2. Main sculpted ribbon body
+    const int y0 = std::max(0, r.y);
+    const int y1 = std::min(ch, r.y + r.h);
+    const int x0 = std::max(0, r.x);
+    const int x1 = std::min(cw, r.x + r.w);
+    const float borderW = 3.0f;
+    const float divHalfW = 1.6f;
+    const float pulse = 0.5f + 0.5f * std::sin(nowSec * 5.0f);
+
+    for (int y = y0; y < y1; ++y) {
+        const float ly = static_cast<float>(y - r.y) + 0.5f;
+        const float vFrac = ly / static_cast<float>(r.h);
+        const float dy = std::abs(ly - halfH);
+        const float tTip = std::clamp(dy / halfH, 0.0f, 1.0f);
+        const float leftEdge = static_cast<float>(r.x) + tTip * tipW;
+        const float rightEdge = static_cast<float>(r.x + r.w) - tTip * tipW;
+        const float diagShift = (0.5f - vFrac) * slant;
+        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(cw);
+
+        for (int x = x0; x < x1; ++x) {
+            const float fx = static_cast<float>(x) + 0.5f;
+            const float dLeft = fx - leftEdge;
+            const float dRight = rightEdge - fx;
+            const float dTop = ly;
+            const float dBot = static_cast<float>(r.h) - ly;
+            const float dOuter = std::min({dLeft * 0.80f, dRight * 0.80f, dTop, dBot});
+            if (dOuter <= 0.0f) continue;
+
+            const float cov = std::clamp(dOuter, 0.0f, 1.0f);
+            int seg = 0;
+            float minDivDist = 999.0f;
+            for (int d = 1; d < 5; ++d) {
+                const float divX = innerLeft + static_cast<float>(d) * segW + diagShift;
+                const float dist = std::abs(fx - divX) * 0.94f;
+                if (dist < minDivDist) minDivDist = dist;
+                if (fx >= divX) seg = d;
+            }
+
+            const bool isActive = (activeMask & (1u << seg)) != 0;
+            const bool isFoc = zoneFocused && (focusIdx == seg);
+
+            if (dOuter < borderW) {
+                uint8_t br = 196, bg = 158, bb = 76;
+                if (dOuter < 1.05f) { br = 54; bg = 38; bb = 18; }
+                else if (vFrac < 0.45f) { br = 242; bg = 212; bb = 128; }
+                else { br = 158; bg = 120; bb = 50; }
+                if (isFoc) {
+                    const float boost = 0.65f + 0.35f * pulse;
+                    br = static_cast<uint8_t>(std::min(255.0f, br + 55.0f * boost));
+                    bg = static_cast<uint8_t>(std::min(255.0f, bg + 55.0f * boost));
+                    bb = static_cast<uint8_t>(std::min(255.0f, bb + 18.0f * boost));
+                }
+                row[x] = blendPx(row[x], br, bg, bb, cov);
+                continue;
+            }
+
+            if (minDivDist < divHalfW) {
+                const bool brightSide = (vFrac < 0.5f);
+                uint8_t dr = brightSide ? 228 : 162;
+                uint8_t dg = brightSide ? 194 : 128;
+                uint8_t db = brightSide ? 106 : 56;
+                if (minDivDist > divHalfW - 0.6f) { dr = 52; dg = 38; db = 18; }
+                row[x] = blendPx(row[x], dr, dg, db, cov);
+                continue;
+            }
+
+            uint8_t fr = 0, fg = 0, fb = 0;
+            if (isActive) {
+                const auto& g = kGrads[static_cast<size_t>(seg)];
+                fr = static_cast<uint8_t>(g.topR * (1.0f - vFrac) + g.botR * vFrac);
+                fg = static_cast<uint8_t>(g.topG * (1.0f - vFrac) + g.botG * vFrac);
+                fb = static_cast<uint8_t>(g.topB * (1.0f - vFrac) + g.botB * vFrac);
+                if (vFrac < 0.38f) {
+                    const float gloss = (0.38f - vFrac) / 0.38f * 0.26f;
+                    fr = static_cast<uint8_t>(std::min(255.0f, fr + (255.0f - fr) * gloss));
+                    fg = static_cast<uint8_t>(std::min(255.0f, fg + (255.0f - fg) * gloss));
+                    fb = static_cast<uint8_t>(std::min(255.0f, fb + (255.0f - fb) * gloss));
+                }
+            } else {
+                fr = static_cast<uint8_t>(36.0f * (1.0f - vFrac) + 20.0f * vFrac);
+                fg = static_cast<uint8_t>(40.0f * (1.0f - vFrac) + 23.0f * vFrac);
+                fb = static_cast<uint8_t>(48.0f * (1.0f - vFrac) + 30.0f * vFrac);
+            }
+            if (dOuter < borderW + 2.0f) {
+                fr = static_cast<uint8_t>(fr * 0.72f);
+                fg = static_cast<uint8_t>(fg * 0.72f);
+                fb = static_cast<uint8_t>(fb * 0.72f);
+            }
+            if (isFoc && (dOuter < borderW + 2.8f || minDivDist < divHalfW + 2.4f)) {
+                const float gA = 0.72f + 0.28f * pulse;
+                fr = static_cast<uint8_t>(fr * (1.0f - gA) + 253.0f * gA);
+                fg = static_cast<uint8_t>(fg * (1.0f - gA) + 224.0f * gA);
+                fb = static_cast<uint8_t>(fb * (1.0f - gA) + 71.0f * gA);
+            }
+            row[x] = blendPx(row[x], fr, fg, fb, cov);
+        }
+    }
+
+    // 3. Draw the 5 centered PixelLab card-type icons (full vivid color when active, desaturated grey when inactive!)
+    const int cy = r.y + r.h / 2;
+    const int iconSz = std::min(30, r.h - 10);
+    const int halfSz = iconSz / 2;
+    for (int i = 0; i < 5; ++i) {
+        const bool isActive = (activeMask & (1u << i)) != 0;
+        const bool isFoc = zoneFocused && (focusIdx == i);
+        const int cx = static_cast<int>(innerLeft + (static_cast<float>(i) + 0.5f) * segW);
+        drawTcgUiIcon(canvas, kIcons[static_cast<size_t>(i)], cx - halfSz, cy - halfSz, iconSz, iconSz);
+        if (!isActive) {
+            desaturateCanvasCircle(canvas, cx, cy, halfSz + 1, isFoc ? 0.82f : 0.58f);
+        }
+    }
+
+    auto drawTipStar = [&](int tx, int ty) {
+        canvas.fillCircle(static_cast<float>(tx), static_cast<float>(ty), 2.8f, ui::rgba(252, 232, 156, 245));
+        canvas.fillCircle(static_cast<float>(tx), static_cast<float>(ty), 1.2f, ui::rgba(255, 255, 240, 255));
+    };
+    drawTipStar(r.x + 5, cy);
+    drawTipStar(r.x + r.w - 5, cy);
+}
+
+// Sculpted Multi-Segment Text Ribbon (same antique-gold beveled frame & diagonal dividers as Elemental/Type ribbons!)
+void drawTextToggleRibbon(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect r,
+                          const std::vector<std::string>& labels, int activeIdx,
+                          bool zoneFocused, int focusIdx, int fontPx, float nowSec) {
+    const int count = static_cast<int>(labels.size());
+    if (count <= 0 || r.w < 60 || r.h < 28) return;
+    const float tipW = 6.0f;
+    const float slant = (count > 1) ? 11.0f : 0.0f;
+    const float halfH = static_cast<float>(r.h) * 0.5f;
+    const float innerLeft = static_cast<float>(r.x) + tipW;
+    const float innerRight = static_cast<float>(r.x + r.w) - tipW;
+    const float innerW = innerRight - innerLeft;
+    const float segW = innerW / static_cast<float>(count);
+
+    auto blendPx = [](uint32_t dst, uint8_t sr, uint8_t sg, uint8_t sb, float alpha) -> uint32_t {
+        if (alpha <= 0.001f) return dst;
+        if (alpha >= 0.999f) return (0xFFu << 24) | (uint32_t(sb) << 16) | (uint32_t(sg) << 8) | uint32_t(sr);
+        const uint32_t dr = (dst >> 0) & 0xFFu;
+        const uint32_t dg = (dst >> 8) & 0xFFu;
+        const uint32_t db = (dst >> 16) & 0xFFu;
+        const float inv = 1.0f - alpha;
+        const uint32_t rr = static_cast<uint32_t>(sr * alpha + dr * inv);
+        const uint32_t rg = static_cast<uint32_t>(sg * alpha + dg * inv);
+        const uint32_t rb = static_cast<uint32_t>(sb * alpha + db * inv);
+        return (0xFFu << 24) | (rb << 16) | (rg << 8) | rr;
+    };
+
+    const int cw = canvas.width();
+    const int ch = canvas.height();
+    uint32_t* px = canvas.data();
+    const float borderW = 3.0f;
+    const float divHalfW = 1.6f;
+    const float pulse = 0.5f + 0.5f * std::sin(nowSec * 5.0f);
+
+    // Drop shadow
+    const int shY0 = std::max(0, r.y + 3);
+    const int shY1 = std::min(ch, r.y + r.h + 5);
+    const int shX0 = std::max(0, r.x - 2);
+    const int shX1 = std::min(cw, r.x + r.w + 4);
+    for (int y = shY0; y < shY1; ++y) {
+        const float ly = static_cast<float>(y - (r.y + 3));
+        const float dy = std::abs(ly - halfH);
+        const float tTip = std::clamp(dy / halfH, 0.0f, 1.0f);
+        const float leftEdge = static_cast<float>(r.x) + tTip * tipW;
+        const float rightEdge = static_cast<float>(r.x + r.w) - tTip * tipW;
+        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(cw);
+        for (int x = shX0; x < shX1; ++x) {
+            const float fx = static_cast<float>(x);
+            if (fx < leftEdge - 2.0f || fx > rightEdge + 2.0f) continue;
+            const float edgeD = std::min({fx - (leftEdge - 2.0f), (rightEdge + 2.0f) - fx,
+                                          static_cast<float>(shY1 - y), static_cast<float>(y - shY0 + 1)});
+            row[x] = blendPx(row[x], 0, 0, 0, std::clamp(edgeD * 0.25f, 0.0f, 0.42f));
+        }
+    }
+
+    const int y0 = std::max(0, r.y);
+    const int y1 = std::min(ch, r.y + r.h);
+    const int x0 = std::max(0, r.x);
+    const int x1 = std::min(cw, r.x + r.w);
+    for (int y = y0; y < y1; ++y) {
+        const float ly = static_cast<float>(y - r.y) + 0.5f;
+        const float vFrac = ly / static_cast<float>(r.h);
+        const float dy = std::abs(ly - halfH);
+        const float tTip = std::clamp(dy / halfH, 0.0f, 1.0f);
+        const float leftEdge = static_cast<float>(r.x) + tTip * tipW;
+        const float rightEdge = static_cast<float>(r.x + r.w) - tTip * tipW;
+        const float diagShift = (0.5f - vFrac) * slant;
+        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(cw);
+
+        for (int x = x0; x < x1; ++x) {
+            const float fx = static_cast<float>(x) + 0.5f;
+            const float dOuter = std::min({(fx - leftEdge) * 0.80f, (rightEdge - fx) * 0.80f, ly, static_cast<float>(r.h) - ly});
+            if (dOuter <= 0.0f) continue;
+            const float cov = std::clamp(dOuter, 0.0f, 1.0f);
+
+            int seg = 0;
+            float minDivDist = 999.0f;
+            for (int d = 1; d < count; ++d) {
+                const float divX = innerLeft + static_cast<float>(d) * segW + diagShift;
+                const float dist = std::abs(fx - divX) * 0.94f;
+                if (dist < minDivDist) minDivDist = dist;
+                if (fx >= divX) seg = d;
+            }
+            const bool isActive = (seg == activeIdx);
+            const bool isFoc = zoneFocused && (focusIdx == seg);
+
+            if (dOuter < borderW) {
+                uint8_t br = 196, bg = 158, bb = 76;
+                if (dOuter < 1.05f) { br = 54; bg = 38; bb = 18; }
+                else if (vFrac < 0.45f) { br = 242; bg = 212; bb = 128; }
+                else { br = 158; bg = 120; bb = 50; }
+                if (isFoc) {
+                    const float boost = 0.65f + 0.35f * pulse;
+                    br = static_cast<uint8_t>(std::min(255.0f, br + 55.0f * boost));
+                    bg = static_cast<uint8_t>(std::min(255.0f, bg + 55.0f * boost));
+                    bb = static_cast<uint8_t>(std::min(255.0f, bb + 18.0f * boost));
+                }
+                row[x] = blendPx(row[x], br, bg, bb, cov);
+                continue;
+            }
+            if (minDivDist < divHalfW) {
+                const bool brightSide = (vFrac < 0.5f);
+                uint8_t dr = brightSide ? 228 : 162;
+                uint8_t dg = brightSide ? 194 : 128;
+                uint8_t db = brightSide ? 106 : 56;
+                if (minDivDist > divHalfW - 0.6f) { dr = 52; dg = 38; db = 18; }
+                row[x] = blendPx(row[x], dr, dg, db, cov);
+                continue;
+            }
+
+            uint8_t fr = 0, fg = 0, fb = 0;
+            if (isActive) {
+                // Rich luminous sapphire-emerald active gradient
+                fr = static_cast<uint8_t>(38.0f * (1.0f - vFrac) + 18.0f * vFrac);
+                fg = static_cast<uint8_t>(112.0f * (1.0f - vFrac) + 148.0f * vFrac);
+                fb = static_cast<uint8_t>(218.0f * (1.0f - vFrac) + 116.0f * vFrac);
+                if (vFrac < 0.38f) {
+                    const float gloss = (0.38f - vFrac) / 0.38f * 0.24f;
+                    fr = static_cast<uint8_t>(std::min(255.0f, fr + (255.0f - fr) * gloss));
+                    fg = static_cast<uint8_t>(std::min(255.0f, fg + (255.0f - fg) * gloss));
+                    fb = static_cast<uint8_t>(std::min(255.0f, fb + (255.0f - fb) * gloss));
+                }
+            } else {
+                fr = static_cast<uint8_t>(36.0f * (1.0f - vFrac) + 20.0f * vFrac);
+                fg = static_cast<uint8_t>(40.0f * (1.0f - vFrac) + 23.0f * vFrac);
+                fb = static_cast<uint8_t>(48.0f * (1.0f - vFrac) + 30.0f * vFrac);
+            }
+            if (dOuter < borderW + 2.0f) {
+                fr = static_cast<uint8_t>(fr * 0.72f);
+                fg = static_cast<uint8_t>(fg * 0.72f);
+                fb = static_cast<uint8_t>(fb * 0.72f);
+            }
+            if (isFoc && (dOuter < borderW + 2.8f || minDivDist < divHalfW + 2.4f)) {
+                const float gA = 0.72f + 0.28f * pulse;
+                fr = static_cast<uint8_t>(fr * (1.0f - gA) + 253.0f * gA);
+                fg = static_cast<uint8_t>(fg * (1.0f - gA) + 224.0f * gA);
+                fb = static_cast<uint8_t>(fb * (1.0f - gA) + 71.0f * gA);
+            }
+            row[x] = blendPx(row[x], fr, fg, fb, cov);
+        }
+    }
+
+    // Centered crisp labels per segment
+    const int ty = fonts.bold.centeredY(r.y, r.h, fontPx);
+    for (int i = 0; i < count; ++i) {
+        const int cx = static_cast<int>(innerLeft + (static_cast<float>(i) + 0.5f) * segW);
+        const int maxW = std::max(24, static_cast<int>(segW) - 14);
+        const std::string& lbl = labels[static_cast<size_t>(i)];
+        const int lw = std::min(maxW, fonts.bold.measure(lbl, fontPx));
+        const bool isActive = (i == activeIdx);
+        const bool isFoc = zoneFocused && (focusIdx == i);
+        const ui::Color tc = (isActive || isFoc) ? ui::rgba(255, 252, 236) : ui::rgba(200, 206, 216);
+        fonts.bold.drawTruncated(canvas, lbl, cx - lw / 2, ty, fontPx, maxW, tc);
+    }
+
+    const int cy = r.y + r.h / 2;
+    auto drawTipStar = [&](int tx, int ty2) {
+        canvas.fillCircle(static_cast<float>(tx), static_cast<float>(ty2), 2.8f, ui::rgba(252, 232, 156, 245));
+        canvas.fillCircle(static_cast<float>(tx), static_cast<float>(ty2), 1.2f, ui::rgba(255, 255, 240, 255));
+    };
+    drawTipStar(r.x + 5, cy);
+    drawTipStar(r.x + r.w - 5, cy);
+}
+
+// Unified Sculpted Split Button: Left = Adicionar (emerald green), Right = Remover (crimson red) with diagonal antique-gold divider
+void drawSplitActionRibbon(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect r,
+                           const std::string& leftLbl, const std::string& rightLbl,
+                           bool leftEnabled, bool rightEnabled, int focusSide, float nowSec) {
+    if (r.w < 120 || r.h < 28) return;
+    const float tipW = 8.0f;
+    const float slant = 12.0f;
+    const float halfH = static_cast<float>(r.h) * 0.5f;
+    const float midX = static_cast<float>(r.x) + static_cast<float>(r.w) * 0.5f;
+
+    auto blendPx = [](uint32_t dst, uint8_t sr, uint8_t sg, uint8_t sb, float alpha) -> uint32_t {
+        if (alpha <= 0.001f) return dst;
+        if (alpha >= 0.999f) return (0xFFu << 24) | (uint32_t(sb) << 16) | (uint32_t(sg) << 8) | uint32_t(sr);
+        const uint32_t dr = (dst >> 0) & 0xFFu;
+        const uint32_t dg = (dst >> 8) & 0xFFu;
+        const uint32_t db = (dst >> 16) & 0xFFu;
+        const float inv = 1.0f - alpha;
+        const uint32_t rr = static_cast<uint32_t>(sr * alpha + dr * inv);
+        const uint32_t rg = static_cast<uint32_t>(sg * alpha + dg * inv);
+        const uint32_t rb = static_cast<uint32_t>(sb * alpha + db * inv);
+        return (0xFFu << 24) | (rb << 16) | (rg << 8) | rr;
+    };
+
+    const int cw = canvas.width();
+    const int ch = canvas.height();
+    uint32_t* px = canvas.data();
+    const float borderW = 3.0f;
+    const float divHalfW = 1.7f;
+    const float pulse = 0.5f + 0.5f * std::sin(nowSec * 5.0f);
+
+    // Drop shadow
+    const int shY0 = std::max(0, r.y + 3);
+    const int shY1 = std::min(ch, r.y + r.h + 6);
+    const int shX0 = std::max(0, r.x - 2);
+    const int shX1 = std::min(cw, r.x + r.w + 4);
+    for (int y = shY0; y < shY1; ++y) {
+        const float ly = static_cast<float>(y - (r.y + 3));
+        const float tTip = std::clamp(std::abs(ly - halfH) / halfH, 0.0f, 1.0f);
+        const float leftEdge = static_cast<float>(r.x) + tTip * tipW;
+        const float rightEdge = static_cast<float>(r.x + r.w) - tTip * tipW;
+        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(cw);
+        for (int x = shX0; x < shX1; ++x) {
+            const float fx = static_cast<float>(x);
+            if (fx < leftEdge - 2.0f || fx > rightEdge + 2.0f) continue;
+            const float edgeD = std::min({fx - (leftEdge - 2.0f), (rightEdge + 2.0f) - fx,
+                                          static_cast<float>(shY1 - y), static_cast<float>(y - shY0 + 1)});
+            row[x] = blendPx(row[x], 0, 0, 0, std::clamp(edgeD * 0.25f, 0.0f, 0.45f));
+        }
+    }
+
+    const int y0 = std::max(0, r.y);
+    const int y1 = std::min(ch, r.y + r.h);
+    const int x0 = std::max(0, r.x);
+    const int x1 = std::min(cw, r.x + r.w);
+    for (int y = y0; y < y1; ++y) {
+        const float ly = static_cast<float>(y - r.y) + 0.5f;
+        const float vFrac = ly / static_cast<float>(r.h);
+        const float tTip = std::clamp(std::abs(ly - halfH) / halfH, 0.0f, 1.0f);
+        const float leftEdge = static_cast<float>(r.x) + tTip * tipW;
+        const float rightEdge = static_cast<float>(r.x + r.w) - tTip * tipW;
+        const float divX = midX + (0.5f - vFrac) * slant;
+        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(cw);
+
+        for (int x = x0; x < x1; ++x) {
+            const float fx = static_cast<float>(x) + 0.5f;
+            const float dOuter = std::min({(fx - leftEdge) * 0.80f, (rightEdge - fx) * 0.80f, ly, static_cast<float>(r.h) - ly});
+            if (dOuter <= 0.0f) continue;
+            const float cov = std::clamp(dOuter, 0.0f, 1.0f);
+            const float divDist = std::abs(fx - divX) * 0.94f;
+            const int side = (fx < divX) ? 1 : 2; // 1 = left (Adicionar), 2 = right (Remover)
+            const bool enabled = (side == 1) ? leftEnabled : rightEnabled;
+            const bool isFoc = (focusSide == side);
+
+            if (dOuter < borderW) {
+                uint8_t br = 196, bg = 158, bb = 76;
+                if (dOuter < 1.05f) { br = 54; bg = 38; bb = 18; }
+                else if (vFrac < 0.45f) { br = 242; bg = 212; bb = 128; }
+                else { br = 158; bg = 120; bb = 50; }
+                if (isFoc) {
+                    const float boost = 0.65f + 0.35f * pulse;
+                    br = static_cast<uint8_t>(std::min(255.0f, br + 55.0f * boost));
+                    bg = static_cast<uint8_t>(std::min(255.0f, bg + 55.0f * boost));
+                    bb = static_cast<uint8_t>(std::min(255.0f, bb + 18.0f * boost));
+                }
+                row[x] = blendPx(row[x], br, bg, bb, cov);
+                continue;
+            }
+            if (divDist < divHalfW) {
+                const bool brightSide = (vFrac < 0.5f);
+                uint8_t dr = brightSide ? 232 : 164;
+                uint8_t dg = brightSide ? 198 : 130;
+                uint8_t db = brightSide ? 110 : 58;
+                if (divDist > divHalfW - 0.6f) { dr = 52; dg = 38; db = 18; }
+                row[x] = blendPx(row[x], dr, dg, db, cov);
+                continue;
+            }
+
+            uint8_t fr = 0, fg = 0, fb = 0;
+            if (side == 1) {
+                if (enabled) {
+                    // Rich emerald green gradient for Adicionar
+                    fr = static_cast<uint8_t>(38.0f * (1.0f - vFrac) + 14.0f * vFrac);
+                    fg = static_cast<uint8_t>(164.0f * (1.0f - vFrac) + 86.0f * vFrac);
+                    fb = static_cast<uint8_t>(92.0f * (1.0f - vFrac) + 48.0f * vFrac);
+                } else {
+                    fr = static_cast<uint8_t>(32.0f * (1.0f - vFrac) + 18.0f * vFrac);
+                    fg = static_cast<uint8_t>(46.0f * (1.0f - vFrac) + 28.0f * vFrac);
+                    fb = static_cast<uint8_t>(40.0f * (1.0f - vFrac) + 24.0f * vFrac);
+                }
+            } else {
+                if (enabled) {
+                    // Rich crimson red gradient for Remover
+                    fr = static_cast<uint8_t>(196.0f * (1.0f - vFrac) + 114.0f * vFrac);
+                    fg = static_cast<uint8_t>(42.0f * (1.0f - vFrac) + 16.0f * vFrac);
+                    fb = static_cast<uint8_t>(46.0f * (1.0f - vFrac) + 22.0f * vFrac);
+                } else {
+                    fr = static_cast<uint8_t>(48.0f * (1.0f - vFrac) + 28.0f * vFrac);
+                    fg = static_cast<uint8_t>(32.0f * (1.0f - vFrac) + 20.0f * vFrac);
+                    fb = static_cast<uint8_t>(34.0f * (1.0f - vFrac) + 22.0f * vFrac);
+                }
+            }
+            if (enabled && vFrac < 0.38f) {
+                const float gloss = (0.38f - vFrac) / 0.38f * 0.24f;
+                fr = static_cast<uint8_t>(std::min(255.0f, fr + (255.0f - fr) * gloss));
+                fg = static_cast<uint8_t>(std::min(255.0f, fg + (255.0f - fg) * gloss));
+                fb = static_cast<uint8_t>(std::min(255.0f, fb + (255.0f - fb) * gloss));
+            }
+            if (dOuter < borderW + 2.0f) {
+                fr = static_cast<uint8_t>(fr * 0.74f);
+                fg = static_cast<uint8_t>(fg * 0.74f);
+                fb = static_cast<uint8_t>(fb * 0.74f);
+            }
+            if (isFoc && (dOuter < borderW + 3.0f || divDist < divHalfW + 2.6f)) {
+                const float gA = 0.75f + 0.25f * pulse;
+                fr = static_cast<uint8_t>(fr * (1.0f - gA) + 253.0f * gA);
+                fg = static_cast<uint8_t>(fg * (1.0f - gA) + 224.0f * gA);
+                fb = static_cast<uint8_t>(fb * (1.0f - gA) + 71.0f * gA);
+            }
+            row[x] = blendPx(row[x], fr, fg, fb, cov);
+        }
+    }
+
+    const int ty = fonts.bold.centeredY(r.y, r.h, 15);
+    const int lCx = r.x + r.w / 4;
+    const int rCx = r.x + (r.w * 3) / 4;
+    const int lw = fonts.bold.measure(leftLbl, 15);
+    const int rw = fonts.bold.measure(rightLbl, 15);
+    fonts.bold.draw(canvas, leftLbl, lCx - lw / 2, ty, 15,
+                    leftEnabled ? ui::rgba(255, 252, 240) : ui::rgba(148, 160, 156));
+    fonts.bold.draw(canvas, rightLbl, rCx - rw / 2, ty, 15,
+                    rightEnabled ? ui::rgba(255, 252, 240) : ui::rgba(164, 148, 152));
+
+    const int cy = r.y + r.h / 2;
+    canvas.fillCircle(static_cast<float>(r.x + 6), static_cast<float>(cy), 3.0f, ui::rgba(252, 232, 156, 245));
+    canvas.fillCircle(static_cast<float>(r.x + r.w - 6), static_cast<float>(cy), 3.0f, ui::rgba(252, 232, 156, 245));
+}
+
+// Unified 70% / 30% Sculpted Split Ribbon for Album Inspector:
+// Left 70% = "Inspecionar em Tela Cheia" (sapphire-navy), Right 30% = "Vender (+X [Coin])" (golden-yellow with 3s hold-fill!)
+void drawAlbumInspectSellSplit(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect r,
+                               const std::string& leftLbl, int sellGoldVal,
+                               bool leftEnabled, bool rightEnabled,
+                               int focusSide, float holdFrac, float nowSec) {
+    if (r.w < 180 || r.h < 34) return;
+    const float tipW = 8.0f;
+    const float slant = 12.0f;
+    const float halfH = static_cast<float>(r.h) * 0.5f;
+    const float splitX = static_cast<float>(r.x) + static_cast<float>(r.w) * 0.70f;
+    const float holdClamped = std::clamp(holdFrac, 0.0f, 1.0f);
+
+    auto blendPx = [](uint32_t dst, uint8_t sr, uint8_t sg, uint8_t sb, float alpha) -> uint32_t {
+        if (alpha <= 0.001f) return dst;
+        if (alpha >= 0.999f) return (0xFFu << 24) | (uint32_t(sb) << 16) | (uint32_t(sg) << 8) | uint32_t(sr);
+        const uint32_t dr = (dst >> 0) & 0xFFu;
+        const uint32_t dg = (dst >> 8) & 0xFFu;
+        const uint32_t db = (dst >> 16) & 0xFFu;
+        const float inv = 1.0f - alpha;
+        const uint32_t rr = static_cast<uint32_t>(sr * alpha + dr * inv);
+        const uint32_t rg = static_cast<uint32_t>(sg * alpha + dg * inv);
+        const uint32_t rb = static_cast<uint32_t>(sb * alpha + db * inv);
+        return (0xFFu << 24) | (rb << 16) | (rg << 8) | rr;
+    };
+
+    const int cw = canvas.width();
+    const int ch = canvas.height();
+    uint32_t* px = canvas.data();
+    const float borderW = 3.0f;
+    const float divHalfW = 1.7f;
+    const float pulse = 0.5f + 0.5f * std::sin(nowSec * 5.0f);
+
+    // Drop shadow
+    const int shY0 = std::max(0, r.y + 3);
+    const int shY1 = std::min(ch, r.y + r.h + 6);
+    const int shX0 = std::max(0, r.x - 2);
+    const int shX1 = std::min(cw, r.x + r.w + 4);
+    for (int y = shY0; y < shY1; ++y) {
+        const float ly = static_cast<float>(y - (r.y + 3));
+        const float tTip = std::clamp(std::abs(ly - halfH) / halfH, 0.0f, 1.0f);
+        const float leftEdge = static_cast<float>(r.x) + tTip * tipW;
+        const float rightEdge = static_cast<float>(r.x + r.w) - tTip * tipW;
+        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(cw);
+        for (int x = shX0; x < shX1; ++x) {
+            const float fx = static_cast<float>(x);
+            if (fx < leftEdge - 2.0f || fx > rightEdge + 2.0f) continue;
+            const float edgeD = std::min({fx - (leftEdge - 2.0f), (rightEdge + 2.0f) - fx,
+                                          static_cast<float>(shY1 - y), static_cast<float>(y - shY0 + 1)});
+            row[x] = blendPx(row[x], 0, 0, 0, std::clamp(edgeD * 0.25f, 0.0f, 0.45f));
+        }
+    }
+
+    const int y0 = std::max(0, r.y);
+    const int y1 = std::min(ch, r.y + r.h);
+    const int x0 = std::max(0, r.x);
+    const int x1 = std::min(cw, r.x + r.w);
+    for (int y = y0; y < y1; ++y) {
+        const float ly = static_cast<float>(y - r.y) + 0.5f;
+        const float vFrac = ly / static_cast<float>(r.h);
+        const float tTip = std::clamp(std::abs(ly - halfH) / halfH, 0.0f, 1.0f);
+        const float leftEdge = static_cast<float>(r.x) + tTip * tipW;
+        const float rightEdge = static_cast<float>(r.x + r.w) - tTip * tipW;
+        const float divX = splitX + (0.5f - vFrac) * slant;
+        const float rightSpan = std::max(1.0f, rightEdge - divX);
+        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(cw);
+
+        for (int x = x0; x < x1; ++x) {
+            const float fx = static_cast<float>(x) + 0.5f;
+            const float dOuter = std::min({(fx - leftEdge) * 0.80f, (rightEdge - fx) * 0.80f, ly, static_cast<float>(r.h) - ly});
+            if (dOuter <= 0.0f) continue;
+            const float cov = std::clamp(dOuter, 0.0f, 1.0f);
+            const float divDist = std::abs(fx - divX) * 0.94f;
+            const int side = (fx < divX) ? 1 : 2;
+            const bool enabled = (side == 1) ? leftEnabled : rightEnabled;
+            const bool isFoc = (focusSide == side);
+
+            if (dOuter < borderW) {
+                uint8_t br = 196, bg = 158, bb = 76;
+                if (dOuter < 1.05f) { br = 54; bg = 38; bb = 18; }
+                else if (vFrac < 0.45f) { br = 242; bg = 212; bb = 128; }
+                else { br = 158; bg = 120; bb = 50; }
+                if (isFoc || (side == 2 && holdClamped > 0.01f)) {
+                    const float boost = 0.65f + 0.35f * pulse;
+                    br = static_cast<uint8_t>(std::min(255.0f, br + 55.0f * boost));
+                    bg = static_cast<uint8_t>(std::min(255.0f, bg + 55.0f * boost));
+                    bb = static_cast<uint8_t>(std::min(255.0f, bb + 18.0f * boost));
+                }
+                row[x] = blendPx(row[x], br, bg, bb, cov);
+                continue;
+            }
+            if (divDist < divHalfW) {
+                const bool brightSide = (vFrac < 0.5f);
+                uint8_t dr = brightSide ? 232 : 164;
+                uint8_t dg = brightSide ? 198 : 130;
+                uint8_t db = brightSide ? 110 : 58;
+                if (divDist > divHalfW - 0.6f) { dr = 52; dg = 38; db = 18; }
+                row[x] = blendPx(row[x], dr, dg, db, cov);
+                continue;
+            }
+
+            uint8_t fr = 0, fg = 0, fb = 0;
+            if (side == 1) {
+                if (enabled) {
+                    // Rich royal sapphire gradient for Inspect Fullscreen
+                    fr = static_cast<uint8_t>(36.0f * (1.0f - vFrac) + 18.0f * vFrac);
+                    fg = static_cast<uint8_t>(74.0f * (1.0f - vFrac) + 40.0f * vFrac);
+                    fb = static_cast<uint8_t>(142.0f * (1.0f - vFrac) + 84.0f * vFrac);
+                } else {
+                    fr = static_cast<uint8_t>(34.0f * (1.0f - vFrac) + 20.0f * vFrac);
+                    fg = static_cast<uint8_t>(38.0f * (1.0f - vFrac) + 24.0f * vFrac);
+                    fb = static_cast<uint8_t>(48.0f * (1.0f - vFrac) + 30.0f * vFrac);
+                }
+            } else {
+                if (enabled) {
+                    const float rxFrac = (fx - divX) / rightSpan;
+                    if (holdClamped > 0.005f && rxFrac <= holdClamped) {
+                        // Vivid blazing molten-gold charge fill while holding for 3s!
+                        fr = static_cast<uint8_t>(255.0f * (1.0f - vFrac) + 236.0f * vFrac);
+                        fg = static_cast<uint8_t>(224.0f * (1.0f - vFrac) + 158.0f * vFrac);
+                        fb = static_cast<uint8_t>(52.0f * (1.0f - vFrac) + 14.0f * vFrac);
+                        if (std::abs(rxFrac - holdClamped) < 0.04f) {
+                            fr = 255; fg = 250; fb = 190;
+                        }
+                    } else {
+                        // Warm golden-amber base for Vender
+                        fr = static_cast<uint8_t>(192.0f * (1.0f - vFrac) + 132.0f * vFrac);
+                        fg = static_cast<uint8_t>(142.0f * (1.0f - vFrac) + 84.0f * vFrac);
+                        fb = static_cast<uint8_t>(28.0f * (1.0f - vFrac) + 14.0f * vFrac);
+                    }
+                } else {
+                    fr = static_cast<uint8_t>(44.0f * (1.0f - vFrac) + 26.0f * vFrac);
+                    fg = static_cast<uint8_t>(40.0f * (1.0f - vFrac) + 24.0f * vFrac);
+                    fb = static_cast<uint8_t>(34.0f * (1.0f - vFrac) + 20.0f * vFrac);
+                }
+            }
+            if (enabled && vFrac < 0.38f) {
+                const float gloss = (0.38f - vFrac) / 0.38f * 0.24f;
+                fr = static_cast<uint8_t>(std::min(255.0f, fr + (255.0f - fr) * gloss));
+                fg = static_cast<uint8_t>(std::min(255.0f, fg + (255.0f - fg) * gloss));
+                fb = static_cast<uint8_t>(std::min(255.0f, fb + (255.0f - fb) * gloss));
+            }
+            if (dOuter < borderW + 2.0f) {
+                fr = static_cast<uint8_t>(fr * 0.74f);
+                fg = static_cast<uint8_t>(fg * 0.74f);
+                fb = static_cast<uint8_t>(fb * 0.74f);
+            }
+            if (isFoc && (dOuter < borderW + 3.0f || divDist < divHalfW + 2.6f)) {
+                const float gA = 0.75f + 0.25f * pulse;
+                fr = static_cast<uint8_t>(fr * (1.0f - gA) + 253.0f * gA);
+                fg = static_cast<uint8_t>(fg * (1.0f - gA) + 224.0f * gA);
+                fb = static_cast<uint8_t>(fb * (1.0f - gA) + 71.0f * gA);
+            }
+            row[x] = blendPx(row[x], fr, fg, fb, cov);
+        }
+    }
+
+    // Left 70% label
+    const int leftW = static_cast<int>(splitX) - r.x;
+    const int lCx = r.x + leftW / 2;
+    const int lw = std::min(leftW - 24, fonts.bold.measure(leftLbl, 15));
+    fonts.bold.drawTruncated(canvas, leftLbl, lCx - lw / 2, fonts.bold.centeredY(r.y, r.h, 15), 15, leftW - 24,
+                             leftEnabled ? ui::rgba(255, 252, 240) : ui::rgba(148, 160, 174));
+
+    // Right 30% label ("Vender" + "(+X [Gold Coin])" or hold countdown / locked)
+    const int rightX0 = static_cast<int>(splitX) + 4;
+    const int rightW = (r.x + r.w) - rightX0 - 6;
+    const int rCx = rightX0 + rightW / 2;
+    if (rightEnabled) {
+        const ui::Color darkShadow = ui::rgba(36, 20, 4, 220);
+        const ui::Color sellFg = (holdClamped > 0.35f) ? ui::rgba(32, 18, 4) : ui::rgba(255, 252, 236);
+        const std::string topTxt = (holdClamped > 0.01f) ? std::string(tcgText("Segure...")) : std::string(tcgText("Vender"));
+        const int tw1 = fonts.bold.measure(topTxt, 13);
+        if (holdClamped <= 0.35f) {
+            fonts.bold.draw(canvas, topTxt, rCx - tw1 / 2 + 1, r.y + 10, 13, darkShadow);
+        }
+        fonts.bold.draw(canvas, topTxt, rCx - tw1 / 2, r.y + 9, 13, sellFg);
+
+        const std::string valTxt = "(+" + fmtDots(sellGoldVal);
+        const std::string closeTxt = ")";
+        const int valW = fonts.bold.measure(valTxt, 13);
+        const int closeW = fonts.bold.measure(closeTxt, 13);
+        const ui::Image* coin = online::loadOnlineUiArt(online::OnlineArtId::IconGoldCoin18);
+        const int coinW = (coin && coin->w > 0) ? coin->w : 0;
+        const int totW = valW + (coinW > 0 ? 2 + coinW : 0) + closeW;
+        const int sx = rCx - totW / 2;
+        const int y2 = r.y + 29;
+        if (holdClamped <= 0.35f) {
+            fonts.bold.draw(canvas, valTxt, sx + 1, y2 + 1, 13, darkShadow);
+        }
+        fonts.bold.draw(canvas, valTxt, sx, y2, 13, sellFg);
+        if (coin && coin->w > 0) {
+            canvas.drawImage(*coin, sx + valW + 2, y2 - 1);
+        }
+        if (holdClamped <= 0.35f) {
+            fonts.bold.draw(canvas, closeTxt, sx + valW + (coinW > 0 ? 2 + coinW : 0) + 1, y2 + 1, 13, darkShadow);
+        }
+        fonts.bold.draw(canvas, closeTxt, sx + valW + (coinW > 0 ? 2 + coinW : 0), y2, 13, sellFg);
+    } else {
+        const std::string lockTxt = tcgText("Vender");
+        const int lw2 = fonts.bold.measure(lockTxt, 13);
+        fonts.bold.draw(canvas, lockTxt, rCx - lw2 / 2, fonts.bold.centeredY(r.y, r.h, 13), 13, ui::rgba(142, 136, 128));
+    }
+
+    const int cy = r.y + r.h / 2;
+    canvas.fillCircle(static_cast<float>(r.x + 6), static_cast<float>(cy), 3.0f, ui::rgba(252, 232, 156, 245));
+    canvas.fillCircle(static_cast<float>(r.x + r.w - 6), static_cast<float>(cy), 3.0f, ui::rgba(252, 232, 156, 245));
+}
+
+// Quadratic Bezier point helper for Duel Targeting Arrows (never flips arrowhead upside-down!)
+void duelArrowControlPoint(float sx, float sy, float tx, float ty, float& cpx, float& cpy) {
+    const float dx = tx - sx;
+    const float dy = ty - sy;
+    const float bowX = (std::abs(dx) < 80.0f) ? ((sx <= 960.0f) ? -32.0f : 32.0f) : (-dx * 0.08f);
+    cpx = (sx + tx) * 0.5f + bowX;
+    cpy = (sy + ty) * 0.5f - std::clamp(std::abs(dx) * 0.08f, 0.0f, 34.0f);
+    if (dy < -40.0f) {
+        // Attacking upward toward enemy row/hero: keep control point BELOW target so arrowhead points cleanly UP!
+        cpy = std::max(cpy, ty + 48.0f);
+    }
+}
+
+bool pointNearDuelArrow(int px, int py, float sx, float sy, float tx, float ty, float maxDist = 26.0f) {
+    float cpx = 0.0f, cpy = 0.0f;
+    duelArrowControlPoint(sx, sy, tx, ty, cpx, cpy);
+    const float maxD2 = maxDist * maxDist;
+    for (int i = 0; i <= 18; ++i) {
+        const float t = static_cast<float>(i) / 18.0f;
+        const float u = 1.0f - t;
+        const float bx = u * u * sx + 2.0f * u * t * cpx + t * t * tx;
+        const float by = u * u * sy + 2.0f * u * t * cpy + t * t * ty;
+        const float ddx = static_cast<float>(px) - bx;
+        const float ddy = static_cast<float>(py) - by;
+        if (ddx * ddx + ddy * ddy <= maxD2) return true;
+    }
+    return false;
+}
+
+void drawDuelTargetArrow(ui::Canvas& canvas, float sx, float sy, float tx, float ty,
+                         bool selected, bool isAttack, float nowSec) {
+    float cpx = 0.0f, cpy = 0.0f;
+    duelArrowControlPoint(sx, sy, tx, ty, cpx, cpy);
+    const float pulse = 0.5f + 0.5f * std::sin(nowSec * 8.0f);
+
+    const ui::Color shadowCol = ui::rgba(8, 10, 16, selected ? 185 : 135);
+    const ui::Color outerCol = selected
+                                   ? (isAttack ? ui::rgba(255, 58, 78, 245) : ui::rgba(56, 224, 255, 245))
+                                   : ui::rgba(234, 179, 54, 175);
+    const ui::Color coreCol = selected
+                                  ? ui::rgba(255, 248, 186, 255)
+                                  : ui::rgba(254, 240, 170, 195);
+    const float shaftW = selected ? (7.5f + pulse * 1.5f) : 4.5f;
+
+    constexpr int kSteps = 20;
+    float prevX = sx, prevY = sy;
+    // Stop shaft slightly before tip so arrowhead sits cleanly on target
+    float tipDx = tx - cpx;
+    float tipDy = ty - cpy;
+    const float tipLen = std::max(1.0f, std::sqrt(tipDx * tipDx + tipDy * tipDy));
+    tipDx /= tipLen;
+    tipDy /= tipLen;
+    const float headLen = selected ? 26.0f : 19.0f;
+    const float headHalfW = selected ? 15.0f : 11.0f;
+
+    for (int i = 1; i <= kSteps; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(kSteps) * 0.94f;
+        const float u = 1.0f - t;
+        const float bx = u * u * sx + 2.0f * u * t * cpx + t * t * tx;
+        const float by = u * u * sy + 2.0f * u * t * cpy + t * t * ty;
+        canvas.line(prevX + 2.0f, prevY + 3.0f, bx + 2.0f, by + 3.0f, shaftW + 3.0f, shadowCol);
+        canvas.line(prevX, prevY, bx, by, shaftW, outerCol);
+        canvas.line(prevX, prevY, bx, by, shaftW * 0.42f, coreCol);
+        prevX = bx;
+        prevY = by;
+    }
+
+    // Crisp Arrowhead pointing into (tx, ty)
+    const float perpX = -tipDy;
+    const float perpY = tipDx;
+    const float baseX = tx - tipDx * headLen;
+    const float baseY = ty - tipDy * headLen;
+    const float wing1X = baseX + perpX * headHalfW;
+    const float wing1Y = baseY + perpY * headHalfW;
+    const float wing2X = baseX - perpX * headHalfW;
+    const float wing2Y = baseY - perpY * headHalfW;
+    // Fill arrowhead with fan lines for crisp solid triangle on Canvas
+    for (int f = 0; f <= 8; ++f) {
+        const float k = static_cast<float>(f) / 8.0f;
+        const float bx = wing1X * (1.0f - k) + wing2X * k;
+        const float by = wing1Y * (1.0f - k) + wing2Y * k;
+        canvas.line(tx + 2.0f, ty + 3.0f, bx + 2.0f, by + 3.0f, 3.5f, shadowCol);
+    }
+    for (int f = 0; f <= 8; ++f) {
+        const float k = static_cast<float>(f) / 8.0f;
+        const float bx = wing1X * (1.0f - k) + wing2X * k;
+        const float by = wing1Y * (1.0f - k) + wing2Y * k;
+        canvas.line(tx, ty, bx, by, 3.2f, outerCol);
+    }
+    canvas.line(tx, ty, wing1X, wing1Y, 2.2f, coreCol);
+    canvas.line(tx, ty, wing2X, wing2Y, 2.2f, coreCol);
+
+    // Source anchor dot & destination target reticle
+    canvas.fillCircle(sx, sy, selected ? 7.5f : 5.5f, outerCol);
+    canvas.fillCircle(sx, sy, selected ? 3.5f : 2.5f, coreCol);
+    canvas.strokeCircle(tx, ty, selected ? (20.0f + pulse * 4.0f) : 14.0f, selected ? 3.0f : 2.0f, outerCol);
+    if (selected) {
+        canvas.strokeCircle(tx, ty, 11.0f, 1.8f, coreCol);
+    }
+}
+
+void drawRarityGemBadge(ui::Canvas& canvas, const ui::Fonts& fonts, int x, int y, TcgRarity rarity) {
+    const char* letter = "C";
+    ui::Color bg = ui::rgba(164, 176, 194, 245);
+    switch (rarity) {
+        case TcgRarity::Legendary: letter = "L"; bg = ui::rgba(245, 158, 11, 248); break;
+        case TcgRarity::Epic:      letter = "E"; bg = ui::rgba(176, 98, 255, 248); break;
+        case TcgRarity::Rare:      letter = "R"; bg = ui::rgba(72, 148, 255, 248); break;
+        case TcgRarity::Uncommon:  letter = "I"; bg = ui::rgba(46, 204, 113, 248); break;
+        case TcgRarity::Common:    letter = "C"; bg = ui::rgba(164, 176, 194, 245); break;
+    }
+    const ui::Rect r{x, y, 20, 18};
+    canvas.fillRect(r, bg, 5);
+    canvas.strokeRect(r, ui::rgba(255, 255, 255, 175), 1, 5);
+    fonts.bold.draw(canvas, letter, r.x + (r.w - fonts.bold.measure(letter, 11)) / 2,
+                    fonts.bold.centeredY(r.y, r.h, 11), 11, ui::rgba(16, 14, 22));
+}
+
+struct KeywordExplanation {
+    const char* title = nullptr;
+    const char* desc = nullptr;
+};
+
+KeywordExplanation explainPrimaryKeyword(const TcgCardDef& def) {
+    const uint32_t kw = def.effectiveKeywords();
+    if (kw & kKwPierce) {
+        return {tcgText("PERFURAR"), tcgText("Ao destruir uma criatura em combate, o dano excedente atinge diretamente o PV do oponente.")};
+    }
+    if (kw & kKwFreeze) {
+        return {tcgText("CONGELAR"), tcgText("Congela por 1 turno qualquer criatura inimiga atingida em combate, impedindo-a de atacar.")};
+    }
+    if (kw & kKwStealth) {
+        return {tcgText("FURTIVO"), tcgText("Pode ignorar criaturas inimigas no campo e atacar diretamente o PV do oponente.")};
+    }
+    if (kw & kKwLifesteal) {
+        return {tcgText("DRENAR"), tcgText("Ao atacar, restaura o seu PV proporcionalmente ao dano causado.")};
+    }
+    return {nullptr, nullptr};
+}
+
+void drawKeywordHintPopup(ui::Canvas& canvas,
+                          const ui::Fonts& fonts,
+                          ui::Rect pop,
+                          const KeywordExplanation& kw,
+                          uint32_t effKw) {
+    if (!kw.title || !kw.desc) return;
+    canvas.fillRect({pop.x + 6, pop.y + 8, pop.w, pop.h}, ui::rgba(0, 0, 0, 170), 12);
+    canvas.fillRect(pop, ui::rgba(22, 18, 16, 248), 12);
+    canvas.strokeRect(pop, ui::rgba(253, 224, 71, 240), 2, 12);
+    if (effKw != 0) {
+        drawTcgKeywordToken(canvas, pop.x + 28, pop.y + 26, 28, effKw, false);
+        fonts.bold.draw(canvas, kw.title, pop.x + 48, pop.y + 17, 15, ui::rgba(253, 224, 71));
+    } else {
+        fonts.bold.draw(canvas, std::string("✦  ") + kw.title, pop.x + 16, pop.y + 15, 15, ui::rgba(253, 224, 71));
+    }
+    int ky = pop.y + 46;
+    for (const auto& ln : fonts.regular.wrap(kw.desc, 13, pop.w - 32, 3)) {
+        fonts.regular.draw(canvas, ln, pop.x + 16, ky, 13, ui::rgba(248, 240, 220));
+        ky += 19;
+    }
+    const char* togLbl = tcgText("L3: Ocultar dicas");
+    const int tw = fonts.regular.measure(togLbl, 10);
+    fonts.regular.draw(canvas, togLbl, pop.x + pop.w - 14 - tw, pop.y + pop.h - 18, 10, ui::rgba(196, 178, 134, 210));
+}
+
+const char* cardKindFilterLabel(int kindFilter) {
+    switch (kindFilter) {
+        case 0: return tcgText("Tipo: Criaturas");
+        case 1: return tcgText("Tipo: Magias");
+        case 2: return tcgText("Tipo: Equip.");
+        case 3: return tcgText("Tipo: Campos");
+        case 4: return tcgText("Tipo: Armad.");
+        case 5: return tcgText("Tipo: Energias");
+        default: return tcgText("Tipo: Todos");
+    }
+}
+
+const char* deckSortModeLabel(int sortMode) {
+    switch (sortMode) {
+        case 1: return tcgText("Ordem: ATK ↓");
+        case 2: return tcgText("Ordem: Raridade");
+        case 3: return tcgText("Ordem: A–Z");
+        default: return tcgText("Ordem: Custo ↑");
+    }
+}
+
+const char* albumSortModeLabel(int sortMode) {
+    switch (sortMode) {
+        case 1: return tcgText("Ordem: Raridade ↓");
+        case 2: return tcgText("Ordem: ATK ↓");
+        case 3: return tcgText("Ordem: Cópias ↓");
+        default: return tcgText("Ordem: Set #01 ↑");
+    }
+}
+
+struct GrimoireSceneArtCache {
+    bool loaded = false;
+    ui::Image strategistTable{};
+    ui::Image openGrimoire{};
+    ui::Image cardBackSmall{};
+    ui::Image cardBackInsp{};
+};
+
+const GrimoireSceneArtCache& grimoireSceneArt() {
+    static GrimoireSceneArtCache cache;
+    if (!cache.loaded) {
+        cache.loaded = true;
+        auto loadOne = [](const char* rel, ui::Image& dst, int tw = 0, int th = 0) {
+            std::string bytes;
+            ui::Image tmp;
+            if (fs::readFile(platform::assetDir() + "/" + rel, bytes) && ui::decodeImage(bytes, tmp)) {
+                dst = (tw > 0 && th > 0 && (tmp.w != tw || tmp.h != th))
+                          ? ui::coverResize(tmp, tw, th)
+                          : std::move(tmp);
+            }
+        };
+        loadOne("loft/tcg/deck_builder/scene_strategist_table.jpg", cache.strategistTable, 1920, 1080);
+        loadOne("loft/tcg/album/scene_open_grimoire.jpg", cache.openGrimoire, 1920, 1080);
+        loadOne("loft/tcg/card_back_astrolabe.png", cache.cardBackSmall, 180, 238);
+        loadOne("loft/tcg/card_back_astrolabe.png", cache.cardBackInsp, 202, 278);
+    }
+    return cache;
+}
+
 ui::Rect resultButton(int choice) {
-    if (kExpandedArena) return {kW / 2 + 22 + choice * 232, kH / 2 + 152, 214, 60};
+    if (kExpandedArena) return {kW / 2 + 22 + choice * 223, kH / 2 + 150, 223, 60};
     return {kW / 2 + (choice ? 20 : -250), 620, 230, 58};
 }
 
 ui::Rect trapChoiceButton(int count, int choice) {
     const bool single = kExpandedArena && count == 1;
-    return {kW / 2 + (choice ? 20 : -330), single ? 560 : (kExpandedArena ? 598 : 742), 310, single ? 64 : 60};
+    const int halfW = single ? 330 : (kExpandedArena ? 370 : 340);
+    const int y = single ? 560 : (kExpandedArena ? 598 : 742);
+    const int h = single ? 62 : 60;
+    return {kW / 2 + (choice ? 0 : -halfW), y, halfW, h};
 }
 
 ui::Rect trapPromptCardRect(int eligCount, int idx) {
@@ -802,6 +2256,7 @@ void TcgUi::openMainMenu(const TcgProfile& profile,
     rngState_ = (seed != 0u) ? seed : 0x54434755u;
     quickAlbumOnly_ = false;
     supportOnly_ = false;
+    boosterReturnToLoft_ = false;
     exitRequested_ = false;
     duelPaused_ = false;
     zoomMode_ = CardZoomMode::Off;
@@ -820,13 +2275,15 @@ void TcgUi::openMainMenu(const TcgProfile& profile,
     isPracticeMatch_ = false;
     practiceReturnScreen_ = TcgScreen::MainMenu;
     aiTierHoverAction_ = -1;
-    cancelOnlineLobbyWait(false);
-    localSeat_ = 0;
-    onlineMatchId_.clear();
-    onlineAppliedSeq_ = 0;
-    onlinePendingOutbox_.clear();
-    onlineSettleSent_ = false;
-    onlineSettleDone_ = false;
+    if (onlineState_ != OnlineLobbyState::SearchingQueue && onlineState_ != OnlineLobbyState::ReadyCheck) {
+        cancelOnlineLobbyWait(false);
+        localSeat_ = 0;
+        onlineMatchId_.clear();
+        onlineAppliedSeq_ = 0;
+        onlinePendingOutbox_.clear();
+        onlineSettleSent_ = false;
+        onlineSettleDone_ = false;
+    }
     if (!p2pRoomCode_.empty()) {
         setOnlineRoomCodeInput(p2pRoomCode_);
     }
@@ -1262,6 +2719,12 @@ bool TcgUi::startOnlinePvpDuel(const TcgDeck& p0Deck,
     trapSelectedEligibleIdx_ = 0;
     duelHoverKind_ = DuelHoverKind::None;
     duelHoverSlot_ = -1;
+    dragPressHandIdx_ = -1;
+    draggingHandCard_ = false;
+    dragAttackerSlot_ = -1;
+    draggingAttacker_ = false;
+    freeEnergyAttachMask_ = 0;
+    tutorialLesson_ = -1;
     duelPaused_ = false;
     duelPauseIdx_ = 0;
     duelResultIdx_ = 0;
@@ -1326,6 +2789,12 @@ bool TcgUi::startOnlineFogOfWarDuel(int localSeat,
     trapSelectedEligibleIdx_ = 0;
     duelHoverKind_ = DuelHoverKind::None;
     duelHoverSlot_ = -1;
+    dragPressHandIdx_ = -1;
+    draggingHandCard_ = false;
+    dragAttackerSlot_ = -1;
+    draggingAttacker_ = false;
+    freeEnergyAttachMask_ = 0;
+    tutorialLesson_ = -1;
     duelPaused_ = false;
     duelPauseIdx_ = 0;
     duelResultIdx_ = 0;
@@ -1714,6 +3183,27 @@ void TcgUi::pollOnlineLobbyOrDuel(float dtSeconds) {
     }
 }
 
+void TcgUi::openRewardBoosterReveal(const TcgProfile& profile,
+                                    int currentGold,
+                                    const std::string& playerName,
+                                    uint32_t rngSeed,
+                                    const std::string& p2pRoomCode,
+                                    const std::vector<TcgBoosterPull>& pulls,
+                                    bool returnToLoft) {
+    openMainMenu(profile, currentGold, playerName, rngSeed, p2pRoomCode);
+    if (pulls.empty()) return;
+    screen_ = TcgScreen::BoosterShop;
+    boosterReturnToLoft_ = returnToLoft;
+    lastPack_ = pulls;
+    revealedCards_.assign(lastPack_.size(), false);
+    boosterPhase_ = BoosterPhase::PackShake;
+    zoomMode_ = CardZoomMode::Off;
+    hasExplicitZoomCard_ = false;
+    boosterAnimSec_ = 0.0f;
+    boosterFocusBtn_ = returnToLoft ? 1 : 0;
+    boosterRevealFocusIdx_ = 0;
+}
+
 void TcgUi::openBoosterShopScreen() {
     if (quickAlbumOnly_) return; // Start Menu quick access strictly forbids Booster Shop!
     screen_ = TcgScreen::BoosterShop;
@@ -1735,9 +3225,41 @@ void TcgUi::openDeckBuilderScreen() {
     zoomVariantIdx_ = 0;
     albumDeckPickerMode_ = false;
     deckElementFilter_ = -1;
+    deckElementMask_ = 0;
+    deckKindFilter_ = -1;
+    deckKindMask_ = 0;
     deckAvailableOnly_ = false;
     deckFocusIdx_ = 0;
     deckScrollRow_ = 0;
+    deckColFocusIdx_ = 0;
+    deckColScrollRow_ = 0;
+    deckZone_ = DeckZone::DeckGrid;
+    deckPopoverReturnZone_ = DeckZone::DeckGrid;
+    deckTopFocus_ = 0;
+    deckActionFocus_ = 0;
+    deckElemTabFocus_ = 0;
+    deckFilterFocus_ = 0;
+    deckInspFocus_ = 1;
+    deckKwHover_ = false;
+    deckKwPinned_ = false;
+    deckRenameModalOpen_ = false;
+    deckRenameBuffer_.clear();
+    activeScrollbarDrag_ = 0;
+    deckPopoverFocus_ = 0;
+    if (!profile_.decks.empty()) {
+        const auto& cat = TcgCatalog::shared();
+        const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+        auto& cards = profile_.decks[static_cast<size_t>(dIdx)].cards;
+        std::stable_sort(cards.begin(), cards.end(), [&](const TcgCardVariantKey& a, const TcgCardVariantKey& b) {
+            const TcgCardDef* da = cat.findCard(a.cardId);
+            const TcgCardDef* db = cat.findCard(b.cardId);
+            const int ga = !da ? 9 : (da->isBasicEnergy() ? 2 : (da->kind == TcgCardKind::Creature ? 0 : 1));
+            const int gb = !db ? 9 : (db->isBasicEnergy() ? 2 : (db->kind == TcgCardKind::Creature ? 0 : 1));
+            if (ga != gb) return ga < gb;
+            return a.cardId < b.cardId;
+        });
+        sortDeckEnergiesToEnd(profile_.decks[static_cast<size_t>(dIdx)], false);
+    }
     noticeText_.clear();
     noticeTimer_ = 0.0f;
 }
@@ -1749,8 +3271,22 @@ void TcgUi::openAlbumScreen() {
     albumDeckPickerMode_ = false;
     albumCatalogFilter_ = AlbumCatalogFilter::All;
     albumElementFilter_ = -1;
+    albumElementMask_ = 0;
+    albumKindFilter_ = -1;
+    albumKindMask_ = 0;
     albumFocusIdx_ = 0;
     albumScrollRow_ = 0;
+    albumZone_ = AlbumZone::CardGrid;
+    albumTopFocus_ = 0;
+    albumElemFocus_ = 0;
+    albumInspFocus_ = 1;
+    albumCardSelected_ = false;
+    albumSellPointerHeld_ = false;
+    albumSellKeyHeld_ = false;
+    albumSellHoldSec_ = 0.0f;
+    albumKwHover_ = false;
+    albumKwPinned_ = false;
+    activeScrollbarDrag_ = 0;
     noticeText_.clear();
     noticeTimer_ = 0.0f;
 }
@@ -1762,19 +3298,30 @@ void TcgUi::openAlbumForDeckPicker() {
     albumDeckPickerMode_ = true;
     albumCatalogFilter_ = AlbumCatalogFilter::Owned;
     albumElementFilter_ = -1;
+    albumElementMask_ = 0;
+    albumKindFilter_ = -1;
+    albumKindMask_ = 0;
     albumFocusIdx_ = 0;
     albumScrollRow_ = 0;
+    albumZone_ = AlbumZone::CardGrid;
+    albumTopFocus_ = 0;
+    albumElemFocus_ = 0;
+    albumInspFocus_ = 0;
+    albumCardSelected_ = true;
+    albumSellPointerHeld_ = false;
+    albumSellKeyHeld_ = false;
+    albumSellHoldSec_ = 0.0f;
     showNotice(tcgText("Selecione cartas possuídas para adicionar ao Deck Ativo!"), 2.8f);
 }
 
-bool TcgUi::performDuelMove(DuelMove move, int first, int second) {
+bool TcgUi::performDuelMove(DuelMove move, int first, int second, int third) {
     if (engine_.isPvpDuel()) {
         if (move == DuelMove::AiStep) return false;
         TcgNetAction act{};
         act.actor = localSeat_;
         act.a = first;
         act.b = second;
-        act.c = -1;
+        act.c = (move == DuelMove::Summon) ? third : -1;
         switch (move) {
             case DuelMove::Stage:     act.kind = "advance_stage"; act.a = -1; act.b = -1; break;
             case DuelMove::EndTurn:   act.kind = "end_turn";      act.a = -1; act.b = -1; break;
@@ -1818,12 +3365,13 @@ bool TcgUi::performDuelMove(DuelMove move, int first, int second) {
         return accepted;
     }
 
-    const bool accepted = executeDuelMove(engine_, move, first, second);
+    const bool accepted = executeDuelMove(engine_, move, first, second, third);
     if (accepted && recordingDuel_ && duelReplay_.items().size() <= 4096) {
         auto row = json::Value::array();
         row.push(static_cast<int>(move));
         row.push(first);
         row.push(second);
+        if (third != -2) row.push(third);
         duelReplay_.push(std::move(row));
     }
     return accepted;
@@ -1870,6 +3418,12 @@ bool TcgUi::launchPreparedDuel(const TcgCatalog& cat,
     trapSelectedEligibleIdx_ = 0;
     duelHoverKind_ = DuelHoverKind::None;
     duelHoverSlot_ = -1;
+    dragPressHandIdx_ = -1;
+    draggingHandCard_ = false;
+    dragAttackerSlot_ = -1;
+    draggingAttacker_ = false;
+    freeEnergyAttachMask_ = 0;
+    tutorialLesson_ = -1;
     duelPaused_ = false;
     duelPauseIdx_ = 0;
     duelResultIdx_ = 0;
@@ -1878,6 +3432,63 @@ bool TcgUi::launchPreparedDuel(const TcgCatalog& cat,
 
     resetDuelVisualState();
     consumeEngineVisualEvents(true);
+    return true;
+}
+
+void TcgUi::openTutorialSelectScreen() {
+    if (quickAlbumOnly_) return;
+    screen_ = TcgScreen::TutorialSelect;
+    tutorialFocusIdx_ = 0;
+    tutorialHoverIdx_ = -1;
+    zoomMode_ = CardZoomMode::Off;
+}
+
+bool TcgUi::startTutorialLesson(int lessonIdx) {
+    if (quickAlbumOnly_) return false;
+    const int lesson = std::clamp(lessonIdx, 0, 3);
+    const auto& cat = TcgCatalog::shared();
+    cat.ensureStarterDeckGranted(profile_);
+    if (profile_.decks.empty()) return false;
+    const TcgDeck tutorialDeck = cat.buildAiDeck(TcgAiTier::Apprentice, 0x70700001u + static_cast<uint32_t>(lesson));
+    const uint32_t seed = 0x70701000u + static_cast<uint32_t>(lesson) * 77u;
+
+    isPracticeMatch_ = true;
+    duelGoldAwarded_ = 0;
+    recordingDuel_ = false;
+    if (!launchPreparedDuel(cat, tutorialDeck, 0, seed, /*practiceMatch=*/true)) {
+        return false;
+    }
+    tutorialLesson_ = lesson;
+
+    // Seed each tutorial lesson with thematic cards so the player immediately practices its mechanics!
+    if (lesson == 0) {
+        // Lesson 1: Fundamentals & Energy (1 creature/turn, Auto-Reserve vs Attach +100/+100, Attack)
+        engine_.injectCardToHandForTest(0, "s01_051"); // Goblin Saqueador (cost 0)
+        engine_.injectCardToHandForTest(0, "s01_096"); // Energia de Fogo
+        triggerDuelBanner(tcgText("LIÇÃO 1 • FUNDAMENTOS"), tcgText("JOGUE ENERGIA E INVOQUE 1 CRIATURA POR TURNO"), kGold, 1.8f);
+    } else if (lesson == 1) {
+        // Lesson 2: Combat, Keywords & Targeting (Perfurar, Furtivo, Congelar, Drag/Arrow Attack)
+        engine_.conjureFreeEnergy(0, TcgElement::Shadow, 2);
+        engine_.conjureFreeEnergy(0, TcgElement::Fire, 1);
+        engine_.injectCardToHandForTest(0, "s01_028"); // Caçadora da Floresta (Furtivo)
+        engine_.injectCardToHandForTest(0, "s01_019"); // Berserker Rubro (Perfurar)
+        triggerDuelBanner(tcgText("LIÇÃO 2 • COMBATE & ATRIBUTOS"), tcgText("USE FURTIVO, PERFURAR E ARRASTE PARA ATACAR"), kGold, 1.8f);
+    } else if (lesson == 2) {
+        // Lesson 3: Equipments, Fields & Traps
+        engine_.conjureFreeEnergy(0, TcgElement::Fire, 3);
+        engine_.conjureFreeEnergy(0, TcgElement::Shadow, 2);
+        engine_.injectCardToHandForTest(0, "s01_041"); // Batedor Ígneo (cost 0)
+        engine_.injectCardToHandForTest(0, "s01_080"); // Espada Vorpal Runada (Equipamento)
+        engine_.injectCardToHandForTest(0, "s01_086"); // Forja dos Anões (Campo)
+        triggerDuelBanner(tcgText("LIÇÃO 3 • EQUIPAMENTOS & CAMPOS"), tcgText("EQUIPE ARMAS, ATIVE CAMPOS E ARMADILHAS"), kGold, 1.8f);
+    } else {
+        // Lesson 4: Deck Strategy & Interactive Synergy (Valquíria Solar + Mana Curve!)
+        engine_.conjureFreeEnergy(0, TcgElement::Light, 3);
+        engine_.injectCardToHandForTest(0, "s01_009"); // Valquíria Solar (escolha 0..2 energias livres!)
+        engine_.injectCardToHandForTest(0, "s01_099"); // Energia de Luz
+        triggerDuelBanner(tcgText("LIÇÃO 4 • ESTRATÉGIA & SINERGIA"), tcgText("COMBINE ENERGIAS, CURVA DE CUSTO E SINERGIAS"), kGold, 1.8f);
+    }
+    consumeEngineVisualEvents();
     return true;
 }
 
@@ -2038,13 +3649,25 @@ void TcgUi::setDuelPhase(DuelPhase phase, bool showBanner) {
     duelPhase_ = phase;
     if (!showBanner || !engine_.isActive() || engine_.isGameOver()) return;
     const int myIdx = duelMyPlayerIdx();
-    const std::string turnTxt = (engine_.activePlayer() == myIdx)
-                                    ? (tcgText("SEU TURNO • TURNO ") + std::to_string(engine_.turnNumber()))
-                                    : (tcgText("TURNO DO OPONENTE • TURNO ") + std::to_string(engine_.turnNumber()));
-    const ui::Color acc = (phase == DuelPhase::Combat)
-                              ? kGold
-                              : ((engine_.activePlayer() == myIdx) ? kEmerald : kDanger);
-    triggerDuelBanner(turnTxt, duelPhaseLabel(), acc, 0.95f);
+    const bool isMine = (engine_.activePlayer() == myIdx);
+    std::string turnTxt;
+    std::string subTxt = duelPhaseLabel();
+    ui::Color acc = isMine ? kEmerald : kDanger;
+    if (phase == DuelPhase::Combat && isMine) {
+        turnTxt = tcgText("HORA DE ATACAR!");
+        subTxt = tcgText("FASE DE COMBATE • ARRASTE OU CLIQUE PARA ATACAR");
+        acc = kGold;
+    } else if (phase == DuelPhase::End && isMine) {
+        turnTxt = tcgText("FINALIZAÇÃO");
+        subTxt = tcgText("PREPARE ARMADILHAS OU ENCERRE O TURNO");
+        acc = ui::rgba(96, 165, 250);
+    } else {
+        turnTxt = isMine
+                      ? (tcgText("SEU TURNO • TURNO ") + std::to_string(engine_.turnNumber()))
+                      : (tcgText("VEZ DO OPONENTE • TURNO ") + std::to_string(engine_.turnNumber()));
+        subTxt = isMine ? tcgText("FASE PRINCIPAL • INVOQUE & PREPARE") : tcgText("AGUARDE A JOGADA DO OPONENTE");
+    }
+    triggerDuelBanner(turnTxt, subTxt, acc, phase == DuelPhase::Combat ? 1.25f : 1.05f);
 }
 
 bool TcgUi::tryAutoPassIfNoActions() {
@@ -2083,8 +3706,11 @@ void TcgUi::consumeEngineVisualEvents(bool openingDeal) {
                 }
                 const std::string turnTitle = isHuman
                                                   ? (tcgText("SEU TURNO • TURNO ") + std::to_string(std::max(1, ev.amount)))
-                                                  : (tcgText("TURNO DO OPONENTE • TURNO ") + std::to_string(std::max(1, ev.amount)));
-                triggerDuelBanner(turnTitle, kExpandedArena ? duelPhaseLabel() : tcgText("FASE DE COMPRA"), isHuman ? kEmerald : kDanger, 1.30f);
+                                                  : (tcgText("VEZ DO OPONENTE • TURNO ") + std::to_string(std::max(1, ev.amount)));
+                const std::string phaseSub = isHuman
+                                                 ? tcgText("FASE PRINCIPAL • INVOQUE & PREPARE")
+                                                 : tcgText("AGUARDE A JOGADA DO OPONENTE");
+                triggerDuelBanner(turnTitle, phaseSub, isHuman ? kEmerald : kDanger, 1.45f);
                 break;
             }
             case TcgVisualEventKind::DrawCard: {
@@ -2478,7 +4104,9 @@ bool TcgUi::isRevelarTodasVisible() const {
 bool TcgUi::consumeExitRequest() {
     const bool r = exitRequested_;
     exitRequested_ = false;
-    if (r && onlineState_ != OnlineLobbyState::Idle) {
+    if (r && onlineState_ != OnlineLobbyState::Idle &&
+        onlineState_ != OnlineLobbyState::SearchingQueue &&
+        onlineState_ != OnlineLobbyState::ReadyCheck) {
         cancelOnlineLobbyWait(true);
     }
     return r;
@@ -2572,6 +4200,9 @@ void TcgUi::triggerMainMenuAction(int actionIdx) {
         case 5:
             openAlbumScreen();
             break;
+        case 7:
+            openTutorialSelectScreen();
+            break;
         case 6:
         default:
             exitRequested_ = true;
@@ -2583,6 +4214,44 @@ void TcgUi::checkAndAwardDuelResult() {
     if (!engine_.isActive() || !engine_.isGameOver() || duelResultRecorded_) return;
     duelResultRecorded_ = true;
     const int myIdx = duelMyPlayerIdx();
+    const int oppIdx = duelOppPlayerIdx();
+    const bool iWon = (engine_.winner() == myIdx);
+    const bool isTie = (engine_.winner() < 0);
+    if (tutorialLesson_ >= 0 && tutorialLesson_ < 4 && iWon) {
+        tutorialCompleted_[static_cast<size_t>(tutorialLesson_)] = true;
+    }
+
+    // Record persistent per-card performance stats (Abates / Mortes / Empates / Vitórias) for active deck cards
+    if (!profile_.decks.empty()) {
+        const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+        std::set<std::string> seenCards;
+        for (const auto& ck : profile_.decks[static_cast<size_t>(dIdx)].cards) {
+            if (!ck.cardId.empty() && seenCards.insert(ck.cardId).second) {
+                auto& st = profile_.cardStats[ck.cardId];
+                st.matches += 1;
+                if (iWon) st.wins += 1;
+                else if (isTie) st.ties += 1;
+            }
+        }
+        const auto& myP = engine_.player(myIdx);
+        for (const auto& g : myP.graveyard) {
+            if (!g.cardId.empty()) profile_.cardStats[g.cardId].deaths += 1;
+        }
+        const int oppDead = static_cast<int>(engine_.player(oppIdx).graveyard.size());
+        if (oppDead > 0) {
+            // Credit kills to surviving creatures on our board (or first creature in deck)
+            std::vector<std::string> killers;
+            for (const auto& sl : myP.creatures) {
+                if (sl.has_value() && !sl->card.cardId.empty()) killers.push_back(sl->card.cardId);
+            }
+            if (!killers.empty()) {
+                for (int k = 0; k < oppDead; ++k) {
+                    profile_.cardStats[killers[static_cast<size_t>(k) % killers.size()]].kills += 1;
+                }
+            }
+        }
+    }
+
     if (engine_.isPvpDuel()) {
         if (engine_.winner() == myIdx) {
             profile_.wins += 1;
@@ -2626,7 +4295,47 @@ void TcgUi::update(float dtSeconds) {
         if (noticeTimer_ <= 0.0f) noticeText_.clear();
     }
 
+    // Android / Touch long-press (>= 450ms stationary hold) opens Card Zoom Inspect
+    if (touchHoldActive_ && !draggingHandCard_ && zoomMode_ == CardZoomMode::Off) {
+        touchHoldSec_ += dtSeconds;
+        if (touchHoldSec_ >= 0.45f) {
+            touchHoldActive_ = false;
+            dragPressHandIdx_ = -1;
+            tryInspectCardAtPoint(touchHoldStartX_, touchHoldStartY_);
+        }
+    }
+
+    // Album 3-second Hold-to-Sell confirmation (Gamepad / Keyboard / Mouse / Touch)
+    if (screen_ == TcgScreen::Album && albumCardSelected_ && !albumDeckPickerMode_ &&
+        zoomMode_ == CardZoomMode::Off && (albumSellPointerHeld_ || albumSellKeyHeld_)) {
+        albumSellHoldSec_ += dtSeconds;
+        if (albumSellHoldSec_ >= kAlbumSellHoldDuration) {
+            albumSellHoldSec_ = 0.0f;
+            albumSellPointerHeld_ = false;
+            albumSellKeyHeld_ = false;
+            executeAlbumSellSelectedCard();
+        }
+    } else if (albumSellHoldSec_ > 0.0f) {
+        albumSellHoldSec_ = 0.0f;
+    }
+
     pollOnlineLobbyOrDuel(dtSeconds);
+
+    if (deckRenameKeyboardOpen_) {
+        std::string typed;
+        const auto ks = platform::pollSystemKeyboard(typed);
+        if (ks == platform::KeyboardStatus::Accepted) {
+            deckRenameKeyboardOpen_ = false;
+            if (!typed.empty() && !profile_.decks.empty()) {
+                const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+                profile_.decks[static_cast<size_t>(dIdx)].name = typed;
+                markProfileDirty();
+                showNotice(tcgText("Deck renomeado para: ") + typed, 2.2f);
+            }
+        } else if (ks == platform::KeyboardStatus::Cancelled || ks == platform::KeyboardStatus::Closed) {
+            deckRenameKeyboardOpen_ = false;
+        }
+    }
 
     if (screen_ == TcgScreen::MainMenu && unavailableModalKind_ == 0) {
         if (!menuCarouselFocused_ && menuFocusIdx_ < 3) {
@@ -2783,7 +4492,7 @@ std::vector<TcgUi::AlbumRowEntry> TcgUi::buildDeckOwnedEntries() const {
         if (inDeck <= 0) continue;
         const TcgCardDef* def = cat.findCard(vk.cardId);
         if (!def) continue;
-        if (deckElementFilter_ >= 0 && static_cast<int>(def->element) != deckElementFilter_) continue;
+        if (!matchesDeckElementMask(deckElementMask_, def->element)) continue;
         const int owned = cat.ownedCount(profile_, vk);
         if (deckAvailableOnly_ && owned <= inDeck) continue;
         out.push_back({vk.cardId, vk.foil, vk.fullArt, owned, inDeck});
@@ -2810,14 +4519,473 @@ std::vector<TcgUi::AlbumRowEntry> TcgUi::buildDeckOwnedEntries() const {
     return out;
 }
 
+void TcgUi::handleTouchDown(int x, int y) {
+    touchHoldActive_ = true;
+    touchHoldSec_ = 0.0f;
+    touchHoldStartX_ = x;
+    touchHoldStartY_ = y;
+    handlePointer(x, y, true, 0, 1);
+}
+
+bool TcgUi::tryInspectCardAtPoint(int x, int y) {
+    const auto& cat = TcgCatalog::shared();
+    auto openExplicit = [&](const TcgCardVariantKey& vk, int atk = -1, int hp = -1, int maxHp = -1) -> bool {
+        if (!cat.findCard(vk.cardId)) return false;
+        hasExplicitZoomCard_ = true;
+        explicitZoomCard_ = vk;
+        explicitZoomAtk_ = atk;
+        explicitZoomHp_ = hp;
+        explicitZoomMaxHp_ = maxHp;
+        zoomMode_ = CardZoomMode::Card80;
+        zoomVariantIdx_ = 0;
+        return true;
+    };
+
+    if (screen_ == TcgScreen::DuelArena && engine_.isActive() && !duelPaused_ && !engine_.isGameOver()) {
+        DuelLayout L;
+        const int myIdx = duelMyPlayerIdx();
+        const int oppIdx = 1 - myIdx;
+        const auto& hum = engine_.player(myIdx);
+        const auto& opp = engine_.player(oppIdx);
+
+        // 1. Hand cards (topmost first)
+        if (!kExpandedArena || duelMode_ == DuelInputMode::BrowseHand) {
+            const int hc = static_cast<int>(hum.hand.size());
+            const bool tucked = (duelMode_ != DuelInputMode::BrowseHand);
+            const int topIdx = (duelHoverKind_ == DuelHoverKind::HandCard && duelHoverSlot_ >= 0 && duelHoverSlot_ < hc)
+                                   ? duelHoverSlot_
+                                   : ((duelMode_ == DuelInputMode::BrowseHand && duelHandIdx_ >= 0 && duelHandIdx_ < hc) ? duelHandIdx_ : -1);
+            if (topIdx >= 0 && ptIn(x, y, duelHandCardRect(L, hc, topIdx, !tucked, tucked))) {
+                const auto& inst = hum.hand[static_cast<size_t>(topIdx)];
+                return openExplicit({inst.cardId, inst.foil, inst.fullArt});
+            }
+            for (int i = hc - 1; i >= 0; --i) {
+                if (i == topIdx) continue;
+                if (ptIn(x, y, duelHandCardRect(L, hc, i, false, tucked))) {
+                    const auto& inst = hum.hand[static_cast<size_t>(i)];
+                    return openExplicit({inst.cardId, inst.foil, inst.fullArt});
+                }
+            }
+        }
+        // 2. Player & Enemy Creatures
+        for (int s = 0; s < 4; ++s) {
+            if (hum.creatures[static_cast<size_t>(s)].has_value() && ptIn(x, y, L.plyCreatures[static_cast<size_t>(s)])) {
+                const auto& cr = *hum.creatures[static_cast<size_t>(s)];
+                return openExplicit({cr.card.cardId, cr.card.foil, cr.card.fullArt},
+                                    engine_.effectiveAtk(myIdx, s), cr.currentHp, cr.maxHp);
+            }
+            if (opp.creatures[static_cast<size_t>(s)].has_value() && ptIn(x, y, L.oppCreatures[static_cast<size_t>(s)])) {
+                const auto& cr = *opp.creatures[static_cast<size_t>(s)];
+                return openExplicit({cr.card.cardId, cr.card.foil, cr.card.fullArt},
+                                    engine_.effectiveAtk(oppIdx, s), cr.currentHp, cr.maxHp);
+            }
+        }
+        // 3. Player Traps (own traps can always be inspected!)
+        for (int t = 0; t < 3; ++t) {
+            if (hum.traps[static_cast<size_t>(t)].has_value() && ptIn(x, y, L.plyTraps[static_cast<size_t>(t)])) {
+                const auto& tr = *hum.traps[static_cast<size_t>(t)];
+                return openExplicit({tr.cardId, tr.foil, tr.fullArt});
+            }
+        }
+        // 4. Field cards & Graveyard tops
+        if (hum.fieldCard.has_value() && ptIn(x, y, L.plyField)) {
+            return openExplicit({hum.fieldCard->cardId, hum.fieldCard->foil, hum.fieldCard->fullArt});
+        }
+        if (opp.fieldCard.has_value() && ptIn(x, y, L.oppField)) {
+            return openExplicit({opp.fieldCard->cardId, opp.fieldCard->foil, opp.fieldCard->fullArt});
+        }
+        if (!hum.graveyard.empty() && ptIn(x, y, L.plyGrave)) {
+            const auto& g = hum.graveyard.back();
+            return openExplicit({g.cardId, g.foil, g.fullArt});
+        }
+        if (!opp.graveyard.empty() && ptIn(x, y, L.oppGrave)) {
+            const auto& g = opp.graveyard.back();
+            return openExplicit({g.cardId, g.foil, g.fullArt});
+        }
+        return false;
+    }
+
+    if (screen_ == TcgScreen::DeckBuilder && !deckRenameModalOpen_) {
+        AlbumLayout AL;
+        if (ptIn(x, y, AL.inspCardRect)) {
+            hasExplicitZoomCard_ = false;
+            return tryCycleOrOpenZoom();
+        }
+        const int dIdx = profile_.decks.empty() ? 0 : std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+        const auto& dcards = profile_.decks.empty() ? std::vector<TcgCardVariantKey>{} : profile_.decks[static_cast<size_t>(dIdx)].cards;
+        for (int r = 0; r <= AlbumLayout::kVisRows; ++r) {
+            for (int c = 0; c < AlbumLayout::kCols; ++c) {
+                const int idx = (deckScrollRow_ + r) * AlbumLayout::kCols + c;
+                if (idx >= static_cast<int>(dcards.size())) continue;
+                if (y < AL.gridArea.y + AL.gridArea.h && ptIn(x, y, AL.cellRect(r, c))) {
+                    return openExplicit(dcards[static_cast<size_t>(idx)]);
+                }
+            }
+        }
+        auto colEntries = buildDeckCollectionEntries();
+        for (int r = 0; r <= AlbumLayout::kColVisRows; ++r) {
+            for (int c = 0; c < AlbumLayout::kColCols; ++c) {
+                const int idx = (deckColScrollRow_ + r) * AlbumLayout::kColCols + c;
+                if (idx >= static_cast<int>(colEntries.size())) continue;
+                if (y < AL.collectionArea.y + AL.collectionArea.h && ptIn(x, y, AL.colCellRect(r, c))) {
+                    const auto& ce = colEntries[static_cast<size_t>(idx)];
+                    return openExplicit({ce.cardId, ce.foil, ce.fullArt});
+                }
+            }
+        }
+        return false;
+    }
+
+    if (screen_ == TcgScreen::Album) {
+        AlbumCatalogLayout ACL;
+        if (ptIn(x, y, ACL.inspCardRect)) {
+            hasExplicitZoomCard_ = false;
+            return tryCycleOrOpenZoom();
+        }
+        auto entries = buildAlbumCatalogEntries();
+        for (int r = 0; r < AlbumCatalogLayout::kVisRows; ++r) {
+            for (int c = 0; c < AlbumCatalogLayout::kCols; ++c) {
+                const int idx = (albumScrollRow_ + r) * AlbumCatalogLayout::kCols + c;
+                if (idx >= static_cast<int>(entries.size())) continue;
+                if (ptIn(x, y, ACL.cellRect(r, c)) && entries[static_cast<size_t>(idx)].totalOwned() > 0) {
+                    albumFocusIdx_ = idx;
+                    hasExplicitZoomCard_ = false;
+                    return tryCycleOrOpenZoom();
+                }
+            }
+        }
+    }
+    return false;
+}
+
+void TcgUi::handlePointerUp(int x, int y) {
+    activeScrollbarDrag_ = 0;
+    touchHoldActive_ = false;
+    touchHoldSec_ = 0.0f;
+    albumSellPointerHeld_ = false;
+    if (!albumSellKeyHeld_) albumSellHoldSec_ = 0.0f;
+
+    if (dragAttackerSlot_ >= 0 && screen_ == TcgScreen::DuelArena && engine_.isActive() &&
+        !duelPaused_ && !engine_.isGameOver() && !engine_.hasPendingTrapPrompt()) {
+        const int attSlot = dragAttackerSlot_;
+        const bool wasDragging = draggingAttacker_;
+        const int dropX = (x >= 0) ? x : dragCurX_;
+        const int dropY = (y >= 0) ? y : dragCurY_;
+        dragAttackerSlot_ = -1;
+        draggingAttacker_ = false;
+
+        const int myIdx = duelMyPlayerIdx();
+        const int oppIdx = 1 - myIdx;
+        if (engine_.activePlayer() != myIdx || !engine_.canCreatureAttack(myIdx, attSlot)) return;
+
+        DuelLayout L;
+        if (wasDragging) {
+            const auto& opp = engine_.player(oppIdx);
+            int targetSlot = -2;
+            for (int os = 0; os < 4; ++os) {
+                if (opp.creatures[static_cast<size_t>(os)].has_value() && ptIn(dropX, dropY, L.oppCreatures[static_cast<size_t>(os)])) {
+                    targetSlot = os;
+                    break;
+                }
+            }
+            if (targetSlot == -2 && engine_.canAttackDirect(myIdx, attSlot) &&
+                (ptIn(dropX, dropY, L.oppPvBox) || dropY < 110)) {
+                targetSlot = -1;
+            }
+            if (targetSlot >= -1) {
+                if (kExpandedArena && engine_.stage() == TurnStage::Main) advanceHumanPhase();
+                if (performDuelMove(DuelMove::Attack, attSlot, targetSlot)) {
+                    duelMode_ = DuelInputMode::BrowseBoard;
+                    duelBoardSlot_ = attSlot;
+                    clampDuelSelection();
+                    consumeEngineVisualEvents();
+                    checkAndAwardDuelResult();
+                }
+            }
+            return;
+        }
+
+        // Plain click/tap without drag -> pointer-down already toggled SelectAttackTarget / BrowseBoard!
+        return;
+    }
+
+    if (dragPressHandIdx_ >= 0 && screen_ == TcgScreen::DuelArena && engine_.isActive() &&
+        !duelPaused_ && !engine_.isGameOver() && !engine_.hasPendingTrapPrompt()) {
+        const int idx = dragPressHandIdx_;
+        const bool wasDragging = draggingHandCard_;
+        const int dropX = (x >= 0) ? x : dragCurX_;
+        const int dropY = (y >= 0) ? y : dragCurY_;
+        dragPressHandIdx_ = -1;
+        draggingHandCard_ = false;
+        dragHoverFriendlySlot_ = -1;
+
+        const int myIdx = duelMyPlayerIdx();
+        const int oppIdx = 1 - myIdx;
+        const auto& hum = engine_.player(myIdx);
+        const auto& opp = engine_.player(oppIdx);
+        if (idx < 0 || idx >= static_cast<int>(hum.hand.size()) || engine_.activePlayer() != myIdx) return;
+
+        if (!wasDragging) {
+            // Single click / tap on hand card -> play immediately!
+            duelMode_ = DuelInputMode::BrowseHand;
+            setDuelPhase(DuelPhase::Main, false);
+            pendingHandCardIdx_ = -1;
+            duelHandIdx_ = idx;
+            beginPlayingHandCard(idx);
+            consumeEngineVisualEvents();
+            return;
+        }
+
+        // Drag-and-Drop release onto the arena!
+        const TcgCardDef* def = TcgCatalog::shared().findCard(hum.hand[static_cast<size_t>(idx)].cardId);
+        if (!def || !engine_.canPlayCardFromHand(myIdx, idx)) return;
+        DuelLayout L;
+        if (dropY >= 760) return; // Dropped back in hand area -> cancel drag cleanly
+
+        if (def->kind == TcgCardKind::Energy) {
+            for (int s = 0; s < 4; ++s) {
+                if (hum.creatures[static_cast<size_t>(s)].has_value() && ptIn(dropX, dropY, L.plyCreatures[static_cast<size_t>(s)])) {
+                    if (performDuelMove(DuelMove::Attach, idx, s)) {
+                        duelMode_ = DuelInputMode::BrowseHand;
+                        clampDuelSelection();
+                        consumeEngineVisualEvents();
+                        checkAndAwardDuelResult();
+                    }
+                    return;
+                }
+            }
+            // Dropped on board outside any creature -> Free Reserve!
+            if (performDuelMove(DuelMove::Reserve, idx)) {
+                duelMode_ = DuelInputMode::BrowseHand;
+                clampDuelSelection();
+                consumeEngineVisualEvents();
+                checkAndAwardDuelResult();
+            }
+            return;
+        }
+        if (def->kind == TcgCardKind::Equipment) {
+            for (int s = 0; s < 4; ++s) {
+                if (engine_.canEquipOnCreature(myIdx, idx, s) && ptIn(dropX, dropY, L.plyCreatures[static_cast<size_t>(s)])) {
+                    if (performDuelMove(DuelMove::Equipment, idx, s)) {
+                        duelMode_ = DuelInputMode::BrowseHand;
+                        clampDuelSelection();
+                        consumeEngineVisualEvents();
+                        checkAndAwardDuelResult();
+                    }
+                    return;
+                }
+            }
+            duelHandIdx_ = idx;
+            beginPlayingHandCard(idx);
+            consumeEngineVisualEvents();
+            return;
+        }
+        if (def->kind == TcgCardKind::Spell) {
+            if (def->effectId == TcgEffectId::SpellHealCreature ||
+                def->effectId == TcgEffectId::SpellBuffCreature ||
+                def->effectId == TcgEffectId::SpellTransferEnergy) {
+                for (int s = 0; s < 4; ++s) {
+                    if (hum.creatures[static_cast<size_t>(s)].has_value() && ptIn(dropX, dropY, L.plyCreatures[static_cast<size_t>(s)])) {
+                        if (performDuelMove(DuelMove::Spell, idx, s)) {
+                            duelMode_ = DuelInputMode::BrowseHand;
+                            clampDuelSelection();
+                            consumeEngineVisualEvents();
+                            checkAndAwardDuelResult();
+                        }
+                        return;
+                    }
+                }
+            } else if (def->effectId == TcgEffectId::SpellDamageCreature ||
+                       def->effectId == TcgEffectId::SpellFreezeEnemy ||
+                       def->effectId == TcgEffectId::SpellDestroyWeakCreature) {
+                for (int s = 0; s < 4; ++s) {
+                    if (opp.creatures[static_cast<size_t>(s)].has_value() && ptIn(dropX, dropY, L.oppCreatures[static_cast<size_t>(s)])) {
+                        if (performDuelMove(DuelMove::Spell, idx, s)) {
+                            duelMode_ = DuelInputMode::BrowseHand;
+                            clampDuelSelection();
+                            consumeEngineVisualEvents();
+                            checkAndAwardDuelResult();
+                        }
+                        return;
+                    }
+                }
+            }
+            duelHandIdx_ = idx;
+            beginPlayingHandCard(idx);
+            consumeEngineVisualEvents();
+            return;
+        }
+        // Creature, Field, Trap dropped onto board -> play immediately!
+        duelHandIdx_ = idx;
+        beginPlayingHandCard(idx);
+        consumeEngineVisualEvents();
+        return;
+    }
+    dragPressHandIdx_ = -1;
+    draggingHandCard_ = false;
+    dragHoverFriendlySlot_ = -1;
+}
+
+bool TcgUi::wantsTextInput() const {
+    return screen_ == TcgScreen::DeckBuilder && deckRenameModalOpen_;
+}
+
+void TcgUi::typeText(std::string_view utf8) {
+    if (!wantsTextInput()) return;
+    for (char ch : utf8) {
+        if (ch == '\b') {
+            while (!deckRenameBuffer_.empty() && (static_cast<unsigned char>(deckRenameBuffer_.back()) & 0xC0) == 0x80) {
+                deckRenameBuffer_.pop_back();
+            }
+            if (!deckRenameBuffer_.empty()) deckRenameBuffer_.pop_back();
+        } else if (ch == '\n' || ch == '\r') {
+            if (deckRenameFocus_ == 1) {
+                deckRenameModalOpen_ = false;
+                return;
+            }
+            if (!profile_.decks.empty()) {
+                const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+                std::string trimmed = deckRenameBuffer_;
+                while (!trimmed.empty() && trimmed.front() == ' ') trimmed.erase(trimmed.begin());
+                while (!trimmed.empty() && trimmed.back() == ' ') trimmed.pop_back();
+                if (!trimmed.empty()) {
+                    profile_.decks[static_cast<size_t>(dIdx)].name = trimmed;
+                    markProfileDirty();
+                    showNotice(tcgText("Deck renomeado!"), 1.8f);
+                }
+            }
+            deckRenameModalOpen_ = false;
+            return;
+        } else if (static_cast<unsigned char>(ch) >= 0x20 && (deckRenameBuffer_.size() < 28 || (ch & 0xC0) == 0x80)) {
+            if (ch == ' ' && deckRenameBuffer_.empty()) continue;
+            deckRenameBuffer_ += ch;
+        }
+    }
+}
+
+void TcgUi::openDeckRenameFlow() {
+    if (profile_.decks.empty()) return;
+    const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+    const auto& dk = profile_.decks[static_cast<size_t>(dIdx)];
+    if (platform::openSystemKeyboard(tcgText("Renomear Deck"), deckDisplayName(dk.name), 28, platform::KeyboardKind::Text)) {
+        deckRenameKeyboardOpen_ = true;
+    } else {
+        deckRenameModalOpen_ = true;
+        deckRenameBuffer_ = std::string(deckDisplayName(dk.name));
+        deckRenameFocus_ = 0;
+    }
+}
+
+void TcgUi::sortDeckEnergiesToEnd(TcgDeck& deck, bool applySortMode) const {
+    const auto& cat = TcgCatalog::shared();
+    std::stable_sort(deck.cards.begin(), deck.cards.end(), [&](const TcgCardVariantKey& a, const TcgCardVariantKey& b) {
+        const TcgCardDef* da = cat.findCard(a.cardId);
+        const TcgCardDef* db = cat.findCard(b.cardId);
+        const bool ea = da && da->isBasicEnergy();
+        const bool eb = db && db->isBasicEnergy();
+        if (ea != eb) return !ea; // Basic Energies ALWAYS grouped at the VERY END of the deck!
+        if (ea && eb) {
+            if (da->element != db->element) return static_cast<int>(da->element) < static_cast<int>(db->element);
+            if (a.cardId != b.cardId) return a.cardId < b.cardId;
+            return a.foil > b.foil;
+        }
+        if (applySortMode && da && db) {
+            if (deckSortMode_ == 0 && da->cost != db->cost) return da->cost < db->cost;
+            if (deckSortMode_ == 1 && da->atk != db->atk) return da->atk > db->atk;
+            if (deckSortMode_ == 2 && da->rarity != db->rarity) return static_cast<int>(da->rarity) > static_cast<int>(db->rarity);
+            if (deckSortMode_ == 3 && da->name != db->name) return da->name < db->name;
+            if (a.cardId != b.cardId) return a.cardId < b.cardId;
+            if (a.fullArt != b.fullArt) return a.fullArt > b.fullArt;
+            return a.foil > b.foil;
+        }
+        return false;
+    });
+}
+
+std::vector<TcgUi::AlbumRowEntry> TcgUi::buildDeckCollectionEntries() const {
+    const auto& cat = TcgCatalog::shared();
+    std::vector<AlbumRowEntry> colOut;
+    const int dIdx = profile_.decks.empty()
+                         ? 0
+                         : std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+    std::map<TcgCardVariantKey, int> inDeckMap;
+    if (!profile_.decks.empty()) {
+        for (const auto& ck : profile_.decks[static_cast<size_t>(dIdx)].cards) inDeckMap[ck]++;
+    }
+    for (const auto& ce : profile_.collection) {
+        if (ce.count <= 0) continue;
+        const TcgCardVariantKey vk = ce.key();
+        const TcgCardDef* def = cat.findCard(vk.cardId);
+        if (!def) continue;
+        if (!matchesDeckElementMask(deckElementMask_, def->element)) continue;
+        if (!matchesDeckKindMask(deckKindMask_, def->kind)) continue;
+        const int inDk = inDeckMap.count(vk) ? inDeckMap[vk] : 0;
+        if (deckAvailableOnly_ && ce.count <= inDk) continue;
+        colOut.push_back({vk.cardId, vk.foil, vk.fullArt, ce.count, inDk});
+    }
+    std::sort(colOut.begin(), colOut.end(), [&](const AlbumRowEntry& a, const AlbumRowEntry& b) {
+        const TcgCardDef* da = cat.findCard(a.cardId);
+        const TcgCardDef* db = cat.findCard(b.cardId);
+        if (da && db) {
+            if (deckSortMode_ == 0 && da->cost != db->cost) return da->cost < db->cost;
+            if (deckSortMode_ == 1 && da->atk != db->atk) return da->atk > db->atk;
+            if (deckSortMode_ == 2 && da->rarity != db->rarity) return static_cast<int>(da->rarity) > static_cast<int>(db->rarity);
+            if (deckSortMode_ == 3 && da->name != db->name) return da->name < db->name;
+        }
+        if (a.cardId != b.cardId) return a.cardId < b.cardId;
+        if (a.fullArt != b.fullArt) return a.fullArt > b.fullArt;
+        return a.foil > b.foil;
+    });
+    return colOut;
+}
+
+bool TcgUi::resolveDeckInspectorCard(TcgCardVariantKey& outKey) const {
+    const int dIdx = profile_.decks.empty()
+                         ? 0
+                         : std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+    const auto& dcards = profile_.decks.empty() ? std::vector<TcgCardVariantKey>{}
+                                                : profile_.decks[static_cast<size_t>(dIdx)].cards;
+    const int dFocus = dcards.empty() ? -1 : std::clamp(deckFocusIdx_, 0, static_cast<int>(dcards.size()) - 1);
+    const auto colEntries = buildDeckCollectionEntries();
+    const int cFocus = colEntries.empty() ? -1 : std::clamp(deckColFocusIdx_, 0, static_cast<int>(colEntries.size()) - 1);
+
+    if ((deckZone_ == DeckZone::CollectionGrid || deckZone_ == DeckZone::ElemTabs || deckZone_ == DeckZone::FilterBar) && cFocus >= 0) {
+        const auto& ce = colEntries[static_cast<size_t>(cFocus)];
+        outKey = {ce.cardId, ce.foil, ce.fullArt};
+        return true;
+    }
+    if (deckZone_ == DeckZone::Inspector && !deckPopoverCard_.cardId.empty()) {
+        outKey = deckPopoverCard_;
+        return true;
+    }
+    if (dFocus >= 0) {
+        outKey = dcards[static_cast<size_t>(dFocus)];
+        return true;
+    }
+    if (cFocus >= 0) {
+        const auto& ce = colEntries[static_cast<size_t>(cFocus)];
+        outKey = {ce.cardId, ce.foil, ce.fullArt};
+        return true;
+    }
+    return false;
+}
+
 std::vector<TcgUi::AlbumCatalogEntry> TcgUi::buildAlbumCatalogEntries() const {
     const auto& cat = TcgCatalog::shared();
     std::vector<AlbumCatalogEntry> out;
-    auto pushIfMatches = [&](AlbumCatalogEntry row, TcgElement elem) {
-        if (albumElementFilter_ >= 0 && static_cast<int>(elem) != albumElementFilter_) return;
+    auto hasSellableCopy = [&](const AlbumCatalogEntry& row) {
+        int av = 0;
+        if (row.fullArtSlot) return cat.canSellVariant(profile_, {row.cardId, false, true}, av) && av > 0;
+        return (cat.canSellVariant(profile_, {row.cardId, false, false}, av) && av > 0) ||
+               (cat.canSellVariant(profile_, {row.cardId, true, false}, av) && av > 0);
+    };
+    auto pushIfMatches = [&](AlbumCatalogEntry row, const TcgCardDef& def) {
+        if (!matchesDeckElementMask(albumElementMask_, def.element)) return;
+        if (!matchesDeckKindMask(albumKindMask_, def.kind)) return;
         const int total = row.totalOwned();
         if (albumCatalogFilter_ == AlbumCatalogFilter::Missing && total > 0) return;
         if (albumCatalogFilter_ == AlbumCatalogFilter::Owned && total == 0) return;
+        if (albumCatalogFilter_ == AlbumCatalogFilter::Sellable && !hasSellableCopy(row)) return;
         out.push_back(std::move(row));
     };
 
@@ -2830,7 +4998,7 @@ std::vector<TcgUi::AlbumCatalogEntry> TcgUi::buildAlbumCatalogEntries() const {
         row.ownedNormal = cat.ownedCount(profile_, {def.id, false, false});
         row.ownedFoil = cat.ownedCount(profile_, {def.id, true, false});
         row.ownedFullArt = def.hasFullArt ? cat.ownedCount(profile_, {def.id, false, true}) : 0;
-        pushIfMatches(std::move(row), def.element);
+        pushIfMatches(std::move(row), def);
     }
 
     // 2. Separate Bonus Full-Art slots (never overwrite normal slots!)
@@ -2845,7 +5013,7 @@ std::vector<TcgUi::AlbumCatalogEntry> TcgUi::buildAlbumCatalogEntries() const {
         row.ownedNormal = cat.ownedCount(profile_, {def.id, false, false});
         row.ownedFoil = cat.ownedCount(profile_, {def.id, true, false});
         row.ownedFullArt = cat.ownedCount(profile_, {def.id, false, true});
-        pushIfMatches(std::move(row), def.element);
+        pushIfMatches(std::move(row), def);
     }
 
     // 3. Basic Energy slots — ALWAYS the final elements of the set's Album!
@@ -2857,9 +5025,115 @@ std::vector<TcgUi::AlbumCatalogEntry> TcgUi::buildAlbumCatalogEntries() const {
         row.ownedNormal = cat.ownedCount(profile_, {def.id, false, false});
         row.ownedFoil = cat.ownedCount(profile_, {def.id, true, false});
         row.ownedFullArt = 0;
-        pushIfMatches(std::move(row), def.element);
+        pushIfMatches(std::move(row), def);
+    }
+
+    if (albumSortMode_ != 0) {
+        std::stable_sort(out.begin(), out.end(), [&](const AlbumCatalogEntry& a, const AlbumCatalogEntry& b) {
+            const TcgCardDef* da = cat.findCard(a.cardId);
+            const TcgCardDef* db = cat.findCard(b.cardId);
+            if (!da || !db) return a.cardId < b.cardId;
+            if (albumSortMode_ == 1) { // Raridade ↓
+                if (da->rarity != db->rarity) return static_cast<int>(da->rarity) > static_cast<int>(db->rarity);
+            } else if (albumSortMode_ == 2) { // ATK ↓
+                if (da->atk != db->atk) return da->atk > db->atk;
+            } else if (albumSortMode_ == 3) { // Cópias ↓
+                if (a.totalOwned() != b.totalOwned()) return a.totalOwned() > b.totalOwned();
+            }
+            return a.cardId < b.cardId;
+        });
     }
     return out;
+}
+
+bool TcgUi::executeAlbumSellSelectedCard() {
+    if (albumDeckPickerMode_ || !albumCardSelected_) return false;
+    const auto& cat = TcgCatalog::shared();
+    auto entries = buildAlbumCatalogEntries();
+    if (entries.empty()) return false;
+    const int idx = std::clamp(albumFocusIdx_, 0, static_cast<int>(entries.size()) - 1);
+    const auto& sel = entries[static_cast<size_t>(idx)];
+    if (sel.totalOwned() <= 0) return false;
+
+    std::vector<TcgCardVariantKey> sellOrder;
+    if (sel.fullArtSlot) {
+        sellOrder.push_back({sel.cardId, false, true});
+    } else {
+        sellOrder.push_back({sel.cardId, false, false});
+        sellOrder.push_back({sel.cardId, true,  false});
+    }
+    bool attempted = false;
+    for (const auto& vk : sellOrder) {
+        int available = 0;
+        if (!cat.canSellVariant(profile_, vk, available) || available <= 0) continue;
+        attempted = true;
+        int earned = 0;
+        if (onlineSale) {
+            earned = onlineSale(vk);
+        } else if (cat.sellOneFromCollection(profile_, vk, earned)) {
+            gold_ += earned;
+            const TcgCardDef* def = cat.findCard(vk.cardId);
+            queueGoldDelta(earned, tcgText("Venda TCG: ") + (def ? def->name : vk.cardId));
+            markProfileDirty();
+        }
+        if (earned > 0) {
+            auto refreshed = buildAlbumCatalogEntries();
+            if (refreshed.empty()) {
+                albumCardSelected_ = false;
+                albumFocusIdx_ = 0;
+                albumScrollRow_ = 0;
+            } else {
+                albumFocusIdx_ = std::clamp(albumFocusIdx_, 0, static_cast<int>(refreshed.size()) - 1);
+            }
+            showNotice(tcgText("Carta vendida por +") + fmtDots(earned) + tcgText(" Gold!"), 2.4f);
+            return true;
+        }
+        showNotice(tcgText("Venda não confirmada."), 2.6f);
+        return false;
+    }
+    if (!attempted) {
+        showNotice(tcgText("Esta carta está em um deck ou sem cópias extras."), 2.6f);
+    }
+    return false;
+}
+
+int TcgUi::sellAllExtraCards() {
+    const auto& cat = TcgCatalog::shared();
+    int totalGold = 0;
+    int totalSold = 0;
+    std::vector<TcgCardVariantKey> keys;
+    keys.reserve(profile_.collection.size());
+    for (const auto& ce : profile_.collection) {
+        if (ce.count > 0) keys.push_back(ce.key());
+    }
+    for (const auto& vk : keys) {
+        int avail = 0;
+        while (cat.canSellVariant(profile_, vk, avail) && avail > 0) {
+            int earned = 0;
+            if (onlineSale) {
+                earned = onlineSale(vk);
+                if (earned <= 0) break;
+                int tmp = 0;
+                cat.sellOneFromCollection(profile_, vk, tmp);
+            } else if (cat.sellOneFromCollection(profile_, vk, earned)) {
+                gold_ += earned;
+                const TcgCardDef* def = cat.findCard(vk.cardId);
+                queueGoldDelta(earned, tcgText("Venda TCG: ") + (def ? def->name : vk.cardId));
+            } else {
+                break;
+            }
+            totalGold += earned;
+            ++totalSold;
+        }
+    }
+    if (totalSold > 0) {
+        markProfileDirty();
+        showNotice(std::string(tcgText("Extras vendidas: ")) + std::to_string(totalSold) +
+                   "  (+" + std::to_string(totalGold) + " Gold)");
+    } else {
+        showNotice(tcgText("Nenhuma cópia extra disponível para venda."));
+    }
+    return totalGold;
 }
 
 void TcgUi::clampDeckSelection(const std::vector<AlbumRowEntry>& entries) {
@@ -2917,13 +5191,78 @@ void TcgUi::beginPlayingHandCard(int handIdx) {
     if (!def) return;
 
     if (def->kind == TcgCardKind::Energy) {
+        // When no friendly creature exists on board, add Energy directly to Free Reserve (skip modal!)
+        if (!engine_.hasAnyFriendlyCreature(myIdx)) {
+            performDuelMove(DuelMove::Reserve, handIdx);
+            clampDuelSelection();
+            consumeEngineVisualEvents();
+            checkAndAwardDuelResult();
+            return;
+        }
         pendingHandCardIdx_ = handIdx;
         duelMode_ = DuelInputMode::EnergyChoice;
-        energyChoiceIdx_ = engine_.hasAnyFriendlyCreature(myIdx) ? 0 : 1;
+        energyChoiceIdx_ = 0;
         return;
     }
     if (def->kind == TcgCardKind::Creature) {
-        performDuelMove(DuelMove::Summon, handIdx);
+        if (engine_.canActivateEtbOnSummon(myIdx, handIdx)) {
+            if (def->effectId == TcgEffectId::OnEnterAttachFreeEnergy && !hum.freeEnergies.empty()) {
+                pendingHandCardIdx_ = handIdx;
+                freeEnergyAttachMask_ = 0;
+                freeEnergyAttachMax_ = std::max(1, def->effectParam);
+                freeEnergyPickerFocus_ = 0;
+                duelMode_ = DuelInputMode::SelectFreeEnergyAttach;
+                return;
+            }
+            if (def->effectId == TcgEffectId::OnEnterDamageEnemy) {
+                pendingHandCardIdx_ = handIdx;
+                duelMode_ = DuelInputMode::SelectEnemySlot;
+                duelTargetSlot_ = -1; // Default Opponent PV if no creatures, or first enemy creature
+                for (int s = 0; s < 4; ++s) {
+                    if (engine_.player(oppIdx).creatures[static_cast<size_t>(s)].has_value()) {
+                        duelTargetSlot_ = s;
+                        break;
+                    }
+                }
+                return;
+            }
+            if (def->effectId == TcgEffectId::OnEnterFreezeEnemy ||
+                def->effectId == TcgEffectId::OnEnterFreezeAndDrawAbility) {
+                int firstEnemy = -1;
+                for (int s = 0; s < 4; ++s) {
+                    if (engine_.player(oppIdx).creatures[static_cast<size_t>(s)].has_value()) {
+                        firstEnemy = s;
+                        break;
+                    }
+                }
+                if (firstEnemy >= 0) {
+                    pendingHandCardIdx_ = handIdx;
+                    duelMode_ = DuelInputMode::SelectEnemySlot;
+                    duelTargetSlot_ = firstEnemy;
+                    return;
+                }
+            }
+            if (def->effectId == TcgEffectId::OnEnterReviveBase) {
+                int emptySlots = 0;
+                for (int s = 0; s < 4; ++s) {
+                    if (!hum.creatures[static_cast<size_t>(s)].has_value()) ++emptySlots;
+                }
+                pendingGraveyardChoices_.clear();
+                for (int gi = static_cast<int>(hum.graveyard.size()) - 1; gi >= 0; --gi) {
+                    const TcgCardDef* gd = cat.findCard(hum.graveyard[static_cast<size_t>(gi)].cardId);
+                    if (gd && gd->kind == TcgCardKind::Creature && gd->cost <= 1) {
+                        pendingGraveyardChoices_.push_back(gi);
+                    }
+                }
+                if (emptySlots >= 2 && !pendingGraveyardChoices_.empty()) {
+                    pendingHandCardIdx_ = handIdx;
+                    graveyardPickerFocusIdx_ = 0;
+                    duelMode_ = DuelInputMode::SelectGraveyardCard;
+                    return;
+                }
+            }
+        }
+        performDuelMove(DuelMove::Summon, handIdx, -1, -2);
         clampDuelSelection();
         checkAndAwardDuelResult();
         return;
@@ -2998,6 +5337,21 @@ void TcgUi::beginPlayingHandCard(int handIdx) {
 }
 
 void TcgUi::handleInput(const ui::NavInput& nav) {
+    if (nav.up || nav.down || nav.left || nav.right || nav.accept || nav.back || nav.esc ||
+        nav.l1 || nav.r1 || nav.l2 || nav.r2 || nav.l3 || nav.r3 || nav.triangle || nav.square || nav.options) {
+        usingPointerInput_ = false;
+    }
+    if (screen_ == TcgScreen::DeckBuilder && deckRenameModalOpen_) {
+        if (nav.back || nav.esc) {
+            deckRenameModalOpen_ = false;
+        } else if (nav.left || nav.right || nav.up || nav.down) {
+            deckRenameFocus_ = 1 - deckRenameFocus_;
+        } else if (nav.accept) {
+            if (deckRenameFocus_ == 0) typeText("\n");
+            else deckRenameModalOpen_ = false;
+        }
+        return;
+    }
     if (supportQrOpen()) {
         if (nav.back || nav.esc || nav.accept) {
             supportCheckoutUrl_.clear();
@@ -3076,17 +5430,50 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                         menuCarouselFocused_ = true;
                     } else if (menuFocusIdx_ == 6) {
                         menuFocusIdx_ = 5;
+                    } else if (menuFocusIdx_ == 7) {
+                        menuFocusIdx_ = 4;
                     } else {
                         menuFocusIdx_ -= 3;
                     }
                 } else if (nav.down) {
-                    menuFocusIdx_ = menuFocusIdx_ < 3 ? menuFocusIdx_ + 3 : 6;
+                    if (menuFocusIdx_ < 3) menuFocusIdx_ += 3;
+                    else if (menuFocusIdx_ <= 4) menuFocusIdx_ = 7;
+                    else menuFocusIdx_ = 6;
                 } else if (nav.left || nav.right) {
-                    const int row = menuFocusIdx_ < 3 ? 0 : 3;
-                    const int count = row == 0 ? 3 : 4;
-                    menuFocusIdx_ = row + (menuFocusIdx_ - row + (nav.right ? 1 : count - 1)) % count;
+                    if (menuFocusIdx_ == 6 || menuFocusIdx_ == 7) {
+                        menuFocusIdx_ = (menuFocusIdx_ == 6) ? 7 : 6;
+                    } else {
+                        const int row = menuFocusIdx_ < 3 ? 0 : 3;
+                        const int count = 3;
+                        menuFocusIdx_ = row + (menuFocusIdx_ - row + (nav.right ? 1 : count - 1)) % count;
+                    }
                 } else if (nav.accept) {
                     triggerMainMenuAction(menuFocusIdx_);
+                }
+            }
+            break;
+        }
+
+        case TcgScreen::TutorialSelect: {
+            if (nav.back || nav.esc) {
+                screen_ = TcgScreen::MainMenu;
+                break;
+            }
+            if (nav.left) {
+                if (tutorialFocusIdx_ == 4) tutorialFocusIdx_ = 3;
+                else tutorialFocusIdx_ = (tutorialFocusIdx_ + 3) % 4;
+            } else if (nav.right) {
+                if (tutorialFocusIdx_ == 4) tutorialFocusIdx_ = 0;
+                else tutorialFocusIdx_ = (tutorialFocusIdx_ + 1) % 4;
+            } else if (nav.up) {
+                tutorialFocusIdx_ = (tutorialFocusIdx_ == 4) ? 0 : 4;
+            } else if (nav.down) {
+                if (tutorialFocusIdx_ == 4) tutorialFocusIdx_ = 0;
+            } else if (nav.accept) {
+                if (tutorialFocusIdx_ == 4) {
+                    screen_ = TcgScreen::MainMenu;
+                } else {
+                    startTutorialLesson(tutorialFocusIdx_);
                 }
             }
             break;
@@ -3214,11 +5601,9 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                 break;
             }
 
-            // Main Stage (Concept A Refined: [L1/R1] Casual/Ranked, [0] Hero Find Match, [1] Friend Room Dock, [4] Back)
+            // Main Stage (Ranked is greyed out and non-selectable for now)
             if (nav.l1 || nav.r1) {
-                if (onlineState_ != OnlineLobbyState::SearchingQueue) {
-                    onlineRankedTab_ = !onlineRankedTab_;
-                }
+                onlineRankedTab_ = false;
                 break;
             }
             if (nav.triangle) {
@@ -3235,9 +5620,9 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
             }
             if (nav.back || nav.esc) {
                 if (onlineState_ == OnlineLobbyState::SearchingQueue) {
-                    // Keep Background Queue alive while browsing Album / Deck Builder / MainMenu!
+                    // Keep Background Queue alive while roaming the entire Loft!
                     screen_ = TcgScreen::MainMenu;
-                    showNotice(tcgText("Busca Casual continua em segundo plano! Navegue livremente no TCG."), 3.4f);
+                    showNotice(tcgText("Busca Casual continua em segundo plano! Explore o Loft livremente."), 3.4f);
                 } else {
                     screen_ = TcgScreen::MainMenu;
                 }
@@ -3380,7 +5765,8 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                     fastForwardBoosterAnimations();
                 } else if (nav.back || nav.esc) {
                     boosterPhase_ = BoosterPhase::Idle;
-                    screen_ = TcgScreen::MainMenu;
+                    if (boosterReturnToLoft_) { boosterReturnToLoft_ = false; exitRequested_ = true; }
+                    else screen_ = TcgScreen::MainMenu;
                 }
             } else if (boosterPhase_ == BoosterPhase::CardReveal) {
                 const bool allRevealed = std::all_of(revealedCards_.begin(), revealedCards_.end(), [](bool b) { return b; });
@@ -3403,6 +5789,10 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                                 }
                             }
                         }
+                    } else if (boosterReturnToLoft_) {
+                        boosterPhase_ = BoosterPhase::Idle;
+                        boosterReturnToLoft_ = false;
+                        exitRequested_ = true;
                     } else {
                         if (boosterFocusBtn_ == 0) buyAndOpenOneBooster();
                         else {
@@ -3414,119 +5804,510 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                     boosterRevealFocusIdx_ = (boosterRevealFocusIdx_ + (nav.right ? 1 : n - 1)) % n;
                 } else if (allRevealed && n > 0 && (nav.up || nav.down)) {
                     boosterRevealFocusIdx_ = (boosterRevealFocusIdx_ + (nav.down ? 1 : n - 1)) % n;
-                } else if (allRevealed && (nav.left || nav.right)) {
+                } else if (allRevealed && !boosterReturnToLoft_ && (nav.left || nav.right)) {
                     boosterFocusBtn_ = 1 - boosterFocusBtn_;
                 } else if (nav.back || nav.esc) {
                     boosterPhase_ = BoosterPhase::Idle;
-                    screen_ = TcgScreen::MainMenu;
+                    if (boosterReturnToLoft_) { boosterReturnToLoft_ = false; exitRequested_ = true; }
+                    else screen_ = TcgScreen::MainMenu;
                 }
             }
             break;
         }
 
         case TcgScreen::DeckBuilder: {
-            if (nav.r3) {
-                openAlbumScreen();
-                break;
-            }
-            if (nav.triangle) {
-                openAlbumForDeckPicker();
-                break;
-            }
-            if (nav.l2 || nav.r2) {
-                deckElementFilter_ = (deckElementFilter_ + 1 + (nav.r2 ? 1 : kElementCount))
-                                     % (kElementCount + 1) - 1;
-                deckFocusIdx_ = 0;
-                deckScrollRow_ = 0;
-            } else if (nav.l3) {
-                deckAvailableOnly_ = !deckAvailableOnly_;
-                deckFocusIdx_ = 0;
-                deckScrollRow_ = 0;
-            } else if (nav.options && !profile_.decks.empty()) {
-                const int n = static_cast<int>(profile_.decks.size());
-                profile_.activeDeckIdx = (profile_.activeDeckIdx + 1) % n;
-                deckFocusIdx_ = 0;
-                deckScrollRow_ = 0;
+            const bool anyDeckNav = nav.up || nav.down || nav.left || nav.right || nav.accept || nav.back || nav.esc ||
+                                    nav.l1 || nav.r1 || nav.l2 || nav.r2 || nav.l3 || nav.r3 || nav.triangle || nav.square || nav.options;
+            if (!anyDeckNav) break;
+            auto buildCollectionEntries = [&]() {
+                std::vector<AlbumRowEntry> colOut;
+                const int dIdx = profile_.decks.empty()
+                                     ? 0
+                                     : std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+                std::map<TcgCardVariantKey, int> inDeckMap;
+                if (!profile_.decks.empty()) {
+                    for (const auto& ck : profile_.decks[static_cast<size_t>(dIdx)].cards) inDeckMap[ck]++;
+                }
+                for (const auto& ce : profile_.collection) {
+                    if (ce.count <= 0) continue;
+                    const TcgCardVariantKey vk = ce.key();
+                    const TcgCardDef* def = cat.findCard(vk.cardId);
+                    if (!def) continue;
+                    if (!matchesDeckElementMask(deckElementMask_, def->element)) continue;
+                    if (!matchesDeckKindMask(deckKindMask_, def->kind)) continue;
+                    const int inDk = inDeckMap.count(vk) ? inDeckMap[vk] : 0;
+                    if (deckAvailableOnly_ && ce.count <= inDk) continue;
+                    colOut.push_back({vk.cardId, vk.foil, vk.fullArt, ce.count, inDk});
+                }
+                std::sort(colOut.begin(), colOut.end(), [&](const AlbumRowEntry& a, const AlbumRowEntry& b) {
+                    const TcgCardDef* da = cat.findCard(a.cardId);
+                    const TcgCardDef* db = cat.findCard(b.cardId);
+                    if (da && db) {
+                        if (deckSortMode_ == 0 && da->cost != db->cost) return da->cost < db->cost;
+                        if (deckSortMode_ == 1 && da->atk != db->atk) return da->atk > db->atk;
+                        if (deckSortMode_ == 2 && da->rarity != db->rarity) return static_cast<int>(da->rarity) > static_cast<int>(db->rarity);
+                        if (deckSortMode_ == 3 && da->name != db->name) return da->name < db->name;
+                    }
+                    if (a.cardId != b.cardId) return a.cardId < b.cardId;
+                    if (a.fullArt != b.fullArt) return a.fullArt > b.fullArt;
+                    return a.foil > b.foil;
+                });
+                return colOut;
+            };
+            auto clampCol = [&](const std::vector<AlbumRowEntry>& col) {
+                if (col.empty()) {
+                    deckColFocusIdx_ = 0;
+                    deckColScrollRow_ = 0;
+                    return;
+                }
+                deckColFocusIdx_ = std::clamp(deckColFocusIdx_, 0, static_cast<int>(col.size()) - 1);
+                const int row = deckColFocusIdx_ / AlbumLayout::kColCols;
+                const int totalRows = (static_cast<int>(col.size()) + AlbumLayout::kColCols - 1) / AlbumLayout::kColCols;
+                const int maxScroll = std::max(0, totalRows - AlbumLayout::kColVisRows);
+                if (row < deckColScrollRow_) deckColScrollRow_ = row;
+                if (row >= deckColScrollRow_ + AlbumLayout::kColVisRows) deckColScrollRow_ = row - AlbumLayout::kColVisRows + 1;
+                deckColScrollRow_ = std::clamp(deckColScrollRow_, 0, maxScroll);
+            };
+            auto addCardToDeck = [&](const TcgCardVariantKey& vk) {
+                if (profile_.decks.empty()) return;
+                const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+                std::string why;
+                if (cat.canAddToDeck(profile_.decks[static_cast<size_t>(dIdx)], profile_, vk, &why)) {
+                    auto& dk = profile_.decks[static_cast<size_t>(dIdx)];
+                    dk.cards.push_back(vk);
+                    sortDeckEnergiesToEnd(dk, false);
+                    markProfileDirty();
+                    const TcgCardDef* def = cat.findCard(vk.cardId);
+                    showNotice(tcgText("Adicionada +1 cópia: ") + (def ? def->name : vk.cardId), 1.8f);
+                } else if (!why.empty()) {
+                    showNotice(why, 2.4f);
+                }
+            };
+            auto removeCardFromDeck = [&](const TcgCardVariantKey& vk) {
+                if (profile_.decks.empty()) return;
+                const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+                auto& dcards = profile_.decks[static_cast<size_t>(dIdx)].cards;
+                auto it = std::find(dcards.begin(), dcards.end(), vk);
+                if (it != dcards.end()) {
+                    dcards.erase(it);
+                    markProfileDirty();
+                    showNotice(tcgText("Removida 1 cópia do deck."), 1.6f);
+                }
+            };
+            auto sortActiveDeck = [&]() {
+                if (profile_.decks.empty()) return;
+                const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+                sortDeckEnergiesToEnd(profile_.decks[static_cast<size_t>(dIdx)], true);
                 markProfileDirty();
-            } else if (nav.square && !profile_.decks.empty()) {
+            };
+
+            // Optional power-user shortcuts (always silent, never required!)
+            if (nav.r3) { openAlbumScreen(); break; }
+            if (nav.triangle) { openAlbumForDeckPicker(); break; }
+            if (nav.l2 || nav.r2) {
+                deckElementFilter_ = (deckElementFilter_ + 1 + (nav.r2 ? 1 : kElementCount)) % (kElementCount + 1) - 1;
+                deckElementMask_ = (deckElementFilter_ >= 0) ? static_cast<uint8_t>(1u << deckElementFilter_) : 0u;
+                deckElemTabFocus_ = std::max(0, deckElementFilter_);
+                deckColFocusIdx_ = 0; deckColScrollRow_ = 0;
+                break;
+            }
+            if (nav.l3) {
+                profile_.showKeywordHints = !profile_.showKeywordHints;
+                markProfileDirty();
+                showNotice(profile_.showKeywordHints ? tcgText("Dicas de atributos: Ligadas")
+                                                     : tcgText("Dicas de atributos: Desligadas"), 1.8f);
+                break;
+            }
+            if (nav.options && !profile_.decks.empty()) {
+                profile_.activeDeckIdx = (profile_.activeDeckIdx + 1) % static_cast<int>(profile_.decks.size());
+                deckFocusIdx_ = 0; deckScrollRow_ = 0;
+                markProfileDirty();
+                break;
+            }
+            if (nav.square && !profile_.decks.empty()) {
                 const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
                 auto& deck = profile_.decks[static_cast<size_t>(dIdx)];
                 if (static_cast<int>(deck.cards.size()) < cat.balance().maxDeckSize) {
-                    cat.autoCompleteDeck(deck, profile_);
+                    cat.autoCompleteDeck(deck, profile_, deckElementMask_);
+                    sortDeckEnergiesToEnd(deck, false);
                     markProfileDirty();
                     showNotice(tcgText("Deck preenchido automaticamente!"), 2.2f);
                 } else {
                     showNotice(tcgText("Deck já está completo!"), 1.8f);
                 }
-            } else if (nav.back || nav.esc) {
-                if (quickAlbumOnly_) exitRequested_ = true;
-                else screen_ = TcgScreen::MainMenu;
+                break;
+            }
+            if (nav.back || nav.esc) {
+                if (deckZone_ == DeckZone::Inspector) {
+                    deckZone_ = deckPopoverReturnZone_;
+                } else if (quickAlbumOnly_) {
+                    exitRequested_ = true;
+                } else {
+                    screen_ = TcgScreen::MainMenu;
+                }
                 break;
             }
 
-            auto entries = buildDeckOwnedEntries();
-            clampDeckSelection(entries);
+            const int dIdx = profile_.decks.empty() ? 0 : std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+            const auto& dcards = profile_.decks.empty() ? std::vector<TcgCardVariantKey>{} : profile_.decks[static_cast<size_t>(dIdx)].cards;
+            const int deckCount = static_cast<int>(dcards.size());
+            if (deckCount > 0) deckFocusIdx_ = std::clamp(deckFocusIdx_, 0, deckCount - 1);
+            else deckFocusIdx_ = 0;
 
-            if (entries.empty()) {
-                if (nav.accept) {
-                    openAlbumForDeckPicker();
-                }
-            } else {
-                if (nav.left)  deckFocusIdx_ = std::max(0, deckFocusIdx_ - 1);
-                if (nav.right) deckFocusIdx_ = std::min(static_cast<int>(entries.size()) - 1, deckFocusIdx_ + 1);
-                if (nav.up)    deckFocusIdx_ = std::max(0, deckFocusIdx_ - AlbumLayout::kCols);
-                if (nav.down)  deckFocusIdx_ = std::min(static_cast<int>(entries.size()) - 1, deckFocusIdx_ + AlbumLayout::kCols);
-                clampDeckSelection(entries);
+            auto colEntries = buildCollectionEntries();
+            clampCol(colEntries);
 
-                const auto sel = entries[static_cast<size_t>(deckFocusIdx_)];
-                const TcgCardVariantKey vk{sel.cardId, sel.foil, sel.fullArt};
-                const int dIdx = profile_.decks.empty() ? 0 : std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+            // Resolve currently inspected card using shared single source of truth
+            TcgCardVariantKey activeInspCard{};
+            const bool hasActiveInsp = resolveDeckInspectorCard(activeInspCard);
+            const TcgCardDef* inspDef = hasActiveInsp ? cat.findCard(activeInspCard.cardId) : nullptr;
+            const bool inspHasKw = inspDef && (inspDef->effectiveKeywords() != 0);
 
-                if (nav.r1 && !profile_.decks.empty()) {
-                    std::string why;
-                    if (cat.canAddToDeck(profile_.decks[static_cast<size_t>(dIdx)], profile_, vk, &why)) {
-                        profile_.decks[static_cast<size_t>(dIdx)].cards.push_back(vk);
-                        markProfileDirty();
-                        const TcgCardDef* def = cat.findCard(sel.cardId);
-                        showNotice(tcgText("Adicionada +1 cópia: ") + (def ? def->name : sel.cardId), 1.8f);
-                    } else if (!why.empty()) {
-                        showNotice(why, 2.4f);
+            // Zone: Inspector (0=Keyword token if present, 1=Adicionar [left half], 2=Remover [right half], 3=Tela Cheia)
+            if (deckZone_ == DeckZone::Inspector) {
+                if (deckInspFocus_ == 0 && !inspHasKw) deckInspFocus_ = 1;
+                if (nav.right) {
+                    if (deckInspFocus_ == 1) {
+                        deckInspFocus_ = 2;
+                    } else if (deckCount > 0) {
+                        // Land on left-most column of center Deck grid at sensible row matching inspector button height
+                        const int targetVisRow = (deckInspFocus_ == 0) ? 0 : (deckInspFocus_ == 3 ? 2 : 1);
+                        const int targetIdx = (deckScrollRow_ + targetVisRow) * AlbumLayout::kCols;
+                        deckFocusIdx_ = std::clamp(targetIdx, 0, deckCount - 1);
+                        deckZone_ = DeckZone::DeckGrid;
+                    } else {
+                        deckZone_ = DeckZone::DeckActions;
+                        deckActionFocus_ = 0;
                     }
-                } else if (nav.l1 && !profile_.decks.empty()) {
-                    auto& dcards = profile_.decks[static_cast<size_t>(dIdx)].cards;
-                    auto it = std::find(dcards.begin(), dcards.end(), vk);
-                    if (it != dcards.end()) {
-                        dcards.erase(it);
-                        markProfileDirty();
-                        auto refreshed = buildDeckOwnedEntries();
-                        clampDeckSelection(refreshed);
-                        showNotice(tcgText("Removida 1 cópia do deck."), 1.6f);
+                } else if (nav.left) {
+                    if (deckInspFocus_ == 2) deckInspFocus_ = 1;
+                } else if (nav.up) {
+                    if (deckInspFocus_ == 3) deckInspFocus_ = 1;
+                    else if (deckInspFocus_ == 1 || deckInspFocus_ == 2) {
+                        if (inspHasKw) deckInspFocus_ = 0;
+                        else { deckZone_ = DeckZone::TopBar; deckTopFocus_ = 0; }
+                    } else {
+                        deckZone_ = DeckZone::TopBar;
+                        deckTopFocus_ = 0;
+                    }
+                } else if (nav.down) {
+                    if (deckInspFocus_ == 0) deckInspFocus_ = 1;
+                    else if (deckInspFocus_ == 1 || deckInspFocus_ == 2) deckInspFocus_ = 3;
+                } else if (nav.accept && hasActiveInsp) {
+                    if (deckInspFocus_ == 1) addCardToDeck(activeInspCard);
+                    else if (deckInspFocus_ == 2) removeCardFromDeck(activeInspCard);
+                    else if (deckInspFocus_ == 3) tryCycleOrOpenZoom();
+                }
+                break;
+            }
+
+            // Zone: TopBar (ONLY 0=VOLTAR!)
+            if (deckZone_ == DeckZone::TopBar) {
+                deckTopFocus_ = 0;
+                if (nav.right) {
+                    deckZone_ = DeckZone::DeckActions;
+                    deckActionFocus_ = 4; // Pencil Edit Deck Name sits right to the right/below!
+                } else if (nav.down) {
+                    if (hasActiveInsp) {
+                        deckPopoverCard_ = activeInspCard;
+                        deckPopoverReturnZone_ = DeckZone::TopBar;
+                        deckInspFocus_ = inspHasKw ? 0 : 1;
+                        deckZone_ = DeckZone::Inspector;
+                    } else {
+                        deckZone_ = DeckZone::DeckActions;
+                        deckActionFocus_ = 4;
                     }
                 } else if (nav.accept) {
-                    tryCycleOrOpenZoom();
+                    if (quickAlbumOnly_) exitRequested_ = true;
+                    else screen_ = TcgScreen::MainMenu;
+                }
+                break;
+            }
+
+            // Zone: DeckActions (0=Deck Ativo, 1=Ordem, 2=Auto-Completar, 3=Limpar Deck, 4=Edit Deck Name Pencil)
+            if (deckZone_ == DeckZone::DeckActions) {
+                if (deckActionFocus_ == 4) {
+                    if (nav.up) { deckZone_ = DeckZone::TopBar; deckTopFocus_ = 0; }
+                    else if (nav.down) deckActionFocus_ = 0;
+                    else if (nav.left && hasActiveInsp) {
+                        deckPopoverCard_ = activeInspCard;
+                        deckPopoverReturnZone_ = DeckZone::DeckActions;
+                        deckInspFocus_ = inspHasKw ? 0 : 1;
+                        deckZone_ = DeckZone::Inspector;
+                    } else if (nav.right) {
+                        deckZone_ = DeckZone::ElemTabs;
+                        deckElemTabFocus_ = 0;
+                    } else if (nav.accept && !profile_.decks.empty()) {
+                        openDeckRenameFlow();
+                    }
+                    break;
+                }
+                if (deckActionFocus_ == 0 && (nav.l1 || nav.r1) && !profile_.decks.empty()) {
+                    const int nDecks = static_cast<int>(profile_.decks.size());
+                    profile_.activeDeckIdx = (profile_.activeDeckIdx + (nav.r1 ? 1 : nDecks - 1)) % nDecks;
+                    sortDeckEnergiesToEnd(profile_.decks[static_cast<size_t>(profile_.activeDeckIdx)], false);
+                    deckFocusIdx_ = 0; deckScrollRow_ = 0;
+                    markProfileDirty();
+                    break;
+                }
+                if (nav.left) {
+                    if (deckActionFocus_ == 0 && hasActiveInsp) {
+                        deckPopoverCard_ = activeInspCard;
+                        deckPopoverReturnZone_ = DeckZone::DeckActions;
+                        deckInspFocus_ = inspHasKw ? 0 : 1;
+                        deckZone_ = DeckZone::Inspector;
+                    } else {
+                        deckActionFocus_ = std::max(0, deckActionFocus_ - 1);
+                    }
+                } else if (nav.right) {
+                    if (deckActionFocus_ == 3) {
+                        // Card-Type Ribbon sits directly to the right of the action row!
+                        deckZone_ = DeckZone::FilterBar;
+                        deckFilterFocus_ = 0;
+                    } else {
+                        deckActionFocus_ = std::min(3, deckActionFocus_ + 1);
+                    }
+                } else if (nav.up) {
+                    deckActionFocus_ = 4; // Move up to Pencil Edit Deck Name button!
+                } else if (nav.down) {
+                    if (deckCount > 0) {
+                        // Land directly below the focused action button in the top visible row of DeckGrid!
+                        static constexpr std::array<int, 4> kBtnToCol = {{0, 1, 3, 4}};
+                        const int targetCol = kBtnToCol[static_cast<size_t>(std::clamp(deckActionFocus_, 0, 3))];
+                        deckFocusIdx_ = std::clamp(deckScrollRow_ * AlbumLayout::kCols + targetCol, 0, deckCount - 1);
+                        deckZone_ = DeckZone::DeckGrid;
+                    } else if (!colEntries.empty()) {
+                        deckZone_ = DeckZone::CollectionGrid;
+                    }
+                } else if (nav.accept && !profile_.decks.empty()) {
+                    auto& deck = profile_.decks[static_cast<size_t>(dIdx)];
+                    if (deckActionFocus_ == 0) {
+                        profile_.activeDeckIdx = (profile_.activeDeckIdx + 1) % static_cast<int>(profile_.decks.size());
+                        sortDeckEnergiesToEnd(profile_.decks[static_cast<size_t>(profile_.activeDeckIdx)], false);
+                        deckFocusIdx_ = 0; deckScrollRow_ = 0;
+                        markProfileDirty();
+                    } else if (deckActionFocus_ == 1) {
+                        deckSortMode_ = (deckSortMode_ + 1) % 4;
+                        sortActiveDeck();
+                    } else if (deckActionFocus_ == 2) {
+                        if (static_cast<int>(deck.cards.size()) < cat.balance().maxDeckSize) {
+                            cat.autoCompleteDeck(deck, profile_, deckElementMask_);
+                            sortDeckEnergiesToEnd(deck, false);
+                            markProfileDirty();
+                            showNotice(tcgText("Deck preenchido automaticamente!"), 2.2f);
+                        } else {
+                            showNotice(tcgText("Deck já está completo!"), 1.8f);
+                        }
+                    } else if (deckActionFocus_ == 3) {
+                        deck.cards.clear();
+                        deckFocusIdx_ = 0;
+                        markProfileDirty();
+                        showNotice(tcgText("Deck limpo."), 1.8f);
+                    }
+                }
+                break;
+            }
+
+            // Zone: Collection Element Tabs (5-Segment Multi-Toggle Elemental Ribbon: 0..4)
+            if (deckZone_ == DeckZone::ElemTabs) {
+                if (nav.left) {
+                    if (deckElemTabFocus_ == 0) {
+                        deckZone_ = DeckZone::DeckActions;
+                        deckActionFocus_ = 4; // Pencil sits horizontally aligned to the left!
+                    } else {
+                        deckElemTabFocus_ = std::max(0, deckElemTabFocus_ - 1);
+                    }
+                } else if (nav.right) {
+                    deckElemTabFocus_ = std::min(kElementCount - 1, deckElemTabFocus_ + 1);
+                } else if (nav.up) {
+                    deckZone_ = DeckZone::TopBar;
+                    deckTopFocus_ = 0;
+                } else if (nav.down) {
+                    deckFilterFocus_ = std::clamp(deckElemTabFocus_, 0, 4);
+                    deckZone_ = DeckZone::FilterBar;
+                } else if (nav.accept) {
+                    deckElementMask_ ^= static_cast<uint8_t>(1u << deckElemTabFocus_);
+                    deckElementFilter_ = syncDeckElementFilterFromMask(deckElementMask_);
+                    deckColFocusIdx_ = 0; deckColScrollRow_ = 0;
+                }
+                break;
+            }
+
+            // Zone: Collection Card-Type Toggle Ribbon (0=Creatures, 1=Spells, 2=Equipment, 3=Traps, 4=Fields)
+            if (deckZone_ == DeckZone::FilterBar) {
+                if (nav.left) {
+                    if (deckFilterFocus_ == 0) {
+                        deckZone_ = DeckZone::DeckActions;
+                        deckActionFocus_ = 3; // Limpar Deck sits directly to the left!
+                    } else {
+                        deckFilterFocus_ = std::max(0, deckFilterFocus_ - 1);
+                    }
+                } else if (nav.right) {
+                    deckFilterFocus_ = std::min(4, deckFilterFocus_ + 1);
+                } else if (nav.up) {
+                    deckElemTabFocus_ = std::clamp(deckFilterFocus_, 0, kElementCount - 1);
+                    deckZone_ = DeckZone::ElemTabs;
+                } else if (nav.down && !colEntries.empty()) {
+                    const int targetCol = std::clamp((deckFilterFocus_ * AlbumLayout::kColCols) / 5, 0, AlbumLayout::kColCols - 1);
+                    deckColFocusIdx_ = std::clamp(deckColScrollRow_ * AlbumLayout::kColCols + targetCol, 0, static_cast<int>(colEntries.size()) - 1);
+                    deckZone_ = DeckZone::CollectionGrid;
+                } else if (nav.accept) {
+                    deckKindMask_ ^= static_cast<uint8_t>(1u << deckFilterFocus_);
+                    deckKindFilter_ = syncDeckKindFilterFromMask(deckKindMask_);
+                    deckColFocusIdx_ = 0; deckColScrollRow_ = 0;
+                }
+                break;
+            }
+
+            // Zone: Right Collection Grid (3x3 visible + scroll)
+            if (deckZone_ == DeckZone::CollectionGrid) {
+                if (colEntries.empty()) {
+                    deckZone_ = DeckZone::FilterBar;
+                    break;
+                }
+                const int col = deckColFocusIdx_ % AlbumLayout::kColCols;
+                const int row = deckColFocusIdx_ / AlbumLayout::kColCols;
+                const int visRow = std::clamp(row - deckColScrollRow_, 0, AlbumLayout::kColVisRows - 1);
+                if (nav.left) {
+                    if (col == 0) {
+                        if (deckCount > 0) {
+                            // Jump cleanly to the rightmost column (col=4) of the SAME visual row in Center DeckGrid!
+                            const int targetRow = deckScrollRow_ + visRow;
+                            const int targetIdx = targetRow * AlbumLayout::kCols + (AlbumLayout::kCols - 1);
+                            deckFocusIdx_ = std::clamp(targetIdx, 0, deckCount - 1);
+                            deckZone_ = DeckZone::DeckGrid;
+                        } else {
+                            deckZone_ = DeckZone::DeckActions;
+                            deckActionFocus_ = 3;
+                        }
+                    } else {
+                        deckColFocusIdx_ = std::max(0, deckColFocusIdx_ - 1);
+                    }
+                } else if (nav.right) {
+                    deckColFocusIdx_ = std::min(static_cast<int>(colEntries.size()) - 1, deckColFocusIdx_ + 1);
+                } else if (nav.up) {
+                    if (row == 0) {
+                        deckFilterFocus_ = (col == 0) ? 0 : (col == 1 ? 2 : 4);
+                        deckZone_ = DeckZone::FilterBar;
+                    } else {
+                        deckColFocusIdx_ = std::max(0, deckColFocusIdx_ - AlbumLayout::kColCols);
+                    }
+                } else if (nav.down) {
+                    deckColFocusIdx_ = std::min(static_cast<int>(colEntries.size()) - 1, deckColFocusIdx_ + AlbumLayout::kColCols);
+                }
+                clampCol(colEntries);
+                const auto sel = colEntries[static_cast<size_t>(deckColFocusIdx_)];
+                const TcgCardVariantKey vk{sel.cardId, sel.foil, sel.fullArt};
+                // Spatial bumpers: L1 throws LEFT (Collection -> Deck), R1 throws RIGHT (removes 1 copy from Deck -> Collection)
+                if (nav.l1) addCardToDeck(vk);
+                else if (nav.r1) removeCardFromDeck(vk);
+                else if (nav.accept) {
+                    addCardToDeck(vk);
+                }
+                break;
+            }
+
+            // Zone: Center Deck Grid (5x3 visible + vertical scroll, full 5:7 normal-format cards!)
+            if (deckCount == 0) {
+                deckScrollRow_ = 0;
+                if (nav.right && !colEntries.empty()) {
+                    deckColFocusIdx_ = std::clamp(deckColScrollRow_ * AlbumLayout::kColCols, 0, static_cast<int>(colEntries.size()) - 1);
+                    deckZone_ = DeckZone::CollectionGrid;
+                } else if (nav.up) {
+                    deckZone_ = DeckZone::DeckActions;
+                    deckActionFocus_ = 0;
+                } else if (nav.accept) {
+                    deckZone_ = !colEntries.empty() ? DeckZone::CollectionGrid : DeckZone::DeckActions;
+                }
+            } else {
+                const int col = deckFocusIdx_ % AlbumLayout::kCols;
+                const int row = deckFocusIdx_ / AlbumLayout::kCols;
+                const int visRow = std::clamp(row - deckScrollRow_, 0, AlbumLayout::kVisRows - 1);
+                if (nav.left) {
+                    if (col == 0) {
+                        deckPopoverCard_ = dcards[static_cast<size_t>(deckFocusIdx_)];
+                        deckPopoverReturnZone_ = DeckZone::DeckGrid;
+                        const TcgCardDef* curD = cat.findCard(deckPopoverCard_.cardId);
+                        deckInspFocus_ = (visRow == 0 && curD && curD->effectiveKeywords() != 0) ? 0 : (visRow >= 2 ? 3 : 2);
+                        deckZone_ = DeckZone::Inspector;
+                    } else {
+                        deckFocusIdx_ = std::max(0, deckFocusIdx_ - 1);
+                    }
+                } else if (nav.right) {
+                    if ((col == AlbumLayout::kCols - 1 || deckFocusIdx_ == deckCount - 1) && !colEntries.empty()) {
+                        // Jump cleanly to col=0 of the SAME visual row in Right CollectionGrid!
+                        const int targetRow = deckColScrollRow_ + visRow;
+                        deckColFocusIdx_ = std::clamp(targetRow * AlbumLayout::kColCols, 0, static_cast<int>(colEntries.size()) - 1);
+                        deckZone_ = DeckZone::CollectionGrid;
+                    } else {
+                        deckFocusIdx_ = std::min(deckCount - 1, deckFocusIdx_ + 1);
+                    }
+                } else if (nav.up) {
+                    if (row == 0) {
+                        static constexpr std::array<int, 5> kColToBtn = {{0, 1, 1, 2, 3}};
+                        deckActionFocus_ = kColToBtn[static_cast<size_t>(std::clamp(col, 0, 4))];
+                        deckZone_ = DeckZone::DeckActions;
+                    } else {
+                        deckFocusIdx_ = std::max(0, deckFocusIdx_ - AlbumLayout::kCols);
+                    }
+                } else if (nav.down) {
+                    deckFocusIdx_ = std::min(deckCount - 1, deckFocusIdx_ + AlbumLayout::kCols);
+                }
+                // Keep deckScrollRow_ synced with focused card in the 5x3 scrollable Deck grid
+                const int newRow = deckFocusIdx_ / AlbumLayout::kCols;
+                const int deckTotalRows = (cat.balance().maxDeckSize + AlbumLayout::kCols - 1) / AlbumLayout::kCols;
+                const int maxDeckScroll = std::max(0, deckTotalRows - AlbumLayout::kVisRows);
+                if (newRow < deckScrollRow_) deckScrollRow_ = newRow;
+                if (newRow >= deckScrollRow_ + AlbumLayout::kVisRows) deckScrollRow_ = newRow - AlbumLayout::kVisRows + 1;
+                deckScrollRow_ = std::clamp(deckScrollRow_, 0, maxDeckScroll);
+
+                const TcgCardVariantKey vk = dcards[static_cast<size_t>(std::clamp(deckFocusIdx_, 0, deckCount - 1))];
+                // Spatial bumper: R1 throws RIGHT (Deck -> back to Collection!)
+                if (nav.r1) removeCardFromDeck(vk);
+                else if (nav.accept) {
+                    // Confirm on Deck card -> jump focus to Inspector split Add/Remove button
+                    deckPopoverCard_ = vk;
+                    deckPopoverReturnZone_ = DeckZone::DeckGrid;
+                    deckInspFocus_ = 1;
+                    deckZone_ = DeckZone::Inspector;
                 }
             }
             break;
         }
 
         case TcgScreen::Album: {
+            albumSellKeyHeld_ = (!albumDeckPickerMode_ && albumCardSelected_ &&
+                                 albumZone_ == AlbumZone::Inspector && albumInspFocus_ == 2 && nav.acceptHeld);
+            const bool anyAlbumNav = nav.up || nav.down || nav.left || nav.right || nav.accept || nav.back || nav.esc ||
+                                     nav.l1 || nav.r1 || nav.l2 || nav.r2 || nav.l3 || nav.r3 || nav.triangle || nav.square || nav.options;
+            if (!anyAlbumNav) break;
+
             if (nav.r3) {
                 openDeckBuilderScreen();
                 break;
             }
             if (nav.l3) {
-                const int f = (static_cast<int>(albumCatalogFilter_) + 1) % 3;
-                albumCatalogFilter_ = static_cast<AlbumCatalogFilter>(f);
-                albumFocusIdx_ = 0;
-                albumScrollRow_ = 0;
+                profile_.showKeywordHints = !profile_.showKeywordHints;
+                markProfileDirty();
+                showNotice(profile_.showKeywordHints ? tcgText("Dicas de atributos: Ligadas")
+                                                     : tcgText("Dicas de atributos: Desligadas"), 1.8f);
+                break;
             } else if (nav.l2 || nav.r2) {
                 albumElementFilter_ = (albumElementFilter_ + 1 + (nav.r2 ? 1 : kElementCount))
                                       % (kElementCount + 1) - 1;
+                albumElementMask_ = (albumElementFilter_ >= 0) ? static_cast<uint8_t>(1u << albumElementFilter_) : 0u;
+                albumElemFocus_ = std::max(0, albumElementFilter_);
                 albumFocusIdx_ = 0;
                 albumScrollRow_ = 0;
             } else if (nav.back || nav.esc) {
                 if (albumDeckPickerMode_) {
                     openDeckBuilderScreen();
+                } else if (albumCardSelected_) {
+                    albumCardSelected_ = false;
+                    albumSellPointerHeld_ = false;
+                    albumSellKeyHeld_ = false;
+                    albumSellHoldSec_ = 0.0f;
+                    albumZone_ = AlbumZone::CardGrid;
                 } else if (quickAlbumOnly_) {
                     exitRequested_ = true;
                 } else {
@@ -3537,17 +6318,143 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
 
             auto entries = buildAlbumCatalogEntries();
             clampAlbumSelection(entries);
+
+            // TopBar: 0=Voltar, 1=Todas, 2=Obtidas, 3=Faltando, 4=Vendaveis
+            if (albumZone_ == AlbumZone::TopBar) {
+                if (nav.left) albumTopFocus_ = std::max(0, albumTopFocus_ - 1);
+                else if (nav.right) albumTopFocus_ = std::min(4, albumTopFocus_ + 1);
+                else if (nav.down) {
+                    static constexpr std::array<int, 5> kTopToElem = {{0, 5, 7, 9, 10}};
+                    albumElemFocus_ = kTopToElem[static_cast<size_t>(std::clamp(albumTopFocus_, 0, 4))];
+                    albumZone_ = AlbumZone::ElemTabs;
+                } else if (nav.accept) {
+                    if (albumTopFocus_ == 0) {
+                        if (albumDeckPickerMode_) openDeckBuilderScreen();
+                        else if (quickAlbumOnly_) exitRequested_ = true;
+                        else screen_ = TcgScreen::MainMenu;
+                    } else if (albumTopFocus_ == 1) {
+                        albumCatalogFilter_ = AlbumCatalogFilter::All;
+                        albumFocusIdx_ = 0; albumScrollRow_ = 0;
+                    } else if (albumTopFocus_ == 2) {
+                        albumCatalogFilter_ = AlbumCatalogFilter::Owned;
+                        albumFocusIdx_ = 0; albumScrollRow_ = 0;
+                    } else if (albumTopFocus_ == 3) {
+                        albumCatalogFilter_ = AlbumCatalogFilter::Missing;
+                        albumFocusIdx_ = 0; albumScrollRow_ = 0;
+                    } else if (albumTopFocus_ == 4) {
+                        albumCatalogFilter_ = AlbumCatalogFilter::Sellable;
+                        albumFocusIdx_ = 0; albumScrollRow_ = 0;
+                    }
+                }
+                break;
+            }
+
+            // ElemTabs: 0..4=Elemental Ribbon, 5..9=Card-Type Ribbon, 10=Sort Ribbon
+            if (albumZone_ == AlbumZone::ElemTabs) {
+                if (nav.left) albumElemFocus_ = std::max(0, albumElemFocus_ - 1);
+                else if (nav.right) {
+                    if (albumElemFocus_ == 10 && albumCardSelected_) { albumZone_ = AlbumZone::Inspector; albumInspFocus_ = 1; }
+                    else albumElemFocus_ = std::min(10, albumElemFocus_ + 1);
+                } else if (nav.up) {
+                    albumTopFocus_ = (albumElemFocus_ <= 2) ? 0 : (albumElemFocus_ <= 5 ? 1 : (albumElemFocus_ <= 7 ? 2 : (albumElemFocus_ <= 9 ? 3 : 4)));
+                    albumZone_ = AlbumZone::TopBar;
+                } else if (nav.down && !entries.empty()) {
+                    const int targetCol = std::clamp((albumElemFocus_ * AlbumCatalogLayout::kCols) / 11, 0, AlbumCatalogLayout::kCols - 1);
+                    albumFocusIdx_ = std::clamp(albumScrollRow_ * AlbumCatalogLayout::kCols + targetCol, 0, static_cast<int>(entries.size()) - 1);
+                    albumCardSelected_ = true;
+                    albumZone_ = AlbumZone::CardGrid;
+                } else if (nav.accept) {
+                    if (albumElemFocus_ < 5) {
+                        albumElementMask_ ^= static_cast<uint8_t>(1u << albumElemFocus_);
+                        albumElementFilter_ = syncDeckElementFilterFromMask(albumElementMask_);
+                    } else if (albumElemFocus_ < 10) {
+                        albumKindMask_ ^= static_cast<uint8_t>(1u << (albumElemFocus_ - 5));
+                        albumKindFilter_ = syncDeckKindFilterFromMask(albumKindMask_);
+                    } else {
+                        albumSortMode_ = (albumSortMode_ + 1) % 4;
+                    }
+                    albumFocusIdx_ = 0; albumScrollRow_ = 0;
+                }
+                break;
+            }
+
+            // Inspector: 0=Keyword chip popup (if present), 1=70% Tela Cheia, 2=30% Vender Extra (hold 3s)
+            if (albumZone_ == AlbumZone::Inspector) {
+                if (!albumCardSelected_) {
+                    albumZone_ = AlbumZone::CardGrid;
+                    break;
+                }
+                bool curHasKw = false;
+                if (!entries.empty()) {
+                    const auto& selE = entries[static_cast<size_t>(std::clamp(albumFocusIdx_, 0, static_cast<int>(entries.size()) - 1))];
+                    if (const TcgCardDef* d = cat.findCard(selE.cardId)) curHasKw = (d->effectiveKeywords() != 0);
+                }
+                if (albumInspFocus_ == 0 && !curHasKw) albumInspFocus_ = 1;
+                if (nav.left) {
+                    if (albumInspFocus_ == 2) albumInspFocus_ = 1;
+                    else albumZone_ = entries.empty() ? AlbumZone::ElemTabs : AlbumZone::CardGrid;
+                    break;
+                }
+                if (nav.right) {
+                    if (albumInspFocus_ == 1) albumInspFocus_ = 2;
+                    break;
+                }
+                if (nav.up) {
+                    if (albumInspFocus_ >= 1 && curHasKw) albumInspFocus_ = 0;
+                    else { albumZone_ = AlbumZone::TopBar; albumTopFocus_ = 4; }
+                    break;
+                }
+                if (nav.down) {
+                    if (albumInspFocus_ == 0) albumInspFocus_ = 1;
+                    break;
+                }
+                if (nav.accept) {
+                    if (albumInspFocus_ == 1) {
+                        tryCycleOrOpenZoom();
+                    } else if (albumInspFocus_ == 2) {
+                        showNotice(tcgText("Segure por 3 segundos para confirmar a venda."), 2.2f);
+                    }
+                    break;
+                }
+                break;
+            }
+
+            if (entries.empty()) {
+                if (nav.up) albumZone_ = AlbumZone::ElemTabs;
+                break;
+            }
+
             if (!entries.empty()) {
-                if (nav.left)  albumFocusIdx_ = std::max(0, albumFocusIdx_ - 1);
-                if (nav.right) albumFocusIdx_ = std::min(static_cast<int>(entries.size()) - 1, albumFocusIdx_ + 1);
-                if (nav.up)    albumFocusIdx_ = std::max(0, albumFocusIdx_ - AlbumCatalogLayout::kCols);
-                if (nav.down)  albumFocusIdx_ = std::min(static_cast<int>(entries.size()) - 1, albumFocusIdx_ + AlbumCatalogLayout::kCols);
+                const int col = albumFocusIdx_ % AlbumCatalogLayout::kCols;
+                const int row = albumFocusIdx_ / AlbumCatalogLayout::kCols;
+                if (nav.left) {
+                    albumCardSelected_ = true;
+                    albumFocusIdx_ = std::max(0, albumFocusIdx_ - 1);
+                } else if (nav.right) {
+                    albumCardSelected_ = true;
+                    if (col == AlbumCatalogLayout::kCols - 1 || albumFocusIdx_ == static_cast<int>(entries.size()) - 1) {
+                        albumZone_ = AlbumZone::Inspector;
+                        albumInspFocus_ = 1;
+                        break;
+                    }
+                    albumFocusIdx_ = std::min(static_cast<int>(entries.size()) - 1, albumFocusIdx_ + 1);
+                } else if (nav.up) {
+                    if (row == 0) {
+                        albumZone_ = AlbumZone::ElemTabs;
+                        break;
+                    }
+                    albumCardSelected_ = true;
+                    albumFocusIdx_ = std::max(0, albumFocusIdx_ - AlbumCatalogLayout::kCols);
+                } else if (nav.down) {
+                    albumCardSelected_ = true;
+                    albumFocusIdx_ = std::min(static_cast<int>(entries.size()) - 1, albumFocusIdx_ + AlbumCatalogLayout::kCols);
+                }
                 clampAlbumSelection(entries);
 
                 const auto& sel = entries[static_cast<size_t>(albumFocusIdx_)];
                 const int dIdx = profile_.decks.empty() ? 0 : std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
 
-                if (nav.r1 && !profile_.decks.empty()) {
+                if (nav.r1 && albumDeckPickerMode_ && !profile_.decks.empty()) {
                     if (sel.totalOwned() <= 0) {
                         showNotice(tcgText("Carta misteriosa ainda não descoberta!"), 2.2f);
                     } else {
@@ -3579,7 +6486,7 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                             showNotice(lastWhy.empty() ? tcgText("Todas as cópias possuídas já estão no deck.") : lastWhy, 2.4f);
                         }
                     }
-                } else if (nav.l1 && !profile_.decks.empty()) {
+                } else if (nav.l1 && albumDeckPickerMode_ && !profile_.decks.empty()) {
                     auto& dcards = profile_.decks[static_cast<size_t>(dIdx)].cards;
                     auto it = std::find_if(dcards.rbegin(), dcards.rend(),
                                            [&](const TcgCardVariantKey& k) {
@@ -3591,41 +6498,14 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                         showNotice(tcgText("Removida 1 cópia do deck."), 1.6f);
                     }
                 } else if (nav.accept) {
-                    tryCycleOrOpenZoom();
-                } else if (!albumDeckPickerMode_ && nav.triangle && sel.totalOwned() > 0) {
-                    std::vector<TcgCardVariantKey> sellOrder;
-                    if (sel.fullArtSlot) {
-                        sellOrder.push_back({sel.cardId, false, true});
+                    if (!albumCardSelected_) {
+                        albumCardSelected_ = true;
                     } else {
-                        sellOrder.push_back({sel.cardId, false, false});
-                        sellOrder.push_back({sel.cardId, true,  false});
+                        tryCycleOrOpenZoom();
                     }
-                    bool attempted = false;
-                    for (const auto& vk : sellOrder) {
-                        int available = 0;
-                        if (!cat.canSellVariant(profile_, vk, available)) continue;
-                        attempted = true;
-                        int earned = 0;
-                        if (onlineSale) {
-                            earned = onlineSale(vk);
-                        } else if (cat.sellOneFromCollection(profile_, vk, earned)) {
-                            gold_ += earned;
-                            const TcgCardDef* def = cat.findCard(vk.cardId);
-                            queueGoldDelta(earned, tcgText("Venda TCG: ") + (def ? def->name : vk.cardId));
-                            markProfileDirty();
-                        }
-                        if (earned > 0) {
-                            auto refreshed = buildAlbumCatalogEntries();
-                            clampAlbumSelection(refreshed);
-                            showNotice(tcgText("Carta vendida por +") + fmtDots(earned) + tcgText(" Gold!"), 2.4f);
-                        } else {
-                            showNotice(tcgText("Venda não confirmada."), 2.6f);
-                        }
-                        break;
-                    }
-                    if (!attempted) {
-                        showNotice(tcgText("Remova do deck antes de vender esta cópia."), 2.6f);
-                    }
+                } else if (!albumDeckPickerMode_ && nav.triangle && sel.totalOwned() > 0) {
+                    albumCardSelected_ = true;
+                    executeAlbumSellSelectedCard();
                 }
             }
             break;
@@ -3640,6 +6520,13 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
             if (nav.up || nav.down || nav.left || nav.right || nav.accept || nav.back || nav.r1 || nav.triangle) {
                 duelHoverKind_ = DuelHoverKind::None;
                 duelHoverSlot_ = -1;
+            }
+            if (nav.l3) {
+                profile_.showKeywordHints = !profile_.showKeywordHints;
+                markProfileDirty();
+                showNotice(profile_.showKeywordHints ? tcgText("Dicas de atributos: Ligadas")
+                                                     : tcgText("Dicas de atributos: Desligadas"), 1.8f);
+                break;
             }
 
             // 1. Game Over Result Modal
@@ -3840,26 +6727,129 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                 break;
             }
 
-            // 6. Select Enemy Creature Slot (for Enemy-Target Spell)
-            if (duelMode_ == DuelInputMode::SelectEnemySlot) {
+            // 5b. Select Graveyard Creature (Cost 0 or 1) to Revive (Lich Necromante ETB!)
+            if (duelMode_ == DuelInputMode::SelectGraveyardCard) {
+                const int cnt = static_cast<int>(pendingGraveyardChoices_.size());
                 if (nav.options) {
                     duelPaused_ = true;
                     duelPauseIdx_ = 0;
-                } else if (nav.left) duelTargetSlot_ = (duelTargetSlot_ + 3) % 4;
-                else if (nav.right) duelTargetSlot_ = (duelTargetSlot_ + 1) % 4;
-                else if (nav.back || nav.esc) {
+                } else if (nav.back || nav.esc || cnt <= 0) {
+                    duelMode_ = DuelInputMode::BrowseHand;
+                    pendingHandCardIdx_ = -1;
+                    pendingGraveyardChoices_.clear();
+                } else if (nav.left || nav.up) {
+                    graveyardPickerFocusIdx_ = (graveyardPickerFocusIdx_ + cnt - 1) % cnt;
+                } else if (nav.right || nav.down) {
+                    graveyardPickerFocusIdx_ = (graveyardPickerFocusIdx_ + 1) % cnt;
+                } else if (nav.accept) {
+                    const int gi = pendingGraveyardChoices_[static_cast<size_t>(std::clamp(graveyardPickerFocusIdx_, 0, cnt - 1))];
+                    performDuelMove(DuelMove::Summon, pendingHandCardIdx_, -1, gi);
+                    duelMode_ = DuelInputMode::BrowseHand;
+                    pendingHandCardIdx_ = -1;
+                    pendingGraveyardChoices_.clear();
+                    clampDuelSelection();
+                    consumeEngineVisualEvents();
+                    checkAndAwardDuelResult();
+                }
+                break;
+            }
+
+            // 5c. Interactive Free-Energy Relink Picker (Valquíria Solar / Cavaleiro Templário)
+            if (duelMode_ == DuelInputMode::SelectFreeEnergyAttach) {
+                const int cnt = std::min<int>(static_cast<int>(hum.freeEnergies.size()), 10);
+                // Focus indices: 0..cnt-1 = free energy medallions, cnt = Confirm button, cnt+1 = Cancel button
+                const int totalFocus = cnt + 2;
+                auto countBits = [](uint32_t m) {
+                    int n = 0;
+                    for (int i = 0; i < 10; ++i) if (m & (1u << i)) ++n;
+                    return n;
+                };
+                if (nav.options) {
+                    duelPaused_ = true;
+                    duelPauseIdx_ = 0;
+                } else if (nav.back || nav.esc) {
+                    duelMode_ = DuelInputMode::BrowseHand;
+                    pendingHandCardIdx_ = -1;
+                    freeEnergyAttachMask_ = 0;
+                } else if (nav.left) {
+                    freeEnergyPickerFocus_ = (freeEnergyPickerFocus_ + totalFocus - 1) % totalFocus;
+                } else if (nav.right) {
+                    freeEnergyPickerFocus_ = (freeEnergyPickerFocus_ + 1) % totalFocus;
+                } else if (nav.down) {
+                    if (freeEnergyPickerFocus_ < cnt) freeEnergyPickerFocus_ = cnt;
+                } else if (nav.up) {
+                    if (freeEnergyPickerFocus_ >= cnt && cnt > 0) freeEnergyPickerFocus_ = 0;
+                } else if (nav.accept) {
+                    if (freeEnergyPickerFocus_ < cnt) {
+                        const uint32_t bit = 1u << freeEnergyPickerFocus_;
+                        if (freeEnergyAttachMask_ & bit) {
+                            freeEnergyAttachMask_ &= ~bit;
+                        } else if (countBits(freeEnergyAttachMask_) < freeEnergyAttachMax_) {
+                            freeEnergyAttachMask_ |= bit;
+                        } else {
+                            showNotice(tcgText("Limite máximo de Energias para religar atingido."), 1.8f);
+                        }
+                    } else if (freeEnergyPickerFocus_ == cnt) {
+                        const int maskArg = static_cast<int>(freeEnergyAttachMask_);
+                        performDuelMove(DuelMove::Summon, pendingHandCardIdx_, -1, maskArg);
+                        duelMode_ = DuelInputMode::BrowseHand;
+                        pendingHandCardIdx_ = -1;
+                        freeEnergyAttachMask_ = 0;
+                        clampDuelSelection();
+                        consumeEngineVisualEvents();
+                        checkAndAwardDuelResult();
+                    } else {
+                        duelMode_ = DuelInputMode::BrowseHand;
+                        pendingHandCardIdx_ = -1;
+                        freeEnergyAttachMask_ = 0;
+                    }
+                }
+                break;
+            }
+
+            // 6. Select Enemy Target (Enemy Creature 0..3 OR Opponent PV -1 for OnEnterDamageEnemy!)
+            if (duelMode_ == DuelInputMode::SelectEnemySlot) {
+                const TcgCardDef* sdef = (pendingHandCardIdx_ >= 0 && pendingHandCardIdx_ < static_cast<int>(hum.hand.size()))
+                                             ? cat.findCard(hum.hand[static_cast<size_t>(pendingHandCardIdx_)].cardId)
+                                             : nullptr;
+                const bool isEtbSummon = (sdef && sdef->kind == TcgCardKind::Creature);
+                const bool allowOppPv = (sdef && sdef->effectId == TcgEffectId::OnEnterDamageEnemy);
+                if (nav.options) {
+                    duelPaused_ = true;
+                    duelPauseIdx_ = 0;
+                } else if (nav.up && allowOppPv) {
+                    duelTargetSlot_ = -1;
+                } else if (nav.down && duelTargetSlot_ < 0) {
+                    for (int s = 0; s < 4; ++s) {
+                        if (opp.creatures[static_cast<size_t>(s)].has_value()) { duelTargetSlot_ = s; break; }
+                    }
+                } else if (nav.left) {
+                    if (duelTargetSlot_ < 0) duelTargetSlot_ = 3;
+                    else duelTargetSlot_ = (duelTargetSlot_ + 3) % 4;
+                } else if (nav.right) {
+                    if (duelTargetSlot_ < 0) duelTargetSlot_ = 0;
+                    else duelTargetSlot_ = (duelTargetSlot_ + 1) % 4;
+                } else if (nav.back || nav.esc) {
                     duelMode_ = DuelInputMode::BrowseHand;
                     pendingHandCardIdx_ = -1;
                 } else if (nav.accept) {
-                    if (opp.creatures[static_cast<size_t>(duelTargetSlot_)].has_value()) {
-                        const TcgCardDef* sdef = (pendingHandCardIdx_ >= 0 && pendingHandCardIdx_ < static_cast<int>(hum.hand.size()))
-                                                     ? cat.findCard(hum.hand[static_cast<size_t>(pendingHandCardIdx_)].cardId)
-                                                     : nullptr;
+                    if (duelTargetSlot_ == -1 && allowOppPv) {
+                        performDuelMove(DuelMove::Summon, pendingHandCardIdx_, -1, -1);
+                        duelMode_ = DuelInputMode::BrowseHand;
+                        pendingHandCardIdx_ = -1;
+                        clampDuelSelection();
+                        consumeEngineVisualEvents();
+                        checkAndAwardDuelResult();
+                    } else if (duelTargetSlot_ >= 0 && duelTargetSlot_ < 4 && opp.creatures[static_cast<size_t>(duelTargetSlot_)].has_value()) {
                         if (sdef && sdef->effectId == TcgEffectId::SpellDestroyWeakCreature &&
                             opp.creatures[static_cast<size_t>(duelTargetSlot_)]->currentHp > sdef->effectParam) {
                             showNotice(tcgText("Alvo precisa ter ") + std::to_string(sdef->effectParam) + tcgText(" HP ou menos."), 2.4f);
                         } else {
-                            performDuelMove(DuelMove::Spell, pendingHandCardIdx_, duelTargetSlot_);
+                            if (isEtbSummon) {
+                                performDuelMove(DuelMove::Summon, pendingHandCardIdx_, -1, duelTargetSlot_);
+                            } else {
+                                performDuelMove(DuelMove::Spell, pendingHandCardIdx_, duelTargetSlot_);
+                            }
                             duelMode_ = DuelInputMode::BrowseHand;
                             pendingHandCardIdx_ = -1;
                             clampDuelSelection();
@@ -3867,7 +6857,8 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                             checkAndAwardDuelResult();
                         }
                     } else {
-                        showNotice(tcgText("Escolha uma criatura inimiga ocupada."), 2.0f);
+                        showNotice(allowOppPv ? tcgText("Escolha uma criatura inimiga ou os PV do oponente.")
+                                              : tcgText("Escolha uma criatura inimiga ocupada."), 2.0f);
                     }
                 }
                 break;
@@ -3997,7 +6988,25 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
     }
 }
 
-bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
+bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseButton) {
+    usingPointerInput_ = true;
+    if (screen_ == TcgScreen::DeckBuilder && deckRenameModalOpen_) {
+        const ui::Rect box{kW / 2 - 260, kH / 2 - 120, 520, 240};
+        const ui::Rect saveBtn{box.x + 36, box.y + box.h - 68, 210, 46};
+        const ui::Rect cancelBtn{box.x + box.w - 246, box.y + box.h - 68, 210, 46};
+        if (!clicked) {
+            if (ptIn(x, y, saveBtn)) deckRenameFocus_ = 0;
+            else if (ptIn(x, y, cancelBtn)) deckRenameFocus_ = 1;
+            return true;
+        }
+        if (ptIn(x, y, saveBtn)) {
+            deckRenameFocus_ = 0;
+            typeText("\n");
+        } else if (ptIn(x, y, cancelBtn) || !ptIn(x, y, box)) {
+            deckRenameModalOpen_ = false;
+        }
+        return true;
+    }
     if (supportQrOpen()) {
         if (clicked && (ptIn(x, y, kSupportQrClose) || !ptIn(x, y, kSupportQrPanel))) {
             supportCheckoutUrl_.clear();
@@ -4010,7 +7019,17 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
         return true;
     }
     if (zoomMode_ != CardZoomMode::Off) {
+        if (mouseButton == 3 && clicked) {
+            zoomMode_ = CardZoomMode::Off;
+            hasExplicitZoomCard_ = false;
+            return true;
+        }
         return handleZoomPointer(x, y, clicked, wheelDelta);
+    }
+    // Right-click on any card in DuelArena / DeckBuilder / Album inspects it directly;
+    // right-click on empty space returns false so AppUi triggers Back/Cancel cleanly!
+    if (mouseButton == 3 && clicked) {
+        return tryInspectCardAtPoint(x, y);
     }
     if (onlineState_ == OnlineLobbyState::ReadyCheck && screen_ != TcgScreen::DuelArena) {
         const auto act = onlineReadyOverlay_.handlePointer(x, y, clicked, kW, kH);
@@ -4027,10 +7046,33 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
         return true;
     }
     if (screen_ == TcgScreen::DeckBuilder && wheelDelta != 0) {
-        auto entries = buildDeckOwnedEntries();
-        const int totalRows = (static_cast<int>(entries.size()) + AlbumLayout::kCols - 1) / AlbumLayout::kCols;
-        const int maxScroll = std::max(0, totalRows - AlbumLayout::kVisRows);
-        deckScrollRow_ = std::clamp(deckScrollRow_ - wheelDelta, 0, maxScroll);
+        AlbumLayout AL;
+        if (ptIn(x, y, AL.rightDock) || x >= AL.rightDock.x - 24) {
+            auto entries = buildDeckCollectionEntries();
+            const int totalRows = (static_cast<int>(entries.size()) + AlbumLayout::kColCols - 1) / AlbumLayout::kColCols;
+            const int maxScroll = std::max(0, totalRows - AlbumLayout::kColVisRows);
+            deckColScrollRow_ = std::clamp(deckColScrollRow_ - wheelDelta, 0, maxScroll);
+            if (!entries.empty()) {
+                const int minIdx = deckColScrollRow_ * AlbumLayout::kColCols;
+                const int maxIdx = std::min(static_cast<int>(entries.size()) - 1,
+                                            (deckColScrollRow_ + AlbumLayout::kColVisRows) * AlbumLayout::kColCols - 1);
+                deckColFocusIdx_ = std::clamp(deckColFocusIdx_, minIdx, std::max(minIdx, maxIdx));
+            }
+        } else {
+            const int maxDeck = TcgCatalog::shared().balance().maxDeckSize;
+            const int totalRows = (maxDeck + AlbumLayout::kCols - 1) / AlbumLayout::kCols;
+            const int maxScroll = std::max(0, totalRows - AlbumLayout::kVisRows);
+            deckScrollRow_ = std::clamp(deckScrollRow_ - wheelDelta, 0, maxScroll);
+            if (!profile_.decks.empty()) {
+                const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+                const int cnt = static_cast<int>(profile_.decks[static_cast<size_t>(dIdx)].cards.size());
+                if (cnt > 0) {
+                    const int minIdx = std::min(cnt - 1, deckScrollRow_ * AlbumLayout::kCols);
+                    const int maxIdx = std::min(cnt - 1, (deckScrollRow_ + AlbumLayout::kVisRows) * AlbumLayout::kCols - 1);
+                    deckFocusIdx_ = std::clamp(deckFocusIdx_, minIdx, std::max(minIdx, maxIdx));
+                }
+            }
+        }
         return true;
     }
     if (screen_ == TcgScreen::Album && wheelDelta != 0) {
@@ -4068,8 +7110,138 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
         }
     }
 
-    // Hover inspection inside Duel Arena (allows peeking at enemy creatures, Field cards, Graveyards, Traps & floating hand!)
+    // Hover & Scrollbar Drag handling
     if (!clicked) {
+        if (screen_ == TcgScreen::DeckBuilder) {
+            AlbumLayout AL;
+            if (activeScrollbarDrag_ == 1) {
+                const int maxDeck = TcgCatalog::shared().balance().maxDeckSize;
+                const int totalRows = (maxDeck + AlbumLayout::kCols - 1) / AlbumLayout::kCols;
+                const int maxScroll = std::max(0, totalRows - AlbumLayout::kVisRows);
+                const float frac = std::clamp(static_cast<float>(y - AL.gridArea.y) / static_cast<float>(std::max(1, AL.gridArea.h)), 0.0f, 1.0f);
+                deckScrollRow_ = std::clamp(static_cast<int>(std::lround(frac * maxScroll)), 0, maxScroll);
+                if (!profile_.decks.empty()) {
+                    const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+                    const int cnt = static_cast<int>(profile_.decks[static_cast<size_t>(dIdx)].cards.size());
+                    if (cnt > 0) {
+                        const int minIdx = std::min(cnt - 1, deckScrollRow_ * AlbumLayout::kCols);
+                        const int maxIdx = std::min(cnt - 1, (deckScrollRow_ + AlbumLayout::kVisRows) * AlbumLayout::kCols - 1);
+                        deckFocusIdx_ = std::clamp(deckFocusIdx_, minIdx, std::max(minIdx, maxIdx));
+                    }
+                }
+                return true;
+            }
+            if (activeScrollbarDrag_ == 2) {
+                auto entries = buildDeckCollectionEntries();
+                const int totalRows = (static_cast<int>(entries.size()) + AlbumLayout::kColCols - 1) / AlbumLayout::kColCols;
+                const int maxScroll = std::max(0, totalRows - AlbumLayout::kColVisRows);
+                const float frac = std::clamp(static_cast<float>(y - AL.collectionArea.y) / static_cast<float>(std::max(1, AL.collectionArea.h)), 0.0f, 1.0f);
+                deckColScrollRow_ = std::clamp(static_cast<int>(std::lround(frac * maxScroll)), 0, maxScroll);
+                if (!entries.empty()) {
+                    const int minIdx = deckColScrollRow_ * AlbumLayout::kColCols;
+                    const int maxIdx = std::min(static_cast<int>(entries.size()) - 1,
+                                                (deckColScrollRow_ + AlbumLayout::kColVisRows) * AlbumLayout::kColCols - 1);
+                    deckColFocusIdx_ = std::clamp(deckColFocusIdx_, minIdx, std::max(minIdx, maxIdx));
+                }
+                return true;
+            }
+            const bool prevKw = deckKwHover_;
+            const DeckZone prevZone = deckZone_;
+            const int prevTop = deckTopFocus_, prevAct = deckActionFocus_, prevElem = deckElemTabFocus_, prevInsp = deckInspFocus_;
+            deckKwHover_ = ptIn(x, y, AL.kwLinkRect);
+            if (ptIn(x, y, AL.backBtn)) {
+                deckZone_ = DeckZone::TopBar; deckTopFocus_ = 0;
+            } else {
+                bool hitBtn = false;
+                for (int i = 0; i <= 4 && !hitBtn; ++i) {
+                    if (ptIn(x, y, AL.deckActionRect(i))) { deckZone_ = DeckZone::DeckActions; deckActionFocus_ = i; hitBtn = true; }
+                }
+                for (int i = 0; i < 5 && !hitBtn; ++i) {
+                    if (ptIn(x, y, AL.elemTabRect(i))) { deckZone_ = DeckZone::ElemTabs; deckElemTabFocus_ = i; hitBtn = true; }
+                }
+                for (int k = 0; k < 5 && !hitBtn; ++k) {
+                    if (ptIn(x, y, AL.colFilterRect(k))) { deckZone_ = DeckZone::ElemTabs; deckElemTabFocus_ = 5 + k; hitBtn = true; }
+                }
+                for (int b = 1; b <= 3 && !hitBtn; ++b) {
+                    if (ptIn(x, y, AL.inspBtnRect(b))) { deckZone_ = DeckZone::Inspector; deckInspFocus_ = b; hitBtn = true; }
+                }
+            }
+            return prevKw != deckKwHover_ || prevZone != deckZone_ || prevTop != deckTopFocus_ ||
+                   prevAct != deckActionFocus_ || prevElem != deckElemTabFocus_ || prevInsp != deckInspFocus_;
+        }
+        if (screen_ == TcgScreen::Album) {
+            AlbumCatalogLayout ACL;
+            if (albumSellPointerHeld_ && !ptIn(x, y, ACL.inspBtnRect(2))) {
+                albumSellPointerHeld_ = false;
+                if (!albumSellKeyHeld_) albumSellHoldSec_ = 0.0f;
+            }
+            if (activeScrollbarDrag_ == 3) {
+                auto entries = buildAlbumCatalogEntries();
+                const int totalRows = (static_cast<int>(entries.size()) + AlbumCatalogLayout::kCols - 1) / AlbumCatalogLayout::kCols;
+                const int maxScroll = std::max(0, totalRows - AlbumCatalogLayout::kVisRows);
+                const float frac = std::clamp(static_cast<float>(y - ACL.gridArea.y) / static_cast<float>(std::max(1, ACL.gridArea.h)), 0.0f, 1.0f);
+                albumScrollRow_ = std::clamp(static_cast<int>(std::lround(frac * maxScroll)), 0, maxScroll);
+                return true;
+            }
+            const bool prevKw = albumKwHover_;
+            const AlbumZone prevZone = albumZone_;
+            const int prevTop = albumTopFocus_, prevElem = albumElemFocus_, prevInsp = albumInspFocus_;
+            albumKwHover_ = albumCardSelected_ && ptIn(x, y, ACL.kwLinkRect);
+            if (ptIn(x, y, ACL.backBtn)) {
+                albumZone_ = AlbumZone::TopBar; albumTopFocus_ = 0;
+            } else {
+                bool hitBtn = false;
+                for (int i = 0; i < 4 && !hitBtn; ++i) {
+                    if (ptIn(x, y, ACL.filterTabRect(i))) { albumZone_ = AlbumZone::TopBar; albumTopFocus_ = 1 + i; hitBtn = true; }
+                }
+                for (int i = 0; i <= 10 && !hitBtn; ++i) {
+                    if (ptIn(x, y, ACL.elemTabRect(i))) { albumZone_ = AlbumZone::ElemTabs; albumElemFocus_ = i; hitBtn = true; }
+                }
+                if (!hitBtn && albumCardSelected_) {
+                    if (ptIn(x, y, ACL.inspBtnRect(1))) { albumZone_ = AlbumZone::Inspector; albumInspFocus_ = 1; }
+                    else if (ptIn(x, y, ACL.inspBtnRect(2))) { albumZone_ = AlbumZone::Inspector; albumInspFocus_ = 2; }
+                }
+            }
+            return prevKw != albumKwHover_ || prevZone != albumZone_ || prevTop != albumTopFocus_ ||
+                   prevElem != albumElemFocus_ || prevInsp != albumInspFocus_;
+        }
+        if (screen_ == TcgScreen::MainMenu && !supportAmountOpen_ && unavailableModalKind_ == 0) {
+            LobbyLayout LL{duelExpansion_};
+            const bool prevCar = menuCarouselFocused_;
+            const int prevIdx = menuFocusIdx_;
+            if (ptIn(x, y, LL.carousel)) {
+                menuCarouselFocused_ = true;
+            } else {
+                for (int i = 0; i < 8; ++i) {
+                    if (ptIn(x, y, LL.actionCardRect(i))) {
+                        menuCarouselFocused_ = false;
+                        menuFocusIdx_ = i;
+                        break;
+                    }
+                }
+            }
+            return (prevCar != menuCarouselFocused_ || prevIdx != menuFocusIdx_);
+        }
+        if (screen_ == TcgScreen::TutorialSelect) {
+            const int prevH = tutorialHoverIdx_;
+            const int prevF = tutorialFocusIdx_;
+            tutorialHoverIdx_ = -1;
+            const ui::Rect backBtn{44, 28, 176, 46};
+            if (ptIn(x, y, backBtn)) {
+                tutorialHoverIdx_ = 4;
+                tutorialFocusIdx_ = 4;
+            } else {
+                for (int i = 0; i < 4; ++i) {
+                    const ui::Rect card{56 + i * 458, 198, 434, 720};
+                    if (ptIn(x, y, card)) {
+                        tutorialHoverIdx_ = i;
+                        tutorialFocusIdx_ = i;
+                        break;
+                    }
+                }
+            }
+            return prevH != tutorialHoverIdx_ || prevF != tutorialFocusIdx_;
+        }
         if (screen_ == TcgScreen::OnlineLobby) {
             OnlineLobbyLayout OLL;
             const int prevHov = onlineHoverBtn_;
@@ -4090,8 +7262,8 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                     }
                 }
             } else {
-                if (ptIn(x, y, OLL.queueBtn)) onlineHoverBtn_ = 0;
-                else if (ptIn(x, y, OLL.friendRoomBtn)) onlineHoverBtn_ = 1;
+                if (ptIn(x, y, OLL.queueBtn)) { onlineHoverBtn_ = 0; onlineFocusBtn_ = 0; }
+                else if (ptIn(x, y, OLL.friendRoomBtn)) { onlineHoverBtn_ = 1; onlineFocusBtn_ = 1; }
                 else if (ptIn(x, y, OLL.backBtn)) onlineHoverBtn_ = 4;
                 else if (ptIn(x, y, OLL.deckSwapBtn) || ptIn(x, y, OLL.deckArtHit)) onlineHoverBtn_ = 7;
                 else if (ptIn(x, y, OLL.casualTab)) onlineHoverBtn_ = 8;
@@ -4099,28 +7271,35 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
             }
             return prevHov != onlineHoverBtn_;
         }
-        if (screen_ == TcgScreen::BoosterShop && boosterPhase_ == BoosterPhase::Idle) {
+        if (screen_ == TcgScreen::BoosterShop) {
             BoosterLayout BL;
             const int prevBtn = boosterFocusBtn_;
-            if (ptIn(x, y, BL.buyBtn) || ptIn(x, y, BL.packIdle)) boosterFocusBtn_ = 0;
-            else if (ptIn(x, y, BL.backBtn)) boosterFocusBtn_ = 1;
-            else {
-                for (int s = 0; s < kWeeklyShopSlotCount; ++s) {
-                    if (ptIn(x, y, BL.weeklyCard(s)) || ptIn(x, y, BL.weeklyBuyBtn(s))) {
-                        boosterFocusBtn_ = 2 + s;
-                        break;
+            if (boosterPhase_ == BoosterPhase::Idle) {
+                if (ptIn(x, y, BL.buyBtn) || ptIn(x, y, BL.packIdle)) boosterFocusBtn_ = 0;
+                else if (ptIn(x, y, BL.backBtn)) boosterFocusBtn_ = 1;
+                else {
+                    for (int s = 0; s < kWeeklyShopSlotCount; ++s) {
+                        if (ptIn(x, y, BL.weeklyCard(s)) || ptIn(x, y, BL.weeklyBuyBtn(s))) {
+                            boosterFocusBtn_ = 2 + s;
+                            break;
+                        }
                     }
                 }
+            } else if (boosterPhase_ == BoosterPhase::CardReveal && !boosterReturnToLoft_) {
+                if (ptIn(x, y, BL.buyAgainBtn)) boosterFocusBtn_ = 0;
+                else if (ptIn(x, y, BL.backMenuBtn)) boosterFocusBtn_ = 1;
             }
             return prevBtn != boosterFocusBtn_;
         }
         if (screen_ == TcgScreen::AiTierSelect) {
             AiTierSelectLayout AL;
             const int prevHover = aiTierHoverAction_;
+            const TcgAiTier prevTier = selectedAiTier_;
             aiTierHoverAction_ = -1;
             for (int t = 0; t < kAiTierCount; ++t) {
                 if (ptIn(x, y, AL.tierCardRect(t))) {
                     aiTierHoverAction_ = t;
+                    selectedAiTier_ = static_cast<TcgAiTier>(t);
                     break;
                 }
             }
@@ -4128,7 +7307,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                 if (ptIn(x, y, AL.practiceBtn)) aiTierHoverAction_ = 4;
                 else if (ptIn(x, y, AL.backBtn)) aiTierHoverAction_ = 5;
             }
-            return prevHover != aiTierHoverAction_;
+            return prevHover != aiTierHoverAction_ || prevTier != selectedAiTier_;
         }
         if (screen_ == TcgScreen::OpponentSelect) {
             OpponentSelectLayout OL;
@@ -4138,6 +7317,72 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
             else if (ptIn(x, y, OL.randomBtn)) opponentHoverAction_ = 1;
             else if (ptIn(x, y, OL.backBtn)) opponentHoverAction_ = 2;
             return prevHover != opponentHoverAction_;
+        }
+        if (screen_ == TcgScreen::DuelArena && engine_.isActive()) {
+            if (engine_.isGameOver()) {
+                const int prev = duelResultIdx_;
+                if (ptIn(x, y, resultButton(0))) duelResultIdx_ = 0;
+                else if (ptIn(x, y, resultButton(1))) duelResultIdx_ = 1;
+                return prev != duelResultIdx_;
+            }
+            if (duelPaused_) {
+                const int prev = duelPauseIdx_;
+                for (int i = 0; i < 3; ++i) {
+                    if (ptIn(x, y, {kW / 2 - 210, 430 + i * 74, 420, 58})) { duelPauseIdx_ = i; break; }
+                }
+                return prev != duelPauseIdx_;
+            }
+            if (engine_.hasPendingTrapPrompt()) {
+                const auto& tp = engine_.pendingTrapPrompt();
+                if (tp.trapOwner == duelMyPlayerIdx()) {
+                    const int eligCount = static_cast<int>(tp.eligibleTrapSlots.size());
+                    const int prev = trapChoiceBtn_;
+                    if (ptIn(x, y, trapChoiceButton(eligCount, 0))) trapChoiceBtn_ = 0;
+                    else if (ptIn(x, y, trapChoiceButton(eligCount, 1))) trapChoiceBtn_ = 1;
+                    return prev != trapChoiceBtn_;
+                }
+            }
+            if (duelMode_ == DuelInputMode::EnergyChoice) {
+                const int prev = energyChoiceIdx_;
+                if (ptIn(x, y, {kW / 2 - 330, 560, 310, 64})) energyChoiceIdx_ = 0;
+                else if (ptIn(x, y, {kW / 2 + 20, 560, 310, 64})) energyChoiceIdx_ = 1;
+                return prev != energyChoiceIdx_;
+            }
+            if (duelMode_ == DuelInputMode::SelectFreeEnergyAttach) {
+                const auto& hum = engine_.player(duelMyPlayerIdx());
+                const int cnt = std::min<int>(static_cast<int>(hum.freeEnergies.size()), 10);
+                const ui::Rect box{kW / 2 - 420, 260, 840, 440};
+                const int medSpacing = 74;
+                const int totalMedW = cnt * medSpacing;
+                const int medStartX = box.x + (box.w - totalMedW) / 2 + medSpacing / 2;
+                const int medY = box.y + 215;
+                const int prev = freeEnergyPickerFocus_;
+                for (int i = 0; i < cnt; ++i) {
+                    const ui::Rect mr{medStartX + i * medSpacing - 32, medY - 32, 64, 64};
+                    if (ptIn(x, y, mr)) { freeEnergyPickerFocus_ = i; break; }
+                }
+                const ui::Rect confirmBtn{box.x + box.w / 2 - 236, box.y + box.h - 82, 224, 52};
+                const ui::Rect cancelBtn{box.x + box.w / 2 + 12, box.y + box.h - 82, 224, 52};
+                if (ptIn(x, y, confirmBtn)) freeEnergyPickerFocus_ = cnt;
+                else if (ptIn(x, y, cancelBtn)) freeEnergyPickerFocus_ = cnt + 1;
+                return prev != freeEnergyPickerFocus_;
+            }
+            if (duelMode_ == DuelInputMode::SelectGraveyardCard) {
+                const int cnt = std::min<int>(static_cast<int>(pendingGraveyardChoices_.size()), 5);
+                const int cardW = 190, cardH = 266, gap = 22;
+                const int totW = cnt * cardW + std::max(0, cnt - 1) * gap;
+                const int boxW = std::max(640, totW + 84);
+                const ui::Rect box{(kW - boxW) / 2, 270, boxW, 470};
+                const int sx = box.x + (box.w - totW) / 2;
+                const int prev = graveyardPickerFocusIdx_;
+                for (int i = 0; i < cnt; ++i) {
+                    if (ptIn(x, y, {sx + i * (cardW + gap), box.y + 92, cardW, cardH})) {
+                        graveyardPickerFocusIdx_ = i;
+                        break;
+                    }
+                }
+                return prev != graveyardPickerFocusIdx_;
+            }
         }
         if (screen_ == TcgScreen::MainMenu && supportAmountOpen_) {
             const int prevHover = supportHoverBtn_;
@@ -4151,6 +7396,14 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
         }
         const DuelHoverKind prevKind = duelHoverKind_;
         const int prevSlot = duelHoverSlot_;
+        if (touchHoldActive_) {
+            const int dx = x - touchHoldStartX_;
+            const int dy = y - touchHoldStartY_;
+            if (dx * dx + dy * dy > 18 * 18) {
+                touchHoldActive_ = false;
+                touchHoldSec_ = 0.0f;
+            }
+        }
         if (screen_ == TcgScreen::DuelArena && engine_.isActive() && !duelPaused_ && !engine_.isGameOver() &&
             !engine_.hasPendingTrapPrompt() && duelMode_ != DuelInputMode::EnergyChoice) {
             DuelLayout L;
@@ -4158,8 +7411,125 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
             const int oppIdx = 1 - myIdx;
             const auto& hum = engine_.player(myIdx);
             const auto& opp = engine_.player(oppIdx);
+
+            // Live Click-and-Drag Attacker Aiming in Combat / Main Phase (Mouse & Touch!)
+            if (dragAttackerSlot_ >= 0 && dragAttackerSlot_ < 4 && engine_.activePlayer() == myIdx &&
+                engine_.canCreatureAttack(myIdx, dragAttackerSlot_)) {
+                dragCurX_ = x;
+                dragCurY_ = y;
+                const int ddx = x - dragStartX_;
+                const int ddy = y - dragStartY_;
+                if (!draggingAttacker_ && (ddx * ddx + ddy * ddy >= 14 * 14)) {
+                    draggingAttacker_ = true;
+                    touchHoldActive_ = false;
+                    duelBoardSlot_ = dragAttackerSlot_;
+                    if (kExpandedArena && engine_.stage() == TurnStage::Main) advanceHumanPhase();
+                }
+                if (draggingAttacker_) {
+                    duelTargetSlot_ = -2;
+                    for (int os = 0; os < 4; ++os) {
+                        if (opp.creatures[static_cast<size_t>(os)].has_value() && ptIn(x, y, L.oppCreatures[static_cast<size_t>(os)])) {
+                            duelTargetSlot_ = os;
+                            break;
+                        }
+                    }
+                    if (duelTargetSlot_ == -2 && engine_.canAttackDirect(myIdx, dragAttackerSlot_) &&
+                        (ptIn(x, y, L.oppPvBox) || y < 110)) {
+                        duelTargetSlot_ = -1;
+                    }
+                    return true;
+                }
+            }
+
+            // Live Drag-and-Drop tracking for playable hand cards (Mouse & Touch!)
+            if (dragPressHandIdx_ >= 0 && dragPressHandIdx_ < static_cast<int>(hum.hand.size()) &&
+                engine_.activePlayer() == myIdx) {
+                dragCurX_ = x;
+                dragCurY_ = y;
+                const int ddx = x - dragStartX_;
+                const int ddy = y - dragStartY_;
+                if (!draggingHandCard_ && (ddx * ddx + ddy * ddy >= 14 * 14)) {
+                    draggingHandCard_ = true;
+                    touchHoldActive_ = false;
+                }
+                if (draggingHandCard_) {
+                    dragHoverFriendlySlot_ = -1;
+                    for (int s = 0; s < 4; ++s) {
+                        if (hum.creatures[static_cast<size_t>(s)].has_value() && ptIn(x, y, L.plyCreatures[static_cast<size_t>(s)])) {
+                            dragHoverFriendlySlot_ = s;
+                            break;
+                        }
+                    }
+                    return true;
+                }
+            }
+
             duelHoverKind_ = DuelHoverKind::None;
             duelHoverSlot_ = -1;
+
+            // Hovering targets OR targeting arrows highlights the target arrow dynamically!
+            if (engine_.activePlayer() == myIdx &&
+                (duelMode_ == DuelInputMode::SelectAttackTarget ||
+                 duelMode_ == DuelInputMode::SelectEnemySlot ||
+                 duelMode_ == DuelInputMode::SelectFriendlySlot)) {
+                const int prevTarget = duelTargetSlot_;
+                float sx = static_cast<float>(kW / 2), sy = static_cast<float>(kH - 120);
+                if (duelMode_ == DuelInputMode::SelectAttackTarget && duelBoardSlot_ >= 0 && duelBoardSlot_ < 4) {
+                    const ui::Rect sr = L.plyCreatures[static_cast<size_t>(duelBoardSlot_)];
+                    sx = static_cast<float>(sr.x + sr.w / 2);
+                    sy = static_cast<float>(sr.y + 18);
+                } else if (pendingHandCardIdx_ >= 0 && pendingHandCardIdx_ < static_cast<int>(hum.hand.size())) {
+                    const ui::Rect hr = duelHandCardRect(L, static_cast<int>(hum.hand.size()), pendingHandCardIdx_, false, true);
+                    sx = static_cast<float>(hr.x + hr.w / 2);
+                    sy = static_cast<float>(hr.y + 18);
+                }
+                if (duelMode_ == DuelInputMode::SelectAttackTarget) {
+                    const bool directOk = engine_.canAttackDirect(myIdx, duelBoardSlot_);
+                    const float htx = static_cast<float>(L.oppPvBox.x + L.oppPvBox.w / 2);
+                    const float hty = static_cast<float>(L.oppPvBox.y + L.oppPvBox.h / 2);
+                    if (directOk && (ptIn(x, y, L.oppPvBox) || pointNearDuelArrow(x, y, sx, sy, htx, hty))) {
+                        duelTargetSlot_ = -1;
+                    } else {
+                        for (int s = 0; s < 4; ++s) {
+                            if (!opp.creatures[static_cast<size_t>(s)].has_value()) continue;
+                            const ui::Rect tr = L.oppCreatures[static_cast<size_t>(s)];
+                            if (ptIn(x, y, tr) || pointNearDuelArrow(x, y, sx, sy, static_cast<float>(tr.x + tr.w / 2), static_cast<float>(tr.y + tr.h / 2))) {
+                                duelTargetSlot_ = s;
+                                break;
+                            }
+                        }
+                    }
+                } else if (duelMode_ == DuelInputMode::SelectEnemySlot) {
+                    const TcgCardDef* sdef = (pendingHandCardIdx_ >= 0 && pendingHandCardIdx_ < static_cast<int>(hum.hand.size()))
+                                                 ? TcgCatalog::shared().findCard(hum.hand[static_cast<size_t>(pendingHandCardIdx_)].cardId)
+                                                 : nullptr;
+                    const bool allowOppPv = (sdef && sdef->effectId == TcgEffectId::OnEnterDamageEnemy);
+                    const float htx = static_cast<float>(L.oppPvBox.x + L.oppPvBox.w / 2);
+                    const float hty = static_cast<float>(L.oppPvBox.y + L.oppPvBox.h / 2);
+                    if (allowOppPv && (ptIn(x, y, L.oppPvBox) || pointNearDuelArrow(x, y, sx, sy, htx, hty))) {
+                        duelTargetSlot_ = -1;
+                    } else {
+                        for (int s = 0; s < 4; ++s) {
+                            if (!opp.creatures[static_cast<size_t>(s)].has_value()) continue;
+                            const ui::Rect tr = L.oppCreatures[static_cast<size_t>(s)];
+                            if (ptIn(x, y, tr) || pointNearDuelArrow(x, y, sx, sy, static_cast<float>(tr.x + tr.w / 2), static_cast<float>(tr.y + tr.h / 2))) {
+                                duelTargetSlot_ = s;
+                                break;
+                            }
+                        }
+                    }
+                } else if (duelMode_ == DuelInputMode::SelectFriendlySlot) {
+                    for (int s = 0; s < 4; ++s) {
+                        if (!hum.creatures[static_cast<size_t>(s)].has_value()) continue;
+                        const ui::Rect tr = L.plyCreatures[static_cast<size_t>(s)];
+                        if (ptIn(x, y, tr) || pointNearDuelArrow(x, y, sx, sy, static_cast<float>(tr.x + tr.w / 2), static_cast<float>(tr.y + tr.h / 2))) {
+                            duelTargetSlot_ = s;
+                            break;
+                        }
+                    }
+                }
+                if (duelTargetSlot_ != prevTarget) return true;
+            }
 
             if (kExpandedArena && duelMode_ == DuelInputMode::BrowseHand && engine_.activePlayer() == myIdx) {
                 const int count = static_cast<int>(hum.hand.size());
@@ -4279,20 +7649,29 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                 activateCarouselSlide(lobbyCarouselIdx_);
                 return true;
             }
-            if (menuFocusIdx_ == 0 && ptIn(x, y, LL.aiTierPill())) {
-                const bool goPrev = x < (LL.aiTierPill().x + LL.aiTierPill().w / 2);
-                const int step = goPrev ? (kAiTierCount - 1) : 1;
-                selectedAiTier_ = static_cast<TcgAiTier>((static_cast<int>(selectedAiTier_) + step) % kAiTierCount);
-                menuCarouselFocused_ = false;
-                menuFocusIdx_ = 0;
-                return true;
-            }
-            for (int i = 0; i < 7; ++i) {
+            for (int i = 0; i < 8; ++i) {
                 if (ptIn(x, y, LL.actionCardRect(i))) {
                     const bool selectOnly = i < 3 && menuFocusIdx_ != i;
                     menuCarouselFocused_ = false;
                     menuFocusIdx_ = i;
                     if (!selectOnly) triggerMainMenuAction(i);
+                    return true;
+                }
+            }
+            return true;
+        }
+
+        case TcgScreen::TutorialSelect: {
+            const ui::Rect backBtn{44, 28, 176, 46};
+            if (ptIn(x, y, backBtn)) {
+                screen_ = TcgScreen::MainMenu;
+                return true;
+            }
+            for (int i = 0; i < 4; ++i) {
+                const ui::Rect card{56 + i * 458, 198, 434, 720};
+                if (ptIn(x, y, card)) {
+                    tutorialFocusIdx_ = i;
+                    startTutorialLesson(i);
                     return true;
                 }
             }
@@ -4390,11 +7769,11 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                 return true;
             }
             if (ptIn(x, y, OLL.casualTab)) {
-                if (onlineState_ != OnlineLobbyState::SearchingQueue) onlineRankedTab_ = false;
+                onlineRankedTab_ = false;
                 return true;
             }
             if (ptIn(x, y, OLL.rankedTab)) {
-                if (onlineState_ != OnlineLobbyState::SearchingQueue) onlineRankedTab_ = true;
+                // Ranked is greyed out and non-selectable until Season 1
                 return true;
             }
             if (ptIn(x, y, OLL.deckSwapBtn) || ptIn(x, y, OLL.deckArtHit)) {
@@ -4523,8 +7902,18 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                 }
                 const bool allRev = std::all_of(revealedCards_.begin(), revealedCards_.end(), [](bool b) { return b; });
                 if (allRev) {
-                    if (ptIn(x, y, BL.buyAgainBtn)) { boosterFocusBtn_ = 0; buyAndOpenOneBooster(); return true; }
-                    if (ptIn(x, y, BL.backMenuBtn)) { boosterFocusBtn_ = 1; boosterPhase_ = BoosterPhase::Idle; screen_ = TcgScreen::MainMenu; return true; }
+                    if (boosterReturnToLoft_) {
+                        const ui::Rect backLoftBtn{kW / 2 - 190, BL.backMenuBtn.y, 380, BL.backMenuBtn.h};
+                        if (ptIn(x, y, backLoftBtn)) {
+                            boosterPhase_ = BoosterPhase::Idle;
+                            boosterReturnToLoft_ = false;
+                            exitRequested_ = true;
+                            return true;
+                        }
+                    } else {
+                        if (ptIn(x, y, BL.buyAgainBtn)) { boosterFocusBtn_ = 0; buyAndOpenOneBooster(); return true; }
+                        if (ptIn(x, y, BL.backMenuBtn)) { boosterFocusBtn_ = 1; boosterPhase_ = BoosterPhase::Idle; screen_ = TcgScreen::MainMenu; return true; }
+                    }
                 } else {
                     if (ptIn(x, y, BL.revealAllBtn)) { revealAllBoosterCards(); return true; }
                 }
@@ -4533,154 +7922,240 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
         }
 
         case TcgScreen::DeckBuilder: {
-            // Back button in header
-            if (ptIn(x, y, {28, 20, 130, 42})) {
+            AlbumLayout AL;
+            if (ptIn(x, y, AL.backBtn)) {
+                deckKwPinned_ = false;
                 if (quickAlbumOnly_) exitRequested_ = true;
                 else screen_ = TcgScreen::MainMenu;
                 return true;
             }
-            // Switch to Album button in header
-            if (ptIn(x, y, {1090, 20, 218, 42})) {
-                openAlbumScreen();
+            // Clickable + draggable scrollbars (generous 34px hit strip)
+            const ui::Rect deckSbHit{1212, AL.gridArea.y, 34, AL.gridArea.h};
+            if (ptIn(x, y, deckSbHit)) {
+                activeScrollbarDrag_ = 1;
+                const int maxDeck = TcgCatalog::shared().balance().maxDeckSize;
+                const int totalRows = (maxDeck + AlbumLayout::kCols - 1) / AlbumLayout::kCols;
+                const int maxScroll = std::max(0, totalRows - AlbumLayout::kVisRows);
+                const float frac = std::clamp(static_cast<float>(y - AL.gridArea.y) / static_cast<float>(std::max(1, AL.gridArea.h)), 0.0f, 1.0f);
+                deckScrollRow_ = std::clamp(static_cast<int>(std::lround(frac * maxScroll)), 0, maxScroll);
+                if (!profile_.decks.empty()) {
+                    const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+                    const int cnt = static_cast<int>(profile_.decks[static_cast<size_t>(dIdx)].cards.size());
+                    if (cnt > 0) {
+                        const int minIdx = std::min(cnt - 1, deckScrollRow_ * AlbumLayout::kCols);
+                        const int maxIdx = std::min(cnt - 1, (deckScrollRow_ + AlbumLayout::kVisRows) * AlbumLayout::kCols - 1);
+                        deckFocusIdx_ = std::clamp(deckFocusIdx_, minIdx, std::max(minIdx, maxIdx));
+                    }
+                }
                 return true;
             }
-            // Deck switcher in header
-            if (ptIn(x, y, {1332, 20, 340, 42}) && !profile_.decks.empty()) {
-                profile_.activeDeckIdx = (profile_.activeDeckIdx + 1) % static_cast<int>(profile_.decks.size());
-                deckFocusIdx_ = 0;
-                deckScrollRow_ = 0;
-                markProfileDirty();
+            const ui::Rect colSbHit{1846, AL.collectionArea.y, 34, AL.collectionArea.h};
+            if (ptIn(x, y, colSbHit)) {
+                activeScrollbarDrag_ = 2;
+                auto entries = buildDeckCollectionEntries();
+                const int totalRows = (static_cast<int>(entries.size()) + AlbumLayout::kColCols - 1) / AlbumLayout::kColCols;
+                const int maxScroll = std::max(0, totalRows - AlbumLayout::kColVisRows);
+                const float frac = std::clamp(static_cast<float>(y - AL.collectionArea.y) / static_cast<float>(std::max(1, AL.collectionArea.h)), 0.0f, 1.0f);
+                deckColScrollRow_ = std::clamp(static_cast<int>(std::lround(frac * maxScroll)), 0, maxScroll);
+                if (!entries.empty()) {
+                    const int minIdx = deckColScrollRow_ * AlbumLayout::kColCols;
+                    const int maxIdx = std::min(static_cast<int>(entries.size()) - 1,
+                                                (deckColScrollRow_ + AlbumLayout::kColVisRows) * AlbumLayout::kColCols - 1);
+                    deckColFocusIdx_ = std::clamp(deckColFocusIdx_, minIdx, std::max(minIdx, maxIdx));
+                }
                 return true;
             }
-            // Element filter pills
-            for (int e = -1; e < kElementCount; ++e) {
-                const int idx = e + 1;
-                if (ptIn(x, y, {28 + idx * 116, 92, 108, 38})) {
-                    deckElementFilter_ = e;
-                    deckFocusIdx_ = 0;
-                    deckScrollRow_ = 0;
+            for (int b = 0; b < 5; ++b) {
+                if (ptIn(x, y, AL.deckActionRect(b))) {
+                    deckKwPinned_ = false;
+                    deckZone_ = DeckZone::DeckActions;
+                    deckActionFocus_ = b;
+                    const bool prevPtr = usingPointerInput_;
+                    ui::NavInput n{}; n.accept = true;
+                    handleInput(n);
+                    usingPointerInput_ = prevPtr;
                     return true;
                 }
             }
-            if (ptIn(x, y, {727, 92, 189, 38})) {
-                ui::NavInput n{};
-                n.l3 = true;
-                handleInput(n);
-                return true;
+            for (int i = 0; i < kElementCount; ++i) {
+                if (ptIn(x, y, AL.elemTabRect(i))) {
+                    deckKwPinned_ = false;
+                    deckElementMask_ ^= static_cast<uint8_t>(1u << i);
+                    deckElementFilter_ = syncDeckElementFilterFromMask(deckElementMask_);
+                    deckElemTabFocus_ = i;
+                    deckColFocusIdx_ = 0; deckColScrollRow_ = 0;
+                    deckZone_ = DeckZone::ElemTabs;
+                    return true;
+                }
             }
-            // Prominent "Adicionar Carta do Álbum" button on toolbar
-            if (ptIn(x, y, {932, 92, 376, 38})) {
-                openAlbumForDeckPicker();
-                return true;
+            for (int f = 0; f < 5; ++f) {
+                if (ptIn(x, y, AL.colFilterRect(f))) {
+                    deckKwPinned_ = false;
+                    deckKindMask_ ^= static_cast<uint8_t>(1u << f);
+                    deckKindFilter_ = syncDeckKindFilterFromMask(deckKindMask_);
+                    deckFilterFocus_ = f;
+                    deckColFocusIdx_ = 0; deckColScrollRow_ = 0;
+                    deckZone_ = DeckZone::FilterBar;
+                    return true;
+                }
             }
 
-            AlbumLayout AL;
-            auto entries = buildDeckOwnedEntries();
-            const int totalRows = (static_cast<int>(entries.size()) + AlbumLayout::kCols - 1) / AlbumLayout::kCols;
-            const int maxScroll = std::max(0, totalRows - AlbumLayout::kVisRows);
-            deckScrollRow_ = std::clamp(deckScrollRow_, 0, maxScroll);
-            if (entries.empty()) {
-                deckFocusIdx_ = 0;
-                if (ptIn(x, y, {AL.gridArea.x + AL.gridArea.w / 2 - 190, AL.gridArea.y + AL.gridArea.h / 2 + 18, 380, 50})) {
-                    openAlbumForDeckPicker();
+            // Left Inspector clicks (check overlapping Keyword tab FIRST before Card Zoom!)
+            deckKwHover_ = ptIn(x, y, AL.kwLinkRect);
+            if (deckKwHover_) {
+                deckKwPinned_ = !deckKwPinned_;
+                deckZone_ = DeckZone::Inspector;
+                deckInspFocus_ = 0;
+                return true;
+            }
+            deckKwPinned_ = false;
+            if (ptIn(x, y, AL.inspCardRect)) {
+                tryCycleOrOpenZoom();
+                return true;
+            }
+            for (int ib = 1; ib < 4; ++ib) {
+                if (ptIn(x, y, AL.inspBtnRect(ib))) {
+                    deckZone_ = DeckZone::Inspector;
+                    deckInspFocus_ = ib;
+                    const bool prevPtr = usingPointerInput_;
+                    ui::NavInput n{}; n.accept = true;
+                    handleInput(n);
+                    usingPointerInput_ = prevPtr;
                     return true;
                 }
-            } else {
-                deckFocusIdx_ = std::clamp(deckFocusIdx_, 0, static_cast<int>(entries.size()) - 1);
             }
-            for (int r = 0; r < AlbumLayout::kVisRows; ++r) {
+
+            // Center 5x3 Scrollable Deck Grid clicks (normal-format cards!)
+            const int dIdx = profile_.decks.empty() ? 0 : std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+            const auto& dcards = profile_.decks.empty() ? std::vector<TcgCardVariantKey>{} : profile_.decks[static_cast<size_t>(dIdx)].cards;
+            const int dTotalRows = (TcgCatalog::shared().balance().maxDeckSize + AlbumLayout::kCols - 1) / AlbumLayout::kCols;
+            deckScrollRow_ = std::clamp(deckScrollRow_, 0, std::max(0, dTotalRows - AlbumLayout::kVisRows));
+            for (int r = 0; r <= AlbumLayout::kVisRows; ++r) {
                 for (int c = 0; c < AlbumLayout::kCols; ++c) {
                     const int idx = (deckScrollRow_ + r) * AlbumLayout::kCols + c;
-                    if (idx >= static_cast<int>(entries.size())) continue;
-                    if (ptIn(x, y, AL.cellRect(r, c))) {
-                        if (deckFocusIdx_ == idx) {
-                            tryCycleOrOpenZoom();
-                        } else {
-                            deckFocusIdx_ = idx;
+                    if (idx >= static_cast<int>(dcards.size())) continue;
+                    if (y < AL.gridArea.y + AL.gridArea.h && ptIn(x, y, AL.cellRect(r, c))) {
+                        const bool alreadyFoc = (deckZone_ == DeckZone::DeckGrid && deckFocusIdx_ == idx);
+                        deckZone_ = DeckZone::DeckGrid;
+                        deckFocusIdx_ = idx;
+                        deckPopoverCard_ = dcards[static_cast<size_t>(idx)];
+                        if (alreadyFoc) {
+                            const bool prevPtr = usingPointerInput_;
+                            ui::NavInput n{}; n.r1 = true; handleInput(n);
+                            usingPointerInput_ = prevPtr;
                         }
                         return true;
                     }
                 }
             }
 
-            // Right dock Inspector card click -> Zoom, plus action buttons
-            const ui::Rect dock = AL.rightDock;
-            if (!entries.empty() && ptIn(x, y, {dock.x + 20, dock.y + 18, 256, 368})) {
-                tryCycleOrOpenZoom();
-                return true;
-            }
-            const ui::Rect addBtn{dock.x + 20, dock.y + 422, 122, 44};
-            const ui::Rect remBtn{dock.x + 150, dock.y + 422, 134, 44};
-            const ui::Rect albumAddBtn{dock.x + 292, dock.y + 422, 248, 44};
-            const ui::Rect autoBtn{dock.x + 20, dock.y + dock.h - 56, dock.w - 40, 42};
-            if (ptIn(x, y, addBtn)) { ui::NavInput n{}; n.r1 = true; handleInput(n); return true; }
-            if (ptIn(x, y, remBtn)) { ui::NavInput n{}; n.l1 = true; handleInput(n); return true; }
-            if (ptIn(x, y, albumAddBtn)) { openAlbumForDeckPicker(); return true; }
-            if (ptIn(x, y, autoBtn)) {
-                ui::NavInput n{};
-                n.square = true;
-                handleInput(n);
-                return true;
+            // Right Walnut Collection Tray 3x3 clicks (including 4th peek row)
+            auto colEntries = buildDeckCollectionEntries();
+            const int cTotalRows = (static_cast<int>(colEntries.size()) + AlbumLayout::kColCols - 1) / AlbumLayout::kColCols;
+            deckColScrollRow_ = std::clamp(deckColScrollRow_, 0, std::max(0, cTotalRows - AlbumLayout::kColVisRows));
+            for (int r = 0; r <= AlbumLayout::kColVisRows; ++r) {
+                for (int c = 0; c < AlbumLayout::kColCols; ++c) {
+                    const int idx = (deckColScrollRow_ + r) * AlbumLayout::kColCols + c;
+                    if (idx >= static_cast<int>(colEntries.size())) continue;
+                    if (y < AL.collectionArea.y + AL.collectionArea.h && ptIn(x, y, AL.colCellRect(r, c))) {
+                        const bool alreadyFoc = (deckZone_ == DeckZone::CollectionGrid && deckColFocusIdx_ == idx);
+                        deckZone_ = DeckZone::CollectionGrid;
+                        deckColFocusIdx_ = idx;
+                        const auto& sel = colEntries[static_cast<size_t>(idx)];
+                        deckPopoverCard_ = {sel.cardId, sel.foil, sel.fullArt};
+                        if (alreadyFoc) {
+                            const bool prevPtr = usingPointerInput_;
+                            ui::NavInput n{}; n.l1 = true; handleInput(n);
+                            usingPointerInput_ = prevPtr;
+                        }
+                        return true;
+                    }
+                }
             }
             return true;
         }
 
         case TcgScreen::Album: {
-            if (ptIn(x, y, {28, 20, 160, 42})) {
+            AlbumCatalogLayout ACL;
+            if (ptIn(x, y, ACL.backBtn)) {
                 if (albumDeckPickerMode_) openDeckBuilderScreen();
                 else if (quickAlbumOnly_) exitRequested_ = true;
                 else screen_ = TcgScreen::MainMenu;
                 return true;
             }
-            if (ptIn(x, y, {1056, 20, 252, 42})) {
-                openDeckBuilderScreen();
-                return true;
-            }
-            // Single "Todas" Collection Tab on the left
-            if (ptIn(x, y, {28, 172, 168, 38})) {
+            if (ptIn(x, y, ACL.filterTabRect(0))) {
                 albumCatalogFilter_ = AlbumCatalogFilter::All;
-                albumFocusIdx_ = 0;
-                albumScrollRow_ = 0;
+                albumFocusIdx_ = 0; albumScrollRow_ = 0;
                 return true;
             }
-            // Ownership Filter Selector (cycles Todas -> Não Descobertas -> Possuídas)
-            if (ptIn(x, y, {236, 172, 304, 38})) {
-                const int f = (static_cast<int>(albumCatalogFilter_) + 1) % 3;
-                albumCatalogFilter_ = static_cast<AlbumCatalogFilter>(f);
-                albumFocusIdx_ = 0;
-                albumScrollRow_ = 0;
+            if (ptIn(x, y, ACL.filterTabRect(1))) {
+                albumCatalogFilter_ = AlbumCatalogFilter::Owned;
+                albumFocusIdx_ = 0; albumScrollRow_ = 0;
                 return true;
             }
-            // Element filters
-            for (int e = -1; e < kElementCount; ++e) {
-                const int idx = e + 1;
-                if (ptIn(x, y, {564 + idx * 110, 172, 102, 38})) {
-                    albumElementFilter_ = e;
-                    albumFocusIdx_ = 0;
-                    albumScrollRow_ = 0;
+            if (ptIn(x, y, ACL.filterTabRect(2))) {
+                albumCatalogFilter_ = AlbumCatalogFilter::Missing;
+                albumFocusIdx_ = 0; albumScrollRow_ = 0;
+                return true;
+            }
+            if (ptIn(x, y, ACL.filterTabRect(3))) {
+                albumCatalogFilter_ = AlbumCatalogFilter::Sellable;
+                albumFocusIdx_ = 0; albumScrollRow_ = 0;
+                return true;
+            }
+            for (int i = 0; i < 5; ++i) {
+                if (ptIn(x, y, ACL.elemTabRect(i))) {
+                    albumElementMask_ ^= static_cast<uint8_t>(1u << i);
+                    albumElementFilter_ = syncDeckElementFilterFromMask(albumElementMask_);
+                    albumElemFocus_ = i;
+                    albumFocusIdx_ = 0; albumScrollRow_ = 0;
+                    albumZone_ = AlbumZone::ElemTabs;
                     return true;
                 }
             }
+            for (int k = 0; k < 5; ++k) {
+                if (ptIn(x, y, ACL.elemTabRect(5 + k))) {
+                    albumKindMask_ ^= static_cast<uint8_t>(1u << k);
+                    albumKindFilter_ = syncDeckKindFilterFromMask(albumKindMask_);
+                    albumElemFocus_ = 5 + k;
+                    albumFocusIdx_ = 0; albumScrollRow_ = 0;
+                    albumZone_ = AlbumZone::ElemTabs;
+                    return true;
+                }
+            }
+            if (ptIn(x, y, ACL.elemTabRect(10))) {
+                albumSortMode_ = (albumSortMode_ + 1) % 4;
+                albumElemFocus_ = 10;
+                albumFocusIdx_ = 0; albumScrollRow_ = 0;
+                albumZone_ = AlbumZone::ElemTabs;
+                return true;
+            }
 
-            AlbumCatalogLayout ACL;
             auto entries = buildAlbumCatalogEntries();
             const int totalRows = (static_cast<int>(entries.size()) + AlbumCatalogLayout::kCols - 1) / AlbumCatalogLayout::kCols;
             const int maxScroll = std::max(0, totalRows - AlbumCatalogLayout::kVisRows);
             albumScrollRow_ = std::clamp(albumScrollRow_, 0, maxScroll);
-            if (entries.empty()) {
-                albumFocusIdx_ = 0;
-            } else {
-                albumFocusIdx_ = std::clamp(albumFocusIdx_, 0, static_cast<int>(entries.size()) - 1);
+            const ui::Rect albumSbHit{1234, ACL.gridArea.y, 34, ACL.gridArea.h};
+            if (ptIn(x, y, albumSbHit)) {
+                activeScrollbarDrag_ = 3;
+                const float frac = std::clamp(static_cast<float>(y - ACL.gridArea.y) / static_cast<float>(std::max(1, ACL.gridArea.h)), 0.0f, 1.0f);
+                albumScrollRow_ = std::clamp(static_cast<int>(std::lround(frac * maxScroll)), 0, maxScroll);
+                return true;
             }
             for (int r = 0; r < AlbumCatalogLayout::kVisRows; ++r) {
                 for (int c = 0; c < AlbumCatalogLayout::kCols; ++c) {
                     const int idx = (albumScrollRow_ + r) * AlbumCatalogLayout::kCols + c;
                     if (idx >= static_cast<int>(entries.size())) continue;
                     if (ptIn(x, y, ACL.cellRect(r, c))) {
-                        const bool wasFocused = (albumFocusIdx_ == idx);
+                        albumKwPinned_ = false;
+                        const bool wasFocused = (albumCardSelected_ && albumZone_ == AlbumZone::CardGrid && albumFocusIdx_ == idx);
+                        albumCardSelected_ = true;
+                        albumZone_ = AlbumZone::CardGrid;
                         albumFocusIdx_ = idx;
                         if (albumDeckPickerMode_) {
+                            const bool prevPtr = usingPointerInput_;
                             ui::NavInput n{}; n.r1 = true; handleInput(n);
+                            usingPointerInput_ = prevPtr;
                         } else if (wasFocused) {
                             tryCycleOrOpenZoom();
                         }
@@ -4688,26 +8163,50 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                     }
                 }
             }
-            // Right dock Inspector preview click -> Zoom (for discovered cards), plus action buttons
-            const ui::Rect dock = ACL.rightDock;
-            if (!entries.empty() && ptIn(x, y, {dock.x + 20, dock.y + 18, 256, 368})) {
-                tryCycleOrOpenZoom();
-                return true;
+
+            if (albumCardSelected_ && !entries.empty()) {
+                albumKwHover_ = ptIn(x, y, ACL.kwLinkRect);
+                if (ptIn(x, y, ACL.inspBtnRect(0))) {
+                    albumKwPinned_ = !albumKwPinned_;
+                    albumZone_ = AlbumZone::Inspector;
+                    albumInspFocus_ = 0;
+                    return true;
+                }
+                albumKwPinned_ = false;
+                if (ptIn(x, y, ACL.inspCardRect) || ptIn(x, y, ACL.inspBtnRect(1))) {
+                    tryCycleOrOpenZoom();
+                    return true;
+                }
+                if (ptIn(x, y, ACL.inspBtnRect(2))) {
+                    const auto& sel = entries[static_cast<size_t>(std::clamp(albumFocusIdx_, 0, static_cast<int>(entries.size()) - 1))];
+                    bool canAnySell = false;
+                    std::vector<TcgCardVariantKey> sOrd;
+                    if (sel.fullArtSlot) sOrd.push_back({sel.cardId, false, true});
+                    else {
+                        sOrd.push_back({sel.cardId, false, false});
+                        sOrd.push_back({sel.cardId, true, false});
+                    }
+                    for (const auto& vk : sOrd) {
+                        int av = 0;
+                        if (cat.canSellVariant(profile_, vk, av) && av > 0) { canAnySell = true; break; }
+                    }
+                    albumZone_ = AlbumZone::Inspector;
+                    albumInspFocus_ = 2;
+                    if (canAnySell) {
+                        albumSellPointerHeld_ = true;
+                        albumSellHoldSec_ = 0.0f;
+                    } else {
+                        showNotice(tcgText("Esta carta está em um deck ou sem cópias extras."), 2.4f);
+                    }
+                    return true;
+                }
             }
-            if (albumDeckPickerMode_) {
-                if (ptIn(x, y, {dock.x + 24, dock.y + 668, 336, 46})) {
-                    ui::NavInput n{}; n.r1 = true; handleInput(n);
-                    return true;
-                }
-                if (ptIn(x, y, {dock.x + 370, dock.y + 668, 166, 46})) {
-                    ui::NavInput n{}; n.l1 = true; handleInput(n);
-                    return true;
-                }
-            } else {
-                if (ptIn(x, y, {dock.x + 24, dock.y + 668, dock.w - 48, 46})) {
-                    ui::NavInput n{}; n.triangle = true; handleInput(n);
-                    return true;
-                }
+            // Clicking empty binder / folio background deselects the card to reveal Collection Statistics!
+            if (!albumDeckPickerMode_) {
+                albumCardSelected_ = false;
+                albumKwPinned_ = false;
+                albumSellPointerHeld_ = false;
+                albumSellHoldSec_ = 0.0f;
             }
             return true;
         }
@@ -4719,12 +8218,14 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
             if (engine_.isGameOver()) {
                 if (ptIn(x, y, resultButton(0))) {
                     if (engine_.isPvpDuel()) requestOnlineRematch();
+                    else if (tutorialLesson_ >= 0) startTutorialLesson(tutorialLesson_);
                     else if (isPracticeMatch_) startDuelAgainstOpponent(selectedOpponentIdx_);
                     else startDuelNow(selectedAiTier_);
                     return true;
                 }
                 if (ptIn(x, y, resultButton(1))) {
                     if (engine_.isPvpDuel()) openOnlineLobbyScreen();
+                    else if (tutorialLesson_ >= 0) { tutorialLesson_ = -1; openTutorialSelectScreen(); }
                     else screen_ = TcgScreen::MainMenu;
                     return true;
                 }
@@ -4819,8 +8320,87 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                 consumeEngineVisualEvents();
                 return true;
             }
+            // Interactive Free-Energy Relink Picker modal clicks (Valquíria Solar / Cavaleiro Templário!)
+            if (duelMode_ == DuelInputMode::SelectFreeEnergyAttach) {
+                const auto& hum = engine_.player(myIdx);
+                const int cnt = std::min<int>(static_cast<int>(hum.freeEnergies.size()), 10);
+                const ui::Rect box{kW / 2 - 420, 260, 840, 440};
+                const int medSpacing = 74;
+                const int totalMedW = cnt * medSpacing;
+                const int medStartX = box.x + (box.w - totalMedW) / 2 + medSpacing / 2;
+                const int medY = box.y + 215;
+                auto countBits = [](uint32_t m) {
+                    int n = 0;
+                    for (int i = 0; i < 10; ++i) if (m & (1u << i)) ++n;
+                    return n;
+                };
+                for (int i = 0; i < cnt; ++i) {
+                    const ui::Rect mr{medStartX + i * medSpacing - 32, medY - 32, 64, 64};
+                    if (ptIn(x, y, mr)) {
+                        freeEnergyPickerFocus_ = i;
+                        const uint32_t bit = 1u << i;
+                        if (freeEnergyAttachMask_ & bit) {
+                            freeEnergyAttachMask_ &= ~bit;
+                        } else if (countBits(freeEnergyAttachMask_) < freeEnergyAttachMax_) {
+                            freeEnergyAttachMask_ |= bit;
+                        } else {
+                            showNotice(tcgText("Limite máximo de Energias para religar atingido."), 1.8f);
+                        }
+                        return true;
+                    }
+                }
+                const ui::Rect confirmBtn{box.x + box.w / 2 - 236, box.y + box.h - 82, 224, 52};
+                const ui::Rect cancelBtn{box.x + box.w / 2 + 12, box.y + box.h - 82, 224, 52};
+                if (ptIn(x, y, confirmBtn)) {
+                    const int maskArg = static_cast<int>(freeEnergyAttachMask_);
+                    performDuelMove(DuelMove::Summon, pendingHandCardIdx_, -1, maskArg);
+                    duelMode_ = DuelInputMode::BrowseHand;
+                    pendingHandCardIdx_ = -1;
+                    freeEnergyAttachMask_ = 0;
+                    clampDuelSelection();
+                    consumeEngineVisualEvents();
+                    checkAndAwardDuelResult();
+                    return true;
+                }
+                if (ptIn(x, y, cancelBtn) || !ptIn(x, y, box)) {
+                    duelMode_ = DuelInputMode::BrowseHand;
+                    pendingHandCardIdx_ = -1;
+                    freeEnergyAttachMask_ = 0;
+                }
+                return true;
+            }
+            // Graveyard Revive Picker modal clicks (Lich Necromante ETB!)
+            if (duelMode_ == DuelInputMode::SelectGraveyardCard) {
+                const int cnt = std::min<int>(static_cast<int>(pendingGraveyardChoices_.size()), 5);
+                const int cardW = 190, cardH = 266, gap = 22;
+                const int totW = cnt * cardW + std::max(0, cnt - 1) * gap;
+                const int boxW = std::max(640, totW + 84);
+                const ui::Rect box{(kW - boxW) / 2, 270, boxW, 470};
+                const int sx = box.x + (box.w - totW) / 2;
+                const int cy = box.y + 92;
+                const ui::Rect cancelBtn{box.x + (box.w - 220) / 2, box.y + box.h - 68, 220, 46};
+                for (int i = 0; i < cnt; ++i) {
+                    if (ptIn(x, y, {sx + i * (cardW + gap), cy, cardW, cardH})) {
+                        const int gi = pendingGraveyardChoices_[static_cast<size_t>(i)];
+                        performDuelMove(DuelMove::Summon, pendingHandCardIdx_, -1, gi);
+                        duelMode_ = DuelInputMode::BrowseHand;
+                        pendingHandCardIdx_ = -1;
+                        pendingGraveyardChoices_.clear();
+                        clampDuelSelection();
+                        consumeEngineVisualEvents();
+                        checkAndAwardDuelResult();
+                        return true;
+                    }
+                }
+                if (ptIn(x, y, cancelBtn) || !ptIn(x, y, box)) {
+                    duelMode_ = DuelInputMode::BrowseHand;
+                    pendingHandCardIdx_ = -1;
+                    pendingGraveyardChoices_.clear();
+                }
+                return true;
+            }
             if (!kExpandedArena || duelMode_ == DuelInputMode::BrowseHand) {
-                // Click hand cards: test visually topmost hovered/focused card first, then right-to-left
+                // Click hand cards: start single-click / drag-and-drop immediately (zero double-click needed!)
                 const int hc = static_cast<int>(engine_.player(myIdx).hand.size());
                 const bool tucked = (duelMode_ != DuelInputMode::BrowseHand);
                 const int topHandIdx = (duelHoverKind_ == DuelHoverKind::HandCard && duelHoverSlot_ >= 0 && duelHoverSlot_ < hc)
@@ -4828,56 +8408,115 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                                            : ((duelMode_ == DuelInputMode::BrowseHand && duelHandIdx_ >= 0 && duelHandIdx_ < hc)
                                                   ? duelHandIdx_
                                                   : -1);
+                int hitHand = -1;
                 if (topHandIdx >= 0 && ptIn(x, y, duelHandCardRect(L, hc, topHandIdx, !tucked, tucked))) {
+                    hitHand = topHandIdx;
+                } else {
+                    for (int i = hc - 1; i >= 0; --i) {
+                        if (i == topHandIdx) continue;
+                        if (ptIn(x, y, duelHandCardRect(L, hc, i, false, tucked))) { hitHand = i; break; }
+                    }
+                }
+                if (hitHand >= 0) {
                     duelMode_ = DuelInputMode::BrowseHand;
                     setDuelPhase(DuelPhase::Main, false);
                     pendingHandCardIdx_ = -1;
-                    const bool selectOnly = kExpandedArena && duelHandIdx_ != topHandIdx;
-                    duelHandIdx_ = topHandIdx;
-                    if (selectOnly) return true;
-                    beginPlayingHandCard(topHandIdx);
-                    consumeEngineVisualEvents();
+                    duelHandIdx_ = hitHand;
+                    std::string why;
+                    if (engine_.canPlayCardFromHand(myIdx, hitHand, &why)) {
+                        dragPressHandIdx_ = hitHand;
+                        draggingHandCard_ = false;
+                        dragStartX_ = dragCurX_ = x;
+                        dragStartY_ = dragCurY_ = y;
+                        dragHoverFriendlySlot_ = -1;
+                    } else if (!why.empty()) {
+                        showNotice(why, 2.4f);
+                    }
                     return true;
                 }
-                for (int i = hc - 1; i >= 0; --i) {
-                    if (i == topHandIdx) continue;
-                    if (ptIn(x, y, duelHandCardRect(L, hc, i, false, tucked))) {
-                        duelMode_ = DuelInputMode::BrowseHand;
-                        setDuelPhase(DuelPhase::Main, false);
-                        pendingHandCardIdx_ = -1;
-                        const bool selectOnly = kExpandedArena && duelHandIdx_ != i;
-                        duelHandIdx_ = i;
-                        if (selectOnly) return true;
-                        beginPlayingHandCard(i);
-                        consumeEngineVisualEvents();
+            }
+            // Click own face-down trap -> open Zoom Inspect!
+            for (int t = 0; t < 3; ++t) {
+                if (engine_.player(myIdx).traps[static_cast<size_t>(t)].has_value() && ptIn(x, y, L.plyTraps[static_cast<size_t>(t)])) {
+                    tryInspectCardAtPoint(x, y);
+                    return true;
+                }
+            }
+            // Click opponent PV box OR direct-attack / OnEnterDamageEnemy targeting arrow!
+            {
+                const TcgCardDef* pendingDef = (duelMode_ == DuelInputMode::SelectEnemySlot && pendingHandCardIdx_ >= 0 &&
+                                                pendingHandCardIdx_ < static_cast<int>(engine_.player(myIdx).hand.size()))
+                                                   ? TcgCatalog::shared().findCard(engine_.player(myIdx).hand[static_cast<size_t>(pendingHandCardIdx_)].cardId)
+                                                   : nullptr;
+                const bool allowPv = (duelMode_ == DuelInputMode::SelectAttackTarget && engine_.canAttackDirect(myIdx, duelBoardSlot_)) ||
+                                     (pendingDef && pendingDef->effectId == TcgEffectId::OnEnterDamageEnemy);
+                if (allowPv) {
+                    float sx = static_cast<float>(kW / 2), sy = static_cast<float>(kH - 120);
+                    if (duelMode_ == DuelInputMode::SelectAttackTarget && duelBoardSlot_ >= 0 && duelBoardSlot_ < 4) {
+                        const ui::Rect sr = L.plyCreatures[static_cast<size_t>(duelBoardSlot_)];
+                        sx = static_cast<float>(sr.x + sr.w / 2);
+                        sy = static_cast<float>(sr.y + 18);
+                    } else if (pendingHandCardIdx_ >= 0 && pendingHandCardIdx_ < static_cast<int>(engine_.player(myIdx).hand.size())) {
+                        const ui::Rect hr = duelHandCardRect(L, static_cast<int>(engine_.player(myIdx).hand.size()), pendingHandCardIdx_, false, true);
+                        sx = static_cast<float>(hr.x + hr.w / 2);
+                        sy = static_cast<float>(hr.y + 18);
+                    }
+                    const float htx = static_cast<float>(L.oppPvBox.x + L.oppPvBox.w / 2);
+                    const float hty = static_cast<float>(L.oppPvBox.y + L.oppPvBox.h / 2);
+                    if (ptIn(x, y, L.oppPvBox) || pointNearDuelArrow(x, y, sx, sy, htx, hty)) {
+                        duelTargetSlot_ = -1;
+                        const bool prevPtr = usingPointerInput_;
+                        ui::NavInput n{}; n.accept = true; handleInput(n);
+                        usingPointerInput_ = prevPtr;
                         return true;
                     }
                 }
             }
-            // Click opponent PV box when selecting attack target (direct attack!)
-            if (duelMode_ == DuelInputMode::SelectAttackTarget && ptIn(x, y, L.oppPvBox)) {
-                if (engine_.canAttackDirect(myIdx, duelBoardSlot_)) {
-                    duelTargetSlot_ = -1;
-                    ui::NavInput n{}; n.accept = true; handleInput(n);
-                    return true;
-                }
-            }
-            // Click opponent creatures
+            // Click opponent creatures OR their targeting arrows
             for (int s = 0; s < 4; ++s) {
-                if (ptIn(x, y, L.oppCreatures[static_cast<size_t>(s)])) {
+                const ui::Rect tr = L.oppCreatures[static_cast<size_t>(s)];
+                bool hitTarget = ptIn(x, y, tr);
+                if (!hitTarget && (duelMode_ == DuelInputMode::SelectEnemySlot || duelMode_ == DuelInputMode::SelectAttackTarget) &&
+                    engine_.player(oppIdx).creatures[static_cast<size_t>(s)].has_value()) {
+                    float sx = static_cast<float>(kW / 2), sy = static_cast<float>(kH - 120);
+                    if (duelMode_ == DuelInputMode::SelectAttackTarget && duelBoardSlot_ >= 0 && duelBoardSlot_ < 4) {
+                        const ui::Rect sr = L.plyCreatures[static_cast<size_t>(duelBoardSlot_)];
+                        sx = static_cast<float>(sr.x + sr.w / 2);
+                        sy = static_cast<float>(sr.y + 18);
+                    } else if (pendingHandCardIdx_ >= 0 && pendingHandCardIdx_ < static_cast<int>(engine_.player(myIdx).hand.size())) {
+                        const ui::Rect hr = duelHandCardRect(L, static_cast<int>(engine_.player(myIdx).hand.size()), pendingHandCardIdx_, false, true);
+                        sx = static_cast<float>(hr.x + hr.w / 2);
+                        sy = static_cast<float>(hr.y + 18);
+                    }
+                    hitTarget = pointNearDuelArrow(x, y, sx, sy, static_cast<float>(tr.x + tr.w / 2), static_cast<float>(tr.y + tr.h / 2));
+                }
+                if (hitTarget) {
                     if (duelMode_ == DuelInputMode::SelectEnemySlot || duelMode_ == DuelInputMode::SelectAttackTarget) {
                         duelTargetSlot_ = s;
+                        const bool prevPtr = usingPointerInput_;
                         ui::NavInput n{}; n.accept = true; handleInput(n);
+                        usingPointerInput_ = prevPtr;
                         return true;
                     }
                 }
             }
-            // Click player creatures
+            // Click player creatures (or friendly-spell targeting arrows!)
             for (int s = 0; s < 4; ++s) {
-                if (ptIn(x, y, L.plyCreatures[static_cast<size_t>(s)])) {
+                const ui::Rect tr = L.plyCreatures[static_cast<size_t>(s)];
+                bool hitFriendly = ptIn(x, y, tr);
+                if (!hitFriendly && duelMode_ == DuelInputMode::SelectFriendlySlot &&
+                    engine_.player(myIdx).creatures[static_cast<size_t>(s)].has_value() &&
+                    pendingHandCardIdx_ >= 0 && pendingHandCardIdx_ < static_cast<int>(engine_.player(myIdx).hand.size())) {
+                    const ui::Rect hr = duelHandCardRect(L, static_cast<int>(engine_.player(myIdx).hand.size()), pendingHandCardIdx_, false, true);
+                    hitFriendly = pointNearDuelArrow(x, y, static_cast<float>(hr.x + hr.w / 2), static_cast<float>(hr.y + 18),
+                                                     static_cast<float>(tr.x + tr.w / 2), static_cast<float>(tr.y + tr.h / 2));
+                }
+                if (hitFriendly) {
                     if (duelMode_ == DuelInputMode::SelectFriendlySlot) {
                         duelTargetSlot_ = s;
+                        const bool prevPtr = usingPointerInput_;
                         ui::NavInput n{}; n.accept = true; handleInput(n);
+                        usingPointerInput_ = prevPtr;
                         return true;
                     }
                     pendingHandCardIdx_ = -1;
@@ -4894,6 +8533,11 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                     if (!kExpandedArena) setDuelPhase(DuelPhase::Combat, false);
                     std::string why;
                     if (engine_.canCreatureAttack(myIdx, duelBoardSlot_, &why)) {
+                        // Immediately arm BOTH instant arrow-targeting AND drag-to-attack!
+                        dragAttackerSlot_ = s;
+                        draggingAttacker_ = false;
+                        dragStartX_ = dragCurX_ = x;
+                        dragStartY_ = dragCurY_ = y;
                         if (kExpandedArena && engine_.stage() == TurnStage::Main) advanceHumanPhase();
                         duelMode_ = DuelInputMode::SelectAttackTarget;
                         const auto& opp = engine_.player(oppIdx);
@@ -4919,6 +8563,9 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
                 tryCycleOrOpenZoom();
                 return true;
             }
+            // Clicking empty board clears hover cleanly so tooltips disappear immediately
+            duelHoverKind_ = DuelHoverKind::None;
+            duelHoverSlot_ = -1;
             return true;
         }
     }
@@ -5066,6 +8713,17 @@ bool TcgUi::resolveZoomCard(const TcgCardDef*& outDef,
     if (outAlbumVariants) outAlbumVariants->clear();
 
     const auto& cat = TcgCatalog::shared();
+    if (hasExplicitZoomCard_ && !explicitZoomCard_.cardId.empty()) {
+        outDef = cat.findCard(explicitZoomCard_.cardId);
+        if (outDef) {
+            outFoil = explicitZoomCard_.foil;
+            outFullArt = explicitZoomCard_.fullArt;
+            outAtk = explicitZoomAtk_;
+            outHp = explicitZoomHp_;
+            outMaxHp = explicitZoomMaxHp_;
+            return true;
+        }
+    }
 
     switch (screen_) {
         case TcgScreen::BoosterShop: {
@@ -5092,13 +8750,11 @@ bool TcgUi::resolveZoomCard(const TcgCardDef*& outDef,
         }
 
         case TcgScreen::DeckBuilder: {
-            auto entries = buildDeckOwnedEntries();
-            if (entries.empty()) return false;
-            const int f = std::clamp(deckFocusIdx_, 0, static_cast<int>(entries.size()) - 1);
-            const auto& sel = entries[static_cast<size_t>(f)];
-            outDef = cat.findCard(sel.cardId);
-            outFoil = sel.foil;
-            outFullArt = sel.fullArt;
+            TcgCardVariantKey key{};
+            if (!resolveDeckInspectorCard(key)) return false;
+            outDef = cat.findCard(key.cardId);
+            outFoil = key.foil;
+            outFullArt = key.fullArt;
             return outDef != nullptr;
         }
 
@@ -5214,6 +8870,7 @@ void TcgUi::handleZoomInput(const ui::NavInput& nav) {
 
     if (nav.back || nav.esc) {
         zoomMode_ = CardZoomMode::Off;
+        hasExplicitZoomCard_ = false;
         return;
     }
     if (screen_ == TcgScreen::Album || screen_ == TcgScreen::DeckBuilder) {
@@ -5371,11 +9028,11 @@ bool TcgUi::handleZoomPointer(int x, int y, bool clicked, int wheelDelta) {
         const ui::Rect cardR{(kW - zw) / 2, (kH - 52 - zh) / 2 + 8, zw, zh};
 
         if (screen_ == TcgScreen::Album || screen_ == TcgScreen::DeckBuilder) {
-            if (!ptIn(x, y, cardR)) zoomMode_ = CardZoomMode::Off;
+            if (!ptIn(x, y, cardR)) { zoomMode_ = CardZoomMode::Off; hasExplicitZoomCard_ = false; }
             return true;
         }
         if (kExpandedArena && screen_ == TcgScreen::DuelArena) {
-            if (!ptIn(x, y, cardR)) zoomMode_ = CardZoomMode::Off;
+            if (!ptIn(x, y, cardR)) { zoomMode_ = CardZoomMode::Off; hasExplicitZoomCard_ = false; }
             return true;
         }
         // Album variant switcher pills above card when >1 owned variant
@@ -5400,15 +9057,18 @@ bool TcgUi::handleZoomPointer(int x, int y, bool clicked, int wheelDelta) {
         }
         if (ptIn(x, y, closeBtn)) {
             zoomMode_ = CardZoomMode::Off;
+            hasExplicitZoomCard_ = false;
             return true;
         }
         // Clicking dimmed backdrop outside card closes zoom
         zoomMode_ = CardZoomMode::Off;
+        hasExplicitZoomCard_ = false;
         return true;
     }
 
     // In FullScreenArt mode, any click closes zoom cleanly
     zoomMode_ = CardZoomMode::Off;
+    hasExplicitZoomCard_ = false;
     return true;
 }
 
@@ -5475,6 +9135,9 @@ void TcgUi::render(ui::Canvas& canvas, const ui::Fonts& defaultFonts, float nowS
         case TcgScreen::DuelArena:
             renderDuelArena(canvas, fonts, nowSeconds);
             break;
+        case TcgScreen::TutorialSelect:
+            renderTutorialSelect(canvas, fonts, nowSeconds);
+            break;
     }
 
     if (zoomMode_ != CardZoomMode::Off) {
@@ -5500,7 +9163,7 @@ static void drawDecisionTray(ui::Canvas& canvas, ui::Rect box, int frameIndex) {
     drawLobbyArt(canvas, frameIndex, box);
 }
 
-void TcgUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, float /*nowSec*/) const {
+void TcgUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
     using ui::Str;
     const LobbyLayout layout{duelExpansion_};
     const auto banner = layout.carousel;
@@ -5519,7 +9182,8 @@ void TcgUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, float /*n
             y += 29;
         }
         const std::string shop = ui::tr(support ? Str::TcgSupportCta : Str::TcgGoShop);
-        drawButton(canvas, fonts, {x, 327, fonts.bold.measure(shop, 20) + 44, 54}, shop, menuCarouselFocused_, kGold, false, 20);
+        online::drawOnlinePlaqueButton(canvas, fonts, {x, 327, std::max(240, fonts.bold.measure(shop, 18) + 64), 54},
+                                       online::OnlineArtId::PlaqueHeroIdle, shop, menuCarouselFocused_, kGold, false, 18, nowSec, true);
     };
     canvas.setClip(banner);
     const float t = carouselSlideRemaining_ / kCarouselSlideSec;
@@ -5532,7 +9196,6 @@ void TcgUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, float /*n
     canvas.resetClip();
     canvas.strokeRect(banner, menuCarouselFocused_ ? kEmerald : kGold, menuCarouselFocused_ ? 3 : 1, 14);
 
-    const auto& bal = TcgCatalog::shared().balance();
     constexpr Str titles[] = {Str::TcgAI, Str::TcgLocal, Str::TcgOnline, Str::TcgBoosters, Str::TcgBuilder, Str::TcgAlbum};
     for (int i = 0; i < 6; ++i) {
         const auto r = layout.actionCardRect(i);
@@ -5541,23 +9204,22 @@ void TcgUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, float /*n
         if (i != 4)
             canvas.gradientV({r.x, r.y + r.h / 2, r.w, r.h - r.h / 2}, ui::rgba(8, 12, 17, 0), ui::rgba(8, 12, 17, 215));
         canvas.strokeRect(r, focus ? kEmerald : kBorderMuted, focus ? 3 : 1, 14);
-        const bool difficulty = i == 0 && menuFocusIdx_ == 0;
-        const int titleY = r.y + r.h - (difficulty || i == 1 || i == 2 ? 100 : 64);
-        fonts.bold.drawTruncated(canvas, ui::tr(titles[i]), r.x + 22, titleY, focus ? 40 : 32, r.w - 80, kTextPrimary);
-        if (difficulty) {
-            const auto pill = layout.aiTierPill();
-            const int winGold = bal.winGoldFor(selectedAiTier_);
-            const std::string text = std::string(ui::tr(Str::TcgDifficulty)) + tcgText(" [L2/R2]  ‹ ") +
-                                     aiTierLabel(selectedAiTier_) + " (+" + std::to_string(winGold) + "G) ›";
-            drawButton(canvas, fonts, pill, text, false, aiTierAccentColor(selectedAiTier_), false, 15);
+        const int titleY = r.y + r.h - (i == 0 || i == 1 || i == 2 ? 100 : 64);
+        fonts.bold.drawTruncated(canvas, ui::tr(titles[i]), r.x + 22, titleY, focus ? 40 : 32, r.w - 44, kTextPrimary);
+        if (i == 0) {
+            fonts.semibold.draw(canvas, tcgText("4 Níveis  •  12 Duelistas"), r.x + 23, r.y + r.h - 44, 20, kGold);
         }
-        if (i == 0) drawLobbyArt(canvas, 7, {r.x + r.w - 77, r.y + r.h - 77, 61, 66});
         if (i == 1)
             fonts.semibold.draw(canvas, ui::tr(Str::TcgUnavailable), r.x + 23, r.y + r.h - 44, 20, kTextSec);
         if (i == 2)
             fonts.semibold.draw(canvas, tcgText("Casual Ativo"), r.x + 23, r.y + r.h - 44, 20, kEmerald);
     }
-    drawButton(canvas, fonts, layout.actionCardRect(6), tcgText("Voltar ao Loft"), !menuCarouselFocused_ && menuFocusIdx_ == 6, kDanger, false, 18);
+    online::drawOnlinePlaqueButton(canvas, fonts, layout.actionCardRect(7),
+                                   online::OnlineArtId::PlaqueTabIdle, tcgText("Tutorial"),
+                                   !menuCarouselFocused_ && menuFocusIdx_ == 7, kGold, false, 16, nowSec);
+    online::drawOnlinePlaqueButton(canvas, fonts, layout.actionCardRect(6),
+                                   online::OnlineArtId::PlaqueModalCancel, tcgText("Voltar ao Loft"),
+                                   !menuCarouselFocused_ && menuFocusIdx_ == 6, kDanger, false, 16, nowSec);
 
     renderSupportOverlays(canvas, fonts);
     if (unavailableModalKind_ != 0) {
@@ -5596,7 +9258,7 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
     // TOP HEADER RIBBON
     // =========================================================================
     online::drawOnlinePlaqueButton(canvas, fonts, OLL.backBtn, online::OnlineArtId::PlaqueBackSec,
-                                   tcgText("[○] VOLTAR"),
+                                   tcgText("VOLTAR"),
                                    !modalOpen && (onlineFocusBtn_ == 4 || onlineHoverBtn_ == 4),
                                    kWarmBrass, false, 14, nowSec);
 
@@ -5604,27 +9266,18 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
     fonts.bold.drawTruncated(canvas, tcgText("CRÔNICAS DO REINO"), 244, 23, 12, 400, kWarmBrass);
     fonts.bold.drawTruncated(canvas, tcgText("ARENA DE DUELOS ONLINE"), 244, 41, 21, 410, kCreamGold);
 
-    // Center Mode Switcher ([L1] Partida Casual | Ranqueada · T1 [R1])
-    auto drawShoulderChip = [&](int bx, const char* lbl) {
-        const ui::Rect r{bx, 31, 40, 28};
-        canvas.fillRect(r, ui::rgba(11, 22, 42, 232), 6);
-        canvas.strokeRect(r, ui::rgba(216, 173, 78, 120), 1, 6);
-        const int tw = fonts.bold.measure(lbl, 12);
-        fonts.bold.draw(canvas, lbl, r.x + (r.w - tw) / 2, fonts.bold.centeredY(r.y, r.h, 12), 12, kWarmBrass);
-    };
-    drawShoulderChip(660, tcgText("[L1]"));
+    // Center Mode Tabs (Casual active; Ranked greyed out and non-selectable)
     online::drawOnlinePlaqueButton(canvas, fonts, OLL.casualTab,
-                                   !onlineRankedTab_ ? online::OnlineArtId::PlaqueTabIdle : online::OnlineArtId::PlaqueTabSec,
+                                   online::OnlineArtId::PlaqueTabIdle,
                                    tcgText("PARTIDA CASUAL"),
                                    !modalOpen && onlineHoverBtn_ == 8,
-                                   kEmerald, searching && onlineRankedTab_, 14, nowSec);
+                                   kEmerald, false, 14, nowSec);
     online::drawOnlinePlaqueButton(canvas, fonts, OLL.rankedTab,
-                                   onlineRankedTab_ ? online::OnlineArtId::PlaqueTabLocked : online::OnlineArtId::PlaqueTabSec,
+                                   online::OnlineArtId::PlaqueTabLocked,
                                    tcgText("RANQUEADA · T1"),
-                                   !modalOpen && onlineHoverBtn_ == 9,
-                                   kWarmBrass, searching && !onlineRankedTab_, 13, nowSec, false,
+                                   false,
+                                   kBorderMuted, true, 13, nowSec, false,
                                    online::loadOnlineUiArt(online::OnlineArtId::IconSeasonLock20));
-    drawShoulderChip(1212, tcgText("[R1]"));
 
     // Right Loft Presence Pill + Gold Coin Pill
     canvas.fillRect(OLL.presencePill, ui::rgba(9, 20, 39, 234), 23);
@@ -5643,17 +9296,6 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                              fonts.bold.centeredY(OLL.presencePill.y, OLL.presencePill.h, 14),
                              14, OLL.presencePill.w - 60,
                              onlinePvpEnabled_ ? kEmerald : kWarmBrass);
-
-    canvas.fillRect(OLL.goldPill, ui::rgba(26, 20, 10, 238), 23);
-    canvas.strokeRect(OLL.goldPill, ui::rgba(234, 188, 84, 175), 1, 23);
-    if (const auto* coin = online::loadOnlineUiArt(online::OnlineArtId::IconGoldCoin22)) {
-        canvas.drawImage(*coin, OLL.goldPill.x + 16, OLL.goldPill.y + 12);
-    }
-    const std::string goldTxt = fmtDots(gold_) + " Gold";
-    fonts.bold.drawTruncated(canvas, goldTxt,
-                             OLL.goldPill.x + 46,
-                             fonts.bold.centeredY(OLL.goldPill.y, OLL.goldPill.h, 16),
-                             16, OLL.goldPill.w - 60, kCreamGold);
 
     // =========================================================================
     // LEFT COLUMN: GRIMÓRIO ATIVO RELIQUARY (PHYSICAL DECK + ACE CARD + GEMS)
@@ -5797,7 +9439,7 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                                      deckValid ? kTextSec : kDanger);
 
         online::drawOnlinePlaqueButton(canvas, fonts, OLL.deckSwapBtn, online::OnlineArtId::PlaqueDockSec,
-                                       tcgText("‹ [L2/R2] · TROCAR DECK ›"),
+                                       tcgText("‹ TROCAR DECK ›"),
                                        !modalOpen && onlineHoverBtn_ == 7,
                                        kWarmBrass, onlineState_ != OnlineLobbyState::Idle, 14, nowSec);
     }
@@ -5879,8 +9521,8 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             fonts.bold.draw(canvas, clkStr, kW / 2 - fonts.bold.measure(clkStr, 26) / 2, sBox.y + 30, 26, kTextPrimary);
 
             const char* sHint = (onlineWaitElapsedSec_ >= 30.0f)
-                                    ? tcgText("[△] Duelo IA (+Gold)")
-                                    : tcgText("[○] Álbum Livre");
+                                    ? tcgText("Ou enfrente a IA")
+                                    : tcgText("Explore o Loft livremente");
             fonts.semibold.drawTruncated(canvas, sHint,
                                          kW / 2 - std::min(210, fonts.semibold.measure(sHint, 13)) / 2,
                                          sBox.y + 68, 13, 210,
@@ -5890,8 +9532,8 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             const int pnW = std::min(226, fonts.bold.measure(pName, 21));
             fonts.bold.drawTruncated(canvas, pName, kW / 2 - pnW / 2, cb.y + 334, 21, 226, kCreamGold);
 
-            const char* rwLbl = tcgText("Vitória: +4 Gold");
-            const int rwTxtW = std::min(176, fonts.bold.measure(rwLbl, 13));
+            const char* rwLbl = tcgText("+20G Vit. • +5G Der.");
+            const int rwTxtW = std::min(184, fonts.bold.measure(rwLbl, 13));
             const int pillW = rwTxtW + 44;
             const ui::Rect rwPill{kW / 2 - pillW / 2, cb.y + 368, pillW, 30};
             canvas.fillRect(rwPill, ui::rgba(11, 24, 48, 238), 15);
@@ -5963,7 +9605,7 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             const ui::Rect accBtn{peerCard.x + 16, peerCard.y + 82, peerCard.w - 32, 36};
             canvas.fillRect(accBtn, ui::rgba(14, 78, 60, 236), 8);
             canvas.strokeRect(accBtn, kEmerald, 1, 8);
-            const char* accLbl = tcgText("[△] Aceitar Desafio Agora");
+            const char* accLbl = tcgText("Aceitar Desafio Agora");
             fonts.bold.drawTruncated(canvas, accLbl,
                                      accBtn.x + std::max(8, (accBtn.w - fonts.bold.measure(accLbl, 13)) / 2),
                                      fonts.bold.centeredY(accBtn.y, accBtn.h, 13), 13, accBtn.w - 16, kCreamGold);
@@ -5977,7 +9619,7 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             const ui::Rect chBtn = OLL.peerChallengeBtn;
             canvas.fillRect(chBtn, ui::rgba(24, 49, 89, 238), 8);
             canvas.strokeRect(chBtn, kWarmBrass, 1, 8);
-            const char* chLbl = tcgText("[△] Desafiar");
+            const char* chLbl = tcgText("Desafiar");
             fonts.bold.drawTruncated(canvas, chLbl,
                                      chBtn.x + std::max(6, (chBtn.w - fonts.bold.measure(chLbl, 12)) / 2),
                                      fonts.bold.centeredY(chBtn.y, chBtn.h, 12), 12, chBtn.w - 12, kCreamGold);
@@ -6002,21 +9644,16 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
     // =========================================================================
     {
         const bool focHero = (!modalOpen && (onlineFocusBtn_ == 0 || onlineHoverBtn_ == 0));
-        if (onlineRankedTab_) {
-            online::drawOnlinePlaqueButton(canvas, fonts, OLL.queueBtn, online::OnlineArtId::PlaqueHeroLocked,
-                                           tcgText("ABRE NA TEMPORADA 1"),
-                                           focHero, kWarmBrass, true, 19, nowSec, false,
-                                           online::loadOnlineUiArt(online::OnlineArtId::IconSeasonLock20));
-        } else if (searching) {
+        if (searching) {
             const int totSec = std::max(0, static_cast<int>(onlineWaitElapsedSec_));
             char mmss[16];
             std::snprintf(mmss, sizeof(mmss), "%02d:%02d", totSec / 60, totSec % 60);
-            const std::string cancelLbl = std::string(tcgText("[○] CANCELAR FILA (")) + mmss + ")";
+            const std::string cancelLbl = std::string(tcgText("CANCELAR FILA (")) + mmss + ")";
             online::drawOnlinePlaqueButton(canvas, fonts, OLL.queueBtn, online::OnlineArtId::PlaqueHeroCancel,
                                            cancelLbl, focHero, kDanger, false, 19, nowSec, false);
         } else {
             online::drawOnlinePlaqueButton(canvas, fonts, OLL.queueBtn, online::OnlineArtId::PlaqueHeroIdle,
-                                           tcgText("[×] ENCONTRAR PARTIDA"),
+                                           tcgText("ENCONTRAR PARTIDA"),
                                            focHero, kEmerald, false, 20, nowSec, true);
         }
     }
@@ -6028,17 +9665,17 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         online::PrivateRoomModalLabels mLbl{};
         mLbl.eyebrow = tcgText("DUELO ENTRE AMIGOS");
         mLbl.title = tcgText("SALA PRIVADA & CÓDIGO PIN");
-        mLbl.closeBtn = tcgText("[○] FECHAR");
+        mLbl.closeBtn = tcgText("FECHAR");
         mLbl.hostTitle = tcgText("1. HOSPEDAR SALA");
         mLbl.hostDesc = tcgText("Gere um PIN de 4 dígitos para seu amigo. Use Modo Streamer para ocultar na tela.");
         mLbl.hostPinHeader = tcgText("PIN DA SUA SALA");
         mLbl.hostCreateBtn = tcgText("Criar Sala (PIN)");
         mLbl.hostCancelBtn = tcgText("Cancelar Sala");
-        mLbl.streamerBtn = tcgText("[□] Streamer");
-        mLbl.copyBtn = tcgText("[△] Copiar PIN");
+        mLbl.streamerBtn = tcgText("Streamer");
+        mLbl.copyBtn = tcgText("Copiar PIN");
         mLbl.joinTitle = tcgText("2. ENTRAR COM PIN");
         mLbl.joinDesc = tcgText("Digite os 4 números no teclado ao lado:");
-        mLbl.joinBtn = tcgText("[×] ENTRAR");
+        mLbl.joinBtn = tcgText("ENTRAR");
 
         onlinePinPad_.renderPrivateRoomModal(canvas, fonts, nowSec, mLbl, waitingRoom,
                                              onlineCreatedRoomCode_, onlineFocusBtn_, onlineHoverBtn_, kW, kH);
@@ -6127,176 +9764,200 @@ void TcgUi::renderUnavailableModal(ui::Canvas& canvas, const ui::Fonts& fonts) c
         ly += 28;
     }
 
-    drawButton(canvas, fonts, LL.unavailCloseBtn, tcgText("[X / O] Entendido"), true, accent, false, 19);
+    online::drawOnlinePlaqueButton(canvas, fonts, LL.unavailCloseBtn, online::OnlineArtId::PlaqueHeroIdle,
+                                   tcgText("Entendido"), true, accent, false, 18, menuAnimSec_);
 }
 
-void TcgUi::renderAiTierSelect(ui::Canvas& canvas, const ui::Fonts& fonts, float /*nowSec*/) const {
-    const auto& cat = TcgCatalog::shared();
-    const auto& bal = cat.balance();
-    AiTierSelectLayout AL;
+namespace {
+struct AiDuelArtCache {
+    bool loaded = false;
+    ui::Image bg{};
+    ui::Image tierPanel{};
+    std::array<ui::Image, 4> crests{};
+};
 
-    // 1. Top Header Bar
-    canvas.fillRect({0, 0, kW, 84}, ui::rgba(10, 16, 30, 238));
-    canvas.fillRect({0, 84, kW, 2}, ui::rgba(250, 204, 21, 110));
-    fonts.bold.drawTruncated(canvas, tcgText("DUELAR CONTRA IA — SORTEIO POR DIFICULDADE"), 40, 24, 27, 960, kGold);
+const AiDuelArtCache& aiDuelArt() {
+    static AiDuelArtCache cache;
+    if (!cache.loaded) {
+        cache.loaded = true;
+        auto loadOne = [](const char* rel, ui::Image& dst, int targetW = 0, int targetH = 0) {
+            std::string bytes;
+            ui::Image tmp;
+            if (fs::readFile(platform::assetDir() + "/" + rel, bytes) && ui::decodeImage(bytes, tmp)) {
+                dst = (targetW > 0 && targetH > 0 && (tmp.w != targetW || tmp.h != targetH))
+                          ? ui::coverResize(tmp, targetW, targetH)
+                          : std::move(tmp);
+            }
+        };
+        loadOne("loft/tcg/ai_duel/bg_ai_arena.jpg", cache.bg, 1920, 1080);
+        loadOne("loft/tcg/ai_duel/panel_tier_card.jpg", cache.tierPanel, 438, 796);
+        loadOne("loft/tcg/ai_duel/crest_apprentice.png", cache.crests[0], 144, 144);
+        loadOne("loft/tcg/ai_duel/crest_knight.png", cache.crests[1], 144, 144);
+        loadOne("loft/tcg/ai_duel/crest_archmage.png", cache.crests[2], 144, 144);
+        loadOne("loft/tcg/ai_duel/crest_dragon.png", cache.crests[3], 144, 144);
+    }
+    return cache;
+}
+} // namespace
+
+void TcgUi::renderAiTierSelect(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
+    AiTierSelectLayout AL;
+    const auto& art = aiDuelArt();
+    const ui::Color kCreamGold = ui::rgba(253, 241, 200);
+    const ui::Color kWarmBrass = ui::rgba(216, 173, 78);
+
+    // LAYER 0: Painted Ghibli Duelists' Guild Hall backdrop + atmospheric vignette
+    if (art.bg.w > 0 && art.bg.h > 0) {
+        canvas.drawImage(art.bg, 0, 0);
+        canvas.fillRect({0, 0, kW, kH}, ui::rgba(7, 12, 26, 146));
+    } else {
+        canvas.gradientV({0, 0, kW, kH}, ui::rgba(8, 17, 34), ui::rgba(5, 10, 22));
+    }
+    canvas.gradientV({0, 0, kW, 130}, ui::rgba(4, 8, 18, 228), ui::rgba(4, 8, 18, 0));
+    canvas.gradientV({0, kH - 130, kW, 130}, ui::rgba(4, 8, 18, 0), ui::rgba(4, 8, 18, 224));
+
+    // LAYER 1: Subtle celestial astrolabe ring behind the 4 challenge banners
+    online::renderAstrolabeStage(canvas, nowSec, kW / 2, 540, online::AstrolabeStageMode::Idle);
+
+    // 1. Top Header Ribbon (matching Arena de Duelos Online)
+    online::drawOnlinePlaqueButton(canvas, fonts, AL.backBtn, online::OnlineArtId::PlaqueBackSec,
+                                   tcgText("VOLTAR"),
+                                   aiTierHoverAction_ == 5, kWarmBrass, false, 14, nowSec);
+
+    canvas.fillRect({226, 24, 1, 42}, ui::rgba(216, 173, 78, 115));
+    fonts.bold.drawTruncated(canvas, tcgText("CRÔNICAS DO REINO"), 244, 21, 12, 420, kWarmBrass);
+    fonts.bold.drawTruncated(canvas, tcgText("ARENA DOS DESAFIANTES"), 244, 39, 22, 480, kCreamGold);
 
     std::string activeDeckName = tcgText("Chama da Aurora");
     if (!profile_.decks.empty()) {
         const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
         activeDeckName = deckDisplayName(profile_.decks[static_cast<size_t>(dIdx)].name);
     }
-    const ui::Rect deckPill{1020, 20, 420, 44};
-    canvas.fillRect(deckPill, ui::rgba(18, 26, 44, 235), 10);
-    canvas.strokeRect(deckPill, kBorderMuted, 1, 10);
-    fonts.semibold.drawTruncated(canvas, std::string(tcgText("Deck: ")) + activeDeckName,
-                                 deckPill.x + 16, fonts.semibold.centeredY(deckPill.y, deckPill.h, 16),
-                                 16, deckPill.w - 32, kTextPrimary);
+    const ui::Rect deckPill{1184, 20, 456, 48};
+    canvas.fillRect(deckPill, ui::rgba(10, 19, 38, 222), 24);
+    canvas.strokeRect(deckPill, ui::rgba(216, 173, 78, 128), 1, 24);
+    fonts.semibold.drawTruncated(canvas, std::string(tcgText("Grimório: ")) + activeDeckName,
+                                 deckPill.x + 20, fonts.semibold.centeredY(deckPill.y, deckPill.h, 15),
+                                 15, deckPill.w - 40, kCreamGold);
 
-    const ui::Rect recordPill{1454, 20, 198, 44};
-    canvas.fillRect(recordPill, ui::rgba(18, 26, 44, 235), 10);
-    canvas.strokeRect(recordPill, kBorderMuted, 1, 10);
+    const ui::Rect recordPill{1656, 20, 224, 48};
+    canvas.fillRect(recordPill, ui::rgba(10, 19, 38, 222), 24);
+    canvas.strokeRect(recordPill, ui::rgba(216, 173, 78, 128), 1, 24);
     const std::string recTxt = std::string("V: ") + std::to_string(profile_.wins) + "  •  D: " + std::to_string(profile_.losses);
     fonts.semibold.drawTruncated(canvas, recTxt,
-                                 recordPill.x + (recordPill.w - fonts.semibold.measure(recTxt, 16)) / 2,
-                                 fonts.semibold.centeredY(recordPill.y, recordPill.h, 16),
-                                 16, recordPill.w - 20, kTextSec);
+                                 recordPill.x + std::max(14, (recordPill.w - fonts.semibold.measure(recTxt, 15)) / 2),
+                                 fonts.semibold.centeredY(recordPill.y, recordPill.h, 15),
+                                 15, recordPill.w - 28, kTextSec);
 
-    const ui::Rect goldPill{1666, 20, 214, 44};
-    canvas.fillRect(goldPill, ui::rgba(42, 32, 12, 235), 10);
-    canvas.strokeRect(goldPill, kGold, 1, 10);
-    const std::string goldTxt = fmtDots(gold_) + " Gold";
-    fonts.bold.drawTruncated(canvas, goldTxt,
-                             goldPill.x + std::max(12, (goldPill.w - fonts.bold.measure(goldTxt, 18)) / 2),
-                             fonts.bold.centeredY(goldPill.y, goldPill.h, 18),
-                             18, goldPill.w - 24, kGold);
+    // 2. Subtle Challenge Guidance Ribbon + Practice Mode Plaque Button (no Gold mention)
+    canvas.fillRect(AL.infoBanner, ui::rgba(9, 17, 34, 196), 24);
+    canvas.strokeRect(AL.infoBanner, ui::rgba(216, 173, 78, 105), 1, 24);
+    const char* ruleMsg = tcgText("Escolha o nível de desafio — um dos 3 duelistas da ordem será sorteado ao iniciar.");
+    fonts.semibold.drawTruncated(canvas, ruleMsg, AL.infoBanner.x + 24,
+                                 fonts.semibold.centeredY(AL.infoBanner.y, AL.infoBanner.h, 15),
+                                 15, AL.infoBanner.w - 48, kCreamGold);
 
-    // 2. Random Draw Rule Banner + Practice Mode (0 Gold) Button
-    canvas.fillRect(AL.infoBanner, ui::rgba(15, 23, 42, 230), 12);
-    canvas.strokeRect(AL.infoBanner, ui::rgba(250, 204, 21, 95), 1, 12);
-    const char* ruleMsg = tcgText("O duelista adversário é sorteado aleatoriamente no início do duelo! Escolha apenas a dificuldade.");
-    fonts.semibold.drawTruncated(canvas, ruleMsg, AL.infoBanner.x + 18,
-                                 fonts.semibold.centeredY(AL.infoBanner.y, AL.infoBanner.h, 16),
-                                 16, AL.infoBanner.w - 36, kTextPrimary);
+    online::drawOnlinePlaqueButton(canvas, fonts, AL.practiceBtn, online::OnlineArtId::PlaqueDockSec,
+                                   tcgText("MODO PRÁTICA"),
+                                   aiTierHoverAction_ == 4, kWarmBrass, false, 15, nowSec);
 
-    drawButton(canvas, fonts, AL.practiceBtn, ui::formatPromptText(tcgText("[△] Modo Prática · 0 Gold")),
-               aiTierHoverAction_ == 4, kBorderFocus, false, 17);
-
-    // 3. Four Difficulty Tier Cards (Ranked Gold Rewards, Random Opponent Draw)
+    // 3. Four Ornate Difficulty Banner Cards (zero Gold reward labels!)
+    static constexpr const char* kTierNumerals[kAiTierCount] = {"ORDEM I", "ORDEM II", "ORDEM III", "ORDEM IV"};
     static constexpr const char* kTierDescriptions[kAiTierCount] = {
-        "Decks equilibrados de entrada e IA direta. Ideal para aprender combos com o Deck Inicial.",
-        "Sinergias elementais agressivas, equipamentos de forja e controle tático de recursos.",
+        "Decks equilibrados de entrada e IA direta. Ideal para dominar combos iniciais.",
+        "Sinergias elementais ofensivas, equipamentos de forja e controle tático.",
         "Grimórios avançados com congelamento contínuo, ramp acelerado e ressurreição.",
-        "Chefes míticos com cartas Lendárias Full-Art, combos letais e decisões implacáveis."
+        "Chefes míticos com cartas Lendárias Full-Art, combos letais e IA implacável."
     };
 
     for (int t = 0; t < kAiTierCount; ++t) {
         const auto tier = static_cast<TcgAiTier>(t);
         const bool focused = (selectedAiTier_ == tier);
-        const ui::Rect r = AL.tierCardRect(t);
+        ui::Rect r = AL.tierCardRect(t);
+        if (focused) r.y -= 10;
         const ui::Color tierCol = aiTierAccentColor(tier);
-        const int winGold = bal.winGoldFor(tier);
 
-        canvas.fillRect({r.x + 5, r.y + 8, r.w, r.h}, ui::rgba(0, 0, 0, 135), 18);
-        canvas.fillRect(r, focused ? ui::rgba(19, 29, 50, 252) : ui::rgba(12, 18, 32, 244), 18);
-        canvas.gradientV({r.x + 2, r.y + 2, r.w - 4, 108},
-                         ui::withAlpha(tierCol, focused ? 88 : 44),
-                         ui::rgba(12, 18, 32, 0));
-        canvas.strokeRect(r, focused ? tierCol : kBorderMuted, focused ? 3 : 1, 18);
+        // Deep drop shadow + golden focus aura
+        canvas.fillRect({r.x + 7, r.y + 12, r.w, r.h}, ui::rgba(0, 0, 0, focused ? 175 : 130), 16);
+        if (focused) {
+            canvas.strokeRect({r.x - 4, r.y - 4, r.w + 8, r.h + 8}, ui::withAlpha(tierCol, 120), 4, 18);
+        }
 
-        // Tier label left + Gold reward right
-        const ui::Rect tierPill{r.x + 20, r.y + 18, 190, 32};
-        canvas.fillRect(tierPill, ui::rgba(9, 14, 26, 230), 9);
-        canvas.strokeRect(tierPill, tierCol, 1, 9);
-        fonts.bold.drawTruncated(canvas, aiTierLabel(tier), tierPill.x + 12,
-                                 fonts.bold.centeredY(tierPill.y, tierPill.h, 14),
-                                 14, tierPill.w - 24, tierCol);
+        if (art.tierPanel.w > 0 && art.tierPanel.h > 0) {
+            canvas.drawImage(art.tierPanel, r.x, r.y);
+            if (!focused) {
+                canvas.fillRect(r, ui::rgba(6, 10, 22, 82), 12);
+            }
+        } else {
+            canvas.fillRect(r, focused ? ui::rgba(19, 29, 50, 248) : ui::rgba(12, 18, 32, 238), 16);
+            canvas.strokeRect(r, focused ? tierCol : kBorderMuted, focused ? 3 : 1, 16);
+        }
 
-        const std::string rewBadge = "+" + std::to_string(winGold) + " Gold";
-        const ui::Rect rewPill{r.x + r.w - 138, r.y + 18, 118, 32};
-        canvas.fillRect(rewPill, ui::rgba(42, 32, 12, 240), 9);
-        canvas.strokeRect(rewPill, kGold, 1, 9);
-        fonts.bold.drawTruncated(canvas, rewBadge,
-                                 rewPill.x + std::max(8, (rewPill.w - fonts.bold.measure(rewBadge, 15)) / 2),
-                                 fonts.bold.centeredY(rewPill.y, rewPill.h, 15),
-                                 15, rewPill.w - 16, kGold);
+        // Top order eyebrow centered (safely below ornate top brass arch)
+        const std::string orderTxt = tcgText(kTierNumerals[t]);
+        const int ordW = fonts.bold.measure(orderTxt, 13);
+        fonts.bold.draw(canvas, orderTxt, r.x + (r.w - ordW) / 2, r.y + 52, 13, tierCol);
 
-        fonts.bold.drawTruncated(canvas, aiTierFullName(tier), r.x + 22, r.y + 66, 24, r.w - 44, kTextPrimary);
+        // Tier title centered
+        const std::string tierName = aiTierFullName(tier);
+        const int nameW = std::min(r.w - 68, fonts.bold.measure(tierName, 25));
+        fonts.bold.drawTruncated(canvas, tierName, r.x + (r.w - nameW) / 2, r.y + 74, 25, r.w - 68,
+                                 focused ? kCreamGold : kTextPrimary);
 
-        // Mystery Random Opponent Vault
-        const ui::Rect mysBox{r.x + 22, r.y + 112, r.w - 44, 272};
-        canvas.fillRect(mysBox, ui::rgba(8, 13, 24, 232), 14);
-        canvas.strokeRect(mysBox, ui::withAlpha(tierCol, focused ? 175 : 90), 1, 14);
+        // Subtle brass divider
+        canvas.fillRect({r.x + 68, r.y + 114, r.w - 136, 1}, ui::rgba(216, 173, 78, focused ? 175 : 95));
 
-        const float cx = static_cast<float>(mysBox.x + mysBox.w / 2);
-        const float cy = static_cast<float>(mysBox.y + 92);
-        canvas.fillCircle(cx, cy, 62.0f, ui::withAlpha(tierCol, focused ? 46 : 24));
-        canvas.fillCircle(cx, cy, 46.0f, ui::rgba(14, 22, 40, 235));
-        canvas.strokeRect({static_cast<int>(cx) - 46, static_cast<int>(cy) - 46, 92, 92},
-                          ui::withAlpha(tierCol, focused ? 210 : 120), 2, 46);
-        const char* qMark = "?";
-        fonts.bold.draw(canvas, qMark,
-                        static_cast<int>(cx) - fonts.bold.measure(qMark, 54) / 2,
-                        static_cast<int>(cy) - 34, 54, focused ? tierCol : kGold);
+        // PixelLab Hand-Painted Rank Crest Medallion (centered with gentle elemental halo)
+        const float cx = static_cast<float>(r.x + r.w / 2);
+        const float cy = static_cast<float>(r.y + 210);
+        canvas.fillCircle(cx, cy, focused ? 84.0f : 74.0f, ui::withAlpha(tierCol, focused ? 46 : 22));
+        canvas.fillCircle(cx, cy, focused ? 68.0f : 60.0f, ui::rgba(7, 13, 28, 185));
+        const auto& crest = art.crests[static_cast<size_t>(t)];
+        if (crest.w > 0 && crest.h > 0) {
+            canvas.drawImage(crest, static_cast<int>(cx) - crest.w / 2, static_cast<int>(cy) - crest.h / 2);
+        }
 
-        // 3 elemental crests of the tier's secret duelist pool
+        // Pool of 3 secret duelists of this tier (names + elemental gems)
+        const char* poolHdr = tcgText("DESAFIANTES DESTA ORDEM");
+        const int phW = fonts.bold.measure(poolHdr, 12);
+        fonts.bold.draw(canvas, poolHdr, r.x + (r.w - phW) / 2, r.y + 314, 12, kWarmBrass);
+
         for (int k = 0; k < 3; ++k) {
             const auto& poolOpp = TcgCatalog::aiOpponent(t * 3 + k);
             const auto pev = elementVisual(poolOpp.primaryElement);
-            const float ox = cx + static_cast<float>((k - 1) * 34);
-            const float oy = static_cast<float>(mysBox.y + 172);
-            canvas.fillCircle(ox, oy, 9.0f, ui::rgba(9, 14, 26, 240));
-            canvas.fillCircle(ox, oy, 6.5f, pev.color);
+            const ui::Rect rowR{r.x + 42, r.y + 340 + k * 42, r.w - 84, 34};
+            canvas.fillRect(rowR, ui::rgba(8, 15, 30, 188), 10);
+            canvas.strokeRect(rowR, ui::withAlpha(pev.color, focused ? 130 : 75), 1, 10);
+            canvas.fillCircle(static_cast<float>(rowR.x + 18), static_cast<float>(rowR.y + 17), 6.0f, pev.color);
+            fonts.semibold.drawTruncated(canvas, tcgText(poolOpp.name),
+                                         rowR.x + 34, fonts.semibold.centeredY(rowR.y, rowR.h, 14),
+                                         14, rowR.w - 46, kTextPrimary);
         }
 
-        const char* drawnBadge = tcgText("OPONENTE SORTEADO");
-        fonts.bold.drawTruncated(canvas, drawnBadge,
-                                 mysBox.x + std::max(12, (mysBox.w - fonts.bold.measure(drawnBadge, 15)) / 2),
-                                 mysBox.y + 194, 15, mysBox.w - 24, tierCol);
-        const char* sub1 = tcgText("1 de 3 duelistas aleatórios");
-        fonts.semibold.drawTruncated(canvas, sub1,
-                                     mysBox.x + std::max(12, (mysBox.w - fonts.semibold.measure(sub1, 14)) / 2),
-                                     mysBox.y + 219, 14, mysBox.w - 24, kTextPrimary);
-        const char* sub2 = tcgText("Sorteio determinístico pela seed");
-        fonts.regular.drawTruncated(canvas, sub2,
-                                    mysBox.x + std::max(12, (mysBox.w - fonts.regular.measure(sub2, 13)) / 2),
-                                    mysBox.y + 243, 13, mysBox.w - 24, kTextSec);
-
-        // Challenge description box
-        const ui::Rect descBox{r.x + 22, r.y + 402, r.w - 44, 212};
-        canvas.fillRect(descBox, ui::rgba(8, 13, 24, 225), 12);
-        canvas.strokeRect(descBox, ui::rgba(51, 65, 88, 150), 1, 12);
-        fonts.bold.drawTruncated(canvas, tcgText("DESAFIO DA DIFICULDADE"),
-                                 descBox.x + 16, descBox.y + 14, 14, descBox.w - 32, kGold);
-        int dy = descBox.y + 42;
-        for (const auto& line : fonts.regular.wrap(tcgText(kTierDescriptions[t]), 15, descBox.w - 32, 4)) {
-            fonts.regular.draw(canvas, line, descBox.x + 16, dy, 15, kTextPrimary);
-            dy += 23;
+        // Clean tactical description directly on the midnight tapestry
+        int dy = r.y + 490;
+        for (const auto& line : fonts.regular.wrap(tcgText(kTierDescriptions[t]), 15, r.w - 88, 4)) {
+            const int lw = fonts.regular.measure(line, 15);
+            fonts.regular.draw(canvas, line, r.x + (r.w - lw) / 2, dy, 15, ui::rgba(216, 224, 238));
+            dy += 24;
         }
-        fonts.semibold.drawTruncated(canvas, tcgText("• Baralho dinâmico sorteado a cada duelo"),
-                                     descBox.x + 16, descBox.y + descBox.h - 32, 13, descBox.w - 32, kEmerald);
 
-        // Victory reward highlight box
-        const ui::Rect rewBox{r.x + 22, r.y + 632, r.w - 44, 72};
-        canvas.fillRect(rewBox, ui::rgba(42, 32, 12, 235), 12);
-        canvas.strokeRect(rewBox, focused ? kGold : ui::withAlpha(kGold, 140), focused ? 2 : 1, 12);
-        const std::string rewLine = std::string(tcgText("Vitória: +")) + std::to_string(winGold) + " Gold";
-        fonts.bold.drawTruncated(canvas, rewLine,
-                                 rewBox.x + std::max(14, (rewBox.w - fonts.bold.measure(rewLine, 21)) / 2),
-                                 fonts.bold.centeredY(rewBox.y, rewBox.h, 21),
-                                 21, rewBox.w - 28, kGold);
+        const char* dynNote = tcgText("• Oponente e baralho sorteados a cada duelo");
+        const int dnW = std::min(r.w - 72, fonts.semibold.measure(dynNote, 13));
+        fonts.semibold.drawTruncated(canvas, dynNote, r.x + (r.w - dnW) / 2, r.y + 626, 13, r.w - 72, kEmerald);
 
+        // Sculpted Hero / Secondary CTA Plaque at bottom of card
+        ui::Rect btnR = AL.tierStartBtn(t);
+        if (focused) btnR.y -= 10;
         const std::string btnLbl = focused
-                                       ? ui::formatPromptText(tcgText("[×] Sortear & Duelar"))
-                                       : std::string(tcgText("Selecionar"));
-        drawButton(canvas, fonts, AL.tierStartBtn(t), btnLbl, focused || aiTierHoverAction_ == t,
-                   focused ? tierCol : kBorderMuted, false, 18);
+                                       ? std::string(tcgText("INICIAR DUELO"))
+                                       : std::string(tcgText("SELECIONAR"));
+        online::drawOnlinePlaqueButton(
+            canvas, fonts, btnR,
+            focused ? online::OnlineArtId::PlaqueHeroIdle : online::OnlineArtId::PlaqueDockSec,
+            btnLbl, focused || aiTierHoverAction_ == t,
+            focused ? tierCol : kWarmBrass, false, focused ? 17 : 15, nowSec, focused);
     }
-
-    // 4. Bottom Bar
-    drawButton(canvas, fonts, AL.backBtn, tcgText("[○] Voltar"), aiTierHoverAction_ == 5, kBorderFocus, false, 18);
-    const std::string bottomHint = ui::formatPromptText(
-        tcgText("[Esq/Dir] Escolher Dificuldade   •   [×] Sortear Oponente & Duelar   •   [△] Modo Prática (0 Gold)"));
-    fonts.semibold.drawTruncated(canvas, bottomHint, 284, 1020, 17, kW - 316, kTextSec);
 }
 
 void TcgUi::renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
@@ -6313,14 +9974,14 @@ void TcgUi::renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, flo
         const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
         activeDeckName = deckDisplayName(profile_.decks[static_cast<size_t>(dIdx)].name);
     }
-    const ui::Rect deckPill{1020, 20, 420, 44};
+    const ui::Rect deckPill{1204, 20, 444, 44};
     canvas.fillRect(deckPill, ui::rgba(18, 26, 44, 235), 10);
     canvas.strokeRect(deckPill, kBorderMuted, 1, 10);
     fonts.semibold.drawTruncated(canvas, std::string(tcgText("Deck: ")) + activeDeckName,
                                  deckPill.x + 16, fonts.semibold.centeredY(deckPill.y, deckPill.h, 16),
                                  16, deckPill.w - 32, kTextPrimary);
 
-    const ui::Rect recordPill{1454, 20, 198, 44};
+    const ui::Rect recordPill{1662, 20, 218, 44};
     canvas.fillRect(recordPill, ui::rgba(18, 26, 44, 235), 10);
     canvas.strokeRect(recordPill, kBorderMuted, 1, 10);
     const std::string recTxt = std::string("V: ") + std::to_string(profile_.wins) + "  •  D: " + std::to_string(profile_.losses);
@@ -6328,15 +9989,6 @@ void TcgUi::renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, flo
                                  recordPill.x + (recordPill.w - fonts.semibold.measure(recTxt, 16)) / 2,
                                  fonts.semibold.centeredY(recordPill.y, recordPill.h, 16),
                                  16, recordPill.w - 20, kTextSec);
-
-    const ui::Rect goldPill{1666, 20, 214, 44};
-    canvas.fillRect(goldPill, ui::rgba(14, 24, 42, 235), 10);
-    canvas.strokeRect(goldPill, kBorderFocus, 1, 10);
-    const char* zeroGoldPill = tcgText("Prática · 0 Gold");
-    fonts.bold.drawTruncated(canvas, zeroGoldPill,
-                             goldPill.x + std::max(10, (goldPill.w - fonts.bold.measure(zeroGoldPill, 16)) / 2),
-                             fonts.bold.centeredY(goldPill.y, goldPill.h, 16),
-                             16, goldPill.w - 20, kBorderFocus);
 
     // 2. Tier Filter Tabs (0 = All, 1..4 = Apprentice..Grandmaster — strictly 0 Gold Practice labels!)
     for (int t = 0; t <= kAiTierCount; ++t) {
@@ -6357,7 +10009,7 @@ void TcgUi::renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, flo
     const ui::Rect infoPill{1306, 98, 574, 48};
     canvas.fillRect(infoPill, ui::rgba(15, 23, 42, 225), 12);
     canvas.strokeRect(infoPill, kBorderFocus, 1, 12);
-    const std::string filterHint = ui::formatPromptText(tcgText("Prática · 0 Gold   •   [L1/R1] Filtrar Dificuldade"));
+    const std::string filterHint = tcgText("Modo Prática • Escolha qualquer duelista para treinar");
     fonts.semibold.drawTruncated(canvas, filterHint,
                                  infoPill.x + std::max(14, (infoPill.w - fonts.semibold.measure(filterHint, 15)) / 2),
                                  fonts.semibold.centeredY(infoPill.y, infoPill.h, 15),
@@ -6542,16 +10194,13 @@ void TcgUi::renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, flo
             ny += 20;
         }
 
-        const std::string duelLbl = std::string(tcgText("[×] Praticar contra ")) + tcgText(opp.name);
+        const std::string duelLbl = std::string(tcgText("Praticar contra ")) + tcgText(opp.name);
         drawButton(canvas, fonts, OL.startBtn, duelLbl, opponentHoverAction_ <= 0, kEmerald, false, 19);
-        drawButton(canvas, fonts, OL.randomBtn, tcgText("[△] Oponente Aleatório (0 Gold)"), opponentHoverAction_ == 1, kBorderFocus, false, 18);
+        drawButton(canvas, fonts, OL.randomBtn, tcgText("Oponente Aleatório"), opponentHoverAction_ == 1, kBorderFocus, false, 18);
     }
 
-    // 5. Bottom Bar
-    drawButton(canvas, fonts, OL.backBtn, tcgText("[○] Voltar"), opponentHoverAction_ == 2, kBorderFocus, false, 18);
-    const std::string bottomHint = ui::formatPromptText(
-        tcgText("[Setas / Roda] Navegar   •   [L1/R1] Filtrar Tier   •   [×] Iniciar Prática (0G)   •   [△] Aleatório   •   [R3] Zoom"));
-    fonts.semibold.drawTruncated(canvas, bottomHint, 284, 1020, 17, kW - 316, kTextSec);
+    // 5. Back Button
+    drawButton(canvas, fonts, OL.backBtn, tcgText("Voltar"), opponentHoverAction_ == 2, kBorderFocus, false, 18);
 }
 
 void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
@@ -6635,9 +10284,9 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         canvas.fillRect({29, 19, 318, 64}, plaque, 12);
         fonts.bold.draw(canvas, ui::tr(Str::TcgBoosters), 49, 36, 31, kTextPrimary);
         drawLobbyArt(canvas, 16, {kW / 2 - 333, 10, 666, 222});
-        canvas.fillRect({1570, 69, 318, 44}, plaque, 12);
+        canvas.fillRect({1570, 71, 318, 42}, plaque, 12);
         fonts.semibold.drawTruncated(canvas, ui::trf(Str::TcgOpened, std::to_string(profile_.packsOpened)),
-                                     1590, 80, 18, 278, kTextPrimary);
+                                     1590, 81, 18, 278, kTextPrimary);
 
         // Weekly Showcase ("Vitrine Semanal"): 3 rotating non-energy cards (Common 35G, Uncommon 90G, Rare 250G)
         const auto shop = currentWeeklyShop();
@@ -6745,64 +10394,37 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                                          fonts.bold.centeredY(ribbon.y, ribbon.h, 12),
                                          12, ribbon.w - 12, kEmerald);
             } else if (slotFocused) {
-                const ui::Rect zTag{cardR.x + cardR.w - 62, cardR.y + cardR.h - 24, 56, 20};
-                canvas.fillRect(zTag, ui::rgba(10, 16, 30, 235), 6);
-                canvas.strokeRect(zTag, kBorderFocus, 1, 6);
-                const std::string zPrompt = ui::formatPromptText("[R3]");
-                const int zw = fonts.bold.measure(zPrompt, 10);
-                fonts.bold.drawTruncated(canvas, zPrompt,
-                                         zTag.x + std::max(4, (zTag.w - zw) / 2),
-                                         fonts.bold.centeredY(zTag.y, zTag.h, 10),
-                                         10, zTag.w - 8, kBorderFocus);
+                canvas.strokeRect({cardR.x - 3, cardR.y - 3, cardR.w + 6, cardR.h + 6}, ui::rgba(253, 224, 71), 2, 10);
             }
 
-            // Buy / Owned button below card
+            // Sculpted Buy / Owned plaque button below weekly card (unified with project visual identity!)
             const ui::Rect buyR = BL.weeklyBuyBtn(s);
             if (item.bought) {
-                canvas.fillRect(buyR, slotFocused ? ui::rgba(16, 56, 42, 235) : ui::rgba(12, 36, 28, 215), 9);
-                canvas.strokeRect(buyR, slotFocused ? kEmerald : ui::withAlpha(kEmerald, 145), slotFocused ? 2 : 1, 9);
-                const std::string bTxt = std::string("✓ ") + tcgText("Adquirida") + " (1/1)";
-                const int bw = fonts.bold.measure(bTxt, 13);
-                fonts.bold.drawTruncated(canvas, bTxt,
-                                         buyR.x + std::max(8, (buyR.w - bw) / 2),
-                                         fonts.bold.centeredY(buyR.y, buyR.h, 13),
-                                         13, buyR.w - 16, kEmerald);
+                const std::string bTxt = std::string("✓ ") + tcgText("Adquirida");
+                online::drawOnlinePlaqueButton(canvas, fonts, buyR, online::OnlineArtId::PlaqueTabLocked,
+                                               bTxt, slotFocused, kEmerald, true, 13, nowSec);
             } else {
                 const bool canAfford = (gold_ >= item.priceGold);
-                const ui::Color bg = slotFocused
-                                         ? (canAfford ? ui::rgba(58, 44, 14, 245) : ui::rgba(44, 24, 28, 235))
-                                         : ui::rgba(22, 28, 44, 232);
-                const ui::Color brd = slotFocused
-                                          ? (canAfford ? kGold : ui::rgba(248, 113, 113))
-                                          : (canAfford ? ui::withAlpha(kGold, 150) : kBorderMuted);
-                canvas.fillRect(buyR, bg, 9);
-                canvas.strokeRect(buyR, brd, slotFocused ? 2 : 1, 9);
                 const std::string pTxt = fmtDots(item.priceGold) + tcgText(" Gold");
-                const int pw2 = fonts.bold.measure(pTxt, 15);
-                const int totalW2 = 22 + pw2;
-                const int startX2 = buyR.x + std::max(8, (buyR.w - totalW2) / 2);
-                const float coinCx = static_cast<float>(startX2 + 8);
-                const float coinCy = static_cast<float>(buyR.y + buyR.h / 2);
-                canvas.fillCircle(coinCx, coinCy, 8.0f, canAfford ? kGold : ui::rgba(148, 163, 184));
-                fonts.bold.draw(canvas, "G", startX2 + 4, fonts.bold.centeredY(buyR.y, buyR.h, 11), 11, ui::rgba(15, 23, 42));
-                fonts.bold.drawTruncated(canvas, pTxt, startX2 + 21,
-                                         fonts.bold.centeredY(buyR.y, buyR.h, 15),
-                                         15, buyR.w - 30,
-                                         canAfford ? kGold : ui::rgba(248, 113, 113));
+                online::drawOnlinePlaqueButton(canvas, fonts, buyR,
+                                               canAfford ? online::OnlineArtId::PlaqueHeroIdle : online::OnlineArtId::PlaqueTabLocked,
+                                               pTxt, slotFocused, canAfford ? kGold : kBorderMuted, !canAfford, 14, nowSec, false,
+                                               online::loadOnlineUiArt(online::OnlineArtId::IconGoldCoin18));
             }
         }
 
-        const std::string wkHint = ui::formatPromptText(tcgText("[×] Comprar   •   [R3] Zoom   •   1 cópia/semana"));
-        const int hw = fonts.semibold.measure(wkHint, 13);
+        const std::string wkHint = tcgText("Limite: 1 cópia por semana");
+        const int hw = fonts.semibold.measure(wkHint, 12);
         fonts.semibold.drawTruncated(canvas, wkHint,
                                      BL.weeklyPanel.x + std::max(14, (BL.weeklyPanel.w - hw) / 2),
                                      BL.weeklyPanel.y + BL.weeklyPanel.h - 24,
-                                     13, BL.weeklyPanel.w - 28, kTextSec);
+                                     12, BL.weeklyPanel.w - 28, kTextSec);
 
-        drawButton(canvas, fonts, BL.backBtn, ui::tr(Str::Back),
-                   boosterFocusBtn_ == 1, kBorderFocus, shaking, 19);
-        drawButton(canvas, fonts, BL.buyBtn, ui::trf(Str::TcgBuyPack, std::to_string(bal.cardsPerPack),
-                   fmtDots(bal.boosterPriceGold)), boosterFocusBtn_ == 0, kGold, shaking || gold_ < bal.boosterPriceGold, 22);
+        online::drawOnlinePlaqueButton(canvas, fonts, BL.backBtn, online::OnlineArtId::PlaqueBackSec,
+                                       ui::tr(Str::Back), boosterFocusBtn_ == 1, kBorderFocus, shaking, 17, nowSec);
+        online::drawOnlinePlaqueButton(canvas, fonts, BL.buyBtn, online::OnlineArtId::PlaqueHeroIdle,
+                                       ui::trf(Str::TcgBuyPack, std::to_string(bal.cardsPerPack), fmtDots(bal.boosterPriceGold)),
+                                       boosterFocusBtn_ == 0, kGold, shaking || gold_ < bal.boosterPriceGold, 19, nowSec, true);
         return;
     } else if (boosterPhase_ == BoosterPhase::PackOpen) {
         const float t = std::clamp(boosterAnimSec_ / kBoosterOpenSec, 0.0f, 1.0f);
@@ -6979,26 +10601,21 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
 
         const bool allRev = std::all_of(revealedCards_.begin(), revealedCards_.end(), [](bool b) { return b; });
         if (allRev) {
-            drawButton(canvas, fonts, BL.buyAgainBtn,
-                       tcgText("Abrir Outro Booster (") + fmtDots(bal.boosterPriceGold) + tcgText("G)"),
-                       boosterFocusBtn_ == 0, kGold, gold_ < bal.boosterPriceGold, 19);
-            drawButton(canvas, fonts, BL.backMenuBtn,
-                       tcgText("Voltar ao Menu"), boosterFocusBtn_ == 1, kBorderFocus, false, 19);
+            if (boosterReturnToLoft_) {
+                const ui::Rect backLoftBtn{kW / 2 - 190, BL.backMenuBtn.y, 380, BL.backMenuBtn.h};
+                online::drawOnlinePlaqueButton(canvas, fonts, backLoftBtn, online::OnlineArtId::PlaqueHeroIdle,
+                                               tcgText("Voltar ao Loft"), true, kGold, false, 18, nowSec, true);
+            } else {
+                online::drawOnlinePlaqueButton(canvas, fonts, BL.buyAgainBtn, online::OnlineArtId::PlaqueHeroIdle,
+                                               tcgText("Abrir Outro Booster (") + fmtDots(bal.boosterPriceGold) + tcgText("G)"),
+                                               boosterFocusBtn_ == 0, kGold, gold_ < bal.boosterPriceGold, 17, nowSec, true);
+                online::drawOnlinePlaqueButton(canvas, fonts, BL.backMenuBtn, online::OnlineArtId::PlaqueBackSec,
+                                               tcgText("Voltar ao Menu"), boosterFocusBtn_ == 1, kBorderFocus, false, 17, nowSec);
+            }
         } else {
-            drawButton(canvas, fonts, BL.revealAllBtn,
-                       tcgText("[△] Revelar Todas"), true, kGold, false, 19);
+            online::drawOnlinePlaqueButton(canvas, fonts, BL.revealAllBtn, online::OnlineArtId::PlaqueHeroIdle,
+                                           tcgText("Revelar Todas"), true, kGold, false, 18, nowSec, true);
         }
-    }
-
-    // Contextual Footer Hint Bar (shown only during active pack opening / card reveal)
-    if (isBoosterAnimating() || boosterPhase_ == BoosterPhase::CardReveal) {
-        canvas.fillRect({0, kH - 54, kW, 54}, ui::rgba(8, 13, 24, 238));
-        std::string footerHint = isBoosterAnimating()
-                                     ? tcgText("[X] Pular Animação   •   [O / Esc] Voltar")
-                                     : (isRevelarTodasVisible()
-                                            ? tcgText("[Esq/Dir] Escolher   •   [X] Revelar Carta   •   [△] Revelar Todas   •   [R3] Zoom   •   [O / Esc] Voltar")
-                                            : tcgText("[Esq/Dir] Botões   •   [Cima/Baixo] Carta   •   [R3 / Clique] Zoom Carta   •   [X] Confirmar   •   [O] Voltar"));
-        fonts.semibold.draw(canvas, footerHint, 54, kH - 36, 16, kTextSec);
     }
 }
 
@@ -7006,656 +10623,734 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
     const auto& cat = TcgCatalog::shared();
     const auto& bal = cat.balance();
     const int dIdx = profile_.decks.empty() ? 0 : std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+    const AlbumLayout AL;
+    const auto& sceneArt = grimoireSceneArt();
+    const ui::Color kCreamGold = ui::rgba(255, 246, 214);
+    const ui::Color kWarmBrass = ui::rgba(232, 192, 102);
 
-    // Top Header
-    canvas.fillRect({0, 0, kW, 82}, ui::rgba(10, 16, 30, 238));
-    canvas.fillRect({0, 82, kW, 2}, ui::rgba(56, 189, 248, 85));
-
-    drawButton(canvas, fonts, {28, 20, 130, 42}, tcgText("< Voltar"), false, kBorderFocus, false, 16);
-    fonts.bold.draw(canvas, tcgText("DECK BUILDER — SET #01"), 180, 24, 26, kTextPrimary);
-
-    if (quickAlbumOnly_) {
-        const ui::Rect qPill{568, 23, 496, 36};
-        canvas.fillRect(qPill, kGoldBg, 10);
-        canvas.strokeRect(qPill, kGoldBorder, 1, 10);
-        const char* qTxt = tcgText("Acesso Rápido (Menu Loft) • Use a Mesa de TCG para Duelar");
-        fonts.semibold.draw(canvas, qTxt, qPill.x + 14, fonts.semibold.centeredY(qPill.y, qPill.h, 13), 13, kGold);
+    // 0. Painted Studio Ghibli Maximized Unified Playmat Desk (v6)
+    if (sceneArt.strategistTable.w > 0 && sceneArt.strategistTable.h > 0) {
+        canvas.drawImage(sceneArt.strategistTable, 0, 0);
+    } else {
+        canvas.fillRect({0, 0, kW, kH}, ui::rgba(14, 18, 28));
     }
 
-    drawButton(canvas, fonts, {1090, 20, 218, 42}, std::string("[R3] ") + tcgText("Álbum"), false, ui::rgba(192, 132, 252), false, 15);
+    // 1. Slim Top Sculpted Wood Header Bar (y=0..57 — VOLTAR | Deck Builder | PSBox Gold)
+    online::drawOnlinePlaqueButton(canvas, fonts, AL.backBtn, online::OnlineArtId::PlaqueBackSec,
+                                   tcgText("VOLTAR"),
+                                   deckZone_ == DeckZone::TopBar && deckTopFocus_ == 0,
+                                   kWarmBrass, false, 14, nowSec);
 
+    fonts.bold.draw(canvas, "Deck Builder", 204,
+                    fonts.bold.centeredY(AL.backBtn.y, AL.backBtn.h, 24), 24, kCreamGold);
+
+    // Prepare deck cards & collection entries
+    const auto& dcards = profile_.decks.empty() ? std::vector<TcgCardVariantKey>{} : profile_.decks[static_cast<size_t>(dIdx)].cards;
+    const int deckTotal = static_cast<int>(dcards.size());
+    std::map<TcgCardVariantKey, int> inDeckMap;
+    int cntCreatures = 0, cntSpells = 0, cntEquip = 0, cntTraps = 0, cntFields = 0, cntEnergies = 0;
+    std::array<int, 5> costCurve{};
+    std::array<int, kElementCount> energyElemCounts{};
+    for (const auto& ck : dcards) {
+        inDeckMap[ck]++;
+        if (const TcgCardDef* d = cat.findCard(ck.cardId)) {
+            switch (d->kind) {
+                case TcgCardKind::Creature:  cntCreatures++; break;
+                case TcgCardKind::Spell:     cntSpells++;    break;
+                case TcgCardKind::Equipment: cntEquip++;     break;
+                case TcgCardKind::Trap:      cntTraps++;     break;
+                case TcgCardKind::Field:     cntFields++;    break;
+                case TcgCardKind::Energy:
+                    cntEnergies++;
+                    energyElemCounts[static_cast<size_t>(d->element)]++;
+                    break;
+            }
+            costCurve[static_cast<size_t>(std::clamp(d->cost, 0, 4))]++;
+        }
+    }
+    TcgElement predominantEnergyElem = TcgElement::Fire;
+    int maxElemCnt = -1;
+    for (int ei = 0; ei < kElementCount; ++ei) {
+        if (energyElemCounts[static_cast<size_t>(ei)] > maxElemCnt) {
+            maxElemCnt = energyElemCounts[static_cast<size_t>(ei)];
+            predominantEnergyElem = static_cast<TcgElement>(ei);
+        }
+    }
+
+    std::vector<AlbumRowEntry> colEntries;
+    for (const auto& ce : profile_.collection) {
+        if (ce.count <= 0) continue;
+        const TcgCardVariantKey vk = ce.key();
+        const TcgCardDef* def = cat.findCard(vk.cardId);
+        if (!def) continue;
+        if (!matchesDeckElementMask(deckElementMask_, def->element)) continue;
+        if (!matchesDeckKindMask(deckKindMask_, def->kind)) continue;
+        const int inDk = inDeckMap.count(vk) ? inDeckMap[vk] : 0;
+        if (deckAvailableOnly_ && ce.count <= inDk) continue;
+        colEntries.push_back({vk.cardId, vk.foil, vk.fullArt, ce.count, inDk});
+    }
+    std::sort(colEntries.begin(), colEntries.end(), [&](const AlbumRowEntry& a, const AlbumRowEntry& b) {
+        const TcgCardDef* da = cat.findCard(a.cardId);
+        const TcgCardDef* db = cat.findCard(b.cardId);
+        if (da && db) {
+            if (deckSortMode_ == 0 && da->cost != db->cost) return da->cost < db->cost;
+            if (deckSortMode_ == 1 && da->atk != db->atk) return da->atk > db->atk;
+            if (deckSortMode_ == 2 && da->rarity != db->rarity) return static_cast<int>(da->rarity) > static_cast<int>(db->rarity);
+            if (deckSortMode_ == 3 && da->name != db->name) return da->name < db->name;
+        }
+        if (a.cardId != b.cardId) return a.cardId < b.cardId;
+        if (a.fullArt != b.fullArt) return a.fullArt > b.fullArt;
+        return a.foil > b.foil;
+    });
+
+    const int dFocus = deckTotal > 0 ? std::clamp(deckFocusIdx_, 0, deckTotal - 1) : -1;
+    const int dTotalRows = (bal.maxDeckSize + AlbumLayout::kCols - 1) / AlbumLayout::kCols;
+    const int dScroll = std::clamp(deckScrollRow_, 0, std::max(0, dTotalRows - AlbumLayout::kVisRows));
+    const int cTotalRows = (static_cast<int>(colEntries.size()) + AlbumLayout::kColCols - 1) / AlbumLayout::kColCols;
+    const int cScroll = std::clamp(deckColScrollRow_, 0, std::max(0, cTotalRows - AlbumLayout::kColVisRows));
+    const int cFocus = colEntries.empty() ? -1 : std::clamp(deckColFocusIdx_, 0, static_cast<int>(colEntries.size()) - 1);
+
+    TcgCardVariantKey inspKey{};
+    bool hasInsp = false;
+    if ((deckZone_ == DeckZone::CollectionGrid || deckZone_ == DeckZone::ElemTabs || deckZone_ == DeckZone::FilterBar) && cFocus >= 0) {
+        const auto& ce = colEntries[static_cast<size_t>(cFocus)];
+        inspKey = {ce.cardId, ce.foil, ce.fullArt};
+        hasInsp = true;
+    } else if (deckZone_ == DeckZone::Inspector && !deckPopoverCard_.cardId.empty()) {
+        inspKey = deckPopoverCard_;
+        hasInsp = true;
+    } else if (dFocus >= 0) {
+        inspKey = dcards[static_cast<size_t>(dFocus)];
+        hasInsp = true;
+    } else if (cFocus >= 0) {
+        const auto& ce = colEntries[static_cast<size_t>(cFocus)];
+        inspKey = {ce.cardId, ce.foil, ce.fullArt};
+        hasInsp = true;
+    }
+
+    // 2. ZONE 1: UNIFIED PLAYMAT LEFT — STANDARDIZED CENTERED CARD INSPECTOR
+    KeywordExplanation activeKwPopup{};
+    uint32_t activeKwBits = 0;
+    bool showKwPopup = false;
+    if (hasInsp) {
+        if (const TcgCardDef* def = cat.findCard(inspKey.cardId)) {
+            const int inspCx = AL.inspPanel.x + AL.inspPanel.w / 2;
+
+            // Card Name ABOVE the card: bold auto-fit up to 44px, dead-centered horizontally & vertically between top stitch (102) and card top!
+            int titlePx = 44;
+            while (titlePx > 24 && fonts.bold.measure(def->name, titlePx) > AL.inspCardRect.w) {
+                titlePx -= 2;
+            }
+            const int nw = std::min(AL.inspCardRect.w, fonts.bold.measure(def->name, titlePx));
+            const int titleY = fonts.bold.centeredY(102, AL.inspCardRect.y - 102, titlePx);
+            fonts.bold.drawTruncated(canvas, def->name, inspCx - nw / 2, titleY, titlePx, AL.inspCardRect.w, kCreamGold);
+
+            // Huge Centered 5:7 Card filling the column (physical keyword medallion drawn directly on card art!)
+            canvas.fillRect({AL.inspCardRect.x + 6, AL.inspCardRect.y + 7, AL.inspCardRect.w, AL.inspCardRect.h}, ui::rgba(0, 0, 0, 145), 14);
+            TcgCardRenderOptions iOpt{};
+            iOpt.foil = inspKey.foil;
+            iOpt.fullArt = inspKey.fullArt;
+            iOpt.focused = true;
+            drawTcgCard(canvas, fonts, cat, *def, AL.inspCardRect, nowSec, iOpt);
+
+            // Physical circular Keyword medallion token highlight:
+            // On mouse/keyboard (usingPointerInput_), ONLY show on hover or click-pin; on gamepad, respect L3 showKeywordHints!
+            activeKwBits = def->effectiveKeywords();
+            activeKwPopup = explainPrimaryKeyword(*def);
+            if (activeKwPopup.title && activeKwPopup.desc && activeKwBits != 0) {
+                const bool kwFoc = (deckZone_ == DeckZone::Inspector && deckInspFocus_ == 0) || deckKwHover_ || deckKwPinned_;
+                showKwPopup = usingPointerInput_ ? (deckKwHover_ || deckKwPinned_) : (profile_.showKeywordHints || kwFoc);
+                if (kwFoc) {
+                    const int tokCx = AL.kwLinkRect.x + AL.kwLinkRect.w / 2;
+                    const int tokCy = AL.kwLinkRect.y + AL.kwLinkRect.h / 2;
+                    drawTcgKeywordToken(canvas, tokCx, tokCy, AL.kwLinkRect.w - 8, activeKwBits, true);
+                }
+            }
+
+            // Ownership / Deck count pill cleanly BELOW the card (zero overlap on border capsules!)
+            const int ownCnt = cat.ownedCount(profile_, inspKey);
+            const int inDkCnt = inDeckMap.count(inspKey) ? inDeckMap[inspKey] : 0;
+            const std::string cntLine = std::string(tcgText("Possuídas: ")) + std::to_string(ownCnt) +
+                                        "   •   " + tcgText("No Deck: ") + std::to_string(inDkCnt) + " / " +
+                                        std::to_string(def->isBasicEnergy() ? bal.maxDeckSize : bal.maxCopiesPerCard);
+            const int clw = fonts.bold.measure(cntLine, 12);
+            const ui::Rect cntPill{inspCx - (clw + 24) / 2, 707, clw + 24, 24};
+            canvas.fillRect(cntPill, ui::rgba(12, 28, 38, 232), 7);
+            canvas.strokeRect(cntPill, ui::rgba(216, 178, 92, 160), 1, 7);
+            fonts.bold.draw(canvas, cntLine, cntPill.x + 12, fonts.bold.centeredY(cntPill.y, cntPill.h, 12), 12, kCreamGold);
+
+            // Card Performance Stats Box (Abates / Mortes / Empates / Vitórias — zero duplicate Lore!)
+            canvas.fillRect(AL.statsBoxRect, ui::rgba(8, 22, 32, 198), 9);
+            canvas.strokeRect(AL.statsBoxRect, ui::rgba(216, 173, 78, 130), 1, 9);
+            const char* stHdr = tcgText("DESEMPENHO DA CARTA");
+            fonts.bold.draw(canvas, stHdr, AL.statsBoxRect.x + (AL.statsBoxRect.w - fonts.bold.measure(stHdr, 10)) / 2,
+                            AL.statsBoxRect.y + 8, 10, kWarmBrass);
+            TcgCardPerfStats perf{};
+            if (auto it = profile_.cardStats.find(def->id); it != profile_.cardStats.end()) perf = it->second;
+            const std::string winPct = perf.matches > 0
+                                           ? (std::to_string((perf.wins * 100) / perf.matches) + "%")
+                                           : std::string("--");
+            const std::array<std::pair<const char*, std::string>, 4> cols = {{
+                {tcgText("Abates"), std::to_string(perf.kills)},
+                {tcgText("Mortes"), std::to_string(perf.deaths)},
+                {tcgText("Empates"), std::to_string(perf.ties)},
+                {tcgText("Vitórias"), winPct},
+            }};
+            const int colW = AL.statsBoxRect.w / 4;
+            for (int ci = 0; ci < 4; ++ci) {
+                const int cx = AL.statsBoxRect.x + ci * colW + colW / 2;
+                if (ci > 0) {
+                    canvas.fillRect({AL.statsBoxRect.x + ci * colW, AL.statsBoxRect.y + 28, 1, 44}, ui::rgba(216, 178, 92, 60));
+                }
+                const int vw = fonts.bold.measure(cols[static_cast<size_t>(ci)].second, 18);
+                const ui::Color vCol = (ci == 0) ? ui::rgba(110, 231, 183)
+                                     : (ci == 1) ? ui::rgba(252, 165, 165)
+                                     : (ci == 3) ? ui::rgba(253, 224, 71)
+                                                 : kCreamGold;
+                fonts.bold.draw(canvas, cols[static_cast<size_t>(ci)].second, cx - vw / 2, AL.statsBoxRect.y + 27, 18, vCol);
+                const int lw = fonts.regular.measure(cols[static_cast<size_t>(ci)].first, 11);
+                fonts.regular.draw(canvas, cols[static_cast<size_t>(ci)].first, cx - lw / 2, AL.statsBoxRect.y + 54, 11, ui::rgba(188, 206, 220));
+            }
+
+            // Unified Sculpted Split Action Button (Left = Adicionar [green], Right = Remover [red] — always vibrant!)
+            const int splitFocus = (deckZone_ == DeckZone::Inspector && (deckInspFocus_ == 1 || deckInspFocus_ == 2))
+                                       ? deckInspFocus_
+                                       : 0;
+            drawSplitActionRibbon(canvas, fonts, AL.inspAddRemRect,
+                                  tcgText("Adicionar"), tcgText("Remover"),
+                                  true, true, splitFocus, nowSec);
+            online::drawOnlinePlaqueButton(canvas, fonts, AL.inspBtnZoom, online::OnlineArtId::PlaqueDockSec,
+                                           tcgText("Inspecionar em Tela Cheia"),
+                                           deckZone_ == DeckZone::Inspector && deckInspFocus_ == 3,
+                                           kWarmBrass, false, 13, nowSec);
+        }
+    }
+
+    // 3. ZONE 2: UNIFIED PLAYMAT CENTER — CLEAN INFO BOX (VERTICALLY CENTERED PENCIL/NAME + 6 SEPARATED TYPES + CURVA)
+    canvas.fillRect(AL.deckHeaderRect, ui::rgba(8, 22, 32, 188), 10);
+    canvas.strokeRect(AL.deckHeaderRect, ui::rgba(224, 184, 96, 150), 1, 10);
+    const int dhY = AL.deckHeaderRect.y;
+
+    // Vertically centered PixelLab Pencil & Paper Edit Deck Name Button + Deck Name on the left of Info Box!
+    {
+        const bool editFoc = (deckZone_ == DeckZone::DeckActions && deckActionFocus_ == 4);
+        if (editFoc) {
+            canvas.fillRect({AL.editDeckBtn.x - 3, AL.editDeckBtn.y - 3, AL.editDeckBtn.w + 6, AL.editDeckBtn.h + 6},
+                            ui::rgba(253, 224, 71, 64), 8);
+            canvas.strokeRect({AL.editDeckBtn.x - 2, AL.editDeckBtn.y - 2, AL.editDeckBtn.w + 4, AL.editDeckBtn.h + 4},
+                              ui::rgba(253, 224, 71, 255), 2, 7);
+        }
+        drawTcgUiIcon(canvas, "icon_edit_deck", AL.editDeckBtn.x + 1, AL.editDeckBtn.y + 1,
+                      AL.editDeckBtn.w - 2, AL.editDeckBtn.h - 2);
+    }
+
+    const std::string dName = profile_.decks.empty() ? std::string("Deck") : std::string(deckDisplayName(profile_.decks[static_cast<size_t>(dIdx)].name));
+    fonts.bold.drawTruncated(canvas, dName, AL.editDeckBtn.x + AL.editDeckBtn.w + 10,
+                             fonts.bold.centeredY(AL.editDeckBtn.y, AL.editDeckBtn.h, 28), 28, 256, kCreamGold);
+
+    // Middle of Info Box: All 6 Separated Card-Type Counters in crisp 2x3 grid with official PixelLab icons + predominant Energy icon!
+    {
+        const int r1y = dhY + 16;
+        const int r2y = dhY + 70;
+        const int c0x = 746, c1x = 838, c2x = 928;
+        auto drawTypeStat = [&](int x, int y, const char* iconName, const char* lbl, int val) {
+            drawTcgUiIcon(canvas, iconName, x, y + 4, 30, 30);
+            fonts.regular.draw(canvas, lbl, x + 34, y + 1, 10, ui::rgba(194, 212, 224));
+            fonts.bold.draw(canvas, std::to_string(val), x + 34, y + 14, 18, kCreamGold);
+        };
+        drawTypeStat(c0x, r1y, "icon_creatures", tcgText("Criaturas"), cntCreatures);
+        drawTypeStat(c1x, r1y, "icon_spells",    tcgText("Magias"),    cntSpells);
+        drawTypeStat(c2x, r1y, "icon_equipment", tcgText("Equip."),    cntEquip);
+        drawTypeStat(c0x, r2y, "icon_traps",     tcgText("Armad."),    cntTraps);
+        drawTypeStat(c1x, r2y, "icon_fields",    tcgText("Campos"),    cntFields);
+        drawTcgElementIcon(canvas, c2x + 15, r2y + 19, 14, predominantEnergyElem);
+        fonts.regular.draw(canvas, tcgText("Energias"), c2x + 34, r2y + 1, 10, ui::rgba(194, 212, 224));
+        fonts.bold.draw(canvas, std::to_string(cntEnergies), c2x + 34, r2y + 14, 18, kCreamGold);
+    }
+
+    // Right of Info Box: Centered Energy Curve
+    {
+        const int curveX0 = 1018;
+        const int curveW = 212;
+        const char* cTitle = tcgText("CURVA DE ENERGIA");
+        const int ctw = fonts.bold.measure(cTitle, 11);
+        fonts.bold.draw(canvas, cTitle, curveX0 + (curveW - ctw) / 2, dhY + 8, 11, kWarmBrass);
+        const int maxCurve = std::max(1, *std::max_element(costCurve.begin(), costCurve.end()));
+        const std::array<const char*, 5> cLabels = {"0", "1", "2", "3", "4+"};
+        for (int i = 0; i < 5; ++i) {
+            const int bx = curveX0 + 6 + i * 40;
+            const int cv = costCurve[static_cast<size_t>(i)];
+            const int bh = std::max(5, static_cast<int>((static_cast<float>(cv) / maxCurve) * 58.0f));
+            canvas.fillRect({bx, dhY + 100 - bh, 30, bh}, ui::rgba(238, 192, 82, 235), 4);
+            const std::string vs = std::to_string(cv);
+            fonts.bold.draw(canvas, vs, bx + (30 - fonts.bold.measure(vs, 11)) / 2, dhY + 100 - bh - 14, 11, kCreamGold);
+            fonts.bold.draw(canvas, cLabels[static_cast<size_t>(i)], bx + (30 - fonts.bold.measure(cLabels[static_cast<size_t>(i)], 11)) / 2, dhY + 104, 11, ui::rgba(190, 212, 224));
+        }
+    }
+
+    // 4 Action Buttons in exact requested order: 1. Deck Ativo | 2. Ordem | 3. Auto-Completar | 4. Limpar Deck
     if (!profile_.decks.empty()) {
         const auto& dk = profile_.decks[static_cast<size_t>(dIdx)];
-        const std::string dTitle = tcgText("< Deck ") + std::to_string(dIdx + 1) + ": " + std::string(deckDisplayName(dk.name)) + " (" +
-                                   std::to_string(dk.cards.size()) + "/" + std::to_string(bal.maxDeckSize) + ") >";
-        const ui::Rect dBtn{1332, 20, 340, 42};
-        const bool okDeck = (static_cast<int>(dk.cards.size()) == bal.maxDeckSize);
-        drawButton(canvas, fonts, dBtn, dTitle, false, okDeck ? kEmerald : kGold, false, 15);
+        const std::string dTitle = std::string("‹ ") + tcgText("DECK ATIVO: ") + std::string(deckDisplayName(dk.name)) + " ›";
+        online::drawOnlinePlaqueButton(canvas, fonts, AL.deckSwitchBtn, online::OnlineArtId::PlaqueDockSec,
+                                       dTitle, deckZone_ == DeckZone::DeckActions && deckActionFocus_ == 0,
+                                       kWarmBrass, false, 11, nowSec);
     }
+    online::drawOnlinePlaqueButton(canvas, fonts, AL.sortDeckBtn, online::OnlineArtId::PlaqueTabSec,
+                                   deckSortModeLabel(deckSortMode_), deckZone_ == DeckZone::DeckActions && deckActionFocus_ == 1, kWarmBrass, false, 12, nowSec);
+    online::drawOnlinePlaqueButton(canvas, fonts, AL.autoCompleteBtn, online::OnlineArtId::PlaqueHeroIdle,
+                                   tcgText("Auto-Completar"), deckZone_ == DeckZone::DeckActions && deckActionFocus_ == 2, kEmerald, false, 12, nowSec);
+    online::drawOnlinePlaqueButton(canvas, fonts, AL.clearDeckBtn, online::OnlineArtId::PlaqueModalCancel,
+                                   tcgText("Limpar Deck"), deckZone_ == DeckZone::DeckActions && deckActionFocus_ == 3, kDanger, false, 12, nowSec);
 
-    // Toolbar (y=92): Element filters for active deck + prominent "Adicionar Carta do Álbum" CTA button!
-    const std::array<const char*, 6> kElemLabels = {tcgText("Todos"), tcgText("Fogo"), tcgText("Gelo"), tcgText("Natureza"), tcgText("Luz"), tcgText("Sombra")};
-    for (int i = 0; i < 6; ++i) {
-        const ui::Color ec = (i == 0) ? kGold : elementVisual(static_cast<TcgElement>(i - 1)).color;
-        drawButton(canvas, fonts, {28 + i * 116, 92, 108, 38}, kElemLabels[static_cast<size_t>(i)],
-                   deckElementFilter_ == (i - 1), ec, false, 14);
-        if (i > 0) drawTcgElementIcon(canvas, 28 + i * 116 + 14, 92 + 19, 9, static_cast<TcgElement>(i - 1));
-    }
-
-    drawButton(canvas, fonts, {727, 92, 189, 38},
-               std::string("[L3] ") + tcgText(deckAvailableOnly_ ? "Disponíveis" : "Todos"),
-               deckAvailableOnly_, kGold, false, 14);
-    drawButton(canvas, fonts, {932, 92, 376, 38}, tcgText("[△] + Adicionar Carta do Álbum"), true, kEmerald, false, 15);
-
-    auto entries = buildDeckOwnedEntries();
-
-    // Left Card Grid (5 cols x 2 rows): shows ONLY the cards currently inside the active deck!
-    AlbumLayout AL;
-    const int count = static_cast<int>(entries.size());
-    const int focus = (count > 0) ? std::clamp(deckFocusIdx_, 0, count - 1) : -1;
-
-    if (entries.empty()) {
-        canvas.fillRect(AL.gridArea, kPanel, 18);
-        canvas.strokeRect(AL.gridArea, kBorderMuted, 1, 18);
-        const char* emptyMsg = (deckElementFilter_ >= 0)
-                                   ? tcgText("Nenhuma carta deste elemento no seu Deck atual.")
-                                   : tcgText("Seu Deck está vazio. Adicione cartas possuídas diretamente pelo Álbum!");
-        fonts.semibold.draw(canvas, emptyMsg,
-                            AL.gridArea.x + (AL.gridArea.w - fonts.semibold.measure(emptyMsg, 20)) / 2,
-                            AL.gridArea.y + AL.gridArea.h / 2 - 42, 20, kTextSec);
-        drawButton(canvas, fonts, {AL.gridArea.x + AL.gridArea.w / 2 - 190, AL.gridArea.y + AL.gridArea.h / 2 + 18, 380, 50},
-                   tcgText("[△ / X] Abrir Álbum para Adicionar"), true, kEmerald, false, 16);
-    } else {
-        for (int r = 0; r < AlbumLayout::kVisRows; ++r) {
+    {
+        const auto prevClip = canvas.clip();
+        canvas.setClip({AL.gridArea.x - 4, AL.gridArea.y - 4, AL.gridArea.w + 8, AL.gridArea.h + 4});
+        for (int r = 0; r <= AlbumLayout::kVisRows; ++r) {
             for (int c = 0; c < AlbumLayout::kCols; ++c) {
-                const int idx = (deckScrollRow_ + r) * AlbumLayout::kCols + c;
-                if (idx >= count) continue;
-                const auto& e = entries[static_cast<size_t>(idx)];
+                const int idx = (dScroll + r) * AlbumLayout::kCols + c;
+                if (idx >= bal.maxDeckSize) continue;
+                const ui::Rect cell = AL.cellRect(r, c);
+                if (idx < deckTotal) {
+                    const auto& ck = dcards[static_cast<size_t>(idx)];
+                    const TcgCardDef* def = cat.findCard(ck.cardId);
+                    if (!def) continue;
+                    const bool isFoc = (deckZone_ == DeckZone::DeckGrid && idx == dFocus);
+                    canvas.fillRect({cell.x + 3, cell.y + 4, cell.w, cell.h}, ui::rgba(0, 0, 0, 140), 8);
+                    TcgCardRenderOptions opt{};
+                    opt.foil = ck.foil;
+                    opt.fullArt = ck.fullArt;
+                    opt.focused = isFoc;
+                    opt.compact = false;
+                    drawTcgCard(canvas, fonts, cat, *def, cell, nowSec, opt);
+                    if (isFoc) {
+                        canvas.strokeRect({cell.x - 3, cell.y - 3, cell.w + 6, cell.h + 6}, ui::rgba(253, 224, 71), 3, 9);
+                    }
+                } else {
+                    canvas.fillRect(cell, ui::rgba(8, 24, 34, 165), 8);
+                    canvas.strokeRect(cell, ui::rgba(216, 178, 92, 135), 2, 8);
+                    const ui::Rect badge{cell.x + (cell.w - 48) / 2, cell.y + (cell.h - 48) / 2, 48, 48};
+                    canvas.fillRect(badge, ui::rgba(14, 38, 52, 215), 24);
+                    canvas.strokeRect(badge, ui::rgba(228, 188, 96, 165), 1, 24);
+                    const std::string numStr = std::to_string(idx + 1);
+                    fonts.bold.draw(canvas, numStr, cell.x + (cell.w - fonts.bold.measure(numStr, 17)) / 2,
+                                    fonts.bold.centeredY(cell.y, cell.h, 17), 17, ui::rgba(226, 212, 178));
+                }
+            }
+        }
+        canvas.setClip(prevClip);
+    }
+    {
+        const ui::Rect dSb{1226, AL.gridArea.y, 7, AL.gridArea.h};
+        canvas.fillRect(dSb, ui::rgba(12, 28, 38, 210), 3);
+        if (dTotalRows > AlbumLayout::kVisRows) {
+            const int thumbH = std::max(44, (dSb.h * AlbumLayout::kVisRows) / dTotalRows);
+            const int maxSc = dTotalRows - AlbumLayout::kVisRows;
+            const int thumbY = dSb.y + ((dSb.h - thumbH) * dScroll) / std::max(1, maxSc);
+            canvas.fillRect({dSb.x, thumbY, dSb.w, thumbH}, ui::rgba(228, 184, 86, 240), 3);
+        } else {
+            canvas.fillRect(dSb, ui::rgba(228, 184, 86, 140), 3);
+        }
+    }
+
+    // 4. ZONE 3: RIGHT WALNUT & FELT TRAY — DUAL SCULPTED 5-SEGMENT TOGGLE RIBBONS (ELEMENTS + CARD TYPES) ALIGNED WITH CENTER!
+    drawElementalToggleRibbon(canvas, AL.elemRibbonRect, deckElementMask_,
+                              deckZone_ == DeckZone::ElemTabs, deckElemTabFocus_, nowSec);
+    drawCardTypeToggleRibbon(canvas, AL.kindRibbonRect, deckKindMask_,
+                             deckZone_ == DeckZone::FilterBar, deckFilterFocus_, nowSec);
+
+    {
+        const auto prevClip = canvas.clip();
+        canvas.setClip({AL.collectionArea.x - 4, AL.collectionArea.y - 4, AL.collectionArea.w + 8, AL.collectionArea.h + 4});
+        for (int r = 0; r <= AlbumLayout::kColVisRows; ++r) {
+            for (int c = 0; c < AlbumLayout::kColCols; ++c) {
+                const int idx = (cScroll + r) * AlbumLayout::kColCols + c;
+                if (idx >= static_cast<int>(colEntries.size())) continue;
+                const auto& e = colEntries[static_cast<size_t>(idx)];
                 const TcgCardDef* def = cat.findCard(e.cardId);
                 if (!def) continue;
-
-                const ui::Rect cell = AL.cellRect(r, c);
-                const bool isFoc = (idx == focus);
-                const ui::Rect cardR{cell.x + 4, cell.y + 4, cell.w - 8, cell.h - 46};
-
+                const ui::Rect cell = AL.colCellRect(r, c);
+                const bool isFoc = (deckZone_ == DeckZone::CollectionGrid && idx == cFocus);
+                const bool exhausted = (e.inActiveDeck >= e.owned) ||
+                                       (!def->isBasicEnergy() && e.inActiveDeck >= bal.maxCopiesPerCard);
+                canvas.fillRect({cell.x + 3, cell.y + 4, cell.w, cell.h}, ui::rgba(0, 0, 0, 140), 8);
                 TcgCardRenderOptions opt{};
                 opt.foil = e.foil;
                 opt.fullArt = e.fullArt;
                 opt.focused = isFoc;
-                opt.dimmed = false;
-                opt.compact = true;
-                drawTcgCard(canvas, fonts, cat, *def, cardR, nowSec, opt);
-
-                const ui::Rect metaR{cell.x + 4, cardR.y + cardR.h + 6, cell.w - 8, 30};
-                canvas.fillRect(metaR, isFoc ? kRowFocus : kPanelSub, 8);
-                canvas.strokeRect(metaR, isFoc ? kGold : kBorderMuted, 1, 8);
-
-                const std::string dkTxt = tcgText("No Deck: x") + std::to_string(e.inActiveDeck);
-                fonts.bold.draw(canvas, dkTxt, metaR.x + 10, fonts.bold.centeredY(metaR.y, metaR.h, 13), 13, kEmerald);
-
-                const std::string ownTxt = tcgText("Possui: x") + std::to_string(e.owned);
-                const int ow = fonts.regular.measure(ownTxt, 12);
-                fonts.regular.draw(canvas, ownTxt, metaR.x + metaR.w - ow - 10,
-                                   fonts.regular.centeredY(metaR.y, metaR.h, 12), 12, kTextSec);
+                opt.dimmed = exhausted;
+                opt.compact = false;
+                drawTcgCard(canvas, fonts, cat, *def, cell, nowSec, opt);
+                if (exhausted) {
+                    const ui::Rect tag{cell.x + 12, cell.y + (cell.h - 24) / 2, cell.w - 24, 24};
+                    canvas.fillRect(tag, ui::rgba(16, 14, 20, 232), 6);
+                    canvas.strokeRect(tag, ui::rgba(180, 170, 156, 195), 1, 6);
+                    fonts.bold.draw(canvas, tcgText("NO DECK"), tag.x + (tag.w - fonts.bold.measure(tcgText("NO DECK"), 10)) / 2,
+                                    fonts.bold.centeredY(tag.y, tag.h, 10), 10, ui::rgba(220, 212, 196));
+                }
+                const ui::Rect qBadge{cell.x + cell.w - 38, cell.y + cell.h - 21, 34, 17};
+                canvas.fillRect(qBadge, ui::rgba(16, 14, 22, 242), 5);
+                canvas.strokeRect(qBadge, exhausted ? ui::rgba(148, 160, 178, 180) : kWarmBrass, 1, 5);
+                const std::string qTxt = std::to_string(e.inActiveDeck) + "/" + std::to_string(e.owned);
+                fonts.bold.draw(canvas, qTxt, qBadge.x + (qBadge.w - fonts.bold.measure(qTxt, 10)) / 2,
+                                fonts.bold.centeredY(qBadge.y, qBadge.h, 10), 10, exhausted ? ui::rgba(160, 170, 184) : kCreamGold);
+                if (isFoc) {
+                    canvas.strokeRect({cell.x - 3, cell.y - 3, cell.w + 6, cell.h + 6}, ui::rgba(253, 224, 71), 3, 9);
+                }
             }
         }
+        canvas.setClip(prevClip);
     }
 
-    // Right Inspector + Visual Deck Composition Charts (Type + Element)
-    const ui::Rect dock = AL.rightDock;
-    canvas.fillRect(dock, kPanel, 18);
-    canvas.strokeRect(dock, kBorderMuted, 2, 18);
-
-    if (focus >= 0) {
-        const auto& sel = entries[static_cast<size_t>(focus)];
-        if (const TcgCardDef* def = cat.findCard(sel.cardId)) {
-            TcgCardRenderOptions iOpt{};
-            iOpt.foil = sel.foil;
-            iOpt.fullArt = sel.fullArt;
-            iOpt.focused = true;
-            drawTcgCard(canvas, fonts, cat, *def, {dock.x + 20, dock.y + 18, 256, 368}, nowSec, iOpt);
-            const ui::Rect zTag{dock.x + 178, dock.y + 390, 98, 24};
-            canvas.fillRect(zTag, ui::rgba(15, 23, 42, 225), 7);
-            canvas.strokeRect(zTag, kBorderFocus, 1, 7);
-            const auto inspectPrompt = ui::formatPromptText("[X]");
-            fonts.bold.draw(canvas, inspectPrompt, zTag.x + (zTag.w - fonts.bold.measure(inspectPrompt, 11)) / 2,
-                            fonts.bold.centeredY(zTag.y, zTag.h, 11), 11, kBorderFocus);
-
-            const int ix = dock.x + 292;
-            const int iw = dock.w - 310;
-            fonts.bold.drawTruncated(canvas, def->name, ix, dock.y + 24, 20, iw, kTextPrimary);
-            const auto& ev = elementVisual(def->element);
-            const auto& rv = rarityVisual(def->rarity);
-            fonts.semibold.draw(canvas, std::string(ev.name) + " • " + rv.name, ix, dock.y + 54, 15, rv.border);
-
-            if (!def->isBasicEnergy()) {
-                std::string costStr = tcgText("Custo: ") + std::to_string(def->cost);
-                if (def->elementCost > 0 && def->anyCost > 0) {
-                    costStr += " (" + std::to_string(def->elementCost) + " " + ev.name + " + " +
-                               std::to_string(def->anyCost) + tcgText(" Qualquer)");
-                } else if (def->elementCost > 0) {
-                    costStr += " (" + std::to_string(def->elementCost) + " " + ev.name + ")";
-                }
-                auto clines = fonts.regular.wrap(costStr, 14, iw, 2);
-                int cy = dock.y + 84;
-                for (const auto& l : clines) {
-                    fonts.regular.draw(canvas, l, ix, cy, 14, kTextSec);
-                    cy += 19;
-                }
-            } else {
-                fonts.regular.draw(canvas, tcgText("Energia (1 por turno)"), ix, dock.y + 84, 14, kTextSec);
-            }
-
-            const std::string varLbl = std::string(tcgText("Variante: ")) +
-                                       (sel.fullArt ? "Full-Art" : (sel.foil ? "Foil" : tcgText("Padrão")));
-            fonts.semibold.draw(canvas, varLbl, ix, dock.y + 134, 14, sel.fullArt || sel.foil ? kGold : kTextSec);
-            fonts.semibold.draw(canvas, tcgText("No deck ativo: x") + std::to_string(sel.inActiveDeck), ix, dock.y + 166, 15, kEmerald);
-            fonts.semibold.draw(canvas, tcgText("Na coleção: x") + std::to_string(sel.owned), ix, dock.y + 194, 15, kTextPrimary);
-
-            if (!def->text.empty()) {
-                auto tl = fonts.regular.wrap(def->text, 12, iw, 5);
-                int ty = dock.y + 232;
-                for (const auto& l : tl) {
-                    fonts.regular.draw(canvas, l, ix, ty, 12, kTextDim);
-                    ty += 16;
-                }
-            }
-
-            bool canAdd = false;
-            if (!profile_.decks.empty()) {
-                canAdd = cat.canAddToDeck(profile_.decks[static_cast<size_t>(dIdx)], profile_, {sel.cardId, sel.foil, sel.fullArt});
-            }
-            drawButton(canvas, fonts, {dock.x + 20, dock.y + 422, 122, 44}, "[R1] +1", canAdd, kEmerald, !canAdd, 15);
-            drawButton(canvas, fonts, {dock.x + 150, dock.y + 422, 134, 44}, "[L1] −1", false, kDanger, sel.inActiveDeck <= 0, 15);
-            drawButton(canvas, fonts, {dock.x + 292, dock.y + 422, 248, 44}, tcgText("[△] + do Álbum"), true, kGold, false, 15);
-        }
+    const ui::Rect sbTrack{1860, AL.collectionArea.y, 7, AL.collectionArea.h};
+    canvas.fillRect(sbTrack, ui::rgba(24, 20, 16, 210), 3);
+    if (cTotalRows > AlbumLayout::kColVisRows) {
+        const int thumbH = std::max(44, (sbTrack.h * AlbumLayout::kColVisRows) / cTotalRows);
+        const int maxSc = cTotalRows - AlbumLayout::kColVisRows;
+        const int thumbY = sbTrack.y + ((sbTrack.h - thumbH) * cScroll) / std::max(1, maxSc);
+        canvas.fillRect({sbTrack.x, thumbY, sbTrack.w, thumbH}, ui::rgba(228, 184, 86, 240), 3);
     } else {
-        fonts.bold.draw(canvas, tcgText("Monte seu Deck"), dock.x + 24, dock.y + 32, 22, kTextPrimary);
-        fonts.regular.draw(canvas, tcgText("Use [△] para abrir o Álbum e escolher cartas."), dock.x + 24, dock.y + 68, 15, kTextSec);
-        drawButton(canvas, fonts, {dock.x + 20, dock.y + 422, dock.w - 40, 44},
-                   tcgText("[△] + Adicionar Carta do Álbum"), true, kEmerald, false, 15);
+        canvas.fillRect(sbTrack, ui::rgba(228, 184, 86, 140), 3);
     }
 
-    // Active Deck Composition Charts (Replaces textual card list with Type & Element visual charts!)
-    canvas.fillRect({dock.x + 18, dock.y + 480, dock.w - 36, 1}, ui::rgba(255, 255, 255, 28));
-    if (!profile_.decks.empty()) {
-        const auto& dk = profile_.decks[static_cast<size_t>(dIdx)];
-        const int sz = static_cast<int>(dk.cards.size());
-        const bool valid = (sz == bal.maxDeckSize);
-        fonts.bold.drawTruncated(canvas, tcgText("Deck: ") + std::string(deckDisplayName(dk.name)), dock.x + 20, dock.y + 492, 18, 340, kTextPrimary);
-        const std::string st = std::to_string(sz) + "/" + std::to_string(bal.maxDeckSize) + (valid ? tcgText(" PRONTO") : tcgText(" INCOMPLETO"));
-        fonts.bold.draw(canvas, st, dock.x + dock.w - 20 - fonts.bold.measure(st, 15), dock.y + 494, 15,
-                        valid ? kEmerald : kGold);
-
-        int nCr = 0, nEn = 0, nEq = 0, nSp = 0, nTr = 0, nFi = 0;
-        std::array<int, kElementCount> elemCounts{};
-        for (const auto& ck : dk.cards) {
-            if (const TcgCardDef* d = cat.findCard(ck.cardId)) {
-                switch (d->kind) {
-                    case TcgCardKind::Creature:  ++nCr; break;
-                    case TcgCardKind::Energy:    ++nEn; break;
-                    case TcgCardKind::Equipment: ++nEq; break;
-                    case TcgCardKind::Spell:     ++nSp; break;
-                    case TcgCardKind::Trap:      ++nTr; break;
-                    case TcgCardKind::Field:     ++nFi; break;
-                }
-                const int ei = static_cast<int>(d->element);
-                if (ei >= 0 && ei < kElementCount) ++elemCounts[static_cast<size_t>(ei)];
-            }
-        }
-
-        const int denom = std::max(1, std::max(sz, bal.maxDeckSize));
-
-        // Left Sub-Chart: Por Tipo (Criaturas, Energias, Equipamentos, Magias, Armadilhas, Campos)
-        const int colLx = dock.x + 20;
-        const int colLw = 250;
-        fonts.bold.draw(canvas, tcgText("POR CATEGORIA"), colLx, dock.y + 524, 13, kTextSec);
-        struct KindBar { const char* label; int val; ui::Color col; };
-        const std::array<KindBar, 6> kindBars = {{
-            {tcgText("Criaturas"),    nCr, kEmerald},
-            {tcgText("Energias"),     nEn, kGold},
-            {tcgText("Equipamentos"), nEq, ui::rgba(56, 189, 248)},
-            {tcgText("Magias"),       nSp, ui::rgba(192, 132, 252)},
-            {tcgText("Armadilhas"),   nTr, ui::rgba(248, 113, 113)},
-            {tcgText("Campos"),       nFi, ui::rgba(251, 146, 60)}
-        }};
-        for (int ki = 0; ki < 6; ++ki) {
-            const auto& kb = kindBars[static_cast<size_t>(ki)];
-            const int ry = dock.y + 548 + ki * 38;
-            canvas.fillRect({colLx, ry, colLw, 32}, kPanelSub, 7);
-            fonts.semibold.draw(canvas, kb.label, colLx + 10, ry + 5, 12, kTextPrimary);
-            const std::string vStr = std::to_string(kb.val);
-            fonts.bold.draw(canvas, vStr, colLx + colLw - 10 - fonts.bold.measure(vStr, 13), ry + 4, 13, kb.col);
-            const int bx = colLx + 10;
-            const int bw = colLw - 20;
-            canvas.fillRect({bx, ry + 22, bw, 6}, ui::rgba(10, 16, 30, 220), 3);
-            if (kb.val > 0) {
-                const int fw = std::max(5, static_cast<int>(std::lround(bw * static_cast<double>(kb.val) / denom)));
-                canvas.fillRect({bx, ry + 22, std::min(bw, fw), 6}, kb.col, 3);
-            }
-        }
-
-        // Right Sub-Chart: Por Elemento (Fogo, Gelo, Natureza, Luz, Sombra)
-        const int colRx = dock.x + 286;
-        const int colRw = 254;
-        fonts.bold.draw(canvas, tcgText("POR ELEMENTO"), colRx, dock.y + 524, 13, kTextSec);
-        for (int ei = 0; ei < kElementCount; ++ei) {
-            const TcgElement elem = static_cast<TcgElement>(ei);
-            const auto& ev = elementVisual(elem);
-            const int val = elemCounts[static_cast<size_t>(ei)];
-            const int ry = dock.y + 548 + ei * 46;
-            canvas.fillRect({colRx, ry, colRw, 40}, kPanelSub, 8);
-            drawElementHexBadge(canvas, fonts, colRx + 20, ry + 20, 11, elem, "");
-            fonts.semibold.draw(canvas, ev.name, colRx + 38, ry + 6, 13, kTextPrimary);
-            const std::string vStr = std::to_string(val);
-            fonts.bold.draw(canvas, vStr, colRx + colRw - 10 - fonts.bold.measure(vStr, 14), ry + 5, 14, ev.light);
-            const int bx = colRx + 38;
-            const int bw = colRw - 48;
-            canvas.fillRect({bx, ry + 27, bw, 7}, ui::rgba(10, 16, 30, 220), 3);
-            if (val > 0) {
-                const int fw = std::max(5, static_cast<int>(std::lround(bw * static_cast<double>(val) / denom)));
-                canvas.fillRect({bx, ry + 27, std::min(bw, fw), 7}, ev.color, 3);
-            }
-        }
-
-        drawButton(canvas, fonts, {dock.x + 20, dock.y + dock.h - 56, dock.w - 40, 42},
-                   std::string("[□] ") + tcgText("Auto-Completar Deck (") + std::to_string(bal.maxDeckSize) + tcgText(" cartas)"),
-                   false, kBorderFocus, sz >= bal.maxDeckSize, 15);
+    // Floating Keyword Explanation Popup BESIDE the card
+    if (showKwPopup && activeKwPopup.title && activeKwPopup.desc && !deckRenameModalOpen_) {
+        drawKeywordHintPopup(canvas, fonts, {AL.inspCardRect.x + AL.inspCardRect.w + 10, AL.kwLinkRect.y - 24, 360, 128}, activeKwPopup, activeKwBits);
     }
 
-    canvas.fillRect({0, kH - 54, kW, 54}, ui::rgba(8, 13, 24, 238));
-    fonts.semibold.draw(canvas, ui::formatPromptText(std::string("[X] ") + tcgText("Ver carta") +
-                        "  •  [R1] +1  •  [L1] −1  •  [L2/R2] " + tcgText("Elemento") +
-                        "  •  [L3] " + tcgText("Filtro") + "  •  [R3] " + tcgText("Álbum")),
-                        34, kH - 36, 14, kTextSec);
+    // In-App Sculpted Deck Rename Modal (Desktop / Linux keyboard typing + clickable Salvar/Cancelar!)
+    if (deckRenameModalOpen_) {
+        canvas.fillRect({0, 0, kW, kH}, ui::rgba(6, 10, 18, 175));
+        const ui::Rect box{kW / 2 - 260, kH / 2 - 120, 520, 240};
+        canvas.fillRect({box.x + 5, box.y + 7, box.w, box.h}, ui::rgba(0, 0, 0, 165), 14);
+        canvas.fillRect(box, ui::rgba(14, 24, 36, 248), 14);
+        canvas.strokeRect(box, ui::rgba(232, 192, 102, 235), 2, 14);
+
+        const char* hdr = tcgText("RENOMEAR DECK");
+        fonts.bold.draw(canvas, hdr, box.x + (box.w - fonts.bold.measure(hdr, 20)) / 2, box.y + 22, 20, kCreamGold);
+
+        const ui::Rect inputBox{box.x + 36, box.y + 74, box.w - 72, 54};
+        canvas.fillRect(inputBox, ui::rgba(8, 14, 22, 245), 8);
+        canvas.strokeRect(inputBox, ui::rgba(253, 224, 71, 210), 2, 8);
+        const bool blink = (std::fmod(nowSec, 1.0f) < 0.55f);
+        const std::string dispTxt = deckRenameBuffer_ + (blink ? "|" : "");
+        fonts.bold.drawTruncated(canvas, dispTxt, inputBox.x + 16,
+                                 fonts.bold.centeredY(inputBox.y, inputBox.h, 22), 22, inputBox.w - 32, kCreamGold);
+
+        const char* subHint = tcgText("Digite no teclado e pressione Enter para salvar");
+        fonts.regular.draw(canvas, subHint, box.x + (box.w - fonts.regular.measure(subHint, 12)) / 2,
+                           box.y + 140, 12, ui::rgba(182, 200, 214));
+
+        const ui::Rect saveBtn{box.x + 36, box.y + box.h - 68, 210, 46};
+        const ui::Rect cancelBtn{box.x + box.w - 246, box.y + box.h - 68, 210, 46};
+        online::drawOnlinePlaqueButton(canvas, fonts, saveBtn, online::OnlineArtId::PlaqueHeroIdle,
+                                       tcgText("Salvar"), deckRenameFocus_ == 0, kEmerald, false, 14, nowSec);
+        online::drawOnlinePlaqueButton(canvas, fonts, cancelBtn, online::OnlineArtId::PlaqueModalCancel,
+                                       tcgText("Cancelar"), deckRenameFocus_ == 1, kDanger, false, 14, nowSec);
+    }
 }
 
 void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
     const auto& cat = TcgCatalog::shared();
-    const auto& bal = cat.balance();
-    AlbumCatalogLayout ACL;
-    const int dIdx = profile_.decks.empty() ? 0 : std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
+    const AlbumCatalogLayout ACL;
+    const auto& sceneArt = grimoireSceneArt();
+    const ui::Color kCreamGold = ui::rgba(255, 246, 214);
+    const ui::Color kWarmBrass = ui::rgba(232, 192, 102);
 
-    // Collection totals across Set #01
-    std::set<std::string> uniqueOwned;
-    for (const auto& e : profile_.collection) {
-        if (e.count > 0) uniqueOwned.insert(e.cardId);
+    // 0. Painted Studio Ghibli Maximized Collector Binder + Sepia Encyclopedia Folio (v6)
+    if (sceneArt.openGrimoire.w > 0 && sceneArt.openGrimoire.h > 0) {
+        canvas.drawImage(sceneArt.openGrimoire, 0, 0);
+    } else {
+        canvas.fillRect({0, 0, kW, kH}, ui::rgba(16, 14, 18));
     }
-    const int totalCards = static_cast<int>(cat.cards().size());
-    const int ownedUnique = static_cast<int>(uniqueOwned.size());
-    const int missingUnique = std::max(0, totalCards - ownedUnique);
 
+    int uniqueDiscovered = 0;
+    int normalUniqueOwned = 0, foilUniqueOwned = 0, foilPossible = 0;
+    int faUniqueOwned = 0, faPossible = 0;
+    int extraCopies = 0;
     std::array<int, kElementCount> elemOwned{};
     std::array<int, kElementCount> elemTotal{};
     for (const auto& c : cat.cards()) {
+        const int n = cat.ownedCount(profile_, {c.id, false, false});
+        const int f = cat.ownedCount(profile_, {c.id, true, false});
+        const int fa = c.hasFullArt ? cat.ownedCount(profile_, {c.id, false, true}) : 0;
+        const bool anyOwned = (n + f + fa > 0);
+        if (anyOwned) uniqueDiscovered++;
+        if (n > 0) normalUniqueOwned++;
+        if (!c.isBasicEnergy()) {
+            foilPossible++;
+            if (f > 0) foilUniqueOwned++;
+        }
+        if (c.hasFullArt) {
+            faPossible++;
+            if (fa > 0) faUniqueOwned++;
+        }
         const int ei = static_cast<int>(c.element);
         if (ei >= 0 && ei < kElementCount) {
-            ++elemTotal[static_cast<size_t>(ei)];
-            if (uniqueOwned.count(c.id)) ++elemOwned[static_cast<size_t>(ei)];
+            elemTotal[static_cast<size_t>(ei)]++;
+            if (anyOwned) elemOwned[static_cast<size_t>(ei)]++;
         }
-    }
-
-    // Top Header
-    canvas.fillRect({0, 0, kW, 82}, ui::rgba(10, 16, 30, 238));
-    canvas.fillRect({0, 82, kW, 2}, albumDeckPickerMode_ ? kEmeraldBd : ui::rgba(192, 132, 252, 95));
-
-    drawButton(canvas, fonts, {28, 20, 160, 42}, albumDeckPickerMode_ ? tcgText("< Deck") : tcgText("< Voltar"),
-               false, albumDeckPickerMode_ ? kEmerald : kBorderFocus, false, 16);
-
-    if (albumDeckPickerMode_ && !profile_.decks.empty()) {
-        const auto& dk = profile_.decks[static_cast<size_t>(dIdx)];
-        fonts.bold.draw(canvas, tcgText("ADICIONAR AO DECK — ") + std::string(deckDisplayName(dk.name)) + " (" +
-                                    std::to_string(dk.cards.size()) + "/" + std::to_string(bal.maxDeckSize) + ")",
-                        206, 24, 25, kEmerald);
-    } else {
-        fonts.bold.draw(canvas, tcgText("ÁLBUM DE COLEÇÃO — SET #01: ") + bal.setName, 206, 24, 26, kGold);
-    }
-    drawButton(canvas, fonts, {1056, 20, 252, 42},
-               albumDeckPickerMode_ ? tcgText("Concluir Deck [O]") : std::string("[R3] ") + tcgText("Deck Builder"),
-               albumDeckPickerMode_, kEmerald, false, 15);
-
-    // Collection Summary Banner
-    canvas.fillRect(ACL.summaryBanner, kPanel, 14);
-    canvas.strokeRect(ACL.summaryBanner, albumDeckPickerMode_ ? kEmeraldBd : kBorderMuted, 1, 14);
-    const std::string colTitle = tcgText("Set #01 (") + bal.setCode + "): " + std::to_string(ownedUnique) + "/" +
-                                 std::to_string(totalCards) + tcgText(" descobertas");
-    fonts.bold.draw(canvas, colTitle, ACL.summaryBanner.x + 22, ACL.summaryBanner.y + 12, 18, kTextPrimary);
-    const std::string subBanner = albumDeckPickerMode_
-                                      ? ui::formatPromptText(std::string("[R1] ") + tcgText("Adicionar ao Deck"))
-                                      : (tcgText("Misteriosas (??\?): ") + std::to_string(missingUnique));
-    fonts.semibold.drawTruncated(canvas, subBanner, ACL.summaryBanner.x + 22, ACL.summaryBanner.y + 38, 14, 380,
-                                 albumDeckPickerMode_ ? kEmerald : (missingUnique > 0 ? kGold : kEmerald));
-
-    const ui::Rect barBg{ACL.summaryBanner.x + 418, ACL.summaryBanner.y + 26, 252, 14};
-    canvas.fillRect(barBg, ui::rgba(10, 16, 30, 220), 7);
-    if (ownedUnique > 0 && totalCards > 0) {
-        canvas.fillRect({barBg.x, barBg.y, std::max(8, static_cast<int>(barBg.w * static_cast<double>(ownedUnique) / totalCards)), barBg.h},
-                        kEmerald, 7);
-    }
-
-    for (int ei = 0; ei < kElementCount; ++ei) {
-        const TcgElement elem = static_cast<TcgElement>(ei);
-        const auto& ev = elementVisual(elem);
-        const int ex = ACL.summaryBanner.x + 710 + ei * 228;
-        const int ey = ACL.summaryBanner.y + 12;
-        canvas.fillRect({ex, ey, 214, 44}, kPanelSub, 10);
-        canvas.strokeRect({ex, ey, 214, 44}, ui::withAlpha(ev.color, 110), 1, 10);
-        drawElementHexBadge(canvas, fonts, ex + 22, ey + 22, 13, elem, "");
-        fonts.semibold.draw(canvas, ev.name, ex + 44, ey + 13, 14, kTextPrimary);
-        const std::string cnt = std::to_string(elemOwned[static_cast<size_t>(ei)]) + "/" +
-                                std::to_string(elemTotal[static_cast<size_t>(ei)]);
-        fonts.bold.draw(canvas, cnt, ex + 200 - fonts.bold.measure(cnt, 15), ey + 12, 15, ev.light);
-    }
-
-    // Toolbar (y=172): ONLY "Todas" Tab on the left + separate Ownership & Element FILTERS on the right!
-    const ui::Rect tabTodas{28, 172, 168, 38};
-    canvas.fillRect(tabTodas, ui::rgba(30, 44, 72, 245), 10);
-    canvas.strokeRect(tabTodas, kBorderFocus, 2, 10);
-    canvas.fillRect({tabTodas.x + 18, tabTodas.y + tabTodas.h - 4, tabTodas.w - 36, 4}, kBorderFocus, 2);
-    const char* tabLbl = tcgText("Todas");
-    fonts.bold.draw(canvas, tabLbl, tabTodas.x + (tabTodas.w - fonts.bold.measure(tabLbl, 15)) / 2,
-                    fonts.bold.centeredY(tabTodas.y, tabTodas.h, 15), 15, kTextPrimary);
-
-    // Subtle divider between Tab and Filters
-    canvas.fillRect({214, 177, 2, 28}, ui::rgba(148, 163, 184, 75));
-
-    int totalSlots = 0, ownedSlots = 0, totalFullArtSlots = 0, ownedFullArtSlots = 0;
-    for (const auto& c : cat.cards()) {
-        if (albumElementFilter_ >= 0 && static_cast<int>(c.element) != albumElementFilter_) continue;
-        ++totalSlots;
-        if (cat.ownedCount(profile_, {c.id, false, false}) + cat.ownedCount(profile_, {c.id, true, false}) > 0) {
-            ++ownedSlots;
-        }
-        if (c.hasFullArt && !c.isBasicEnergy()) {
-            ++totalFullArtSlots;
-            ++totalSlots;
-            if (cat.ownedCount(profile_, {c.id, false, true}) > 0) {
-                ++ownedFullArtSlots;
-                ++ownedSlots;
+        for (const TcgCardVariantKey& vk : std::array<TcgCardVariantKey, 3>{{{c.id, false, false}, {c.id, true, false}, {c.id, false, true}}}) {
+            int av = 0;
+            if (cat.canSellVariant(profile_, vk, av) && av > 0) {
+                extraCopies += av;
             }
         }
     }
-    const int missingSlots = std::max(0, totalSlots - ownedSlots);
+    const int totalSet = static_cast<int>(cat.cards().size());
+    const int missingCount = std::max(0, totalSet - uniqueDiscovered);
 
-    std::string filtName = tcgText("Exibir: Todas (") + std::to_string(totalSlots) + ")";
-    ui::Color filtCol = kBorderFocus;
-    if (albumCatalogFilter_ == AlbumCatalogFilter::Missing) {
-        filtName = tcgText("Filtro: Misteriosas (") + std::to_string(missingSlots) + ")";
-        filtCol = kGold;
-    } else if (albumCatalogFilter_ == AlbumCatalogFilter::Owned) {
-        filtName = tcgText("Filtro: Possuídas (") + std::to_string(ownedSlots) + ")";
-        filtCol = kEmerald;
-    }
-    drawButton(canvas, fonts, {236, 172, 304, 38}, filtName + " [L3]",
-               albumCatalogFilter_ != AlbumCatalogFilter::All, filtCol, false, 13);
+    // 1. Slim Top Sculpted Wood Header Bar (y=0..76)
+    online::drawOnlinePlaqueButton(canvas, fonts, ACL.backBtn, online::OnlineArtId::PlaqueBackSec,
+                                   tcgText("VOLTAR"),
+                                   albumZone_ == AlbumZone::TopBar && albumTopFocus_ == 0,
+                                   kWarmBrass, false, 14, nowSec);
 
-    const std::array<const char*, 6> kElemLabels = {tcgText("Todos"), tcgText("Fogo"), tcgText("Gelo"), tcgText("Natureza"), tcgText("Luz"), tcgText("Sombra")};
-    for (int i = 0; i < 6; ++i) {
-        const ui::Color ec = (i == 0) ? kGold : elementVisual(static_cast<TcgElement>(i - 1)).color;
-        drawButton(canvas, fonts, {564 + i * 110, 172, 102, 38}, kElemLabels[static_cast<size_t>(i)],
-                   albumElementFilter_ == (i - 1), ec, false, 13);
-        if (i > 0) drawTcgElementIcon(canvas, 564 + i * 110 + 14, 172 + 19, 9, static_cast<TcgElement>(i - 1));
-    }
+    fonts.bold.draw(canvas, tcgText("ÁLBUM DA COLEÇÃO"), 200,
+                    fonts.bold.centeredY(0, 76, 25), 25, kCreamGold);
 
-    // Left Catalog Grid (5 cols x 2 visible rows)
+    const std::vector<std::string> filterLbls = {
+        std::string(tcgText("Todas (")) + std::to_string(uniqueDiscovered) + "/" + std::to_string(totalSet) + ")",
+        std::string(tcgText("Obtidas (")) + std::to_string(uniqueDiscovered) + ")",
+        std::string(tcgText("Faltando (")) + std::to_string(missingCount) + ")",
+        std::string(tcgText("Vendáveis (")) + std::to_string(extraCopies) + ")"
+    };
+    const int activeCatalogIdx = (albumCatalogFilter_ == AlbumCatalogFilter::Owned) ? 1
+                               : (albumCatalogFilter_ == AlbumCatalogFilter::Missing) ? 2
+                               : (albumCatalogFilter_ == AlbumCatalogFilter::Sellable) ? 3
+                               : 0;
+    drawTextToggleRibbon(canvas, fonts, ACL.catalogRibbonRect, filterLbls, activeCatalogIdx,
+                         albumZone_ == AlbumZone::TopBar && albumTopFocus_ >= 1 && albumTopFocus_ <= 4,
+                         albumTopFocus_ - 1, 13, nowSec);
+
+    // 2. LEFT STITCHED NAVY BINDER: Unified Sculpted Toggle Ribbons (Elements + Card Types + Sort) + 6x3 Grid!
+    drawElementalToggleRibbon(canvas, ACL.elemRibbonRect, albumElementMask_,
+                              albumZone_ == AlbumZone::ElemTabs && albumElemFocus_ < 5,
+                              albumElemFocus_, nowSec);
+    drawCardTypeToggleRibbon(canvas, ACL.kindRibbonRect, albumKindMask_,
+                             albumZone_ == AlbumZone::ElemTabs && albumElemFocus_ >= 5 && albumElemFocus_ < 10,
+                             albumElemFocus_ - 5, nowSec);
+    drawTextToggleRibbon(canvas, fonts, ACL.sortRibbonRect, {std::string(albumSortModeLabel(albumSortMode_))}, -1,
+                         albumZone_ == AlbumZone::ElemTabs && albumElemFocus_ == 10, 0, 12, nowSec);
+
     auto entries = buildAlbumCatalogEntries();
-    const int count = static_cast<int>(entries.size());
-    const int focus = (count > 0) ? std::clamp(albumFocusIdx_, 0, count - 1) : -1;
+    const int totalRows = (static_cast<int>(entries.size()) + AlbumCatalogLayout::kCols - 1) / AlbumCatalogLayout::kCols;
+    const int scroll = std::clamp(albumScrollRow_, 0, std::max(0, totalRows - AlbumCatalogLayout::kVisRows));
+    const int focus = entries.empty() ? -1 : std::clamp(albumFocusIdx_, 0, static_cast<int>(entries.size()) - 1);
 
     if (entries.empty()) {
-        canvas.fillRect(ACL.gridArea, kPanel, 18);
-        canvas.strokeRect(ACL.gridArea, kBorderMuted, 1, 18);
-        const char* emptyMsg = tcgText("Nenhuma carta corresponde a este filtro.");
-        fonts.semibold.draw(canvas, emptyMsg,
-                            ACL.gridArea.x + (ACL.gridArea.w - fonts.semibold.measure(emptyMsg, 20)) / 2,
-                            ACL.gridArea.y + ACL.gridArea.h / 2 - 12, 20, kTextSec);
+        const char* em = tcgText("Nenhuma carta encontrada neste filtro.");
+        const int ew = fonts.semibold.measure(em, 17);
+        fonts.semibold.draw(canvas, em, ACL.gridArea.x + (ACL.gridArea.w - ew) / 2,
+                            ACL.gridArea.y + ACL.gridArea.h / 2, 17, kCreamGold);
     } else {
         for (int r = 0; r < AlbumCatalogLayout::kVisRows; ++r) {
             for (int c = 0; c < AlbumCatalogLayout::kCols; ++c) {
-                const int idx = (albumScrollRow_ + r) * AlbumCatalogLayout::kCols + c;
-                if (idx >= count) continue;
+                const int idx = (scroll + r) * AlbumCatalogLayout::kCols + c;
+                if (idx >= static_cast<int>(entries.size())) continue;
                 const auto& e = entries[static_cast<size_t>(idx)];
                 const TcgCardDef* def = cat.findCard(e.cardId);
                 if (!def) continue;
-
                 const ui::Rect cell = ACL.cellRect(r, c);
-                const bool isFoc = (idx == focus);
-                const ui::Rect cardR{cell.x + 4, cell.y + 4, cell.w - 8, cell.h - 46};
-                const int tot = e.totalOwned();
-                const std::string shortNum = formatShortCardNum(def->num);
-                const std::string slotBadge = e.fullArtSlot
-                                                  ? (tot > 0 ? ("FA " + shortNum) : ("FA-" + std::to_string(e.bonusIndex)))
-                                                  : shortNum;
+                const bool isFoc = (albumCardSelected_ && albumZone_ == AlbumZone::CardGrid && idx == focus);
+                const int ownedCnt = e.totalOwned();
 
-                if (tot == 0) {
-                    // Empty Mystery Binder Slot — NEVER reveals unowned card or spoils which # is Full-Art!
-                    drawMysteryAlbumSlot(canvas, fonts, cardR,
-                                         e.fullArtSlot ? std::to_string(e.bonusIndex) : def->num,
-                                         isFoc, false, e.fullArtSlot);
-                } else {
-                    TcgCardRenderOptions opt{};
-                    opt.fullArt = e.fullArtSlot;
-                    opt.foil = !e.fullArtSlot && (e.ownedNormal == 0 && e.ownedFoil > 0);
-                    opt.focused = isFoc;
-                    opt.dimmed = false;
-                    opt.compact = true;
-                    drawTcgCard(canvas, fonts, cat, *def, cardR, nowSec, opt);
+                canvas.fillRect({cell.x + 4, cell.y + 5, cell.w, cell.h}, ui::rgba(0, 0, 0, 130), 8);
+                TcgCardRenderOptions opt{};
+                opt.foil = (ownedCnt > 0) && (!e.fullArtSlot && e.ownedFoil > 0 && e.ownedNormal == 0);
+                opt.fullArt = e.fullArtSlot;
+                opt.focused = isFoc;
+                opt.compact = false;
+                drawTcgCard(canvas, fonts, cat, *def, cell, nowSec, opt);
+
+                if (ownedCnt <= 0) {
+                    desaturateCanvasRect(canvas, {cell.x + 2, cell.y + 2, cell.w - 4, cell.h - 4}, 0.52f);
+                    canvas.strokeRect(cell, ui::rgba(96, 108, 126, 190), 2, 12);
                 }
 
-                const ui::Rect metaR{cell.x + 4, cardR.y + cardR.h + 6, cell.w - 8, 30};
-                canvas.fillRect(metaR, isFoc ? kRowFocus : kPanelSub, 8);
-                canvas.strokeRect(metaR, isFoc ? kGold : (e.fullArtSlot ? ui::rgba(250, 204, 21, 130) : kBorderMuted), 1, 8);
-                fonts.bold.draw(canvas, slotBadge, metaR.x + 10, fonts.bold.centeredY(metaR.y, metaR.h, 13), 13,
-                                e.fullArtSlot ? kGold : kTextDim);
+                const ui::Rect qBadge{cell.x + cell.w - 44, cell.y + cell.h - 24, 40, 20};
+                canvas.fillRect(qBadge, ui::rgba(14, 16, 26, 240), 6);
+                canvas.strokeRect(qBadge, ownedCnt > 0 ? kWarmBrass : ui::rgba(128, 138, 154, 180), 1, 6);
+                const std::string qTxt = ownedCnt > 0
+                                             ? ((e.fullArtSlot ? "FA×" : "×") + std::to_string(ownedCnt))
+                                             : std::string("0");
+                fonts.bold.draw(canvas, qTxt, qBadge.x + (qBadge.w - fonts.bold.measure(qTxt, 11)) / 2,
+                                fonts.bold.centeredY(qBadge.y, qBadge.h, 11), 11,
+                                ownedCnt > 0 ? kCreamGold : ui::rgba(148, 160, 178));
 
-                if (tot == 0) {
-                    const char* mysTxt = "???";
-                    const int mw = fonts.bold.measure(mysTxt, 13);
-                    fonts.bold.draw(canvas, mysTxt, metaR.x + metaR.w - mw - 10,
-                                    fonts.bold.centeredY(metaR.y, metaR.h, 13), 13, ui::rgba(100, 116, 144));
-                } else {
-                    int deckUsed = 0;
-                    if (!profile_.decks.empty()) {
-                        for (const auto& ck : profile_.decks[static_cast<size_t>(dIdx)].cards) {
-                            if (ck.cardId == def->id && ck.fullArt == e.fullArtSlot) ++deckUsed;
-                        }
-                    }
-                    const std::string rightTxt = (albumDeckPickerMode_ && deckUsed > 0)
-                                                     ? (tcgText("Deck: ") + std::to_string(deckUsed) + tcgText("  •  x") + std::to_string(tot))
-                                                     : (tcgText("Possui: x") + std::to_string(tot));
-                    const int ow = fonts.bold.measure(rightTxt, 12);
-                    fonts.bold.draw(canvas, rightTxt, metaR.x + metaR.w - ow - 10,
-                                    fonts.bold.centeredY(metaR.y, metaR.h, 12), 12, kEmerald);
+                if (isFoc) {
+                    canvas.strokeRect({cell.x - 3, cell.y - 3, cell.w + 6, cell.h + 6}, ui::rgba(253, 224, 71), 3, 12);
                 }
             }
         }
     }
 
-    // Right Detailed Collection Inspector (preserves 100% mystery when tot == 0!)
-    const ui::Rect dock = ACL.rightDock;
-    canvas.fillRect(dock, kPanel, 18);
-    canvas.strokeRect(dock, kBorderMuted, 2, 18);
+    const ui::Rect sbTrack{1244, ACL.gridArea.y, 8, ACL.gridArea.h};
+    canvas.fillRect(sbTrack, ui::rgba(24, 28, 36, 210), 4);
+    if (totalRows > AlbumCatalogLayout::kVisRows) {
+        const int thumbH = std::max(44, (sbTrack.h * AlbumCatalogLayout::kVisRows) / totalRows);
+        const int maxSc = totalRows - AlbumCatalogLayout::kVisRows;
+        const int thumbY = sbTrack.y + ((sbTrack.h - thumbH) * scroll) / std::max(1, maxSc);
+        canvas.fillRect({sbTrack.x, thumbY, sbTrack.w, thumbH}, ui::rgba(228, 184, 86, 240), 4);
+    } else {
+        canvas.fillRect(sbTrack, ui::rgba(228, 184, 86, 140), 4);
+    }
 
-    if (focus >= 0) {
+    // 3. RIGHT SEPIA ENCYCLOPEDIA FOLIO:
+    //    - When NO card is selected: Full Collection Statistics (Overall + 5 Elements + Normais/Foil/Full-Art bars)
+    //    - When a card IS selected: Enlarged 448x628 card (no Set Progress box!) + 70%/30% Split Inspect/Hold-Sell button
+    KeywordExplanation activeKwPopup{};
+    uint32_t activeKwBits = 0;
+    bool showKwPopup = false;
+
+    if (!albumCardSelected_ || focus < 0) {
+        const ui::Rect statBox{1348, 152, 488, 860};
+        canvas.fillRect(statBox, ui::rgba(20, 17, 15, 204), 16);
+        canvas.strokeRect(statBox, ui::rgba(228, 184, 86, 175), 2, 16);
+
+        const int cx = statBox.x + statBox.w / 2;
+        const int bx = statBox.x + 28;
+        const int bw = statBox.w - 56;
+        // Total inner content height = 748px -> vertically centered inside statBox (860px)!
+        constexpr int kContentH = 748;
+        int curY = statBox.y + (statBox.h - kContentH) / 2;
+
+        const char* hdr = tcgText("ESTATÍSTICAS DA COLEÇÃO");
+        fonts.bold.draw(canvas, hdr, cx - fonts.bold.measure(hdr, 23) / 2, curY, 23, kCreamGold);
+        curY += 32;
+        const char* sub = tcgText("SET #01 • CRÔNICAS DO REINO");
+        fonts.semibold.draw(canvas, sub, cx - fonts.semibold.measure(sub, 12) / 2, curY, 12, kWarmBrass);
+        curY += 24;
+        canvas.fillRect({bx, curY, bw, 1}, ui::rgba(228, 184, 86, 110));
+        curY += 22;
+
+        auto drawStatBar = [&](int by, const std::string& label, int cur, int tot, ui::Color fillCol, int iconElem = -1) {
+            const int pctVal = tot > 0 ? (cur * 100) / tot : 0;
+            int tx = bx;
+            if (iconElem >= 0 && iconElem < kElementCount) {
+                drawTcgElementIcon(canvas, bx + 13, by + 18, 12, static_cast<TcgElement>(iconElem));
+                tx = bx + 34;
+            }
+            fonts.bold.draw(canvas, label, tx, by + 3, 14, kCreamGold);
+            const std::string valStr = std::to_string(cur) + " / " + std::to_string(tot) + " (" + std::to_string(pctVal) + "%)";
+            fonts.semibold.draw(canvas, valStr, bx + bw - fonts.semibold.measure(valStr, 13), by + 4, 13, ui::rgba(232, 222, 200));
+            const ui::Rect track{tx, by + 26, (bx + bw) - tx, 11};
+            canvas.fillRect(track, ui::rgba(12, 11, 12, 232), 5);
+            canvas.strokeRect(track, ui::rgba(228, 184, 86, 85), 1, 5);
+            if (cur > 0 && tot > 0) {
+                const int fw = std::max(10, (track.w * std::min(cur, tot)) / tot);
+                canvas.fillRect({track.x, track.y, fw, track.h}, fillCol, 5);
+            }
+        };
+
+        // Overall Set Completion
+        drawStatBar(curY, tcgText("Progresso Geral"), uniqueDiscovered, totalSet, ui::rgba(238, 192, 82, 245));
+        curY += 66;
+
+        // Per-Element Completion Section (horizontally centered header + official standardized circular medallions!)
+        const char* elHdr = tcgText("POR ELEMENTO");
+        fonts.bold.draw(canvas, elHdr, cx - fonts.bold.measure(elHdr, 12) / 2, curY, 12, kWarmBrass);
+        curY += 24;
+        static constexpr const char* kElemNames[kElementCount] = {"Fogo", "Gelo", "Natureza", "Luz", "Sombra"};
+        for (int ei = 0; ei < kElementCount; ++ei) {
+            const auto ev = elementVisual(static_cast<TcgElement>(ei));
+            drawStatBar(curY, tcgText(kElemNames[ei]), elemOwned[static_cast<size_t>(ei)],
+                        elemTotal[static_cast<size_t>(ei)], ev.color, ei);
+            curY += 56;
+        }
+
+        curY += 8;
+        canvas.fillRect({bx, curY, bw, 1}, ui::rgba(228, 184, 86, 95));
+        curY += 20;
+
+        // Variant Completion Section (Normais, Foil Únicas, Full-Art Únicas)
+        const char* varHdr = tcgText("POR VARIANTE");
+        fonts.bold.draw(canvas, varHdr, cx - fonts.bold.measure(varHdr, 12) / 2, curY, 12, kWarmBrass);
+        curY += 24;
+        drawStatBar(curY, tcgText("Normais Únicas"), normalUniqueOwned, totalSet, ui::rgba(148, 163, 184, 240));
+        curY += 56;
+        drawStatBar(curY, tcgText("Foil Únicas"), foilUniqueOwned, foilPossible, ui::rgba(56, 189, 248, 245));
+        curY += 56;
+        drawStatBar(curY, tcgText("Full-Art Únicas"), faUniqueOwned, faPossible, ui::rgba(250, 204, 21, 248));
+        curY += 64;
+
+        const char* pickHint = tcgText("Selecione uma carta para inspecionar ou vender extras.");
+        const int phw = std::min(bw, fonts.regular.measure(pickHint, 13));
+        fonts.regular.drawTruncated(canvas, pickHint, cx - phw / 2, curY, 13, bw, ui::rgba(216, 204, 182));
+    } else {
         const auto& sel = entries[static_cast<size_t>(focus)];
         if (const TcgCardDef* def = cat.findCard(sel.cardId)) {
-            const int tot = sel.totalOwned();
-            const std::string shortNum = formatShortCardNum(def->num);
-            const std::string mysteryNum = sel.fullArtSlot ? ("FA-" + std::to_string(sel.bonusIndex)) : shortNum;
-            const int ix = dock.x + 292;
-            const int iw = dock.w - 310;
+            const int pageCx = ACL.inspCardRect.x + ACL.inspCardRect.w / 2;
+            const bool owned = (sel.totalOwned() > 0);
 
-            if (tot == 0) {
-                drawMysteryAlbumSlot(canvas, fonts, {dock.x + 20, dock.y + 18, 256, 368},
-                                     sel.fullArtSlot ? std::to_string(sel.bonusIndex) : def->num,
-                                     true, true, sel.fullArtSlot);
+            // Giant Enlarged Card Name ABOVE the card (30px bold — NO Set Progress box!)
+            const int nameW = std::min(480, fonts.bold.measure(def->name, 30));
+            fonts.bold.drawTruncated(canvas, def->name, pageCx - nameW / 2, 146, 30, 480, kCreamGold);
 
-                fonts.bold.draw(canvas, mysteryNum + "  •  ???", ix, dock.y + 26, 22, kTextPrimary);
-                fonts.semibold.draw(canvas, sel.fullArtSlot ? "Full-Art • ???" : tcgText("Carta Misteriosa"), ix, dock.y + 60, 16, kGold);
-                fonts.regular.draw(canvas, tcgText("Set #01: ") + bal.setName, ix, dock.y + 90, 14, kTextSec);
+            // Massive 448x628 5:7 Card filling the freed vertical space!
+            canvas.fillRect({ACL.inspCardRect.x + 6, ACL.inspCardRect.y + 7, ACL.inspCardRect.w, ACL.inspCardRect.h}, ui::rgba(0, 0, 0, 140), 14);
+            TcgCardRenderOptions iOpt{};
+            iOpt.foil = owned && (!sel.fullArtSlot && sel.ownedFoil > 0 && sel.ownedNormal == 0);
+            iOpt.fullArt = sel.fullArtSlot;
+            iOpt.focused = true;
+            drawTcgCard(canvas, fonts, cat, *def, ACL.inspCardRect, nowSec, iOpt);
+            if (!owned) {
+                desaturateCanvasRect(canvas, {ACL.inspCardRect.x + 2, ACL.inspCardRect.y + 2, ACL.inspCardRect.w - 4, ACL.inspCardRect.h - 4}, 0.56f);
+                canvas.strokeRect(ACL.inspCardRect, ui::rgba(148, 138, 124, 190), 2, 12);
+            }
 
-                const ui::Rect stPill{ix, dock.y + 128, iw, 34};
-                canvas.fillRect(stPill, ui::rgba(30, 41, 59, 220), 10);
-                canvas.strokeRect(stPill, ui::rgba(100, 116, 144, 180), 1, 10);
-                const char* stTxt = tcgText("NÃO DESCOBERTA (??\?)");
-                fonts.bold.draw(canvas, stTxt, stPill.x + 12, fonts.bold.centeredY(stPill.y, stPill.h, 13), 13, kTextSec);
-
-                const char* mysDesc = tcgText("Esta entrada do Álbum ainda é um mistério. Abra pacotes na Loja de Boosters para descobrir qual carta se esconde neste espaço!");
-                auto mLines = fonts.regular.wrap(mysDesc, 14, iw, 6);
-                int my = dock.y + 184;
-                for (const auto& ml : mLines) {
-                    fonts.regular.draw(canvas, ml, ix, my, 14, kTextDim);
-                    my += 21;
+            // Physical circular Keyword medallion token highlight:
+            activeKwBits = def->effectiveKeywords();
+            activeKwPopup = explainPrimaryKeyword(*def);
+            if (activeKwPopup.title && activeKwPopup.desc && activeKwBits != 0) {
+                const bool kwFoc = (albumZone_ == AlbumZone::Inspector && albumInspFocus_ == 0) || albumKwHover_ || albumKwPinned_;
+                showKwPopup = usingPointerInput_ ? (albumKwHover_ || albumKwPinned_) : (profile_.showKeywordHints || kwFoc);
+                if (kwFoc) {
+                    const int tokCx = ACL.kwLinkRect.x + ACL.kwLinkRect.w / 2;
+                    const int tokCy = ACL.kwLinkRect.y + ACL.kwLinkRect.h / 2;
+                    drawTcgKeywordToken(canvas, tokCx, tokCy, ACL.kwLinkRect.w - 8, activeKwBits, true);
                 }
+            }
 
-                canvas.fillRect({dock.x + 20, dock.y + 408, dock.w - 40, 1}, ui::rgba(255, 255, 255, 28));
-                fonts.bold.draw(canvas, tcgText("REGISTRO NO ÁLBUM (") + def->setCode + ")", dock.x + 24, dock.y + 424, 17, kTextSec);
-                const std::array<const char*, 3> kVarNames = {tcgText("Padrão"), "Foil", "Full-Art"};
-                for (int vi = 0; vi < 3; ++vi) {
-                    const ui::Rect vr{dock.x + 24, dock.y + 462 + vi * 64, dock.w - 48, 52};
-                    canvas.fillRect(vr, kPanelSub, 10);
-                    canvas.strokeRect(vr, kBorderMuted, 1, 10);
-                    fonts.bold.draw(canvas, kVarNames[static_cast<size_t>(vi)], vr.x + 16,
-                                    fonts.bold.centeredY(vr.y, vr.h, 16), 16, kTextDim);
-                    const char* q = "???";
-                    fonts.bold.draw(canvas, q, vr.x + vr.w - 16 - fonts.bold.measure(q, 15),
-                                    fonts.bold.centeredY(vr.y, vr.h, 15), 15, ui::rgba(100, 116, 144));
+            // Compute sellability (all-decks protected via canSellVariant!)
+            int sellVal = 0;
+            bool canAnySell = false;
+            if (!albumDeckPickerMode_) {
+                std::vector<TcgCardVariantKey> sOrd;
+                if (sel.fullArtSlot) sOrd.push_back({def->id, false, true});
+                else {
+                    sOrd.push_back({def->id, false, false});
+                    sOrd.push_back({def->id, true, false});
                 }
-
-                const ui::Rect tipBox{dock.x + 24, dock.y + 668, dock.w - 48, 86};
-                canvas.fillRect(tipBox, ui::rgba(22, 32, 54, 180), 12);
-                canvas.strokeRect(tipBox, kBorderMuted, 1, 12);
-                fonts.semibold.draw(canvas, tcgText("Onde descobrir: Loja de Boosters — Set #01"), tipBox.x + 16, tipBox.y + 18, 15, kTextPrimary);
-                fonts.regular.draw(canvas, sel.fullArtSlot ? ("Full-Art: " + mysteryNum)
-                                                           : (tcgText("Número no Set: ") + shortNum + tcgText(" de ") + std::to_string(totalCards)),
-                                   tipBox.x + 16, tipBox.y + 48, 14, kTextSec);
-            } else {
-                TcgCardRenderOptions iOpt{};
-                iOpt.fullArt = sel.fullArtSlot;
-                iOpt.foil = !sel.fullArtSlot && (sel.ownedNormal == 0 && sel.ownedFoil > 0);
-                iOpt.focused = true;
-                iOpt.dimmed = false;
-                drawTcgCard(canvas, fonts, cat, *def, {dock.x + 20, dock.y + 18, 256, 368}, nowSec, iOpt);
-                const auto zLbl = ui::formatPromptText("[X]");
-                const int zw = fonts.bold.measure(zLbl, 11) + 18;
-                const ui::Rect zTag{dock.x + 276 - zw, dock.y + 387, zw, 20};
-                canvas.fillRect(zTag, ui::rgba(15, 23, 42, 235), 6);
-                canvas.strokeRect(zTag, kBorderFocus, 1, 6);
-                fonts.bold.draw(canvas, zLbl, zTag.x + 9, fonts.bold.centeredY(zTag.y, zTag.h, 11), 11, kBorderFocus);
-
-                const std::string titlePrefix = sel.fullArtSlot ? ("FA " + shortNum) : shortNum;
-                fonts.bold.drawTruncated(canvas, titlePrefix + " • " + def->name, ix, dock.y + 22, 19, iw, kTextPrimary);
-                const auto& ev = elementVisual(def->element);
-                const auto& rv = rarityVisual(def->rarity);
-                fonts.semibold.draw(canvas, std::string(ev.name) + " • " + rv.name + (sel.fullArtSlot ? " • Full-Art" : ""), ix, dock.y + 52, 15,
-                                    sel.fullArtSlot ? kGold : rv.border);
-                fonts.regular.draw(canvas, tcgText("Set #01: ") + bal.setName, ix, dock.y + 78, 14, kTextSec);
-                fonts.regular.draw(canvas, std::string(tcgText("Tipo: ")) + cardKindLabel(def->kind), ix, dock.y + 102, 14, kTextSec);
-
-                const ui::Rect stPill{ix, dock.y + 134, iw, 34};
-                canvas.fillRect(stPill, kEmeraldBg, 10);
-                canvas.strokeRect(stPill, kEmeraldBd, 1, 10);
-                const std::string stTxt = tcgText("NA COLEÇÃO (x") + std::to_string(tot) + ")";
-                fonts.bold.drawTruncated(canvas, stTxt, stPill.x + 12, fonts.bold.centeredY(stPill.y, stPill.h, 14),
-                                         14, iw - 24, kEmerald);
-
-                if (!def->text.empty()) {
-                    auto tLines = fonts.regular.wrap(def->text, 13, iw, 5);
-                    int ty = dock.y + 184;
-                    for (const auto& tl : tLines) {
-                        fonts.regular.draw(canvas, tl, ix, ty, 13, kTextSec);
-                        ty += 18;
-                    }
-                } else if (def->isBasicEnergy()) {
-                    fonts.regular.draw(canvas, tcgText("Energia do elemento ") + std::string(ev.name) + ".", ix, dock.y + 186, 13, kTextSec);
-                }
-
-                if (!def->flavor.empty()) {
-                    auto fLines = fonts.regular.wrap("\"" + def->flavor + "\"", 12, iw, 3);
-                    int fy = dock.y + 296;
-                    for (const auto& fl : fLines) {
-                        fonts.regular.draw(canvas, fl, ix, fy, 12, kTextDim);
-                        fy += 17;
+                for (const auto& vk : sOrd) {
+                    int av = 0;
+                    if (cat.canSellVariant(profile_, vk, av) && av > 0) {
+                        sellVal = cat.sellValueGold(vk.cardId, vk.foil, vk.fullArt);
+                        canAnySell = true;
+                        break;
                     }
                 }
+            }
+            const int splitFocus = (albumZone_ == AlbumZone::Inspector && (albumInspFocus_ == 1 || albumInspFocus_ == 2))
+                                       ? albumInspFocus_
+                                       : 0;
+            const float holdFrac = canAnySell ? std::clamp(albumSellHoldSec_ / kAlbumSellHoldDuration, 0.0f, 1.0f) : 0.0f;
+            drawAlbumInspectSellSplit(canvas, fonts, ACL.inspSplitRect,
+                                      tcgText("Inspecionar em Tela Cheia"), sellVal,
+                                      owned, canAnySell, splitFocus, holdFrac, nowSec);
 
-                // Bottom Variant Ownership Breakdown Panel
-                canvas.fillRect({dock.x + 20, dock.y + 408, dock.w - 40, 1}, ui::rgba(255, 255, 255, 28));
-                fonts.bold.draw(canvas, tcgText("VARIANTES DESTA CARTA (") + def->setCode + ")", dock.x + 24, dock.y + 424, 17, kGold);
-
-                struct VarStatus { const char* name; std::string status; ui::Color col; };
-                std::array<VarStatus, 3> vars = {{
-                    {tcgText("Padrão"),
-                     sel.ownedNormal > 0 ? (tcgText("Possuída: x") + std::to_string(sel.ownedNormal)) : "—",
-                     sel.ownedNormal > 0 ? kEmerald : kTextDim},
-                    {"Foil",
-                     sel.ownedFoil > 0 ? (tcgText("Possuída: x") + std::to_string(sel.ownedFoil)) : "—",
-                     sel.ownedFoil > 0 ? kBorderFocus : kTextDim},
-                    {"Full-Art",
-                     !def->hasFullArt
-                         ? "—"
-                         : (sel.ownedFullArt > 0 ? (tcgText("Possuída: x") + std::to_string(sel.ownedFullArt)) : "???"),
-                     !def->hasFullArt ? kTextDim : (sel.ownedFullArt > 0 ? kGold : kTextDim)}
-                }};
-                for (int vi = 0; vi < 3; ++vi) {
-                    const ui::Rect vr{dock.x + 24, dock.y + 462 + vi * 64, dock.w - 48, 52};
-                    canvas.fillRect(vr, kPanelSub, 10);
-                    canvas.strokeRect(vr, ui::withAlpha(vars[static_cast<size_t>(vi)].col, 120), 1, 10);
-                    fonts.bold.draw(canvas, vars[static_cast<size_t>(vi)].name, vr.x + 16,
-                                    fonts.bold.centeredY(vr.y, vr.h, 16), 16, kTextPrimary);
-                    const auto& st = vars[static_cast<size_t>(vi)].status;
-                    const int stw = fonts.bold.measure(st, 15);
-                    fonts.bold.draw(canvas, st, vr.x + vr.w - 16 - stw,
-                                    fonts.bold.centeredY(vr.y, vr.h, 15), 15, vars[static_cast<size_t>(vi)].col);
-                }
-
-                if (albumDeckPickerMode_) {
-                    int deckCopies = 0;
-                    if (!profile_.decks.empty()) {
-                        for (const auto& ck : profile_.decks[static_cast<size_t>(dIdx)].cards) {
-                            if (ck.cardId == def->id) ++deckCopies;
-                        }
-                    }
-                    drawButton(canvas, fonts, {dock.x + 24, dock.y + 668, 336, 46},
-                               std::string("[R1] +1 (") + std::to_string(deckCopies) + ")", true, kEmerald, false, 15);
-                    drawButton(canvas, fonts, {dock.x + 370, dock.y + 668, 166, 46},
-                               "[L1] -1", false, kDanger, deckCopies <= 0, 15);
-                } else {
-                    int sellVal = cat.sellValueGold(def->id, false, sel.fullArtSlot);
-                    int availTotal = 0;
-                    std::vector<TcgCardVariantKey> sOrd;
-                    if (sel.fullArtSlot) {
-                        sOrd.push_back({def->id, false, true});
-                    } else {
-                        sOrd.push_back({def->id, false, false});
-                        sOrd.push_back({def->id, true, false});
-                    }
-                    bool canAnySell = false;
-                    for (const auto& vk : sOrd) {
-                        int av = 0;
-                        if (cat.canSellVariant(profile_, vk, av) && av > 0) {
-                            availTotal += av;
-                            if (!canAnySell) {
-                                sellVal = cat.sellValueGold(vk.cardId, vk.foil, vk.fullArt);
-                                canAnySell = true;
-                            }
-                        }
-                    }
-                    drawButton(canvas, fonts, {dock.x + 24, dock.y + 668, dock.w - 48, 46},
-                               tcgText("[△] Vender Cópia Extra (+") + fmtDots(sellVal) + tcgText("G • disp: ") + std::to_string(availTotal) + ")",
-                               canAnySell, kGold, !canAnySell, 15);
-                    fonts.regular.draw(canvas, tcgText("Raridade: ") + std::string(rv.name) + tcgText("  •  Set #01 (") + bal.setCode + ")",
-                                       dock.x + 28, dock.y + 728, 13, kTextSec);
-                }
+            if (canAnySell) {
+                const char* holdHint = tcgText("Segure 3s em Vender para confirmar");
+                const int hw = fonts.regular.measure(holdHint, 12);
+                fonts.regular.draw(canvas, holdHint, pageCx - hw / 2, ACL.inspSplitRect.y + ACL.inspSplitRect.h + 10, 12, ui::rgba(220, 206, 178));
             }
         }
     }
 
-    canvas.fillRect({0, kH - 54, kW, 54}, ui::rgba(8, 13, 24, 238));
-    fonts.semibold.draw(canvas, ui::formatPromptText(std::string("[X] ") + tcgText("Ver carta") +
-                        "  •  [R1] +1  •  [L1] −1  •  [L2/R2] " + tcgText("Elemento") +
-                        "  •  [L3] " + tcgText("Filtro") + "  •  [R3] " + tcgText("Deck Builder")),
-                        34, kH - 36, 14, kTextSec);
+    // Floating Keyword Popup RIGHT NEXT TO the inspector card (snug 8px gap from card edge!)
+    if (showKwPopup && activeKwPopup.title && activeKwPopup.desc) {
+        drawKeywordHintPopup(canvas, fonts, {ACL.inspCardRect.x - 368, ACL.kwLinkRect.y - 24, 360, 128}, activeKwPopup, activeKwBits);
+    }
 }
 
 void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
@@ -7694,23 +11389,22 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
     // 1. TOP OPPONENT COMPACT HUD + OPPONENT HAND FAN
     const int oppShakeX = (pvShakeSec_[static_cast<size_t>(oppIdx)] > 0.0f) ? static_cast<int>(std::sin(nowSec * 68.0f) * 6.0f) : 0;
     const ui::Rect oppPv{L.oppPvBox.x + oppShakeX, L.oppPvBox.y, L.oppPvBox.w, L.oppPvBox.h};
-    const bool directSelected = (duelMode_ == DuelInputMode::SelectAttackTarget && duelTargetSlot_ < 0);
-    const bool directAllowed  = (duelMode_ == DuelInputMode::SelectAttackTarget && engine_.canAttackDirect(myIdx, duelBoardSlot_));
-    auto drawClothStatus = [&](const auto& player, ui::Rect bar, ui::Color color, bool targeted) {
-        canvas.fillRect(bar, ui::rgba(32, 22, 24, 225), 8);
-        const float ratio = std::clamp(float(player.hp) / cat.balance().startingPlayerHp, 0.f, 1.f);
-        canvas.fillRect({bar.x, bar.y, int(bar.w * ratio), bar.h}, color, 8);
-        canvas.strokeRect(bar, targeted ? kGold : ui::rgba(211, 177, 115), targeted ? 4 : 2, 8);
-        drawOutlinedText(canvas, fonts.bold, std::to_string(player.hp) + tcgText(" PV"), bar.x + 16, bar.y + 4, 20,
-                         kTextPrimary, ui::rgba(28, 21, 22), 1);
-        const int step = std::min(31, 314 / std::max(1, int(player.freeEnergies.size())));
+    const bool directSelected = (duelMode_ == DuelInputMode::SelectAttackTarget && duelTargetSlot_ < 0) ||
+                                (draggingAttacker_ && duelTargetSlot_ == -1);
+    const bool directAllowed  = (duelMode_ == DuelInputMode::SelectAttackTarget && engine_.canAttackDirect(myIdx, duelBoardSlot_)) ||
+                                (draggingAttacker_ && dragAttackerSlot_ >= 0 && engine_.canAttackDirect(myIdx, dragAttackerSlot_));
+    auto drawClothStatus = [&](const auto& player, ui::Rect bar, bool isEnemy, bool targeted) {
+        drawSegmentedPvBar(canvas, fonts, bar, player.hp, cat.balance().startingPlayerHp, isEnemy, targeted, nowSec);
+        const int enStartX = bar.x + bar.w + 26;
+        const int maxSpan = 560;
+        const int step = std::min(34, maxSpan / std::max(1, int(player.freeEnergies.size())));
         for (int i = 0; i < int(player.freeEnergies.size()); ++i)
-            drawElementHexBadge(canvas, fonts, 807 + i * step, bar.y + 16, 13,
+            drawElementHexBadge(canvas, fonts, enStartX + i * step, bar.y + bar.h / 2, 13,
                                 player.freeEnergies[i].element, "", player.freeEnergies[i].spent);
         drawOutlinedText(canvas, fonts.bold, player.name, 1870 - fonts.bold.measure(player.name, 21),
-                         bar.y + 2, 21, kTextPrimary, ui::rgba(28, 21, 22), 2);
+                         bar.y + (bar.h - 24) / 2, 21, kTextPrimary, ui::rgba(28, 21, 22), 2);
     };
-    if (kExpandedArena) drawClothStatus(opp, oppPv, kDanger, directSelected);
+    if (kExpandedArena) drawClothStatus(opp, oppPv, true, directSelected);
     else {
         canvas.fillRect(oppPv, directSelected ? ui::rgba(220, 38, 38, 130) : kPanel, 12);
         canvas.strokeRect(oppPv, directSelected ? kGold : (directAllowed ? kDanger : (engine_.activePlayer() == oppIdx ? kDanger : kBorderMuted)),
@@ -7724,7 +11418,7 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                         directSelected ? kGold : ui::rgba(254, 202, 202));
     }
     if (directAllowed) {
-        const char* dirTag = directSelected ? tcgText("ATACAR PV DIRETO [X]") : tcgText("PV DIRETO ALVO");
+        const char* dirTag = directSelected ? tcgText("ATACAR PV DIRETO") : tcgText("PV DIRETO ALVO");
         const int dw = fonts.bold.measure(dirTag, 13) + 20;
         const ui::Rect dPill{oppPv.x + (oppPv.w - dw) / 2, oppPv.y + oppPv.h + 2, dw, 22};
         canvas.fillRect(dPill, ui::rgba(127, 29, 29, 235), 8);
@@ -7965,14 +11659,32 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
             canvas.strokeRect({r.x - 3, r.y - 3, r.w + 6, r.h + 6}, kBorderFocus, 2, 14);
         }
 
-        // Attached Energy Gems strip along top-left overhang
-        for (size_t ei = 0; ei < cr.attachedEnergies.size() && ei < 5; ++ei) {
+        // Physical Energy Chips stacked along the LEFT EDGE of the creature card!
+        for (size_t ei = 0; ei < cr.attachedEnergies.size() && ei < 6; ++ei) {
             const TcgCardDef* ed = cat.findCard(cr.attachedEnergies[ei].cardId);
             const TcgElement ee = ed ? ed->element : def->element;
-            drawElementHexBadge(canvas, fonts, r.x + 12 + static_cast<int>(ei) * 20, r.y - 2, 8, ee, "");
+            const auto ev = elementVisual(ee);
+            const int chipCx = r.x - 1;
+            const int chipCy = r.y + 48 + static_cast<int>(ei) * 32;
+            canvas.fillCircle(static_cast<float>(chipCx + 1), static_cast<float>(chipCy + 2), 15.0f, ui::rgba(0, 0, 0, 165));
+            canvas.fillCircle(static_cast<float>(chipCx), static_cast<float>(chipCy), 14.0f, ui::rgba(18, 22, 34, 245));
+            canvas.strokeCircle(static_cast<float>(chipCx), static_cast<float>(chipCy), 14.0f, 2.0f, ev.color);
+            canvas.strokeCircle(static_cast<float>(chipCx), static_cast<float>(chipCy), 15.5f, 1.2f, ui::rgba(232, 192, 102, 220));
+            drawTcgElementIcon(canvas, chipCx, chipCy, 11, ee);
         }
 
-        // Compact Status Badges
+        // Physical Equipment Chips stacked along the RIGHT EDGE of the creature card (1 chip per equipped item!)
+        for (size_t qi = 0; qi < cr.equipments.size() && qi < 4; ++qi) {
+            const int chipCx = r.x + r.w + 1;
+            const int chipCy = r.y + 48 + static_cast<int>(qi) * 34;
+            canvas.fillCircle(static_cast<float>(chipCx + 1), static_cast<float>(chipCy + 2), 16.0f, ui::rgba(0, 0, 0, 175));
+            canvas.fillCircle(static_cast<float>(chipCx), static_cast<float>(chipCy), 15.0f, ui::rgba(44, 18, 72, 248));
+            canvas.strokeCircle(static_cast<float>(chipCx), static_cast<float>(chipCy), 15.0f, 2.0f, ui::rgba(232, 192, 102, 245));
+            canvas.strokeCircle(static_cast<float>(chipCx), static_cast<float>(chipCy), 12.5f, 1.2f, ui::rgba(192, 132, 252, 210));
+            drawTcgUiIcon(canvas, "icon_equipment", chipCx - 10, chipCy - 10, 20, 20);
+        }
+
+        // Compact Status Badges (no stale "0 ENERG." or "EQ:" text tags!)
         int tagX = r.x + r.w - 4;
         auto drawRightTag = [&](const char* txt, ui::Color bg, ui::Color fg) {
             const int tw = fonts.bold.measure(txt, 10) + 10;
@@ -7983,13 +11695,8 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
         };
         if (cr.frozenTurns > 0) drawRightTag(tcgText("CONGELADO"), ui::rgba(2, 132, 199, 235), ui::rgba(224, 242, 254));
         else if (cr.shieldThisTurn) drawRightTag(tcgText("ESCUDO"), ui::rgba(161, 98, 7, 235), kGold);
-        else if (cr.attachedEnergies.empty()) drawRightTag(tcgText("0 ENERG."), ui::rgba(51, 65, 85, 235), ui::rgba(203, 213, 225));
         else if (readyToAtk && engine_.activePlayer() == myIdx) drawRightTag(tcgText("PRONTO"), ui::rgba(6, 95, 70, 240), kGold);
 
-        if (!cr.equipments.empty()) {
-            const std::string eqTxt = tcgText("EQ:") + std::to_string(cr.equipments.size()) + "/2";
-            drawRightTag(eqTxt.c_str(), ui::rgba(88, 28, 135, 235), ui::rgba(233, 213, 255));
-        }
         if (readyAbility && engine_.activePlayer() == myIdx) {
             const ui::Rect abPip{r.x + 6, r.y + r.h - 20, 44, 16};
             canvas.fillRect(abPip, ui::rgba(14, 116, 144, 235), 5);
@@ -8045,19 +11752,28 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
 
     // 7. CENTER CLASH STRIP (Turn & Stage/Phase Pill + Online 75s Timer + Log Ticker + Auto-Pass Action Button)
     const bool myTurn = (engine_.activePlayer() == myIdx);
-    canvas.fillRect(L.centerStrip, ui::rgba(8, 14, 28, 224), 12);
-    canvas.strokeRect(L.centerStrip, myTurn ? kEmeraldBd : kDanger, 1, 12);
+    const bool inCombatPhase = (myTurn && engine_.stage() == TurnStage::Combat);
+    canvas.fillRect(L.centerStrip, inCombatPhase ? ui::rgba(28, 12, 18, 234) : ui::rgba(8, 14, 28, 224), 12);
+    if (inCombatPhase) {
+        const float cp = 0.5f + 0.5f * std::sin(nowSec * 5.6f);
+        canvas.fillRect({L.centerStrip.x + 2, L.centerStrip.y + 2, L.centerStrip.w - 4, 3},
+                        ui::rgba(250, 204, 21, static_cast<uint8_t>(160 + int(cp * 85))), 2);
+        canvas.fillRect({L.centerStrip.x + 2, L.centerStrip.y + L.centerStrip.h - 5, L.centerStrip.w - 4, 3},
+                        ui::rgba(239, 68, 68, static_cast<uint8_t>(150 + int(cp * 85))), 2);
+        canvas.strokeRect(L.centerStrip, ui::rgba(250, 204, 21, 235), 2, 12);
+    } else {
+        canvas.strokeRect(L.centerStrip, myTurn ? kEmeraldBd : kDanger, 1, 12);
+    }
 
     const std::string opponentTurn = tcgText("Vez de ") + opp.name;
     const std::string turnPhaseTxt = "T" + std::to_string(engine_.turnNumber()) + " • " +
                                      (myTurn ? std::string(tcgText("SUA VEZ")) : opponentTurn) + " • " +
                                      duelPhaseLabel();
-    const int tpW = std::min(430, fonts.bold.measure(turnPhaseTxt, 14) + 28);
-    const ui::Rect turnPill{L.centerStrip.x + 10, L.centerStrip.y + 11, tpW, 38};
-    canvas.fillRect(turnPill, myTurn ? kEmeraldBg : kDangerBg, 8);
-    canvas.strokeRect(turnPill, myTurn ? kEmeraldBd : kDanger, 1, 8);
-    fonts.bold.drawTruncated(canvas, turnPhaseTxt, turnPill.x + 14, fonts.bold.centeredY(turnPill.y, turnPill.h, 14),
-                             14, tpW - 24, myTurn ? kEmerald : kDanger);
+    const int tpW = std::clamp(fonts.bold.measure(turnPhaseTxt, 14) + 52, 236, 440);
+    const ui::Rect turnPill{L.centerStrip.x + 8, L.centerStrip.y + 8, tpW, 44};
+    online::drawOnlinePlaqueButton(canvas, fonts, turnPill,
+                                   myTurn ? online::OnlineArtId::PlaqueHeroIdle : online::OnlineArtId::PlaqueModalCancel,
+                                   turnPhaseTxt, false, myTurn ? kEmerald : kDanger, false, 13, nowSec);
 
     int logX = turnPill.x + turnPill.w + 16;
     if (engine_.isPvpDuel() && !engine_.isGameOver()) {
@@ -8071,7 +11787,7 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
         const ui::Rect tmPill = onlineTrapModePillRect();
         canvas.fillRect(tmPill, onlineMuteTraps_ ? ui::rgba(38, 28, 16, 238) : ui::rgba(12, 32, 30, 238), 10);
         canvas.strokeRect(tmPill, onlineMuteTraps_ ? kGold : kEmerald, 1, 10);
-        const char* tmLbl = onlineMuteTraps_ ? tcgText("[L2] Traps: Silenciar") : tcgText("[L2] Traps: Auto (15s)");
+        const char* tmLbl = onlineMuteTraps_ ? tcgText("Traps: Silenciar") : tcgText("Traps: Auto (15s)");
         fonts.bold.drawTruncated(canvas, tmLbl,
                                  tmPill.x + std::max(10, (tmPill.w - fonts.bold.measure(tmLbl, 13)) / 2),
                                  fonts.bold.centeredY(tmPill.y, tmPill.h, 13),
@@ -8091,31 +11807,31 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
 
     const bool waitingOppTrap = engine_.hasPendingTrapPrompt() && engine_.pendingTrapPrompt().trapOwner == oppIdx;
     const bool autoPassReady = isAutoPassPrimed();
-    if (autoPassReady) {
-        const float pulse = 0.5f + 0.5f * std::sin(nowSec * 6.0f);
-        canvas.fillRect({L.endTurnBtn.x - 4, L.endTurnBtn.y - 4, L.endTurnBtn.w + 8, L.endTurnBtn.h + 8},
-                        ui::withAlpha(kGold, static_cast<uint8_t>(40 + pulse * 48)), 14);
-    }
     const std::string endLbl = waitingOppTrap
                                    ? std::string(tcgText("Aguardando oponente..."))
                                    : autoPassReady
-                                         ? tcgText("Sem Ações — Passar Turno [X/R1]")
-                                         : (myTurn ? std::string(tcgText("Encerrar Turno [R1]")) : opponentTurn);
-    drawButton(canvas, fonts, L.endTurnBtn,
-               (kExpandedArena && myTurn && !waitingOppTrap)
-                   ? (engine_.stage() == TurnStage::Main
-                          ? tcgText("Entrar em combate")
-                          : engine_.stage() == TurnStage::Combat ? tcgText("Ir para finalização") : tcgText("Encerrar turno"))
-                   : endLbl,
-               myTurn && !waitingOppTrap,
-               autoPassReady ? kGold : kEmerald, !myTurn || waitingOppTrap, autoPassReady ? 14 : 15);
+                                         ? tcgText("Sem Ações — Passar Turno")
+                                         : (myTurn ? std::string(tcgText("Encerrar Turno")) : opponentTurn);
+    const std::string phaseActionLbl =
+        (kExpandedArena && myTurn && !waitingOppTrap)
+            ? std::string(engine_.stage() == TurnStage::Main
+                              ? tcgText("Entrar em combate")
+                              : engine_.stage() == TurnStage::Combat ? tcgText("Ir para finalização") : tcgText("Encerrar turno"))
+            : endLbl;
+    const ui::Rect endPlaque{L.endTurnBtn.x - 4, L.endTurnBtn.y - 3, L.endTurnBtn.w + 8, L.endTurnBtn.h + 6};
+    online::drawOnlinePlaqueButton(canvas, fonts, endPlaque,
+                                   (!myTurn || waitingOppTrap) ? online::OnlineArtId::PlaqueHeroLocked
+                                                               : (engine_.stage() == TurnStage::Combat ? online::OnlineArtId::PlaqueModalCancel : online::OnlineArtId::PlaqueHeroIdle),
+                                   phaseActionLbl, autoPassReady,
+                                   autoPassReady ? kGold : kEmerald, !myTurn || waitingOppTrap, 14, nowSec,
+                                   myTurn && !waitingOppTrap && (autoPassReady || engine_.stage() == TurnStage::Main));
 
     // 8. COMPACT PLAYER PV & FREE FIELD ENERGY RESERVE STRIP (integrated inside lower playmat)
     const int plyShakeX = (pvShakeSec_[static_cast<size_t>(myIdx)] > 0.0f) ? static_cast<int>(std::sin(nowSec * 68.0f) * 6.0f) : 0;
     if (kExpandedArena) {
         auto bar = L.plyPvBox;
         bar.x += plyShakeX;
-        drawClothStatus(hum, bar, kEmerald, false);
+        drawClothStatus(hum, bar, false, false);
     } else {
         canvas.fillRect(L.plyBar, ui::rgba(11, 18, 34, 224), 12);
         canvas.strokeRect(L.plyBar, myTurn ? kEmeraldBd : kBorderMuted, 1, 12);
@@ -8148,9 +11864,9 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                             engine_.canPlayEnergyThisTurn(myIdx) ? kGold : kTextDim);
 
     }
-    // 9. FLOATING PLAYER HAND (Zero opaque dock! Tucks smoothly during Board/Target modes)
+    // 9. FLOATING PLAYER HAND (Zero opaque dock! Bigger & lower for easy legibility; grey-out unplayable!)
     if (!kExpandedArena || (duelMode_ == DuelInputMode::BrowseHand && (myTurn || !engine_.isPvpDuel() ? myTurn : true))) {
-        canvas.setClip({0, 0, kExpandedArena ? kW : L.sidebar.x, L.bottomHud.y});
+        canvas.setClip({0, 0, kExpandedArena ? kW : L.sidebar.x, kExpandedArena ? kH : L.bottomHud.y});
         const int hc = static_cast<int>(hum.hand.size());
         const bool tucked = (duelMode_ != DuelInputMode::BrowseHand) || (kExpandedArena && !myTurn && !engine_.isPvpDuel());
         const int topHandIdx = (duelHoverKind_ == DuelHoverKind::HandCard && duelHoverSlot_ >= 0 && duelHoverSlot_ < hc)
@@ -8159,6 +11875,7 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                                           ? duelHandIdx_
                                           : -1);
         auto isHandCardInFlight = [&](int idx) {
+            if (draggingHandCard_ && dragPressHandIdx_ == idx) return true;
             for (const auto& a : duelAnims_) {
                 if (a.kind == DuelAnimKind::DrawFlight && a.playerIdx == myIdx &&
                     a.dstSlot == idx) {
@@ -8198,7 +11915,8 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                     o.fullArt = inst.fullArt;
                     o.compact = true;
                     if (kExpandedArena) engine_.effectiveCost(myIdx, *def, &o.handElementCost, &o.handAnyCost);
-                    o.focused = true;
+                    o.dimmed = (myTurn && !playable);
+                    o.focused = playable;
                     canvas.fillRect({r.x + 6, r.y + 12, r.w, r.h}, ui::rgba(0, 0, 0, 155), 13);
                     drawTcgCard(canvas, fonts, cat, *def, r, nowSec, o);
                     if (playable && myTurn) {
@@ -8305,13 +12023,15 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                                       : std::pair<float, float>{static_cast<float>(L.playmat.x + L.playmat.w / 2),
                                                                 static_cast<float>(a.playerIdx == myIdx ? 840 : 45)};
             const auto& reserve = engine_.player(a.dstPlayerIdx).freeEnergies;
-            const int step = std::min(31, 314 / std::max(1, int(reserve.size())));
+            const ui::Rect dstPvBox = (a.dstPlayerIdx == myIdx ? L.plyPvBox : L.oppPvBox);
+            const int enStartX = dstPvBox.x + dstPvBox.w + 26;
+            const int step = std::min(34, 560 / std::max(1, int(reserve.size())));
             const auto [dx, dy] = kExpandedArena && a.reserveDestination ?
-                                    std::pair<float,float>{float(807 + std::max(0, a.dstSlot) * step),
-                                        float((a.dstPlayerIdx == myIdx ? L.plyPvBox : L.oppPvBox).y + 16)} :
+                                    std::pair<float,float>{float(enStartX + std::max(0, a.dstSlot) * step),
+                                        float(dstPvBox.y + dstPvBox.h / 2)} :
                                   (!a.reserveDestination && a.dstSlot >= 0 && a.dstSlot < 4)
                                       ? slotCenter(a.dstPlayerIdx, a.dstSlot)
-                                      : std::pair<float, float>{static_cast<float>(kExpandedArena ? 807 : (a.dstPlayerIdx == myIdx ? 520 : 1080)),
+                                      : std::pair<float, float>{static_cast<float>(kExpandedArena ? enStartX : (a.dstPlayerIdx == myIdx ? 520 : 1080)),
                                                                 static_cast<float>(a.dstPlayerIdx == myIdx ? L.plyBar.y + 34 : L.oppResBox.y + 36)};
             const float ox = sx + (dx - sx) * u;
             const float oy = sy + (dy - sy) * u + arc * 0.7f;
@@ -8371,44 +12091,74 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                          ui::rgba(6, 10, 20, alpha), 2);
     }
 
-    // Animated Turn & Phase Ribbon Banner
+    // Dramatic Animated Turn & Phase Heraldic Sweep Banner (High-Impact, Zero Menu Feel!)
     if (duelBanner_.active && duelBanner_.durationSec > 0.0f) {
         const float t = std::clamp(duelBanner_.elapsedSec / duelBanner_.durationSec, 0.0f, 1.0f);
-        const float enter = (t < 0.18f) ? easeOutCubic(t / 0.18f) : 1.0f;
+        const float enter = (t < 0.16f) ? easeOutCubic(t / 0.16f) : 1.0f;
         const float exitFade = (t > 0.78f) ? std::clamp(1.0f - (t - 0.78f) / 0.22f, 0.0f, 1.0f) : 1.0f;
-        const uint8_t ba = static_cast<uint8_t>(std::lround(240.0f * enter * exitFade));
-        const int slideX = static_cast<int>(std::lround((1.0f - enter) * -140.0f));
+        const float alphaF = enter * exitFade;
+        const uint8_t ba = static_cast<uint8_t>(std::lround(245.0f * alphaF));
+        const int cy = L.centerStrip.y + L.centerStrip.h / 2;
+        const int bandH = static_cast<int>(std::lround(118.0f * (0.45f + 0.55f * enter)));
+        const int by = cy - bandH / 2;
+        const bool isCombatBanner = (duelBanner_.accent == kGold);
 
-        const int bw = 640;
-        const int bh = 86;
-        const int bx = L.playmat.x + (L.playmat.w - bw) / 2 + slideX;
-        const int by = L.centerStrip.y - 13;
-        const ui::Rect ban{bx, by, bw, bh};
+        // Full-width sweeping dark-velvet cinematic backdrop with subtle top/bottom fades
+        canvas.fillRect({0, by - 14, kW, bandH + 28}, ui::rgba(4, 7, 14, static_cast<uint8_t>(ba * 0.42f)));
+        canvas.fillRect({0, by, kW, bandH},
+                        isCombatBanner ? ui::rgba(28, 12, 16, static_cast<uint8_t>(ba * 0.90f))
+                                       : ui::rgba(10, 16, 30, static_cast<uint8_t>(ba * 0.90f)));
 
-        // Angled ribbon wing flares
-        fillTriangleScan(canvas, static_cast<float>(bx - 38), static_cast<float>(by + bh / 2),
-                         static_cast<float>(bx + 8), static_cast<float>(by + 6),
-                         static_cast<float>(bx + 8), static_cast<float>(by + bh - 6),
-                         ui::withAlpha(duelBanner_.accent, static_cast<uint8_t>(ba * 0.55f)));
-        fillTriangleScan(canvas, static_cast<float>(bx + bw + 38), static_cast<float>(by + bh / 2),
-                         static_cast<float>(bx + bw - 8), static_cast<float>(by + 6),
-                         static_cast<float>(bx + bw - 8), static_cast<float>(by + bh - 6),
-                         ui::withAlpha(duelBanner_.accent, static_cast<uint8_t>(ba * 0.55f)));
+        // Expanding antique-gold filigree top/bottom rails sweeping outward from center
+        const int ruleW = static_cast<int>(std::lround(static_cast<float>(kW) * enter));
+        const int ruleX = (kW - ruleW) / 2;
+        canvas.fillRect({ruleX, by, ruleW, 4}, ui::withAlpha(duelBanner_.accent, ba));
+        canvas.fillRect({ruleX, by + bandH - 4, ruleW, 4}, ui::withAlpha(duelBanner_.accent, ba));
+        canvas.fillRect({ruleX, by + 7, ruleW, 1}, ui::rgba(254, 240, 138, static_cast<uint8_t>(ba * 0.65f)));
+        canvas.fillRect({ruleX, by + bandH - 8, ruleW, 1}, ui::rgba(254, 240, 138, static_cast<uint8_t>(ba * 0.65f)));
 
-        canvas.fillRect({ban.x + 4, ban.y + 6, ban.w, ban.h}, ui::rgba(0, 0, 0, static_cast<uint8_t>(ba * 0.65f)), 16);
-        canvas.fillRect(ban, ui::rgba(10, 17, 34, ba), 16);
-        canvas.strokeRect(ban, ui::withAlpha(duelBanner_.accent, ba), 3, 16);
-        canvas.fillRect({ban.x + 28, ban.y + 4, ban.w - 56, 3}, ui::withAlpha(duelBanner_.accent, ba), 2);
+        // Animated light glint sweeping left-to-right across the banner
+        const int sweepX = static_cast<int>(std::lround(-240.0f + (static_cast<float>(kW) + 480.0f) * t));
+        canvas.gradientH({sweepX, by + 4, 260, bandH - 8},
+                         ui::withAlpha(duelBanner_.accent, 0),
+                         ui::withAlpha(duelBanner_.accent, static_cast<uint8_t>(ba * 0.22f)));
+        canvas.gradientH({sweepX + 260, by + 4, 260, bandH - 8},
+                         ui::withAlpha(duelBanner_.accent, static_cast<uint8_t>(ba * 0.22f)),
+                         ui::withAlpha(duelBanner_.accent, 0));
 
-        const int tw = fonts.bold.measure(duelBanner_.turnTitle, 26);
-        drawOutlinedText(canvas, fonts.bold, duelBanner_.turnTitle,
-                         ban.x + (ban.w - tw) / 2, ban.y + 14, 26,
-                         ui::withAlpha(kTextPrimary, ba), ui::rgba(6, 10, 20, ba), 2);
+        // Central sculpted emblem diamond + heraldic wing flares behind title
+        const int crestW = 760;
+        const int crestX = (kW - crestW) / 2;
+        fillTriangleScan(canvas, static_cast<float>(crestX - 64), static_cast<float>(cy),
+                         static_cast<float>(crestX + 12), static_cast<float>(by + 6),
+                         static_cast<float>(crestX + 12), static_cast<float>(by + bandH - 6),
+                         ui::withAlpha(duelBanner_.accent, static_cast<uint8_t>(ba * 0.42f)));
+        fillTriangleScan(canvas, static_cast<float>(crestX + crestW + 64), static_cast<float>(cy),
+                         static_cast<float>(crestX + crestW - 12), static_cast<float>(by + 6),
+                         static_cast<float>(crestX + crestW - 12), static_cast<float>(by + bandH - 6),
+                         ui::withAlpha(duelBanner_.accent, static_cast<uint8_t>(ba * 0.42f)));
 
-        const int pw = fonts.bold.measure(duelBanner_.phaseLabel, 16);
+        // Impact icon emblem on the left & right flanks of the title
+        const int titlePx = (t < 0.22f) ? (44 - static_cast<int>(std::lround((t / 0.22f) * 6.0f))) : 38;
+        const int tw = fonts.bold.measure(duelBanner_.turnTitle, titlePx);
+        const int tx = (kW - tw) / 2;
+        const int ty = by + 16;
+        if (isCombatBanner) {
+            drawTcgUiIcon(canvas, "icon_atk", tx - 56, ty + 4, 40, 40);
+            drawTcgUiIcon(canvas, "icon_atk", tx + tw + 16, ty + 4, 40, 40);
+        } else {
+            canvas.fillCircle(static_cast<float>(tx - 26), static_cast<float>(ty + 22), 7.0f, ui::withAlpha(duelBanner_.accent, ba));
+            canvas.fillCircle(static_cast<float>(tx + tw + 26), static_cast<float>(ty + 22), 7.0f, ui::withAlpha(duelBanner_.accent, ba));
+        }
+
+        drawOutlinedText(canvas, fonts.bold, duelBanner_.turnTitle, tx, ty, titlePx,
+                         ui::withAlpha(isCombatBanner ? ui::rgba(254, 240, 138) : kTextPrimary, ba),
+                         ui::rgba(6, 10, 20, ba), 3);
+
+        const int pw = fonts.bold.measure(duelBanner_.phaseLabel, 18);
         drawOutlinedText(canvas, fonts.bold, duelBanner_.phaseLabel,
-                         ban.x + (ban.w - pw) / 2, ban.y + 52, 16,
-                         ui::withAlpha(duelBanner_.accent, ba), ui::rgba(6, 10, 20, ba), 1);
+                         (kW - pw) / 2, by + bandH - 36, 18,
+                         ui::withAlpha(duelBanner_.accent, ba), ui::rgba(6, 10, 20, ba), 2);
     }
 
     if (kExpandedArena) {
@@ -8417,46 +12167,23 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
     } else {
         renderDuelInspector(canvas, fonts, nowSec);
     }
-    // 12. BOTTOM CONTEXTUAL CONTROLS BAR
-    if (!kExpandedArena) canvas.fillRect(L.bottomHud, ui::rgba(8, 13, 24, 244));
-    const char* hint = tcgText("[Esq/Dir] Selecionar  •  [Cima/Baixo] Mão / Campo  •  [X] Jogar / Atacar  •  [△] Habilidade  •  [R3] Zoom  •  [R1] Fim Turno  •  [Options] Menu");
-    if (autoPassReady) {
-        hint = tcgText("SEM AÇÕES POSSÍVEIS: [X / R1] Passar Turno Automaticamente   •   [Cima/Baixo] Inspecionar Tabuleiro   •   [Options] Menu");
-    } else if (duelMode_ == DuelInputMode::SelectAttackTarget) {
-        hint = tcgText("ESCOLHA O ALVO DO ATAQUE: [Esq/Dir] Criatura ou PV Direto   •   [X] Confirmar Ataque   •   [O / Esc] Cancelar");
-    } else if (duelMode_ == DuelInputMode::SelectFriendlySlot) {
-        hint = tcgText("ESCOLHA UMA CRIATURA ALIADA: [Esq/Dir] Selecionar Slot   •   [X] Confirmar   •   [O / Esc] Cancelar");
-    } else if (duelMode_ == DuelInputMode::SelectEnemySlot) {
-        hint = tcgText("ESCOLHA UMA CRIATURA INIMIGA: [Esq/Dir] Selecionar Alvo   •   [X] Confirmar   •   [O / Esc] Cancelar");
-    }
+    // 12. ZERO BOTTOM CONTROL LEGEND BAR (strict UX rule: keep arena completely clean!)
     if (kExpandedArena) {
-        const bool targeting = duelMode_ == DuelInputMode::SelectAttackTarget ||
-                               duelMode_ == DuelInputMode::SelectFriendlySlot || duelMode_ == DuelInputMode::SelectEnemySlot;
-        std::string controls = tcgText("[D-pad] Navegar");
-        controls += tcgText("    [×] ");
-        controls += targeting ? tcgText("Confirmar alvo") : autoPassReady ? tcgText("Avançar") : tcgText("Jogar / Atacar");
-        controls += tcgText("    [○] Voltar    [△] Habilidade    [R1] Avançar fase    [Options] Menu");
-        controls += tcgText("    [Touchpad] Mão    [□] Histórico");
-        drawOutlinedText(canvas, fonts.semibold, controls, 34, L.bottomHud.y + 13, 16, kTextPrimary, ui::rgba(28, 16, 9), 1);
-        if (myTurn) {
-            drawOutlinedText(canvas, fonts.semibold, tcgText("[R3] Inspecionar"),
-                             1680, L.bottomHud.y + 13, 16, kTextPrimary, ui::rgba(28, 16, 9), 1);
-            if (duelMode_ == DuelInputMode::BrowseBoard && engine_.stage() != TurnStage::Combat &&
-                !duelPaused_ && !engine_.isGameOver() && !engine_.hasPendingTrapPrompt()) {
-                const std::string label = tcgText("Mão escondida  ·  [Touchpad] Mostrar");
-                const int y = 950 + int(3 * std::sin(nowSec * 3));
-                const int x = kW / 2;
-                drawOutlinedText(canvas, fonts.semibold, label, x - fonts.semibold.measure(label, 18) / 2,
-                                 y - 32, 18, ui::rgba(184, 235, 255), ui::rgba(12, 30, 52), 2);
-                for (int i = 0; i < 2; ++i) {
-                    const int top = y + i * 9;
-                    const auto glow = ui::rgba(82, 198, 255, i ? 230 : 115);
-                    canvas.line(x - 16, top, x, top + 10, 5, glow);
-                    canvas.line(x, top + 10, x + 16, top, 5, glow);
-                }
+        if (myTurn && duelMode_ == DuelInputMode::BrowseBoard && engine_.stage() != TurnStage::Combat &&
+            !duelPaused_ && !engine_.isGameOver() && !engine_.hasPendingTrapPrompt()) {
+            const std::string label = tcgText("Mão escondida");
+            const int y = 1018 + int(3 * std::sin(nowSec * 3));
+            const int x = kW / 2;
+            drawOutlinedText(canvas, fonts.semibold, label, x - fonts.semibold.measure(label, 16) / 2,
+                             y - 26, 16, ui::rgba(184, 235, 255), ui::rgba(12, 30, 52), 2);
+            for (int i = 0; i < 2; ++i) {
+                const int top = y + i * 8;
+                const auto glow = ui::rgba(82, 198, 255, i ? 230 : 115);
+                canvas.line(x - 14, top, x, top + 9, 4, glow);
+                canvas.line(x, top + 9, x + 14, top, 4, glow);
             }
         }
-    } else fonts.semibold.draw(canvas, hint, 34, L.bottomHud.y + 13, 15, autoPassReady ? kGold : kTextSec);
+    }
 
     if (kExpandedArena && showDuelHistory_ && zoomMode_ == CardZoomMode::Off) {
         const ui::Rect panel{1402, 100, 482, 315};
@@ -8476,9 +12203,291 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
         }
     }
 
-    // 13. SUB-MODALS (Energy Choice, Optional Trap Prompt, Pause, Result)
+    // 12a. Curved Targeting Arrows for ALL legal targets (Attack incl. Stealth Direct Attack, Enemy Spells, Friendly Spells/Equip/Energy!)
+    if (myTurn && !duelPaused_ && !engine_.isGameOver() && !engine_.hasPendingTrapPrompt() &&
+        (duelMode_ == DuelInputMode::SelectAttackTarget ||
+         duelMode_ == DuelInputMode::SelectEnemySlot ||
+         duelMode_ == DuelInputMode::SelectFriendlySlot)) {
+        float sx = static_cast<float>(kW / 2), sy = static_cast<float>(kH - 120);
+        if (duelMode_ == DuelInputMode::SelectAttackTarget && duelBoardSlot_ >= 0 && duelBoardSlot_ < 4) {
+            const ui::Rect sr = L.plyCreatures[static_cast<size_t>(duelBoardSlot_)];
+            sx = static_cast<float>(sr.x + sr.w / 2);
+            sy = static_cast<float>(sr.y + 18);
+        } else if (pendingHandCardIdx_ >= 0 && pendingHandCardIdx_ < static_cast<int>(hum.hand.size())) {
+            const ui::Rect hr = duelHandCardRect(L, static_cast<int>(hum.hand.size()), pendingHandCardIdx_, false, true);
+            sx = static_cast<float>(hr.x + hr.w / 2);
+            sy = static_cast<float>(hr.y + 18);
+        }
+
+        if (duelMode_ == DuelInputMode::SelectAttackTarget) {
+            const bool directOk = engine_.canAttackDirect(myIdx, duelBoardSlot_);
+            // Draw unselected arrows first, then selected arrow ON TOP!
+            for (int pass = 0; pass < 2; ++pass) {
+                for (int s = 0; s < 4; ++s) {
+                    if (!opp.creatures[static_cast<size_t>(s)].has_value()) continue;
+                    const bool isSel = (duelTargetSlot_ == s);
+                    if ((pass == 0) == isSel) continue;
+                    const ui::Rect tr = L.oppCreatures[static_cast<size_t>(s)];
+                    drawDuelTargetArrow(canvas, sx, sy, static_cast<float>(tr.x + tr.w / 2), static_cast<float>(tr.y + tr.h / 2), isSel, true, nowSec);
+                }
+                if (directOk) {
+                    const bool isSel = (duelTargetSlot_ == -1);
+                    if ((pass == 0) != isSel) {
+                        const float htx = static_cast<float>(L.oppPvBox.x + L.oppPvBox.w / 2);
+                        const float hty = static_cast<float>(L.oppPvBox.y + L.oppPvBox.h / 2);
+                        drawDuelTargetArrow(canvas, sx, sy, htx, hty, isSel, true, nowSec);
+                        // Clear glowing Direct Attack badge on Enemy Hero bar so Stealth/Direct attack is 100% intuitive!
+                        const ui::Rect badge{L.oppPvBox.x + L.oppPvBox.w / 2 - 84, L.oppPvBox.y + L.oppPvBox.h + 4, 168, 24};
+                        canvas.fillRect(badge, isSel ? ui::rgba(185, 28, 42, 242) : ui::rgba(28, 20, 16, 225), 6);
+                        canvas.strokeRect(badge, isSel ? ui::rgba(254, 240, 138, 255) : ui::rgba(234, 179, 54, 210), isSel ? 2 : 1, 6);
+                        const char* daTxt = tcgText("ATAQUE DIRETO!");
+                        fonts.bold.draw(canvas, daTxt, badge.x + (badge.w - fonts.bold.measure(daTxt, 12)) / 2,
+                                        fonts.bold.centeredY(badge.y, badge.h, 12), 12,
+                                        isSel ? ui::rgba(255, 252, 232) : ui::rgba(253, 224, 71));
+                    }
+                }
+            }
+        } else if (duelMode_ == DuelInputMode::SelectEnemySlot) {
+            const TcgCardDef* pendingDef = (pendingHandCardIdx_ >= 0 && pendingHandCardIdx_ < static_cast<int>(hum.hand.size()))
+                                               ? cat.findCard(hum.hand[static_cast<size_t>(pendingHandCardIdx_)].cardId)
+                                               : nullptr;
+            const bool allowOppPv = (pendingDef && pendingDef->effectId == TcgEffectId::OnEnterDamageEnemy);
+            for (int pass = 0; pass < 2; ++pass) {
+                for (int s = 0; s < 4; ++s) {
+                    if (!opp.creatures[static_cast<size_t>(s)].has_value()) continue;
+                    const bool isSel = (duelTargetSlot_ == s);
+                    if ((pass == 0) == isSel) continue;
+                    const ui::Rect tr = L.oppCreatures[static_cast<size_t>(s)];
+                    drawDuelTargetArrow(canvas, sx, sy, static_cast<float>(tr.x + tr.w / 2), static_cast<float>(tr.y + tr.h / 2), isSel, true, nowSec);
+                }
+                if (allowOppPv) {
+                    const bool isSel = (duelTargetSlot_ == -1);
+                    if ((pass == 0) != isSel) {
+                        const float htx = static_cast<float>(L.oppPvBox.x + L.oppPvBox.w / 2);
+                        const float hty = static_cast<float>(L.oppPvBox.y + L.oppPvBox.h / 2);
+                        drawDuelTargetArrow(canvas, sx, sy, htx, hty, isSel, true, nowSec);
+                        const ui::Rect badge{L.oppPvBox.x + L.oppPvBox.w / 2 - 84, L.oppPvBox.y + L.oppPvBox.h + 4, 168, 24};
+                        canvas.fillRect(badge, isSel ? ui::rgba(185, 28, 42, 242) : ui::rgba(28, 20, 16, 225), 6);
+                        canvas.strokeRect(badge, isSel ? ui::rgba(254, 240, 138, 255) : ui::rgba(234, 179, 54, 210), isSel ? 2 : 1, 6);
+                        const char* daTxt = tcgText("PV DO OPONENTE!");
+                        fonts.bold.draw(canvas, daTxt, badge.x + (badge.w - fonts.bold.measure(daTxt, 12)) / 2,
+                                        fonts.bold.centeredY(badge.y, badge.h, 12), 12,
+                                        isSel ? ui::rgba(255, 252, 232) : ui::rgba(253, 224, 71));
+                    }
+                }
+            }
+        } else if (duelMode_ == DuelInputMode::SelectFriendlySlot) {
+            for (int pass = 0; pass < 2; ++pass) {
+                for (int s = 0; s < 4; ++s) {
+                    if (!hum.creatures[static_cast<size_t>(s)].has_value()) continue;
+                    const bool isSel = (duelTargetSlot_ == s);
+                    if ((pass == 0) == isSel) continue;
+                    const ui::Rect tr = L.plyCreatures[static_cast<size_t>(s)];
+                    drawDuelTargetArrow(canvas, sx, sy, static_cast<float>(tr.x + tr.w / 2), static_cast<float>(tr.y + tr.h / 2), isSel, false, nowSec);
+                }
+            }
+        }
+    }
+
+    // 12a-drag-atk. Live Click-and-Drag Attack Aiming Arrow (Mouse & Touch!)
+    if (draggingAttacker_ && dragAttackerSlot_ >= 0 && dragAttackerSlot_ < 4 &&
+        myTurn && !duelPaused_ && !engine_.isGameOver() && !engine_.hasPendingTrapPrompt()) {
+        const ui::Rect sr = L.plyCreatures[static_cast<size_t>(dragAttackerSlot_)];
+        const float sx = static_cast<float>(sr.x + sr.w / 2);
+        const float sy = static_cast<float>(sr.y + 18);
+        const bool directOk = engine_.canAttackDirect(myIdx, dragAttackerSlot_);
+
+        // Subtle guide arrows to all legal targets so player sees valid attacks immediately while dragging
+        for (int s = 0; s < 4; ++s) {
+            if (!opp.creatures[static_cast<size_t>(s)].has_value()) continue;
+            if (duelTargetSlot_ == s) continue;
+            const ui::Rect tr = L.oppCreatures[static_cast<size_t>(s)];
+            drawDuelTargetArrow(canvas, sx, sy, static_cast<float>(tr.x + tr.w / 2), static_cast<float>(tr.y + tr.h / 2), false, true, nowSec);
+        }
+        if (directOk && duelTargetSlot_ != -1) {
+            const float htx = static_cast<float>(L.oppPvBox.x + L.oppPvBox.w / 2);
+            const float hty = static_cast<float>(L.oppPvBox.y + L.oppPvBox.h / 2);
+            drawDuelTargetArrow(canvas, sx, sy, htx, hty, false, true, nowSec);
+        }
+        // Bold active aiming arrow snapping to hovered legal target OR following cursor!
+        float tx = static_cast<float>(dragCurX_);
+        float ty = static_cast<float>(dragCurY_);
+        if (duelTargetSlot_ >= 0 && duelTargetSlot_ < 4 && opp.creatures[static_cast<size_t>(duelTargetSlot_)].has_value()) {
+            const ui::Rect tr = L.oppCreatures[static_cast<size_t>(duelTargetSlot_)];
+            tx = static_cast<float>(tr.x + tr.w / 2);
+            ty = static_cast<float>(tr.y + tr.h / 2);
+            canvas.strokeRect({tr.x - 5, tr.y - 5, tr.w + 10, tr.h + 10}, ui::rgba(254, 240, 138, 255), 4, 14);
+        } else if (duelTargetSlot_ == -1 && directOk) {
+            tx = static_cast<float>(L.oppPvBox.x + L.oppPvBox.w / 2);
+            ty = static_cast<float>(L.oppPvBox.y + L.oppPvBox.h / 2);
+        }
+        drawDuelTargetArrow(canvas, sx, sy, tx, ty, true, true, nowSec);
+    }
+
+    // 12a-drag. Live Drag-and-Drop Card Visual + Friendly Creature Highlight (Mouse & Touch!)
+    if (draggingHandCard_ && dragPressHandIdx_ >= 0 && dragPressHandIdx_ < static_cast<int>(hum.hand.size()) &&
+        myTurn && !duelPaused_ && !engine_.isGameOver()) {
+        const auto& dInst = hum.hand[static_cast<size_t>(dragPressHandIdx_)];
+        if (const TcgCardDef* dDef = cat.findCard(dInst.cardId)) {
+            if (dDef->kind == TcgCardKind::Energy && dragCurY_ < 760) {
+                if (dragHoverFriendlySlot_ >= 0 && dragHoverFriendlySlot_ < 4 &&
+                    hum.creatures[static_cast<size_t>(dragHoverFriendlySlot_)].has_value()) {
+                    const ui::Rect hr = L.plyCreatures[static_cast<size_t>(dragHoverFriendlySlot_)];
+                    canvas.fillRect({hr.x - 6, hr.y - 6, hr.w + 12, hr.h + 12}, ui::rgba(250, 204, 21, 56), 14);
+                    canvas.strokeRect({hr.x - 4, hr.y - 4, hr.w + 8, hr.h + 8}, ui::rgba(253, 224, 71, 255), 4, 13);
+                    const char* lbl = tcgText("LIGAR ENERGIA (+100/+100)");
+                    const int lw = fonts.bold.measure(lbl, 13) + 20;
+                    const ui::Rect tag{hr.x + (hr.w - lw) / 2, hr.y - 30, lw, 24};
+                    canvas.fillRect(tag, ui::rgba(14, 48, 34, 242), 7);
+                    canvas.strokeRect(tag, ui::rgba(253, 224, 71, 245), 2, 7);
+                    fonts.bold.draw(canvas, lbl, tag.x + 10, fonts.bold.centeredY(tag.y, tag.h, 13), 13, ui::rgba(254, 243, 199));
+                } else {
+                    const char* lbl = tcgText("SOLTAR NA RESERVA LIVRE");
+                    const int lw = fonts.bold.measure(lbl, 14) + 28;
+                    const ui::Rect tag{dragCurX_ - lw / 2, dragCurY_ - 160, lw, 28};
+                    canvas.fillRect(tag, ui::rgba(12, 24, 44, 238), 8);
+                    canvas.strokeRect(tag, kGold, 2, 8);
+                    fonts.bold.draw(canvas, lbl, tag.x + 14, fonts.bold.centeredY(tag.y, tag.h, 14), 14, kGold);
+                }
+            }
+            const ui::Rect dr{dragCurX_ - 96, dragCurY_ - 134, 192, 268};
+            canvas.fillRect({dr.x + 8, dr.y + 14, dr.w, dr.h}, ui::rgba(0, 0, 0, 150), 12);
+            TcgCardRenderOptions dro{};
+            dro.foil = dInst.foil;
+            dro.fullArt = dInst.fullArt;
+            dro.compact = true;
+            dro.focused = true;
+            drawTcgCard(canvas, fonts, cat, *dDef, dr, nowSec, dro);
+        }
+    }
+
+    // 12b. Proximity Keyword & Equipped Items Tooltips during Duel Arena:
+    // Positioned RIGHT BESIDE the hovered/selected card (never stuck in a distant corner!)
+    if (!duelPaused_ && !engine_.isGameOver() && duelMode_ != DuelInputMode::EnergyChoice &&
+        duelMode_ != DuelInputMode::SelectGraveyardCard && duelMode_ != DuelInputMode::SelectFreeEnergyAttach &&
+        !draggingHandCard_ && !draggingAttacker_) {
+        const TcgCardDef* selDef = nullptr;
+        const TcgFieldCreature* selBoardCr = nullptr;
+        ui::Rect selCardAnchor{kW - 386, 126, 226, 320};
+        const int hc = static_cast<int>(hum.hand.size());
+        const bool tucked = (duelMode_ != DuelInputMode::BrowseHand) || (kExpandedArena && !myTurn && !engine_.isPvpDuel());
+        if (duelHoverKind_ == DuelHoverKind::PlayerCreature && duelHoverSlot_ >= 0 && duelHoverSlot_ < 4 && hum.creatures[duelHoverSlot_].has_value()) {
+            selBoardCr = &*hum.creatures[duelHoverSlot_];
+            selDef = cat.findCard(selBoardCr->card.cardId);
+            selCardAnchor = L.plyCreatures[static_cast<size_t>(duelHoverSlot_)];
+        } else if (duelHoverKind_ == DuelHoverKind::EnemyCreature && duelHoverSlot_ >= 0 && duelHoverSlot_ < 4 && opp.creatures[duelHoverSlot_].has_value()) {
+            selBoardCr = &*opp.creatures[duelHoverSlot_];
+            selDef = cat.findCard(selBoardCr->card.cardId);
+            selCardAnchor = L.oppCreatures[static_cast<size_t>(duelHoverSlot_)];
+        } else if (duelHoverKind_ == DuelHoverKind::HandCard && duelHoverSlot_ >= 0 && duelHoverSlot_ < hc) {
+            selDef = cat.findCard(hum.hand[static_cast<size_t>(duelHoverSlot_)].cardId);
+            selCardAnchor = duelHandCardRect(L, hc, duelHoverSlot_, !tucked, tucked);
+        } else if (!usingPointerInput_ && duelMode_ == DuelInputMode::BrowseHand && duelHandIdx_ >= 0 && duelHandIdx_ < hc) {
+            if (profile_.showKeywordHints) {
+                selDef = cat.findCard(hum.hand[static_cast<size_t>(duelHandIdx_)].cardId);
+                selCardAnchor = duelHandCardRect(L, hc, duelHandIdx_, !tucked, tucked);
+            }
+        } else if (!usingPointerInput_ && duelMode_ == DuelInputMode::BrowseBoard && duelBoardSlot_ >= 0 && duelBoardSlot_ < 4 && hum.creatures[duelBoardSlot_].has_value()) {
+            selBoardCr = &*hum.creatures[duelBoardSlot_];
+            selCardAnchor = L.plyCreatures[static_cast<size_t>(duelBoardSlot_)];
+            if (profile_.showKeywordHints) selDef = cat.findCard(selBoardCr->card.cardId);
+        } else if (!usingPointerInput_ && (duelMode_ == DuelInputMode::SelectAttackTarget || duelMode_ == DuelInputMode::SelectEnemySlot) &&
+                   duelTargetSlot_ >= 0 && duelTargetSlot_ < 4 && opp.creatures[duelTargetSlot_].has_value()) {
+            selBoardCr = &*opp.creatures[duelTargetSlot_];
+            selCardAnchor = L.oppCreatures[static_cast<size_t>(duelTargetSlot_)];
+            if (profile_.showKeywordHints) selDef = cat.findCard(selBoardCr->card.cardId);
+        } else if (!usingPointerInput_ && duelMode_ == DuelInputMode::SelectFriendlySlot &&
+                   duelTargetSlot_ >= 0 && duelTargetSlot_ < 4 && hum.creatures[duelTargetSlot_].has_value()) {
+            selBoardCr = &*hum.creatures[duelTargetSlot_];
+            selCardAnchor = L.plyCreatures[static_cast<size_t>(duelTargetSlot_)];
+            if (profile_.showKeywordHints) selDef = cat.findCard(selBoardCr->card.cardId);
+        }
+
+        int kwBottomY = -1;
+        int kwSideX = -1;
+        if (selDef) {
+            const uint32_t kwBits = selDef->effectiveKeywords();
+            const auto kwInfo = explainPrimaryKeyword(*selDef);
+            if (kwBits != 0 && kwInfo.title && kwInfo.desc) {
+                const int kwW = 340;
+                const int kwH = 122;
+                int kwX = (selCardAnchor.x + selCardAnchor.w + 14 + kwW <= kW - 16)
+                              ? (selCardAnchor.x + selCardAnchor.w + 14)
+                              : (selCardAnchor.x - kwW - 14);
+                kwX = std::clamp(kwX, 16, kW - kwW - 16);
+                const int kwY = std::clamp(selCardAnchor.y + 8, 86, kH - kwH - 22);
+                drawKeywordHintPopup(canvas, fonts, {kwX, kwY, kwW, kwH}, kwInfo, kwBits);
+                kwSideX = kwX;
+                kwBottomY = kwY + kwH + 10;
+            }
+        }
+        // Equipment Effect Tooltip right beside the selected/hovered creature card (stacked neatly below keyword tooltip if both shown!)
+        if (selBoardCr && !selBoardCr->equipments.empty()) {
+            const int tipW = 340;
+            struct EqEntry { std::string title; std::string bonus; std::vector<std::string> lines; };
+            std::vector<EqEntry> eqList;
+            int contentH = 44;
+            for (const auto& eq : selBoardCr->equipments) {
+                const TcgCardDef* ed = cat.findCard(eq.cardId);
+                if (!ed) continue;
+                EqEntry e;
+                e.title = ed->name;
+                if (ed->atk > 0 && ed->hp > 0) e.bonus = "+" + std::to_string(ed->atk) + " ATK  /  +" + std::to_string(ed->hp) + " HP";
+                else if (ed->atk > 0) e.bonus = "+" + std::to_string(ed->atk) + " ATK";
+                else if (ed->hp > 0) e.bonus = "+" + std::to_string(ed->hp) + " HP";
+                e.lines = fonts.regular.wrap(ed->text, 13, tipW - 32, 3);
+                contentH += 24 + (e.bonus.empty() ? 0 : 18) + static_cast<int>(e.lines.size()) * 17 + 14;
+                eqList.push_back(std::move(e));
+            }
+            if (!eqList.empty()) {
+                const int tipH = std::max(92, contentH + 8);
+                int tipX = (kwSideX >= 0) ? kwSideX
+                                          : ((selCardAnchor.x + selCardAnchor.w + 14 + tipW <= kW - 16)
+                                                 ? (selCardAnchor.x + selCardAnchor.w + 14)
+                                                 : (selCardAnchor.x - tipW - 14));
+                tipX = std::clamp(tipX, 16, kW - tipW - 16);
+                const int desiredY = (kwBottomY > 0) ? kwBottomY : (selCardAnchor.y + 12);
+                const int tipY = std::clamp(desiredY, 92, kH - tipH - 20);
+                const ui::Rect tipR{tipX, tipY, tipW, tipH};
+                canvas.fillRect({tipR.x + 5, tipR.y + 6, tipR.w, tipR.h}, ui::rgba(0, 0, 0, 170), 12);
+                canvas.fillRect(tipR, ui::rgba(22, 16, 36, 246), 12);
+                canvas.strokeRect(tipR, ui::rgba(232, 192, 102, 235), 2, 12);
+                canvas.fillRect({tipR.x + 2, tipR.y + 2, tipR.w - 4, 34}, ui::rgba(56, 28, 92, 210), 10);
+                drawTcgUiIcon(canvas, "icon_equipment", tipR.x + 12, tipR.y + 8, 20, 20);
+                fonts.bold.draw(canvas, tcgText("EQUIPAMENTOS ATIVOS"), tipR.x + 38, tipR.y + 11, 13, ui::rgba(253, 224, 71));
+                int ey = tipR.y + 44;
+                for (size_t i = 0; i < eqList.size(); ++i) {
+                    if (i > 0) {
+                        canvas.fillRect({tipR.x + 16, ey - 6, tipR.w - 32, 1}, ui::rgba(232, 192, 102, 85));
+                    }
+                    fonts.bold.drawTruncated(canvas, eqList[i].title, tipR.x + 16, ey, 14, tipW - 32, ui::rgba(255, 246, 214));
+                    ey += 20;
+                    if (!eqList[i].bonus.empty()) {
+                        fonts.bold.draw(canvas, eqList[i].bonus, tipR.x + 16, ey, 12, ui::rgba(192, 132, 252));
+                        ey += 18;
+                    }
+                    for (const auto& ln : eqList[i].lines) {
+                        fonts.regular.draw(canvas, ln, tipR.x + 16, ey, 13, ui::rgba(226, 232, 240));
+                        ey += 17;
+                    }
+                    ey += 12;
+                }
+            }
+        }
+    }
+
+    // 13. SUB-MODALS (Tutorial Guide, Energy Choice, Free-Energy Relink, Graveyard Revive, Optional Trap Prompt, Pause, Result)
+    if (tutorialLesson_ >= 0 && !duelPaused_ && !engine_.isGameOver()) {
+        renderTutorialGuideBanner(canvas, fonts, nowSec);
+    }
     if (duelMode_ == DuelInputMode::EnergyChoice) {
         renderEnergyChoiceOverlay(canvas, fonts, nowSec);
+    }
+    if (duelMode_ == DuelInputMode::SelectFreeEnergyAttach) {
+        renderFreeEnergyPickerOverlay(canvas, fonts, nowSec);
+    }
+    if (duelMode_ == DuelInputMode::SelectGraveyardCard) {
+        renderGraveyardPickerOverlay(canvas, fonts, nowSec);
     }
     if (engine_.hasPendingTrapPrompt()) {
         renderTrapPromptOverlay(canvas, fonts, nowSec);
@@ -8491,6 +12500,311 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
     }
 }
 
+void TcgUi::renderGraveyardPickerOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
+    const auto& cat = TcgCatalog::shared();
+    const int myIdx = duelMyPlayerIdx();
+    const auto& hum = engine_.player(myIdx);
+    const int cnt = std::min<int>(static_cast<int>(pendingGraveyardChoices_.size()), 5);
+    if (cnt <= 0) return;
+
+    canvas.fillRect({0, 0, kW, kH}, ui::rgba(6, 10, 18, 188));
+    const int cardW = 190, cardH = 266, gap = 22;
+    const int totW = cnt * cardW + std::max(0, cnt - 1) * gap;
+    const int boxW = std::max(640, totW + 84);
+    const ui::Rect box{(kW - boxW) / 2, 270, boxW, 470};
+    canvas.fillRect({box.x + 6, box.y + 8, box.w, box.h}, ui::rgba(0, 0, 0, 165), 18);
+    canvas.fillRect(box, ui::rgba(14, 22, 36, 248), 18);
+    canvas.strokeRect(box, ui::rgba(232, 192, 102, 235), 2, 18);
+
+    const char* title = tcgText("ESCOLHA 1 CRIATURA DO CEMITÉRIO PARA REVIVER");
+    fonts.bold.draw(canvas, title, box.x + (box.w - fonts.bold.measure(title, 20)) / 2, box.y + 28, 20, kGold);
+    const char* sub = tcgText("Usa 1 Energia livre da reserva e invoca a criatura escolhida em campo.");
+    fonts.regular.draw(canvas, sub, box.x + (box.w - fonts.regular.measure(sub, 14)) / 2, box.y + 58, 14, kTextSec);
+
+    const int sx = box.x + (box.w - totW) / 2;
+    const int cy = box.y + 92;
+    const int selIdx = std::clamp(graveyardPickerFocusIdx_, 0, cnt - 1);
+    for (int i = 0; i < cnt; ++i) {
+        const int gi = pendingGraveyardChoices_[static_cast<size_t>(i)];
+        if (gi < 0 || gi >= static_cast<int>(hum.graveyard.size())) continue;
+        const auto& inst = hum.graveyard[static_cast<size_t>(gi)];
+        const TcgCardDef* def = cat.findCard(inst.cardId);
+        if (!def) continue;
+        const ui::Rect cr{sx + i * (cardW + gap), cy, cardW, cardH};
+        const bool isSel = (i == selIdx);
+        canvas.fillRect({cr.x + 4, cr.y + 6, cr.w, cr.h}, ui::rgba(0, 0, 0, 150), 10);
+        TcgCardRenderOptions co{};
+        co.foil = inst.foil;
+        co.fullArt = inst.fullArt;
+        co.focused = isSel;
+        co.compact = false;
+        drawTcgCard(canvas, fonts, cat, *def, cr, nowSec, co);
+        if (isSel) {
+            canvas.strokeRect({cr.x - 4, cr.y - 4, cr.w + 8, cr.h + 8}, ui::rgba(253, 224, 71, 255), 3, 11);
+        }
+    }
+
+    const ui::Rect cancelBtn{box.x + (box.w - 220) / 2, box.y + box.h - 68, 220, 46};
+    online::drawOnlinePlaqueButton(canvas, fonts, cancelBtn, online::OnlineArtId::PlaqueModalCancel,
+                                   tcgText("Cancelar"), false, kDanger, false, 15, nowSec);
+}
+
+void TcgUi::renderFreeEnergyPickerOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
+    const auto& cat = TcgCatalog::shared();
+    const int myIdx = duelMyPlayerIdx();
+    const auto& hum = engine_.player(myIdx);
+    const int cnt = std::min<int>(static_cast<int>(hum.freeEnergies.size()), 10);
+
+    canvas.fillRect({0, 0, kW, kH}, ui::rgba(6, 10, 18, 185));
+    const ui::Rect box{kW / 2 - 420, 260, 840, 440};
+    canvas.fillRect({box.x + 6, box.y + 8, box.w, box.h}, ui::rgba(0, 0, 0, 170), 18);
+    canvas.fillRect(box, ui::rgba(14, 22, 36, 248), 18);
+    canvas.strokeRect(box, ui::rgba(232, 192, 102, 240), 2, 18);
+
+    std::string cardName = tcgText("Criatura");
+    if (pendingHandCardIdx_ >= 0 && pendingHandCardIdx_ < static_cast<int>(hum.hand.size())) {
+        if (const TcgCardDef* def = cat.findCard(hum.hand[static_cast<size_t>(pendingHandCardIdx_)].cardId)) {
+            cardName = def->name;
+        }
+    }
+    int chosenCnt = 0;
+    for (int i = 0; i < cnt; ++i) if (freeEnergyAttachMask_ & (1u << i)) ++chosenCnt;
+
+    const std::string title = cardName + tcgText(" — RELIGAR ENERGIAS LIVRES (") +
+                              std::to_string(chosenCnt) + "/" + std::to_string(freeEnergyAttachMax_) + ")";
+    fonts.bold.draw(canvas, title, box.x + (box.w - fonts.bold.measure(title, 22)) / 2, box.y + 30, 22, kGold);
+    const char* sub = tcgText("Escolha 0 ou mais Energias do seu campo para ligar nesta criatura ao entrar.");
+    fonts.regular.draw(canvas, sub, box.x + (box.w - fonts.regular.measure(sub, 15)) / 2, box.y + 64, 15, kTextSec);
+
+    const int medSpacing = 74;
+    const int totalMedW = cnt * medSpacing;
+    const int medStartX = box.x + (box.w - totalMedW) / 2 + medSpacing / 2;
+    const int medY = box.y + 215;
+
+    for (int i = 0; i < cnt; ++i) {
+        const int cx = medStartX + i * medSpacing;
+        const bool selected = (freeEnergyAttachMask_ & (1u << i)) != 0;
+        const bool focused = (freeEnergyPickerFocus_ == i);
+        const auto& fe = hum.freeEnergies[static_cast<size_t>(i)];
+        const auto ev = elementVisual(fe.element);
+
+        if (selected) {
+            canvas.fillCircle(static_cast<float>(cx), static_cast<float>(medY), 34.0f, ui::withAlpha(kGold, 85));
+            canvas.strokeCircle(static_cast<float>(cx), static_cast<float>(medY), 33.0f, 3.0f, ui::rgba(254, 240, 138, 255));
+        } else if (focused) {
+            canvas.strokeCircle(static_cast<float>(cx), static_cast<float>(medY), 32.0f, 2.5f, kBorderFocus);
+        }
+        canvas.fillCircle(static_cast<float>(cx), static_cast<float>(medY), 26.0f,
+                          selected ? ui::rgba(24, 34, 54, 252) : ui::rgba(16, 20, 32, 235));
+        canvas.strokeCircle(static_cast<float>(cx), static_cast<float>(medY), 26.0f, 2.0f, ev.color);
+        drawTcgElementIcon(canvas, cx, medY, 19, fe.element);
+
+        const char* st = selected ? tcgText("LIGAR") : (fe.spent ? tcgText("Gasta") : tcgText("Livre"));
+        fonts.bold.draw(canvas, st, cx - fonts.bold.measure(st, 12) / 2, medY + 38, 12,
+                        selected ? kGold : (fe.spent ? kTextDim : kEmerald));
+    }
+
+    const ui::Rect confirmBtn{box.x + box.w / 2 - 236, box.y + box.h - 82, 224, 52};
+    const ui::Rect cancelBtn{box.x + box.w / 2 + 12, box.y + box.h - 82, 224, 52};
+    const std::string confLbl = (chosenCnt == 0)
+                                    ? std::string(tcgText("Invocar (0 Energias)"))
+                                    : (tcgText("Invocar (+") + std::to_string(chosenCnt) + tcgText(" Energ.)"));
+    online::drawOnlinePlaqueButton(canvas, fonts, confirmBtn, online::OnlineArtId::PlaqueHeroIdle,
+                                   confLbl, freeEnergyPickerFocus_ == cnt, kEmerald, false, 15, nowSec, true);
+    online::drawOnlinePlaqueButton(canvas, fonts, cancelBtn, online::OnlineArtId::PlaqueModalCancel,
+                                   tcgText("Cancelar"), freeEnergyPickerFocus_ == cnt + 1, kDanger, false, 15, nowSec);
+}
+
+void TcgUi::renderTutorialSelect(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
+    if (const auto* bg = online::loadOnlineUiArt(online::OnlineArtId::BgAstrolabeCloth);
+        bg && bg->w == kW && bg->h == kH) {
+        canvas.drawImage(*bg, 0, 0);
+    } else {
+        canvas.gradientV({0, 0, kW, kH}, ui::rgba(10, 18, 36), ui::rgba(5, 10, 20));
+    }
+    canvas.gradientV({0, 0, kW, 140}, ui::rgba(4, 8, 18, 232), ui::rgba(4, 8, 18, 0));
+
+    const ui::Rect backBtn{44, 28, 176, 46};
+    online::drawOnlinePlaqueButton(canvas, fonts, backBtn, online::OnlineArtId::PlaqueBackSec,
+                                   tcgText("VOLTAR"), tutorialFocusIdx_ == 4 || tutorialHoverIdx_ == 4, kGold, false, 14, nowSec);
+
+    canvas.fillRect({238, 28, 1, 46}, ui::rgba(216, 173, 78, 120));
+    fonts.bold.draw(canvas, tcgText("ACADEMIA DO REINO • OPCIONAL & REJOGÁVEL"), 256, 26, 13, kGold);
+    fonts.bold.draw(canvas, tcgText("TUTORIAL INTERATIVO DE PSBOX TCG"), 256, 44, 24, ui::rgba(253, 241, 200));
+
+    struct LessonSpec {
+        const char* tag;
+        const char* title;
+        const char* summary;
+        const char* tip1;
+        const char* tip2;
+        const char* tip3;
+        TcgElement elem;
+    };
+    static constexpr LessonSpec kLessons[4] = {
+        {
+            "LIÇÃO 1", "Fundamentos & Energia",
+            "Aprenda o ritmo base de cada turno: invocar criaturas e gerir sua Reserva de Energia.",
+            "• Máximo de 1 Criatura invocada por turno",
+            "• Reserva Livre paga custos; Ligar dá +100/+100",
+            "• Energia sem criatura em campo vai direto à Reserva",
+            TcgElement::Fire
+        },
+        {
+            "LIÇÃO 2", "Combate, Atributos & Alvos",
+            "Domine palavras-chave táticas e o ataque por clique ou arrasto direto no campo.",
+            "• Furtivo ignora defensores e ataca PV direto",
+            "• Perfurar causa dano excedente nos PV inimigos",
+            "• Arraste sua criatura até o alvo na Fase de Combate",
+            TcgElement::Frost
+        },
+        {
+            "LIÇÃO 3", "Equipamentos, Campos & Traps",
+            "Amplifique suas criaturas com armas, auras de Campo e Armadilhas surpresa.",
+            "• Fichas de Equipamento e tooltips ao lado da carta",
+            "• Campos mudam as regras do seu lado da arena",
+            "• Armadilhas permitem escolher Ativar ou Guardar",
+            TcgElement::Shadow
+        },
+        {
+            "LIÇÃO 4", "Estratégia & Deck Building",
+            "Monte decks equilibrados e explore sinergias avançadas como a Valquíria Solar.",
+            "• Base ideal: 10–12 Criaturas, 10–12 Energias",
+            "• 6–8 Suportes (Magias, Equipamentos, Campos, Traps)",
+            "• Combine 1 ou 2 elementos com boa curva de custo",
+            TcgElement::Light
+        }
+    };
+
+    for (int i = 0; i < 4; ++i) {
+        const auto& L = kLessons[i];
+        const auto ev = elementVisual(L.elem);
+        const bool foc = (tutorialFocusIdx_ == i || tutorialHoverIdx_ == i);
+        const bool done = tutorialCompleted_[static_cast<size_t>(i)];
+        const ui::Rect card{56 + i * 458, 198, 434, 720};
+
+        canvas.fillRect({card.x + 5, card.y + 8, card.w, card.h}, ui::rgba(0, 0, 0, 165), 18);
+        canvas.fillRect(card, foc ? ui::rgba(18, 30, 52, 248) : ui::rgba(11, 19, 36, 238), 18);
+        canvas.strokeRect(card, foc ? ui::rgba(254, 240, 138, 255) : ui::rgba(216, 173, 78, 150), foc ? 3 : 2, 18);
+        canvas.fillRect({card.x + 2, card.y + 2, card.w - 4, 8}, ev.color, 6);
+
+        // Element medallion crest at top center
+        const int medX = card.x + card.w / 2;
+        const int medY = card.y + 92;
+        canvas.fillCircle(static_cast<float>(medX), static_cast<float>(medY), 46.0f, ui::withAlpha(ev.color, 55));
+        canvas.fillCircle(static_cast<float>(medX), static_cast<float>(medY), 38.0f, ui::rgba(14, 20, 34, 248));
+        canvas.strokeCircle(static_cast<float>(medX), static_cast<float>(medY), 38.0f, 2.5f, kGold);
+        drawTcgElementIcon(canvas, medX, medY, 26, L.elem);
+
+        // Lesson number + completion status pill
+        const std::string tagStr = done ? (std::string(tcgText(L.tag)) + tcgText(" • CONCLUÍDA")) : std::string(tcgText(L.tag));
+        const int tw = fonts.bold.measure(tagStr, 13) + 22;
+        const ui::Rect pill{card.x + (card.w - tw) / 2, card.y + 150, tw, 26};
+        canvas.fillRect(pill, done ? ui::rgba(6, 78, 59, 230) : ui::rgba(28, 36, 56, 230), 13);
+        canvas.strokeRect(pill, done ? kEmerald : kGold, 1, 13);
+        fonts.bold.draw(canvas, tagStr, pill.x + 11, fonts.bold.centeredY(pill.y, pill.h, 13), 13, done ? kEmerald : kGold);
+
+        const int titleW = fonts.bold.measure(tcgText(L.title), 24);
+        fonts.bold.drawTruncated(canvas, tcgText(L.title), card.x + std::max(20, (card.w - titleW) / 2), card.y + 194, 24, card.w - 40, kTextPrimary);
+
+        int ty = card.y + 242;
+        for (const auto& ln : fonts.regular.wrap(tcgText(L.summary), 16, card.w - 48, 3)) {
+            fonts.regular.draw(canvas, ln, card.x + 24, ty, 16, kTextSec);
+            ty += 23;
+        }
+
+        // Key Takeaways parchment inset (vertically balanced inside box)
+        const ui::Rect tipBox{card.x + 20, card.y + 332, card.w - 40, 272};
+        canvas.fillRect(tipBox, ui::rgba(8, 13, 24, 210), 12);
+        canvas.strokeRect(tipBox, ui::rgba(216, 173, 78, 95), 1, 12);
+        const char* tips[3] = {L.tip1, L.tip2, L.tip3};
+        std::vector<std::vector<std::string>> wrappedTips(3);
+        int totalTipH = 0;
+        for (int k = 0; k < 3; ++k) {
+            wrappedTips[k] = fonts.semibold.wrap(tcgText(tips[k]), 16, tipBox.w - 32, 3);
+            totalTipH += static_cast<int>(wrappedTips[k].size()) * 24;
+            if (k < 2) totalTipH += 24;
+        }
+        int by = tipBox.y + std::max(18, (tipBox.h - totalTipH) / 2);
+        for (int k = 0; k < 3; ++k) {
+            for (const auto& ln : wrappedTips[k]) {
+                fonts.semibold.draw(canvas, ln, tipBox.x + 16, by, 16, ui::rgba(235, 242, 250));
+                by += 24;
+            }
+            by += 24;
+        }
+
+        const ui::Rect startBtn{card.x + 36, card.y + card.h - 80, card.w - 72, 54};
+        online::drawOnlinePlaqueButton(canvas, fonts, startBtn, online::OnlineArtId::PlaqueHeroIdle,
+                                       done ? tcgText("Rejogar Lição") : tcgText("Iniciar Lição"),
+                                       foc, kGold, false, 16, nowSec, foc);
+    }
+}
+
+void TcgUi::renderTutorialGuideBanner(ui::Canvas& canvas, const ui::Fonts& fonts, float /*nowSec*/) const {
+    if (tutorialLesson_ < 0 || tutorialLesson_ > 3) return;
+    const int myIdx = duelMyPlayerIdx();
+    const auto& hum = engine_.player(myIdx);
+
+    std::string header;
+    std::string body;
+    if (tutorialLesson_ == 0) {
+        header = tcgText("TUTORIAL 1 • FUNDAMENTOS & ENERGIA");
+        if (hum.freeEnergies.empty() && engine_.canPlayEnergyThisTurn(myIdx)) {
+            body = tcgText("Passo 1: Clique na Energia de Fogo na mão — sem criatura em campo, ela vai direto para a Reserva Livre!");
+        } else if (!engine_.hasAnyFriendlyCreature(myIdx)) {
+            body = tcgText("Passo 2: Clique no Goblin Saqueador para invocá-lo (limite de 1 criatura por turno!).");
+        } else if (engine_.hasReadyAttacker(myIdx)) {
+            body = tcgText("Passo 3: Clique em 'Entrar em combate' e arraste (ou clique) sua criatura até o inimigo ou PV!");
+        } else {
+            body = tcgText("Ótimo! Encerre o turno para liberar o ataque da sua criatura e ligar mais Energias (+100/+100).");
+        }
+    } else if (tutorialLesson_ == 1) {
+        header = tcgText("TUTORIAL 2 • COMBATE, ATRIBUTOS & ALVOS");
+        if (!engine_.hasAnyFriendlyCreature(myIdx)) {
+            body = tcgText("Passe o cursor sobre Caçadora (Furtivo) ou Berserker (Perfurar) para ler o tooltip e invoque 1 deles!");
+        } else if (engine_.hasReadyAttacker(myIdx)) {
+            body = tcgText("Hora de atacar! Arraste sua criatura até um inimigo ou direto nos PV (se tiver Furtivo / campo livre)!");
+        } else {
+            body = tcgText("Encerre o turno para atacar no próximo turno usando Perfurar, Furtivo e as setas de alvo!");
+        }
+    } else if (tutorialLesson_ == 2) {
+        header = tcgText("TUTORIAL 3 • EQUIPAMENTOS, CAMPOS & ARMADILHAS");
+        if (!engine_.hasAnyFriendlyCreature(myIdx)) {
+            body = tcgText("Passo 1: Invoque o Batedor Ígneo (custo 0) ou ative o Campo Forja dos Anões!");
+        } else {
+            bool anyEquip = false;
+            for (const auto& c : hum.creatures) if (c.has_value() && !c->equipments.empty()) anyEquip = true;
+            if (!anyEquip) {
+                body = tcgText("Passo 2: Equipe a Espada Vorpal Runada na sua criatura (ou arraste-a) e veja a ficha + tooltip!");
+            } else {
+                body = tcgText("Perfeito! Passe o cursor na criatura equipada para ver o efeito da arma e avance para a vitória!");
+            }
+        }
+    } else {
+        header = tcgText("TUTORIAL 4 • ESTRATÉGIA & MONTAGEM DE DECK");
+        if (!engine_.hasAnyFriendlyCreature(myIdx)) {
+            body = tcgText("Invoque a Valquíria Solar e escolha quantas Energias livres (0, 1 ou 2) deseja religar nela (+300/+300 cada)!");
+        } else {
+            body = tcgText("Dica de Deck: mantenha 10–12 Criaturas, 10–12 Energias e 6–8 Suportes para dominar a curva de mana!");
+        }
+    }
+
+    // Position cleanly inside the open top header strip between Opponent PV bar (x=48..416) and Opponent Hand Fan (x=1130)
+    // so it NEVER overlaps any enemy creature card on the board!
+    const ui::Rect r{436, 16, 676, 68};
+    canvas.fillRect({r.x + 3, r.y + 5, r.w, r.h}, ui::rgba(0, 0, 0, 155), 12);
+    canvas.fillRect(r, ui::rgba(14, 22, 38, 242), 12);
+    canvas.strokeRect(r, ui::rgba(232, 192, 102, 235), 2, 12);
+    canvas.fillRect({r.x + 4, r.y + 4, 5, r.h - 8}, kGold, 3);
+    fonts.bold.draw(canvas, header, r.x + 18, r.y + 7, 12, kGold);
+    int ty = r.y + 25;
+    for (const auto& ln : fonts.semibold.wrap(body, 14, r.w - 32, 2)) {
+        fonts.semibold.draw(canvas, ln, r.x + 18, ty, 14, kTextPrimary);
+        ty += 19;
+    }
+}
+
 void TcgUi::renderEnergyChoiceOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
     const auto& cat = TcgCatalog::shared();
     if (!kExpandedArena) canvas.fillRect({0, 0, kW, kH}, ui::rgba(4, 8, 18, 175));
@@ -8500,7 +12814,7 @@ void TcgUi::renderEnergyChoiceOverlay(ui::Canvas& canvas, const ui::Fonts& fonts
         fonts.bold.draw(canvas, tcgText("Onde jogar esta energia?"), box.x + 94, box.y + 25, 30, kTextPrimary);
         const int x = box.x + 332;
         fonts.bold.draw(canvas, tcgText("Ligar em criatura"), x, box.y + 114, 23, kTextPrimary);
-        fonts.regular.draw(canvas, tcgText("Habilita ataques e efeitos da criatura escolhida."), x, box.y + 149, 17, kTextSec);
+        fonts.regular.draw(canvas, tcgText("+100 ATK/+100 HP e ativa efeitos da criatura."), x, box.y + 149, 17, kTextSec);
         canvas.fillRect({x, box.y + 192, 366, 1}, ui::rgba(70, 75, 90));
         fonts.bold.draw(canvas, tcgText("Reserva livre"), x, box.y + 215, 23, kTextPrimary);
         fonts.regular.draw(canvas, tcgText("Paga o custo das próximas cartas."), x, box.y + 250, 17, kTextSec);
@@ -8631,11 +12945,13 @@ void TcgUi::renderTrapPromptOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, 
     if (!kExpandedArena) fonts.regular.draw(canvas, choiceHint, box.x + (box.w - fonts.regular.measure(choiceHint, 15)) / 2,
                        box.y + 548, 15, kTextSec);
 
-    // Explicit User Choice Buttons: ATIVAR vs GUARDAR!
-    drawButton(canvas, fonts, trapChoiceButton(eligCount, 0),
-               kExpandedArena ? tcgText("Ativar") : tcgText("[×] Ativar armadilha"), trapChoiceBtn_ == 0, kEmerald, false, 20);
-    drawButton(canvas, fonts, trapChoiceButton(eligCount, 1),
-               kExpandedArena ? tcgText("Guardar") : tcgText("[○] Guardar"), trapChoiceBtn_ == 1, kDanger, false, 19);
+    // Unified Sculpted Split Action Ribbon: Left = Ativar Armadilha (emerald), Right = Guardar (crimson)
+    const ui::Rect bLeft = trapChoiceButton(eligCount, 0);
+    const ui::Rect bRight = trapChoiceButton(eligCount, 1);
+    const ui::Rect splitR{bLeft.x, bLeft.y, bLeft.w + bRight.w, bLeft.h};
+    drawSplitActionRibbon(canvas, fonts, splitR,
+                          tcgText("Ativar Armadilha"), tcgText("Guardar"),
+                          true, true, trapChoiceBtn_ == 0 ? 1 : 2, nowSec);
 }
 
 void TcgUi::renderDuelPauseOverlay(ui::Canvas& canvas, const ui::Fonts& fonts) const {
@@ -8661,6 +12977,29 @@ void TcgUi::renderDuelResultOverlay(ui::Canvas& canvas, const ui::Fonts& fonts) 
         canvas.fillRect({0, 0, kW, kH}, ui::rgba(6, 9, 16, 130));
         drawLobbyArt(canvas, won ? 9 : 10, panel);
         drawLobbyArt(canvas, 14, panel);
+        // Cleanly mask the left-clipped icons baked into result-victory.jpg / result-defeat.jpg
+        // and draw crisp unclipped PixelLab / official icons in their place!
+        canvas.fillRect({panel.x + 560, panel.y + 158, 60, 198}, ui::rgba(14, 22, 39));
+        drawTcgUiIcon(canvas, "icon_atk", panel.x + 572, panel.y + 168, 34, 34);
+        // Crisp golden hourglass/turn emblem
+        {
+            const int hx = panel.x + 589;
+            const int hy = panel.y + 250;
+            canvas.fillRect({hx - 11, hy - 14, 22, 3}, kGold, 1);
+            canvas.fillRect({hx - 11, hy + 11, 22, 3}, kGold, 1);
+            canvas.line(static_cast<float>(hx - 9), static_cast<float>(hy - 11), static_cast<float>(hx + 9), static_cast<float>(hy + 11), 2.5f, kGold);
+            canvas.line(static_cast<float>(hx + 9), static_cast<float>(hy - 11), static_cast<float>(hx - 9), static_cast<float>(hy + 11), 2.5f, kGold);
+            canvas.fillCircle(static_cast<float>(hx), static_cast<float>(hy), 3.0f, ui::rgba(254, 243, 199));
+        }
+        const bool showCoinIcon =
+            (!isPracticeMatch_ &&
+             ((engine_.isPvpDuel() && ((won && !onlineMatchId_.empty() && !onlineSettleDone_) || duelGoldAwarded_ > 0)) ||
+              (!engine_.isPvpDuel() && won && duelGoldAwarded_ > 0)));
+        if (showCoinIcon) {
+            if (const ui::Image* coin = online::loadOnlineUiArt(online::OnlineArtId::IconGoldCoin22)) {
+                canvas.drawImage(*coin, panel.x + 577, panel.y + 305);
+            }
+        }
         const int x = panel.x + 628;
         const auto accent = won ? kGold : ui::rgba(201, 226, 253);
         const char* title = won ? tcgText("Vitória") : tcgText("Derrota");
@@ -8672,32 +13011,30 @@ void TcgUi::renderDuelResultOverlay(ui::Canvas& canvas, const ui::Fonts& fonts) 
         if (isPracticeMatch_) {
             fonts.bold.draw(canvas, tcgText("Prática · 0 Gold"), x, panel.y + 303, 25, kBorderFocus);
         } else if (engine_.isPvpDuel()) {
-            if (won) {
-                if (!onlineMatchId_.empty() && !onlineSettleDone_) {
-                    fonts.bold.draw(canvas, tcgText("Confirmando +4 Gold..."), x, panel.y + 303, 24, kGold);
-                } else if (duelGoldAwarded_ > 0) {
-                    fonts.bold.draw(canvas, "+" + std::to_string(duelGoldAwarded_) + tcgText(" Gold"), x, panel.y + 303, 27, kGold);
-                } else if (!onlineMatchId_.empty()) {
-                    fonts.bold.draw(canvas, tcgText("Casual Online · 0 Gold"), x, panel.y + 303, 24, kBorderFocus);
-                } else {
-                    fonts.bold.draw(canvas, tcgText("Duelo Online Casual"), x, panel.y + 303, 24, kEmerald);
-                }
+            if (duelGoldAwarded_ > 0) {
+                fonts.bold.draw(canvas, "+" + std::to_string(duelGoldAwarded_) + tcgText(" PSBox Gold"), x, panel.y + 303, 27, kGold);
+            } else if (won && !onlineMatchId_.empty() && !onlineSettleDone_) {
+                fonts.bold.draw(canvas, tcgText("Confirmando +20 Gold..."), x, panel.y + 303, 24, kGold);
+            } else if (!onlineMatchId_.empty()) {
+                fonts.bold.draw(canvas, tcgText("Casual Online · 0 Gold"), x, panel.y + 303, 24, kBorderFocus);
             } else {
-                fonts.bold.draw(canvas, tcgText("Duelo Online Casual"), x, panel.y + 303, 24, kTextSec);
+                fonts.bold.draw(canvas, tcgText("Duelo Online Casual"), x, panel.y + 303, 24, won ? kEmerald : kTextSec);
             }
-        } else if (won && duelGoldAwarded_ > 0) {
-            const int reward = duelGoldAwarded_;
-            fonts.bold.draw(canvas, "+" + std::to_string(reward) + tcgText(" Gold"), x, panel.y + 303, 27, kGold);
+        } else if (won) {
+            if (duelGoldAwarded_ > 0) {
+                fonts.bold.draw(canvas, "+" + std::to_string(duelGoldAwarded_) + tcgText(" PSBox Gold"), x, panel.y + 303, 27, kGold);
+            } else {
+                fonts.semibold.draw(canvas, tcgText("0 Gold (não confirmado pelo servidor)"), x, panel.y + 305, 21, kTextSec);
+            }
         }
         const char* pvpRemLbl = onlineMyRematch_
                                     ? tcgText("Aguardando...")
                                     : (onlineOppRematch_ ? tcgText("Aceitar Revanche!") : tcgText("Revanche"));
-        drawButton(canvas, fonts, resultButton(0),
-                   engine_.isPvpDuel() ? pvpRemLbl : tcgText("Revanche"),
-                   duelResultIdx_ == 0, onlineOppRematch_ ? kGold : kEmerald, onlineMyRematch_, 19);
-        drawButton(canvas, fonts, resultButton(1),
-                   engine_.isPvpDuel() ? tcgText("Lobby Online") : tcgText("Menu TCG"),
-                   duelResultIdx_ == 1, kGold, false, 20);
+        const ui::Rect splitR{resultButton(0).x, resultButton(0).y, resultButton(0).w + resultButton(1).w, resultButton(0).h};
+        drawSplitActionRibbon(canvas, fonts, splitR,
+                              engine_.isPvpDuel() ? pvpRemLbl : tcgText("Revanche"),
+                              engine_.isPvpDuel() ? tcgText("Lobby Online") : tcgText("Menu TCG"),
+                              !onlineMyRematch_, true, duelResultIdx_ == 0 ? 1 : 2, menuAnimSec_);
         return;
     }
     canvas.fillRect({0, 0, kW, kH}, ui::rgba(4, 8, 18, 196));
@@ -8886,14 +13223,10 @@ void TcgUi::renderCardZoomOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, fl
     const int zw = (zh * 280) / 400; // 605 px preserving exact 7:10 card aspect
     const ui::Rect cardR{(kW - zw) / 2, (kH - 52 - zh) / 2 + 8, zw, zh};
 
-    // Feathered multi-step ambient elemental & rarity aura behind the zoomed card (no hard disc edge)
+    // Fast crisp rectangular golden/elemental glow (replaces 6 giant CPU fillCircle calls that caused mouse lag!)
     const ui::Color aura = def->isBasicEnergy() ? ev.color : (fa ? kGold : rv.border);
-    const float acx = static_cast<float>(cardR.x + cardR.w / 2);
-    const float acy = static_cast<float>(cardR.y + cardR.h / 2);
-    for (int step = 0; step < 6; ++step) {
-        const float r = static_cast<float>(zh) * (0.62f - static_cast<float>(step) * 0.06f);
-        canvas.fillCircle(acx, acy, r, ui::withAlpha((step % 2 == 0) ? aura : ev.color, 7));
-    }
+    canvas.strokeRect({cardR.x - 10, cardR.y - 10, cardR.w + 20, cardR.h + 20}, ui::withAlpha(aura, 45), 6, 28);
+    canvas.strokeRect({cardR.x - 5, cardR.y - 5, cardR.w + 10, cardR.h + 10}, ui::withAlpha(aura, 115), 3, 24);
 
     // Optional owned-variant switcher pills at top when inspecting in Album with >1 owned variant
     if (screen_ == TcgScreen::Album && albumVars.size() > 1) {
@@ -8920,29 +13253,43 @@ void TcgUi::renderCardZoomOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, fl
     zOpt.overrideMaxHp = maxHp;
     drawTcgCard(canvas, fonts, cat, *def, cardR, nowSec, zOpt);
 
-
+    // ALWAYS display a large crisp Keyword Explanation Popup right beside the inspected card!
+    const uint32_t kwBits = def->effectiveKeywords();
+    if (kwBits != 0) {
+        const auto kwInfo = explainPrimaryKeyword(*def);
+        if (kwInfo.title && kwInfo.desc) {
+            const ui::Rect kwBox{cardR.x + cardR.w + 26, cardR.y + 210, 440, 178};
+            canvas.fillRect({kwBox.x + 5, kwBox.y + 7, kwBox.w, kwBox.h}, ui::rgba(0, 0, 0, 165), 14);
+            canvas.fillRect(kwBox, ui::rgba(14, 24, 38, 248), 14);
+            canvas.strokeRect(kwBox, ui::rgba(232, 192, 102, 245), 2, 14);
+            drawTcgKeywordToken(canvas, kwBox.x + 42, kwBox.y + 42, 46, kwBits, false);
+            fonts.bold.draw(canvas, kwInfo.title, kwBox.x + 76, kwBox.y + 28, 22, kGold);
+            canvas.fillRect({kwBox.x + 20, kwBox.y + 74, kwBox.w - 40, 1}, ui::rgba(216, 178, 92, 110));
+            const auto kwLines = fonts.regular.wrap(kwInfo.desc, 17, kwBox.w - 40, 4);
+            int ky = kwBox.y + 88;
+            for (const auto& l : kwLines) {
+                fonts.regular.draw(canvas, l, kwBox.x + 20, ky, 17, ui::rgba(232, 240, 248));
+                ky += 22;
+            }
+        }
+    }
 
     if (kExpandedArena && screen_ == TcgScreen::DuelArena) {
-        drawButton(canvas, fonts, {kW / 2 - 110, kH - 56, 220, 42},
-                   tcgText("[○] Fechar"), true, kGold, false, 16);
+        online::drawOnlinePlaqueButton(canvas, fonts, {kW / 2 - 110, kH - 56, 220, 44},
+                                       online::OnlineArtId::PlaqueBackSec,
+                                       tcgText("Fechar"), true, kGold, false, 16, nowSec);
         return;
     }
 
     if (screen_ == TcgScreen::Album || screen_ == TcgScreen::DeckBuilder) return;
 
-    // Sleek bottom controls bar + clickable buttons
-    canvas.fillRect({0, kH - 66, kW, 66}, ui::rgba(6, 10, 22, 232));
-    canvas.fillRect({0, kH - 66, kW, 1}, ui::rgba(255, 255, 255, 32));
-
-    drawButton(canvas, fonts, {kW / 2 - 270, kH - 56, 286, 42},
-               tcgText("[R3 / X] Arte em Tela Cheia"), true, kGold, false, 15);
-    drawButton(canvas, fonts, {kW / 2 + 30, kH - 56, 220, 42},
-               tcgText("[O / Esc] Fechar Zoom"), false, kBorderFocus, false, 15);
-
-    const char* navHint = (screen_ == TcgScreen::Album && albumVars.size() > 1)
-                              ? tcgText("[Setas] Outra Carta  •  [L1/R1] Variante")
-                              : tcgText("[Setas / Roda] Outra Carta");
-    fonts.semibold.draw(canvas, navHint, 34, kH - 42, 14, kTextSec);
+    // Sleek bottom clickable buttons (zero [Esc]/[O]/[X] bracket prefixes!)
+    online::drawOnlinePlaqueButton(canvas, fonts, {kW / 2 - 270, kH - 56, 286, 44},
+                                   online::OnlineArtId::PlaqueHeroIdle,
+                                   tcgText("Arte em Tela Cheia"), true, kGold, false, 15, nowSec);
+    online::drawOnlinePlaqueButton(canvas, fonts, {kW / 2 + 30, kH - 56, 220, 44},
+                                   online::OnlineArtId::PlaqueBackSec,
+                                   tcgText("Fechar"), false, kBorderFocus, false, 15, nowSec);
 }
 
 void TcgUi::renderNoticeBanner(ui::Canvas& canvas, const ui::Fonts& fonts) const {
@@ -8982,10 +13329,39 @@ void TcgUi::renderOnlineReadyCheckModal(ui::Canvas& canvas, const ui::Fonts& fon
     labels.youWaitPrefix = tcgText("• Você (");
     labels.promptSubtitle = tcgText("Confirme presença para iniciar a partida");
     labels.waitingSubtitle = tcgText("Confirmado! Aguardando resposta do oponente...");
-    labels.acceptBtn = tcgText("[×] ACEITAR!");
+    labels.acceptBtn = tcgText("ACEITAR");
     labels.readyBtn = tcgText("PRONTO!");
-    labels.declineBtn = tcgText("[○] RECUSAR");
+    labels.declineBtn = tcgText("RECUSAR");
     onlineReadyOverlay_.renderModal(canvas, fonts, nowSec, labels, kW, kH);
+}
+
+void TcgUi::renderGlobalOnlineOverlays(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
+    if (onlineState_ == OnlineLobbyState::SearchingQueue) {
+        const int totSec = std::max(0, static_cast<int>(onlineWaitElapsedSec_));
+        char mmss[16];
+        std::snprintf(mmss, sizeof(mmss), "%02d:%02d", totSec / 60, totSec % 60);
+        const std::string txt = std::string(tcgText("FILA CASUAL TCG · ")) + mmss;
+        online::renderBackgroundQueuePill(canvas, fonts, nowSec, txt, kW, 84, false);
+    }
+    if (onlineState_ == OnlineLobbyState::ReadyCheck) {
+        renderOnlineReadyCheckModal(canvas, fonts, nowSec);
+    }
+}
+
+bool TcgUi::handleGlobalOnlinePointer(int x, int y, bool clicked) {
+    if (onlineState_ == OnlineLobbyState::ReadyCheck) {
+        const auto act = onlineReadyOverlay_.handlePointer(x, y, clicked, kW, kH);
+        if (act == online::ReadyCheckAction::Accepted) {
+            respondOnlineReadyCheck(true);
+            return true;
+        }
+        if (act == online::ReadyCheckAction::Declined) {
+            respondOnlineReadyCheck(false);
+            return true;
+        }
+        return true;
+    }
+    return false;
 }
 
 } // namespace xc::loft::tcg

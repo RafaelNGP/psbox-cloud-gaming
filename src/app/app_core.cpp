@@ -1099,7 +1099,10 @@ bool coreStartup() {
             ev = g_ui->onMouseMove(mev.x, mev.y);
         } else if (mev.kind == shell::MouseEvent::Kind::ButtonDown) {
             ev = g_ui->onMouseDown(mev.x, mev.y, mev.button);
+        } else if (mev.kind == shell::MouseEvent::Kind::ButtonUp) {
+            ev = g_ui->onMouseUp(mev.x, mev.y, mev.button);
         } else if (mev.kind == shell::MouseEvent::Kind::Wheel) {
+            g_ui->setMouseCursor(mev.x, mev.y, true);
             ev = g_ui->onMouseWheel(mev.wheelX, mev.wheelY);
         }
         if (ev.action != ui::Action::None && g_core) {
@@ -1550,6 +1553,11 @@ bool Core::frame() {
             ui::UiEvent mev = g_ui->onMouseDown(s_mouseCursorX, s_mouseCursorY, 2);
             if (mev.action != ui::Action::None) dispatchUiAction(mev);
         }
+        uint8_t releasedButtons = ~kbm.buttons & mouseButtonsBefore;
+        if (releasedButtons & 1) {
+            ui::UiEvent mev = g_ui->onMouseUp(s_mouseCursorX, s_mouseCursorY, 1);
+            if (mev.action != ui::Action::None) dispatchUiAction(mev);
+        }
         if (kbm.wheel != 0) {
             ui::UiEvent mev = g_ui->onMouseWheel(0.0f, static_cast<float>(kbm.wheel));
             if (mev.action != ui::Action::None) dispatchUiAction(mev);
@@ -1635,7 +1643,7 @@ bool Core::frame() {
         std::vector<uint8_t> navKeys;
         for (uint8_t vk : kbm.held)
             if (std::find(swallowedKeys.begin(), swallowedKeys.end(), vk) == swallowedKeys.end()) navKeys.push_back(vk);
-        if (shell::caps().window && typing) {
+        if (shell::caps().window && typing && g_ui->screen() != ui::Screen::Loft) {
             navKeys.clear();
         } else if (shell::caps().window &&
                    (inGame || (g_ui->screen() != ui::Screen::Home && g_ui->screen() != ui::Screen::Error))) {
@@ -1945,7 +1953,16 @@ bool Core::frame() {
     dispatchUiAction(ev);
     autoplayScreens(*canvas, now);
 
-    if (haveDisplay && g_ui->needsRedraw(now)) {
+    bool drawMenu = haveDisplay;
+#ifdef __APPLE__
+    // The launch screen can outlive the first VideoToolbox frames. Let video own
+    // the display during that transition, but draw the catalog immediately on exit.
+    if (g_ui->screen() == ui::Screen::Launching) {
+        const uint64_t lastVideoMs = app::g_lastVideoPresentMs.load(std::memory_order_relaxed);
+        if (lastVideoMs && (now < lastVideoMs || now - lastVideoMs < 150)) drawMenu = false;
+    }
+#endif
+    if (drawMenu && g_ui->needsRedraw(now)) {
 #if defined(__ANDROID__)
         // Frame pacing in UI menus: clamp redraws to 60 FPS (~16ms) to prevent Mailbox GPU churn
         static uint64_t lastUiPresentMs = 0;

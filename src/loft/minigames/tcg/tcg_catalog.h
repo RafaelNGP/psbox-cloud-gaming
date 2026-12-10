@@ -46,7 +46,7 @@ public:
     // Deck validation & helpers
     bool validateDeck(const TcgDeck& deck, const TcgProfile& profile, std::string& outReason) const;
     bool canAddToDeck(const TcgDeck& deck, const TcgProfile& profile, const TcgCardVariantKey& key, std::string* outReason = nullptr) const;
-    void autoCompleteDeck(TcgDeck& deck, const TcgProfile& profile) const;
+    void autoCompleteDeck(TcgDeck& deck, const TcgProfile& profile, uint8_t allowedElemMask = 0) const;
 
     // Pure-luck Booster Pack opener (50 Gold: 1 guaranteed Basic Energy + 4 pure-luck independent RNG slots!)
     TcgRarity rollRarityPureLuck(uint32_t& rngState) const;

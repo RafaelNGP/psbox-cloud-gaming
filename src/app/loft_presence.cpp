@@ -188,6 +188,7 @@ json::Value sendEdit(json::Value edit) {
         }
     }
 
+    if (dailySpin) XC_LOGI("Loft daily spin: HTTP=%d", reply.status);
     if (kart) {
         if (kartFinish) {
             XC_LOGI("Kart settlement: match=%.8s HTTP=%d", edit["match"].str().c_str(), reply.status);

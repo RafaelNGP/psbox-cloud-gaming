@@ -2803,6 +2803,27 @@ void autoplayScreens(const ui::Canvas& canvas, uint64_t now) {
             ++step;
         } else if (step == 9 && now - since > 15000) {
             saveCanvas("loft_tcg_deck.ppm");
+            g_ui->loftScreen()->setMode(loft::LoftScreen::Mode::TcgGame);
+            ++step;
+        } else if (step == 10 && now - since > 16500) {
+            saveCanvas("loft_tcg_main.ppm");
+            g_ui->loftScreen()->tcgUi().openAiTierSelectScreen();
+            ++step;
+        } else if (step == 11 && now - since > 18000) {
+            saveCanvas("loft_tcg_ai_select.ppm");
+            g_ui->loftScreen()->tcgUi().openOnlineLobbyScreen();
+            ++step;
+        } else if (step == 12 && now - since > 19500) {
+            saveCanvas("loft_tcg_online.ppm");
+            g_ui->loftScreen()->tcgUi().handleInput(ui::NavInput{.down = true});
+            g_ui->loftScreen()->tcgUi().handleInput(ui::NavInput{.accept = true});
+            ++step;
+        } else if (step == 13 && now - since > 21000) {
+            saveCanvas("loft_tcg_online_pin.ppm");
+            g_ui->loftScreen()->setMode(loft::LoftScreen::Mode::DailyWheel);
+            ++step;
+        } else if (step == 14 && now - since > 22500) {
+            saveCanvas("loft_daily_wheel.ppm");
             g_ui->closeLoft();
             g_ui->showHome();
             g_autoplay.loftTest = false;

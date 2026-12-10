@@ -31,6 +31,11 @@
 #include "display/shaders/nv122rgb.spv.h"
 #include "display/shaders/nv212rgb.spv.h"
 
+#ifdef __APPLE__
+#define XC_WEAK __attribute__((weak_import))
+#else
+#define XC_WEAK __attribute__((weak))
+#endif
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
@@ -38,10 +43,10 @@
 // the rest. Weak so the desktop build links without it and supplies SDL's
 // vkGetInstanceProcAddr through Wsi instead.
 extern "C" VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(VkInstance instance, const char* name)
-    __attribute__((weak));
+    XC_WEAK;
 // RADV with tools/ps5/patches (weak: absent from an unpatched RADV or desktop).
-extern "C" int wsi_videoout_set_high_refresh(bool on) __attribute__((weak));
-extern "C" int wsi_videoout_set_flip_rate(int rate) __attribute__((weak));
+extern "C" int wsi_videoout_set_high_refresh(bool on) XC_WEAK;
+extern "C" int wsi_videoout_set_flip_rate(int rate) XC_WEAK;
 
 namespace xc::display::gpu {
 

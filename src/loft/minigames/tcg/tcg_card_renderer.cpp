@@ -51,6 +51,8 @@ std::shared_ptr<ui::Image> loadRawCardArt(const TcgCatalog& catalog,
         path = platform::assetDir() + "/loft/tcg/card_back_astrolabe.png";
     else if (cardId.compare(0, 9, "@element/") == 0)
         path = platform::assetDir() + "/loft/tcg/set01/elements/" + cardId.substr(9) + ".png";
+    else if (cardId.compare(0, 4, "@ui/") == 0)
+        path = platform::assetDir() + "/loft/tcg/ui/" + cardId.substr(4) + ".png";
     else
         path = catalog.resolveCardArtPath(cardId, fullArt);
     if (!path.empty()) {
@@ -203,11 +205,23 @@ void drawElementGlyph(ui::Canvas& canvas, int cx, int cy, int r, TcgElement elem
     }
 }
 
+// Intersect a child clip rectangle with the canvas's active clip rectangle so nested clips never leak outside scroll views.
+ui::Rect intersectClipRect(ui::Rect a, ui::Rect b) {
+    if (b.w <= 0 || b.h <= 0) return a;
+    const int x0 = std::max(a.x, b.x);
+    const int y0 = std::max(a.y, b.y);
+    const int x1 = std::min(a.x + a.w, b.x + b.w);
+    const int y1 = std::min(a.y + a.h, b.y + b.h);
+    return {x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0)};
+}
+
 // Rich illustrated procedural medieval fantasy fallback when a card's PNG isn't yet present on disk
 void drawProceduralFantasyArt(ui::Canvas& canvas, const TcgCardDef& def, ui::Rect artRect, bool expanded) {
     const auto& ev = elementVisual(def.element);
     const ui::Rect prevClip = canvas.clip();
-    canvas.setClip(artRect);
+    const ui::Rect clippedArt = intersectClipRect(artRect, prevClip);
+    if (clippedArt.w <= 0 || clippedArt.h <= 0) return;
+    canvas.setClip(clippedArt);
 
     // 1. Deep elemental gradient sky
     canvas.gradientV(artRect, ev.dark, ev.mid);
@@ -330,7 +344,9 @@ void drawProceduralFantasyArt(ui::Canvas& canvas, const TcgCardDef& def, ui::Rec
 void drawFoilOverlay(ui::Canvas& canvas, ui::Rect inner, float nowSeconds) {
     if (inner.w <= 8 || inner.h <= 8) return;
     const ui::Rect prevClip = canvas.clip();
-    canvas.setClip(inner);
+    const ui::Rect clippedInner = intersectClipRect(inner, prevClip);
+    if (clippedInner.w <= 0 || clippedInner.h <= 0) return;
+    canvas.setClip(clippedInner);
 
     // Animated diagonal holographic sweep (cyan -> magenta -> pale gold -> emerald -> violet)
     const float phase = std::fmod(nowSeconds * 0.42f, 1.0f);
@@ -379,6 +395,63 @@ void drawFoilOverlay(ui::Canvas& canvas, ui::Rect inner, float nowSeconds) {
     canvas.setClip(prevClip);
 }
 
+std::string stripKeywordPrefix(const TcgCardDef& def) {
+    static const std::array<const char*, 9> kPrefixes = {
+        "Perfurar. ", "Furtivo. ", "Drenar. ", "Congelar. ",
+        "Perfurar.",  "Furtivo.",  "Drenar.",  "Congelar.",
+        "Congela por 1 turno qualquer criatura que o enfrente em batalha.",
+    };
+    std::string out = def.text;
+    if (def.effectId == TcgEffectId::OnCombatFreeze &&
+        out.find("Congela por 1 turno qualquer criatura") != std::string::npos) {
+        return "";
+    }
+    bool stripped = true;
+    while (stripped) {
+        stripped = false;
+        for (const char* pfx : kPrefixes) {
+            const size_t len = std::char_traits<char>::length(pfx);
+            if (out.size() >= len && out.compare(0, len, pfx) == 0) {
+                out.erase(0, len);
+                while (!out.empty() && out.front() == ' ') out.erase(out.begin());
+                stripped = true;
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+void drawRarityCornerMark(ui::Canvas& canvas,
+                          const ui::Fonts& fonts,
+                          int rightX,
+                          int centerY,
+                          int px,
+                          TcgRarity rarity,
+                          bool outlined) {
+    const char* letter = "C";
+    ui::Color col = ui::rgba(164, 176, 194, 240);
+    switch (rarity) {
+        case TcgRarity::Legendary: letter = "L"; col = ui::rgba(250, 190, 42, 255); break;
+        case TcgRarity::Epic:      letter = "E"; col = ui::rgba(192, 128, 255, 255); break;
+        case TcgRarity::Rare:      letter = "R"; col = ui::rgba(96, 172, 255, 255); break;
+        case TcgRarity::Uncommon:  letter = "I"; col = ui::rgba(68, 218, 132, 255); break;
+        case TcgRarity::Common:    letter = "C"; col = ui::rgba(164, 176, 194, 235); break;
+    }
+    const int lw = fonts.bold.measure(letter, px);
+    const int lx = rightX - lw;
+    const int ly = centerY - px / 2;
+    const int dmR = std::max(3, px / 3);
+    const int dmCx = lx - dmR - 4;
+    fillDiamond(canvas, dmCx, centerY, dmR + 1, dmR + 1, ui::rgba(6, 10, 20, 220));
+    fillDiamond(canvas, dmCx, centerY, dmR, dmR, col);
+    if (outlined) {
+        drawOutlinedText(canvas, fonts.bold, letter, lx, ly, px, col, ui::rgba(6, 10, 20, 235), 1);
+    } else {
+        fonts.bold.draw(canvas, letter, lx, ly, px, col);
+    }
+}
+
 void drawStatPills(ui::Canvas& canvas,
                    const ui::Fonts& fonts,
                    const TcgCardDef& def,
@@ -393,53 +466,59 @@ void drawStatPills(ui::Canvas& canvas,
     const int hpVal = (overrideHp >= 0) ? overrideHp : def.hp;
     const bool showAtk = (def.kind == TcgCardKind::Creature) ? true : (def.kind == TcgCardKind::Equipment && atkVal != 0);
     const bool showHp  = (def.kind == TcgCardKind::Creature) ? true : (def.kind == TcgCardKind::Equipment && hpVal != 0);
-    const int px = compact ? std::clamp(box.h - 6, 11, 14) : std::clamp((box.h * 62) / 100, 12, 36);
+    const int px = std::clamp((box.h * 82) / 100, compact ? 16 : 14, 72);
     const int pillRad = std::max(5, box.h / 5);
-    const int outThick = (box.h >= 38) ? 2 : 1;
+    const int outThick = (box.h >= 34) ? 2 : 1;
 
+    // Approved Option 4A: Borderless transparent 50% ATK (PixelLab swords + coral-red) / 50% HP (PixelLab shield + sky-blue)!
     if (showAtk || showHp) {
-        const ui::Color atkBg = isFullArt ? ui::rgba(127, 29, 29, 145) : ui::rgba(239, 68, 68, 56);
-        const ui::Color atkBd = isFullArt ? ui::rgba(252, 165, 165, 235) : ui::rgba(239, 68, 68, 175);
-        const ui::Color atkFg = isFullArt ? ui::rgba(255, 241, 242) : ui::rgba(252, 165, 165);
-
+        const ui::Color atkFg = ui::rgba(255, 122, 122);
         const bool damaged = (overrideMaxHp > 0 && overrideHp >= 0 && overrideHp < overrideMaxHp);
-        const ui::Color hpBg = damaged ? ui::rgba(146, 64, 14, 155)
-                                       : (isFullArt ? ui::rgba(7, 89, 133, 145) : ui::rgba(56, 189, 248, 56));
-        const ui::Color hpBd = damaged ? ui::rgba(253, 224, 71, 240)
-                                       : (isFullArt ? ui::rgba(125, 211, 252, 235) : ui::rgba(56, 189, 248, 175));
-        const ui::Color hpFg = damaged ? ui::rgba(254, 249, 195)
-                                       : (isFullArt ? ui::rgba(240, 249, 255) : ui::rgba(125, 211, 252));
+        const ui::Color hpFg = damaged ? ui::rgba(253, 224, 71) : ui::rgba(104, 204, 255);
 
         const std::string atkLbl = (def.kind == TcgCardKind::Equipment)
-                                       ? ("+" + std::to_string(atkVal) + tcgText(" ATK"))
-                                       : (tcgText("ATK ") + std::to_string(atkVal));
+                                       ? ("+" + std::to_string(atkVal))
+                                       : std::to_string(atkVal);
         const std::string hpLbl = (def.kind == TcgCardKind::Equipment)
-                                      ? ("+" + std::to_string(hpVal) + tcgText(" HP"))
-                                      : (tcgText("HP ") + std::to_string(hpVal));
+                                      ? ("+" + std::to_string(hpVal))
+                                      : std::to_string(hpVal);
 
-        auto drawPill = [&](ui::Rect r, ui::Color bg, ui::Color bd, ui::Color fg, const std::string& lbl) {
-            canvas.fillRect(r, bg, pillRad);
-            canvas.strokeRect(r, bd, isFullArt ? 2 : std::max(1, box.h / 26), pillRad);
-            const std::string fitted = fonts.bold.fit(lbl, px, r.w - 8);
-            const int tw = fonts.bold.measure(fitted, px);
-            const int tx = r.x + std::max(3, (r.w - tw) / 2);
-            const int ty = fonts.bold.centeredY(r.y, r.h, px);
+        auto drawStatHalf = [&](ui::Rect half, const char* iconKey, ui::Color fg, const std::string& lbl) {
+            int usePx = px;
+            int useIconSz = std::clamp(box.h + 2, 16, 78);
+            int gap = std::max(2, useIconSz / 6);
+            while (usePx > 9 && (useIconSz + gap + fonts.bold.measure(lbl, usePx)) > half.w - 4) {
+                --usePx;
+                useIconSz = std::max(12, std::min(useIconSz, usePx + 3));
+                gap = std::max(2, useIconSz / 6);
+            }
+            const auto ic = loadResizedCardArt(TcgCatalog::shared(), iconKey, false, useIconSz, useIconSz);
+            const int tw = fonts.bold.measure(lbl, usePx);
+            const int totalW = (ic ? useIconSz + gap : 0) + tw;
+            const int startX = half.x + std::max(0, (half.w - totalW) / 2);
+            int curX = startX;
+            if (ic) {
+                const int iy = half.y + (half.h - useIconSz) / 2;
+                canvas.drawImage(*ic, curX, iy);
+                curX += useIconSz + gap;
+            }
+            const int ty = fonts.bold.centeredY(half.y, half.h, usePx);
             if (isFullArt) {
-                drawOutlinedText(canvas, fonts.bold, fitted, tx, ty, px, fg, ui::rgba(6, 10, 20, 240), outThick);
+                drawOutlinedText(canvas, fonts.bold, lbl, curX, ty, usePx, fg, ui::rgba(6, 10, 20, 245), outThick);
             } else {
-                fonts.bold.draw(canvas, fitted, tx, ty, px, fg);
+                fonts.bold.draw(canvas, lbl, curX + 1, ty + 1, usePx, ui::rgba(4, 8, 16, 225));
+                fonts.bold.draw(canvas, lbl, curX, ty, usePx, fg);
             }
         };
 
         if (showAtk && showHp) {
-            const int gap = std::max(6, box.w / 42);
-            const int pw = (box.w - gap) / 2;
-            drawPill({box.x, box.y, pw, box.h}, atkBg, atkBd, atkFg, atkLbl);
-            drawPill({box.x + pw + gap, box.y, box.w - pw - gap, box.h}, hpBg, hpBd, hpFg, hpLbl);
+            const int halfW = box.w / 2;
+            drawStatHalf({box.x, box.y, halfW, box.h}, "@ui/icon_atk", atkFg, atkLbl);
+            drawStatHalf({box.x + halfW, box.y, box.w - halfW, box.h}, "@ui/icon_hp", hpFg, hpLbl);
         } else if (showAtk) {
-            drawPill(box, atkBg, atkBd, atkFg, atkLbl);
+            drawStatHalf(box, "@ui/icon_atk", atkFg, atkLbl);
         } else {
-            drawPill(box, hpBg, hpBd, hpFg, hpLbl);
+            drawStatHalf(box, "@ui/icon_hp", hpFg, hpLbl);
         }
         return;
     }
@@ -518,6 +597,33 @@ void drawTcgElementIcon(ui::Canvas& canvas, int cx, int cy, int radius, TcgEleme
     }
 }
 
+void drawTcgKeywordToken(ui::Canvas& canvas, int cx, int cy, int size, uint32_t keywords, bool focused) {
+    const char* key = nullptr;
+    if (keywords & kKwPierce) key = "@ui/token_pierce";
+    else if (keywords & kKwFreeze) key = "@ui/token_freeze";
+    else if (keywords & kKwStealth) key = "@ui/token_stealth";
+    else if (keywords & kKwLifesteal) key = "@ui/token_lifesteal";
+    if (!key || size <= 0) return;
+
+    const float r = static_cast<float>(size) * 0.5f;
+    if (focused) {
+        canvas.fillCircle(static_cast<float>(cx), static_cast<float>(cy), r + 5.0f, ui::rgba(253, 224, 71, 145));
+        canvas.strokeCircle(static_cast<float>(cx), static_cast<float>(cy), r + 3.0f, 2.5f, ui::rgba(253, 224, 71, 255));
+    }
+    const auto tok = loadResizedCardArt(TcgCatalog::shared(), key, false, size, size);
+    if (tok) {
+        canvas.drawImage(*tok, cx - size / 2, cy - size / 2);
+    } else {
+        canvas.fillCircle(static_cast<float>(cx), static_cast<float>(cy), r, ui::rgba(180, 130, 48, 240));
+    }
+}
+
+void drawTcgUiIcon(ui::Canvas& canvas, const char* name, int x, int y, int w, int h) {
+    if (!name || w <= 0 || h <= 0) return;
+    const auto ic = loadResizedCardArt(TcgCatalog::shared(), std::string("@ui/") + name, false, w, h);
+    if (ic) canvas.drawImage(*ic, x, y);
+}
+
 void drawElementHexBadge(ui::Canvas& canvas,
                          const ui::Fonts& fonts,
                          int cx, int cy, int radius,
@@ -525,21 +631,32 @@ void drawElementHexBadge(ui::Canvas& canvas,
                          const std::string& label,
                          bool spent) {
     const auto& ev = elementVisual(elem);
-    const ui::Color fill = spent ? ui::withAlpha(ev.dark, 210) : ev.color;
-    const ui::Color rim = spent ? ui::withAlpha(ev.color, 110) : ui::rgba(255, 255, 255, 210);
     if (!spent) {
-        fillHexagon(canvas, cx, cy, radius + 2, radius + 2, ui::withAlpha(ev.color, 72));
+        // Vivid glowing elemental aura + bright golden-white rim for READY available energy!
+        fillHexagon(canvas, cx, cy, radius + 5, radius + 5, ui::withAlpha(ev.color, 52));
+        fillHexagon(canvas, cx, cy, radius + 2, radius + 2, ui::withAlpha(ev.light, 120));
+        fillHexagon(canvas, cx, cy, radius, radius, ev.color);
+        strokeHexagon(canvas, cx, cy, radius, radius, 2.0f, ui::rgba(255, 248, 214, 245));
+    } else {
+        // Unmistakably dark, desaturated, spent energy state
+        fillHexagon(canvas, cx, cy, radius, radius, ui::rgba(26, 32, 44, 232));
+        strokeHexagon(canvas, cx, cy, radius, radius, 1.3f, ui::rgba(78, 88, 106, 145));
     }
-    fillHexagon(canvas, cx, cy, radius, radius, fill);
-    strokeHexagon(canvas, cx, cy, radius, radius, 1.4f, rim);
 
     if (!label.empty()) {
         const int px = std::clamp(radius + 2, 11, 34);
         const int tw = fonts.bold.measure(label, px);
-        const ui::Color ink = spent ? ui::rgba(148, 163, 184) : ui::rgba(255, 255, 255);
+        const ui::Color ink = spent ? ui::rgba(110, 120, 138) : ui::rgba(255, 255, 255);
         fonts.bold.draw(canvas, label, cx - tw / 2, fonts.bold.centeredY(cy - radius, radius * 2, px), px, ink);
     } else {
         drawTcgElementIcon(canvas, cx, cy, std::max(4, radius - 2), elem);
+        if (spent) {
+            fillHexagon(canvas, cx, cy, radius - 1, radius - 1, ui::rgba(14, 18, 28, 165));
+            const float d = static_cast<float>(radius) * 0.62f;
+            canvas.line(static_cast<float>(cx) - d, static_cast<float>(cy) + d,
+                        static_cast<float>(cx) + d, static_cast<float>(cy) - d,
+                        2.0f, ui::rgba(148, 163, 184, 180));
+        }
     }
 }
 
@@ -605,15 +722,15 @@ void drawTcgCard(ui::Canvas& canvas,
         canvas.gradientV({inner.x, inner.y + inner.h - botBandH, inner.w, botBandH}, ui::rgba(8, 12, 24, 0), ui::rgba(8, 12, 24, 185));
 
         const int padX = std::max(6, inner.w / 24);
-        const int hexR = std::clamp(inner.w / 14, 9, sc(16));
-        drawElementHexBadge(canvas, fonts, inner.x + inner.w - padX - hexR, inner.y + padX + hexR, hexR, def.element, "");
+        const int iconR = std::clamp(inner.w / 16, 8, sc(14));
+        drawTcgElementIcon(canvas, inner.x + inner.w - padX - iconR, inner.y + padX + iconR, iconR, def.element);
 
         const int microPx = opt.compact ? 9 : sc(11);
         const int namePx = opt.compact ? std::clamp(inner.w / 12, 11, 14) : std::clamp(inner.w / 13, 14, sc(19));
         drawOutlinedTruncatedText(canvas, fonts.bold, tcgText("ENERGIA"), inner.x + padX, inner.y + padX - 1,
-                                  microPx, inner.w - padX * 2 - hexR * 2 - sc(6), ev.light, ui::rgba(6, 10, 20, 225), outThickBody);
+                                  microPx, inner.w - padX * 2 - iconR * 2 - sc(6), ev.light, ui::rgba(6, 10, 20, 225), outThickBody);
         drawOutlinedTruncatedText(canvas, fonts.bold, ev.name, inner.x + padX, inner.y + padX + microPx + sc(2),
-                                  namePx, inner.w - padX * 2 - hexR * 2 - sc(6), ui::rgba(255, 255, 255), ui::rgba(6, 10, 20, 235),
+                                  namePx, inner.w - padX * 2 - iconR * 2 - sc(6), ui::rgba(255, 255, 255), ui::rgba(6, 10, 20, 235),
                                   opt.compact ? 1 : sc(1));
 
         // Clean minimal footer ONLY (Basic Energies are never Full-Art)
@@ -648,38 +765,41 @@ void drawTcgCard(ui::Canvas& canvas,
         }
 
         const int padX = std::max(6, inner.w / 24);
-        const int hexR = std::clamp(inner.w / 15, 9, sc(15));
-        const int hexCx = inner.x + inner.w - padX - hexR;
-        const int topCy = inner.y + padX + hexR;
-        drawElementHexBadge(canvas, fonts, hexCx, topCy, hexR, def.element,
-                            std::to_string(elementCost + anyCost));
-
-        const int iconR = std::max(5, hexR - 2);
-        const int iconX = hexCx - hexR - iconR - sc(3);
+        const int iconR = std::clamp(inner.w / 16, 7, sc(13));
+        const int iconX = inner.x + inner.w - padX - iconR;
+        const int topCy = inner.y + padX + iconR;
         drawTcgElementIcon(canvas, iconX, topCy, iconR, def.element);
-        int pipsReserveW = iconR * 2 + sc(4);
-        if (showPips) {
-            const int dotR = sc(3);
-            const int step = sc(10);
-            int dx = iconX - iconR - sc(7);
+        if (elementCost + anyCost > 0) {
+            const std::string costStr = std::to_string(elementCost + anyCost);
+            const int cPx = std::clamp(iconR + 3, 10, sc(15));
+            const int cw = fonts.bold.measure(costStr, cPx);
+            drawOutlinedText(canvas, fonts.bold, costStr, iconX - cw / 2,
+                             fonts.bold.centeredY(topCy - iconR, iconR * 2, cPx),
+                             cPx, ui::rgba(255, 255, 255), ui::rgba(6, 10, 20, 245), 1);
+        }
+        int pipsReserveW = iconR * 2 + sc(6);
+        if (elementCost + anyCost > 0) {
+            const int dotR = opt.compact ? 2 : sc(3);
+            const int step = opt.compact ? 7 : sc(10);
+            int dx = iconX - iconR - (opt.compact ? 5 : sc(7));
             for (int i = 0; i < anyCost; ++i) {
-                canvas.fillCircle(static_cast<float>(dx), static_cast<float>(topCy), static_cast<float>(dotR) + 1.5f * zoomScale, ui::rgba(6, 10, 20, 230));
+                canvas.fillCircle(static_cast<float>(dx), static_cast<float>(topCy), static_cast<float>(dotR) + 1.2f * zoomScale, ui::rgba(6, 10, 20, 230));
                 canvas.fillCircle(static_cast<float>(dx), static_cast<float>(topCy), static_cast<float>(dotR), ui::rgba(241, 245, 249, 245));
                 dx -= step;
                 pipsReserveW += step;
             }
             for (int i = 0; i < elementCost; ++i) {
-                drawTcgElementIcon(canvas, dx, topCy, std::max(4, dotR + 1), def.element);
+                drawTcgElementIcon(canvas, dx, topCy, std::max(3, dotR + 1), def.element);
                 dx -= step;
                 pipsReserveW += step;
             }
-            pipsReserveW += sc(6);
+            pipsReserveW += sc(4);
         }
 
         const int namePx = opt.compact ? std::clamp(inner.w / 14, 10, 13) : std::clamp(inner.w / 15, 13, sc(17));
-        const int maxNameW = std::max(24, inner.w - padX * 2 - hexR * 2 - sc(8) - pipsReserveW);
+        const int maxNameW = std::max(24, inner.w - padX * 2 - sc(4) - pipsReserveW);
         drawOutlinedTruncatedText(canvas, fonts.bold, def.name, inner.x + padX,
-                                  fonts.bold.centeredY(inner.y + padX, hexR * 2, namePx),
+                                  fonts.bold.centeredY(inner.y + padX, iconR * 2, namePx),
                                   namePx, maxNameW, ui::rgba(255, 255, 255), ui::rgba(6, 10, 20, 245),
                                   opt.compact ? 1 : std::clamp(sc(2), 2, 3));
 
@@ -687,8 +807,8 @@ void drawTcgCard(ui::Canvas& canvas,
         const int footPx = opt.compact ? 9 : sc(10);
         const int footH = footPx + sc(4);
         const int footY = inner.y + inner.h - footH - sc(2);
-        const int statH = opt.compact ? 20 : sc(25);
-        const int statY = footY - statH - sc(5);
+        const int statH = opt.compact ? 22 : sc(32);
+        const int statY = footY - statH - sc(4);
 
         const int subPx = opt.compact ? 10 : sc(12);
         const int typeRowH = opt.compact ? 16 : sc(19);
@@ -696,15 +816,16 @@ void drawTcgCard(ui::Canvas& canvas,
         const int lineStep = bodyPx + sc(3);
         const int flavPx = std::max(9, opt.compact ? 9 : sc(11));
         const int flavStep = flavPx + sc(3);
-        const int topClearY = inner.y + padX + hexR * 2 + sc(6);
+        const int topClearY = inner.y + padX + iconR * 2 + sc(6);
         const int maxTextBlockH = std::max(typeRowH + sc(4), std::min(statY - topClearY - sc(4), (inner.h * 34) / 100));
 
+        const std::string cleanText = stripKeywordPrefix(def);
         std::vector<std::string> textLines;
         std::vector<std::string> flavLines;
         int remH = std::max(0, maxTextBlockH - typeRowH - sc(3));
-        if (!def.text.empty() && remH >= lineStep) {
+        if (!cleanText.empty() && remH >= lineStep) {
             const int maxL = std::min(opt.compact ? 2 : 3, remH / lineStep);
-            textLines = fonts.semibold.wrap(def.text, bodyPx, inner.w - padX * 2 - sc(4), maxL);
+            textLines = fonts.semibold.wrap(cleanText, bodyPx, inner.w - padX * 2 - sc(4), maxL);
             remH -= static_cast<int>(textLines.size()) * lineStep;
         }
         if (!def.flavor.empty() && !opt.compact && remH >= flavStep + sc(4)) {
@@ -720,33 +841,36 @@ void drawTcgCard(ui::Canvas& canvas,
                            (flavLines.empty() ? 0 : (textLines.empty() ? sc(3) : sc(2)) + static_cast<int>(flavLines.size()) * flavStep);
         int curY = std::max(topClearY, statY - sc(5) - blockH);
 
-        const int rarW = fonts.bold.measure(rv.name, subPx);
         const int gemCx = inner.x + padX + sc(5);
         const int gemCy = curY + typeRowH / 2;
         fillDiamond(canvas, gemCx, gemCy, sc(5), sc(6), ui::rgba(6, 10, 20, 235));
         fillDiamond(canvas, gemCx, gemCy, sc(3), sc(4), ev.color);
-        drawOutlinedTruncatedText(canvas, fonts.bold, def.subtype, inner.x + padX + sc(14),
+        const bool hasEffectTag = (def.kind == TcgCardKind::Creature) &&
+                                  (def.effectId != TcgEffectId::None || def.effectiveKeywords() != 0);
+        const std::string fullSub = hasEffectTag ? (def.subtype + tcgText(" • Efeito")) : def.subtype;
+        drawOutlinedTruncatedText(canvas, fonts.bold, fullSub, inner.x + padX + sc(14),
                                   fonts.bold.centeredY(curY, typeRowH, subPx),
-                                  subPx, std::max(24, inner.w - padX * 2 - rarW - sc(22)),
+                                  subPx, std::max(24, inner.w - padX * 2 - sc(18)),
                                   ui::rgba(248, 250, 252), ui::rgba(6, 10, 20, 245), outThickBody);
-        drawOutlinedText(canvas, fonts.bold, rv.name, inner.x + inner.w - padX - rarW,
-                         fonts.bold.centeredY(curY, typeRowH, subPx),
-                         subPx, rv.tagFg, ui::rgba(6, 10, 20, 245), outThickBody);
+        // Physical circular PixelLab keyword token at bottom-right of artwork straddling the type line!
+        const uint32_t effKwFa = def.effectiveKeywords();
+        if (effKwFa != 0 && inner.w >= 96) {
+            const int tokSz = std::clamp(inner.w / 6, 20, sc(52));
+            const int tokCx = inner.x + inner.w - padX - tokSz / 2;
+            const int tokCy = curY + typeRowH / 2 - sc(4);
+            drawTcgKeywordToken(canvas, tokCx, tokCy, tokSz, effKwFa, false);
+        }
         curY += typeRowH + sc(3);
 
         for (const auto& l : textLines) {
-            const int lw = fonts.semibold.measure(l, bodyPx);
-            const int lx = inner.x + std::max(padX + 2, (inner.w - lw) / 2);
-            drawOutlinedText(canvas, fonts.semibold, l, lx, curY, bodyPx,
+            drawOutlinedText(canvas, fonts.semibold, l, inner.x + padX + 2, curY, bodyPx,
                              ui::rgba(255, 255, 255), ui::rgba(6, 10, 20, 245), outThickBody);
             curY += lineStep;
         }
         if (!flavLines.empty()) {
             curY += sc(2);
             for (const auto& l : flavLines) {
-                const int lw = fonts.regular.measure(l, flavPx);
-                const int lx = inner.x + std::max(padX + 2, (inner.w - lw) / 2);
-                drawOutlinedText(canvas, fonts.regular, l, lx, curY, flavPx,
+                drawOutlinedText(canvas, fonts.regular, l, inner.x + padX + 2, curY, flavPx,
                                  ui::rgba(226, 232, 240), ui::rgba(6, 10, 20, 240), outThickBody);
                 curY += flavStep;
             }
@@ -755,12 +879,9 @@ void drawTcgCard(ui::Canvas& canvas,
         drawStatPills(canvas, fonts, def, {inner.x + padX, statY, inner.w - padX * 2, statH},
                       true, opt.compact, opt.overrideAtk, opt.overrideHp, opt.overrideMaxHp);
 
-        const char* rightTag = tcgText("FULL ART");
-        const int rtw = fonts.semibold.measure(rightTag, footPx);
         drawOutlinedText(canvas, fonts.semibold, setCode, inner.x + padX, footY, footPx,
                          ui::rgba(241, 245, 249), ui::rgba(6, 10, 20, 240), outThickBody);
-        drawOutlinedText(canvas, fonts.semibold, rightTag, inner.x + inner.w - padX - rtw, footY, footPx,
-                         ui::rgba(254, 240, 138), ui::rgba(6, 10, 20, 240), outThickBody);
+        drawRarityCornerMark(canvas, fonts, inner.x + inner.w - padX, footY + footPx / 2, footPx, def.rarity, true);
 
         canvas.strokeRect(inner, ui::rgba(255, 255, 255, 85), 1, std::max(0, rad - borderThick));
         canvas.strokeRect(rect, borderCol, borderThick, rad);
@@ -790,39 +911,43 @@ void drawTcgCard(ui::Canvas& canvas,
     canvas.gradientH(headerR, ev.dark, ui::rgba(30, 41, 59));
     canvas.strokeRect(headerR, ui::rgba(255, 255, 255, 58), 1, 0);
 
-    const int hexR = std::clamp((headerH - sc(4)) / 2, 8, sc(15));
-    const int hexCx = headerR.x + headerR.w - sc(6) - hexR;
+    // Element icon on the right with exact cost number overlaid + small cost pips beside it
+    const int iconR = std::clamp((headerH - sc(6)) / 2, 6, sc(13));
+    const int iconX = headerR.x + headerR.w - sc(6) - iconR;
     const int hexCy = headerR.y + headerR.h / 2;
-    drawElementHexBadge(canvas, fonts, hexCx, hexCy, hexR, def.element, std::to_string(elementCost + anyCost));
-
-    // Tiny hybrid cost pips (e.g. 1 Fire + 1 Any) when non-compact
-    const int iconR = std::max(5, hexR - 2);
-    const int iconX = hexCx - hexR - iconR - sc(3);
     drawTcgElementIcon(canvas, iconX, hexCy, iconR, def.element);
-    int pipsReserveW = iconR * 2 + sc(4);
-    if (showPips) {
-        const int dotR = sc(3);
-        const int step = sc(9);
-        int dx = iconX - iconR - sc(7);
+    if (elementCost + anyCost > 0) {
+        const std::string costStr = std::to_string(elementCost + anyCost);
+        const int cPx = std::clamp(iconR + 3, 10, sc(15));
+        const int cw = fonts.bold.measure(costStr, cPx);
+        drawOutlinedText(canvas, fonts.bold, costStr, iconX - cw / 2,
+                         fonts.bold.centeredY(hexCy - iconR, iconR * 2, cPx),
+                         cPx, ui::rgba(255, 255, 255), ui::rgba(6, 10, 20, 245), 1);
+    }
+    int pipsReserveW = iconR * 2 + sc(8);
+    if (elementCost + anyCost > 0) {
+        const int dotR = opt.compact ? 2 : sc(3);
+        const int step = opt.compact ? 7 : sc(9);
+        int dx = iconX - iconR - (opt.compact ? 5 : sc(7));
         for (int i = 0; i < anyCost; ++i) {
-            canvas.fillCircle(static_cast<float>(dx), static_cast<float>(hexCy), static_cast<float>(dotR), ui::rgba(203, 213, 225, 220));
+            canvas.fillCircle(static_cast<float>(dx), static_cast<float>(hexCy), static_cast<float>(dotR), ui::rgba(203, 213, 225, 225));
             dx -= step;
             pipsReserveW += step;
         }
         for (int i = 0; i < elementCost; ++i) {
-            drawTcgElementIcon(canvas, dx, hexCy, std::max(4, dotR + 1), def.element);
+            drawTcgElementIcon(canvas, dx, hexCy, std::max(3, dotR + 1), def.element);
             dx -= step;
             pipsReserveW += step;
         }
-        pipsReserveW += sc(6);
+        pipsReserveW += sc(4);
     }
 
     const int namePx = opt.compact ? std::clamp(headerH - 9, 10, 13) : std::clamp(headerH - sc(10), 12, sc(16));
     fonts.bold.drawTruncated(canvas, def.name, headerR.x + sc(7),
                              fonts.bold.centeredY(headerR.y, headerR.h, namePx),
-                             namePx, std::max(24, headerR.w - hexR * 2 - sc(18) - pipsReserveW), ui::rgba(255, 255, 255));
+                             namePx, std::max(24, headerR.w - sc(14) - pipsReserveW), ui::rgba(255, 255, 255));
 
-    // 3b. Pure Unobstructed Artwork Window (~50% height, ZERO badges or overlays on top of art!)
+    // 3b. Pure Unobstructed Artwork Window (~50% height)
     const ui::Rect artR{contentX, headerR.y + headerR.h, contentW, artH};
     auto art = loadResizedCardArt(catalog, def.id, false, artR.w, artR.h);
     if (art) {
@@ -833,27 +958,35 @@ void drawTcgCard(ui::Canvas& canvas,
     canvas.fillRect({artR.x, artR.y, 1, artR.h}, ui::rgba(255, 255, 255, 62));
     canvas.fillRect({artR.x + artR.w - 1, artR.y, 1, artR.h}, ui::rgba(255, 255, 255, 62));
 
-    // 3c. Continuous Mid Type + Rarity Bar (ZERO gap above or below!)
+    // 3c. Continuous Mid Type Bar (rarity badge removed — now a sleek detail in bottom-right corner!)
     const ui::Rect midR{contentX, artR.y + artR.h, contentW, midBarH};
     canvas.fillRect(midR, ui::rgba(15, 23, 42, 248), 0);
     canvas.strokeRect(midR, rv.border, 1, 0);
 
     const int midPx = opt.compact ? std::clamp(midBarH - 8, 9, 11) : std::clamp(midBarH - sc(8), 11, sc(13));
-    const int tagPad = opt.compact ? 4 : sc(6);
-    const int tagW = fonts.bold.measure(rv.name, midPx) + tagPad * 2;
-    const ui::Rect tagR{midR.x + midR.w - tagW - sc(4), midR.y + sc(2), tagW, std::max(10, midR.h - sc(4))};
-    canvas.fillRect(tagR, rv.tagBg, sc(4));
-    fonts.bold.draw(canvas, rv.name, tagR.x + tagPad, fonts.bold.centeredY(tagR.y, tagR.h, midPx), midPx, rv.tagFg);
 
-    // Element gem dot + subtype text
+    // Element gem dot + subtype text (reserving room on right if keyword medallion token is present)
+    const uint32_t effKw = def.effectiveKeywords();
+    const int tokReserve = (effKw != 0 && artR.w >= 96) ? (std::clamp(artR.w / 6, 20, sc(52)) + sc(4)) : 0;
     const int gemX = midR.x + sc(9);
     const int gemY = midR.y + midR.h / 2;
     fillDiamond(canvas, gemX, gemY, sc(4), sc(5), ev.color);
-    fonts.bold.drawTruncated(canvas, def.subtype, midR.x + sc(17),
+    const bool hasEffectTag = (def.kind == TcgCardKind::Creature) &&
+                              (def.effectId != TcgEffectId::None || def.effectiveKeywords() != 0);
+    const std::string fullSub = hasEffectTag ? (def.subtype + tcgText(" • Efeito")) : def.subtype;
+    fonts.bold.drawTruncated(canvas, fullSub, midR.x + sc(17),
                              fonts.bold.centeredY(midR.y, midR.h, midPx),
-                             midPx, std::max(20, midR.w - tagW - sc(26)), ui::rgba(241, 245, 249));
+                             midPx, std::max(20, midR.w - sc(24) - tokReserve), ui::rgba(241, 245, 249));
 
-    // 3d. Lower Rules Text (centered vertically & horizontally in free space!) + LED ATK/HP Pills + Footnote
+    // Physical circular PixelLab keyword medallion at bottom-right of artwork straddling the type bar (no shadow, shifted right!)
+    if (effKw != 0 && artR.w >= 96) {
+        const int tokSz = std::clamp(artR.w / 6, 20, sc(52));
+        const int tokCx = artR.x + artR.w - sc(1) - tokSz / 2;
+        const int tokCy = midR.y + midR.h / 2 - sc(5);
+        drawTcgKeywordToken(canvas, tokCx, tokCy, tokSz, effKw, false);
+    }
+
+    // 3d. Lower Rules Text (left-aligned, keyword prefix stripped!) + Option 4A ATK/HP + Border-Integrated Footer Capsules
     const ui::Rect bodyR{contentX, midR.y + midR.h, contentW, bodyH};
     canvas.fillRect(bodyR, ui::rgba(15, 23, 42, 252), 0);
     canvas.fillRect({bodyR.x, bodyR.y, 1, bodyR.h}, ui::rgba(255, 255, 255, 48));
@@ -861,53 +994,57 @@ void drawTcgCard(ui::Canvas& canvas,
     canvas.fillRect({bodyR.x, bodyR.y + bodyR.h - 1, bodyR.w, 1}, ui::rgba(255, 255, 255, 48));
 
     const int footPx = opt.compact ? 8 : sc(10);
-    const int footH = footPx + sc(4);
-    const int statH = opt.compact ? std::clamp(bodyH / 4, 17, 20) : std::clamp((bodyH * 23) / 100, sc(21), sc(26));
-    const int footY = bodyR.y + bodyR.h - footH - sc(2);
-    const int statY = footY - statH - sc(3);
+    const int statH = std::clamp((bodyH * 30) / 100, opt.compact ? 22 : sc(24), std::max(sc(42), 76));
+    // Lift ATK/HP only on large Inspector/Zoom cards; keep standard lower placement on grid cards.
+    const int statLift = (rect.w >= 260) ? sc(24) : sc(15);
+    const int statY = bodyR.y + bodyR.h - statH - statLift;
 
     const int padV = opt.compact ? 3 : sc(4);
-    const int padH = opt.compact ? 6 : sc(8);
+    const int padH = opt.compact ? 7 : sc(9);
     const int freeTop = bodyR.y + padV;
     const int freeBot = statY - padV;
     const int freeH = std::max(0, freeBot - freeTop);
     const int maxTextW = std::max(20, bodyR.w - padH * 2);
 
-    const int textPx = opt.compact ? 10 : sc(12);
+    const int textPx = opt.compact ? std::clamp(rect.w / 15, 11, 14) : std::clamp(sc(12), 11, 24);
     const int lineStep = textPx + sc(3);
-    const int flavPx = std::max(9, opt.compact ? 9 : sc(11));
+    const int flavPx = std::max(9, opt.compact ? std::clamp(rect.w / 17, 10, 12) : sc(11));
     const int flavStep = flavPx + sc(2);
 
+    const std::string cleanText = stripKeywordPrefix(def);
     std::vector<std::string> textLines;
     std::vector<std::string> flavLines;
     const int maxTextLines = freeH / lineStep;
-    if (!def.text.empty() && maxTextLines >= 1) {
-        textLines = fonts.regular.wrap(def.text, textPx, maxTextW, maxTextLines);
+    if (!cleanText.empty() && maxTextLines >= 1) {
+        textLines = fonts.regular.wrap(cleanText, textPx, maxTextW, maxTextLines);
     }
     const int usedTextH = static_cast<int>(textLines.size()) * lineStep;
     const int flavGap = textLines.empty() ? 0 : sc(3);
-    if (!def.flavor.empty() && (!opt.compact || def.text.empty())) {
+    if (!def.flavor.empty() && (!opt.compact || cleanText.empty())) {
         const int maxFlavLines = (freeH - usedTextH - flavGap) / flavStep;
         if (maxFlavLines >= 1) {
             flavLines = fonts.regular.wrap("\"" + def.flavor + "\"", flavPx, maxTextW, std::min(2, maxFlavLines));
         }
     }
 
+    int blockMaxW = 0;
+    for (const auto& l : textLines) blockMaxW = std::max(blockMaxW, fonts.regular.measure(l, textPx));
+    for (const auto& l : flavLines) blockMaxW = std::max(blockMaxW, fonts.regular.measure(l, flavPx));
+    const int textStartX = (opt.compact && blockMaxW > 0 && blockMaxW < maxTextW)
+                               ? (bodyR.x + std::max(padH, (bodyR.w - blockMaxW) / 2))
+                               : (bodyR.x + padH);
+
     const int totalBlockH = usedTextH + (flavLines.empty() ? 0 : flavGap + static_cast<int>(flavLines.size()) * flavStep);
     int ty = freeTop + std::max(0, (freeH - totalBlockH) / 2);
 
     for (const auto& l : textLines) {
-        const int lw = fonts.regular.measure(l, textPx);
-        const int lx = bodyR.x + std::max(padH, (bodyR.w - lw) / 2);
-        fonts.regular.draw(canvas, l, lx, ty, textPx, ui::rgba(226, 232, 240));
+        fonts.regular.draw(canvas, l, textStartX, ty, textPx, ui::rgba(226, 232, 240));
         ty += lineStep;
     }
     if (!flavLines.empty()) {
         ty += flavGap;
         for (const auto& l : flavLines) {
-            const int lw = fonts.regular.measure(l, flavPx);
-            const int lx = bodyR.x + std::max(padH, (bodyR.w - lw) / 2);
-            fonts.regular.draw(canvas, l, lx, ty, flavPx, ui::rgba(148, 163, 184));
+            fonts.regular.draw(canvas, l, textStartX, ty, flavPx, ui::rgba(148, 163, 184));
             ty += flavStep;
         }
     }
@@ -915,12 +1052,41 @@ void drawTcgCard(ui::Canvas& canvas,
     drawStatPills(canvas, fonts, def, {bodyR.x + sc(6), statY, bodyR.w - sc(12), statH},
                   false, opt.compact, opt.overrideAtk, opt.overrideHp, opt.overrideMaxHp);
 
-    // Ultra-discreet set indicator in subtle footnote
-    const char* rightFoot = opt.foil ? tcgText("* FOIL") : tcgText("Padrão");
-    const int rfw = fonts.regular.measure(rightFoot, footPx);
-    fonts.regular.draw(canvas, setCode, bodyR.x + sc(7), footY, footPx, ui::rgba(148, 163, 184, 155));
-    fonts.regular.draw(canvas, rightFoot, bodyR.x + bodyR.w - sc(7) - rfw, footY, footPx,
-                       opt.foil ? ui::rgba(254, 240, 138, 210) : ui::rgba(148, 163, 184, 155));
+    // Set code (left) & Rarity detail (right) embedded directly on the INNER card border (bodyR bottom), NEVER touching outer border!
+    if (bodyR.w >= 100) {
+        const int capH = footPx + sc(5);
+        const int capR = capH / 2;
+        const int capY = bodyR.y + bodyR.h - capH / 2;
+        const ui::Color capBg = ui::rgba(13, 20, 35, 252);
+        const ui::Color capBd = ui::rgba(148, 163, 184, 130);
+
+        // Left capsule: S01•#002
+        const int setW = fonts.semibold.measure(setCode, footPx);
+        const ui::Rect leftCap{bodyR.x + sc(8), capY, setW + sc(10), capH};
+        canvas.fillRect(leftCap, capBg, capR);
+        canvas.strokeRect(leftCap, capBd, 1, capR);
+        fonts.semibold.draw(canvas, setCode, leftCap.x + sc(5), fonts.semibold.centeredY(leftCap.y, leftCap.h, footPx),
+                            footPx, ui::rgba(186, 200, 220, 235));
+
+        // Right capsule: ♦ L / ♦ R — mathematically centered inside the capsule!
+        const char* rLet = "C";
+        switch (def.rarity) {
+            case TcgRarity::Legendary: rLet = "L"; break;
+            case TcgRarity::Epic:      rLet = "E"; break;
+            case TcgRarity::Rare:      rLet = "R"; break;
+            case TcgRarity::Uncommon:  rLet = "I"; break;
+            case TcgRarity::Common:    rLet = "C"; break;
+        }
+        const int dmR = std::max(3, footPx / 3);
+        const int letW = fonts.bold.measure(rLet, footPx);
+        const int contentW_rar = dmR * 2 + 4 + letW;
+        const int rarCapW = contentW_rar + sc(12);
+        const ui::Rect rightCap{bodyR.x + bodyR.w - sc(8) - rarCapW, capY, rarCapW, capH};
+        canvas.fillRect(rightCap, capBg, capR);
+        canvas.strokeRect(rightCap, capBd, 1, capR);
+        const int contentRightX = rightCap.x + (rightCap.w + contentW_rar) / 2;
+        drawRarityCornerMark(canvas, fonts, contentRightX, rightCap.y + rightCap.h / 2, footPx, def.rarity, false);
+    }
 
     // Apply independent Foil overlay ON TOP of standard card when applicable!
     if (opt.foil) {
@@ -928,6 +1094,7 @@ void drawTcgCard(ui::Canvas& canvas,
     }
 
     canvas.strokeRect(rect, borderCol, borderThick, rad);
+
     if (opt.dimmed) {
         canvas.fillRect(rect, ui::rgba(6, 10, 18, 135), rad);
     }

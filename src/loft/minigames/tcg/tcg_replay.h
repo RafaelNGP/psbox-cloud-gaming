@@ -9,6 +9,6 @@ enum class DuelMove : int {
     Summon, Trap, Ability, Attack, Respond, Concede
 };
 
-bool executeDuelMove(TcgEngine& engine, DuelMove move, int first = -1, int second = -1);
+bool executeDuelMove(TcgEngine& engine, DuelMove move, int first = -1, int second = -1, int third = -2);
 
 } // namespace xc::loft::tcg

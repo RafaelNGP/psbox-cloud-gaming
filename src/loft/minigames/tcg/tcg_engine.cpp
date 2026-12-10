@@ -414,11 +414,9 @@ void TcgEngine::conjureFreeEnergy(int playerIdx, TcgElement elem, int count) {
     pushVisualEvent(ev);
 }
 
-bool TcgEngine::takeFreeEnergyForAttach(int playerIdx, TcgElement preferredElem, TcgCardInstance& outInst) {
+bool TcgEngine::takeFreeEnergyForAttach(int playerIdx, TcgElement preferredElem, TcgCardInstance& outInst, bool readyOnly) {
     auto& frees = players_[static_cast<size_t>(playerIdx)].freeEnergies;
     if (frees.empty()) return false;
-    // Prefer spent matching element -> any spent -> ready matching element -> any ready,
-    // so attaching free energies preserves ready reserve energies for additional plays this turn.
     auto findMatch = [&](bool wantSpent, bool wantElem) -> int {
         for (size_t i = 0; i < frees.size(); ++i) {
             if (frees[i].spent != wantSpent) continue;
@@ -427,10 +425,19 @@ bool TcgEngine::takeFreeEnergyForAttach(int playerIdx, TcgElement preferredElem,
         }
         return -1;
     };
-    int pick = findMatch(true, true);
-    if (pick < 0) pick = findMatch(true, false);
-    if (pick < 0) pick = findMatch(false, true);
-    if (pick < 0) pick = 0;
+    int pick = -1;
+    if (readyOnly) {
+        pick = findMatch(false, true);
+        if (pick < 0) pick = findMatch(false, false);
+        if (pick < 0) return false;
+    } else {
+        // Prefer spent matching element -> any spent -> ready matching element -> any ready,
+        // so attaching free energies preserves ready reserve energies for additional plays this turn.
+        pick = findMatch(true, true);
+        if (pick < 0) pick = findMatch(true, false);
+        if (pick < 0) pick = findMatch(false, true);
+        if (pick < 0) pick = 0;
+    }
     outInst = std::move(frees[static_cast<size_t>(pick)].card);
     frees.erase(frees.begin() + pick);
     return true;
@@ -455,16 +462,43 @@ void TcgEngine::syncFieldHpBonuses(int playerIdx) {
     for (auto& opt : p.creatures) {
         if (!opt.has_value()) continue;
         const TcgCardDef* cd = catalog_->findCard(opt->card.cardId);
-        const int desired = (hasBonus && cd && cd->element == bonusElem) ? fieldBonus : 0;
-        const int delta = desired - opt->fieldHpBonus;
-        if (delta > 0) {
-            opt->maxHp += delta;
-            opt->currentHp += delta;
-        } else if (delta < 0) {
-            opt->maxHp = std::max(1, opt->maxHp + delta);
+        const int desiredField = (hasBonus && cd && cd->element == bonusElem) ? fieldBonus : 0;
+        const int fieldDelta = desiredField - opt->fieldHpBonus;
+        if (fieldDelta > 0) {
+            opt->maxHp += fieldDelta;
+            opt->currentHp += fieldDelta;
+        } else if (fieldDelta < 0) {
+            opt->maxHp = std::max(1, opt->maxHp + fieldDelta);
             opt->currentHp = std::min(opt->currentHp, opt->maxHp);
         }
-        opt->fieldHpBonus = desired;
+        opt->fieldHpBonus = desiredField;
+
+        // Every attached energy grants +100 maxHP / +100 currentHP (and +100 ATK in effectiveAtk)
+        // Plus card-specific energy HP scaling:
+        // - Valquíria Solar (s01_009): +200 extra HP per attached energy (total +300/+300 per energy)
+        // - Sylvanus (DoubleElementEnergy): +200 extra HP per matching-element attached energy
+        int desiredEnergyHp = static_cast<int>(opt->attachedEnergies.size()) * 100;
+        if (cd) {
+            if (cd->id == "s01_009") {
+                desiredEnergyHp += static_cast<int>(opt->attachedEnergies.size()) * 200;
+            } else if (cd->effectId == TcgEffectId::DoubleElementEnergy) {
+                int matchCount = 0;
+                for (const auto& en : opt->attachedEnergies) {
+                    const TcgCardDef* endef = catalog_->findCard(en.cardId);
+                    if (endef && endef->element == cd->element) ++matchCount;
+                }
+                desiredEnergyHp += matchCount * 200;
+            }
+        }
+        const int energyDelta = desiredEnergyHp - opt->energyHpBonus;
+        if (energyDelta > 0) {
+            opt->maxHp += energyDelta;
+            opt->currentHp += energyDelta;
+        } else if (energyDelta < 0) {
+            opt->maxHp = std::max(1, opt->maxHp + energyDelta);
+            opt->currentHp = std::min(opt->currentHp, opt->maxHp);
+        }
+        opt->energyHpBonus = desiredEnergyHp;
     }
 }
 
@@ -488,7 +522,7 @@ int TcgEngine::effectiveAtk(int playerIdx, int slot) const {
     const TcgCardDef* def = catalog_->findCard(cr.card.cardId);
     if (!def) return cr.baseAtk;
 
-    int atk = cr.baseAtk + cr.permAtkBonus + cr.tempAtkBonus;
+    int atk = cr.baseAtk + cr.permAtkBonus + cr.tempAtkBonus + static_cast<int>(cr.attachedEnergies.size()) * 100;
 
     // Equipment bonuses
     for (const auto& eq : cr.equipments) {
@@ -498,6 +532,13 @@ int TcgEngine::effectiveAtk(int playerIdx, int slot) const {
     }
 
     // Creature self-auras
+    if (def->id == "s01_009") {
+        // Valquíria Solar: +200 extra ATK per attached energy (total +300/+300 per energy)
+        atk += static_cast<int>(cr.attachedEnergies.size()) * 200;
+    } else if (def->id == "s01_031" && !cr.attachedEnergies.empty()) {
+        // Cavaleiro Templário: +300 ATK while empowered with 1+ attached energy
+        atk += 300;
+    }
     if (def->effectId == TcgEffectId::AuraPerAllyAtk) {
         int allies = 0;
         for (int i = 0; i < 4; ++i) {
@@ -540,6 +581,9 @@ uint32_t TcgEngine::effectiveKeywords(int playerIdx, int slot) const {
     if (!def) return 0;
 
     uint32_t kw = def->keywords;
+    if (def->id == "s01_009" && static_cast<int>(cr.attachedEnergies.size()) >= 2) {
+        kw |= kKwPierce;
+    }
     if (def->effectId == TcgEffectId::StealthIfAttached &&
         static_cast<int>(cr.attachedEnergies.size()) >= def->effectParam) {
         kw |= kKwStealth;
@@ -563,6 +607,9 @@ int TcgEngine::effectiveDamageReduction(int playerIdx, int slot) const {
     const auto& cr = *p.creatures[static_cast<size_t>(slot)];
     const TcgCardDef* def = catalog_->findCard(cr.card.cardId);
     int red = 0;
+    if (def && def->id == "s01_031" && !cr.attachedEnergies.empty()) {
+        red += 200;
+    }
     if (def && def->effectId == TcgEffectId::AuraDamageReduction &&
         static_cast<int>(cr.attachedEnergies.size()) >= std::max(1, def->effectParam2)) {
         red += def->effectParam;
@@ -673,6 +720,10 @@ bool TcgEngine::canPlayCardFromHand(int playerIdx, int handIdx, std::string* out
     }
     switch (def->kind) {
         case TcgCardKind::Creature:
+            if (p.creatureSummonsThisTurn >= 1) {
+                if (outReason) *outReason = tcgText("Limite de 1 criatura invocada por turno atingido.");
+                return false;
+            }
             if (findFirstEmptyCreatureSlot(playerIdx) < 0) {
                 if (outReason) *outReason = tcgText("Campo de criaturas cheio (4/4).");
                 return false;
@@ -782,11 +833,38 @@ bool TcgEngine::canCreatureAttack(int playerIdx, int slot, std::string* outReaso
         if (outReason) *outReason = tcgText("Congelada neste turno.");
         return false;
     }
-    if (cr.attachedEnergies.empty()) {
-        if (outReason) *outReason = tcgText("Precisa de pelo menos 1 Energia ligada para atacar.");
-        return false;
-    }
     return true;
+}
+
+bool TcgEngine::isOnEnterEffect(TcgEffectId effectId) {
+    switch (effectId) {
+        case TcgEffectId::OnEnterHealAndShield:
+        case TcgEffectId::OnEnterHealPlayer:
+        case TcgEffectId::OnEnterDraw:
+        case TcgEffectId::OnEnterGainFreeEnergy:
+        case TcgEffectId::OnEnterBuffAllies:
+        case TcgEffectId::OnEnterAttachFreeEnergy:
+        case TcgEffectId::OnEnterFreezeEnemy:
+        case TcgEffectId::OnEnterFreezeAndDrawAbility:
+        case TcgEffectId::OnEnterDamageEnemy:
+        case TcgEffectId::OnEnterReviveBase:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool TcgEngine::canActivateEtbOnSummon(int playerIdx, int handIdx) const {
+    if (!canPlayCardFromHand(playerIdx, handIdx)) return false;
+    const auto& p = players_[static_cast<size_t>(playerIdx)];
+    const TcgCardDef* def = catalog_->findCard(p.hand[static_cast<size_t>(handIdx)].cardId);
+    if (!def || def->kind != TcgCardKind::Creature || !isOnEnterEffect(def->effectId)) return false;
+    if (def->effectId == TcgEffectId::OnEnterAttachFreeEnergy) {
+        return !p.freeEnergies.empty();
+    }
+    int elCost = 0, anyCost = 0;
+    effectiveCost(playerIdx, *def, &elCost, &anyCost);
+    return readyFreeEnergyCount(playerIdx) >= (elCost + anyCost + 1);
 }
 
 bool TcgEngine::hasReadyAttacker(int playerIdx) const {
@@ -869,11 +947,12 @@ bool TcgEngine::playEnergyAttachToCreature(int playerIdx, int handIdx, int creat
     p.hand.erase(p.hand.begin() + handIdx);
     auto& cr = *p.creatures[static_cast<size_t>(creatureSlot)];
     cr.attachedEnergies.push_back(inst);
+    syncFieldHpBonuses(playerIdx);
     p.energyPlaysUsedThisTurn += 1;
 
     const TcgCardDef* cdef = catalog_->findCard(cr.card.cardId);
     if (cdef && cdef->effectId == TcgEffectId::OnAttachEnergyBuffAtk) {
-        cr.tempAtkBonus += cdef->effectParam;
+        cr.permAtkBonus += cdef->effectParam;
     }
 
     TcgVisualEvent ev;
@@ -895,7 +974,7 @@ bool TcgEngine::playEnergyAttachToCreature(int playerIdx, int handIdx, int creat
     return true;
 }
 
-void TcgEngine::applyEnterEffects(int playerIdx, int slot) {
+void TcgEngine::applyEnterEffects(int playerIdx, int slot, int etbTarget) {
     auto& p = players_[static_cast<size_t>(playerIdx)];
     auto& opp = players_[static_cast<size_t>(1 - playerIdx)];
     if (slot < 0 || slot >= 4 || !p.creatures[static_cast<size_t>(slot)].has_value()) return;
@@ -928,6 +1007,89 @@ void TcgEngine::applyEnterEffects(int playerIdx, int slot) {
                 }
             }
         }
+    }
+
+    if (!isOnEnterEffect(def->effectId)) return;
+    if (etbTarget == -3) return; // Explicitly declined ETB activation
+
+    // Interactive free-energy relink creatures (Valquíria Solar s01_009, Cavaleiro Templário s01_031):
+    // Player explicitly chooses 0..effectParam free energies from field reserve (bitmask when etbTarget > 0,
+    // 0 = none, -1/-2 = auto/AI). Does NOT burn an extra ready energy on top of the relink itself!
+    if (def->effectId == TcgEffectId::OnEnterAttachFreeEnergy) {
+        int moved = 0;
+        TcgCardInstance lastMoved;
+        const int maxAttach = std::max(1, def->effectParam);
+        if (etbTarget == 0) {
+            // Player explicitly chose 0 energies to relink
+        } else if (etbTarget > 0) {
+            std::vector<int> chosenIndices;
+            const int freeCount = static_cast<int>(p.freeEnergies.size());
+            for (int i = 0; i < freeCount && i < 10; ++i) {
+                if ((etbTarget & (1 << i)) != 0) {
+                    chosenIndices.push_back(i);
+                    if (static_cast<int>(chosenIndices.size()) >= maxAttach) break;
+                }
+            }
+            for (auto it = chosenIndices.rbegin(); it != chosenIndices.rend(); ++it) {
+                TcgCardInstance taken = std::move(p.freeEnergies[static_cast<size_t>(*it)].card);
+                p.freeEnergies.erase(p.freeEnergies.begin() + *it);
+                lastMoved = taken;
+                cr.attachedEnergies.push_back(std::move(taken));
+                ++moved;
+            }
+        } else {
+            TcgCardInstance taken;
+            while (moved < maxAttach && takeFreeEnergyForAttach(playerIdx, def->element, taken)) {
+                lastMoved = taken;
+                cr.attachedEnergies.push_back(std::move(taken));
+                ++moved;
+            }
+        }
+        if (moved > 0) {
+            syncFieldHpBonuses(playerIdx);
+            if (def->id == "s01_009" && static_cast<int>(cr.attachedEnergies.size()) >= 2) {
+                cr.shieldThisTurn = true;
+            }
+            TcgVisualEvent attEv;
+            attEv.kind = TcgVisualEventKind::AttachEnergy;
+            attEv.playerIdx = playerIdx;
+            attEv.srcSlot = -1;
+            attEv.dstPlayerIdx = playerIdx;
+            attEv.dstSlot = slot;
+            attEv.amount = moved;
+            attEv.cardKind = TcgCardKind::Energy;
+            attEv.element = def->element;
+            attEv.cardId = lastMoved.cardId;
+            pushVisualEvent(attEv);
+            pushLog(def->name + tcgText(" religou ") + std::to_string(moved) + tcgText(" Energia(s) livre(s)!"), playerIdx);
+        }
+        return;
+    }
+
+    // On-Enter abilities require linking 1 READY Free Energy from Reserve onto this creature.
+    // If no ready Reserve Energy is available, the creature enters play cleanly without triggering ETB!
+    TcgCardInstance linkedEn;
+    if (!takeFreeEnergyForAttach(playerIdx, def->element, linkedEn, /*readyOnly=*/true)) {
+        pushLog(def->name + tcgText(": sem Energia disponível na reserva para ativar efeito ao entrar."), playerIdx);
+        return;
+    }
+    const TcgCardDef* linkedDef = catalog_->findCard(linkedEn.cardId);
+    cr.attachedEnergies.push_back(linkedEn);
+    syncFieldHpBonuses(playerIdx);
+    {
+        TcgVisualEvent attEv;
+        attEv.kind = TcgVisualEventKind::AttachEnergy;
+        attEv.playerIdx = playerIdx;
+        attEv.srcSlot = -1;
+        attEv.dstPlayerIdx = playerIdx;
+        attEv.dstSlot = slot;
+        attEv.amount = 1;
+        attEv.cardKind = TcgCardKind::Energy;
+        attEv.element = linkedDef ? linkedDef->element : def->element;
+        attEv.cardId = linkedEn.cardId;
+        attEv.foil = linkedEn.foil;
+        attEv.fullArt = linkedEn.fullArt;
+        pushVisualEvent(attEv);
     }
 
     switch (def->effectId) {
@@ -1009,6 +1171,7 @@ void TcgEngine::applyEnterEffects(int playerIdx, int slot) {
                 ++moved;
             }
             if (moved > 0) {
+                syncFieldHpBonuses(playerIdx);
                 TcgVisualEvent attEv;
                 attEv.kind = TcgVisualEventKind::AttachEnergy;
                 attEv.playerIdx = playerIdx;
@@ -1026,13 +1189,16 @@ void TcgEngine::applyEnterEffects(int playerIdx, int slot) {
         }
         case TcgEffectId::OnEnterFreezeEnemy:
         case TcgEffectId::OnEnterFreezeAndDrawAbility: {
-            // Freeze strongest unfrozen enemy creature
             int bestSlot = -1;
-            int bestAtk = -1;
-            for (int i = 0; i < 4; ++i) {
-                if (opp.creatures[static_cast<size_t>(i)].has_value() && opp.creatures[static_cast<size_t>(i)]->frozenTurns == 0) {
-                    const int ea = effectiveAtk(1 - playerIdx, i);
-                    if (ea > bestAtk) { bestAtk = ea; bestSlot = i; }
+            if (etbTarget >= 0 && etbTarget < 4 && opp.creatures[static_cast<size_t>(etbTarget)].has_value()) {
+                bestSlot = etbTarget;
+            } else {
+                int bestAtk = -1;
+                for (int i = 0; i < 4; ++i) {
+                    if (opp.creatures[static_cast<size_t>(i)].has_value() && opp.creatures[static_cast<size_t>(i)]->frozenTurns == 0) {
+                        const int ea = effectiveAtk(1 - playerIdx, i);
+                        if (ea > bestAtk) { bestAtk = ea; bestSlot = i; }
+                    }
                 }
             }
             if (bestSlot >= 0) {
@@ -1043,14 +1209,20 @@ void TcgEngine::applyEnterEffects(int playerIdx, int slot) {
             break;
         }
         case TcgEffectId::OnEnterDamageEnemy: {
-            // Target enemy creature with highest ATK (or killable), else hit opponent PV
             int target = -1;
-            int bestScore = -1;
-            for (int i = 0; i < 4; ++i) {
-                if (!opp.creatures[static_cast<size_t>(i)].has_value()) continue;
-                const auto& oc = *opp.creatures[static_cast<size_t>(i)];
-                int sc = (oc.currentHp <= def->effectParam ? 10000 : 0) + effectiveAtk(1 - playerIdx, i);
-                if (sc > bestScore) { bestScore = sc; target = i; }
+            if (etbTarget == -1) {
+                target = -1; // Explicitly target Opponent Hero PV
+            } else if (etbTarget >= 0 && etbTarget < 4 && opp.creatures[static_cast<size_t>(etbTarget)].has_value()) {
+                target = etbTarget;
+            } else {
+                // Auto-pick (AI / legacy): highest ATK or killable enemy creature, else Opponent PV
+                int bestScore = -1;
+                for (int i = 0; i < 4; ++i) {
+                    if (!opp.creatures[static_cast<size_t>(i)].has_value()) continue;
+                    const auto& oc = *opp.creatures[static_cast<size_t>(i)];
+                    int sc = (oc.currentHp <= def->effectParam ? 10000 : 0) + effectiveAtk(1 - playerIdx, i);
+                    if (sc > bestScore) { bestScore = sc; target = i; }
+                }
             }
             if (target >= 0) {
                 auto& oc = *opp.creatures[static_cast<size_t>(target)];
@@ -1100,34 +1272,47 @@ void TcgEngine::applyEnterEffects(int playerIdx, int slot) {
         case TcgEffectId::OnEnterReviveBase: {
             const int freeSlot = findFirstEmptyCreatureSlot(playerIdx);
             if (freeSlot >= 0) {
-                for (int gi = static_cast<int>(p.graveyard.size()) - 1; gi >= 0; --gi) {
-                    const TcgCardDef* gd = catalog_->findCard(p.graveyard[static_cast<size_t>(gi)].cardId);
-                    if (gd && gd->kind == TcgCardKind::Creature && gd->cost == 0) {
-                        TcgCardInstance rev = p.graveyard[static_cast<size_t>(gi)];
-                        p.graveyard.erase(p.graveyard.begin() + gi);
-                        TcgFieldCreature fc;
-                        fc.card = rev;
-                        fc.baseAtk = gd->atk;
-                        fc.maxHp = gd->hp;
-                        fc.currentHp = gd->hp;
-                        fc.summonedThisTurn = true;
-                        p.creatures[static_cast<size_t>(freeSlot)] = std::move(fc);
-                        syncFieldHpBonuses(playerIdx);
-                        TcgVisualEvent revEv;
-                        revEv.kind = TcgVisualEventKind::PlayToBoard;
-                        revEv.playerIdx = playerIdx;
-                        revEv.srcSlot = -1;
-                        revEv.dstPlayerIdx = playerIdx;
-                        revEv.dstSlot = freeSlot;
-                        revEv.cardKind = gd->kind;
-                        revEv.element = gd->element;
-                        revEv.cardId = rev.cardId;
-                        revEv.foil = rev.foil;
-                        revEv.fullArt = rev.fullArt;
-                        pushVisualEvent(revEv);
-                        pushLog(def->name + tcgText(" reviveu ") + gd->name + tcgText(" do cemitério!"), playerIdx, true);
-                        break;
+                int chosenGi = -1;
+                if (etbTarget >= 0 && etbTarget < static_cast<int>(p.graveyard.size())) {
+                    const TcgCardDef* gd = catalog_->findCard(p.graveyard[static_cast<size_t>(etbTarget)].cardId);
+                    if (gd && gd->kind == TcgCardKind::Creature && gd->cost <= 1) {
+                        chosenGi = etbTarget;
                     }
+                }
+                if (chosenGi < 0) {
+                    for (int gi = static_cast<int>(p.graveyard.size()) - 1; gi >= 0; --gi) {
+                        const TcgCardDef* gd = catalog_->findCard(p.graveyard[static_cast<size_t>(gi)].cardId);
+                        if (gd && gd->kind == TcgCardKind::Creature && gd->cost <= 1) {
+                            chosenGi = gi;
+                            break;
+                        }
+                    }
+                }
+                if (chosenGi >= 0) {
+                    const TcgCardDef* gd = catalog_->findCard(p.graveyard[static_cast<size_t>(chosenGi)].cardId);
+                    TcgCardInstance rev = p.graveyard[static_cast<size_t>(chosenGi)];
+                    p.graveyard.erase(p.graveyard.begin() + chosenGi);
+                    TcgFieldCreature fc;
+                    fc.card = rev;
+                    fc.baseAtk = gd->atk;
+                    fc.maxHp = gd->hp;
+                    fc.currentHp = gd->hp;
+                    fc.summonedThisTurn = true;
+                    p.creatures[static_cast<size_t>(freeSlot)] = std::move(fc);
+                    syncFieldHpBonuses(playerIdx);
+                    TcgVisualEvent revEv;
+                    revEv.kind = TcgVisualEventKind::PlayToBoard;
+                    revEv.playerIdx = playerIdx;
+                    revEv.srcSlot = -1;
+                    revEv.dstPlayerIdx = playerIdx;
+                    revEv.dstSlot = freeSlot;
+                    revEv.cardKind = gd->kind;
+                    revEv.element = gd->element;
+                    revEv.cardId = rev.cardId;
+                    revEv.foil = rev.foil;
+                    revEv.fullArt = rev.fullArt;
+                    pushVisualEvent(revEv);
+                    pushLog(def->name + tcgText(" reviveu ") + gd->name + tcgText(" do cemitério!"), playerIdx, true);
                 }
             }
             break;
@@ -1137,7 +1322,7 @@ void TcgEngine::applyEnterEffects(int playerIdx, int slot) {
     }
 }
 
-bool TcgEngine::summonCreature(int playerIdx, int handIdx, int targetSlot) {
+bool TcgEngine::summonCreature(int playerIdx, int handIdx, int targetSlot, int etbTarget) {
     if (!canPlayCardFromHand(playerIdx, handIdx)) return false;
     auto& p = players_[static_cast<size_t>(playerIdx)];
     const TcgCardDef* def = catalog_->findCard(p.hand[static_cast<size_t>(handIdx)].cardId);
@@ -1159,6 +1344,7 @@ bool TcgEngine::summonCreature(int playerIdx, int handIdx, int targetSlot) {
     fc.currentHp = fc.maxHp;
     fc.summonedThisTurn = true;
     p.creatures[static_cast<size_t>(slot)] = std::move(fc);
+    p.creatureSummonsThisTurn += 1;
     syncFieldHpBonuses(playerIdx);
 
     TcgVisualEvent playEv;
@@ -1175,7 +1361,7 @@ bool TcgEngine::summonCreature(int playerIdx, int handIdx, int targetSlot) {
     pushVisualEvent(playEv);
 
     pushLog(p.name + tcgText(" invocou ") + def->name + " (" + std::to_string(def->atk) + "/" + std::to_string(def->hp) + ")!", playerIdx, true);
-    applyEnterEffects(playerIdx, slot);
+    applyEnterEffects(playerIdx, slot, etbTarget);
 
     // Check defending player's OnEnemySummon Traps (optional prompt!)
     if (!gameOver_ && p.creatures[static_cast<size_t>(slot)].has_value()) {
@@ -1464,10 +1650,11 @@ void TcgEngine::resolveSpellEffect(int casterIdx, const TcgCardDef& def, int tar
                 }
             }
             if (moved) {
+                syncFieldHpBonuses(casterIdx);
                 auto& dstCr = *p.creatures[static_cast<size_t>(dst)];
                 const TcgCardDef* ddef = catalog_->findCard(dstCr.card.cardId);
                 if (ddef && ddef->effectId == TcgEffectId::OnAttachEnergyBuffAtk) {
-                    dstCr.tempAtkBonus += ddef->effectParam;
+                    dstCr.permAtkBonus += ddef->effectParam;
                 }
                 const TcgCardDef* mdef = catalog_->findCard(movedInst.cardId);
                 TcgVisualEvent attEv;
@@ -1534,7 +1721,8 @@ void TcgEngine::resolveSpellEffect(int casterIdx, const TcgCardDef& def, int tar
             if (dst >= 0) {
                 auto& oc = *opp.creatures[static_cast<size_t>(dst)];
                 const TcgCardDef* odef = catalog_->findCard(oc.card.cardId);
-                oc.currentHp -= def.effectParam;
+                const int dmg = def.effectParam + (oc.frozenTurns > 0 ? 400 : 0);
+                oc.currentHp -= dmg;
                 applyFreeze(1 - casterIdx, dst, def.effectParam2);
                 TcgVisualEvent hitEv;
                 hitEv.kind = TcgVisualEventKind::CombatHit;
@@ -1542,12 +1730,12 @@ void TcgEngine::resolveSpellEffect(int casterIdx, const TcgCardDef& def, int tar
                 hitEv.srcSlot = -1;
                 hitEv.dstPlayerIdx = 1 - casterIdx;
                 hitEv.dstSlot = dst;
-                hitEv.amount = def.effectParam;
+                hitEv.amount = dmg;
                 hitEv.cardKind = def.kind;
                 hitEv.element = def.element;
                 hitEv.cardId = def.id;
                 pushVisualEvent(hitEv);
-                pushLog((odef ? odef->name : oc.card.cardId) + tcgText(" sofreu ") + std::to_string(def.effectParam) + tcgText(" e foi congelado!"), casterIdx);
+                pushLog((odef ? odef->name : oc.card.cardId) + tcgText(" sofreu ") + std::to_string(dmg) + tcgText(" e foi congelado!"), casterIdx);
                 if (oc.currentHp <= 0 && !oc.shieldThisTurn) {
                     destroyCreature(1 - casterIdx, dst, casterIdx, -1);
                 } else if (oc.currentHp <= 0) {
@@ -1899,8 +2087,9 @@ void TcgEngine::destroyCreature(int ownerIdx, int slot, int killerPlayer, int ki
                         ++moved;
                     }
                     if (moved > 0) {
+                        syncFieldHpBonuses(killerPlayer);
                         if (kdef && kdef->effectId == TcgEffectId::OnAttachEnergyBuffAtk) {
-                            kc.tempAtkBonus += kdef->effectParam * moved;
+                            kc.permAtkBonus += kdef->effectParam * moved;
                         }
                         TcgVisualEvent attEv;
                         attEv.kind = TcgVisualEventKind::AttachEnergy;
@@ -2404,6 +2593,9 @@ void TcgEngine::resolveCombatAfterTraps(int attackerPlayer, int attackerSlot, in
         static_cast<int>(defCr.attachedEnergies.size()) >= adef->effectParam2) {
         atkDmg += adef->effectParam;
     }
+    if (adef && adef->effectId == TcgEffectId::OnCombatFreeze && defCr.frozenTurns > 0) {
+        atkDmg += 400;
+    }
 
     const int defRawAtk = effectiveAtk(1 - attackerPlayer, defenderSlot);
     const int atkToDef = std::max(0, atkDmg - effectiveDamageReduction(1 - attackerPlayer, defenderSlot));
@@ -2523,6 +2715,7 @@ void TcgEngine::startTurn(int playerIdx) {
     // Refresh free field energies & turn flags
     for (auto& fe : p.freeEnergies) fe.spent = false;
     p.energyPlaysUsedThisTurn = 0;
+    p.creatureSummonsThisTurn = 0;
 
     for (auto& opt : p.creatures) {
         if (!opt.has_value()) continue;
@@ -2747,7 +2940,7 @@ bool TcgEngine::applyNetAction(const TcgNetAction& act) {
 
     if (act.kind == "energy_free")   return playEnergyToFreeReserve(act.actor, act.a);
     if (act.kind == "energy_attach") return playEnergyAttachToCreature(act.actor, act.a, act.b);
-    if (act.kind == "summon")        return summonCreature(act.actor, act.a, act.b);
+    if (act.kind == "summon")        return summonCreature(act.actor, act.a, act.b, act.c);
     if (act.kind == "equip")         return playEquipment(act.actor, act.a, act.b);
     if (act.kind == "field")         return playFieldCard(act.actor, act.a);
     if (act.kind == "trap_set")      return setTrap(act.actor, act.a, act.b);
@@ -2816,18 +3009,30 @@ bool TcgEngine::stepAiAction() {
     const auto& ai = players_[1];
     const auto& hum = players_[0];
 
-    // 1. Summon any Cost-0 Base creature first so we can attach Energy to it if desired!
-    if (findFirstEmptyCreatureSlot(1) >= 0) {
-        int bestIdx = -1;
-        int bestAtk = -1;
+    // 1. Summon a Cost-0 Base creature early ONLY when board is empty and we have no higher-cost creature
+    //    playable this turn (even after playing an Energy to Free Reserve), so we don't waste our 1 summon/turn!
+    if (findFirstEmptyCreatureSlot(1) >= 0 && !hasAnyFriendlyCreature(1) && ai.creatureSummonsThisTurn == 0) {
+        const int maxFreeIfPlayEnergy = readyFreeEnergyCount(1) + (canPlayEnergyThisTurn(1) ? 1 : 0);
+        bool hasBetterCreature = false;
         for (int i = 0; i < static_cast<int>(ai.hand.size()); ++i) {
             const TcgCardDef* d = catalog_->findCard(ai.hand[static_cast<size_t>(i)].cardId);
-            if (d && d->kind == TcgCardKind::Creature && d->cost == 0 && canPlayCardFromHand(1, i)) {
-                if (d->atk > bestAtk) { bestAtk = d->atk; bestIdx = i; }
+            if (d && d->kind == TcgCardKind::Creature && d->cost >= 1 && d->cost <= maxFreeIfPlayEnergy) {
+                hasBetterCreature = true;
+                break;
             }
         }
-        if (bestIdx >= 0) {
-            return summonCreature(1, bestIdx);
+        if (!hasBetterCreature) {
+            int bestIdx = -1;
+            int bestAtk = -1;
+            for (int i = 0; i < static_cast<int>(ai.hand.size()); ++i) {
+                const TcgCardDef* d = catalog_->findCard(ai.hand[static_cast<size_t>(i)].cardId);
+                if (d && d->kind == TcgCardKind::Creature && d->cost == 0 && canPlayCardFromHand(1, i)) {
+                    if (d->atk > bestAtk) { bestAtk = d->atk; bestIdx = i; }
+                }
+            }
+            if (bestIdx >= 0) {
+                return summonCreature(1, bestIdx);
+            }
         }
     }
 
@@ -3046,7 +3251,7 @@ bool TcgEngine::injectCardToHandForTest(int playerIdx, const std::string& cardId
     return true;
 }
 
-bool executeDuelMove(TcgEngine& engine, DuelMove move, int first, int second) {
+bool executeDuelMove(TcgEngine& engine, DuelMove move, int first, int second, int third) {
     if (!engine.isActive() || engine.isGameOver()) return false;
     if (move == DuelMove::AiStep) return engine.stepAiAction();
     if (move == DuelMove::Respond) {
@@ -3070,7 +3275,7 @@ bool executeDuelMove(TcgEngine& engine, DuelMove move, int first, int second) {
         case DuelMove::Reserve: return engine.playEnergyToFreeReserve(0, first);
         case DuelMove::Attach: return engine.playEnergyAttachToCreature(0, first, second);
         case DuelMove::Equipment: return engine.playEquipment(0, first, second);
-        case DuelMove::Summon: return engine.summonCreature(0, first, second);
+        case DuelMove::Summon: return engine.summonCreature(0, first, second, third);
         case DuelMove::Trap: return engine.setTrap(0, first, second);
         case DuelMove::Ability: return engine.activateCreatureAbility(0, first);
         case DuelMove::Attack: return engine.declareAttack(0, first, second);

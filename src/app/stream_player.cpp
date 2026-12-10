@@ -34,6 +34,10 @@
 
 namespace xc::app {
 
+#ifdef __APPLE__
+std::atomic<uint64_t> g_lastVideoPresentMs{0};
+#endif
+
 namespace {
 // Beyond this, start over from a key frame. Generous: the jitter buffer
 // hands over several frames at once after waiting for a retransmission, and
@@ -564,6 +568,9 @@ struct StreamPlayer::Impl {
             }
             uint64_t tDrawDone = platform::nowUs();
             display::present();
+#ifdef __APPLE__
+            g_lastVideoPresentMs.store(platform::nowMs(), std::memory_order_relaxed);
+#endif
             uint64_t t3 = platform::nowUs();
             if (lastFramePresentUs > 0) {
                 float dt = static_cast<float>(t3 - lastFramePresentUs) / 1000.0f;
@@ -918,6 +925,9 @@ struct StreamPlayer::Impl {
                 continue;
             }
             display::present();
+#ifdef __APPLE__
+            g_lastVideoPresentMs.store(platform::nowMs(), std::memory_order_relaxed);
+#endif
             uint64_t t3 = platform::nowUs();
             if (lastFramePresentUs > 0) {
                 float dt = static_cast<float>(t3 - lastFramePresentUs) / 1000.0f;

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 RafaelNGP
 cmake_minimum_required(VERSION 3.20)
-project(xcloud_ps5 VERSION 1.9.3 LANGUAGES C CXX)
+project(xcloud_ps5 VERSION 1.9.4 LANGUAGES C CXX)
 if(WIN32)
     enable_language(RC)
 endif()
@@ -468,6 +468,8 @@ if(XC_DESKTOP_APP)
     set(XC_HW_DECODER_DESKTOP_SRC src/media/hw_decoder_null.cpp)
     if(ANDROID)
         set(XC_HW_DECODER_DESKTOP_SRC src/media/hw_decoder_android.cpp)
+    elseif(APPLE)
+        set(XC_HW_DECODER_DESKTOP_SRC src/media/hw_decoder_videotoolbox.cpp)
     endif()
 
     add_library(xcloud_backends_desktop OBJECT
@@ -478,6 +480,9 @@ if(XC_DESKTOP_APP)
         ${XC_HW_DECODER_DESKTOP_SRC}
     )
     target_link_libraries(xcloud_backends_desktop PUBLIC xcloud_core xcloud_media xcloud_ui SDL3::SDL3)
+    if(APPLE)
+        target_link_libraries(xcloud_backends_desktop PUBLIC "-framework VideoToolbox" "-framework CoreMedia" "-framework CoreVideo" "-framework CoreFoundation")
+    endif()
     if(NOT MSVC)
         target_compile_options(xcloud_backends_sdl_io PRIVATE -Wall -Wextra -Wno-unused-parameter)
         target_compile_options(xcloud_backends_desktop PRIVATE -Wall -Wextra -Wno-unused-parameter)
@@ -512,6 +517,9 @@ if(XC_DESKTOP_APP)
         )
         target_link_libraries(psbox PRIVATE xcloud_backends_desktop xcloud_backends_sdl_io xcloud_stream xcloud_media
                                             xcloud_ui xc_ffmpeg datachannel-static SDL3::SDL3)
+    endif()
+    if(APPLE)
+        target_link_options(psbox PRIVATE -Wl,-U,_vk_icdGetInstanceProcAddr -Wl,-U,_wsi_videoout_set_flip_rate -Wl,-U,_wsi_videoout_set_high_refresh)
     endif()
     if(NOT MSVC)
         target_compile_options(psbox PRIVATE -Wall -Wextra -Wno-unused-parameter)

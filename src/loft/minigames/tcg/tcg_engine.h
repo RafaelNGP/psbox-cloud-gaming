@@ -37,6 +37,7 @@ struct TcgFieldCreature {
     int permAtkBonus = 0;
     int permHpBonus = 0;
     int fieldHpBonus = 0;
+    int energyHpBonus = 0;
     int tempAtkBonus = 0;
     std::vector<TcgCardInstance> attachedEnergies;
     std::vector<TcgCardInstance> equipments; // Max 2 (e.g. 1 Weapon + 1 Armor)
@@ -59,6 +60,7 @@ struct TcgPlayerState {
     std::array<std::optional<TcgCardInstance>, 3> traps;
     std::vector<TcgCardInstance> graveyard;
     int energyPlaysUsedThisTurn = 0;
+    int creatureSummonsThisTurn = 0;
 };
 
 // Pending non-automatic Trap activation choice!
@@ -217,6 +219,8 @@ public:
     bool hasReadyAttacker() const;
     bool canAttackDirect(int playerIdx, int attackerSlot) const;
     bool canActivateCreatureAbility(int playerIdx, int slot) const;
+    static bool isOnEnterEffect(TcgEffectId effectId);
+    bool canActivateEtbOnSummon(int playerIdx, int handIdx) const;
     int findFirstEmptyCreatureSlot(int playerIdx) const;
     int findFirstEmptyTrapSlot(int playerIdx) const;
     bool hasAnyFriendlyCreature(int playerIdx) const;
@@ -228,7 +232,7 @@ public:
     // Player Actions (return true if executed / paused for Trap response)
     bool playEnergyToFreeReserve(int playerIdx, int handIdx);
     bool playEnergyAttachToCreature(int playerIdx, int handIdx, int creatureSlot);
-    bool summonCreature(int playerIdx, int handIdx, int targetSlot = -1);
+    bool summonCreature(int playerIdx, int handIdx, int targetSlot = -1, int etbTarget = -2);
     bool playEquipment(int playerIdx, int handIdx, int creatureSlot);
     bool playFieldCard(int playerIdx, int handIdx);
     bool setTrap(int playerIdx, int handIdx, int trapSlot = -1);
@@ -249,8 +253,9 @@ public:
     // Single step of AI decision making (returns true if AI took an action or ended turn)
     bool stepAiAction();
 
-    // Test & selftest helper: inject a specific card into hand or field cleanly
+    // Test, tutorial & selftest helpers: inject a specific card into hand or conjure free energy
     bool injectCardToHandForTest(int playerIdx, const std::string& cardId, bool foil = false, bool fullArt = false);
+    void conjureFreeEnergy(int playerIdx, TcgElement elem, int count);
 
 private:
     uint32_t nextRng();
@@ -260,11 +265,10 @@ private:
     bool drawCard(int playerIdx, bool allowDeckOut = true);
     void startTurn(int playerIdx);
     bool payFreeEnergy(int playerIdx, const TcgCardDef& def);
-    void conjureFreeEnergy(int playerIdx, TcgElement elem, int count);
-    bool takeFreeEnergyForAttach(int playerIdx, TcgElement preferredElem, TcgCardInstance& outInst);
+    bool takeFreeEnergyForAttach(int playerIdx, TcgElement preferredElem, TcgCardInstance& outInst, bool readyOnly = false);
     void syncFieldHpBonuses(int playerIdx);
     void applyFreeze(int ownerIdx, int slot, int turns);
-    void applyEnterEffects(int playerIdx, int slot);
+    void applyEnterEffects(int playerIdx, int slot, int etbTarget = -2);
     void destroyCreature(int ownerIdx, int slot, int killerPlayer, int killerSlot);
     void resolveCombatAfterTraps(int attackerPlayer, int attackerSlot, int defenderSlot);
     void resolveSpellEffect(int casterIdx, const TcgCardDef& def, int targetSlot, int sourceEnergySlot);

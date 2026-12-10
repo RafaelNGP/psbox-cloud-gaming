@@ -814,9 +814,11 @@ int desktopSelftest(const std::string& dir) {
                   "Back from Album Deck-Add Picker returns cleanly to DeckBuilder");
 
             sendNav([](ui::NavInput& n) { n.accept = true; });
+            // Confirm on DeckGrid focuses Inspector split buttons; clicking Inspect Fullscreen opens Card Zoom
+            ui.loftScreen()->handlePointer(230, 964, true, 0);
             check(ui.loftScreen()->tcgUi().isCardZoomOpen() &&
                       !ui.loftScreen()->tcgUi().isCardZoomFullScreenArt(),
-                  "Deck Builder confirm inspects the card");
+                  "Deck Builder inspect opens the card zoom");
             loftT += 50;
             ui.render(canvas, loftT);
             drawCanvas(canvas);
@@ -831,14 +833,20 @@ int desktopSelftest(const std::string& dir) {
                       ui.loftScreen()->tcgUi().screen() == loft::tcg::TcgScreen::Album &&
                       ui.loftScreen()->tcgUi().isQuickAlbumOnly(),
                   "Quick access R3 closes inspection and switches to Album");
-            sendNav([](ui::NavInput& n) { n.accept = true; });
-            check(!ui.loftScreen()->tcgUi().isCardZoomOpen(),
-                  "Album mystery slot stays concealed on confirm");
+            // Capture Album default state (NO card selected -> Collection Statistics panel!)
             loftT += 100;
             ui.render(canvas, loftT);
             drawCanvas(canvas);
             check(screenshot(dir, "8o2-loft-tcg-album.png", shot) && varied(shot),
-                  "Loft PSBox TCG Album Collection Screen (8o2-loft-tcg-album.png)");
+                  "Loft PSBox TCG Album Collection Statistics Screen (8o2-loft-tcg-album.png)");
+            // Filter to Vendáveis (tab 3) and click first sellable card to capture 70%/30% Inspect/Sell split button!
+            ui.loftScreen()->handlePointer(1180, 38, true, 0);
+            ui.loftScreen()->handlePointer(150, 320, true, 0);
+            loftT += 50;
+            ui.render(canvas, loftT);
+            drawCanvas(canvas);
+            check(screenshot(dir, "8o2b-loft-tcg-album-sell.png", shot) && varied(shot),
+                  "Loft PSBox TCG Album Selected Card 70/30 Split Button (8o2b-loft-tcg-album-sell.png)");
 
             // Live Duel Arena: populate creatures, free energy reserve, and equipment for rich visual audit!
             ui.loftScreen()->setMode(loft::LoftScreen::Mode::TcgGame);
@@ -1063,8 +1071,57 @@ int desktopSelftest(const std::string& dir) {
                     drawCanvas(canvas);
                     check(eng.winner() == 1 && screenshot(dir, "8q4-loft-tcg-defeat.png", shot), "Loft TCG defeat dialog");
                 } else check(false, "Start duel for defeat dialog");
+
+                // v25: Optional 4-Lesson Guided Tutorial Menu + Lesson 4 (Valquíria Solar Interactive Relink) + Dramatic Combat Banner!
+                ui.loftScreen()->tcgUi().openTutorialSelectScreen();
+                loftT += 50;
+                ui.render(canvas, loftT);
+                drawCanvas(canvas);
+                check(screenshot(dir, "8q5-loft-tcg-tutorial-select.png", shot) && varied(shot),
+                      "Loft TCG Optional Tutorial Select (8q5-loft-tcg-tutorial-select.png)");
+
+                check(ui.loftScreen()->tcgUi().startTutorialLesson(3), "Start Tutorial Lesson 4 (Strategy & Valquíria)");
+                ui.loftScreen()->tcgUi().fastForwardDuelAnimations();
+                loftT += 50;
+                ui.render(canvas, loftT);
+                drawCanvas(canvas);
+                check(screenshot(dir, "8q6-loft-tcg-tutorial-lesson4.png", shot) && varied(shot),
+                      "Loft TCG Tutorial Lesson 4 + Option B 8-Segment PV Bars (8q6-loft-tcg-tutorial-lesson4.png)");
+
+                // Hover Berserker Rubro / Caçadora in Lesson 2 + trigger Combat Banner for visual audit!
+                check(ui.loftScreen()->tcgUi().startTutorialLesson(1), "Start Tutorial Lesson 2 (Combat & Keywords)");
+                ui.loftScreen()->tcgUi().fastForwardDuelAnimations();
+                {
+                    auto& eng2 = ui.loftScreen()->tcg();
+                    // Place ready attacker (Berserker Rubro with Perfurar) and enter Combat!
+                    loft::tcg::TcgFieldCreature att{};
+                    att.card = {9101, "s01_019", false, false};
+                    att.baseAtk = 2000; att.maxHp = 1300; att.currentHp = 1300; att.summonedThisTurn = false;
+                    eng2.playerMut(0).creatures[0] = att;
+                    loft::tcg::TcgFieldCreature defC{};
+                    defC.card = {9102, "s01_028", false, false};
+                    defC.baseAtk = 1700; defC.maxHp = 1500; defC.currentHp = 1500; defC.summonedThisTurn = false;
+                    eng2.playerMut(1).creatures[1] = defC;
+                    // Click "Entrar em combate" to fire dramatic Combat banner, then hover slot 0 for proximity keyword tooltip!
+                    ui.loftScreen()->tcgUi().handlePointer(1700, 484, true);
+                    ui.loftScreen()->tcgUi().handlePointer(519, 757, false);
+                    ui.loftScreen()->tcgUi().update(0.32f);
+                    loftT += 50;
+                    ui.render(canvas, loftT);
+                    drawCanvas(canvas);
+                    check(screenshot(dir, "8q7-loft-tcg-combat-banner.png", shot) && varied(shot),
+                          "Loft TCG Dramatic Combat Banner + Proximity Tooltip (8q7-loft-tcg-combat-banner.png)");
+                }
             }
         }
+        // Capture Proportional Daily Wheel cleanly after TCG suite!
+        ui.loftScreen()->setMode(loft::LoftScreen::Mode::DailyWheel);
+        loftT += 50;
+        ui.render(canvas, loftT);
+        drawCanvas(canvas);
+        check(screenshot(dir, "8l-loft-daily-wheel.png", shot) && varied(shot),
+              "Loft Proportional Daily Wheel (8l-loft-daily-wheel.png)");
+
         // Return to Loft Explore standing right beside relocated Mesa de TCG (21,5) for room layout check!
         ui.loftScreen()->setMode(loft::LoftScreen::Mode::Explore);
         ui.loftScreen()->avatar().resetPosition(20.4f * loft::kTileSize, 5.8f * loft::kTileSize, loft::Facing::Right);

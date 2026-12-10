@@ -449,6 +449,18 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
     return handlePointerDown(x, y, button, true);
 }
 
+UiEvent AppUi::onMouseUp(float x, float y, int button) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    UiEvent ev;
+    mouseCursorX_ = std::clamp(x, 0.0f, 1919.0f);
+    mouseCursorY_ = std::clamp(y, 0.0f, 1079.0f);
+    if (screen_ == Screen::Loft && !reportOpen_ && button == 1 && loft_) {
+        loft_->handlePointerUp(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)));
+        dirty_ = true;
+    }
+    return ev;
+}
+
 UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) {
     std::lock_guard<std::mutex> lock(mutex_);
     UiEvent ev;
@@ -472,6 +484,11 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
     if (queuedLoftFadeStart_ != 0) return ev;
     if (screen_ == Screen::Loft && !reportOpen_) {
         if (button == 3) {
+            if (loft_ && loft_->handlePointer(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)), true, 0, 3)) {
+                if (loft_->wantsClose()) closeLoftLocked();
+                dirty_ = true;
+                return ev;
+            }
             NavInput backIn{};
             backIn.back = true;
             if (loft_ && loft_->handleInput(backIn)) {
@@ -482,7 +499,7 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
         }
         if (button == 1) {
             if (loft_) {
-                loft_->handlePointer(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)), true, 0);
+                loft_->handlePointer(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)), true, 0, 1);
                 if (loft_->wantsClose()) closeLoftLocked();
                 ev = takeLoftSupportEvent();
             }
@@ -1263,7 +1280,22 @@ UiEvent AppUi::onMouseWheel(float dx, float dy) {
     }
     if (screen_ == Screen::Loft && !reportOpen_) {
         if (loft_) {
-            int wheelDelta = (dy > 0.0f) ? 1 : ((dy < 0.0f) ? -1 : 0);
+            const uint64_t nowMs = platform::nowMs();
+            if (nowMs > loftLastWheelMs_ + 260 || (loftWheelAccumY_ * dy < 0.0f)) {
+                loftWheelAccumY_ = 0.0f;
+            }
+            loftLastWheelMs_ = nowMs;
+            loftWheelAccumY_ += dy;
+            int wheelDelta = 0;
+            if (std::abs(loftWheelAccumY_) >= 1.0f) {
+                if (nowMs >= loftLastWheelStepMs_ + 55) {
+                    wheelDelta = (loftWheelAccumY_ > 0.0f) ? 1 : -1;
+                    loftWheelAccumY_ = 0.0f;
+                    loftLastWheelStepMs_ = nowMs;
+                } else {
+                    loftWheelAccumY_ = std::clamp(loftWheelAccumY_, -1.0f, 1.0f);
+                }
+            }
             if (wheelDelta != 0) {
                 loft_->handlePointer(static_cast<int>(std::lround(mouseCursorX_)),
                                      static_cast<int>(std::lround(mouseCursorY_)),

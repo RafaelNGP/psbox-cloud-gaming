@@ -575,6 +575,7 @@ public:
     UiEvent handle(const NavInput& in);
     UiEvent onMouseMove(float x, float y);
     UiEvent onMouseDown(float x, float y, int button);
+    UiEvent onMouseUp(float x, float y, int button);
     UiEvent onMouseWheel(float dx, float dy);
     UiEvent onTouch(const app::shell::TouchEvent& ev);
     float mouseCursorX() const { return mouseCursorX_; }
@@ -928,6 +929,9 @@ private:
     float mouseCursorY_ = 540.0f;
     bool mouseCursorVisible_ = false;
     uint64_t mouseCursorVisibleUntil_ = 0;
+    float loftWheelAccumY_ = 0.0f;
+    uint64_t loftLastWheelMs_ = 0;
+    uint64_t loftLastWheelStepMs_ = 0;
     void drawMouseCursor(Canvas& c, float cursorX, float cursorY);
 
     struct TouchTracker {

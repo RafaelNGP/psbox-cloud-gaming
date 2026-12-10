@@ -115,7 +115,9 @@ public:
     // Returns true when the user exits the Loft back to the PSBox Home screen
     bool handleInput(const ui::NavInput& nav);
     bool handleTouch(const app::shell::TouchEvent& ev);
-    bool handlePointer(int x, int y, bool clicked, int wheelDelta = 0);
+    bool handlePointer(int x, int y, bool clicked, int wheelDelta = 0, int mouseButton = 1);
+    void handlePointerUp(int x = -1, int y = -1);
+    void typeText(std::string_view utf8);
     void update(uint64_t nowMs);
     void render(ui::Canvas& canvas, uint64_t nowMs);
 
@@ -179,8 +181,8 @@ public:
     void setShopTab(int tab);
     const std::vector<CartEntry>& cart() const { return cart_; }
 
-    // Direct Feedback helpers & text input
-    bool wantsTextInput() const { return mode_ == Mode::Feedback && !pendingFeedback_; }
+    // Direct Feedback & TCG Deck Rename text input
+    bool wantsTextInput() const;
     void typeFeedbackText(std::string_view utf8);
     const std::string& feedbackMessage() const { return feedbackMessage_; }
     int feedbackCategoryIndex() const { return feedbackCategoryIdx_; }
@@ -197,6 +199,8 @@ public:
     float dailyWheelAngleRad() const { return dailyWheelAngleRad_; }
     const std::string& dailySpinErrorMessage() const { return dailySpinErrorMsg_; }
     bool triggerDailySpinNow();
+    bool openDailySpinRewardBooster();
+    bool useInventoryBoosterPack();
     void fastForwardDailySpinAnimation();
 
 private:
@@ -425,6 +429,7 @@ private:
     float dailySpinDurationSec_ = 2.8f;
     int dailySpinFocusBtn_ = 0; // 0=Spin CTA, 1=Close/Back
     std::string dailySpinErrorMsg_;
+    Mode tcgReturnMode_ = Mode::Explore;
 };
 
 } // namespace xc::loft

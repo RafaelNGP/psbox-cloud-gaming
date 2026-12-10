@@ -364,6 +364,14 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             ConsumableSpec{}
         },
         FurnitureSpec{
+            "tcg_booster_pack", "Pacote de Booster TCG",
+            "Pacote selado Set #01 com 5 cartas de PSBox TCG. Use no Inventário para abrir!",
+            1, 1, PlacementType::Floor, false, false, false, false, false, false, 0,
+            Currency::Gold, 0,
+            LightEmitterSpec{},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
             "plant", "Planta Monstera",
             "Planta Monstera em vaso terracota para o chão ou sobre mesas.",
             1, 1, PlacementType::Floor, true, false, false, false, true, false, 0,
@@ -2642,10 +2650,26 @@ bool LoftMap::loadFromJson(const std::string& jsonString) {
     if (root["tcgProfile"].isObject()) {
         const auto& tp = root["tcgProfile"];
         next.tcgProfile_.starterGranted = tp["starterGranted"].asBool(false);
+        next.tcgProfile_.showKeywordHints = tp["showKeywordHints"].asBool(true);
         next.tcgProfile_.activeDeckIdx = std::max(0, static_cast<int>(tp["activeDeckIdx"].asInt(0)));
         next.tcgProfile_.wins = std::max(0, static_cast<int>(tp["wins"].asInt(0)));
         next.tcgProfile_.losses = std::max(0, static_cast<int>(tp["losses"].asInt(0)));
         next.tcgProfile_.packsOpened = std::max(0, static_cast<int>(tp["packsOpened"].asInt(0)));
+        next.tcgProfile_.cardStats.clear();
+        if (tp["cardStats"].isArray()) {
+            for (const auto& sv : tp["cardStats"].items()) {
+                if (!sv.isObject()) continue;
+                const std::string cid = sv["id"].str();
+                if (cid.empty()) continue;
+                tcg::TcgCardPerfStats st;
+                st.kills = std::max(0, static_cast<int>(sv["k"].asInt(0)));
+                st.deaths = std::max(0, static_cast<int>(sv["d"].asInt(0)));
+                st.ties = std::max(0, static_cast<int>(sv["t"].asInt(0)));
+                st.matches = std::max(0, static_cast<int>(sv["m"].asInt(0)));
+                st.wins = std::max(0, static_cast<int>(sv["w"].asInt(0)));
+                next.tcgProfile_.cardStats[cid] = st;
+            }
+        }
         next.tcgProfile_.weeklyShopWeekKey.clear();
         next.tcgProfile_.weeklyShopBought = {false, false, false};
         if (tp["weeklyShop"].isObject()) {
@@ -2915,10 +2939,26 @@ std::string LoftMap::saveToJson() const {
 
     json::Value tcgVal = json::Value::object();
     tcgVal.set("starterGranted", tcgProfile_.starterGranted);
+    tcgVal.set("showKeywordHints", tcgProfile_.showKeywordHints);
     tcgVal.set("activeDeckIdx", tcgProfile_.activeDeckIdx);
     tcgVal.set("wins", tcgProfile_.wins);
     tcgVal.set("losses", tcgProfile_.losses);
     tcgVal.set("packsOpened", tcgProfile_.packsOpened);
+    if (!tcgProfile_.cardStats.empty()) {
+        json::Value csArr = json::Value::array();
+        for (const auto& [cid, st] : tcgProfile_.cardStats) {
+            if (cid.empty()) continue;
+            json::Value so = json::Value::object();
+            so.set("id", cid);
+            if (st.kills > 0) so.set("k", st.kills);
+            if (st.deaths > 0) so.set("d", st.deaths);
+            if (st.ties > 0) so.set("t", st.ties);
+            if (st.matches > 0) so.set("m", st.matches);
+            if (st.wins > 0) so.set("w", st.wins);
+            csArr.push(std::move(so));
+        }
+        tcgVal.set("cardStats", std::move(csArr));
+    }
     if (!tcgProfile_.weeklyShopWeekKey.empty()) {
         json::Value wsVal = json::Value::object();
         wsVal.set("weekKey", tcgProfile_.weeklyShopWeekKey);
