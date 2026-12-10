@@ -1,0 +1,32 @@
+services:
+  backup:
+    image: python:3.13-slim
+    user: "10001:10001"
+    restart: "no"
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 96m
+    cpus: 0.25
+    pids_limit: 32
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    volumes:
+      - /mnt/NAS/psbox/database:/data
+      - /mnt/NAS/psbox/loft/truenas/backup-verify.py:/app/backup-verify.py:ro
+    command:
+      - sh
+      - -c
+      - |
+        python /app/backup-verify.py
+        result=$$?
+        echo "LOFT_BACKUP_EXIT $$result"
+        exec sleep infinity

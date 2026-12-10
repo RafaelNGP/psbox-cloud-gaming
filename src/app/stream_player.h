@@ -12,6 +12,7 @@
 
 #include <functional>
 #include <cstddef>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -21,6 +22,11 @@ class AudioQueue;
 }
 
 namespace xc::app {
+
+#ifdef __APPLE__
+// Last presentation on the video thread, used during the macOS launch transition.
+extern std::atomic<uint64_t> g_lastVideoPresentMs;
+#endif
 
 struct AudioLatency {
     uint64_t nextMs = 0, calmSinceMs = 0;
@@ -48,6 +54,8 @@ public:
     // Blocking: connects the stream and starts playback.
     bool start(std::string& err);
     bool running() const;
+    void setOutputEnabled(bool enabled);
+    bool hasDecodedVideo() const;
     std::string endReason() const;
     stream::SessionEndCause endCause() const;
     // From the input thread, once per polled pad state; `index` 0..3 is the

@@ -63,6 +63,13 @@ inline bool canRequeueSession(bool retryableEnd, bool reachedGame, int64_t accou
     return retryableEnd && reachedGame && accountTimeLeft != 0;
 }
 
+// The per-title cap is provided for free-tier titles. An exhausted account
+// allowance takes precedence even if both clocks expire together.
+inline bool endedFreeSession(bool expired, bool cloudGame, bool reachedGame, int sessionLimit,
+                             bool freeAccount, bool accountTimeExhausted) {
+    return expired && cloudGame && reachedGame && sessionLimit == 1800 && freeAccount && !accountTimeExhausted;
+}
+
 inline int64_t sessionRequeueDelayMs(int requeues) {
     return requeues >= 0 && requeues < maxSessionRequeues ? 2000LL << requeues : 0;
 }

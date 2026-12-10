@@ -1,0 +1,24 @@
+# Ignore caches, tests, docs, secrets, local DBs, and host build artifacts
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+test_*.py
+*_test.py
+*.db
+*.db-*
+*.sqlite
+*.sqlite*
+*.log
+*.md
+.env
+.env.*
+loft-legacy-import.json
+admin-stage/
+truenas/caddy-duckdns
+truenas/psbox-loft-replay
+truenas/*.cpp
+truenas/build-replay.sh

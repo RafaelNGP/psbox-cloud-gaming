@@ -508,6 +508,15 @@ static void testKeyboardNav() {
     xc::input::ControllerState p3;
     xc::input::keyboardToPad({}, p3);
     CHECK(!p3.btnA && !p3.dpadUp && p3.rightStickY == 0.0f);
+
+    std::vector<uint8_t> invKeys = {0x26, 'A', 'W', 0x09};
+    float wx = 0.0f, wy = 0.0f;
+    xc::input::extractWasdStick(invKeys, wx, wy);
+    CHECK(wx == -1.0f && wy == -1.0f);
+    CHECK(std::find(invKeys.begin(), invKeys.end(), uint8_t{'W'}) == invKeys.end());
+    CHECK(std::find(invKeys.begin(), invKeys.end(), uint8_t{'A'}) == invKeys.end());
+    CHECK(std::find(invKeys.begin(), invKeys.end(), uint8_t{0x26}) != invKeys.end());
+    CHECK(std::find(invKeys.begin(), invKeys.end(), uint8_t{0x09}) != invKeys.end());
 }
 
 // The keyboard and mouse as a controller of their own.

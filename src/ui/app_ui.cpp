@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <unordered_set>
 #include "ui/app_ui_internal.h"
 #include "ui/components/gyro_wheel_dialog.h"
+#include "loft/loft_map.h"
+#include "loft/loft_screen.h"
+#include "util/fs.h"
 
 namespace xc::ui {
 
@@ -129,16 +134,20 @@ AppUi::~AppUi() = default;
 
 void AppUi::showSplash(const std::string& status) {
     std::lock_guard<std::mutex> lock(mutex_);
+    leaveLoftIfOpenLocked();
     screen_ = Screen::Splash;
     status_ = status;
+    activeLastTickMs_ = 0;
     dirty_ = true;
 }
 
 void AppUi::showSignIn(const std::string& code, const std::string& url) {
     std::lock_guard<std::mutex> lock(mutex_);
+    leaveLoftIfOpenLocked();
     screen_ = Screen::SignIn;
     code_ = code;
     codeUrl_ = url;
+    activeLastTickMs_ = 0;
     dirty_ = true;
 }
 
@@ -169,11 +178,22 @@ bool AppUi::reportOpen() const {
     return reportOpen_;
 }
 
-void AppUi::setProfile(const std::string& gamertag, const std::string& gamerpicUrl, const std::string& gamerscore) {
+void AppUi::setProfile(const std::string& gamertag, const std::string& gamerpicUrl, const std::string& gamerscore,
+                       const std::string& xuid) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (loftXuid_ != xuid) {
+        if (loft_ && loft_->isOpened()) closeLoftLocked();
+        loftXuid_ = xuid;
+        loftSnapshot_ = {};
+        loftWriter_ = {};
+        resetLoftUsageLocked();
+    }
     gamertag_ = gamertag;
     gamerpicUrl_ = gamerpicUrl;
     gamerscore_ = gamerscore;
+    if (loft_ && loft_->isOpened() && !gamertag_.empty()) {
+        loft_->map().wallet().gamertag = gamertag_;
+    }
     dirty_ = true;
 }
 
@@ -182,6 +202,11 @@ void AppUi::setSubscription(const std::string& plan) {
     subscription_ = plan;
     if (searching_) runSearch(true);
     dirty_ = true;
+}
+
+std::string AppUi::subscription() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return subscription_;
 }
 
 void AppUi::setFreeTierSession(int seconds) {
@@ -211,7 +236,7 @@ bool AppUi::isEffectivePlayableLocked(const GameTile& t) const {
     if (!t.playable) return false;
     if (!isFreeAccountLocked() || t.titleId == "CALLOFDUTYHQ" ||
         t.titleId == "CALLOFDUTYBLACKOPS6" || t.titleId == "CALLOFDUTYMODERNWARFAREIII") return true;
-    return isFreeGame(t) || isAcquired(t);
+    return isFreeGameLocked(t) || isAcquired(t);
 }
 
 bool AppUi::isEffectivePlayable(const GameTile& t) const {
@@ -275,6 +300,24 @@ void AppUi::setOwned(std::vector<GameTile> owned, std::vector<GameTile> purchasa
     rebuild(true);
 }
 
+std::vector<GameTile> AppUi::catalogForTrophySync() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<GameTile> games;
+    std::unordered_set<std::string> seen;
+    auto append = [&](const std::vector<GameTile>& tiles) {
+        for (const auto& tile : tiles) {
+            const auto& key = !tile.productId.empty() ? tile.productId
+                              : !tile.xboxTitleId.empty() ? tile.xboxTitleId : tile.name;
+            if (!key.empty() && seen.insert(key).second) games.push_back(tile);
+        }
+    };
+    append(allOwned_);
+    append(gamePassPool_);
+    append(libraryPool_);
+    for (const auto& row : allRows_) append(row.tiles);
+    return games;
+}
+
 void AppUi::setCatalogState(std::vector<GameRow> rows, std::vector<GameTile> owned, std::vector<GameTile> purchasable,
                             bool ownedKnown, bool member, std::vector<GameTile> gpPool, std::vector<GameTile> libPool,
                             bool loadingActive, size_t loadingDone, size_t loadingTotal) {
@@ -288,11 +331,9 @@ void AppUi::setCatalogState(std::vector<GameRow> rows, std::vector<GameTile> own
     }
     gamePassPool_ = std::move(gpPool);
     libraryPool_ = std::move(libPool);
-    if (!trophySyncing_) {
-        loading_ = loadingActive;
-        loadingDone_ = loadingDone;
-        loadingTotal_ = loadingTotal;
-    }
+    loading_ = loadingActive;
+    loadingDone_ = loadingDone;
+    loadingTotal_ = loadingTotal;
     rebuild(true);
 }
 
@@ -461,39 +502,43 @@ void AppUi::setConsoles(std::vector<ConsoleTile> consoles, bool known) {
     dirty_ = true;
 }
 
-void AppUi::setLoading(bool active, size_t done, size_t total, const std::string& customLabel) {
+void AppUi::setLoading(bool active, size_t done, size_t total) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (trophySyncing_ && customLabel.empty()) return;
-    if (active == loading_ && done == loadingDone_ && total == loadingTotal_ && customLabel == loadingLabel_) return;
+    if (active == loading_ && done == loadingDone_ && total == loadingTotal_) return;
     loading_ = active;
     loadingDone_ = done;
     loadingTotal_ = total;
-    loadingLabel_ = customLabel;
     dirty_ = true;
 }
 
-void AppUi::drawLoadingBar(Canvas& c, int x, int y, int w, uint64_t nowMs) {
-    // "Updating the game list..." or custom status over a thin bar: the share done, or a
-    // sliding segment while there's no measure yet.
-    if (!loading_) return;
-    std::string text = loadingLabel_.empty() ? tr(Str::UpdatingList) : loadingLabel_;
-    if (loadingLabel_.empty() && loadingTotal_) text += "  " + std::to_string(loadingDone_ * 100 / loadingTotal_) + "%";
-    if (w > 40 && fonts_.semibold.measure(text, 20) > w) {
-        while (!text.empty() && fonts_.semibold.measure(text + "...", 20) > w) {
-            text.pop_back();
-        }
-        text += "...";
+std::string AppUi::libraryProgressLabel() const {
+    std::string label = tr(Str::UpdatingList);
+    if (loadingTotal_ > 0) {
+        label += "  " + std::to_string(std::min(loadingDone_, loadingTotal_) * 100 / loadingTotal_) + "%";
     }
-    fonts_.semibold.draw(c, text, x, y, 20, kGray);
+    return label;
+}
+
+void AppUi::drawLoadingBar(Canvas& c, int x, int y, int w, uint64_t nowMs) {
+    if (trophySyncing_) {
+        drawProgressBar(c, x, y, w, nowMs, trophySyncLabel_, trophySyncDone_, trophySyncTotal_);
+    } else if (loading_) {
+        drawProgressBar(c, x, y, w, nowMs, libraryProgressLabel(), loadingDone_, loadingTotal_);
+    }
+}
+
+void AppUi::drawProgressBar(Canvas& c, int x, int y, int w, uint64_t nowMs,
+                            const std::string& label, size_t done, size_t total) {
+    fonts_.semibold.drawTruncated(c, label, x, y, 20, w, kGray);
     Rect track{x, y + 32, w, 6};
     c.fillRect(track, rgba(255, 255, 255, 40), 3);
-    if (loadingTotal_) {
-        int fill = static_cast<int>(static_cast<double>(w) * loadingDone_ / loadingTotal_);
+    if (total > 0) {
+        const int fill = static_cast<int>(static_cast<double>(w) * std::min(done, total) / total);
         if (fill > 0) c.fillRect({x, track.y, fill, track.h}, kGreen, 3);
     } else {
-        int seg = w / 4;
-        int pos = static_cast<int>((nowMs % 1400) * static_cast<uint64_t>(w + seg) / 1400) - seg;
-        int a = std::max(x, x + pos), b = std::min(x + w, x + pos + seg);
+        const int seg = w / 4;
+        const int pos = static_cast<int>((nowMs % 1400) * static_cast<uint64_t>(w + seg) / 1400) - seg;
+        const int a = std::max(x, x + pos), b = std::min(x + w, x + pos + seg);
         if (b > a) c.fillRect({a, track.y, b - a, track.h}, kGreen, 3);
     }
     animating_ = true;
@@ -516,10 +561,14 @@ void AppUi::setPlaytime(int64_t remainingSeconds, int64_t maxSeconds, bool unlim
     dirty_ = true;
 }
 
-void AppUi::setTrophySyncing(bool active) {
+void AppUi::setTrophySyncProgress(bool active, size_t done, size_t total, const std::string& label) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (trophySyncing_ == active) return;
+    if (active == trophySyncing_ && done == trophySyncDone_ && total == trophySyncTotal_ &&
+        label == trophySyncLabel_) return;
     trophySyncing_ = active;
+    trophySyncDone_ = done;
+    trophySyncTotal_ = total;
+    trophySyncLabel_ = label;
     dirty_ = true;
 }
 
@@ -578,6 +627,11 @@ bool AppUi::isAcquired(const GameTile& t) const {
 }
 
 bool AppUi::isFreeGame(const GameTile& t) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return isFreeGameLocked(t);
+}
+
+bool AppUi::isFreeGameLocked(const GameTile& t) const {
     if (t.titleId == "CALLOFDUTYMODERNWARFAREIII") return false;
     if (unclaimable_.count(t.productId)) return false;
     if (t.freeInStore) return true;
@@ -954,6 +1008,7 @@ const GameTile* AppUi::libraryTile(int index) const {
 
 void AppUi::showFilteredSearch(Tab tab, bool cheapest, int mode, const std::string& genre, int language, int openList) {
     std::lock_guard<std::mutex> lock(mutex_);
+    leaveLoftIfOpenLocked();
     screen_ = Screen::Home;
     tab_ = tab;
     searching_ = true;
@@ -1031,8 +1086,550 @@ Tab AppUi::tab() const {
     return tab_;
 }
 
+void AppUi::openLoft(const std::string& profilePath) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    openLoftLocked(profilePath);
+}
+
+std::string AppUi::resolvedLoftProfilePathLocked() const {
+    if (!loftProfilePathOverride_.empty()) return loftProfilePathOverride_;
+    if (platform::dataDir().empty()) return "";
+    if (onlineLoft_ && !loftXuid_.empty())
+        return platform::dataDir() + "/loft_profiles/" + loftXuid_ + ".json";
+    return platform::dataDir() + "/loft_profile.json";
+}
+
+std::string AppUi::activeUsageLabelLocked() const {
+    switch (screen_) {
+    case Screen::Streaming: return "Streaming";
+    case Screen::Loft:
+        if (loft_ && loft_->mode() == xc::loft::LoftScreen::Mode::UnoGame) return "Loft (UNO)";
+        if (loft_ && loft_->mode() == xc::loft::LoftScreen::Mode::PokerGame) return "Loft (Poker)";
+        if (loft_ && loft_->mode() == xc::loft::LoftScreen::Mode::KartGame) return "Loft (Kart)";
+        if (loft_ && loft_->mode() == xc::loft::LoftScreen::Mode::MiniConsoleMenu) return "Loft (Minigames)";
+        return "Loft";
+    case Screen::Home:
+    case Screen::Details:
+    case Screen::Settings:
+    case Screen::Launching:
+        return "Menus";
+    default:
+        return "PSBox";
+    }
+}
+
+bool AppUi::isActiveUsageScreen(Screen s) {
+    switch (s) {
+    case Screen::Home:
+    case Screen::Details:
+    case Screen::Settings:
+    case Screen::Launching:
+    case Screen::Streaming:
+    case Screen::Loft:
+        return true;
+    case Screen::Splash:
+    case Screen::SignIn:
+    case Screen::Error:
+    case Screen::Updating:
+        return false;
+    }
+    return false;
+}
+
+void AppUi::syncActiveBaseFromWalletLocked(const xc::loft::LoftWallet& wallet) {
+    activeBasePlaySeconds_ = wallet.totalPlaySeconds;
+    activeBaseGoldRemainder_ = wallet.activeGoldRemainderSeconds;
+    activeBasePassiveDate_ = wallet.passiveGoldUtcDate;
+    activeBasePassiveToday_ = wallet.passiveGoldEarnedToday;
+    activeProfileBaseLoaded_ = true;
+}
+
+int AppUi::recordActiveUsageMsLocked(uint64_t elapsedMs) {
+    if (!settings_.loftEnabled) return 0;
+    const bool inKart = screen_ == Screen::Loft && loft_ && loft_->mode() == xc::loft::LoftScreen::Mode::KartGame;
+    // Keep fractional seconds separate so switching modes cannot turn kart time into Gold.
+    auto accumulateSeconds = [](uint64_t& remainderMs, uint64_t deltaMs) {
+        remainderMs += deltaMs % 1000;
+        const uint64_t seconds = deltaMs / 1000 + remainderMs / 1000;
+        remainderMs %= 1000;
+        return static_cast<int>(std::min<uint64_t>(seconds, std::numeric_limits<int>::max()));
+    };
+    const int wholeSec = accumulateSeconds(activeAccumMs_, elapsedMs);
+    const std::string todayUtc = passiveUtcDateOverride_.empty()
+        ? xc::loft::LoftMap::currentUtcDateString()
+        : passiveUtcDateOverride_;
+    const std::string label = activeUsageLabelLocked();
+
+    if (loft_ && loft_->isOpened()) {
+        const auto& w = loft_->map().wallet();
+        const bool cappedNow = !onlineLoft_ && w.passiveGoldUtcDate == todayUtc &&
+                               w.passiveGoldEarnedToday >= xc::loft::kPassiveDailyGoldCap;
+        if (cappedNow) goldEligibleAccumMs_ = 0;
+        const int eligibleSec = (onlineLoft_ || inKart || cappedNow)
+            ? 0
+            : accumulateSeconds(goldEligibleAccumMs_, elapsedMs);
+        if (wholeSec == 0 && eligibleSec == 0) return 0;
+
+        int earnedGold = 0;
+        loft_->map().recordActiveUsageSeconds(wholeSec, eligibleSec, label, &earnedGold, todayUtc);
+        if (loft_->map().wallet().passiveGoldEarnedToday >= xc::loft::kPassiveDailyGoldCap) {
+            goldEligibleAccumMs_ = 0;
+        }
+        syncActiveBaseFromWalletLocked(loft_->map().wallet());
+        if (earnedGold > 0) {
+            loft_->saveProfile();
+            dirty_ = true;
+        }
+        return earnedGold;
+    }
+
+    const std::string path = resolvedLoftProfilePathLocked();
+    if (!activeProfileBaseLoaded_ && !path.empty()) {
+        xc::loft::LoftMap probe;
+        probe.loadFromFile(path);
+        syncActiveBaseFromWalletLocked(probe.wallet());
+    }
+    if (activeProfileBaseLoaded_ && activeBasePassiveDate_ != todayUtc) {
+        if (activeBasePassiveToday_ >= xc::loft::kPassiveDailyGoldCap) {
+            activeBaseGoldRemainder_ = 0;
+        }
+        activeBasePassiveDate_ = todayUtc;
+        activeBasePassiveToday_ = 0;
+    }
+    const bool cappedOutsideLoft = !onlineLoft_ && activeProfileBaseLoaded_ &&
+                                   activeBasePassiveDate_ == todayUtc &&
+                                   activeBasePassiveToday_ >= xc::loft::kPassiveDailyGoldCap;
+    if (cappedOutsideLoft) {
+        goldEligibleAccumMs_ = 0;
+        pendingGoldEligibleSeconds_ = 0;
+        activeBaseGoldRemainder_ = 0;
+    }
+    const int eligibleSec = (onlineLoft_ || inKart || cappedOutsideLoft)
+        ? 0
+        : accumulateSeconds(goldEligibleAccumMs_, elapsedMs);
+    if (wholeSec == 0 && eligibleSec == 0) return 0;
+
+    pendingActiveSeconds_ += std::min(wholeSec, std::numeric_limits<int>::max() - pendingActiveSeconds_);
+    pendingGoldEligibleSeconds_ += std::min(eligibleSec, std::numeric_limits<int>::max() - pendingGoldEligibleSeconds_);
+    pendingActivityLabel_ = label;
+    if (path.empty()) return 0;
+
+    if (!cappedOutsideLoft &&
+        pendingGoldEligibleSeconds_ >= xc::loft::kPassiveGoldIntervalSeconds - activeBaseGoldRemainder_) {
+        xc::loft::LoftMap diskMap;
+        if (!diskMap.loadFromFile(path)) {
+            diskMap.resetDefault();
+            if (!gamertag_.empty()) diskMap.wallet().gamertag = gamertag_;
+        }
+        int earnedGold = 0;
+        diskMap.recordActiveUsageSeconds(pendingActiveSeconds_, pendingGoldEligibleSeconds_, label, &earnedGold, todayUtc);
+        diskMap.saveToFile(path);
+        syncActiveBaseFromWalletLocked(diskMap.wallet());
+        if (activeBasePassiveToday_ >= xc::loft::kPassiveDailyGoldCap) {
+            goldEligibleAccumMs_ = 0;
+        }
+        pendingActiveSeconds_ = 0;
+        pendingGoldEligibleSeconds_ = 0;
+        pendingActivityLabel_.clear();
+        if (earnedGold > 0) dirty_ = true;
+        return earnedGold;
+    }
+    return 0;
+}
+
+void AppUi::flushActiveUsageLocked() {
+    activeLastTickMs_ = 0;
+    if (loft_ && loft_->isOpened()) {
+        loft_->saveProfile();
+        syncActiveBaseFromWalletLocked(loft_->map().wallet());
+        return;
+    }
+    if (pendingActiveSeconds_ == 0 && pendingGoldEligibleSeconds_ == 0) return;
+    const std::string path = resolvedLoftProfilePathLocked();
+    if (path.empty()) return;
+
+    const std::string todayUtc = passiveUtcDateOverride_.empty()
+        ? xc::loft::LoftMap::currentUtcDateString()
+        : passiveUtcDateOverride_;
+    xc::loft::LoftMap diskMap;
+    if (!diskMap.loadFromFile(path)) {
+        diskMap.resetDefault();
+        if (!gamertag_.empty()) diskMap.wallet().gamertag = gamertag_;
+    }
+    diskMap.recordActiveUsageSeconds(
+        pendingActiveSeconds_, pendingGoldEligibleSeconds_,
+        pendingActivityLabel_.empty() ? std::string("Menus") : pendingActivityLabel_,
+        nullptr, todayUtc);
+    diskMap.saveToFile(path);
+    syncActiveBaseFromWalletLocked(diskMap.wallet());
+    pendingActiveSeconds_ = 0;
+    pendingGoldEligibleSeconds_ = 0;
+    pendingActivityLabel_.clear();
+}
+
+int AppUi::stepActiveUsage(uint64_t nowMs, bool hasFocus, bool suspended, uint64_t restThresholdMs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!hasFocus || suspended || !isActiveUsageScreen(screen_) || nowMs == 0) {
+        activeLastTickMs_ = 0;
+        return 0;
+    }
+    if (activeLastTickMs_ == 0 || nowMs <= activeLastTickMs_) {
+        activeLastTickMs_ = nowMs;
+        return 0;
+    }
+    uint64_t deltaMs = nowMs - activeLastTickMs_;
+    activeLastTickMs_ = nowMs;
+    if (restThresholdMs > 0 && deltaMs > restThresholdMs) {
+        return 0;
+    }
+    if (deltaMs > 1000) {
+        deltaMs = 1000;
+    }
+    return recordActiveUsageMsLocked(deltaMs);
+}
+
+int AppUi::recordActiveUsageMs(uint64_t elapsedMs, bool hasFocus, bool suspended) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!hasFocus || suspended || !isActiveUsageScreen(screen_) || elapsedMs == 0) {
+        activeLastTickMs_ = 0;
+        return 0;
+    }
+    return recordActiveUsageMsLocked(elapsedMs);
+}
+
+void AppUi::resetActiveUsageAnchor() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    activeLastTickMs_ = 0;
+}
+
+void AppUi::flushActiveUsage() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    flushActiveUsageLocked();
+}
+
+void AppUi::setLoftProfilePath(const std::string& profilePath) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    loftProfilePathOverride_ = profilePath;
+    resetLoftUsageLocked();
+}
+
+void AppUi::setPassiveGoldUtcDateForTesting(std::string utcDate) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    passiveUtcDateOverride_ = std::move(utcDate);
+}
+
+void AppUi::resetLoftUsageLocked() {
+    activeBasePlaySeconds_ = 0;
+    activeBaseGoldRemainder_ = 0;
+    activeBasePassiveDate_.clear();
+    activeBasePassiveToday_ = 0;
+    activeProfileBaseLoaded_ = false;
+    pendingActiveSeconds_ = 0;
+    pendingGoldEligibleSeconds_ = 0;
+    pendingActivityLabel_.clear();
+    activeAccumMs_ = 0;
+    goldEligibleAccumMs_ = 0;
+    activeLastTickMs_ = 0;
+}
+
+std::string AppUi::loftProfilePath() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return resolvedLoftProfilePathLocked();
+}
+
+int AppUi::activeUsageTotalSeconds() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (loft_ && loft_->isOpened()) {
+        return loft_->map().wallet().totalPlaySeconds;
+    }
+    int baseSec = activeBasePlaySeconds_;
+    if (!activeProfileBaseLoaded_) {
+        const std::string path = resolvedLoftProfilePathLocked();
+        if (!path.empty()) {
+            xc::loft::LoftMap probe;
+            if (probe.loadFromFile(path)) baseSec = probe.wallet().totalPlaySeconds;
+        }
+    }
+    return baseSec + std::min(pendingActiveSeconds_, std::numeric_limits<int>::max() - baseSec);
+}
+
+void AppUi::bindLoftWriterLocked() {
+    if (!loft_) return;
+    // The copied transport has no UI capture and is safe to run away from the frame loop.
+    loft_->kartSettlementWriter = loftWriter_;
+    loft_->acceptKartSettlementSnapshot = [this](const json::Value& snapshot) {
+        if (snapshot["xuid"].str() != loftSnapshot_["xuid"].str() ||
+            snapshot["revision"].asInt() < loftSnapshot_["revision"].asInt() ||
+            (snapshot["goldLedgerVersion"].isNumber() && loftSnapshot_["goldLedgerVersion"].isNumber() &&
+             snapshot["goldLedgerVersion"].asInt() < loftSnapshot_["goldLedgerVersion"].asInt())) return false;
+        loftSnapshot_ = snapshot;
+        dirty_ = true;
+        return true;
+    };
+    loft_->onlineWriter = [this](json::Value edit) {
+        if (!loftWriter_) return json::Value{};
+        auto reply = loftWriter_(std::move(edit));
+        if (reply.has("revision")) {
+            loftSnapshot_ = reply;
+            dirty_ = true;
+        }
+        return reply;
+    };
+}
+
+void AppUi::setOnlineLoftSnapshot(json::Value snapshot, LoftWriter writer) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!settings_.loftEnabled) return;
+    if (!snapshot.isNull() && !loftXuid_.empty() && snapshot["xuid"].str() != loftXuid_) return;
+    if (!snapshot.isNull() && snapshot["xuid"].str() == loftSnapshot_["xuid"].str()) {
+        if (snapshot["revision"].asInt() < loftSnapshot_["revision"].asInt()) return;
+        if (snapshot["goldLedgerVersion"].isNumber() && loftSnapshot_["goldLedgerVersion"].isNumber() &&
+            snapshot["goldLedgerVersion"].asInt() < loftSnapshot_["goldLedgerVersion"].asInt()) return;
+    }
+    loftWriter_ = std::move(writer);
+    bindLoftWriterLocked();
+    onlineLoft_ = true;
+    loftSnapshot_ = std::move(snapshot);
+    if (loft_ && loft_->isOpened()) {
+        const bool liveCheckout = loftSnapshot_["stripeLiveCheckout"].asBool();
+        loft_->tcgUi().setSupportCheckoutEnabled(
+            loftWriter_ && (liveCheckout || loftSnapshot_["stripeTestCheckout"].asBool()),
+            liveCheckout, liveCheckout && loftSnapshot_["stripeLivePilot"].asBool());
+        loft_->applyOnlineSnapshot(loftSnapshot_);
+    }
+    dirty_ = true;
+}
+
+int AppUi::activeUsageGold() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (onlineLoft_) return static_cast<int>(loftSnapshot_["gold"].asInt());
+    if (loft_ && loft_->isOpened()) {
+        return loft_->map().wallet().gold;
+    }
+    const std::string path = resolvedLoftProfilePathLocked();
+    if (!path.empty()) {
+        xc::loft::LoftMap probe;
+        if (probe.loadFromFile(path)) return probe.wallet().gold;
+    }
+    return xc::loft::LoftWallet{}.gold;
+}
+
+void AppUi::setLoftPresenceNudge(std::function<void()> nudge) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    loftPresenceNudge_ = std::move(nudge);
+}
+
+void AppUi::notifyLoftSupportBrowserResult(bool opened) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (loft_ && loft_->isOpened()) {
+        loft_->tcgUi().notifySupportBrowserResult(opened);
+        dirty_ = true;
+    }
+}
+
+bool AppUi::loftEnabled() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return settings_.loftEnabled;
+}
+
+void AppUi::setLoftEnabledLocked(bool enabled) {
+    if (settings_.loftEnabled == enabled) return;
+    settings_.loftEnabled = enabled;
+    if (!enabled) {
+        flushActiveUsageLocked();
+        if (loft_ && loft_->isOpened()) closeLoftLocked();
+        loft_.reset();
+        loftSnapshot_ = {};
+        loftWriter_ = {};
+        onlineLoft_ = false;
+        resetLoftUsageLocked();
+    }
+    dirty_ = true;
+}
+
+bool AppUi::canEnterQueueLoft() const {
+    return screen_ == Screen::Launching && launchQueued_ && settings_.loftEnabled;
+}
+
+void AppUi::enterQueueLoftLocked() {
+    if (!canEnterQueueLoft()) return;
+    openLoftLocked();
+    loftDuringLaunch_ = true;
+}
+
+void AppUi::openLoftLocked(const std::string& profilePath) {
+    if (!settings_.loftEnabled) return;
+    leaveLoftIfOpenLocked();
+    if (!loft_) loft_ = std::make_unique<xc::loft::LoftScreen>(fonts_);
+    const std::string path = !profilePath.empty() ? profilePath : resolvedLoftProfilePathLocked();
+    if (onlineLoft_ && profilePath.empty() && !loftXuid_.empty() && !path.empty() &&
+        !platform::dataDir().empty() && !fs::exists(path)) {
+        const std::string legacyPath = platform::dataDir() + "/loft_profile.json";
+        if (fs::exists(legacyPath)) {
+            xc::loft::LoftMap legacy;
+            if (legacy.loadFromFile(legacyPath)) {
+                xc::loft::LoftMap seeded;
+                seeded.kartStyle() = legacy.kartStyle();
+                seeded.trophyShowcase() = legacy.trophyShowcase();
+                seeded.wallet().totalPlaySeconds = legacy.wallet().totalPlaySeconds;
+                seeded.wallet().p2pRoomCode = legacy.wallet().p2pRoomCode;
+                seeded.tcgProfile().wins = legacy.tcgProfile().wins;
+                seeded.tcgProfile().losses = legacy.tcgProfile().losses;
+                seeded.saveToFile(path);
+            }
+        }
+    }
+    const std::string initialTag = onlineLoft_ ? gamertag_ : (gamertag_.empty() ? std::string("Player") : gamertag_);
+    loft_->open(path, initialTag, onlineLoft_);
+    if (onlineLoft_) {
+        if (loftSnapshot_.isNull() && loftPresenceNudge_) {
+            loftPresenceNudge_();
+        }
+        bindLoftWriterLocked();
+        const bool liveCheckout = loftSnapshot_["stripeLiveCheckout"].asBool();
+        loft_->tcgUi().setSupportCheckoutEnabled(
+            loftWriter_ && (liveCheckout || loftSnapshot_["stripeTestCheckout"].asBool()),
+            liveCheckout, liveCheckout && loftSnapshot_["stripeLivePilot"].asBool());
+        loft_->applyOnlineSnapshot(loftSnapshot_);
+    }
+    if (pendingActiveSeconds_ > 0 || pendingGoldEligibleSeconds_ > 0) {
+        const std::string todayUtc = passiveUtcDateOverride_.empty()
+            ? xc::loft::LoftMap::currentUtcDateString()
+            : passiveUtcDateOverride_;
+        int earned = 0;
+        loft_->map().recordActiveUsageSeconds(
+            pendingActiveSeconds_, pendingGoldEligibleSeconds_,
+            pendingActivityLabel_.empty() ? std::string("Menus") : pendingActivityLabel_,
+            &earned, todayUtc);
+        pendingActiveSeconds_ = 0;
+        pendingGoldEligibleSeconds_ = 0;
+        pendingActivityLabel_.clear();
+        if (earned > 0) {
+            loft_->saveProfile();
+        }
+    }
+    syncActiveBaseFromWalletLocked(loft_->map().wallet());
+    searching_ = false;
+    searchOnKeys_ = false;
+    filterList_ = -1;
+    screen_ = Screen::Loft;
+    dirty_ = true;
+}
+
+void AppUi::leaveLoftIfOpenLocked() {
+    loftDuringLaunch_ = false;
+    queuedLoftFadeStart_ = 0;
+    if (loft_ && loft_->isOpened()) {
+        loft_->saveProfile();
+        loft_->close();
+        syncActiveBaseFromWalletLocked(loft_->map().wallet());
+        pendingActiveSeconds_ = 0;
+        pendingGoldEligibleSeconds_ = 0;
+        pendingActivityLabel_.clear();
+    }
+}
+
+void AppUi::closeLoft() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    closeLoftLocked();
+}
+
+void AppUi::closeLoftLocked() {
+    const bool resumeLaunch = loftDuringLaunch_;
+    leaveLoftIfOpenLocked();
+    screen_ = resumeLaunch ? Screen::Launching : Screen::Home;
+    dirty_ = true;
+}
+
+xc::loft::LoftScreen* AppUi::loftScreen() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!settings_.loftEnabled) return nullptr;
+    if (!loft_) loft_ = std::make_unique<xc::loft::LoftScreen>(fonts_);
+    return loft_.get();
+}
+
+bool AppUi::isLoftExploreMode() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return screen_ == Screen::Loft && loft_ && loft_->isOpened() &&
+           loft_->mode() == xc::loft::LoftScreen::Mode::Explore;
+}
+
+bool AppUi::isLoftInventoryMode() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return screen_ == Screen::Loft && loft_ && loft_->isOpened() &&
+           loft_->isInventoryWalkActive();
+}
+
+bool AppUi::isLoftTcgMode(bool duelOnly) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return screen_ == Screen::Loft && loft_ && loft_->mode() == xc::loft::LoftScreen::Mode::TcgGame &&
+           (!duelOnly || loft_->tcgUi().screen() == xc::loft::tcg::TcgScreen::DuelArena);
+}
+
+bool AppUi::isLoftKartMode(bool drivingOnly) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (screen_ != Screen::Loft || !loft_ || !loft_->isOpened() ||
+        loft_->mode() != loft::LoftScreen::Mode::KartGame) return false;
+    const auto& kart = loft_->kartUi();
+    return !drivingOnly || (kart.screen() == loft::kart::KartScreen::Racing && !kart.isPaused() &&
+                            !kart.engine().isIntro() && !kart.engine().isFinished());
+}
+
+media::LoftAudioScene AppUi::loftAudioScene() {
+    using media::LoftTrack;
+    using Mode = loft::LoftScreen::Mode;
+    using loft::kart::KartScreen;
+    using loft::kart::TrackId;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!settings_.loftEnabled || screen_ != Screen::Loft || !loft_ || !loft_->isOpened()) return {LoftTrack::None};
+    switch (loft_->mode()) {
+        case Mode::UnoGame: return {LoftTrack::Uno, {}, loft_->takeUnoAudioEvents()};
+        case Mode::PokerGame: return {LoftTrack::Poker, {}, loft_->pokerUi().takeAudioEvents()};
+        case Mode::TcgGame: {
+            auto& tcg = loft_->tcgUi();
+            media::LoftAudioScene scene{LoftTrack::Tcg};
+            scene.cards = tcg.takeAudioEvents();
+            if (scene.cards.active && tcg.engine().isGameOver())
+                scene.track = tcg.engine().winner() == 0 ? LoftTrack::TcgVictory : LoftTrack::TcgDefeat;
+            return scene;
+        }
+        case Mode::KartGame: {
+            const auto& kart = loft_->kartUi();
+            if (kart.screen() == KartScreen::Podium) return {LoftTrack::KartPodium};
+            if (kart.screen() == KartScreen::MainMenu || kart.isGarageOpen())
+                return {LoftTrack::KartMenu};
+            media::LoftAudioScene scene{LoftTrack::KartMenu};
+            const auto& engine = kart.engine();
+            switch (engine.trackId()) {
+                case TrackId::CircuitoPsbox: scene.track = LoftTrack::KartPsbox; break;
+                case TrackId::PraiaDoSol: scene.track = LoftTrack::KartPalmeiras; break;
+                case TrackId::ValeDoPorDoSol: scene.track = LoftTrack::KartCanion; break;
+                case TrackId::CircuitoNeon: scene.track = LoftTrack::KartNeon; break;
+            }
+            if (kart.screen() == KartScreen::Racing && engine.numRacers() > 0) {
+                const auto& player = engine.playerKart();
+                scene.kart = {
+                    .inRace = true,
+                    .active = !kart.isPaused() && (engine.isCountdown() || engine.isRacing()) &&
+                              player.gapRecoverySec <= 0.0f,
+                    .throttle = player.accelerating,
+                    .drifting = player.drifting,
+                    .boosting = player.boostTimer > 0.0f || player.nitroTimer > 0.0f,
+                    .inWater = player.inWater && player.hopOffset < 4.0f,
+                    .speed = std::fabs(player.speed) / engine.classMaxRoadSpeed(),
+                    .impacts = player.impactSounds,
+                    .jumps = player.jumpSounds,
+                };
+            }
+            return scene;
+        }
+        default: return {LoftTrack::Apartment};
+    }
+}
+
 void AppUi::openDetails(const GameTile& tile) {
     // Caller holds mutex_.
+    leaveLoftIfOpenLocked();
     detail_ = tile;
     if (detail_.productId.empty() && !detail_.titleId.empty()) {
         for (const auto* list : {&gamePassPool_, &libraryPool_, &allOwned_, &allPurchasable_}) {
@@ -1149,6 +1746,7 @@ void AppUi::refreshDetail() {
 
 void AppUi::showHome(const std::string& toast) {
     std::lock_guard<std::mutex> lock(mutex_);
+    leaveLoftIfOpenLocked();
     if (screen_ == Screen::Details) {
         syncHeroToRowsLocked(detail_.productId, detail_.titleId, detail_.heroUrl, detail_.description, detail_.publisher, detail_.categories);
     }
@@ -1255,6 +1853,14 @@ void AppUi::markUnclaimable(const std::string& productId) {
 
 void AppUi::showLaunching(const GameTile& game, const std::string& status) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (loftDuringLaunch_) {
+        launching_ = game;
+        status_ = status;
+        dirty_ = true;
+        return;
+    }
+    if (screen_ != Screen::Launching) launchQueued_ = false;
+    leaveLoftIfOpenLocked();
     if (screen_ != Screen::Launching) {
         launchingStartMs_ = 0;
         launchingSeed_ = 0;
@@ -1267,28 +1873,54 @@ void AppUi::showLaunching(const GameTile& game, const std::string& status) {
 
 void AppUi::setLaunchStatus(const std::string& status) {
     std::lock_guard<std::mutex> lock(mutex_);
+    launchQueued_ = false;
     status_ = status;
     dirty_ = true;
 }
 
+void AppUi::setLaunchQueueStatus(const std::string& status) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    launchQueued_ = true;
+    status_ = status;
+    dirty_ = true;
+}
+
+bool AppUi::isWaitingInLoft() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return loftDuringLaunch_;
+}
+
+bool AppUi::beginQueuedLoftFade(uint64_t nowMs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    launchQueued_ = false;
+    if (!loftDuringLaunch_) return false;
+    queuedLoftFadeStart_ = std::max<uint64_t>(1, nowMs);
+    dirty_ = true;
+    return true;
+}
+
 void AppUi::showStreaming() {
     std::lock_guard<std::mutex> lock(mutex_);
+    leaveLoftIfOpenLocked();
     screen_ = Screen::Streaming;
 }
 
 void AppUi::showError(const std::string& message, const std::string& url) {
     std::lock_guard<std::mutex> lock(mutex_);
+    leaveLoftIfOpenLocked();
     screen_ = Screen::Error;
     error_ = message;
     errorUrl_ = url;
     errorGame_ = {};
     loading_ = false;
     regionRefused_ = countryPickerOpen_ = false;
+    activeLastTickMs_ = 0;
     dirty_ = true;
 }
 
 void AppUi::showRegionRefused(const std::string& message) {
     std::lock_guard<std::mutex> lock(mutex_);
+    leaveLoftIfOpenLocked();
     screen_ = Screen::Error;
     error_ = message;
     errorUrl_.clear();
@@ -1296,17 +1928,20 @@ void AppUi::showRegionRefused(const std::string& message) {
     loading_ = false;
     regionRefused_ = true;
     countryPickerOpen_ = false;
+    activeLastTickMs_ = 0;
     dirty_ = true;
 }
 
 void AppUi::showPlayError(const std::string& message, const GameTile& game, const std::string& url) {
     std::lock_guard<std::mutex> lock(mutex_);
+    leaveLoftIfOpenLocked();
     screen_ = Screen::Error;
     error_ = message;
     errorUrl_ = url;
     errorGame_ = game;
     loading_ = false;
     regionRefused_ = countryPickerOpen_ = false;
+    activeLastTickMs_ = 0;
     dirty_ = true;
 }
 
@@ -1382,11 +2017,13 @@ void AppUi::showUpdateNotes(bool show) {
 
 void AppUi::showUpdating(const std::string& version) {
     std::lock_guard<std::mutex> lock(mutex_);
+    leaveLoftIfOpenLocked();
     screen_ = Screen::Updating;
     updatePrompt_ = false;
     updatingTo_ = version;
     updateStatus_.clear();
     updateFraction_ = -1;
+    activeLastTickMs_ = 0;
     dirty_ = true;
 }
 
@@ -1399,6 +2036,7 @@ void AppUi::setUpdateStatus(const std::string& status, float fraction) {
 
 void AppUi::setSettings(const SettingsChoice& choice) {
     std::lock_guard<std::mutex> lock(mutex_);
+    setLoftEnabledLocked(choice.loftEnabled);
     settings_ = choice;
     fonts_.setScale(app::uiScaleFactor(choice.uiScale));
     gyroMode_ = choice.gyroMode;

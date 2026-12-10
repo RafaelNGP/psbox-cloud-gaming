@@ -108,7 +108,7 @@ static void testLoginCountry() {
     std::remove(path.c_str());
     // No login yet, or a new sign-in: not refused.
     xcloud::GssvClient gssv;
-    CHECK(!gssv.loginRefused() && gssv.loginStatus() == 0);
+    CHECK(!gssv.invalidCountry() && gssv.loginStatus() == 0);
 }
 
 // Protobuf wire format for the Content Access tests.
@@ -555,13 +555,27 @@ static void testLoginRetry() {
     std::string err;
     CHECK(gssv.login(auth::XblToken{}, err) && calls == 3);  // (3 s of waits)
     calls = 0;
+    int status = 403;
+    std::string body = R"({"code":"InvalidCountry"})";
     net::setTestTransport([&](const net::Request&) {
         ++calls;
         net::Response r;
-        r.status = 403;
+        r.status = status;
+        r.body = body;
         return r;
     });
-    CHECK(!gssv.login(auth::XblToken{}, err) && calls == 1 && gssv.loginRefused());
+    CHECK(!gssv.login(auth::XblToken{}, err) && calls == 1 && gssv.invalidCountry());
+    CHECK(err == "xCloud login failed: HTTP 403 InvalidCountry");
+    gssv.setLoginCountry("");
+    CHECK(!gssv.invalidCountry() && gssv.loginStatus() == 0);
+    body = R"({"errorDetails":{"errorCode":"InvalidCountry"}})";
+    CHECK(!gssv.login(auth::XblToken{}, err) && gssv.invalidCountry());
+    body = R"({"code":"Forbidden","message":"Not InvalidCountry"})";
+    CHECK(!gssv.login(auth::XblToken{}, err) && !gssv.invalidCountry());
+    status = 429;
+    calls = 0;
+    CHECK(!gssv.login(auth::XblToken{}, err) && calls == 6 && gssv.loginStatus() == 429);
+    CHECK(!gssv.invalidCountry() && err == "xCloud login failed: HTTP 429");
     net::setTestTransport({});
 }
 

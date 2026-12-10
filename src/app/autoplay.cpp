@@ -10,7 +10,9 @@
 #include "app/library.h"
 #include "app/shell.h"
 #include "display/display.h"
+#include "loft/loft_screen.h"
 #include "media/audio_in.h"
+#include "media/audio_queue.h"
 #include "media/decoder.h"
 #include "platform/platform.h"
 #include "ui/canvas.h"
@@ -236,6 +238,8 @@ void loadAutoplay() {
         if (opt == "tlscheck") g_autoplay.tlsCheck = true;
         if (opt == "donationtest") g_autoplay.donationTest = true;
         if (opt == "reporttest") g_autoplay.reportTest = true;
+        if (opt == "lofttest") g_autoplay.loftTest = true;
+        if (opt == "loftlayouttest") g_autoplay.loftLayoutTest = true;
         if (opt == "norestart") g_autoplay.noRestart = true;
         if (opt.rfind("threads=", 0) == 0) g_autoplay.decodeThreads = std::atoi(opt.c_str() + 8);
     }
@@ -1386,11 +1390,12 @@ void autoplayNav(ui::NavInput& nav, bool& menuCombo, uint64_t now) {
 
 void autoplayScreens(const ui::Canvas& canvas, uint64_t now) {
     // Autoplay: save the rendered home and loading screens.
-    auto saveCanvas = [&](const char* name) {
+    auto saveCanvas = [&](const char* name, const ui::Canvas* capture = nullptr) {
+        const auto* pixels = (capture ? capture : &canvas)->data();
         std::string ppm = "P6\n1920 1080\n255\n";
         ppm.reserve(ppm.size() + 1920u * 1080u * 3u);
         for (size_t i = 0; i < 1920u * 1080u; ++i) {
-            uint32_t p = canvas.data()[i];
+            uint32_t p = pixels[i];
             ppm += static_cast<char>(p & 0xFF);
             ppm += static_cast<char>((p >> 8) & 0xFF);
             ppm += static_cast<char>((p >> 16) & 0xFF);
@@ -2595,6 +2600,234 @@ void autoplayScreens(const ui::Canvas& canvas, uint64_t now) {
             g_cancel = true; // exit stream
             g_autoplay.claimTest = false;
             XC_LOGI("AUTOPLAY END: claimtest passed 100%%");
+            ++step;
+        }
+    }
+    if (g_autoplay.loftLayoutTest && uiSaved) {
+        g_autoplay.loftLayoutTest = false;
+        loft::LoftScreen room(g_ui->fonts());
+        room.open("", "Layout test", false);
+        room.setMode(loft::LoftScreen::Mode::Explore);
+        ui::Canvas starter(1920, 1080);
+        room.render(starter, now);
+        saveCanvas("loft_starter_kit.ppm", &starter);
+        auto& map = room.map();
+        map.placedItems() = {
+            {"city", "window_city", 4, 1, 0, false, "", -1},
+            {"rain", "window_rain", 16, 1, 0, false, "", -1},
+            {"tv", "tv_wall", 10, 1, 0, false, "", 1},
+            {"rack", "tv_rack", 10, 2, 0, false, "", -1},
+            {"rug", "rug_blue", 8, 3, 0, false, "", -1},
+            {"table", "counter", 10, 4, 0, false, "", -1},
+            {"food", "food_bread", 11, 4, 0, true, "table", 4},
+            {"sofa", "sofa", 10, 6, 2, false, "", -1},
+        };
+        map.rebuildColliders();
+        room.setMode(loft::LoftScreen::Mode::Explore);
+        ui::Canvas layout(1920, 1080);
+        room.render(layout, now);
+        saveCanvas("loft_layout.ppm", &layout);
+        room.setMode(loft::LoftScreen::Mode::Design);
+        room.render(layout, now);
+        saveCanvas("loft_layout_design.ppm", &layout);
+        room.handlePointer(1545, 314, true, 0);
+        room.handleInput(ui::NavInput{.down = true});
+        room.render(layout, now);
+        saveCanvas("loft_layout_design_color_down.ppm", &layout);
+        room.setMode(loft::LoftScreen::Mode::AvatarEditor);
+        room.handlePointer(1365, 231, true, 0);
+        room.handleInput(ui::NavInput{.down = true});
+        room.render(layout, now);
+        saveCanvas("loft_layout_avatar_color_down.ppm", &layout);
+        room.setMode(loft::LoftScreen::Mode::UnoGame);
+        room.render(layout, now);
+        saveCanvas("loft_layout_uno.ppm", &layout);
+        room.handleInput(ui::NavInput{.up = true});
+        room.render(layout, now);
+        saveCanvas("loft_layout_uno_draw.ppm", &layout);
+        room.handleInput(ui::NavInput{.accept = true});
+        room.render(layout, now);
+        saveCanvas("loft_layout_uno_wait.ppm", &layout);
+        bool capturedUnoWin = false;
+        bool capturedUnoLoss = false;
+        for (uint32_t seed = 1; seed <= 24 && (!capturedUnoWin || !capturedUnoLoss); ++seed) {
+            room.uno() = loft::cards::UnoEngine(seed);
+            auto& uno = room.uno();
+            room.setMode(loft::LoftScreen::Mode::UnoGame);
+            for (int turn = 0; turn < 300 && !uno.isGameOver(); ++turn) {
+                if (uno.currentPlayer() != 0) {
+                    loft::cards::UnoTurnEvent event{};
+                    uno.stepBotTurn(event);
+                    continue;
+                }
+                const auto& hand = uno.getHand(0);
+                int index = 0;
+                while (index < static_cast<int>(hand.size()) && !uno.canPlayCard(0, index)) ++index;
+                if (index == static_cast<int>(hand.size())) uno.drawCard(0);
+                else uno.playCard(0, index, loft::cards::CardColor::Red);
+            }
+            if (!uno.isGameOver()) continue;
+            bool& captured = uno.winner() == 0 ? capturedUnoWin : capturedUnoLoss;
+            if (captured) continue;
+            room.render(layout, now);
+            saveCanvas(uno.winner() == 0 ? "loft_layout_uno_win.ppm" : "loft_layout_uno_loss.ppm", &layout);
+            captured = true;
+        }
+
+        room.setMode(loft::LoftScreen::Mode::PokerGame);
+        auto& poker = room.poker();
+        for (int turn = 0; turn < 32 && poker.communityCards().size() < 3 && !poker.isHandOver(); ++turn) {
+            if (poker.isWaitingForBot()) poker.stepBotTurn();
+            else room.handleInput(ui::NavInput{.square = true});
+        }
+        room.render(layout, now);
+        saveCanvas("loft_layout_poker.ppm", &layout);
+
+        using namespace loft::cards;
+        auto card = [](int rank, PokerSuit suit) { return PokerCard{static_cast<PokerRank>(rank), suit}; };
+        std::vector<PokerCard> deck{
+            card(2, PokerSuit::Clubs), card(14, PokerSuit::Spades),
+            card(7, PokerSuit::Diamonds), card(14, PokerSuit::Hearts),
+            card(3, PokerSuit::Hearts), card(4, PokerSuit::Clubs),
+            card(8, PokerSuit::Diamonds), card(10, PokerSuit::Hearts),
+            card(5, PokerSuit::Hearts), card(13, PokerSuit::Clubs),
+            card(6, PokerSuit::Hearts), card(9, PokerSuit::Diamonds),
+            card(12, PokerSuit::Clubs), card(11, PokerSuit::Clubs),
+        };
+        PokerTableConfig cfg;
+        cfg.smallBlind = 25;
+        cfg.bigBlind = 50;
+        cfg.localHumanSeatIndex = 0;
+        cfg.seats = {{0, PokerSeatType::Human, "local", "Layout test", 1900},
+                     {1, PokerSeatType::Bot, "bot", "Nina", 40}};
+        for (bool won : {true, false}) {
+            if (!won) {
+                std::swap(deck[0], deck[1]);
+                std::swap(deck[2], deck[3]);
+                cfg.seats[0].startingChips = 40;
+                cfg.seats[1].startingChips = 1900;
+            }
+            auto reversed = deck;
+            std::reverse(reversed.begin(), reversed.end());
+            poker.setForcedDeckForNextHand(std::move(reversed));
+            poker.startCustomMatch(cfg);
+            for (int turn = 0; turn < 8 && !poker.isHandOver(); ++turn) {
+                if (poker.isWaitingForBot()) poker.stepBotTurn();
+                else room.handleInput(ui::NavInput{.square = true});
+            }
+            if (poker.isMatchOver() && (poker.matchWinnerSeat() == 0) == won) {
+                room.render(layout, now);
+                saveCanvas(won ? "loft_layout_poker_win.ppm" : "loft_layout_poker_loss.ppm", &layout);
+            }
+        }
+        XC_LOGI("AUTOPLAY END: loft layout test");
+    }
+    if (g_autoplay.loftTest && uiSaved) {
+        static uint64_t since = 0;
+        static int step = 0;
+        if (!since) since = now;
+        if (step == 0 && now - since > 500) {
+            g_ui->openLoft();
+            ++step;
+        } else if (step == 1 && now - since > 2500) {
+            saveCanvas("loft_explore.ppm");
+            ui::NavInput opt{};
+            opt.options = true;
+            opt.nowMs = now;
+            g_ui->handle(opt);
+            ++step;
+        } else if (step == 2 && now - since > 4000) {
+            saveCanvas("loft_menu.ppm");
+            if (auto* loft = g_ui->loftScreen()) {
+                loft->setMode(loft::LoftScreen::Mode::Design);
+            }
+            ++step;
+        } else if (step == 3 && now - since > 5500) {
+            saveCanvas("loft_design.ppm");
+            if (auto* loft = g_ui->loftScreen()) {
+                loft->setMode(loft::LoftScreen::Mode::AvatarEditor);
+            }
+            ++step;
+        } else if (step == 4 && now - since > 7000) {
+            saveCanvas("loft_avatar.ppm");
+            // Row 0 is Cabelo -> press Up twice to reach LeftSkinPanel (Cor da Pele, row 7), then Square for Free HSL Color Picker
+            ui::NavInput up1{}; up1.up = true; up1.nowMs = now;
+            g_ui->handle(up1);
+            ui::NavInput up2{}; up2.up = true; up2.nowMs = now + 5;
+            g_ui->handle(up2);
+            ui::NavInput sq{}; sq.square = true; sq.nowMs = now + 10;
+            g_ui->handle(sq);
+            for (int k = 0; k < 17; ++k) {
+                ui::NavInput r{}; r.right = true; r.nowMs = now + 20 + k * 5;
+                g_ui->handle(r);
+            }
+            ++step;
+        } else if (step == 5 && now - since > 8500) {
+            saveCanvas("loft_avatar_hsl.ppm");
+            auto* loft = g_ui->loftScreen();
+            loft->setMode(loft::LoftScreen::Mode::Explore);
+            g_ui->handle(ui::NavInput{.back = true});
+            if (g_ui->screen() != ui::Screen::Loft ||
+                loft->mode() != loft::LoftScreen::Mode::Explore) {
+                g_autoplay.loftTest = false;
+                XC_LOGE("AUTOPLAY END: Circle left Loft Explore");
+                return;
+            }
+            media::audioQueue().takeUnderruns();
+            platform::sleepMs(300);
+            const auto underruns = media::audioQueue().takeUnderruns();
+            XC_LOGI("Loft audio during 300 ms UI stall: %llu underruns",
+                    static_cast<unsigned long long>(underruns));
+            loft->setMode(loft::LoftScreen::Mode::TcgGame);
+            auto& tcg = loft->tcgUi();
+            if (!tcg.startDuelNow(loft::tcg::TcgAiTier::Knight, 0xC014u)) {
+                g_autoplay.loftTest = false;
+                XC_LOGE("AUTOPLAY END: Loft TCG duel failed to start");
+                return;
+            }
+            using loft::tcg::TcgCardInstance;
+            tcg.engine().playerMut(0).fieldCard = TcgCardInstance{8004, "s01_086", false, false};
+            tcg.engine().playerMut(1).fieldCard = TcgCardInstance{8005, "s01_089", false, false};
+            ++step;
+        } else if (step == 6 && now - since > 10500) {
+            saveCanvas("loft_tcg_field.ppm");
+            g_ui->loftScreen()->tcgUi().openBoosterShopScreen();
+            ++step;
+        } else if (step == 7 && now - since > 12000) {
+            saveCanvas("loft_tcg_boosters.ppm");
+            g_ui->loftScreen()->tcgUi().openAlbumScreen();
+            ++step;
+        } else if (step == 8 && now - since > 13500) {
+            saveCanvas("loft_tcg_album.ppm");
+            g_ui->loftScreen()->tcgUi().handleInput(ui::NavInput{.r3 = true});
+            ++step;
+        } else if (step == 9 && now - since > 15000) {
+            saveCanvas("loft_tcg_deck.ppm");
+            g_ui->loftScreen()->setMode(loft::LoftScreen::Mode::TcgGame);
+            ++step;
+        } else if (step == 10 && now - since > 16500) {
+            saveCanvas("loft_tcg_main.ppm");
+            g_ui->loftScreen()->tcgUi().openAiTierSelectScreen();
+            ++step;
+        } else if (step == 11 && now - since > 18000) {
+            saveCanvas("loft_tcg_ai_select.ppm");
+            g_ui->loftScreen()->tcgUi().openOnlineLobbyScreen();
+            ++step;
+        } else if (step == 12 && now - since > 19500) {
+            saveCanvas("loft_tcg_online.ppm");
+            g_ui->loftScreen()->tcgUi().handleInput(ui::NavInput{.down = true});
+            g_ui->loftScreen()->tcgUi().handleInput(ui::NavInput{.accept = true});
+            ++step;
+        } else if (step == 13 && now - since > 21000) {
+            saveCanvas("loft_tcg_online_pin.ppm");
+            g_ui->loftScreen()->setMode(loft::LoftScreen::Mode::DailyWheel);
+            ++step;
+        } else if (step == 14 && now - since > 22500) {
+            saveCanvas("loft_daily_wheel.ppm");
+            g_ui->closeLoft();
+            g_ui->showHome();
+            g_autoplay.loftTest = false;
+            XC_LOGI("AUTOPLAY END: loft test");
             ++step;
         }
     }

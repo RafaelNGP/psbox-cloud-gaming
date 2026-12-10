@@ -221,8 +221,9 @@ constexpr Column kSpanish = {
     "Desactivado (el de la consola)",
     "Entrar como otro país",
     "Se le dirá a xCloud que el inicio de sesión viene del país elegido. Microsoft no lo permite: úsalo bajo tu propio riesgo. Los juegos pueden venir de servidores lejanos, con más retraso. Puedes cambiarlo luego en Ajustes.",
-    "xCloud rechazó el inicio de sesión. Puede que el juego en la nube no se ofrezca en tu país o que la cuenta no tenga un plan de Game Pass con juego en la nube.",
-    "xCloud rechazó el inicio de sesión, incluso como %s. Probablemente la cuenta no tenga un plan de Game Pass con juego en la nube.",
+    "Xbox rechazó el país detectado al iniciar sesión (InvalidCountry). Selecciona «Entrar como otro país» y elige un país para volver a intentarlo.",
+    "Xbox recibió demasiadas solicitudes de inicio de sesión (HTTP 429). Espera antes de volver a intentarlo.",
+    "Xbox rechazó el país seleccionado (%s) al iniciar sesión (InvalidCountry). Desactiva la selección de país para usar la región de tu conexión.",
     "Brasil",
     "Japón",
     "Corea del Sur",
@@ -366,6 +367,7 @@ constexpr Column kSpanish = {
     "Tu biblioteca se carga al instante desde la caché local persistente al abrir la aplicación", // TipInstantResume
     "Desliza hacia abajo en el touchpad durante la partida para ajustar volumen y bitrate", // TipInGameMenu
     "La sincronización en segundo plano mantiene tu catálogo y estantes siempre actualizados", // TipBackgroundSync
+    "Visita el Loft para decorar tu sala, jugar minijuegos y armar tu mazo.", // TipVisitLoft
     // Settings descriptions
     "Cambia el idioma de la interfaz de la aplicación y la preferencia de audio y subtítulos en juegos en la nube", // SettingDescLanguage
     "Establece la resolución máxima del stream de vídeo (1080p, 720p o Mejor disponible). Se aplica en el próximo juego", // SettingDescResolution
@@ -429,12 +431,13 @@ constexpr Column kSpanish = {
     "Requiere suscripción a Xbox Game Pass Ultimate para jugar en la nube", // GamePassRequired
     "En cola (tiempo indeterminado • esperando desde hace %s)", // InQueueIndeterminate
     "En cola (tiempo estimado: %s • esperando desde hace %s)", // InQueueEstimated
+    "Xbox denegó el acceso a Fortnite (NoEntitlement). Abre el juego con el código QR y la misma cuenta para comprobar el acceso. Luego vuelve a intentarlo en PSBox.", // FortniteAccessDenied
     "Xbox denegó el acceso a este juego en la nube. Si el juego está disponible en Preview, activa Funciones Preview en la Configuración de PSBox > Comprobar mi inicio de sesión o en tu perfil de xbox.com/play.", // F2pPreviewRequiredDesc
     "Xbox denegó el acceso a este juego en la nube. Para juegos disponibles en Preview, comprueba que Funciones Preview esté activado en la Configuración de PSBox > Comprobar mi inicio de sesión o en tu perfil de xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Jugador",                                   // MenuPlayer
     "Rasgueo", // MenuStrum
     "Star Power al levantar", // MenuTilt
-    "Se acabó tu tiempo de juego en la nube de Xbox, así que el servicio de Xbox cerró la sesión. Desde noviembre de 2026, Xbox limita el juego en la nube cada mes: 15 h con Game Pass Ultimate, 10 h con Premium e 5 h con Essential. Para tener más tiempo, mira las opciones en xbox.com, o espera las horas del próximo mes.", // CloudTimeUp
+    "Tu cuenta Xbox ha alcanzado el límite de horas de juego en la nube. Consulta tu saldo en xbox.com. Si está disponible, compra más horas, mejora tu suscripción o espera a que se renueven.", // CloudTimeUp
     "La sesión terminó por inactividad", // EndedIdle
     "%s restantes", // CloudTimeLeft
     "de %s", // CloudTimeOf
@@ -594,6 +597,42 @@ constexpr Column kSpanish = {
     "Grande (115%)",                                                                  // UiScaleLarge
     "Muy Grande (130%)",                                                              // UiScaleExtraLarge
     "Aumenta el tamaño de los textos, menús y filas para facilitar la lectura en televisores, portátiles y móviles.", // SettingDescUiScale
+    "Muestra la pestaña Loft y activa sus servicios en segundo plano.", // LoftSettingDescription
+    "Esperar en el Loft", // WaitInLoft
+    "SET #01 • LANZAMIENTO", // TcgLaunch
+    "Crónicas del Reino", // TcgChronicles
+    "100 cartas coleccionables de Fuego, Hielo, Naturaleza, Luz y Sombra, con 10 ilustraciones panorámicas exclusivas.", // TcgSetDescription
+    "Ir a la tienda de sobres", // TcgGoShop
+    "Duelo contra IA", // TcgAI
+    "Duelo local", // TcgLocal
+    "Duelo en línea", // TcgOnline
+    "Tienda de sobres", // TcgBoosters
+    "Editor de mazos", // TcgBuilder
+    "Álbum", // TcgAlbum
+    "Aprendiz", // TcgApprentice
+    "Caballero", // TcgKnight
+    "Archimago", // TcgArchmage
+    "Dificultad IA", // TcgDifficulty
+    "No disponible", // TcgUnavailable
+    "[Flechas] Navegar   •   [X / Enter] Confirmar", // TcgNav
+    "[O / Esc] Salir del Loft", // TcgExit
+    "Tu colección", // TcgCollection
+    "Probabilidades", // TcgOdds
+    "Fuego", // TcgFire
+    "Hielo", // TcgFrost
+    "Naturaleza", // TcgNature
+    "Luz", // TcgLight
+    "Sombra", // TcgShadow
+    "Común", // TcgCommon
+    "Poco común", // TcgUncommon
+    "Rara", // TcgRare
+    "Épica", // TcgEpic
+    "Legendaria", // TcgLegendary
+    "Sobres abiertos: %s", // TcgOpened
+    "Abrir 1 sobre · %s cartas · %s Gold", // TcgBuyPack
+    "Apoya el proyecto de forma segura vía Stripe y recibe PSBox Gold automáticamente en tu cuenta.", // TcgSupportGold
+    "Apoyar el Proyecto", // TcgSupportCta
+    "APOYO OFICIAL", // TcgSupportBadge
     "Reconexión automática", // AutoReconnect
     "Al terminar la sesión, vuelve a poner el mismo juego en la cola.", // SettingDescAutoReconnect
     "Sesión y contador", // SessionPanel
@@ -661,5 +700,6 @@ constexpr Column kSpanish = {
     "Abrir iniciador", // OpenCallOfDutyLauncher
     "Algunos juegos y modos pueden requerir una compra o suscripción.", // CallOfDutyLauncherAccess
     "Informes automáticos de errores", // AutomaticReports
-    "Envía datos técnicos de errores y bloqueos, sin datos de la cuenta ni registros completos.", // SettingDescAutomaticReports
+    "Envía automáticamente diagnósticos y el registro de la sesión con los datos sensibles eliminados.", // SettingDescAutomaticReports
+    "Tu sesión gratuita de 30 minutos ha terminado. Puedes volver a la cola.", // FreeSessionEnded
 };

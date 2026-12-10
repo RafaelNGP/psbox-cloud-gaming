@@ -1,0 +1,68 @@
+services:
+  database-init:
+    image: python:3.13-slim
+    user: "0:0"
+    restart: "no"
+    network_mode: none
+    volumes:
+      - /mnt/NAS/psbox/database:/data
+    command: ["sh", "-ec", "chown 10001:10001 /data && chmod u+rwx /data"]
+  api:
+    depends_on:
+      database-init:
+        condition: service_completed_successfully
+    build:
+      context: /mnt/NAS/psbox/loft
+      dockerfile: truenas/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 192m
+    cpus: 1.0
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -I
+        - -S
+        - -c
+        - 'import socket; s=socket.create_connection(("127.0.0.1", 8000), 2); s.sendall(b"GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n"); ok=b"200 OK" in s.recv(64); s.close(); raise SystemExit(0 if ok else 1)'
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    volumes:
+      - /mnt/NAS/psbox/database:/data
+      - /mnt/NAS/psbox/loft/economy.py:/app/economy.py:ro
+      - /mnt/NAS/psbox/loft/catalog.json:/app/catalog.json:ro
+  https:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    ports:
+      - "192.168.15.29:8443:443"
+    volumes:
+      - /mnt/NAS/psbox/loft/truenas/Caddyfile:/etc/caddy/Caddyfile:ro
+      - /mnt/NAS/psbox/tls:/data

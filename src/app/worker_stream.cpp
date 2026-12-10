@@ -15,6 +15,7 @@
 #include "media/audio_out.h"
 #include "media/audio_queue.h"
 #include "media/hw_decoder.h"
+#include "media/loft_music.h"
 #include "platform/platform.h"
 #include "stream/net_diag.h"
 #include "stream/wifi_filler.h"
@@ -111,6 +112,7 @@ std::string playStream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& clo
                        const std::string& account, int limit, bool knownNewSession) {
     crash::setStage(gssv.isHome() ? "streaming own Xbox" : ("streaming " + g_stageTitle).c_str());
     g_gameClosedOnServer = false;
+    media::LoftMusicStreamGuard loftMusicGuard;
     app::StreamPlayer player(gssv);
     if (g_autoplay.dump) player.dumpVideo(platform::dataDir() + "/stream.aus", g_autoplay.seconds + 15);
     player.setDecodeThreads(g_autoplay.decodeThreads);
@@ -160,6 +162,10 @@ std::string playStream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& clo
         int hapticLvl = hasCustom ? prof.audioHaptics : g_settings.audioHaptics;
         media::setAudioHapticsLevel(hapticLvl);
     }
+    // The stream can decode its first frame while the Loft still owns the display.
+    // Hold video, audio and microphone output until the UI completes its handoff.
+    const bool queuedLoft = g_ui->isWaitingInLoft();
+    if (queuedLoft) player.setOutputEnabled(false);
     int64_t initialElapsed = -1;
     uint64_t clockStarted = platform::nowMs();
     std::string sessionKey;
@@ -179,6 +185,17 @@ std::string playStream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& clo
     std::string err;
     if (!player.start(err)) return "ERROR: " + ui::trf(ui::Str::StreamFailed, err);
     LowLatencyNetGuard netGuard;
+    if (queuedLoft) {
+        const uint64_t deadline = platform::nowMs() + 8000;
+        while (player.running() && !g_cancel && g_ui->isWaitingInLoft() &&
+               !player.hasDecodedVideo() && platform::nowMs() < deadline) {
+            platform::sleepMs(16);
+        }
+        if (g_cancel) return "cancelled";
+        if (player.running() && g_ui->beginQueuedLoftFade(platform::nowMs()))
+            platform::sleepMs(ui::AppUi::kQueuedLoftFadeMs);
+        if (g_cancel) return "cancelled";
+    }
     {
         std::lock_guard<std::mutex> lock(g_infoMutex);
         g_streamInfo.sessionElapsed = initialElapsed < 0 ? -1
@@ -191,6 +208,7 @@ std::string playStream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& clo
         g_player = &player;
     }
     g_ui->showStreaming();
+    if (queuedLoft) player.setOutputEnabled(true);
     {
         // The touchpad's gestures, in the first three streams only.
         std::lock_guard<std::mutex> lock(g_settingsMutex);
@@ -836,14 +854,20 @@ std::string playStream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& clo
         const auto key = gameProfileKey(g_stageProduct, g_stageTitle);
         restart = g_settings.sessionPrefs.effective(key)[Reconnect] && !g_settings.sessionClock.skipReconnect;
     }
+    bool accountTimeExhausted = s_playtimeRemainingSeconds == 0;
     if (restart && cause == stream::SessionEndCause::StreamingTimeExpired) {
         auth::ContentAccessPlaytime quota;
-        restart = !g_cancel && !g_quit && !cloudQuery.marketplace.token.empty() &&
+        const bool quotaKnown = !g_cancel && !g_quit && !cloudQuery.marketplace.token.empty() &&
                   auth::queryCloudTime(cloudQuery, quota, 3000) &&
                   std::any_of(quota.accountBuckets.begin(), quota.accountBuckets.end(), [](const auto& bucket) {
                       return bucket.second.first >= 0 || bucket.second.second >= 0;
-                  }) && (quota.unlimited || quota.accountRemaining > 0);
+                  });
+        if (quotaKnown) accountTimeExhausted = !quota.unlimited && quota.accountRemaining == 0;
+        restart = quotaKnown && (quota.unlimited || quota.accountRemaining > 0);
     }
+    if (endedFreeSession(cause == stream::SessionEndCause::StreamingTimeExpired, !gssv.isHome(),
+                         st.decodedFrames > 0, limit, g_ui->isFreeAccount(), accountTimeExhausted))
+        return "Free session time limit reached";
     if (!normalEnd) {
         g_gameClosedOnServer = reason.rfind("the game closed on the server", 0) == 0;
         return "ERROR: " + ui::trf(ui::Str::StreamFailed, reason);
@@ -990,6 +1014,7 @@ static std::string playOnce(auth::AuthManager& am, xcloud::GssvClient& gssv, con
     int pollErrors = 0;
     // The queue's estimate: the title's (the service has no per-session one),
     // asked every 15 s and counted down in between; -1 unknown.
+    bool showingQueue = false;
     int queueSeconds = -1;
     uint64_t queueAskedAt = 0;
     uint64_t queueStartedAt = 0;
@@ -1015,8 +1040,13 @@ static std::string playOnce(auth::AuthManager& am, xcloud::GssvClient& gssv, con
         }
         pollErrors = 0;
         XC_LOGI("session state: %s", st.raw.c_str());
+        if (st.state != xcloud::SessionState::WaitingForResources && showingQueue) {
+            g_ui->setLaunchStatus(ui::tr(ui::Str::Connecting));
+            showingQueue = false;
+        }
         if (st.state == xcloud::SessionState::Provisioning) sawProvisioning = true;
         if (st.state == xcloud::SessionState::WaitingForResources) {
+            showingQueue = true;
             wasInQueue = true;
             uint64_t now = platform::nowMs();
             if (!queueStartedAt) queueStartedAt = now;
@@ -1029,16 +1059,17 @@ static std::string playOnce(auth::AuthManager& am, xcloud::GssvClient& gssv, con
             }
             bool indeterminate = (queueSeconds < 0) || (queueSeconds <= 15 && elapsedSec >= 15);
             if (indeterminate) {
-                g_ui->setLaunchStatus(ui::trf(ui::Str::InQueueIndeterminate, formatWait(elapsedSec)));
+                g_ui->setLaunchQueueStatus(ui::trf(ui::Str::InQueueIndeterminate, formatWait(elapsedSec)));
             } else {
                 int left = std::max(0, queueSeconds - static_cast<int>((now - queueAskedAt) / 1000));
-                g_ui->setLaunchStatus(ui::trf(ui::Str::InQueueEstimated, formatWait(left), formatWait(elapsedSec)));
+                g_ui->setLaunchQueueStatus(ui::trf(ui::Str::InQueueEstimated, formatWait(left), formatWait(elapsedSec)));
             }
         }
         if (st.state == xcloud::SessionState::Provisioning && gssv.isHome())
             g_ui->setLaunchStatus(ui::tr(ui::Str::WakingConsole));  // a sleeping Xbox takes ~10 s
         if (st.state == xcloud::SessionState::Failed) {
             if (st.errorCode == "0x87DD043A" || st.errorCode == "MonthlyLimitExceeded" ||
+                st.errorCode == "CloudHoursExhausted" ||
                 st.raw.find("0x87DD043A") != std::string::npos || st.raw.find("MonthlyLimitExceeded") != std::string::npos) {
                 result = ui::tr(ui::Str::MonthlyLimitExceeded);
             } else {

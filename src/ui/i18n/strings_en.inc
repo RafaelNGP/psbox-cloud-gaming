@@ -221,8 +221,9 @@ constexpr Column kEnglish = {
     "Off (this console's)",                           // LoginCountryOff
     "Sign in as another country",                     // TryOtherCountry
     "xCloud will be told the sign-in comes from the chosen country. Microsoft doesn't allow this: use it at your own risk. Games may then come from servers far away, with more delay. You can change it later in Settings.", // LoginCountryWarning
-    "xCloud refused the sign-in. Cloud gaming may not be offered in your country, or the account may not have a Game Pass plan with cloud gaming.", // RegionRefused
-    "xCloud refused the sign-in, even as %s. The account probably doesn't have a Game Pass plan with cloud gaming.", // RegionRefusedAs
+    "Xbox rejected the detected sign-in country (InvalidCountry). Use “Sign in as another country” and choose a country to try again.",
+    "Xbox received too many sign-in requests (HTTP 429). Wait before trying again.",
+    "Xbox rejected the selected sign-in country (%s) (InvalidCountry). Turn off country selection to use your connection’s region.",
     "Brazil",                                         // CountryBR
     "Japan",                                          // CountryJP
     "South Korea",                                    // CountryKR
@@ -366,6 +367,7 @@ constexpr Column kEnglish = {
     "Your library loads instantly from persistent local cache without boot loading screens", // TipInstantResume
     "Swipe down on the touchpad during gameplay to adjust volume, bitrate, and stream settings", // TipInGameMenu
     "Background delta sync keeps your catalog and shelf lists updated automatically", // TipBackgroundSync
+    "Visit the Loft to decorate your room, play minigames and build your deck.", // TipVisitLoft
     // Settings descriptions
     "Changes the language of the application interface and the preferred audio and subtitles in cloud games", // SettingDescLanguage
     "Sets the maximum streaming video resolution (1080p, 720p, or Best available). Takes effect on the next launch", // SettingDescResolution
@@ -429,12 +431,13 @@ constexpr Column kEnglish = {
     "Requires Xbox Game Pass Ultimate for cloud streaming", // GamePassRequired
     "In queue (wait time indeterminate • waiting for %s)", // InQueueIndeterminate
     "In queue (estimated wait: %s • waiting for %s)", // InQueueEstimated
+    "Xbox denied access to Fortnite (NoEntitlement). Open the game using the QR code with the same account to check access, then try again in PSBox.", // FortniteAccessDenied
     "Xbox denied access to stream this game. If the game is available in Preview, enable Preview features in PSBox Settings > Check my sign-in or from your profile on xbox.com/play.", // F2pPreviewRequiredDesc
     "Xbox denied access to stream this game. For games available in Preview, check that Preview features are enabled in PSBox Settings > Check my sign-in or in your profile on xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Player",                                    // MenuPlayer
     "Strum", // MenuStrum
     "Star power by raising", // MenuTilt
-    "Your Xbox cloud gaming time has run out, so the Xbox service ended the session. Since November 2026, Xbox limits cloud play each month: 15 h with Game Pass Ultimate, 10 h with Premium and 5 h with Essential. To get more time, see your options at xbox.com, or new hours come next month.", // CloudTimeUp
+    "Your Xbox account has reached its cloud gaming time limit. Check your hours at xbox.com. If available, buy more hours, upgrade your subscription, or wait for your allowance to renew.", // CloudTimeUp
     "The stream ended after a while without input", // EndedIdle
     "%s left", // CloudTimeLeft
     "of %s", // CloudTimeOf
@@ -594,6 +597,42 @@ constexpr Column kEnglish = {
     "Large (115%)",                                                                   // UiScaleLarge
     "Extra Large (130%)",                                                             // UiScaleExtraLarge
     "Scales menus, text and list rows for easier reading on TVs, handhelds and phones.", // SettingDescUiScale
+    "Show the Loft tab and enable Loft background services.", // LoftSettingDescription
+    "Wait in the Loft", // WaitInLoft
+    "SET #01 • LAUNCH", // TcgLaunch
+    "Chronicles of the Realm", // TcgChronicles
+    "100 collectible cards across Fire, Ice, Nature, Light and Shadow, including 10 exclusive panoramic full-art cards!", // TcgSetDescription
+    "Visit Booster Shop", // TcgGoShop
+    "Duel against AI", // TcgAI
+    "Local Duel", // TcgLocal
+    "Online Duel", // TcgOnline
+    "Booster Shop", // TcgBoosters
+    "Deck Builder", // TcgBuilder
+    "Album", // TcgAlbum
+    "Apprentice", // TcgApprentice
+    "Knight", // TcgKnight
+    "Archmage", // TcgArchmage
+    "AI difficulty", // TcgDifficulty
+    "Unavailable", // TcgUnavailable
+    "[Arrows] Navigate   •   [X / Enter] Confirm", // TcgNav
+    "[O / Esc] Leave Loft", // TcgExit
+    "Your collection", // TcgCollection
+    "Rarity odds", // TcgOdds
+    "Fire", // TcgFire
+    "Ice", // TcgFrost
+    "Nature", // TcgNature
+    "Light", // TcgLight
+    "Shadow", // TcgShadow
+    "Common", // TcgCommon
+    "Uncommon", // TcgUncommon
+    "Rare", // TcgRare
+    "Epic", // TcgEpic
+    "Legendary", // TcgLegendary
+    "Packs opened: %s", // TcgOpened
+    "Open 1 booster · %s cards · %s Gold", // TcgBuyPack
+    "Support the project securely via Stripe and receive PSBox Gold automatically in your account.", // TcgSupportGold
+    "Support Project", // TcgSupportCta
+    "OFFICIAL SUPPORT", // TcgSupportBadge
     "Automatic reconnection", // AutoReconnect
     "When a session ends, queue for the same game again.", // SettingDescAutoReconnect
     "Session and timer", // SessionPanel
@@ -661,5 +700,6 @@ constexpr Column kEnglish = {
     "Open launcher", // OpenCallOfDutyLauncher
     "Individual games and modes may require a purchase or subscription.", // CallOfDutyLauncherAccess
     "Automatic problem reports", // AutomaticReports
-    "Send technical data about recognised errors and crashes. No account details or full logs are included.", // SettingDescAutomaticReports
+    "Automatically sends diagnostics and the session log with sensitive entries removed.", // SettingDescAutomaticReports
+    "Your free 30-minute session ended. You can queue again.", // FreeSessionEnded
 };

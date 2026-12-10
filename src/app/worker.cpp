@@ -122,6 +122,7 @@ namespace {
 
 // The note on the home screen after a stream: who ended it, when known.
 std::string endedToast(const std::string& result) {
+    if (result == "Free session time limit reached") return ui::tr(ui::Str::FreeSessionEnded);
     if (result.find("KickForStopCommand") != std::string::npos) return ui::tr(ui::Str::EndedOnXbox);
     if (result.find("KickByNewSession") != std::string::npos) return ui::tr(ui::Str::EndedByOtherDevice);
     if (result.find("KickForServerShutdown") != std::string::npos) return ui::tr(ui::Str::EndedXboxOff);
@@ -198,7 +199,8 @@ void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
     }
     if (g_installIncomplete.exchange(false))
         platform::notify(ui::trf(ui::Str::InstallIncomplete, platform::assetDir()), "install incomplete (notification)");
-    if (g_ui->screen() != ui::Screen::Home) {
+    const auto screen = g_ui->screen();
+    if (screen != ui::Screen::Home && screen != ui::Screen::Loft) {
         g_ui->showSplash(ui::tr(am.hasStoredAccount() ? ui::Str::SigningIn : ui::Str::RequestingCode));
     } else {
         g_ui->setLoading(true, 0, 0);
@@ -216,18 +218,24 @@ void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
     gssv.setPreviewFeatures(preview);
     if (!am.signIn(gssv, onCode, err, &g_cancel)) {
         XC_LOGE("sign-in failed: %s", err.c_str());
-        if (g_ui->screen() == ui::Screen::Home) {
-            platform::notify(ui::tr(ui::Str::OfflineMode));
+        std::string loginMessage;
+        if (gssv.invalidCountry()) {
+            loginMessage = country.empty() ? ui::tr(ui::Str::RegionRefused)
+                                           : ui::trf(ui::Str::RegionRefusedAs, ui::loginCountryName(country));
+        } else if (gssv.loginStatus() == 429) {
+            loginMessage = ui::tr(ui::Str::LoginRateLimited);
+        }
+        const auto currentScreen = g_ui->screen();
+        if (currentScreen == ui::Screen::Home || currentScreen == ui::Screen::Loft) {
+            platform::notify(loginMessage.empty() ? ui::tr(ui::Str::OfflineMode) : loginMessage);
             g_ui->setLoading(false, 0, 0);
             if (!g_autoplay.title.empty()) XC_LOGI("AUTOPLAY END: sign-in failed");
             return;
         }
-        if (gssv.loginRefused()) {
-            // xCloud said no: maybe not offered in this country. Offers to
-            // sign in as another (or, already as one, says it's likely the
-            // subscription).
-            g_ui->showRegionRefused(country.empty() ? ui::tr(ui::Str::RegionRefused)
-                                                    : ui::trf(ui::Str::RegionRefusedAs, ui::loginCountryName(country)));
+        if (gssv.invalidCountry()) {
+            g_ui->showRegionRefused(loginMessage);
+        } else if (gssv.loginStatus() == 429) {
+            g_ui->showError(loginMessage);
         } else if (net::lastTlsProblem() == net::TlsProblem::Clock) {
             // The console's clock: a certificate isn't valid at its date (the
             // log line above has the details).
@@ -297,14 +305,15 @@ void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
     if (g_ui->screen() == ui::Screen::SignIn) {
         g_ui->showSplash(ui::tr(ui::Str::LoadingGames));
     }
-    g_ui->setProfile(am.profile().gamertag, am.profile().gamerpicUrl, am.profile().gamerscore);
-    g_subscription = am.profile().subscription;
-    if (!g_subscription.empty()) g_ui->setSubscription(g_subscription);
+    g_ui->setProfile(am.profile().gamertag, am.profile().gamerpicUrl, am.profile().gamerscore, am.profile().xuid);
+    const std::string signedInSub = am.profile().subscription;
+    g_ui->setSubscription(signedInSub);
     s_playtimeRemainingSeconds = am.profile().playtimeRemainingSeconds;
     g_ui->setPlaytime(am.profile().playtimeRemainingSeconds, am.profile().playtimeMaxSeconds,
                       am.profile().playtimeUnlimited);
     {
         std::lock_guard<std::mutex> lock(g_argMutex);
+        g_subscription = signedInSub;
         g_xblAuth = am.profile().xblAuthorization;
         g_xuid = am.profile().xuid;
     }
@@ -374,9 +383,9 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
         std::lock_guard<std::mutex> lock(g_settingsMutex);
         storeMarket = g_settings.storeMarket(gssv.session().market);
     }
+    stopHydration();
     if (existingLib && existingLib->market() != storeMarket) forceRefresh = true;
     if (!forceRefresh && existingLib && (existingLib->ownedKnown() || !existingLib->rows().empty())) {
-        stopHydration();
         existingLib->setSubscription(g_subscription);
         {
             std::lock_guard<std::mutex> lock(g_settingsMutex);
@@ -467,7 +476,7 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
     } else {
         g_ui->setLoading(true, 0, 0);
     }
-    stopHydration();
+    const bool keepCatalogVisible = existingLib && !onSplash;
     auto library = std::make_shared<app::Library>();
     {
         std::lock_guard<std::mutex> lock(s_libraryMutex);
@@ -476,6 +485,7 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
         }
         s_library = library;
     }
+    existingLib.reset();
     library->setCachePath(libraryCachePath());
     library->setSubscription(g_subscription);
     {
@@ -497,6 +507,8 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
     };
     bool ok = library->load(gssv, ui::catalogLanguage(),
                             [&] {
+                                // A refresh keeps the published catalog usable while the shelves arrive.
+                                if (keepCatalogVisible) return;
                                 publish(*library);
                                 if (!shown) {
                                     shown = true;
@@ -509,7 +521,7 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
                             forceRefresh, storeMarket);
     if (!ok) {
         ui::GameTile dummy;
-        if (g_ui->screen() == ui::Screen::Home || g_ui->firstTile(dummy)) {
+        if (g_ui->screen() == ui::Screen::Home || g_ui->screen() == ui::Screen::Loft || g_ui->firstTile(dummy)) {
             if (g_ui->screen() == ui::Screen::Splash || g_ui->screen() == ui::Screen::SignIn) {
                 g_ui->showHome();
             }
@@ -524,6 +536,7 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
         }
         return;
     }
+    if (keepCatalogVisible) publish(*library);
     if (forceRefresh) {
         std::string msg = ui::tr(ui::Str::LibraryUpToDate);
         if (!shell::caps().console) g_ui->showToast(msg);
@@ -733,6 +746,7 @@ void worker() {
                 }
                 {
                     std::lock_guard<std::mutex> lock(g_argMutex);
+                    g_subscription.clear();
                     g_xblAuth.clear();
                     g_xuid.clear();
                 }
@@ -861,7 +875,10 @@ void worker() {
                         std::lock_guard<std::mutex> lock(g_settingsMutex);
                         previewActive = g_settings.previewFeatures;
                     }
-                    if (isFreeUser && isF2P) {
+                    if (tile.titleId == "FORTNITE" && result.find("code=NoEntitlement") != std::string::npos) {
+                        g_ui->showPlayError(ui::tr(ui::Str::FortniteAccessDenied), tile,
+                                            "https://play.xbox.com/products/BT5P2X999VH2/fortnite");
+                    } else if (isFreeUser && isF2P) {
                         if (!previewActive) {
                             g_ui->showPlayError(ui::tr(ui::Str::F2pPreviewRequiredDesc), tile, "https://www.xbox.com/play");
                         } else {
@@ -891,15 +908,9 @@ void worker() {
                     else
                         g_ui->showPlayError(ui::trf(ui::Str::DeviceTypeRestrictedOn, tile.name, devices), tile);
                 } else if (failed) {
-                    if (net::lastTlsProblem() == net::TlsProblem::Clock) {
-                        g_ui->showError(ui::clockWarning(shell::caps().console, false, net::todayText()));
-                    } else if (net::lastTlsProblem() == net::TlsProblem::Untrusted ||
-                               net::lastTlsProblem() == net::TlsProblem::NameMismatch) {
-                        g_ui->showError(ui::tr(ui::Str::ConnectionIntercepted));
-                    } else if (isDnsOrSinkholeError(result)) {
-                        g_ui->showError(dnsLookupMessage());
-                    } else if (result.find("OutOfStreamingTime") != std::string::npos ||
-                               result == ui::tr(ui::Str::MonthlyLimitExceeded)) {
+                    if (result.find("code=CloudHoursExhausted") != std::string::npos ||
+                        result.find("OutOfStreamingTime") != std::string::npos ||
+                        result == ui::tr(ui::Str::MonthlyLimitExceeded)) {
                         // The cloud time ran out (Xbox's monthly limits since
                         // November 2026), the stream ended for it or refused
                         // at the start: what it is and where to see the
@@ -913,6 +924,13 @@ void worker() {
                             s_playtimeRemainingSeconds = p.playtimeUnlimited ? -1 : p.playtimeRemainingSeconds;
                             g_ui->setPlaytime(p.playtimeRemainingSeconds, p.playtimeMaxSeconds, p.playtimeUnlimited);
                         }
+                    } else if (net::lastTlsProblem() == net::TlsProblem::Clock) {
+                        g_ui->showError(ui::clockWarning(shell::caps().console, false, net::todayText()));
+                    } else if (net::lastTlsProblem() == net::TlsProblem::Untrusted ||
+                               net::lastTlsProblem() == net::TlsProblem::NameMismatch) {
+                        g_ui->showError(ui::tr(ui::Str::ConnectionIntercepted));
+                    } else if (isDnsOrSinkholeError(result)) {
+                        g_ui->showError(dnsLookupMessage());
                     } else {
                         g_ui->showPlayError(result.rfind("ERROR: ", 0) == 0 ? result.substr(7) : result, tile);
                     }

@@ -221,8 +221,9 @@ constexpr Column kItalian = {
     "Disattivato (quello della console)",
     "Accedi come un altro paese",
     "A xCloud verrà detto che l'accesso arriva dal paese scelto. Microsoft non lo consente: usalo a tuo rischio. I giochi potrebbero arrivare da server lontani, con più ritardo. Puoi cambiarlo poi in Impostazioni.",
-    "xCloud ha rifiutato l'accesso. Il cloud gaming potrebbe non essere offerto nel tuo paese, oppure l'account non ha un abbonamento Game Pass con il cloud gaming.",
-    "xCloud ha rifiutato l'accesso, anche scegliendo %s. Probabilmente l'account non ha un abbonamento Game Pass con il cloud gaming.",
+    "Xbox ha rifiutato il paese rilevato per l’accesso (InvalidCountry). Seleziona “Accedi come un altro paese” e scegli un paese per riprovare.",
+    "Xbox ha ricevuto troppe richieste di accesso (HTTP 429). Attendi prima di riprovare.",
+    "Xbox ha rifiutato il paese selezionato (%s) per l’accesso (InvalidCountry). Disattiva la selezione del paese per usare la regione della tua connessione.",
     "Brasile",
     "Giappone",
     "Corea del Sud",
@@ -366,6 +367,7 @@ constexpr Column kItalian = {
     "La libreria si carica all'istante dalla cache locale persistente all'avvio dell'app", // TipInstantResume
     "Scorri verso il basso sul touchpad durante il gioco per regolare volume, bitrate e stream", // TipInGameMenu
     "La sincronizzazione in background mantiene il catalogo e le liste sempre aggiornati", // TipBackgroundSync
+    "Visita il Loft per arredare la stanza, giocare ai minigiochi e creare il tuo mazzo.", // TipVisitLoft
     // Settings descriptions
     "Modifica la lingua dell'interfaccia dell'applicazione e le preferenze di audio e sottotitoli nei giochi cloud", // SettingDescLanguage
     "Imposta la risoluzione video massima (1080p, 720p o Migliore disponibile). Ha effetto al prossimo avvio", // SettingDescResolution
@@ -429,12 +431,13 @@ constexpr Column kItalian = {
     "Richiede abbonamento Xbox Game Pass Ultimate per il gioco nel cloud", // GamePassRequired
     "In coda (tempo stimato indeterminato • in attesa da %s)", // InQueueIndeterminate
     "In coda (tempo stimato: %s • in attesa da %s)",  // InQueueEstimated
+    "Xbox ha negato l’accesso a Fortnite (NoEntitlement). Apri il gioco tramite il codice QR con lo stesso account per verificare l’accesso, poi riprova in PSBox.", // FortniteAccessDenied
     "Xbox ha negato l’accesso a questo gioco in streaming. Se il gioco è disponibile in Preview, attiva le Funzionalità Preview nelle Impostazioni di PSBox > Verifica il mio accesso o nel tuo profilo su xbox.com/play.", // F2pPreviewRequiredDesc
     "Xbox ha negato l’accesso a questo gioco in streaming. Per i giochi disponibili in Preview, verifica che le Funzionalità Preview siano attive nelle Impostazioni di PSBox > Verifica il mio accesso o nel tuo profilo su xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Giocatore",                                 // MenuPlayer
     "Plettrata", // MenuStrum
     "Star Power alzandola", // MenuTilt
-    "Il tuo tempo di gioco nel cloud Xbox è esaurito, quindi il servizio Xbox ha chiuso la sessione. Da novembre 2026 Xbox limita il gioco nel cloud ogni mese: 15 ore con Game Pass Ultimate, 10 con Premium e 5 con Essential. Per avere più tempo, vedi le opzioni su xbox.com, o attendi le ore del mese prossimo.", // CloudTimeUp
+    "Il tuo account Xbox ha raggiunto il limite di ore di gioco nel cloud. Controlla il saldo su xbox.com. Se disponibili, acquista altre ore, passa a un abbonamento superiore o attendi il rinnovo.", // CloudTimeUp
     "La sessione è terminata per inattività", // EndedIdle
     "%s rimanenti", // CloudTimeLeft
     "di %s", // CloudTimeOf
@@ -594,6 +597,42 @@ constexpr Column kItalian = {
     "Grande (115%)",                                                                  // UiScaleLarge
     "Molto grande (130%)",                                                            // UiScaleExtraLarge
     "Ingrandisce menu, testi e righe per facilitare la lettura su TV, console portatili e smartphone.", // SettingDescUiScale
+    "Mostra la scheda Loft e attiva i suoi servizi in background.", // LoftSettingDescription
+    "Attendi nel Loft", // WaitInLoft
+    "SET 01 • LANCIO", // TcgLaunch
+    "Cronache del regno", // TcgChronicles
+    "100 carte collezionabili tra Fuoco, Ghiaccio, Natura, Luce e Ombra, con 10 illustrazioni panoramiche esclusive.", // TcgSetDescription
+    "Vai al negozio di buste", // TcgGoShop
+    "Duello contro IA", // TcgAI
+    "Duello locale", // TcgLocal
+    "Duello online", // TcgOnline
+    "Negozio di buste", // TcgBoosters
+    "Editor di mazzi", // TcgBuilder
+    "Album", // TcgAlbum
+    "Apprendista", // TcgApprentice
+    "Cavaliere", // TcgKnight
+    "Arcimago", // TcgArchmage
+    "Difficoltà IA", // TcgDifficulty
+    "Non disponibile", // TcgUnavailable
+    "[Frecce] Naviga   •   [X / Invio] Conferma", // TcgNav
+    "[O / Esc] Esci dal Loft", // TcgExit
+    "La tua collezione", // TcgCollection
+    "Probabilità", // TcgOdds
+    "Fuoco", // TcgFire
+    "Ghiaccio", // TcgFrost
+    "Natura", // TcgNature
+    "Luce", // TcgLight
+    "Ombra", // TcgShadow
+    "Comune", // TcgCommon
+    "Non comune", // TcgUncommon
+    "Rara", // TcgRare
+    "Epica", // TcgEpic
+    "Leggendaria", // TcgLegendary
+    "Buste aperte: %s", // TcgOpened
+    "Apri 1 busta · %s carte · %s Gold", // TcgBuyPack
+    "Sostieni il progetto in modo sicuro tramite Stripe e ricevi automaticamente PSBox Gold sul tuo account.", // TcgSupportGold
+    "Sostieni il Progetto", // TcgSupportCta
+    "SUPPORTO UFFICIALE", // TcgSupportBadge
     "Riconnessione automatica", // AutoReconnect
     "Al termine della sessione, torna in coda per lo stesso gioco.", // SettingDescAutoReconnect
     "Sessione e timer", // SessionPanel
@@ -661,5 +700,6 @@ constexpr Column kItalian = {
     "Apri launcher", // OpenCallOfDutyLauncher
     "Alcuni giochi e modalità possono richiedere un acquisto o un abbonamento.", // CallOfDutyLauncherAccess
     "Segnalazioni automatiche di errori", // AutomaticReports
-    "Invia dati tecnici su errori e arresti anomali, senza dati dell’account o registri completi.", // SettingDescAutomaticReports
+    "Invia automaticamente la diagnostica e il registro di sessione dopo aver rimosso i dati sensibili.", // SettingDescAutomaticReports
+    "La sessione gratuita di 30 minuti è terminata. Puoi rimetterti in coda.", // FreeSessionEnded
 };

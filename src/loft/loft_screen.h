@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 RafaelNGP
+
+#pragma once
+
+#include <memory>
+#include <optional>
+
+#include <cstdint>
+#include <deque>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "loft/loft_avatar.h"
+#include "loft/loft_map.h"
+#include "loft/loft_renderer.h"
+#include "loft/loft_types.h"
+#include "loft/minigames/cards/poker_ui.h"
+#include "loft/minigames/cards/uno_engine.h"
+#include "loft/minigames/kart/kart_ui.h"
+#include "loft/minigames/tcg/tcg_ui.h"
+#include "ui/app_ui.h"
+#include "ui/canvas.h"
+#include "ui/font.h"
+
+namespace xc::loft {
+
+class LoftScreen {
+public:
+    enum class Mode {
+        Explore = 0,
+        StartMenu,
+        Inventory,
+        Design,
+        Shop,
+        ShopPreview,
+        AvatarEditor,
+        Cart,
+        TrophyWall,
+        UnoGame,
+        Multiplayer,
+        Settings,
+        MiniConsoleMenu,
+        PokerGame,
+        KartGame,
+        TcgGame,
+        Feedback,
+        DailyWheel
+    };
+
+    enum class DailySpinPhase {
+        Idle = 0,
+        Requesting,
+        Spinning,
+        Revealed
+    };
+
+    struct DailySpinReward {
+        bool valid = false;
+        std::string spinDay;
+        int streak = 0;
+        int sliceIndex = 0;
+        std::string kind;
+        std::string rewardId;
+        int amount = 0;
+        std::vector<std::string> cards;
+    };
+
+    struct DailySpinStatus {
+        bool canSpin = false;
+        std::string spinDay;
+        int streak = 0;
+        int nextResetSec = 0;
+        uint64_t syncedAtMs = 0;
+        DailySpinReward lastReward{};
+    };
+
+    enum class UnoAnimPhase {
+        Idle = 0,       // Waiting for Player 0 input (or Game Over)
+        TurnLeadIn,     // Highlighting acting bot + announcing "Vez de Bot X" before bot acts
+        CardFlight,     // Card interpolating from seat/deck -> center discard pile (or deck -> seat on DrawAndPass)
+        TurnBanner      // Card landed; impact ring + special badge + next player announcement
+    };
+
+    struct UnoAnimState {
+        UnoAnimPhase phase = UnoAnimPhase::Idle;
+        float elapsedSec = 0.0f;
+        float durationSec = 0.0f;
+        cards::UnoTurnEvent event{};
+
+        // Visual snapshot so discard pile & active color wait until card lands
+        cards::Card displayTopCard{};
+        cards::CardColor displayActiveColor = cards::CardColor::Red;
+        int highlightedSeat = 0;
+
+        // Exact Player 0 hand card start rect when Player 0 plays
+        bool hasCustomStartRect = false;
+        ui::Rect customStartRect{};
+
+        std::string bannerTitle;
+        std::string bannerSubtitle;
+    };
+
+    explicit LoftScreen(const ui::Fonts& fonts);
+
+    void open(const std::string& profilePath = "", const std::string& gamertag = "Player", bool online = false);
+    void applyOnlineSnapshot(const json::Value& snapshot);
+    void close();
+    bool saveProfile();
+    ui::AppUi::LoftWriter onlineWriter;
+    ui::AppUi::LoftWriter kartSettlementWriter;
+    std::function<bool(const json::Value&)> acceptKartSettlementSnapshot;
+
+    // Returns true when the user exits the Loft back to the PSBox Home screen
+    bool handleInput(const ui::NavInput& nav);
+    bool handleTouch(const app::shell::TouchEvent& ev);
+    bool handlePointer(int x, int y, bool clicked, int wheelDelta = 0, int mouseButton = 1);
+    void handlePointerUp(int x = -1, int y = -1);
+    void typeText(std::string_view utf8);
+    void update(uint64_t nowMs);
+    void render(ui::Canvas& canvas, uint64_t nowMs);
+
+    bool isOpened() const { return isOpened_; }
+    const std::string& profilePath() const { return profilePath_; }
+
+    bool wantsClose() const { return wantsClose_; }
+    void clearCloseRequest() { wantsClose_ = false; }
+
+    Mode mode() const { return mode_; }
+    void setMode(Mode m);
+    bool isInventoryWalkActive() const { return mode_ == Mode::Inventory && !confirmSellOpen_; }
+
+    LoftMap& map() { return map_; }
+    const LoftMap& map() const { return map_; }
+
+    LoftAvatar& avatar() { return avatar_; }
+    const LoftAvatar& avatar() const { return avatar_; }
+
+    cards::UnoEngine& uno() { return uno_; }
+    const cards::UnoEngine& uno() const { return uno_; }
+
+    cards::PokerUi& pokerUi() { return pokerUi_; }
+    const cards::PokerUi& pokerUi() const { return pokerUi_; }
+    cards::PokerEngine& poker() { return pokerUi_.engine(); }
+    const cards::PokerEngine& poker() const { return pokerUi_.engine(); }
+
+    kart::KartUi& kartUi() { return kartUi_; }
+    const kart::KartUi& kartUi() const { return kartUi_; }
+    kart::KartEngine& kart() { return kartUi_.engine(); }
+    const kart::KartEngine& kart() const { return kartUi_.engine(); }
+
+    tcg::TcgUi& tcgUi() { return tcgUi_; }
+    const tcg::TcgUi& tcgUi() const { return tcgUi_; }
+    tcg::TcgEngine& tcg() { return tcgUi_.engine(); }
+    const tcg::TcgEngine& tcg() const { return tcgUi_.engine(); }
+    void openTcgQuickAlbum();
+    void openSupportProject();
+
+    media::CardAudioEvents takeUnoAudioEvents();
+    UnoAnimPhase unoAnimPhase() const { return unoAnim_.phase; }
+    const cards::UnoTurnEvent& unoLastAnimEvent() const { return unoAnim_.event; }
+    cards::Card unoDisplayTopCard() const { return unoAnim_.displayTopCard; }
+    cards::CardColor unoDisplayActiveColor() const { return unoAnim_.displayActiveColor; }
+    int unoHighlightedSeat() const { return unoAnim_.highlightedSeat; }
+    const std::string& unoBannerTitle() const { return unoAnim_.bannerTitle; }
+    const std::string& unoBannerSubtitle() const { return unoAnim_.bannerSubtitle; }
+    bool isUnoWildPickerOpen() const { return unoWildPickerOpen_; }
+    const AvatarConfig& draftAvatarConfig() const { return draftAvatarCfg_; }
+    void fastForwardUnoAnimation();
+
+    const std::string& activeToast() const { return toastText_; }
+    void showToast(const std::string& msg, uint64_t durationMs = 3500);
+
+    // Direct helpers for unit/selftest verification
+    bool interactNearest();
+    const PlacedItem* nearestPickupItem() const;
+    bool pickupBlocked(const PlacedItem& item) const;
+    bool pickupNearestInInventoryMode();
+    int shopTab() const { return shopTab_; }
+    void setShopTab(int tab);
+    const std::vector<CartEntry>& cart() const { return cart_; }
+
+    // Direct Feedback & TCG Deck Rename text input
+    bool wantsTextInput() const;
+    void typeFeedbackText(std::string_view utf8);
+    const std::string& feedbackMessage() const { return feedbackMessage_; }
+    int feedbackCategoryIndex() const { return feedbackCategoryIdx_; }
+    void setFeedbackCategoryIndex(int idx);
+    bool isFeedbackSubmitting() const { return pendingFeedback_ != nullptr; }
+    const std::string& feedbackStatusMessage() const { return feedbackStatusMsg_; }
+    std::string offlineFeedbackPath() const;
+    bool submitFeedbackNow();
+
+    // Daily Wheel helpers
+    const DailySpinStatus& dailySpinStatus() const { return dailySpinState_; }
+    DailySpinPhase dailySpinPhase() const { return dailySpinPhase_; }
+    const DailySpinReward& dailySpinResult() const { return dailySpinResult_; }
+    float dailyWheelAngleRad() const { return dailyWheelAngleRad_; }
+    const std::string& dailySpinErrorMessage() const { return dailySpinErrorMsg_; }
+    bool triggerDailySpinNow();
+    bool openDailySpinRewardBooster();
+    bool useInventoryBoosterPack();
+    void fastForwardDailySpinAnimation();
+
+private:
+    void renderTopBar(ui::Canvas& canvas, uint64_t nowMs);
+    enum class GoldHud { CreditsOnly, BoosterShop, Loft };
+    void renderGoldHud(ui::Canvas& canvas, uint64_t nowMs, GoldHud style);
+    void trackGoldCredits(const json::Value& snapshot);
+    void renderBottomHud(ui::Canvas& canvas);
+    void renderToast(ui::Canvas& canvas);
+    void renderStartMenu(ui::Canvas& canvas, uint64_t nowMs);
+    void renderInventoryDrawer(ui::Canvas& canvas);
+    void renderSellConfirmModal(ui::Canvas& canvas, float nowSec);
+    void renderDesignDrawer(ui::Canvas& canvas, float nowSec);
+    void renderShopModal(ui::Canvas& canvas, float nowSec);
+    void renderShopPreviewModal(ui::Canvas& canvas, float nowSec);
+    void renderAvatarEditorModal(ui::Canvas& canvas);
+    void renderCartModal(ui::Canvas& canvas);
+    void renderTrophyWallModal(ui::Canvas& canvas);
+    void renderUnoModal(ui::Canvas& canvas, float nowSec);
+    void renderMiniConsoleModal(ui::Canvas& canvas);
+    void renderMultiplayerModal(ui::Canvas& canvas);
+    void renderSettingsModal(ui::Canvas& canvas);
+    void renderFeedbackModal(ui::Canvas& canvas, float nowSec);
+    void renderDailyWheelModal(ui::Canvas& canvas, uint64_t nowMs, float nowSec);
+
+    void resetUnoUiState(bool startNew);
+    void beginUnoTurnLeadIn(int botPlayer);
+    void updateUnoAnimation(float dt);
+    void awardUnoVictoryIfNeeded();
+    void awardPokerVictoryIfNeeded();
+    void awardKartVictoryIfNeeded();
+    void pollKartSettlement();
+    void pollFeedbackSubmission();
+    void pollDailySpinSubmission();
+    void pollTcgOnlineSubmissions();
+    void flushPendingDailySpinSnapshot();
+    int liveDailySpinResetSec(uint64_t nowMs) const;
+    bool saveOfflineFeedback(const std::string& category, const std::string& message);
+    void bindOnlineTcgCallbacks();
+    void syncTcgState();
+
+    void openDesignMode();
+    void cancelDesignMode();
+    void commitDesignOrOpenCart();
+
+    void openAvatarEditorMode();
+    void openAvatarEditorOnFirstVisit();
+    void cancelAvatarEditorMode();
+    void commitAvatarOrOpenCart();
+
+    const ui::Fonts& fonts_;
+    json::Value lastSnapshot_;
+    json::Value savedEdit_;
+    json::Value editableState() const;
+    bool commitOnlineEdit(json::Value edit);
+    int sellOnlineItem(const char* kind, const std::string& key);
+    bool checkout(const std::vector<CartEntry>& cart);
+    int shopBasePrice(const FurnitureSpec& spec) const;
+    int cartUnitPrice(const CartEntry& entry) const;
+    int inventoryRefund(const std::string& key) const;
+    bool repairingEntrance_ = false;
+    bool committingOnlineEdit_ = false;
+    bool onlineAccount_ = false;
+    int onlineGold_ = 0;
+    std::string goldCreditAccount_;
+    int64_t goldCreditBaseline_ = -1;
+    std::set<std::string> seenGoldCredits_;
+    std::deque<int> pendingGoldCredits_;
+    uint64_t goldCreditStartMs_ = 0;
+    bool waitingForAccount_ = false;
+    uint64_t waitingSinceMs_ = 0;
+    bool welcomeToastPending_ = false;
+    std::string onlineContents_;
+    std::vector<std::string> pendingConsumedKeys_;
+    int displayedGold() const { return onlineAccount_ ? onlineGold_ : map_.wallet().gold; }
+    LoftMap map_;
+    LoftAvatar avatar_;
+    LoftRenderer renderer_;
+    cards::UnoEngine uno_;
+    cards::PokerUi pokerUi_;
+    std::string pokerMatch_;
+    std::string kartMatch_;
+    struct KartSettlement;
+    std::shared_ptr<KartSettlement> pendingKartSettlement_;
+    std::string tcgMatch_;
+    bool kartSettled_ = false;
+    bool pokerSettled_ = false;
+    float unoMatchElapsedSec_ = 0.0f;
+    float pokerMatchElapsedSec_ = 0.0f;
+    float kartMatchElapsedSec_ = 0.0f;
+    float tcgMatchElapsedSec_ = 0.0f;
+    kart::KartUi kartUi_;
+    tcg::TcgUi tcgUi_;
+
+    std::string profilePath_;
+    bool visitedWithoutProfile_ = false;
+    Mode mode_ = Mode::Explore;
+    bool isOpened_ = false;
+    bool wantsClose_ = false;
+
+    uint64_t lastUpdateMs_ = 0;
+    uint64_t lastMoveMs_ = 0;
+    std::optional<uint64_t> touchMoveFinger_;
+    float touchMoveX_ = 0.0f;
+    float touchMoveY_ = 0.0f;
+    void renderExploreTouchControls(ui::Canvas& canvas) const;
+    uint32_t fridgeRngState_ = 0;
+
+    // Camera state
+    float cameraX_ = 0.0f;
+    float cameraY_ = 0.0f;
+    float cameraZoom_ = 3.0f;
+
+    // Toast notification
+    std::string toastText_;
+    uint64_t toastUntilMs_ = 0;
+
+    // Start Menu (Pokémon FireRed style)
+    int startMenuIdx_ = 0;
+    int miniConsoleIdx_ = 0;
+
+    // Inventory & Placement state
+    int invFocusIdx_ = 0;
+    bool carryingActive_ = false;
+    std::string carryingInventoryKey_;
+    std::string carryingCatalogId_;
+    ui::Color carryingPrimaryColor_ = 0;
+    ui::Color carryingSecondaryColor_ = 0;
+    int carryingUsesLeft_ = -1;
+    int carryingTx_ = 12;
+    int carryingTy_ = 10;
+    int carryingRot_ = 0;
+    bool confirmSellOpen_ = false;
+    std::string confirmSellKey_;
+    int confirmSellFocusBtn_ = 0; // 0=Cancelar (safe default), 1=Confirmar Venda
+
+    // Design mode (live draft + zoom out; unified Avatar-style rows + inline HSL)
+    RoomStyle savedRoomStyle_;
+    RoomStyle draftRoomStyle_;
+    int designSectionIdx_ = 0; // 0=Floor, 1=Wall, 2=Window/Curtain, 3=Save/Buy
+    int designColIdx_ = 0;
+
+    // Shop mode (kShopTabCount tabs: 0=Todos + 9 categories; shopScrollOffset_ = top visible grid row)
+    int shopTab_ = 0;
+    int shopItemIdx_ = 0;
+    int shopScrollOffset_ = 0;
+    std::string previewKind_;
+    std::string previewItemId_;
+    bool previewFromDesign_ = false;
+    ui::Color previewPrimaryColor_ = 0;
+    ui::Color previewSecondaryColor_ = 0;
+    int previewColorRow_ = 0;   // 0=Channel1, 1=Channel2 (if 2ch), colorChannels=Buy button
+    int previewColorCol_ = 0;   // 0=Original, 1..16=kRichPalette[0..15], 17=HSL
+    int previewRot_ = 0;        // 0..3 spin preview for rotatable chairs & sofas
+
+    // Avatar Editor mode (fixed left 360 preview + all-at-once right thumbnail/swatch gallery + inline HSL color picker)
+    AvatarConfig savedAvatarCfg_;
+    AvatarConfig draftAvatarCfg_;
+    std::string draftEmote_;
+    std::vector<std::string> draftEmotes_;
+    std::vector<CartEntry> pendingAvatarCart() const;
+    Facing previewFacing_ = Facing::Down;
+    int avatarSectionIdx_ = 0; // 0..13 visual rows (Skin, Eyes, EyeColor, Mouth, Acc, AccColor, Hair, HairColor, Outfit, OutfitColor, Pants, PantsColor, Shoes, ShoeColor) + 14=Save
+    int avatarColIdx_ = 0;     // Focused thumbnail card or color swatch within current row
+    int avatarScrollOffset_ = 0; // Smooth vertical pixel scroll inside the right gallery
+    bool colorPickerOpen_ = false;
+    int colorPickerRow_ = 0;       // 0=Hue, 1=Saturation, 2=Lightness, 3=Confirm
+    int colorPickerTargetSec_ = 0; // Color slot: 0=Skin, 1=Eye, 2=Accessory, 3=Hair, 4=Outfit, 5=Pants, 6=Shoe
+    float colorPickerH_ = 24.0f;   // 0..360
+    float colorPickerS_ = 72.0f;   // 0..100
+    float colorPickerL_ = 72.0f;   // 12..96
+    ui::Color colorPickerBackup_ = ui::rgba(0xf0, 0xbf, 0xa0);
+
+    // Cart state
+    Mode cartReturnMode_ = Mode::Design;
+    std::vector<CartEntry> cart_;
+    int cartFocusIdx_ = 0;
+
+    // Trophy Wall state
+    int trophySlotIdx_ = 0;
+    int trophyPoolIdx_ = 0;
+
+    // UNO UI state
+    int unoHandIdx_ = 0;
+    bool unoResultExitFocused_ = false;
+    bool unoWildPickerOpen_ = false;
+    int unoWildPendingCardIdx_ = -1;
+    int unoWildColorFocus_ = 0;
+    bool unoWinAwarded_ = false;
+    int unoVerifiedGold_ = 0;
+    std::string unoMatch_;
+    json::Value unoMoves_;
+    UnoAnimState unoAnim_{};
+    media::CardAudioEvents unoAudio_{};
+
+    // Settings state
+    int settingsFocusIdx_ = 0;
+
+    // Feedback modal state
+    struct FeedbackSubmission;
+    std::shared_ptr<FeedbackSubmission> pendingFeedback_;
+    int feedbackCategoryIdx_ = 0; // 0=suggestion, 1=bug, 2=balance, 3=other
+    int feedbackFocusZone_ = 1;   // 0=Categories, 1..4=OSK rows, 5=Utility bar, 6=Submit footer
+    int feedbackFocusCol_ = 0;    // Column index within focused zone
+    bool feedbackShift_ = true;
+    bool feedbackAutoShift_ = true;
+    bool feedbackAccents_ = false;
+    bool feedbackSystemImeOpen_ = false;
+    std::string feedbackMessage_;
+    std::string feedbackStatusMsg_;
+    bool feedbackStatusError_ = false;
+
+    // Daily Wheel modal state
+    struct DailySpinSubmission;
+    std::shared_ptr<DailySpinSubmission> pendingDailySpin_;
+    struct TcgOnlineSubmission;
+    std::vector<std::shared_ptr<TcgOnlineSubmission>> pendingTcgOnline_;
+    json::Value pendingDailySpinSnapshot_;
+    DailySpinStatus dailySpinState_{};
+    DailySpinPhase dailySpinPhase_ = DailySpinPhase::Idle;
+    DailySpinReward dailySpinResult_{};
+    float dailyWheelAngleRad_ = 0.0f;
+    float dailyWheelStartAngleRad_ = 0.0f;
+    float dailyWheelTargetAngleRad_ = 0.0f;
+    float dailySpinElapsedSec_ = 0.0f;
+    float dailySpinDurationSec_ = 2.8f;
+    int dailySpinFocusBtn_ = 0; // 0=Spin CTA, 1=Close/Back
+    std::string dailySpinErrorMsg_;
+    Mode tcgReturnMode_ = Mode::Explore;
+};
+
+} // namespace xc::loft

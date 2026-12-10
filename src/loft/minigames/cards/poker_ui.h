@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 RafaelNGP
+
+#pragma once
+
+#include "media/loft_music.h"
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <string>
+
+#include "loft/loft_types.h"
+#include "loft/minigames/cards/poker_engine.h"
+#include "ui/app_ui.h"
+#include "ui/canvas.h"
+#include "ui/font.h"
+
+namespace xc::loft::cards {
+
+class PokerUi {
+public:
+    PokerUi() = default;
+
+    void startNewMatch(const AvatarConfig& humanAvatar,
+                       const std::string& humanName,
+                       uint32_t seed = 0x504F4B52u);
+
+    void update(float dtSeconds);
+    media::CardAudioEvents takeAudioEvents();
+    void handleInput(const ui::NavInput& nav);
+    bool handlePointer(int x, int y, bool clicked, int wheelDelta = 0);
+    void render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds) const;
+
+    bool hasActiveMatch() const { return started_; }
+    bool consumeExitRequest();
+    bool consumePendingWinGold(int& outGold); // Returns true once when human wins match (outGold = kPokerWinGold)
+
+    std::function<uint32_t()> beginVerifiedMatch;
+    void setOnlineRewards(bool enabled) { onlineRewards_ = enabled; }
+    void setVerifiedReward(int reward) { verifiedReward_ = reward; }
+    const std::vector<PokerAction>& replayMoves() const { return replayMoves_; }
+
+    PokerEngine& engine() { return engine_; }
+    const PokerEngine& engine() const { return engine_; }
+    bool isBetDrawerOpen() const { return betDrawerOpen_; }
+    void setBetDrawerOpen(bool open);
+
+private:
+    enum class FocusTarget {
+        Fold = 0,
+        CheckCall = 1,
+        BetRaise = 2,
+        StepMinus = 3,
+        StepPlus = 4,
+        PresetMin = 5,
+        PresetHalfPot = 6,
+        PresetPot = 7,
+        PresetAllIn = 8,
+        ConfirmBet = 9,
+        CancelDrawer = 10,
+        NextHandOrMatch = 11,
+        ExitToLoft = 12
+    };
+
+    void startRematchFromCurrentSeats();
+    void recordAction(int seat, PokerAction action);
+    void syncTurnDefaults();
+    void adjustRaiseTarget(int delta);
+    bool submitCurrentBetOrRaise();
+    bool executeFocusedAction();
+    void rebuildAvatarCache();
+
+    PokerEngine engine_;
+    std::vector<PokerAction> replayMoves_;
+    bool recording_ = false;
+    bool onlineRewards_ = false;
+    int verifiedReward_ = 0;
+    std::array<AvatarConfig, 6> seatAvatars_{};
+    std::array<ui::Image, 6> cachedAvatars_{};
+    bool started_ = false;
+    bool exitRequested_ = false;
+    bool betDrawerOpen_ = false;
+
+    int focusIdx_ = 2; // Default contextual prompt focus
+    int raiseTarget_ = 20;
+    int lastSyncedSeat_ = -1;
+    int lastSyncedHand_ = -1;
+    int audioHand_ = 0;
+    size_t audioBoardSize_ = 0;
+    PokerStreet lastSyncedStreet_ = PokerStreet::MatchOver;
+    float botThinkTimer_ = 0.0f;
+    uint32_t rematchCounter_ = 0;
+    static constexpr float kBotStepIntervalSec = 0.55f;
+};
+
+} // namespace xc::loft::cards

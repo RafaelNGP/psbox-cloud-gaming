@@ -3,8 +3,10 @@
 #include "ui/pad_glyphs.h"
 
 #include "ui/font.h"
+#include "ui/input_mode.h"
 
 #include <algorithm>
+#include <iterator>
 
 namespace xc::ui {
 
@@ -24,6 +26,86 @@ const char* buttonName(GlyphStyle style, PadButton b) {
     int i = static_cast<int>(b);
     if (i < 0 || i > static_cast<int>(PadButton::R3)) return "";
     return style == GlyphStyle::Xbox ? kXbox[i] : kPs[i];
+}
+
+const char* keyLabelForButton(PadButton b) {
+    static const char* const kKeys[] = {"Enter", "Esc", "H", "F", "Tab", "Del",
+                                        "Q",     "E",   "Z", "C", "Shift", "R"};
+    int i = static_cast<int>(b);
+    if (i < 0 || i > static_cast<int>(PadButton::R3)) return "";
+    return kKeys[i];
+}
+
+const char* shortButtonGlyph(GlyphStyle style, PadButton b) {
+    static const char* const kPs[] = {"×", "○", "□", "△", "Options", "Touchpad",
+                                      "L1", "R1", "L2", "R2", "L3", "R3"};
+    static const char* const kXbox[] = {"A", "B", "X", "Y", "Menu", "View",
+                                        "LB", "RB", "LT", "RT", "LS", "RS"};
+    int i = static_cast<int>(b);
+    if (i < 0 || i > static_cast<int>(PadButton::R3)) return "";
+    return style == GlyphStyle::Xbox ? kXbox[i] : kPs[i];
+}
+
+std::string formatPromptText(std::string_view text) {
+    struct PromptToken {
+        std::string_view token;
+        const char* keyboard;
+        const char* xbox;
+        const char* playStation;
+    };
+    static constexpr PromptToken kTokens[] = {
+        {"X", "Enter", "A", "×"},
+        {"×", "Enter", "A", "×"},
+        {"O", "Esc", "B", "○"},
+        {"○", "Esc", "B", "○"},
+        {"Quadrado", "H", "X", "□"},
+        {"□", "H", "X", "□"},
+        {"Triangulo", "F", "Y", "△"},
+        {"Triângulo", "F", "Y", "△"},
+        {"△", "F", "Y", "△"},
+        {"Quadrado/Triangulo", "H/F", "X/Y", "□/△"},
+        {"X / O", "Enter / Esc", "A / B", "× / ○"},
+        {"O / Esc", "Esc", "B", "○"},
+        {"X / Esc", "Enter / Esc", "A / B", "× / ○"},
+        {"L1", "Q", "LB", "L1"},
+        {"R1", "E", "RB", "R1"},
+        {"L1/R1", "Q/E", "LB/RB", "L1/R1"},
+        {"L1 / R1", "Q / E", "LB / RB", "L1 / R1"},
+        {"L2", "Z", "LT", "L2"},
+        {"R2", "C", "RT", "R2"},
+        {"L2/R2", "Z/C", "LT/RT", "L2/R2"},
+        {"L2 / R2", "Z / C", "LT / RT", "L2 / R2"},
+        {"L3", "Shift", "LS", "L3"},
+        {"R3", "R", "RS", "R3"},
+        {"Options", "Tab", "Menu", "Options"},
+        {"OPTIONS", "TAB", "MENU", "OPTIONS"},
+        {"Touchpad", "Del", "View", "Touchpad"},
+        {"D-Pad", "↑↓←→", "D-Pad", "D-Pad"},
+        {"D-pad", "↑↓←→", "D-pad", "D-pad"},
+        {"</>", "←/→", "</>", "</>"},
+    };
+
+    std::string out(text);
+    if (out.find('[') == std::string::npos) return out;
+
+    const bool kb = g_keyboardHints.load();
+    const bool xbox = !kb && (g_glyphStyle.load() == GlyphStyle::Xbox);
+
+    for (size_t start = 0; (start = out.find('[', start)) != std::string::npos;) {
+        const size_t end = out.find(']', start + 1);
+        if (end == std::string::npos) break;
+        const std::string_view tok(out.data() + start + 1, end - start - 1);
+        const auto* hit = std::find_if(std::begin(kTokens), std::end(kTokens),
+                                       [&](const PromptToken& p) { return p.token == tok; });
+        if (hit == std::end(kTokens)) {
+            start = end + 1;
+            continue;
+        }
+        const std::string_view repl = kb ? hit->keyboard : (xbox ? hit->xbox : hit->playStation);
+        out.replace(start + 1, end - start - 1, repl);
+        start += 1 + repl.size() + 1;
+    }
+    return out;
 }
 
 Color faceColor(GlyphStyle style, PadButton b) {
@@ -71,6 +153,14 @@ void drawFaceButton(Canvas& c, const Font& letters, GlyphStyle style, PadButton 
         c.line(cx, cy - 7 * k, cx + 7 * k, cy + 5 * k, t, col);
         c.line(cx - 7 * k, cy + 5 * k, cx + 7 * k, cy + 5 * k, t, col);
     }
+}
+
+void drawPlayStationOptionsButton(Canvas& c, float cx, float cy, float r, Color color) {
+    const int halfWidth = static_cast<int>(r) + 4;
+    c.fillRect({static_cast<int>(cx) - halfWidth, static_cast<int>(cy) - 11,
+                2 * halfWidth, 22}, rgba(255, 255, 255, 40), 11);
+    for (int row = -1; row <= 1; ++row)
+        c.line(cx - 8, cy + row * 5, cx + 8, cy + row * 5, 2, color);
 }
 
 void drawXboxMenuButton(Canvas& c, float cx, float cy, float r, Color color) {

@@ -506,9 +506,19 @@ void GyroWheelDialog::draw(Canvas& c, const Fonts& fonts, int x, int y, int w, i
         int lw = fonts.semibold.measure(label, 20);
         hx -= lw;
         fonts.semibold.draw(c, label, hx, hy, 20, kGray);
-        hx -= 36;
-        drawFaceButton(c, fonts.bold, g_glyphStyle, b, static_cast<float>(hx + 14), static_cast<float>(hy + 12), 13.0f);
-        hx -= 32;
+        if (g_keyboardHints) {
+            const char* key = keyLabelForButton(b);
+            int kw = fonts.bold.measure(key, 15) + 18;
+            hx -= kw + 8;
+            c.fillRect({hx, hy - 1, kw, 26}, rgba(255, 255, 255, 30), 6);
+            c.strokeRect({hx, hy - 1, kw, 26}, kGray, 2, 6);
+            fonts.bold.draw(c, key, hx + 9, fonts.bold.centeredY(hy - 1, 26, 15), 15, kWhite);
+            hx -= 28;
+        } else {
+            hx -= 36;
+            drawFaceButton(c, fonts.bold, g_glyphStyle, b, static_cast<float>(hx + 14), static_cast<float>(hy + 12), 13.0f);
+            hx -= 32;
+        }
     };
 
     drawHint(PadButton::Circle, tr(Str::Back));
@@ -575,9 +585,19 @@ void GyroWheelDialog::drawCalibrationPage(Canvas& c, const Fonts& fonts, const R
     auto hint = [&](PadButton b, const char* label) {
         hx -= fonts.semibold.measure(label, 20);
         fonts.semibold.draw(c, label, hx, hy, 20, kGray);
-        hx -= 36;
-        drawFaceButton(c, fonts.bold, g_glyphStyle, b, static_cast<float>(hx + 14), static_cast<float>(hy + 12), 13.0f);
-        hx -= 32;
+        if (g_keyboardHints) {
+            const char* key = keyLabelForButton(b);
+            int kw = fonts.bold.measure(key, 15) + 18;
+            hx -= kw + 8;
+            c.fillRect({hx, hy - 1, kw, 26}, rgba(255, 255, 255, 30), 6);
+            c.strokeRect({hx, hy - 1, kw, 26}, kGray, 2, 6);
+            fonts.bold.draw(c, key, hx + 9, fonts.bold.centeredY(hy - 1, 26, 15), 15, kWhite);
+            hx -= 28;
+        } else {
+            hx -= 36;
+            drawFaceButton(c, fonts.bold, g_glyphStyle, b, static_cast<float>(hx + 14), static_cast<float>(hy + 12), 13.0f);
+            hx -= 32;
+        }
     };
     hint(PadButton::Circle, tr(Str::Back));
     if (accept) hint(PadButton::Cross, accept);
@@ -682,9 +702,19 @@ void GyroWheelDialog::drawCompact(Canvas& c, const Fonts& fonts) {
     auto hint = [&](PadButton b, const char* label) {
         hx -= fonts.semibold.measure(label, 16);
         fonts.semibold.draw(c, label, hx, hy, 16, kGray);
-        hx -= 30;
-        drawFaceButton(c, fonts.bold, g_glyphStyle, b, static_cast<float>(hx + 12), static_cast<float>(hy + 10), 11.0f);
-        hx -= 22;
+        if (g_keyboardHints) {
+            const char* key = keyLabelForButton(b);
+            int kw = fonts.bold.measure(key, 13) + 14;
+            hx -= kw + 8;
+            c.fillRect({hx, hy - 2, kw, 22}, rgba(255, 255, 255, 30), 5);
+            c.strokeRect({hx, hy - 2, kw, 22}, kGray, 1, 5);
+            fonts.bold.draw(c, key, hx + 7, fonts.bold.centeredY(hy - 2, 22, 13), 13, kWhite);
+            hx -= 18;
+        } else {
+            hx -= 30;
+            drawFaceButton(c, fonts.bold, g_glyphStyle, b, static_cast<float>(hx + 12), static_cast<float>(hy + 10), 11.0f);
+            hx -= 22;
+        }
     };
     hint(PadButton::Circle, tr(Str::Back));
     hint(PadButton::Triangle, tr(Str::GyroLiveTestOff));

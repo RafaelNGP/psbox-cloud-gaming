@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include "ui/app_ui_internal.h"
+#include "loft/loft_screen.h"
 
 namespace xc::ui {
 
@@ -441,11 +442,17 @@ void AppUi::pressFilter(Filter f) {
 
 bool AppUi::wantsTextInput() const {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (screen_ == Screen::Loft && !reportOpen_ && loft_ && loft_->wantsTextInput()) return true;
     return screen_ == Screen::Home && searching_ && searchOnKeys_ && filterList_ < 0 && keyRow_ <= kKeyRows;
 }
 
 void AppUi::typeText(std::string_view utf8) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (screen_ == Screen::Loft && !reportOpen_ && loft_ && loft_->wantsTextInput()) {
+        loft_->typeText(utf8);
+        dirty_ = true;
+        return;
+    }
     if (!(screen_ == Screen::Home && searching_ && searchOnKeys_)) return;
     bool edited = false;
     for (char ch : utf8) {

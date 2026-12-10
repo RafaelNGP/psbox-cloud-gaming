@@ -1131,10 +1131,24 @@ Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
                              resetSel ? kDark : rgba(240, 100, 100));
 
         int hy = kMenuH - 50, x = kPad;
-        icon(!circleConfirms_, x, hy);
-        x = fonts_.semibold.draw(c, tr(Str::Change), x + 34, hy, 20, kGray) + 32;
-        icon(circleConfirms_, x, hy);
-        fonts_.semibold.draw(c, tr(Str::Back), x + 34, hy, 20, kGray);
+        if (g_keyboardHints) {
+            auto cap = [&](const char* key) {
+                int kw = fonts_.bold.measure(key, 15) + 18;
+                c.fillRect({x, hy, kw, 26}, rgba(255, 255, 255, 30), 6);
+                c.strokeRect({x, hy, kw, 26}, kGray, 2, 6);
+                fonts_.bold.draw(c, key, x + 9, fonts_.bold.centeredY(hy, 26, 15), 15, kWhite);
+                return kw;
+            };
+            int kw = cap("Enter");
+            x = fonts_.semibold.draw(c, tr(Str::Change), x + kw + 8, hy, 20, kGray) + 32;
+            kw = cap("Esc");
+            fonts_.semibold.draw(c, tr(Str::Back), x + kw + 8, hy, 20, kGray);
+        } else {
+            icon(!circleConfirms_, x, hy);
+            x = fonts_.semibold.draw(c, tr(Str::Change), x + 34, hy, 20, kGray) + 32;
+            icon(circleConfirms_, x, hy);
+            fonts_.semibold.draw(c, tr(Str::Back), x + 34, hy, 20, kGray);
+        }
         return c;
     }
 
@@ -1288,7 +1302,7 @@ Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
             if (sel) value = "< " + value + " >";
         }
         if (i == ConfirmItem) {
-            value = circleConfirms_ ? "○" : "×";
+            value = shortButtonGlyph(g_glyphStyle.load(), circleConfirms_ ? PadButton::Circle : PadButton::Cross);
             if (sel) value = "< " + value + " >";
         }
         if (i == Triggers) {
@@ -1487,6 +1501,7 @@ Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
                              : subItem              ? tr(Str::Adjust)
                                                     : tr(Str::Select);
 
+    const char* tabBadge = g_glyphStyle.load() == GlyphStyle::Xbox ? "LB / RB" : "L1 / R1";
     int x = kPad;
     int hintPx = 18;
     int hintGap = 20;
@@ -1494,7 +1509,6 @@ Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
     if (fonts_.scale() > 1.0f) {
         hintGap = 12;
         iconAdv = 30;
-        const char* tabBadge = "L1 / R1";
         auto calcFooterW = [&](int px) {
             int w = iconAdv + fonts_.semibold.measure(confirmLabel, px) + hintGap +
                     iconAdv + fonts_.semibold.measure("QR Code", px) + hintGap +
@@ -1519,11 +1533,11 @@ Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
         };
         int kw = cap("Enter");
         x = fonts_.semibold.draw(c, confirmLabel, x + kw + 8, fonts_.semibold.centeredY(hy, 26, hintPx), hintPx, kGray) + hintGap;
-        kw = cap("T");
+        kw = cap("F");
         x = fonts_.semibold.draw(c, "QR Code", x + kw + 8, fonts_.semibold.centeredY(hy, 26, hintPx), hintPx, kGray) + hintGap;
         kw = cap("Esc");
         x = fonts_.semibold.draw(c, tr(Str::Back), x + kw + 8, fonts_.semibold.centeredY(hy, 26, hintPx), hintPx, kGray) + hintGap;
-        if (kPolicy.showTabBar) {
+        if (kPolicy.showTabBar && activeTab_ != MenuTab::Guitar) {
             kw = cap("Q/E");
             fonts_.semibold.draw(c, tr(Str::MenuTabLabel), x + kw + 8, fonts_.semibold.centeredY(hy, 26, hintPx), hintPx, kGray);
         }
@@ -1537,9 +1551,8 @@ Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
     icon(circleConfirms_, x, hy);
     x = fonts_.semibold.draw(c, tr(Str::Back), x + iconAdv, fonts_.semibold.centeredY(hy, 24, hintPx), hintPx, kGray) + hintGap;
 
-    // L1 / R1 Tab Switch Hint (separated with clear spacing); a guitar's menu has one tab.
+    // L1 / R1 (or LB / RB) Tab Switch Hint; a guitar's menu has one tab.
     if (kPolicy.showTabBar && activeTab_ != MenuTab::Guitar) {
-        const char* tabBadge = "L1 / R1";
         int bw = fonts_.bold.measure(tabBadge, 13) + 20;
         c.fillRect({x, hy + 1, bw, 22}, rgba(255, 255, 255, 30), 4);
         fonts_.bold.draw(c, tabBadge, x + 10, fonts_.bold.centeredY(hy + 1, 22, 13), 13, kWhite);

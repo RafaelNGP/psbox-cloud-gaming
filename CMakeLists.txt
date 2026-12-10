@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 RafaelNGP
 cmake_minimum_required(VERSION 3.20)
-project(xcloud_ps5 VERSION 1.8.0 LANGUAGES C CXX)
+project(xcloud_ps5 VERSION 1.9.4 LANGUAGES C CXX)
 if(WIN32)
     enable_language(RC)
 endif()
@@ -130,7 +130,7 @@ include(cmake/deps/ffmpeg.cmake)
 # The audio queue and the microphone's framing are shared; the sound
 # devices are backends (audio_*_ps5.cpp, audio_*_sdl.cpp, audio_*_null.cpp).
 add_library(xcloud_media STATIC src/media/decoder.cpp src/media/audio_queue.cpp src/media/audio_in_common.cpp
-                                src/media/audio_encoder.cpp)
+                                src/media/audio_encoder.cpp src/media/loft_music.cpp src/media/kart_sfx.cpp)
 target_link_libraries(xcloud_media PUBLIC xcloud_core PRIVATE xc_ffmpeg)
 
 # --- Menus: software-rendered UI, Game Pass library ---------------------------
@@ -147,6 +147,14 @@ foreach(face Regular SemiBold Bold)
         COMMENT "Embedding assets/fonts/Inter-${face}.ttf")
     list(APPEND XC_BUILTIN_FONTS "${out}")
 endforeach()
+
+set(kart_font "${CMAKE_CURRENT_BINARY_DIR}/generated/builtin_font_Silkscreen.cpp")
+add_custom_command(
+    OUTPUT "${kart_font}"
+    COMMAND ${CMAKE_COMMAND} -DIN=${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/Silkscreen-Regular.ttf
+            -DOUT=${kart_font} -DNAME=xc_kart_font -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_file.cmake
+    DEPENDS assets/fonts/Silkscreen-Regular.ttf cmake/embed_file.cmake)
+list(APPEND XC_BUILTIN_FONTS "${kart_font}")
 
 # The icons drawn from SVG (src/ui/svg_icon.h), inside the binary as well.
 set(XC_BUILTIN_ICONS)
@@ -223,8 +231,34 @@ add_library(xcloud_ui STATIC
     src/app/web_server_html.cpp
     src/app/generative_ui_html.cpp
     src/app/web_server_gamepad.cpp
+    src/loft/loft_map.cpp
+    src/loft/loft_avatar.cpp
+    src/loft/loft_renderer.cpp
+    src/loft/loft_screen.cpp
+    src/loft/online_lobby_kit.cpp
+    src/loft/minigames/cards/uno_engine.cpp
+    src/loft/minigames/cards/poker_engine.cpp
+    src/loft/minigames/cards/card_assets.cpp
+    src/loft/minigames/cards/poker_ui.cpp
+    src/loft/minigames/kart/kart_tracks.cpp
+    src/loft/minigames/kart/kart_engine.cpp
+    src/loft/minigames/kart/kart_ui.cpp
+    src/loft/minigames/tcg/tcg_catalog.cpp
+    src/loft/minigames/tcg/tcg_engine.cpp
+    src/loft/minigames/tcg/tcg_card_renderer.cpp
+    src/loft/minigames/tcg/tcg_text.cpp
+    src/loft/minigames/tcg/tcg_ui.cpp
     extern/qrcodegen/qrcodegen.c
 )
+if(XCLOUD_PS5)
+    set_property(SOURCE src/loft/minigames/kart/kart_engine.cpp src/loft/minigames/kart/kart_tracks.cpp
+                 APPEND PROPERTY COMPILE_DEFINITIONS XC_KART_WIDE_MATH=1)
+endif()
+# Use the same floating-point operations as the native Kart replay verifier.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_property(SOURCE src/loft/minigames/kart/kart_engine.cpp src/loft/minigames/kart/kart_tracks.cpp
+                 APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
+endif()
 target_compile_definitions(xcloud_ui PUBLIC XC_APP_VERSION="${PROJECT_VERSION}")
 target_include_directories(xcloud_ui PUBLIC extern/stb extern/qrcodegen PRIVATE extern/nanosvg)
 target_link_libraries(xcloud_ui PUBLIC xcloud_core)
@@ -240,10 +274,19 @@ add_library(xcloud_appcore OBJECT
     src/app/worker_diagnostics.cpp
     src/app/stream_screen.cpp
     src/app/price_loop.cpp
+    src/app/loft_presence.cpp
     src/app/autoplay.cpp
     src/app/stream_player.cpp
     src/app/stream_player_diag.cpp
 )
+set(PSBOX_LOFT_ECONOMY_ORIGIN "https://psboxcloudgaming.duckdns.org:10443" CACHE STRING "Trusted HTTPS origin of the PSBox Loft service")
+if(PSBOX_LOFT_ECONOMY_ORIGIN AND NOT PSBOX_LOFT_ECONOMY_ORIGIN MATCHES "^https://[a-zA-Z0-9.-]+(:[0-9]+)?$")
+    message(FATAL_ERROR "PSBOX_LOFT_ECONOMY_ORIGIN must be an HTTPS origin")
+endif()
+set(PSBOX_LOFT_CA_FILE "" CACHE FILEPATH "Public PEM trust anchor for the private Loft service")
+set(PSBOX_LOFT_CONNECT_ADDRESS "" CACHE STRING "Optional LAN address; certificate checks still use the origin hostname")
+target_compile_definitions(xcloud_appcore PRIVATE PSBOX_LOFT_CA_FILE="${PSBOX_LOFT_CA_FILE}" PSBOX_LOFT_CONNECT_ADDRESS="${PSBOX_LOFT_CONNECT_ADDRESS}")
+target_compile_definitions(xcloud_appcore PRIVATE PSBOX_LOFT_ECONOMY_ORIGIN="${PSBOX_LOFT_ECONOMY_ORIGIN}")
 target_link_libraries(xcloud_appcore PUBLIC xcloud_stream xcloud_media xcloud_ui)
 if(NOT MSVC)
     # Code every platform shares: its warnings show on every build and in CI.
@@ -392,6 +435,7 @@ else()
             tests/test_ui.cpp
             tests/test_webui.cpp
             tests/test_app.cpp
+            tests/test_loft.cpp
             src/app/stream_player.cpp
             src/app/stream_player_diag.cpp
         )
@@ -424,6 +468,8 @@ if(XC_DESKTOP_APP)
     set(XC_HW_DECODER_DESKTOP_SRC src/media/hw_decoder_null.cpp)
     if(ANDROID)
         set(XC_HW_DECODER_DESKTOP_SRC src/media/hw_decoder_android.cpp)
+    elseif(APPLE)
+        set(XC_HW_DECODER_DESKTOP_SRC src/media/hw_decoder_videotoolbox.cpp)
     endif()
 
     add_library(xcloud_backends_desktop OBJECT
@@ -434,6 +480,9 @@ if(XC_DESKTOP_APP)
         ${XC_HW_DECODER_DESKTOP_SRC}
     )
     target_link_libraries(xcloud_backends_desktop PUBLIC xcloud_core xcloud_media xcloud_ui SDL3::SDL3)
+    if(APPLE)
+        target_link_libraries(xcloud_backends_desktop PUBLIC "-framework VideoToolbox" "-framework CoreMedia" "-framework CoreVideo" "-framework CoreFoundation")
+    endif()
     if(NOT MSVC)
         target_compile_options(xcloud_backends_sdl_io PRIVATE -Wall -Wextra -Wno-unused-parameter)
         target_compile_options(xcloud_backends_desktop PRIVATE -Wall -Wextra -Wno-unused-parameter)
@@ -469,6 +518,9 @@ if(XC_DESKTOP_APP)
         target_link_libraries(psbox PRIVATE xcloud_backends_desktop xcloud_backends_sdl_io xcloud_stream xcloud_media
                                             xcloud_ui xc_ffmpeg datachannel-static SDL3::SDL3)
     endif()
+    if(APPLE)
+        target_link_options(psbox PRIVATE -Wl,-U,_vk_icdGetInstanceProcAddr -Wl,-U,_wsi_videoout_set_flip_rate -Wl,-U,_wsi_videoout_set_high_refresh)
+    endif()
     if(NOT MSVC)
         target_compile_options(psbox PRIVATE -Wall -Wextra -Wno-unused-parameter)
     endif()
@@ -485,9 +537,16 @@ if(XC_DESKTOP_APP)
     endif()
     # The fonts and certificates beside the executable (platform::assetDir()).
     if(NOT ANDROID)
-        add_custom_command(TARGET psbox POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:psbox>/assets"
-            COMMENT "Copying assets/ beside psbox")
+        if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.26)
+            set(_xc_copy_dir_cmd copy_directory_if_different)
+        else()
+            set(_xc_copy_dir_cmd copy_directory)
+        endif()
+        add_custom_target(psbox_assets
+            COMMAND ${CMAKE_COMMAND} -E ${_xc_copy_dir_cmd}
+                "${CMAKE_CURRENT_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:psbox>/assets"
+            COMMENT "Syncing assets/ beside psbox")
+        add_dependencies(psbox psbox_assets)
     endif()
 
     # install() rules: the Linux AppImage or Windows portable package.

@@ -219,6 +219,10 @@ void setSuspended(bool suspended) {
     g_suspended.store(suspended, std::memory_order_release);
 }
 
+bool isSuspended() {
+    return g_suspended.load(std::memory_order_relaxed);
+}
+
 void startWatchdog(uint32_t stallMs) {
     heartbeat();
     std::thread([stallMs] {

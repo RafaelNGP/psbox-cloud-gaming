@@ -4,6 +4,8 @@
 #include "net/http.h"
 #include "platform/platform.h"
 #include "util/json.h"
+#include "util/fs.h"
+#include <algorithm>
 #include "util/log.h"
 
 #include <cstdio>
@@ -198,11 +200,50 @@ namespace {
 
 std::mutex automaticMutex;
 constexpr size_t kPendingLimit = 32;
+constexpr size_t kLogLimit = 4 * 1024 * 1024;
+constexpr size_t kQueueLimit = 24 * 1024 * 1024;
+
+std::string sessionAttachment(const std::string& path, const std::vector<std::string>& privateWords) {
+    uint64_t size = 0;
+    std::string raw;
+    if (!fs::fileSize(path, size) || size == 0 || size > kLogLimit ||
+        !platform::readFile(path, raw) || raw.size() > kLogLimit) return {};
+    std::string out;
+    size_t start = 0;
+    while (start < raw.size()) {
+        const auto end = raw.find('\n', start);
+        const auto line = raw.substr(start, end == std::string::npos ? end : end - start);
+        auto lower = line;
+        for (char& ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        constexpr std::string_view sensitive[] = {
+            "authorization:", "bearer ", "xbl3.0", "access_token", "refresh_token",
+            "id_token", "device_code", "user_code", "password", "secret", "cookie", "xuid",
+            "gamertag", "candidate:", "sdp", "clipboard", "account record",
+            "/home/", "/users/", "/data/user/", "xsts:", "authorization=",
+            "set-cookie", "console ", "http://", "https://", "slow request",
+            "netdiag: stream path", "user 0x", "stored token",
+        };
+        const bool hide = std::any_of(std::begin(sensitive), std::end(sensitive),
+                                      [&](auto word) { return lower.find(word) != std::string::npos; });
+        if (hide && lower.find("aadsts70000") != std::string::npos &&
+            lower.find("has already been used") != std::string::npos) {
+            out += line.substr(0, 8) + " [E] sign-in failed: HTTP 400 invalid_grant (AADSTS70000): device code already used";
+        } else if (hide) {
+            out += line.substr(0, std::min<size_t>(8, line.size())) + " [redacted: sensitive log entry]";
+        } else {
+            out += sanitize(line, privateWords);
+        }
+        if (end == std::string::npos) break;
+        out += '\n';
+        start = end + 1;
+    }
+    return out.size() <= kLogLimit ? out : std::string{};
+}
 std::string automaticPath() { return platform::dataDir() + "/pending-reports.json"; }
 
 json::Value::Array pendingReports() {
     std::string text;
-    if (!platform::readFile(automaticPath(), text) || text.size() > 32768) return {};
+    if (!platform::readFile(automaticPath(), text) || text.size() > kQueueLimit) return {};
     const auto parsed = json::parse(text);
     return parsed && parsed->isArray() ? parsed->items() : json::Value::Array{};
 }
@@ -215,10 +256,11 @@ void saveReports(const json::Value::Array& pending) {
 
 }  // namespace
 
-void queueAutomatic(std::string_view kind, std::string_view stage, std::string_view context) {
+void queueAutomatic(std::string_view kind, std::string_view stage, std::string_view context,
+                    const std::string& logPath, const std::vector<std::string>& privateWords) {
     static const std::string_view knownStages[] = {
         "splash", "sign-in", "home", "game page", "launching", "streaming", "error", "settings", "updating",
-        "return to catalog", "catalog render", "catalog present",
+        "return to catalog", "catalog render", "catalog present", "loft",
     };
     std::string_view safeStage = "unknown";
     for (auto name : knownStages) {
@@ -243,10 +285,78 @@ void queueAutomatic(std::string_view kind, std::string_view stage, std::string_v
     report.set("release", XC_APP_VERSION);
     report.set("context", context.find("server ended the session (KickForStopCommand)") != std::string_view::npos
                               ? "server-stop" : "none");
+    // Only known events leave the device. Raw lines may include account or network data.
+    constexpr std::pair<std::string_view, const char*> checkpoints[] = {
+        {"device_code' has already been used", "device-code-used"},
+        {"sign-in failed: xCloud login failed: HTTP 403 InvalidCountry", "login-invalid-country"},
+        {"sign-in failed: xCloud login failed: HTTP 429", "login-http-429"},
+        {"invalid_grant", "invalid-grant"},
+        {"device code poll: TLS read:", "device-code-timeout"},
+        {"DNS lookup failed", "dns-failed"},
+        {"server ended the session (KickForStopCommand)", "server-stop"},
+        {"session stopped (ok)", "session-stopped"},
+        {"post-stream: main loop returned to catalog", "catalog-entered"},
+        {"post-stream: first catalog frame completed", "catalog-presented"},
+        {"crash guard: the main loop has not run", "watchdog-stall"},
+    };
+    std::vector<std::string> events;
+    std::vector<std::string> logLines;
+    while (!context.empty()) {
+        auto end = context.find('\n');
+        auto line = context.substr(0, end);
+        for (const auto& [pattern, event] : checkpoints) {
+            if (line.find(pattern) == std::string_view::npos) continue;
+            if (events.empty() || events.back() != event) events.emplace_back(event);
+            break;
+        }
+        constexpr std::string_view used = " [E] sign-in failed: HTTP 400 invalid_grant: AADSTS70000: The provided value for the input parameter 'device_code' has already been used.";
+        constexpr std::string_view messages[] = {
+            used,
+            " [I] post-stream: main loop returned to catalog",
+            " [I] post-stream: first catalog frame completed",
+            " [I] session stopped (ok)",
+            R"( [W] server disconnect: {"reason":"KickForStopCommand"})",
+            " [W] device code poll: TLS read: SSL - The operation timed out (-26624)",
+        };
+        // Keep original xcloud.log lines with an exact, known message. Strip the
+        // trailing OAuth trace fields and never upload arbitrary log text.
+        const auto clock = line.substr(0, 8);
+        bool timePrefix = clock.size() == 8;
+        for (size_t digit = 0; digit < clock.size(); ++digit) {
+            const bool valid = digit == 2 || digit == 5 ? clock[digit] == ':' :
+                               clock[digit] >= '0' && clock[digit] <= '9';
+            timePrefix = timePrefix && valid;
+        }
+        if (timePrefix) {
+            for (auto message : messages) {
+                if (line.substr(8) == message || (message == used && line.substr(8).starts_with(message))) {
+                    logLines.emplace_back(line.substr(0, 8 + message.size()));
+                    break;
+                }
+            }
+        }
+        if (end == std::string_view::npos) break;
+        context.remove_prefix(end + 1);
+    }
+    auto timeline = json::Value::array();
+    const size_t first = events.size() > 12 ? events.size() - 12 : 0;
+    for (size_t i = first; i < events.size(); ++i) timeline.push(events[i]);
+    if (first < events.size()) report.set("events", timeline);
+    std::string excerpt;
+    for (size_t i = logLines.size() > 12 ? logLines.size() - 12 : 0; i < logLines.size(); ++i) {
+        if (!excerpt.empty()) excerpt += '\n';
+        excerpt += logLines[i];
+    }
+    if (!excerpt.empty()) report.set("log", excerpt);
+    if (auto attachment = sessionAttachment(logPath, privateWords); !attachment.empty())
+        report.set("session_log", std::move(attachment));
+    if (report.dump().size() > 8 * 1024 * 1024) report.set("session_log", "");
     std::lock_guard<std::mutex> lock(automaticMutex);
     auto pending = pendingReports();
     if (pending.size() >= kPendingLimit) pending.erase(pending.begin(), pending.end() - (kPendingLimit - 1));
     pending.push_back(std::move(report));
+    while (pending.size() > 1 && json::Value(pending).dump().size() > kQueueLimit)
+        pending.erase(pending.begin());
     saveReports(pending);
 }
 
@@ -263,7 +373,7 @@ void sendAutomatic() {
     req.url = "https://psboxcloudgaming.duckdns.org:10443/v1/bug-reports";
     req.headers.emplace_back("Content-Type", "application/json");
     req.body = entry.dump();
-    req.timeoutMs = 5000;
+    req.timeoutMs = 15000;
     req.trackTlsProblem = false;
     const auto response = net::perform(req);
     if (response.status != 204 && response.status != 400) return;

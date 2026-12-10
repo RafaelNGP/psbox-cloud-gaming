@@ -8,7 +8,10 @@
 // Model setters are thread-safe; handle() and render() run on the UI thread.
 #pragma once
 
+#include "media/loft_music.h"
+
 #include <cstddef>
+#include "util/json.h"
 #include "app/settings.h"
 #include "ui/canvas.h"
 #include "ui/font.h"
@@ -18,6 +21,7 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <set>
 #include <mutex>
 #include <string>
@@ -26,6 +30,11 @@
 
 namespace xc::app::shell {
 struct TouchEvent;
+}
+
+namespace xc::loft {
+class LoftScreen;
+struct LoftWallet;
 }
 
 namespace xc::ui {
@@ -91,16 +100,19 @@ struct GameRow {
     bool isGrid = false;
 };
 
-enum class Screen { Splash, SignIn, Home, Details, Launching, Streaming, Error, Settings, Updating };
+enum class Screen { Splash, SignIn, Home, Details, Launching, Streaming, Error, Settings, Updating, Loft };
 
 // The home screen's tabs (L1 / R1). Triangle searches the current one.
 enum class Tab { GamePass, Library, Consoles };
 
 struct NavInput {
     bool up = false, down = false, left = false, right = false;
-    bool accept = false, acceptHeld = false, back = false, options = false;
-    bool l1 = false, r1 = false, square = false, triangle = false, r3 = false, l3 = false;
+    bool upHeld = false, downHeld = false, leftHeld = false, rightHeld = false;
+    bool accept = false, acceptHeld = false, back = false, esc = false, options = false;
+    bool l1 = false, l1Held = false, r1 = false, r1Held = false, driftHeld = false;
+    bool square = false, squareHeld = false, triangle = false, r3 = false, l3 = false;
     bool l2 = false, r2 = false;  // pressed (triggers past halfway)
+    bool viewPressed = false;
     bool touchpad = false;  // held right now (sign out needs a 5 s hold)
     float stickX = 0, stickY = 0;  // the left stick, -1..1 (the colour picker)
     // For the Settings testers: the D-pad alone (with repeat), the sticks
@@ -144,6 +156,7 @@ struct SettingsChoice {
     bool highRefresh = false;  // 120 Hz output while a game streams
     int maxBitrateMbps = 0;    // 0 automatic, else 5 / 10 / 15 / 20 / 25 / 30 / 35 / 40 / 45 / 50
     int gameVolume = 100;      // percent: 25 / 50 / 75 / 100 / 150
+    bool loftEnabled = true;
     bool queueReadyAlert = true; // Queue-ready chime and rumble alert
     app::SessionPreferences sessionPrefs;
     bool automaticReports = true;
@@ -215,7 +228,7 @@ std::vector<SettingsRowPos> visibleGameSettingsRows(const UiCaps& caps, bool cus
 
 // The largest stick dead zone Settings offers, in percent of the travel.
 constexpr int kMaxDeadzone = 30;
-constexpr int kSettingRows = 29;  // language, resolution, region, dead zone, triggers, confirm, light bar, updates,
+constexpr int kSettingRows = 30;  // language, resolution, region, dead zone, triggers, confirm, light bar, updates,
                                   // sign-in country, 120 Hz output, bitrate cap, game volume, keyboard keys,
                                   // display mode (a desktop's window), controller buttons, gyro aiming, queue chime,
                                   // check sign-in, network test, support project, video decoder, audio-to-haptics,
@@ -325,11 +338,13 @@ public:
     void showSplash(const std::string& status);
     void showSignIn(const std::string& code, const std::string& url);
     // The signed-in account, top right; `gamerscore` (digits) under the name.
-    void setProfile(const std::string& gamertag, const std::string& gamerpicUrl, const std::string& gamerscore = {});
+    void setProfile(const std::string& gamertag, const std::string& gamerpicUrl, const std::string& gamerscore = {},
+                    const std::string& xuid = {});
     // The account's Game Pass plan under the name ("Ultimate", "Premium",
     // "Essential"...; "GamePass" for a member whose plan isn't known); empty
     // for none (nothing shown).
     void setSubscription(const std::string& plan);
+    std::string subscription() const;
     // From the title list: a Game Pass member or not; only when the plan
     // itself isn't known ("GamePass" or nothing).
     void setMembership(bool member);
@@ -347,6 +362,7 @@ public:
     // while the account's games load.
     void setOwned(std::vector<GameTile> owned, std::vector<GameTile> purchasable, bool known);
     // Coalesced update of rows, owned/purchasable, membership, search pools, and loading bar under a single lock and rebuild.
+    std::vector<GameTile> catalogForTrophySync() const;
     void setCatalogState(std::vector<GameRow> rows, std::vector<GameTile> owned, std::vector<GameTile> purchasable,
                          bool ownedKnown, bool member, std::vector<GameTile> gpPool, std::vector<GameTile> libPool,
                          bool loadingActive = false, size_t loadingDone = 0, size_t loadingTotal = 0);
@@ -354,7 +370,7 @@ public:
     void setConsoles(std::vector<ConsoleTile> consoles, bool known);
     // The lists' background refresh: shown as a bar in "Your games" and the
     // search; `total` 0 = running, no measure yet.
-    void setLoading(bool active, size_t done, size_t total, const std::string& customLabel = "");
+    void setLoading(bool active, size_t done, size_t total);
     // What each tab's search looks through.
     void setSearchPools(std::vector<GameTile> gamePass, std::vector<GameTile> library);
     // Measured round trip to each region, ms (shown in Settings).
@@ -362,7 +378,8 @@ public:
     // The account's cloud time: remaining and max in seconds (-1 unknown), or
     // `unlimited`. Purely informative; never blocks launch or gameplay.
     void setPlaytime(int64_t remainingSeconds, int64_t maxSeconds, bool unlimited = false);
-    void setTrophySyncing(bool active);
+    void setTrophySyncProgress(bool active, size_t done = 0, size_t total = 0,
+                               const std::string& label = {});
     bool trophySyncing() const;
     // Store prices, formatted: productId -> {now, regular (empty unless on sale)}.
     void setPrices(const std::map<std::string, PriceInfo>& prices);
@@ -416,6 +433,11 @@ public:
     void markUnclaimable(const std::string& productId);
     void showLaunching(const GameTile& game, const std::string& status);
     void setLaunchStatus(const std::string& status);
+    void setLaunchQueueStatus(const std::string& status);
+    bool isWaitingInLoft() const;
+    bool beginQueuedLoftFade(uint64_t nowMs);
+    bool loftEnabled() const;
+    static constexpr uint64_t kQueuedLoftFadeMs = 240;
     void showStreaming();
     void showError(const std::string& message, const std::string& url = {});
     // A game that could not start but may on another try (a free game got
@@ -502,6 +524,30 @@ public:
     Tab tab() const;
     // Switches the home screen's tab (autoplay tests).
     void showTab(Tab t);
+    void openLoft(const std::string& profilePath = "");
+    void closeLoft();
+    xc::loft::LoftScreen* loftScreen();
+    bool isLoftExploreMode() const;
+    bool isLoftInventoryMode() const;
+    bool isLoftKartMode(bool drivingOnly = false) const;
+    media::LoftAudioScene loftAudioScene();
+    bool isLoftTcgMode(bool duelOnly = false) const;
+
+    static bool isActiveUsageScreen(Screen s);
+    int stepActiveUsage(uint64_t nowMs, bool hasFocus = true, bool suspended = false, uint64_t restThresholdMs = 5000);
+    int recordActiveUsageMs(uint64_t elapsedMs, bool hasFocus = true, bool suspended = false);
+    void resetActiveUsageAnchor();
+    void flushActiveUsage();
+
+    void setLoftProfilePath(const std::string& profilePath);
+    void setPassiveGoldUtcDateForTesting(std::string utcDate);
+    std::string loftProfilePath() const;
+    int activeUsageTotalSeconds() const;
+    using LoftWriter = std::function<json::Value(json::Value)>;
+    void setOnlineLoftSnapshot(json::Value snapshot, LoftWriter writer = {});
+    void setLoftPresenceNudge(std::function<void()> nudge);
+    void notifyLoftSupportBrowserResult(bool opened);
+    int activeUsageGold() const;
     // Autoplay tests: a tab's search with these filters (`mode` and
     // `language` as their lists' index, `genre` "" for all), optionally with
     // `openList` (0 mode, 1 genre, 2 language) open; and the first results.
@@ -529,6 +575,7 @@ public:
     UiEvent handle(const NavInput& in);
     UiEvent onMouseMove(float x, float y);
     UiEvent onMouseDown(float x, float y, int button);
+    UiEvent onMouseUp(float x, float y, int button);
     UiEvent onMouseWheel(float dx, float dy);
     UiEvent onTouch(const app::shell::TouchEvent& ev);
     float mouseCursorX() const { return mouseCursorX_; }
@@ -597,6 +644,7 @@ private:
     // `keepPosition`: the cursor stays where it is on screen (same section
     // and place, same row and column) instead of following its game.
     void rebuild(bool keepPosition = false);
+    bool isFreeGameLocked(const GameTile& t) const;
     void setRowsLocked(std::vector<GameRow> rows);
     // Hides / shows a game; fills `ev` so the app saves it.
     void toggleHidden(const GameTile& tile, UiEvent& ev);
@@ -662,6 +710,7 @@ private:
     void drawSignInCheck(Canvas& c, uint64_t nowMs);
     void requestSignInCheck(UiEvent& ev, bool fromDialog);
     void drawNetworkTest(Canvas& c, uint64_t nowMs);
+    UiEvent takeLoftSupportEvent();
     void drawDonationModal(Canvas& c);
     void drawTrophyDisclaimerModal(Canvas& c);
     void drawRemoveTrophiesConfirmModal(Canvas& c);
@@ -692,6 +741,8 @@ private:
     bool dirty_ = true;
     std::string status_;
     std::string code_, codeUrl_;
+    std::string loftXuid_;
+    void resetLoftUsageLocked();
     std::string gamertag_, gamerpicUrl_, gamerscore_, subscription_;
     int64_t playtimeRemaining_ = -1, playtimeMax_ = -1;
     bool playtimeUnlimited_ = false;
@@ -713,8 +764,11 @@ private:
     std::set<std::string> hidden_, favorites_;
     bool loading_ = false;
     size_t loadingDone_ = 0, loadingTotal_ = 0;
-    std::string loadingLabel_;
     void drawLoadingBar(Canvas& c, int x, int y, int w, uint64_t nowMs);
+    void drawProgressBar(Canvas& c, int x, int y, int w, uint64_t nowMs,
+                         const std::string& label, size_t done, size_t total);
+    std::string libraryProgressLabel() const;
+    void drawLoftBackgroundProgress(Canvas& c, uint64_t nowMs);
     LibrarySort librarySort_ = LibrarySort::Recent;
     // Search filters (the row of buttons under the keys).
     bool filterFree_ = false, filterCheapest_ = false, filterMouseKeyboard_ = false, filterWishlist_ = false;
@@ -844,6 +898,8 @@ private:
     bool removeTrophiesConfirmOpen_ = false;
     int removeTrophiesFocus_ = 1;   // 0 = Remover, 1 = Cancelar
     bool trophySyncing_ = false;
+    size_t trophySyncDone_ = 0, trophySyncTotal_ = 0;
+    std::string trophySyncLabel_;
     void drawSignOutHold(Canvas& c, uint64_t nowMs);
     std::string toast_;
     uint64_t toastUntil_ = 0;
@@ -873,6 +929,9 @@ private:
     float mouseCursorY_ = 540.0f;
     bool mouseCursorVisible_ = false;
     uint64_t mouseCursorVisibleUntil_ = 0;
+    float loftWheelAccumY_ = 0.0f;
+    uint64_t loftLastWheelMs_ = 0;
+    uint64_t loftLastWheelStepMs_ = 0;
     void drawMouseCursor(Canvas& c, float cursorX, float cursorY);
 
     struct TouchTracker {
@@ -888,6 +947,40 @@ private:
     };
     TouchTracker touchTracker_;
 
+    bool onlineLoft_ = false;
+    json::Value loftSnapshot_;
+    LoftWriter loftWriter_;
+    std::function<void()> loftPresenceNudge_;
+    void bindLoftWriterLocked();
+    std::unique_ptr<xc::loft::LoftScreen> loft_;
+    std::string loftProfilePathOverride_;
+    uint64_t activeLastTickMs_ = 0;
+    uint64_t activeAccumMs_ = 0;
+    uint64_t goldEligibleAccumMs_ = 0;
+    int pendingActiveSeconds_ = 0;
+    int pendingGoldEligibleSeconds_ = 0;
+    std::string pendingActivityLabel_;
+    int activeBasePlaySeconds_ = 0;
+    int activeBaseGoldRemainder_ = 0;
+    std::string activeBasePassiveDate_;
+    int activeBasePassiveToday_ = 0;
+    std::string passiveUtcDateOverride_;
+    bool activeProfileBaseLoaded_ = false;
+
+    void syncActiveBaseFromWalletLocked(const xc::loft::LoftWallet& wallet);
+    std::string resolvedLoftProfilePathLocked() const;
+    std::string activeUsageLabelLocked() const;
+    int recordActiveUsageMsLocked(uint64_t elapsedMs);
+    void flushActiveUsageLocked();
+    void openLoftLocked(const std::string& profilePath = "");
+    void setLoftEnabledLocked(bool enabled);
+    bool canEnterQueueLoft() const;
+    void enterQueueLoftLocked();
+    bool launchQueued_ = false;
+    bool loftDuringLaunch_ = false;
+    uint64_t queuedLoftFadeStart_ = 0;
+    void leaveLoftIfOpenLocked();
+    void closeLoftLocked();
     UiEvent handleLocked(const NavInput& in);
     mutable std::vector<std::pair<int, Rect>> hintRects_;
 };

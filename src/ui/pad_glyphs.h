@@ -11,6 +11,8 @@
 #include "ui/canvas.h"
 
 #include <atomic>
+#include <string>
+#include <string_view>
 
 namespace xc::ui {
 
@@ -35,6 +37,16 @@ enum class PadButton { Cross, Circle, Square, Triangle, Options, Touchpad, L1, R
 // "L2" / "LT", "L3" / "LS"...
 const char* buttonName(GlyphStyle style, PadButton b);
 
+// The keyboard key shown for a controller button when keyboard hints are active.
+const char* keyLabelForButton(PadButton b);
+
+// Compact glyph/label for inline text prompts ("×"/"A", "○"/"B", "□"/"X", "△"/"Y", "Options"/"Menu", "L1"/"LB"...).
+const char* shortButtonGlyph(GlyphStyle style, PadButton b);
+
+// Dynamically formats bracketed prompt tokens ([X], [O], [Quadrado], [Triangulo], [L1/R1], [Options], [D-Pad], [</>], ...)
+// according to g_keyboardHints (Keyboard) vs g_glyphStyle (Xbox vs PlayStation).
+std::string formatPromptText(std::string_view text);
+
 // A face button's colour: the symbol's (PlayStation) or the letter circle's
 // (Xbox: A green, B red, X blue, Y yellow). 0 for the other buttons.
 Color faceColor(GlyphStyle style, PadButton b);
@@ -46,6 +58,7 @@ void drawFaceButton(Canvas& c, const Font& letters, GlyphStyle style, PadButton 
 
 // Xbox Menu (three lines) and View (two overlapping windows) on a round
 // key of radius `r`, lines in `color`.
+void drawPlayStationOptionsButton(Canvas& c, float cx, float cy, float r, Color color);
 void drawXboxMenuButton(Canvas& c, float cx, float cy, float r, Color color);
 void drawXboxViewButton(Canvas& c, float cx, float cy, float r, Color color);
 

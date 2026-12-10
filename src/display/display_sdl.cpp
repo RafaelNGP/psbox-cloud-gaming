@@ -781,8 +781,13 @@ bool readBackMain(std::vector<uint8_t>& rgb, int& width, int& height) {
         return gpu::readBack(rgb, width, height);
     }
     upload();
-    if (!g_readTex)
-        g_readTex = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, kWidth, kHeight);
+    if (!g_readTex) {
+        const char* renderer = SDL_GetRendererName(g_renderer);
+        const bool gles2 = renderer && std::strcmp(renderer, "opengles2") == 0;
+        // SDL's OpenGL ES 2 YUV shader writes RGBA even to a BGRA target.
+        const auto format = gles2 ? SDL_PIXELFORMAT_RGBA32 : SDL_PIXELFORMAT_ARGB8888;
+        g_readTex = SDL_CreateTexture(g_renderer, format, SDL_TEXTUREACCESS_TARGET, kWidth, kHeight);
+    }
     if (!g_readTex || !SDL_SetRenderTarget(g_renderer, g_readTex)) {
         XC_LOGW("display: read back: %s", SDL_GetError());
         return false;

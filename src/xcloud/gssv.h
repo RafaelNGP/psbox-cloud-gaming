@@ -114,12 +114,13 @@ public:
     bool login(const auth::XblToken& gssvXsts, std::string& err);
     // Sign in as `country` (loginCountryAddress); "" is the console's own.
     // Set before each sign-in: it also forgets the last login's status.
-    void setLoginCountry(const std::string& country) { loginCountry_ = country, loginStatus_ = 0; }
-    // The last login's HTTP status (0: no answer). The service answered
-    // and said no: the country may not be offered (or no Game Pass Ultimate;
-    // it doesn't say which).
+    void setLoginCountry(const std::string& country) {
+        loginCountry_ = country;
+        loginStatus_ = 0;
+        invalidCountry_ = false;
+    }
     int loginStatus() const { return loginStatus_; }
-    bool loginRefused() const { return loginStatus_ >= 400 && loginStatus_ < 500; }
+    bool invalidCountry() const { return invalidCountry_; }
     const GssvLogin& session() const { return login_; }
     void setRegion(const Region& r) { region_ = r; }
     void setResolution(Resolution r) { resolution_ = r; }
@@ -168,6 +169,7 @@ private:
     std::string offering_;
     std::string loginCountry_;
     int loginStatus_ = 0;
+    bool invalidCountry_ = false;
     Resolution resolution_ = Resolution::P1080;
     GssvLogin login_;
     Region region_;

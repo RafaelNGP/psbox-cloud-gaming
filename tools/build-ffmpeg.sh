@@ -34,16 +34,16 @@ common=(
 
 # NASM for the x86 SIMD decoders (2-3x faster H.264); built once if missing.
 nasm=$(command -v nasm || true)
-if [[ -z $nasm ]]; then
+if [[ -z $nasm && $(uname -s) != Darwin ]]; then
     nasm=${XDG_CACHE_HOME:-$HOME/.cache}/xcloud-ps5/nasm/bin/nasm
     if [[ ! -x $nasm ]]; then
         tools=$(dirname "$(dirname "$nasm")")/..
         (cd "$tools" && curl -sSLf -o nasm.tar.xz https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/nasm-2.16.03.tar.xz &&
          tar xf nasm.tar.xz && cd nasm-2.16.03 && ./configure --prefix="$(dirname "$(dirname "$nasm")")" >/dev/null &&
-         make -j"$(nproc)" >/dev/null && make install >/dev/null 2>&1 || true)
+         make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" >/dev/null && make install >/dev/null 2>&1 || true)
     fi
 fi
-common+=(--x86asmexe="$nasm")
+if [[ $(uname -s) == Darwin ]]; then common+=(--disable-x86asm); else common+=(--x86asmexe="$nasm"); fi
 
 # Hardware H.264 decoding through Vulkan Video (FFmpeg opens libvulkan at
 # run time: no new dependency for the AppImage). Its configure wants
@@ -169,9 +169,13 @@ else
         # -lva -lva-drm so the Linux AppImage has zero DT_NEEDED on libva*.
         vaflags=(--enable-vaapi --enable-hwaccel=h264_vaapi)
     fi
-    "$src/configure" "${common[@]}" --cc=clang --enable-vulkan --enable-hwaccel=h264_vulkan "${vkflags[@]}" "${vaflags[@]}"
+    if [[ $(uname -s) == Darwin ]]; then
+        "$src/configure" "${common[@]}" --cc=clang
+    else
+        "$src/configure" "${common[@]}" --cc=clang --enable-vulkan --enable-hwaccel=h264_vulkan ${vkflags[@]+"${vkflags[@]}"} ${vaflags[@]+"${vaflags[@]}"}
+    fi
 fi
-make -j"$(nproc)" >/dev/null
+make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" >/dev/null
 make install >/dev/null
 rm -rf "$prefix"
 cp -r "$stage" "$prefix"

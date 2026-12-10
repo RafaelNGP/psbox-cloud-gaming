@@ -751,7 +751,7 @@ int main(int argc, char** argv) {
         press([](ui::NavInput& n) { n.options = true; });
         ev = press([](ui::NavInput& n) { n.back = true; });
         check(ev.action == ui::Action::SettingsChanged, "Settings unchanged: no new sign-in");
-        app.showError("Sign-in failed: no connection");
+        app.showError(ui::tr(ui::Str::LoginRateLimited));
         press([](ui::NavInput& n) { n.square = true; });
         press([](ui::NavInput& n) { n.options = true; });
         check(app.screen() == ui::Screen::Error, "other errors: no list, no Settings");

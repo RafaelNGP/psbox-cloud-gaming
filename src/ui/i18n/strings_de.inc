@@ -221,8 +221,9 @@ constexpr Column kGerman = {
     "Aus (das der Konsole)",
     "Als anderes Land anmelden",
     "xCloud wird mitgeteilt, dass die Anmeldung aus dem gewählten Land kommt. Microsoft erlaubt das nicht: Nutzung auf eigenes Risiko. Spiele kommen dann eventuell von weit entfernten Servern, mit mehr Verzögerung. Später in den Einstellungen änderbar.",
-    "xCloud hat die Anmeldung abgelehnt. Cloud Gaming wird in deinem Land vielleicht nicht angeboten, oder das Konto hat kein Game-Pass-Abo mit Cloud Gaming.",
-    "xCloud hat die Anmeldung abgelehnt, auch mit %s. Das Konto hat wahrscheinlich kein Game-Pass-Abo mit Cloud Gaming.",
+    "Xbox hat das erkannte Anmeldeland abgelehnt (InvalidCountry). Wähle „Als anderes Land anmelden“ und dann ein Land, um es erneut zu versuchen.",
+    "Xbox hat zu viele Anmeldeanfragen erhalten (HTTP 429). Warte, bevor du es erneut versuchst.",
+    "Xbox hat das ausgewählte Anmeldeland (%s) abgelehnt (InvalidCountry). Deaktiviere die Länderauswahl, um die Region deiner Verbindung zu verwenden.",
     "Brasilien",
     "Japan",
     "Südkorea",
@@ -366,6 +367,7 @@ constexpr Column kGerman = {
     "Ihre Spielebibliothek lädt sofort aus dem lokalen Cache ohne Wartezeiten beim Start", // TipInstantResume
     "Beim Spielen auf dem Touchpad nach unten wischen, um Lautstärke und Bitrate anzupassen", // TipInGameMenu
     "Hintergrund-Delta-Sync hält Katalog und Regallisten automatisch auf dem neuesten Stand", // TipBackgroundSync
+    "Besuche das Loft, dekoriere dein Zimmer, spiele Minispiele und baue dein Deck.", // TipVisitLoft
     // Settings descriptions
     "Ändert die Sprache der Benutzeroberfläche sowie die bevorzugte Audio- und Untertitelsprache in Cloud-Spielen", // SettingDescLanguage
     "Legt die maximale Streaming-Auflösung fest (1080p, 720p oder Beste). Wird beim nächsten Spielstart wirksam", // SettingDescResolution
@@ -429,12 +431,13 @@ constexpr Column kGerman = {
     "Erfordert Xbox Game Pass Ultimate für Cloud-Streaming", // GamePassRequired
     "In Warteschlange (Wartezeit unbestimmt • wartet seit %s)", // InQueueIndeterminate
     "In Warteschlange (geschätzte Wartezeit: %s • wartet seit %s)", // InQueueEstimated
+    "Xbox hat den Zugriff auf Fortnite verweigert (NoEntitlement). Öffne das Spiel über den QR-Code mit demselben Konto, um den Zugriff zu prüfen. Versuche es danach erneut in PSBox.", // FortniteAccessDenied
     "Xbox hat den Streamingzugriff auf dieses Spiel verweigert. Falls das Spiel in der Preview verfügbar ist, aktiviere die Preview-Funktionen in den PSBox-Einstellungen > Anmeldung prüfen oder in deinem Profil auf xbox.com/play.", // F2pPreviewRequiredDesc
     "Xbox hat den Streamingzugriff auf dieses Spiel verweigert. Prüfe bei Spielen in der Preview, ob die Preview-Funktionen in den PSBox-Einstellungen > Anmeldung prüfen oder in deinem Profil auf xbox.com/play aktiviert sind.", // F2pPreviewAccountNeededDesc
     "Spieler",                                   // MenuPlayer
     "Anschlag", // MenuStrum
     "Star Power durch Anheben", // MenuTilt
-    "Ihre Xbox-Cloud-Spielzeit ist aufgebraucht, deshalb hat der Xbox-Dienst die Sitzung beendet. Seit November 2026 begrenzt Xbox das Cloud-Gaming pro Monat: 15 Std. mit Game Pass Ultimate, 10 Std. mit Premium und 5 Std. mit Essential. Mehr Zeit: Ihre Optionen finden Sie auf xbox.com, oder Sie warten auf die Stunden des nächsten Monats.", // CloudTimeUp
+    "Dein Xbox-Konto hat das Zeitlimit für Cloud Gaming erreicht. Prüfe dein Guthaben auf xbox.com. Je nach Angebot kannst du Stunden kaufen, dein Abo upgraden oder auf die Erneuerung warten.", // CloudTimeUp
     "Die Sitzung wurde wegen Inaktivität beendet", // EndedIdle
     "%s verbleibend", // CloudTimeLeft
     "von %s", // CloudTimeOf
@@ -594,6 +597,42 @@ constexpr Column kGerman = {
     "Groß (115%)",                                                                    // UiScaleLarge
     "Sehr groß (130%)",                                                               // UiScaleExtraLarge
     "Vergrößert Menüs, Texte und Zeilen für bessere Lesbarkeit auf Fernsehern, Handhelds und Smartphones.", // SettingDescUiScale
+    "Zeigt den Loft-Tab an und aktiviert seine Hintergrunddienste.", // LoftSettingDescription
+    "Im Loft warten", // WaitInLoft
+    "SET 01 • NEU", // TcgLaunch
+    "Chroniken des Reiches", // TcgChronicles
+    "100 Sammelkarten aus Feuer, Eis, Natur, Licht und Schatten, darunter 10 exklusive Panoramakarten.", // TcgSetDescription
+    "Zum Booster-Shop", // TcgGoShop
+    "Duell gegen KI", // TcgAI
+    "Lokales Duell", // TcgLocal
+    "Online-Duell", // TcgOnline
+    "Booster-Shop", // TcgBoosters
+    "Deck-Editor", // TcgBuilder
+    "Album", // TcgAlbum
+    "Lehrling", // TcgApprentice
+    "Ritter", // TcgKnight
+    "Erzmagier", // TcgArchmage
+    "KI-Stufe", // TcgDifficulty
+    "Nicht verfügbar", // TcgUnavailable
+    "[Pfeile] Navigieren   •   [X / Enter] Bestätigen", // TcgNav
+    "[O / Esc] Loft verlassen", // TcgExit
+    "Deine Sammlung", // TcgCollection
+    "Seltenheitschancen", // TcgOdds
+    "Feuer", // TcgFire
+    "Eis", // TcgFrost
+    "Natur", // TcgNature
+    "Licht", // TcgLight
+    "Schatten", // TcgShadow
+    "Gewöhnlich", // TcgCommon
+    "Ungewöhnlich", // TcgUncommon
+    "Selten", // TcgRare
+    "Episch", // TcgEpic
+    "Legendär", // TcgLegendary
+    "Geöffnete Booster: %s", // TcgOpened
+    "1 Booster öffnen · %s Karten · %s Gold", // TcgBuyPack
+    "Unterstütze das Projekt sicher über Stripe und erhalte automatisch PSBox Gold auf dein Konto.", // TcgSupportGold
+    "Projekt unterstützen", // TcgSupportCta
+    "OFFIZIELLER SUPPORT", // TcgSupportBadge
     "Automatisch neu verbinden", // AutoReconnect
     "Nach Sitzungsende erneut für dasselbe Spiel anstellen.", // SettingDescAutoReconnect
     "Sitzung und Timer", // SessionPanel
@@ -661,5 +700,6 @@ constexpr Column kGerman = {
     "Launcher öffnen", // OpenCallOfDutyLauncher
     "Einzelne Spiele und Modi können einen Kauf oder ein Abo erfordern.", // CallOfDutyLauncherAccess
     "Automatische Fehlerberichte", // AutomaticReports
-    "Sendet technische Daten zu Fehlern und Abstürzen ohne Kontodaten oder vollständige Protokolle.", // SettingDescAutomaticReports
+    "Sendet Diagnosedaten und das Sitzungsprotokoll automatisch nach Entfernung sensibler Daten.", // SettingDescAutomaticReports
+    "Deine kostenlose 30-Minuten-Sitzung ist beendet. Du kannst dich erneut einreihen.", // FreeSessionEnded
 };

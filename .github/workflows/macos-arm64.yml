@@ -1,0 +1,48 @@
+name: macOS Apple Silicon
+on:
+  push:
+    branches: ['validation/macos-v1.9.4*', 'release/v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-26
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Build arm64 with the vendored SDL
+        run: |
+          test "$(uname -m)" = arm64
+          cmake -S deps/SDL -B build-sdl -G Ninja -DCMAKE_BUILD_TYPE=Release -DSDL_STATIC=ON -DSDL_SHARED=OFF -DSDL_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/sdl"
+          cmake --build build-sdl
+          cmake --install build-sdl
+          git clone -q --depth 1 --branch v1.4.309 https://github.com/KhronosGroup/Vulkan-Headers.git "$RUNNER_TEMP/headers"
+          cmake -S . -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=Release -DXCLOUD_DESKTOP_APP=ON -DSDL3_DIR="$RUNNER_TEMP/sdl/lib/cmake/SDL3" -DCMAKE_CXX_FLAGS="-I$RUNNER_TEMP/headers/include"
+          cmake --build build-mac --target psbox xcloud-tests
+          XCLOUD_DATA_DIR="$RUNNER_TEMP/unit-data" ctest --test-dir build-mac --output-on-failure
+      - name: Package and exercise the extracted application
+        env:
+          SDL_AUDIO_DRIVER: dummy
+        run: |
+          bash tools/macos/package-app.sh build-mac dist
+          cd dist
+          version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' 'PSBox Cloud Gaming.app/Contents/Info.plist')
+          zip="PSBox-macOS-arm64-v$version.zip"
+          ditto -c -k --keepParent 'PSBox Cloud Gaming.app' "$zip"
+          shasum -a 256 "$zip" > "$zip.sha256"
+          ditto -x -k "$zip" "$RUNNER_TEMP/extracted"
+          app="$RUNNER_TEMP/extracted/PSBox Cloud Gaming.app"
+          codesign --verify --deep --strict "$app"
+          cd "$RUNNER_TEMP"
+          env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH "$app/Contents/MacOS/psbox" --data-dir "$RUNNER_TEMP/data" --selftest "$RUNNER_TEMP/shots"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PSBox-macOS-arm64
+          path: |
+            dist/*.zip
+            dist/*.sha256

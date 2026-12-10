@@ -1,0 +1,166 @@
+services:
+  database-init:
+    image: python:3.13-slim
+    user: "0:0"
+    restart: "no"
+    network_mode: none
+    volumes:
+      - /mnt/NAS/psbox/database:/data
+      - /mnt/NAS/psbox/loft/truenas:/truenas
+    command: ["sh", "-ec", "mkdir -p /data/backups && chown -R 10001:10001 /data && chmod u+rwx /data /data/backups && chmod 0755 /truenas/caddy-duckdns /truenas/psbox-loft-replay"]
+
+  api:
+    image: psbox-loft-api:1.9.2-fast1
+    pull_policy: build
+    environment:
+      PSBOX_KOFI_TEST: "0"
+      PSBOX_KOFI_PRODUCTION: "0"
+      PSBOX_LOFT_REPLAY_BINARY: "/app/psbox-loft-replay"
+      PSBOX_STRIPE_LIVE_ENABLED: "1"
+      PSBOX_STRIPE_LIVE_PUBLIC: "1"
+      PSBOX_STRIPE_LIVE_KEY: "COLE_A_CHAVE_RK_LIVE"
+      PSBOX_STRIPE_LIVE_WEBHOOK_SECRET: "COLE_O_WHSEC_DO_DESTINO_LIVE"
+      PSBOX_STRIPE_LIVE_RETURN_URL: "https://psboxcloudgaming.duckdns.org/v1/stripe/return"
+    depends_on:
+      database-init:
+        condition: service_completed_successfully
+    build:
+      context: /mnt/NAS/psbox/loft
+      dockerfile: truenas/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 192m
+    cpus: 1.0
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -I
+        - -S
+        - -c
+        - 'import socket; s=socket.create_connection(("127.0.0.1", 8000), 2); s.sendall(b"GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n"); ok=b"200 OK" in s.recv(64); s.close(); raise SystemExit(0 if ok else 1)'
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    volumes:
+      - /mnt/NAS/psbox/database:/data
+      - /mnt/NAS/psbox/loft/economy.py:/app/economy.py:ro
+      - /mnt/NAS/psbox/loft/catalog.json:/app/catalog.json:ro
+      - /mnt/NAS/psbox/loft/truenas/psbox-loft-replay:/app/psbox-loft-replay:ro
+
+  https:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      database-init:
+        condition: service_completed_successfully
+      api:
+        condition: service_started
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    environment:
+      PSBOX_DOMAIN: "psboxcloudgaming.duckdns.org"
+      DUCKDNS_TOKEN: "COLE_O_TOKEN_DO_DUCKDNS"
+      XDG_CONFIG_HOME: "/data/config"
+    ports:
+      - "192.168.15.29:8443:443"
+    volumes:
+      - /mnt/NAS/psbox/loft/truenas/caddy-duckdns:/usr/bin/caddy:ro
+      - /mnt/NAS/psbox/loft/truenas/Caddyfile.duckdns:/etc/caddy/Caddyfile:ro
+      - /mnt/NAS/psbox/tls:/data
+
+  duckdns:
+    image: caddy:2-alpine
+    user: "10001:10001"
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 32m
+    cpus: 0.1
+    pids_limit: 16
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    environment:
+      DUCKDNS_SUBDOMAINS: "psboxcloudgaming"
+      DUCKDNS_TOKEN: "COLE_O_TOKEN_DO_DUCKDNS"
+    command:
+      - sh
+      - -c
+      - |
+        last=""
+        while true; do
+          body=$$(curl -fsS --max-time 15 "https://www.duckdns.org/update?domains=$${DUCKDNS_SUBDOMAINS}&token=$${DUCKDNS_TOKEN}&ip=" 2>/dev/null | head -c 64 || echo ERR)
+          if [ "$$body" != "OK" ]; then
+            echo "duckdns unexpected: $$body"
+            last="ERR"
+          elif [ "$$last" != "OK" ]; then
+            echo "duckdns: OK"
+            last="OK"
+          fi
+          sleep 300
+        done
+
+  backup:
+    image: python:3.13-slim
+    user: "10001:10001"
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 96m
+    cpus: 0.25
+    pids_limit: 32
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    depends_on:
+      database-init:
+        condition: service_completed_successfully
+      api:
+        condition: service_started
+    volumes:
+      - /mnt/NAS/psbox/database:/data
+      - /mnt/NAS/psbox/loft/truenas/backup-verify.py:/app/backup-verify.py:ro
+    command:
+      - sh
+      - -c
+      - |
+        while [ ! -s /data/economy.sqlite ]; do sleep 2; done
+        while true; do
+          python3 /app/backup-verify.py /data/economy.sqlite /data/backups --keep 30 || echo "LOFT_BACKUP_ERR"
+          sleep 21600
+        done

@@ -12,6 +12,9 @@
 #include "build_id.h"  // generated: XC_BUILD_ID (cmake/build_id.cmake)
 
 #include "app/app_state.h"
+#ifdef PSBOX_LOFT_ECONOMY_ORIGIN
+#include "app/loft_presence.h"
+#endif
 #include "app/autoplay.h"
 #include "app/crash_guard.h"
 #include "app/library.h"
@@ -37,6 +40,7 @@
 #include "net/http.h"
 #include "media/audio_out.h"
 #include "media/audio_queue.h"
+#include "media/loft_music.h"
 #include "platform/platform.h"
 #include "ui/app_ui.h"
 #include "ui/strings.h"
@@ -228,7 +232,8 @@ struct Core {
     std::optional<ui::Canvas> canvas;           // made once the UI has its settings
     std::optional<StreamScreen> streamScreen;   // the game's menu and what is laid over it; made once the worker runs
     input::ControllerState prev{}, pad{};
-    bool appMenuKeyBefore = false, homeKeyBefore = false, backKeyBefore = false;  // F12 / Home / Back held at the last pass
+    bool spaceHeldBefore = false, spaceControlsHand = false;
+    bool appMenuKeyBefore = false, homeKeyBefore = false, backKeyBefore = false, escKeyBefore = false;  // F12 / Home / Back / Esc held at the last pass
     uint8_t mouseButtonsBefore = 0;      // the mouse buttons at the last pass (a press chooses a key)
     std::vector<uint8_t> swallowedKeys;  // keys pressed to be chosen, kept from the screens until let go
     bool kbmConnected = false;                              // a USB keyboard or mouse in use
@@ -392,22 +397,7 @@ bool coreStartup() {
         // in, and reading the account file it could write it at the same time as the real one.)
         if (ctx.xblAuth.empty()) return false;
 
-        auto lib = currentLibrary();
-        if (lib) {
-            std::unordered_set<std::string> seenKeys;
-            auto addTile = [&](const ui::GameTile& t) {
-                std::string k = !t.productId.empty() ? t.productId : (!t.xboxTitleId.empty() ? t.xboxTitleId : t.name);
-                if (!k.empty() && seenKeys.insert(k).second) {
-                    ctx.ownedGames.push_back(t);
-                }
-            };
-            for (const auto& t : lib->owned()) addTile(t);
-            for (const auto& t : lib->gamePassSearchPool()) addTile(t);
-            for (const auto& t : lib->librarySearchPool()) addTile(t);
-            for (const auto& r : lib->rows()) {
-                for (const auto& t : r.tiles) addTile(t);
-            }
-        }
+        if (g_ui) ctx.ownedGames = g_ui->catalogForTrophySync();
 
         std::unordered_set<std::string> disabledXboxIds;
         std::unordered_set<std::string> disabledNames;
@@ -447,22 +437,20 @@ bool coreStartup() {
         ctx.progressCb = [](bool loading, int done, int total, const std::string& title) {
             if (g_ui) {
                 if (g_ui->screen() == ui::Screen::Streaming || g_ui->screen() == ui::Screen::Launching) {
-                    g_ui->setTrophySyncing(false);
+                    g_ui->setTrophySyncProgress(false);
                     return;
                 }
-                g_ui->setTrophySyncing(loading);
                 std::string label = ui::tr(ui::Str::SyncingTrophies);
                 if (total > 0) label += " (" + std::to_string(done) + "/" + std::to_string(total) + ")";
                 if (!title.empty()) label += " - " + title;
-                g_ui->setLoading(loading, done, total, label);
+                g_ui->setTrophySyncProgress(loading, std::max(0, done), std::max(0, total), label);
             }
         };
 
         ctx.completeCb = [](int totalTitles, int totalTrophies, const std::string& err) {
             if (g_ui) {
-                g_ui->setTrophySyncing(false);
+                g_ui->setTrophySyncProgress(false);
                 if (g_ui->screen() != ui::Screen::Streaming && g_ui->screen() != ui::Screen::Launching) {
-                    g_ui->setLoading(false, totalTitles, totalTitles);
                     if (!err.empty()) {
                         std::string failMsg = ui::trf(ui::Str::TrophySyncFailedToast, err);
                         platform::notify(failMsg);
@@ -1065,6 +1053,7 @@ bool coreStartup() {
         initialLib->setWishlist(g_settings.wishlist);
         if (initialLib->loadCache(true)) {
             setInitialLibrary(initialLib);
+            if (!initialLib->subscription().empty()) g_ui->setSubscription(initialLib->subscription());
             g_ui->setCatalogState(initialLib->rows(), initialLib->owned(), initialLib->purchasable(),
                                   initialLib->ownedKnown(), initialLib->gamePassMember(),
                                   initialLib->gamePassSearchPool(), initialLib->librarySearchPool());
@@ -1075,14 +1064,45 @@ bool coreStartup() {
     }
     g_ui->setCaps(uiCaps());
     g_core->canvas.emplace(display::kWidth, display::kHeight);
+    if (shell::caps().window && input::anyPadCaps().kind == input::PadKind::None) {
+        ui::g_keyboardHints = true;
+    }
     shell::setMouseHandler([](const shell::MouseEvent& mev) {
         if (!g_ui || g_ui->screen() == ui::Screen::Streaming) return;
+        static float s_lastMx = -1000.0f, s_lastMy = -1000.0f;
+        bool activateKb = false;
+        if (mev.kind == shell::MouseEvent::Kind::Move) {
+            if (s_lastMx < -500.0f) {
+                s_lastMx = mev.x;
+                s_lastMy = mev.y;
+            } else if (std::hypot(mev.x - s_lastMx, mev.y - s_lastMy) >= 4.0f) {
+                s_lastMx = mev.x;
+                s_lastMy = mev.y;
+                activateKb = true;
+            }
+        } else if (mev.kind == shell::MouseEvent::Kind::ButtonDown ||
+                   mev.kind == shell::MouseEvent::Kind::Wheel) {
+            s_lastMx = mev.x;
+            s_lastMy = mev.y;
+            activateKb = true;
+        }
+        if (activateKb) {
+            if (g_core) g_core->keyboardActiveAt = Core::now0();
+            if (!ui::g_keyboardHints.load()) {
+                ui::g_keyboardHints = true;
+                g_ui->invalidate();
+                if (g_core && g_core->streamScreen) g_core->streamScreen->redrawMenu();
+            }
+        }
         ui::UiEvent ev;
         if (mev.kind == shell::MouseEvent::Kind::Move) {
             ev = g_ui->onMouseMove(mev.x, mev.y);
         } else if (mev.kind == shell::MouseEvent::Kind::ButtonDown) {
             ev = g_ui->onMouseDown(mev.x, mev.y, mev.button);
+        } else if (mev.kind == shell::MouseEvent::Kind::ButtonUp) {
+            ev = g_ui->onMouseUp(mev.x, mev.y, mev.button);
         } else if (mev.kind == shell::MouseEvent::Kind::Wheel) {
+            g_ui->setMouseCursor(mev.x, mev.y, true);
             ev = g_ui->onMouseWheel(mev.wheelX, mev.wheelY);
         }
         if (ev.action != ui::Action::None && g_core) {
@@ -1111,7 +1131,7 @@ bool coreStartup() {
         } else if (g_lastCrash.found) {
             std::string previous;
             platform::readFile(platform::dataDir() + "/xcloud.prev.log", previous);
-            report::queueAutomatic(g_lastCrash.kind, g_lastCrash.stage, report::logExcerpt(previous, false, 30));
+            report::queueAutomatic(g_lastCrash.kind, g_lastCrash.stage, report::logExcerpt(previous, false, 30), prevLogPath);
         }
     }
     if (!net::initTls(g_autoplay.badCa ? platform::assetDir() + "/missing.pem" : platform::caBundlePath())) {
@@ -1247,6 +1267,9 @@ void Core::dispatchUiAction(const ui::UiEvent& ev) {
             // A desktop: the sign-in page, the report form, the release page.
             bool ok = shell::openUrl(ev.url);
             XC_LOGI("browser: %s (a link of %zu characters)", ok ? "opened" : "could not be opened", ev.url.size());
+            if (g_ui && ev.url.starts_with("https://checkout.stripe.com/")) {
+                g_ui->notifyLoftSupportBrowserResult(ok);
+            }
             break;
         }
         case ui::Action::CopyClipboard: {
@@ -1358,12 +1381,23 @@ bool Core::frame() {
         const auto previousScreen = stageScreen;
         stageScreen = sc;
         static const char* const kNames[] = {"splash", "sign-in", "home", "game page", "launching",
-                                             "streaming", "error", "settings", "updating"};
+                                             "streaming", "error", "settings", "updating", "loft"};
         size_t i = static_cast<size_t>(sc);
         if (sc != ui::Screen::Streaming && sc != ui::Screen::Launching && i < std::size(kNames)) crash::setStage(kNames[i]);
-        if (sc == ui::Screen::Error && g_autoplay.title.empty() && automaticReportsEnabled())
-            report::queueAutomatic("ui-error", kNames[static_cast<size_t>(previousScreen)]);
+        if (sc == ui::Screen::Error && g_autoplay.title.empty() && automaticReportsEnabled()) {
+            auto names = g_ui->consoleNames();
+            names.push_back(g_ui->gamertag());
+            for (int padIndex = 0; padIndex < input::kMaxPads; ++padIndex)
+                names.push_back(input::padUserName(padIndex));
+            report::queueAutomatic("ui-error", kNames[static_cast<size_t>(previousScreen)], log::recentLogs(),
+                                   platform::dataDir() + "/xcloud.log", names);
+        }
         postStreamFramePending = previousScreen == ui::Screen::Streaming && sc == ui::Screen::Home;
+#ifdef PSBOX_LOFT_ECONOMY_ORIGIN
+        if (sc == ui::Screen::Streaming || previousScreen == ui::Screen::Streaming) {
+            nudgeLoftPresencePoll();
+        }
+#endif
         if (postStreamFramePending) {
             crash::setStage("return to catalog");
             XC_LOGI("post-stream: main loop returned to catalog");
@@ -1374,6 +1408,9 @@ bool Core::frame() {
             openReport("Closed unexpectedly: " + g_lastCrash.kind + " while " + g_lastCrash.stage, true,
                        ui::tr(ui::Str::CrashedLastTime), g_lastCrash.crash);
         }
+    }
+    if (g_ui && g_autoplay.title.empty()) {
+        g_ui->stepActiveUsage(platform::nowMs(), shell::hasFocus(), crash::isSuspended());
     }
     // A Microsoft service refused for the console's clock: said once, even
     // if signing in worked (only some content then fails to load). Only
@@ -1398,7 +1435,15 @@ bool Core::frame() {
     if (g_restartWanted) shell::restartOrExit();
     // Gyro aiming moves the aim in a game, not the app's menu.
     input::setGyroActive(g_ui->screen() == ui::Screen::Streaming && (!streamScreen->menuOpen() || streamScreen->gyroLiveTest()));
-    input::poll(pad);
+    const bool tcgOpen = g_ui->screen() == ui::Screen::Loft && g_ui->isLoftTcgMode();
+    int tcgPad = -1;
+    if (tcgOpen) {
+        for (int i = 0; i < input::kMaxPads; ++i) {
+            if (input::padConnected(i) && (tcgPad < 0 || input::padActiveAt(i) > input::padActiveAt(tcgPad)))
+                tcgPad = i;
+        }
+    }
+    if (tcgPad < 0 || !input::pollPad(tcgPad, pad)) input::poll(pad);
     autoplayPad(pad);
     input::ControllerState vpad0;
     bool vconn0 = false;
@@ -1410,9 +1455,10 @@ bool Core::frame() {
     // playing as player 1 join pad 0 (the others: stream_screen.cpp), but
     // the one whose in-game menu is up.
     const bool streaming = g_ui->screen() == ui::Screen::Streaming;
-    // A library refresh that came back incomplete is tried again by itself, on the home screen only
-    // (never over a game, a dialog or another command).
-    if (uint64_t due = g_libraryRetryAt.load(); due && platform::nowMs() >= due && g_ui->screen() == ui::Screen::Home) {
+    // Keep retrying an incomplete library while browsing or using the Loft.
+    const auto currentScreen = g_ui->screen();
+    if (uint64_t due = g_libraryRetryAt.load(); due && platform::nowMs() >= due &&
+        (currentScreen == ui::Screen::Home || currentScreen == ui::Screen::Loft)) {
         int none = kNone;
         if (g_command.compare_exchange_strong(none, kReloadLibrary)) {
             g_libraryRetryAt = 0;
@@ -1446,9 +1492,9 @@ bool Core::frame() {
         // switches them to the keyboard's keys, the controller back.
         bool keyPressed = std::any_of(kbm.keys.begin(), kbm.keys.end(), [](const input::KeyEvent& k) { return k.pressed; });
         bool padUsed = pad.btnA || pad.btnB || pad.btnX || pad.btnY || pad.dpadUp || pad.dpadDown || pad.dpadLeft ||
-                       pad.dpadRight || pad.btnL1 || pad.btnR1 || pad.btnOptions || pad.btnTouchpad ||
-                       std::abs(pad.leftStickX) > 0.5f || std::abs(pad.leftStickY) > 0.5f ||
-                       std::abs(pad.rightStickX) > 0.5f || std::abs(pad.rightStickY) > 0.5f;
+                       pad.dpadRight || pad.btnR3 || pad.btnL3 || pad.triggerL2 > 0.25f || pad.triggerR2 > 0.25f || pad.btnL1 || pad.btnR1 || pad.btnOptions || pad.btnTouchpad ||
+                       std::abs(pad.leftStickX) > 0.25f || std::abs(pad.leftStickY) > 0.25f ||
+                       std::abs(pad.rightStickX) > 0.25f || std::abs(pad.rightStickY) > 0.25f;
         bool keyboard = ui::g_keyboardHints;
         if (keyPressed || kbm.moved) keyboard = true, keyboardActiveAt = now0();
         else if (padUsed) {
@@ -1465,7 +1511,7 @@ bool Core::frame() {
         // The controller's glyphs: those of the pad driving the menus (the
         // first connected one, which input::poll() reads), kept while none
         // is connected. The PS5's pads are DualSense: always PlayStation.
-        const input::PadKind kind = input::anyPadCaps().kind;
+        const input::PadKind kind = tcgPad >= 0 ? input::padCaps(tcgPad).kind : input::anyPadCaps().kind;
         const ui::GlyphStyle style = ui::glyphStyleFor(kind);
         if (kind != input::PadKind::None && style != ui::g_glyphStyle) {
             ui::g_glyphStyle = style;
@@ -1505,6 +1551,11 @@ bool Core::frame() {
         }
         if (pressedButtons & 4) { // Middle click
             ui::UiEvent mev = g_ui->onMouseDown(s_mouseCursorX, s_mouseCursorY, 2);
+            if (mev.action != ui::Action::None) dispatchUiAction(mev);
+        }
+        uint8_t releasedButtons = ~kbm.buttons & mouseButtonsBefore;
+        if (releasedButtons & 1) {
+            ui::UiEvent mev = g_ui->onMouseUp(s_mouseCursorX, s_mouseCursorY, 1);
             if (mev.action != ui::Action::None) dispatchUiAction(mev);
         }
         if (kbm.wheel != 0) {
@@ -1578,16 +1629,56 @@ bool Core::frame() {
                 std::find(swallowedKeys.begin(), swallowedKeys.end(), vk) == swallowedKeys.end())
                 swallowedKeys.push_back(vk);
     }
+    bool escPressed = false;
+    bool shiftHeld = false;
+    const bool loftKart = g_ui->isLoftKartMode();
+    // The race uses the physical Cross/A and Circle/B even if they swap in menus.
+    const bool kartPhysicalButtons = loftKart && input::circleConfirms() && g_ui->isLoftKartMode(true);
+    const bool kartCross = pad.btnB;
+    const bool kartCircle = pad.btnA;
+    bool kartKeyboardConfirm = false;
+    bool kartKeyboardBack = false;
+    float wasdStickX = 0.0f, wasdStickY = 0.0f;
     if ((!inGame || streamScreen->menuOpen()) && !capturing) {
         std::vector<uint8_t> navKeys;
         for (uint8_t vk : kbm.held)
             if (std::find(swallowedKeys.begin(), swallowedKeys.end(), vk) == swallowedKeys.end()) navKeys.push_back(vk);
-        if (shell::caps().window && typing) {
+        if (shell::caps().window && typing && g_ui->screen() != ui::Screen::Loft) {
             navKeys.clear();
-        } else if (shell::caps().window) {
+        } else if (shell::caps().window &&
+                   (inGame || (g_ui->screen() != ui::Screen::Home && g_ui->screen() != ui::Screen::Error))) {
             navKeys.erase(std::remove(navKeys.begin(), navKeys.end(), uint8_t{0x2E}), navKeys.end());
         }
+        if (g_ui->isLoftInventoryMode()) {
+            input::extractWasdStick(navKeys, wasdStickX, wasdStickY);
+        }
+        const bool escKey = std::find(navKeys.begin(), navKeys.end(), uint8_t{0x1B}) != navKeys.end();
+        escPressed = escKey && !escKeyBefore;
+        escKeyBefore = escKey;
+        shiftHeld = std::any_of(navKeys.begin(), navKeys.end(),
+                                [](uint8_t vk) { return vk == 0x10 || vk == 0xA0 || vk == 0xA1; });
+        auto space = std::find(navKeys.begin(), navKeys.end(), uint8_t{0x20});
+        const bool spaceHeld = space != navKeys.end();
+        if (spaceHeld && !spaceHeldBefore) spaceControlsHand = g_ui->isLoftTcgMode(true);
+        spaceHeldBefore = spaceHeld;
+        if (spaceHeld && spaceControlsHand) {
+            navKeys.erase(space);
+            pad.btnTouchpad = true;
+        }
         input::keyboardToPad(navKeys, pad);
+        if (loftKart) {
+            const auto keyHeld = [&](uint8_t key) {
+                return std::find(navKeys.begin(), navKeys.end(), key) != navKeys.end();
+            };
+            if (keyHeld('W') || keyHeld(0x26)) pad.triggerR2 = 1.0f;
+            if (keyHeld('S') || keyHeld(0x28)) pad.triggerL2 = 1.0f;
+            kartKeyboardConfirm = keyHeld(0x0D) || keyHeld(0x20);
+            kartKeyboardBack = keyHeld(0x08);
+        }
+        if (tcgOpen && shiftHeld) pad.btnL3 = true;
+    } else {
+        escKeyBefore = false;
+        spaceHeldBefore = false;
     }
     kbmConnected = kbm.keyboard || kbm.mouse || g_autoplay.kbHints;
     if (int shown = keyboardIconSlot(); shown != keyboardIconShown) {
@@ -1716,25 +1807,55 @@ bool Core::frame() {
     // The in-game menu a USB controller opened: that controller alone moves in it.
     if (usbMenuOwner >= 0) input::pollUsbPadSlot(usbMenuOwner, pad);
     ui::NavInput nav;
-    nav.up = up.update(pad.dpadUp || pad.leftStickY < -0.6f, now);
-    nav.down = down.update(pad.dpadDown || pad.leftStickY > 0.6f, now);
-    nav.left = left.update(pad.dpadLeft || pad.leftStickX < -0.6f, now);
-    nav.right = right.update(pad.dpadRight || pad.leftStickX > 0.6f, now);
+    const bool loftInv = g_ui->isLoftInventoryMode();
+    nav.up = up.update(pad.dpadUp || (!loftInv && pad.leftStickY < -0.6f), now);
+    nav.down = down.update(pad.dpadDown || (!loftInv && pad.leftStickY > 0.6f), now);
+    nav.left = left.update(pad.dpadLeft || (!loftInv && pad.leftStickX < -0.6f), now);
+    nav.right = right.update(pad.dpadRight || (!loftInv && pad.leftStickX > 0.6f), now);
+    nav.upHeld = pad.dpadUp;
+    nav.downHeld = pad.dpadDown;
+    nav.leftHeld = pad.dpadLeft;
+    nav.rightHeld = pad.dpadRight;
     nav.accept = pad.btnA && !prev.btnA;
     nav.acceptHeld = pad.btnA;
     nav.back = (pad.btnB && !prev.btnB) || (!inGame && backPressed);
+    if (kartPhysicalButtons) {
+        nav.accept = kartCross && !prev.btnB;
+        nav.acceptHeld = kartCross || kartKeyboardConfirm;
+        nav.back = (kartCircle && !prev.btnA) || (kartKeyboardBack && !prev.btnB) || backPressed;
+    }
+    nav.esc = escPressed;
     nav.options = pad.btnOptions && !prev.btnOptions;
     nav.l1 = pad.btnL1 && !prev.btnL1;
+    nav.l1Held = pad.btnL1;
     nav.r1 = pad.btnR1 && !prev.btnR1;
+    nav.r1Held = pad.btnR1;
+    nav.driftHeld = shiftHeld;
     nav.square = pad.btnX && !prev.btnX;    // Square (Xbox X)
+    nav.squareHeld = pad.btnX;
     nav.triangle = pad.btnY && !prev.btnY;  // Triangle (Xbox Y)
     nav.r3 = pad.btnR3 && !prev.btnR3;
     nav.l3 = pad.btnL3 && !prev.btnL3;
     nav.l2 = pad.triggerL2 > 0.5f && prev.triggerL2 <= 0.5f;
     nav.r2 = pad.triggerR2 > 0.5f && prev.triggerR2 <= 0.5f;
+    nav.viewPressed = pad.btnTouchpad && !prev.btnTouchpad;
     nav.touchpad = pad.btnTouchpad;
     nav.stickX = pad.leftStickX;
     nav.stickY = pad.leftStickY;
+    if (loftInv) {
+        if (std::abs(wasdStickX) > std::abs(nav.stickX)) nav.stickX = wasdStickX;
+        if (std::abs(wasdStickY) > std::abs(nav.stickY)) nav.stickY = wasdStickY;
+    }
+    if (loftKart) {
+        if (std::abs(nav.stickX) < 0.05f && (pad.dpadLeft || pad.dpadRight)) {
+            nav.stickX = (pad.dpadRight ? 1.f : 0.f) - (pad.dpadLeft ? 1.f : 0.f);
+        }
+    } else if (std::abs(nav.stickX) < 0.05f && std::abs(nav.stickY) < 0.05f &&
+               (pad.dpadLeft || pad.dpadRight || pad.dpadUp || pad.dpadDown) &&
+               g_ui->isLoftExploreMode()) {
+        nav.stickX = (pad.dpadRight ? 1.f : 0.f) - (pad.dpadLeft ? 1.f : 0.f);
+        nav.stickY = (pad.dpadDown ? 1.f : 0.f) - (pad.dpadUp ? 1.f : 0.f);
+    }
     nav.dpadLeft = dpadLeft.update(pad.dpadLeft, now);
     nav.dpadRight = dpadRight.update(pad.dpadRight, now);
     nav.rawLX = pad.rawLeftX, nav.rawLY = pad.rawLeftY, nav.rawRX = pad.rawRightX, nav.rawRY = pad.rawRightY;
@@ -1832,7 +1953,16 @@ bool Core::frame() {
     dispatchUiAction(ev);
     autoplayScreens(*canvas, now);
 
-    if (haveDisplay && g_ui->needsRedraw(now)) {
+    bool drawMenu = haveDisplay;
+#ifdef __APPLE__
+    // The launch screen can outlive the first VideoToolbox frames. Let video own
+    // the display during that transition, but draw the catalog immediately on exit.
+    if (g_ui->screen() == ui::Screen::Launching) {
+        const uint64_t lastVideoMs = app::g_lastVideoPresentMs.load(std::memory_order_relaxed);
+        if (lastVideoMs && (now < lastVideoMs || now - lastVideoMs < 150)) drawMenu = false;
+    }
+#endif
+    if (drawMenu && g_ui->needsRedraw(now)) {
 #if defined(__ANDROID__)
         // Frame pacing in UI menus: clamp redraws to 60 FPS (~16ms) to prevent Mailbox GPU churn
         static uint64_t lastUiPresentMs = 0;
@@ -1874,10 +2004,22 @@ bool Core::frame() {
     return true;
 }
 
-bool coreFrame() { return g_core->frame(); }
+bool coreFrame() {
+#ifdef PSBOX_LOFT_ECONOMY_ORIGIN
+    pollLoftPresence();
+#endif
+    const bool keepRunning = g_core->frame();
+    media::updateLoftMusic(keepRunning && g_ui ? g_ui->loftAudioScene() : media::LoftAudioScene{});
+    return keepRunning;
+}
 
 void onEnteredBackground() {
     XC_LOGI("lifecycle: onEnteredBackground");
+    media::setLoftMusicBackgrounded(true);
+    if (g_ui) g_ui->flushActiveUsage();
+#ifdef PSBOX_LOFT_ECONOMY_ORIGIN
+    pauseLoftPresence();
+#endif
     {
         std::lock_guard<std::mutex> lock(g_settingsMutex);
         g_settings.save(settingsPath());
@@ -1889,6 +2031,8 @@ void onEnteredBackground() {
 
 void onEnteredForeground() {
     XC_LOGI("lifecycle: onEnteredForeground");
+    media::setLoftMusicBackgrounded(false);
+    if (g_ui) g_ui->resetActiveUsageAnchor();
     if (g_player && g_player->running()) {
         bool micEnabled = false;
         {
@@ -1902,6 +2046,11 @@ void onEnteredForeground() {
 
 void onSystemPressure(bool terminating) {
     XC_LOGI("lifecycle: onSystemPressure (terminating=%d)", terminating);
+    if (g_ui) g_ui->flushActiveUsage();
+#ifdef PSBOX_LOFT_ECONOMY_ORIGIN
+    if (terminating) stopLoftPresence();
+    else pauseLoftPresence();
+#endif
     {
         std::lock_guard<std::mutex> lock(g_settingsMutex);
         g_settings.save(settingsPath());
@@ -1922,6 +2071,11 @@ void coreShutdown() {
     // _exit() afterwards, so no static destructor races a thread still
     // running.
     XC_LOGI("=== PSBox Cloud Gaming closing ===");
+    media::stopLoftMusic();
+    if (g_ui) g_ui->flushActiveUsage();
+#ifdef PSBOX_LOFT_ECONOMY_ORIGIN
+    stopLoftPresence();
+#endif
     stopWebServer();
     const uint64_t start = platform::nowMs();
     requestQuit();

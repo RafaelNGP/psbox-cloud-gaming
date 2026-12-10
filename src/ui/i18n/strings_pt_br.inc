@@ -221,8 +221,9 @@ constexpr Column kPortugueseBR = {
     "Desativado (o do console)",
     "Entrar como outro país",
     "O xCloud será informado de que o login vem do país escolhido. A Microsoft não permite isso: use por sua conta e risco. Os jogos podem vir de servidores distantes, com mais atraso. Dá para mudar depois em Configurações.",
-    "O xCloud recusou o login. O jogo na nuvem pode não ser oferecido no seu país, ou a conta pode não ter um plano do Game Pass com jogos na nuvem.",
-    "O xCloud recusou o login, mesmo como %s. Provavelmente a conta não tem um plano do Game Pass com jogos na nuvem.",
+    "O Xbox recusou o país detectado no login (InvalidCountry). Use “Entrar como outro país” e escolha um país para tentar novamente.",
+    "O Xbox recebeu muitas tentativas de login (HTTP 429). Aguarde antes de tentar novamente.",
+    "O Xbox recusou o país selecionado (%s) no login (InvalidCountry). Para usar a região da sua conexão, desative a seleção de país.",
     "Brasil",
     "Japão",
     "Coreia do Sul",
@@ -366,6 +367,7 @@ constexpr Column kPortugueseBR = {
     "Sua biblioteca carrega instantaneamente do cache local persistente ao iniciar o app", // TipInstantResume
     "Deslize para baixo no Touchpad durante a partida para ajustar volume, bitrate e stream", // TipInGameMenu
     "A sincronização em segundo plano mantém seu catálogo e estantes sempre atualizados", // TipBackgroundSync
+    "Visite o Loft para decorar sua sala, jogar minigames e montar seu deck.", // TipVisitLoft
     // Settings descriptions
     "Altera o idioma da interface do aplicativo e a preferência de áudio e legendas nos jogos da nuvem", // SettingDescLanguage
     "Define a resolução máxima do fluxo de vídeo transmitido (1080p, 720p ou Melhor). Vale a partir do próximo jogo", // SettingDescResolution
@@ -429,12 +431,13 @@ constexpr Column kPortugueseBR = {
     "Requer assinatura Xbox Game Pass Ultimate para streaming na nuvem", // GamePassRequired
     "Na fila (tempo estimado indeterminado • aguardando há %s)", // InQueueIndeterminate
     "Na fila (tempo estimado: %s • aguardando há %s)", // InQueueEstimated
+    "O Xbox recusou o acesso ao Fortnite (NoEntitlement). Abra o jogo pelo QR code com a mesma conta para verificar o acesso e depois tente novamente no PSBox.", // FortniteAccessDenied
     "O Xbox recusou o acesso ao streaming deste jogo. Se o jogo estiver disponível em Preview, ative Recursos Preview nas Configurações do PSBox > Verificar meu login ou no seu perfil em xbox.com/play.", // F2pPreviewRequiredDesc
     "O Xbox recusou o acesso ao streaming deste jogo. Para jogos disponíveis em Preview, confira se os Recursos Preview estão ativados nas Configurações do PSBox > Verificar meu login ou no seu perfil em xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Jogador",                                   // MenuPlayer
     "Palhetada", // MenuStrum
     "Star Power ao levantar", // MenuTilt
-    "Seu tempo de jogo na nuvem do Xbox acabou, então o serviço do Xbox encerrou a sessão. Desde novembro de 2026, o Xbox limita o jogo na nuvem por mês: 15 h no Game Pass Ultimate, 10 h no Premium e 5 h no Essential. Para ter mais tempo, veja as opções em xbox.com, ou espere as horas do próximo mês.", // CloudTimeUp
+    "Sua conta Xbox atingiu o limite de horas de jogo na nuvem. Consulte seu saldo em xbox.com. Se disponível, compre mais horas, faça upgrade da assinatura ou aguarde a renovação do saldo.", // CloudTimeUp
     "O streaming foi encerrado por inatividade", // EndedIdle
     "%s restantes", // CloudTimeLeft
     "de %s", // CloudTimeOf
@@ -594,6 +597,42 @@ constexpr Column kPortugueseBR = {
     "Grande (115%)",                                                                  // UiScaleLarge
     "Muito Grande (130%)",                                                            // UiScaleExtraLarge
     "Aumenta textos, menus e espaçamento das listas para facilitar a leitura em TVs, portáteis e celulares.", // SettingDescUiScale
+    "Exibe a aba Loft e ativa os serviços do Loft em segundo plano.", // LoftSettingDescription
+    "Esperar no Loft", // WaitInLoft
+    "SET #01 • LANÇAMENTO", // TcgLaunch
+    "Crônicas do Reino", // TcgChronicles
+    "100 cartas colecionáveis entre Fogo, Gelo, Natureza, Luz e Sombra — com 10 Full-Arts panorâmicas exclusivas!", // TcgSetDescription
+    "Ir para Loja de Boosters", // TcgGoShop
+    "Duelo contra IA", // TcgAI
+    "Duelo Local", // TcgLocal
+    "Duelo Online", // TcgOnline
+    "Loja de Boosters", // TcgBoosters
+    "Deck Builder", // TcgBuilder
+    "Álbum", // TcgAlbum
+    "Aprendiz", // TcgApprentice
+    "Cavaleiro", // TcgKnight
+    "Arquimago", // TcgArchmage
+    "Dificuldade IA", // TcgDifficulty
+    "Indisponível", // TcgUnavailable
+    "[Setas] Navegar   •   [X / Enter] Confirmar", // TcgNav
+    "[O / Esc] Sair do Loft", // TcgExit
+    "Sua coleção", // TcgCollection
+    "Probabilidades", // TcgOdds
+    "Fogo", // TcgFire
+    "Gelo", // TcgFrost
+    "Natureza", // TcgNature
+    "Luz", // TcgLight
+    "Sombra", // TcgShadow
+    "Comum", // TcgCommon
+    "Incomum", // TcgUncommon
+    "Rara", // TcgRare
+    "Épica", // TcgEpic
+    "Lendária", // TcgLegendary
+    "Pacotes abertos: %s", // TcgOpened
+    "Abrir 1 booster · %s cartas · %s Gold", // TcgBuyPack
+    "Apoie o projeto com segurança via Stripe e receba PSBox Gold automaticamente na sua conta.", // TcgSupportGold
+    "Apoiar o Projeto", // TcgSupportCta
+    "APOIO OFICIAL", // TcgSupportBadge
     "Reconexão Automática", // AutoReconnect
     "Entra na fila do mesmo jogo quando a sessão termina.", // SettingDescAutoReconnect
     "Sessão e contador", // SessionPanel
@@ -661,5 +700,6 @@ constexpr Column kPortugueseBR = {
     "Abrir launcher", // OpenCallOfDutyLauncher
     "Alguns jogos e modos podem exigir compra ou assinatura.", // CallOfDutyLauncherAccess
     "Relatórios automáticos de falha", // AutomaticReports
-    "Envia dados técnicos sobre erros detectados e travamentos, sem dados da conta ou logs completos.", // SettingDescAutomaticReports
+    "Envia automaticamente diagnósticos e o log da sessão com os dados sensíveis removidos.", // SettingDescAutomaticReports
+    "Sua sessão gratuita de 30 minutos terminou. Você pode entrar na fila novamente.", // FreeSessionEnded
 };

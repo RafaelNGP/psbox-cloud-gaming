@@ -221,8 +221,9 @@ constexpr Column kFrench = {
     "Désactivé (celui de la console)",
     "Se connecter depuis un autre pays",
     "xCloud sera informé que la connexion vient du pays choisi. Microsoft ne l'autorise pas : utilisez-le à vos risques. Les jeux peuvent alors venir de serveurs éloignés, avec plus de latence. Modifiable plus tard dans Paramètres.",
-    "xCloud a refusé la connexion. Le jeu dans le cloud n'est peut-être pas proposé dans votre pays, ou le compte n'a pas d'abonnement Game Pass avec le jeu dans le cloud.",
-    "xCloud a refusé la connexion, même en choisissant %s. Le compte n'a probablement pas d'abonnement Game Pass avec le jeu dans le cloud.",
+    "Xbox a refusé le pays détecté lors de la connexion (InvalidCountry). Choisissez « Se connecter depuis un autre pays », puis sélectionnez un pays pour réessayer.",
+    "Xbox a reçu trop de demandes de connexion (HTTP 429). Patientez avant de réessayer.",
+    "Xbox a refusé le pays sélectionné (%s) lors de la connexion (InvalidCountry). Désactivez la sélection du pays pour utiliser la région de votre connexion.",
     "Brésil",
     "Japon",
     "Corée du Sud",
@@ -366,6 +367,7 @@ constexpr Column kFrench = {
     "Votre bibliothèque se charge instantanément depuis le cache local sans écran d'attente", // TipInstantResume
     "Glissez vers le bas sur le pavé tactile en jeu pour ajuster volume, débit et diffusion", // TipInGameMenu
     "La synchronisation en arrière-plan maintient votre catalogue et vos listes à jour", // TipBackgroundSync
+    "Visitez le Loft pour décorer votre salon, jouer aux mini-jeux et créer votre deck.", // TipVisitLoft
     // Settings descriptions
     "Modifie la langue de l'interface de l'application et les préférences audio et sous-titres dans les jeux du cloud", // SettingDescLanguage
     "Définit la résolution vidéo maximale (1080p, 720p ou Meilleure disponible). Prend effet au prochain lancement", // SettingDescResolution
@@ -429,12 +431,13 @@ constexpr Column kFrench = {
     "Nécessite un abonnement Xbox Game Pass Ultimate pour le cloud gaming", // GamePassRequired
     "En file d'attente (temps indéterminé • attente depuis %s)", // InQueueIndeterminate
     "En file d'attente (temps estimé : %s • attente depuis %s)", // InQueueEstimated
+    "Xbox a refusé l’accès à Fortnite (NoEntitlement). Ouvrez le jeu via le QR code avec le même compte pour vérifier votre accès, puis réessayez dans PSBox.", // FortniteAccessDenied
     "Xbox a refusé l’accès à ce jeu en streaming. Si le jeu est disponible en Preview, activez les Fonctionnalités Preview dans les Paramètres de PSBox > Vérifier ma connexion ou dans votre profil sur xbox.com/play.", // F2pPreviewRequiredDesc
     "Xbox a refusé l’accès à ce jeu en streaming. Pour les jeux disponibles en Preview, vérifiez que les Fonctionnalités Preview sont activées dans les Paramètres de PSBox > Vérifier ma connexion ou dans votre profil sur xbox.com/play.", // F2pPreviewAccountNeededDesc
     "Joueur",                                    // MenuPlayer
     "Grattage", // MenuStrum
     "Star Power en levant", // MenuTilt
-    "Votre temps de jeu dans le cloud Xbox est écoulé : le service Xbox a fermé la session. Depuis novembre 2026, Xbox limite le jeu dans le cloud chaque mois : 15 h avec le Game Pass Ultimate, 10 h avec Premium et 5 h avec Essential. Pour avoir plus de temps, consultez les options sur xbox.com, ou attendez les heures du mois prochain.", // CloudTimeUp
+    "Votre compte Xbox a atteint sa limite de jeu en nuage. Consultez votre solde sur xbox.com. Selon les options disponibles, achetez des heures, changez de formule ou attendez le renouvellement.", // CloudTimeUp
     "La session s’est terminée pour inactivité", // EndedIdle
     "%s restantes", // CloudTimeLeft
     "sur %s", // CloudTimeOf
@@ -594,6 +597,42 @@ constexpr Column kFrench = {
     "Grand (115%)",                                                                   // UiScaleLarge
     "Très grand (130%)",                                                              // UiScaleExtraLarge
     "Agrandit les menus, les textes et les lignes pour faciliter la lecture sur téléviseurs, consoles portables et mobiles.", // SettingDescUiScale
+    "Affiche l’onglet Loft et active ses services en arrière-plan.", // LoftSettingDescription
+    "Attendre dans le Loft", // WaitInLoft
+    "SÉRIE 01 • LANCEMENT", // TcgLaunch
+    "Chroniques du royaume", // TcgChronicles
+    "100 cartes à collectionner entre Feu, Glace, Nature, Lumière et Ombre, dont 10 illustrations panoramiques exclusives.", // TcgSetDescription
+    "Visiter la boutique", // TcgGoShop
+    "Duel contre IA", // TcgAI
+    "Duel local", // TcgLocal
+    "Duel en ligne", // TcgOnline
+    "Boutique de boosters", // TcgBoosters
+    "Éditeur de decks", // TcgBuilder
+    "Album", // TcgAlbum
+    "Apprenti", // TcgApprentice
+    "Chevalier", // TcgKnight
+    "Archimage", // TcgArchmage
+    "Difficulté IA", // TcgDifficulty
+    "Indisponible", // TcgUnavailable
+    "[Flèches] Naviguer   •   [X / Entrée] Confirmer", // TcgNav
+    "[O / Échap] Quitter le Loft", // TcgExit
+    "Votre collection", // TcgCollection
+    "Probabilités", // TcgOdds
+    "Feu", // TcgFire
+    "Glace", // TcgFrost
+    "Nature", // TcgNature
+    "Lumière", // TcgLight
+    "Ombre", // TcgShadow
+    "Commune", // TcgCommon
+    "Peu commune", // TcgUncommon
+    "Rare", // TcgRare
+    "Épique", // TcgEpic
+    "Légendaire", // TcgLegendary
+    "Boosters ouverts : %s", // TcgOpened
+    "Ouvrir 1 booster · %s cartes · %s Gold", // TcgBuyPack
+    "Soutenez le projet en toute sécurité via Stripe et recevez automatiquement du PSBox Gold sur votre compte.", // TcgSupportGold
+    "Soutenir le Projet", // TcgSupportCta
+    "SOUTIEN OFFICIEL", // TcgSupportBadge
     "Reconnexion automatique", // AutoReconnect
     "À la fin de la session, rejoint la file pour le même jeu.", // SettingDescAutoReconnect
     "Session et compteur", // SessionPanel
@@ -661,5 +700,6 @@ constexpr Column kFrench = {
     "Ouvrir le lanceur", // OpenCallOfDutyLauncher
     "Certains jeux et modes peuvent nécessiter un achat ou un abonnement.", // CallOfDutyLauncherAccess
     "Rapports d’erreur automatiques", // AutomaticReports
-    "Envoie des données techniques sur les erreurs et plantages, sans données de compte ni journaux complets.", // SettingDescAutomaticReports
+    "Envoie automatiquement les diagnostics et le journal de session après suppression des données sensibles.", // SettingDescAutomaticReports
+    "Votre session gratuite de 30 minutes est terminée. Vous pouvez rejoindre la file à nouveau.", // FreeSessionEnded
 };

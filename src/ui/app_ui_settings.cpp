@@ -651,6 +651,8 @@ std::vector<std::string> AppUi::settingOptions(int row) const {
     } else if (row == 14) {
         // So do the controller buttons'.
         out = {tr(settings_.padMap == input::defaultPadMap() ? Str::ProfileDefault : Str::ProfileCustom)};
+    } else if (row == 29) {
+        out = {tr(Str::Deactivated), tr(Str::Activated)};
     } else if (row == kAutoReconnectSetting) {
         for (int i = 0; i < app::sessionChoiceCounts[app::Reconnect]; ++i) out.push_back(sessionChoiceLabel(app::Reconnect, i));
     } else if (row == 15) {
@@ -714,6 +716,7 @@ int AppUi::settingSelected(int row) const {
     if (row == 16) return settings_.queueReadyAlert ? 1 : 0;
     if (row == 20) return std::clamp(settings_.videoDecoder, 0, 1);
     if (row == 21) return std::clamp(settings_.audioHaptics, 0, 3);
+    if (row == 29) return settings_.loftEnabled ? 1 : 0;
     if (row == kAutoReconnectSetting) return settings_.sessionPrefs.general[app::Reconnect];
     if (row == 24) return settings_.syncTrophies ? 1 : 0;
     if (row == 26) {
@@ -840,6 +843,8 @@ void AppUi::applySetting(int row, int index) {
         settings_.automaticReports = (index == 1);
     } else if (row == 21) {
         settings_.audioHaptics = std::clamp(index, 0, 3);
+    } else if (row == 29) {
+        setLoftEnabledLocked(index == 1);
     } else if (row == kAutoReconnectSetting) {
         settings_.sessionPrefs.general[app::Reconnect] = index;
     } else if (row == 27) {
@@ -1229,7 +1234,7 @@ void AppUi::drawSettings(Canvas& c) {
     }
 
     fonts_.bold.draw(c, tr(Str::Settings), hasTouch ? (kMargin + 72) : kMargin, 116, 46, kWhite);
-    if (loading_) {
+    if (loading_ || trophySyncing_) {
         drawLoadingBar(c, kW - kMargin - 480, 100, 480, lastRender_);
     }
     const char* labels[kSettingRows] = {tr(Str::Language),      tr(Str::Resolution),    tr(Str::Region),
@@ -1241,7 +1246,7 @@ void AppUi::drawSettings(Canvas& c) {
                                         tr(Str::CheckSignIn),   tr(Str::NetworkTest),   tr(Str::SupportProject),
                                         tr(Str::VideoDecoder),  tr(Str::AudioHaptics),  tr(Str::AutomaticReports),
                                         tr(Str::ResetSettings), tr(Str::SyncTrophies),  tr(Str::RemoveTrophies),
-                                        tr(Str::FpsLimit),      tr(Str::StoreCountry),  tr(Str::UiScale)};
+                                        tr(Str::FpsLimit),      tr(Str::StoreCountry),  tr(Str::UiScale), "PSBox Loft"};
     constexpr int kRowW = kSettingsRowW, kRowPx = kSettingsRowPx;
     const int kRowH = settingsRowH(settings_.uiScale);
     const int kGap = settingsGap(settings_.uiScale);
@@ -1332,10 +1337,10 @@ void AppUi::drawSettings(Canvas& c) {
             } else if (i == 5) {
                 // The confirm button, as the button itself.
                 drawFaceButton(c, fonts_.bold, settings_.circleConfirms ? kIconCircle : kIconCross, vx - 16.0f, cy, 16);
-            } else if (i == 24 && (trophySyncing_ || (loading_ && !loadingLabel_.empty()))) {
+            } else if (i == 24 && (trophySyncing_)) {
                 std::string value = tr(Str::SyncingTrophies);
-                if (loadingTotal_ > 0) {
-                    value += " " + std::to_string(loadingDone_) + "/" + std::to_string(loadingTotal_);
+                if (trophySyncTotal_ > 0) {
+                    value += " " + std::to_string(trophySyncDone_) + "/" + std::to_string(trophySyncTotal_);
                 }
                 if (fonts_.regular.measure(value, kRowPx) > maxValW - 28) value = fonts_.regular.fit(value, kRowPx, maxValW - 28);
                 int w = fonts_.regular.measure(value, kRowPx);
@@ -1389,6 +1394,7 @@ void AppUi::drawSettings(Canvas& c) {
         Str::SettingDescFpsLimit,
         Str::SettingDescStoreCountry,
         Str::SettingDescUiScale,
+        Str::LoftSettingDescription,
     };
     if (settingsRow_ >= 0 && settingsRow_ <= kAutoReconnectSetting) {
         const char* desc = settingsRow_ < kSettingRows ? tr(kSettingDescs[settingsRow_]) :
@@ -1540,7 +1546,7 @@ void AppUi::drawSettings(Canvas& c) {
         } else if (settingsRow_ == 16) {
             drawHints(c, {{kIconCross, tr(Str::Change)}, {kIconSquare, tr(Str::TestSound)}, {kIconTriangle, tr(Str::ReportProblem)}, {kIconCircle, tr(Str::Back)}});
         } else if (settingsRow_ == 24) {
-            if (trophySyncing_ || (loading_ && !loadingLabel_.empty())) {
+            if (trophySyncing_) {
                 drawHints(c, {{kIconCircle, tr(Str::Back)}});
             } else if (settings_.syncTrophies) {
                 drawHints(c, {{kIconCross, tr(Str::Change)}, {kIconSquare, tr(Str::RunSyncTrophies)}, {kIconTriangle, tr(Str::ReportProblem)}, {kIconCircle, tr(Str::Back)}});

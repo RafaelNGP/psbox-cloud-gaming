@@ -4,8 +4,43 @@
 #include <ctime>
 #include "ui/app_ui_internal.h"
 #include "app/shell.h"
+#include "loft/loft_screen.h"
 
 namespace xc::ui {
+
+UiEvent AppUi::takeLoftSupportEvent() {
+    UiEvent event;
+    if (!loft_) return event;
+    std::string copiedPin;
+    if (loft_->tcgUi().consumeClipboardRequest(copiedPin)) {
+        event.action = Action::CopyClipboard;
+        event.clipboardText = std::move(copiedPin);
+        return event;
+    }
+    if (!loft_->tcgUi().consumeSupportRequest()) return event;
+    const bool liveCheckout = loftSnapshot_["stripeLiveCheckout"].asBool();
+    if ((liveCheckout || loftSnapshot_["stripeTestCheckout"].asBool()) && loftWriter_) {
+        auto request = json::Value::object();
+        request.set(liveCheckout ? "stripeLiveCheckout" : "stripeTestCheckout", true);
+        request.set("amountMinor", loft_->tcgUi().supportAmountMinor());
+        const auto reply = loftWriter_(std::move(request));
+        const auto url = reply["checkoutUrl"].str();
+        if (reply["amountMinor"].asInt() == loft_->tcgUi().supportAmountMinor() &&
+            url.starts_with("https://checkout.stripe.com/") && url.find_first_of("\r\n") == std::string::npos &&
+            url.find('\0') == std::string::npos) {
+            if (caps_.console || !caps_.openUrl) {
+                loft_->tcgUi().showSupportQr(url);
+                dirty_ = true;
+            } else {
+                event.action = Action::OpenUrl;
+                event.url = url;
+            }
+            return event;
+        }
+    }
+    loft_->tcgUi().showCheckoutUnavailable();
+    return event;
+}
 
 void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
     // Caller holds mutex_.
@@ -30,6 +65,10 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
         return;
     }
     if (in.l1 || in.r1) {
+        if (settings_.loftEnabled && ((tab_ == Tab::Consoles && in.r1) || (tab_ == Tab::GamePass && in.l1))) {
+            openLoftLocked();
+            return;
+        }
         // Game Pass, Your games, My consoles, round.
         int n = static_cast<int>(tab_) + (in.r1 ? 1 : 2);
         tab_ = static_cast<Tab>(n % 3);
@@ -248,6 +287,12 @@ UiEvent AppUi::onMouseMove(float x, float y) {
     if (screen_ == Screen::Streaming || screen_ == Screen::Splash) {
         return ev;
     }
+    if (screen_ == Screen::Loft && !reportOpen_) {
+        if (loft_) {
+            loft_->handlePointer(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)), false, 0);
+        }
+        return ev;
+    }
     if (screen_ == Screen::Home && quitPrompt_) {
         constexpr int kButtonW = 300, kButtonH = 72, kPanelW = 2 * kButtonW + 24 + 112, kPanelH = 250;
         Rect panel{(kW - kPanelW) / 2, (kH - kPanelH) / 2 - 30, kPanelW, kPanelH};
@@ -404,6 +449,18 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
     return handlePointerDown(x, y, button, true);
 }
 
+UiEvent AppUi::onMouseUp(float x, float y, int button) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    UiEvent ev;
+    mouseCursorX_ = std::clamp(x, 0.0f, 1919.0f);
+    mouseCursorY_ = std::clamp(y, 0.0f, 1079.0f);
+    if (screen_ == Screen::Loft && !reportOpen_ && button == 1 && loft_) {
+        loft_->handlePointerUp(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)));
+        dirty_ = true;
+    }
+    return ev;
+}
+
 UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) {
     std::lock_guard<std::mutex> lock(mutex_);
     UiEvent ev;
@@ -418,6 +475,37 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
     }
     dirty_ = true;
     if (screen_ == Screen::Streaming || screen_ == Screen::Splash) {
+        return ev;
+    }
+    if (button == 1 && canEnterQueueLoft() && x >= 740 && x < 1180 && y >= 700 && y < 760) {
+        enterQueueLoftLocked();
+        return ev;
+    }
+    if (queuedLoftFadeStart_ != 0) return ev;
+    if (screen_ == Screen::Loft && !reportOpen_) {
+        if (button == 3) {
+            if (loft_ && loft_->handlePointer(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)), true, 0, 3)) {
+                if (loft_->wantsClose()) closeLoftLocked();
+                dirty_ = true;
+                return ev;
+            }
+            NavInput backIn{};
+            backIn.back = true;
+            if (loft_ && loft_->handleInput(backIn)) {
+                closeLoftLocked();
+            }
+            dirty_ = true;
+            return ev;
+        }
+        if (button == 1) {
+            if (loft_) {
+                loft_->handlePointer(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)), true, 0, 1);
+                if (loft_->wantsClose()) closeLoftLocked();
+                ev = takeLoftSupportEvent();
+            }
+            dirty_ = true;
+            return ev;
+        }
         return ev;
     }
     if (button == 3) {
@@ -687,16 +775,21 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
 
     // Check top bar tabs
     if (screen_ == Screen::Home && !updatePrompt_ && !quitPrompt_ && !reportOpen_ && y >= 34 && y <= 110) {
-        const char* labels[3] = {tr(Str::TabGamePass), tr(Str::YourGames), tr(Str::TabConsoles)};
+        const char* labels[4] = {tr(Str::TabGamePass), tr(Str::YourGames), tr(Str::TabConsoles), "Loft"};
         constexpr int kPx = 22, kPad = 26, kGap = 12;
-        int widths[3], total = 0;
-        for (int i = 0; i < 3; ++i) {
+        const int tabCount = settings_.loftEnabled ? 4 : 3;
+        int widths[4], total = 0;
+        for (int i = 0; i < tabCount; ++i) {
             widths[i] = fonts_.semibold.measure(labels[i], kPx) + 2 * kPad;
-            total += widths[i + 0] + (i ? kGap : 0);
+            total += widths[i] + (i ? kGap : 0);
         }
         int tabX = (kW - total) / 2;
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < tabCount; ++i) {
             if (x >= tabX - 8 && x < tabX + widths[i] + 8) {
+                if (i == 3) {
+                    openLoftLocked();
+                    return ev;
+                }
                 tab_ = static_cast<Tab>(i);
                 searching_ = false;
                 searchOnKeys_ = false;
@@ -961,7 +1054,7 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
         }
         const GameTile* g = &detail_;
         if (g->productId.empty() && g->titleId.empty()) return ev;
-        bool isF2P = isFreeGame(*g);
+        bool isF2P = isFreeGameLocked(*g);
         bool effectivePlayable = isEffectivePlayableLocked(*g);
         auto inRect = [&](const Rect& r) {
             return r.w > 0 && r.h > 0 && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
@@ -1185,6 +1278,33 @@ UiEvent AppUi::onMouseWheel(float dx, float dy) {
     if (screen_ == Screen::Streaming || screen_ == Screen::Splash) {
         return ev;
     }
+    if (screen_ == Screen::Loft && !reportOpen_) {
+        if (loft_) {
+            const uint64_t nowMs = platform::nowMs();
+            if (nowMs > loftLastWheelMs_ + 260 || (loftWheelAccumY_ * dy < 0.0f)) {
+                loftWheelAccumY_ = 0.0f;
+            }
+            loftLastWheelMs_ = nowMs;
+            loftWheelAccumY_ += dy;
+            int wheelDelta = 0;
+            if (std::abs(loftWheelAccumY_) >= 1.0f) {
+                if (nowMs >= loftLastWheelStepMs_ + 55) {
+                    wheelDelta = (loftWheelAccumY_ > 0.0f) ? 1 : -1;
+                    loftWheelAccumY_ = 0.0f;
+                    loftLastWheelStepMs_ = nowMs;
+                } else {
+                    loftWheelAccumY_ = std::clamp(loftWheelAccumY_, -1.0f, 1.0f);
+                }
+            }
+            if (wheelDelta != 0) {
+                loft_->handlePointer(static_cast<int>(std::lround(mouseCursorX_)),
+                                     static_cast<int>(std::lround(mouseCursorY_)),
+                                     false, wheelDelta);
+                if (loft_->wantsClose()) closeLoftLocked();
+            }
+        }
+        return ev;
+    }
     if (screen_ == Screen::Home && updatePrompt_ && showingUpdateNotes_) {
         updateNotesScroll_ = std::clamp(updateNotesScroll_ - static_cast<int>(dy * 2), 0, updateNotesMaxScroll_);
         dirty_ = true;
@@ -1252,6 +1372,10 @@ UiEvent AppUi::onTouch(const app::shell::TouchEvent& ev) {
     if (screen_ == Screen::Streaming || screen_ == Screen::Splash) return uiEv;
 
     uint64_t now = platform::nowMs();
+    if (screen_ == Screen::Loft && loft_ && loft_->handleTouch(ev)) {
+        if (touchTracker_.active && touchTracker_.fingerId == ev.fingerId) touchTracker_ = {};
+        return uiEv;
+    }
     constexpr float kTouchSlopSq = 256.0f; // 16px threshold
 
     if (ev.kind == app::shell::TouchEvent::Kind::Down) {
@@ -1920,7 +2044,7 @@ UiEvent AppUi::handleLocked(const NavInput& in) {
                 break;
             }
             {
-                bool isF2P = isFreeGame(detail_);
+                bool isF2P = isFreeGameLocked(detail_);
                 bool effectivePlayable = isEffectivePlayableLocked(detail_);
                 bool hasAchievements = effectivePlayable && !detail_.xboxTitleId.empty();
                 if (!hasAchievements && detailButtonFocus_ == 1) {
@@ -1958,11 +2082,12 @@ UiEvent AppUi::handleLocked(const NavInput& in) {
             break;
         case Screen::Launching:
             if (in.back) ev.action = Action::CancelLaunch;
+            else if (in.accept) enterQueueLoftLocked();
             break;
         case Screen::Error:
             if (!errorGame_.titleId.empty() || !errorGame_.productId.empty()) {
                 if (in.accept) {
-                    if ((isFreeGame(errorGame_) || errorGame_.freeInStore) && !errorGame_.playable) {
+                    if ((isFreeGameLocked(errorGame_) || errorGame_.freeInStore) && !errorGame_.playable) {
                         ev.action = Action::ClaimFreeGame;
                         ev.game = errorGame_;
                         ev.game.freeInStore = true;
@@ -2004,6 +2129,14 @@ UiEvent AppUi::handleLocked(const NavInput& in) {
                 ev.reportWhat = error_;
             }
             break;
+        case Screen::Loft:
+            if (queuedLoftFadeStart_ != 0) return ev;
+            if (loft_ && loft_->handleInput(in)) {
+                closeLoftLocked();
+            }
+            ev = takeLoftSupportEvent();
+            dirty_ = true;
+            return ev;
         default: break;
     }
     // Sign out: hold TOUCHPAD for 5 s on the home or error screen.

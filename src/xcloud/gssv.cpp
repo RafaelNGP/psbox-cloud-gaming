@@ -292,9 +292,14 @@ bool GssvClient::login(const auth::XblToken& gssvXsts, std::string& err) {
         platform::sleepMs(1000u << std::min(attempt - 1, 3));
     }
     loginStatus_ = r.status;
+    auto invalidCountry = [](const json::Value& error) {
+        return error["code"].str() == "InvalidCountry" || error["errorCode"].str() == "InvalidCountry";
+    };
+    invalidCountry_ = r.status == 403 && j && (invalidCountry(*j) || invalidCountry((*j)["errorDetails"]));
     if (!r.ok() || !j || !(*j)["gsToken"].isString()) {
-        err = "xCloud login failed: " + describe(r);
-        if (r.status == 403) err += " (no Game Pass plan with cloud gaming, or xCloud is not available in this region)";
+        if (invalidCountry_) err = "xCloud login failed: HTTP 403 InvalidCountry";
+        else if (r.status == 429) err = "xCloud login failed: HTTP 429";
+        else err = "xCloud login failed: " + describe(r);
         return false;
     }
     if (std::getenv("XC_DUMP_LOGIN")) {

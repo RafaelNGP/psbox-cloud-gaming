@@ -412,7 +412,8 @@ struct PooledConn {
     mbedtls_ssl_config conf;
     uint64_t lastUsedMs = 0;
 
-    PooledConn() = default;
+    mbedtls_x509_crt privateCa;
+    PooledConn() { mbedtls_x509_crt_init(&privateCa); }
     PooledConn(const PooledConn&) = delete;
     PooledConn& operator=(const PooledConn&) = delete;
     // No close_notify: a write that could block (or hit a dropped peer) for
@@ -422,6 +423,7 @@ struct PooledConn {
             mbedtls_ssl_free(&ssl);
             mbedtls_ssl_config_free(&conf);
         }
+        mbedtls_x509_crt_free(&privateCa);
         closeSocket(fd);
     }
 };
@@ -602,7 +604,8 @@ Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
     Response resp;
     stale = false;
     const uint64_t t0 = platform::nowMs();
-    auto conn = reuse ? ConnectionPool::instance().acquire(url.host, url.port) : nullptr;
+    const bool isolated = !req.privateCaPath.empty() || !req.connectAddress.empty();
+    auto conn = reuse && !isolated ? ConnectionPool::instance().acquire(url.host, url.port) : nullptr;
     const bool isReused = conn != nullptr;
     if (isReused) setTimeouts(conn->fd, req.timeoutMs);
     uint64_t tConnected = t0;
@@ -616,7 +619,7 @@ Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
             XC_LOGI("slow request %s%s: connect %llu ms, TLS %llu ms, total %llu ms", url.host.c_str(),
                     url.path.substr(0, 40).c_str(), static_cast<unsigned long long>(tConnected - t0),
                     static_cast<unsigned long long>(tHandshake - tConnected), static_cast<unsigned long long>(total));
-        if (conn && canKeepAlive) ConnectionPool::instance().release(std::move(conn));
+        if (conn && canKeepAlive && !isolated) ConnectionPool::instance().release(std::move(conn));
         conn.reset();
         return resp;
     };
@@ -630,7 +633,7 @@ Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
         conn = std::make_unique<PooledConn>();
         conn->host = url.host;
         conn->port = url.port;
-        conn->fd = connectTcpSocket(url.host, url.port, req.timeoutMs, resp.error);
+        conn->fd = connectTcpSocket(req.connectAddress.empty() ? url.host : req.connectAddress, url.port, req.timeoutMs, resp.error);
         if (!conn->fd.valid()) return resp;
         tConnected = platform::nowMs();
         tHandshake = tConnected;
@@ -643,8 +646,14 @@ Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
                                              MBEDTLS_SSL_PRESET_DEFAULT);
         if (rc) return finish("ssl_config_defaults: " + tlsError(rc));
         mbedtls_ssl_conf_authmode(&conn->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
-        mbedtls_ssl_conf_ca_chain(&conn->conf, &g.ca, nullptr);
-        VerifyChainCtx verifyCtx{&g.ca, url.host.c_str(), 0};
+        auto* ca = &g.ca;
+        if (!req.privateCaPath.empty()) {
+            if (mbedtls_x509_crt_parse_file(&conn->privateCa, req.privateCaPath.c_str()) != 0)
+                return finish("cannot load private service CA");
+            ca = &conn->privateCa;
+        }
+        mbedtls_ssl_conf_ca_chain(&conn->conf, ca, nullptr);
+        VerifyChainCtx verifyCtx{ca, url.host.c_str(), 0};
         mbedtls_ssl_conf_verify(&conn->conf, verifyPeerChainCallback, &verifyCtx);
         mbedtls_ssl_conf_rng(&conn->conf, mbedtls_ctr_drbg_random, &g.drbg);
         if ((rc = mbedtls_ssl_setup(&conn->ssl, &conn->conf))) return finish("ssl_setup: " + tlsError(rc));
@@ -695,7 +704,8 @@ Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
 
     size_t sent = 0;
     while (sent < out.size()) {
-        int rc = mbedtls_ssl_write(&conn->ssl, reinterpret_cast<const unsigned char*>(out.data() + sent), out.size() - sent);
+        int rc = mbedtls_ssl_write(&conn->ssl, reinterpret_cast<const unsigned char*>(out.data() + sent),
+                                   std::min<size_t>(out.size() - sent, 16384));
         if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
         if (rc < 0) {
             if (isReused) return staleReuse();  // the server never got the whole request

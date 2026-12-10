@@ -15,10 +15,14 @@ set(ENABLE_WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
 list(PREPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake/modules")
 find_package(MbedTLS REQUIRED)
 
+# configuration.cpp uses standard algorithms on every platform.
+include(${CMAKE_SOURCE_DIR}/cmake/apply_patch.cmake)
+xc_apply_patch(${CMAKE_SOURCE_DIR}/deps/libdatachannel
+               ${CMAKE_SOURCE_DIR}/cmake/deps/libdatachannel-algorithm.patch)
+
 # PS4 needs a few edits to libdatachannel and libjuice (ps4/patches/README.md). They
 # are kept in this repo and applied here, so a clean checkout builds the same thing.
 if(XC_TARGET_PS4)
-    include(${CMAKE_SOURCE_DIR}/cmake/apply_patch.cmake)
     xc_apply_patch(${CMAKE_SOURCE_DIR}/deps/libdatachannel/deps/libjuice
                    ${CMAKE_SOURCE_DIR}/ps4/patches/libjuice.patch)
     xc_apply_patch(${CMAKE_SOURCE_DIR}/deps/libdatachannel

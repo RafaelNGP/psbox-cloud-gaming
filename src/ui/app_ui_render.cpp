@@ -4,6 +4,7 @@
 #include <cstdint>
 #include "ui/app_ui_internal.h"
 #include "ui/cloud_time.h"
+#include "loft/loft_screen.h"
 
 #include <algorithm>
 
@@ -18,6 +19,7 @@ void AppUi::drawPads(Canvas& c) {
 bool AppUi::needsRedraw(uint64_t nowMs) const {
     std::lock_guard<std::mutex> lock(mutex_);
     if (screen_ == Screen::Streaming) return false;
+    if (screen_ == Screen::Loft) return dirty_ || nowMs - lastRender_ >= 16;
     if (dirty_ || animating_) return true;
     if (mouseCursorVisible_ && nowMs >= mouseCursorVisibleUntil_) return true;
     // A desktop's toast came or went (the PS5 sends system notifications).
@@ -319,8 +321,7 @@ void AppUi::drawHints(Canvas& c, const std::vector<std::pair<int, const char*>>&
             c.strokeRect(pad, kGray, 2, 6);
             x -= 10;
         } else if (icon == kIconOptions) {
-            c.fillRect({x - 4, static_cast<int>(cy) - 11, 2 * kR + 8, 22}, rgba(255, 255, 255, 40), 11);
-            for (int k = -1; k <= 1; ++k) c.line(cx - 8, cy + k * 5, cx + 8, cy + k * 5, 2, kGray);
+            drawPlayStationOptionsButton(c, cx, cy, kR, kGray);
         } else {
             drawFaceButton(c, fonts_.bold, icon, cx, cy, kR);
         }
@@ -487,10 +488,11 @@ void AppUi::drawSignIn(Canvas& c, uint64_t nowMs) {
 
 void AppUi::drawTabs(Canvas& c) {
     // Centred pills in the top bar, between "L1" and "R1".
-    const char* labels[3] = {tr(Str::TabGamePass), tr(Str::YourGames), tr(Str::TabConsoles)};
+    const char* labels[4] = {tr(Str::TabGamePass), tr(Str::YourGames), tr(Str::TabConsoles), "Loft"};
     constexpr int kPx = 22, kPad = 26, kGap = 12, kH = 44, kY = 50;
-    int widths[3], total = 0;
-    for (int i = 0; i < 3; ++i) {
+    const int tabCount = settings_.loftEnabled ? 4 : 3;
+    int widths[4], total = 0;
+    for (int i = 0; i < tabCount; ++i) {
         widths[i] = fonts_.semibold.measure(labels[i], kPx) + 2 * kPad;
         total += widths[i] + (i ? kGap : 0);
     }
@@ -502,8 +504,8 @@ void AppUi::drawTabs(Canvas& c) {
         fonts_.bold.draw(c, name, cx - fonts_.bold.measure(name, 16) / 2, fonts_.bold.centeredY(r.y, r.h, 16), 16, kGray);
     };
     shoulder(g_keyboardHints ? "Q" : buttonName(g_glyphStyle, PadButton::L1), x - 40);
-    for (int i = 0; i < 3; ++i) {
-        bool on = static_cast<int>(tab_) == i;
+    for (int i = 0; i < tabCount; ++i) {
+        bool on = (i < 3) && (static_cast<int>(tab_) == i);
         Rect r{x, kY, widths[i], kH};
         if (on) c.fillRect(r, kWhite, kH / 2);
         fonts_.semibold.draw(c, labels[i], x + kPad, fonts_.semibold.centeredY(kY, kH, kPx), kPx, on ? kBg : kGray);
@@ -585,14 +587,14 @@ void AppUi::drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, b
     int maxLeftW = std::max(40, rightBadgeLeft - (x + 10) - 4);
     const char* planBadge = planBadgeLabel(t.plan);
     uint8_t myPlan = xcloud::planTier(subscription_);
-    bool otherPlan = planBadge && (!t.playable || (myPlan > 0 && !xcloud::planIncludes(myPlan, t.plan, isFreeGame(t))));
+    bool otherPlan = planBadge && (!t.playable || (myPlan > 0 && !xcloud::planIncludes(myPlan, t.plan, isFreeGameLocked(t))));
     bool showPlan = otherPlan || (planBadge && searching_ && tab_ == Tab::GamePass && filterPlan_ > 0 && t.friends.empty());
-    bool isF2P = isFreeGame(t);
+    bool isF2P = isFreeGameLocked(t);
     bool effectivePlayable = isEffectivePlayableLocked(t);
     if (!effectivePlayable && !t.playable && (isF2P || t.purchasable)) {
         c.fillRect({x, y, kCard, kCard}, rgba(0, 0, 0, 70), 10);
         auto price = prices_.find(t.productId);
-        bool free = isFreeGame(t);
+        bool free = isFreeGameLocked(t);
         std::string label = free                               ? tr(Str::Free)
                             : price != prices_.end()           ? price->second.now
                                                                : tr(Str::BuyBadge);
@@ -1224,7 +1226,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
     if (!drawHero(c, nowMs, g->heroUrl, true)) {
         // No hero art (yet): the cover, until the art arrives and fades in.
         drawBackground(c);
-        if (g->playable || !g->purchasable || isFreeGame(*g)) {  // paid games show their QR code there instead
+        if (g->playable || !g->purchasable || isFreeGameLocked(*g)) {  // paid games show their QR code there instead
             if (auto img = images_.get(g->tileUrl, kCover, kCover)) c.drawImage(*img, cover.x, cover.y, 255, 16);
             else c.fillRect(cover, kPlaceholder, 16);
         }
@@ -1303,7 +1305,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
     y += 10;
     const bool isModernWarfareIII = g->titleId == "CALLOFDUTYMODERNWARFAREIII";
     bool isFreePlayer = isFreeAccountLocked();
-    bool isF2P = isFreeGame(*g);
+    bool isF2P = isFreeGameLocked(*g);
     bool effectivePlayable = isEffectivePlayableLocked(*g);
     // Shorter for a free or purchasable game, whose page also has the hint and Play/price below.
     int descLines = !effectivePlayable && !g->playable && (isF2P || g->purchasable) ? 4 : 6;
@@ -1317,7 +1319,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
         // Free to play: "Get Free" button to claim license directly; Paid: price & store QR.
         int ty = y + 30;
         auto price = prices_.find(g->productId);
-        bool free = isFreeGame(*g);
+        bool free = isFreeGameLocked(*g);
         if (free) {
             // Free to play: "Get Free" button to claim license directly.
             fonts_.bold.draw(c, tr(Str::Free), kMargin, ty, 52, kWhite);
@@ -1538,6 +1540,11 @@ void AppUi::drawLaunching(Canvas& c, uint64_t nowMs) {
     drawCentered(c, fonts_.bold, launching_.name, 500, 48, kWhite);
     drawCentered(c, fonts_.semibold, tr(Str::GettingReady), 576, 30, kGray);
     drawCentered(c, fonts_.regular, status_, 630, 26, kDim);
+    if (canEnterQueueLoft()) {
+        c.fillRect({740, 700, 440, 60}, rgba(28, 52, 65, 240), 18);
+        c.strokeRect({740, 700, 440, 60}, kGreen, 2, 18);
+        drawCentered(c, fonts_.semibold, tr(Str::WaitInLoft), 717, 22, kWhite);
+    }
     // Helpful tips rotating every ~7 seconds from when the launching screen opened.
     static constexpr Str kTips[] = {
         Str::TipTouchpadMenu,
@@ -1560,6 +1567,7 @@ void AppUi::drawLaunching(Canvas& c, uint64_t nowMs) {
         Str::TipInstantResume,
         Str::TipInGameMenu,
         Str::TipBackgroundSync,
+        Str::TipVisitLoft,
     };
     constexpr size_t kTipCount = sizeof(kTips) / sizeof(kTips[0]);
     if (!launchingStartMs_) {
@@ -1572,8 +1580,10 @@ void AppUi::drawLaunching(Canvas& c, uint64_t nowMs) {
     }
     uint64_t elapsedMs = nowMs >= launchingStartMs_ ? (nowMs - launchingStartMs_) : 0;
     size_t tipIndex = (launchingSeed_ + (elapsedMs / 7000)) % kTipCount;
+    if (!settings_.loftEnabled && kTips[tipIndex] == Str::TipVisitLoft) tipIndex = (tipIndex + 1) % kTipCount;
     drawCentered(c, fonts_.regular, tr(kTips[tipIndex]), 900, 22, kDim);
-    drawHints(c, {{kIconCircle, tr(Str::Cancel)}});
+    if (canEnterQueueLoft()) drawHints(c, {{kIconCross, tr(Str::WaitInLoft)}, {kIconCircle, tr(Str::Cancel)}});
+    else drawHints(c, {{kIconCircle, tr(Str::Cancel)}});
 }
 
 void AppUi::drawError(Canvas& c) {
@@ -1600,7 +1610,7 @@ void AppUi::drawError(Canvas& c) {
         drawQr(c, errorUrl_, panel.x + panel.w - 56, panel.y + 56, 320, qrcodegen_Ecc_LOW);
     }
     if (!errorGame_.titleId.empty() || !errorGame_.productId.empty()) {
-        bool free = (isFreeGame(errorGame_) || errorGame_.freeInStore) && !errorGame_.playable;
+        bool free = (isFreeGameLocked(errorGame_) || errorGame_.freeInStore) && !errorGame_.playable;
         const char* acceptLabel = free ? tr(Str::ClaimFree) : tr(Str::TryAgain);
         drawHints(c, {{kIconCross, acceptLabel}, {kIconTriangle, tr(Str::ReportProblem)}, {kIconCircle, tr(Str::Back)}});
     }
@@ -1973,6 +1983,21 @@ void AppUi::drawAchievementsModal(Canvas& c, uint64_t nowMs) {
     drawHints(c, {{kIconCircle, tr(Str::Back)}});
 }
 
+void AppUi::drawLoftBackgroundProgress(Canvas& c, uint64_t nowMs) {
+    if (!loading_ && !trophySyncing_) return;
+
+    constexpr int x = 32;
+    constexpr int w = 420;
+    int y = 88;
+    auto draw = [&](const std::string& label, size_t done, size_t total) {
+        c.fillRect({x, y, w, 54}, rgba(15, 23, 42, 238), 10);
+        drawProgressBar(c, x + 12, y + 8, w - 24, nowMs, label, done, total);
+        y += 62;
+    };
+    if (loading_) draw(libraryProgressLabel(), loadingDone_, loadingTotal_);
+    if (trophySyncing_) draw(trophySyncLabel_, trophySyncDone_, trophySyncTotal_);
+}
+
 void AppUi::render(Canvas& c, uint64_t nowMs) {
     std::lock_guard<std::mutex> lock(mutex_);
     hintRects_.clear();
@@ -1996,6 +2021,25 @@ void AppUi::render(Canvas& c, uint64_t nowMs) {
         case Screen::Error: drawError(c); break;
         case Screen::Settings: drawSettings(c); break;
         case Screen::Updating: drawUpdating(c, nowMs); break;
+        case Screen::Loft:
+            if (loft_) {
+                loft_->update(nowMs);
+                loft_->render(c, nowMs);
+                drawLoftBackgroundProgress(c, nowMs);
+                if (loftDuringLaunch_) {
+                    using Mode = loft::LoftScreen::Mode;
+                    const auto mode = loft_->mode();
+                    const bool minigame = mode == Mode::UnoGame || mode == Mode::PokerGame ||
+                                          mode == Mode::KartGame || mode == Mode::TcgGame;
+                    const int x = minigame ? kW - 552 : kW / 2 - 260;
+                    const int y = minigame ? 132 : 16;
+                    c.fillRect({x, y, 520, 44}, rgba(15, 23, 42, 240), 12);
+                    const int textW = std::min(488, fonts_.semibold.measure(status_, 19));
+                    fonts_.semibold.drawTruncated(c, status_, x + (520 - textW) / 2,
+                                                  fonts_.semibold.centeredY(y, 44, 19), 19, 488, kWhite);
+                }
+            }
+            break;
         case Screen::Streaming: break;
     }
     if (screen_ == Screen::Home && updatePrompt_) {
@@ -2017,6 +2061,11 @@ void AppUi::render(Canvas& c, uint64_t nowMs) {
     }
     if (mouseCursorVisible_ && screen_ != Screen::Streaming && screen_ != Screen::Splash) {
         drawMouseCursor(c, mouseCursorX_, mouseCursorY_);
+    }
+    if (queuedLoftFadeStart_ != 0) {
+        const uint64_t elapsed = nowMs > queuedLoftFadeStart_ ? nowMs - queuedLoftFadeStart_ : 0;
+        const int alpha = static_cast<int>(255 * std::min(elapsed, kQueuedLoftFadeMs) / kQueuedLoftFadeMs);
+        c.fillRect({0, 0, c.width(), c.height()}, rgba(0, 0, 0, alpha));
     }
 }
 
