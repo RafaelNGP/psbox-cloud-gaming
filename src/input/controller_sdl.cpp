@@ -29,7 +29,6 @@
 // driver off would lose every pad without hidraw access.
 // One pad seen twice (two instance ids for one HID device) never takes two
 // slots, and a pad SDL removes and adds again takes its slot back.
-#include <cstring>
 #include <cstdint>
 #include "input/controller.h"
 #include "input/controller_backend.h"
@@ -55,6 +54,7 @@
 #if defined(__ANDROID__)
 #include <jni.h>
 #include <dlfcn.h>
+#include <string_view>
 #endif
 
 namespace xc::input {
@@ -255,20 +255,33 @@ void closePad(int slot);
 void openPad(SDL_JoystickID id, int preferred = -1) {
     for (const Slot& s : g_slots)
         if (s.pad && s.id == id) return;  // the first scan and its ADDED event
+#if defined(__ANDROID__)
+    const bool isTv = SDL_IsTV();
+    const char* deviceName = isTv ? SDL_GetJoystickNameForID(id) : nullptr;
+    const std::string_view tvName = deviceName ? deviceName : "";
+    // These Android TV devices handle navigation and search via key events.
+    if (tvName == "virtual-remote" || tvName == "virtual-search" || tvName == "Hisense") {
+        XC_LOGI("gamepad %s: TV remote, not given a slot", deviceName);
+        return;
+    }
+    const bool keyboardName = tvName.find("keyboard") != std::string_view::npos ||
+                              tvName.find("Keyboard") != std::string_view::npos ||
+                              tvName.find("Keypad") != std::string_view::npos ||
+                              tvName.find("keypad") != std::string_view::npos;
+    if (keyboardName) {
+        if (SDL_Joystick* joystick = SDL_OpenJoystick(id)) {
+            const bool hasNoAxes = SDL_GetNumJoystickAxes(joystick) == 0;
+            SDL_CloseJoystick(joystick);
+            if (hasNoAxes) {
+                XC_LOGI("gamepad %s: TV keyboard/keypad, not given a slot", deviceName);
+                return;
+            }
+        }
+    }
+#endif
     // The same pad through another driver (another instance id, one HID
     // device): its HIDAPI instance takes over the slot of one without its
     // effects; otherwise the slot keeps the one it has.
-    {
-        // Android TVs list their own remote / search / keypad as "gamepads": they would take the
-        // 4 slots before a real pad is paired ("no free slot (4 in use)").
-        const char* nm = SDL_GetGamepadNameForID(id);
-        if (nm && (std::strncmp(nm, "virtual-", 8) == 0 || std::strcmp(nm, "Hisense") == 0 ||
-                   std::strstr(nm, "Remote") != nullptr || std::strstr(nm, "Keypad") != nullptr ||
-                   std::strstr(nm, "keyboard") != nullptr)) {
-            XC_LOGI("gamepad %s: a remote/keyboard, not given a slot", nm);
-            return;
-        }
-    }
     const char* newPath = SDL_GetGamepadPathForID(id);
     std::string hidDev = hidDeviceOf(newPath);
     if (!hidDev.empty()) {
