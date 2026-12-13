@@ -9,9 +9,13 @@
 #include "util/log.h"
 
 #if defined(__ANDROID__)
+#include <SDL3/SDL_system.h>
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaFormat.h>
+#include <deque>
 #include <dlfcn.h>
+#include <strings.h>
+#include <sys/system_properties.h>
 #endif
 
 namespace xc::media {
@@ -50,7 +54,27 @@ struct AndroidCodecState {
     bool hasProducedFrame = false;
     int consecutiveTimeouts = 0;
     AndroidMediaImage2 imageInfo{};
+    bool slowStart = false;
+    unsigned slowFrames = 0;
+    int64_t codecPts = 0;
+    struct FrameTag {
+        int64_t codecPts;
+        uint64_t rtpTag;
+    };
+    // Keep enough history for delayed or reordered output, even when the
+    // codec drops frames without returning a buffer for them.
+    static constexpr size_t kMaxPendingTags = 128;
+    std::deque<FrameTag> pendingTags;
 };
+
+static bool needsHisenseSlowStart() {
+    char value[PROP_VALUE_MAX]{};
+    const bool hisense = (__system_property_get("ro.product.manufacturer", value) > 0 &&
+                          strcasecmp(value, "Hisense") == 0) ||
+                         (__system_property_get("ro.product.brand", value) > 0 &&
+                          strcasecmp(value, "Hisense") == 0);
+    return hisense && SDL_IsTV();
+}
 #endif
 
 HwDecoder::~HwDecoder() {
@@ -79,6 +103,7 @@ bool HwDecoder::init(int maxWidth, int maxHeight) {
     s->height = maxHeight > 0 ? maxHeight : 1088;
     s->stride = s->width;
     s->sliceHeight = s->height;
+    s->slowStart = needsHisenseSlowStart();
 
     // 1. Create AMediaCodec for H.264
     s->codec = AMediaCodec_createDecoderByType("video/avc");
@@ -96,6 +121,7 @@ bool HwDecoder::init(int maxWidth, int maxHeight) {
     AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_COLOR_FORMAT, 0x7f420888); // COLOR_FormatYUV420Flexible
     AMediaFormat_setInt32(format, "max-width", s->width);
     AMediaFormat_setInt32(format, "max-height", s->height);
+    if (s->slowStart) AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_FRAME_RATE, 60);
 
     // Standard low-latency keys
     AMediaFormat_setInt32(format, "low-latency", 1);
@@ -201,9 +227,27 @@ bool HwDecoder::decode(const uint8_t* data, size_t len, uint64_t pts, Picture& o
         uint8_t* inBuf = AMediaCodec_getInputBuffer(s->codec, static_cast<size_t>(inIdx), &bufSize);
         if (inBuf && bufSize >= len) {
             std::memcpy(inBuf, data, len);
-            AMediaCodec_queueInputBuffer(s->codec, static_cast<size_t>(inIdx), 0, len, pts, 0);
+            if (s->slowStart) {
+                // Hisense decoders can lock to an incorrect rate at 1080p60.
+                // Give the first 60 accepted frames 15 fps timestamps, then
+                // switch to 60 fps. Keep the stream's RTP tags separately.
+                const bool priming = s->slowFrames < 60;
+                const int64_t codecPts = s->codecPts + (priming ? 66667 : 16667);
+                if (AMediaCodec_queueInputBuffer(s->codec, static_cast<size_t>(inIdx), 0,
+                                                len, codecPts, 0) == AMEDIA_OK) {
+                    s->codecPts = codecPts;
+                    if (priming) ++s->slowFrames;
+                    if (s->pendingTags.size() == AndroidCodecState::kMaxPendingTags) {
+                        s->pendingTags.pop_front();
+                    }
+                    s->pendingTags.push_back({codecPts, pts});
+                }
+            } else {
+                AMediaCodec_queueInputBuffer(s->codec, static_cast<size_t>(inIdx), 0, len, pts, 0);
+            }
         } else {
-            AMediaCodec_queueInputBuffer(s->codec, static_cast<size_t>(inIdx), 0, 0, pts, 0);
+            AMediaCodec_queueInputBuffer(s->codec, static_cast<size_t>(inIdx), 0, 0,
+                                        s->slowStart ? 0 : pts, 0);
         }
     } else {
         static uint32_t s_inDrops = 0;
@@ -220,6 +264,7 @@ bool HwDecoder::decode(const uint8_t* data, size_t len, uint64_t pts, Picture& o
     // or consecutive timeouts so deeper-pipeline decoders never stall.
     ssize_t latestIdx = -1;
     AMediaCodecBufferInfo latestInfo{};
+    uint64_t latestTag = 0;
     int64_t waitUs = (!s->hasProducedFrame || s->consecutiveTimeouts >= 2) ? 2500 : 10000;
 
     while (true) {
@@ -232,12 +277,26 @@ bool HwDecoder::decode(const uint8_t* data, size_t len, uint64_t pts, Picture& o
                 AMediaCodec_releaseOutputBuffer(s->codec, static_cast<size_t>(outIdx), false);
                 continue;
             }
+            uint64_t tag = static_cast<uint64_t>(info.presentationTimeUs);
+            if (s->slowStart) {
+                auto match = std::find_if(s->pendingTags.begin(), s->pendingTags.end(),
+                    [&info](const AndroidCodecState::FrameTag& frame) {
+                        return frame.codecPts == info.presentationTimeUs;
+                    });
+                if (match == s->pendingTags.end()) {
+                    AMediaCodec_releaseOutputBuffer(s->codec, static_cast<size_t>(outIdx), false);
+                    continue;
+                }
+                tag = match->rtpTag;
+                s->pendingTags.erase(match);
+            }
             if (latestIdx >= 0) {
                 // Drop older queued frame immediately for lowest display latency
                 AMediaCodec_releaseOutputBuffer(s->codec, static_cast<size_t>(latestIdx), false);
             }
             latestIdx = outIdx;
             latestInfo = info;
+            latestTag = tag;
         } else if (outIdx == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) {
             // Legacy OMX decoders (e.g. Tegra / Nvidia Shield) still emit this; keep draining.
             continue;
@@ -345,7 +404,7 @@ bool HwDecoder::decode(const uint8_t* data, size_t len, uint64_t pts, Picture& o
     out.width = visW;
     out.height = visH;
     out.visibleHeight = visH;
-    out.pts = static_cast<uint64_t>(latestInfo.presentationTimeUs);
+    out.pts = latestTag;
     out.error = false;
     out.pending = false;
 
