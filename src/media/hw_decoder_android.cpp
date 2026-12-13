@@ -9,6 +9,7 @@
 #include "util/log.h"
 
 #if defined(__ANDROID__)
+#include <SDL3/SDL_system.h>
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaFormat.h>
 #include <deque>
@@ -68,10 +69,11 @@ struct AndroidCodecState {
 
 static bool needsHisenseSlowStart() {
     char value[PROP_VALUE_MAX]{};
-    return (__system_property_get("ro.product.manufacturer", value) > 0 &&
-            strcasecmp(value, "Hisense") == 0) ||
-           (__system_property_get("ro.product.brand", value) > 0 &&
-            strcasecmp(value, "Hisense") == 0);
+    const bool hisense = (__system_property_get("ro.product.manufacturer", value) > 0 &&
+                          strcasecmp(value, "Hisense") == 0) ||
+                         (__system_property_get("ro.product.brand", value) > 0 &&
+                          strcasecmp(value, "Hisense") == 0);
+    return hisense && SDL_IsTV();
 }
 #endif
 
