@@ -174,6 +174,25 @@ class Triage(unittest.TestCase):
         self.assertIn("area: auth", labels)
         self.assertIn("Gamertag", comment)
 
+    def test_xsts_region_error_does_not_get_gamertag_advice(self):
+        for error in ("XErr 2148916235", "0x8015dc0b"):
+            with self.subTest(error=error):
+                labels, comment = self.run_triage(
+                    form("Xbox sign-in failed", "1.9.4", "",
+                         LOG + "10:00:03 [E] XSTS authorization for http://gssv.xboxlive.com/ "
+                               "failed: HTTP 401 " + error)
+                )
+                self.assertIn("area: auth", labels)
+                self.assertIn("Xbox region restriction", comment)
+                self.assertNotIn("Gamertag", comment)
+
+    def test_xsts_http_401_alone_does_not_get_gamertag_advice(self):
+        _, comment = self.run_triage(
+            form("Xbox sign-in failed", "1.9.4", "",
+                 LOG + "10:00:03 [E] XSTS authorization for http://gssv.xboxlive.com/ failed: HTTP 401")
+        )
+        self.assertNotIn("Gamertag", comment or "")
+
     def test_tcp_refusal_errno_61_not_flagged_as_dns_blocked(self):
         # Issue #357: TCP connect rejection (errno 61) is not a DNS blockage / NanoDNS problem.
         labels, comment = self.run_triage(

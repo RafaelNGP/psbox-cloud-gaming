@@ -27,16 +27,27 @@
       "patterns": [
         "2148916233",
         "8015dc09",
-        "xsts authorization for http://gssv\\.xboxlive\\.com/ failed: http 401",
         "no xbox profile",
         "has no xbox profile",
         "sem perfil xbox",
         "sin perfil de xbox"
       ],
       "fixed_in": "1.3.1",
-      "reply": "**No Xbox profile (Gamertag) on this Microsoft account** (`XErr 2148916233` / `HTTP 401` on XSTS): this Microsoft account has never signed into Xbox before. Open https://www.xbox.com in a browser, sign in once with the same account to create your free Xbox Gamertag, and then sign in again on the PS5.",
-      "reply_pt": "**Conta Microsoft sem perfil Xbox / Gamertag** (`XErr 2148916233` / `HTTP 401` no XSTS): esta conta Microsoft ainda não possui um perfil Xbox criado. Acesse https://www.xbox.com pelo celular ou PC, faça login uma vez com a mesma conta para criar sua Gamertag gratuita e tente entrar novamente no PS5.",
-      "reply_es": "**Cuenta Microsoft sin perfil de Xbox / Gamertag** (`XErr 2148916233` / `HTTP 401` en XSTS): esta cuenta de Microsoft aún no tiene un perfil de Xbox creado. Entra una vez en https://www.xbox.com desde el móvil o PC con la misma cuenta para crear tu Gamertag gratuito y vuelve a iniciar sesión en la PS5."
+      "reply": "**No Xbox profile (Gamertag) on this Microsoft account** (`XErr 2148916233`): this Microsoft account has never signed into Xbox before. Open https://www.xbox.com in a browser, sign in once with the same account to create your free Xbox Gamertag, and then sign in again in PSBox.",
+      "reply_pt": "**Conta Microsoft sem perfil Xbox / Gamertag** (`XErr 2148916233`): esta conta Microsoft ainda não possui um perfil Xbox criado. Acesse https://www.xbox.com pelo celular ou PC, faça login uma vez com a mesma conta para criar sua Gamertag gratuita e tente entrar novamente no PSBox.",
+      "reply_es": "**Cuenta Microsoft sin perfil de Xbox / Gamertag** (`XErr 2148916233`): esta cuenta de Microsoft aún no tiene un perfil de Xbox creado. Entra una vez en https://www.xbox.com desde el móvil o PC con la misma cuenta para crear tu Gamertag gratuito y vuelve a iniciar sesión en PSBox."
+    },
+    {
+      "id": "xbox-region",
+      "label": "area: auth",
+      "patterns": [
+        "2148916235",
+        "8015dc0b",
+        "xbox live is not offered in this account's country"
+      ],
+      "reply": "**Xbox region restriction** (`XErr 2148916235`): Xbox denied sign-in for the account's country or region. Check your account country and Xbox service availability at https://www.xbox.com/regions/. If the same account also fails at https://www.xbox.com/play, contact Xbox Support.",
+      "reply_pt": "**Restrição regional do Xbox** (`XErr 2148916235`): o Xbox recusou o login para o país ou região da conta. Confira o país da conta e a disponibilidade do serviço em https://www.xbox.com/regions/. Se a mesma conta também falhar em https://www.xbox.com/play, fale com o suporte do Xbox.",
+      "reply_es": "**Restricción regional de Xbox** (`XErr 2148916235`): Xbox rechazó el inicio de sesión para el país o la región de la cuenta. Revisa el país de la cuenta y la disponibilidad del servicio en https://www.xbox.com/regions/. Si la misma cuenta también falla en https://www.xbox.com/play, contacta con el soporte de Xbox."
     },
     {
       "id": "claim-free",
