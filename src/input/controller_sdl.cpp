@@ -54,6 +54,7 @@
 #if defined(__ANDROID__)
 #include <jni.h>
 #include <dlfcn.h>
+#include <string_view>
 #endif
 
 namespace xc::input {
@@ -254,6 +255,30 @@ void closePad(int slot);
 void openPad(SDL_JoystickID id, int preferred = -1) {
     for (const Slot& s : g_slots)
         if (s.pad && s.id == id) return;  // the first scan and its ADDED event
+#if defined(__ANDROID__)
+    const bool isTv = SDL_IsTV();
+    const char* deviceName = isTv ? SDL_GetJoystickNameForID(id) : nullptr;
+    const std::string_view tvName = deviceName ? deviceName : "";
+    // These Android TV devices handle navigation and search via key events.
+    if (tvName == "virtual-remote" || tvName == "virtual-search" || tvName == "Hisense") {
+        XC_LOGI("gamepad %s: TV remote, not given a slot", deviceName);
+        return;
+    }
+    const bool keyboardName = tvName.find("keyboard") != std::string_view::npos ||
+                              tvName.find("Keyboard") != std::string_view::npos ||
+                              tvName.find("Keypad") != std::string_view::npos ||
+                              tvName.find("keypad") != std::string_view::npos;
+    if (keyboardName) {
+        if (SDL_Joystick* joystick = SDL_OpenJoystick(id)) {
+            const bool hasNoAxes = SDL_GetNumJoystickAxes(joystick) == 0;
+            SDL_CloseJoystick(joystick);
+            if (hasNoAxes) {
+                XC_LOGI("gamepad %s: TV keyboard/keypad, not given a slot", deviceName);
+                return;
+            }
+        }
+    }
+#endif
     // The same pad through another driver (another instance id, one HID
     // device): its HIDAPI instance takes over the slot of one without its
     // effects; otherwise the slot keeps the one it has.
