@@ -112,6 +112,8 @@ bool AuthManager::deviceCodeSignIn(const DeviceCodeCallback& onCode, std::string
     XC_LOGI("sign-in code shown (%s, expires in %ds)", dc.verificationUri.c_str(), dc.expiresInSec);
     if (onCode) onCode(dc);
 
+    constexpr int kMaxRenewals = 3;
+    int renewals = 0;
     int interval = dc.intervalSec > 0 ? dc.intervalSec : 5;
     uint64_t deadline = platform::nowMs() + static_cast<uint64_t>(dc.expiresInSec) * 1000u;
     while (platform::nowMs() < deadline) {
@@ -121,6 +123,10 @@ bool AuthManager::deviceCodeSignIn(const DeviceCodeCallback& onCode, std::string
                 return false;
             }
             platform::sleepMs(100);
+        }
+        if (cancel && cancel->load()) {
+            err = "sign-in cancelled";
+            return false;
         }
         MsaTokens t;
         std::string pollErr;
@@ -132,6 +138,28 @@ bool AuthManager::deviceCodeSignIn(const DeviceCodeCallback& onCode, std::string
                 if (!pollErr.empty()) XC_LOGW("device code poll: %s", pollErr.c_str());
                 break;
             case PollResult::SlowDown: interval = std::min(interval + 5, 60); break;
+            case PollResult::CodeUsed:
+                if (renewals >= kMaxRenewals) {
+                    err = pollErr;
+                    return false;
+                }
+                if (cancel && cancel->load()) {
+                    err = "sign-in cancelled";
+                    return false;
+                }
+                ++renewals;
+                XC_LOGW("device code already used (%s); requesting a new sign-in code (%d/%d)",
+                        pollErr.c_str(), renewals, kMaxRenewals);
+                {
+                    DeviceCode nextDc;
+                    if (!msa_.startDeviceCode(nextDc, err)) return false;
+                    dc = std::move(nextDc);
+                    interval = dc.intervalSec > 0 ? dc.intervalSec : 5;
+                    deadline = platform::nowMs() + static_cast<uint64_t>(dc.expiresInSec) * 1000u;
+                    XC_LOGI("sign-in code shown (%s, expires in %ds)", dc.verificationUri.c_str(), dc.expiresInSec);
+                    if (onCode) onCode(dc);
+                }
+                break;
             case PollResult::Expired: err = "the sign-in code expired; try again"; return false;
             case PollResult::Denied: err = "sign-in was declined"; return false;
             case PollResult::Error: err = pollErr; return false;

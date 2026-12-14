@@ -646,10 +646,171 @@ static void testFreeAccountPlayability() {
     CHECK(evF2p.game.titleId == "Fortnite");
 }
 
+static void testDeviceCodeRenewalOnCodeUsed() {
+    using namespace xc::auth;
+    struct TestTransportGuard {
+        ~TestTransportGuard() { net::setTestTransport(nullptr); }
+    } transportGuard;
+
+    std::string dir = "/tmp/xcloud-auth-renewal-test";
+    xc::fs::removeTree(dir);
+    xc::fs::makeDirs(dir);
+    auto iso = [](int64_t t) {
+        std::time_t tt = static_cast<std::time_t>(t);
+        std::tm utc{};
+#if defined(_WIN32)
+        gmtime_s(&utc, &tt);
+#else
+        gmtime_r(&tt, &utc);
+#endif
+        char text[40];
+        std::strftime(text, sizeof text, "%Y-%m-%dT%H:%M:%S.0000000Z", &utc);
+        return std::string(text);
+    };
+    auto extractField = [](const std::string& body, const std::string& key) -> std::string {
+        std::string prefix = key + "=";
+        size_t pos = body.find(prefix);
+        if (pos == std::string::npos) return {};
+        pos += prefix.size();
+        size_t end = body.find('&', pos);
+        return end == std::string::npos ? body.substr(pos) : body.substr(pos, end - pos);
+    };
+
+    // 1. TLS timeout on dc1 keeps dc1, then AADSTS70000 renews to dc2 and completes sign-in.
+    {
+        std::string store = dir + "/account_ok.json";
+        int deviceCodeCalls = 0;
+        int dc1Polls = 0;
+        bool allPollsNonReused = true;
+        std::vector<std::string> polledCodes;
+        std::vector<std::string> shownUserCodes;
+
+        net::setTestTransport([&](const net::Request& req) {
+            net::Response r;
+            r.status = 200;
+            const std::string& u = req.url;
+            if (u.find("login.microsoftonline.com/consumers/oauth2/v2.0/devicecode") != std::string::npos) {
+                ++deviceCodeCalls;
+                if (deviceCodeCalls == 1) {
+                    r.body = R"({"user_code":"USER1","device_code":"dc1","verification_uri":"https://www.microsoft.com/link","interval":1,"expires_in":900})";
+                } else {
+                    r.body = R"({"user_code":"USER2","device_code":"dc2","verification_uri":"https://www.microsoft.com/link","interval":1,"expires_in":900})";
+                }
+            } else if (u.find("login.microsoftonline.com/consumers/oauth2/v2.0/token") != std::string::npos) {
+                if (req.reuseConnection) allPollsNonReused = false;
+                std::string code = extractField(req.body, "device_code");
+                polledCodes.push_back(code);
+                if (code == "dc1") {
+                    if (dc1Polls++ == 0) {
+                        r.status = 0;
+                        r.error = "TLS read: SSL - The operation timed out (-26624)";
+                    } else {
+                        r.status = 400;
+                        r.body = R"({"error":"invalid_grant","error_description":"AADSTS70000: The provided value for the input parameter 'device_code' has already been used. Trace ID: ed5f","error_codes":[70000]})";
+                    }
+                } else {
+                    r.body = std::string(R"({"access_token":"renewed_at","expires_in":3600,"refresh_)") +
+                             R"(token":"renewed_rt"})";
+                }
+            } else if (u.find("user.auth.xboxlive.com") != std::string::npos) {
+                r.body = R"({"Token":"ut","NotAfter":")" + iso(unixNow() + 14 * 86400) + R"(","DisplayClaims":{"xui":[{"uhs":"h"}]}})";
+            } else if (u.find("xsts.auth.xboxlive.com") != std::string::npos) {
+                r.body = R"({"Token":"xt","NotAfter":")" + iso(unixNow() + 16 * 3600) +
+                         R"(","DisplayClaims":{"xui":[{"uhs":"h","gtg":"RenewTester","xid":"3"}]}})";
+            } else if (u.find("gssv-play-prod.xboxlive.com/v2/login/user") != std::string::npos) {
+                r.body = R"({"gsToken":"gs_renew","market":"US","durationInSeconds":3600,"offeringSettings":{"regions":[{"name":"EastUS","baseUri":"https://eus.example","isDefault":true}]}})";
+            } else {
+                r.status = 404;
+            }
+            return r;
+        });
+
+        AuthManager am(store);
+        xcloud::GssvClient gssv;
+        std::string err;
+        bool ok = am.signIn(gssv, [&](const DeviceCode& dc) { shownUserCodes.push_back(dc.userCode); }, err);
+        CHECK(ok);
+        CHECK(am.signedIn());
+        CHECK(allPollsNonReused);
+        CHECK(deviceCodeCalls == 2);
+        CHECK(shownUserCodes.size() == 2 && shownUserCodes[0] == "USER1" && shownUserCodes[1] == "USER2");
+        CHECK(polledCodes.size() == 3 && polledCodes[0] == "dc1" && polledCodes[1] == "dc1" && polledCodes[2] == "dc2");
+    }
+
+    // 2. Bounded renewal cap: persistent AADSTS70000 stops after kMaxRenewals = 3 (4 devicecode requests total).
+    {
+        std::string store = dir + "/account_cap.json";
+        int deviceCodeCalls = 0;
+        int tokenPolls = 0;
+        std::vector<std::string> shownUserCodes;
+
+        net::setTestTransport([&](const net::Request& req) {
+            net::Response r;
+            const std::string& u = req.url;
+            if (u.find("login.microsoftonline.com/consumers/oauth2/v2.0/devicecode") != std::string::npos) {
+                ++deviceCodeCalls;
+                r.status = 200;
+                r.body = R"({"user_code":"CAP)" + std::to_string(deviceCodeCalls) +
+                         R"(","device_code":"cap_dc)" + std::to_string(deviceCodeCalls) +
+                         R"(","verification_uri":"https://www.microsoft.com/link","interval":1,"expires_in":900})";
+            } else if (u.find("login.microsoftonline.com/consumers/oauth2/v2.0/token") != std::string::npos) {
+                ++tokenPolls;
+                r.status = 400;
+                r.body = R"({"error":"invalid_grant","error_description":"AADSTS70000: The provided value for the input parameter 'device_code' has already been used."})";
+            } else {
+                r.status = 404;
+            }
+            return r;
+        });
+
+        AuthManager am(store);
+        xcloud::GssvClient gssv;
+        std::string err;
+        bool ok = am.signIn(gssv, [&](const DeviceCode& dc) { shownUserCodes.push_back(dc.userCode); }, err);
+        CHECK(!ok);
+        CHECK(deviceCodeCalls == 4);
+        CHECK(tokenPolls == 4);
+        CHECK(shownUserCodes.size() == 4);
+        CHECK(err.find("AADSTS70000") != std::string::npos);
+    }
+
+    // 3. Generic invalid_grant (e.g. AADSTS50076) does not trigger device code renewal.
+    {
+        std::string store = dir + "/account_err.json";
+        int deviceCodeCalls = 0;
+        net::setTestTransport([&](const net::Request& req) {
+            net::Response r;
+            const std::string& u = req.url;
+            if (u.find("login.microsoftonline.com/consumers/oauth2/v2.0/devicecode") != std::string::npos) {
+                ++deviceCodeCalls;
+                r.status = 200;
+                r.body = R"({"user_code":"ERR1","device_code":"err_dc1","verification_uri":"https://www.microsoft.com/link","interval":1,"expires_in":900})";
+            } else if (u.find("login.microsoftonline.com/consumers/oauth2/v2.0/token") != std::string::npos) {
+                r.status = 400;
+                r.body = R"({"error":"invalid_grant","error_description":"AADSTS50076: Due to a configuration change made by your administrator..."})";
+            } else {
+                r.status = 404;
+            }
+            return r;
+        });
+
+        AuthManager am(store);
+        xcloud::GssvClient gssv;
+        std::string err;
+        bool ok = am.signIn(gssv, {}, err);
+        CHECK(!ok);
+        CHECK(deviceCodeCalls == 1);
+        CHECK(err.find("AADSTS50076") != std::string::npos);
+    }
+
+    xc::fs::removeTree(dir);
+}
+
 void runAuthTests() {
     testLoginCountry();
     testPlaytimeLimit();
     testTokenRefresh();
+    testDeviceCodeRenewalOnCodeUsed();
     testMicrosoftHost();
     testSubscriptionPlan();
     testAccountLists();

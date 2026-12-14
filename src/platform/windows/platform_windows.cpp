@@ -522,8 +522,59 @@ void setLowLatencyNetwork(bool on) {
 #endif
 }
 
-void getCodeBounds(uintptr_t& base, uintptr_t& end) { base = 0; end = 0; }
-bool findModuleByAddr(uintptr_t, char*, size_t, uintptr_t&) { return false; }
+void getCodeBounds(uintptr_t& base, uintptr_t& end) {
+    base = 0;
+    end = 0;
+#if defined(_WIN32) || defined(__CYGWIN__)
+    HMODULE hExe = GetModuleHandleA(nullptr);
+    if (!hExe) return;
+    uintptr_t modBase = reinterpret_cast<uintptr_t>(hExe);
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(modBase);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 || dos->e_lfanew >= 0x10000) return;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(modBase + static_cast<size_t>(dos->e_lfanew));
+    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.SizeOfImage == 0) return;
+    base = modBase;
+    end = modBase + static_cast<uintptr_t>(nt->OptionalHeader.SizeOfImage);
+#endif
+}
+
+bool findModuleByAddr(uintptr_t addr, char* nameBuf, size_t nameCap, uintptr_t& baseAddr) {
+    baseAddr = 0;
+    if (nameBuf && nameCap > 0) nameBuf[0] = 0;
+#if defined(_WIN32) || defined(__CYGWIN__)
+    if (addr == 0 || !nameBuf || nameCap == 0) return false;
+    HMODULE hMod = nullptr;
+    if (!GetModuleHandleExA(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCSTR>(addr), &hMod) ||
+        !hMod) {
+        return false;
+    }
+    uintptr_t base = reinterpret_cast<uintptr_t>(hMod);
+    if (addr < base) return false;
+
+    char path[MAX_PATH * 2] = {};
+    DWORD n = GetModuleFileNameA(hMod, path, static_cast<DWORD>(sizeof(path)));
+    if (n == 0 || n >= sizeof(path)) return false;
+    path[n] = 0;
+
+    const char* name = path;
+    for (const char* p = path; *p; ++p) {
+        if (*p == '\\' || *p == '/') name = p + 1;
+    }
+    if (!name[0]) return false;
+
+    std::strncpy(nameBuf, name, nameCap - 1);
+    nameBuf[nameCap - 1] = 0;
+    if (nameBuf[0] == 0) return false;
+    baseAddr = base;
+    return true;
+#else
+    (void)addr;
+    return false;
+#endif
+}
+
 void extractSignalContext(void*, void*, uintptr_t& pc, uintptr_t& rbp, uintptr_t& rsp, uintptr_t& faultAddr) {
     pc = 0; rbp = 0; rsp = 0; faultAddr = 0;
 }

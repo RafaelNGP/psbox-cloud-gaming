@@ -3,6 +3,7 @@
 #include <cstdint>
 #include "util/json.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +15,13 @@ const Value kNull;
 const std::string kEmpty;
 const Value::Array kEmptyArray;
 const Value::Object kEmptyObject;
+
+Value::Object::const_iterator findObjectEntry(const Value::Object& obj, std::string_view key) {
+    auto it = std::lower_bound(obj.begin(), obj.end(), key,
+                               [](const auto& entry, std::string_view k) { return entry.first < k; });
+    if (it != obj.end() && it->first == key) return it;
+    return obj.end();
+}
 
 void appendUtf8(std::string& out, uint32_t cp) {
     if (cp < 0x80) {
@@ -154,6 +162,7 @@ private:
         Value::Array a;
         ws();
         if (pos_ < t_.size() && t_[pos_] == ']') { ++pos_; return Value(std::move(a)); }
+        a.reserve(4);
         for (;;) {
             auto v = value(depth + 1);
             if (!v) return std::nullopt;
@@ -171,6 +180,8 @@ private:
         Value::Object o;
         ws();
         if (pos_ < t_.size() && t_[pos_] == '}') { ++pos_; return Value(std::move(o)); }
+        o.reserve(4);
+        bool sorted = true;
         for (;;) {
             ws();
             if (pos_ >= t_.size() || t_[pos_] != '"') { fail("expected key"); return std::nullopt; }
@@ -180,11 +191,25 @@ private:
             if (pos_ >= t_.size() || t_[pos_++] != ':') { fail("expected :"); return std::nullopt; }
             auto v = value(depth + 1);
             if (!v) return std::nullopt;
-            o[std::move(key)] = std::move(*v);
+            if (sorted && !o.empty() && !(o.back().first < key)) sorted = false;
+            o.emplace_back(std::move(key), std::move(*v));
             ws();
             if (pos_ >= t_.size()) { fail("unterminated object"); return std::nullopt; }
             char c = t_[pos_++];
-            if (c == '}') return Value(std::move(o));
+            if (c == '}') {
+                if (!sorted && o.size() > 1) {
+                    std::stable_sort(o.begin(), o.end(),
+                                     [](const auto& a, const auto& b) { return a.first < b.first; });
+                    size_t write = 0;
+                    for (size_t read = 0; read < o.size(); ++read) {
+                        if (read + 1 < o.size() && o[read].first == o[read + 1].first) continue;
+                        if (write != read) o[write] = std::move(o[read]);
+                        ++write;
+                    }
+                    o.resize(write);
+                }
+                return Value(std::move(o));
+            }
             if (c != ',') { fail("expected , or }"); return std::nullopt; }
         }
     }
@@ -224,7 +249,7 @@ const Value::Array& Value::items() const {
 const Value& Value::operator[](std::string_view key) const {
     if (!isObject()) return kNull;
     const auto& obj = *std::get<std::shared_ptr<Object>>(data_);
-    auto it = obj.find(std::string(key));
+    auto it = findObjectEntry(obj, key);
     return it == obj.end() ? kNull : it->second;
 }
 
@@ -232,12 +257,20 @@ Value& Value::set(const std::string& key, Value v) {
     if (!isObject()) { *this = object(); }
     auto& obj = std::get<std::shared_ptr<Object>>(data_);
     if (obj.use_count() > 1) obj = std::make_shared<Object>(*obj);
-    (*obj)[key] = std::move(v);
+    auto it = std::lower_bound(obj->begin(), obj->end(), std::string_view(key),
+                               [](const auto& entry, std::string_view k) { return entry.first < k; });
+    if (it != obj->end() && it->first == key) {
+        it->second = std::move(v);
+    } else {
+        obj->emplace(it, key, std::move(v));
+    }
     return *this;
 }
 
 bool Value::has(std::string_view key) const {
-    return isObject() && std::get<std::shared_ptr<Object>>(data_)->count(std::string(key)) != 0;
+    if (!isObject()) return false;
+    const auto& obj = *std::get<std::shared_ptr<Object>>(data_);
+    return findObjectEntry(obj, key) != obj.end();
 }
 
 const Value::Object& Value::members() const {

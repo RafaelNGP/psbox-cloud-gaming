@@ -643,9 +643,26 @@ private:
     // Applies hiding and sorting to the received lists (caller holds mutex_).
     // `keepPosition`: the cursor stays where it is on screen (same section
     // and place, same row and column) instead of following its game.
+    struct KeptRow {
+        std::string productId;
+        Anim scroll;
+    };
+    struct CursorSnapshot {
+        std::string focusedLibProductId;
+        int oldSection = 0;
+        int oldOffset = 0;
+        bool hadRows = false;
+        std::map<std::string, KeptRow> keptRows;
+        std::string oldRowTitle;
+        int oldCol = 0;
+        std::string searchProductId;
+        std::string searchTitleId;
+    };
+    CursorSnapshot captureCursorSnapshotLocked() const;
     void rebuild(bool keepPosition = false);
+    void rebuildLocked(bool keepPosition, CursorSnapshot snap);
     bool isFreeGameLocked(const GameTile& t) const;
-    void setRowsLocked(std::vector<GameRow> rows);
+    void setRowsLocked(std::vector<GameRow> rows, const CursorSnapshot* snap = nullptr);
     // Hides / shows a game; fills `ev` so the app saves it.
     void toggleHidden(const GameTile& tile, UiEvent& ev);
     // Toggles favourite status of a game; fills `ev` so the app saves it.
@@ -664,13 +681,14 @@ private:
     void pressFilter(Filter f);
     std::vector<std::string> poolGenres() const;  // the genres of the tab's games, most common first
     bool anyFilter() const;
-    void handleHome(const NavInput& in, UiEvent& ev);
+    void handleHome(const NavInput& in, UiEvent& ev, std::function<void()>& outNudge);
     void handleSearchKeys(const NavInput& in);
     // The x of the middle of each item on a row of the search keyboard
     // (letters, wide keys, the two rows of filters), as drawn: up / down
     // go to the nearest one on screen.
     std::vector<int> keyCenters(int row) const;
-    void runSearch(bool keepPosition = false);
+    void runSearch(bool keepPosition = false, const std::string* focusedPidOverride = nullptr,
+                   const std::string* focusedTidOverride = nullptr);
     void syncHeroToRowsLocked(const std::string& productId, const std::string& titleId, const std::string& heroUrl,
                              const std::string& description = "", const std::string& publisher = "",
                              const std::vector<std::string>& categories = {});
@@ -710,7 +728,7 @@ private:
     void drawSignInCheck(Canvas& c, uint64_t nowMs);
     void requestSignInCheck(UiEvent& ev, bool fromDialog);
     void drawNetworkTest(Canvas& c, uint64_t nowMs);
-    UiEvent takeLoftSupportEvent();
+    UiEvent takeLoftSupportEvent(std::unique_lock<std::mutex>& lock);
     void drawDonationModal(Canvas& c);
     void drawTrophyDisclaimerModal(Canvas& c);
     void drawRemoveTrophiesConfirmModal(Canvas& c);
@@ -972,16 +990,16 @@ private:
     std::string activeUsageLabelLocked() const;
     int recordActiveUsageMsLocked(uint64_t elapsedMs);
     void flushActiveUsageLocked();
-    void openLoftLocked(const std::string& profilePath = "");
+    void openLoftLocked(const std::string& profilePath, std::function<void()>& outNudge);
     void setLoftEnabledLocked(bool enabled);
     bool canEnterQueueLoft() const;
-    void enterQueueLoftLocked();
+    void enterQueueLoftLocked(std::function<void()>& outNudge);
     bool launchQueued_ = false;
     bool loftDuringLaunch_ = false;
     uint64_t queuedLoftFadeStart_ = 0;
     void leaveLoftIfOpenLocked();
     void closeLoftLocked();
-    UiEvent handleLocked(const NavInput& in);
+    UiEvent handleLocked(const NavInput& in, std::unique_lock<std::mutex>& lock, std::function<void()>& outNudge);
     mutable std::vector<std::pair<int, Rect>> hintRects_;
 };
 }  // namespace xc::ui

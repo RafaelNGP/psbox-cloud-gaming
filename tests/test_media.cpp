@@ -1251,6 +1251,67 @@ static void testAudioOutputPortController() {
     }
 }
 
+static void testBurstDecodeAndAudioCutAheadStress() {
+    // 1. 21-frame burst VideoDecoder stress (software and preferHw fallback path)
+    //    simulating videoLoop() burst catch-up after a ~1s network hold.
+    std::vector<uint8_t> keyframeAu = {
+        0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1f, 0xd9, 0x80, 0x50, 0x05, 0xbb, 0x01, 0x10, 0x00, 0x00, 0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x03, 0xc0, 0xf1, 0x83, 0x26, 0x80,
+        0, 0, 0, 1, 0x68, 0xc9, 0x60, 0xf2, 0xc8,
+        0, 0, 0, 1, 0x65, 0x88, 0x84, 0x11, 0xfc, 0x9c, 0x4e, 0x4f, 0x77, 0x8e, 0xa0, 0xc2, 0x00, 0x02, 0x02, 0xbe, 0x15, 0xa8, 0xb5, 0x9e, 0xf7, 0x1f, 0x7c, 0x98, 0x0f, 0xb3, 0x9c, 0x48, 0x2f, 0x6c, 0x66, 0xfb
+    };
+    std::vector<uint8_t> pFrameAu = {
+        0, 0, 0, 1, 0x41, 0x9a, 0x38, 0x2b, 0xbd, 0x98, 0xa1, 0xe8, 0xb0, 0xe3, 0xf2, 0xf9, 0x84, 0x53, 0xcf, 0xe9, 0x5f, 0x2f, 0xe1, 0x3e, 0xd2, 0xbc, 0x21, 0x54, 0x76, 0x97, 0xa2, 0xb5, 0x74, 0x47, 0xfa, 0x2d
+    };
+
+    for (bool preferHw : {false, true}) {
+        media::VideoDecoder dec;
+        CHECK(dec.init(1, preferHw));
+        media::Picture pic;
+        dec.parseAccessUnitQp(keyframeAu.data(), keyframeAu.size());
+        if (dec.decode(keyframeAu.data(), keyframeAu.size(), pic, 1)) {
+            CHECK(pic.width == 1280 && pic.height == 720);
+        }
+        for (int i = 0; i < 21; ++i) {
+            dec.parseAccessUnitQp(pFrameAu.data(), pFrameAu.size());
+            if (dec.decode(pFrameAu.data(), pFrameAu.size(), pic, static_cast<uint32_t>(i + 2))) {
+                CHECK(pic.width == 1280 && pic.height == 720);
+            }
+        }
+    }
+
+    // 2. AudioQueue overflow trim (> 250 ms -> 140 ms) + cutAhead edge cases across repeated holds
+    media::AudioQueue q;
+    q.open();
+    std::vector<float> burst20ms(48 * 20 * 2, 0.3f);
+    std::vector<float> out(256 * 2, 0.0f);
+
+    for (int cycle = 0; cycle < 4; ++cycle) {
+        for (int c = 0; c < 14; ++c) {  // 280 ms > kMaxQueued (250 ms)
+            q.push(burst20ms.data(), 48 * 20);
+        }
+        CHECK(q.queuedFrames() <= media::AudioQueue::kMaxQueued);
+        CHECK(q.stats().trimmed > 0);
+
+        // Excessively large cutAhead must fail safely without corrupting queue
+        CHECK(!q.cutAhead(q.queuedFrames() + 100));
+
+        // Cut down to ~50 ms target when above it
+        const size_t targetFrames = 50 * 48;
+        if (q.queuedFrames() > targetFrames + 960) {
+            CHECK(q.cutAhead(q.queuedFrames() - targetFrames));
+            CHECK(q.queuedFrames() == targetFrames);
+        }
+
+        // Pull and verify output remains finite and bounded
+        q.pull(out.data(), 256);
+        for (float s : out) {
+            CHECK(std::isfinite(s) && s >= -1.0f && s <= 1.0f);
+        }
+        q.clear();
+    }
+    q.close();
+}
+
 void runMediaTests() {
     testAutoDeband();
     testAudioEncoder();
@@ -1268,4 +1329,5 @@ void runMediaTests() {
     testAndroidLifecycleAndMedia();
     testHwPictureContract();
     testAudioOutputPortController();
+    testBurstDecodeAndAudioCutAheadStress();
 }

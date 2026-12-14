@@ -8,6 +8,7 @@
 
 #include "app/autoplay.h"
 #include "app/crash_guard.h"
+#include "app/price_loop.h"
 #include "app/shell.h"
 #include "app/stream_player.h"
 #include "net/http.h"
@@ -405,7 +406,15 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
                                   p.active, p.done, p.total);
             g_ui->setFreeTierSession(lib.freeTierSessionSeconds());
         };
-        size_t newCount = existingLib->syncDelta(gssv, [&] { publish(*existingLib); }, err, ui::catalogLanguage(), storeMarket);
+        struct PriceSyncPauseGuard {
+            PriceSyncPauseGuard() { setPriceSyncPaused(true); }
+            ~PriceSyncPauseGuard() { setPriceSyncPaused(false); }
+        };
+        size_t newCount = 0;
+        {
+            PriceSyncPauseGuard pricePause;
+            newCount = existingLib->syncDelta(gssv, [&] { publish(*existingLib); }, err, ui::catalogLanguage(), storeMarket);
+        }
         g_ui->setLoading(false, 0, 0);
         publish(*existingLib);
 
@@ -421,7 +430,6 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
             platform::notify(msg);
         }
 
-        std::vector<ui::GameRow> rows = existingLib->rows();
         g_stopHydration = false;
         std::string xblAuth;
         {
@@ -446,6 +454,7 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
             !g_autoplay.imeTest && !g_autoplay.vibeTest && !g_autoplay.searchTest && !g_autoplay.quickTest && !g_autoplay.crashTest && !g_autoplay.scrollTest &&
             !g_autoplay.gridTest && !g_autoplay.gameSettingsTest && !g_autoplay.publisherTest && !g_autoplay.friendsTest &&
             !g_autoplay.regionTest && !g_autoplay.mw4Test && !g_autoplay.v150Test && !g_autoplay.claimTest) {
+            std::vector<ui::GameRow> rows = existingLib->rows();
             platform::sleepMs(6000);
             auto matchTile = [](const ui::GameTile& t, const std::string& target) {
                 auto eq = [](std::string_view a, std::string_view b) {
@@ -505,20 +514,27 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
                               p.active, p.done, p.total);
         g_ui->setFreeTierSession(lib.freeTierSessionSeconds());
     };
-    bool ok = library->load(gssv, ui::catalogLanguage(),
-                            [&] {
-                                // A refresh keeps the published catalog usable while the shelves arrive.
-                                if (keepCatalogVisible) return;
-                                publish(*library);
-                                if (!shown) {
-                                    shown = true;
-                                    if (g_ui->screen() == ui::Screen::Splash || g_ui->screen() == ui::Screen::SignIn) {
-                                        g_ui->showHome();
-                                    }
-                                }
-                            },
-                            err,
-                            forceRefresh, storeMarket);
+    bool ok = false;
+    {
+        struct PriceSyncPauseGuard {
+            PriceSyncPauseGuard() { setPriceSyncPaused(true); }
+            ~PriceSyncPauseGuard() { setPriceSyncPaused(false); }
+        } pricePause;
+        ok = library->load(gssv, ui::catalogLanguage(),
+                           [&] {
+                               // A refresh keeps the published catalog usable while the shelves arrive.
+                               if (keepCatalogVisible) return;
+                               publish(*library);
+                               if (!shown) {
+                                   shown = true;
+                                   if (g_ui->screen() == ui::Screen::Splash || g_ui->screen() == ui::Screen::SignIn) {
+                                       g_ui->showHome();
+                                   }
+                               }
+                           },
+                           err,
+                           forceRefresh, storeMarket);
+    }
     if (!ok) {
         ui::GameTile dummy;
         if (g_ui->screen() == ui::Screen::Home || g_ui->screen() == ui::Screen::Loft || g_ui->firstTile(dummy)) {
@@ -545,7 +561,6 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
     if (g_ui->screen() == ui::Screen::Splash || g_ui->screen() == ui::Screen::SignIn) {
         g_ui->showHome();
     }
-    std::vector<ui::GameRow> rows = library->rows();
     {
         std::set<std::string> wishSet;
         {
@@ -591,6 +606,7 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
         !g_autoplay.imeTest && !g_autoplay.vibeTest && !g_autoplay.searchTest && !g_autoplay.quickTest && !g_autoplay.crashTest && !g_autoplay.scrollTest &&
         !g_autoplay.gridTest && !g_autoplay.gameSettingsTest && !g_autoplay.publisherTest && !g_autoplay.friendsTest &&
         !g_autoplay.regionTest && !g_autoplay.mw4Test && !g_autoplay.v150Test && !g_autoplay.claimTest) {
+        std::vector<ui::GameRow> rows = library->rows();
         platform::sleepMs(6000);  // leave the home screen up for ui.ppm
         ui::GameTile tile;
         tile.titleId = g_autoplay.title;

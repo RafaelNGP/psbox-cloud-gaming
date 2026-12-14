@@ -70,16 +70,22 @@ bool matchSearchWord(const std::string& name, const std::string& word) {
 
 }  // namespace
 
-void AppUi::runSearch(bool keepPosition) {
+void AppUi::runSearch(bool keepPosition, const std::string* focusedPidOverride,
+                      const std::string* focusedTidOverride) {
     // Caller holds mutex_. The typed words narrow by name; the filters by
     // price and console. With filters and no words: every game that passes.
     std::string focusedProductId;
     std::string focusedTitleId;
     int oldFocus = resultFocus_;
     float oldScrollVal = resultScroll_.value;
-    if (keepPosition && resultFocus_ >= 0 && resultFocus_ < static_cast<int>(results_.size())) {
-        focusedProductId = results_[static_cast<size_t>(resultFocus_)].productId;
-        focusedTitleId = results_[static_cast<size_t>(resultFocus_)].titleId;
+    if (keepPosition) {
+        if (focusedPidOverride || focusedTidOverride) {
+            if (focusedPidOverride) focusedProductId = *focusedPidOverride;
+            if (focusedTidOverride) focusedTitleId = *focusedTidOverride;
+        } else if (resultFocus_ >= 0 && resultFocus_ < static_cast<int>(results_.size())) {
+            focusedProductId = results_[static_cast<size_t>(resultFocus_)].productId;
+            focusedTitleId = results_[static_cast<size_t>(resultFocus_)].titleId;
+        }
     }
 
     results_.clear();

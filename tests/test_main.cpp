@@ -4,9 +4,23 @@
 #include "test_harness.h"
 #include "platform/platform.h"
 
+#include <cstring>
+
 int g_failures = 0;
 
-int main() {
+#ifdef _WIN32
+int runCrashGuardSehChild(const char* markerPath);
+#endif
+
+int main(int argc, char** argv) {
+#ifdef _WIN32
+    if (argc >= 3 && std::strcmp(argv[1], "--seh-crash-child") == 0) {
+        return runCrashGuardSehChild(argv[2]);
+    }
+#else
+    (void)argc;
+    (void)argv;
+#endif
     if (!xc::platform::init()) return 1;
     runCoreTests();
     runAuthTests();

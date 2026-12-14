@@ -22,6 +22,7 @@
 #include <ctime>
 #include <cctype>
 #include <cerrno>
+#include <climits>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -206,26 +207,46 @@ int connectTcp(const std::string& host, int port, int timeoutMs, std::string& er
 
 namespace {
 std::function<Response(const Request&)> g_testTransport;
-}  // namespace
 
-bool dechunk(const std::string& in, std::string& out) {
+bool parseChunkSize(std::string_view line, unsigned long long& size) {
+    if (line.empty()) return false;
+    size = 0;
+    size_t i = 0;
+    while (i < line.size()) {
+        char c = line[i];
+        unsigned d = 0;
+        if (c >= '0' && c <= '9') d = static_cast<unsigned>(c - '0');
+        else if (c >= 'a' && c <= 'f') d = static_cast<unsigned>(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') d = static_cast<unsigned>(c - 'A' + 10);
+        else break;
+        if (size > (ULLONG_MAX - d) / 16) return false;
+        size = size * 16 + d;
+        ++i;
+    }
+    return i > 0 && (i == line.size() || line[i] == ';' || line[i] == ' ');
+}
+
+bool dechunkView(std::string_view in, std::string& out) {
     size_t pos = 0;
     out.clear();
+    out.reserve(in.size());
     for (;;) {
         size_t eol = in.find("\r\n", pos);
-        if (eol == std::string::npos) return false;
-        std::string line = in.substr(pos, eol - pos);
-        char* end = nullptr;
-        unsigned long long size = std::strtoull(line.c_str(), &end, 16);
-        // A hexadecimal size, then nothing or an extension (";...").
-        if (end == line.c_str() || (*end && *end != ';' && *end != ' ')) return false;
+        if (eol == std::string_view::npos) return false;
+        unsigned long long size = 0;
+        if (!parseChunkSize(in.substr(pos, eol - pos), size)) return false;
         pos = eol + 2;
         if (size == 0) return true;
         if (size > in.size() - pos || in.size() - pos - size < 2 || in.compare(pos + size, 2, "\r\n") != 0)
             return false;
-        out.append(in, pos, size);
-        pos += size + 2;
+        out.append(in.data() + pos, static_cast<size_t>(size));
+        pos += static_cast<size_t>(size) + 2;
     }
+}
+}  // namespace
+
+bool dechunk(const std::string& in, std::string& out) {
+    return dechunkView(in, out);
 }
 
 long long chunkedLength(std::string_view in) {
@@ -233,10 +254,8 @@ long long chunkedLength(std::string_view in) {
     for (;;) {
         size_t eol = in.find("\r\n", pos);
         if (eol == std::string_view::npos) return in.size() - pos > 1024 ? -1 : 0;  // no size line is that long
-        std::string line(in.substr(pos, eol - pos));
-        char* end = nullptr;
-        unsigned long long size = std::strtoull(line.c_str(), &end, 16);
-        if (end == line.c_str() || (*end && *end != ';' && *end != ' ')) return -1;
+        unsigned long long size = 0;
+        if (!parseChunkSize(in.substr(pos, eol - pos), size)) return -1;
         if (size > (1ull << 31)) return -1;  // no answer here is that large
         pos = eol + 2;
         if (size == 0) {
@@ -605,7 +624,7 @@ Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
     stale = false;
     const uint64_t t0 = platform::nowMs();
     const bool isolated = !req.privateCaPath.empty() || !req.connectAddress.empty();
-    auto conn = reuse && !isolated ? ConnectionPool::instance().acquire(url.host, url.port) : nullptr;
+    auto conn = reuse && req.reuseConnection && !isolated ? ConnectionPool::instance().acquire(url.host, url.port) : nullptr;
     const bool isReused = conn != nullptr;
     if (isReused) setTimeouts(conn->fd, req.timeoutMs);
     uint64_t tConnected = t0;
@@ -619,7 +638,7 @@ Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
             XC_LOGI("slow request %s%s: connect %llu ms, TLS %llu ms, total %llu ms", url.host.c_str(),
                     url.path.substr(0, 40).c_str(), static_cast<unsigned long long>(tConnected - t0),
                     static_cast<unsigned long long>(tHandshake - tConnected), static_cast<unsigned long long>(total));
-        if (conn && canKeepAlive && !isolated) ConnectionPool::instance().release(std::move(conn));
+        if (conn && canKeepAlive && req.reuseConnection && !isolated) ConnectionPool::instance().release(std::move(conn));
         conn.reset();
         return resp;
     };
@@ -699,7 +718,7 @@ Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
     if (!hasAccept) head += "Accept: application/json\r\n";
     if (!req.body.empty() || req.method == "POST" || req.method == "PUT")
         head += "Content-Length: " + std::to_string(req.body.size()) + "\r\n";
-    head += "Connection: keep-alive\r\n\r\n";
+    head += req.reuseConnection ? "Connection: keep-alive\r\n\r\n" : "Connection: close\r\n\r\n";
     std::string out = head + req.body;
 
     size_t sent = 0;
@@ -801,22 +820,30 @@ Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
         canKeepAlive = keepAliveAfter(resp.status, http10, resp.header("connection"), contentLength, streamed);
         return finish({});
     }
-    std::string body = raw.substr(headerEnd + 4);
-    const size_t received = body.size();
+    const size_t bodyOffset = headerEnd + 4;
+    const size_t received = raw.size() - bodyOffset;
     long long bodyEnd = -1;  // where the framing ends the body; -1: the server's closing did
     if (chunked) {
-        if (chunkedEnd <= 0 || !dechunk(body.substr(0, static_cast<size_t>(chunkedEnd)), resp.body)) {
+        if (chunkedEnd <= 0 ||
+            !dechunkView(std::string_view(raw).substr(bodyOffset, static_cast<size_t>(chunkedEnd)), resp.body)) {
             resp.status = 0;  // not an answer (Response::ok() false)
-            resp.body.clear();
+            std::string().swap(resp.body);
             return finish(chunkedEnd == 0 ? "response cut short" : "malformed chunked body");
         }
+        std::string().swap(raw);
         bodyEnd = chunkedEnd;
     } else {
-        resp.body = std::move(body);
+        if (received == 0) {
+            std::string().swap(raw);
+            resp.body.clear();
+        } else {
+            raw.erase(0, bodyOffset);
+            resp.body = std::move(raw);
+        }
         // The connection closed before all of it came: not an answer.
         if (contentLength >= 0 && resp.body.size() < static_cast<size_t>(contentLength)) {
             resp.status = 0;
-            resp.body.clear();
+            std::string().swap(resp.body);
             return finish("response cut short");
         }
         if (contentLength >= 0 && resp.body.size() > static_cast<size_t>(contentLength))
@@ -843,7 +870,7 @@ Response performOnce(const Request& req) {
         return resp;
     }
     bool stale = false;
-    resp = exchange(req, url, true, stale);
+    resp = exchange(req, url, req.reuseConnection, stale);
     if (stale) {
         // Once, on a new connection, for any method (the request never got
         // there); the other idle connections to the host go too.

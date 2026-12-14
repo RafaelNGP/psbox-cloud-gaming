@@ -34,25 +34,27 @@ bool decodeImage(const std::string& bytes, Image& out) {
                                static_cast<int>(bytes.size()), &w, &h, &n)) {
         return false;
     }
-    // Reject oversized images (>16M pixels = 64 MB RGBA) before decoding to prevent OOM.
-    constexpr uint64_t kMaxImagePixels = 4096ull * 4096ull;
+    // Reject oversized images before decoding to prevent OOM (16 MB cap on PS4, 64 MB elsewhere).
+    const uint64_t kMaxImagePixels = platform::isPS4() ? (2048ull * 2048ull) : (4096ull * 4096ull);
     if (w <= 0 || h <= 0 || static_cast<uint64_t>(w) * static_cast<uint64_t>(h) > kMaxImagePixels) {
         return false;
     }
     unsigned char* data = stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()),
                                                 static_cast<int>(bytes.size()), &w, &h, &n, 4);
     if (!data) return false;
+    struct StbiFree {
+        unsigned char* p;
+        ~StbiFree() { if (p) stbi_image_free(p); }
+    } guard{data};
     try {
         out.w = w;
         out.h = h;
         out.px.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
-    } catch (const std::bad_alloc&) {
-        stbi_image_free(data);
+    } catch (...) {
         out = {};
         return false;
     }
     std::memcpy(out.px.data(), data, out.px.size() * 4);
-    stbi_image_free(data);
     if (n < 4) {
         out.opaque = true;
     } else {
@@ -180,6 +182,24 @@ void ImageCache::evict() {
             }
         }
     }
+    // Cap failed entries so 3,300 offline/404 URLs cannot grow entries_ without bound.
+    constexpr size_t kMaxFailedEntries = 512;
+    size_t failedCount = 0;
+    for (const auto& [_, e] : entries_) {
+        if (!e.image && !e.loading && e.failed) ++failedCount;
+    }
+    while (failedCount > kMaxFailedEntries) {
+        auto victim = entries_.end();
+        for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+            if (!it->second.image && !it->second.loading && it->second.failed &&
+                (victim == entries_.end() || it->second.lastUse < victim->second.lastUse)) {
+                victim = it;
+            }
+        }
+        if (victim == entries_.end()) break;
+        entries_.erase(victim);
+        --failedCount;
+    }
 }
 
 void ImageCache::shrink() {
@@ -249,6 +269,18 @@ void ImageCache::loop() {
             if (stop_) return;
             job = std::move(jobs_.front());
             jobs_.pop_front();
+            // Evict old cached images before decoding/resizing a new one so peak live RAM stays within budget_.
+            const size_t targetBytes =
+                std::min<size_t>(budget_, static_cast<size_t>(job.w) * static_cast<size_t>(job.h) * 4u);
+            while (bytes_ > 0 && bytes_ + targetBytes > budget_) {
+                auto victim = entries_.end();
+                for (auto it = entries_.begin(); it != entries_.end(); ++it)
+                    if (it->second.image && (victim == entries_.end() || it->second.lastUse < victim->second.lastUse))
+                        victim = it;
+                if (victim == entries_.end()) break;
+                bytes_ -= victim->second.image->bytes();
+                entries_.erase(victim);
+            }
         }
         net::Request req;
         req.url = sizedUrl(job.url, job.w, job.h);
@@ -294,12 +326,12 @@ void ImageCache::loop() {
             if (result) {
                 e.image = result;
                 bytes_ += result->bytes();
-                evict();
             } else {
                 e.failed = true;
                 bool passing = r.status == 0 || r.status >= 500;
                 e.retryAt = passing && ++e.failures <= 3 ? platform::nowMs() + 30000u * e.failures : 0;
             }
+            evict();
         }
         if (result && onReady_) onReady_();
     }

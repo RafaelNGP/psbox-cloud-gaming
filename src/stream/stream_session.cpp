@@ -20,6 +20,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <thread>
 #include <vector>
@@ -121,7 +122,19 @@ struct StreamSession::Impl {
     uint64_t lastKeyframeMs = 0;
     VideoReceiveStats videoStats;
     std::shared_ptr<RtcpReporter> videoReporter;
-    H264Receiver* videoReceiverRaw = nullptr;  // owned by the video track
+    std::weak_ptr<H264Receiver> videoReceiver;  // owned by the video track
+    struct RttProbeState {
+        std::atomic<int> cachedRttMs{-1};
+        std::atomic<bool> inFlight{false};
+        std::atomic<bool> cancelled{false};
+    };
+    std::shared_ptr<RttProbeState> rttState = std::make_shared<RttProbeState>();
+    std::mutex rttProbeTestMutex;
+    std::function<std::optional<int>()> rttProbeForTest;
+    std::atomic<bool> hasRttProbeForTest{false};
+    std::atomic<uint64_t> lastRttProbeMs{0};
+    std::atomic<bool> rttProbeStarted{false};
+    std::atomic<bool> closed{false};
     // The video receiver (a media handler, which libdatachannel may still be
     // running after the session is gone) reaches the session through this.
     struct Guard {
@@ -586,11 +599,11 @@ struct StreamSession::Impl {
             },
             videoStats);
         videoReceiver->setSimulatedLoss(opt.simulatedVideoLoss);
-        videoReceiverRaw = videoReceiver.get();
+        this->videoReceiver = videoReceiver;
         videoReporter = std::make_shared<RtcpReporter>(90000, opt.maxBitrate);
         videoReceiver->addToChain(videoReporter);
         video->setMediaHandler(videoReceiver);
-        video->onFrame([this, receiver = videoReceiver.get()](rtc::binary data, rtc::FrameInfo info) {
+        video->onFrame([this, weakRx = std::weak_ptr<H264Receiver>(videoReceiver)](rtc::binary data, rtc::FrameInfo info) {
             static thread_local bool s_netPinned = false;
             if (!s_netPinned) {
                 platform::setThreadAffinity(platform::ThreadRole::Network, "xcloud_net");
@@ -604,9 +617,11 @@ struct StreamSession::Impl {
                         static_cast<unsigned long long>(now - last));
                 padsStale = true;
             }
-            if (cb.video)
+            if (cb.video) {
+                auto rx = weakRx.lock();
                 cb.video(reinterpret_cast<const uint8_t*>(data.data()), data.size(), info.timestamp,
-                         receiver->firstPacketUs(info.timestamp));
+                         rx ? rx->firstPacketUs(info.timestamp) : 0);
+            }
         });
         XC_LOGI("webrtc: createPeer completed");
     }
@@ -754,10 +769,65 @@ struct StreamSession::Impl {
         }
     }
 
+    void maybeProbeRtt(uint64_t now) {
+        if (closed.load(std::memory_order_acquire)) return;
+        const uint64_t prevMs = lastRttProbeMs.load(std::memory_order_relaxed);
+        if (rttProbeStarted.load(std::memory_order_relaxed) && now - prevMs < 1000) return;
+        if (rttState->inFlight.exchange(true, std::memory_order_acq_rel)) return;
+        lastRttProbeMs.store(now, std::memory_order_relaxed);
+        rttProbeStarted.store(true, std::memory_order_relaxed);
+
+        std::function<std::optional<int>()> testProbe;
+        if (hasRttProbeForTest.load(std::memory_order_acquire)) {
+            std::lock_guard<std::mutex> lock(rttProbeTestMutex);
+            testProbe = rttProbeForTest;
+        }
+        std::weak_ptr<rtc::PeerConnection> weakPc = pc;
+        std::weak_ptr<H264Receiver> weakRx = videoReceiver;
+        std::shared_ptr<RttProbeState> state = rttState;
+
+        try {
+            std::thread([state, weakPc, weakRx, testProbe = std::move(testProbe)]() mutable {
+                struct FlagReset {
+                    std::shared_ptr<RttProbeState> s;
+                    ~FlagReset() { s->inFlight.store(false, std::memory_order_release); }
+                } reset{state};
+
+                if (state->cancelled.load(std::memory_order_acquire)) return;
+                std::optional<int> measured;
+                try {
+                    if (testProbe) {
+                        measured = testProbe();
+                    } else if (auto p = weakPc.lock()) {
+                        if (auto rtt = p->rtt()) {
+                            measured = static_cast<int>(rtt->count());
+                        }
+                    }
+                } catch (const std::exception&) {
+                }
+                if (state->cancelled.load(std::memory_order_acquire)) return;
+                const int ms = measured ? *measured : -1;
+                state->cachedRttMs.store(ms, std::memory_order_relaxed);
+                if (ms >= 0) {
+                    if (auto rx = weakRx.lock()) rx->setRttMs(ms);
+                }
+            }).detach();
+        } catch (...) {
+            state->inFlight.store(false, std::memory_order_release);
+        }
+    }
+
     void tick() {
-        if (!open) return;
-        flushPendingControl();
+        if (closed.load(std::memory_order_acquire)) return;
         uint64_t now = platform::nowMs();
+        if (!open) {
+            if (hasRttProbeForTest.load(std::memory_order_acquire)) {
+                maybeProbeRtt(now);
+            }
+            return;
+        }
+        flushPendingControl();
+        maybeProbeRtt(now);
         if (now - lastKeepaliveMs >= 30000) {
             lastKeepaliveMs = now;
             // Only this thread starts one. While the last one is still out
@@ -807,6 +877,8 @@ struct StreamSession::Impl {
     }
 
     void close() {
+        closed.store(true, std::memory_order_release);
+        rttState->cancelled.store(true, std::memory_order_release);
         open = false;
         netdiag::stopWatch();
         if (pc) {
@@ -930,6 +1002,17 @@ void StreamSession::simulateDrop() {
     if (impl_->pc) impl_->pc->close();
 }
 
+void StreamSession::setRttProbeForTest(std::function<std::optional<int>()> probe) {
+    std::lock_guard<std::mutex> lock(impl_->rttProbeTestMutex);
+    impl_->hasRttProbeForTest.store(static_cast<bool>(probe), std::memory_order_release);
+    impl_->rttProbeForTest = std::move(probe);
+    impl_->rttProbeStarted.store(false, std::memory_order_relaxed);
+}
+
+void StreamSession::setVideoReceiverForTest(std::weak_ptr<H264Receiver> receiver) {
+    impl_->videoReceiver = std::move(receiver);
+}
+
 double clockMs() {
     static const auto epoch = std::chrono::steady_clock::now();
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - epoch).count();
@@ -955,16 +1038,11 @@ void StreamSession::setMaxBitrate(uint32_t bps) {
 void StreamSession::tick() { impl_->tick(); }
 void StreamSession::close() { impl_->close(); }
 int StreamSession::rttMs() const {
-    try {
-        if (impl_->pc)
-            if (auto rtt = impl_->pc->rtt()) {
-                const int ms = static_cast<int>(rtt->count());
-                if (impl_->videoReceiverRaw) impl_->videoReceiverRaw->setRttMs(ms);  // its loss wait follows it
-                return ms;
-            }
-    } catch (const std::exception&) {
+    const int ms = impl_->rttState->cachedRttMs.load(std::memory_order_relaxed);
+    if (ms >= 0) {
+        if (auto rx = impl_->videoReceiver.lock()) rx->setRttMs(ms);  // its loss wait follows it
     }
-    return -1;
+    return ms;
 }
 
 const VideoReceiveStats& StreamSession::videoStats() const {

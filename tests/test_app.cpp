@@ -81,6 +81,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <functional>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -88,6 +89,15 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+namespace xc::app::testing {
+void setStreamPlayerTestHooksEnabled(bool enabled);
+bool lockImplMutexForTest(xc::app::StreamPlayer& player, const std::function<void()>& fn);
+bool pushQueuedFrameForTest(xc::app::StreamPlayer& player);
+bool popQueuedFrameForTest(xc::app::StreamPlayer& player);
+bool pushTextInputForTest(xc::app::StreamPlayer& player, const xc::stream::TextInputRequest& req);
+bool cancelTextInputForTest(xc::app::StreamPlayer& player, const std::string& id);
+}  // namespace xc::app::testing
 
 using namespace xc;
 
@@ -1051,8 +1061,13 @@ static void testPrivacyAndRobustness() {
     int status = 0;
     std::string answer;
     int calls = 0;
-    net::setTestTransport([&](const net::Request&) {
+    bool lastReuseConnection = true;
+    struct TestTransportGuard {
+        ~TestTransportGuard() { net::setTestTransport(nullptr); }
+    } transportGuard;
+    net::setTestTransport([&](const net::Request& req) {
         ++calls;
+        lastReuseConnection = req.reuseConnection;
         net::Response r;
         r.status = status;
         r.body = answer;
@@ -1064,11 +1079,23 @@ static void testPrivacyAndRobustness() {
     auth::MsaTokens tokens;
     std::string err;
     status = 503, answer = "<html>busy</html>";
-    CHECK(msa.pollDeviceCode(dc, tokens, err) == auth::PollResult::Pending);
+    CHECK(msa.pollDeviceCode(dc, tokens, err) == auth::PollResult::Pending && !lastReuseConnection);
+    status = 408, answer = "";
+    CHECK(msa.pollDeviceCode(dc, tokens, err) == auth::PollResult::Pending && !lastReuseConnection);
     status = 429;
     CHECK(msa.pollDeviceCode(dc, tokens, err) == auth::PollResult::SlowDown);
     status = 400, answer = R"({"error":"authorization_pending"})";
     CHECK(msa.pollDeviceCode(dc, tokens, err) == auth::PollResult::Pending);
+    status = 400,
+    answer =
+        R"({"error":"invalid_grant","error_description":"AADSTS70000: The provided value for the input parameter 'device_code' has already been used. Trace ID: ed5f"})";
+    CHECK(msa.pollDeviceCode(dc, tokens, err) == auth::PollResult::CodeUsed && !lastReuseConnection);
+    CHECK(err.find("AADSTS70000") != std::string::npos);
+    status = 400, answer = R"({"error":"invalid_grant","error_codes":[70000]})";
+    CHECK(msa.pollDeviceCode(dc, tokens, err) == auth::PollResult::CodeUsed && !lastReuseConnection);
+    status = 400,
+    answer = R"({"error":"invalid_grant","error_description":"AADSTS50076: Due to a configuration change made by your administrator..."})";
+    CHECK(msa.pollDeviceCode(dc, tokens, err) == auth::PollResult::Error);
     bool networkError = false;
     bool isInvalidGrant = false;
     status = 429, answer = "";
@@ -3316,6 +3343,232 @@ static void testPs4MemoryOptimizations() {
         0x00, 0x00, 0x00, 0x00                           // CRC placeholder
     };
     CHECK(!ui::decodeImage(std::string(reinterpret_cast<const char*>(hugePng), sizeof(hugePng)), img));
+
+    // 5. Flat sorted json::Value::Object correctness (unsorted keys, duplicate keys last-wins, set/has/dump).
+    {
+        auto obj = json::parse(R"({"zeta":10,"alpha":"hi","mu":true,"alpha":"updated","zeta":42})");
+        CHECK(obj.has_value() && obj->isObject());
+        CHECK(obj->members().size() == 3);
+        CHECK(obj->has("alpha") && (*obj)["alpha"].str() == "updated");
+        CHECK((*obj)["mu"].asBool(false));
+        CHECK((*obj)["zeta"].asInt() == 42);
+        CHECK(!obj->has("missing") && (*obj)["missing"].isNull());
+
+        json::Value built = json::Value::object();
+        built.set("c", 3).set("a", 1).set("b", 2).set("b", 20);
+        CHECK(built.members().size() == 3);
+        CHECK(built["a"].asInt() == 1);
+        CHECK(built["b"].asInt() == 20);
+        CHECK(built["c"].asInt() == 3);
+        auto reparsed = json::parse(built.dump());
+        CHECK(reparsed && (*reparsed)["b"].asInt() == 20);
+    }
+
+    // 6. net::dechunk single-buffer edge cases.
+    {
+        std::string out;
+        CHECK(net::dechunk("0\r\n\r\n", out) && out.empty());
+        CHECK(net::dechunk("5;ext=1\r\nhello\r\n6 \r\n world\r\n0\r\n\r\n", out) && out == "hello world");
+        CHECK(!net::dechunk("xyz\r\n0\r\n\r\n", out));
+        CHECK(!net::dechunk("5\r\nhel", out));
+        CHECK(!net::dechunk("5\r\nhelloXX0\r\n\r\n", out));
+    }
+
+    // 7. ImageCache failed-entry cap (>600 404 URLs) and tight-budget pre-decode eviction.
+    {
+        auto makePng64x64 = [](uint8_t r, uint8_t g, uint8_t b) {
+            auto pushBe32 = [](std::string& s, uint32_t v) {
+                s.push_back(static_cast<char>((v >> 24) & 0xFF));
+                s.push_back(static_cast<char>((v >> 16) & 0xFF));
+                s.push_back(static_cast<char>((v >> 8) & 0xFF));
+                s.push_back(static_cast<char>(v & 0xFF));
+            };
+            auto crc32 = [](const uint8_t* data, size_t len) {
+                uint32_t crc = 0xFFFFFFFFu;
+                for (size_t i = 0; i < len; ++i) {
+                    crc ^= data[i];
+                    for (int k = 0; k < 8; ++k) crc = (crc & 1u) ? ((crc >> 1) ^ 0xEDB88320u) : (crc >> 1);
+                }
+                return crc ^ 0xFFFFFFFFu;
+            };
+            auto addChunk = [&](std::string& out, const char type[4], const std::string& payload) {
+                pushBe32(out, static_cast<uint32_t>(payload.size()));
+                const size_t typePos = out.size();
+                out.append(type, 4);
+                out.append(payload);
+                const uint32_t crc = crc32(reinterpret_cast<const uint8_t*>(out.data() + typePos), 4 + payload.size());
+                pushBe32(out, crc);
+            };
+            std::string png = "\x89PNG\r\n\x1a\n";
+            std::string ihdr;
+            pushBe32(ihdr, 64);
+            pushBe32(ihdr, 64);
+            ihdr.push_back(8);   // bit depth
+            ihdr.push_back(2);   // RGB
+            ihdr.push_back(0);
+            ihdr.push_back(0);
+            ihdr.push_back(0);
+            addChunk(png, "IHDR", ihdr);
+
+            std::string raw;
+            raw.reserve(64 * (1 + 64 * 3));
+            for (int y = 0; y < 64; ++y) {
+                raw.push_back(0);  // filter type 0
+                for (int x = 0; x < 64; ++x) {
+                    raw.push_back(static_cast<char>(r));
+                    raw.push_back(static_cast<char>(g));
+                    raw.push_back(static_cast<char>(b));
+                }
+            }
+            uint32_t s1 = 1, s2 = 0;
+            for (unsigned char c : raw) {
+                s1 = (s1 + c) % 65521u;
+                s2 = (s2 + s1) % 65521u;
+            }
+            const uint32_t adler = (s2 << 16) | s1;
+            std::string z;
+            z.push_back(0x78);
+            z.push_back(0x01);
+            z.push_back(0x01);  // BFINAL=1, BTYPE=00 (stored)
+            const uint16_t len = static_cast<uint16_t>(raw.size());
+            const uint16_t nlen = static_cast<uint16_t>(~len);
+            z.push_back(static_cast<char>(len & 0xFF));
+            z.push_back(static_cast<char>((len >> 8) & 0xFF));
+            z.push_back(static_cast<char>(nlen & 0xFF));
+            z.push_back(static_cast<char>((nlen >> 8) & 0xFF));
+            z.append(raw);
+            pushBe32(z, adler);
+            addChunk(png, "IDAT", z);
+            addChunk(png, "IEND", "");
+            return png;
+        };
+        const std::string pngA = makePng64x64(255, 0, 0);
+        ui::Image decoded;
+        CHECK(ui::decodeImage(pngA, decoded) && decoded.w == 64 && decoded.h == 64);
+
+        std::atomic<int> readyCount{0};
+        net::setTestTransport([&](const net::Request& req) -> net::Response {
+            net::Response r;
+            if (req.url.find("/ok/") != std::string::npos) {
+                r.status = 200;
+                r.body = pngA;
+            } else {
+                r.status = 404;
+            }
+            return r;
+        });
+        {
+            // 32 KB budget = fits at most 2 decoded 64x64 images (~16 KB each).
+            ui::ImageCache cache([&] { ++readyCount; }, 32u << 10);
+            for (int i = 0; i < 650; ++i) {
+                cache.get("https://example.com/fail/" + std::to_string(i) + ".png", 64, 64);
+            }
+            for (int i = 0; i < 6; ++i) {
+                cache.get("https://example.com/ok/" + std::to_string(i) + ".png", 64, 64);
+                platform::sleepMs(20);
+            }
+            for (int wait = 0; wait < 50 && readyCount.load() < 3; ++wait) platform::sleepMs(20);
+            CHECK(readyCount.load() >= 1);
+            cache.shrink();
+            cache.stop();
+        }
+        net::setTestTransport({});
+    }
+}
+
+static void testIssue767StatsQueueAndTextMutexIsolation() {
+    struct TestHooksGuard {
+        TestHooksGuard() { xc::app::testing::setStreamPlayerTestHooksEnabled(true); }
+        ~TestHooksGuard() { xc::app::testing::setStreamPlayerTestHooksEnabled(false); }
+    } hooksGuard;
+
+    xcloud::GssvClient gssv;
+    app::StreamPlayer player(gssv);
+
+    // 1. queuedFrames atomic accurately tracks pushes and pops.
+    CHECK(player.stats().queued == 0);
+    CHECK(xc::app::testing::pushQueuedFrameForTest(player));
+    CHECK(xc::app::testing::pushQueuedFrameForTest(player));
+    CHECK(player.stats().queued == 2);
+    CHECK(xc::app::testing::popQueuedFrameForTest(player));
+    CHECK(player.stats().queued == 1);
+    CHECK(xc::app::testing::pushQueuedFrameForTest(player));
+    CHECK(player.stats().queued == 2);
+
+    // 2. Fast-path takeTextInput() returns false with no queued requests.
+    stream::TextInputRequest emptyOut;
+    CHECK(!player.takeTextInput(emptyOut));
+
+    // 3. Queue a text input request, then hold impl_->mutex on a background thread.
+    stream::TextInputRequest req1;
+    req1.id = "req-1";
+    req1.title = "Enter gamertag";
+    req1.description = "Account prompt";
+    req1.defaultText = "player";
+    req1.maxLength = 32;
+    CHECK(xc::app::testing::pushTextInputForTest(player, req1));
+
+    std::mutex syncMtx;
+    std::condition_variable syncCv;
+    bool mutexHeld = false;
+    bool releaseMutex = false;
+
+    std::thread holder([&] {
+        CHECK(xc::app::testing::lockImplMutexForTest(player, [&] {
+            {
+                std::lock_guard<std::mutex> lk(syncMtx);
+                mutexHeld = true;
+            }
+            syncCv.notify_all();
+            std::unique_lock<std::mutex> lk(syncMtx);
+            syncCv.wait(lk, [&] { return releaseMutex; });
+        }));
+    });
+
+    {
+        std::unique_lock<std::mutex> lk(syncMtx);
+        CHECK(syncCv.wait_for(lk, std::chrono::milliseconds(1000), [&] { return mutexHeld; }));
+    }
+
+    // While impl_->mutex is held by holder, stats() must return queued == 2 without blocking.
+    std::vector<std::string> checkpoints;
+    auto t0 = std::chrono::steady_clock::now();
+    auto st = player.stats([&](const char* cp) { checkpoints.emplace_back(cp); });
+    auto statsMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    CHECK(statsMs < 50);
+    CHECK(st.queued == 2);
+    CHECK(checkpoints.size() == 2);
+    if (checkpoints.size() == 2) {
+        CHECK(checkpoints[0] == "player.stats: session lock");
+        CHECK(checkpoints[1] == "player.stats: video queue lock");
+    }
+
+    // While impl_->mutex is still held, takeTextInput() and textInputWithdrawn() must not contend.
+    auto t1 = std::chrono::steady_clock::now();
+    stream::TextInputRequest taken;
+    CHECK(player.takeTextInput(taken));
+    CHECK(taken.id == "req-1" && taken.title == "Enter gamertag" && taken.maxLength == 32);
+    CHECK(!player.takeTextInput(taken));
+    CHECK(!player.textInputWithdrawn("req-1"));
+
+    stream::TextInputRequest req2;
+    req2.id = "req-2";
+    req2.title = "Withdrawn prompt";
+    CHECK(xc::app::testing::pushTextInputForTest(player, req2));
+    CHECK(xc::app::testing::cancelTextInputForTest(player, "req-2"));
+    CHECK(player.textInputWithdrawn("req-2"));
+    CHECK(!player.takeTextInput(taken));
+    auto textMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t1).count();
+    CHECK(textMs < 50);
+
+    {
+        std::lock_guard<std::mutex> lk(syncMtx);
+        releaseMutex = true;
+    }
+    syncCv.notify_all();
+    holder.join();
 }
 
 static void testSystemLifecycleTrackerAndAudioIntegration() {
@@ -3512,4 +3765,5 @@ void runAppTests() {
     testWorkerMobileM4Features();
     testPs4MemoryOptimizations();
     testSystemLifecycleTrackerAndAudioIntegration();
+    testIssue767StatsQueueAndTextMutexIsolation();
 }

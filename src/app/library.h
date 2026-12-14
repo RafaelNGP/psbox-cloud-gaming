@@ -55,6 +55,7 @@ public:
     void setFavorites(std::vector<std::string> favs) { favorites_ = std::move(favs); }
     // Games marked on the wishlist (product IDs)
     void setWishlist(std::vector<std::string> wish) { wishlist_ = std::move(wish); }
+    void setPs4ForTesting(bool on) { ps4Override_ = on ? 1 : 0; }
 
     // Calls `changed` after each row arrives; false only when nothing loaded.
     bool load(xcloud::GssvClient& gssv, const std::string& language, const Changed& changed, std::string& err,
@@ -135,7 +136,7 @@ private:
         bool recent = false;  // "Jump back in"
         std::string siglId;
     };
-    std::vector<ui::GameTile> tiles(const std::vector<Item>& items) const;
+    std::vector<ui::GameTile> tiles(const std::vector<Item>& items, bool stripColdDetails = false) const;
     bool isPcOnly(const std::string& productId) const;
     bool hasStreamingSupport(const ui::GameTile& t) const;
     // Full details (hero art, description) for `ids` lacking them, in batches,
@@ -176,6 +177,7 @@ private:
     std::set<std::string> otherLanguage_;
     Progress progress_;
     bool incomplete_ = false;
+    int ps4Override_ = -1;  // -1 = use platform::isPS4(), 0/1 = test override
     std::map<std::string, std::string> cloudTitleOf_; // productId -> cloud titleId
     std::map<std::string, std::string> xboxTitleOf_;  // productId -> Xbox title id
     std::map<std::string, std::string> platform_;     // Xbox title id -> platform code
