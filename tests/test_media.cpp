@@ -34,6 +34,7 @@
 #include "media/audio_in.h"
 #include "media/audio_in_common.h"
 #include "media/audio_out.h"
+#include "media/audio_out_common.h"
 #include "media/audio_queue.h"
 #include "media/decoder.h"
 #include "media/hw_decoder.h"
@@ -71,7 +72,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -79,8 +82,10 @@
 #include <ctime>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 #if defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>
@@ -888,6 +893,364 @@ static void testHwPictureContract() {
     CHECK(display::drawNv12(y.data(), uv.data(), 1920, 1920, 1920, 1080, false, true));
 }
 
+static void testAudioOutputPortController() {
+    using namespace xc::media;
+
+    AudioPortRecoveryConfig fastCfg;
+    fastCfg.grainFrames = 256;
+    fastCfg.failureThreshold = 10;
+    fastCfg.minBackoffMs = 5;
+    fastCfg.maxBackoffMs = 20;
+    fastCfg.failureRetrySleepMs = 1;
+    fastCfg.waitSliceMs = 5;
+
+    // 1. Initial open failure, thread spawn failure cleanup, and stopped pause/resume idempotency
+    {
+        AudioQueue queue;
+        AudioOutputPortController ctrl;
+        int closeCount = 0;
+        AudioPortOps ops;
+        ops.openPort = []() { return -1; };
+        ops.writePort = [](int, const float*) { return 0; };
+        ops.closePort = [&](int) { ++closeCount; };
+        CHECK(!ctrl.start(queue, ops, fastCfg));
+        CHECK(!ctrl.isRunning());
+        CHECK(!ctrl.isPaused());
+        CHECK(!queue.isOpen());
+        CHECK(closeCount == 0);
+        CHECK(!ctrl.pause());
+        CHECK(!ctrl.resume());
+        CHECK(!ctrl.isPaused());
+
+        // Thread spawn failure cleans up opened handle and closes queue
+        int closedHandle = -1;
+        ops.openPort = []() { return 7; };
+        ops.closePort = [&](int h) {
+            ++closeCount;
+            closedHandle = h;
+        };
+        ops.startThread = [](platform::Thread&, std::function<void()>, size_t) { return false; };
+        CHECK(!ctrl.start(queue, ops, fastCfg));
+        CHECK(!ctrl.isRunning());
+        CHECK(!queue.isOpen());
+        CHECK(closeCount == 1 && closedHandle == 7);
+    }
+
+    // 2. Transient failure reset (< 10 failures) vs 10-failure threshold reopen + normal stop drain
+    {
+        AudioQueue queue;
+        AudioOutputPortController ctrl;
+        std::mutex m;
+        std::condition_variable cv;
+        int nextHandle = 1;
+        int openCount = 0;
+        int closeCount = 0;
+        std::vector<int> closedHandles;
+        int writeStep = 0;
+        int writesOnHandle2 = 0;
+        bool sawDrainNull = false;
+
+        AudioPortOps ops;
+        ops.openPort = [&]() {
+            std::lock_guard<std::mutex> lk(m);
+            ++openCount;
+            int h = nextHandle++;
+            cv.notify_all();
+            return h;
+        };
+        ops.writePort = [&](int h, const float* buf) {
+            std::lock_guard<std::mutex> lk(m);
+            if (!buf) {
+                sawDrainNull = true;
+                return 0;
+            }
+            ++writeStep;
+            // Calls 1..9 fail (-2), call 10 succeeds (resets counter), calls 11..19 fail (-2) -> still < 10!
+            // Call 20 succeeds (resets again), calls 21..30 fail 10 consecutive times -> triggers reopen!
+            if (h == 1) {
+                if ((writeStep >= 1 && writeStep <= 9) ||
+                    (writeStep >= 11 && writeStep <= 19) ||
+                    (writeStep >= 21 && writeStep <= 30)) {
+                    return -2;
+                }
+                return 0;
+            }
+            if (h == 2) {
+                ++writesOnHandle2;
+                cv.notify_all();
+            }
+            return 0;
+        };
+        ops.closePort = [&](int h) {
+            std::lock_guard<std::mutex> lk(m);
+            ++closeCount;
+            closedHandles.push_back(h);
+            cv.notify_all();
+        };
+
+        CHECK(ctrl.start(queue, ops, fastCfg));
+        {
+            std::unique_lock<std::mutex> lk(m);
+            CHECK(cv.wait_for(lk, std::chrono::seconds(2), [&]() { return writesOnHandle2 >= 1; }));
+            CHECK(openCount == 2);
+            CHECK(closeCount == 1);
+            CHECK(closedHandles.size() == 1 && closedHandles[0] == 1);
+        }
+        ctrl.stop();
+        CHECK(!ctrl.isRunning());
+        CHECK(sawDrainNull);
+        CHECK(closeCount == 2 && closedHandles[1] == 2);
+        CHECK(!queue.isOpen());
+    }
+
+    // 3. Fatal error immediate reopen (without waiting for 10 failures)
+    {
+        AudioQueue queue;
+        AudioOutputPortController ctrl;
+        std::mutex m;
+        std::condition_variable cv;
+        int nextHandle = 10;
+        int writesOnHandle10 = 0;
+        int writesOnHandle11 = 0;
+        int closeCount = 0;
+
+        AudioPortOps ops;
+        ops.openPort = [&]() {
+            std::lock_guard<std::mutex> lk(m);
+            return nextHandle++;
+        };
+        ops.writePort = [&](int h, const float* buf) {
+            std::lock_guard<std::mutex> lk(m);
+            if (!buf) return 0;
+            if (h == 10) {
+                ++writesOnHandle10;
+                return static_cast<int>(0x80260001u);  // ORBIS_AUDIO_OUT_ERROR_NOT_OPENED
+            }
+            if (h == 11) {
+                ++writesOnHandle11;
+                cv.notify_all();
+            }
+            return 0;
+        };
+        ops.closePort = [&](int) {
+            std::lock_guard<std::mutex> lk(m);
+            ++closeCount;
+        };
+        ops.isFatalPortError = [](int rc) {
+            return static_cast<uint32_t>(rc) == 0x80260001u;
+        };
+
+        CHECK(ctrl.start(queue, ops, fastCfg));
+        {
+            std::unique_lock<std::mutex> lk(m);
+            CHECK(cv.wait_for(lk, std::chrono::seconds(2), [&]() { return writesOnHandle11 >= 1; }));
+            CHECK(writesOnHandle10 == 1);
+            CHECK(closeCount == 1);
+        }
+        ctrl.stop();
+        CHECK(closeCount == 2);
+    }
+
+    // 4. Open failure exponential backoff and immediate wakeup on stop() during long backoff
+    {
+        AudioQueue queue;
+        AudioOutputPortController ctrl;
+        std::mutex m;
+        std::condition_variable cv;
+        int openAttempt = 0;
+        std::vector<uint64_t> openTimes;
+        int writesOnRecovered = 0;
+
+        AudioPortOps ops;
+        ops.openPort = [&]() {
+            std::lock_guard<std::mutex> lk(m);
+            ++openAttempt;
+            openTimes.push_back(platform::nowMs());
+            cv.notify_all();
+            if (openAttempt == 1) return 1;
+            if (openAttempt <= 4) return -1;  // fail immediate + 2 backoff retries
+            return 2;
+        };
+        ops.writePort = [&](int h, const float* buf) {
+            std::lock_guard<std::mutex> lk(m);
+            if (!buf) return 0;
+            if (h == 1) return -99;
+            ++writesOnRecovered;
+            cv.notify_all();
+            return 0;
+        };
+        ops.closePort = [](int) {};
+        ops.isFatalPortError = [](int rc) { return rc == -99; };
+
+        CHECK(ctrl.start(queue, ops, fastCfg));
+        {
+            std::unique_lock<std::mutex> lk(m);
+            CHECK(cv.wait_for(lk, std::chrono::seconds(2), [&]() { return writesOnRecovered >= 1; }));
+            CHECK(openAttempt == 5);
+            // Attempt 2 was immediate; attempt 3 waited >= 5ms; attempt 4 waited >= 10ms; attempt 5 waited >= 20ms
+            CHECK(openTimes[2] >= openTimes[1] + 4);
+            CHECK(openTimes[3] >= openTimes[2] + 8);
+            CHECK(openTimes[4] >= openTimes[3] + 15);
+        }
+        ctrl.stop();
+    }
+
+    {
+        AudioQueue queue;
+        AudioOutputPortController ctrl;
+        std::mutex m;
+        std::condition_variable cv;
+        int openAttempt = 0;
+        int closeCount = 0;
+        bool sawDrainNull = false;
+
+        AudioPortRecoveryConfig longBackoffCfg = fastCfg;
+        longBackoffCfg.minBackoffMs = 5000;
+        longBackoffCfg.maxBackoffMs = 5000;
+        longBackoffCfg.waitSliceMs = 20;
+
+        AudioPortOps ops;
+        ops.openPort = [&]() {
+            std::lock_guard<std::mutex> lk(m);
+            ++openAttempt;
+            cv.notify_all();
+            return openAttempt == 1 ? 1 : -1;
+        };
+        ops.writePort = [&](int, const float* buf) {
+            std::lock_guard<std::mutex> lk(m);
+            if (!buf) {
+                sawDrainNull = true;
+                return 0;
+            }
+            return -99;
+        };
+        ops.closePort = [&](int) {
+            std::lock_guard<std::mutex> lk(m);
+            ++closeCount;
+        };
+        ops.isFatalPortError = [](int rc) { return rc == -99; };
+
+        CHECK(ctrl.start(queue, ops, longBackoffCfg));
+        {
+            std::unique_lock<std::mutex> lk(m);
+            CHECK(cv.wait_for(lk, std::chrono::seconds(2), [&]() { return openAttempt >= 2; }));
+        }
+        const uint64_t t0 = platform::nowMs();
+        ctrl.stop();
+        const uint64_t elapsed = platform::nowMs() - t0;
+        CHECK(elapsed < 1000);
+        CHECK(!sawDrainNull);       // inFailureEpisode skips drain
+        CHECK(closeCount == 1);     // handle already closed before backoff wait, no double-close
+    }
+
+    // 5. pause() / resume() / AudioQueue clearing / stop() while paused without double-close
+    {
+        AudioQueue queue;
+        AudioOutputPortController ctrl;
+        std::mutex m;
+        std::condition_variable cv;
+        int nextHandle = 100;
+        int closeCount = 0;
+        int totalWrites = 0;
+        int writesOn101 = 0;
+        bool sawDrainNull = false;
+        bool sawInitialMarker = false;
+        bool sawStaleMarker = false;
+        bool sawFreshMarker = false;
+
+        AudioPortOps ops;
+        ops.openPort = [&]() {
+            std::lock_guard<std::mutex> lk(m);
+            return nextHandle++;
+        };
+        ops.writePort = [&](int h, const float* buf) {
+            std::lock_guard<std::mutex> lk(m);
+            if (!buf) {
+                sawDrainNull = true;
+                return 0;
+            }
+            ++totalWrites;
+            if (std::fabs(buf[0] - 0.25f) < 1e-4f) sawInitialMarker = true;
+            if (std::fabs(buf[0] - 0.77f) < 1e-4f) sawStaleMarker = true;
+            if (std::fabs(buf[0] - 0.55f) < 1e-4f) sawFreshMarker = true;
+            if (h == 101) ++writesOn101;
+            cv.notify_all();
+            return 0;
+        };
+        ops.closePort = [&](int) {
+            std::lock_guard<std::mutex> lk(m);
+            ++closeCount;
+            cv.notify_all();
+        };
+
+        CHECK(ctrl.start(queue, ops, fastCfg));
+        std::vector<float> initialFrame(256 * 2, 0.25f);
+        queue.push(initialFrame.data(), 256);
+        {
+            std::unique_lock<std::mutex> lk(m);
+            CHECK(cv.wait_for(lk, std::chrono::seconds(2), [&]() { return sawInitialMarker; }));
+        }
+
+        CHECK(ctrl.pause());
+        CHECK(ctrl.isPaused());
+        CHECK(!ctrl.pause());  // idempotent
+        {
+            std::unique_lock<std::mutex> lk(m);
+            CHECK(cv.wait_for(lk, std::chrono::seconds(2), [&]() { return closeCount == 1; }));
+        }
+        CHECK(!sawDrainNull);  // pause closes port without draining on potentially stalled port
+
+        int writesAtPause = 0;
+        {
+            std::lock_guard<std::mutex> lk(m);
+            writesAtPause = totalWrites;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        {
+            std::lock_guard<std::mutex> lk(m);
+            CHECK(totalWrites == writesAtPause);
+            CHECK(nextHandle == 101);  // no reopen while paused
+        }
+
+        // Queue stays open while paused; push stale audio that resume() must clear
+        CHECK(queue.isOpen());
+        std::vector<float> staleFrame(256 * 2, 0.77f);
+        queue.push(staleFrame.data(), 256);
+        CHECK(queue.queuedFrames() == 256);
+
+        CHECK(ctrl.resume());
+        CHECK(!ctrl.isPaused());
+        CHECK(!ctrl.resume());  // idempotent
+        CHECK(queue.isOpen());
+
+        {
+            std::unique_lock<std::mutex> lk(m);
+            CHECK(cv.wait_for(lk, std::chrono::seconds(2), [&]() { return writesOn101 >= 1; }));
+            CHECK(!sawStaleMarker);
+        }
+
+        std::vector<float> freshFrame(256 * 2, 0.55f);
+        queue.push(freshFrame.data(), 256);
+        {
+            std::unique_lock<std::mutex> lk(m);
+            CHECK(cv.wait_for(lk, std::chrono::seconds(2), [&]() { return sawFreshMarker; }));
+        }
+
+        // Pause again and stop while paused -> must NOT double-close handle
+        CHECK(ctrl.pause());
+        {
+            std::unique_lock<std::mutex> lk(m);
+            CHECK(cv.wait_for(lk, std::chrono::seconds(2), [&]() { return closeCount == 2; }));
+        }
+        ctrl.stop();
+        CHECK(!ctrl.isRunning());
+        CHECK(!ctrl.isPaused());
+        CHECK(closeCount == 2);
+        CHECK(!queue.isOpen());
+        CHECK(queue.queuedFrames() == 0);
+    }
+}
+
 static void testBurstDecodeAndAudioCutAheadStress() {
     // 1. 21-frame burst VideoDecoder stress (software and preferHw fallback path)
     //    simulating videoLoop() burst catch-up after a ~1s network hold.
@@ -965,5 +1328,6 @@ void runMediaTests() {
     testPs4VideoPipelineAndSse2Converter();
     testAndroidLifecycleAndMedia();
     testHwPictureContract();
+    testAudioOutputPortController();
     testBurstDecodeAndAudioCutAheadStress();
 }

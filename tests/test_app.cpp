@@ -6,6 +6,7 @@
 #include "app/crash_guard.h"
 #include "app/gyro_calibration.h"
 #include "app/library.h"
+#include "app/lifecycle.h"
 #include "app/report.h"
 #include "app/settings.h"
 #include "app/settings_manager.h"
@@ -34,6 +35,7 @@
 #include "media/audio_in.h"
 #include "media/audio_in_common.h"
 #include "media/audio_out.h"
+#include "media/audio_out_common.h"
 #include "media/audio_queue.h"
 #include "media/decoder.h"
 #include "media/hw_decoder.h"
@@ -3569,6 +3571,178 @@ static void testIssue767StatsQueueAndTextMutexIsolation() {
     holder.join();
 }
 
+static void testSystemLifecycleTrackerAndAudioIntegration() {
+    using namespace xc::app;
+    using namespace xc::media;
+
+    // 1. Transition ordering, Quick Menu overlay, ON_RESUME recovery, and idempotency
+    {
+        std::vector<std::string> events;
+        SystemLifecycleTracker tracker({
+            [&]() { events.push_back("pauseAudio"); },
+            [&]() { events.push_back("resumeAudio"); },
+            [&](bool suspended) { events.push_back(suspended ? "crashSuspend:1" : "crashSuspend:0"); },
+            [&]() { events.push_back("enterBackground"); },
+            [&]() { events.push_back("enterForeground"); },
+        });
+
+        CHECK(tracker.hasFocus());
+        CHECK(!tracker.inBackground());
+        CHECK(!tracker.systemUiOverlaid());
+
+        // Quick Menu overlay: loses focus without pausing audio or entering background
+        tracker.step(true, true, false, false);
+        CHECK(!tracker.hasFocus());
+        CHECK(tracker.systemUiOverlaid());
+        CHECK(!tracker.inBackground());
+        CHECK(events.empty());
+
+        // Dismiss Quick Menu -> regains focus with no spurious resume
+        tracker.step(true, false, false, false);
+        CHECK(tracker.hasFocus());
+        CHECK(!tracker.systemUiOverlaid());
+        CHECK(events.empty());
+
+        // Home PS-button -> enters background
+        tracker.step(true, false, true, false);
+        CHECK(!tracker.hasFocus());
+        CHECK(tracker.inBackground());
+        CHECK(events == (std::vector<std::string>{"crashSuspend:1", "pauseAudio", "enterBackground"}));
+
+        // Duplicate background polls are idempotent
+        events.clear();
+        tracker.step(true, false, true, false);
+        tracker.step(true, true, true, false);
+        CHECK(events.empty());
+        CHECK(!tracker.hasFocus());
+
+        // Return to app -> enters foreground
+        tracker.step(true, false, false, true);
+        CHECK(tracker.hasFocus());
+        CHECK(!tracker.inBackground());
+        CHECK(events == (std::vector<std::string>{"crashSuspend:0", "resumeAudio", "enterForeground"}));
+
+        // Duplicate foreground polls are idempotent
+        events.clear();
+        tracker.step(true, false, false, false);
+        CHECK(events.empty());
+
+        // ON_RESUME arriving while !inBackground_ (OS froze/resumed before status poll saw background)
+        tracker.step(true, false, false, true);
+        CHECK(tracker.hasFocus());
+        CHECK(events == (std::vector<std::string>{"pauseAudio", "resumeAudio", "crashSuspend:0", "enterForeground"}));
+
+        // Failed status poll preserves existing focus/background state when no ON_RESUME event arrived
+        events.clear();
+        tracker.step(true, true, false, false);
+        CHECK(!tracker.hasFocus());
+        tracker.step(false, false, false, false);
+        CHECK(!tracker.hasFocus());
+        CHECK(tracker.systemUiOverlaid());
+        CHECK(events.empty());
+    }
+
+    // 2. End-to-end integration: SystemLifecycleTracker driving real AudioOutputPortController + AudioQueue
+    {
+        AudioQueue queue;
+        AudioOutputPortController ctrl;
+        std::mutex m;
+        std::condition_variable cv;
+        int nextHandle = 1;
+        int closeCount = 0;
+        int writesOnHandle2 = 0;
+        bool sawPrePauseFrame = false;
+        bool sawStaleBgFrame = false;
+        bool sawResumedFrame = false;
+        bool crashSuspended = false;
+        int bgCalls = 0;
+        int fgCalls = 0;
+
+        AudioPortOps ops;
+        ops.openPort = [&]() {
+            std::lock_guard<std::mutex> lk(m);
+            return nextHandle++;
+        };
+        ops.writePort = [&](int h, const float* buf) {
+            std::lock_guard<std::mutex> lk(m);
+            if (!buf) return 0;
+            if (std::fabs(buf[0] - 0.12f) < 1e-4f) sawPrePauseFrame = true;
+            if (std::fabs(buf[0] - 0.88f) < 1e-4f) sawStaleBgFrame = true;
+            if (std::fabs(buf[0] - 0.44f) < 1e-4f) sawResumedFrame = true;
+            if (h == 2) ++writesOnHandle2;
+            cv.notify_all();
+            return 0;
+        };
+        ops.closePort = [&](int) {
+            std::lock_guard<std::mutex> lk(m);
+            ++closeCount;
+            cv.notify_all();
+        };
+
+        AudioPortRecoveryConfig cfg;
+        cfg.minBackoffMs = 5;
+        cfg.maxBackoffMs = 20;
+        cfg.failureRetrySleepMs = 1;
+        cfg.waitSliceMs = 5;
+
+        CHECK(ctrl.start(queue, ops, cfg));
+
+        SystemLifecycleTracker tracker({
+            [&]() { ctrl.pause(); },
+            [&]() { ctrl.resume(); },
+            [&](bool suspended) { crashSuspended = suspended; },
+            [&]() { ++bgCalls; },
+            [&]() { ++fgCalls; },
+        });
+
+        std::vector<float> prePause(256 * 2, 0.12f);
+        queue.push(prePause.data(), 256);
+        {
+            std::unique_lock<std::mutex> lk(m);
+            CHECK(cv.wait_for(lk, std::chrono::seconds(2), [&]() { return sawPrePauseFrame; }));
+        }
+
+        // Press PS button -> background
+        tracker.step(true, false, true, false);
+        CHECK(!tracker.hasFocus());
+        CHECK(crashSuspended);
+        CHECK(bgCalls == 1);
+        CHECK(ctrl.isPaused());
+        {
+            std::unique_lock<std::mutex> lk(m);
+            CHECK(cv.wait_for(lk, std::chrono::seconds(2), [&]() { return closeCount == 1; }));
+        }
+
+        // Push stale frames while backgrounded; queue remains open
+        CHECK(queue.isOpen());
+        std::vector<float> staleBg(256 * 2, 0.88f);
+        queue.push(staleBg.data(), 256);
+        CHECK(queue.queuedFrames() == 256);
+
+        // Return to app -> foreground
+        tracker.step(true, false, false, true);
+        CHECK(tracker.hasFocus());
+        CHECK(!crashSuspended);
+        CHECK(fgCalls == 1);
+        CHECK(!ctrl.isPaused());
+        {
+            std::unique_lock<std::mutex> lk(m);
+            CHECK(cv.wait_for(lk, std::chrono::seconds(2), [&]() { return writesOnHandle2 >= 1; }));
+            CHECK(!sawStaleBgFrame);
+        }
+
+        std::vector<float> resumed(256 * 2, 0.44f);
+        queue.push(resumed.data(), 256);
+        {
+            std::unique_lock<std::mutex> lk(m);
+            CHECK(cv.wait_for(lk, std::chrono::seconds(2), [&]() { return sawResumedFrame; }));
+        }
+
+        ctrl.stop();
+        CHECK(closeCount == 2);
+    }
+}
+
 void runAppTests() {
     testVersions();
     testSessionOptions();
@@ -3590,5 +3764,6 @@ void runAppTests() {
     testReleaseV155Features();
     testWorkerMobileM4Features();
     testPs4MemoryOptimizations();
+    testSystemLifecycleTrackerAndAudioIntegration();
     testIssue767StatsQueueAndTextMutexIsolation();
 }
