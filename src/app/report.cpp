@@ -272,6 +272,28 @@ void queueAutomatic(std::string_view kind, std::string_view stage, std::string_v
     }
     const char* safeKind = kind == "stalled" ? "stall" : kind.starts_with("signal ") ? "signal" :
                            kind == "uncaught exception" ? "exception" : kind == "ui-error" ? "ui-error" : "crash";
+    if (std::string_view(safeKind) == "ui-error") {
+        // Expected user, account, region, or network errors are not app bugs;
+        // do not flood the anonymous bug-report collector with them.
+        static constexpr std::string_view kNoisePatterns[] = {
+            "code=NoEntitlement",
+            "code=CloudHoursExhausted",
+            "code=DuplicateSessionRequest",
+            "code=DeviceTypeNotAllowed",
+            "KickForOutOfStreamingTime",
+            "KickForStopCommand",
+            "HTTP 403 InvalidCountry",
+            "DNS lookup failed",
+            "the sign-in code expired",
+            "device_code' has already been used",
+            "invalid_grant",
+            "SSL - The operation timed out",
+            "connect timed out",
+        };
+        for (auto pattern : kNoisePatterns) {
+            if (context.find(pattern) != std::string_view::npos) return;
+        }
+    }
     uint8_t random[16];
     if (!platform::randomBytes(random, sizeof random)) return;
     char id[33];
