@@ -125,6 +125,14 @@ inline bool appendBacktraceFrame(char* buf, size_t cap, size_t& len, bool& hasFr
 // Returns "psbox" for the main "psbox.exe" image, or the DLL/EXE basename otherwise.
 // Returns false on pc == 0, lookup failure, or pc < modBase.
 bool resolveModuleForPc(uintptr_t pc, char* modName, size_t modCap, uintptr_t& modBase);
+
+// Unwinds up to `maxFrames` instruction pointers from a Win32 CONTEXT* (passed as const void*).
+// `skipFrames = 1` omits the faulting frame (already recorded in `pc=`) and emits caller
+// call-site PCs (`ret - 1`) for subsequent frames; `skipFrames = 0` emits frame 0's exact PC first.
+size_t captureContextBacktrace(const void* winContext,
+                               uintptr_t* outPcs,
+                               size_t maxFrames,
+                               size_t skipFrames = 1);
 #endif
 
 }  // namespace xc::app::crash

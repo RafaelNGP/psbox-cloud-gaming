@@ -73,6 +73,26 @@ const char* exceptionName(DWORD code) {
     }
 }
 
+bool isReadableStackMemory(uintptr_t addr, size_t size) {
+    if (addr == 0 || size == 0) return false;
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) != sizeof(mbi)) {
+        return false;
+    }
+    if (mbi.State != MEM_COMMIT) return false;
+    constexpr DWORD kReadableProtect =
+        PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+        PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    if ((mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0 ||
+        (mbi.Protect & kReadableProtect) == 0) {
+        return false;
+    }
+    const uintptr_t regionStart = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+    if (addr < regionStart) return false;
+    const size_t offset = static_cast<size_t>(addr - regionStart);
+    return offset <= mbi.RegionSize && size <= (mbi.RegionSize - offset);
+}
+
 LONG WINAPI topLevelFilter(EXCEPTION_POINTERS* ep) {
     if (!ep || !ep->ExceptionRecord) return EXCEPTION_CONTINUE_SEARCH;
     DWORD code = ep->ExceptionRecord->ExceptionCode;
@@ -111,23 +131,41 @@ LONG WINAPI topLevelFilter(EXCEPTION_POINTERS* ep) {
         crashLine, sizeof(crashLine), exceptionName(code), pc,
         modOk ? modName : nullptr, modBase, faultAddr);
 
-    void* btFrames[6] = {};
-    USHORT btCount = RtlCaptureStackBackTrace(1, 6, btFrames, nullptr);
+    // Persist the base pc=/addr= crash line before unwinding the stack so a
+    // secondary failure during unwind cannot lose primary crash attribution.
+    writeMarker(kind, crashLine);
+
+    uintptr_t btFrames[6] = {};
+    size_t btCount = 0;
+#if defined(_M_X64) || defined(__x86_64__)
+    if (ep->ContextRecord) {
+        btCount = captureContextBacktrace(ep->ContextRecord, btFrames, 6, 1);
+    } else
+#endif
+    {
+        void* rawFrames[6] = {};
+        const USHORT rawCount = RtlCaptureStackBackTrace(1, 6, rawFrames, nullptr);
+        for (USHORT i = 0; i < rawCount && btCount < 6; ++i) {
+            const uintptr_t ret = reinterpret_cast<uintptr_t>(rawFrames[i]);
+            if (ret == 0) break;
+            btFrames[btCount++] = ret - 1;
+        }
+    }
+
     bool hasBt = false;
-    for (USHORT i = 0; i < btCount; ++i) {
-        uintptr_t ret = reinterpret_cast<uintptr_t>(btFrames[i]);
-        if (ret == 0) break;
-        uintptr_t btPc = ret - 1;
+    for (size_t i = 0; i < btCount; ++i) {
         char btMod[128] = {};
         uintptr_t btBase = 0;
-        const bool btOk = resolveModuleForPc(btPc, btMod, sizeof(btMod), btBase);
-        if (!appendBacktraceFrame(crashLine, sizeof(crashLine), clen, hasBt, btPc,
+        const bool btOk = resolveModuleForPc(btFrames[i], btMod, sizeof(btMod), btBase);
+        if (!appendBacktraceFrame(crashLine, sizeof(crashLine), clen, hasBt, btFrames[i],
                                   btOk ? btMod : nullptr, btBase)) {
             break;
         }
     }
 
-    writeMarker(kind, crashLine);
+    if (hasBt) {
+        writeMarker(kind, crashLine);
+    }
 
     if (g_prevFilter) return g_prevFilter(ep);
     return EXCEPTION_CONTINUE_SEARCH;
@@ -178,6 +216,61 @@ bool resolveModuleForPc(uintptr_t pc, char* modName, size_t modCap, uintptr_t& m
     if (modName[0] == 0) return false;
     modBase = base;
     return true;
+}
+
+size_t captureContextBacktrace(const void* winContext,
+                               uintptr_t* outPcs,
+                               size_t maxFrames,
+                               size_t skipFrames) {
+    if (!winContext || !outPcs || maxFrames == 0) return 0;
+#if defined(_M_X64) || defined(__x86_64__)
+    CONTEXT ctx = *static_cast<const CONTEXT*>(winContext);
+    UNWIND_HISTORY_TABLE history{};
+    size_t count = 0;
+    for (size_t step = 0; count < maxFrames; ++step) {
+        if (step > 64 && count == 0) break;
+        if (step == 0) {
+            if (!isReadableStackMemory(static_cast<uintptr_t>(ctx.Rsp), sizeof(DWORD64))) break;
+            if (step >= skipFrames && ctx.Rip != 0) {
+                outPcs[count++] = static_cast<uintptr_t>(ctx.Rip);
+                if (count >= maxFrames) break;
+            }
+        } else {
+            if (ctx.Rip <= 1) break;
+            if (step >= skipFrames) {
+                outPcs[count++] = static_cast<uintptr_t>(ctx.Rip - 1);
+                if (count >= maxFrames) break;
+            }
+            if (!isReadableStackMemory(static_cast<uintptr_t>(ctx.Rsp), sizeof(DWORD64))) break;
+        }
+
+        const DWORD64 controlPc = (step == 0) ? ctx.Rip : (ctx.Rip - 1);
+        DWORD64 imageBase = 0;
+        PRUNTIME_FUNCTION fn = (controlPc != 0)
+            ? RtlLookupFunctionEntry(controlPc, &imageBase, &history)
+            : nullptr;
+        const DWORD64 prevRsp = ctx.Rsp;
+        if (fn) {
+            PVOID handlerData = nullptr;
+            DWORD64 establisherFrame = 0;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, controlPc, fn,
+                             &ctx, &handlerData, &establisherFrame, nullptr);
+        } else {
+            DWORD64 retAddr = 0;
+            std::memcpy(&retAddr,
+                        reinterpret_cast<const void*>(static_cast<uintptr_t>(ctx.Rsp)),
+                        sizeof(retAddr));
+            ctx.Rip = retAddr;
+            ctx.Rsp += sizeof(DWORD64);
+        }
+
+        if (ctx.Rip == 0 || ctx.Rsp <= prevRsp) break;
+    }
+    return count;
+#else
+    (void)skipFrames;
+    return 0;
+#endif
 }
 
 void install(const std::string& markerPath) {

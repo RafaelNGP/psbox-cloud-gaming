@@ -566,8 +566,9 @@ bool findModuleByAddr(uintptr_t addr, char* nameBuf, size_t nameCap, uintptr_t& 
 
     std::strncpy(nameBuf, name, nameCap - 1);
     nameBuf[nameCap - 1] = 0;
+    if (nameBuf[0] == 0) return false;
     baseAddr = base;
-    return nameBuf[0] != 0;
+    return true;
 #else
     (void)addr;
     return false;

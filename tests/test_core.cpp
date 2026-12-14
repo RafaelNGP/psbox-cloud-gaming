@@ -733,11 +733,82 @@ static void testCrashGuard() {
     CHECK(prev.crash.rfind("crash: SIGABRT pc=", 0) == 0 && prev.crash.find("+0x") != std::string::npos);
 }
 #else
+#if defined(_MSC_VER)
+#define XC_TEST_NOINLINE __declspec(noinline)
+#else
+#define XC_TEST_NOINLINE [[gnu::noinline]]
+#endif
+
 static std::string toLowerAscii(std::string s) {
     for (char& c : s) {
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     }
     return s;
+}
+
+#if defined(_M_X64) || defined(__x86_64__)
+XC_TEST_NOINLINE static uintptr_t btProbeInner(uintptr_t* allPcs, size_t& allCount,
+                                               uintptr_t* callerPcs, size_t& callerCount) {
+    CONTEXT ctx{};
+    ctx.ContextFlags = CONTEXT_FULL;
+    RtlCaptureContext(&ctx);
+    allCount = xc::app::crash::captureContextBacktrace(&ctx, allPcs, 8, 0);
+    callerCount = xc::app::crash::captureContextBacktrace(&ctx, callerPcs, 8, 1);
+    volatile uintptr_t v = allCount + callerCount;
+    return v;
+}
+
+XC_TEST_NOINLINE static uintptr_t btProbeMiddle(uintptr_t* allPcs, size_t& allCount,
+                                                uintptr_t* callerPcs, size_t& callerCount) {
+    volatile uintptr_t r = btProbeInner(allPcs, allCount, callerPcs, callerCount);
+#if defined(__GNUC__) || defined(__clang__)
+    asm volatile("" : "+r"(r));
+#endif
+    return r + 1;
+}
+
+XC_TEST_NOINLINE static uintptr_t btProbeOuter(uintptr_t* allPcs, size_t& allCount,
+                                               uintptr_t* callerPcs, size_t& callerCount) {
+    volatile uintptr_t r = btProbeMiddle(allPcs, allCount, callerPcs, callerCount);
+#if defined(__GNUC__) || defined(__clang__)
+    asm volatile("" : "+r"(r));
+#endif
+    return r + 2;
+}
+#endif
+
+XC_TEST_NOINLINE static uintptr_t sehInnerFault0x78() {
+    uintptr_t base = 0;
+#if defined(__GNUC__) || defined(__clang__)
+    asm volatile("" : "+r"(base));
+#endif
+    const volatile uintptr_t* p = reinterpret_cast<const volatile uintptr_t*>(base + 0x78);
+    return *p;  // Leaf function: triggers EXCEPTION_ACCESS_VIOLATION at addr=0x78
+}
+
+XC_TEST_NOINLINE static uintptr_t sehMiddleCaller() {
+    volatile uintptr_t r = sehInnerFault0x78();
+#if defined(__GNUC__) || defined(__clang__)
+    asm volatile("" : "+r"(r));
+#endif
+    return r + 1;
+}
+
+XC_TEST_NOINLINE static uintptr_t sehOuterCaller() {
+    volatile uintptr_t r = sehMiddleCaller();
+#if defined(__GNUC__) || defined(__clang__)
+    asm volatile("" : "+r"(r));
+#endif
+    return r + 2;
+}
+
+int runCrashGuardSehChild(const char* markerPath) {
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+    xc::app::crash::install(markerPath ? markerPath : "");
+    xc::app::crash::setStage("streaming TEST");
+    volatile uintptr_t sink = sehOuterCaller();
+    (void)sink;
+    return 0;
 }
 
 static void testCrashGuard() {
@@ -791,7 +862,7 @@ static void testCrashGuard() {
         CHECK(std::string(line).find("psbox+") == std::string::npos);
     }
 
-    // 4. Unmapped / null addresses must return false and reset base to 0
+    // 4. Unmapped / null addresses and 1-byte buffers must return false and reset base to 0
     modBase = 123;
     CHECK(!resolveModuleForPc(0, modName, sizeof(modName), modBase));
     CHECK(modBase == 0);
@@ -805,6 +876,122 @@ static void testCrashGuard() {
     pBase = 123;
     CHECK(!platform::findModuleByAddr(0x1234, pMod, sizeof(pMod), pBase));
     CHECK(pBase == 0);
+
+    char tinyBuf[1] = {'Z'};
+    pBase = 123;
+    CHECK(!platform::findModuleByAddr(fnPc, tinyBuf, sizeof(tinyBuf), pBase));
+    CHECK(tinyBuf[0] == 0);
+    CHECK(pBase == 0);
+
+#if defined(_M_X64) || defined(__x86_64__)
+    // 5. Layer 1: In-process captureContextBacktrace unwind across nested functions + invalid Rsp guard
+    uintptr_t allPcs[8] = {};
+    uintptr_t callerPcs[8] = {};
+    size_t allCount = 0;
+    size_t callerCount = 0;
+    btProbeOuter(allPcs, allCount, callerPcs, callerCount);
+    CHECK(allCount >= 3);
+    CHECK(callerCount >= 2);
+    if (allCount >= 3 && callerCount >= 2) {
+        CHECK(callerPcs[0] == allPcs[1]);
+        CHECK(callerPcs[1] == allPcs[2]);
+        CHECK(allPcs[0] != allPcs[1] && allPcs[1] != allPcs[2] && allPcs[0] != allPcs[2]);
+        for (size_t i = 0; i < 3; ++i) {
+            char btMod[128] = {};
+            uintptr_t btBase = 0;
+            CHECK(resolveModuleForPc(allPcs[i], btMod, sizeof(btMod), btBase));
+            CHECK(toLowerAscii(btMod).find("xcloud-tests") != std::string::npos);
+        }
+        for (size_t i = 0; i < 2; ++i) {
+            char btMod[128] = {};
+            uintptr_t btBase = 0;
+            CHECK(resolveModuleForPc(callerPcs[i], btMod, sizeof(btMod), btBase));
+            CHECK(toLowerAscii(btMod).find("xcloud-tests") != std::string::npos);
+        }
+    }
+
+    CONTEXT badCtx{};
+    badCtx.Rip = reinterpret_cast<uintptr_t>(&btProbeOuter);
+    badCtx.Rsp = 0x1000;
+    CHECK(captureContextBacktrace(nullptr, callerPcs, 8, 1) == 0);
+    CHECK(captureContextBacktrace(&badCtx, nullptr, 8, 1) == 0);
+    CHECK(captureContextBacktrace(&badCtx, callerPcs, 0, 1) == 0);
+    CHECK(captureContextBacktrace(&badCtx, callerPcs, 8, 1) == 0);
+    badCtx.Rip = reinterpret_cast<uintptr_t>(&sehInnerFault0x78);
+    CHECK(captureContextBacktrace(&badCtx, callerPcs, 8, 0) == 0);
+#endif
+
+    // 6. Layer 2: Real Win32/Wine SEH child-process EXCEPTION_ACCESS_VIOLATION (addr=0x78)
+    std::string sehMarker = platform::dataDir() + "/xcloud-tests-win-seh-crash.marker";
+    std::remove(sehMarker.c_str());
+
+    char exePath[MAX_PATH * 2] = {};
+    DWORD exeLen = GetModuleFileNameA(nullptr, exePath, static_cast<DWORD>(sizeof(exePath)));
+    CHECK(exeLen > 0 && exeLen < sizeof(exePath));
+    if (exeLen > 0 && exeLen < sizeof(exePath)) {
+        std::string cmd = std::string("\"") + exePath + "\" --seh-crash-child \"" + sehMarker + "\"";
+        std::vector<char> cmdBuf(cmd.begin(), cmd.end());
+        cmdBuf.push_back('\0');
+
+        STARTUPINFOA si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        BOOL started = CreateProcessA(exePath, cmdBuf.data(), nullptr, nullptr, FALSE,
+                                      CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+        CHECK(started != FALSE);
+        if (started) {
+            DWORD waitRes = WaitForSingleObject(pi.hProcess, 15000);
+            CHECK(waitRes == WAIT_OBJECT_0);
+            DWORD exitCode = 0;
+            CHECK(GetExitCodeProcess(pi.hProcess, &exitCode) != FALSE);
+            CHECK(exitCode != 0);
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+        }
+    }
+
+    auto prev = takePrevious(sehMarker);
+    std::remove(sehMarker.c_str());
+    CHECK(!takePrevious(sehMarker).found);
+    CHECK(prev.found);
+    CHECK(prev.kind == "signal 11 (EXCEPTION_ACCESS_VIOLATION)");
+    CHECK(prev.stage == "streaming TEST");
+    CHECK(prev.crash.rfind("crash: EXCEPTION_ACCESS_VIOLATION pc=", 0) == 0);
+    CHECK(prev.crash.find(" addr=0x78 ") != std::string::npos);
+
+#if defined(_M_X64) || defined(__x86_64__)
+    size_t pcPos = prev.crash.find("pc=");
+    size_t addrPos = prev.crash.find(" addr=");
+    size_t btPos = prev.crash.find(" bt=");
+    CHECK(pcPos != std::string::npos && addrPos != std::string::npos && addrPos > pcPos + 3);
+    CHECK(btPos != std::string::npos);
+    if (pcPos != std::string::npos && addrPos != std::string::npos && addrPos > pcPos + 3 &&
+        btPos != std::string::npos) {
+        std::string pcToken = prev.crash.substr(pcPos + 3, addrPos - (pcPos + 3));
+        std::string btList = prev.crash.substr(btPos + 4);
+        std::vector<std::string> frames;
+        size_t start = 0;
+        while (start <= btList.size()) {
+            size_t comma = btList.find(',', start);
+            if (comma == std::string::npos) {
+                if (start < btList.size()) frames.push_back(btList.substr(start));
+                break;
+            }
+            if (comma > start) frames.push_back(btList.substr(start, comma - start));
+            start = comma + 1;
+        }
+        CHECK(frames.size() >= 2);
+        if (frames.size() >= 2) {
+            std::string f0 = toLowerAscii(frames[0]);
+            std::string f1 = toLowerAscii(frames[1]);
+            CHECK(f0.find("xcloud-tests") != std::string::npos);
+            CHECK(f1.find("xcloud-tests") != std::string::npos);
+            CHECK(f0.find("kernelbase") == std::string::npos && f0.find("ntdll") == std::string::npos);
+            CHECK(f1.find("kernelbase") == std::string::npos && f1.find("ntdll") == std::string::npos);
+            CHECK(frames[0] != pcToken && frames[0] != frames[1]);
+        }
+    }
+#endif
 }
 #endif
 
