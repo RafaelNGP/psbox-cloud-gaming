@@ -947,6 +947,8 @@ void worker() {
                         g_ui->showError(ui::tr(ui::Str::ConnectionIntercepted));
                     } else if (isDnsOrSinkholeError(result)) {
                         g_ui->showError(dnsLookupMessage());
+                    } else if (std::string serviceMsg = ui::formatXboxServicePlayError(result); !serviceMsg.empty()) {
+                        g_ui->showPlayError(serviceMsg, tile);
                     } else {
                         g_ui->showPlayError(result.rfind("ERROR: ", 0) == 0 ? result.substr(7) : result, tile);
                     }

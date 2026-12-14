@@ -1013,6 +1013,8 @@ static std::string playOnce(auth::AuthManager& am, xcloud::GssvClient& gssv, con
     // Provisioning: give up after a minute (the cloud's queue may take long).
     const uint64_t provisioningSince = platform::nowMs();
     int pollErrors = 0;
+    int pollCount = 0;
+    std::string lastRawState = "none";
     // The queue's estimate: the title's (the service has no per-session one),
     // asked every 15 s and counted down in between; -1 unknown.
     bool showingQueue = false;
@@ -1025,10 +1027,14 @@ static std::string playOnce(auth::AuthManager& am, xcloud::GssvClient& gssv, con
     // held the place, and the place lost.
     while (!g_cancel) {
         if (gssv.isHome() && platform::nowMs() - provisioningSince > 60000) {
+            XC_LOGW("own Xbox wake timeout after %llu ms: lastState=%s, polls=%d, pollErrors=%d, sawProvisioning=%d",
+                    static_cast<unsigned long long>(platform::nowMs() - provisioningSince), lastRawState.c_str(),
+                    pollCount, pollErrors, sawProvisioning ? 1 : 0);
             result = "ConsoleDidNotWake: no answer in 60 s";
             break;
         }
         xcloud::SessionStatus st;
+        ++pollCount;
         if (!gssv.sessionState(st, err)) {
             // A network hiccup (a TLS timeout) is asked again; three in a row end it.
             if (++pollErrors < 3) {
@@ -1040,6 +1046,7 @@ static std::string playOnce(auth::AuthManager& am, xcloud::GssvClient& gssv, con
             break;
         }
         pollErrors = 0;
+        lastRawState = st.raw;
         XC_LOGI("session state: %s", st.raw.c_str());
         if (st.state != xcloud::SessionState::WaitingForResources && showingQueue) {
             g_ui->setLaunchStatus(ui::tr(ui::Str::Connecting));

@@ -18,6 +18,10 @@ namespace xc::app::crash {
 void install(const std::string& markerPath);
 // What the app is doing (copied; up to 95 bytes): "home", "streaming ...".
 void setStage(const char* stage);
+// Fine-grained main-loop step (must be a static string literal, lock-free),
+// logged by the stall watchdog alongside stage so future stalls pinpoint the blocked call.
+void setStep(const char* step);
+const char* currentStep();
 // The main loop is alive. startWatchdog(): a thread that writes a "stalled"
 // marker after `stallMs` without a heartbeat, and removes it if the loop
 // comes back (a long hang, not a crash).

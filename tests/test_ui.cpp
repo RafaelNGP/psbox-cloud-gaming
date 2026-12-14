@@ -1513,6 +1513,38 @@ static void testSettingsWrapAroundAndTouchButtons() {
     }
 }
 
+static void testXboxServicePlayErrorFormatting() {
+    ui::Language prev = ui::language();
+    ui::setLanguage(ui::Language::English);
+    {
+        std::string msg = ui::formatXboxServicePlayError(
+            "the session failed: ContentOffline Type: ServiceError : Details Server allocation failed");
+        CHECK(msg.find("Xbox Cloud Gaming") != std::string::npos);
+        CHECK(msg.find("not PSBox") != std::string::npos);
+    }
+    {
+        std::string msg = ui::formatXboxServicePlayError(
+            "the session failed: Unknown Type: ServerError : InternalCode :-2147186503 : AddAndSignInUserV2Command failed");
+        CHECK(msg.find("server-side error") != std::string::npos);
+        CHECK(msg.find("xbox.com/play") != std::string::npos);
+    }
+    {
+        std::string msg = ui::formatXboxServicePlayError("the game closed on the server (0x00000000)");
+        CHECK(msg.find("0x00000000") != std::string::npos);
+        CHECK(msg.find("Xbox server") != std::string::npos);
+    }
+    CHECK(ui::formatXboxServicePlayError("timed out connecting the stream").empty());
+    CHECK(std::string(ui::tr(ui::Str::WakeFailed)).find("60 s") != std::string::npos);
+
+    ui::setLanguage(ui::Language::PortugueseBR);
+    {
+        std::string msg = ui::formatXboxServicePlayError("ContentOffline");
+        CHECK(msg.find("Xbox") != std::string::npos);
+        CHECK(msg.find("PSBox") != std::string::npos);
+    }
+    ui::setLanguage(prev);
+}
+
 void runUiTests() {
     testStrings();
     testAccentColor();
@@ -1533,4 +1565,5 @@ void runUiTests() {
     testMilestone1TouchOverlayCanvasAndHaptics();
     testUiScalePersistenceAndMetrics();
     testSettingsWrapAroundAndTouchButtons();
+    testXboxServicePlayErrorFormatting();
 }

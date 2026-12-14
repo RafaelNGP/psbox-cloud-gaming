@@ -711,6 +711,9 @@ enum class Str {
     AutomaticReports,
     SettingDescAutomaticReports,
     FreeSessionEnded,
+    XboxContentOffline,
+    XboxServerError,
+    XboxGameClosedOnServer,  // "%s" = server code (e.g. 0x00000000)
     Count
 };
 
@@ -730,6 +733,10 @@ const char* gameLocale();
 
 const char* tr(Str id);
 std::string clockWarning(bool console, bool partialContent, const std::string& date);
+// Maps Xbox cloud backend / server-side play errors (ContentOffline, ServerError,
+// game closed on server) to a localized message clarifying the issue is on Xbox's
+// side rather than PSBox. Returns empty string if `rawError` is not recognized.
+std::string formatXboxServicePlayError(const std::string& rawError);
 // tr() with one "%s" substituted.
 std::string trf(Str id, const std::string& arg);
 // tr() with two "%s" substituted in order.

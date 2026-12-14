@@ -132,7 +132,7 @@ constexpr Column kPortugueseBR = {
     "Nenhum Xbox encontrado ainda",
     "Jogue no seu próprio Xbox por aqui: a tela, os jogos e os apps dele.",
     "Ligando o seu Xbox...",
-    "%s não respondeu. Confira se os Recursos remotos estão ativos e o modo de energia é Suspensão, ou ligue o console, e tente de novo.",
+    "%s não respondeu ao sinal de despertar em 60 s. Confira se os Recursos remotos estão ativos e o modo de energia é Suspensão (às vezes exige uma 2ª tentativa), ou ligue/reinicie o Xbox e tente novamente.",
     "No seu Xbox, entre com esta mesma conta Microsoft.",
     "Configurações > Dispositivos e conexões > Recursos remotos: ative os recursos remotos.",
     "Configurações > Geral > Opções de energia: escolha Suspensão, para ele acordar sozinho.",
@@ -702,4 +702,7 @@ constexpr Column kPortugueseBR = {
     "Relatórios automáticos de falha", // AutomaticReports
     "Envia automaticamente diagnósticos e o log da sessão com os dados sensíveis removidos.", // SettingDescAutomaticReports
     "Sua sessão gratuita de 30 minutos terminou. Você pode entrar na fila novamente.", // FreeSessionEnded
+    "O Xbox Cloud Gaming está sem servidores disponíveis para este jogo nesta região no momento (erro do serviço Xbox, não do PSBox). Tente mais tarde ou troque a região nas Configurações.", // XboxContentOffline
+    "O serviço Xbox Cloud Gaming retornou um erro interno no servidor ao iniciar a sessão (não é falha do PSBox). Tente novamente em instantes ou teste em xbox.com/play.", // XboxServerError
+    "O jogo foi encerrado pelo servidor do Xbox (%s), não pelo PSBox. Tente iniciar novamente.", // XboxGameClosedOnServer
 };

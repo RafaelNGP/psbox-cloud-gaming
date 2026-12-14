@@ -132,7 +132,7 @@ constexpr Column kFrench = {
     "Aucune Xbox trouvée pour l'instant",
     "Jouez sur votre propre Xbox d'ici : son écran, ses jeux et ses applications.",
     "Réveil de votre Xbox...",
-    "%s n'a pas répondu. Vérifiez que les fonctionnalités à distance sont activées et le mode Veille choisi, ou allumez-la, puis réessayez.",
+    "%s n'a pas répondu au signal de réveil sous 60 s. Vérifiez que les fonctionnalités à distance sont activées et le mode Veille choisi (le mode Veille demande parfois un second essai), ou allumez/redémarrez la Xbox puis réessayez.",
     "Sur votre Xbox, connectez-vous avec ce même compte Microsoft.",
     "Paramètres > Appareils et connexions > Fonctionnalités à distance : activez-les.",
     "Paramètres > Général > Options d'alimentation : choisissez Veille, pour qu'elle se réveille seule.",
@@ -702,4 +702,7 @@ constexpr Column kFrench = {
     "Rapports d’erreur automatiques", // AutomaticReports
     "Envoie automatiquement les diagnostics et le journal de session après suppression des données sensibles.", // SettingDescAutomaticReports
     "Votre session gratuite de 30 minutes est terminée. Vous pouvez rejoindre la file à nouveau.", // FreeSessionEnded
+    "Xbox Cloud Gaming n'a actuellement aucun serveur disponible pour ce jeu dans cette région (problème côté Xbox, pas PSBox). Réessayez plus tard ou changez de région dans Paramètres.", // XboxContentOffline
+    "Le service Xbox Cloud Gaming a renvoyé une erreur interne du serveur au démarrage de la session (pas un bug de PSBox). Réessayez bientôt ou testez sur xbox.com/play.", // XboxServerError
+    "Le jeu a été fermé par le serveur Xbox (%s), pas par PSBox. Essayez de le relancer.", // XboxGameClosedOnServer
 };
