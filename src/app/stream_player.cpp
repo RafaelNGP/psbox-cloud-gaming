@@ -1459,7 +1459,7 @@ int StreamPlayer::fpsLimit() const {
 }
 void StreamPlayer::setSimulatedLoss(int percent) { impl_->simulatedLoss = std::clamp(percent, 0, 50); }
 
-StreamPlayer::Stats StreamPlayer::stats() const {
+StreamPlayer::Stats StreamPlayer::stats(const std::function<void(const char*)>& checkpoint) const {
     Stats st;
     st.videoFrames = impl_->videoFrames;
     st.decodedFrames = impl_->decodedFrames;
@@ -1488,7 +1488,9 @@ StreamPlayer::Stats StreamPlayer::stats() const {
     uint64_t gn = impl_->glassCount.exchange(0), gu = impl_->glassUs.exchange(0);
     st.glassAvgUs = gn ? gu / gn : 0;
     st.glassMaxUs = impl_->glassMaxUs.exchange(0);
+    if (checkpoint) checkpoint("player.stats: session lock");
     if (auto s = impl_->current()) {
+        if (checkpoint) checkpoint("player.stats: video counters");
         const auto& v = s->videoStats();
         st.rtpPackets = v.packets;
         st.rtpLost = v.lost;
@@ -1499,9 +1501,11 @@ StreamPlayer::Stats StreamPlayer::stats() const {
         st.rtpHolds = v.holds, st.rtpHoldMs = v.holdMs.exchange(0);
         st.keyframeRequests += v.keyframeRequests;
         st.rtpKbps = v.receiveRate / 1000;
+        if (checkpoint) checkpoint("player.stats: WebRTC round-trip time");
         st.rttMs = s->rttMs();
         st.rembKbps = v.estimate / 1000;
     }
+    if (checkpoint) checkpoint("player.stats: video queue lock");
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         st.queued = impl_->frames.size();

@@ -173,7 +173,8 @@ public:
         double qpAvg = -1;
         bool isHwDecode = false;
     };
-    Stats stats() const;
+    // Optional watchdog checkpoint before each potentially blocking read.
+    Stats stats(const std::function<void(const char*)>& checkpoint = {}) const;
     // Before start(): H.264 decoder threads (more than 1 = frame threading).
     void setDecodeThreads(int threads);
     // Before start(): the video bitrate offered to the server, in Mbps (0: the tier's).

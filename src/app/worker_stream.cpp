@@ -313,16 +313,17 @@ std::string playStream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& clo
         std::atomic<bool> stop{false};
         platform::Thread thread;
         void run() {
-            bool told = false;
+            const char* stalledStep = nullptr;
             while (!stop) {
                 for (int i = 0; i < 10 && !stop; ++i) platform::sleepMs(100);
-                const uint64_t idle = platform::nowMs() - beatMs.load();
-                if (idle > 5000 && !told) {
-                    XC_LOGW("stream loop: stuck for %llu ms in \"%s\"", static_cast<unsigned long long>(idle), step.load());
-                    told = true;
-                } else if (idle <= 5000 && told) {
-                    XC_LOGW("stream loop: going again after \"%s\"", step.load());
-                    told = false;
+                const uint64_t lastBeat = beatMs.load();
+                const uint64_t idle = platform::nowMs() - lastBeat;
+                if (idle > 5000 && !stalledStep) {
+                    stalledStep = step.load();
+                    XC_LOGW("stream loop: stuck for %llu ms in \"%s\"", static_cast<unsigned long long>(idle), stalledStep);
+                } else if (idle <= 5000 && stalledStep) {
+                    XC_LOGW("stream loop: going again after \"%s\"", stalledStep);
+                    stalledStep = nullptr;
                 }
             }
         }
@@ -603,8 +604,8 @@ std::string playStream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& clo
             nextTick = tickNow + 1000;
             beat("player.tick (reconnects, keyframe requests)");
             player.tick();
-            beat("player.stats (counters, round trip)");
-            auto st = player.stats();
+            beat("player.stats: stream counters");
+            auto st = player.stats(beat);
             beat("the stats line");
             XC_LOGI("stream: %llu frames, %llu decoded, %llu skipped, %llu failed, %llu resets, %llu kf req, "
                     "%llu queued, %llu audio; rtp %llu pkts, %llu lost, %llu recovered, %llu nacks, "
