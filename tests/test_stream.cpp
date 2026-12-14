@@ -579,6 +579,92 @@ static void testMicMuteStateTransitions() {
     }
 }
 
+static void testNetworkHoldAnd21FrameBurstStress() {
+    // 1. Multi-hold sequence matching #802/#584 (204/906/1290/1753 ms) + AudioQueue overflow trim & cutAhead
+    {
+        xc::app::AudioLatency lat;
+        xc::media::AudioQueue q;
+        q.open();
+        lat.reset();
+        lat.holdAware = true;
+        lat.update(1000, &q);
+        lat.update(4000, &q);
+        CHECK(lat.warm);
+
+        const uint64_t holdGaps[] = {204, 906, 1290, 1753};
+        const float silence[2] = {0.0f, 0.0f};
+        std::vector<float> pullBuf(256 * 2, 0.0f);
+        std::vector<float> chunk20ms(48 * 20 * 2, 0.25f);  // 20 ms stereo at 48 kHz
+        uint64_t now = 5000;
+
+        for (size_t idx = 0; idx < 4; ++idx) {
+            // Queue drains dry during the hold
+            q.push(silence, 1);
+            q.pull(pullBuf.data(), 256);
+            lat.noteHold(now, holdGaps[idx]);
+
+            // Burst arrives all at once (> 250 ms triggers kMaxQueued overflow trim to kTrimTo)
+            for (int c = 0; c < 15; ++c) {
+                q.push(chunk20ms.data(), 48 * 20);
+            }
+            CHECK(q.queuedFrames() <= xc::media::AudioQueue::kMaxQueued);
+
+            // Next tick inside hold window cuts excess back down to targetMs without inflating targetMs
+            lat.update(now + 50, &q);
+            CHECK(lat.holds == idx + 1);
+            CHECK(lat.targetMs == 50);
+            CHECK(q.queuedFrames() <= 50 * 48 + 48);
+
+            // Playback drains queued audio cleanly
+            while (q.queuedFrames() > 0) {
+                q.pull(pullBuf.data(), 256);
+            }
+            now += 2500;
+        }
+        CHECK(q.stats().trimmed > 0);
+        q.close();
+    }
+
+    // 2. H264Receiver hold + 21-frame burst stress (matching #802 21 queued / #584 19 queued)
+    {
+        xc::stream::VideoReceiveStats stats;
+        int keyframeAsks = 0;
+        xc::stream::H264Receiver rx([&] { ++keyframeAsks; }, stats, 150);
+        auto makePkt = [](uint16_t seq, uint32_t ts, uint8_t nal) {
+            std::vector<uint8_t> b = {0x80, static_cast<uint8_t>(0x80 | 102),
+                                      static_cast<uint8_t>(seq >> 8), static_cast<uint8_t>(seq),
+                                      static_cast<uint8_t>(ts >> 24), static_cast<uint8_t>(ts >> 16),
+                                      static_cast<uint8_t>(ts >> 8), static_cast<uint8_t>(ts),
+                                      0, 0, 0, 7, nal, 0xAA, 0xBB};
+            return rtc::make_message(reinterpret_cast<const std::byte*>(b.data()),
+                                     reinterpret_cast<const std::byte*>(b.data()) + b.size());
+        };
+        size_t framesOut = 0;
+        auto feed = [&](rtc::message_vector in) {
+            rx.incoming(in, [](rtc::message_ptr) { return true; });
+            framesOut += in.size();
+        };
+
+        feed({makePkt(0, 0, 0x41), makePkt(1, 1500, 0x65), makePkt(2, 3000, 0x41)});
+        CHECK(framesOut == 2);
+
+        // Simulate a network hold (> kHoldGapMs = 150 ms) followed by a 21-frame burst at once
+        xc::platform::sleepMs(170);
+        rtc::message_vector burst;
+        burst.reserve(21);
+        for (uint16_t i = 0; i < 21; ++i) {
+            burst.push_back(makePkt(static_cast<uint16_t>(3 + i), static_cast<uint32_t>(4500 + i * 1500), 0x41));
+        }
+        feed(std::move(burst));
+        CHECK(framesOut == 23);
+        CHECK(stats.holds >= 1);
+        CHECK(stats.holdMs >= 150);
+        CHECK(stats.maxBurst >= 21);
+        CHECK(stats.framesDropped == 0);
+        CHECK(keyframeAsks == 0);
+    }
+}
+
 static void testIssue767NonBlockingRttAndTeardown() {
     struct TestHooksGuard {
         TestHooksGuard() { xc::app::testing::setStreamPlayerTestHooksEnabled(true); }
@@ -751,5 +837,6 @@ void runStreamTests() {
     testMouseKeyboardReports();
     testMilestone5TransmissionQualityAndStreamReload();
     testMicMuteStateTransitions();
+    testNetworkHoldAnd21FrameBurstStress();
     testIssue767NonBlockingRttAndTeardown();
 }
