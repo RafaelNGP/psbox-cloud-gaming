@@ -71,7 +71,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -79,9 +81,17 @@
 #include <ctime>
 #include <limits>
 #include <map>
+#include <mutex>
+#include <optional>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
+
+namespace xc::app::testing {
+void setStreamPlayerTestHooksEnabled(bool enabled);
+bool attachSessionForTest(StreamPlayer& player, std::shared_ptr<xc::stream::StreamSession> session);
+}  // namespace xc::app::testing
 
 using namespace xc;
 
@@ -569,6 +579,168 @@ static void testMicMuteStateTransitions() {
     }
 }
 
+static void testIssue767NonBlockingRttAndTeardown() {
+    struct TestHooksGuard {
+        TestHooksGuard() { xc::app::testing::setStreamPlayerTestHooksEnabled(true); }
+        ~TestHooksGuard() { xc::app::testing::setStreamPlayerTestHooksEnabled(false); }
+    } hooksGuard;
+
+    struct ProbeSync {
+        std::mutex mtx;
+        std::condition_variable cv;
+        bool entered = false;
+        bool allowReturn = false;
+        bool exited = false;
+        std::atomic<int> calls{0};
+        std::optional<int> result = 42;
+    };
+
+    // Test 1: Blocking RTT probe does not stall StreamSession::rttMs() or StreamPlayer::stats(checkpoint),
+    // and unblocking updates cached RTT & H264Receiver (lossWaitMs/renackMs), while weak_ptr<H264Receiver>
+    // avoids UAF if the receiver is destroyed before a subsequent RTT update.
+    {
+        xcloud::GssvClient gssv;
+        auto rxStats = std::make_shared<stream::VideoReceiveStats>();
+        auto rx = std::make_shared<stream::H264Receiver>([] {}, *rxStats);
+        CHECK(rx->lossWaitMs() == 90 && rx->renackMs() == 50);
+
+        auto session = std::make_shared<stream::StreamSession>(gssv, stream::StreamCallbacks{});
+        session->setVideoReceiverForTest(rx);
+
+        auto sync = std::make_shared<ProbeSync>();
+        session->setRttProbeForTest([sync]() -> std::optional<int> {
+            sync->calls.fetch_add(1, std::memory_order_relaxed);
+            {
+                std::lock_guard<std::mutex> lk(sync->mtx);
+                sync->entered = true;
+            }
+            sync->cv.notify_all();
+            {
+                std::unique_lock<std::mutex> lk(sync->mtx);
+                sync->cv.wait(lk, [&] { return sync->allowReturn; });
+            }
+            {
+                std::lock_guard<std::mutex> lk(sync->mtx);
+                sync->exited = true;
+            }
+            sync->cv.notify_all();
+            return sync->result;
+        });
+
+        app::StreamPlayer player(gssv);
+        CHECK(xc::app::testing::attachSessionForTest(player, session));
+
+        session->tick();
+        {
+            std::unique_lock<std::mutex> lk(sync->mtx);
+            CHECK(sync->cv.wait_for(lk, std::chrono::milliseconds(1000), [&] { return sync->entered; }));
+        }
+
+        // Calling tick() again while a probe is in flight must not spawn a second probe.
+        session->tick();
+
+        std::vector<std::string> checkpoints;
+        auto t0 = std::chrono::steady_clock::now();
+        int rtt = session->rttMs();
+        auto st = player.stats([&](const char* cp) { checkpoints.emplace_back(cp); });
+        auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+
+        CHECK(elapsedMs < 50);
+        CHECK(rtt == -1);
+        CHECK(st.rttMs == -1);
+        CHECK(sync->calls.load() == 1);
+        CHECK(checkpoints.size() == 4);
+        if (checkpoints.size() == 4) {
+            CHECK(checkpoints[0] == "player.stats: session lock");
+            CHECK(checkpoints[1] == "player.stats: video counters");
+            CHECK(checkpoints[2] == "player.stats: WebRTC round-trip time");
+            CHECK(checkpoints[3] == "player.stats: video queue lock");
+        }
+
+        {
+            std::lock_guard<std::mutex> lk(sync->mtx);
+            sync->allowReturn = true;
+        }
+        sync->cv.notify_all();
+
+        for (int i = 0; i < 200 && session->rttMs() != 42; ++i) {
+            platform::sleepMs(5);
+        }
+        CHECK(session->rttMs() == 42);
+        CHECK(player.stats().rttMs == 42);
+        // For RTT = 42 ms: lossWaitMs = clamp(42*2 + 30, 90, 300) = 114; renackMs = clamp(42 + 10, 50, 250) = 52.
+        CHECK(rx->lossWaitMs() == 114);
+        CHECK(rx->renackMs() == 52);
+
+        // Wait for the first probe to finish exiting before launching the next test probe.
+        {
+            std::unique_lock<std::mutex> lk(sync->mtx);
+            CHECK(sync->cv.wait_for(lk, std::chrono::milliseconds(1000), [&] { return sync->exited; }));
+        }
+
+        // Destroy H264Receiver (simulating Track::close()) and update RTT again: must not UAF.
+        rx.reset();
+        session->setRttProbeForTest([]() -> std::optional<int> { return 75; });
+        for (int i = 0; i < 200 && session->rttMs() != 75; ++i) {
+            session->tick();
+            platform::sleepMs(5);
+        }
+        CHECK(session->rttMs() == 75);
+        CHECK(player.stats().rttMs == 75);
+    }
+
+    // Test 2: With RTT probe blocked, StreamSession::close() and destruction return promptly without deadlock or UAF,
+    // and releasing the blocked probe afterward completes cleanly.
+    {
+        xcloud::GssvClient gssv;
+        auto sync = std::make_shared<ProbeSync>();
+        {
+            auto session = std::make_shared<stream::StreamSession>(gssv, stream::StreamCallbacks{});
+            session->setRttProbeForTest([sync]() -> std::optional<int> {
+                {
+                    std::lock_guard<std::mutex> lk(sync->mtx);
+                    sync->entered = true;
+                }
+                sync->cv.notify_all();
+                {
+                    std::unique_lock<std::mutex> lk(sync->mtx);
+                    sync->cv.wait(lk, [&] { return sync->allowReturn; });
+                }
+                {
+                    std::lock_guard<std::mutex> lk(sync->mtx);
+                    sync->exited = true;
+                }
+                sync->cv.notify_all();
+                return 99;
+            });
+
+            session->tick();
+            {
+                std::unique_lock<std::mutex> lk(sync->mtx);
+                CHECK(sync->cv.wait_for(lk, std::chrono::milliseconds(1000), [&] { return sync->entered; }));
+            }
+
+            auto t0 = std::chrono::steady_clock::now();
+            session->close();
+            session.reset();
+            auto teardownMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t0).count();
+            CHECK(teardownMs < 50);
+        }
+
+        {
+            std::lock_guard<std::mutex> lk(sync->mtx);
+            sync->allowReturn = true;
+        }
+        sync->cv.notify_all();
+        {
+            std::unique_lock<std::mutex> lk(sync->mtx);
+            CHECK(sync->cv.wait_for(lk, std::chrono::milliseconds(1000), [&] { return sync->exited; }));
+        }
+    }
+}
+
 void runStreamTests() {
     testInputPacket();
     testTeredo();
@@ -579,4 +751,5 @@ void runStreamTests() {
     testMouseKeyboardReports();
     testMilestone5TransmissionQualityAndStreamReload();
     testMicMuteStateTransitions();
+    testIssue767NonBlockingRttAndTeardown();
 }

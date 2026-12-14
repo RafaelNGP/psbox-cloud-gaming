@@ -16,9 +16,12 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace xc::stream {
+
+class H264Receiver;
 
 // The game asks for text (a name, a chat line): the server's
 // "ShowVirtualKeyboard". Answer with completeTextInput() or cancelTextInput().
@@ -118,6 +121,10 @@ public:
     double clockMs() const;
     // Test hook: drops the connection as a network outage would.
     void simulateDrop();
+    // Test hook: overrides PeerConnection::rtt() polling for deterministic offline tests.
+    void setRttProbeForTest(std::function<std::optional<int>()> probe);
+    // Test hook: attaches an H264Receiver to verify RTT propagation offline.
+    void setVideoReceiverForTest(std::weak_ptr<H264Receiver> receiver);
     void completeTextInput(const std::string& id, const std::string& text);
     void cancelTextInput(const std::string& id);
     // Another stream tier mid-session (StreamOptions::resolutionAlias).

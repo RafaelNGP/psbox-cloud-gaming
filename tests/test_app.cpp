@@ -71,17 +71,31 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <functional>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
+
+namespace xc::app::testing {
+void setStreamPlayerTestHooksEnabled(bool enabled);
+bool lockImplMutexForTest(xc::app::StreamPlayer& player, const std::function<void()>& fn);
+bool pushQueuedFrameForTest(xc::app::StreamPlayer& player);
+bool popQueuedFrameForTest(xc::app::StreamPlayer& player);
+bool pushTextInputForTest(xc::app::StreamPlayer& player, const xc::stream::TextInputRequest& req);
+bool cancelTextInputForTest(xc::app::StreamPlayer& player, const std::string& id);
+}  // namespace xc::app::testing
 
 using namespace xc;
 
@@ -3312,6 +3326,101 @@ static void testPs4MemoryOptimizations() {
     CHECK(!ui::decodeImage(std::string(reinterpret_cast<const char*>(hugePng), sizeof(hugePng)), img));
 }
 
+static void testIssue767StatsQueueAndTextMutexIsolation() {
+    struct TestHooksGuard {
+        TestHooksGuard() { xc::app::testing::setStreamPlayerTestHooksEnabled(true); }
+        ~TestHooksGuard() { xc::app::testing::setStreamPlayerTestHooksEnabled(false); }
+    } hooksGuard;
+
+    xcloud::GssvClient gssv;
+    app::StreamPlayer player(gssv);
+
+    // 1. queuedFrames atomic accurately tracks pushes and pops.
+    CHECK(player.stats().queued == 0);
+    CHECK(xc::app::testing::pushQueuedFrameForTest(player));
+    CHECK(xc::app::testing::pushQueuedFrameForTest(player));
+    CHECK(player.stats().queued == 2);
+    CHECK(xc::app::testing::popQueuedFrameForTest(player));
+    CHECK(player.stats().queued == 1);
+    CHECK(xc::app::testing::pushQueuedFrameForTest(player));
+    CHECK(player.stats().queued == 2);
+
+    // 2. Fast-path takeTextInput() returns false with no queued requests.
+    stream::TextInputRequest emptyOut;
+    CHECK(!player.takeTextInput(emptyOut));
+
+    // 3. Queue a text input request, then hold impl_->mutex on a background thread.
+    stream::TextInputRequest req1;
+    req1.id = "req-1";
+    req1.title = "Enter gamertag";
+    req1.description = "Account prompt";
+    req1.defaultText = "player";
+    req1.maxLength = 32;
+    CHECK(xc::app::testing::pushTextInputForTest(player, req1));
+
+    std::mutex syncMtx;
+    std::condition_variable syncCv;
+    bool mutexHeld = false;
+    bool releaseMutex = false;
+
+    std::thread holder([&] {
+        CHECK(xc::app::testing::lockImplMutexForTest(player, [&] {
+            {
+                std::lock_guard<std::mutex> lk(syncMtx);
+                mutexHeld = true;
+            }
+            syncCv.notify_all();
+            std::unique_lock<std::mutex> lk(syncMtx);
+            syncCv.wait(lk, [&] { return releaseMutex; });
+        }));
+    });
+
+    {
+        std::unique_lock<std::mutex> lk(syncMtx);
+        CHECK(syncCv.wait_for(lk, std::chrono::milliseconds(1000), [&] { return mutexHeld; }));
+    }
+
+    // While impl_->mutex is held by holder, stats() must return queued == 2 without blocking.
+    std::vector<std::string> checkpoints;
+    auto t0 = std::chrono::steady_clock::now();
+    auto st = player.stats([&](const char* cp) { checkpoints.emplace_back(cp); });
+    auto statsMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    CHECK(statsMs < 50);
+    CHECK(st.queued == 2);
+    CHECK(checkpoints.size() == 2);
+    if (checkpoints.size() == 2) {
+        CHECK(checkpoints[0] == "player.stats: session lock");
+        CHECK(checkpoints[1] == "player.stats: video queue lock");
+    }
+
+    // While impl_->mutex is still held, takeTextInput() and textInputWithdrawn() must not contend.
+    auto t1 = std::chrono::steady_clock::now();
+    stream::TextInputRequest taken;
+    CHECK(player.takeTextInput(taken));
+    CHECK(taken.id == "req-1" && taken.title == "Enter gamertag" && taken.maxLength == 32);
+    CHECK(!player.takeTextInput(taken));
+    CHECK(!player.textInputWithdrawn("req-1"));
+
+    stream::TextInputRequest req2;
+    req2.id = "req-2";
+    req2.title = "Withdrawn prompt";
+    CHECK(xc::app::testing::pushTextInputForTest(player, req2));
+    CHECK(xc::app::testing::cancelTextInputForTest(player, "req-2"));
+    CHECK(player.textInputWithdrawn("req-2"));
+    CHECK(!player.takeTextInput(taken));
+    auto textMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t1).count();
+    CHECK(textMs < 50);
+
+    {
+        std::lock_guard<std::mutex> lk(syncMtx);
+        releaseMutex = true;
+    }
+    syncCv.notify_all();
+    holder.join();
+}
+
 void runAppTests() {
     testVersions();
     testSessionOptions();
@@ -3333,4 +3442,5 @@ void runAppTests() {
     testReleaseV155Features();
     testWorkerMobileM4Features();
     testPs4MemoryOptimizations();
+    testIssue767StatsQueueAndTextMutexIsolation();
 }
