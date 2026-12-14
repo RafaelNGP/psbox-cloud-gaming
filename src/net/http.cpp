@@ -605,7 +605,7 @@ Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
     stale = false;
     const uint64_t t0 = platform::nowMs();
     const bool isolated = !req.privateCaPath.empty() || !req.connectAddress.empty();
-    auto conn = reuse && !isolated ? ConnectionPool::instance().acquire(url.host, url.port) : nullptr;
+    auto conn = reuse && req.reuseConnection && !isolated ? ConnectionPool::instance().acquire(url.host, url.port) : nullptr;
     const bool isReused = conn != nullptr;
     if (isReused) setTimeouts(conn->fd, req.timeoutMs);
     uint64_t tConnected = t0;
@@ -619,7 +619,7 @@ Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
             XC_LOGI("slow request %s%s: connect %llu ms, TLS %llu ms, total %llu ms", url.host.c_str(),
                     url.path.substr(0, 40).c_str(), static_cast<unsigned long long>(tConnected - t0),
                     static_cast<unsigned long long>(tHandshake - tConnected), static_cast<unsigned long long>(total));
-        if (conn && canKeepAlive && !isolated) ConnectionPool::instance().release(std::move(conn));
+        if (conn && canKeepAlive && req.reuseConnection && !isolated) ConnectionPool::instance().release(std::move(conn));
         conn.reset();
         return resp;
     };
@@ -699,7 +699,7 @@ Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
     if (!hasAccept) head += "Accept: application/json\r\n";
     if (!req.body.empty() || req.method == "POST" || req.method == "PUT")
         head += "Content-Length: " + std::to_string(req.body.size()) + "\r\n";
-    head += "Connection: keep-alive\r\n\r\n";
+    head += req.reuseConnection ? "Connection: keep-alive\r\n\r\n" : "Connection: close\r\n\r\n";
     std::string out = head + req.body;
 
     size_t sent = 0;
@@ -843,7 +843,7 @@ Response performOnce(const Request& req) {
         return resp;
     }
     bool stale = false;
-    resp = exchange(req, url, true, stale);
+    resp = exchange(req, url, req.reuseConnection, stale);
     if (stale) {
         // Once, on a new connection, for any method (the request never got
         // there); the other idle connections to the host go too.

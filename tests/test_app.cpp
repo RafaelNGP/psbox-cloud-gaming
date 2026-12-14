@@ -1045,8 +1045,13 @@ static void testPrivacyAndRobustness() {
     int status = 0;
     std::string answer;
     int calls = 0;
-    net::setTestTransport([&](const net::Request&) {
+    bool lastReuseConnection = true;
+    struct TestTransportGuard {
+        ~TestTransportGuard() { net::setTestTransport(nullptr); }
+    } transportGuard;
+    net::setTestTransport([&](const net::Request& req) {
         ++calls;
+        lastReuseConnection = req.reuseConnection;
         net::Response r;
         r.status = status;
         r.body = answer;
@@ -1058,11 +1063,23 @@ static void testPrivacyAndRobustness() {
     auth::MsaTokens tokens;
     std::string err;
     status = 503, answer = "<html>busy</html>";
-    CHECK(msa.pollDeviceCode(dc, tokens, err) == auth::PollResult::Pending);
+    CHECK(msa.pollDeviceCode(dc, tokens, err) == auth::PollResult::Pending && !lastReuseConnection);
+    status = 408, answer = "";
+    CHECK(msa.pollDeviceCode(dc, tokens, err) == auth::PollResult::Pending && !lastReuseConnection);
     status = 429;
     CHECK(msa.pollDeviceCode(dc, tokens, err) == auth::PollResult::SlowDown);
     status = 400, answer = R"({"error":"authorization_pending"})";
     CHECK(msa.pollDeviceCode(dc, tokens, err) == auth::PollResult::Pending);
+    status = 400,
+    answer =
+        R"({"error":"invalid_grant","error_description":"AADSTS70000: The provided value for the input parameter 'device_code' has already been used. Trace ID: ed5f"})";
+    CHECK(msa.pollDeviceCode(dc, tokens, err) == auth::PollResult::CodeUsed && !lastReuseConnection);
+    CHECK(err.find("AADSTS70000") != std::string::npos);
+    status = 400, answer = R"({"error":"invalid_grant","error_codes":[70000]})";
+    CHECK(msa.pollDeviceCode(dc, tokens, err) == auth::PollResult::CodeUsed && !lastReuseConnection);
+    status = 400,
+    answer = R"({"error":"invalid_grant","error_description":"AADSTS50076: Due to a configuration change made by your administrator..."})";
+    CHECK(msa.pollDeviceCode(dc, tokens, err) == auth::PollResult::Error);
     bool networkError = false;
     bool isInvalidGrant = false;
     status = 429, answer = "";

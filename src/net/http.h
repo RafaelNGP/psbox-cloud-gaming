@@ -38,6 +38,9 @@ struct Request {
     std::function<void(size_t got, long total)> onProgress;
     // Background services can keep their TLS status separate from Xbox sign-in.
     bool trackTlsProblem = true;
+    // Set false for single-use token polls so a stale pooled socket cannot
+    // be reused (or retried on close) across network transitions.
+    bool reuseConnection = true;
 };
 
 struct Response {
