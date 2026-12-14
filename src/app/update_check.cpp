@@ -60,7 +60,10 @@ int scorePrimaryAsset(const std::string& name, UpdatePlatform platform) {
         if (containsPlatformTag(name, "[PS4]", ".PS4.", "PS4", "ps4") && endsWith(name, ".pkg")) return 1;
         return 0;
     case UpdatePlatform::MacOS:
-        return name.starts_with("PSBox-macOS-arm64-v") && endsWith(name, ".zip") ? 2 : 0;
+        if (isNamedPlatformAsset(name, "[macOS]", ".macOS.") && endsWith(name, ".zip")) return 3;
+        if (name.starts_with("PSBox-macOS-arm64-v") && endsWith(name, ".zip")) return 2;
+        if (containsPlatformTag(name, "[macOS]", ".macOS.", "macOS", "macos") && endsWith(name, ".zip")) return 1;
+        return 0;
     case UpdatePlatform::Linux:
         if (isNamedPlatformAsset(name, "[Linux]", ".Linux.") && endsWith(name, ".AppImage")) return 2;
         if (endsWith(name, ".AppImage")) return 1;

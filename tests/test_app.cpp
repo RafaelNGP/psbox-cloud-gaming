@@ -709,6 +709,8 @@ static void testUpdater() {
             {"name": "PSBoxCloudGaming[Linux]-v1.8.0.AppImage.sha256", "size": 80, "browser_download_url": "https://example.invalid/linux.AppImage.sha256"},
             {"name": "PSBoxCloudGaming[Windows]-v1.8.0.zip", "size": 4004, "browser_download_url": "https://example.invalid/win.zip"},
             {"name": "PSBoxCloudGaming[Windows]-v1.8.0.zip.sha256", "size": 80, "browser_download_url": "https://example.invalid/win.zip.sha256"},
+            {"name": "PSBoxCloudGaming[macOS]-v1.8.0.zip", "size": 4504, "browser_download_url": "https://example.invalid/macos.zip"},
+            {"name": "PSBoxCloudGaming[macOS]-v1.8.0.zip.sha256", "size": 80, "browser_download_url": "https://example.invalid/macos.zip.sha256"},
             {"name": "PSBoxCloudGaming[Android]-v1.8.0.apk", "size": 5005, "browser_download_url": "https://example.invalid/android.apk"},
             {"name": "PSBoxCloudGaming[Android]-v1.8.0.apk.sha256", "size": 80, "browser_download_url": "https://example.invalid/android.apk.sha256"}
         ]
@@ -736,6 +738,11 @@ static void testUpdater() {
     CHECK(selectReleaseAsset(releaseBracketed, UpdatePlatform::Windows, rel, err));
     CHECK(rel.platform == UpdatePlatform::Windows && rel.assetName == "PSBoxCloudGaming[Windows]-v1.8.0.zip" && rel.zipSize == 4004);
     CHECK(rel.zipUrl == "https://example.invalid/win.zip" && rel.sha256Url == "https://example.invalid/win.zip.sha256");
+    CHECK(rel.hasVerifiablePackage());
+
+    CHECK(selectReleaseAsset(releaseBracketed, UpdatePlatform::MacOS, rel, err));
+    CHECK(rel.platform == UpdatePlatform::MacOS && rel.assetName == "PSBoxCloudGaming[macOS]-v1.8.0.zip" && rel.zipSize == 4504);
+    CHECK(rel.zipUrl == "https://example.invalid/macos.zip" && rel.sha256Url == "https://example.invalid/macos.zip.sha256");
     CHECK(rel.hasVerifiablePackage());
 
     CHECK(selectReleaseAsset(releaseBracketed, UpdatePlatform::Android, rel, err));
