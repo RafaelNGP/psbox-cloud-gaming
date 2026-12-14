@@ -1087,8 +1087,12 @@ Tab AppUi::tab() const {
 }
 
 void AppUi::openLoft(const std::string& profilePath) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    openLoftLocked(profilePath);
+    std::function<void()> nudge;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        openLoftLocked(profilePath, nudge);
+    }
+    if (nudge) nudge();
 }
 
 std::string AppUi::resolvedLoftProfilePathLocked() const {
@@ -1357,6 +1361,10 @@ void AppUi::bindLoftWriterLocked() {
     if (!loft_) return;
     // The copied transport has no UI capture and is safe to run away from the frame loop.
     loft_->kartSettlementWriter = loftWriter_;
+    // Lock invariant: acceptKartSettlementSnapshot and onlineWriter execute on the UI thread
+    // while AppUi::mutex_ is held across the LoftScreen frame/input/close call. Do NOT unlock
+    // mutex_ mid-LoftScreen frame (that would race with worker_stream.cpp calling
+    // leaveLoftIfOpenLocked()); loftWriter_ (sendEdit) must remain AppUi-free instead.
     loft_->acceptKartSettlementSnapshot = [this](const json::Value& snapshot) {
         if (snapshot["xuid"].str() != loftSnapshot_["xuid"].str() ||
             snapshot["revision"].asInt() < loftSnapshot_["revision"].asInt() ||
@@ -1451,13 +1459,13 @@ bool AppUi::canEnterQueueLoft() const {
     return screen_ == Screen::Launching && launchQueued_ && settings_.loftEnabled;
 }
 
-void AppUi::enterQueueLoftLocked() {
+void AppUi::enterQueueLoftLocked(std::function<void()>& outNudge) {
     if (!canEnterQueueLoft()) return;
-    openLoftLocked();
+    openLoftLocked("", outNudge);
     loftDuringLaunch_ = true;
 }
 
-void AppUi::openLoftLocked(const std::string& profilePath) {
+void AppUi::openLoftLocked(const std::string& profilePath, std::function<void()>& outNudge) {
     if (!settings_.loftEnabled) return;
     leaveLoftIfOpenLocked();
     if (!loft_) loft_ = std::make_unique<xc::loft::LoftScreen>(fonts_);
@@ -1483,7 +1491,7 @@ void AppUi::openLoftLocked(const std::string& profilePath) {
     loft_->open(path, initialTag, onlineLoft_);
     if (onlineLoft_) {
         if (loftSnapshot_.isNull() && loftPresenceNudge_) {
-            loftPresenceNudge_();
+            outNudge = loftPresenceNudge_;
         }
         bindLoftWriterLocked();
         const bool liveCheckout = loftSnapshot_["stripeLiveCheckout"].asBool();

@@ -664,7 +664,7 @@ private:
     void pressFilter(Filter f);
     std::vector<std::string> poolGenres() const;  // the genres of the tab's games, most common first
     bool anyFilter() const;
-    void handleHome(const NavInput& in, UiEvent& ev);
+    void handleHome(const NavInput& in, UiEvent& ev, std::function<void()>& outNudge);
     void handleSearchKeys(const NavInput& in);
     // The x of the middle of each item on a row of the search keyboard
     // (letters, wide keys, the two rows of filters), as drawn: up / down
@@ -710,7 +710,7 @@ private:
     void drawSignInCheck(Canvas& c, uint64_t nowMs);
     void requestSignInCheck(UiEvent& ev, bool fromDialog);
     void drawNetworkTest(Canvas& c, uint64_t nowMs);
-    UiEvent takeLoftSupportEvent();
+    UiEvent takeLoftSupportEvent(std::unique_lock<std::mutex>& lock);
     void drawDonationModal(Canvas& c);
     void drawTrophyDisclaimerModal(Canvas& c);
     void drawRemoveTrophiesConfirmModal(Canvas& c);
@@ -972,16 +972,16 @@ private:
     std::string activeUsageLabelLocked() const;
     int recordActiveUsageMsLocked(uint64_t elapsedMs);
     void flushActiveUsageLocked();
-    void openLoftLocked(const std::string& profilePath = "");
+    void openLoftLocked(const std::string& profilePath, std::function<void()>& outNudge);
     void setLoftEnabledLocked(bool enabled);
     bool canEnterQueueLoft() const;
-    void enterQueueLoftLocked();
+    void enterQueueLoftLocked(std::function<void()>& outNudge);
     bool launchQueued_ = false;
     bool loftDuringLaunch_ = false;
     uint64_t queuedLoftFadeStart_ = 0;
     void leaveLoftIfOpenLocked();
     void closeLoftLocked();
-    UiEvent handleLocked(const NavInput& in);
+    UiEvent handleLocked(const NavInput& in, std::unique_lock<std::mutex>& lock, std::function<void()>& outNudge);
     mutable std::vector<std::pair<int, Rect>> hintRects_;
 };
 }  // namespace xc::ui

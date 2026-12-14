@@ -27,6 +27,8 @@
 #include "ui/strings.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -35,6 +37,7 @@
 #include <limits>
 #include <set>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -8689,6 +8692,297 @@ static void testTcgOnlineHardeningFogOfWarAndUx() {
     ui::setLanguage(savedLang);
 }
 
+void testLoftPresenceNudgeReentrancy() {
+    const std::string path = "/tmp/psbox_test_loft_nudge_reentry_" + std::to_string(getpid()) + ".json";
+    std::remove(path.c_str());
+
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    ui::ImageCache images([] {});
+    ui::AppUi app(fonts, images);
+    app.setProfile("NudgeTester", "", "500", "xuid-nudge");
+    app.setLoftProfilePath(path);
+
+    int nudgeCalls = 0;
+    bool sawWaitingInLoft = false;
+    auto deliverSnapshot = [&]() {
+        auto snap = *json::parse(R"({
+            "xuid":"xuid-nudge",
+            "revision":1,
+            "gold":555,
+            "placements":[],
+            "inventory":{}
+        })");
+        app.setOnlineLoftSnapshot(snap);
+    };
+    app.setLoftPresenceNudge([&]() {
+        ++nudgeCalls;
+        CHECK(app.screen() == ui::Screen::Loft);
+        sawWaitingInLoft = app.isWaitingInLoft();
+        CHECK(app.loftEnabled());
+        deliverSnapshot();
+    });
+
+    // 1. Direct AppUi::openLoft() must unlock AppUi::mutex_ before invoking loftPresenceNudge_
+    app.setOnlineLoftSnapshot({});
+    app.openLoft(path);
+    CHECK(nudgeCalls == 1);
+    CHECK(!sawWaitingInLoft);
+    CHECK(app.screen() == ui::Screen::Loft);
+    CHECK(app.activeUsageGold() == 555);
+    app.closeLoft();
+
+    // 2. Queued WaitingForResources -> Loft via controller accept (enterQueueLoftLocked)
+    ui::GameTile game;
+    game.productId = "P_NUDGE";
+    game.titleId = "T_NUDGE";
+    game.name = "Queued Nudge Game";
+    app.showLaunching(game, "Connecting");
+    app.setLaunchQueueStatus("WaitingForResources");
+    app.setOnlineLoftSnapshot({});
+    CHECK(app.handle(ui::NavInput{.accept = true}).action == ui::Action::None);
+    CHECK(nudgeCalls == 2);
+    CHECK(sawWaitingInLoft);
+    CHECK(app.screen() == ui::Screen::Loft);
+    CHECK(app.isWaitingInLoft());
+    CHECK(app.activeUsageGold() == 555);
+
+    // 3. Queued WaitingForResources -> Loft via mouse click (960, 730) on the WaitInLoft pill
+    app.closeLoft();
+    CHECK(app.screen() == ui::Screen::Launching);
+    app.setLaunchQueueStatus("WaitingForResources (2)");
+    app.setOnlineLoftSnapshot({});
+    CHECK(app.onMouseDown(960.0f, 730.0f, 1).action == ui::Action::None);
+    CHECK(nudgeCalls == 3);
+    CHECK(sawWaitingInLoft);
+    CHECK(app.screen() == ui::Screen::Loft);
+    CHECK(app.isWaitingInLoft());
+    CHECK(app.activeUsageGold() == 555);
+
+    // 4. Home L1 wrap-around shortcut -> openLoftLocked via handleHome
+    app.closeLoft();
+    app.showHome();
+    app.showTab(ui::Tab::GamePass);
+    app.setOnlineLoftSnapshot({});
+    CHECK(app.handle(ui::NavInput{.l1 = true}).action == ui::Action::None);
+    CHECK(nudgeCalls == 4);
+    CHECK(!sawWaitingInLoft);
+    CHECK(app.screen() == ui::Screen::Loft);
+    CHECK(app.activeUsageGold() == 555);
+
+    app.closeLoft();
+    std::remove(path.c_str());
+}
+
+void testLoftSupportWriterReentrancy() {
+    const std::string path = "/tmp/psbox_test_loft_support_reentry_" + std::to_string(getpid()) + ".json";
+    std::remove(path.c_str());
+
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    ui::ImageCache images([] {});
+    ui::AppUi app(fonts, images);
+    ui::UiCaps desktopCaps = app.caps();
+    desktopCaps.console = false;
+    desktopCaps.openUrl = true;
+    app.setCaps(desktopCaps);
+    app.setProfile("SupportTester", "", "800", "xuid-support");
+    app.setSubscription("Ultimate");
+    app.setLoftProfilePath(path);
+
+    auto serverState = *json::parse(R"({
+        "xuid":"xuid-support",
+        "revision":1,
+        "gold":100,
+        "stripeTestCheckout":true,
+        "stripeLiveCheckout":true,
+        "placements":[],
+        "inventory":{},
+        "collection":{"s01_001":1},
+        "decks":[{"slot":0,"name":"Starter","cards":{"s01_001":30},"order":["s01_001"]}]
+    })");
+
+    int supportCalls = 0;
+    bool closeWhileUnlocked = false;
+    auto writer = [&](json::Value req) -> json::Value {
+        if (req.has("stripeTestCheckout") || req.has("stripeLiveCheckout")) {
+            ++supportCalls;
+            // Re-enter AppUi from inside LoftWriter (previously threw EDEADLK on PS4)
+            CHECK(app.screen() == ui::Screen::Loft);
+            CHECK(app.subscription() == "Ultimate");
+            app.setLaunchQueueStatus("Updated while unlocked");
+            if (closeWhileUnlocked) {
+                app.showStreaming();
+            }
+            auto rep = json::Value::object();
+            rep.set("xuid", "xuid-support");
+            rep.set("amountMinor", req["amountMinor"].asInt());
+            rep.set("checkoutUrl", "https://checkout.stripe.com/c/pay/cs_reentry_738");
+            return rep;
+        }
+        return serverState;
+    };
+
+    app.setOnlineLoftSnapshot(serverState, writer);
+    app.openLoft(path);
+    auto* room = app.loftScreen();
+    CHECK(room != nullptr && room->isOpened());
+    room->setMode(loft::LoftScreen::Mode::TcgGame);
+    if (room->tcgUi().lobbyCarouselSlide() == 0) {
+        app.handle(ui::NavInput{.r1 = true});
+    }
+    app.handle(ui::NavInput{.up = true});
+    const ui::NavInput acc{.accept = true};
+    CHECK(app.handle(acc).action == ui::Action::None);
+    CHECK(room->tcgUi().supportAmountOpen());
+
+    // 1. Desktop OpenUrl path via AppUi::handle
+    const auto openEv = app.handle(acc);
+    CHECK(supportCalls == 1);
+    CHECK(openEv.action == ui::Action::OpenUrl);
+    CHECK(openEv.url == "https://checkout.stripe.com/c/pay/cs_reentry_738");
+
+    // 2. Console QR path via AppUi::onMouseDown on kSupportConfirm {970, 660, 310, 56}
+    auto consoleCaps = desktopCaps;
+    consoleCaps.console = true;
+    consoleCaps.openUrl = false;
+    app.setCaps(consoleCaps);
+    CHECK(app.handle(acc).action == ui::Action::None);
+    CHECK(room->tcgUi().supportAmountOpen());
+    const auto qrEv = app.onMouseDown(1125.0f, 688.0f, 1);
+    CHECK(supportCalls == 2);
+    CHECK(qrEv.action == ui::Action::None);
+    CHECK(room->tcgUi().supportQrOpen());
+    app.handle(ui::NavInput{.back = true});
+    CHECK(!room->tcgUi().supportQrOpen());
+
+    // 3. Loft closed by worker thread while mutex_ is unlocked inside LoftWriter
+    app.setCaps(desktopCaps);
+    CHECK(app.handle(acc).action == ui::Action::None);
+    CHECK(room->tcgUi().supportAmountOpen());
+    closeWhileUnlocked = true;
+    const auto closedEv = app.handle(acc);
+    CHECK(supportCalls == 3);
+    CHECK(closedEv.action == ui::Action::None);
+    CHECK(app.screen() == ui::Screen::Streaming);
+    CHECK(!room->isOpened());
+
+    std::remove(path.c_str());
+}
+
+void testLoftConcurrentQueueLifecycleStress() {
+    const std::string path = "/tmp/psbox_test_loft_concurrent_stress_" + std::to_string(getpid()) + ".json";
+    std::remove(path.c_str());
+
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    ui::ImageCache images([] {});
+    ui::AppUi app(fonts, images);
+    app.setProfile("StressTester", "", "900", "xuid-stress");
+    app.setSubscription("Ultimate");
+    app.setLoftProfilePath(path);
+
+    ui::GameTile game;
+    game.productId = "P_STRESS";
+    game.titleId = "T_STRESS";
+    game.name = "Concurrent Stress Game";
+    game.playable = true;
+
+    std::atomic<int> nudgeCount{0};
+    app.setLoftPresenceNudge([&]() {
+        ++nudgeCount;
+        (void)app.screen();
+        (void)app.isWaitingInLoft();
+        (void)app.loftEnabled();
+    });
+
+    auto makeSnapshot = [](int rev) {
+        auto snap = json::Value::object();
+        snap.set("xuid", "xuid-stress");
+        snap.set("revision", rev);
+        snap.set("gold", 200 + rev);
+        snap.set("placements", json::Value::array());
+        snap.set("inventory", json::Value::object());
+        return snap;
+    };
+    auto writer = [&](json::Value) -> json::Value {
+        (void)app.subscription();
+        return json::Value{};
+    };
+    app.setOnlineLoftSnapshot(makeSnapshot(1), writer);
+
+    std::atomic<bool> workerDone{false};
+    std::atomic<int> enteredLoftCount{0};
+
+    std::thread worker([&]() {
+        for (int i = 0; i < 200; ++i) {
+            app.showLaunching(game, "Connecting");
+            app.setLaunchQueueStatus("Queue estimate 10 s");
+            std::this_thread::sleep_for(std::chrono::microseconds(150));
+            app.setLaunchQueueStatus("Queue estimate 5 s");
+            std::this_thread::yield();
+            (void)app.isWaitingInLoft();
+            app.beginQueuedLoftFade(1000 + static_cast<uint64_t>(i) * 10);
+            std::this_thread::sleep_for(std::chrono::microseconds(50));
+            if (i % 3 == 0) {
+                app.showStreaming();
+            } else if (i % 3 == 1) {
+                app.showError("Transient worker error");
+            } else {
+                app.showHome();
+            }
+        }
+        workerDone.store(true, std::memory_order_release);
+    });
+
+    std::thread presence([&]() {
+        int rev = 2;
+        while (!workerDone.load(std::memory_order_acquire)) {
+            (void)app.loftEnabled();
+            (void)app.activeUsageGold();
+            if (rev % 4 == 0) {
+                app.setOnlineLoftSnapshot({}, writer);
+            } else {
+                app.setOnlineLoftSnapshot(makeSnapshot(rev), writer);
+            }
+            ++rev;
+            std::this_thread::yield();
+        }
+    });
+
+    ui::Canvas canvas(1920, 1080);
+    uint64_t tick = 1000;
+    while (!workerDone.load(std::memory_order_acquire)) {
+        if ((tick / 16) % 2 == 0) {
+            app.handle(ui::NavInput{.accept = true, .nowMs = tick});
+        } else {
+            app.onMouseDown(960.0f, 730.0f, 1);
+        }
+        if (app.isWaitingInLoft()) {
+            ++enteredLoftCount;
+        }
+        app.render(canvas, tick);
+        app.handle(ui::NavInput{.down = true, .nowMs = tick + 4});
+        if (tick % 80 == 0) {
+            app.closeLoft();
+        }
+        tick += 16;
+        std::this_thread::yield();
+    }
+
+    worker.join();
+    presence.join();
+
+    app.showHome();
+    CHECK(app.screen() == ui::Screen::Home);
+    CHECK(!app.isWaitingInLoft());
+    CHECK(app.loftScreen() != nullptr && !app.loftScreen()->isOpened());
+    CHECK(enteredLoftCount.load() > 0);
+    CHECK(nudgeCount.load() >= 0);
+
+    std::remove(path.c_str());
+}
+
 void runLoftTests() {
     testLoftSouthEntrance();
     testOnlineLoftProjection();
@@ -8745,4 +9039,7 @@ void runLoftTests() {
     testLoftDailyWheelModalSpinAndScreenshots();
     testTcgOnlinePvpLobbyLockstepAndScreenshots();
     testTcgOnlineHardeningFogOfWarAndUx();
+    testLoftPresenceNudgeReentrancy();
+    testLoftSupportWriterReentrancy();
+    testLoftConcurrentQueueLifecycleStress();
 }

@@ -8,9 +8,9 @@
 
 namespace xc::ui {
 
-UiEvent AppUi::takeLoftSupportEvent() {
+UiEvent AppUi::takeLoftSupportEvent(std::unique_lock<std::mutex>& lock) {
     UiEvent event;
-    if (!loft_) return event;
+    if (!loft_ || !loft_->isOpened()) return event;
     std::string copiedPin;
     if (loft_->tcgUi().consumeClipboardRequest(copiedPin)) {
         event.action = Action::CopyClipboard;
@@ -19,16 +19,30 @@ UiEvent AppUi::takeLoftSupportEvent() {
     }
     if (!loft_->tcgUi().consumeSupportRequest()) return event;
     const bool liveCheckout = loftSnapshot_["stripeLiveCheckout"].asBool();
-    if ((liveCheckout || loftSnapshot_["stripeTestCheckout"].asBool()) && loftWriter_) {
+    const int64_t amountMinor = loft_->tcgUi().supportAmountMinor();
+    LoftWriter writer = loftWriter_;
+    const bool consoleCheckout = caps_.console || !caps_.openUrl;
+    if ((liveCheckout || loftSnapshot_["stripeTestCheckout"].asBool()) && writer) {
         auto request = json::Value::object();
         request.set(liveCheckout ? "stripeLiveCheckout" : "stripeTestCheckout", true);
-        request.set("amountMinor", loft_->tcgUi().supportAmountMinor());
-        const auto reply = loftWriter_(std::move(request));
+        request.set("amountMinor", amountMinor);
+        lock.unlock();
+        json::Value reply;
+        try {
+            reply = writer(std::move(request));
+        } catch (...) {
+            lock.lock();
+            throw;
+        }
+        lock.lock();
+        if (!loft_ || !loft_->isOpened() || screen_ != Screen::Loft) {
+            return event;
+        }
         const auto url = reply["checkoutUrl"].str();
-        if (reply["amountMinor"].asInt() == loft_->tcgUi().supportAmountMinor() &&
+        if (reply["amountMinor"].asInt() == amountMinor &&
             url.starts_with("https://checkout.stripe.com/") && url.find_first_of("\r\n") == std::string::npos &&
             url.find('\0') == std::string::npos) {
-            if (caps_.console || !caps_.openUrl) {
+            if (consoleCheckout) {
                 loft_->tcgUi().showSupportQr(url);
                 dirty_ = true;
             } else {
@@ -38,11 +52,14 @@ UiEvent AppUi::takeLoftSupportEvent() {
             return event;
         }
     }
-    loft_->tcgUi().showCheckoutUnavailable();
+    if (loft_ && loft_->isOpened() && screen_ == Screen::Loft) {
+        loft_->tcgUi().showCheckoutUnavailable();
+        dirty_ = true;
+    }
     return event;
 }
 
-void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
+void AppUi::handleHome(const NavInput& in, UiEvent& ev, std::function<void()>& outNudge) {
     // Caller holds mutex_.
     if ((in.scrollRows || in.scrollCards) && !(searching_ && searchOnKeys_)) {
         // Smooth scrolling: the rows and cards it moved by since the last
@@ -57,7 +74,7 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
                 if (searching_ && !vertical && (n < 0 ? resultFocus_ % kResultCols == 0
                                                       : (resultFocus_ + 1) % kResultCols == 0))
                     break;
-                handleHome(step, ev);
+                handleHome(step, ev, outNudge);
             }
         };
         if (in.scrollRows) steps(in.scrollRows, true);
@@ -66,7 +83,7 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
     }
     if (in.l1 || in.r1) {
         if (settings_.loftEnabled && ((tab_ == Tab::Consoles && in.r1) || (tab_ == Tab::GamePass && in.l1))) {
-            openLoftLocked();
+            openLoftLocked("", outNudge);
             return;
         }
         // Game Pass, Your games, My consoles, round.
@@ -462,7 +479,7 @@ UiEvent AppUi::onMouseUp(float x, float y, int button) {
 }
 
 UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock<std::mutex> lock(mutex_);
     UiEvent ev;
     mouseCursorX_ = std::clamp(x, 0.0f, 1919.0f);
     mouseCursorY_ = std::clamp(y, 0.0f, 1079.0f);
@@ -478,7 +495,10 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
         return ev;
     }
     if (button == 1 && canEnterQueueLoft() && x >= 740 && x < 1180 && y >= 700 && y < 760) {
-        enterQueueLoftLocked();
+        std::function<void()> nudge;
+        enterQueueLoftLocked(nudge);
+        lock.unlock();
+        if (nudge) nudge();
         return ev;
     }
     if (queuedLoftFadeStart_ != 0) return ev;
@@ -501,9 +521,9 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
             if (loft_) {
                 loft_->handlePointer(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)), true, 0, 1);
                 if (loft_->wantsClose()) closeLoftLocked();
-                ev = takeLoftSupportEvent();
+                dirty_ = true;
+                ev = takeLoftSupportEvent(lock);
             }
-            dirty_ = true;
             return ev;
         }
         return ev;
@@ -606,7 +626,11 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
                 else if (hintIcon == kIconL3) nav.l3 = true;
                 else if (hintIcon == kIconR3) nav.r3 = true;
                 else if (hintIcon == kIconTouchpad) nav.touchpad = true;
-                return handleLocked(nav);
+                std::function<void()> nudge;
+                ev = handleLocked(nav, lock, nudge);
+                if (lock.owns_lock()) lock.unlock();
+                if (nudge) nudge();
+                return ev;
             }
         }
     }
@@ -787,7 +811,10 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
         for (int i = 0; i < tabCount; ++i) {
             if (x >= tabX - 8 && x < tabX + widths[i] + 8) {
                 if (i == 3) {
-                    openLoftLocked();
+                    std::function<void()> nudge;
+                    openLoftLocked("", nudge);
+                    lock.unlock();
+                    if (nudge) nudge();
                     return ev;
                 }
                 tab_ = static_cast<Tab>(i);
@@ -1614,11 +1641,15 @@ UiEvent AppUi::onTouch(const app::shell::TouchEvent& ev) {
 }
 
 UiEvent AppUi::handle(const NavInput& in) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return handleLocked(in);
+    std::unique_lock<std::mutex> lock(mutex_);
+    std::function<void()> nudge;
+    UiEvent ev = handleLocked(in, lock, nudge);
+    if (lock.owns_lock()) lock.unlock();
+    if (nudge) nudge();
+    return ev;
 }
 
-UiEvent AppUi::handleLocked(const NavInput& in) {
+UiEvent AppUi::handleLocked(const NavInput& in, std::unique_lock<std::mutex>& lock, std::function<void()>& outNudge) {
     UiEvent ev;
     if (screen_ == Screen::Splash) {
         return ev;
@@ -1735,7 +1766,7 @@ UiEvent AppUi::handleLocked(const NavInput& in) {
                 dirty_ = true;
                 break;
             }
-            handleHome(in, ev);
+            handleHome(in, ev, outNudge);
             break;
         case Screen::SignIn:
             // Desktop or touchscreen Android: Cross/A opens the sign-in page in the browser.
@@ -2082,7 +2113,7 @@ UiEvent AppUi::handleLocked(const NavInput& in) {
             break;
         case Screen::Launching:
             if (in.back) ev.action = Action::CancelLaunch;
-            else if (in.accept) enterQueueLoftLocked();
+            else if (in.accept) enterQueueLoftLocked(outNudge);
             break;
         case Screen::Error:
             if (!errorGame_.titleId.empty() || !errorGame_.productId.empty()) {
@@ -2134,8 +2165,8 @@ UiEvent AppUi::handleLocked(const NavInput& in) {
             if (loft_ && loft_->handleInput(in)) {
                 closeLoftLocked();
             }
-            ev = takeLoftSupportEvent();
             dirty_ = true;
+            ev = takeLoftSupportEvent(lock);
             return ev;
         default: break;
     }
