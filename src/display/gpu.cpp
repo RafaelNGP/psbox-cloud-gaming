@@ -454,8 +454,11 @@ bool createDevice() {
 
 bool buildSwapchain(bool first) {
     VkSurfaceCapabilitiesKHR caps{};
-    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g.physical, g.surface, &caps) != VK_SUCCESS)
-        return fail("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", VK_ERROR_SURFACE_LOST_KHR);
+    VkResult capRes = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g.physical, g.surface, &caps);
+    if (capRes != VK_SUCCESS) {
+        if (capRes == VK_ERROR_SURFACE_LOST_KHR && g.wsi.createSurface) g.needSurface = true;
+        return fail("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", capRes);
+    }
     if (g.wsi.createSurface) {
         uint32_t w = caps.currentExtent.width, h = caps.currentExtent.height;
         if ((w == UINT32_MAX || h == UINT32_MAX || w == 0 || h == 0) && g.wsi.getExtent)
@@ -542,7 +545,11 @@ bool buildSwapchain(bool first) {
     g_mailboxBuilt = mailboxWanted;
     info.clipped = VK_TRUE;
     VkResult r = vkCreateSwapchainKHR(g.device, &info, nullptr, &g.swapchain);
-    if (r != VK_SUCCESS) return fail("vkCreateSwapchainKHR", r);
+    if (r != VK_SUCCESS) {
+        if ((r == VK_ERROR_SURFACE_LOST_KHR || r == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) && g.wsi.createSurface)
+            g.needSurface = true;
+        return fail("vkCreateSwapchainKHR", r);
+    }
     g.imageCount = 8;
     r = vkGetSwapchainImagesKHR(g.device, g.swapchain, &g.imageCount, g.images);
     if (r != VK_SUCCESS && r != VK_INCOMPLETE) return fail("vkGetSwapchainImagesKHR", r);
@@ -917,6 +924,12 @@ bool recreateSwapchain() {
 
 bool doRecreateSurface() {
     if (!g.wsi.createSurface) return false;
+    static uint64_t s_lastFailUs = 0;
+    const uint64_t nowUs = platform::nowUs();
+    if (s_lastFailUs && nowUs - s_lastFailUs < 100'000ull) {
+        g.needSurface = true;
+        return false;
+    }
     uint32_t w = 0, h = 0;
     if (g.wsi.getExtent) {
         g.wsi.getExtent(g.wsi.user, w, h);
@@ -949,6 +962,7 @@ bool doRecreateSurface() {
     if (!g.wsi.createSurface(g.wsi.user, g.instance, &g.surface) || !g.surface) {
         XC_LOGE("gpu: recreateSurface: window surface creation failed");
         g.needSurface = true;
+        s_lastFailUs = platform::nowUs();
         return false;
     }
     VkBool32 supported = VK_FALSE;
@@ -960,6 +974,7 @@ bool doRecreateSurface() {
             g.surface = VK_NULL_HANDLE;
         }
         g.needSurface = true;
+        s_lastFailUs = platform::nowUs();
         return false;
     }
     if (!buildSwapchain(false)) {
@@ -969,17 +984,20 @@ bool doRecreateSurface() {
             g.surface = VK_NULL_HANDLE;
         }
         g.needSurface = true;
+        s_lastFailUs = platform::nowUs();
         return false;
     }
     if (!createImage(g.upscaled, kPictureFormat, g.boxW, g.boxH,
                      VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
         XC_LOGE("gpu: recreateSurface: createImage upscaled failed");
         g.needSurface = true;
+        s_lastFailUs = platform::nowUs();
         return false;
     }
     bindSwapchainSets();
     g.needSwapchain = false;
     g.needSurface = false;
+    s_lastFailUs = 0;
     XC_LOGI("gpu: surface recreated successfully (%ux%u)", g.extent.width, g.extent.height);
     return true;
 }

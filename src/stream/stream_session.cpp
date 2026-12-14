@@ -446,7 +446,9 @@ struct StreamSession::Impl {
         ch->onOpen([label] { XC_LOGI("data channel %s open", label); });
         ch->onClosed([this, label] {
             XC_LOGI("data channel %s closed", label);
-            if (open) fail(std::string("data channel ") + label + " closed");
+            // The voice "chat" channel is optional (Xbox closes it on accounts/titles
+            // without chat support); never tear down an active stream when only chat closes.
+            if (open && std::string_view(label) != "chat") fail(std::string("data channel ") + label + " closed");
         });
         return ch;
     }
