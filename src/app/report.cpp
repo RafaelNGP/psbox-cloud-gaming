@@ -14,6 +14,7 @@
 #include <cctype>
 #include <cstring>
 #include <set>
+#include <unordered_map>
 
 namespace xc::app::report {
 
@@ -393,6 +394,22 @@ void queueAutomatic(std::string_view kind, std::string_view stage, std::string_v
         };
         for (auto pattern : kNoisePatterns) {
             if (context.find(pattern) != std::string_view::npos) return;
+        }
+        // Rate-limit ui-error reports per session so repeated "Retry" clicks do not flood the collector.
+        static constexpr uint64_t kUiErrorStageCooldownMs = 10ull * 60ull * 1000ull;
+        static constexpr unsigned kUiErrorSessionCap = 3;
+        static std::unordered_map<std::string, uint64_t> lastUiErrorMs;
+        static unsigned sessionUiErrorCount = 0;
+        const uint64_t nowMs = platform::nowMs();
+        {
+            std::lock_guard<std::mutex> lock(automaticMutex);
+            if (sessionUiErrorCount >= kUiErrorSessionCap) return;
+            auto it = lastUiErrorMs.find(std::string(safeStage));
+            if (it != lastUiErrorMs.end() && nowMs >= it->second && nowMs - it->second < kUiErrorStageCooldownMs) {
+                return;
+            }
+            lastUiErrorMs[std::string(safeStage)] = nowMs;
+            ++sessionUiErrorCount;
         }
     }
     uint8_t random[16];
