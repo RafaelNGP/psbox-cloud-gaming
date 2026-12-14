@@ -218,16 +218,15 @@ bool extractProductsIncrementally(std::string& text, std::map<std::string, xclou
         size_t objStart = pos;
         ++pos;
         std::map<std::string, xcloud::Product> local;
+        skipJsonWs(sv, pos);
+        if (pos < sv.size() && sv[pos] == '}') {
+            text.erase(objStart + 1, pos - objStart - 1);
+            out = std::move(local);
+            return true;
+        }
         for (;;) {
             skipJsonWs(sv, pos);
-            if (pos >= sv.size()) return false;
-            if (sv[pos] == '}') {
-                size_t objEnd = pos;
-                text.erase(objStart + 1, objEnd - objStart - 1);
-                out = std::move(local);
-                return true;
-            }
-            if (sv[pos] != '"') return false;
+            if (pos >= sv.size() || sv[pos] != '"') return false;
             size_t pkStart = pos;
             if (!skipJsonString(sv, pos)) return false;
             size_t pkEnd = pos;
@@ -244,12 +243,14 @@ bool extractProductsIncrementally(std::string& text, std::map<std::string, xclou
             std::string id = pk->str();
             local[id] = productFromJson(id, *pv);
             skipJsonWs(sv, pos);
-            if (pos < sv.size() && sv[pos] == ',') {
-                ++pos;
-                continue;
+            if (pos >= sv.size()) return false;
+            if (sv[pos] == '}') {
+                text.erase(objStart + 1, pos - objStart - 1);
+                out = std::move(local);
+                return true;
             }
-            if (pos < sv.size() && sv[pos] == '}') continue;
-            return false;
+            if (sv[pos] != ',') return false;
+            ++pos;
         }
     }
 }

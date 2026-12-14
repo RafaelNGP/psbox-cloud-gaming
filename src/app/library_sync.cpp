@@ -783,9 +783,10 @@ void Library::loadCatalogNames(const Changed& changed, const std::atomic<bool>* 
 
 bool Library::fetchFull(const std::vector<std::string>& ids, const Changed& changed, const std::atomic<bool>* stop,
                         size_t firstBatch) {
-    const bool ps4 = platform::isPS4();
+    const bool ps4 = (ps4Override_ >= 0) ? (ps4Override_ != 0) : platform::isPS4();
     bool ok = true;
     int batches = 0;
+    bool dirtyPublish = false;
     std::vector<std::string> order;
     std::set<std::string> queued;
     for (const auto& id : ids) {
@@ -842,7 +843,12 @@ bool Library::fetchFull(const std::vector<std::string>& ids, const Changed& chan
         }
         for (auto& [id, p] : full) mergeProduct(id, std::move(p));
         ++batches;
-        if (!ps4 || batches == 1 || isLast || (batches % 5 == 0)) changed();
+        if (!ps4 || batches == 1 || isLast || (batches % 5 == 0)) {
+            changed();
+            dirtyPublish = false;
+        } else {
+            dirtyPublish = true;
+        }
         if (batches % 4 == 0) saveCache();  // a long fetch keeps what it got if the app closes
         return true;
     };
@@ -863,6 +869,10 @@ bool Library::fetchFull(const std::vector<std::string>& ids, const Changed& chan
         if (fetchBatch(later[idx], 2, " (skipped)", idx + 1 == later.size())) continue;
         ok = false;
         incomplete_ = true;
+    }
+    if (dirtyPublish) {
+        changed();
+        dirtyPublish = false;
     }
     if (!later.empty())
         XC_LOGI("library: second pass over %zu batch(es) of details: %s", later.size(), ok ? "all in" : "some still missing");

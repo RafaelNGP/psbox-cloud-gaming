@@ -1805,6 +1805,287 @@ static void testPriceLoopLargeCatalogAndBodyFree() {
     xc::fs::removeFile(priceFile);
 }
 
+static void testSetCatalogStatePreservesFocusAndScroll() {
+    ui::Fonts fonts;
+    CHECK(fonts.load("assets/fonts"));
+    ui::ImageCache images([] {});
+    ui::AppUi ui(fonts, images);
+    ui::Canvas canvas(1920, 1080);
+
+    auto makeTile = [](const std::string& pid, const std::string& tid, const std::string& name, bool playable) {
+        ui::GameTile t;
+        t.productId = pid;
+        t.titleId = tid;
+        t.name = name;
+        t.playable = playable;
+        t.purchasable = !playable;
+        return t;
+    };
+
+    ui::GameRow row0;
+    row0.title = "Jump back in";
+    row0.tiles = {makeTile("JB_0", "TID_JB0", "Jump 0", true), makeTile("JB_1", "TID_JB1", "Jump 1", true)};
+
+    ui::GameRow row1;
+    row1.title = "All games";
+    for (int i = 0; i < 10; ++i) {
+        row1.tiles.push_back(makeTile("GP_" + std::to_string(i), "TID_GP" + std::to_string(i),
+                                      "Game Pass " + std::to_string(i), true));
+    }
+
+    std::vector<ui::GameTile> gpPool = row1.tiles;
+    gpPool.push_back(makeTile("ALPHA_1", "TID_A1", "Alpha 1", true));
+    gpPool.push_back(makeTile("ALPHA_2", "TID_A2", "Alpha 2", true));
+
+    std::vector<ui::GameTile> owned;
+    for (int i = 0; i < 5; ++i) {
+        owned.push_back(makeTile("OWNED_" + std::to_string(i), "TID_OWNED_" + std::to_string(i),
+                                 "Owned " + std::to_string(i), true));
+    }
+    std::vector<ui::GameTile> purchasable;
+    for (int i = 0; i < 5; ++i) {
+        purchasable.push_back(makeTile("PURCH_" + std::to_string(i), "TID_PURCH_" + std::to_string(i),
+                                       "Purchasable " + std::to_string(i), false));
+    }
+
+    // 1. Initial empty-library Tab::Library starts on owned_[0] (oldSection == 0 guard, not purchasable_[0]).
+    ui.setCatalogState({row0, row1}, owned, purchasable, true, true, gpPool, owned, false, 0, 0);
+    ui.showHome();
+    ui.showTab(ui::Tab::Library);
+    CHECK(ui.tab() == ui::Tab::Library);
+    CHECK(ui.focusDescription() == "My games tile 0 (row 0)");
+    ui.handle(ui::NavInput{.accept = true});
+    CHECK(ui.detailTile().productId == "OWNED_0");
+    CHECK(!ui.detailTile().purchasable);
+
+    // 2. Home (Tab::GamePass): preserve focusRow_ > 0, focusCol_ > 0, rowY_, and rowScroll_ across setCatalogState().
+    ui.showHome();
+    ui.showTab(ui::Tab::GamePass);
+    CHECK(ui.tab() == ui::Tab::GamePass);
+    ui.render(canvas, 1000);  // seed lastRender_
+
+    // Move to row 1, col 8 (rowY_.target = 1.0f, rowScroll_[1].target = 8*264 - 1488 = 624.0f).
+    ui.handle(ui::NavInput{.down = true});
+    for (int i = 0; i < 8; ++i) ui.handle(ui::NavInput{.right = true});
+    ui.render(canvas, 1100);
+    ui.render(canvas, 1200);
+    CHECK(ui.focusDescription() == "Game Pass row 1 card 8");
+
+    // Background catalog refresh updates row1 and purchasable.
+    ui::GameRow row1Refreshed = row1;
+    row1Refreshed.tiles.push_back(makeTile("GP_10", "TID_GP10", "Game Pass 10", true));
+    std::vector<ui::GameTile> purchasableRefreshed = purchasable;
+    purchasableRefreshed.push_back(makeTile("PURCH_5", "TID_PURCH_5", "Purchasable 5", false));
+
+    ui.setCatalogState({row0, row1Refreshed}, owned, purchasableRefreshed, true, true,
+                       gpPool, owned, false, 0, 0);
+
+    // Focus row & column stay on GP_8 immediately after refresh.
+    CHECK(ui.focusDescription() == "Game Pass row 1 card 8");
+    ui.handle(ui::NavInput{.accept = true});
+    CHECK(ui.detailTile().productId == "GP_8");
+    ui.showHome();
+
+    // Pointer hit-testing before any render() verifies both rowY_.value (1.0f) and rowScroll_[1].value (624.0f)
+    // survived setCatalogState(): at y=550, row 1 col 6 spans x=[1056,1296), whereas un-scrolled row 0/1 hits col 3.
+    ui.onMouseMove(1100.0f, 550.0f);
+    CHECK(ui.focusDescription() == "Game Pass row 1 card 6");
+
+    // Move back to col 8 and insert a new row at index 0 -> focus follows "All games" to row 2 card 8.
+    ui.handle(ui::NavInput{.right = true});
+    ui.handle(ui::NavInput{.right = true});
+    CHECK(ui.focusDescription() == "Game Pass row 1 card 8");
+    ui::GameRow friendsRow;
+    friendsRow.title = "Play with friends";
+    friendsRow.tiles = {makeTile("FR_0", "TID_FR0", "Friend 0", true)};
+    ui.setCatalogState({friendsRow, row0, row1Refreshed}, owned, purchasableRefreshed, true, true,
+                       gpPool, owned, false, 0, 0);
+    CHECK(ui.focusDescription() == "Game Pass row 2 card 8");
+    ui.handle(ui::NavInput{.accept = true});
+    CHECK(ui.detailTile().productId == "GP_8");
+    ui.showHome();
+
+    // 3. Tab::Library: preserve gridFocus_ inside owned_ (hiddenTiles_ empty; must not teleport into purchasable_).
+    ui.showTab(ui::Tab::Library);
+    ui.handle(ui::NavInput{.right = true});
+    ui.handle(ui::NavInput{.right = true});
+    CHECK(ui.tab() == ui::Tab::Library);
+    CHECK(ui.focusDescription() == "My games tile 2 (row 0)");
+
+    purchasableRefreshed.push_back(makeTile("PURCH_6", "TID_PURCH_6", "Purchasable 6", false));
+    ui.setCatalogState({friendsRow, row0, row1Refreshed}, owned, purchasableRefreshed, true, true,
+                       gpPool, owned, false, 0, 0);
+
+    CHECK(ui.tab() == ui::Tab::Library);
+    CHECK(ui.focusDescription() == "My games tile 2 (row 0)");
+    ui.handle(ui::NavInput{.accept = true});
+    CHECK(ui.detailTile().productId == "OWNED_2");
+    CHECK(!ui.detailTile().purchasable);
+    ui.showHome();
+
+    // 4. Tab::Library: preserve gridFocus_ section & offset inside purchasable_ when owned_ grows.
+    ui.handle(ui::NavInput{.r2 = true});
+    CHECK(ui.focusDescription() == "My games tile 5 (row 1)");
+    std::vector<ui::GameTile> ownedGrown = owned;
+    ownedGrown.push_back(makeTile("OWNED_5", "TID_OWNED_5", "Owned 5", true));
+    ui.setCatalogState({friendsRow, row0, row1Refreshed}, ownedGrown, purchasableRefreshed, true, true,
+                       gpPool, ownedGrown, false, 0, 0);
+    CHECK(ui.focusDescription() == "My games tile 6 (row 1)");
+    ui.handle(ui::NavInput{.accept = true});
+    CHECK(ui.detailTile().productId == "PURCH_0");
+    CHECK(ui.detailTile().purchasable);
+    ui.showHome();
+
+    // 5. Active Search (searching_ == true): preserve searchResultFocus() by productId/titleId across setCatalogState().
+    ui.showTab(ui::Tab::GamePass);
+    ui.setSearchQuery("Alpha");
+    ui.typeText("\n");
+    ui.handle(ui::NavInput{.right = true});
+    CHECK(!ui.isSearchOnKeys());
+    CHECK(ui.searchResultFocus() == 1);
+    auto beforeResults = ui.searchResults(10);
+    CHECK(beforeResults.size() == 2);
+    CHECK(beforeResults[1].first == "Alpha 2");
+
+    std::vector<ui::GameTile> gpPoolRefreshed = gpPool;
+    gpPoolRefreshed.push_back(makeTile("ALPHA_00", "TID_A00", "Alpha 00", true));
+    ui.setCatalogState({friendsRow, row0, row1Refreshed}, ownedGrown, purchasableRefreshed, true, true,
+                       gpPoolRefreshed, ownedGrown, false, 0, 0);
+    auto afterResults = ui.searchResults(10);
+    CHECK(afterResults.size() == 3);
+    CHECK(ui.searchResultFocus() == 2);
+    CHECK(afterResults[static_cast<size_t>(ui.searchResultFocus())].first == "Alpha 2");
+}
+
+static void testLoadCacheRejectsTrailingCommaInProducts() {
+    const std::string cacheFile =
+        "/tmp/xc_test_trailing_comma_" + std::to_string(platform::currentProcessId()) + ".json";
+    xc::fs::removeFile(cacheFile);
+
+    const std::string badJson =
+        R"({"version":4,"market":"US","language":"en-US","products":{"9N0000000001":{"title":"Game One","xt":"T1"},},)"
+        R"("owned":[{"p":"9N0000000001","t":"T1"}],"purchasable":[],"ownedTitles":["T1"],"ownedProducts":["9N0000000001"],"gamePass":[]})";
+    CHECK(platform::writeFileAtomic(cacheFile, badJson));
+
+    app::Library lib;
+    lib.setCachePath(cacheFile);
+    CHECK(!lib.loadCache(true));
+    CHECK(lib.tile("9N0000000001", "T1").name.empty());
+    CHECK(lib.owned().empty());
+
+    const std::string emptyProductsJson =
+        R"({"version":4,"market":"US","language":"en-US","products":{  },)"
+        R"("owned":[],"purchasable":[],"ownedTitles":[],"ownedProducts":[],"gamePass":[]})";
+    CHECK(platform::writeFileAtomic(cacheFile, emptyProductsJson));
+
+    app::Library emptyLib;
+    emptyLib.setCachePath(cacheFile);
+    CHECK(emptyLib.loadCache(true));
+    CHECK(emptyLib.owned().empty());
+
+    xc::fs::removeFile(cacheFile);
+}
+
+static void testFetchFullPs4DirtyPublishFlushesOnPass2Failure() {
+    const std::string cacheFile =
+        "/tmp/xc_test_ps4_dirty_publish_" + std::to_string(platform::currentProcessId()) + ".json";
+    xc::fs::removeFile(cacheFile);
+
+    // 45 owned products => 3 fetchFull batches: [0..19], [20..39], [40..44].
+    std::string productsJson = "{";
+    std::string ownedJson = "[";
+    std::string ownedTitlesJson = "[";
+    std::string ownedProdsJson = "[";
+    for (int i = 0; i < 45; ++i) {
+        char idBuf[8], tidBuf[8], nameBuf[24];
+        std::snprintf(idBuf, sizeof idBuf, "P%02d", i);
+        std::snprintf(tidBuf, sizeof tidBuf, "T%02d", i);
+        std::snprintf(nameBuf, sizeof nameBuf, "Game %02d", i);
+        if (i > 0) {
+            productsJson += ',';
+            ownedJson += ',';
+            ownedTitlesJson += ',';
+            ownedProdsJson += ',';
+        }
+        productsJson += std::string("\"") + idBuf + "\":{\"title\":\"" + nameBuf + "\",\"xt\":\"" + tidBuf + "\"}";
+        ownedJson += std::string("{\"p\":\"") + idBuf + "\",\"t\":\"" + tidBuf + "\"}";
+        ownedTitlesJson += std::string("\"") + tidBuf + "\"";
+        ownedProdsJson += std::string("\"") + idBuf + "\"";
+    }
+    productsJson += "}";
+    ownedJson += "]";
+    ownedTitlesJson += "]";
+    ownedProdsJson += "]";
+
+    const std::string cacheJson =
+        std::string(R"({"version":4,"market":"US","language":"en-US","products":)") + productsJson +
+        R"(,"owned":)" + ownedJson +
+        R"(,"purchasable":[],"ownedTitles":)" + ownedTitlesJson +
+        R"(,"ownedProducts":)" + ownedProdsJson +
+        R"(,"gamePass":[]})";
+    CHECK(platform::writeFileAtomic(cacheFile, cacheJson));
+
+    app::Library lib;
+    lib.setCachePath(cacheFile);
+    CHECK(lib.loadCache(false));
+    lib.setPs4ForTesting(true);
+
+    const std::string longDesc(120, 'd');
+    net::setTestTransport([&](const net::Request& req) -> net::Response {
+        net::Response r;
+        if (req.url.find("v3/products") == std::string::npos) {
+            r.status = 404;
+            return r;
+        }
+        // Fail batch 0 (P00..P19) in both Pass 1 and Pass 2 so later != empty and Pass 2 fails.
+        if (req.body.find("\"P00\"") != std::string::npos) {
+            r.status = 500;
+            return r;
+        }
+        r.status = 200;
+        auto parsed = json::parse(req.body);
+        std::string body = "{\"Products\":{";
+        bool first = true;
+        if (parsed) {
+            for (const auto& pidVal : (*parsed)["Products"].items()) {
+                const std::string pid = pidVal.str();
+                const int idx = std::atoi(pid.c_str() + 1);
+                char tidBuf[8];
+                std::snprintf(tidBuf, sizeof tidBuf, "T%02d", idx);
+                if (!first) body += ',';
+                first = false;
+                body += "\"" + pid + "\":{\"XCloudTitleId\":\"" + tidBuf +
+                        "\",\"ProductTitle\":\"Game " + pid.substr(1) +
+                        "\",\"ProductDescription\":\"" + longDesc +
+                        "\",\"Image_Hero\":{\"URL\":\"https://example.com/hero_" + pid + ".jpg\"}}";
+            }
+        }
+        body += "}}";
+        r.body = std::move(body);
+        return r;
+    });
+
+    int changedCount = 0;
+    bool sawP40HydratedOnLastChanged = false;
+    std::atomic<bool> stop{false};
+    lib.hydrate([&]() {
+        ++changedCount;
+        ui::GameTile t40 = lib.tile("P40", "T40");
+        if (t40.description.size() >= 80 && t40.heroUrl == "https://example.com/hero_P40.jpg") {
+            sawP40HydratedOnLastChanged = true;
+        }
+    }, &stop);
+
+    // Batch 1 (batches==1) fires changed() #1; Batch 2 (batches==2, isLast==false) sets dirtyPublish;
+    // Pass 2 fails on Batch 0, so dirtyPublish must flush changed() #2 at the end of fetchFull().
+    CHECK(changedCount == 2);
+    CHECK(sawP40HydratedOnLastChanged);
+    CHECK(lib.incomplete());
+
+    net::setTestTransport({});
+    xc::fs::removeFile(cacheFile);
+}
+
 void runXcloudTests() {
     testRegions();
     testPrices();
@@ -1822,4 +2103,7 @@ void runXcloudTests() {
     testSizedUrl();
     testCatalog3300SyntheticScale();
     testPriceLoopLargeCatalogAndBodyFree();
+    testSetCatalogStatePreservesFocusAndScroll();
+    testLoadCacheRejectsTrailingCommaInProducts();
+    testFetchFullPs4DirtyPublishFlushesOnPass2Failure();
 }
