@@ -643,9 +643,26 @@ private:
     // Applies hiding and sorting to the received lists (caller holds mutex_).
     // `keepPosition`: the cursor stays where it is on screen (same section
     // and place, same row and column) instead of following its game.
+    struct KeptRow {
+        std::string productId;
+        Anim scroll;
+    };
+    struct CursorSnapshot {
+        std::string focusedLibProductId;
+        int oldSection = 0;
+        int oldOffset = 0;
+        bool hadRows = false;
+        std::map<std::string, KeptRow> keptRows;
+        std::string oldRowTitle;
+        int oldCol = 0;
+        std::string searchProductId;
+        std::string searchTitleId;
+    };
+    CursorSnapshot captureCursorSnapshotLocked() const;
     void rebuild(bool keepPosition = false);
+    void rebuildLocked(bool keepPosition, CursorSnapshot snap);
     bool isFreeGameLocked(const GameTile& t) const;
-    void setRowsLocked(std::vector<GameRow> rows);
+    void setRowsLocked(std::vector<GameRow> rows, const CursorSnapshot* snap = nullptr);
     // Hides / shows a game; fills `ev` so the app saves it.
     void toggleHidden(const GameTile& tile, UiEvent& ev);
     // Toggles favourite status of a game; fills `ev` so the app saves it.
@@ -670,7 +687,8 @@ private:
     // (letters, wide keys, the two rows of filters), as drawn: up / down
     // go to the nearest one on screen.
     std::vector<int> keyCenters(int row) const;
-    void runSearch(bool keepPosition = false);
+    void runSearch(bool keepPosition = false, const std::string* focusedPidOverride = nullptr,
+                   const std::string* focusedTidOverride = nullptr);
     void syncHeroToRowsLocked(const std::string& productId, const std::string& titleId, const std::string& heroUrl,
                              const std::string& description = "", const std::string& publisher = "",
                              const std::vector<std::string>& categories = {});

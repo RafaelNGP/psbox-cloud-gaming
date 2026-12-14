@@ -250,24 +250,66 @@ void AppUi::setRows(std::vector<GameRow> rows) {
     rebuild(true);
 }
 
-void AppUi::setRowsLocked(std::vector<GameRow> rows) {
+AppUi::CursorSnapshot AppUi::captureCursorSnapshotLocked() const {
+    // Caller holds mutex_. Capture lightweight cursor/scroll state before freeing derived vectors.
+    CursorSnapshot snap;
+    if (const GameTile* was = libraryTile(gridFocus_)) {
+        snap.focusedLibProductId = was->productId;
+    }
+    if (!owned_.empty() || !purchasable_.empty() || !hiddenTiles_.empty()) {
+        int oldStarts[3] = {0, static_cast<int>(owned_.size()),
+                            static_cast<int>(owned_.size() + purchasable_.size())};
+        snap.oldSection = gridFocus_ >= oldStarts[2] ? 2 : gridFocus_ >= oldStarts[1] ? 1 : 0;
+        snap.oldOffset = std::max(0, gridFocus_ - oldStarts[snap.oldSection]);
+    }
+    snap.hadRows = !rows_.empty();
+    for (size_t r = 0; r < rows_.size(); ++r) {
+        const auto& tiles = rows_[r].tiles;
+        int col = r < focusCol_.size() ? focusCol_[r] : 0;
+        std::string pid = (col >= 0 && col < static_cast<int>(tiles.size()))
+                              ? tiles[static_cast<size_t>(col)].productId
+                              : "";
+        Anim scroll = r < rowScroll_.size() ? rowScroll_[r] : Anim{};
+        snap.keptRows[rows_[r].title] = {std::move(pid), scroll};
+    }
+    if (focusRow_ >= 0 && focusRow_ < static_cast<int>(rows_.size())) {
+        snap.oldRowTitle = rows_[static_cast<size_t>(focusRow_)].title;
+        snap.oldCol = (focusRow_ < static_cast<int>(focusCol_.size()) &&
+                       focusCol_[static_cast<size_t>(focusRow_)] >= 0)
+                          ? focusCol_[static_cast<size_t>(focusRow_)]
+                          : 0;
+    }
+    if (searching_ && resultFocus_ >= 0 && resultFocus_ < static_cast<int>(results_.size())) {
+        snap.searchProductId = results_[static_cast<size_t>(resultFocus_)].productId;
+        snap.searchTitleId = results_[static_cast<size_t>(resultFocus_)].titleId;
+    }
+    return snap;
+}
+
+void AppUi::setRowsLocked(std::vector<GameRow> rows, const CursorSnapshot* snap) {
     // Caller holds mutex_. Remember, per row title, which game had the focus
     // and the scroll.
     libLayoutValid_ = false;
-    struct Kept {
-        std::string productId;
-        Anim scroll;
-    };
-    std::map<std::string, Kept> kept;
-    std::string focusedRowTitle;
-    for (size_t r = 0; r < rows_.size(); ++r) {
-        const auto& tiles = rows_[r].tiles;
-        int col = focusCol_[r];
-        kept[rows_[r].title] = {col < static_cast<int>(tiles.size()) ? tiles[static_cast<size_t>(col)].productId : "",
-                                rowScroll_[r]};
-        if (static_cast<int>(r) == focusRow_) focusedRowTitle = rows_[r].title;
+    std::map<std::string, KeptRow> localKept;
+    std::string localFocusedRowTitle;
+    bool first = false;
+    if (snap) {
+        first = !snap->hadRows;
+    } else {
+        first = rows_.empty();
+        for (size_t r = 0; r < rows_.size(); ++r) {
+            const auto& tiles = rows_[r].tiles;
+            int col = r < focusCol_.size() ? focusCol_[r] : 0;
+            std::string pid = (col >= 0 && col < static_cast<int>(tiles.size()))
+                                  ? tiles[static_cast<size_t>(col)].productId
+                                  : "";
+            Anim scroll = r < rowScroll_.size() ? rowScroll_[r] : Anim{};
+            localKept[rows_[r].title] = {std::move(pid), scroll};
+            if (static_cast<int>(r) == focusRow_) localFocusedRowTitle = rows_[r].title;
+        }
     }
-    bool first = rows_.empty();
+    const auto& kept = snap ? snap->keptRows : localKept;
+    const std::string& focusedRowTitle = snap ? snap->oldRowTitle : localFocusedRowTitle;
 
     rows_ = std::move(rows);
     rows_.erase(std::remove_if(rows_.begin(), rows_.end(), [](const GameRow& r) { return r.tiles.empty(); }),
@@ -279,8 +321,10 @@ void AppUi::setRowsLocked(std::vector<GameRow> rows) {
         auto it = kept.find(rows_[r].title);
         if (it == kept.end()) continue;
         rowScroll_[r] = it->second.scroll;
-        for (size_t c = 0; c < rows_[r].tiles.size(); ++c)
-            if (rows_[r].tiles[c].productId == it->second.productId) focusCol_[r] = static_cast<int>(c);
+        if (!it->second.productId.empty()) {
+            for (size_t c = 0; c < rows_[r].tiles.size(); ++c)
+                if (rows_[r].tiles[c].productId == it->second.productId) focusCol_[r] = static_cast<int>(c);
+        }
         if (rows_[r].title == focusedRowTitle) focusRow_ = static_cast<int>(r);
     }
     retarget();
@@ -322,6 +366,13 @@ void AppUi::setCatalogState(std::vector<GameRow> rows, std::vector<GameTile> own
                             bool ownedKnown, bool member, std::vector<GameTile> gpPool, std::vector<GameTile> libPool,
                             bool loadingActive, size_t loadingDone, size_t loadingTotal) {
     std::lock_guard<std::mutex> lock(mutex_);
+    CursorSnapshot snap = captureCursorSnapshotLocked();
+    // Release previous derived & catalog vectors before moving/rebuilding to avoid 2x peak RAM.
+    std::vector<GameTile>().swap(owned_);
+    std::vector<GameTile>().swap(purchasable_);
+    std::vector<GameTile>().swap(hiddenTiles_);
+    std::vector<GameRow>().swap(rows_);
+    std::vector<GameTile>().swap(results_);
     allRows_ = std::move(rows);
     allOwned_ = std::move(owned);
     allPurchasable_ = std::move(purchasable);
@@ -334,7 +385,7 @@ void AppUi::setCatalogState(std::vector<GameRow> rows, std::vector<GameTile> own
     loading_ = loadingActive;
     loadingDone_ = loadingDone;
     loadingTotal_ = loadingTotal;
-    rebuild(true);
+    rebuildLocked(true, std::move(snap));
 }
 
 bool AppUi::storeUnavailableLocked(const GameTile& t) const {
@@ -343,16 +394,12 @@ bool AppUi::storeUnavailableLocked(const GameTile& t) const {
 
 void AppUi::rebuild(bool keepPosition) {
     // Caller holds mutex_.
+    rebuildLocked(keepPosition, captureCursorSnapshotLocked());
+}
+
+void AppUi::rebuildLocked(bool keepPosition, CursorSnapshot snap) {
+    // Caller holds mutex_.
     libLayoutValid_ = false;
-    const GameTile* was = libraryTile(gridFocus_);
-    std::string focused = was ? was->productId : "";
-    // Where the cursor is: section of "Your games" and place in it; Game
-    // Pass row (by title) and column.
-    int oldStarts[3] = {0, static_cast<int>(owned_.size()), static_cast<int>(owned_.size() + purchasable_.size())};
-    int oldSection = gridFocus_ >= oldStarts[2] ? 2 : gridFocus_ >= oldStarts[1] ? 1 : 0;
-    int oldOffset = gridFocus_ - oldStarts[oldSection];
-    std::string oldRowTitle = focusRow_ < static_cast<int>(rows_.size()) ? rows_[static_cast<size_t>(focusRow_)].title : "";
-    int oldCol = focusRow_ < static_cast<int>(focusCol_.size()) ? focusCol_[static_cast<size_t>(focusRow_)] : 0;
     // Release previous filtered copies before allocating the new ones so peak RAM does not double.
     std::vector<GameTile>().swap(owned_);
     std::vector<GameTile>().swap(purchasable_);
@@ -381,7 +428,7 @@ void AppUi::rebuild(bool keepPosition) {
     };
     // "Recent" keeps the order received: recently played first for the
     // account's games, most popular first for the games to buy.
-    auto sorted = [&](std::vector<GameTile> v) {
+    auto sortTiles = [&](std::vector<GameTile>& v) {
         if (librarySort_ == LibrarySort::AZ) {
             sortByName(v);
         } else if (librarySort_ == LibrarySort::Console && v.size() > 1) {
@@ -400,7 +447,6 @@ void AppUi::rebuild(bool keepPosition) {
             for (const auto& k : keys) out.push_back(std::move(v[k.idx]));
             v = std::move(out);
         }
-        return v;
     };
     if (!wishlist_.empty()) {
         std::unordered_set<std::string> ownedPids, ownedTids;
@@ -425,8 +471,10 @@ void AppUi::rebuild(bool keepPosition) {
             else ++it;
         }
     }
-    owned_ = sorted(visible(allOwned_));
-    purchasable_ = sorted(visible(allPurchasable_));
+    owned_ = visible(allOwned_);
+    sortTiles(owned_);
+    purchasable_ = visible(allPurchasable_);
+    sortTiles(purchasable_);
     std::stable_partition(purchasable_.begin(), purchasable_.end(), [&](const GameTile& t) {
         return wishlist_.count(t.productId) > 0;
     });
@@ -460,30 +508,32 @@ void AppUi::rebuild(bool keepPosition) {
         rows.push_back(std::move(r));
     }
     if (!hiddenRow.tiles.empty()) rows.push_back(std::move(hiddenRow));
-    setRowsLocked(std::move(rows));
+    setRowsLocked(std::move(rows), &snap);
 
     if (keepPosition) {
         // The same place in the same section (the next game slides into a
         // hidden one's place); if that section is now empty, the nearest.
         const std::vector<GameTile>* lists[3] = {&owned_, &purchasable_, &hiddenTiles_};
         int starts[3] = {0, static_cast<int>(owned_.size()), static_cast<int>(owned_.size() + purchasable_.size())};
-        int section = oldSection;
+        int section = snap.oldSection;
         while (section > 0 && lists[section]->empty()) --section;
         while (section < 2 && lists[section]->empty()) ++section;
         int size = static_cast<int>(lists[section]->size());
-        gridFocus_ = size ? starts[section] + std::min(oldOffset, size - 1) : 0;
+        gridFocus_ = size ? starts[section] + std::min(snap.oldOffset, size - 1) : 0;
         for (size_t r = 0; r < rows_.size(); ++r)
-            if (rows_[r].title == oldRowTitle) {
+            if (rows_[r].title == snap.oldRowTitle) {
                 focusRow_ = static_cast<int>(r);
-                focusCol_[r] = std::min(oldCol, static_cast<int>(rows_[r].tiles.size()) - 1);
+                focusCol_[r] = std::min(snap.oldCol, static_cast<int>(rows_[r].tiles.size()) - 1);
             }
         retarget();
     } else {
         gridFocus_ = 0;
-        for (int i = 0; libraryTile(i); ++i)
-            if (libraryTile(i)->productId == focused) gridFocus_ = i;
+        if (!snap.focusedLibProductId.empty()) {
+            for (int i = 0; libraryTile(i); ++i)
+                if (libraryTile(i)->productId == snap.focusedLibProductId) gridFocus_ = i;
+        }
     }
-    if (searching_) runSearch(true);
+    if (searching_) runSearch(true, &snap.searchProductId, &snap.searchTitleId);
     refreshDetail();
     dirty_ = true;
 }
@@ -699,11 +749,65 @@ void AppUi::resetStorePrices() {
 
 void AppUi::pricesNone(const std::vector<std::string>& productIds) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (productIds.empty()) return;
+    std::unordered_set<std::string> newlyNone;
     for (const auto& id : productIds) {
-        pricesNone_.insert(id);
-        prices_.erase(id);
+        bool inserted = pricesNone_.insert(id).second;
+        bool erased = prices_.erase(id) > 0;
+        if (inserted || erased) newlyNone.insert(id);
     }
-    if (!productIds.empty()) rebuild(true);
+    if (newlyNone.empty()) return;
+    auto shouldDrop = [&](const GameTile& t) {
+        return newlyNone.count(t.productId) > 0 && !t.playable && !isAcquired(t);
+    };
+    bool changed = false;
+    auto eraseFrom = [&](std::vector<GameTile>& vec) {
+        size_t before = vec.size();
+        vec.erase(std::remove_if(vec.begin(), vec.end(), shouldDrop), vec.end());
+        if (vec.size() != before) changed = true;
+    };
+    eraseFrom(owned_);
+    eraseFrom(purchasable_);
+    eraseFrom(hiddenTiles_);
+    size_t writeRow = 0;
+    for (size_t r = 0; r < rows_.size(); ++r) {
+        eraseFrom(rows_[r].tiles);
+        if (!rows_[r].tiles.empty()) {
+            if (writeRow != r) {
+                rows_[writeRow] = std::move(rows_[r]);
+                focusCol_[writeRow] = focusCol_[r];
+                rowScroll_[writeRow] = rowScroll_[r];
+            }
+            if (focusRow_ == static_cast<int>(r)) focusRow_ = static_cast<int>(writeRow);
+            int maxCol = static_cast<int>(rows_[writeRow].tiles.size()) - 1;
+            focusCol_[writeRow] = std::clamp(focusCol_[writeRow], 0, std::max(0, maxCol));
+            ++writeRow;
+        }
+    }
+    if (writeRow != rows_.size()) {
+        rows_.resize(writeRow);
+        focusCol_.resize(writeRow);
+        rowScroll_.resize(writeRow);
+        focusRow_ = rows_.empty() ? 0 : std::clamp(focusRow_, 0, static_cast<int>(rows_.size()) - 1);
+    }
+    if (changed) {
+        libLayoutValid_ = false;
+        const int totalLib = static_cast<int>(owned_.size() + purchasable_.size() + hiddenTiles_.size());
+        gridFocus_ = totalLib > 0 ? std::clamp(gridFocus_, 0, totalLib - 1) : 0;
+        retarget();
+        if (searching_) runSearch(true);
+        refreshDetail();
+        dirty_ = true;
+    } else if (searching_) {
+        bool affectsSearch = false;
+        for (const auto& t : results_) {
+            if (shouldDrop(t)) { affectsSearch = true; break; }
+        }
+        if (affectsSearch) {
+            runSearch(true);
+            dirty_ = true;
+        }
+    }
 }
 
 void AppUi::pricesFailed(const std::vector<std::string>& productIds) {
@@ -733,8 +837,11 @@ std::vector<std::string> AppUi::pricesWanted(size_t max, bool background) {
                 want(purchasable_[i - owned_.size()]);
         }
     }
-    // The rest, for the price filters and orders.
-    if (background && out.empty())
+    // The rest, for the price filters and orders. Avoid eagerly background-scanning
+    // thousands of purchasables while the user is browsing the Game Pass tab on Home.
+    const bool allowBackgroundAll =
+        searching_ || tab_ == Tab::Library || (!platform::isPS4() && allPurchasable_.size() <= 500);
+    if (background && out.empty() && allowBackgroundAll)
         for (const auto& t : allPurchasable_) want(t);
     return out;
 }

@@ -4,6 +4,7 @@
 // <dataDir>/prices.json; the same thread fetches the description of an
 // opened game that has none yet.
 #include <cstdint>
+#include "app/price_loop.h"
 #include "app/app_state.h"
 #include "app/settings.h"
 #include "platform/toasts.h"
@@ -16,12 +17,15 @@
 #include "xcloud/purchase.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <ctime>
 #include <map>
 #include <memory>
 #include <set>
 
 namespace xc::app {
+
 namespace {
 
 std::mutex g_priceMutex;
@@ -33,7 +37,7 @@ std::unique_ptr<xcloud::GssvClient> g_queueClient;  // g_priceMutex
 platform::Thread g_priceThread;
 std::atomic<bool> g_stopPrices{false};
 std::atomic<bool> g_pricesEnded{false};  // the loop returned: joining won't wait
-constexpr int64_t kPriceTtlSeconds = 24 * 3600;
+std::atomic<bool> g_priceSyncPaused{false};
 
 std::string pricesPath() { return platform::dataDir() + "/prices.json"; }
 
@@ -49,6 +53,10 @@ ui::PriceInfo priceTexts(const xcloud::Price& p) {
 void priceLoop();
 
 }  // namespace
+
+void setPriceSyncPaused(bool paused) {
+    g_priceSyncPaused.store(paused, std::memory_order_release);
+}
 
 void startPriceLoop() {
     platform::startThread(g_priceThread, [] {
@@ -93,10 +101,22 @@ namespace {
 
 void priceLoop() {
     platform::setThreadAffinity(platform::ThreadRole::Worker, "xcloud_price");
-    json::Value cache = json::Value::object();
+    std::map<std::string, CachedPriceEntry> cache;
+    std::string cacheMarket, cacheLanguage;
+    bool cacheDirty = false;
+    int dirtyBatches = 0;
+    uint64_t lastSaveMs = platform::nowMs();
     int64_t now = 0;
     uint64_t activeGeneration = 0;
     uint64_t pauseMs = 0;  // after failed requests: 2 s, doubling to a minute
+    auto flushCache = [&] {
+        if (!cacheDirty || cacheMarket.empty()) return;
+        if (!writePricesCacheFile(pricesPath(), cacheMarket, cacheLanguage, cache))
+            XC_LOGW("prices: could not save the cache");
+        cacheDirty = false;
+        dirtyBatches = 0;
+        lastSaveMs = platform::nowMs();
+    };
     while (!g_stopPrices) {
         for (uint64_t slept = 0; slept < pauseMs && !g_stopPrices; slept += 300) platform::sleepMs(300);
         std::string market, language;
@@ -112,27 +132,24 @@ void priceLoop() {
             continue;
         }
         if (generation != activeGeneration) {
-            cache = json::Value::object();
+            flushCache();
+            cache.clear();
+            cacheDirty = false;
+            dirtyBatches = 0;
+            cacheMarket = market;
+            cacheLanguage = language;
             now = static_cast<int64_t>(std::time(nullptr));
             std::map<std::string, ui::PriceInfo> shown;
-            std::string text;
-            if (platform::readFile(pricesPath(), text)) {
-                auto saved = json::parse(text);
-                // Legacy caches have no market and cannot establish a regional offer.
-                if (saved && (*saved)["market"].str() == market && (*saved)["language"].str() == language) {
-                    for (const auto& [id, v] : (*saved)["entries"].members()) {
-                        if (now - v["t"].asInt() > kPriceTtlSeconds) continue;
-                        xcloud::Price p{v["list"].asNumber(), v["msrp"].asNumber(), v["cur"].str()};
-                        if (p.list < 0.005) continue;
-                        cache.set(id, v);
-                        shown[id] = priceTexts(p);
-                    }
+            if (readPricesCacheFile(pricesPath(), market, language, now, cache)) {
+                for (const auto& [id, cp] : cache) {
+                    shown[id] = priceTexts({cp.list, cp.msrp, cp.cur});
                 }
             }
             std::lock_guard<std::mutex> lock(g_priceMutex);
             if (generation != g_priceGeneration) continue;
             activeGeneration = generation;
             pauseMs = 0;
+            lastSaveMs = platform::nowMs();
             if (!shown.empty()) g_ui->setPrices(shown);
         }
         // The open page's description, for games that only have the light
@@ -192,13 +209,19 @@ void priceLoop() {
                 }
             }
         }
+        if (g_priceSyncPaused.load(std::memory_order_acquire)) {
+            flushCache();
+            platform::sleepMs(200);
+            continue;
+        }
         std::vector<std::string> ids;
         {
             std::lock_guard<std::mutex> lock(g_priceMutex);
             if (generation != g_priceGeneration) continue;
-            ids = g_ui->pricesWanted(20, true);
+            ids = g_ui->pricesWanted(platform::isPS4() ? 8 : 20, true);
         }
         if (ids.empty()) {
+            flushCache();
             platform::sleepMs(300);
             continue;
         }
@@ -230,12 +253,7 @@ void priceLoop() {
         now = static_cast<int64_t>(std::time(nullptr));
         for (const auto& [id, p] : got) {
             texts[id] = priceTexts(p);
-            json::Value v = json::Value::object();
-            v.set("list", p.list);
-            v.set("msrp", p.msrp);
-            v.set("cur", p.currency);
-            v.set("t", now);
-            cache.set(id, v);
+            cache[id] = {p.list, p.msrp, p.currency, now};
             if (p.msrp > p.list + 0.005) {
                 bool isWish = false;
                 {
@@ -253,13 +271,14 @@ void priceLoop() {
         }
         if (!texts.empty()) {
             g_ui->setPrices(texts);
-            json::Value saved = json::Value::object();
-            saved.set("market", market);
-            saved.set("language", language);
-            saved.set("entries", cache);
-            if (!platform::writeFileAtomic(pricesPath(), saved.dump())) XC_LOGW("prices: could not save the cache");
+            cacheDirty = true;
+            ++dirtyBatches;
+            if (dirtyBatches >= 5 || platform::nowMs() - lastSaveMs >= 15000) {
+                flushCache();
+            }
         }
     }
+    flushCache();
 }
 
 }  // namespace

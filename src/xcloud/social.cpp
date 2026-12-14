@@ -25,6 +25,7 @@ bool fetchFriendsPresence(const std::string& xblAuth, std::vector<FriendPresence
 
     auto r = net::perform(req);
     auto j = json::parse(r.body);
+    std::string().swap(r.body);
     if (!r.ok() || !j) {
         err = "peoplehub: " + (r.status ? "HTTP " + std::to_string(r.status) : r.error);
         XC_LOGW("%s", err.c_str());

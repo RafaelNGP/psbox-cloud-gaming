@@ -178,6 +178,9 @@ void install(const std::string& markerPath) {
     sigemptyset(&sa.sa_mask);
     for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) ::sigaction(sig, &sa, nullptr);
     std::set_terminate([] {
+        volatile char stackAnchor = 0;
+        uintptr_t rsp = reinterpret_cast<uintptr_t>(&stackAnchor);
+        uintptr_t rbp = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
         uintptr_t caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
         char crashLine[160];
         size_t clen = 0;
@@ -194,7 +197,7 @@ void install(const std::string& markerPath) {
                 appendStr(crashLine, sizeof crashLine, clen, " what=<non-std>");
             }
         }
-        writeMarker("uncaught exception", crashLine);
+        writeMarker("uncaught exception", crashLine, rbp, rsp);
         struct sigaction dfl{};
         dfl.sa_handler = SIG_DFL;
         sigemptyset(&dfl.sa_mask);

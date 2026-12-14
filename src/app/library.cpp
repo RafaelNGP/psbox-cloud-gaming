@@ -7,6 +7,7 @@
 
 #include "platform/platform.h"
 #include "ui/strings.h"
+#include "util/fs.h"
 #include "util/json.h"
 #include "util/log.h"
 #include "xcloud/purchase.h"
@@ -50,21 +51,6 @@ void appendJsonStrArray(std::string& out, const Range& items, bool skipEmpty = f
         if (!first) out += ',';
         first = false;
         appendJsonStr(out, s);
-    }
-    out += ']';
-}
-
-void appendItemsJson(std::string& out, const std::vector<std::pair<std::string, std::string>>& items) {
-    out += '[';
-    bool first = true;
-    for (const auto& [pid, tid] : items) {
-        if (!first) out += ',';
-        first = false;
-        out += "{\"p\":";
-        appendJsonStr(out, pid);
-        out += ",\"t\":";
-        appendJsonStr(out, tid);
-        out += '}';
     }
     out += ']';
 }
@@ -141,6 +127,132 @@ xcloud::Product productFromJson(const std::string& id, const json::Value& v) {
     p.ratingSystem = v["rsys"].str();
     for (const auto& d : v["rdesc"].items()) p.ratingDescriptors.push_back(d.str());
     return p;
+}
+
+void skipJsonWs(std::string_view sv, size_t& pos) {
+    while (pos < sv.size() && (sv[pos] == ' ' || sv[pos] == '\t' || sv[pos] == '\r' || sv[pos] == '\n')) ++pos;
+}
+
+bool skipJsonString(std::string_view sv, size_t& pos) {
+    if (pos >= sv.size() || sv[pos] != '"') return false;
+    ++pos;
+    while (pos < sv.size()) {
+        char c = sv[pos++];
+        if (c == '\\') {
+            if (pos >= sv.size()) return false;
+            ++pos;
+        } else if (c == '"') {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool skipJsonValue(std::string_view sv, size_t& pos) {
+    skipJsonWs(sv, pos);
+    if (pos >= sv.size()) return false;
+    char c = sv[pos];
+    if (c == '"') return skipJsonString(sv, pos);
+    if (c == '{' || c == '[') {
+        int depth = 0;
+        while (pos < sv.size()) {
+            char cur = sv[pos];
+            if (cur == '"') {
+                if (!skipJsonString(sv, pos)) return false;
+                continue;
+            }
+            if (cur == '{' || cur == '[') ++depth;
+            else if (cur == '}' || cur == ']') {
+                if (--depth == 0) {
+                    ++pos;
+                    return true;
+                }
+            }
+            ++pos;
+        }
+        return false;
+    }
+    size_t start = pos;
+    while (pos < sv.size()) {
+        char cur = sv[pos];
+        if (cur == ',' || cur == '}' || cur == ']' || cur == ' ' || cur == '\t' || cur == '\r' || cur == '\n') break;
+        ++pos;
+    }
+    return pos > start;
+}
+
+// Parses top-level `"products": { "pid": { ... }, ... }` one product DOM at a time,
+// then clears its body inside `text` so the outer json::parse never materializes a 30 MB DOM.
+bool extractProductsIncrementally(std::string& text, std::map<std::string, xcloud::Product>& out) {
+    std::string_view sv(text);
+    size_t pos = 0;
+    skipJsonWs(sv, pos);
+    if (pos >= sv.size() || sv[pos] != '{') return false;
+    ++pos;
+    for (;;) {
+        skipJsonWs(sv, pos);
+        if (pos >= sv.size() || sv[pos] == '}') return false;
+        if (sv[pos] != '"') return false;
+        size_t kStart = pos;
+        if (!skipJsonString(sv, pos)) return false;
+        size_t kEnd = pos;
+        skipJsonWs(sv, pos);
+        if (pos >= sv.size() || sv[pos] != ':') return false;
+        ++pos;
+        skipJsonWs(sv, pos);
+        bool isProducts = (kEnd - kStart == 10 && sv.compare(kStart, 10, "\"products\"") == 0);
+        if (!isProducts && sv.substr(kStart, kEnd - kStart).find('\\') != std::string_view::npos) {
+            auto kv = json::parse(sv.substr(kStart, kEnd - kStart));
+            isProducts = kv && kv->isString() && kv->str() == "products";
+        }
+        if (!isProducts) {
+            if (!skipJsonValue(sv, pos)) return false;
+            skipJsonWs(sv, pos);
+            if (pos < sv.size() && sv[pos] == ',') {
+                ++pos;
+                continue;
+            }
+            return false;
+        }
+        if (pos >= sv.size() || sv[pos] != '{') return false;
+        size_t objStart = pos;
+        ++pos;
+        std::map<std::string, xcloud::Product> local;
+        skipJsonWs(sv, pos);
+        if (pos < sv.size() && sv[pos] == '}') {
+            text.erase(objStart + 1, pos - objStart - 1);
+            out = std::move(local);
+            return true;
+        }
+        for (;;) {
+            skipJsonWs(sv, pos);
+            if (pos >= sv.size() || sv[pos] != '"') return false;
+            size_t pkStart = pos;
+            if (!skipJsonString(sv, pos)) return false;
+            size_t pkEnd = pos;
+            skipJsonWs(sv, pos);
+            if (pos >= sv.size() || sv[pos] != ':') return false;
+            ++pos;
+            skipJsonWs(sv, pos);
+            size_t pvStart = pos;
+            if (!skipJsonValue(sv, pos)) return false;
+            size_t pvEnd = pos;
+            auto pk = json::parse(sv.substr(pkStart, pkEnd - pkStart));
+            auto pv = json::parse(sv.substr(pvStart, pvEnd - pvStart));
+            if (!pk || !pk->isString() || !pv || !pv->isObject()) return false;
+            std::string id = pk->str();
+            local[id] = productFromJson(id, *pv);
+            skipJsonWs(sv, pos);
+            if (pos >= sv.size()) return false;
+            if (sv[pos] == '}') {
+                text.erase(objStart + 1, pos - objStart - 1);
+                out = std::move(local);
+                return true;
+            }
+            if (sv[pos] != ',') return false;
+            ++pos;
+        }
+    }
 }
 
 }  // namespace
@@ -518,8 +630,9 @@ bool Library::hasStreamingSupport(const ui::GameTile& t) const {
     return true;
 }
 
-std::vector<ui::GameTile> Library::tiles(const std::vector<Item>& items) const {
+std::vector<ui::GameTile> Library::tiles(const std::vector<Item>& items, bool stripColdDetails) const {
     std::vector<ui::GameTile> out;
+    out.reserve(items.size());
     for (const auto& [pid, tid] : items) {
         ui::GameTile t = tile(pid, tid);
         if (xcloud::isNonGameAddon(t.titleId, t.name)) continue;
@@ -548,6 +661,10 @@ std::vector<ui::GameTile> Library::tiles(const std::vector<Item>& items) const {
     dedupeByTitle(out);
     for (auto& t : out) {
         if (t.playable) t.purchasable = false;
+        if (stripColdDetails) {
+            std::string().swap(t.description);
+            std::vector<std::string>().swap(t.ratingDescriptors);
+        }
     }
     return out;
 }
@@ -635,19 +752,22 @@ std::vector<ui::GameRow> Library::rows() const {
 }
 
 std::vector<ui::GameTile> Library::owned() const { return tiles(owned_); }
-std::vector<ui::GameTile> Library::purchasable() const { return tiles(purchasable_); }
+std::vector<ui::GameTile> Library::purchasable() const { return tiles(purchasable_, platform::isPS4()); }
 
 std::vector<ui::GameTile> Library::gamePassSearchPool() const {
     std::vector<Item> items;
+    items.reserve(allGames_.size());
     for (const auto& id : allGames_) items.emplace_back(id, std::string());
-    return tiles(items);
+    return tiles(items, true);
 }
 
 std::vector<ui::GameTile> Library::librarySearchPool() const {
-    std::vector<Item> items = owned_;
+    std::vector<Item> items;
+    items.reserve(owned_.size() + purchasable_.size() + allGames_.size());
+    items.insert(items.end(), owned_.begin(), owned_.end());
     items.insert(items.end(), purchasable_.begin(), purchasable_.end());
     for (const auto& id : allGames_) items.emplace_back(id, std::string());
-    return tiles(items);
+    return tiles(items, true);
 }
 
 void Library::setPlaytime(const std::map<std::string, uint64_t>& playtime) {
@@ -724,6 +844,8 @@ bool Library::loadCache(bool withLayout) {
             if (!platform::readFile(fallback, text)) return false;
         }
     }
+    std::map<std::string, xcloud::Product> streamedProducts;
+    const bool usedStreamed = extractProductsIncrementally(text, streamedProducts);
     auto j = json::parse(text);
     // Free the raw cache file buffer immediately before populating products_ and rows.
     std::string().swap(text);
@@ -738,19 +860,25 @@ bool Library::loadCache(bool withLayout) {
     bool sameLanguage = (*j)["language"].str() == language_;
     for (const auto& [pid, title] : (*j)["cloudTitles"].members()) cloudTitleOf_[pid] = title.str();
     knownProducts_.clear();
-    for (const auto& [id, v] : (*j)["products"].members()) {
+    auto applyProduct = [&](const std::string& id, xcloud::Product&& prod) {
         if (!id.empty()) knownProducts_.insert(id);
         if (!products_.count(id)) {
-            products_[id] = productFromJson(id, v);
-            if (ver < 3 && products_[id].description.size() < 80) {
-                products_[id].detailed = false;
+            if (ver < 3 && prod.description.size() < 80) {
+                prod.detailed = false;
             }
-            if (products_[id].xcloudTitleId.empty() || products_[id].xcloudTitleId == "None") {
+            if (prod.xcloudTitleId.empty() || prod.xcloudTitleId == "None") {
                 auto ct = cloudTitleOf_.find(id);
-                if (ct != cloudTitleOf_.end()) products_[id].xcloudTitleId = ct->second;
+                if (ct != cloudTitleOf_.end()) prod.xcloudTitleId = ct->second;
             }
             if (!sameLanguage) otherLanguage_.insert(id);
+            products_.emplace(id, std::move(prod));
         }
+    };
+    if (usedStreamed) {
+        for (auto& [id, prod] : streamedProducts) applyProduct(id, std::move(prod));
+        streamedProducts.clear();
+    } else {
+        for (const auto& [id, v] : (*j)["products"].members()) applyProduct(id, productFromJson(id, v));
     }
     for (const auto& p : (*j)["knownProducts"].items()) {
         if (!p.str().empty()) knownProducts_.insert(p.str());
@@ -959,10 +1087,51 @@ bool Library::loadCache(bool withLayout) {
 
 void Library::saveCache() const {
     if (cachePath_.empty()) return;
-    // Stream-serialize directly into a single pre-reserved buffer instead of
-    // building a full json::Value DOM (~40-60 MB peak for ~2800 products on PS4).
+    // Stream-serialize via a small chunked buffer directly to a temp file and
+    // rename atomically so we never allocate a 3-5 MB contiguous string in RAM.
+    const std::string tmp = cachePath_ + ".tmp";
+    FILE* f = std::fopen(tmp.c_str(), "wb");
+    if (!f) {
+        XC_LOGW("library: could not write %s", cachePath_.c_str());
+        return;
+    }
     std::string out;
-    out.reserve(products_.size() * 768 + (owned_.size() + purchasable_.size()) * 48 + 65536);
+    out.reserve(32768);
+    bool writeOk = true;
+    auto flush = [&](bool force) {
+        if (!force && out.size() < 16384) return;
+        if (!out.empty()) {
+            if (writeOk && std::fwrite(out.data(), 1, out.size(), f) != out.size()) writeOk = false;
+            out.clear();
+        }
+    };
+    auto emitStrArray = [&](const auto& items) {
+        out += '[';
+        bool firstItem = true;
+        for (const auto& s : items) {
+            if (!firstItem) out += ',';
+            firstItem = false;
+            appendJsonStr(out, s);
+            flush(false);
+        }
+        out += ']';
+    };
+    auto emitItems = [&](const std::vector<Item>& items) {
+        out += '[';
+        bool firstItem = true;
+        for (const auto& [pid, tid] : items) {
+            if (!firstItem) out += ',';
+            firstItem = false;
+            out += "{\"p\":";
+            appendJsonStr(out, pid);
+            out += ",\"t\":";
+            appendJsonStr(out, tid);
+            out += '}';
+            flush(false);
+        }
+        out += ']';
+    };
+
     out += '{';
     bool first = true;
 
@@ -974,13 +1143,13 @@ void Library::saveCache() const {
     appendJsonStr(out, language_);
 
     appendJsonKey(out, first, "ownedTitles");
-    appendJsonStrArray(out, ownedTitles_);
+    emitStrArray(ownedTitles_);
     appendJsonKey(out, first, "acquiredProducts");
-    appendJsonStrArray(out, acquiredProducts_);
+    emitStrArray(acquiredProducts_);
     appendJsonKey(out, first, "acquiredTitles");
-    appendJsonStrArray(out, acquiredTitles_);
+    emitStrArray(acquiredTitles_);
     appendJsonKey(out, first, "recent");
-    appendJsonStrArray(out, recent_);
+    emitStrArray(recent_);
 
     appendJsonKey(out, first, "gamePassMember");
     out += gamePassMember_ ? "true" : "false";
@@ -990,6 +1159,7 @@ void Library::saveCache() const {
     for (const auto& [id, limit] : sessionLimits_) {
         appendJsonKey(out, firstLimit, id);
         appendJsonInt(out, limit);
+        flush(false);
     }
     out += "}";
     appendJsonKey(out, first, "freeTierSession");
@@ -1000,13 +1170,13 @@ void Library::saveCache() const {
     }
 
     appendJsonKey(out, first, "ownedProducts");
-    appendJsonStrArray(out, ownedProducts_);
+    emitStrArray(ownedProducts_);
     appendJsonKey(out, first, "owned");
-    appendItemsJson(out, owned_);
+    emitItems(owned_);
     appendJsonKey(out, first, "gamePass");
-    appendJsonStrArray(out, allGames_);  // the next start tells the games added since
+    emitStrArray(allGames_);  // the next start tells the games added since
     appendJsonKey(out, first, "purchasable");
-    appendItemsJson(out, purchasable_);
+    emitItems(purchasable_);
 
     appendJsonKey(out, first, "layout");
     out += '[';
@@ -1030,8 +1200,9 @@ void Library::saveCache() const {
                 appendJsonStr(out, r.siglId);
             }
             out += ",\"items\":";
-            appendItemsJson(out, r.items);
+            emitItems(r.items);
             out += '}';
+            flush(false);
         }
     }
     out += ']';
@@ -1046,6 +1217,7 @@ void Library::saveCache() const {
         for (const auto& [pid, prod] : products_) {
             appendJsonKey(out, firstProd, pid);
             appendProductJson(out, prod);
+            flush(false);
         }
     }
     out += '}';
@@ -1059,12 +1231,14 @@ void Library::saveCache() const {
             if (!firstKp) out += ',';
             firstKp = false;
             appendJsonStr(out, p);
+            flush(false);
         }
         for (const auto& [pid, _] : products_) {
             if (pid.empty() || knownProducts_.count(pid)) continue;
             if (!firstKp) out += ',';
             firstKp = false;
             appendJsonStr(out, pid);
+            flush(false);
         }
     }
     out += ']';
@@ -1076,6 +1250,7 @@ void Library::saveCache() const {
         for (const auto& [pid, devices] : allowedDevices_) {
             appendJsonKey(out, firstDev, pid);
             appendJsonStrArray(out, devices);
+            flush(false);
         }
     }
     out += '}';
@@ -1087,6 +1262,7 @@ void Library::saveCache() const {
         for (const auto& [k, v] : m) {
             appendJsonKey(out, firstEntry, k);
             appendJsonStr(out, v);
+            flush(false);
         }
         out += '}';
     };
@@ -1095,12 +1271,18 @@ void Library::saveCache() const {
     appendStringMap("cloudTitles", cloudTitleOf_);
 
     appendJsonKey(out, first, "freeInStore");
-    appendJsonStrArray(out, freeInStore_);
+    emitStrArray(freeInStore_);
     appendJsonKey(out, first, "mouseKeyboard");
-    appendJsonStrArray(out, mouseKeyboard_);
+    emitStrArray(mouseKeyboard_);
 
     out += '}';
-    if (!platform::writeFileAtomic(cachePath_, out)) XC_LOGW("library: could not write %s", cachePath_.c_str());
+    flush(true);
+    if (std::fflush(f) != 0) writeOk = false;
+    if (std::fclose(f) != 0) writeOk = false;
+    if (!writeOk || !fs::renameReplace(tmp, cachePath_)) {
+        fs::removeFile(tmp);
+        XC_LOGW("library: could not write %s", cachePath_.c_str());
+    }
 }
 
 void Library::markAsOwned(const std::string& productId, const std::string& titleId, const std::string& name) {
