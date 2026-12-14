@@ -130,7 +130,8 @@ include(cmake/deps/ffmpeg.cmake)
 # The audio queue and the microphone's framing are shared; the sound
 # devices are backends (audio_*_ps5.cpp, audio_*_sdl.cpp, audio_*_null.cpp).
 add_library(xcloud_media STATIC src/media/decoder.cpp src/media/audio_queue.cpp src/media/audio_in_common.cpp
-                                src/media/audio_encoder.cpp src/media/loft_music.cpp src/media/kart_sfx.cpp)
+                                src/media/audio_out_common.cpp src/media/audio_encoder.cpp src/media/loft_music.cpp
+                                src/media/kart_sfx.cpp)
 target_link_libraries(xcloud_media PUBLIC xcloud_core PRIVATE xc_ffmpeg)
 
 # --- Menus: software-rendered UI, Game Pass library ---------------------------
@@ -269,6 +270,7 @@ target_link_libraries(xcloud_ui PUBLIC xcloud_core)
 add_library(xcloud_appcore OBJECT
     src/app/app_state.cpp
     src/app/app_core.cpp
+    src/app/lifecycle.cpp
     src/app/worker.cpp
     src/app/worker_stream.cpp
     src/app/worker_diagnostics.cpp
@@ -436,6 +438,7 @@ else()
             tests/test_webui.cpp
             tests/test_app.cpp
             tests/test_loft.cpp
+            src/app/lifecycle.cpp
             src/app/stream_player.cpp
             src/app/stream_player_diag.cpp
         )

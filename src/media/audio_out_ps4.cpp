@@ -3,16 +3,15 @@
 #include <cstddef>
 #include <cstdint>
 #include "media/audio_out.h"
+#include "media/audio_out_common.h"
 #include "media/audio_queue.h"
 #include "platform/platform.h"
 #include "util/log.h"
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <mutex>
-#include <thread>
-#include <vector>
+#include <utility>
 
 extern "C" {
 int sceAudioOutInit(void);
@@ -31,40 +30,29 @@ namespace {
 constexpr int kRate = AudioQueue::kRate;
 constexpr unsigned kGrain = 256;
 
-std::atomic<bool> g_running{false};
-platform::Thread g_thread;
-int g_handle = -1;
+std::mutex g_initMutex;
+bool g_initialised = false;
+AudioOutputPortController g_controller;
 std::atomic<int> g_padSpeakerVolume{100};
 
-void loop() {
-    platform::setThreadAffinity(platform::ThreadRole::Audio, "ps4_audio_out");
-    platform::setThreadRealtimePriority();
-    std::vector<float> grain(kGrain * 2);
-    AudioQueue& queue = audioQueue();
-    while (g_running) {
-        queue.pull(grain.data(), kGrain);
-        int h = g_handle;
-        if (h < 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            continue;
-        }
+bool isFatalAudioOutError(int rc) {
+    const uint32_t err = static_cast<uint32_t>(rc);
+    return err == 0x80260001u ||  // ORBIS_AUDIO_OUT_ERROR_NOT_OPENED
+           err == 0x80260003u ||  // ORBIS_AUDIO_OUT_ERROR_INVALID_PORT
+           err == 0x80260012u;    // ORBIS_AUDIO_OUT_ERROR_TRANS_EVENT
+}
 
-        // Float 32-bit interleaved stereo output (format 4)
-        int rc = sceAudioOutOutput(h, grain.data());
-        if (rc < 0) {
-            static uint64_t failures = 0;
-            if (failures++ % 200 == 0) {
-                XC_LOGW("sceAudioOutOutput: 0x%08x (failure %llu)", static_cast<unsigned>(rc),
-                        static_cast<unsigned long long>(failures));
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            if (!g_running) break;
-        }
+bool ensureAudioOutInitialized() {
+    std::lock_guard<std::mutex> lock(g_initMutex);
+    if (g_initialised) return true;
+    sceSysmoduleLoadModuleInternal(0x80000001);  // AUDIOOUT
+    const int rc = sceAudioOutInit();
+    if (rc < 0 && rc != static_cast<int>(0x8026000C) && rc != static_cast<int>(0x8026000E)) {
+        XC_LOGE("sceAudioOutInit: 0x%08x", static_cast<unsigned>(rc));
+        return false;
     }
-    int h = g_handle;
-    if (h >= 0) {
-        sceAudioOutOutput(h, nullptr);
-    }
+    g_initialised = true;
+    return true;
 }
 
 }  // namespace
@@ -78,46 +66,56 @@ int padSpeakerVolume() {
 }
 
 bool audioStart() {
-    if (g_running) return true;
-    static bool initialised = false;
-    if (!initialised) {
-        sceSysmoduleLoadModuleInternal(0x80000001); // AUDIOOUT
-        int rc = sceAudioOutInit();
-        if (rc < 0 && rc != static_cast<int>(0x8026000C) && rc != static_cast<int>(0x8026000E)) {
-            XC_LOGE("sceAudioOutInit: 0x%08x", static_cast<unsigned>(rc));
-            return false;
-        }
-        initialised = true;
-    }
+    if (g_controller.isRunning()) return true;
+    if (!ensureAudioOutInitialized()) return false;
 
-    // Type 0 = Main port, format 4 = Float stereo (SCE_AUDIO_OUT_PARAM_FORMAT_FLOAT_STEREO)
-    g_handle = sceAudioOutOpen(0xFF, 0, 0, kGrain, kRate, 4);
-    if (g_handle < 0) {
-        XC_LOGE("sceAudioOutOpen: 0x%08x", static_cast<unsigned>(g_handle));
+    AudioPortOps ops;
+    ops.openPort = []() -> int {
+        // Type 0 = Main port, format 4 = Float stereo (SCE_AUDIO_OUT_PARAM_FORMAT_FLOAT_STEREO)
+        return sceAudioOutOpen(0xFF, 0, 0, kGrain, kRate, 4);
+    };
+    ops.writePort = [](int handle, const float* interleavedStereo) -> int {
+        return sceAudioOutOutput(handle, interleavedStereo);
+    };
+    ops.closePort = [](int handle) {
+        sceAudioOutClose(handle);
+    };
+    ops.isFatalPortError = isFatalAudioOutError;
+    ops.nowMs = platform::nowMs;
+    ops.onThreadStart = []() {
+        platform::setThreadAffinity(platform::ThreadRole::Audio, "ps4_audio_out");
+        platform::setThreadRealtimePriority();
+    };
+
+    AudioPortRecoveryConfig config;
+    config.grainFrames = kGrain;
+
+    if (!g_controller.start(audioQueue(), std::move(ops), config, 512u << 10)) {
         return false;
     }
-    g_running = true;
-    audioQueue().open();
-    platform::startThread(g_thread, loop, 512u << 10);
-    XC_LOGI("audio output open (PS4 48 kHz float stereo, handle %d)", g_handle);
+    XC_LOGI("audio output open (PS4 48 kHz float stereo)");
     return true;
 }
 
 void audioStop() {
-    if (!g_running) return;
-    g_running = false;
-    audioQueue().close();
-    if (g_thread.joinable()) g_thread.join();
-    if (g_handle >= 0) {
-        sceAudioOutClose(g_handle);
-        g_handle = -1;
-    }
-    audioQueue().clear();
+    g_controller.stop();
 }
 
-void audioPause() {}
-void audioResume() {}
-bool audioIsPaused() { return false; }
+void audioPause() {
+    if (g_controller.pause()) {
+        XC_LOGI("audio output paused");
+    }
+}
+
+void audioResume() {
+    if (g_controller.resume()) {
+        XC_LOGI("audio output resumed");
+    }
+}
+
+bool audioIsPaused() {
+    return g_controller.isPaused();
+}
 
 bool playPadSpeakerAudio(const float*, size_t) {
     return false;

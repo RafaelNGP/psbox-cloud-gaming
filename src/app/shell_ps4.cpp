@@ -2,24 +2,56 @@
 // Copyright (C) 2026 RafaelNGP
 #include "app/shell.h"
 
+#include "app/app_core.h"
 #include "app/autoplay.h"
+#include "app/crash_guard.h"
+#include "app/lifecycle.h"
 #include "app/updater.h"
 #include "display/display.h"
+#include "media/audio_out.h"
 #include "platform/platform.h"
 #include "platform/ps4/exit_ps4.h"
 #include "platform/toasts.h"
 #include "ui/strings.h"
 #include "util/log.h"
 
+#include <csignal>
+#include <cstdint>
 #include <cstdlib>
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include <csignal>
+// <orbis/SystemService.h> declares sceSystemServiceGetStatus() and
+// sceSystemServiceReceiveEvent() with zero arguments, which conflicts with
+// their real SysV ABI signatures; declare them directly instead.
+struct SceSystemServiceEvent {
+    int32_t eventType;
+    char param[8192];
+};
 
-extern "C" int sceSystemServiceHideSplashScreen(void);
+struct SceSystemServiceStatus {
+    int32_t eventNum;
+    bool isSystemUiOverlaid;
+    bool isInBackgroundExecution;
+    bool isCpuMode7CpuNormal;
+    bool isGameLiveStreamingOnAir;
+    bool isOutOfVrPlayArea;
+    uint8_t reserved[128];
+};
+
+static_assert(sizeof(bool) == 1, "PS4 SysV ABI expects 1-byte bool");
+
+extern "C" {
+int sceSystemServiceHideSplashScreen(void);
+int32_t sceSystemServiceReceiveEvent(SceSystemServiceEvent* event);
+int32_t sceSystemServiceGetStatus(SceSystemServiceStatus* status);
+}
 
 namespace {
+constexpr int32_t kSceSystemServiceEventOnResume = 0x10000000;
+constexpr int32_t kSceSystemServiceErrorNoEvent = static_cast<int32_t>(0x80A10004u);
+constexpr int kMaxSystemServiceEventsPerPump = 16;
+
 volatile std::sig_atomic_t g_shutdownSignal = 0;
 
 void onSignal(int sig) {
@@ -35,6 +67,17 @@ void installSignalHandlers() {
     sigaction(SIGINT, &sa, nullptr);
     sigaction(SIGHUP, &sa, nullptr);
     std::signal(SIGPIPE, SIG_IGN);
+}
+
+xc::app::SystemLifecycleTracker& lifecycleTracker() {
+    static xc::app::SystemLifecycleTracker tracker({
+        []() { xc::media::audioPause(); },
+        []() { xc::media::audioResume(); },
+        [](bool suspended) { xc::app::crash::setSuspended(suspended); },
+        []() { xc::app::onEnteredBackground(); },
+        []() { xc::app::onEnteredForeground(); },
+    });
+    return tracker;
 }
 }  // namespace
 
@@ -64,9 +107,31 @@ bool pumpEvents() {
         XC_LOGI("shell: received signal %d, initiating graceful shutdown", static_cast<int>(g_shutdownSignal));
         return false;
     }
+
+    SceSystemServiceStatus status{};
+    const int32_t statusRc = sceSystemServiceGetStatus(&status);
+    const bool statusOk = (statusRc == 0);
+
+    bool sawOnResume = false;
+    for (int i = 0; i < kMaxSystemServiceEventsPerPump; ++i) {
+        SceSystemServiceEvent ev{};
+        const int32_t evRc = sceSystemServiceReceiveEvent(&ev);
+        if (evRc == 0) {
+            if (ev.eventType == kSceSystemServiceEventOnResume) {
+                XC_LOGI("shell: sceSystemServiceReceiveEvent ON_RESUME");
+                sawOnResume = true;
+            }
+            continue;
+        }
+        if (evRc == kSceSystemServiceErrorNoEvent || evRc < 0) {
+            break;
+        }
+    }
+
+    lifecycleTracker().step(statusOk, status.isSystemUiOverlaid, status.isInBackgroundExecution, sawOnResume);
     return true;
 }
-bool hasFocus() { return true; }
+bool hasFocus() { return lifecycleTracker().hasFocus(); }
 bool canSelfUpdate() { return false; }
 void beforeShutdown() {}
 Caps caps() {
