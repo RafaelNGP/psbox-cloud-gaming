@@ -29,6 +29,7 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -148,6 +149,7 @@ struct StreamPlayer::Impl {
         uint64_t firstPacketUs = 0;  // its first packet came (before the retransmission wait), 0 unknown
     };
     std::deque<VideoFrame> frames;
+    std::atomic<size_t> queuedFrames{0};
     std::atomic<bool> running{false};
     std::string endReason;
     stream::SessionEndCause endCause = stream::SessionEndCause::Other;
@@ -195,9 +197,22 @@ struct StreamPlayer::Impl {
     StreamRecorder recorder;  // rec.req: the game's picture to a file (diagnosis)
     StreamMotionRecorder motion;
     uint64_t lastKeyframeRequestMs = 0;
-    // The game's text requests not yet taken, and those it withdrew (mutex).
+    // The game's text requests not yet taken, and those it withdrew (textMutex).
+    std::mutex textMutex;
+    std::atomic<bool> hasPendingTextRequests{false};
     std::deque<stream::TextInputRequest> textRequests;
     std::set<std::string> textWithdrawn;
+
+    void enqueueTextInput(const stream::TextInputRequest& req) {
+        std::lock_guard<std::mutex> lock(textMutex);
+        textRequests.push_back(req);
+        hasPendingTextRequests.store(true, std::memory_order_release);
+    }
+
+    void cancelTextInput(const std::string& id) {
+        std::lock_guard<std::mutex> lock(textMutex);
+        textWithdrawn.insert(id);
+    }
 
     mutable std::mutex frametimesMutex;
     static constexpr size_t kFrametimeRing = 60;
@@ -735,6 +750,7 @@ struct StreamPlayer::Impl {
                     keyframeWanted = true;
                     lagAwaitingIdr = true;
                 }
+                queuedFrames.store(frames.size(), std::memory_order_relaxed);
             }
             if (lagAwaitingIdr) {
                 // Frames before the next IDR reference pictures that were dropped.
@@ -877,11 +893,7 @@ struct StreamPlayer::Impl {
             // frame already over 35 ms old with others waiting, is skipped. At
             // 60 Hz a second frame waiting is skipped: showing it would hold
             // the next ones back a refresh.
-            size_t pendingFrames = 0;
-            {
-                std::lock_guard<std::mutex> lock(mutex);
-                pendingFrames = frames.size();
-            }
+            size_t pendingFrames = queuedFrames.load(std::memory_order_relaxed);
             const bool behind = highRefreshOutput && !legacy
                                     ? pendingFrames > 2 || (pendingFrames > 0 && platform::nowUs() - frame.arrivalUs > 35000)
                                     : pendingFrames > 1;
@@ -1025,6 +1037,7 @@ struct StreamPlayer::Impl {
 
             frames.push_back(
                 {std::vector<uint8_t>(d, d + n), rtpTimestamp, stream::clockMs(), nowUs, firstPacketUs});
+            queuedFrames.store(frames.size(), std::memory_order_relaxed);
             cv.notify_one();
         };
         cb.audio = [this](const uint8_t* d, size_t n, uint32_t rtpTimestamp) {
@@ -1081,14 +1094,8 @@ struct StreamPlayer::Impl {
         // With the console's keyboard, the game's text fields use it;
         // otherwise the server draws the Xbox keyboard into the picture.
         if (platform::systemKeyboardAvailable()) {
-            cb.textInput = [this](const stream::TextInputRequest& req) {
-                std::lock_guard<std::mutex> lock(mutex);
-                textRequests.push_back(req);
-            };
-            cb.textInputCancelled = [this](const std::string& id) {
-                std::lock_guard<std::mutex> lock(mutex);
-                textWithdrawn.insert(id);
-            };
+            cb.textInput = [this](const stream::TextInputRequest& req) { enqueueTextInput(req); };
+            cb.textInputCancelled = [this](const std::string& id) { cancelTextInput(id); };
         }
 
         stream::StreamOptions opts;
@@ -1269,8 +1276,62 @@ struct StreamPlayer::Impl {
     }
 };
 
-StreamPlayer::StreamPlayer(xcloud::GssvClient& gssv) : impl_(std::make_unique<Impl>(gssv)) {}
-StreamPlayer::~StreamPlayer() { impl_->stop(); }
+namespace {
+struct StreamPlayerTestOps {
+    std::function<void(std::shared_ptr<stream::StreamSession>)> attachSession;
+    std::function<void(const std::function<void()>&)> lockMutex;
+    std::function<void()> pushFrame;
+    std::function<void()> popFrame;
+    std::function<void(const stream::TextInputRequest&)> pushText;
+    std::function<void(const std::string&)> cancelText;
+};
+
+std::atomic<bool> g_streamPlayerTestHooksEnabled{false};
+std::mutex g_streamPlayerTestMutex;
+std::unordered_map<const StreamPlayer*, StreamPlayerTestOps> g_streamPlayerTestOps;
+
+StreamPlayerTestOps findTestOps(const StreamPlayer& player) {
+    std::lock_guard<std::mutex> lock(g_streamPlayerTestMutex);
+    auto it = g_streamPlayerTestOps.find(&player);
+    return it != g_streamPlayerTestOps.end() ? it->second : StreamPlayerTestOps{};
+}
+}  // namespace
+
+StreamPlayer::StreamPlayer(xcloud::GssvClient& gssv) : impl_(std::make_unique<Impl>(gssv)) {
+    if (g_streamPlayerTestHooksEnabled.load(std::memory_order_acquire)) {
+        Impl* raw = impl_.get();
+        StreamPlayerTestOps ops;
+        ops.attachSession = [raw](std::shared_ptr<stream::StreamSession> s) {
+            std::lock_guard<std::mutex> lock(raw->sessionMutex);
+            raw->session = std::move(s);
+        };
+        ops.lockMutex = [raw](const std::function<void()>& fn) {
+            std::lock_guard<std::mutex> lock(raw->mutex);
+            if (fn) fn();
+        };
+        ops.pushFrame = [raw]() {
+            std::lock_guard<std::mutex> lock(raw->mutex);
+            raw->frames.push_back({{0x00, 0x00, 0x00, 0x01, 0x65}, 1, 0.0, 0, 0});
+            raw->queuedFrames.store(raw->frames.size(), std::memory_order_relaxed);
+        };
+        ops.popFrame = [raw]() {
+            std::lock_guard<std::mutex> lock(raw->mutex);
+            if (!raw->frames.empty()) raw->frames.pop_front();
+            raw->queuedFrames.store(raw->frames.size(), std::memory_order_relaxed);
+        };
+        ops.pushText = [raw](const stream::TextInputRequest& req) { raw->enqueueTextInput(req); };
+        ops.cancelText = [raw](const std::string& id) { raw->cancelTextInput(id); };
+        std::lock_guard<std::mutex> lock(g_streamPlayerTestMutex);
+        g_streamPlayerTestOps[this] = std::move(ops);
+    }
+}
+StreamPlayer::~StreamPlayer() {
+    if (g_streamPlayerTestHooksEnabled.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lock(g_streamPlayerTestMutex);
+        g_streamPlayerTestOps.erase(this);
+    }
+    impl_->stop();
+}
 
 bool StreamPlayer::start(std::string& err) { return impl_->start(err); }
 void StreamPlayer::setOutputEnabled(bool enabled) {
@@ -1361,17 +1422,22 @@ void StreamPlayer::setPadConnected(int index, bool connected) {
 }
 
 bool StreamPlayer::takeTextInput(stream::TextInputRequest& out) {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->hasPendingTextRequests.load(std::memory_order_acquire)) return false;
+    std::lock_guard<std::mutex> lock(impl_->textMutex);
     while (!impl_->textRequests.empty()) {
         out = std::move(impl_->textRequests.front());
         impl_->textRequests.pop_front();
-        if (!impl_->textWithdrawn.count(out.id)) return true;
+        if (!impl_->textWithdrawn.count(out.id)) {
+            impl_->hasPendingTextRequests.store(!impl_->textRequests.empty(), std::memory_order_release);
+            return true;
+        }
     }
+    impl_->hasPendingTextRequests.store(false, std::memory_order_release);
     return false;
 }
 
 bool StreamPlayer::textInputWithdrawn(const std::string& id) {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
+    std::lock_guard<std::mutex> lock(impl_->textMutex);
     return impl_->textWithdrawn.count(id) != 0;
 }
 
@@ -1506,10 +1572,7 @@ StreamPlayer::Stats StreamPlayer::stats(const std::function<void(const char*)>& 
         st.rembKbps = v.estimate / 1000;
     }
     if (checkpoint) checkpoint("player.stats: video queue lock");
-    {
-        std::lock_guard<std::mutex> lock(impl_->mutex);
-        st.queued = impl_->frames.size();
-    }
+    st.queued = impl_->queuedFrames.load(std::memory_order_relaxed);
     return st;
 }
 
@@ -1623,5 +1686,59 @@ void StreamPlayer::getRecentNetworkJitter(std::vector<float>& out) const {
         out.push_back(impl_->networkJitterRing[(start + i) % Impl::kJitterRing]);
     }
 }
+
+namespace testing {
+
+void setStreamPlayerTestHooksEnabled(bool enabled) {
+    g_streamPlayerTestHooksEnabled.store(enabled, std::memory_order_release);
+    if (!enabled) {
+        std::lock_guard<std::mutex> lock(g_streamPlayerTestMutex);
+        g_streamPlayerTestOps.clear();
+    }
+}
+
+bool attachSessionForTest(StreamPlayer& player, std::shared_ptr<stream::StreamSession> session) {
+    auto ops = findTestOps(player);
+    if (!ops.attachSession) return false;
+    ops.attachSession(std::move(session));
+    return true;
+}
+
+bool lockImplMutexForTest(StreamPlayer& player, const std::function<void()>& fn) {
+    auto ops = findTestOps(player);
+    if (!ops.lockMutex) return false;
+    ops.lockMutex(fn);
+    return true;
+}
+
+bool pushQueuedFrameForTest(StreamPlayer& player) {
+    auto ops = findTestOps(player);
+    if (!ops.pushFrame) return false;
+    ops.pushFrame();
+    return true;
+}
+
+bool popQueuedFrameForTest(StreamPlayer& player) {
+    auto ops = findTestOps(player);
+    if (!ops.popFrame) return false;
+    ops.popFrame();
+    return true;
+}
+
+bool pushTextInputForTest(StreamPlayer& player, const stream::TextInputRequest& req) {
+    auto ops = findTestOps(player);
+    if (!ops.pushText) return false;
+    ops.pushText(req);
+    return true;
+}
+
+bool cancelTextInputForTest(StreamPlayer& player, const std::string& id) {
+    auto ops = findTestOps(player);
+    if (!ops.cancelText) return false;
+    ops.cancelText(id);
+    return true;
+}
+
+}  // namespace testing
 
 }  // namespace xc::app
