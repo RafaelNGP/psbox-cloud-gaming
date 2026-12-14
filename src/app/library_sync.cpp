@@ -32,52 +32,52 @@ size_t Library::syncDelta(xcloud::GssvClient& gssv, const Changed& changed, std:
     }
     incomplete_ = false;
     if (ps4) XC_LOGI("library delta: before indexing %zu titles: %s", titles.size(), platform::diagnostics().c_str());
-    for (const auto& t : titles) {
-        if (!t.productId.empty()) {
-            if (!t.titleId.empty() && t.titleId != "None") {
-                cloudTitleOf_[t.productId] = t.titleId;
-                auto it = products_.find(t.productId);
-                if (it != products_.end() && (it->second.xcloudTitleId.empty() || it->second.xcloudTitleId == "None")) {
-                    it->second.xcloudTitleId = t.titleId;
-                }
-            }
-            if (!t.xboxTitleId.empty() && !xboxTitleOf_.count(t.productId)) {
-                xboxTitleOf_[t.productId] = t.xboxTitleId;
-            }
-            if (t.isFreeInStore) {
-                freeInStore_.insert(t.productId);
-            }
-            if (t.mouseKeyboard) {
-                mouseKeyboard_.insert(t.productId);
-            }
-            if (!t.allowedDeviceTypes.empty()) allowedDevices_[t.productId] = t.allowedDeviceTypes;
-        }
-    }
-
     std::vector<std::string> newProducts;
-    for (const auto& t : titles) {
+    auto indexTitleProduct = [&](const std::string& pid, const xcloud::Title& t) {
+        if (pid.empty()) return;
+        if (!t.titleId.empty() && t.titleId != "None") {
+            cloudTitleOf_[pid] = t.titleId;
+            auto it = products_.find(pid);
+            if (it != products_.end() && (it->second.xcloudTitleId.empty() || it->second.xcloudTitleId == "None")) {
+                it->second.xcloudTitleId = t.titleId;
+            }
+        }
+        if (!t.xboxTitleId.empty() && !xboxTitleOf_.count(pid)) {
+            xboxTitleOf_[pid] = t.xboxTitleId;
+        }
+        if (t.isFreeInStore) freeInStore_.insert(pid);
+        if (t.mouseKeyboard) mouseKeyboard_.insert(pid);
+        if (!t.allowedDeviceTypes.empty()) allowedDevices_[pid] = t.allowedDeviceTypes;
+    };
+    for (auto& t : titles) {
+        indexTitleProduct(t.productId, t);
         if (!t.productId.empty() && !products_.count(t.productId)) {
             newProducts.push_back(t.productId);
         }
         for (const auto& alt : t.alternateProductIds) {
-            if (!alt.empty() && !t.titleId.empty() && t.titleId != "None") {
-                cloudTitleOf_[alt] = t.titleId;
-            }
+            indexTitleProduct(alt, t);
         }
+        // Release heavy fields no longer needed by loadOwned() before catalog fetches run.
+        std::string().swap(t.name);
+        std::string().swap(t.imageUrl);
+        std::string().swap(t.xboxTitleId);
+        std::vector<std::string>().swap(t.allowedDeviceTypes);
     }
 
     // 1. Fetch All Games catalog feed
     if (ps4) XC_LOGI("library delta: before catalog feeds: %s", platform::diagnostics().c_str());
-    xcloud::ProductList allSigl;
-    std::string siglErr;
-    if (xcloud::fetchList(xcloud::sigl::kAllGames, market_, language_, allSigl, siglErr)) {
-        gamePass_.clear();
-        gamePass_.insert(allSigl.productIds.begin(), allSigl.productIds.end());
-        allGames_ = allSigl.productIds;
-        seedKnownGames(cloudTitleOf_, xboxTitleOf_, freeInStore_, gamePass_, allGames_, products_);
-        for (const auto& pid : allSigl.productIds) {
-            if (!pid.empty() && !products_.count(pid)) {
-                newProducts.push_back(pid);
+    {
+        xcloud::ProductList allSigl;
+        std::string siglErr;
+        if (xcloud::fetchList(xcloud::sigl::kAllGames, market_, language_, allSigl, siglErr)) {
+            gamePass_.clear();
+            gamePass_.insert(allSigl.productIds.begin(), allSigl.productIds.end());
+            allGames_ = std::move(allSigl.productIds);
+            seedKnownGames(cloudTitleOf_, xboxTitleOf_, freeInStore_, gamePass_, allGames_, products_);
+            for (const auto& pid : allGames_) {
+                if (!pid.empty() && !products_.count(pid)) {
+                    newProducts.push_back(pid);
+                }
             }
         }
     }
@@ -476,8 +476,10 @@ bool Library::load(xcloud::GssvClient& gssv, const std::string& language, const 
 
 void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const std::atomic<bool>* stop,
                         const std::vector<xcloud::Title>* preloadedTitles) {
+    const bool ps4 = platform::isPS4();
+    if (ps4) XC_LOGI("library owned: start: %s", platform::diagnostics().c_str());
     progress_ = {true, 0, 0};  // the account's list: no measure until the names
-    changed();
+    if (!preloadedTitles) changed();
     std::string err;
     std::vector<xcloud::Title> fetchedTitles;
     const std::vector<xcloud::Title>* titlesPtr = preloadedTitles;
@@ -534,14 +536,16 @@ void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const s
             sessionLimits[t.titleId] = t.maxSessionSeconds;
         if (entitled) ownedTitles.insert(t.titleId);
 
-        registerCloudTitle(t.productId, t.titleId, t.xboxTitleId, t.isFreeInStore, t.mouseKeyboard);
-        for (const auto& alt : t.alternateProductIds) {
-            registerCloudTitle(alt, t.titleId, t.xboxTitleId, t.isFreeInStore, t.mouseKeyboard);
-        }
-        if (!t.allowedDeviceTypes.empty()) {
-            if (!t.productId.empty()) allowedDevices_[t.productId] = t.allowedDeviceTypes;
-            for (const auto& alt : t.alternateProductIds)
-                if (!alt.empty()) allowedDevices_[alt] = t.allowedDeviceTypes;
+        if (!preloadedTitles) {
+            registerCloudTitle(t.productId, t.titleId, t.xboxTitleId, t.isFreeInStore, t.mouseKeyboard);
+            for (const auto& alt : t.alternateProductIds) {
+                registerCloudTitle(alt, t.titleId, t.xboxTitleId, t.isFreeInStore, t.mouseKeyboard);
+            }
+            if (!t.allowedDeviceTypes.empty()) {
+                if (!t.productId.empty()) allowedDevices_[t.productId] = t.allowedDeviceTypes;
+                for (const auto& alt : t.alternateProductIds)
+                    if (!alt.empty()) allowedDevices_[alt] = t.allowedDeviceTypes;
+            }
         }
 
         if (entitled) {
@@ -669,9 +673,11 @@ void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const s
     sessionLimits_ = std::move(sessionLimits);
     freeTierSessionSeconds_ = member ? 0 : freeTierSession;
     sortOwned();
+    if (ps4) XC_LOGI("library owned: before saveCache: %s", platform::diagnostics().c_str());
     saveCache();
     XC_LOGI("library: account can stream %zu titles; %zu outside Game Pass; %zu more to buy", ownedTitles_.size(),
             owned_.size(), purchasable_.size());
+    if (ps4) XC_LOGI("library owned: end: %s", platform::diagnostics().c_str());
     progress_ = {};
     changed();
 }
@@ -680,6 +686,8 @@ void Library::loadCatalogNames(const Changed& changed, const std::atomic<bool>* 
     // Names and art: the account's games and the games to buy first (their
     // lists are on screen), then the Game Pass catalog for its search. Also
     // anything still in another language.
+    const bool ps4 = platform::isPS4();
+    if (ps4) XC_LOGI("library names: start: %s", platform::diagnostics().c_str());
     std::vector<std::string> missing;
     std::set<std::string> queued;
     auto want = [&](const std::string& id) {
@@ -696,8 +704,9 @@ void Library::loadCatalogNames(const Changed& changed, const std::atomic<bool>* 
     for (const auto& id : allGames_) want(id);
     for (const auto& id : freeInStore_) want(id);
     progress_ = {true, 0, missing.size()};
-    changed();
-    const size_t kBatch = platform::isPS4() ? 60 : 100;
+    if (!missing.empty()) changed();
+    const size_t kBatch = ps4 ? 60 : 100;
+    size_t batchIdx = 0;
     for (size_t i = 0; i < missing.size(); i += kBatch) {
         if (stop && *stop) break;
         std::vector<std::string> batch(missing.begin() + static_cast<long>(i),
@@ -733,7 +742,10 @@ void Library::loadCatalogNames(const Changed& changed, const std::atomic<bool>* 
             otherLanguage_.erase(id);
         }
         progress_.done = std::min(missing.size(), i + kBatch);
-        changed();  // each batch: the lists fill in as names arrive
+        ++batchIdx;
+        if (!ps4 || batchIdx == 1 || (batchIdx % 5 == 0) || progress_.done >= missing.size()) {
+            changed();  // coalesce UI rebuilds on PS4 to avoid churning ~10k GameTiles every batch
+        }
     }
     progress_ = {};
     changed();
@@ -761,14 +773,17 @@ void Library::loadCatalogNames(const Changed& changed, const std::atomic<bool>* 
                             row.items.end());
         }
     }
+    if (ps4) XC_LOGI("library names: before saveCache: %s", platform::diagnostics().c_str());
     saveCache();
     XC_LOGI("library: search covers %zu Game Pass games and %zu of yours or to buy", gamePassSearchPool().size(),
             librarySearchPool().size());
+    if (ps4) XC_LOGI("library names: end: %s", platform::diagnostics().c_str());
     changed();
 }
 
 bool Library::fetchFull(const std::vector<std::string>& ids, const Changed& changed, const std::atomic<bool>* stop,
                         size_t firstBatch) {
+    const bool ps4 = platform::isPS4();
     bool ok = true;
     int batches = 0;
     std::vector<std::string> order;
@@ -810,7 +825,7 @@ bool Library::fetchFull(const std::vector<std::string>& ids, const Changed& chan
     // Batches of 20 (~10 KB per product: bigger ones made the catalog time
     // out, 504, and weren't faster).
     // One batch, asked for up to `tries` times; false when it kept failing.
-    auto fetchBatch = [&](const std::vector<std::string>& batch, int tries, const char* givenUp) {
+    auto fetchBatch = [&](const std::vector<std::string>& batch, int tries, const char* givenUp, bool isLast) {
         std::map<std::string, xcloud::Product> full;
         std::string e;
         bool got = false;
@@ -826,8 +841,9 @@ bool Library::fetchFull(const std::vector<std::string>& ids, const Changed& chan
             if (!full.count(id) && known != products_.end()) known->second.detailed = true;
         }
         for (auto& [id, p] : full) mergeProduct(id, std::move(p));
-        changed();
-        if (++batches % 4 == 0) saveCache();  // a long fetch keeps what it got if the app closes
+        ++batches;
+        if (!ps4 || batches == 1 || isLast || (batches % 5 == 0)) changed();
+        if (batches % 4 == 0) saveCache();  // a long fetch keeps what it got if the app closes
         return true;
     };
     // A batch that fails (a timeout, a 500 now and then) is asked again; one that keeps failing
@@ -837,13 +853,14 @@ bool Library::fetchFull(const std::vector<std::string>& ids, const Changed& chan
         if (stop && *stop) return true;
         std::vector<std::string> batch(order.begin() + static_cast<long>(i),
                                        order.begin() + static_cast<long>(std::min(order.size(), i + n)));
-        if (!fetchBatch(batch, 3, " (left for the second pass)")) later.push_back(std::move(batch));
+        bool isLast = (i + n >= order.size()) && later.empty();
+        if (!fetchBatch(batch, 3, " (left for the second pass)", isLast)) later.push_back(std::move(batch));
     }
     // The second pass, once everything else is in: what failed before is asked for again. What
     // still fails marks the library incomplete (the caller says so and schedules another try).
-    for (const auto& batch : later) {
+    for (size_t idx = 0; idx < later.size(); ++idx) {
         if (stop && *stop) return true;
-        if (fetchBatch(batch, 2, " (skipped)")) continue;
+        if (fetchBatch(later[idx], 2, " (skipped)", idx + 1 == later.size())) continue;
         ok = false;
         incomplete_ = true;
     }

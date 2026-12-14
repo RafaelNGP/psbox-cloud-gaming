@@ -135,7 +135,7 @@ private:
         bool recent = false;  // "Jump back in"
         std::string siglId;
     };
-    std::vector<ui::GameTile> tiles(const std::vector<Item>& items) const;
+    std::vector<ui::GameTile> tiles(const std::vector<Item>& items, bool stripColdDetails = false) const;
     bool isPcOnly(const std::string& productId) const;
     bool hasStreamingSupport(const ui::GameTile& t) const;
     // Full details (hero art, description) for `ids` lacking them, in batches,

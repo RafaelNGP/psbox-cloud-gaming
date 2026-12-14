@@ -3310,6 +3310,137 @@ static void testPs4MemoryOptimizations() {
         0x00, 0x00, 0x00, 0x00                           // CRC placeholder
     };
     CHECK(!ui::decodeImage(std::string(reinterpret_cast<const char*>(hugePng), sizeof(hugePng)), img));
+
+    // 5. Flat sorted json::Value::Object correctness (unsorted keys, duplicate keys last-wins, set/has/dump).
+    {
+        auto obj = json::parse(R"({"zeta":10,"alpha":"hi","mu":true,"alpha":"updated","zeta":42})");
+        CHECK(obj.has_value() && obj->isObject());
+        CHECK(obj->members().size() == 3);
+        CHECK(obj->has("alpha") && (*obj)["alpha"].str() == "updated");
+        CHECK((*obj)["mu"].asBool(false));
+        CHECK((*obj)["zeta"].asInt() == 42);
+        CHECK(!obj->has("missing") && (*obj)["missing"].isNull());
+
+        json::Value built = json::Value::object();
+        built.set("c", 3).set("a", 1).set("b", 2).set("b", 20);
+        CHECK(built.members().size() == 3);
+        CHECK(built["a"].asInt() == 1);
+        CHECK(built["b"].asInt() == 20);
+        CHECK(built["c"].asInt() == 3);
+        auto reparsed = json::parse(built.dump());
+        CHECK(reparsed && (*reparsed)["b"].asInt() == 20);
+    }
+
+    // 6. net::dechunk single-buffer edge cases.
+    {
+        std::string out;
+        CHECK(net::dechunk("0\r\n\r\n", out) && out.empty());
+        CHECK(net::dechunk("5;ext=1\r\nhello\r\n6 \r\n world\r\n0\r\n\r\n", out) && out == "hello world");
+        CHECK(!net::dechunk("xyz\r\n0\r\n\r\n", out));
+        CHECK(!net::dechunk("5\r\nhel", out));
+        CHECK(!net::dechunk("5\r\nhelloXX0\r\n\r\n", out));
+    }
+
+    // 7. ImageCache failed-entry cap (>600 404 URLs) and tight-budget pre-decode eviction.
+    {
+        auto makePng64x64 = [](uint8_t r, uint8_t g, uint8_t b) {
+            auto pushBe32 = [](std::string& s, uint32_t v) {
+                s.push_back(static_cast<char>((v >> 24) & 0xFF));
+                s.push_back(static_cast<char>((v >> 16) & 0xFF));
+                s.push_back(static_cast<char>((v >> 8) & 0xFF));
+                s.push_back(static_cast<char>(v & 0xFF));
+            };
+            auto crc32 = [](const uint8_t* data, size_t len) {
+                uint32_t crc = 0xFFFFFFFFu;
+                for (size_t i = 0; i < len; ++i) {
+                    crc ^= data[i];
+                    for (int k = 0; k < 8; ++k) crc = (crc & 1u) ? ((crc >> 1) ^ 0xEDB88320u) : (crc >> 1);
+                }
+                return crc ^ 0xFFFFFFFFu;
+            };
+            auto addChunk = [&](std::string& out, const char type[4], const std::string& payload) {
+                pushBe32(out, static_cast<uint32_t>(payload.size()));
+                const size_t typePos = out.size();
+                out.append(type, 4);
+                out.append(payload);
+                const uint32_t crc = crc32(reinterpret_cast<const uint8_t*>(out.data() + typePos), 4 + payload.size());
+                pushBe32(out, crc);
+            };
+            std::string png = "\x89PNG\r\n\x1a\n";
+            std::string ihdr;
+            pushBe32(ihdr, 64);
+            pushBe32(ihdr, 64);
+            ihdr.push_back(8);   // bit depth
+            ihdr.push_back(2);   // RGB
+            ihdr.push_back(0);
+            ihdr.push_back(0);
+            ihdr.push_back(0);
+            addChunk(png, "IHDR", ihdr);
+
+            std::string raw;
+            raw.reserve(64 * (1 + 64 * 3));
+            for (int y = 0; y < 64; ++y) {
+                raw.push_back(0);  // filter type 0
+                for (int x = 0; x < 64; ++x) {
+                    raw.push_back(static_cast<char>(r));
+                    raw.push_back(static_cast<char>(g));
+                    raw.push_back(static_cast<char>(b));
+                }
+            }
+            uint32_t s1 = 1, s2 = 0;
+            for (unsigned char c : raw) {
+                s1 = (s1 + c) % 65521u;
+                s2 = (s2 + s1) % 65521u;
+            }
+            const uint32_t adler = (s2 << 16) | s1;
+            std::string z;
+            z.push_back(0x78);
+            z.push_back(0x01);
+            z.push_back(0x01);  // BFINAL=1, BTYPE=00 (stored)
+            const uint16_t len = static_cast<uint16_t>(raw.size());
+            const uint16_t nlen = static_cast<uint16_t>(~len);
+            z.push_back(static_cast<char>(len & 0xFF));
+            z.push_back(static_cast<char>((len >> 8) & 0xFF));
+            z.push_back(static_cast<char>(nlen & 0xFF));
+            z.push_back(static_cast<char>((nlen >> 8) & 0xFF));
+            z.append(raw);
+            pushBe32(z, adler);
+            addChunk(png, "IDAT", z);
+            addChunk(png, "IEND", "");
+            return png;
+        };
+        const std::string pngA = makePng64x64(255, 0, 0);
+        ui::Image decoded;
+        CHECK(ui::decodeImage(pngA, decoded) && decoded.w == 64 && decoded.h == 64);
+
+        std::atomic<int> readyCount{0};
+        net::setTestTransport([&](const net::Request& req) -> net::Response {
+            net::Response r;
+            if (req.url.find("/ok/") != std::string::npos) {
+                r.status = 200;
+                r.body = pngA;
+            } else {
+                r.status = 404;
+            }
+            return r;
+        });
+        {
+            // 32 KB budget = fits at most 2 decoded 64x64 images (~16 KB each).
+            ui::ImageCache cache([&] { ++readyCount; }, 32u << 10);
+            for (int i = 0; i < 650; ++i) {
+                cache.get("https://example.com/fail/" + std::to_string(i) + ".png", 64, 64);
+            }
+            for (int i = 0; i < 6; ++i) {
+                cache.get("https://example.com/ok/" + std::to_string(i) + ".png", 64, 64);
+                platform::sleepMs(20);
+            }
+            for (int wait = 0; wait < 50 && readyCount.load() < 3; ++wait) platform::sleepMs(20);
+            CHECK(readyCount.load() >= 1);
+            cache.shrink();
+            cache.stop();
+        }
+        net::setTestTransport({});
+    }
 }
 
 void runAppTests() {

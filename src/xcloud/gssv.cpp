@@ -353,11 +353,15 @@ bool GssvClient::listTitles(std::vector<Title>& out, std::string& err, bool rece
         std::optional<json::Value> j;
         constexpr int kTries = 3;
         for (int attempt = 1; attempt <= kTries; ++attempt) {
+            j.reset();
+            std::string().swap(r.body);
             r = net::perform(authed(resolution_, previewFeatures_, login_, "GET", url(path)));
             j = json::parse(r.body);
             bool transient = r.status == 0 || r.status == 408 || r.status == 429 || r.status >= 500 || (r.ok() && !j);
             if ((r.ok() && j) || !transient || attempt == kTries) break;
             XC_LOGW("title list: page %d: %s, asking again (%d/%d)", pages + 1, describe(r).c_str(), attempt + 1, kTries);
+            j.reset();
+            std::string().swap(r.body);
             platform::sleepMs(1000u << (attempt - 1));
         }
         if (!r.ok() || !j) {
@@ -411,6 +415,7 @@ bool GssvClient::listTitles(std::vector<Title>& out, std::string& err, bool rece
             next.clear();
         }
         continuation = next;
+        j.reset();
     } while (!continuation.empty() && out.size() < 10000);
     XC_LOGI("title list%s: %zu titles in %llu ms", recentOnly ? " (recent)" : "", out.size(),
             static_cast<unsigned long long>(platform::nowMs() - started));
@@ -447,6 +452,7 @@ bool GssvClient::hydrateTitles(std::vector<Title>& titles, const std::string& ma
             err = "catalog lookup failed: " + describe(r);
             return false;
         }
+        std::string().swap(r.body);
         for (const auto& p : (*j)["Products"].items()) {
             auto it = byProduct.find(p["ProductId"].str());
             if (it == byProduct.end()) continue;
@@ -480,6 +486,7 @@ bool GssvClient::listConsoles(std::vector<Console>& out, std::string& err) {
         err = "console list failed: " + describe(r);
         return false;
     }
+    std::string().swap(r.body);
     for (const auto& c : (*j)["results"].items()) {
         static bool keysLogged = false;  // which fields the service sends (names only)
         if (!keysLogged) {
@@ -546,6 +553,7 @@ bool GssvClient::startSession(const std::string& titleId, const std::string& loc
         err = "session start failed: " + describe(r);
         return false;
     }
+    std::string().swap(r.body);
     sessionPath_ = (*j)["sessionPath"].str();
     XC_LOGI("session created");  // not its id
     return true;
@@ -558,6 +566,7 @@ bool GssvClient::sessionState(SessionStatus& out, std::string& err) {
         err = "session state failed: " + describe(r);
         return false;
     }
+    std::string().swap(r.body);
     out.raw = (*j)["state"].str();
     out.state = parseState(out.raw);
     out.errorCode = (*j)["errorDetails"]["code"].str();

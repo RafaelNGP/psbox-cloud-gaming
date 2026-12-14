@@ -6,6 +6,7 @@
 #include "app/crash_guard.h"
 #include "app/gyro_calibration.h"
 #include "app/library.h"
+#include "app/price_loop.h"
 #include "app/report.h"
 #include "app/settings.h"
 #include "app/settings_manager.h"
@@ -82,6 +83,9 @@
 #include <set>
 #include <string>
 #include <vector>
+#if defined(__linux__)
+#include <unistd.h>
+#endif
 
 using namespace xc;
 
@@ -1518,6 +1522,289 @@ static void testSizedUrl() {
           "https://images-eds-ssl.xboxlive.com/image.png");
 }
 
+static size_t readLinuxRssBytes() {
+#if defined(__linux__)
+    FILE* f = std::fopen("/proc/self/statm", "r");
+    if (!f) return 0;
+    unsigned long sizePages = 0, rssPages = 0;
+    int scanned = std::fscanf(f, "%lu %lu", &sizePages, &rssPages);
+    std::fclose(f);
+    if (scanned == 2) return static_cast<size_t>(rssPages) * static_cast<size_t>(::sysconf(_SC_PAGESIZE));
+#endif
+    return 0;
+}
+
+static void testCatalog3300SyntheticScale() {
+    constexpr int kTotalTitles = 3300;
+    constexpr int kPageSize = 200;
+    constexpr int kOwnedCount = 10;
+    constexpr int kGamePassCount = 590;  // indices 10..599; 600..3299 = 2700 purchasable
+    const std::string longDesc(380, 'x');
+    const std::string quotedDesc = "Desc \"quoted\"\tline: " + longDesc;
+    const std::string cacheFile = "/tmp/xc_test_3300_scale_" + std::to_string(platform::currentProcessId()) + ".json";
+    xc::fs::removeFile(cacheFile);
+
+    auto makeProductId = [](int i) {
+        char buf[16];
+        std::snprintf(buf, sizeof buf, "9P%010d", i);
+        return std::string(buf);
+    };
+    auto makeTitleId = [](int i) {
+        char buf[24];
+        std::snprintf(buf, sizeof buf, "SYNTHTITLE%04d", i);
+        return std::string(buf);
+    };
+
+    int titlePagesServed = 0;
+    net::setTestTransport([&](const net::Request& req) -> net::Response {
+        net::Response r;
+        r.status = 200;
+        if (req.url.find("/v2/titles") != std::string::npos) {
+            if (req.url.find("/v2/titles/mru") != std::string::npos) {
+                r.body = R"({"results":[{"titleId":"SYNTHTITLE0000","details":{"productId":"9P0000000000","xboxTitleId":"10000000","hasEntitlement":true,"isFreeInStore":false,"supportedInputTypes":["Controller"],"allowedDeviceTypes":["Console"]}}]})";
+                return r;
+            }
+            int page = 0;
+            auto ctPos = req.url.find("ct=p");
+            if (ctPos != std::string::npos) page = std::atoi(req.url.c_str() + ctPos + 4);
+            ++titlePagesServed;
+            int start = page * kPageSize;
+            int end = std::min(kTotalTitles, start + kPageSize);
+            std::string body;
+            body.reserve(static_cast<size_t>(end - start) * 220 + 64);
+            body += "{\"results\":[";
+            for (int i = start; i < end; ++i) {
+                if (i > start) body += ',';
+                bool entitled = i < kOwnedCount;
+                bool viaSub = (i >= kOwnedCount && i < kOwnedCount + kGamePassCount);
+                body += "{\"titleId\":\"" + makeTitleId(i) + "\",\"details\":{\"productId\":\"" + makeProductId(i) +
+                        "\",\"xboxTitleId\":\"" + std::to_string(20000000 + i) +
+                        "\",\"hasEntitlement\":" + (entitled ? "true" : "false") +
+                        ",\"viaSubscription\":" + (viaSub ? "true" : "false") +
+                        ",\"isFreeInStore\":false,\"supportedInputTypes\":[\"Controller\"],\"allowedDeviceTypes\":[\"Console\"]}}";
+            }
+            body += "]";
+            if (end < kTotalTitles) body += ",\"continuationToken\":\"p" + std::to_string(page + 1) + "\"";
+            body += "}";
+            r.body = std::move(body);
+            return r;
+        }
+        if (req.url.find("sigls/v2") != std::string::npos) {
+            std::string body;
+            if (req.url.find(xcloud::sigl::kAllGames) != std::string::npos) {
+                body.reserve(kGamePassCount * 24 + 64);
+                body += R"([{"siglId":"all","title":"All games"})";
+                for (int i = kOwnedCount; i < kOwnedCount + kGamePassCount; ++i) {
+                    body += ",{\"id\":\"" + makeProductId(i) + "\"}";
+                }
+                body += "]";
+            } else {
+                body = R"([{"siglId":"shelf","title":"Shelf"})";
+                for (int i = kOwnedCount; i < kOwnedCount + 20; ++i) {
+                    body += ",{\"id\":\"" + makeProductId(i) + "\"}";
+                }
+                body += "]";
+            }
+            r.body = std::move(body);
+            return r;
+        }
+        if (req.url.find("v3/products") != std::string::npos) {
+            auto parsed = json::parse(req.body);
+            std::string body = "{\"Products\":{";
+            bool first = true;
+            if (parsed) {
+                for (const auto& pidVal : (*parsed)["Products"].items()) {
+                    std::string pid = pidVal.str();
+                    int idx = std::atoi(pid.c_str() + 2);
+                    if (!first) body += ',';
+                    first = false;
+                    body += "\"" + pid + "\":{\"XCloudTitleId\":\"" + makeTitleId(idx) +
+                            "\",\"XboxTitleId\":\"" + std::to_string(20000000 + idx) +
+                            "\",\"ProductTitle\":\"Synthetic Game Alpha " + std::to_string(idx) +
+                            "\",\"PublisherName\":\"SynthPub\",\"ProductDescription\":\"";
+                    body += json::escape(quotedDesc);
+                    body += "\",\"Image_Tile\":{\"URL\":\"https://example.com/t" + std::to_string(idx) +
+                            ".jpg\"},\"Image_Poster\":{\"URL\":\"https://example.com/p" + std::to_string(idx) +
+                            ".jpg\"},\"Image_Hero\":{\"URL\":\"https://example.com/h" + std::to_string(idx) +
+                            ".jpg\"},\"LocalizedCategories\":[\"Action\"],\"Platforms\":[\"XboxSeriesX\"]}";
+                }
+            }
+            body += "}}";
+            r.body = std::move(body);
+            return r;
+        }
+        r.status = 404;
+        return r;
+    });
+
+    const size_t rssBefore = readLinuxRssBytes();
+    {
+        xcloud::GssvClient gssv;
+        app::Library lib;
+        lib.setCachePath(cacheFile);
+        lib.setSubscription("");  // Free / subscription: none (2700 purchasables)
+        std::string err;
+        std::atomic<bool> stop{false};
+        CHECK(lib.load(gssv, "en-US", [] {}, err, false, "US"));
+        lib.loadOwned(gssv, [] {}, &stop);
+        CHECK(titlePagesServed == 17);  // 3300 titles across 17 pages of 200
+        lib.loadCatalogNames([] {}, &stop);
+
+        CHECK(lib.owned().size() == static_cast<size_t>(kOwnedCount));
+        const size_t initialPurchCount = lib.purchasable().size();
+        CHECK(initialPurchCount >= static_cast<size_t>(kTotalTitles - kOwnedCount - kGamePassCount));
+        CHECK(lib.librarySearchPool().size() >= static_cast<size_t>(kTotalTitles));
+        CHECK(!lib.rows().empty());
+
+        // Verify syncDelta across all 17 pages keeps exact counts and frees temporary state.
+        titlePagesServed = 0;
+        lib.syncDelta(gssv, [] {}, err, "en-US", "US");
+        CHECK(titlePagesServed == 17);
+        CHECK(lib.owned().size() == static_cast<size_t>(kOwnedCount));
+        CHECK(lib.purchasable().size() == initialPurchCount);
+
+        // Streaming saveCache -> incremental loadCache round-trip across all 3,300 products.
+        lib.saveCache();
+        app::Library reloaded;
+        reloaded.setCachePath(cacheFile);
+        CHECK(reloaded.loadCache(true));
+        CHECK(reloaded.owned().size() == static_cast<size_t>(kOwnedCount));
+        CHECK(reloaded.purchasable().size() == initialPurchCount);
+        CHECK(reloaded.librarySearchPool().size() >= static_cast<size_t>(kTotalTitles));
+        for (int probe : {0, 599, 1650, 3299}) {
+            ui::GameTile t = reloaded.tile(makeProductId(probe), makeTitleId(probe));
+            CHECK(t.name == "Synthetic Game Alpha " + std::to_string(probe));
+            CHECK(t.description == quotedDesc);
+        }
+
+        // Feed full 3,300-product catalog into AppUi and render Home into a 1080p Canvas.
+        ui::Fonts fonts;
+        fonts.load("assets/fonts");
+        ui::ImageCache images([] {});
+        ui::AppUi ui(fonts, images);
+        auto p = reloaded.progress();
+        ui.setCatalogState(reloaded.rows(), reloaded.owned(), reloaded.purchasable(), reloaded.ownedKnown(),
+                           reloaded.gamePassMember(), reloaded.gamePassSearchPool(), reloaded.librarySearchPool(),
+                           p.active, p.done, p.total);
+        ui.showHome();
+        ui::Canvas canvas(1920, 1080);
+        ui.render(canvas, 1000);
+        ui::GameTile sample;
+        CHECK(ui.purchasableAt(0, sample));
+        CHECK(ui.purchasableAt(2699, sample));
+    }
+    const size_t rssAfter = readLinuxRssBytes();
+    if (rssBefore > 0 && rssAfter > rssBefore) {
+        // Peak retained delta across 3,300 products + AppUi + 1080p Canvas stays well below PS4 limits.
+        CHECK((rssAfter - rssBefore) < (180ull << 20));
+    }
+    net::setTestTransport({});
+    xc::fs::removeFile(cacheFile);
+}
+
+static void testPriceLoopLargeCatalogAndBodyFree() {
+    ui::Fonts fonts;
+    ui::ImageCache images([] {});
+    ui::AppUi ui(fonts, images);
+
+    std::vector<ui::GameTile> purchasables;
+    purchasables.reserve(3300);
+    for (int i = 0; i < 3300; ++i) {
+        ui::GameTile t;
+        t.productId = "P_PRICE_" + std::to_string(i);
+        t.titleId = "T_PRICE_" + std::to_string(i);
+        t.name = "Priced Game " + std::to_string(i);
+        t.playable = false;
+        t.purchasable = true;
+        purchasables.push_back(std::move(t));
+    }
+    ui.setCatalogState({}, {}, purchasables, true, false, {}, purchasables, false, 0, 0);
+    ui.showHome();
+    CHECK(ui.tab() == ui::Tab::GamePass);
+
+    // On Tab::GamePass with a large catalog (3,300 titles), background price fetching stays idle.
+    CHECK(ui.pricesWanted(20, true).empty());
+
+    // Switching to Tab::Library yields bounded on-screen price batches.
+    ui.showTab(ui::Tab::Library);
+    auto batch = ui.pricesWanted(8, true);
+    CHECK(batch.size() == 8);
+
+    net::setTestTransport([](const net::Request& req) -> net::Response {
+        net::Response r;
+        r.status = 200;
+        if (req.url.find("bigIds=BUNDLE_") != std::string::npos) {
+            r.body = R"({"Products":[{"ProductId":"BUNDLE_1","DisplaySkuAvailabilities":[{"Availabilities":[{"Actions":["Purchase","Browse"],"OrderManagementData":{"Price":{"ListPrice":29.9,"MSRP":59.9,"CurrencyCode":"BRL"}}}]}]}]})";
+            return r;
+        }
+        const bool isFull = req.url.find("fieldsTemplate=browse") == std::string::npos;
+        std::string body = "{\"Products\":[";
+        auto q = req.url.find("bigIds=");
+        auto amp = req.url.find('&', q);
+        std::string ids = req.url.substr(q + 7, amp == std::string::npos ? std::string::npos : amp - (q + 7));
+        size_t pos = 0;
+        int idx = 0;
+        bool first = true;
+        while (pos < ids.size()) {
+            size_t comma = ids.find(',', pos);
+            std::string id = ids.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+            if (!first) body += ',';
+            first = false;
+            if (!isFull && idx < 4) {
+                body += "{\"ProductId\":\"" + id +
+                        "\",\"DisplaySkuAvailabilities\":[{\"Availabilities\":[{\"Actions\":[\"Purchase\",\"Browse\"],\"OrderManagementData\":{\"Price\":{\"ListPrice\":19.9,\"MSRP\":39.9,\"CurrencyCode\":\"BRL\"}}}]}]}";
+            } else if (isFull && idx < 2) {
+                body += "{\"ProductId\":\"" + id +
+                        "\",\"MarketProperties\":[{\"RelatedProducts\":[{\"RelationshipType\":\"Bundle\",\"RelatedProductId\":\"BUNDLE_1\"}]}]}";
+            } else {
+                body += "{\"ProductId\":\"" + id + "\"}";
+            }
+            ++idx;
+            if (comma == std::string::npos) break;
+            pos = comma + 1;
+        }
+        body += "]}";
+        r.body = std::move(body);
+        return r;
+    });
+
+    std::map<std::string, xcloud::Price> got;
+    std::string err;
+    CHECK(xcloud::fetchPrices(batch, "BR", "pt-br", got, err));
+    CHECK(got.size() == 6);
+    net::setTestTransport({});
+
+    std::vector<std::string> none;
+    for (const auto& id : batch) {
+        if (!got.count(id)) none.push_back(id);
+    }
+    CHECK(none.size() == 2);
+    ui.pricesNone(none);
+    ui.pricesNone({"NOT_IN_CATALOG_ID"});
+
+    ui::GameTile probe;
+    CHECK(ui.purchasableAt(3297, probe));
+    CHECK(!ui.purchasableAt(3298, probe));  // exactly the 2 unavailable titles removed
+
+    // Flat prices.json cache round-trip + TTL + market/language validation.
+    const std::string priceFile = "/tmp/xc_test_prices_" + std::to_string(platform::currentProcessId()) + ".json";
+    xc::fs::removeFile(priceFile);
+    const int64_t now = 1700000000;
+    std::map<std::string, app::CachedPriceEntry> cacheIn;
+    cacheIn["P_PRICE_0"] = {19.9, 39.9, "BRL", now - 60};
+    cacheIn["P_PRICE_1"] = {29.9, 59.9, "BRL", now - 10};
+    cacheIn["P_EXPIRED"] = {9.9, 19.9, "BRL", now - (48 * 3600)};
+    CHECK(app::writePricesCacheFile(priceFile, "BR", "pt-br", cacheIn));
+
+    std::map<std::string, app::CachedPriceEntry> cacheOut;
+    CHECK(!app::readPricesCacheFile(priceFile, "US", "en-us", now, cacheOut));
+    CHECK(app::readPricesCacheFile(priceFile, "BR", "pt-br", now, cacheOut));
+    CHECK(cacheOut.size() == 2);
+    CHECK(cacheOut.count("P_PRICE_0") && cacheOut["P_PRICE_0"].cur == "BRL" && cacheOut["P_PRICE_0"].list == 19.9);
+    CHECK(cacheOut.count("P_PRICE_1") && !cacheOut.count("P_EXPIRED"));
+    xc::fs::removeFile(priceFile);
+}
+
 void runXcloudTests() {
     testRegions();
     testPrices();
@@ -1533,4 +1820,6 @@ void runXcloudTests() {
     testCallOfDutyModernWarfare4CatalogAndRefresh();
     testBlock4OwnershipAndRecents();
     testSizedUrl();
+    testCatalog3300SyntheticScale();
+    testPriceLoopLargeCatalogAndBodyFree();
 }

@@ -3,6 +3,7 @@
 #include "xcloud/prices.h"
 
 #include "net/http.h"
+#include "platform/platform.h"
 #include "util/json.h"
 
 #include <algorithm>
@@ -14,7 +15,7 @@ namespace xc::xcloud {
 
 bool fetchPrices(const std::vector<std::string>& productIds, const std::string& market, const std::string& language,
                  std::map<std::string, Price>& out, std::string& err) {
-    constexpr size_t kBatch = 20;
+    const bool ps4 = platform::isPS4();
     // The game's own sale among a product's availabilities. It has "Browse"
     // too: a free trial of a game sold only in bundles has "Purchase" at 0
     // without it, and taking that for the price showed such games as free
@@ -40,6 +41,7 @@ bool fetchPrices(const std::vector<std::string>& productIds, const std::string& 
         return false;
     };
     auto fetch = [&](const std::vector<std::string>& idsIn, bool full, const std::function<void(const json::Value&)>& each) {
+        const size_t kBatch = ps4 ? (full ? 4 : 8) : 20;
         for (size_t i = 0; i < idsIn.size(); i += kBatch) {
             std::string ids;
             for (size_t k = i; k < idsIn.size() && k < i + kBatch; ++k) ids += (ids.empty() ? "" : ",") + idsIn[k];
@@ -48,6 +50,7 @@ bool fetchPrices(const std::vector<std::string>& productIds, const std::string& 
                       "&languages=" + language + (full ? "" : "&fieldsTemplate=browse");
             auto r = net::perform(req);
             auto j = json::parse(r.body);
+            std::string().swap(r.body);
             if (!r.ok() || !j || !(*j)["Products"].isArray()) {
                 err = "prices: " + (r.status ? "HTTP " + std::to_string(r.status) : r.error);
                 return false;

@@ -8,11 +8,11 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -22,7 +22,7 @@ class Value {
 public:
     enum class Type { Null, Bool, Number, String, Array, Object };
     using Array = std::vector<Value>;
-    using Object = std::map<std::string, Value>;
+    using Object = std::vector<std::pair<std::string, Value>>;
 
     Value() = default;
     Value(std::nullptr_t) {}

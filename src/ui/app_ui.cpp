@@ -322,6 +322,12 @@ void AppUi::setCatalogState(std::vector<GameRow> rows, std::vector<GameTile> own
                             bool ownedKnown, bool member, std::vector<GameTile> gpPool, std::vector<GameTile> libPool,
                             bool loadingActive, size_t loadingDone, size_t loadingTotal) {
     std::lock_guard<std::mutex> lock(mutex_);
+    // Release previous derived & catalog vectors before moving/rebuilding to avoid 2x peak RAM.
+    std::vector<GameTile>().swap(owned_);
+    std::vector<GameTile>().swap(purchasable_);
+    std::vector<GameTile>().swap(hiddenTiles_);
+    std::vector<GameRow>().swap(rows_);
+    std::vector<GameTile>().swap(results_);
     allRows_ = std::move(rows);
     allOwned_ = std::move(owned);
     allPurchasable_ = std::move(purchasable);
@@ -381,7 +387,7 @@ void AppUi::rebuild(bool keepPosition) {
     };
     // "Recent" keeps the order received: recently played first for the
     // account's games, most popular first for the games to buy.
-    auto sorted = [&](std::vector<GameTile> v) {
+    auto sortTiles = [&](std::vector<GameTile>& v) {
         if (librarySort_ == LibrarySort::AZ) {
             sortByName(v);
         } else if (librarySort_ == LibrarySort::Console && v.size() > 1) {
@@ -400,7 +406,6 @@ void AppUi::rebuild(bool keepPosition) {
             for (const auto& k : keys) out.push_back(std::move(v[k.idx]));
             v = std::move(out);
         }
-        return v;
     };
     if (!wishlist_.empty()) {
         std::unordered_set<std::string> ownedPids, ownedTids;
@@ -425,8 +430,10 @@ void AppUi::rebuild(bool keepPosition) {
             else ++it;
         }
     }
-    owned_ = sorted(visible(allOwned_));
-    purchasable_ = sorted(visible(allPurchasable_));
+    owned_ = visible(allOwned_);
+    sortTiles(owned_);
+    purchasable_ = visible(allPurchasable_);
+    sortTiles(purchasable_);
     std::stable_partition(purchasable_.begin(), purchasable_.end(), [&](const GameTile& t) {
         return wishlist_.count(t.productId) > 0;
     });
@@ -699,11 +706,65 @@ void AppUi::resetStorePrices() {
 
 void AppUi::pricesNone(const std::vector<std::string>& productIds) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (productIds.empty()) return;
+    std::unordered_set<std::string> newlyNone;
     for (const auto& id : productIds) {
-        pricesNone_.insert(id);
-        prices_.erase(id);
+        bool inserted = pricesNone_.insert(id).second;
+        bool erased = prices_.erase(id) > 0;
+        if (inserted || erased) newlyNone.insert(id);
     }
-    if (!productIds.empty()) rebuild(true);
+    if (newlyNone.empty()) return;
+    auto shouldDrop = [&](const GameTile& t) {
+        return newlyNone.count(t.productId) > 0 && !t.playable && !isAcquired(t);
+    };
+    bool changed = false;
+    auto eraseFrom = [&](std::vector<GameTile>& vec) {
+        size_t before = vec.size();
+        vec.erase(std::remove_if(vec.begin(), vec.end(), shouldDrop), vec.end());
+        if (vec.size() != before) changed = true;
+    };
+    eraseFrom(owned_);
+    eraseFrom(purchasable_);
+    eraseFrom(hiddenTiles_);
+    size_t writeRow = 0;
+    for (size_t r = 0; r < rows_.size(); ++r) {
+        eraseFrom(rows_[r].tiles);
+        if (!rows_[r].tiles.empty()) {
+            if (writeRow != r) {
+                rows_[writeRow] = std::move(rows_[r]);
+                focusCol_[writeRow] = focusCol_[r];
+                rowScroll_[writeRow] = rowScroll_[r];
+            }
+            if (focusRow_ == static_cast<int>(r)) focusRow_ = static_cast<int>(writeRow);
+            int maxCol = static_cast<int>(rows_[writeRow].tiles.size()) - 1;
+            focusCol_[writeRow] = std::clamp(focusCol_[writeRow], 0, std::max(0, maxCol));
+            ++writeRow;
+        }
+    }
+    if (writeRow != rows_.size()) {
+        rows_.resize(writeRow);
+        focusCol_.resize(writeRow);
+        rowScroll_.resize(writeRow);
+        focusRow_ = rows_.empty() ? 0 : std::clamp(focusRow_, 0, static_cast<int>(rows_.size()) - 1);
+    }
+    if (changed) {
+        libLayoutValid_ = false;
+        const int totalLib = static_cast<int>(owned_.size() + purchasable_.size() + hiddenTiles_.size());
+        gridFocus_ = totalLib > 0 ? std::clamp(gridFocus_, 0, totalLib - 1) : 0;
+        retarget();
+        if (searching_) runSearch(true);
+        refreshDetail();
+        dirty_ = true;
+    } else if (searching_) {
+        bool affectsSearch = false;
+        for (const auto& t : results_) {
+            if (shouldDrop(t)) { affectsSearch = true; break; }
+        }
+        if (affectsSearch) {
+            runSearch(true);
+            dirty_ = true;
+        }
+    }
 }
 
 void AppUi::pricesFailed(const std::vector<std::string>& productIds) {
@@ -733,8 +794,11 @@ std::vector<std::string> AppUi::pricesWanted(size_t max, bool background) {
                 want(purchasable_[i - owned_.size()]);
         }
     }
-    // The rest, for the price filters and orders.
-    if (background && out.empty())
+    // The rest, for the price filters and orders. Avoid eagerly background-scanning
+    // thousands of purchasables while the user is browsing the Game Pass tab on Home.
+    const bool allowBackgroundAll =
+        searching_ || tab_ == Tab::Library || (!platform::isPS4() && allPurchasable_.size() <= 500);
+    if (background && out.empty() && allowBackgroundAll)
         for (const auto& t : allPurchasable_) want(t);
     return out;
 }
