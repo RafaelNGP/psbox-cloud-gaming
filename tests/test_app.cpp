@@ -1165,6 +1165,22 @@ static void testPrivacyAndRobustness() {
     auto names = app.consoleNames();
     CHECK(names.size() == 1 && names[0] == "Living Room Xbox");
     CHECK(app::report::sanitize("starting Living Room Xbox", names).find("Living Room") == std::string::npos);
+    // Inline redaction masks only sensitive values and keeps debugging context intact.
+    {
+        const std::string line =
+            "12:00:00 [E] GET https://login.microsoftonline.com/oauth2/token?code=MYSECRET&x=1 "
+            "Authorization: Bearer abc123xyz refresh_token=\"rt_secret_99\" xuid=2533274812345678 "
+            "path=/home/alice/psbox/account.json -> HTTP 500";
+        const std::string clean = app::report::sanitize(line, {"AliceTag"});
+        CHECK(clean.find("MYSECRET") == std::string::npos);
+        CHECK(clean.find("abc123xyz") == std::string::npos);
+        CHECK(clean.find("rt_secret_99") == std::string::npos);
+        CHECK(clean.find("2533274812345678") == std::string::npos);
+        CHECK(clean.find("alice") == std::string::npos);
+        CHECK(clean.find("https://login.microsoftonline.com/oauth2/token?<redacted>") != std::string::npos);
+        CHECK(clean.find("/home/<user>/psbox/account.json") != std::string::npos);
+        CHECK(clean.find("-> HTTP 500") != std::string::npos);
+    }
 
     // An update whose old files can't all go back keeps them, and its
     // journal, for the next start.

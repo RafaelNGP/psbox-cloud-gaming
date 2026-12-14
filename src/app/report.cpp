@@ -38,6 +38,21 @@ std::string encode(const std::string& s) {
 
 bool isTokenChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.' || c == '='; }
 
+bool iequalsAt(const std::string& s, size_t pos, std::string_view lit) {
+    if (pos + lit.size() > s.size()) return false;
+    for (size_t k = 0; k < lit.size(); ++k) {
+        if (std::tolower(static_cast<unsigned char>(s[pos + k])) !=
+            std::tolower(static_cast<unsigned char>(lit[k])))
+            return false;
+    }
+    return true;
+}
+
+bool isValueStop(char c) {
+    return std::isspace(static_cast<unsigned char>(c)) || c == '&' || c == '"' || c == '\'' ||
+           c == ',' || c == ';' || c == ')' || c == '}' || c == ']' || c == '>';
+}
+
 }  // namespace
 
 std::string sanitize(const std::string& text, const std::vector<std::string>& privateWords) {
@@ -47,7 +62,96 @@ std::string sanitize(const std::string& text, const std::vector<std::string>& pr
         for (size_t at = s.find(w); at != std::string::npos; at = s.find(w, at + 6)) s.replace(at, w.size(), "<name>");
     }
     std::string out;
+    out.reserve(s.size());
+    static constexpr std::string_view kSecretKeys[] = {
+        "authorization", "access_token", "refresh_token", "id_token",
+        "device_code", "user_code", "password", "secret", "set-cookie",
+        "cookie", "xuid", "gamertag", "a=ice-pwd", "a=ice-ufrag",
+    };
     for (size_t i = 0; i < s.size();) {
+        // Bearer <token>
+        if ((i == 0 || !std::isalnum(static_cast<unsigned char>(s[i - 1]))) && iequalsAt(s, i, "bearer ")) {
+            out += "Bearer <token>";
+            i += 7;
+            while (i < s.size() && s[i] == ' ') ++i;
+            while (i < s.size() && !isValueStop(s[i])) ++i;
+            continue;
+        }
+        // ICE candidate:<...>
+        if ((i == 0 || !std::isalnum(static_cast<unsigned char>(s[i - 1]))) && iequalsAt(s, i, "candidate:")) {
+            out += "candidate:<redacted>";
+            i += 10;
+            while (i < s.size() && s[i] != '\n' && s[i] != '\r') ++i;
+            continue;
+        }
+        // Sensitive key=value or key: value pairs (keeps key and surrounding context intact).
+        if (i == 0 || (!std::isalnum(static_cast<unsigned char>(s[i - 1])) && s[i - 1] != '_')) {
+            bool matchedKey = false;
+            for (auto key : kSecretKeys) {
+                if (!iequalsAt(s, i, key)) continue;
+                size_t j = i + key.size();
+                if (j < s.size() && (s[j] == '"' || s[j] == '\'')) ++j;
+                while (j < s.size() && s[j] == ' ') ++j;
+                if (j >= s.size() || (s[j] != '=' && s[j] != ':')) continue;
+                char sep = s[j++];
+                while (j < s.size() && s[j] == ' ') ++j;
+                char quote = (j < s.size() && (s[j] == '"' || s[j] == '\'')) ? s[j++] : '\0';
+                // Skip value up to closing quote or delimiter.
+                if (quote) {
+                    while (j < s.size() && s[j] != quote && s[j] != '\n') ++j;
+                    if (j < s.size() && s[j] == quote) ++j;
+                } else {
+                    if (key == "authorization" &&
+                        (iequalsAt(s, j, "bearer ") || iequalsAt(s, j, "basic ") || iequalsAt(s, j, "xbl3.0 "))) {
+                        while (j < s.size() && !isValueStop(s[j])) ++j;
+                        while (j < s.size() && s[j] == ' ') ++j;
+                    }
+                    while (j < s.size() && !isValueStop(s[j])) ++j;
+                }
+                out.append(s, i, key.size());
+                out += sep;
+                out += "<redacted>";
+                i = j;
+                matchedKey = true;
+                break;
+            }
+            if (matchedKey) continue;
+        }
+        // Strip URL query strings (keep scheme://host/path for debugging, hide ?params).
+        if (iequalsAt(s, i, "https://") || iequalsAt(s, i, "http://")) {
+            size_t j = i;
+            size_t q = std::string::npos;
+            while (j < s.size() && !std::isspace(static_cast<unsigned char>(s[j])) &&
+                   s[j] != '"' && s[j] != '\'' && s[j] != ')' && s[j] != '>' && s[j] != ',') {
+                if (s[j] == '?' && q == std::string::npos) q = j;
+                ++j;
+            }
+            if (q != std::string::npos) {
+                out.append(s, i, q - i);
+                out += "?<redacted>";
+                i = j;
+                continue;
+            }
+        }
+        // Redact OS username in /home/<user>/, /Users/<user>/, or \Users\<user>\.
+        if (iequalsAt(s, i, "/home/") || iequalsAt(s, i, "/users/") || iequalsAt(s, i, "\\users\\")) {
+            size_t prefixLen = iequalsAt(s, i, "/home/") ? 6 : 7;
+            char slash = s[i];
+            size_t u = i + prefixLen;
+            size_t end = u;
+            while (end < s.size() && s[end] != '/' && s[end] != '\\' && !std::isspace(static_cast<unsigned char>(s[end])))
+                ++end;
+            if (end > u) {
+                out.append(s, i, prefixLen);
+                out += "<user>";
+                i = end;
+                if (i < s.size() && s[i] == slash) {
+                    out += slash;
+                    ++i;
+                }
+                continue;
+            }
+        }
         // A token: "eyJ..." (JWT) or what follows "XBL3.0 x=".
         if (s.compare(i, 3, "eyJ") == 0 || s.compare(i, 9, "XBL3.0 x=") == 0) {
             size_t j = i + (s[i] == 'X' ? 9 : 3);
@@ -215,20 +319,14 @@ std::string sessionAttachment(const std::string& path, const std::vector<std::st
         const auto line = raw.substr(start, end == std::string::npos ? end : end - start);
         auto lower = line;
         for (char& ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        constexpr std::string_view sensitive[] = {
-            "authorization:", "bearer ", "xbl3.0", "access_token", "refresh_token",
-            "id_token", "device_code", "user_code", "password", "secret", "cookie", "xuid",
-            "gamertag", "candidate:", "sdp", "clipboard", "account record",
-            "/home/", "/users/", "/data/user/", "xsts:", "authorization=",
-            "set-cookie", "console ", "http://", "https://", "slow request",
-            "netdiag: stream path", "user 0x", "stored token",
+        // Only drop whole lines for raw clipboard/account dumps; everything else is
+        // sanitized inline so diagnostic context (URLs, HTTP errors, handles) stays intact.
+        constexpr std::string_view dropLine[] = {
+            "clipboard", "account record",
         };
-        const bool hide = std::any_of(std::begin(sensitive), std::end(sensitive),
+        const bool hide = std::any_of(std::begin(dropLine), std::end(dropLine),
                                       [&](auto word) { return lower.find(word) != std::string::npos; });
-        if (hide && lower.find("aadsts70000") != std::string::npos &&
-            lower.find("has already been used") != std::string::npos) {
-            out += line.substr(0, 8) + " [E] sign-in failed: HTTP 400 invalid_grant (AADSTS70000): device code already used";
-        } else if (hide) {
+        if (hide) {
             out += line.substr(0, std::min<size_t>(8, line.size())) + " [redacted: sensitive log entry]";
         } else {
             out += sanitize(line, privateWords);
