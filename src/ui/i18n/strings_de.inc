@@ -132,7 +132,7 @@ constexpr Column kGerman = {
     "Noch keine Xbox gefunden",
     "Spiele hier auf deiner eigenen Xbox: ihr Bildschirm, ihre Spiele und Apps.",
     "Deine Xbox wird geweckt...",
-    "%s hat nicht geantwortet. Prüfe, ob die Remotefunktionen aktiv sind und der Energiemodus Ruhezustand ist, oder schalte sie ein und versuche es erneut.",
+    "%s hat innerhalb von 60 s nicht auf das Aufwecksignal geantwortet. Prüfe, ob Remotefunktionen aktiv sind und der Energiemodus Ruhezustand ist (manchmal ist ein zweiter Versuch nötig), oder schalte die Xbox ein/starte sie neu.",
     "Melde dich auf deiner Xbox mit genau diesem Microsoft-Konto an.",
     "Einstellungen > Geräte & Verbindungen > Remotefunktionen: Remotefunktionen aktivieren.",
     "Einstellungen > Allgemein > Energieoptionen: Ruhezustand wählen, damit sie von selbst aufwacht.",
@@ -702,4 +702,7 @@ constexpr Column kGerman = {
     "Automatische Fehlerberichte", // AutomaticReports
     "Sendet Diagnosedaten und das Sitzungsprotokoll automatisch nach Entfernung sensibler Daten.", // SettingDescAutomaticReports
     "Deine kostenlose 30-Minuten-Sitzung ist beendet. Du kannst dich erneut einreihen.", // FreeSessionEnded
+    "Xbox Cloud Gaming hat für dieses Spiel in dieser Region derzeit keine Server frei (Xbox-Dienstproblem, nicht PSBox). Versuche es später erneut oder wechsle die Region in den Einstellungen.", // XboxContentOffline
+    "Der Xbox Cloud Gaming-Dienst hat beim Starten der Sitzung einen internen Serverfehler gemeldet (kein PSBox-Fehler). Versuche es erneut oder teste auf xbox.com/play.", // XboxServerError
+    "Das Spiel wurde vom Xbox-Server beendet (%s), nicht von PSBox. Versuche es erneut zu starten.", // XboxGameClosedOnServer
 };

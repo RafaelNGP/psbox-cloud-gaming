@@ -1375,6 +1375,7 @@ bool Core::frame() {
         g_ui->setFullscreen(on);
     }
     crash::heartbeat();
+    crash::setStep("frame.start");
     if (ui::Screen sc = g_ui->screen(); sc != stageScreen) {
         // What the app is doing, for a crash marker (the worker names
         // the stream itself).
@@ -1975,6 +1976,7 @@ bool Core::frame() {
 #endif
         uint64_t t0 = platform::nowMs();
         if (postStreamFramePending) crash::setStage("catalog render");
+        crash::setStep("ui.render");
         g_ui->render(*canvas, now);
         uint64_t t1 = platform::nowMs();
         static int logged = 0;
@@ -1983,19 +1985,25 @@ bool Core::frame() {
             XC_LOGI("ui render %llu ms", static_cast<unsigned long long>(t1 - t0));
         }
         if (postStreamFramePending) crash::setStage("catalog present");
+        crash::setStep("display.lock");
         std::lock_guard<std::recursive_mutex> lock(display::frameMutex());
         if (g_ui->screen() != ui::Screen::Streaming) {
+            crash::setStep("display.drawRgba");
             display::drawRgba(canvas->data());
+            crash::setStep("display.present");
             display::present();  // paced by the next draw waiting for a free buffer
         }
     } else {
+        crash::setStep("idle.sleep");
 #if defined(__ANDROID__)
         platform::sleepMs(16);  // 60 Hz polling when idle in menus to reduce CPU wakeups
 #else
         platform::sleepMs(8);
 #endif
     }
+    crash::setStep("display.pump");
     display::pump();  // the desktop shows the menu here (paced by its vsync); nothing on the PS5
+    crash::setStep("frame.done");
     if (postStreamFramePending) {
         postStreamFramePending = false;
         XC_LOGI("post-stream: first catalog frame completed");

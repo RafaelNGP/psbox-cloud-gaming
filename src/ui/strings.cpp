@@ -143,4 +143,29 @@ const char* touchpadTriggerLabel(int triggerIndex) {
     }
 }
 
+std::string formatXboxServicePlayError(const std::string& rawError) {
+    if (rawError.empty()) return {};
+    if (rawError.find("ContentOffline") != std::string::npos ||
+        rawError.find("Server allocation failed") != std::string::npos ||
+        rawError.find("No server matches the request criteria") != std::string::npos) {
+        return tr(Str::XboxContentOffline);
+    }
+    const std::string kClosedPrefix = "the game closed on the server (";
+    if (size_t pos = rawError.find(kClosedPrefix); pos != std::string::npos) {
+        size_t codeStart = pos + kClosedPrefix.size();
+        size_t codeEnd = rawError.find(')', codeStart);
+        std::string code = (codeEnd != std::string::npos && codeEnd > codeStart)
+                               ? rawError.substr(codeStart, codeEnd - codeStart)
+                               : "unknown";
+        return trf(Str::XboxGameClosedOnServer, code);
+    }
+    if (rawError.find("ServerError") != std::string::npos ||
+        rawError.find("ServiceError") != std::string::npos ||
+        rawError.find("AddAndSignInUserV2Command") != std::string::npos ||
+        rawError.find("-2147186503") != std::string::npos) {
+        return tr(Str::XboxServerError);
+    }
+    return {};
+}
+
 }  // namespace xc::ui

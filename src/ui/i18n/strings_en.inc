@@ -132,7 +132,7 @@ constexpr Column kEnglish = {
     "No Xbox found yet",                       // NoConsoles
     "Play your own Xbox here: its screen, games and apps.", // ConsolesHint
     "Waking up your Xbox...",                        // WakingConsole
-    "%s did not answer. Check that Remote features are on and the power mode is Sleep, or turn it on, then try again.", // WakeFailed
+    "%s did not answer the wake signal within 60 s. Make sure Remote features are on and the power mode is Sleep (Sleep mode occasionally needs a second try), or turn on/restart the Xbox and try again.", // WakeFailed
     "On your Xbox, sign in with this same Microsoft account.", // ConsoleStep1
     "Settings > Devices & connections > Remote features: turn on remote features.", // ConsoleStep2
     "Settings > General > Power options: choose Sleep, so it wakes up by itself.", // ConsoleStep3
@@ -702,4 +702,7 @@ constexpr Column kEnglish = {
     "Automatic problem reports", // AutomaticReports
     "Automatically sends diagnostics and the session log with sensitive entries removed.", // SettingDescAutomaticReports
     "Your free 30-minute session ended. You can queue again.", // FreeSessionEnded
+    "Xbox Cloud Gaming currently has no servers available for this game in this region (service-side issue, not PSBox). Try again later or switch regions in Settings.", // XboxContentOffline
+    "Xbox Cloud Gaming returned a server-side error while starting the session (not a PSBox bug). Try again shortly or test the game at xbox.com/play.", // XboxServerError
+    "The game was closed by the Xbox server (%s), not by PSBox. Try starting it again.", // XboxGameClosedOnServer
 };

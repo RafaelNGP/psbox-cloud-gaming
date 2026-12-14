@@ -132,7 +132,7 @@ constexpr Column kItalian = {
     "Nessuna Xbox trovata per ora",
     "Gioca sulla tua Xbox da qui: il suo schermo, i giochi e le app.",
     "Accensione della tua Xbox...",
-    "%s non ha risposto. Controlla che le Funzionalità remote siano attive e la modalità sia Sospensione, oppure accendila, e riprova.",
+    "%s non ha risposto al segnale di risveglio entro 60 s. Controlla che le Funzionalità remote siano attive e la modalità sia Sospensione (a volte serve un secondo tentativo), oppure accendi/riavvia la Xbox e riprova.",
     "Sulla tua Xbox, accedi con questo stesso account Microsoft.",
     "Impostazioni > Dispositivi e connessioni > Funzionalità remote: attiva le funzionalità remote.",
     "Impostazioni > Generale > Opzioni di alimentazione: scegli Sospensione, così si accende da sola.",
@@ -702,4 +702,7 @@ constexpr Column kItalian = {
     "Segnalazioni automatiche di errori", // AutomaticReports
     "Invia automaticamente la diagnostica e il registro di sessione dopo aver rimosso i dati sensibili.", // SettingDescAutomaticReports
     "La sessione gratuita di 30 minuti è terminata. Puoi rimetterti in coda.", // FreeSessionEnded
+    "Xbox Cloud Gaming non ha al momento server disponibili per questo gioco in questa regione (problema lato Xbox, non PSBox). Riprova più tardi o cambia regione nelle Impostazioni.", // XboxContentOffline
+    "Il servizio Xbox Cloud Gaming ha restituito un errore interno del server all'avvio della sessione (non un bug di PSBox). Riprova tra poco o verifica su xbox.com/play.", // XboxServerError
+    "Il gioco è stato chiuso dal server Xbox (%s), non da PSBox. Prova a riavviarlo.", // XboxGameClosedOnServer
 };

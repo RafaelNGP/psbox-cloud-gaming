@@ -317,6 +317,16 @@ void setStage(const char* stage) {
 }
 
 static std::atomic<bool> g_suspended{false};
+static std::atomic<const char*> g_step{"init"};
+
+void setStep(const char* step) {
+    g_step.store(step ? step : "unknown", std::memory_order_release);
+}
+
+const char* currentStep() {
+    const char* s = g_step.load(std::memory_order_acquire);
+    return s ? s : "unknown";
+}
 
 void heartbeat() { g_beat = platform::nowMs(); }
 
@@ -353,7 +363,8 @@ void startWatchdog(uint32_t stallMs) {
             uint64_t idle = now > beat ? now - beat : 0;
             if (!stalled && idle > stallMs) {
                 stalled = true;
-                XC_LOGW("crash guard: the main loop has not run for %llu ms (%s)", static_cast<unsigned long long>(idle), g_stage);
+                XC_LOGW("crash guard: the main loop has not run for %llu ms (%s; step=%s)",
+                        static_cast<unsigned long long>(idle), g_stage, currentStep());
                 writeMarker("stalled");
             } else if (stalled && idle < 1000) {
                 stalled = false;
