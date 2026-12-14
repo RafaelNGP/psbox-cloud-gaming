@@ -8,6 +8,7 @@
 // report; being closed by the user leaves none.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
@@ -35,5 +36,95 @@ struct Previous {
 };
 // The last session's marker, if it left one (then removed).
 Previous takePrevious(const std::string& markerPath);
+
+namespace detail {
+
+inline void appendStr(char* buf, size_t cap, size_t& len, const char* s) {
+    if (!buf || cap == 0) return;
+    if (len >= cap) {
+        buf[cap - 1] = 0;
+        len = cap - 1;
+        return;
+    }
+    if (!s) {
+        buf[len] = 0;
+        return;
+    }
+    while (*s && len + 1 < cap) buf[len++] = *s++;
+    buf[len] = 0;
+}
+
+inline void appendHex(char* buf, size_t cap, size_t& len, uintptr_t val) {
+    if (!buf || cap == 0) return;
+    appendStr(buf, cap, len, "0x");
+    char tmp[20];
+    int n = 0;
+    do {
+        unsigned int d = static_cast<unsigned int>(val & 0xf);
+        tmp[n++] = static_cast<char>(d < 10 ? ('0' + d) : ('a' + d - 10));
+        val >>= 4;
+    } while (val && n < static_cast<int>(sizeof(tmp)));
+    while (n > 0 && len + 1 < cap) buf[len++] = tmp[--n];
+    buf[len < cap ? len : cap - 1] = 0;
+}
+
+}  // namespace detail
+
+// Allocation-free formatting helpers (safe inside signal/SEH handlers).
+inline const char* moduleBasename(const char* path) {
+    if (!path) return "";
+    const char* base = path;
+    for (const char* p = path; *p; ++p) {
+        if (*p == '/' || *p == '\\') base = p + 1;
+    }
+    return base;
+}
+
+inline void formatCodeAddr(char* buf, size_t cap, size_t& len, uintptr_t pc,
+                           const char* moduleName, uintptr_t moduleBase) {
+    if (!buf || cap == 0) return;
+    if (moduleName && moduleName[0] && moduleBase != 0 && pc >= moduleBase) {
+        detail::appendStr(buf, cap, len, moduleName);
+        detail::appendStr(buf, cap, len, "+");
+        detail::appendHex(buf, cap, len, pc - moduleBase);
+    } else {
+        detail::appendHex(buf, cap, len, pc);
+    }
+}
+
+inline size_t formatWinCrashLine(char* buf, size_t cap, const char* excName, uintptr_t pc,
+                                 const char* moduleName, uintptr_t moduleBase, uintptr_t faultAddr) {
+    if (!buf || cap == 0) return 0;
+    size_t len = 0;
+    buf[0] = 0;
+    detail::appendStr(buf, cap, len, "crash: ");
+    detail::appendStr(buf, cap, len, (excName && excName[0]) ? excName : "EXCEPTION");
+    detail::appendStr(buf, cap, len, " pc=");
+    formatCodeAddr(buf, cap, len, pc, moduleName, moduleBase);
+    detail::appendStr(buf, cap, len, " addr=");
+    detail::appendHex(buf, cap, len, faultAddr);
+    return len;
+}
+
+inline bool appendBacktraceFrame(char* buf, size_t cap, size_t& len, bool& hasFrames,
+                                 uintptr_t pc, const char* moduleName, uintptr_t moduleBase) {
+    if (!buf || cap == 0 || len >= cap) return false;
+    char frame[160];
+    size_t flen = 0;
+    frame[0] = 0;
+    detail::appendStr(frame, sizeof(frame), flen, hasFrames ? "," : " bt=");
+    formatCodeAddr(frame, sizeof(frame), flen, pc, moduleName, moduleBase);
+    if (len + flen >= cap) return false;
+    detail::appendStr(buf, cap, len, frame);
+    hasFrames = true;
+    return true;
+}
+
+#ifdef _WIN32
+// Resolves `pc` to its owning loaded EXE/DLL module basename and base address.
+// Returns "psbox" for the main "psbox.exe" image, or the DLL/EXE basename otherwise.
+// Returns false on pc == 0, lookup failure, or pc < modBase.
+bool resolveModuleForPc(uintptr_t pc, char* modName, size_t modCap, uintptr_t& modBase);
+#endif
 
 }  // namespace xc::app::crash

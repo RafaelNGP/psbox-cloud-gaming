@@ -22,6 +22,8 @@
 
 namespace xc::app::crash {
 
+using detail::appendStr;
+
 namespace {
 
 char g_marker[512] = {};
@@ -29,23 +31,16 @@ char g_stage[96] = "starting";
 std::atomic<uint64_t> g_beat{0};
 LPTOP_LEVEL_EXCEPTION_FILTER g_prevFilter = nullptr;
 
-void appendStr(char* buf, size_t cap, size_t& len, const char* s) {
-    if (!s) return;
-    while (*s && len + 1 < cap) buf[len++] = *s++;
-    buf[len] = 0;
-}
-
-void appendHex(char* buf, size_t cap, size_t& len, uintptr_t val) {
-    appendStr(buf, cap, len, "0x");
-    char tmp[20];
-    int n = 0;
-    do {
-        unsigned int d = static_cast<unsigned int>(val & 0xf);
-        tmp[n++] = static_cast<char>(d < 10 ? ('0' + d) : ('a' + d - 10));
-        val >>= 4;
-    } while (val && n < 16);
-    while (n > 0 && len + 1 < cap) buf[len++] = tmp[--n];
-    buf[len] = 0;
+bool equalsIgnoreCase(const char* a, const char* b) {
+    if (!a || !b) return false;
+    while (*a && *b) {
+        unsigned char ca = static_cast<unsigned char>(*a++);
+        unsigned char cb = static_cast<unsigned char>(*b++);
+        if (ca >= 'A' && ca <= 'Z') ca = static_cast<unsigned char>(ca + ('a' - 'A'));
+        if (cb >= 'A' && cb <= 'Z') cb = static_cast<unsigned char>(cb + ('a' - 'A'));
+        if (ca != cb) return false;
+    }
+    return *a == 0 && *b == 0;
 }
 
 void writeMarker(const char* kind, const char* crashLine = nullptr) {
@@ -89,6 +84,7 @@ LONG WINAPI topLevelFilter(EXCEPTION_POINTERS* ep) {
 
     char kind[64];
     size_t klen = 0;
+    kind[0] = 0;
     appendStr(kind, sizeof kind, klen, "signal 11 (");
     appendStr(kind, sizeof kind, klen, exceptionName(code));
     appendStr(kind, sizeof kind, klen, ")");
@@ -106,21 +102,30 @@ LONG WINAPI topLevelFilter(EXCEPTION_POINTERS* ep) {
         faultAddr = ep->ExceptionRecord->ExceptionInformation[1];
     }
 
-    HMODULE hMod = GetModuleHandleA(nullptr);
-    uintptr_t base = reinterpret_cast<uintptr_t>(hMod);
+    char modName[128] = {};
+    uintptr_t modBase = 0;
+    const bool modOk = resolveModuleForPc(pc, modName, sizeof(modName), modBase);
 
-    char crashLine[192];
-    size_t clen = 0;
-    appendStr(crashLine, sizeof crashLine, clen, "crash: ");
-    appendStr(crashLine, sizeof crashLine, clen, exceptionName(code));
-    appendStr(crashLine, sizeof crashLine, clen, " pc=psbox+");
-    if (pc >= base) {
-        appendHex(crashLine, sizeof crashLine, clen, pc - base);
-    } else {
-        appendHex(crashLine, sizeof crashLine, clen, pc);
+    char crashLine[512];
+    size_t clen = formatWinCrashLine(
+        crashLine, sizeof(crashLine), exceptionName(code), pc,
+        modOk ? modName : nullptr, modBase, faultAddr);
+
+    void* btFrames[6] = {};
+    USHORT btCount = RtlCaptureStackBackTrace(1, 6, btFrames, nullptr);
+    bool hasBt = false;
+    for (USHORT i = 0; i < btCount; ++i) {
+        uintptr_t ret = reinterpret_cast<uintptr_t>(btFrames[i]);
+        if (ret == 0) break;
+        uintptr_t btPc = ret - 1;
+        char btMod[128] = {};
+        uintptr_t btBase = 0;
+        const bool btOk = resolveModuleForPc(btPc, btMod, sizeof(btMod), btBase);
+        if (!appendBacktraceFrame(crashLine, sizeof(crashLine), clen, hasBt, btPc,
+                                  btOk ? btMod : nullptr, btBase)) {
+            break;
+        }
     }
-    appendStr(crashLine, sizeof crashLine, clen, " addr=");
-    appendHex(crashLine, sizeof crashLine, clen, faultAddr);
 
     writeMarker(kind, crashLine);
 
@@ -130,6 +135,51 @@ LONG WINAPI topLevelFilter(EXCEPTION_POINTERS* ep) {
 
 }  // namespace
 
+bool resolveModuleForPc(uintptr_t pc, char* modName, size_t modCap, uintptr_t& modBase) {
+    modBase = 0;
+    if (modName && modCap > 0) modName[0] = 0;
+    if (pc == 0 || !modName || modCap == 0) return false;
+
+    HMODULE hMod = nullptr;
+    if (!GetModuleHandleExA(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCSTR>(pc), &hMod) ||
+        !hMod) {
+        return false;
+    }
+
+    uintptr_t base = reinterpret_cast<uintptr_t>(hMod);
+    if (pc < base) return false;
+
+    char path[MAX_PATH * 2] = {};
+    DWORD n = GetModuleFileNameA(hMod, path, static_cast<DWORD>(sizeof(path)));
+    if (n == 0 || n >= sizeof(path)) {
+        if (hMod == GetModuleHandleA(nullptr)) {
+            size_t len = 0;
+            appendStr(modName, modCap, len, "psbox");
+            if (modName[0] == 0) return false;
+            modBase = base;
+            return true;
+        }
+        return false;
+    }
+    path[n] = 0;
+
+    const char* baseName = moduleBasename(path);
+    if (!baseName || !baseName[0]) return false;
+
+    const char* outName = baseName;
+    if (hMod == GetModuleHandleA(nullptr) && equalsIgnoreCase(baseName, "psbox.exe")) {
+        outName = "psbox";
+    }
+
+    size_t len = 0;
+    appendStr(modName, modCap, len, outName);
+    if (modName[0] == 0) return false;
+    modBase = base;
+    return true;
+}
+
 void install(const std::string& markerPath) {
     std::strncpy(g_marker, markerPath.c_str(), sizeof g_marker - 1);
     g_marker[sizeof g_marker - 1] = 0;
@@ -137,9 +187,20 @@ void install(const std::string& markerPath) {
     g_prevFilter = SetUnhandledExceptionFilter(topLevelFilter);
 
     std::set_terminate([] {
-        char crashLine[160];
-        size_t clen = 0;
-        appendStr(crashLine, sizeof crashLine, clen, "crash: terminate pc=psbox+0x0 addr=0x0");
+#if defined(_MSC_VER)
+        uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+#else
+        uintptr_t caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+#endif
+        uintptr_t pc = caller ? caller - 1 : 0;
+        char modName[128] = {};
+        uintptr_t modBase = 0;
+        const bool modOk = resolveModuleForPc(pc, modName, sizeof(modName), modBase);
+
+        char crashLine[256];
+        size_t clen = formatWinCrashLine(
+            crashLine, sizeof(crashLine), "terminate", pc,
+            modOk ? modName : nullptr, modBase, 0);
         if (auto ep = std::current_exception()) {
             try {
                 std::rethrow_exception(ep);

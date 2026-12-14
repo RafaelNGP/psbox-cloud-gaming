@@ -71,6 +71,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <csignal>
 #include <cstdio>
@@ -82,6 +83,16 @@
 #include <set>
 #include <string>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 using namespace xc;
 
@@ -590,6 +601,91 @@ static void testTrophyNonConsoleDisabled() {
     CHECK(!found25Off);
 }
 
+static void testCrashGuardFormatting() {
+    using namespace xc::app::crash;
+
+    // 1. moduleBasename extraction across Windows, POSIX, mixed, and empty paths
+    CHECK(std::strcmp(moduleBasename("C:\\Windows\\System32\\d3d11.dll"), "d3d11.dll") == 0);
+    CHECK(std::strcmp(moduleBasename("/usr/lib/x86_64-linux-gnu/libc.so.6"), "libc.so.6") == 0);
+    CHECK(std::strcmp(moduleBasename("C:\\mixed/path\\SDL3.dll"), "SDL3.dll") == 0);
+    CHECK(std::strcmp(moduleBasename("psbox.exe"), "psbox.exe") == 0);
+    CHECK(std::strcmp(moduleBasename(""), "") == 0);
+    CHECK(std::strcmp(moduleBasename(nullptr), "") == 0);
+
+    char line[256];
+    // 2. Main executable formatting: pc=psbox+0x<offset>
+    formatWinCrashLine(line, sizeof(line), "EXCEPTION_ACCESS_VIOLATION",
+                       0x7ff600012345ULL, "psbox", 0x7ff600000000ULL, 0x0);
+    CHECK(std::strcmp(line, "crash: EXCEPTION_ACCESS_VIOLATION pc=psbox+0x12345 addr=0x0") == 0);
+
+    // 3. DLL formatting (#802/#584 high-ASLR offset): pc=d3d11.dll+0x<offset>, never psbox+
+    formatWinCrashLine(line, sizeof(line), "EXCEPTION_ACCESS_VIOLATION",
+                       0x7fffe01a5d1bULL, "d3d11.dll", 0x7fffe0000000ULL, 0x78);
+    CHECK(std::strcmp(line, "crash: EXCEPTION_ACCESS_VIOLATION pc=d3d11.dll+0x1a5d1b addr=0x78") == 0);
+    CHECK(std::strstr(line, "psbox+") == nullptr);
+
+    // 4. Underflow protection when pc < moduleBase: raw hex pc=0x..., never psbox+
+    formatWinCrashLine(line, sizeof(line), "EXCEPTION_ACCESS_VIOLATION",
+                       0x7ff500001000ULL, "psbox", 0x7ff600000000ULL, 0x78);
+    CHECK(std::strcmp(line, "crash: EXCEPTION_ACCESS_VIOLATION pc=0x7ff500001000 addr=0x78") == 0);
+    CHECK(std::strstr(line, "psbox+") == nullptr);
+
+    // 5. Unknown / empty module or zero base: raw hex pc=0x...
+    formatWinCrashLine(line, sizeof(line), "EXCEPTION_ACCESS_VIOLATION", 0x1234, nullptr, 0x1000, 0x78);
+    CHECK(std::strcmp(line, "crash: EXCEPTION_ACCESS_VIOLATION pc=0x1234 addr=0x78") == 0);
+    formatWinCrashLine(line, sizeof(line), "EXCEPTION_ACCESS_VIOLATION", 0x1234, "", 0x1000, 0x78);
+    CHECK(std::strcmp(line, "crash: EXCEPTION_ACCESS_VIOLATION pc=0x1234 addr=0x78") == 0);
+    formatWinCrashLine(line, sizeof(line), "EXCEPTION_ACCESS_VIOLATION", 0x1234, "d3d11.dll", 0, 0x78);
+    CHECK(std::strcmp(line, "crash: EXCEPTION_ACCESS_VIOLATION pc=0x1234 addr=0x78") == 0);
+
+    // 6. Truncation safety for small and 1-byte buffers
+    char smallBuf[24];
+    std::memset(smallBuf, 'X', sizeof(smallBuf));
+    size_t slen = formatWinCrashLine(smallBuf, sizeof(smallBuf), "EXCEPTION_ACCESS_VIOLATION",
+                                     0x7fffe01a5d1bULL, "d3d11.dll", 0x7fffe0000000ULL, 0x78);
+    CHECK(slen == sizeof(smallBuf) - 1);
+    CHECK(smallBuf[sizeof(smallBuf) - 1] == 0);
+    CHECK(std::strncmp(smallBuf, "crash: EXCEPTION_ACCESS", sizeof(smallBuf) - 1) == 0);
+
+    char tinyBuf[1] = {'Z'};
+    CHECK(formatWinCrashLine(tinyBuf, sizeof(tinyBuf), "EXCEPTION", 0x1, "psbox", 0x1, 0x0) == 0);
+    CHECK(tinyBuf[0] == 0);
+
+    // 7. Backtrace-frame formatting helper and overflow protection
+    char btBuf[128];
+    size_t btLen = formatWinCrashLine(btBuf, sizeof(btBuf), "EXCEPTION_ACCESS_VIOLATION",
+                                      0x7fffe0001234ULL, "d3d11.dll", 0x7fffe0000000ULL, 0x78);
+    bool hasBt = false;
+    CHECK(appendBacktraceFrame(btBuf, sizeof(btBuf), btLen, hasBt,
+                               0x7fffe0001234ULL, "d3d11.dll", 0x7fffe0000000ULL));
+    CHECK(appendBacktraceFrame(btBuf, sizeof(btBuf), btLen, hasBt,
+                               0x7ff600005678ULL, "psbox", 0x7ff600000000ULL));
+    CHECK(std::strcmp(btBuf,
+                      "crash: EXCEPTION_ACCESS_VIOLATION pc=d3d11.dll+0x1234 addr=0x78 "
+                      "bt=d3d11.dll+0x1234,psbox+0x5678") == 0);
+
+    // Tight capacity rejects an additional frame cleanly without partial corruption
+    char tight[40];
+    size_t tlen = formatWinCrashLine(tight, sizeof(tight), "EXCEPTION", 0x10, "a", 0x10, 0x0);
+    bool tHasBt = false;
+    std::string beforeTight = tight;
+    CHECK(!appendBacktraceFrame(tight, sizeof(tight), tlen, tHasBt,
+                                0x7fffe0009999ULL, "very_long_module_name.dll", 0x7fffe0000000ULL));
+    CHECK(beforeTight == tight);
+
+    // 8. takePrevious() round-trip for DLL-attributed marker with bt=...
+    std::string winMarker = platform::dataDir() + "/xcloud-tests-win-crash.marker";
+    std::remove(winMarker.c_str());
+    platform::writeFileAtomic(
+        winMarker,
+        "signal 11 (EXCEPTION_ACCESS_VIOLATION)\nstreaming TEST\n"
+        "crash: EXCEPTION_ACCESS_VIOLATION pc=d3d11.dll+0x1234 addr=0x78 bt=psbox+0x5678,ntdll.dll+0x9abc\n");
+    auto prev = takePrevious(winMarker);
+    CHECK(prev.found && prev.kind == "signal 11 (EXCEPTION_ACCESS_VIOLATION)" && prev.stage == "streaming TEST");
+    CHECK(prev.crash == "crash: EXCEPTION_ACCESS_VIOLATION pc=d3d11.dll+0x1234 addr=0x78 bt=psbox+0x5678,ntdll.dll+0x9abc");
+    CHECK(!takePrevious(winMarker).found);
+}
+
 #if !defined(_WIN32)
 [[gnu::noinline]] static void triggerNullWriteCrash() {
     volatile int* p = nullptr;
@@ -598,6 +694,8 @@ static void testTrophyNonConsoleDisabled() {
 }
 
 static void testCrashGuard() {
+    testCrashGuardFormatting();
+
     // A crash in a child process leaves the marker with its stage and faulting PC offset.
     std::string marker = "/tmp/xcloud-tests-crash.marker";
     std::remove(marker.c_str());
@@ -635,14 +733,78 @@ static void testCrashGuard() {
     CHECK(prev.crash.rfind("crash: SIGABRT pc=", 0) == 0 && prev.crash.find("+0x") != std::string::npos);
 }
 #else
+static std::string toLowerAscii(std::string s) {
+    for (char& c : s) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return s;
+}
+
 static void testCrashGuard() {
-    std::string marker = platform::dataDir() + "/xcloud-tests-crash.marker";
-    std::remove(marker.c_str());
-    platform::writeFileAtomic(marker, "signal 11 (EXCEPTION_ACCESS_VIOLATION)\nstreaming TEST\ncrash: EXCEPTION_ACCESS_VIOLATION pc=psbox+0x1000 addr=0x0\n");
-    auto prev = xc::app::crash::takePrevious(marker);
-    CHECK(prev.found && prev.kind == "signal 11 (EXCEPTION_ACCESS_VIOLATION)" && prev.stage == "streaming TEST");
-    CHECK(prev.crash.find("addr=0x0") != std::string::npos);
-    CHECK(!xc::app::crash::takePrevious(marker).found);
+    testCrashGuardFormatting();
+
+    using namespace xc::app::crash;
+
+    // 1. Test platform::getCodeBounds on the running Windows executable
+    uintptr_t codeBase = 0, codeEnd = 0;
+    platform::getCodeBounds(codeBase, codeEnd);
+    uintptr_t fnPc = reinterpret_cast<uintptr_t>(&testCrashGuard);
+    CHECK(codeBase != 0 && codeEnd > codeBase);
+    CHECK(fnPc >= codeBase && fnPc < codeEnd);
+
+    // 2. Resolve function inside the test binary via resolveModuleForPc and platform::findModuleByAddr
+    char modName[128] = {};
+    uintptr_t modBase = 0;
+    CHECK(resolveModuleForPc(fnPc, modName, sizeof(modName), modBase));
+    CHECK(modBase == codeBase && fnPc >= modBase);
+    CHECK(toLowerAscii(modName).find("xcloud-tests") != std::string::npos);
+
+    char pMod[128] = {};
+    uintptr_t pBase = 0;
+    CHECK(platform::findModuleByAddr(fnPc, pMod, sizeof(pMod), pBase));
+    CHECK(pBase == modBase);
+    CHECK(toLowerAscii(pMod).find("xcloud-tests") != std::string::npos);
+
+    // 3. Resolve a symbol inside kernel32.dll (DLL attribution must NOT return psbox)
+    HMODULE k32 = GetModuleHandleA("kernel32.dll");
+    CHECK(k32 != nullptr);
+    FARPROC proc = k32 ? GetProcAddress(k32, "GetCurrentProcessId") : nullptr;
+    CHECK(proc != nullptr);
+    if (proc) {
+        uintptr_t dllPc = reinterpret_cast<uintptr_t>(proc);
+        char dllMod[128] = {};
+        uintptr_t dllBase = 0;
+        CHECK(resolveModuleForPc(dllPc, dllMod, sizeof(dllMod), dllBase));
+        CHECK(dllBase != 0 && dllPc >= dllBase);
+        CHECK(toLowerAscii(dllMod).find("kernel32") != std::string::npos);
+
+        char dllPMod[128] = {};
+        uintptr_t dllPBase = 0;
+        CHECK(platform::findModuleByAddr(dllPc, dllPMod, sizeof(dllPMod), dllPBase));
+        CHECK(dllPBase == dllBase);
+        CHECK(toLowerAscii(dllPMod).find("kernel32") != std::string::npos);
+
+        char line[256];
+        formatWinCrashLine(line, sizeof(line), "EXCEPTION_ACCESS_VIOLATION", dllPc, dllMod, dllBase, 0x78);
+        CHECK(std::string(line).find(std::string("pc=") + dllMod + "+0x") != std::string::npos);
+        CHECK(std::string(line).find("addr=0x78") != std::string::npos);
+        CHECK(std::string(line).find("psbox+") == std::string::npos);
+    }
+
+    // 4. Unmapped / null addresses must return false and reset base to 0
+    modBase = 123;
+    CHECK(!resolveModuleForPc(0, modName, sizeof(modName), modBase));
+    CHECK(modBase == 0);
+    modBase = 123;
+    CHECK(!resolveModuleForPc(0x1234, modName, sizeof(modName), modBase));
+    CHECK(modBase == 0);
+
+    pBase = 123;
+    CHECK(!platform::findModuleByAddr(0, pMod, sizeof(pMod), pBase));
+    CHECK(pBase == 0);
+    pBase = 123;
+    CHECK(!platform::findModuleByAddr(0x1234, pMod, sizeof(pMod), pBase));
+    CHECK(pBase == 0);
 }
 #endif
 
