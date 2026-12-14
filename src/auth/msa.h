@@ -49,7 +49,7 @@ struct MsaTokens {
     int64_t expiresAt = 0;  // unix seconds
 };
 
-enum class PollResult { Pending, SlowDown, Success, Expired, Denied, Error };
+enum class PollResult { Pending, SlowDown, Success, Expired, Denied, CodeUsed, Error };
 
 class MsaClient {
 public:

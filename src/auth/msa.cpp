@@ -21,13 +21,27 @@ constexpr const char* kLegacyTokenUrl = "https://login.live.com/oauth20_token.sr
 
 bool isPassportScope(const std::string& scope) { return scope.rfind("service::", 0) == 0; }
 
-net::Response postForm(const char* url, const std::vector<std::pair<std::string, std::string>>& fields) {
+net::Response postForm(const char* url, const std::vector<std::pair<std::string, std::string>>& fields,
+                       bool reuseConnection = true) {
     net::Request req;
     req.method = "POST";
     req.url = url;
     req.headers = {{"Content-Type", "application/x-www-form-urlencoded"}};
     req.body = net::formEncode(fields);
+    req.reuseConnection = reuseConnection;
     return net::perform(req);
+}
+
+bool isDeviceCodeAlreadyUsed(const json::Value& j, const std::string& oauthError) {
+    if (oauthError != "invalid_grant") return false;
+    const std::string desc = j["error_description"].str();
+    if (desc.find("AADSTS70000") != std::string::npos || desc.find("already been used") != std::string::npos) {
+        return true;
+    }
+    for (const auto& code : j["error_codes"].items()) {
+        if (code.asInt(0) == 70000) return true;
+    }
+    return false;
 }
 
 
@@ -91,8 +105,9 @@ PollResult MsaClient::pollDeviceCode(const DeviceCode& dc, MsaTokens& out, std::
     const char* url = cfg_.oauthV2 ? kV2TokenUrl : kLegacyTokenUrl;
     auto r = postForm(url, {{"client_id", cfg_.clientId},
                             {"device_code", dc.deviceCode},
-                            {"grant_type", "urn:ietf:params:oauth:grant-type:device_code"}});
-    if (r.status == 0 || r.status >= 500) {
+                            {"grant_type", "urn:ietf:params:oauth:grant-type:device_code"}},
+                      false);
+    if (r.status == 0 || r.status == 408 || r.status >= 500) {
         err = describe(r);
         return PollResult::Pending;  // the network or the service, for now: keep polling
     }
@@ -107,6 +122,10 @@ PollResult MsaClient::pollDeviceCode(const DeviceCode& dc, MsaTokens& out, std::
     if (e == "slow_down") return PollResult::SlowDown;
     if (e == "expired_token") return PollResult::Expired;
     if (e == "authorization_declined" || e == "access_denied") return PollResult::Denied;
+    if (j && isDeviceCodeAlreadyUsed(*j, e)) {
+        err = describe(r);
+        return PollResult::CodeUsed;
+    }
     err = describe(r);
     return PollResult::Error;
 }
