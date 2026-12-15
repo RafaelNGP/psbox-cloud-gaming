@@ -73,6 +73,11 @@ public:
     bool handleTouch(const app::shell::TouchEvent& ev);
     bool handlePointer(int x, int y, bool clicked, int wheelDelta = 0);
     void render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds) const;
+    void renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds) const;
+    bool handleSecondaryTouch(int x, int y, bool down);
+    void setCompact43(bool on) { compact43_ = on; }
+    void setDualScreen(bool on) { dualScreen_ = on; }
+    void releaseCaches();
 
     bool hasActiveRace() const { return started_; }
     bool isPaused() const { return paused_; }
@@ -185,6 +190,11 @@ private:
     float skidEmitAccum_ = 0.0f;
 
     mutable std::vector<uint32_t> mode7Fb_;
+    bool compact43_ = false;
+    bool dualScreen_ = false;
+    int lastTrackedLap_ = 1;
+    float lapStartSec_ = 0.0f;
+    float bestLapSec_ = 0.0f;
 };
 
 } // namespace xc::loft::kart

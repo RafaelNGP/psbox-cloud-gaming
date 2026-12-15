@@ -570,6 +570,7 @@ public:
     // away. Any thread.
     void setCaps(const UiCaps& caps);
     void setCompact43(bool on);
+    bool isCompact43() const { return compact43_; }
     bool isFullFrameMinigame() const;
     void fillMinigameJson(json::Value& out) const;
     bool handleMinigameAction(const json::Value& body);

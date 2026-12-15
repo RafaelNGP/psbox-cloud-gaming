@@ -925,7 +925,10 @@ ui::Rect trophyModalRect(int cw, int ch) {
     return {(cw - w) / 2, (ch - h) / 2, w, h};
 }
 
-ui::Rect unoModalRect(int cw, int ch) {
+ui::Rect unoModalRect(int cw, int ch, bool compact43 = false) {
+    if (compact43 && cw >= 1920) {
+        return {240, 0, 1440, ch};
+    }
     return {0, 0, cw, ch};
 }
 
@@ -950,14 +953,16 @@ ui::Rect unoBuyLabelRect(ui::Rect deck) {
 }
 
 ui::Rect unoActionRect(ui::Rect box) {
-    return {box.w - 248, box.h - 94, 214, 58};
+    return {box.x + box.w - 248, box.h - 94, 214, 58};
 }
 
 ui::Rect unoSeatRect(ui::Rect box, int seat) {
+    const int sideMargin = (box.w < 1600) ? 24 : 58;
+    const int sideW = (box.w < 1600) ? 290 : 312;
     switch (seat) {
-        case 1:  return {box.x + 58, box.y + 443, 312, 94};
+        case 1:  return {box.x + sideMargin, box.y + 443, sideW, 94};
         case 2:  return {box.x + box.w / 2 - 165, box.y + 18, 330, 96};
-        case 3:  return {box.x + box.w - 370, box.y + 443, 312, 94};
+        case 3:  return {box.x + box.w - sideMargin - sideW, box.y + 443, sideW, 94};
         default: return {box.x + box.w / 2 - 69, box.y + box.h - 226, 138, 196};
     }
 }
@@ -1684,6 +1689,10 @@ void LoftScreen::open(const std::string& profilePath, const std::string& gamerta
     kartMatchElapsedSec_ = 0.0f;
     tcgMatchElapsedSec_ = 0.0f;
     pokerUi_ = cards::PokerUi{};
+    pokerUi_.setCompact43(compact43_);
+    pokerUi_.setDualScreen(dualScreen_);
+    kartUi_.setCompact43(compact43_);
+    kartUi_.setDualScreen(dualScreen_);
     toastText_.clear();
     toastUntilMs_ = 0;
     startMenuIdx_ = 0;
@@ -2275,6 +2284,11 @@ void LoftScreen::setMode(Mode m) {
         m != mode_) {
         if (mode_ == Mode::TcgGame) {
             syncTcgState();
+            tcgUi_.releaseCaches();
+        } else if (mode_ == Mode::PokerGame) {
+            pokerUi_.releaseCaches();
+        } else if (mode_ == Mode::KartGame) {
+            kartUi_.releaseCaches();
         }
         saveProfile();
     }
@@ -2344,6 +2358,8 @@ void LoftScreen::setMode(Mode m) {
     } else if (m == Mode::PokerGame) {
         toastText_.clear();
         toastUntilMs_ = 0;
+        pokerUi_.setCompact43(compact43_);
+        pokerUi_.setDualScreen(dualScreen_);
         pokerUi_.setOnlineRewards(onlineAccount_);
         pokerUi_.beginVerifiedMatch = [this]() -> uint32_t {
             pokerMatch_.clear();
@@ -2371,6 +2387,8 @@ void LoftScreen::setMode(Mode m) {
             pokerUi_.startNewMatch(map_.avatarConfig(), pName);
         }
     } else if (m == Mode::KartGame) {
+        kartUi_.setCompact43(compact43_);
+        kartUi_.setDualScreen(dualScreen_);
         kartUi_.setOnlineRewards(onlineAccount_);
         kartUi_.canStartCup = [this]() {
             pollKartSettlement();
@@ -8517,15 +8535,15 @@ void LoftScreen::renderTrophyWallModal(ui::Canvas& canvas) {
 }
 
 void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
-    const ui::Rect box = unoModalRect(canvas.width(), canvas.height());
+    const ui::Rect box = unoModalRect(canvas.width(), canvas.height(), compact43_);
     if (auto matBg = cards::getCardAssetScaled("um/table_backdrop.png", box.w, box.h)) {
-        canvas.drawImage(*matBg, 0, 0, 255, 0);
+        canvas.drawImage(*matBg, box.x, box.y, 255, 0);
     } else {
         canvas.gradientV(box, ui::rgba(14, 54, 43, 255), ui::rgba(9, 30, 34, 255));
     }
     // Soft ambient candlelit vignette at top & bottom edges (no Loft bars, no modal frame!)
-    canvas.gradientV({0, 0, box.w, 92}, ui::rgba(6, 8, 7, 132), ui::rgba(6, 8, 7, 0));
-    canvas.gradientV({0, box.h - 156, box.w, 156}, ui::rgba(6, 8, 7, 0), ui::rgba(6, 8, 7, 150));
+    canvas.gradientV({box.x, 0, box.w, 92}, ui::rgba(6, 8, 7, 132), ui::rgba(6, 8, 7, 0));
+    canvas.gradientV({box.x, box.h - 156, box.w, 156}, ui::rgba(6, 8, 7, 0), ui::rgba(6, 8, 7, 150));
 
     if (uno_.isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle) {
         const bool won = uno_.winner() == 0;
@@ -8536,11 +8554,13 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
         return;
     }
 
-    // Top-Right Diegetic Corner Prompts ([Triangle] Novo Jogo & [O] Sair)
-    cards::drawDiegeticPromptTrigger(canvas, fonts_, unoNewGameRect(box.w), ui::PadButton::Triangle, true,
-                                     "Novo Jogo", "", true, false, kGold);
-    cards::drawDiegeticPromptTrigger(canvas, fonts_, unoExitRect(box.w), ui::PadButton::Circle, true,
-                                     "Sair", "", true, false, kDanger);
+    // Top-Right Diegetic Corner Prompts ([Triangle] Novo Jogo & [O] Sair) — moved to bottom screen in DS mode
+    if (!dualScreen_) {
+        cards::drawDiegeticPromptTrigger(canvas, fonts_, unoNewGameRect(box.x + box.w), ui::PadButton::Triangle, true,
+                                         "Novo Jogo", "", true, false, kGold);
+        cards::drawDiegeticPromptTrigger(canvas, fonts_, unoExitRect(box.x + box.w), ui::PadButton::Circle, true,
+                                         "Sair", "", true, false, kDanger);
+    }
 
     // Cached Chibi Avatar busts for the 3 distinct Bot opponents!
     static bool sBotAvatarsBuilt = false;
@@ -8762,7 +8782,7 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
 
     // Player 0 Sculpted Mahogany & Brass Medallion on Bottom-Left (clear of hand fan!)
     {
-        ui::Rect p0Badge{34, box.h - 108, 212, 74};
+        ui::Rect p0Badge{box.x + 34, box.h - 108, 212, 74};
         if (playerInteractive) {
             const float pulse = 0.65f + 0.35f * std::sin(nowSec * 6.0f);
             canvas.fillRect({p0Badge.x - 3, p0Badge.y - 3, p0Badge.w + 6, p0Badge.h + 6},
@@ -8792,65 +8812,67 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
         }
     }
 
-    // Bottom-Right Diegetic Contextual Trigger (no grey HUD bar!)
-    {
-        const ui::Rect actTrigger = unoActionRect(box);
-        if (playerInteractive) {
-            const bool onDeck = (focus == handCount);
-            const bool canAct = onDeck || (focus >= 0 && focus < handCount && uno_.canPlayCard(0, focus));
-            cards::drawDiegeticPromptTrigger(canvas, fonts_, actTrigger, ui::PadButton::Cross, true,
-                                             onDeck ? (ui::language() == ui::Language::PortugueseBR ? "Comprar" : loftText("Comprar carta")) : loftText("Jogar"), "", canAct, canAct,
-                                             onDeck ? kGold : kEmerald);
-        } else {
-            cards::drawDiegeticPromptTrigger(canvas, fonts_, actTrigger, ui::PadButton::Cross, true,
-                                             loftText("Avancar"), "", true, false, kGold);
-        }
-    }
-
-    for (int i = 0; i < handCount; ++i) {
-        const bool playable = playerInteractive && uno_.canPlayCard(0, i);
-        const bool isFocused = playerInteractive && (focus == i);
-        int lift = isFocused ? 28 : (playable ? 12 : 0);
-        ui::Rect cr{HG.startX + i * HG.step, HG.baseY - lift, HG.cardW, HG.cardH};
-        drawUnoCardBox(canvas, fonts_, cr, hand[static_cast<size_t>(i)], playable, isFocused, playerInteractive);
-    }
-    if (playerInteractive && focus >= 0 && focus < handCount) {
-        const bool playable = uno_.canPlayCard(0, focus);
-        ui::Rect cr{HG.startX + focus * HG.step, HG.baseY - 28, HG.cardW, HG.cardH};
-        drawUnoCardBox(canvas, fonts_, cr, hand[static_cast<size_t>(focus)], playable, true, true);
-    }
-
-    // Diegetic 4-Color Wild Picker Tray when Human plays Wild or +4!
-    if (unoWildPickerOpen_) {
-        const int trayW = 620;
-        const int trayH = 92;
-        ui::Rect tray{(box.w - trayW) / 2, box.h / 2 - 42, trayW, trayH};
-        canvas.fillRect({tray.x + 3, tray.y + 6, tray.w, tray.h}, ui::rgba(0, 0, 0, 185), 24);
-        canvas.fillRect(tray, ui::rgba(24, 16, 12, 246), 24);
-        canvas.strokeRect(tray, kGold, 2, 24);
-        const char* hdr = loftText("Escolha a cor do Coringa:");
-        const int hw = fonts_.bold.measure(hdr, 14);
-        fonts_.bold.draw(canvas, hdr, tray.x + (tray.w - hw) / 2, tray.y + 6, 14, ui::rgba(252, 236, 190));
-
-        static constexpr std::array<std::pair<cards::CardColor, const char*>, 4> kWildChoices = {{
-            {cards::CardColor::Red, "Vermelho"},
-            {cards::CardColor::Blue, "Azul"},
-            {cards::CardColor::Green, "Verde"},
-            {cards::CardColor::Yellow, "Amarelo"},
-        }};
-        for (int ci = 0; ci < 4; ++ci) {
-            const bool sel = (unoWildColorFocus_ == ci);
-            const ui::Color cc = unoCardColor(kWildChoices[static_cast<size_t>(ci)].first);
-            ui::Rect cr{tray.x + 18 + ci * 148, tray.y + 28, 136, 46};
-            if (sel) {
-                canvas.fillRect({cr.x - 3, cr.y - 3, cr.w + 6, cr.h + 6}, ui::withAlpha(kGold, 85), 26);
+    // Bottom-Right Diegetic Contextual Trigger + Player Hand + Wild Picker (moved to bottom screen in DS mode!)
+    if (!dualScreen_) {
+        {
+            const ui::Rect actTrigger = unoActionRect(box);
+            if (playerInteractive) {
+                const bool onDeck = (focus == handCount);
+                const bool canAct = onDeck || (focus >= 0 && focus < handCount && uno_.canPlayCard(0, focus));
+                cards::drawDiegeticPromptTrigger(canvas, fonts_, actTrigger, ui::PadButton::Cross, true,
+                                                 onDeck ? (ui::language() == ui::Language::PortugueseBR ? "Comprar" : loftText("Comprar carta")) : loftText("Jogar"), "", canAct, canAct,
+                                                 onDeck ? kGold : kEmerald);
+            } else {
+                cards::drawDiegeticPromptTrigger(canvas, fonts_, actTrigger, ui::PadButton::Cross, true,
+                                                 loftText("Avancar"), "", true, false, kGold);
             }
-            canvas.fillRect(cr, cc, 23);
-            canvas.strokeRect(cr, sel ? ui::rgba(255, 255, 255) : ui::rgba(255, 255, 255, 130), sel ? 3 : 1, 23);
-            const int lw = fonts_.bold.measure(kWildChoices[static_cast<size_t>(ci)].second, 15);
-            fonts_.bold.draw(canvas, kWildChoices[static_cast<size_t>(ci)].second,
-                             cr.x + (cr.w - lw) / 2, fonts_.bold.centeredY(cr.y, cr.h, 15), 15,
-                             ci == 3 ? ui::rgba(24, 18, 8) : ui::rgba(255, 255, 255));
+        }
+
+        for (int i = 0; i < handCount; ++i) {
+            const bool playable = playerInteractive && uno_.canPlayCard(0, i);
+            const bool isFocused = playerInteractive && (focus == i);
+            int lift = isFocused ? 28 : (playable ? 12 : 0);
+            ui::Rect cr{HG.startX + i * HG.step, HG.baseY - lift, HG.cardW, HG.cardH};
+            drawUnoCardBox(canvas, fonts_, cr, hand[static_cast<size_t>(i)], playable, isFocused, playerInteractive);
+        }
+        if (playerInteractive && focus >= 0 && focus < handCount) {
+            const bool playable = uno_.canPlayCard(0, focus);
+            ui::Rect cr{HG.startX + focus * HG.step, HG.baseY - 28, HG.cardW, HG.cardH};
+            drawUnoCardBox(canvas, fonts_, cr, hand[static_cast<size_t>(focus)], playable, true, true);
+        }
+
+        // Diegetic 4-Color Wild Picker Tray when Human plays Wild or +4!
+        if (unoWildPickerOpen_) {
+            const int trayW = 620;
+            const int trayH = 92;
+            ui::Rect tray{box.x + (box.w - trayW) / 2, box.h / 2 - 42, trayW, trayH};
+            canvas.fillRect({tray.x + 3, tray.y + 6, tray.w, tray.h}, ui::rgba(0, 0, 0, 185), 24);
+            canvas.fillRect(tray, ui::rgba(24, 16, 12, 246), 24);
+            canvas.strokeRect(tray, kGold, 2, 24);
+            const char* hdr = loftText("Escolha a cor do Coringa:");
+            const int hw = fonts_.bold.measure(hdr, 14);
+            fonts_.bold.draw(canvas, hdr, tray.x + (tray.w - hw) / 2, tray.y + 6, 14, ui::rgba(252, 236, 190));
+
+            static constexpr std::array<std::pair<cards::CardColor, const char*>, 4> kWildChoices = {{
+                {cards::CardColor::Red, "Vermelho"},
+                {cards::CardColor::Blue, "Azul"},
+                {cards::CardColor::Green, "Verde"},
+                {cards::CardColor::Yellow, "Amarelo"},
+            }};
+            for (int ci = 0; ci < 4; ++ci) {
+                const bool sel = (unoWildColorFocus_ == ci);
+                const ui::Color cc = unoCardColor(kWildChoices[static_cast<size_t>(ci)].first);
+                ui::Rect cr{tray.x + 18 + ci * 148, tray.y + 28, 136, 46};
+                if (sel) {
+                    canvas.fillRect({cr.x - 3, cr.y - 3, cr.w + 6, cr.h + 6}, ui::withAlpha(kGold, 85), 26);
+                }
+                canvas.fillRect(cr, cc, 23);
+                canvas.strokeRect(cr, sel ? ui::rgba(255, 255, 255) : ui::rgba(255, 255, 255, 130), sel ? 3 : 1, 23);
+                const int lw = fonts_.bold.measure(kWildChoices[static_cast<size_t>(ci)].second, 15);
+                fonts_.bold.draw(canvas, kWildChoices[static_cast<size_t>(ci)].second,
+                                 cr.x + (cr.w - lw) / 2, fonts_.bold.centeredY(cr.y, cr.h, 15), 15,
+                                 ci == 3 ? ui::rgba(24, 18, 8) : ui::rgba(255, 255, 255));
+            }
         }
     }
 
@@ -9855,7 +9877,7 @@ void LoftScreen::renderDailyWheelModal(ui::Canvas& canvas, uint64_t nowMs, float
 }
 
 bool LoftScreen::wantsSecondaryScreen() const {
-    return dualScreen_ && !wantsSmartGlassWebView_ && !isNonSupportMinigame();
+    return dualScreen_ && !wantsSmartGlassWebView_;
 }
 
 uint32_t LoftScreen::recommendedFrameIntervalMs() const {
@@ -9881,6 +9903,18 @@ bool LoftScreen::needsSecondaryRedraw(uint64_t nowMs) const {
     if (!wantsSecondaryScreen()) return false;
     if (secondaryDirty_ || lastSecondaryRenderMs_ == 0) return true;
     const uint64_t elapsed = (nowMs >= lastSecondaryRenderMs_) ? (nowMs - lastSecondaryRenderMs_) : 0;
+    if (mode_ == Mode::KartGame) {
+        return elapsed >= 33; // ~30 FPS live minimap, standings, and race timer
+    }
+    if (mode_ == Mode::UnoGame) {
+        return (unoAnim_.phase != UnoAnimPhase::Idle || uno_.currentPlayer() != 0) ? (elapsed >= 66) : (elapsed >= 400);
+    }
+    if (mode_ == Mode::PokerGame) {
+        return (!pokerUi_.engine().isWaitingForHuman() && !pokerUi_.engine().isHandOver()) ? (elapsed >= 80) : (elapsed >= 400);
+    }
+    if (mode_ == Mode::TcgGame && !tcgUi_.isSupportOnly()) {
+        return tcgUi_.hasActiveDuelAnimations() ? (elapsed >= 66) : (elapsed >= 250);
+    }
     const bool animating =
         (mode_ == Mode::DailyWheel &&
          (dailySpinPhase_ == DailySpinPhase::Spinning || dailySpinPhase_ == DailySpinPhase::Requesting)) ||
@@ -10046,10 +10080,258 @@ void LoftScreen::renderConfirmExitModal(ui::Canvas& canvas) {
     drawPillButton(canvas, fonts_, leaveBtn, loftText("Sair do Loft"), confirmExitFocusBtn_ == 1, kDanger);
 }
 
+void LoftScreen::renderSecondaryUno(ui::Canvas& canvas, float /*nowSec*/) {
+    const int cw = canvas.width();
+    const int ch = canvas.height();
+    canvas.gradientV({0, 0, cw, ch}, ui::rgba(14, 52, 42), ui::rgba(8, 26, 28));
+
+    // Top bar
+    constexpr int kBarH = 72;
+    canvas.fillRect({0, 0, cw, kBarH}, ui::rgba(9, 20, 20, 244));
+    canvas.fillRect({0, kBarH - 1, cw, 1}, ui::rgba(218, 174, 72, 95));
+
+    const ui::Rect exitBtn{20, 13, 146, 46};
+    canvas.fillRect(exitBtn, ui::rgba(52, 20, 22, 235), 12);
+    canvas.strokeRect(exitBtn, ui::rgba(239, 68, 68, 175), 1, 12);
+    {
+        const std::string lbl = std::string("<  ") + loftText("Sair");
+        const int lw = fonts_.bold.measure(lbl, 18);
+        fonts_.bold.draw(canvas, lbl, exitBtn.x + (exitBtn.w - lw) / 2,
+                         fonts_.bold.centeredY(exitBtn.y, exitBtn.h, 18), 18, kTextPrimary);
+    }
+
+    const ui::Rect newBtn{cw - 210, 13, 190, 46};
+    canvas.fillRect(newBtn, ui::rgba(32, 26, 14, 235), 12);
+    canvas.strokeRect(newBtn, kGold, 1, 12);
+    {
+        const std::string lbl = loftText("Novo Jogo");
+        const int lw = fonts_.bold.measure(lbl, 17);
+        fonts_.bold.draw(canvas, lbl, newBtn.x + (newBtn.w - lw) / 2,
+                         fonts_.bold.centeredY(newBtn.y, newBtn.h, 17), 17, kGold);
+    }
+
+    // Active color dot + Turn label in center of top bar
+    const ui::Color actCol = unoCardColor(unoAnim_.displayActiveColor);
+    const bool playerInteractive = (!uno_.isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle && uno_.currentPlayer() == 0);
+    const std::string turnTxt = uno_.isGameOver()
+        ? (uno_.winner() == 0 ? loftText("Você venceu!") : loftText("Fim de jogo"))
+        : (playerInteractive ? loftText("Sua vez!") : loftFormatText("Vez de %1...", unoSeatNamePt(uno_, uno_.currentPlayer())));
+    const int tw = fonts_.bold.measure(turnTxt, 24);
+    const int tx = (cw - tw) / 2 + 16;
+    canvas.fillCircle(static_cast<float>(tx - 24), static_cast<float>(kBarH / 2), 13.0f, actCol);
+    fonts_.bold.draw(canvas, turnTxt, tx, fonts_.bold.centeredY(0, kBarH, 24), 24,
+                     playerInteractive ? kGold : kTextPrimary);
+
+    // Match Over buttons
+    if (uno_.isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle) {
+        const ui::Rect replayBtn{cw / 2 - 280, ch / 2 - 110, 560, 96};
+        const ui::Rect leaveBtn{cw / 2 - 280, ch / 2 + 16, 560, 96};
+        canvas.fillRect(replayBtn, !unoResultExitFocused_ ? ui::rgba(22, 68, 48, 242) : ui::rgba(18, 28, 34, 230), 20);
+        canvas.strokeRect(replayBtn, !unoResultExitFocused_ ? kGold : kEmerald, !unoResultExitFocused_ ? 3 : 2, 20);
+        {
+            const std::string lbl = loftText("Novo Jogo");
+            const int lw = fonts_.bold.measure(lbl, 28);
+            fonts_.bold.draw(canvas, lbl, replayBtn.x + (replayBtn.w - lw) / 2,
+                             fonts_.bold.centeredY(replayBtn.y, replayBtn.h, 28), 28, kTextPrimary);
+        }
+        canvas.fillRect(leaveBtn, unoResultExitFocused_ ? ui::rgba(72, 22, 26, 242) : ui::rgba(18, 28, 34, 230), 20);
+        canvas.strokeRect(leaveBtn, unoResultExitFocused_ ? kGold : kDanger, unoResultExitFocused_ ? 3 : 2, 20);
+        {
+            const std::string lbl = loftText("Sair ao Loft");
+            const int lw = fonts_.bold.measure(lbl, 28);
+            fonts_.bold.draw(canvas, lbl, leaveBtn.x + (leaveBtn.w - lw) / 2,
+                             fonts_.bold.centeredY(leaveBtn.y, leaveBtn.h, 28), 28, kTextPrimary);
+        }
+        return;
+    }
+
+    // Huge 2x2 4-Color Wild Picker when player plays Wild / +4
+    if (unoWildPickerOpen_) {
+        const std::string hdr = loftText("Escolha a cor do Coringa:");
+        const int hw = fonts_.bold.measure(hdr, 30);
+        fonts_.bold.draw(canvas, hdr, (cw - hw) / 2, 134, 30, kGold);
+
+        static constexpr std::array<std::pair<cards::CardColor, const char*>, 4> kWildChoices = {{
+            {cards::CardColor::Red, "Vermelho"},
+            {cards::CardColor::Blue, "Azul"},
+            {cards::CardColor::Green, "Verde"},
+            {cards::CardColor::Yellow, "Amarelo"},
+        }};
+        for (int ci = 0; ci < 4; ++ci) {
+            const int col = ci % 2;
+            const int row = ci / 2;
+            const ui::Rect cr{160 + col * 496, 224 + row * 280, 464, 244};
+            const bool sel = (unoWildColorFocus_ == ci);
+            if (sel) {
+                canvas.fillRect({cr.x - 6, cr.y - 6, cr.w + 12, cr.h + 12}, kGold, 28);
+            }
+            canvas.fillRect(cr, unoCardColor(kWildChoices[static_cast<size_t>(ci)].first), 24);
+            canvas.strokeRect(cr, sel ? ui::rgba(255, 255, 255) : ui::rgba(255, 255, 255, 135), sel ? 4 : 2, 24);
+            const std::string lbl = loftText(kWildChoices[static_cast<size_t>(ci)].second);
+            const int lw = fonts_.bold.measure(lbl, 34);
+            fonts_.bold.draw(canvas, lbl, cr.x + (cr.w - lw) / 2,
+                             fonts_.bold.centeredY(cr.y, cr.h, 34), 34,
+                             ci == 3 ? ui::rgba(24, 18, 8) : ui::rgba(255, 255, 255));
+        }
+        return;
+    }
+
+    // Player's Hand (big crisp cards using drawUnoCardBox, 1 or 2 rows so cards never cram!)
+    const auto& hand = uno_.getHand(0);
+    const int handCount = static_cast<int>(hand.size());
+    const int focus = std::clamp(unoHandIdx_, 0, handCount);
+
+    if (handCount > 0) {
+        const bool twoRows = (handCount > 7);
+        const int perRow = twoRows ? ((handCount + 1) / 2) : handCount;
+        const int maxCardW = twoRows ? 168 : 210;
+        const int availW = cw - 56;
+        const int gap = (perRow >= 7) ? 10 : 14;
+        const int cardW = std::min(maxCardW, std::max(104, (availW - (perRow - 1) * gap) / std::max(1, perRow)));
+        const int cardH = std::min(twoRows ? 268 : 340, static_cast<int>(cardW * 1.42f));
+        const int adjW = static_cast<int>(cardH / 1.42f);
+
+        for (int i = 0; i < handCount; ++i) {
+            const int row = twoRows ? (i / perRow) : 0;
+            const int col = twoRows ? (i % perRow) : i;
+            const int rowCount = twoRows ? ((row == 0) ? perRow : (handCount - perRow)) : handCount;
+            const int rowW = rowCount * adjW + (rowCount - 1) * gap;
+            const int rx = (cw - rowW) / 2 + col * (adjW + gap);
+            const int ry = twoRows ? (108 + row * (cardH + 26)) : 210;
+            const bool playable = playerInteractive && uno_.canPlayCard(0, i);
+            const bool isFocused = playerInteractive && (focus == i);
+            const int lift = isFocused ? 20 : (playable ? 8 : 0);
+            const ui::Rect cr{rx, ry - lift, adjW, cardH};
+            drawUnoCardBox(canvas, fonts_, cr, hand[static_cast<size_t>(i)], playable, isFocused, playerInteractive);
+        }
+    }
+
+    // Bottom Action Bar: Big Comprar Carta button
+    const bool drawFocused = playerInteractive && (focus == handCount);
+    const ui::Rect drawBtn{cw / 2 - 220, ch - 116, 440, 88};
+    canvas.fillRect({drawBtn.x + 2, drawBtn.y + 5, drawBtn.w, drawBtn.h}, ui::rgba(0, 0, 0, 145), 20);
+    canvas.fillRect(drawBtn,
+                    drawFocused ? ui::rgba(46, 36, 16, 245)
+                                : (playerInteractive ? ui::rgba(20, 34, 46, 240) : ui::rgba(16, 22, 26, 180)),
+                    20);
+    canvas.strokeRect(drawBtn, drawFocused ? kGold : (playerInteractive ? kEmerald : ui::rgba(100, 116, 139, 100)),
+                      drawFocused ? 3 : 2, 20);
+    const std::string drawLbl = playerInteractive ? loftText("Comprar carta") : loftText("Avancar");
+    const int dlw = fonts_.bold.measure(drawLbl, 26);
+    fonts_.bold.draw(canvas, drawLbl, drawBtn.x + (drawBtn.w - dlw) / 2,
+                     fonts_.bold.centeredY(drawBtn.y, drawBtn.h, 26), 26,
+                     playerInteractive ? kTextPrimary : kTextSecondary);
+}
+
+bool LoftScreen::handleSecondaryUnoTouch(int x, int y, bool down) {
+    if (!down || mode_ != Mode::UnoGame) return false;
+    constexpr int cw = 1280;
+    constexpr int ch = 960;
+
+    if (pointInRect(x, y, {20, 13, 146, 46})) {
+        setMode(Mode::Explore);
+        return true;
+    }
+    if (pointInRect(x, y, {cw - 210, 13, 190, 46})) {
+        setMode(Mode::UnoGame);
+        return true;
+    }
+    if (uno_.isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle) {
+        if (pointInRect(x, y, {cw / 2 - 280, ch / 2 - 110, 560, 96})) {
+            setMode(Mode::UnoGame);
+            return true;
+        }
+        if (pointInRect(x, y, {cw / 2 - 280, ch / 2 + 16, 560, 96})) {
+            setMode(Mode::Explore);
+            return true;
+        }
+        return false;
+    }
+    if (unoWildPickerOpen_) {
+        for (int ci = 0; ci < 4; ++ci) {
+            const int col = ci % 2;
+            const int row = ci / 2;
+            const ui::Rect cr{160 + col * 496, 224 + row * 280, 464, 244};
+            if (pointInRect(x, y, cr)) {
+                unoWildColorFocus_ = ci;
+                ui::NavInput nav{};
+                nav.accept = true;
+                handleInput(nav);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    const bool playerInteractive = (!uno_.isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle && uno_.currentPlayer() == 0);
+    const auto& hand = uno_.getHand(0);
+    const int handCount = static_cast<int>(hand.size());
+
+    // Bottom Draw / Advance button
+    if (pointInRect(x, y, {cw / 2 - 220, ch - 116, 440, 88})) {
+        if (playerInteractive) unoHandIdx_ = handCount;
+        ui::NavInput nav{};
+        nav.accept = true;
+        handleInput(nav);
+        return true;
+    }
+
+    if (!playerInteractive || handCount <= 0) return false;
+
+    const bool twoRows = (handCount > 7);
+    const int perRow = twoRows ? ((handCount + 1) / 2) : handCount;
+    const int maxCardW = twoRows ? 168 : 210;
+    const int availW = cw - 56;
+    const int gap = (perRow >= 7) ? 10 : 14;
+    const int cardW = std::min(maxCardW, std::max(104, (availW - (perRow - 1) * gap) / std::max(1, perRow)));
+    const int cardH = std::min(twoRows ? 268 : 340, static_cast<int>(cardW * 1.42f));
+    const int adjW = static_cast<int>(cardH / 1.42f);
+
+    for (int i = 0; i < handCount; ++i) {
+        const int row = twoRows ? (i / perRow) : 0;
+        const int col = twoRows ? (i % perRow) : i;
+        const int rowCount = twoRows ? ((row == 0) ? perRow : (handCount - perRow)) : handCount;
+        const int rowW = rowCount * adjW + (rowCount - 1) * gap;
+        const int rx = (cw - rowW) / 2 + col * (adjW + gap);
+        const int ry = twoRows ? (108 + row * (cardH + 26)) : 210;
+        if (pointInRect(x, y, {rx, ry - 24, adjW, cardH + 24})) {
+            const bool alreadyFocused = (unoHandIdx_ == i);
+            unoHandIdx_ = i;
+            if (alreadyFocused || uno_.canPlayCard(0, i)) {
+                ui::NavInput nav{};
+                nav.accept = true;
+                handleInput(nav);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 void LoftScreen::renderSecondary(ui::Canvas& canvas, uint64_t nowMs) {
     secondaryDirty_ = false;
     lastSecondaryRenderMs_ = nowMs;
     const float nowSec = static_cast<float>(nowMs) / 1000.0f;
+
+    // Full-screen native DS minigame views (own their full 1280x960 bottom screen!)
+    if (!waitingForAccount_) {
+        if (mode_ == Mode::TcgGame && !tcgUi_.isSupportOnly()) {
+            tcgUi_.renderSecondary(canvas, fonts_, nowSec);
+            return;
+        }
+        if (mode_ == Mode::UnoGame) {
+            renderSecondaryUno(canvas, nowSec);
+            return;
+        }
+        if (mode_ == Mode::PokerGame) {
+            pokerUi_.renderSecondary(canvas, fonts_, nowSec);
+            return;
+        }
+        if (mode_ == Mode::KartGame) {
+            kartUi_.renderSecondary(canvas, fonts_, nowSec);
+            return;
+        }
+    }
 
     canvas.gradientV({0, 0, canvas.width(), canvas.height()}, ui::rgba(20, 29, 48), ui::rgba(10, 14, 24));
 
@@ -10181,6 +10463,30 @@ bool LoftScreen::handleSecondaryTouch(const app::shell::TouchEvent& ev) {
     if (wasScrolled) return false;
 
     secondaryDirty_ = true;
+
+    // 0. Native DS Minigames handle their own bottom-screen touch directly
+    if (mode_ == Mode::TcgGame && !tcgUi_.isSupportOnly()) {
+        return tcgUi_.handleSecondaryTouch(x, y, true);
+    }
+    if (mode_ == Mode::UnoGame) {
+        return handleSecondaryUnoTouch(x, y, true);
+    }
+    if (mode_ == Mode::PokerGame) {
+        const bool handled = pokerUi_.handleSecondaryTouch(x, y, true);
+        if (pokerUi_.consumeExitRequest()) {
+            setMode(Mode::Explore);
+            return true;
+        }
+        return handled;
+    }
+    if (mode_ == Mode::KartGame) {
+        const bool handled = kartUi_.handleSecondaryTouch(x, y, true);
+        if (kartUi_.consumeExitRequest()) {
+            setMode(Mode::Explore);
+            return true;
+        }
+        return handled;
+    }
 
     // 1. Confirm Exit modal
     if (confirmExitOpen_) {

@@ -232,6 +232,11 @@ public:
     bool isCardZoomFullScreenArt() const { return zoomMode_ == CardZoomMode::FullScreenArt; }
     void closeCardZoom() { zoomMode_ = CardZoomMode::Off; }
 
+    // Native Dual-Screen (RG DS bottom screen, 1280x960 logical @ scaleDiv=2)
+    void renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
+    bool handleSecondaryTouch(int x, int y, bool down);
+    void releaseCaches();
+
 private:
     enum class OnlineLobbyState : uint8_t {
         Idle = 0,

@@ -108,12 +108,16 @@ public:
     void setCompact43(bool on) {
         compact43_ = on;
         tcgUi_.setOffloadHandToSecondScreen(on);
+        pokerUi_.setCompact43(on);
+        kartUi_.setCompact43(on);
     }
     void setDualScreen(bool on) {
         if (dualScreen_ == on) return;
         dualScreen_ = on;
         wantsSmartGlassWebView_ = false;
         secondaryDirty_ = true;
+        pokerUi_.setDualScreen(on);
+        kartUi_.setDualScreen(on);
     }
     bool isDualScreen() const { return dualScreen_; }
     bool wantsSecondaryScreen() const;
@@ -122,6 +126,7 @@ public:
     void renderSecondary(ui::Canvas& canvas, uint64_t nowMs);
     bool handleSecondaryTouch(const app::shell::TouchEvent& ev);
     bool isFullFrameMinigame() const {
+        if (compact43_) return false; // All 4 minigames render natively in 4:3 on compact DS displays!
         if (mode_ == Mode::TcgGame) return !tcgUi_.isSupportOnly() && tcgUi_.needsFullFrame169();
         return mode_ == Mode::KartGame || mode_ == Mode::UnoGame ||
                mode_ == Mode::PokerGame;
@@ -245,6 +250,8 @@ private:
     void renderCartModal(ui::Canvas& canvas);
     void renderTrophyWallModal(ui::Canvas& canvas);
     void renderUnoModal(ui::Canvas& canvas, float nowSec);
+    void renderSecondaryUno(ui::Canvas& canvas, float nowSec);
+    bool handleSecondaryUnoTouch(int x, int y, bool down);
     void renderMiniConsoleModal(ui::Canvas& canvas);
     void renderMultiplayerModal(ui::Canvas& canvas);
     void renderSettingsModal(ui::Canvas& canvas);

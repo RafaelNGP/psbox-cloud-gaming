@@ -12,6 +12,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.Display;
 import android.view.InputDevice;
@@ -118,9 +119,14 @@ public class SmartGlassActivity extends Activity {
                 nativeSecondaryTouch(act, nx, ny);
             } catch (UnsatisfiedLinkError ignored) {
             }
+            lastFrameChangeMs = SystemClock.uptimeMillis();
+            handler.removeCallbacks(pollSecondaryFrame);
+            handler.postDelayed(pollSecondaryFrame, 16L);
             return true;
         }
     }
+
+    private long lastFrameChangeMs = 0L;
 
     private final Runnable pollSecondaryFrame = new Runnable() {
         @Override
@@ -147,8 +153,10 @@ public class SmartGlassActivity extends Activity {
                 handler.postDelayed(this, 120L);
                 return;
             }
+            final long nowMs = SystemClock.uptimeMillis();
             if (!nativeLayerVisible) {
                 nativeLayerVisible = true;
+                lastFrameChangeMs = nowMs;
                 if (nativeLoftView != null) nativeLoftView.setVisibility(View.VISIBLE);
                 if (webView != null) {
                     webView.setVisibility(View.GONE);
@@ -165,12 +173,14 @@ public class SmartGlassActivity extends Activity {
                 try {
                     if (nativeCopySecondaryBitmap(secondaryBitmap)) {
                         lastSecondaryGen = gen;
+                        lastFrameChangeMs = nowMs;
                         if (nativeLoftView != null) nativeLoftView.invalidate();
                     }
                 } catch (UnsatisfiedLinkError ignored) {
                 }
             }
-            handler.postDelayed(this, 50L);
+            final long nextDelay = (nowMs - lastFrameChangeMs < 600L) ? 24L : 160L;
+            handler.postDelayed(this, nextDelay);
         }
     };
 

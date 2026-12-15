@@ -13922,4 +13922,205 @@ bool TcgUi::renderCardPng(const ui::Fonts& fonts, const std::string& cardId, boo
     return true;
 }
 
+namespace {
+struct TcgWoodTableCache {
+    bool loaded = false;
+    ui::Image img;
+};
+TcgWoodTableCache& tcgWoodTableCache() {
+    static TcgWoodTableCache cache;
+    return cache;
+}
+const ui::Image* getWoodTableBg() {
+    auto& c = tcgWoodTableCache();
+    if (!c.loaded) {
+        c.loaded = true;
+        std::string bytes;
+        if (!fs::readFile(platform::assetDir() + "/loft/tcg/arena/wood_table.jpg", bytes)) {
+            fs::readFile(platform::assetDir() + "/loft/tcg/arena/tavern.jpg", bytes);
+        }
+        if (!bytes.empty()) {
+            ui::Image decoded;
+            if (ui::decodeImage(bytes, decoded) && decoded.w > 0 && decoded.h > 0) {
+                c.img = ui::coverResize(decoded, 1280, 960);
+            }
+        }
+    }
+    return (c.img.w > 0 && c.img.h > 0) ? &c.img : nullptr;
+}
+
+struct TcgHandLayout {
+    int startIdx = 0;
+    int endIdx = 0;
+    int cardW = 180;
+    int cardH = 252;
+    int gap = 12;
+    int startX = 0;
+    int baseY = 640;
+};
+
+TcgHandLayout computeSecondaryHandLayout(int cw, int ch, int totalCards, int selectedIdx) {
+    TcgHandLayout L{};
+    if (totalCards <= 0) return L;
+    constexpr int kMaxVisible = 7;
+    const int vis = std::min(totalCards, kMaxVisible);
+    if (totalCards > kMaxVisible) {
+        int center = std::clamp(selectedIdx, 0, totalCards - 1);
+        L.startIdx = std::clamp(center - kMaxVisible / 2, 0, totalCards - kMaxVisible);
+        L.endIdx = L.startIdx + kMaxVisible;
+    } else {
+        L.startIdx = 0;
+        L.endIdx = totalCards;
+    }
+    L.gap = (vis >= 6) ? 10 : 14;
+    const int availW = cw - 48;
+    L.cardW = std::min(200, std::max(132, (availW - (vis - 1) * L.gap) / vis));
+    L.cardH = std::min(310, static_cast<int>(L.cardW * 1.4f));
+    L.cardW = static_cast<int>(L.cardH / 1.4f);
+    const int totalW = vis * L.cardW + (vis - 1) * L.gap;
+    L.startX = (cw - totalW) / 2;
+    L.baseY = ch - L.cardH - 22;
+    return L;
+}
+} // namespace
+
+void TcgUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
+    const int cw = canvas.width();
+    const int ch = canvas.height();
+
+    if (const ui::Image* bg = getWoodTableBg()) {
+        canvas.drawImage(*bg, 0, 0, 255, 0);
+        canvas.fillRect({0, 0, cw, ch}, ui::rgba(8, 5, 3, 72));
+    } else {
+        canvas.gradientV({0, 0, cw, ch}, ui::rgba(52, 34, 22), ui::rgba(28, 18, 12));
+    }
+
+    const auto& cat = TcgCatalog::shared();
+    const TcgCardDef* inspDef = nullptr;
+    bool inspFoil = false, inspFA = false;
+    int inspAtk = -1, inspHp = -1, inspMaxHp = -1;
+    const bool hasFocus = resolveZoomCard(inspDef, inspFoil, inspFA, inspAtk, inspHp, inspMaxHp) && inspDef;
+
+    if (screen_ == TcgScreen::DuelArena) {
+        const int myIdx = duelMyPlayerIdx();
+        const auto& hum = engine_.player(myIdx);
+        const bool isMyTurn = (engine_.activePlayer() == myIdx && !engine_.isGameOver());
+
+        // Top region: Focused Card Inspector (instant native render!)
+        if (hasFocus) {
+            constexpr int kInspH = 540;
+            constexpr int kInspW = 386;
+            const ui::Rect inspRect{(cw - kInspW) / 2, 22, kInspW, kInspH};
+            canvas.fillRect({inspRect.x + 6, inspRect.y + 8, inspRect.w, inspRect.h}, ui::rgba(0, 0, 0, 140), 16);
+            TcgCardRenderOptions opt{};
+            opt.foil = inspFoil;
+            opt.fullArt = inspFA;
+            opt.overrideAtk = inspAtk;
+            opt.overrideHp = inspHp;
+            opt.overrideMaxHp = inspMaxHp;
+            drawTcgCard(canvas, fonts, cat, *inspDef, inspRect, nowSec, opt);
+        }
+
+        // Bottom region: Player Hand (full cards, side-by-side, touch to select/play)
+        const int handCount = static_cast<int>(hum.hand.size());
+        canvas.fillRect({12, ch - 356, cw - 24, 344}, ui::rgba(10, 7, 5, 115), 18);
+        canvas.strokeRect({12, ch - 356, cw - 24, 344}, ui::rgba(212, 175, 55, 70), 1, 18);
+
+        if (handCount == 0) {
+            const std::string emptyTxt = tcgText("Mão vazia");
+            const int ew = fonts.semibold.measure(emptyTxt, 22);
+            fonts.semibold.draw(canvas, emptyTxt, (cw - ew) / 2, ch - 196, 22, ui::rgba(200, 190, 170, 180));
+        } else {
+            const TcgHandLayout L = computeSecondaryHandLayout(cw, ch, handCount, duelHandIdx_);
+            for (int i = L.startIdx; i < L.endIdx; ++i) {
+                const auto& inst = hum.hand[static_cast<size_t>(i)];
+                const TcgCardDef* def = cat.findCard(inst.cardId);
+                if (!def) continue;
+                const bool selected = (duelMode_ == DuelInputMode::BrowseHand && duelHandIdx_ == i);
+                const bool playable = isMyTurn && engine_.canPlayCardFromHand(myIdx, i);
+                const int cx = L.startX + (i - L.startIdx) * (L.cardW + L.gap);
+                const int cy = L.baseY - (selected ? 22 : 0);
+                const ui::Rect r{cx, cy, L.cardW, L.cardH};
+
+                if (selected) {
+                    canvas.fillRect({r.x - 5, r.y - 5, r.w + 10, r.h + 10}, ui::rgba(251, 191, 36, 230), 14);
+                } else if (playable) {
+                    canvas.fillRect({r.x - 3, r.y - 3, r.w + 6, r.h + 6}, ui::rgba(52, 211, 153, 185), 12);
+                }
+                TcgCardRenderOptions opt{};
+                opt.foil = inst.foil;
+                opt.fullArt = inst.fullArt;
+                drawTcgCard(canvas, fonts, cat, *def, r, nowSec, opt);
+                if (isMyTurn && !playable && !selected) {
+                    canvas.fillRect(r, ui::rgba(0, 0, 0, 95), 10);
+                }
+            }
+        }
+    } else {
+        // Non-duel TCG screens (DeckBuilder, Album, BoosterShop, Home): huge centered card inspector
+        if (hasFocus) {
+            constexpr int kInspH = 820;
+            constexpr int kInspW = 586;
+            const ui::Rect inspRect{(cw - kInspW) / 2, (ch - kInspH) / 2, kInspW, kInspH};
+            canvas.fillRect({inspRect.x + 8, inspRect.y + 10, inspRect.w, inspRect.h}, ui::rgba(0, 0, 0, 155), 20);
+            TcgCardRenderOptions opt{};
+            opt.foil = inspFoil;
+            opt.fullArt = inspFA;
+            opt.overrideAtk = inspAtk;
+            opt.overrideHp = inspHp;
+            opt.overrideMaxHp = inspMaxHp;
+            drawTcgCard(canvas, fonts, cat, *inspDef, inspRect, nowSec, opt);
+        } else {
+            const ui::Rect pill{cw / 2 - 340, ch / 2 - 48, 680, 96};
+            canvas.fillRect(pill, ui::rgba(14, 10, 8, 175), 20);
+            canvas.strokeRect(pill, ui::rgba(212, 175, 55, 110), 2, 20);
+            const std::string title = "PSBox TCG";
+            const int tw = fonts.bold.measure(title, 28);
+            fonts.bold.draw(canvas, title, (cw - tw) / 2, pill.y + 18, 28, ui::rgba(251, 191, 36));
+            const std::string hint = tcgText("Passe o cursor sobre uma carta para inspecionar");
+            const int hw = fonts.regular.measure(hint, 18);
+            fonts.regular.draw(canvas, hint, (cw - hw) / 2, pill.y + 56, 18, ui::rgba(220, 212, 198));
+        }
+    }
+}
+
+bool TcgUi::handleSecondaryTouch(int x, int y, bool down) {
+    if (!down || screen_ != TcgScreen::DuelArena) return false;
+    const int myIdx = duelMyPlayerIdx();
+    const auto& hum = engine_.player(myIdx);
+    const int handCount = static_cast<int>(hum.hand.size());
+    if (handCount <= 0) return false;
+
+    const TcgHandLayout L = computeSecondaryHandLayout(1280, 960, handCount, duelHandIdx_);
+    for (int i = L.startIdx; i < L.endIdx; ++i) {
+        const bool selected = (duelMode_ == DuelInputMode::BrowseHand && duelHandIdx_ == i);
+        const int cx = L.startX + (i - L.startIdx) * (L.cardW + L.gap);
+        const int cy = L.baseY - (selected ? 22 : 0);
+        if (x >= cx && x < cx + L.cardW && y >= cy && y < cy + L.cardH) {
+            if (selected) {
+                ui::NavInput nav{};
+                nav.accept = true;
+                handleInput(nav);
+            } else {
+                duelMode_ = DuelInputMode::BrowseHand;
+                duelHandIdx_ = i;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+void TcgUi::releaseCaches() {
+    {
+        auto& cache = tcgPngCache();
+        std::lock_guard<std::mutex> lock(cache.mu);
+        cache.entries.clear();
+        cache.order.clear();
+    }
+    auto& wood = tcgWoodTableCache();
+    wood.img = ui::Image{};
+    wood.loaded = false;
+}
+
 } // namespace xc::loft::tcg

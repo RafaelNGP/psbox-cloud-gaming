@@ -30,6 +30,11 @@ public:
     void handleInput(const ui::NavInput& nav);
     bool handlePointer(int x, int y, bool clicked, int wheelDelta = 0);
     void render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds) const;
+    void renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds) const;
+    bool handleSecondaryTouch(int x, int y, bool down);
+    void setCompact43(bool on) { compact43_ = on; }
+    void setDualScreen(bool on) { dualScreen_ = on; }
+    void releaseCaches();
 
     bool hasActiveMatch() const { return started_; }
     bool consumeExitRequest();
@@ -80,6 +85,8 @@ private:
     bool started_ = false;
     bool exitRequested_ = false;
     bool betDrawerOpen_ = false;
+    bool compact43_ = false;
+    bool dualScreen_ = false;
 
     int focusIdx_ = 2; // Default contextual prompt focus
     int raiseTarget_ = 20;

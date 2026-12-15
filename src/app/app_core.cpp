@@ -365,13 +365,22 @@ bool coreStartup() {
     }
     bool haveDisplay = display::init(!g_autoplay.cpuDisplay);
     if (!shell::afterDisplay(haveDisplay)) return false;  // the desktop: its window to the input backend
+    int physW = 0, physH = 0;
     if (haveDisplay) {
         display::setStreamAspect(g_settings.streamAspect);
-        int physW = 0, physH = 0;
         display::physicalSize(physW, physH);
-        if (physW > 0 && physW <= 800 && g_settings.uiScale == 0) {
-            g_settings.uiScale = 2;  // Extra Large for compact 4"-5" screens (e.g. 640x480 RG DS)
-            XC_LOGI("ui: compact display %dx%d detected; defaulting uiScale to Extra Large", physW, physH);
+        if (physW > 0 && physW <= 800) {
+            if (g_settings.uiScale == 0) {
+                g_settings.uiScale = 2;  // Extra Large for compact 4"-5" screens (e.g. 640x480 RG DS)
+                XC_LOGI("ui: compact display %dx%d detected; defaulting uiScale to Extra Large", physW, physH);
+            }
+            // Compact low-end handhelds (e.g. 640x480 RG DS): cap stream to 720p and disable heavy Anime4K
+            // so MediaCodec, Wi-Fi, and RAM stay cool and stutter-free.
+            if (g_settings.resolution != "720p") {
+                g_settings.resolution = "720p";
+                XC_LOGI("display: compact %dx%d screen; capping stream resolution to 720p", physW, physH);
+            }
+            if (g_settings.upscaler == 2) g_settings.upscaler = 0;
         }
     }
     if (!input::init()) XC_LOGE("controller init failed");
@@ -387,7 +396,11 @@ bool coreStartup() {
         bool ok = fonts.loadIcons(shell::iconFontPaths());
         XC_LOGI("system icon font: %s", ok ? "loaded" : "not found (drawn icons)");
     }
-    const size_t imageBudget = platform::imageCacheBudget();
+    size_t imageBudget = platform::imageCacheBudget();
+    if (physW > 0 && physW <= 800) {
+        imageBudget = std::min(imageBudget, static_cast<size_t>(48u << 20));  // 48 MB RAM cap on low-RAM DS handhelds
+        XC_LOGI("image cache: compact display RAM budget capped to %zu MB", imageBudget >> 20);
+    }
     g_images = std::make_unique<ui::ImageCache>(
         [] {
             if (g_ui) g_ui->invalidate();
@@ -1486,7 +1499,16 @@ bool Core::frame() {
     // After an update: the new version, started in place of this one.
     if (g_restartWanted) shell::restartOrExit();
     // Gyro aiming moves the aim in a game, not the app's menu.
-    const bool gyroActive = g_ui->screen() == ui::Screen::Streaming && (!streamScreen->menuOpen() || streamScreen->gyroLiveTest());
+    const ui::Screen curScr = g_ui->screen();
+    static ui::Screen s_prevShrinkScreen = ui::Screen::Splash;
+    if (curScr != s_prevShrinkScreen) {
+        if (g_images && g_ui->isCompact43() &&
+            (curScr == ui::Screen::Streaming || curScr == ui::Screen::Loft)) {
+            g_images->shrink();
+        }
+        s_prevShrinkScreen = curScr;
+    }
+    const bool gyroActive = curScr == ui::Screen::Streaming && (!streamScreen->menuOpen() || streamScreen->gyroLiveTest());
     input::setGyroActive(gyroActive);
     {
         bool needSensors = false;
