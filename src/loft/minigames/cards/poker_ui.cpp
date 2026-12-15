@@ -246,22 +246,24 @@ struct PokerLayout {
     ui::Rect newMatchBtn;
     ui::Rect exitCornerBtn;
 
-    explicit PokerLayout(int cw, int ch, bool compact43 = false) {
+    explicit PokerLayout(int cw, int ch, bool compact43 = false, bool dualScreen = false) {
         if (compact43 && cw >= 1920) {
             box = {240, 0, 1440, ch};
         } else {
             box = {0, 0, cw, ch};
         }
 
-        const int tw = compact43 ? std::min(1080, box.w - 340) : std::min(1700, box.w - 180);
-        tableRect = {box.x + (box.w - tw) / 2, compact43 ? 192 : 176, tw, compact43 ? 564 : 572};
+        const int tw = compact43 ? std::min(dualScreen ? 1140 : 1080, box.w - (dualScreen ? 280 : 340))
+                                 : std::min(1700, box.w - 180);
+        const int th = (compact43 && dualScreen) ? 682 : (compact43 ? 564 : 572);
+        tableRect = {box.x + (box.w - tw) / 2, compact43 ? 190 : 176, tw, th};
         const int tableCy = tableRect.y + tableRect.h / 2;
 
-        const int ccW = compact43 ? 120 : 136;
-        const int ccH = compact43 ? 168 : 190;
-        const int ccGap = compact43 ? 14 : 19;
-        const int shoeW = compact43 ? 96 : 116;
-        const int shoeH = compact43 ? 134 : 162;
+        const int ccW = (compact43 && dualScreen) ? 132 : (compact43 ? 120 : 136);
+        const int ccH = (compact43 && dualScreen) ? 184 : (compact43 ? 168 : 190);
+        const int ccGap = (compact43 && dualScreen) ? 16 : (compact43 ? 14 : 19);
+        const int shoeW = compact43 ? 98 : 116;
+        const int shoeH = compact43 ? 138 : 162;
         const int shoeGap = compact43 ? 22 : 34;
         const int ccCardsW = 5 * ccW + 4 * ccGap;
         const int centerGroupW = shoeW + shoeGap + ccCardsW;
@@ -754,7 +756,7 @@ void PokerUi::handleInput(const ui::NavInput& nav) {
 
     if (nav.l1) {
         if (la.canBet || la.canRaise) {
-            if (!betDrawerOpen_) {
+            if (!dualScreen_ && !betDrawerOpen_) {
                 betDrawerOpen_ = true;
                 focusIdx_ = static_cast<int>(FocusTarget::ConfirmBet);
             }
@@ -764,11 +766,149 @@ void PokerUi::handleInput(const ui::NavInput& nav) {
     }
     if (nav.r1) {
         if (la.canBet || la.canRaise) {
-            if (!betDrawerOpen_) {
+            if (!dualScreen_ && !betDrawerOpen_) {
                 betDrawerOpen_ = true;
                 focusIdx_ = static_cast<int>(FocusTarget::ConfirmBet);
             }
             adjustRaiseTarget(engine_.currentBigBlind());
+        }
+        return;
+    }
+
+    // Dual-screen D-Pad navigation matches the exact 5-row vertical layout on the bottom screen (no hidden drawer!)
+    if (dualScreen_) {
+        betDrawerOpen_ = false;
+        const bool canAggro = la.canBet || la.canRaise;
+        const int bb = std::max(1, engine_.currentBigBlind());
+
+        auto rowOf = [](int f) -> int {
+            switch (static_cast<FocusTarget>(f)) {
+                case FocusTarget::Fold: return 0;
+                case FocusTarget::CheckCall: return 1;
+                case FocusTarget::BetRaise:
+                case FocusTarget::ConfirmBet: return 2;
+                case FocusTarget::StepMinus:
+                case FocusTarget::StepPlus: return 3;
+                case FocusTarget::PresetMin:
+                case FocusTarget::PresetHalfPot:
+                case FocusTarget::PresetPot:
+                case FocusTarget::PresetAllIn: return 4;
+                default: return 1;
+            }
+        };
+        auto rowValid = [&](int r) -> bool {
+            if (r == 0) return la.canFold;
+            if (r == 1) return la.canCheck || la.canCall;
+            if (r == 2) return canAggro || la.canAllIn;
+            if (r == 3) return canAggro;
+            if (r == 4) return canAggro || la.canAllIn;
+            return false;
+        };
+        auto defaultForRow = [&](int r) -> int {
+            if (r == 0) return static_cast<int>(FocusTarget::Fold);
+            if (r == 1) return static_cast<int>(FocusTarget::CheckCall);
+            if (r == 2) return static_cast<int>(FocusTarget::BetRaise);
+            if (r == 3) return static_cast<int>(FocusTarget::StepPlus);
+            return canAggro ? static_cast<int>(FocusTarget::PresetMin)
+                            : static_cast<int>(FocusTarget::PresetAllIn);
+        };
+
+        int curRow = rowOf(focusIdx_);
+        if (!rowValid(curRow)) {
+            for (int r = 0; r < 5; ++r) {
+                if (rowValid(r)) {
+                    curRow = r;
+                    focusIdx_ = defaultForRow(r);
+                    break;
+                }
+            }
+        }
+
+        if (nav.up || nav.down) {
+            const int dir = nav.down ? 1 : -1;
+            for (int step = 1; step <= 5; ++step) {
+                const int nr = (curRow + dir * step + 5) % 5;
+                if (rowValid(nr)) {
+                    focusIdx_ = defaultForRow(nr);
+                    break;
+                }
+            }
+            return;
+        }
+        if (nav.left || nav.right) {
+            if (curRow == 2 && canAggro) {
+                adjustRaiseTarget(nav.right ? +bb : -bb);
+            } else if (curRow == 3 && canAggro) {
+                focusIdx_ = (focusIdx_ == static_cast<int>(FocusTarget::StepMinus))
+                                ? static_cast<int>(FocusTarget::StepPlus)
+                                : static_cast<int>(FocusTarget::StepMinus);
+            } else if (curRow == 4) {
+                static constexpr std::array<int, 4> kPresets = {
+                    static_cast<int>(FocusTarget::PresetMin),
+                    static_cast<int>(FocusTarget::PresetHalfPot),
+                    static_cast<int>(FocusTarget::PresetPot),
+                    static_cast<int>(FocusTarget::PresetAllIn),
+                };
+                int pi = 0;
+                for (int i = 0; i < 4; ++i) {
+                    if (kPresets[static_cast<std::size_t>(i)] == focusIdx_) { pi = i; break; }
+                }
+                if (canAggro) {
+                    pi = (pi + (nav.right ? 1 : 3)) % 4;
+                    focusIdx_ = kPresets[static_cast<std::size_t>(pi)];
+                } else {
+                    focusIdx_ = static_cast<int>(FocusTarget::PresetAllIn);
+                }
+            }
+            return;
+        }
+        if (nav.accept) {
+            switch (static_cast<FocusTarget>(focusIdx_)) {
+                case FocusTarget::Fold:
+                case FocusTarget::CheckCall:
+                    executeFocusedAction();
+                    break;
+                case FocusTarget::BetRaise:
+                case FocusTarget::ConfirmBet:
+                    submitCurrentBetOrRaise();
+                    break;
+                case FocusTarget::StepMinus:
+                    if (canAggro) adjustRaiseTarget(-bb);
+                    break;
+                case FocusTarget::StepPlus:
+                    if (canAggro) adjustRaiseTarget(+bb);
+                    break;
+                case FocusTarget::PresetMin:
+                    if (canAggro) {
+                        raiseTarget_ = la.minBetOrRaiseTo;
+                        focusIdx_ = static_cast<int>(FocusTarget::BetRaise);
+                    }
+                    break;
+                case FocusTarget::PresetHalfPot:
+                    if (canAggro) {
+                        raiseTarget_ = std::clamp(std::max(la.minBetOrRaiseTo, engine_.potTotal() / 2),
+                                                  la.minBetOrRaiseTo, la.maxBetOrRaiseTo);
+                        focusIdx_ = static_cast<int>(FocusTarget::BetRaise);
+                    }
+                    break;
+                case FocusTarget::PresetPot:
+                    if (canAggro) {
+                        raiseTarget_ = std::clamp(std::max(la.minBetOrRaiseTo, engine_.potTotal()),
+                                                  la.minBetOrRaiseTo, la.maxBetOrRaiseTo);
+                        focusIdx_ = static_cast<int>(FocusTarget::BetRaise);
+                    }
+                    break;
+                case FocusTarget::PresetAllIn:
+                    if (canAggro || la.canAllIn) {
+                        raiseTarget_ = la.maxBetOrRaiseTo;
+                        focusIdx_ = static_cast<int>(FocusTarget::BetRaise);
+                    }
+                    break;
+                default:
+                    executeFocusedAction();
+                    break;
+            }
+            return;
         }
         return;
     }
@@ -956,7 +1096,7 @@ bool PokerUi::consumePendingWinGold(int& outGold) {
 void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds) const {
     if (!started_) return;
 
-    const PokerLayout layout(canvas.width(), canvas.height(), compact43_);
+    const PokerLayout layout(canvas.width(), canvas.height(), compact43_, dualScreen_);
     const ui::Rect box = layout.box;
 
     // Edge-to-edge casino parquet floor (no Loft bars, no modal frame!)
@@ -1126,10 +1266,13 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
         }
 
         if (i == 0) {
-            // Diegetic Local Player Station: Medallion + 2 Hero Hole Cards centered horizontally & vertically as a single unit!
+            // Diegetic Local Player Station: in dual-screen mode, Hole Cards live exclusively on the bottom screen,
+            // so center a sleek compact player medallion cleanly under the expanded table!
             const int cwCard = 126;
             const int chCard = pod.h;
-            ui::Rect medal{pod.x, pod.y + (chCard - 104) / 2, 344, 104};
+            ui::Rect medal = dualScreen_
+                ? ui::Rect{box.x + (box.w - 360) / 2, layout.tableRect.y + layout.tableRect.h + 24, 360, 104}
+                : ui::Rect{pod.x, pod.y + (chCard - 104) / 2, 344, 104};
             if (isTurn) {
                 const float pulse = 0.65f + 0.35f * std::sin(nowSeconds * 6.0f);
                 canvas.fillRect({medal.x - 4, medal.y - 4, medal.w + 8, medal.h + 8},
@@ -1186,8 +1329,8 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
                 drawCasinoChipStack(canvas, medal.x + medal.w - 56, medal.y + medal.h - 14, s.chips, 36);
             }
 
-            // Two Oversized Hero Hole Cards aligned cleanly on the exact same vertical baseline!
-            if (s.hasCards && !s.eliminated) {
+            // Two Oversized Hero Hole Cards (hidden on top table in dual-screen mode to avoid duplication!)
+            if (!dualScreen_ && s.hasCards && !s.eliminated) {
                 const int cx0 = medal.x + medal.w + 28;
                 const int cy0 = pod.y;
                 for (int cIdx = 0; cIdx < 2; ++cIdx) {

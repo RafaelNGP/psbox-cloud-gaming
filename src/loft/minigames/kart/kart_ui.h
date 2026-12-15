@@ -192,7 +192,7 @@ private:
     mutable std::vector<uint32_t> mode7Fb_;
     bool compact43_ = false;
     bool dualScreen_ = false;
-    int lastTrackedLap_ = 1;
+    int lastCompletedLaps_ = 0;
     float lapStartSec_ = 0.0f;
     float bestLapSec_ = 0.0f;
 };

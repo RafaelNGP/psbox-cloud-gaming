@@ -10176,33 +10176,37 @@ void LoftScreen::renderSecondaryUno(ui::Canvas& canvas, float /*nowSec*/) {
         return;
     }
 
-    // Player's Hand (big crisp cards using drawUnoCardBox, 1 or 2 rows so cards never cram!)
+    // Player's Hand: ALWAYS fixed large card size, vertically centered, overlapping smoothly as hand grows,
+    // with the selected card lifted & drawn ON TOP of neighbors!
     const auto& hand = uno_.getHand(0);
     const int handCount = static_cast<int>(hand.size());
     const int focus = std::clamp(unoHandIdx_, 0, handCount);
 
     if (handCount > 0) {
-        const bool twoRows = (handCount > 7);
-        const int perRow = twoRows ? ((handCount + 1) / 2) : handCount;
-        const int maxCardW = twoRows ? 168 : 210;
-        const int availW = cw - 56;
-        const int gap = (perRow >= 7) ? 10 : 14;
-        const int cardW = std::min(maxCardW, std::max(104, (availW - (perRow - 1) * gap) / std::max(1, perRow)));
-        const int cardH = std::min(twoRows ? 268 : 340, static_cast<int>(cardW * 1.42f));
-        const int adjW = static_cast<int>(cardH / 1.42f);
+        constexpr int kCardW = 224;
+        constexpr int kCardH = 318;
+        constexpr int kIdealGap = 20;
+        const int availW = cw - 64;
+        const int maxStep = kCardW + kIdealGap;
+        const int step = (handCount <= 1)
+            ? maxStep
+            : std::min(maxStep, std::max(52, (availW - kCardW) / (handCount - 1)));
+        const int totalW = kCardW + std::max(0, handCount - 1) * step;
+        const int startX = (cw - totalW) / 2;
+        const int baseY = kBarH + (ch - kBarH - 120 - kCardH) / 2 + 10;
 
         for (int i = 0; i < handCount; ++i) {
-            const int row = twoRows ? (i / perRow) : 0;
-            const int col = twoRows ? (i % perRow) : i;
-            const int rowCount = twoRows ? ((row == 0) ? perRow : (handCount - perRow)) : handCount;
-            const int rowW = rowCount * adjW + (rowCount - 1) * gap;
-            const int rx = (cw - rowW) / 2 + col * (adjW + gap);
-            const int ry = twoRows ? (108 + row * (cardH + 26)) : 210;
+            if (playerInteractive && focus == i) continue; // Draw focused card last so it sits on top!
             const bool playable = playerInteractive && uno_.canPlayCard(0, i);
-            const bool isFocused = playerInteractive && (focus == i);
-            const int lift = isFocused ? 20 : (playable ? 8 : 0);
-            const ui::Rect cr{rx, ry - lift, adjW, cardH};
-            drawUnoCardBox(canvas, fonts_, cr, hand[static_cast<size_t>(i)], playable, isFocused, playerInteractive);
+            const int lift = playable ? 10 : 0;
+            const ui::Rect cr{startX + i * step, baseY - lift, kCardW, kCardH};
+            drawUnoCardBox(canvas, fonts_, cr, hand[static_cast<size_t>(i)], playable, false, playerInteractive);
+        }
+        if (playerInteractive && focus >= 0 && focus < handCount) {
+            const bool playable = uno_.canPlayCard(0, focus);
+            const ui::Rect cr{startX + focus * step, baseY - 36, kCardW, kCardH};
+            canvas.fillRect({cr.x - 7, cr.y - 7, cr.w + 14, cr.h + 14}, ui::withAlpha(kGold, 220), 22);
+            drawUnoCardBox(canvas, fonts_, cr, hand[static_cast<size_t>(focus)], playable, true, true);
         }
     }
 
@@ -10278,31 +10282,41 @@ bool LoftScreen::handleSecondaryUnoTouch(int x, int y, bool down) {
 
     if (!playerInteractive || handCount <= 0) return false;
 
-    const bool twoRows = (handCount > 7);
-    const int perRow = twoRows ? ((handCount + 1) / 2) : handCount;
-    const int maxCardW = twoRows ? 168 : 210;
-    const int availW = cw - 56;
-    const int gap = (perRow >= 7) ? 10 : 14;
-    const int cardW = std::min(maxCardW, std::max(104, (availW - (perRow - 1) * gap) / std::max(1, perRow)));
-    const int cardH = std::min(twoRows ? 268 : 340, static_cast<int>(cardW * 1.42f));
-    const int adjW = static_cast<int>(cardH / 1.42f);
+    constexpr int kBarH = 72;
+    constexpr int kCardW = 224;
+    constexpr int kCardH = 318;
+    constexpr int kIdealGap = 20;
+    const int availW = cw - 64;
+    const int maxStep = kCardW + kIdealGap;
+    const int step = (handCount <= 1)
+        ? maxStep
+        : std::min(maxStep, std::max(52, (availW - kCardW) / (handCount - 1)));
+    const int totalW = kCardW + std::max(0, handCount - 1) * step;
+    const int startX = (cw - totalW) / 2;
+    const int baseY = kBarH + (ch - kBarH - 120 - kCardH) / 2 + 10;
 
-    for (int i = 0; i < handCount; ++i) {
-        const int row = twoRows ? (i / perRow) : 0;
-        const int col = twoRows ? (i % perRow) : i;
-        const int rowCount = twoRows ? ((row == 0) ? perRow : (handCount - perRow)) : handCount;
-        const int rowW = rowCount * adjW + (rowCount - 1) * gap;
-        const int rx = (cw - rowW) / 2 + col * (adjW + gap);
-        const int ry = twoRows ? (108 + row * (cardH + 26)) : 210;
-        if (pointInRect(x, y, {rx, ry - 24, adjW, cardH + 24})) {
-            const bool alreadyFocused = (unoHandIdx_ == i);
-            unoHandIdx_ = i;
-            if (alreadyFocused || uno_.canPlayCard(0, i)) {
-                ui::NavInput nav{};
-                nav.accept = true;
-                handleInput(nav);
-            }
-            return true;
+    auto tapCard = [&](int i) -> bool {
+        const bool alreadyFocused = (unoHandIdx_ == i);
+        unoHandIdx_ = i;
+        if (alreadyFocused || uno_.canPlayCard(0, i)) {
+            ui::NavInput nav{};
+            nav.accept = true;
+            handleInput(nav);
+        }
+        return true;
+    };
+
+    // Hit-test focused card first (drawn on top!), then right-to-left for overlapping cards
+    const int focus = std::clamp(unoHandIdx_, 0, handCount);
+    if (focus >= 0 && focus < handCount) {
+        if (pointInRect(x, y, {startX + focus * step, baseY - 36, kCardW, kCardH})) {
+            return tapCard(focus);
+        }
+    }
+    for (int i = handCount - 1; i >= 0; --i) {
+        if (i == focus) continue;
+        if (pointInRect(x, y, {startX + i * step, baseY - 12, kCardW, kCardH + 12})) {
+            return tapCard(i);
         }
     }
     return false;
