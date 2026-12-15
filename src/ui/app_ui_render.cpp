@@ -12,7 +12,7 @@ namespace xc::ui {
 
 void AppUi::drawPads(Canvas& c) {
     // Bottom left, on the line of the button hints (which are right-aligned).
-    drawPadRow(c, fonts_.bold, kMargin, kH - 26 - padIconHeight(48), 48, 16, pads_, kBg,
+    drawPadRow(c, fonts_.bold, compact43_ ? 276 : kMargin, kH - 26 - padIconHeight(48), 48, 16, pads_, kBg,
                fonts_.hasIcons ? &fonts_.icons : nullptr);
 }
 
@@ -130,19 +130,23 @@ void AppUi::drawTopBar(Canvas& c) {
     constexpr int kBadgeMargin = 13;
 #endif
 
-    drawLogo(c, kMargin + kLogoR, 72, kLogoR);
+    const int leftMargin = compact43_ ? 276 : kMargin;
+    drawLogo(c, leftMargin + kLogoR, 72, kLogoR);
 
-    int brandX = kMargin + kLogoR * 2 + 20;
-    if (hasCloudTime) {
-        fonts_.semibold.draw(c, tr(Str::CloudGaming), brandX, 42, kBrandPx, kWhite);
-        drawCloudTime(c, brandX, 72);
-    } else {
-        fonts_.semibold.draw(c, tr(Str::CloudGaming), brandX, 58, kBrandPx, kWhite);
+    if (!compact43_) {
+        int brandX = leftMargin + kLogoR * 2 + 20;
+        if (hasCloudTime) {
+            fonts_.semibold.draw(c, tr(Str::CloudGaming), brandX, 42, kBrandPx, kWhite);
+            drawCloudTime(c, brandX, 72);
+        } else {
+            fonts_.semibold.draw(c, tr(Str::CloudGaming), brandX, 58, kBrandPx, kWhite);
+        }
     }
 
     // Avatar (and centered Settings touch button on Android touchscreen devices)
     const bool hasTouch = platform::hasTouchscreen();
-    const int kAvatarRight = hasTouch ? (kW - 120) : (kW - kMargin);
+    const int rightEdge = compact43_ ? 1644 : (kW - kMargin);
+    const int kAvatarRight = hasTouch ? (compact43_ ? (rightEdge - 64) : (kW - 120)) : rightEdge;
     int x = kAvatarRight - kAvatar;
     int avatarY = 72 - kAvatar / 2;
     if (auto pic = images_.get(gamerpicUrl_, kAvatar, kAvatar)) {
@@ -154,7 +158,8 @@ void AppUi::drawTopBar(Canvas& c) {
     // Dedicated Settings touch button, shown only on touchscreen devices (Android touch)
     if (hasTouch) {
         constexpr int kBtnSz = 52;
-        Rect settingsBtn{kAvatarRight + (120 - kBtnSz) / 2, 46, kBtnSz, kBtnSz};
+        const int btnX = compact43_ ? (rightEdge - kBtnSz) : (kAvatarRight + (120 - kBtnSz) / 2);
+        Rect settingsBtn{btnX, 46, kBtnSz, kBtnSz};
         c.fillRect(settingsBtn, rgba(255, 255, 255, 18), 26);
         c.strokeRect(settingsBtn, rgba(255, 255, 255, 45), 1, 26);
         float scx = settingsBtn.x + 26.0f, scy = settingsBtn.y + 26.0f;
@@ -166,7 +171,7 @@ void AppUi::drawTopBar(Canvas& c) {
         c.strokeCircle(scx, scy, 9.5f, 3.5f, kWhite);
         c.fillCircle(scx, scy, 4.0f, rgba(20, 20, 20));
     }
-    if (!gamertag_.empty()) {
+    if (!gamertag_.empty() && !compact43_) {
         // The name; under it the gamerscore (its badge and the number, the
         // thousands grouped as the language writes them) and the Game Pass
         // plan, right-aligned to the picture as the Xbox app shows them.
@@ -236,10 +241,10 @@ void AppUi::drawHints(Canvas& c, const std::vector<std::pair<int, const char*>>&
             }
             return total;
         };
-        const int maxBudget = kW - 2 * kMargin - 260;
+        const int maxBudget = compact43_ ? (1368 - 220) : (kW - 2 * kMargin - 260);
         while (kPx > 16 && totalHintsW(kPx) > maxBudget) --kPx;
     }
-    int x = kW - kMargin;
+    int x = compact43_ ? 1644 : (kW - kMargin);
     const int y = kH - 64;
     for (auto it = hints.rbegin(); it != hints.rend(); ++it) {
         int itemRightX = x;
@@ -1100,6 +1105,83 @@ void AppUi::drawHome(Canvas& c, uint64_t nowMs) {
             const int left = (kW - kGridW) / 2;
             drawLoadingBar(c, left, 112, 420, nowMs);
         }
+        return;
+    }
+
+    if (compact43_) {
+        // Native 4:3 compact Home layout (1440x1080 centered viewport -> 1:1 square pixels on 640x480):
+        // shows 1 focused category at a time with 4 large, crisp game covers and large readable typography.
+        constexpr int kLeft = 276;
+        constexpr int kContentW = 1368;
+        if (focus) {
+            auto title = fonts_.bold.wrap(focus->name, 52, kContentW - 40, 1);
+            if (!title.empty()) fonts_.bold.draw(c, title[0], kLeft, 178, 52, kWhite);
+            std::string meta = focus->publisher;
+            for (size_t i = 0; i < focus->categories.size() && i < 2; ++i)
+                meta += (meta.empty() ? "" : "  \xE2\x80\xA2  ") + focus->categories[i];
+            fonts_.regular.drawTruncated(c, meta, kLeft, 256, 24, kContentW - 40, kGray);
+            auto desc = fonts_.regular.wrap(focus->description, 22, kContentW - 80, 2);
+            const int descStep = fonts_.scaleMetric(32);
+            for (size_t i = 0; i < desc.size(); ++i)
+                fonts_.regular.draw(c, desc[i], kLeft, 304 + static_cast<int>(i) * descStep, 22, kGray);
+        }
+
+        const size_t rIdx = static_cast<size_t>(std::clamp(focusRow_, 0, static_cast<int>(rows_.size()) - 1));
+        const GameRow& row = rows_[rIdx];
+        const int curCol = std::clamp(focusCol_[rIdx], 0, std::max(0, static_cast<int>(row.tiles.size()) - 1));
+
+        // Category header + (current / total) indicator
+        fonts_.bold.draw(c, row.title, kLeft, 456, 34, kWhite);
+        const int titleW = fonts_.bold.measure(row.title, 34);
+        const std::string counter = std::to_string(rIdx + 1) + "/" + std::to_string(rows_.size());
+        fonts_.semibold.draw(c, counter, kLeft + titleW + 20, 466, 24, kDim);
+
+        // 4 large square covers (316x316, gap 28 -> 1348px wide, centered inside [276..1644])
+        constexpr int kCard43 = 316;
+        constexpr int kGap43 = 28;
+        constexpr int kPitch43 = kCard43 + kGap43;
+        constexpr int kVisible = 4;
+        constexpr int kCardY = 520;
+        const int nTiles = static_cast<int>(row.tiles.size());
+        int startCol = 0;
+        if (nTiles > kVisible) {
+            startCol = std::clamp(curCol - 1, 0, nTiles - kVisible);
+        }
+        const int endCol = std::min(nTiles, startCol + kVisible);
+        for (int col = startCol; col < endCol; ++col) {
+            const int slot = col - startCol;
+            const int x = kLeft + 10 + slot * kPitch43;
+            const GameTile& t = row.tiles[static_cast<size_t>(col)];
+            const bool isFocused = (col == curCol);
+            if (auto img = images_.get(t.tileUrl, kCard43, kCard43)) {
+                c.drawImage(*img, x, kCardY, 255, 16);
+            } else {
+                c.fillRect({x, kCardY, kCard43, kCard43}, kPanel, 16);
+                auto wrapped = fonts_.semibold.wrap(t.name, 22, kCard43 - 24, 3);
+                for (size_t li = 0; li < wrapped.size(); ++li)
+                    fonts_.semibold.draw(c, wrapped[li], x + 12, kCardY + 24 + static_cast<int>(li) * 30, 22, kGray);
+            }
+            if (hidden_.count(t.productId)) c.fillRect({x, kCardY, kCard43, kCard43}, rgba(0, 0, 0, 120), 16);
+            if (isFocused) c.strokeRect({x - 8, kCardY - 8, kCard43 + 16, kCard43 + 16}, kWhite, 6, 20);
+            auto lbl = fonts_.semibold.wrap(t.name, 22, kCard43, 1);
+            if (!lbl.empty())
+                fonts_.semibold.draw(c, lbl[0], x, kCardY + kCard43 + 14, 22, isFocused ? kWhite : kGray);
+        }
+
+        c.fillRect({0, 0, kW, 140}, kBg);
+        c.gradientV({0, 140, kW, 16}, kBg, withAlpha(kBg, 0));
+        drawTopBar(c);
+        drawTabs(c);
+        drawLoadingBar(c, kLeft, 112, 420, nowMs);
+
+        c.gradientV({0, kH - 160, kW, 80}, withAlpha(kBg, 0), withAlpha(kBg, 245));
+        c.fillRect({0, kH - 80, kW, 80}, withAlpha(kBg, 245));
+        drawHints(c, {{kIconCross, tr(Str::Select)},
+                      {kIconTriangle, tr(Str::TabSearch)},
+                      {kIconOptions, tr(Str::Settings)},
+                      {kIconTouchpad, tr(Str::HoldSignOut)}});
+        drawPads(c);
+        drawToast(c, nowMs);
         return;
     }
 

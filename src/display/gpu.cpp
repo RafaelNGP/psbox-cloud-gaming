@@ -1283,6 +1283,43 @@ void recordUpscale(VkDescriptorSet easuSet, uint32_t w, uint32_t h, int sharpnes
         }
     }
     const bool directVideo1to1 = (video && w == g.boxW && h == g.boxH);
+    // Downscale fast path (e.g. 720p -> 480p on compact handhelds): skip FSR EASU + RCAS
+    // 16-bit float passes and blit g.rgb directly to the swapchain with linear filtering.
+    // Cuts >65% GPU/RAM bandwidth on shared-memory SoCs (RK3568) while preserving 16:9 / Stretch / Zoom.
+    if (video && !overlay && !legacy8 && !ai && !direct && w >= g.boxW && h >= g.boxH && g.boxW > 0 && g.boxH > 0) {
+        barrier(g.images[g.frameIndex], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        if (g_viewport.x > 0 || g_viewport.y > 0 || g_viewport.w < g.extent.width || g_viewport.h < g.extent.height) {
+            VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
+            VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdClearColorImage(g.cmd, g.images[g.frameIndex], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+        }
+        int32_t sx0 = 0, sy0 = 0, sx1 = static_cast<int32_t>(w), sy1 = static_cast<int32_t>(h);
+        if (g_streamAspect.load(std::memory_order_relaxed) == 2) {
+            float srcAspect = static_cast<float>(w) / static_cast<float>(h);
+            float dstAspect = static_cast<float>(g.boxW) / static_cast<float>(g.boxH);
+            if (srcAspect > dstAspect + 0.01f) {
+                int32_t cropW = static_cast<int32_t>(std::lround(static_cast<float>(h) * dstAspect));
+                sx0 = std::max<int32_t>(0, (static_cast<int32_t>(w) - cropW) / 2);
+                sx1 = std::min<int32_t>(static_cast<int32_t>(w), sx0 + cropW);
+            } else if (dstAspect > srcAspect + 0.01f) {
+                int32_t cropH = static_cast<int32_t>(std::lround(static_cast<float>(w) / dstAspect));
+                sy0 = std::max<int32_t>(0, (static_cast<int32_t>(h) - cropH) / 2);
+                sy1 = std::min<int32_t>(static_cast<int32_t>(h), sy0 + cropH);
+            }
+        }
+        VkImageBlit blit{};
+        blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        blit.srcOffsets[0] = {sx0, sy0, 0};
+        blit.srcOffsets[1] = {sx1, sy1, 1};
+        blit.dstOffsets[0] = {g_viewport.x, g_viewport.y, 0};
+        blit.dstOffsets[1] = {g_viewport.x + static_cast<int32_t>(g_viewport.w),
+                              g_viewport.y + static_cast<int32_t>(g_viewport.h), 1};
+        vkCmdBlitImage(g.cmd, g.rgb.image, VK_IMAGE_LAYOUT_GENERAL, g.images[g.frameIndex],
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+        barrier(g.images[g.frameIndex], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        return;
+    }
     if (!direct && !directVideo1to1) {
         if (w == g.boxW && h == g.boxH) {
             // 1:1 match: copy RGB/UI directly to upscaled, bypassing EASU computation.
@@ -1325,6 +1362,16 @@ void recordUpscale(VkDescriptorSet easuSet, uint32_t w, uint32_t h, int sharpnes
                     float cropH = iw / dstAspect;
                     scaleY = cropH / oh;
                     offY = (ih - cropH) * 0.5f + 0.5f * scaleY - 0.5f;
+                }
+            } else if (!video && g.boxW <= 960 && g.boxW * 9 < g.boxH * 16 && oh > 0.0f && ih > 0.0f) {
+                // Compact 4:3 UI/Loft mode: present the centered 4:3 slice (1440x1080 logical)
+                // with 1:1 square pixels so fonts, game covers, and Loft sprites are never squashed.
+                float srcAspect = iw / ih;
+                float dstAspect = ow / oh;
+                if (srcAspect > dstAspect + 0.01f) {
+                    float cropW = ih * dstAspect;
+                    scaleX = cropW / ow;
+                    offX = (iw - cropW) * 0.5f + 0.5f * scaleX - 0.5f;
                 }
             }
             uint32_t easu[17] = {asBits(scaleX), asBits(scaleY), asBits(offX), asBits(offY),

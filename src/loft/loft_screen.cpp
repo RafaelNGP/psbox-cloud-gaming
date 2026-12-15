@@ -3848,8 +3848,11 @@ void LoftScreen::update(uint64_t nowMs) {
         avatar_.tickPassive(dt);
 
         // Smooth camera zoom and pan (cameraX_/cameraY_ are top-left world coords in LoftRenderer)
-        const float targetZoom = (mode_ == Mode::Design) ? kDesignModeZoom
-                               : ((mode_ == Mode::Inventory) ? kDesignZoom : kNormalZoom);
+        float targetZoom = (mode_ == Mode::Design) ? kDesignModeZoom
+                         : ((mode_ == Mode::Inventory) ? kDesignZoom : kNormalZoom);
+        if (compact43_ && mode_ == Mode::Explore) {
+            targetZoom = kNormalZoom * 1.40f;
+        }
         const float alpha = 1.0f - std::exp(-8.0f * dt);
         cameraZoom_ += (targetZoom - cameraZoom_) * alpha;
 
@@ -3857,6 +3860,23 @@ void LoftScreen::update(uint64_t nowMs) {
         float focusWorldY = 5.4f * static_cast<float>(kTileSize);
         float screenFocusX = static_cast<float>(kVirtualW) * 0.5f;
         float screenFocusY = static_cast<float>(kTopBarH + (kVirtualH - kBottomHudH)) * 0.5f;
+
+        if (compact43_ && mode_ == Mode::Explore) {
+            // Follow the avatar smoothly inside the centered 1440x1080 4:3 viewport so the room
+            // fills 100% of compact 4:3 screens with large sprites and zero empty sidebars.
+            const float halfVisW = (1440.0f * 0.5f) / std::max(0.25f, cameraZoom_);
+            const float halfVisH = (static_cast<float>(kVirtualH - kTopBarH - kBottomHudH) * 0.5f) / std::max(0.25f, cameraZoom_);
+            const float roomMinX = 0.0f;
+            const float roomMaxX = static_cast<float>(map_.width()) * static_cast<float>(kTileSize);
+            const float roomMinY = -2.2f * static_cast<float>(kTileSize);
+            const float roomMaxY = static_cast<float>(map_.height()) * static_cast<float>(kTileSize);
+            const float minFx = roomMinX + halfVisW;
+            const float maxFx = roomMaxX - halfVisW;
+            const float minFy = roomMinY + halfVisH;
+            const float maxFy = roomMaxY - halfVisH;
+            focusWorldX = (minFx < maxFx) ? std::clamp(avatar_.x(), minFx, maxFx) : (roomMinX + roomMaxX) * 0.5f;
+            focusWorldY = (minFy < maxFy) ? std::clamp(avatar_.y(), minFy, maxFy) : (roomMinY + roomMaxY) * 0.5f;
+        }
 
         if (mode_ == Mode::Design) {
             const ui::Rect drawer = designDrawerRect(kVirtualW, kVirtualH);
@@ -6562,7 +6582,9 @@ void LoftScreen::renderTopBar(ui::Canvas& canvas, uint64_t nowMs) {
     canvas.fillRect({0, kTopBarH - 1, cw, 1}, ui::rgba(255, 255, 255, 28));
 
     // Left: Official PSBox brand mark & player tag
-    int x = 32;
+    const int leftMargin = compact43_ ? 264 : 32;
+    const int rightLimit = compact43_ ? 1656 : cw;
+    int x = leftMargin;
     ui::drawBrandMark(canvas, static_cast<float>(x) + 16.0f, static_cast<float>(kTopBarH) * 0.5f, 16.0f);
 
     x += 44;
@@ -6594,7 +6616,7 @@ void LoftScreen::renderTopBar(ui::Canvas& canvas, uint64_t nowMs) {
     if (onlineAccount_ && !waitingForAccount_ && dailySpinState_.canSpin && mode_ != Mode::DailyWheel) {
         const std::string spinLbl = loftText("Roleta Diária");
         const int sw = fonts_.semibold.measure(spinLbl, 14) + 34;
-        if (x + sw < cw - 300) {
+        if (x + sw < rightLimit - 300) {
             ui::Rect spinPill{x, 24, sw, 28};
             canvas.fillRect(spinPill, ui::rgba(251, 191, 36, 30), 14);
             canvas.strokeRect(spinPill, ui::rgba(251, 191, 36, 138), 1, 14);
@@ -6639,7 +6661,7 @@ void LoftScreen::renderGoldHud(ui::Canvas& canvas, uint64_t nowMs, GoldHud style
     const bool showBalance = style == GoldHud::Loft || (style == GoldHud::BoosterShop && !showCredit);
     if (!showBalance && !showCredit) return;
 
-    const int rightX = canvas.width() - 32;
+    const int rightX = compact43_ ? 1656 : (canvas.width() - 32);
     int creditRightX = rightX;
     if (showBalance) {
         const ui::Rect goldPill{rightX - 274, y - 1, 274, 40};
@@ -6750,10 +6772,11 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
 
     if (!statusText.empty()) {
         const int statusPx = 16;
-        const int maxStatusW = std::max(240, cw / 2 - 80);
+        const int leftX = compact43_ ? 264 : 32;
+        const int maxStatusW = compact43_ ? 460 : std::max(240, cw / 2 - 80);
         const int rawStatusW = fonts_.semibold.measure(statusText, statusPx) + 48;
         const int pillW = std::min(maxStatusW, rawStatusW);
-        ui::Rect statusPill{32, cy - 18, pillW, 36};
+        ui::Rect statusPill{leftX, cy - 18, pillW, 36};
         canvas.fillRect(statusPill, ui::rgba(255, 255, 255, 18), 18);
         canvas.strokeRect(statusPill, ui::rgba(255, 255, 255, 42), 1, 18);
         canvas.fillCircle(static_cast<float>(statusPill.x + 17), static_cast<float>(cy), 5.0f, dotColor);
@@ -6909,7 +6932,7 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
             break;
     }
 
-    drawHudHintsRight(canvas, fonts_, cw - 32, cy, hints);
+    drawHudHintsRight(canvas, fonts_, compact43_ ? 1656 : (cw - 32), cy, hints);
 }
 
 void LoftScreen::renderToast(ui::Canvas& canvas) {

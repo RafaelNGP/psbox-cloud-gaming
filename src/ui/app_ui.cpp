@@ -1575,7 +1575,10 @@ void AppUi::enterQueueLoftLocked(std::function<void()>& outNudge) {
 void AppUi::openLoftLocked(const std::string& profilePath, std::function<void()>& outNudge) {
     if (!settings_.loftEnabled) return;
     leaveLoftIfOpenLocked();
-    if (!loft_) loft_ = std::make_unique<xc::loft::LoftScreen>(fonts_);
+    if (!loft_) {
+        loft_ = std::make_unique<xc::loft::LoftScreen>(fonts_);
+        loft_->setCompact43(compact43_);
+    }
     const std::string path = !profilePath.empty() ? profilePath : resolvedLoftProfilePathLocked();
     if (onlineLoft_ && profilePath.empty() && !loftXuid_.empty() && !path.empty() &&
         !platform::dataDir().empty() && !fs::exists(path)) {
@@ -1659,7 +1662,10 @@ void AppUi::closeLoftLocked() {
 xc::loft::LoftScreen* AppUi::loftScreen() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!settings_.loftEnabled) return nullptr;
-    if (!loft_) loft_ = std::make_unique<xc::loft::LoftScreen>(fonts_);
+    if (!loft_) {
+        loft_ = std::make_unique<xc::loft::LoftScreen>(fonts_);
+        loft_->setCompact43(compact43_);
+    }
     return loft_.get();
 }
 
@@ -2247,6 +2253,14 @@ Screen AppUi::screen() const {
 
 void AppUi::invalidate() {
     std::lock_guard<std::mutex> lock(mutex_);
+    dirty_ = true;
+}
+
+void AppUi::setCompact43(bool on) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (compact43_ == on) return;
+    compact43_ = on;
+    if (loft_) loft_->setCompact43(on);
     dirty_ = true;
 }
 

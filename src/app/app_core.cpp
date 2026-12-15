@@ -1082,19 +1082,22 @@ bool coreStartup() {
     }
     g_ui->setCaps(uiCaps());
     int uiScaleDiv = 1;
+    bool compact43 = false;
     {
         int physW = 0, physH = 0;
         display::physicalSize(physW, physH);
         if (physW > 0 && physH > 0) {
             if (physW <= 640 && physH <= 360) uiScaleDiv = 3;
             else if (physW <= 960 && physH <= 540) uiScaleDiv = 2;
+            compact43 = (physW <= 960 && physW * 9 < physH * 16);
         }
         if (uiScaleDiv > 1) {
-            XC_LOGI("display: capping UI canvas render to %ux%u (scaleDiv=%d for %dx%d screen)",
+            XC_LOGI("display: capping UI canvas render to %ux%u (scaleDiv=%d, compact43=%d for %dx%d screen)",
                     display::kWidth / static_cast<unsigned>(uiScaleDiv),
-                    display::kHeight / static_cast<unsigned>(uiScaleDiv), uiScaleDiv, physW, physH);
+                    display::kHeight / static_cast<unsigned>(uiScaleDiv), uiScaleDiv, compact43 ? 1 : 0, physW, physH);
         }
     }
+    g_ui->setCompact43(compact43);
     g_core->canvas.emplace(display::kWidth, display::kHeight, ui::rgba(0, 0, 0, 0), uiScaleDiv);
     if (shell::caps().window && input::anyPadCaps().kind == input::PadKind::None) {
         ui::g_keyboardHints = true;

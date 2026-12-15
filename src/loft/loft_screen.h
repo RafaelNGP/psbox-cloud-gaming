@@ -105,6 +105,7 @@ public:
     explicit LoftScreen(const ui::Fonts& fonts);
 
     void open(const std::string& profilePath = "", const std::string& gamertag = "Player", bool online = false);
+    void setCompact43(bool on) { compact43_ = on; }
     void applyOnlineSnapshot(const json::Value& snapshot);
     void close();
     bool saveProfile();
@@ -430,6 +431,7 @@ private:
     int dailySpinFocusBtn_ = 0; // 0=Spin CTA, 1=Close/Back
     std::string dailySpinErrorMsg_;
     Mode tcgReturnMode_ = Mode::Explore;
+    bool compact43_ = false;
 };
 
 } // namespace xc::loft

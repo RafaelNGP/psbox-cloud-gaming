@@ -569,6 +569,7 @@ public:
     // The capabilities in force (UiCaps); the focus leaves a row that goes
     // away. Any thread.
     void setCaps(const UiCaps& caps);
+    void setCompact43(bool on);
     UiCaps caps() const;
 
     // --- UI thread -----------------------------------------------------------
@@ -996,6 +997,7 @@ private:
     void enterQueueLoftLocked(std::function<void()>& outNudge);
     bool launchQueued_ = false;
     bool loftDuringLaunch_ = false;
+    bool compact43_ = false;
     uint64_t queuedLoftFadeStart_ = 0;
     void leaveLoftIfOpenLocked();
     void closeLoftLocked();
