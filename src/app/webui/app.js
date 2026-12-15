@@ -1658,6 +1658,64 @@ applyStudioLayout();
 initStudioDraggableModules();
 syncStudioControls();
 
+// Android Dual-Screen companion mode (?dualscreen=1)
+const isDualScreen = (function() {
+  try {
+    return new URLSearchParams(window.location.search).get('dualscreen') === '1';
+  } catch (e) {
+    return false;
+  }
+})();
+if (isDualScreen && document.body) {
+  document.body.classList.add('dualscreen');
+}
+
+let dualLeaveArmedTimer = null;
+function sendStreamAction(action) {
+  fetch('/api/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: action })
+  }).then(() => {
+    if (typeof showToast === 'function') {
+      showToast(action === 'xbox_guide' ? 'Botão Xbox enviado' : 'Comando enviado');
+    }
+  }).catch(() => {});
+}
+
+function confirmEndStream() {
+  const btn = document.getElementById('btnDualLeave');
+  if (!btn) {
+    sendStreamAction('end_session');
+    return;
+  }
+  if (!btn.classList.contains('armed')) {
+    btn.classList.add('armed');
+    btn.textContent = '⚠️ Confirmar Sair';
+    if (dualLeaveArmedTimer) clearTimeout(dualLeaveArmedTimer);
+    dualLeaveArmedTimer = setTimeout(() => {
+      btn.classList.remove('armed');
+      btn.textContent = '🔴 Sair do Jogo';
+      dualLeaveArmedTimer = null;
+    }, 3500);
+    return;
+  }
+  if (dualLeaveArmedTimer) {
+    clearTimeout(dualLeaveArmedTimer);
+    dualLeaveArmedTimer = null;
+  }
+  btn.classList.remove('armed');
+  btn.textContent = '🔴 Sair do Jogo';
+  sendStreamAction('end_session');
+}
+
+function toggleDualSleep(on) {
+  const ov = document.getElementById('dualSleepOverlay');
+  if (!ov) return;
+  if (on) ov.classList.add('active');
+  else ov.classList.remove('active');
+}
+
 // Periodic streaming state poll and PS5 <-> WebUI settings version sync
 let isCurrentlyStreaming = false;
 function pollStreamingState() {
@@ -1668,6 +1726,9 @@ function pollStreamingState() {
       const overlay = document.getElementById('searchOverlay');
       if (overlay) overlay.style.display = streaming ? 'flex' : 'none';
       if (searchInput) searchInput.disabled = streaming;
+      if (isDualScreen) {
+        switchTab(streaming ? 'stream' : 'search');
+      }
     }
     if (data.settingsVersion !== undefined && data.settingsVersion !== lastSettingsVersion) {
       lastSettingsVersion = data.settingsVersion;

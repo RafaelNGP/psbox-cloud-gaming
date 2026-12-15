@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.hardware.display.DisplayManager;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
@@ -51,6 +52,31 @@ public class MainActivity extends SDLActivity {
     private static native void nativeOnSystemKeyboardResult(boolean accepted, String text);
     private static AlertDialog sKeyboardDialog = null;
 
+    private DisplayManager mDisplayManager = null;
+    private DualScreenPresentation mDualScreenPresentation = null;
+    private int mSecondaryDisplayId = Display.INVALID_DISPLAY;
+    private final DisplayManager.DisplayListener mDisplayListener = new DisplayManager.DisplayListener() {
+        @Override
+        public void onDisplayAdded(int displayId) {
+            runOnUiThread(() -> updateSecondaryDisplay());
+        }
+
+        @Override
+        public void onDisplayRemoved(int displayId) {
+            runOnUiThread(() -> {
+                if (displayId == mSecondaryDisplayId) {
+                    dismissSecondaryDisplay();
+                }
+                updateSecondaryDisplay();
+            });
+        }
+
+        @Override
+        public void onDisplayChanged(int displayId) {
+            runOnUiThread(() -> updateSecondaryDisplay());
+        }
+    };
+
     @Override
     protected String[] getLibraries() {
         return new String[] { "SDL3", "main" };
@@ -76,6 +102,7 @@ public class MainActivity extends SDLActivity {
         disableDefaultFocusHighlight();
         setDisplayRefreshRate(60.0f);
         checkAndRequestStartupPermissions();
+        initSecondaryDisplaySupport();
     }
 
     @Override
@@ -89,6 +116,7 @@ public class MainActivity extends SDLActivity {
         setImmersiveFullscreen();
         disableDefaultFocusHighlight();
         setDisplayRefreshRate(60.0f);
+        updateSecondaryDisplay();
         if (sPendingUpdateApkPath != null) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 PackageManager pm = getPackageManager();
@@ -118,6 +146,7 @@ public class MainActivity extends SDLActivity {
         }
         sIsForeground = false;
         updateWifiLock();
+        dismissSecondaryDisplay();
         super.onPause();
     }
 
@@ -126,7 +155,78 @@ public class MainActivity extends SDLActivity {
         sStreamingActive = false;
         sIsForeground = false;
         updateWifiLock();
+        dismissSecondaryDisplay();
+        if (mDisplayManager != null) {
+            try {
+                mDisplayManager.unregisterDisplayListener(mDisplayListener);
+            } catch (Throwable ignored) {
+            }
+            mDisplayManager = null;
+        }
         super.onDestroy();
+    }
+
+    private void initSecondaryDisplaySupport() {
+        try {
+            mDisplayManager = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+            if (mDisplayManager != null) {
+                mDisplayManager.registerDisplayListener(mDisplayListener, null);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "initSecondaryDisplaySupport failed: " + t.getMessage());
+        }
+    }
+
+    private Display findSecondaryPresentationDisplay() {
+        if (mDisplayManager == null) return null;
+        int primaryId = Display.DEFAULT_DISPLAY;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Display cur = getDisplay();
+            if (cur != null) primaryId = cur.getDisplayId();
+        }
+        Display[] displays = mDisplayManager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION);
+        if (displays != null) {
+            for (Display d : displays) {
+                if (d != null && d.isValid() && d.getDisplayId() != primaryId) {
+                    return d;
+                }
+            }
+        }
+        return null;
+    }
+
+    private void updateSecondaryDisplay() {
+        if (!sIsForeground || isFinishing() || isDestroyed()) return;
+        Display secondary = findSecondaryPresentationDisplay();
+        if (secondary == null) {
+            dismissSecondaryDisplay();
+            return;
+        }
+        if (mDualScreenPresentation != null && mDualScreenPresentation.isShowing()
+                && mSecondaryDisplayId == secondary.getDisplayId()) {
+            return;
+        }
+        dismissSecondaryDisplay();
+        try {
+            DualScreenPresentation pres = new DualScreenPresentation(this, secondary);
+            pres.show();
+            mDualScreenPresentation = pres;
+            mSecondaryDisplayId = secondary.getDisplayId();
+            Log.i(TAG, "Dual-screen SmartGlass active on display " + mSecondaryDisplayId
+                    + " (" + secondary.getName() + ")");
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not show DualScreenPresentation: " + t.getMessage());
+            mDualScreenPresentation = null;
+            mSecondaryDisplayId = Display.INVALID_DISPLAY;
+        }
+    }
+
+    private void dismissSecondaryDisplay() {
+        if (mDualScreenPresentation != null) {
+            mDualScreenPresentation.cleanup();
+            mDualScreenPresentation = null;
+        }
+        mSecondaryDisplayId = Display.INVALID_DISPLAY;
     }
 
     // --- 1. Edge-to-Edge & Cutout Inset Configuration ---

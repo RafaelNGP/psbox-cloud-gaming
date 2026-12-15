@@ -35,7 +35,10 @@
       <span class="brand-subtitle" id="brandSubtitle">Smartglass WebUI</span>
     </div>
   </div>
-  <span class="badge">v{{XC_APP_VERSION}}</span>
+  <div class="header-actions">
+    <button type="button" id="btnDualSleep" class="btn-dual-sleep" onclick="toggleDualSleep(true)" title="Apagar tela inferior">🌙</button>
+    <span class="badge">v{{XC_APP_VERSION}}</span>
+  </div>
 </header>
 
 <div class="nav-tabs">
@@ -178,6 +181,13 @@
 
   <!-- TAB: STREAM (JOGO ATUAL) -->
   <div id="tab-stream" class="tab-pane" style="display:none;">
+    <div id="dualQuickBar" class="card dual-quick-bar">
+      <div class="dual-quick-grid">
+        <button type="button" class="btn-quick btn-quick-xbox" onclick="sendStreamAction('xbox_guide')">🟢 Botão Xbox</button>
+        <button type="button" class="btn-quick btn-quick-dim" onclick="toggleDualSleep(true)">🌙 Apagar Tela</button>
+        <button type="button" class="btn-quick btn-quick-leave" id="btnDualLeave" onclick="confirmEndStream()">🔴 Sair do Jogo</button>
+      </div>
+    </div>
     <div class="card">
       <h2>📺 Jogo Atual & Telemetria</h2>
       <p>Métricas da transmissão em tempo real, atualizadas a cada segundo. Somente leitura. <span id="telState" class="tel-state">--</span></p>
@@ -697,6 +707,9 @@
 </div>
 
 <div id="toast" class="toast">Alterações salvas com sucesso!</div>
+<div id="dualSleepOverlay" class="dual-sleep-overlay" onclick="toggleDualSleep(false)">
+  <div class="dual-sleep-hint">Toque para acordar a tela SmartGlass</div>
+</div>
 
 <script>
 {{XC_WEBUI_SCRIPT}}</script>
