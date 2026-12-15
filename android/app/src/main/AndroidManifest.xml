@@ -42,6 +42,16 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".SmartGlassActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.rafaelngp.psbox.smartglass"
+            android:resizeableActivity="true"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density"
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />
+
         <provider
             android:name=".UpdateApkProvider"
             android:authorities="com.rafaelngp.psbox.updateprovider"

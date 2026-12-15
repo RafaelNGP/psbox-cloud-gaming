@@ -55,8 +55,8 @@ public class MainActivity extends SDLActivity {
     private static native void nativeOnSystemKeyboardResult(boolean accepted, String text);
     private static AlertDialog sKeyboardDialog = null;
 
+    private static volatile MainActivity sMainInstance = null;
     private DisplayManager mDisplayManager = null;
-    private DualScreenPresentation mDualScreenPresentation = null;
     private int mSecondaryDisplayId = Display.INVALID_DISPLAY;
     private boolean mBrowserOnSecondary = false;
     private final Handler mUiHandler = new Handler(Looper.getMainLooper());
@@ -100,6 +100,7 @@ public class MainActivity extends SDLActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        sMainInstance = this;
         if (getWindow() != null) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         }
@@ -163,7 +164,6 @@ public class MainActivity extends SDLActivity {
         }
         sIsForeground = false;
         updateWifiLock();
-        dismissSecondaryDisplay();
         super.onPause();
     }
 
@@ -173,6 +173,9 @@ public class MainActivity extends SDLActivity {
         sIsForeground = false;
         updateWifiLock();
         dismissSecondaryDisplay();
+        if (sMainInstance == this) {
+            sMainInstance = null;
+        }
         if (mDisplayManager != null) {
             try {
                 mDisplayManager.unregisterDisplayListener(mDisplayListener);
@@ -242,46 +245,81 @@ public class MainActivity extends SDLActivity {
 
     private void updateSecondaryDisplay() {
         if (!sIsForeground || isFinishing() || isDestroyed() || mBrowserOnSecondary) return;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         int primaryId = getCurrentDisplayId();
         Display secondary = findSecondaryDisplay();
         if (secondary == null || secondary.getDisplayId() == primaryId) {
             dismissSecondaryDisplay();
             return;
         }
-        if (mDualScreenPresentation != null && mDualScreenPresentation.isShowing()
-                && mSecondaryDisplayId == secondary.getDisplayId()) {
+        int targetSecId = secondary.getDisplayId();
+        if (SmartGlassActivity.getRunningDisplayId() == targetSecId) {
+            mSecondaryDisplayId = targetSecId;
             return;
         }
-        dismissSecondaryDisplay();
         try {
-            DualScreenPresentation pres = new DualScreenPresentation(this, secondary);
-            pres.show();
-            mDualScreenPresentation = pres;
-            mSecondaryDisplayId = secondary.getDisplayId();
-            Log.i(TAG, "Dual-screen SmartGlass active on display " + mSecondaryDisplayId
+            // Launch SmartGlassActivity on the other display. Unlike Presentation,
+            // an Activity with setLaunchDisplayId works on BOTH Display 0 and Display 2
+            // (even when Display 0 does not carry FLAG_PRESENTATION, as on Anbernic RG DS).
+            Intent intent = new Intent(this, SmartGlassActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            ActivityOptions opts = ActivityOptions.makeBasic();
+            opts.setLaunchDisplayId(targetSecId);
+            startActivity(intent, opts.toBundle());
+            mSecondaryDisplayId = targetSecId;
+            Log.i(TAG, "Dual-screen SmartGlassActivity launched on display " + mSecondaryDisplayId
                     + " (" + secondary.getName() + "), primary=" + primaryId);
         } catch (Throwable t) {
-            Log.w(TAG, "Could not show DualScreenPresentation on display "
-                    + secondary.getDisplayId() + ": " + t.getMessage());
-            mDualScreenPresentation = null;
+            Log.w(TAG, "Could not launch SmartGlassActivity on display " + targetSecId + ": " + t.getMessage());
             mSecondaryDisplayId = Display.INVALID_DISPLAY;
         }
+    }
+
+    public static void requestSwapScreens() {
+        MainActivity act = sMainInstance;
+        if (act != null && !act.isFinishing() && !act.isDestroyed()) {
+            act.runOnUiThread(() -> act.swapScreens());
+        }
+    }
+
+    public static boolean forwardGamepadKeyEvent(KeyEvent event) {
+        MainActivity act = sMainInstance;
+        if (act != null && !act.isFinishing() && !act.isDestroyed()) {
+            act.runOnUiThread(() -> act.dispatchKeyEvent(event));
+            return true;
+        }
+        return false;
     }
 
     public void swapScreens() {
         Display other = findSecondaryDisplay();
         if (other == null) return;
-        int targetId = other.getDisplayId();
-        Log.i(TAG, "Swapping primary display from " + getCurrentDisplayId() + " to " + targetId);
-        dismissSecondaryDisplay();
+        final int oldPrimaryId = getCurrentDisplayId();
+        final int newPrimaryId = other.getDisplayId();
+        Log.i(TAG, "Swapping screens: MainActivity " + oldPrimaryId + " -> " + newPrimaryId
+                + ", SmartGlass -> " + oldPrimaryId);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
-                Intent intent = new Intent(this, MainActivity.class);
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-                ActivityOptions opts = ActivityOptions.makeBasic();
-                opts.setLaunchDisplayId(targetId);
-                startActivity(intent, opts.toBundle());
-                scheduleSecondaryDisplayUpdate(450L);
+                // 1. Move MainActivity to the other display
+                Intent mainIntent = new Intent(this, MainActivity.class);
+                mainIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                ActivityOptions mainOpts = ActivityOptions.makeBasic();
+                mainOpts.setLaunchDisplayId(newPrimaryId);
+                startActivity(mainIntent, mainOpts.toBundle());
+
+                // 2. Move SmartGlassActivity to the previous primary display right after
+                mUiHandler.postDelayed(() -> {
+                    try {
+                        Intent sgIntent = new Intent(this, SmartGlassActivity.class);
+                        sgIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                        ActivityOptions sgOpts = ActivityOptions.makeBasic();
+                        sgOpts.setLaunchDisplayId(oldPrimaryId);
+                        startActivity(sgIntent, sgOpts.toBundle());
+                        mSecondaryDisplayId = oldPrimaryId;
+                    } catch (Throwable t) {
+                        Log.w(TAG, "swapScreens SmartGlass move failed: " + t.getMessage());
+                    }
+                }, 300L);
             } catch (Throwable t) {
                 Log.w(TAG, "swapScreens failed: " + t.getMessage());
                 scheduleSecondaryDisplayUpdate(300L);
@@ -302,10 +340,7 @@ public class MainActivity extends SDLActivity {
                 if (secondary != null) {
                     act.runOnUiThread(() -> {
                         try {
-                            // Open sign-in / web links on the OTHER screen so PSBox stays live
-                            // on the main screen and automatically updates once login completes.
                             act.mBrowserOnSecondary = true;
-                            act.dismissSecondaryDisplay();
                             ActivityOptions opts = ActivityOptions.makeBasic();
                             opts.setLaunchDisplayId(secondary.getDisplayId());
                             act.startActivity(intent, opts.toBundle());
@@ -329,10 +364,7 @@ public class MainActivity extends SDLActivity {
 
     private void dismissSecondaryDisplay() {
         mUiHandler.removeCallbacks(mDeferredSecondaryUpdate);
-        if (mDualScreenPresentation != null) {
-            mDualScreenPresentation.cleanup();
-            mDualScreenPresentation = null;
-        }
+        SmartGlassActivity.closeIfRunning();
         mSecondaryDisplayId = Display.INVALID_DISPLAY;
     }
 

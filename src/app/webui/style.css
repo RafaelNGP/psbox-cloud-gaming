@@ -792,6 +792,13 @@ body.dualscreen {
   padding-bottom: 62px;
   overflow-x: hidden;
 }
+body.dualscreen,
+body.dualscreen * {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  transition: none !important;
+  animation: none !important;
+}
 body.dualscreen header {
   display: flex !important;
   padding: 6px 10px;

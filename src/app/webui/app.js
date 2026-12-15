@@ -657,6 +657,9 @@ function initWs() {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     ws = new WebSocket(proto + '//' + location.host + '/ws');
     ws.onmessage = (ev) => {
+      if (typeof dualSleepActive !== 'undefined' && dualSleepActive) return;
+      const streamTab = document.getElementById('tab-stream');
+      if (!streamTab || streamTab.style.display === 'none') return;
       try {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'telemetry' && msg.stats) {
@@ -1730,16 +1733,19 @@ function confirmEndStream() {
   sendStreamAction('end_session');
 }
 
+let dualSleepActive = false;
 function toggleDualSleep(on) {
+  dualSleepActive = !!on;
   const ov = document.getElementById('dualSleepOverlay');
   if (!ov) return;
-  if (on) ov.classList.add('active');
+  if (dualSleepActive) ov.classList.add('active');
   else ov.classList.remove('active');
 }
 
 // Periodic streaming state poll and PS5 <-> WebUI settings version sync
 let isCurrentlyStreaming = false;
 function pollStreamingState() {
+  if (dualSleepActive) return;
   fetch('/api/status').then(r => r.json()).then(data => {
     const streaming = !!data.streaming;
     if (streaming !== isCurrentlyStreaming) {
@@ -1758,7 +1764,7 @@ function pollStreamingState() {
     }
   }).catch(() => {});
 }
-setInterval(pollStreamingState, 1500);
+setInterval(pollStreamingState, isDualScreen ? 2500 : 1500);
 pollStreamingState();
 
 // Gamepad keepalive while gamepad tab is open (300ms ensures held buttons never drop)

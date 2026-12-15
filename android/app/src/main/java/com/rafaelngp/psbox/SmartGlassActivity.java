@@ -1,7 +1,7 @@
 package com.rafaelngp.psbox;
 
 import android.annotation.SuppressLint;
-import android.app.Presentation;
+import android.app.Activity;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Point;
@@ -27,30 +27,31 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
+import java.lang.ref.WeakReference;
+
 /**
- * Companion SmartGlass WebUI shown automatically on secondary Android displays
- * (dual-screen handhelds such as Anbernic RG DS / Ayaneo Pocket DS / Surface Duo,
- * or external USB-C displays). Hosts the local embedded PSBox web server
- * (http://127.0.0.1:8080/?dualscreen=1) while forwarding physical gamepad keys
- * back to the main SDL activity so gameplay on the primary display never loses input.
+ * Companion SmartGlass Activity hosted on whichever Android display is NOT running
+ * MainActivity (works symmetrically on Display 0 and Display 2 of dual-screen handhelds
+ * like Anbernic RG DS, where Display 0 does not carry FLAG_PRESENTATION).
  */
-public class DualScreenPresentation extends Presentation {
-    private static final String TAG = "PSBoxDualScreen";
+public class SmartGlassActivity extends Activity {
+    private static final String TAG = "PSBoxSmartGlass";
     private static final String SMARTGLASS_URL = "http://127.0.0.1:8080/?dualscreen=1";
     private static final long RETRY_DELAY_MS = 750L;
 
-    private final MainActivity parentActivity;
+    private static volatile WeakReference<SmartGlassActivity> sInstance = new WeakReference<>(null);
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WebView webView;
-    private boolean dismissed = false;
+    private boolean destroyed = false;
     private boolean loadedOnce = false;
     private boolean pageError = false;
 
     private final Runnable retryLoad = new Runnable() {
         @Override
         public void run() {
-            if (dismissed || webView == null) return;
-            Log.i(TAG, "retrying SmartGlass WebUI load on secondary display");
+            if (destroyed || webView == null) return;
+            Log.i(TAG, "retrying SmartGlass WebUI load");
             pageError = false;
             webView.loadUrl(SMARTGLASS_URL);
         }
@@ -59,21 +60,49 @@ public class DualScreenPresentation extends Presentation {
     private class DualScreenJsBridge {
         @JavascriptInterface
         public void swapScreens() {
-            if (parentActivity != null) {
-                parentActivity.runOnUiThread(() -> parentActivity.swapScreens());
-            }
+            MainActivity.requestSwapScreens();
         }
     }
 
-    public DualScreenPresentation(MainActivity outerContext, Display display) {
-        super(outerContext, display);
-        this.parentActivity = outerContext;
+    public static void closeIfRunning() {
+        SmartGlassActivity inst = sInstance.get();
+        if (inst != null && !inst.isFinishing() && !inst.isDestroyed()) {
+            inst.runOnUiThread(() -> {
+                try {
+                    inst.finish();
+                } catch (Throwable ignored) {
+                }
+            });
+        }
+    }
+
+    public static int getRunningDisplayId() {
+        SmartGlassActivity inst = sInstance.get();
+        if (inst == null || inst.isFinishing() || inst.isDestroyed()) {
+            return Display.INVALID_DISPLAY;
+        }
+        return inst.currentDisplayId();
+    }
+
+    private int currentDisplayId() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Display d = getDisplay();
+            if (d != null) return d.getDisplayId();
+        }
+        WindowManager wm = getWindowManager();
+        if (wm != null) {
+            @SuppressWarnings("deprecation")
+            Display d = wm.getDefaultDisplay();
+            if (d != null) return d.getDisplayId();
+        }
+        return Display.DEFAULT_DISPLAY;
     }
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        sInstance = new WeakReference<>(this);
 
         Window win = getWindow();
         if (win != null) {
@@ -82,16 +111,14 @@ public class DualScreenPresentation extends Presentation {
             win.getDecorView().setBackgroundColor(Color.parseColor("#0b0d10"));
         }
 
-        FrameLayout root = new FrameLayout(getContext());
+        FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.parseColor("#0b0d10"));
 
-        webView = new WebView(getContext());
+        webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor("#0b0d10"));
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
-        // Do NOT use setLoadWithOverviewMode(true): on 4" 640x480 screens (e.g. RG DS)
-        // overview mode zooms out to desktop width and makes text unreadable.
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(false);
         settings.setBuiltInZoomControls(false);
@@ -99,8 +126,14 @@ public class DualScreenPresentation extends Presentation {
         settings.setSupportZoom(false);
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
 
-        // Adapt text zoom for compact 4"-5" screens so labels remain crisp and legible.
-        Display d = getDisplay();
+        Display d = null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            d = getDisplay();
+        } else if (getWindowManager() != null) {
+            @SuppressWarnings("deprecation")
+            Display def = getWindowManager().getDefaultDisplay();
+            d = def;
+        }
         if (d != null) {
             Point sz = new Point();
             @SuppressWarnings("deprecation")
@@ -108,7 +141,7 @@ public class DualScreenPresentation extends Presentation {
             d.getRealSize(sz);
             int minDim = Math.min(sz.x, sz.y);
             if (minDim > 0 && minDim <= 540) {
-                settings.setTextZoom(115);
+                settings.setTextZoom(112);
             } else if (minDim > 0 && minDim <= 800) {
                 settings.setTextZoom(105);
             }
@@ -138,14 +171,14 @@ public class DualScreenPresentation extends Presentation {
                 if (!pageError && url != null && url.startsWith("http://127.0.0.1:8080")) {
                     loadedOnce = true;
                     handler.removeCallbacks(retryLoad);
-                    Log.i(TAG, "SmartGlass WebUI loaded on secondary display");
+                    Log.i(TAG, "SmartGlass WebUI loaded on display " + currentDisplayId());
                 }
             }
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 super.onReceivedError(view, request, error);
-                if (request != null && request.isForMainFrame() && !dismissed) {
+                if (request != null && request.isForMainFrame() && !destroyed) {
                     pageError = true;
                     view.loadDataWithBaseURL(null,
                             "<html><body style='background:#0b0d10;color:#9ca3af;font-family:sans-serif;"
@@ -166,32 +199,38 @@ public class DualScreenPresentation extends Presentation {
 
         applyImmersive();
         webView.loadUrl(SMARTGLASS_URL);
+        Log.i(TAG, "SmartGlassActivity created on display " + currentDisplayId());
     }
 
     @Override
-    protected void onStart() {
-        super.onStart();
+    protected void onResume() {
+        super.onResume();
         applyImmersive();
-        if (webView != null && !loadedOnce) {
-            handler.removeCallbacks(retryLoad);
-            handler.postDelayed(retryLoad, 300L);
+        if (webView != null) {
+            webView.onResume();
+            if (!loadedOnce) {
+                handler.removeCallbacks(retryLoad);
+                handler.postDelayed(retryLoad, 300L);
+            }
         }
+    }
+
+    @Override
+    protected void onPause() {
+        if (webView != null) webView.onPause();
+        super.onPause();
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) {
-            applyImmersive();
-        }
+        if (hasFocus) applyImmersive();
     }
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        // Keep physical gamepad input routed to the main SDL activity on the primary screen
-        // even after the player taps controls on the bottom SmartGlass screen.
-        if (event != null && isGamepadKeyEvent(event) && parentActivity != null) {
-            return parentActivity.dispatchKeyEvent(event);
+        if (event != null && isGamepadKeyEvent(event)) {
+            if (MainActivity.forwardGamepadKeyEvent(event)) return true;
         }
         return super.dispatchKeyEvent(event);
     }
@@ -228,8 +267,9 @@ public class DualScreenPresentation extends Presentation {
         }
     }
 
-    public void cleanup() {
-        dismissed = true;
+    @Override
+    protected void onDestroy() {
+        destroyed = true;
         handler.removeCallbacksAndMessages(null);
         if (webView != null) {
             try {
@@ -240,9 +280,9 @@ public class DualScreenPresentation extends Presentation {
             }
             webView = null;
         }
-        try {
-            if (isShowing()) dismiss();
-        } catch (Throwable ignored) {
+        if (sInstance.get() == this) {
+            sInstance = new WeakReference<>(null);
         }
+        super.onDestroy();
     }
 }
