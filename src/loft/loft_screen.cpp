@@ -5710,7 +5710,7 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
             if (pointInRect(x, y, box)) {
                 auto inv = collectInventoryItems(map_);
                 const int listY = box.y + 74;
-                const int rowH = (box.w >= 700) ? 72 : 44;
+                const int rowH = (box.w >= 700) ? 124 : 44;
                 const int listH = box.h - 146;
                 const int maxRows = std::max(1, listH / rowH);
                 const int start = std::clamp(invFocusIdx_ - maxRows / 2, 0, std::max(0, static_cast<int>(inv.size()) - maxRows));
@@ -5808,7 +5808,7 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
 
             auto inv = collectInventoryItems(map_);
             int listY = box.y + 74;
-            int rowH = (box.w >= 700) ? 72 : 44;
+            int rowH = (box.w >= 700) ? 124 : 44;
             int listH = box.h - 146;
             int maxRows = std::max(1, listH / rowH);
             int start = std::clamp(invFocusIdx_ - maxRows / 2, 0, std::max(0, static_cast<int>(inv.size()) - maxRows));
@@ -7255,15 +7255,16 @@ void LoftScreen::renderInventoryDrawer(ui::Canvas& canvas) {
     const ui::Rect box = inventoryDrawerRect(canvas.width(), canvas.height(), map_.inventory().size(), compact43_);
     drawModalFrame(canvas, box, carryingActive_ ? kEmeraldBorder : kBorderMuted);
 
-    fonts_.bold.draw(canvas, loftText("Inventário"), box.x + 18, box.y + 16, 22, kTextPrimary);
+    const bool bigCards = (box.w >= 700);
+    fonts_.bold.draw(canvas, loftText("Inventário"), box.x + 20, box.y + 14, bigCards ? 28 : 22, kTextPrimary);
     fonts_.regular.draw(canvas, loftText(carryingActive_ ? "Escolha o local na sala" : "Somente itens guardados"),
-                        box.x + 18, box.y + 44, 14, kTextDim);
-    canvas.fillRect({box.x + 14, box.y + 66, box.w - 28, 1}, ui::rgba(255, 255, 255, 24));
+                        box.x + 20, box.y + (bigCards ? 48 : 44), bigCards ? 17 : 14, kTextDim);
+    canvas.fillRect({box.x + 14, box.y + (bigCards ? 74 : 66), box.w - 28, 1}, ui::rgba(255, 255, 255, 24));
 
     auto inv = collectInventoryItems(map_);
-    const int listY = box.y + 74;
-    const int listH = box.h - 146;
-    const int rowH = (box.w >= 700) ? 72 : 44;
+    const int listY = box.y + (bigCards ? 84 : 74);
+    const int listH = box.h - (bigCards ? 164 : 146);
+    const int rowH = bigCards ? 124 : 44;
     const int maxRows = std::max(1, listH / rowH);
 
     if (inv.empty()) {
@@ -7303,8 +7304,8 @@ void LoftScreen::renderInventoryDrawer(ui::Canvas& canvas) {
                 canvas.fillRect(row, kRowBg, 10);
             }
 
-            const int namePx = (rowH >= 64) ? 20 : 16;
-            const int countPx = (rowH >= 64) ? 20 : 16;
+            const int namePx = (rowH >= 100) ? 28 : ((rowH >= 64) ? 20 : 16);
+            const int countPx = (rowH >= 100) ? 28 : ((rowH >= 64) ? 20 : 16);
             const std::string countTxt = "x" + std::to_string(qty);
             const int cw = fonts_.bold.measure(countTxt, countPx);
             fonts_.bold.draw(canvas, countTxt, row.x + row.w - cw - 16,
@@ -7324,15 +7325,15 @@ void LoftScreen::renderInventoryDrawer(ui::Canvas& canvas) {
 
             int textX = row.x + 12;
             if (spec) {
-                const int iconBoxSz = (rowH >= 64) ? 54 : 32;
-                const ui::Rect iconBox{row.x + 10, row.y + (row.h - iconBoxSz) / 2, iconBoxSz, iconBoxSz};
-                canvas.fillRect(iconBox, ui::rgba(10, 15, 26, 220), 8);
-                canvas.strokeRect(iconBox, ui::rgba(71, 85, 105, 120), 1, 8);
+                const int iconBoxSz = (rowH >= 100) ? 94 : ((rowH >= 64) ? 54 : 32);
+                const ui::Rect iconBox{row.x + 14, row.y + (row.h - iconBoxSz) / 2, iconBoxSz, iconBoxSz};
+                canvas.fillRect(iconBox, ui::rgba(10, 15, 26, 220), 12);
+                canvas.strokeRect(iconBox, ui::rgba(71, 85, 105, 140), 1, 12);
                 LoftRenderer::drawFurnitureThumbnail(
                     canvas, fonts_,
-                    {iconBox.x + 3, iconBox.y + 3, iconBox.w - 6, iconBox.h - 6},
+                    {iconBox.x + 4, iconBox.y + 4, iconBox.w - 8, iconBox.h - 8},
                     *spec, 0.0f, c1, c2);
-                textX = iconBox.x + iconBox.w + 14;
+                textX = iconBox.x + iconBox.w + 20;
             }
             if (c1 != 0 || c2 != 0) {
                 const float cy = static_cast<float>(row.y + row.h / 2);
@@ -9896,7 +9897,7 @@ uint32_t LoftScreen::recommendedFrameIntervalMs() const {
         !pendingGoldCredits_.empty()) {
         return 33; // 30 FPS smooth walking & placement on RK3568
     }
-    return 200; // 5 FPS when standing idle in the Loft room
+    return 66; // 15 FPS when standing idle so TV equalizer & arcade road animations stay smooth!
 }
 
 bool LoftScreen::needsSecondaryRedraw(uint64_t nowMs) const {
@@ -9940,7 +9941,7 @@ void LoftScreen::renderSecondaryTopBar(ui::Canvas& canvas, uint64_t nowMs) {
         ui::Rect backBtn{x, 13, 146, 46};
         canvas.fillRect(backBtn, ui::rgba(30, 41, 59, 235), 12);
         canvas.strokeRect(backBtn, ui::rgba(148, 163, 184, 150), 1, 12);
-        const std::string lbl = std::string("<  ") + loftText("Voltar");
+        const std::string lbl = loftText("Voltar");
         const int lw = fonts_.bold.measure(lbl, 18);
         fonts_.bold.draw(canvas, lbl, backBtn.x + (backBtn.w - lw) / 2,
                          fonts_.bold.centeredY(backBtn.y, backBtn.h, 18), 18, kTextPrimary);
@@ -9990,20 +9991,127 @@ void LoftScreen::renderSecondaryHub(ui::Canvas& canvas, uint64_t nowMs) {
         const char* label;
         const char* sub;
         ui::Color accent;
-        bool isExit;
-        bool isGold;
+        ui::Color bgTint;
     };
+    // 9 distinct, non-repeating UX color identities + crisp large thematic icons!
     const std::array<HubTileDef, 9> kTiles = {{
-        {"Inventário", "Seus móveis", kEmerald, false, false},
-        {"Design", "Piso, parede e janela", kAccentBlue, false, false},
-        {"Loja do Loft", "Comprar móveis", kGold, false, false},
-        {"Editar Avatar", "Estilo e cores", ui::rgba(168, 85, 247), false, false},
-        {"Roleta Diária", "Prêmio diário", kGold, false, true},
-        {"Configurações", "Luz e conta", ui::rgba(148, 163, 184), false, false},
-        {"Enviar Feedback", "Sugestões e bugs", kEmerald, false, false},
-        {"Apoiar o Projeto", "PSBox Gold", kGold, false, true},
-        {"Sair do Loft", "Voltar ao início", kDanger, true, false},
+        {"Inventário",       "Seus móveis",            ui::rgba(16, 185, 129),  ui::rgba(13, 38, 36, 240)},  // Emerald
+        {"Design",           "Piso, parede e janela",  ui::rgba(56, 189, 248),  ui::rgba(14, 34, 52, 240)},  // Sky Blue
+        {"Loja do Loft",     "Comprar móveis",         ui::rgba(249, 115, 22),  ui::rgba(46, 28, 16, 240)},  // Warm Orange
+        {"Editar Avatar",    "Estilo e cores",         ui::rgba(168, 85, 247),  ui::rgba(34, 20, 52, 240)},  // Violet
+        {"Roleta Diária",    "Prêmio diário",          ui::rgba(250, 204, 21),  ui::rgba(44, 34, 14, 240)},  // Gold
+        {"Configurações",    "Luz e conta",            ui::rgba(148, 163, 184), ui::rgba(22, 30, 44, 240)},  // Steel Slate
+        {"Enviar Feedback",  "Sugestões e bugs",       ui::rgba(45, 212, 191),  ui::rgba(14, 40, 44, 240)},  // Teal Cyan
+        {"Apoiar o Projeto", "PSBox Gold",             ui::rgba(244, 114, 182), ui::rgba(48, 18, 36, 240)},  // Rose Pink
+        {"Sair do Loft",     "Voltar ao início",       ui::rgba(239, 68, 68),   ui::rgba(48, 16, 20, 240)},  // Crimson
     }};
+
+    // Cache the player's live Avatar portrait for tile #3 (Edit Avatar)
+    static AvatarConfig sHubAvatarCfg{};
+    static ui::Image sHubAvatarImg{};
+    static bool sHubAvatarReady = false;
+    const auto& curAv = map_.avatarConfig();
+    if (!sHubAvatarReady ||
+        sHubAvatarCfg.skinColor != curAv.skinColor ||
+        sHubAvatarCfg.hairStyle != curAv.hairStyle ||
+        sHubAvatarCfg.hairColor != curAv.hairColor ||
+        sHubAvatarCfg.eyeStyle != curAv.eyeStyle ||
+        sHubAvatarCfg.eyeColor != curAv.eyeColor ||
+        sHubAvatarCfg.mouthStyle != curAv.mouthStyle ||
+        sHubAvatarCfg.outfitStyle != curAv.outfitStyle ||
+        sHubAvatarCfg.outfitColor != curAv.outfitColor) {
+        sHubAvatarCfg = curAv;
+        sHubAvatarImg = LoftRenderer::renderAvatarSprite(sHubAvatarCfg, Facing::Down, 64);
+        sHubAvatarReady = true;
+    }
+
+    auto drawHubIcon = [&](int idx, const ui::Rect& ib, ui::Color accent) {
+        const float cx = ib.x + ib.w * 0.5f;
+        const float cy = ib.y + ib.h * 0.5f;
+        canvas.fillRect(ib, ui::rgba(8, 13, 22, 215), 18);
+        canvas.strokeRect(ib, ui::withAlpha(accent, 185), 2, 18);
+
+        switch (idx) {
+            case 0: { // Inventory: Cozy wooden storage chest
+                const ui::Rect body{ib.x + 14, ib.y + 32, ib.w - 28, ib.h - 46};
+                const ui::Rect lid{ib.x + 12, ib.y + 18, ib.w - 24, 18};
+                canvas.fillRect(body, ui::rgba(146, 92, 46), 6);
+                canvas.fillRect(lid, ui::rgba(180, 118, 62), 6);
+                canvas.fillRect({ib.x + 12, ib.y + 32, ib.w - 24, 5}, accent, 2);
+                canvas.fillRect({static_cast<int>(cx) - 7, ib.y + 29, 14, 14}, kGold, 3);
+                break;
+            }
+            case 1: { // Room Design: Paint roller
+                canvas.fillRect({ib.x + 16, ib.y + 18, ib.w - 36, 20}, accent, 6);
+                canvas.fillRect({ib.x + 20, ib.y + 22, ib.w - 44, 6}, ui::rgba(224, 242, 254), 3);
+                canvas.line(ib.x + ib.w - 20.0f, ib.y + 28.0f, ib.x + ib.w - 14.0f, ib.y + 28.0f, 4.0f, ui::rgba(203, 213, 225));
+                canvas.line(ib.x + ib.w - 14.0f, ib.y + 28.0f, ib.x + ib.w - 14.0f, cy + 8.0f, 4.0f, ui::rgba(203, 213, 225));
+                canvas.line(ib.x + ib.w - 14.0f, cy + 8.0f, cx, cy + 8.0f, 4.0f, ui::rgba(203, 213, 225));
+                canvas.fillRect({static_cast<int>(cx) - 6, static_cast<int>(cy) + 8, 12, 26}, ui::rgba(245, 158, 11), 5);
+                break;
+            }
+            case 2: { // Loft Shop: Storefront awning + bag
+                for (int s = 0; s < 4; ++s) {
+                    const int sw = (ib.w - 24) / 4;
+                    canvas.fillRect({ib.x + 12 + s * sw, ib.y + 16, sw, 18},
+                                    (s % 2 == 0) ? accent : ui::rgba(255, 247, 237), 3);
+                }
+                canvas.fillRect({ib.x + 16, ib.y + 34, ib.w - 32, ib.h - 48}, ui::rgba(254, 215, 170), 5);
+                canvas.fillRect({ib.x + 24, ib.y + 42, ib.w - 48, 22}, ui::rgba(30, 41, 59), 4);
+                break;
+            }
+            case 3: { // Edit Avatar: Live real Avatar Portrait!
+                if (sHubAvatarImg.w > 0) {
+                    LoftRenderer::drawScaledSubImage(canvas, sHubAvatarImg, {12, 4, 40, 40},
+                                                     {ib.x + 6, ib.y + 6, ib.w - 12, ib.h - 12}, 255);
+                }
+                break;
+            }
+            case 4: { // Daily Wheel: Colorful fortune wheel + pointer
+                canvas.fillCircle(cx, cy + 2.0f, 26.0f, ui::rgba(250, 204, 21));
+                canvas.fillCircle(cx, cy + 2.0f, 22.0f, ui::rgba(239, 68, 68));
+                canvas.fillCircle(cx, cy + 2.0f, 16.0f, ui::rgba(56, 189, 248));
+                canvas.fillCircle(cx, cy + 2.0f, 10.0f, ui::rgba(16, 185, 129));
+                canvas.fillCircle(cx, cy + 2.0f, 5.0f, ui::rgba(255, 255, 255));
+                canvas.line(cx - 22.0f, cy + 2.0f, cx + 22.0f, cy + 2.0f, 2.0f, ui::rgba(255, 255, 255, 160));
+                canvas.line(cx, cy - 20.0f, cx, cy + 24.0f, 2.0f, ui::rgba(255, 255, 255, 160));
+                canvas.fillCircle(cx, ib.y + 13.0f, 6.0f, kGold);
+                break;
+            }
+            case 5: { // Settings: Mechanical gear cog
+                for (int t = 0; t < 8; ++t) {
+                    const float ang = static_cast<float>(t) * 0.785398f;
+                    canvas.line(cx + std::cos(ang) * 14.0f, cy + std::sin(ang) * 14.0f,
+                                cx + std::cos(ang) * 24.0f, cy + std::sin(ang) * 24.0f, 7.0f, accent);
+                }
+                canvas.fillCircle(cx, cy, 17.0f, accent);
+                canvas.fillCircle(cx, cy, 8.0f, ui::rgba(12, 18, 30));
+                break;
+            }
+            case 6: { // Send Feedback: Speech bubble
+                canvas.fillRect({ib.x + 14, ib.y + 18, ib.w - 28, ib.h - 42}, accent, 12);
+                canvas.fillCircle(ib.x + 26.0f, ib.y + ib.h - 22.0f, 7.0f, accent);
+                canvas.fillRect({ib.x + 24, ib.y + 29, ib.w - 48, 4}, ui::rgba(10, 26, 30), 2);
+                canvas.fillRect({ib.x + 24, ib.y + 39, ib.w - 60, 4}, ui::rgba(10, 26, 30), 2);
+                break;
+            }
+            case 7: { // Support the Project: Radiant Heart + Gold Sparkle
+                canvas.fillCircle(cx - 10.0f, cy - 6.0f, 13.0f, accent);
+                canvas.fillCircle(cx + 10.0f, cy - 6.0f, 13.0f, accent);
+                canvas.fillCircle(cx, cy + 4.0f, 14.0f, accent);
+                canvas.fillCircle(cx, cy + 14.0f, 7.0f, accent);
+                canvas.fillCircle(ib.x + ib.w - 18.0f, ib.y + 18.0f, 5.0f, kGold);
+                break;
+            }
+            case 8: { // Leave Loft: Exit door + arrow
+                canvas.strokeRect({ib.x + 16, ib.y + 14, 30, ib.h - 28}, ui::rgba(254, 202, 202), 3, 5);
+                canvas.line(cx - 2.0f, cy, ib.x + ib.w - 14.0f, cy, 5.0f, accent);
+                canvas.line(ib.x + ib.w - 24.0f, cy - 10.0f, ib.x + ib.w - 14.0f, cy, 4.0f, accent);
+                canvas.line(ib.x + ib.w - 24.0f, cy + 10.0f, ib.x + ib.w - 14.0f, cy, 4.0f, accent);
+                break;
+            }
+        }
+    };
 
     const bool showFocus = (mode_ == Mode::StartMenu);
     const int invCount = static_cast<int>(collectInventoryItems(map_).size());
@@ -10014,23 +10122,24 @@ void LoftScreen::renderSecondaryHub(ui::Canvas& canvas, uint64_t nowMs) {
         const bool sel = showFocus && (startMenuIdx_ == i);
         const bool wheelReady = (i == 4 && onlineAccount_ && !waitingForAccount_ && dailySpinState_.canSpin);
 
-        canvas.fillRect({r.x + 2, r.y + 5, r.w, r.h}, ui::rgba(0, 0, 0, 110), 20);
-        ui::Color bg = def.isExit ? ui::rgba(46, 18, 24, 238)
-                                  : (sel ? ui::rgba(28, 44, 72, 244) : ui::rgba(19, 28, 46, 238));
-        ui::Color border = sel ? kGold
-                               : (wheelReady ? kGold
-                                             : (def.isExit ? ui::rgba(239, 68, 68, 165)
-                                                           : (def.isGold ? ui::rgba(251, 191, 36, 130)
-                                                                         : ui::rgba(62, 82, 118, 150))));
-        canvas.fillRect(r, bg, 20);
-        canvas.strokeRect(r, border, (sel || wheelReady) ? 3 : 2, 20);
-        // Accent bar along top of each tile
-        canvas.fillRect({r.x + 20, r.y + 14, 52, 6}, def.accent, 3);
+        canvas.fillRect({r.x + 2, r.y + 6, r.w, r.h}, ui::rgba(0, 0, 0, 125), 22);
+        if (sel || wheelReady) {
+            canvas.fillRect({r.x - 3, r.y - 3, r.w + 6, r.h + 6}, ui::withAlpha(sel ? kGold : def.accent, 95), 25);
+        }
+        canvas.fillRect(r, def.bgTint, 22);
+        canvas.strokeRect(r, sel ? kGold : ui::withAlpha(def.accent, wheelReady ? 245 : 155),
+                          (sel || wheelReady) ? 3 : 2, 22);
 
+        // Large centered Icon Badge on top half of tile
+        constexpr int kIconSz = 82;
+        const ui::Rect iconBox{r.x + (r.w - kIconSz) / 2, r.y + 28, kIconSz, kIconSz};
+        drawHubIcon(i, iconBox, def.accent);
+
+        // Centered Title & Subtitle below icon
         const std::string title = loftText(def.label);
-        fonts_.bold.drawTruncated(canvas, title, r.x + 22, r.y + r.h / 2 - 22, 26, r.w - 44,
-                                  def.isExit ? ui::rgba(254, 202, 202)
-                                             : (def.isGold ? ui::rgba(253, 230, 138) : kTextPrimary));
+        const int tw = fonts_.bold.measure(title, 25);
+        fonts_.bold.drawTruncated(canvas, title, r.x + std::max(16, (r.w - tw) / 2), r.y + 132, 25, r.w - 32,
+                                  (i == 8) ? ui::rgba(254, 202, 202) : kTextPrimary);
 
         std::string sub = loftText(def.sub);
         if (i == 0 && invCount > 0) {
@@ -10043,14 +10152,15 @@ void LoftScreen::renderSecondaryHub(ui::Canvas& canvas, uint64_t nowMs) {
                 if (rem > 0) sub = formatCountdownCompact(rem);
             }
         }
-        fonts_.semibold.drawTruncated(canvas, sub, r.x + 22, r.y + r.h / 2 + 16, 17, r.w - 44,
-                                      wheelReady ? kGold : kTextDim);
+        const int sw = fonts_.semibold.measure(sub, 17);
+        fonts_.semibold.drawTruncated(canvas, sub, r.x + std::max(16, (r.w - sw) / 2), r.y + 170, 17, r.w - 32,
+                                      wheelReady ? kGold : ui::withAlpha(def.accent, 215));
 
         if (wheelReady) {
             const std::string badge = loftText("GRÁTIS");
             const int bw = fonts_.bold.measure(badge, 14) + 22;
-            const ui::Rect br{r.x + r.w - bw - 16, r.y + 14, bw, 28};
-            canvas.fillRect(br, ui::rgba(251, 191, 36, 48), 14);
+            const ui::Rect br{r.x + r.w - bw - 14, r.y + 14, bw, 28};
+            canvas.fillRect(br, ui::rgba(250, 204, 21, 56), 14);
             canvas.strokeRect(br, kGold, 1, 14);
             fonts_.bold.draw(canvas, badge, br.x + 11, fonts_.bold.centeredY(br.y, br.h, 14), 14, kGold);
         }
@@ -10094,7 +10204,7 @@ void LoftScreen::renderSecondaryUno(ui::Canvas& canvas, float /*nowSec*/) {
     canvas.fillRect(exitBtn, ui::rgba(52, 20, 22, 235), 12);
     canvas.strokeRect(exitBtn, ui::rgba(239, 68, 68, 175), 1, 12);
     {
-        const std::string lbl = std::string("<  ") + loftText("Sair");
+        const std::string lbl = loftText("Sair");
         const int lw = fonts_.bold.measure(lbl, 18);
         fonts_.bold.draw(canvas, lbl, exitBtn.x + (exitBtn.w - lw) / 2,
                          fonts_.bold.centeredY(exitBtn.y, exitBtn.h, 18), 18, kTextPrimary);
