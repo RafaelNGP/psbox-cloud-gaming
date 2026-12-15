@@ -452,8 +452,8 @@ WebServer::HttpResponse WebServer::handleRequest(const std::string& method, cons
             static bool s_tableLoaded = false;
             if (!s_tableLoaded) {
                 s_tableLoaded = true;
-                if (!fs::readFile(platform::assetDir() + "/loft/tcg/arena/tavern.jpg", s_tableJpg)) {
-                    fs::readFile(platform::assetDir() + "/loft/tcg/arena/tavern-aligned.jpg", s_tableJpg);
+                if (!fs::readFile(platform::assetDir() + "/loft/tcg/arena/wood_table.jpg", s_tableJpg)) {
+                    fs::readFile(platform::assetDir() + "/loft/tcg/arena/tavern.jpg", s_tableJpg);
                 }
             }
             if (s_tableJpg.empty()) {

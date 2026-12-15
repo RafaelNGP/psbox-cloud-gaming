@@ -914,6 +914,11 @@ static std::string playOnce(auth::AuthManager& am, xcloud::GssvClient& gssv, con
         } else {
             res = g_settings.resolution;
         }
+        if (res == "best") {
+            int physW = 0, physH = 0;
+            display::physicalSize(physW, physH);
+            if (physH > 0 && physH <= 540) res = "720p";
+        }
         bool isBest = (res == "best" || res == "1440p");
         // "Best" asks for the top tier every time, nothing measured or
         // remembered: the service gives what the plan and the game allow

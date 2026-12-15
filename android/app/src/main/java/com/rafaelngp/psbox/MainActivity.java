@@ -56,6 +56,7 @@ public class MainActivity extends SDLActivity {
     private static AlertDialog sKeyboardDialog = null;
 
     private static volatile MainActivity sMainInstance = null;
+    private static volatile boolean sInitialTopMoveDone = false;
     private DisplayManager mDisplayManager = null;
     private int mSecondaryDisplayId = Display.INVALID_DISPLAY;
     private boolean mBrowserOnSecondary = false;
@@ -110,6 +111,17 @@ public class MainActivity extends SDLActivity {
         setDisplayRefreshRate(60.0f);
         checkAndRequestStartupPermissions();
         initSecondaryDisplaySupport();
+        // On dual-screen handhelds (e.g. Anbernic RG DS where Display 0 is the bottom touchscreen
+        // and Display 2 is the top display), move MainActivity directly to the top display on cold
+        // start so games, Loft, and TCG always open on the top screen with zero flicker.
+        if (!sInitialTopMoveDone && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && getCurrentDisplayId() == Display.DEFAULT_DISPLAY) {
+            Display sec = findSecondaryDisplay();
+            if (sec != null && sec.getDisplayId() != Display.DEFAULT_DISPLAY) {
+                sInitialTopMoveDone = true;
+                mUiHandler.post(this::swapScreens);
+            }
+        }
     }
 
     @Override

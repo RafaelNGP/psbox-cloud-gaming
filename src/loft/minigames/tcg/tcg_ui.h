@@ -319,7 +319,8 @@ private:
         SelectEnemySlot = 4,
         SelectAttackTarget = 5,
         SelectGraveyardCard = 6,
-        SelectFreeEnergyAttach = 7
+        SelectFreeEnergyAttach = 7,
+        BrowseEnemyBoard = 8
     };
 
     enum class DuelPhase : uint8_t {

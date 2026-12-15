@@ -412,19 +412,20 @@ struct BoosterLayout {
     explicit BoosterLayout(bool c43 = false) : compact43(c43) {
         if (compact43) {
             backBtn = {264, 996, 176, 58};
-            weeklyPanel = {264, 656, 524, 404};
-            weeklyCardW = 152;
-            weeklyCardH = 216;
-            weeklyGap = 14;
-            weeklyStartX = 264 + (524 - (3 * 152 + 2 * 14)) / 2;
-            buyBtn = {1040, 989, 616, 68};
+            weeklyPanel = {264, 560, 560, 412};
+            weeklyCardW = 160;
+            weeklyCardH = 224;
+            weeklyGap = 16;
+            weeklyStartX = 264 + (560 - (3 * 160 + 2 * 16)) / 2;
+            packIdle = {1102, 148, 308, 440};
+            buyBtn = {856, 989, 800, 68};
         }
     }
     ui::Rect weeklyCard(int slot) const {
-        return {weeklyStartX + slot * (weeklyCardW + weeklyGap), 746, weeklyCardW, weeklyCardH};
+        return {weeklyStartX + slot * (weeklyCardW + weeklyGap), compact43 ? 650 : 746, weeklyCardW, weeklyCardH};
     }
     ui::Rect weeklyBuyBtn(int slot) const {
-        return {weeklyStartX + slot * (weeklyCardW + weeklyGap), 974, weeklyCardW, 38};
+        return {weeklyStartX + slot * (weeklyCardW + weeklyGap), compact43 ? 884 : 974, weeklyCardW, 38};
     }
     ui::Rect weeklyZoomTag(int slot) const {
         const auto cr = weeklyCard(slot);
@@ -949,33 +950,35 @@ struct AlbumLayout {
 
     explicit AlbumLayout(bool c43 = false) : compact43(c43) {
         if (compact43) {
+            // In DS dual-screen mode, the bottom screen IS the full real-time inspector,
+            // so the top screen dedicates 100% of [264..1656] to full-size Deck + Collection grids!
             backBtn = {264, 8, 140, 40};
             goldPill = {1384, 8, 272, 40};
-            inspPanel = {264, 112, 254, 922};
-            inspCardRect = {274, 200, 234, 328};
-            kwLinkRect = {454, 380, 48, 48};
-            statsBoxRect = {274, 560, 234, 94};
-            inspAddRemRect = {274, 676, 234, 54};
-            inspBtnAdd = {274, 676, 117, 54};
-            inspBtnRem = {391, 676, 117, 54};
-            inspBtnZoom = {274, 746, 234, 54};
-            deckHeaderRect = {530, 110, 658, 126};
-            editDeckBtn = {544, 155, 36, 36};
-            deckSwitchBtn = {530, 250, 212, 44};
-            sortDeckBtn = {748, 250, 146, 44};
-            autoCompleteBtn = {900, 250, 148, 44};
-            clearDeckBtn = {1054, 250, 134, 44};
-            gridArea = {530, 308, 646, 730};
-            cellW = 122;
-            cellH = 171;
-            colGap = 8;
-            rowGap = 12;
-            rightDock = {1202, 116, 454, 918};
-            collectionArea = {1210, 252, 438, 774};
-            colCellW = 136;
-            colCellH = 190;
-            colCellGapX = 10;
-            colCellGapY = 12;
+            inspPanel = {0, 0, 0, 0};
+            inspCardRect = {0, 0, 0, 0};
+            kwLinkRect = {0, 0, 0, 0};
+            statsBoxRect = {0, 0, 0, 0};
+            inspAddRemRect = {0, 0, 0, 0};
+            inspBtnAdd = {0, 0, 0, 0};
+            inspBtnRem = {0, 0, 0, 0};
+            inspBtnZoom = {0, 0, 0, 0};
+            deckHeaderRect = {264, 72, 810, 120};
+            editDeckBtn = {278, 114, 36, 36};
+            deckSwitchBtn = {264, 204, 260, 44};
+            sortDeckBtn = {532, 204, 178, 44};
+            autoCompleteBtn = {718, 204, 182, 44};
+            clearDeckBtn = {908, 204, 166, 44};
+            gridArea = {264, 262, 810, 780};
+            cellW = 152;
+            cellH = 213;
+            colGap = 10;
+            rowGap = 14;
+            rightDock = {1094, 72, 562, 970};
+            collectionArea = {1104, 208, 540, 826};
+            colCellW = 170;
+            colCellH = 238;
+            colCellGapX = 14;
+            colCellGapY = 14;
         }
     }
 
@@ -1056,22 +1059,24 @@ struct AlbumCatalogLayout {
 
     explicit AlbumCatalogLayout(bool c43 = false) : compact43(c43) {
         if (compact43) {
-            backBtn = {264, 16, 140, 44};
-            catalogRibbonRect = {444, 16, 732, 44};
+            // In DS dual-screen mode, the bottom screen IS the full real-time inspector,
+            // so the top screen dedicates 100% of [264..1656] to a giant 6x3 card binder!
+            backBtn = {264, 16, 132, 44};
+            catalogRibbonRect = {408, 16, 700, 44};
             goldPill = {1384, 16, 272, 44};
-            elemRibbonRect = {264, 138, 356, 46};
-            kindRibbonRect = {628, 138, 356, 46};
-            sortRibbonRect = {992, 138, 204, 46};
-            gridArea = {264, 194, 932, 816};
-            cellW = 146;
-            cellH = 204;
-            colGap = 10;
-            rowGap = 16;
-            rightDock = {1212, 130, 444, 904};
-            progCardRect = {1230, 146, 408, 62};
-            inspCardRect = {1242, 196, 384, 538};
-            kwLinkRect = {1554, 480, 62, 62};
-            inspSplitRect = {1230, 876, 408, 58};
+            elemRibbonRect = {264, 80, 520, 46};
+            kindRibbonRect = {796, 80, 520, 46};
+            sortRibbonRect = {1328, 80, 328, 46};
+            gridArea = {264, 144, 1380, 916};
+            cellW = 216;
+            cellH = 302;
+            colGap = 15;
+            rowGap = 18;
+            rightDock = {0, 0, 0, 0};
+            progCardRect = {0, 0, 0, 0};
+            inspCardRect = {0, 0, 0, 0};
+            kwLinkRect = {0, 0, 0, 0};
+            inspSplitRect = {0, 0, 0, 0};
         }
     }
 
@@ -7148,7 +7153,16 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
             } else if (duelMode_ == DuelInputMode::BrowseBoard) {
                 if (nav.left) duelBoardSlot_ = (duelBoardSlot_ + 3) % 4;
                 else if (nav.right) duelBoardSlot_ = (duelBoardSlot_ + 1) % 4;
-                else if (nav.down || nav.back) {
+                else if (nav.up) {
+                    duelMode_ = DuelInputMode::BrowseEnemyBoard;
+                    duelTargetSlot_ = duelBoardSlot_;
+                    if (duelTargetSlot_ < 0 || duelTargetSlot_ >= 4 ||
+                        !opp.creatures[static_cast<size_t>(duelTargetSlot_)].has_value()) {
+                        for (int s = 0; s < 4; ++s) {
+                            if (opp.creatures[static_cast<size_t>(s)].has_value()) { duelTargetSlot_ = s; break; }
+                        }
+                    }
+                } else if (nav.down || nav.back) {
                     duelMode_ = DuelInputMode::BrowseHand;
                     setDuelPhase(DuelPhase::Main, false);
                 } else if (nav.triangle) {
@@ -7177,6 +7191,17 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                         }
                     } else if (!why.empty()) {
                         showNotice(why, 2.4f);
+                    }
+                }
+            } else if (duelMode_ == DuelInputMode::BrowseEnemyBoard) {
+                if (nav.left) duelTargetSlot_ = (duelTargetSlot_ + 3) % 4;
+                else if (nav.right) duelTargetSlot_ = (duelTargetSlot_ + 1) % 4;
+                else if (nav.down || nav.back) {
+                    duelMode_ = DuelInputMode::BrowseBoard;
+                } else if (nav.accept) {
+                    if (duelTargetSlot_ >= 0 && duelTargetSlot_ < 4 &&
+                        opp.creatures[static_cast<size_t>(duelTargetSlot_)].has_value()) {
+                        zoomMode_ = (zoomMode_ == CardZoomMode::Off) ? CardZoomMode::Card80 : CardZoomMode::Off;
                     }
                 }
             }
@@ -8853,6 +8878,7 @@ void TcgUi::resolveCardInspector(const TcgCardDef*& outDef, bool& outFoil, bool&
     }
 
     if (duelMode_ == DuelInputMode::SelectEnemySlot ||
+        duelMode_ == DuelInputMode::BrowseEnemyBoard ||
         (duelMode_ == DuelInputMode::SelectAttackTarget && duelTargetSlot_ >= 0)) {
         if (duelTargetSlot_ >= 0 && duelTargetSlot_ < 4 && opp.creatures[static_cast<size_t>(duelTargetSlot_)].has_value()) {
             const auto& cr = *opp.creatures[static_cast<size_t>(duelTargetSlot_)];
@@ -10440,31 +10466,63 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         }
 
         using ui::Str;
-        drawLobbyArt(canvas, 8, {0, 0, kW, kH});
-        const auto ink = ui::rgba(69, 39, 24);
-        constexpr Str elements[] = {Str::TcgFire, Str::TcgFrost, Str::TcgNature, Str::TcgLight, Str::TcgShadow};
-        constexpr Str rarities[] = {Str::TcgCommon, Str::TcgUncommon, Str::TcgRare, Str::TcgEpic, Str::TcgLegendary};
-        fonts.bold.drawTruncated(canvas, ui::tr(Str::TcgCollection), 1305, 410, 24, 221, ink);
-        fonts.bold.drawTruncated(canvas, ui::tr(Str::TcgOdds), 1574, 410, 24, 230, ink);
-        int ownedInSet = 0;
-        for (int count : elemOwned) ownedInSet += count;
-        fonts.bold.draw(canvas, std::to_string(ownedInSet) + "/" + std::to_string(totalCatalogCards),
-                        1305, 452, 32, ink);
-        auto bookRow = [&](int x, int y, Str label, const std::string& value) {
-            const int valueWidth = fonts.semibold.measure(value, 20);
-            fonts.regular.drawTruncated(canvas, ui::tr(label), x, y, 20, 223 - valueWidth - 9, ink);
-            fonts.semibold.draw(canvas, value, x + 223 - valueWidth, y, 20, ink);
-        };
-        for (int i = 0; i < kElementCount; ++i)
-            bookRow(1305, 510 + i * 40, elements[i], std::to_string(elemOwned[i]) + "/" + std::to_string(elemTotal[i]));
-        double totalWeight = 0;
-        for (double weight : bal.rarityProbPct) totalWeight += std::max(0.0, weight);
-        for (int i = 0; i < kRarityCount; ++i) {
-            const double pct = totalWeight > 0 ? 100 * std::max(0.0, bal.rarityProbPct[i]) / totalWeight
-                                                : (i == 0 ? 100.0 : 0.0);
-            auto rate = fmtPct(pct);
-            if (ui::language() != ui::Language::English) std::replace(rate.begin(), rate.end(), '.', ',');
-            bookRow(1574, 470 + i * 50, rarities[i], rate);
+        if (BL.compact43) {
+            canvas.gradientV({0, 0, kW, kH}, ui::rgba(16, 13, 22), ui::rgba(28, 20, 32));
+            const ui::Rect statsCard{856, 614, 800, 356};
+            canvas.fillRect(statsCard, ui::rgba(14, 18, 30, 238), 14);
+            canvas.strokeRect(statsCard, ui::rgba(250, 204, 21, 130), 2, 14);
+            const auto cream = ui::rgba(255, 246, 214);
+            constexpr Str elements[] = {Str::TcgFire, Str::TcgFrost, Str::TcgNature, Str::TcgLight, Str::TcgShadow};
+            constexpr Str rarities[] = {Str::TcgCommon, Str::TcgUncommon, Str::TcgRare, Str::TcgEpic, Str::TcgLegendary};
+            fonts.bold.drawTruncated(canvas, ui::tr(Str::TcgCollection), 886, 636, 24, 340, kGold);
+            fonts.bold.drawTruncated(canvas, ui::tr(Str::TcgOdds), 1280, 636, 24, 340, kGold);
+            int ownedInSet = 0;
+            for (int count : elemOwned) ownedInSet += count;
+            fonts.bold.draw(canvas, std::to_string(ownedInSet) + "/" + std::to_string(totalCatalogCards),
+                            886, 672, 30, cream);
+            auto bookRow = [&](int x, int y, Str label, const std::string& value) {
+                const int valueWidth = fonts.semibold.measure(value, 20);
+                fonts.regular.drawTruncated(canvas, ui::tr(label), x, y, 20, 340 - valueWidth - 10, kTextPrimary);
+                fonts.semibold.draw(canvas, value, x + 340 - valueWidth, y, 20, cream);
+            };
+            for (int i = 0; i < kElementCount; ++i)
+                bookRow(886, 726 + i * 44, elements[i], std::to_string(elemOwned[i]) + "/" + std::to_string(elemTotal[i]));
+            double totalWeight = 0;
+            for (double weight : bal.rarityProbPct) totalWeight += std::max(0.0, weight);
+            for (int i = 0; i < kRarityCount; ++i) {
+                const double pct = totalWeight > 0 ? 100 * std::max(0.0, bal.rarityProbPct[i]) / totalWeight
+                                                    : (i == 0 ? 100.0 : 0.0);
+                auto rate = fmtPct(pct);
+                if (ui::language() != ui::Language::English) std::replace(rate.begin(), rate.end(), '.', ',');
+                bookRow(1280, 704 + i * 48, rarities[i], rate);
+            }
+        } else {
+            drawLobbyArt(canvas, 8, {0, 0, kW, kH});
+            const auto ink = ui::rgba(69, 39, 24);
+            constexpr Str elements[] = {Str::TcgFire, Str::TcgFrost, Str::TcgNature, Str::TcgLight, Str::TcgShadow};
+            constexpr Str rarities[] = {Str::TcgCommon, Str::TcgUncommon, Str::TcgRare, Str::TcgEpic, Str::TcgLegendary};
+            fonts.bold.drawTruncated(canvas, ui::tr(Str::TcgCollection), 1305, 410, 24, 221, ink);
+            fonts.bold.drawTruncated(canvas, ui::tr(Str::TcgOdds), 1574, 410, 24, 230, ink);
+            int ownedInSet = 0;
+            for (int count : elemOwned) ownedInSet += count;
+            fonts.bold.draw(canvas, std::to_string(ownedInSet) + "/" + std::to_string(totalCatalogCards),
+                            1305, 452, 32, ink);
+            auto bookRow = [&](int x, int y, Str label, const std::string& value) {
+                const int valueWidth = fonts.semibold.measure(value, 20);
+                fonts.regular.drawTruncated(canvas, ui::tr(label), x, y, 20, 223 - valueWidth - 9, ink);
+                fonts.semibold.draw(canvas, value, x + 223 - valueWidth, y, 20, ink);
+            };
+            for (int i = 0; i < kElementCount; ++i)
+                bookRow(1305, 510 + i * 40, elements[i], std::to_string(elemOwned[i]) + "/" + std::to_string(elemTotal[i]));
+            double totalWeight = 0;
+            for (double weight : bal.rarityProbPct) totalWeight += std::max(0.0, weight);
+            for (int i = 0; i < kRarityCount; ++i) {
+                const double pct = totalWeight > 0 ? 100 * std::max(0.0, bal.rarityProbPct[i]) / totalWeight
+                                                    : (i == 0 ? 100.0 : 0.0);
+                auto rate = fmtPct(pct);
+                if (ui::language() != ui::Language::English) std::replace(rate.begin(), rate.end(), '.', ',');
+                bookRow(1574, 470 + i * 50, rarities[i], rate);
+            }
         }
 
         auto pack = BL.packIdle;
@@ -10478,12 +10536,21 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             canvas.drawImage(*image, pack.x, pack.y);
 
         const auto plaque = ui::rgba(29, 24, 27, 247);
-        canvas.fillRect({29, 19, 318, 64}, plaque, 12);
-        fonts.bold.draw(canvas, ui::tr(Str::TcgBoosters), 49, 36, 31, kTextPrimary);
-        drawLobbyArt(canvas, 16, {kW / 2 - 333, 10, 666, 222});
-        canvas.fillRect({1570, 71, 318, 42}, plaque, 12);
-        fonts.semibold.drawTruncated(canvas, ui::trf(Str::TcgOpened, std::to_string(profile_.packsOpened)),
-                                     1590, 81, 18, 278, kTextPrimary);
+        if (BL.compact43) {
+            canvas.fillRect({264, 19, 318, 64}, plaque, 12);
+            fonts.bold.draw(canvas, ui::tr(Str::TcgBoosters), 284, 36, 31, kTextPrimary);
+            canvas.fillRect({1338, 19, 318, 46}, plaque, 12);
+            fonts.semibold.drawTruncated(canvas, ui::trf(Str::TcgOpened, std::to_string(profile_.packsOpened)),
+                                         1358, 30, 18, 278, kTextPrimary);
+            drawLobbyArt(canvas, 16, {264, 120, 560, 186});
+        } else {
+            canvas.fillRect({29, 19, 318, 64}, plaque, 12);
+            fonts.bold.draw(canvas, ui::tr(Str::TcgBoosters), 49, 36, 31, kTextPrimary);
+            drawLobbyArt(canvas, 16, {kW / 2 - 333, 10, 666, 222});
+            canvas.fillRect({1570, 71, 318, 42}, plaque, 12);
+            fonts.semibold.drawTruncated(canvas, ui::trf(Str::TcgOpened, std::to_string(profile_.packsOpened)),
+                                         1590, 81, 18, 278, kTextPrimary);
+        }
 
         // Weekly Showcase ("Vitrine Semanal"): 3 rotating non-energy cards (Common 35G, Uncommon 90G, Rare 250G)
         const auto shop = currentWeeklyShop();
@@ -10826,7 +10893,15 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
     const ui::Color kWarmBrass = ui::rgba(232, 192, 102);
 
     // 0. Painted Studio Ghibli Maximized Unified Playmat Desk (v6)
-    if (sceneArt.strategistTable.w > 0 && sceneArt.strategistTable.h > 0) {
+    if (AL.compact43) {
+        canvas.gradientV({0, 0, kW, kH}, ui::rgba(14, 22, 32), ui::rgba(9, 15, 24));
+        canvas.fillRect({0, 0, kW, 58}, ui::rgba(22, 16, 12, 245));
+        canvas.fillRect({0, 57, kW, 2}, ui::rgba(232, 192, 102, 120));
+        canvas.fillRect({AL.gridArea.x - 6, 66, AL.gridArea.w + 12, 990}, ui::rgba(12, 32, 42, 225), 14);
+        canvas.strokeRect({AL.gridArea.x - 6, 66, AL.gridArea.w + 12, 990}, ui::rgba(216, 178, 92, 110), 2, 14);
+        canvas.fillRect(AL.rightDock, ui::rgba(24, 18, 15, 235), 14);
+        canvas.strokeRect(AL.rightDock, ui::rgba(216, 178, 92, 110), 2, 14);
+    } else if (sceneArt.strategistTable.w > 0 && sceneArt.strategistTable.h > 0) {
         canvas.drawImage(sceneArt.strategistTable, 0, 0);
     } else {
         canvas.fillRect({0, 0, kW, kH}, ui::rgba(14, 18, 28));
@@ -10838,7 +10913,7 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                                    deckZone_ == DeckZone::TopBar && deckTopFocus_ == 0,
                                    kWarmBrass, false, 14, nowSec);
 
-    fonts.bold.draw(canvas, "Deck Builder", 204,
+    fonts.bold.draw(canvas, "Deck Builder", AL.compact43 ? 420 : 204,
                     fonts.bold.centeredY(AL.backBtn.y, AL.backBtn.h, 24), 24, kCreamGold);
 
     // Prepare deck cards & collection entries
@@ -10929,7 +11004,7 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
     KeywordExplanation activeKwPopup{};
     uint32_t activeKwBits = 0;
     bool showKwPopup = false;
-    if (hasInsp) {
+    if (hasInsp && !AL.compact43) {
         if (const TcgCardDef* def = cat.findCard(inspKey.cardId)) {
             const int inspCx = AL.inspPanel.x + AL.inspPanel.w / 2;
 
@@ -11199,7 +11274,7 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         canvas.setClip(prevClip);
     }
 
-    const ui::Rect sbTrack{1860, AL.collectionArea.y, 7, AL.collectionArea.h};
+    const ui::Rect sbTrack{AL.compact43 ? (AL.rightDock.x + AL.rightDock.w - 10) : 1860, AL.collectionArea.y, 7, AL.collectionArea.h};
     canvas.fillRect(sbTrack, ui::rgba(24, 20, 16, 210), 3);
     if (cTotalRows > AlbumLayout::kColVisRows) {
         const int thumbH = std::max(44, (sbTrack.h * AlbumLayout::kColVisRows) / cTotalRows);
@@ -11255,7 +11330,11 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
     const ui::Color kWarmBrass = ui::rgba(232, 192, 102);
 
     // 0. Painted Studio Ghibli Maximized Collector Binder + Sepia Encyclopedia Folio (v6)
-    if (sceneArt.openGrimoire.w > 0 && sceneArt.openGrimoire.h > 0) {
+    if (ACL.compact43) {
+        canvas.gradientV({0, 0, kW, kH}, ui::rgba(14, 18, 30), ui::rgba(9, 12, 22));
+        canvas.fillRect({0, 0, kW, 72}, ui::rgba(22, 16, 12, 245));
+        canvas.fillRect({0, 71, kW, 2}, ui::rgba(232, 192, 102, 120));
+    } else if (sceneArt.openGrimoire.w > 0 && sceneArt.openGrimoire.h > 0) {
         canvas.drawImage(sceneArt.openGrimoire, 0, 0);
     } else {
         canvas.fillRect({0, 0, kW, kH}, ui::rgba(16, 14, 18));
@@ -11303,8 +11382,10 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
                                    albumZone_ == AlbumZone::TopBar && albumTopFocus_ == 0,
                                    kWarmBrass, false, 14, nowSec);
 
-    fonts.bold.draw(canvas, tcgText("ÁLBUM DA COLEÇÃO"), 200,
-                    fonts.bold.centeredY(0, 76, 25), 25, kCreamGold);
+    if (!ACL.compact43) {
+        fonts.bold.draw(canvas, tcgText("ÁLBUM DA COLEÇÃO"), 200,
+                        fonts.bold.centeredY(0, 76, 25), 25, kCreamGold);
+    }
 
     const std::vector<std::string> filterLbls = {
         std::string(tcgText("Todas (")) + std::to_string(uniqueDiscovered) + "/" + std::to_string(totalSet) + ")",
@@ -11399,6 +11480,10 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
     KeywordExplanation activeKwPopup{};
     uint32_t activeKwBits = 0;
     bool showKwPopup = false;
+
+    if (ACL.compact43) {
+        return;
+    }
 
     if (!albumCardSelected_ || focus < 0) {
         const ui::Rect statBox{1348, 152, 488, 860};
@@ -11770,7 +11855,8 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
         const auto& p = engine_.player(ownerIdx);
         const bool isTargetMode = (ownerIdx == oppIdx && (duelMode_ == DuelInputMode::SelectEnemySlot || duelMode_ == DuelInputMode::SelectAttackTarget)) ||
                                   (ownerIdx == myIdx && duelMode_ == DuelInputMode::SelectFriendlySlot);
-        const bool isBoardFoc = (ownerIdx == myIdx && duelMode_ == DuelInputMode::BrowseBoard && duelBoardSlot_ == s);
+        const bool isBoardFoc = (ownerIdx == myIdx && duelMode_ == DuelInputMode::BrowseBoard && duelBoardSlot_ == s) ||
+                                (ownerIdx == oppIdx && duelMode_ == DuelInputMode::BrowseEnemyBoard && duelTargetSlot_ == s);
         const bool isTargetFoc = (isTargetMode && duelTargetSlot_ == s);
         const bool isHovered = ((ownerIdx == oppIdx && duelHoverKind_ == DuelHoverKind::EnemyCreature && duelHoverSlot_ == s) ||
                                 (ownerIdx == myIdx && duelHoverKind_ == DuelHoverKind::PlayerCreature && duelHoverSlot_ == s));
@@ -12589,7 +12675,7 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
             selBoardCr = &*hum.creatures[duelBoardSlot_];
             selCardAnchor = L.plyCreatures[static_cast<size_t>(duelBoardSlot_)];
             if (profile_.showKeywordHints) selDef = cat.findCard(selBoardCr->card.cardId);
-        } else if (!usingPointerInput_ && (duelMode_ == DuelInputMode::SelectAttackTarget || duelMode_ == DuelInputMode::SelectEnemySlot) &&
+        } else if (!usingPointerInput_ && (duelMode_ == DuelInputMode::SelectAttackTarget || duelMode_ == DuelInputMode::SelectEnemySlot || duelMode_ == DuelInputMode::BrowseEnemyBoard) &&
                    duelTargetSlot_ >= 0 && duelTargetSlot_ < 4 && opp.creatures[duelTargetSlot_].has_value()) {
             selBoardCr = &*opp.creatures[duelTargetSlot_];
             selCardAnchor = L.oppCreatures[static_cast<size_t>(duelTargetSlot_)];
@@ -13632,6 +13718,7 @@ void TcgUi::fillCompanionJson(json::Value& out) const {
         duel.set("boardSlot", duelBoardSlot_);
         duel.set("mode", duelMode_ == DuelInputMode::BrowseHand ? "hand"
                          : duelMode_ == DuelInputMode::BrowseBoard ? "board"
+                         : duelMode_ == DuelInputMode::BrowseEnemyBoard ? "enemy"
                          : duelMode_ == DuelInputMode::SelectAttackTarget ? "target"
                          : duelMode_ == DuelInputMode::SelectFriendlySlot ? "slot" : "other");
 
