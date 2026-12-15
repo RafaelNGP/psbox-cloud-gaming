@@ -222,6 +222,7 @@ Viewport g_viewport{};
 DisplayPresentationMode g_presMode = DisplayPresentationMode::Standard;
 std::atomic<int> g_streamAspect{0};       // 0 = 16:9, 1 = Stretch, 2 = Zoom
 std::atomic<bool> g_streamingMode{false}; // true during game stream, false in UI/Loft
+std::atomic<bool> g_uiFullFrame{false};   // true during 16:9 full-frame minigames (Kart/UNO/Poker/TCG)
 
 struct GpuSafeArea {
     uint32_t left = 0, top = 0, right = 0, bottom = 0;
@@ -238,12 +239,13 @@ void updateBox() {
                      ? (g.extent.height - g_safeArea.top - g_safeArea.bottom) : g.extent.height;
 
     const bool streaming = g_streamingMode.load(std::memory_order_relaxed);
+    const bool uiFull = g_uiFullFrame.load(std::memory_order_relaxed);
     const int aspect = g_streamAspect.load(std::memory_order_relaxed);
     // On compact non-16:9 handhelds (e.g. 640x480 4:3 Anbernic RG DS), fill 100% of the
-    // display in UI/Home/Loft so no screen area is wasted on letterbox bars, and obey
-    // the user's streamAspect setting (16:9 / Stretch / Zoom) during game streams.
+    // display in UI/Home/Loft room (with 4:3 crop -> 1:1 square pixels), while 16:9 full-frame
+    // minigames (Kart/UNO/Poker/TCG) and game streams obey streamAspect (16:9 default = zero HUD crop).
     const bool compactNon16x9 = (safeW <= 960 && safeW * 9 < safeH * 16);
-    const bool fillFull = (!streaming && compactNon16x9) || (streaming && aspect != 0);
+    const bool fillFull = (!streaming && !uiFull && compactNon16x9) || ((streaming || uiFull) && aspect != 0);
 
     if (g_presMode == DisplayPresentationMode::TopScreenOnly) {
         // Upper screen / Top half: presentation split in half (e.g. clamshell foldables or dual-screen presentation)
@@ -1363,7 +1365,7 @@ void recordUpscale(VkDescriptorSet easuSet, uint32_t w, uint32_t h, int sharpnes
                     scaleY = cropH / oh;
                     offY = (ih - cropH) * 0.5f + 0.5f * scaleY - 0.5f;
                 }
-            } else if (!video && g.boxW <= 960 && g.boxW * 9 < g.boxH * 16 && oh > 0.0f && ih > 0.0f) {
+            } else if (!video && !g_uiFullFrame.load(std::memory_order_relaxed) && g.boxW <= 960 && g.boxW * 9 < g.boxH * 16 && oh > 0.0f && ih > 0.0f) {
                 // Compact 4:3 UI/Loft mode: present the centered 4:3 slice (1440x1080 logical)
                 // with 1:1 square pixels so fonts, game covers, and Loft sprites are never squashed.
                 float srcAspect = iw / ih;
@@ -1833,6 +1835,12 @@ void setStreamAspect(int mode) {
 
 void setStreamingMode(bool active) {
     if (g_streamingMode.exchange(active, std::memory_order_relaxed) != active) {
+        updateBox();
+    }
+}
+
+void setUiFullFrame(bool full) {
+    if (g_uiFullFrame.exchange(full, std::memory_order_relaxed) != full) {
         updateBox();
     }
 }

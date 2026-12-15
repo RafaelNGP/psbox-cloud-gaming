@@ -532,6 +532,7 @@ void setDeband(int level) { gpu::setDeband(level); }
 void setUpscaler(int mode) { gpu::setUpscaler(mode); }
 void setStreamAspect(int mode) { gpu::setStreamAspect(mode); }
 void setStreamingMode(bool active) { gpu::setStreamingMode(active); }
+void setUiFullFrame(bool full) { gpu::setUiFullFrame(full); }
 void physicalSize(int& outW, int& outH) {
     uint32_t w = 0, h = 0;
     gpu::currentExtent(w, h);

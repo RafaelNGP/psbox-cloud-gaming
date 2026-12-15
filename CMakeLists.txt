@@ -251,7 +251,7 @@ add_library(xcloud_ui STATIC
     src/loft/minigames/tcg/tcg_ui.cpp
     extern/qrcodegen/qrcodegen.c
 )
-if(XCLOUD_PS5)
+if(XCLOUD_PS5 OR ANDROID OR APPLE OR WIN32)
     set_property(SOURCE src/loft/minigames/kart/kart_engine.cpp src/loft/minigames/kart/kart_tracks.cpp
                  APPEND PROPERTY COMPILE_DEFINITIONS XC_KART_WIDE_MATH=1)
 endif()

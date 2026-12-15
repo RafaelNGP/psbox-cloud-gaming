@@ -570,6 +570,7 @@ public:
     // away. Any thread.
     void setCaps(const UiCaps& caps);
     void setCompact43(bool on);
+    bool isFullFrameMinigame() const;
     UiCaps caps() const;
 
     // --- UI thread -----------------------------------------------------------

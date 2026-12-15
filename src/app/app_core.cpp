@@ -2023,6 +2023,7 @@ bool Core::frame() {
         crash::setStep("display.lock");
         std::lock_guard<std::recursive_mutex> lock(display::frameMutex());
         if (g_ui->screen() != ui::Screen::Streaming) {
+            display::setUiFullFrame(g_ui->isFullFrameMinigame());
             crash::setStep("display.drawRgba");
             display::drawRgba(canvas->data(), canvas->bufferWidth(), canvas->bufferHeight());
             crash::setStep("display.present");

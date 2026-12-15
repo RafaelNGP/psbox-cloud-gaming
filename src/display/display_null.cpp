@@ -41,6 +41,7 @@ void setDeband(int) {}
 void setUpscaler(int) {}
 void setStreamAspect(int) {}
 void setStreamingMode(bool) {}
+void setUiFullFrame(bool) {}
 void physicalSize(int& outW, int& outH) { outW = 0; outH = 0; }
 void setRestore(bool) {}
 void setLegacyPrecision(bool) {}

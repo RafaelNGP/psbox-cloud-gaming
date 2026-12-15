@@ -566,6 +566,10 @@ void setStreamingMode(bool active) {
     gpu::setStreamingMode(active);
     g_repaint = true;
 }
+void setUiFullFrame(bool full) {
+    gpu::setUiFullFrame(full);
+    g_repaint = true;
+}
 void physicalSize(int& outW, int& outH) {
     uint32_t w = 0, h = 0;
     gpu::currentExtent(w, h);

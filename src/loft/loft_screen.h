@@ -106,6 +106,10 @@ public:
 
     void open(const std::string& profilePath = "", const std::string& gamertag = "Player", bool online = false);
     void setCompact43(bool on) { compact43_ = on; }
+    bool isFullFrameMinigame() const {
+        return mode_ == Mode::KartGame || mode_ == Mode::UnoGame ||
+               mode_ == Mode::PokerGame || mode_ == Mode::TcgGame;
+    }
     void applyOnlineSnapshot(const json::Value& snapshot);
     void close();
     bool saveProfile();

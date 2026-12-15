@@ -2265,6 +2265,11 @@ void AppUi::setCompact43(bool on) {
     dirty_ = true;
 }
 
+bool AppUi::isFullFrameMinigame() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return screen_ == Screen::Loft && loft_ && loft_->isFullFrameMinigame();
+}
+
 void AppUi::setCaps(const UiCaps& caps) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (caps == caps_) return;

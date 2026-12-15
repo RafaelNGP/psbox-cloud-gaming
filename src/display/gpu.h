@@ -104,6 +104,7 @@ void setSafeAreaInsets(int left, int top, int right, int bottom);
 void setStreamAspect(int mode);
 // True while a game video stream is active; false for Home / menus / Loft.
 void setStreamingMode(bool active);
+void setUiFullFrame(bool full);
 // Current swapchain physical dimensions (0 if not ready).
 void currentExtent(uint32_t& outW, uint32_t& outH);
 

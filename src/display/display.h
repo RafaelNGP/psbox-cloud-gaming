@@ -68,6 +68,9 @@ void setUpscaler(int mode);
 void setStreamAspect(int mode);
 // True while a game video stream is active; false for Home / menus / Loft.
 void setStreamingMode(bool active);
+// True while a 16:9 full-frame UI minigame (Kart/UNO/Poker/TCG) is active so compact 4:3
+// screens show the full 16:9 frame instead of cropping the sides.
+void setUiFullFrame(bool full);
 // Current physical display/window dimensions (0 when unknown/headless).
 void physicalSize(int& outW, int& outH);
 // Anime4K Restore before the upscale (GPU only).
