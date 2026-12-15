@@ -109,8 +109,19 @@ public:
         compact43_ = on;
         tcgUi_.setOffloadHandToSecondScreen(on);
     }
+    void setDualScreen(bool on) {
+        if (dualScreen_ == on) return;
+        dualScreen_ = on;
+        wantsSmartGlassWebView_ = false;
+        secondaryDirty_ = true;
+    }
+    bool isDualScreen() const { return dualScreen_; }
+    bool wantsSecondaryScreen() const;
+    bool needsSecondaryRedraw(uint64_t nowMs) const;
+    void renderSecondary(ui::Canvas& canvas, uint64_t nowMs);
+    bool handleSecondaryTouch(const app::shell::TouchEvent& ev);
     bool isFullFrameMinigame() const {
-        if (mode_ == Mode::TcgGame) return tcgUi_.needsFullFrame169();
+        if (mode_ == Mode::TcgGame) return !tcgUi_.isSupportOnly() && tcgUi_.needsFullFrame169();
         return mode_ == Mode::KartGame || mode_ == Mode::UnoGame ||
                mode_ == Mode::PokerGame;
     }
@@ -118,7 +129,6 @@ public:
     bool handleMinigameAction(const json::Value& body);
     bool renderTcgCardPng(const std::string& cardId, bool foil, bool fullArt,
                           int atk, int hp, int maxHp, std::string& outPng) const;
-    bool renderFurnitureIconPng(const std::string& key, std::string& outPng) const;
     void applyOnlineSnapshot(const json::Value& snapshot);
     void close();
     bool saveProfile();
@@ -443,8 +453,25 @@ private:
     float dailySpinDurationSec_ = 2.8f;
     int dailySpinFocusBtn_ = 0; // 0=Spin CTA, 1=Close/Back
     std::string dailySpinErrorMsg_;
+    void renderSecondaryTopBar(ui::Canvas& canvas, uint64_t nowMs);
+    void renderSecondaryHub(ui::Canvas& canvas, uint64_t nowMs);
+    void renderConfirmExitModal(ui::Canvas& canvas);
+    bool handlePointerInCanvas(int x, int y, bool clicked, int cw, int ch, int wheelDelta = 0, int mouseButton = 1);
+    int modalCanvasW() const { return dualScreen_ ? 1280 : 1920; }
+    int modalCanvasH() const { return dualScreen_ ? 960 : 1080; }
+    bool isNonSupportMinigame() const {
+        return mode_ == Mode::UnoGame || mode_ == Mode::PokerGame || mode_ == Mode::KartGame ||
+               (mode_ == Mode::TcgGame && !tcgUi_.isSupportOnly());
+    }
+
     Mode tcgReturnMode_ = Mode::Explore;
     bool compact43_ = false;
+    bool dualScreen_ = false;
+    bool wantsSmartGlassWebView_ = false;
+    bool confirmExitOpen_ = false;
+    int confirmExitFocusBtn_ = 0;
+    mutable bool secondaryDirty_ = true;
+    mutable uint64_t lastSecondaryRenderMs_ = 0;
 };
 
 } // namespace xc::loft

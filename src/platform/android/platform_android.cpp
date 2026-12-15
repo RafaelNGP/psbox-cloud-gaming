@@ -4,6 +4,7 @@
 // assets from package, POSIX threads and networking.
 #include <cstdint>
 #include "platform/platform.h"
+#include "platform/secondary_display.h"
 #include "util/log.h"
 
 #include <algorithm>
@@ -24,6 +25,7 @@
 #include <unistd.h>
 
 #if defined(__ANDROID__)
+#include <android/bitmap.h>
 #include <android/log.h>
 #include <jni.h>
 #include <dlfcn.h>
@@ -522,3 +524,40 @@ void extractSignalContext(void*, void*, uintptr_t& pc, uintptr_t& rbp, uintptr_t
 }
 
 }  // namespace xc::platform
+
+#if defined(__ANDROID__)
+extern "C" JNIEXPORT void JNICALL
+Java_com_rafaelngp_psbox_SmartGlassActivity_nativeSetSecondaryAttached(JNIEnv*, jclass, jboolean attached) {
+    xc::platform::setSecondaryDisplayAttached(attached != JNI_FALSE);
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_rafaelngp_psbox_SmartGlassActivity_nativeGetSecondaryFrameGen(JNIEnv*, jclass) {
+    return static_cast<jlong>(xc::platform::secondaryFrameGeneration());
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_rafaelngp_psbox_SmartGlassActivity_nativeCopySecondaryBitmap(JNIEnv* env, jclass, jobject bitmap) {
+    if (!env || !bitmap) return JNI_FALSE;
+    AndroidBitmapInfo info{};
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) return JNI_FALSE;
+    if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) return JNI_FALSE;
+    void* pixels = nullptr;
+    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS || !pixels) return JNI_FALSE;
+    const bool ok = xc::platform::copySecondaryFrame(
+        static_cast<uint32_t*>(pixels), static_cast<int>(info.width), static_cast<int>(info.height));
+    AndroidBitmap_unlockPixels(env, bitmap);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_rafaelngp_psbox_SmartGlassActivity_nativeSecondaryTouch(JNIEnv*, jclass, jint action, jfloat nx, jfloat ny) {
+    xc::platform::SecondaryTouchEvent ev{};
+    if (action == 0) ev.kind = xc::platform::SecondaryTouchEvent::Kind::Down;
+    else if (action == 1) ev.kind = xc::platform::SecondaryTouchEvent::Kind::Move;
+    else ev.kind = xc::platform::SecondaryTouchEvent::Kind::Up;
+    ev.nx = std::clamp(static_cast<float>(nx), 0.0f, 1.0f);
+    ev.ny = std::clamp(static_cast<float>(ny), 0.0f, 1.0f);
+    xc::platform::pushSecondaryTouch(ev);
+}
+#endif

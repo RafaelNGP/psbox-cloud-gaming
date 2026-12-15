@@ -9317,21 +9317,25 @@ void TcgUi::render(ui::Canvas& canvas, const ui::Fonts& defaultFonts, float nowS
     switch (screen_) {
         case TcgScreen::MainMenu:
             if (supportOnly_) {
-                drawLobbyArt(canvas, 17, {0, 0, kW, kH});
+                const int cw = canvas.width();
+                const int ch = canvas.height();
+                const int dy = (ch - kH) / 2;
+                drawLobbyArt(canvas, 17, {0, 0, cw, ch});
                 renderSupportOverlays(canvas, fonts);
                 if (!supportQrOpen()) {
                     const char* title = tcgText("Apoiar o Projeto");
                     const char* sub = tcgText("Obrigado por manter o PSBox vivo! Cada apoio vira PSBox Gold extra na sua conta.");
-                    const auto subLines = fonts.semibold.wrap(sub, 21, 884, 2);
+                    const int boxW = std::min(940, cw - 64);
+                    const auto subLines = fonts.semibold.wrap(sub, 21, boxW - 56, 2);
                     const int boxH = subLines.size() > 1 ? 142 : 118;
-                    const ui::Rect hdr{490, 318 - boxH, 940, boxH};
+                    const ui::Rect hdr{(cw - boxW) / 2, std::max(90, 318 + dy - boxH), boxW, boxH};
                     canvas.fillRect({hdr.x + 2, hdr.y + 5, hdr.w, hdr.h}, ui::rgba(6, 8, 14, 130), 16);
                     canvas.fillRect(hdr, ui::rgba(16, 19, 30, 192), 16);
                     canvas.strokeRect(hdr, ui::withAlpha(kGold, 135), 1, 16);
-                    fonts.bold.draw(canvas, title, kW / 2 - fonts.bold.measure(title, 36) / 2, hdr.y + 18, 36, kGold);
+                    fonts.bold.draw(canvas, title, cw / 2 - fonts.bold.measure(title, 36) / 2, hdr.y + 18, 36, kGold);
                     int sy = hdr.y + 68;
                     for (const auto& ln : subLines) {
-                        fonts.semibold.draw(canvas, ln, kW / 2 - fonts.semibold.measure(ln, 21) / 2, sy, 21, kTextPrimary);
+                        fonts.semibold.draw(canvas, ln, cw / 2 - fonts.semibold.measure(ln, 21) / 2, sy, 21, kTextPrimary);
                         sy += 26;
                     }
                 }
@@ -9909,47 +9913,59 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
 
 
 void TcgUi::renderSupportOverlays(ui::Canvas& canvas, const ui::Fonts& fonts) const {
+    const int cw = canvas.width();
+    const int ch = canvas.height();
+    const int dx = (cw - kW) / 2;
+    const int dy = (ch - kH) / 2;
+    auto shiftRect = [&](ui::Rect r) -> ui::Rect { return {r.x + dx, r.y + dy, r.w, r.h}; };
+
     if (supportQrOpen()) {
-        drawDecisionTray(canvas, kSupportQrPanel, 11);
-        fonts.bold.drawTruncated(canvas, tcgText("Pagamento pelo celular"), 380, 286, 40, 570, kTextPrimary);
-        int textY = 398;
+        const ui::Rect qrPanel = (cw < 1400) ? ui::Rect{32, 108, cw - 64, ch - 140} : kSupportQrPanel;
+        drawDecisionTray(canvas, qrPanel, 11);
+        const int tx = qrPanel.x + 48;
+        const int qrSz = (cw < 1400) ? 400 : 520;
+        const int qrRight = qrPanel.x + qrPanel.w - 48;
+        const int textW = std::max(280, qrRight - qrSz - 36 - tx);
+        fonts.bold.drawTruncated(canvas, tcgText("Pagamento pelo celular"), tx, qrPanel.y + 64, 36, textW, kTextPrimary);
+        int textY = qrPanel.y + 150;
         for (const char* message : {"Escaneie o QR Code com a câmera do celular para abrir o checkout.",
                                     "Após a confirmação do pagamento, o Gold será creditado automaticamente na sua carteira."}) {
-            for (const auto& line : fonts.semibold.wrap(tcgText(message), 27, 545, 5)) {
-                fonts.semibold.draw(canvas, line, 380, textY, 27, kTextSec);
-                textY += 39;
+            for (const auto& line : fonts.semibold.wrap(tcgText(message), 24, textW, 5)) {
+                fonts.semibold.draw(canvas, line, tx, textY, 24, kTextSec);
+                textY += 34;
             }
-            textY += 30;
+            textY += 22;
         }
-        const auto code = ui::drawQr(canvas, supportCheckoutUrl_, 1542, 254, 520, qrcodegen_Ecc_LOW);
+        const auto code = ui::drawQr(canvas, supportCheckoutUrl_, qrRight, qrPanel.y + (qrPanel.h - qrSz) / 2, qrSz, qrcodegen_Ecc_LOW);
         if (!code.w)
-            fonts.semibold.drawTruncated(canvas, tcgText("Não foi possível gerar o QR Code."), 980, 514, 25, 560, kTextSec);
-        drawButton(canvas, fonts, kSupportQrClose, tcgText("Voltar"), true, kGold);
+            fonts.semibold.drawTruncated(canvas, tcgText("Não foi possível gerar o QR Code."), qrRight - qrSz, qrPanel.y + qrPanel.h / 2, 24, qrSz, kTextSec);
+        const ui::Rect closeBtn = (cw < 1400) ? ui::Rect{tx, qrPanel.y + qrPanel.h - 92, 280, 58} : kSupportQrClose;
+        drawButton(canvas, fonts, closeBtn, tcgText("Voltar"), true, kGold);
         return;
     }
     if (supportAmountOpen_) {
-        const ui::Rect panel{580, 338, 760, 428};
+        const ui::Rect panel{580 + dx, 338 + dy, 760, 428};
         drawDecisionTray(canvas, panel, 11);
-        fonts.bold.draw(canvas, tcgText("Escolha quanto apoiar"), 640, 384, 38, kTextPrimary);
-        fonts.semibold.draw(canvas, tcgText(supportPilotCheckout_ ? "Piloto de R$ 1,00" : "R$ 1,00 a R$ 1.000,00"), 640, 445, 24, kTextSec);
+        fonts.bold.draw(canvas, tcgText("Escolha quanto apoiar"), 640 + dx, 384 + dy, 38, kTextPrimary);
+        fonts.semibold.draw(canvas, tcgText(supportPilotCheckout_ ? "Piloto de R$ 1,00" : "R$ 1,00 a R$ 1.000,00"), 640 + dx, 445 + dy, 24, kTextSec);
         const auto brl = [](int cents) {
             return "R$ " + fmtDots(cents / 100) + "," + (cents % 100 < 10 ? "0" : "") + std::to_string(cents % 100);
         };
         const auto value = brl(supportAmountMinor_) + "  •  " + fmtDots(supportAmountMinor_) + " Gold";
-        fonts.bold.draw(canvas, value, 960 - fonts.bold.measure(value, 28) / 2, 523, 28, kTextPrimary);
+        fonts.bold.draw(canvas, value, cw / 2 - fonts.bold.measure(value, 28) / 2, 523 + dy, 28, kTextPrimary);
         if (!supportPilotCheckout_) {
-            drawButton(canvas, fonts, kSupportMinus, "−", supportHoverBtn_ == 0, kGold);
-            drawButton(canvas, fonts, kSupportPlus, "+", supportHoverBtn_ == 1, kGold);
-            drawButton(canvas, fonts, kSupportStep, brl(kSupportSteps[supportStepIndex_]), supportHoverBtn_ == 2, kGold);
+            drawButton(canvas, fonts, shiftRect(kSupportMinus), "−", supportHoverBtn_ == 0, kGold);
+            drawButton(canvas, fonts, shiftRect(kSupportPlus), "+", supportHoverBtn_ == 1, kGold);
+            drawButton(canvas, fonts, shiftRect(kSupportStep), brl(kSupportSteps[supportStepIndex_]), supportHoverBtn_ == 2, kGold);
         }
-        drawButton(canvas, fonts, kSupportCancel, tcgText("Voltar"), supportHoverBtn_ == 3, kGold);
+        drawButton(canvas, fonts, shiftRect(kSupportCancel), tcgText("Voltar"), supportHoverBtn_ == 3, kGold);
         const auto status = !supportCheckoutEnabled_ ? tcgText("Checkout desativado") :
                             gold_ < 0 ? tcgText("Conta com pendência") :
                             supportLiveCheckout_ ? tcgText("Continuar para pagar") : tcgText("Checkout de teste");
-        drawButton(canvas, fonts, kSupportConfirm, status, supportHoverBtn_ < 0 || supportHoverBtn_ == 4, kGold,
+        drawButton(canvas, fonts, shiftRect(kSupportConfirm), status, supportHoverBtn_ < 0 || supportHoverBtn_ == 4, kGold,
                    !supportCheckoutEnabled_ || gold_ < 0);
         const auto hint = tcgText("[Esq/Dir] Valor  •  [Cima/Baixo] Passo  •  [X] Continuar  •  [O] Voltar");
-        fonts.semibold.draw(canvas, hint, 960 - fonts.semibold.measure(hint, 16) / 2, 728, 16, kTextSec);
+        fonts.semibold.draw(canvas, hint, cw / 2 - fonts.semibold.measure(hint, 16) / 2, 728 + dy, 16, kTextSec);
     }
 }
 

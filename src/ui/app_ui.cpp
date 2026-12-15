@@ -1578,6 +1578,7 @@ void AppUi::openLoftLocked(const std::string& profilePath, std::function<void()>
     if (!loft_) {
         loft_ = std::make_unique<xc::loft::LoftScreen>(fonts_);
         loft_->setCompact43(compact43_);
+        loft_->setDualScreen(dualScreen_);
     }
     const std::string path = !profilePath.empty() ? profilePath : resolvedLoftProfilePathLocked();
     if (onlineLoft_ && profilePath.empty() && !loftXuid_.empty() && !path.empty() &&
@@ -1665,6 +1666,7 @@ xc::loft::LoftScreen* AppUi::loftScreen() {
     if (!loft_) {
         loft_ = std::make_unique<xc::loft::LoftScreen>(fonts_);
         loft_->setCompact43(compact43_);
+        loft_->setDualScreen(dualScreen_);
     }
     return loft_.get();
 }
@@ -2298,12 +2300,44 @@ bool AppUi::renderTcgCardPng(const std::string& cardId, bool foil, bool fullArt,
     return false;
 }
 
-bool AppUi::renderLoftIconPng(const std::string& key, std::string& outPng) const {
+void AppUi::setDualScreen(bool on) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (loft_) {
-        return loft_->renderFurnitureIconPng(key, outPng);
+    if (dualScreen_ == on) return;
+    dualScreen_ = on;
+    if (loft_) loft_->setDualScreen(on);
+    dirty_ = true;
+}
+
+bool AppUi::wantsSecondaryScreen() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return dualScreen_ && screen_ == Screen::Loft && loft_ && loft_->isOpened() &&
+           loft_->wantsSecondaryScreen();
+}
+
+bool AppUi::needsSecondaryRedraw(uint64_t nowMs) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return dualScreen_ && screen_ == Screen::Loft && loft_ && loft_->isOpened() &&
+           loft_->needsSecondaryRedraw(nowMs);
+}
+
+void AppUi::renderSecondary(ui::Canvas& canvas, uint64_t nowMs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (screen_ == Screen::Loft && loft_ && loft_->isOpened()) {
+        loft_->renderSecondary(canvas, nowMs);
     }
-    return false;
+}
+
+UiEvent AppUi::onSecondaryTouch(const app::shell::TouchEvent& ev) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (screen_ == Screen::Loft && loft_ && loft_->isOpened()) {
+        if (loft_->handleSecondaryTouch(ev)) {
+            dirty_ = true;
+            if (loft_->wantsClose()) {
+                closeLoftLocked();
+            }
+        }
+    }
+    return {};
 }
 
 void AppUi::setCaps(const UiCaps& caps) {

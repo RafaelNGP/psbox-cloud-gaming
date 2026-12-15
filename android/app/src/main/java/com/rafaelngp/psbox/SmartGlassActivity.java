@@ -2,9 +2,12 @@ package com.rafaelngp.psbox;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Point;
+import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -44,9 +47,104 @@ public class SmartGlassActivity extends Activity {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WebView webView;
+    private NativeLoftView nativeLoftView;
+    private Bitmap secondaryBitmap;
+    private long lastSecondaryGen = 0L;
+    private boolean nativeLayerVisible = false;
+    private boolean resumed = false;
     private boolean destroyed = false;
     private boolean loadedOnce = false;
     private boolean pageError = false;
+
+    private static native void nativeSetSecondaryAttached(boolean attached);
+    private static native long nativeGetSecondaryFrameGen();
+    private static native boolean nativeCopySecondaryBitmap(Bitmap bitmap);
+    private static native void nativeSecondaryTouch(int action, float nx, float ny);
+
+    private class NativeLoftView extends View {
+        private final Rect dstRect = new Rect();
+
+        NativeLoftView(Context ctx) {
+            super(ctx);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (secondaryBitmap != null && !secondaryBitmap.isRecycled()) {
+                dstRect.set(0, 0, getWidth(), getHeight());
+                canvas.drawBitmap(secondaryBitmap, null, dstRect, null);
+            }
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            if (!nativeLayerVisible || ev == null) return false;
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) return false;
+            int act;
+            int masked = ev.getActionMasked();
+            if (masked == MotionEvent.ACTION_DOWN) act = 0;
+            else if (masked == MotionEvent.ACTION_MOVE) act = 1;
+            else if (masked == MotionEvent.ACTION_UP || masked == MotionEvent.ACTION_CANCEL) act = 2;
+            else return true;
+            float nx = Math.max(0f, Math.min(1f, ev.getX() / (float) w));
+            float ny = Math.max(0f, Math.min(1f, ev.getY() / (float) h));
+            try {
+                nativeSecondaryTouch(act, nx, ny);
+            } catch (UnsatisfiedLinkError ignored) {
+            }
+            return true;
+        }
+    }
+
+    private final Runnable pollSecondaryFrame = new Runnable() {
+        @Override
+        public void run() {
+            if (destroyed || !resumed) return;
+            long gen = 0L;
+            try {
+                gen = nativeGetSecondaryFrameGen();
+            } catch (UnsatisfiedLinkError ignored) {
+            }
+            if (gen == 0L) {
+                if (nativeLayerVisible) {
+                    nativeLayerVisible = false;
+                    lastSecondaryGen = 0L;
+                    if (nativeLoftView != null) nativeLoftView.setVisibility(View.GONE);
+                    if (webView != null) {
+                        webView.setVisibility(View.VISIBLE);
+                        webView.onResume();
+                    }
+                }
+                handler.postDelayed(this, 80L);
+                return;
+            }
+            if (!nativeLayerVisible) {
+                nativeLayerVisible = true;
+                if (nativeLoftView != null) nativeLoftView.setVisibility(View.VISIBLE);
+                if (webView != null) {
+                    webView.setVisibility(View.GONE);
+                    webView.onPause();
+                }
+            }
+            if (gen != lastSecondaryGen) {
+                if (secondaryBitmap == null || secondaryBitmap.isRecycled()) {
+                    secondaryBitmap = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888);
+                }
+                try {
+                    if (nativeCopySecondaryBitmap(secondaryBitmap)) {
+                        lastSecondaryGen = gen;
+                        if (nativeLoftView != null) nativeLoftView.invalidate();
+                    }
+                } catch (UnsatisfiedLinkError ignored) {
+                }
+            }
+            handler.postDelayed(this, 33L);
+        }
+    };
 
     private final Runnable retryLoad = new Runnable() {
         @Override
@@ -201,6 +299,13 @@ public class SmartGlassActivity extends Activity {
         root.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
+
+        nativeLoftView = new NativeLoftView(this);
+        nativeLoftView.setVisibility(View.GONE);
+        root.addView(nativeLoftView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
         setContentView(root);
 
         applyImmersive();
@@ -211,18 +316,31 @@ public class SmartGlassActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
         applyImmersive();
-        if (webView != null) {
+        try {
+            nativeSetSecondaryAttached(true);
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+        if (webView != null && !nativeLayerVisible) {
             webView.onResume();
             if (!loadedOnce) {
                 handler.removeCallbacks(retryLoad);
                 handler.postDelayed(retryLoad, 300L);
             }
         }
+        handler.removeCallbacks(pollSecondaryFrame);
+        handler.post(pollSecondaryFrame);
     }
 
     @Override
     protected void onPause() {
+        resumed = false;
+        handler.removeCallbacks(pollSecondaryFrame);
+        try {
+            nativeSetSecondaryAttached(false);
+        } catch (UnsatisfiedLinkError ignored) {
+        }
         if (webView != null) webView.onPause();
         super.onPause();
     }
@@ -298,7 +416,16 @@ public class SmartGlassActivity extends Activity {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        resumed = false;
         handler.removeCallbacksAndMessages(null);
+        try {
+            nativeSetSecondaryAttached(false);
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+        if (secondaryBitmap != null) {
+            secondaryBitmap.recycle();
+            secondaryBitmap = null;
+        }
         if (webView != null) {
             try {
                 webView.stopLoading();

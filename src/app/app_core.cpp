@@ -42,6 +42,7 @@
 #include "media/audio_queue.h"
 #include "media/loft_music.h"
 #include "platform/platform.h"
+#include "platform/secondary_display.h"
 #include "ui/app_ui.h"
 #include "ui/strings.h"
 #include "util/log.h"
@@ -205,6 +206,8 @@ private:
 // coreStartup(), carried from one pass to the next.
 struct Core {
     bool quitAsked_ = false;  // desktop: "Close PSBox?" confirmed on the home screen
+    std::unique_ptr<ui::Canvas> secondaryCanvas;
+    bool secondaryFrameActive = false;
     explicit Core(bool withDisplay) : haveDisplay(withDisplay) {}
     bool frame();
     void dispatchUiAction(const ui::UiEvent& ev);
@@ -1053,9 +1056,6 @@ bool coreStartup() {
         /*renderTcgCardPng=*/[](const std::string& cardId, bool foil, bool fullArt,
                                 int atk, int hp, int maxHp, std::string& outPng) -> bool {
             return g_ui ? g_ui->renderTcgCardPng(cardId, foil, fullArt, atk, hp, maxHp, outPng) : false;
-        },
-        /*renderLoftIconPng=*/[](const std::string& key, std::string& outPng) -> bool {
-            return g_ui ? g_ui->renderLoftIconPng(key, outPng) : false;
         }
     });
     startWebServer();
@@ -1958,6 +1958,10 @@ bool Core::frame() {
     prev = pad;
     autoplayNav(nav, menuCombo, now);
     if (g_ui->screen() == ui::Screen::Streaming) {
+        if (secondaryFrameActive) {
+            platform::clearSecondaryFrame();
+            secondaryFrameActive = false;
+        }
         streamScreen->update(player1, nav, menuCombo);
 #if defined(__ANDROID__)
         display::idleWait(streamScreen->isHighRefresh() ? 8 : 16);  // Adaptive 120 Hz (8ms) / 60 Hz (16ms) frame pacing on Android
@@ -1972,6 +1976,23 @@ bool Core::frame() {
     if (g_ui->screen() == ui::Screen::Splash) {
         // Discard controller navigation input while the loading/splash screen is active.
         nav = ui::NavInput{};
+    }
+
+    const bool dsAttached = platform::isSecondaryDisplayAttached();
+    g_ui->setDualScreen(dsAttached);
+    if (dsAttached) {
+        platform::SecondaryTouchEvent stev{};
+        while (platform::popSecondaryTouch(stev)) {
+            shell::TouchEvent tev{};
+            if (stev.kind == platform::SecondaryTouchEvent::Kind::Down) tev.kind = shell::TouchEvent::Kind::Down;
+            else if (stev.kind == platform::SecondaryTouchEvent::Kind::Move) tev.kind = shell::TouchEvent::Kind::Motion;
+            else tev.kind = shell::TouchEvent::Kind::Up;
+            tev.fingerId = 1;
+            tev.x = stev.nx * 1280.0f;
+            tev.y = stev.ny * 960.0f;
+            ui::UiEvent sev = g_ui->onSecondaryTouch(tev);
+            if (sev.action != ui::Action::None) dispatchUiAction(sev);
+        }
     }
 
     ui::UiEvent ev = g_ui->handle(nav);
@@ -2050,6 +2071,21 @@ bool Core::frame() {
         platform::sleepMs(8);
 #endif
     }
+    if (dsAttached && g_ui->wantsSecondaryScreen()) {
+        if (g_ui->needsSecondaryRedraw(now)) {
+            if (!secondaryCanvas) {
+                secondaryCanvas = std::make_unique<ui::Canvas>(1280, 960, ui::rgba(11, 16, 27, 255), 2);
+            }
+            g_ui->renderSecondary(*secondaryCanvas, now);
+            platform::publishSecondaryFrame(secondaryCanvas->data(), secondaryCanvas->bufferWidth(),
+                                            secondaryCanvas->bufferHeight());
+            secondaryFrameActive = true;
+        }
+    } else if (secondaryFrameActive) {
+        platform::clearSecondaryFrame();
+        secondaryFrameActive = false;
+    }
+
     crash::setStep("display.pump");
     display::pump();  // the desktop shows the menu here (paced by its vsync); nothing on the PS5
     crash::setStep("frame.done");

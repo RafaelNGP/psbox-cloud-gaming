@@ -728,27 +728,7 @@
     <button type="button" id="mgCloseCornerBtn" class="mg-corner-gear" onclick="setMinigameMinimized(true)" title="SmartGlass">⚙</button>
   </div>
 </div>
-<div id="loftTouchOverlay" class="loft-overlay" aria-hidden="true">
-  <div class="loft-top-bar">
-    <button type="button" id="loftBackBtn" class="loft-back-btn" onclick="openLoftPanel('hub')" style="display:none">←</button>
-    <div class="loft-brand" id="loftHeaderTitle">🏠 PSBox Loft</div>
-    <div class="loft-gold-pill">🪙 <span id="loftGoldVal">0</span> Gold</div>
-    <button type="button" class="mg-corner-gear loft-gear-btn" onclick="setMinigameMinimized(true)" title="SmartGlass">⚙</button>
-  </div>
-  <div class="loft-grid" id="loftHubGrid">
-    <button type="button" class="loft-tile" id="lt-inventory" onclick="openLoftPanel('inventory')"><span class="lt-ico">🎒</span><span class="lt-lbl" data-li18n="inventory">Inventory</span></button>
-    <button type="button" class="loft-tile" id="lt-design" onclick="openLoftPanel('design')"><span class="lt-ico">🛋️</span><span class="lt-lbl" data-li18n="design">Room Design</span></button>
-    <button type="button" class="loft-tile" id="lt-shop" onclick="openLoftPanel('shop')"><span class="lt-ico">🛒</span><span class="lt-lbl" data-li18n="shop">Loft Shop</span></button>
-    <button type="button" class="loft-tile" id="lt-avatar" onclick="openLoftPanel('avatar')"><span class="lt-ico">👤</span><span class="lt-lbl" data-li18n="avatar">Edit Avatar</span></button>
-    <button type="button" class="loft-tile" id="lt-wheel" onclick="openLoftPanel('wheel')"><span class="lt-ico">🎡</span><span class="lt-lbl" data-li18n="wheel">Daily Wheel</span></button>
-    <button type="button" class="loft-tile" id="lt-settings" onclick="openLoftPanel('settings')"><span class="lt-ico">⚙️</span><span class="lt-lbl" data-li18n="settings">Settings</span></button>
-    <button type="button" class="loft-tile" id="lt-feedback" onclick="openLoftPanel('feedback')"><span class="lt-ico">💬</span><span class="lt-lbl" data-li18n="feedback">Feedback</span></button>
-    <button type="button" class="loft-tile loft-tile-gold" id="lt-support" onclick="openLoftPanel('support')"><span class="lt-ico">💖</span><span class="lt-lbl" data-li18n="support">Support</span></button>
-    <button type="button" class="loft-tile loft-tile-danger" id="lt-leave" onclick="openLoftPanel('leave')"><span class="lt-ico">🚪</span><span class="lt-lbl" data-li18n="leave">Leave Loft</span></button>
-  </div>
-  <div class="loft-panel-body" id="loftPanelBody" style="display:none"></div>
-</div>
-<button type="button" id="mgRestoreFab" class="mg-restore-fab" onclick="setMinigameMinimized(false)" style="display:none">Loft / TCG</button>
+<button type="button" id="mgRestoreFab" class="mg-restore-fab" onclick="restoreCompanionView()" style="display:none">TCG</button>
 <div id="dualSleepOverlay" class="dual-sleep-overlay" onclick="toggleDualSleep(false)">
   <div class="dual-sleep-hint">Toque para acordar a tela SmartGlass</div>
 </div>

@@ -67,6 +67,7 @@ add_library(xcloud_core STATIC
     src/xcloud/social.cpp
     src/xcloud/achievements.cpp
     src/platform/toasts.cpp
+    src/platform/secondary_display.cpp
     src/input/gyro.cpp
 )
 target_include_directories(xcloud_core PUBLIC src extern/stb)
@@ -388,7 +389,7 @@ else()
         target_sources(xcloud_core PRIVATE src/platform/windows/platform_windows.cpp)
     elseif(ANDROID)
         target_sources(xcloud_core PRIVATE src/platform/posix_common.cpp src/platform/android/platform_android.cpp)
-        target_link_libraries(xcloud_core PUBLIC log android mediandk)
+        target_link_libraries(xcloud_core PUBLIC log android mediandk jnigraphics)
     else()
         target_sources(xcloud_core PRIVATE src/platform/posix_common.cpp src/platform/linux/platform_linux.cpp)
     endif()
@@ -509,6 +510,7 @@ if(XC_DESKTOP_APP)
             log
             android
             mediandk
+            jnigraphics
             vulkan
         )
         target_link_options(psbox PRIVATE "-Wl,-Bsymbolic")

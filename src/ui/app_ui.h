@@ -575,7 +575,11 @@ public:
     bool handleMinigameAction(const json::Value& body);
     bool renderTcgCardPng(const std::string& cardId, bool foil, bool fullArt,
                           int atk, int hp, int maxHp, std::string& outPng) const;
-    bool renderLoftIconPng(const std::string& key, std::string& outPng) const;
+    void setDualScreen(bool on);
+    bool wantsSecondaryScreen() const;
+    bool needsSecondaryRedraw(uint64_t nowMs) const;
+    void renderSecondary(ui::Canvas& canvas, uint64_t nowMs);
+    UiEvent onSecondaryTouch(const app::shell::TouchEvent& ev);
     UiCaps caps() const;
 
     // --- UI thread -----------------------------------------------------------
@@ -1004,6 +1008,7 @@ private:
     bool launchQueued_ = false;
     bool loftDuringLaunch_ = false;
     bool compact43_ = false;
+    bool dualScreen_ = false;
     uint64_t queuedLoftFadeStart_ = 0;
     void leaveLoftIfOpenLocked();
     void closeLoftLocked();
