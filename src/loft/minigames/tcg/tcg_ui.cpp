@@ -376,7 +376,7 @@ ui::Color aiTierAccentColor(TcgAiTier tier) {
 void drawLobbyArt(ui::Canvas& canvas, int index, ui::Rect rect) {
     static constexpr const char* files[] = {"lobby/ai.jpg", "lobby/local.jpg", "lobby/online.jpg",
         "lobby/boosters.jpg", "lobby/deck.jpg", "lobby/album.jpg", "lobby/chronicles.jpg", "duel_ai_arcade.png",
-        "lobby/booster_counter.jpg", "arena/result-victory.jpg", "arena/result-defeat.jpg", "arena/energy-frame.jpg", "arena/trap-frame-2.jpg", "arena/trap-frame-3.jpg", "arena/result-frame.png", "lobby/support.jpg", "lobby/collection-s01.png", "lobby/support_bg.jpg"};
+        "lobby/booster_counter.jpg", "arena/result-victory.jpg", "arena/result-defeat.jpg", "arena/energy-frame.jpg", "arena/trap-frame-2.jpg", "arena/trap-frame-3.jpg", "arena/result-frame.png", "lobby/support.jpg", "lobby/collection-s01.png", "lobby/support_bg.jpg", "lobby/booster_counter_43.jpg"};
     struct Slot { bool loaded = false; ui::Image source, scaled; };
     static std::array<Slot, std::size(files)> slots;
     auto& slot = slots[index];
@@ -417,8 +417,8 @@ struct BoosterLayout {
             weeklyCardH = 224;
             weeklyGap = 16;
             weeklyStartX = 264 + (560 - (3 * 160 + 2 * 16)) / 2;
-            packIdle = {1102, 148, 308, 440};
-            buyBtn = {856, 989, 800, 68};
+            packIdle = {1102, 118, 308, 440};
+            buyBtn = {856, 992, 800, 64};
         }
     }
     ui::Rect weeklyCard(int slot) const {
@@ -7450,13 +7450,13 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
             const int prevH = tutorialHoverIdx_;
             const int prevF = tutorialFocusIdx_;
             tutorialHoverIdx_ = -1;
-            const ui::Rect backBtn{44, 28, 176, 46};
+            const ui::Rect backBtn = offloadHandToSecondScreen_ ? ui::Rect{264, 28, 160, 46} : ui::Rect{44, 28, 176, 46};
             if (ptIn(x, y, backBtn)) {
                 tutorialHoverIdx_ = 4;
                 tutorialFocusIdx_ = 4;
             } else {
                 for (int i = 0; i < 4; ++i) {
-                    const ui::Rect card{56 + i * 458, 198, 434, 720};
+                    const ui::Rect card = offloadHandToSecondScreen_ ? ui::Rect{264 + i * 352, 198, 334, 720} : ui::Rect{56 + i * 458, 198, 434, 720};
                     if (ptIn(x, y, card)) {
                         tutorialHoverIdx_ = i;
                         tutorialFocusIdx_ = i;
@@ -7886,13 +7886,13 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
         }
 
         case TcgScreen::TutorialSelect: {
-            const ui::Rect backBtn{44, 28, 176, 46};
+            const ui::Rect backBtn = offloadHandToSecondScreen_ ? ui::Rect{264, 28, 160, 46} : ui::Rect{44, 28, 176, 46};
             if (ptIn(x, y, backBtn)) {
                 screen_ = TcgScreen::MainMenu;
                 return true;
             }
             for (int i = 0; i < 4; ++i) {
-                const ui::Rect card{56 + i * 458, 198, 434, 720};
+                const ui::Rect card = offloadHandToSecondScreen_ ? ui::Rect{264 + i * 352, 198, 334, 720} : ui::Rect{56 + i * 458, 198, 434, 720};
                 if (ptIn(x, y, card)) {
                     tutorialFocusIdx_ = i;
                     startTutorialLesson(i);
@@ -10471,26 +10471,27 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
 
         using ui::Str;
         if (BL.compact43) {
-            canvas.gradientV({0, 0, kW, kH}, ui::rgba(16, 13, 22), ui::rgba(28, 20, 32));
-            const ui::Rect statsCard{856, 614, 800, 356};
-            canvas.fillRect(statsCard, ui::rgba(14, 18, 30, 238), 14);
-            canvas.strokeRect(statsCard, ui::rgba(250, 204, 21, 130), 2, 14);
+            drawLobbyArt(canvas, 18, {240, 0, 1440, kH});
+            canvas.fillRect({240, 0, 1440, kH}, ui::rgba(10, 8, 16, 72));
+            const ui::Rect statsCard{856, 560, 800, 412};
+            canvas.fillRect(statsCard, ui::rgba(14, 18, 30, 232), 14);
+            canvas.strokeRect(statsCard, ui::rgba(250, 204, 21, 145), 2, 14);
             const auto cream = ui::rgba(255, 246, 214);
             constexpr Str elements[] = {Str::TcgFire, Str::TcgFrost, Str::TcgNature, Str::TcgLight, Str::TcgShadow};
             constexpr Str rarities[] = {Str::TcgCommon, Str::TcgUncommon, Str::TcgRare, Str::TcgEpic, Str::TcgLegendary};
-            fonts.bold.drawTruncated(canvas, ui::tr(Str::TcgCollection), 886, 636, 24, 340, kGold);
-            fonts.bold.drawTruncated(canvas, ui::tr(Str::TcgOdds), 1280, 636, 24, 340, kGold);
+            fonts.bold.drawTruncated(canvas, ui::tr(Str::TcgCollection), 888, 586, 24, 340, kGold);
+            fonts.bold.drawTruncated(canvas, ui::tr(Str::TcgOdds), 1284, 586, 24, 340, kGold);
             int ownedInSet = 0;
             for (int count : elemOwned) ownedInSet += count;
             fonts.bold.draw(canvas, std::to_string(ownedInSet) + "/" + std::to_string(totalCatalogCards),
-                            886, 672, 30, cream);
+                            888, 624, 32, cream);
             auto bookRow = [&](int x, int y, Str label, const std::string& value) {
                 const int valueWidth = fonts.semibold.measure(value, 20);
                 fonts.regular.drawTruncated(canvas, ui::tr(label), x, y, 20, 340 - valueWidth - 10, kTextPrimary);
                 fonts.semibold.draw(canvas, value, x + 340 - valueWidth, y, 20, cream);
             };
             for (int i = 0; i < kElementCount; ++i)
-                bookRow(886, 726 + i * 44, elements[i], std::to_string(elemOwned[i]) + "/" + std::to_string(elemTotal[i]));
+                bookRow(888, 686 + i * 50, elements[i], std::to_string(elemOwned[i]) + "/" + std::to_string(elemTotal[i]));
             double totalWeight = 0;
             for (double weight : bal.rarityProbPct) totalWeight += std::max(0.0, weight);
             for (int i = 0; i < kRarityCount; ++i) {
@@ -10498,7 +10499,7 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                                                     : (i == 0 ? 100.0 : 0.0);
                 auto rate = fmtPct(pct);
                 if (ui::language() != ui::Language::English) std::replace(rate.begin(), rate.end(), '.', ',');
-                bookRow(1280, 704 + i * 48, rarities[i], rate);
+                bookRow(1284, 656 + i * 56, rarities[i], rate);
             }
         } else {
             drawLobbyArt(canvas, 8, {0, 0, kW, kH});
@@ -10541,12 +10542,12 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
 
         const auto plaque = ui::rgba(29, 24, 27, 247);
         if (BL.compact43) {
-            canvas.fillRect({264, 19, 318, 64}, plaque, 12);
-            fonts.bold.draw(canvas, ui::tr(Str::TcgBoosters), 284, 36, 31, kTextPrimary);
-            canvas.fillRect({1338, 82, 318, 42}, plaque, 12);
+            canvas.fillRect({264, 18, 286, 54}, plaque, 12);
+            fonts.bold.draw(canvas, ui::tr(Str::TcgBoosters), 282, 30, 28, kTextPrimary);
+            canvas.fillRect({562, 22, 224, 46}, plaque, 12);
             fonts.semibold.drawTruncated(canvas, ui::trf(Str::TcgOpened, std::to_string(profile_.packsOpened)),
-                                         1358, 92, 18, 278, kTextPrimary);
-            drawLobbyArt(canvas, 16, {264, 120, 560, 186});
+                                         580, 34, 18, 190, kGold);
+            drawLobbyArt(canvas, 16, {264, 148, 560, 186});
         } else {
             canvas.fillRect({29, 19, 318, 64}, plaque, 12);
             fonts.bold.draw(canvas, ui::tr(Str::TcgBoosters), 49, 36, 31, kTextPrimary);
@@ -12912,13 +12913,14 @@ void TcgUi::renderTutorialSelect(ui::Canvas& canvas, const ui::Fonts& fonts, flo
     }
     canvas.gradientV({0, 0, kW, 140}, ui::rgba(4, 8, 18, 232), ui::rgba(4, 8, 18, 0));
 
-    const ui::Rect backBtn{44, 28, 176, 46};
+    const ui::Rect backBtn = offloadHandToSecondScreen_ ? ui::Rect{264, 28, 160, 46} : ui::Rect{44, 28, 176, 46};
     online::drawOnlinePlaqueButton(canvas, fonts, backBtn, online::OnlineArtId::PlaqueBackSec,
                                    tcgText("VOLTAR"), tutorialFocusIdx_ == 4 || tutorialHoverIdx_ == 4, kGold, false, 14, nowSec);
 
-    canvas.fillRect({238, 28, 1, 46}, ui::rgba(216, 173, 78, 120));
-    fonts.bold.draw(canvas, tcgText("ACADEMIA DO REINO • OPCIONAL & REJOGÁVEL"), 256, 26, 13, kGold);
-    fonts.bold.draw(canvas, tcgText("TUTORIAL INTERATIVO DE PSBOX TCG"), 256, 44, 24, ui::rgba(253, 241, 200));
+    const int tutTitleX = offloadHandToSecondScreen_ ? 446 : 256;
+    canvas.fillRect({tutTitleX - 18, 28, 1, 46}, ui::rgba(216, 173, 78, 120));
+    fonts.bold.draw(canvas, tcgText("ACADEMIA DO REINO • OPCIONAL & REJOGÁVEL"), tutTitleX, 26, 13, kGold);
+    fonts.bold.draw(canvas, tcgText("TUTORIAL INTERATIVO DE PSBOX TCG"), tutTitleX, 44, 24, ui::rgba(253, 241, 200));
 
     struct LessonSpec {
         const char* tag;
@@ -12969,7 +12971,7 @@ void TcgUi::renderTutorialSelect(ui::Canvas& canvas, const ui::Fonts& fonts, flo
         const auto ev = elementVisual(L.elem);
         const bool foc = (tutorialFocusIdx_ == i || tutorialHoverIdx_ == i);
         const bool done = tutorialCompleted_[static_cast<size_t>(i)];
-        const ui::Rect card{56 + i * 458, 198, 434, 720};
+        const ui::Rect card = offloadHandToSecondScreen_ ? ui::Rect{264 + i * 352, 198, 334, 720} : ui::Rect{56 + i * 458, 198, 434, 720};
 
         canvas.fillRect({card.x + 5, card.y + 8, card.w, card.h}, ui::rgba(0, 0, 0, 165), 18);
         canvas.fillRect(card, foc ? ui::rgba(18, 30, 52, 248) : ui::rgba(11, 19, 36, 238), 18);

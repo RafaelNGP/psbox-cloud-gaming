@@ -1876,11 +1876,30 @@ function escHtml(s) {
 function setMinigameMinimized(min) {
   mgMinimized = !!min;
   const ov = document.getElementById('minigameOverlay');
+  const loftOv = document.getElementById('loftTouchOverlay');
   const fab = document.getElementById('mgRestoreFab');
   if (!ov || !fab) return;
-  const active = mgLastMode === 'tcg';
-  ov.classList.toggle('active', active && !mgMinimized);
-  fab.style.display = (active && mgMinimized) ? 'inline-flex' : 'none';
+  const isTcg = mgLastMode === 'tcg';
+  const isLoft = mgLastMode === 'loft';
+  ov.classList.toggle('active', isTcg && !mgMinimized);
+  if (loftOv) loftOv.classList.toggle('active', isLoft && !mgMinimized);
+  fab.style.display = ((isTcg || isLoft) && mgMinimized) ? 'inline-flex' : 'none';
+  fab.textContent = isTcg ? 'TCG' : 'Loft';
+}
+
+function renderLoftCompanion(data) {
+  const goldEl = document.getElementById('loftGoldVal');
+  if (goldEl && data.gold !== undefined) {
+    goldEl.textContent = String(data.gold);
+  }
+  const active = data.active || 'explore';
+  const ids = ['inventory', 'design', 'shop', 'avatar', 'wheel', 'settings', 'feedback'];
+  ids.forEach(k => {
+    const el = document.getElementById('lt-' + k);
+    if (el) el.classList.toggle('active', active === k);
+  });
+  const wheelEl = document.getElementById('lt-wheel');
+  if (wheelEl) wheelEl.classList.toggle('ready', !!data.wheelReady && active !== 'wheel');
 }
 
 function sendMinigameAction(payload) {
@@ -1995,6 +2014,13 @@ function pollMinigameState() {
           renderTcgCompanion(data);
         }
         mgPollTimer = setTimeout(pollMinigameState, 120);
+      } else if (mode === 'loft') {
+        const raw = JSON.stringify(data);
+        if (raw !== mgLastJson) {
+          mgLastJson = raw;
+          renderLoftCompanion(data);
+        }
+        mgPollTimer = setTimeout(pollMinigameState, 400);
       } else {
         mgLastJson = '';
         mgPollTimer = setTimeout(pollMinigameState, 1500);

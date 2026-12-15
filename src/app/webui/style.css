@@ -1017,3 +1017,101 @@ body.dualscreen .tel-lbl {
   font-size: 0.88rem;
   cursor: pointer;
 }
+
+/* === Dedicated Dual-Screen Loft Touch Menu === */
+.loft-overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 945;
+  flex-direction: column;
+  padding: 10px 12px 12px 12px;
+  gap: 10px;
+  box-sizing: border-box;
+  background: radial-gradient(ellipse at top, #172136 0%, #0b101b 100%);
+  color: #f8fafc;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+.loft-overlay.active {
+  display: flex;
+}
+.loft-top-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.loft-brand {
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: #f8fafc;
+  letter-spacing: 0.3px;
+}
+.loft-gold-pill {
+  margin-left: auto;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: rgba(251, 191, 36, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+  font-weight: 800;
+  font-size: 0.92rem;
+}
+.loft-gear-btn {
+  position: static;
+  flex-shrink: 0;
+}
+.loft-grid {
+  flex: 1 1 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.loft-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 14px;
+  border: 2px solid #26354d;
+  background: linear-gradient(180deg, #1b273d 0%, #11192a 100%);
+  color: #f1f5f9;
+  cursor: pointer;
+  padding: 8px;
+  transition: transform 0.1s ease, border-color 0.15s ease, background 0.15s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.loft-tile:active {
+  transform: scale(0.96);
+}
+.loft-tile.active {
+  border-color: #22c55e;
+  background: linear-gradient(180deg, #163b2a 0%, #0e241b 100%);
+  box-shadow: 0 0 14px rgba(34, 197, 94, 0.3);
+}
+.loft-tile.ready {
+  border-color: #fbbf24;
+  box-shadow: 0 0 12px rgba(251, 191, 36, 0.32);
+}
+.loft-tile-gold {
+  border-color: rgba(251, 191, 36, 0.45);
+  color: #fde68a;
+}
+.loft-tile-danger {
+  border-color: rgba(239, 68, 68, 0.5);
+  background: linear-gradient(180deg, #33181e 0%, #1e0f13 100%);
+  color: #fecaca;
+}
+.lt-ico {
+  font-size: 2rem;
+  line-height: 1;
+}
+.lt-lbl {
+  font-size: 0.92rem;
+  font-weight: 700;
+  text-align: center;
+  line-height: 1.15;
+}

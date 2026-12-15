@@ -9644,13 +9644,57 @@ void LoftScreen::fillMinigameJson(json::Value& out) const {
     } else if (mode_ == Mode::KartGame) {
         out.set("mode", "kart");
     } else {
-        out.set("mode", "none");
+        out.set("mode", "loft");
+        out.set("gold", displayedGold());
+        out.set("wheelReady", onlineAccount_ && !waitingForAccount_ && dailySpinState_.canSpin);
+        const char* cur = "explore";
+        switch (mode_) {
+            case Mode::Inventory: cur = "inventory"; break;
+            case Mode::Design: cur = "design"; break;
+            case Mode::Shop:
+            case Mode::ShopPreview:
+            case Mode::Cart: cur = "shop"; break;
+            case Mode::AvatarEditor: cur = "avatar"; break;
+            case Mode::Settings: cur = "settings"; break;
+            case Mode::Feedback: cur = "feedback"; break;
+            case Mode::DailyWheel: cur = "wheel"; break;
+            case Mode::StartMenu: cur = "menu"; break;
+            default: cur = "explore"; break;
+        }
+        out.set("active", cur);
     }
 }
 
 bool LoftScreen::handleMinigameAction(const json::Value& body) {
     if (mode_ == Mode::TcgGame) {
         return tcgUi_.handleCompanionAction(body);
+    }
+    if (!body.has("action") || !body["action"].isString()) return false;
+    const std::string act = body["action"].str();
+    auto toggleMode = [&](Mode target) -> bool {
+        if (mode_ == target) setMode(Mode::Explore);
+        else setMode(target);
+        return true;
+    };
+    if (act == "loft_inventory") return toggleMode(Mode::Inventory);
+    if (act == "loft_design")    return toggleMode(Mode::Design);
+    if (act == "loft_shop")      return toggleMode(Mode::Shop);
+    if (act == "loft_avatar")    return toggleMode(Mode::AvatarEditor);
+    if (act == "loft_settings")  return toggleMode(Mode::Settings);
+    if (act == "loft_feedback")  return toggleMode(Mode::Feedback);
+    if (act == "loft_wheel")     return toggleMode(Mode::DailyWheel);
+    if (act == "loft_support") {
+        openSupportProject();
+        return true;
+    }
+    if (act == "loft_leave") {
+        saveProfile();
+        wantsClose_ = true;
+        return true;
+    }
+    if (act == "loft_explore") {
+        setMode(Mode::Explore);
+        return true;
     }
     return false;
 }
