@@ -447,6 +447,34 @@ WebServer::HttpResponse WebServer::handleRequest(const std::string& method, cons
             }
             return {200, "application/json", "", root.dump()};
         }
+        if (path.rfind("/api/loft/icon/", 0) == 0) {
+            if (!s_hooks.renderLoftIconPng) {
+                return {404, "text/plain", "", "Not available"};
+            }
+            std::string key = path.substr(15);
+            if (key.size() > 4 && key.compare(key.size() - 4, 4, ".png") == 0) {
+                key.resize(key.size() - 4);
+            }
+            // Minimal %XX URL decode (for '@' or '#' in variant keys)
+            std::string decoded;
+            decoded.reserve(key.size());
+            for (size_t i = 0; i < key.size(); ++i) {
+                if (key[i] == '%' && i + 2 < key.size()) {
+                    unsigned v = 0;
+                    if (std::sscanf(key.c_str() + i + 1, "%02x", &v) == 1) {
+                        decoded.push_back(static_cast<char>(v));
+                        i += 2;
+                        continue;
+                    }
+                }
+                decoded.push_back(key[i]);
+            }
+            std::string png;
+            if (!s_hooks.renderLoftIconPng(decoded, png) || png.empty()) {
+                return {404, "text/plain", "", "Icon not found"};
+            }
+            return {200, "image/png", "Cache-Control: public, max-age=86400\r\n", std::move(png)};
+        }
         if (path == "/api/tcg/table.jpg") {
             static std::string s_tableJpg;
             static bool s_tableLoaded = false;

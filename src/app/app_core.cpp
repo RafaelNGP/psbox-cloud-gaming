@@ -1053,6 +1053,9 @@ bool coreStartup() {
         /*renderTcgCardPng=*/[](const std::string& cardId, bool foil, bool fullArt,
                                 int atk, int hp, int maxHp, std::string& outPng) -> bool {
             return g_ui ? g_ui->renderTcgCardPng(cardId, foil, fullArt, atk, hp, maxHp, outPng) : false;
+        },
+        /*renderLoftIconPng=*/[](const std::string& key, std::string& outPng) -> bool {
+            return g_ui ? g_ui->renderLoftIconPng(key, outPng) : false;
         }
     });
     startWebServer();

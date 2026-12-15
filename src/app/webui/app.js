@@ -1877,12 +1877,14 @@ const LOFT_I18N = {
   en: {
     hub: 'PSBox Loft', inventory: 'Inventory', design: 'Room Design', shop: 'Loft Shop',
     avatar: 'Edit Avatar', wheel: 'Daily Wheel', settings: 'Settings', feedback: 'Feedback',
-    support: 'Support', leave: 'Leave Loft', place: 'Place', sell: 'Sell', store: 'Store',
-    buy: 'Buy', owned: 'Owned', emptyInv: 'No items in inventory.', all: 'All',
-    furniture: 'Furniture', decor: 'Decor', games: 'Minigames', inRoom: 'In Room',
-    rotate: 'Rotate', confirm: 'Place Here', cancel: 'Cancel', carrying: 'Placing',
-    body: 'Body', hair: 'Hair', eyes: 'Eyes', mouth: 'Mouth', outfit: 'Outfit',
-    pants: 'Pants', shoes: 'Shoes', accessory: 'Accessory', colors: 'Colors',
+    support: 'Support', leave: 'Leave Loft', place: 'Place', use: 'Open', sell: 'Sell',
+    equip: 'Equip', apply: 'Apply',
+    buy: 'Buy', owned: 'Owned', equipped: 'Equipped', free: 'Free', emptyInv: 'No items in inventory.',
+    carrying: 'Placing', carryHint: 'D-Pad: move furniture · Stick: walk · A: place · X: rotate · B: cancel',
+    invHint: 'Tap an item to place · Y: store nearby furniture · B: back',
+    floor: 'Floor', wall: 'Wall', winDecor: 'Window',
+    body: 'Body', hair: 'Hair', eye: 'Eyes', mouth: 'Mouth', outfit: 'Outfit',
+    pants: 'Pants', shoe: 'Shoes', accessory: 'Accessory', colors: 'Colors',
     spin: 'Spin Wheel!', spinning: 'Spinning...', nextSpin: 'Next spin in',
     offlineWheel: 'Connect online to spin.', streak: 'Streak',
     roomLight: 'Room Lighting', lightOn: 'Overhead Light', lightOff: 'Dynamic Mood',
@@ -1896,12 +1898,14 @@ const LOFT_I18N = {
   'pt-BR': {
     hub: 'PSBox Loft', inventory: 'Inventário', design: 'Decorar Sala', shop: 'Loja do Loft',
     avatar: 'Editar Avatar', wheel: 'Roleta Diária', settings: 'Configurações', feedback: 'Feedback',
-    support: 'Apoiar', leave: 'Sair do Loft', place: 'Colocar', sell: 'Vender', store: 'Guardar',
-    buy: 'Comprar', owned: 'Possuídos', emptyInv: 'Nenhum item no inventário.', all: 'Todos',
-    furniture: 'Móveis', decor: 'Decoração', games: 'Minigames', inRoom: 'Na Sala',
-    rotate: 'Girar', confirm: 'Colocar Aqui', cancel: 'Cancelar', carrying: 'Posicionando',
-    body: 'Corpo', hair: 'Cabelo', eyes: 'Olhos', mouth: 'Boca', outfit: 'Roupa',
-    pants: 'Calça', shoes: 'Calçado', accessory: 'Acessório', colors: 'Cores',
+    support: 'Apoiar', leave: 'Sair do Loft', place: 'Colocar', use: 'Abrir', sell: 'Vender',
+    equip: 'Equipar', apply: 'Aplicar',
+    buy: 'Comprar', owned: 'Possuído', equipped: 'Em uso', free: 'Grátis', emptyInv: 'Nenhum item no inventário.',
+    carrying: 'Posicionando', carryHint: 'D-Pad: mover móvel · Analógico: andar · A: colocar · X: girar · B: cancelar',
+    invHint: 'Toque em um item para colocar · Y: guardar móvel próximo · B: voltar',
+    floor: 'Piso', wall: 'Parede', winDecor: 'Janela',
+    body: 'Corpo', hair: 'Cabelo', eye: 'Olhos', mouth: 'Boca', outfit: 'Roupa',
+    pants: 'Calça', shoe: 'Calçado', accessory: 'Acessório', colors: 'Cores',
     spin: 'Girar Roleta!', spinning: 'Girando...', nextSpin: 'Próximo giro em',
     offlineWheel: 'Conecte-se online para girar.', streak: 'Sequência',
     roomLight: 'Iluminação da Sala', lightOn: 'Luz Geral Acesa', lightOff: 'Luz Dinâmica',
@@ -1915,12 +1919,14 @@ const LOFT_I18N = {
   es: {
     hub: 'PSBox Loft', inventory: 'Inventario', design: 'Decorar Sala', shop: 'Tienda',
     avatar: 'Editar Avatar', wheel: 'Ruleta Diaria', settings: 'Ajustes', feedback: 'Comentarios',
-    support: 'Apoyar', leave: 'Salir del Loft', place: 'Colocar', sell: 'Vender', store: 'Guardar',
-    buy: 'Comprar', owned: 'En posesión', emptyInv: 'Sin objetos en el inventario.', all: 'Todos',
-    furniture: 'Muebles', decor: 'Decoración', games: 'Minijuegos', inRoom: 'En la Sala',
-    rotate: 'Girar', confirm: 'Colocar Aquí', cancel: 'Cancelar', carrying: 'Colocando',
-    body: 'Cuerpo', hair: 'Cabello', eyes: 'Ojos', mouth: 'Boca', outfit: 'Ropa',
-    pants: 'Pantalón', shoes: 'Calzado', accessory: 'Accesorio', colors: 'Colores',
+    support: 'Apoyar', leave: 'Salir del Loft', place: 'Colocar', use: 'Abrir', sell: 'Vender',
+    equip: 'Equipar', apply: 'Aplicar',
+    buy: 'Comprar', owned: 'En posesión', equipped: 'En uso', free: 'Gratis', emptyInv: 'Sin objetos en el inventario.',
+    carrying: 'Colocando', carryHint: 'D-Pad: mover mueble · Stick: caminar · A: colocar · X: girar · B: cancelar',
+    invHint: 'Toca un objeto para colocar · Y: guardar mueble cercano · B: volver',
+    floor: 'Suelo', wall: 'Pared', winDecor: 'Ventana',
+    body: 'Cuerpo', hair: 'Cabello', eye: 'Ojos', mouth: 'Boca', outfit: 'Ropa',
+    pants: 'Pantalón', shoe: 'Calzado', accessory: 'Accesorio', colors: 'Colores',
     spin: '¡Girar Ruleta!', spinning: 'Girando...', nextSpin: 'Próximo giro en',
     offlineWheel: 'Conéctate en línea para girar.', streak: 'Racha',
     roomLight: 'Iluminación', lightOn: 'Luz General', lightOff: 'Luz Dinámica',
@@ -1934,12 +1940,14 @@ const LOFT_I18N = {
   fr: {
     hub: 'PSBox Loft', inventory: 'Inventaire', design: 'Décorer', shop: 'Boutique',
     avatar: 'Avatar', wheel: 'Roue du Jour', settings: 'Paramètres', feedback: 'Avis',
-    support: 'Soutenir', leave: 'Quitter', place: 'Placer', sell: 'Vendre', store: 'Ranger',
-    buy: 'Acheter', owned: 'Possédé', emptyInv: 'Inventaire vide.', all: 'Tout',
-    furniture: 'Meubles', decor: 'Déco', games: 'Mini-jeux', inRoom: 'Dans la pièce',
-    rotate: 'Pivoter', confirm: 'Placer ici', cancel: 'Annuler', carrying: 'Placement',
-    body: 'Corps', hair: 'Cheveux', eyes: 'Yeux', mouth: 'Bouche', outfit: 'Tenue',
-    pants: 'Pantalon', shoes: 'Chaussures', accessory: 'Accessoire', colors: 'Couleurs',
+    support: 'Soutenir', leave: 'Quitter', place: 'Placer', use: 'Ouvrir', sell: 'Vendre',
+    equip: 'Équiper', apply: 'Appliquer',
+    buy: 'Acheter', owned: 'Possédé', equipped: 'Équipé', free: 'Gratuit', emptyInv: 'Inventaire vide.',
+    carrying: 'Placement', carryHint: 'Croix: déplacer · Stick: marcher · A: placer · X: pivoter · B: annuler',
+    invHint: 'Touchez un objet pour le placer · Y: ranger un meuble · B: retour',
+    floor: 'Sol', wall: 'Mur', winDecor: 'Fenêtre',
+    body: 'Corps', hair: 'Cheveux', eye: 'Yeux', mouth: 'Bouche', outfit: 'Tenue',
+    pants: 'Pantalon', shoe: 'Chaussures', accessory: 'Accessoire', colors: 'Couleurs',
     spin: 'Tourner !', spinning: 'En cours...', nextSpin: 'Prochain tour dans',
     offlineWheel: 'Connectez-vous pour tourner.', streak: 'Série',
     roomLight: 'Éclairage', lightOn: 'Lumière globale', lightOff: 'Ambiance dynamique',
@@ -1953,12 +1961,14 @@ const LOFT_I18N = {
   de: {
     hub: 'PSBox Loft', inventory: 'Inventar', design: 'Raum-Design', shop: 'Loft-Shop',
     avatar: 'Avatar', wheel: 'Glücksrad', settings: 'Einstellungen', feedback: 'Feedback',
-    support: 'Unterstützen', leave: 'Verlassen', place: 'Platzieren', sell: 'Verkaufen', store: 'Einlagern',
-    buy: 'Kaufen', owned: 'Im Besitz', emptyInv: 'Keine Gegenstände im Inventar.', all: 'Alle',
-    furniture: 'Möbel', decor: 'Deko', games: 'Minispiele', inRoom: 'Im Raum',
-    rotate: 'Drehen', confirm: 'Hier platzieren', cancel: 'Abbrechen', carrying: 'Platzieren',
-    body: 'Körper', hair: 'Haare', eyes: 'Augen', mouth: 'Mund', outfit: 'Outfit',
-    pants: 'Hose', shoes: 'Schuhe', accessory: 'Accessoire', colors: 'Farben',
+    support: 'Unterstützen', leave: 'Verlassen', place: 'Platzieren', use: 'Öffnen', sell: 'Verkaufen',
+    equip: 'Ausrüsten', apply: 'Anwenden',
+    buy: 'Kaufen', owned: 'Im Besitz', equipped: 'Aktiv', free: 'Gratis', emptyInv: 'Keine Gegenstände im Inventar.',
+    carrying: 'Platzieren', carryHint: 'Steuerkreuz: Möbel bewegen · Stick: gehen · A: platzieren · X: drehen · B: abbrechen',
+    invHint: 'Tippe auf ein Objekt · Y: nahes Möbel einlagern · B: zurück',
+    floor: 'Boden', wall: 'Wand', winDecor: 'Fenster',
+    body: 'Körper', hair: 'Haare', eye: 'Augen', mouth: 'Mund', outfit: 'Outfit',
+    pants: 'Hose', shoe: 'Schuhe', accessory: 'Accessoire', colors: 'Farben',
     spin: 'Drehen!', spinning: 'Dreht...', nextSpin: 'Nächster Dreh in',
     offlineWheel: 'Für das Glücksrad online gehen.', streak: 'Serie',
     roomLight: 'Raumlicht', lightOn: 'Deckenlicht', lightOff: 'Dynamisches Licht',
@@ -1972,12 +1982,14 @@ const LOFT_I18N = {
   it: {
     hub: 'PSBox Loft', inventory: 'Inventario', design: 'Arreda Stanza', shop: 'Negozio',
     avatar: 'Modifica Avatar', wheel: 'Ruota Giornaliera', settings: 'Impostazioni', feedback: 'Feedback',
-    support: 'Supporta', leave: 'Esci dal Loft', place: 'Posiziona', sell: 'Vendi', store: 'Riponi',
-    buy: 'Acquista', owned: 'Posseduti', emptyInv: 'Nessun oggetto in inventario.', all: 'Tutti',
-    furniture: 'Mobili', decor: 'Decorazioni', games: 'Minigiochi', inRoom: 'Nella Stanza',
-    rotate: 'Ruota', confirm: 'Posiziona qui', cancel: 'Annulla', carrying: 'Posizionamento',
-    body: 'Corpo', hair: 'Capelli', eyes: 'Occhi', mouth: 'Bocca', outfit: 'Abito',
-    pants: 'Pantaloni', shoes: 'Scarpe', accessory: 'Accessorio', colors: 'Colori',
+    support: 'Supporta', leave: 'Esci dal Loft', place: 'Posiziona', use: 'Apri', sell: 'Vendi',
+    equip: 'Equipa', apply: 'Applica',
+    buy: 'Acquista', owned: 'Posseduto', equipped: 'In uso', free: 'Gratis', emptyInv: 'Nessun oggetto in inventario.',
+    carrying: 'Posizionamento', carryHint: 'D-Pad: sposta mobile · Stick: cammina · A: posiziona · X: ruota · B: annulla',
+    invHint: 'Tocca un oggetto per posizionarlo · Y: riponi mobile vicino · B: indietro',
+    floor: 'Pavimento', wall: 'Parete', winDecor: 'Finestra',
+    body: 'Corpo', hair: 'Capelli', eye: 'Occhi', mouth: 'Bocca', outfit: 'Abito',
+    pants: 'Pantaloni', shoe: 'Scarpe', accessory: 'Accessorio', colors: 'Colori',
     spin: 'Gira la Ruota!', spinning: 'Girando...', nextSpin: 'Prossimo giro tra',
     offlineWheel: 'Connettiti online per girare.', streak: 'Serie',
     roomLight: 'Illuminazione', lightOn: 'Luce Generale', lightOff: 'Luce Dinamica',
@@ -1993,18 +2005,31 @@ const LOFT_I18N = {
 let loftLang = 'en';
 let loftPanel = 'hub';
 let loftData = null;
-let loftShopCat = 'all';
-let loftDesignTab = 'inv';
+let loftShopTab = 0;
+let loftDesignTab = 'floor';
 let loftAvatarTab = 'hair';
 let loftFbCat = 0;
+let loftWasInInvMode = false;
 
 function lt(k) {
   const dict = LOFT_I18N[loftLang] || LOFT_I18N.en;
   return dict[k] || LOFT_I18N.en[k] || k;
 }
 
+function loftIconUrl(keyOrId) {
+  return '/api/loft/icon/' + encodeURIComponent(String(keyOrId || '')) + '.png';
+}
+
 function openLoftPanel(panel) {
+  const prev = loftPanel;
   loftPanel = panel || 'hub';
+  if (loftPanel === 'inventory' && prev !== 'inventory') {
+    loftWasInInvMode = false;
+    sendMinigameAction({ action: 'loft_enter_inventory' });
+  } else if (prev === 'inventory' && loftPanel !== 'inventory') {
+    loftWasInInvMode = false;
+    sendMinigameAction({ action: 'loft_exit_inventory' });
+  }
   renderLoftView();
 }
 
@@ -2027,6 +2052,19 @@ function renderLoftCompanion(data) {
   if (data.lang && LOFT_I18N[data.lang]) loftLang = data.lang;
   else if (data.lang && data.lang.startsWith('pt')) loftLang = 'pt-BR';
   else if (data.lang && LOFT_I18N[data.lang.slice(0, 2)]) loftLang = data.lang.slice(0, 2);
+
+  // If the user pressed physical B on the controller to exit real Mode::Inventory,
+  // automatically return the bottom screen back to the Loft menu!
+  if (loftPanel === 'inventory') {
+    if (data.inInventoryMode) {
+      loftWasInInvMode = true;
+    } else if (loftWasInInvMode) {
+      loftWasInInvMode = false;
+      loftPanel = 'hub';
+    }
+  } else {
+    loftWasInInvMode = false;
+  }
 
   const goldEl = document.getElementById('loftGoldVal');
   if (goldEl && data.gold !== undefined) goldEl.textContent = String(data.gold);
@@ -2064,75 +2102,94 @@ function renderLoftView() {
   const d = loftData || {};
   if (loftPanel === 'inventory') {
     const inv = d.inventory || [];
+    const c = d.carrying || {};
+    let html = '';
+    if (c.active) {
+      html += '<div class="loft-carry-hint">' +
+        '<div class="loft-icon-wrap" style="width:44px;height:44px;flex:0 0 44px"><img class="loft-icon-img" style="width:40px;height:40px" src="' + loftIconUrl(c.id || '') + '" alt=""></div>' +
+        '<div style="min-width:0;flex:1">' +
+          '<div style="font-weight:800;font-size:0.86rem;color:#fff">' + escHtml(lt('carrying')) + ': ' + escHtml(c.name || '') + '</div>' +
+          '<div class="loft-carry-hint-text">🎮 ' + escHtml(lt('carryHint')) + '</div>' +
+        '</div></div>';
+    } else {
+      html += '<div style="font-size:0.78rem;color:#94a3b8;padding:2px 4px">🎮 ' + escHtml(lt('invHint')) + '</div>';
+    }
     if (!inv.length) {
-      body.innerHTML = '<div class="loft-center-card"><div>🎒 ' + escHtml(lt('emptyInv')) + '</div></div>';
+      html += '<div class="loft-center-card"><div>🎒 ' + escHtml(lt('emptyInv')) + '</div></div>';
+      body.innerHTML = html;
       return;
     }
-    let html = '<div class="loft-list">';
+    html += '<div class="loft-list">';
     inv.forEach(it => {
       const k = escHtml(it.key).replace(/'/g, '&#39;');
-      html += '<div class="loft-item-card"><div class="loft-item-head"><span>' + escHtml(it.name) + '</span><span class="loft-item-badge">×' + it.qty + '</span></div>' +
+      const isBooster = it.id === 'tcg_booster_pack';
+      const isSelected = c.active && c.id === it.id;
+      html += '<div class="loft-item-card' + (isSelected ? ' active' : '') + '">' +
+        '<div class="loft-item-row">' +
+          '<div class="loft-icon-wrap"><img class="loft-icon-img" src="' + loftIconUrl(it.key) + '" alt=""></div>' +
+          '<div class="loft-item-info">' +
+            '<div class="loft-item-head"><span>' + escHtml(it.name) + '</span><span class="loft-item-badge">×' + it.qty + '</span></div>' +
+          '</div>' +
+        '</div>' +
         '<div class="loft-item-acts">' +
-        '<button type="button" class="loft-btn loft-btn-primary" onclick="loftStartPlace(\'' + k + '\')">' + escHtml(lt('place')) + '</button>' +
-        (it.refund > 0 ? '<button type="button" class="loft-btn loft-btn-gold" onclick="sendMinigameAction({action:\'loft_sell_inv\',key:\'' + k + '\'})">' + escHtml(lt('sell')) + ' +' + it.refund + 'G</button>' : '') +
+          '<button type="button" class="loft-btn loft-btn-primary" onclick="sendMinigameAction({action:\'loft_place_inv\',key:\'' + k + '\'})">' + escHtml(isBooster ? lt('use') : lt('place')) + '</button>' +
+          (it.refund > 0 ? '<button type="button" class="loft-btn loft-btn-gold" onclick="sendMinigameAction({action:\'loft_sell_inv\',key:\'' + k + '\'})">' + escHtml(lt('sell')) + ' +' + it.refund + 'G</button>' : '') +
         '</div></div>';
     });
     html += '</div>';
     body.innerHTML = html;
   } else if (loftPanel === 'design') {
-    const c = d.carrying || {};
-    let html = '';
-    if (c.active) {
-      html += '<div class="loft-dpad-box">' +
-        '<div class="loft-dpad">' +
-          '<div></div><button type="button" onclick="sendMinigameAction({action:\'loft_carry_move\',dx:0,dy:-1})">▲</button><div></div>' +
-          '<button type="button" onclick="sendMinigameAction({action:\'loft_carry_move\',dx:-1,dy:0})">◀</button>' +
-          '<button type="button" onclick="sendMinigameAction({action:\'loft_carry_rotate\'})">↻</button>' +
-          '<button type="button" onclick="sendMinigameAction({action:\'loft_carry_move\',dx:1,dy:0})">▶</button>' +
-          '<div></div><button type="button" onclick="sendMinigameAction({action:\'loft_carry_move\',dx:0,dy:1})">▼</button><div></div>' +
-        '</div>' +
-        '<div style="display:flex;flex-direction:column;gap:8px;flex:1">' +
-          '<div style="font-weight:800">' + escHtml(lt('carrying')) + ': ' + escHtml(c.name || '') + '</div>' +
-          '<button type="button" class="loft-btn loft-btn-primary" onclick="sendMinigameAction({action:\'loft_carry_place\'})">✓ ' + escHtml(lt('confirm')) + '</button>' +
-          '<button type="button" class="loft-btn loft-btn-danger" onclick="sendMinigameAction({action:\'loft_carry_cancel\'})">✕ ' + escHtml(lt('cancel')) + '</button>' +
-        '</div></div>';
-    }
-    html += '<div class="loft-subtabs">' +
-      '<button type="button" class="loft-chip ' + (loftDesignTab === 'inv' ? 'active' : '') + '" onclick="loftDesignTab=\'inv\';renderLoftView()">🎒 ' + escHtml(lt('inventory')) + '</button>' +
-      '<button type="button" class="loft-chip ' + (loftDesignTab === 'placed' ? 'active' : '') + '" onclick="loftDesignTab=\'placed\';renderLoftView()">🛋️ ' + escHtml(lt('inRoom')) + ' (' + (d.placed ? d.placed.length : 0) + ')</button>' +
-      '</div>';
-    if (loftDesignTab === 'inv') {
-      const inv = d.inventory || [];
-      html += '<div class="loft-list">';
-      inv.forEach(it => {
-        const k = escHtml(it.key).replace(/'/g, '&#39;');
-        html += '<div class="loft-item-card"><div class="loft-item-head"><span>' + escHtml(it.name) + '</span><span class="loft-item-badge">×' + it.qty + '</span></div>' +
-          '<button type="button" class="loft-btn loft-btn-primary" onclick="sendMinigameAction({action:\'loft_place_inv\',key:\'' + k + '\'})">' + escHtml(lt('place')) + '</button></div>';
-      });
-      html += '</div>';
-    } else {
-      const pl = d.placed || [];
-      html += '<div class="loft-list">';
-      pl.forEach(it => {
-        const u = escHtml(it.uid).replace(/'/g, '&#39;');
-        html += '<div class="loft-item-card"><div class="loft-item-head"><span>' + escHtml(it.name) + '</span></div>' +
-          '<button type="button" class="loft-btn loft-btn-gold" onclick="sendMinigameAction({action:\'loft_pickup_placed\',uid:\'' + u + '\'})">' + escHtml(lt('store')) + '</button></div>';
-      });
-      html += '</div>';
-    }
-    body.innerHTML = html;
-  } else if (loftPanel === 'shop') {
-    const cats = ['all', 'furniture', 'decor', 'games'];
+    const des = d.design || {};
+    const tabs = [
+      { id: 'floor', label: '🪵 ' + lt('floor'), list: des.floors || [], activeId: des.floorPattern, colorKind: 'floorColor', activeColor: des.floorColor },
+      { id: 'wall', label: '🧱 ' + lt('wall'), list: des.walls || [], activeId: des.wallPattern, colorKind: 'wallColor', activeColor: des.wallColor },
+      { id: 'winDecor', label: '🪟 ' + lt('winDecor'), list: des.winDecors || [], activeId: des.windowDecor, colorKind: 'curtainColor', activeColor: des.curtainColor }
+    ];
+    const cur = tabs.find(t => t.id === loftDesignTab) || tabs[0];
     let html = '<div class="loft-subtabs">';
-    cats.forEach(c => {
-      html += '<button type="button" class="loft-chip ' + (loftShopCat === c ? 'active' : '') + '" onclick="loftShopCat=\'' + c + '\';renderLoftView()">' + escHtml(lt(c)) + '</button>';
+    tabs.forEach(t => {
+      html += '<button type="button" class="loft-chip ' + (cur.id === t.id ? 'active' : '') + '" onclick="loftDesignTab=\'' + t.id + '\';renderLoftView()">' + escHtml(t.label) + '</button>';
+    });
+    html += '</div>';
+
+    const palette = (d.outfitPalette && d.outfitPalette.length) ? d.outfitPalette : ['#d8c4a4','#8b5a3c','#2c3648','#3c5a46','#6d4534','#c8b89a','#f1f5f9','#1e293b'];
+    html += '<div class="loft-swatches">';
+    palette.forEach(hex => {
+      const on = (cur.activeColor || '').toLowerCase() === hex.toLowerCase();
+      html += '<button type="button" class="loft-swatch ' + (on ? 'active' : '') + '" style="background:' + hex + '" onclick="sendMinigameAction({action:\'loft_design_apply\',kind:\'' + cur.colorKind + '\',color:\'' + hex + '\'})"></button>';
     });
     html += '</div><div class="loft-list">';
-    const items = (d.shop || []).filter(it => loftShopCat === 'all' || it.cat === loftShopCat);
+    cur.list.forEach(s => {
+      const active = cur.activeId === s.id;
+      const canBuy = s.owned || s.price === 0 || (d.gold || 0) >= s.price;
+      const sid = escHtml(s.id).replace(/'/g, '&#39;');
+      const badge = active ? lt('equipped') : (s.owned || s.price === 0 ? lt('free') : ('🪙 ' + s.price + 'G'));
+      html += '<div class="loft-item-card' + (active ? ' active' : '') + '">' +
+        '<div class="loft-item-head"><span>' + escHtml(s.name) + '</span><span class="loft-item-badge">' + escHtml(badge) + '</span></div>' +
+        '<button type="button" class="loft-btn ' + (active ? '' : 'loft-btn-primary') + '" ' + (canBuy ? '' : 'disabled') + ' onclick="sendMinigameAction({action:\'loft_design_apply\',kind:\'' + cur.id + '\',id:\'' + sid + '\'})">' +
+        escHtml(active ? lt('equipped') : (s.owned || s.price === 0 ? lt('apply') : (lt('buy') + ' ' + s.price + 'G'))) + '</button></div>';
+    });
+    html += '</div>';
+    body.innerHTML = html;
+  } else if (loftPanel === 'shop') {
+    const tabs = d.shopTabs || [];
+    let html = '<div class="loft-subtabs loft-subtabs-scroll">';
+    tabs.forEach(t => {
+      html += '<button type="button" class="loft-chip ' + (loftShopTab === t.idx ? 'active' : '') + '" onclick="loftShopTab=' + t.idx + ';renderLoftView()">' + escHtml(t.label) + '</button>';
+    });
+    html += '</div><div class="loft-list">';
+    const items = (d.shop || []).filter(it => loftShopTab === 0 || it.tab === loftShopTab);
     items.forEach(it => {
       const canBuy = (d.gold || 0) >= it.price;
       const id = escHtml(it.id).replace(/'/g, '&#39;');
-      html += '<div class="loft-item-card"><div class="loft-item-head"><span>' + escHtml(it.name) + '</span><span class="loft-item-badge">🪙 ' + it.price + 'G</span></div>' +
+      html += '<div class="loft-item-card">' +
+        '<div class="loft-item-row">' +
+          '<div class="loft-icon-wrap"><img class="loft-icon-img" src="' + loftIconUrl(it.id) + '" alt=""></div>' +
+          '<div class="loft-item-info">' +
+            '<div class="loft-item-head"><span>' + escHtml(it.name) + '</span><span class="loft-item-badge">🪙 ' + it.price + 'G</span></div>' +
+            (it.desc ? '<div class="loft-item-desc">' + escHtml(it.desc) + '</div>' : '') +
+          '</div>' +
+        '</div>' +
         '<div class="loft-item-acts"><button type="button" class="loft-btn loft-btn-primary" ' + (canBuy ? '' : 'disabled') + ' onclick="sendMinigameAction({action:\'loft_shop_buy\',id:\'' + id + '\'})">' +
         escHtml(lt('buy')) + (it.owned > 0 ? ' (' + it.owned + ')' : '') + '</button></div></div>';
     });
@@ -2140,33 +2197,53 @@ function renderLoftView() {
     body.innerHTML = html;
   } else if (loftPanel === 'avatar') {
     const av = d.avatar || {};
-    const opts = {
-      hair: { field: 'hairStyle', color: 'hairColor', list: ['short','spiky','bob','long','ponytail','bald'], swatches: ['#523322','#1c1917','#d97706','#b91c1c','#2563eb','#9333ea','#e2e8f0','#16a34a'] },
-      outfit: { field: 'outfitStyle', color: 'outfitColor', list: ['hoodie','tee','jacket','dress','cyber','kimono','none'], swatches: ['#283246','#dc2626','#16a34a','#2563eb','#9333ea','#d97706','#f8fafc','#111827'] },
-      pants: { field: 'pantsStyle', color: 'pantsColor', list: ['jeans','shorts','skirt','cargo','none'], swatches: ['#3a4b68','#1e293b','#78350f','#14532d','#7f1d1d','#f1f5f9'] },
-      shoes: { field: 'shoeStyle', color: 'shoeColor', list: ['sneakers','highTops','boots','none'], swatches: ['#e2e8f0','#1e293b','#dc2626','#2563eb','#d97706'] },
-      accessory: { field: 'accessoryStyle', color: 'accessoryColor', list: ['none','glasses','headset','cap'], swatches: ['#242b3b','#fbbf24','#ef4444','#38bdf8','#f8fafc'] },
-      body: { field: 'bodyType', color: 'skinColor', list: ['male','female'], swatches: ['#fde0c8','#f0bfa0','#d49a73','#a96d46','#6f4127'] },
-      eyes: { field: 'eyeStyle', color: null, list: ['classic','wide','determined','relaxed','happy'], swatches: [] },
-      mouth: { field: 'mouthStyle', color: null, list: ['calm','smile','happy','smirk','surprised'], swatches: [] }
-    };
-    let html = '<div class="loft-subtabs">';
-    Object.keys(opts).forEach(k => {
-      html += '<button type="button" class="loft-chip ' + (loftAvatarTab === k ? 'active' : '') + '" onclick="loftAvatarTab=\'' + k + '\';renderLoftView()">' + escHtml(lt(k)) + '</button>';
+    const cat = d.avatarCatalog || [];
+    const pal = (d.outfitPalette && d.outfitPalette.length) ? d.outfitPalette : ['#283246','#dc2626','#16a34a','#2563eb','#9333ea','#d97706','#f8fafc','#111827'];
+    const skinPal = ['#fde0c8','#f5cfa8','#e4b082','#c4885a','#965e38','#653a20'];
+    const hairPal = ['#1c1917','#442b1c','#7c4a21','#d97706','#b91c1c','#e2e8f0','#2563eb','#9333ea','#16a34a','#ec4899'];
+    const tabs = [
+      { key: 'hair', field: 'hairStyle', color: 'hairColor', swatches: hairPal, fromCat: true },
+      { key: 'outfit', field: 'outfitStyle', color: 'outfitColor', swatches: pal, fromCat: true },
+      { key: 'eye', field: 'eyeStyle', color: null, swatches: [], fromCat: true },
+      { key: 'shoe', field: 'shoeStyle', color: 'shoeColor', swatches: pal, fromCat: true },
+      { key: 'body', field: 'bodyType', color: 'skinColor', swatches: skinPal, list: ['male','female'] },
+      { key: 'mouth', field: 'mouthStyle', color: null, swatches: [], list: ['calm','smile','happy','smirk','surprised'] },
+      { key: 'pants', field: 'pantsStyle', color: 'pantsColor', swatches: pal, list: ['jeans','shorts','skirt','cargo','none'] },
+      { key: 'accessory', field: 'accessoryStyle', color: 'accessoryColor', swatches: pal, list: ['none','glasses','headset','cap'] }
+    ];
+    let html = '<div class="loft-subtabs loft-subtabs-scroll">';
+    tabs.forEach(t => {
+      html += '<button type="button" class="loft-chip ' + (loftAvatarTab === t.key ? 'active' : '') + '" onclick="loftAvatarTab=\'' + t.key + '\';renderLoftView()">' + escHtml(lt(t.key)) + '</button>';
     });
     html += '</div>';
-    const cur = opts[loftAvatarTab] || opts.hair;
-    html += '<div class="loft-subtabs">';
-    cur.list.forEach(v => {
-      const on = av[cur.field] === v;
-      html += '<button type="button" class="loft-chip ' + (on ? 'active' : '') + '" onclick="sendMinigameAction({action:\'loft_avatar_set\',field:\'' + cur.field + '\',value:\'' + v + '\'})">' + escHtml(v) + '</button>';
-    });
-    html += '</div>';
+    const cur = tabs.find(t => t.key === loftAvatarTab) || tabs[0];
     if (cur.color && cur.swatches.length) {
-      html += '<div style="font-size:0.82rem;color:#94a3b8;font-weight:700;margin-top:4px">' + escHtml(lt('colors')) + '</div><div class="loft-swatches">';
+      html += '<div class="loft-swatches">';
       cur.swatches.forEach(hex => {
         const on = (av[cur.color] || '').toLowerCase() === hex.toLowerCase();
         html += '<button type="button" class="loft-swatch ' + (on ? 'active' : '') + '" style="background:' + hex + '" onclick="sendMinigameAction({action:\'loft_avatar_set\',field:\'' + cur.color + '\',value:\'' + hex + '\'})"></button>';
+      });
+      html += '</div>';
+    }
+    if (cur.fromCat) {
+      const opts = cat.filter(o => o.category === cur.key);
+      html += '<div class="loft-list">';
+      opts.forEach(o => {
+        const active = av[cur.field] === o.id;
+        const canUse = o.owned || o.price === 0 || (d.gold || 0) >= o.price;
+        const oid = escHtml(o.id).replace(/'/g, '&#39;');
+        const badge = active ? lt('equipped') : (o.owned || o.price === 0 ? lt('free') : ('🪙 ' + o.price + 'G'));
+        html += '<div class="loft-item-card' + (active ? ' active' : '') + '">' +
+          '<div class="loft-item-head"><span>' + escHtml(o.name) + '</span><span class="loft-item-badge">' + escHtml(badge) + '</span></div>' +
+          '<button type="button" class="loft-btn ' + (active ? '' : 'loft-btn-primary') + '" ' + (canUse ? '' : 'disabled') + ' onclick="sendMinigameAction({action:\'loft_avatar_set\',field:\'' + cur.field + '\',value:\'' + oid + '\'})">' +
+          escHtml(active ? lt('equipped') : (o.owned || o.price === 0 ? lt('equip') : (lt('buy') + ' ' + o.price + 'G'))) + '</button></div>';
+      });
+      html += '</div>';
+    } else {
+      html += '<div class="loft-subtabs">';
+      (cur.list || []).forEach(v => {
+        const on = av[cur.field] === v;
+        html += '<button type="button" class="loft-chip ' + (on ? 'active' : '') + '" onclick="sendMinigameAction({action:\'loft_avatar_set\',field:\'' + cur.field + '\',value:\'' + v + '\'})">' + escHtml(v) + '</button>';
       });
       html += '</div>';
     }
@@ -2207,7 +2284,6 @@ function renderLoftView() {
       '<textarea id="loftFbText" class="loft-textarea" placeholder="' + escHtml(lt('fbPlaceholder')) + '">' + escHtml(existingText) + '</textarea>' +
       (d.feedbackStatus ? '<div style="font-size:0.85rem;color:' + (d.feedbackError ? '#f87171' : '#4ade80') + '">' + escHtml(d.feedbackStatus) + '</div>' : '') +
       '<button type="button" class="loft-btn loft-btn-primary" style="flex:0;padding:12px" ' + (d.feedbackPending ? 'disabled' : '') + ' onclick="submitLoftFeedback()">' + escHtml(lt('send')) + '</button>';
-    // Do not wipe textarea while user is typing!
     if (!document.getElementById('loftFbText') || document.activeElement !== document.getElementById('loftFbText')) {
       body.innerHTML = html;
     }
@@ -2226,12 +2302,6 @@ function renderLoftView() {
         '<button type="button" class="loft-btn loft-btn-danger" style="padding:13px" onclick="sendMinigameAction({action:\'loft_leave\'})">' + escHtml(lt('leaveYes')) + '</button>' +
       '</div></div>';
   }
-}
-
-function loftStartPlace(key) {
-  sendMinigameAction({ action: 'loft_place_inv', key: key });
-  loftPanel = 'design';
-  renderLoftView();
 }
 
 function submitLoftFeedback() {

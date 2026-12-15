@@ -2298,6 +2298,14 @@ bool AppUi::renderTcgCardPng(const std::string& cardId, bool foil, bool fullArt,
     return false;
 }
 
+bool AppUi::renderLoftIconPng(const std::string& key, std::string& outPng) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (loft_) {
+        return loft_->renderFurnitureIconPng(key, outPng);
+    }
+    return false;
+}
+
 void AppUi::setCaps(const UiCaps& caps) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (caps == caps_) return;

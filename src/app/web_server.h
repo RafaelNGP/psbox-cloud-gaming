@@ -36,6 +36,7 @@ struct WebServerHooks {
     std::function<void(json::Value& out)> getMinigameState;
     std::function<bool(const json::Value& body)> minigameAction;
     std::function<bool(const std::string& cardId, bool foil, bool fullArt, int atk, int hp, int maxHp, std::string& outPng)> renderTcgCardPng;
+    std::function<bool(const std::string& key, std::string& outPng)> renderLoftIconPng;
 };
 void setWebServerHooks(WebServerHooks hooks);
 

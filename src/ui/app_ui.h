@@ -575,6 +575,7 @@ public:
     bool handleMinigameAction(const json::Value& body);
     bool renderTcgCardPng(const std::string& cardId, bool foil, bool fullArt,
                           int atk, int hp, int maxHp, std::string& outPng) const;
+    bool renderLoftIconPng(const std::string& key, std::string& outPng) const;
     UiCaps caps() const;
 
     // --- UI thread -----------------------------------------------------------

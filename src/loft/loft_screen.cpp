@@ -11,9 +11,12 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <system_error>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -23,6 +26,10 @@
 #include "loft/minigames/cards/card_assets.h"
 #include "loft/online_lobby_kit.h"
 #include "platform/platform.h"
+
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
 #include "ui/brand.h"
 #include "ui/image_cache.h"
 #include "ui/input_mode.h"
@@ -4203,10 +4210,13 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
 
                 const int prevTx = carryingTx_;
                 const int prevTy = carryingTy_;
-                if (nav.left)  carryingTx_ = std::max(1, carryingTx_ - 1);
-                if (nav.right) carryingTx_ = std::min(maxTx, carryingTx_ + 1);
-                if (nav.up)    carryingTy_ = std::max(minTy, carryingTy_ - 1);
-                if (nav.down)  carryingTy_ = std::min(maxTy, carryingTy_ + 1);
+                // Only move furniture with D-pad/arrows so the Left Analog Stick moves ONLY the avatar
+                const bool stickXIdle = std::abs(nav.stickX) < 0.45f && std::abs(nav.rawLX) < 0.45f;
+                const bool stickYIdle = std::abs(nav.stickY) < 0.45f && std::abs(nav.rawLY) < 0.45f;
+                if (stickXIdle && nav.left)  carryingTx_ = std::max(1, carryingTx_ - 1);
+                if (stickXIdle && nav.right) carryingTx_ = std::min(maxTx, carryingTx_ + 1);
+                if (stickYIdle && nav.up)    carryingTy_ = std::max(minTy, carryingTy_ - 1);
+                if (stickYIdle && nav.down)  carryingTy_ = std::min(maxTy, carryingTy_ + 1);
                 if ((carryingTx_ != prevTx || carryingTy_ != prevTy) && isChairId(carryingCatalogId_)) {
                     const auto adj = map_.findAdjacentRoundTableSide(
                         (static_cast<float>(carryingTx_) + 0.5f) * static_cast<float>(kTileSize),
@@ -6517,9 +6527,11 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
             renderStartMenu(canvas, nowMs);
             break;
         case Mode::Inventory:
-            renderInventoryDrawer(canvas);
-            if (confirmSellOpen_) {
-                renderSellConfirmModal(canvas, nowSec);
+            if (!compact43_) {
+                renderInventoryDrawer(canvas);
+                if (confirmSellOpen_) {
+                    renderSellConfirmModal(canvas, nowSec);
+                }
             }
             break;
         case Mode::Design:
@@ -9648,6 +9660,7 @@ void LoftScreen::fillMinigameJson(json::Value& out) const {
         out.set("lang", ui::languageCode(ui::language()));
         out.set("gold", displayedGold());
         out.set("roomLightOn", map_.wallet().roomLightOn);
+        out.set("inInventoryMode", mode_ == Mode::Inventory);
         out.set("online", onlineAccount_ && !waitingForAccount_);
         out.set("wheelReady", onlineAccount_ && !waitingForAccount_ && dailySpinState_.canSpin);
         out.set("wheelStreak", dailySpinState_.streak);
@@ -9706,15 +9719,61 @@ void LoftScreen::fillMinigameJson(json::Value& out) const {
             out.set("avatar", std::move(aj));
         }
         {
+            // Real Avatar Editor options catalog & real 16-color palette
+            json::Value avCat = json::Value::array();
+            for (const auto& opt : avatarOptionsCatalog()) {
+                if (opt.category == "emote") continue;
+                json::Value o = json::Value::object();
+                o.set("id", opt.id);
+                o.set("category", opt.category);
+                o.set("name", loftText(opt.name.c_str()));
+                o.set("price", opt.price);
+                o.set("owned", map_.isOptionUnlocked(opt.category, opt.id));
+                avCat.push(std::move(o));
+            }
+            out.set("avatarCatalog", std::move(avCat));
+
+            json::Value palArr = json::Value::array();
+            for (const auto& pc : outfitPresetPalette()) {
+                palArr.push(colorToHex(pc.color));
+            }
+            out.set("outfitPalette", std::move(palArr));
+        }
+        {
+            // Real Room Design catalog (Floors, Walls, Window Decors + active styles)
+            const auto& rs = map_.roomStyle();
+            json::Value dj = json::Value::object();
+            dj.set("floorPattern", rs.floorPattern);
+            dj.set("floorColor", colorToHex(rs.floorColor));
+            dj.set("wallPattern", rs.wallPattern);
+            dj.set("wallColor", colorToHex(rs.wallColor));
+            dj.set("windowDecor", rs.windowDecor);
+            dj.set("curtainColor", colorToHex(rs.curtainColor));
+            auto packSurf = [&](const std::vector<SurfaceOptionSpec>& list) {
+                json::Value arr = json::Value::array();
+                for (const auto& s : list) {
+                    json::Value o = json::Value::object();
+                    o.set("id", s.id);
+                    o.set("kind", s.kind);
+                    o.set("name", loftText(s.name.c_str()));
+                    o.set("price", s.price);
+                    o.set("owned", map_.isOptionUnlocked(s.kind, s.id));
+                    arr.push(std::move(o));
+                }
+                return arr;
+            };
+            dj.set("floors", packSurf(floorPatternsCatalog()));
+            dj.set("walls", packSurf(wallPatternsCatalog()));
+            dj.set("winDecors", packSurf(windowDecorsCatalog()));
+            out.set("design", std::move(dj));
+        }
+        {
             json::Value cj = json::Value::object();
             cj.set("active", carryingActive_);
             if (carryingActive_) {
                 const auto* spec = findFurnitureSpec(carryingCatalogId_);
                 cj.set("id", carryingCatalogId_);
                 cj.set("name", spec ? loftText(spec->name.c_str()) : carryingCatalogId_);
-                cj.set("tx", carryingTx_);
-                cj.set("ty", carryingTy_);
-                cj.set("rot", carryingRot_);
             }
             out.set("carrying", std::move(cj));
         }
@@ -9739,33 +9798,28 @@ void LoftScreen::fillMinigameJson(json::Value& out) const {
             out.set("inventory", std::move(invArr));
         }
         {
-            json::Value plArr = json::Value::array();
-            for (const auto& pi : map_.placedItems()) {
-                const auto* spec = findFurnitureSpec(pi.catalogId);
-                json::Value item = json::Value::object();
-                item.set("uid", pi.uid);
-                item.set("id", pi.catalogId);
-                item.set("name", spec ? loftText(spec->name.c_str()) : pi.catalogId);
-                item.set("tx", pi.tx);
-                item.set("ty", pi.ty);
-                plArr.push(std::move(item));
+            // ALL real ShopCategory tabs + ALL real shop items!
+            json::Value tabArr = json::Value::array();
+            for (int t = 0; t < kShopTabCount; ++t) {
+                json::Value tj = json::Value::object();
+                tj.set("idx", t);
+                tj.set("label", loftText(shopCategoryLabel(static_cast<ShopCategory>(t))));
+                tabArr.push(std::move(tj));
             }
-            out.set("placed", std::move(plArr));
-        }
-        {
+            out.set("shopTabs", std::move(tabArr));
+
             json::Value shArr = json::Value::array();
-            for (int tab = 0; tab < 3; ++tab) {
-                auto items = filterShopItems(tab, onlineAccount_, std::as_const(lastSnapshot_)["shopHiddenItems"]);
-                for (const auto* spec : items) {
-                    if (!spec) continue;
-                    json::Value item = json::Value::object();
-                    item.set("id", spec->id);
-                    item.set("name", loftText(spec->name.c_str()));
-                    item.set("price", shopBasePrice(*spec));
-                    item.set("cat", spec->isMinigame ? "games" : (spec->tabletop ? "decor" : "furniture"));
-                    item.set("owned", map_.inventoryTotalCountForCatalog(spec->id));
-                    shArr.push(std::move(item));
-                }
+            auto allItems = filterShopItems(0, onlineAccount_, std::as_const(lastSnapshot_)["shopHiddenItems"]);
+            for (const auto* spec : allItems) {
+                if (!spec) continue;
+                json::Value item = json::Value::object();
+                item.set("id", spec->id);
+                item.set("name", loftText(spec->name.c_str()));
+                item.set("desc", loftText(spec->description.c_str()));
+                item.set("price", shopBasePrice(*spec));
+                item.set("tab", static_cast<int>(furnitureShopCategory(*spec)));
+                item.set("owned", map_.inventoryTotalCountForCatalog(spec->id));
+                shArr.push(std::move(item));
             }
             out.set("shop", std::move(shArr));
         }
@@ -9791,6 +9845,17 @@ bool LoftScreen::handleMinigameAction(const json::Value& body) {
     if (act == "loft_leave") {
         saveProfile();
         wantsClose_ = true;
+        return true;
+    }
+    if (act == "loft_enter_inventory") {
+        setMode(Mode::Inventory);
+        return true;
+    }
+    if (act == "loft_exit_inventory") {
+        carryingActive_ = false;
+        carryingInventoryKey_.clear();
+        carryingCatalogId_.clear();
+        if (mode_ == Mode::Inventory) setMode(Mode::Explore);
         return true;
     }
     if (act == "loft_toggle_light") {
@@ -9838,11 +9903,7 @@ bool LoftScreen::handleMinigameAction(const json::Value& body) {
         if (refund <= 0) return false;
         int earned = 0;
         if (map_.sellInventoryItem(key, earned)) {
-            if (onlineAccount_) {
-                saveProfile();
-            } else {
-                saveProfile();
-            }
+            saveProfile();
             showToast("+" + std::to_string(refund) + " Gold");
             return true;
         }
@@ -9855,59 +9916,86 @@ bool LoftScreen::handleMinigameAction(const json::Value& body) {
         ui::Color pCol = 0, sCol = 0;
         int uses = -1;
         decodeFurnitureVariantKey(key, catId, pCol, sCol, &uses);
+        if (catId == "tcg_booster_pack") {
+            return useInventoryBoosterPack();
+        }
         if (!findFurnitureSpec(catId)) return false;
-        // Start carrying right inside Mode::Explore so the top screen stays unobstructed!
-        if (mode_ != Mode::Explore) setMode(Mode::Explore);
+        // Enter REAL Mode::Inventory with carryingActive_ = true so physical D-pad moves the
+        // furniture, Left Analog Stick moves the character, A places, X rotates, and B returns!
+        if (mode_ != Mode::Inventory) setMode(Mode::Inventory);
         carryingActive_ = true;
         carryingInventoryKey_ = key;
         carryingCatalogId_ = catId;
         carryingPrimaryColor_ = pCol;
         carryingSecondaryColor_ = sCol;
         carryingUsesLeft_ = uses;
-        carryingRot_ = 0;
-        carryingTx_ = std::clamp(static_cast<int>(std::floor(avatar_.x() / kTileSize)), 2, kMapWidth - 3);
-        carryingTy_ = std::clamp(static_cast<int>(std::floor(avatar_.y() / kTileSize)) - 1, 2, kMapHeight - 3);
+        carryingRot_ = isChairId(catId) ? 2 : 0;
+        auto [px, py] = avatar_.interactionProbePoint();
+        carryingTx_ = std::clamp(static_cast<int>(std::floor(px / static_cast<float>(kTileSize))), 1, kMapWidth - 2);
+        carryingTy_ = std::clamp(static_cast<int>(std::floor(py / static_cast<float>(kTileSize))), 1, kMapHeight - 2);
         return true;
     }
-    if (act == "loft_carry_move" && carryingActive_) {
-        const int dx = static_cast<int>(body["dx"].asInt(0));
-        const int dy = static_cast<int>(body["dy"].asInt(0));
-        carryingTx_ = std::clamp(carryingTx_ + dx, 1, kMapWidth - 2);
-        carryingTy_ = std::clamp(carryingTy_ + dy, 1, kMapHeight - 2);
-        return true;
-    }
-    if (act == "loft_carry_rotate" && carryingActive_) {
-        carryingRot_ = (carryingRot_ + 1) % 4;
-        return true;
-    }
-    if (act == "loft_carry_place" && carryingActive_) {
-        if (map_.placeFromInventory(carryingInventoryKey_, carryingTx_, carryingTy_, carryingRot_, avatar_.x(), avatar_.y())) {
-            carryingActive_ = false;
-            carryingInventoryKey_.clear();
-            carryingCatalogId_.clear();
+    if (act == "loft_design_apply") {
+        const std::string kind = body["kind"].str();
+        const std::string id = body["id"].str();
+        const std::string colorHex = body["color"].str();
+        auto& rs = map_.roomStyle();
+        if (!colorHex.empty()) {
+            if (kind == "floorColor") rs.floorColor = parseHexColor(colorHex, rs.floorColor);
+            else if (kind == "wallColor") rs.wallColor = parseHexColor(colorHex, rs.wallColor);
+            else if (kind == "curtainColor") rs.curtainColor = parseHexColor(colorHex, rs.curtainColor);
             saveProfile();
             return true;
         }
-        return false;
-    }
-    if (act == "loft_carry_cancel") {
-        carryingActive_ = false;
-        carryingInventoryKey_.clear();
-        carryingCatalogId_.clear();
-        return true;
-    }
-    if (act == "loft_pickup_placed") {
-        const std::string uid = body["uid"].str();
-        if (!uid.empty() && map_.removePlacedToInventory(uid)) {
-            saveProfile();
-            return true;
+        const std::vector<SurfaceOptionSpec>* list = nullptr;
+        if (kind == "floor") list = &floorPatternsCatalog();
+        else if (kind == "wall") list = &wallPatternsCatalog();
+        else if (kind == "winDecor") list = &windowDecorsCatalog();
+        if (!list) return false;
+        const SurfaceOptionSpec* found = nullptr;
+        for (const auto& s : *list) { if (s.id == id) { found = &s; break; } }
+        if (!found) return false;
+        if (!map_.isOptionUnlocked(kind, id) && found->price > 0) {
+            CartEntry e{};
+            e.kind = kind;
+            e.id = found->id;
+            e.name = found->name;
+            e.currency = found->currency;
+            e.unitPrice = found->price;
+            e.qty = 1;
+            if (!checkout({e})) return false;
         }
-        return false;
+        if (kind == "floor") rs.floorPattern = id;
+        else if (kind == "wall") rs.wallPattern = id;
+        else if (kind == "winDecor") rs.windowDecor = id;
+        saveProfile();
+        return true;
     }
     if (act == "loft_avatar_set") {
         const std::string field = body["field"].str();
         const std::string val = body["value"].str();
         auto& av = map_.avatarConfig();
+        // If this is a paid catalog option (hair/eye/outfit/shoe) and not yet unlocked, purchase via real checkout!
+        std::string catKind;
+        if (field == "hairStyle") catKind = "hair";
+        else if (field == "eyeStyle") catKind = "eye";
+        else if (field == "outfitStyle") catKind = "outfit";
+        else if (field == "shoeStyle") catKind = "shoe";
+        if (!catKind.empty() && !map_.isOptionUnlocked(catKind, val)) {
+            for (const auto& opt : avatarOptionsCatalog()) {
+                if (opt.category == catKind && opt.id == val && opt.price > 0) {
+                    CartEntry e{};
+                    e.kind = catKind;
+                    e.id = opt.id;
+                    e.name = opt.name;
+                    e.currency = opt.currency;
+                    e.unitPrice = opt.price;
+                    e.qty = 1;
+                    if (!checkout({e})) return false;
+                    break;
+                }
+            }
+        }
         if (field == "bodyType") av.bodyType = val;
         else if (field == "hairStyle") av.hairStyle = val;
         else if (field == "eyeStyle") av.eyeStyle = val;
@@ -9927,6 +10015,66 @@ bool LoftScreen::handleMinigameAction(const json::Value& body) {
         return true;
     }
     return false;
+}
+
+namespace {
+struct LoftIconPngCache {
+    std::mutex mu;
+    std::unordered_map<std::string, std::string> entries;
+    std::deque<std::string> order;
+};
+LoftIconPngCache& loftIconCache() {
+    static LoftIconPngCache c;
+    return c;
+}
+void loftPngWriteToString(void* ctx, void* data, int size) {
+    if (ctx && data && size > 0) {
+        static_cast<std::string*>(ctx)->append(static_cast<const char*>(data), static_cast<size_t>(size));
+    }
+}
+} // namespace
+
+bool LoftScreen::renderFurnitureIconPng(const std::string& key, std::string& outPng) const {
+    if (key.empty()) return false;
+    {
+        auto& cache = loftIconCache();
+        std::lock_guard<std::mutex> lock(cache.mu);
+        auto it = cache.entries.find(key);
+        if (it != cache.entries.end()) {
+            outPng = it->second;
+            return true;
+        }
+    }
+    std::string catId;
+    ui::Color c1 = 0, c2 = 0;
+    int uses = -1;
+    decodeFurnitureVariantKey(key, catId, c1, c2, &uses);
+    const FurnitureSpec* spec = findFurnitureSpec(catId);
+    if (!spec) return false;
+
+    constexpr int kS = 96;
+    ui::Canvas canvas(kS, kS, ui::rgba(0, 0, 0, 0));
+    LoftRenderer::drawFurnitureThumbnail(canvas, fonts_, {0, 0, kS, kS}, *spec, 0.0f, c1, c2);
+
+    outPng.clear();
+    outPng.reserve(8 * 1024);
+    stbi_write_png_compression_level = 1;
+    if (!stbi_write_png_to_func(loftPngWriteToString, &outPng, kS, kS, 4, canvas.data(), kS * 4)) {
+        return false;
+    }
+    {
+        auto& cache = loftIconCache();
+        std::lock_guard<std::mutex> lock(cache.mu);
+        if (cache.entries.find(key) == cache.entries.end()) {
+            if (cache.order.size() >= 128) {
+                cache.entries.erase(cache.order.front());
+                cache.order.pop_front();
+            }
+            cache.order.push_back(key);
+            cache.entries[key] = outPng;
+        }
+    }
+    return true;
 }
 
 bool LoftScreen::renderTcgCardPng(const std::string& cardId, bool foil, bool fullArt,

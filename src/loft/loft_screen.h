@@ -118,6 +118,7 @@ public:
     bool handleMinigameAction(const json::Value& body);
     bool renderTcgCardPng(const std::string& cardId, bool foil, bool fullArt,
                           int atk, int hp, int maxHp, std::string& outPng) const;
+    bool renderFurnitureIconPng(const std::string& key, std::string& outPng) const;
     void applyOnlineSnapshot(const json::Value& snapshot);
     void close();
     bool saveProfile();
