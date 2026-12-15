@@ -2804,7 +2804,7 @@ bool LoftScreen::interactNearest() {
         if (PlacedItem* mut = map_.findPlacedByUid(uid)) {
             mut->usesLeft = (mut->usesLeft > 0) ? 0 : 1;
             if (saveProfile())
-                showToast(mut->usesLeft > 0 ? "TV ligada!" : "TV desligada!");
+                showToast(loftText(mut->usesLeft > 0 ? "TV ligada!" : "TV desligada!"));
         }
         return true;
     }
@@ -2823,8 +2823,8 @@ bool LoftScreen::interactNearest() {
                 const bool closedNow = mut->closed;
                 const bool isBlinds = (dec == "blinds");
                 if (saveProfile()) {
-                    showToast(closedNow ? (isBlinds ? "Persiana fechada!" : "Cortina fechada!")
-                                        : (isBlinds ? "Persiana aberta!" : "Cortina aberta!"));
+                    showToast(loftText(closedNow ? (isBlinds ? "Persiana fechada!" : "Cortina fechada!")
+                                                 : (isBlinds ? "Persiana aberta!" : "Cortina aberta!")));
                 }
                 return true;
             }
@@ -2858,7 +2858,7 @@ bool LoftScreen::interactNearest() {
                 const auto& chosen = pal[static_cast<size_t>(nextMode - 1)];
                 mut->primaryColor = chosen.color;
                 if (saveProfile())
-                    showToast(std::string("Luminária Neon: ") + chosen.name);
+                    showToast(std::string(loftText("Luminária Neon: ")) + loftText(chosen.name));
             }
             return true;
         }
@@ -6658,11 +6658,11 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
 
         std::string subtitle;
         if (map_.wallet().gamertag.empty()) {
-            subtitle = "Aguardando autenticação Xbox Live...";
+            subtitle = loftText("Aguardando autenticação Xbox Live...");
         } else if (waitingSinceMs_ > 0 && nowMs > waitingSinceMs_ && (nowMs - waitingSinceMs_) > 6000) {
             subtitle = loftText("Servidor indisponível no momento — tentando reconectar...");
         } else {
-            subtitle = "Sincronizando sua carteira, móveis e coleção...";
+            subtitle = loftText("Sincronizando sua carteira, móveis e coleção...");
         }
         fonts_.regular.drawTruncated(canvas, subtitle,
                                      card.x + (card.w - std::min(card.w - 64, fonts_.regular.measure(subtitle, 19))) / 2,
@@ -8093,12 +8093,12 @@ void LoftScreen::renderShopPreviewModal(ui::Canvas& canvas, float nowSec) {
     ui::Rect priceCard{rx, box.y + box.h - 172, rw, 68};
     canvas.fillRect(priceCard, kGoldBg, 12);
     canvas.strokeRect(priceCard, kGoldBorder, 1, 12);
-    fonts_.semibold.draw(canvas, hasCustomSurcharge ? "Preco (Cor Especial HSL)" : "Preco",
+    fonts_.semibold.draw(canvas, loftText(hasCustomSurcharge ? "Preco (Cor Especial HSL)" : "Preco"),
                          priceCard.x + 16, priceCard.y + 10, 14, kTextSecondary);
     fonts_.bold.draw(canvas, formatPriceShort(cur, price), priceCard.x + 16, priceCard.y + 31, 24, currencyColor(cur));
 
-    const std::string balTxt = affordable ? ("Disponivel: " + formatIntDots(balance))
-                                          : ("Faltam " + formatIntDots(price - balance));
+    const std::string balTxt = affordable ? (std::string(loftText("Disponivel: ")) + formatIntDots(balance))
+                                          : (std::string(loftText("Faltam ")) + formatIntDots(price - balance));
     const int bw = fonts_.semibold.measure(balTxt, 16);
     fonts_.semibold.draw(canvas, balTxt, priceCard.x + priceCard.w - bw - 16,
                          fonts_.semibold.centeredY(priceCard.y, priceCard.h, 16), 16,
@@ -8225,8 +8225,8 @@ void LoftScreen::renderAvatarEditorModal(ui::Canvas& canvas) {
             AvatarConfig preview = draftAvatarCfg_;
             *avatarColorPtrForSlot(preview, row.colorSlot) = curCol;
             if (const auto line = map_.pendingAvatarColor(row.category, preview)) {
-                const char* label = line->kind.ends_with("_all") ? "Todas as cores" : "Cor da paleta";
-                hslSub = formatHexColor(curCol) + "   •   " + label + " por " + formatPriceShort(line->currency, line->unitPrice);
+                const char* label = loftText(line->kind.ends_with("_all") ? "Todas as cores" : "Cor da paleta");
+                hslSub = formatHexColor(curCol) + "   •   " + label + loftText(" por ") + formatPriceShort(line->currency, line->unitPrice);
             }
             break;
         }

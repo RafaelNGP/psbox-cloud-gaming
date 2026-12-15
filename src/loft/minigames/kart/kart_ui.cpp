@@ -3145,18 +3145,17 @@ void KartUi::renderPodiumScene(ui::Canvas& canvas, const ui::Fonts& fonts, ui::R
             const int btnY = box.y + box.h - 86;
             const int btnGap = 18;
             const int btnW = (barW - btnGap) / 2;
-            const bool isPt = (ui::language() == ui::Language::PortugueseBR);
-            std::string btn0 = isPt ? "Nova Corrida" : "New Race";
+            std::string btn0 = loftText("Nova Corrida");
             if (engine_.isCupMode()) {
                 if (!engine_.isCupComplete()) {
-                    btn0 = (isPt ? "Próxima Corrida (" : "Next Race (") + std::to_string(engine_.cupRaceIndex() + 2) + "/4)";
+                    btn0 = std::string(loftText("Próxima Corrida")) + " (" + std::to_string(engine_.cupRaceIndex() + 2) + "/4)";
                 } else {
-                    btn0 = isPt ? "Novo Campeonato" : "New Championship";
+                    btn0 = loftText("Novo Campeonato");
                 }
             }
             const std::array<std::string, 2> btnLabels = {{
                 btn0,
-                isPt ? "Menu Inicial" : "Main Menu"
+                loftText("Menu Inicial")
             }};
             for (int i = 0; i < 2; ++i) {
                 ui::Rect btn{barX + i * (btnW + btnGap), btnY, btnW, 54};
@@ -3778,7 +3777,6 @@ void KartUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float n
     if (screen_ == KartScreen::MainMenu) {
         const auto rgba = ui::rgba;
         const auto& pixel = kartPixelFont(fonts.bold);
-        const bool isPt = (ui::language() == ui::Language::PortugueseBR);
         constexpr auto ink = ui::rgba(11, 20, 32);
         constexpr auto digits = ui::rgba(255, 249, 233);
         const ui::Color trim = rgba(50, 89, 143, 255);
@@ -3809,7 +3807,7 @@ void KartUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float n
         // Left Panel: Live 360-degree Rotating Player Kart Showcase + Engine Class Gauge
         const ui::Rect leftCard{20, 20, 444, ch - 40};
         frame(leftCard, trim, light, panel);
-        pixel.draw(canvas, isPt ? "SEU KART" : "YOUR KART", leftCard.x + 24, leftCard.y + 22, 22, light);
+        pixel.draw(canvas, loftText("SEU KART"), leftCard.x + 24, leftCard.y + 22, 22, light);
 
         const ui::Rect stage{leftCard.x + 20, leftCard.y + 62, leftCard.w - 40, 396};
         angled(stage, 8, ink);
@@ -3840,13 +3838,13 @@ void KartUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float n
         // Selected Engine Class Badge + Visual Speed Gauge
         const int ccTier = (selectedDifficulty_ == KartDifficulty::Cc50) ? 1
                          : (selectedDifficulty_ == KartDifficulty::Cc100) ? 2 : 3;
-        const char* ccTitle = (ccTier == 1) ? (isPt ? "50CC  •  INICIANTE" : "50CC  •  ROOKIE")
-                            : (ccTier == 2) ? (isPt ? "100CC  •  CLÁSSICO" : "100CC  •  CLASSIC")
+        const char* ccTitle = (ccTier == 1) ? loftText("50CC  •  INICIANTE")
+                            : (ccTier == 2) ? loftText("100CC  •  CLÁSSICO")
                                             : "150CC  •  TURBO";
         const ui::Rect ccBox{leftCard.x + 22, stage.y + stage.h + 74, leftCard.w - 44, 152};
         angled(ccBox, 8, ink);
         pixel.draw(canvas, ccTitle, ccBox.x + 18, ccBox.y + 18, 18, kGold);
-        pixel.draw(canvas, isPt ? "VELOCIDADE" : "TOP SPEED", ccBox.x + 18, ccBox.y + 60, 15, labelCol);
+        pixel.draw(canvas, loftText("VELOCIDADE"), ccBox.x + 18, ccBox.y + 60, 15, labelCol);
         for (int b = 0; b < 6; ++b) {
             const bool lit = (b < ccTier * 2);
             const ui::Rect seg{ccBox.x + 18 + b * 60, ccBox.y + 92, 50, 32};
@@ -3856,18 +3854,18 @@ void KartUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float n
         // Compact Controls Legend at bottom of Left Panel
         const ui::Rect ctrlBox{leftCard.x + 22, leftCard.y + leftCard.h - 166, leftCard.w - 44, 144};
         angled(ctrlBox, 8, ink);
-        pixel.draw(canvas, isPt ? "CONTROLES" : "CONTROLS", ctrlBox.x + 16, ctrlBox.y + 14, 15, light);
-        fonts.semibold.draw(canvas, isPt ? "A / R2: Acelerar   •   B / L2: Freiar" : "A / R2: Gas   •   B / L2: Brake",
+        pixel.draw(canvas, loftText("CONTROLES"), ctrlBox.x + 16, ctrlBox.y + 14, 15, light);
+        fonts.semibold.draw(canvas, loftText("A / R2: Acelerar   •   B / L2: Freiar"),
                             ctrlBox.x + 16, ctrlBox.y + 50, 17, digits);
-        fonts.semibold.draw(canvas, isPt ? "R1: Drift / Turbo   •   X / L1: Item" : "R1: Drift / Boost   •   X / L1: Item",
+        fonts.semibold.draw(canvas, loftText("R1: Drift / Turbo   •   X / L1: Item"),
                             ctrlBox.x + 16, ctrlBox.y + 84, 17, labelCol);
-        fonts.semibold.draw(canvas, isPt ? "Start: Pausa" : "Start: Pause",
+        fonts.semibold.draw(canvas, loftText("Start: Pausa"),
                             ctrlBox.x + 16, ctrlBox.y + 114, 16, labelCol);
 
         // Right Panel: Visual 2x2 Grand Prix Circuit Map Grid (real baked splines + per-circuit palettes!)
         const ui::Rect rightCard{480, 20, cw - 500, ch - 40};
         frame(rightCard, trim, light, panel);
-        pixel.draw(canvas, isPt ? "COPA PSBOX  •  4 CIRCUITOS" : "PSBOX CUP  •  4 CIRCUITS",
+        pixel.draw(canvas, loftText("COPA PSBOX  •  4 CIRCUITOS"),
                    rightCard.x + 24, rightCard.y + 22, 22, kGold);
 
         struct CupTrackPreview {
@@ -3877,10 +3875,10 @@ void KartUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float n
             std::vector<Vec2> pts;
         };
         static std::array<CupTrackPreview, 4> sCupPreviews = {{
-            {TrackId::CircuitoPsbox, "1. Circuito PSBox", rgba(50,89,143,255), rgba(141,220,255,255), rgba(22,40,65,255), rgba(198,224,246,255), {}},
-            {TrackId::PraiaDoSol,    "2. Praia do Sol",   rgba(50,110,112,255), rgba(158,243,214,255), rgba(24,55,59,255), rgba(209,236,224,255), {}},
-            {TrackId::ValeDoPorDoSol,"3. Vale do Pôr do Sol", rgba(151,84,54,255), rgba(255,203,139,255), rgba(65,35,39,255), rgba(245,215,192,255), {}},
-            {TrackId::CircuitoNeon,  "4. Circuito Neon",  rgba(118,84,198,255), rgba(143,249,255,255), rgba(37,29,71,255), rgba(210,201,247,255), {}},
+            {TrackId::CircuitoPsbox, "Circuito PSBox", rgba(50,89,143,255), rgba(141,220,255,255), rgba(22,40,65,255), rgba(198,224,246,255), {}},
+            {TrackId::PraiaDoSol,    "Praia do Sol",   rgba(50,110,112,255), rgba(158,243,214,255), rgba(24,55,59,255), rgba(209,236,224,255), {}},
+            {TrackId::ValeDoPorDoSol,"Vale do Pôr do Sol", rgba(151,84,54,255), rgba(255,203,139,255), rgba(65,35,39,255), rgba(245,215,192,255), {}},
+            {TrackId::CircuitoNeon,  "Circuito Neon",  rgba(118,84,198,255), rgba(143,249,255,255), rgba(37,29,71,255), rgba(210,201,247,255), {}},
         }};
         static bool sCupSplinesBuilt = false;
         if (!sCupSplinesBuilt) {
@@ -3908,7 +3906,8 @@ void KartUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float n
             const ui::Rect cell{rightCard.x + 24 + col * (cellW + cellGap),
                                 rightCard.y + 66 + row * (cellH + cellGap), cellW, cellH};
             frame(cell, cp.trim, cp.light, cp.panel);
-            fonts.bold.drawTruncated(canvas, cp.name, cell.x + 18, cell.y + 18, 22, cell.w - 36, cp.light);
+            const std::string trackTitle = std::to_string(i + 1) + ". " + loftText(cp.name);
+            fonts.bold.drawTruncated(canvas, trackTitle, cell.x + 18, cell.y + 18, 22, cell.w - 36, cp.light);
             const ui::Rect well{cell.x + 16, cell.y + 52, cell.w - 32, cell.h - 68};
             angled(well, 6, ink);
 
@@ -3934,7 +3933,6 @@ void KartUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float n
     if (screen_ == KartScreen::Podium || screen_ == KartScreen::RaceStandings) {
         const auto rgba = ui::rgba;
         const auto& pixel = kartPixelFont(fonts.bold);
-        const bool isPt = (ui::language() == ui::Language::PortugueseBR);
         constexpr auto ink = ui::rgba(11, 20, 32);
         constexpr auto digits = ui::rgba(255, 249, 233);
         const ui::Color trim = rgba(50, 89, 143, 255);
@@ -3966,8 +3964,8 @@ void KartUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float n
         frame(standCard, trim, kGold, panel);
         const bool showFinalCup = engine_.isCupComplete();
         const char* hdr = showFinalCup
-            ? (isPt ? "CLASSIFICAÇÃO FINAL DO CAMPEONATO" : "FINAL CHAMPIONSHIP STANDINGS")
-            : (isPt ? "CLASSIFICAÇÃO DA COPA" : "CUP STANDINGS");
+            ? loftText("CLASSIFICAÇÃO FINAL DO CAMPEONATO")
+            : loftText("CLASSIFICAÇÃO DA COPA");
         pixel.draw(canvas, hdr, standCard.x + 28, standCard.y + 24, 22, kGold);
 
         std::vector<int> byRank;
@@ -3995,7 +3993,7 @@ void KartUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float n
             const std::string pStr = "#" + std::to_string(rNum);
             fonts.bold.draw(canvas, pStr, row.x + 22, fonts.bold.centeredY(row.y, row.h, 28), 28, rCol);
             canvas.fillCircle(static_cast<float>(row.x + 114), static_cast<float>(row.y + row.h / 2), 11.0f, rk.kartColor);
-            const std::string nameTxt = rk.name + (rk.isPlayer ? (isPt ? " (Você)" : " (You)") : "");
+            const std::string nameTxt = rk.name + (rk.isPlayer ? (" (" + std::string(loftText("Você")) + ")") : "");
             fonts.bold.drawTruncated(canvas, nameTxt, row.x + 144,
                                      fonts.bold.centeredY(row.y, row.h, 26), 26, row.w - 360,
                                      rk.isPlayer ? digits : labelCol);
@@ -4012,17 +4010,17 @@ void KartUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float n
         const int btnH = 112;
         const int btnGap = 24;
         const int btnW = (cw - 48 - btnGap) / 2;
-        std::string btn0 = isPt ? "Nova Corrida" : "New Race";
+        std::string btn0 = loftText("Nova Corrida");
         if (engine_.isCupMode()) {
             if (!engine_.isCupComplete()) {
-                btn0 = (isPt ? "Próxima Corrida (" : "Next Race (") + std::to_string(engine_.cupRaceIndex() + 2) + "/4)";
+                btn0 = std::string(loftText("Próxima Corrida")) + " (" + std::to_string(engine_.cupRaceIndex() + 2) + "/4)";
             } else {
-                btn0 = isPt ? "Novo Campeonato" : "New Championship";
+                btn0 = loftText("Novo Campeonato");
             }
         }
         const std::array<std::string, 2> btnLabels = {{
             btn0,
-            isPt ? "Menu Inicial" : "Main Menu"
+            loftText("Menu Inicial")
         }};
         const int focusIdx = (screen_ == KartScreen::Podium) ? podiumFocusBtn_ : standingsFocusBtn_;
         for (int i = 0; i < 2; ++i) {
@@ -4215,12 +4213,11 @@ void KartUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float n
             case KartItem::Shield: drawShieldIcon(canvas, icx, icy, 64); break;
             default: label(fonts.semibold, "—", {icx - 24, icy - 20, 48, 40}, 28, colors.trim); break;
         }
-        const bool isPt = (ui::language() == ui::Language::PortugueseBR);
-        const char* itemName = (shown == KartItem::Banana) ? "Banana"
-                             : (shown == KartItem::ForwardShell) ? (isPt ? "Casco Verde" : "Green Shell")
+        const char* itemName = (shown == KartItem::Banana) ? loftText("Banana")
+                             : (shown == KartItem::ForwardShell) ? loftText("Casco Verde")
                              : (shown == KartItem::NitroBoost) ? "Nitro Turbo"
-                             : (shown == KartItem::Shield) ? (isPt ? "Escudo" : "Shield")
-                                                           : (isPt ? "Sem item" : "No item");
+                             : (shown == KartItem::Shield) ? loftText("Escudo")
+                                                           : loftText("Sem item");
         label(fonts.bold, itemName, {itemWell.x + 104, itemWell.y + 12, itemWell.w - 116, itemWell.h - 24},
               22, shown == KartItem::None ? colors.label : digits, -1);
     }
@@ -4230,14 +4227,13 @@ void KartUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float n
     frame(timeCard);
     const float totalSec = engine_.raceElapsedSec();
     const float curLapSec = engine_.isRacing() ? std::max(0.0f, totalSec - lapStartSec_) : 0.0f;
-    const bool isPt = (ui::language() == ui::Language::PortugueseBR);
     auto drawTimeRow = [&](int y, const char* lbl, const std::string& val, ui::Color col) {
         label(pixel, lbl, {timeCard.x + 22, y, 250, 32}, 15, colors.label, -1);
         label(fonts.bold, val, {timeCard.x + timeCard.w - 220, y, 198, 32}, 24, col, 1);
     };
-    drawTimeRow(timeCard.y + 18, isPt ? "TEMPO TOTAL" : "RACE TIME", formatClock(totalSec), digits);
-    drawTimeRow(timeCard.y + 56, isPt ? "VOLTA ATUAL" : "CURRENT LAP", formatClock(curLapSec), colors.light);
-    drawTimeRow(timeCard.y + 94, isPt ? "MELHOR VOLTA" : "BEST LAP",
+    drawTimeRow(timeCard.y + 18, loftText("TEMPO TOTAL"), formatClock(totalSec), digits);
+    drawTimeRow(timeCard.y + 56, loftText("VOLTA ATUAL"), formatClock(curLapSec), colors.light);
+    drawTimeRow(timeCard.y + 94, loftText("MELHOR VOLTA"),
                 bestLapSec_ > 0.0f ? formatClock(bestLapSec_) : "--:--.--", kGold);
 
     canvas.fillRect({timeCard.x + 18, timeCard.y + 136, timeCard.w - 36, 3}, colors.trim);
@@ -4245,7 +4241,7 @@ void KartUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float n
         const bool nitro = player.nitroTimer > 0.0f;
         const bool boost = nitro || player.boostTimer > 0.0f;
         const char* mode = nitro ? "NITRO" : boost ? "TURBO" : player.shieldActive ? loftText("ESCUDO")
-                         : player.speed < -1.0f ? (isPt ? "RÉ" : "REV") : player.offRoad ? (isPt ? "FORA" : "OFF") : "TURBO";
+                         : player.speed < -1.0f ? loftText("RÉ") : player.offRoad ? loftText("FORA") : "TURBO";
         const auto activeCol = nitro ? kGold : colors.light;
         const int lit = boost ? 6 : player.drifting ? (player.driftChargeSec >= 2.05f ? 6
                     : player.driftChargeSec >= 1.25f ? 4 : player.driftChargeSec >= 0.55f ? 2 : 0) : 0;
@@ -4268,7 +4264,7 @@ void KartUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float n
     // 3. Bottom Panel: Live Race Standings (1st to 8th) with "x/3" lap format!
     const ui::Rect standCard{rx, 460, rw, ch - 480};
     frame(standCard);
-    label(pixel, isPt ? "CLASSIFICAÇÃO" : "STANDINGS", {standCard.x + 22, standCard.y + 14, standCard.w - 44, 24}, 16, colors.light, -1);
+    label(pixel, loftText("CLASSIFICAÇÃO"), {standCard.x + 22, standCard.y + 14, standCard.w - 44, 24}, 16, colors.light, -1);
 
     std::vector<int> order;
     order.reserve(static_cast<size_t>(engine_.numRacers()));

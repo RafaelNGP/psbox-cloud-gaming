@@ -1586,7 +1586,6 @@ void PokerUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float 
     const int cw = canvas.width();
     const int ch = canvas.height();
     const PokerSecondaryRects R{};
-    const bool isPt = (ui::language() == ui::Language::PortugueseBR);
 
     // Real casino parquet floor backdrop matching top screen!
     if (auto woodBg = getCardAssetScaled("poker/table_backdrop.png", cw, ch)) {
@@ -1654,7 +1653,7 @@ void PokerUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float 
     const int humSeat = engine_.tableConfig().localHumanSeatIndex;
     if (humSeat >= 0 && humSeat < engine_.numSeats()) {
         const auto& hs = engine_.seat(humSeat);
-        const std::string hdr = isPt ? "Suas Cartas" : "Your Hand";
+        const std::string hdr = loftText("Suas Cartas");
         fonts.bold.draw(canvas, hdr, leftFelt.x + 24, leftFelt.y + 18, 24, kGold);
 
         // 3D Chip Stack + Stack readout on top-right of felt
@@ -1694,7 +1693,7 @@ void PokerUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         if (engine_.isWaitingForHuman()) {
             const LegalPokerActions la = engine_.legalActions(engine_.currentSeat());
             const std::string callLbl = la.canCheck
-                ? (isPt ? "Mesa" : "Check")
+                ? std::string(loftText("Mesa"))
                 : (std::string(loftText("Pagar")) + " $ " + formatChips(la.callAmount));
             const int clw = fonts.bold.measure(callLbl, 24);
             const ui::Rect badge{potBox.x + potBox.w - clw - 44, potBox.y + 28, clw + 28, 52};
@@ -1709,12 +1708,11 @@ void PokerUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         const ui::Rect stBox{leftFelt.x + 20, stY, leftFelt.w - 40, (leftFelt.y + leftFelt.h - 20) - stY};
         canvas.fillRect(stBox, ui::rgba(16, 11, 9, 226), 18);
         canvas.strokeRect(stBox, ui::rgba(217, 169, 78, 120), 1, 18);
-        fonts.semibold.draw(canvas, isPt ? "ÚLTIMA JOGADA" : "TABLE ACTION", stBox.x + 20, stBox.y + 18, 15, kGold);
+        fonts.semibold.draw(canvas, loftText("ÚLTIMA JOGADA"), stBox.x + 20, stBox.y + 18, 15, kGold);
         const std::string st = pokerStatusText(engine_);
-        fonts.bold.drawTruncated(canvas, st.empty() ? (isPt ? "Sua vez de agir" : "Your turn to act") : st,
+        fonts.bold.drawTruncated(canvas, st.empty() ? std::string(loftText("Sua vez de agir")) : st,
                                  stBox.x + 20, stBox.y + 52, 23, stBox.w - 40, ui::rgba(252, 240, 208));
-        const std::string roundHint = isPt ? "D-Pad / Toque para apostar  •  L1/R1 ajusta fichas"
-                                           : "D-Pad / Touch to act  •  L1/R1 adjusts chips";
+        const std::string roundHint = loftText("D-Pad / Toque para apostar  •  L1/R1 ajusta fichas");
         fonts.regular.drawTruncated(canvas, roundHint, stBox.x + 20, stBox.y + stBox.h - 36, 15,
                                     stBox.w - 40, ui::rgba(186, 174, 154));
     }
@@ -1772,7 +1770,7 @@ void PokerUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                             focusIdx_ == static_cast<int>(FocusTarget::Fold));
 
         const std::string ccVerb = la.canCheck
-            ? (isPt ? "Mesa" : "Check")
+            ? loftText("Mesa")
             : loftText("Pagar");
         const std::string ccVal = la.canCheck ? "" : ("$ " + formatChips(la.callAmount));
         drawCasinoActionBtn(R.checkCallBtn, ccVerb, ccVal, ui::rgba(20, 44, 78, 238), kBlue, la.canCheck || la.canCall,
@@ -1793,7 +1791,7 @@ void PokerUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         canvas.fillRect(groove, ui::rgba(12, 46, 32, 236), 16);
         canvas.strokeRect(groove, ui::rgba(217, 169, 78, 95), 1, 16);
 
-        fonts.bold.draw(canvas, isPt ? "GAVETA DE FICHAS" : "CHIP TRAY", groove.x + 18, groove.y + 10, 15, kGold);
+        fonts.bold.draw(canvas, loftText("GAVETA DE FICHAS"), groove.x + 18, groove.y + 10, 15, kGold);
         drawCasinoChipStack(canvas, R.chipTray.x + 56, R.minusBtn.y + R.minusBtn.h - 10, std::max(10, raiseTarget_), 34);
 
         drawStepperKey(canvas, fonts, R.minusBtn, "-", canAggro,
@@ -1830,7 +1828,7 @@ void PokerUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float 
 
         drawChipPreset(R.presetMin, "poker/chip_blue.png", "Min", kBlue, canAggro,
                        focusIdx_ == static_cast<int>(FocusTarget::PresetMin));
-        drawChipPreset(R.presetHalf, "poker/chip_green.png", isPt ? "1/2 Pote" : "1/2 Pot", kEmerald, canAggro,
+        drawChipPreset(R.presetHalf, "poker/chip_green.png", loftText("1/2 Pote"), kEmerald, canAggro,
                        focusIdx_ == static_cast<int>(FocusTarget::PresetHalfPot));
         drawChipPreset(R.presetPot, "poker/chip_red.png", loftText("Pote"), kDanger, canAggro,
                        focusIdx_ == static_cast<int>(FocusTarget::PresetPot));
