@@ -10543,9 +10543,9 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         if (BL.compact43) {
             canvas.fillRect({264, 19, 318, 64}, plaque, 12);
             fonts.bold.draw(canvas, ui::tr(Str::TcgBoosters), 284, 36, 31, kTextPrimary);
-            canvas.fillRect({1338, 19, 318, 46}, plaque, 12);
+            canvas.fillRect({1338, 82, 318, 42}, plaque, 12);
             fonts.semibold.drawTruncated(canvas, ui::trf(Str::TcgOpened, std::to_string(profile_.packsOpened)),
-                                         1358, 30, 18, 278, kTextPrimary);
+                                         1358, 92, 18, 278, kTextPrimary);
             drawLobbyArt(canvas, 16, {264, 120, 560, 186});
         } else {
             canvas.fillRect({29, 19, 318, 64}, plaque, 12);
