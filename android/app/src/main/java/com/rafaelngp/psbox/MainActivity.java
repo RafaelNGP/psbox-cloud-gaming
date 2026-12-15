@@ -291,6 +291,22 @@ public class MainActivity extends SDLActivity {
         return false;
     }
 
+    public static boolean forwardGamepadMotionEvent(android.view.MotionEvent event) {
+        MainActivity act = sMainInstance;
+        if (act != null && !act.isFinishing() && !act.isDestroyed()) {
+            final android.view.MotionEvent copy = android.view.MotionEvent.obtain(event);
+            act.runOnUiThread(() -> {
+                try {
+                    act.dispatchGenericMotionEvent(copy);
+                } finally {
+                    copy.recycle();
+                }
+            });
+            return true;
+        }
+        return false;
+    }
+
     public void swapScreens() {
         Display other = findSecondaryDisplay();
         if (other == null) return;

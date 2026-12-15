@@ -9,6 +9,7 @@
 #include "input/pad_map.h"
 #include "platform/platform.h"
 #include "ui/app_ui.h"
+#include "util/fs.h"
 #include "util/json.h"
 #include "util/log.h"
 
@@ -445,6 +446,20 @@ WebServer::HttpResponse WebServer::handleRequest(const std::string& method, cons
                 root.set("filters", json::Value::object());
             }
             return {200, "application/json", "", root.dump()};
+        }
+        if (path == "/api/tcg/table.jpg") {
+            static std::string s_tableJpg;
+            static bool s_tableLoaded = false;
+            if (!s_tableLoaded) {
+                s_tableLoaded = true;
+                if (!fs::readFile(platform::assetDir() + "/loft/tcg/arena/tavern.jpg", s_tableJpg)) {
+                    fs::readFile(platform::assetDir() + "/loft/tcg/arena/tavern-aligned.jpg", s_tableJpg);
+                }
+            }
+            if (s_tableJpg.empty()) {
+                return {404, "text/plain", "", "Table texture not found"};
+            }
+            return {200, "image/jpeg", "Cache-Control: public, max-age=86400\r\n", s_tableJpg};
         }
         if (path.rfind("/api/tcg/card/", 0) == 0) {
             if (!s_hooks.renderTcgCardPng) {

@@ -13,6 +13,7 @@ import android.util.Log;
 import android.view.Display;
 import android.view.InputDevice;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -61,6 +62,11 @@ public class SmartGlassActivity extends Activity {
         @JavascriptInterface
         public void swapScreens() {
             MainActivity.requestSwapScreens();
+        }
+
+        @JavascriptInterface
+        public int getDisplayId() {
+            return currentDisplayId();
         }
     }
 
@@ -235,13 +241,35 @@ public class SmartGlassActivity extends Activity {
         return super.dispatchKeyEvent(event);
     }
 
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (event != null && isGamepadMotionEvent(event)) {
+            if (MainActivity.forwardGamepadMotionEvent(event)) return true;
+        }
+        return super.dispatchGenericMotionEvent(event);
+    }
+
+    private static boolean isGamepadMotionEvent(MotionEvent event) {
+        int src = event.getSource();
+        return (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+                || (src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                || (src & InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD;
+    }
+
     private static boolean isGamepadKeyEvent(KeyEvent event) {
         int src = event.getSource();
         if ((src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
-            (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) {
+            (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
+            (src & InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD) {
             return true;
         }
-        return KeyEvent.isGamepadButton(event.getKeyCode());
+        int kc = event.getKeyCode();
+        if (kc == KeyEvent.KEYCODE_DPAD_UP || kc == KeyEvent.KEYCODE_DPAD_DOWN ||
+            kc == KeyEvent.KEYCODE_DPAD_LEFT || kc == KeyEvent.KEYCODE_DPAD_RIGHT ||
+            kc == KeyEvent.KEYCODE_DPAD_CENTER) {
+            return true;
+        }
+        return KeyEvent.isGamepadButton(kc);
     }
 
     private void applyImmersive() {

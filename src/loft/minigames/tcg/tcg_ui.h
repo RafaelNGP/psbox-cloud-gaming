@@ -82,7 +82,7 @@ public:
     media::CardAudioEvents takeAudioEvents();
     TcgScreen screen() const { return screen_; }
     void setOffloadHandToSecondScreen(bool on) { offloadHandToSecondScreen_ = on; }
-    bool needsFullFrame169() const { return screen_ != TcgScreen::MainMenu && screen_ != TcgScreen::DuelArena; }
+    bool needsFullFrame169() const { return false; }
     void fillCompanionJson(json::Value& out) const;
     bool handleCompanionAction(const json::Value& body);
     bool renderCardPng(const ui::Fonts& fonts, const std::string& cardId, bool foil, bool fullArt,

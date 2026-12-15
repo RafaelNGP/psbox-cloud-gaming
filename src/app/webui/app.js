@@ -1973,6 +1973,20 @@ function pollMinigameState() {
         mgLastMode = mode;
         mgMinimized = false;
         setMinigameMinimized(false);
+        // During TCG on dual-screen handhelds, ensure Battle (MainActivity) is on the TOP display
+        // and Hand + Inspector (SmartGlassActivity) is on the BOTTOM display (Display 0 on RG DS).
+        if (window.AndroidDualScreen && window.AndroidDualScreen.getDisplayId && window.AndroidDualScreen.swapScreens) {
+          try {
+            const sgDisp = window.AndroidDualScreen.getDisplayId();
+            if (mode === 'tcg' && sgDisp !== 0) {
+              sessionStorage.setItem('psboxTcgAutoSwapped', '1');
+              window.AndroidDualScreen.swapScreens();
+            } else if (mode !== 'tcg' && sessionStorage.getItem('psboxTcgAutoSwapped') === '1') {
+              sessionStorage.removeItem('psboxTcgAutoSwapped');
+              window.AndroidDualScreen.swapScreens();
+            }
+          } catch (_) {}
+        }
       }
       if (mode === 'tcg') {
         const raw = JSON.stringify(data);

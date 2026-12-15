@@ -293,26 +293,38 @@ struct LobbyLayout {
 };
 
 struct AiTierSelectLayout {
+    bool compact43 = false;
     ui::Rect backBtn{36, 22, 172, 44};
     ui::Rect practiceBtn{1536, 106, 344, 52};
     ui::Rect infoBanner{44, 108, 1472, 48};
 
+    explicit AiTierSelectLayout(bool c43 = false) : compact43(c43) {
+        if (compact43) {
+            backBtn = {264, 22, 160, 44};
+            infoBanner = {264, 108, 1068, 48};
+            practiceBtn = {1346, 106, 310, 52};
+        }
+    }
+
     ui::Rect tierCardRect(int tierIdx) const {
+        if (compact43) return {264 + tierIdx * 352, 196, 334, 796};
         return {48 + tierIdx * 462, 196, 438, 796};
     }
     ui::Rect tierStartBtn(int tierIdx) const {
         const ui::Rect r = tierCardRect(tierIdx);
-        return {r.x + (r.w - 344) / 2, r.y + r.h - 110, 344, 54};
+        const int bw = compact43 ? 280 : 344;
+        return {r.x + (r.w - bw) / 2, r.y + r.h - 110, bw, 54};
     }
 };
 
 struct OpponentSelectLayout {
     static constexpr int kCols = 3;
     static constexpr int kVisRows = 2;
-    static constexpr int kCardW = 396;
-    static constexpr int kCardH = 400;
-    static constexpr int kGapX = 20;
-    static constexpr int kGapY = 24;
+    bool compact43 = false;
+    int cardW = 396;
+    int cardH = 400;
+    int gapX = 20;
+    int gapY = 24;
 
     ui::Rect gridArea{40, 162, 1228, 824};
     ui::Rect scrollTrack{1278, 162, 10, 824};
@@ -323,13 +335,31 @@ struct OpponentSelectLayout {
     ui::Rect randomBtn{1330, 910, 526, 52};
     ui::Rect backBtn{40, 1004, 224, 54};
 
+    explicit OpponentSelectLayout(bool c43 = false) : compact43(c43) {
+        if (compact43) {
+            cardW = 286;
+            cardH = 396;
+            gapX = 14;
+            gapY = 20;
+            gridArea = {264, 162, 886, 824};
+            scrollTrack = {1158, 162, 10, 824};
+            inspector = {1178, 162, 478, 824};
+            inspCard = {1196, 186, 186, 260};
+            zoomTag = {1546, 178, 96, 26};
+            startBtn = {1198, 840, 438, 58};
+            randomBtn = {1198, 910, 438, 52};
+            backBtn = {264, 1004, 210, 54};
+        }
+    }
+
     ui::Rect tierTab(int idx) const {
+        if (compact43) return {264 + idx * 230, 98, 220, 48};
         return {40 + idx * 249, 98, 238, 48};
     }
     ui::Rect cardRect(int visCol, int visRow) const {
-        return {gridArea.x + visCol * (kCardW + kGapX),
-                gridArea.y + visRow * (kCardH + kGapY),
-                kCardW, kCardH};
+        return {gridArea.x + visCol * (cardW + gapX),
+                gridArea.y + visRow * (cardH + gapY),
+                cardW, cardH};
     }
 };
 
@@ -370,19 +400,31 @@ void drawLobbyArt(ui::Canvas& canvas, int index, ui::Rect rect) {
 
 // Shared Booster Shop geometry for rendering and input.
 struct BoosterLayout {
+    bool compact43 = false;
     ui::Rect packIdle{806, 384, 308, 440};
     ui::Rect buyBtn{1128, 989, 764, 68};
     ui::Rect backBtn{29, 996, 176, 58};
     ui::Rect weeklyPanel{220, 656, 548, 404};
-    static constexpr int kWeeklyCardW = 156;
-    static constexpr int kWeeklyCardH = 222;
-    static constexpr int kWeeklyGap = 18;
-    static constexpr int kWeeklyStartX = 220 + (548 - (3 * 156 + 2 * 18)) / 2; // 242
+    int weeklyCardW = 156;
+    int weeklyCardH = 222;
+    int weeklyGap = 18;
+    int weeklyStartX = 220 + (548 - (3 * 156 + 2 * 18)) / 2; // 242
+    explicit BoosterLayout(bool c43 = false) : compact43(c43) {
+        if (compact43) {
+            backBtn = {264, 996, 176, 58};
+            weeklyPanel = {264, 656, 524, 404};
+            weeklyCardW = 152;
+            weeklyCardH = 216;
+            weeklyGap = 14;
+            weeklyStartX = 264 + (524 - (3 * 152 + 2 * 14)) / 2;
+            buyBtn = {1040, 989, 616, 68};
+        }
+    }
     ui::Rect weeklyCard(int slot) const {
-        return {kWeeklyStartX + slot * (kWeeklyCardW + kWeeklyGap), 746, kWeeklyCardW, kWeeklyCardH};
+        return {weeklyStartX + slot * (weeklyCardW + weeklyGap), 746, weeklyCardW, weeklyCardH};
     }
     ui::Rect weeklyBuyBtn(int slot) const {
-        return {kWeeklyStartX + slot * (kWeeklyCardW + kWeeklyGap), 974, kWeeklyCardW, 38};
+        return {weeklyStartX + slot * (weeklyCardW + weeklyGap), 974, weeklyCardW, 38};
     }
     ui::Rect weeklyZoomTag(int slot) const {
         const auto cr = weeklyCard(slot);
@@ -423,6 +465,7 @@ static TcgDeck parseOnlineDeckJson(const json::Value& arr) {
 }
 
 struct OnlineLobbyLayout {
+    bool compact43 = false;
     ui::Rect backBtn{38, 22, 172, 46};
     ui::Rect casualTab{710, 20, 240, 50};
     ui::Rect rankedTab{962, 20, 240, 50};
@@ -440,6 +483,20 @@ struct OnlineLobbyLayout {
     ui::Rect peerChallengeBtn{1696, 566, 112, 36};
 
     ui::Rect queueBtn{700, 916, 520, 86};
+
+    explicit OnlineLobbyLayout(bool c43 = false) : compact43(c43) {
+        if (compact43) {
+            backBtn = {264, 22, 160, 46};
+            presencePill = {1346, 22, 310, 46};
+            goldPill = {1444, 22, 212, 46};
+            deckPanel = {264, 196, 396, 540};
+            deckArtHit = {350, 286, 224, 232};
+            deckSwapBtn = {296, 624, 332, 52};
+            friendPanel = {1260, 196, 396, 540};
+            friendRoomBtn = {1292, 392, 332, 52};
+            peerChallengeBtn = {1528, 566, 112, 36};
+        }
+    }
 };
 
 inline ui::Rect onlineReadyModalRect() {
@@ -852,6 +909,7 @@ struct AlbumLayout {
     static constexpr int kVisRows = 3;
     static constexpr int kColCols = 3;    // 3x3 visible + 4th-row peek — EXACT SAME 144x202 card size as Deck!
     static constexpr int kColVisRows = 3;
+    bool compact43 = false;
 
     // Slim Top Sculpted Wood Header Bar (y=0..58 gold trim; buttons centered cleanly at y=8..48!)
     ui::Rect backBtn{32, 8, 148, 40};
@@ -888,6 +946,38 @@ struct AlbumLayout {
     int colCellH = 235;
     int colCellGapX = 15;
     int colCellGapY = 14;
+
+    explicit AlbumLayout(bool c43 = false) : compact43(c43) {
+        if (compact43) {
+            backBtn = {264, 8, 140, 40};
+            goldPill = {1384, 8, 272, 40};
+            inspPanel = {264, 112, 254, 922};
+            inspCardRect = {274, 200, 234, 328};
+            kwLinkRect = {454, 380, 48, 48};
+            statsBoxRect = {274, 560, 234, 94};
+            inspAddRemRect = {274, 676, 234, 54};
+            inspBtnAdd = {274, 676, 117, 54};
+            inspBtnRem = {391, 676, 117, 54};
+            inspBtnZoom = {274, 746, 234, 54};
+            deckHeaderRect = {530, 110, 658, 126};
+            editDeckBtn = {544, 155, 36, 36};
+            deckSwitchBtn = {530, 250, 212, 44};
+            sortDeckBtn = {748, 250, 146, 44};
+            autoCompleteBtn = {900, 250, 148, 44};
+            clearDeckBtn = {1054, 250, 134, 44};
+            gridArea = {530, 308, 646, 730};
+            cellW = 122;
+            cellH = 171;
+            colGap = 8;
+            rowGap = 12;
+            rightDock = {1202, 116, 454, 918};
+            collectionArea = {1210, 252, 438, 774};
+            colCellW = 136;
+            colCellH = 190;
+            colCellGapX = 10;
+            colCellGapY = 12;
+        }
+    }
 
     ui::Rect deckActionRect(int idx) const {
         if (idx == 0) return deckSwitchBtn;
@@ -936,6 +1026,7 @@ struct AlbumLayout {
 struct AlbumCatalogLayout {
     static constexpr int kCols = 6;
     static constexpr int kVisRows = 3;
+    bool compact43 = false;
 
     // Slim Top Sculpted Wood Header Bar (y=0..76, buttons centered at y=16..60!)
     ui::Rect backBtn{32, 16, 148, 44};
@@ -962,6 +1053,27 @@ struct AlbumCatalogLayout {
     ui::Rect elemRibbonRect{60, 138, 452, 46};    // 5-segment: Fire | Frost | Nature | Light | Shadow
     ui::Rect kindRibbonRect{524, 138, 452, 46};   // 5-segment: Creatures | Spells | Equipment | Traps | Fields
     ui::Rect sortRibbonRect{988, 138, 248, 46};   // 1-segment: Ordem: Set #01 ↑
+
+    explicit AlbumCatalogLayout(bool c43 = false) : compact43(c43) {
+        if (compact43) {
+            backBtn = {264, 16, 140, 44};
+            catalogRibbonRect = {444, 16, 732, 44};
+            goldPill = {1384, 16, 272, 44};
+            elemRibbonRect = {264, 138, 356, 46};
+            kindRibbonRect = {628, 138, 356, 46};
+            sortRibbonRect = {992, 138, 204, 46};
+            gridArea = {264, 194, 932, 816};
+            cellW = 146;
+            cellH = 204;
+            colGap = 10;
+            rowGap = 16;
+            rightDock = {1212, 130, 444, 904};
+            progCardRect = {1230, 146, 408, 62};
+            inspCardRect = {1242, 196, 384, 538};
+            kwLinkRect = {1554, 480, 62, 62};
+            inspSplitRect = {1230, 876, 408, 58};
+        }
+    }
 
     ui::Rect filterTabRect(int idx) const {
         const int clamped = std::clamp(idx, 0, 3);
@@ -4691,7 +4803,7 @@ bool TcgUi::tryInspectCardAtPoint(int x, int y) {
     }
 
     if (screen_ == TcgScreen::DeckBuilder && !deckRenameModalOpen_) {
-        AlbumLayout AL;
+        AlbumLayout AL{offloadHandToSecondScreen_};
         if (ptIn(x, y, AL.inspCardRect)) {
             hasExplicitZoomCard_ = false;
             return tryCycleOrOpenZoom();
@@ -4722,7 +4834,7 @@ bool TcgUi::tryInspectCardAtPoint(int x, int y) {
     }
 
     if (screen_ == TcgScreen::Album) {
-        AlbumCatalogLayout ACL;
+        AlbumCatalogLayout ACL{offloadHandToSecondScreen_};
         if (ptIn(x, y, ACL.inspCardRect)) {
             hasExplicitZoomCard_ = false;
             return tryCycleOrOpenZoom();
@@ -7131,7 +7243,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
         return true;
     }
     if (screen_ == TcgScreen::DeckBuilder && wheelDelta != 0) {
-        AlbumLayout AL;
+        AlbumLayout AL{offloadHandToSecondScreen_};
         if (ptIn(x, y, AL.rightDock) || x >= AL.rightDock.x - 24) {
             auto entries = buildDeckCollectionEntries();
             const int totalRows = (static_cast<int>(entries.size()) + AlbumLayout::kColCols - 1) / AlbumLayout::kColCols;
@@ -7198,7 +7310,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
     // Hover & Scrollbar Drag handling
     if (!clicked) {
         if (screen_ == TcgScreen::DeckBuilder) {
-            AlbumLayout AL;
+            AlbumLayout AL{offloadHandToSecondScreen_};
             if (activeScrollbarDrag_ == 1) {
                 const int maxDeck = TcgCatalog::shared().balance().maxDeckSize;
                 const int totalRows = (maxDeck + AlbumLayout::kCols - 1) / AlbumLayout::kCols;
@@ -7255,7 +7367,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
                    prevAct != deckActionFocus_ || prevElem != deckElemTabFocus_ || prevInsp != deckInspFocus_;
         }
         if (screen_ == TcgScreen::Album) {
-            AlbumCatalogLayout ACL;
+            AlbumCatalogLayout ACL{offloadHandToSecondScreen_};
             if (albumSellPointerHeld_ && !ptIn(x, y, ACL.inspBtnRect(2))) {
                 albumSellPointerHeld_ = false;
                 if (!albumSellKeyHeld_) albumSellHoldSec_ = 0.0f;
@@ -7328,7 +7440,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
             return prevH != tutorialHoverIdx_ || prevF != tutorialFocusIdx_;
         }
         if (screen_ == TcgScreen::OnlineLobby) {
-            OnlineLobbyLayout OLL;
+            OnlineLobbyLayout OLL{offloadHandToSecondScreen_};
             const int prevHov = onlineHoverBtn_;
             onlineHoverBtn_ = -1;
             if (onlinePinModalOpen_ || onlineState_ == OnlineLobbyState::WaitingRoom) {
@@ -7357,7 +7469,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
             return prevHov != onlineHoverBtn_;
         }
         if (screen_ == TcgScreen::BoosterShop) {
-            BoosterLayout BL;
+            BoosterLayout BL{offloadHandToSecondScreen_};
             const int prevBtn = boosterFocusBtn_;
             if (boosterPhase_ == BoosterPhase::Idle) {
                 if (ptIn(x, y, BL.buyBtn) || ptIn(x, y, BL.packIdle)) boosterFocusBtn_ = 0;
@@ -7377,7 +7489,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
             return prevBtn != boosterFocusBtn_;
         }
         if (screen_ == TcgScreen::AiTierSelect) {
-            AiTierSelectLayout AL;
+            AiTierSelectLayout AL{offloadHandToSecondScreen_};
             const int prevHover = aiTierHoverAction_;
             const TcgAiTier prevTier = selectedAiTier_;
             aiTierHoverAction_ = -1;
@@ -7395,7 +7507,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
             return prevHover != aiTierHoverAction_ || prevTier != selectedAiTier_;
         }
         if (screen_ == TcgScreen::OpponentSelect) {
-            OpponentSelectLayout OL;
+            OpponentSelectLayout OL{offloadHandToSecondScreen_};
             const int prevHover = opponentHoverAction_;
             opponentHoverAction_ = -1;
             if (ptIn(x, y, OL.startBtn)) opponentHoverAction_ = 0;
@@ -7764,7 +7876,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
         }
 
         case TcgScreen::AiTierSelect: {
-            AiTierSelectLayout AL;
+            AiTierSelectLayout AL{offloadHandToSecondScreen_};
             if (ptIn(x, y, AL.backBtn)) {
                 screen_ = TcgScreen::MainMenu;
                 return true;
@@ -7792,7 +7904,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
         }
 
         case TcgScreen::OnlineLobby: {
-            OnlineLobbyLayout OLL;
+            OnlineLobbyLayout OLL{offloadHandToSecondScreen_};
             if (onlinePinPad_.code.size() != 4 && onlinePinPad_.code.size() != 6) {
                 onlinePinPad_.setCode(onlinePinPad_.code);
             }
@@ -7901,7 +8013,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
         }
 
         case TcgScreen::OpponentSelect: {
-            OpponentSelectLayout OL;
+            OpponentSelectLayout OL{offloadHandToSecondScreen_};
             auto opps = buildFilteredOpponentIndices();
             clampOpponentSelection(opps);
             if (ptIn(x, y, OL.backBtn)) {
@@ -7950,7 +8062,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
         }
 
         case TcgScreen::BoosterShop: {
-            BoosterLayout BL;
+            BoosterLayout BL{offloadHandToSecondScreen_};
             if (boosterPhase_ == BoosterPhase::Idle) {
                 if (ptIn(x, y, BL.buyBtn) || ptIn(x, y, BL.packIdle)) { boosterFocusBtn_ = 0; buyAndOpenOneBooster(); return true; }
                 if (ptIn(x, y, BL.backBtn)) { boosterFocusBtn_ = 1; screen_ = TcgScreen::MainMenu; return true; }
@@ -7970,7 +8082,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
                 fastForwardBoosterAnimations();
                 return true;
             } else if (boosterPhase_ == BoosterPhase::CardReveal) {
-                const int cw = 290, ch = 416, gap = 34;
+                const int cw = offloadHandToSecondScreen_ ? 248 : 290, ch = offloadHandToSecondScreen_ ? 356 : 416, gap = offloadHandToSecondScreen_ ? 20 : 34;
                 const int n = static_cast<int>(lastPack_.size());
                 const int startX = (kW - (n * cw + std::max(0, n - 1) * gap)) / 2;
                 for (int i = 0; i < n; ++i) {
@@ -8007,7 +8119,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
         }
 
         case TcgScreen::DeckBuilder: {
-            AlbumLayout AL;
+            AlbumLayout AL{offloadHandToSecondScreen_};
             if (ptIn(x, y, AL.backBtn)) {
                 deckKwPinned_ = false;
                 if (quickAlbumOnly_) exitRequested_ = true;
@@ -8161,7 +8273,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
         }
 
         case TcgScreen::Album: {
-            AlbumCatalogLayout ACL;
+            AlbumCatalogLayout ACL{offloadHandToSecondScreen_};
             if (ptIn(x, y, ACL.backBtn)) {
                 if (albumDeckPickerMode_) openDeckBuilderScreen();
                 else if (quickAlbumOnly_) exitRequested_ = true;
@@ -9314,7 +9426,7 @@ void TcgUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, float now
 
 void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
     const auto& cat = TcgCatalog::shared();
-    OnlineLobbyLayout OLL;
+    OnlineLobbyLayout OLL{offloadHandToSecondScreen_};
 
     const bool searching = (onlineState_ == OnlineLobbyState::SearchingQueue);
     const bool waitingRoom = (onlineState_ == OnlineLobbyState::WaitingRoom);
@@ -9886,7 +9998,7 @@ const AiDuelArtCache& aiDuelArt() {
 } // namespace
 
 void TcgUi::renderAiTierSelect(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
-    AiTierSelectLayout AL;
+    AiTierSelectLayout AL{offloadHandToSecondScreen_};
     const auto& art = aiDuelArt();
     const ui::Color kCreamGold = ui::rgba(253, 241, 200);
     const ui::Color kWarmBrass = ui::rgba(216, 173, 78);
@@ -10047,7 +10159,7 @@ void TcgUi::renderAiTierSelect(ui::Canvas& canvas, const ui::Fonts& fonts, float
 
 void TcgUi::renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
     const auto& cat = TcgCatalog::shared();
-    OpponentSelectLayout OL;
+    OpponentSelectLayout OL{offloadHandToSecondScreen_};
 
     // 1. Top Header Bar (Practice Mode — 0 Gold)
     canvas.fillRect({0, 0, kW, 84}, ui::rgba(10, 16, 30, 238));
@@ -10291,7 +10403,7 @@ void TcgUi::renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, flo
 void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
     const auto& cat = TcgCatalog::shared();
     const auto& bal = cat.balance();
-    BoosterLayout BL;
+    BoosterLayout BL{offloadHandToSecondScreen_};
 
     canvas.fillRect({0, 0, kW, 88}, ui::rgba(10, 16, 30, 235));
     canvas.fillRect({0, 88, kW, 2}, ui::rgba(250, 204, 21, 100));
@@ -10597,7 +10709,7 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         fonts.bold.draw(canvas, openMsg, (kW - fonts.bold.measure(openMsg, 22)) / 2, 742, 22, kGold);
     } else if (boosterPhase_ == BoosterPhase::PackDeal) {
         const float t = std::clamp(boosterAnimSec_ / kBoosterDealSec, 0.0f, 1.0f);
-        const int cw = 290, ch = 416, gap = 34;
+        const int cw = offloadHandToSecondScreen_ ? 248 : 290, ch = offloadHandToSecondScreen_ ? 356 : 416, gap = offloadHandToSecondScreen_ ? 20 : 34;
         const int n = static_cast<int>(lastPack_.size());
         const int startX = (kW - (n * cw + std::max(0, n - 1) * gap)) / 2;
         const int cardY = 232;
@@ -10631,7 +10743,7 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         }
     } else {
         // Card Reveal Theater — 5 large cards across the screen!
-        const int cw = 290, ch = 416, gap = 34;
+        const int cw = offloadHandToSecondScreen_ ? 248 : 290, ch = offloadHandToSecondScreen_ ? 356 : 416, gap = offloadHandToSecondScreen_ ? 20 : 34;
         const int n = static_cast<int>(lastPack_.size());
         const int startX = (kW - (n * cw + std::max(0, n - 1) * gap)) / 2;
         const int cardY = 232;
@@ -10708,7 +10820,7 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
     const auto& cat = TcgCatalog::shared();
     const auto& bal = cat.balance();
     const int dIdx = profile_.decks.empty() ? 0 : std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
-    const AlbumLayout AL;
+    const AlbumLayout AL{offloadHandToSecondScreen_};
     const auto& sceneArt = grimoireSceneArt();
     const ui::Color kCreamGold = ui::rgba(255, 246, 214);
     const ui::Color kWarmBrass = ui::rgba(232, 192, 102);
@@ -11137,7 +11249,7 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
 
 void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
     const auto& cat = TcgCatalog::shared();
-    const AlbumCatalogLayout ACL;
+    const AlbumCatalogLayout ACL{offloadHandToSecondScreen_};
     const auto& sceneArt = grimoireSceneArt();
     const ui::Color kCreamGold = ui::rgba(255, 246, 214);
     const ui::Color kWarmBrass = ui::rgba(232, 192, 102);
