@@ -1115,15 +1115,11 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
             sent.rightStickY = sy;
             if (g_sweepL2) sent.triggerL2 = 1.0f;
         }
-        // While another window has the focus on the cloud console (a
-        // publisher's page such as NetEase's terms in Marvel Rivals,
-        // which then shows its own pad-driven cursor), touch input is
-        // on, as the web client has it on touch screens.
-        bool unfocused = !g_player->titleFocused();
-        if (unfocused != touchEnabled_) {
-            touchEnabled_ = unfocused;
-            g_player->setTouchEnabled(unfocused);
-        }
+        // Keep touchInputEnabled=false even when the title loses focus (e.g.
+        // Xbox virtual keyboard or Guide overlays). Toggling touch input on
+        // mid-stream makes games with touch-mode support such as Genshin Impact
+        // abort/restart their opening character-naming cutscene (#757).
+        (void)touchEnabled_;
         // The menu and the keyboard have the pad while they are up,
         // and the buttons that closed them until they are let go.
         bool held = pad.dpadUp || pad.dpadDown || pad.dpadLeft || pad.dpadRight || pad.btnA || pad.btnB ||

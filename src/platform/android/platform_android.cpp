@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <mutex>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <pthread.h>
@@ -165,9 +166,114 @@ void notify(const std::string& text, const std::string& forLog) {
 
 void makePrivate(const std::string& path) { ::chmod(path.c_str(), 0600); }
 
+#if defined(__ANDROID__)
+namespace {
+std::mutex g_kbMutex;
+KeyboardStatus g_kbStatus = KeyboardStatus::Closed;
+std::string g_kbText;
+}  // namespace
+
+bool systemKeyboardAvailable() { return true; }
+
+bool openSystemKeyboard(const std::string& title, const std::string& text, size_t maxLength, KeyboardKind kind) {
+    {
+        std::lock_guard<std::mutex> lock(g_kbMutex);
+        if (g_kbStatus == KeyboardStatus::Open) return false;
+        g_kbStatus = KeyboardStatus::Open;
+        g_kbText.clear();
+    }
+    typedef void* (*PFN_GetJNIEnv)();
+    typedef void* (*PFN_GetActivity)();
+    static auto pfnGetJNIEnv = reinterpret_cast<PFN_GetJNIEnv>(dlsym(RTLD_DEFAULT, "SDL_GetAndroidJNIEnv"));
+    static auto pfnGetActivity = reinterpret_cast<PFN_GetActivity>(dlsym(RTLD_DEFAULT, "SDL_GetAndroidActivity"));
+    auto* env = pfnGetJNIEnv ? static_cast<JNIEnv*>(pfnGetJNIEnv()) : nullptr;
+    if (!env) {
+        std::lock_guard<std::mutex> lock(g_kbMutex);
+        g_kbStatus = KeyboardStatus::Closed;
+        return false;
+    }
+    jclass cls = nullptr;
+    jobject activity = pfnGetActivity ? static_cast<jobject>(pfnGetActivity()) : nullptr;
+    if (activity) {
+        cls = env->GetObjectClass(activity);
+        env->DeleteLocalRef(activity);
+    }
+    if (!cls) cls = env->FindClass("com/rafaelngp/psbox/MainActivity");
+    if (!cls) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        std::lock_guard<std::mutex> lock(g_kbMutex);
+        g_kbStatus = KeyboardStatus::Closed;
+        return false;
+    }
+    jmethodID mid = env->GetStaticMethodID(cls, "showSystemKeyboard", "(Ljava/lang/String;Ljava/lang/String;II)Z");
+    if (!mid) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(cls);
+        std::lock_guard<std::mutex> lock(g_kbMutex);
+        g_kbStatus = KeyboardStatus::Closed;
+        return false;
+    }
+    jstring jtitle = env->NewStringUTF(title.c_str());
+    jstring jtext = env->NewStringUTF(text.c_str());
+    jint jmax = maxLength > 2048 ? 2048 : static_cast<jint>(maxLength);
+    jint jkind = static_cast<jint>(kind);
+    jboolean ok = env->CallStaticBooleanMethod(cls, mid, jtitle, jtext, jmax, jkind);
+    if (jtitle) env->DeleteLocalRef(jtitle);
+    if (jtext) env->DeleteLocalRef(jtext);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        ok = JNI_FALSE;
+    }
+    env->DeleteLocalRef(cls);
+    if (ok != JNI_TRUE) {
+        std::lock_guard<std::mutex> lock(g_kbMutex);
+        g_kbStatus = KeyboardStatus::Closed;
+        return false;
+    }
+    return true;
+}
+
+KeyboardStatus pollSystemKeyboard(std::string& text) {
+    std::lock_guard<std::mutex> lock(g_kbMutex);
+    if (g_kbStatus == KeyboardStatus::Accepted) {
+        text = std::move(g_kbText);
+        g_kbText.clear();
+        g_kbStatus = KeyboardStatus::Closed;
+        return KeyboardStatus::Accepted;
+    }
+    if (g_kbStatus == KeyboardStatus::Cancelled) {
+        g_kbText.clear();
+        g_kbStatus = KeyboardStatus::Closed;
+        return KeyboardStatus::Cancelled;
+    }
+    return g_kbStatus;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_rafaelngp_psbox_MainActivity_nativeOnSystemKeyboardResult(JNIEnv* env, jclass, jboolean accepted,
+                                                                   jstring jtext) {
+    std::string result;
+    if (accepted == JNI_TRUE && jtext) {
+        const char* chars = env->GetStringUTFChars(jtext, nullptr);
+        if (chars) {
+            result = chars;
+            env->ReleaseStringUTFChars(jtext, chars);
+        }
+    }
+    std::lock_guard<std::mutex> lock(g_kbMutex);
+    if (accepted == JNI_TRUE) {
+        g_kbText = std::move(result);
+        g_kbStatus = KeyboardStatus::Accepted;
+    } else {
+        g_kbText.clear();
+        g_kbStatus = KeyboardStatus::Cancelled;
+    }
+}
+#else
 bool systemKeyboardAvailable() { return false; }
 bool openSystemKeyboard(const std::string&, const std::string&, size_t, KeyboardKind) { return false; }
 KeyboardStatus pollSystemKeyboard(std::string&) { return KeyboardStatus::Closed; }
+#endif
 
 #if defined(__ANDROID__)
 bool installAndroidApk(const std::string& apkPath, std::string& err) {

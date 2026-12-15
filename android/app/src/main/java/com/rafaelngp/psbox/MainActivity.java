@@ -2,7 +2,9 @@ package com.rafaelngp.psbox;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -13,15 +15,21 @@ import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.provider.Settings;
+import android.text.InputFilter;
+import android.text.InputType;
 import android.util.Log;
 import android.view.Display;
 import android.view.DisplayCutout;
 import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 
 import org.libsdl.app.SDLActivity;
 
@@ -40,6 +48,8 @@ public class MainActivity extends SDLActivity {
     private static volatile String sPendingUpdateApkPath = null;
 
     private static native void setWatchdogSuspended(boolean suspended);
+    private static native void nativeOnSystemKeyboardResult(boolean accepted, String text);
+    private static AlertDialog sKeyboardDialog = null;
 
     @Override
     protected String[] getLibraries() {
@@ -480,5 +490,108 @@ public class MainActivity extends SDLActivity {
             Log.e(TAG, "installUpdateApk error: " + e.getMessage());
             return false;
         }
+    }
+
+    // --- 7. Native Android System Keyboard Dialog (xCloud ShowVirtualKeyboard) ---
+    public static boolean showSystemKeyboard(final String title, final String initialText, final int maxLength, final int kind) {
+        final Context ctx = getContext();
+        if (!(ctx instanceof Activity)) return false;
+        final Activity activity = (Activity) ctx;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (sKeyboardDialog != null && sKeyboardDialog.isShowing()) {
+                        sKeyboardDialog.dismiss();
+                    }
+                    final boolean[] delivered = {false};
+                    final EditText edit = new EditText(activity);
+                    edit.setSingleLine(true);
+                    edit.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+                    int inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+                    if (kind == 1) inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
+                    else if (kind == 2) inputType = InputType.TYPE_CLASS_NUMBER;
+                    else if (kind == 3) inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS;
+                    else if (kind == 4) inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI;
+                    edit.setInputType(inputType);
+                    if (maxLength > 0) {
+                        edit.setFilters(new InputFilter[]{new InputFilter.LengthFilter(maxLength)});
+                    }
+                    if (initialText != null && !initialText.isEmpty()) {
+                        edit.setText(initialText);
+                        edit.setSelection(initialText.length());
+                    }
+
+                    AlertDialog.Builder builder = new AlertDialog.Builder(activity);
+                    if (title != null && !title.isEmpty()) {
+                        builder.setTitle(title);
+                    }
+                    builder.setView(edit);
+                    builder.setCancelable(true);
+                    builder.setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            if (!delivered[0]) {
+                                delivered[0] = true;
+                                nativeOnSystemKeyboardResult(true, edit.getText().toString());
+                            }
+                        }
+                    });
+                    builder.setNegativeButton(android.R.string.cancel, new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            if (!delivered[0]) {
+                                delivered[0] = true;
+                                nativeOnSystemKeyboardResult(false, "");
+                            }
+                        }
+                    });
+                    builder.setOnCancelListener(new DialogInterface.OnCancelListener() {
+                        @Override
+                        public void onCancel(DialogInterface dialog) {
+                            if (!delivered[0]) {
+                                delivered[0] = true;
+                                nativeOnSystemKeyboardResult(false, "");
+                            }
+                        }
+                    });
+
+                    final AlertDialog dialog = builder.create();
+                    sKeyboardDialog = dialog;
+                    edit.setOnEditorActionListener((v, actionId, event) -> {
+                        if (actionId == EditorInfo.IME_ACTION_DONE ||
+                            (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                            if (!delivered[0]) {
+                                delivered[0] = true;
+                                nativeOnSystemKeyboardResult(true, edit.getText().toString());
+                            }
+                            dialog.dismiss();
+                            return true;
+                        }
+                        return false;
+                    });
+                    dialog.setOnDismissListener(d -> {
+                        if (sKeyboardDialog == dialog) sKeyboardDialog = null;
+                        if (!delivered[0]) {
+                            delivered[0] = true;
+                            nativeOnSystemKeyboardResult(false, "");
+                        }
+                        InputMethodManager imm = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+                        if (imm != null) {
+                            imm.hideSoftInputFromWindow(edit.getWindowToken(), 0);
+                        }
+                    });
+                    if (dialog.getWindow() != null) {
+                        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+                    }
+                    dialog.show();
+                    edit.requestFocus();
+                } catch (Exception e) {
+                    Log.e(TAG, "showSystemKeyboard error: " + e.getMessage());
+                    nativeOnSystemKeyboardResult(false, "");
+                }
+            }
+        });
+        return true;
     }
 }

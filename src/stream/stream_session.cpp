@@ -349,9 +349,11 @@ struct StreamSession::Impl {
             sendResolution(opt.resolutionAlias);
 
 
-        // One touch point, as the web client announces (touch is then turned
-        // on only while a touch screen is up: setTouchEnabled()).
-        sendBinary(input, clientMetadataReport(0, nowMs(), static_cast<uint8_t>(std::getenv("XC_TOUCH_POINTS") ? std::atoi(std::getenv("XC_TOUCH_POINTS")) : 1)));
+        // PSBox sends gamepad and KBM reports only (no native xCloud touch
+        // packets), so announce 0 touch points by default like desktop
+        // xbox.com/play. Announcing touch + toggling touchInputEnabled breaks
+        // cross-platform games like Genshin Impact on the naming screen (#757).
+        sendBinary(input, clientMetadataReport(0, nowMs(), static_cast<uint8_t>(std::getenv("XC_TOUCH_POINTS") ? std::atoi(std::getenv("XC_TOUCH_POINTS")) : 0)));
         sendClientConfig();
         {
             std::lock_guard<std::mutex> lock(mutex);
