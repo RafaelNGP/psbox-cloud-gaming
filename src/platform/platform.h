@@ -116,6 +116,10 @@ bool makeExecutable(const std::string& path);
 uint32_t currentProcessId();
 // Triggers the Android package installer intent for a verified APK (via JNI MainActivity.installUpdateApk).
 bool installAndroidApk(const std::string& apkPath, std::string& err);
+// Opens a URL using a platform-specific handler (e.g. Android dual-screen launches the
+// browser on the secondary display so sign-in stays visible on the primary screen).
+// Returns false where the caller should fall back to SDL_OpenURL.
+bool openExternalUrl(const std::string& url);
 
 // The console's system software ("13.00"); empty where unknown.
 std::string firmwareVersion();

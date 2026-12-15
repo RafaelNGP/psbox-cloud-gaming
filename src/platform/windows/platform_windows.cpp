@@ -391,6 +391,8 @@ bool installAndroidApk(const std::string&, std::string& err) {
     return false;
 }
 
+bool openExternalUrl(const std::string&) { return false; }
+
 bool restartApp() {
 #if defined(_WIN32) || defined(__CYGWIN__)
     std::string dir = appDir();

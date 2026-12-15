@@ -36,7 +36,8 @@
     </div>
   </div>
   <div class="header-actions">
-    <button type="button" id="btnDualSleep" class="btn-dual-sleep" onclick="toggleDualSleep(true)" title="Apagar tela inferior">🌙</button>
+    <button type="button" id="btnDualSwap" class="btn-dual-action" onclick="swapDualScreens()" title="Trocar tela superior e inferior">🔄 Trocar</button>
+    <button type="button" id="btnDualSleep" class="btn-dual-action" onclick="toggleDualSleep(true)" title="Apagar tela inferior">🌙</button>
     <span class="badge">v{{XC_APP_VERSION}}</span>
   </div>
 </header>
@@ -183,9 +184,10 @@
   <div id="tab-stream" class="tab-pane" style="display:none;">
     <div id="dualQuickBar" class="card dual-quick-bar">
       <div class="dual-quick-grid">
-        <button type="button" class="btn-quick btn-quick-xbox" onclick="sendStreamAction('xbox_guide')">🟢 Botão Xbox</button>
-        <button type="button" class="btn-quick btn-quick-dim" onclick="toggleDualSleep(true)">🌙 Apagar Tela</button>
-        <button type="button" class="btn-quick btn-quick-leave" id="btnDualLeave" onclick="confirmEndStream()">🔴 Sair do Jogo</button>
+        <button type="button" class="btn-quick btn-quick-xbox" onclick="sendStreamAction('xbox_guide')">🟢 Xbox</button>
+        <button type="button" class="btn-quick" onclick="swapDualScreens()">🔄 Telas</button>
+        <button type="button" class="btn-quick btn-quick-dim" onclick="toggleDualSleep(true)">🌙 Apagar</button>
+        <button type="button" class="btn-quick btn-quick-leave" id="btnDualLeave" onclick="confirmEndStream()">🔴 Sair</button>
       </div>
     </div>
     <div class="card">

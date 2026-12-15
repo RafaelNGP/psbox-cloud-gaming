@@ -263,6 +263,7 @@ bool fullscreenSwitched(bool& on) {
 }
 
 bool openUrl(const std::string& url) {
+    if (platform::openExternalUrl(url)) return true;
     if (SDL_OpenURL(url.c_str())) return true;
     XC_LOGW("browser: %s", SDL_GetError());
     return false;

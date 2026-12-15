@@ -715,32 +715,41 @@ input:checked + .slider-sw:before { transform: translateX(20px); }
   align-items: center;
   gap: 8px;
 }
-.btn-dual-sleep {
+.btn-dual-action {
   display: none;
-  background: rgba(255,255,255,0.08);
-  border: 1px solid rgba(255,255,255,0.16);
-  color: #e5e7eb;
+  background: rgba(255,255,255,0.10);
+  border: 1px solid rgba(255,255,255,0.20);
+  color: #f3f4f6;
   border-radius: 8px;
-  padding: 4px 9px;
+  padding: 5px 10px;
   font-size: 0.85rem;
+  font-weight: 600;
   cursor: pointer;
+}
+.btn-dual-action:active {
+  transform: scale(0.96);
 }
 .dual-quick-bar {
   display: none;
 }
 .dual-quick-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
+@media (min-width: 520px) {
+  .dual-quick-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
 .btn-quick {
-  border: 1px solid rgba(255,255,255,0.14);
+  border: 1px solid rgba(255,255,255,0.16);
   border-radius: 10px;
-  padding: 10px 8px;
-  font-size: 0.82rem;
+  padding: 11px 8px;
+  font-size: 0.92rem;
   font-weight: 600;
   color: #f3f4f6;
-  background: rgba(255,255,255,0.07);
+  background: rgba(255,255,255,0.08);
   cursor: pointer;
   text-align: center;
 }
@@ -748,15 +757,15 @@ input:checked + .slider-sw:before { transform: translateX(20px); }
   transform: scale(0.97);
 }
 .btn-quick-xbox {
-  background: rgba(16, 124, 65, 0.35);
-  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(16, 124, 65, 0.42);
+  border-color: rgba(16, 185, 129, 0.60);
 }
 .btn-quick-leave {
-  background: rgba(185, 28, 28, 0.28);
-  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(185, 28, 28, 0.34);
+  border-color: rgba(239, 68, 68, 0.50);
 }
 .btn-quick-leave.armed {
-  background: rgba(220, 38, 38, 0.85);
+  background: rgba(220, 38, 38, 0.90);
   border-color: #fca5a5;
 }
 .dual-sleep-overlay {
@@ -773,37 +782,41 @@ input:checked + .slider-sw:before { transform: translateX(20px); }
   display: flex;
 }
 .dual-sleep-hint {
-  color: rgba(255,255,255,0.14);
-  font-size: 0.78rem;
+  color: rgba(255,255,255,0.18);
+  font-size: 0.92rem;
   user-select: none;
 }
 
 body.dualscreen {
-  padding-bottom: 58px;
+  font-size: 15px;
+  padding-bottom: 62px;
+  overflow-x: hidden;
 }
 body.dualscreen header {
   display: flex !important;
   padding: 6px 10px;
-  min-height: 36px;
+  min-height: 40px;
 }
 body.dualscreen .logo-icon {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
 }
 body.dualscreen header h1 {
-  font-size: 0.86rem;
+  font-size: 0.95rem;
 }
-body.dualscreen .brand-subtitle {
+body.dualscreen .brand-subtitle,
+body.dualscreen header .badge {
   display: none;
 }
-body.dualscreen .btn-dual-sleep {
+body.dualscreen .btn-dual-action {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
 }
 body.dualscreen .dual-quick-bar {
   display: block;
-  padding: 8px;
-  margin-bottom: 8px !important;
+  padding: 10px;
+  margin-bottom: 10px !important;
 }
 body.dualscreen .nav-tabs {
   position: fixed;
@@ -812,17 +825,18 @@ body.dualscreen .nav-tabs {
   bottom: 0;
   z-index: 900;
   margin: 0;
-  padding: 4px 4px env(safe-area-inset-bottom, 4px) 4px;
-  background: rgba(11, 13, 16, 0.96);
-  border-top: 1px solid rgba(255,255,255,0.12);
+  padding: 5px 4px env(safe-area-inset-bottom, 5px) 4px;
+  background: rgba(11, 13, 16, 0.98);
+  border-top: 1px solid rgba(255,255,255,0.16);
   border-bottom: none;
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 3px;
 }
 body.dualscreen .nav-tab {
-  padding: 7px 2px;
-  font-size: 0.68rem;
+  padding: 9px 2px;
+  font-size: 0.78rem;
+  font-weight: 600;
   text-align: center;
   white-space: nowrap;
   overflow: hidden;
@@ -832,27 +846,34 @@ body.dualscreen .nav-tab {
 body.dualscreen .content {
   max-width: 100%;
   margin: 4px auto 0 auto;
-  padding: 0 8px 10px 8px;
+  padding: 0 8px 12px 8px;
 }
 body.dualscreen .card {
-  padding: 10px;
-  margin-bottom: 8px;
+  padding: 12px !important;
+  margin-bottom: 10px !important;
   border-radius: 10px;
 }
 body.dualscreen .card h2 {
-  font-size: 0.92rem;
-  margin-bottom: 6px;
+  font-size: 1.05rem !important;
+  margin-bottom: 8px !important;
+}
+body.dualscreen .card p,
+body.dualscreen label,
+body.dualscreen input,
+body.dualscreen select,
+body.dualscreen button {
+  font-size: 0.94rem !important;
 }
 body.dualscreen .telemetry-grid {
-  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(auto-fill, minmax(135px, 1fr));
+  gap: 8px;
 }
 body.dualscreen .tel-item {
-  padding: 6px 8px;
+  padding: 8px 10px;
 }
 body.dualscreen .tel-val {
-  font-size: 0.92rem;
+  font-size: 1.08rem;
 }
 body.dualscreen .tel-lbl {
-  font-size: 0.66rem;
+  font-size: 0.78rem;
 }

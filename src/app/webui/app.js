@@ -1668,6 +1668,27 @@ const isDualScreen = (function() {
 })();
 if (isDualScreen && document.body) {
   document.body.classList.add('dualscreen');
+  // Shorter tab labels for compact 4"-5" screens (e.g. Anbernic RG DS 640x480)
+  const shortLabels = {
+    'navTab-search': '🔍 Busca',
+    'navTab-settings': '⚙️ Config',
+    'navTab-stream': '📺 Jogo',
+    'navTab-remap': '🎮 Botões',
+    'navTab-gamepad': '🕹️ Pad',
+    'navTab-logs': '📋 Logs'
+  };
+  Object.keys(shortLabels).forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = shortLabels[id];
+  });
+}
+
+function swapDualScreens() {
+  if (window.AndroidDualScreen && typeof window.AndroidDualScreen.swapScreens === 'function') {
+    window.AndroidDualScreen.swapScreens();
+  } else if (typeof showToast === 'function') {
+    showToast('Disponível apenas no modo Dual-Screen');
+  }
 }
 
 let dualLeaveArmedTimer = null;

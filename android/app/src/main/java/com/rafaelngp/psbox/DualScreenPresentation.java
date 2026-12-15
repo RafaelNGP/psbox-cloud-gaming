@@ -1,9 +1,10 @@
 package com.rafaelngp.psbox;
 
 import android.annotation.SuppressLint;
-import android.app.Activity;
 import android.app.Presentation;
+import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Point;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -18,6 +19,7 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -37,7 +39,7 @@ public class DualScreenPresentation extends Presentation {
     private static final String SMARTGLASS_URL = "http://127.0.0.1:8080/?dualscreen=1";
     private static final long RETRY_DELAY_MS = 750L;
 
-    private final Activity parentActivity;
+    private final MainActivity parentActivity;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WebView webView;
     private boolean dismissed = false;
@@ -54,12 +56,21 @@ public class DualScreenPresentation extends Presentation {
         }
     };
 
-    public DualScreenPresentation(Activity outerContext, Display display) {
+    private class DualScreenJsBridge {
+        @JavascriptInterface
+        public void swapScreens() {
+            if (parentActivity != null) {
+                parentActivity.runOnUiThread(() -> parentActivity.swapScreens());
+            }
+        }
+    }
+
+    public DualScreenPresentation(MainActivity outerContext, Display display) {
         super(outerContext, display);
         this.parentActivity = outerContext;
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
+    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -79,12 +90,31 @@ public class DualScreenPresentation extends Presentation {
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
+        // Do NOT use setLoadWithOverviewMode(true): on 4" 640x480 screens (e.g. RG DS)
+        // overview mode zooms out to desktop width and makes text unreadable.
         settings.setUseWideViewPort(true);
-        settings.setLoadWithOverviewMode(true);
+        settings.setLoadWithOverviewMode(false);
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
         settings.setSupportZoom(false);
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+
+        // Adapt text zoom for compact 4"-5" screens so labels remain crisp and legible.
+        Display d = getDisplay();
+        if (d != null) {
+            Point sz = new Point();
+            @SuppressWarnings("deprecation")
+            int unused = 0;
+            d.getRealSize(sz);
+            int minDim = Math.min(sz.x, sz.y);
+            if (minDim > 0 && minDim <= 540) {
+                settings.setTextZoom(115);
+            } else if (minDim > 0 && minDim <= 800) {
+                settings.setTextZoom(105);
+            }
+        }
+
+        webView.addJavascriptInterface(new DualScreenJsBridge(), "AndroidDualScreen");
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -95,7 +125,7 @@ public class DualScreenPresentation extends Presentation {
             }
 
             @Override
-            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
                 if (url != null && url.startsWith("http://127.0.0.1:8080")) {
                     pageError = false;
@@ -120,8 +150,8 @@ public class DualScreenPresentation extends Presentation {
                     view.loadDataWithBaseURL(null,
                             "<html><body style='background:#0b0d10;color:#9ca3af;font-family:sans-serif;"
                                     + "display:flex;align-items:center;justify-content:center;height:100vh;margin:0'>"
-                                    + "<div style='text-align:center'><div style='font-size:18px;color:#e5e7eb;margin-bottom:6px'>"
-                                    + "PSBox SmartGlass</div><div style='font-size:13px'>Connecting...</div></div></body></html>",
+                                    + "<div style='text-align:center'><div style='font-size:20px;color:#e5e7eb;margin-bottom:8px'>"
+                                    + "PSBox SmartGlass</div><div style='font-size:15px'>Conectando...</div></div></body></html>",
                             "text/html", "utf-8", null);
                     handler.removeCallbacks(retryLoad);
                     handler.postDelayed(retryLoad, RETRY_DELAY_MS);

@@ -175,6 +175,9 @@ uint32_t currentProcessId() {
 }
 
 #if !defined(__ANDROID__)
+#if !defined(__ANDROID__)
+bool openExternalUrl(const std::string&) { return false; }
+#endif
 bool installAndroidApk(const std::string& apkPath, std::string& err) {
     struct stat st{};
     if (::stat(apkPath.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {

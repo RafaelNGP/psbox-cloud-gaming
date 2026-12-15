@@ -269,10 +269,36 @@ Java_com_rafaelngp_psbox_MainActivity_nativeOnSystemKeyboardResult(JNIEnv* env, 
         g_kbStatus = KeyboardStatus::Cancelled;
     }
 }
+bool openExternalUrl(const std::string& url) {
+    if (url.empty()) return false;
+    typedef void* (*PFN_GetJNIEnv)();
+    typedef void* (*PFN_GetActivity)();
+    static auto pfnGetJNIEnv = reinterpret_cast<PFN_GetJNIEnv>(dlsym(RTLD_DEFAULT, "SDL_GetAndroidJNIEnv"));
+    static auto pfnGetActivity = reinterpret_cast<PFN_GetActivity>(dlsym(RTLD_DEFAULT, "SDL_GetAndroidActivity"));
+    if (!pfnGetJNIEnv || !pfnGetActivity) return false;
+    JNIEnv* env = reinterpret_cast<JNIEnv*>(pfnGetJNIEnv());
+    jobject activity = reinterpret_cast<jobject>(pfnGetActivity());
+    if (!env || !activity) return false;
+    jclass cls = env->GetObjectClass(activity);
+    bool ok = false;
+    if (cls) {
+        jmethodID mid = env->GetStaticMethodID(cls, "openUrlOnAndroid", "(Ljava/lang/String;)Z");
+        if (mid) {
+            jstring jurl = env->NewStringUTF(url.c_str());
+            ok = (env->CallStaticBooleanMethod(cls, mid, jurl) == JNI_TRUE);
+            env->DeleteLocalRef(jurl);
+        }
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(cls);
+    }
+    env->DeleteLocalRef(activity);
+    return ok;
+}
 #else
 bool systemKeyboardAvailable() { return false; }
 bool openSystemKeyboard(const std::string&, const std::string&, size_t, KeyboardKind) { return false; }
 KeyboardStatus pollSystemKeyboard(std::string&) { return KeyboardStatus::Closed; }
+bool openExternalUrl(const std::string&) { return false; }
 #endif
 
 #if defined(__ANDROID__)
