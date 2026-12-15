@@ -13404,4 +13404,180 @@ bool TcgUi::handleGlobalOnlinePointer(int x, int y, bool clicked) {
     return false;
 }
 
+void TcgUi::fillCompanionJson(json::Value& out) const {
+    const auto& cat = TcgCatalog::shared();
+    auto colorHex = [](ui::Color c) -> std::string {
+        char buf[16];
+        std::snprintf(buf, sizeof(buf), "#%02x%02x%02x",
+                      static_cast<unsigned>(c & 0xFFu),
+                      static_cast<unsigned>((c >> 8) & 0xFFu),
+                      static_cast<unsigned>((c >> 16) & 0xFFu));
+        return buf;
+    };
+    auto cardToJson = [&](const TcgCardDef& def, int liveAtk = -1, int liveHp = -1, int liveMaxHp = -1) -> json::Value {
+        const auto& ev = elementVisual(def.element);
+        const auto& rv = rarityVisual(def.rarity);
+        json::Value c = json::Value::object();
+        c.set("id", def.id);
+        c.set("name", tcgText(def.name.c_str()));
+        c.set("element", ev.name);
+        c.set("elementColor", colorHex(ev.color));
+        c.set("kind", cardKindLabel(def.kind));
+        c.set("rarity", rv.name);
+        c.set("rarityColor", colorHex(rv.border));
+        c.set("cost", def.cost);
+        c.set("elementCost", def.elementCost);
+        c.set("anyCost", def.anyCost);
+        c.set("isEnergy", def.isBasicEnergy());
+        c.set("isCreature", def.kind == TcgCardKind::Creature);
+        c.set("atk", liveAtk >= 0 ? liveAtk : def.atk);
+        c.set("hp", liveHp >= 0 ? liveHp : def.hp);
+        c.set("maxHp", liveMaxHp >= 0 ? liveMaxHp : def.hp);
+        c.set("text", tcgText(def.text.c_str()));
+        c.set("flavor", tcgText(def.flavor.c_str()));
+        return c;
+    };
+
+    const char* scr = "menu";
+    switch (screen_) {
+        case TcgScreen::DuelArena: scr = "duel"; break;
+        case TcgScreen::DeckBuilder: scr = "deck"; break;
+        case TcgScreen::Album: scr = "album"; break;
+        case TcgScreen::BoosterShop: scr = "shop"; break;
+        default: scr = "menu"; break;
+    }
+    out.set("screen", scr);
+
+    // Resolve currently focused card across Duel, DeckBuilder, Album, etc.
+    const TcgCardDef* inspDef = nullptr;
+    bool inspFoil = false, inspFA = false;
+    int inspAtk = -1, inspHp = -1, inspMaxHp = -1;
+    const TcgFieldCreature* inspCr = nullptr;
+    resolveCardInspector(inspDef, inspFoil, inspFA, inspAtk, inspHp, inspMaxHp, inspCr);
+    if (inspDef) {
+        out.set("focusedCard", cardToJson(*inspDef, inspAtk, inspHp, inspMaxHp));
+    }
+
+    if (screen_ == TcgScreen::DuelArena) {
+        const int myIdx = duelMyPlayerIdx();
+        const int oppIdx = 1 - myIdx;
+        const auto& hum = engine_.player(myIdx);
+        const auto& opp = engine_.player(oppIdx);
+
+        json::Value duel = json::Value::object();
+        duel.set("myName", hum.name);
+        duel.set("oppName", opp.name);
+        duel.set("myHp", hum.hp);
+        duel.set("oppHp", opp.hp);
+        duel.set("maxHp", cat.balance().startingPlayerHp);
+        duel.set("turn", engine_.turnNumber());
+        duel.set("myTurn", engine_.activePlayer() == myIdx && !engine_.isGameOver());
+        duel.set("over", engine_.isGameOver());
+        duel.set("handIdx", duelHandIdx_);
+        duel.set("boardSlot", duelBoardSlot_);
+        duel.set("mode", duelMode_ == DuelInputMode::BrowseHand ? "hand"
+                         : duelMode_ == DuelInputMode::BrowseBoard ? "board"
+                         : duelMode_ == DuelInputMode::SelectAttackTarget ? "target"
+                         : duelMode_ == DuelInputMode::SelectFriendlySlot ? "slot" : "other");
+
+        json::Value energies = json::Value::array();
+        for (const auto& en : hum.freeEnergies) {
+            const auto& ev = elementVisual(en.element);
+            json::Value e = json::Value::object();
+            e.set("element", ev.name);
+            e.set("color", colorHex(ev.color));
+            e.set("spent", en.spent);
+            energies.push(std::move(e));
+        }
+        duel.set("energies", std::move(energies));
+
+        json::Value handArr = json::Value::array();
+        for (size_t i = 0; i < hum.hand.size(); ++i) {
+            const TcgCardDef* def = cat.findCard(hum.hand[i].cardId);
+            if (!def) continue;
+            json::Value hc = cardToJson(*def);
+            hc.set("index", static_cast<int>(i));
+            hc.set("selected", duelMode_ == DuelInputMode::BrowseHand && duelHandIdx_ == static_cast<int>(i));
+            handArr.push(std::move(hc));
+        }
+        duel.set("hand", std::move(handArr));
+
+        json::Value myBoard = json::Value::array();
+        for (int s = 0; s < 4; ++s) {
+            const auto& slot = hum.creatures[static_cast<size_t>(s)];
+            if (!slot.has_value()) {
+                myBoard.push(json::Value(nullptr));
+                continue;
+            }
+            const TcgCardDef* def = cat.findCard(slot->card.cardId);
+            if (!def) {
+                myBoard.push(json::Value(nullptr));
+                continue;
+            }
+            json::Value bc = cardToJson(*def, engine_.effectiveAtk(myIdx, s), slot->currentHp, slot->maxHp);
+            bc.set("slot", s);
+            bc.set("canAttack", engine_.canCreatureAttack(myIdx, s));
+            bc.set("selected", duelMode_ == DuelInputMode::BrowseBoard && duelBoardSlot_ == s);
+            myBoard.push(std::move(bc));
+        }
+        duel.set("myBoard", std::move(myBoard));
+
+        out.set("duel", std::move(duel));
+    }
+}
+
+bool TcgUi::handleCompanionAction(const json::Value& body) {
+    if (!body.has("action") || !body["action"].isString()) return false;
+    const std::string act = body["action"].str();
+    if (act == "toggle_zoom") {
+        ui::NavInput nav{};
+        nav.r3 = true;
+        handleInput(nav);
+        return true;
+    }
+    if (screen_ != TcgScreen::DuelArena) return false;
+    const int myIdx = duelMyPlayerIdx();
+    const auto& hum = engine_.player(myIdx);
+
+    if (act == "select_hand") {
+        int idx = static_cast<int>(body["index"].asInt(-1));
+        bool play = body.has("play") && body["play"].asBool(false);
+        if (idx < 0 || idx >= static_cast<int>(hum.hand.size())) return false;
+        duelMode_ = DuelInputMode::BrowseHand;
+        duelHandIdx_ = idx;
+        if (play) {
+            ui::NavInput nav{};
+            nav.accept = true;
+            handleInput(nav);
+        }
+        return true;
+    }
+    if (act == "select_board") {
+        int slot = static_cast<int>(body["slot"].asInt(-1));
+        bool trigger = body.has("trigger") && body["trigger"].asBool(false);
+        if (slot < 0 || slot >= 4 || !hum.creatures[static_cast<size_t>(slot)].has_value()) return false;
+        duelMode_ = DuelInputMode::BrowseBoard;
+        duelBoardSlot_ = slot;
+        if (trigger) {
+            ui::NavInput nav{};
+            nav.accept = true;
+            handleInput(nav);
+        }
+        return true;
+    }
+    if (act == "end_turn") {
+        ui::NavInput nav{};
+        nav.r1 = true;
+        handleInput(nav);
+        return true;
+    }
+    if (act == "toggle_zone") {
+        ui::NavInput nav{};
+        nav.viewPressed = true;
+        handleInput(nav);
+        return true;
+    }
+    return false;
+}
+
 } // namespace xc::loft::tcg

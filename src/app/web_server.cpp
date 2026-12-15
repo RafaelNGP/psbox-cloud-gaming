@@ -446,6 +446,15 @@ WebServer::HttpResponse WebServer::handleRequest(const std::string& method, cons
             }
             return {200, "application/json", "", root.dump()};
         }
+        if (path == "/api/minigame") {
+            json::Value root = json::Value::object();
+            root.set("ok", true);
+            root.set("mode", "none");
+            if (s_hooks.getMinigameState) {
+                s_hooks.getMinigameState(root);
+            }
+            return {200, "application/json", "", root.dump()};
+        }
         if (path == "/api/log" || path == "/api/log/prev") {
             bool prev = (path == "/api/log/prev");
             std::string filename = prev ? "xcloud.prev.log" : "xcloud.log";
@@ -659,6 +668,14 @@ WebServer::HttpResponse WebServer::handleRequest(const std::string& method, cons
                 ok = s_hooks.updateSettings(*j);
             }
             return {ok ? 200 : 400, "application/json", "", ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"update failed\"}"};
+        }
+        if (path == "/api/minigame/action") {
+            auto j = json::parse(body);
+            if (!j || !j->isObject()) {
+                return {400, "application/json", "", "{\"ok\":false,\"error\":\"invalid json\"}"};
+            }
+            bool ok = s_hooks.minigameAction ? s_hooks.minigameAction(*j) : false;
+            return {ok ? 200 : 400, "application/json", "", ok ? "{\"ok\":true}" : "{\"ok\":false}"};
         }
         if (path == "/api/stream") {
             auto j = json::parse(body);

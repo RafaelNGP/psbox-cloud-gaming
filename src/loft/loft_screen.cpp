@@ -9633,4 +9633,26 @@ void LoftScreen::renderDailyWheelModal(ui::Canvas& canvas, uint64_t nowMs, float
     }
 }
 
+void LoftScreen::fillMinigameJson(json::Value& out) const {
+    if (mode_ == Mode::TcgGame) {
+        out.set("mode", "tcg");
+        tcgUi_.fillCompanionJson(out);
+    } else if (mode_ == Mode::UnoGame) {
+        out.set("mode", "uno");
+    } else if (mode_ == Mode::PokerGame) {
+        out.set("mode", "poker");
+    } else if (mode_ == Mode::KartGame) {
+        out.set("mode", "kart");
+    } else {
+        out.set("mode", "none");
+    }
+}
+
+bool LoftScreen::handleMinigameAction(const json::Value& body) {
+    if (mode_ == Mode::TcgGame) {
+        return tcgUi_.handleCompanionAction(body);
+    }
+    return false;
+}
+
 } // namespace xc::loft

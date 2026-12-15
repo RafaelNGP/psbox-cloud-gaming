@@ -1043,6 +1043,12 @@ bool coreStartup() {
             } else if (action == "end_session" || action == "leave") {
                 g_cancel = true;
             }
+        },
+        /*getMinigameState=*/[](json::Value& out) {
+            if (g_ui) g_ui->fillMinigameJson(out);
+        },
+        /*minigameAction=*/[](const json::Value& body) -> bool {
+            return g_ui ? g_ui->handleMinigameAction(body) : false;
         }
     });
     startWebServer();

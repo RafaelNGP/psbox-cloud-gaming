@@ -716,6 +716,36 @@
 </div>
 
 <div id="toast" class="toast">Alterações salvas com sucesso!</div>
+<div id="minigameOverlay" class="mg-overlay" aria-hidden="true">
+  <div class="mg-topbar">
+    <div class="mg-title-group">
+      <span class="mg-badge" id="mgModeBadge">🃏 TCG</span>
+      <span class="mg-hp-pill mg-hp-me" id="mgHpMe" style="display:none">❤️ --</span>
+      <span class="mg-hp-pill mg-hp-opp" id="mgHpOpp" style="display:none">💀 --</span>
+      <span class="mg-turn-pill" id="mgTurnPill" style="display:none">T1</span>
+    </div>
+    <div class="mg-top-actions">
+      <button type="button" class="mg-icon-btn" id="mgZoomBtn" onclick="sendMinigameAction({action:'toggle_zoom'})" title="Zoom na tela de cima">🔍</button>
+      <button type="button" class="mg-icon-btn" onclick="setMinigameMinimized(true)" title="Voltar ao SmartGlass">⚙️</button>
+    </div>
+  </div>
+  <div class="mg-body">
+    <div class="mg-inspector" id="mgTcgInspector">
+      <div class="mg-empty">Mova o cursor sobre qualquer carta para ver detalhes ampliados aqui.</div>
+    </div>
+    <div class="mg-duel-dock" id="mgTcgDuelDock" style="display:none">
+      <div class="mg-duel-controls">
+        <div class="mg-energies" id="mgTcgEnergies"></div>
+        <div class="mg-duel-btns">
+          <button type="button" class="mg-act-btn" onclick="sendMinigameAction({action:'toggle_zone'})">🔄 Mão/Campo</button>
+          <button type="button" class="mg-act-btn mg-act-primary" id="mgEndTurnBtn" onclick="sendMinigameAction({action:'end_turn'})">⏭️ Passar / Fase</button>
+        </div>
+      </div>
+      <div class="mg-hand-strip" id="mgTcgHand"></div>
+    </div>
+  </div>
+</div>
+<button type="button" id="mgRestoreFab" class="mg-restore-fab" onclick="setMinigameMinimized(false)" style="display:none">🃏 Voltar ao TCG</button>
 <div id="dualSleepOverlay" class="dual-sleep-overlay" onclick="toggleDualSleep(false)">
   <div class="dual-sleep-hint">Toque para acordar a tela SmartGlass</div>
 </div>

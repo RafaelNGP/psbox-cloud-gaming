@@ -33,6 +33,8 @@ struct WebServerHooks {
     std::function<void(json::Value& streamMenu)> getStreamMenuState;
     std::function<bool(const json::Value& update)> updateStreamMenu;
     std::function<void(const std::string& action)> streamAction;
+    std::function<void(json::Value& out)> getMinigameState;
+    std::function<bool(const json::Value& body)> minigameAction;
 };
 void setWebServerHooks(WebServerHooks hooks);
 

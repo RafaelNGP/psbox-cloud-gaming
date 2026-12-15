@@ -2270,6 +2270,25 @@ bool AppUi::isFullFrameMinigame() const {
     return screen_ == Screen::Loft && loft_ && loft_->isFullFrameMinigame();
 }
 
+void AppUi::fillMinigameJson(json::Value& out) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (screen_ == Screen::Loft && loft_) {
+        loft_->fillMinigameJson(out);
+    } else {
+        out.set("mode", "none");
+    }
+}
+
+bool AppUi::handleMinigameAction(const json::Value& body) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (screen_ == Screen::Loft && loft_) {
+        bool ok = loft_->handleMinigameAction(body);
+        if (ok) dirty_ = true;
+        return ok;
+    }
+    return false;
+}
+
 void AppUi::setCaps(const UiCaps& caps) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (caps == caps_) return;

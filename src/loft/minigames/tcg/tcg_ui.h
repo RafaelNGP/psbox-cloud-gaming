@@ -81,6 +81,8 @@ public:
 
     media::CardAudioEvents takeAudioEvents();
     TcgScreen screen() const { return screen_; }
+    void fillCompanionJson(json::Value& out) const;
+    bool handleCompanionAction(const json::Value& body);
     bool isQuickAlbumOnly() const { return quickAlbumOnly_; }
     bool consumeExitRequest();
     bool consumeSupportRequest();

@@ -110,6 +110,8 @@ public:
         return mode_ == Mode::KartGame || mode_ == Mode::UnoGame ||
                mode_ == Mode::PokerGame || mode_ == Mode::TcgGame;
     }
+    void fillMinigameJson(json::Value& out) const;
+    bool handleMinigameAction(const json::Value& body);
     void applyOnlineSnapshot(const json::Value& snapshot);
     void close();
     bool saveProfile();

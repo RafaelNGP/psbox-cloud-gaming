@@ -571,6 +571,8 @@ public:
     void setCaps(const UiCaps& caps);
     void setCompact43(bool on);
     bool isFullFrameMinigame() const;
+    void fillMinigameJson(json::Value& out) const;
+    bool handleMinigameAction(const json::Value& body);
     UiCaps caps() const;
 
     // --- UI thread -----------------------------------------------------------
