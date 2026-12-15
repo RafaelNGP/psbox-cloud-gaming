@@ -979,6 +979,8 @@ struct AlbumLayout {
             colCellH = 238;
             colCellGapX = 14;
             colCellGapY = 14;
+            elemRibbonRect = {1104, 80, 542, 56};
+            kindRibbonRect = {1104, 142, 542, 52};
         }
     }
 
@@ -10047,23 +10049,24 @@ void TcgUi::renderAiTierSelect(ui::Canvas& canvas, const ui::Fonts& fonts, float
                                    tcgText("VOLTAR"),
                                    aiTierHoverAction_ == 5, kWarmBrass, false, 14, nowSec);
 
-    canvas.fillRect({226, 24, 1, 42}, ui::rgba(216, 173, 78, 115));
-    fonts.bold.drawTruncated(canvas, tcgText("CRÔNICAS DO REINO"), 244, 21, 12, 420, kWarmBrass);
-    fonts.bold.drawTruncated(canvas, tcgText("ARENA DOS DESAFIANTES"), 244, 39, 22, 480, kCreamGold);
+    const int titleX = AL.compact43 ? (AL.backBtn.x + AL.backBtn.w + 26) : 244;
+    canvas.fillRect({titleX - 18, 24, 1, 42}, ui::rgba(216, 173, 78, 115));
+    fonts.bold.drawTruncated(canvas, tcgText("CRÔNICAS DO REINO"), titleX, 21, 12, 420, kWarmBrass);
+    fonts.bold.drawTruncated(canvas, tcgText("ARENA DOS DESAFIANTES"), titleX, 39, 22, 480, kCreamGold);
 
     std::string activeDeckName = tcgText("Chama da Aurora");
     if (!profile_.decks.empty()) {
         const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
         activeDeckName = deckDisplayName(profile_.decks[static_cast<size_t>(dIdx)].name);
     }
-    const ui::Rect deckPill{1184, 20, 456, 48};
+    const ui::Rect deckPill = AL.compact43 ? ui::Rect{1070, 20, 368, 48} : ui::Rect{1184, 20, 456, 48};
     canvas.fillRect(deckPill, ui::rgba(10, 19, 38, 222), 24);
     canvas.strokeRect(deckPill, ui::rgba(216, 173, 78, 128), 1, 24);
     fonts.semibold.drawTruncated(canvas, std::string(tcgText("Grimório: ")) + activeDeckName,
                                  deckPill.x + 20, fonts.semibold.centeredY(deckPill.y, deckPill.h, 15),
                                  15, deckPill.w - 40, kCreamGold);
 
-    const ui::Rect recordPill{1656, 20, 224, 48};
+    const ui::Rect recordPill = AL.compact43 ? ui::Rect{1450, 20, 206, 48} : ui::Rect{1656, 20, 224, 48};
     canvas.fillRect(recordPill, ui::rgba(10, 19, 38, 222), 24);
     canvas.strokeRect(recordPill, ui::rgba(216, 173, 78, 128), 1, 24);
     const std::string recTxt = std::string("V: ") + std::to_string(profile_.wins) + "  •  D: " + std::to_string(profile_.losses);
@@ -10106,14 +10109,14 @@ void TcgUi::renderAiTierSelect(ui::Canvas& canvas, const ui::Fonts& fonts, float
             canvas.strokeRect({r.x - 4, r.y - 4, r.w + 8, r.h + 8}, ui::withAlpha(tierCol, 120), 4, 18);
         }
 
-        if (art.tierPanel.w > 0 && art.tierPanel.h > 0) {
+        if (!AL.compact43 && art.tierPanel.w > 0 && art.tierPanel.h > 0) {
             canvas.drawImage(art.tierPanel, r.x, r.y);
             if (!focused) {
                 canvas.fillRect(r, ui::rgba(6, 10, 22, 82), 12);
             }
         } else {
             canvas.fillRect(r, focused ? ui::rgba(19, 29, 50, 248) : ui::rgba(12, 18, 32, 238), 16);
-            canvas.strokeRect(r, focused ? tierCol : kBorderMuted, focused ? 3 : 1, 16);
+            canvas.strokeRect(r, focused ? tierCol : ui::rgba(216, 173, 78, 115), focused ? 3 : 1, 16);
         }
 
         // Top order eyebrow centered (safely below ornate top brass arch)
@@ -10190,21 +10193,22 @@ void TcgUi::renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, flo
     // 1. Top Header Bar (Practice Mode — 0 Gold)
     canvas.fillRect({0, 0, kW, 84}, ui::rgba(10, 16, 30, 238));
     canvas.fillRect({0, 84, kW, 2}, ui::rgba(56, 189, 248, 125));
-    fonts.bold.drawTruncated(canvas, tcgText("MODO PRÁTICA — ESCOLHER OPONENTE (0 GOLD)"), 40, 24, 26, 960, kBorderFocus);
+    fonts.bold.drawTruncated(canvas, tcgText("MODO PRÁTICA — ESCOLHER OPONENTE (0 GOLD)"),
+                             OL.compact43 ? 264 : 40, 24, OL.compact43 ? 22 : 26, OL.compact43 ? 760 : 960, kBorderFocus);
 
     std::string activeDeckName = tcgText("Chama da Aurora");
     if (!profile_.decks.empty()) {
         const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
         activeDeckName = deckDisplayName(profile_.decks[static_cast<size_t>(dIdx)].name);
     }
-    const ui::Rect deckPill{1204, 20, 444, 44};
+    const ui::Rect deckPill = OL.compact43 ? ui::Rect{1060, 20, 380, 44} : ui::Rect{1204, 20, 444, 44};
     canvas.fillRect(deckPill, ui::rgba(18, 26, 44, 235), 10);
     canvas.strokeRect(deckPill, kBorderMuted, 1, 10);
     fonts.semibold.drawTruncated(canvas, std::string(tcgText("Deck: ")) + activeDeckName,
                                  deckPill.x + 16, fonts.semibold.centeredY(deckPill.y, deckPill.h, 16),
                                  16, deckPill.w - 32, kTextPrimary);
 
-    const ui::Rect recordPill{1662, 20, 218, 44};
+    const ui::Rect recordPill = OL.compact43 ? ui::Rect{1452, 20, 204, 44} : ui::Rect{1662, 20, 218, 44};
     canvas.fillRect(recordPill, ui::rgba(18, 26, 44, 235), 10);
     canvas.strokeRect(recordPill, kBorderMuted, 1, 10);
     const std::string recTxt = std::string("V: ") + std::to_string(profile_.wins) + "  •  D: " + std::to_string(profile_.losses);
@@ -10229,7 +10233,7 @@ void TcgUi::renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, flo
         drawButton(canvas, fonts, tr, label, active, accent, false, 16);
     }
 
-    const ui::Rect infoPill{1306, 98, 574, 48};
+    const ui::Rect infoPill{OL.inspector.x, 98, OL.inspector.w, 48};
     canvas.fillRect(infoPill, ui::rgba(15, 23, 42, 225), 12);
     canvas.strokeRect(infoPill, kBorderFocus, 1, 12);
     const std::string filterHint = tcgText("Modo Prática • Escolha qualquer duelista para treinar");
@@ -10433,10 +10437,10 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
 
     canvas.fillRect({0, 0, kW, 88}, ui::rgba(10, 16, 30, 235));
     canvas.fillRect({0, 88, kW, 2}, ui::rgba(250, 204, 21, 100));
-    fonts.bold.draw(canvas, tcgText("LOJA DE BOOSTERS — SET #01: ") + bal.setName, 54, 26, 28, kGold);
+    fonts.bold.draw(canvas, tcgText("LOJA DE BOOSTERS — SET #01: ") + bal.setName, BL.compact43 ? 274 : 54, 26, 28, kGold);
     const std::string pStr = tcgText("Pacotes Abertos: ") + std::to_string(profile_.packsOpened);
     const int pw = fonts.semibold.measure(pStr, 17);
-    fonts.semibold.draw(canvas, pStr, kW - 260 - pw, 33, 17, kTextSec);
+    fonts.semibold.draw(canvas, pStr, (BL.compact43 ? 1646 : kW - 260) - pw, 33, 17, kTextSec);
 
     // Determine inner pack rarity aura color for opening spectacle
     ui::Color packRarityGlow = kGold;
@@ -10620,7 +10624,7 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             const ui::Color rCol = slotRarityColors[s];
             const ui::Rect baseCardR = BL.weeklyCard(s);
             const ui::Rect cardR{baseCardR.x, baseCardR.y - (slotFocused ? 4 : 0), baseCardR.w, baseCardR.h};
-            const ui::Rect tierBar{baseCardR.x, 719, baseCardR.w, 22};
+            const ui::Rect tierBar{baseCardR.x, baseCardR.y - 26, baseCardR.w, 22};
 
             // Rarity tier pill + owned count above card
             canvas.fillRect(tierBar, ui::rgba(19, 26, 42, 225), 6);
@@ -11124,7 +11128,7 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
     {
         const int r1y = dhY + 16;
         const int r2y = dhY + 70;
-        const int c0x = 746, c1x = 838, c2x = 928;
+        const int c0x = AL.deckHeaderRect.x + 330, c1x = AL.deckHeaderRect.x + 422, c2x = AL.deckHeaderRect.x + 512;
         auto drawTypeStat = [&](int x, int y, const char* iconName, const char* lbl, int val) {
             drawTcgUiIcon(canvas, iconName, x, y + 4, 30, 30);
             fonts.regular.draw(canvas, lbl, x + 34, y + 1, 10, ui::rgba(194, 212, 224));
@@ -11142,7 +11146,7 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
 
     // Right of Info Box: Centered Energy Curve
     {
-        const int curveX0 = 1018;
+        const int curveX0 = AL.deckHeaderRect.x + AL.deckHeaderRect.w - 220;
         const int curveW = 212;
         const char* cTitle = tcgText("CURVA DE ENERGIA");
         const int ctw = fonts.bold.measure(cTitle, 11);
@@ -11213,7 +11217,7 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         canvas.setClip(prevClip);
     }
     {
-        const ui::Rect dSb{1226, AL.gridArea.y, 7, AL.gridArea.h};
+        const ui::Rect dSb{AL.compact43 ? (AL.gridArea.x + AL.gridArea.w + 4) : 1226, AL.gridArea.y, 7, AL.gridArea.h};
         canvas.fillRect(dSb, ui::rgba(12, 28, 38, 210), 3);
         if (dTotalRows > AlbumLayout::kVisRows) {
             const int thumbH = std::max(44, (dSb.h * AlbumLayout::kVisRows) / dTotalRows);
@@ -11463,7 +11467,7 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
         }
     }
 
-    const ui::Rect sbTrack{1244, ACL.gridArea.y, 8, ACL.gridArea.h};
+    const ui::Rect sbTrack{ACL.compact43 ? (ACL.gridArea.x + ACL.gridArea.w + 4) : 1244, ACL.gridArea.y, 8, ACL.gridArea.h};
     canvas.fillRect(sbTrack, ui::rgba(24, 28, 36, 210), 4);
     if (totalRows > AlbumCatalogLayout::kVisRows) {
         const int thumbH = std::max(44, (sbTrack.h * AlbumCatalogLayout::kVisRows) / totalRows);
@@ -12666,7 +12670,7 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
         } else if (duelHoverKind_ == DuelHoverKind::HandCard && duelHoverSlot_ >= 0 && duelHoverSlot_ < hc) {
             selDef = cat.findCard(hum.hand[static_cast<size_t>(duelHoverSlot_)].cardId);
             selCardAnchor = duelHandCardRect(L, hc, duelHoverSlot_, !tucked, tucked);
-        } else if (!usingPointerInput_ && duelMode_ == DuelInputMode::BrowseHand && duelHandIdx_ >= 0 && duelHandIdx_ < hc) {
+        } else if (!usingPointerInput_ && !offloadHandToSecondScreen_ && duelMode_ == DuelInputMode::BrowseHand && duelHandIdx_ >= 0 && duelHandIdx_ < hc) {
             if (profile_.showKeywordHints) {
                 selDef = cat.findCard(hum.hand[static_cast<size_t>(duelHandIdx_)].cardId);
                 selCardAnchor = duelHandCardRect(L, hc, duelHandIdx_, !tucked, tucked);
