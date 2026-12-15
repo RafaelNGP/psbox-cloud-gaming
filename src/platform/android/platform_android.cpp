@@ -560,4 +560,33 @@ Java_com_rafaelngp_psbox_SmartGlassActivity_nativeSecondaryTouch(JNIEnv*, jclass
     ev.ny = std::clamp(static_cast<float>(ny), 0.0f, 1.0f);
     xc::platform::pushSecondaryTouch(ev);
 }
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_rafaelngp_psbox_SmartGlassActivity_nativeIsSecondaryImeActive(JNIEnv*, jclass) {
+    return xc::platform::isSecondaryImeRequested() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_rafaelngp_psbox_SmartGlassActivity_nativeGetSecondaryImeInitialText(JNIEnv* env, jclass) {
+    const std::string init = xc::platform::secondaryImeInitialText();
+    return env->NewStringUTF(init.c_str());
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_rafaelngp_psbox_SmartGlassActivity_nativeGetSecondaryImeMaxLen(JNIEnv*, jclass) {
+    return static_cast<jint>(xc::platform::secondaryImeMaxLen());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_rafaelngp_psbox_SmartGlassActivity_nativeOnSecondaryImeChanged(JNIEnv* env, jclass, jstring jtext, jboolean submitted) {
+    std::string text;
+    if (jtext) {
+        const char* chars = env->GetStringUTFChars(jtext, nullptr);
+        if (chars) {
+            text = chars;
+            env->ReleaseStringUTFChars(jtext, chars);
+        }
+    }
+    xc::platform::pushSecondaryImeText(text, submitted == JNI_TRUE);
+}
 #endif

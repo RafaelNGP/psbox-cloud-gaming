@@ -26,6 +26,7 @@
 #include "loft/minigames/cards/card_assets.h"
 #include "loft/online_lobby_kit.h"
 #include "platform/platform.h"
+#include "platform/secondary_display.h"
 #include "ui/brand.h"
 #include "ui/image_cache.h"
 #include "ui/input_mode.h"
@@ -1142,22 +1143,59 @@ struct FeedbackModalLayout {
     std::vector<ui::Rect> footerButtons{};
 };
 
-FeedbackModalLayout computeFeedbackLayout(int cw, int ch, bool hasSysKb) {
+FeedbackModalLayout computeFeedbackLayout(int cw, int ch, bool hasSysKb,
+                                          bool compact43 = false, bool dualScreen = false) {
     FeedbackModalLayout L{};
-    L.box = feedbackModalRect(cw, ch);
+    if (compact43 && cw >= 1920) {
+        // Fill the entire 4:3 visible viewport on top screen (240..1680 x 0..1080)
+        L.box = {240, 0, 1440, ch};
+    } else {
+        L.box = feedbackModalRect(cw, ch);
+    }
     const int innerX = L.box.x + 28;
-    const int innerW = L.box.w - 56; // 1064 on 1080p
+    const int innerW = L.box.w - 56;
 
-    const int catY = L.box.y + 88;
-    const int catH = 44;
-    L.l1Pill = {innerX, catY + 4, 48, 36};
-    L.r1Pill = {innerX + innerW - 48, catY + 4, 48, 36};
+    const int catY = L.box.y + (compact43 ? 96 : 88);
+    const int catH = compact43 ? 54 : 44;
+    L.l1Pill = {innerX, catY + (catH - 36) / 2, 48, 36};
+    L.r1Pill = {innerX + innerW - 48, catY + (catH - 36) / 2, 48, 36};
     const int catsStartX = innerX + 58;
     const int catsTotalW = innerW - 116;
     const int catGap = 10;
     const int catW = (catsTotalW - catGap * (kFeedbackCategoryCount - 1)) / kFeedbackCategoryCount;
     for (int i = 0; i < kFeedbackCategoryCount; ++i) {
         L.categories[static_cast<size_t>(i)] = {catsStartX + i * (catW + catGap), catY, catW, catH};
+    }
+
+    if (hasSysKb) {
+        // Native system keyboard (Android single-screen or RG DS bottom screen):
+        // no custom drawn OSK — expand textBox across the entire body!
+        const int footerH = compact43 ? 64 : 56;
+        const int footerY = L.box.y + L.box.h - footerH - (compact43 ? 52 : 48);
+        const int tbY = catY + catH + 18;
+        const int tbH = std::max(180, footerY - tbY - 20);
+        L.textBox = {innerX, tbY, innerW, tbH};
+
+        if (dualScreen) {
+            const int fGap = 18;
+            const int cancelW = innerW * 35 / 100;
+            const int sendW = innerW - cancelW - fGap;
+            L.footerButtons = {
+                {innerX, footerY, cancelW, footerH},
+                {innerX + cancelW + fGap, footerY, sendW, footerH},
+            };
+        } else {
+            const int fGap = 14;
+            const int cancelW = 240;
+            const int sysW = 310;
+            const int sendW = innerW - cancelW - sysW - fGap * 2;
+            L.footerButtons = {
+                {innerX, footerY, cancelW, footerH},
+                {innerX + cancelW + fGap, footerY, sysW, footerH},
+                {innerX + cancelW + fGap + sysW + fGap, footerY, sendW, footerH},
+            };
+        }
+        return L;
     }
 
     L.textBox = {innerX, L.box.y + 146, innerW, 168};
@@ -1199,25 +1237,13 @@ FeedbackModalLayout computeFeedbackLayout(int cw, int ch, bool hasSysKb) {
 
     const int footerY = utilY + utilH + 18; // box.y + 640
     const int footerH = 54;
-    if (hasSysKb) {
-        const int fGap = 14;
-        const int cancelW = 240;
-        const int sysW = 310;
-        const int sendW = gridW - cancelW - sysW - fGap * 2;
-        L.footerButtons = {
-            {gridX, footerY, cancelW, footerH},
-            {gridX + cancelW + fGap, footerY, sysW, footerH},
-            {gridX + cancelW + fGap + sysW + fGap, footerY, sendW, footerH},
-        };
-    } else {
-        const int fGap = 16;
-        const int cancelW = 320;
-        const int sendW = gridW - cancelW - fGap;
-        L.footerButtons = {
-            {gridX, footerY, cancelW, footerH},
-            {gridX + cancelW + fGap, footerY, sendW, footerH},
-        };
-    }
+    const int fGap = 16;
+    const int cancelW = 320;
+    const int sendW = gridW - cancelW - fGap;
+    L.footerButtons = {
+        {gridX, footerY, cancelW, footerH},
+        {gridX + cancelW + fGap, footerY, sendW, footerH},
+    };
     return L;
 }
 
@@ -2435,7 +2461,8 @@ void LoftScreen::setMode(Mode m) {
     } else if (m == Mode::Settings) {
         settingsFocusIdx_ = 0;
     } else if (m == Mode::Feedback) {
-        feedbackFocusZone_ = 1;
+        const bool hasSysKb = platform::systemKeyboardAvailable();
+        feedbackFocusZone_ = hasSysKb ? 6 : 1;
         feedbackFocusCol_ = 0;
         feedbackAccents_ = false;
         feedbackShift_ = feedbackMessage_.empty();
@@ -2443,6 +2470,13 @@ void LoftScreen::setMode(Mode m) {
         feedbackSystemImeOpen_ = false;
         feedbackStatusMsg_.clear();
         feedbackStatusError_ = false;
+        if (dualScreen_ && hasSysKb) {
+            platform::setSecondaryImeRequest(true, feedbackMessage_, kFeedbackMaxChars);
+        } else if (hasSysKb) {
+            if (platform::openSystemKeyboard(loftText("Enviar Feedback"), feedbackMessage_, kFeedbackMaxChars)) {
+                feedbackSystemImeOpen_ = true;
+            }
+        }
     } else if (m == Mode::DailyWheel) {
         dailySpinErrorMsg_.clear();
         const bool canSpinNow = onlineAccount_ && !waitingForAccount_ && dailySpinState_.canSpin;
@@ -2454,6 +2488,11 @@ void LoftScreen::setMode(Mode m) {
             dailySpinPhase_ == DailySpinPhase::Idle) {
             dailyWheelAngleRad_ = -dailyWheelSliceCenterRad(dailySpinState_.lastReward.sliceIndex);
         }
+    }
+
+    if (mode_ == Mode::Feedback && m != Mode::Feedback) {
+        platform::setSecondaryImeRequest(false, "", 0);
+        feedbackSystemImeOpen_ = false;
     }
 
     if (mode_ == Mode::DailyWheel && m != Mode::DailyWheel) {
@@ -3902,6 +3941,24 @@ void LoftScreen::update(uint64_t nowMs) {
             typeFeedbackText(sysText);
         } else if (st == platform::KeyboardStatus::Cancelled || st == platform::KeyboardStatus::Closed) {
             feedbackSystemImeOpen_ = false;
+        }
+    }
+    if (mode_ == Mode::Feedback && dualScreen_ && !pendingFeedback_) {
+        std::string imeText;
+        bool imeSubmitted = false;
+        if (platform::pollSecondaryImeText(imeText, imeSubmitted)) {
+            feedbackMessage_ = std::move(imeText);
+            feedbackStatusMsg_.clear();
+            feedbackStatusError_ = false;
+            secondaryDirty_ = true;
+            if (imeSubmitted) {
+                const bool ready = utf8CodepointCount(sanitizeFeedbackText(feedbackMessage_)) >= kFeedbackMinChars;
+                feedbackFocusZone_ = 6;
+                feedbackFocusCol_ = ready ? 1 : 0;
+                if (ready) {
+                    submitFeedbackNow();
+                }
+            }
         }
     }
     // Anchor any pending toast that was created before the first timestamp tick
@@ -5366,7 +5423,7 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                 break;
             }
             const bool hasSysKb = platform::systemKeyboardAvailable();
-            const int footerCount = hasSysKb ? 3 : 2;
+            const int footerCount = (hasSysKb && !dualScreen_) ? 3 : 2;
             auto zoneCols = [&](int z) -> int {
                 if (z == 0) return kFeedbackCategoryCount;
                 if (z >= 1 && z <= 4) return kFeedbackOskCols;
@@ -5374,6 +5431,9 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                 return footerCount;
             };
             feedbackFocusZone_ = std::clamp(feedbackFocusZone_, 0, 6);
+            if (hasSysKb && feedbackFocusZone_ >= 1 && feedbackFocusZone_ <= 5) {
+                feedbackFocusZone_ = 6;
+            }
             feedbackFocusCol_ = std::clamp(feedbackFocusCol_, 0, zoneCols(feedbackFocusZone_) - 1);
 
             if (nav.l1) {
@@ -5412,7 +5472,12 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
             }
             if (nav.up || nav.down) {
                 const int prevCols = zoneCols(feedbackFocusZone_);
-                const int nextZone = nav.up ? ((feedbackFocusZone_ + 6) % 7) : ((feedbackFocusZone_ + 1) % 7);
+                int nextZone = 0;
+                if (hasSysKb) {
+                    nextZone = (feedbackFocusZone_ == 0) ? 6 : 0;
+                } else {
+                    nextZone = nav.up ? ((feedbackFocusZone_ + 6) % 7) : ((feedbackFocusZone_ + 1) % 7);
+                }
                 const int nextCols = zoneCols(nextZone);
                 if (nextZone == 0) {
                     feedbackFocusCol_ = feedbackCategoryIdx_;
@@ -5439,13 +5504,13 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
             if (nav.accept) {
                 if (feedbackFocusZone_ == 0) {
                     feedbackCategoryIdx_ = std::clamp(feedbackFocusCol_, 0, kFeedbackCategoryCount - 1);
-                    feedbackFocusZone_ = 1;
+                    feedbackFocusZone_ = hasSysKb ? 6 : 1;
                     feedbackFocusCol_ = 0;
-                } else if (feedbackFocusZone_ >= 1 && feedbackFocusZone_ <= 4) {
+                } else if (!hasSysKb && feedbackFocusZone_ >= 1 && feedbackFocusZone_ <= 4) {
                     const char* keyStr = feedbackOskKey(
                         feedbackAccents_, feedbackShift_, feedbackFocusZone_ - 1, feedbackFocusCol_);
                     typeFeedbackText(keyStr);
-                } else if (feedbackFocusZone_ == 5) {
+                } else if (!hasSysKb && feedbackFocusZone_ == 5) {
                     switch (feedbackFocusCol_) {
                         case 0:
                             feedbackShift_ = !feedbackShift_;
@@ -5474,7 +5539,7 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                 } else if (feedbackFocusZone_ == 6) {
                     if (feedbackFocusCol_ == 0) {
                         setMode(Mode::Explore);
-                    } else if (hasSysKb && feedbackFocusCol_ == 1) {
+                    } else if (hasSysKb && !dualScreen_ && feedbackFocusCol_ == 1) {
                         if (platform::openSystemKeyboard(loftText("Enviar Feedback"), feedbackMessage_, kFeedbackMaxChars)) {
                             feedbackSystemImeOpen_ = true;
                         }
@@ -6468,7 +6533,7 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
 
         case Mode::Feedback: {
             const bool hasSysKb = platform::systemKeyboardAvailable();
-            const FeedbackModalLayout L = computeFeedbackLayout(cw, ch, hasSysKb);
+            const FeedbackModalLayout L = computeFeedbackLayout(cw, ch, hasSysKb, compact43_, dualScreen_);
             if (!pointInRect(x, y, L.box)) {
                 if (!pendingFeedback_) setMode(Mode::Explore);
                 return true;
@@ -6495,33 +6560,37 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
                 }
             }
             if (pointInRect(x, y, L.textBox)) {
-                if (hasSysKb && platform::openSystemKeyboard(loftText("Enviar Feedback"), feedbackMessage_, kFeedbackMaxChars)) {
+                if (hasSysKb && dualScreen_) {
+                    platform::setSecondaryImeRequest(true, feedbackMessage_, kFeedbackMaxChars);
+                } else if (hasSysKb && platform::openSystemKeyboard(loftText("Enviar Feedback"), feedbackMessage_, kFeedbackMaxChars)) {
                     feedbackSystemImeOpen_ = true;
-                } else {
+                } else if (!hasSysKb) {
                     feedbackFocusZone_ = 1;
                 }
                 return true;
             }
-            for (int r = 0; r < kFeedbackOskRows; ++r) {
-                for (int c = 0; c < kFeedbackOskCols; ++c) {
-                    if (pointInRect(x, y, L.oskKeys[static_cast<size_t>(r)][static_cast<size_t>(c)])) {
-                        feedbackFocusZone_ = r + 1;
-                        feedbackFocusCol_ = c;
+            if (!hasSysKb) {
+                for (int r = 0; r < kFeedbackOskRows; ++r) {
+                    for (int c = 0; c < kFeedbackOskCols; ++c) {
+                        if (pointInRect(x, y, L.oskKeys[static_cast<size_t>(r)][static_cast<size_t>(c)])) {
+                            feedbackFocusZone_ = r + 1;
+                            feedbackFocusCol_ = c;
+                            ui::NavInput nav{};
+                            nav.accept = true;
+                            handleInput(nav);
+                            return true;
+                        }
+                    }
+                }
+                for (int i = 0; i < kFeedbackUtilCount; ++i) {
+                    if (pointInRect(x, y, L.utilButtons[static_cast<size_t>(i)])) {
+                        feedbackFocusZone_ = 5;
+                        feedbackFocusCol_ = i;
                         ui::NavInput nav{};
                         nav.accept = true;
                         handleInput(nav);
                         return true;
                     }
-                }
-            }
-            for (int i = 0; i < kFeedbackUtilCount; ++i) {
-                if (pointInRect(x, y, L.utilButtons[static_cast<size_t>(i)])) {
-                    feedbackFocusZone_ = 5;
-                    feedbackFocusCol_ = i;
-                    ui::NavInput nav{};
-                    nav.accept = true;
-                    handleInput(nav);
-                    return true;
                 }
             }
             for (size_t i = 0; i < L.footerButtons.size(); ++i) {
@@ -6703,7 +6772,7 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
         canvas.resetClip();
     }
 
-    const bool offloadUiToBottom = dualScreen_ && !isNonSupportMinigame();
+    const bool offloadUiToBottom = dualScreen_ && !isNonSupportMinigame() && mode_ != Mode::Feedback;
 
     if (!offloadUiToBottom) {
         switch (mode_) {
@@ -6765,7 +6834,9 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
                 break;
         }
 
-        if (mode_ != Mode::DailyWheel) {
+        if (mode_ == Mode::Feedback && dualScreen_) {
+            // Feedback fills the entire 4:3 top viewport in dual-screen mode
+        } else if (mode_ != Mode::DailyWheel) {
             renderTopBar(canvas, nowMs);
             renderBottomHud(canvas);
         } else {
@@ -9111,18 +9182,19 @@ void LoftScreen::renderFeedbackModal(ui::Canvas& canvas, float nowSec) {
     canvas.fillRect({0, 0, canvas.width(), canvas.height()}, kScrim);
 
     const bool hasSysKb = platform::systemKeyboardAvailable();
-    const FeedbackModalLayout L = computeFeedbackLayout(canvas.width(), canvas.height(), hasSysKb);
+    const FeedbackModalLayout L = computeFeedbackLayout(
+        canvas.width(), canvas.height(), hasSysKb, compact43_, dualScreen_);
     const ui::Rect box = L.box;
     const auto& activeCat = kFeedbackCategories[static_cast<size_t>(
         std::clamp(feedbackCategoryIdx_, 0, kFeedbackCategoryCount - 1))];
     drawModalFrame(canvas, box, activeCat.accent);
 
     // Header
-    fonts_.bold.draw(canvas, loftText("Enviar Feedback"), box.x + 28, box.y + 18, 26, kTextPrimary);
+    fonts_.bold.draw(canvas, loftText("Enviar Feedback"), box.x + 28, box.y + 18, compact43_ ? 30 : 26, kTextPrimary);
     fonts_.regular.drawTruncated(
         canvas,
         loftText("Envie sugestões, reporte problemas ou avalie sua experiência no Loft"),
-        box.x + 28, box.y + 50, 15, box.w - 300, kTextDim);
+        box.x + 28, box.y + (compact43_ ? 56 : 50), compact43_ ? 17 : 15, box.w - 300, kTextDim);
 
     // Online / Offline status badge on header right
     {
@@ -9138,7 +9210,7 @@ void LoftScreen::renderFeedbackModal(ui::Canvas& canvas, float nowSec) {
                              fonts_.semibold.centeredY(badge.y, badge.h, 14), 14,
                              isOnline ? ui::rgba(167, 243, 208) : kGold);
     }
-    canvas.fillRect({box.x + 24, box.y + 74, box.w - 48, 1}, ui::rgba(255, 255, 255, 24));
+    canvas.fillRect({box.x + 24, box.y + (compact43_ ? 82 : 74), box.w - 48, 1}, ui::rgba(255, 255, 255, 24));
 
     // Zone 0: Category selector with L1 / R1 bumper badges
     auto drawBumperBadge = [&](ui::Rect r, const char* label) {
@@ -9165,9 +9237,10 @@ void LoftScreen::renderFeedbackModal(ui::Canvas& canvas, float nowSec) {
         canvas.fillCircle(static_cast<float>(cr.x + 18), static_cast<float>(cr.y + cr.h / 2),
                           5.0f, selected ? cat.accent : kTextDim);
         const std::string lbl = loftText(cat.label);
+        const int catFs = compact43_ ? 20 : 16;
         fonts_.bold.drawTruncated(
-            canvas, lbl, cr.x + 30, fonts_.bold.centeredY(cr.y, cr.h, 16),
-            16, cr.w - 40, selected ? kTextPrimary : kTextSecondary);
+            canvas, lbl, cr.x + 30, fonts_.bold.centeredY(cr.y, cr.h, catFs),
+            catFs, cr.w - 40, selected ? kTextPrimary : kTextSecondary);
     }
 
     // Message input box with live word-wrap, blinking cursor & codepoint counter
@@ -9179,17 +9252,25 @@ void LoftScreen::renderFeedbackModal(ui::Canvas& canvas, float nowSec) {
     canvas.fillRect(L.textBox, ui::rgba(10, 15, 25, 246), 14);
     canvas.strokeRect(L.textBox, meetsMin ? kEmeraldBorder : kBorderFocus, 2, 14);
 
+    const int bodyFs = hasSysKb ? (compact43_ ? 26 : 22) : 18;
+    const int lineStep = hasSysKb ? (compact43_ ? 36 : 30) : 24;
+    const int footerStripH = hasSysKb ? 44 : 34;
+
     const bool cursorOn = !pendingFeedback_ && (std::fmod(nowSec, 1.0f) < 0.55f);
     if (feedbackMessage_.empty()) {
-        const std::string ph = loftText("Digite sua mensagem com o teclado ou use as teclas abaixo (mín. 5 caracteres)...");
-        auto wrappedPh = fonts_.regular.wrap(ph, 18, L.textBox.w - 36, 3);
-        int py = L.textBox.y + 16;
+        const std::string ph = hasSysKb
+                                   ? (dualScreen_
+                                          ? loftText("Digite sua mensagem usando o teclado na tela inferior (mín. 5 caracteres)...")
+                                          : loftText("Toque aqui para digitar sua mensagem (mín. 5 caracteres)..."))
+                                   : loftText("Digite sua mensagem com o teclado ou use as teclas abaixo (mín. 5 caracteres)...");
+        auto wrappedPh = fonts_.regular.wrap(ph, bodyFs, L.textBox.w - 40, 4);
+        int py = L.textBox.y + 20;
         for (size_t li = 0; li < wrappedPh.size(); ++li) {
-            fonts_.regular.draw(canvas, wrappedPh[li], L.textBox.x + 18, py, 18, kTextDim);
-            py += 25;
+            fonts_.regular.draw(canvas, wrappedPh[li], L.textBox.x + 22, py, bodyFs, kTextDim);
+            py += lineStep;
         }
         if (cursorOn) {
-            canvas.fillRect({L.textBox.x + 16, L.textBox.y + 18, 2, 20}, kEmerald);
+            canvas.fillRect({L.textBox.x + 18, L.textBox.y + 22, 3, bodyFs + 4}, kEmerald);
         }
     } else {
         std::string displayStr = feedbackMessage_;
@@ -9204,29 +9285,31 @@ void LoftScreen::renderFeedbackModal(ui::Canvas& canvas, float nowSec) {
             if (para.empty()) {
                 allLines.emplace_back("");
             } else {
-                auto wrapped = fonts_.regular.wrap(para, 18, L.textBox.w - 36, 16);
+                auto wrapped = fonts_.regular.wrap(para, bodyFs, L.textBox.w - 40, 32);
                 for (auto& wl : wrapped) allLines.push_back(std::move(wl));
             }
             if (nl == std::string::npos) break;
             start = nl + 1;
         }
-        const int maxVisibleLines = 5;
+        const int maxVisibleLines = std::max(5, (L.textBox.h - footerStripH - 28) / lineStep);
         const int firstLine = std::max(0, static_cast<int>(allLines.size()) - maxVisibleLines);
-        int ty = L.textBox.y + 14;
+        int ty = L.textBox.y + 18;
         for (int li = firstLine; li < static_cast<int>(allLines.size()); ++li) {
-            fonts_.regular.draw(canvas, allLines[static_cast<size_t>(li)], L.textBox.x + 18, ty, 18, kTextPrimary);
-            ty += 24;
+            fonts_.regular.draw(canvas, allLines[static_cast<size_t>(li)], L.textBox.x + 22, ty, bodyFs, kTextPrimary);
+            ty += lineStep;
         }
     }
 
     // Footer strip inside textBox: status / minimum hint on left, counter on right
-    canvas.fillRect({L.textBox.x + 14, L.textBox.y + L.textBox.h - 34, L.textBox.w - 28, 1},
+    canvas.fillRect({L.textBox.x + 16, L.textBox.y + L.textBox.h - footerStripH, L.textBox.w - 32, 1},
                     ui::rgba(255, 255, 255, 18));
     const std::string counterStr = std::to_string(cpCount) + " / " + std::to_string(kFeedbackMaxChars);
     const ui::Color counterCol = !meetsMin ? kTextDim : (cpCount >= 450 ? kGold : kEmerald);
-    const int cntW = fonts_.bold.measure(counterStr, 15);
-    fonts_.bold.draw(canvas, counterStr, L.textBox.x + L.textBox.w - 18 - cntW,
-                     L.textBox.y + L.textBox.h - 27, 15, counterCol);
+    const int cntFs = hasSysKb ? 18 : 15;
+    const int cntW = fonts_.bold.measure(counterStr, cntFs);
+    fonts_.bold.draw(canvas, counterStr, L.textBox.x + L.textBox.w - 20 - cntW,
+                     fonts_.bold.centeredY(L.textBox.y + L.textBox.h - footerStripH, footerStripH, cntFs),
+                     cntFs, counterCol);
 
     const std::string leftInfo = !feedbackStatusMsg_.empty()
                                      ? feedbackStatusMsg_
@@ -9235,52 +9318,55 @@ void LoftScreen::renderFeedbackModal(ui::Canvas& canvas, float nowSec) {
     const ui::Color leftCol = !feedbackStatusMsg_.empty()
                                   ? (feedbackStatusError_ ? ui::rgba(252, 165, 165) : kGold)
                                   : (meetsMin ? ui::rgba(167, 243, 208) : kTextDim);
-    fonts_.semibold.drawTruncated(canvas, leftInfo, L.textBox.x + 18,
-                                  L.textBox.y + L.textBox.h - 27, 14,
-                                  L.textBox.w - cntW - 52, leftCol);
+    const int infoFs = hasSysKb ? 17 : 14;
+    fonts_.semibold.drawTruncated(canvas, leftInfo, L.textBox.x + 20,
+                                  fonts_.semibold.centeredY(L.textBox.y + L.textBox.h - footerStripH, footerStripH, infoFs),
+                                  infoFs, L.textBox.w - cntW - 56, leftCol);
 
-    // Zones 1..4: Virtual On-Screen Keyboard (OSK)
-    for (int r = 0; r < kFeedbackOskRows; ++r) {
-        for (int c = 0; c < kFeedbackOskCols; ++c) {
-            const ui::Rect kr = L.oskKeys[static_cast<size_t>(r)][static_cast<size_t>(c)];
-            const bool focused = (!pendingFeedback_ && feedbackFocusZone_ == (r + 1) && feedbackFocusCol_ == c);
-            const char* keyLabel = feedbackOskKey(feedbackAccents_, feedbackShift_, r, c);
+    if (!hasSysKb) {
+        // Zones 1..4: Virtual On-Screen Keyboard (OSK) — consoles/desktop without system IME
+        for (int r = 0; r < kFeedbackOskRows; ++r) {
+            for (int c = 0; c < kFeedbackOskCols; ++c) {
+                const ui::Rect kr = L.oskKeys[static_cast<size_t>(r)][static_cast<size_t>(c)];
+                const bool focused = (!pendingFeedback_ && feedbackFocusZone_ == (r + 1) && feedbackFocusCol_ == c);
+                const char* keyLabel = feedbackOskKey(feedbackAccents_, feedbackShift_, r, c);
 
-            canvas.fillRect(kr, focused ? kRowFocusBg : ui::rgba(26, 35, 52, 232), 10);
-            canvas.strokeRect(kr, focused ? kGold : ui::rgba(71, 85, 105, 180), focused ? 2 : 1, 10);
-            const int kw = fonts_.bold.measure(keyLabel, 20);
-            fonts_.bold.draw(canvas, keyLabel, kr.x + (kr.w - kw) / 2,
-                             fonts_.bold.centeredY(kr.y, kr.h, 20), 20,
-                             focused ? kGold : kTextPrimary);
+                canvas.fillRect(kr, focused ? kRowFocusBg : ui::rgba(26, 35, 52, 232), 10);
+                canvas.strokeRect(kr, focused ? kGold : ui::rgba(71, 85, 105, 180), focused ? 2 : 1, 10);
+                const int kw = fonts_.bold.measure(keyLabel, 20);
+                fonts_.bold.draw(canvas, keyLabel, kr.x + (kr.w - kw) / 2,
+                                 fonts_.bold.centeredY(kr.y, kr.h, 20), 20,
+                                 focused ? kGold : kTextPrimary);
+            }
+        }
+
+        // Zone 5: OSK Utility Row (Shift, Symbols, Space, Newline, Backspace, Clear)
+        const std::array<std::string, kFeedbackUtilCount> utilLabels = {
+            std::string("Aa ") + loftText("Maiúsc."),
+            std::string("Áé# ") + loftText("Símbolos"),
+            loftText("Espaço"),
+            std::string("↵ ") + loftText("Linha"),
+            std::string("← ") + loftText("Apagar"),
+            loftText("Limpar"),
+        };
+        for (int i = 0; i < kFeedbackUtilCount; ++i) {
+            const ui::Rect ur = L.utilButtons[static_cast<size_t>(i)];
+            const bool focused = (!pendingFeedback_ && feedbackFocusZone_ == 5 && feedbackFocusCol_ == i);
+            const bool toggled = (i == 0 && feedbackShift_) || (i == 1 && feedbackAccents_);
+            const ui::Color bg = focused ? kRowFocusBg : (toggled ? ui::rgba(59, 130, 246, 64) : kRowBg);
+            const ui::Color border = focused ? kGold : (toggled ? kBorderFocus : kBorderMuted);
+            canvas.fillRect(ur, bg, 10);
+            canvas.strokeRect(ur, border, (focused || toggled) ? 2 : 1, 10);
+            const std::string& lbl = utilLabels[static_cast<size_t>(i)];
+            const int lw = std::min(ur.w - 14, fonts_.semibold.measure(lbl, 16));
+            fonts_.semibold.drawTruncated(
+                canvas, lbl, ur.x + (ur.w - lw) / 2,
+                fonts_.semibold.centeredY(ur.y, ur.h, 16), 16, ur.w - 12,
+                focused ? kGold : (toggled ? ui::rgba(191, 219, 254) : kTextSecondary));
         }
     }
 
-    // Zone 5: OSK Utility Row (Shift, Symbols, Space, Newline, Backspace, Clear)
-    const std::array<std::string, kFeedbackUtilCount> utilLabels = {
-        std::string("Aa ") + loftText("Maiúsc."),
-        std::string("Áé# ") + loftText("Símbolos"),
-        loftText("Espaço"),
-        std::string("↵ ") + loftText("Linha"),
-        std::string("← ") + loftText("Apagar"),
-        loftText("Limpar"),
-    };
-    for (int i = 0; i < kFeedbackUtilCount; ++i) {
-        const ui::Rect ur = L.utilButtons[static_cast<size_t>(i)];
-        const bool focused = (!pendingFeedback_ && feedbackFocusZone_ == 5 && feedbackFocusCol_ == i);
-        const bool toggled = (i == 0 && feedbackShift_) || (i == 1 && feedbackAccents_);
-        const ui::Color bg = focused ? kRowFocusBg : (toggled ? ui::rgba(59, 130, 246, 64) : kRowBg);
-        const ui::Color border = focused ? kGold : (toggled ? kBorderFocus : kBorderMuted);
-        canvas.fillRect(ur, bg, 10);
-        canvas.strokeRect(ur, border, (focused || toggled) ? 2 : 1, 10);
-        const std::string& lbl = utilLabels[static_cast<size_t>(i)];
-        const int lw = std::min(ur.w - 14, fonts_.semibold.measure(lbl, 16));
-        fonts_.semibold.drawTruncated(
-            canvas, lbl, ur.x + (ur.w - lw) / 2,
-            fonts_.semibold.centeredY(ur.y, ur.h, 16), 16, ur.w - 12,
-            focused ? kGold : (toggled ? ui::rgba(191, 219, 254) : kTextSecondary));
-    }
-
-    // Zone 6: Primary Footer Buttons (Cancel, optional Console Keyboard, Send Feedback)
+    // Zone 6: Primary Footer Buttons (Cancel, optional System Keyboard on single-screen Android, Send Feedback)
     for (size_t i = 0; i < L.footerButtons.size(); ++i) {
         const ui::Rect br = L.footerButtons[i];
         const bool focused = (!pendingFeedback_ && feedbackFocusZone_ == 6 &&
@@ -9290,7 +9376,7 @@ void LoftScreen::renderFeedbackModal(ui::Canvas& canvas, float nowSec) {
         if (isCancel) {
             drawPillButton(canvas, fonts_, br, loftText("Cancelar"), focused, kDanger);
         } else if (!isSend) {
-            drawPillButton(canvas, fonts_, br, loftText("Teclado do Console"), focused, kAccentBlue);
+            drawPillButton(canvas, fonts_, br, loftText("Teclado"), focused, kAccentBlue);
         } else {
             const std::string sendLabel = pendingFeedback_ ? loftText("Enviando...") : loftText("Enviar Feedback");
             if (focused) {
@@ -9308,12 +9394,15 @@ void LoftScreen::renderFeedbackModal(ui::Canvas& canvas, float nowSec) {
     }
 
     // Bottom controller/keyboard shortcut legend inside modal
-    const std::string shortcutHint = ui::formatPromptText(
-        loftText("L1/R1 Categoria  •  [Quadrado] Apagar  •  [Triangulo] Espaço  •  R2 Enviar"));
-    const int shW = std::min(box.w - 56, fonts_.semibold.measure(shortcutHint, 14));
+    const std::string shortcutHint = hasSysKb
+                                         ? loftText("L1/R1 Categoria  •  R2 Enviar")
+                                         : ui::formatPromptText(
+                                               loftText("L1/R1 Categoria  •  [Quadrado] Apagar  •  [Triangulo] Espaço  •  R2 Enviar"));
+    const int shFs = compact43_ ? 16 : 14;
+    const int shW = std::min(box.w - 56, fonts_.semibold.measure(shortcutHint, shFs));
     fonts_.semibold.drawTruncated(
         canvas, shortcutHint, box.x + (box.w - shW) / 2,
-        box.y + box.h - 38, 14, box.w - 56, kTextDim);
+        box.y + box.h - (compact43_ ? 36 : 38), shFs, box.w - 56, kTextDim);
 }
 
 namespace {
@@ -10095,12 +10184,45 @@ void LoftScreen::renderSecondaryHub(ui::Canvas& canvas, uint64_t nowMs) {
                 canvas.fillRect({ib.x + 24, ib.y + 39, ib.w - 60, 4}, ui::rgba(10, 26, 30), 2);
                 break;
             }
-            case 7: { // Support the Project: Radiant Heart + Gold Sparkle
-                canvas.fillCircle(cx - 10.0f, cy - 6.0f, 13.0f, accent);
-                canvas.fillCircle(cx + 10.0f, cy - 6.0f, 13.0f, accent);
-                canvas.fillCircle(cx, cy + 4.0f, 14.0f, accent);
-                canvas.fillCircle(cx, cy + 14.0f, 7.0f, accent);
-                canvas.fillCircle(ib.x + ib.w - 18.0f, ib.y + 18.0f, 5.0f, kGold);
+            case 7: { // Support the Project: Crisp symmetrical pixel-art Heart + Sparkle
+                static constexpr const char* kHeart[10] = {
+                    "..OOO.OOO..",
+                    ".OHHHMHHMO.",
+                    "OHWHMMMMMMO",
+                    "OHWMMMMMMDO",
+                    "OHMMMMMMMMO",
+                    ".OMMMMMMMO.",
+                    "..OMMMMMO..",
+                    "...OMMMO...",
+                    "....OMO....",
+                    ".....O.....",
+                };
+                const int px = 4;
+                const int hx = static_cast<int>(cx) - (11 * px) / 2;
+                const int hy = static_cast<int>(cy) - (10 * px) / 2 + 2;
+                const ui::Color cOut  = ui::rgba(136, 19, 55);   // deep ruby outline
+                const ui::Color cMain = ui::rgba(244, 63, 94);   // vibrant rose-red
+                const ui::Color cHi   = ui::rgba(253, 164, 175); // soft pink highlight
+                const ui::Color cWht  = ui::rgba(255, 241, 242); // glossy white gleam
+                const ui::Color cShd  = ui::rgba(190, 18, 60);   // lower-right shading
+                for (int r = 0; r < 10; ++r) {
+                    for (int c = 0; c < 11; ++c) {
+                        const char ch = kHeart[r][c];
+                        if (ch == '.') continue;
+                        ui::Color col = cMain;
+                        if (ch == 'O') col = cOut;
+                        else if (ch == 'H') col = cHi;
+                        else if (ch == 'W') col = cWht;
+                        else if (ch == 'D') col = cShd;
+                        canvas.fillRect({hx + c * px, hy + r * px, px, px}, col);
+                    }
+                }
+                // Crisp 4-point golden sparkle at top-right
+                const int sx = ib.x + ib.w - 18;
+                const int sy = ib.y + 18;
+                canvas.fillRect({sx - 2, sy - 8, 4, 16}, kGold, 1);
+                canvas.fillRect({sx - 8, sy - 2, 16, 4}, kGold, 1);
+                canvas.fillRect({sx - 2, sy - 2, 4, 4}, ui::rgba(255, 255, 240));
                 break;
             }
             case 8: { // Leave Loft: Exit door + arrow
@@ -10505,9 +10627,15 @@ void LoftScreen::renderSecondary(ui::Canvas& canvas, uint64_t nowMs) {
         case Mode::Settings:
             renderSettingsModal(canvas);
             break;
-        case Mode::Feedback:
-            renderFeedbackModal(canvas, nowSec);
+        case Mode::Feedback: {
+            // Feedback text & category selector render full-screen on the TOP display;
+            // bottom screen hosts the native Android system keyboard (IME).
+            const int sw = canvas.width();
+            const std::string tip = loftText("Use o teclado do sistema abaixo para escrever seu feedback");
+            const int tw = std::min(sw - 80, fonts_.semibold.measure(tip, 24));
+            fonts_.semibold.drawTruncated(canvas, tip, (sw - tw) / 2, 120, 24, sw - 80, kTextSecondary);
             break;
+        }
         case Mode::DailyWheel:
             renderDailyWheelModal(canvas, nowMs, nowSec);
             break;
@@ -10665,7 +10793,12 @@ bool LoftScreen::handleSecondaryTouch(const app::shell::TouchEvent& ev) {
         return false;
     }
 
-    // 4. All real existing C++ sub-screens reuse handlePointerInCanvas directly!
+    // 4. Feedback renders on TOP display; bottom display hosts the native Android IME
+    if (mode_ == Mode::Feedback) {
+        return false;
+    }
+
+    // 5. All real existing C++ sub-screens reuse handlePointerInCanvas directly!
     return handlePointerInCanvas(x, y, true, cw, ch);
 }
 

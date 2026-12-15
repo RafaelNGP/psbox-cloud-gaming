@@ -22,6 +22,14 @@ std::vector<uint32_t> g_pixels;
 
 std::mutex g_touchMu;
 std::deque<SecondaryTouchEvent> g_touches;
+
+std::mutex g_imeMu;
+bool g_imeActive = false;
+std::string g_imeInitial;
+int g_imeMaxLen = 500;
+bool g_imeDirty = false;
+std::string g_imeText;
+bool g_imeSubmitted = false;
 }  // namespace
 
 bool isSecondaryDisplayAttached() {
@@ -93,6 +101,53 @@ bool popSecondaryTouch(SecondaryTouchEvent& out) {
 void clearSecondaryTouches() {
     std::lock_guard<std::mutex> lock(g_touchMu);
     g_touches.clear();
+}
+
+void setSecondaryImeRequest(bool active, const std::string& initialText, int maxLen) {
+    std::lock_guard<std::mutex> lock(g_imeMu);
+    g_imeActive = active;
+    if (active) {
+        g_imeInitial = initialText;
+        g_imeMaxLen = maxLen > 0 ? maxLen : 500;
+        g_imeDirty = false;
+        g_imeSubmitted = false;
+    } else {
+        g_imeInitial.clear();
+        g_imeDirty = false;
+        g_imeSubmitted = false;
+    }
+}
+
+bool isSecondaryImeRequested() {
+    std::lock_guard<std::mutex> lock(g_imeMu);
+    return g_imeActive;
+}
+
+std::string secondaryImeInitialText() {
+    std::lock_guard<std::mutex> lock(g_imeMu);
+    return g_imeInitial;
+}
+
+int secondaryImeMaxLen() {
+    std::lock_guard<std::mutex> lock(g_imeMu);
+    return g_imeMaxLen;
+}
+
+void pushSecondaryImeText(const std::string& text, bool submitted) {
+    std::lock_guard<std::mutex> lock(g_imeMu);
+    g_imeText = text;
+    g_imeSubmitted = g_imeSubmitted || submitted;
+    g_imeDirty = true;
+}
+
+bool pollSecondaryImeText(std::string& outText, bool& outSubmitted) {
+    std::lock_guard<std::mutex> lock(g_imeMu);
+    if (!g_imeDirty) return false;
+    outText = g_imeText;
+    outSubmitted = g_imeSubmitted;
+    g_imeDirty = false;
+    g_imeSubmitted = false;
+    return true;
 }
 
 }  // namespace xc::platform

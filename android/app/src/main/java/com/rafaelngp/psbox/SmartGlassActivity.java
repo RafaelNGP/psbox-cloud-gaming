@@ -13,8 +13,13 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.Editable;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.text.TextWatcher;
 import android.util.Log;
 import android.view.Display;
+import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -24,12 +29,15 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 
 import java.lang.ref.WeakReference;
@@ -83,6 +91,92 @@ public class SmartGlassActivity extends Activity {
     private static native long nativeGetSecondaryFrameGen();
     private static native boolean nativeCopySecondaryBitmap(Bitmap bitmap);
     private static native void nativeSecondaryTouch(int action, float nx, float ny);
+    private static native boolean nativeIsSecondaryImeActive();
+    private static native String nativeGetSecondaryImeInitialText();
+    private static native int nativeGetSecondaryImeMaxLen();
+    private static native void nativeOnSecondaryImeChanged(String text, boolean submitted);
+
+    private EditText imeEdit;
+    private boolean secondaryImeVisible = false;
+    private boolean imeSuppressWatcher = false;
+
+    private void syncSecondaryIme(boolean wantIme) {
+        if (wantIme == secondaryImeVisible) return;
+        secondaryImeVisible = wantIme;
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (wantIme) {
+            if (imeEdit == null && root != null) {
+                imeEdit = new EditText(this);
+                imeEdit.setBackgroundColor(Color.parseColor("#0f172a"));
+                imeEdit.setTextColor(Color.parseColor("#f8fafc"));
+                imeEdit.setHintTextColor(Color.parseColor("#94a3b8"));
+                imeEdit.setTextSize(16f);
+                imeEdit.setPadding(24, 18, 24, 18);
+                imeEdit.setGravity(Gravity.TOP | Gravity.START);
+                imeEdit.setSingleLine(false);
+                imeEdit.setMaxLines(3);
+                imeEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+                imeEdit.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+                imeEdit.addTextChangedListener(new TextWatcher() {
+                    @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                    @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                    @Override public void afterTextChanged(Editable s) {
+                        if (imeSuppressWatcher || !secondaryImeVisible) return;
+                        try {
+                            nativeOnSecondaryImeChanged(s != null ? s.toString() : "", false);
+                        } catch (UnsatisfiedLinkError ignored) {}
+                    }
+                });
+                imeEdit.setOnEditorActionListener((v, actionId, event) -> {
+                    if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_SEND) {
+                        try {
+                            nativeOnSecondaryImeChanged(imeEdit.getText() != null ? imeEdit.getText().toString() : "", true);
+                        } catch (UnsatisfiedLinkError ignored) {}
+                        return true;
+                    }
+                    return false;
+                });
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
+                root.addView(imeEdit, lp);
+            }
+            if (imeEdit != null) {
+                int maxLen = 500;
+                String initTxt = "";
+                try {
+                    maxLen = nativeGetSecondaryImeMaxLen();
+                    String s = nativeGetSecondaryImeInitialText();
+                    if (s != null) initTxt = s;
+                } catch (UnsatisfiedLinkError ignored) {}
+                imeEdit.setFilters(new InputFilter[]{new InputFilter.LengthFilter(maxLen > 0 ? maxLen : 500)});
+                imeSuppressWatcher = true;
+                imeEdit.setText(initTxt);
+                imeEdit.setSelection(initTxt.length());
+                imeSuppressWatcher = false;
+                imeEdit.setVisibility(View.VISIBLE);
+                imeEdit.bringToFront();
+                imeEdit.requestFocus();
+                if (imm != null) {
+                    imm.showSoftInput(imeEdit, InputMethodManager.SHOW_IMPLICIT);
+                }
+                handler.postDelayed(() -> {
+                    if (secondaryImeVisible && imeEdit != null) {
+                        imeEdit.requestFocus();
+                        InputMethodManager imm2 = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                        if (imm2 != null) imm2.showSoftInput(imeEdit, InputMethodManager.SHOW_IMPLICIT);
+                    }
+                }, 140L);
+            }
+        } else {
+            if (imeEdit != null) {
+                if (imm != null) {
+                    imm.hideSoftInputFromWindow(imeEdit.getWindowToken(), 0);
+                }
+                imeEdit.clearFocus();
+                imeEdit.setVisibility(View.GONE);
+            }
+        }
+    }
 
     private class NativeLoftView extends View {
         private final Rect dstRect = new Rect();
@@ -132,6 +226,12 @@ public class SmartGlassActivity extends Activity {
         @Override
         public void run() {
             if (destroyed || !resumed) return;
+            boolean wantIme = false;
+            try {
+                wantIme = nativeIsSecondaryImeActive();
+            } catch (UnsatisfiedLinkError ignored) {
+            }
+            syncSecondaryIme(wantIme);
             long gen = 0L;
             try {
                 gen = nativeGetSecondaryFrameGen();

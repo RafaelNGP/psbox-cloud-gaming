@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 namespace xc::platform {
 
@@ -30,5 +31,13 @@ bool copySecondaryFrame(uint32_t* dstRgba, int dstW, int dstH);
 void pushSecondaryTouch(SecondaryTouchEvent ev);
 bool popSecondaryTouch(SecondaryTouchEvent& out);
 void clearSecondaryTouches();
+
+// Secondary-screen native system IME (e.g. Android keyboard on bottom touchscreen while top screen shows text)
+void setSecondaryImeRequest(bool active, const std::string& initialText, int maxLen);
+bool isSecondaryImeRequested();
+std::string secondaryImeInitialText();
+int secondaryImeMaxLen();
+void pushSecondaryImeText(const std::string& text, bool submitted);
+bool pollSecondaryImeText(std::string& outText, bool& outSubmitted);
 
 }  // namespace xc::platform
