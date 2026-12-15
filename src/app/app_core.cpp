@@ -503,6 +503,7 @@ bool coreStartup() {
             root.set("isPS5", platform::isPS5());
             root.set("settingsVersion", static_cast<int64_t>(g_settingsVersion.load()));
             root.set("language", g_settings.language);
+            root.set("resolvedLanguage", ui::languageCode(ui::language()));
             root.set("uiScale", std::clamp(g_settings.uiScale, 0, 2));
             root.set("streamAspect", std::clamp(g_settings.streamAspect, 0, 2));
             root.set("storeCountry", g_settings.storeCountry);
