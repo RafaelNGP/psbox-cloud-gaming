@@ -208,6 +208,8 @@ struct Core {
     bool quitAsked_ = false;  // desktop: "Close PSBox?" confirmed on the home screen
     std::unique_ptr<ui::Canvas> secondaryCanvas;
     bool secondaryFrameActive = false;
+    bool compact43 = false;
+    std::vector<uint32_t> uiCropBuf;
     explicit Core(bool withDisplay) : haveDisplay(withDisplay) {}
     bool frame();
     void dispatchUiAction(const ui::UiEvent& ev);
@@ -1110,6 +1112,7 @@ bool coreStartup() {
                     display::kHeight / static_cast<unsigned>(uiScaleDiv), uiScaleDiv, compact43 ? 1 : 0, physW, physH);
         }
     }
+    g_core->compact43 = compact43;
     g_ui->setCompact43(compact43);
     g_core->canvas.emplace(display::kWidth, display::kHeight, ui::rgba(0, 0, 0, 0), uiScaleDiv);
     if (shell::caps().window && input::anyPadCaps().kind == input::PadKind::None) {
@@ -1483,7 +1486,16 @@ bool Core::frame() {
     // After an update: the new version, started in place of this one.
     if (g_restartWanted) shell::restartOrExit();
     // Gyro aiming moves the aim in a game, not the app's menu.
-    input::setGyroActive(g_ui->screen() == ui::Screen::Streaming && (!streamScreen->menuOpen() || streamScreen->gyroLiveTest()));
+    const bool gyroActive = g_ui->screen() == ui::Screen::Streaming && (!streamScreen->menuOpen() || streamScreen->gyroLiveTest());
+    input::setGyroActive(gyroActive);
+    {
+        bool needSensors = false;
+        if (gyroActive) {
+            std::lock_guard<std::mutex> lock(g_settingsMutex);
+            needSensors = (g_settings.gyroMode != 0);
+        }
+        input::setSensorsActive(needSensors);
+    }
     const bool tcgOpen = g_ui->screen() == ui::Screen::Loft && g_ui->isLoftTcgMode();
     int tcgPad = -1;
     if (tcgOpen) {
@@ -2057,9 +2069,29 @@ bool Core::frame() {
         crash::setStep("display.lock");
         std::lock_guard<std::recursive_mutex> lock(display::frameMutex());
         if (g_ui->screen() != ui::Screen::Streaming) {
-            display::setUiFullFrame(g_ui->isFullFrameMinigame());
+            const bool fullFrame = g_ui->isFullFrameMinigame();
+            display::setUiFullFrame(fullFrame);
             crash::setStep("display.drawRgba");
-            display::drawRgba(canvas->data(), canvas->bufferWidth(), canvas->bufferHeight());
+            const int bw = canvas->bufferWidth();
+            const int bh = canvas->bufferHeight();
+            if (compact43 && !fullFrame && bw == 960 && bh == 540) {
+                // Upload only the visible centered 4:3 slice (720x540) instead of 960x540 (-25% DMA/GPU work)
+                constexpr int kCropW = 720;
+                constexpr int kCropX = 120;
+                if (uiCropBuf.size() != static_cast<size_t>(kCropW) * bh) {
+                    uiCropBuf.resize(static_cast<size_t>(kCropW) * bh);
+                }
+                const uint32_t* src = canvas->data();
+                uint32_t* dst = uiCropBuf.data();
+                for (int y = 0; y < bh; ++y) {
+                    std::memcpy(dst + static_cast<size_t>(y) * kCropW,
+                                src + static_cast<size_t>(y) * bw + kCropX,
+                                static_cast<size_t>(kCropW) * sizeof(uint32_t));
+                }
+                display::drawRgba(uiCropBuf.data(), kCropW, bh);
+            } else {
+                display::drawRgba(canvas->data(), bw, bh);
+            }
             crash::setStep("display.present");
             display::present();  // paced by the next draw waiting for a free buffer
         }
@@ -2108,6 +2140,7 @@ bool coreFrame() {
 
 void onEnteredBackground() {
     XC_LOGI("lifecycle: onEnteredBackground");
+    input::setSensorsActive(false);
     media::setLoftMusicBackgrounded(true);
     if (g_ui) g_ui->flushActiveUsage();
 #ifdef PSBOX_LOFT_ECONOMY_ORIGIN

@@ -327,6 +327,8 @@ void refreshPads() {
     }
 }
 
+void setSensorsActive(bool) {}
+
 void shutdown() {
     usbPadsStop();
     for (int i = 0; i < 4; ++i) closePad(i);

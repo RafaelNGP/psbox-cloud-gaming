@@ -158,6 +158,9 @@ std::mutex g_mutex;
 bool g_initedGamepads = false;  // SDL's gamepad subsystem started here (not by the shell)
 SDL_Sensor* g_deviceGyro = nullptr;
 SDL_Sensor* g_deviceAccel = nullptr;
+bool g_deviceHasGyro = false;
+bool g_deviceHasAccel = false;
+bool g_sensorsActive = false;
 bool g_initedSensors = false;
 
 void transformDeviceSensorAxes(const float in[3], float out[3]) {
@@ -322,11 +325,15 @@ void openPad(SDL_JoystickID id, int preferred = -1) {
     s.caps.adaptiveTriggers = s.caps.kind == PadKind::DualSense && s.caps.lightBar;
     s.triggerMotors = SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN, false);
     s.caps.triggerRumble = s.caps.adaptiveTriggers || s.triggerMotors;
-    s.caps.gyro = SDL_GamepadHasSensor(gp, SDL_SENSOR_GYRO) && SDL_SetGamepadSensorEnabled(gp, SDL_SENSOR_GYRO, true);
-    s.accel = SDL_GamepadHasSensor(gp, SDL_SENSOR_ACCEL) && SDL_SetGamepadSensorEnabled(gp, SDL_SENSOR_ACCEL, true);
+    s.caps.gyro = SDL_GamepadHasSensor(gp, SDL_SENSOR_GYRO);
+    s.accel = SDL_GamepadHasSensor(gp, SDL_SENSOR_ACCEL);
+    if (g_sensorsActive) {
+        if (s.caps.gyro) s.caps.gyro = SDL_SetGamepadSensorEnabled(gp, SDL_SENSOR_GYRO, true);
+        if (s.accel) s.accel = SDL_SetGamepadSensorEnabled(gp, SDL_SENSOR_ACCEL, true);
+    }
     if (slot == 0) {
-        if (!s.caps.gyro && g_deviceGyro != nullptr) s.caps.gyro = true;
-        if (!s.accel && g_deviceAccel != nullptr) s.accel = true;
+        if (!s.caps.gyro && (g_deviceGyro != nullptr || g_deviceHasGyro)) s.caps.gyro = true;
+        if (!s.accel && (g_deviceAccel != nullptr || g_deviceHasAccel)) s.accel = true;
 #if defined(__ANDROID__)
         s.caps.rumble = true;
 #endif
@@ -601,28 +608,19 @@ void padSdlInit() {
         }
         g_initedGamepads = true;
     }
-    if (!SDL_WasInit(SDL_INIT_SENSOR)) {
-        if (SDL_InitSubSystem(SDL_INIT_SENSOR)) {
-            g_initedSensors = true;
-        }
-    }
-    if (SDL_WasInit(SDL_INIT_SENSOR)) {
+    // Probe device IMU availability once without keeping sensors open during menus/Loft.
+    if (SDL_InitSubSystem(SDL_INIT_SENSOR)) {
         int scount = 0;
         SDL_SensorID* sids = SDL_GetSensors(&scount);
         for (int i = 0; sids && i < scount; ++i) {
             SDL_SensorType st = SDL_GetSensorTypeForID(sids[i]);
-            if (st == SDL_SENSOR_GYRO && !g_deviceGyro) {
-                g_deviceGyro = SDL_OpenSensor(sids[i]);
-            } else if (st == SDL_SENSOR_ACCEL && !g_deviceAccel) {
-                g_deviceAccel = SDL_OpenSensor(sids[i]);
-            }
+            if (st == SDL_SENSOR_GYRO) g_deviceHasGyro = true;
+            else if (st == SDL_SENSOR_ACCEL) g_deviceHasAccel = true;
         }
         SDL_free(sids);
-        if (g_deviceGyro || g_deviceAccel) {
-            XC_LOGI("device sensors opened: gyro=%s, accel=%s",
-                    g_deviceGyro ? SDL_GetSensorName(g_deviceGyro) : "none",
-                    g_deviceAccel ? SDL_GetSensorName(g_deviceAccel) : "none");
-        }
+        SDL_QuitSubSystem(SDL_INIT_SENSOR);
+        XC_LOGI("device sensors probed (standby until streaming): gyro=%d, accel=%d",
+                g_deviceHasGyro ? 1 : 0, g_deviceHasAccel ? 1 : 0);
     }
     int count = 0;
     SDL_JoystickID* ids = SDL_GetGamepads(&count);
@@ -680,6 +678,57 @@ void padSdlShutdown() {
 }
 
 bool init() { return true; }  // the pads come with sdlInputInit() and the window's events
+
+void setSensorsActive(bool on) {
+    if (g_sensorsActive == on) return;
+    g_sensorsActive = on;
+    if (on) {
+        if (!SDL_WasInit(SDL_INIT_SENSOR)) {
+            if (SDL_InitSubSystem(SDL_INIT_SENSOR)) g_initedSensors = true;
+        }
+        if (SDL_WasInit(SDL_INIT_SENSOR)) {
+            int scount = 0;
+            SDL_SensorID* sids = SDL_GetSensors(&scount);
+            for (int i = 0; sids && i < scount; ++i) {
+                SDL_SensorType st = SDL_GetSensorTypeForID(sids[i]);
+                if (st == SDL_SENSOR_GYRO && !g_deviceGyro) g_deviceGyro = SDL_OpenSensor(sids[i]);
+                else if (st == SDL_SENSOR_ACCEL && !g_deviceAccel) g_deviceAccel = SDL_OpenSensor(sids[i]);
+            }
+            SDL_free(sids);
+        }
+        std::lock_guard<std::mutex> lock(g_mutex);
+        for (int i = 0; i < kMaxPads; ++i) {
+            if (!g_slots[i].pad) continue;
+            if (SDL_GamepadHasSensor(g_slots[i].pad, SDL_SENSOR_GYRO))
+                SDL_SetGamepadSensorEnabled(g_slots[i].pad, SDL_SENSOR_GYRO, true);
+            if (SDL_GamepadHasSensor(g_slots[i].pad, SDL_SENSOR_ACCEL))
+                SDL_SetGamepadSensorEnabled(g_slots[i].pad, SDL_SENSOR_ACCEL, true);
+        }
+    } else {
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            for (int i = 0; i < kMaxPads; ++i) {
+                if (!g_slots[i].pad) continue;
+                if (SDL_GamepadHasSensor(g_slots[i].pad, SDL_SENSOR_GYRO))
+                    SDL_SetGamepadSensorEnabled(g_slots[i].pad, SDL_SENSOR_GYRO, false);
+                if (SDL_GamepadHasSensor(g_slots[i].pad, SDL_SENSOR_ACCEL))
+                    SDL_SetGamepadSensorEnabled(g_slots[i].pad, SDL_SENSOR_ACCEL, false);
+            }
+        }
+        if (g_deviceGyro) {
+            SDL_CloseSensor(g_deviceGyro);
+            g_deviceGyro = nullptr;
+        }
+        if (g_deviceAccel) {
+            SDL_CloseSensor(g_deviceAccel);
+            g_deviceAccel = nullptr;
+        }
+        if (g_initedSensors) {
+            SDL_QuitSubSystem(SDL_INIT_SENSOR);
+            g_initedSensors = false;
+        }
+    }
+}
 
 void shutdown() {
     for (int i = 0; i < kMaxPads; ++i) closePad(i);
@@ -746,7 +795,7 @@ PadCaps padCaps(int index) {
     std::lock_guard<std::mutex> lock(g_mutex);
     PadCaps caps = (index >= 0 && index < kMaxPads && g_slots[index].pad) ? g_slots[index].caps : PadCaps{};
     if (index == 0) {
-        if (g_deviceGyro != nullptr) caps.gyro = true;
+        if (g_deviceGyro != nullptr || g_deviceHasGyro) caps.gyro = true;
 #if defined(__ANDROID__)
         caps.rumble = true;
 #endif

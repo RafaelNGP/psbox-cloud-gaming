@@ -1510,6 +1510,17 @@ void AppUi::setOnlineLoftSnapshot(json::Value snapshot, LoftWriter writer) {
         loft_->tcgUi().setSupportCheckoutEnabled(
             loftWriter_ && (liveCheckout || loftSnapshot_["stripeTestCheckout"].asBool()),
             liveCheckout, liveCheckout && loftSnapshot_["stripeLivePilot"].asBool());
+        {
+            std::unordered_map<std::string, double> rates;
+            const auto& fx = loftSnapshot_["supportFx"]["rates"];
+            if (fx.isObject()) {
+                for (const auto& [k, v] : fx.members()) {
+                    const double r = v.asNumber(0.0);
+                    if (r > 0.0001) rates[k] = r;
+                }
+            }
+            loft_->tcgUi().setSupportFxRates(rates, settings_.loginCountry);
+        }
         loft_->applyOnlineSnapshot(loftSnapshot_);
     }
     dirty_ = true;
@@ -1609,6 +1620,17 @@ void AppUi::openLoftLocked(const std::string& profilePath, std::function<void()>
         loft_->tcgUi().setSupportCheckoutEnabled(
             loftWriter_ && (liveCheckout || loftSnapshot_["stripeTestCheckout"].asBool()),
             liveCheckout, liveCheckout && loftSnapshot_["stripeLivePilot"].asBool());
+        {
+            std::unordered_map<std::string, double> rates;
+            const auto& fx = loftSnapshot_["supportFx"]["rates"];
+            if (fx.isObject()) {
+                for (const auto& [k, v] : fx.members()) {
+                    const double r = v.asNumber(0.0);
+                    if (r > 0.0001) rates[k] = r;
+                }
+            }
+            loft_->tcgUi().setSupportFxRates(rates, settings_.loginCountry);
+        }
         loft_->applyOnlineSnapshot(loftSnapshot_);
     }
     if (pendingActiveSeconds_ > 0 || pendingGoldEligibleSeconds_ > 0) {

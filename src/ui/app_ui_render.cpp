@@ -2121,6 +2121,8 @@ void AppUi::render(Canvas& c, uint64_t nowMs) {
     animating_ |= gridScroll_.step(dt);
     animating_ |= resultScroll_.step(dt);
     dirty_ = false;
+    const bool clip43 = compact43_ && !(screen_ == Screen::Loft && loft_ && loft_->isFullFrameMinigame());
+    if (clip43) c.setClip({240, 0, 1440, 1080});
     switch (screen_) {
         case Screen::Splash: drawSplash(c, nowMs); break;
         case Screen::SignIn: drawSignIn(c, nowMs); break;
@@ -2180,6 +2182,7 @@ void AppUi::render(Canvas& c, uint64_t nowMs) {
         const int alpha = static_cast<int>(255 * std::min(elapsed, kQueuedLoftFadeMs) / kQueuedLoftFadeMs);
         c.fillRect({0, 0, c.width(), c.height()}, rgba(0, 0, 0, alpha));
     }
+    if (clip43) c.resetClip();
 }
 
 static const char* const kCursorRows[23] = {

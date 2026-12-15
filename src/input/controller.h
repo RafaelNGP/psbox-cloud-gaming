@@ -124,6 +124,9 @@ void resetLightBar(int pad = 0);
 // active (in a game with its menu closed).
 void setGyro(int mode, int level);
 void setGyroActive(bool on);
+// Enables/disables hardware IMU sensors (gyro/accel) so the device doesn't poll
+// sensors while idle in menus or the Loft.
+void setSensorsActive(bool on);
 void setGyroCalibration(const float bias[3], float yawScale, float pitchScale);
 // Measurements only (autoplay "bench", gyro.req): pad 0's motion sensors and
 // what gyro aiming made of them, each poll, for `seconds`; then

@@ -26,6 +26,7 @@ bool readDeviceMotion(RawPad&) { return false; }
 
 bool init() { return true; }
 void shutdown() {}
+void setSensorsActive(bool) {}
 bool poll(ControllerState& out) { return pollPad(0, out); }
 void refreshPads() {}
 std::string padUserName(int) { return {}; }

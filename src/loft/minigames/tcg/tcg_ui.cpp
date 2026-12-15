@@ -9947,18 +9947,54 @@ void TcgUi::renderSupportOverlays(ui::Canvas& canvas, const ui::Fonts& fonts) co
         const ui::Rect panel{580 + dx, 338 + dy, 760, 428};
         drawDecisionTray(canvas, panel, 11);
         fonts.bold.draw(canvas, tcgText("Escolha quanto apoiar"), 640 + dx, 384 + dy, 38, kTextPrimary);
-        fonts.semibold.draw(canvas, tcgText(supportPilotCheckout_ ? "Piloto de R$ 1,00" : "R$ 1,00 a R$ 1.000,00"), 640 + dx, 445 + dy, 24, kTextSec);
-        const bool showBrlCode = (ui::language() != ui::Language::PortugueseBR);
-        const auto brl = [showBrlCode](int cents) {
-            return "R$ " + fmtDots(cents / 100) + "," + (cents % 100 < 10 ? "0" : "") + std::to_string(cents % 100) +
-                   (showBrlCode ? " BRL" : "");
+
+        const auto brl = [](int cents) {
+            return "R$ " + fmtDots(cents / 100) + "," + (cents % 100 < 10 ? "0" : "") + std::to_string(cents % 100);
         };
-        const auto value = brl(supportAmountMinor_) + "  •  " + fmtDots(supportAmountMinor_) + " Gold";
+
+        // Pick estimated local currency for non-PT-BR users (Stripe Adaptive Pricing converts at checkout!)
+        std::string curCode = "BRL";
+        std::string curSym = "R$ ";
+        double fxRate = 1.0;
+        bool zeroDecimals = false;
+        const auto lang = ui::language();
+        if (lang != ui::Language::PortugueseBR) {
+            if (supportCountryCode_ == "GB") { curCode = "GBP"; curSym = "£"; fxRate = 0.14; }
+            else if (supportCountryCode_ == "MX") { curCode = "MXN"; curSym = "MX$"; fxRate = 3.55; }
+            else if (supportCountryCode_ == "CA") { curCode = "CAD"; curSym = "CA$"; fxRate = 0.25; }
+            else if (supportCountryCode_ == "JP") { curCode = "JPY"; curSym = "¥"; fxRate = 27.0; zeroDecimals = true; }
+            else if (supportCountryCode_ == "US" || lang == ui::Language::English) { curCode = "USD"; curSym = "US$"; fxRate = 0.18; }
+            else { curCode = "EUR"; curSym = "€"; fxRate = 0.165; }
+            auto it = supportFxRates_.find(curCode);
+            if (it != supportFxRates_.end() && it->second > 0.0001) {
+                fxRate = it->second;
+            }
+        }
+        auto fmtLocal = [&](int brlCents) -> std::string {
+            if (curCode == "BRL") return brl(brlCents);
+            const double val = (static_cast<double>(brlCents) / 100.0) * fxRate;
+            char buf[32];
+            if (zeroDecimals) std::snprintf(buf, sizeof(buf), "~%s%.0f", curSym.c_str(), std::round(val));
+            else std::snprintf(buf, sizeof(buf), "~%s%.2f", curSym.c_str(), val);
+            return buf;
+        };
+
+        if (curCode == "BRL") {
+            fonts.semibold.draw(canvas, tcgText(supportPilotCheckout_ ? "Piloto de R$ 1,00" : "R$ 1,00 a R$ 1.000,00"),
+                                640 + dx, 445 + dy, 24, kTextSec);
+        } else {
+            const std::string rangeSub = supportPilotCheckout_
+                ? (fmtLocal(100) + "  (" + brl(100) + " BRL)")
+                : (fmtLocal(100) + " – " + fmtLocal(100000) + "  (" + brl(supportAmountMinor_) + " BRL)");
+            fonts.semibold.drawTruncated(canvas, rangeSub, 640 + dx, 445 + dy, 22, 640, kTextSec);
+        }
+
+        const auto value = fmtLocal(supportAmountMinor_) + "  •  " + fmtDots(supportAmountMinor_) + " Gold";
         fonts.bold.draw(canvas, value, cw / 2 - fonts.bold.measure(value, 28) / 2, 523 + dy, 28, kTextPrimary);
         if (!supportPilotCheckout_) {
             drawButton(canvas, fonts, shiftRect(kSupportMinus), "−", supportHoverBtn_ == 0, kGold);
             drawButton(canvas, fonts, shiftRect(kSupportPlus), "+", supportHoverBtn_ == 1, kGold);
-            drawButton(canvas, fonts, shiftRect(kSupportStep), brl(kSupportSteps[supportStepIndex_]), supportHoverBtn_ == 2, kGold);
+            drawButton(canvas, fonts, shiftRect(kSupportStep), fmtLocal(kSupportSteps[supportStepIndex_]), supportHoverBtn_ == 2, kGold);
         }
         drawButton(canvas, fonts, shiftRect(kSupportCancel), tcgText("Voltar"), supportHoverBtn_ == 3, kGold);
         const auto status = !supportCheckoutEnabled_ ? tcgText("Checkout desativado") :

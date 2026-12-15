@@ -2600,6 +2600,15 @@ void LoftScreen::openSupportProject() {
             static_cast<bool>(onlineWriter) && (liveCheckout || lastSnapshot_["stripeTestCheckout"].asBool()),
             liveCheckout,
             liveCheckout && lastSnapshot_["stripeLivePilot"].asBool());
+        const auto& fx = lastSnapshot_["supportFx"]["rates"];
+        if (fx.isObject()) {
+            std::unordered_map<std::string, double> rates;
+            for (const auto& [k, v] : fx.members()) {
+                const double r = v.asNumber(0.0);
+                if (r > 0.0001) rates[k] = r;
+            }
+            tcgUi_.setSupportFxRates(rates);
+        }
     }
     tcgUi_.openSupportOnly(displayedGold(), pName);
     syncTcgState();

@@ -98,6 +98,10 @@ public:
         supportPilotCheckout_ = pilot;
         if (pilot) supportAmountMinor_ = 100;
     }
+    void setSupportFxRates(const std::unordered_map<std::string, double>& rates, const std::string& countryCode = "") {
+        if (!rates.empty()) supportFxRates_ = rates;
+        if (!countryCode.empty()) supportCountryCode_ = countryCode;
+    }
     bool supportQrOpen() const { return !supportCheckoutUrl_.empty(); }
     void showSupportQr(const std::string& url) { supportCheckoutUrl_ = url; }
     void showCheckoutUnavailable();
@@ -503,6 +507,8 @@ private:
     int supportAmountMinor_ = 100;
     int supportStepIndex_ = 0;
     int supportHoverBtn_ = -1;
+    std::unordered_map<std::string, double> supportFxRates_;
+    std::string supportCountryCode_;
     int lobbyCarouselIdx_ = 0;
     int carouselDirection_ = 1;
     float carouselSlideRemaining_ = 0.0f;

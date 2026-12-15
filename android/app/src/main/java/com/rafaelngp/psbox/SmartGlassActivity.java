@@ -46,6 +46,7 @@ public class SmartGlassActivity extends Activity {
     private static volatile WeakReference<SmartGlassActivity> sInstance = new WeakReference<>(null);
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private FrameLayout root;
     private WebView webView;
     private NativeLoftView nativeLoftView;
     private Bitmap secondaryBitmap;
@@ -55,6 +56,27 @@ public class SmartGlassActivity extends Activity {
     private boolean destroyed = false;
     private boolean loadedOnce = false;
     private boolean pageError = false;
+    private static final long WEBVIEW_IDLE_RELEASE_MS = 45000L;
+
+    private final Runnable releaseIdleWebView = new Runnable() {
+        @Override
+        public void run() {
+            if (destroyed || !nativeLayerVisible || webView == null) return;
+            try {
+                handler.removeCallbacks(retryLoad);
+                webView.resumeTimers();
+                webView.stopLoading();
+                webView.loadUrl("about:blank");
+                if (root != null) root.removeView(webView);
+                webView.destroy();
+                webView = null;
+                loadedOnce = false;
+                pageError = false;
+                Log.i(TAG, "Released idle SmartGlass WebView while in native Loft to free RAM");
+            } catch (Throwable ignored) {
+            }
+        }
+    };
 
     private static native void nativeSetSecondaryAttached(boolean attached);
     private static native long nativeGetSecondaryFrameGen();
@@ -110,10 +132,12 @@ public class SmartGlassActivity extends Activity {
             } catch (UnsatisfiedLinkError ignored) {
             }
             if (gen == 0L) {
-                if (nativeLayerVisible) {
+                handler.removeCallbacks(releaseIdleWebView);
+                if (nativeLayerVisible || webView == null) {
                     nativeLayerVisible = false;
                     lastSecondaryGen = 0L;
                     if (nativeLoftView != null) nativeLoftView.setVisibility(View.GONE);
+                    ensureWebViewCreated();
                     if (webView != null) {
                         webView.setVisibility(View.VISIBLE);
                         webView.onResume();
@@ -130,6 +154,8 @@ public class SmartGlassActivity extends Activity {
                     webView.setVisibility(View.GONE);
                     webView.onPause();
                     webView.pauseTimers();
+                    handler.removeCallbacks(releaseIdleWebView);
+                    handler.postDelayed(releaseIdleWebView, WEBVIEW_IDLE_RELEASE_MS);
                 }
             }
             if (gen != lastSecondaryGen) {
@@ -217,9 +243,32 @@ public class SmartGlassActivity extends Activity {
             win.getDecorView().setBackgroundColor(Color.parseColor("#0b0d10"));
         }
 
-        FrameLayout root = new FrameLayout(this);
+        root = new FrameLayout(this);
         root.setBackgroundColor(Color.parseColor("#0b0d10"));
 
+        nativeLoftView = new NativeLoftView(this);
+        nativeLoftView.setVisibility(View.GONE);
+        root.addView(nativeLoftView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
+        setContentView(root);
+        applyImmersive();
+
+        long initialGen = 0L;
+        try {
+            initialGen = nativeGetSecondaryFrameGen();
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+        if (initialGen == 0L) {
+            ensureWebViewCreated();
+        }
+        Log.i(TAG, "SmartGlassActivity created on display " + currentDisplayId());
+    }
+
+    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
+    private void ensureWebViewCreated() {
+        if (destroyed || webView != null || root == null) return;
         webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor("#0b0d10"));
         WebSettings settings = webView.getSettings();
@@ -298,21 +347,11 @@ public class SmartGlassActivity extends Activity {
             }
         });
 
-        root.addView(webView, new FrameLayout.LayoutParams(
+        // Insert WebView behind nativeLoftView (index 0)
+        root.addView(webView, 0, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-
-        nativeLoftView = new NativeLoftView(this);
-        nativeLoftView.setVisibility(View.GONE);
-        root.addView(nativeLoftView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
-
-        setContentView(root);
-
-        applyImmersive();
         webView.loadUrl(SMARTGLASS_URL);
-        Log.i(TAG, "SmartGlassActivity created on display " + currentDisplayId());
     }
 
     @Override
