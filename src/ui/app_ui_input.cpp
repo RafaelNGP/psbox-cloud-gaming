@@ -2160,14 +2160,23 @@ UiEvent AppUi::handleLocked(const NavInput& in, std::unique_lock<std::mutex>& lo
                 ev.reportWhat = error_;
             }
             break;
-        case Screen::Loft:
+        case Screen::Loft: {
             if (queuedLoftFadeStart_ != 0) return ev;
+            const bool hadLoftInput =
+                in.up || in.down || in.left || in.right || in.accept || in.back ||
+                in.square || in.triangle || in.l1 || in.r1 || in.l2 || in.r2 ||
+                in.options || in.esc || in.touchpad ||
+                std::abs(in.stickX) > 0.05f || std::abs(in.stickY) > 0.05f ||
+                std::abs(in.rawLX) > 0.15f || std::abs(in.rawLY) > 0.15f;
             if (loft_ && loft_->handleInput(in)) {
                 closeLoftLocked();
+                dirty_ = true;
+            } else if (hadLoftInput) {
+                dirty_ = true;
             }
-            dirty_ = true;
             ev = takeLoftSupportEvent(lock);
             return ev;
+        }
         default: break;
     }
     // Sign out: hold TOUCHPAD for 5 s on the home or error screen.

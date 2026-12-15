@@ -6633,7 +6633,7 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
         return;
     }
 
-    if (mode_ == Mode::TcgGame) {
+    if (mode_ == Mode::TcgGame && !(dualScreen_ && tcgUi_.isSupportOnly())) {
         // PSBox TCG runs in true edge-to-edge Full Screen (1920x1080) like PSBox Kart!
         tcgUi_.render(canvas, fonts_, nowSec);
         // Single unified Gold HUD overlay: shown ONLY on screens where Gold can be spent/earned via selling (BoosterShop, Album, Support)!
@@ -6665,9 +6665,16 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
     const bool inventoryOpen = mode_ == Mode::Inventory;
     const auto* pickup = inventoryOpen && !carryingActive_ && !confirmSellOpen_ ? nearestPickupItem() : nullptr;
     if (pickup && pickupBlocked(*pickup)) pickup = nullptr;
+    if (compact43_) {
+        // Skip the off-screen 16:9 sidebars on 4:3 handhelds (saves ~25% CPU fill & lighting work)
+        canvas.setClip({240, 0, 1440, 1080});
+    }
     renderer_.renderRoom(canvas, fonts_, map_, avatar_, activeStyle, activeAvatarCfg,
                          cameraX_, cameraY_, cameraZoom_, nowSec, showGrid, ghost,
                          &activeTableSides, inventoryOpen, pickup, mode_ == Mode::Explore);
+    if (compact43_) {
+        canvas.resetClip();
+    }
 
     const bool offloadUiToBottom = dualScreen_ && !isNonSupportMinigame();
 
@@ -9840,6 +9847,25 @@ void LoftScreen::renderDailyWheelModal(ui::Canvas& canvas, uint64_t nowMs, float
 
 bool LoftScreen::wantsSecondaryScreen() const {
     return dualScreen_ && !wantsSmartGlassWebView_ && !isNonSupportMinigame();
+}
+
+uint32_t LoftScreen::recommendedFrameIntervalMs() const {
+    if (!compact43_) return 16;
+    if (mode_ == Mode::KartGame) return 16; // 60 FPS for Mode-7 racing
+    if (mode_ == Mode::UnoGame || mode_ == Mode::PokerGame ||
+        (mode_ == Mode::TcgGame && !tcgUi_.isSupportOnly())) {
+        return 33; // 30 FPS smooth card animations
+    }
+    // When any menu is open on the bottom screen, the top room is static unless dirty_ triggers immediate redraw!
+    if (dualScreen_ && mode_ != Mode::Explore && mode_ != Mode::Inventory) {
+        return 250; // 4 FPS ambient clock/TV tick while letting CPU sleep
+    }
+    if (avatar_.isMoving() || carryingActive_ || !toastText_.empty() ||
+        avatar_.heldConsumable().active() || !avatar_.activeEmote().empty() ||
+        !pendingGoldCredits_.empty()) {
+        return 33; // 30 FPS smooth walking & placement on RK3568
+    }
+    return 200; // 5 FPS when standing idle in the Loft room
 }
 
 bool LoftScreen::needsSecondaryRedraw(uint64_t nowMs) const {

@@ -19,7 +19,10 @@ void AppUi::drawPads(Canvas& c) {
 bool AppUi::needsRedraw(uint64_t nowMs) const {
     std::lock_guard<std::mutex> lock(mutex_);
     if (screen_ == Screen::Streaming) return false;
-    if (screen_ == Screen::Loft) return dirty_ || nowMs - lastRender_ >= 16;
+    if (screen_ == Screen::Loft) {
+        const uint32_t interval = loft_ ? loft_->recommendedFrameIntervalMs() : 16u;
+        return dirty_ || (nowMs - lastRender_ >= interval);
+    }
     if (dirty_ || animating_) return true;
     if (mouseCursorVisible_ && nowMs >= mouseCursorVisibleUntil_) return true;
     // A desktop's toast came or went (the PS5 sends system notifications).

@@ -118,6 +118,7 @@ public:
     bool isDualScreen() const { return dualScreen_; }
     bool wantsSecondaryScreen() const;
     bool needsSecondaryRedraw(uint64_t nowMs) const;
+    uint32_t recommendedFrameIntervalMs() const;
     void renderSecondary(ui::Canvas& canvas, uint64_t nowMs);
     bool handleSecondaryTouch(const app::shell::TouchEvent& ev);
     bool isFullFrameMinigame() const {

@@ -9948,8 +9948,10 @@ void TcgUi::renderSupportOverlays(ui::Canvas& canvas, const ui::Fonts& fonts) co
         drawDecisionTray(canvas, panel, 11);
         fonts.bold.draw(canvas, tcgText("Escolha quanto apoiar"), 640 + dx, 384 + dy, 38, kTextPrimary);
         fonts.semibold.draw(canvas, tcgText(supportPilotCheckout_ ? "Piloto de R$ 1,00" : "R$ 1,00 a R$ 1.000,00"), 640 + dx, 445 + dy, 24, kTextSec);
-        const auto brl = [](int cents) {
-            return "R$ " + fmtDots(cents / 100) + "," + (cents % 100 < 10 ? "0" : "") + std::to_string(cents % 100);
+        const bool showBrlCode = (ui::language() != ui::Language::PortugueseBR);
+        const auto brl = [showBrlCode](int cents) {
+            return "R$ " + fmtDots(cents / 100) + "," + (cents % 100 < 10 ? "0" : "") + std::to_string(cents % 100) +
+                   (showBrlCode ? " BRL" : "");
         };
         const auto value = brl(supportAmountMinor_) + "  •  " + fmtDots(supportAmountMinor_) + " Gold";
         fonts.bold.draw(canvas, value, cw / 2 - fonts.bold.measure(value, 28) / 2, 523 + dy, 28, kTextPrimary);

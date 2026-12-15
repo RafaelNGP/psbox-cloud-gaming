@@ -117,9 +117,10 @@ public class SmartGlassActivity extends Activity {
                     if (webView != null) {
                         webView.setVisibility(View.VISIBLE);
                         webView.onResume();
+                        webView.resumeTimers();
                     }
                 }
-                handler.postDelayed(this, 80L);
+                handler.postDelayed(this, 120L);
                 return;
             }
             if (!nativeLayerVisible) {
@@ -128,6 +129,7 @@ public class SmartGlassActivity extends Activity {
                 if (webView != null) {
                     webView.setVisibility(View.GONE);
                     webView.onPause();
+                    webView.pauseTimers();
                 }
             }
             if (gen != lastSecondaryGen) {
@@ -142,7 +144,7 @@ public class SmartGlassActivity extends Activity {
                 } catch (UnsatisfiedLinkError ignored) {
                 }
             }
-            handler.postDelayed(this, 33L);
+            handler.postDelayed(this, 50L);
         }
     };
 
@@ -428,6 +430,7 @@ public class SmartGlassActivity extends Activity {
         }
         if (webView != null) {
             try {
+                webView.resumeTimers();
                 webView.stopLoading();
                 webView.loadUrl("about:blank");
                 webView.destroy();

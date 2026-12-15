@@ -1147,10 +1147,15 @@ void applyDynamicLighting(ui::Canvas& canvas,
     }
     const int cw = canvas.bufferWidth();
     const int ch = canvas.bufferHeight();
-    const int rx0 = std::max(0, region.x);
-    const int ry0 = std::max(0, region.y);
-    const int rx1 = std::min(cw, region.x + region.w);
-    const int ry1 = std::min(ch, region.y + region.h);
+    const ui::Rect cClip = canvas.clip();
+    const int clipX0 = std::max(0, cClip.x / s);
+    const int clipY0 = std::max(0, cClip.y / s);
+    const int clipX1 = std::min(cw, (cClip.x + cClip.w + s - 1) / s);
+    const int clipY1 = std::min(ch, (cClip.y + cClip.h + s - 1) / s);
+    const int rx0 = std::max(clipX0, region.x);
+    const int ry0 = std::max(clipY0, region.y);
+    const int rx1 = std::min(clipX1, region.x + region.w);
+    const int ry1 = std::min(clipY1, region.y + region.h);
     const int rw = rx1 - rx0;
     const int rh = ry1 - ry0;
     if (rw <= 0 || rh <= 0) return;
