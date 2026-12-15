@@ -1081,7 +1081,21 @@ bool coreStartup() {
         }
     }
     g_ui->setCaps(uiCaps());
-    g_core->canvas.emplace(display::kWidth, display::kHeight);
+    int uiScaleDiv = 1;
+    {
+        int physW = 0, physH = 0;
+        display::physicalSize(physW, physH);
+        if (physW > 0 && physH > 0) {
+            if (physW <= 640 && physH <= 360) uiScaleDiv = 3;
+            else if (physW <= 960 && physH <= 540) uiScaleDiv = 2;
+        }
+        if (uiScaleDiv > 1) {
+            XC_LOGI("display: capping UI canvas render to %ux%u (scaleDiv=%d for %dx%d screen)",
+                    display::kWidth / static_cast<unsigned>(uiScaleDiv),
+                    display::kHeight / static_cast<unsigned>(uiScaleDiv), uiScaleDiv, physW, physH);
+        }
+    }
+    g_core->canvas.emplace(display::kWidth, display::kHeight, ui::rgba(0, 0, 0, 0), uiScaleDiv);
     if (shell::caps().window && input::anyPadCaps().kind == input::PadKind::None) {
         ui::g_keyboardHints = true;
     }
@@ -2007,7 +2021,7 @@ bool Core::frame() {
         std::lock_guard<std::recursive_mutex> lock(display::frameMutex());
         if (g_ui->screen() != ui::Screen::Streaming) {
             crash::setStep("display.drawRgba");
-            display::drawRgba(canvas->data());
+            display::drawRgba(canvas->data(), canvas->bufferWidth(), canvas->bufferHeight());
             crash::setStep("display.present");
             display::present();  // paced by the next draw waiting for a free buffer
         }

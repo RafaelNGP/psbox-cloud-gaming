@@ -32,16 +32,30 @@ struct Rect {
 
 class Canvas {
 public:
-    Canvas(int w, int h, Color initialColor = rgba(0, 0, 0, 0)) : w_(w), h_(h), px_(static_cast<size_t>(w) * h, initialColor) { resetClip(); }
+    Canvas(int w, int h, Color initialColor = rgba(0, 0, 0, 0), int scaleDiv = 1)
+        : w_(w),
+          h_(h),
+          scaleDiv_(scaleDiv > 1 ? scaleDiv : 1),
+          bufW_((w + scaleDiv_ - 1) / scaleDiv_),
+          bufH_((h + scaleDiv_ - 1) / scaleDiv_),
+          px_(static_cast<size_t>(bufW_) * bufH_, initialColor) {
+        resetClip();
+    }
 
     int width() const { return w_; }
     int height() const { return h_; }
+    int bufferWidth() const { return bufW_; }
+    int bufferHeight() const { return bufH_; }
+    int scaleDiv() const { return scaleDiv_; }
     const uint32_t* data() const { return px_.data(); }
     uint32_t* data() { return px_.data(); }
 
     void setClip(Rect r);
     Rect clip() const { return clip_; }
-    void resetClip() { clip_ = {0, 0, w_, h_}; }
+    void resetClip() {
+        clip_ = {0, 0, w_, h_};
+        bufClip_ = {0, 0, bufW_, bufH_};
+    }
     void clearClip() { resetClip(); }
 
     void clear(Color c);
@@ -68,10 +82,14 @@ private:
     void blend(uint32_t& dst, Color src, uint32_t alpha /*0..255*/) const;
     // Coverage (0..255) of a rounded rectangle at pixel (px, py).
     static uint32_t cornerCoverage(Rect r, int radius, int px, int py);
+    Rect toBufRect(Rect r) const;
 
     int w_, h_;
+    int scaleDiv_;
+    int bufW_, bufH_;
     std::vector<uint32_t> px_;
     Rect clip_;
+    Rect bufClip_;
 };
 
 }  // namespace xc::ui

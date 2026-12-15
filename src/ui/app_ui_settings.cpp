@@ -2268,18 +2268,12 @@ void AppUi::drawColourPicker(Canvas& c) {
             }
         wheelValue_ = pickValue_;
     }
-    uint32_t* px = c.data();
-    for (int y = 0; y < 2 * R; ++y)
-        for (int x = 0; x < 2 * R; ++x) {
-            uint32_t w = wheel_[static_cast<size_t>(y * 2 * R + x)], a = w >> 24;
-            if (!a) continue;
-            uint32_t& d = px[static_cast<size_t>((cy - R + y) * kW + (cx - R + x))];
-            auto mix = [&](int shift) {
-                uint32_t s = w >> shift & 0xFF, t = d >> shift & 0xFF;
-                return ((s * a + t * (255 - a)) / 255) << shift;
-            };
-            d = mix(0) | mix(8) | mix(16) | 0xFF000000u;
-        }
+    Image wheelImg;
+    wheelImg.w = 2 * R;
+    wheelImg.h = 2 * R;
+    wheelImg.opaque = false;
+    wheelImg.px = wheel_;
+    c.drawImage(wheelImg, cx - R, cy - R);
     float kx = cx + pickU_ * R, ky = cy + pickV_ * R;  // the cursor
     c.strokeArc(kx, ky, 15, 3, 0, 6.2832f, rgba(0, 0, 0, 160));
     c.strokeArc(kx, ky, 12, 3, 0, 6.2832f, kWhite);

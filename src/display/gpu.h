@@ -46,7 +46,7 @@ bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV,
 // As display::videoSlots / waitVideoSlot.
 bool videoSlots(size_t bytes, uint8_t* out[2]);
 void waitVideoSlot(const uint8_t* p);
-bool drawRgba(const uint32_t* pixels);  // 1920x1080, 0xAABBGGRR
+bool drawRgba(const uint32_t* pixels, int w = 1920, int h = 1080);  // 0xAABBGGRR
 void present();
 
 // As display::setOverlay / setSharpness.

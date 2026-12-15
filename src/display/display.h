@@ -22,9 +22,9 @@ void shutdown();
 std::recursive_mutex& frameMutex();
 void present();
 
-// Copies a linear 1920x1080 RGBA (0xAABBGGRR) image to the back buffer
-// (multi-threaded). Call present() afterwards.
-void drawRgba(const uint32_t* pixels);
+// Copies a linear RGBA (0xAABBGGRR) UI image (w x h, default 1920x1080) to the
+// back buffer (multi-threaded). Call present() afterwards.
+void drawRgba(const uint32_t* pixels, int w = kWidth, int h = kHeight);
 
 // Each pass of the main loop, on the menus and while streaming (main
 // thread). Where the frames are drawn by the main thread alone (the

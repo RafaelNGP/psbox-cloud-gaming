@@ -32,7 +32,7 @@ bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV, in
     if (!y || !uv || width <= 0 || height <= 0 || strideY < width || strideUV < width) return false;
     return true;
 }
-void drawRgba(const uint32_t*) {}
+void drawRgba(const uint32_t*, int, int) {}
 void pump() {}
 void idleWait(uint32_t ms) { platform::sleepMs(ms); }
 void setOverlay(const uint32_t*, int, int, int, int, uint8_t) {}

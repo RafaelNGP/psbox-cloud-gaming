@@ -226,12 +226,17 @@ void blitScaledSubImage(ui::Canvas& canvas,
     const int sh = sy1 - sy0;
     if (sw <= 0 || sh <= 0) return;
 
-    int clipX0 = 0, clipY0 = 0, clipX1 = canvas.width(), clipY1 = canvas.height();
+    const int s = canvas.scaleDiv();
+    if (s > 1) {
+        dst = {dst.x / s, dst.y / s, std::max(1, (dst.x + dst.w) / s - dst.x / s),
+               std::max(1, (dst.y + dst.h) / s - dst.y / s)};
+    }
+    int clipX0 = 0, clipY0 = 0, clipX1 = canvas.bufferWidth(), clipY1 = canvas.bufferHeight();
     if (g_hasClip) {
-        clipX0 = std::max(clipX0, g_activeClip.x);
-        clipY0 = std::max(clipY0, g_activeClip.y);
-        clipX1 = std::min(clipX1, g_activeClip.x + g_activeClip.w);
-        clipY1 = std::min(clipY1, g_activeClip.y + g_activeClip.h);
+        clipX0 = std::max(clipX0, g_activeClip.x / s);
+        clipY0 = std::max(clipY0, g_activeClip.y / s);
+        clipX1 = std::min(clipX1, (g_activeClip.x + g_activeClip.w + s - 1) / s);
+        clipY1 = std::min(clipY1, (g_activeClip.y + g_activeClip.h + s - 1) / s);
     }
 
     const int x0 = std::max(clipX0, dst.x);
@@ -242,7 +247,7 @@ void blitScaledSubImage(ui::Canvas& canvas,
 
     uint32_t* __restrict__ canvasPx = canvas.data();
     const uint32_t* __restrict__ imgPx = img.px.data();
-    const int cw = canvas.width();
+    const int cw = canvas.bufferWidth();
     const int iw = img.w;
 
     for (int y = y0; y < y1; ++y) {
@@ -334,12 +339,20 @@ void drawEllipticalShadow(ui::Canvas& canvas, float cx, float cy, float rx, floa
         strength = std::clamp(totalW * 1.35f, 0.28f, 1.30f);
     }
 
-    int clipX0 = 0, clipY0 = 0, clipX1 = canvas.width(), clipY1 = canvas.height();
+    const int s = canvas.scaleDiv();
+    if (s > 1) {
+        const float invS = 1.0f / static_cast<float>(s);
+        cx *= invS;
+        cy *= invS;
+        rx = std::max(1.0f, rx * invS);
+        ry = std::max(1.0f, ry * invS);
+    }
+    int clipX0 = 0, clipY0 = 0, clipX1 = canvas.bufferWidth(), clipY1 = canvas.bufferHeight();
     if (g_hasClip) {
-        clipX0 = std::max(clipX0, g_activeClip.x);
-        clipY0 = std::max(clipY0, g_activeClip.y);
-        clipX1 = std::min(clipX1, g_activeClip.x + g_activeClip.w);
-        clipY1 = std::min(clipY1, g_activeClip.y + g_activeClip.h);
+        clipX0 = std::max(clipX0, g_activeClip.x / s);
+        clipY0 = std::max(clipY0, g_activeClip.y / s);
+        clipX1 = std::min(clipX1, (g_activeClip.x + g_activeClip.w + s - 1) / s);
+        clipY1 = std::min(clipY1, (g_activeClip.y + g_activeClip.h + s - 1) / s);
     }
     const int x0 = std::max(clipX0, static_cast<int>(std::floor(cx - rx)));
     const int y0 = std::max(clipY0, static_cast<int>(std::floor(cy - ry)));
@@ -350,7 +363,7 @@ void drawEllipticalShadow(ui::Canvas& canvas, float cx, float cy, float rx, floa
     const float invRx2 = 1.0f / (rx * rx);
     const float invRy2 = 1.0f / (ry * ry);
     uint32_t* px = canvas.data();
-    const int cw = canvas.width();
+    const int cw = canvas.bufferWidth();
     const uint32_t maxA = static_cast<uint32_t>(std::clamp(static_cast<int>(std::lround((78.0f * strength * alpha) / 255.0f)), 0, 140));
     for (int y = y0; y < y1; ++y) {
         const float dy = (static_cast<float>(y) + 0.5f - cy);
@@ -1125,8 +1138,15 @@ void applyDynamicLighting(ui::Canvas& canvas,
                           ui::Rect region,
                           const std::vector<LightSource>& lights,
                           bool subtleVignette) {
-    const int cw = canvas.width();
-    const int ch = canvas.height();
+    const int s = canvas.scaleDiv();
+    const float invS = 1.0f / static_cast<float>(s);
+    if (s > 1) {
+        region = {region.x / s, region.y / s,
+                  std::max(0, (region.x + region.w + s - 1) / s - region.x / s),
+                  std::max(0, (region.y + region.h + s - 1) / s - region.y / s)};
+    }
+    const int cw = canvas.bufferWidth();
+    const int ch = canvas.bufferHeight();
     const int rx0 = std::max(0, region.x);
     const int ry0 = std::max(0, region.y);
     const int rx1 = std::min(cw, region.x + region.w);
@@ -1178,13 +1198,16 @@ void applyDynamicLighting(ui::Canvas& canvas,
     };
 
     for (const LightSource& ls : lights) {
-        if (ls.radius <= 1.0f || ls.intensity <= 0.01f) continue;
-        const float invRad2 = 1.0f / (ls.radius * ls.radius);
+        const float lsX = ls.x * invS;
+        const float lsY = ls.y * invS;
+        const float lsRadius = ls.radius * invS;
+        if (lsRadius <= 1.0f || ls.intensity <= 0.01f) continue;
+        const float invRad2 = 1.0f / (lsRadius * lsRadius);
 
-        const int gx0 = std::max(0, static_cast<int>(std::floor((ls.x - ls.radius - rx0) / kStep)));
-        const int gy0 = std::max(0, static_cast<int>(std::floor((ls.y - ls.radius - ry0) / kStep)));
-        const int gx1 = std::min(gw - 1, static_cast<int>(std::ceil((ls.x + ls.radius - rx0) / kStep)));
-        const int gy1 = std::min(gh - 1, static_cast<int>(std::ceil((ls.y + ls.radius - ry0) / kStep)));
+        const int gx0 = std::max(0, static_cast<int>(std::floor((lsX - lsRadius - rx0) / kStep)));
+        const int gy0 = std::max(0, static_cast<int>(std::floor((lsY - lsRadius - ry0) / kStep)));
+        const int gx1 = std::min(gw - 1, static_cast<int>(std::ceil((lsX + lsRadius - rx0) / kStep)));
+        const int gy1 = std::min(gh - 1, static_cast<int>(std::ceil((lsY + lsRadius - ry0) / kStep)));
         if (gx0 > gx1 || gy0 > gy1) continue;
 
         const float nr = static_cast<float>(ls.r) / 255.0f;
@@ -1211,11 +1234,11 @@ void applyDynamicLighting(ui::Canvas& canvas,
         const float gB = std::max(0.0f, nb - chromFloor) * addPower;
 
         for (int gy = gy0; gy <= gy1; ++gy) {
-            const float py = static_cast<float>(ry0 + gy * kStep) - ls.y;
+            const float py = static_cast<float>(ry0 + gy * kStep) - lsY;
             const float py2 = py * py;
             LightNode* row = &s_grid[static_cast<size_t>(gy) * gw];
             for (int gx = gx0; gx <= gx1; ++gx) {
-                const float px = static_cast<float>(rx0 + gx * kStep) - ls.x;
+                const float px = static_cast<float>(rx0 + gx * kStep) - lsX;
                 const float nd2 = (px * px + py2) * invRad2;
                 if (nd2 >= 1.0f) continue;
                 const float oneMinus = 1.0f - nd2;

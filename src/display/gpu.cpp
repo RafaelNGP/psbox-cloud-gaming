@@ -1535,13 +1535,28 @@ bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV,
     return true;
 }
 
-bool drawRgba(const uint32_t* pixels) {
+bool drawRgba(const uint32_t* pixels, int w, int h) {
+    if (!g.ready) return false;
+    const uint32_t uw = (w > 0 && static_cast<uint32_t>(w) <= kUiW) ? static_cast<uint32_t>(w) : kUiW;
+    const uint32_t uh = (h > 0 && static_cast<uint32_t>(h) <= kUiH) ? static_cast<uint32_t>(h) : kUiH;
+    if (g.ui.w != uw || g.ui.h != uh) {
+        if (g.fencePending) {
+            vkWaitForFences(g.device, 1, &g.fence, VK_TRUE, kGpuWaitNs);
+            g.fencePending = false;
+        }
+        vkDeviceWaitIdle(g.device);
+        destroyImage(g.ui);
+        const VkImageUsageFlags upload = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        if (!createImage(g.ui, VK_FORMAT_R8G8B8A8_UNORM, uw, uh, upload | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) return false;
+        writeSampled(g.easuUiSet, 0, g.ui.view, g.linear);
+        XC_LOGI("gpu: resized UI texture to %ux%u", uw, uh);
+    }
     if (!beginFrame(true)) return false;
-    std::memcpy(g.staging.map, pixels, kUiW * kUiH * 4);
-    copyToImage(g.staging, 0, kUiW, g.ui);
+    std::memcpy(g.staging.map, pixels, static_cast<size_t>(uw) * uh * 4);
+    copyToImage(g.staging, 0, uw, g.ui);
     memoryBarrier();
     // The menus' text and edges: a light RCAS after EASU.
-    recordUpscale(g.easuUiSet, kUiW, kUiH, 96, false);
+    recordUpscale(g.easuUiSet, uw, uh, 96, false);
     return true;
 }
 

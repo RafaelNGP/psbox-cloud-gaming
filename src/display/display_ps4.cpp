@@ -671,7 +671,7 @@ void present() {
     submitDone();
 }
 
-void drawRgba(const uint32_t* pixels) {
+void drawRgba(const uint32_t* pixels, int, int) {
     if (!pixels || g_videoHandle < 0) return;
     g_videoFlip = false;
     if (!acquireBuffer(true)) return;

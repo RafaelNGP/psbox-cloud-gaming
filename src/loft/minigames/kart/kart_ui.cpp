@@ -549,9 +549,14 @@ void drawShieldIcon(ui::Canvas& canvas, int cx, int cy, int size) {
 
 // Optional Retro SNES CRT Shader: subtle 270p scanlines + faint RGB phosphor warmth + soft TV corner vignette!
 void applyRetroCrtShader(ui::Canvas& canvas, ui::Rect box) {
+    const int s = canvas.scaleDiv();
+    if (s > 1) {
+        box = {box.x / s, box.y / s, std::max(0, (box.x + box.w + s - 1) / s - box.x / s),
+               std::max(0, (box.y + box.h + s - 1) / s - box.y / s)};
+    }
     uint32_t* px = canvas.data();
-    const int cw = canvas.width();
-    const int ch = canvas.height();
+    const int cw = canvas.bufferWidth();
+    const int ch = canvas.bufferHeight();
     const int x0 = std::max(0, box.x);
     const int y0 = std::max(0, box.y);
     const int x1 = std::min(cw, box.x + box.w);
@@ -1731,43 +1736,52 @@ void KartUi::renderMode7Background(ui::Canvas& canvas, ui::Rect box,
         }
     }
 
-    // 3. Blit internal Mode-7 framebuffer to Canvas::data() (4x integer fast path)
+    // 3. Blit internal Mode-7 framebuffer to Canvas::data() (integer fast path, respects Canvas::scaleDiv)
+    const int s = canvas.scaleDiv();
+    ui::Rect dstBox = box;
+    ui::Rect clip = canvas.clip();
+    if (s > 1) {
+        dstBox = {box.x / s, box.y / s, std::max(1, (box.x + box.w) / s - box.x / s),
+                  std::max(1, (box.y + box.h) / s - box.y / s)};
+        clip = {clip.x / s, clip.y / s, std::max(0, (clip.x + clip.w + s - 1) / s - clip.x / s),
+                std::max(0, (clip.y + clip.h + s - 1) / s - clip.y / s)};
+    }
     uint32_t* canvasPx = canvas.data();
-    const int stride = canvas.width();
-    const ui::Rect clip = canvas.clip();
-    const int dstX0 = std::max(box.x, clip.x);
-    const int dstY0 = std::max(box.y, clip.y);
-    const int dstX1 = std::min(box.x + box.w, clip.x + clip.w);
-    const int dstY1 = std::min(box.y + box.h, clip.y + clip.h);
+    const int stride = canvas.bufferWidth();
+    const int dstX0 = std::max(0, std::max(dstBox.x, clip.x));
+    const int dstY0 = std::max(0, std::max(dstBox.y, clip.y));
+    const int dstX1 = std::min(canvas.bufferWidth(), std::min(dstBox.x + dstBox.w, clip.x + clip.w));
+    const int dstY1 = std::min(canvas.bufferHeight(), std::min(dstBox.y + dstBox.h, clip.y + clip.h));
 
     if (dstX1 > dstX0 && dstY1 > dstY0) {
-        if (box.w == kIntW * kScale && box.h == kIntH * kScale && dstX0 == box.x && dstX1 == box.x + box.w) {
+        if (s == 1 && dstBox.w == kIntW * kScale && dstBox.h == kIntH * kScale && dstX0 == dstBox.x &&
+            dstX1 == dstBox.x + dstBox.w) {
             for (int sy = 0; sy < kIntH; ++sy) {
-                const int outY = box.y + sy * kScale;
+                const int outY = dstBox.y + sy * kScale;
                 if (outY + kScale <= dstY0 || outY >= dstY1) continue;
                 const uint32_t* srcRow = &mode7Fb_[static_cast<size_t>(sy) * static_cast<size_t>(kIntW)];
                 const int firstY = std::max(outY, dstY0);
                 const int lastY = std::min(outY + kScale, dstY1);
                 uint32_t* baseRow = canvasPx + static_cast<size_t>(firstY) * static_cast<size_t>(stride) +
-                                    static_cast<size_t>(box.x);
+                                    static_cast<size_t>(dstBox.x);
                 for (int sx = 0; sx < kIntW; ++sx) {
                     const uint32_t p = srcRow[sx];
                     uint32_t* dst4 = baseRow + sx * kScale;
                     dst4[0] = p; dst4[1] = p; dst4[2] = p; dst4[3] = p;
                 }
-                const size_t rowBytes = static_cast<size_t>(box.w) * sizeof(uint32_t);
+                const size_t rowBytes = static_cast<size_t>(dstBox.w) * sizeof(uint32_t);
                 for (int ry = firstY + 1; ry < lastY; ++ry) {
-                    std::memcpy(canvasPx + static_cast<size_t>(ry) * static_cast<size_t>(stride) + static_cast<size_t>(box.x),
+                    std::memcpy(canvasPx + static_cast<size_t>(ry) * static_cast<size_t>(stride) + static_cast<size_t>(dstBox.x),
                                 baseRow, rowBytes);
                 }
             }
         } else {
             for (int dy = dstY0; dy < dstY1; ++dy) {
-                const int sy = ((dy - box.y) * kIntH) / std::max(1, box.h);
+                const int sy = ((dy - dstBox.y) * kIntH) / std::max(1, dstBox.h);
                 const uint32_t* srcRow = &mode7Fb_[static_cast<size_t>(sy) * static_cast<size_t>(kIntW)];
                 uint32_t* dstRow = canvasPx + static_cast<size_t>(dy) * static_cast<size_t>(stride);
                 for (int dx = dstX0; dx < dstX1; ++dx) {
-                    const int sx = ((dx - box.x) * kIntW) / std::max(1, box.w);
+                    const int sx = ((dx - dstBox.x) * kIntW) / std::max(1, dstBox.w);
                     dstRow[dx] = srcRow[sx];
                 }
             }

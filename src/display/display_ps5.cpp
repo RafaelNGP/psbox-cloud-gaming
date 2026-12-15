@@ -413,9 +413,9 @@ TilePool& tilePool() {
     return pool;
 }
 
-void drawRgba(const uint32_t* pixels) {
+void drawRgba(const uint32_t* pixels, int w, int h) {
     if (gpu::ready()) {
-        gpu::drawRgba(pixels);
+        gpu::drawRgba(pixels, w, h);
         return;
     }
     if (!g_mappedMemory) return;

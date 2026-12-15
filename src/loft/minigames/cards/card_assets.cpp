@@ -73,6 +73,10 @@ ui::Color unoBottomColor(CardColor c) {
 // Draws a smooth tilted (-26 deg) inner oval inside `inner` rect for classic UM card styling.
 void drawTiltedInnerOval(ui::Canvas& canvas, ui::Rect inner, ui::Color fillCol, ui::Color ringCol) {
     if (inner.w < 20 || inner.h < 28) return;
+    const int s = canvas.scaleDiv();
+    if (s > 1) {
+        inner = {inner.x / s, inner.y / s, std::max(1, inner.w / s), std::max(1, inner.h / s)};
+    }
     const float cx = static_cast<float>(inner.x) + static_cast<float>(inner.w) * 0.5f;
     const float cy = static_cast<float>(inner.y) + static_cast<float>(inner.h) * 0.5f;
     const float a = static_cast<float>(inner.w) * 0.42f;
@@ -85,11 +89,11 @@ void drawTiltedInnerOval(ui::Canvas& canvas, ui::Rect inner, ui::Color fillCol, 
     const float ringInner = 0.84f;
 
     const int x0 = std::max(0, inner.x + 2);
-    const int x1 = std::min(canvas.width() - 1, inner.x + inner.w - 3);
+    const int x1 = std::min(canvas.bufferWidth() - 1, inner.x + inner.w - 3);
     const int y0 = std::max(0, inner.y + 2);
-    const int y1 = std::min(canvas.height() - 1, inner.y + inner.h - 3);
+    const int y1 = std::min(canvas.bufferHeight() - 1, inner.y + inner.h - 3);
     uint32_t* dst = canvas.data();
-    const int stride = canvas.width();
+    const int stride = canvas.bufferWidth();
 
     const uint8_t fr = static_cast<uint8_t>(fillCol & 0xFFu);
     const uint8_t fg = static_cast<uint8_t>((fillCol >> 8) & 0xFFu);

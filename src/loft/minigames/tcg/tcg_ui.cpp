@@ -961,12 +961,13 @@ struct AlbumCatalogLayout {
 };
 
 void desaturateCanvasRect(ui::Canvas& canvas, ui::Rect r, float brightness = 0.56f) {
-    const int x0 = std::max(0, r.x);
-    const int y0 = std::max(0, r.y);
-    const int x1 = std::min(canvas.width(), r.x + r.w);
-    const int y1 = std::min(canvas.height(), r.y + r.h);
+    const int s = canvas.scaleDiv();
+    const int x0 = std::max(0, r.x / s);
+    const int y0 = std::max(0, r.y / s);
+    const int x1 = std::min(canvas.bufferWidth(), (r.x + r.w + s - 1) / s);
+    const int y1 = std::min(canvas.bufferHeight(), (r.y + r.h + s - 1) / s);
     uint32_t* px = canvas.data();
-    const int w = canvas.width();
+    const int w = canvas.bufferWidth();
     for (int y = y0; y < y1; ++y) {
         uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(w);
         for (int x = x0; x < x1; ++x) {
@@ -983,13 +984,17 @@ void desaturateCanvasRect(ui::Canvas& canvas, ui::Rect r, float brightness = 0.5
 }
 
 void desaturateCanvasCircle(ui::Canvas& canvas, int cx, int cy, int rad, float brightness = 0.62f) {
+    const int s = canvas.scaleDiv();
+    cx /= s;
+    cy /= s;
+    rad = std::max(1, rad / s);
     const int x0 = std::max(0, cx - rad);
     const int y0 = std::max(0, cy - rad);
-    const int x1 = std::min(canvas.width(), cx + rad + 1);
-    const int y1 = std::min(canvas.height(), cy + rad + 1);
+    const int x1 = std::min(canvas.bufferWidth(), cx + rad + 1);
+    const int y1 = std::min(canvas.bufferHeight(), cy + rad + 1);
     const int r2 = rad * rad;
     uint32_t* px = canvas.data();
-    const int w = canvas.width();
+    const int w = canvas.bufferWidth();
     for (int y = y0; y < y1; ++y) {
         const int dy = y - cy;
         uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(w);
@@ -1062,6 +1067,9 @@ void drawElementalToggleRibbon(ui::Canvas& canvas, ui::Rect r, uint8_t activeMas
         return (0xFFu << 24) | (rb << 16) | (rg << 8) | rr;
     };
 
+    const int sDiv = canvas.scaleDiv();
+    const int bw = canvas.bufferWidth();
+    const int bh = canvas.bufferHeight();
     const int cw = canvas.width();
     const int ch = canvas.height();
     uint32_t* px = canvas.data();
@@ -1071,20 +1079,22 @@ void drawElementalToggleRibbon(ui::Canvas& canvas, ui::Rect r, uint8_t activeMas
     const int shY1 = std::min(ch, r.y + r.h + 6);
     const int shX0 = std::max(0, r.x - 2);
     const int shX1 = std::min(cw, r.x + r.w + 4);
-    for (int y = shY0; y < shY1; ++y) {
+    for (int y = shY0; y < shY1; y += sDiv) {
         const float ly = static_cast<float>(y - (r.y + 3));
         const float dy = std::abs(ly - halfH);
         const float tTip = std::clamp(dy / halfH, 0.0f, 1.0f);
         const float leftEdge = static_cast<float>(r.x) + tTip * tipW;
         const float rightEdge = static_cast<float>(r.x + r.w) - tTip * tipW;
-        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(cw);
-        for (int x = shX0; x < shX1; ++x) {
+        const int by = y / sDiv;
+        if (by < 0 || by >= bh) continue;
+        uint32_t* row = px + static_cast<size_t>(by) * static_cast<size_t>(bw);
+        for (int x = shX0; x < shX1; x += sDiv) {
             const float fx = static_cast<float>(x);
             if (fx < leftEdge - 2.0f || fx > rightEdge + 2.0f) continue;
             const float edgeD = std::min({fx - (leftEdge - 2.0f), (rightEdge + 2.0f) - fx,
                                           static_cast<float>(shY1 - y), static_cast<float>(y - shY0 + 1)});
             const float a = std::clamp(edgeD * 0.25f, 0.0f, 0.45f);
-            row[x] = blendPx(row[x], 0, 0, 0, a);
+            row[x / sDiv] = blendPx(row[x / sDiv], 0, 0, 0, a);
         }
     }
 
@@ -1097,7 +1107,7 @@ void drawElementalToggleRibbon(ui::Canvas& canvas, ui::Rect r, uint8_t activeMas
     const float divHalfW = 1.65f;
     const float pulse = 0.5f + 0.5f * std::sin(nowSec * 5.0f);
 
-    for (int y = y0; y < y1; ++y) {
+    for (int y = y0; y < y1; y += sDiv) {
         const float ly = static_cast<float>(y - r.y) + 0.5f;
         const float vFrac = ly / static_cast<float>(r.h); // 0 = top, 1 = bottom
         const float dy = std::abs(ly - halfH);
@@ -1106,9 +1116,11 @@ void drawElementalToggleRibbon(ui::Canvas& canvas, ui::Rect r, uint8_t activeMas
         const float rightEdge = static_cast<float>(r.x + r.w) - tTip * tipW;
         // Diagonal boundary x-offset: shifts right toward top, left toward bottom
         const float diagShift = (0.5f - vFrac) * slant;
-        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(cw);
+        const int by = y / sDiv;
+        if (by < 0 || by >= bh) continue;
+        uint32_t* row = px + static_cast<size_t>(by) * static_cast<size_t>(bw);
 
-        for (int x = x0; x < x1; ++x) {
+        for (int x = x0; x < x1; x += sDiv) {
             const float fx = static_cast<float>(x) + 0.5f;
             const float dLeft = fx - leftEdge;
             const float dRight = rightEdge - fx;
@@ -1152,7 +1164,7 @@ void drawElementalToggleRibbon(ui::Canvas& canvas, ui::Rect r, uint8_t activeMas
                     bg = static_cast<uint8_t>(std::min(255.0f, bg + 55.0f * boost));
                     bb = static_cast<uint8_t>(std::min(255.0f, bb + 18.0f * boost));
                 }
-                row[x] = blendPx(row[x], br, bg, bb, cov);
+                row[x / sDiv] = blendPx(row[x / sDiv], br, bg, bb, cov);
                 continue;
             }
 
@@ -1165,7 +1177,7 @@ void drawElementalToggleRibbon(ui::Canvas& canvas, ui::Rect r, uint8_t activeMas
                 if (minDivDist > divHalfW - 0.65f) {
                     dr = 52; dg = 38; db = 18;
                 }
-                row[x] = blendPx(row[x], dr, dg, db, cov);
+                row[x / sDiv] = blendPx(row[x / sDiv], dr, dg, db, cov);
                 continue;
             }
 
@@ -1205,7 +1217,7 @@ void drawElementalToggleRibbon(ui::Canvas& canvas, ui::Rect r, uint8_t activeMas
                 fb = static_cast<uint8_t>(fb * (1.0f - gA) + 71.0f * gA);
             }
 
-            row[x] = blendPx(row[x], fr, fg, fb, cov);
+            row[x / sDiv] = blendPx(row[x / sDiv], fr, fg, fb, cov);
         }
     }
 
@@ -1308,6 +1320,9 @@ void drawCardTypeToggleRibbon(ui::Canvas& canvas, ui::Rect r, uint8_t activeMask
         return (0xFFu << 24) | (rb << 16) | (rg << 8) | rr;
     };
 
+    const int sDiv = canvas.scaleDiv();
+    const int bw = canvas.bufferWidth();
+    const int bh = canvas.bufferHeight();
     const int cw = canvas.width();
     const int ch = canvas.height();
     uint32_t* px = canvas.data();
@@ -1317,20 +1332,22 @@ void drawCardTypeToggleRibbon(ui::Canvas& canvas, ui::Rect r, uint8_t activeMask
     const int shY1 = std::min(ch, r.y + r.h + 5);
     const int shX0 = std::max(0, r.x - 2);
     const int shX1 = std::min(cw, r.x + r.w + 4);
-    for (int y = shY0; y < shY1; ++y) {
+    for (int y = shY0; y < shY1; y += sDiv) {
         const float ly = static_cast<float>(y - (r.y + 3));
         const float dy = std::abs(ly - halfH);
         const float tTip = std::clamp(dy / halfH, 0.0f, 1.0f);
         const float leftEdge = static_cast<float>(r.x) + tTip * tipW;
         const float rightEdge = static_cast<float>(r.x + r.w) - tTip * tipW;
-        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(cw);
-        for (int x = shX0; x < shX1; ++x) {
+        const int by = y / sDiv;
+        if (by < 0 || by >= bh) continue;
+        uint32_t* row = px + static_cast<size_t>(by) * static_cast<size_t>(bw);
+        for (int x = shX0; x < shX1; x += sDiv) {
             const float fx = static_cast<float>(x);
             if (fx < leftEdge - 2.0f || fx > rightEdge + 2.0f) continue;
             const float edgeD = std::min({fx - (leftEdge - 2.0f), (rightEdge + 2.0f) - fx,
                                           static_cast<float>(shY1 - y), static_cast<float>(y - shY0 + 1)});
             const float a = std::clamp(edgeD * 0.25f, 0.0f, 0.42f);
-            row[x] = blendPx(row[x], 0, 0, 0, a);
+            row[x / sDiv] = blendPx(row[x / sDiv], 0, 0, 0, a);
         }
     }
 
@@ -1343,7 +1360,7 @@ void drawCardTypeToggleRibbon(ui::Canvas& canvas, ui::Rect r, uint8_t activeMask
     const float divHalfW = 1.6f;
     const float pulse = 0.5f + 0.5f * std::sin(nowSec * 5.0f);
 
-    for (int y = y0; y < y1; ++y) {
+    for (int y = y0; y < y1; y += sDiv) {
         const float ly = static_cast<float>(y - r.y) + 0.5f;
         const float vFrac = ly / static_cast<float>(r.h);
         const float dy = std::abs(ly - halfH);
@@ -1351,9 +1368,11 @@ void drawCardTypeToggleRibbon(ui::Canvas& canvas, ui::Rect r, uint8_t activeMask
         const float leftEdge = static_cast<float>(r.x) + tTip * tipW;
         const float rightEdge = static_cast<float>(r.x + r.w) - tTip * tipW;
         const float diagShift = (0.5f - vFrac) * slant;
-        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(cw);
+        const int by = y / sDiv;
+        if (by < 0 || by >= bh) continue;
+        uint32_t* row = px + static_cast<size_t>(by) * static_cast<size_t>(bw);
 
-        for (int x = x0; x < x1; ++x) {
+        for (int x = x0; x < x1; x += sDiv) {
             const float fx = static_cast<float>(x) + 0.5f;
             const float dLeft = fx - leftEdge;
             const float dRight = rightEdge - fx;
@@ -1386,7 +1405,7 @@ void drawCardTypeToggleRibbon(ui::Canvas& canvas, ui::Rect r, uint8_t activeMask
                     bg = static_cast<uint8_t>(std::min(255.0f, bg + 55.0f * boost));
                     bb = static_cast<uint8_t>(std::min(255.0f, bb + 18.0f * boost));
                 }
-                row[x] = blendPx(row[x], br, bg, bb, cov);
+                row[x / sDiv] = blendPx(row[x / sDiv], br, bg, bb, cov);
                 continue;
             }
 
@@ -1396,7 +1415,7 @@ void drawCardTypeToggleRibbon(ui::Canvas& canvas, ui::Rect r, uint8_t activeMask
                 uint8_t dg = brightSide ? 194 : 128;
                 uint8_t db = brightSide ? 106 : 56;
                 if (minDivDist > divHalfW - 0.6f) { dr = 52; dg = 38; db = 18; }
-                row[x] = blendPx(row[x], dr, dg, db, cov);
+                row[x / sDiv] = blendPx(row[x / sDiv], dr, dg, db, cov);
                 continue;
             }
 
@@ -1428,7 +1447,7 @@ void drawCardTypeToggleRibbon(ui::Canvas& canvas, ui::Rect r, uint8_t activeMask
                 fg = static_cast<uint8_t>(fg * (1.0f - gA) + 224.0f * gA);
                 fb = static_cast<uint8_t>(fb * (1.0f - gA) + 71.0f * gA);
             }
-            row[x] = blendPx(row[x], fr, fg, fb, cov);
+            row[x / sDiv] = blendPx(row[x / sDiv], fr, fg, fb, cov);
         }
     }
 
@@ -1481,6 +1500,9 @@ void drawTextToggleRibbon(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect r
         return (0xFFu << 24) | (rb << 16) | (rg << 8) | rr;
     };
 
+    const int sDiv = canvas.scaleDiv();
+    const int bw = canvas.bufferWidth();
+    const int bh = canvas.bufferHeight();
     const int cw = canvas.width();
     const int ch = canvas.height();
     uint32_t* px = canvas.data();
@@ -1493,19 +1515,21 @@ void drawTextToggleRibbon(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect r
     const int shY1 = std::min(ch, r.y + r.h + 5);
     const int shX0 = std::max(0, r.x - 2);
     const int shX1 = std::min(cw, r.x + r.w + 4);
-    for (int y = shY0; y < shY1; ++y) {
+    for (int y = shY0; y < shY1; y += sDiv) {
         const float ly = static_cast<float>(y - (r.y + 3));
         const float dy = std::abs(ly - halfH);
         const float tTip = std::clamp(dy / halfH, 0.0f, 1.0f);
         const float leftEdge = static_cast<float>(r.x) + tTip * tipW;
         const float rightEdge = static_cast<float>(r.x + r.w) - tTip * tipW;
-        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(cw);
-        for (int x = shX0; x < shX1; ++x) {
+        const int by = y / sDiv;
+        if (by < 0 || by >= bh) continue;
+        uint32_t* row = px + static_cast<size_t>(by) * static_cast<size_t>(bw);
+        for (int x = shX0; x < shX1; x += sDiv) {
             const float fx = static_cast<float>(x);
             if (fx < leftEdge - 2.0f || fx > rightEdge + 2.0f) continue;
             const float edgeD = std::min({fx - (leftEdge - 2.0f), (rightEdge + 2.0f) - fx,
                                           static_cast<float>(shY1 - y), static_cast<float>(y - shY0 + 1)});
-            row[x] = blendPx(row[x], 0, 0, 0, std::clamp(edgeD * 0.25f, 0.0f, 0.42f));
+            row[x / sDiv] = blendPx(row[x / sDiv], 0, 0, 0, std::clamp(edgeD * 0.25f, 0.0f, 0.42f));
         }
     }
 
@@ -1513,7 +1537,7 @@ void drawTextToggleRibbon(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect r
     const int y1 = std::min(ch, r.y + r.h);
     const int x0 = std::max(0, r.x);
     const int x1 = std::min(cw, r.x + r.w);
-    for (int y = y0; y < y1; ++y) {
+    for (int y = y0; y < y1; y += sDiv) {
         const float ly = static_cast<float>(y - r.y) + 0.5f;
         const float vFrac = ly / static_cast<float>(r.h);
         const float dy = std::abs(ly - halfH);
@@ -1521,9 +1545,11 @@ void drawTextToggleRibbon(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect r
         const float leftEdge = static_cast<float>(r.x) + tTip * tipW;
         const float rightEdge = static_cast<float>(r.x + r.w) - tTip * tipW;
         const float diagShift = (0.5f - vFrac) * slant;
-        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(cw);
+        const int by = y / sDiv;
+        if (by < 0 || by >= bh) continue;
+        uint32_t* row = px + static_cast<size_t>(by) * static_cast<size_t>(bw);
 
-        for (int x = x0; x < x1; ++x) {
+        for (int x = x0; x < x1; x += sDiv) {
             const float fx = static_cast<float>(x) + 0.5f;
             const float dOuter = std::min({(fx - leftEdge) * 0.80f, (rightEdge - fx) * 0.80f, ly, static_cast<float>(r.h) - ly});
             if (dOuter <= 0.0f) continue;
@@ -1551,7 +1577,7 @@ void drawTextToggleRibbon(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect r
                     bg = static_cast<uint8_t>(std::min(255.0f, bg + 55.0f * boost));
                     bb = static_cast<uint8_t>(std::min(255.0f, bb + 18.0f * boost));
                 }
-                row[x] = blendPx(row[x], br, bg, bb, cov);
+                row[x / sDiv] = blendPx(row[x / sDiv], br, bg, bb, cov);
                 continue;
             }
             if (minDivDist < divHalfW) {
@@ -1560,7 +1586,7 @@ void drawTextToggleRibbon(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect r
                 uint8_t dg = brightSide ? 194 : 128;
                 uint8_t db = brightSide ? 106 : 56;
                 if (minDivDist > divHalfW - 0.6f) { dr = 52; dg = 38; db = 18; }
-                row[x] = blendPx(row[x], dr, dg, db, cov);
+                row[x / sDiv] = blendPx(row[x / sDiv], dr, dg, db, cov);
                 continue;
             }
 
@@ -1592,7 +1618,7 @@ void drawTextToggleRibbon(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect r
                 fg = static_cast<uint8_t>(fg * (1.0f - gA) + 224.0f * gA);
                 fb = static_cast<uint8_t>(fb * (1.0f - gA) + 71.0f * gA);
             }
-            row[x] = blendPx(row[x], fr, fg, fb, cov);
+            row[x / sDiv] = blendPx(row[x / sDiv], fr, fg, fb, cov);
         }
     }
 
@@ -1641,6 +1667,9 @@ void drawSplitActionRibbon(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect 
         return (0xFFu << 24) | (rb << 16) | (rg << 8) | rr;
     };
 
+    const int sDiv = canvas.scaleDiv();
+    const int bw = canvas.bufferWidth();
+    const int bh = canvas.bufferHeight();
     const int cw = canvas.width();
     const int ch = canvas.height();
     uint32_t* px = canvas.data();
@@ -1653,18 +1682,20 @@ void drawSplitActionRibbon(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect 
     const int shY1 = std::min(ch, r.y + r.h + 6);
     const int shX0 = std::max(0, r.x - 2);
     const int shX1 = std::min(cw, r.x + r.w + 4);
-    for (int y = shY0; y < shY1; ++y) {
+    for (int y = shY0; y < shY1; y += sDiv) {
         const float ly = static_cast<float>(y - (r.y + 3));
         const float tTip = std::clamp(std::abs(ly - halfH) / halfH, 0.0f, 1.0f);
         const float leftEdge = static_cast<float>(r.x) + tTip * tipW;
         const float rightEdge = static_cast<float>(r.x + r.w) - tTip * tipW;
-        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(cw);
-        for (int x = shX0; x < shX1; ++x) {
+        const int by = y / sDiv;
+        if (by < 0 || by >= bh) continue;
+        uint32_t* row = px + static_cast<size_t>(by) * static_cast<size_t>(bw);
+        for (int x = shX0; x < shX1; x += sDiv) {
             const float fx = static_cast<float>(x);
             if (fx < leftEdge - 2.0f || fx > rightEdge + 2.0f) continue;
             const float edgeD = std::min({fx - (leftEdge - 2.0f), (rightEdge + 2.0f) - fx,
                                           static_cast<float>(shY1 - y), static_cast<float>(y - shY0 + 1)});
-            row[x] = blendPx(row[x], 0, 0, 0, std::clamp(edgeD * 0.25f, 0.0f, 0.45f));
+            row[x / sDiv] = blendPx(row[x / sDiv], 0, 0, 0, std::clamp(edgeD * 0.25f, 0.0f, 0.45f));
         }
     }
 
@@ -1672,16 +1703,18 @@ void drawSplitActionRibbon(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect 
     const int y1 = std::min(ch, r.y + r.h);
     const int x0 = std::max(0, r.x);
     const int x1 = std::min(cw, r.x + r.w);
-    for (int y = y0; y < y1; ++y) {
+    for (int y = y0; y < y1; y += sDiv) {
         const float ly = static_cast<float>(y - r.y) + 0.5f;
         const float vFrac = ly / static_cast<float>(r.h);
         const float tTip = std::clamp(std::abs(ly - halfH) / halfH, 0.0f, 1.0f);
         const float leftEdge = static_cast<float>(r.x) + tTip * tipW;
         const float rightEdge = static_cast<float>(r.x + r.w) - tTip * tipW;
         const float divX = midX + (0.5f - vFrac) * slant;
-        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(cw);
+        const int by = y / sDiv;
+        if (by < 0 || by >= bh) continue;
+        uint32_t* row = px + static_cast<size_t>(by) * static_cast<size_t>(bw);
 
-        for (int x = x0; x < x1; ++x) {
+        for (int x = x0; x < x1; x += sDiv) {
             const float fx = static_cast<float>(x) + 0.5f;
             const float dOuter = std::min({(fx - leftEdge) * 0.80f, (rightEdge - fx) * 0.80f, ly, static_cast<float>(r.h) - ly});
             if (dOuter <= 0.0f) continue;
@@ -1702,7 +1735,7 @@ void drawSplitActionRibbon(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect 
                     bg = static_cast<uint8_t>(std::min(255.0f, bg + 55.0f * boost));
                     bb = static_cast<uint8_t>(std::min(255.0f, bb + 18.0f * boost));
                 }
-                row[x] = blendPx(row[x], br, bg, bb, cov);
+                row[x / sDiv] = blendPx(row[x / sDiv], br, bg, bb, cov);
                 continue;
             }
             if (divDist < divHalfW) {
@@ -1711,7 +1744,7 @@ void drawSplitActionRibbon(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect 
                 uint8_t dg = brightSide ? 198 : 130;
                 uint8_t db = brightSide ? 110 : 58;
                 if (divDist > divHalfW - 0.6f) { dr = 52; dg = 38; db = 18; }
-                row[x] = blendPx(row[x], dr, dg, db, cov);
+                row[x / sDiv] = blendPx(row[x / sDiv], dr, dg, db, cov);
                 continue;
             }
 
@@ -1756,7 +1789,7 @@ void drawSplitActionRibbon(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect 
                 fg = static_cast<uint8_t>(fg * (1.0f - gA) + 224.0f * gA);
                 fb = static_cast<uint8_t>(fb * (1.0f - gA) + 71.0f * gA);
             }
-            row[x] = blendPx(row[x], fr, fg, fb, cov);
+            row[x / sDiv] = blendPx(row[x / sDiv], fr, fg, fb, cov);
         }
     }
 
@@ -1801,6 +1834,9 @@ void drawAlbumInspectSellSplit(ui::Canvas& canvas, const ui::Fonts& fonts, ui::R
         return (0xFFu << 24) | (rb << 16) | (rg << 8) | rr;
     };
 
+    const int sDiv = canvas.scaleDiv();
+    const int bw = canvas.bufferWidth();
+    const int bh = canvas.bufferHeight();
     const int cw = canvas.width();
     const int ch = canvas.height();
     uint32_t* px = canvas.data();
@@ -1813,18 +1849,20 @@ void drawAlbumInspectSellSplit(ui::Canvas& canvas, const ui::Fonts& fonts, ui::R
     const int shY1 = std::min(ch, r.y + r.h + 6);
     const int shX0 = std::max(0, r.x - 2);
     const int shX1 = std::min(cw, r.x + r.w + 4);
-    for (int y = shY0; y < shY1; ++y) {
+    for (int y = shY0; y < shY1; y += sDiv) {
         const float ly = static_cast<float>(y - (r.y + 3));
         const float tTip = std::clamp(std::abs(ly - halfH) / halfH, 0.0f, 1.0f);
         const float leftEdge = static_cast<float>(r.x) + tTip * tipW;
         const float rightEdge = static_cast<float>(r.x + r.w) - tTip * tipW;
-        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(cw);
-        for (int x = shX0; x < shX1; ++x) {
+        const int by = y / sDiv;
+        if (by < 0 || by >= bh) continue;
+        uint32_t* row = px + static_cast<size_t>(by) * static_cast<size_t>(bw);
+        for (int x = shX0; x < shX1; x += sDiv) {
             const float fx = static_cast<float>(x);
             if (fx < leftEdge - 2.0f || fx > rightEdge + 2.0f) continue;
             const float edgeD = std::min({fx - (leftEdge - 2.0f), (rightEdge + 2.0f) - fx,
                                           static_cast<float>(shY1 - y), static_cast<float>(y - shY0 + 1)});
-            row[x] = blendPx(row[x], 0, 0, 0, std::clamp(edgeD * 0.25f, 0.0f, 0.45f));
+            row[x / sDiv] = blendPx(row[x / sDiv], 0, 0, 0, std::clamp(edgeD * 0.25f, 0.0f, 0.45f));
         }
     }
 
@@ -1832,7 +1870,7 @@ void drawAlbumInspectSellSplit(ui::Canvas& canvas, const ui::Fonts& fonts, ui::R
     const int y1 = std::min(ch, r.y + r.h);
     const int x0 = std::max(0, r.x);
     const int x1 = std::min(cw, r.x + r.w);
-    for (int y = y0; y < y1; ++y) {
+    for (int y = y0; y < y1; y += sDiv) {
         const float ly = static_cast<float>(y - r.y) + 0.5f;
         const float vFrac = ly / static_cast<float>(r.h);
         const float tTip = std::clamp(std::abs(ly - halfH) / halfH, 0.0f, 1.0f);
@@ -1840,9 +1878,11 @@ void drawAlbumInspectSellSplit(ui::Canvas& canvas, const ui::Fonts& fonts, ui::R
         const float rightEdge = static_cast<float>(r.x + r.w) - tTip * tipW;
         const float divX = splitX + (0.5f - vFrac) * slant;
         const float rightSpan = std::max(1.0f, rightEdge - divX);
-        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(cw);
+        const int by = y / sDiv;
+        if (by < 0 || by >= bh) continue;
+        uint32_t* row = px + static_cast<size_t>(by) * static_cast<size_t>(bw);
 
-        for (int x = x0; x < x1; ++x) {
+        for (int x = x0; x < x1; x += sDiv) {
             const float fx = static_cast<float>(x) + 0.5f;
             const float dOuter = std::min({(fx - leftEdge) * 0.80f, (rightEdge - fx) * 0.80f, ly, static_cast<float>(r.h) - ly});
             if (dOuter <= 0.0f) continue;
@@ -1863,7 +1903,7 @@ void drawAlbumInspectSellSplit(ui::Canvas& canvas, const ui::Fonts& fonts, ui::R
                     bg = static_cast<uint8_t>(std::min(255.0f, bg + 55.0f * boost));
                     bb = static_cast<uint8_t>(std::min(255.0f, bb + 18.0f * boost));
                 }
-                row[x] = blendPx(row[x], br, bg, bb, cov);
+                row[x / sDiv] = blendPx(row[x / sDiv], br, bg, bb, cov);
                 continue;
             }
             if (divDist < divHalfW) {
@@ -1872,7 +1912,7 @@ void drawAlbumInspectSellSplit(ui::Canvas& canvas, const ui::Fonts& fonts, ui::R
                 uint8_t dg = brightSide ? 198 : 130;
                 uint8_t db = brightSide ? 110 : 58;
                 if (divDist > divHalfW - 0.6f) { dr = 52; dg = 38; db = 18; }
-                row[x] = blendPx(row[x], dr, dg, db, cov);
+                row[x / sDiv] = blendPx(row[x / sDiv], dr, dg, db, cov);
                 continue;
             }
 
@@ -1928,7 +1968,7 @@ void drawAlbumInspectSellSplit(ui::Canvas& canvas, const ui::Fonts& fonts, ui::R
                 fg = static_cast<uint8_t>(fg * (1.0f - gA) + 224.0f * gA);
                 fb = static_cast<uint8_t>(fb * (1.0f - gA) + 71.0f * gA);
             }
-            row[x] = blendPx(row[x], fr, fg, fb, cov);
+            row[x / sDiv] = blendPx(row[x / sDiv], fr, fg, fb, cov);
         }
     }
 

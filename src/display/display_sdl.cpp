@@ -57,6 +57,7 @@ struct Overlay {
 SDL_Window* g_window = nullptr;
 SDL_Renderer* g_renderer = nullptr;
 SDL_Texture* g_uiTex = nullptr;
+int g_uiW = 0, g_uiH = 0;
 SDL_Texture* g_videoTex = nullptr;
 int g_videoW = 0, g_videoH = 0;
 SDL_Texture* g_overlayTex = nullptr;
@@ -141,7 +142,18 @@ void upload() {
     if (g_frontPending) {
         g_frontPending = false;
         if (g_front.kind == Kind::Menu) {
-            SDL_UpdateTexture(g_uiTex, nullptr, g_front.rgba.data(), static_cast<int>(kWidth * 4));
+            const int uw = g_front.width > 0 ? g_front.width : static_cast<int>(kWidth);
+            const int uh = g_front.height > 0 ? g_front.height : static_cast<int>(kHeight);
+            if (!g_uiTex || g_uiW != uw || g_uiH != uh) {
+                if (g_uiTex) SDL_DestroyTexture(g_uiTex);
+                g_uiTex = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, uw, uh);
+                if (g_uiTex) {
+                    SDL_SetTextureScaleMode(g_uiTex, SDL_SCALEMODE_LINEAR);
+                    g_uiW = uw;
+                    g_uiH = uh;
+                }
+            }
+            if (g_uiTex) SDL_UpdateTexture(g_uiTex, nullptr, g_front.rgba.data(), uw * 4);
         } else if (g_front.kind == Kind::Video && videoTexture(g_front.width, g_front.height)) {
             int cw = (g_front.width + 1) / 2;
             SDL_UpdateYUVTexture(g_videoTex, nullptr, g_front.y.data(), g_front.width, g_front.u.data(), cw,
@@ -202,7 +214,7 @@ void pollShown() {
 bool drawGpuFront() {
     if (g_suspended.load() || g_needSurfaceRecreate.load()) return false;
     if (g_front.kind == Kind::Menu) {
-        if (!gpu::drawRgba(g_front.rgba.data())) return false;
+        if (!gpu::drawRgba(g_front.rgba.data(), g_front.width, g_front.height)) return false;
     } else if (g_front.kind == Kind::Video) {
         int cw = (g_front.width + 1) / 2;
         bool drawn = g_front.nv12 ? gpu::drawNv12(g_front.y.data(), g_front.u.data(), g_front.width, cw * 2,
@@ -325,6 +337,8 @@ bool init(bool preferGpu) {
         return false;
     }
     SDL_SetTextureScaleMode(g_uiTex, SDL_SCALEMODE_LINEAR);
+    g_uiW = static_cast<int>(kWidth);
+    g_uiH = static_cast<int>(kHeight);
     XC_LOGI("display: SDL %d.%d.%d, video driver %s, renderer %s%s", SDL_VERSIONNUM_MAJOR(SDL_GetVersion()),
             SDL_VERSIONNUM_MINOR(SDL_GetVersion()), SDL_VERSIONNUM_MICRO(SDL_GetVersion()), SDL_GetCurrentVideoDriver(),
             SDL_GetRendererName(g_renderer), g_startFullscreen ? ", fullscreen" : "");
@@ -348,13 +362,17 @@ void shutdown() {
     g_mailbox = Frame{};
     g_mailboxFull = false;
     g_frontPending = g_overlayPending = false;
-    g_videoW = g_videoH = g_overlayW = g_overlayH = 0;
+    g_uiW = g_uiH = g_videoW = g_videoH = g_overlayW = g_overlayH = 0;
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
 
-void drawRgba(const uint32_t* pixels) {
+void drawRgba(const uint32_t* pixels, int w, int h) {
+    const int uw = w > 0 ? w : static_cast<int>(kWidth);
+    const int uh = h > 0 ? h : static_cast<int>(kHeight);
     g_back.kind = Kind::Menu;
-    g_back.rgba.assign(pixels, pixels + static_cast<size_t>(kWidth) * kHeight);
+    g_back.width = uw;
+    g_back.height = uh;
+    g_back.rgba.assign(pixels, pixels + static_cast<size_t>(uw) * uh);
 }
 
 bool videoSlots(size_t, uint8_t* out[2]) {
@@ -693,7 +711,7 @@ void sdlRendererReset() {
         return;
     }
     if (!onMainThread() || !g_renderer) return;
-    if (g_uiTex) { SDL_DestroyTexture(g_uiTex); g_uiTex = nullptr; }
+    if (g_uiTex) { SDL_DestroyTexture(g_uiTex); g_uiTex = nullptr; g_uiW = g_uiH = 0; }
     if (g_videoTex) { SDL_DestroyTexture(g_videoTex); g_videoTex = nullptr; g_videoW = g_videoH = 0; }
     if (g_overlayTex) { SDL_DestroyTexture(g_overlayTex); g_overlayTex = nullptr; g_overlayW = g_overlayH = 0; }
     if (g_readTex) { SDL_DestroyTexture(g_readTex); g_readTex = nullptr; }
