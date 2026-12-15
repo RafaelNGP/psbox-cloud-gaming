@@ -1222,10 +1222,11 @@ void AppUi::drawSettings(Canvas& c) {
     drawBackground(c);
     drawTopBar(c);
 
-    // Back button next to Settings title for touch navigation (Android touchscreen only)
-    const bool hasTouch = platform::hasTouchscreen();
+    // Back button next to Settings title for touch navigation (single-screen Android touchscreen only)
+    const int margin = compact43_ ? 264 : kMargin;
+    const bool hasTouch = platform::hasTouchscreen() && !compact43_;
     if (hasTouch) {
-        Rect backBtn{kMargin, 94, 52, 52};
+        Rect backBtn{margin, 94, 52, 52};
         c.fillRect(backBtn, rgba(255, 255, 255, 22), 16);
         c.strokeRect(backBtn, rgba(255, 255, 255, 50), 1, 16);
         float bx = backBtn.x + backBtn.w / 2.0f, by = backBtn.y + backBtn.h / 2.0f;
@@ -1233,9 +1234,9 @@ void AppUi::drawSettings(Canvas& c) {
         c.line(bx - 4.0f, by, bx + 4.0f, by + 9.0f, 3.0f, kWhite);
     }
 
-    fonts_.bold.draw(c, tr(Str::Settings), hasTouch ? (kMargin + 72) : kMargin, 116, 46, kWhite);
+    fonts_.bold.draw(c, tr(Str::Settings), hasTouch ? (margin + 72) : margin, 116, 46, kWhite);
     if (loading_ || trophySyncing_) {
-        drawLoadingBar(c, kW - kMargin - 480, 100, 480, lastRender_);
+        drawLoadingBar(c, (compact43_ ? 1656 : (kW - kMargin)) - 480, 100, 480, lastRender_);
     }
     const char* labels[kSettingRows] = {tr(Str::Language),      tr(Str::Resolution),    tr(Str::Region),
                                         tr(Str::Deadzone),      tr(Str::TriggerRumble), tr(Str::ConfirmButton),
@@ -1247,7 +1248,8 @@ void AppUi::drawSettings(Canvas& c) {
                                         tr(Str::VideoDecoder),  tr(Str::AudioHaptics),  tr(Str::AutomaticReports),
                                         tr(Str::ResetSettings), tr(Str::SyncTrophies),  tr(Str::RemoveTrophies),
                                         tr(Str::FpsLimit),      tr(Str::StoreCountry),  tr(Str::UiScale), "PSBox Loft"};
-    constexpr int kRowW = kSettingsRowW, kRowPx = kSettingsRowPx;
+    const int kRowW = compact43_ ? 1392 : kSettingsRowW;
+    constexpr int kRowPx = kSettingsRowPx;
     const int kRowH = settingsRowH(settings_.uiScale);
     const int kGap = settingsGap(settings_.uiScale);
     const int kGroupGap = settingsGroupGap(settings_.uiScale);
@@ -1255,10 +1257,10 @@ void AppUi::drawSettings(Canvas& c) {
     const int clipBottom = settingsClipBottom(settings_.uiScale);
     Rect rows[kAutoReconnectSetting+1];  // by row id
     int y = kListTop - static_cast<int>(std::lround(settingsScrollY_));
-    c.setClip({kMargin - 8, kClipTop, kRowW + 16, clipBottom - kClipTop});
+    c.setClip({margin - 8, kClipTop, kRowW + 16, clipBottom - kClipTop});
     for (const auto& [i, groupStart] : visibleSettingsRows(caps_)) {  // what caps_ rules out is hidden
         if (groupStart) y += kGroupGap;
-        Rect r{kMargin, y, kRowW, kRowH};
+        Rect r{margin, y, kRowW, kRowH};
         rows[i] = r;
         bool focused = i == settingsRow_;
         int ty = fonts_.semibold.centeredY(r.y, r.h, kRowPx);
@@ -1405,13 +1407,13 @@ void AppUi::drawSettings(Canvas& c) {
         const int descStep = fonts_.scaleMetric(26);
         int dy = (lines.size() > 1) ? (hintBaseline - descStep) : hintBaseline;
         for (const auto& line : lines) {
-            fonts_.regular.draw(c, line, kMargin, dy, 22, kDim);
+            fonts_.regular.draw(c, line, margin, dy, 22, kDim);
             dy += descStep;
         }
     }
 
-    // Web UI / Remote QR panel on the right side (x = 1310..1850)
-    if (tester_ == Tester::None && !pickerOpen_) {
+    // Web UI / Remote QR panel on the right side (x = 1310..1850; omitted on compact 4:3 dual-screen)
+    if (tester_ == Tester::None && !pickerOpen_ && !compact43_) {
         std::string qrUrl = !webUrl_.empty() ? webUrl_ : "http://" + platform::localIPv4() + ":8080";
         Rect panel{1310, 184, 540, 724};
         c.fillRect(panel, rgba(255, 255, 255, 14), 16);

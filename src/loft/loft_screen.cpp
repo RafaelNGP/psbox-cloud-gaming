@@ -369,15 +369,18 @@ void drawHudHintsRight(ui::Canvas& c, const ui::Fonts& fonts, int rightX, int cy
 }
 
 // Geometry helpers shared between render*() and handlePointer()
-ui::Rect startMenuRect(int cw, int ch) {
+ui::Rect startMenuRect(int cw, int ch, bool compact43 = false) {
     (void)ch;
-    return {cw - 384, 110, 344, 548};
+    const int w = compact43 ? 420 : 344;
+    const int x = compact43 ? (1656 - w) : (cw - 384);
+    return {x, 110, w, 548};
 }
 
-ui::Rect inventoryDrawerRect(int cw, int ch, size_t count) {
-    int w = 340;
+ui::Rect inventoryDrawerRect(int cw, int ch, size_t count, bool compact43 = false) {
+    int w = compact43 ? 420 : 340;
     int h = std::min({760, ch - 172, 146 + 44 * std::clamp(static_cast<int>(count), 2, 14)});
-    return {cw - w - 24, 92, w, h};
+    int rightEdge = compact43 ? 1656 : (cw - 24);
+    return {rightEdge - w, 92, w, h};
 }
 
 ui::Rect inventorySellBtnRect(ui::Rect box) {
@@ -400,11 +403,12 @@ void sellConfirmButtons(ui::Rect box, ui::Rect& outCancel, ui::Rect& outConfirm)
     outConfirm = {outCancel.x + btnW + 16, outCancel.y, btnW, 48};
 }
 
-ui::Rect designDrawerRect(int cw, int ch) {
-    int w = std::min(880, std::max(560, cw - 680));
+ui::Rect designDrawerRect(int cw, int ch, bool compact43 = false) {
+    int w = compact43 ? 740 : std::min(880, std::max(560, cw - 680));
     int h = std::min(616, ch - 230);
     int y = std::clamp((ch - h) / 2, 146, 190);
-    return {cw - w - 24, y, w, h};
+    int rightEdge = compact43 ? 1656 : (cw - 24);
+    return {rightEdge - w, y, w, h};
 }
 
 ui::Rect designRowRect(ui::Rect box, int rowIdx) {
@@ -412,7 +416,7 @@ ui::Rect designRowRect(ui::Rect box, int rowIdx) {
 }
 
 ui::Rect shopModalRect(int cw, int ch) {
-    int w = std::min(1440, cw - 80);
+    int w = std::min(1360, cw - 80);
     int h = std::min(820, ch - 140);
     return {(cw - w) / 2, (ch - h) / 2, w, h};
 }
@@ -3850,7 +3854,9 @@ void LoftScreen::update(uint64_t nowMs) {
         // Smooth camera zoom and pan (cameraX_/cameraY_ are top-left world coords in LoftRenderer)
         float targetZoom = (mode_ == Mode::Design) ? kDesignModeZoom
                          : ((mode_ == Mode::Inventory) ? kDesignZoom : kNormalZoom);
-        if (compact43_ && mode_ == Mode::Explore) {
+        const bool keepCompactZoom = compact43_;
+        if (keepCompactZoom) {
+            // Never zoom out to tiny unreadable sprites when opening StartMenu/Inventory/Design on 4:3 handhelds
             targetZoom = kNormalZoom * 1.40f;
         }
         const float alpha = 1.0f - std::exp(-8.0f * dt);
@@ -3861,7 +3867,7 @@ void LoftScreen::update(uint64_t nowMs) {
         float screenFocusX = static_cast<float>(kVirtualW) * 0.5f;
         float screenFocusY = static_cast<float>(kTopBarH + (kVirtualH - kBottomHudH)) * 0.5f;
 
-        if (compact43_ && mode_ == Mode::Explore) {
+        if (keepCompactZoom) {
             // Follow the avatar smoothly inside the centered 1440x1080 4:3 viewport so the room
             // fills 100% of compact 4:3 screens with large sprites and zero empty sidebars.
             const float halfVisW = (1440.0f * 0.5f) / std::max(0.25f, cameraZoom_);
@@ -3878,11 +3884,11 @@ void LoftScreen::update(uint64_t nowMs) {
             focusWorldY = (minFy < maxFy) ? std::clamp(avatar_.y(), minFy, maxFy) : (roomMinY + roomMaxY) * 0.5f;
         }
 
-        if (mode_ == Mode::Design) {
-            const ui::Rect drawer = designDrawerRect(kVirtualW, kVirtualH);
+        if (!compact43_ && mode_ == Mode::Design) {
+            const ui::Rect drawer = designDrawerRect(kVirtualW, kVirtualH, false);
             screenFocusX = static_cast<float>(drawer.x) * 0.5f;
-        } else if (mode_ == Mode::Inventory) {
-            const ui::Rect drawer = inventoryDrawerRect(kVirtualW, kVirtualH, map_.inventory().size());
+        } else if (!compact43_ && mode_ == Mode::Inventory) {
+            const ui::Rect drawer = inventoryDrawerRect(kVirtualW, kVirtualH, map_.inventory().size(), false);
             screenFocusX = static_cast<float>(drawer.x) * 0.5f;
         }
 
@@ -6664,7 +6670,10 @@ void LoftScreen::renderGoldHud(ui::Canvas& canvas, uint64_t nowMs, GoldHud style
     const int rightX = compact43_ ? 1656 : (canvas.width() - 32);
     int creditRightX = rightX;
     if (showBalance) {
-        const ui::Rect goldPill{rightX - 274, y - 1, 274, 40};
+        const int pillW = compact43_ ? 340 : 274;
+        const int pillH = compact43_ ? 52 : 40;
+        const int pillY = compact43_ ? 12 : (y - 1);
+        const ui::Rect goldPill{rightX - pillW, pillY, pillW, pillH};
         online::drawPsBoxGoldPill(canvas, fonts_, goldPill, displayedGold());
         creditRightX = goldPill.x - 10;
     }
@@ -6957,7 +6966,7 @@ void LoftScreen::renderToast(ui::Canvas& canvas) {
 
 void LoftScreen::renderStartMenu(ui::Canvas& canvas, uint64_t nowMs) {
     // Pokémon FireRed style right-anchored start menu without darkening the room
-    const ui::Rect box = startMenuRect(canvas.width(), canvas.height());
+    const ui::Rect box = startMenuRect(canvas.width(), canvas.height(), compact43_);
     canvas.fillRect({box.x + 5, box.y + 7, box.w, box.h}, ui::rgba(0, 0, 0, 130), 14);
     canvas.fillRect(box, ui::rgba(18, 24, 38, 244), 14);
     canvas.strokeRect(box, ui::rgba(203, 213, 225, 220), 2, 14);
@@ -7044,7 +7053,7 @@ void LoftScreen::renderStartMenu(ui::Canvas& canvas, uint64_t nowMs) {
 }
 
 void LoftScreen::renderInventoryDrawer(ui::Canvas& canvas) {
-    const ui::Rect box = inventoryDrawerRect(canvas.width(), canvas.height(), map_.inventory().size());
+    const ui::Rect box = inventoryDrawerRect(canvas.width(), canvas.height(), map_.inventory().size(), compact43_);
     drawModalFrame(canvas, box, carryingActive_ ? kEmeraldBorder : kBorderMuted);
 
     fonts_.bold.draw(canvas, loftText("Inventário"), box.x + 18, box.y + 16, 22, kTextPrimary);
@@ -7222,7 +7231,7 @@ void LoftScreen::renderSellConfirmModal(ui::Canvas& canvas, float nowSec) {
 }
 
 void LoftScreen::renderDesignDrawer(ui::Canvas& canvas, float nowSec) {
-    const ui::Rect box = designDrawerRect(canvas.width(), canvas.height());
+    const ui::Rect box = designDrawerRect(canvas.width(), canvas.height(), compact43_);
     drawModalFrame(canvas, box, kBorderFocus);
 
     fonts_.bold.draw(canvas, loftText("Design do Loft"), box.x + 20, box.y + 16, 24, kTextPrimary);

@@ -130,10 +130,9 @@ void AppUi::drawTopBar(Canvas& c) {
     constexpr int kBadgeMargin = 13;
 #endif
 
-    const int leftMargin = compact43_ ? 276 : kMargin;
-    drawLogo(c, leftMargin + kLogoR, 72, kLogoR);
-
+    const int leftMargin = compact43_ ? 264 : kMargin;
     if (!compact43_) {
+        drawLogo(c, leftMargin + kLogoR, 72, kLogoR);
         int brandX = leftMargin + kLogoR * 2 + 20;
         if (hasCloudTime) {
             fonts_.semibold.draw(c, tr(Str::CloudGaming), brandX, 42, kBrandPx, kWhite);
@@ -143,10 +142,10 @@ void AppUi::drawTopBar(Canvas& c) {
         }
     }
 
-    // Avatar (and centered Settings touch button on Android touchscreen devices)
-    const bool hasTouch = platform::hasTouchscreen();
-    const int rightEdge = compact43_ ? 1644 : (kW - kMargin);
-    const int kAvatarRight = hasTouch ? (compact43_ ? (rightEdge - 64) : (kW - 120)) : rightEdge;
+    // Avatar (and Settings touch button on single-screen touchscreen devices; hidden in compact 4:3 / dual-screen)
+    const bool hasTouch = platform::hasTouchscreen() && !compact43_;
+    const int rightEdge = compact43_ ? 1656 : (kW - kMargin);
+    const int kAvatarRight = hasTouch ? (kW - 120) : rightEdge;
     int x = kAvatarRight - kAvatar;
     int avatarY = 72 - kAvatar / 2;
     if (auto pic = images_.get(gamerpicUrl_, kAvatar, kAvatar)) {
@@ -155,11 +154,10 @@ void AppUi::drawTopBar(Canvas& c) {
         c.fillCircle(x + kAvatar / 2.0f, 72, kAvatar / 2.0f, kPanel);
     }
 
-    // Dedicated Settings touch button, shown only on touchscreen devices (Android touch)
+    // Dedicated Settings touch button, shown only on single-screen touchscreen devices
     if (hasTouch) {
         constexpr int kBtnSz = 52;
-        const int btnX = compact43_ ? (rightEdge - kBtnSz) : (kAvatarRight + (120 - kBtnSz) / 2);
-        Rect settingsBtn{btnX, 46, kBtnSz, kBtnSz};
+        Rect settingsBtn{kAvatarRight + (120 - kBtnSz) / 2, 46, kBtnSz, kBtnSz};
         c.fillRect(settingsBtn, rgba(255, 255, 255, 18), 26);
         c.strokeRect(settingsBtn, rgba(255, 255, 255, 45), 1, 26);
         float scx = settingsBtn.x + 26.0f, scy = settingsBtn.y + 26.0f;
@@ -171,7 +169,7 @@ void AppUi::drawTopBar(Canvas& c) {
         c.strokeCircle(scx, scy, 9.5f, 3.5f, kWhite);
         c.fillCircle(scx, scy, 4.0f, rgba(20, 20, 20));
     }
-    if (!gamertag_.empty() && !compact43_) {
+    if (!gamertag_.empty()) {
         // The name; under it the gamerscore (its badge and the number, the
         // thousands grouped as the language writes them) and the Game Pass
         // plan, right-aligned to the picture as the Xbox app shows them.
@@ -492,23 +490,28 @@ void AppUi::drawSignIn(Canvas& c, uint64_t nowMs) {
 }
 
 void AppUi::drawTabs(Canvas& c) {
-    // Centred pills in the top bar, between "L1" and "R1".
+    // Centred pills in the top bar on 16:9, or left-aligned at x=264 on compact 4:3 so the
+    // player profile (gamertag + gamerscore + plan) has full room on the right.
     const char* labels[4] = {tr(Str::TabGamePass), tr(Str::YourGames), tr(Str::TabConsoles), "Loft"};
-    constexpr int kPx = 22, kPad = 26, kGap = 12, kH = 44, kY = 50;
+    const int kPx = compact43_ ? 20 : 22;
+    const int kPad = compact43_ ? 16 : 26;
+    const int kGap = compact43_ ? 8 : 12;
+    constexpr int kH = 44, kY = 50;
     const int tabCount = settings_.loftEnabled ? 4 : 3;
     int widths[4], total = 0;
     for (int i = 0; i < tabCount; ++i) {
         widths[i] = fonts_.semibold.measure(labels[i], kPx) + 2 * kPad;
         total += widths[i] + (i ? kGap : 0);
     }
-    int x = (kW - total) / 2;
+    const bool hasShoulder = input::hasGamepad() || g_keyboardHints;
+    int x = compact43_ ? (264 + (hasShoulder ? 52 : 0)) : ((kW - total) / 2);
     auto shoulder = [&](const char* name, int cx) {
-        if (!input::hasGamepad() && !g_keyboardHints) return;
+        if (!hasShoulder) return;
         Rect r{cx - 22, kY + 8, 44, 28};
         c.fillRect(r, rgba(255, 255, 255, 40), 8);
         fonts_.bold.draw(c, name, cx - fonts_.bold.measure(name, 16) / 2, fonts_.bold.centeredY(r.y, r.h, 16), 16, kGray);
     };
-    shoulder(g_keyboardHints ? "Q" : buttonName(g_glyphStyle, PadButton::L1), x - 40);
+    shoulder(g_keyboardHints ? "Q" : buttonName(g_glyphStyle, PadButton::L1), x - (compact43_ ? 30 : 40));
     for (int i = 0; i < tabCount; ++i) {
         bool on = (i < 3) && (static_cast<int>(tab_) == i);
         Rect r{x, kY, widths[i], kH};
@@ -516,7 +519,7 @@ void AppUi::drawTabs(Canvas& c) {
         fonts_.semibold.draw(c, labels[i], x + kPad, fonts_.semibold.centeredY(kY, kH, kPx), kPx, on ? kBg : kGray);
         x += widths[i] + kGap;
     }
-    shoulder(g_keyboardHints ? "E" : buttonName(g_glyphStyle, PadButton::R1), x - kGap + 40);
+    shoulder(g_keyboardHints ? "E" : buttonName(g_glyphStyle, PadButton::R1), x - kGap + (compact43_ ? 30 : 40));
 }
 
 void AppUi::drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, bool gamePassBadge) {
@@ -723,10 +726,10 @@ void AppUi::drawGrid(Canvas& c, const std::vector<GameTile>& tiles, int x0, int 
 
 void AppUi::drawLibrary(Canvas& c, uint64_t nowMs) {
     drawBackground(c);
-    constexpr int kGridW = kLibraryCols * kCardPitch - kCardGap;
+    const LibraryLayout& L = libraryLayout();
+    const int kGridW = L.cols * kCardPitch - kCardGap;
     const int left = (kW - kGridW) / 2;
     const int clipTop = kLibraryTop - 10;
-    const LibraryLayout& L = libraryLayout();
     int offset = static_cast<int>(std::lround(gridScroll_.value));
     c.setClip({0, clipTop, kW, kH - clipTop});
     // Each section has its heading in the grid: a title, the count, a line
@@ -786,46 +789,56 @@ void AppUi::drawLibrary(Canvas& c, uint64_t nowMs) {
         std::string label = trf(Str::SortLabel, tr(sortName));
         int w = fonts_.semibold.measure(label, 22);
         constexpr int kAvatar = 52;
-        int right = kW - kMargin - kAvatar - 16;
+        int right = compact43_ ? 1656 : (kW - kMargin - kAvatar - 16);
         fonts_.semibold.draw(c, label, right - w, fonts_.semibold.centeredY(112, 28, 22), 22, kGray);
     }
     c.gradientV({0, kH - 190, kW, 110}, withAlpha(kBg, 0), withAlpha(kBg, 245));
     c.fillRect({0, kH - 80, kW, 80}, withAlpha(kBg, 245));
     const GameTile* focus = libraryTile(gridFocus_);
     bool focusHidden = focus && hidden_.count(focus->productId);
-    drawHints(c, {{kIconCross, tr(Str::Select)},
-                  {kIconSquare, tr(focusHidden ? Str::Unhide : Str::Hide)},
-                  {kIconTriangle, tr(Str::TabSearch)},
-                  {kIconL3, tr(Str::RefreshLibrary)},
-                  {kIconR3, tr(Str::SortHint)},
-                  {kIconL2R2, tr(Str::Sections)},
-                  {kIconOptions, tr(Str::Settings)}});
+    if (compact43_) {
+        drawHints(c, {{kIconCross, tr(Str::Select)},
+                      {kIconTriangle, tr(Str::TabSearch)},
+                      {kIconR3, tr(Str::SortHint)},
+                      {kIconOptions, tr(Str::Settings)}});
+    } else {
+        drawHints(c, {{kIconCross, tr(Str::Select)},
+                      {kIconSquare, tr(focusHidden ? Str::Unhide : Str::Hide)},
+                      {kIconTriangle, tr(Str::TabSearch)},
+                      {kIconL3, tr(Str::RefreshLibrary)},
+                      {kIconR3, tr(Str::SortHint)},
+                      {kIconL2R2, tr(Str::Sections)},
+                      {kIconOptions, tr(Str::Settings)}});
+    }
     drawPads(c);
     drawToast(c, nowMs);
 }
 
 void AppUi::drawSearch(Canvas& c, uint64_t nowMs) {
     drawBackground(c);
+    const int margin = compact43_ ? 264 : kMargin;
+    const int kbW = kKeyCols * (kKeyW + kKeyGap) - kKeyGap;
+    const int resultsX = compact43_ ? (margin + kbW + 32) : kResultsX;
+    const int resultCols = compact43_ ? 2 : kResultCols;
     // Results on the right.
-    drawGrid(c, results_, kResultsX, kGridTop, kResultCols, resultScroll_.value, searchOnKeys_ ? -1 : resultFocus_,
+    drawGrid(c, results_, resultsX, kGridTop, resultCols, resultScroll_.value, searchOnKeys_ ? -1 : resultFocus_,
              kGridTop - 20);
     drawTopBar(c);
     drawTabs(c);
     const char* scope = tab_ == Tab::GamePass ? tr(Str::TabGamePass) : tr(Str::YourGames);
     bool filtering = anyFilter();
     if (query_.empty() && !filtering) {
-        fonts_.semibold.draw(c, tr(Str::SearchHint), kResultsX, 150, 26, kDim);
+        fonts_.semibold.draw(c, tr(Str::SearchHint), resultsX, 150, 26, kDim);
     } else if (results_.empty()) {
         const char* emptyMsg = (tab_ == Tab::Library && filterWishlist_) ? tr(Str::WishlistEmpty) : tr(Str::NoResults);
-        fonts_.semibold.draw(c, emptyMsg, kResultsX, 150, 26, kGray);
+        fonts_.semibold.draw(c, emptyMsg, resultsX, 150, 26, kGray);
     } else {
-        fonts_.semibold.draw(c, trf(Str::ResultsCount, std::to_string(results_.size())), kResultsX, 150, 26, kGray);
+        fonts_.semibold.draw(c, trf(Str::ResultsCount, std::to_string(results_.size())), resultsX, 150, 26, kGray);
     }
-    drawLoadingBar(c, kResultsX + 420, 150, 420, nowMs);
+    drawLoadingBar(c, resultsX + 420, 150, 420, nowMs);
 
     // The query.
-    const int kbW = kKeyCols * (kKeyW + kKeyGap) - kKeyGap;
-    Rect box{kMargin, 140, kbW, 76};
+    Rect box{margin, 140, kbW, 76};
     c.fillRect(box, kPanel, 14);
     if (searchOnKeys_) c.strokeRect(box, rgba(255, 255, 255, 90), 2, 14);
     int tx = box.x + 24;
@@ -844,7 +857,7 @@ void AppUi::drawSearch(Canvas& c, uint64_t nowMs) {
         for (int k = 0; k < n; ++k) {
             int col = r == kKeyRows ? kWideCols[k] : k;
             int span = r == kKeyRows ? kWideSpan[k] : 1;
-            Rect key{kMargin + col * (kKeyW + kKeyGap), kKeysY + r * (kKeyH + kKeyGap),
+            Rect key{margin + col * (kKeyW + kKeyGap), kKeysY + r * (kKeyH + kKeyGap),
                      span * kKeyW + (span - 1) * kKeyGap, kKeyH};
             bool focused = searchOnKeys_ && keyRow_ == r && keyCol_ == k;
             c.fillRect(key, focused ? kWhite : kPanel, 10);
@@ -945,13 +958,15 @@ void AppUi::drawConsoles(Canvas& c, uint64_t nowMs) {
     drawBackground(c);
     drawTopBar(c);
     drawTabs(c);
+    const int margin = compact43_ ? 264 : kMargin;
+    const int rightEdge = compact43_ ? 1656 : (kW - kMargin);
     {
         constexpr int kGridW = kLibraryCols * kCardPitch - kCardGap;
-        const int left = (kW - kGridW) / 2;
+        const int left = compact43_ ? margin : ((kW - kGridW) / 2);
         drawLoadingBar(c, left, 112, 420, nowMs);
     }
-    fonts_.bold.draw(c, tr(Str::TabConsoles), kMargin, 170, 52, kWhite);
-    fonts_.regular.draw(c, tr(Str::ConsolesHint), kMargin, 240, 26, kGray);
+    fonts_.bold.draw(c, tr(Str::TabConsoles), margin, 170, 52, kWhite);
+    fonts_.regular.drawTruncated(c, tr(Str::ConsolesHint), margin, 240, 26, rightEdge - margin, kGray);
     if (consoles_.empty()) {
         if (!consolesKnown_) {
             drawSpinner(c, kW / 2.0f, 520, 26, nowMs);
@@ -961,22 +976,23 @@ void AppUi::drawConsoles(Canvas& c, uint64_t nowMs) {
         } else {
             // How a console shows up: three numbered steps, and Microsoft's
             // help on the phone.
-            fonts_.bold.draw(c, tr(Str::NoConsoles), kMargin, 340, 40, kWhite);
+            fonts_.bold.draw(c, tr(Str::NoConsoles), margin, 340, 40, kWhite);
             int y = 420;
+            const int stepWrapW = compact43_ ? 760 : 980;
             const Str steps[] = {Str::ConsoleStep1, Str::ConsoleStep2, Str::ConsoleStep3};
             for (int i = 0; i < 3; ++i) {
-                c.fillCircle(static_cast<float>(kMargin + 22), static_cast<float>(y + 20), 22, kGreen);
+                c.fillCircle(static_cast<float>(margin + 22), static_cast<float>(y + 20), 22, kGreen);
                 std::string num = std::to_string(i + 1);
-                fonts_.bold.draw(c, num, kMargin + 22 - fonts_.bold.measure(num, 24) / 2,
+                fonts_.bold.draw(c, num, margin + 22 - fonts_.bold.measure(num, 24) / 2,
                                  fonts_.bold.centeredY(y - 2, 44, 24), 24, kWhite);
-                for (const auto& line : fonts_.regular.wrap(tr(steps[i]), 28, 980, 2)) {
-                    fonts_.regular.draw(c, line, kMargin + 70, y + 2, 28, kGray);
+                for (const auto& line : fonts_.regular.wrap(tr(steps[i]), 28, stepWrapW, 2)) {
+                    fonts_.regular.draw(c, line, margin + 70, y + 2, 28, kGray);
                     y += 40;
                 }
                 y += 34;
             }
             Rect box = drawQr(c, "https://support.xbox.com/help/games-apps/game-setup-and-play/how-to-use-remote-play",
-                              kW - kMargin, 330, 340);
+                              rightEdge, 330, compact43_ ? 280 : 340);
             if (box.w > 0) {
                 int w = fonts_.semibold.measure(tr(Str::ScanForHelp), 24);
                 fonts_.semibold.draw(c, tr(Str::ScanForHelp), box.x + (box.w - w) / 2, box.y + box.h + 22, 24, kWhite);
@@ -989,11 +1005,13 @@ void AppUi::drawConsoles(Canvas& c, uint64_t nowMs) {
         return;
     }
     // One card per console: a drawn Xbox, its name, model and state.
-    constexpr int kCardW = 480, kCardH = 380, kGap = 40, kTop = 320;
+    const int kCardW = compact43_ ? 430 : 480;
+    constexpr int kCardH = 380, kTop = 320;
+    const int kGap = compact43_ ? 32 : 40;
     for (size_t i = 0; i < consoles_.size(); ++i) {
         const ConsoleTile& con = consoles_[i];
-        int x = kMargin + static_cast<int>(i) * (kCardW + kGap);
-        if (x > kW) break;
+        int x = margin + static_cast<int>(i) * (kCardW + kGap);
+        if (x > rightEdge) break;
         bool focused = static_cast<int>(i) == consoleFocus_;
         Rect card{x, kTop, kCardW, kCardH};
         if (focused) c.strokeRect({card.x - 7, card.y - 7, card.w + 14, card.h + 14}, kWhite, 4, 22);
@@ -1301,10 +1319,14 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
     claimRect_ = {};
     c.clear(kBg);
     if (g->productId.empty() && g->titleId.empty()) return;
+    const int margin = compact43_ ? 264 : kMargin;
+    const int rightEdge = compact43_ ? 1656 : (kW - kMargin);
+    const int kCover = compact43_ ? 340 : 420;
+    const int textMaxW = compact43_ ? 920 : 960;
+    const int descMaxW = compact43_ ? 880 : 880;
     // Without its hero art (games to buy, search results, or not downloaded
     // yet): the cover on the right, never another game's backdrop.
-    constexpr int kCover = 420;
-    const Rect cover{kW - kMargin - kCover, 170, kCover, kCover};
+    const Rect cover{rightEdge - kCover, 170, kCover, kCover};
     if (!drawHero(c, nowMs, g->heroUrl, true)) {
         // No hero art (yet): the cover, until the art arrives and fades in.
         drawBackground(c);
@@ -1314,11 +1336,11 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
         }
     }
     drawTopBar(c);
-    int y = 260;
-    const int detailTitlePx = settings_.uiScale >= 2 ? 54 : (settings_.uiScale == 1 ? 60 : 68);
-    const int detailTitleStep = settings_.uiScale > 0 ? 86 : 82;
-    for (const auto& line : fonts_.bold.wrap(g->name, detailTitlePx, 960, 2)) {
-        fonts_.bold.draw(c, line, kMargin, y, detailTitlePx, kWhite);
+    int y = compact43_ ? 190 : 260;
+    const int detailTitlePx = compact43_ ? 52 : (settings_.uiScale >= 2 ? 54 : (settings_.uiScale == 1 ? 60 : 68));
+    const int detailTitleStep = compact43_ ? 70 : (settings_.uiScale > 0 ? 86 : 82);
+    for (const auto& line : fonts_.bold.wrap(g->name, detailTitlePx, textMaxW, 2)) {
+        fonts_.bold.draw(c, line, margin, y, detailTitlePx, kWhite);
         y += detailTitleStep;
     }
     y += 6;
@@ -1328,7 +1350,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
     if (planName && g->playable)
         byLine += (byLine.empty() ? "" : "  \xE2\x80\xA2  ") + trf(Str::IncludedWithPlan, planName);
     if (!byLine.empty()) {
-        fonts_.semibold.drawTruncated(c, byLine, kMargin, y, 26, 960, kGray);
+        fonts_.semibold.drawTruncated(c, byLine, margin, y, 26, textMaxW, kGray);
         y += fonts_.scaleMetric(40);
     }
 
@@ -1354,7 +1376,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
         int textW = fonts_.bold.measure(g->ratingAge, 20);
         int badgeW = std::max(38, textW + 16);
         int badgeH = fonts_.scaleMetric(28);
-        Rect badge{kMargin, y + 2, badgeW, badgeH};
+        Rect badge{margin, y + 2, badgeW, badgeH};
         c.fillRect(badge, badgeBg, 6);
         if (badgeBg == rgba(30, 30, 30)) {
             c.strokeRect(badge, rgba(255, 255, 255, 160), 1, 6);
@@ -1381,7 +1403,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
     for (const auto& cat : g->categories) cats += (cats.empty() ? "" : "  \xE2\x80\xA2  ") + cat;
     if (g->mouseKeyboard) cats += std::string(cats.empty() ? "" : "  \xE2\x80\xA2  ") + tr(Str::MouseKeyboardSupport);
     if (!cats.empty()) {
-        fonts_.regular.drawTruncated(c, cats, kMargin, y, 24, 960, kDim);
+        fonts_.regular.drawTruncated(c, cats, margin, y, 24, textMaxW, kDim);
         y += fonts_.scaleMetric(44);
     }
     y += 10;
@@ -1393,8 +1415,8 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
     int descLines = !effectivePlayable && !g->playable && (isF2P || g->purchasable) ? 4 : 6;
     if (settings_.uiScale > 0) descLines = std::max(2, descLines - 1);
     const int descStep = fonts_.scaleMetric(34);
-    for (const auto& line : fonts_.regular.wrap(g->description, 24, 880, descLines)) {
-        fonts_.regular.draw(c, line, kMargin, y, 24, kGray);
+    for (const auto& line : fonts_.regular.wrap(g->description, 24, descMaxW, descLines)) {
+        fonts_.regular.draw(c, line, margin, y, 24, kGray);
         y += descStep;
     }
     if (!effectivePlayable && !g->playable && (isF2P || g->purchasable)) {
@@ -1404,18 +1426,18 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
         bool free = isFreeGameLocked(*g);
         if (free) {
             // Free to play: "Get Free" button to claim license directly.
-            fonts_.bold.draw(c, tr(Str::Free), kMargin, ty, 52, kWhite);
+            fonts_.bold.draw(c, tr(Str::Free), margin, ty, 52, kWhite);
             ty += 84;
-            fonts_.semibold.draw(c, tr(Str::FreeToPlay), kMargin, ty, 28, kWhite);
+            fonts_.semibold.draw(c, tr(Str::FreeToPlay), margin, ty, 28, kWhite);
             ty += 48;
             for (const auto& line : fonts_.regular.wrap(tr(Str::FreeAcquireHint), 24, 820, 3)) {
-                fonts_.regular.draw(c, line, kMargin, ty, 24, kGray);
+                fonts_.regular.draw(c, line, margin, ty, 24, kGray);
                 ty += 34;
             }
             const char* label = tr(Str::ClaimFree);
             int tw = fonts_.semibold.measure(label, 30);
             int btnW = std::max(320, tw + 64);
-            Rect claimBtn{kMargin, ty + 30, btnW, 76};
+            Rect claimBtn{margin, ty + 30, btnW, 76};
             claimRect_ = claimBtn;
             if (detailButtonFocus_ == 0) {
                 c.strokeRect({claimBtn.x - 7, claimBtn.y - 7, claimBtn.w + 14, claimBtn.h + 14}, kWhite, 4, 45);
@@ -1424,7 +1446,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
             fonts_.semibold.draw(c, label, claimBtn.x + (claimBtn.w - tw) / 2, claimBtn.y + 22, 30, kWhite);
         } else if (price != prices_.end() && (!isModernWarfareIII || price->second.list > 0)) {
             // The price, and the regular one crossed out while on sale.
-            int px = kMargin;
+            int px = margin;
             fonts_.bold.draw(c, price->second.now, px, ty, 52, kWhite);
             px += fonts_.bold.measure(price->second.now, 52) + 24;
             if (!price->second.was.empty()) {
@@ -1436,11 +1458,11 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
             ty += 84;
         }
         if (!free) {
-            drawBag(c, kMargin + 12, ty + 16, kGreen);
-            fonts_.semibold.draw(c, tr(Str::BuyToPlay), kMargin + 36, ty, 28, kWhite);
+            drawBag(c, margin + 12, ty + 16, kGreen);
+            fonts_.semibold.draw(c, tr(Str::BuyToPlay), margin + 36, ty, 28, kWhite);
             ty += 48;
             for (const auto& line : fonts_.regular.wrap(tr(isModernWarfareIII ? Str::ModernWarfareIIICloudAccess : Str::BuyHint), 24, 820, 3)) {
-                fonts_.regular.draw(c, line, kMargin, ty, 24, kGray);
+                fonts_.regular.draw(c, line, margin, ty, 24, kGray);
                 ty += 34;
             }
             std::string storeLocale;
@@ -1450,7 +1472,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
             else if (settings_.storeCountry == "pl") storeLocale = "pl-PL/";
             else if (settings_.storeCountry == "us") storeLocale = "en-US/";
             Rect box = drawQr(c, "https://www.xbox.com/" + storeLocale + "games/store/p/" + (isModernWarfareIII ? "9NLZZ74TFD7P" : g->productId),
-                              kW - kMargin, 190, 440);
+                              rightEdge, 190, compact43_ ? 340 : 440);
             if (box.w > 0) {
                 const char* scan = tr(Str::ScanToBuy);
                 int w = fonts_.semibold.measure(scan, 26);
@@ -1460,10 +1482,12 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
         std::vector<Hint> hints;
         if (free) hints.push_back({kIconCross, tr(Str::ClaimFree)});
         hints.push_back({kIconOptions, tr(Str::GameSettings)});
-        hints.push_back({kIconTriangle, tr(favorites_.count(g->productId) ? Str::RemoveFavorite : Str::AddFavorite)});
-        hints.push_back({kIconSquare, tr(hidden_.count(g->productId) ? Str::Unhide : Str::Hide)});
-        if (!isAcquired(*g)) hints.push_back({kIconR3, tr(wishlist_.count(g->productId) ? Str::RemoveWishlist : Str::AddWishlist)});
-        if (!g->xboxTitleId.empty()) hints.push_back({kIconL3, tr(Str::Achievements)});
+        if (!compact43_) {
+            hints.push_back({kIconTriangle, tr(favorites_.count(g->productId) ? Str::RemoveFavorite : Str::AddFavorite)});
+            hints.push_back({kIconSquare, tr(hidden_.count(g->productId) ? Str::Unhide : Str::Hide)});
+            if (!isAcquired(*g)) hints.push_back({kIconR3, tr(wishlist_.count(g->productId) ? Str::RemoveWishlist : Str::AddWishlist)});
+            if (!g->xboxTitleId.empty()) hints.push_back({kIconL3, tr(Str::Achievements)});
+        }
         hints.push_back({kIconCircle, tr(Str::Back)});
         drawHints(c, hints);
         drawToast(c, nowMs);
@@ -1479,10 +1503,10 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
         else
             msg = planName ? trf(Str::IncludedWithPlan, planName) : tr(Str::NotPlayable);
 
-        const auto lines = fonts_.semibold.wrap(msg, 28, 1040, 3);
+        const auto lines = fonts_.semibold.wrap(msg, 28, compact43_ ? 920 : 1040, 3);
         int textWidth = 0;
         for (const auto& line : lines) textWidth = std::max(textWidth, fonts_.semibold.measure(line, 28));
-        Rect note{kMargin, std::max(y + 48, 620), std::max(560, textWidth + 124),
+        Rect note{margin, std::max(y + 48, 620), std::max(560, textWidth + 124),
                   76 + 36 * std::max(0, static_cast<int>(lines.size()) - 1)};
         c.fillRect(note, rgba(255, 255, 255, 40), 38);
         drawLock(c, note.x + 52, note.y + note.h / 2);
@@ -1502,7 +1526,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
             auto it = settings_.titlePlaytime.find(g->titleId);
             if (it != settings_.titlePlaytime.end()) playedSeconds = it->second;
         }
-        if (playedSeconds > 0) {
+        if (playedSeconds > 0 && nextBadgeX + 180 < rightEdge) {
             std::string playedText = trf(Str::PlaytimePlayed, formatPlaytime(playedSeconds));
             int pw = fonts_.semibold.measure(playedText, 24);
             Rect pill{nextBadgeX, note.y + 14, pw + 44, 48};
@@ -1512,11 +1536,13 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
 
         std::vector<Hint> hints = {
             {kIconOptions, tr(Str::GameSettings)},
-            {kIconTriangle, tr(favorites_.count(g->productId) ? Str::RemoveFavorite : Str::AddFavorite)},
-            {kIconSquare, tr(hidden_.count(g->productId) ? Str::Unhide : Str::Hide)}
         };
-        if (!isAcquired(*g)) hints.push_back({kIconR3, tr(wishlist_.count(g->productId) ? Str::RemoveWishlist : Str::AddWishlist)});
-        if (!g->xboxTitleId.empty()) hints.push_back({kIconL3, tr(Str::Achievements)});
+        if (!compact43_) {
+            hints.push_back({kIconTriangle, tr(favorites_.count(g->productId) ? Str::RemoveFavorite : Str::AddFavorite)});
+            hints.push_back({kIconSquare, tr(hidden_.count(g->productId) ? Str::Unhide : Str::Hide)});
+            if (!isAcquired(*g)) hints.push_back({kIconR3, tr(wishlist_.count(g->productId) ? Str::RemoveWishlist : Str::AddWishlist)});
+            if (!g->xboxTitleId.empty()) hints.push_back({kIconL3, tr(Str::Achievements)});
+        }
         hints.push_back({kIconCircle, tr(Str::Back)});
         drawHints(c, hints);
         drawToast(c, nowMs);
@@ -1529,13 +1555,13 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
     const bool opensLauncher = g->titleId == "CALLOFDUTYHQ";
     const auto playLabel = opensLauncher ? Str::OpenCallOfDutyLauncher : Str::Play;
     if (opensLauncher) {
-        for (const auto& line : fonts_.regular.wrap(tr(Str::CallOfDutyLauncherAccess), 24, 1000, 2)) {
-            fonts_.regular.draw(c, line, kMargin, y + 12, 24, kGray);
+        for (const auto& line : fonts_.regular.wrap(tr(Str::CallOfDutyLauncherAccess), 24, textMaxW, 2)) {
+            fonts_.regular.draw(c, line, margin, y + 12, 24, kGray);
             y += fonts_.scaleMetric(30);
         }
     }
     int playW = std::max(300, 108 + fonts_.semibold.measure(tr(playLabel), 32) + 36);
-    Rect play{kMargin, std::max(y + 48, 620), playW, 76};
+    Rect play{margin, std::max(y + 48, 620), playW, 76};
     playRect_ = play;
     if (playFocused) {
         c.strokeRect({play.x - 7, play.y - 7, play.w + 14, play.h + 14}, kWhite, 4, 45);
@@ -1594,7 +1620,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
         auto it = settings_.titlePlaytime.find(g->titleId);
         if (it != settings_.titlePlaytime.end()) playedSeconds = it->second;
     }
-    if (playedSeconds > 0) {
+    if (playedSeconds > 0 && nextBadgeX + 180 < rightEdge) {
         std::string playedText = trf(Str::PlaytimePlayed, formatPlaytime(playedSeconds));
         int w = fonts_.semibold.measure(playedText, 24);
         Rect pill{nextBadgeX, play.y + 14, w + 44, 48};
@@ -1605,10 +1631,12 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
     std::vector<Hint> hints = {
         {kIconCross, tr(achFocused ? Str::Achievements : playLabel)},
         {kIconOptions, tr(Str::GameSettings)},
-        {kIconTriangle, tr(favorites_.count(g->productId) ? Str::RemoveFavorite : Str::AddFavorite)},
-        {kIconSquare, tr(hidden_.count(g->productId) ? Str::Unhide : Str::Hide)}
     };
-    if (!isAcquired(*g)) hints.push_back({kIconR3, tr(wishlist_.count(g->productId) ? Str::RemoveWishlist : Str::AddWishlist)});
+    if (!compact43_) {
+        hints.push_back({kIconTriangle, tr(favorites_.count(g->productId) ? Str::RemoveFavorite : Str::AddFavorite)});
+        hints.push_back({kIconSquare, tr(hidden_.count(g->productId) ? Str::Unhide : Str::Hide)});
+        if (!isAcquired(*g)) hints.push_back({kIconR3, tr(wishlist_.count(g->productId) ? Str::RemoveWishlist : Str::AddWishlist)});
+    }
     hints.push_back({kIconCircle, tr(Str::Back)});
     drawHints(c, hints);
     drawToast(c, nowMs);

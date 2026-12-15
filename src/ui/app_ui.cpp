@@ -2260,6 +2260,7 @@ void AppUi::setCompact43(bool on) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (compact43_ == on) return;
     compact43_ = on;
+    libLayoutValid_ = false;
     if (loft_) loft_->setCompact43(on);
     dirty_ = true;
 }
@@ -2341,7 +2342,7 @@ const AppUi::LibraryLayout& AppUi::libraryLayout() const {
     // games to buy and the hidden games, all kLibraryCols wide.
     if (libLayoutValid_) return cachedLibLayout_;
     LibraryLayout L;
-    L.cols = kLibraryCols;
+    L.cols = compact43_ ? 4 : kLibraryCols;
     size_t totalTiles = owned_.size() + purchasable_.size() + hiddenTiles_.size();
     L.rowOf.reserve(totalTiles);
     L.colOf.reserve(totalTiles);

@@ -409,8 +409,8 @@ void drawPsBoxGoldPill(ui::Canvas& canvas,
         numX = rect.x + 13 + coin->w + 9;
     }
     const std::string numStr = formatGoldDots(goldAmount);
-    const int numPx = rect.h >= 46 ? 17 : 15;
-    const int lblPx = rect.h >= 46 ? 13 : 12;
+    const int numPx = rect.h >= 50 ? 28 : (rect.h >= 46 ? 17 : 15);
+    const int lblPx = rect.h >= 50 ? 18 : (rect.h >= 46 ? 13 : 12);
     const std::string lblStr = "PSBox Gold";
     const int lblW = fonts.semibold.measure(lblStr, lblPx);
     const int lblX = rect.x + rect.w - 16 - lblW;
