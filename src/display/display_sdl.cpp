@@ -540,6 +540,20 @@ void setUpscaler(int mode) {
     gpu::setUpscaler(mode);
     g_repaint = true;
 }
+void setStreamAspect(int mode) {
+    gpu::setStreamAspect(mode);
+    g_repaint = true;
+}
+void setStreamingMode(bool active) {
+    gpu::setStreamingMode(active);
+    g_repaint = true;
+}
+void physicalSize(int& outW, int& outH) {
+    uint32_t w = 0, h = 0;
+    gpu::currentExtent(w, h);
+    outW = static_cast<int>(w);
+    outH = static_cast<int>(h);
+}
 void setRestore(bool on) {
     gpu::setRestore(on);
     g_repaint = true;

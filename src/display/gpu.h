@@ -100,6 +100,13 @@ void setPresentationMode(DisplayPresentationMode mode);
 
 void setSafeAreaInsets(int left, int top, int right, int bottom);
 
+// Stream aspect ratio on non-16:9 screens: 0 = 16:9, 1 = Stretch (fill), 2 = Zoom (crop).
+void setStreamAspect(int mode);
+// True while a game video stream is active; false for Home / menus / Loft.
+void setStreamingMode(bool active);
+// Current swapchain physical dimensions (0 if not ready).
+void currentExtent(uint32_t& outW, uint32_t& outH);
+
 // Recreates the window VkSurfaceKHR, swapchain and dependent images after window
 // invalidation (Android background/foreground transitions). Zero-op on PS5.
 bool recreateSurface();

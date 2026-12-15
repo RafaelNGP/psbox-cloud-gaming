@@ -89,6 +89,7 @@ inline std::string gameProfileKey(const std::string& productId, const std::strin
 struct Settings {
     std::string language = "en";     // ui::languageCode()
     int uiScale = 0;                 // 0: Normal (1.0), 1: Large (1.15), 2: Extra Large (1.30)
+    int streamAspect = 0;            // 0: 16:9, 1: Stretch (fill), 2: Zoom (crop sides)
     std::string resolution = "1080p";  // "1080p", "720p" or "1440p" (experimental)
     std::string region;                // gssv region name; empty = automatic
     // "Sign in as another country" (xcloud::loginCountryAddress): "" off.

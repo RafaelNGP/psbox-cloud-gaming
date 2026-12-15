@@ -530,6 +530,14 @@ void setSharpness(int amount) {
 
 void setDeband(int level) { gpu::setDeband(level); }
 void setUpscaler(int mode) { gpu::setUpscaler(mode); }
+void setStreamAspect(int mode) { gpu::setStreamAspect(mode); }
+void setStreamingMode(bool active) { gpu::setStreamingMode(active); }
+void physicalSize(int& outW, int& outH) {
+    uint32_t w = 0, h = 0;
+    gpu::currentExtent(w, h);
+    outW = static_cast<int>(w);
+    outH = static_cast<int>(h);
+}
 void setRestore(bool on) { gpu::setRestore(on); }
 void setLegacyPrecision(bool on) { gpu::setLegacyPrecision(on); }
 void setChromaGuide(bool on) { gpu::setChromaGuide(on); }

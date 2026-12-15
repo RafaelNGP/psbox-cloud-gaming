@@ -39,6 +39,9 @@ void setOverlay(const uint32_t*, int, int, int, int, uint8_t) {}
 void setSharpness(int) {}
 void setDeband(int) {}
 void setUpscaler(int) {}
+void setStreamAspect(int) {}
+void setStreamingMode(bool) {}
+void physicalSize(int& outW, int& outH) { outW = 0; outH = 0; }
 void setRestore(bool) {}
 void setLegacyPrecision(bool) {}
 void setChromaGuide(bool) {}

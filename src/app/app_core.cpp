@@ -360,6 +360,15 @@ bool coreStartup() {
     }
     bool haveDisplay = display::init(!g_autoplay.cpuDisplay);
     if (!shell::afterDisplay(haveDisplay)) return false;  // the desktop: its window to the input backend
+    if (haveDisplay) {
+        display::setStreamAspect(g_settings.streamAspect);
+        int physW = 0, physH = 0;
+        display::physicalSize(physW, physH);
+        if (physW > 0 && physW <= 800 && g_settings.uiScale == 0) {
+            g_settings.uiScale = 2;  // Extra Large for compact 4"-5" screens (e.g. 640x480 RG DS)
+            XC_LOGI("ui: compact display %dx%d detected; defaulting uiScale to Extra Large", physW, physH);
+        }
+    }
     if (!input::init()) XC_LOGE("controller init failed");
     input::kbmInit(input::padUserId(0));  // USB keyboards and mice (logs what it found)
 
@@ -477,6 +486,7 @@ bool coreStartup() {
             root.set("settingsVersion", static_cast<int64_t>(g_settingsVersion.load()));
             root.set("language", g_settings.language);
             root.set("uiScale", std::clamp(g_settings.uiScale, 0, 2));
+            root.set("streamAspect", std::clamp(g_settings.streamAspect, 0, 2));
             root.set("storeCountry", g_settings.storeCountry);
             root.set("resolution", g_settings.resolution);
             root.set("allow1440", allow1440Locked());
@@ -531,6 +541,14 @@ bool coreStartup() {
                     int val = parseUiScale(rawScale, g_settings.uiScale);
                     if (val != g_settings.uiScale) {
                         g_settings.uiScale = val;
+                        changed = true;
+                    }
+                }
+                if (root.has("streamAspect")) {
+                    int val = std::clamp(static_cast<int>(root["streamAspect"].asInt(g_settings.streamAspect)), 0, 2);
+                    if (val != g_settings.streamAspect) {
+                        g_settings.streamAspect = val;
+                        display::setStreamAspect(val);
                         changed = true;
                     }
                 }

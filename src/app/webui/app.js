@@ -496,9 +496,11 @@ function saveGeneralSettings() {
   if (isInitializing) return;
   const rawBitrate = parseInt(document.getElementById('inputBitrate').value, 10);
   const fpsEl = document.getElementById('selectFpsLimit');
+  const aspectEl = document.getElementById('selectStreamAspect');
   postSettings({
     videoDecoder: parseInt(document.getElementById('selectVideoDecoder').value, 10),
     resolution: document.getElementById('selectResolution').value,
+    streamAspect: aspectEl ? parseInt(aspectEl.value, 10) : 0,
     upscaler: parseInt(document.getElementById('selectUpscaler').value, 10),
     sharpness: parseInt(document.getElementById('inputCas').value, 10),
     deband: parseInt(document.getElementById('selectDeband').value, 10),
@@ -950,6 +952,10 @@ function applyLoadedSettings(s) {
     if (opt1440) opt1440.hidden = opt1440.disabled = (s.allow1440 === false && s.resolution !== '1440p');
     const el = document.getElementById('selectResolution');
     if (el) el.value = s.resolution;
+  }
+  if (s.streamAspect !== undefined) {
+    const el = document.getElementById('selectStreamAspect');
+    if (el) el.value = String(s.streamAspect);
   }
   if (s.sharpness !== undefined) {
     const el = document.getElementById('inputCas');
@@ -1671,18 +1677,21 @@ const isDualScreen = (function() {
 })();
 if (isDualScreen && document.body) {
   document.body.classList.add('dualscreen');
-  // Shorter tab labels for compact 4"-5" screens (e.g. Anbernic RG DS 640x480)
-  const shortLabels = {
-    'navTab-search': '🔍 Busca',
-    'navTab-settings': '⚙️ Config',
-    'navTab-stream': '📺 Jogo',
-    'navTab-remap': '🎮 Botões',
-    'navTab-gamepad': '🕹️ Pad',
-    'navTab-logs': '📋 Logs'
+  // Icon-only bottom tabs in Android dual-screen mode so icons stay large and uncluttered
+  const iconOnlyTabs = {
+    'navTab-search': ['🔍', 'Busca'],
+    'navTab-settings': ['⚙️', 'Configurações'],
+    'navTab-stream': ['📺', 'Jogo Atual'],
+    'navTab-remap': ['🎮', 'Mapeamento'],
+    'navTab-gamepad': ['🕹️', 'Controle'],
+    'navTab-logs': ['📋', 'Logs']
   };
-  Object.keys(shortLabels).forEach(id => {
+  Object.keys(iconOnlyTabs).forEach(id => {
     const el = document.getElementById(id);
-    if (el) el.textContent = shortLabels[id];
+    if (el) {
+      el.textContent = iconOnlyTabs[id][0];
+      el.title = iconOnlyTabs[id][1];
+    }
   });
 }
 

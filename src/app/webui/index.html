@@ -36,7 +36,7 @@
     </div>
   </div>
   <div class="header-actions">
-    <button type="button" id="btnDualSwap" class="btn-dual-action" onclick="swapDualScreens()" title="Trocar tela superior e inferior">🔄 Trocar</button>
+    <button type="button" id="btnDualSwap" class="btn-dual-action" onclick="swapDualScreens()" title="Trocar tela superior e inferior">🔄</button>
     <button type="button" id="btnDualSleep" class="btn-dual-action" onclick="toggleDualSleep(true)" title="Apagar tela inferior">🌙</button>
     <span class="badge">v{{XC_APP_VERSION}}</span>
   </div>
@@ -73,6 +73,15 @@
           <option value="1080p">1080p</option>
           <option value="720p">720p</option>
           <option value="1440p" id="optRes1440">1440p (experimental)</option>
+        </select>
+      </div>
+
+      <div class="map-item" style="margin-bottom: 10px;">
+        <label>Proporção da Tela (Jogo)</label>
+        <select id="selectStreamAspect" onchange="markSettingsChanged()">
+          <option value="0">16:9 (Padrão)</option>
+          <option value="1">Esticar (Tela Cheia)</option>
+          <option value="2">Zoom (Sem Barras)</option>
         </select>
       </div>
 
@@ -184,10 +193,8 @@
   <div id="tab-stream" class="tab-pane" style="display:none;">
     <div id="dualQuickBar" class="card dual-quick-bar">
       <div class="dual-quick-grid">
-        <button type="button" class="btn-quick btn-quick-xbox" onclick="sendStreamAction('xbox_guide')">🟢 Xbox</button>
-        <button type="button" class="btn-quick" onclick="swapDualScreens()">🔄 Telas</button>
-        <button type="button" class="btn-quick btn-quick-dim" onclick="toggleDualSleep(true)">🌙 Apagar</button>
-        <button type="button" class="btn-quick btn-quick-leave" id="btnDualLeave" onclick="confirmEndStream()">🔴 Sair</button>
+        <button type="button" class="btn-quick btn-quick-xbox" onclick="sendStreamAction('xbox_guide')">🟢 Botão Xbox</button>
+        <button type="button" class="btn-quick btn-quick-leave" id="btnDualLeave" onclick="confirmEndStream()">🔴 Sair do Jogo</button>
       </div>
     </div>
     <div class="card">

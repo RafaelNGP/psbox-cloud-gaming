@@ -220,6 +220,8 @@ struct Viewport {
 };
 Viewport g_viewport{};
 DisplayPresentationMode g_presMode = DisplayPresentationMode::Standard;
+std::atomic<int> g_streamAspect{0};       // 0 = 16:9, 1 = Stretch, 2 = Zoom
+std::atomic<bool> g_streamingMode{false}; // true during game stream, false in UI/Loft
 
 struct GpuSafeArea {
     uint32_t left = 0, top = 0, right = 0, bottom = 0;
@@ -235,13 +237,23 @@ void updateBox() {
     uint32_t safeH = (g.extent.height > (g_safeArea.top + g_safeArea.bottom))
                      ? (g.extent.height - g_safeArea.top - g_safeArea.bottom) : g.extent.height;
 
+    const bool streaming = g_streamingMode.load(std::memory_order_relaxed);
+    const int aspect = g_streamAspect.load(std::memory_order_relaxed);
+    // On compact non-16:9 handhelds (e.g. 640x480 4:3 Anbernic RG DS), fill 100% of the
+    // display in UI/Home/Loft so no screen area is wasted on letterbox bars, and obey
+    // the user's streamAspect setting (16:9 / Stretch / Zoom) during game streams.
+    const bool compactNon16x9 = (safeW <= 960 && safeW * 9 < safeH * 16);
+    const bool fillFull = (!streaming && compactNon16x9) || (streaming && aspect != 0);
+
     if (g_presMode == DisplayPresentationMode::TopScreenOnly) {
         // Upper screen / Top half: presentation split in half (e.g. clamshell foldables or dual-screen presentation)
         uint32_t halfH = safeH / 2;
         g.boxW = safeW;
         g.boxH = halfH;
-        if (g.boxW * 9 > g.boxH * 16) g.boxW = std::max(1u, (g.boxH * 16 + 4) / 9);
-        else if (g.boxH * 16 > g.boxW * 9) g.boxH = std::max(1u, (g.boxW * 9 + 8) / 16);
+        if (!fillFull) {
+            if (g.boxW * 9 > g.boxH * 16) g.boxW = std::max(1u, (g.boxH * 16 + 4) / 9);
+            else if (g.boxH * 16 > g.boxW * 9) g.boxH = std::max(1u, (g.boxW * 9 + 8) / 16);
+        }
 
         g_viewport.x = static_cast<int32_t>(safeX + (safeW - g.boxW) / 2);
         g_viewport.y = static_cast<int32_t>(safeY + (halfH - g.boxH) / 2);
@@ -250,8 +262,10 @@ void updateBox() {
     } else {
         g.boxW = safeW;
         g.boxH = safeH;
-        if (g.boxW * 9 > g.boxH * 16) g.boxW = std::max(1u, (g.boxH * 16 + 4) / 9);
-        else if (g.boxH * 16 > g.boxW * 9) g.boxH = std::max(1u, (g.boxW * 9 + 8) / 16);
+        if (!fillFull) {
+            if (g.boxW * 9 > g.boxH * 16) g.boxW = std::max(1u, (g.boxH * 16 + 4) / 9);
+            else if (g.boxH * 16 > g.boxW * 9) g.boxH = std::max(1u, (g.boxW * 9 + 8) / 16);
+        }
 
         g_viewport.x = static_cast<int32_t>(safeX + (safeW - g.boxW) / 2);
         g_viewport.y = static_cast<int32_t>(safeY + (safeH - g.boxH) / 2);
@@ -1293,10 +1307,27 @@ void recordUpscale(VkDescriptorSet easuSet, uint32_t w, uint32_t h, int sharpnes
             }
             memoryBarrier();
         } else {
-            // EASU constants (FsrEasuCon), the picture filling the 16:9 display box.
+            // EASU constants (FsrEasuCon): supports 16:9, Stretch (fill), and Zoom (centered crop).
             float ow = static_cast<float>(g.boxW), oh = static_cast<float>(g.boxH);
             float iw = static_cast<float>(w), ih = static_cast<float>(h);
-            uint32_t easu[17] = {asBits(iw / ow), asBits(ih / oh), asBits(0.5f * iw / ow - 0.5f), asBits(0.5f * ih / oh - 0.5f),
+            float scaleX = iw / ow, scaleY = ih / oh;
+            float offX = 0.5f * scaleX - 0.5f, offY = 0.5f * scaleY - 0.5f;
+            if (video && g_streamAspect.load(std::memory_order_relaxed) == 2 && oh > 0.0f && ih > 0.0f) {
+                float srcAspect = iw / ih;
+                float dstAspect = ow / oh;
+                if (srcAspect > dstAspect + 0.01f) {
+                    // Crop left/right edges evenly to fill 4:3 without stretching
+                    float cropW = ih * dstAspect;
+                    scaleX = cropW / ow;
+                    offX = (iw - cropW) * 0.5f + 0.5f * scaleX - 0.5f;
+                } else if (dstAspect > srcAspect + 0.01f) {
+                    // Crop top/bottom evenly to fill ultrawide without stretching
+                    float cropH = iw / dstAspect;
+                    scaleY = cropH / oh;
+                    offY = (ih - cropH) * 0.5f + 0.5f * scaleY - 0.5f;
+                }
+            }
+            uint32_t easu[17] = {asBits(scaleX), asBits(scaleY), asBits(offX), asBits(offY),
                                  asBits(1.0f / iw), asBits(1.0f / ih), asBits(1.0f / iw), asBits(-1.0f / ih),
                                  asBits(-1.0f / iw), asBits(2.0f / ih), asBits(1.0f / iw), asBits(2.0f / ih),
                                  asBits(0.0f / iw), asBits(4.0f / ih), 0, 0, legacy8 ? 1u : 0u};
@@ -1729,6 +1760,29 @@ void setSafeAreaInsets(int left, int top, int right, int bottom) {
     g_safeArea.right = static_cast<uint32_t>(std::max(0, right));
     g_safeArea.bottom = static_cast<uint32_t>(std::max(0, bottom));
     updateBox();
+}
+
+void setStreamAspect(int mode) {
+    int clamped = std::clamp(mode, 0, 2);
+    if (g_streamAspect.exchange(clamped, std::memory_order_relaxed) != clamped) {
+        updateBox();
+    }
+}
+
+void setStreamingMode(bool active) {
+    if (g_streamingMode.exchange(active, std::memory_order_relaxed) != active) {
+        updateBox();
+    }
+}
+
+void currentExtent(uint32_t& outW, uint32_t& outH) {
+    if (g.ready) {
+        outW = g.extent.width;
+        outH = g.extent.height;
+    } else {
+        outW = 0;
+        outH = 0;
+    }
 }
 
 bool recreateSurface() {

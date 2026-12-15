@@ -957,6 +957,9 @@ void setVideoColor(bool bt601, bool fullRange) {
 }  // namespace ps4
 void setDeband(int) {}
 void setUpscaler(int) {}
+void setStreamAspect(int) {}
+void setStreamingMode(bool) {}
+void physicalSize(int& outW, int& outH) { outW = 1920; outH = 1080; }
 void setRestore(bool) {}
 void setLegacyPrecision(bool) {}
 void setChromaGuide(bool) {}

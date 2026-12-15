@@ -184,6 +184,10 @@ std::string playStream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& clo
     bool waitingForTitle = knownNewSession && limit > 0 && initialElapsed < 0 && !sessionKey.empty();
     std::string err;
     if (!player.start(err)) return "ERROR: " + ui::trf(ui::Str::StreamFailed, err);
+    struct StreamingDisplayGuard {
+        StreamingDisplayGuard() { display::setStreamingMode(true); }
+        ~StreamingDisplayGuard() { display::setStreamingMode(false); }
+    } streamDisplayGuard;
     LowLatencyNetGuard netGuard;
     if (queuedLoft) {
         const uint64_t deadline = platform::nowMs() + 8000;
@@ -934,6 +938,14 @@ static std::string playOnce(auth::AuthManager& am, xcloud::GssvClient& gssv, con
             tier = xcloud::Resolution::P1440;
         else
             tier = xcloud::Resolution::P1080HQ;
+        {
+            int physW = 0, physH = 0;
+            display::physicalSize(physW, physH);
+            if (physW > 0 && physH > 0 && physW <= 960 && physH <= 540 && tier != xcloud::Resolution::P720) {
+                XC_LOGI("stream: compact display %dx%d <= 540p, clamping tier to 720p", physW, physH);
+                tier = xcloud::Resolution::P720;
+            }
+        }
         gssv.setResolution(tier);
         gssv.setPreviewFeatures(g_settings.previewFeatures);
         const xcloud::Region* region = gssv.session().defaultRegion();

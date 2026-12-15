@@ -64,6 +64,12 @@ void setSharpness(int amount);
 void setDeband(int level);
 // GPU only: 0 FSR 1, 1 Anime4K (gpu::setUpscaler).
 void setUpscaler(int mode);
+// Stream aspect ratio on non-16:9 screens: 0 = 16:9, 1 = Stretch (fill), 2 = Zoom (crop).
+void setStreamAspect(int mode);
+// True while a game video stream is active; false for Home / menus / Loft.
+void setStreamingMode(bool active);
+// Current physical display/window dimensions (0 when unknown/headless).
+void physicalSize(int& outW, int& outH);
 // Anime4K Restore before the upscale (GPU only).
 void setRestore(bool on);
 // Measurements only (autoplay "imgtest"): the picture rounded to 8 bits between

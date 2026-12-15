@@ -101,6 +101,7 @@ bool Settings::load(const std::string& path) {
     language = (*j)["language"].str(language);
     if (j->has("uiScale")) uiScale = parseUiScale((*j)["uiScale"], uiScale);
     else if (j->has("ui_scale")) uiScale = parseUiScale((*j)["ui_scale"], uiScale);
+    if (j->has("streamAspect")) streamAspect = std::clamp(static_cast<int>((*j)["streamAspect"].asInt(0)), 0, 2);
     resolution = (*j)["resolution"].str(resolution);
     region = (*j)["region"].str(region);
     loginCountry = (*j)["loginCountry"].str(loginCountry);
@@ -405,6 +406,7 @@ bool Settings::save(const std::string& path) const {
     json::Value v = json::Value::object();
     v.set("language", language);
     v.set("uiScale", std::clamp(uiScale, 0, 2));
+    v.set("streamAspect", std::clamp(streamAspect, 0, 2));
     v.set("resolution", resolution);
     v.set("region", region);
     v.set("loginCountry", loginCountry);
