@@ -265,7 +265,7 @@ bool HwDecoder::decode(const uint8_t* data, size_t len, uint64_t pts, Picture& o
     ssize_t latestIdx = -1;
     AMediaCodecBufferInfo latestInfo{};
     uint64_t latestTag = 0;
-    int64_t waitUs = (!s->hasProducedFrame || s->consecutiveTimeouts >= 2) ? 2500 : 10000;
+    int64_t waitUs = (!s->hasProducedFrame || s->consecutiveTimeouts >= 3) ? 4000 : 16000;
 
     while (true) {
         AMediaCodecBufferInfo info{};

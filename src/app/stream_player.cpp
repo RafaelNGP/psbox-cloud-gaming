@@ -894,9 +894,17 @@ struct StreamPlayer::Impl {
             // 60 Hz a second frame waiting is skipped: showing it would hold
             // the next ones back a refresh.
             size_t pendingFrames = queuedFrames.load(std::memory_order_relaxed);
+#if defined(__ANDROID__)
+            // Mobile Wi-Fi often delivers 2 frames together in a short burst; let a fresh
+            // 2-frame burst drain instead of discarding ~20% of decoded frames.
+            const bool behind = highRefreshOutput && !legacy
+                                    ? pendingFrames > 2 || (pendingFrames > 0 && platform::nowUs() - frame.arrivalUs > 35000)
+                                    : pendingFrames > 2 || (pendingFrames > 1 && platform::nowUs() - frame.arrivalUs > 45000);
+#else
             const bool behind = highRefreshOutput && !legacy
                                     ? pendingFrames > 2 || (pendingFrames > 0 && platform::nowUs() - frame.arrivalUs > 35000)
                                     : pendingFrames > 1;
+#endif
             if (behind) {
                 ++droppedFrames;
                 continue;

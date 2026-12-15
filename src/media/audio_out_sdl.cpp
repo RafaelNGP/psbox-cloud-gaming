@@ -55,7 +55,14 @@ bool audioStart() {
         }
         g_initedAudio = true;
     }
+#if defined(__ANDROID__)
+    // Match Android AudioFlinger / HAL 20 ms period (960 frames @ 48 kHz = 1 Opus frame).
+    // Smaller requests (e.g. 256 frames / 5.3 ms) trigger AudioFlinger mixer throttling on
+    // Rockchip/budget SoCs, causing ~15% slow playback and repeated AudioQueue trims.
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "960");
+#else
     SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "256");
+#endif
     const SDL_AudioSpec spec{SDL_AUDIO_F32, 2, AudioQueue::kRate};
     g_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, feed, nullptr);
     if (!g_stream) {
