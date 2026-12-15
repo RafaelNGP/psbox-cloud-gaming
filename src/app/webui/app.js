@@ -1891,80 +1891,54 @@ function sendMinigameAction(payload) {
   }).then(() => pollMinigameState()).catch(() => {});
 }
 
+function tcgCardUrl(c, liveStats) {
+  const foil = c.foil ? 1 : 0;
+  const fa = c.fullArt ? 1 : 0;
+  const atk = (liveStats && c.isCreature && c.atk !== undefined) ? c.atk : -1;
+  const hp = (liveStats && c.isCreature && c.hp !== undefined) ? c.hp : -1;
+  const mhp = (liveStats && c.isCreature && c.maxHp !== undefined) ? c.maxHp : -1;
+  return '/api/tcg/card/' + encodeURIComponent(c.id) + '/' + foil + '/' + fa + '/' + atk + '/' + hp + '/' + mhp + '.png';
+}
+
 function renderTcgCompanion(data) {
-  const hpMe = document.getElementById('mgHpMe');
-  const hpOpp = document.getElementById('mgHpOpp');
-  const turnPill = document.getElementById('mgTurnPill');
-  const insp = document.getElementById('mgTcgInspector');
-  const dock = document.getElementById('mgTcgDuelDock');
-  const energiesEl = document.getElementById('mgTcgEnergies');
+  const stage = document.getElementById('mgRealStage');
+  const focusImg = document.getElementById('mgFocusCardImg');
+  const focusEmpty = document.getElementById('mgFocusEmpty');
+  const handCol = document.getElementById('mgHandCol');
   const handEl = document.getElementById('mgTcgHand');
   const endBtn = document.getElementById('mgEndTurnBtn');
 
   const duel = data.duel || null;
   if (duel) {
-    hpMe.style.display = '';
-    hpOpp.style.display = '';
-    turnPill.style.display = '';
-    hpMe.textContent = '❤️ ' + duel.myHp;
-    hpOpp.textContent = '💀 ' + duel.oppHp;
-    turnPill.textContent = 'T' + duel.turn + (duel.myTurn ? ' · Sua vez' : ' · Oponente');
-    dock.style.display = 'flex';
+    stage.classList.add('duel-mode');
+    handCol.style.display = 'flex';
     if (endBtn) endBtn.disabled = !duel.myTurn;
-
-    let enHtml = '';
-    (duel.energies || []).forEach(e => {
-      enHtml += '<span class="mg-energy-gem' + (e.spent ? ' spent' : '') +
-        '" style="background:' + escHtml(e.color || '#60a5fa') + '" title="' + escHtml(e.element) + '"></span>';
-    });
-    energiesEl.innerHTML = enHtml || '<span style="color:#64748b;font-size:0.8rem">Sem energia</span>';
 
     let hHtml = '';
     (duel.hand || []).forEach(c => {
-      const sel = c.selected ? ' selected' : '';
-      const costStr = c.isEnergy ? '⚡' : ('💎 ' + c.cost);
-      const statStr = c.isCreature ? ('⚔️ ' + c.atk + '  ❤️ ' + c.hp) : escHtml(c.kind);
-      hHtml += '<div class="mg-hand-card' + sel + '" style="border-top:4px solid ' + escHtml(c.elementColor || '#64748b') +
-        '" onclick="onTcgHandTap(' + c.index + ',' + (c.selected ? 'true' : 'false') + ')">' +
-        '<div class="mg-hc-top"><span style="color:' + escHtml(c.elementColor || '#cbd5e1') + '">' + escHtml(c.element) + '</span><span>' + costStr + '</span></div>' +
-        '<div class="mg-hc-name">' + escHtml(c.name) + '</div>' +
-        '<div class="mg-hc-stats">' + statStr + '</div></div>';
+      const cls = 'mg-hand-slot' +
+        (c.selected ? ' selected' : (c.playable ? ' playable' : '')) +
+        (duel.myTurn && !c.playable ? ' dimmed' : '');
+      const url = tcgCardUrl(c, false);
+      hHtml += '<div class="' + cls + '" onclick="onTcgHandTap(' + c.index + ',' + (c.selected ? 'true' : 'false') + ')">' +
+        '<img src="' + url + '" alt="' + escHtml(c.name) + '"></div>';
     });
-    handEl.innerHTML = hHtml || '<div style="color:#64748b;font-size:0.85rem;padding:10px">Mão vazia</div>';
+    handEl.innerHTML = hHtml || '<div class="mg-empty">Mão vazia</div>';
   } else {
-    hpMe.style.display = 'none';
-    hpOpp.style.display = 'none';
-    turnPill.style.display = 'none';
-    dock.style.display = 'none';
+    stage.classList.remove('duel-mode');
+    handCol.style.display = 'none';
   }
 
   const fc = data.focusedCard || null;
-  if (!fc) {
-    insp.innerHTML = '<div class="mg-empty">Mova o cursor sobre qualquer carta (Duelo, Deck ou Álbum) para ler o texto ampliado aqui.</div>';
-    return;
+  if (fc && fc.id) {
+    const url = tcgCardUrl(fc, !!duel);
+    if (focusImg.getAttribute('src') !== url) focusImg.setAttribute('src', url);
+    focusImg.style.display = 'block';
+    focusEmpty.style.display = 'none';
+  } else {
+    focusImg.style.display = 'none';
+    focusEmpty.style.display = 'block';
   }
-  let statsHtml = '';
-  if (!fc.isEnergy) {
-    statsHtml += '<span class="mg-stat-pill mg-stat-cost">💎 ' + fc.cost + '</span>';
-  }
-  if (fc.isCreature) {
-    statsHtml += '<span class="mg-stat-pill mg-stat-atk">⚔️ ' + fc.atk + '</span>';
-    statsHtml += '<span class="mg-stat-pill mg-stat-hp">❤️ ' + fc.hp + (fc.maxHp && fc.maxHp !== fc.hp ? '/' + fc.maxHp : '') + '</span>';
-  }
-  const textBody = fc.text ? escHtml(fc.text) : (fc.isEnergy ? 'Carta de Energia Básica — gera 1 energia do elemento ' + escHtml(fc.element) + '.' : 'Sem efeito especial.');
-  const flavorHtml = fc.flavor ? '<div class="mg-card-flavor">“' + escHtml(fc.flavor) + '”</div>' : '';
-  insp.innerHTML =
-    '<div class="mg-card-head" style="border-left-color:' + escHtml(fc.elementColor || '#fbbf24') + '">' +
-      '<div>' +
-        '<div class="mg-card-name">' + escHtml(fc.name) + '</div>' +
-        '<div class="mg-card-meta" style="color:' + escHtml(fc.rarityColor || '#cbd5e1') + '">' +
-          escHtml(fc.element) + ' · ' + escHtml(fc.kind) + ' · ' + escHtml(fc.rarity) +
-        '</div>' +
-      '</div>' +
-      '<div class="mg-card-stats">' + statsHtml + '</div>' +
-    '</div>' +
-    '<div class="mg-card-text">' + textBody + '</div>' +
-    flavorHtml;
 }
 
 function onTcgHandTap(index, alreadySelected) {

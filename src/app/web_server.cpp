@@ -446,6 +446,45 @@ WebServer::HttpResponse WebServer::handleRequest(const std::string& method, cons
             }
             return {200, "application/json", "", root.dump()};
         }
+        if (path.rfind("/api/tcg/card/", 0) == 0) {
+            if (!s_hooks.renderTcgCardPng) {
+                return {404, "text/plain", "", "Not available"};
+            }
+            // Path format: /api/tcg/card/<id>/<foil>/<fullArt>/<atk>/<hp>/<maxHp>.png
+            std::string rest = path.substr(14);
+            if (rest.size() > 4 && rest.compare(rest.size() - 4, 4, ".png") == 0) {
+                rest.resize(rest.size() - 4);
+            }
+            std::vector<std::string> parts;
+            size_t start = 0;
+            while (start <= rest.size()) {
+                size_t slash = rest.find('/', start);
+                if (slash == std::string::npos) {
+                    parts.push_back(rest.substr(start));
+                    break;
+                }
+                parts.push_back(rest.substr(start, slash - start));
+                start = slash + 1;
+            }
+            if (parts.empty() || parts[0].empty()) {
+                return {400, "text/plain", "", "Missing card id"};
+            }
+            auto parseIntAt = [&](size_t idx, int defVal) -> int {
+                if (idx >= parts.size() || parts[idx].empty()) return defVal;
+                try { return std::stoi(parts[idx]); } catch (...) { return defVal; }
+            };
+            const std::string& id = parts[0];
+            bool foil = parseIntAt(1, 0) != 0;
+            bool fullArt = parseIntAt(2, 0) != 0;
+            int atk = parseIntAt(3, -1);
+            int hp = parseIntAt(4, -1);
+            int maxHp = parseIntAt(5, -1);
+            std::string png;
+            if (!s_hooks.renderTcgCardPng(id, foil, fullArt, atk, hp, maxHp, png)) {
+                return {404, "text/plain", "", "Card not found"};
+            }
+            return {200, "image/png", "Cache-Control: public, max-age=3600\r\n", std::move(png)};
+        }
         if (path == "/api/minigame") {
             json::Value root = json::Value::object();
             root.set("ok", true);

@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -24,6 +25,10 @@
 #include "ui/app_ui_internal.h"
 #include "ui/strings.h"
 #include "util/fs.h"
+
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
 
 namespace xc::loft::tcg {
 namespace {
@@ -11904,8 +11909,9 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                             engine_.canPlayEnergyThisTurn(myIdx) ? kGold : kTextDim);
 
     }
-    // 9. FLOATING PLAYER HAND (Zero opaque dock! Bigger & lower for easy legibility; grey-out unplayable!)
-    if (!kExpandedArena || (duelMode_ == DuelInputMode::BrowseHand && (myTurn || !engine_.isPvpDuel() ? myTurn : true))) {
+    // 9. FLOATING PLAYER HAND (Zero opaque dock! Hidden on top screen when offloaded to RG DS second screen.)
+    if (!offloadHandToSecondScreen_ &&
+        (!kExpandedArena || (duelMode_ == DuelInputMode::BrowseHand && (myTurn || !engine_.isPvpDuel() ? myTurn : true)))) {
         canvas.setClip({0, 0, kExpandedArena ? kW : L.sidebar.x, kExpandedArena ? kH : L.bottomHud.y});
         const int hc = static_cast<int>(hum.hand.size());
         const bool tucked = (duelMode_ != DuelInputMode::BrowseHand) || (kExpandedArena && !myTurn && !engine_.isPvpDuel());
@@ -13414,27 +13420,26 @@ void TcgUi::fillCompanionJson(json::Value& out) const {
                       static_cast<unsigned>((c >> 16) & 0xFFu));
         return buf;
     };
-    auto cardToJson = [&](const TcgCardDef& def, int liveAtk = -1, int liveHp = -1, int liveMaxHp = -1) -> json::Value {
+    auto cardToJson = [&](const TcgCardDef& def, bool foil = false, bool fullArt = false,
+                          int liveAtk = -1, int liveHp = -1, int liveMaxHp = -1) -> json::Value {
         const auto& ev = elementVisual(def.element);
         const auto& rv = rarityVisual(def.rarity);
         json::Value c = json::Value::object();
         c.set("id", def.id);
         c.set("name", tcgText(def.name.c_str()));
+        c.set("foil", foil);
+        c.set("fullArt", fullArt);
         c.set("element", ev.name);
         c.set("elementColor", colorHex(ev.color));
         c.set("kind", cardKindLabel(def.kind));
         c.set("rarity", rv.name);
         c.set("rarityColor", colorHex(rv.border));
         c.set("cost", def.cost);
-        c.set("elementCost", def.elementCost);
-        c.set("anyCost", def.anyCost);
         c.set("isEnergy", def.isBasicEnergy());
         c.set("isCreature", def.kind == TcgCardKind::Creature);
         c.set("atk", liveAtk >= 0 ? liveAtk : def.atk);
         c.set("hp", liveHp >= 0 ? liveHp : def.hp);
         c.set("maxHp", liveMaxHp >= 0 ? liveMaxHp : def.hp);
-        c.set("text", tcgText(def.text.c_str()));
-        c.set("flavor", tcgText(def.flavor.c_str()));
         return c;
     };
 
@@ -13455,7 +13460,7 @@ void TcgUi::fillCompanionJson(json::Value& out) const {
     const TcgFieldCreature* inspCr = nullptr;
     resolveCardInspector(inspDef, inspFoil, inspFA, inspAtk, inspHp, inspMaxHp, inspCr);
     if (inspDef) {
-        out.set("focusedCard", cardToJson(*inspDef, inspAtk, inspHp, inspMaxHp));
+        out.set("focusedCard", cardToJson(*inspDef, inspFoil, inspFA, inspAtk, inspHp, inspMaxHp));
     }
 
     if (screen_ == TcgScreen::DuelArena) {
@@ -13480,47 +13485,19 @@ void TcgUi::fillCompanionJson(json::Value& out) const {
                          : duelMode_ == DuelInputMode::SelectAttackTarget ? "target"
                          : duelMode_ == DuelInputMode::SelectFriendlySlot ? "slot" : "other");
 
-        json::Value energies = json::Value::array();
-        for (const auto& en : hum.freeEnergies) {
-            const auto& ev = elementVisual(en.element);
-            json::Value e = json::Value::object();
-            e.set("element", ev.name);
-            e.set("color", colorHex(ev.color));
-            e.set("spent", en.spent);
-            energies.push(std::move(e));
-        }
-        duel.set("energies", std::move(energies));
-
         json::Value handArr = json::Value::array();
+        const bool isMyTurn = (engine_.activePlayer() == myIdx && !engine_.isGameOver());
         for (size_t i = 0; i < hum.hand.size(); ++i) {
-            const TcgCardDef* def = cat.findCard(hum.hand[i].cardId);
+            const auto& inst = hum.hand[i];
+            const TcgCardDef* def = cat.findCard(inst.cardId);
             if (!def) continue;
-            json::Value hc = cardToJson(*def);
+            json::Value hc = cardToJson(*def, inst.foil, inst.fullArt);
             hc.set("index", static_cast<int>(i));
             hc.set("selected", duelMode_ == DuelInputMode::BrowseHand && duelHandIdx_ == static_cast<int>(i));
+            hc.set("playable", isMyTurn && engine_.canPlayCardFromHand(myIdx, static_cast<int>(i)));
             handArr.push(std::move(hc));
         }
         duel.set("hand", std::move(handArr));
-
-        json::Value myBoard = json::Value::array();
-        for (int s = 0; s < 4; ++s) {
-            const auto& slot = hum.creatures[static_cast<size_t>(s)];
-            if (!slot.has_value()) {
-                myBoard.push(json::Value(nullptr));
-                continue;
-            }
-            const TcgCardDef* def = cat.findCard(slot->card.cardId);
-            if (!def) {
-                myBoard.push(json::Value(nullptr));
-                continue;
-            }
-            json::Value bc = cardToJson(*def, engine_.effectiveAtk(myIdx, s), slot->currentHp, slot->maxHp);
-            bc.set("slot", s);
-            bc.set("canAttack", engine_.canCreatureAttack(myIdx, s));
-            bc.set("selected", duelMode_ == DuelInputMode::BrowseBoard && duelBoardSlot_ == s);
-            myBoard.push(std::move(bc));
-        }
-        duel.set("myBoard", std::move(myBoard));
 
         out.set("duel", std::move(duel));
     }
@@ -13578,6 +13555,74 @@ bool TcgUi::handleCompanionAction(const json::Value& body) {
         return true;
     }
     return false;
+}
+
+namespace {
+struct TcgPngCache {
+    std::mutex mu;
+    std::unordered_map<std::string, std::string> entries;
+    std::deque<std::string> order;
+};
+TcgPngCache& tcgPngCache() {
+    static TcgPngCache cache;
+    return cache;
+}
+void pngWriteToString(void* ctx, void* data, int size) {
+    if (ctx && data && size > 0) {
+        static_cast<std::string*>(ctx)->append(static_cast<const char*>(data), static_cast<size_t>(size));
+    }
+}
+} // namespace
+
+bool TcgUi::renderCardPng(const ui::Fonts& fonts, const std::string& cardId, bool foil, bool fullArt,
+                          int atk, int hp, int maxHp, std::string& outPng) const {
+    const auto& cat = TcgCatalog::shared();
+    const TcgCardDef* def = cat.findCard(cardId);
+    if (!def) return false;
+
+    const std::string key = cardId + "|" + (foil ? "1" : "0") + "|" + (fullArt ? "1" : "0") + "|" +
+                            std::to_string(atk) + "|" + std::to_string(hp) + "|" + std::to_string(maxHp);
+    {
+        auto& cache = tcgPngCache();
+        std::lock_guard<std::mutex> lock(cache.mu);
+        auto it = cache.entries.find(key);
+        if (it != cache.entries.end()) {
+            outPng = it->second;
+            return true;
+        }
+    }
+
+    constexpr int kW = 320;
+    constexpr int kH = 448;
+    ui::Canvas canvas(kW, kH, ui::rgba(0, 0, 0, 0));
+    TcgCardRenderOptions opt{};
+    opt.foil = foil;
+    opt.fullArt = fullArt;
+    opt.overrideAtk = atk;
+    opt.overrideHp = hp;
+    opt.overrideMaxHp = maxHp;
+    drawTcgCard(canvas, fonts, cat, *def, {0, 0, kW, kH}, 0.0f, opt);
+
+    outPng.clear();
+    outPng.reserve(64 * 1024);
+    stbi_write_png_compression_level = 1; // fast encode for <5ms localhost delivery
+    if (!stbi_write_png_to_func(pngWriteToString, &outPng, kW, kH, 4, canvas.data(), kW * 4)) {
+        return false;
+    }
+
+    {
+        auto& cache = tcgPngCache();
+        std::lock_guard<std::mutex> lock(cache.mu);
+        if (cache.entries.find(key) == cache.entries.end()) {
+            if (cache.order.size() >= 96) {
+                cache.entries.erase(cache.order.front());
+                cache.order.pop_front();
+            }
+            cache.order.push_back(key);
+            cache.entries[key] = outPng;
+        }
+    }
+    return true;
 }
 
 } // namespace xc::loft::tcg

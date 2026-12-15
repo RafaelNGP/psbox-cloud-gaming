@@ -573,6 +573,8 @@ public:
     bool isFullFrameMinigame() const;
     void fillMinigameJson(json::Value& out) const;
     bool handleMinigameAction(const json::Value& body);
+    bool renderTcgCardPng(const std::string& cardId, bool foil, bool fullArt,
+                          int atk, int hp, int maxHp, std::string& outPng) const;
     UiCaps caps() const;
 
     // --- UI thread -----------------------------------------------------------

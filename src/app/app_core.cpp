@@ -1049,6 +1049,10 @@ bool coreStartup() {
         },
         /*minigameAction=*/[](const json::Value& body) -> bool {
             return g_ui ? g_ui->handleMinigameAction(body) : false;
+        },
+        /*renderTcgCardPng=*/[](const std::string& cardId, bool foil, bool fullArt,
+                                int atk, int hp, int maxHp, std::string& outPng) -> bool {
+            return g_ui ? g_ui->renderTcgCardPng(cardId, foil, fullArt, atk, hp, maxHp, outPng) : false;
         }
     });
     startWebServer();

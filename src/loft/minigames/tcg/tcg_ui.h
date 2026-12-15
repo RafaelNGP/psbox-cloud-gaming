@@ -81,8 +81,11 @@ public:
 
     media::CardAudioEvents takeAudioEvents();
     TcgScreen screen() const { return screen_; }
+    void setOffloadHandToSecondScreen(bool on) { offloadHandToSecondScreen_ = on; }
     void fillCompanionJson(json::Value& out) const;
     bool handleCompanionAction(const json::Value& body);
+    bool renderCardPng(const ui::Fonts& fonts, const std::string& cardId, bool foil, bool fullArt,
+                       int atk, int hp, int maxHp, std::string& outPng) const;
     bool isQuickAlbumOnly() const { return quickAlbumOnly_; }
     bool consumeExitRequest();
     bool consumeSupportRequest();
@@ -622,6 +625,7 @@ private:
     DuelPhase duelPhase_ = DuelPhase::Main;
     int duelHandIdx_ = 0;
     int duelBoardSlot_ = 0;
+    bool offloadHandToSecondScreen_ = false;
     int duelTargetSlot_ = 0;       // -1 = direct opponent PV when in SelectAttackTarget
     int pendingHandCardIdx_ = -1;
     std::vector<int> pendingGraveyardChoices_;

@@ -9655,4 +9655,9 @@ bool LoftScreen::handleMinigameAction(const json::Value& body) {
     return false;
 }
 
+bool LoftScreen::renderTcgCardPng(const std::string& cardId, bool foil, bool fullArt,
+                                  int atk, int hp, int maxHp, std::string& outPng) const {
+    return tcgUi_.renderCardPng(fonts_, cardId, foil, fullArt, atk, hp, maxHp, outPng);
+}
+
 } // namespace xc::loft

@@ -105,13 +105,18 @@ public:
     explicit LoftScreen(const ui::Fonts& fonts);
 
     void open(const std::string& profilePath = "", const std::string& gamertag = "Player", bool online = false);
-    void setCompact43(bool on) { compact43_ = on; }
+    void setCompact43(bool on) {
+        compact43_ = on;
+        tcgUi_.setOffloadHandToSecondScreen(on);
+    }
     bool isFullFrameMinigame() const {
         return mode_ == Mode::KartGame || mode_ == Mode::UnoGame ||
                mode_ == Mode::PokerGame || mode_ == Mode::TcgGame;
     }
     void fillMinigameJson(json::Value& out) const;
     bool handleMinigameAction(const json::Value& body);
+    bool renderTcgCardPng(const std::string& cardId, bool foil, bool fullArt,
+                          int atk, int hp, int maxHp, std::string& outPng) const;
     void applyOnlineSnapshot(const json::Value& snapshot);
     void close();
     bool saveProfile();

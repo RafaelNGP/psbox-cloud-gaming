@@ -2289,6 +2289,15 @@ bool AppUi::handleMinigameAction(const json::Value& body) {
     return false;
 }
 
+bool AppUi::renderTcgCardPng(const std::string& cardId, bool foil, bool fullArt,
+                             int atk, int hp, int maxHp, std::string& outPng) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (loft_) {
+        return loft_->renderTcgCardPng(cardId, foil, fullArt, atk, hp, maxHp, outPng);
+    }
+    return false;
+}
+
 void AppUi::setCaps(const UiCaps& caps) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (caps == caps_) return;
