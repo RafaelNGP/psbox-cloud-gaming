@@ -1900,33 +1900,47 @@ function tcgCardUrl(c, liveStats) {
   return '/api/tcg/card/' + encodeURIComponent(c.id) + '/' + foil + '/' + fa + '/' + atk + '/' + hp + '/' + mhp + '.png';
 }
 
+let mgLastHandKey = '';
+
 function renderTcgCompanion(data) {
   const stage = document.getElementById('mgRealStage');
   const focusImg = document.getElementById('mgFocusCardImg');
   const focusEmpty = document.getElementById('mgFocusEmpty');
   const handCol = document.getElementById('mgHandCol');
   const handEl = document.getElementById('mgTcgHand');
-  const endBtn = document.getElementById('mgEndTurnBtn');
 
   const duel = data.duel || null;
   if (duel) {
     stage.classList.add('duel-mode');
     handCol.style.display = 'flex';
-    if (endBtn) endBtn.disabled = !duel.myTurn;
-
-    let hHtml = '';
-    (duel.hand || []).forEach(c => {
-      const cls = 'mg-hand-slot' +
-        (c.selected ? ' selected' : (c.playable ? ' playable' : '')) +
-        (duel.myTurn && !c.playable ? ' dimmed' : '');
-      const url = tcgCardUrl(c, false);
-      hHtml += '<div class="' + cls + '" onclick="onTcgHandTap(' + c.index + ',' + (c.selected ? 'true' : 'false') + ')">' +
-        '<img src="' + url + '" alt="' + escHtml(c.name) + '"></div>';
-    });
-    handEl.innerHTML = hHtml || '<div class="mg-empty">Mão vazia</div>';
+    const hand = duel.hand || [];
+    const handKey = JSON.stringify({ myTurn: !!duel.myTurn, hand });
+    if (handKey !== mgLastHandKey) {
+      mgLastHandKey = handKey;
+      // Compute full-card width so up to 6 cards fit side-by-side without scrolling, and >6 scroll horizontally.
+      const count = hand.length;
+      const maxW = count > 0 ? Math.min(101, Math.max(76, Math.floor((616 - Math.max(0, count - 1) * 6) / count))) : 101;
+      const maxH = Math.round(maxW * 1.4);
+      let hHtml = '';
+      hand.forEach(c => {
+        const cls = 'mg-hand-slot' +
+          (c.selected ? ' selected' : (c.playable ? ' playable' : '')) +
+          (duel.myTurn && !c.playable ? ' dimmed' : '');
+        const url = tcgCardUrl(c, false);
+        hHtml += '<div class="' + cls + '" style="width:' + maxW + 'px;height:' + maxH + 'px" onclick="onTcgHandTap(' + c.index + ',' + (c.selected ? 'true' : 'false') + ')">' +
+          '<img src="' + url + '" alt="' + escHtml(c.name) + '"></div>';
+      });
+      handEl.style.justifyContent = count > 7 ? 'flex-start' : 'center';
+      handEl.innerHTML = hHtml || '<div class="mg-empty">Mão vazia</div>';
+      const selEl = handEl.querySelector('.mg-hand-slot.selected');
+      if (selEl && selEl.scrollIntoView) {
+        selEl.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      }
+    }
   } else {
     stage.classList.remove('duel-mode');
     handCol.style.display = 'none';
+    mgLastHandKey = '';
   }
 
   const fc = data.focusedCard || null;
@@ -1966,7 +1980,7 @@ function pollMinigameState() {
           mgLastJson = raw;
           renderTcgCompanion(data);
         }
-        mgPollTimer = setTimeout(pollMinigameState, 350);
+        mgPollTimer = setTimeout(pollMinigameState, 120);
       } else {
         mgLastJson = '';
         mgPollTimer = setTimeout(pollMinigameState, 1500);

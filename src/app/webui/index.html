@@ -720,15 +720,10 @@
   <div class="mg-real-stage" id="mgRealStage">
     <div class="mg-focus-col" id="mgFocusCol">
       <img id="mgFocusCardImg" class="mg-focus-img" alt="" style="display:none">
-      <div id="mgFocusEmpty" class="mg-empty">Selecione uma carta</div>
+      <div id="mgFocusEmpty" class="mg-empty">Passe o cursor sobre uma carta</div>
     </div>
     <div class="mg-hand-col" id="mgHandCol" style="display:none">
-      <div class="mg-hand-toolbar">
-        <button type="button" class="mg-act-btn" onclick="sendMinigameAction({action:'toggle_zone'})">Campo / Mão</button>
-        <button type="button" class="mg-act-btn mg-act-primary" id="mgEndTurnBtn" onclick="sendMinigameAction({action:'end_turn'})">Passar / Fase</button>
-        <button type="button" class="mg-icon-btn" onclick="setMinigameMinimized(true)" title="SmartGlass">⚙</button>
-      </div>
-      <div class="mg-hand-grid" id="mgTcgHand"></div>
+      <div class="mg-hand-row" id="mgTcgHand"></div>
     </div>
     <button type="button" id="mgCloseCornerBtn" class="mg-corner-gear" onclick="setMinigameMinimized(true)" title="SmartGlass">⚙</button>
   </div>

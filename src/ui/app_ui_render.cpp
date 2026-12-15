@@ -399,27 +399,27 @@ void AppUi::drawSplash(Canvas& c, uint64_t nowMs) {
 
 void AppUi::drawSignIn(Canvas& c, uint64_t nowMs) {
     drawBackground(c);
-    const int left = 180;
+    const int left = compact43_ ? 290 : 180;
     drawLogo(c, left + 26, 160, 26);
     fonts_.semibold.draw(c, tr(Str::AppName), left + 70, 144, 30, kWhite);
-    fonts_.bold.draw(c, tr(Str::SignInTitle), left, 260, 72, kWhite);
+    fonts_.bold.draw(c, tr(Str::SignInTitle), left, 260, compact43_ ? 64 : 72, kWhite);
     fonts_.regular.draw(c, tr(Str::SignInStep1), left, 400, 32, kGray);
     std::string shortUrl = codeUrl_;
     for (const char* p : {"https://", "http://", "www."})
         if (shortUrl.rfind(p, 0) == 0) shortUrl = shortUrl.substr(std::string(p).size());
-    fonts_.semibold.draw(c, shortUrl, left, 450, 44, kWhite);
+    fonts_.semibold.draw(c, shortUrl, left, 450, compact43_ ? 40 : 44, kWhite);
     fonts_.regular.draw(c, tr(Str::SignInStep2), left, 540, 32, kGray);
 
     // The code, letter by letter, in a panel.
-    constexpr int kPx = 96;
+    const int kPx = compact43_ ? 84 : 96;
     int letters = static_cast<int>(code_.size());
-    int cell = 82;
+    int cell = compact43_ ? 72 : 82;
     Rect panel{left, 600, std::max(400, letters * cell + 64), 150};
     c.fillRect(panel, kPanel, 18);
     int x = panel.x + 32;
     for (char ch : code_) {
         std::string s(1, ch);
-        fonts_.bold.draw(c, s, x + (cell - fonts_.bold.measure(s, kPx)) / 2, panel.y + 18, kPx, kWhite);
+        fonts_.bold.draw(c, s, x + (cell - fonts_.bold.measure(s, kPx)) / 2, panel.y + (compact43_ ? 24 : 18), kPx, kWhite);
         x += cell;
     }
     if (caps_.openUrl && !code_.empty()) {
@@ -440,7 +440,7 @@ void AppUi::drawSignIn(Canvas& c, uint64_t nowMs) {
 
     if (platform::hasTouchscreen()) {
         // Harmonized Xbox-styled primary action button for mobile/handheld browser sign-in
-        Rect btnBox{1180, 480, 560, 124};
+        Rect btnBox = compact43_ ? Rect{1110, 480, 520, 124} : Rect{1180, 480, 560, 124};
         c.fillRect(btnBox, kGreen, 24);
         c.strokeRect(btnBox, rgba(30, 215, 96, 140), 2, 24);
 
@@ -476,7 +476,7 @@ void AppUi::drawSignIn(Canvas& c, uint64_t nowMs) {
             constexpr int kBox = 440;
             int module = (kBox - 60) / (n + 2);
             int size = module * (n + 2);
-            Rect box{1280, 300, size + 40, size + 40};
+            Rect box{compact43_ ? 1200 : 1280, 300, size + 40, size + 40};
             c.fillRect(box, kWhite, 24);
             int ox = box.x + 20 + module, oy = box.y + 20 + module;
             for (int yy = 0; yy < n; ++yy)

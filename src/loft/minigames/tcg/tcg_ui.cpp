@@ -258,9 +258,25 @@ void drawMysteryAlbumSlot(ui::Canvas& c, const ui::Fonts& fonts, ui::Rect r,
 // Shared Home Lobby Geometry (Top bar removed — full vertical canvas utilization!)
 struct LobbyLayout {
     std::array<float, 3> expansion{1, 0, 0};
+    bool compact43 = false;
     ui::Rect unavailCloseBtn{kW / 2 - 140, 648, 280, 54};
     ui::Rect carousel{32, 16, 1856, 420};
+    LobbyLayout(std::array<float, 3> exp, bool c43 = false) : expansion(exp), compact43(c43) {
+        if (compact43) {
+            carousel = {264, 16, 1392, 420};
+        }
+    }
     ui::Rect actionCardRect(int i) const {
+        if (compact43) {
+            if (i == 6) return {1350, 1020, 306, 48};
+            if (i == 7) return {1024, 1020, 310, 48};
+            if (i >= 3) return {264 + (i - 3) * 470, 835, 452, 175};
+            int x = 264;
+            for (int j = 0; j < i; ++j)
+                x += 340 + static_cast<int>(std::round(340 * expansion[j])) + 16;
+            const int extra = static_cast<int>(std::round(54 * expansion[i]));
+            return {x, 475 - extra / 2, 340 + static_cast<int>(std::round(340 * expansion[i])), 318 + extra};
+        }
         if (i == 6) return {1580, 1020, 308, 48};
         if (i == 7) return {1248, 1020, 316, 48};
         if (i >= 3) return {32 + (i - 3) * 624, 835, 608, 175};
@@ -272,7 +288,7 @@ struct LobbyLayout {
     }
     ui::Rect aiTierPill() const {
         const auto r = actionCardRect(0);
-        return {r.x + 22, r.y + r.h - 50, 412, 38};
+        return {r.x + 22, r.y + r.h - 50, compact43 ? std::min(300, r.w - 44) : 412, 38};
     }
 };
 
@@ -476,8 +492,9 @@ struct DuelLayout {
 
     ui::Rect bottomHud{0, 1034, 1920, 46};
     ui::Rect sidebar{1476, 12, 424, 1010};
+    bool compact43 = false;
 
-    DuelLayout() {
+    explicit DuelLayout(bool c43 = false) : compact43(c43) {
         // Portrait ~5:7 creature proportions (172x242 = 0.711 aspect, zero squashing!)
         const int crW = 172;
         const int crH = 242;
@@ -495,23 +512,44 @@ struct DuelLayout {
         }
         if (kExpandedArena) {
             playmat = {0, 0, kW, kH};
-            centerStrip = {28, 454, 1864, 60};
-            endTurnBtn = {1548, 462, 336, 44};
-            plyBar = {28, 959, 1864, 60};
-            oppPvBox = {48, 28, 368, 42};
-            plyPvBox = {48, 962, 368, 42};
-            oppHandArea = {1130, 23, 450, 78};
-            for (int side = 0; side < 2; ++side) {
-                const int centerY = side == 0 ? 757 : 281;
-                constexpr int mainWidth = 226, mainHeight = 320;
-                const int mainY = centerY - mainHeight / 2;
-                (side == 0 ? plyGrave : oppGrave) = {1462, centerY - 98, 138, 196};
-                (side == 0 ? plyField : oppField) = {220, centerY - 98, 138, 196};
-                (side == 0 ? plyDeck : oppDeck) = {1646, mainY, mainWidth, mainHeight};
-                auto& creatures = side == 0 ? plyCreatures : oppCreatures;
-                auto& traps = side == 0 ? plyTraps : oppTraps;
-                for (int i = 0; i < 4; ++i) creatures[i] = {406 + i * 260, mainY, mainWidth, mainHeight};
-                for (int i = 0; i < 3; ++i) traps[i] = {44, centerY - 158 + i * 108, 142, 100};
+            if (compact43) {
+                centerStrip = {264, 454, 1392, 60};
+                endTurnBtn = {1320, 462, 336, 44};
+                plyBar = {264, 959, 1392, 60};
+                oppPvBox = {264, 28, 340, 42};
+                plyPvBox = {264, 962, 340, 42};
+                oppHandArea = {960, 23, 420, 78};
+                for (int side = 0; side < 2; ++side) {
+                    const int centerY = side == 0 ? 757 : 281;
+                    constexpr int mainWidth = 202, mainHeight = 286;
+                    const int mainY = centerY - mainHeight / 2;
+                    (side == 0 ? plyGrave : oppGrave) = {1370, centerY - 81, 114, 162};
+                    (side == 0 ? plyField : oppField) = {378, centerY - 74, 104, 148};
+                    (side == 0 ? plyDeck : oppDeck) = {1498, centerY - 112, 158, 224};
+                    auto& creatures = side == 0 ? plyCreatures : oppCreatures;
+                    auto& traps = side == 0 ? plyTraps : oppTraps;
+                    for (int i = 0; i < 4; ++i) creatures[i] = {498 + i * 218, mainY, mainWidth, mainHeight};
+                    for (int i = 0; i < 3; ++i) traps[i] = {264, centerY - 146 + i * 100, 104, 92};
+                }
+            } else {
+                centerStrip = {28, 454, 1864, 60};
+                endTurnBtn = {1548, 462, 336, 44};
+                plyBar = {28, 959, 1864, 60};
+                oppPvBox = {48, 28, 368, 42};
+                plyPvBox = {48, 962, 368, 42};
+                oppHandArea = {1130, 23, 450, 78};
+                for (int side = 0; side < 2; ++side) {
+                    const int centerY = side == 0 ? 757 : 281;
+                    constexpr int mainWidth = 226, mainHeight = 320;
+                    const int mainY = centerY - mainHeight / 2;
+                    (side == 0 ? plyGrave : oppGrave) = {1462, centerY - 98, 138, 196};
+                    (side == 0 ? plyField : oppField) = {220, centerY - 98, 138, 196};
+                    (side == 0 ? plyDeck : oppDeck) = {1646, mainY, mainWidth, mainHeight};
+                    auto& creatures = side == 0 ? plyCreatures : oppCreatures;
+                    auto& traps = side == 0 ? plyTraps : oppTraps;
+                    for (int i = 0; i < 4; ++i) creatures[i] = {406 + i * 260, mainY, mainWidth, mainHeight};
+                    for (int i = 0; i < 3; ++i) traps[i] = {44, centerY - 158 + i * 108, 142, 100};
+                }
             }
         }
     }
@@ -705,9 +743,11 @@ std::shared_ptr<const ui::Image> getCachedStylizedPlaymat(const DuelLayout& L,
     static std::shared_ptr<const ui::Image> sMat;
     std::lock_guard<std::mutex> lock(sMutex);
     static std::array<std::string, 2> cachedFields;
-    if (sMat && cachedFields == fields && sMat->w == L.playmat.w && sMat->h == L.playmat.h) {
+    static bool cachedCompact43 = false;
+    if (sMat && cachedFields == fields && cachedCompact43 == L.compact43 && sMat->w == L.playmat.w && sMat->h == L.playmat.h) {
         return sMat;
     }
+    cachedCompact43 = L.compact43;
 
     const int W = L.playmat.w;
     const int H = L.playmat.h;
@@ -4587,7 +4627,7 @@ bool TcgUi::tryInspectCardAtPoint(int x, int y) {
     };
 
     if (screen_ == TcgScreen::DuelArena && engine_.isActive() && !duelPaused_ && !engine_.isGameOver()) {
-        DuelLayout L;
+        DuelLayout L{offloadHandToSecondScreen_};
         const int myIdx = duelMyPlayerIdx();
         const int oppIdx = 1 - myIdx;
         const auto& hum = engine_.player(myIdx);
@@ -4723,7 +4763,7 @@ void TcgUi::handlePointerUp(int x, int y) {
         const int oppIdx = 1 - myIdx;
         if (engine_.activePlayer() != myIdx || !engine_.canCreatureAttack(myIdx, attSlot)) return;
 
-        DuelLayout L;
+        DuelLayout L{offloadHandToSecondScreen_};
         if (wasDragging) {
             const auto& opp = engine_.player(oppIdx);
             int targetSlot = -2;
@@ -4784,7 +4824,7 @@ void TcgUi::handlePointerUp(int x, int y) {
         // Drag-and-Drop release onto the arena!
         const TcgCardDef* def = TcgCatalog::shared().findCard(hum.hand[static_cast<size_t>(idx)].cardId);
         if (!def || !engine_.canPlayCardFromHand(myIdx, idx)) return;
-        DuelLayout L;
+        DuelLayout L{offloadHandToSecondScreen_};
         if (dropY >= 760) return; // Dropped back in hand area -> cancel drag cleanly
 
         if (def->kind == TcgCardKind::Energy) {
@@ -7251,7 +7291,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
                    prevElem != albumElemFocus_ || prevInsp != albumInspFocus_;
         }
         if (screen_ == TcgScreen::MainMenu && !supportAmountOpen_ && unavailableModalKind_ == 0) {
-            LobbyLayout LL{duelExpansion_};
+            LobbyLayout LL{duelExpansion_, offloadHandToSecondScreen_};
             const bool prevCar = menuCarouselFocused_;
             const int prevIdx = menuFocusIdx_;
             if (ptIn(x, y, LL.carousel)) {
@@ -7451,7 +7491,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
         }
         if (screen_ == TcgScreen::DuelArena && engine_.isActive() && !duelPaused_ && !engine_.isGameOver() &&
             !engine_.hasPendingTrapPrompt() && duelMode_ != DuelInputMode::EnergyChoice) {
-            DuelLayout L;
+            DuelLayout L{offloadHandToSecondScreen_};
             const int myIdx = duelMyPlayerIdx();
             const int oppIdx = 1 - myIdx;
             const auto& hum = engine_.player(myIdx);
@@ -7660,7 +7700,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
 
     switch (screen_) {
         case TcgScreen::MainMenu: {
-            LobbyLayout LL{duelExpansion_};
+            LobbyLayout LL{duelExpansion_, offloadHandToSecondScreen_};
             if (supportAmountOpen_) {
                 const ui::Rect panel{580, 338, 760, 428};
                 if (!ptIn(x, y, panel)) {
@@ -8334,7 +8374,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
                 return true;
             }
 
-            DuelLayout L;
+            DuelLayout L{offloadHandToSecondScreen_};
             if (kExpandedArena && ptIn(x, y, {1660, 1035, 232, 42})) {
                 tryCycleOrOpenZoom();
                 return true;
@@ -9210,7 +9250,7 @@ static void drawDecisionTray(ui::Canvas& canvas, ui::Rect box, int frameIndex) {
 
 void TcgUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
     using ui::Str;
-    const LobbyLayout layout{duelExpansion_};
+    const LobbyLayout layout{duelExpansion_, offloadHandToSecondScreen_};
     const auto banner = layout.carousel;
     auto drawSlide = [&](int index, int offset) {
         auto slide = banner;
@@ -9774,7 +9814,7 @@ void TcgUi::renderSupportOverlays(ui::Canvas& canvas, const ui::Fonts& fonts) co
 }
 
 void TcgUi::renderUnavailableModal(ui::Canvas& canvas, const ui::Fonts& fonts) const {
-    LobbyLayout LL{duelExpansion_};
+    LobbyLayout LL{duelExpansion_, offloadHandToSecondScreen_};
     const bool isOnline = (unavailableModalKind_ == 2);
     const ui::Color accent = isOnline ? ui::rgba(168, 85, 247) : ui::rgba(148, 163, 184);
 
@@ -11404,7 +11444,7 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
     const int oppIdx = 1 - myIdx;
     const auto& hum = engine_.player(myIdx);
     const auto& opp = engine_.player(oppIdx);
-    DuelLayout L;
+    DuelLayout L{offloadHandToSecondScreen_};
 
     auto slotCenter = [&](int playerIdx, int slot, TcgCardKind kind = TcgCardKind::Creature) -> std::pair<float, float> {
         ui::Rect r{};
@@ -11446,7 +11486,7 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
         for (int i = 0; i < int(player.freeEnergies.size()); ++i)
             drawElementHexBadge(canvas, fonts, enStartX + i * step, bar.y + bar.h / 2, 13,
                                 player.freeEnergies[i].element, "", player.freeEnergies[i].spent);
-        drawOutlinedText(canvas, fonts.bold, player.name, 1870 - fonts.bold.measure(player.name, 21),
+        drawOutlinedText(canvas, fonts.bold, player.name, (L.compact43 ? 1656 : 1870) - fonts.bold.measure(player.name, 21),
                          bar.y + (bar.h - 24) / 2, 21, kTextPrimary, ui::rgba(28, 21, 22), 2);
     };
     if (kExpandedArena) drawClothStatus(opp, oppPv, true, directSelected);
@@ -13117,7 +13157,7 @@ void TcgUi::renderDuelResultOverlay(ui::Canvas& canvas, const ui::Fonts& fonts) 
 }
 
 void TcgUi::renderDuelInspector(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
-    const DuelLayout L;
+    const DuelLayout L{offloadHandToSecondScreen_};
     const auto& cat = TcgCatalog::shared();
     const int myIdx = duelMyPlayerIdx();
     const auto& hum = engine_.player(myIdx);
@@ -13453,13 +13493,11 @@ void TcgUi::fillCompanionJson(json::Value& out) const {
     }
     out.set("screen", scr);
 
-    // Resolve currently focused card across Duel, DeckBuilder, Album, etc.
+    // Resolve currently focused card across ALL TCG screens (Duel hand/board/enemy, DeckBuilder, Album, BoosterShop).
     const TcgCardDef* inspDef = nullptr;
     bool inspFoil = false, inspFA = false;
     int inspAtk = -1, inspHp = -1, inspMaxHp = -1;
-    const TcgFieldCreature* inspCr = nullptr;
-    resolveCardInspector(inspDef, inspFoil, inspFA, inspAtk, inspHp, inspMaxHp, inspCr);
-    if (inspDef) {
+    if (resolveZoomCard(inspDef, inspFoil, inspFA, inspAtk, inspHp, inspMaxHp) && inspDef) {
         out.set("focusedCard", cardToJson(*inspDef, inspFoil, inspFA, inspAtk, inspHp, inspMaxHp));
     }
 

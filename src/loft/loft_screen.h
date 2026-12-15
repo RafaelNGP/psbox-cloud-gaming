@@ -110,8 +110,9 @@ public:
         tcgUi_.setOffloadHandToSecondScreen(on);
     }
     bool isFullFrameMinigame() const {
+        if (mode_ == Mode::TcgGame) return tcgUi_.needsFullFrame169();
         return mode_ == Mode::KartGame || mode_ == Mode::UnoGame ||
-               mode_ == Mode::PokerGame || mode_ == Mode::TcgGame;
+               mode_ == Mode::PokerGame;
     }
     void fillMinigameJson(json::Value& out) const;
     bool handleMinigameAction(const json::Value& body);
