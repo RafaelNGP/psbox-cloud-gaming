@@ -1873,6 +1873,141 @@ function escHtml(s) {
     .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+const LOFT_I18N = {
+  en: {
+    hub: 'PSBox Loft', inventory: 'Inventory', design: 'Room Design', shop: 'Loft Shop',
+    avatar: 'Edit Avatar', wheel: 'Daily Wheel', settings: 'Settings', feedback: 'Feedback',
+    support: 'Support', leave: 'Leave Loft', place: 'Place', sell: 'Sell', store: 'Store',
+    buy: 'Buy', owned: 'Owned', emptyInv: 'No items in inventory.', all: 'All',
+    furniture: 'Furniture', decor: 'Decor', games: 'Minigames', inRoom: 'In Room',
+    rotate: 'Rotate', confirm: 'Place Here', cancel: 'Cancel', carrying: 'Placing',
+    body: 'Body', hair: 'Hair', eyes: 'Eyes', mouth: 'Mouth', outfit: 'Outfit',
+    pants: 'Pants', shoes: 'Shoes', accessory: 'Accessory', colors: 'Colors',
+    spin: 'Spin Wheel!', spinning: 'Spinning...', nextSpin: 'Next spin in',
+    offlineWheel: 'Connect online to spin.', streak: 'Streak',
+    roomLight: 'Room Lighting', lightOn: 'Overhead Light', lightOff: 'Dynamic Mood',
+    openSmartglass: 'Open SmartGlass (Video & Audio)',
+    fbBug: 'Bug', fbIdea: 'Suggestion', fbPraise: 'Praise', fbOther: 'Other',
+    fbPlaceholder: 'Write your message here...', send: 'Send Feedback',
+    supportMsg: 'PSBox Cloud Gaming is an open-source project. Support development to help keep Loft servers online!',
+    supportBtn: 'Open Support Page', leaveQ: 'Leave PSBox Loft and return to Home?',
+    leaveYes: 'Leave Loft', stay: 'Stay'
+  },
+  'pt-BR': {
+    hub: 'PSBox Loft', inventory: 'Inventário', design: 'Decorar Sala', shop: 'Loja do Loft',
+    avatar: 'Editar Avatar', wheel: 'Roleta Diária', settings: 'Configurações', feedback: 'Feedback',
+    support: 'Apoiar', leave: 'Sair do Loft', place: 'Colocar', sell: 'Vender', store: 'Guardar',
+    buy: 'Comprar', owned: 'Possuídos', emptyInv: 'Nenhum item no inventário.', all: 'Todos',
+    furniture: 'Móveis', decor: 'Decoração', games: 'Minigames', inRoom: 'Na Sala',
+    rotate: 'Girar', confirm: 'Colocar Aqui', cancel: 'Cancelar', carrying: 'Posicionando',
+    body: 'Corpo', hair: 'Cabelo', eyes: 'Olhos', mouth: 'Boca', outfit: 'Roupa',
+    pants: 'Calça', shoes: 'Calçado', accessory: 'Acessório', colors: 'Cores',
+    spin: 'Girar Roleta!', spinning: 'Girando...', nextSpin: 'Próximo giro em',
+    offlineWheel: 'Conecte-se online para girar.', streak: 'Sequência',
+    roomLight: 'Iluminação da Sala', lightOn: 'Luz Geral Acesa', lightOff: 'Luz Dinâmica',
+    openSmartglass: 'Abrir SmartGlass (Vídeo e Áudio)',
+    fbBug: 'Bug', fbIdea: 'Sugestão', fbPraise: 'Elogio', fbOther: 'Outro',
+    fbPlaceholder: 'Escreva sua mensagem aqui...', send: 'Enviar Feedback',
+    supportMsg: 'PSBox Cloud Gaming é um projeto open-source. Apoie o desenvolvimento para manter os servidores do Loft no ar!',
+    supportBtn: 'Abrir Página de Apoio', leaveQ: 'Sair do PSBox Loft e voltar ao menu inicial?',
+    leaveYes: 'Sair do Loft', stay: 'Continuar'
+  },
+  es: {
+    hub: 'PSBox Loft', inventory: 'Inventario', design: 'Decorar Sala', shop: 'Tienda',
+    avatar: 'Editar Avatar', wheel: 'Ruleta Diaria', settings: 'Ajustes', feedback: 'Comentarios',
+    support: 'Apoyar', leave: 'Salir del Loft', place: 'Colocar', sell: 'Vender', store: 'Guardar',
+    buy: 'Comprar', owned: 'En posesión', emptyInv: 'Sin objetos en el inventario.', all: 'Todos',
+    furniture: 'Muebles', decor: 'Decoración', games: 'Minijuegos', inRoom: 'En la Sala',
+    rotate: 'Girar', confirm: 'Colocar Aquí', cancel: 'Cancelar', carrying: 'Colocando',
+    body: 'Cuerpo', hair: 'Cabello', eyes: 'Ojos', mouth: 'Boca', outfit: 'Ropa',
+    pants: 'Pantalón', shoes: 'Calzado', accessory: 'Accesorio', colors: 'Colores',
+    spin: '¡Girar Ruleta!', spinning: 'Girando...', nextSpin: 'Próximo giro en',
+    offlineWheel: 'Conéctate en línea para girar.', streak: 'Racha',
+    roomLight: 'Iluminación', lightOn: 'Luz General', lightOff: 'Luz Dinámica',
+    openSmartglass: 'Abrir SmartGlass (Vídeo y Audio)',
+    fbBug: 'Error', fbIdea: 'Sugerencia', fbPraise: 'Elogio', fbOther: 'Otro',
+    fbPlaceholder: 'Escribe tu mensaje aquí...', send: 'Enviar',
+    supportMsg: 'PSBox Cloud Gaming es un proyecto open-source. ¡Apoya el desarrollo para mantener los servidores activos!',
+    supportBtn: 'Abrir Página de Apoyo', leaveQ: '¿Salir del PSBox Loft y volver al inicio?',
+    leaveYes: 'Salir', stay: 'Quedarse'
+  },
+  fr: {
+    hub: 'PSBox Loft', inventory: 'Inventaire', design: 'Décorer', shop: 'Boutique',
+    avatar: 'Avatar', wheel: 'Roue du Jour', settings: 'Paramètres', feedback: 'Avis',
+    support: 'Soutenir', leave: 'Quitter', place: 'Placer', sell: 'Vendre', store: 'Ranger',
+    buy: 'Acheter', owned: 'Possédé', emptyInv: 'Inventaire vide.', all: 'Tout',
+    furniture: 'Meubles', decor: 'Déco', games: 'Mini-jeux', inRoom: 'Dans la pièce',
+    rotate: 'Pivoter', confirm: 'Placer ici', cancel: 'Annuler', carrying: 'Placement',
+    body: 'Corps', hair: 'Cheveux', eyes: 'Yeux', mouth: 'Bouche', outfit: 'Tenue',
+    pants: 'Pantalon', shoes: 'Chaussures', accessory: 'Accessoire', colors: 'Couleurs',
+    spin: 'Tourner !', spinning: 'En cours...', nextSpin: 'Prochain tour dans',
+    offlineWheel: 'Connectez-vous pour tourner.', streak: 'Série',
+    roomLight: 'Éclairage', lightOn: 'Lumière globale', lightOff: 'Ambiance dynamique',
+    openSmartglass: 'Ouvrir SmartGlass (Vidéo & Audio)',
+    fbBug: 'Bug', fbIdea: 'Idée', fbPraise: 'Bravo', fbOther: 'Autre',
+    fbPlaceholder: 'Écrivez votre message ici...', send: 'Envoyer',
+    supportMsg: 'PSBox Cloud Gaming est un projet open-source. Soutenez le développement !',
+    supportBtn: 'Ouvrir la page de soutien', leaveQ: 'Quitter le PSBox Loft ?',
+    leaveYes: 'Quitter', stay: 'Rester'
+  },
+  de: {
+    hub: 'PSBox Loft', inventory: 'Inventar', design: 'Raum-Design', shop: 'Loft-Shop',
+    avatar: 'Avatar', wheel: 'Glücksrad', settings: 'Einstellungen', feedback: 'Feedback',
+    support: 'Unterstützen', leave: 'Verlassen', place: 'Platzieren', sell: 'Verkaufen', store: 'Einlagern',
+    buy: 'Kaufen', owned: 'Im Besitz', emptyInv: 'Keine Gegenstände im Inventar.', all: 'Alle',
+    furniture: 'Möbel', decor: 'Deko', games: 'Minispiele', inRoom: 'Im Raum',
+    rotate: 'Drehen', confirm: 'Hier platzieren', cancel: 'Abbrechen', carrying: 'Platzieren',
+    body: 'Körper', hair: 'Haare', eyes: 'Augen', mouth: 'Mund', outfit: 'Outfit',
+    pants: 'Hose', shoes: 'Schuhe', accessory: 'Accessoire', colors: 'Farben',
+    spin: 'Drehen!', spinning: 'Dreht...', nextSpin: 'Nächster Dreh in',
+    offlineWheel: 'Für das Glücksrad online gehen.', streak: 'Serie',
+    roomLight: 'Raumlicht', lightOn: 'Deckenlicht', lightOff: 'Dynamisches Licht',
+    openSmartglass: 'SmartGlass öffnen (Video & Audio)',
+    fbBug: 'Fehler', fbIdea: 'Vorschlag', fbPraise: 'Lob', fbOther: 'Sonstiges',
+    fbPlaceholder: 'Nachricht hier eingeben...', send: 'Senden',
+    supportMsg: 'PSBox Cloud Gaming ist Open-Source. Unterstütze das Projekt!',
+    supportBtn: 'Unterstützungsseite öffnen', leaveQ: 'PSBox Loft verlassen?',
+    leaveYes: 'Verlassen', stay: 'Bleiben'
+  },
+  it: {
+    hub: 'PSBox Loft', inventory: 'Inventario', design: 'Arreda Stanza', shop: 'Negozio',
+    avatar: 'Modifica Avatar', wheel: 'Ruota Giornaliera', settings: 'Impostazioni', feedback: 'Feedback',
+    support: 'Supporta', leave: 'Esci dal Loft', place: 'Posiziona', sell: 'Vendi', store: 'Riponi',
+    buy: 'Acquista', owned: 'Posseduti', emptyInv: 'Nessun oggetto in inventario.', all: 'Tutti',
+    furniture: 'Mobili', decor: 'Decorazioni', games: 'Minigiochi', inRoom: 'Nella Stanza',
+    rotate: 'Ruota', confirm: 'Posiziona qui', cancel: 'Annulla', carrying: 'Posizionamento',
+    body: 'Corpo', hair: 'Capelli', eyes: 'Occhi', mouth: 'Bocca', outfit: 'Abito',
+    pants: 'Pantaloni', shoes: 'Scarpe', accessory: 'Accessorio', colors: 'Colori',
+    spin: 'Gira la Ruota!', spinning: 'Girando...', nextSpin: 'Prossimo giro tra',
+    offlineWheel: 'Connettiti online per girare.', streak: 'Serie',
+    roomLight: 'Illuminazione', lightOn: 'Luce Generale', lightOff: 'Luce Dinamica',
+    openSmartglass: 'Apri SmartGlass (Video e Audio)',
+    fbBug: 'Bug', fbIdea: 'Suggerimento', fbPraise: 'Elogio', fbOther: 'Altro',
+    fbPlaceholder: 'Scrivi qui il tuo messaggio...', send: 'Invia',
+    supportMsg: 'PSBox Cloud Gaming è un progetto open-source. Supporta lo sviluppo!',
+    supportBtn: 'Apri Pagina di Supporto', leaveQ: 'Uscire dal PSBox Loft?',
+    leaveYes: 'Esci', stay: 'Resta'
+  }
+};
+
+let loftLang = 'en';
+let loftPanel = 'hub';
+let loftData = null;
+let loftShopCat = 'all';
+let loftDesignTab = 'inv';
+let loftAvatarTab = 'hair';
+let loftFbCat = 0;
+
+function lt(k) {
+  const dict = LOFT_I18N[loftLang] || LOFT_I18N.en;
+  return dict[k] || LOFT_I18N.en[k] || k;
+}
+
+function openLoftPanel(panel) {
+  loftPanel = panel || 'hub';
+  renderLoftView();
+}
+
 function setMinigameMinimized(min) {
   mgMinimized = !!min;
   const ov = document.getElementById('minigameOverlay');
@@ -1888,18 +2023,222 @@ function setMinigameMinimized(min) {
 }
 
 function renderLoftCompanion(data) {
+  loftData = data;
+  if (data.lang && LOFT_I18N[data.lang]) loftLang = data.lang;
+  else if (data.lang && data.lang.startsWith('pt')) loftLang = 'pt-BR';
+  else if (data.lang && LOFT_I18N[data.lang.slice(0, 2)]) loftLang = data.lang.slice(0, 2);
+
   const goldEl = document.getElementById('loftGoldVal');
-  if (goldEl && data.gold !== undefined) {
-    goldEl.textContent = String(data.gold);
-  }
-  const active = data.active || 'explore';
-  const ids = ['inventory', 'design', 'shop', 'avatar', 'wheel', 'settings', 'feedback'];
-  ids.forEach(k => {
-    const el = document.getElementById('lt-' + k);
-    if (el) el.classList.toggle('active', active === k);
+  if (goldEl && data.gold !== undefined) goldEl.textContent = String(data.gold);
+
+  // Translate Hub buttons dynamically
+  document.querySelectorAll('[data-li18n]').forEach(el => {
+    el.textContent = lt(el.getAttribute('data-li18n'));
   });
   const wheelEl = document.getElementById('lt-wheel');
-  if (wheelEl) wheelEl.classList.toggle('ready', !!data.wheelReady && active !== 'wheel');
+  if (wheelEl) wheelEl.classList.toggle('ready', !!data.wheelReady);
+
+  renderLoftView();
+}
+
+function renderLoftView() {
+  const hub = document.getElementById('loftHubGrid');
+  const body = document.getElementById('loftPanelBody');
+  const back = document.getElementById('loftBackBtn');
+  const title = document.getElementById('loftHeaderTitle');
+  if (!hub || !body || !back || !title) return;
+
+  if (loftPanel === 'hub') {
+    hub.style.display = 'grid';
+    body.style.display = 'none';
+    back.style.display = 'none';
+    title.textContent = '🏠 ' + lt('hub');
+    return;
+  }
+
+  hub.style.display = 'none';
+  body.style.display = 'flex';
+  back.style.display = 'inline-block';
+  title.textContent = lt(loftPanel);
+
+  const d = loftData || {};
+  if (loftPanel === 'inventory') {
+    const inv = d.inventory || [];
+    if (!inv.length) {
+      body.innerHTML = '<div class="loft-center-card"><div>🎒 ' + escHtml(lt('emptyInv')) + '</div></div>';
+      return;
+    }
+    let html = '<div class="loft-list">';
+    inv.forEach(it => {
+      const k = escHtml(it.key).replace(/'/g, '&#39;');
+      html += '<div class="loft-item-card"><div class="loft-item-head"><span>' + escHtml(it.name) + '</span><span class="loft-item-badge">×' + it.qty + '</span></div>' +
+        '<div class="loft-item-acts">' +
+        '<button type="button" class="loft-btn loft-btn-primary" onclick="loftStartPlace(\'' + k + '\')">' + escHtml(lt('place')) + '</button>' +
+        (it.refund > 0 ? '<button type="button" class="loft-btn loft-btn-gold" onclick="sendMinigameAction({action:\'loft_sell_inv\',key:\'' + k + '\'})">' + escHtml(lt('sell')) + ' +' + it.refund + 'G</button>' : '') +
+        '</div></div>';
+    });
+    html += '</div>';
+    body.innerHTML = html;
+  } else if (loftPanel === 'design') {
+    const c = d.carrying || {};
+    let html = '';
+    if (c.active) {
+      html += '<div class="loft-dpad-box">' +
+        '<div class="loft-dpad">' +
+          '<div></div><button type="button" onclick="sendMinigameAction({action:\'loft_carry_move\',dx:0,dy:-1})">▲</button><div></div>' +
+          '<button type="button" onclick="sendMinigameAction({action:\'loft_carry_move\',dx:-1,dy:0})">◀</button>' +
+          '<button type="button" onclick="sendMinigameAction({action:\'loft_carry_rotate\'})">↻</button>' +
+          '<button type="button" onclick="sendMinigameAction({action:\'loft_carry_move\',dx:1,dy:0})">▶</button>' +
+          '<div></div><button type="button" onclick="sendMinigameAction({action:\'loft_carry_move\',dx:0,dy:1})">▼</button><div></div>' +
+        '</div>' +
+        '<div style="display:flex;flex-direction:column;gap:8px;flex:1">' +
+          '<div style="font-weight:800">' + escHtml(lt('carrying')) + ': ' + escHtml(c.name || '') + '</div>' +
+          '<button type="button" class="loft-btn loft-btn-primary" onclick="sendMinigameAction({action:\'loft_carry_place\'})">✓ ' + escHtml(lt('confirm')) + '</button>' +
+          '<button type="button" class="loft-btn loft-btn-danger" onclick="sendMinigameAction({action:\'loft_carry_cancel\'})">✕ ' + escHtml(lt('cancel')) + '</button>' +
+        '</div></div>';
+    }
+    html += '<div class="loft-subtabs">' +
+      '<button type="button" class="loft-chip ' + (loftDesignTab === 'inv' ? 'active' : '') + '" onclick="loftDesignTab=\'inv\';renderLoftView()">🎒 ' + escHtml(lt('inventory')) + '</button>' +
+      '<button type="button" class="loft-chip ' + (loftDesignTab === 'placed' ? 'active' : '') + '" onclick="loftDesignTab=\'placed\';renderLoftView()">🛋️ ' + escHtml(lt('inRoom')) + ' (' + (d.placed ? d.placed.length : 0) + ')</button>' +
+      '</div>';
+    if (loftDesignTab === 'inv') {
+      const inv = d.inventory || [];
+      html += '<div class="loft-list">';
+      inv.forEach(it => {
+        const k = escHtml(it.key).replace(/'/g, '&#39;');
+        html += '<div class="loft-item-card"><div class="loft-item-head"><span>' + escHtml(it.name) + '</span><span class="loft-item-badge">×' + it.qty + '</span></div>' +
+          '<button type="button" class="loft-btn loft-btn-primary" onclick="sendMinigameAction({action:\'loft_place_inv\',key:\'' + k + '\'})">' + escHtml(lt('place')) + '</button></div>';
+      });
+      html += '</div>';
+    } else {
+      const pl = d.placed || [];
+      html += '<div class="loft-list">';
+      pl.forEach(it => {
+        const u = escHtml(it.uid).replace(/'/g, '&#39;');
+        html += '<div class="loft-item-card"><div class="loft-item-head"><span>' + escHtml(it.name) + '</span></div>' +
+          '<button type="button" class="loft-btn loft-btn-gold" onclick="sendMinigameAction({action:\'loft_pickup_placed\',uid:\'' + u + '\'})">' + escHtml(lt('store')) + '</button></div>';
+      });
+      html += '</div>';
+    }
+    body.innerHTML = html;
+  } else if (loftPanel === 'shop') {
+    const cats = ['all', 'furniture', 'decor', 'games'];
+    let html = '<div class="loft-subtabs">';
+    cats.forEach(c => {
+      html += '<button type="button" class="loft-chip ' + (loftShopCat === c ? 'active' : '') + '" onclick="loftShopCat=\'' + c + '\';renderLoftView()">' + escHtml(lt(c)) + '</button>';
+    });
+    html += '</div><div class="loft-list">';
+    const items = (d.shop || []).filter(it => loftShopCat === 'all' || it.cat === loftShopCat);
+    items.forEach(it => {
+      const canBuy = (d.gold || 0) >= it.price;
+      const id = escHtml(it.id).replace(/'/g, '&#39;');
+      html += '<div class="loft-item-card"><div class="loft-item-head"><span>' + escHtml(it.name) + '</span><span class="loft-item-badge">🪙 ' + it.price + 'G</span></div>' +
+        '<div class="loft-item-acts"><button type="button" class="loft-btn loft-btn-primary" ' + (canBuy ? '' : 'disabled') + ' onclick="sendMinigameAction({action:\'loft_shop_buy\',id:\'' + id + '\'})">' +
+        escHtml(lt('buy')) + (it.owned > 0 ? ' (' + it.owned + ')' : '') + '</button></div></div>';
+    });
+    html += '</div>';
+    body.innerHTML = html;
+  } else if (loftPanel === 'avatar') {
+    const av = d.avatar || {};
+    const opts = {
+      hair: { field: 'hairStyle', color: 'hairColor', list: ['short','spiky','bob','long','ponytail','bald'], swatches: ['#523322','#1c1917','#d97706','#b91c1c','#2563eb','#9333ea','#e2e8f0','#16a34a'] },
+      outfit: { field: 'outfitStyle', color: 'outfitColor', list: ['hoodie','tee','jacket','dress','cyber','kimono','none'], swatches: ['#283246','#dc2626','#16a34a','#2563eb','#9333ea','#d97706','#f8fafc','#111827'] },
+      pants: { field: 'pantsStyle', color: 'pantsColor', list: ['jeans','shorts','skirt','cargo','none'], swatches: ['#3a4b68','#1e293b','#78350f','#14532d','#7f1d1d','#f1f5f9'] },
+      shoes: { field: 'shoeStyle', color: 'shoeColor', list: ['sneakers','highTops','boots','none'], swatches: ['#e2e8f0','#1e293b','#dc2626','#2563eb','#d97706'] },
+      accessory: { field: 'accessoryStyle', color: 'accessoryColor', list: ['none','glasses','headset','cap'], swatches: ['#242b3b','#fbbf24','#ef4444','#38bdf8','#f8fafc'] },
+      body: { field: 'bodyType', color: 'skinColor', list: ['male','female'], swatches: ['#fde0c8','#f0bfa0','#d49a73','#a96d46','#6f4127'] },
+      eyes: { field: 'eyeStyle', color: null, list: ['classic','wide','determined','relaxed','happy'], swatches: [] },
+      mouth: { field: 'mouthStyle', color: null, list: ['calm','smile','happy','smirk','surprised'], swatches: [] }
+    };
+    let html = '<div class="loft-subtabs">';
+    Object.keys(opts).forEach(k => {
+      html += '<button type="button" class="loft-chip ' + (loftAvatarTab === k ? 'active' : '') + '" onclick="loftAvatarTab=\'' + k + '\';renderLoftView()">' + escHtml(lt(k)) + '</button>';
+    });
+    html += '</div>';
+    const cur = opts[loftAvatarTab] || opts.hair;
+    html += '<div class="loft-subtabs">';
+    cur.list.forEach(v => {
+      const on = av[cur.field] === v;
+      html += '<button type="button" class="loft-chip ' + (on ? 'active' : '') + '" onclick="sendMinigameAction({action:\'loft_avatar_set\',field:\'' + cur.field + '\',value:\'' + v + '\'})">' + escHtml(v) + '</button>';
+    });
+    html += '</div>';
+    if (cur.color && cur.swatches.length) {
+      html += '<div style="font-size:0.82rem;color:#94a3b8;font-weight:700;margin-top:4px">' + escHtml(lt('colors')) + '</div><div class="loft-swatches">';
+      cur.swatches.forEach(hex => {
+        const on = (av[cur.color] || '').toLowerCase() === hex.toLowerCase();
+        html += '<button type="button" class="loft-swatch ' + (on ? 'active' : '') + '" style="background:' + hex + '" onclick="sendMinigameAction({action:\'loft_avatar_set\',field:\'' + cur.color + '\',value:\'' + hex + '\'})"></button>';
+      });
+      html += '</div>';
+    }
+    body.innerHTML = html;
+  } else if (loftPanel === 'wheel') {
+    const spinning = d.wheelPhase === 'spinning' || d.wheelPhase === 'requesting';
+    const ready = !!d.wheelReady && !spinning;
+    const sec = d.wheelResetSec || 0;
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
+    let msg = d.wheelError || '';
+    if (!msg && d.wheelReward) {
+      msg = '🎁 ' + (d.wheelReward.amount ? ('+' + d.wheelReward.amount + ' ' + (d.wheelReward.kind || 'Gold')) : (d.wheelReward.rewardId || 'Reward'));
+    }
+    body.innerHTML = '<div class="loft-wheel-wrap">' +
+      '<div class="loft-wheel-disc ' + (spinning ? 'spinning' : '') + '"></div>' +
+      '<div style="display:flex;flex-direction:column;gap:10px;max-width:280px;flex:1">' +
+        '<div style="font-weight:800;font-size:1.05rem">🔥 ' + escHtml(lt('streak')) + ': ' + (d.wheelStreak || 0) + '</div>' +
+        (msg ? '<div style="color:#fde68a;font-weight:700">' + escHtml(msg) + '</div>' : '') +
+        (ready
+          ? '<button type="button" class="loft-btn loft-btn-gold" style="padding:14px;font-size:1rem" onclick="sendMinigameAction({action:\'loft_spin_wheel\'})">🎡 ' + escHtml(lt('spin')) + '</button>'
+          : '<div style="color:#94a3b8;font-size:0.9rem">' + escHtml(spinning ? lt('spinning') : (d.online ? (lt('nextSpin') + ' ' + h + 'h ' + m + 'm') : lt('offlineWheel'))) + '</div>') +
+      '</div></div>';
+  } else if (loftPanel === 'settings') {
+    body.innerHTML = '<div class="loft-center-card">' +
+      '<div style="font-weight:800;font-size:1rem">💡 ' + escHtml(lt('roomLight')) + '</div>' +
+      '<button type="button" class="loft-btn ' + (d.roomLightOn ? 'loft-btn-primary' : '') + '" style="flex:0;min-width:260px;padding:12px" onclick="sendMinigameAction({action:\'loft_toggle_light\'})">' +
+        escHtml(d.roomLightOn ? lt('lightOn') : lt('lightOff')) + '</button>' +
+      '<button type="button" class="loft-btn" style="flex:0;min-width:260px;padding:12px" onclick="setMinigameMinimized(true)">⚙ ' + escHtml(lt('openSmartglass')) + '</button>' +
+      '</div>';
+  } else if (loftPanel === 'feedback') {
+    const existingText = (document.getElementById('loftFbText') || {}).value || '';
+    const cats = ['fbBug', 'fbIdea', 'fbPraise', 'fbOther'];
+    let html = '<div class="loft-subtabs">';
+    cats.forEach((ck, i) => {
+      html += '<button type="button" class="loft-chip ' + (loftFbCat === i ? 'active' : '') + '" onclick="loftFbCat=' + i + ';renderLoftView()">' + escHtml(lt(ck)) + '</button>';
+    });
+    html += '</div>' +
+      '<textarea id="loftFbText" class="loft-textarea" placeholder="' + escHtml(lt('fbPlaceholder')) + '">' + escHtml(existingText) + '</textarea>' +
+      (d.feedbackStatus ? '<div style="font-size:0.85rem;color:' + (d.feedbackError ? '#f87171' : '#4ade80') + '">' + escHtml(d.feedbackStatus) + '</div>' : '') +
+      '<button type="button" class="loft-btn loft-btn-primary" style="flex:0;padding:12px" ' + (d.feedbackPending ? 'disabled' : '') + ' onclick="submitLoftFeedback()">' + escHtml(lt('send')) + '</button>';
+    // Do not wipe textarea while user is typing!
+    if (!document.getElementById('loftFbText') || document.activeElement !== document.getElementById('loftFbText')) {
+      body.innerHTML = html;
+    }
+  } else if (loftPanel === 'support') {
+    body.innerHTML = '<div class="loft-center-card">' +
+      '<div style="font-size:2.4rem">💖</div>' +
+      '<div style="max-width:460px;line-height:1.4;color:#e2e8f0">' + escHtml(lt('supportMsg')) + '</div>' +
+      '<button type="button" class="loft-btn loft-btn-gold" style="flex:0;min-width:260px;padding:13px;font-size:0.95rem" onclick="sendMinigameAction({action:\'loft_open_support_url\'})">' + escHtml(lt('supportBtn')) + '</button>' +
+      '</div>';
+  } else if (loftPanel === 'leave') {
+    body.innerHTML = '<div class="loft-center-card">' +
+      '<div style="font-size:2.4rem">🚪</div>' +
+      '<div style="font-size:1.05rem;font-weight:800">' + escHtml(lt('leaveQ')) + '</div>' +
+      '<div style="display:flex;gap:12px;width:100%;max-width:340px">' +
+        '<button type="button" class="loft-btn" style="padding:13px" onclick="openLoftPanel(\'hub\')">' + escHtml(lt('stay')) + '</button>' +
+        '<button type="button" class="loft-btn loft-btn-danger" style="padding:13px" onclick="sendMinigameAction({action:\'loft_leave\'})">' + escHtml(lt('leaveYes')) + '</button>' +
+      '</div></div>';
+  }
+}
+
+function loftStartPlace(key) {
+  sendMinigameAction({ action: 'loft_place_inv', key: key });
+  loftPanel = 'design';
+  renderLoftView();
+}
+
+function submitLoftFeedback() {
+  const el = document.getElementById('loftFbText');
+  if (!el || !el.value.trim()) return;
+  sendMinigameAction({ action: 'loft_send_feedback', category: loftFbCat, message: el.value.trim() });
+  el.value = '';
 }
 
 function sendMinigameAction(payload) {

@@ -6441,7 +6441,7 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
 
     GhostPlacementPreview ghost;
     bool showGrid = false;
-    if (mode_ == Mode::Inventory && carryingActive_ && !carryingCatalogId_.empty()) {
+    if ((mode_ == Mode::Inventory || mode_ == Mode::Explore) && carryingActive_ && !carryingCatalogId_.empty()) {
         const PlacementResult pr = map_.canPlaceItem(carryingCatalogId_, carryingTx_, carryingTy_,
                                                      carryingRot_, avatar_.x(), avatar_.y());
         ghost.active = true;
@@ -9645,23 +9645,130 @@ void LoftScreen::fillMinigameJson(json::Value& out) const {
         out.set("mode", "kart");
     } else {
         out.set("mode", "loft");
+        out.set("lang", ui::languageCode(ui::language()));
         out.set("gold", displayedGold());
+        out.set("roomLightOn", map_.wallet().roomLightOn);
+        out.set("online", onlineAccount_ && !waitingForAccount_);
         out.set("wheelReady", onlineAccount_ && !waitingForAccount_ && dailySpinState_.canSpin);
-        const char* cur = "explore";
-        switch (mode_) {
-            case Mode::Inventory: cur = "inventory"; break;
-            case Mode::Design: cur = "design"; break;
-            case Mode::Shop:
-            case Mode::ShopPreview:
-            case Mode::Cart: cur = "shop"; break;
-            case Mode::AvatarEditor: cur = "avatar"; break;
-            case Mode::Settings: cur = "settings"; break;
-            case Mode::Feedback: cur = "feedback"; break;
-            case Mode::DailyWheel: cur = "wheel"; break;
-            case Mode::StartMenu: cur = "menu"; break;
-            default: cur = "explore"; break;
+        out.set("wheelStreak", dailySpinState_.streak);
+        out.set("wheelResetSec", dailySpinState_.nextResetSec);
+        const char* wPhase = "idle";
+        switch (dailySpinPhase_) {
+            case DailySpinPhase::Requesting: wPhase = "requesting"; break;
+            case DailySpinPhase::Spinning:   wPhase = "spinning"; break;
+            case DailySpinPhase::Revealed:   wPhase = "revealed"; break;
+            default: break;
         }
-        out.set("active", cur);
+        out.set("wheelPhase", wPhase);
+        out.set("wheelError", dailySpinErrorMsg_);
+        {
+            const auto& rew = (dailySpinPhase_ == DailySpinPhase::Revealed && dailySpinResult_.valid)
+                                  ? dailySpinResult_
+                                  : dailySpinState_.lastReward;
+            if (rew.valid) {
+                json::Value rj = json::Value::object();
+                rj.set("kind", rew.kind);
+                rj.set("rewardId", rew.rewardId);
+                rj.set("amount", rew.amount);
+                rj.set("slice", rew.sliceIndex);
+                out.set("wheelReward", std::move(rj));
+            }
+        }
+        out.set("feedbackPending", static_cast<bool>(pendingFeedback_));
+        out.set("feedbackStatus", feedbackStatusMsg_);
+        out.set("feedbackError", feedbackStatusError_);
+
+        auto colorToHex = [](ui::Color c) -> std::string {
+            char buf[16];
+            std::snprintf(buf, sizeof(buf), "#%02x%02x%02x",
+                          static_cast<unsigned>(c & 0xFFu),
+                          static_cast<unsigned>((c >> 8) & 0xFFu),
+                          static_cast<unsigned>((c >> 16) & 0xFFu));
+            return buf;
+        };
+        {
+            const auto& av = map_.avatarConfig();
+            json::Value aj = json::Value::object();
+            aj.set("bodyType", av.bodyType);
+            aj.set("hairStyle", av.hairStyle);
+            aj.set("eyeStyle", av.eyeStyle);
+            aj.set("mouthStyle", av.mouthStyle);
+            aj.set("outfitStyle", av.outfitStyle);
+            aj.set("pantsStyle", av.pantsStyle);
+            aj.set("shoeStyle", av.shoeStyle);
+            aj.set("accessoryStyle", av.accessoryStyle);
+            aj.set("skinColor", colorToHex(av.skinColor));
+            aj.set("hairColor", colorToHex(av.hairColor));
+            aj.set("outfitColor", colorToHex(av.outfitColor));
+            aj.set("pantsColor", colorToHex(av.pantsColor));
+            aj.set("shoeColor", colorToHex(av.shoeColor));
+            aj.set("accessoryColor", colorToHex(av.accessoryColor));
+            out.set("avatar", std::move(aj));
+        }
+        {
+            json::Value cj = json::Value::object();
+            cj.set("active", carryingActive_);
+            if (carryingActive_) {
+                const auto* spec = findFurnitureSpec(carryingCatalogId_);
+                cj.set("id", carryingCatalogId_);
+                cj.set("name", spec ? loftText(spec->name.c_str()) : carryingCatalogId_);
+                cj.set("tx", carryingTx_);
+                cj.set("ty", carryingTy_);
+                cj.set("rot", carryingRot_);
+            }
+            out.set("carrying", std::move(cj));
+        }
+        {
+            json::Value invArr = json::Value::array();
+            for (const auto& [key, qty] : map_.inventory()) {
+                if (qty <= 0) continue;
+                std::string catId;
+                ui::Color pCol = 0, sCol = 0;
+                int uses = -1;
+                decodeFurnitureVariantKey(key, catId, pCol, sCol, &uses);
+                const auto* spec = findFurnitureSpec(catId);
+                if (!spec) continue;
+                json::Value item = json::Value::object();
+                item.set("key", key);
+                item.set("id", catId);
+                item.set("name", loftText(spec->name.c_str()));
+                item.set("qty", qty);
+                item.set("refund", inventoryRefund(key));
+                invArr.push(std::move(item));
+            }
+            out.set("inventory", std::move(invArr));
+        }
+        {
+            json::Value plArr = json::Value::array();
+            for (const auto& pi : map_.placedItems()) {
+                const auto* spec = findFurnitureSpec(pi.catalogId);
+                json::Value item = json::Value::object();
+                item.set("uid", pi.uid);
+                item.set("id", pi.catalogId);
+                item.set("name", spec ? loftText(spec->name.c_str()) : pi.catalogId);
+                item.set("tx", pi.tx);
+                item.set("ty", pi.ty);
+                plArr.push(std::move(item));
+            }
+            out.set("placed", std::move(plArr));
+        }
+        {
+            json::Value shArr = json::Value::array();
+            for (int tab = 0; tab < 3; ++tab) {
+                auto items = filterShopItems(tab, onlineAccount_, std::as_const(lastSnapshot_)["shopHiddenItems"]);
+                for (const auto* spec : items) {
+                    if (!spec) continue;
+                    json::Value item = json::Value::object();
+                    item.set("id", spec->id);
+                    item.set("name", loftText(spec->name.c_str()));
+                    item.set("price", shopBasePrice(*spec));
+                    item.set("cat", spec->isMinigame ? "games" : (spec->tabletop ? "decor" : "furniture"));
+                    item.set("owned", map_.inventoryTotalCountForCatalog(spec->id));
+                    shArr.push(std::move(item));
+                }
+            }
+            out.set("shop", std::move(shArr));
+        }
     }
 }
 
@@ -9671,29 +9778,152 @@ bool LoftScreen::handleMinigameAction(const json::Value& body) {
     }
     if (!body.has("action") || !body["action"].isString()) return false;
     const std::string act = body["action"].str();
-    auto toggleMode = [&](Mode target) -> bool {
-        if (mode_ == target) setMode(Mode::Explore);
-        else setMode(target);
-        return true;
+    auto parseHexColor = [](const std::string& hex, ui::Color fallback) -> ui::Color {
+        if (hex.size() == 7 && hex[0] == '#') {
+            unsigned r = 0, g = 0, b = 0;
+            if (std::sscanf(hex.c_str() + 1, "%02x%02x%02x", &r, &g, &b) == 3) {
+                return ui::rgba(static_cast<uint8_t>(r), static_cast<uint8_t>(g), static_cast<uint8_t>(b));
+            }
+        }
+        return fallback;
     };
-    if (act == "loft_inventory") return toggleMode(Mode::Inventory);
-    if (act == "loft_design")    return toggleMode(Mode::Design);
-    if (act == "loft_shop")      return toggleMode(Mode::Shop);
-    if (act == "loft_avatar")    return toggleMode(Mode::AvatarEditor);
-    if (act == "loft_settings")  return toggleMode(Mode::Settings);
-    if (act == "loft_feedback")  return toggleMode(Mode::Feedback);
-    if (act == "loft_wheel")     return toggleMode(Mode::DailyWheel);
-    if (act == "loft_support") {
-        openSupportProject();
-        return true;
-    }
+
     if (act == "loft_leave") {
         saveProfile();
         wantsClose_ = true;
         return true;
     }
-    if (act == "loft_explore") {
-        setMode(Mode::Explore);
+    if (act == "loft_toggle_light") {
+        map_.wallet().roomLightOn = !map_.wallet().roomLightOn;
+        saveProfile();
+        return true;
+    }
+    if (act == "loft_spin_wheel") {
+        return triggerDailySpinNow();
+    }
+    if (act == "loft_send_feedback") {
+        const int catIdx = static_cast<int>(body["category"].asInt(0));
+        const std::string msg = body["message"].str();
+        if (msg.empty()) return false;
+        feedbackCategoryIdx_ = std::clamp(catIdx, 0, 3);
+        feedbackMessage_ = msg;
+        return submitFeedbackNow();
+    }
+    if (act == "loft_open_support_url") {
+        platform::openExternalUrl("https://github.com/sponsors/RafaelNGP");
+        return true;
+    }
+    if (act == "loft_shop_buy") {
+        const std::string id = body["id"].str();
+        const auto* spec = findFurnitureSpec(id);
+        if (!spec) return false;
+        CartEntry e{};
+        e.kind = "furn";
+        e.id = spec->id;
+        e.name = spec->name;
+        e.currency = Currency::Gold;
+        e.unitPrice = shopBasePrice(*spec);
+        e.qty = 1;
+        if (checkout({e})) {
+            saveProfile();
+            showToast(std::string(loftText("Comprado: ")) + loftText(spec->name.c_str()));
+            return true;
+        }
+        return false;
+    }
+    if (act == "loft_sell_inv") {
+        const std::string key = body["key"].str();
+        if (key.empty()) return false;
+        const int refund = inventoryRefund(key);
+        if (refund <= 0) return false;
+        int earned = 0;
+        if (map_.sellInventoryItem(key, earned)) {
+            if (onlineAccount_) {
+                saveProfile();
+            } else {
+                saveProfile();
+            }
+            showToast("+" + std::to_string(refund) + " Gold");
+            return true;
+        }
+        return false;
+    }
+    if (act == "loft_place_inv") {
+        const std::string key = body["key"].str();
+        if (key.empty() || map_.inventoryCount(key) <= 0) return false;
+        std::string catId;
+        ui::Color pCol = 0, sCol = 0;
+        int uses = -1;
+        decodeFurnitureVariantKey(key, catId, pCol, sCol, &uses);
+        if (!findFurnitureSpec(catId)) return false;
+        // Start carrying right inside Mode::Explore so the top screen stays unobstructed!
+        if (mode_ != Mode::Explore) setMode(Mode::Explore);
+        carryingActive_ = true;
+        carryingInventoryKey_ = key;
+        carryingCatalogId_ = catId;
+        carryingPrimaryColor_ = pCol;
+        carryingSecondaryColor_ = sCol;
+        carryingUsesLeft_ = uses;
+        carryingRot_ = 0;
+        carryingTx_ = std::clamp(static_cast<int>(std::floor(avatar_.x() / kTileSize)), 2, kMapWidth - 3);
+        carryingTy_ = std::clamp(static_cast<int>(std::floor(avatar_.y() / kTileSize)) - 1, 2, kMapHeight - 3);
+        return true;
+    }
+    if (act == "loft_carry_move" && carryingActive_) {
+        const int dx = static_cast<int>(body["dx"].asInt(0));
+        const int dy = static_cast<int>(body["dy"].asInt(0));
+        carryingTx_ = std::clamp(carryingTx_ + dx, 1, kMapWidth - 2);
+        carryingTy_ = std::clamp(carryingTy_ + dy, 1, kMapHeight - 2);
+        return true;
+    }
+    if (act == "loft_carry_rotate" && carryingActive_) {
+        carryingRot_ = (carryingRot_ + 1) % 4;
+        return true;
+    }
+    if (act == "loft_carry_place" && carryingActive_) {
+        if (map_.placeFromInventory(carryingInventoryKey_, carryingTx_, carryingTy_, carryingRot_, avatar_.x(), avatar_.y())) {
+            carryingActive_ = false;
+            carryingInventoryKey_.clear();
+            carryingCatalogId_.clear();
+            saveProfile();
+            return true;
+        }
+        return false;
+    }
+    if (act == "loft_carry_cancel") {
+        carryingActive_ = false;
+        carryingInventoryKey_.clear();
+        carryingCatalogId_.clear();
+        return true;
+    }
+    if (act == "loft_pickup_placed") {
+        const std::string uid = body["uid"].str();
+        if (!uid.empty() && map_.removePlacedToInventory(uid)) {
+            saveProfile();
+            return true;
+        }
+        return false;
+    }
+    if (act == "loft_avatar_set") {
+        const std::string field = body["field"].str();
+        const std::string val = body["value"].str();
+        auto& av = map_.avatarConfig();
+        if (field == "bodyType") av.bodyType = val;
+        else if (field == "hairStyle") av.hairStyle = val;
+        else if (field == "eyeStyle") av.eyeStyle = val;
+        else if (field == "mouthStyle") av.mouthStyle = val;
+        else if (field == "outfitStyle") av.outfitStyle = val;
+        else if (field == "pantsStyle") av.pantsStyle = val;
+        else if (field == "shoeStyle") av.shoeStyle = val;
+        else if (field == "accessoryStyle") av.accessoryStyle = val;
+        else if (field == "skinColor") av.skinColor = parseHexColor(val, av.skinColor);
+        else if (field == "hairColor") av.hairColor = parseHexColor(val, av.hairColor);
+        else if (field == "outfitColor") av.outfitColor = parseHexColor(val, av.outfitColor);
+        else if (field == "pantsColor") av.pantsColor = parseHexColor(val, av.pantsColor);
+        else if (field == "shoeColor") av.shoeColor = parseHexColor(val, av.shoeColor);
+        else if (field == "accessoryColor") av.accessoryColor = parseHexColor(val, av.accessoryColor);
+        else return false;
+        saveProfile();
         return true;
     }
     return false;
