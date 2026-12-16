@@ -33,7 +33,9 @@
 #endif
 #include <sys/ucontext.h>
 #endif
+#ifndef __APPLE__
 #include <sys/random.h>
+#endif
 #include <sys/socket.h>
 #include <sys/stat.h>
 #ifndef __APPLE__
@@ -154,20 +156,19 @@ std::string caBundlePath() {
 }
 
 bool randomBytes(void* out, size_t len) {
+#ifdef __APPLE__
+    ::arc4random_buf(out, len);
+    return true;
+#else
     auto* p = static_cast<unsigned char*>(out);
     while (len) {
-#ifdef __APPLE__
-        size_t chunk = len < 256 ? len : 256;
-        if (::getentropy(p, chunk) != 0) return false;
-        ssize_t n = static_cast<ssize_t>(chunk);
-#else
         ssize_t n = ::getrandom(p, len, 0);
         if (n <= 0) return false;
-#endif
         p += n;
         len -= static_cast<size_t>(n);
     }
     return true;
+#endif
 }
 
 bool resolveIPv4(const std::string& host, std::vector<uint32_t>& addrs, std::string& err) {
