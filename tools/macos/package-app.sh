@@ -26,6 +26,14 @@ mkdir -p "$licenses"
 cp "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$licenses/"
 cp "$root/deps/SDL/LICENSE.txt" "$licenses/SDL3.txt"
 cp "$root/deps/ffmpeg/COPYING.LGPLv2.1" "$licenses/FFmpeg.txt"
+# App icon: build an .icns from the PS5 icon (sips and iconutil ship with macOS).
+iconset=$(mktemp -d)/AppIcon.iconset
+mkdir "$iconset"
+for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" "$root/ps5/sce_sys/icon0.png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    sips -z "$((size * 2))" "$((size * 2))" "$root/ps5/sce_sys/icon0.png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -34,6 +42,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>PSBox Cloud Gaming</string>
   <key>CFBundleDisplayName</key><string>PSBox Cloud Gaming</string>
   <key>CFBundleExecutable</key><string>psbox</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>
