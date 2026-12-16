@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 RafaelNGP
 cmake_minimum_required(VERSION 3.20)
-project(xcloud_ps5 VERSION 1.9.6 LANGUAGES C CXX)
+project(xcloud_ps5 VERSION 1.9.7 LANGUAGES C CXX)
 if(WIN32)
     enable_language(RC)
 endif()
@@ -394,7 +394,7 @@ else()
         target_sources(xcloud_core PRIVATE src/platform/posix_common.cpp src/platform/linux/platform_linux.cpp)
     endif()
 
-    if(NOT ANDROID)
+    if(NOT ANDROID AND NOT IOS)
         # No screen, pads, USB keyboard or hardware decoder: what a desktop
         # build links in place of the PS5's backends (docs/multiplatform.md).
         add_library(xcloud_backends_null OBJECT
@@ -486,6 +486,21 @@ if(XC_DESKTOP_APP)
     target_link_libraries(xcloud_backends_desktop PUBLIC xcloud_core xcloud_media xcloud_ui SDL3::SDL3)
     if(APPLE)
         target_link_libraries(xcloud_backends_desktop PUBLIC "-framework VideoToolbox" "-framework CoreMedia" "-framework CoreVideo" "-framework CoreFoundation")
+        if(IOS)
+            target_link_libraries(xcloud_backends_desktop PUBLIC
+                "-framework UIKit"
+                "-framework Foundation"
+                "-framework Metal"
+                "-framework QuartzCore"
+                "-framework CoreGraphics"
+                "-framework AVFoundation"
+                "-framework AudioToolbox"
+                "-framework CoreAudio"
+                "-framework CoreHaptics"
+                "-framework GameController"
+                "-framework CoreMotion"
+            )
+        endif()
     endif()
     if(NOT MSVC)
         target_compile_options(xcloud_backends_sdl_io PRIVATE -Wall -Wextra -Wno-unused-parameter)
@@ -525,6 +540,10 @@ if(XC_DESKTOP_APP)
     endif()
     if(APPLE)
         target_link_options(psbox PRIVATE -Wl,-U,_vk_icdGetInstanceProcAddr -Wl,-U,_wsi_videoout_set_flip_rate -Wl,-U,_wsi_videoout_set_high_refresh)
+        if(IOS)
+            # Emit a plain Mach-O binary so tools/ios/package-ipa.sh builds the .app/.ipa bundle cleanly.
+            set_target_properties(psbox PROPERTIES MACOSX_BUNDLE FALSE)
+        endif()
     endif()
     if(NOT MSVC)
         target_compile_options(psbox PRIVATE -Wall -Wextra -Wno-unused-parameter)

@@ -135,10 +135,15 @@ void WebServer::threadLoop() {
         socklen_t clientLen = sizeof(clientAddr);
         net::Socket clientFd = net::acceptSocket(listenFd_, reinterpret_cast<sockaddr*>(&clientAddr), &clientLen);
         if (clientFd.valid()) {
-            std::thread([this, clientFd]() mutable {
-                handleClient(clientFd);
+            try {
+                std::thread([this, clientFd]() mutable {
+                    handleClient(clientFd);
+                    net::closeSocket(clientFd);
+                }).detach();
+            } catch (const std::exception& e) {
+                XC_LOGW("web server: failed to spawn client thread (%s)", e.what());
                 net::closeSocket(clientFd);
-            }).detach();
+            }
         }
     }
 }

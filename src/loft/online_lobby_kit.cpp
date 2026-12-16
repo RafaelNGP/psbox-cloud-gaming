@@ -692,7 +692,6 @@ void RoomPinPad::renderPrivateRoomModal(ui::Canvas& canvas,
                                         int modalHoverBtn,
                                         int screenW,
                                         int screenH) const {
-    canvas.fillRect({0, 0, screenW, screenH}, ui::rgba(3, 7, 18, 206));
     const ui::Rect m = modalRect(screenW, screenH);
     canvas.fillRect({m.x + 8, m.y + 14, m.w, m.h}, ui::rgba(0, 0, 0, 190), 16);
 

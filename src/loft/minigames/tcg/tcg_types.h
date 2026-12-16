@@ -85,6 +85,8 @@ constexpr uint32_t kKwPierce    = 1u << 0; // Perfurar: excess damage pierces in
 constexpr uint32_t kKwStealth   = 1u << 1; // Furtivo: can bypass enemy creatures and attack PV directly
 constexpr uint32_t kKwLifesteal = 1u << 2; // Drenar: heals player PV when attacking
 constexpr uint32_t kKwFreeze    = 1u << 3; // Congelar: freezes opposing creature for 1 turn in combat
+constexpr uint32_t kKwGuard     = 1u << 4; // Guardião: enemies must attack Guard creatures first
+constexpr uint32_t kKwRush      = 1u << 5; // Ímpeto: can attack enemy creatures on the turn it enters
 
 enum class TcgEffectId : uint8_t {
     None = 0,

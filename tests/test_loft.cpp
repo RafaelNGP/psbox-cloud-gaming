@@ -4536,12 +4536,12 @@ void testTcgDuelRulesAndInteractiveTraps() {
     // Equip 1 Weapon + 1 Armor (max 2; trying a 2nd Weapon must fail!)
     CHECK(eng.injectCardToHandForTest(0, "s01_076")); // Lança Flamejante (Weapon +600 ATK, Perfurar)
     CHECK(eng.playEquipment(0, static_cast<int>(eng.player(0).hand.size()) - 1, 0));
-    CHECK(eng.effectiveAtk(0, 0) == 900 + 600 + 200); // +100 ATK per attached energy (2 attached)
+    CHECK(eng.effectiveAtk(0, 0) == 800 + 600 + 200); // +100 ATK per attached energy (2 attached)
     // Refresh free energy for 2nd equip test
     for (auto& fe : eng.playerMut(0).freeEnergies) fe.spent = false;
     CHECK(eng.injectCardToHandForTest(0, "s01_084")); // Elmo do Guardião (Armor +400 HP, -200 dmg)
     CHECK(eng.playEquipment(0, static_cast<int>(eng.player(0).hand.size()) - 1, 0));
-    CHECK(eng.player(0).creatures[0]->maxHp == 1300 + 400);
+    CHECK(eng.player(0).creatures[0]->maxHp == 1200 + 400);
     CHECK(eng.player(0).creatures[0]->equipments.size() == 2);
     // Attempting a 3rd equipment (or duplicate weapon) MUST be rejected!
     for (auto& fe : eng.playerMut(0).freeEnergies) fe.spent = false;
@@ -4579,13 +4579,14 @@ void testTcgDuelRulesAndInteractiveTraps() {
     CHECK(!eng.hasPendingTrapPrompt());
     CHECK(eng.player(0).traps[0].has_value()); // Trap STILL face-down & saved!
 
-    // Escudeiro took (2800 + 100 energy) - 400 (aura 200 + elmo 200) = 2500 vs 1700 HP -> dies!
-    // Ignis has Perfurar -> 2500 - 1700 = 800 excess damage pierces Human PV (3000 -> 2200)!
-    // Simultaneous counter-damage: Ignis took 1700 dmg (900 + 600 equip + 200 energy) (2400 -> 700 persistent HP)!
+    // Ignis Sopro Rubro (1+ energy) deals 600 area damage -> Escudeiro 1600 -> 1000 HP.
+    // Escudeiro then took (2800 + 100 energy) - 400 (aura 200 + elmo 200) = 2500 vs 1000 HP -> dies!
+    // Ignis has Perfurar -> 2500 - 1000 = 1500 excess damage pierces Human PV (3000 -> 1500)!
+    // Simultaneous counter-damage: Ignis took 1600 dmg (800 + 600 equip + 200 energy) (2400 -> 800 persistent HP)!
     CHECK(!eng.player(0).creatures[0].has_value());
     CHECK(eng.player(1).creatures[0].has_value());
-    CHECK(eng.player(1).creatures[0]->currentHp == 700); // Persistent HP!
-    CHECK(eng.player(0).hp == 2200);                     // Perfurar excess damage!
+    CHECK(eng.player(1).creatures[0]->currentHp == 800); // Persistent HP!
+    CHECK(eng.player(0).hp == 1500);                     // Perfurar excess damage!
     // Attached Energies (2) returned to FREE FIELD ENERGY RESERVE (NOT graveyard!), while 1 creature + 2 equipments (3) went to graveyard!
     CHECK(eng.player(0).freeEnergies.size() == freeBeforeDeath + 2);
     CHECK(eng.player(0).graveyard.size() == graveBeforeDeath + 3);
@@ -4597,11 +4598,11 @@ void testTcgDuelRulesAndInteractiveTraps() {
     CHECK(eng.respondToTrapPrompt(true, 0)); // Human activates Escudo Divino!
     CHECK(!eng.hasPendingTrapPrompt());
     CHECK(!eng.player(0).traps[0].has_value()); // Consumed to graveyard!
-    CHECK(eng.player(0).hp == 2200 + 500);      // Attack negated & healed +500 PV!
+    CHECK(eng.player(0).hp == 1500 + 500);      // Attack negated & healed +500 PV!
 
     // Verify Furtivo (Stealth) bypasses enemy blockers while normal creature cannot
     CHECK(eng.endTurn(1));
-    CHECK(eng.player(1).creatures[0]->currentHp == 700); // Still 700 HP across turns!
+    CHECK(eng.player(1).creatures[0]->currentHp == 800); // Still 800 HP across turns!
     eng.playerMut(0).creatures[0] = TcgFieldCreature{};
     eng.playerMut(0).creatures[0]->card = {9300, "s01_051", false, false}; // Normal non-stealth
     eng.playerMut(0).creatures[0]->baseAtk = 1100;
@@ -4844,25 +4845,25 @@ void testTcgRegressionsAndAiSimulations() {
             eng.playerMut(0).freeEnergies.push_back({{3000u + i, "s01_099", false, false}, TcgElement::Light, false});
             eng.playerMut(0).freeEnergies.push_back({{3010u + i, "s01_096", false, false}, TcgElement::Fire, false});
         }
-        CHECK(eng.injectCardToHandForTest(0, "s01_054")); // Escudeiro do Reino (Light, 1300 HP)
+        CHECK(eng.injectCardToHandForTest(0, "s01_054")); // Escudeiro do Reino (Light, 1200 HP)
         CHECK(eng.summonCreature(0, static_cast<int>(eng.player(0).hand.size()) - 1, 0));
-        CHECK(eng.player(0).creatures[0]->maxHp == 1300);
+        CHECK(eng.player(0).creatures[0]->maxHp == 1200);
 
         CHECK(eng.injectCardToHandForTest(0, "s01_089")); // Catedral da Aurora (+200 HP to Light)
         CHECK(eng.playFieldCard(0, static_cast<int>(eng.player(0).hand.size()) - 1));
-        CHECK(eng.player(0).creatures[0]->maxHp == 1500);
-        CHECK(eng.player(0).creatures[0]->currentHp == 1500);
+        CHECK(eng.player(0).creatures[0]->maxHp == 1400);
+        CHECK(eng.player(0).creatures[0]->currentHp == 1400);
 
         // Playing another Catedral da Aurora must NOT stack +200 again!
         CHECK(eng.injectCardToHandForTest(0, "s01_089"));
         CHECK(eng.playFieldCard(0, static_cast<int>(eng.player(0).hand.size()) - 1));
-        CHECK(eng.player(0).creatures[0]->maxHp == 1500);
+        CHECK(eng.player(0).creatures[0]->maxHp == 1400);
 
         // Replacing with Forja dos Anões (Fire field) reverts the +200 Light HP cleanly!
         CHECK(eng.injectCardToHandForTest(0, "s01_086"));
         CHECK(eng.playFieldCard(0, static_cast<int>(eng.player(0).hand.size()) - 1));
-        CHECK(eng.player(0).creatures[0]->maxHp == 1300);
-        CHECK(eng.player(0).creatures[0]->currentHp == 1300);
+        CHECK(eng.player(0).creatures[0]->maxHp == 1200);
+        CHECK(eng.player(0).creatures[0]->currentHp == 1200);
     }
 
     // Regression 5: Spent-first Free Energy attachment (SpellTransferEnergy preserves ready free energies!)
@@ -5095,14 +5096,14 @@ void testTcgRegressionsAndAiSimulations() {
         loft.openTcgQuickAlbum();
         // Switch to Album (R3) and filter to Possuidas (L3 x2 -> AlbumCatalogFilter::Owned = 18 unique owned cards: rows 0..3).
         // Index 0 = s01_001 (owned 1, not in deck -> sellable for 80G).
-        // Index 17 = s01_099 (owned 6, 5 in deck -> 1 extra sellable for 2G) at row=2, col=5 (6-col Binder grid).
+        // Index 18 = s01_099 (owned 6, 5 in deck -> 1 extra sellable for 2G) at row=3, col=0 (scrolled down 1 row -> visible row=2, col=0)
         loft.handleInput(ui::NavInput{.r3 = true});
         CHECK(loft.handlePointer(835, 38, true, 0)); // Obtidas filter tab
         CHECK(loft.tcgUi().screen() == TcgScreen::Album);
         CHECK(loft.tcgUi().albumCatalogFilterIndex() == 2);
         CHECK(loft.handlePointer(500, 350, false, -2));
-        // Click visible row=2, col=5 -> ACL.cellRect(2, 5): x=84+5*192=1044, y=194+2*262=718 -> center (1134, 837)
-        CHECK(loft.handlePointer(1134, 837, true, 0));
+        // Click visible row=2, col=0 -> ACL.cellRect(2, 0): x=84, y=718 -> center (174, 837)
+        CHECK(loft.handlePointer(174, 837, true, 0));
         // Sell selected card via Triangle -> MUST sell s01_099 (+2G), NEVER snap back and sell row 1 col 2 or index 0 (s01_001)!
         const int goldBefore = loft.map().wallet().gold;
         ui::NavInput sell{}; sell.triangle = true;
@@ -5659,7 +5660,7 @@ void testTcgM4DuelArenaAnimationsAndAutoPass() {
         aiCr.baseAtk = 1100; aiCr.maxHp = 800; aiCr.currentHp = 800; aiCr.summonedThisTurn = false;
         aiCr.attachedEnergies.push_back({7042, "s01_096", false, false});
         eng.playerMut(1).creatures[0] = aiCr;
-        CHECK(eng.declareAttack(1, 0, 0));
+        CHECK(eng.declareAttack(1, 0, 2)); // Attacks Guard slot 2 (Escudeiro do Reino) -> triggers Trap prompt!
         CHECK(eng.hasPendingTrapPrompt());
         CHECK(!eng.hasAnyPossibleAction(0));
     }
@@ -5781,6 +5782,61 @@ void testTcgM4DuelArenaAnimationsAndAutoPass() {
         tui.fastForwardDuelAnimations();
         CHECK(!tui.hasActiveDuelAnimations());
         CHECK(!tui.isDuelBannerActive());
+
+        // Verify timed fast auto-pass advances empty Main -> Final -> opponent turn automatically
+        if (staged) {
+            CHECK(eng.endTurn(0));
+            CHECK(eng.endTurn(1));
+            tui.fastForwardDuelAnimations();
+            eng.playerMut(0).hand.clear();
+            eng.playerMut(0).freeEnergies.clear();
+            for (auto& cr : eng.playerMut(0).creatures) cr.reset();
+            CHECK(eng.activePlayer() == 0);
+            CHECK(tui.isAutoPassPrimed());
+            tui.update(0.30f); // Main -> Final
+            CHECK(eng.stage() == TurnStage::Final);
+            tui.update(0.30f); // Final -> EndTurn
+            CHECK(eng.activePlayer() == 1);
+        }
+
+        // Verify optional opening-hand mulligan in Practice mode (dead Turn-1 seed = 4)
+        CHECK(tui.startDuelAgainstOpponent(0, 4u));
+        if (!tui.engine().hasTurnOneSummonableCreature(0)) {
+            CHECK(tui.isMulliganPromptOpen());
+            CHECK(tui.engine().canMulliganOpeningHand(0));
+            tui.render(canvas, fonts, 2.5f);
+            CHECK(canvasVaried(canvas));
+            tui.handleInput(accept); // Confirm "Trocar mão (1×)"
+            CHECK(!tui.isMulliganPromptOpen());
+            CHECK(!tui.engine().canMulliganOpeningHand(0));
+        }
+
+        // Verify Guard & Rush combat rules in engine
+        {
+            TcgEngine& g = eng;
+            TcgFieldCreature rushCr;
+            rushCr.card = {9101, "s01_020", false, false}; // Cão Infernal (Rush)
+            rushCr.baseAtk = 1500; rushCr.maxHp = 1100; rushCr.currentHp = 1100; rushCr.summonedThisTurn = true;
+            g.playerMut(0).creatures[0] = rushCr;
+            for (auto& c : g.playerMut(1).creatures) c.reset();
+            CHECK(!g.canCreatureAttack(0, 0)); // Rush cannot attack direct on Turn 1
+
+            TcgFieldCreature nonGuard;
+            nonGuard.card = {9102, "s01_051", false, false};
+            nonGuard.baseAtk = 1100; nonGuard.maxHp = 800; nonGuard.currentHp = 800;
+            g.playerMut(1).creatures[0] = nonGuard;
+            CHECK(g.canCreatureAttack(0, 0));
+            CHECK(!g.canAttackDirect(0, 0));
+            CHECK(g.canAttackTarget(0, 0, 0));
+
+            TcgFieldCreature guardCr;
+            guardCr.card = {9103, "s01_054", false, false}; // Escudeiro do Reino (Guard)
+            guardCr.baseAtk = 900; guardCr.maxHp = 1300; guardCr.currentHp = 1300;
+            g.playerMut(1).creatures[1] = guardCr;
+            CHECK(g.hasEnemyGuardCreature(0));
+            CHECK(!g.canAttackTarget(0, 0, 0)); // Blocked by Guard!
+            CHECK(g.canAttackTarget(0, 0, 1));  // Must hit Guard!
+        }
     }
 }
 

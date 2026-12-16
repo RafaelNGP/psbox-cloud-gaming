@@ -618,6 +618,7 @@ void KartUi::openMainMenu(const AvatarConfig& playerAvatar,
     baseSeed_ = (seed != 0u) ? seed : 0x4B415254u;
     playerKartStyle_ = playerKartStyle;
 
+    if (dualScreen_) rebuildMenuGaragePreview();
     started_ = true;
     startMenuRace();
     paused_ = false;
@@ -819,10 +820,17 @@ void KartUi::openChampionshipPodium() {
     pendingInput_ = KartInput{};
 }
 
+void KartUi::setDualScreen(bool on) {
+    if (on && !dualScreen_ && started_ && screen_ == KartScreen::MainMenu) {
+        rebuildMenuGaragePreview();
+    }
+    dualScreen_ = on;
+}
+
 void KartUi::setPlayerKartStyle(const KartStyle& style) {
     playerKartStyle_ = style;
     if (started_ && screen_ == KartScreen::MainMenu) {
-        if (garageOpen_) rebuildMenuGaragePreview();
+        if (garageOpen_ || dualScreen_) rebuildMenuGaragePreview();
     } else if (started_) {
         engine_.setPlayerKartStyle(playerKartStyle_);
         rebuildKartCacheForRacer(0);
@@ -3813,21 +3821,13 @@ void KartUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float n
         angled(stage, 8, ink);
         canvas.fillRect({stage.x + 12, stage.y + 4, stage.w - 24, 2}, trim);
 
-        // Turntable spotlight ring
-        const float stCx = stage.x + stage.w * 0.5f;
-        const float stCy = stage.y + stage.h * 0.66f;
-        canvas.fillRect({static_cast<int>(stCx) - 124, static_cast<int>(stCy) - 14, 248, 36},
-                        ui::rgba(50, 89, 143, 80), 18);
-        canvas.strokeRect({static_cast<int>(stCx) - 124, static_cast<int>(stCy) - 14, 248, 36}, light, 2, 18);
-
+        const int stageCenterX = stage.x + stage.w / 2;
         const int dirIdx = static_cast<int>(nowSeconds * 2.2f) & 7;
-        const ui::Image& spr = (menuGarageDirs_[static_cast<size_t>(dirIdx)].w > 0)
-            ? menuGarageDirs_[static_cast<size_t>(dirIdx)]
-            : cachedKartDirs_[0][static_cast<size_t>(dirIdx)];
+        const ui::Image& spr = menuGarageDirs_[static_cast<size_t>(dirIdx)];
         if (spr.w > 0 && spr.h > 0) {
             constexpr int kSprSz = 264;
             LoftRenderer::drawScaledSubImage(canvas, spr, {0, 0, spr.w, spr.h},
-                                             {static_cast<int>(stCx) - kSprSz / 2, stage.y + 38, kSprSz, kSprSz}, 255);
+                                             {stageCenterX - kSprSz / 2, stage.y + 38, kSprSz, kSprSz}, 255);
         }
 
         // Driver Nameplate

@@ -804,7 +804,7 @@ void TouchPadOverlay::drawDpad_(Canvas& c, float cx, float cy, float alpha) {
 }
 
 void TouchPadOverlay::drawPullTab(Canvas& c, float alpha) const {
-#if !defined(__ANDROID__)
+#if !defined(XC_PLATFORM_MOBILE)
     (void)c;
     (void)alpha;
     return;
@@ -828,7 +828,7 @@ void TouchPadOverlay::drawPullTab(Canvas& c, float alpha) const {
 }
 
 void TouchPadOverlay::render(Canvas& c) {
-#if !defined(__ANDROID__)
+#if !defined(XC_PLATFORM_MOBILE)
     (void)c;
     return;
 #else

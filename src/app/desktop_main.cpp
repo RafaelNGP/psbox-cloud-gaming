@@ -9,6 +9,9 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -123,10 +126,16 @@ int main(int argc, char* argv[]) {
         } else if (!std::strcmp(a, "--help") || !std::strcmp(a, "-h")) {
             usage(stdout);
             return 0;
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+        } else {
+            // UIKit / sideload launchers may pass system flags; ignore unknown args on iOS.
+            continue;
+#else
         } else {
             std::fprintf(stderr, "psbox: unknown argument '%s'\n", a);
             usage(stderr);
             return 2;
+#endif
         }
     }
     int code = selftest.empty() ? xc::app::runApp() : xc::app::desktopSelftest(selftest);

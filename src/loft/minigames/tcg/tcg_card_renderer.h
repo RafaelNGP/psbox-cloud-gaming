@@ -23,6 +23,8 @@ struct TcgCardRenderOptions {
     int overrideAtk = -1;       // >= 0 overrides printed ATK (live duel stats)
     int overrideHp = -1;        // >= 0 overrides printed HP (live duel current HP)
     int overrideMaxHp = -1;     // >= 0 shows damaged tint when overrideHp < overrideMaxHp
+    uint32_t extraKeywords = 0; // Dynamic runtime keywords (attached energies, equipments, etc.)
+    bool shielded = false;      // Protective barrier aura around card (e.g. shieldThisTurn)
     bool showGlow = true;
     int cornerRadius = 12;
 };

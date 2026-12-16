@@ -15,16 +15,16 @@
       "cost": 4,
       "elementCost": 2,
       "anyCost": 2,
-      "atk": 2800,
-      "hp": 2400,
+      "atk": 3300,
+      "hp": 3400,
       "keywords": [
         "pierce"
       ],
       "effectId": "on_attack_area_damage",
       "effectParam": 600,
-      "effectParam2": 3,
+      "effectParam2": 1,
       "hasFullArt": true,
-      "text": "Perfurar. Ao atacar com 3+ Energias ligadas: causa 600 de dano a todas as criaturas inimigas.",
+      "text": "Perfurar. Ao atacar com 1+ Energia ligada: causa 600 de dano a todas as criaturas inimigas.",
       "flavor": "Quando suas asas rasgam as nuvens, montanhas inteiras despertam em brasa."
     },
     {
@@ -39,9 +39,11 @@
       "cost": 4,
       "elementCost": 2,
       "anyCost": 2,
-      "atk": 2400,
-      "hp": 2900,
-      "keywords": [],
+      "atk": 2900,
+      "hp": 3500,
+      "keywords": [
+        "guard"
+      ],
       "effectId": "on_combat_freeze",
       "effectParam": 1,
       "effectParam2": 0,
@@ -61,16 +63,17 @@
       "cost": 4,
       "elementCost": 2,
       "anyCost": 2,
-      "atk": 2500,
-      "hp": 2800,
+      "atk": 3000,
+      "hp": 3800,
       "keywords": [
-        "pierce"
+        "pierce",
+        "guard"
       ],
       "effectId": "double_element_energy",
-      "effectParam": 300,
+      "effectParam": 400,
       "effectParam2": 0,
       "hasFullArt": true,
-      "text": "Perfurar. Dobra o poder de cada Energia de Natureza ligada (+300 ATK / +200 HP extra cada).",
+      "text": "Perfurar. Dobra o poder de cada Energia de Natureza ligada (+400 ATK / +200 HP extra cada).",
       "flavor": "Suas raízes guardam a memória do primeiro amanhecer do mundo."
     },
     {
@@ -85,14 +88,16 @@
       "cost": 4,
       "elementCost": 2,
       "anyCost": 2,
-      "atk": 2600,
-      "hp": 2600,
-      "keywords": [],
+      "atk": 3100,
+      "hp": 3600,
+      "keywords": [
+        "guard"
+      ],
       "effectId": "on_enter_heal_and_shield",
-      "effectParam": 1000,
+      "effectParam": 1200,
       "effectParam2": 0,
       "hasFullArt": true,
-      "text": "Ao entrar: restaure 1000 PV e proteja seus aliados de destruição neste turno.",
+      "text": "Ao entrar: restaure 1200 PV e proteja seus aliados de destruição neste turno.",
       "flavor": "Um único brilho de sua lança basta para calar a tempestade."
     },
     {
@@ -107,10 +112,11 @@
       "cost": 4,
       "elementCost": 2,
       "anyCost": 2,
-      "atk": 2900,
-      "hp": 2200,
+      "atk": 3300,
+      "hp": 3200,
       "keywords": [
-        "stealth"
+        "stealth",
+        "lifesteal"
       ],
       "effectId": "on_kill_steal_free_energy",
       "effectParam": 1,
@@ -381,14 +387,14 @@
       "cost": 2,
       "elementCost": 1,
       "anyCost": 1,
-      "atk": 1600,
-      "hp": 1400,
+      "atk": 1800,
+      "hp": 1600,
       "keywords": [],
       "effectId": "on_enter_damage_enemy",
-      "effectParam": 400,
+      "effectParam": 600,
       "effectParam2": 0,
       "hasFullArt": false,
-      "text": "Ao entrar: cause 400 de dano a uma criatura inimiga ou aos PV do oponente.",
+      "text": "Ao entrar: cause 600 de dano a uma criatura inimiga ou aos PV do oponente.",
       "flavor": "Aprendeu a moldar fogo antes mesmo de ler grimórios."
     },
     {
@@ -404,8 +410,10 @@
       "elementCost": 1,
       "anyCost": 1,
       "atk": 1700,
-      "hp": 1700,
-      "keywords": [],
+      "hp": 1900,
+      "keywords": [
+        "guard"
+      ],
       "effectId": "on_turn_end_burn_opponent",
       "effectParam": 300,
       "effectParam2": 1,
@@ -428,7 +436,8 @@
       "atk": 2000,
       "hp": 1300,
       "keywords": [
-        "pierce"
+        "pierce",
+        "rush"
       ],
       "effectId": "on_attach_energy_buff_atk",
       "effectParam": 400,
@@ -451,7 +460,9 @@
       "anyCost": 0,
       "atk": 1500,
       "hp": 1100,
-      "keywords": [],
+      "keywords": [
+        "rush"
+      ],
       "effectId": "on_death_damage_attacker",
       "effectParam": 500,
       "effectParam2": 0,
@@ -494,8 +505,10 @@
       "elementCost": 1,
       "anyCost": 1,
       "atk": 1500,
-      "hp": 2200,
-      "keywords": [],
+      "hp": 1900,
+      "keywords": [
+        "guard"
+      ],
       "effectId": "aura_damage_reduction",
       "effectParam": 200,
       "effectParam2": 1,
@@ -540,7 +553,8 @@
       "atk": 1800,
       "hp": 1900,
       "keywords": [
-        "pierce"
+        "pierce",
+        "rush"
       ],
       "effectId": "none",
       "effectParam": 0,
@@ -586,7 +600,8 @@
       "atk": 1900,
       "hp": 1600,
       "keywords": [
-        "pierce"
+        "pierce",
+        "rush"
       ],
       "effectId": "aura_per_ally_atk",
       "effectParam": 200,
@@ -609,7 +624,9 @@
       "anyCost": 1,
       "atk": 1400,
       "hp": 2300,
-      "keywords": [],
+      "keywords": [
+        "guard"
+      ],
       "effectId": "aura_damage_reduction",
       "effectParam": 200,
       "effectParam2": 1,
@@ -701,7 +718,9 @@
       "anyCost": 1,
       "atk": 1700,
       "hp": 2000,
-      "keywords": [],
+      "keywords": [
+        "guard"
+      ],
       "effectId": "on_enter_attach_free_energy",
       "effectParam": 1,
       "effectParam2": 0,
@@ -769,7 +788,9 @@
       "anyCost": 0,
       "atk": 1300,
       "hp": 1500,
-      "keywords": [],
+      "keywords": [
+        "rush"
+      ],
       "effectId": "on_death_heal_player",
       "effectParam": 600,
       "effectParam2": 0,
@@ -791,7 +812,9 @@
       "anyCost": 1,
       "atk": 1900,
       "hp": 1800,
-      "keywords": [],
+      "keywords": [
+        "rush"
+      ],
       "effectId": "on_enter_buff_allies",
       "effectParam": 200,
       "effectParam2": 0,
@@ -812,9 +835,10 @@
       "elementCost": 1,
       "anyCost": 1,
       "atk": 1800,
-      "hp": 1600,
+      "hp": 1800,
       "keywords": [
-        "lifesteal"
+        "lifesteal",
+        "guard"
       ],
       "effectId": "none",
       "effectParam": 400,
@@ -859,8 +883,8 @@
       "cost": 2,
       "elementCost": 1,
       "anyCost": 1,
-      "atk": 1700,
-      "hp": 1400,
+      "atk": 1900,
+      "hp": 1600,
       "keywords": [],
       "effectId": "on_enter_damage_enemy",
       "effectParam": 500,
@@ -884,7 +908,8 @@
       "atk": 2000,
       "hp": 1500,
       "keywords": [
-        "pierce"
+        "pierce",
+        "rush"
       ],
       "effectId": "none",
       "effectParam": 0,
@@ -907,7 +932,9 @@
       "anyCost": 0,
       "atk": 1300,
       "hp": 1600,
-      "keywords": [],
+      "keywords": [
+        "guard"
+      ],
       "effectId": "aura_damage_reduction",
       "effectParam": 200,
       "effectParam2": 1,
@@ -949,9 +976,11 @@
       "cost": 0,
       "elementCost": 0,
       "anyCost": 0,
-      "atk": 1000,
-      "hp": 1400,
-      "keywords": [],
+      "atk": 900,
+      "hp": 1300,
+      "keywords": [
+        "rush"
+      ],
       "effectId": "on_death_draw",
       "effectParam": 1,
       "effectParam2": 0,
@@ -995,8 +1024,8 @@
       "cost": 0,
       "elementCost": 0,
       "anyCost": 0,
-      "atk": 1200,
-      "hp": 1600,
+      "atk": 1100,
+      "hp": 1500,
       "keywords": [],
       "effectId": "on_turn_end_heal_ally",
       "effectParam": 400,
@@ -1042,8 +1071,10 @@
       "elementCost": 1,
       "anyCost": 0,
       "atk": 1300,
-      "hp": 1400,
-      "keywords": [],
+      "hp": 1600,
+      "keywords": [
+        "guard"
+      ],
       "effectId": "on_enter_buff_allies",
       "effectParam": 200,
       "effectParam2": 0,
@@ -1063,8 +1094,8 @@
       "cost": 1,
       "elementCost": 1,
       "anyCost": 0,
-      "atk": 1100,
-      "hp": 1500,
+      "atk": 1300,
+      "hp": 1700,
       "keywords": [],
       "effectId": "on_enter_heal_player",
       "effectParam": 400,
@@ -1087,7 +1118,9 @@
       "anyCost": 0,
       "atk": 1100,
       "hp": 1200,
-      "keywords": [],
+      "keywords": [
+        "guard"
+      ],
       "effectId": "aura_per_ally_atk",
       "effectParam": 200,
       "effectParam2": 0,
@@ -1129,8 +1162,8 @@
       "cost": 1,
       "elementCost": 1,
       "anyCost": 0,
-      "atk": 1300,
-      "hp": 1200,
+      "atk": 1500,
+      "hp": 1400,
       "keywords": [],
       "effectId": "on_enter_damage_enemy",
       "effectParam": 300,
@@ -1197,7 +1230,9 @@
       "anyCost": 0,
       "atk": 1000,
       "hp": 1000,
-      "keywords": [],
+      "keywords": [
+        "rush"
+      ],
       "effectId": "aura_per_ally_atk",
       "effectParam": 200,
       "effectParam2": 0,
@@ -1217,9 +1252,11 @@
       "cost": 0,
       "elementCost": 0,
       "anyCost": 0,
-      "atk": 900,
-      "hp": 1300,
-      "keywords": [],
+      "atk": 800,
+      "hp": 1200,
+      "keywords": [
+        "guard"
+      ],
       "effectId": "aura_damage_reduction",
       "effectParam": 200,
       "effectParam2": 1,
@@ -1285,7 +1322,9 @@
       "anyCost": 0,
       "atk": 900,
       "hp": 1200,
-      "keywords": [],
+      "keywords": [
+        "guard"
+      ],
       "effectId": "aura_damage_reduction",
       "effectParam": 100,
       "effectParam2": 1,
@@ -1352,7 +1391,8 @@
       "atk": 900,
       "hp": 900,
       "keywords": [
-        "lifesteal"
+        "lifesteal",
+        "rush"
       ],
       "effectId": "none",
       "effectParam": 200,

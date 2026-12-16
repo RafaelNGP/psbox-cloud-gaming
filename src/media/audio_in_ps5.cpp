@@ -88,7 +88,8 @@ bool AudioIn::open(AudioCallback cb) {
     running_ = true;
     impl_->mic.setFrameSize(frameSize_);
 
-    impl_->thread = std::thread([this]() {
+    try {
+        impl_->thread = std::thread([this]() {
         platform::setThreadAffinity(platform::ThreadRole::Audio, "ps5_audio_in");
         std::vector<int16_t> grain(kGrain);
         unsigned lastStatus = 0xFFFFFFFF;
@@ -139,6 +140,15 @@ bool AudioIn::open(AudioCallback cb) {
             impl_->mic.process(grain.data(), grain.size(), isMuted, gain_.load(std::memory_order_relaxed), level_, callback_);
         }
     });
+    } catch (const std::exception& e) {
+        running_ = false;
+        XC_LOGW("audio in: failed to spawn thread (%s)", e.what());
+        if (impl_->handle >= 0) {
+            sceAudioInClose(impl_->handle);
+            impl_->handle = -1;
+        }
+        return false;
+    }
 
     XC_LOGI("audio in: PS5 audio input opened (handle %d, 48 kHz mono S16)", impl_->handle);
     return true;

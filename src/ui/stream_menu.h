@@ -80,7 +80,7 @@ enum class MenuTab {
 
 class StreamMenu {
 public:
-#if defined(__ANDROID__)
+#if defined(XC_PLATFORM_MOBILE)
     static constexpr int kMenuW = 720, kMenuH = 1064;
     static constexpr int kCardW = 540, kCardGap = 40;
     static constexpr int kCombinedW = kMenuW + kCardGap + kCardW;

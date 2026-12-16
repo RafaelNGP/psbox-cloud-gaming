@@ -226,7 +226,11 @@ void wifiFillerStart() {
   if (g_running)
     return;
   g_rate = 0, g_ready = false, g_running = true;
-  g_thread = std::thread(loop);
+  try {
+    g_thread = std::thread(loop);
+  } catch (const std::exception&) {
+    g_running = false;
+  }
 }
 
 void wifiFillerStop() {

@@ -395,6 +395,20 @@ void queueAutomatic(std::string_view kind, std::string_view stage, std::string_v
             "invalid_grant",
             "SSL - The operation timed out",
             "connect timed out",
+            "certificate refused",
+            "connect failed to",
+            "TLS handshake with",
+            "TLS read:",
+            "TLS write:",
+            "2148916227",
+            "2148916233",
+            "2148916235",
+            "2148916236",
+            "2148916237",
+            "2148916238",
+            "sign-in was declined",
+            "authorization_declined",
+            "user interaction is required",
         };
         for (auto pattern : kNoisePatterns) {
             if (context.find(pattern) != std::string_view::npos) return;
@@ -442,9 +456,21 @@ void queueAutomatic(std::string_view kind, std::string_view stage, std::string_v
         {"post-stream: main loop returned to catalog", "catalog-entered"},
         {"post-stream: first catalog frame completed", "catalog-presented"},
         {"crash guard: the main loop has not run", "watchdog-stall"},
+        {"certificate refused", "tls-clock"},
+        {"TLS handshake with", "tls-handshake-failed"},
+        {"connect failed to", "connect-failed"},
+        {"2148916227", "account-banned"},
+        {"2148916233", "account-no-profile"},
+        {"2148916235", "account-region"},
+        {"2148916236", "account-family"},
+        {"2148916237", "account-family"},
+        {"2148916238", "account-family"},
+        {"sign-in was declined", "auth-declined"},
+        {"authorization_declined", "auth-declined"},
     };
     std::vector<std::string> events;
     std::vector<std::string> logLines;
+    std::string lastErrorLine;
     while (!context.empty()) {
         auto end = context.find('\n');
         auto line = context.substr(0, end);
@@ -471,16 +497,28 @@ void queueAutomatic(std::string_view kind, std::string_view stage, std::string_v
                                clock[digit] >= '0' && clock[digit] <= '9';
             timePrefix = timePrefix && valid;
         }
-        if (timePrefix) {
+        if (line.starts_with("crash: ")) {
+            std::string safeCrash = shorten(sanitize(std::string(line), privateWords), 180);
+            if (!safeCrash.empty()) logLines.emplace_back(std::move(safeCrash));
+        } else if (timePrefix) {
+            bool matchedExact = false;
             for (auto message : messages) {
                 if (line.substr(8) == message || (message == used && line.substr(8).starts_with(message))) {
                     logLines.emplace_back(line.substr(0, 8 + message.size()));
+                    matchedExact = true;
                     break;
                 }
+            }
+            if (!matchedExact && line.substr(8).starts_with(" [E] ")) {
+                std::string safeErr = shorten(sanitize(std::string("err: ") + std::string(line.substr(13)), privateWords), 160);
+                if (!safeErr.empty()) lastErrorLine = std::move(safeErr);
             }
         }
         if (end == std::string_view::npos) break;
         context.remove_prefix(end + 1);
+    }
+    if (!lastErrorLine.empty() && (std::string_view(safeKind) == "ui-error" || logLines.empty())) {
+        logLines.emplace_back(std::move(lastErrorLine));
     }
     auto timeline = json::Value::array();
     const size_t first = events.size() > 12 ? events.size() - 12 : 0;

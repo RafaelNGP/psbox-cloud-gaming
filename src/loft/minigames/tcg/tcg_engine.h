@@ -217,7 +217,9 @@ public:
     bool canCreatureAttack(int playerIdx, int slot, std::string* outReason = nullptr) const;
     bool hasReadyAttacker(int playerIdx) const;
     bool hasReadyAttacker() const;
+    bool hasEnemyGuardCreature(int playerIdx) const;
     bool canAttackDirect(int playerIdx, int attackerSlot) const;
+    bool canAttackTarget(int playerIdx, int attackerSlot, int defenderSlot) const;
     bool canActivateCreatureAbility(int playerIdx, int slot) const;
     static bool isOnEnterEffect(TcgEffectId effectId);
     bool canActivateEtbOnSummon(int playerIdx, int handIdx) const;
@@ -226,10 +228,13 @@ public:
     bool hasAnyFriendlyCreature(int playerIdx) const;
     bool hasAnyEnemyCreature(int playerIdx) const;
     bool hasAnyPossibleAction(int playerIdx) const;
+    bool hasTurnOneSummonableCreature(int playerIdx) const;
+    bool canMulliganOpeningHand(int playerIdx) const;
 
     std::vector<TcgVisualEvent> consumeVisualEvents();
 
     // Player Actions (return true if executed / paused for Trap response)
+    bool mulliganOpeningHand(int playerIdx);
     bool playEnergyToFreeReserve(int playerIdx, int handIdx);
     bool playEnergyAttachToCreature(int playerIdx, int handIdx, int creatureSlot);
     bool summonCreature(int playerIdx, int handIdx, int targetSlot = -1, int etbTarget = -2);
@@ -297,6 +302,7 @@ private:
     bool pvpMode_ = false;
     bool gameOver_ = false;
     int winner_ = -1;
+    std::array<bool, 2> mulliganUsed_{false, false};
     bool stagedTurns_ = false;
     TurnStage stage_ = TurnStage::Main;
     int activePlayer_ = 0;

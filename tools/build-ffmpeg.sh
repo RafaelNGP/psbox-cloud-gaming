@@ -9,7 +9,7 @@
 #   tools/build-ffmpeg.sh ps4  <build-dir>
 set -euo pipefail
 
-target=${1:?usage: build-ffmpeg.sh host|ps5|ps4|windows|android-* <build-dir>}
+target=${1:?usage: build-ffmpeg.sh host|ps5|ps4|windows|android-*|ios-arm64 <build-dir>}
 build=$(mkdir -p "${2:?build dir}" && cd "$2" && pwd)
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 prefix=$build/ffmpeg
@@ -61,7 +61,7 @@ if [[ $target == windows ]]; then
         cc_check="$mingw/bin/x86_64-w64-mingw32-clang"
     fi
 fi
-if [[ $target != android-* ]] && ! "$cc_check" -E -x c - <<<"$vkcheck" >/dev/null 2>&1; then
+if [[ $target != android-* && $target != ios-* ]] && ! "$cc_check" -E -x c - <<<"$vkcheck" >/dev/null 2>&1; then
     vkhdr=${XDG_CACHE_HOME:-$HOME/.cache}/xcloud-ps5/vulkan-headers-1.4.309
     if [[ ! -f $vkhdr/include/vulkan/vulkan.h ]]; then
         mkdir -p "$vkhdr"
@@ -159,6 +159,24 @@ elif [[ $target == android-* ]]; then
         --cc="$cc" --cxx="$cxx" --ar="$ar" --nm="$nm" --ranlib="$ranlib" --strip="$strip" \
         --extra-cflags="${cflags[*]}" --extra-ldflags="${ldflags[*]}" \
         "${asm[@]}"
+elif [[ $target == ios-* ]]; then
+    abi=${target#ios-}
+    [[ "$abi" == arm64 ]] || { echo "error: unsupported iOS ABI $abi" >&2; exit 1; }
+    sdk=$(xcrun --sdk iphoneos --show-sdk-path)
+    cc=$(xcrun --sdk iphoneos --find clang)
+    cxx=$(xcrun --sdk iphoneos --find clang++)
+    ar=$(xcrun --sdk iphoneos --find ar)
+    nm=$(xcrun --sdk iphoneos --find nm)
+    ranlib=$(xcrun --sdk iphoneos --find ranlib)
+    strip=$(xcrun --sdk iphoneos --find strip)
+    min_ver=${IPHONEOS_DEPLOYMENT_TARGET:-15.0}
+    cflags="-arch arm64 -isysroot $sdk -mios-version-min=$min_ver -fPIC"
+    ldflags="-arch arm64 -isysroot $sdk -mios-version-min=$min_ver"
+    "$src/configure" "${common[@]}" \
+        --enable-cross-compile --target-os=darwin --arch=aarch64 \
+        --cc="$cc" --cxx="$cxx" --ar="$ar" --nm="$nm" --ranlib="$ranlib" --strip="$strip" \
+        --extra-cflags="$cflags" --extra-ldflags="$ldflags" \
+        --enable-neon --disable-x86asm --disable-audiotoolbox
 else
     vaflags=()
     if [[ $(uname -s) == Linux ]] && command -v pkg-config >/dev/null 2>&1 &&

@@ -115,7 +115,13 @@ bool audioStart() {
     }
     g_running = true;
     audioQueue().open();
-    g_thread = std::thread(loop);
+    try {
+        g_thread = std::thread(loop);
+    } catch (const std::exception& e) {
+        g_running = false;
+        XC_LOGW("audio output: failed to spawn thread (%s)", e.what());
+        return false;
+    }
     XC_LOGI("audio output open (48 kHz float stereo, handle %d)", g_handle);
     return true;
 }
@@ -141,7 +147,8 @@ bool playPadSpeakerAudio(const float* interleavedStereo, size_t frames) {
     int volPercent = g_padSpeakerVolume.load();
     if (volPercent <= 0) return true;  // 0% volume: silenced
 
-    std::thread([pcm = std::vector<float>(interleavedStereo, interleavedStereo + frames * 2), volPercent]() {
+    try {
+        std::thread([pcm = std::vector<float>(interleavedStereo, interleavedStereo + frames * 2), volPercent]() {
         platform::setThreadAffinity(platform::ThreadRole::Audio, "ps5_pad_audio");
         std::lock_guard<std::mutex> padLock(g_padSpkMutex);
 
@@ -269,6 +276,10 @@ bool playPadSpeakerAudio(const float* interleavedStereo, size_t frames) {
         sceAudioOutClose(padHandle);
         XC_LOGI("pad speaker: alert chime playback completed successfully on DualSense + main audio");
     }).detach();
+    } catch (const std::exception& e) {
+        XC_LOGW("pad speaker: failed to spawn thread (%s)", e.what());
+        return false;
+    }
 
     return true;
 }

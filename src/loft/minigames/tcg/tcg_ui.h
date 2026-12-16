@@ -82,6 +82,7 @@ public:
     media::CardAudioEvents takeAudioEvents();
     TcgScreen screen() const { return screen_; }
     void setOffloadHandToSecondScreen(bool on) { offloadHandToSecondScreen_ = on; }
+    void setDualScreen(bool on) { dualScreen_ = on; }
     bool needsFullFrame169() const { return false; }
     void fillCompanionJson(json::Value& out) const;
     bool handleCompanionAction(const json::Value& body);
@@ -225,6 +226,7 @@ public:
     bool isDuelBannerActive() const { return duelBanner_.active; }
     std::string duelPhaseLabel() const;
     bool isAutoPassPrimed() const;
+    bool isMulliganPromptOpen() const { return duelMode_ == DuelInputMode::MulliganChoice; }
     bool hasPendingFloatingText() const { return !duelFloatingTexts_.empty(); }
 
     // Universal 2-Stage Card Zoom (80% Card -> 100% Uncut Fullscreen Art -> Off)
@@ -329,7 +331,8 @@ private:
         SelectAttackTarget = 5,
         SelectGraveyardCard = 6,
         SelectFreeEnergyAttach = 7,
-        BrowseEnemyBoard = 8
+        BrowseEnemyBoard = 8,
+        MulliganChoice = 9
     };
 
     enum class DuelPhase : uint8_t {
@@ -453,7 +456,7 @@ private:
     void consumeEngineVisualEvents(bool openingDeal = false);
     void triggerDuelBanner(const std::string& turnTitle, const std::string& phaseLabel,
                            ui::Color accent, float durationSec = 1.25f);
-    void advanceHumanPhase();
+    void advanceHumanPhase(bool showBanner = true);
     void setDuelPhase(DuelPhase phase, bool showBanner);
     bool tryAutoPassIfNoActions();
 
@@ -463,6 +466,8 @@ private:
     void renderAiTierSelect(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     void renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     void renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
+    void renderOnlineLobbyDualScreenHeader(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
+    void renderOnlineLobbySecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     void renderUnavailableModal(ui::Canvas& canvas, const ui::Fonts& fonts) const;
     void renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     void renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
@@ -470,6 +475,7 @@ private:
     void renderDuelInspector(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     void renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     void renderTrapPromptOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
+    void renderMulliganChoiceOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     void renderEnergyChoiceOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     void renderDuelPauseOverlay(ui::Canvas& canvas, const ui::Fonts& fonts) const;
     void renderDuelResultOverlay(ui::Canvas& canvas, const ui::Fonts& fonts) const;
@@ -639,6 +645,7 @@ private:
     int duelHandIdx_ = 0;
     int duelBoardSlot_ = 0;
     bool offloadHandToSecondScreen_ = false;
+    bool dualScreen_ = false;
     int duelTargetSlot_ = 0;       // -1 = direct opponent PV when in SelectAttackTarget
     int pendingHandCardIdx_ = -1;
     std::vector<int> pendingGraveyardChoices_;
@@ -664,6 +671,7 @@ private:
     int touchHoldStartX_ = 0;
     int touchHoldStartY_ = 0;
     int energyChoiceIdx_ = 0;      // 0=Ligar em Criatura, 1=Reserva Livre
+    int mulliganChoiceIdx_ = 0;    // 0=Trocar mão, 1=Manter mão
     int trapChoiceBtn_ = 0;        // 0=Ativar Armadilha, 1=Guardar (Não Ativar)
     int trapSelectedEligibleIdx_ = 0;
     DuelHoverKind duelHoverKind_ = DuelHoverKind::None;
@@ -684,6 +692,7 @@ private:
     std::array<std::array<float, 4>, 2> slotShakeSec_{};
     std::array<float, 2> pvShakeSec_{};
     float duelDrawPhaseTimer_ = 0.0f;
+    float duelAutoPassSec_ = 0.0f;
 
     // Online Casual / Room Lobby & PvP Duel state (powered by shared xc::loft::online kit)
     bool onlinePvpEnabled_ = false;

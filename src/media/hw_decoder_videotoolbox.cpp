@@ -14,6 +14,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreMedia/CoreMedia.h>
 #include <CoreVideo/CoreVideo.h>
+#include <TargetConditionals.h>
 #include <VideoToolbox/VideoToolbox.h>
 
 #include "media/hw_decoder.h"
@@ -121,7 +122,9 @@ struct Impl {
         if (!makeFmt(fmt)) return false;
         CFMutableDictionaryRef spec = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
                                                                 &kCFTypeDictionaryValueCallBacks);
+#if !TARGET_OS_IPHONE
         CFDictionarySetValue(spec, kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder, kCFBooleanTrue);
+#endif
 
         int32_t pf = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;  // NV12, limited range
         CFNumberRef pfNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pf);
@@ -146,11 +149,15 @@ struct Impl {
         }
         VTSessionSetProperty(session, kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
         CMVideoDimensions dim = CMVideoFormatDescriptionGetDimensions(fmt);
+#if !TARGET_OS_IPHONE
         CFTypeRef usingHw = nullptr;
         bool hw = VTSessionCopyProperty(session, kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder,
                                         kCFAllocatorDefault, &usingHw) == noErr &&
                   usingHw == kCFBooleanTrue;
         if (usingHw) CFRelease(usingHw);
+#else
+        bool hw = true;
+#endif
         XC_LOGI("hw_decoder_vt: session ready for %dx%d (VideoToolbox, %s decoder)", dim.width, dim.height,
                 hw ? "hardware" : "SOFTWARE");
         return true;

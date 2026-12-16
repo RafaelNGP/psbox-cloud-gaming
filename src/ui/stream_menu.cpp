@@ -47,7 +47,7 @@ struct StreamMenuPolicy {
 };
 
 constexpr StreamMenuPolicy streamMenuPolicy() {
-#if defined(__ANDROID__)
+#if defined(XC_PLATFORM_MOBILE)
     return {
         .unifiedMenu = true,
         .showTouchItems = true,

@@ -396,9 +396,9 @@ void drawFoilOverlay(ui::Canvas& canvas, ui::Rect inner, float nowSeconds) {
 }
 
 std::string stripKeywordPrefix(const TcgCardDef& def) {
-    static const std::array<const char*, 9> kPrefixes = {
-        "Perfurar. ", "Furtivo. ", "Drenar. ", "Congelar. ",
-        "Perfurar.",  "Furtivo.",  "Drenar.",  "Congelar.",
+    static const std::array<const char*, 13> kPrefixes = {
+        "Perfurar. ", "Furtivo. ", "Drenar. ", "Congelar. ", "Guardião. ", "Ímpeto. ",
+        "Perfurar.",  "Furtivo.",  "Drenar.",  "Congelar.",  "Guardião.",  "Ímpeto.",
         "Congela por 1 turno qualquer criatura que o enfrente em batalha.",
     };
     std::string out = def.text;
@@ -599,7 +599,9 @@ void drawTcgElementIcon(ui::Canvas& canvas, int cx, int cy, int radius, TcgEleme
 
 void drawTcgKeywordToken(ui::Canvas& canvas, int cx, int cy, int size, uint32_t keywords, bool focused) {
     const char* key = nullptr;
-    if (keywords & kKwPierce) key = "@ui/token_pierce";
+    if (keywords & kKwGuard) key = "@ui/token_guard";
+    else if (keywords & kKwRush) key = "@ui/token_rush";
+    else if (keywords & kKwPierce) key = "@ui/token_pierce";
     else if (keywords & kKwFreeze) key = "@ui/token_freeze";
     else if (keywords & kKwStealth) key = "@ui/token_stealth";
     else if (keywords & kKwLifesteal) key = "@ui/token_lifesteal";
@@ -769,7 +771,7 @@ void drawTcgCard(ui::Canvas& canvas,
         const int iconX = inner.x + inner.w - padX - iconR;
         const int topCy = inner.y + padX + iconR;
         drawTcgElementIcon(canvas, iconX, topCy, iconR, def.element);
-        if (elementCost + anyCost > 0) {
+        {
             const std::string costStr = std::to_string(elementCost + anyCost);
             const int cPx = std::clamp(iconR + 3, 10, sc(15));
             const int cw = fonts.bold.measure(costStr, cPx);
@@ -852,13 +854,19 @@ void drawTcgCard(ui::Canvas& canvas,
                                   fonts.bold.centeredY(curY, typeRowH, subPx),
                                   subPx, std::max(24, inner.w - padX * 2 - sc(18)),
                                   ui::rgba(248, 250, 252), ui::rgba(6, 10, 20, 245), outThickBody);
-        // Physical circular PixelLab keyword token at bottom-right of artwork straddling the type line!
-        const uint32_t effKwFa = def.effectiveKeywords();
+        // Physical circular PixelLab keyword token(s) at bottom-right of artwork straddling the type line!
+        const uint32_t effKwFa = def.effectiveKeywords() | opt.extraKeywords;
         if (effKwFa != 0 && inner.w >= 96) {
             const int tokSz = std::clamp(inner.w / 6, 20, sc(52));
-            const int tokCx = inner.x + inner.w - padX - tokSz / 2;
+            int tokCx = inner.x + inner.w - padX - tokSz / 2;
             const int tokCy = curY + typeRowH / 2 - sc(4);
-            drawTcgKeywordToken(canvas, tokCx, tokCy, tokSz, effKwFa, false);
+            static constexpr uint32_t kOrder[] = {kKwGuard, kKwRush, kKwPierce, kKwFreeze, kKwStealth, kKwLifesteal};
+            for (uint32_t bit : kOrder) {
+                if (effKwFa & bit) {
+                    drawTcgKeywordToken(canvas, tokCx, tokCy, tokSz, bit, false);
+                    tokCx -= tokSz + sc(3);
+                }
+            }
         }
         curY += typeRowH + sc(3);
 
@@ -885,6 +893,14 @@ void drawTcgCard(ui::Canvas& canvas,
 
         canvas.strokeRect(inner, ui::rgba(255, 255, 255, 85), 1, std::max(0, rad - borderThick));
         canvas.strokeRect(rect, borderCol, borderThick, rad);
+        if (opt.shielded) {
+            const float pulse = 0.5f + 0.5f * std::sin(nowSeconds * 4.5f);
+            const int sw = sc(4);
+            canvas.strokeRect({rect.x - sw, rect.y - sw, rect.w + sw * 2, rect.h + sw * 2},
+                              ui::rgba(125, 211, 252, static_cast<uint8_t>(110 + pulse * 85.0f)), sc(3), rad + sw);
+            canvas.strokeRect({rect.x - sc(2), rect.y - sc(2), rect.w + sc(4), rect.h + sc(4)},
+                              ui::rgba(254, 240, 138, static_cast<uint8_t>(185 + pulse * 65.0f)), sc(2), rad + sc(2));
+        }
         if (opt.dimmed) canvas.fillRect(rect, ui::rgba(6, 10, 18, 135), rad);
         return;
     }
@@ -916,7 +932,7 @@ void drawTcgCard(ui::Canvas& canvas,
     const int iconX = headerR.x + headerR.w - sc(6) - iconR;
     const int hexCy = headerR.y + headerR.h / 2;
     drawTcgElementIcon(canvas, iconX, hexCy, iconR, def.element);
-    if (elementCost + anyCost > 0) {
+    {
         const std::string costStr = std::to_string(elementCost + anyCost);
         const int cPx = std::clamp(iconR + 3, 10, sc(15));
         const int cw = fonts.bold.measure(costStr, cPx);
@@ -966,7 +982,7 @@ void drawTcgCard(ui::Canvas& canvas,
     const int midPx = opt.compact ? std::clamp(midBarH - 8, 9, 11) : std::clamp(midBarH - sc(8), 11, sc(13));
 
     // Element gem dot + subtype text (reserving room on right if keyword medallion token is present)
-    const uint32_t effKw = def.effectiveKeywords();
+    const uint32_t effKw = def.effectiveKeywords() | opt.extraKeywords;
     const int tokReserve = (effKw != 0 && artR.w >= 96) ? (std::clamp(artR.w / 6, 20, sc(52)) + sc(4)) : 0;
     const int gemX = midR.x + sc(9);
     const int gemY = midR.y + midR.h / 2;
@@ -978,12 +994,18 @@ void drawTcgCard(ui::Canvas& canvas,
                              fonts.bold.centeredY(midR.y, midR.h, midPx),
                              midPx, std::max(20, midR.w - sc(24) - tokReserve), ui::rgba(241, 245, 249));
 
-    // Physical circular PixelLab keyword medallion at bottom-right of artwork straddling the type bar (no shadow, shifted right!)
+    // Physical circular PixelLab keyword medallion(s) at bottom-right of artwork straddling the type bar
     if (effKw != 0 && artR.w >= 96) {
         const int tokSz = std::clamp(artR.w / 6, 20, sc(52));
-        const int tokCx = artR.x + artR.w - sc(1) - tokSz / 2;
+        int tokCx = artR.x + artR.w - sc(1) - tokSz / 2;
         const int tokCy = midR.y + midR.h / 2 - sc(5);
-        drawTcgKeywordToken(canvas, tokCx, tokCy, tokSz, effKw, false);
+        static constexpr uint32_t kOrder[] = {kKwGuard, kKwRush, kKwPierce, kKwFreeze, kKwStealth, kKwLifesteal};
+        for (uint32_t bit : kOrder) {
+            if (effKw & bit) {
+                drawTcgKeywordToken(canvas, tokCx, tokCy, tokSz, bit, false);
+                tokCx -= tokSz + sc(3);
+            }
+        }
     }
 
     // 3d. Lower Rules Text (left-aligned, keyword prefix stripped!) + Option 4A ATK/HP + Border-Integrated Footer Capsules
@@ -1094,6 +1116,15 @@ void drawTcgCard(ui::Canvas& canvas,
     }
 
     canvas.strokeRect(rect, borderCol, borderThick, rad);
+
+    if (opt.shielded) {
+        const float pulse = 0.5f + 0.5f * std::sin(nowSeconds * 4.5f);
+        const int sw = sc(4);
+        canvas.strokeRect({rect.x - sw, rect.y - sw, rect.w + sw * 2, rect.h + sw * 2},
+                          ui::rgba(125, 211, 252, static_cast<uint8_t>(110 + pulse * 85.0f)), sc(3), rad + sw);
+        canvas.strokeRect({rect.x - sc(2), rect.y - sc(2), rect.w + sc(4), rect.h + sc(4)},
+                          ui::rgba(254, 240, 138, static_cast<uint8_t>(185 + pulse * 65.0f)), sc(2), rad + sc(2));
+    }
 
     if (opt.dimmed) {
         canvas.fillRect(rect, ui::rgba(6, 10, 18, 135), rad);

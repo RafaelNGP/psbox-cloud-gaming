@@ -20,6 +20,9 @@
 #include "util/log.h"
 
 #include <SDL3/SDL.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 #include <atomic>
 #include <csignal>
@@ -38,6 +41,40 @@ std::function<void(const MouseEvent&)> g_mouseHandler;
 std::function<void(const TouchEvent&)> g_touchHandler;
 volatile std::sig_atomic_t g_signalled = 0;
 void onSignal(int) { g_signalled = 1; }
+
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+// iOS kills any process that submits Metal/GPU work after applicationWillResignActive /
+// applicationDidEnterBackground. SDL3 delivers lifecycle events synchronously to event
+// watchers before UIKit completes the transition, so suspend display & audio immediately here.
+bool SDLCALL onIosLifecycleEvent(void*, SDL_Event* ev) {
+    if (!ev) return true;
+    switch (ev->type) {
+    case SDL_EVENT_WILL_ENTER_BACKGROUND:
+        app::crash::setSuspended(true);
+        display::sdlSetSuspended(true);
+        media::audioPause();
+        break;
+    case SDL_EVENT_DID_ENTER_BACKGROUND:
+        app::onEnteredBackground();
+        break;
+    case SDL_EVENT_DID_ENTER_FOREGROUND:
+        app::crash::setSuspended(false);
+        display::sdlSetSuspended(false);
+        media::audioResume();
+        app::onEnteredForeground();
+        display::sdlRepaint();
+        break;
+    case SDL_EVENT_TERMINATING:
+        app::onSystemPressure(true);
+        break;
+    case SDL_EVENT_LOW_MEMORY:
+        app::onSystemPressure(false);
+        break;
+    default: break;
+    }
+    return true;
+}
+#endif
 }  // namespace
 
 void beforeSettings() {
@@ -48,14 +85,20 @@ void beforeDisplay(const Settings& settings) {
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
     SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "1");
     SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0");
-#if defined(__ANDROID__)
+#if defined(XC_PLATFORM_MOBILE)
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+#endif
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");
 #endif
     display::sdlStartFullscreenSetting(settings.desktopFullscreen);  // unless --windowed / --fullscreen
     // The display, the pads and the sound start their own parts; the event
     // loop is ours.
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO | SDL_INIT_EVENTS))
         XC_LOGE("SDL: %s", SDL_GetError());
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    SDL_AddEventWatch(onIosLifecycleEvent, nullptr);
+#endif
     // Ctrl+C and SIGTERM close the app in order. SDL turns them into a quit
     // event only when they weren't ignored (a shell's background job
     // ignores SIGINT): ours, as psbox-headless does.
@@ -142,7 +185,7 @@ bool pumpEvents() {
             }
             if (g_textOn && (ev.key.key == SDLK_BACKSPACE || ev.key.key == SDLK_DELETE)) g_typed += '\b';  // repeats too
             if (g_textOn && !ev.key.repeat && (ev.key.key == SDLK_RETURN || ev.key.key == SDLK_KP_ENTER)) g_typed += '\n';
-#if defined(__ANDROID__)
+#if defined(XC_PLATFORM_MOBILE)
             if (g_textOn && !ev.key.repeat) {
                 if (ev.key.key >= SDLK_A && ev.key.key <= SDLK_Z) {
                     char c = (ev.key.mod & SDL_KMOD_SHIFT) ? static_cast<char>('A' + (ev.key.key - SDLK_A))
@@ -247,6 +290,9 @@ bool canSelfUpdate() { return false; }
 bool isInstalledCopy(const std::string&) { return false; }
 
 void beforeShutdown() {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    SDL_RemoveEventWatch(onIosLifecycleEvent, nullptr);
+#endif
     input::kbmSetCaptured(false);
     input::sdlInputShutdown();
 }
@@ -277,7 +323,7 @@ bool setClipboardText(const std::string& text) {
 
 bool setTextInput(bool on) {
     if (on == g_textOn) return g_textOn;
-#if defined(__ANDROID__)
+#if defined(XC_PLATFORM_MOBILE)
     // On Android, Search has an in-app controller/touch keyboard. Calling SDL_StartTextInput
     // brings up the full-screen system IME covering the UI; suppress it while keeping physical
     // keyboard events working cleanly via SDL_EVENT_KEY_DOWN.

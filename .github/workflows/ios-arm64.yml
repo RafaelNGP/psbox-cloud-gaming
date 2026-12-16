@@ -1,0 +1,52 @@
+name: iOS arm64 (Experimental)
+on:
+  push:
+    branches: ['release/v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-26
+    env:
+      IPHONEOS_DEPLOYMENT_TARGET: '15.0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Build arm64 iOS binary with vendored SDL3
+        run: |
+          cmake -S deps/SDL -B build-sdl-ios -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSDL_STATIC=ON \
+            -DSDL_SHARED=OFF \
+            -DSDL_TESTS=OFF \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/sdl-ios"
+          cmake --build build-sdl-ios
+          cmake --install build-sdl-ios
+          git clone -q --depth 1 --branch v1.4.309 https://github.com/KhronosGroup/Vulkan-Headers.git "$RUNNER_TEMP/headers"
+          cmake -S . -B build-ios -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DXCLOUD_DESKTOP_APP=ON \
+            -DSDL3_DIR="$RUNNER_TEMP/sdl-ios/lib/cmake/SDL3" \
+            -DCMAKE_CXX_FLAGS="-I$RUNNER_TEMP/headers/include"
+          cmake --build build-ios --target psbox
+      - name: Package unsigned experimental IPA
+        run: |
+          bash tools/ios/package-ipa.sh build-ios dist
+          ls -lh dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PSBox-iOS-arm64-experimental
+          path: |
+            dist/*.ipa
+            dist/*.sha256

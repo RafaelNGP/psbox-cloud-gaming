@@ -24,10 +24,13 @@
 #include <pthread.h>
 #include <sched.h>
 #ifdef __APPLE__
+#include <TargetConditionals.h>
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
 #include <dlfcn.h>
+#if !TARGET_OS_IPHONE
 #include <crt_externs.h>
+#endif
 #include <sys/ucontext.h>
 #endif
 #include <sys/random.h>
@@ -94,6 +97,9 @@ bool init() {
     } else {
         const char* home = std::getenv("HOME");
         const std::string homeDir = home && *home ? home : ".";
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+        g_dataDir = homeDir + "/Documents/psbox";
+#else
         // XDG: a relative XDG_DATA_HOME is to be ignored.
         const char* xdg = std::getenv("XDG_DATA_HOME");
         const std::string base = xdg && *xdg == '/' ? std::string(xdg) : homeDir + "/.local/share";
@@ -110,6 +116,7 @@ bool init() {
                 g_dataDir = old;
             }
         }
+#endif
     }
     makeDirs(g_dataDir);
     return true;
@@ -223,6 +230,9 @@ bool openSystemKeyboard(const std::string&, const std::string&, size_t, Keyboard
 KeyboardStatus pollSystemKeyboard(std::string&) { return KeyboardStatus::Closed; }
 
 bool restartApp() {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    return false;
+#else
     std::string target = appImagePath();
     if (target.empty()) {
         char buf[4096];
@@ -274,21 +284,36 @@ bool restartApp() {
     ::execv(target.c_str(), argv.data());
     XC_LOGE("restart: execv(%s) failed: %s", target.c_str(), std::strerror(errno));
     return false;
+#endif
 }
 
 std::string firmwareVersion() { return {}; }
 std::string diagnostics() { return {}; }
 std::string platformName() {
-#ifdef __APPLE__
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    return "iOS";
+#elif defined(__APPLE__)
     return "macOS";
 #else
     return "Linux";
 #endif
 }
 bool isPS4() { return false; }
-bool hasTouchscreen() { return false; }
+bool hasTouchscreen() {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    return true;
+#else
+    return false;
+#endif
+}
 bool isPS5() { return false; }
-size_t imageCacheBudget() { return 160u << 20; }
+size_t imageCacheBudget() {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    return 64u << 20;
+#else
+    return 160u << 20;
+#endif
+}
 
 // Threads keep the scheduler's choice unless setNoThreadPinning(false), as
 // on the PS5 (pinning by role made its sound run dry more often): pinned,

@@ -68,6 +68,7 @@ bool TcgEngine::startDuel(const TcgCatalog& catalog,
     pvpMode_ = false;
     gameOver_ = false;
     winner_ = -1;
+    mulliganUsed_ = {false, false};
     stagedTurns_ = false;
     stage_ = TurnStage::Main;
     activePlayer_ = 0;
@@ -129,6 +130,7 @@ bool TcgEngine::startPvpDuel(const TcgCatalog& catalog,
     pvpMode_ = true;
     gameOver_ = false;
     winner_ = -1;
+    mulliganUsed_ = {false, false};
     stagedTurns_ = true;
     stage_ = TurnStage::Main;
     activePlayer_ = 0;
@@ -191,6 +193,7 @@ bool TcgEngine::startFogOfWarPvpDuel(const TcgCatalog& catalog,
     pvpMode_ = true;
     gameOver_ = false;
     winner_ = -1;
+    mulliganUsed_ = {false, false};
     stagedTurns_ = true;
     stage_ = TurnStage::Main;
     activePlayer_ = 0;
@@ -666,6 +669,63 @@ bool TcgEngine::hasAnyPossibleAction(int playerIdx) const {
     return false;
 }
 
+bool TcgEngine::hasTurnOneSummonableCreature(int playerIdx) const {
+    if (!catalog_ || playerIdx < 0 || playerIdx >= 2) return false;
+    const auto& p = players_[static_cast<size_t>(playerIdx)];
+    if (findFirstEmptyCreatureSlot(playerIdx) < 0) return false;
+    const bool canAddEnergy = canPlayEnergyThisTurn(playerIdx);
+    const int baseFree = readyFreeEnergyCount(playerIdx);
+    for (const auto& inst : p.hand) {
+        const TcgCardDef* def = catalog_->findCard(inst.cardId);
+        if (!def || def->kind != TcgCardKind::Creature) continue;
+        if (canAffordCard(playerIdx, *def)) return true;
+        if (!canAddEnergy) continue;
+        int el = 0, any = 0;
+        effectiveCost(playerIdx, *def, &el, &any);
+        if (baseFree + 1 < el + any) continue;
+        const int baseElem = readyFreeEnergyOfElement(playerIdx, def->element);
+        for (const auto& other : p.hand) {
+            const TcgCardDef* edef = catalog_->findCard(other.cardId);
+            if (!edef || edef->kind != TcgCardKind::Energy) continue;
+            if (baseElem + (edef->element == def->element ? 1 : 0) >= el) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool TcgEngine::canMulliganOpeningHand(int playerIdx) const {
+    if (!active_ || gameOver_ || pvpMode_ || trapPrompt_.active) return false;
+    if (playerIdx != 0 || activePlayer_ != 0 || turnNumber_ != 1) return false;
+    if (mulliganUsed_[0]) return false;
+    const auto& p = players_[0];
+    if (p.creatureSummonsThisTurn > 0 || p.energyPlaysUsedThisTurn > 0) return false;
+    if (!p.graveyard.empty() || !p.freeEnergies.empty() || hasAnyFriendlyCreature(0)) return false;
+    for (const auto& tr : p.traps) {
+        if (tr.has_value()) return false;
+    }
+    if (p.hand.empty() || p.deck.empty()) return false;
+    return !hasTurnOneSummonableCreature(0);
+}
+
+bool TcgEngine::mulliganOpeningHand(int playerIdx) {
+    if (!canMulliganOpeningHand(playerIdx)) return false;
+    mulliganUsed_[static_cast<size_t>(playerIdx)] = true;
+    auto& p = players_[static_cast<size_t>(playerIdx)];
+    const int handCount = static_cast<int>(p.hand.size());
+    for (auto& c : p.hand) {
+        p.deck.push_back(std::move(c));
+    }
+    p.hand.clear();
+    shuffleDeck(p.deck);
+    for (int i = 0; i < handCount; ++i) {
+        drawCard(playerIdx, true);
+    }
+    pushLog(p.name + tcgText(" trocou a mão inicial."), playerIdx, true);
+    return true;
+}
+
 bool TcgEngine::canEquipOnCreature(int playerIdx, int handIdx, int creatureSlot, std::string* outReason) const {
     const auto& p = players_[static_cast<size_t>(playerIdx)];
     if (handIdx < 0 || handIdx >= static_cast<int>(p.hand.size())) return false;
@@ -822,8 +882,15 @@ bool TcgEngine::canCreatureAttack(int playerIdx, int slot, std::string* outReaso
     if (!p.creatures[static_cast<size_t>(slot)].has_value()) return false;
     const auto& cr = *p.creatures[static_cast<size_t>(slot)];
     if (cr.summonedThisTurn) {
-        if (outReason) *outReason = tcgText("Recém-invocada (aguarde o próximo turno).");
-        return false;
+        const bool hasRush = (effectiveKeywords(playerIdx, slot) & kKwRush) != 0;
+        if (!hasRush || !hasAnyEnemyCreature(playerIdx)) {
+            if (outReason) {
+                *outReason = hasRush
+                    ? tcgText("Ímpeto só pode atacar criaturas inimigas no turno em que entra.")
+                    : tcgText("Recém-invocada (aguarde o próximo turno).");
+            }
+            return false;
+        }
     }
     if (cr.attackedThisTurn) {
         if (outReason) *outReason = tcgText("Já atacou neste turno.");
@@ -878,10 +945,38 @@ bool TcgEngine::hasReadyAttacker() const {
     return hasReadyAttacker(activePlayer_);
 }
 
+bool TcgEngine::hasEnemyGuardCreature(int playerIdx) const {
+    const int oppIdx = 1 - playerIdx;
+    if (oppIdx < 0 || oppIdx >= 2) return false;
+    const auto& opp = players_[static_cast<size_t>(oppIdx)];
+    for (int s = 0; s < 4; ++s) {
+        if (opp.creatures[static_cast<size_t>(s)].has_value() &&
+            (effectiveKeywords(oppIdx, s) & kKwGuard) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool TcgEngine::canAttackDirect(int playerIdx, int attackerSlot) const {
     if (!canCreatureAttack(playerIdx, attackerSlot)) return false;
+    const auto& cr = *players_[static_cast<size_t>(playerIdx)].creatures[static_cast<size_t>(attackerSlot)];
+    if (cr.summonedThisTurn) return false;
+    if (hasEnemyGuardCreature(playerIdx)) return false;
     if (!hasAnyEnemyCreature(playerIdx)) return true;
     return (effectiveKeywords(playerIdx, attackerSlot) & kKwStealth) != 0;
+}
+
+bool TcgEngine::canAttackTarget(int playerIdx, int attackerSlot, int defenderSlot) const {
+    if (defenderSlot < 0) return canAttackDirect(playerIdx, attackerSlot);
+    if (!canCreatureAttack(playerIdx, attackerSlot)) return false;
+    const int oppIdx = 1 - playerIdx;
+    const auto& opp = players_[static_cast<size_t>(oppIdx)];
+    if (defenderSlot >= 4 || !opp.creatures[static_cast<size_t>(defenderSlot)].has_value()) return false;
+    if (hasEnemyGuardCreature(playerIdx) && (effectiveKeywords(oppIdx, defenderSlot) & kKwGuard) == 0) {
+        return false;
+    }
+    return true;
 }
 
 bool TcgEngine::canActivateCreatureAbility(int playerIdx, int slot) const {
@@ -2418,15 +2513,9 @@ bool TcgEngine::respondToTrapPrompt(bool activate, int chosenTrapSlot) {
 }
 
 bool TcgEngine::declareAttack(int playerIdx, int attackerSlot, int defenderSlot) {
-    if (!canCreatureAttack(playerIdx, attackerSlot)) return false;
+    if (!canAttackTarget(playerIdx, attackerSlot, defenderSlot)) return false;
     const int oppIdx = 1 - playerIdx;
     const auto& opp = players_[static_cast<size_t>(oppIdx)];
-
-    if (defenderSlot < 0) {
-        if (!canAttackDirect(playerIdx, attackerSlot)) return false;
-    } else {
-        if (defenderSlot >= 4 || !opp.creatures[static_cast<size_t>(defenderSlot)].has_value()) return false;
-    }
 
     if (stagedTurns_ && stage_ == TurnStage::Main) advanceStage();
     const auto& attCr = *players_[static_cast<size_t>(playerIdx)].creatures[static_cast<size_t>(attackerSlot)];
@@ -3222,6 +3311,7 @@ bool TcgEngine::stepAiAction() {
         int bestScore = -100000;
         for (int t = 0; t < 4; ++t) {
             if (!hum.creatures[static_cast<size_t>(t)].has_value()) continue;
+            if (!canAttackTarget(1, s, t)) continue;
             const int hHp = hum.creatures[static_cast<size_t>(t)]->currentHp;
             const int hAtk = effectiveAtk(0, t);
             const bool kills = (myAtk >= hHp);

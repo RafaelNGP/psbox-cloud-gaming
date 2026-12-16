@@ -351,6 +351,9 @@ bool TcgCatalog::parseCardsJson(const std::string& text) {
                 if (k == "pierce")    c.keywords |= kKwPierce;
                 else if (k == "stealth")   c.keywords |= kKwStealth;
                 else if (k == "lifesteal") c.keywords |= kKwLifesteal;
+                else if (k == "freeze")    c.keywords |= kKwFreeze;
+                else if (k == "guard")     c.keywords |= kKwGuard;
+                else if (k == "rush")      c.keywords |= kKwRush;
             }
         }
         seenIds[c.id] = loaded.size();
@@ -504,7 +507,42 @@ bool TcgCatalog::ensureStarterDeckGranted(TcgProfile& profile) const {
         "Chama da Aurora", "Deck Personalizado 2", "Deck Personalizado 3", "Deck Personalizado 4", "Deck Personalizado 5"
     };
 
+    struct StarterSpec { const char* id; int qty; };
+    static constexpr StarterSpec kLegacyStarterV1[] = {
+        {"s01_096", 5}, {"s01_099", 5}, {"s01_051", 2}, {"s01_041", 2},
+        {"s01_054", 2}, {"s01_059", 1}, {"s01_044", 2}, {"s01_016", 1},
+        {"s01_031", 1}, {"s01_061", 2}, {"s01_064", 1}, {"s01_066", 1},
+        {"s01_076", 1}, {"s01_084", 1}, {"s01_086", 1}, {"s01_091", 1},
+        {"s01_094", 1},
+    };
+
     if (profile.starterGranted) {
+        // Safe automatic migration: ONLY upgrade decks whose 30-card list still matches the untouched v1 starter.
+        bool migrated = false;
+        std::map<std::string, int> v1Counts;
+        for (const auto& s : kLegacyStarterV1) v1Counts[s.id] = s.qty;
+        for (auto& deck : profile.decks) {
+            if (deck.cards.size() != 30) continue;
+            std::map<std::string, int> curCounts;
+            for (const auto& c : deck.cards) ++curCounts[c.cardId];
+            if (curCounts != v1Counts) continue;
+            auto swapOne = [&](const char* outId, const char* inId) {
+                if (!findCard(inId)) return;
+                for (auto& c : deck.cards) {
+                    if (c.cardId == outId) {
+                        c = TcgCardVariantKey{inId, false, false};
+                        if (ownedCount(profile, c) < 1) {
+                            addCardToCollection(profile, c, 1);
+                        }
+                        break;
+                    }
+                }
+            };
+            swapOne("s01_061", "s01_020"); // -1 Canalizar Brasas -> +1 Cão Infernal
+            swapOne("s01_064", "s01_034"); // -1 Bênção da Alvorada -> +1 Sentinela Alada
+            swapOne("s01_091", "s01_032"); // -1 Explosão Rúnica -> +1 Grifo Real
+            migrated = true;
+        }
         // Starter was already granted once: only guarantee the 5 deck slots exist (1 per element);
         // NEVER re-populate phantom unowned cards if the user emptied their deck / sold cards.
         while (profile.decks.size() < 5) {
@@ -513,30 +551,29 @@ bool TcgCatalog::ensureStarterDeckGranted(TcgProfile& profile) const {
             profile.decks.push_back(std::move(d));
         }
         profile.activeDeckIdx = std::clamp(profile.activeDeckIdx, 0, static_cast<int>(profile.decks.size()) - 1);
-        return false;
+        return migrated;
     }
 
     // Curated 30-card Free Starter Deck "Chama da Aurora" (Fire + Light dual-element synergy!)
-    // Includes Cost-0 Base creatures, hybrid costs, Energy-transfer spell, Equipment (Weapon + Armor),
-    // Field, and 2 Optional Traps so the player experiences EVERY mechanic immediately!
-    struct StarterSpec { const char* id; int qty; };
+    // Includes 10 Energies, 14 Creatures (Cost 0/1/2 curve + Rush/Guard/Draw), Spells, Equipment, Field, and Optional Trap.
     static constexpr StarterSpec kStarter[] = {
         {"s01_096", 5}, // Energia de Fogo
         {"s01_099", 5}, // Energia da Luz
         {"s01_051", 2}, // Goblin Saqueador (Cost 0 Fire Base)
         {"s01_041", 2}, // Batedor Ígneo (Cost 0 Fire Base)
-        {"s01_054", 2}, // Escudeiro do Reino (Cost 0 Light Base)
+        {"s01_054", 2}, // Escudeiro do Reino (Cost 0 Light Guard)
         {"s01_059", 1}, // Acólito da Luz (Cost 0 Light Base)
         {"s01_044", 2}, // Paladino da Aurora (Cost 0 Light Base)
+        {"s01_020", 1}, // Cão Infernal (Cost 1 Fire Rush)
+        {"s01_034", 1}, // Sentinela Alada (Cost 1 Light Rush)
         {"s01_016", 1}, // Cavaleiro das Cinzas (Cost 2 Fire Rare)
-        {"s01_031", 1}, // Cavaleiro Templário (Cost 2 Light Rare)
-        {"s01_061", 2}, // Canalizar Brasas (Cost 1 Energy-transfer Spell)
-        {"s01_064", 1}, // Bênção da Alvorada (Cost 1 Light Heal Spell)
+        {"s01_031", 1}, // Cavaleiro Templário (Cost 2 Light Guard)
+        {"s01_032", 1}, // Grifo Real (Cost 2 Light Draw)
+        {"s01_061", 1}, // Canalizar Brasas (Cost 1 Energy-transfer Spell)
         {"s01_066", 1}, // Bola de Fogo (Cost 2 Fire Damage Spell)
         {"s01_076", 1}, // Lança Flamejante (Cost 2 Fire Weapon +600 ATK)
         {"s01_084", 1}, // Elmo do Guardião (Cost 1 Light Armor +400 HP)
         {"s01_086", 1}, // Forja dos Anões (Cost 2 Fire Field)
-        {"s01_091", 1}, // Explosão Rúnica (Cost 2 Fire Optional Trap)
         {"s01_094", 1}, // Escudo Divino (Cost 2 Light Optional Trap)
     };
 

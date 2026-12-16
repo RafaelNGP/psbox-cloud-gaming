@@ -29,6 +29,8 @@
 #include <android/log.h>
 #include <jni.h>
 #include <dlfcn.h>
+#include <signal.h>
+#include <ucontext.h>
 
 // Android Bionic libc introduced iconv in API 28 (Android 9.0).
 // When targeting minSdk 26 (Android 8.0), prebuilt FFmpeg's subtitle decoder
@@ -518,9 +520,51 @@ void setLowLatencyNetwork(bool on) {
 #endif
 }
 void getCodeBounds(uintptr_t& base, uintptr_t& end) { base = 0; end = 0; }
-bool findModuleByAddr(uintptr_t, char*, size_t, uintptr_t&) { return false; }
-void extractSignalContext(void*, void*, uintptr_t& pc, uintptr_t& rbp, uintptr_t& rsp, uintptr_t& faultAddr) {
+bool findModuleByAddr(uintptr_t addr, char* nameBuf, size_t nameSize, uintptr_t& base) {
+#if defined(__ANDROID__)
+    Dl_info info{};
+    if (addr == 0 || dladdr(reinterpret_cast<const void*>(addr), &info) == 0 || !info.dli_fbase) {
+        return false;
+    }
+    base = reinterpret_cast<uintptr_t>(info.dli_fbase);
+    if (nameBuf && nameSize > 0) {
+        const char* raw = info.dli_fname ? info.dli_fname : "unknown";
+        const char* slash = std::strrchr(raw, '/');
+        const char* shortName = slash ? slash + 1 : raw;
+        std::snprintf(nameBuf, nameSize, "%s", shortName);
+    }
+    return true;
+#else
+    (void)addr; (void)nameBuf; (void)nameSize; (void)base;
+    return false;
+#endif
+}
+void extractSignalContext(void* infoPtr, void* uctxPtr, uintptr_t& pc, uintptr_t& rbp, uintptr_t& rsp, uintptr_t& faultAddr) {
     pc = 0; rbp = 0; rsp = 0; faultAddr = 0;
+#if defined(__ANDROID__)
+    if (infoPtr) {
+        const auto* si = static_cast<const siginfo_t*>(infoPtr);
+        faultAddr = reinterpret_cast<uintptr_t>(si->si_addr);
+    }
+    if (uctxPtr) {
+        const auto* uc = static_cast<const ucontext_t*>(uctxPtr);
+#if defined(__aarch64__)
+        pc = static_cast<uintptr_t>(uc->uc_mcontext.pc);
+        rbp = static_cast<uintptr_t>(uc->uc_mcontext.regs[29]);
+        rsp = static_cast<uintptr_t>(uc->uc_mcontext.sp);
+#elif defined(__arm__)
+        pc = static_cast<uintptr_t>(uc->uc_mcontext.arm_pc);
+        rbp = static_cast<uintptr_t>(uc->uc_mcontext.arm_fp);
+        rsp = static_cast<uintptr_t>(uc->uc_mcontext.arm_sp);
+#elif defined(__x86_64__)
+        pc = static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_RIP]);
+        rbp = static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_RBP]);
+        rsp = static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_RSP]);
+#endif
+    }
+#else
+    (void)infoPtr; (void)uctxPtr;
+#endif
 }
 
 }  // namespace xc::platform

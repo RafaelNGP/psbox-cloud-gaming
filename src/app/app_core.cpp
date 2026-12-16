@@ -8,6 +8,7 @@
 // and autoplay.cpp (the unattended tests). What only some platforms do is
 // behind app/shell.h.
 #include <cstdint>
+#include <cstring>
 #include "app/app_core.h"
 #include "build_id.h"  // generated: XC_BUILD_ID (cmake/build_id.cmake)
 
@@ -709,8 +710,11 @@ bool coreStartup() {
                     if (val != g_settings.videoDecoder) {
                         g_settings.videoDecoder = val;
                         changed = true;
-                        if (g_player && g_player->running()) {
-                            g_player->switchDecoder(val == 0);
+                        {
+                            std::lock_guard<std::mutex> pLock(g_playerMutex);
+                            if (g_player && g_player->running()) {
+                                g_player->switchDecoder(val == 0);
+                            }
                         }
                     }
                 }
@@ -836,10 +840,13 @@ bool coreStartup() {
                 if (g_core && g_core->streamScreen) {
                     g_core->streamScreen->syncFromSettings();
                 }
-                if (g_player && g_player->running()) {
-                    g_player->setFpsLimit(g_settings.fpsLimit);
-                    g_player->setMaxBitrate(g_settings.maxBitrateMbps);
-                    g_player->switchDecoder(g_settings.videoDecoder == 0);
+                {
+                    std::lock_guard<std::mutex> pLock(g_playerMutex);
+                    if (g_player && g_player->running()) {
+                        g_player->setFpsLimit(g_settings.fpsLimit);
+                        g_player->setMaxBitrate(g_settings.maxBitrateMbps);
+                        g_player->switchDecoder(g_settings.videoDecoder == 0);
+                    }
                 }
                 std::string savedToast = ui::tr(ui::Str::SettingsSavedToast);
                 platform::notify(savedToast);
@@ -907,8 +914,9 @@ bool coreStartup() {
             outFilters.set("language", g_ui->filterSelectedPublic(ui::AppUi::Filter::Language));
         },
         /*isStreaming=*/[]() -> bool {
-            return (g_ui && (g_ui->screen() == ui::Screen::Streaming || g_ui->screen() == ui::Screen::Launching)) ||
-                   (g_player && g_player->running());
+            if (g_ui && (g_ui->screen() == ui::Screen::Streaming || g_ui->screen() == ui::Screen::Launching)) return true;
+            std::lock_guard<std::mutex> pLock(g_playerMutex);
+            return g_player && g_player->running();
         },
         /*injectGamepad=*/nullptr,
         /*getTelemetry=*/[](json::Value& stats) {
@@ -1196,7 +1204,12 @@ bool coreStartup() {
         } else if (g_lastCrash.found) {
             std::string previous;
             platform::readFile(platform::dataDir() + "/xcloud.prev.log", previous);
-            report::queueAutomatic(g_lastCrash.kind, g_lastCrash.stage, report::logExcerpt(previous, false, 30), prevLogPath);
+            std::string ctx = report::logExcerpt(previous, false, 30);
+            if (!g_lastCrash.crash.empty()) {
+                if (!ctx.empty()) ctx += '\n';
+                ctx += g_lastCrash.crash;
+            }
+            report::queueAutomatic(g_lastCrash.kind, g_lastCrash.stage, ctx, prevLogPath);
         }
     }
     if (!net::initTls(g_autoplay.badCa ? platform::assetDir() + "/missing.pem" : platform::caBundlePath())) {
@@ -2173,8 +2186,11 @@ void onEnteredBackground() {
         std::lock_guard<std::mutex> lock(g_settingsMutex);
         g_settings.save(settingsPath());
     }
-    if (g_player && g_player->running()) {
-        g_player->setMicMuted(true);
+    {
+        std::lock_guard<std::mutex> pLock(g_playerMutex);
+        if (g_player && g_player->running()) {
+            g_player->setMicMuted(true);
+        }
     }
 }
 
@@ -2182,14 +2198,17 @@ void onEnteredForeground() {
     XC_LOGI("lifecycle: onEnteredForeground");
     media::setLoftMusicBackgrounded(false);
     if (g_ui) g_ui->resetActiveUsageAnchor();
-    if (g_player && g_player->running()) {
-        bool micEnabled = false;
-        {
-            std::lock_guard<std::mutex> lock(g_settingsMutex);
-            micEnabled = g_settings.micEnabled;
+    bool micEnabled = false;
+    {
+        std::lock_guard<std::mutex> lock(g_settingsMutex);
+        micEnabled = g_settings.micEnabled;
+    }
+    {
+        std::lock_guard<std::mutex> pLock(g_playerMutex);
+        if (g_player && g_player->running()) {
+            g_player->setMicMuted(!micEnabled);
+            g_player->requestKeyframe();
         }
-        g_player->setMicMuted(!micEnabled);
-        g_player->requestKeyframe();
     }
 }
 
@@ -2219,6 +2238,7 @@ void coreShutdown() {
     // bounded (a request may hang on the network); the caller leaves with
     // _exit() afterwards, so no static destructor races a thread still
     // running.
+    crash::setSuspended(true);
     XC_LOGI("=== PSBox Cloud Gaming closing ===");
     media::stopLoftMusic();
     if (g_ui) g_ui->flushActiveUsage();

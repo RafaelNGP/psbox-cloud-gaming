@@ -76,7 +76,7 @@ public:
     void renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds) const;
     bool handleSecondaryTouch(int x, int y, bool down);
     void setCompact43(bool on) { compact43_ = on; }
-    void setDualScreen(bool on) { dualScreen_ = on; }
+    void setDualScreen(bool on);
     void releaseCaches();
 
     bool hasActiveRace() const { return started_; }

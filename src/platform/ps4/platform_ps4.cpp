@@ -1136,7 +1136,7 @@ bool resolveIPv4(const std::string& host, std::vector<uint32_t>& addrs, std::str
         return false;
     }
     SceNetResolverInfo info{};
-    int rc = sceNetResolverStartNtoaMultipleRecords(rid, host.c_str(), &info, 5000000, 2, 0);
+    int rc = sceNetResolverStartNtoaMultipleRecords(rid, host.c_str(), &info, 3000000, 1, 0);
     if (rc >= 0) {
         uint32_t count = std::min<uint32_t>(info.records, 10);
         for (uint32_t i = 0; i < count; ++i) {
@@ -1150,7 +1150,7 @@ bool resolveIPv4(const std::string& host, std::vector<uint32_t>& addrs, std::str
     }
     if (addrs.empty()) {
         uint32_t a = 0;
-        rc = sceNetResolverStartNtoa(rid, host.c_str(), &a, 5000000, 2, 0);
+        rc = sceNetResolverStartNtoa(rid, host.c_str(), &a, 2000000, 1, 0);
         if (rc >= 0 && a != 0) {
             addrs.push_back(a);
         }

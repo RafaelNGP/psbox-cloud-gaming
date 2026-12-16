@@ -32,11 +32,11 @@ void
 condition_variable::wait(unique_lock<mutex>& lk) _NOEXCEPT
 {
     if (!lk.owns_lock())
-        __throw_system_error(EPERM,
-                             "condition_variable::wait: mutex not locked");
-    int ec = __libcpp_condvar_wait(&__cv_, lk.mutex()->native_handle());
-    if (ec)
-        __throw_system_error(ec, "condition_variable wait failed");
+        return;
+    int ec = 0;
+    do {
+        ec = __libcpp_condvar_wait(&__cv_, lk.mutex()->native_handle());
+    } while (ec == EINTR || ec == 4);
 }
 
 void
@@ -45,8 +45,7 @@ condition_variable::__do_timed_wait(unique_lock<mutex>& lk,
 {
     using namespace chrono;
     if (!lk.owns_lock())
-        __throw_system_error(EPERM,
-                             "condition_variable::timed wait: mutex not locked");
+        return;
     nanoseconds d = tp.time_since_epoch();
     if (d > nanoseconds(0x59682F000000E941))
         d = nanoseconds(0x59682F000000E941);
@@ -64,13 +63,12 @@ condition_variable::__do_timed_wait(unique_lock<mutex>& lk,
         ts.tv_sec = ts_sec_max;
         ts.tv_nsec = giga::num - 1;
     }
-    int ec = __libcpp_condvar_timedwait(&__cv_, lk.mutex()->native_handle(), &ts);
-    // On FreeBSD / PS4 Orbis kernel, ETIMEDOUT is 60.
-    // In OpenOrbis musl, ETIMEDOUT may be 9938.
-    // In Linux toolchain libc++, ETIMEDOUT is 110.
-    // Accept all of them as timeout, not an exception.
-    if (ec != 0 && ec != ETIMEDOUT && ec != 60 && ec != 110 && ec != 9938)
-        __throw_system_error(ec, "condition_variable timed_wait failed");
+    int ec = 0;
+    do {
+        ec = __libcpp_condvar_timedwait(&__cv_, lk.mutex()->native_handle(), &ts);
+    } while (ec == EINTR || ec == 4);
+    // Never throw from _NOEXCEPT __do_timed_wait (calling __throw_system_error here invokes std::terminate).
+    (void)ec;
 }
 
 void

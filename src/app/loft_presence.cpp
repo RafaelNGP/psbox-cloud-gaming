@@ -374,22 +374,35 @@ void nudgeLoftPresencePoll() {
 
 void pauseLoftPresence() {
     if (pending.joinable()) {
-        pending.join();
-        auto response = std::move(pendingReply);
-        std::lock_guard<std::mutex> lock(g_presenceMutex);
-        if (response.xuid == owner && !response.token.empty() && (token.empty() || token == response.sentBearer)) {
-            token = std::move(response.token);
+        if (replyReady.load(std::memory_order_acquire)) {
+            pending.join();
+            auto response = std::move(pendingReply);
+            std::lock_guard<std::mutex> lock(g_presenceMutex);
+            if (response.xuid == owner && !response.token.empty() && (token.empty() || token == response.sentBearer)) {
+                token = std::move(response.token);
+            }
+            nextPoll = 0;
+            return;
         }
-        nextPoll = 0;
-        return;
+        // Still blocked in network/DNS: never stall the main thread (watchdog-stall).
+        discardPending = true;
     }
     std::lock_guard<std::mutex> lock(g_presenceMutex);
     nextPoll = 0;
 }
 
 void stopLoftPresence() {
-    if (pending.joinable()) pending.join();
-    pendingReply = {};
+    if (pending.joinable()) {
+        if (replyReady.load(std::memory_order_acquire)) {
+            pending.join();
+            pendingReply = {};
+        } else {
+            // Avoid blocking shutdown up to 20-30s on unreachable DNS; caller exits via _exit().
+            discardPending = true;
+        }
+    } else {
+        pendingReply = {};
+    }
     std::lock_guard<std::mutex> lock(g_presenceMutex);
     token.clear();
     configured = false;

@@ -21,6 +21,9 @@
 #include <vector>
 
 #include "input/controller.h"
+#if defined(__ANDROID__)
+#include "display/display.h"
+#endif
 #include "util/fs.h"
 #include "util/log.h"
 #include "loft/minigames/cards/card_assets.h"
@@ -5588,8 +5591,26 @@ bool LoftScreen::handleTouch(const app::shell::TouchEvent& ev) {
     }
     if (mode_ == Mode::KartGame) return kartUi_.handleTouch(ev);
     if (mode_ == Mode::TcgGame) {
-        const int ix = static_cast<int>(std::lround(ev.x));
-        const int iy = static_cast<int>(std::lround(ev.y));
+        float x = ev.x;
+        float y = ev.y;
+#if defined(__ANDROID__)
+        if (dualScreen_ && compact43_ && tcgUi_.screen() == tcg::TcgScreen::OnlineLobby) {
+            int width = 0, height = 0;
+            display::physicalSize(width, height);
+            if (width > 0 && height > 0) {
+                // Touch is mapped through the full canvas, but Android presents its centered 4:3 crop.
+                constexpr float centerX = kVirtualW / 2.0f;
+                constexpr float centerY = kVirtualH / 2.0f;
+                constexpr float croppedWidth = kVirtualH * 4.0f / 3.0f;
+                const float inputScale = std::min(width / static_cast<float>(kVirtualW), height / static_cast<float>(kVirtualH));
+                const float cropScale = std::min(width / croppedWidth, height / static_cast<float>(kVirtualH));
+                x = centerX + (x - centerX) * (inputScale / cropScale);
+                y = centerY + (y - centerY) * (inputScale / cropScale);
+            }
+        }
+#endif
+        const int ix = static_cast<int>(std::lround(x));
+        const int iy = static_cast<int>(std::lround(y));
         if (ev.kind == Kind::Down) {
             tcgUi_.handleTouchDown(ix, iy);
             syncTcgState();

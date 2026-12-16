@@ -1413,7 +1413,7 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         if (a1 > lastPhysicalMs) lastPhysicalMs = a1;
         if (a2 > lastPhysicalMs) lastPhysicalMs = a2;
     }
-#if defined(__ANDROID__)
+#if defined(XC_PLATFORM_MOBILE)
     for (const auto& k : kbm_.keys) {
         if (k.pressed) {
             lastPhysicalMs = nowMs;
@@ -1422,7 +1422,7 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         }
     }
 #endif
-#if defined(__ANDROID__)
+#if defined(XC_PLATFORM_MOBILE)
     bool physicalPadActive = (lastPhysicalMs > 0 && nowMs >= lastPhysicalMs && (nowMs - lastPhysicalMs < 3000));
     touchOverlay_.update(nowMs, physicalPadConnected, physicalPadActive, lastPhysicalMs);
     bool touchOverlayVisible = touchOverlay_.isVisible();
@@ -1566,7 +1566,7 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                     }
                 }
             }
-#if defined(__ANDROID__)
+#if defined(XC_PLATFORM_MOBILE)
         } else if (touchOverlayVisible || (showSessionTimer && platform::hasTouchscreen())) {
             touchCanvas_.clearTransparent();
             if (touchOverlayVisible) {
@@ -1729,7 +1729,7 @@ void StreamScreen::idle() {
 }
 
 bool StreamScreen::onTouch(const app::shell::TouchEvent& ev) {
-#if !defined(__ANDROID__)
+#if !defined(XC_PLATFORM_MOBILE)
     (void)ev;
     return false;
 #else

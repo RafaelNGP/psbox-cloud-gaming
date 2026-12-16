@@ -197,7 +197,13 @@ void beaconLoop() {
 
 void watchSocket(uint16_t localPort) {
     std::lock_guard<std::mutex> lock(g_watchMutex);
-    if (!g_beaconStarted.exchange(true)) std::thread(beaconLoop).detach();
+    if (!g_beaconStarted.exchange(true)) {
+        try {
+            std::thread(beaconLoop).detach();
+        } catch (const std::exception&) {
+            g_beaconStarted = false;
+        }
+    }
     if (g_watching) {
         g_watching = false;
         if (g_watchThread.joinable()) g_watchThread.join();
@@ -218,7 +224,11 @@ void watchSocket(uint16_t localPort) {
 #endif
     XC_LOGI("netdiag: watching the stream socket (fd %ld, port %u, receive buffer %d bytes)", static_cast<long>(s.fd), localPort, rcvbuf);
     g_watching = true;
-    g_watchThread = std::thread(watchLoop, s);
+    try {
+        g_watchThread = std::thread(watchLoop, s);
+    } catch (const std::exception&) {
+        g_watching = false;
+    }
 }
 
 void stopWatch() {

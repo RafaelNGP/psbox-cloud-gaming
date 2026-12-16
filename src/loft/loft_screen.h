@@ -118,6 +118,7 @@ public:
         secondaryDirty_ = true;
         pokerUi_.setDualScreen(on);
         kartUi_.setDualScreen(on);
+        tcgUi_.setDualScreen(on);
     }
     bool isDualScreen() const { return dualScreen_; }
     bool wantsSecondaryScreen() const;
