@@ -1,0 +1,109 @@
+diff --git a/src/impl/dtlstransport.cpp b/src/impl/dtlstransport.cpp
+--- a/src/impl/dtlstransport.cpp
++++ b/src/impl/dtlstransport.cpp
+@@ -534,16 +534,36 @@
+ 		const size_t bufferSize = 4096;
+ 		char buffer[bufferSize];
+ 
++		// Dispatch SRTP before entering Mbed TLS. Track callbacks may block or
++		// send data; they must not hold the mutex used by DTLS writers.
++		auto prepareDatagram = [this]() -> message_ptr {
++			{
++				std::lock_guard lock(mSslMutex);
++				if (mReadDatagram)
++					return nullptr;
++			}
++			while (auto next = mIncomingQueue.pop()) {
++				if (!demuxMessage(*next))
++					return std::move(*next);
++			}
++			return nullptr;
++		};
++
+ 		// Handle handshake if connecting
+ 		if (state() == State::Connecting) {
+ 			while (true) {
++				auto datagram = prepareDatagram();
+ 				int ret;
+ 				{
+ 					std::lock_guard lock(mSslMutex);
++					if (datagram)
++						mReadDatagram = std::move(datagram);
+ 					ret = mbedtls_ssl_handshake(&mSsl);
+ 				}
+ 
+ 				if (ret == MBEDTLS_ERR_SSL_WANT_READ) {
++					if (!mIncomingQueue.empty())
++						continue;
+ 					ThreadPool::Instance().schedule(mTimerSetAt + milliseconds(mFinMs),
+ 					                                [weak_this = weak_from_this()]() {
+ 						                                if (auto locked = weak_this.lock())
+@@ -570,14 +590,19 @@
+ 
+ 		if (state() == State::Connected) {
+ 			while (true) {
++				auto datagram = prepareDatagram();
+ 				int ret;
+ 				{
+ 					std::lock_guard lock(mSslMutex);
++					if (datagram)
++						mReadDatagram = std::move(datagram);
+ 					ret = mbedtls_ssl_read(&mSsl, reinterpret_cast<unsigned char *>(buffer),
+ 					                       bufferSize);
+ 				}
+ 
+ 				if (ret == MBEDTLS_ERR_SSL_WANT_READ) {
++					if (!mIncomingQueue.empty())
++						continue;
+ 					return;
+ 				}
+ 
+@@ -648,30 +673,13 @@
+ 
+ int DtlsTransport::ReadCallback(void *ctx, unsigned char *buf, size_t len) {
+ 	auto *t = static_cast<DtlsTransport *>(ctx);
+-	try {
+-		while (t->mIncomingQueue.running()) {
+-			auto next = t->mIncomingQueue.pop();
+-			if (!next) {
+-				return MBEDTLS_ERR_SSL_WANT_READ;
+-			}
+-
+-			message_ptr message = std::move(*next);
+-			if (t->demuxMessage(message))
+-				continue;
+-
+-			auto bufMin = std::min(len, size_t(message->size()));
+-			std::memcpy(buf, message->data(), bufMin);
+-			return int(len);
+-		}
+-
+-		// Closed
+-		return 0;
+-
+-	} catch (const std::exception &e) {
+-		PLOG_WARNING << e.what();
+-		return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+-		;
+-	}
++	auto message = std::exchange(t->mReadDatagram, nullptr);
++	if (!message)
++		return t->mIncomingQueue.running() ? MBEDTLS_ERR_SSL_WANT_READ : 0;
++
++	const size_t copied = std::min(len, message->size());
++	std::memcpy(buf, message->data(), copied);
++	return int(copied);
+ }
+ 
+ void DtlsTransport::SetTimerCallback(void *ctx, uint32_t int_ms, uint32_t fin_ms) {
+diff --git a/src/impl/dtlstransport.hpp b/src/impl/dtlstransport.hpp
+--- a/src/impl/dtlstransport.hpp
++++ b/src/impl/dtlstransport.hpp
+@@ -79,6 +79,7 @@
+ 	mbedtls_ssl_context mSsl;
+ 
+ 	std::recursive_mutex mSslMutex;
++	message_ptr mReadDatagram; // staged by doRecv, protected by mSslMutex
+ 
+ 	uint32_t mFinMs = 0, mIntMs = 0;
+ 	std::chrono::time_point<std::chrono::steady_clock> mTimerSetAt;

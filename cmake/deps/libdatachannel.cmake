@@ -27,6 +27,8 @@ if(XC_TARGET_PS4)
                    ${CMAKE_SOURCE_DIR}/ps4/patches/libjuice.patch)
     xc_apply_patch(${CMAKE_SOURCE_DIR}/deps/libdatachannel
                    ${CMAKE_SOURCE_DIR}/ps4/patches/libdatachannel.patch)
+    xc_apply_patch(${CMAKE_SOURCE_DIR}/deps/libdatachannel
+                   ${CMAKE_SOURCE_DIR}/ps4/patches/libdatachannel-dtls-recv.patch)
 endif()
 
 add_subdirectory(deps/libdatachannel ${CMAKE_BINARY_DIR}/libdatachannel EXCLUDE_FROM_ALL)

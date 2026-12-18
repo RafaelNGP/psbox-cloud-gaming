@@ -1340,8 +1340,10 @@ extern "C" int getaddrinfo(const char* node, const char* service, const struct a
     if (!node) {
         addr.s_addr = (flags & AI_PASSIVE) ? htonl(INADDR_ANY) : htonl(INADDR_LOOPBACK);
     } else if (::inet_pton(AF_INET, node, &addr) != 1) {
-        in6_addr v6{};
-        if (::inet_pton(AF_INET6, node, &v6) == 1) return EAI_FAMILY;  // no IPv6 on PS4
+        // ICE passes IPv6 literals here with AF_UNSPEC. Our inet_pton only
+        // parses IPv4, and a hostname cannot contain a colon. Reject these
+        // candidates before sending their address to the IPv4 DNS resolver.
+        if (std::strchr(node, ':')) return EAI_FAMILY;
         if (flags & AI_NUMERICHOST) return EAI_NONAME;
         if (std::strcmp(node, "localhost") == 0) {
             addr.s_addr = htonl(INADDR_LOOPBACK);

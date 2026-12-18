@@ -96,7 +96,10 @@ case "$BUILD_TYPE" in
         fi
         echo "warning: packaging an unoptimised '${BUILD_TYPE:-no build type}' build" >&2 ;;
 esac
-for _p in "deps/libdatachannel/deps/libjuice:libjuice" "deps/libdatachannel:libdatachannel"; do
+for _p in \
+    "deps/libdatachannel/deps/libjuice:libjuice" \
+    "deps/libdatachannel:libdatachannel" \
+    "deps/libdatachannel:libdatachannel-dtls-recv"; do
     if ! git -C "$REPO_DIR/${_p%%:*}" apply --reverse --check "$REPO_DIR/ps4/patches/${_p##*:}.patch" 2>/dev/null; then
         echo "error: ps4/patches/${_p##*:}.patch is not applied to ${_p%%:*} (configure the PS4 build again)" >&2
         exit 1

@@ -133,7 +133,7 @@ public:
     void setMaxBitrate(uint32_t bps);
     // Sends keepalives and periodic key frame requests; call about once a
     // second from the thread that owns the GssvClient.
-    void tick();
+    void tick(const std::function<void(const char*)>& checkpoint = {});
     void close();
     // Round trip to the stream server (SCTP), ms; -1 while unknown.
     int rttMs() const;

@@ -621,7 +621,7 @@ std::string playStream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& clo
             double dt = lastTickAt ? (tickNow - lastTickAt) / 1000.0 : 1.0;
             nextTick = tickNow + 1000;
             beat("player.tick (reconnects, keyframe requests)");
-            player.tick();
+            player.tick(beat);
             beat("player.stats: stream counters");
             auto st = player.stats(beat);
             beat("the stats line");

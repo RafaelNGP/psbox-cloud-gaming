@@ -828,7 +828,7 @@ struct StreamSession::Impl {
         }
     }
 
-    void tick() {
+    void tick(const std::function<void(const char*)>& checkpoint) {
         if (closed.load(std::memory_order_acquire)) return;
         uint64_t now = platform::nowMs();
         if (!open) {
@@ -837,9 +837,12 @@ struct StreamSession::Impl {
             }
             return;
         }
+        if (checkpoint) checkpoint("session.tick: pending data-channel control");
         flushPendingControl();
+        if (checkpoint) checkpoint("session.tick: RTT probe");
         maybeProbeRtt(now);
         if (now - lastKeepaliveMs >= 30000) {
+            if (checkpoint) checkpoint("session.tick: schedule keepalive");
             lastKeepaliveMs = now;
             // Only this thread starts one. While the last one is still out
             // (a slow network), none more; once it is done, its thread is
@@ -858,6 +861,7 @@ struct StreamSession::Impl {
             }
         }
         if (opt.keyframeIntervalSec > 0 && now - lastKeyframeMs >= static_cast<uint64_t>(opt.keyframeIntervalSec) * 1000u) {
+            if (checkpoint) checkpoint("session.tick: send periodic keyframe request");
             lastKeyframeMs = now;
             requestKeyframe();
         }
@@ -1046,7 +1050,7 @@ void StreamSession::setMaxBitrate(uint32_t bps) {
     }
 }
 
-void StreamSession::tick() { impl_->tick(); }
+void StreamSession::tick(const std::function<void(const char*)>& checkpoint) { impl_->tick(checkpoint); }
 void StreamSession::close() { impl_->close(); }
 int StreamSession::rttMs() const {
     const int ms = impl_->rttState->cachedRttMs.load(std::memory_order_relaxed);

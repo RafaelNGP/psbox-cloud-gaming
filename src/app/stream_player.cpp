@@ -561,6 +561,7 @@ struct StreamPlayer::Impl {
                 uint64_t minIntervalUs = (1000000u / static_cast<uint32_t>(limit)) * 8 / 10;
                 if (t2 - lastFramePresentUs < minIntervalUs) {
                     ++droppedFrames;
+                    lock.unlock();
                     if (auto s = current(); s && cur.known) {
                         cur.meta.renderedMs = stream::clockMs();
                         s->reportFrame(cur.meta);
@@ -613,17 +614,17 @@ struct StreamPlayer::Impl {
                     }
                 }
             }
-            // The display is done with: the report to the server (a data-channel send) and
-            // the logging run without holding it (a screenshot still needs it).
-            if (!screenshot) lock.unlock();
+            // Capture while the frame is current, then release the display
+            // before reporting it over the potentially blocked data channel.
             cur.meta.renderedMs = stream::clockMs();
+            if (screenshot) snapshotter.saveScreen();
+            lock.unlock();
             if (auto s = current(); s && cur.known) s->reportFrame(cur.meta);
             if (!loggedFirstPresent || (drawCalls % 600 == 0))
                 XC_LOGI("frame %u: queued %.1f, decoded %.1f, shown %.1f ms after arrival", cur.meta.serverDataKey,
                         cur.meta.submittedMs - cur.meta.firstPacketArrivalMs,
                         cur.meta.decodedMs - cur.meta.firstPacketArrivalMs,
                         cur.meta.renderedMs - cur.meta.firstPacketArrivalMs);
-            if (screenshot) snapshotter.saveScreen();
             drawUs += tDrawDone - t2;
             ++drawCalls;
             atomicMax(drawMaxUs, tDrawDone - t2);
@@ -930,6 +931,7 @@ struct StreamPlayer::Impl {
                 uint64_t minIntervalUs = (1000000u / static_cast<uint32_t>(limit)) * 8 / 10;
                 if (t2 - lastFramePresentUs < minIntervalUs) {
                     ++droppedFrames;
+                    lock.unlock();
                     if (auto s = current(); s && known) {
                         meta.renderedMs = stream::clockMs();
                         s->reportFrame(meta);
@@ -972,17 +974,14 @@ struct StreamPlayer::Impl {
                 lastPresentedId = id;
                 noteShown();
             }
-            if (!screenshot) lock.unlock();
             meta.renderedMs = stream::clockMs();
+            if (screenshot) snapshotter.saveScreen();
+            lock.unlock();
             if (auto s = current(); s && known) s->reportFrame(meta);
             if (decodedFrames % 600 == 1)
                 XC_LOGI("frame %u: queued %.1f, decoded %.1f, shown %.1f ms after arrival", meta.serverDataKey,
                         meta.submittedMs - meta.firstPacketArrivalMs, meta.decodedMs - meta.firstPacketArrivalMs,
                         meta.renderedMs - meta.firstPacketArrivalMs);
-            if (screenshot) {
-                snapshotter.saveScreen();
-                lock.unlock();
-            }
             drawUs += t3 - t2;
             ++drawCalls;
             atomicMax(drawMaxUs, t3 - t2);
@@ -1169,7 +1168,7 @@ struct StreamPlayer::Impl {
     }
 
     // One reconnection attempt (worker thread, from tick()).
-    void reconnect() {
+    void reconnect(const std::function<void(const char*)>& checkpoint) {
         if (reconnectAttempts == 0) platform::notify(ui::tr(ui::Str::Reconnecting));
         if (++reconnectAttempts > 20) {
             end("the connection was lost and couldn't be restored", stream::SessionEndCause::ConnectionLost);
@@ -1178,6 +1177,7 @@ struct StreamPlayer::Impl {
         // Only while the cloud session is still there to connect to.
         xcloud::SessionStatus status;
         std::string err;
+        if (checkpoint) checkpoint("player.reconnect: session state");
         if (!gssv.sessionState(status, err)) {
             XC_LOGW("reconnect %d: no session state (%s)", reconnectAttempts, err.c_str());
             return;  // the network may not be back yet
@@ -1201,13 +1201,16 @@ struct StreamPlayer::Impl {
             std::lock_guard<std::mutex> lock(sessionMutex);
             old.swap(session);
         }
+        if (checkpoint) checkpoint("player.reconnect: close old session");
         if (old) old->close();
+        if (checkpoint) checkpoint("player.reconnect: release old session");
         old.reset();
         stream::StreamOptions opts = options;
         opts.connectTimeoutMs = 8000;
         auto next = std::make_shared<stream::StreamSession>(gssv, callbacks, opts);
         // Cleared first: the new session's own failure must count again.
         reconnecting = false;
+        if (checkpoint) checkpoint("player.reconnect: start new session");
         if (!next->start(err)) {
             XC_LOGW("reconnect %d failed: %s", reconnectAttempts, err.c_str());
             reconnecting = true;
@@ -1250,12 +1253,12 @@ struct StreamPlayer::Impl {
     }
 
     // About once a second (worker thread).
-    void tick() {
+    void tick(const std::function<void(const char*)>& checkpoint) {
         if (!running) return;
-        if (reconnecting) return reconnect();
+        if (reconnecting) return reconnect(checkpoint);
         auto s = current();
         if (!s) return;
-        s->tick();
+        s->tick(checkpoint);
         // xCloud sends video all the time, even for a still picture: three
         // seconds without a packet is a dead connection, long before WebRTC
         // notices. With the sound still coming, the connection is alive and
@@ -1491,7 +1494,7 @@ void StreamPlayer::requestResolution(const std::string& alias) {
     if (auto s = impl_->current()) s->requestResolution(alias);
 }
 
-void StreamPlayer::tick() { impl_->tick(); }
+void StreamPlayer::tick(const std::function<void(const char*)>& checkpoint) { impl_->tick(checkpoint); }
 
 void StreamPlayer::dumpVideo(const std::string& path, int seconds) {
     // Before start(): only the video thread touches the file afterwards.

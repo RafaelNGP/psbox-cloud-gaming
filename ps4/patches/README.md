@@ -13,6 +13,9 @@ afterwards. That is expected.
     the thread stack, which is small on PS4.
   - `dtlstransport`: a DTLS send that cannot complete returns instead of spinning.
   - `init` and `peerconnection`: extra debug log lines.
+- `libdatachannel-dtls-recv.patch` (applied after `libdatachannel.patch`): dispatches
+  SRTP and track callbacks outside the Mbed TLS mutex so a slow media callback
+  does not stall SCTP control sends.
 
 To change a patch, edit the submodule checkout, then run
 `git -C <submodule> diff > ps4/patches/<name>.patch`.

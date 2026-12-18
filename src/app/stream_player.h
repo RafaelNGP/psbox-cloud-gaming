@@ -91,7 +91,7 @@ public:
     // Another stream tier mid-session: "720", "720HQ", "1080", "1080HQ", "1440".
     void requestResolution(const std::string& alias);
     // Keepalives etc.; about once a second from the thread owning `gssv`.
-    void tick();
+    void tick(const std::function<void(const char*)>& checkpoint = {});
     void stop();
     // Appends every received access unit to `path` for `seconds` (diagnostics).
     void dumpVideo(const std::string& path, int seconds);
