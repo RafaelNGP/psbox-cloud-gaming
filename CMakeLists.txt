@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 RafaelNGP
 cmake_minimum_required(VERSION 3.20)
-project(xcloud_ps5 VERSION 1.9.7 LANGUAGES C CXX)
+project(xcloud_ps5 VERSION 1.9.8 LANGUAGES C CXX)
 if(WIN32)
     enable_language(RC)
 endif()
@@ -116,6 +116,7 @@ endif()
 add_library(xcloud_stream STATIC
     src/stream/h264_receiver.cpp
     src/stream/input_packet.cpp
+    src/stream/loft_peer.cpp
     src/stream/net_diag.cpp
     src/stream/wifi_filler.cpp
     src/stream/rtcp_reporter.cpp
@@ -278,6 +279,7 @@ add_library(xcloud_appcore OBJECT
     src/app/stream_screen.cpp
     src/app/price_loop.cpp
     src/app/loft_presence.cpp
+    src/app/loft_rtc.cpp
     src/app/autoplay.cpp
     src/app/stream_player.cpp
     src/app/stream_player_diag.cpp
@@ -443,8 +445,14 @@ else()
             src/app/stream_player.cpp
             src/app/stream_player_diag.cpp
         )
+        target_compile_definitions(xcloud-tests PRIVATE XC_NO_LOFT_RTC)
         target_link_libraries(xcloud-tests PRIVATE xcloud_stream xcloud_media xcloud_ui xcloud_backends_null xc_ffmpeg datachannel-static)
         add_test(NAME unit COMMAND xcloud-tests)
+
+        add_executable(xcloud-direct-p2-probe tests/test_direct_p2.cpp)
+        target_link_libraries(xcloud-direct-p2-probe PRIVATE xcloud_stream datachannel-static)
+        add_test(NAME direct-p2-probe COMMAND xcloud-direct-p2-probe)
+        set_tests_properties(direct-p2-probe PROPERTIES TIMEOUT 25)
     endif()
 endif()
 

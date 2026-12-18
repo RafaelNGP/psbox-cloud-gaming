@@ -561,6 +561,11 @@ void AppUi::setLoading(bool active, size_t done, size_t total) {
     dirty_ = true;
 }
 
+bool AppUi::loading() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return loading_;
+}
+
 std::string AppUi::libraryProgressLabel() const {
     std::string label = tr(Str::UpdatingList);
     if (loadingTotal_ > 0) {
@@ -665,9 +670,10 @@ void AppUi::toggleFavorite(const GameTile& tile, UiEvent& ev) {
 }
 
 bool AppUi::isAcquired(const GameTile& t) const {
-    if (!t.productId.empty()) {
+    const std::string tPid = xcloud::normalizeProductId(t.productId);
+    if (!tPid.empty()) {
         for (const auto& o : allOwned_)
-            if (o.productId == t.productId) return true;
+            if (xcloud::normalizeProductId(o.productId) == tPid) return true;
     }
     if (!t.titleId.empty() && t.titleId != "CALLOFDUTYHQ") {
         for (const auto& o : allOwned_)
@@ -849,7 +855,8 @@ std::vector<std::string> AppUi::pricesWanted(size_t max, bool background) {
 std::string AppUi::detailWanted(uint64_t nowMs) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (screen_ != Screen::Details) return {};
-    std::string pid = detail_.productId;
+    std::string pid = xcloud::normalizeProductId(detail_.productId);
+    if (!pid.empty() && pid != detail_.productId) detail_.productId = pid;
     if (pid.empty() && !detail_.titleId.empty()) {
         for (const auto* list : {&gamePassPool_, &libraryPool_, &allOwned_, &allPurchasable_}) {
             for (const auto& t : *list) {
@@ -888,7 +895,7 @@ std::string AppUi::heroWanted(uint64_t nowMs) {
     const GameTile* focus = focusedTile();
     if (!focus || !focus->heroUrl.empty()) return {};
 
-    std::string pid = focus->productId;
+    std::string pid = xcloud::normalizeProductId(focus->productId);
     if (pid.empty() && !focus->titleId.empty()) {
         for (const auto* list : {&gamePassPool_, &libraryPool_, &allOwned_, &allPurchasable_}) {
             for (const auto& t : *list) {
@@ -951,19 +958,170 @@ void AppUi::setQueueTime(const std::string& titleId, int seconds) {
     if (detail_.titleId == titleId) dirty_ = true;
 }
 
+std::string AppUi::resolveActiveXboxTitleIdLocked() {
+    if (screen_ == Screen::Details) return detail_.xboxTitleId;
+    if (screen_ != Screen::Launching && screen_ != Screen::Streaming) return {};
+    if (launching_.homeConsole) return {};
+    if (!launching_.xboxTitleId.empty()) return launching_.xboxTitleId;
+    const std::string normPid = xcloud::normalizeProductId(launching_.productId);
+    auto matchTile = [&](const GameTile& t) -> bool {
+        if (t.xboxTitleId.empty()) return false;
+        const std::string tPid = xcloud::normalizeProductId(t.productId);
+        if (!normPid.empty() && !tPid.empty() && tPid == normPid) return true;
+        if (!launching_.titleId.empty() && !t.titleId.empty() && t.titleId == launching_.titleId) return true;
+        return false;
+    };
+    for (const auto* list : {&allOwned_, &owned_, &gamePassPool_, &libraryPool_, &allPurchasable_}) {
+        for (const auto& t : *list) {
+            if (matchTile(t)) {
+                launching_.xboxTitleId = t.xboxTitleId;
+                return launching_.xboxTitleId;
+            }
+        }
+    }
+    for (const auto& row : allRows_) {
+        for (const auto& t : row.tiles) {
+            if (matchTile(t)) {
+                launching_.xboxTitleId = t.xboxTitleId;
+                return launching_.xboxTitleId;
+            }
+        }
+    }
+    return {};
+}
+
 std::string AppUi::achievementsWanted(uint64_t nowMs) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (screen_ != Screen::Details || detail_.xboxTitleId.empty()) return {};
-    if (detail_.xboxTitleId == achievementsAskedFor_ && nowMs - achievementsAskedAt_ < 60000) return {};
-    achievementsAskedFor_ = detail_.xboxTitleId;
+    std::string wantedId = resolveActiveXboxTitleIdLocked();
+    if (wantedId.empty()) return {};
+    const bool force = achRefreshRequested_;
+    if (!force && wantedId == achievementsAskedFor_ && nowMs - achievementsAskedAt_ < 60000) return {};
+    achRefreshRequested_ = false;
+    achievementsAskedFor_ = wantedId;
     achievementsAskedAt_ = nowMs;
-    return detail_.xboxTitleId;
+    return wantedId;
+}
+
+bool AppUi::hasTitleAchievements(const std::string& xboxTitleId) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return achievements_.find(xboxTitleId) != achievements_.end();
+}
+
+std::string AppUi::achievementIconRemoteUrl(const std::string& xboxTitleId, const std::string& achId) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = achievements_.find(xboxTitleId);
+    if (it == achievements_.end()) return {};
+    for (const auto& a : it->second.items) {
+        if (a.id == achId) return a.iconUrl;
+    }
+    return {};
 }
 
 void AppUi::setTitleAchievements(const std::string& xboxTitleId, const xcloud::TitleAchievements& ach) {
     std::lock_guard<std::mutex> lock(mutex_);
     achievements_[xboxTitleId] = ach;
-    if (detail_.xboxTitleId == xboxTitleId) dirty_ = true;
+    achievementErrors_.erase(xboxTitleId);
+    if (detail_.xboxTitleId == xboxTitleId || launching_.xboxTitleId == xboxTitleId) dirty_ = true;
+}
+
+void AppUi::setTitleAchievementsError(const std::string& xboxTitleId, const std::string& err) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (xboxTitleId.empty()) return;
+    achievementErrors_[xboxTitleId] = err.empty() ? "fetch failed" : err;
+    if (detail_.xboxTitleId == xboxTitleId || launching_.xboxTitleId == xboxTitleId) dirty_ = true;
+}
+
+void AppUi::fillAchievementsJson(json::Value& out, bool forceRefresh) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    out = json::Value::object();
+    out.set("ok", true);
+    const bool streaming = (screen_ == Screen::Streaming || screen_ == Screen::Launching);
+    out.set("streaming", streaming);
+    if (!streaming) {
+        out.set("available", false);
+        out.set("loading", false);
+        out.set("error", "");
+        out.set("unlockedCount", 0);
+        out.set("totalCount", 0);
+        out.set("unlockedGamerscore", 0);
+        out.set("totalGamerscore", 0);
+        out.set("items", json::Value::array());
+        return;
+    }
+
+    std::string xtid = resolveActiveXboxTitleIdLocked();
+    json::Value game = json::Value::object();
+    game.set("name", launching_.name);
+    game.set("xboxTitleId", xtid);
+    game.set("productId", xcloud::normalizeProductId(launching_.productId));
+    game.set("titleId", launching_.titleId);
+    out.set("game", std::move(game));
+
+    if (launching_.homeConsole || xtid.empty()) {
+        out.set("available", false);
+        out.set("loading", false);
+        out.set("error", "");
+        out.set("unlockedCount", 0);
+        out.set("totalCount", 0);
+        out.set("unlockedGamerscore", 0);
+        out.set("totalGamerscore", 0);
+        out.set("items", json::Value::array());
+        return;
+    }
+
+    out.set("available", true);
+    if (forceRefresh) {
+        achRefreshRequested_ = true;
+        achievementsAskedAt_ = 0;
+        achievementErrors_.erase(xtid);
+    }
+
+    auto it = achievements_.find(xtid);
+    auto errIt = achievementErrors_.find(xtid);
+    const bool hasCache = (it != achievements_.end());
+    const bool hasError = (errIt != achievementErrors_.end());
+
+    if (hasCache) {
+        const auto& ach = it->second;
+        out.set("loading", forceRefresh);
+        out.set("error", hasError ? errIt->second : std::string());
+        out.set("unlockedCount", ach.unlockedCount);
+        out.set("totalCount", ach.totalCount);
+        out.set("unlockedGamerscore", ach.unlockedGamerscore);
+        out.set("totalGamerscore", ach.totalGamerscore);
+        json::Value items = json::Value::array();
+        for (const auto& a : ach.items) {
+            json::Value o = json::Value::object();
+            o.set("id", a.id);
+            o.set("name", a.name);
+            o.set("description", a.description);
+            o.set("lockedDescription", a.lockedDescription);
+            if (!a.iconUrl.empty() && xcloud::isSafeAchievementCacheToken(xtid) &&
+                xcloud::isSafeAchievementCacheToken(a.id)) {
+                o.set("iconUrl", "/api/achievements/icon?title=" + xtid + "&id=" + a.id);
+            } else {
+                o.set("iconUrl", a.iconUrl);
+            }
+            o.set("gamerscore", a.gamerscore);
+            o.set("unlocked", a.unlocked);
+            o.set("isSecret", a.isSecret);
+            o.set("timeUnlocked", a.timeUnlocked);
+            o.set("progressCurrent", a.progressCurrent);
+            o.set("progressTarget", a.progressTarget);
+            o.set("progressPercent", a.progressPercent);
+            o.set("hasProgress", a.hasProgress);
+            items.push(std::move(o));
+        }
+        out.set("items", std::move(items));
+    } else {
+        out.set("loading", !hasError);
+        out.set("error", hasError ? errIt->second : std::string());
+        out.set("unlockedCount", 0);
+        out.set("totalCount", 0);
+        out.set("unlockedGamerscore", 0);
+        out.set("totalGamerscore", 0);
+        out.set("items", json::Value::array());
+    }
 }
 
 void AppUi::openAchievements() {
@@ -988,14 +1146,16 @@ std::string AppUi::tileName(const std::string& productId) const {
     return {};
 }
 
-void AppUi::syncHeroToRowsLocked(const std::string& productId, const std::string& titleId, const std::string& heroUrl,
+void AppUi::syncHeroToRowsLocked(const std::string& rawProductId, const std::string& titleId, const std::string& heroUrl,
                                  const std::string& description, const std::string& publisher,
                                  const std::vector<std::string>& categories) {
     // Caller holds mutex_.
+    const std::string productId = xcloud::normalizeProductId(rawProductId);
     if (productId.empty() && titleId.empty()) return;
     auto updateTile = [&](GameTile& t) {
-        bool match = (!productId.empty() && t.productId == productId) ||
-                     (!titleId.empty() && t.titleId == titleId && (t.productId.empty() || productId.empty()));
+        const std::string tPid = xcloud::normalizeProductId(t.productId);
+        bool match = (!productId.empty() && tPid == productId) ||
+                     (!titleId.empty() && t.titleId == titleId && (tPid.empty() || productId.empty()));
         if (match) {
             if (t.productId.empty() && !productId.empty()) t.productId = productId;
             if (t.titleId.empty() && !titleId.empty()) t.titleId = titleId;
@@ -1017,15 +1177,17 @@ void AppUi::syncHeroToRowsLocked(const std::string& productId, const std::string
     }
 }
 
-void AppUi::setDetailInfo(const std::string& productId, const std::string& description, const std::string& publisher,
+void AppUi::setDetailInfo(const std::string& rawProductId, const std::string& description, const std::string& publisher,
                           const std::vector<std::string>& categories, const std::string& heroUrl,
                           const std::string& ratingAge, const std::string& ratingSystem,
                           const std::vector<std::string>& ratingDescriptors) {
     std::lock_guard<std::mutex> lock(mutex_);
+    const std::string productId = xcloud::normalizeProductId(rawProductId);
     detailInfo_[productId] = {description, publisher, heroUrl, categories, ratingAge, ratingSystem, ratingDescriptors};
     std::string matchingTitleId;
-    if (detail_.productId == productId || (!detail_.titleId.empty() && !productId.empty() && detail_.productId.empty())) {
-        if (detail_.productId.empty()) detail_.productId = productId;
+    const std::string detailPid = xcloud::normalizeProductId(detail_.productId);
+    if (detailPid == productId || (!detail_.titleId.empty() && !productId.empty() && detailPid.empty())) {
+        if (detail_.productId.empty() || detail_.productId != productId) detail_.productId = productId;
         if (!description.empty()) detail_.description = description;
         if (!publisher.empty()) detail_.publisher = publisher;
         if (!categories.empty()) detail_.categories = categories;
@@ -1038,7 +1200,8 @@ void AppUi::setDetailInfo(const std::string& productId, const std::string& descr
     syncHeroToRowsLocked(productId, matchingTitleId, heroUrl, description, publisher, categories);
     if (!ratingAge.empty() || !ratingSystem.empty() || !ratingDescriptors.empty()) {
         auto updateRating = [&](GameTile& t) {
-            if (t.productId == productId || (!matchingTitleId.empty() && t.titleId == matchingTitleId && t.productId.empty())) {
+            const std::string tPid = xcloud::normalizeProductId(t.productId);
+            if (tPid == productId || (!matchingTitleId.empty() && t.titleId == matchingTitleId && tPid.empty())) {
                 if (!ratingAge.empty() && t.ratingAge.empty()) t.ratingAge = ratingAge;
                 if (!ratingSystem.empty() && t.ratingSystem.empty()) t.ratingSystem = ratingSystem;
                 if (!ratingDescriptors.empty() && t.ratingDescriptors.empty()) t.ratingDescriptors = ratingDescriptors;
@@ -1127,7 +1290,7 @@ void AppUi::showFilteredSearch(Tab tab, bool cheapest, int mode, const std::stri
     filterCheapest_ = cheapest;
     filterPlan_ = 0;
     filterConsole_ = 0;
-    filterMode_ = mode;
+    applyFilterLocked(Filter::Mode, mode);
     filterGenre_ = genre;
     filterLanguage_ = language;
     filterPublisher_ = 0;
@@ -1448,6 +1611,14 @@ std::string AppUi::loftProfilePath() const {
     return resolvedLoftProfilePathLocked();
 }
 
+int AppUi::activeUsageSecondsCachedLocked() const {
+    if (loft_ && loft_->isOpened()) {
+        return loft_->map().wallet().totalPlaySeconds;
+    }
+    const int baseSec = activeProfileBaseLoaded_ ? activeBasePlaySeconds_ : 0;
+    return baseSec + std::min(pendingActiveSeconds_, std::numeric_limits<int>::max() - baseSec);
+}
+
 int AppUi::activeUsageTotalSeconds() const {
     std::lock_guard<std::mutex> lock(mutex_);
     if (loft_ && loft_->isOpened()) {
@@ -1579,12 +1750,18 @@ bool AppUi::canEnterQueueLoft() const {
 
 void AppUi::enterQueueLoftLocked(std::function<void()>& outNudge) {
     if (!canEnterQueueLoft()) return;
-    openLoftLocked("", outNudge);
+    if (loftTvActive_) {
+        screen_ = Screen::Loft;
+        dirty_ = true;
+    } else {
+        openLoftLocked("", outNudge);
+    }
     loftDuringLaunch_ = true;
 }
 
 void AppUi::openLoftLocked(const std::string& profilePath, std::function<void()>& outNudge) {
     if (!settings_.loftEnabled) return;
+    if (returnFromLoftTvLocked()) return;
     leaveLoftIfOpenLocked();
     if (!loft_) {
         loft_ = std::make_unique<xc::loft::LoftScreen>(fonts_);
@@ -1658,6 +1835,7 @@ void AppUi::openLoftLocked(const std::string& profilePath, std::function<void()>
 }
 
 void AppUi::leaveLoftIfOpenLocked() {
+    loftTvActive_ = false;
     loftDuringLaunch_ = false;
     queuedLoftFadeStart_ = 0;
     if (loft_ && loft_->isOpened()) {
@@ -1673,6 +1851,30 @@ void AppUi::leaveLoftIfOpenLocked() {
 void AppUi::closeLoft() {
     std::lock_guard<std::mutex> lock(mutex_);
     closeLoftLocked();
+}
+
+bool AppUi::returnFromLoftTvLocked() {
+    if (!loftTvActive_) return false;
+    loftTvActive_ = false;
+    loftDuringLaunch_ = false;
+    queuedLoftFadeStart_ = 0;
+    launchQueued_ = false;
+    searching_ = false;
+    searchOnKeys_ = false;
+    filterList_ = -1;
+    screen_ = Screen::Loft;
+    dirty_ = true;
+    return true;
+}
+
+void AppUi::finishLoftInputLocked() {
+    if (loft_->takeHostTvRequest() && !loftDuringLaunch_) {
+        loftTvActive_ = true;
+        screen_ = Screen::Home;
+        dirty_ = true;
+    } else if (loft_->wantsClose()) {
+        closeLoftLocked();
+    }
 }
 
 void AppUi::closeLoftLocked() {
@@ -1774,8 +1976,9 @@ media::LoftAudioScene AppUi::loftAudioScene() {
 
 void AppUi::openDetails(const GameTile& tile) {
     // Caller holds mutex_.
-    leaveLoftIfOpenLocked();
+    if (!loftTvActive_) leaveLoftIfOpenLocked();
     detail_ = tile;
+    detail_.productId = xcloud::normalizeProductId(detail_.productId);
     if (detail_.productId.empty() && !detail_.titleId.empty()) {
         for (const auto* list : {&gamePassPool_, &libraryPool_, &allOwned_, &allPurchasable_}) {
             for (const auto& t : *list) {
@@ -1810,10 +2013,15 @@ void AppUi::openDetails(const GameTile& tile) {
 }
 
 void AppUi::refreshDetail() {
-    // Caller holds mutex_. Hero art and descriptions arrive after the page opened.
+    // Caller holds mutex_. Hero art, descriptions, and ownership/catalog flags arrive after the page opened.
     if (screen_ != Screen::Details || (detail_.productId.empty() && detail_.titleId.empty())) return;
     bool changed = false;
     if (!detail_.productId.empty()) {
+        std::string norm = xcloud::normalizeProductId(detail_.productId);
+        if (norm != detail_.productId) {
+            detail_.productId = std::move(norm);
+            changed = true;
+        }
         auto info = detailInfo_.find(detail_.productId);
         if (info != detailInfo_.end()) {
             if ((detail_.description.empty() || info->second.description.size() > detail_.description.size()) &&
@@ -1841,12 +2049,20 @@ void AppUi::refreshDetail() {
             }
         }
     }
-    auto take = [&](const GameTile& t) {
-        bool match = (!detail_.productId.empty() && t.productId == detail_.productId) ||
-                     (!detail_.titleId.empty() && t.titleId == detail_.titleId && (detail_.productId.empty() || t.productId.empty()));
+    bool matchedOwned = false;
+    bool matchedAny = false;
+    bool firstPlayable = false;
+    bool firstPurchasable = false;
+    bool anyFreeInStore = false;
+    uint8_t resolvedPlan = 0;
+    auto take = [&](const GameTile& t, bool isOwnedSource) {
+        const std::string& detailPid = detail_.productId;
+        const std::string tPid = xcloud::normalizeProductId(t.productId);
+        bool match = (!detailPid.empty() && tPid == detailPid) ||
+                     (!detail_.titleId.empty() && t.titleId == detail_.titleId && (detailPid.empty() || tPid.empty()));
         if (match) {
-            if (detail_.productId.empty() && !t.productId.empty()) {
-                detail_.productId = t.productId;
+            if (detail_.productId.empty() && !tPid.empty()) {
+                detail_.productId = tPid;
                 changed = true;
             }
             if (detail_.xboxTitleId.empty() && !t.xboxTitleId.empty()) {
@@ -1878,24 +2094,57 @@ void AppUi::refreshDetail() {
                 detail_.ratingDescriptors = t.ratingDescriptors;
                 changed = true;
             }
+            if (isOwnedSource) matchedOwned = true;
+            if (!matchedAny) {
+                matchedAny = true;
+                firstPlayable = t.playable;
+                firstPurchasable = t.purchasable;
+            }
+            if (t.freeInStore) anyFreeInStore = true;
+            if (resolvedPlan == 0 && t.plan != 0) resolvedPlan = t.plan;
         }
     };
-    for (const auto& row : rows_)
-        for (const auto& t : row.tiles) take(t);
+    for (const auto* list : {&allOwned_, &owned_})
+        for (const auto& t : *list) take(t, true);
     for (const auto& row : allRows_)
-        for (const auto& t : row.tiles) take(t);
-    for (const auto* list : {&owned_, &purchasable_, &allOwned_, &allPurchasable_, &gamePassPool_, &libraryPool_})
-        for (const auto& t : *list) take(t);
+        for (const auto& t : row.tiles) take(t, false);
+    for (const auto& row : rows_)
+        for (const auto& t : row.tiles) take(t, false);
+    for (const auto* list : {&gamePassPool_, &allPurchasable_, &purchasable_, &libraryPool_})
+        for (const auto& t : *list) take(t, false);
+    if (matchedAny) {
+        const bool targetPlayable = matchedOwned ? true : firstPlayable;
+        const bool targetPurchasable = matchedOwned ? false : firstPurchasable;
+        const bool targetFree = anyFreeInStore && !unclaimable_.count(detail_.productId);
+        if (detail_.playable != targetPlayable) {
+            detail_.playable = targetPlayable;
+            changed = true;
+        }
+        if (detail_.purchasable != targetPurchasable) {
+            detail_.purchasable = targetPurchasable;
+            changed = true;
+        }
+        if (detail_.freeInStore != targetFree) {
+            detail_.freeInStore = targetFree;
+            changed = true;
+        }
+        if (detail_.plan != resolvedPlan) {
+            detail_.plan = resolvedPlan;
+            changed = true;
+        }
+    }
     if (changed) dirty_ = true;
 }
 
 void AppUi::showHome(const std::string& toast) {
     std::lock_guard<std::mutex> lock(mutex_);
-    leaveLoftIfOpenLocked();
-    if (screen_ == Screen::Details) {
-        syncHeroToRowsLocked(detail_.productId, detail_.titleId, detail_.heroUrl, detail_.description, detail_.publisher, detail_.categories);
+    if (!returnFromLoftTvLocked()) {
+        leaveLoftIfOpenLocked();
+        if (screen_ == Screen::Details) {
+            syncHeroToRowsLocked(detail_.productId, detail_.titleId, detail_.heroUrl, detail_.description, detail_.publisher, detail_.categories);
+        }
+        screen_ = Screen::Home;
     }
-    screen_ = Screen::Home;
     if (!caps_.console && !toast.empty()) {
         toast_ = toast;
         toastUntil_ = 0;  // set on first render
@@ -1912,9 +2161,11 @@ void AppUi::showToast(const std::string& toast) {
     }
 }
 
-void AppUi::markTileOwned(const std::string& productId, const std::string& titleId) {
+void AppUi::markTileOwned(const std::string& rawProductId, const std::string& titleId) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (detail_.productId == productId || (!titleId.empty() && detail_.titleId == titleId)) {
+    const std::string productId = xcloud::normalizeProductId(rawProductId);
+    if (xcloud::normalizeProductId(detail_.productId) == productId || (!titleId.empty() && detail_.titleId == titleId)) {
+        detail_.productId = productId.empty() ? detail_.productId : productId;
         detail_.playable = true;
         detail_.purchasable = false;
         dirty_ = true;
@@ -1977,10 +2228,11 @@ void AppUi::markTileOwned(const std::string& productId, const std::string& title
     dirty_ = true;
 }
 
-void AppUi::markUnclaimable(const std::string& productId) {
+void AppUi::markUnclaimable(const std::string& rawProductId) {
     std::lock_guard<std::mutex> lock(mutex_);
+    const std::string productId = xcloud::normalizeProductId(rawProductId);
     unclaimable_.insert(productId);
-    if (detail_.productId == productId) {
+    if (xcloud::normalizeProductId(detail_.productId) == productId) {
         detail_.freeInStore = false;
     }
     auto clearFree = [&](GameTile& t) {
@@ -2005,7 +2257,7 @@ void AppUi::showLaunching(const GameTile& game, const std::string& status) {
         return;
     }
     if (screen_ != Screen::Launching) launchQueued_ = false;
-    leaveLoftIfOpenLocked();
+    if (!loftTvActive_) leaveLoftIfOpenLocked();
     if (screen_ != Screen::Launching) {
         launchingStartMs_ = 0;
         launchingSeed_ = 0;
@@ -2046,13 +2298,23 @@ bool AppUi::beginQueuedLoftFade(uint64_t nowMs) {
 
 void AppUi::showStreaming() {
     std::lock_guard<std::mutex> lock(mutex_);
-    leaveLoftIfOpenLocked();
+    if (loftTvActive_) {
+        loftDuringLaunch_ = false;
+        queuedLoftFadeStart_ = 0;
+    } else {
+        leaveLoftIfOpenLocked();
+    }
     screen_ = Screen::Streaming;
+}
+
+bool AppUi::isLoftTvActive() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return loftTvActive_;
 }
 
 void AppUi::showError(const std::string& message, const std::string& url) {
     std::lock_guard<std::mutex> lock(mutex_);
-    leaveLoftIfOpenLocked();
+    if (!loftTvActive_) leaveLoftIfOpenLocked();
     screen_ = Screen::Error;
     error_ = message;
     errorUrl_ = url;
@@ -2063,9 +2325,14 @@ void AppUi::showError(const std::string& message, const std::string& url) {
     dirty_ = true;
 }
 
+std::string AppUi::errorMessage() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return error_;
+}
+
 void AppUi::showRegionRefused(const std::string& message) {
     std::lock_guard<std::mutex> lock(mutex_);
-    leaveLoftIfOpenLocked();
+    if (!loftTvActive_) leaveLoftIfOpenLocked();
     screen_ = Screen::Error;
     error_ = message;
     errorUrl_.clear();
@@ -2079,7 +2346,7 @@ void AppUi::showRegionRefused(const std::string& message) {
 
 void AppUi::showPlayError(const std::string& message, const GameTile& game, const std::string& url) {
     std::lock_guard<std::mutex> lock(mutex_);
-    leaveLoftIfOpenLocked();
+    if (!loftTvActive_) leaveLoftIfOpenLocked();
     screen_ = Screen::Error;
     error_ = message;
     errorUrl_ = url;
@@ -2303,6 +2570,227 @@ void AppUi::fillMinigameJson(json::Value& out) const {
     }
 }
 
+void AppUi::computePlaytimeSummaryLocked(const std::map<std::string, uint64_t>& titlePlaytime,
+                                         uint64_t& outTotalSeconds, size_t& outPlayedGames,
+                                         std::vector<PlaytimeEntry>* outTopPlayed) const {
+    struct CanonTarget {
+        std::string key;
+        std::string name;
+    };
+    std::unordered_map<std::string, CanonTarget> lookup;
+    lookup.reserve((allOwned_.size() + allPurchasable_.size() + gamePassPool_.size()) * 2);
+    auto addTile = [&](const GameTile& tile) {
+        const std::string& canon = !tile.productId.empty() ? tile.productId : tile.titleId;
+        if (canon.empty()) return;
+        auto insertKey = [&](const std::string& id) {
+            if (id.empty()) return;
+            auto it = lookup.find(id);
+            if (it == lookup.end()) {
+                lookup.emplace(id, CanonTarget{canon, tile.name});
+            } else if (it->second.name.empty() && !tile.name.empty()) {
+                it->second.name = tile.name;
+            }
+        };
+        insertKey(tile.productId);
+        insertKey(tile.titleId);
+    };
+    for (const auto& tile : allOwned_) addTile(tile);
+    for (const auto& tile : allPurchasable_) addTile(tile);
+    for (const auto& tile : gamePassPool_) addTile(tile);
+    for (const auto& row : allRows_) {
+        for (const auto& tile : row.tiles) addTile(tile);
+    }
+
+    std::unordered_map<std::string, PlaytimeEntry> dedup;
+    dedup.reserve(titlePlaytime.size());
+    for (const auto& [id, sec] : titlePlaytime) {
+        if (sec == 0 || id.empty()) continue;
+        std::string canonKey = id;
+        std::string displayName = id;
+        if (auto it = lookup.find(id); it != lookup.end()) {
+            canonKey = it->second.key;
+            displayName = it->second.name;
+        }
+        auto& entry = dedup[canonKey];
+        if (entry.name.empty() && !displayName.empty()) entry.name = displayName;
+        if (sec > entry.seconds) entry.seconds = sec;
+    }
+
+    outTotalSeconds = 0;
+    outPlayedGames = dedup.size();
+    for (const auto& [k, entry] : dedup) {
+        (void)k;
+        outTotalSeconds += entry.seconds;
+    }
+    if (outTopPlayed) {
+        outTopPlayed->clear();
+        outTopPlayed->reserve(dedup.size());
+        for (const auto& [k, entry] : dedup) {
+            (void)k;
+            if (!entry.name.empty() && entry.seconds > 0) {
+                outTopPlayed->push_back(entry);
+            }
+        }
+        std::sort(outTopPlayed->begin(), outTopPlayed->end(), [](const PlaytimeEntry& a, const PlaytimeEntry& b) {
+            if (a.seconds != b.seconds) return a.seconds > b.seconds;
+            return a.name < b.name;
+        });
+        if (outTopPlayed->size() > 5) outTopPlayed->resize(5);
+    }
+}
+
+void AppUi::deduplicatedPlaytimeStats(const std::map<std::string, uint64_t>& titlePlaytime,
+                                      uint64_t& outTotalSeconds, size_t& outPlayedGames) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    computePlaytimeSummaryLocked(titlePlaytime, outTotalSeconds, outPlayedGames, nullptr);
+}
+
+void AppUi::fillCompanionJson(json::Value& out) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    static const char* const kScreens[] = {"splash", "sign-in", "home", "game page", "launching",
+                                           "streaming", "error", "settings", "updating", "loft"};
+    size_t si = static_cast<size_t>(screen_);
+    out.set("screen", si < std::size(kScreens) ? kScreens[si] : "home");
+    const char* tabName = tab_ == Tab::Library ? "library"
+                        : tab_ == Tab::Consoles ? "consoles"
+                        : "gamepass";
+    out.set("tab", tabName);
+    out.set("gamertag", gamertag_);
+    out.set("subscription", subscription_);
+    out.set("gamePassCount", static_cast<int64_t>(gamePassPool_.size()));
+    out.set("ownedCount", static_cast<int64_t>(allOwned_.size()));
+    out.set("resultsCount", static_cast<int64_t>(results_.size()));
+    out.set("purchasableCount", static_cast<int64_t>(allPurchasable_.size()));
+    out.set("favoritesCount", static_cast<int64_t>(favorites_.size()));
+    out.set("wishlistCount", static_cast<int64_t>(wishlist_.size()));
+    out.set("consolesCount", static_cast<int64_t>(consoles_.size()));
+    out.set("consolesKnown", consolesKnown_);
+    json::Value consolesArr = json::Value::array();
+    for (size_t i = 0; i < consoles_.size() && i < 6; ++i) {
+        json::Value co = json::Value::object();
+        co.set("name", consoles_[i].name);
+        co.set("type", consoles_[i].type);
+        co.set("power", consoles_[i].power);
+        consolesArr.push(std::move(co));
+    }
+    out.set("consoles", std::move(consolesArr));
+    out.set("loading", loading_);
+    out.set("loadingDone", static_cast<int64_t>(loadingDone_));
+    out.set("loadingTotal", static_cast<int64_t>(loadingTotal_));
+    out.set("cloudTimeRemaining", playtimeRemaining_);
+    out.set("cloudTimeMax", playtimeMax_);
+    out.set("cloudTimeUnlimited", playtimeUnlimited_);
+    out.set("freeTierSessionSeconds", freeTierSessionSeconds_);
+    out.set("defaultRegion", defaultRegion_);
+    std::vector<std::pair<std::string, int>> rtts;
+    rtts.reserve(regionMs_.size());
+    for (const auto& [reg, ms] : regionMs_) {
+        if (ms >= 0) rtts.emplace_back(reg, ms);
+    }
+    std::sort(rtts.begin(), rtts.end(), [](const auto& a, const auto& b) {
+        return a.second != b.second ? a.second < b.second : a.first < b.first;
+    });
+    json::Value rttObj = json::Value::object();
+    for (size_t i = 0; i < rtts.size() && i < 8; ++i) {
+        rttObj.set(rtts[i].first, rtts[i].second);
+    }
+    out.set("regionRtt", std::move(rttObj));
+    out.set("networkNatStatus", networkTest_.natStatus);
+    out.set("networkTestRunning", networkTest_.running);
+    out.set("signInCheckRunning", signInCheck_.running);
+    json::Value signInStagesArr = json::Value::array();
+    for (const auto& st : signInCheck_.stages) {
+        json::Value o = json::Value::object();
+        o.set("name", st.name);
+        o.set("ok", st.ok);
+        o.set("pending", st.pending);
+        o.set("detail", st.detail);
+        signInStagesArr.push(std::move(o));
+    }
+    out.set("signInCheckStages", std::move(signInStagesArr));
+    out.set("updateCurrent", updateCurrent_);
+    out.set("updateAvailable", updateAvailable_);
+    out.set("updateChecking", updateChecking_);
+    out.set("loftEnabled", settings_.loftEnabled);
+    out.set("activeUsageSeconds", activeUsageSecondsCachedLocked());
+
+    uint64_t totalPlaytimeSec = 0;
+    size_t playedGames = 0;
+    std::vector<PlaytimeEntry> topPlayed;
+    computePlaytimeSummaryLocked(settings_.titlePlaytime, totalPlaytimeSec, playedGames, &topPlayed);
+    json::Value topPlayedArr = json::Value::array();
+    for (const auto& entry : topPlayed) {
+        json::Value item = json::Value::object();
+        item.set("name", entry.name);
+        item.set("seconds", static_cast<int64_t>(entry.seconds));
+        topPlayedArr.push(std::move(item));
+    }
+    out.set("topPlayed", std::move(topPlayedArr));
+    out.set("totalPlaytimeSeconds", static_cast<int64_t>(totalPlaytimeSec));
+    out.set("playedGamesCount", static_cast<int64_t>(playedGames));
+
+    const GameTile* t = nullptr;
+    if (screen_ == Screen::Details) {
+        t = &detail_;
+    } else if (screen_ == Screen::Launching || screen_ == Screen::Streaming) {
+        t = &launching_;
+    } else if (screen_ == Screen::Home) {
+        t = (tab_ == Tab::Library) ? libraryTile(gridFocus_) : (tab_ == Tab::GamePass ? focusedTile() : nullptr);
+    }
+    if (t && !t->name.empty()) {
+        json::Value g = json::Value::object();
+        g.set("name", t->name);
+        g.set("productId", xcloud::normalizeProductId(t->productId));
+        g.set("titleId", t->titleId);
+        g.set("xboxTitleId", t->xboxTitleId);
+        if (!t->xboxTitleId.empty()) {
+            auto achIt = achievements_.find(t->xboxTitleId);
+            if (achIt != achievements_.end()) {
+                g.set("achUnlockedCount", achIt->second.unlockedCount);
+                g.set("achTotalCount", achIt->second.totalCount);
+                g.set("achUnlockedG", achIt->second.unlockedGamerscore);
+                g.set("achTotalG", achIt->second.totalGamerscore);
+            }
+        }
+        g.set("publisher", t->publisher);
+        g.set("category", t->categories.empty() ? std::string() : t->categories.front());
+        if (!t->description.empty()) {
+            std::string desc = t->description;
+            for (char& ch : desc) {
+                if (ch == '\r' || ch == '\n') ch = ' ';
+            }
+            if (desc.size() > 180) {
+                desc.resize(177);
+                desc += "...";
+            }
+            g.set("description", std::move(desc));
+        }
+        g.set("platform", t->platform);
+        g.set("playable", t->playable);
+        g.set("freeInStore", t->freeInStore);
+        g.set("mouseKeyboard", t->mouseKeyboard);
+        g.set("plan", t->plan);
+        uint64_t playedSec = 0;
+        if (!t->productId.empty()) {
+            auto it = settings_.titlePlaytime.find(t->productId);
+            if (it != settings_.titlePlaytime.end()) playedSec = it->second;
+        }
+        if (playedSec == 0 && !t->titleId.empty()) {
+            auto it = settings_.titlePlaytime.find(t->titleId);
+            if (it != settings_.titlePlaytime.end()) playedSec = it->second;
+        }
+        g.set("playedSeconds", static_cast<int64_t>(playedSec));
+        g.set("favorite", !t->productId.empty() && favorites_.count(t->productId) > 0);
+        g.set("wishlist", !t->productId.empty() && wishlist_.count(t->productId) > 0);
+        g.set("purchasable", t->purchasable);
+        g.set("modes", static_cast<int64_t>(t->modes));
+        g.set("ratingAge", t->ratingAge);
+        g.set("friendsCount", static_cast<int64_t>(t->friends.size()));
+        g.set("queueSeconds", static_cast<int64_t>((!t->titleId.empty() && queueTitle_ == t->titleId) ? queueSeconds_ : -1));
+        out.set("focusedGame", std::move(g));
+    }
+}
+
 bool AppUi::handleMinigameAction(const json::Value& body) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (screen_ == Screen::Loft && loft_) {
@@ -2354,9 +2842,7 @@ UiEvent AppUi::onSecondaryTouch(const app::shell::TouchEvent& ev) {
     if (screen_ == Screen::Loft && loft_ && loft_->isOpened()) {
         if (loft_->handleSecondaryTouch(ev)) {
             dirty_ = true;
-            if (loft_->wantsClose()) {
-                closeLoftLocked();
-            }
+            finishLoftInputLocked();
         }
     }
     return {};

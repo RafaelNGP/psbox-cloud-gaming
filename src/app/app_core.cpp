@@ -7,6 +7,7 @@
 // gestures and controllers while streaming), price_loop.cpp (store prices)
 // and autoplay.cpp (the unattended tests). What only some platforms do is
 // behind app/shell.h.
+#include "app/loft_rtc.h"
 #include <cstdint>
 #include <cstring>
 #include "app/app_core.h"
@@ -106,7 +107,7 @@ void openReport(const std::string& what, bool previousSession, const std::string
     info.title = what.empty() ? "Problem report" : report::shorten(info.what, 70);
     info.release = XC_APP_VERSION;
     info.firmware = platform::firmwareVersion();
-    info.platform = platform::platformName();
+    info.platform = platform::reportPlatformName();
     std::string platHeader = "[Platform: " + info.platform + "]\n";
     info.log = platHeader + report::sanitize(report::logExcerpt(logText, previousSession && !loadedPrev), privateWords);
     info.crash = report::sanitize(crash, privateWords);
@@ -315,7 +316,7 @@ bool coreStartup() {
         XC_LOGW("could not open xcloud.log in %s: log kept in memory", dataDir.c_str());
     XC_LOGI("=== PSBox Cloud Gaming starting ===");
     XC_LOGI("firmware %s, PSBox %s (build %s, %s)", platform::firmwareVersion().c_str(), XC_APP_VERSION, XC_BUILD_ID,
-            platform::platformName().c_str());
+            platform::reportPlatformName().c_str());
     if (std::string res = platform::diagnostics(); !res.empty()) XC_LOGI("resources at start: %s", res.c_str());
     // Did the last session go down? (A crash leaves a marker; being closed
     // from the system's menu doesn't.) Offered as a report once signed in.
@@ -499,7 +500,7 @@ bool coreStartup() {
     setWebServerHooks({
         /*getSettings=*/[](json::Value& root) {
             std::lock_guard<std::mutex> lock(g_settingsMutex);
-            root.set("platform", platform::platformName());
+            root.set("platform", platform::reportPlatformName());
             root.set("isPS4", platform::isPS4());
             root.set("isPS5", platform::isPS5());
             root.set("settingsVersion", static_cast<int64_t>(g_settingsVersion.load()));
@@ -530,7 +531,57 @@ bool coreStartup() {
                 bool guitar = false;  // the strum option is shown while a USB guitar is connected
                 for (int p = 0; p < input::kMaxPads; ++p) guitar |= input::usbPadKindFor(p) == input::UsbPadKind::Guitar;
                 root.set("guitarConnected", guitar);
+                const auto caps = input::anyPadCaps();
+                root.set("hasTouchpad", caps.touchpad);
+                root.set("hasGyro", caps.gyro);
+                root.set("hasLightBar", caps.lightBar);
+                root.set("hasTriggerRumble", caps.triggerRumble);
+                root.set("hasAdaptiveTriggers", caps.adaptiveTriggers);
+                const char* padKindStr = "none";
+                switch (caps.kind) {
+                case input::PadKind::DualSense: padKindStr = "dualsense"; break;
+                case input::PadKind::DualShock4: padKindStr = "dualshock4"; break;
+                case input::PadKind::Xbox: padKindStr = "xbox"; break;
+                case input::PadKind::Switch: padKindStr = "switch"; break;
+                case input::PadKind::Generic: padKindStr = "generic"; break;
+                case input::PadKind::None: default: padKindStr = "none"; break;
+                }
+                root.set("padKind", padKindStr);
+                root.set("padDeviceName", input::padDeviceName(0));
+                json::Value vpads = json::Value::array();
+                for (int i = 0; i < 4; ++i) {
+                    input::ControllerState vstate{};
+                    bool vconn = false;
+                    virtualGamepadState(i, vstate, vconn);
+                    vpads.push(vconn);
+                }
+                root.set("virtualPadsConnected", std::move(vpads));
+                root.set("lanUrl", webServerUrl());
+                if (g_ui) {
+                    json::Value comp = json::Value::object();
+                    g_ui->fillCompanionJson(comp);
+                    root.set("companion", std::move(comp));
+                    uint64_t totalPlaySec = 0;
+                    size_t playedCount = 0;
+                    g_ui->deduplicatedPlaytimeStats(g_settings.titlePlaytime, totalPlaySec, playedCount);
+                    root.set("totalPlaytimeSeconds", static_cast<int64_t>(totalPlaySec));
+                    root.set("playedGamesCount", static_cast<int64_t>(playedCount));
+                } else {
+                    uint64_t totalPlaySec = 0;
+                    size_t playedCount = 0;
+                    for (const auto& [id, sec] : g_settings.titlePlaytime) {
+                        if (sec > 0) {
+                            totalPlaySec += sec;
+                            ++playedCount;
+                        }
+                    }
+                    root.set("totalPlaytimeSeconds", static_cast<int64_t>(totalPlaySec));
+                    root.set("playedGamesCount", static_cast<int64_t>(playedCount));
+                }
             }
+            root.set("region", g_settings.region);
+            root.set("micEnabled", g_settings.micEnabled);
+            root.set("streamStats", g_settings.streamStats);
             root.set("videoDecoder", g_settings.videoDecoder);
             root.set("voiceRouting", g_settings.voiceRouting);
             root.set("padSpeakerVolume", g_settings.padSpeakerVolume);
@@ -552,6 +603,7 @@ bool coreStartup() {
         /*updateSettings=*/[](const json::Value& root) -> bool {
             bool changed = false;
             bool storeChanged = false;
+            bool languageChanged = false;
             int padSpeakerVol = -1;
             Settings snapshot;
             {
@@ -817,6 +869,19 @@ bool coreStartup() {
                         changed = true;
                     }
                 }
+                if (root.has("language")) {
+                    std::string val = root["language"].str();
+                    if (val.empty()) val = "auto";
+                    if (val == "auto" || val == "en" || val == "pt" || val == "es" ||
+                        val == "fr" || val == "de" || val == "it") {
+                        if (val != g_settings.language) {
+                            g_settings.language = val;
+                            ui::setLanguage(ui::languageFromCode(g_settings.language));
+                            languageChanged = true;
+                            changed = true;
+                        }
+                    }
+                }
                 if (root.has("touchpadMouse")) {
                     bool val = root["touchpadMouse"].asBool(g_settings.touchpadMouse);
                     if (val != g_settings.touchpadMouse) {
@@ -832,7 +897,8 @@ bool coreStartup() {
             }
             if (changed) {
                 SettingsManager::instance().syncFrom(snapshot);
-                if (storeChanged) g_command = kReloadLibrary;
+                if (languageChanged && g_ui) g_ui->invalidate();
+                if (storeChanged || languageChanged) g_command = kReloadLibrary;
                 applyControllerSettings();
                 if (padSpeakerVol >= 0) {
                     media::setPadSpeakerVolume(padSpeakerVol);
@@ -960,6 +1026,12 @@ bool coreStartup() {
             stats.set("reconnects", t.reconnects);
             stats.set("sessionSeconds", n(t.seconds));
             stats.set("badSeconds", n(t.badSeconds));
+            json::Value fpsArr = json::Value::array();
+            for (int sample : t.fpsHistory) {
+                fpsArr.push(static_cast<int64_t>(sample));
+            }
+            stats.set("fpsHistory", std::move(fpsArr));
+            stats.set("fpsTarget", t.fpsTarget > 0 ? t.fpsTarget : 60);
         },
         /*getStreamMenuState=*/[](json::Value& menu) {
             ui::GameTile tile;
@@ -1080,6 +1152,57 @@ bool coreStartup() {
         /*renderTcgCardPng=*/[](const std::string& cardId, bool foil, bool fullArt,
                                 int atk, int hp, int maxHp, std::string& outPng) -> bool {
             return g_ui ? g_ui->renderTcgCardPng(cardId, foil, fullArt, atk, hp, maxHp, outPng) : false;
+        },
+        /*companionAction=*/[](const std::string& action) -> int {
+            int cmd = kNone;
+            if (action == "refresh_library") cmd = kReloadLibrary;
+            else if (action == "network_test") cmd = kNetworkTest;
+            else if (action == "signin_check") cmd = kCheckSignIn;
+            else if (action == "refresh_consoles") cmd = kConsoles;
+            else return -1;
+
+            if (!g_ui) return -1;
+            const ui::Screen scr = g_ui->screen();
+            bool streaming = (scr == ui::Screen::Streaming || scr == ui::Screen::Launching);
+            if (!streaming) {
+                std::lock_guard<std::mutex> pLock(g_playerMutex);
+                streaming = g_player && g_player->running();
+            }
+            if (streaming || g_playPending.load()) {
+                return 1;
+            }
+            if (action == "refresh_library" && g_ui->loading()) {
+                return 1;
+            }
+            if (action == "network_test" && g_ui->networkTestState().running) {
+                return 1;
+            }
+            if (action == "signin_check" && g_ui->signInCheckState().running) {
+                return 1;
+            }
+            int idle = kNone;
+            if (!g_command.compare_exchange_strong(idle, cmd)) {
+                return 1;
+            }
+            if (action == "refresh_library") {
+                g_ui->setLoading(true, 0, 0);
+            } else if (action == "network_test") {
+                ui::NetworkTestState st;
+                st.running = true;
+                st.natStatus = "Probing UDP STUN...";
+                g_ui->setNetworkTestState(st);
+            } else if (action == "signin_check") {
+                ui::SignInCheckState st = g_ui->signInCheckState();
+                st.running = true;
+                g_ui->setSignInCheckState(st);
+            }
+            return 0;
+        },
+        /*getAchievements=*/[](json::Value& out, bool forceRefresh) {
+            if (g_ui) g_ui->fillAchievementsJson(out, forceRefresh);
+        },
+        /*getAchievementIconUrl=*/[](const std::string& xboxTitleId, const std::string& achId) -> std::string {
+            return g_ui ? g_ui->achievementIconRemoteUrl(xboxTitleId, achId) : std::string();
         }
     });
     startWebServer();
@@ -1141,7 +1264,7 @@ bool coreStartup() {
         ui::g_keyboardHints = true;
     }
     shell::setMouseHandler([](const shell::MouseEvent& mev) {
-        if (!g_ui || g_ui->screen() == ui::Screen::Streaming) return;
+        if (!g_ui || g_ui->screen() == ui::Screen::Streaming || isLoftRtcGuestWatching()) return;
         static float s_lastMx = -1000.0f, s_lastMy = -1000.0f;
         bool activateKb = false;
         if (mev.kind == shell::MouseEvent::Kind::Move) {
@@ -1183,7 +1306,7 @@ bool coreStartup() {
         }
     });
     shell::setTouchHandler([](const shell::TouchEvent& tev) {
-        if (!g_core) return;
+        if (!g_core || isLoftRtcGuestWatching()) return;
         if (g_ui && g_ui->screen() == ui::Screen::Streaming) {
             if (g_core->streamScreen) {
                 g_core->streamScreen->onTouch(tev);
@@ -1468,7 +1591,16 @@ bool Core::frame() {
             names.push_back(g_ui->gamertag());
             for (int padIndex = 0; padIndex < input::kMaxPads; ++padIndex)
                 names.push_back(input::padUserName(padIndex));
-            report::queueAutomatic("ui-error", kNames[static_cast<size_t>(previousScreen)], log::recentLogs(),
+            std::string uiErr = g_ui->errorMessage();
+            for (char& ch : uiErr) {
+                if (ch == '\r' || ch == '\n') ch = ' ';
+            }
+            std::string ctx;
+            if (!uiErr.empty()) {
+                ctx = "ui-error: " + uiErr + "\n";
+            }
+            ctx += log::recentLogs();
+            report::queueAutomatic("ui-error", kNames[static_cast<size_t>(previousScreen)], ctx,
                                    platform::dataDir() + "/xcloud.log", names);
         }
         postStreamFramePending = previousScreen == ui::Screen::Streaming && sc == ui::Screen::Home;
@@ -2010,13 +2142,19 @@ bool Core::frame() {
             platform::clearSecondaryFrame();
             secondaryFrameActive = false;
         }
+        crash::setStep("stream.update");
         streamScreen->update(player1, nav, menuCombo);
+        crash::setStep("stream.idleWait");
 #if defined(__ANDROID__)
-        display::idleWait(streamScreen->isHighRefresh() ? 8 : 16);  // Adaptive 120 Hz (8ms) / 60 Hz (16ms) frame pacing on Android
+        // 250 Hz input polling cadence (matching PS5/Desktop): idleWait sleeps on g_mailboxCv
+        // so video frames wake immediately while controller/touch inputs avoid up to 16 ms stall.
+        display::idleWait(4);
 #else
         display::idleWait(4);  // ~250 Hz input (the PS5 sleeps 4 ms; matching DualSense native 250 Hz rate)
 #endif
+        crash::setStep("stream.pump");
         display::pump();       // the desktop shows the newest video frame here
+        crash::setStep("frame.done");
         return true;
     }
     streamScreen->idle();
@@ -2166,6 +2304,8 @@ bool Core::frame() {
 }
 
 bool coreFrame() {
+    tickLoftRtc();
+    if (drawLoftRtcGuest(g_core->fonts)) { display::pump(); return true; }
 #ifdef PSBOX_LOFT_ECONOMY_ORIGIN
     pollLoftPresence();
 #endif

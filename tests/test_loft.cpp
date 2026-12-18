@@ -30,11 +30,13 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <mutex>
 #include <set>
 #include <string>
 #include <thread>
@@ -167,6 +169,120 @@ void testLoftMapCore() {
     const auto* neonSpec = loft::findFurnitureSpec("lamp_neon");
     CHECK(tripodSpec != nullptr && tripodSpec->light.enabled && loft::isLampId(tripodSpec->id));
     CHECK(neonSpec != nullptr && neonSpec->light.enabled && loft::isLampId(neonSpec->id));
+}
+
+void testRackConsoleAndKartCartridge() {
+    loft::LoftMap map;
+    const auto* console = map.findRackConsole("tv_rack");
+    CHECK(console && console->catalogId == "console_xbox_series_s");
+    CHECK(!map.ownsFurniture("arcade_kart"));
+    CHECK(map.inventoryCount(loft::kKartCartridgeId) == 1);
+    CHECK(!map.canPlaceItem("console_ps5", 10, 2, 0).ok);
+    CHECK(!map.canPlaceItem(loft::kKartCartridgeId, 10, 2, 0).ok);
+    CHECK(!map.canPlaceItem(loft::kKartCartridgeId, 4, 8, 0).ok);
+
+    map.addInventory("gamepad_ps5");
+    CHECK(map.placeFromInventory("gamepad_ps5", 11, 2, 0));
+    CHECK(map.placeFromInventory(loft::kKartCartridgeId, 12, 4, 0));
+    CHECK(map.inventoryCount(loft::kKartCartridgeId) == 0);
+    CHECK(map.ownsFurniture(loft::kKartCartridgeId));
+
+    loft::LoftMap reloaded;
+    CHECK(reloaded.loadFromJson(map.saveToJson()));
+    CHECK(reloaded.findRackConsole("tv_rack") != nullptr);
+    CHECK(reloaded.ownsFurniture(loft::kKartCartridgeId));
+    const auto cartridge = std::find_if(reloaded.placedItems().begin(), reloaded.placedItems().end(),
+        [](const auto& item) { return item.catalogId == loft::kKartCartridgeId; });
+    CHECK(cartridge != reloaded.placedItems().end());
+    if (cartridge != reloaded.placedItems().end()) {
+        const auto uid = cartridge->uid;
+        CHECK(reloaded.removePlacedToInventory(uid));
+        int gold = 0;
+        CHECK(reloaded.sellInventoryItem(loft::kKartCartridgeId, gold));
+        CHECK(!reloaded.ownsFurniture(loft::kKartCartridgeId));
+    }
+    CHECK(reloaded.removePlacedToInventory("tv_rack"));
+    CHECK(reloaded.findRackConsole("tv_rack") == nullptr);
+    CHECK(reloaded.inventoryCount("console_xbox_series_s") == 1);
+    CHECK(reloaded.inventoryCount("gamepad_ps5") == 1);
+
+    CHECK(reloaded.loadFromJson(R"({"placedItems":[{"uid":"arcade","catalogId":"arcade_kart","tx":15,"ty":2}],"inventory":{}})"));
+    CHECK(reloaded.ownsFurniture("arcade_kart"));
+    CHECK(!reloaded.ownsFurniture(loft::kKartCartridgeId));
+    CHECK(!reloaded.ownsFurniture("console_xbox_series_s"));
+
+    CHECK(reloaded.loadFromJson(R"({"placedItems":[{"uid":"rack","catalogId":"tv_rack","tx":10,"ty":2}],"inventory":{}})"));
+    reloaded.setRackConsoleSlotsAllowed(false);
+    const auto oldPlacement = reloaded.canPlaceItem("console_ps5", 11, 2, 0);
+    CHECK(oldPlacement.ok && oldPlacement.onSurface && !oldPlacement.inRackConsoleSlot);
+    reloaded.setRackConsoleSlotsAllowed(true);
+    const auto newPlacement = reloaded.canPlaceItem("console_ps5", 11, 2, 0);
+    CHECK(newPlacement.ok && newPlacement.onSurface && newPlacement.inRackConsoleSlot);
+
+    const std::string path = "/tmp/psbox_loft_rack_tv_test.json";
+    std::remove(path.c_str());
+    ui::Fonts fonts;
+    loft::LoftScreen screen(fonts);
+    screen.open(path, "RackTvTest");
+    screen.setMode(loft::LoftScreen::Mode::Explore);
+    const auto* sofa = screen.map().findPlacedByUid("sofa");
+    CHECK(sofa && screen.showsHomeOnTv());
+    if (sofa) {
+        screen.avatar().resetPosition(12.5f * loft::kTileSize, 9.0f * loft::kTileSize, loft::Facing::Up);
+        CHECK(screen.interactNearest());
+        CHECK(screen.avatar().isSitting());
+        CHECK(screen.mode() == loft::LoftScreen::Mode::Explore);
+        CHECK(!screen.takeHostTvRequest());
+        screen.handleInput(ui::NavInput{.left = true});
+        CHECK(!screen.avatar().isSitting());
+        CHECK(screen.showsHomeOnTv());
+
+        CHECK(screen.avatar().sitOnSofa(*sofa));
+        screen.avatar().setFacing(loft::Facing::Right);
+        screen.handleInput(ui::NavInput{.accept = true});
+        CHECK(screen.mode() == loft::LoftScreen::Mode::Explore);
+        CHECK(!screen.takeHostTvRequest());
+
+        screen.avatar().setFacing(loft::Facing::Up);
+        CHECK(screen.interactNearest());
+        CHECK(screen.mode() == loft::LoftScreen::Mode::Explore);
+        CHECK(!screen.takeHostTvRequest());
+        const float seatX = screen.avatar().x();
+        const float seatY = screen.avatar().y();
+        screen.handleInput(ui::NavInput{.left = true});
+        CHECK(!screen.showsHomeOnTv());
+        screen.handleInput(ui::NavInput{.leftHeld = true});
+        CHECK(!screen.showsHomeOnTv());
+        screen.handleInput(ui::NavInput{});
+        screen.handleInput(ui::NavInput{.right = true});
+        CHECK(screen.showsHomeOnTv());
+        screen.handleInput(ui::NavInput{.accept = true});
+        CHECK(screen.takeHostTvRequest());
+        CHECK(screen.avatar().isSitting());
+        CHECK(screen.avatar().x() == seatX && screen.avatar().y() == seatY);
+    }
+
+    // The default rack and counter leave a walkable aisle in front of the console.
+    const float consoleX = 11.5f * loft::kTileSize;
+    const float consoleY = 4.25f * loft::kTileSize;
+    CHECK(screen.map().isWorldFootWalkable(consoleX, consoleY));
+    screen.avatar().resetPosition(consoleX, consoleY, loft::Facing::Up);
+    const auto* selected = screen.avatar().checkInteraction(screen.map());
+    CHECK(selected && selected->inRackConsoleSlot);
+    CHECK(screen.interactNearest());
+    CHECK(screen.mode() == loft::LoftScreen::Mode::RackTv);
+    screen.handleInput(ui::NavInput{.down = true});
+    screen.handleInput(ui::NavInput{.accept = true});
+    CHECK(screen.mode() == loft::LoftScreen::Mode::KartGame);
+
+    screen.setMode(loft::LoftScreen::Mode::Explore);
+    int resale = 0;
+    CHECK(screen.map().sellInventoryItem(loft::kKartCartridgeId, resale));
+    CHECK(screen.interactNearest());
+    screen.handleInput(ui::NavInput{.down = true});
+    screen.handleInput(ui::NavInput{.accept = true});
+    CHECK(screen.mode() == loft::LoftScreen::Mode::RackTv);
+    std::remove(path.c_str());
 }
 
 void testLoftEconomyAndPersistence() {
@@ -645,7 +761,7 @@ void testLoftAppUiAndRendering() {
     CHECK(app.screen() == ui::Screen::Loft);
     const auto exitThroughMenu = [&] {
         app.handle(ui::NavInput{.options = true});
-        app.handle(ui::NavInput{.up = true});
+        app.handle(ui::NavInput{.up = true}); // Leave Loft
         app.handle(ui::NavInput{.accept = true});
     };
     exitThroughMenu();
@@ -814,8 +930,8 @@ void testLoftAppUiAndRendering() {
     app.render(canvas, 3080);
     CHECK(canvasVaried(canvas));
 
-    // Settings mode (4)
-    openStartMenuAndPick(4);
+    // Settings mode (8)
+    openStartMenuAndPick(8);
     CHECK(loft->mode() == loft::LoftScreen::Mode::Settings);
     const bool lightBefore = loft->map().wallet().roomLightOn;
     ui::NavInput acc;
@@ -834,8 +950,8 @@ void testLoftAppUiAndRendering() {
     app.render(canvas, 3400);
     CHECK(canvasVaried(canvas));
 
-    // StartMenu -> Apoiar o Projeto (5) opens dedicated support modal without TCG lobby/deck/album
-    openStartMenuAndPick(5);
+    // StartMenu -> Apoiar o Projeto (6) opens dedicated support modal without TCG lobby/deck/album
+    openStartMenuAndPick(6);
     CHECK(loft->mode() == loft::LoftScreen::Mode::TcgGame);
     CHECK(loft->tcgUi().screen() == loft::tcg::TcgScreen::MainMenu);
     CHECK(loft->tcgUi().isSupportOnly());
@@ -851,20 +967,20 @@ void testLoftAppUiAndRendering() {
         CHECK(loft->mode() == loft::LoftScreen::Mode::Explore);
     }
 
-    // StartMenu -> Enviar Feedback (6) opens Feedback modal
-    openStartMenuAndPick(6);
+    // StartMenu -> Enviar Feedback (7) opens Feedback modal
+    openStartMenuAndPick(7);
     CHECK(loft->mode() == loft::LoftScreen::Mode::Feedback);
     app.render(canvas, 3475);
     CHECK(canvasVaried(canvas));
 
-    // StartMenu -> Roleta Diária (7) opens DailyWheel modal
-    openStartMenuAndPick(7);
+    // StartMenu -> Roleta Diária (5) opens DailyWheel modal
+    openStartMenuAndPick(5);
     CHECK(loft->mode() == loft::LoftScreen::Mode::DailyWheel);
     app.render(canvas, 3490);
     CHECK(canvasVaried(canvas));
 
-    // StartMenu -> Sair do Loft (8) exits back to Home
-    openStartMenuAndPick(8);
+    // StartMenu -> Sair do Loft (9) exits back to Home
+    openStartMenuAndPick(9);
     CHECK(app.screen() == ui::Screen::Home);
     CHECK(!app.loftScreen()->isOpened());
 }
@@ -2512,10 +2628,11 @@ void testLoftInventorySellConfirmationAndRules() {
     fonts.load("assets/fonts");
     loft::LoftScreen screen(fonts);
     screen.open(path, "SellTester");
+    screen.map().inventory().clear();
     screen.map().addInventory("chair_gamer", 1);
     screen.setMode(loft::LoftScreen::Mode::Inventory);
 
-    // Focus chair_gamer (alphabetical: chair_gamer comes before food_choco and plant)
+    // Focus the chair listed in the fixture.
     const int invGoldBefore = screen.map().wallet().gold;
     const int qtyBefore = screen.map().inventoryCount("chair_gamer");
     CHECK(qtyBefore == 1);
@@ -2602,6 +2719,7 @@ void testLoftPcControlsEscAndInventoryWalk() {
 
     // Enter Inventory (F7b).
     loft->setMode(loft::LoftScreen::Mode::Inventory);
+    loft->map().inventory().clear();
     loft->map().addInventory("plant", 1);
     CHECK(app.isLoftInventoryMode());
 
@@ -3912,17 +4030,21 @@ void testLoftKartEngineAndIntegration() {
     // 5. LoftScreen integration: arcade_kart opens Main Menu, Campeonato launches 8-racer race, Esc pause, final podium Gold
     const std::string path = "/tmp/psbox_loft_kart_integration_test.json";
     std::remove(path.c_str());
+    loft::LoftMap legacyRoom;
+    CHECK(legacyRoom.loadFromJson(R"({"placedItems":[{"uid":"arcade","catalogId":"arcade_kart","tx":15,"ty":2}],"inventory":{}})"));
+    CHECK(legacyRoom.saveToFile(path));
     ui::Fonts fonts;
     fonts.load("assets/fonts");
     loft::LoftScreen loft(fonts);
     loft.open(path, "KartHero");
 
-    // 5a. Interacting directly with arcade_kart in default Loft opens Mode::KartGame on MainMenu
+    // 5a. The legacy arcade still opens Mode::KartGame on MainMenu.
     const loft::PlacedItem* arcade = nullptr;
     for (const auto& it : loft.map().placedItems()) {
         if (it.catalogId == "arcade_kart") { arcade = &it; break; }
     }
     CHECK(arcade != nullptr);
+    if (!arcade) return;
     loft.avatar().resetPosition((arcade->tx + 0.5f) * loft::kTileSize,
                                 (arcade->ty + 2.3f) * loft::kTileSize,
                                 loft::Facing::Up);
@@ -6946,6 +7068,21 @@ void testLoftPresenceTelemetryHelpers() {
     CHECK(app::detectLoftPlatform("Linux", true) == "Steam Deck");
     CHECK(app::detectLoftPlatform("Windows", false) == "Windows");
     CHECK(app::detectLoftPlatform("Android", false) == "Android");
+    CHECK(app::detectLoftPlatform("Android", false, true) == "Android DS");
+    CHECK(app::detectLoftPlatform("Android DS", false) == "Android DS");
+    CHECK(app::detectLoftPlatform("android_ds", false) == "Android DS");
+    CHECK(app::detectLoftPlatform("android-ds", false) == "Android DS");
+    CHECK(app::detectLoftPlatform("iOS", false) == "iOS");
+    CHECK(app::detectLoftPlatform("iphoneos", false) == "iOS");
+    CHECK(app::detectLoftPlatform("ipados", true) == "iOS");
+    CHECK(app::detectLoftPlatform("Nintendo Switch", false) == "Nintendo Switch");
+    CHECK(app::detectLoftPlatform("switch", false) == "Nintendo Switch");
+    CHECK(app::detectLoftPlatform("nx", true) == "Nintendo Switch");
+
+    CHECK(app::isAllowedLoftFeature("gyro"));
+    CHECK(app::isAllowedLoftFeature("dualScreen"));
+    CHECK(!app::isAllowedLoftFeature("xuid"));
+    CHECK(!app::isAllowedLoftFeature("deviceSerial"));
 
     CHECK(app::normalizeLoftSubscription("Ultimate") == "ultimate");
     CHECK(app::normalizeLoftSubscription("Premium") == "premium");
@@ -6981,6 +7118,233 @@ void testLoftPresenceTelemetryHelpers() {
     CHECK(liveJson["subscription"].str() == "free");
     CHECK(liveJson["activity"].str() == "streaming");
     CHECK(liveJson["streamGame"].str() == "Fortnite");
+
+    app::LoftPresenceMeta rich;
+    rich.platform = "iOS";
+    rich.subscription = "ultimate";
+    rich.screen = "loft";
+    rich.appVersion = "1.9.8";
+    rich.clientSessionId = "0123456789abcdef0123456789abcdef";
+    rich.dualScreen = false;
+    rich.features = {"gyro", "touch", "gyro", "evilPiiField"};
+    const json::Value richJson = app::buildLoftPresencePayload(rich);
+    CHECK(richJson["platform"].str() == "iOS");
+    CHECK(richJson["clientSessionId"].str() == "0123456789abcdef0123456789abcdef");
+    CHECK(richJson["dualScreen"].asBool() == false);
+    CHECK(richJson["features"].size() == 2);
+    CHECK(richJson["features"][0].str() == "gyro");
+    CHECK(richJson["features"][1].str() == "touch");
+    CHECK(!richJson.has("xuid"));
+    CHECK(!richJson.has("gamertag"));
+}
+
+void testLoftMinigameDeferredStartAndFirstMoveEngage() {
+    const std::string path = "/tmp/psbox_test_deferred_engage.json";
+    std::remove(path.c_str());
+
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    ui::ImageCache images([] {});
+    ui::AppUi app(fonts, images);
+    app.setProfile("EngageTester", "", "500", "xuid-engage");
+    app.setOnlineLoftSnapshot({});
+    app.openLoft(path);
+
+    auto serverState = *json::parse(R"({
+        "xuid":"xuid-engage",
+        "revision":1,
+        "gold":200,
+        "minigameRewards":true,
+        "inventory":{"table_wood":1,"game_tcg":1},
+        "placements":[],
+        "style":{"floorPattern":"planks","floorColor":3164011,"wallPattern":"solid","wallColor":4600360,"windowDecor":"none","curtainColor":16155195,"roomLightOn":false},
+        "collection":{"s01_096":5,"s01_099":5,"s01_051":2,"s01_041":2,"s01_054":2,"s01_059":1,"s01_044":2,"s01_016":1,"s01_031":1,"s01_061":1,"s01_020":1,"s01_034":1,"s01_066":1,"s01_076":1,"s01_084":1,"s01_086":1,"s01_032":1,"s01_094":1},
+        "decks":[{"slot":0,"name":"Starter","cards":{"s01_096":5,"s01_099":5,"s01_051":2,"s01_041":2,"s01_054":2,"s01_059":1,"s01_044":2,"s01_016":1,"s01_031":1,"s01_061":1,"s01_020":1,"s01_034":1,"s01_066":1,"s01_076":1,"s01_084":1,"s01_086":1,"s01_032":1,"s01_094":1}}],
+        "activeDeck":0,
+        "packsOpened":0
+    })");
+
+    std::mutex reqMu;
+    std::condition_variable reqCv;
+    int unoStarts = 0, unoEngages = 0;
+    int pokerStarts = 0, pokerEngages = 0;
+    int kartStarts = 0, kartEngages = 0;
+    int tcgStarts = 0, tcgEngages = 0;
+    std::string lastUnoMatch, lastPokerMatch, lastKartMatch, lastTcgMatch;
+
+    auto writer = [&](json::Value req) -> json::Value {
+        std::lock_guard<std::mutex> lk(reqMu);
+        auto rep = serverState;
+        if (req.has("uno")) {
+            const auto& u = req["uno"];
+            if (u["start"].asBool()) {
+                CHECK(u["deferred"].asBool() == true);
+                ++unoStarts;
+                lastUnoMatch = "0123456789abcdef0123456789abcdef";
+                rep.set("unoMatch", lastUnoMatch);
+                rep.set("unoSeed", 7);
+            } else if (u["engage"].asBool()) {
+                CHECK(u["match"].str() == lastUnoMatch);
+                ++unoEngages;
+                rep.set("engaged", true);
+            }
+        } else if (req.has("poker")) {
+            const auto& p = req["poker"];
+            if (p["start"].asBool()) {
+                CHECK(p["deferred"].asBool() == true);
+                ++pokerStarts;
+                lastPokerMatch = "fedcba9876543210fedcba9876543210";
+                rep.set("pokerMatch", lastPokerMatch);
+                rep.set("pokerSeed", 2);
+            } else if (p["engage"].asBool()) {
+                CHECK(p["match"].str() == lastPokerMatch);
+                ++pokerEngages;
+                rep.set("engaged", true);
+            }
+        } else if (req.has("kart")) {
+            const auto& k = req["kart"];
+            if (k.has("difficulty")) {
+                CHECK(k["deferred"].asBool() == true);
+                ++kartStarts;
+                lastKartMatch = "11112222333344445555666677778888";
+                rep.set("kartMatch", lastKartMatch);
+                rep.set("kartSeed", 11);
+            } else if (k["engage"].asBool()) {
+                CHECK(k["match"].str() == lastKartMatch);
+                ++kartEngages;
+                rep.set("engaged", true);
+            }
+        } else if (req.has("tcg")) {
+            const auto& t = req["tcg"];
+            if (t.has("tier")) {
+                CHECK(t["deferred"].asBool() == true);
+                ++tcgStarts;
+                lastTcgMatch = "9999aaaabbbbccccddddeeeeffff0000";
+                rep.set("tcgMatch", lastTcgMatch);
+                rep.set("tcgSeed", 22);
+            } else if (t["engage"].asBool()) {
+                CHECK(t["match"].str() == lastTcgMatch);
+                ++tcgEngages;
+                rep.set("engaged", true);
+            }
+        }
+        reqCv.notify_all();
+        return rep;
+    };
+
+    app.setOnlineLoftSnapshot(serverState, writer);
+    auto* room = app.loftScreen();
+    CHECK(room != nullptr);
+
+    // 1. LoftScreen::open() MUST NOT trigger premature /v1/uno start!
+    uint64_t nowMs = 1000;
+    room->update(nowMs);
+    {
+        std::lock_guard<std::mutex> lk(reqMu);
+        CHECK(unoStarts == 0);
+        CHECK(unoEngages == 0);
+    }
+
+    // 2. UNO: entering Mode::UnoGame sends deferred start only; leaving without moving does NOT engage.
+    room->setMode(loft::LoftScreen::Mode::UnoGame);
+    {
+        std::lock_guard<std::mutex> lk(reqMu);
+        CHECK(unoStarts == 1);
+        CHECK(unoEngages == 0);
+    }
+    room->setMode(loft::LoftScreen::Mode::Explore);
+    {
+        std::lock_guard<std::mutex> lk(reqMu);
+        CHECK(unoEngages == 0);
+    }
+    // Re-enter UNO and make first human move (draw card) -> async engage fires ONCE.
+    room->setMode(loft::LoftScreen::Mode::UnoGame);
+    for (int step = 0; step < 80 && (room->uno().currentPlayer() != 0 || room->unoAnimPhase() != loft::LoftScreen::UnoAnimPhase::Idle); ++step) {
+        nowMs += 100;
+        room->update(nowMs);
+    }
+    if (room->uno().currentPlayer() == 0 && !room->uno().isGameOver()) {
+        room->handleInput(ui::NavInput{.up = true, .nowMs = nowMs + 16});
+        room->handleInput(ui::NavInput{.accept = true, .nowMs = nowMs + 32});
+        std::unique_lock<std::mutex> lk(reqMu);
+        CHECK(reqCv.wait_for(lk, std::chrono::seconds(2), [&] { return unoEngages == 1; }));
+    }
+
+    // 3. Poker: entering Mode::PokerGame sends deferred start; first human action engages ONCE.
+    room->setMode(loft::LoftScreen::Mode::PokerGame);
+    {
+        std::lock_guard<std::mutex> lk(reqMu);
+        CHECK(pokerStarts == 1);
+        CHECK(pokerEngages == 0);
+    }
+    for (int step = 0; step < 32 && !room->pokerUi().engine().isWaitingForHuman(); ++step) {
+        room->pokerUi().handleInput(ui::NavInput{.accept = true});
+    }
+    CHECK(room->pokerUi().engine().isWaitingForHuman());
+    room->pokerUi().handleInput(ui::NavInput{.square = true});
+    {
+        std::unique_lock<std::mutex> lk(reqMu);
+        CHECK(reqCv.wait_for(lk, std::chrono::seconds(2), [&] { return pokerEngages == 1; }));
+    }
+    // Subsequent human action does NOT duplicate engage.
+    for (int step = 0; step < 32 && !room->pokerUi().engine().isWaitingForHuman() && !room->pokerUi().engine().isHandOver(); ++step) {
+        room->pokerUi().handleInput(ui::NavInput{.accept = true});
+    }
+    if (room->pokerUi().engine().isWaitingForHuman()) {
+        room->pokerUi().handleInput(ui::NavInput{.square = true});
+    }
+    {
+        std::lock_guard<std::mutex> lk(reqMu);
+        CHECK(pokerEngages == 1);
+    }
+
+    // 4. Kart: startChampionship sends deferred start; idle frames do NOT engage; first driving input engages ONCE.
+    room->setMode(loft::LoftScreen::Mode::KartGame);
+    room->kartUi().startChampionship(0.0f);
+    {
+        std::lock_guard<std::mutex> lk(reqMu);
+        CHECK(kartStarts == 1);
+        CHECK(kartEngages == 0);
+    }
+    room->kartUi().update(0.05f);
+    {
+        std::lock_guard<std::mutex> lk(reqMu);
+        CHECK(kartEngages == 0);
+    }
+    // Online cups start with a 3.6s intro flyover; skipping the intro must NOT prematurely engage.
+    if (room->kartUi().engine().isIntro()) {
+        room->kartUi().handleInput(ui::NavInput{.accept = true, .nowMs = nowMs + 40});
+        std::lock_guard<std::mutex> lk(reqMu);
+        CHECK(kartEngages == 0);
+    }
+    // First actual driving input after intro triggers async engage ONCE.
+    room->kartUi().handleInput(ui::NavInput{.accept = true, .nowMs = nowMs + 48});
+    {
+        std::unique_lock<std::mutex> lk(reqMu);
+        CHECK(reqCv.wait_for(lk, std::chrono::seconds(2), [&] { return kartEngages == 1; }));
+    }
+
+    // 5. TCG: startDuelNow sends deferred start; animation ticks do NOT engage; first human action engages ONCE.
+    room->setMode(loft::LoftScreen::Mode::TcgGame);
+    CHECK(room->tcgUi().startDuelNow(loft::tcg::TcgAiTier::Apprentice, 0x2222u));
+    {
+        std::lock_guard<std::mutex> lk(reqMu);
+        CHECK(tcgStarts == 1);
+        CHECK(tcgEngages == 0);
+    }
+    room->tcgUi().update(0.80f);
+    {
+        std::lock_guard<std::mutex> lk(reqMu);
+        CHECK(tcgEngages == 0);
+    }
+    room->tcgUi().handleInput(ui::NavInput{.r1 = true, .nowMs = nowMs + 64});
+    {
+        std::unique_lock<std::mutex> lk(reqMu);
+        CHECK(reqCv.wait_for(lk, std::chrono::seconds(2), [&] { return tcgEngages == 1; }));
+    }
+
+    room->setMode(loft::LoftScreen::Mode::Explore);
+    std::remove(path.c_str());
 }
 
 void testMinigameActiveDurationTelemetry() {
@@ -7003,8 +7367,8 @@ void testMinigameActiveDurationTelemetry() {
         "inventory":{"table_wood":1,"game_tcg":1},
         "placements":[],
         "style":{"floorPattern":"planks","floorColor":3164011,"wallPattern":"solid","wallColor":4600360,"windowDecor":"none","curtainColor":16155195,"roomLightOn":false},
-        "collection":{"s01_096":30},
-        "decks":[{"slot":0,"name":"Starter","cards":{"s01_096":30},"order":["s01_096"]}],
+        "collection":{"s01_096":5,"s01_099":5,"s01_051":2,"s01_041":2,"s01_054":2,"s01_059":1,"s01_044":2,"s01_016":1,"s01_031":1,"s01_061":1,"s01_020":1,"s01_034":1,"s01_066":1,"s01_076":1,"s01_084":1,"s01_086":1,"s01_032":1,"s01_094":1},
+        "decks":[{"slot":0,"name":"Starter","cards":{"s01_096":5,"s01_099":5,"s01_051":2,"s01_041":2,"s01_054":2,"s01_059":1,"s01_044":2,"s01_016":1,"s01_031":1,"s01_061":1,"s01_020":1,"s01_034":1,"s01_066":1,"s01_076":1,"s01_084":1,"s01_086":1,"s01_032":1,"s01_094":1}}],
         "activeDeck":0,
         "packsOpened":0
     })");
@@ -7700,9 +8064,9 @@ void testLoftFeedbackMenuModalInputAndSubmission() {
     const std::string outboxPath = loft.offlineFeedbackPath();
     if (!outboxPath.empty()) std::remove(outboxPath.c_str());
 
-    // 2. Open StartMenu, focus "Enviar Feedback" (index 6), optionally dump visual screenshot
+    // 2. Open StartMenu, focus "Enviar Feedback" (index 7), optionally dump visual screenshot
     loft.setMode(loft::LoftScreen::Mode::StartMenu);
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 7; ++i) {
         ui::NavInput down{};
         down.down = true;
         loft.handleInput(down);
@@ -7882,9 +8246,9 @@ void testLoftStartMenuSupportProject() {
     loft.showToast("");
     loft.setMode(loft::LoftScreen::Mode::Explore);
 
-    // 1. Navigate StartMenu to slot 5 ("Apoiar o Projeto") and open via controller/keyboard
+    // 1. Navigate StartMenu to slot 6 ("Apoiar o Projeto") and open via controller/keyboard
     loft.setMode(loft::LoftScreen::Mode::StartMenu);
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 6; ++i) {
         ui::NavInput down{};
         down.down = true;
         loft.handleInput(down);
@@ -7926,9 +8290,9 @@ void testLoftStartMenuSupportProject() {
         CHECK(loft.mode() == loft::LoftScreen::Mode::Explore);
     }
 
-    // 2. Mouse/pointer click on StartMenu row 5 opens "Apoiar o Projeto", and Voltar button returns to Explore
+    // 2. Mouse/pointer click on StartMenu row 6 opens "Apoiar o Projeto", and Voltar button returns to Explore
     loft.setMode(loft::LoftScreen::Mode::StartMenu);
-    CHECK(loft.handlePointer(1680, 110 + 48 + 5 * 52 + 24, true, 0));
+    CHECK(loft.handlePointer(1680, 110 + 48 + 6 * 52 + 24, true, 0));
     CHECK(loft.mode() == loft::LoftScreen::Mode::TcgGame);
     CHECK(loft.tcgUi().isSupportOnly() && loft.tcgUi().supportAmountOpen());
     CHECK(loft.handlePointer(795, 688, true, 0)); // kSupportCancel ("Voltar")
@@ -8036,9 +8400,9 @@ void testLoftDailyWheelModalSpinAndScreenshots() {
     CHECK(loft.dailySpinStatus().canSpin);
     CHECK(loft.dailySpinStatus().streak == 4);
 
-    // Open StartMenu and focus row 7 ("Roleta Diária")
+    // Open StartMenu and focus row 5 ("Roleta Diária")
     loft.setMode(loft::LoftScreen::Mode::StartMenu);
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < 5; ++i) {
         ui::NavInput down{};
         down.down = true;
         loft.handleInput(down);
@@ -9044,6 +9408,7 @@ void runLoftTests() {
     testOnlineLoftProjection();
     testOnlineLoftHardeningAndMinigames();
     testLoftMapCore();
+    testRackConsoleAndKartCartridge();
     testLoftEconomyAndPersistence();
     testLoftPerColorOutfitEconomy();
     testOnlineDesignCart();
@@ -9089,6 +9454,7 @@ void runLoftTests() {
     testDynamicInputPromptsAndKartAlignment();
     testPassiveGoldOneToFiveAndDailyHundredCap();
     testLoftPresenceTelemetryHelpers();
+    testLoftMinigameDeferredStartAndFirstMoveEngage();
     testMinigameActiveDurationTelemetry();
     testLoftFeedbackMenuModalInputAndSubmission();
     testLoftStartMenuSupportProject();

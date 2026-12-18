@@ -25,6 +25,7 @@ struct PlacementResult {
     bool ok = false;
     bool onSurface = false;
     std::string parentUid;
+    bool inRackConsoleSlot = false;
 };
 
 struct SeatWorldPos {
@@ -99,6 +100,7 @@ public:
     LoftMap();
 
     void resetDefault();
+    void setRackConsoleSlotsAllowed(bool allowed) { rackConsoleSlotsAllowed_ = allowed; }
 
     bool loadFromJson(const std::string& jsonString);
     std::string saveToJson() const;
@@ -126,6 +128,7 @@ public:
     const PlacedItem* findNearbyItem(float probeWorldX, float probeWorldY, bool onlyInteractive) const;
     PlacedItem* findPlacedByUid(const std::string& uid);
     const PlacedItem* findPlacedByUid(const std::string& uid) const;
+    const PlacedItem* findRackConsole(const std::string& rackUid) const;
 
     struct AdjacentTableSide {
         std::string tableUid;
@@ -177,6 +180,7 @@ public:
 
     json::Value avatarJson() const { return avatarJson(avatarConfig_); }
     static json::Value avatarJson(const AvatarConfig& config);
+    static AvatarConfig avatarFromJson(const json::Value& value, AvatarConfig config = {});
     void applyAvatarJson(const json::Value& value);
     AvatarConfig& avatarConfig() { return avatarConfig_; }
     const AvatarConfig& avatarConfig() const { return avatarConfig_; }
@@ -195,6 +199,7 @@ public:
     int inventoryCount(const std::string& catalogId) const;
     void addInventory(const std::string& catalogId, int delta = 1);
     int inventoryTotalCountForCatalog(const std::string& catalogId) const;
+    bool ownsFurniture(const std::string& catalogId) const;
     int sellRefundForInventoryKey(const std::string& key) const;
     bool sellInventoryItem(const std::string& key, int& outGoldEarned);
 
@@ -219,6 +224,7 @@ private:
     std::array<TrophyShowcaseSlot, 6> trophyShowcase_;
     std::vector<uint8_t> colliders_;
     bool hasCustomColliderGrid_ = false;
+    bool rackConsoleSlotsAllowed_ = true;
 };
 
 } // namespace xc::loft

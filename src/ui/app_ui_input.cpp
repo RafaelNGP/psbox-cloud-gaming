@@ -505,14 +505,15 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
     if (screen_ == Screen::Loft && !reportOpen_) {
         if (button == 3) {
             if (loft_ && loft_->handlePointer(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)), true, 0, 3)) {
-                if (loft_->wantsClose()) closeLoftLocked();
+                finishLoftInputLocked();
                 dirty_ = true;
                 return ev;
             }
             NavInput backIn{};
             backIn.back = true;
-            if (loft_ && loft_->handleInput(backIn)) {
-                closeLoftLocked();
+            if (loft_) {
+                loft_->handleInput(backIn);
+                finishLoftInputLocked();
             }
             dirty_ = true;
             return ev;
@@ -520,7 +521,7 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
         if (button == 1) {
             if (loft_) {
                 loft_->handlePointer(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)), true, 0, 1);
-                if (loft_->wantsClose()) closeLoftLocked();
+                finishLoftInputLocked();
                 dirty_ = true;
                 ev = takeLoftSupportEvent(lock);
             }
@@ -609,6 +610,7 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
             dirty_ = true;
             return ev;
         }
+        if (screen_ == Screen::Home || screen_ == Screen::Error) returnFromLoftTvLocked();
         return ev;
     }
     if (button != 1) return ev;
@@ -1327,7 +1329,7 @@ UiEvent AppUi::onMouseWheel(float dx, float dy) {
                 loft_->handlePointer(static_cast<int>(std::lround(mouseCursorX_)),
                                      static_cast<int>(std::lround(mouseCursorY_)),
                                      false, wheelDelta);
-                if (loft_->wantsClose()) closeLoftLocked();
+                finishLoftInputLocked();
             }
         }
         return ev;
@@ -1400,6 +1402,7 @@ UiEvent AppUi::onTouch(const app::shell::TouchEvent& ev) {
 
     uint64_t now = platform::nowMs();
     if (screen_ == Screen::Loft && loft_ && loft_->handleTouch(ev)) {
+        finishLoftInputLocked();
         if (touchTracker_.active && touchTracker_.fingerId == ev.fingerId) touchTracker_ = {};
         return uiEv;
     }
@@ -1757,6 +1760,7 @@ UiEvent AppUi::handleLocked(const NavInput& in, std::unique_lock<std::mutex>& lo
                 if (in.accept || in.back) quitPrompt_ = false, dirty_ = true;
                 break;
             }
+            if (in.back && !searching_ && returnFromLoftTvLocked()) break;
             // A desktop window has no system menu to close it from (fullscreen,
             // a controller in hand): Circle / Esc at the top of the home screen
             // asks. On the PS5 the system closes the app; Circle does nothing here.
@@ -2116,6 +2120,7 @@ UiEvent AppUi::handleLocked(const NavInput& in, std::unique_lock<std::mutex>& lo
             else if (in.accept) enterQueueLoftLocked(outNudge);
             break;
         case Screen::Error:
+            if (in.back && returnFromLoftTvLocked()) break;
             if (!errorGame_.titleId.empty() || !errorGame_.productId.empty()) {
                 if (in.accept) {
                     if ((isFreeGameLocked(errorGame_) || errorGame_.freeInStore) && !errorGame_.playable) {
@@ -2168,12 +2173,11 @@ UiEvent AppUi::handleLocked(const NavInput& in, std::unique_lock<std::mutex>& lo
                 in.options || in.esc || in.touchpad ||
                 std::abs(in.stickX) > 0.05f || std::abs(in.stickY) > 0.05f ||
                 std::abs(in.rawLX) > 0.15f || std::abs(in.rawLY) > 0.15f;
-            if (loft_ && loft_->handleInput(in)) {
-                closeLoftLocked();
-                dirty_ = true;
-            } else if (hadLoftInput) {
-                dirty_ = true;
+            if (loft_) {
+                loft_->handleInput(in);
+                finishLoftInputLocked();
             }
+            if (hadLoftInput) dirty_ = true;
             ev = takeLoftSupportEvent(lock);
             return ev;
         }

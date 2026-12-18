@@ -3,11 +3,14 @@
 #include <cstddef>
 #include <cstdint>
 #include "ui/app_ui_internal.h"
+#include "ui/loft_multiplayer_compatibility.h"
 #include "loft/loft_screen.h"
 
 namespace xc::ui {
 
 namespace {
+
+constexpr int kLoftCompatibleMode = 5;
 
 bool containsWordBoundary(const std::string& text, const std::string& token) {
     size_t pos = 0;
@@ -133,7 +136,11 @@ void AppUi::runSearch(bool keepPosition, const std::string* focusedPidOverride,
         // yet comes in when they arrive.
         static constexpr uint32_t kModeBits[] = {0, xcloud::kModeSingle, xcloud::kModeOnlineMulti, xcloud::kModeOnlineCoop,
                                                  xcloud::kModeLocal};
-        if (filterMode_ && !(t.modes & kModeBits[filterMode_])) continue;
+        if (filterMode_ == kLoftCompatibleMode) {
+            if (loftMultiplayerCompatibility(t.productId) != LoftMultiplayerStatus::Confirmed) continue;
+        } else if (filterMode_ && !(t.modes & kModeBits[filterMode_])) {
+            continue;
+        }
         if (filterLanguage_ == 1 && !(t.languages & (xcloud::kLangInterface | xcloud::kLangSubtitles))) continue;
         if (filterLanguage_ == 2 && !(t.languages & xcloud::kLangAudio)) continue;
         if (!filterGenre_.empty() && std::find(t.categories.begin(), t.categories.end(), filterGenre_) == t.categories.end())
@@ -327,7 +334,8 @@ std::vector<std::string> AppUi::filterOptions(Filter f) const {
     case Filter::Plan: return {tr(Str::PlanMine), "Ultimate", "Premium", "Essential", tr(Str::PlanAll)};
     case Filter::Console: return {tr(Str::FilterAllConsoles), "SERIES X|S", "XBOX ONE", "XBOX 360"};
     case Filter::Mode:
-        return {tr(Str::ModeAll), tr(Str::ModeSingle), tr(Str::ModeOnlineMulti), tr(Str::ModeOnlineCoop), tr(Str::ModeLocal)};
+        return {tr(Str::ModeAll), tr(Str::ModeSingle), tr(Str::ModeOnlineMulti), tr(Str::ModeOnlineCoop),
+                tr(Str::ModeLocal), tr(Str::ModeLoftCompatible)};
     case Filter::Genre: {
         std::vector<std::string> out = {tr(Str::GenreAll)};
         for (auto& g : poolGenres()) out.push_back(std::move(g));
@@ -382,7 +390,7 @@ void AppUi::applyFilterLocked(Filter f, int index) {
     // Caller holds mutex_.
     if (f == Filter::Plan) filterPlan_ = index;
     if (f == Filter::Console) filterConsole_ = index;
-    if (f == Filter::Mode) filterMode_ = index;
+    if (f == Filter::Mode) filterMode_ = index >= 0 && index <= kLoftCompatibleMode ? index : 0;
     if (f == Filter::Publisher) filterPublisher_ = index;
     if (f == Filter::Language) filterLanguage_ = index;
     if (f == Filter::Free) filterFree_ = index != 0;

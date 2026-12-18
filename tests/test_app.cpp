@@ -7,6 +7,7 @@
 #include "app/gyro_calibration.h"
 #include "app/library.h"
 #include "app/lifecycle.h"
+#include "app/loft_presence.h"
 #include "app/report.h"
 #include "app/settings.h"
 #include "app/settings_manager.h"
@@ -43,6 +44,7 @@
 #include "net/socket.h"
 #include "platform/handheld.h"
 #include "platform/platform.h"
+#include "platform/secondary_display.h"
 #include "platform/toasts.h"
 #include "stream/h264_receiver.h"
 #include "stream/input_packet.h"
@@ -1188,6 +1190,44 @@ static void testPrivacyAndRobustness() {
         CHECK(clean.find("/home/<user>/psbox/account.json") != std::string::npos);
         CHECK(clean.find("-> HTTP 500") != std::string::npos);
     }
+    // AppUi::errorMessage() exposes the active error text and automatic ui-error reports
+    // filter expected non-bug noise while preserving sanitized UI error reasons.
+    {
+        app.showError("Unexpected failure for AliceTag (code=InternalFault)");
+        CHECK(app.errorMessage() == "Unexpected failure for AliceTag (code=InternalFault)");
+
+        app::report::clearAutomatic();
+        const std::string queuePath = platform::dataDir() + "/pending-reports.json";
+        // Noise patterns must not be queued.
+        app::report::queueAutomatic("ui-error", "sign-in", "ui-error: sign-in cancelled\n", "", {"AliceTag"});
+        app::report::queueAutomatic("ui-error", "launching", "12:00:00 [E] code=OfferingAccessDenied\n", "", {"AliceTag"});
+        app::report::queueAutomatic("ui-error", "sign-in", "12:00:00 [E] XSTS failed (2148916222)\n", "", {"AliceTag"});
+        std::string qText;
+        CHECK(!platform::readFile(queuePath, qText) || qText == "[]");
+
+        // Real ui-error is queued with sanitized ui-error line and without private words.
+        app::report::queueAutomatic("ui-error", "launching",
+                                    "ui-error: Unexpected failure for AliceTag (code=InternalFault)\n",
+                                    "", {"AliceTag"});
+        CHECK(platform::readFile(queuePath, qText));
+        CHECK(qText.find("ui-error: Unexpected failure for <name> (code=InternalFault)") != std::string::npos);
+        CHECK(qText.find("AliceTag") == std::string::npos);
+        app::report::clearAutomatic();
+
+        // ui-error line must survive even when >12 exact-matched log lines follow it,
+        // and clearAutomatic() must reset the per-stage rate limiter.
+        std::string longCtx = "ui-error: Stream setup failed for AliceTag\n";
+        for (int i = 0; i < 15; ++i) {
+            longCtx += "12:00:00 [I] session stopped (ok)\n";
+        }
+        longCtx += "12:00:01 [E] backend returned unexpected payload\n";
+        app::report::queueAutomatic("ui-error", "launching", longCtx, "", {"AliceTag"});
+        CHECK(platform::readFile(queuePath, qText));
+        CHECK(qText.find("ui-error: Stream setup failed for <name>") != std::string::npos);
+        CHECK(qText.find("err: backend returned unexpected payload") != std::string::npos);
+        CHECK(qText.find("AliceTag") == std::string::npos);
+        app::report::clearAutomatic();
+    }
 
     // An update whose old files can't all go back keeps them, and its
     // journal, for the next start.
@@ -1230,6 +1270,24 @@ static void testBlock1Features() {
     CHECK(app.filterRow(1).size() == 3); // Mode, Genre, Publisher
     CHECK(app.filterRow(2).size() == 1); // Language
     CHECK(app.filterRow(3).empty());
+
+    // Xbox local multiplayer metadata alone must not pass the Loft filter.
+    ui::GameTile localGame;
+    localGame.productId = "BZJH18QJVDVW";
+    localGame.titleId = "TEST_IDARB";
+    localGame.name = "#IDARB";
+    localGame.playable = true;
+    localGame.modes = xcloud::kModeLocal;
+    app.setSearchPools({localGame}, {localGame});
+    for (ui::Tab tab : {ui::Tab::Library, ui::Tab::GamePass}) {
+        app.showFilteredSearch(tab, false, 4, "", 0, -1);
+        CHECK(app.searchResults(10).size() == 1);
+        app.chooseFilter(ui::AppUi::Filter::Mode, 5);
+        CHECK(app.filterSelectedPublic(ui::AppUi::Filter::Mode) == 5);
+        CHECK(app.searchResults(10).empty());
+        app.chooseFilter(ui::AppUi::Filter::Mode, 99);
+        CHECK(app.filterSelectedPublic(ui::AppUi::Filter::Mode) == 0);
+    }
 
     // 2. isFreeGame and ClaimFreeGame for zero-priced games
     ui::GameTile trialGame;
@@ -2690,6 +2748,32 @@ static void testBloco3Corrections() {
             CHECK(domTestRev[0].productId == "BARE_XS");
             CHECK(domTestRev[0].platform == "Series");
             CHECK(domTestRev[0].playable);
+
+            // In-place compaction edge cases: empty input, invalid entries, and mixed duplicates
+            std::vector<ui::GameTile> emptyTiles;
+            app::dedupeByTitle(emptyTiles);
+            CHECK(emptyTiles.empty());
+
+            std::vector<ui::GameTile> mixed;
+            ui::GameTile emptyName;
+            emptyName.productId = "P_EMPTY";
+            mixed.push_back(emptyName);
+            ui::GameTile bigIdName;
+            bigIdName.productId = "9NBLGGH4NNS1";
+            bigIdName.name = "9NBLGGH4NNS1";
+            mixed.push_back(bigIdName);
+            mixed.push_back(richOne);
+            ui::GameTile other;
+            other.productId = "P_OTHER";
+            other.titleId = "TID_OTHER";
+            other.name = "Another Game";
+            mixed.push_back(other);
+            mixed.push_back(bareXs);
+            app::dedupeByTitle(mixed);
+            CHECK(mixed.size() == 2);
+            CHECK(mixed[0].productId == "BARE_XS");
+            CHECK(mixed[0].description == "Awesome Xbox One version");
+            CHECK(mixed[1].productId == "P_OTHER");
         }
     }
 
@@ -3766,6 +3850,151 @@ static void testSystemLifecycleTrackerAndAudioIntegration() {
     }
 }
 
+void testLoftMultiplatformDetectionAndPrivacy() {
+    // 1. detectLoftPlatform: iOS, Android DS (bool & string variants), Nintendo Switch, and 2-arg backward compatibility.
+    CHECK(app::detectLoftPlatform("iOS", false) == "iOS");
+    CHECK(app::detectLoftPlatform("iphoneos", false) == "iOS");
+    CHECK(app::detectLoftPlatform("ipados", true) == "iOS");
+    CHECK(app::detectLoftPlatform("Android", false) == "Android");
+    CHECK(app::detectLoftPlatform("Android", false, true) == "Android DS");
+    CHECK(app::detectLoftPlatform("Android DS", false) == "Android DS");
+    CHECK(app::detectLoftPlatform("android_ds", false) == "Android DS");
+    CHECK(app::detectLoftPlatform("android-ds", false) == "Android DS");
+    CHECK(app::detectLoftPlatform("Nintendo Switch", false) == "Nintendo Switch");
+    CHECK(app::detectLoftPlatform("nintendo_switch", false) == "Nintendo Switch");
+    CHECK(app::detectLoftPlatform("switch", false) == "Nintendo Switch");
+    CHECK(app::detectLoftPlatform("nx", true) == "Nintendo Switch");
+
+    // 2. reportPlatformName() & sticky hadSecondaryDisplay().
+    platform::forceHandheld(false);
+    CHECK(platform::reportPlatformName() == platform::platformName());
+    platform::forceHandheld(true);
+    if (platform::platformName() == "Linux") {
+        CHECK(platform::reportPlatformName() == "Steam Deck");
+    }
+    platform::forceHandheld(false);
+
+    platform::setSecondaryDisplayAttached(true);
+    CHECK(platform::isSecondaryDisplayAttached());
+    CHECK(platform::hadSecondaryDisplay());
+    platform::setSecondaryDisplayAttached(false);
+    CHECK(!platform::isSecondaryDisplayAttached());
+    CHECK(platform::hadSecondaryDisplay());
+    const bool stickyDual = platform::isSecondaryDisplayAttached() || platform::hadSecondaryDisplay();
+    CHECK(app::detectLoftPlatform("Android", false, stickyDual) == "Android DS");
+
+    // 3. Ephemeral hex clientSessionId format + strict feature allowlist + zero extra PII in payload.
+    unsigned char raw[16]{};
+    CHECK(platform::randomBytes(raw, sizeof(raw)));
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string sid;
+    sid.reserve(sizeof(raw) * 2);
+    for (unsigned char b : raw) {
+        sid.push_back(kHex[b >> 4]);
+        sid.push_back(kHex[b & 0x0Fu]);
+    }
+    CHECK(sid.size() == 32);
+    for (char ch : sid) {
+        CHECK((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'));
+    }
+
+    CHECK(app::isAllowedLoftFeature("gyro"));
+    CHECK(app::isAllowedLoftFeature("dualScreen"));
+    CHECK(app::isAllowedLoftFeature("trophySync"));
+    CHECK(!app::isAllowedLoftFeature("serialNumber"));
+    CHECK(!app::isAllowedLoftFeature("macAddress"));
+    CHECK(!app::isAllowedLoftFeature("xuid"));
+
+    app::LoftPresenceMeta meta;
+    meta.platform = "Android DS";
+    meta.subscription = "ultimate";
+    meta.screen = "loft";
+    meta.appVersion = "1.9.8";
+    meta.clientSessionId = sid;
+    meta.dualScreen = true;
+    meta.features = {
+        "gyro", "touch", "usbPad", "trophySync", "smartglass", "handheld",
+        "dualScreen", "hdr", "hevc", "mic", "loftMusic", "gyro",  // duplicate
+        "macAddress", "serialNumber", "xuid",
+    };
+    const json::Value payload = app::buildLoftPresencePayload(meta);
+    CHECK(payload["platform"].str() == "Android DS");
+    CHECK(payload["clientSessionId"].str() == sid);
+    CHECK(payload["dualScreen"].asBool() == true);
+    CHECK(payload["features"].size() == 11);
+    for (const auto& f : payload["features"].items()) {
+        CHECK(app::isAllowedLoftFeature(f.str()));
+    }
+    CHECK(!payload.has("xuid"));
+    CHECK(!payload.has("gamertag"));
+    CHECK(!payload.has("ip"));
+    CHECK(!payload.has("serial"));
+}
+
+static void testIssue820DetailSyncAndProductIdNormalization() {
+    ui::Fonts fonts;
+    ui::ImageCache images([] {});
+    ui::AppUi app(fonts, images);
+    app.setSubscription("");  // Free account
+
+    // 1. Open Details with lowercase Store BigId and stale purchasable=true / playable=false
+    ui::GameTile staleDetail;
+    staleDetail.productId = "c0n22p73qz60";
+    staleDetail.titleId = "DEADBYDEADLIGHT";
+    staleDetail.name = "Dead by Daylight";
+    staleDetail.playable = false;
+    staleDetail.purchasable = true;
+    app.showDetails(staleDetail);
+    CHECK(app.detailTile().productId == "C0N22P73QZ60");
+    CHECK(!app.isEffectivePlayable(app.detailTile()));
+
+    // 2. Catalog publish brings uppercase owned tile + Game Pass shelf tile -> detail_ syncs to playable!
+    ui::GameTile ownedTile;
+    ownedTile.productId = "C0N22P73QZ60";
+    ownedTile.titleId = "DEADBYDEADLIGHT";
+    ownedTile.name = "Dead by Daylight";
+    ownedTile.playable = true;
+    ownedTile.purchasable = false;
+
+    ui::GameTile gpShelfTile = ownedTile;
+    gpShelfTile.playable = false;
+    gpShelfTile.plan = xcloud::kPlanUltimate;
+
+    ui::GameRow row;
+    row.title = "Most Popular";
+    row.tiles = {gpShelfTile};
+
+    app.setCatalogState({row}, {ownedTile}, {}, true, false, {gpShelfTile}, {ownedTile}, false, 0, 0);
+    CHECK(app.detailTile().productId == "C0N22P73QZ60");
+    CHECK(app.detailTile().playable);
+    CHECK(!app.detailTile().purchasable);
+    CHECK(app.detailTile().plan == xcloud::kPlanUltimate);
+    CHECK(app.isEffectivePlayable(app.detailTile()));
+
+    // 3. Unowned Game Pass game opened with optimistic playable=true flips to locked when catalog arrives
+    ui::GameTile unownedOptimistic;
+    unownedOptimistic.productId = "9N9999999999";
+    unownedOptimistic.titleId = "SOMEGPGAME";
+    unownedOptimistic.name = "Some Game Pass Game";
+    unownedOptimistic.playable = true;
+    unownedOptimistic.purchasable = false;
+    app.showDetails(unownedOptimistic);
+    CHECK(app.detailTile().playable);
+
+    ui::GameTile unownedAuthoritative = unownedOptimistic;
+    unownedAuthoritative.playable = false;
+    unownedAuthoritative.purchasable = true;
+    unownedAuthoritative.plan = xcloud::kPlanPremium;
+    ui::GameRow gpRow;
+    gpRow.title = "Game Pass";
+    gpRow.tiles = {unownedAuthoritative};
+    app.setRows({gpRow});
+    CHECK(!app.detailTile().playable);
+    CHECK(app.detailTile().purchasable);
+    CHECK(app.detailTile().plan == xcloud::kPlanPremium);
+    CHECK(!app.isEffectivePlayable(app.detailTile()));
+}
+
 void runAppTests() {
     testVersions();
     testSessionOptions();
@@ -3789,4 +4018,6 @@ void runAppTests() {
     testPs4MemoryOptimizations();
     testSystemLifecycleTrackerAndAudioIntegration();
     testIssue767StatsQueueAndTextMutexIsolation();
+    testLoftMultiplatformDetectionAndPrivacy();
+    testIssue820DetailSyncAndProductIdNormalization();
 }

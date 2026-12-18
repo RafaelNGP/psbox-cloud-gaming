@@ -705,4 +705,8 @@ constexpr Column kFrench = {
     "Xbox Cloud Gaming n'a actuellement aucun serveur disponible pour ce jeu dans cette région (problème côté Xbox, pas PSBox). Réessayez plus tard ou changez de région dans Paramètres.", // XboxContentOffline
     "Le service Xbox Cloud Gaming a renvoyé une erreur interne du serveur au démarrage de la session (pas un bug de PSBox). Réessayez bientôt ou testez sur xbox.com/play.", // XboxServerError
     "Le jeu a été fermé par le serveur Xbox (%s), pas par PSBox. Essayez de le relancer.", // XboxGameClosedOnServer
+    "Multijoueur du Loft : compatible", // LoftMultiplayerConfirmed
+    "Multijoueur du Loft : à tester", // LoftMultiplayerPending
+    "Multijoueur du Loft : profil Xbox demandé au J2", // LoftMultiplayerProfilePrompt
+    "Compatible avec le Loft", // ModeLoftCompatible
 };

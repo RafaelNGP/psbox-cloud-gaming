@@ -4,6 +4,7 @@
 #include <cstdint>
 #include "ui/app_ui_internal.h"
 #include "ui/cloud_time.h"
+#include "ui/loft_multiplayer_compatibility.h"
 #include "loft/loft_screen.h"
 
 #include <algorithm>
@@ -1409,6 +1410,36 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
         fonts_.regular.drawTruncated(c, cats, margin, y, 24, textMaxW, kDim);
         y += fonts_.scaleMetric(44);
     }
+    const char* loftLabel = nullptr;
+    Color loftBadgeBg = rgba(34, 41, 46, 245);
+    Color loftBadgeFg = kWhite;
+    switch (loftMultiplayerCompatibility(g->productId)) {
+        case LoftMultiplayerStatus::Confirmed:
+            loftLabel = tr(Str::LoftMultiplayerConfirmed);
+            loftBadgeBg = rgba(17, 73, 45, 245);
+            loftBadgeFg = rgba(190, 245, 216);
+            break;
+        case LoftMultiplayerStatus::Pending:
+            loftLabel = tr(Str::LoftMultiplayerPending);
+            break;
+        case LoftMultiplayerStatus::ProfilePrompt:
+            loftLabel = tr(Str::LoftMultiplayerProfilePrompt);
+            loftBadgeBg = rgba(73, 49, 16, 245);
+            loftBadgeFg = rgba(255, 226, 170);
+            break;
+        case LoftMultiplayerStatus::Unlisted:
+            break;
+    }
+    if (loftLabel) {
+        constexpr int fontPx = 21;
+        constexpr int pad = 12;
+        const int badgeW = std::min(textMaxW, fonts_.semibold.measure(loftLabel, fontPx) + 2 * pad);
+        const int badgeH = fonts_.scaleMetric(34);
+        c.fillRect({margin, y, badgeW, badgeH}, loftBadgeBg, 7);
+        fonts_.semibold.drawTruncated(c, loftLabel, margin + pad, fonts_.semibold.centeredY(y, badgeH, fontPx),
+                                      fontPx, badgeW - 2 * pad, loftBadgeFg);
+        y += badgeH + 4;
+    }
     y += 10;
     const bool isModernWarfareIII = g->titleId == "CALLOFDUTYMODERNWARFAREIII";
     bool isFreePlayer = isFreeAccountLocked();
@@ -1417,6 +1448,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
     // Shorter for a free or purchasable game, whose page also has the hint and Play/price below.
     int descLines = !effectivePlayable && !g->playable && (isF2P || g->purchasable) ? 4 : 6;
     if (settings_.uiScale > 0) descLines = std::max(2, descLines - 1);
+    if (loftLabel) descLines = std::max(2, descLines - 1);
     const int descStep = fonts_.scaleMetric(34);
     for (const auto& line : fonts_.regular.wrap(g->description, 24, descMaxW, descLines)) {
         fonts_.regular.draw(c, line, margin, y, 24, kGray);
@@ -2139,6 +2171,18 @@ void AppUi::render(Canvas& c, uint64_t nowMs) {
         case Screen::Loft:
             if (loft_) {
                 loft_->update(nowMs);
+                if (loft_->showsHomeOnTv() && (!lastLoftTvFrame_ || nowMs - lastLoftTvFrame_ >= 1000)) {
+                    Canvas preview(kW, kH, kBg, 8);
+                    drawHome(preview, nowMs);
+                    hintRects_.clear();
+                    Image frame;
+                    frame.w = preview.bufferWidth();
+                    frame.h = preview.bufferHeight();
+                    frame.opaque = true;
+                    frame.px.assign(preview.data(), preview.data() + frame.w * frame.h);
+                    loft_->setTvFrame(std::move(frame));
+                    lastLoftTvFrame_ = nowMs;
+                }
                 loft_->render(c, nowMs);
                 drawLoftBackgroundProgress(c, nowMs);
                 if (loftDuringLaunch_) {

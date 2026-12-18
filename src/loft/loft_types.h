@@ -90,6 +90,9 @@ inline bool isConsolePropId(const std::string& id) {
     return id.rfind("console_", 0) == 0;
 }
 
+inline constexpr char kRackConsoleSlot[] = "rack_console";
+inline constexpr char kKartCartridgeId[] = "cartridge_kart";
+
 inline bool isGamepadPropId(const std::string& id) {
     return id.rfind("gamepad_", 0) == 0;
 }
@@ -257,6 +260,14 @@ struct AvatarConfig {
 
     bool operator==(const AvatarConfig& o) const = default;
 };
+struct LoftFriendVisit {
+    std::string xuid;
+    std::string gamertag;
+    AvatarConfig avatar;
+    bool online = false;
+    bool joinable = false;
+};
+
 
 struct KartStyle {
     ui::Color primaryColor = ui::rgba(230, 32, 32);
@@ -363,6 +374,7 @@ struct PlacedItem {
     ui::Color primaryColor = 0;   // 0 = original sprite default; non-zero = custom primary tint
     ui::Color secondaryColor = 0; // 0 = original sprite default; non-zero = custom secondary/neon tint
     bool closed = false;    // True when window curtain/blinds are closed
+    bool inRackConsoleSlot = false;
 };
 
 struct TrophyShowcaseSlot {

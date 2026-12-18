@@ -41,6 +41,7 @@ public:
     bool consumePendingWinGold(int& outGold); // Returns true once when human wins match (outGold = kPokerWinGold)
 
     std::function<uint32_t()> beginVerifiedMatch;
+    std::function<void()> onFirstHumanAction;
     void setOnlineRewards(bool enabled) { onlineRewards_ = enabled; }
     void setVerifiedReward(int reward) { verifiedReward_ = reward; }
     const std::vector<PokerAction>& replayMoves() const { return replayMoves_; }
@@ -83,6 +84,7 @@ private:
     std::array<AvatarConfig, 6> seatAvatars_{};
     std::array<ui::Image, 6> cachedAvatars_{};
     bool started_ = false;
+    bool humanActedInMatch_ = false;
     bool exitRequested_ = false;
     bool betDrawerOpen_ = false;
     bool compact43_ = false;

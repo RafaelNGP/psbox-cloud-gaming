@@ -49,6 +49,7 @@ public:
     void startChampionship(float introSeconds = 3.6f);
     std::function<uint32_t(KartDifficulty)> beginVerifiedCup;
     std::function<bool()> canStartCup;
+    std::function<void()> onFirstCupInput;
     void setOnlineRewards(bool enabled) { onlineRewards_ = enabled; }
     void setVerifiedReward(int reward) { verifiedReward_ = reward; rewardPending_ = false; }
     void setRewardPending(bool pending) { rewardPending_ = pending; }
@@ -95,8 +96,10 @@ private:
         unsigned repeats;
     };
     void recordReplay(int micros, int steering = 0, unsigned flags = 0);
+    void notifyCupInputIfNeeded(const KartInput& input);
     bool advanceCupRace();
     bool recordingCup_ = false;
+    bool cupEngaged_ = false;
     bool replayOverflow_ = false;
     bool onlineRewards_ = false;
     int verifiedReward_ = 0;

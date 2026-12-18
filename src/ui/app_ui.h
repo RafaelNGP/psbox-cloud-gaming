@@ -371,6 +371,7 @@ public:
     // The lists' background refresh: shown as a bar in "Your games" and the
     // search; `total` 0 = running, no measure yet.
     void setLoading(bool active, size_t done, size_t total);
+    bool loading() const;
     // What each tab's search looks through.
     void setSearchPools(std::vector<GameTile> gamePass, std::vector<GameTile> library);
     // Measured round trip to each region, ms (shown in Settings).
@@ -387,9 +388,13 @@ public:
     void resetStorePrices();
     // Saved preferences: hidden games, the "Your games" order, favorites, and wishlist.
     void setPrefs(const std::vector<std::string>& hidden, LibrarySort sort, const std::vector<std::string>& favorites = {}, const std::vector<std::string>& wishlist = {});
-    // Asks for achievements of the open details page game; empty if not wanted
+    // Asks for achievements of the open details page or active stream game; empty if not wanted
     std::string achievementsWanted(uint64_t nowMs);
+    bool hasTitleAchievements(const std::string& xboxTitleId) const;
+    std::string achievementIconRemoteUrl(const std::string& xboxTitleId, const std::string& achId) const;
     void setTitleAchievements(const std::string& xboxTitleId, const xcloud::TitleAchievements& ach);
+    void setTitleAchievementsError(const std::string& xboxTitleId, const std::string& err);
+    void fillAchievementsJson(json::Value& out, bool forceRefresh = false);
     std::string tileName(const std::string& productId) const;
     void toggleWishlist(const GameTile& tile, UiEvent& ev);
     // Games to buy on screen (or about to be) whose price hasn't been asked
@@ -439,7 +444,9 @@ public:
     bool loftEnabled() const;
     static constexpr uint64_t kQueuedLoftFadeMs = 240;
     void showStreaming();
+    bool isLoftTvActive() const;
     void showError(const std::string& message, const std::string& url = {});
+    std::string errorMessage() const;
     // A game that could not start but may on another try (a free game got
     // on the phone meanwhile): Cross plays it again, Circle opens its page.
     void showPlayError(const std::string& message, const GameTile& game, const std::string& url = {});
@@ -573,6 +580,9 @@ public:
     bool isCompact43() const { return compact43_; }
     bool isFullFrameMinigame() const;
     void fillMinigameJson(json::Value& out) const;
+    void fillCompanionJson(json::Value& out) const;
+    void deduplicatedPlaytimeStats(const std::map<std::string, uint64_t>& titlePlaytime,
+                                   uint64_t& outTotalSeconds, size_t& outPlayedGames) const;
     bool handleMinigameAction(const json::Value& body);
     bool renderTcgCardPng(const std::string& cardId, bool foil, bool fullArt,
                           int atk, int hp, int maxHp, std::string& outPng) const;
@@ -804,7 +814,7 @@ private:
     bool filterFree_ = false, filterCheapest_ = false, filterMouseKeyboard_ = false, filterWishlist_ = false;
     int filterPlan_ = 0;      // 0 My plan, 1 Ultimate, 2 Premium, 3 Essential, 4 All plans
     int filterConsole_ = 0;   // 0 all, 1 Series X|S, 2 Xbox One, 3 Xbox 360
-    int filterMode_ = 0;      // 0 all, single, online multiplayer, online co-op, local
+    int filterMode_ = 0;      // 0 all, 1–4 Xbox play modes, 5 confirmed Loft multiplayer
     std::string filterGenre_;  // empty: all
     int filterLanguage_ = 0;  // 0 any, 1 subtitles (or menus) in the app's language, 2 audio
     int filterPublisher_ = 0; // 0 all, 1 Xbox/Bethesda, 2 EA, 3 Ubisoft, etc.
@@ -937,6 +947,7 @@ private:
     uint64_t heroSince_ = 0;    // when heroUrl_ became the wanted one
     uint64_t heroShownAt_ = 0;  // when its image first drew (0: not yet)
     uint64_t lastRender_ = 0;
+    uint64_t lastLoftTvFrame_ = 0;
     bool animating_ = false;
     std::map<std::string, app::GameProfile> perGameSettings_;
     bool gameSettingsOpen_ = false;
@@ -948,10 +959,13 @@ private:
     void drawGameSettings(Canvas& c);
     std::set<std::string> wishlist_;
     std::map<std::string, xcloud::TitleAchievements> achievements_;
+    std::map<std::string, std::string> achievementErrors_;
     std::string achievementsAskedFor_;
     uint64_t achievementsAskedAt_ = 0;
+    bool achRefreshRequested_ = false;
     bool achievementsOpen_ = false;
     int achScroll_ = 0;
+    std::string resolveActiveXboxTitleIdLocked();
     int detailButtonFocus_ = 0;  // 0 = Play / Claim, 1 = Achievements
     Rect playRect_{}, achRect_{}, claimRect_{};
     std::string webUrl_;
@@ -999,6 +1013,14 @@ private:
 
     void syncActiveBaseFromWalletLocked(const xc::loft::LoftWallet& wallet);
     std::string resolvedLoftProfilePathLocked() const;
+    int activeUsageSecondsCachedLocked() const;
+    struct PlaytimeEntry {
+        std::string name;
+        uint64_t seconds = 0;
+    };
+    void computePlaytimeSummaryLocked(const std::map<std::string, uint64_t>& titlePlaytime,
+                                      uint64_t& outTotalSeconds, size_t& outPlayedGames,
+                                      std::vector<PlaytimeEntry>* outTopPlayed) const;
     std::string activeUsageLabelLocked() const;
     int recordActiveUsageMsLocked(uint64_t elapsedMs);
     void flushActiveUsageLocked();
@@ -1008,11 +1030,14 @@ private:
     void enterQueueLoftLocked(std::function<void()>& outNudge);
     bool launchQueued_ = false;
     bool loftDuringLaunch_ = false;
+    bool loftTvActive_ = false;
     bool compact43_ = false;
     bool dualScreen_ = false;
     uint64_t queuedLoftFadeStart_ = 0;
     void leaveLoftIfOpenLocked();
+    bool returnFromLoftTvLocked();
     void closeLoftLocked();
+    void finishLoftInputLocked();
     UiEvent handleLocked(const NavInput& in, std::unique_lock<std::mutex>& lock, std::function<void()>& outNudge);
     mutable std::vector<std::pair<int, Rect>> hintRects_;
 };

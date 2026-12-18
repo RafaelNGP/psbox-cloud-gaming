@@ -631,6 +631,7 @@ void KartUi::openMainMenu(const AvatarConfig& playerAvatar,
     podiumAnimSec_ = 0.0f;
     physicsAccumSec_ = 0.0f;
     recordingCup_ = false;
+    cupEngaged_ = false;
     replayOverflow_ = false;
     camHeadingInit_ = false;
     pendingInput_ = KartInput{};
@@ -709,6 +710,7 @@ void KartUi::startNewRace(const AvatarConfig& playerAvatar,
     lapStartSec_ = 0.0f;
     bestLapSec_ = 0.0f;
     recordingCup_ = false;
+    cupEngaged_ = false;
     replayOverflow_ = false;
     pendingInput_ = KartInput{};
     skidMarks_.clear();
@@ -750,6 +752,16 @@ std::string KartUi::serializedReplay() const {
     return output;
 }
 
+void KartUi::notifyCupInputIfNeeded(const KartInput& input) {
+    if (cupEngaged_ || !engine_.isCupMode() || engine_.isIntro() || screen_ != KartScreen::Racing || paused_) return;
+    const bool hasInput = input.accelerate || input.brakeOrReverse || std::fabs(input.steer) >= 0.08f ||
+                          input.useItem || input.drift;
+    if (hasInput) {
+        cupEngaged_ = true;
+        if (onFirstCupInput) onFirstCupInput();
+    }
+}
+
 bool KartUi::advanceCupRace() {
     if (!engine_.advanceToNextCupRace()) return false;
     physicsAccumSec_ = 0.0f;
@@ -771,6 +783,7 @@ void KartUi::startChampionship(float introSeconds) {
     const uint32_t serverSeed = beginVerifiedCup ? beginVerifiedCup(selectedDifficulty_) : 0;
     if (onlineRewards_ && !serverSeed) return;
     recordingCup_ = serverSeed != 0;
+    cupEngaged_ = false;
     replayOverflow_ = false;
     replayRuns_.clear();
     verifiedReward_ = 0;
@@ -1065,6 +1078,7 @@ void KartUi::update(float dtSeconds) {
                                    (stepInput.drift ? 8u : 0u);
             recordReplay(kFixedStepMicros, steering, flags);
         }
+        notifyCupInputIfNeeded(stepInput);
         engine_.step(kFixedStepSec, stepInput);
         pendingInput_.useItem = false;
     }
@@ -1399,6 +1413,7 @@ void KartUi::handleInput(const ui::NavInput& nav) {
     if (nav.l1 || nav.square) {
         pendingInput_.useItem = true;
     }
+    notifyCupInputIfNeeded(pendingInput_);
 }
 
 ui::Rect KartUi::touchControlRect(TouchControl control, const ui::Rect& box) {

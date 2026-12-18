@@ -705,4 +705,8 @@ constexpr Column kEnglish = {
     "Xbox Cloud Gaming currently has no servers available for this game in this region (service-side issue, not PSBox). Try again later or switch regions in Settings.", // XboxContentOffline
     "Xbox Cloud Gaming returned a server-side error while starting the session (not a PSBox bug). Try again shortly or test the game at xbox.com/play.", // XboxServerError
     "The game was closed by the Xbox server (%s), not by PSBox. Try starting it again.", // XboxGameClosedOnServer
+    "Loft multiplayer: compatible", // LoftMultiplayerConfirmed
+    "Loft multiplayer: pending test", // LoftMultiplayerPending
+    "Loft multiplayer: P2 prompted for an Xbox profile", // LoftMultiplayerProfilePrompt
+    "Loft compatible", // ModeLoftCompatible
 };

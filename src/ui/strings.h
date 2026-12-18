@@ -714,6 +714,10 @@ enum class Str {
     XboxContentOffline,
     XboxServerError,
     XboxGameClosedOnServer,  // "%s" = server code (e.g. 0x00000000)
+    LoftMultiplayerConfirmed,
+    LoftMultiplayerPending,
+    LoftMultiplayerProfilePrompt,
+    ModeLoftCompatible,
     Count
 };
 

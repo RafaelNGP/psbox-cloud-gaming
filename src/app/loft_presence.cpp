@@ -2,13 +2,19 @@
 #include "app/loft_presence.h"
 #include "app/app_state.h"
 #include "app/autoplay.h"
+#include "app/shell.h"
+#include "app/web_server.h"
 #include "app/worker_internal.h"
+#include "input/pad_usb.h"
 #include "net/http.h"
 #include "platform/platform.h"
+#include "platform/secondary_display.h"
 #include "util/fs.h"
 #include "util/json.h"
 #include "util/log.h"
+#include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <mutex>
 
@@ -33,9 +39,49 @@ bool configured = false;
 bool hasLastMeta = false;
 LoftPresenceMeta lastSentMeta{};
 
+const std::string& loftClientSessionId() {
+    static const std::string id = [] {
+        unsigned char raw[16]{};
+        if (!platform::randomBytes(raw, sizeof(raw))) {
+            uint64_t a = platform::nowUs() ^ 0x9E3779B97F4A7C15ULL;
+            uint64_t b = reinterpret_cast<std::uintptr_t>(&raw) ^ 0xBF58476D1CE4E5B9ULL;
+            for (int i = 0; i < 8; ++i) {
+                a ^= a << 13; a ^= a >> 7; a ^= a << 17;
+                b ^= b << 7; b ^= b >> 9;
+                raw[i] = static_cast<unsigned char>((a >> (i * 8)) & 0xFFu);
+                raw[8 + i] = static_cast<unsigned char>((b >> (i * 8)) & 0xFFu);
+            }
+        }
+        static constexpr char kHex[] = "0123456789abcdef";
+        std::string out;
+        out.reserve(sizeof(raw) * 2);
+        for (unsigned char byte : raw) {
+            out.push_back(kHex[byte >> 4]);
+            out.push_back(kHex[byte & 0x0Fu]);
+        }
+        return out;
+    }();
+    return id;
+}
+
+std::string effectiveLoftPlatformHeader(const LoftPresenceMeta& meta) {
+    if (!meta.platform.empty()) return meta.platform;
+    const bool dual = platform::isSecondaryDisplayAttached() || platform::hadSecondaryDisplay();
+    std::string p = detectLoftPlatform(platform::platformName(), platform::isHandheld(), dual);
+    return !p.empty() ? p : platform::reportPlatformName();
+}
+
+std::string loftUserAgent(const std::string& plat) {
+    return std::string("PSBox-Cloud-Gaming/") + XC_APP_VERSION + " (" + plat + ")";
+}
+
 LoftPresenceMeta collectPresenceMeta() {
     LoftPresenceMeta meta;
-    meta.platform = detectLoftPlatform(platform::platformName(), platform::isHandheld());
+    const bool handheld = platform::isHandheld();
+    const bool dualScreen = platform::isSecondaryDisplayAttached() || platform::hadSecondaryDisplay();
+    meta.dualScreen = dualScreen;
+    meta.platform = detectLoftPlatform(platform::platformName(), handheld, dualScreen);
+    meta.clientSessionId = loftClientSessionId();
 
     std::string rawSub;
     ui::GameTile playTile;
@@ -62,6 +108,36 @@ LoftPresenceMeta collectPresenceMeta() {
         const bool remotePlay = playTile.homeConsole || g_playingHome.load(std::memory_order_relaxed);
         meta.streamGame = formatLoftStreamGame(playTile.name, playTile.titleId, remotePlay);
     }
+
+    bool gyroOn = false;
+    bool trophySyncOn = false;
+    bool micOn = false;
+    {
+        std::lock_guard<std::mutex> lock(g_settingsMutex);
+        gyroOn = g_settings.gyroMode != 0;
+        trophySyncOn = shell::caps().console && g_settings.syncTrophies;
+        micOn = g_settings.micEnabled;
+    }
+    bool usbPadOn = false;
+    for (int p = 0; p < input::kMaxPads; ++p) {
+        if (!input::usbPadNameFor(p).empty()) {
+            usbPadOn = true;
+            break;
+        }
+    }
+    const bool smartglassOn = g_webServer && g_webServer->isRunning();
+    const bool loftMusicOn = g_ui && g_ui->loftEnabled() && meta.screen == "loft";
+
+    if (gyroOn) meta.features.emplace_back("gyro");
+    if (platform::hasTouchscreen()) meta.features.emplace_back("touch");
+    if (usbPadOn) meta.features.emplace_back("usbPad");
+    if (trophySyncOn) meta.features.emplace_back("trophySync");
+    if (smartglassOn) meta.features.emplace_back("smartglass");
+    if (handheld) meta.features.emplace_back("handheld");
+    if (dualScreen) meta.features.emplace_back("dualScreen");
+    if (micOn) meta.features.emplace_back("mic");
+    if (loftMusicOn) meta.features.emplace_back("loftMusic");
+    if (meta.features.size() > 16) meta.features.resize(16);
     return meta;
 }
 
@@ -79,7 +155,11 @@ std::string refreshSessionToken(const std::string& expectedXuid, const std::stri
     net::Request request;
     request.method = "POST";
     request.url = std::string(PSBOX_LOFT_ECONOMY_ORIGIN) + "/v1/session";
-    request.headers = {{"Authorization", xblAuth}, {"Content-Type", "application/json"}};
+    const std::string plat = effectiveLoftPlatformHeader(meta);
+    request.headers = {{"Authorization", xblAuth},
+                       {"Content-Type", "application/json"},
+                       {"User-Agent", loftUserAgent(plat)},
+                       {"X-PSBox-Platform", plat}};
     request.body = buildLoftPresencePayload(meta).dump();
     configureTransport(request);
     request.timeoutMs = 5000;
@@ -141,6 +221,9 @@ json::Value sendEdit(json::Value edit) {
     const bool tcgOnline = edit.has("tcgOnline");
     if (uno || poker || kart || tcg || tcgOnline) {
         edit = json::Value(edit[uno ? "uno" : poker ? "poker" : kart ? "kart" : tcg ? "tcg" : "tcgOnline"]);
+        if ((uno || poker || kart || tcg) && !edit.has("match") && !edit.has("request_id")) {
+            edit.set("request_id", id);
+        }
     } else {
         edit.set("request_id", id);
     }
@@ -157,7 +240,11 @@ json::Value sendEdit(json::Value edit) {
                    : tcg        ? "/v1/tcg"
                    : tcgOnline  ? "/v1/tcg/online"
                                 : "/v1/edit");
-    request.headers = {{"Authorization", "Bearer " + bearer}, {"Content-Type", "application/json"}};
+    const std::string plat = effectiveLoftPlatformHeader(meta);
+    request.headers = {{"Authorization", "Bearer " + bearer},
+                       {"Content-Type", "application/json"},
+                       {"User-Agent", loftUserAgent(plat)},
+                       {"X-PSBox-Platform", plat}};
     configureTransport(request);
     const bool kartFinish = kart && edit.has("replay");
     request.timeoutMs = (checkout || kartFinish) ? 10000 : 2500;
@@ -183,7 +270,10 @@ json::Value sendEdit(json::Value edit) {
         }
         bearer = refreshSessionToken(currentOwner, xblAuth, meta);
         if (!bearer.empty()) {
-            request.headers = {{"Authorization", "Bearer " + bearer}, {"Content-Type", "application/json"}};
+            request.headers = {{"Authorization", "Bearer " + bearer},
+                               {"Content-Type", "application/json"},
+                               {"User-Agent", loftUserAgent(plat)},
+                               {"X-PSBox-Platform", plat}};
             reply = net::perform(request);
         }
     }
@@ -229,8 +319,11 @@ PresenceReply fetchPresence(const std::string& xuid, const std::string& bearer, 
     net::Request request;
     request.method = "POST";
     request.url = std::string(PSBOX_LOFT_ECONOMY_ORIGIN) + (bearer.empty() ? "/v1/session" : "/v1/presence");
+    const std::string plat = effectiveLoftPlatformHeader(meta);
     request.headers = {{"Authorization", bearer.empty() ? xbox : "Bearer " + bearer},
-                       {"Content-Type", "application/json"}};
+                       {"Content-Type", "application/json"},
+                       {"User-Agent", loftUserAgent(plat)},
+                       {"X-PSBox-Platform", plat}};
     request.body = buildLoftPresencePayload(meta).dump();
     configureTransport(request);
     request.timeoutMs = 6000;
@@ -255,6 +348,67 @@ PresenceReply fetchPresence(const std::string& xuid, const std::string& bearer, 
     return PresenceReply{xuid, bearer, bearer};
 }
 
+}
+
+bool loftRtcAccountReady() {
+    std::lock_guard<std::mutex> lock(g_presenceMutex);
+    return !owner.empty() && !token.empty();
+}
+
+json::Value requestLoftRtc(const json::Value& payload) {
+    std::string xuid, xbox;
+    {
+        std::lock_guard<std::mutex> lock(g_argMutex);
+        xuid = g_xuid;
+        xbox = g_xblAuth;
+    }
+    if (xuid.empty() || xbox.empty() || !*PSBOX_LOFT_ECONOMY_ORIGIN) return {};
+
+    std::string bearer;
+    LoftPresenceMeta meta;
+    {
+        std::lock_guard<std::mutex> lock(g_presenceMutex);
+        if (owner != xuid) return {};
+        bearer = token;
+        meta = lastSentMeta;
+    }
+
+    net::Request request;
+    request.method = "POST";
+    request.url = std::string(PSBOX_LOFT_ECONOMY_ORIGIN) + "/v1/loft-rtc";
+    request.timeoutMs = 6000;
+    request.body = payload.dump();
+    configureTransport(request);
+    const auto send = [&](const std::string& sessionToken) {
+        request.headers = {{"Authorization", "Bearer " + sessionToken},
+                           {"Content-Type", "application/json"},
+                           {"User-Agent", loftUserAgent(effectiveLoftPlatformHeader(meta))}};
+        const auto action = payload["action"].asString();
+        if (action == "friends" || action == "join_friend" ||
+            (action == "visit_preference" && payload["allow"].asBool())) {
+            request.headers.emplace_back("X-PSBox-Xbox-Authorization", xbox);
+        }
+        return net::perform(request);
+    };
+    if (bearer.empty()) bearer = refreshSessionToken(xuid, xbox, meta);
+    if (bearer.empty()) return {};
+    auto response = send(bearer);
+    if (response.status == 401) {
+        bearer = refreshSessionToken(xuid, xbox, meta);
+        if (bearer.empty()) return {};
+        response = send(bearer);
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(g_argMutex);
+        if (g_xuid != xuid) return {};
+    }
+    auto result = json::parse(response.body);
+    if (response.ok() && result && result->isObject()) return std::move(*result);
+    auto failure = json::Value::object();
+    failure.set("httpStatus", response.status);
+    if (result && (*result)["error"].isString()) failure.set("error", (*result)["error"].str());
+    return failure;
 }
 
 void pollLoftPresence() {

@@ -904,7 +904,8 @@ void drawRainWindowBackdrop(ui::Canvas& canvas, ui::Rect hole, float nowSeconds,
     }
 }
 
-void drawTvWallScreenOverlay(ui::Canvas& canvas, const std::string& catalogId, ui::Rect dst, float nowSeconds, uint8_t alpha) {
+void drawTvWallScreenOverlay(ui::Canvas& canvas, const std::string& catalogId, ui::Rect dst, float nowSeconds, uint8_t alpha,
+                             const ui::Image* frame = nullptr) {
     if (dst.w <= 16 || dst.h <= 12 || alpha == 0) return;
     // Per-model inner screen ratios matching our 3 pixel-perfect TV masters
     int bx0 = (dst.w * 5) / 320;
@@ -925,6 +926,15 @@ void drawTvWallScreenOverlay(ui::Canvas& canvas, const std::string& catalogId, u
         bh  = std::max(6, (dst.h * 158) / 192);
     }
     const ui::Rect bezel{dst.x + bx0, dst.y + by0, bw, bh};
+    if (frame && frame->w > 0 && frame->h > 0) {
+        canvas.fillRect(bezel, applyAlpha(ui::rgba(5, 8, 9), alpha));
+        const int width = std::min(bezel.w, bezel.h * frame->w / frame->h);
+        const int height = width * frame->h / frame->w;
+        drawScaledImage(canvas, *frame, {bezel.x + (bezel.w - width) / 2,
+                                         bezel.y + (bezel.h - height) / 2, width, height}, alpha);
+        return;
+    }
+
 
     // Cool TV glow around screen & dark glowing dashboard inside screen
     canvas.gradientV(bezel,
@@ -2605,8 +2615,9 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
                                        int tilePx,
                                        float nowSeconds,
                                        uint8_t alpha,
-                                       uint8_t activeTableSides, ui::Rect rugFootprint) {
-    if (tilePx <= 0 || alpha == 0) return;
+                                       uint8_t activeTableSides, ui::Rect rugFootprint,
+                                       const ui::Image* tvFrame, const char* tvChannel) {
+    if (tilePx <= 0 || alpha == 0 || item.inRackConsoleSlot) return;
 
     const auto [dw, dh] = rotatedItemDims(item.catalogId, item.rot);
     const int footW = dw * tilePx;
@@ -2740,8 +2751,17 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
         const int dstBotY = screenY + static_cast<int>(std::round(botOffsetTiles * tilePx));
         dst = {dstX, dstBotY - dstH, dstW, dstH};
         drawScaledImage(canvas, *spr, dst, alpha, false);
-        if (item.usesLeft > 0) {
-            drawTvWallScreenOverlay(canvas, id, dst, nowSeconds, alpha);
+        if (item.usesLeft > 0 || tvFrame) {
+            drawTvWallScreenOverlay(canvas, id, dst, nowSeconds, alpha, tvFrame);
+        }
+        if (fonts && tvChannel) {
+            constexpr int textSize = 24;
+            const int labelWidth = fonts->semibold.measure(tvChannel, textSize) + 32;
+            const ui::Rect label{dst.x + (dst.w - labelWidth) / 2, dst.y + dst.h + 12, labelWidth, 38};
+            canvas.fillRect(label, ui::rgba(22, 28, 40, 224), 10);
+            fonts->semibold.draw(canvas, tvChannel, label.x + 16,
+                                 fonts->semibold.centeredY(label.y, label.h, textSize),
+                                 textSize, ui::rgba(255, 255, 255));
         }
     } else if (id == "trophy_wall") {
         // Wall-mounted illuminated trophy showcase (~0.78x = ~125 world px wide) hanging cleanly above the baseboard
@@ -2763,32 +2783,17 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
         dst = {dstX, anchorBotY - dstH, dstW, dstH};
         drawScaledImage(canvas, *spr, dst, alpha, flipX);
         if (id == "tv_rack") {
-            // Code-driven tech LEDs: Soundbar cyan status LED + VHS retro green digital clock
-            const float pulse = 0.68f + 0.32f * std::sin(nowSeconds * 2.2f);
-            const uint8_t ledA = static_cast<uint8_t>(std::round(225.0f * pulse));
-            const int sbX = dst.x + static_cast<int>(std::round(dst.w * 0.625f));
-            const int sbY = dst.y + static_cast<int>(std::round(dst.h * 0.532f));
-            const int ledSz = std::max(2, dst.w / 96);
-            canvas.fillRect({sbX, sbY, ledSz, ledSz}, applyAlpha(ui::rgba(72, 224, 255, ledA), alpha));
-
-            const int ckX = dst.x + static_cast<int>(std::round(dst.w * 0.583f));
-            const int ckY = dst.y + static_cast<int>(std::round(dst.h * 0.726f));
-            const int ckW = std::max(5, static_cast<int>(std::round(dst.w * 0.038f)));
-            const int ckH = std::max(2, static_cast<int>(std::round(dst.h * 0.036f)));
-            const ui::Color vfdGreen = applyAlpha(ui::rgba(46, 232, 132, 230), alpha);
-            const int digW = std::max(1, ckW / 6);
-            canvas.fillRect({ckX + 1, ckY, digW, ckH}, vfdGreen);
-            canvas.fillRect({ckX + 1 + digW + 1, ckY, digW, ckH}, vfdGreen);
-            if (static_cast<int>(std::floor(nowSeconds * 2.0f)) % 2 == 0) {
-                canvas.fillRect({ckX + ckW / 2, ckY, 1, std::max(1, ckH / 2)}, vfdGreen);
+            if (const PlacedItem* console = map.findRackConsole(item.uid)) {
+                if (const ui::Image* art = getEmbeddedSprite(console->catalogId)) {
+                    const int maxW = std::max(1, dst.w * 36 / 100);
+                    const int maxH = std::max(1, dst.h * 43 / 100);
+                    const int w = std::min(maxW, maxH * art->w / std::max(1, art->h));
+                    const int h = std::max(1, w * art->h / std::max(1, art->w));
+                    drawScaledImage(canvas, *art, {dst.x + (dst.w - w) / 2,
+                                                  dst.y + dst.h * 84 / 100 - h, w, h},
+                                    alpha, false);
+                }
             }
-            canvas.fillRect({ckX + ckW - 2 * digW - 2, ckY, digW, ckH}, vfdGreen);
-            canvas.fillRect({ckX + ckW - digW - 1, ckY, digW, ckH}, vfdGreen);
-
-            const int pwrX = dst.x + static_cast<int>(std::round(dst.w * 0.376f));
-            const int pwrY = dst.y + static_cast<int>(std::round(dst.h * 0.793f));
-            canvas.fillRect({pwrX, pwrY, std::max(2, ledSz), std::max(1, ledSz - 1)},
-                            applyAlpha(ui::rgba(220, 235, 92, 210), alpha));
         }
     } else if (id == "arcade_kart") {
         // Compact PSBox Kart arcade (~48 x 92 world px): controls at waist/hands, screen at avatar eye level!
@@ -3775,7 +3780,10 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
                               float nowSeconds,
                               bool showGrid,
                               const GhostPlacementPreview& ghost,
-                              const std::unordered_map<std::string, uint8_t>* activeTableSides, bool inventoryOpen, const PlacedItem* pickup, bool showInteraction) {
+                              const std::unordered_map<std::string, uint8_t>* activeTableSides, bool inventoryOpen, const PlacedItem* pickup, bool showInteraction,
+                              const ui::Image* tvFrame, const LoftPeerAvatar* peer,
+                              const char* interactionLabel, const PlacedItem* focusedTv,
+                              const char* tvChannel) {
     if (canvas.width() <= 0 || canvas.height() <= 0) return;
 
     canvas.clear(ui::rgba(0x14, 0x18, 0x22));
@@ -3916,10 +3924,12 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
     for (const PlacedItem& it : items) {
         const FurnitureSpec* spec = findFurnitureSpec(it.catalogId);
         if (spec && spec->placement == PlacementType::Window) {
+            const bool tvFocused = &it == focusedTv;
+            const ui::Image* attachedFrame = isWallTvId(it.catalogId) && it.usesLeft > 0 ? tvFrame : nullptr;
             drawPlacedFurniture(canvas, &fonts, it, map, activeStyle,
                                 worldToScreenX(static_cast<float>(it.tx * kTileSize)),
                                 worldToScreenY(static_cast<float>(it.ty * kTileSize)),
-                                tilePx, nowSeconds);
+                                tilePx, nowSeconds, 255, 0, {}, attachedFrame, tvFocused ? tvChannel : nullptr);
         }
     }
 
@@ -3942,6 +3952,7 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
         bool isAvatar = false;
         bool isDeferredHeldOverlay = false;
         const PlacedItem* item = nullptr;
+        bool isPeer = false;
     };
 
     std::vector<RenderEntry> drawList;
@@ -4015,6 +4026,7 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
         }
     }
     drawList.push_back({avatarSortY, avatarSubLayer, true, false, nullptr});
+    if (peer) drawList.push_back({peer->y + 4.0f, 0, false, false, nullptr, true});
 
     // When seated behind/beside a table or counter whose sortY > avatarSortY (North, West, or East seats),
     // keep legs naturally tucked UNDER the table while drawing the holding/eating hand + drink/food OVER the table!
@@ -4200,6 +4212,11 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
                                   sittingOnSingleSeat,
                                   false,
                                   true);
+        } else if (e.isPeer) {
+            const int x = worldToScreenX(peer->x);
+            const int y = worldToScreenY(peer->y);
+            drawModularAvatar(canvas, &fonts, x, y, effZoom, peer->config, peer->facing,
+                              peer->animPhase, peer->moving, peer->sitting);
         } else if (e.item) {
             uint8_t sides = 0;
             if (activeTableSides && isCardGameId(e.item->catalogId) && !e.item->parentUid.empty()) {
@@ -4294,12 +4311,17 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
             if (const auto* spec = findFurnitureSpec(pickup->catalogId))
                 drawInteractionBalloon(canvas, fonts, avScreenX, avHeadTopY, std::string(loftText("Recolher ")) + spec->name, true);
         }
+    } else if (showInteraction && !showGrid && interactionLabel) {
+        if (*interactionLabel) {
+            drawInteractionBalloon(canvas, fonts, avScreenX, avHeadTopY, interactionLabel);
+        }
     } else if (showInteraction && player.isSitting() && !showGrid) {
         if (const auto* seat = map.findPlacedByUid(player.sittingOnUid())) {
             const auto game = map.gameAtSeat(*seat);
             if (!game.empty())
                 drawInteractionBalloon(canvas, fonts, avScreenX, avHeadTopY,
-                                      game == "game_uno" ? "Jogar UM" : game == "game_poker" ? "Jogar Poker" : "Jogar PSBox TCG");
+                                      loftText(game == "game_uno" ? "Jogar UM" :
+                                               game == "game_poker" ? "Jogar Poker" : "Jogar PSBox TCG"));
         }
     } else if (showInteraction && !showGrid) {
         if (const PlacedItem* near = player.checkInteraction(map, true)) {

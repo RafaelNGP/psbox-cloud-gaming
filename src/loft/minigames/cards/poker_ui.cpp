@@ -427,6 +427,7 @@ void PokerUi::startNewMatch(const AvatarConfig& humanAvatar,
                             uint32_t seed) {
     const uint32_t serverSeed = beginVerifiedMatch ? beginVerifiedMatch() : 0;
     recording_ = serverSeed != 0;
+    humanActedInMatch_ = false;
     replayMoves_.clear();
     verifiedReward_ = 0;
     engine_.reseed(recording_ ? serverSeed : seed);
@@ -445,8 +446,14 @@ void PokerUi::startNewMatch(const AvatarConfig& humanAvatar,
 }
 
 void PokerUi::recordAction(int seat, PokerAction action) {
-    if (engine_.submitAction(seat, action) && recording_) {
-        replayMoves_.push_back(action);
+    if (engine_.submitAction(seat, action)) {
+        if (recording_) {
+            replayMoves_.push_back(action);
+        }
+        if (seat == 0 && !humanActedInMatch_) {
+            humanActedInMatch_ = true;
+            if (onFirstHumanAction) onFirstHumanAction();
+        }
     }
 }
 

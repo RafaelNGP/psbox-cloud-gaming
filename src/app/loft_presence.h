@@ -6,6 +6,7 @@
 #include <cctype>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace xc::app {
 
@@ -16,10 +17,16 @@ struct LoftPresenceMeta {
     std::string streamGame;
     std::string screen;
     std::string appVersion;
+    std::string clientSessionId;
+    bool dualScreen = false;
+    std::vector<std::string> features;
 
     bool operator==(const LoftPresenceMeta& o) const {
         return platform == o.platform && subscription == o.subscription &&
-               streaming == o.streaming && streamGame == o.streamGame && screen == o.screen && appVersion == o.appVersion;
+               streaming == o.streaming && streamGame == o.streamGame &&
+               screen == o.screen && appVersion == o.appVersion &&
+               clientSessionId == o.clientSessionId && dualScreen == o.dualScreen &&
+               features == o.features;
     }
     bool operator!=(const LoftPresenceMeta& o) const { return !(*this == o); }
 };
@@ -48,7 +55,7 @@ inline std::string loftTrimCollapsed(std::string_view raw, size_t maxBytes) {
     return out;
 }
 
-inline std::string detectLoftPlatform(std::string_view rawPlatform, bool handheld) {
+inline std::string detectLoftPlatform(std::string_view rawPlatform, bool handheld, bool dualScreen = false) {
     std::string key;
     key.reserve(rawPlatform.size());
     for (unsigned char ch : rawPlatform) key.push_back(static_cast<char>(std::tolower(ch)));
@@ -58,8 +65,22 @@ inline std::string detectLoftPlatform(std::string_view rawPlatform, bool handhel
     if (key == "linux") return handheld ? "Steam Deck" : "Linux";
     if (key == "macos") return "macOS";
     if (key == "windows" || key == "win32") return "Windows";
-    if (key == "android") return "Android";
+    if (key == "android ds" || key == "android_ds" || key == "android-ds") return "Android DS";
+    if (key == "android") return dualScreen ? "Android DS" : "Android";
+    if (key == "ios" || key == "iphoneos" || key == "ipados") return "iOS";
+    if (key == "nintendo switch" || key == "nintendo_switch" || key == "switch" || key == "nx") return "Nintendo Switch";
     return {};
+}
+
+inline bool isAllowedLoftFeature(std::string_view feature) {
+    static constexpr std::string_view kAllowed[] = {
+        "gyro", "touch", "usbPad", "trophySync", "smartglass",
+        "handheld", "dualScreen", "hdr", "hevc", "mic", "loftMusic",
+    };
+    for (auto allowed : kAllowed) {
+        if (feature == allowed) return true;
+    }
+    return false;
 }
 
 inline std::string normalizeLoftSubscription(std::string_view rawSubscription) {
@@ -99,6 +120,23 @@ inline json::Value buildLoftPresencePayload(const LoftPresenceMeta& meta) {
     if (!meta.appVersion.empty()) payload.set("appVersion", meta.appVersion);
     if (!meta.platform.empty()) payload.set("platform", meta.platform);
     if (!meta.subscription.empty()) payload.set("subscription", meta.subscription);
+    if (!meta.clientSessionId.empty()) payload.set("clientSessionId", meta.clientSessionId);
+    payload.set("dualScreen", meta.dualScreen);
+    if (!meta.features.empty()) {
+        auto featuresArr = json::Value::array();
+        for (const auto& f : meta.features) {
+            if (!isAllowedLoftFeature(f)) continue;
+            bool dup = false;
+            for (const auto& existing : featuresArr.items()) {
+                if (existing.str() == f) { dup = true; break; }
+            }
+            if (!dup) {
+                featuresArr.push(f);
+                if (featuresArr.size() >= 16) break;
+            }
+        }
+        if (!featuresArr.items().empty()) payload.set("features", std::move(featuresArr));
+    }
     if (meta.streaming) {
         payload.set("activity", "streaming");
         if (!meta.streamGame.empty()) payload.set("streamGame", meta.streamGame);
@@ -106,6 +144,9 @@ inline json::Value buildLoftPresencePayload(const LoftPresenceMeta& meta) {
     return payload;
 }
 
+// Blocking signaling request. Call from a worker, never the UI or media threads.
+bool loftRtcAccountReady();
+json::Value requestLoftRtc(const json::Value& payload);
 void pollLoftPresence();
 void pauseLoftPresence();
 void nudgeLoftPresencePoll();

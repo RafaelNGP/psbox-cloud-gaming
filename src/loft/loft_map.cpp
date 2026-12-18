@@ -429,6 +429,14 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             ConsumableSpec{}
         },
         FurnitureSpec{
+            kKartCartridgeId, "Cartucho do PSBox Kart",
+            "Permite jogar PSBox Kart pelo console do rack enquanto a conta possui o cartucho.",
+            1, 1, PlacementType::Floor, false, false, false, false, true, true, 0,
+            Currency::Gold, 400,
+            LightEmitterSpec{},
+            ConsumableSpec{}
+        },
+        FurnitureSpec{
             "console_ps5", "Console PS5",
             "Console next-gen vertical com leitor de disco para apoiar no rack ou mesa.",
             1, 1, PlacementType::Floor, true, false, false, false, true, false, 0,
@@ -1463,6 +1471,7 @@ void LoftMap::resetDefault() {
     tileHeight_ = kTileSize;
     nextUidCounter_ = 100;
     hasCustomColliderGrid_ = false;
+    rackConsoleSlotsAllowed_ = true;
 
     wallet_ = LoftWallet{};
     roomStyle_ = RoomStyle{};
@@ -1478,11 +1487,14 @@ void LoftMap::resetDefault() {
         trophyShowcase_[i] = i < pool.size() ? pool[i] : TrophyShowcaseSlot{};
     }
 
-    // Definitive cross-platform starter kit matching the PS5 reference room (kMapHeight = 13)
+    // New offline rooms start with the Kart cartridge and a Series S in the rack.
     placedItems_.push_back(PlacedItem{"window_rain", "window_rain", 4, 1, 0, false, "", -1});
     placedItems_.push_back(PlacedItem{"tv_wall", "tv_wall", 10, 1, 0, false, "", 1});
     placedItems_.push_back(PlacedItem{"tv_rack", "tv_rack", 10, 2, 0, false, "", -1});
-    placedItems_.push_back(PlacedItem{"arcade_kart", "arcade_kart", 15, 2, 0, false, "", -1});
+    placedItems_.push_back(PlacedItem{"console_xbox_series_s", "console_xbox_series_s",
+                                      11, 2, 0, true, "tv_rack", -1});
+    placedItems_.back().inRackConsoleSlot = true;
+    addInventory(kKartCartridgeId);
     placedItems_.push_back(PlacedItem{"rug_blue", "rug_blue", 8, 3, 0, false, "", -1});
     placedItems_.push_back(PlacedItem{"counter", "counter", 10, 4, 0, false, "", -1});
     placedItems_.push_back(PlacedItem{"food_bread", "food_bread", 11, 4, 0, true, "counter", 4});
@@ -1689,6 +1701,15 @@ PlacementResult LoftMap::canPlaceItem(const std::string& catalogId, int tx, int 
             auto [sw, sh] = rotatedItemDims(surf.catalogId, surf.rot);
             if (!rectContains(surf.tx, surf.ty, sw, sh, tx, ty, iw, ih)) continue;
 
+            if (rackConsoleSlotsAllowed_ && surf.catalogId == "tv_rack" && isConsolePropId(catalogId)) {
+                if (findRackConsole(surf.uid)) return {};
+                return {true, true, surf.uid, true};
+            }
+            if (catalogId == kKartCartridgeId &&
+                !isRoundTableId(surf.catalogId) && surf.catalogId != "counter") {
+                return {};
+            }
+
             // Limit tv_rack to 3 slots, counter to 2 centered slots, fridge/fridge_slim & 3x3 round tables to 1 slot
             if (surf.catalogId == "tv_rack" || surf.catalogId == "counter" ||
                 isFridgeId(surf.catalogId) || isRoundTableId(surf.catalogId)) {
@@ -1696,7 +1717,9 @@ PlacementResult LoftMap::canPlaceItem(const std::string& catalogId, int tx, int 
                                    : ((surf.catalogId == "counter") ? 2 : 1);
                 int onSurfCount = 0;
                 for (const auto& other : placedItems_) {
-                    if (other.onSurface && other.parentUid == surf.uid) ++onSurfCount;
+                    if (other.onSurface && !other.inRackConsoleSlot && other.parentUid == surf.uid) {
+                        ++onSurfCount;
+                    }
                 }
                 if (onSurfCount >= maxSlots) return {};
             }
@@ -1712,7 +1735,7 @@ PlacementResult LoftMap::canPlaceItem(const std::string& catalogId, int tx, int 
             // Ensure no other tabletop item already occupies these tiles on the surface
             bool blockedOnSurface = false;
             for (const auto& other : placedItems_) {
-                if (!other.onSurface) continue;
+                if (!other.onSurface || other.inRackConsoleSlot) continue;
                 auto [ow, oh] = rotatedItemDims(other.catalogId, other.rot);
                 if (rectsOverlap(effTx, effTy, iw, ih, other.tx, other.ty, ow, oh)) {
                     blockedOnSurface = true;
@@ -1725,6 +1748,8 @@ PlacementResult LoftMap::canPlaceItem(const std::string& catalogId, int tx, int 
             return {};
         }
     }
+
+    if (catalogId == kKartCartridgeId) return {};
 
     // 4. Tall (ty >= 2), Lamps (ty >= 2 near baseboard) and Floor (ty >= 3) placement on the room grid
     // Floor items may tuck one row behind the front cutaway wall.
@@ -1805,9 +1830,13 @@ bool LoftMap::placeFromInventory(const std::string& inventoryKey, int tx, int ty
     item.rot = spec->rotatable ? (((rot % rotStates) + rotStates) % rotStates) : 0;
     item.onSurface = res.onSurface;
     item.parentUid = res.parentUid;
+    item.inRackConsoleSlot = res.inRackConsoleSlot;
     if (item.onSurface && !item.parentUid.empty()) {
         if (const PlacedItem* parent = findPlacedByUid(item.parentUid)) {
-            if (isRoundTableId(parent->catalogId)) {
+            if (item.inRackConsoleSlot) {
+                item.tx = parent->tx + 1;
+                item.ty = parent->ty;
+            } else if (isRoundTableId(parent->catalogId)) {
                 if (isCardGameId(catalogId)) {
                     item.tx = parent->tx;
                     item.ty = parent->ty;
@@ -1884,7 +1913,7 @@ const PlacedItem* LoftMap::findNearbyItem(float probeWorldX, float probeWorldY, 
         const FurnitureSpec* spec = findFurnitureSpec(item.catalogId);
         if (!spec) continue;
 
-        bool interactive = spec->interactive;
+        bool interactive = spec->interactive || (item.inRackConsoleSlot && isConsolePropId(item.catalogId));
         if (isWindowId(item.catalogId)) {
             interactive = (roomStyle_.windowDecor == "curtains" || roomStyle_.windowDecor == "blinds");
         }
@@ -1991,6 +2020,18 @@ PlacedItem* LoftMap::findPlacedByUid(const std::string& uid) {
 const PlacedItem* LoftMap::findPlacedByUid(const std::string& uid) const {
     for (const auto& item : placedItems_) {
         if (item.uid == uid) return &item;
+    }
+    return nullptr;
+}
+
+const PlacedItem* LoftMap::findRackConsole(const std::string& rackUid) const {
+    const PlacedItem* rack = findPlacedByUid(rackUid);
+    if (!rack || rack->onSurface || rack->catalogId != "tv_rack") return nullptr;
+    for (const auto& item : placedItems_) {
+        if (item.onSurface && item.parentUid == rackUid && item.inRackConsoleSlot &&
+            isConsolePropId(item.catalogId)) {
+            return &item;
+        }
     }
     return nullptr;
 }
@@ -2454,6 +2495,12 @@ int LoftMap::inventoryTotalCountForCatalog(const std::string& catalogId) const {
     return total;
 }
 
+bool LoftMap::ownsFurniture(const std::string& catalogId) const {
+    return inventoryTotalCountForCatalog(catalogId) > 0 ||
+           std::any_of(placedItems_.begin(), placedItems_.end(),
+                       [&](const PlacedItem& item) { return item.catalogId == catalogId; });
+}
+
 int LoftMap::sellRefundForInventoryKey(const std::string& key) const {
     if (key.empty()) return 0;
     std::string catalogId;
@@ -2530,6 +2577,7 @@ bool LoftMap::loadFromJson(const std::string& jsonString) {
         tileHeight_ = th;
         hasCustomColliderGrid_ = true;
         placedItems_.clear();
+        inventory_.erase(kKartCartridgeId);
 
         const auto& rawColliders = root["colliders"].items();
         const size_t cellCount = static_cast<size_t>(width_) * static_cast<size_t>(height_);
@@ -2563,6 +2611,12 @@ bool LoftMap::loadFromJson(const std::string& jsonString) {
 
     // Full LoftMap JSON profile format
     LoftMap next;
+    // Profile files missing the inventory or room keep their legacy defaults.
+    next.inventory_.erase(kKartCartridgeId);
+    if (!root["placedItems"].isArray()) {
+        std::erase_if(next.placedItems_, [](const PlacedItem& item) { return item.inRackConsoleSlot; });
+        next.placedItems_.push_back(PlacedItem{"arcade_kart", "arcade_kart", 15, 2, 0, false, "", -1});
+    }
     next.width_ = std::max(1, static_cast<int>(root["width"].asInt(root["mapWidth"].asInt(kMapWidth))));
     const int loadedHeight = std::max(1, static_cast<int>(root["height"].asInt(root["mapHeight"].asInt(kMapHeight))));
     const bool migratedTallerRoom = (loadedHeight > kMapHeight);
@@ -2747,6 +2801,9 @@ bool LoftMap::loadFromJson(const std::string& jsonString) {
             item.rot = ((rawRot % rStates) + rStates) % rStates;
             item.onSurface = pi["onSurface"].asBool(false);
             item.parentUid = pi["parentUid"].str();
+            item.inRackConsoleSlot = item.onSurface && !item.parentUid.empty() &&
+                                     isConsolePropId(item.catalogId) &&
+                                     pi["slot"].asString() == kRackConsoleSlot;
             item.usesLeft = static_cast<int>(pi["usesLeft"].asInt(-1));
             item.closed = pi["closed"].asBool(false);
             item.primaryColor = readColor(pi["primaryColor"], 0);
@@ -2831,29 +2888,34 @@ bool LoftMap::loadFromJson(const std::string& jsonString) {
     return true;
 }
 
-void LoftMap::applyAvatarJson(const json::Value& ac) {
-    if (!ac.isObject()) return;
-    avatarConfig_.bodyType = ac["bodyType"].str(avatarConfig_.bodyType);
-    avatarConfig_.skinColor = readColor(ac["skinColor"], avatarConfig_.skinColor);
-    avatarConfig_.hairStyle = ac["hairStyle"].str(avatarConfig_.hairStyle);
-    avatarConfig_.hairColor = readColor(ac["hairColor"], avatarConfig_.hairColor);
-    avatarConfig_.eyeStyle = ac["eyeStyle"].str(avatarConfig_.eyeStyle);
-    avatarConfig_.eyeColor = readColor(ac["eyeColor"], avatarConfig_.eyeColor);
-    avatarConfig_.mouthStyle = ac["mouthStyle"].str(avatarConfig_.mouthStyle);
-    avatarConfig_.outfitStyle = ac["outfitStyle"].str(avatarConfig_.outfitStyle);
-    avatarConfig_.outfitColor = readColor(ac["outfitColor"], avatarConfig_.outfitColor);
-    avatarConfig_.pantsStyle = ac["pantsStyle"].str(avatarConfig_.pantsStyle);
-    avatarConfig_.pantsColor = readColor(ac["pantsColor"], avatarConfig_.pantsColor);
-    avatarConfig_.shoeStyle = ac["shoeStyle"].str(avatarConfig_.shoeStyle);
-    avatarConfig_.shoeColor = readColor(ac["shoeColor"], avatarConfig_.shoeColor);
-    avatarConfig_.accessoryStyle = ac["accessoryStyle"].str(avatarConfig_.accessoryStyle);
-    avatarConfig_.accessoryColor = readColor(ac["accessoryColor"], avatarConfig_.accessoryColor);
-    if (avatarConfig_.eyeStyle == "glasses") {
-        avatarConfig_.eyeStyle = "classic";
-        if (avatarConfig_.accessoryStyle.empty() || avatarConfig_.accessoryStyle == "none") {
-            avatarConfig_.accessoryStyle = "glasses";
+AvatarConfig LoftMap::avatarFromJson(const json::Value& ac, AvatarConfig config) {
+    if (!ac.isObject()) return config;
+    config.bodyType = ac["bodyType"].str(config.bodyType);
+    config.skinColor = readColor(ac["skinColor"], config.skinColor);
+    config.hairStyle = ac["hairStyle"].str(config.hairStyle);
+    config.hairColor = readColor(ac["hairColor"], config.hairColor);
+    config.eyeStyle = ac["eyeStyle"].str(config.eyeStyle);
+    config.eyeColor = readColor(ac["eyeColor"], config.eyeColor);
+    config.mouthStyle = ac["mouthStyle"].str(config.mouthStyle);
+    config.outfitStyle = ac["outfitStyle"].str(config.outfitStyle);
+    config.outfitColor = readColor(ac["outfitColor"], config.outfitColor);
+    config.pantsStyle = ac["pantsStyle"].str(config.pantsStyle);
+    config.pantsColor = readColor(ac["pantsColor"], config.pantsColor);
+    config.shoeStyle = ac["shoeStyle"].str(config.shoeStyle);
+    config.shoeColor = readColor(ac["shoeColor"], config.shoeColor);
+    config.accessoryStyle = ac["accessoryStyle"].str(config.accessoryStyle);
+    config.accessoryColor = readColor(ac["accessoryColor"], config.accessoryColor);
+    if (config.eyeStyle == "glasses") {
+        config.eyeStyle = "classic";
+        if (config.accessoryStyle.empty() || config.accessoryStyle == "none") {
+            config.accessoryStyle = "glasses";
         }
     }
+    return config;
+}
+
+void LoftMap::applyAvatarJson(const json::Value& ac) {
+    avatarConfig_ = avatarFromJson(ac, avatarConfig_);
 }
 
 json::Value LoftMap::avatarJson(const AvatarConfig& config) {
@@ -3006,6 +3068,7 @@ std::string LoftMap::saveToJson() const {
         pi.set("rot", item.rot);
         pi.set("onSurface", item.onSurface);
         pi.set("parentUid", item.parentUid);
+        if (item.inRackConsoleSlot) pi.set("slot", kRackConsoleSlot);
         pi.set("usesLeft", item.usesLeft);
         if (item.closed) {
             pi.set("closed", true);

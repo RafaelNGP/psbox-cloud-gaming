@@ -705,4 +705,8 @@ constexpr Column kGerman = {
     "Xbox Cloud Gaming hat für dieses Spiel in dieser Region derzeit keine Server frei (Xbox-Dienstproblem, nicht PSBox). Versuche es später erneut oder wechsle die Region in den Einstellungen.", // XboxContentOffline
     "Der Xbox Cloud Gaming-Dienst hat beim Starten der Sitzung einen internen Serverfehler gemeldet (kein PSBox-Fehler). Versuche es erneut oder teste auf xbox.com/play.", // XboxServerError
     "Das Spiel wurde vom Xbox-Server beendet (%s), nicht von PSBox. Versuche es erneut zu starten.", // XboxGameClosedOnServer
+    "Loft-Mehrspieler: kompatibel", // LoftMultiplayerConfirmed
+    "Loft-Mehrspieler: Test ausstehend", // LoftMultiplayerPending
+    "Loft-Mehrspieler: Xbox-Profil für Spieler 2 abgefragt", // LoftMultiplayerProfilePrompt
+    "Loft-kompatibel", // ModeLoftCompatible
 };

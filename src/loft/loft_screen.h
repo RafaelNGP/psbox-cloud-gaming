@@ -46,7 +46,8 @@ public:
         KartGame,
         TcgGame,
         Feedback,
-        DailyWheel
+        DailyWheel,
+        RackTv
     };
 
     enum class DailySpinPhase {
@@ -142,6 +143,27 @@ public:
     ui::AppUi::LoftWriter onlineWriter;
     ui::AppUi::LoftWriter kartSettlementWriter;
     std::function<bool(const json::Value&)> acceptKartSettlementSnapshot;
+    std::function<void(std::string)> onCreateLoftRoom;
+    std::function<void(std::string, std::string)> onJoinLoftRoom;
+    std::function<void()> onLeaveLoftRoom;
+    std::function<void()> onWatchLoftTv;
+    std::function<void()> onRefreshLoftFriends;
+    std::function<void(std::string)> onJoinLoftFriend;
+    std::function<void(bool)> onAllowLoftFriendsChanged;
+    void setLoftFriends(std::vector<LoftFriendVisit> friends);
+    void setAllowLoftFriends(bool allowed);
+    bool allowsLoftFriends() const { return allowLoftFriends_; }
+    bool loftFriendsVisible() const {
+        return mode_ == Mode::Multiplayer && loftRoomForm_ == LoftRoomForm::None && loftRoomCode_.empty();
+    }
+    void setLoftRoomStatus(std::string code, bool hosting, std::string error = {});
+    void setLoftGuestRoom(const json::Value& room);
+    void setLoftGuestTvFrame(ui::Image frame) { loftGuestTvFrame_ = std::move(frame); }
+    bool isVisitingLoftRoom() const { return loftGuestMap_.has_value(); }
+    const LoftAvatar& visualLoftAvatar() const { return loftGuestMap_ ? loftGuestAvatar_ : avatar_; }
+    void setLoftPeerAvatar(LoftPeerAvatar peer);
+    void clearLoftPeerAvatar() { loftPeerAvatar_.reset(); }
+    json::Value loftRoomPublicSnapshot() const;
 
     // Returns true when the user exits the Loft back to the PSBox Home screen
     bool handleInput(const ui::NavInput& nav);
@@ -152,10 +174,19 @@ public:
     void update(uint64_t nowMs);
     void render(ui::Canvas& canvas, uint64_t nowMs);
 
+    bool showsHomeOnTv() const;
+    json::Value loftTvState() const;
+    bool setLoftGuestTvState(const json::Value& state);
+    void setTvFrame(ui::Image frame) { tvFrame_ = std::move(frame); }
     bool isOpened() const { return isOpened_; }
     const std::string& profilePath() const { return profilePath_; }
 
     bool wantsClose() const { return wantsClose_; }
+    bool takeHostTvRequest() {
+        const bool requested = wantsHostTv_;
+        wantsHostTv_ = false;
+        return requested;
+    }
     void clearCloseRequest() { wantsClose_ = false; }
 
     Mode mode() const { return mode_; }
@@ -205,6 +236,9 @@ public:
 
     // Direct helpers for unit/selftest verification
     bool interactNearest();
+    const PlacedItem* rackConsoleForTv(const PlacedItem& tv) const;
+    bool openRackTv(const PlacedItem& tv);
+    void activateRackTvOption(int option);
     const PlacedItem* nearestPickupItem() const;
     bool pickupBlocked(const PlacedItem& item) const;
     bool pickupNearestInInventoryMode();
@@ -235,12 +269,14 @@ public:
     void fastForwardDailySpinAnimation();
 
 private:
+    std::string loftHeaderNames() const;
     void renderTopBar(ui::Canvas& canvas, uint64_t nowMs);
     enum class GoldHud { CreditsOnly, BoosterShop, Loft };
     void renderGoldHud(ui::Canvas& canvas, uint64_t nowMs, GoldHud style);
     void trackGoldCredits(const json::Value& snapshot);
     void renderBottomHud(ui::Canvas& canvas);
     void renderToast(ui::Canvas& canvas);
+    bool activateLoftMenuItem(int item);
     void renderStartMenu(ui::Canvas& canvas, uint64_t nowMs);
     void renderInventoryDrawer(ui::Canvas& canvas);
     void renderSellConfirmModal(ui::Canvas& canvas, float nowSec);
@@ -254,12 +290,14 @@ private:
     void renderSecondaryUno(ui::Canvas& canvas, float nowSec);
     bool handleSecondaryUnoTouch(int x, int y, bool down);
     void renderMiniConsoleModal(ui::Canvas& canvas);
+    void renderRackTvModal(ui::Canvas& canvas);
     void renderMultiplayerModal(ui::Canvas& canvas);
     void renderSettingsModal(ui::Canvas& canvas);
     void renderFeedbackModal(ui::Canvas& canvas, float nowSec);
     void renderDailyWheelModal(ui::Canvas& canvas, uint64_t nowMs, float nowSec);
 
     void resetUnoUiState(bool startNew);
+    void engageMatchAsync(const char* gameKey, const std::string& matchId);
     void beginUnoTurnLeadIn(int botPlayer);
     void updateUnoAnimation(float dt);
     void awardUnoVictoryIfNeeded();
@@ -319,6 +357,10 @@ private:
     struct KartSettlement;
     std::shared_ptr<KartSettlement> pendingKartSettlement_;
     std::string tcgMatch_;
+    bool unoEngaged_ = false;
+    bool pokerEngaged_ = false;
+    bool kartEngaged_ = false;
+    bool tcgEngaged_ = false;
     bool kartSettled_ = false;
     bool pokerSettled_ = false;
     float unoMatchElapsedSec_ = 0.0f;
@@ -333,6 +375,7 @@ private:
     Mode mode_ = Mode::Explore;
     bool isOpened_ = false;
     bool wantsClose_ = false;
+    bool wantsHostTv_ = false;
 
     uint64_t lastUpdateMs_ = 0;
     uint64_t lastMoveMs_ = 0;
@@ -354,6 +397,51 @@ private:
     // Start Menu (Pokémon FireRed style)
     int startMenuIdx_ = 0;
     int miniConsoleIdx_ = 0;
+    int rackTvOption_ = 0;
+    std::string rackTvUid_;
+    std::string focusedRoomTvUid_;
+    float roomTvZoomProgress_ = 0.0f;
+    bool roomTvFocused_ = false;
+    bool roomTvGameChannel_ = false;
+    bool roomTvChannelInputHeld_ = false;
+    ui::Image tvFrame_;
+    std::string loftRoomCode_;
+    std::string loftRoomDraft_;
+    std::string loftRoomError_;
+    bool loftRoomHosting_ = false;
+    bool loftRoomWaiting_ = false;
+    enum class LoftRoomForm { None, Create, Join };
+    LoftRoomForm loftRoomForm_ = LoftRoomForm::None;
+    std::string loftRoomPin_;
+    bool loftRoomEditingPin_ = false;
+    int loftRoomKey_ = 0;
+    std::vector<LoftFriendVisit> loftFriends_;
+    std::vector<ui::Image> loftFriendPortraits_;
+    int loftFriendsFirst_ = 0;
+    bool allowLoftFriends_ = false;
+    void submitLoftRoomForm();
+    void activateLoftFriend(int index);
+    void handleGuestRoomInput(const ui::NavInput& nav);
+    void renderGuestRoom(ui::Canvas& canvas, float nowSec);
+    void focusRoomTv(const PlacedItem& tv);
+    const PlacedItem* roomTvCameraTarget() const;
+    const PlacedItem* focusedRoomTv() const;
+    bool handleRoomTvInput(const ui::NavInput& input);
+    void resetRoomTvFocus();
+    void confirmRoomTv();
+    void applyRoomTvCamera(const ui::Canvas& canvas, const PlacedItem& tv,
+                           float& x, float& y, float& zoom) const;
+    void interactGuestRoom();
+    void requestLeaveGuestRoom();
+    std::optional<LoftMap> loftGuestMap_;
+    LoftAvatar loftGuestAvatar_;
+    ui::Image loftGuestTvFrame_;
+    std::string loftGuestRoomTitle_;
+    uint64_t guestExitFadeAt_ = 0;
+    uint64_t guestEntryFadeAt_ = 0;
+    std::optional<json::Value> pendingGuestRoom_;
+    uint64_t loftGuestMoveMs_ = 0;
+    std::optional<LoftPeerAvatar> loftPeerAvatar_;
 
     // Inventory & Placement state
     int invFocusIdx_ = 0;
