@@ -1232,12 +1232,16 @@ bool coreStartup() {
         if (initialLib->loadCache(true)) {
             setInitialLibrary(initialLib);
             if (!initialLib->subscription().empty()) g_ui->setSubscription(initialLib->subscription());
-            g_ui->setCatalogState(initialLib->rows(), initialLib->owned(), initialLib->purchasable(),
+            auto rows = initialLib->rows();
+            auto owned = initialLib->owned();
+            const auto rowCount = rows.size();
+            const auto ownedCount = owned.size();
+            g_ui->setCatalogState(std::move(rows), std::move(owned), initialLib->purchasable(),
                                   initialLib->ownedKnown(), initialLib->gamePassMember(),
                                   initialLib->gamePassSearchPool(), initialLib->librarySearchPool());
             g_ui->setFreeTierSession(initialLib->freeTierSessionSeconds());
             XC_LOGI("instant-resume: loaded offline cache (%zu rows, %zu owned) in 0.01s",
-                    initialLib->rows().size(), initialLib->owned().size());
+                    rowCount, ownedCount);
         }
     }
     g_ui->setCaps(uiCaps());

@@ -17,8 +17,10 @@
 #include <cctype>
 #include <cstdio>
 #include <ctime>
+#include <deque>
+#include <functional>
 #include <map>
-#include <unordered_map>
+#include <utility>
 
 namespace xc::app {
 
@@ -304,6 +306,53 @@ bool isStoreBigId(const std::string& s) {
 
 namespace {
 
+// Each input tile can contribute at most one alias to each index. Store
+// entries in blocks and probe a compact array of indices. This avoids a
+// separately allocated hash node for every title and keeps old aliases valid
+// when the winning tile is replaced.
+class CatalogAliases {
+public:
+    explicit CatalogAliases(size_t maxAliases) : maxAliases_(maxAliases) {}
+
+    size_t find(const std::string& key) const {
+        if (slots_.empty()) return missing;
+        const auto entry = slots_[slotFor(key)];
+        return entry == 0 ? missing : entries_[entry - 1].tile;
+    }
+
+    template <typename Key>
+    void insert(Key&& key, size_t tile, bool replace = false) {
+        if (slots_.empty()) slots_.resize(maxAliases_ + maxAliases_ / 2 + 1);
+        auto& entry = slots_[slotFor(key)];
+        if (entry == 0) {
+            entries_.push_back({std::forward<Key>(key), tile});
+            entry = static_cast<uint32_t>(entries_.size());
+        } else if (replace) {
+            entries_[entry - 1].tile = tile;
+        }
+    }
+
+    static constexpr size_t missing = static_cast<size_t>(-1);
+
+private:
+    struct Alias {
+        std::string key;
+        size_t tile;
+    };
+
+    size_t slotFor(const std::string& key) const {
+        size_t slot = std::hash<std::string>{}(key) % slots_.size();
+        while (slots_[slot] != 0 && entries_[slots_[slot] - 1].key != key) {
+            if (++slot == slots_.size()) slot = 0;
+        }
+        return slot;
+    }
+
+    size_t maxAliases_;
+    std::deque<Alias> entries_;
+    std::vector<uint32_t> slots_;
+};
+
 static int tileQualityScore(const ui::GameTile& t) {
     int score = 0;
     // Platform priority: Xbox Series X|S gets absolute highest priority over Xbox One and 360
@@ -346,12 +395,9 @@ static int tileQualityScore(const ui::GameTile& t) {
 // Compacts in-place to avoid doubling peak memory on RAM-constrained consoles (PS4).
 void dedupeByTitle(std::vector<ui::GameTile>& tiles) {
     if (tiles.empty()) return;
-    std::unordered_map<std::string, size_t> keyMap;
-    std::unordered_map<std::string, size_t> tidMap;
-    std::unordered_map<std::string, size_t> xboxIdMap;
-    keyMap.reserve(tiles.size());
-    tidMap.reserve(tiles.size());
-    xboxIdMap.reserve(tiles.size());
+    CatalogAliases keyMap(tiles.size());
+    CatalogAliases tidMap(tiles.size());
+    CatalogAliases xboxIdMap(tiles.size());
     size_t writeIdx = 0;
 
     for (size_t i = 0; i < tiles.size(); ++i) {
@@ -388,36 +434,29 @@ void dedupeByTitle(std::vector<ui::GameTile>& tiles) {
             }
         }
 
-        size_t matchIdx = static_cast<size_t>(-1);
+        size_t matchIdx = norm.empty() ? CatalogAliases::missing : keyMap.find(norm);
 
-        if (!norm.empty()) {
-            auto it = keyMap.find(norm);
-            if (it != keyMap.end()) matchIdx = it->second;
+        if (matchIdx == CatalogAliases::missing && tid != "CALLOFDUTYHQ" && !tid.empty() && tid != "None" && !isStoreBigId(tid)) {
+            matchIdx = tidMap.find(tid);
         }
 
-        if (matchIdx == static_cast<size_t>(-1) && tid != "CALLOFDUTYHQ" && !tid.empty() && tid != "None" && !isStoreBigId(tid)) {
-            auto it = tidMap.find(tid);
-            if (it != tidMap.end()) matchIdx = it->second;
+        if (matchIdx == CatalogAliases::missing && tid != "CALLOFDUTYHQ" && !t.xboxTitleId.empty() && !isStoreBigId(t.xboxTitleId)) {
+            matchIdx = xboxIdMap.find(t.xboxTitleId);
         }
 
-        if (matchIdx == static_cast<size_t>(-1) && tid != "CALLOFDUTYHQ" && !t.xboxTitleId.empty() && !isStoreBigId(t.xboxTitleId)) {
-            auto it = xboxIdMap.find(t.xboxTitleId);
-            if (it != xboxIdMap.end()) matchIdx = it->second;
-        }
-
-        if (matchIdx == static_cast<size_t>(-1)) {
+        if (matchIdx == CatalogAliases::missing) {
             size_t idx = writeIdx++;
             if (idx != i) {
                 tiles[idx] = std::move(t);
                 t = ui::GameTile{};
             }
             const auto& stored = tiles[idx];
-            if (!norm.empty()) keyMap.emplace(std::move(norm), idx);
+            if (!norm.empty()) keyMap.insert(std::move(norm), idx);
             if (stored.titleId != "CALLOFDUTYHQ" && !stored.titleId.empty() && stored.titleId != "None" && !isStoreBigId(stored.titleId)) {
-                tidMap.emplace(stored.titleId, idx);
+                tidMap.insert(stored.titleId, idx);
             }
             if (stored.titleId != "CALLOFDUTYHQ" && !stored.xboxTitleId.empty() && !isStoreBigId(stored.xboxTitleId)) {
-                xboxIdMap.emplace(stored.xboxTitleId, idx);
+                xboxIdMap.insert(stored.xboxTitleId, idx);
             }
         } else {
             auto& exist = tiles[matchIdx];
@@ -462,12 +501,12 @@ void dedupeByTitle(std::vector<ui::GameTile>& tiles) {
                 exist.detailed = true;
             }
 
-            if (!norm.empty()) keyMap[std::move(norm)] = matchIdx;
+            if (!norm.empty()) keyMap.insert(std::move(norm), matchIdx, true);
             if (exist.titleId != "CALLOFDUTYHQ" && !exist.titleId.empty() && exist.titleId != "None" && !isStoreBigId(exist.titleId)) {
-                tidMap[exist.titleId] = matchIdx;
+                tidMap.insert(exist.titleId, matchIdx, true);
             }
             if (exist.titleId != "CALLOFDUTYHQ" && !exist.xboxTitleId.empty() && !isStoreBigId(exist.xboxTitleId)) {
-                xboxIdMap[exist.xboxTitleId] = matchIdx;
+                xboxIdMap.insert(exist.xboxTitleId, matchIdx, true);
             }
         }
     }
