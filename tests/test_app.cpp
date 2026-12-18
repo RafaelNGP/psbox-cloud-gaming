@@ -1273,9 +1273,9 @@ static void testBlock1Features() {
 
     // Xbox local multiplayer metadata alone must not pass the Loft filter.
     ui::GameTile localGame;
-    localGame.productId = "BZJH18QJVDVW";
-    localGame.titleId = "TEST_IDARB";
-    localGame.name = "#IDARB";
+    localGame.productId = "9NBLGGH00000";
+    localGame.titleId = "TEST_LOCAL_UNLISTED";
+    localGame.name = "Unlisted Local Game";
     localGame.playable = true;
     localGame.modes = xcloud::kModeLocal;
     app.setSearchPools({localGame}, {localGame});
