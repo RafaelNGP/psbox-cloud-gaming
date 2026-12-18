@@ -33,7 +33,8 @@ size_t Library::syncDelta(xcloud::GssvClient& gssv, const Changed& changed, std:
     incomplete_ = false;
     if (ps4) XC_LOGI("library delta: before indexing %zu titles: %s", titles.size(), platform::diagnostics().c_str());
     std::vector<std::string> newProducts;
-    auto indexTitleProduct = [&](const std::string& pid, const xcloud::Title& t) {
+    auto indexTitleProduct = [&](const std::string& rawPid, const xcloud::Title& t) {
+        const std::string pid = xcloud::normalizeProductId(rawPid);
         if (pid.empty()) return;
         if (!t.titleId.empty() && t.titleId != "None") {
             cloudTitleOf_[pid] = t.titleId;
@@ -50,9 +51,14 @@ size_t Library::syncDelta(xcloud::GssvClient& gssv, const Changed& changed, std:
         if (!t.allowedDeviceTypes.empty()) allowedDevices_[pid] = t.allowedDeviceTypes;
     };
     for (auto& t : titles) {
+        t.productId = xcloud::normalizeProductId(t.productId);
+        for (auto& alt : t.alternateProductIds) alt = xcloud::normalizeProductId(alt);
         indexTitleProduct(t.productId, t);
-        if (!t.productId.empty() && !products_.count(t.productId)) {
-            newProducts.push_back(t.productId);
+        if (!t.productId.empty()) {
+            auto pit = products_.find(t.productId);
+            if (pit == products_.end() || pit->second.title.empty()) {
+                newProducts.push_back(t.productId);
+            }
         }
         for (const auto& alt : t.alternateProductIds) {
             indexTitleProduct(alt, t);
@@ -184,8 +190,28 @@ size_t Library::syncDelta(xcloud::GssvClient& gssv, const Changed& changed, std:
                     actuallyAdded.push_back(pid);
                 }
             } else {
-                products_[pid].productId = pid;
-                products_[pid].detailedAt = platform::nowMs();
+                bool hasResolvedForTitle = false;
+                std::string tid;
+                if (auto ct = cloudTitleOf_.find(pid); ct != cloudTitleOf_.end()) tid = ct->second;
+                else if (it != products_.end()) tid = it->second.xcloudTitleId;
+                if (!tid.empty() && tid != "None") {
+                    for (const auto& [opid, oprod] : products_) {
+                        if (!oprod.title.empty() &&
+                            (oprod.xcloudTitleId == tid ||
+                             (cloudTitleOf_.count(opid) && cloudTitleOf_.at(opid) == tid))) {
+                            hasResolvedForTitle = true;
+                            break;
+                        }
+                    }
+                }
+                if (!hasResolvedForTitle) {
+                    auto& placeholder = products_[pid];
+                    placeholder.productId = pid;
+                    if ((placeholder.xcloudTitleId.empty() || placeholder.xcloudTitleId == "None") && !tid.empty() && tid != "None") {
+                        placeholder.xcloudTitleId = tid;
+                    }
+                    placeholder.detailedAt = platform::nowMs();
+                }
             }
         }
         newCount = actuallyAdded.size();
@@ -329,17 +355,18 @@ bool Library::load(xcloud::GssvClient& gssv, const std::string& language, const 
         std::vector<std::string> ids;
         std::vector<std::string> freshRecent;
         for (const auto& t : recent) {
-            if (t.productId.empty()) continue;
-            if (std::find(freshRecent.begin(), freshRecent.end(), t.productId) == freshRecent.end()) {
-                freshRecent.push_back(t.productId);
+            const std::string pid = xcloud::normalizeProductId(t.productId);
+            if (pid.empty()) continue;
+            if (std::find(freshRecent.begin(), freshRecent.end(), pid) == freshRecent.end()) {
+                freshRecent.push_back(pid);
             }
-            if (!t.xboxTitleId.empty()) xboxTitleOf_[t.productId] = t.xboxTitleId;
+            if (!t.xboxTitleId.empty()) xboxTitleOf_[pid] = t.xboxTitleId;
             // Its inputs come with it: the first cards show keyboard and
             // mouse without waiting for the whole list (or a cache that has it).
-            if (t.mouseKeyboard) mouseKeyboard_.insert(t.productId);
-            if (!t.allowedDeviceTypes.empty()) allowedDevices_[t.productId] = t.allowedDeviceTypes;
-            r.items.emplace_back(t.productId, t.titleId);
-            if (!products_.count(t.productId)) ids.push_back(t.productId);
+            if (t.mouseKeyboard) mouseKeyboard_.insert(pid);
+            if (!t.allowedDeviceTypes.empty()) allowedDevices_[pid] = t.allowedDeviceTypes;
+            r.items.emplace_back(pid, t.titleId);
+            if (!products_.count(pid)) ids.push_back(pid);
         }
         for (const auto& pid : recent_) {
             if (!pid.empty() && std::find(freshRecent.begin(), freshRecent.end(), pid) == freshRecent.end()) {
@@ -507,7 +534,8 @@ void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const s
     bool member = false;
     std::map<std::string, int> sessionLimits;
     int freeTierSession = 0;  // the shortest session among the titles played through the free tier
-    auto registerCloudTitle = [&](const std::string& pid, const std::string& tid, const std::string& xboxId, bool freeStore, bool mkb) {
+    auto registerCloudTitle = [&](const std::string& rawPid, const std::string& tid, const std::string& xboxId, bool freeStore, bool mkb) {
+        const std::string pid = xcloud::normalizeProductId(rawPid);
         if (pid.empty()) return;
         if (!tid.empty() && tid != "None") {
             cloudTitleOf_[pid] = tid;
@@ -521,10 +549,13 @@ void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const s
         if (mkb) mouseKeyboard_.insert(pid);
     };
 
+    const bool freeAccount = subscription_.empty() && xcloud::planTier(subscription_) == 0;
     for (const auto& t : titles) {
-        bool isAcquired = (!t.productId.empty() && acquiredProducts_.count(t.productId)) ||
+        const std::string pid = xcloud::normalizeProductId(t.productId);
+        bool isAcquired = (!pid.empty() && acquiredProducts_.count(pid)) ||
                           (!t.titleId.empty() && acquiredTitles_.count(t.titleId));
-        for (const auto& alt : t.alternateProductIds) {
+        for (const auto& rawAlt : t.alternateProductIds) {
+            const std::string alt = xcloud::normalizeProductId(rawAlt);
             if (!alt.empty() && acquiredProducts_.count(alt)) { isAcquired = true; break; }
         }
         bool entitled = t.hasEntitlement || isAcquired;
@@ -537,36 +568,43 @@ void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const s
         if (entitled) ownedTitles.insert(t.titleId);
 
         if (!preloadedTitles) {
-            registerCloudTitle(t.productId, t.titleId, t.xboxTitleId, t.isFreeInStore, t.mouseKeyboard);
-            for (const auto& alt : t.alternateProductIds) {
-                registerCloudTitle(alt, t.titleId, t.xboxTitleId, t.isFreeInStore, t.mouseKeyboard);
+            registerCloudTitle(pid, t.titleId, t.xboxTitleId, t.isFreeInStore, t.mouseKeyboard);
+            for (const auto& rawAlt : t.alternateProductIds) {
+                registerCloudTitle(rawAlt, t.titleId, t.xboxTitleId, t.isFreeInStore, t.mouseKeyboard);
             }
             if (!t.allowedDeviceTypes.empty()) {
-                if (!t.productId.empty()) allowedDevices_[t.productId] = t.allowedDeviceTypes;
-                for (const auto& alt : t.alternateProductIds)
+                if (!pid.empty()) allowedDevices_[pid] = t.allowedDeviceTypes;
+                for (const auto& rawAlt : t.alternateProductIds) {
+                    const std::string alt = xcloud::normalizeProductId(rawAlt);
                     if (!alt.empty()) allowedDevices_[alt] = t.allowedDeviceTypes;
+                }
             }
         }
 
         if (entitled) {
-            if (!t.productId.empty()) ownedProducts.insert(t.productId);
+            if (!pid.empty()) ownedProducts.insert(pid);
             if (t.titleId != "CALLOFDUTYHQ") {
-                for (const auto& alt : t.alternateProductIds) {
+                for (const auto& rawAlt : t.alternateProductIds) {
+                    const std::string alt = xcloud::normalizeProductId(rawAlt);
                     if (!alt.empty()) ownedProducts.insert(alt);
                 }
             }
             // Game Pass games the account owns itself (free-to-play ones
             // like Fortnite, without the subscription) are its games too.
-            // Also games outside the Game Pass catalog.
-            if (!t.productId.empty()) {
-                if (!gamePass_.count(t.productId) || !t.viaSubscription || isAcquired) {
-                    if (seenMine.insert(t.productId).second) {
-                        mine.emplace_back(t.productId, t.titleId);
+            // On free accounts, owned entitlements (hasEntitlement && !freeTier)
+            // are also included even if in the Game Pass catalog — except
+            // CALLOFDUTYHQ when accessed via subscription (CALLISTO).
+            const bool ownedOnFreeAccount = freeAccount && t.hasEntitlement && !t.freeTier &&
+                                            !(t.titleId == "CALLOFDUTYHQ" && t.viaSubscription);
+            if (!pid.empty()) {
+                if (!gamePass_.count(pid) || !t.viaSubscription || isAcquired || ownedOnFreeAccount) {
+                    if (seenMine.insert(pid).second) {
+                        mine.emplace_back(pid, t.titleId);
                     }
                 }
             }
-        } else if (!t.productId.empty() && !gamePass_.count(t.productId)) {
-            toBuy[t.productId] = t.titleId;
+        } else if (!pid.empty() && !gamePass_.count(pid)) {
+            toBuy[pid] = t.titleId;
         }
     }
 
@@ -690,7 +728,9 @@ void Library::loadCatalogNames(const Changed& changed, const std::atomic<bool>* 
     if (ps4) XC_LOGI("library names: start: %s", platform::diagnostics().c_str());
     std::vector<std::string> missing;
     std::set<std::string> queued;
-    auto want = [&](const std::string& id) {
+    auto want = [&](const std::string& rawId) {
+        const std::string id = xcloud::normalizeProductId(rawId);
+        if (id.empty()) return;
         auto it = products_.find(id);
         bool needs = (it == products_.end()) ||
                      it->second.title.empty() ||
@@ -775,8 +815,8 @@ void Library::loadCatalogNames(const Changed& changed, const std::atomic<bool>* 
     }
     if (ps4) XC_LOGI("library names: before saveCache: %s", platform::diagnostics().c_str());
     saveCache();
-    XC_LOGI("library: search covers %zu Game Pass games and %zu of yours or to buy", gamePassSearchPool().size(),
-            librarySearchPool().size());
+    XC_LOGI("library: catalog ready (%zu Game Pass, %zu owned, %zu purchasable)",
+            allGames_.size(), owned_.size(), purchasable_.size());
     if (ps4) XC_LOGI("library names: end: %s", platform::diagnostics().c_str());
     changed();
 }
@@ -789,14 +829,18 @@ bool Library::fetchFull(const std::vector<std::string>& ids, const Changed& chan
     bool dirtyPublish = false;
     std::vector<std::string> order;
     std::set<std::string> queued;
-    for (const auto& id : ids) {
+    for (const auto& rawId : ids) {
+        const std::string id = xcloud::normalizeProductId(rawId);
+        if (id.empty()) continue;
         auto it = products_.find(id);
         bool needFull = (it == products_.end() || !it->second.detailed || it->second.description.empty() ||
                          it->second.description.size() < 80);
         if (needFull && queued.insert(id).second)
             order.push_back(id);
     }
-    auto mergeProduct = [&](const std::string& id, xcloud::Product&& p) {
+    auto mergeProduct = [&](const std::string& rawId, xcloud::Product&& p) {
+        const std::string id = xcloud::normalizeProductId(rawId);
+        p.productId = id;
         auto ct = cloudTitleOf_.find(id);
         if (p.xcloudTitleId.empty() || p.xcloudTitleId == "None") {
             if (ct != cloudTitleOf_.end()) p.xcloudTitleId = ct->second;

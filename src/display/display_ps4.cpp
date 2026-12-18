@@ -462,9 +462,23 @@ struct RowTargets {
 // pump() used to skip it whenever a frame was being drawn; now every caller gets through,
 // serialised by a lock of its own that is never held across a draw.
 std::mutex g_submitDoneMutex;
+std::atomic<uint64_t> g_lastSubmitDoneUs{0};
 void submitDone() {
     std::lock_guard<std::mutex> lock(g_submitDoneMutex);
     sceGnmSubmitDone();
+    g_lastSubmitDoneUs.store(platform::nowUs(), std::memory_order_relaxed);
+}
+// Non-blocking, throttled variant for pump(): avoids contending with present()
+// on the video thread and avoids calling sceGnmSubmitDone() at 250 Hz while
+// still keeping the PS4 shell alive at ~60 Hz when nothing is being drawn.
+void trySubmitDone() {
+    const uint64_t now = platform::nowUs();
+    const uint64_t last = g_lastSubmitDoneUs.load(std::memory_order_relaxed);
+    if (last != 0 && now >= last && (now - last) < 16000ULL) return;
+    std::unique_lock<std::mutex> lock(g_submitDoneMutex, std::try_to_lock);
+    if (!lock.owns_lock()) return;
+    sceGnmSubmitDone();
+    g_lastSubmitDoneUs.store(platform::nowUs(), std::memory_order_relaxed);
 }
 
 void pollFlipStatus() {
@@ -711,7 +725,7 @@ void pump() {
         std::unique_lock<std::recursive_mutex> lock(g_frameMutex, std::try_to_lock);
         if (lock.owns_lock()) pollFlipStatus();
     }
-    submitDone();
+    trySubmitDone();
 }
 
 void idleWait(uint32_t ms) {

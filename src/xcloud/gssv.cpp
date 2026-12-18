@@ -378,12 +378,15 @@ bool GssvClient::listTitles(std::vector<Title>& out, std::string& err, bool rece
                 std::printf("%s\n", t.dump().c_str());
             Title title;
             title.titleId = t["titleId"].str();
-            title.productId = t["details"]["productId"].str();
+            title.productId = normalizeProductId(t["details"]["productId"].str());
             title.hasEntitlement = t["details"]["hasEntitlement"].asBool();
             title.xboxTitleId = t["details"]["xboxTitleId"].str();
             title.isFreeInStore = t["details"]["isFreeInStore"].asBool();
             for (const auto& alt : t["details"]["alternateProductIds"].items()) {
-                if (alt.isString() && !alt.str().empty()) title.alternateProductIds.push_back(alt.str());
+                if (alt.isString() && !alt.str().empty()) {
+                    std::string normAlt = normalizeProductId(alt.str());
+                    if (!normAlt.empty()) title.alternateProductIds.push_back(std::move(normAlt));
+                }
             }
             if (title.productId.empty() && !title.alternateProductIds.empty()) {
                 title.productId = title.alternateProductIds[0];
@@ -395,13 +398,14 @@ bool GssvClient::listTitles(std::vector<Title>& out, std::string& err, bool rece
             for (const auto& d : t["details"]["allowedDeviceTypes"].items())
                 if (d.isString() && !d.str().empty()) title.allowedDeviceTypes.push_back(d.str());
             // What lets this account play it: a subscription's program
-            // (CALLISTO for Game Pass in the cloud), F2P, or FERDINAND, the
-            // free tier with ads (an account with no subscription has it:
-            // counting it as one showed the whole Game Pass catalog as
-            // playable to a free account); none when bought.
+            // (CALLISTO for Game Pass in the cloud), F2P, BYOG (owned game),
+            // or FERDINAND, the free tier with ads (an account with no
+            // subscription has it: counting it as one showed the whole Game
+            // Pass catalog as playable to a free account); none when bought.
             for (const auto& program : t["details"]["userPrograms"].items()) {
-                if (program.str() == "FERDINAND") title.freeTier = true;
-                else if (program.str() != "F2P") title.viaSubscription = true;
+                const std::string prog = program.str();
+                if (prog == "FERDINAND") title.freeTier = true;
+                else if (prog != "F2P" && prog != "BYOG") title.viaSubscription = true;
             }
             title.maxSessionSeconds = static_cast<int>(t["details"]["maxSessionLengthInSeconds"].asInt(0));
             if (!title.titleId.empty() && !isNonGameAddon(title.titleId)) out.push_back(std::move(title));
@@ -430,8 +434,9 @@ bool GssvClient::listTitles(std::vector<Title>& out, std::string& err, bool rece
 bool GssvClient::hydrateTitles(std::vector<Title>& titles, const std::string& market, const std::string& lang,
                                std::string& err) {
     std::map<std::string, std::vector<Title*>> byProduct;
-    for (auto& t : titles)
-        if (!t.productId.empty()) byProduct[t.productId].push_back(&t);
+    for (auto& t : titles) {
+        if (!t.productId.empty()) byProduct[normalizeProductId(t.productId)].push_back(&t);
+    }
 
     std::vector<std::string> ids;
     for (const auto& [id, _] : byProduct) ids.push_back(id);
@@ -454,7 +459,7 @@ bool GssvClient::hydrateTitles(std::vector<Title>& titles, const std::string& ma
         }
         std::string().swap(r.body);
         for (const auto& p : (*j)["Products"].items()) {
-            auto it = byProduct.find(p["ProductId"].str());
+            auto it = byProduct.find(normalizeProductId(p["ProductId"].str()));
             if (it == byProduct.end()) continue;
             const auto& loc = p["LocalizedProperties"][0];
             std::string name = loc["ProductTitle"].str();

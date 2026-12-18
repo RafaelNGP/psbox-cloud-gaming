@@ -5,6 +5,8 @@
 // src/platform/ps5).
 #pragma once
 
+#include "platform/secondary_display.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -134,6 +136,19 @@ bool isPS4();
 // Whether this device has a touchscreen for on-screen touch controls (false on consoles, PCs, and Android TV).
 bool hasTouchscreen();
 bool isPS5();
+
+// Effective platform name for reports, WebUI, and diagnostics (resolves
+// dual-screen Android handhelds to "Android DS" and handheld Linux to "Steam Deck").
+inline std::string reportPlatformName() {
+    const std::string base = platformName();
+    if (base == "Android" && (isSecondaryDisplayAttached() || hadSecondaryDisplay())) {
+        return "Android DS";
+    }
+    if (base == "Linux" && isHandheld()) {
+        return "Steam Deck";
+    }
+    return base;
+}
 
 // Suggested image cache budget in bytes for this platform's RAM constraints.
 size_t imageCacheBudget();

@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <ctime>
 #include <map>
+#include <unordered_map>
 
 namespace xc::app {
 
@@ -125,8 +126,38 @@ xcloud::Product productFromJson(const std::string& id, const json::Value& v) {
     for (const auto& [lang, bits] : v["langs"].members()) p.languages[lang] = static_cast<uint8_t>(bits.asInt(0));
     p.ratingAge = v["rage"].str();
     p.ratingSystem = v["rsys"].str();
+    p.ratingDescriptors.clear();
     for (const auto& d : v["rdesc"].items()) p.ratingDescriptors.push_back(d.str());
     return p;
+}
+
+void mergeProductFields(xcloud::Product& dst, xcloud::Product&& src) {
+    if (dst.productId.empty()) dst.productId = std::move(src.productId);
+    if (dst.xcloudTitleId.empty() || dst.xcloudTitleId == "None") {
+        if (!src.xcloudTitleId.empty() && src.xcloudTitleId != "None") dst.xcloudTitleId = std::move(src.xcloudTitleId);
+    }
+    if (dst.xboxTitleId.empty()) dst.xboxTitleId = std::move(src.xboxTitleId);
+    if (dst.title.empty()) dst.title = std::move(src.title);
+    if (dst.publisher.empty()) dst.publisher = std::move(src.publisher);
+    if (dst.description.empty() || (!src.description.empty() && src.description.size() > dst.description.size()))
+        dst.description = std::move(src.description);
+    if (dst.tileUrl.empty()) dst.tileUrl = std::move(src.tileUrl);
+    if (dst.posterUrl.empty()) dst.posterUrl = std::move(src.posterUrl);
+    if (dst.heroUrl.empty()) dst.heroUrl = std::move(src.heroUrl);
+    if (dst.categories.empty()) dst.categories = std::move(src.categories);
+    dst.isPcOnly = dst.isPcOnly || src.isPcOnly;
+    if (!dst.detailed && src.detailed) {
+        dst.detailed = true;
+        dst.detailedAt = src.detailedAt;
+    } else if (dst.detailedAt == 0) {
+        dst.detailedAt = src.detailedAt;
+    }
+    if (dst.modes == 0) dst.modes = src.modes;
+    if (dst.plan == 0) dst.plan = src.plan;
+    if (dst.languages.empty()) dst.languages = std::move(src.languages);
+    if (dst.ratingAge.empty()) dst.ratingAge = std::move(src.ratingAge);
+    if (dst.ratingSystem.empty()) dst.ratingSystem = std::move(src.ratingSystem);
+    if (dst.ratingDescriptors.empty()) dst.ratingDescriptors = std::move(src.ratingDescriptors);
 }
 
 void skipJsonWs(std::string_view sv, size_t& pos) {
@@ -240,8 +271,14 @@ bool extractProductsIncrementally(std::string& text, std::map<std::string, xclou
             auto pk = json::parse(sv.substr(pkStart, pkEnd - pkStart));
             auto pv = json::parse(sv.substr(pvStart, pvEnd - pvStart));
             if (!pk || !pk->isString() || !pv || !pv->isObject()) return false;
-            std::string id = pk->str();
-            local[id] = productFromJson(id, *pv);
+            std::string id = xcloud::normalizeProductId(pk->str());
+            auto prod = productFromJson(id, *pv);
+            auto existing = local.find(id);
+            if (existing == local.end()) {
+                local.emplace(id, std::move(prod));
+            } else {
+                mergeProductFields(existing->second, std::move(prod));
+            }
             skipJsonWs(sv, pos);
             if (pos >= sv.size()) return false;
             if (sv[pos] == '}') {
@@ -306,18 +343,27 @@ static int tileQualityScore(const ui::GameTile& t) {
 // Universal deduplication: normalized base titles (stripping Xbox Series X|S,
 // Xbox One, PC, editions, etc.) and matching cloud title IDs.
 // Absolute priority to Xbox Series X|S over Xbox One; preserves playable & store capabilities.
+// Compacts in-place to avoid doubling peak memory on RAM-constrained consoles (PS4).
 void dedupeByTitle(std::vector<ui::GameTile>& tiles) {
-    std::map<std::string, size_t> keyMap;
-    std::map<std::string, size_t> tidMap;
-    std::map<std::string, size_t> xboxIdMap;
-    std::vector<ui::GameTile> out;
+    if (tiles.empty()) return;
+    std::unordered_map<std::string, size_t> keyMap;
+    std::unordered_map<std::string, size_t> tidMap;
+    std::unordered_map<std::string, size_t> xboxIdMap;
+    keyMap.reserve(tiles.size());
+    tidMap.reserve(tiles.size());
+    xboxIdMap.reserve(tiles.size());
+    size_t writeIdx = 0;
 
-    for (auto& t : tiles) {
-        if (t.productId.empty() || t.name.empty()) continue;
-        if (isStoreBigId(t.name) || (t.name == t.productId && isStoreBigId(t.productId))) continue;
+    for (size_t i = 0; i < tiles.size(); ++i) {
+        auto& t = tiles[i];
+        if (t.productId.empty() || t.name.empty() ||
+            isStoreBigId(t.name) || (t.name == t.productId && isStoreBigId(t.productId))) {
+            t = ui::GameTile{};
+            continue;
+        }
 
         std::string norm = xcloud::normalizeBaseTitle(t.name);
-        std::string tid = t.titleId;
+        const std::string& tid = t.titleId;
 
         // Call of Duty HQ special sub-experience keying
         if (tid == "CALLOFDUTYHQ") {
@@ -360,17 +406,21 @@ void dedupeByTitle(std::vector<ui::GameTile>& tiles) {
         }
 
         if (matchIdx == static_cast<size_t>(-1)) {
-            size_t idx = out.size();
-            if (!norm.empty()) keyMap[norm] = idx;
-            if (tid != "CALLOFDUTYHQ" && !tid.empty() && tid != "None" && !isStoreBigId(tid)) {
-                tidMap[tid] = idx;
+            size_t idx = writeIdx++;
+            if (idx != i) {
+                tiles[idx] = std::move(t);
+                t = ui::GameTile{};
             }
-            if (tid != "CALLOFDUTYHQ" && !t.xboxTitleId.empty() && !isStoreBigId(t.xboxTitleId)) {
-                xboxIdMap[t.xboxTitleId] = idx;
+            const auto& stored = tiles[idx];
+            if (!norm.empty()) keyMap.emplace(std::move(norm), idx);
+            if (stored.titleId != "CALLOFDUTYHQ" && !stored.titleId.empty() && stored.titleId != "None" && !isStoreBigId(stored.titleId)) {
+                tidMap.emplace(stored.titleId, idx);
             }
-            out.push_back(std::move(t));
+            if (stored.titleId != "CALLOFDUTYHQ" && !stored.xboxTitleId.empty() && !isStoreBigId(stored.xboxTitleId)) {
+                xboxIdMap.emplace(stored.xboxTitleId, idx);
+            }
         } else {
-            auto& exist = out[matchIdx];
+            auto& exist = tiles[matchIdx];
             bool anyPlayable = exist.playable || t.playable;
             bool anyPurchasable = exist.purchasable || t.purchasable;
             bool anyFree = exist.freeInStore || t.freeInStore;
@@ -381,28 +431,29 @@ void dedupeByTitle(std::vector<ui::GameTile>& tiles) {
 
             if (scoreNew > scoreExist) {
                 // New tile is higher priority (e.g. Series X|S over Xbox One)
-                if (t.tileUrl.empty()) t.tileUrl = exist.tileUrl;
-                if (t.heroUrl.empty()) t.heroUrl = exist.heroUrl;
-                if (t.description.empty()) t.description = exist.description;
-                if (t.publisher.empty()) t.publisher = exist.publisher;
-                if (t.categories.empty()) t.categories = exist.categories;
-                if (t.ratingAge.empty()) t.ratingAge = exist.ratingAge;
-                if (t.ratingSystem.empty()) t.ratingSystem = exist.ratingSystem;
-                if (t.ratingDescriptors.empty()) t.ratingDescriptors = exist.ratingDescriptors;
-                if (t.platform.empty()) t.platform = exist.platform;
+                if (t.tileUrl.empty()) t.tileUrl = std::move(exist.tileUrl);
+                if (t.heroUrl.empty()) t.heroUrl = std::move(exist.heroUrl);
+                if (t.description.empty()) t.description = std::move(exist.description);
+                if (t.publisher.empty()) t.publisher = std::move(exist.publisher);
+                if (t.categories.empty()) t.categories = std::move(exist.categories);
+                if (t.ratingAge.empty()) t.ratingAge = std::move(exist.ratingAge);
+                if (t.ratingSystem.empty()) t.ratingSystem = std::move(exist.ratingSystem);
+                if (t.ratingDescriptors.empty()) t.ratingDescriptors = std::move(exist.ratingDescriptors);
+                if (t.platform.empty()) t.platform = std::move(exist.platform);
                 exist = std::move(t);
             } else {
                 // Existing tile is higher or equal priority; absorb any metadata from new tile
-                if (exist.tileUrl.empty()) exist.tileUrl = t.tileUrl;
-                if (exist.heroUrl.empty()) exist.heroUrl = t.heroUrl;
-                if (exist.description.empty()) exist.description = t.description;
-                if (exist.publisher.empty()) exist.publisher = t.publisher;
-                if (exist.categories.empty()) exist.categories = t.categories;
-                if (exist.ratingAge.empty()) exist.ratingAge = t.ratingAge;
-                if (exist.ratingSystem.empty()) exist.ratingSystem = t.ratingSystem;
-                if (exist.ratingDescriptors.empty()) exist.ratingDescriptors = t.ratingDescriptors;
-                if (exist.platform.empty()) exist.platform = t.platform;
+                if (exist.tileUrl.empty()) exist.tileUrl = std::move(t.tileUrl);
+                if (exist.heroUrl.empty()) exist.heroUrl = std::move(t.heroUrl);
+                if (exist.description.empty()) exist.description = std::move(t.description);
+                if (exist.publisher.empty()) exist.publisher = std::move(t.publisher);
+                if (exist.categories.empty()) exist.categories = std::move(t.categories);
+                if (exist.ratingAge.empty()) exist.ratingAge = std::move(t.ratingAge);
+                if (exist.ratingSystem.empty()) exist.ratingSystem = std::move(t.ratingSystem);
+                if (exist.ratingDescriptors.empty()) exist.ratingDescriptors = std::move(t.ratingDescriptors);
+                if (exist.platform.empty()) exist.platform = std::move(t.platform);
             }
+            t = ui::GameTile{};
             exist.playable = anyPlayable;
             exist.purchasable = anyPurchasable;
             exist.freeInStore = anyFree;
@@ -411,7 +462,7 @@ void dedupeByTitle(std::vector<ui::GameTile>& tiles) {
                 exist.detailed = true;
             }
 
-            if (!norm.empty()) keyMap[norm] = matchIdx;
+            if (!norm.empty()) keyMap[std::move(norm)] = matchIdx;
             if (exist.titleId != "CALLOFDUTYHQ" && !exist.titleId.empty() && exist.titleId != "None" && !isStoreBigId(exist.titleId)) {
                 tidMap[exist.titleId] = matchIdx;
             }
@@ -420,41 +471,58 @@ void dedupeByTitle(std::vector<ui::GameTile>& tiles) {
             }
         }
     }
-    tiles = std::move(out);
+    tiles.resize(writeIdx);
 }
 
 ui::GameTile Library::tile(const std::string& productId, const std::string& titleId) const {
+    const std::string normPid = xcloud::normalizeProductId(productId);
     ui::GameTile t;
-    t.productId = productId;
+    t.productId = normPid;
     t.titleId = titleId;
     static const xcloud::Product s_dummy{};
-    auto it = products_.find(productId);
-    if (it == products_.end()) {
-        if (!titleId.empty()) {
+    auto it = products_.find(normPid);
+    if (it == products_.end() && !productId.empty() && normPid != productId) {
+        it = products_.find(productId);
+    }
+    const xcloud::Product* directProd = (it != products_.end()) ? &it->second : nullptr;
+    std::string lookupTid = t.titleId;
+    if (lookupTid.empty() || lookupTid == "None") {
+        auto ct = cloudTitleOf_.find(normPid);
+        if (ct == cloudTitleOf_.end() && normPid != productId) ct = cloudTitleOf_.find(productId);
+        if (ct != cloudTitleOf_.end()) lookupTid = ct->second;
+        else if (directProd && !directProd->xcloudTitleId.empty() && directProd->xcloudTitleId != "None")
+            lookupTid = directProd->xcloudTitleId;
+    }
+    if (it == products_.end() || it->second.title.empty()) {
+        auto fallbackIt = products_.end();
+        if (!lookupTid.empty() && lookupTid != "None") {
             for (auto pit = products_.begin(); pit != products_.end(); ++pit) {
-                if (pit->second.xcloudTitleId == titleId) {
-                    it = pit;
-                    if (t.productId.empty()) t.productId = pit->first;
+                if (pit->second.xcloudTitleId == lookupTid && !pit->second.title.empty()) {
+                    fallbackIt = pit;
                     break;
                 }
             }
-            if (it == products_.end()) {
+            if (fallbackIt == products_.end()) {
                 for (const auto& [cpid, ctid] : cloudTitleOf_) {
-                    if (ctid == titleId) {
-                        it = products_.find(cpid);
-                        if (it != products_.end()) {
-                            if (t.productId.empty()) t.productId = cpid;
+                    if (ctid == lookupTid) {
+                        auto pit = products_.find(xcloud::normalizeProductId(cpid));
+                        if (pit == products_.end()) pit = products_.find(cpid);
+                        if (pit != products_.end() && !pit->second.title.empty()) {
+                            fallbackIt = pit;
                             break;
                         }
                     }
                 }
             }
         }
-        if (it == products_.end()) {
+        if (fallbackIt != products_.end()) {
+            it = fallbackIt;
+            if (t.productId.empty()) t.productId = fallbackIt->first;
+        } else {
             for (const auto& g : kKnownCloudGames) {
-                bool match = (!productId.empty() && productId == g.productId) ||
-                             (!titleId.empty() && (titleId == g.cloudTitleId ||
-                              (titleId == "CALLOFDUTYCOLDWAR" && std::string_view(g.cloudTitleId) == "CALLOFDUTYBLACKOPSCOLDWAR")));
+                bool match = (!normPid.empty() && normPid == g.productId) ||
+                             (!lookupTid.empty() && (lookupTid == g.cloudTitleId ||
+                              (lookupTid == "CALLOFDUTYCOLDWAR" && std::string_view(g.cloudTitleId) == "CALLOFDUTYBLACKOPSCOLDWAR")));
                 if (match) {
                     if (t.productId.empty()) t.productId = g.productId;
                     if (t.titleId.empty() || t.titleId == "None" || isStoreBigId(t.titleId)) {
@@ -478,45 +546,53 @@ ui::GameTile Library::tile(const std::string& productId, const std::string& titl
         }
     }
     const xcloud::Product& p = (it != products_.end()) ? it->second : s_dummy;
+    const std::string& pidKey = !t.productId.empty() ? t.productId : normPid;
     if (t.titleId.empty() || t.titleId == "None") {
-        auto ct = cloudTitleOf_.find(productId);
+        auto ct = cloudTitleOf_.find(pidKey);
+        if (ct == cloudTitleOf_.end() && pidKey != productId) ct = cloudTitleOf_.find(productId);
         if (ct != cloudTitleOf_.end()) t.titleId = ct->second;
     }
     if (it != products_.end()) {
         if (t.titleId.empty() || t.titleId == "None") t.titleId = p.xcloudTitleId;
+        if ((t.titleId.empty() || t.titleId == "None") && directProd) t.titleId = directProd->xcloudTitleId;
         if (t.titleId == "None") t.titleId.clear();
-        if (t.titleId.empty() && !productId.empty()) t.titleId = productId;
-        t.name = p.title;
-        if (t.name.empty() && !isStoreBigId(productId)) {
-            t.name = productId;
+        if (t.titleId.empty() && !pidKey.empty()) t.titleId = pidKey;
+        if (!p.title.empty()) t.name = p.title;
+        if (t.name.empty() && !isStoreBigId(pidKey)) {
+            t.name = pidKey;
         }
-        t.publisher = p.publisher;
-        t.description = p.description;
-        t.tileUrl = p.tileUrl.empty() ? p.posterUrl : p.tileUrl;
-        t.heroUrl = p.heroUrl;
-        t.categories = p.categories;
-        t.detailed = p.detailed;
-        t.modes = p.modes;
-        t.ratingAge = p.ratingAge;
-        t.ratingSystem = p.ratingSystem;
-        t.ratingDescriptors = p.ratingDescriptors;
+        if (!p.publisher.empty()) t.publisher = p.publisher;
+        if (!p.description.empty()) t.description = p.description;
+        const std::string& artUrl = p.tileUrl.empty() ? p.posterUrl : p.tileUrl;
+        if (!artUrl.empty()) t.tileUrl = artUrl;
+        if (!p.heroUrl.empty()) t.heroUrl = p.heroUrl;
+        if (!p.categories.empty()) t.categories = p.categories;
+        t.detailed = t.detailed || p.detailed;
+        if (t.modes == 0) t.modes = p.modes;
+        if (t.ratingAge.empty()) t.ratingAge = p.ratingAge;
+        if (t.ratingSystem.empty()) t.ratingSystem = p.ratingSystem;
+        if (t.ratingDescriptors.empty()) t.ratingDescriptors = p.ratingDescriptors;
         if (auto lang = p.languages.find(language_.substr(0, language_.find('-'))); lang != p.languages.end())
             t.languages = lang->second;  // in the app's language
     } else {
         if (t.name.empty()) {
-            if (isStoreBigId(productId)) t.name.clear();
-            else t.name = productId;
+            if (isStoreBigId(pidKey)) t.name.clear();
+            else t.name = pidKey;
         }
     }
     // The MWIII launcher can be free in the Store while its cloud game needs a license.
-    t.freeInStore = t.titleId != "CALLOFDUTYMODERNWARFAREIII" && freeInStore_.count(productId) > 0;
+    const bool isFreePid = freeInStore_.count(pidKey) > 0 || (pidKey != productId && freeInStore_.count(productId) > 0);
+    const bool inGamePass = gamePass_.count(pidKey) > 0 || (pidKey != productId && gamePass_.count(productId) > 0);
+    const bool inKnownGamePass = knownGamePass_.count(pidKey) > 0 || (pidKey != productId && knownGamePass_.count(productId) > 0);
+    const uint8_t prodPlan = p.plan ? p.plan : (directProd ? directProd->plan : 0);
+    t.freeInStore = t.titleId != "CALLOFDUTYMODERNWARFAREIII" && isFreePid;
     // Free-to-play games are open to every plan and to no plan, even those
     // also tagged with a Pass product id in the catalog.
-    t.plan = (!t.freeInStore && gamePass_.count(productId)) ? p.plan : 0;
+    t.plan = (!t.freeInStore && inGamePass) ? prodPlan : 0;
     uint8_t myPlan = xcloud::planTier(subscription_);
     if (ownershipKnown_) {
         t.playable = ownedTitles_.count(t.titleId) || ownedProducts_.count(t.productId);
-        if (!t.playable && (gamePassMember_ || myPlan >= xcloud::kPlanEssential) && gamePass_.count(productId)) {
+        if (!t.playable && (gamePassMember_ || myPlan >= xcloud::kPlanEssential) && inGamePass) {
             if (myPlan == 0 || xcloud::planIncludes(myPlan, t.plan, t.freeInStore)) {
                 t.playable = true;
             }
@@ -525,8 +601,8 @@ ui::GameTile Library::tile(const std::string& productId, const std::string& titl
     // Added to Game Pass since the last start: the account's list from then
     // doesn't have it yet. Not locked until this start's list arrives, if the
     // account's plan includes it.
-    if (!t.playable && !ownershipFresh_ && !knownGamePass_.empty() && gamePass_.count(productId) &&
-        !knownGamePass_.count(productId) && (myPlan == 0 || xcloud::planIncludes(myPlan, t.plan, t.freeInStore)))
+    if (!t.playable && !ownershipFresh_ && !knownGamePass_.empty() && inGamePass &&
+        !inKnownGamePass && (myPlan == 0 || xcloud::planIncludes(myPlan, t.plan, t.freeInStore)))
         t.playable = true;
     if (t.playable && !ownershipKnown_) {
         if (myPlan > 0 && !xcloud::planIncludes(myPlan, t.plan, t.freeInStore)) t.playable = false;
@@ -535,11 +611,15 @@ ui::GameTile Library::tile(const std::string& productId, const std::string& titl
     // HQ opens the shared launcher, which checks access to its individual games.
     if (requiresOwnCloudEntitlement(t.titleId))
         t.playable = ownedTitles_.count(t.titleId) || ownedProducts_.count(t.productId);
-    t.mouseKeyboard = mouseKeyboard_.count(productId) > 0;
-    if (auto it = allowedDevices_.find(productId); it != allowedDevices_.end()) t.allowedDeviceTypes = it->second;
+    t.mouseKeyboard = mouseKeyboard_.count(pidKey) > 0 || (pidKey != productId && mouseKeyboard_.count(productId) > 0);
+    if (auto devIt = allowedDevices_.find(pidKey); devIt != allowedDevices_.end()) t.allowedDeviceTypes = devIt->second;
+    else if (pidKey != productId) {
+        if (auto devIt2 = allowedDevices_.find(productId); devIt2 != allowedDevices_.end()) t.allowedDeviceTypes = devIt2->second;
+    }
     // A free-to-play game not on the account yet is got like one bought
     // (the store page's QR code), only free.
-    t.purchasable = !t.playable && (purchasableSet_.count(productId) || t.freeInStore);
+    const bool inPurchasable = purchasableSet_.count(pidKey) > 0 || (pidKey != productId && purchasableSet_.count(productId) > 0);
+    t.purchasable = !t.playable && (inPurchasable || t.freeInStore);
     if (siblingsFor_ != products_.size()) {
         seriesSiblings_.clear();
         sharedXbox_.clear();
@@ -557,8 +637,9 @@ ui::GameTile Library::tile(const std::string& productId, const std::string& titl
         }
         siblingsFor_ = products_.size();
     }
-    auto x = xboxTitleOf_.find(productId);
-    std::string xbox = x != xboxTitleOf_.end() ? x->second : p.xboxTitleId;
+    auto x = xboxTitleOf_.find(pidKey);
+    if (x == xboxTitleOf_.end() && pidKey != productId) x = xboxTitleOf_.find(productId);
+    std::string xbox = x != xboxTitleOf_.end() ? x->second : (!p.xboxTitleId.empty() ? p.xboxTitleId : (directProd ? directProd->xboxTitleId : std::string()));
     t.xboxTitleId = xbox;
     auto pl = platform_.find(xbox);
     if (pl != platform_.end()) t.platform = pl->second;
@@ -609,8 +690,14 @@ ui::GameTile Library::tile(const std::string& productId, const std::string& titl
     return t;
 }
 
+bool Library::isPs4() const {
+    return (ps4Override_ >= 0) ? (ps4Override_ != 0) : platform::isPS4();
+}
+
 bool Library::isPcOnly(const std::string& productId) const {
-    auto it = products_.find(productId);
+    const std::string norm = xcloud::normalizeProductId(productId);
+    auto it = products_.find(norm);
+    if (it == products_.end() && norm != productId) it = products_.find(productId);
     if (it != products_.end()) {
         if (xcloud::isPcProduct(it->second)) return true;
     }
@@ -656,27 +743,29 @@ std::vector<ui::GameTile> Library::tiles(const std::vector<Item>& items, bool st
             t.playable = true;
             t.purchasable = false;
         }
+        if (stripColdDetails) {
+            std::string().swap(t.description);
+            std::vector<std::string>().swap(t.ratingDescriptors);
+        }
         out.push_back(std::move(t));
     }
     dedupeByTitle(out);
     for (auto& t : out) {
         if (t.playable) t.purchasable = false;
-        if (stripColdDetails) {
-            std::string().swap(t.description);
-            std::vector<std::string>().swap(t.ratingDescriptors);
-        }
     }
     return out;
 }
 
 std::vector<ui::GameRow> Library::rows() const {
     std::vector<ui::GameRow> rows;
+    const bool stripCold = isPs4();
     uint8_t myPlan = xcloud::planTier(subscription_);
     for (const auto& r : layout_) {
         ui::GameRow row;
         row.title = r.title;
         row.gamePassBadges = r.badges;
         row.isGrid = r.isGrid;
+        row.tiles.reserve(r.items.size());
         for (const auto& [pid, tid] : r.items) {
             ui::GameTile t = tile(pid, tid);
             if (t.productId.empty() || t.titleId.empty() || t.name.empty() ||
@@ -692,6 +781,10 @@ std::vector<ui::GameRow> Library::rows() const {
             if (!t.playable && !t.freeInStore && !r.isGrid &&
                 (myPlan > 0 && !xcloud::planIncludes(myPlan, t.plan, t.freeInStore)))
                 continue;
+            if (stripCold) {
+                std::string().swap(t.description);
+                std::vector<std::string>().swap(t.ratingDescriptors);
+            }
             row.tiles.push_back(std::move(t));
         }
         dedupeByTitle(row.tiles);
@@ -708,11 +801,15 @@ std::vector<ui::GameRow> Library::rows() const {
         for (auto& t : friendsRow.tiles) {
             ui::GameTile fresh = tile(t.productId, t.titleId);
             if (!fresh.heroUrl.empty()) t.heroUrl = fresh.heroUrl;
-            if (!fresh.description.empty() && t.description.empty()) t.description = fresh.description;
+            if (!stripCold && !fresh.description.empty() && t.description.empty()) t.description = fresh.description;
             if (!fresh.name.empty() && t.name.empty()) t.name = fresh.name;
             if (!fresh.tileUrl.empty() && t.tileUrl.empty()) t.tileUrl = fresh.tileUrl;
             if (!fresh.publisher.empty() && t.publisher.empty()) t.publisher = fresh.publisher;
             if (!fresh.categories.empty() && t.categories.empty()) t.categories = fresh.categories;
+            if (stripCold) {
+                std::string().swap(t.description);
+                std::vector<std::string>().swap(t.ratingDescriptors);
+            }
         }
         dedupeByTitle(friendsRow.tiles);
 
@@ -739,6 +836,10 @@ std::vector<ui::GameRow> Library::rows() const {
             if (!t.productId.empty() && !t.titleId.empty() && !t.name.empty() &&
                 !isStoreBigId(t.name) && !(t.name == t.productId && isStoreBigId(t.productId)) &&
                 !xcloud::isNonGameAddon(t.titleId, t.name)) {
+                if (stripCold) {
+                    std::string().swap(t.description);
+                    std::vector<std::string>().swap(t.ratingDescriptors);
+                }
                 favRow.tiles.push_back(std::move(t));
             }
         }
@@ -751,8 +852,8 @@ std::vector<ui::GameRow> Library::rows() const {
     return rows;
 }
 
-std::vector<ui::GameTile> Library::owned() const { return tiles(owned_); }
-std::vector<ui::GameTile> Library::purchasable() const { return tiles(purchasable_, platform::isPS4()); }
+std::vector<ui::GameTile> Library::owned() const { return tiles(owned_, isPs4()); }
+std::vector<ui::GameTile> Library::purchasable() const { return tiles(purchasable_, isPs4()); }
 
 std::vector<ui::GameTile> Library::gamePassSearchPool() const {
     std::vector<Item> items;
@@ -781,6 +882,7 @@ void Library::recordRecent(const std::string& productIdOrTitleId) {
     for (const auto& [p, t] : cloudTitleOf_) {
         if (t == productIdOrTitleId) { pid = p; break; }
     }
+    pid = xcloud::normalizeProductId(pid);
     auto it = std::find(recent_.begin(), recent_.end(), pid);
     if (it != recent_.end()) recent_.erase(it);
     recent_.insert(recent_.begin(), pid);
@@ -858,20 +960,33 @@ bool Library::loadCache(bool withLayout) {
     // Names and descriptions in another language (the language changed):
     // still shown, so the lists stay whole, and fetched again in this one.
     bool sameLanguage = (*j)["language"].str() == language_;
-    for (const auto& [pid, title] : (*j)["cloudTitles"].members()) cloudTitleOf_[pid] = title.str();
+    for (const auto& [rawPid, title] : (*j)["cloudTitles"].members()) {
+        const std::string pid = xcloud::normalizeProductId(rawPid);
+        const std::string tid = title.str();
+        if (!pid.empty() && (!tid.empty() && tid != "None")) {
+            cloudTitleOf_[pid] = tid;
+        } else if (!pid.empty() && !cloudTitleOf_.count(pid)) {
+            cloudTitleOf_[pid] = tid;
+        }
+    }
     knownProducts_.clear();
-    auto applyProduct = [&](const std::string& id, xcloud::Product&& prod) {
+    auto applyProduct = [&](const std::string& rawId, xcloud::Product&& prod) {
+        const std::string id = xcloud::normalizeProductId(rawId);
+        prod.productId = id;
         if (!id.empty()) knownProducts_.insert(id);
-        if (!products_.count(id)) {
-            if (ver < 3 && prod.description.size() < 80) {
-                prod.detailed = false;
-            }
-            if (prod.xcloudTitleId.empty() || prod.xcloudTitleId == "None") {
-                auto ct = cloudTitleOf_.find(id);
-                if (ct != cloudTitleOf_.end()) prod.xcloudTitleId = ct->second;
-            }
-            if (!sameLanguage) otherLanguage_.insert(id);
+        if (ver < 3 && prod.description.size() < 80) {
+            prod.detailed = false;
+        }
+        if (prod.xcloudTitleId.empty() || prod.xcloudTitleId == "None") {
+            auto ct = cloudTitleOf_.find(id);
+            if (ct != cloudTitleOf_.end()) prod.xcloudTitleId = ct->second;
+        }
+        if (!sameLanguage && !id.empty()) otherLanguage_.insert(id);
+        auto it = products_.find(id);
+        if (it == products_.end()) {
             products_.emplace(id, std::move(prod));
+        } else {
+            mergeProductFields(it->second, std::move(prod));
         }
     };
     if (usedStreamed) {
@@ -881,17 +996,22 @@ bool Library::loadCache(bool withLayout) {
         for (const auto& [id, v] : (*j)["products"].members()) applyProduct(id, productFromJson(id, v));
     }
     for (const auto& p : (*j)["knownProducts"].items()) {
-        if (!p.str().empty()) knownProducts_.insert(p.str());
+        std::string id = xcloud::normalizeProductId(p.str());
+        if (!id.empty()) knownProducts_.insert(std::move(id));
     }
     for (const auto& [id, code] : (*j)["platforms"].members()) platform_[id] = code.str();
-    for (const auto& [pid, xbox] : (*j)["xboxTitles"].members()) xboxTitleOf_[pid] = xbox.str();
-    for (const auto& [pid, devices] : (*j)["allowedDevices"].members()) {
+    for (const auto& [rawPid, xbox] : (*j)["xboxTitles"].members()) {
+        const std::string pid = xcloud::normalizeProductId(rawPid);
+        if (!pid.empty() && !xbox.str().empty()) xboxTitleOf_[pid] = xbox.str();
+    }
+    for (const auto& [rawPid, devices] : (*j)["allowedDevices"].members()) {
+        const std::string pid = xcloud::normalizeProductId(rawPid);
         std::vector<std::string> list;
         for (const auto& d : devices.items()) if (d.isString()) list.push_back(d.str());
-        if (!list.empty()) allowedDevices_[pid] = std::move(list);
+        if (!pid.empty() && !list.empty()) allowedDevices_[pid] = std::move(list);
     }
-    for (const auto& id : (*j)["freeInStore"].items()) freeInStore_.insert(id.str());
-    for (const auto& id : (*j)["mouseKeyboard"].items()) mouseKeyboard_.insert(id.str());
+    for (const auto& id : (*j)["freeInStore"].items()) freeInStore_.insert(xcloud::normalizeProductId(id.str()));
+    for (const auto& id : (*j)["mouseKeyboard"].items()) mouseKeyboard_.insert(xcloud::normalizeProductId(id.str()));
     for (const auto& t : (*j)["ownedTitles"].items()) ownedTitles_.insert(t.str());
     // Written since the free tier with ads stopped counting as a subscription (the
     // "freeTierSession" field came with that): an older cache's membership is not trusted.
@@ -904,23 +1024,29 @@ bool Library::loadCache(bool withLayout) {
     }
     freeTierSessionSeconds_ = static_cast<int>((*j)["freeTierSession"].asInt(0));
     if (subscription_.empty()) subscription_ = (*j)["subscription"].str();
-    for (const auto& p : (*j)["ownedProducts"].items()) ownedProducts_.insert(p.str());
-    for (const auto& p : (*j)["acquiredProducts"].items()) acquiredProducts_.insert(p.str());
+    for (const auto& p : (*j)["ownedProducts"].items()) ownedProducts_.insert(xcloud::normalizeProductId(p.str()));
+    for (const auto& p : (*j)["acquiredProducts"].items()) acquiredProducts_.insert(xcloud::normalizeProductId(p.str()));
     for (const auto& t : (*j)["acquiredTitles"].items()) acquiredTitles_.insert(t.str());
     recent_.clear();
     for (const auto& r : (*j)["recent"].items()) {
-        if (!r.str().empty()) recent_.push_back(r.str());
+        std::string id = xcloud::normalizeProductId(r.str());
+        if (!id.empty() && std::find(recent_.begin(), recent_.end(), id) == recent_.end()) {
+            recent_.push_back(std::move(id));
+        }
     }
     bool corruptedGamePass = (*j)["gamePass"].items().size() > 1050;
     if (corruptedGamePass) {
         XC_LOGW("library: cache gamePass has %zu items (likely contaminated), ignoring cached gamePass",
                 (*j)["gamePass"].items().size());
     } else {
+        std::set<std::string> seenAll;
         for (const auto& p : (*j)["gamePass"].items()) {
-            knownGamePass_.insert(p.str());
+            std::string id = xcloud::normalizeProductId(p.str());
+            if (id.empty()) continue;
+            knownGamePass_.insert(id);
             if (withLayout) {
-                gamePass_.insert(p.str());
-                allGames_.push_back(p.str());
+                gamePass_.insert(id);
+                if (seenAll.insert(id).second) allGames_.push_back(std::move(id));
             }
         }
     }
@@ -928,15 +1054,30 @@ bool Library::loadCache(bool withLayout) {
         seedKnownGames(cloudTitleOf_, xboxTitleOf_, freeInStore_, gamePass_, allGames_, products_);
     }
     owned_.clear();
-    for (const auto& o : (*j)["owned"].items()) {
-        if (xcloud::isNonGameAddon(o["t"].str())) continue;
-        owned_.emplace_back(o["p"].str(), o["t"].str());
+    {
+        std::set<std::string> seenOwned;
+        for (const auto& o : (*j)["owned"].items()) {
+            if (xcloud::isNonGameAddon(o["t"].str())) continue;
+            std::string pid = xcloud::normalizeProductId(o["p"].str());
+            std::string tid = o["t"].str();
+            if (!pid.empty() && seenOwned.insert(pid).second) {
+                owned_.emplace_back(std::move(pid), std::move(tid));
+            }
+        }
     }
     purchasable_.clear();
-    for (const auto& o : (*j)["purchasable"].items()) {
-        if (xcloud::isNonGameAddon(o["t"].str())) continue;
-        purchasable_.emplace_back(o["p"].str(), o["t"].str());
-        purchasableSet_.insert(o["p"].str());
+    purchasableSet_.clear();
+    {
+        std::set<std::string> seenPurch;
+        for (const auto& o : (*j)["purchasable"].items()) {
+            if (xcloud::isNonGameAddon(o["t"].str())) continue;
+            std::string pid = xcloud::normalizeProductId(o["p"].str());
+            std::string tid = o["t"].str();
+            if (!pid.empty() && seenPurch.insert(pid).second) {
+                purchasableSet_.insert(pid);
+                purchasable_.emplace_back(std::move(pid), std::move(tid));
+            }
+        }
     }
     // The home rows: only for the instant start. load() builds them fresh,
     // and adding these too showed every row twice (and the cache grew with
@@ -967,7 +1108,7 @@ bool Library::loadCache(bool withLayout) {
                 }
             }
             for (const auto& it : rowObj["items"].items()) {
-                r.items.emplace_back(it["p"].str(), it["t"].str());
+                r.items.emplace_back(xcloud::normalizeProductId(it["p"].str()), it["t"].str());
             }
             if (!r.items.empty() && titles.insert(r.title).second) layout_.push_back(std::move(r));
         }
@@ -999,7 +1140,7 @@ bool Library::loadCache(bool withLayout) {
         for (const auto& rowObj : (*j)["layout"].items()) {
             if (rowObj["recent"].asBool(false)) {
                 for (const auto& it : rowObj["items"].items()) {
-                    std::string pid = it["p"].str();
+                    std::string pid = xcloud::normalizeProductId(it["p"].str());
                     if (!pid.empty() && std::find(recent_.begin(), recent_.end(), pid) == recent_.end()) {
                         recent_.push_back(pid);
                     }
@@ -1285,7 +1426,8 @@ void Library::saveCache() const {
     }
 }
 
-void Library::markAsOwned(const std::string& productId, const std::string& titleId, const std::string& name) {
+void Library::markAsOwned(const std::string& rawProductId, const std::string& titleId, const std::string& name) {
+    const std::string productId = xcloud::normalizeProductId(rawProductId);
     std::string tid = titleId;
     if ((tid.empty() || tid == "None") && !productId.empty()) {
         auto it = cloudTitleOf_.find(productId);
@@ -1354,9 +1496,11 @@ void Library::markAsOwned(const std::string& productId, const std::string& title
     saveCache();
 }
 
-void Library::markUnclaimable(const std::string& productId) {
+void Library::markUnclaimable(const std::string& rawProductId) {
+    const std::string productId = xcloud::normalizeProductId(rawProductId);
     if (productId.empty()) return;
     freeInStore_.erase(productId);
+    if (productId != rawProductId) freeInStore_.erase(rawProductId);
     xcloud::markProductUnclaimable(productId);
     saveCache();
 }

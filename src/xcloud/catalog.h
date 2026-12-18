@@ -91,6 +91,10 @@ bool isNonGameAddon(const std::string& titleId, const std::string& titleName = "
 bool isPcTitle(const std::string& title);
 bool isPcProduct(const Product& p);
 
+// Normalizes a 12-character alphanumeric Store BigId to canonical uppercase ASCII
+// (e.g., "c0n22p73qz60" -> "C0N22P73QZ60"). Other IDs are returned unchanged.
+std::string normalizeProductId(const std::string& id);
+
 // Normalizes a title for universal cross-edition and cross-platform deduplication.
 std::string normalizeBaseTitle(const std::string& title);
 

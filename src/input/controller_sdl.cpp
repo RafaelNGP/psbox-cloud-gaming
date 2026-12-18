@@ -816,7 +816,7 @@ PadCaps anyPadCaps() {
         any.gyro |= s.caps.gyro;
         any.touchpad |= s.caps.touchpad;
     }
-    if (g_deviceGyro != nullptr) {
+    if (g_deviceGyro != nullptr || g_deviceHasGyro) {
         any.gyro = true;
     }
 #if defined(__ANDROID__)

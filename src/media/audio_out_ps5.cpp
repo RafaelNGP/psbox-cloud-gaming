@@ -36,10 +36,23 @@ namespace {
 constexpr int kRate = AudioQueue::kRate;
 constexpr unsigned kGrain = 256;
 
+std::mutex g_audioMutex;
+bool g_audioInitialised = false;
 std::atomic<bool> g_running{false};
 std::thread g_thread;
-int g_handle = -1;
+std::atomic<int> g_handle{-1};
 std::mutex g_padSpkMutex;
+
+bool ensureAudioOutInitLocked() {
+    if (g_audioInitialised) return true;
+    int rc = sceAudioOutInit();
+    if (rc < 0 && rc != static_cast<int>(0x8026000C) && rc != static_cast<int>(0x8026000E)) {
+        XC_LOGE("sceAudioOutInit: 0x%08x", static_cast<unsigned>(rc));
+        return false;
+    }
+    g_audioInitialised = true;
+    return true;
+}
 
 void loop() {
     platform::setThreadAffinity(platform::ThreadRole::Audio, "ps5_audio_out");
@@ -56,7 +69,7 @@ void loop() {
             primed = true;
         }
         queue.pull(grain.data(), kGrain);  // silence past what is queued
-        int h = g_handle;
+        int h = g_handle.load(std::memory_order_acquire);
         if (h < 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
             continue;
@@ -94,46 +107,46 @@ int padSpeakerVolume() {
 }
 
 bool audioStart() {
-    if (g_running) return true;
-    // Once per process: a second sceAudioOutInit answers "already
-    // initialised" (0x8026000E on this firmware, 0x8026000C elsewhere).
-    static bool initialised = false;
-    if (!initialised) {
-        int rc = sceAudioOutInit();
-        if (rc < 0 && rc != static_cast<int>(0x8026000C) && rc != static_cast<int>(0x8026000E)) {
-            XC_LOGE("sceAudioOutInit: 0x%08x", static_cast<unsigned>(rc));
-            return false;
-        }
-        initialised = true;
-    }
+    std::lock_guard<std::mutex> lock(g_audioMutex);
+    if (g_running.load(std::memory_order_acquire)) return true;
+    if (g_thread.joinable()) g_thread.join();
+    if (!ensureAudioOutInitLocked()) return false;
     // Port 0 (MAIN): primary system output. PS5 OS automatically routes
     // to HDMI/TV or connected headphones (DualSense 3.5mm / USB / Bluetooth).
-    g_handle = sceAudioOutOpen(0xFF, 0, 0, kGrain, kRate, 4);
-    if (g_handle < 0) {
-        XC_LOGE("sceAudioOutOpen: 0x%08x", static_cast<unsigned>(g_handle));
+    int handle = sceAudioOutOpen(0xFF, 0, 0, kGrain, kRate, 4);
+    if (handle < 0) {
+        XC_LOGE("sceAudioOutOpen: 0x%08x", static_cast<unsigned>(handle));
         return false;
     }
-    g_running = true;
+    g_handle.store(handle, std::memory_order_release);
+    g_running.store(true, std::memory_order_release);
     audioQueue().open();
     try {
         g_thread = std::thread(loop);
     } catch (const std::exception& e) {
-        g_running = false;
+        g_running.store(false, std::memory_order_release);
+        audioQueue().close();
+        sceAudioOutClose(handle);
+        g_handle.store(-1, std::memory_order_release);
         XC_LOGW("audio output: failed to spawn thread (%s)", e.what());
         return false;
     }
-    XC_LOGI("audio output open (48 kHz float stereo, handle %d)", g_handle);
+    XC_LOGI("audio output open (48 kHz float stereo, handle %d)", handle);
     return true;
 }
 
 void audioStop() {
-    if (!g_running) return;
-    g_running = false;
+    std::lock_guard<std::mutex> lock(g_audioMutex);
+    if (!g_running.load(std::memory_order_acquire) && !g_thread.joinable() &&
+        g_handle.load(std::memory_order_acquire) < 0) {
+        return;
+    }
+    g_running.store(false, std::memory_order_release);
     audioQueue().close();
     if (g_thread.joinable()) g_thread.join();
-    if (g_handle >= 0) {
-        sceAudioOutClose(g_handle);
-        g_handle = -1;
+    int handle = g_handle.exchange(-1, std::memory_order_acq_rel);
+    if (handle >= 0) {
+        sceAudioOutClose(handle);
     }
     audioQueue().clear();
 }
@@ -152,17 +165,9 @@ bool playPadSpeakerAudio(const float* interleavedStereo, size_t frames) {
         platform::setThreadAffinity(platform::ThreadRole::Audio, "ps5_pad_audio");
         std::lock_guard<std::mutex> padLock(g_padSpkMutex);
 
-        static bool initialised = false;
-        if (!initialised) {
-            int rc = sceAudioOutInit();
-            if (rc >= 0 || rc == static_cast<int>(0x8026000C) || rc == static_cast<int>(0x8026000E)) {
-                initialised = true;
-            }
-        }
-
         // Ensure main audio port (TV / headset) is also running so the alert chime
         // is always audible even if PS5 OS controller speaker volume is muted or a
-        // headset is connected.
+        // headset is connected. (audioStart also ensures sceAudioOutInit once under g_audioMutex.)
         audioStart();
         float gain = volPercent / 100.0f;
 

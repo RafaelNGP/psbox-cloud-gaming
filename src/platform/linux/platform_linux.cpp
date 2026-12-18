@@ -231,7 +231,7 @@ bool openSystemKeyboard(const std::string&, const std::string&, size_t, Keyboard
 KeyboardStatus pollSystemKeyboard(std::string&) { return KeyboardStatus::Closed; }
 
 bool restartApp() {
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(__SWITCH__)
     return false;
 #else
     std::string target = appImagePath();
@@ -295,13 +295,15 @@ std::string platformName() {
     return "iOS";
 #elif defined(__APPLE__)
     return "macOS";
+#elif defined(__SWITCH__)
+    return "Nintendo Switch";
 #else
     return "Linux";
 #endif
 }
 bool isPS4() { return false; }
 bool hasTouchscreen() {
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(__SWITCH__)
     return true;
 #else
     return false;

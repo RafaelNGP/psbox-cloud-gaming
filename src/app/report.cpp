@@ -304,6 +304,8 @@ namespace xc::app::report {
 namespace {
 
 std::mutex automaticMutex;
+std::unordered_map<std::string, uint64_t> lastUiErrorMs;
+unsigned sessionUiErrorCount = 0;
 constexpr size_t kPendingLimit = 32;
 constexpr size_t kLogLimit = 4 * 1024 * 1024;
 constexpr size_t kQueueLimit = 24 * 1024 * 1024;
@@ -380,17 +382,24 @@ void queueAutomatic(std::string_view kind, std::string_view stage, std::string_v
             "code=DuplicateSessionRequest",
             "code=DeviceTypeNotAllowed",
             "code=OfferingDoesNotContainTitle",
+            "code=OfferingAccessDenied",
+            "code=InvalidCountry",
             "KickForOutOfStreamingTime",
             "KickForStopCommand",
             "KickForAppError",
+            "KickForInactivity",
+            "KickForNewSession",
             "the game closed on the server",
             "ContentOffline",
             "Server allocation failed",
             "AddAndSignInUserV2Command",
             "WaitingForServerToRegister",
             "HTTP 403 InvalidCountry",
+            "HTTP 429",
             "DNS lookup failed",
             "the sign-in code expired",
+            "sign-in cancelled",
+            "expired_token",
             "device_code' has already been used",
             "invalid_grant",
             "SSL - The operation timed out",
@@ -400,6 +409,7 @@ void queueAutomatic(std::string_view kind, std::string_view stage, std::string_v
             "TLS handshake with",
             "TLS read:",
             "TLS write:",
+            "2148916222",
             "2148916227",
             "2148916233",
             "2148916235",
@@ -416,8 +426,6 @@ void queueAutomatic(std::string_view kind, std::string_view stage, std::string_v
         // Rate-limit ui-error reports per session so repeated "Retry" clicks do not flood the collector.
         static constexpr uint64_t kUiErrorStageCooldownMs = 10ull * 60ull * 1000ull;
         static constexpr unsigned kUiErrorSessionCap = 3;
-        static std::unordered_map<std::string, uint64_t> lastUiErrorMs;
-        static unsigned sessionUiErrorCount = 0;
         const uint64_t nowMs = platform::nowMs();
         {
             std::lock_guard<std::mutex> lock(automaticMutex);
@@ -439,7 +447,7 @@ void queueAutomatic(std::string_view kind, std::string_view stage, std::string_v
     report.set("id", id);
     report.set("kind", safeKind);
     report.set("stage", std::string(safeStage));
-    report.set("platform", platform::platformName());
+    report.set("platform", platform::reportPlatformName());
     report.set("release", XC_APP_VERSION);
     report.set("context", context.find("server ended the session (KickForStopCommand)") != std::string_view::npos
                               ? "server-stop" : "none");
@@ -470,6 +478,7 @@ void queueAutomatic(std::string_view kind, std::string_view stage, std::string_v
     };
     std::vector<std::string> events;
     std::vector<std::string> logLines;
+    std::string uiErrorLine;
     std::string lastErrorLine;
     while (!context.empty()) {
         auto end = context.find('\n');
@@ -500,6 +509,9 @@ void queueAutomatic(std::string_view kind, std::string_view stage, std::string_v
         if (line.starts_with("crash: ")) {
             std::string safeCrash = shorten(sanitize(std::string(line), privateWords), 180);
             if (!safeCrash.empty()) logLines.emplace_back(std::move(safeCrash));
+        } else if (line.starts_with("ui-error: ")) {
+            std::string safeUiErr = shorten(sanitize(std::string(line), privateWords), 200);
+            if (!safeUiErr.empty()) uiErrorLine = std::move(safeUiErr);
         } else if (timePrefix) {
             bool matchedExact = false;
             for (auto message : messages) {
@@ -516,6 +528,9 @@ void queueAutomatic(std::string_view kind, std::string_view stage, std::string_v
         }
         if (end == std::string_view::npos) break;
         context.remove_prefix(end + 1);
+    }
+    if (!uiErrorLine.empty()) {
+        logLines.emplace_back(std::move(uiErrorLine));
     }
     if (!lastErrorLine.empty() && (std::string_view(safeKind) == "ui-error" || logLines.empty())) {
         logLines.emplace_back(std::move(lastErrorLine));
@@ -553,7 +568,10 @@ void sendAutomatic() {
     net::Request req;
     req.method = "POST";
     req.url = "https://psboxcloudgaming.duckdns.org:10443/v1/bug-reports";
+    const std::string plat = entry["platform"].str().empty() ? platform::reportPlatformName() : entry["platform"].str();
     req.headers.emplace_back("Content-Type", "application/json");
+    req.headers.emplace_back("User-Agent", std::string("PSBox-Cloud-Gaming/") + XC_APP_VERSION + " (" + plat + ")");
+    req.headers.emplace_back("X-PSBox-Platform", plat);
     req.body = entry.dump();
     req.timeoutMs = 15000;
     req.trackTlsProblem = false;
@@ -569,6 +587,8 @@ void sendAutomatic() {
 
 void clearAutomatic() {
     std::lock_guard<std::mutex> lock(automaticMutex);
+    lastUiErrorMs.clear();
+    sessionUiErrorCount = 0;
     saveReports({});
 }
 

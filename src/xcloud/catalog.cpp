@@ -34,6 +34,20 @@ uint8_t parsePassPlan(const json::Value& passes) {
 
 }  // namespace
 
+std::string normalizeProductId(const std::string& id) {
+    if (id.size() != 12) return id;
+    for (unsigned char c : id) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) {
+            return id;
+        }
+    }
+    std::string out = id;
+    for (char& c : out) {
+        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    }
+    return out;
+}
+
 uint8_t productPlanFromJson(const std::string& passMetadataJson) {
     auto j = json::parse(passMetadataJson);
     return j ? parsePassPlan(*j) : kPlanUltimate;
@@ -76,15 +90,15 @@ bool fetchList(const std::string& siglId, const std::string& market, const std::
             const auto& item = (*j)[i];
             if (item.has("siglId")) {
                 out.title = item["title"].str();
-            } else if (auto id = item["id"].str(); !id.empty()) {
-                out.productIds.push_back(id);
+            } else if (auto id = normalizeProductId(item["id"].str()); !id.empty()) {
+                out.productIds.push_back(std::move(id));
             }
         }
     } else {
         out.title = (*j)["title"].str();
         for (const auto& item : (*j)["productIds"].items()) {
-            std::string id = item.isString() ? item.str() : item["id"].str();
-            if (!id.empty()) out.productIds.push_back(id);
+            std::string id = normalizeProductId(item.isString() ? item.str() : item["id"].str());
+            if (!id.empty()) out.productIds.push_back(std::move(id));
         }
     }
     return true;
@@ -101,7 +115,7 @@ bool fetchProducts(const std::vector<std::string>& ids, const std::string& marke
         for (size_t k = i; k < ids.size() && k < i + kBatch; ++k) {
             if (k > i) reqBody += ',';
             reqBody += '"';
-            json::appendEscaped(reqBody, ids[k]);
+            json::appendEscaped(reqBody, normalizeProductId(ids[k]));
             reqBody += '"';
         }
         reqBody += "]}";
@@ -124,7 +138,9 @@ bool fetchProducts(const std::vector<std::string>& ids, const std::string& marke
             err = "catalog products: " + describe(r);
             return false;
         }
-        for (const auto& [id, p] : (*j)["Products"].members()) {
+        for (const auto& [rawId, p] : (*j)["Products"].members()) {
+            const std::string id = normalizeProductId(rawId);
+            if (id.empty()) continue;
             Product prod;
             prod.productId = id;
             prod.xcloudTitleId = p["XCloudTitleId"].str();
@@ -206,6 +222,9 @@ bool fetchProducts(const std::vector<std::string>& ids, const std::string& marke
                 }
             }
             if (auto existing = out.find(id); existing != out.end()) {
+                if (prod.title.empty()) prod.title = existing->second.title;
+                if (prod.tileUrl.empty()) prod.tileUrl = existing->second.tileUrl;
+                if (prod.posterUrl.empty()) prod.posterUrl = existing->second.posterUrl;
                 if (prod.heroUrl.empty()) prod.heroUrl = existing->second.heroUrl;
                 if (prod.description.empty()) prod.description = existing->second.description;
                 if (prod.xcloudTitleId.empty()) prod.xcloudTitleId = existing->second.xcloudTitleId;

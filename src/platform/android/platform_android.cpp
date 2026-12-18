@@ -2,6 +2,7 @@
 // Copyright (C) 2026 RafaelNGP
 // The Android platform layer (psbox): app data directory in internal storage,
 // assets from package, POSIX threads and networking.
+#include "app/loft_rtc.h"
 #include <cstdint>
 #include "platform/platform.h"
 #include "platform/secondary_display.h"
@@ -539,7 +540,7 @@ bool findModuleByAddr(uintptr_t addr, char* nameBuf, size_t nameSize, uintptr_t&
     return false;
 #endif
 }
-void extractSignalContext(void* infoPtr, void* uctxPtr, uintptr_t& pc, uintptr_t& rbp, uintptr_t& rsp, uintptr_t& faultAddr) {
+void extractSignalContext(void* uctxPtr, void* infoPtr, uintptr_t& pc, uintptr_t& rbp, uintptr_t& rsp, uintptr_t& faultAddr) {
     pc = 0; rbp = 0; rsp = 0; faultAddr = 0;
 #if defined(__ANDROID__)
     if (infoPtr) {
@@ -603,6 +604,11 @@ Java_com_rafaelngp_psbox_SmartGlassActivity_nativeSecondaryTouch(JNIEnv*, jclass
     ev.nx = std::clamp(static_cast<float>(nx), 0.0f, 1.0f);
     ev.ny = std::clamp(static_cast<float>(ny), 0.0f, 1.0f);
     xc::platform::pushSecondaryTouch(ev);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_rafaelngp_psbox_SmartGlassActivity_nativeLoftTvBack(JNIEnv*, jclass) {
+    return xc::app::requestLoftRtcGuestBack();
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
