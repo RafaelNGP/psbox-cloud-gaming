@@ -1569,6 +1569,7 @@ void Core::dispatchUiAction(const ui::UiEvent& ev) {
 }
 
 bool Core::frame() {
+    crash::setStep("frame.events");
     if (!shell::pumpEvents() || quitAsked_) return false;
     if (bool on; shell::fullscreenSwitched(on)) {
         // F11 / Alt+Enter on a desktop: the Display mode setting follows.
@@ -2308,13 +2309,19 @@ bool Core::frame() {
 }
 
 bool coreFrame() {
+    crash::setStep("loft.rtc");
     tickLoftRtc();
+    crash::setStep("loft.guest");
     if (drawLoftRtcGuest(g_core->fonts)) { display::pump(); return true; }
 #ifdef PSBOX_LOFT_ECONOMY_ORIGIN
+    crash::setStep("loft.presence");
     pollLoftPresence();
 #endif
     const bool keepRunning = g_core->frame();
-    media::updateLoftMusic(keepRunning && g_ui ? g_ui->loftAudioScene() : media::LoftAudioScene{});
+    crash::setStep("loft.audioScene");
+    const auto scene = keepRunning && g_ui ? g_ui->loftAudioScene() : media::LoftAudioScene{};
+    crash::setStep("loft.music");
+    media::updateLoftMusic(scene);
     return keepRunning;
 }
 
