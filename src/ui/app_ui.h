@@ -763,6 +763,7 @@ private:
     // Settings drop-downs: the choices of a row, the chosen one, choosing.
     std::vector<std::string> settingOptions(int row) const;
     int settingSelected(int row) const;
+    void clampSettingsDropdown(int optionCount);
     void applySetting(int row, int index);
     void drawCentered(Canvas& c, const Font& f, const std::string& text, int y, int px, Color color);
     // The sign-in country's "off" choice, worded for the platform (caller holds mutex_).

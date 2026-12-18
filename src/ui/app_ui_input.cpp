@@ -1169,9 +1169,14 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
         const int clipBottom = settingsClipBottom(settings_.uiScale);
         if (dropdownOpen_) {
             auto options = settingOptions(settingsRow_);
-            constexpr int kItemH = 62, kVisible = 8, kListW = 640;
+            constexpr int kItemH = 62, kListW = 640;
             int n = static_cast<int>(options.size());
-            int visible = std::min(n, kVisible);
+            clampSettingsDropdown(n);
+            if (!dropdownOpen_) {
+                dirty_ = true;
+                return ev;
+            }
+            int visible = std::min(n, kSettingsDropdownVisible);
             Rect panel{kMargin + kSettingsRowW - kListW, 184, kListW, visible * kItemH + 16};
             int curY = kSettingsListTop - static_cast<int>(std::lround(settingsScrollY_));
             for (const auto& [i, groupStart] : visibleSettingsRows(caps_)) {
@@ -1188,7 +1193,7 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
                 for (int k = 0; k < visible; ++k) {
                     int i = dropdownTop_ + k;
                     Rect item{panel.x + 8, panel.y + 8 + k * kItemH, panel.w - 16, kItemH};
-                    if (x >= item.x && x < item.x + item.w && y >= item.y && y < item.y + item.h && i < n) {
+                    if (x >= item.x && x < item.x + item.w && y >= item.y && y < item.y + item.h) {
                         int before = settingSelected(settingsRow_);
                         applySetting(settingsRow_, i);
                         dropdownOpen_ = false;
@@ -1876,6 +1881,11 @@ UiEvent AppUi::handleLocked(const NavInput& in, std::unique_lock<std::mutex>& lo
             if (dropdownOpen_) {
                 // The list: up / down, Cross picks, Circle closes it unchanged.
                 int n = static_cast<int>(settingOptions(settingsRow_).size());
+                clampSettingsDropdown(n);
+                if (!dropdownOpen_) {
+                    dirty_ = true;
+                    break;
+                }
                 if (in.down && dropdownIndex_ + 1 < n) ++dropdownIndex_;
                 if (in.up && dropdownIndex_ > 0) --dropdownIndex_;
                 int before = settingSelected(settingsRow_);

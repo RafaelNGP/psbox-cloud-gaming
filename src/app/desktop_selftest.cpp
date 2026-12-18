@@ -227,6 +227,25 @@ int desktopSelftest(const std::string& dir) {
     ui.render(canvas, platform::nowMs());
     drawCanvas(canvas);
     check(screenshot(dir, "2-settings.png", shot) && varied(shot), "Settings screen (2-settings.png)");
+    {
+        auto lastLanguage = settings;
+        lastLanguage.language = static_cast<int>(ui::Language::Count) - 1;
+        ui.setSettings(lastLanguage);
+        XC_LOGI("selftest: mouse opens Language with the last option selected");
+        ui.onMouseDown(300, 200, 1);
+        ui.render(canvas, platform::nowMs());
+        drawCanvas(canvas);
+        check(screenshot(dir, "2f-settings-language.png", shot) && varied(shot),
+              "mouse-opened Language list renders with the last option selected");
+        ui::NavInput confirm;
+        confirm.accept = true;
+        const auto choice = ui.handle(confirm);
+        check(choice.action == ui::Action::SettingsChanged &&
+                  ui.screen() == ui::Screen::Settings && ui.settings().language == lastLanguage.language,
+              "confirming the last Language option preserves the selection");
+        ui.setSettings(settings);
+        ui::setLanguage(static_cast<ui::Language>(settings.language));
+    }
     // The PS5's Settings, every row shown (the console's own capabilities).
     ui.setCaps(ui::UiCaps{});
     ui.render(canvas, platform::nowMs());

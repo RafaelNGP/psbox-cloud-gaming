@@ -756,6 +756,20 @@ int AppUi::settingSelected(int row) const {
     return 0;
 }
 
+void AppUi::clampSettingsDropdown(int optionCount) {
+    if (optionCount == 0) {
+        dropdownOpen_ = false;
+        return;
+    }
+    const int visible = std::min(optionCount, kSettingsDropdownVisible);
+    if (dropdownIndex_ < 0 || dropdownIndex_ >= optionCount) {
+        dropdownIndex_ = std::clamp(settingSelected(settingsRow_), 0, optionCount - 1);
+    }
+    const int firstVisible = std::max(0, dropdownIndex_ - visible + 1);
+    const int lastVisible = std::min(dropdownIndex_, optionCount - visible);
+    dropdownTop_ = std::clamp(dropdownTop_, firstVisible, lastVisible);
+}
+
 void AppUi::applySetting(int row, int index) {
     // Caller holds mutex_.
     if (row == 0) {
@@ -1498,11 +1512,11 @@ void AppUi::drawSettings(Canvas& c) {
         // with it; scrolls past kVisible choices.
         auto options = settingOptions(settingsRow_);
         int sel = settingSelected(settingsRow_);
-        constexpr int kItemH = 62, kVisible = 8, kListW = 640;
+        constexpr int kItemH = 62, kListW = 640;
         int n = static_cast<int>(options.size());
-        int visible = std::min(n, kVisible);
-        if (dropdownIndex_ < dropdownTop_) dropdownTop_ = dropdownIndex_;
-        if (dropdownIndex_ >= dropdownTop_ + visible) dropdownTop_ = dropdownIndex_ - visible + 1;
+        clampSettingsDropdown(n);
+        if (!dropdownOpen_) return;
+        int visible = std::min(n, kSettingsDropdownVisible);
         const Rect& row = rows[settingsRow_];
         Rect panel{row.x + row.w - kListW, row.y + row.h + 8, kListW, visible * kItemH + 16};
         if (panel.y + panel.h > kH - 100) panel.y = std::max(120, kH - 100 - panel.h);
