@@ -15,6 +15,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <thread>
 #include <vector>
 #include <emmintrin.h>
@@ -78,7 +79,7 @@ struct Overlay {
     uint8_t alpha = 255;
 };
 std::mutex g_overlayMutex;
-std::shared_ptr<const Overlay> g_overlay;
+std::shared_ptr<Overlay> g_overlay;
 
 struct RowScratch {
     int lastWidth = 0;
@@ -952,14 +953,22 @@ void setOverlay(const uint32_t* pixels, int x, int y, int w, int h, uint8_t opac
         g_overlay.reset();
         return;
     }
-    auto overlay = std::make_shared<Overlay>();
-    overlay->x = x;
-    overlay->y = y;
-    overlay->w = w;
-    overlay->h = h;
-    overlay->alpha = opacity;
-    overlay->px.assign(pixels, pixels + static_cast<size_t>(w) * h);
-    g_overlay = std::move(overlay);
+    const size_t pixelCount = static_cast<size_t>(w) * h;
+    try {
+        // Renderers keep a read-only snapshot outside the mutex. Reuse the
+        // buffer only when no renderer holds it and the copy cannot grow it.
+        auto overlay = g_overlay.use_count() == 1 && g_overlay->px.capacity() >= pixelCount
+            ? g_overlay : std::make_shared<Overlay>();
+        overlay->px.assign(pixels, pixels + pixelCount);
+        overlay->x = x;
+        overlay->y = y;
+        overlay->w = w;
+        overlay->h = h;
+        overlay->alpha = opacity;
+        g_overlay = std::move(overlay);
+    } catch (const std::bad_alloc&) {
+        // Keep the previous overlay (if any) and let streaming continue.
+    }
 }
 
 void setSharpness(int amount) { g_sharpness = std::clamp(amount, 0, 256); }
