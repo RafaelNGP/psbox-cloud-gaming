@@ -87,6 +87,10 @@ void setPresentWait(bool on);
 // be on the screen: its id and when it got there (platform::nowUs()).
 uint64_t lastPresentId();
 bool lastShown(uint64_t& id, uint64_t& atUs);
+// True when the active swapchain uses VK_PRESENT_MODE_MAILBOX_KHR.
+bool isMailboxActive();
+// True when VK_KHR_present_wait is active on the current device/swapchain.
+bool hasPresentWait();
 
 // The image last presented, 8-bit RGB rows; false when there is none.
 bool readBack(std::vector<uint8_t>& rgb, int& width, int& height);

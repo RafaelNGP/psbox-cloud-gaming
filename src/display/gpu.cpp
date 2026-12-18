@@ -30,6 +30,7 @@
 #include "display/shaders/yuv2rgb.spv.h"
 #include "display/shaders/nv122rgb.spv.h"
 #include "display/shaders/nv212rgb.spv.h"
+#include "display/shaders/nv12_direct.spv.h"
 
 #ifdef __APPLE__
 #define XC_WEAK __attribute__((weak_import))
@@ -128,6 +129,7 @@ struct State {
     VkImage images[8]{};
     VkImageView views[8]{};
     uint32_t imageCount = 0;
+    bool mailboxActive = false;
     bool needSwapchain = false;
     bool needSurface = false;
     VkCommandPool pool = VK_NULL_HANDLE;
@@ -139,7 +141,7 @@ struct State {
     uint64_t presented = 0;  // the last present id
 
     VkSampler nearest = VK_NULL_HANDLE, linear = VK_NULL_HANDLE;
-    Pipeline yuv, nv12, nv21, easu, rcas;
+    Pipeline yuv, nv12, nv21, nv12Direct, easu, rcas;
     // Anime4K x2 (S): four convolutions at the picture's size, then the
     // depth-to-space into the 2x image (or straight into upscaled when the
     // display box is already 2x); in place of EASU when chosen.
@@ -155,6 +157,7 @@ struct State {
     VkDescriptorSet yuvSet = VK_NULL_HANDLE, nv12Set = VK_NULL_HANDLE, nv21Set = VK_NULL_HANDLE, easuVideoSet = VK_NULL_HANDLE, easuUiSet = VK_NULL_HANDLE;
     VkDescriptorSet rcasSets[8]{};
     VkDescriptorSet rcasVideoDirectSets[8]{};
+    VkDescriptorSet nv12DirectSets[8]{};
 
     Image luma, chromaU, chromaV, chromaUV, rgb;  // the video picture, at its size
     Image features[2];                  // Anime4K's feature maps, ping-ponged
@@ -559,6 +562,7 @@ bool buildSwapchain(bool first) {
     if (first || mailboxWanted != g_mailboxBuilt)
         XC_LOGI("gpu: present mode %s", info.presentMode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : "fifo");
     g_mailboxBuilt = mailboxWanted;
+    g.mailboxActive = (info.presentMode == VK_PRESENT_MODE_MAILBOX_KHR);
     info.clipped = VK_TRUE;
     VkResult r = vkCreateSwapchainKHR(g.device, &info, nullptr, &g.swapchain);
     if (r != VK_SUCCESS) {
@@ -812,6 +816,11 @@ void bindSwapchainSets() {
             writeSampled(g.rcasVideoDirectSets[i], 1, g.overlay.view, g.linear);
             writeStorage(g.rcasVideoDirectSets[i], 2, g.views[i]);
         }
+        if (g.nv12DirectSets[i] && g.luma.view && g.chromaUV.view) {
+            writeSampled(g.nv12DirectSets[i], 0, g.luma.view, g.linear);
+            writeSampled(g.nv12DirectSets[i], 1, g.chromaUV.view, g.linear);
+            writeStorage(g.nv12DirectSets[i], 2, g.views[i]);
+        }
     }
 }
 
@@ -832,6 +841,7 @@ bool createPipelines() {
     if (!createPipeline(g.yuv, kShader_yuv2rgb, sizeof kShader_yuv2rgb, yuv, 4, 28) ||
         !createPipeline(g.nv12, kShader_nv122rgb, sizeof kShader_nv122rgb, nv12, 3, 28) ||
         !createPipeline(g.nv21, kShader_nv212rgb, sizeof kShader_nv212rgb, nv12, 3, 28) ||
+        !createPipeline(g.nv12Direct, kShader_nv12_direct, sizeof kShader_nv12_direct, nv12, 3, 40) ||
         !createPipeline(g.easu, kShader_easu, sizeof kShader_easu, easu, 2, 68) ||
         !createPipeline(g.rcas, kShader_rcas, sizeof kShader_rcas, rcas, 3, 48)) {
         XC_LOGE("gpu: the FSR pipelines");
@@ -854,9 +864,9 @@ bool createPipelines() {
             g.restoreReady = createPipeline(g.restoreConv[i], rcode[i], rbytes[i], conv, 2, 0);
         if (g.a4kReady && !g.restoreReady) XC_LOGD("gpu: no Anime4K Restore pipelines");
     }
-    const VkDescriptorPoolSize sizes[] = {{sampled, 48}, {storage, 64}};
+    const VkDescriptorPoolSize sizes[] = {{sampled, 80}, {storage, 80}};
     VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pool.maxSets = 48;
+    pool.maxSets = 64;
     pool.poolSizeCount = 2;
     pool.pPoolSizes = sizes;
     if (vkCreateDescriptorPool(g.device, &pool, nullptr, &g.descriptors) != VK_SUCCESS) return false;
@@ -867,6 +877,7 @@ bool createPipelines() {
     g.easuUiSet = allocateSet(g.easu);
     for (uint32_t i = 0; i < 8; ++i) g.rcasSets[i] = allocateSet(g.rcas);
     for (uint32_t i = 0; i < 8; ++i) g.rcasVideoDirectSets[i] = allocateSet(g.rcas);
+    for (uint32_t i = 0; i < 8; ++i) g.nv12DirectSets[i] = allocateSet(g.nv12Direct);
     if (g.a4kReady) {
         for (int i = 0; i < 4; ++i) g.a4kConvSets[i] = allocateSet(g.a4kConv[i]);
         g.a4kD2sSet = allocateSet(g.a4kD2s);
@@ -1057,6 +1068,11 @@ bool videoImages(uint32_t w, uint32_t h) {
             writeStorage(g.rcasVideoDirectSets[i], 0, g.rgb.view);
             writeSampled(g.rcasVideoDirectSets[i], 1, g.overlay.view, g.linear);
             writeStorage(g.rcasVideoDirectSets[i], 2, g.views[i]);
+        }
+        if (g.nv12DirectSets[i] && g.views[i]) {
+            writeSampled(g.nv12DirectSets[i], 0, g.luma.view, g.linear);
+            writeSampled(g.nv12DirectSets[i], 1, g.chromaUV.view, g.linear);
+            writeStorage(g.nv12DirectSets[i], 2, g.views[i]);
         }
     }
     if (g.a4kReady) {
@@ -1447,7 +1463,7 @@ void shutdown() {
             destroyImage(*img);
         for (Buffer* buf : {&g.staging, &g.overlayStaging, &g.readback}) destroyBuffer(*buf);
         if (g.descriptors && vkDestroyDescriptorPool) vkDestroyDescriptorPool(g.device, g.descriptors, nullptr);
-        for (Pipeline* p : {&g.yuv, &g.nv12, &g.nv21, &g.easu, &g.rcas, &g.a4kD2s}) destroyPipeline(*p);
+        for (Pipeline* p : {&g.yuv, &g.nv12, &g.nv21, &g.nv12Direct, &g.easu, &g.rcas, &g.a4kD2s}) destroyPipeline(*p);
         for (int i = 0; i < 4; ++i) {
             destroyPipeline(g.a4kConv[i]);
             destroyPipeline(g.restoreConv[i]);
@@ -1563,6 +1579,43 @@ bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV,
     }
     bool overlay = false;
     recordOverlay(overlay);
+    // Fused single-pass NV12/NV21 -> swapchain downscale (e.g. 720p -> 480p on compact handhelds):
+    // skips intermediate FP16 g.rgb write/read (~884 MB/s DRAM @ 720p60) and vkCmdBlitImage,
+    // preserving 16:9 letterbox, Stretch, and Zoom identically in one compute pass.
+    if (!overlay && !g_legacy8 && g_upscaler != 1 && !g_restore && g_deband == 0 && g_sharpness == 0 &&
+        g.luma.w >= g.boxW && g.luma.h >= g.boxH && g.boxW > 0 && g.boxH > 0 &&
+        g.nv12Direct.pipeline && g.nv12DirectSets[g.frameIndex]) {
+        const float fw = static_cast<float>(g.luma.w);
+        const float fh = static_cast<float>(g.luma.h);
+        float sx0 = 0.0f, sy0 = 0.0f, sw = fw, sh = fh;
+        if (g_streamAspect.load(std::memory_order_relaxed) == 2) {
+            const float srcAspect = fw / fh;
+            const float dstAspect = static_cast<float>(g.boxW) / static_cast<float>(g.boxH);
+            if (srcAspect > dstAspect + 0.01f) {
+                sw = fh * dstAspect;
+                sx0 = std::max(0.0f, (fw - sw) * 0.5f);
+            } else if (dstAspect > srcAspect + 0.01f) {
+                sh = fw / dstAspect;
+                sy0 = std::max(0.0f, (fh - sh) * 0.5f);
+            }
+        }
+        struct {
+            int32_t vpX, vpY, vpW, vpH;
+            float sx0, sy0, sw, sh;
+            uint32_t swapUV;
+            float dither;
+        } directPc{g_viewport.x, g_viewport.y, static_cast<int32_t>(g_viewport.w), static_cast<int32_t>(g_viewport.h),
+                   sx0, sy0, sw, sh, isNv21 ? 1u : 0u, 1.0f};
+        memoryBarrier();  // make plane copies visible to compute sampled reads
+        barrier(g.images[g.frameIndex], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+        vkCmdBindPipeline(g.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g.nv12Direct.pipeline);
+        vkCmdBindDescriptorSets(g.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g.nv12Direct.layout, 0, 1,
+                                &g.nv12DirectSets[g.frameIndex], 0, nullptr);
+        vkCmdPushConstants(g.cmd, g.nv12Direct.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof directPc, &directPc);
+        vkCmdDispatch(g.cmd, (g.extent.width + 7) / 8, (g.extent.height + 7) / 8, 1);
+        barrier(g.images[g.frameIndex], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        return true;
+    }
     barrier(g.rgb.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
     memoryBarrier();  // the planes copied
     const Pipeline& pipe = isNv21 ? g.nv21 : g.nv12;
@@ -1709,6 +1762,9 @@ void setOverlayRefreshAlways(bool on) { g_overlayRefreshAlways = on; }
 void setPresentWait(bool on) { g_noPresentWait = !on; }
 
 uint64_t lastPresentId() { return g.presented; }
+
+bool isMailboxActive() { return g.ready && g.mailboxActive; }
+bool hasPresentWait() { return g.ready && g.presentWait; }
 
 bool lastShown(uint64_t& id, uint64_t& atUs) {
     // What reached the screen since the last look, asked now without
