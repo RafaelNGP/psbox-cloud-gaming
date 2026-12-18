@@ -486,6 +486,13 @@ int desktopSelftest(const std::string& dir) {
         check(screenshot(dir, "8f-loft-inventory-move.png", shot) && varied(shot),
               "Loft inventory movement (8f-loft-inventory-move.png)");
 
+        // Advance inventory focus to "chair_gamer" (items are sorted alphabetically by key;
+        // starter inventory includes "cartridge_kart" ahead of "chair_gamer").
+        for (const auto& [invKey, invQty] : ui.loftScreen()->map().inventory()) {
+            if (invQty <= 0) continue;
+            if (invKey == "chair_gamer") break;
+            sendNav([](ui::NavInput& n) { n.down = true; });
+        }
         const int sellQtyBefore = ui.loftScreen()->map().inventoryCount("chair_gamer");
         const int sellGoldBefore = ui.loftScreen()->map().wallet().gold;
         sendNav([](ui::NavInput& n) { n.square = true; });
