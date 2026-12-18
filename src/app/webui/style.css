@@ -3138,3 +3138,125 @@ body.dualscreen #logPreview {
   font-size: 0.88rem;
   cursor: pointer;
 }
+
+/* SmartGlass companion layout for phones and tablets in the browser. */
+@media (max-width: 1024px), (hover: none) and (pointer: coarse) {
+  html:not(.dualscreen-root) {
+    background: #070b09;
+  }
+
+  body:not(.dualscreen) {
+    --bg: #070b09;
+    --surface: #111815;
+    --surface-alt: #171f1b;
+    --border: rgba(167, 243, 208, 0.16);
+    --text: #eef5f1;
+    --text-dim: #a6b9ae;
+    min-height: 100vh;
+    background:
+      radial-gradient(ellipse at top right, rgba(34, 197, 94, 0.13), transparent 40rem),
+      var(--bg);
+  }
+
+  body:not(.dualscreen) header,
+  body:not(.dualscreen).ds-streaming header {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+    padding: max(12px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px))
+      12px max(16px, env(safe-area-inset-left, 0px));
+    background: linear-gradient(180deg, #141e18, #0b100e);
+  }
+
+  body:not(.dualscreen) .header-actions {
+    display: contents;
+  }
+
+  body:not(.dualscreen).ds-streaming header .brand {
+    display: flex;
+  }
+
+  body:not(.dualscreen) header h1 {
+    color: var(--text);
+    white-space: normal;
+  }
+
+  body:not(.dualscreen) header .badge,
+  body:not(.dualscreen).ds-streaming header .badge {
+    display: inline-block;
+    grid-area: 1 / 2;
+    background: rgba(34, 197, 94, 0.14);
+    border: 1px solid rgba(74, 222, 128, 0.35);
+    color: #a7f3d0;
+  }
+
+  body:not(.dualscreen).ds-streaming .stream-session-actions {
+    display: grid;
+    grid-area: 2 / 1 / 3 / -1;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  body:not(.dualscreen) .btn-session {
+    min-width: 0;
+    min-height: 44px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: center;
+  }
+
+  body:not(.dualscreen) .nav-tabs {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+    padding: 6px max(12px, env(safe-area-inset-right, 0px)) 6px max(12px, env(safe-area-inset-left, 0px));
+    background: #0c120f;
+  }
+
+  body:not(.dualscreen) .nav-tab {
+    min-height: 48px;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 4px;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    color: var(--text-dim);
+    white-space: normal;
+  }
+
+  body:not(.dualscreen) .nav-tab.active {
+    background: rgba(34, 197, 94, 0.14);
+    border-color: rgba(74, 222, 128, 0.4);
+    color: #a7f3d0;
+  }
+
+  body:not(.dualscreen) .ds-std-nav,
+  body:not(.dualscreen):not(.ds-streaming) .ds-nav-svg-trophy,
+  body:not(.dualscreen).ds-streaming .ds-nav-svg-games {
+    display: none !important;
+  }
+
+  body:not(.dualscreen) .ds-nav-svg,
+  body:not(.dualscreen) .ds-nav-lbl {
+    display: inline-flex !important;
+  }
+
+  body:not(.dualscreen) .content {
+    max-width: 780px;
+    margin: 12px auto 0;
+    padding: 0 12px max(20px, env(safe-area-inset-bottom, 0px));
+  }
+
+  body:not(.dualscreen) .card {
+    background: linear-gradient(155deg, #151f19, var(--surface));
+    padding: 14px;
+  }
+}
+
+@media (min-width: 680px) and (max-width: 1024px),
+  (min-width: 680px) and (hover: none) and (pointer: coarse) {
+  body:not(.dualscreen) .nav-tabs {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
