@@ -3,15 +3,41 @@
 #include "xcloud/achievements.h"
 
 #include "net/http.h"
+#include "platform/platform.h"
+#include "util/fs.h"
 #include "util/json.h"
 #include "util/log.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 namespace xc::xcloud {
 
 namespace {
+
+bool parseJsonDouble(const json::Value& v, double& out) {
+    if (v.isNumber()) {
+        double d = v.asNumber();
+        if (std::isfinite(d)) {
+            out = d;
+            return true;
+        }
+        return false;
+    }
+    if (v.isString()) {
+        const std::string& s = v.asString();
+        if (s.empty()) return false;
+        char* end = nullptr;
+        double d = std::strtod(s.c_str(), &end);
+        if (end && end != s.c_str() && std::isfinite(d)) {
+            out = d;
+            return true;
+        }
+    }
+    return false;
+}
 
 std::string normalizeHttpsImageUrl(std::string url) {
     if (url.empty()) return url;
@@ -90,6 +116,29 @@ bool fetchTitleAchievements(const std::string& xblAuth, const std::string& xuid,
             auto prog = a["progression"];
             if (prog.isObject()) {
                 ach.timeUnlocked = prog["timeUnlocked"].str();
+                const auto& reqs = prog["requirements"];
+                if (reqs.isArray()) {
+                    for (const auto& req : reqs.items()) {
+                        double cur = 0.0;
+                        double tgt = 0.0;
+                        if (parseJsonDouble(req["target"], tgt) && tgt > 0.0) {
+                            if (!parseJsonDouble(req["current"], cur) || cur < 0.0) cur = 0.0;
+                            ach.progressCurrent = cur;
+                            ach.progressTarget = tgt;
+                            ach.progressPercent = std::clamp(static_cast<int>(std::lround(100.0 * cur / tgt)), 0, 100);
+                            ach.hasProgress = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (ach.unlocked) {
+                ach.progressPercent = 100;
+                if (ach.hasProgress && ach.progressTarget > 0.0 && ach.progressCurrent < ach.progressTarget) {
+                    ach.progressCurrent = ach.progressTarget;
+                }
+            } else if (!ach.hasProgress) {
+                ach.progressPercent = 0;
             }
 
             for (const auto& ma : a["mediaAssets"].items()) {
@@ -304,6 +353,173 @@ bool fetchTitleHubBatchImages(const std::string& xblAuth,
         }
     }
     return true;
+}
+
+bool isSafeAchievementCacheToken(const std::string& token) {
+    if (token.empty() || token.size() > 64) return false;
+    for (unsigned char c : token) {
+        const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        c == '_' || c == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+std::string achievementListCachePath(const std::string& cacheDir, const std::string& xboxTitleId,
+                                     const std::string& language) {
+    if (cacheDir.empty() || !isSafeAchievementCacheToken(xboxTitleId)) return {};
+    std::string safeLang = language.empty() ? "en-US" : language;
+    for (char& c : safeLang) {
+        unsigned char uc = static_cast<unsigned char>(c);
+        if (!((uc >= '0' && uc <= '9') || (uc >= 'a' && uc <= 'z') || (uc >= 'A' && uc <= 'Z') ||
+              c == '_' || c == '-')) {
+            c = '_';
+        }
+    }
+    return cacheDir + "/lists/" + xboxTitleId + "_" + safeLang + ".json";
+}
+
+std::string achievementIconCachePath(const std::string& cacheDir, const std::string& xboxTitleId,
+                                     const std::string& achId) {
+    if (cacheDir.empty() || !isSafeAchievementCacheToken(xboxTitleId) || !isSafeAchievementCacheToken(achId)) {
+        return {};
+    }
+    return cacheDir + "/icons/" + xboxTitleId + "/" + achId + ".img";
+}
+
+bool loadCachedTitleAchievements(const std::string& cacheDir, const std::string& xboxTitleId,
+                                 const std::string& language, TitleAchievements& out) {
+    const std::string path = achievementListCachePath(cacheDir, xboxTitleId, language);
+    if (path.empty() || !fs::isFile(path)) return false;
+    std::string raw;
+    if (!platform::readFile(path, raw) || raw.empty()) return false;
+    auto parsed = json::parse(raw);
+    if (!parsed || !parsed->isObject()) return false;
+    const auto& items = (*parsed)["items"];
+    if (!items.isArray()) return false;
+
+    TitleAchievements loaded;
+    for (const auto& o : items.items()) {
+        if (!o.isObject()) continue;
+        Achievement a;
+        a.id = o["id"].str();
+        a.name = o["name"].str();
+        a.description = o["description"].str();
+        a.lockedDescription = o["lockedDescription"].str();
+        a.iconUrl = normalizeHttpsImageUrl(o["iconUrl"].str());
+        a.gamerscore = static_cast<int>(o["gamerscore"].asInt(0));
+        a.unlocked = o["unlocked"].asBool(false);
+        a.isSecret = o["isSecret"].asBool(false);
+        a.timeUnlocked = o["timeUnlocked"].str();
+        a.progressCurrent = o["progressCurrent"].asNumber(0.0);
+        a.progressTarget = o["progressTarget"].asNumber(0.0);
+        a.progressPercent = static_cast<int>(o["progressPercent"].asInt(a.unlocked ? 100 : 0));
+        a.hasProgress = o["hasProgress"].asBool(false);
+        loaded.totalCount++;
+        loaded.totalGamerscore += a.gamerscore;
+        if (a.unlocked) {
+            loaded.unlockedCount++;
+            loaded.unlockedGamerscore += a.gamerscore;
+        }
+        loaded.items.push_back(std::move(a));
+    }
+    out = std::move(loaded);
+    return true;
+}
+
+bool saveCachedTitleAchievements(const std::string& cacheDir, const std::string& xboxTitleId,
+                                 const std::string& language, const TitleAchievements& in) {
+    const std::string path = achievementListCachePath(cacheDir, xboxTitleId, language);
+    if (path.empty()) return false;
+    fs::makeDirsForFile(path);
+    json::Value root = json::Value::object();
+    root.set("xboxTitleId", xboxTitleId);
+    root.set("language", language.empty() ? "en-US" : language);
+    json::Value items = json::Value::array();
+    for (const auto& a : in.items) {
+        json::Value o = json::Value::object();
+        o.set("id", a.id);
+        o.set("name", a.name);
+        o.set("description", a.description);
+        o.set("lockedDescription", a.lockedDescription);
+        o.set("iconUrl", a.iconUrl);
+        o.set("gamerscore", static_cast<int64_t>(a.gamerscore));
+        o.set("unlocked", a.unlocked);
+        o.set("isSecret", a.isSecret);
+        o.set("timeUnlocked", a.timeUnlocked);
+        o.set("progressCurrent", a.progressCurrent);
+        o.set("progressTarget", a.progressTarget);
+        o.set("progressPercent", static_cast<int64_t>(a.progressPercent));
+        o.set("hasProgress", a.hasProgress);
+        items.push(std::move(o));
+    }
+    root.set("items", std::move(items));
+    return fs::writeFile(path, root.dump());
+}
+
+bool fetchAndCacheAchievementIcon(const std::string& cacheDir, const std::string& xboxTitleId,
+                                  const std::string& achId, const std::string& remoteUrl,
+                                  std::string& outBytes) {
+    const std::string path = achievementIconCachePath(cacheDir, xboxTitleId, achId);
+    if (!path.empty() && fs::isFile(path)) {
+        if (platform::readFile(path, outBytes) && !outBytes.empty()) {
+            return true;
+        }
+    }
+    if (remoteUrl.empty()) return false;
+    std::string rawUrl = normalizeHttpsImageUrl(remoteUrl);
+    if (rawUrl.rfind("https://", 0) != 0 && rawUrl.rfind("http://", 0) != 0) return false;
+
+    std::vector<std::string> urls;
+    std::string sized = rawUrl;
+    if (sized.find("store-images.s-microsoft.com") != std::string::npos && sized.find("w=") == std::string::npos) {
+        sized += (sized.find('?') == std::string::npos) ? "?" : "&";
+        sized += "w=128&h=128&mode=scale&q=80&format=jpg";
+        urls.push_back(sized);
+    } else if (sized.find("images-eds-ssl.xboxlive.com") != std::string::npos && sized.find("w=") == std::string::npos) {
+        sized += (sized.find('?') == std::string::npos) ? "?" : "&";
+        sized += "w=128&h=128";
+        if (sized.find("format=") == std::string::npos) sized += "&format=jpg";
+        urls.push_back(sized);
+    }
+    urls.push_back(rawUrl);
+
+    for (const auto& candidate : urls) {
+        net::Request req;
+        req.method = "GET";
+        req.url = candidate;
+        req.timeoutMs = 6000;
+        req.followRedirects = true;
+        req.trackTlsProblem = false;
+        auto res = net::perform(req);
+        if (res.ok() && res.body.size() >= 16 && res.body.size() <= (8u << 20)) {
+            outBytes = std::move(res.body);
+            if (!path.empty()) {
+                fs::makeDirsForFile(path);
+                fs::writeFile(path, outBytes);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+size_t prefetchAchievementIcons(const std::string& cacheDir, const std::string& xboxTitleId,
+                                const TitleAchievements& ach,
+                                const std::atomic<bool>* stopFlag) {
+    if (cacheDir.empty() || !isSafeAchievementCacheToken(xboxTitleId)) return 0;
+    size_t downloaded = 0;
+    for (const auto& item : ach.items) {
+        if (stopFlag && stopFlag->load(std::memory_order_relaxed)) break;
+        if (item.iconUrl.empty() || !isSafeAchievementCacheToken(item.id)) continue;
+        const std::string path = achievementIconCachePath(cacheDir, xboxTitleId, item.id);
+        if (path.empty() || fs::isFile(path)) continue;  // Already cached on disk — skip!
+        std::string bytes;
+        if (fetchAndCacheAchievementIcon(cacheDir, xboxTitleId, item.id, item.iconUrl, bytes)) {
+            ++downloaded;
+        }
+    }
+    return downloaded;
 }
 
 }  // namespace xc::xcloud

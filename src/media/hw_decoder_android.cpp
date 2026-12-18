@@ -158,6 +158,8 @@ bool HwDecoder::init(int maxWidth, int maxHeight) {
                 AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_WIDTH, s->width);
                 AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_HEIGHT, s->height);
                 AMediaFormat_setInt32(format, "low-latency", 1);
+                AMediaFormat_setInt32(format, "priority", 0);
+                AMediaFormat_setInt32(format, "operating-rate", 120);
                 cStatus = AMediaCodec_configure(s->codec, format, nullptr, nullptr, 0);
                 if (cStatus != AMEDIA_OK) {
                     // Level 3 fallback: barebones format for legacy / restrictive vendor drivers
@@ -206,6 +208,17 @@ bool HwDecoder::init(int maxWidth, int maxHeight) {
 
 bool HwDecoder::supportsQhd() { return true; }
 bool HwDecoder::ensureConfig(int, int, uint32_t, uint32_t) { return ready(); }
+
+void HwDecoder::releaseOutput() {
+#if defined(__ANDROID__)
+    if (!decoder_) return;
+    auto* s = static_cast<AndroidCodecState*>(decoder_);
+    if (s->currentOutIdx >= 0 && s->codec) {
+        AMediaCodec_releaseOutputBuffer(s->codec, static_cast<size_t>(s->currentOutIdx), false);
+        s->currentOutIdx = -1;
+    }
+#endif
+}
 
 bool HwDecoder::decode(const uint8_t* data, size_t len, uint64_t pts, Picture& out) {
 #if defined(__ANDROID__)
@@ -258,14 +271,14 @@ bool HwDecoder::decode(const uint8_t* data, size_t len, uint64_t pts, Picture& o
 
     // 2. Drain output buffers in a loop to keep lowest latency.
     // Adaptive timeout: AMediaCodec_dequeueOutputBuffer wakes up immediately as soon as a
-    // frame is ready (zero extra latency on fast SoCs). Use 10 ms in steady-state 1-in-1-out
-    // mode so 4-9 ms decoders (Dimensity, Exynos, Tegra, Amlogic) don't time out early and
-    // drop frames on the next cycle; fall back to a short 2.5 ms wait during initial priming
-    // or consecutive timeouts so deeper-pipeline decoders never stall.
+    // frame is ready (zero extra latency on fast SoCs). Cap steady-state wait at 9 ms
+    // (below the 16 ms frame budget) so RK3568 / mobile decoders never stall RTP intake
+    // for a full refresh; use 4 ms during initial priming or consecutive timeouts so
+    // deeper-pipeline codecs (like RK3568) prime reliably without SW fallback.
     ssize_t latestIdx = -1;
     AMediaCodecBufferInfo latestInfo{};
     uint64_t latestTag = 0;
-    int64_t waitUs = (!s->hasProducedFrame || s->consecutiveTimeouts >= 3) ? 4000 : 16000;
+    int64_t waitUs = (!s->hasProducedFrame || s->consecutiveTimeouts >= 3) ? 4000 : 9000;
 
     while (true) {
         AMediaCodecBufferInfo info{};

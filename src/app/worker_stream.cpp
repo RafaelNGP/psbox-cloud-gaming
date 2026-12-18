@@ -185,8 +185,20 @@ std::string playStream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& clo
     std::string err;
     if (!player.start(err)) return "ERROR: " + ui::trf(ui::Str::StreamFailed, err);
     struct StreamingDisplayGuard {
-        StreamingDisplayGuard() { display::setStreamingMode(true); }
-        ~StreamingDisplayGuard() { display::setStreamingMode(false); }
+        StreamingDisplayGuard() {
+            display::setStreamingMode(true);
+            std::lock_guard<std::mutex> lock(g_infoMutex);
+            g_streamInfo = ui::StreamInfo{};
+            g_streamTelemetry = StreamTelemetry{};
+            ++g_infoSeq;
+        }
+        ~StreamingDisplayGuard() {
+            display::setStreamingMode(false);
+            std::lock_guard<std::mutex> lock(g_infoMutex);
+            g_streamInfo = ui::StreamInfo{};
+            g_streamTelemetry = StreamTelemetry{};
+            ++g_infoSeq;
+        }
     } streamDisplayGuard;
     LowLatencyNetGuard netGuard;
     if (queuedLoft) {
@@ -307,6 +319,8 @@ std::string playStream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& clo
         XC_LOGI("resolution probe (%s): %dp at most", gssv.isHome() ? "own Xbox" : "cloud", tallest);
     };
     app::StreamPlayer::Stats last{};
+    std::vector<int> fpsHistoryRing;
+    fpsHistoryRing.reserve(60);
     uint64_t nextSnapCheck = 0, nextRequestCheck = 0;
     // A watch on this loop (issue #317: a PS4 stream froze for good with no
     // line logged, the "no video" check never firing): past 5 s without a
@@ -727,6 +741,22 @@ std::string playStream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& clo
                 tel.gapMs = st.rtpGapMs, tel.burst = st.rtpBurst, tel.frameLateMs = st.rtpLateMs, tel.rembKbps = st.rembKbps;
                 tel.bestRttMs = bestRtt, tel.reconnects = static_cast<int>(player.reconnects());
                 tel.seconds = static_cast<uint64_t>(session.seconds), tel.badSeconds = static_cast<uint64_t>(session.badSeconds);
+                if (last.decodedFrames > 0) {
+                    const int fpsSample = std::max(0, static_cast<int>(std::lround(info.fps)));
+                    fpsHistoryRing.push_back(fpsSample);
+                    if (fpsHistoryRing.size() > 60) {
+                        fpsHistoryRing.erase(fpsHistoryRing.begin());
+                    }
+                }
+                tel.fpsHistory = fpsHistoryRing;
+                {
+                    std::lock_guard<std::mutex> sLock(g_settingsMutex);
+                    bool hasCustom = false;
+                    GameProfile prof = g_settings.profileForGame(g_stageProduct, g_stageTitle, &hasCustom);
+                    const int lim = hasCustom ? prof.fpsLimit : g_settings.fpsLimit;
+                    const bool highRef = hasCustom ? prof.highRefresh : g_settings.highRefresh;
+                    tel.fpsTarget = (lim > 0) ? lim : (highRef ? 120 : 60);
+                }
                 std::lock_guard<std::mutex> lock(g_infoMutex);
                 g_streamInfo = info;
                 g_streamTelemetry = tel;

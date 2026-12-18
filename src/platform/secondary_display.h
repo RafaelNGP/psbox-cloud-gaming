@@ -17,6 +17,7 @@ struct SecondaryTouchEvent {
 };
 
 bool isSecondaryDisplayAttached();
+bool hadSecondaryDisplay();
 void setSecondaryDisplayAttached(bool attached);
 
 void publishSecondaryFrame(const uint32_t* rgba, int w, int h);

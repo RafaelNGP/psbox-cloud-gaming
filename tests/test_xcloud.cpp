@@ -2082,8 +2082,220 @@ static void testFetchFullPs4DirtyPublishFlushesOnPass2Failure() {
     CHECK(sawP40HydratedOnLastChanged);
     CHECK(lib.incomplete());
 
+    // On PS4, owned() strips cold details (description, ratingDescriptors) while tile() retains them.
+    auto ps4Owned = lib.owned();
+    CHECK(!ps4Owned.empty());
+    bool checkedP40 = false;
+    for (const auto& t : ps4Owned) {
+        CHECK(t.description.empty());
+        CHECK(t.ratingDescriptors.empty());
+        if (t.productId == "P40") checkedP40 = true;
+    }
+    CHECK(checkedP40);
+    lib.setPs4ForTesting(false);
+    auto nonPs4Owned = lib.owned();
+    bool sawP40Desc = false;
+    for (const auto& t : nonPs4Owned) {
+        if (t.productId == "P40" && t.description.size() >= 80) sawP40Desc = true;
+    }
+    CHECK(sawP40Desc);
+
     net::setTestTransport({});
     xc::fs::removeFile(cacheFile);
+}
+
+static void testIssue820CaseMismatchAndOwnedGamePassTitle() {
+    // 1. normalizeProductId canonical uppercase for 12-char alphanumeric Store BigIds only
+    CHECK(xcloud::normalizeProductId("c0n22p73qz60") == "C0N22P73QZ60");
+    CHECK(xcloud::normalizeProductId("C0N22P73QZ60") == "C0N22P73QZ60");
+    CHECK(xcloud::normalizeProductId("bt5p2x999vh2") == "BT5P2X999VH2");
+    CHECK(xcloud::normalizeProductId("") == "");
+    CHECK(xcloud::normalizeProductId("P1") == "P1");
+    CHECK(xcloud::normalizeProductId("PROD_OWNED1") == "PROD_OWNED1");
+    CHECK(xcloud::normalizeProductId("test_game_01") == "test_game_01");
+
+    const std::string testDir =
+        "/tmp/xc_test_issue820_" + std::to_string(platform::currentProcessId());
+    xc::fs::removeTree(testDir);
+    xc::fs::makeDirs(testDir);
+    const std::string cacheFile = testDir + "/library_cache.json";
+
+    // 2. Cache migration + blank placeholder guard:
+    // Simulate a legacy cache containing BOTH uppercase "C0N22P73QZ60" (resolved)
+    // and lowercase "c0n22p73qz60" (blank placeholder from old syncDelta) in Game Pass.
+    const std::string legacyCache = R"({
+        "version": 4,
+        "market": "MA",
+        "language": "en-US",
+        "freeTierSession": 0,
+        "gamePassMember": false,
+        "cloudTitles": {"c0n22p73qz60": "DEADBYDEADLIGHT", "C0N22P73QZ60": "DEADBYDEADLIGHT"},
+        "products": {
+            "C0N22P73QZ60": {
+                "xt": "DEADBYDEADLIGHT",
+                "xbox": "123456",
+                "title": "Dead by Daylight",
+                "tile": "https://example.com/dbd_tile.jpg",
+                "hero": "https://example.com/dbd_hero.jpg",
+                "d": true,
+                "plan": 3
+            },
+            "c0n22p73qz60": {
+                "xt": "",
+                "title": ""
+            }
+        },
+        "owned": [{"p": "c0n22p73qz60", "t": "DEADBYDEADLIGHT"}],
+        "ownedTitles": ["DEADBYDEADLIGHT"],
+        "ownedProducts": ["c0n22p73qz60"],
+        "gamePass": ["C0N22P73QZ60"],
+        "purchasable": [],
+        "layout": [
+            {"title": "All games", "badges": true, "isGrid": true, "recent": false,
+             "siglId": "af206485-e87d-4624-9007-cb7f6d0cc42e",
+             "items": [{"p": "C0N22P73QZ60", "t": "DEADBYDEADLIGHT"}]}
+        ]
+    })";
+    CHECK(platform::writeFileAtomic(cacheFile, legacyCache));
+
+    app::Library lib;
+    lib.setCachePath(cacheFile);
+    lib.setSubscription("");  // Free account (no Game Pass)
+    CHECK(lib.loadCache(true));
+    auto cachedOwned = lib.owned();
+    CHECK(cachedOwned.size() == 1);
+    CHECK(cachedOwned[0].productId == "C0N22P73QZ60");
+    CHECK(cachedOwned[0].name == "Dead by Daylight");
+    CHECK(cachedOwned[0].playable);
+
+    // Open Dead by Daylight Details page before syncDelta runs
+    ui::Fonts fonts;
+    ui::ImageCache images([] {});
+    ui::AppUi appUi(fonts, images);
+    appUi.setSubscription("");
+    appUi.setCatalogState(lib.rows(), lib.owned(), lib.purchasable(), lib.ownedKnown(),
+                          lib.gamePassMember(), lib.gamePassSearchPool(), lib.librarySearchPool(),
+                          false, 0, 0);
+    appUi.showDetails(cachedOwned[0]);
+    CHECK(appUi.isEffectivePlayable(appUi.detailTile()));
+
+    // 3. syncDelta with lowercase /v2/titles ("c0n22p73qz60", BYOG) + uppercase Game Pass catalog
+    std::string userProgramsJson = R"(["BYOG"])";
+    bool includeCodHq = false;
+    net::setTestTransport([&](const net::Request& req) -> net::Response {
+        net::Response r;
+        r.status = 200;
+        if (req.url.find("/v2/titles") != std::string::npos) {
+            r.body = std::string(R"({"results":[)") +
+                     R"({"titleId":"DEADBYDEADLIGHT","details":{"productId":"c0n22p73qz60","alternateProductIds":["c0n22p73qz60"],"hasEntitlement":true,"isFreeInStore":false,"userPrograms":)" +
+                     userProgramsJson + R"(}})";
+            if (includeCodHq) {
+                r.body += R"(,{"titleId":"CALLOFDUTYHQ","details":{"productId":"9n201kqxs5bm","hasEntitlement":true,"isFreeInStore":false,"userPrograms":["CALLISTO"]}})";
+            }
+            r.body += R"(]})";
+            return r;
+        }
+        if (req.url.find("/sigls/v2") != std::string::npos) {
+            r.body = R"([{"siglId":"list","title":"All games"},{"id":"C0N22P73QZ60"},{"id":"9N201KQXS5BM"}])";
+            return r;
+        }
+        if (req.url.find("/v3/products") != std::string::npos) {
+            r.body = R"({"Products":{
+                "C0N22P73QZ60":{"XCloudTitleId":"DEADBYDEADLIGHT","ProductTitle":"Dead by Daylight","Image_Tile":{"URL":"https://example.com/dbd_tile.jpg"},"PassMetadataByPassProductId":{"CFQ7TTC0K5DJ":{}}},
+                "9N201KQXS5BM":{"XCloudTitleId":"CALLOFDUTYHQ","ProductTitle":"Call of Duty®"}
+            }})";
+            return r;
+        }
+        r.status = 404;
+        return r;
+    });
+
+    xcloud::GssvClient gssv;
+    std::string err;
+    lib.syncDelta(gssv, [] {}, err, "en-US", "MA");
+
+    // BYOG must not mark free account as Game Pass member
+    CHECK(!lib.gamePassMember());
+
+    // Dead by Daylight must stay in owned() with resolved title, normalized BigId, playable=true
+    auto ownedAfterByog = lib.owned();
+    bool foundDbd = false;
+    for (const auto& t : ownedAfterByog) {
+        if (t.productId == "C0N22P73QZ60" && t.titleId == "DEADBYDEADLIGHT") {
+            foundDbd = true;
+            CHECK(t.name == "Dead by Daylight");
+            CHECK(t.playable);
+            CHECK(!t.purchasable);
+        }
+    }
+    CHECK(foundDbd);
+
+    // Now also include CALLOFDUTYHQ with CALLISTO on the same free account:
+    // DEADBYDEADLIGHT stays owned, while CALLOFDUTYHQ via CALLISTO must NOT enter owned().
+    includeCodHq = true;
+    lib.syncDelta(gssv, [] {}, err, "en-US", "MA");
+    bool foundCodHq = false;
+    for (const auto& t : lib.owned()) {
+        if (t.titleId == "CALLOFDUTYHQ") foundCodHq = true;
+    }
+    CHECK(!foundCodHq);  // CALLOFDUTYHQ via CALLISTO must NOT enter owned()
+
+    // AppUi catalog publish while Details is open keeps Play button active
+    appUi.setCatalogState(lib.rows(), lib.owned(), lib.purchasable(), lib.ownedKnown(),
+                          lib.gamePassMember(), lib.gamePassSearchPool(), lib.librarySearchPool(),
+                          false, 0, 0);
+    CHECK(appUi.detailTile().productId == "C0N22P73QZ60");
+    CHECK(appUi.detailTile().playable);
+    CHECK(!appUi.detailTile().purchasable);
+    CHECK(appUi.isEffectivePlayable(appUi.detailTile()));
+
+    // CALLOFDUTYHQ still playable via entitlement, but !isAcquired
+    const auto mw4 = lib.tile("9NCPSQQD1Z66", "CALLOFDUTYHQ");
+    CHECK(mw4.playable);
+    CHECK(appUi.isEffectivePlayable(mw4));
+    CHECK(!appUi.isAcquired(mw4));
+
+    // 4. Variant: /v2/titles includes ["CALLISTO","BYOG"] on free account with hasEntitlement=true -> still retained!
+    userProgramsJson = R"(["CALLISTO","BYOG"])";
+    lib.syncDelta(gssv, [] {}, err, "en-US", "MA");
+    bool foundDbdCallisto = false;
+    bool foundCodHqCallisto = false;
+    for (const auto& t : lib.owned()) {
+        if (t.productId == "C0N22P73QZ60" && t.name == "Dead by Daylight") foundDbdCallisto = true;
+        if (t.titleId == "CALLOFDUTYHQ") foundCodHqCallisto = true;
+    }
+    CHECK(foundDbdCallisto);
+    CHECK(!foundCodHqCallisto);
+
+    // 5. Library::tile() blank-placeholder fallback via xcloudTitleId sibling
+    {
+        const std::string fallbackCache = testDir + "/fallback_cache.json";
+        const std::string fallbackJson = R"({
+            "version": 4,
+            "market": "US",
+            "language": "en-US",
+            "cloudTitles": {"c0n22p73qz60": "DEADBYDEADLIGHT", "9P_DBD_SIBLING": "DEADBYDEADLIGHT"},
+            "products": {
+                "C0N22P73QZ60": {"xt": "DEADBYDEADLIGHT", "title": ""},
+                "9P_DBD_SIBLING": {"xt": "DEADBYDEADLIGHT", "title": "Dead by Daylight", "tile": "https://example.com/dbd.jpg"}
+            },
+            "owned": [{"p": "c0n22p73qz60", "t": "DEADBYDEADLIGHT"}],
+            "ownedTitles": ["DEADBYDEADLIGHT"],
+            "ownedProducts": ["c0n22p73qz60"],
+            "gamePass": []
+        })";
+        CHECK(platform::writeFileAtomic(fallbackCache, fallbackJson));
+        app::Library fbLib;
+        fbLib.setCachePath(fallbackCache);
+        CHECK(fbLib.loadCache(false));
+        auto fbOwned = fbLib.owned();
+        CHECK(fbOwned.size() == 1);
+        CHECK(fbOwned[0].productId == "C0N22P73QZ60");
+        CHECK(fbOwned[0].name == "Dead by Daylight");
+    }
+
+    net::setTestTransport({});
+    xc::fs::removeTree(testDir);
 }
 
 void runXcloudTests() {
@@ -2106,4 +2318,5 @@ void runXcloudTests() {
     testSetCatalogStatePreservesFocusAndScroll();
     testLoadCacheRejectsTrailingCommaInProducts();
     testFetchFullPs4DirtyPublishFlushesOnPass2Failure();
+    testIssue820CaseMismatchAndOwnedGamePassTitle();
 }

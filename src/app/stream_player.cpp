@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
+#include "app/loft_rtc.h"
 #include <cstdint>
 #include "app/stream_player.h"
 #include "app/stream_player_diag.h"
@@ -853,6 +854,13 @@ struct StreamPlayer::Impl {
                 continue;
             }
             ++decodedFrames;
+            struct HwOutGuard {
+                media::VideoDecoder* dec;
+                bool active;
+                ~HwOutGuard() {
+                    if (active && dec) dec->releaseHwOutput();
+                }
+            } hwOutGuard{decoder.get(), !useAsyncPresent};
             if (decoder->lastQp() >= 0) {
                 qpSumX100 += static_cast<uint64_t>(decoder->lastQp() * 100);
                 ++qpCount;
@@ -896,10 +904,10 @@ struct StreamPlayer::Impl {
             size_t pendingFrames = queuedFrames.load(std::memory_order_relaxed);
 #if defined(__ANDROID__)
             // Mobile Wi-Fi often delivers 2 frames together in a short burst; let a fresh
-            // 2-frame burst drain instead of discarding ~20% of decoded frames.
+            // 2-frame burst drain while keeping live-edge age tight (20 ms) to cut latency.
             const bool behind = highRefreshOutput && !legacy
                                     ? pendingFrames > 2 || (pendingFrames > 0 && platform::nowUs() - frame.arrivalUs > 35000)
-                                    : pendingFrames > 2 || (pendingFrames > 1 && platform::nowUs() - frame.arrivalUs > 45000);
+                                    : pendingFrames > 2 || (pendingFrames > 1 && platform::nowUs() - frame.arrivalUs > 20000);
 #else
             const bool behind = highRefreshOutput && !legacy
                                     ? pendingFrames > 2 || (pendingFrames > 0 && platform::nowUs() - frame.arrivalUs > 35000)
@@ -1001,6 +1009,7 @@ struct StreamPlayer::Impl {
             }
             if (++videoFrames == 1) XC_LOGI("first video frame received: %zu bytes", n);
             recorder.frame(d, n);
+            shareLoftVideo(d, n, rtpTimestamp);
             static int lastProfile = -1, lastLevel = -1;
             if (lastProfile == -1) {
                 // The H.264 profile the server encodes with (from the first SPS).
@@ -1049,6 +1058,7 @@ struct StreamPlayer::Impl {
             cv.notify_one();
         };
         cb.audio = [this](const uint8_t* d, size_t n, uint32_t rtpTimestamp) {
+            shareLoftAudio(d, n, rtpTimestamp);
             if (++audioPackets == 1) XC_LOGI("first audio packet: %zu bytes (timestamp %u)", n, rtpTimestamp);
             std::lock_guard<std::mutex> lock(audioMutex_);
             const uint64_t arrival = platform::nowMs();
@@ -1503,7 +1513,10 @@ bool StreamPlayer::recordingExpired() const { return impl_->recorder.expired(); 
 void StreamPlayer::requestSnapshot(const std::string& path) {
     impl_->snapshotter.request(path);
 }
-void StreamPlayer::stop() { impl_->stop(); }
+void StreamPlayer::stop() {
+    endLoftHostStream();
+    impl_->stop();
+}
 
 void StreamPlayer::setDecodeThreads(int threads) { impl_->decodeThreads = std::max(1, threads); }
 void StreamPlayer::setHwDecodeProbe(bool on) { impl_->hwProbe = on; }

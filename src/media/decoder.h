@@ -116,6 +116,8 @@ public:
     // `tag` travels with the access unit and comes back on its picture
     // (a picture can come out later than its input).
     bool decode(const uint8_t* data, size_t len, Picture& out, uint32_t tag = 0);
+    // Releases any hardware output buffer held by the last decode() call.
+    void releaseHwOutput() { hw_.releaseOutput(); }
     // True after a decode error: the caller should ask for a key frame.
     bool needsKeyframe() const { return needsKeyframe_; }
     // The last decode() returned no picture without an error: the decoder

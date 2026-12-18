@@ -16,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace xc::app {
 
@@ -96,6 +97,8 @@ struct StreamTelemetry {
     uint64_t gapMs = 0, burst = 0, frameLateMs = 0, rembKbps = 0;  // gap, burst, late: of the last second
     int bestRttMs = -1, reconnects = 0;
     uint64_t seconds = 0, badSeconds = 0;  // of this session, once the picture runs
+    std::vector<int> fpsHistory;
+    int fpsTarget = 60;
 };
 extern StreamTelemetry g_streamTelemetry;
 extern std::atomic<bool> g_playingHome;          // the stream is the user's own Xbox

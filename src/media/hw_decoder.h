@@ -44,6 +44,13 @@ public:
     bool ready() const { return decoder_ != nullptr; }
     // One access unit in; true with `out` when a picture came out.
     bool decode(const uint8_t* data, size_t len, uint64_t pts, Picture& out);
+    // Releases the currently held hardware output buffer back to the codec pool
+    // once the caller finishes reading `Picture` (avoids Android CCodec pool starvation).
+#if defined(__ANDROID__)
+    void releaseOutput();
+#else
+    void releaseOutput() {}
+#endif
 
     // The last decode() call's time: the decode call itself, and the flush
     // that follows it when the picture was not out yet (measurements only).

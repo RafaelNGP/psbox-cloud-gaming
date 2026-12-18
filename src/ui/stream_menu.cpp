@@ -101,6 +101,7 @@ int computeStartIndex(int totalShown, int selIdx, float scrollPixelOffset, const
 }  // namespace
 
 bool StreamMenu::itemInTab(int item, MenuTab tab) const {
+    if (loftGuest_) return item == Leave;
     if (tab == MenuTab::Guitar)
         return item == XboxButton || item == PlayerItem || item == StrumItem || item == TiltItem || item == Leave ||
                (item >= GuitarLane0 && item <= GuitarReset);
@@ -1167,7 +1168,7 @@ Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
         }
     }
 
-    drawTabs(c);
+    if (!loftGuest_) drawTabs(c);
 
     // The Items List
     const int kRowH = effectiveRowHeight(fonts_);

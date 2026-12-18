@@ -2,6 +2,7 @@
 // Copyright (C) 2026 RafaelNGP
 #include <cstdint>
 #include "app/web_server.h"
+#include "qrcodegen.h"
 #include "app/web_server_gamepad.h"
 #include "app/report.h"
 #include "app/settings.h"
@@ -12,7 +13,9 @@
 #include "util/fs.h"
 #include "util/json.h"
 #include "util/log.h"
+#include "xcloud/achievements.h"
 
+#include "net/http.h"
 #include "net/socket.h"
 #include <algorithm>
 #include <cerrno>
@@ -43,6 +46,108 @@ std::string extractJsonField(const std::string& body, const std::string& field) 
         return body.substr(pos + needle.size(), end - (pos + needle.size()));
     }
     return "";
+}
+
+std::string urlDecode(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '+') {
+            out.push_back(' ');
+        } else if (s[i] == '%' && i + 2 < s.size()) {
+            int hi = hex(s[i + 1]), lo = hex(s[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2;
+            } else {
+                out.push_back(s[i]);
+            }
+        } else {
+            out.push_back(s[i]);
+        }
+    }
+    return out;
+}
+
+std::string queryParam(const std::string& path, std::string_view key) {
+    size_t qpos = path.find('?');
+    if (qpos == std::string::npos) return "";
+    std::string_view qs(path.data() + qpos + 1, path.size() - qpos - 1);
+    while (!qs.empty()) {
+        size_t amp = qs.find('&');
+        std::string_view part = (amp == std::string_view::npos) ? qs : qs.substr(0, amp);
+        size_t eq = part.find('=');
+        std::string_view k = (eq == std::string_view::npos) ? part : part.substr(0, eq);
+        if (k == key) {
+            return eq == std::string_view::npos ? std::string() : urlDecode(part.substr(eq + 1));
+        }
+        if (amp == std::string_view::npos) break;
+        qs.remove_prefix(amp + 1);
+    }
+    return "";
+}
+
+std::string stripHtmlTags(std::string_view html) {
+    std::string out;
+    out.reserve(html.size());
+    bool inTag = false;
+    bool lastSpace = true;
+    for (char c : html) {
+        if (c == '<') { inTag = true; continue; }
+        if (c == '>') { inTag = false; continue; }
+        if (inTag) continue;
+        unsigned char uc = static_cast<unsigned char>(c);
+        if (uc <= ' ') {
+            if (!lastSpace) { out.push_back(' '); lastSpace = true; }
+        } else {
+            out.push_back(c);
+            lastSpace = false;
+        }
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
+json::Value parseTaSearchHtml(const std::string& html) {
+    json::Value results = json::Value::array();
+    size_t pos = 0;
+    while (results.size() < 10) {
+        size_t hrefPos = html.find("href=\"/a", pos);
+        if (hrefPos == std::string::npos) break;
+        size_t urlStart = hrefPos + 6;
+        size_t urlEnd = html.find('"', urlStart);
+        if (urlEnd == std::string::npos) break;
+        std::string rel = html.substr(urlStart, urlEnd - urlStart);
+        pos = urlEnd + 1;
+        if (rel.size() < 4 || rel.find("/a") != 0 || rel.find('/') == std::string::npos) continue;
+        // Verify /a<digits>/ pattern (TrueAchievements achievement pages)
+        if (rel.size() < 3 || rel[2] < '0' || rel[2] > '9') continue;
+        size_t tagEnd = html.find('>', urlEnd);
+        if (tagEnd == std::string::npos) break;
+        size_t closeA = html.find("</a>", tagEnd);
+        if (closeA == std::string::npos) break;
+        std::string title = stripHtmlTags(std::string_view(html.data() + tagEnd + 1, closeA - (tagEnd + 1)));
+        pos = closeA + 4;
+        if (title.empty()) continue;
+        std::string fullUrl = "https://www.trueachievements.com" + rel;
+        bool dup = false;
+        for (size_t i = 0; i < results.size(); ++i) {
+            if (results[i]["url"].asString() == fullUrl) { dup = true; break; }
+        }
+        if (dup) continue;
+        json::Value item = json::Value::object();
+        item.set("title", title);
+        item.set("snippet", "");
+        item.set("url", fullUrl);
+        results.push(std::move(item));
+    }
+    return results;
 }
 
 }  // namespace
@@ -204,9 +309,10 @@ void WebServer::handleClient(net::Socket clientFd) {
     if (sp1 == std::string::npos || sp2 == std::string::npos || sp1 >= sp2) return;
 
     std::string method = firstLine.substr(0, sp1);
-    std::string path = firstLine.substr(sp1 + 1, sp2 - (sp1 + 1));
+    std::string rawPath = firstLine.substr(sp1 + 1, sp2 - (sp1 + 1));
 
-    // Strip query string if any from path
+    // Strip query string for WebSocket path matching while preserving rawPath for handleRequest()
+    std::string path = rawPath;
     auto qpos = path.find('?');
     if (qpos != std::string::npos) path = path.substr(0, qpos);
 
@@ -247,12 +353,13 @@ void WebServer::handleClient(net::Socket clientFd) {
         }
     }
 
-    HttpResponse res = handleRequest(method, path, body);
+    HttpResponse res = handleRequest(method, rawPath, body);
 
     std::string statusText = res.status == 200   ? "200 OK"
                              : res.status == 204 ? "204 No Content"
                              : res.status == 400 ? "400 Bad Request"
                              : res.status == 404 ? "404 Not Found"
+                             : res.status == 409 ? "409 Conflict"
                                                  : "500 Internal Server Error";
 
     std::string response = "HTTP/1.1 " + statusText + "\r\n";
@@ -376,17 +483,21 @@ void WebServer::handleWebSocket(net::Socket wsFd) {
         }
 
         uint64_t now = platform::nowMs();
-        if (now - lastTelMs >= 30) {  // ~33 fps telemetry
+        // Backend telemetry refreshes at 1 Hz; pushing at 33 Hz flooded SmartGlass WebView
+        // (burning >1 full core on mobile SoCs via JSON parse + DOM MutationObserver + Chromium GPU).
+        if (now - lastTelMs >= 1000) {
             lastTelMs = now;
-            json::Value tel = json::Value::object();
-            tel.set("type", "telemetry");
-            json::Value stats = json::Value::object();
-            if (s_hooks.getTelemetry) s_hooks.getTelemetry(stats);
-            tel.set("stats", stats);
-            auto f = ws::makeTextFrame(tel.dump());
-            ssize_t sent = net::sendNoSignal(wsFd, f.data(), f.size());
-            if (sent < 0 && !net::wouldBlock(net::lastSocketError())) {
-                break;
+            if (!s_hooks.isStreaming || s_hooks.isStreaming()) {
+                json::Value tel = json::Value::object();
+                tel.set("type", "telemetry");
+                json::Value stats = json::Value::object();
+                if (s_hooks.getTelemetry) s_hooks.getTelemetry(stats);
+                tel.set("stats", stats);
+                auto f = ws::makeTextFrame(tel.dump());
+                ssize_t sent = net::sendNoSignal(wsFd, f.data(), f.size());
+                if (sent < 0 && !net::wouldBlock(net::lastSocketError())) {
+                    break;
+                }
             }
         }
     }
@@ -403,11 +514,13 @@ void setWebServerHooks(WebServerHooks hooks) {
     s_hooks = std::move(hooks);
 }
 
-WebServer::HttpResponse WebServer::handleRequest(const std::string& method, const std::string& path,
+WebServer::HttpResponse WebServer::handleRequest(const std::string& method, const std::string& rawPath,
                                                  const std::string& body) {
     if (method == "OPTIONS") {
         return {204, "text/plain", "", ""};
     }
+    const size_t qpos = rawPath.find('?');
+    const std::string path = (qpos == std::string::npos) ? rawPath : rawPath.substr(0, qpos);
 
     if (method == "GET" || method == "HEAD") {
         if (path == "/" || path == "/index.html" || path == "/boost" || path == "/boost/" || path == "/gamepad" || path == "/gamepad/") {
@@ -431,7 +544,7 @@ WebServer::HttpResponse WebServer::handleRequest(const std::string& method, cons
                 root.set("keyMap", keyMapToJson(input::defaultKeyMap()));
                 root.set("touchpadShortcuts", input::touchpadShortcutsJson(input::defaultTouchpadShortcuts()));
             }
-            if (!root.has("platform")) root.set("platform", platform::platformName());
+            if (!root.has("platform")) root.set("platform", platform::reportPlatformName());
             if (!root.has("isPS4")) root.set("isPS4", platform::isPS4());
             if (!root.has("isPS5")) root.set("isPS5", platform::isPS5());
             if (s_hooks.getSearchParams) {
@@ -451,6 +564,31 @@ WebServer::HttpResponse WebServer::handleRequest(const std::string& method, cons
                 root.set("filters", json::Value::object());
             }
             return {200, "application/json", "", root.dump()};
+        }
+        if (path == "/api/qr/gamepad.svg") {
+            std::string target = url() + "/?tab=gamepad";
+            uint8_t qr[qrcodegen_BUFFER_LEN_MAX], tmp[qrcodegen_BUFFER_LEN_MAX];
+            if (!qrcodegen_encodeText(target.c_str(), tmp, qr, qrcodegen_Ecc_LOW,
+                                      qrcodegen_VERSION_MIN, qrcodegen_VERSION_MAX, qrcodegen_Mask_AUTO, true)) {
+                return {500, "text/plain", "", "QR encode failed"};
+            }
+            const int n = qrcodegen_getSize(qr);
+            const int quiet = 2;
+            const int total = n + quiet * 2;
+            std::string svg;
+            svg.reserve(static_cast<size_t>(n * n) * 8 + 256);
+            svg += "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 " + std::to_string(total) + " " +
+                   std::to_string(total) + "\" shape-rendering=\"crispEdges\">"
+                   "<rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/><path fill=\"#0b0d14\" d=\"";
+            for (int y = 0; y < n; ++y) {
+                for (int x = 0; x < n; ++x) {
+                    if (qrcodegen_getModule(qr, x, y)) {
+                        svg += "M" + std::to_string(x + quiet) + " " + std::to_string(y + quiet) + "h1v1h-1z";
+                    }
+                }
+            }
+            svg += "\"/></svg>";
+            return {200, "image/svg+xml", "Cache-Control: no-store\r\n", std::move(svg)};
         }
         if (path == "/api/tcg/table.jpg") {
             static std::string s_tableJpg;
@@ -539,7 +677,7 @@ WebServer::HttpResponse WebServer::handleRequest(const std::string& method, cons
             info.what = "Enviado através do painel WebUI do PSBox";
             info.release = XC_APP_VERSION;
             info.firmware = platform::firmwareVersion();
-            info.platform = platform::platformName();
+            info.platform = platform::reportPlatformName();
             std::string platHeader = "[Platform: " + info.platform + "]\n";
             info.log = platHeader + report::sanitize(report::logExcerpt(rawLog, false), privWords);
             std::string url = report::issueUrl(info);
@@ -560,6 +698,84 @@ WebServer::HttpResponse WebServer::handleRequest(const std::string& method, cons
                 s_hooks.getTelemetry(stats);
             }
             return {200, "application/json", "", stats.dump()};
+        }
+        if (path == "/api/achievements") {
+            bool forceRefresh = (queryParam(rawPath, "refresh") == "1" || queryParam(rawPath, "refresh") == "true");
+            json::Value out = json::Value::object();
+            out.set("ok", true);
+            out.set("streaming", s_hooks.isStreaming ? s_hooks.isStreaming() : false);
+            out.set("available", false);
+            out.set("loading", false);
+            out.set("error", "");
+            out.set("items", json::Value::array());
+            if (s_hooks.getAchievements) {
+                s_hooks.getAchievements(out, forceRefresh);
+            }
+            return {200, "application/json; charset=utf-8", "", out.dump()};
+        }
+        if (path == "/api/achievements/icon") {
+            const std::string titleId = queryParam(rawPath, "title");
+            const std::string achId = queryParam(rawPath, "id");
+            if (!xcloud::isSafeAchievementCacheToken(titleId) || !xcloud::isSafeAchievementCacheToken(achId)) {
+                return {400, "text/plain", "", "Invalid icon parameters"};
+            }
+            const std::string cacheDir = platform::dataDir() + "/cache/achievements";
+            std::string remoteUrl;
+            if (s_hooks.getAchievementIconUrl) {
+                remoteUrl = s_hooks.getAchievementIconUrl(titleId, achId);
+            }
+            std::string bytes;
+            if (!xcloud::fetchAndCacheAchievementIcon(cacheDir, titleId, achId, remoteUrl, bytes) || bytes.empty()) {
+                return {404, "text/plain", "", "Icon not found"};
+            }
+            std::string mime = "image/jpeg";
+            if (bytes.size() >= 8 &&
+                static_cast<unsigned char>(bytes[0]) == 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G') {
+                mime = "image/png";
+            } else if (bytes.size() >= 12 &&
+                       bytes.compare(0, 4, "RIFF") == 0 && bytes.compare(8, 4, "WEBP") == 0) {
+                mime = "image/webp";
+            }
+            return {200, mime, "Cache-Control: public, max-age=31536000, immutable\r\n", std::move(bytes)};
+        }
+        if (path == "/api/achievements/ta-search") {
+            std::string q = queryParam(rawPath, "q");
+            while (!q.empty() && static_cast<unsigned char>(q.front()) <= ' ') q.erase(q.begin());
+            while (!q.empty() && static_cast<unsigned char>(q.back()) <= ' ') q.pop_back();
+            if (q.empty()) {
+                return {400, "application/json; charset=utf-8", "", "{\"ok\":false,\"error\":\"missing query\"}"};
+            }
+            if (q.size() > 160) q.resize(160);
+            const std::string taUrl = "https://www.trueachievements.com/searchresults.aspx?search=" + net::urlEncode(q);
+            net::Request req;
+            req.method = "GET";
+            req.url = taUrl;
+            req.timeoutMs = 3000;
+            req.followRedirects = true;
+            req.trackTlsProblem = false;
+            req.reuseConnection = false;
+            req.headers = {
+                {"User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"},
+                {"Accept", "text/html,application/xhtml+xml"},
+                {"Accept-Language", "en-US,en;q=0.9"},
+            };
+            net::Response res = net::perform(req);
+            bool blocked = false;
+            json::Value results = json::Value::array();
+            if (res.status == 403 || res.status == 503 || !res.header("cf-mitigated").empty() ||
+                res.body.find("cf-browser-verification") != std::string::npos ||
+                res.body.find("Just a moment...") != std::string::npos) {
+                blocked = true;
+            } else if (res.ok() && !res.body.empty()) {
+                results = parseTaSearchHtml(res.body);
+            }
+            json::Value out = json::Value::object();
+            out.set("ok", true);
+            out.set("query", q);
+            out.set("url", taUrl);
+            out.set("blocked", blocked);
+            out.set("results", std::move(results));
+            return {200, "application/json; charset=utf-8", "", out.dump()};
         }
         if (path == "/api/stream") {
             json::Value menu = json::Value::object();
@@ -600,7 +816,7 @@ WebServer::HttpResponse WebServer::handleRequest(const std::string& method, cons
             info.what = report::sanitize(what, privWords);
             info.release = XC_APP_VERSION;
             info.firmware = platform::firmwareVersion();
-            info.platform = platform::platformName();
+            info.platform = platform::reportPlatformName();
             std::string platHeader = "[Platform: " + info.platform + "]\n";
             info.log = platHeader + report::sanitize(report::logExcerpt(rawLog, false), privWords);
             std::string url = report::issueUrl(info);
@@ -735,6 +951,24 @@ WebServer::HttpResponse WebServer::handleRequest(const std::string& method, cons
             }
             bool ok = s_hooks.minigameAction ? s_hooks.minigameAction(*j) : false;
             return {ok ? 200 : 400, "application/json", "", ok ? "{\"ok\":true}" : "{\"ok\":false}"};
+        }
+        if (path == "/api/companion/action") {
+            auto j = json::parse(body);
+            if (!j || !j->isObject() || !(*j).has("action") || !(*j)["action"].isString()) {
+                return {400, "application/json", "", "{\"ok\":false,\"error\":\"invalid action\"}"};
+            }
+            const std::string action = (*j)["action"].str();
+            if (action.empty() || !s_hooks.companionAction) {
+                return {400, "application/json", "", "{\"ok\":false,\"error\":\"invalid action\"}"};
+            }
+            const int rc = s_hooks.companionAction(action);
+            if (rc == 0) {
+                return {200, "application/json", "", "{\"ok\":true}"};
+            }
+            if (rc == 1) {
+                return {409, "application/json", "", "{\"ok\":false,\"error\":\"busy\"}"};
+            }
+            return {400, "application/json", "", "{\"ok\":false,\"error\":\"invalid action\"}"};
         }
         if (path == "/api/stream") {
             auto j = json::parse(body);

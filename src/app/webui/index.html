@@ -6,6 +6,11 @@
 <title>PSBox Cloud Gaming - Smartglass WebUI</title>
 <script>
 (function() {
+  try {
+    if (location.search.indexOf('dualscreen=1') >= 0 || window.AndroidDualScreen || window.DualScreenBridge) {
+      document.documentElement.classList.add('dualscreen-root');
+    }
+  } catch (e) {}
   function applyInitScale() {
     var w = window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 360);
     var h = window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 640);
@@ -24,6 +29,7 @@
 {{XC_WEBUI_STYLE}}</style>
 </head>
 <body>
+<script>if(document.documentElement.classList.contains('dualscreen-root'))document.body.classList.add('dualscreen');</script>
 <header>
   <div class="brand">
     <svg class="logo-icon" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -35,39 +41,91 @@
       <span class="brand-subtitle" id="brandSubtitle">Smartglass WebUI</span>
     </div>
   </div>
+  <div class="ds-header-status" id="dsHeaderStatus" aria-live="polite">
+    <span class="ds-chip" id="dsChipState">Catálogo</span>
+    <span class="ds-chip" id="dsChipProfile">--</span>
+    <span class="ds-chip" id="dsChipBattery" style="display:none;"><span class="ds-bat-icon" aria-hidden="true"></span><span class="ds-bat-pct">--%</span></span>
+    <span class="ds-chip" id="dsChipClock">--:--</span>
+  </div>
   <div class="header-actions">
-    <button type="button" id="btnDualSwap" class="btn-dual-action" onclick="swapDualScreens()" title="Trocar tela superior e inferior">🔄</button>
-    <button type="button" id="btnDualSleep" class="btn-dual-action" onclick="toggleDualSleep(true)" title="Apagar tela inferior">🌙</button>
+    <div id="streamSessionActions" class="stream-session-actions" role="group" aria-label="Controles da Sessão">
+      <button type="button" class="btn-session btn-session-xbox" id="btnStreamXbox" onclick="sendStreamAction('xbox_guide')" title="Abrir Guia Xbox">
+        <span class="session-btn-svg" aria-hidden="true"><svg viewBox="0 0 100 100" width="14" height="14" fill="none"><circle cx="50" cy="50" r="46" fill="#4ade80"/><path fill="#0b2e1b" d="M 50.00 40.10 s 0.12 0.00 0.00 0.00 c 15.07 11.46 40.60 39.60 32.88 47.57 -8.84 7.72 -20.30 12.33 -32.88 12.33 s -24.16 -4.61 -32.88 -12.33 c -7.85 -7.97 17.81 -36.11 32.75 -47.45 0.00 -0.12 0.12 -0.12 0.12 -0.12 z m 26.03 -32.75 C 68.43 2.74 60.09 0.00 50.00 0.00 s -18.43 2.74 -26.03 7.35 c -0.12 0.00 -0.12 0.12 -0.12 0.25 s 0.12 0.12 0.25 0.12 c 9.71 -2.12 24.41 6.23 25.78 7.10 h 0.25 c 1.37 -0.87 16.06 -9.22 25.78 -7.10 0.12 0.00 0.25 0.00 0.25 -0.12 s 0.00 -0.25 -0.12 -0.25 z M 15.01 14.32 c -0.12 0.00 -0.12 0.12 -0.25 0.12 -9.09 9.09 -14.69 21.67 -14.69 35.49 0.00 11.33 3.86 21.92 10.21 30.26 0.00 0.12 0.12 0.12 0.25 0.12 s 0.12 -0.12 0.00 -0.25 c -3.86 -11.83 15.69 -40.35 25.78 -52.30 l 0.12 -0.12 c 0.00 -0.12 0.00 -0.12 -0.12 -0.12 -15.32 -15.19 -20.42 -13.57 -21.30 -13.20 z m 48.69 13.08 l -0.12 0.12 s 0.00 0.12 0.12 0.12 c 10.09 11.96 29.51 40.47 25.78 52.30 v 0.25 c 0.12 0.00 0.25 0.00 0.25 -0.12 6.35 -8.34 10.21 -18.93 10.21 -30.26 0.00 -13.82 -5.60 -26.40 -14.82 -35.49 -0.12 -0.12 -0.12 -0.12 -0.25 -0.12 -0.75 -0.25 -5.85 -1.87 -21.17 13.20 z"/></svg></span>
+        <span class="session-btn-lbl std-session-lbl">Abrir Guia Xbox</span>
+        <span class="session-btn-lbl ds-session-lbl">Guia</span>
+      </button>
+      <button type="button" class="btn-session btn-session-leave" id="btnStreamLeave" onclick="confirmEndStream()" title="Sair do Jogo">
+        <span class="session-btn-svg" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg></span>
+        <span class="session-btn-lbl" id="btnStreamLeaveLbl">Sair do Jogo</span>
+      </button>
+    </div>
+    <button type="button" id="btnDualSwap" class="btn-dual-action" onclick="swapDualScreens()" title="Trocar tela superior e inferior" aria-label="Trocar tela superior e inferior">🔄</button>
+    <button type="button" id="btnDualSleep" class="btn-dual-action" onclick="toggleDualSleep(true)" title="Apagar tela inferior" aria-label="Apagar tela inferior">🌙</button>
     <span class="badge">v{{XC_APP_VERSION}}</span>
   </div>
 </header>
 
 <div class="nav-tabs">
-  <div class="nav-tab active" id="navTab-search" onclick="switchTab('search')">🔍 Busca</div>
-  <div class="nav-tab" id="navTab-settings" onclick="switchTab('settings')">⚙️ Configurações</div>
-  <div class="nav-tab" id="navTab-stream" onclick="switchTab('stream')">📺 Jogo Atual</div>
-  <div class="nav-tab" id="navTab-remap" onclick="switchTab('remap')">🎮 Mapeamento</div>
-  <div class="nav-tab" id="navTab-gamepad" onclick="switchTab('gamepad')">🕹️ Controle</div>
-  <div class="nav-tab" id="navTab-logs" onclick="switchTab('logs')">📋 Logs</div>
+  <div class="nav-tab active" id="navTab-search" onclick="switchTab('search')" title="Buscar">
+    <span class="ds-std-nav" id="stdNavSearchLabel">🔍 Busca</span>
+    <span class="ds-nav-svg ds-nav-svg-games" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
+    <span class="ds-nav-svg ds-nav-svg-trophy" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg></span>
+    <span class="ds-nav-lbl" id="dsNavSearchLabel">Buscar</span>
+  </div>
+  <div class="nav-tab" id="navTab-settings" onclick="switchTab('settings')" title="Melhorias">
+    <span class="ds-std-nav">⚙️ Configurações</span>
+    <span class="ds-nav-svg" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg></span>
+    <span class="ds-nav-lbl">Melhorias</span>
+  </div>
+  <div class="nav-tab" id="navTab-stream" onclick="switchTab('stream')" title="Stats">
+    <span class="ds-std-nav">📺 Jogo Atual</span>
+    <span class="ds-nav-svg" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></span>
+    <span class="ds-nav-lbl">Stats</span>
+  </div>
+  <div class="nav-tab" id="navTab-remap" onclick="switchTab('remap')" title="Controles">
+    <span class="ds-std-nav">🎮 Mapeamento</span>
+    <span class="ds-nav-svg" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v10M7 12h10"/></svg></span>
+    <span class="ds-nav-lbl">Controles</span>
+  </div>
+  <div class="nav-tab" id="navTab-gamepad" onclick="switchTab('gamepad')" title="Celular">
+    <span class="ds-std-nav">🕹️ Controle</span>
+    <span class="ds-nav-svg" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM19 14h2v2h-2zM14 19h2v2h-2zM18 18h3v3h-3z"/></svg></span>
+    <span class="ds-nav-lbl">Celular</span>
+  </div>
+  <div class="nav-tab" id="navTab-logs" onclick="switchTab('logs')" title="Serviços">
+    <span class="ds-std-nav">📋 Logs</span>
+    <span class="ds-nav-svg" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><circle cx="6" cy="7" r="1" fill="currentColor" stroke="none"/><circle cx="6" cy="17" r="1" fill="currentColor" stroke="none"/></svg></span>
+    <span class="ds-nav-lbl">Serviços</span>
+  </div>
 </div>
 
 <div class="content">
   <!-- TAB: SETTINGS -->
-  <div id="tab-settings" class="tab-pane" style="display:none;">
+  <div id="tab-settings" class="tab-pane" style="display:none;" data-ds-sub="video">
+    <div class="ds-subnav ds-settings-subnav" role="tablist" aria-label="Melhorias">
+      <button type="button" class="ds-sub-btn active" id="btnDsSetVideo" onclick="switchDsSettingsSub('video')">
+        <span class="ds-action-svg" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span>
+        <span>Vídeo & Performance</span>
+      </button>
+      <button type="button" class="ds-sub-btn" id="btnDsSetSystem" onclick="switchDsSettingsSub('system')">
+        <span class="ds-action-svg" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
+        <span>Sistema & Idioma</span>
+      </button>
+    </div>
     <div class="card rows-half">
       <h2>⚙️ Configurações Gerais</h2>
       <p>Ajuste a imagem, a transmissão e o comportamento do aplicativo. Os ajustes do controle ficam em Mapeamento.</p>
 
-      <div class="map-item" style="margin-bottom: 10px;">
-        <label>Decodificador de Vídeo</label>
+      <div class="map-item" style="margin-bottom: 10px;" data-ds-group="video">
+        <div class="ds-lbl-wrap"><label>Decodificador de Vídeo</label><button type="button" class="ds-help-btn" onclick="showDsHelp('decoder')" aria-label="?">?</button></div>
         <select id="selectVideoDecoder" onchange="markSettingsChanged()">
           <option value="0" id="optVideoHw">GPU (Hardware)</option>
           <option value="1">CPU (Software)</option>
         </select>
       </div>
 
-      <div class="map-item" style="margin-bottom: 10px;">
-        <label>Resolução</label>
+      <div class="map-item" style="margin-bottom: 10px;" data-ds-group="video">
+        <div class="ds-lbl-wrap"><label>Resolução</label><button type="button" class="ds-help-btn" onclick="showDsHelp('resolution')" aria-label="?">?</button></div>
         <select id="selectResolution" onchange="markSettingsChanged()">
           <option value="best">Auto (melhor)</option>
           <option value="1080p">1080p</option>
@@ -76,8 +134,8 @@
         </select>
       </div>
 
-      <div class="map-item" style="margin-bottom: 10px;">
-        <label>Proporção da Tela (Jogo)</label>
+      <div class="map-item" style="margin-bottom: 10px;" data-ds-group="video">
+        <div class="ds-lbl-wrap"><label>Proporção da Tela (Jogo)</label><button type="button" class="ds-help-btn" onclick="showDsHelp('aspect')" aria-label="?">?</button></div>
         <select id="selectStreamAspect" onchange="markSettingsChanged()">
           <option value="0">16:9 (Padrão)</option>
           <option value="1">Esticar (Tela Cheia)</option>
@@ -85,8 +143,8 @@
         </select>
       </div>
 
-      <div class="map-item" style="margin-bottom: 10px;">
-        <label>Upscaler de Imagem</label>
+      <div class="map-item" style="margin-bottom: 10px;" data-ds-group="video">
+        <div class="ds-lbl-wrap"><label>Upscaler de Imagem</label><button type="button" class="ds-help-btn" onclick="showDsHelp('upscaler')" aria-label="?">?</button></div>
         <select id="selectUpscaler" onchange="markSettingsChanged()">
           <option value="0">FSR 1.0</option>
           <option value="1">Anime4K</option>
@@ -95,8 +153,8 @@
         </select>
       </div>
 
-      <div class="map-item" style="margin-bottom: 10px;">
-        <label>Suavização (Deband)</label>
+      <div class="map-item" style="margin-bottom: 10px;" data-ds-group="video">
+        <div class="ds-lbl-wrap"><label>Suavização (Deband)</label><button type="button" class="ds-help-btn" onclick="showDsHelp('deband')" aria-label="?">?</button></div>
         <select id="selectDeband" onchange="markSettingsChanged()">
           <option value="0">Off</option>
           <option value="1">Baixa</option>
@@ -105,8 +163,8 @@
         </select>
       </div>
 
-      <div class="map-item" style="margin-bottom: 10px;">
-        <label>Limitador de FPS</label>
+      <div class="map-item" style="margin-bottom: 10px;" data-ds-group="video">
+        <div class="ds-lbl-wrap"><label>Limitador de FPS</label><button type="button" class="ds-help-btn" onclick="showDsHelp('fps')" aria-label="?">?</button></div>
         <select id="selectFpsLimit" onchange="markSettingsChanged()">
           <option value="0">Ilimitado</option>
           <option value="30">30 FPS</option>
@@ -115,58 +173,46 @@
         </select>
       </div>
 
-      <div class="slider-group">
+      <div class="slider-group" data-ds-group="video">
         <div class="slider-header">
-          <span>Nitidez CAS</span>
+          <div class="ds-lbl-wrap"><span>Nitidez CAS</span><button type="button" class="ds-help-btn" onclick="showDsHelp('cas')" aria-label="?">?</button></div>
           <span class="slider-val" id="valCas">Média</span>
         </div>
         <input type="range" id="inputCas" min="0" max="3" step="1" value="2" oninput="updateCasLabel(this.value); markSettingsChanged()">
       </div>
 
-      <div class="slider-group">
+      <div class="slider-group" data-ds-group="video">
         <div class="slider-header">
-          <span>Bitrate Máximo</span>
+          <div class="ds-lbl-wrap"><span>Bitrate Máximo</span><button type="button" class="ds-help-btn" onclick="showDsHelp('bitrate')" aria-label="?">?</button></div>
           <span class="slider-val" id="valBitrate">Auto</span>
         </div>
         <input type="range" id="inputBitrate" min="0" max="55" step="5" value="0" oninput="onBitrateInput(this.value)">
         <p style="font-size:0.76rem; color:var(--text-dim); margin:4px 0 0 0;"><strong>Automático:</strong> usa o teto nativo do perfil Xbox (720p ~12 Mbps, 1080p ~25–30 Mbps, 1440p ~40 Mbps). <strong>Sem Limite:</strong> remove a trava do app até o limite real do servidor Xbox. *Valores acima de 15 Mbps são experimentais.</p>
       </div>
 
-      <div class="toggle-row">
-        <span class="toggle-label">Modo 120 Hz (VRR)</span>
+      <div class="toggle-row" data-ds-group="video">
+        <div class="ds-lbl-wrap"><span class="toggle-label">Modo 120 Hz (VRR)</span><button type="button" class="ds-help-btn" onclick="showDsHelp('hz120')" aria-label="?">?</button></div>
         <label class="switch">
           <input type="checkbox" id="check120Hz" onchange="markSettingsChanged()">
           <span class="slider-sw"></span>
         </label>
       </div>
 
-      <div class="toggle-row" style="margin-bottom: 10px;">
-        <span class="toggle-label">Aviso Sonoro de Fila</span>
-        <label class="switch">
-          <input type="checkbox" id="checkQueueAlert" onchange="markSettingsChanged()">
-          <span class="slider-sw"></span>
-        </label>
-      </div>
-
-      <div class="map-item" style="margin-bottom: 10px;">
-        <label>Saída do Chat de Voz</label>
-        <select id="selectVoiceRouting" onchange="markSettingsChanged()">
-          <option value="0" id="optVoiceAuto">Auto (DualSense)</option>
-          <option value="1">TV / Headset</option>
+      <div class="map-item" style="margin-bottom: 10px;" data-ds-group="system">
+        <div class="ds-lbl-wrap"><label for="selectLanguage">Idioma</label><button type="button" class="ds-help-btn" onclick="showDsHelp('language')" aria-label="?">?</button></div>
+        <select id="selectLanguage" onchange="markSettingsChanged()">
+          <option value="auto">Auto</option>
+          <option value="pt">Português</option>
+          <option value="en">English</option>
+          <option value="es">Español</option>
+          <option value="fr">Français</option>
+          <option value="de">Deutsch</option>
+          <option value="it">Italiano</option>
         </select>
       </div>
 
-      <div class="map-item" style="margin-bottom: 10px;">
-        <label for="selectUiScale">Tamanho da Interface</label>
-        <select id="selectUiScale" onchange="markSettingsChanged()">
-          <option value="0">Normal (100%)</option>
-          <option value="1">Grande (115%)</option>
-          <option value="2">Extra Grande (130%)</option>
-        </select>
-      </div>
-
-      <div class="map-item" style="margin-bottom: 4px;">
-        <label for="selectStoreCountry">País da loja</label>
+      <div class="map-item" style="margin-bottom: 4px;" data-ds-group="system">
+        <div class="ds-lbl-wrap"><label for="selectStoreCountry">País da loja</label><button type="button" class="ds-help-btn" onclick="showDsHelp('country')" aria-label="?">?</button></div>
         <select id="selectStoreCountry" onchange="markSettingsChanged()">
           <option value="">Auto (conta)</option>
           <option value="br">Brasil</option>
@@ -178,63 +224,137 @@
       </div>
       <p style="font-size:0.76rem; color:var(--text-dim); margin:0 0 14px 0;">Define o catálogo, os preços e as ofertas. Não altera a região de streaming.</p>
 
-      <div class="btn-row">
-        <button class="btn btn-primary" onclick="saveGeneralSettings()">Salvar Configurações</button>
+      <div class="map-item" style="margin-bottom: 10px;" data-ds-group="system">
+        <div class="ds-lbl-wrap"><label for="selectUiScale">Tamanho da Interface</label><button type="button" class="ds-help-btn" onclick="showDsHelp('uiscale')" aria-label="?">?</button></div>
+        <select id="selectUiScale" onchange="markSettingsChanged()">
+          <option value="0">Normal (100%)</option>
+          <option value="1">Grande (115%)</option>
+          <option value="2">Extra Grande (130%)</option>
+        </select>
       </div>
 
-      <div class="btn-row" style="margin-top: 10px;">
-        <button class="btn" onclick="sendStreamAction('xbox_guide')">Abrir Guia Xbox</button>
-        <button class="btn btn-danger" onclick="sendStreamAction('end_session')">Encerrar Transmissão</button>
+      <div class="map-item" style="margin-bottom: 10px;" data-ds-group="system">
+        <div class="ds-lbl-wrap"><label>Saída do Chat de Voz</label><button type="button" class="ds-help-btn" onclick="showDsHelp('voice')" aria-label="?">?</button></div>
+        <select id="selectVoiceRouting" onchange="markSettingsChanged()">
+          <option value="0" id="optVoiceAuto">Auto (DualSense)</option>
+          <option value="1">TV / Headset</option>
+        </select>
+      </div>
+
+      <div class="toggle-row" style="margin-bottom: 10px;" data-ds-group="system">
+        <div class="ds-lbl-wrap"><span class="toggle-label">Aviso Sonoro de Fila</span><button type="button" class="ds-help-btn" onclick="showDsHelp('queuealert')" aria-label="?">?</button></div>
+        <label class="switch">
+          <input type="checkbox" id="checkQueueAlert" onchange="markSettingsChanged()">
+          <span class="slider-sw"></span>
+        </label>
+      </div>
+
+      <div class="btn-row">
+        <button class="btn btn-primary" onclick="saveGeneralSettings()">Salvar Configurações</button>
       </div>
     </div>
   </div>
 
   <!-- TAB: STREAM (JOGO ATUAL) -->
-  <div id="tab-stream" class="tab-pane" style="display:none;">
-    <div id="dualQuickBar" class="card dual-quick-bar">
-      <div class="dual-quick-grid">
-        <button type="button" class="btn-quick btn-quick-xbox" onclick="sendStreamAction('xbox_guide')">🟢 Botão Xbox</button>
-        <button type="button" class="btn-quick btn-quick-leave" id="btnDualLeave" onclick="confirmEndStream()">🔴 Sair do Jogo</button>
-      </div>
+  <div id="tab-stream" class="tab-pane" style="display:none;" data-ds-stats-sub="summary">
+    <div class="ds-subnav ds-stats-subnav" role="tablist" aria-label="Stats">
+      <button type="button" class="ds-sub-btn active" id="btnDsStatSummary" onclick="switchDsStatsSub('summary')">Resumo</button>
+      <button type="button" class="ds-sub-btn" id="btnDsStatVideo" onclick="switchDsStatsSub('video')">Imagem</button>
+      <button type="button" class="ds-sub-btn" id="btnDsStatNetwork" onclick="switchDsStatsSub('network')">Rede</button>
+      <button type="button" class="ds-sub-btn" id="btnDsStatSession" onclick="switchDsStatsSub('session')">Sessão</button>
     </div>
     <div class="card">
       <h2>📺 Jogo Atual & Telemetria</h2>
       <p>Métricas da transmissão em tempo real, atualizadas a cada segundo. Somente leitura. <span id="telState" class="tel-state">--</span></p>
-
-      <h3 class="tel-title">Imagem</h3>
-      <div class="telemetry-grid">
-        <div class="tel-item"><div class="tel-val" id="telRes">--</div><div class="tel-lbl">Resolução</div></div>
-        <div class="tel-item"><div class="tel-val" id="telFps">--</div><div class="tel-lbl">FPS</div></div>
-        <div class="tel-item"><div class="tel-val" id="telMbps">-- Mbps</div><div class="tel-lbl">Bitrate</div></div>
-        <div class="tel-item"><div class="tel-val" id="telQp">--</div><div class="tel-lbl">QP (Qualidade)</div></div>
-        <div class="tel-item"><div class="tel-val" id="telDec">-- ms</div><div class="tel-lbl">Decodificação (média / pico)</div></div>
-        <div class="tel-item"><div class="tel-val" id="telDraw">-- ms</div><div class="tel-lbl">Desenho GPU (média / pico)</div></div>
-        <div class="tel-item"><div class="tel-val" id="telOnScreen">-- ms</div><div class="tel-lbl">Chegada até a tela (média / pico)</div></div>
-        <div class="tel-item"><div class="tel-val" id="telGlass">-- ms</div><div class="tel-lbl">1º pacote até a tela (média / pico)</div></div>
-        <div class="tel-item"><div class="tel-val" id="telSkipped">--</div><div class="tel-lbl">Quadros pulados (agora / total)</div></div>
+      <div class="ds-stream-banner" id="dsStreamBanner">
+        <span class="ds-banner-dot"></span>
+        <span id="dsTelState" class="tel-state">Sem transmissão.</span>
+        <span id="dsTelRegionChip" class="ds-chip ds-region-chip">--</span>
       </div>
 
-      <h3 class="tel-title">Rede</h3>
-      <div class="telemetry-grid">
-        <div class="tel-item"><div class="tel-val" id="telRegion">--</div><div class="tel-lbl">Região</div></div>
-        <div class="tel-item"><div class="tel-val" id="telRtt">-- ms</div><div class="tel-lbl">RTT (atual / melhor)</div></div>
-        <div class="tel-item"><div class="tel-val" id="telLoss">0.0%</div><div class="tel-lbl">Perda de pacotes</div></div>
-        <div class="tel-item"><div class="tel-val" id="telGap">-- ms</div><div class="tel-lbl">Maior pausa entre pacotes</div></div>
-        <div class="tel-item"><div class="tel-val" id="telBurst">--</div><div class="tel-lbl">Quadros chegando juntos</div></div>
-        <div class="tel-item"><div class="tel-val" id="telFrameLate">-- ms</div><div class="tel-lbl">Atraso do quadro na rede</div></div>
-        <div class="tel-item"><div class="tel-val" id="telLost">--</div><div class="tel-lbl">Pacotes perdidos / recuperados</div></div>
-        <div class="tel-item"><div class="tel-val" id="telNacks">--</div><div class="tel-lbl">Reenvios pedidos (NACK)</div></div>
-        <div class="tel-item"><div class="tel-val" id="telNetDropped">--</div><div class="tel-lbl">Quadros perdidos na rede</div></div>
-        <div class="tel-item"><div class="tel-val" id="telKf">--</div><div class="tel-lbl">Pedidos de keyframe</div></div>
-        <div class="tel-item"><div class="tel-val" id="telRemb">-- Mbps</div><div class="tel-lbl">Banda estimada (REMB)</div></div>
-        <div class="tel-item"><div class="tel-val" id="telReconnects">--</div><div class="tel-lbl">Reconexões</div></div>
+      <div class="ds-summary-kpis" id="dsSummaryKpis">
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_fps')"><div class="tel-val" id="dsSumFps">--</div><div class="tel-lbl">FPS</div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_res')"><div class="tel-val" id="dsSumRes">--</div><div class="tel-lbl">Resolução</div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_bitrate')"><div class="tel-val" id="dsSumMbps">--</div><div class="tel-lbl">Bitrate</div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_rtt')"><div class="tel-val" id="dsSumRtt">--</div><div class="tel-lbl">RTT</div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_decode')"><div class="tel-val" id="dsSumDec">--</div><div class="tel-lbl">Decodificação</div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_draw')"><div class="tel-val" id="dsSumDraw">--</div><div class="tel-lbl">Desenho GPU</div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_loss')"><div class="tel-val" id="dsSumLoss">--</div><div class="tel-lbl">Perda rede</div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_session')"><div class="tel-val" id="dsSumTime">--</div><div class="tel-lbl">Sessão</div></div>
       </div>
 
-      <h3 class="tel-title">Sessão</h3>
-      <div class="telemetry-grid">
-        <div class="tel-item"><div class="tel-val" id="telTime">--</div><div class="tel-lbl">Tempo de jogo</div></div>
-        <div class="tel-item"><div class="tel-val" id="telBad">--</div><div class="tel-lbl">Segundos com problema</div></div>
-        <div class="tel-item"><div class="tel-val" id="telLate">--</div><div class="tel-lbl">Quadros atrasados / falhas</div></div>
+      <div id="fpsChartWrap" class="sg-summary-chart-wrap ds-stat-tip" onclick="showDsHelp('stat_fpschart')">
+        <div class="sg-summary-kpis" id="sgSummaryKpis">
+          <span class="sg-sum-pill">FPS <strong id="sgSumFps">--</strong></span>
+          <span class="sg-sum-pill" id="sgSumRes">--</span>
+          <span class="sg-sum-pill" id="sgSumMbps">--</span>
+          <span class="sg-sum-pill">RTT <strong id="sgSumRtt">--</strong></span>
+        </div>
+        <div class="sg-chart-hdr">
+          <span class="sg-chart-title">Flutuação de FPS (60s)</span>
+          <div class="sg-chart-stats">
+            <span class="sg-chart-stat"><span class="sg-chart-stat-lbl">Mín</span> <strong id="fpsChartMin">--</strong></span>
+            <span class="sg-chart-stat"><span class="sg-chart-stat-lbl">Méd</span> <strong id="fpsChartAvg">--</strong></span>
+            <span class="sg-chart-stat"><span class="sg-chart-stat-lbl">Atual</span> <strong id="fpsChartCur">--</strong></span>
+          </div>
+        </div>
+        <div class="sg-chart-canvas-box" id="fpsChartBox">
+          <canvas id="fpsChartCanvas"></canvas>
+        </div>
+      </div>
+
+      <div class="ds-idle-stats" id="dsIdleStats">
+        <div class="ds-idle-kpis">
+          <div class="ds-stat ds-stat-tip" onclick="showDsHelp('stat_playtime')"><span class="ds-stat-lbl">Tempo Total</span><strong class="ds-stat-val" id="dsIdlePlaytime">--</strong></div>
+          <div class="ds-stat ds-stat-tip" onclick="showDsHelp('stat_gamescount')"><span class="ds-stat-lbl">Jogos Jogados</span><strong class="ds-stat-val" id="dsIdleGamesCount">--</strong></div>
+          <div class="ds-stat ds-stat-tip" onclick="showDsHelp('stat_lofttime')"><span class="ds-stat-lbl">Loft</span><strong class="ds-stat-val" id="dsIdleLoftTime">--</strong></div>
+        </div>
+        <div class="ds-top-played-wrap">
+          <div class="ds-section-hdr">Mais Jogados</div>
+          <div class="ds-top-played-list" id="dsTopPlayedList"><div class="ds-empty-row">--</div></div>
+        </div>
+      </div>
+
+      <h3 class="tel-title" data-ds-tel-sec="video">Imagem</h3>
+      <div class="telemetry-grid" data-ds-tel-sec="video">
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_res')"><div class="tel-val" id="telRes">--</div><div class="tel-lbl"><span class="std-lbl">Resolução</span><span class="ds-lbl">Resolução</span></div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_fps')"><div class="tel-val" id="telFps">--</div><div class="tel-lbl"><span class="std-lbl">FPS</span><span class="ds-lbl">FPS</span></div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_bitrate')"><div class="tel-val" id="telMbps">-- Mbps</div><div class="tel-lbl"><span class="std-lbl">Bitrate</span><span class="ds-lbl">Bitrate</span></div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_qp')"><div class="tel-val" id="telQp">--</div><div class="tel-lbl"><span class="std-lbl">QP (Qualidade)</span><span class="ds-lbl">QP (Qualidade)</span></div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_decode')"><div class="tel-val" id="telDec">-- ms</div><div class="tel-lbl"><span class="std-lbl">Decodificação (média / pico)</span><span class="ds-lbl">Decodificação</span></div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_draw')"><div class="tel-val" id="telDraw">-- ms</div><div class="tel-lbl"><span class="std-lbl">Desenho GPU (média / pico)</span><span class="ds-lbl">Desenho GPU</span></div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_onscreen')"><div class="tel-val" id="telOnScreen">-- ms</div><div class="tel-lbl"><span class="std-lbl">Chegada até a tela (média / pico)</span><span class="ds-lbl">Até a tela</span></div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_glass')"><div class="tel-val" id="telGlass">-- ms</div><div class="tel-lbl"><span class="std-lbl">1º pacote até a tela (média / pico)</span><span class="ds-lbl">1º pacote</span></div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_skipped')"><div class="tel-val" id="telSkipped">--</div><div class="tel-lbl"><span class="std-lbl">Quadros pulados (agora / total)</span><span class="ds-lbl">Pulados</span></div></div>
+      </div>
+
+      <h3 class="tel-title" data-ds-tel-sec="network">Rede</h3>
+      <div class="telemetry-grid" data-ds-tel-sec="network">
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_region')"><div class="tel-val" id="telRegion">--</div><div class="tel-lbl"><span class="std-lbl">Região</span><span class="ds-lbl">Região</span></div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_rtt')"><div class="tel-val" id="telRtt">-- ms</div><div class="tel-lbl"><span class="std-lbl">RTT (atual / melhor)</span><span class="ds-lbl">RTT</span></div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_loss')"><div class="tel-val" id="telLoss">0.0%</div><div class="tel-lbl"><span class="std-lbl">Perda de pacotes</span><span class="ds-lbl">Perda pct.</span></div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_gap')"><div class="tel-val" id="telGap">-- ms</div><div class="tel-lbl"><span class="std-lbl">Maior pausa entre pacotes</span><span class="ds-lbl">Pausa máx.</span></div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_burst')"><div class="tel-val" id="telBurst">--</div><div class="tel-lbl"><span class="std-lbl">Quadros chegando juntos</span><span class="ds-lbl">Rajadas</span></div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_framelate')"><div class="tel-val" id="telFrameLate">-- ms</div><div class="tel-lbl"><span class="std-lbl">Atraso do quadro na rede</span><span class="ds-lbl">Atraso rede</span></div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_lostrec')"><div class="tel-val" id="telLost">--</div><div class="tel-lbl"><span class="std-lbl">Pacotes perdidos / recuperados</span><span class="ds-lbl">Perd. / Rec.</span></div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_nacks')"><div class="tel-val" id="telNacks">--</div><div class="tel-lbl"><span class="std-lbl">Reenvios pedidos (NACK)</span><span class="ds-lbl">NACKs</span></div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_netdrop')"><div class="tel-val" id="telNetDropped">--</div><div class="tel-lbl"><span class="std-lbl">Quadros perdidos na rede</span><span class="ds-lbl">Quadros perd.</span></div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_kf')"><div class="tel-val" id="telKf">--</div><div class="tel-lbl"><span class="std-lbl">Pedidos de keyframe</span><span class="ds-lbl">Keyframes</span></div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_remb')"><div class="tel-val" id="telRemb">-- Mbps</div><div class="tel-lbl"><span class="std-lbl">Banda estimada (REMB)</span><span class="ds-lbl">Banda REMB</span></div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_reconnects')"><div class="tel-val" id="telReconnects">--</div><div class="tel-lbl"><span class="std-lbl">Reconexões</span><span class="ds-lbl">Reconexões</span></div></div>
+      </div>
+
+      <h3 class="tel-title" data-ds-tel-sec="session">Sessão</h3>
+      <div class="telemetry-grid" data-ds-tel-sec="session">
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_session')"><div class="tel-val" id="telTime">--</div><div class="tel-lbl"><span class="std-lbl">Tempo de jogo</span><span class="ds-lbl">Sessão</span></div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_bad')"><div class="tel-val" id="telBad">--</div><div class="tel-lbl"><span class="std-lbl">Segundos com problema</span><span class="ds-lbl">Problemas</span></div></div>
+        <div class="tel-item ds-stat-tip" onclick="showDsHelp('stat_late')"><div class="tel-val" id="telLate">--</div><div class="tel-lbl"><span class="std-lbl">Quadros atrasados / falhas</span><span class="ds-lbl">Atrasos / Falhas</span></div></div>
+      </div>
+      <div class="ds-session-extra" id="dsSessionExtra">
+        <div class="ds-section-hdr">Rede & Latência</div>
+        <div class="ds-rtt-chips" id="dsSessionRttChips"><span class="ds-empty-row">--</span></div>
+        <div class="ds-section-hdr" style="margin-top:6px;">Mais Jogados</div>
+        <div class="ds-top-played-list" id="dsSessionTopPlayed"><div class="ds-empty-row">--</div></div>
       </div>
       <p style="font-size:0.76rem; color:var(--text-dim); margin:10px 0 0 0;"><strong>Como ler:</strong> pausas entre pacotes acima de ~100 ms com vários quadros chegando juntos indicam engasgo de rede (Wi-Fi ou rota). Decodificação ou desenho com pico alto indicam o console. "Agora" é o último segundo.</p>
     </div>
@@ -296,6 +416,7 @@
               <option value="2">Multijogador online</option>
               <option value="3">Cooperativo online</option>
               <option value="4">Multijogador local</option>
+              <option value="5">Compatível com o Loft</option>
             </select>
           </div>
           <div class="chip-select" id="chipSelectLangGP">
@@ -339,6 +460,7 @@
               <option value="2">Multijogador online</option>
               <option value="3">Cooperativo online</option>
               <option value="4">Multijogador local</option>
+              <option value="5">Compatível com o Loft</option>
             </select>
           </div>
           <div class="chip-select" id="chipSelectLangLib">
@@ -352,25 +474,81 @@
         </div>
       </div>
 
-      <div class="status-pill">
+      <div class="status-pill" id="searchStatusPill">
         <div class="status-dot"></div>
         <span id="searchStatus">Pronto para pesquisar</span>
       </div>
     </div>
+
+    <div class="card ds-companion-card" id="dsCompanionCard">
+      <div class="ds-focus-row">
+        <div class="ds-focus-main">
+          <div class="ds-focus-title" id="dsFocusTitle">PSBox Cloud Gaming</div>
+          <div class="ds-focus-sub" id="dsFocusSub">--</div>
+        </div>
+        <div class="ds-focus-badges" id="dsFocusBadges"></div>
+      </div>
+      <div class="ds-focus-desc" id="dsFocusDesc"></div>
+      <div class="ds-mini-stats">
+        <div class="ds-stat"><span class="ds-stat-lbl">Catálogo</span><strong class="ds-stat-val" id="dsStatCatalog">--</strong></div>
+        <div class="ds-stat"><span class="ds-stat-lbl">Vídeo</span><strong class="ds-stat-val" id="dsStatVideo">--</strong></div>
+        <div class="ds-stat"><span class="ds-stat-lbl">Bitrate</span><strong class="ds-stat-val" id="dsStatBitrate">--</strong></div>
+        <div class="ds-stat"><span class="ds-stat-lbl">Busca</span><strong class="ds-stat-val" id="dsStatSearch">Pronto</strong></div>
+      </div>
+    </div>
+
+    <div class="card sg-ach-panel" id="sgAchievementsPanel">
+      <div class="sg-ach-hdr">
+        <div class="sg-ach-title-wrap">
+          <div class="sg-ach-game-title" id="sgAchGameTitle">Conquistas</div>
+          <span class="sg-ach-summary-pill" id="sgAchSummaryPill">-- / -- · -- G</span>
+        </div>
+        <div class="sg-ach-overall-track">
+          <div class="sg-ach-overall-fill" id="sgAchOverallFill" style="width:0%"></div>
+        </div>
+        <div class="sg-ach-toolbar">
+          <div class="sg-ach-filters" role="tablist" aria-label="Filtro de conquistas">
+            <button type="button" class="sg-ach-filter active" id="sgAchFilterAll" onclick="setAchievementsFilter('all')">Todas</button>
+            <button type="button" class="sg-ach-filter" id="sgAchFilterLocked" onclick="setAchievementsFilter('locked')">Bloqueadas</button>
+            <button type="button" class="sg-ach-filter" id="sgAchFilterUnlocked" onclick="setAchievementsFilter('unlocked')">Desbloqueadas</button>
+          </div>
+          <button type="button" class="sg-ach-refresh-btn" id="btnSgAchRefresh" onclick="refreshAchievementsNow()" title="Atualizar conquistas" aria-label="Atualizar conquistas">↻</button>
+        </div>
+      </div>
+      <div class="sg-ach-state" id="sgAchState" style="display:none;"></div>
+      <div class="sg-ach-list" id="sgAchList"></div>
+    </div>
+
+    <div class="sg-ta-overlay" id="sgTaOverlay" role="dialog" aria-modal="true" aria-hidden="true" style="display:none;">
+      <div class="sg-ta-topbar">
+        <button type="button" class="sg-ta-back-btn" id="btnSgTaBack" onclick="closeTaOverlay()">← Voltar</button>
+        <div class="sg-ta-title" id="sgTaTitle">Guia de conquista</div>
+        <div class="sg-ta-top-actions">
+          <button type="button" class="sg-ta-copy-btn" id="btnSgTaRefresh" onclick="refreshCurrentAchGuide()" title="Atualizar guia" aria-label="Atualizar guia">↻</button>
+          <a class="sg-ta-ext-btn" id="sgTaExternalLink" href="https://www.trueachievements.com/" target="_blank" rel="noopener noreferrer">TrueAchievements</a>
+        </div>
+      </div>
+      <div class="sg-ta-summary" id="sgTaAchSummary"></div>
+      <div class="sg-ta-results" id="sgTaResults"></div>
+    </div>
   </div>
 
   <!-- TAB: REMAP -->
-  <div id="tab-remap" class="tab-pane" style="display:none;">
+  <div id="tab-remap" class="tab-pane" style="display:none;" data-ds-pad-sub="tuning">
     <div class="subnav subnav-grid2">
-      <button class="btn active" id="btnSubPad" onclick="switchRemapSub('pad')">🎮 DualSense</button>
+      <button class="btn active" id="btnSubPad" onclick="switchRemapSub('pad')">🎮 Gamepad</button>
       <button class="btn" id="btnSubKey" onclick="switchRemapSub('key')">⌨️ Teclado</button>
       <button class="btn" id="btnSubTouch" onclick="switchRemapSub('touch')">👆 Touchpad</button>
       <button class="btn" id="btnSubGyro" onclick="switchRemapSub('gyro')">🧭 Giroscópio</button>
     </div>
 
     <div id="subRemapPad">
-      <div class="card">
-        <h2 id="h2RemapPad">🎮 Remapeamento de Botões (DualSense)</h2>
+      <div class="ds-subnav ds-pad-subnav" role="tablist" aria-label="Gamepad">
+        <button type="button" class="ds-sub-btn active" id="btnDsPadTuning" onclick="switchDsPadSub('tuning')">Ajustes</button>
+        <button type="button" class="ds-sub-btn" id="btnDsPadButtons" onclick="switchDsPadSub('buttons')">Botões</button>
+      </div>
+      <div class="card" id="cardPadButtons">
+        <h2 id="h2RemapPad">🎮 Remapeamento de Botões (Gamepad)</h2>
         <p>Ajuste os botões do controle para o jogo na nuvem. Suas alterações são sincronizadas e salvas automaticamente.</p>
         <div class="grid-map" id="padGrid"></div>
         <div class="btn-row">
@@ -379,7 +557,7 @@
         </div>
       </div>
 
-      <div class="card rows-half">
+      <div class="card rows-half" id="cardPadTuning">
         <h2 id="h2PadSettings">🎛️ Ajustes do Controle</h2>
         <p>Zonas mortas, gatilhos, barra de luz e alto-falante do controle.</p>
 
@@ -399,15 +577,15 @@
           <input type="range" id="inputDeadzoneR" min="0" max="50" step="1" value="15" oninput="document.getElementById('valDeadzoneR').textContent=this.value+'%'">
         </div>
 
-        <div class="slider-group">
+        <div class="slider-group" id="rowPadSpeaker">
           <div class="slider-header">
-            <span id="lblPadSpeaker">Alto-falante DualSense</span>
+            <span id="lblPadSpeaker">Alto-falante do Gamepad</span>
             <span class="slider-val" id="valPadSpeaker">100%</span>
           </div>
           <input type="range" id="inputPadSpeaker" min="0" max="100" step="5" value="100" oninput="document.getElementById('valPadSpeaker').textContent=this.value+'%'">
         </div>
 
-        <div class="slider-group">
+        <div class="slider-group" id="rowTriggerVibration">
           <div class="slider-header">
             <span>Vibração dos Gatilhos</span>
             <span class="slider-val" id="valTriggerStrength">2</span>
@@ -415,7 +593,7 @@
           <input type="range" id="inputTriggerStrength" min="0" max="4" step="1" value="2" oninput="document.getElementById('valTriggerStrength').textContent=this.value">
         </div>
 
-        <div class="map-item" style="margin-bottom: 10px;">
+        <div class="map-item" id="rowSmartTriggers" style="margin-bottom: 10px;">
           <label>Gatilho Inteligente</label>
           <select id="selectSmartTriggers">
             <option value="0">Padrão</option>
@@ -424,8 +602,8 @@
           </select>
         </div>
 
-        <div class="map-item" style="margin-bottom: 10px;">
-          <label id="lblLightBar">Barra de Luz DualSense</label>
+        <div class="map-item" style="margin-bottom: 10px;" id="rowLightBar">
+          <label id="lblLightBar">Barra de Luz do Gamepad</label>
           <select id="selectLightBarMode" onchange="onLightBarModeChange()">
             <option value="0">Cor do Jogo</option>
             <option value="1">Cor Personalizada</option>
@@ -470,7 +648,7 @@
 
     <div id="subRemapTouch" style="display:none;">
       <div class="card">
-        <h2 id="h2RemapTouch">👆 Atalhos do Touchpad (DualSense)</h2>
+        <h2 id="h2RemapTouch">👆 Atalhos do Touchpad (Gamepad)</h2>
         <p>Configure o que cada gesto (deslizar) ou clique físico (lado esquerdo/direito) no touchpad faz durante o streaming. <strong>Touchpad + Options</strong> permanece sempre fixo para abrir o Menu do Jogo.</p>
         <div class="grid-map" id="remapTouchpadShortcutsGrid"></div>
         <div class="btn-row">
@@ -521,6 +699,31 @@
 
   <!-- TAB: GAMEPAD (CONTROLE VIRTUAL) -->
   <div id="tab-gamepad" class="tab-pane" style="display:none;">
+    <div class="card ds-qr-card" id="dsGamepadQrCard">
+      <div class="ds-qr-box">
+        <img id="dsGamepadQrImg" src="/api/qr/gamepad.svg" alt="QR Code Gamepad" width="184" height="184">
+      </div>
+      <div class="ds-qr-info">
+        <div class="ds-qr-title-row">
+          <span class="ds-action-svg" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg></span>
+          <h2>Controle no Celular</h2>
+        </div>
+        <div class="ds-qr-hint">Escaneie o QR Code para abrir o controle virtual direto no navegador do celular.</div>
+        <div class="ds-qr-url-row">
+          <div class="ds-qr-url" id="dsGamepadQrUrl">--</div>
+          <button type="button" class="btn btn-primary ds-qr-copy-btn" id="btnDsCopyQrUrl" onclick="copyQrUrl()">Copiar URL</button>
+        </div>
+        <div class="ds-qr-players-row" id="dsQrPlayersRow">
+          <div class="ds-qr-pills" id="dsQrPlayerPills">
+            <span class="ds-qr-slot" id="dsQrPad0">P1</span>
+            <span class="ds-qr-slot" id="dsQrPad1">P2</span>
+            <span class="ds-qr-slot" id="dsQrPad2">P3</span>
+            <span class="ds-qr-slot" id="dsQrPad3">P4</span>
+          </div>
+          <span class="ds-qr-conn-txt" id="dsQrConnText">Nenhum celular conectado</span>
+        </div>
+      </div>
+    </div>
     <div class="card" id="gamepadCard">
       <div class="gamepad-intro">
         <div class="gamepad-toolbar">
@@ -679,9 +882,62 @@
     </div>
   </div>
 
-  <!-- TAB: LOGS -->
-  <div id="tab-logs" class="tab-pane" style="display:none;">
-    <div class="card">
+  <!-- TAB: LOGS / SERVIÇOS -->
+  <div id="tab-logs" class="tab-pane" style="display:none;" data-ds-logs-sub="services">
+    <div class="ds-subnav ds-services-subnav" role="tablist" aria-label="Serviços">
+      <button type="button" class="ds-sub-btn active" id="btnDsLogsServices" onclick="switchDsLogsSub('services')">Serviços</button>
+      <button type="button" class="ds-sub-btn" id="btnDsLogsBug" onclick="switchDsLogsSub('logs')">Logs & Bug</button>
+    </div>
+
+    <div class="ds-services-panel" id="dsServicesPanel">
+      <div class="ds-services-grid">
+        <div class="card ds-svc-card">
+          <div class="ds-svc-hdr">
+            <span class="ds-action-svg" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg></span>
+            <h3>xCloud & Conta</h3>
+          </div>
+          <div class="ds-svc-kv"><span>Gamertag</span><strong id="dsSvcGamertag">--</strong></div>
+          <div class="ds-svc-kv"><span>Plano</span><strong id="dsSvcPlan">--</strong></div>
+          <div class="ds-svc-kv"><span>Tempo de Nuvem</span><strong id="dsSvcCloudTime">--</strong></div>
+          <div class="ds-svc-kv"><span>Região</span><strong id="dsSvcRegion">--</strong></div>
+          <div class="ds-signin-stages" id="dsSvcSignInStages" style="display:none;"></div>
+          <button type="button" class="btn ds-svc-btn" id="btnSvcSignIn" onclick="triggerCompanionAction('signin_check')">Verificar Login</button>
+        </div>
+
+        <div class="card ds-svc-card">
+          <div class="ds-svc-hdr">
+            <span class="ds-action-svg" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg></span>
+            <h3>Rede & Latência</h3>
+          </div>
+          <div class="ds-svc-kv"><span>NAT</span><strong id="dsSvcNat">--</strong></div>
+          <div class="ds-rtt-chips" id="dsSvcRegions"><span class="ds-empty-row">--</span></div>
+          <button type="button" class="btn ds-svc-btn" id="btnSvcNetTest" onclick="triggerCompanionAction('network_test')">Testar Rede</button>
+        </div>
+
+        <div class="card ds-svc-card ds-svc-card-wide">
+          <div class="ds-svc-hdr">
+            <span class="ds-action-svg" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#a78bfa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><line x1="6" y1="7" x2="6.01" y2="7"/><line x1="6" y1="17" x2="6.01" y2="17"/></svg></span>
+            <h3>Consoles & Catálogo</h3>
+            <span class="ds-svc-ver" id="dsSvcVersion">v{{XC_APP_VERSION}}</span>
+          </div>
+          <div class="ds-svc-wide-body">
+            <div class="ds-svc-col">
+              <div class="ds-svc-kv"><span>Catálogo</span><strong id="dsSvcCatalog">--</strong></div>
+              <div class="ds-svc-kv"><span>Loft</span><strong id="dsSvcLoft">--</strong></div>
+            </div>
+            <div class="ds-svc-col">
+              <div class="ds-consoles-list" id="dsSvcConsoles"><span class="ds-empty-row">--</span></div>
+            </div>
+          </div>
+          <div class="ds-svc-actions-row">
+            <button type="button" class="btn btn-primary ds-svc-btn" id="btnSvcCatalog" onclick="triggerCompanionAction('refresh_library')">Atualizar Catálogo</button>
+            <button type="button" class="btn ds-svc-btn" id="btnSvcConsoles" onclick="triggerCompanionAction('refresh_consoles')">Atualizar Consoles</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card ds-logs-card">
       <h2>🐛 Enviar Relatório de Erro (GitHub)</h2>
       <p>Gere um relatório completo da sessão atual com logs sanitizados (sem dados privados, e-mails ou tokens) formatado automaticamente para o repositório oficial no GitHub.</p>
 
@@ -702,7 +958,7 @@
       </div>
     </div>
 
-    <div class="card">
+    <div class="card ds-logs-card">
       <h2>📋 Download de Logs Cru</h2>
       <p>Baixe o arquivo <code>xcloud.log</code> sanitizado (sem tokens ou dados privados) para inspeção local ou envio manual.</p>
       <div class="btn-row" style="margin-top: 0; margin-bottom: 14px; gap: 8px; display: flex; flex-wrap: wrap;">
@@ -729,6 +985,15 @@
   </div>
 </div>
 <button type="button" id="mgRestoreFab" class="mg-restore-fab" onclick="restoreCompanionView()" style="display:none">TCG</button>
+<div id="dsHelpModal" class="ds-help-modal" onclick="closeDsHelp(event)" role="dialog" aria-modal="true" aria-hidden="true">
+  <div class="ds-help-box" onclick="event.stopPropagation()">
+    <div class="ds-help-hdr">
+      <strong id="dsHelpTitle">--</strong>
+      <button type="button" class="ds-help-close" onclick="closeDsHelp()" aria-label="Fechar">✕</button>
+    </div>
+    <div class="ds-help-body" id="dsHelpBody">--</div>
+  </div>
+</div>
 <div id="dualSleepOverlay" class="dual-sleep-overlay" onclick="toggleDualSleep(false)">
   <div class="dual-sleep-hint">Toque para acordar a tela SmartGlass</div>
 </div>

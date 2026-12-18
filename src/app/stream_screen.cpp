@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
 // The streaming screen on the main thread; see stream_screen.h.
+#include "app/loft_rtc.h"
 #include <cstddef>
 #include <cstdint>
 #include "app/stream_screen.h"
@@ -1256,12 +1257,14 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         }
         if (platform::nowMs() < g_xboxButtonUntil) sent.btnNexus = true;
         g_player->sendInput(sent);
+        if (g_player->titleFocused()) noteLoftHostInput(sent);
         // The keyboard as another player's controller (Settings): its own
         // slot, announced like a pad; no native mouse and keyboard then.
         // Keys 2-4: that player's controller. With that player's own pad
         // connected the two add up (below); alone, the keyboard is announced
         // in the slot by itself.
         int kbSlot = keyboardPadSlot(kbm_.keyboard || kbm_.mouse);
+        if (kbSlot == 1 && loftRemoteP2Active()) kbSlot = -1;
         kbPad_ = input::ControllerState{};
         if (kbSlot >= 0 && !menu_.isOpen()) input::keyboardAsGamepad(kbm_, mouseStick_, kbPad_, platform::nowMs(), keyMap_);
         int alone = kbSlot >= 0 && !input::padConnected(kbSlot) ? kbSlot : -1;
@@ -1304,6 +1307,15 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         }
         // The other players' controllers, straight to the game.
         for (int i = 1; i < input::kMaxPads; ++i) {
+            if (i == 1 && loftRemoteP2Active()) {
+                if (!padAttached_[i]) {
+                    g_player->setPadConnected(i, true);
+                    padAttached_[i] = true;
+                }
+                padUsbOnly_[i] = false;
+                g_player->sendInput(loftRemoteP2State(), i);
+                continue;
+            }
             input::ControllerState other;
             bool on = input::pollPad(i, other);
             const bool padOn = on;

@@ -70,7 +70,10 @@ void initRtcLogging() {
     static std::once_flag once;
     std::call_once(once, [] {
         rtc::InitLogger(rtc::LogLevel::Warning, [](rtc::LogLevel level, std::string message) {
-            if (level <= rtc::LogLevel::Error)
+            // libjuice emits EBADF (errno=9) while closing sockets on teardown;
+            // downgrade it to warning so it does not pollute error reports.
+            if (level <= rtc::LogLevel::Error &&
+                message.find("poll failed, errno=9") == std::string::npos)
                 XC_LOGE("rtc: %s", message.c_str());
             else
                 XC_LOGW("rtc: %s", message.c_str());

@@ -83,6 +83,8 @@ std::deque<PendingShow> g_pendingShows;
 Frame g_front;         // the picture on screen
 Overlay g_overlayShown;
 bool g_frontPending = false, g_overlayPending = false;  // not uploaded yet
+uint64_t g_lastVideoPresentUs = 0;
+std::atomic<bool> g_highRefresh{false};
 
 std::recursive_mutex g_frameMutex;  // display.h's: held around a draw and its present()
 Frame g_back;             // being drawn (under g_frameMutex)
@@ -216,11 +218,36 @@ bool drawGpuFront() {
     if (g_front.kind == Kind::Menu) {
         if (!gpu::drawRgba(g_front.rgba.data(), g_front.width, g_front.height)) return false;
     } else if (g_front.kind == Kind::Video) {
+#if defined(__ANDROID__)
+        // Non-blocking SurfaceFlinger FIFO pacing: Android often gives a 5-7 image FIFO
+        // swapchain where back-to-back acquires queue multiple frames deep (~35-65 ms lag).
+        // When MAILBOX is unavailable, hold off presenting a new video frame while the previous
+        // present is still in flight (with a safe fallback window) so newer frames overwrite
+        // g_front instead of piling up in SurfaceFlinger, without ever blocking input polling.
+        if (!gpu::isMailboxActive() && !g_overlayPending) {
+            const uint64_t nowUs = platform::nowUs();
+            if (gpu::hasPresentWait()) {
+                uint64_t shownId = 0, shownAtUs = 0;
+                gpu::lastShown(shownId, shownAtUs);
+                if (gpu::lastPresentId() > shownId && (nowUs - g_lastVideoPresentUs) < 20000ull) {
+                    return false;
+                }
+            } else if (g_lastVideoPresentUs != 0) {
+                const uint64_t minIntervalUs = g_highRefresh.load(std::memory_order_relaxed) ? 6500ull : 13500ull;
+                if ((nowUs - g_lastVideoPresentUs) < minIntervalUs) {
+                    return false;
+                }
+            }
+        }
+        constexpr bool kWaitSwapchain = false;
+#else
+        constexpr bool kWaitSwapchain = true;
+#endif
         int cw = (g_front.width + 1) / 2;
         bool drawn = g_front.nv12 ? gpu::drawNv12(g_front.y.data(), g_front.u.data(), g_front.width, cw * 2,
-                                                  g_front.width, g_front.height, true, g_front.nv21)
+                                                  g_front.width, g_front.height, kWaitSwapchain, g_front.nv21)
                                   : gpu::drawYuv420(g_front.y.data(), g_front.u.data(), g_front.v.data(), g_front.width,
-                                                    cw, cw, g_front.width, g_front.height, true);
+                                                    cw, cw, g_front.width, g_front.height, kWaitSwapchain);
         if (!drawn) return false;
     } else {
         return false;
@@ -233,6 +260,7 @@ bool drawGpuFront() {
     }
     gpu::present();
     if (g_front.kind == Kind::Video) {
+        g_lastVideoPresentUs = platform::nowUs();
         g_pendingShows.push_back({gpu::lastPresentId(), g_front.id});
         if (g_pendingShows.size() > 16) g_pendingShows.pop_front();  // never shown (hidden window)
     }
@@ -388,16 +416,26 @@ bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV,
     g_back.kind = Kind::Video;
     g_back.width = width, g_back.height = height;
     g_back.nv21 = isNv21;
-    g_back.y.resize(static_cast<size_t>(width) * height);
-    for (int r = 0; r < height; ++r)
-        std::memcpy(&g_back.y[static_cast<size_t>(r) * width], y + static_cast<size_t>(r) * strideY, width);
+    const size_t yBytes = static_cast<size_t>(width) * height;
+    g_back.y.resize(yBytes);
+    if (strideY == width) {
+        std::memcpy(g_back.y.data(), y, yBytes);
+    } else {
+        for (int r = 0; r < height; ++r)
+            std::memcpy(&g_back.y[static_cast<size_t>(r) * width], y + static_cast<size_t>(r) * strideY, width);
+    }
     // The Vulkan path takes the UV plane as it is (a hardware decoder's
     // NV12/NV21); SDL_Renderer's IYUV texture needs it split.
     g_back.nv12 = gpu::ready();
     if (g_back.nv12) {
         const size_t row = static_cast<size_t>(cw) * 2;
-        g_back.u.resize(row * ch);
-        for (int r = 0; r < ch; ++r) std::memcpy(&g_back.u[r * row], uv + static_cast<size_t>(r) * strideUV, row);
+        const size_t uvBytes = row * ch;
+        g_back.u.resize(uvBytes);
+        if (static_cast<size_t>(strideUV) == row) {
+            std::memcpy(g_back.u.data(), uv, uvBytes);
+        } else {
+            for (int r = 0; r < ch; ++r) std::memcpy(&g_back.u[r * row], uv + static_cast<size_t>(r) * strideUV, row);
+        }
         return true;
     }
     g_back.u.resize(static_cast<size_t>(cw) * ch);
@@ -428,14 +466,25 @@ bool drawYuv420(const uint8_t* y, const uint8_t* u, const uint8_t* v, int stride
     g_back.kind = Kind::Video;
     g_back.nv12 = false;
     g_back.width = width, g_back.height = height;
-    g_back.y.resize(static_cast<size_t>(width) * height);
-    g_back.u.resize(static_cast<size_t>(cw) * ch);
-    g_back.v.resize(static_cast<size_t>(cw) * ch);
-    for (int r = 0; r < height; ++r)
-        std::memcpy(&g_back.y[static_cast<size_t>(r) * width], y + static_cast<size_t>(r) * strideY, width);
-    for (int r = 0; r < ch; ++r) {
-        std::memcpy(&g_back.u[static_cast<size_t>(r) * cw], u + static_cast<size_t>(r) * strideU, cw);
-        std::memcpy(&g_back.v[static_cast<size_t>(r) * cw], v + static_cast<size_t>(r) * strideV, cw);
+    const size_t yBytes = static_cast<size_t>(width) * height;
+    const size_t uvBytes = static_cast<size_t>(cw) * ch;
+    g_back.y.resize(yBytes);
+    g_back.u.resize(uvBytes);
+    g_back.v.resize(uvBytes);
+    if (strideY == width) {
+        std::memcpy(g_back.y.data(), y, yBytes);
+    } else {
+        for (int r = 0; r < height; ++r)
+            std::memcpy(&g_back.y[static_cast<size_t>(r) * width], y + static_cast<size_t>(r) * strideY, width);
+    }
+    if (strideU == cw && strideV == cw) {
+        std::memcpy(g_back.u.data(), u, uvBytes);
+        std::memcpy(g_back.v.data(), v, uvBytes);
+    } else {
+        for (int r = 0; r < ch; ++r) {
+            std::memcpy(&g_back.u[static_cast<size_t>(r) * cw], u + static_cast<size_t>(r) * strideU, cw);
+            std::memcpy(&g_back.v[static_cast<size_t>(r) * cw], v + static_cast<size_t>(r) * strideV, cw);
+        }
     }
     return true;
 }
@@ -685,6 +734,7 @@ bool canSwitchRefresh() {
 
 bool setHighRefresh(bool on) {
 #if defined(__ANDROID__)
+    g_highRefresh.store(on, std::memory_order_relaxed);
     if (!g_window) return false;
     float targetFps = on ? 120.0f : 60.0f;
     applyAndroidFrameRate(g_window, targetFps);

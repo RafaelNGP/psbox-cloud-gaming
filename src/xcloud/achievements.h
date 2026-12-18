@@ -3,6 +3,7 @@
 // Xbox Live Achievements service.
 #pragma once
 
+#include <atomic>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -19,6 +20,10 @@ struct Achievement {
     bool unlocked = false;
     bool isSecret = false;
     std::string timeUnlocked;
+    double progressCurrent = 0.0;
+    double progressTarget = 0.0;
+    int progressPercent = 0;
+    bool hasProgress = false;
 };
 
 struct TitleAchievements {
@@ -37,6 +42,23 @@ struct TitleAchievements {
 bool fetchTitleAchievements(const std::string& xblAuth, const std::string& xuid,
                             const std::string& xboxTitleId, TitleAchievements& out,
                             std::string& err, const std::string& language = "en-US");
+
+// Persistent disk cache helpers for achievement lists & icon artwork.
+bool isSafeAchievementCacheToken(const std::string& token);
+std::string achievementListCachePath(const std::string& cacheDir, const std::string& xboxTitleId,
+                                     const std::string& language);
+std::string achievementIconCachePath(const std::string& cacheDir, const std::string& xboxTitleId,
+                                     const std::string& achId);
+bool loadCachedTitleAchievements(const std::string& cacheDir, const std::string& xboxTitleId,
+                                 const std::string& language, TitleAchievements& out);
+bool saveCachedTitleAchievements(const std::string& cacheDir, const std::string& xboxTitleId,
+                                 const std::string& language, const TitleAchievements& in);
+bool fetchAndCacheAchievementIcon(const std::string& cacheDir, const std::string& xboxTitleId,
+                                  const std::string& achId, const std::string& remoteUrl,
+                                  std::string& outBytes);
+size_t prefetchAchievementIcons(const std::string& cacheDir, const std::string& xboxTitleId,
+                                const TitleAchievements& ach,
+                                const std::atomic<bool>* stopFlag = nullptr);
 
 struct AchievementTitleHistoryItem {
     std::string titleId;

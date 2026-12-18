@@ -107,6 +107,7 @@ public:
     void open(int resolution, bool stats, int sharpness = 0, int deband = 1, int upscaler = 0, bool homeConsole = false,
               bool allow1440 = true, bool hasCustomProfile = false, int triggerStrength = 2, int deadzone = 15,
               bool circleConfirms = false, float micLevel = 0.0f, bool micMuted = false, int padSpeakerVolume = 100);
+    void setLoftGuest(bool guest) { loftGuest_ = guest; }
     void close() { open_ = false; statsCustomizing_ = false; touchpadCustomizing_ = false; gyroDialog_.close(); stickDialog_.close(); triggerDialog_.close(); touchActive_ = false; touchDragging_ = false; }
     bool isOpen() const { return open_; }
     MenuAction handle(const NavInput& in);
@@ -346,6 +347,7 @@ private:
 
     const Fonts& fonts_;
     UiCaps caps_;
+    bool loftGuest_ = false;
     struct TimerArt {
         bool loaded = false;
         Image original, scaled;

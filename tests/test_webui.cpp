@@ -726,10 +726,509 @@ static void testWebReportAndGamepadLayout() {
     }
 }
 
+static void testCompanionTelemetryAndActions() {
+    // 1. anyPadCaps() / padCaps(0) consistency
+    {
+        const input::PadCaps any = input::anyPadCaps();
+        const input::PadCaps p0 = input::padCaps(0);
+        if (p0.gyro) {
+            CHECK(any.gyro == true);
+        }
+    }
+
+    // 2. AppUi::fillCompanionJson: focusedGame across Details/Launching/Streaming/Home,
+    // canonical playtime deduplication, consoles, regionRtt, cloud time, and pure-memory activeUsageSeconds.
+    {
+        ui::Fonts dummyFonts{};
+        ui::ImageCache images([] {});
+        ui::AppUi app(dummyFonts, images);
+
+        ui::GameTile g1;
+        g1.productId = "PROD_HALO";
+        g1.titleId = "HALOINFINITE";
+        g1.name = "Halo Infinite";
+        g1.publisher = "Xbox Game Studios";
+        g1.categories = {"Shooter", "Sci-Fi"};
+        g1.platform = "XS";
+        g1.playable = true;
+        g1.mouseKeyboard = true;
+        g1.plan = 3;
+        g1.modes = 5;
+        g1.ratingAge = "16";
+        g1.friends = {{"FriendA", ""}, {"FriendB", ""}};
+
+        ui::GameTile g2;
+        g2.productId = "PROD_FORZA";
+        g2.titleId = "FORZAHORIZON5";
+        g2.name = "Forza Horizon 5";
+        g2.publisher = "Playground";
+        g2.platform = "XS";
+        g2.playable = true;
+
+        ui::GameTile g3;
+        g3.productId = "PROD_BUY";
+        g3.titleId = "BUYME";
+        g3.name = "Buyable Title";
+        g3.purchasable = true;
+        g3.playable = false;
+
+        ui::GameRow row;
+        row.title = "Popular";
+        row.tiles = {g1, g2};
+        app.setCatalogState({row}, {g1, g2}, {g3}, true, true, {g1, g2}, {g1, g2, g3}, true, 12, 40);
+        app.setPrefs({}, ui::LibrarySort::Recent, {"PROD_HALO"}, {"PROD_BUY"});
+
+        ui::SettingsChoice sc = app.settings();
+        sc.loftEnabled = false;
+        // Same game stored under both productId and titleId (as worker_stream.cpp does):
+        // must deduplicate to max(3600, 3600) = 3600 and max(1200, 1300) = 1300.
+        sc.titlePlaytime["PROD_HALO"] = 3600;
+        sc.titlePlaytime["HALOINFINITE"] = 3600;
+        sc.titlePlaytime["PROD_FORZA"] = 1200;
+        sc.titlePlaytime["FORZAHORIZON5"] = 1300;
+        sc.titlePlaytime["UNRESOLVED_ID"] = 600;
+        sc.titlePlaytime["ZERO_ID"] = 0;
+        app.setSettings(sc);
+
+        app.setProfile("Spartan117", "", "1234", "XUID123");
+        app.setSubscription("Ultimate");
+        app.setPlaytime(54000, 72000, false);
+        app.setFreeTierSession(3600);
+        app.setQueueTime("HALOINFINITE", 42);
+        app.setRegions({"BrazilSouth", "EastUS"}, "BrazilSouth");
+        app.setRegionLatency({
+            {"WestEurope", 180}, {"BrazilSouth", 14}, {"EastUS", 95}, {"SouthCentralUS", 110},
+            {"EastUS2", 99}, {"WestUS2", 145}, {"JapanEast", 240}, {"AustraliaEast", 280},
+            {"KoreaCentral", 260}, {"BadNegative", -1}
+        });
+
+        std::vector<ui::ConsoleTile> consoles;
+        for (int i = 0; i < 8; ++i) {
+            consoles.push_back({"SRV" + std::to_string(i), "Xbox-" + std::to_string(i), "XboxSeriesX", "On"});
+        }
+        app.setConsoles(consoles, true);
+        app.setUpdateState("1.9.7", "1.9.8", true);
+
+        ui::NetworkTestState nts;
+        nts.running = true;
+        nts.natStatus = "UDP Reachable (18 ms)";
+        app.setNetworkTestState(nts);
+
+        ui::SignInCheckState scs;
+        scs.running = true;
+        app.setSignInCheckState(scs);
+
+        // Details screen focusedGame
+        app.showDetails(g1);
+        json::Value comp = json::Value::object();
+        app.fillCompanionJson(comp);
+
+        CHECK(comp["screen"].str() == "game page");
+        CHECK(comp["purchasableCount"].asInt(-1) == 1);
+        CHECK(comp["favoritesCount"].asInt(-1) == 1);
+        CHECK(comp["wishlistCount"].asInt(-1) == 1);
+        CHECK(comp["consolesCount"].asInt(-1) == 8);
+        CHECK(comp["consolesKnown"].asBool(false) == true);
+        CHECK(comp["consoles"].isArray());
+        CHECK(comp["consoles"].size() == 6);
+        CHECK(comp["consoles"][0]["name"].str() == "Xbox-0");
+        CHECK(app.loading() == true);
+        CHECK(comp["loading"].asBool(false) == true);
+        CHECK(comp["loadingDone"].asInt(-1) == 12);
+        CHECK(comp["loadingTotal"].asInt(-1) == 40);
+        CHECK(comp["cloudTimeRemaining"].asInt(-1) == 54000);
+        CHECK(comp["cloudTimeMax"].asInt(-1) == 72000);
+        CHECK(comp["cloudTimeUnlimited"].asBool(true) == false);
+        CHECK(comp["freeTierSessionSeconds"].asInt(-1) == 3600);
+        CHECK(comp["defaultRegion"].str() == "BrazilSouth");
+        CHECK(comp["networkNatStatus"].str() == "UDP Reachable (18 ms)");
+        CHECK(comp["networkTestRunning"].asBool(false) == true);
+        CHECK(comp["signInCheckRunning"].asBool(false) == true);
+        CHECK(comp["updateCurrent"].str() == "1.9.7");
+        CHECK(comp["updateAvailable"].str() == "1.9.8");
+        CHECK(comp["updateChecking"].asBool(false) == true);
+        CHECK(comp["loftEnabled"].asBool(true) == false);
+        CHECK(comp["activeUsageSeconds"].asInt(-1) == 0);
+
+        // Region RTT sorted lowest first, max 8, negative skipped
+        CHECK(comp["regionRtt"].isObject());
+        CHECK(comp["regionRtt"].members().size() == 8);
+        CHECK(comp["regionRtt"].members()[0].first == "BrazilSouth");
+        CHECK(comp["regionRtt"].members()[0].second.asInt(-1) == 14);
+        CHECK(!comp["regionRtt"].has("BadNegative"));
+        CHECK(!comp["regionRtt"].has("AustraliaEast"));
+
+        // Deduplicated playtime stats: 3600 + 1300 + 600 = 5500, 3 games
+        CHECK(comp["totalPlaytimeSeconds"].asInt(-1) == 5500);
+        CHECK(comp["playedGamesCount"].asInt(-1) == 3);
+        CHECK(comp["topPlayed"].isArray());
+        CHECK(comp["topPlayed"].size() == 3);
+        CHECK(comp["topPlayed"][0]["name"].str() == "Halo Infinite");
+        CHECK(comp["topPlayed"][0]["seconds"].asInt(-1) == 3600);
+        CHECK(comp["topPlayed"][1]["name"].str() == "Forza Horizon 5");
+        CHECK(comp["topPlayed"][1]["seconds"].asInt(-1) == 1300);
+        CHECK(comp["topPlayed"][2]["name"].str() == "UNRESOLVED_ID");
+        CHECK(comp["topPlayed"][2]["seconds"].asInt(-1) == 600);
+
+        uint64_t outTotal = 0;
+        size_t outCount = 0;
+        app.deduplicatedPlaytimeStats(sc.titlePlaytime, outTotal, outCount);
+        CHECK(outTotal == 5500);
+        CHECK(outCount == 3);
+
+        // focusedGame details
+        const auto& fg = comp["focusedGame"];
+        CHECK(fg["name"].str() == "Halo Infinite");
+        CHECK(fg["playedSeconds"].asInt(-1) == 3600); // not 7200!
+        CHECK(fg["favorite"].asBool(false) == true);
+        CHECK(fg["wishlist"].asBool(true) == false);
+        CHECK(fg["purchasable"].asBool(true) == false);
+        CHECK(fg["modes"].asInt(-1) == 5);
+        CHECK(fg["ratingAge"].str() == "16");
+        CHECK(fg["friendsCount"].asInt(-1) == 2);
+        CHECK(fg["queueSeconds"].asInt(-1) == 42);
+
+        // Launching & Streaming focusedGame resolution
+        app.showLaunching(g2, "Connecting...");
+        json::Value compLaunch = json::Value::object();
+        app.fillCompanionJson(compLaunch);
+        CHECK(compLaunch["screen"].str() == "launching");
+        CHECK(compLaunch["focusedGame"]["name"].str() == "Forza Horizon 5");
+        CHECK(compLaunch["focusedGame"]["playedSeconds"].asInt(-1) == 1200); // productId lookup first, never summed with titleId
+        CHECK(compLaunch["focusedGame"]["queueSeconds"].asInt(0) == -1);
+
+        // Fallback to titleId when productId is not in titlePlaytime
+        ui::GameTile gTitleOnly = g2;
+        gTitleOnly.productId = "PROD_UNLISTED";
+        app.showDetails(gTitleOnly);
+        json::Value compTitleFallback = json::Value::object();
+        app.fillCompanionJson(compTitleFallback);
+        CHECK(compTitleFallback["focusedGame"]["playedSeconds"].asInt(-1) == 1300);
+
+        app.showLaunching(g2, "Connecting...");
+        app.showStreaming();
+        json::Value compStream = json::Value::object();
+        app.fillCompanionJson(compStream);
+        CHECK(compStream["screen"].str() == "streaming");
+        CHECK(compStream["focusedGame"]["name"].str() == "Forza Horizon 5");
+
+        // Home Library focusedGame wishlist check
+        app.showHome();
+        app.setSearchTab(ui::Tab::Library);
+        json::Value compLib = json::Value::object();
+        app.fillCompanionJson(compLib);
+        CHECK(compLib["tab"].str() == "library");
+        CHECK(compLib["focusedGame"]["name"].str() == "Halo Infinite");
+    }
+
+    // 3. POST /api/companion/action & HTTP 409 wire status mapping
+    {
+        app::WebServer srv;
+        app::setWebServerHooks({});
+
+        // Unset hook -> 400
+        auto noHookRes = srv.handleRequest("POST", "/api/companion/action", "{\"action\":\"refresh_library\"}");
+        CHECK(noHookRes.status == 400);
+
+        bool busy = false;
+        std::string lastAction;
+        app::WebServerHooks hooks;
+        hooks.isStreaming = [&]() { return busy; };
+        hooks.companionAction = [&](const std::string& action) -> int {
+            if (action != "refresh_library" && action != "network_test" &&
+                action != "signin_check" && action != "refresh_consoles") {
+                return -1;
+            }
+            if (busy) return 1;
+            lastAction = action;
+            return 0;
+        };
+        app::setWebServerHooks(hooks);
+
+        CHECK(srv.handleRequest("POST", "/api/companion/action", "bad{json").status == 400);
+        CHECK(srv.handleRequest("POST", "/api/companion/action", "{}").status == 400);
+        CHECK(srv.handleRequest("POST", "/api/companion/action", "{\"action\":\"\"}").status == 400);
+        CHECK(srv.handleRequest("POST", "/api/companion/action", "{\"action\":\"unknown\"}").status == 400);
+
+        auto okRes = srv.handleRequest("POST", "/api/companion/action", "{\"action\":\"network_test\"}");
+        CHECK(okRes.status == 200);
+        CHECK(lastAction == "network_test");
+        auto okJson = json::parse(okRes.body);
+        CHECK(okJson && (*okJson)["ok"].asBool(false) == true);
+
+        busy = true;
+        auto busyRes = srv.handleRequest("POST", "/api/companion/action", "{\"action\":\"refresh_library\"}");
+        CHECK(busyRes.status == 409);
+        auto busyJson = json::parse(busyRes.body);
+        CHECK(busyJson && (*busyJson)["ok"].asBool(true) == false);
+        CHECK((*busyJson)["error"].str() == "busy");
+
+        // Verify raw HTTP wire status line for 409 Conflict (POST /api/search & /api/companion/action)
+        uint16_t boundPort = 0;
+        for (uint16_t p = 18190; p <= 18199; ++p) {
+            if (srv.start(p)) {
+                boundPort = p;
+                break;
+            }
+        }
+        CHECK(boundPort != 0);
+        if (boundPort != 0) {
+            auto sendHttpPost = [&](const std::string& path, const std::string& body) -> std::string {
+                std::string err;
+                net::Socket sock = net::connectTcpSocket("127.0.0.1", boundPort, 2000, err);
+                if (!sock.valid()) return {};
+                std::string req = "POST " + path + " HTTP/1.1\r\n"
+                                  "Host: 127.0.0.1\r\n"
+                                  "Content-Type: application/json\r\n"
+                                  "Content-Length: " + std::to_string(body.size()) + "\r\n"
+                                  "Connection: close\r\n\r\n" + body;
+                net::sendNoSignal(sock, req.data(), req.size());
+                std::string resp;
+                char buf[1024];
+                for (;;) {
+                    ssize_t n = net::recvSocket(sock, buf, sizeof(buf), 0);
+                    if (n <= 0) break;
+                    resp.append(buf, static_cast<size_t>(n));
+                }
+                net::closeSocket(sock);
+                return resp;
+            };
+            const std::string wireAction409 = sendHttpPost("/api/companion/action", "{\"action\":\"refresh_library\"}");
+            CHECK(wireAction409.rfind("HTTP/1.1 409 Conflict\r\n", 0) == 0);
+            const std::string wireSearch409 = sendHttpPost("/api/search", "{\"query\":\"halo\"}");
+            CHECK(wireSearch409.rfind("HTTP/1.1 409 Conflict\r\n", 0) == 0);
+            srv.stop();
+        }
+        app::setWebServerHooks({});
+    }
+}
+
+static void testAchievementsFpsChartAndSessionActions() {
+    // 1. Achievement progression.requirements parsing (R1)
+    {
+        net::setTestTransport([](const net::Request& req) -> net::Response {
+            net::Response res;
+            if (req.url.find("achievements.xboxlive.com") != std::string::npos) {
+                res.status = 200;
+                res.body = R"({
+                  "achievements": [
+                    {
+                      "id": "1",
+                      "name": "First Blood",
+                      "description": "Win a match",
+                      "lockedDescription": "Win 1 match",
+                      "isSecret": false,
+                      "progressState": "Achieved",
+                      "progression": { "timeUnlocked": "2026-01-01T00:00:00Z", "requirements": [{ "current": "1", "target": "1" }] },
+                      "rewards": [{ "type": "Gamerscore", "value": "20" }],
+                      "mediaAssets": [{ "type": "Icon", "url": "https://img/1.png" }]
+                    },
+                    {
+                      "id": "2",
+                      "name": "Sharp Shooter",
+                      "description": "Get 10 headshots",
+                      "lockedDescription": "Score 10 headshots",
+                      "isSecret": false,
+                      "progressState": "InProgress",
+                      "progression": { "requirements": [{ "current": "4", "target": "10" }] },
+                      "rewards": [{ "type": "Gamerscore", "value": "30" }]
+                    }
+                  ]
+                })";
+            }
+            return res;
+        });
+        xcloud::TitleAchievements ta;
+        std::string err;
+        CHECK(xcloud::fetchTitleAchievements("XBL3.0 x=a;b", "xuid1", "12345", ta, err));
+        CHECK(ta.items.size() == 2);
+        CHECK(ta.unlockedCount == 1);
+        CHECK(ta.totalCount == 2);
+        CHECK(ta.items[0].unlocked);
+        CHECK(ta.items[0].progressPercent == 100);
+        CHECK(!ta.items[1].unlocked);
+        CHECK(ta.items[1].hasProgress);
+        CHECK(ta.items[1].progressCurrent == 4.0);
+        CHECK(ta.items[1].progressTarget == 10.0);
+        CHECK(ta.items[1].progressPercent == 40);
+        net::setTestTransport({});
+    }
+
+    // 2. GET /api/achievements (normal, refresh, error, unavailable) & GET /api/achievements/ta-search (R1)
+    {
+        app::WebServer srv;
+        bool lastForceRefresh = false;
+        std::string mode = "normal";
+        app::WebServerHooks hooks;
+        hooks.isStreaming = []() { return true; };
+        hooks.getAchievements = [&](json::Value& out, bool forceRefresh) {
+            lastForceRefresh = forceRefresh;
+            out.set("ok", true);
+            out.set("streaming", true);
+            if (mode == "unavailable") {
+                out.set("available", false);
+                out.set("loading", false);
+                out.set("error", "");
+                out.set("items", json::Value::array());
+            } else if (mode == "error") {
+                out.set("available", true);
+                out.set("loading", false);
+                out.set("error", "HTTP 503");
+                out.set("items", json::Value::array());
+            } else {
+                out.set("available", true);
+                out.set("loading", false);
+                out.set("error", "");
+                out.set("unlockedCount", static_cast<int64_t>(1));
+                out.set("totalCount", static_cast<int64_t>(2));
+                json::Value items = json::Value::array();
+                json::Value it = json::Value::object();
+                it.set("id", "2");
+                it.set("name", "Sharp Shooter");
+                it.set("progressPercent", static_cast<int64_t>(40));
+                it.set("hasProgress", true);
+                items.push(std::move(it));
+                out.set("items", std::move(items));
+            }
+        };
+        hooks.getTelemetry = [](json::Value& stats) {
+            stats.set("fps", static_cast<int64_t>(60));
+            json::Value hist = json::Value::array();
+            hist.push(static_cast<int64_t>(59));
+            hist.push(static_cast<int64_t>(60));
+            stats.set("fpsHistory", std::move(hist));
+            stats.set("fpsTarget", static_cast<int64_t>(60));
+        };
+        app::setWebServerHooks(hooks);
+
+        auto r1 = srv.handleRequest("GET", "/api/achievements", "");
+        CHECK(r1.status == 200);
+        CHECK(!lastForceRefresh);
+        auto j1 = json::parse(r1.body);
+        CHECK(j1 && (*j1)["available"].asBool() && (*j1)["items"].size() == 1);
+
+        auto rRefresh = srv.handleRequest("GET", "/api/achievements?refresh=1", "");
+        CHECK(rRefresh.status == 200);
+        CHECK(lastForceRefresh);
+
+        mode = "unavailable";
+        auto rUnavail = srv.handleRequest("GET", "/api/achievements", "");
+        auto jUnavail = json::parse(rUnavail.body);
+        CHECK(jUnavail && !(*jUnavail)["available"].asBool() && !(*jUnavail)["loading"].asBool());
+
+        mode = "error";
+        auto rErr = srv.handleRequest("GET", "/api/achievements", "");
+        auto jErr = json::parse(rErr.body);
+        CHECK(jErr && (*jErr)["error"].asString() == "HTTP 503");
+
+        // R2: /api/stats returns fpsHistory array and fpsTarget
+        auto rStats = srv.handleRequest("GET", "/api/stats", "");
+        CHECK(rStats.status == 200);
+        auto jStats = json::parse(rStats.body);
+        CHECK(jStats && (*jStats)["fpsHistory"].isArray() && (*jStats)["fpsHistory"].size() == 2);
+        CHECK((*jStats)["fpsTarget"].asInt() == 60);
+
+        // R1: /api/achievements/ta-search missing q -> 400
+        auto rMissingQ = srv.handleRequest("GET", "/api/achievements/ta-search", "");
+        CHECK(rMissingQ.status == 400);
+
+        // R1: /api/achievements/ta-search Cloudflare 403 -> blocked: true
+        net::setTestTransport([](const net::Request& req) -> net::Response {
+            CHECK(req.timeoutMs <= 3000);
+            net::Response res;
+            res.status = 403;
+            res.headers["cf-mitigated"] = "challenge";
+            res.body = "<html>Just a moment...</html>";
+            return res;
+        });
+        auto rTaBlocked = srv.handleRequest("GET", "/api/achievements/ta-search?q=Fortnite%20Victory", "");
+        CHECK(rTaBlocked.status == 200);
+        auto jTaBlocked = json::parse(rTaBlocked.body);
+        CHECK(jTaBlocked && (*jTaBlocked)["blocked"].asBool() && (*jTaBlocked)["results"].size() == 0);
+
+        // R1: /api/achievements/ta-search HTTP 200 HTML parsing
+        net::setTestTransport([](const net::Request&) -> net::Response {
+            net::Response res;
+            res.status = 200;
+            res.body = R"(<div><a href="/a123456/victory-royale-achievement">Victory Royale</a></div>)";
+            return res;
+        });
+        auto rTaOk = srv.handleRequest("GET", "/api/achievements/ta-search?q=Victory%20Royale", "");
+        CHECK(rTaOk.status == 200);
+        auto jTaOk = json::parse(rTaOk.body);
+        CHECK(jTaOk && !(*jTaOk)["blocked"].asBool() && (*jTaOk)["results"].size() == 1);
+        CHECK((*jTaOk)["results"][0]["title"].asString() == "Victory Royale");
+        CHECK((*jTaOk)["results"][0]["url"].asString() == "https://www.trueachievements.com/a123456/victory-royale-achievement");
+        net::setTestTransport({});
+        app::setWebServerHooks({});
+    }
+
+    // 3. Persistent achievements & icon disk cache + /api/achievements/icon route
+    {
+        const std::string tmpCache = "/tmp/xcloud-ach-cache-test";
+        fs::removeTree(tmpCache);
+        xcloud::TitleAchievements sample;
+        sample.unlockedCount = 1;
+        sample.totalCount = 1;
+        sample.unlockedGamerscore = 25;
+        sample.totalGamerscore = 25;
+        xcloud::Achievement a;
+        a.id = "42";
+        a.name = "Cached Trophy";
+        a.iconUrl = "https://images-eds-ssl.xboxlive.com/image?url=mock";
+        a.gamerscore = 25;
+        a.unlocked = true;
+        a.progressPercent = 100;
+        a.hasProgress = true;
+        sample.items.push_back(a);
+
+        CHECK(xcloud::saveCachedTitleAchievements(tmpCache, "999888", "pt-BR", sample));
+        xcloud::TitleAchievements reloaded;
+        CHECK(xcloud::loadCachedTitleAchievements(tmpCache, "999888", "pt-BR", reloaded));
+        CHECK(reloaded.items.size() == 1);
+        CHECK(reloaded.items[0].name == "Cached Trophy");
+        CHECK(reloaded.items[0].progressPercent == 100);
+
+        int iconFetchCount = 0;
+        net::setTestTransport([&](const net::Request&) -> net::Response {
+            ++iconFetchCount;
+            net::Response r;
+            r.status = 200;
+            r.body = std::string("\x89PNG\r\n\x1a\n0123456789abcdef", 24);
+            return r;
+        });
+        CHECK(xcloud::prefetchAchievementIcons(tmpCache, "999888", reloaded) == 1);
+        CHECK(iconFetchCount == 1);
+        // Second prefetch MUST hit disk cache with zero network requests!
+        CHECK(xcloud::prefetchAchievementIcons(tmpCache, "999888", reloaded) == 0);
+        CHECK(iconFetchCount == 1);
+        net::setTestTransport({});
+
+        app::WebServer srv;
+        auto rBad = srv.handleRequest("GET", "/api/achievements/icon?title=../etc&id=42", "");
+        CHECK(rBad.status == 400);
+        fs::removeTree(tmpCache);
+    }
+
+    // 4. R5 + R1 + R2 embedded HTML invariants
+    {
+        std::string html = app::webServerIndexHtml();
+        CHECK(html.find("id=\"dsSettingsStreamRow\"") == std::string::npos);
+        CHECK(html.find("id=\"dualQuickBar\"") == std::string::npos);
+        CHECK(html.find("id=\"streamSessionActions\"") != std::string::npos);
+        CHECK(html.find("id=\"sgAchievementsPanel\"") != std::string::npos);
+        CHECK(html.find("id=\"fpsChartCanvas\"") != std::string::npos);
+        CHECK(html.find("id=\"dsNavSearchLabel\"") != std::string::npos);
+        CHECK(html.find("ds-nav-svg-trophy") != std::string::npos);
+    }
+}
+
 void runWebUiTests() {
     testWebStreamingAndGamepad();
     testWebSettingsAndStreamMenu();
     testWebSocketRFC6455();
     testPlayerSwitchAndUnresolvedTiles();
     testWebReportAndGamepadLayout();
+    testCompanionTelemetryAndActions();
+    testAchievementsFpsChartAndSessionActions();
 }

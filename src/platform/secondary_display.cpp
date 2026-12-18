@@ -12,6 +12,7 @@ namespace xc::platform {
 
 namespace {
 std::atomic<bool> g_attached{false};
+std::atomic<bool> g_hadAttached{false};
 std::atomic<uint64_t> g_gen{0};
 std::atomic<bool> g_active{false};
 std::atomic<int> g_width{0};
@@ -36,9 +37,15 @@ bool isSecondaryDisplayAttached() {
     return g_attached.load(std::memory_order_acquire);
 }
 
+bool hadSecondaryDisplay() {
+    return g_hadAttached.load(std::memory_order_acquire);
+}
+
 void setSecondaryDisplayAttached(bool attached) {
     g_attached.store(attached, std::memory_order_release);
-    if (!attached) {
+    if (attached) {
+        g_hadAttached.store(true, std::memory_order_release);
+    } else {
         clearSecondaryTouches();
     }
 }

@@ -786,11 +786,20 @@ bool VideoDecoder::decode(const uint8_t* data, size_t len, Picture& out, uint32_
         }
         if (hp.pending) {
             ++consecutivePending_;
-            if (consecutivePending_ <= 10) {
+            const int pendingLimit = profileLogged_ ? 60 : 24;
+            if (consecutivePending_ <= pendingLimit) {
                 pending_ = true;
                 return false;
             }
             XC_LOGW("hwdec: priming ceiling exceeded (%d consecutive pending frames)", consecutivePending_);
+            if (profileLogged_) {
+                // Steady-state codec queueing timeout: request a fresh keyframe without
+                // permanently falling back to CPU software decode on mobile SoCs.
+                needsKeyframe_ = true;
+                consecutivePending_ = 0;
+                pending_ = true;
+                return false;
+            }
         } else {
             consecutivePending_ = 0;
         }
