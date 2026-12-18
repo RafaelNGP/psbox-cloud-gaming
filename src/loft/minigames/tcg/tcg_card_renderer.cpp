@@ -396,15 +396,46 @@ void drawFoilOverlay(ui::Canvas& canvas, ui::Rect inner, float nowSeconds) {
 }
 
 std::string stripKeywordPrefix(const TcgCardDef& def) {
-    static const std::array<const char*, 13> kPrefixes = {
+    static constexpr const char* kPrefixes[] = {
+        // PT-BR
         "Perfurar. ", "Furtivo. ", "Drenar. ", "Congelar. ", "Guardião. ", "Ímpeto. ",
         "Perfurar.",  "Furtivo.",  "Drenar.",  "Congelar.",  "Guardião.",  "Ímpeto.",
+        // EN
+        "Piercing. ", "Pierce. ", "Stealth. ", "Drain. ", "Lifesteal. ", "Freeze. ", "Guard. ", "Guardian. ", "Rush. ", "Haste. ",
+        "Piercing.",  "Pierce.",  "Stealth.",  "Drain.",  "Lifesteal.",  "Freeze.",  "Guard.",  "Guardian.",  "Rush.",  "Haste.",
+        // ES
+        "Perforar. ", "Perforación. ", "Sigilo. ", "Drenaje. ", "Guardián. ",
+        "Perforar.",  "Perforación.",  "Sigilo.",  "Drenaje.",  "Guardián.",
+        // FR
+        "Perçant. ", "Furtif. ", "Gel. ", "Gardien. ", "Élan. ",
+        "Perçant.",  "Furtif.",  "Gel.",  "Gardien.",  "Élan.",
+        // DE
+        "Durchbruch. ", "Tarnung. ", "Heimlich. ", "Lebensentzug. ", "Entzug. ", "Einfrieren. ", "Wächter. ", "Ansturm. ", "Eile. ",
+        "Durchbruch.",  "Tarnung.",  "Heimlich.",  "Lebensentzug.",  "Entzug.",  "Einfrieren.",  "Wächter.",  "Ansturm.",  "Eile.",
+        // IT
+        "Perforante. ", "Drenaggio. ", "Congelare. ", "Guardiano. ", "Impeto. ",
+        "Perforante.",  "Drenaggio.",  "Congelare.",  "Guardiano.",  "Impeto.",
+    };
+    static constexpr const char* kPlainFreezeOnly[] = {
         "Congela por 1 turno qualquer criatura que o enfrente em batalha.",
+        "Freezes any creature that battles it for 1 turn.",
+        "Congela por 1 turno a cualquier criatura que luche contra ella.",
+        "Gèle pendant 1 tour toute créature qui l'affronte.",
+        "Friert jede Kreatur im Kampf für 1 Zug ein.",
+        "Congela per 1 turno qualsiasi creatura che la affronta.",
     };
     std::string out = def.text;
-    if (def.effectId == TcgEffectId::OnCombatFreeze &&
-        out.find("Congela por 1 turno qualquer criatura") != std::string::npos) {
-        return "";
+    if (def.effectId == TcgEffectId::OnCombatFreeze) {
+        for (const char* pf : kPlainFreezeOnly) {
+            const size_t len = std::char_traits<char>::length(pf);
+            if (out.size() == len && out.compare(0, len, pf) == 0) {
+                return "";
+            }
+            if (out.size() > len && out.compare(0, len, pf) == 0 && out[len] == ' ') {
+                out.erase(0, len + 1);
+                break;
+            }
+        }
     }
     bool stripped = true;
     while (stripped) {
@@ -435,7 +466,7 @@ void drawRarityCornerMark(ui::Canvas& canvas,
         case TcgRarity::Legendary: letter = "L"; col = ui::rgba(250, 190, 42, 255); break;
         case TcgRarity::Epic:      letter = "E"; col = ui::rgba(192, 128, 255, 255); break;
         case TcgRarity::Rare:      letter = "R"; col = ui::rgba(96, 172, 255, 255); break;
-        case TcgRarity::Uncommon:  letter = "I"; col = ui::rgba(68, 218, 132, 255); break;
+        case TcgRarity::Uncommon:  letter = tcgText("I"); col = ui::rgba(68, 218, 132, 255); break;
         case TcgRarity::Common:    letter = "C"; col = ui::rgba(164, 176, 194, 235); break;
     }
     const int lw = fonts.bold.measure(letter, px);
@@ -1096,7 +1127,7 @@ void drawTcgCard(ui::Canvas& canvas,
             case TcgRarity::Legendary: rLet = "L"; break;
             case TcgRarity::Epic:      rLet = "E"; break;
             case TcgRarity::Rare:      rLet = "R"; break;
-            case TcgRarity::Uncommon:  rLet = "I"; break;
+            case TcgRarity::Uncommon:  rLet = tcgText("I"); break;
             case TcgRarity::Common:    rLet = "C"; break;
         }
         const int dmR = std::max(3, footPx / 3);

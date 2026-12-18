@@ -192,6 +192,7 @@ public:
     std::function<int(const TcgCardVariantKey&)> onlineSale;
     std::function<uint32_t(TcgAiTier, const TcgDeck&)> beginVerifiedDuel;
     std::function<int(const json::Value&)> finishVerifiedDuel;
+    std::function<void()> onFirstHumanDuelAction;
     std::function<void(json::Value payload, std::function<void(json::Value)> onReply)> onlinePvpAsyncRequest;
     std::function<void(const std::string&)> copyToClipboard;
 
@@ -237,6 +238,12 @@ public:
     // Native Dual-Screen (RG DS bottom screen, 1280x960 logical @ scaleDiv=2)
     void renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const;
     bool handleSecondaryTouch(int x, int y, bool down);
+    bool handleSecondaryTouchEvent(int action, int x, int y);
+    bool consumeSecondaryDirty() {
+        const bool dirty = secDirtyPending_;
+        secDirtyPending_ = false;
+        return dirty;
+    }
     void releaseCaches();
 
 private:
@@ -299,6 +306,8 @@ private:
     bool performDuelMove(DuelMove move, int first = -1, int second = -1, int third = -2);
     json::Value duelReplay_;
     bool recordingDuel_ = false;
+    bool humanActedInDuel_ = false;
+    bool inAutoAdvance_ = false;
     bool isPracticeMatch_ = false;
     int duelGoldAwarded_ = 0;
     enum class CardZoomMode : uint8_t {
@@ -667,9 +676,17 @@ private:
     int tutorialHoverIdx_ = -1;
     std::array<bool, 4> tutorialCompleted_{false, false, false, false};
     bool touchHoldActive_ = false;
+    bool touchHoldTriggered_ = false;
     float touchHoldSec_ = 0.0f;
     int touchHoldStartX_ = 0;
     int touchHoldStartY_ = 0;
+    bool secTouchDown_ = false;
+    bool secTouchHoldTriggered_ = false;
+    float secTouchHoldSec_ = 0.0f;
+    int secTouchStartX_ = 0;
+    int secTouchStartY_ = 0;
+    bool secDirtyPending_ = false;
+    bool tryInspectSecondaryCardAtPoint(int x, int y);
     int energyChoiceIdx_ = 0;      // 0=Ligar em Criatura, 1=Reserva Livre
     int mulliganChoiceIdx_ = 0;    // 0=Trocar mão, 1=Manter mão
     int trapChoiceBtn_ = 0;        // 0=Ativar Armadilha, 1=Guardar (Não Ativar)

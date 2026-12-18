@@ -612,8 +612,8 @@ struct DuelLayout {
                 centerStrip = {264, 454, 1392, 60};
                 endTurnBtn = {1320, 462, 336, 44};
                 plyBar = {264, 959, 1392, 60};
-                oppPvBox = {264, 28, 340, 42};
-                plyPvBox = {264, 962, 340, 42};
+                oppPvBox = {264, 24, 364, 50};
+                plyPvBox = {264, 958, 364, 50};
                 oppHandArea = {960, 23, 420, 78};
                 for (int side = 0; side < 2; ++side) {
                     const int centerY = side == 0 ? 757 : 281;
@@ -631,8 +631,8 @@ struct DuelLayout {
                 centerStrip = {28, 454, 1864, 60};
                 endTurnBtn = {1548, 462, 336, 44};
                 plyBar = {28, 959, 1864, 60};
-                oppPvBox = {48, 28, 368, 42};
-                plyPvBox = {48, 962, 368, 42};
+                oppPvBox = {48, 24, 392, 50};
+                plyPvBox = {48, 958, 392, 50};
                 oppHandArea = {1130, 23, 450, 78};
                 for (int side = 0; side < 2; ++side) {
                     const int centerY = side == 0 ? 757 : 281;
@@ -709,14 +709,15 @@ void drawSegmentedPvBar(ui::Canvas& canvas,
 
     // Right-side sculpted PV numeric readout capsule (leaves clean space for 8 segments on the left)
     const std::string pvText = std::to_string(std::max(0, hp)) + tcgText(" PV");
-    const int pvBadgeW = 104;
+    const int pvBadgeW = 112;
+    constexpr int pvFontSize = 24;
     const ui::Rect pvBadge{bar.x + bar.w - pvBadgeW - 10, bar.y + 6, pvBadgeW, bar.h - 12};
     canvas.fillRect(pvBadge, ui::rgba(10, 14, 26, 235), 5);
     canvas.strokeRect(pvBadge, ui::withAlpha(goldOuter, 175), 1, 5);
-    const int tw = fonts.bold.measure(pvText, 17);
+    const int tw = fonts.bold.measure(pvText, pvFontSize);
     drawOutlinedText(canvas, fonts.bold, pvText,
                      pvBadge.x + (pvBadge.w - tw) / 2,
-                     fonts.bold.centeredY(pvBadge.y, pvBadge.h, 17), 17,
+                     fonts.bold.centeredY(pvBadge.y, pvBadge.h, pvFontSize), pvFontSize,
                      targeted ? ui::rgba(254, 240, 138) : kTextPrimary, ui::rgba(10, 12, 18), 1);
 
     // 8 Discrete Glowing Segments inside dark recessed channel (500 PV each)
@@ -2391,25 +2392,44 @@ void drawKeywordHintPopup(ui::Canvas& canvas,
                           const ui::Fonts& fonts,
                           ui::Rect pop,
                           const KeywordExplanation& kw,
-                          uint32_t effKw) {
+                          uint32_t effKw,
+                          bool compact43 = false) {
     if (kw.title.empty() || kw.desc.empty()) return;
-    canvas.fillRect({pop.x + 6, pop.y + 8, pop.w, pop.h}, ui::rgba(0, 0, 0, 170), 12);
-    canvas.fillRect(pop, ui::rgba(22, 18, 16, 248), 12);
-    canvas.strokeRect(pop, ui::rgba(253, 224, 71, 240), 2, 12);
-    if (effKw != 0) {
-        drawTcgKeywordToken(canvas, pop.x + 28, pop.y + 26, 28, effKw, false);
-        fonts.bold.draw(canvas, kw.title, pop.x + 48, pop.y + 17, 15, ui::rgba(253, 224, 71));
-    } else {
-        fonts.bold.draw(canvas, std::string("✦  ") + kw.title, pop.x + 16, pop.y + 15, 15, ui::rgba(253, 224, 71));
+    const int titlePx = compact43 ? 24 : 15;
+    const int bodyPx = compact43 ? 21 : 13;
+    const int lineStep = compact43 ? 27 : 19;
+    const int maxLines = compact43 ? 5 : 3;
+    const int footPx = compact43 ? 15 : 10;
+    const int padX = compact43 ? 20 : 16;
+    const auto wrapped = fonts.regular.wrap(kw.desc, bodyPx, pop.w - padX * 2, maxLines);
+    const int headerH = compact43 ? 56 : 44;
+    const int footerH = compact43 ? 30 : 22;
+    const int neededH = headerH + static_cast<int>(wrapped.size()) * lineStep + footerH;
+    if (neededH > pop.h) {
+        pop.h = neededH;
+        if (pop.y + pop.h > kH - 18) pop.y = std::max(18, kH - 18 - pop.h);
     }
-    int ky = pop.y + 46;
-    for (const auto& ln : fonts.regular.wrap(kw.desc, 13, pop.w - 32, 3)) {
-        fonts.regular.draw(canvas, ln, pop.x + 16, ky, 13, ui::rgba(248, 240, 220));
-        ky += 19;
+    canvas.fillRect({pop.x + 6, pop.y + 8, pop.w, pop.h}, ui::rgba(0, 0, 0, 185), 14);
+    canvas.fillRect(pop, ui::rgba(16, 22, 19, 250), 14);
+    canvas.strokeRect(pop, ui::rgba(253, 224, 71, 240), 2, 14);
+    if (effKw != 0) {
+        const int tokSz = compact43 ? 38 : 28;
+        drawTcgKeywordToken(canvas, pop.x + padX + tokSz / 2, pop.y + (compact43 ? 30 : 26), tokSz, effKw, false);
+        fonts.bold.drawTruncated(canvas, kw.title, pop.x + padX + tokSz + 10, pop.y + (compact43 ? 18 : 17),
+                                 titlePx, pop.w - padX * 2 - tokSz - 10, ui::rgba(253, 224, 71));
+    } else {
+        fonts.bold.drawTruncated(canvas, std::string("✦  ") + kw.title, pop.x + padX, pop.y + (compact43 ? 16 : 15),
+                                 titlePx, pop.w - padX * 2, ui::rgba(253, 224, 71));
+    }
+    int ky = pop.y + headerH;
+    for (const auto& ln : wrapped) {
+        fonts.regular.draw(canvas, ln, pop.x + padX, ky, bodyPx, ui::rgba(248, 240, 220));
+        ky += lineStep;
     }
     const char* togLbl = tcgText("L3: Ocultar dicas");
-    const int tw = fonts.regular.measure(togLbl, 10);
-    fonts.regular.draw(canvas, togLbl, pop.x + pop.w - 14 - tw, pop.y + pop.h - 18, 10, ui::rgba(196, 178, 134, 210));
+    const int tw = fonts.regular.measure(togLbl, footPx);
+    fonts.regular.draw(canvas, togLbl, pop.x + pop.w - padX - tw, pop.y + pop.h - (compact43 ? 24 : 18),
+                       footPx, ui::rgba(196, 178, 134, 215));
 }
 
 const char* cardKindFilterLabel(int kindFilter) {
@@ -3631,13 +3651,19 @@ bool TcgUi::performDuelMove(DuelMove move, int first, int second, int third) {
     }
 
     const bool accepted = executeDuelMove(engine_, move, first, second, third);
-    if (accepted && recordingDuel_ && duelReplay_.items().size() <= 4096) {
-        auto row = json::Value::array();
-        row.push(static_cast<int>(move));
-        row.push(first);
-        row.push(second);
-        if (third != -2) row.push(third);
-        duelReplay_.push(std::move(row));
+    if (accepted) {
+        if (recordingDuel_ && duelReplay_.items().size() <= 4096) {
+            auto row = json::Value::array();
+            row.push(static_cast<int>(move));
+            row.push(first);
+            row.push(second);
+            if (third != -2) row.push(third);
+            duelReplay_.push(std::move(row));
+        }
+        if (!isPracticeMatch_ && !inAutoAdvance_ && move != DuelMove::AiStep && !humanActedInDuel_) {
+            humanActedInDuel_ = true;
+            if (onFirstHumanDuelAction) onFirstHumanDuelAction();
+        }
     }
     return accepted;
 }
@@ -3667,6 +3693,8 @@ bool TcgUi::launchPreparedDuel(const TcgCatalog& cat,
     onlineSettleSent_ = false;
     onlineSettleDone_ = false;
     isPracticeMatch_ = practiceMatch;
+    humanActedInDuel_ = false;
+    inAutoAdvance_ = false;
     showDuelHistory_ = false;
     selectedAiTier_ = tier;
     selectedOpponentIdx_ = opp.id;
@@ -4569,13 +4597,28 @@ void TcgUi::update(float dtSeconds) {
         if (noticeTimer_ <= 0.0f) noticeText_.clear();
     }
 
-    // Android / Touch long-press (>= 450ms stationary hold) opens Card Zoom Inspect
-    if (touchHoldActive_ && !draggingHandCard_ && zoomMode_ == CardZoomMode::Off) {
+    // Android / Touch long-press (>= 380ms stationary hold) opens Card Zoom Inspect
+    if (touchHoldActive_ && !draggingHandCard_ && !draggingAttacker_ && zoomMode_ == CardZoomMode::Off) {
         touchHoldSec_ += dtSeconds;
-        if (touchHoldSec_ >= 0.45f) {
+        if (touchHoldSec_ >= 0.38f) {
             touchHoldActive_ = false;
             dragPressHandIdx_ = -1;
-            tryInspectCardAtPoint(touchHoldStartX_, touchHoldStartY_);
+            dragAttackerSlot_ = -1;
+            draggingHandCard_ = false;
+            draggingAttacker_ = false;
+            if (tryInspectCardAtPoint(touchHoldStartX_, touchHoldStartY_)) {
+                touchHoldTriggered_ = true;
+                secDirtyPending_ = true;
+            }
+        }
+    }
+    if (secTouchDown_ && !secTouchHoldTriggered_ && zoomMode_ == CardZoomMode::Off) {
+        secTouchHoldSec_ += dtSeconds;
+        if (secTouchHoldSec_ >= 0.38f) {
+            secTouchHoldTriggered_ = true;
+            if (tryInspectSecondaryCardAtPoint(secTouchStartX_, secTouchStartY_)) {
+                secDirtyPending_ = true;
+            }
         }
     }
 
@@ -4708,7 +4751,9 @@ void TcgUi::update(float dtSeconds) {
             if (canAutoPass && (engine_.stage() == TurnStage::Combat || duelAutoPassSec_ >= 0.25f)) {
                 const bool wasCombat = engine_.stage() == TurnStage::Combat;
                 const bool endTurn = engine_.stage() == TurnStage::Final;
+                inAutoAdvance_ = true;
                 advanceHumanPhase(false);
+                inAutoAdvance_ = false;
                 if (wasCombat && !endTurn && !engine_.isGameOver() && engine_.hasAnyPossibleAction(myIdx)) {
                     triggerDuelBanner(tcgText("FINALIZAÇÃO"),
                                       tcgText("PREPARE ARMADILHAS OU ENCERRE O TURNO"),
@@ -4721,7 +4766,9 @@ void TcgUi::update(float dtSeconds) {
             }
         } else if (kExpandedArena && engine_.activePlayer() == myIdx && engine_.stage() == TurnStage::Combat &&
                    !engine_.hasPendingTrapPrompt() && !hasActiveDuelAnimations() && !engine_.hasReadyAttacker(myIdx)) {
+            inAutoAdvance_ = true;
             advanceHumanPhase();
+            inAutoAdvance_ = false;
         }
         // Never step AI during PvP or while a Human Trap prompt or Card Zoom inspection is active!
         if (!engine_.isPvpDuel() && engine_.activePlayer() == 1 && !engine_.hasPendingTrapPrompt() && zoomMode_ == CardZoomMode::Off) {
@@ -4814,6 +4861,7 @@ std::vector<TcgUi::AlbumRowEntry> TcgUi::buildDeckOwnedEntries() const {
 
 void TcgUi::handleTouchDown(int x, int y) {
     touchHoldActive_ = true;
+    touchHoldTriggered_ = false;
     touchHoldSec_ = 0.0f;
     touchHoldStartX_ = x;
     touchHoldStartY_ = y;
@@ -4821,6 +4869,8 @@ void TcgUi::handleTouchDown(int x, int y) {
 }
 
 bool TcgUi::tryInspectCardAtPoint(int x, int y) {
+    if (dualScreen_ && (screen_ == TcgScreen::Album || screen_ == TcgScreen::DeckBuilder)) return false;
+
     const auto& cat = TcgCatalog::shared();
     auto openExplicit = [&](const TcgCardVariantKey& vk, int atk = -1, int hp = -1, int maxHp = -1) -> bool {
         if (!cat.findCard(vk.cardId)) return false;
@@ -4957,6 +5007,14 @@ void TcgUi::handlePointerUp(int x, int y) {
     touchHoldSec_ = 0.0f;
     albumSellPointerHeld_ = false;
     if (!albumSellKeyHeld_) albumSellHoldSec_ = 0.0f;
+    if (touchHoldTriggered_) {
+        touchHoldTriggered_ = false;
+        dragAttackerSlot_ = -1;
+        draggingAttacker_ = false;
+        dragPressHandIdx_ = -1;
+        draggingHandCard_ = false;
+        return;
+    }
 
     if (dragAttackerSlot_ >= 0 && screen_ == TcgScreen::DuelArena && engine_.isActive() &&
         !duelPaused_ && !engine_.isGameOver() && !engine_.hasPendingTrapPrompt()) {
@@ -9224,6 +9282,8 @@ bool TcgUi::resolveZoomCard(const TcgCardDef*& outDef,
 }
 
 bool TcgUi::tryCycleOrOpenZoom() {
+    if (dualScreen_ && (screen_ == TcgScreen::Album || screen_ == TcgScreen::DeckBuilder)) return false;
+
     if (zoomMode_ == CardZoomMode::Off) {
         const TcgCardDef* def = nullptr;
         bool foil = false, fa = false;
@@ -9413,6 +9473,12 @@ bool TcgUi::handleZoomPointer(int x, int y, bool clicked, int wheelDelta) {
     }
     if (!clicked) return false;
 
+    if (dualScreen_) {
+        zoomMode_ = CardZoomMode::Off;
+        hasExplicitZoomCard_ = false;
+        return true;
+    }
+
     const TcgCardDef* def = nullptr;
     bool foil = false, fa = false;
     int atk = -1, hp = -1, maxHp = -1;
@@ -9544,7 +9610,7 @@ void TcgUi::render(ui::Canvas& canvas, const ui::Fonts& defaultFonts, float nowS
             break;
     }
 
-    if (zoomMode_ != CardZoomMode::Off) {
+    if (zoomMode_ != CardZoomMode::Off && !dualScreen_) {
         renderCardZoomOverlay(canvas, fonts, nowSeconds);
     }
 
@@ -10391,7 +10457,7 @@ void TcgUi::renderAiTierSelect(ui::Canvas& canvas, const ui::Fonts& fonts, float
     const ui::Rect recordPill = AL.compact43 ? ui::Rect{1450, 20, 206, 48} : ui::Rect{1656, 20, 224, 48};
     canvas.fillRect(recordPill, ui::rgba(10, 19, 38, 222), 24);
     canvas.strokeRect(recordPill, ui::rgba(216, 173, 78, 128), 1, 24);
-    const std::string recTxt = std::string("V: ") + std::to_string(profile_.wins) + "  •  D: " + std::to_string(profile_.losses);
+    const std::string recTxt = std::string(tcgText("V: ")) + std::to_string(profile_.wins) + tcgText("  •  D: ") + std::to_string(profile_.losses);
     fonts.semibold.drawTruncated(canvas, recTxt,
                                  recordPill.x + std::max(14, (recordPill.w - fonts.semibold.measure(recTxt, 15)) / 2),
                                  fonts.semibold.centeredY(recordPill.y, recordPill.h, 15),
@@ -10533,7 +10599,7 @@ void TcgUi::renderOpponentSelect(ui::Canvas& canvas, const ui::Fonts& fonts, flo
     const ui::Rect recordPill = OL.compact43 ? ui::Rect{1452, 20, 204, 44} : ui::Rect{1662, 20, 218, 44};
     canvas.fillRect(recordPill, ui::rgba(18, 26, 44, 235), 10);
     canvas.strokeRect(recordPill, kBorderMuted, 1, 10);
-    const std::string recTxt = std::string("V: ") + std::to_string(profile_.wins) + "  •  D: " + std::to_string(profile_.losses);
+    const std::string recTxt = std::string(tcgText("V: ")) + std::to_string(profile_.wins) + tcgText("  •  D: ") + std::to_string(profile_.losses);
     fonts.semibold.drawTruncated(canvas, recTxt,
                                  recordPill.x + (recordPill.w - fonts.semibold.measure(recTxt, 16)) / 2,
                                  fonts.semibold.centeredY(recordPill.y, recordPill.h, 16),
@@ -11240,7 +11306,7 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                                    deckZone_ == DeckZone::TopBar && deckTopFocus_ == 0,
                                    kWarmBrass, false, 14, nowSec);
 
-    fonts.bold.draw(canvas, "Deck Builder", AL.compact43 ? 420 : 204,
+    fonts.bold.draw(canvas, tcgText("Deck Builder"), AL.compact43 ? 420 : 204,
                     fonts.bold.centeredY(AL.backBtn.y, AL.backBtn.h, 24), 24, kCreamGold);
 
     // Prepare deck cards & collection entries
@@ -12271,18 +12337,18 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
             canvas.strokeRect({r.x - 3, r.y - 3, r.w + 6, r.h + 6}, kBorderFocus, 2, 14);
         }
 
-        // Physical Energy Chips stacked along the LEFT EDGE of the creature card!
+        // Keep the larger energy chips inside the card edge, clear of the adjacent slot.
         for (size_t ei = 0; ei < cr.attachedEnergies.size() && ei < 6; ++ei) {
             const TcgCardDef* ed = cat.findCard(cr.attachedEnergies[ei].cardId);
             const TcgElement ee = ed ? ed->element : def->element;
             const auto ev = elementVisual(ee);
-            const int chipCx = r.x - 1;
-            const int chipCy = r.y + 48 + static_cast<int>(ei) * 32;
-            canvas.fillCircle(static_cast<float>(chipCx + 1), static_cast<float>(chipCy + 2), 15.0f, ui::rgba(0, 0, 0, 165));
-            canvas.fillCircle(static_cast<float>(chipCx), static_cast<float>(chipCy), 14.0f, ui::rgba(18, 22, 34, 245));
-            canvas.strokeCircle(static_cast<float>(chipCx), static_cast<float>(chipCy), 14.0f, 2.0f, ev.color);
-            canvas.strokeCircle(static_cast<float>(chipCx), static_cast<float>(chipCy), 15.5f, 1.2f, ui::rgba(232, 192, 102, 220));
-            drawTcgElementIcon(canvas, chipCx, chipCy, 11, ee);
+            const int chipCx = r.x + 21;
+            const int chipCy = r.y + 48 + static_cast<int>(ei) * 37;
+            canvas.fillCircle(static_cast<float>(chipCx + 1), static_cast<float>(chipCy + 2), 18.0f, ui::rgba(0, 0, 0, 165));
+            canvas.fillCircle(static_cast<float>(chipCx), static_cast<float>(chipCy), 17.0f, ui::rgba(18, 22, 34, 245));
+            canvas.strokeCircle(static_cast<float>(chipCx), static_cast<float>(chipCy), 17.0f, 2.0f, ev.color);
+            canvas.strokeCircle(static_cast<float>(chipCx), static_cast<float>(chipCy), 18.0f, 1.2f, ui::rgba(232, 192, 102, 220));
+            drawTcgElementIcon(canvas, chipCx, chipCy, 15, ee);
         }
 
         // Physical Equipment Chips stacked along the RIGHT EDGE of the creature card (1 chip per equipped item!)
@@ -12312,7 +12378,7 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
         if (readyAbility && engine_.activePlayer() == myIdx) {
             const ui::Rect abPip{r.x + 6, r.y + r.h - 20, 44, 16};
             canvas.fillRect(abPip, ui::rgba(14, 116, 144, 235), 5);
-            fonts.bold.draw(canvas, "HAB.", abPip.x + 8, fonts.bold.centeredY(abPip.y, abPip.h, 10), 10, ui::rgba(224, 242, 254));
+            fonts.bold.draw(canvas, tcgText("HAB."), abPip.x + 8, fonts.bold.centeredY(abPip.y, abPip.h, 10), 10, ui::rgba(224, 242, 254));
         }
     };
 
@@ -12342,7 +12408,7 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
         if (opp.traps[static_cast<size_t>(t)].has_value() && !trapSuppressed(oppIdx, t)) {
             drawTcgCardBack(canvas, fonts, singleTrap(otr), nowSec, false, ui::rgba(168, 85, 247));
         } else {
-            fonts.regular.draw(canvas, "ARM.", otr.x + 15, fonts.regular.centeredY(otr.y, otr.h, 10), 10, kTextDim);
+            fonts.regular.draw(canvas, tcgText("ARM."), otr.x + 15, fonts.regular.centeredY(otr.y, otr.h, 10), 10, kTextDim);
         }
 
         const ui::Rect ptr = L.plyTraps[static_cast<size_t>(t)];
@@ -12358,7 +12424,7 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
             fonts.bold.draw(canvas, armLbl, ptr.x + (ptr.w - fonts.bold.measure(armLbl, 11)) / 2,
                             ptr.y + ptr.h + 4, 11, isElig ? kGold : kEmerald);
         } else {
-            fonts.regular.draw(canvas, "ARM.", ptr.x + 15, fonts.regular.centeredY(ptr.y, ptr.h, 10), 10, kTextDim);
+            fonts.regular.draw(canvas, tcgText("ARM."), ptr.x + 15, fonts.regular.centeredY(ptr.y, ptr.h, 10), 10, kTextDim);
         }
     }
 
@@ -13024,6 +13090,9 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
             if (profile_.showKeywordHints) selDef = cat.findCard(selBoardCr->card.cardId);
         }
 
+        const bool dsCompact = offloadHandToSecondScreen_;
+        const int safeMinX = dsCompact ? 264 : 16;
+        const int safeMaxX = dsCompact ? 1656 : (kW - 16);
         int kwBottomY = -1;
         int kwSideX = -1;
         if (selDef) {
@@ -13031,24 +13100,35 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
             const uint32_t kwBits = selDef->effectiveKeywords() | dynKw;
             const auto kwInfo = explainPrimaryKeyword(*selDef, dynKw);
             if (kwBits != 0 && !kwInfo.title.empty() && !kwInfo.desc.empty()) {
-                const int kwW = 340;
-                const int kwH = 122;
-                int kwX = (selCardAnchor.x + selCardAnchor.w + 14 + kwW <= kW - 16)
+                const int kwW = dsCompact ? 490 : 340;
+                const int kwBodyPx = dsCompact ? 21 : 13;
+                const int kwLineStep = dsCompact ? 27 : 19;
+                const auto kwLines = fonts.regular.wrap(kwInfo.desc, kwBodyPx, kwW - (dsCompact ? 40 : 32), dsCompact ? 5 : 3);
+                const int kwH = dsCompact
+                    ? std::max(170, 56 + static_cast<int>(kwLines.size()) * kwLineStep + 34)
+                    : 122;
+                int kwX = (selCardAnchor.x + selCardAnchor.w + 14 + kwW <= safeMaxX)
                               ? (selCardAnchor.x + selCardAnchor.w + 14)
                               : (selCardAnchor.x - kwW - 14);
-                kwX = std::clamp(kwX, 16, kW - kwW - 16);
+                kwX = std::clamp(kwX, safeMinX, safeMaxX - kwW);
                 const int kwY = std::clamp(selCardAnchor.y + 8, 86, kH - kwH - 22);
-                drawKeywordHintPopup(canvas, fonts, {kwX, kwY, kwW, kwH}, kwInfo, kwBits);
+                drawKeywordHintPopup(canvas, fonts, {kwX, kwY, kwW, kwH}, kwInfo, kwBits, dsCompact);
                 kwSideX = kwX;
                 kwBottomY = kwY + kwH + 10;
             }
         }
         // Equipment Effect Tooltip right beside the selected/hovered creature card (stacked neatly below keyword tooltip if both shown!)
         if (selBoardCr && !selBoardCr->equipments.empty()) {
-            const int tipW = 340;
+            const int tipW = dsCompact ? 490 : 340;
+            const int hdrPx = dsCompact ? 19 : 13;
+            const int titlePx = dsCompact ? 22 : 14;
+            const int bonusPx = dsCompact ? 18 : 12;
+            const int bodyPx = dsCompact ? 20 : 13;
+            const int bodyStep = dsCompact ? 26 : 17;
+            const int hdrBarH = dsCompact ? 44 : 34;
             struct EqEntry { std::string title; std::string bonus; std::vector<std::string> lines; };
             std::vector<EqEntry> eqList;
-            int contentH = 44;
+            int contentH = hdrBarH + 12;
             for (const auto& eq : selBoardCr->equipments) {
                 const TcgCardDef* ed = cat.findCard(eq.cardId);
                 if (!ed) continue;
@@ -13057,40 +13137,42 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                 if (ed->atk > 0 && ed->hp > 0) e.bonus = "+" + std::to_string(ed->atk) + " ATK  /  +" + std::to_string(ed->hp) + " HP";
                 else if (ed->atk > 0) e.bonus = "+" + std::to_string(ed->atk) + " ATK";
                 else if (ed->hp > 0) e.bonus = "+" + std::to_string(ed->hp) + " HP";
-                e.lines = fonts.regular.wrap(ed->text, 13, tipW - 32, 3);
-                contentH += 24 + (e.bonus.empty() ? 0 : 18) + static_cast<int>(e.lines.size()) * 17 + 14;
+                e.lines = fonts.regular.wrap(ed->text, bodyPx, tipW - 36, dsCompact ? 4 : 3);
+                contentH += (dsCompact ? 30 : 24) + (e.bonus.empty() ? 0 : (dsCompact ? 24 : 18)) +
+                            static_cast<int>(e.lines.size()) * bodyStep + 14;
                 eqList.push_back(std::move(e));
             }
             if (!eqList.empty()) {
-                const int tipH = std::max(92, contentH + 8);
+                const int tipH = std::max(dsCompact ? 130 : 92, contentH + 8);
                 int tipX = (kwSideX >= 0) ? kwSideX
-                                          : ((selCardAnchor.x + selCardAnchor.w + 14 + tipW <= kW - 16)
+                                          : ((selCardAnchor.x + selCardAnchor.w + 14 + tipW <= safeMaxX)
                                                  ? (selCardAnchor.x + selCardAnchor.w + 14)
                                                  : (selCardAnchor.x - tipW - 14));
-                tipX = std::clamp(tipX, 16, kW - tipW - 16);
+                tipX = std::clamp(tipX, safeMinX, safeMaxX - tipW);
                 const int desiredY = (kwBottomY > 0) ? kwBottomY : (selCardAnchor.y + 12);
                 const int tipY = std::clamp(desiredY, 92, kH - tipH - 20);
                 const ui::Rect tipR{tipX, tipY, tipW, tipH};
-                canvas.fillRect({tipR.x + 5, tipR.y + 6, tipR.w, tipR.h}, ui::rgba(0, 0, 0, 170), 12);
-                canvas.fillRect(tipR, ui::rgba(22, 16, 36, 246), 12);
-                canvas.strokeRect(tipR, ui::rgba(232, 192, 102, 235), 2, 12);
-                canvas.fillRect({tipR.x + 2, tipR.y + 2, tipR.w - 4, 34}, ui::rgba(56, 28, 92, 210), 10);
-                drawTcgUiIcon(canvas, "icon_equipment", tipR.x + 12, tipR.y + 8, 20, 20);
-                fonts.bold.draw(canvas, tcgText("EQUIPAMENTOS ATIVOS"), tipR.x + 38, tipR.y + 11, 13, ui::rgba(253, 224, 71));
-                int ey = tipR.y + 44;
+                canvas.fillRect({tipR.x + 5, tipR.y + 6, tipR.w, tipR.h}, ui::rgba(0, 0, 0, 175), 14);
+                canvas.fillRect(tipR, ui::rgba(22, 16, 36, 250), 14);
+                canvas.strokeRect(tipR, ui::rgba(232, 192, 102, 235), 2, 14);
+                canvas.fillRect({tipR.x + 2, tipR.y + 2, tipR.w - 4, hdrBarH}, ui::rgba(56, 28, 92, 220), 12);
+                drawTcgUiIcon(canvas, "icon_equipment", tipR.x + 12, tipR.y + (hdrBarH - 22) / 2, 22, 22);
+                fonts.bold.draw(canvas, tcgText("EQUIPAMENTOS ATIVOS"), tipR.x + 42,
+                                fonts.bold.centeredY(tipR.y + 2, hdrBarH, hdrPx), hdrPx, ui::rgba(253, 224, 71));
+                int ey = tipR.y + hdrBarH + 10;
                 for (size_t i = 0; i < eqList.size(); ++i) {
                     if (i > 0) {
-                        canvas.fillRect({tipR.x + 16, ey - 6, tipR.w - 32, 1}, ui::rgba(232, 192, 102, 85));
+                        canvas.fillRect({tipR.x + 18, ey - 6, tipR.w - 36, 1}, ui::rgba(232, 192, 102, 85));
                     }
-                    fonts.bold.drawTruncated(canvas, eqList[i].title, tipR.x + 16, ey, 14, tipW - 32, ui::rgba(255, 246, 214));
-                    ey += 20;
+                    fonts.bold.drawTruncated(canvas, eqList[i].title, tipR.x + 18, ey, titlePx, tipW - 36, ui::rgba(255, 246, 214));
+                    ey += (dsCompact ? 28 : 20);
                     if (!eqList[i].bonus.empty()) {
-                        fonts.bold.draw(canvas, eqList[i].bonus, tipR.x + 16, ey, 12, ui::rgba(192, 132, 252));
-                        ey += 18;
+                        fonts.bold.draw(canvas, eqList[i].bonus, tipR.x + 18, ey, bonusPx, ui::rgba(192, 132, 252));
+                        ey += (dsCompact ? 24 : 18);
                     }
                     for (const auto& ln : eqList[i].lines) {
-                        fonts.regular.draw(canvas, ln, tipR.x + 16, ey, 13, ui::rgba(226, 232, 240));
-                        ey += 17;
+                        fonts.regular.draw(canvas, ln, tipR.x + 18, ey, bodyPx, ui::rgba(226, 232, 240));
+                        ey += bodyStep;
                     }
                     ey += 12;
                 }
@@ -13933,25 +14015,30 @@ void TcgUi::renderCardZoomOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, fl
         drawTcgCardArtworkShowcase(canvas, fonts, cat, *def, fa, foil,
                                    {0, 0, canvas.width(), canvas.height()}, nowSec);
 
-        // Ultra-discreet exit hint pill tucked into bottom-right corner (never touches artwork!)
+        // Ultra-discreet exit hint pill tucked into bottom-right corner (clamped safely on 4:3)
         const char* exitHint = tcgText("[R3 / X / O] Sair   •   [△] Carta");
-        const int hw = fonts.semibold.measure(exitHint, 13) + 26;
-        const ui::Rect pill{kW - 22 - hw, kH - 42, hw, 28};
-        canvas.fillRect(pill, ui::rgba(6, 10, 22, 168), 14);
+        const int hintPx = offloadHandToSecondScreen_ ? 18 : 13;
+        const int hw = fonts.semibold.measure(exitHint, hintPx) + 28;
+        const int rightBound = offloadHandToSecondScreen_ ? 1656 : (kW - 22);
+        const ui::Rect pill{rightBound - hw, kH - 46, hw, offloadHandToSecondScreen_ ? 34 : 28};
+        canvas.fillRect(pill, ui::rgba(6, 10, 22, 178), 14);
         canvas.strokeRect(pill, ui::rgba(255, 255, 255, 55), 1, 14);
-        fonts.semibold.draw(canvas, exitHint, pill.x + 13, fonts.semibold.centeredY(pill.y, pill.h, 13),
-                            13, ui::rgba(226, 232, 240, 225));
+        fonts.semibold.draw(canvas, exitHint, pill.x + 14, fonts.semibold.centeredY(pill.y, pill.h, hintPx),
+                            hintPx, ui::rgba(226, 232, 240, 225));
         return;
     }
 
-    // Stage 1: 80% Screen-Height Full Card Zoom!
-    canvas.fillRect({0, 0, kW, kH}, ui::rgba(4, 8, 18, 228));
+    // Stage 1: Full Card Inspection Zoom!
+    canvas.fillRect({0, 0, kW, kH}, ui::rgba(4, 8, 18, 234));
 
-    const int zh = (kH * 80) / 100; // 864 px on 1080p (exact 80% of screen height!)
-    const int zw = (zh * 280) / 400; // 605 px preserving exact 7:10 card aspect
-    const ui::Rect cardR{(kW - zw) / 2, (kH - 52 - zh) / 2 + 8, zw, zh};
+    const bool dsCompact = offloadHandToSecondScreen_;
+    const int zh = dsCompact ? 800 : ((kH * 80) / 100);
+    const int zw = (zh * 280) / 400;
+    const ui::Rect cardR = dsCompact
+        ? ui::Rect{284, (kH - 56 - zh) / 2 + 8, zw, zh}
+        : ui::Rect{(kW - zw) / 2, (kH - 52 - zh) / 2 + 8, zw, zh};
 
-    // Fast crisp rectangular golden/elemental glow (replaces 6 giant CPU fillCircle calls that caused mouse lag!)
+    // Fast crisp rectangular golden/elemental glow
     const ui::Color aura = def->isBasicEnergy() ? ev.color : (fa ? kGold : rv.border);
     canvas.strokeRect({cardR.x - 10, cardR.y - 10, cardR.w + 20, cardR.h + 20}, ui::withAlpha(aura, 45), 6, 28);
     canvas.strokeRect({cardR.x - 5, cardR.y - 5, cardR.w + 10, cardR.h + 10}, ui::withAlpha(aura, 115), 3, 24);
@@ -13981,24 +14068,86 @@ void TcgUi::renderCardZoomOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, fl
     zOpt.overrideMaxHp = maxHp;
     drawTcgCard(canvas, fonts, cat, *def, cardR, nowSec, zOpt);
 
-    // ALWAYS display a large crisp Keyword Explanation Popup right beside the inspected card!
     const uint32_t kwBits = def->effectiveKeywords();
-    if (kwBits != 0) {
-        const auto kwInfo = explainPrimaryKeyword(*def);
-        if (!kwInfo.title.empty() && !kwInfo.desc.empty()) {
-            const ui::Rect kwBox{cardR.x + cardR.w + 26, cardR.y + 210, 440, 178};
-            canvas.fillRect({kwBox.x + 5, kwBox.y + 7, kwBox.w, kwBox.h}, ui::rgba(0, 0, 0, 165), 14);
-            canvas.fillRect(kwBox, ui::rgba(14, 24, 38, 248), 14);
-            canvas.strokeRect(kwBox, ui::rgba(232, 192, 102, 245), 2, 14);
-            drawTcgKeywordToken(canvas, kwBox.x + 42, kwBox.y + 42, 46, kwBits, false);
-            fonts.bold.draw(canvas, kwInfo.title, kwBox.x + 76, kwBox.y + 28, 22, kGold);
-            canvas.fillRect({kwBox.x + 20, kwBox.y + 74, kwBox.w - 40, 1}, ui::rgba(216, 178, 92, 110));
-            const auto kwLines = fonts.regular.wrap(kwInfo.desc, 17, kwBox.w - 40, 4);
-            int ky = kwBox.y + 88;
-            for (const auto& l : kwLines) {
-                fonts.regular.draw(canvas, l, kwBox.x + 20, ky, 17, ui::rgba(232, 240, 248));
-                ky += 22;
+    const auto kwInfo = explainPrimaryKeyword(*def);
+
+    if (dsCompact) {
+        // Large high-readability Side Inspector Panel strictly inside the 4:3 safe crop [264..1656]
+        const ui::Rect infoBox{cardR.x + cardR.w + 24, cardR.y + 18, 1644 - (cardR.x + cardR.w + 24), cardR.h - 36};
+        canvas.fillRect({infoBox.x + 6, infoBox.y + 8, infoBox.w, infoBox.h}, ui::rgba(0, 0, 0, 175), 16);
+        canvas.fillRect(infoBox, ui::rgba(14, 22, 19, 250), 16);
+        canvas.strokeRect(infoBox, ui::withAlpha(aura, 210), 2, 16);
+
+        int cy = infoBox.y + 24;
+        const int padX = 24;
+        const int innerW = infoBox.w - padX * 2;
+        fonts.bold.drawTruncated(canvas, def->name, infoBox.x + padX, cy, 30, innerW, ui::rgba(248, 250, 252));
+        cy += 42;
+
+        const std::string meta = std::string(ev.name) + " • " +
+            (def->subtype.empty() ? cardKindLabel(def->kind) : tcgText(def->subtype.c_str()));
+        fonts.semibold.drawTruncated(canvas, meta, infoBox.x + padX, cy, 21, innerW, ev.color);
+        cy += 34;
+
+        if (def->kind == TcgCardKind::Creature) {
+            const int showAtk = (atk >= 0) ? atk : def->atk;
+            const int showHp = (hp >= 0) ? hp : def->hp;
+            const std::string stats = "ATK " + std::to_string(showAtk) + "   •   HP " + std::to_string(showHp) +
+                                      "   •   " + tcgText("Custo") + " " + std::to_string(def->cost);
+            fonts.bold.draw(canvas, stats, infoBox.x + padX, cy, 22, kGold);
+            cy += 36;
+        }
+
+        canvas.fillRect({infoBox.x + padX, cy, innerW, 2}, ui::rgba(167, 243, 208, 60));
+        cy += 18;
+
+        if (!def->text.empty()) {
+            for (const auto& ln : fonts.regular.wrap(def->text, 24, innerW, 8)) {
+                fonts.regular.draw(canvas, ln, infoBox.x + padX, cy, 24, ui::rgba(240, 248, 244));
+                cy += 32;
             }
+            cy += 14;
+        }
+
+        if (kwBits != 0 && !kwInfo.title.empty() && !kwInfo.desc.empty()) {
+            const auto kwLines = fonts.regular.wrap(kwInfo.desc, 22, innerW - 32, 5);
+            const int kwH = 60 + static_cast<int>(kwLines.size()) * 28 + 14;
+            if (cy + kwH <= infoBox.y + infoBox.h - 20) {
+                const ui::Rect kwR{infoBox.x + padX, cy, innerW, kwH};
+                canvas.fillRect(kwR, ui::rgba(24, 34, 28, 245), 12);
+                canvas.strokeRect(kwR, ui::rgba(253, 224, 71, 210), 2, 12);
+                drawTcgKeywordToken(canvas, kwR.x + 28, kwR.y + 30, 38, kwBits, false);
+                fonts.bold.drawTruncated(canvas, kwInfo.title, kwR.x + 58, kwR.y + 18, 24, kwR.w - 72, kGold);
+                int ky = kwR.y + 56;
+                for (const auto& l : kwLines) {
+                    fonts.regular.draw(canvas, l, kwR.x + 16, ky, 22, ui::rgba(248, 242, 224));
+                    ky += 28;
+                }
+                cy += kwH + 14;
+            }
+        }
+
+        if (!def->flavor.empty() && cy + 56 <= infoBox.y + infoBox.h - 14) {
+            for (const auto& ln : fonts.regular.wrap("\"" + def->flavor + "\"", 19, innerW, 3)) {
+                fonts.regular.draw(canvas, ln, infoBox.x + padX, cy, 19, ui::rgba(168, 190, 178, 210));
+                cy += 25;
+            }
+        }
+    } else if (kwBits != 0 && !kwInfo.title.empty() && !kwInfo.desc.empty()) {
+        // 16:9 widescreen Keyword Explanation Popup beside the inspected card
+        const auto kwLines = fonts.regular.wrap(kwInfo.desc, 17, 400, 5);
+        const int kwH = std::max(178, 96 + static_cast<int>(kwLines.size()) * 22 + 12);
+        const ui::Rect kwBox{cardR.x + cardR.w + 26, cardR.y + 210, 440, kwH};
+        canvas.fillRect({kwBox.x + 5, kwBox.y + 7, kwBox.w, kwBox.h}, ui::rgba(0, 0, 0, 165), 14);
+        canvas.fillRect(kwBox, ui::rgba(14, 24, 38, 248), 14);
+        canvas.strokeRect(kwBox, ui::rgba(232, 192, 102, 245), 2, 14);
+        drawTcgKeywordToken(canvas, kwBox.x + 42, kwBox.y + 42, 46, kwBits, false);
+        fonts.bold.draw(canvas, kwInfo.title, kwBox.x + 76, kwBox.y + 28, 22, kGold);
+        canvas.fillRect({kwBox.x + 20, kwBox.y + 74, kwBox.w - 40, 1}, ui::rgba(216, 178, 92, 110));
+        int ky = kwBox.y + 88;
+        for (const auto& l : kwLines) {
+            fonts.regular.draw(canvas, l, kwBox.x + 20, ky, 17, ui::rgba(232, 240, 248));
+            ky += 22;
         }
     }
 
@@ -14529,16 +14678,132 @@ void TcgUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float no
     int inspAtk = -1, inspHp = -1, inspMaxHp = -1;
     const bool hasFocus = resolveZoomCard(inspDef, inspFoil, inspFA, inspAtk, inspHp, inspMaxHp) && inspDef;
 
+    auto drawSecondaryInfoPanel = [&](ui::Rect panel, const TcgCardDef& def, int effAtk, int effHp, bool compactMode) {
+        const auto& ev = elementVisual(def.element);
+        const auto& rv = rarityVisual(def.rarity);
+        const uint32_t kwBits = def.effectiveKeywords();
+        const auto kwInfo = explainPrimaryKeyword(def);
+
+        canvas.fillRect({panel.x + 5, panel.y + 7, panel.w, panel.h}, ui::rgba(0, 0, 0, 165), 18);
+        canvas.fillRect(panel, ui::rgba(14, 20, 17, 244), 18);
+        canvas.strokeRect(panel, ui::withAlpha(rv.border, 210), 2, 18);
+
+        const int padX = 24;
+        const int innerW = panel.w - padX * 2;
+        int cy = panel.y + 20;
+
+        const int titlePx = compactMode ? 30 : 34;
+        const int metaPx = compactMode ? 22 : 24;
+        const int bodyPx = compactMode ? 25 : 27;
+        const int bodyStep = compactMode ? 32 : 35;
+
+        fonts.bold.drawTruncated(canvas, def.name, panel.x + padX, cy, titlePx, innerW, ui::rgba(248, 252, 250));
+        cy += titlePx + 10;
+
+        const std::string meta = std::string(ev.name) + " • " +
+            (def.subtype.empty() ? cardKindLabel(def.kind) : tcgText(def.subtype.c_str()));
+        fonts.semibold.drawTruncated(canvas, meta, panel.x + padX, cy, metaPx, innerW, ev.color);
+        cy += metaPx + 10;
+
+        if (def.kind == TcgCardKind::Creature) {
+            const int sAtk = (effAtk >= 0) ? effAtk : def.atk;
+            const int sHp = (effHp >= 0) ? effHp : def.hp;
+            const std::string stats = "ATK " + std::to_string(sAtk) + "  •  HP " + std::to_string(sHp) +
+                                      "  •  " + tcgText("Custo") + " " + std::to_string(def.cost);
+            fonts.bold.draw(canvas, stats, panel.x + padX, cy, metaPx, kGold);
+            cy += metaPx + 12;
+        }
+
+        canvas.fillRect({panel.x + padX, cy, innerW, 2}, ui::rgba(167, 243, 208, 65));
+        cy += 14;
+
+        if (!def.text.empty()) {
+            const int maxL = compactMode ? 5 : 7;
+            for (const auto& ln : fonts.regular.wrap(def.text, bodyPx, innerW, maxL)) {
+                if (cy + bodyStep > panel.y + panel.h - 46) break;
+                fonts.regular.draw(canvas, ln, panel.x + padX, cy, bodyPx, ui::rgba(242, 248, 244));
+                cy += bodyStep;
+            }
+            cy += 10;
+        }
+
+        if (kwBits != 0 && !kwInfo.title.empty() && !kwInfo.desc.empty()) {
+            const int kwTitlePx = compactMode ? 24 : 26;
+            const int kwBodyPx = compactMode ? 22 : 24;
+            const int kwStep = compactMode ? 28 : 30;
+            const auto kwLines = fonts.regular.wrap(kwInfo.desc, kwBodyPx, innerW - 28, 4);
+            const int kwH = 52 + static_cast<int>(kwLines.size()) * kwStep + 10;
+            if (cy + kwH <= panel.y + panel.h - 38) {
+                const ui::Rect kwR{panel.x + padX, cy, innerW, kwH};
+                canvas.fillRect(kwR, ui::rgba(22, 34, 27, 245), 14);
+                canvas.strokeRect(kwR, ui::rgba(253, 224, 71, 215), 2, 14);
+                drawTcgKeywordToken(canvas, kwR.x + 26, kwR.y + 28, 36, kwBits, false);
+                fonts.bold.drawTruncated(canvas, kwInfo.title, kwR.x + 54, kwR.y + 15, kwTitlePx, kwR.w - 66, kGold);
+                int ky = kwR.y + 50;
+                for (const auto& l : kwLines) {
+                    fonts.regular.draw(canvas, l, kwR.x + 14, ky, kwBodyPx, ui::rgba(248, 242, 224));
+                    ky += kwStep;
+                }
+                cy += kwH + 10;
+            }
+        }
+
+        if (!compactMode && !def.flavor.empty() && cy + 44 <= panel.y + panel.h - 40) {
+            for (const auto& ln : fonts.regular.wrap("\"" + def.flavor + "\"", 20, innerW, 2)) {
+                fonts.regular.draw(canvas, ln, panel.x + padX, cy, 20, ui::rgba(168, 190, 178, 210));
+                cy += 26;
+            }
+        }
+
+        if (zoomMode_ == CardZoomMode::Off &&
+            screen_ != TcgScreen::Album && screen_ != TcgScreen::DeckBuilder) {
+            const char* hint = tcgText("Segure uma carta para ampliar");
+            const int hw = fonts.semibold.measure(hint, 19);
+            fonts.semibold.draw(canvas, hint, panel.x + panel.w - padX - hw, panel.y + panel.h - 32,
+                                19, ui::rgba(134, 239, 172, 210));
+        }
+    };
+
+    if (zoomMode_ == CardZoomMode::FullScreenArt && hasFocus) {
+        drawTcgCardArtworkShowcase(canvas, fonts, cat, *inspDef, inspFA, inspFoil,
+                                   {0, 0, cw, ch}, nowSec);
+        return;
+    }
+
+    // Full-screen Card Inspection mode on Secondary Screen when Hold-to-Inspect Zoom is active!
+    if (zoomMode_ != CardZoomMode::Off && hasFocus) {
+        canvas.fillRect({0, 0, cw, ch}, ui::rgba(4, 9, 7, 226));
+        const ui::Rect inspRect{36, 54, 560, 800};
+        canvas.fillRect({inspRect.x + 8, inspRect.y + 10, inspRect.w, inspRect.h}, ui::rgba(0, 0, 0, 175), 22);
+        TcgCardRenderOptions opt{};
+        opt.foil = inspFoil;
+        opt.fullArt = inspFA;
+        opt.focused = true;
+        opt.overrideAtk = inspAtk;
+        opt.overrideHp = inspHp;
+        opt.overrideMaxHp = inspMaxHp;
+        drawTcgCard(canvas, fonts, cat, *inspDef, inspRect, nowSec, opt);
+        drawSecondaryInfoPanel({620, 54, cw - 656, 800}, *inspDef, inspAtk, inspHp, false);
+        const ui::Rect closeBtn{cw / 2 - 140, ch - 76, 280, 52};
+        canvas.fillRect(closeBtn, ui::rgba(22, 101, 52, 235), 14);
+        canvas.strokeRect(closeBtn, ui::rgba(74, 222, 128, 240), 2, 14);
+        const std::string cLbl = tcgText("Fechar");
+        const int clw = fonts.bold.measure(cLbl, 24);
+        fonts.bold.draw(canvas, cLbl, closeBtn.x + (closeBtn.w - clw) / 2,
+                        fonts.bold.centeredY(closeBtn.y, closeBtn.h, 24), 24, ui::rgba(240, 253, 244));
+        return;
+    }
+
     if (screen_ == TcgScreen::DuelArena) {
         const int myIdx = duelMyPlayerIdx();
         const auto& hum = engine_.player(myIdx);
         const bool isMyTurn = (engine_.activePlayer() == myIdx && !engine_.isGameOver());
 
-        // Top region: Focused Card Inspector (instant native render!)
+        // Top region: Focused Card Inspector + Enlarged Readable Tooltip Panel
         if (hasFocus) {
             constexpr int kInspH = 540;
             constexpr int kInspW = 386;
-            const ui::Rect inspRect{(cw - kInspW) / 2, 22, kInspW, kInspH};
+            const ui::Rect inspRect{36, 22, kInspW, kInspH};
             canvas.fillRect({inspRect.x + 6, inspRect.y + 8, inspRect.w, inspRect.h}, ui::rgba(0, 0, 0, 140), 16);
             TcgCardRenderOptions opt{};
             opt.foil = inspFoil;
@@ -14547,9 +14812,11 @@ void TcgUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float no
             opt.overrideHp = inspHp;
             opt.overrideMaxHp = inspMaxHp;
             drawTcgCard(canvas, fonts, cat, *inspDef, inspRect, nowSec, opt);
+            drawSecondaryInfoPanel({inspRect.x + inspRect.w + 22, 22, cw - (inspRect.x + inspRect.w + 54), kInspH},
+                                   *inspDef, inspAtk, inspHp, true);
         }
 
-        // Bottom region: Player Hand (full cards, side-by-side, touch to select/play)
+        // Bottom region: Player Hand (full cards, side-by-side, touch to select/play, hold to zoom)
         const int handCount = static_cast<int>(hum.hand.size());
         canvas.fillRect({12, ch - 356, cw - 24, 344}, ui::rgba(10, 7, 5, 115), 18);
         canvas.strokeRect({12, ch - 356, cw - 24, 344}, ui::rgba(212, 175, 55, 70), 1, 18);
@@ -14585,11 +14852,11 @@ void TcgUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float no
             }
         }
     } else {
-        // Non-duel TCG screens (DeckBuilder, Album, BoosterShop, Home): huge centered card inspector
+        // Non-duel TCG screens (DeckBuilder, Album, BoosterShop, Home): huge inspector + readable tooltip panel
         if (hasFocus) {
-            constexpr int kInspH = 820;
-            constexpr int kInspW = 586;
-            const ui::Rect inspRect{(cw - kInspW) / 2, (ch - kInspH) / 2, kInspW, kInspH};
+            constexpr int kInspH = 780;
+            constexpr int kInspW = 546;
+            const ui::Rect inspRect{38, (ch - kInspH) / 2, kInspW, kInspH};
             canvas.fillRect({inspRect.x + 8, inspRect.y + 10, inspRect.w, inspRect.h}, ui::rgba(0, 0, 0, 155), 20);
             TcgCardRenderOptions opt{};
             opt.foil = inspFoil;
@@ -14598,18 +14865,122 @@ void TcgUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float no
             opt.overrideHp = inspHp;
             opt.overrideMaxHp = inspMaxHp;
             drawTcgCard(canvas, fonts, cat, *inspDef, inspRect, nowSec, opt);
+            drawSecondaryInfoPanel({inspRect.x + inspRect.w + 24, inspRect.y, cw - (inspRect.x + inspRect.w + 60), kInspH},
+                                   *inspDef, inspAtk, inspHp, false);
         } else {
-            const ui::Rect pill{cw / 2 - 340, ch / 2 - 48, 680, 96};
+            const ui::Rect pill{cw / 2 - 360, ch / 2 - 52, 720, 104};
             canvas.fillRect(pill, ui::rgba(14, 10, 8, 175), 20);
             canvas.strokeRect(pill, ui::rgba(212, 175, 55, 110), 2, 20);
             const std::string title = "PSBox TCG";
-            const int tw = fonts.bold.measure(title, 28);
-            fonts.bold.draw(canvas, title, (cw - tw) / 2, pill.y + 18, 28, ui::rgba(251, 191, 36));
+            const int tw = fonts.bold.measure(title, 30);
+            fonts.bold.draw(canvas, title, (cw - tw) / 2, pill.y + 18, 30, ui::rgba(251, 191, 36));
             const std::string hint = tcgText("Passe o cursor sobre uma carta para inspecionar");
-            const int hw = fonts.regular.measure(hint, 18);
-            fonts.regular.draw(canvas, hint, (cw - hw) / 2, pill.y + 56, 18, ui::rgba(220, 212, 198));
+            const int hw = fonts.regular.measure(hint, 21);
+            fonts.regular.draw(canvas, hint, (cw - hw) / 2, pill.y + 60, 21, ui::rgba(220, 212, 198));
         }
     }
+}
+
+bool TcgUi::tryInspectSecondaryCardAtPoint(int x, int y) {
+    if (dualScreen_ && (screen_ == TcgScreen::Album || screen_ == TcgScreen::DeckBuilder)) return false;
+
+    const auto& cat = TcgCatalog::shared();
+    auto openExplicit = [&](const TcgCardVariantKey& vk, int atk = -1, int hp = -1, int maxHp = -1) -> bool {
+        if (!cat.findCard(vk.cardId)) return false;
+        hasExplicitZoomCard_ = true;
+        explicitZoomCard_ = vk;
+        explicitZoomAtk_ = atk;
+        explicitZoomHp_ = hp;
+        explicitZoomMaxHp_ = maxHp;
+        zoomMode_ = CardZoomMode::Card80;
+        zoomVariantIdx_ = 0;
+        return true;
+    };
+
+    if (screen_ == TcgScreen::DuelArena) {
+        const int myIdx = duelMyPlayerIdx();
+        const auto& hum = engine_.player(myIdx);
+        const int handCount = static_cast<int>(hum.hand.size());
+        if (handCount > 0) {
+            const TcgHandLayout L = computeSecondaryHandLayout(1280, 960, handCount, duelHandIdx_);
+            for (int i = L.startIdx; i < L.endIdx; ++i) {
+                const bool selected = (duelMode_ == DuelInputMode::BrowseHand && duelHandIdx_ == i);
+                const int cx = L.startX + (i - L.startIdx) * (L.cardW + L.gap);
+                const int cy = L.baseY - (selected ? 22 : 0);
+                if (x >= cx && x < cx + L.cardW && y >= cy && y < cy + L.cardH) {
+                    const auto& inst = hum.hand[static_cast<size_t>(i)];
+                    return openExplicit({inst.cardId, inst.foil, inst.fullArt});
+                }
+            }
+        }
+        // Holding on the top inspector card in DuelArena also opens full-screen inspection
+        if (x >= 36 && x < 36 + 386 && y >= 22 && y < 22 + 540) {
+            const TcgCardDef* def = nullptr;
+            bool foil = false, fa = false;
+            int atk = -1, hp = -1, maxHp = -1;
+            if (resolveZoomCard(def, foil, fa, atk, hp, maxHp) && def) {
+                return openExplicit({def->id, foil, fa}, atk, hp, maxHp);
+            }
+        }
+        return false;
+    }
+
+    // Non-duel screens: holding on the secondary inspector card opens full-screen inspection
+    if (x >= 38 && x < 38 + 546 && y >= 90 && y < 90 + 780) {
+        const TcgCardDef* def = nullptr;
+        bool foil = false, fa = false;
+        int atk = -1, hp = -1, maxHp = -1;
+        if (resolveZoomCard(def, foil, fa, atk, hp, maxHp) && def) {
+            return openExplicit({def->id, foil, fa}, atk, hp, maxHp);
+        }
+    }
+    return false;
+}
+
+bool TcgUi::handleSecondaryTouchEvent(int action, int x, int y) {
+    // action: 0 = Down, 1 = Move, 2 = Up/Cancel
+    if (zoomMode_ != CardZoomMode::Off) {
+        if (action == 0) {
+            secTouchDown_ = true;
+            return true;
+        }
+        if (action == 2) {
+            secTouchDown_ = false;
+            if (secTouchHoldTriggered_) {
+                // Lifting the finger right after triggering long-press keeps zoom open for reading
+                secTouchHoldTriggered_ = false;
+                return true;
+            }
+            zoomMode_ = CardZoomMode::Off;
+            hasExplicitZoomCard_ = false;
+            secDirtyPending_ = true;
+            return true;
+        }
+        return true;
+    }
+
+    if (action == 0) {
+        secTouchDown_ = true;
+        secTouchHoldTriggered_ = false;
+        secTouchHoldSec_ = 0.0f;
+        secTouchStartX_ = x;
+        secTouchStartY_ = y;
+        return false;
+    }
+    if (action == 1) {
+        if (secTouchDown_ && (std::abs(x - secTouchStartX_) > 24 || std::abs(y - secTouchStartY_) > 24)) {
+            secTouchDown_ = false;
+            secTouchHoldSec_ = 0.0f;
+        }
+        return false;
+    }
+    // Up / Cancel
+    const bool wasHold = secTouchHoldTriggered_;
+    secTouchDown_ = false;
+    secTouchHoldTriggered_ = false;
+    secTouchHoldSec_ = 0.0f;
+    if (wasHold) return true;
+    return handleSecondaryTouch(x, y, true);
 }
 
 bool TcgUi::handleSecondaryTouch(int x, int y, bool down) {

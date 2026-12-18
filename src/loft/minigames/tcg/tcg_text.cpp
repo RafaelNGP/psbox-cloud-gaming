@@ -19,6 +19,13 @@ struct Message {
 constexpr Message messages[] = {
 #include "loft/minigames/tcg/tcg_messages.inc"
 };
+constexpr bool messagesSorted() {
+    for (size_t i = 1; i < std::size(messages); ++i) {
+        if (!(messages[i - 1].source < messages[i].source)) return false;
+    }
+    return true;
+}
+static_assert(messagesSorted(), "tcg_messages.inc must remain strictly UTF-8 byte-sorted for std::lower_bound");
 
 struct Shortcut {
     std::string_view token;
