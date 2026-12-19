@@ -7,7 +7,7 @@
 
 #include "loft/loft_map.h"
 #include "loft/loft_types.h"
-#include "ui/app_ui.h"
+#include "ui/nav_input.h"
 #include "ui/canvas.h"
 
 namespace xc::loft {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
 
+#include "loft/minigames/arcade/arcade_media.h"
 #include "loft/loft_renderer.h"
 #include "loft/loft_text.h"
 #include "loft/minigames/kart/kart_tracks.h"
@@ -28,6 +29,11 @@
 #include "ui/pad_glyphs.h"
 
 namespace xc::loft {
+
+#ifdef XC_LOFT_STUDIO
+const ui::Image* studioImage(const std::string&);
+unsigned studioArtVersion();
+#endif
 
 namespace {
 
@@ -105,7 +111,12 @@ struct ClipGuard {
 // --- Embedded Sprite Decoder & Blitter --------------------------------------
 
 const ui::Image* getEmbeddedSprite(const std::string& name) {
+#ifdef XC_LOFT_STUDIO
+    if (auto* image = studioImage(name)) return image;
+#endif
+#ifndef XC_LOFT_STUDIO
     static std::mutex s_mutex;
+#endif
     static std::unordered_map<std::string, ui::Image> s_cache;
     static std::unordered_map<std::string, const EmbeddedSpriteEntry*> s_index;
     static bool s_indexReady = false;
@@ -113,7 +124,9 @@ const ui::Image* getEmbeddedSprite(const std::string& name) {
     static std::array<ui::Image, kAtlasCount> s_atlases;
     static std::array<bool, kAtlasCount> s_atlasLoaded{};
 
+#ifndef XC_LOFT_STUDIO
     std::lock_guard<std::mutex> lock(s_mutex);
+#endif
     if (!s_indexReady) {
         s_index.reserve(sizeof(kEmbeddedSprites) / sizeof(kEmbeddedSprites[0]));
         for (const auto& entry : kEmbeddedSprites) {
@@ -905,20 +918,21 @@ void drawRainWindowBackdrop(ui::Canvas& canvas, ui::Rect hole, float nowSeconds,
 }
 
 void drawTvWallScreenOverlay(ui::Canvas& canvas, const std::string& catalogId, ui::Rect dst, float nowSeconds, uint8_t alpha,
-                             const ui::Image* frame = nullptr) {
+                             const ui::Image* frame = nullptr, const ObjectAppearance* look = nullptr) {
     if (dst.w <= 16 || dst.h <= 12 || alpha == 0) return;
+    const auto* spec = findFurnitureSpec(catalogId);
     // Per-model inner screen ratios matching our 3 pixel-perfect TV masters
     int bx0 = (dst.w * 5) / 320;
     int by0 = (dst.h * 5) / 194;
     int bw  = std::max(8, (dst.w * 310) / 320);
     int bh  = std::max(6, (dst.h * 182) / 194);
-    if (catalogId == "tv_cinema") {
+    if (spec && spec->behavior.model == TvModel::Cinema) {
         // Stop cleanly above the integrated soundbar (screen is 10..310 x 10..182 in 320x222)
         bx0 = (dst.w * 10) / 320;
         by0 = (dst.h * 10) / 222;
         bw  = std::max(8, (dst.w * 300) / 320);
         bh  = std::max(6, (dst.h * 172) / 222);
-    } else if (catalogId == "tv_frame") {
+    } else if (spec && spec->behavior.model == TvModel::Gallery) {
         // Fit cleanly inside the thick mitered gallery frame (17..303 x 17..175 in 320x192)
         bx0 = (dst.w * 17) / 320;
         by0 = (dst.h * 17) / 192;
@@ -936,26 +950,27 @@ void drawTvWallScreenOverlay(ui::Canvas& canvas, const std::string& catalogId, u
     }
 
 
-    // Cool TV glow around screen & dark glowing dashboard inside screen
+    const TvEffects tv = look ? look->tv : spec ? spec->tv : TvEffects{};
+    nowSeconds *= tv.speed / 100.f;
     canvas.gradientV(bezel,
-                     applyAlpha(ui::rgba(12, 30, 62), alpha),
-                     applyAlpha(ui::rgba(22, 62, 110), alpha));
+                     applyAlpha(tv.top, alpha),
+                     applyAlpha(tv.bottom, alpha));
 
     // Gentle animated aurora wave + PSBox equalizer bars (proportional across all scales)
     const int waveY = bezel.y + (bezel.h * 2) / 3;
-    const int segs = 10;
+    const int segs = std::clamp(tv.bars, 1, std::max(1, bezel.w / 2));
     const int segW = std::max(2, bezel.w / segs);
     const int padBar = std::max(1, segW / 6);
-    for (int i = 0; i < segs; ++i) {
+    for (int i = 0; tv.equalizer && i < segs; ++i) {
         const float pulse = 0.5f + 0.5f * std::sin(nowSeconds * 2.4f + static_cast<float>(i) * 0.7f);
-        const int barH = std::max(2, static_cast<int>(bezel.h * (0.14f + 0.24f * pulse)));
-        const ui::Color col = (i % 3 == 0) ? ui::rgba(56, 189, 248, 175)
-                            : ((i % 3 == 1) ? ui::rgba(34, 197, 94, 165) : ui::rgba(129, 140, 248, 175));
+        const int barH = std::max(2, static_cast<int>(bezel.h * (0.14f + 0.24f * pulse * (tv.amplitude / 100.f))));
+        const ui::Color col = (i % 3 == 0) ? ui::withAlpha(tv.bar1, 175)
+                            : ((i % 3 == 1) ? ui::withAlpha(tv.bar2, 165) : ui::withAlpha(tv.bar3, 175));
         canvas.fillRect({bezel.x + i * segW + padBar, waveY - barH, std::max(1, segW - padBar * 2), barH},
                         applyAlpha(col, alpha), 1);
     }
     // Cute live system clock (HH:MM) centered below the soundwaves!
-    if (bezel.w >= 44 && bezel.h >= 28) {
+    if (tv.clock && bezel.w >= 44 && bezel.h >= 28) {
         std::time_t nowT = std::time(nullptr);
         std::tm localTm{};
 #if defined(_WIN32)
@@ -1008,23 +1023,27 @@ void drawTvWallScreenOverlay(ui::Canvas& canvas, const std::string& catalogId, u
         drawDigit(curX, digits[2]); curX += dw + dGap;
         drawDigit(curX, digits[3]);
     }
-    const int cardW = std::max(8, bezel.w / 3);
-    const int cardH = std::max(5, bezel.h / 4);
-    canvas.fillRect({bezel.x + (bezel.w - cardW) / 2, bezel.y + bezel.h / 5, cardW, cardH},
-                    applyAlpha(ui::rgba(56, 189, 248, 130), alpha), 2);
-    canvas.strokeRect({bezel.x + (bezel.w - cardW) / 2, bezel.y + bezel.h / 5, cardW, cardH},
-                      applyAlpha(ui::rgba(186, 230, 253, 210), alpha), 1, 2);
+    if (tv.badge) {
+        const int cardW = std::max(8, bezel.w / 3);
+        const int cardH = std::max(5, bezel.h / 4);
+        canvas.fillRect({bezel.x + (bezel.w - cardW) / 2, bezel.y + bezel.h / 5, cardW, cardH},
+                        applyAlpha(ui::rgba(56, 189, 248, 130), alpha), 2);
+        canvas.strokeRect({bezel.x + (bezel.w - cardW) / 2, bezel.y + bezel.h / 5, cardW, cardH},
+                          applyAlpha(ui::rgba(186, 230, 253, 210), alpha), 1, 2);
+    }
 
-    // Subtle concept-art emerald/cyan ambient LED underglow strip beneath TV rim + power LED
-    const int glowW = std::max(8, (dst.w * 86) / 100);
-    const int glowH = std::max(2, dst.h / 32);
-    canvas.fillRect({dst.x + (dst.w - glowW) / 2, dst.y + dst.h, glowW, glowH},
-                    applyAlpha(ui::rgba(34, 211, 153, 135), alpha), 1);
-    const int ledSz = std::max(2, bezel.h / 32);
-    canvas.fillRect({bezel.x + bezel.w - std::max(6, bezel.w / 18),
-                     bezel.y + bezel.h + 1,
-                     ledSz + 1, ledSz},
-                    applyAlpha(ui::rgba(34, 197, 94), alpha));
+    if (tv.strip && tv.stripOpacity > 0) {
+        const int glowW = std::max(1, (dst.w * tv.stripWidth) / 100);
+        const int glowH = std::max(1, (std::max(2, dst.h / 32) * tv.stripHeight + 50) / 100);
+        canvas.fillRect({dst.x + (dst.w - glowW) / 2, dst.y + dst.h + tv.stripOffset, glowW, glowH},
+                        applyAlpha(ui::withAlpha(tv.stripColor, tv.stripOpacity), alpha), 1);
+    }
+    if (tv.led) {
+        const int ledSz = std::max(2, bezel.h / 32);
+        canvas.fillRect({bezel.x + bezel.w - std::max(6, bezel.w / 18),
+                         bezel.y + bezel.h + 1, ledSz + 1, ledSz},
+                        applyAlpha(tv.ledColor, alpha));
+    }
 }
 
 struct RgbTriplet {
@@ -1174,7 +1193,11 @@ void applyDynamicLighting(ui::Canvas& canvas,
     const int gw = (rw + kStep - 1) / kStep + 1;
     const int gh = (rh + kStep - 1) / kStep + 1;
 
+#ifdef XC_LOFT_STUDIO
+    static std::vector<LightNode> s_grid;
+#else
     thread_local std::vector<LightNode> s_grid;
+#endif
     const size_t needed = static_cast<size_t>(gw) * static_cast<size_t>(gh);
     if (s_grid.size() < needed) s_grid.resize(needed);
 
@@ -1972,6 +1995,8 @@ void drawInteractionBalloon(ui::Canvas& canvas,
 // Resolve 4-direction sprite key & horizontal flip for sofas and rotatable backrest chairs.
 std::string resolveFurnitureSpriteKey(const std::string& id, int rot, bool& outFlipX) {
     outFlipX = false;
+    if (auto* spec = findFurnitureSpec(id); spec && !spec->behavior.sprite.empty())
+        return spec->behavior.sprite;
     if (isSofaId(id)) {
         const std::string base = (id == "sofa") ? "sofa_navy" : id;
         const int r = ((rot % 4) + 4) % 4;
@@ -2091,6 +2116,7 @@ const ui::Image* getTintedFurnitureSprite(const std::string& catalogId,
                                           const std::string& spriteKey,
                                           ui::Color primaryColor,
                                           ui::Color secondaryColor) {
+    if (catalogId.starts_with("cab_")) return arcade::requestImage(arcadeRecord(catalogId)["cabinet"].str());
     const ui::Image* base = getEmbeddedSprite(spriteKey);
     if (!base) return nullptr;
     if (catalogId == "lamp_neon") return base; // primaryColor drives the LED tube & room light
@@ -2102,6 +2128,13 @@ const ui::Image* getTintedFurnitureSprite(const std::string& catalogId,
     if (!m1 && !m2 && !rugFallback) return base;
 
     static std::unordered_map<std::string, ui::Image> s_tintCache;
+#ifdef XC_LOFT_STUDIO
+    static unsigned version = 0;
+    if (version != studioArtVersion()) {
+        version = studioArtVersion();
+        s_tintCache.clear();
+    }
+#endif
     if (s_tintCache.size() > 256) {
         s_tintCache.clear();
     }
@@ -2134,6 +2167,13 @@ const ui::Image* getRotatedRugSprite(const ui::Image* src,
     if ((r % 2) == 0) return src;
 
     static std::unordered_map<std::string, ui::Image> s_rotRugCache;
+#ifdef XC_LOFT_STUDIO
+    static unsigned version = 0;
+    if (version != studioArtVersion()) {
+        version = studioArtVersion();
+        s_rotRugCache.clear();
+    }
+#endif
     if (s_rotRugCache.size() > 64) {
         s_rotRugCache.clear();
     }
@@ -2633,7 +2673,9 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
     const ui::Image* spr = nullptr;
     if (item.usesLeft > 0 && (id == "food_pizza" || id == "food_cake" || id == "food_choco" || id == "food_bread"))
         spr = getEmbeddedSprite(id + "_" + std::to_string(item.usesLeft));
-    if (!spr) spr = getTintedFurnitureSprite(id, spriteKey, item.primaryColor, item.secondaryColor);
+    if (!spr) spr = getTintedFurnitureSprite(id, spriteKey,
+        item.appearance ? item.appearance->primary : item.primaryColor,
+        item.appearance ? item.appearance->secondary : item.secondaryColor);
     if (!spr) {
         // Clean fallback for any non-sprite item
         canvas.fillRect({screenX + 4, baseY + 4, std::max(4, footW - 8), std::max(4, footH - 8)},
@@ -2747,12 +2789,12 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
         const int dstW = std::max(tilePx, static_cast<int>(std::round(3.8125f * tilePx)));
         const int dstH = std::max(tilePx, (dstW * spr->h) / std::max(1, spr->w));
         const int dstX = screenX + (footW - dstW) / 2;
-        const float botOffsetTiles = (id == "tv_cinema") ? 0.84f : 0.74f;
+        const float botOffsetTiles = (spec && spec->behavior.model == TvModel::Cinema) ? 0.84f : 0.74f;
         const int dstBotY = screenY + static_cast<int>(std::round(botOffsetTiles * tilePx));
         dst = {dstX, dstBotY - dstH, dstW, dstH};
         drawScaledImage(canvas, *spr, dst, alpha, false);
         if (item.usesLeft > 0 || tvFrame) {
-            drawTvWallScreenOverlay(canvas, id, dst, nowSeconds, alpha, tvFrame);
+            drawTvWallScreenOverlay(canvas, id, dst, nowSeconds, alpha, tvFrame, item.appearance.get());
         }
         if (fonts && tvChannel) {
             constexpr int textSize = 24;
@@ -2795,6 +2837,12 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
                 }
             }
         }
+    } else if (id.starts_with("cab_")) {
+        const int width = tilePx * 7 / 4;
+        const int height = width * 3 / 2;
+        dst = {screenX + (footW - width) / 2, footBotY - height - tilePx / 8, width, height};
+        drawScaledImage(canvas, *spr, dst, alpha);
+        return;
     } else if (id == "arcade_kart") {
         // Compact PSBox Kart arcade (~48 x 92 world px): controls at waist/hands, screen at avatar eye level!
         const float maxW = 1.625f * tilePx; // 52 world px max
@@ -3925,7 +3973,7 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
         const FurnitureSpec* spec = findFurnitureSpec(it.catalogId);
         if (spec && spec->placement == PlacementType::Window) {
             const bool tvFocused = &it == focusedTv;
-            const ui::Image* attachedFrame = isWallTvId(it.catalogId) && it.usesLeft > 0 ? tvFrame : nullptr;
+            const ui::Image* attachedFrame = spec->behavior.powered(it) ? tvFrame : nullptr;
             drawPlacedFurniture(canvas, &fonts, it, map, activeStyle,
                                 worldToScreenX(static_cast<float>(it.tx * kTileSize)),
                                 worldToScreenY(static_cast<float>(it.ty * kTileSize)),
@@ -4084,6 +4132,11 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
                     static_cast<int>(std::round(chairSeatShiftXWorldPx(seatItem->catalogId, player.facing()) * effZoom));
         avScreenY = (sRect.y + sRect.h) -
                     static_cast<int>(std::round(stoolSeatLiftWorldPx(seatItem->catalogId, player.facing()) * effZoom));
+#ifdef XC_LOFT_STUDIO
+        // Single seats align to sprite pixels instead of the avatar's world point.
+        extern void studioSeatOffset(const PlacedItem&, int&, int&);
+        studioSeatOffset(*seatItem, avScreenX, avScreenY);
+#endif
         // Optional foreground armrest overlay (<spriteKey>_fg) drawn OVER the seated avatar when avatar is in front
         if (avatarSubLayer >= 0) {
             const ui::Image* fgSpr = getTintedFurnitureSprite(
@@ -4104,34 +4157,39 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
         lights.reserve(16);
         shadowLights.reserve(16);
         for (const PlacedItem& it : items) {
-            if (isWallTvId(it.catalogId)) {
+            const FurnitureSpec* spec = findFurnitureSpec(it.catalogId);
+            if (!spec) continue;
+            if (spec->behavior.wall()) {
+                const auto& tv = it.appearance ? it.appearance->tv : spec->tv;
+                if (!tv.ambient || tv.intensity == 0) continue;
                 if (it.usesLeft > 0) {
                     const auto dims = rotatedItemDims(it.catalogId, it.rot);
                     const float wx = (static_cast<float>(it.tx) + dims.first * 0.5f) * kTileSize;
                     const float wy = (static_cast<float>(it.ty) - 0.3f) * kTileSize;
-                    const float rad = std::max(static_cast<float>(tilePx) * 3.8f, 155.0f * effZoom * 2.05f);
+                    const float rad = std::max(1.f, tv.radius * effZoom * 2.05f);
                     const float lx = static_cast<float>(worldToScreenX(wx));
                     const float ly = static_cast<float>(worldToScreenY(wy));
-                    lights.push_back({lx, ly, rad, 56, 189, 248, 185.0f / 255.0f});
-                    shadowLights.push_back({lx, ly, rad * 1.15f, 0.72f});
+                    lights.push_back({lx, ly, rad, rOf(tv.lightColor), gOf(tv.lightColor),
+                                      bOf(tv.lightColor), tv.intensity / 255.f});
+                    shadowLights.push_back({lx, ly, rad * 1.15f, 0.72f * (tv.intensity / 185.f)});
                 }
                 continue;
             }
-            const FurnitureSpec* spec = findFurnitureSpec(it.catalogId);
-            if (!spec || !spec->light.enabled) continue;
+            const auto& light = it.appearance ? it.appearance->light : spec->light;
+            if (!light.enabled) continue;
             const auto dims = rotatedItemDims(it.catalogId, it.rot);
             const float wx = (static_cast<float>(it.tx) + dims.first * 0.5f) * kTileSize;
             float wy = (static_cast<float>(it.ty) + dims.second * 0.5f) * kTileSize;
             float rad = std::max(static_cast<float>(tilePx) * 3.6f,
-                                 static_cast<float>(spec->light.radiusPx) * effZoom * 1.95f);
-            float intens = static_cast<float>(ui::alphaOf(spec->light.tint)) / 255.0f;
-            uint8_t lr = rOf(spec->light.tint);
-            uint8_t lg = gOf(spec->light.tint);
-            uint8_t lb = bOf(spec->light.tint);
+                                 static_cast<float>(light.radiusPx) * effZoom * 1.95f);
+            float intens = static_cast<float>(ui::alphaOf(light.tint)) / 255.0f;
+            uint8_t lr = rOf(light.tint);
+            uint8_t lg = gOf(light.tint);
+            uint8_t lb = bOf(light.tint);
 
             if (it.catalogId == "lamp_neon") {
                 RgbTriplet mainC{}, topC{};
-                resolveNeonLampColors(it.primaryColor, nowSeconds, mainC, topC);
+                resolveNeonLampColors(it.appearance ? it.appearance->primary : it.primaryColor, nowSeconds, mainC, topC);
                 lr = mainC.r;
                 lg = mainC.g;
                 lb = mainC.b;
@@ -4141,8 +4199,8 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
                 const float lx = static_cast<float>(worldToScreenX(wx));
                 const float lyLow = static_cast<float>(worldToScreenY(baseWy - 10.0f));
                 const float lyHigh = static_cast<float>(worldToScreenY(baseWy - 48.0f));
-                const float radFloor = static_cast<float>(spec->light.radiusPx) * effZoom * 1.95f;
-                const float radWall = static_cast<float>(spec->light.radiusPx) * effZoom * 1.75f;
+                const float radFloor = static_cast<float>(light.radiusPx) * effZoom * 1.95f;
+                const float radWall = static_cast<float>(light.radiusPx) * effZoom * 1.75f;
                 lights.push_back({lx, lyLow, radFloor, lr, lg, lb, 0.96f});
                 lights.push_back({lx, lyHigh, radWall, lr, lg, lb, 0.90f});
                 shadowLights.push_back({lx, static_cast<float>(worldToScreenY(baseWy - 26.0f)), radFloor * 1.15f, 1.15f});
@@ -4332,5 +4390,13 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
         }
     }
 }
+
+#ifdef XC_LOFT_STUDIO
+std::string studioSprite(const std::string& id, int rot, bool& flip) {
+    return resolveFurnitureSpriteKey(id, rot, flip);
+}
+const ui::Image* studioOriginal(const std::string& key) { return getEmbeddedSprite(key); }
+bool studioEmissive(const std::string& id) { return furnitureSecondaryIsEmissive(id); }
+#endif
 
 } // namespace xc::loft

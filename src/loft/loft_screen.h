@@ -17,6 +17,7 @@
 #include "loft/loft_renderer.h"
 #include "loft/loft_types.h"
 #include "loft/minigames/cards/poker_ui.h"
+#include "loft/minigames/arcade/arcade_game.h"
 #include "loft/minigames/cards/uno_engine.h"
 #include "loft/minigames/kart/kart_ui.h"
 #include "loft/minigames/tcg/tcg_ui.h"
@@ -47,7 +48,8 @@ public:
         TcgGame,
         Feedback,
         DailyWheel,
-        RackTv
+        RackTv,
+        ArcadeGame
     };
 
     enum class DailySpinPhase {
@@ -130,7 +132,7 @@ public:
     bool isFullFrameMinigame() const {
         if (compact43_) return false; // All 4 minigames render natively in 4:3 on compact DS displays!
         if (mode_ == Mode::TcgGame) return !tcgUi_.isSupportOnly() && tcgUi_.needsFullFrame169();
-        return mode_ == Mode::KartGame || mode_ == Mode::UnoGame ||
+        return mode_ == Mode::ArcadeGame || mode_ == Mode::KartGame || mode_ == Mode::UnoGame ||
                mode_ == Mode::PokerGame;
     }
     void fillMinigameJson(json::Value& out) const;
@@ -156,7 +158,7 @@ public:
     bool loftFriendsVisible() const {
         return mode_ == Mode::Multiplayer && loftRoomForm_ == LoftRoomForm::None && loftRoomCode_.empty();
     }
-    void setLoftRoomStatus(std::string code, bool hosting, std::string error = {});
+    void setLoftRoomStatus(std::string code, bool hosting, std::string error = {}, bool privateRoomActive = false);
     void setLoftGuestRoom(const json::Value& room);
     void setLoftGuestTvFrame(ui::Image frame) { loftGuestTvFrame_ = std::move(frame); }
     bool isVisitingLoftRoom() const { return loftGuestMap_.has_value(); }
@@ -235,6 +237,8 @@ public:
     void showToast(const std::string& msg, uint64_t durationMs = 3500);
 
     // Direct helpers for unit/selftest verification
+    bool atMultiplayerDoor(const LoftMap& room, const LoftAvatar& avatar) const;
+    bool openRoomGame(std::string_view game);
     bool interactNearest();
     const PlacedItem* rackConsoleForTv(const PlacedItem& tv) const;
     bool openRackTv(const PlacedItem& tv);
@@ -368,6 +372,14 @@ private:
     float kartMatchElapsedSec_ = 0.0f;
     float tcgMatchElapsedSec_ = 0.0f;
     kart::KartUi kartUi_;
+    std::optional<arcade::Game> arcadeGame_;
+    json::Value arcadeVersion_;
+    arcade::Input arcadeInput_;
+    std::optional<uint64_t> arcadeMoveFinger_, arcadeFireFinger_;
+    int arcadeTouchDirection_ = 0;
+    float arcadeTicks_ = 0;
+    void renderArcade(ui::Canvas& canvas);
+    void arcadeAccept();
     tcg::TcgUi tcgUi_;
 
     std::string profilePath_;
@@ -406,6 +418,7 @@ private:
     bool roomTvChannelInputHeld_ = false;
     ui::Image tvFrame_;
     std::string loftRoomCode_;
+    bool privateLoftRoomActive_ = false;
     std::string loftRoomDraft_;
     std::string loftRoomError_;
     bool loftRoomHosting_ = false;
@@ -557,7 +570,7 @@ private:
     int modalCanvasW() const { return dualScreen_ ? 1280 : 1920; }
     int modalCanvasH() const { return dualScreen_ ? 960 : 1080; }
     bool isNonSupportMinigame() const {
-        return mode_ == Mode::UnoGame || mode_ == Mode::PokerGame || mode_ == Mode::KartGame ||
+        return mode_ == Mode::ArcadeGame || mode_ == Mode::UnoGame || mode_ == Mode::PokerGame || mode_ == Mode::KartGame ||
                (mode_ == Mode::TcgGame && !tcgUi_.isSupportOnly());
     }
 
