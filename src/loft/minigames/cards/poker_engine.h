@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "loft/loft_types.h"
+#include "util/json.h"
 
 namespace xc::loft::cards {
 
@@ -198,6 +199,15 @@ public:
                        const std::string& humanName = "Player",
                        const xc::loft::AvatarConfig* humanAvatar = nullptr);
     void startCustomMatch(const PokerTableConfig& config);
+    // One authoritative engine per casual table. A client receives a read-only
+    // projection containing public information and, at most, its own pocket.
+    void startCasualMatch();
+    bool setController(int index, PokerSeatType type, const std::string& name = {},
+                       const AvatarConfig* avatar = nullptr);
+    void finishCasualMatch();
+    json::Value casualView(int viewerSeat) const;
+    bool loadCasualView(const json::Value& view);
+
     bool startNextHand(); // Valid when street_ is Showdown or HandOver; returns false if MatchOver
 
     // Action submission (unified entry point for local & remote Human seats)
@@ -240,6 +250,7 @@ public:
     const std::vector<PokerCard>& communityCards() const { return communityCards_; }
     const std::vector<PokerSidePot>& liveSidePots() const;
     const PokerHandResult& lastHandResult() const { return lastHandResult_; }
+    const std::vector<std::string>& recentActions() const { return recentActions_; }
     const std::string& statusMessage() const { return statusMessage_; }
 
     // Gold win reward query (returns kMinigameWinGold once when local human wins match)
@@ -256,6 +267,9 @@ public:
     void setForcedDeckForNextHand(std::vector<PokerCard> drawOrderBackToTop);
 
 private:
+    struct EmptyView {};
+    explicit PokerEngine(EmptyView) {}
+    void initializeMatch(const PokerTableConfig& config, bool casual);
     bool applyActionInternal(int seatIndex, const PokerAction& action);
     void dealCurrentHand();
     void postBlinds();
@@ -275,6 +289,8 @@ private:
     PokerCard drawCard();
     std::vector<PokerSidePot> computeSidePots(int* outRefundSeat, int* outRefundAmount) const;
 
+    bool casual_ = false;
+    bool viewOnly_ = false;
     uint32_t rngState_ = 0x50534258u;
     PokerTableConfig tableConfig_;
     std::vector<PokerSeat> seats_;
@@ -301,6 +317,7 @@ private:
     std::vector<PokerCard> communityCards_;
     mutable std::vector<PokerSidePot> cachedSidePots_;
     PokerHandResult lastHandResult_;
+    std::vector<std::string> recentActions_;
     std::string statusMessage_;
 
     int pendingWinGold_ = 0;

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <random>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -246,7 +247,8 @@ struct PokerLayout {
     ui::Rect newMatchBtn;
     ui::Rect exitCornerBtn;
 
-    explicit PokerLayout(int cw, int ch, bool compact43 = false, bool dualScreen = false) {
+    bool corners;
+    explicit PokerLayout(int cw, int ch, bool compact43 = false, bool dualScreen = false, bool casual = false) : corners(casual) {
         if (compact43 && cw >= 1920) {
             box = {240, 0, 1440, ch};
         } else {
@@ -257,11 +259,15 @@ struct PokerLayout {
                                  : std::min(1700, box.w - 180);
         const int th = (compact43 && dualScreen) ? 682 : (compact43 ? 564 : 572);
         tableRect = {box.x + (box.w - tw) / 2, compact43 ? 190 : 176, tw, th};
-        const int tableCy = tableRect.y + tableRect.h / 2;
 
-        const int ccW = (compact43 && dualScreen) ? 132 : (compact43 ? 120 : 136);
-        const int ccH = (compact43 && dualScreen) ? 184 : (compact43 ? 168 : 190);
-        const int ccGap = (compact43 && dualScreen) ? 16 : (compact43 ? 14 : 19);
+
+        if (casual) {
+            tableRect = {box.x + 24, 108, box.w - 48, dualScreen ? ch - 138 : 636};
+        }
+        const int tableCy = tableRect.y + tableRect.h / 2 - (casual && !dualScreen ? 24 : 0);
+        const int ccW = compact43 ? (dualScreen ? 162 : 132) : 164;
+        const int ccH = ccW * 7 / 5;
+        const int ccGap = 12;
         const int shoeW = compact43 ? 98 : 116;
         const int shoeH = compact43 ? 138 : 162;
         const int shoeGap = compact43 ? 22 : 34;
@@ -302,6 +308,12 @@ struct PokerLayout {
     }
 
     ui::Rect seatPod(int seatIdx, int numSeats) const {
+        if (corners) {
+            const int w = box.w < 1600 ? 256 : 282;
+            const int margin = box.w < 1600 ? 32 : 116;
+            return {seatIdx == 1 || seatIdx == 2 ? box.x + margin : box.x + box.w - margin - w,
+                    seatIdx == 2 || seatIdx == 3 ? tableRect.y - 50 : tableRect.y + tableRect.h - 104, w, 156};
+        }
         const int sideY = tableRect.y + (tableRect.h - 156) / 2;
         const int topY = tableRect.y - 128;
         const int sideW = (box.w < 1600) ? 236 : 256;
@@ -338,6 +350,11 @@ struct PokerLayout {
     ui::Rect betChipPos(int seatIdx, int numSeats) const {
         const int cx = box.x + box.w / 2;
         const int cardsY = communityCards[0].y;
+        if (corners) {
+            const auto pod = seatPod(seatIdx, numSeats);
+            return {pod.x < cx ? pod.x + pod.w + 24 : pod.x - 164,
+                    pod.y + (pod.y < tableRect.y ? 113 : 10), 140, 34};
+        }
         if (seatIdx == 0) return {cx - 70, tableRect.y + tableRect.h - 55, 140, 34};
         const auto pod = seatPod(seatIdx, numSeats);
         if (pod.y < tableRect.y)
@@ -369,8 +386,8 @@ void drawStepperKey(ui::Canvas& c, const ui::Fonts& fonts, ui::Rect r,
 
 namespace {
 
-std::string pokerStatusText(const PokerEngine& engine) {
-    std::string text = engine.statusMessage();
+std::string pokerStatusText(const PokerEngine& engine, std::string text = {}) {
+    if (text.empty()) text = engine.statusMessage();
     size_t start = 0;
     for (const auto& seat : engine.seats()) {
         if (text.starts_with(seat.displayName + " "))
@@ -397,13 +414,93 @@ std::string pokerStatusText(const PokerEngine& engine) {
 
 } // namespace
 
+bool PokerUi::canAct() const {
+    return engine_.isWaitingForHuman() && (!casual_ ||
+           engine_.currentSeat() == engine_.tableConfig().localHumanSeatIndex);
+}
+
+bool PokerUi::watching() const {
+    return casual_ && engine_.tableConfig().localHumanSeatIndex < 0;
+}
+
+bool PokerUi::setCasualView(const json::Value& view, std::function<void(PokerAction)> submit) {
+    const int previous = casual_ ? engine_.tableConfig().localHumanSeatIndex : -1;
+    if (!engine_.loadCasualView(view)) return false;
+    for (int i=0; i<4; ++i) ranks_[i] = int(view["ranks"][i].asInt());
+    const int local = engine_.tableConfig().localHumanSeatIndex;
+    if (!casual_) chipHand_ = -1;
+    if (!casual_ || previous != local) {
+        audioHand_ = 0;
+        audioBoardSize_ = 0;
+        lastSyncedSeat_ = lastSyncedHand_ = -1;
+        exitRequested_ = betDrawerOpen_ = exitSelected_ = false;
+        dialog_ = previous >= 0 && local < 0 && !engine_.isMatchOver() &&
+                  previous < engine_.numSeats() && engine_.seat(previous).eliminated
+                    ? Dialog::Eliminated : Dialog::None;
+    }
+    started_ = casual_ = true;
+    recording_ = false;
+    submit_ = std::move(submit);
+    rebuildAvatarCache();
+    syncTurnDefaults();
+    return true;
+}
+
+void PokerUi::clearCasualView() {
+    if (!casual_) return;
+    casual_ = started_ = exitRequested_ = betDrawerOpen_ = ready = false;
+    submit_ = {};
+    dialog_ = Dialog::None;
+    nextHandSeconds = 0;
+    spectators.clear();
+    absent.fill(false);
+    engine_ = PokerEngine{};
+}
+
+void PokerUi::requestExit() {
+    if (!casual_ || watching() || engine_.isMatchOver()) {
+        exitRequested_ = true;
+        return;
+    }
+    dialog_ = Dialog::Exit;
+    exitSelected_ = false;
+}
+
+static ui::Rect pokerDialogButton(int width, int height, bool exit) {
+    return {width / 2 + (exit ? 12 : -256), height / 2 + 12, 244, 62};
+}
+
+bool PokerUi::dialogPointer(int x, int y, int width, int height) {
+    if (pointInRect(x, y, pokerDialogButton(width, height, true))) {
+        exitRequested_ = true;
+        dialog_ = Dialog::None;
+    } else if (pointInRect(x, y, pokerDialogButton(width, height, false))) {
+        dialog_ = Dialog::None;
+    }
+    return true;
+}
+
+void PokerUi::drawDialog(ui::Canvas& canvas, const ui::Fonts& fonts) const {
+    const int w = canvas.width(), h = canvas.height();
+    canvas.fillRect({0, 0, w, h}, ui::rgba(0, 0, 0, 160));
+    const ui::Rect panel{w / 2 - 290, h / 2 - 110, 580, 220};
+    canvas.fillRect(panel, ui::rgba(14, 29, 27), 24);
+    canvas.strokeRect(panel, kGoldBorder, 2, 24);
+    const bool eliminated = dialog_ == Dialog::Eliminated;
+    const auto title = loftText(eliminated ? "Eliminado" : "Sair da partida?");
+    fonts.bold.draw(canvas, title, (w - fonts.bold.measure(title, 32)) / 2, panel.y + 38, 32, kTextPrimary);
+    drawStepperKey(canvas, fonts, pokerDialogButton(w, h, false),
+                   loftText(eliminated ? "Assistir" : "Cancelar"), true, !exitSelected_);
+    drawStepperKey(canvas, fonts, pokerDialogButton(w, h, true), loftText("Sair"), true, exitSelected_);
+}
+
 void PokerUi::setBetDrawerOpen(bool open) {
     if (!open) {
         betDrawerOpen_ = false;
         focusIdx_ = static_cast<int>(FocusTarget::BetRaise);
         return;
     }
-    if (!engine_.isWaitingForHuman()) return;
+    if (!canAct()) return;
     const LegalPokerActions la = engine_.legalActions(engine_.currentSeat());
     if (la.canBet || la.canRaise) {
         betDrawerOpen_ = true;
@@ -425,6 +522,7 @@ void PokerUi::startRematchFromCurrentSeats() {
 void PokerUi::startNewMatch(const AvatarConfig& humanAvatar,
                             const std::string& humanName,
                             uint32_t seed) {
+    clearCasualView();
     const uint32_t serverSeed = beginVerifiedMatch ? beginVerifiedMatch() : 0;
     recording_ = serverSeed != 0;
     humanActedInMatch_ = false;
@@ -446,6 +544,10 @@ void PokerUi::startNewMatch(const AvatarConfig& humanAvatar,
 }
 
 void PokerUi::recordAction(int seat, PokerAction action) {
+    if (casual_) {
+        if (canAct() && submit_) submit_(action);
+        return;
+    }
     if (engine_.submitAction(seat, action)) {
         if (recording_) {
             replayMoves_.push_back(action);
@@ -460,9 +562,18 @@ void PokerUi::recordAction(int seat, PokerAction action) {
 void PokerUi::rebuildAvatarCache() {
     const int n = std::min<int>(engine_.numSeats(), static_cast<int>(seatAvatars_.size()));
     for (int i = 0; i < n; ++i) {
-        seatAvatars_[static_cast<std::size_t>(i)] = engine_.seat(i).avatarConfig;
+        if (cachedAvatars_[i].w > 0 && seatAvatars_[i] == engine_.seat(i).avatarConfig &&
+            greyed_[i] == absent[i]) continue;
+        greyed_[i] = absent[i];
+        seatAvatars_[i] = engine_.seat(i).avatarConfig;
         cachedAvatars_[static_cast<std::size_t>(i)] =
             LoftRenderer::renderAvatarSprite(seatAvatars_[static_cast<std::size_t>(i)], Facing::Down, 64);
+        if (greyed_[i]) {
+            for (auto& px : cachedAvatars_[i].px) {
+                const uint8_t tone = ((px & 255u) + ((px >> 8) & 255u) + ((px >> 16) & 255u)) / 3u;
+                px = ui::rgba(tone, tone, tone, ui::alphaOf(px));
+            }
+        }
     }
 }
 
@@ -479,7 +590,8 @@ void PokerUi::syncTurnDefaults() {
         return;
     }
 
-    if (!engine_.isWaitingForHuman()) {
+    if (!canAct()) {
+        lastSyncedSeat_ = -1;
         betDrawerOpen_ = false;
         return;
     }
@@ -507,14 +619,14 @@ void PokerUi::syncTurnDefaults() {
 }
 
 void PokerUi::adjustRaiseTarget(int delta) {
-    if (!engine_.isWaitingForHuman()) return;
+    if (!canAct()) return;
     const LegalPokerActions la = engine_.legalActions(engine_.currentSeat());
     if (!la.canBet && !la.canRaise) return;
     raiseTarget_ = std::clamp(raiseTarget_ + delta, la.minBetOrRaiseTo, la.maxBetOrRaiseTo);
 }
 
 bool PokerUi::submitCurrentBetOrRaise() {
-    if (!engine_.isWaitingForHuman()) return false;
+    if (!canAct()) return false;
     const int seat = engine_.currentSeat();
     const LegalPokerActions la = engine_.legalActions(seat);
     if (la.canBet) {
@@ -543,10 +655,12 @@ bool PokerUi::submitCurrentBetOrRaise() {
 bool PokerUi::executeFocusedAction() {
     if (engine_.isHandOver()) {
         if (focusIdx_ == static_cast<int>(FocusTarget::ExitToLoft)) {
-            exitRequested_ = true;
+            requestExit();
             return true;
         }
-        if (engine_.isMatchOver()) {
+        if (casual_) {
+            if (!ready && !watching() && submit_) submit_({PokerActionType::NextHand, 0});
+        } else if (engine_.isMatchOver()) {
             startRematchFromCurrentSeats();
         } else {
             if (engine_.startNextHand() && recording_) {
@@ -558,7 +672,7 @@ bool PokerUi::executeFocusedAction() {
         return true;
     }
 
-    if (!engine_.isWaitingForHuman()) {
+    if (!canAct()) {
         return false;
     }
 
@@ -676,10 +790,53 @@ media::CardAudioEvents PokerUi::takeAudioEvents() {
     return {.active = true, .draw = dealt, .place = placed};
 }
 
+void PokerUi::updatePotChips(float dt) {
+    // Cosmetic randomness stays independent of the deck and bot decisions.
+    static thread_local std::mt19937 rng{std::random_device{}()};
+    const bool newHand = chipHand_ != engine_.handNumber();
+    if (newHand) {
+        potChips_.clear();
+        committed_.fill(0);
+        chipHand_ = engine_.handNumber();
+    }
+    for (auto& chip : potChips_) chip.remaining = std::max(0.f, chip.remaining - dt);
+    for (int seat = 0; seat < engine_.numSeats(); ++seat) {
+        const int paid = engine_.seat(seat).totalCommittedThisHand;
+        const int added = paid - committed_[seat];
+        committed_[seat] = paid;
+        if (added <= 0) continue;
+        const int count = added >= 100 ? 3 : added >= 20 ? 2 : 1;
+        for (int j = 0; j < count; ++j) {
+            PotChip chip{seat, 0, 0, int(rng()%3), casual_ ? 0.33f + j*0.045f : 0.f};
+            // A few random candidates keep stacks spread out even on a busy table.
+            int best = -1;
+            for (int attempt = 0; attempt < 10; ++attempt) {
+                const int x = std::uniform_int_distribution<int>(-228,228)(rng);
+                const int y = std::uniform_int_distribution<int>(-42,42)(rng);
+                int distance = 48*48;
+                for (const auto& other : potChips_) {
+                    const int dx = x-other.x, dy = y-other.y;
+                    distance = std::min(distance, dx*dx + dy*dy);
+                }
+                if (distance > best) {
+                    best = distance;
+                    chip.x = x;
+                    chip.y = y;
+                }
+                if (best == 48*48) break;
+            }
+            potChips_.push_back(chip);
+        }
+    }
+}
+
 void PokerUi::update(float dtSeconds) {
     if (!started_) return;
+    const float dt = std::max(0.f, dtSeconds);
+    pulse_ = std::fmod(pulse_ + dt * 5.f, 6.283185f);
+    updatePotChips(dt);
     if (cachedAvatars_[0].w == 0) rebuildAvatarCache();
-    if (!engine_.isHandOver() && engine_.isWaitingForBot()) {
+    if (!casual_ && !engine_.isHandOver() && engine_.isWaitingForBot()) {
         botThinkTimer_ += std::max(0.0f, dtSeconds);
         while (botThinkTimer_ >= kBotStepIntervalSec && !engine_.isHandOver() && engine_.isWaitingForBot()) {
             botThinkTimer_ -= kBotStepIntervalSec;
@@ -697,23 +854,33 @@ void PokerUi::update(float dtSeconds) {
 void PokerUi::handleInput(const ui::NavInput& nav) {
     if (!started_) return;
 
+    if (dialog_ != Dialog::None) {
+        if (nav.back || nav.esc) dialog_ = Dialog::None;
+        else if (nav.left || nav.right || nav.up || nav.down) exitSelected_ = !exitSelected_;
+        else if (nav.accept) {
+            exitRequested_ = exitSelected_;
+            dialog_ = Dialog::None;
+        }
+        return;
+    }
     if (nav.back || nav.esc) {
         if (betDrawerOpen_) {
             betDrawerOpen_ = false;
             focusIdx_ = static_cast<int>(FocusTarget::BetRaise);
             return;
         }
-        exitRequested_ = true;
+        requestExit();
         return;
     }
 
-    if (nav.options || nav.r3) {
+    if (watching()) return;
+    if (!casual_ && (nav.options || nav.r3)) {
         startRematchFromCurrentSeats();
         return;
     }
 
     if (engine_.isHandOver()) {
-        if (nav.triangle) {
+        if (!casual_ && nav.triangle) {
             startRematchFromCurrentSeats();
             return;
         }
@@ -728,7 +895,7 @@ void PokerUi::handleInput(const ui::NavInput& nav) {
     }
 
     // Allow speeding up bot wait with accept when bots are thinking
-    if (!engine_.isWaitingForHuman()) {
+    if (!canAct()) {
         if (nav.accept && engine_.isWaitingForBot()) {
             botThinkTimer_ = kBotStepIntervalSec;
             update(0.0f);
@@ -990,9 +1157,10 @@ void PokerUi::handleInput(const ui::NavInput& nav) {
 
 bool PokerUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
     if (!started_) return false;
-    const PokerLayout layout(1920, 1080);
+    if (dialog_ != Dialog::None) return !dualScreen_ && clicked && dialogPointer(x, y, 1920, 1080);
+    const PokerLayout layout(1920, 1080, compact43_, dualScreen_, casual_);
 
-    if (wheelDelta != 0 && engine_.isWaitingForHuman()) {
+    if (wheelDelta != 0 && canAct()) {
         const LegalPokerActions la = engine_.legalActions(engine_.currentSeat());
         if (la.canBet || la.canRaise) {
             if (!betDrawerOpen_) {
@@ -1008,24 +1176,25 @@ bool PokerUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
         return false;
     }
 
-    if (engine_.isMatchOver()) {
+    if (!casual_ && engine_.isMatchOver()) {
         if (pointInRect(x, y, cardResultButton(layout.box.w, layout.box.h, false)))
             startRematchFromCurrentSeats();
         else if (pointInRect(x, y, cardResultButton(layout.box.w, layout.box.h, true)))
-            exitRequested_ = true;
+            requestExit();
         return true;
     }
 
-    if (pointInRect(x, y, layout.newMatchBtn)) {
+    if (!casual_ && pointInRect(x, y, layout.newMatchBtn)) {
         startRematchFromCurrentSeats();
         return true;
     }
 
     if (pointInRect(x, y, layout.exitCornerBtn)) {
-        exitRequested_ = true;
+        requestExit();
         return true;
     }
 
+    if (watching()) return true;
     if (engine_.isHandOver()) {
         if (pointInRect(x, y, layout.nextHandBtn)) {
             focusIdx_ = static_cast<int>(FocusTarget::NextHandOrMatch);
@@ -1040,7 +1209,7 @@ bool PokerUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
         return true;
     }
 
-    if (!engine_.isWaitingForHuman()) {
+    if (!canAct()) {
         if (engine_.isWaitingForBot()) {
             botThinkTimer_ = kBotStepIntervalSec;
             update(0.0f);
@@ -1103,7 +1272,7 @@ bool PokerUi::consumePendingWinGold(int& outGold) {
 void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds) const {
     if (!started_) return;
 
-    const PokerLayout layout(canvas.width(), canvas.height(), compact43_, dualScreen_);
+    const PokerLayout layout(canvas.width(), canvas.height(), compact43_, dualScreen_, casual_);
     const ui::Rect box = layout.box;
 
     // Edge-to-edge casino parquet floor (no Loft bars, no modal frame!)
@@ -1117,31 +1286,45 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
     canvas.gradientV({box.x, 0, box.w, 96}, ui::rgba(6, 5, 4, 138), ui::rgba(6, 5, 4, 0));
     canvas.gradientV({box.x, box.h - 170, box.w, 170}, ui::rgba(6, 5, 4, 0), ui::rgba(6, 5, 4, 156));
 
-    const std::string handLabel = std::string(loftText("Mao #")) + std::to_string(engine_.handNumber());
-    const std::string blindLabel = "Blinds  " + formatChips(engine_.currentSmallBlind()) + " / " +
-                                   formatChips(engine_.currentBigBlind());
-    const int summaryWidth = std::max(fonts.bold.measure(handLabel, 24),
-                                      fonts.semibold.measure(blindLabel, 17)) + 48;
-    const ui::Rect summary{box.x + 28, 22, summaryWidth, 76};
-    canvas.fillRect(summary, ui::rgba(24, 17, 13, 240), 14);
-    canvas.strokeRect(summary, kGoldBorder, 1, 14);
-    fonts.bold.draw(canvas, handLabel, summary.x + 24, summary.y + 10, 24, kTextPrimary);
-    fonts.semibold.draw(canvas, blindLabel, summary.x + 24, summary.y + 44, 17, kGold);
-
-    // Top-Right Diegetic Corner Prompts ([Options] Nova Mesa & [O] Sair) — moved to bottom screen in DS mode
     if (!dualScreen_) {
-        drawDiegeticPromptTrigger(canvas, fonts, layout.newMatchBtn, ui::PadButton::Options, false,
+        const std::string handLabel = std::string(loftText("Mao #")) + std::to_string(engine_.handNumber());
+        const std::string blindLabel = "Blinds  " + formatChips(engine_.currentSmallBlind()) + " / " +
+                                       formatChips(engine_.currentBigBlind());
+        const int summaryWidth = std::max(fonts.bold.measure(handLabel, 24),
+                                          fonts.semibold.measure(blindLabel, 17)) + 48;
+        const ui::Rect summary{box.x + 28, 22, summaryWidth, 76};
+        canvas.fillRect(summary, ui::rgba(24, 17, 13, 240), 14);
+        canvas.strokeRect(summary, kGoldBorder, 1, 14);
+        fonts.bold.draw(canvas, handLabel, summary.x + 24, summary.y + 10, 24, kTextPrimary);
+        fonts.semibold.draw(canvas, blindLabel, summary.x + 24, summary.y + 44, 17, kGold);
+        if (!casual_) drawDiegeticPromptTrigger(canvas, fonts, layout.newMatchBtn, ui::PadButton::Options, false,
                                   loftText("Nova Mesa"), "", true, false, kGold);
         drawDiegeticPromptTrigger(canvas, fonts, layout.exitCornerBtn, ui::PadButton::Circle, true,
                                   loftText("Sair"), "", true, false, kDanger);
     }
 
+    if (casual_) {
+        const int center = box.x + box.w/2;
+        std::string title;
+        if (!engine_.isHandOver()) {
+            title = canAct() ? loftText("Sua Vez") :
+                loftFormatText("Vez de %1",engine_.seat(engine_.currentSeat()).displayName);
+        } else if (engine_.isMatchOver()) {
+            title = loftFormatText("%1 venceu!",engine_.seat(engine_.matchWinnerSeat()).displayName);
+        } else title = std::string(loftText("Proxima Mao")) + "  " + std::to_string(nextHandSeconds) + "s";
+        const int width = std::min(620, fonts.bold.measure(title, 34));
+        fonts.bold.drawTruncated(canvas,title,center-width/2,25,34,620,kGold);
+        if (!spectators.empty()) {
+            const auto label = spectators + " · " + loftText("assistindo");
+            fonts.semibold.drawTruncated(canvas,label,center-std::min(650, fonts.semibold.measure(label,18))/2,
+                                          76,18,650,kTextSecondary);
+        }
+    }
     // Luxury Padded Oxblood/Mahogany Leather Rail + Brass Studs + Woven Emerald Baize Felt
     const ui::Rect tr = layout.tableRect;
     canvas.fillRect({tr.x - 16, tr.y - 10, tr.w + 32, tr.h + 32}, ui::rgba(0, 0, 0, 175), 240);
     canvas.fillRect({tr.x - 4, tr.y - 4, tr.w + 8, tr.h + 8}, ui::rgba(44, 22, 14), 234);
     canvas.fillRect(tr, ui::rgba(82, 42, 24), 230);
-    canvas.strokeRect(tr, ui::rgba(226, 180, 82), 3, 230);
     canvas.strokeRect({tr.x + 6, tr.y + 6, tr.w - 12, tr.h - 12}, ui::rgba(46, 24, 14, 210), 2, 224);
 
     ui::Rect felt{tr.x + 24, tr.y + 24, tr.w - 48, tr.h - 48};
@@ -1151,7 +1334,6 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
         canvas.fillRect(felt, ui::rgba(14, 78, 54), 206);
     }
     canvas.strokeRect(felt, ui::rgba(12, 32, 22, 235), 3, 206);
-    canvas.strokeRect({felt.x + 18, felt.y + 18, felt.w - 36, felt.h - 36}, ui::rgba(232, 190, 92, 95), 2, 188);
 
     // Subtle embossed gold brand watermark on center baize above community cards
     for (int sIdx = 0; sIdx < 5; ++sIdx) {
@@ -1163,33 +1345,41 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
         }
     }
 
-    // Pot Plaque & Real Stacked Casino Chips (vertically balanced 26px above Community Cards, centered as a unit!)
     const auto& sidePots = engine_.liveSidePots();
     const int totalPot = engine_.potTotal();
-    const std::string potValue = "$ " + formatChips(totalPot);
-    const std::string potLabel = loftText("Pote");
-    const int potW = std::max(252, fonts.bold.measure(potValue, 30) + 122);
-    const ui::Rect potPill{box.x + (box.w - potW) / 2, layout.communityCards[0].y - 92, potW, 72};
-    canvas.fillRect({potPill.x, potPill.y + 4, potPill.w, potPill.h}, ui::rgba(0, 0, 0, 155), 16);
-    canvas.fillRect(potPill, ui::rgba(12, 25, 20, 245), 16);
-    canvas.strokeRect(potPill, kGoldBorder, 2, 16);
-    drawCasinoChipStack(canvas, potPill.x + 44, potPill.y + 60, totalPot, 36);
-    fonts.semibold.draw(canvas, potLabel, potPill.x + 92, potPill.y + 8, 18, kTextSecondary);
-    fonts.bold.draw(canvas, potValue, potPill.x + 92, potPill.y + 31, 30, kGold);
-
-    if (sidePots.size() > 1) {
-        std::string spTxt;
-        for (std::size_t i = 0; i < sidePots.size(); ++i) {
-            if (i > 0) spTxt += "  •  ";
-            spTxt += (i == 0 ? loftText("Principal: ") : (std::string(loftText("Lateral ")) + std::to_string(i) + ": ")) +
-                     formatChips(sidePots[i].amount);
+    const auto& middle = layout.communityCards[2];
+    const int cx = tr.x + tr.w / 2;
+    const int cardsBottom = middle.y + middle.h;
+    const int chipY = cardsBottom + 68;
+    const int bannerY = cardsBottom + (dualScreen_ ? 176 : 138);
+    const std::string potValue = "$" + formatChips(totalPot);
+    const int size = dualScreen_ ? 70 : 58;
+    const int px = cx - fonts.bold.measure(potValue, size) / 2;
+    const int py = fonts.bold.centeredY(tr.y, middle.y - tr.y, size);
+    fonts.bold.draw(canvas, potValue, px+2, py+3, size, ui::rgba(0,0,0,190));
+    fonts.bold.draw(canvas, potValue, px, py, size, kGold);
+    auto chipAt = [&](int x, int y, int color) {
+        static constexpr const char* chips[] = {"poker/chip_red.png","poker/chip_blue.png","poker/chip_green.png"};
+        if (auto img = getCardAssetScaled(chips[color % 3], 48, 48))
+            canvas.drawImage(*img, x-24, y-24, 255, 0);
+    };
+    for (const auto& chip : potChips_) {
+        if (chip.remaining <= 0) chipAt(cx + chip.x, chipY + chip.y, chip.color);
+    }
+    {
+        const int mainAmount = sidePots.empty() ? totalPot : sidePots.front().amount;
+        std::string detail = std::string(loftText("Principal: ")) + formatChips(mainAmount);
+        for (std::size_t i = 1; i < sidePots.size(); ++i) {
+            detail += "  •  " + std::string(loftText("Lateral ")) + std::to_string(i) +
+                      ": " + formatChips(sidePots[i].amount);
         }
-        const int spW = std::min(tr.w - 160, fonts.semibold.measure(spTxt, 17) + 36);
-        ui::Rect spPill{tr.x + (tr.w - spW) / 2, layout.communityCards[0].y + layout.communityCards[0].h + 65, spW, 32};
-        canvas.fillRect(spPill, ui::rgba(10, 18, 16, 210), 12);
-        canvas.strokeRect(spPill, ui::rgba(217, 169, 78, 115), 1, 12);
-        fonts.semibold.drawTruncated(canvas, spTxt, spPill.x + 18, fonts.semibold.centeredY(spPill.y, spPill.h, 17),
-                                     17, spW - 36, kTextSecondary);
+        const int limit = tr.w - 640;
+        int fs = dualScreen_ ? 32 : 26;
+        while (fs > 18 && fonts.semibold.measure(detail, fs) > limit) --fs;
+        const int dx = cx - std::min(limit, fonts.semibold.measure(detail, fs)) / 2;
+        const int dy = tr.y + (middle.y - tr.y + size) / 2 + 5;
+        fonts.semibold.drawTruncated(canvas, detail, dx + 1, dy + 2, fs, limit, ui::rgba(0,0,0,210));
+        fonts.semibold.drawTruncated(canvas, detail, dx, dy, fs, limit, kGold);
     }
 
     drawPokerCardBack(canvas, layout.deckShoe, false, 4);
@@ -1214,6 +1404,7 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
 
     // Hand Evaluation / Showdown Callout below community cards on the baize
     std::string tableBanner;
+    bool handStrength = false;
     ui::Color tableBannerCol = kTextSecondary;
     if (engine_.isHandOver()) {
         tableBanner = pokerStatusText(engine_);
@@ -1226,19 +1417,26 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
                 std::vector<PokerCard> cards = {hs.hand[0], hs.hand[1]};
                 for (const auto& c : cc) cards.push_back(c);
                 const EvaluatedHand eval = PokerEngine::evaluateBest(cards);
-                tableBanner = std::string(loftText("Sua mao: ")) + loftText(eval.categoryNamePt());
-                tableBannerCol = ui::rgba(110, 245, 190);
-            } else {
+                handStrength = true;
+                tableBanner = std::string(loftText("Mão: ")) + loftText(eval.categoryNamePt());
+                tableBannerCol = kGold;
+            } else if (!dualScreen_) {
                 tableBanner = pokerStatusText(engine_);
             }
         }
-    } else {
+    } else if (!dualScreen_) {
         tableBanner = pokerStatusText(engine_);
     }
 
-    if (!tableBanner.empty()) {
+    if (handStrength) {
+        constexpr int fontSize = 32;
+        const int maxWidth = std::min(780, tr.w - 580);
+        const int x = cx - std::min(maxWidth, fonts.bold.measure(tableBanner, fontSize)) / 2;
+        fonts.bold.drawTruncated(canvas, tableBanner, x + 2, bannerY + 3, fontSize, maxWidth, ui::rgba(0, 0, 0, 225));
+        fonts.bold.drawTruncated(canvas, tableBanner, x, bannerY, fontSize, maxWidth, tableBannerCol);
+    } else if (!tableBanner.empty()) {
         const int tbW = std::min(780, fonts.bold.measure(tableBanner, 21) + 44);
-        const int tbY = layout.communityCards[0].y + layout.communityCards[0].h + 16;
+        const int tbY = bannerY;
         ui::Rect tbPill{tr.x + (tr.w - tbW) / 2, tbY, tbW, 42};
         canvas.fillRect(tbPill, ui::rgba(8, 22, 16, 244), 17);
         canvas.strokeRect(tbPill, ui::withAlpha(tableBannerCol, 165), 1, 17);
@@ -1255,9 +1453,71 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
         const PokerSeat& s = engine_.seat(i);
         const ui::Rect pod = layout.seatPod(i, nSeats);
         const bool isTurn = !engine_.isHandOver() && (engine_.currentSeat() == i);
-        const bool isHumanLocal = (i == engine_.tableConfig().localHumanSeatIndex) ||
-                                  (s.type == PokerSeatType::Human && isTurn);
+        const bool isHumanLocal = i == engine_.tableConfig().localHumanSeatIndex;
 
+        if (casual_) {
+            const bool left = i == 1 || i == 2;
+            const bool top = i == 2 || i == 3;
+            const int d = dualScreen_ ? 152 : 138;
+            const int x = left ? tr.x + 168 : tr.x + tr.w - 168;
+            const int y = top ? tr.y + 56 : tr.y + tr.h - d - 132;
+            const int cardW = dualScreen_ ? 56 : 54;
+            const int cardH = cardW * 7 / 5;
+            const int cards = left ? x+d/2+16 : x-d/2-22-2*cardW;
+            const int mid = cards + cardW + 3;
+            ui::Rect ring{x-d/2,y,d,d};
+            if (isTurn) {
+                const int glow = 9 + int(4 * std::sin(pulse_));
+                canvas.fillRect({ring.x-glow,y-glow,d+2*glow,d+2*glow},
+                                ui::rgba(255,190,30,95),d/2+glow);
+            }
+            canvas.fillRect(ring, ui::rgba(22,15,10), d/2);
+            if (cachedAvatars_[i].w > 0)
+                LoftRenderer::drawScaledSubImage(canvas,cachedAvatars_[i],{14,6,36,36},
+                    {ring.x+8,y+8,d-16,d-16},s.eliminated ? 120 : 255);
+            canvas.strokeRect(ring,isTurn ? kGold : kGoldBorder,isTurn ? 6 : 3,d/2);
+            auto centered = [&](const std::string& text,int center,int ty,int fs,int maxW,ui::Color color) {
+                const int width = std::min(maxW,fonts.bold.measure(text,fs));
+                fonts.bold.drawTruncated(canvas,text,center-width/2,ty,fs,maxW,color);
+            };
+            std::string name = (absent[i] ? "AI · " : "") + s.displayName;
+            if (engine_.isMatchOver()) name = "#" + std::to_string(ranks_[i]) + "  " + name;
+            centered(name,x,y+d+3,dualScreen_ ? 29 : 27,210,kTextPrimary);
+            centered(s.eliminated ? loftText("Eliminado") : "$" + formatChips(s.chips),
+                     x,y+d+36,dualScreen_ ? 30 : 28,200,s.eliminated ? kDanger : kGold);
+            const int cy = y + (d-cardH)/2;
+            if (s.hasCards && (!s.eliminated || revealShowdown)) {
+                for (int j=0;j<2;++j) {
+                    ui::Rect r{cards+j*(cardW+6),cy,cardW,cardH};
+                    if (revealShowdown && !s.folded) drawPokerCardFace(canvas,fonts,r,s.hand[j],false);
+                    else drawPokerCardBack(canvas,r,s.folded);
+                }
+            }
+            const bool blind = !s.eliminated && (i == engine_.smallBlindSeat() || i == engine_.bigBlindSeat());
+            const bool dealer = i == engine_.dealerSeat();
+            const int badgeY = cy - 27;
+            if (dealer) drawDealerPuck(canvas, fonts, mid - (blind ? 34 : 0), badgeY, 42);
+            if (blind) {
+                const int badgeX = mid + (dealer ? 24 : 0);
+                const bool small = i == engine_.smallBlindSeat();
+                const ui::Rect badge{badgeX-34,badgeY-21,68,42};
+                canvas.fillRect(badge, small ? ui::rgba(24,68,145) : ui::rgba(124,43,24), 15);
+                canvas.strokeRect(badge,kGoldBorder,2,15);
+                centered(small ? "SB" : "BB",badgeX,fonts.bold.centeredY(badge.y,badge.h,29),29,64,kTextPrimary);
+            }
+            centered(s.lastActionLabel,mid,cy+cardH+3,18,132,s.folded ? kDanger : kTextSecondary);
+            if (s.currentBet>0 && !engine_.isHandOver())
+                centered("$"+formatChips(s.currentBet),mid,cy+cardH+25,20,110,kGold);
+            for (const auto& chip : potChips_) {
+                if (chip.seat != i || chip.remaining <= 0 || chip.remaining > 0.33f) continue;
+                const float t = 1.f - chip.remaining / 0.33f;
+                const float u = t*t*(3-2*t);
+                const int start = mid + (left ? 90 : -90);
+                chipAt(start + int(std::round((cx + chip.x - start)*u)),
+                       cy + int(std::round((chipY + chip.y - cy)*u)), chip.color);
+            }
+            continue;
+        }
         // Street Bet Chip Stack + Plaque on felt
         if (s.currentBet > 0 && !engine_.isHandOver()) {
             const ui::Rect bp = layout.betChipPos(i, nSeats);
@@ -1272,7 +1532,7 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
             drawCasinoChipStack(canvas, chip.x - 16, chip.y + chip.h - 1, s.currentBet, 32);
         }
 
-        if (i == 0) {
+        if (i == 0 && !casual_) {
             // Diegetic Local Player Station: in dual-screen mode, Hole Cards live exclusively on the bottom screen,
             // so center a sleek compact player medallion cleanly under the expanded table!
             const int cwCard = 126;
@@ -1382,7 +1642,9 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
 
         const int textX = avBox.x + avBox.w + 12;
         const int maxNameW = std::max(70, pod.w - (textX - pod.x) - 16);
-        fonts.bold.drawTruncated(canvas, s.displayName, textX, pod.y + 10, 19, maxNameW,
+        std::string label = (absent[i] ? "AI · " : "") + s.displayName;
+        if (casual_ && engine_.isMatchOver()) label = "#" + std::to_string(ranks_[i]) + "  " + label;
+        fonts.bold.drawTruncated(canvas, label, textX, pod.y + 10, 19, maxNameW,
                                  s.eliminated ? kTextDim : ui::rgba(252, 246, 232));
 
         const std::string stackTxt = s.eliminated ? loftText("Eliminado") : ("$ " + formatChips(s.chips));
@@ -1429,7 +1691,7 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
                             fonts.bold.centeredY(turnPill.y, turnPill.h, 12), 12, kGold);
         }
 
-        if (s.hasCards && !s.eliminated) {
+        if (s.hasCards && (!s.eliminated || revealShowdown)) {
             const bool faceUp = revealShowdown && !s.folded;
             const int cwCard = (pod.w < 300) ? 53 : 48;
             const int chCard = (pod.w < 300) ? 74 : 67;
@@ -1444,7 +1706,16 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
         }
     }
 
-    if (engine_.isMatchOver()) {
+    if (casual_ && !dualScreen_ && !watching()) {
+        const auto& local = engine_.seat(engine_.tableConfig().localHumanSeatIndex);
+        if (local.hasCards) {
+            for (int i=0; i<2; ++i)
+                drawPokerCardFace(canvas,fonts,{box.x+box.w/2-122+i*126,754,118,164},local.hand[i],local.folded);
+        }
+    }
+    if (!dualScreen_ && dialog_ != Dialog::None) { drawDialog(canvas,fonts); return; }
+    if (watching()) return;
+    if (!casual_ && engine_.isMatchOver()) {
         const int winner = engine_.matchWinnerSeat();
         const bool won = winner >= 0 && winner == engine_.tableConfig().localHumanSeatIndex;
         const std::string name = winner >= 0 && winner < nSeats ? engine_.seat(winner).displayName : "";
@@ -1458,12 +1729,12 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
     if (dualScreen_) return;
     if (engine_.isHandOver()) {
         drawDiegeticPromptTrigger(canvas, fonts, layout.nextHandBtn, ui::PadButton::Cross, true,
-                                  loftText("Proxima Mao"), "", true,
+                                  loftText(engine_.isMatchOver() ? "Nova Mesa" : "Proxima Mao"), "", !ready,
                                   focusIdx_ == static_cast<int>(FocusTarget::NextHandOrMatch), kEmerald);
         drawDiegeticPromptTrigger(canvas, fonts, layout.exitBtn, ui::PadButton::Circle, true,
                                   loftText("Sair ao Loft"), "", true,
                                   focusIdx_ == static_cast<int>(FocusTarget::ExitToLoft), kDanger);
-    } else if (engine_.isWaitingForHuman()) {
+    } else if (canAct()) {
         const int seat = engine_.currentSeat();
         const LegalPokerActions la = engine_.legalActions(seat);
         const bool canAggro = la.canBet || la.canRaise;
@@ -1546,7 +1817,7 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
             fonts.semibold.draw(canvas, trayHint, dt.x + (dt.w - thw) / 2, dt.y + dt.h - 28,
                                 13, ui::rgba(226, 212, 182, 200));
         }
-    } else {
+    } else if (!casual_) {
         const std::string waitTxt = (engine_.currentSeat() >= 0 && engine_.currentSeat() < engine_.numSeats())
                                         ? loftFormatText("Vez de %1...", engine_.seat(engine_.currentSeat()).displayName)
                                         : loftText("Distribuindo cartas...");
@@ -1571,9 +1842,9 @@ struct PokerSecondaryRects {
     ui::Rect betRaiseBtn{644, 378, 594, 120};
     // Carved mahogany Chip Tray filling bottom half (522..918)
     ui::Rect chipTray{644, 522, 594, 396};
-    ui::Rect minusBtn{726, 566, 98, 92};
-    ui::Rect readoutBox{838, 566, 276, 92};
-    ui::Rect plusBtn{1128, 566, 98, 92};
+    ui::Rect readoutBox{chipTray.x + (chipTray.w - 276) / 2, 566, 276, 92};
+    ui::Rect minusBtn{readoutBox.x - 14 - 98, readoutBox.y, 98, readoutBox.h};
+    ui::Rect plusBtn{readoutBox.x + readoutBox.w + 14, readoutBox.y, 98, readoutBox.h};
     ui::Rect presetMin{664, 692, 132, 198};
     ui::Rect presetHalf{806, 692, 132, 198};
     ui::Rect presetPot{948, 692, 132, 198};
@@ -1626,10 +1897,9 @@ void PokerUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                              fonts.bold.centeredY(0, kBarH, 22), 22,
                              R.newMatchTopBtn.x - (R.exitTopBtn.x + R.exitTopBtn.w + 44), kGold);
 
-    // Nova Mesa button
-    canvas.fillRect(R.newMatchTopBtn, ui::rgba(44, 28, 14, 238), 12);
-    canvas.strokeRect(R.newMatchTopBtn, kGoldBorder, 2, 12);
-    {
+    if (!casual_) {
+        canvas.fillRect(R.newMatchTopBtn, ui::rgba(44, 28, 14, 238), 12);
+        canvas.strokeRect(R.newMatchTopBtn, kGoldBorder, 2, 12);
         const std::string lbl = loftText("Nova Mesa");
         const int lw = fonts.bold.measure(lbl, 18);
         fonts.bold.draw(canvas, lbl, R.newMatchTopBtn.x + (R.newMatchTopBtn.w - lw) / 2,
@@ -1640,7 +1910,6 @@ void PokerUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float 
     const ui::Rect leftRail{22, 92, 582, ch - 114};
     canvas.fillRect({leftRail.x + 4, leftRail.y + 8, leftRail.w, leftRail.h}, ui::rgba(0, 0, 0, 165), 28);
     canvas.fillRect(leftRail, ui::rgba(74, 38, 22, 248), 26);
-    canvas.strokeRect(leftRail, ui::rgba(226, 180, 82, 220), 3, 26);
 
     const ui::Rect leftFelt{leftRail.x + 14, leftRail.y + 14, leftRail.w - 28, leftRail.h - 28};
     if (auto feltImg = getCardAssetScaled("poker/felt_mat.png", leftFelt.w, leftFelt.h)) {
@@ -1648,7 +1917,6 @@ void PokerUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float 
     } else {
         canvas.fillRect(leftFelt, ui::rgba(14, 72, 50), 18);
     }
-    canvas.strokeRect(leftFelt, ui::rgba(232, 190, 92, 110), 2, 18);
 
     // Brass corner studs on mahogany rail
     for (int sx : {leftRail.x + 28, leftRail.x + leftRail.w - 28}) {
@@ -1660,15 +1928,13 @@ void PokerUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float 
     const int humSeat = engine_.tableConfig().localHumanSeatIndex;
     if (humSeat >= 0 && humSeat < engine_.numSeats()) {
         const auto& hs = engine_.seat(humSeat);
-        const std::string hdr = loftText("Suas Cartas");
-        fonts.bold.draw(canvas, hdr, leftFelt.x + 24, leftFelt.y + 18, 24, kGold);
 
-        // 3D Chip Stack + Stack readout on top-right of felt
+        // Keep the widest three-stack balance icon clear of the right-aligned amount.
         const std::string stackStr = "$ " + formatChips(hs.chips);
         const int sw = fonts.bold.measure(stackStr, 28);
         fonts.bold.draw(canvas, stackStr, leftFelt.x + leftFelt.w - sw - 24, leftFelt.y + 14, 28, kTextPrimary);
         if (hs.chips > 0) {
-            drawCasinoChipStack(canvas, leftFelt.x + leftFelt.w - sw - 54, leftFelt.y + 44, hs.chips, 24);
+            drawCasinoChipStack(canvas, leftFelt.x + 56, leftFelt.y + 48, hs.chips, 24);
         }
 
         // Two GIANT Hole Cards (248x348) centered cleanly!
@@ -1687,41 +1953,28 @@ void PokerUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             }
         }
 
-        // Pot & Action Callout Plaque with 3D Casino Chip Stack!
-        const int infoY = cy0 + kCardH + 26;
-        const ui::Rect potBox{leftFelt.x + 20, infoY, leftFelt.w - 40, 108};
-        canvas.fillRect({potBox.x + 3, potBox.y + 5, potBox.w, potBox.h}, ui::rgba(0, 0, 0, 145), 18);
-        canvas.fillRect(potBox, ui::rgba(16, 12, 10, 236), 18);
-        canvas.strokeRect(potBox, kGoldBorder, 2, 18);
-        drawCasinoChipStack(canvas, potBox.x + 48, potBox.y + 82, std::max(10, engine_.potTotal()), 36);
-        fonts.semibold.draw(canvas, loftText("Pote"), potBox.x + 96, potBox.y + 18, 18, kTextSecondary);
-        fonts.bold.draw(canvas, "$ " + formatChips(engine_.potTotal()), potBox.x + 96, potBox.y + 46, 32, kGold);
+    }
 
-        if (engine_.isWaitingForHuman()) {
-            const LegalPokerActions la = engine_.legalActions(engine_.currentSeat());
-            const std::string callLbl = la.canCheck
-                ? std::string(loftText("Mesa"))
-                : (std::string(loftText("Pagar")) + " $ " + formatChips(la.callAmount));
-            const int clw = fonts.bold.measure(callLbl, 24);
-            const ui::Rect badge{potBox.x + potBox.w - clw - 44, potBox.y + 28, clw + 28, 52};
-            canvas.fillRect(badge, la.canCheck ? ui::rgba(16, 80, 56, 220) : ui::rgba(24, 58, 118, 220), 14);
-            canvas.strokeRect(badge, la.canCheck ? kEmerald : kBlue, 2, 14);
-            fonts.bold.draw(canvas, callLbl, badge.x + 14,
-                            fonts.bold.centeredY(badge.y, badge.h, 24), 24, kTextPrimary);
-        }
-
-        // Bottom Table Status / Feed Plaque (fills to the bottom of the felt — ZERO empty gap!)
-        const int stY = infoY + 126;
-        const ui::Rect stBox{leftFelt.x + 20, stY, leftFelt.w - 40, (leftFelt.y + leftFelt.h - 20) - stY};
+    // The same public feed is available to spectators and seated players.
+    {
+        const int stY = leftFelt.y + (watching() ? 132 : 442);
+        const ui::Rect stBox{leftFelt.x + 20, stY, leftFelt.w - 40, leftFelt.y + leftFelt.h - 20 - stY};
         canvas.fillRect(stBox, ui::rgba(16, 11, 9, 226), 18);
         canvas.strokeRect(stBox, ui::rgba(217, 169, 78, 120), 1, 18);
-        fonts.semibold.draw(canvas, loftText("ÚLTIMA JOGADA"), stBox.x + 20, stBox.y + 18, 15, kGold);
-        const std::string st = pokerStatusText(engine_);
-        fonts.bold.drawTruncated(canvas, st.empty() ? std::string(loftText("Sua vez de agir")) : st,
-                                 stBox.x + 20, stBox.y + 52, 23, stBox.w - 40, ui::rgba(252, 240, 208));
-        const std::string roundHint = loftText("D-Pad / Toque para apostar  •  L1/R1 ajusta fichas");
-        fonts.regular.drawTruncated(canvas, roundHint, stBox.x + 20, stBox.y + stBox.h - 36, 15,
-                                    stBox.w - 40, ui::rgba(186, 174, 154));
+        fonts.semibold.draw(canvas, loftText("HISTÓRICO DE JOGADAS"), stBox.x + 20, stY + 14, 22, kGold);
+        const auto& actions = engine_.recentActions();
+        const int step = std::min(58, (stBox.h - 100) / 5);
+        int y = stY + 52;
+        for (auto it = actions.rbegin(); it != actions.rend(); ++it) {
+            fonts.bold.drawTruncated(canvas, pokerStatusText(engine_, *it), stBox.x + 20, y,
+                                     24, stBox.w - 40, it == actions.rbegin() ? kTextPrimary : kTextSecondary);
+            y += step;
+        }
+        if (actions.empty())
+            fonts.bold.drawTruncated(canvas,pokerStatusText(engine_),stBox.x+20,y,23,stBox.w-40,kTextPrimary);
+        if (!watching())
+            fonts.regular.drawTruncated(canvas, loftText("D-Pad / Toque para apostar  •  L1/R1 ajusta fichas"),
+                                        stBox.x + 20, stY + stBox.h - 36, 15, stBox.w - 40, kTextSecondary);
     }
 
     // Right Panel: Carved Mahogany & Brass Casino Betting Console (full height 92..938!)
@@ -1758,6 +2011,11 @@ void PokerUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                                  enabled ? kTextPrimary : kTextDim);
     };
 
+    if (dialog_ != Dialog::None) { drawDialog(canvas,fonts); return; }
+    if (watching()) {
+        fonts.bold.draw(canvas,loftText("Assistindo à partida"),80,190,30,kGold);
+        return;
+    }
     if (engine_.isMatchOver()) {
         drawCasinoActionBtn(R.nextHandBtn, loftText("Nova Mesa"), "", ui::rgba(18, 66, 46, 240), kEmerald, true,
                             focusIdx_ == static_cast<int>(FocusTarget::NextHandOrMatch), "poker/chip_green.png");
@@ -1768,7 +2026,7 @@ void PokerUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                             focusIdx_ == static_cast<int>(FocusTarget::NextHandOrMatch), "poker/chip_green.png");
         drawCasinoActionBtn(R.exitGameBtn, loftText("Sair ao Loft"), "", ui::rgba(68, 22, 24, 240), kDanger, true,
                             focusIdx_ == static_cast<int>(FocusTarget::ExitToLoft));
-    } else if (engine_.isWaitingForHuman()) {
+    } else if (canAct()) {
         const int seat = engine_.currentSeat();
         const LegalPokerActions la = engine_.legalActions(seat);
         const bool canAggro = la.canBet || la.canRaise;
@@ -1797,9 +2055,6 @@ void PokerUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         const ui::Rect groove{R.chipTray.x + 10, R.chipTray.y + 10, R.chipTray.w - 20, R.chipTray.h - 20};
         canvas.fillRect(groove, ui::rgba(12, 46, 32, 236), 16);
         canvas.strokeRect(groove, ui::rgba(217, 169, 78, 95), 1, 16);
-
-        fonts.bold.draw(canvas, loftText("GAVETA DE FICHAS"), groove.x + 18, groove.y + 10, 15, kGold);
-        drawCasinoChipStack(canvas, R.chipTray.x + 56, R.minusBtn.y + R.minusBtn.h - 10, std::max(10, raiseTarget_), 34);
 
         drawStepperKey(canvas, fonts, R.minusBtn, "-", canAggro,
                        focusIdx_ == static_cast<int>(FocusTarget::StepMinus));
@@ -1858,11 +2113,13 @@ bool PokerUi::handleSecondaryTouch(int x, int y, bool down) {
     if (!started_ || !down) return false;
     const PokerSecondaryRects R{};
 
+    if (dialog_ != Dialog::None) return dialogPointer(x, y, 1280, 960);
     if (ptIn(x, y, R.exitTopBtn)) {
-        exitRequested_ = true;
+        requestExit();
         return true;
     }
-    if (ptIn(x, y, R.newMatchTopBtn)) {
+    if (watching()) return true;
+    if (!casual_ && ptIn(x, y, R.newMatchTopBtn)) {
         startRematchFromCurrentSeats();
         return true;
     }
@@ -1873,13 +2130,13 @@ bool PokerUi::handleSecondaryTouch(int x, int y, bool down) {
             return executeFocusedAction();
         }
         if (ptIn(x, y, R.exitGameBtn)) {
-            exitRequested_ = true;
+            requestExit();
             return true;
         }
         return false;
     }
 
-    if (!engine_.isWaitingForHuman()) return false;
+    if (!canAct()) return false;
     const int seat = engine_.currentSeat();
     const LegalPokerActions la = engine_.legalActions(seat);
     const bool canAggro = la.canBet || la.canRaise;

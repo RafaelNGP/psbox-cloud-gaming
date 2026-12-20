@@ -521,6 +521,126 @@ void testLoftUnoIndependentTables() {
     CHECK(view(5)["tables"].items().empty());
 }
 
+void testCasualPokerTables() {
+    using namespace loft::cards;
+    using Screen = loft::LoftScreen;
+    ui::Fonts fonts;
+    auto host = std::make_unique<Screen>(fonts);
+    host->open("", "Host", false);
+    host->setMode(Screen::Mode::Explore);
+    auto& room = host->map();
+    auto& items = room.placedItems();
+    items.clear();
+    for (int i=0;i<5;++i) {
+        const auto id=std::to_string(i);
+        int x=3+(i%3)*7, y=4+(i/3)*5;
+        items.push_back({"t"+id,"table_wood",x,y});
+        items.push_back({"g"+id,"game_poker",x+1,y,0,true,"t"+id,-1});
+        items.push_back({"s"+id,"stool_wood",x+1,y+2});
+        items.push_back({"w"+id,"stool_wood",x-1,y});
+    }
+    room.rebuildColliders();
+    std::array<int,10> seq{};
+    auto send = [&](int role,int table,const char* op,int value) {
+        auto packet=json::Value::object(), action=json::Value::object();
+        action.set("key","game_poker/g"+std::to_string(table));
+        action.set("op",op);
+        action.set("seq",++seq[role]);
+        action.set("value",value);
+        packet.set("table","");
+        packet.set("join",0);
+        packet.set("poker",std::move(action));
+        host->receiveRoomMessage(packet,role);
+        host->receiveRoomMessage(packet,role);
+    };
+    auto view = [&](int role) {
+        const auto bytes=host->roomMessage(role);
+        CHECK(bytes.size()<=32768);
+        const auto msg=json::parse(bytes.substr(1)).value();
+        return msg["poker"];
+    };
+    for (int role=1;role<10;++role) {
+        loft::LoftPeerAvatar peer;
+        peer.name="Guest"+std::to_string(role);
+        const auto pos=loft::sofaSeatWorldPos(items[4*(role/2)+2+role%2],0);
+        peer.x=pos.x; peer.y=pos.y; peer.sitting=true;
+        host->setLoftPeerAvatar(peer,role);
+        send(role,role/2,"join",role%2);
+    }
+    CHECK(host->sitInRoom(room,host->avatar(),items[2]));
+    CHECK(host->interactNearest());
+    CHECK(host->mode()==Screen::Mode::PokerGame);
+    CHECK(host->poker().numSeats()==4);
+    CHECK(std::string(host->objectActivity())=="poker");
+    for (int role=1;role<10;++role) {
+        auto msg=view(role);
+        CHECK(msg["tables"].size()==5);
+        CHECK(msg["key"].str()=="game_poker/g"+std::to_string(role/2));
+        const auto& game=msg["state"]["game"];
+        CHECK(game["viewer"].asInt(-1)==role%2);
+        for (int i=0;i<4;++i)
+            CHECK(game["seats"][i].has("cards")==(i==role%2));
+    }
+    send(9,4,"leave",0);
+    send(9,0,"join",-1);
+    auto watch=view(9);
+    CHECK(watch["state"]["game"]["viewer"].asInt(-2)==-1);
+    for (auto& seat:watch["state"]["game"]["seats"].items()) CHECK(!seat.has("cards"));
+    CHECK(view(8)["state"]["absent"][1].asBool());
+    items.erase(items.begin(),items.begin()+4);
+    room.rebuildColliders();
+    host->update(platform::nowMs()+100);
+    CHECK(host->mode()==Screen::Mode::Explore);
+    CHECK(view(9)["key"].str().empty() && view(1)["key"].str().empty());
+    CHECK(view(8)["tables"].size()==4);
+    CHECK(view(8)["key"].str()=="game_poker/g4");
+
+    PokerTable t;
+    for (int i=0;i<4;++i) CHECK(t.join(i,i,"Player"+std::to_string(i),{}));
+    CHECK(t.join(5,-1,"Watcher",{}));
+    t.leave(2);
+    CHECK(!t.join(6,2,"Other",{}));
+    CHECK(t.join(2,2,"Player2",{}));
+    CHECK(!t.act(5,{PokerActionType::AllIn,0}));
+    // Check/call through all streets. Only the showdown is public.
+    PokerEngine projection;
+    for (int n=0;n<20;++n) {
+        auto state=t.view(5)["game"];
+        CHECK(projection.loadCasualView(state));
+        if (projection.isHandOver()) break;
+        int i=projection.currentSeat();
+        if (i<0 || i>=4) break;
+        CHECK(!projection.submitAction(i,{PokerActionType::Fold,0}));
+        CHECK(t.act(i,{projection.legalActions(i).canCheck?PokerActionType::Check:PokerActionType::Call,0}));
+    }
+    CHECK(projection.isHandOver());
+    CHECK(projection.lastHandResult().wentToShowdown);
+    for (int i=0;i<4;++i) CHECK(t.view(5)["game"]["seats"][i]["cards"].size()==2);
+    t.tick(8.1f);
+    CHECK(t.view(0)["game"]["hand"].asInt()==2);
+    for (int i=0;i<4;++i) t.leave(i);
+    CHECK(!t.closed());
+    t.leave(5);
+    CHECK(t.closed());
+
+    PokerTable finish;
+    for (int i=0;i<4;++i) CHECK(finish.join(i,i,"Human"+std::to_string(i),{}));
+    for (int n=0;n<500 && !finish.over();++n) {
+        const auto state=finish.view(0)["game"];
+        CHECK(projection.loadCasualView(state));
+        const int turn=projection.currentSeat();
+        if (turn<0) finish.tick(8.1f);
+        else CHECK(finish.act(turn,{PokerActionType::AllIn,0}));
+    }
+    CHECK(finish.over());
+    const auto result=finish.view(0)["game"];
+    CHECK(projection.loadCasualView(result));
+    CHECK(result["ranks"][projection.matchWinnerSeat()].asInt()==1);
+    CHECK(projection.consumePendingWinGold()==0);
+    for (int i=0;i<4;++i) CHECK(finish.act(i,{PokerActionType::NextHand,0}));
+    CHECK(!finish.over() && finish.hand()==1);
+}
+
 void testLoftRoomGames() {
     ui::Fonts fonts;
     using Screen = loft::LoftScreen;
@@ -533,6 +653,8 @@ void testLoftRoomGames() {
         auto& room = host->map();
         room.placedItems() = {{"t", "table_wood", 11, 6},
                               {"g", "game_poker", 12, 6, 0, true, "t", -1},
+                              {"w", "stool_wood", 10, 6},
+                              {"s", "stool_wood", 12, 8},
                               {"tv", "tv_wall", 10, 1, 0, false, "", 1}};
         room.rebuildColliders();
         guest->setLoftGuestRoom(host->loftRoomPublicSnapshot());
@@ -560,35 +682,53 @@ void testLoftRoomGames() {
         guest->receiveRoomPreview(preview);
         CHECK(guest->roomHomePreview().empty());
         CHECK(!guest->showsHomeOnTv());
-        for (int i = 0; i < 175; ++i) {
-            ui::NavInput nav;
-            nav.up = nav.upHeld = true;
-            nav.stickY = -1;
-            nav.nowMs = now += 17;
-            host->handleInput(nav);
-            guest->handleInput(nav);
-        }
-        host->handleInput(ui::NavInput{.accept=true});
+        CHECK(!packet(*host).has("view"));
+        CHECK(packet(*host)["poker"]["tables"].size()==0);
+        CHECK(host->sitInRoom(room,host->avatar(),room.placedItems()[2]));
+        ui::NavInput walk{};
+        walk.up = walk.upHeld = true;
+        walk.stickY = -1;
+        for (int i=0;i<175;++i) { walk.nowMs=now+=17; guest->handleInput(walk); }
+        guest->handleInput(ui::NavInput{.accept=true});
+        const auto& av=guest->visualLoftAvatar();
+        CHECK(av.isSitting());
+        peer.name="Guest";
+        peer.x=av.x(); peer.y=av.y(); peer.sitting=true;
+        host->setLoftPeerAvatar(peer);
+        CHECK(host->interactNearest());
+        sync();
         guest->handleInput(ui::NavInput{.accept=true});
         sync();
-        const auto state = packet(*host);
-        CHECK(state["view"]["rev"].asInt() == 1);
-        CHECK(state["view"]["hand"].items().size() == 2);
-        CHECK(!packet(*guest).has("view"));
-        for (int i = 0; i < 8; ++i) {
-            const auto v = packet(*host)["view"];
-            if (v["status"].str() == "Vitória!" || v["status"].str() == "Fim de jogo") break;
-            auto& actor = v["actions"].items().empty() ? host : guest;
-            actor->handleInput(ui::NavInput{.accept=true});
-            auto move = packet(*guest);
-            host->receiveRoomMessage(move);
-            host->receiveRoomMessage(move);
-            sync();
-            CHECK(packet(*host)["view"]["rev"].asInt() == v["rev"].asInt() + 1);
-        }
+        host->update(now+=50);
+        CHECK(host->mode()==Screen::Mode::PokerGame && guest->mode()==Screen::Mode::PokerGame);
+        CHECK(host->poker().seat(0).displayName=="Guest");
+        CHECK(guest->poker().seat(1).displayName=="Host");
+        CHECK(guest->poker().tableConfig().localHumanSeatIndex==0);
+        CHECK(host->poker().tableConfig().localHumanSeatIndex==1);
+        CHECK(guest->poker().currentSeat()==host->poker().currentSeat());
+        auto hand=guest->poker().seat(0).hand;
+        guest->handleInput(ui::NavInput{.back=true});
+        CHECK(guest->mode()==Screen::Mode::PokerGame);
+        guest->handleInput(ui::NavInput{.right=true});
+        guest->handleInput(ui::NavInput{.accept=true});
+        sync();
+        CHECK(guest->mode()==Screen::Mode::Explore);
+        guest->handleInput(ui::NavInput{.triangle=true});
+        sync();
+        CHECK(guest->mode()==Screen::Mode::PokerGame);
+        CHECK(guest->poker().tableConfig().localHumanSeatIndex==-1);
+        CHECK(std::string(guest->objectActivity()).empty());
+        CHECK(packet(*host)["poker"]["state"]["absent"][0].asBool());
         guest->handleInput(ui::NavInput{.back=true});
         sync();
-        CHECK(packet(*host)["table"].str().empty());
+        guest->handleInput(ui::NavInput{.accept=true});
+        sync();
+        CHECK(guest->poker().tableConfig().localHumanSeatIndex==0);
+        CHECK(guest->poker().seat(0).hand==hand);
+        room.placedItems().erase(room.placedItems().begin()+1);
+        host->update(now+=50);
+        sync();
+        CHECK(host->mode()==Screen::Mode::Explore && guest->mode()==Screen::Mode::Explore);
     }
 }
 
@@ -3996,6 +4136,8 @@ void testLoftPokerIntegrationAndMiniConsoleMenu() {
     nav.back = true;
     nav.nowMs = 1100;
     loft.handleInput(nav);
+    loft.handleInput(ui::NavInput{.right=true});
+    loft.handleInput(ui::NavInput{.accept=true});
     CHECK(loft.mode() == loft::LoftScreen::Mode::Explore);
 
     // Reopen MiniConsoleMenu and select Poker (index 1)
@@ -4034,14 +4176,16 @@ void testLoftPokerIntegrationAndMiniConsoleMenu() {
     loft.handleInput(nav);
     CHECK(loft.mode() == loft::LoftScreen::Mode::Explore);
 
-    // 2. Place game_poker on a round table and verify interactNearest() opens Mode::PokerGame directly
+    // 2. Place game_poker on a round table and require a seat before playing
     loft.map().addInventory("table_casino", 1);
     loft.map().addInventory("game_poker", 1);
     CHECK(loft.map().placeFromInventory("table_casino", 13, 3, 0, loft.avatar().x(), loft.avatar().y()));
     CHECK(loft.map().placeFromInventory("game_poker", 14, 4, 0, loft.avatar().x(), loft.avatar().y()));
     loft.avatar().resetPosition(14.5f * loft::kTileSize, 6.2f * loft::kTileSize, loft::Facing::Up);
     CHECK(loft.interactNearest());
-    CHECK(loft.mode() == loft::LoftScreen::Mode::PokerGame);
+    CHECK(loft.mode() == loft::LoftScreen::Mode::Explore);
+    // The standalone mini-console route retains its original solo rules.
+    loft.setMode(loft::LoftScreen::Mode::PokerGame);
 
     // 3. Regression: Two consecutive Poker match wins via PokerUi rematch inside Mode::PokerGame award +10 Gold total
     {
@@ -9941,6 +10085,7 @@ void runLoftTests() {
     testLoftRoomDeltas();
     testLoftUnoIndependentTables();
     testLoftRoomGames();
+    testCasualPokerTables();
     testLoftMatchIndicators();
     testLoftGuestTvBroadcast();
     testLoftSharedHeader();

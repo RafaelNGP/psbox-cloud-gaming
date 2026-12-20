@@ -15,7 +15,7 @@
 #include <vector>
 
 #include "loft/loft_avatar.h"
-#include "loft/room_table.h"
+#include "loft/minigames/cards/poker_objects.h"
 #include "loft/loft_map.h"
 #include "loft/loft_renderer.h"
 #include "loft/loft_types.h"
@@ -114,7 +114,7 @@ public:
     void setCompact43(bool on) {
         compact43_ = on;
         tcgUi_.setOffloadHandToSecondScreen(on);
-        pokerUi_.setCompact43(on);
+        pokerObjects_.ui().setCompact43(on);
         kartUi_.setCompact43(on);
     }
     void setDualScreen(bool on) {
@@ -122,7 +122,7 @@ public:
         dualScreen_ = on;
         wantsSmartGlassWebView_ = false;
         secondaryDirty_ = true;
-        pokerUi_.setDualScreen(on);
+        pokerObjects_.ui().setDualScreen(on);
         kartUi_.setDualScreen(on);
         tcgUi_.setDualScreen(on);
     }
@@ -228,15 +228,16 @@ public:
     const LoftAvatar& avatar() const { return avatar_; }
 
     const char* objectActivity() const {
+        if (mode_ == Mode::PokerGame) return pokerObjects_.activity();
         return mode_ == Mode::UnoGame ? uno().objectActivity(unoLocalSeat()) : "";
     }
     cards::UnoEngine& uno() { return unoFocus_ ? unoFocus_->game : uno_; }
     const cards::UnoEngine& uno() const { return unoFocus_ ? unoFocus_->game : uno_; }
 
-    cards::PokerUi& pokerUi() { return pokerUi_; }
-    const cards::PokerUi& pokerUi() const { return pokerUi_; }
-    cards::PokerEngine& poker() { return pokerUi_.engine(); }
-    const cards::PokerEngine& poker() const { return pokerUi_.engine(); }
+    cards::PokerUi& pokerUi() { return pokerObjects_.ui(); }
+    const cards::PokerUi& pokerUi() const { return pokerObjects_.ui(); }
+    cards::PokerEngine& poker() { return pokerObjects_.ui().engine(); }
+    const cards::PokerEngine& poker() const { return pokerObjects_.ui().engine(); }
 
     kart::KartUi& kartUi() { return kartUi_; }
     const kart::KartUi& kartUi() const { return kartUi_; }
@@ -269,11 +270,7 @@ public:
     bool atMultiplayerDoor(const LoftMap& room, const LoftAvatar& avatar) const;
     bool sitInRoom(const LoftMap&, LoftAvatar&, const PlacedItem&);
     struct RoomPlay {
-        std::optional<RoomTable> engine;
-        json::Value view;
-        std::string table, localGame, remoteGame, liveGame, outgoing;
-        int64_t join = 0, peerJoin = 0, lastRevision = 0;
-        int cursor = 0, command = -1;
+        std::string localGame, remoteGame, liveGame, outgoing;
         bool watch = false, requested = false, allow = false, compatible = false;
         uint64_t nextCapture = 0;
         ui::Image received;
@@ -355,7 +352,6 @@ private:
     void beginUnoTurnLeadIn(int botPlayer);
     void updateUnoAnimation(float dt);
     void awardUnoVictoryIfNeeded();
-    void awardPokerVictoryIfNeeded();
     void awardKartVictoryIfNeeded();
     void pollKartSettlement();
     void pollFeedbackSubmission();
@@ -436,7 +432,7 @@ private:
     void resetUnoSession();
     void closeUnoTable(UnoTableState&);
     const AvatarConfig* unoSeatAvatar(int) const;
-    int unoPosition(int role, const std::string& key) const;
+    int tablePosition(int role, const std::string& key) const;
     std::vector<const PlacedItem*> playingTables() const;
     std::vector<const LoftPeerAvatar*> visiblePeers() const;
     std::string unoPrompt() const;
@@ -452,20 +448,17 @@ private:
     void receiveUnoRoomMessage(const json::Value&,int role);
     void requestUnoAction(const std::string&,const std::string&,int,int = 0);
     cards::UnoEngine uno_;
-    cards::PokerUi pokerUi_;
-    std::string pokerMatch_;
+    friend class cards::PokerObjects;
+    cards::PokerObjects pokerObjects_;
     std::string kartMatch_;
     struct KartSettlement;
     std::shared_ptr<KartSettlement> pendingKartSettlement_;
     std::string tcgMatch_;
     bool unoEngaged_ = false;
-    bool pokerEngaged_ = false;
     bool kartEngaged_ = false;
     bool tcgEngaged_ = false;
     bool kartSettled_ = false;
-    bool pokerSettled_ = false;
     float unoMatchElapsedSec_ = 0.0f;
-    float pokerMatchElapsedSec_ = 0.0f;
     float kartMatchElapsedSec_ = 0.0f;
     float tcgMatchElapsedSec_ = 0.0f;
     kart::KartUi kartUi_;

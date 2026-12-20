@@ -228,6 +228,238 @@ void PokerEngine::startNewMatch(int numSeats,
 }
 
 void PokerEngine::startCustomMatch(const PokerTableConfig& config) {
+    initializeMatch(config, false);
+}
+
+void PokerEngine::startCasualMatch() {
+    PokerTableConfig config;
+    config.localHumanSeatIndex = -1;
+    config.stopOnHumanBust = false;
+    config.targetWinGold = 0;
+    for (int i = 0; i < 4; ++i) {
+        PokerSeatConfig s;
+        s.seatId = i;
+        s.avatarSeed = static_cast<uint32_t>(i * 97 + 13);
+        s.hasAvatarConfig = true;
+        s.avatarConfig = makePresetBotAvatar(i, s.avatarSeed);
+        config.seats.push_back(std::move(s));
+    }
+    initializeMatch(config, true);
+}
+
+bool PokerEngine::setController(int index, PokerSeatType type, const std::string& name,
+                                const AvatarConfig* avatar) {
+    if (!casual_ || viewOnly_ || index < 0 || index >= numSeats()) return false;
+    auto& s = seats_[index];
+    if (s.eliminated && type == PokerSeatType::Human) return false;
+    auto& config = tableConfig_.seats[index];
+    s.type = config.type = type;
+    if (!name.empty()) s.displayName = config.displayName = name;
+    if (avatar) {
+        s.avatarConfig = config.avatarConfig = *avatar;
+        s.hasAvatarConfig = config.hasAvatarConfig = true;
+    }
+    return true;
+}
+
+void PokerEngine::finishCasualMatch() {
+    if (!casual_ || viewOnly_ || isMatchOver()) return;
+    const auto leader = std::max_element(seats_.begin(), seats_.end(),
+        [](const PokerSeat& a, const PokerSeat& b) { return a.chips < b.chips; });
+    matchWinnerSeat_ = leader->seatIndex;
+    currentSeat_ = -1;
+    street_ = PokerStreet::MatchOver;
+    statusMessage_ = leader->displayName + " venceu o torneio!";
+}
+
+namespace {
+// json::Value looks up object fields by binary search.
+json::Value pokerFields(json::Value::Object fields) {
+    std::sort(fields.begin(), fields.end(), [](const auto& a, const auto& b){ return a.first < b.first; });
+    return fields;
+}
+
+int cardId(PokerCard card) {
+    return (static_cast<int>(card.rank) - 2) * 4 + static_cast<int>(card.suit);
+}
+
+bool readCard(const json::Value& value, PokerCard& card) {
+    const int64_t id = value.asInt(-1);
+    if (id < 0 || id >= 52) return false;
+    card = {static_cast<PokerRank>(id / 4 + 2), static_cast<PokerSuit>(id % 4)};
+    return true;
+}
+
+// Compact portrait for the wire. Keep the headless engine independent of LoftMap.
+json::Value portrait(const AvatarConfig& a) {
+    return json::Value::Array{
+        a.bodyType, int64_t(a.skinColor), a.hairStyle, int64_t(a.hairColor),
+        a.eyeStyle, int64_t(a.eyeColor), a.mouthStyle, a.outfitStyle, int64_t(a.outfitColor),
+        a.pantsStyle, int64_t(a.pantsColor), a.shoeStyle, int64_t(a.shoeColor),
+        a.accessoryStyle, int64_t(a.accessoryColor)};
+}
+
+bool readPortrait(const json::Value& data, AvatarConfig& a) {
+    if (!data.isArray() || data.size() != 15) return false;
+    for (const auto& item : data.items()) {
+        if (item.isString() && item.asString().size() > 64) return false;
+    }
+    auto color = [&](int i) { return static_cast<ui::Color>(data[i].asInt()); };
+    a = {data[0].str(), color(1), data[2].str(), color(3), data[4].str(), color(5),
+         data[6].str(), data[7].str(), color(8), data[9].str(), color(10), data[11].str(),
+         color(12), data[13].str(), color(14)};
+    return true;
+}
+} // namespace
+
+json::Value PokerEngine::casualView(int viewerSeat) const {
+    if (!casual_ || viewOnly_) return {};
+    if (viewerSeat < 0 || viewerSeat >= numSeats() || seat(viewerSeat).type != PokerSeatType::Human)
+        viewerSeat = -1;
+    json::Value history = json::Value::array();
+    for (const auto& action : recentActions_) history.push(action);
+    json::Value board = json::Value::array();
+    for (const auto card : communityCards_) board.push(cardId(card));
+    json::Value players = json::Value::array();
+    for (const auto& s : seats_) {
+        json::Value row = pokerFields({
+            {"name", s.displayName}, {"look", portrait(s.avatarConfig)},
+            {"bot", s.type == PokerSeatType::Bot}, {"chips", s.chips},
+            {"bet", s.currentBet}, {"paid", s.totalCommittedThisHand},
+            {"fold", s.folded}, {"all", s.allIn}, {"out", s.eliminated},
+            {"dealt", s.hasCards}, {"epoch", s.lastActedFullRaiseEpoch},
+            {"action", s.lastActionLabel}, {"delta", s.lastHandNetDelta}});
+        const bool publicHand = lastHandResult_.wentToShowdown && !s.folded;
+        if (s.hasCards && (s.seatIndex == viewerSeat || publicHand))
+            row.set("cards", json::Value::Array{cardId(s.hand[0]), cardId(s.hand[1])});
+        players.push(std::move(row));
+    }
+    json::Value pots = json::Value::array();
+    for (const auto& p : lastHandResult_.pots) {
+        json::Value eligible = json::Value::array(), winners = json::Value::array();
+        for (int i : p.eligibleSeats) eligible.push(i);
+        for (int i : p.winnerSeats) winners.push(i);
+        pots.push(json::Value::Object{{"amount", p.amount}, {"eligible", eligible}, {"winners", winners}});
+    }
+    return pokerFields({
+        {"history", history}, {"viewer", viewerSeat}, {"seats", players}, {"board", board},
+        {"hand", handNumber_}, {"street", static_cast<int>(street_)}, {"turn", currentSeat_},
+        {"dealer", dealerSeat_}, {"sb", sbSeat_}, {"bb", bbSeat_},
+        {"small", currentSmallBlind_}, {"big", currentBigBlind_}, {"pot", potTotal_},
+        {"high", currentHighestBet_}, {"raise", minRaiseDelta_}, {"epoch", fullRaiseEpoch_},
+        {"winner", matchWinnerSeat_}, {"status", statusMessage_}, {"pots", pots},
+        {"total", lastHandResult_.totalPot}, {"show", lastHandResult_.wentToShowdown},
+        {"summary", lastHandResult_.summaryMessage}});
+}
+
+bool PokerEngine::loadCasualView(const json::Value& view) {
+    // Decode into a fresh instance so a role change cannot retain a private hand
+    // and a malformed packet cannot partially overwrite the previous frame.
+    const auto& players = view["seats"];
+    const auto& board = view["board"];
+    if (!players.isArray() || players.size() != 4 || !board.isArray() || board.size() > 5 ||
+        !view["pots"].isArray() || view["pots"].size() > 4) return false;
+    bool valid = true;
+    auto integer = [&](const json::Value& value, int min, int max) -> int {
+        const auto n = value.asInt(int64_t(min) - 1);
+        if (n < min || n > max) { valid = false; return 0; }
+        return static_cast<int>(n);
+    };
+
+    PokerEngine next(EmptyView{});
+    next.casual_ = next.viewOnly_ = true;
+    const auto& history = view["history"];
+    if (!history.isNull() && !history.isArray()) return false;
+    if (history.isArray()) {
+        if (history.size() > 5) return false;
+        for (const auto& action : history.items()) {
+            if (!action.isString() || action.asString().size() > 384) return false;
+            next.recentActions_.push_back(action.str());
+        }
+    }
+    const int local = integer(view["viewer"], -1, 3);
+    next.tableConfig_.localHumanSeatIndex = local;
+    next.tableConfig_.stopOnHumanBust = false;
+    next.tableConfig_.targetWinGold = 0;
+    next.street_ = static_cast<PokerStreet>(integer(view["street"], 0, 6));
+    next.handNumber_ = integer(view["hand"], 1, 1000000);
+    next.currentSeat_ = integer(view["turn"], -1, 3);
+    next.dealerSeat_ = integer(view["dealer"], 0, 3);
+    next.sbSeat_ = integer(view["sb"], 0, 3);
+    next.bbSeat_ = integer(view["bb"], 0, 3);
+    next.currentSmallBlind_ = integer(view["small"], 1, 100000);
+    next.currentBigBlind_ = integer(view["big"], 1, 200000);
+    next.potTotal_ = integer(view["pot"], 0, 4000);
+    next.currentHighestBet_ = integer(view["high"], 0, 200000);
+    next.minRaiseDelta_ = integer(view["raise"], 0, 200000);
+    next.fullRaiseEpoch_ = integer(view["epoch"], 0, 4000);
+    next.matchWinnerSeat_ = integer(view["winner"], -1, 3);
+    next.statusMessage_ = view["status"].str();
+    if (!valid || next.statusMessage_.size() > 1024 ||
+        next.isHandOver() != (next.currentSeat_ < 0) ||
+        next.isMatchOver() != (next.matchWinnerSeat_ >= 0)) return false;
+    for (const auto& item : board.items()) {
+        PokerCard card;
+        if (!readCard(item, card)) return false;
+        next.communityCards_.push_back(card);
+    }
+    auto& result = next.lastHandResult_;
+    result.handNumber = next.isHandOver() ? next.handNumber_ : 0;
+    result.totalPot = integer(view["total"], 0, 4000);
+    result.wentToShowdown = view["show"].asBool();
+    result.summaryMessage = view["summary"].str();
+    if (result.summaryMessage.size() > 1024 ||
+        (result.wentToShowdown && (!next.isHandOver() || board.size() != 5))) return false;
+    for (const auto& pot : view["pots"].items()) {
+        PokerSidePot p;
+        p.amount = integer(pot["amount"], 0, 4000);
+        if (pot["eligible"].size() > 4 || pot["winners"].size() > 4) return false;
+        for (const auto& i : pot["eligible"].items()) p.eligibleSeats.push_back(integer(i, 0, 3));
+        for (const auto& i : pot["winners"].items()) p.winnerSeats.push_back(integer(i, 0, 3));
+        result.pots.push_back(std::move(p));
+    }
+    for (int i = 0; i < 4; ++i) {
+        const auto& row = players[i];
+        PokerSeat s;
+        s.seatIndex = s.seatId = i;
+        s.type = row["bot"].asBool() ? PokerSeatType::Bot : PokerSeatType::Human;
+        s.displayName = row["name"].str();
+        s.lastActionLabel = row["action"].str();
+        if (s.displayName.size() > 256 || s.lastActionLabel.size() > 128 ||
+            !readPortrait(row["look"], s.avatarConfig)) return false;
+        s.hasAvatarConfig = true;
+        s.chips = integer(row["chips"], 0, 4000);
+        s.currentBet = integer(row["bet"], 0, 4000);
+        s.totalCommittedThisHand = integer(row["paid"], 0, 4000);
+        s.lastActedFullRaiseEpoch = integer(row["epoch"], -1, 4000);
+        s.lastHandNetDelta = integer(row["delta"], -4000, 4000);
+        s.folded = row["fold"].asBool();
+        s.allIn = row["all"].asBool();
+        s.eliminated = row["out"].asBool();
+        s.hasCards = row["dealt"].asBool();
+        if (i == local && s.type != PokerSeatType::Human) return false;
+        const auto& cards = row["cards"];
+        if (s.hasCards && (i == local || (result.wentToShowdown && !s.folded))) {
+            if (!cards.isArray() || cards.size() != 2 ||
+                !readCard(cards[0], s.hand[0]) || !readCard(cards[1], s.hand[1])) return false;
+        } else if (!cards.isNull()) return false;
+        PokerSeatConfig config;
+        config.seatId = i;
+        config.type = s.type;
+        config.displayName = s.displayName;
+        config.hasAvatarConfig = true;
+        config.avatarConfig = s.avatarConfig;
+        next.tableConfig_.seats.push_back(std::move(config));
+        next.seats_.push_back(std::move(s));
+    }
+    if (!valid) return false;
+    *this = std::move(next);
+    return true;
+}
+
+void PokerEngine::initializeMatch(const PokerTableConfig& config, bool casual) {
+    casual_ = casual;
+    viewOnly_ = false;
     tableConfig_ = config;
     if (tableConfig_.smallBlind < 1) tableConfig_.smallBlind = 1;
     if (tableConfig_.bigBlind < tableConfig_.smallBlind) tableConfig_.bigBlind = tableConfig_.smallBlind * 2;
@@ -275,6 +507,7 @@ void PokerEngine::startCustomMatch(const PokerTableConfig& config) {
         seats_.push_back(std::move(s));
     }
 
+    recentActions_.clear();
     handNumber_ = 0;
     currentSmallBlind_ = tableConfig_.smallBlind;
     currentBigBlind_ = tableConfig_.bigBlind;
@@ -299,11 +532,13 @@ void PokerEngine::startCustomMatch(const PokerTableConfig& config) {
         return;
     }
 
+    if (casual_) dealerSeat_ = static_cast<int>(nextXorshift32(rngState_) % numSeats());
     handNumber_ = 1;
     dealCurrentHand();
 }
 
 bool PokerEngine::startNextHand() {
+    if (viewOnly_) return false;
     if (street_ != PokerStreet::Showdown && street_ != PokerStreet::HandOver) {
         return false;
     }
@@ -582,6 +817,7 @@ LegalPokerActions PokerEngine::legalActions(int seatIndex) const {
 }
 
 bool PokerEngine::submitAction(int seatIndex, const PokerAction& action) {
+    if (viewOnly_) return false;
     if (seatIndex < 0 || seatIndex >= numSeats() || seatIndex != currentSeat_) {
         return false;
     }
@@ -592,6 +828,7 @@ bool PokerEngine::submitAction(int seatIndex, const PokerAction& action) {
 }
 
 bool PokerEngine::stepBotTurn() {
+    if (viewOnly_) return false;
     if (isHandOver() || currentSeat_ < 0 || currentSeat_ >= numSeats()) {
         return false;
     }
@@ -746,6 +983,9 @@ bool PokerEngine::applyActionInternal(int seatIndex, const PokerAction& action) 
         }
     }
 
+    // Keep public actions before advancing the street can replace the status.
+    if (recentActions_.size() == 5) recentActions_.erase(recentActions_.begin());
+    recentActions_.push_back(statusMessage_);
     advanceAfterAction(seatIndex);
     return true;
 }

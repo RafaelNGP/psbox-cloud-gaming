@@ -1,18 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included in loft_screen.cpp. The original UnoEngine owns all rules.
 // A chair identifies an absolute seat. A reservation outlives control of a hand.
-static int unoChair(const LoftMap& room, const PlacedItem* chair, const std::string& key) {
-    const auto* game = chair ? room.gameItemAtSeat(*chair) : nullptr;
-    if (!game || game->catalogId != "game_uno" || roomObjectKey(*game) != key) return -1;
-    const auto* table = room.findPlacedByUid(game->parentUid);
-    if (!table) return -1;
-    const auto [w,h] = rotatedItemDims(table->catalogId, table->rot);
-    if (chair->tx < table->tx) return 1;
-    if (chair->tx >= table->tx+w) return 3;
-    if (chair->ty < table->ty) return 2;
-    return chair->ty >= table->ty+h ? 0 : -1;
-}
-
 const LoftScreen::UnoTableState* LoftScreen::unoTable(const std::string& key) const {
     const auto it = unoTables_.find(key);
     return it == unoTables_.end() ? nullptr : &it->second;
@@ -22,23 +10,6 @@ bool LoftScreen::activeUnoGame(const PlacedItem& item) const {
     if (item.catalogId != "game_uno") return false;
     const auto* table = unoTable(roomObjectKey(item));
     return table && !table->game.isGameOver();
-}
-
-int LoftScreen::unoPosition(int role, const std::string& key) const {
-    const auto& room = loftGuestMap_ ? *loftGuestMap_ : map_;
-    if (role == localRoomRole()) {
-        const auto& av = visualLoftAvatar();
-        return av.isSitting() ? unoChair(room, room.findPlacedByUid(av.sittingOnUid()), key) : -1;
-    }
-    if (const auto* peer = roomPeer(role); peer && peer->sitting) {
-        for (const auto& item : room.placedItems()) {
-            if (!isSingleSeatId(item.catalogId)) continue;
-            const auto pos = sofaSeatWorldPos(item, 0);
-            if (std::abs(pos.x-peer->x)<1.1f && std::abs(pos.y-peer->y)<1.1f)
-                return unoChair(room,&item,key);
-        }
-    }
-    return -1;
 }
 
 const AvatarConfig* LoftScreen::unoSeatAvatar(int seat) const {
@@ -63,7 +34,7 @@ std::string LoftScreen::unoPrompt() const {
     const auto* game = room.gameItemAtSeat(*item);
     if (!game || !activeUnoGame(*game)) return {};
     const auto& table = *unoTable(roomObjectKey(*game));
-    const int seat = unoChair(room,item,table.key);
+    const int seat = tableChair(room,item,table.key);
     if (seat < 0) return {};
     const int role = localRoomRole();
     if (table.reserved(seat,role)) return "Reservado por " + table.game.playerLabel(seat);
@@ -78,7 +49,7 @@ std::string LoftScreen::unoPrompt() const {
 void LoftScreen::openUnoTable(const PlacedItem& item) {
     const auto key = roomObjectKey(item);
     const int role = localRoomRole();
-    const int seat = unoPosition(role,key);
+    const int seat = tablePosition(role,key);
     if (seat < 0 && !activeUnoGame(item)) {
         showToast(loftText("Sente-se para jogar."));
         return;
@@ -109,7 +80,7 @@ bool LoftScreen::joinUnoTable(const std::string& key,int role,int seat) {
         table = UnoTableState{};
         table.key = key;
         for (int i=0;i<kUnoRoles;++i) {
-            if (previous[i] == -1 || (previous[i]>=0 && unoPosition(i,key)==previous[i]))
+            if (previous[i] == -1 || (previous[i]>=0 && tablePosition(i,key)==previous[i]))
                 table.view[i] = previous[i];
         }
         uint32_t seed = uint32_t(platform::nowMs() ^ ++unRevision_);
@@ -226,7 +197,7 @@ void LoftScreen::tickUnoTable(float dt) {
         if (unPending_["op"].str() == "join") {
             const auto key = unPending_["key"].str();
             if ((mode_ != Mode::Explore && mode_ != Mode::UnoGame) ||
-                unPending_["value"].asInt() != unoPosition(localRoomRole(),key))
+                unPending_["value"].asInt() != tablePosition(localRoomRole(),key))
                 requestUnoAction("leave",key,-2);
         }
         return;
@@ -234,7 +205,7 @@ void LoftScreen::tickUnoTable(float dt) {
     if (unoTables_.empty()) return;
     for (auto& [key,table] : unoTables_) {
         for (int role=0; role<kUnoRoles; ++role) {
-            if (table.view[role] < 0 || unoPosition(role,key) == table.view[role]) continue;
+            if (table.view[role] < 0 || tablePosition(role,key) == table.view[role]) continue;
             table.view[role] = -2;
             table.revision = ++unRevision_;
             if (role == 0 && unoFocus_ == &table) {
@@ -362,7 +333,7 @@ void LoftScreen::receiveUnoRoomMessage(const json::Value& msg,int role) {
         const auto value = msg["value"].asInt(-2);
         if (op == "join" && value >= -1 && value < 4) {
             // Pose and control messages arrive independently. Wait for the chair.
-            if (value >= 0 && unoPosition(role,key) != value) return;
+            if (value >= 0 && tablePosition(role,key) != value) return;
             joinUnoTable(key,role,int(value));
         } else if (auto it = unoTables_.find(key); it != unoTables_.end()) {
             auto& table = it->second;
@@ -371,7 +342,7 @@ void LoftScreen::receiveUnoRoomMessage(const json::Value& msg,int role) {
                 table.revision = ++unRevision_;
             }
             if (op == "move" && msg["rev"].asInt() == table.revision &&
-                value >= -1 && value < 108 && table.view[role] == unoPosition(role,key))
+                value >= -1 && value < 108 && table.view[role] == tablePosition(role,key))
                 playUnoTurn(table,role,int(value),int(msg["color"].asInt()));
         }
         // A join can also replace a lost leave from another table.

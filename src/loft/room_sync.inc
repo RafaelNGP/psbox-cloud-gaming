@@ -26,7 +26,7 @@ void LoftScreen::setLoftPeerAvatar(std::optional<LoftPeerAvatar> peer, int role)
         if (!std::isfinite(peer->x) || !std::isfinite(peer->y) || peer->x < 0 || peer->y < 0 ||
             peer->x >= room.width()*room.tileWidth() || peer->y >= room.height()*room.tileHeight()) return;
     } else {
-        if (!localRoomRole() && role > 0) disconnectUnoRole(role);
+        if (!localRoomRole() && role > 0) { disconnectUnoRole(role); pokerObjects_.disconnect(role); }
         offers_[role] = 0;
         decorOut_[role] = {};
     }

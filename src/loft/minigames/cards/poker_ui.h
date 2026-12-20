@@ -14,6 +14,7 @@
 #include "ui/app_ui.h"
 #include "ui/canvas.h"
 #include "ui/font.h"
+#include "util/json.h"
 
 namespace xc::loft::cards {
 
@@ -24,6 +25,15 @@ public:
     void startNewMatch(const AvatarConfig& humanAvatar,
                        const std::string& humanName,
                        uint32_t seed = 0x504F4B52u);
+
+    // The session owns turns, bot timing, and dealing. This UI sees only its seat's view.
+    bool setCasualView(const json::Value& view, std::function<void(PokerAction)> submit);
+    void clearCasualView();
+    bool isCasual() const { return casual_; }
+    int nextHandSeconds = 0;
+    bool ready = false;
+    std::string spectators;
+    std::array<bool, 6> absent{};
 
     void update(float dtSeconds);
     media::CardAudioEvents takeAudioEvents();
@@ -76,6 +86,19 @@ private:
     bool executeFocusedAction();
     void rebuildAvatarCache();
 
+    bool canAct() const;
+    bool watching() const;
+    void requestExit();
+    void drawDialog(ui::Canvas& canvas, const ui::Fonts& fonts) const;
+    bool dialogPointer(int x, int y, int width, int height);
+    enum class Dialog { None, Exit, Eliminated };
+    Dialog dialog_ = Dialog::None;
+    bool exitSelected_ = false;
+    std::array<int,4> ranks_{};
+    bool casual_ = false;
+    std::function<void(PokerAction)> submit_;
+    std::array<bool, 6> greyed_{};
+
     PokerEngine engine_;
     std::vector<PokerAction> replayMoves_;
     bool recording_ = false;
@@ -94,6 +117,15 @@ private:
     int raiseTarget_ = 20;
     int lastSyncedSeat_ = -1;
     int lastSyncedHand_ = -1;
+    int chipHand_ = -1;
+    std::array<int, 6> committed_{};
+    struct PotChip {
+        int seat, x, y, color;
+        float remaining;
+    };
+    std::vector<PotChip> potChips_;
+    void updatePotChips(float dt);
+    float pulse_ = 0;
     int audioHand_ = 0;
     size_t audioBoardSize_ = 0;
     PokerStreet lastSyncedStreet_ = PokerStreet::MatchOver;

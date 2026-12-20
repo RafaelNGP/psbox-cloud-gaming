@@ -179,7 +179,21 @@ std::shared_ptr<const ui::Image> getCardAsset(const std::string& relPath) {
         if (fs::readFile(fullPath, bytes)) {
             ui::Image decoded;
             if (ui::decodeImage(bytes, decoded) && decoded.w > 0 && decoded.h > 0) {
-                *img = std::move(decoded);
+                // The Poker felt has a gold border baked into the texture. Cache
+                // only the plain weave so coverResize cannot expose it on tall panels.
+                if (relPath == "poker/felt_mat.png" && decoded.w == 780 && decoded.h == 290) {
+                    constexpr int insetX = 32, insetY = 24;
+                    img->w = decoded.w - 2 * insetX;
+                    img->h = decoded.h - 2 * insetY;
+                    img->opaque = decoded.opaque;
+                    img->px.reserve(img->w * img->h);
+                    for (int y = 0; y < img->h; ++y) {
+                        auto row = decoded.px.begin() + (y + insetY) * decoded.w + insetX;
+                        img->px.insert(img->px.end(), row, row + img->w);
+                    }
+                } else {
+                    *img = std::move(decoded);
+                }
             }
         }
     }

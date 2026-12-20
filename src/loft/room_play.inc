@@ -1,8 +1,37 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included in loft_screen.cpp. All state changes happen on the UI thread.
 static std::string roomObjectKey(const PlacedItem& item) {
-    if (item.catalogId == "game_uno" && !item.uid.empty()) return "game_uno/" + item.uid;
+    if ((item.catalogId == "game_uno" || item.catalogId == "game_poker") && !item.uid.empty()) return item.catalogId + "/" + item.uid;
     return item.catalogId + "/" + std::to_string(item.tx) + "/" + std::to_string(item.ty);
+}
+
+static int tableChair(const LoftMap& room, const PlacedItem* chair, const std::string& key) {
+    const auto* game = chair ? room.gameItemAtSeat(*chair) : nullptr;
+    if (!game || (game->catalogId != "game_uno" && game->catalogId != "game_poker") || roomObjectKey(*game) != key) return -1;
+    const auto* table = room.findPlacedByUid(game->parentUid);
+    if (!table) return -1;
+    const auto [w,h] = rotatedItemDims(table->catalogId, table->rot);
+    if (chair->tx < table->tx) return 1;
+    if (chair->tx >= table->tx+w) return 3;
+    if (chair->ty < table->ty) return 2;
+    return chair->ty >= table->ty+h ? 0 : -1;
+}
+
+int LoftScreen::tablePosition(int role, const std::string& key) const {
+    const auto& room = loftGuestMap_ ? *loftGuestMap_ : map_;
+    if (role == localRoomRole()) {
+        const auto& av = visualLoftAvatar();
+        return av.isSitting() ? tableChair(room, room.findPlacedByUid(av.sittingOnUid()), key) : -1;
+    }
+    if (const auto* peer = roomPeer(role); peer && peer->sitting) {
+        for (const auto& item : room.placedItems()) {
+            if (!isSingleSeatId(item.catalogId)) continue;
+            const auto pos = sofaSeatWorldPos(item, 0);
+            if (std::abs(pos.x-peer->x)<1.1f && std::abs(pos.y-peer->y)<1.1f)
+                return tableChair(room,&item,key);
+        }
+    }
+    return -1;
 }
 
 std::string LoftScreen::nearGameKey() const {
@@ -15,12 +44,15 @@ std::string LoftScreen::nearGameKey() const {
 }
 
 bool LoftScreen::watchAvailable() const {
-    return mode_ == Mode::Explore && !roomPlay_.remoteGame.empty() &&
-        roomPlay_.remoteGame == nearGameKey() && !roomPlay_.watch && roomPlay_.table.empty();
+    if (mode_ != Mode::Explore || roomPlay_.watch) return false;
+    const auto key = nearGameKey();
+    return !key.empty() && (pokerObjects_.active(key) || roomPlay_.remoteGame == key);
 }
 
 void LoftScreen::resetRoomPlay() {
     resetUnoSession();
+    if (pokerObjects_.focused()) setMode(Mode::Explore);
+    pokerObjects_.resetRoom();
     roomPeers_ = {};
     loftPeerAvatar_.reset();
     offers_ = {};
@@ -43,24 +75,14 @@ std::string LoftScreen::roomMessage(int role) const {
     auto msg = json::Value::object();
     appendRoomState(msg,role);
     msg.set("un", unoRoomMessage(role));
-    if (role > 1) {
-        msg.set("table", "");
-        msg.set("join", 0);
-        return "J" + msg.dump();
-    }
-    msg.set("table", p.table);
-    msg.set("join", p.join);
+    msg.set("poker",pokerObjects_.message(role));
+    // Older clients require these envelope fields for room updates.
+    msg.set("table", "");
+    msg.set("join", 0);
+    if (role > 1) return "J" + msg.dump();
     msg.set("game", p.liveGame);
     msg.set("sharing", p.allow && p.requested);
     msg.set("watch", p.watch ? p.remoteGame : "");
-    if (!p.table.empty() && !loftGuestMap_ && p.engine) {
-        msg.set("view", p.engine->view(1));
-        msg.set("for", p.peerJoin);
-    } else if (loftGuestMap_ && p.command >= 0) {
-        msg.set("rev", p.view["rev"].asInt());
-        msg.set("move", p.command);
-        msg.set("for", p.peerJoin);
-    }
     return "J" + msg.dump();
 }
 
@@ -72,6 +94,7 @@ void LoftScreen::receiveRoomMessage(const json::Value& msg, int role) {
     p.compatible = true;
     readRoomState(msg,role);
     receiveUnoRoomMessage(msg["un"],role);
+    pokerObjects_.receive(*this,msg["poker"],role,msg["seq"].asInt());
     if (role > 1) return;
     const auto remote = msg["game"].str();
     if (remote != p.remoteGame) {
@@ -82,34 +105,7 @@ void LoftScreen::receiveRoomMessage(const json::Value& msg, int role) {
     if (!msg["sharing"].asBool()) p.received = {};
     p.requested = !p.liveGame.empty() && msg["watch"].str() == p.liveGame;
     if (!p.requested) { p.allow = false; p.outgoing.clear(); }
-    if (p.table.empty()) return;
-    if (msg["table"].str() != p.table || (p.peerJoin && msg["join"].asInt() != p.peerJoin)) {
-        if (p.peerJoin) {
-            p.table.clear(); p.engine.reset(); p.view = {}; p.command = -1;
-            showToast("O outro jogador saiu da mesa.");
-        }
-        return;
-    }
-    p.peerJoin = msg["join"].asInt();
-    if (!loftGuestMap_) {
-        if (!p.engine) {
-            p.engine.emplace();
-            p.engine->start(uint32_t(platform::nowMs() ^ p.join));
-        }
-        if (msg["for"].asInt() == p.join && msg["move"].isNumber())
-            p.engine->act(1, msg["rev"].asInt(), msg["move"].asInt());
-        p.view = p.engine->view(0);
-    } else if (msg["for"].asInt() == p.join && msg["view"].isObject()) {
-        const auto& view = msg["view"];
-        if (view["rev"].asInt() <= p.view["rev"].asInt() || !view["actions"].isArray() ||
-            view["actions"].items().size() > 160 || view["hand"].items().size() > 108) return;
-        p.view = view;
-        p.command = -1;
-    }
-    if (p.lastRevision != p.view["rev"].asInt()) {
-        p.lastRevision = p.view["rev"].asInt();
-        p.cursor = 0;
-    }
+
 }
 
 bool LoftScreen::roomInput(const ui::NavInput& n) {
@@ -118,41 +114,18 @@ bool LoftScreen::roomInput(const ui::NavInput& n) {
         if (n.back || n.esc || n.triangle) { p.watch = false; p.received = {}; }
         return true;
     }
-    if (p.table.empty()) {
-        if (n.triangle && watchAvailable()) { p.watch = true; return true; }
-        if (n.triangle && p.requested && !p.liveGame.empty()) {
-            p.allow = !p.allow;
-            if (!p.allow) p.outgoing.clear();
-            return true;
-        }
-        return false;
-    }
-    if (n.back || n.esc) {
-        p.table.clear(); p.engine.reset(); p.view = {}; p.command = -1;
+    if (n.triangle && watchAvailable()) {
+        const auto key = nearGameKey();
+        if (pokerObjects_.active(key)) pokerObjects_.watch(*this,key);
+        else p.watch = true;
         return true;
     }
-    if (!p.view.isObject()) {
-        if (n.square && !p.peerJoin) {
-            const auto mode = Mode::PokerGame;
-            p.localGame = p.table;
-            p.table.clear();
-            setMode(mode);
-        }
+    if (n.triangle && p.requested && !p.liveGame.empty()) {
+        p.allow = !p.allow;
+        if (!p.allow) p.outgoing.clear();
         return true;
     }
-    const int count = int(p.view["actions"].items().size());
-    if (count && p.command < 0) {
-        if (n.left || n.up) p.cursor = (p.cursor + count - 1) % count;
-        if (n.right || n.down) p.cursor = (p.cursor + 1) % count;
-        if (n.accept) {
-            if (loftGuestMap_) p.command = p.cursor;
-            else if (p.engine && p.engine->act(0, p.view["rev"].asInt(), p.cursor)) {
-                p.view = p.engine->view(0);
-                p.cursor = 0;
-            }
-        }
-    }
-    return true;
+    return false;
 }
 
 void LoftScreen::renderRoomPlay(ui::Canvas& canvas) {
@@ -171,48 +144,6 @@ void LoftScreen::renderRoomPlay(ui::Canvas& canvas) {
         line("Assistindo   ·   Voltar para sair", 950, 26, mint);
         return;
     }
-    line("Poker    /    Mesa compartilhada", 86, 40, mint);
-    line(loftHeaderNames(), 153, 28, white);
-    canvas.fillRect({x-660,230,1320,480}, ui::rgba(23,83,76), 100);
-    canvas.strokeRect({x-660,230,1320,480}, ui::rgba(65,152,132), 4, 100);
-    if (!p.view.isObject()) {
-        line("Aguardando o outro jogador nesta mesa", 415, 36, white);
-        line(ui::formatPromptText("[Quadrado] Jogar contra a CPU"), 540, 26, mint);
-    } else {
-        const auto& v = p.view;
-        line(v["tally"].str(), 290, 27, white);
-        line(v["board"].str(), 390, 48, white);
-        line(p.command >= 0 ? "Confirmando…" : v["status"].str(), 512, 34, mint);
-        const auto& hand = v["hand"].items();
-        const int count = int(hand.size());
-        const int gap = std::min(118, 1110 / std::max(1, count));
-        const int left = x - ((count - 1) * gap + 96) / 2;
-        for (int i = 0; i < count; ++i) {
-            const auto name = hand[i].str();
-            const auto sep = name.find(' ');
-            const auto value = name.substr(sep == std::string::npos ? 0 : sep+1);
-            const auto bg = name.starts_with("Vermelho") ? ui::rgba(193,45,70) :
-                            name.starts_with("Azul") ? ui::rgba(29,94,178) :
-                            name.starts_with("Amarelo") ? ui::rgba(161,99,9) :
-                            name.starts_with("Verde") ? ui::rgba(15,116,81) :
-                            name.starts_with("Coringa") ? ui::rgba(56,40,89) : white;
-            const auto ink = bg != white ? white :
-                (name.ends_with("H") || name.ends_with("D") ? ui::rgba(180,37,63) : ui::rgba(14,31,50));
-            const int cx = left + gap*i;
-            canvas.fillRect({cx+3,580,96,130}, ui::rgba(8,22,33,170), 10);
-            canvas.fillRect({cx,574,96,130}, bg, 10);
-            canvas.strokeRect({cx,574,96,130},white,3,10);
-            fonts_.bold.drawTruncated(canvas,value,cx+9,584,18,80,ink);
-            fonts_.bold.drawTruncated(canvas,value,cx+48-std::min(40,fonts_.bold.measure(value,30)/2),620,30,80,ink);
-        }
-        const auto& actions = v["actions"].items();
-        if (p.cursor >= 0 && size_t(p.cursor) < actions.size()) {
-            canvas.fillRect({x-410,770,820,92}, ui::rgba(30,57,85), 22);
-            line("‹    " + actions[p.cursor].str() + "    ›", 793, 34, mint);
-            line(std::to_string(p.cursor+1) + " / " + std::to_string(actions.size()) + "   ·   Direcional para escolher   ·   Confirmar para jogar", 888, 23, white);
-        }
-    }
-    line("Partida amistosa sem Gold    ·    Voltar para sair", 984, 24, white);
 }
 
 // Bounded RGB565 previews. Only the TV's home surface is sent automatically.

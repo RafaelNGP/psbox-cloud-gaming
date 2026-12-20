@@ -3139,7 +3139,7 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
             drawScaledImage(canvas, *baseSpr, dst, alpha, false);
 
             uint8_t sides = 0;
-            if (mode == 0 || (id == "game_uno" && activeTableSides)) {
+            if (mode == 0 || ((id == "game_uno" || id == "game_poker") && activeTableSides)) {
                 sides = activeTableSides;
             } else if (mode == 1) {
                 sides = kTableSideSouth;
@@ -4373,7 +4373,7 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
                                 worldToScreenY(static_cast<float>(e.item->ty * kTileSize)),
                                 tilePx, nowSeconds, 255, sides);
             // Draw in the surface layer so the marker follows the game, not the avatar.
-            if (e.item->catalogId == "game_uno" && showInteraction && !showGrid && !inventoryOpen && !focusedTv) {
+            if (!playingTables.empty() && showInteraction && !showGrid && !inventoryOpen && !focusedTv) {
                 for (const auto* table : playingTables) {
                     if (table->uid != e.item->parentUid) continue;
                     const auto [w,h] = rotatedItemDims(table->catalogId, table->rot);

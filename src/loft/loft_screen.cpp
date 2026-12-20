@@ -1796,22 +1796,18 @@ void LoftScreen::open(const std::string& profilePath, const std::string& gamerta
     lastUpdateMs_ = 0;
     unoWinAwarded_ = false;
     unoMatch_.clear();
-    pokerMatch_.clear();
     kartMatch_.clear();
     unoEngaged_ = false;
-    pokerEngaged_ = false;
     kartEngaged_ = false;
     tcgEngaged_ = false;
     pendingKartSettlement_.reset();
     kartSettled_ = false;
-    pokerSettled_ = false;
     unoMatchElapsedSec_ = 0.0f;
-    pokerMatchElapsedSec_ = 0.0f;
     kartMatchElapsedSec_ = 0.0f;
     tcgMatchElapsedSec_ = 0.0f;
-    pokerUi_ = cards::PokerUi{};
-    pokerUi_.setCompact43(compact43_);
-    pokerUi_.setDualScreen(dualScreen_);
+    pokerObjects_ = {};
+    pokerUi().setCompact43(compact43_);
+    pokerUi().setDualScreen(dualScreen_);
     kartUi_.setCompact43(compact43_);
     kartUi_.setDualScreen(dualScreen_);
     toastText_.clear();
@@ -2430,6 +2426,7 @@ void LoftScreen::setShopTab(int tab) {
 }
 
 void LoftScreen::setMode(Mode m) {
+    if (mode_ == Mode::PokerGame && m != mode_) pokerObjects_.leave(*this);
     if (unoTableActive()) {
         if (mode_ == Mode::UnoGame && m != mode_) leaveUnoTable();
         if (m == Mode::UnoGame && unoFocus_->view[localRoomRole()] == -2) return;
@@ -2457,7 +2454,7 @@ void LoftScreen::setMode(Mode m) {
             syncTcgState();
             tcgUi_.releaseCaches();
         } else if (mode_ == Mode::PokerGame) {
-            pokerUi_.releaseCaches();
+            pokerUi().releaseCaches();
         } else if (mode_ == Mode::KartGame) {
             kartUi_.releaseCaches();
         }
@@ -2530,42 +2527,7 @@ void LoftScreen::setMode(Mode m) {
     } else if (m == Mode::PokerGame) {
         toastText_.clear();
         toastUntilMs_ = 0;
-        pokerUi_.setCompact43(compact43_);
-        pokerUi_.setDualScreen(dualScreen_);
-        pokerUi_.setOnlineRewards(onlineAccount_);
-        pokerUi_.onFirstHumanAction = [this]() {
-            if (!pokerEngaged_ && !pokerMatch_.empty()) {
-                pokerEngaged_ = true;
-                engageMatchAsync("poker", pokerMatch_);
-            }
-        };
-        pokerUi_.beginVerifiedMatch = [this]() -> uint32_t {
-            pokerMatch_.clear();
-            pokerEngaged_ = false;
-            pokerSettled_ = false;
-            pokerMatchElapsedSec_ = 0.0f;
-            if (!onlineAccount_) return 0;
-            uint32_t seed = 0;
-            if (onlineWriter && lastSnapshot_["minigameRewards"].asBool(lastSnapshot_["pokerPilot"].asBool())) {
-                auto start = json::Value::object();
-                start.set("start", true);
-                start.set("deferred", true);
-                auto request = json::Value::object();
-                request.set("poker", std::move(start));
-                auto reply = onlineWriter(std::move(request));
-                if (!reply["pokerMatch"].str().empty()) {
-                    pokerMatch_ = reply["pokerMatch"].str();
-                    applyOnlineSnapshot(reply);
-                    seed = static_cast<uint32_t>(reply["pokerSeed"].asInt());
-                }
-            }
-            if (seed == 0) showToast(loftText("Partida sem recompensa online."));
-            return seed;
-        };
-        if (!pokerUi_.hasActiveMatch() || pokerUi_.engine().isMatchOver()) {
-            const std::string pName = map_.wallet().gamertag.empty() ? "Player" : map_.wallet().gamertag;
-            pokerUi_.startNewMatch(map_.avatarConfig(), pName);
-        }
+        pokerObjects_.enter(*this);
     } else if (m == Mode::KartGame) {
         kartUi_.setCompact43(compact43_);
         kartUi_.setDualScreen(dualScreen_);
@@ -3197,6 +3159,7 @@ static std::optional<LoftScreen::Mode> roomGameMode(std::string_view game) {
 
 #include "room_play.inc"
 #include "uno_table.inc"
+#include "minigames/cards/poker_objects.inc"
 
 bool LoftScreen::openRoomGame(const PlacedItem* item) {
     if (!item) return false;
@@ -3205,20 +3168,7 @@ bool LoftScreen::openRoomGame(const PlacedItem* item) {
     if (!mode) return false;
     auto& play = roomPlay_;
     if (*mode == Mode::UnoGame) { openUnoTable(*item); return true; }
-    if (loftPeerAvatar_ && *mode == Mode::PokerGame) {
-        if (!play.compatible) {
-            showToast("A mesa compartilhada requer os dois clientes atualizados.");
-            return true;
-        }
-        play.table = roomObjectKey(*item);
-        play.join++;
-        play.command = -1;
-        play.cursor = 0;
-        play.peerJoin = play.lastRevision = 0;
-        play.engine.reset();
-        play.view = {};
-        return true;
-    }
+    if (*mode == Mode::PokerGame) { pokerObjects_.open(*this,*item); return true; }
     play.localGame = roomObjectKey(*item);
     if (*mode == Mode::ArcadeGame) {
         arcadeVersion_ = arcadeRecord(std::string(game));
@@ -3237,16 +3187,17 @@ bool LoftScreen::openRoomGame(const PlacedItem* item) {
 bool LoftScreen::sitInRoom(const LoftMap& room, LoftAvatar& who, const PlacedItem& item) {
     const auto& catalogId = item.catalogId;
     const auto* game = room.gameItemAtSeat(item);
-    const bool unChair = game && game->catalogId == "game_uno";
-    const int side = unChair ? unoChair(room,&item,roomObjectKey(*game)) : -1;
+    const bool tableSeat = game && (game->catalogId == "game_uno" || game->catalogId == "game_poker");
+    const int side = tableSeat ? tableChair(room,&item,roomObjectKey(*game)) : -1;
     if (side >= 0) {
         const auto key = roomObjectKey(*game);
+        if (auto text=pokerObjects_.reservation(key,side,localRoomRole()); !text.empty()) { showToast(text); return true; }
         if (const auto* table = unoTable(key); table && table->reserved(side,localRoomRole())) {
             showToast("Reservado por " + table->game.playerLabel(side));
             return true;
         }
         for (int role=0; role<kUnoRoles; ++role)
-            if (role != localRoomRole() && unoPosition(role,key) == side) return true;
+            if (role != localRoomRole() && tablePosition(role,key) == side) return true;
     }
     unsigned occupied = 0;
     for (const auto* peer : visiblePeers()) {
@@ -3267,7 +3218,7 @@ bool LoftScreen::sitInRoom(const LoftMap& room, LoftAvatar& who, const PlacedIte
                 constexpr Facing facing[] = {Facing::Up,Facing::Right,Facing::Down,Facing::Left};
                 who.setFacing(facing[side]);
                 showToast(ui::formatPromptText(loftFormatText(
-                    "Sentado! Aperte [X] para jogar %1 ou mova para levantar.", loftText(findFurnitureSpec("game_uno")->name))));
+                    "Sentado! Aperte [X] para jogar %1 ou mova para levantar.", loftText(findFurnitureSpec(game->catalogId)->name))));
                 return true;
             }
             const auto adj = room.findAdjacentRoundTableSide(seatWx, seatWy);
@@ -3594,45 +3545,6 @@ void LoftScreen::awardUnoVictoryIfNeeded() {
         unoVerifiedGold_ = map_.awardMinigameGold(kUnoWinGold, "Vitoria em minigame: PSBox Cards (UNO)");
         if (saveProfile() && unoVerifiedGold_ > 0) {
             pendingGoldCredits_.push_back(unoVerifiedGold_);
-        }
-    }
-}
-
-void LoftScreen::awardPokerVictoryIfNeeded() {
-    if (onlineAccount_) {
-        if (!pokerUi_.engine().isMatchOver() || pokerSettled_ || pokerMatch_.empty() || !onlineWriter) return;
-        pokerSettled_ = true;
-        auto moves = json::Value::array();
-        for (const auto& action : pokerUi_.replayMoves()) {
-            auto row = json::Value::array();
-            row.push(action.type == cards::PokerActionType::NextHand ? -1 : static_cast<int>(action.type));
-            row.push(action.amount);
-            moves.push(std::move(row));
-        }
-        auto submission = json::Value::object();
-        submission.set("match", pokerMatch_);
-        submission.set("moves", std::move(moves));
-        submission.set("durationSeconds", std::max(1, static_cast<int>(std::lround(pokerMatchElapsedSec_))));
-        auto request = json::Value::object();
-        request.set("poker", std::move(submission));
-        const auto reply = onlineWriter(std::move(request));
-        if (!reply.has("pokerReward")) {
-            showToast(loftText("Resultado do Poker não confirmado pelo servidor."));
-            return;
-        }
-        applyOnlineSnapshot(reply);
-        const int gold = static_cast<int>(reply["pokerReward"].asInt());
-        pokerUi_.setVerifiedReward(gold);
-        if (gold > 0) {
-            if (!reply["goldCredits"].isArray()) pendingGoldCredits_.push_back(gold);
-        }
-        return;
-    }
-    int winGold = 0;
-    if (pokerUi_.consumePendingWinGold(winGold)) {
-        const int credited = map_.awardMinigameGold(winGold, "Vitoria em minigame: PSBox Poker (Texas Hold'em)");
-        if (saveProfile() && credited > 0) {
-            pendingGoldCredits_.push_back(credited);
         }
     }
 }
@@ -4564,6 +4476,7 @@ void LoftScreen::update(uint64_t nowMs) {
     if (!loftGuestMap_ && avatar_.isSitting() && !map_.findPlacedByUid(avatar_.sittingOnUid()))
         avatar_.standUp();
     tickUnoTable(dt);
+    pokerObjects_.tick(*this,dt);
     if (dt > 0.0f) {
         if (!focusedRoomTvUid_.empty()) {
             constexpr float zoomDurationSec = 0.36f;
@@ -4671,10 +4584,7 @@ void LoftScreen::update(uint64_t nowMs) {
         updateUnoAnimation(dt);
         if (uno().isGameOver()) unoExitOpen_ = false;
     } else if (mode_ == Mode::PokerGame) {
-        if (dt > 0.0f && !pokerMatch_.empty() && pokerUi_.hasActiveMatch() && !pokerUi_.engine().isMatchOver())
-            pokerMatchElapsedSec_ += dt;
-        pokerUi_.update(dt);
-        awardPokerVictoryIfNeeded();
+        pokerObjects_.updateView(*this,dt);
     } else if (mode_ == Mode::KartGame) {
         if (dt > 0.0f && !kartMatch_.empty() && kartUi_.screen() != kart::KartScreen::MainMenu &&
             !kartUi_.isPaused() && !kartUi_.engine().isCupComplete()) {
@@ -5900,9 +5810,9 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
         }
 
         case Mode::PokerGame: {
-            pokerUi_.handleInput(nav);
-            awardPokerVictoryIfNeeded();
-            if (pokerUi_.consumeExitRequest()) {
+            pokerUi().handleInput(nav);
+            pokerObjects_.settle(*this);
+            if (pokerUi().consumeExitRequest()) {
                 setMode(Mode::Explore);
             }
             break;
@@ -6188,7 +6098,7 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
 
 bool LoftScreen::handleTouch(const app::shell::TouchEvent& ev) {
     using Kind = app::shell::TouchEvent::Kind;
-    if (roomPlay_.watch || !roomPlay_.table.empty()) {
+    if (roomPlay_.watch) {
         if (ev.kind == Kind::Down) handlePointer(int(ev.x), int(ev.y), true, 0);
         return true;
     }
@@ -6568,7 +6478,7 @@ std::vector<const PlacedItem*> LoftScreen::playingTables() const {
     std::vector<const PlacedItem*> tables;
     const auto& room = visualLoftMap();
     for (const auto& item : room.placedItems()) {
-        if (item.catalogId != "game_uno" || !activeUnoGame(item)) continue;
+        if (!activeUnoGame(item) && !(item.catalogId == "game_poker" && pokerObjects_.active(roomObjectKey(item)))) continue;
         if (const auto* table = room.findPlacedByUid(item.parentUid)) tables.push_back(table);
     }
     return tables;
@@ -6583,9 +6493,9 @@ static std::unordered_map<std::string, uint8_t> seatedSides(
             const auto pos = sofaSeatWorldPos(chair,0);
             if (std::abs(pos.x-x)>=1.1f || std::abs(pos.y-y)>=1.1f) continue;
             const auto* game = room.gameItemAtSeat(chair);
-            if (!game || game->catalogId != "game_uno") break;
+            if (!game || (game->catalogId != "game_uno" && game->catalogId != "game_poker")) break;
             constexpr uint8_t bits[] = {kTableSideSouth,kTableSideWest,kTableSideNorth,kTableSideEast};
-            const int side = unoChair(room,&chair,roomObjectKey(*game));
+            const int side = tableChair(room,&chair,roomObjectKey(*game));
             if (side >= 0) { sides[game->parentUid] |= bits[side]; return; }
         }
         const auto adj = room.findAdjacentRoundTableSide(x, y);
@@ -6637,7 +6547,8 @@ void LoftScreen::renderGuestRoom(ui::Canvas& canvas, float nowSec) {
     }
     const char* channel = focusedRoomTv() && tv->usesLeft > 0
         ? loftText(roomTvGameChannel_ ? "Videogame" : "Cloud Gaming") : nullptr;
-    const auto prompt = unoPrompt();
+    auto prompt = unoPrompt();
+    if (prompt.empty()) prompt = pokerObjects_.prompt(*this);
     if (!prompt.empty()) action = prompt.c_str();
     const auto peers = visiblePeers();
     const auto sides = seatedSides(guestMap, loftGuestAvatar_, peers);
@@ -6710,14 +6621,10 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
         return true;
     }
     if (mode_ == Mode::UnoGame && !clicked) return pointerChanged;
-    if (roomPlay_.watch || !roomPlay_.table.empty()) {
+    if (roomPlay_.watch) {
         if (clicked) {
             ui::NavInput input;
-            if (roomPlay_.watch || y > ch*9/10) input.back = true;
-            else if (x < cw/3) input.left = true;
-            else if (x > cw*2/3) input.right = true;
-            else if (!roomPlay_.view.isObject()) input.square = true;
-            else input.accept = true;
+            input.back = true;
             roomInput(input);
         }
         return true;
@@ -7507,9 +7414,9 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
         }
 
         case Mode::PokerGame: {
-            const bool handled = pokerUi_.handlePointer(x, y, clicked, wheelDelta);
-            awardPokerVictoryIfNeeded();
-            if (pokerUi_.consumeExitRequest()) {
+            const bool handled = pokerUi().handlePointer(x, y, clicked, wheelDelta);
+            pokerObjects_.settle(*this);
+            if (pokerUi().consumeExitRequest()) {
                 setMode(Mode::Explore);
             }
             return handled;
@@ -7809,7 +7716,7 @@ void LoftScreen::renderArcade(ui::Canvas& canvas) {
 }
 
 void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
-    if (roomPlay_.watch || !roomPlay_.table.empty()) {
+    if (roomPlay_.watch) {
         renderRoomPlay(canvas);
         return;
     }
@@ -7929,10 +7836,10 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
 
     if (mode_ == Mode::PokerGame) {
         // PSBox Poker runs in true edge-to-edge Full Screen (1920x1080) with diegetic table HUD!
-        pokerUi_.render(canvas, fonts_, nowSec);
+        pokerUi().render(canvas, fonts_, nowSec);
         captureRoomGame(canvas, nowMs);
         renderGoldHud(canvas, nowMs, GoldHud::CreditsOnly);
-        if (!pokerUi_.engine().isMatchOver()) renderToast(canvas);
+        if (!pokerUi().engine().isMatchOver()) renderToast(canvas);
         return;
     }
 
@@ -7966,7 +7873,8 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
             else if (sofaTv(map_, avatar_)) action = loftText("Assistir ou jogar");
         }
         const char* channel = focusedRoomTv() ? loftText(roomTvGameChannel_ ? "Videogame" : "Cloud Gaming") : nullptr;
-        const auto prompt = unoPrompt();
+        auto prompt = unoPrompt();
+        if (prompt.empty()) prompt = pokerObjects_.prompt(*this);
         if (!prompt.empty()) action = prompt.c_str();
         const auto peers = visiblePeers();
         const auto activeTableSides = seatedSides(map_, avatar_, peers);
@@ -8023,7 +7931,7 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
                 renderMiniConsoleModal(canvas);
                 break;
             case Mode::PokerGame:
-                pokerUi_.render(canvas, fonts_, nowSec);
+                pokerUi().render(canvas, fonts_, nowSec);
                 break;
             case Mode::KartGame:
                 kartUi_.render(canvas, fonts_, nowSec);
@@ -11324,7 +11232,7 @@ bool LoftScreen::needsSecondaryRedraw(uint64_t nowMs) const {
         return (unoAnim_.phase != UnoAnimPhase::Idle || uno().currentPlayer() != 0) ? (elapsed >= 66) : (elapsed >= 400);
     }
     if (mode_ == Mode::PokerGame) {
-        return (!pokerUi_.engine().isWaitingForHuman() && !pokerUi_.engine().isHandOver()) ? (elapsed >= 80) : (elapsed >= 400);
+        return (!pokerUi().engine().isWaitingForHuman() && !pokerUi().engine().isHandOver()) ? (elapsed >= 80) : (elapsed >= 400);
     }
     if (mode_ == Mode::TcgGame && !tcgUi_.isSupportOnly()) {
         return tcgUi_.hasActiveDuelAnimations() ? (elapsed >= 66) : (elapsed >= 250);
@@ -11897,7 +11805,7 @@ void LoftScreen::renderSecondary(ui::Canvas& canvas, uint64_t nowMs) {
             return;
         }
         if (mode_ == Mode::PokerGame) {
-            pokerUi_.renderSecondary(canvas, fonts_, nowSec);
+            pokerUi().renderSecondary(canvas, fonts_, nowSec);
             return;
         }
         if (mode_ == Mode::KartGame) {
@@ -12066,8 +11974,8 @@ bool LoftScreen::handleSecondaryTouch(const app::shell::TouchEvent& ev) {
         return handleSecondaryUnoTouch(x, y, true);
     }
     if (mode_ == Mode::PokerGame) {
-        const bool handled = pokerUi_.handleSecondaryTouch(x, y, true);
-        if (pokerUi_.consumeExitRequest()) {
+        const bool handled = pokerUi().handleSecondaryTouch(x, y, true);
+        if (pokerUi().consumeExitRequest()) {
             setMode(Mode::Explore);
             return true;
         }
