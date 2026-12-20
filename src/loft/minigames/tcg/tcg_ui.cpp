@@ -2576,7 +2576,7 @@ void TcgUi::openMainMenu(const TcgProfile& profile,
     previewAllMode_ = enableCollectionPreview(cat, profile_);
     if (previewAllMode_) {
         showNotice(tcgText("Modo Revisão Ativo (100/100 liberadas só em memória — save intacto)!"), 4.5f);
-    } else if (cat.ensureStarterDeckGranted(profile_)) {
+    } else if (!beginVerifiedDuel && cat.ensureStarterDeckGranted(profile_)) {
         markProfileDirty();
         showNotice(tcgText("Deck Inicial 'Chama da Aurora' (30 cartas) recebido gratuitamente!"), 4.0f);
     }
@@ -2617,7 +2617,7 @@ void TcgUi::openQuickAlbumAndDeck(const TcgProfile& profile,
     previewAllMode_ = enableCollectionPreview(cat, profile_);
     if (previewAllMode_) {
         showNotice(tcgText("Modo Revisão Ativo (100/100 no Álbum sem alterar seu save)!"), 4.5f);
-    } else if (cat.ensureStarterDeckGranted(profile_)) {
+    } else if (!beginVerifiedDuel && cat.ensureStarterDeckGranted(profile_)) {
         markProfileDirty();
         showNotice(tcgText("Deck Inicial 'Chama da Aurora' (30 cartas) recebido!"), 3.5f);
     }
@@ -2655,7 +2655,7 @@ void TcgUi::setOnlineRoomCodeInput(const std::string& code) {
 
 void TcgUi::openOnlineLobbyScreen() {
     if (quickAlbumOnly_) return;
-    TcgCatalog::shared().ensureStarterDeckGranted(profile_);
+    if (!beginVerifiedDuel) TcgCatalog::shared().ensureStarterDeckGranted(profile_);
     // Preserve active Background Queue when re-entering OnlineLobby!
     if (onlineState_ != OnlineLobbyState::SearchingQueue && onlineState_ != OnlineLobbyState::ReadyCheck) {
         cancelOnlineLobbyWait(false);
@@ -3745,7 +3745,7 @@ bool TcgUi::startTutorialLesson(int lessonIdx) {
     if (quickAlbumOnly_) return false;
     const int lesson = std::clamp(lessonIdx, 0, 3);
     const auto& cat = TcgCatalog::shared();
-    cat.ensureStarterDeckGranted(profile_);
+    if (!beginVerifiedDuel) cat.ensureStarterDeckGranted(profile_);
     if (profile_.decks.empty()) return false;
     const TcgDeck tutorialDeck = cat.buildAiDeck(TcgAiTier::Apprentice, 0x70700001u + static_cast<uint32_t>(lesson));
     const uint32_t seed = 0x70701000u + static_cast<uint32_t>(lesson) * 77u;
@@ -3794,7 +3794,7 @@ bool TcgUi::startTutorialLesson(int lessonIdx) {
 bool TcgUi::startDuelAgainstOpponent(int opponentIdx, uint32_t seed) {
     if (quickAlbumOnly_) return false; // Start Menu quick access strictly forbids Duels!
     const auto& cat = TcgCatalog::shared();
-    cat.ensureStarterDeckGranted(profile_);
+    if (!beginVerifiedDuel) cat.ensureStarterDeckGranted(profile_);
     if (profile_.decks.empty()) return false;
     const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
     const TcgDeck& playerDeck = profile_.decks[static_cast<size_t>(dIdx)];
@@ -3820,7 +3820,7 @@ bool TcgUi::startDuelAgainstOpponent(int opponentIdx, uint32_t seed) {
 bool TcgUi::startDuelNow(TcgAiTier tier, uint32_t seed) {
     if (quickAlbumOnly_) return false; // Start Menu quick access strictly forbids Duels!
     const auto& cat = TcgCatalog::shared();
-    cat.ensureStarterDeckGranted(profile_);
+    if (!beginVerifiedDuel) cat.ensureStarterDeckGranted(profile_);
     if (profile_.decks.empty()) return false;
     const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
     const TcgDeck& playerDeck = profile_.decks[static_cast<size_t>(dIdx)];
@@ -3836,6 +3836,10 @@ bool TcgUi::startDuelNow(TcgAiTier tier, uint32_t seed) {
     noticeText_.clear();
     noticeTimer_ = 0.0f;
     const uint32_t serverSeed = kExpandedArena && beginVerifiedDuel ? beginVerifiedDuel(tier, playerDeck) : 0;
+    if (beginVerifiedDuel && !serverSeed) {
+        showNotice(tcgText("O servidor não confirmou o duelo. Tente novamente ou escolha Prática."), 5.0f);
+        return false;
+    }
     recordingDuel_ = serverSeed != 0;
     duelReplay_ = json::Value::array();
     const uint32_t useSeed = recordingDuel_ ? serverSeed : (seed != 0u ? seed : (rngState_ ^ 0x9E3779B9u));

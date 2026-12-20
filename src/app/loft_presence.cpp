@@ -289,7 +289,8 @@ json::Value sendEdit(json::Value edit) {
                        {"X-PSBox-Platform", plat}, {"X-PSBox-Arcade", "1"}};
     configureTransport(request);
     const bool kartFinish = kart && edit.has("replay");
-    request.timeoutMs = (checkout || kartFinish) ? 10000 : 2500;
+    const bool tcgFinish = tcg && edit.has("moves");
+    request.timeoutMs = (checkout || kartFinish || tcgFinish) ? 10000 : 2500;
     request.body = edit.dump();
 
     auto reply = net::perform(request);
@@ -297,7 +298,7 @@ json::Value sendEdit(json::Value edit) {
     // settlement is safe because the server credits the same match only once.
     if ((!kart && !tcgOnline && !reply.status) ||
         (tcgOnline && edit["op"].str() == "settle" && !reply.status) ||
-        (kartFinish && (!reply.status || reply.status == 502 || reply.status == 503 || reply.status == 504))) {
+        ((kartFinish || tcgFinish) && (!reply.status || reply.status == 502 || reply.status == 503 || reply.status == 504))) {
         reply = net::perform(request);
     }
     if (reply.status == 401) {
@@ -320,6 +321,7 @@ json::Value sendEdit(json::Value edit) {
         }
     }
 
+    if (tcg) XC_LOGI("TCG %s HTTP=%d", tcgFinish ? "settlement" : edit.has("engage") ? "engage" : "start", reply.status);
     if (dailySpin) XC_LOGI("Loft daily spin: HTTP=%d", reply.status);
     if (kart) {
         if (kartFinish) {
