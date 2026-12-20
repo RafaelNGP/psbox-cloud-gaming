@@ -304,7 +304,8 @@ Room& room() {
 void Room::status(const std::string& message) {
     if (g_ui) {
         if (auto* loft = g_ui->loftScreen()) {
-            loft->setLoftRoomStatus(friendsOnly_ ? "" : code_, hosting_, message);
+            loft->setLoftRoomStatus(friendsOnly_ ? "" : code_, hosting_, message,
+                                    friendsOnly_ && !code_.empty());
         }
     }
 }

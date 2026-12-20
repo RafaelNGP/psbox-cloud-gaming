@@ -71,6 +71,37 @@ void testLoftMapCore() {
     CHECK(!map.isTileWalkable(12, loft::kMapHeight - 1));
     CHECK(map.isWorldFootWalkable(13.6f * loft::kTileSize, 8.4f * loft::kTileSize));
 
+    // The model, not the public ID, grants the TV contract. Lua has no authority
+    // over the decision or access to the peer transport.
+    {
+        auto spec = *loft::findFurnitureSpec("tv_wall");
+        spec.id = "tv_new_model";
+        auto& behavior = spec.behavior;
+        loft::PlacedItem item{"local",spec.id,3,1};
+        CHECK(behavior.wall());
+        CHECK(!behavior.setPower(item,true,true));
+        CHECK(behavior.setPower(item,true,false));
+        CHECK(behavior.confirm(item,{}) == loft::TvAction::Broadcast);
+        CHECK(behavior.confirm(item,{true}) == loft::TvAction::Watch);
+        CHECK(behavior.confirm(item,{true,true,true,true}) == loft::TvAction::None);
+        bool channel=false;
+        CHECK(!behavior.switchChannel(channel,true) && !channel);
+        CHECK(behavior.switchChannel(channel,false) && channel);
+        behavior.source="if guest then return {strip=false, speed=75} end";
+        CHECK(behavior.dispatch(spec,item,"watch",{true}).empty());
+        CHECK(item.appearance && !item.appearance->tv.strip && item.appearance->tv.speed==75);
+        behavior.source="while true do end";
+        CHECK(!behavior.dispatch(spec,item,"watch",{true}).empty());
+        CHECK(!item.appearance);
+        CHECK(behavior.confirm(item,{true}) == loft::TvAction::Watch);
+        std::vector<loft::PlacedItem> host{{"private","tv_frame",3,1,0,false,"",1}};
+        const auto packet=loft::ObjectBehavior::snapshot(host,false);
+        CHECK(packet.dump().find("private")==std::string::npos);
+        std::vector<loft::PlacedItem> guest{{"public","tv_frame",3,1},{"other","tv_frame",9,1}};
+        CHECK(loft::ObjectBehavior::synchronize(guest,channel,packet));
+        CHECK(!channel && guest[0].usesLeft==1 && guest[1].usesLeft==0);
+    }
+
     // All new refined catalog variants exist
     CHECK(loft::findFurnitureSpec("tv_cinema") != nullptr);
     CHECK(loft::findFurnitureSpec("tv_frame") != nullptr);

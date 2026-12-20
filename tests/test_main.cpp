@@ -32,6 +32,7 @@ int main(int argc, char** argv) {
     runWebUiTests();
     runAppTests();
     runLoftTests();
+    runArcadeTests();
     if (g_failures) {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);
         return 1;

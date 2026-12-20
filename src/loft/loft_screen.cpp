@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
 
+#include "loft/minigames/arcade/arcade_media.h"
 #include "loft/loft_screen.h"
 #include "loft/loft_text.h"
 #include "app/loft_presence.h"
@@ -1545,6 +1546,10 @@ std::vector<const FurnitureSpec*> filterShopItems(int tab, bool online, const js
             out.push_back(&s);
         }
     }
+    if (online && (clamped == 0 || clamped == static_cast<int>(ShopCategory::Minigames))) {
+        for (const auto& [id, spec] : arcadeFurniture())
+            if (!hidden[id].asBool()) out.push_back(&spec);
+    }
     return out;
 }
 
@@ -1797,6 +1802,7 @@ void LoftScreen::open(const std::string& profilePath, const std::string& gamerta
     toastUntilMs_ = 0;
     startMenuIdx_ = 0;
     loftRoomCode_.clear();
+    privateLoftRoomActive_ = false;
     loftRoomDraft_.clear();
     loftRoomError_.clear();
     loftRoomHosting_ = false;
@@ -1938,6 +1944,7 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
     bindOnlineTcgCallbacks();
     const bool wasWaiting = waitingForAccount_;
     const int prevOnlineGold = onlineGold_;
+    updateArcadeCatalog(snapshot["arcades"]);
     lastSnapshot_ = snapshot;
     waitingForAccount_ = snapshot.isNull();
     tcgUi_.setOnlinePvpEnabled(onlineAccount_ && !waitingForAccount_ &&
@@ -2474,6 +2481,7 @@ void LoftScreen::setMode(Mode m) {
         confirmSellKey_.clear();
         confirmSellFocusBtn_ = 0;
     } else if (m == Mode::Shop) {
+        if (onlineAccount_) arcade::refresh(kartSettlementWriter);
         shopItemIdx_ = 0;
         shopScrollOffset_ = 0;
     } else if (m == Mode::Cart) {
@@ -2929,46 +2937,29 @@ bool LoftScreen::showsHomeOnTv() const {
     if (roomTvGameChannel_) return false;
     const LoftMap& room = loftGuestMap_ ? *loftGuestMap_ : map_;
     return std::any_of(room.placedItems().begin(), room.placedItems().end(), [](const PlacedItem& tv) {
-        return isWallTvId(tv.catalogId) && tv.usesLeft > 0;
+        return ObjectBehavior::of(tv).powered(tv);
     });
 }
 
 json::Value LoftScreen::loftTvState() const {
-    auto state = json::Value::object();
-    state.set("game", roomTvGameChannel_);
-    auto powered = json::Value::array();
-    for (const auto& tv : map_.placedItems()) {
-        if (!isWallTvId(tv.catalogId) || tv.usesLeft <= 0) continue;
-        // The public room snapshot replaces private item IDs. Match the visible placement.
-        auto row = json::Value::object();
-        row.set("item", tv.catalogId);
-        row.set("x", tv.tx);
-        row.set("y", tv.ty);
-        row.set("rot", tv.rot);
-        powered.push(std::move(row));
-    }
-    state.set("powered", std::move(powered));
-    return state;
+    return ObjectBehavior::snapshot(map_.placedItems(), roomTvGameChannel_);
 }
 
 bool LoftScreen::setLoftGuestTvState(const json::Value& state) {
-    if (!loftGuestMap_ || !state["powered"].isArray()) return false;
-    roomTvGameChannel_ = state["game"].asBool();
-    const auto& powered = state["powered"].items();
-    for (auto& tv : loftGuestMap_->placedItems()) {
-        if (!isWallTvId(tv.catalogId)) continue;
-        tv.usesLeft = std::any_of(powered.begin(), powered.end(), [&](const auto& row) {
-            return row["item"].asString() == tv.catalogId && row["x"].asInt(-1) == tv.tx &&
-                   row["y"].asInt(-1) == tv.ty && row["rot"].asInt(-1) == tv.rot;
-        }) ? 1 : 0;
-    }
-    return true;
+    return loftGuestMap_ && ObjectBehavior::synchronize(loftGuestMap_->placedItems(), roomTvGameChannel_, state);
 }
 
 namespace {
 
 bool isRoomTv(const PlacedItem& item) {
-    return isWallTvId(item.catalogId) || item.catalogId == "tv_console";
+    return ObjectBehavior::of(item).television();
+}
+
+void objectEvent(LoftMap& room, const PlacedItem& item, const char* name, TvContext context) {
+    const auto* spec = findFurnitureSpec(item.catalogId);
+    if (!spec || spec->behavior.source.empty()) return;
+    if (auto* target = room.findPlacedByUid(item.uid))
+        spec->behavior.dispatch(*spec, *target, name, context);
 }
 
 const PlacedItem* sofaTv(const LoftMap& map, const LoftAvatar& avatar) {
@@ -3003,11 +2994,12 @@ bool roomTvMovement(const ui::NavInput& movement) {
 void LoftScreen::focusRoomTv(const PlacedItem& tv) {
     if (focusedRoomTvUid_ != tv.uid) roomTvZoomProgress_ = 0.0f;
     focusedRoomTvUid_ = tv.uid;
-    if (!loftGuestMap_ && isWallTvId(tv.catalogId) && tv.usesLeft <= 0) {
-        if (auto* localTv = map_.findPlacedByUid(tv.uid)) {
-            localTv->usesLeft = 1;
-            saveProfile();
-        }
+    auto& room = loftGuestMap_ ? *loftGuestMap_ : map_;
+    if (auto* local = room.findPlacedByUid(tv.uid)) {
+        const bool guest = loftGuestMap_.has_value();
+        const bool changed = ObjectBehavior::of(*local).setPower(*local, true, guest);
+        objectEvent(room, *local, changed ? "power_on" : "interact", {guest, roomTvGameChannel_});
+        if (changed) saveProfile();
     }
     roomTvFocused_ = true;
     roomTvChannelInputHeld_ = false;
@@ -3041,8 +3033,11 @@ bool LoftScreen::handleRoomTvInput(const ui::NavInput& input) {
         roomTvFocused_ = false;
         return false;
     }
-    if (!loftGuestMap_ && horizontal && !roomTvChannelInputHeld_) {
-        roomTvGameChannel_ = !roomTvGameChannel_;
+    const auto& tv = *focusedRoomTv();
+    if (horizontal && !roomTvChannelInputHeld_ &&
+        ObjectBehavior::of(tv).switchChannel(roomTvGameChannel_, loftGuestMap_.has_value())) {
+        for (const auto& item : map_.placedItems())
+            if (isRoomTv(item)) objectEvent(map_, item, "channel", {false, roomTvGameChannel_});
         secondaryDirty_ = true;
     }
     roomTvChannelInputHeld_ = horizontal;
@@ -3060,21 +3055,27 @@ void LoftScreen::resetRoomTvFocus() {
 void LoftScreen::confirmRoomTv() {
     const auto* tv = focusedRoomTv();
     if (!tv) return;
-    if (loftGuestMap_) {
-        if (tv->usesLeft <= 0 || roomTvGameChannel_ || !onWatchLoftTv) return;
-        roomTvFocused_ = false;
-        secondaryDirty_ = true;
-        onWatchLoftTv();
-        return;
-    }
-    if (roomTvGameChannel_) {
-        if (!rackConsoleForTv(*tv) || !map_.ownsFurniture(kKartCartridgeId)) return;
+    const bool guest = loftGuestMap_.has_value();
+    const TvContext ctx{guest, roomTvGameChannel_,
+        !guest && roomTvGameChannel_ && rackConsoleForTv(*tv),
+        !guest && roomTvGameChannel_ && map_.ownsFurniture(kKartCartridgeId)};
+    const auto action = ObjectBehavior::of(*tv).confirm(*tv, ctx);
+    if (action == TvAction::None || (action == TvAction::Watch && !onWatchLoftTv)) return;
+    auto& room = guest ? *loftGuestMap_ : map_;
+    if (action == TvAction::Play) {
+        objectEvent(room, *tv, "play", ctx);
         setMode(Mode::KartGame);
         return;
     }
     roomTvFocused_ = false;
     secondaryDirty_ = true;
-    wantsHostTv_ = true;
+    if (action == TvAction::Watch) {
+        objectEvent(room, *tv, "watch", ctx);
+        onWatchLoftTv();
+    } else {
+        objectEvent(room, *tv, "broadcast", ctx);
+        wantsHostTv_ = true;
+    }
 }
 
 void LoftScreen::applyRoomTvCamera(const ui::Canvas& canvas, const PlacedItem& tv,
@@ -3119,13 +3120,57 @@ void LoftScreen::activateRackTvOption(int option) {
         if (map_.ownsFurniture(kKartCartridgeId)) setMode(Mode::KartGame);
         else showToast(loftText("Cartucho do PSBox Kart necessário"));
     } else if (option == 2) {
-        tv->usesLeft = tv->usesLeft > 0 ? 0 : 1;
+        const auto& behavior = ObjectBehavior::of(*tv);
+        if (!behavior.setPower(*tv, !behavior.powered(*tv), loftGuestMap_.has_value())) return;
+        objectEvent(map_, *tv, behavior.powered(*tv) ? "power_on" : "power_off", {false, roomTvGameChannel_});
         if (saveProfile()) showToast(loftText(tv->usesLeft > 0 ? "TV ligada!" : "TV desligada!"));
         setMode(Mode::Explore);
     }
 }
 
+bool LoftScreen::atMultiplayerDoor(const LoftMap& room, const LoftAvatar& avatar) const {
+    const float x = avatar.x() / room.tileWidth();
+    const float y = avatar.y() / room.tileHeight();
+    return (!loftRoomCode_.empty() || privateLoftRoomActive_ || loftGuestMap_) &&
+           room.width() >= 15 && !avatar.isSitting() &&
+           x >= 11.0f && x < 14.0f && y >= room.height() - 2.0f;
+}
+
+static std::optional<LoftScreen::Mode> roomGameMode(std::string_view game) {
+    using Mode = LoftScreen::Mode;
+    if (game == "game_uno") return Mode::UnoGame;
+    if (game == "game_poker") return Mode::PokerGame;
+    if (game == "game_tcg" || game == "table_tcg") return Mode::TcgGame;
+    if (game == "arcade_kart") return Mode::KartGame;
+    if (game.starts_with("cab_") && findFurnitureSpec(std::string(game))) return Mode::ArcadeGame;
+    return std::nullopt;
+}
+
+bool LoftScreen::openRoomGame(std::string_view game) {
+    const auto mode = roomGameMode(game);
+    if (!mode) return false;
+    if (*mode == Mode::ArcadeGame) {
+        arcadeVersion_ = arcadeRecord(std::string(game));
+        arcadeGame_.reset();
+        arcadeInput_ = {};
+        arcadeMoveFinger_.reset();
+        arcadeFireFinger_.reset();
+        arcadeTouchDirection_ = 0;
+        arcadeTicks_ = 0;
+        arcade::requestImage(arcadeVersion_["sprites"].str(), true);
+    }
+    setMode(*mode);
+    return true;
+}
+
 bool LoftScreen::interactNearest() {
+    if (atMultiplayerDoor(map_, avatar_)) {
+        if (onLeaveLoftRoom && !loftRoomWaiting_) {
+            loftRoomWaiting_ = true;
+            onLeaveLoftRoom();
+        }
+        return true;
+    }
     // 0. If seated on a single-seat stool/chair (never a sofa!) adjacent to a table with a game,
     //    pressing [X] launches the table's game even if a rotatable chair is facing away!
     if (avatar_.isSitting()) {
@@ -3135,10 +3180,7 @@ bool LoftScreen::interactNearest() {
                 focusRoomTv(*tv);
                 return true;
             }
-            const auto game = map_.gameAtSeat(*seat);
-            if (game == "game_uno") { setMode(Mode::UnoGame); return true; }
-            if (game == "game_poker") { setMode(Mode::PokerGame); return true; }
-            if (game == "game_tcg") { setMode(Mode::TcgGame); return true; }
+            if (openRoomGame(map_.gameAtSeat(*seat))) return true;
         }
     }
 
@@ -3158,6 +3200,7 @@ bool LoftScreen::interactNearest() {
         focusRoomTv(*found);
         return true;
     }
+    objectEvent(map_, *found, "interact", {});
     if (found->inRackConsoleSlot && isConsolePropId(catalogId)) {
         for (const auto& tv : map_.placedItems()) {
             if (isWallTvId(tv.catalogId) && rackConsoleForTv(tv) == found) {
@@ -3223,41 +3266,10 @@ bool LoftScreen::interactNearest() {
         return true;
     }
 
-    // 3. Card Games placed on Modular Round Tables
-    if (isCardGameId(catalogId)) {
-        if (catalogId == "game_uno") {
-            setMode(Mode::UnoGame);
-        } else if (catalogId == "game_poker") {
-            setMode(Mode::PokerGame);
-        } else if (catalogId == "game_tcg") {
-            setMode(Mode::TcgGame);
-        }
-        return true;
-    }
-
-    // 3b. Dedicated TCG Table, Arcade & Mini Console Minigames
-    if (catalogId == "table_tcg") {
-        setMode(Mode::TcgGame);
-        return true;
-    }
-    if (catalogId == "arcade_kart") {
-        setMode(Mode::KartGame);
-        return true;
-    }
-    if (catalogId == "mini_console") {
+    // 3. Minigames
+    if (openRoomGame(catalogId)) return true;
+    if (catalogId == "mini_console" || spec->isMinigame) {
         setMode(Mode::MiniConsoleMenu);
-        return true;
-    }
-    if (spec->isMinigame) {
-        if (catalogId == "game_poker") {
-            setMode(Mode::PokerGame);
-        } else if (catalogId == "game_uno") {
-            setMode(Mode::UnoGame);
-        } else if (catalogId == "game_tcg" || catalogId == "table_tcg") {
-            setMode(Mode::TcgGame);
-        } else {
-            setMode(Mode::MiniConsoleMenu);
-        }
         return true;
     }
 
@@ -4320,6 +4332,7 @@ void LoftScreen::fastForwardUnoAnimation() {
 }
 
 void LoftScreen::update(uint64_t nowMs) {
+    arcade::poll(kartSettlementWriter);
     if (guestEntryFadeAt_ && nowMs >= guestEntryFadeAt_ + 220) {
         if (pendingGuestRoom_) {
             auto room = std::move(*pendingGuestRoom_);
@@ -4483,7 +4496,17 @@ void LoftScreen::update(uint64_t nowMs) {
         cameraY_ += (targetCamY - cameraY_) * alpha;
     }
 
-    if (mode_ == Mode::UnoGame) {
+    if (mode_ == Mode::ArcadeGame && arcadeGame_) {
+        arcadeTicks_ += dt * arcade::kTicksPerSecond;
+        auto input = arcadeInput_;
+        input.fire |= arcadeFireFinger_.has_value();
+        input.left |= arcadeTouchDirection_ < 0;
+        input.right |= arcadeTouchDirection_ > 0;
+        while (arcadeTicks_ >= 1) {
+            arcadeGame_->step(input);
+            arcadeTicks_ -= 1;
+        }
+    } else if (mode_ == Mode::UnoGame) {
         if (dt > 0.0f && !unoMatch_.empty() && !uno_.isGameOver()) unoMatchElapsedSec_ += dt;
         updateUnoAnimation(dt);
     } else if (mode_ == Mode::PokerGame) {
@@ -4571,6 +4594,16 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
     }
 
     switch (mode_) {
+        case Mode::ArcadeGame:
+            if (nav.back || nav.esc || nav.options) {
+                setMode(Mode::Explore);
+                break;
+            }
+            arcadeInput_ = {nav.left || nav.leftHeld || nav.stickX < -0.25f,
+                            nav.right || nav.rightHeld || nav.stickX > 0.25f,
+                            nav.accept || nav.acceptHeld || nav.r2Analog > 0.2f};
+            if (nav.accept) arcadeAccept();
+            break;
         case Mode::Explore: {
             ui::NavInput movement = nav;
             if (touchMoveFinger_ && hasLoftVirtualPad()) {
@@ -6048,6 +6081,24 @@ bool LoftScreen::handleTouch(const app::shell::TouchEvent& ev) {
         }
         return true;
     }
+    if (mode_ == Mode::ArcadeGame) {
+        if (ev.kind == Kind::Cancel || ev.kind == Kind::Up) {
+            if (ev.kind == Kind::Cancel || arcadeMoveFinger_ == ev.fingerId) {
+                arcadeMoveFinger_.reset();
+                arcadeTouchDirection_ = 0;
+            }
+            if (ev.kind == Kind::Cancel || arcadeFireFinger_ == ev.fingerId) arcadeFireFinger_.reset();
+        } else if (ev.kind == Kind::Down && ev.y < 140 && ev.x > 1400) {
+            setMode(Mode::Explore);
+        } else if (ev.kind == Kind::Down && ev.x >= 960) {
+            arcadeAccept();
+            arcadeFireFinger_ = ev.fingerId;
+        } else if (arcadeMoveFinger_ == ev.fingerId || ev.kind == Kind::Down) {
+            arcadeMoveFinger_ = ev.fingerId;
+            arcadeTouchDirection_ = ev.x < 600 ? -1 : 1;
+        }
+        return true;
+    }
     if (mode_ == Mode::KartGame) return kartUi_.handleTouch(ev);
     if (mode_ == Mode::TcgGame) {
         float x = ev.x;
@@ -6179,9 +6230,10 @@ void LoftScreen::activateLoftFriend(int index) {
     onJoinLoftFriend(friendVisit.xuid);
 }
 
-void LoftScreen::setLoftRoomStatus(std::string code, bool hosting, std::string error) {
+void LoftScreen::setLoftRoomStatus(std::string code, bool hosting, std::string error, bool privateRoomActive) {
     if (error.empty()) {
         loftRoomCode_ = std::move(code);
+        privateLoftRoomActive_ = privateRoomActive;
         loftRoomHosting_ = hosting && !loftRoomCode_.empty();
         loftRoomForm_ = LoftRoomForm::None;
         loftRoomPin_.clear();
@@ -6230,6 +6282,7 @@ void LoftScreen::setLoftGuestRoom(const json::Value& room) {
         resetRoomTvFocus();
         roomTvGameChannel_ = false;
     }
+    updateArcadeCatalog(room["arcades"]);
     LoftMap guestMap;
     guestMap.placedItems().clear();
     guestMap.inventory().clear();
@@ -6301,16 +6354,26 @@ void LoftScreen::interactGuestRoom() {
         return;
     }
     const LoftMap& room = *loftGuestMap_;
-    if (loftGuestAvatar_.isSitting()) {
-        if (const auto* tv = sofaTv(room, loftGuestAvatar_)) focusRoomTv(*tv);
+    if (atMultiplayerDoor(room, loftGuestAvatar_)) {
+        requestLeaveGuestRoom();
         return;
     }
-    const auto* target = loftGuestAvatar_.checkInteraction(room);
+    if (loftGuestAvatar_.isSitting()) {
+        if (const auto* tv = sofaTv(room, loftGuestAvatar_)) {
+            focusRoomTv(*tv);
+        } else if (const auto* seat = room.findPlacedByUid(loftGuestAvatar_.sittingOnUid())) {
+            openRoomGame(room.gameAtSeat(*seat));
+        }
+        return;
+    }
+    const auto* target = loftGuestAvatar_.checkInteraction(room, true);
     if (!target) return;
+    if (!isRoomTv(*target)) objectEvent(*loftGuestMap_, *target, "interact", {true});
     if (isRoomTv(*target)) {
         focusRoomTv(*target);
-    } else if (isSofaId(target->catalogId)) {
-        loftGuestAvatar_.sitOnSofa(*target);
+    } else if (!openRoomGame(target->catalogId)) {
+        const auto* spec = findFurnitureSpec(target->catalogId);
+        if (spec && spec->seatCount > 0) loftGuestAvatar_.sitOnSofa(*target);
     }
 }
 
@@ -6360,11 +6423,17 @@ void LoftScreen::renderGuestRoom(ui::Canvas& canvas, float nowSec) {
     if (tv) applyRoomTvCamera(canvas, *tv, x, y, zoom);
     const char* action = "";
     if (mode_ == Mode::Explore && !loftRoomWaiting_ && !tv) {
-        if (loftGuestAvatar_.isSitting()) {
+        if (atMultiplayerDoor(guestMap, loftGuestAvatar_)) {
+            action = loftText("Sair da sala");
+        } else if (loftGuestAvatar_.isSitting()) {
             if (sofaTv(guestMap, loftGuestAvatar_)) action = loftText("Assistir ou jogar");
-        } else if (const auto* target = loftGuestAvatar_.checkInteraction(guestMap)) {
-            if (isSofaId(target->catalogId)) action = loftText("Sentar no sofá");
-            else if (isRoomTv(*target)) action = loftText("Assistir ou jogar");
+            else if (const auto* seat = guestMap.findPlacedByUid(loftGuestAvatar_.sittingOnUid());
+                     seat && !guestMap.gameAtSeat(*seat).empty()) action = loftText("Jogar");
+        } else if (const auto* target = loftGuestAvatar_.checkInteraction(guestMap, true)) {
+            if (isRoomTv(*target)) action = loftText("Assistir ou jogar");
+            else if (isSofaId(target->catalogId)) action = loftText("Sentar no sofá");
+            else if (roomGameMode(target->catalogId)) action = loftText("Jogar");
+            else if (isSingleSeatId(target->catalogId)) action = loftText("Sentar na cadeira");
         }
     }
     const ui::Image* frame = nullptr;
@@ -7446,6 +7515,78 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
     return false;
 }
 
+void LoftScreen::arcadeAccept() {
+    const auto hash = arcadeVersion_["sprites"].str();
+    if (!arcade::requestImage(hash, true)) return;
+    if (arcadeGame_ && arcadeGame_->result() == arcade::Result::Playing) return;
+    if (auto definition = arcade::Definition::parse(arcadeVersion_)) {
+        arcadeGame_.emplace(*definition);
+        arcadeTicks_ = 0;
+    }
+}
+
+void LoftScreen::renderArcade(ui::Canvas& canvas) {
+    const int scale = std::max(1, std::min(canvas.width() / 320, (canvas.height() - 104) / 240));
+    const int left = (canvas.width() - scale * 320) / 2;
+    const int top = (canvas.height() - scale * 240) / 2;
+    const auto mint = ui::rgba(76, 255, 215);
+    const auto amber = ui::rgba(255, 159, 81);
+    canvas.fillRect({0, 0, canvas.width(), canvas.height()}, ui::rgba(9, 9, 29));
+    canvas.fillRect({left, top, 320 * scale, 240 * scale}, ui::rgba(17, 16, 48));
+    canvas.strokeRect({left, top, 320 * scale, 240 * scale}, ui::rgba(99, 77, 177), 2);
+    for (int i = 1; i <= 92; ++i) {
+        const int x = left + (i * 71 % 319) * scale;
+        const int y = top + (i * i * 17 % 239) * scale;
+        canvas.fillRect({x, y, 2, 2}, ui::rgba(132, 133, 209));
+    }
+    auto centered = [&](const std::string& text, int y, int size, ui::Color color) {
+        fonts_.bold.draw(canvas, text, (canvas.width() - fonts_.bold.measure(text, size)) / 2, y, size, color);
+    };
+    const auto hash = arcadeVersion_["sprites"].str();
+    const auto* sprites = arcade::requestImage(hash);
+    fonts_.bold.drawTruncated(canvas, arcadeVersion_["name"].str(), left + 12, top - 47, 30, scale * 240, mint);
+    fonts_.bold.draw(canvas, "Sair", left + 320 * scale - 80, top - 47, 28, kTextPrimary);
+    if (!sprites) {
+        centered(arcade::failed(hash) ? "Falha no download · Confirmar para tentar novamente" : "Carregando jogo…",
+                 canvas.height() / 2, 30, kTextPrimary);
+        return;
+    }
+    auto entity = [&](arcade::Point p, bool enemy) {
+        LoftRenderer::drawScaledSubImage(canvas, *sprites, {enemy ? 32 : 0, 0, 32, 32},
+            {left + (p.x - 8) * scale, top + (p.y - 8) * scale, 16 * scale, 16 * scale});
+    };
+    if (arcadeGame_) {
+        const auto& game = *arcadeGame_;
+        for (auto enemy : game.enemies()) entity(enemy, true);
+        entity(game.player(), false);
+        for (const auto& shot : game.shots()) {
+            canvas.fillRect({left + shot.position.x * scale - scale, top + (shot.position.y - 2) * scale,
+                             scale * 2, scale * 4}, shot.enemy ? amber : mint, 2);
+        }
+        centered("Pontos  " + std::to_string(game.score()) + "      Vidas  " + std::to_string(game.lives()),
+                 top + 8, 26, kTextPrimary);
+    }
+    if (!arcadeGame_ || arcadeGame_->result() != arcade::Result::Playing) {
+        const int mid = canvas.height() / 2;
+        canvas.fillRect({left + 15, mid - 110, 320 * scale - 30, 220}, ui::rgba(18, 14, 49, 244), 16);
+        if (!arcadeGame_) {
+            entity({148, 112}, false);
+            entity({172, 112}, true);
+        } else {
+            centered(arcadeGame_->result() == arcade::Result::Won ? "Vitória!" : "Fim da partida", mid - 72, 48, amber);
+        }
+        centered("Confirmar para jogar", mid + 24, 32, mint);
+    }
+    const int footer = top + 240 * scale + 10;
+    if (hasLoftVirtualPad()) {
+        fonts_.bold.draw(canvas, "←", 410, footer, 30, mint);
+        fonts_.bold.draw(canvas, "→", 760, footer, 30, mint);
+        fonts_.bold.draw(canvas, "Atirar", 1380, footer, 26, mint);
+    } else {
+        centered("Direcional • mover      Confirmar • atirar      Voltar • sair", footer, 26, kTextPrimary);
+    }
+}
+
 void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
     if (waitingForAccount_) {
         if (waitingSinceMs_ == 0 && nowMs > 0) {
@@ -7542,6 +7683,10 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
         }
     }
 
+    if (mode_ == Mode::ArcadeGame) {
+        renderArcade(canvas);
+        return;
+    }
     if (mode_ == Mode::KartGame) {
         // PSBox Kart runs in true edge-to-edge Full Screen (1920x1080) for maximum Mode-7 visibility & retro immersion!
         kartUi_.render(canvas, fonts_, nowSec);
@@ -7594,7 +7739,11 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
         float roomZoom = cameraZoom_;
         const auto* tv = roomTvCameraTarget();
         if (tv) applyRoomTvCamera(canvas, *tv, roomX, roomY, roomZoom);
-        const char* action = !tv && sofaTv(map_, avatar_) ? loftText("Assistir ou jogar") : nullptr;
+        const char* action = nullptr;
+        if (!tv && mode_ == Mode::Explore) {
+            if (atMultiplayerDoor(map_, avatar_)) action = loftText("Sair da sala");
+            else if (sofaTv(map_, avatar_)) action = loftText("Assistir ou jogar");
+        }
         const char* channel = focusedRoomTv() ? loftText(roomTvGameChannel_ ? "Videogame" : "Cloud Gaming") : nullptr;
         renderer_.renderRoom(canvas, fonts_, map_, avatar_, activeStyle, activeAvatarCfg,
                              roomX, roomY, roomZoom, nowSec, showGrid, ghost,
@@ -10949,14 +11098,15 @@ void LoftScreen::renderDailyWheelModal(ui::Canvas& canvas, uint64_t nowMs, float
 }
 
 bool LoftScreen::wantsSecondaryScreen() const {
-    return dualScreen_ && !wantsSmartGlassWebView_;
+    return dualScreen_ && !wantsSmartGlassWebView_ && mode_ != Mode::ArcadeGame;
 }
 
 uint32_t LoftScreen::recommendedFrameIntervalMs() const {
     if (!compact43_) return 16;
     if (guestEntryFadeAt_ || guestExitFadeAt_ || (roomTvFocused_ ? roomTvZoomProgress_ < 1.0f : roomTvZoomProgress_ > 0.0f)) return 16;
-    if (loftGuestMap_) return loftGuestAvatar_.isMoving() || !loftGuestTvFrame_.px.empty() ? 33 : 66;
-    if (mode_ == Mode::KartGame) return 16; // 60 FPS for Mode-7 racing
+    if (loftGuestMap_ && mode_ == Mode::Explore)
+        return loftGuestAvatar_.isMoving() || !loftGuestTvFrame_.px.empty() ? 33 : 66;
+    if (mode_ == Mode::KartGame || mode_ == Mode::ArcadeGame) return 16; // 60 FPS for Mode-7 racing
     if (mode_ == Mode::UnoGame || mode_ == Mode::PokerGame ||
         (mode_ == Mode::TcgGame && !tcgUi_.isSupportOnly())) {
         return 33; // 30 FPS smooth card animations

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 RafaelNGP
 
 #include "loft/loft_map.h"
+#include "loft/minigames/arcade/arcade_game.h"
 #include "loft/loft_text.h"
 
 #include <algorithm>
@@ -109,7 +110,8 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             5, 2, PlacementType::Window, false, true, false, false, false, false, 0,
             Currency::Gold, 1000,
             LightEmitterSpec{false, 0, ui::rgba(56, 189, 248, 140)},
-            ConsumableSpec{}
+            ConsumableSpec{},
+            0, {}, {}, 0, 0, {}, ObjectBehavior{TvModel::Oled, {}}
         },
         FurnitureSpec{
             "tv_cinema", "TV 4K Cinema",
@@ -117,7 +119,8 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             5, 2, PlacementType::Window, false, true, false, false, false, false, 0,
             Currency::Gold, 1750,
             LightEmitterSpec{false, 0, ui::rgba(56, 189, 248, 140)},
-            ConsumableSpec{}
+            ConsumableSpec{},
+            0, {}, {}, 0, 0, {}, ObjectBehavior{TvModel::Cinema, {}}
         },
         FurnitureSpec{
             "tv_frame", "TV Galeria Frame",
@@ -125,7 +128,8 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             5, 2, PlacementType::Window, false, true, false, false, false, false, 0,
             Currency::Gold, 950,
             LightEmitterSpec{false, 0, ui::rgba(56, 189, 248, 140)},
-            ConsumableSpec{}
+            ConsumableSpec{},
+            0, {}, {}, 0, 0, {}, ObjectBehavior{TvModel::Gallery, {}}
         },
         FurnitureSpec{
             "tv_rack", "Rack da TV",
@@ -141,7 +145,8 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
             5, 2, PlacementType::Tall, true, true, false, false, false, false, 0,
             Currency::Gold, 1450,
             LightEmitterSpec{true, 120, ui::rgba(56, 189, 248, 140)},
-            ConsumableSpec{}
+            ConsumableSpec{},
+            0, {}, {}, 0, 0, {}, ObjectBehavior{TvModel::Combo, {}}
         },
         FurnitureSpec{
             "trophy_wall", "Mural de Troféus",
@@ -860,7 +865,51 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
 
 
 
+namespace {
+std::map<std::string, FurnitureSpec> cabinets;
+std::map<std::string, json::Value> records;
+}
+
+const std::map<std::string, FurnitureSpec>& arcadeFurniture() { return cabinets; }
+
+const json::Value& arcadeRecord(const std::string& id) {
+    static const json::Value empty;
+    auto record = records.find(id);
+    return record == records.end() ? empty : record->second;
+}
+
+void updateArcadeCatalog(const json::Value& items) {
+    for (const auto& [id, row] : items.members()) {
+        if (!id.starts_with("cab_") || id.size() != 20 ||
+            row["revision"].asInt() <= arcadeRecord(id)["revision"].asInt() ||
+            row["name"].str().empty() || row["cabinet"].str().size() != 64 ||
+            row["sprites"].str().size() != 64 || row["price"].asInt() < 1 ||
+            row["price"].asInt() > 100000 || !arcade::Definition::parse(row)) continue;
+        auto spec = *findFurnitureSpec("arcade_kart");
+        spec.id = id;
+        spec.name = row["name"].str();
+        spec.description = "Fliperama · " + spec.name;
+        spec.price = static_cast<int>(row["price"].asInt());
+        cabinets[id] = std::move(spec);
+        records[id] = row;
+    }
+}
+
+bool isWallTvId(const std::string& id) {
+    const auto* spec=findFurnitureSpec(id);
+    return spec && spec->behavior.wall();
+}
+
 const FurnitureSpec* findFurnitureSpec(const std::string& id) {
+    if (id=="tv_oled") return findFurnitureSpec("tv_wall");
+#ifdef XC_LOFT_STUDIO
+    extern const FurnitureSpec* studioSpec(const std::string&);
+    if (auto* draft = studioSpec(id)) return draft;
+#endif
+    if (id.starts_with("cab_")) {
+        const auto it = cabinets.find(id);
+        return it == cabinets.end() ? nullptr : &it->second;
+    }
     for (const auto& spec : furnitureCatalog()) {
         if (spec.id == id) return &spec;
     }
@@ -889,6 +938,11 @@ SeatWorldPos sofaSeatWorldPos(const PlacedItem& sofaItem, int slotIdx) {
         std::swap(w, h);
     }
 
+#ifdef XC_LOFT_STUDIO
+    extern bool studioSeat(const PlacedItem&, int, SeatWorldPos&);
+    SeatWorldPos edited;
+    if (studioSeat(sofaItem, slot, edited)) return edited;
+#endif
     SeatWorldPos out;
     out.facing = static_cast<Facing>(normRot);
 
@@ -1052,7 +1106,7 @@ WorldColliderShape computeItemWorldCollider(const PlacedItem& item, const LoftMa
         const float halfW = 0.69f * tw; // 22.1 world px (+ 13.5 = 35.6 > 17.6 + 18)
         return {true, false, footCx - halfW, topY, footCx + halfW, botY - 1.5f};
     }
-    if (id == "arcade_kart") {
+    if (id == "arcade_kart" || id.starts_with("cab_")) {
         const float snug = (item.ty > 0 && item.ty <= 2) ? 0.36f : 0.12f;
         const float botY = footBotY - snug * th;
         const float topY = (item.ty <= 2) ? (2.55f * th) : (botY - 1.12f * th);

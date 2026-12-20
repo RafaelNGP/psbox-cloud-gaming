@@ -43,3 +43,4 @@ void runUiTests();
 void runWebUiTests();
 void runAppTests();
 void runLoftTests();
+void runArcadeTests();

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app/loft_presence.h"
+#include "app/updater.h"
 #include "app/app_state.h"
 #include "app/autoplay.h"
 #include "app/shell.h"
@@ -203,6 +204,47 @@ json::Value sendEdit(json::Value edit) {
         if (bearer.empty()) return {};
     }
 
+    if (edit.has("arcadeAsset") || edit.has("arcadeCatalog")) {
+        net::Request request;
+        request.url = std::string(PSBOX_LOFT_ECONOMY_ORIGIN) + "/v1/arcade";
+        request.headers = {{"Authorization", "Bearer " + bearer}};
+        request.timeoutMs = 8000;
+        configureTransport(request);
+        if (edit.has("arcadeCatalog")) {
+            const auto tag = edit["arcadeCatalog"].str();
+            if (!tag.empty()) request.headers.emplace_back("If-None-Match", tag);
+            auto response = net::perform(request);
+            if (!response.ok()) return {};
+            auto catalog = json::parse(response.body);
+            if (!catalog || !catalog->isObject()) return {};
+            auto result = json::Value::object();
+            result.set("items", *catalog);
+            result.set("etag", response.header("etag"));
+            return result;
+        }
+        const auto hash = edit["arcadeAsset"].str();
+        if (hash.size() != 64 || hash.find_first_not_of("0123456789abcdef") != std::string::npos) return {};
+        // Fixed cache slots cap disk use at 6 MiB. Verify even on a cache hit.
+        const auto path = platform::dataDir() + "/cabinet-" + hash.substr(0, 2) + ".rgba";
+        std::string bytes;
+        if (!platform::readFile(path, bytes) || sha256Hex(bytes) != hash) {
+            request.url += "/" + hash;
+            bytes.clear();
+            request.onBody = [&](const char* data, size_t len) {
+                if (bytes.size() + len > 64 * 96 * 4) return false;
+                bytes.append(data, len);
+                return true;
+            };
+            auto response = net::perform(request);
+            if (!response.ok()) return {};
+            // Chunked transfers are decoded into the response instead of onBody.
+            if (bytes.empty()) bytes = std::move(response.body);
+            if (bytes.size() > 64 * 96 * 4 || sha256Hex(bytes) != hash) return {};
+            platform::writeFileAtomic(path, bytes);
+        }
+        return json::Value(std::move(bytes));
+    }
+
     unsigned char nonce[16];
     if (!platform::randomBytes(nonce, sizeof(nonce))) return {};
     std::string id;
@@ -244,7 +286,7 @@ json::Value sendEdit(json::Value edit) {
     request.headers = {{"Authorization", "Bearer " + bearer},
                        {"Content-Type", "application/json"},
                        {"User-Agent", loftUserAgent(plat)},
-                       {"X-PSBox-Platform", plat}};
+                       {"X-PSBox-Platform", plat}, {"X-PSBox-Arcade", "1"}};
     configureTransport(request);
     const bool kartFinish = kart && edit.has("replay");
     request.timeoutMs = (checkout || kartFinish) ? 10000 : 2500;
@@ -273,7 +315,7 @@ json::Value sendEdit(json::Value edit) {
             request.headers = {{"Authorization", "Bearer " + bearer},
                                {"Content-Type", "application/json"},
                                {"User-Agent", loftUserAgent(plat)},
-                               {"X-PSBox-Platform", plat}};
+                               {"X-PSBox-Platform", plat}, {"X-PSBox-Arcade", "1"}};
             reply = net::perform(request);
         }
     }

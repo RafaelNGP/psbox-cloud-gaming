@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "loft/object_behavior.h"
+#include <memory>
 #include <array>
 #include <cstdint>
 #include <map>
@@ -26,9 +28,7 @@ constexpr int kMinigameHourlyGoldCap = 60;
 constexpr int kMinigameDailyGoldCap = 120;
 constexpr float kConsumableHoldSeconds = 90.0f;
 
-inline bool isWallTvId(const std::string& id) {
-    return id == "tv_wall" || id == "tv_oled" || id == "tv_cinema" || id == "tv_frame";
-}
+bool isWallTvId(const std::string& id);
 
 inline bool isSofaId(const std::string& id) {
     return id == "sofa" || id == "sofa_navy" || id == "sofa_leather" || id == "sofa_cream";
@@ -305,6 +305,34 @@ struct ConsumableSpec {
     std::string verb; // e.g. "uma fatia de pizza"
 };
 
+// Independent layers of an active wall TV. The original artwork stays on
+// the cabinet and the screen content is generated inside its bezel.
+struct TvEffects {
+    bool ambient = true;
+    int radius = 155;
+    int intensity = 185;
+    ui::Color lightColor = ui::rgba(56,189,248);
+    bool strip = true;
+    int stripWidth = 86;
+    int stripHeight = 100;
+    int stripOffset = 0;
+    int stripOpacity = 135;
+    ui::Color stripColor = ui::rgba(34,211,153);
+    bool led = true;
+    ui::Color ledColor = ui::rgba(34,197,94);
+    bool equalizer = true;
+    bool clock = true;
+    bool badge = true;
+    int speed = 100;
+    int bars = 10;
+    int amplitude = 100;
+    ui::Color top = ui::rgba(12,30,62);
+    ui::Color bottom = ui::rgba(22,62,110);
+    ui::Color bar1 = ui::rgba(56,189,248);
+    ui::Color bar2 = ui::rgba(34,197,94);
+    ui::Color bar3 = ui::rgba(129,140,248);
+};
+
 struct FurnitureSpec {
     std::string id;
     std::string name;
@@ -328,6 +356,8 @@ struct FurnitureSpec {
     std::string colorLabel2;       // UI label for secondary color channel
     ui::Color defaultColor1 = 0;   // Representative default swatch for channel 1
     ui::Color defaultColor2 = 0;   // Representative default swatch for channel 2
+    TvEffects tv{};
+    ObjectBehavior behavior{};
 };
 
 inline ShopCategory furnitureShopCategory(const FurnitureSpec& s) {
@@ -336,7 +366,7 @@ inline ShopCategory furnitureShopCategory(const FurnitureSpec& s) {
     if (isSingleSeatId(s.id)) return ShopCategory::Chairs;
     if (isSofaId(s.id)) return ShopCategory::Sofas;
     if (isRoundTableId(s.id) || s.id == "counter") return ShopCategory::Tables;
-    if (isWallTvId(s.id) || s.id == "tv_rack" || s.id == "tv_console" || isConsolePropId(s.id) || isGamepadPropId(s.id)) return ShopCategory::TvsAndRacks;
+    if (s.behavior.television() || s.id == "tv_rack" || isConsolePropId(s.id) || isGamepadPropId(s.id)) return ShopCategory::TvsAndRacks;
     if (isFridgeId(s.id) || s.id == "bookshelf") return ShopCategory::Fridges;
     if (isLampId(s.id)) return ShopCategory::Lighting;
     return ShopCategory::Decor;
@@ -362,6 +392,12 @@ struct AvatarOptionSpec {
     bool defaultUnlocked = false;
 };
 
+struct ObjectAppearance {
+    TvEffects tv;
+    LightEmitterSpec light;
+    ui::Color primary, secondary;
+};
+
 struct PlacedItem {
     std::string uid;
     std::string catalogId;
@@ -375,6 +411,8 @@ struct PlacedItem {
     ui::Color secondaryColor = 0; // 0 = original sprite default; non-zero = custom secondary/neon tint
     bool closed = false;    // True when window curtain/blinds are closed
     bool inRackConsoleSlot = false;
+    // Local event result. Never included in inventory, saves or peer packets.
+    std::shared_ptr<const ObjectAppearance> appearance{};
 };
 
 struct TrophyShowcaseSlot {

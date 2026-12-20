@@ -234,11 +234,14 @@ add_library(xcloud_ui STATIC
     src/app/web_server_html.cpp
     src/app/generative_ui_html.cpp
     src/app/web_server_gamepad.cpp
+    src/loft/object_behavior.cpp
     src/loft/loft_map.cpp
     src/loft/loft_avatar.cpp
     src/loft/loft_renderer.cpp
     src/loft/loft_screen.cpp
     src/loft/online_lobby_kit.cpp
+    src/loft/minigames/arcade/arcade_game.cpp
+    src/loft/minigames/arcade/arcade_media.cpp
     src/loft/minigames/cards/uno_engine.cpp
     src/loft/minigames/cards/poker_engine.cpp
     src/loft/minigames/cards/card_assets.cpp
@@ -263,7 +266,10 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
                  APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
 endif()
 target_compile_definitions(xcloud_ui PUBLIC XC_APP_VERSION="${PROJECT_VERSION}")
-target_include_directories(xcloud_ui PUBLIC extern/stb extern/qrcodegen PRIVATE extern/nanosvg)
+# The object runtime only links the Lua core. No OS, I/O, package or debug libraries.
+file(GLOB LOFT_LUA_CORE CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/extern/loft_lua/*.c")
+target_sources(xcloud_ui PRIVATE ${LOFT_LUA_CORE})
+target_include_directories(xcloud_ui PUBLIC extern/stb extern/qrcodegen PRIVATE extern/nanosvg extern/loft_lua)
 target_link_libraries(xcloud_ui PUBLIC xcloud_core)
 
 # --- The app: start-up, main loop, worker thread, streaming --------------------
@@ -441,6 +447,7 @@ else()
             tests/test_webui.cpp
             tests/test_app.cpp
             tests/test_loft.cpp
+            tests/test_arcade.cpp
             src/app/lifecycle.cpp
             src/app/stream_player.cpp
             src/app/stream_player_diag.cpp

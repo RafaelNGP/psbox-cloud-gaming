@@ -52,6 +52,9 @@ struct WorldColliderShape {
 
 // Static catalog lookup & helpers
 const std::vector<FurnitureSpec>& furnitureCatalog();
+const std::map<std::string, FurnitureSpec>& arcadeFurniture();
+void updateArcadeCatalog(const json::Value& items);
+const json::Value& arcadeRecord(const std::string& id);
 const FurnitureSpec* findFurnitureSpec(const std::string& id);
 std::pair<int, int> rotatedItemDims(const std::string& catalogId, int rot);
 SeatWorldPos sofaSeatWorldPos(const PlacedItem& sofaItem, int slotIdx);
