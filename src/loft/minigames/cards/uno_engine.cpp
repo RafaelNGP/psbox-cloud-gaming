@@ -91,10 +91,25 @@ UnoEngine::UnoEngine(uint32_t seed)
     startNewGame(4);
 }
 
+void UnoEngine::startRoomGame(uint32_t seed, int first) {
+    rngState_ = seed ? seed : kDefaultSeed;
+    startNewGame(4);
+    roomGame_ = true;
+    currentPlayer_ = std::clamp(first, 0, numPlayers_ - 1);
+}
+
+void UnoEngine::setSeatName(int seat, const std::string& name) {
+    if (seat >= 0 && seat < numPlayers_) seatNames_[seat] = name;
+}
+
 void UnoEngine::startNewGame(int numPlayers) {
+    seatNames_ = {};
+    roomGame_ = projected_ = false;
+    viewer_ = -1;
     numPlayers_ = std::clamp(numPlayers, 2, 4);
     const auto botNames = shuffledBotNames(rngState_);
-    std::copy_n(botNames.begin(), numPlayers_ - 1, botNames_.begin());
+    std::copy_n(botNames.begin(), numPlayers_ - 1, botNames_.begin() + 1);
+    botNames_[0] = botNames[3];
     currentPlayer_ = 0;
     direction_ = 1;
     winner_ = -1;
@@ -137,13 +152,15 @@ void UnoEngine::startNewGame(int numPlayers) {
 }
 
 std::string UnoEngine::playerLabel(int playerIndex) const {
-    if (playerIndex > 0 && playerIndex < numPlayers_) {
-        return botNames_[static_cast<std::size_t>(playerIndex - 1)];
+    if (playerIndex >= 0 && playerIndex < numPlayers_) {
+        if (!seatNames_[playerIndex].empty()) return seatNames_[playerIndex];
+        if (playerIndex > 0 || roomGame_) return botNames_[playerIndex];
     }
     return "You";
 }
 
 bool UnoEngine::canPlayCard(int playerIndex, int cardHandIndex) const {
+    if (projected_ && playerIndex != viewer_) return false;
     if (playerIndex < 0 || playerIndex >= static_cast<int>(hands_.size())) {
         return false;
     }
@@ -180,7 +197,7 @@ bool UnoEngine::playCard(int playerIndex, int cardHandIndex, CardColor chosenWil
 
 bool UnoEngine::playCardInternal(int playerIndex, int cardHandIndex, CardColor chosenWildColor,
                                  bool drewBeforePlay, UnoTurnEvent* outEvent) {
-    if (isGameOver() || playerIndex != currentPlayer_ || !canPlayCard(playerIndex, cardHandIndex)) {
+    if (projected_ || isGameOver() || playerIndex != currentPlayer_ || !canPlayCard(playerIndex, cardHandIndex)) {
         if (outEvent) {
             *outEvent = UnoTurnEvent{};
         }
@@ -297,7 +314,7 @@ void UnoEngine::drawCard(int playerIndex) {
 }
 
 void UnoEngine::drawCard(int playerIndex, UnoTurnEvent* outEvent) {
-    if (isGameOver() || playerIndex < 0 || playerIndex >= static_cast<int>(hands_.size())) {
+    if (projected_ || isGameOver() || playerIndex < 0 || playerIndex >= static_cast<int>(hands_.size())) {
         if (outEvent) {
             *outEvent = UnoTurnEvent{};
         }
@@ -345,7 +362,13 @@ bool UnoEngine::stepBotTurn() {
 
 bool UnoEngine::stepBotTurn(UnoTurnEvent& outEvent) {
     outEvent = UnoTurnEvent{};
-    if (isGameOver() || currentPlayer_ <= 0 || currentPlayer_ >= numPlayers_) {
+    if (currentPlayer_ == 0) return false;
+    return stepRoomBot(outEvent);
+}
+
+bool UnoEngine::stepRoomBot(UnoTurnEvent& outEvent) {
+    outEvent = UnoTurnEvent{};
+    if (projected_ || isGameOver() || currentPlayer_ < 0 || currentPlayer_ >= numPlayers_) {
         return false;
     }
 

@@ -60,9 +60,12 @@ struct UnoTurnEvent {
 };
 
 class UnoEngine {
+    friend struct UnoRoom;
 public:
     explicit UnoEngine(uint32_t seed = 0x50534258u);
 
+    void startRoomGame(uint32_t seed, int first);
+    void setSeatName(int seat, const std::string& name);
     void startNewGame(int numPlayers = 4);
     bool canPlayCard(int playerIndex, int cardHandIndex) const;
     bool playCard(int playerIndex, int cardHandIndex, CardColor chosenWildColor = CardColor::Red);
@@ -72,6 +75,10 @@ public:
 
     std::string playerLabel(int playerIndex) const;
     int numPlayers() const { return numPlayers_; }
+    // A reserved chair controlled by a bot is not a local participant.
+    const char* objectActivity(int localSeat) const {
+        return !isGameOver() && localSeat >= 0 && localSeat < numPlayers_ ? "uno" : "";
+    }
     int currentPlayer() const { return currentPlayer_; }
     int direction() const { return direction_; }
     bool isGameOver() const { return winner_ >= 0; }
@@ -86,6 +93,8 @@ public:
     // Executes 1 bot turn if currentPlayer() > 0 and game is not over
     bool stepBotTurn();
     bool stepBotTurn(UnoTurnEvent& outEvent);
+    // The room decides which seat is currently controlled by a bot, including seat 0.
+    bool stepRoomBot(UnoTurnEvent& outEvent);
     // Advances all pending bot turns until it's Player 0's turn or game over
     void updateBots();
 
@@ -103,7 +112,11 @@ private:
     int direction_ = 1; // +1 or -1
     int winner_ = -1;
 
-    std::array<const char*, 3> botNames_{};
+    std::array<const char*, 4> botNames_{};
+    std::array<std::string, 4> seatNames_{};
+    bool roomGame_ = false;
+    bool projected_ = false;
+    int viewer_ = -1;
     std::vector<Card> deck_;
     std::vector<Card> discardPile_;
     std::vector<std::vector<Card>> hands_;
