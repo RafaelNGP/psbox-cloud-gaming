@@ -1132,6 +1132,12 @@ WorldColliderShape computeItemWorldCollider(const PlacedItem& item, const LoftMa
 }
 
 std::string LoftMap::gameAtSeat(const PlacedItem& seat) const {
+    const auto* game = gameItemAtSeat(seat);
+    if (!game) return {};
+    return game->catalogId == "table_tcg" ? "game_tcg" : game->catalogId;
+}
+
+const PlacedItem* LoftMap::gameItemAtSeat(const PlacedItem& seat) const {
     if (!isSingleSeatId(seat.catalogId)) return {};
     for (const auto& table : placedItems_) {
         if (!isRoundTableId(table.catalogId) && table.catalogId != "table_tcg") continue;
@@ -1139,8 +1145,8 @@ std::string LoftMap::gameAtSeat(const PlacedItem& seat) const {
         const int dx = std::max({table.tx - seat.tx, seat.tx - (table.tx + w - 1), 0});
         const int dy = std::max({table.ty - seat.ty, seat.ty - (table.ty + h - 1), 0});
         if (dx + dy != 1) continue;
-        if (table.catalogId == "table_tcg") return "game_tcg";
-        if (const auto* game = findCardGameOnTable(table.uid)) return game->catalogId;
+        if (table.catalogId == "table_tcg") return &table;
+        if (const auto* game = findCardGameOnTable(table.uid)) return game;
     }
     return {};
 }
@@ -2718,6 +2724,7 @@ bool LoftMap::loadFromJson(const std::string& jsonString) {
             }
         }
         next.wallet_.roomLightOn = w["roomLightOn"].asBool(false);
+        next.wallet_.showMatchIndicators = w["showMatchIndicators"].asBool(true);
         next.wallet_.visitedLoft = w["visitedLoft"].asBool(true);
         next.wallet_.p2pRoomCode = w["p2pRoomCode"].str();
         next.wallet_.transactions.clear();
@@ -3019,6 +3026,7 @@ std::string LoftMap::saveToJson() const {
     }
     walletVal.set("minigameHourlyAwards", std::move(hourlyArr));
     walletVal.set("roomLightOn", wallet_.roomLightOn);
+    walletVal.set("showMatchIndicators", wallet_.showMatchIndicators);
     walletVal.set("visitedLoft", wallet_.visitedLoft);
     walletVal.set("p2pRoomCode", wallet_.p2pRoomCode);
 

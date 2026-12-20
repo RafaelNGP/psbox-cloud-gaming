@@ -20,13 +20,14 @@ struct LoftPresenceMeta {
     std::string clientSessionId;
     bool dualScreen = false;
     std::vector<std::string> features;
+    std::string objectActivity;
 
     bool operator==(const LoftPresenceMeta& o) const {
         return platform == o.platform && subscription == o.subscription &&
                streaming == o.streaming && streamGame == o.streamGame &&
                screen == o.screen && appVersion == o.appVersion &&
                clientSessionId == o.clientSessionId && dualScreen == o.dualScreen &&
-               features == o.features;
+               features == o.features && objectActivity == o.objectActivity;
     }
     bool operator!=(const LoftPresenceMeta& o) const { return !(*this == o); }
 };
@@ -122,6 +123,7 @@ inline json::Value buildLoftPresencePayload(const LoftPresenceMeta& meta) {
     if (!meta.subscription.empty()) payload.set("subscription", meta.subscription);
     if (!meta.clientSessionId.empty()) payload.set("clientSessionId", meta.clientSessionId);
     payload.set("dualScreen", meta.dualScreen);
+    payload.set("objectActivity", meta.objectActivity);
     if (!meta.features.empty()) {
         auto featuresArr = json::Value::array();
         for (const auto& f : meta.features) {

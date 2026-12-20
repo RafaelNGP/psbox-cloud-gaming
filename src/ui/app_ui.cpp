@@ -1652,6 +1652,7 @@ void AppUi::bindLoftWriterLocked() {
         dirty_ = true;
         return true;
     };
+    loft_->onUnoReward = [this] { if (loftPresenceNudge_) loftPresenceNudge_(); };
     loft_->onlineWriter = [this](json::Value edit) {
         if (!loftWriter_) return json::Value{};
         auto reply = loftWriter_(std::move(edit));
@@ -1893,6 +1894,11 @@ xc::loft::LoftScreen* AppUi::loftScreen() {
         loft_->setDualScreen(dualScreen_);
     }
     return loft_.get();
+}
+
+std::string AppUi::loftObjectActivity() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return screen_ == Screen::Loft && loft_ && loft_->isOpened() ? loft_->objectActivity() : "";
 }
 
 bool AppUi::isLoftExploreMode() const {

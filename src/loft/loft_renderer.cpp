@@ -1938,6 +1938,49 @@ void drawEmoteBubble(ui::Canvas& canvas,
     }
 }
 
+// 26 x 17 pixels at 2x on a standard 180 px tabletop.
+void drawMatchIndicator(ui::Canvas& canvas, int x, int y, int width, float seconds) {
+    static constexpr const char* sprite[] = {
+        "....######......######....",
+        "...#wwwwww######wwwwww#...",
+        "..#wwgggggwwwwwwgggggww#..",
+        "..#wggggggggggggggggggw#..",
+        ".#wggg##ggggggggggg##ggw#.",
+        ".#gggg##gggggggggg####gg#.",
+        ".#gg######ggggggggg##ggg#.",
+        "#ggg######gggggg##ggggggg#",
+        "#ggggg##ggggggg####gggggg#",
+        "#ggggg##gggggggg##ggggggg#",
+        "#ggggggggssssssssgggggggg#",
+        "#sggggggs########sggggggs#",
+        "#ssggggs#........#sggggss#",
+        "#dssggss#........#ssggssd#",
+        ".#dssss#..........#ssssd#.",
+        ".#dddd#............#dddd#.",
+        "..####..............####.."
+    };
+    const int bob = int(std::lround(2.0f * std::sin(seconds * 3.14159265f)));
+    const auto edge = [width](int v) { return (v * width + 13) / 26; };
+    x -= width / 2;
+    y += bob - edge(17)/2;
+    for (int row=0; row<17; ++row) {
+        const char* line = sprite[row];
+        for (int col=0; col<26;) {
+            const char pixel = line[col];
+            int end = col+1;
+            while (end<26 && line[end]==pixel) ++end;
+            if (pixel!='.') {
+                const auto color = pixel=='#' ? ui::rgba(4,20,17) :
+                                   pixel=='w' ? ui::rgba(210,255,219) :
+                                   pixel=='g' ? ui::rgba(79,252,151) :
+                                   pixel=='s' ? ui::rgba(22,205,113) : ui::rgba(9,142,82);
+                canvas.fillRect({x+edge(col),y+edge(row),edge(end)-edge(col),edge(row+1)-edge(row)},color);
+            }
+            col=end;
+        }
+    }
+}
+
 void drawInteractionBalloon(ui::Canvas& canvas,
                             const ui::Fonts& fonts,
                             int anchorX,
@@ -1953,22 +1996,30 @@ void drawInteractionBalloon(ui::Canvas& canvas,
     const int keyBadgeH = 24;
     const int textW = fonts.semibold.loaded() ? fonts.semibold.measure(itemName, textPx)
                                               : static_cast<int>(itemName.size()) * 11;
-    const int pillW = std::clamp(padX * 2 + keyBadgeW + 18 + textW, kb ? 136 : 120, kb ? 410 : 380);
+    const bool informational = itemName.starts_with("Reservado por ") ||
+                               itemName == loftText("Volte ao seu lugar");
+    const int pillW = informational ? std::min(380, padX * 2 + textW)
+                             : std::clamp(padX * 2 + keyBadgeW + 18 + textW, kb ? 136 : 120, kb ? 410 : 380);
     const int pillH = 42;
     const int px = std::clamp(anchorX - pillW / 2, 14, std::max(14, canvas.width() - pillW - 14));
     const int py = std::clamp(anchorTopY - pillH - 12, 84, std::max(84, canvas.height() - pillH - 76));
 
+    const auto fill = ui::rgba(22, 28, 40, 224);
     canvas.fillRect({px + 2, py + 4, pillW, pillH}, ui::rgba(0, 0, 0, 120), 12);
-    canvas.fillRect({px, py, pillW, pillH}, ui::rgba(22, 28, 40, 224), 12);
+    canvas.fillRect({px, py, pillW, pillH}, fill, 12);
     canvas.strokeRect({px, py, pillW, pillH}, ui::rgba(160, 178, 206, 175), 1, 12);
 
     // Small downward triangle pointer centered toward avatar
     const int ptrX = std::clamp(anchorX, px + 16, px + pillW - 16);
     for (int i = 0; i < 6; ++i) {
         canvas.fillRect({ptrX - (5 - i), py + pillH + i, std::max(1, (5 - i) * 2 + 1), 1},
-                        ui::rgba(22, 28, 40, 224));
+                        fill);
     }
 
+    if (informational) {
+        fonts.semibold.drawTruncated(canvas, itemName, px + padX, py + 9, textPx, pillW - 2 * padX, ui::rgba(246,248,255));
+        return;
+    }
     const float btnCx = static_cast<float>(px + padX + iconR);
     const float btnCy = static_cast<float>(py + pillH / 2);
     if (fonts.bold.loaded()) {
@@ -3088,7 +3139,7 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
             drawScaledImage(canvas, *baseSpr, dst, alpha, false);
 
             uint8_t sides = 0;
-            if (mode == 0) {
+            if (mode == 0 || (id == "game_uno" && activeTableSides)) {
                 sides = activeTableSides;
             } else if (mode == 1) {
                 sides = kTableSideSouth;
@@ -3831,7 +3882,8 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
                               const std::unordered_map<std::string, uint8_t>* activeTableSides, bool inventoryOpen, const PlacedItem* pickup, bool showInteraction,
                               const ui::Image* tvFrame, const LoftPeerAvatar* peer,
                               const char* interactionLabel, const PlacedItem* focusedTv,
-                              const char* tvChannel) {
+                              const char* tvChannel, bool canWatch, const std::vector<const PlacedItem*>& playingTables,
+                              const std::vector<const LoftPeerAvatar*>& peers) {
     if (canvas.width() <= 0 || canvas.height() <= 0) return;
 
     canvas.clear(ui::rgba(0x14, 0x18, 0x22));
@@ -4000,7 +4052,8 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
         bool isAvatar = false;
         bool isDeferredHeldOverlay = false;
         const PlacedItem* item = nullptr;
-        bool isPeer = false;
+        const LoftPeerAvatar* remote = nullptr;
+        const PlacedItem* remoteSeat = nullptr;
     };
 
     std::vector<RenderEntry> drawList;
@@ -4051,30 +4104,52 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
         }
     }
 
-    float avatarSortY = player.y() + 4.0f;
-    int avatarSubLayer = 0;
     const PlacedItem* seatItem = player.isSitting() ? map.findPlacedByUid(player.sittingOnUid()) : nullptr;
     const bool sittingOnSingleSeat = seatItem && isSingleSeatId(seatItem->catalogId);
-    if (player.isSitting()) {
-        // When facing Up on sofa_back or a backrest chair (rot == 0), draw avatar behind backrest (subLayer = -1)
-        // so the backrest naturally sits in front of the avatar's back while head/shoulders peek above;
-        // on backrest-less stools (or front/side views), draw avatar in front (subLayer = 2).
-        const bool behindBackrest = seatItem &&
-                                    (isSofaId(seatItem->catalogId) || isChairId(seatItem->catalogId)) &&
-                                    (player.facing() == Facing::Up);
-        avatarSubLayer = behindBackrest ? -1 : 2;
+    // Presence sends truncated world coordinates. Reconstruct the same seat on either client.
+    auto layer = [&](const PlacedItem* seatItem, Facing facing, float y) {
+        const bool sittingOnSingleSeat = seatItem && isSingleSeatId(seatItem->catalogId);
+        int avatarSubLayer = 0;
+        float avatarSortY = y + 4.0f;
         if (seatItem) {
-            const auto sdims = rotatedItemDims(seatItem->catalogId, seatItem->rot);
-            float seatSortY = static_cast<float>((seatItem->ty + sdims.second) * kTileSize);
-            if (sittingOnSingleSeat) {
-                const StoolTuckTiles tuck = computeStoolTuckTiles(*seatItem, map);
-                seatSortY = (static_cast<float>(seatItem->ty + sdims.second) + tuck.dy) * static_cast<float>(kTileSize);
+            // When facing Up on sofa_back or a backrest chair (rot == 0), draw avatar behind backrest (subLayer = -1)
+            // so the backrest naturally sits in front of the avatar's back while head/shoulders peek above;
+            // on backrest-less stools (or front/side views), draw avatar in front (subLayer = 2).
+            const bool behindBackrest = seatItem &&
+                                        (isSofaId(seatItem->catalogId) || isChairId(seatItem->catalogId)) &&
+                                        (facing == Facing::Up);
+            avatarSubLayer = behindBackrest ? -1 : 2;
+            if (seatItem) {
+                const auto sdims = rotatedItemDims(seatItem->catalogId, seatItem->rot);
+                float seatSortY = static_cast<float>((seatItem->ty + sdims.second) * kTileSize);
+                if (sittingOnSingleSeat) {
+                    const StoolTuckTiles tuck = computeStoolTuckTiles(*seatItem, map);
+                    seatSortY = (static_cast<float>(seatItem->ty + sdims.second) + tuck.dy) * static_cast<float>(kTileSize);
+                }
+                avatarSortY = seatSortY;
             }
-            avatarSortY = seatSortY;
         }
-    }
+        return std::pair{avatarSortY, avatarSubLayer};
+    };
+    const auto [avatarSortY, avatarSubLayer] = layer(seatItem, player.facing(), player.y());
     drawList.push_back({avatarSortY, avatarSubLayer, true, false, nullptr});
-    if (peer) drawList.push_back({peer->y + 4.0f, 0, false, false, nullptr, true});
+    auto addPeer = [&](const LoftPeerAvatar* remote) {
+        const PlacedItem* peerSeat = nullptr;
+        if (remote->sitting) {
+            for (const auto& candidate : items) {
+                const auto* spec = findFurnitureSpec(candidate.catalogId);
+                for (int n = 0; spec && n < spec->seatCount; ++n) {
+                    const auto pos = sofaSeatWorldPos(candidate, n);
+                    if (std::abs(pos.x - remote->x) < 1.1f && std::abs(pos.y - remote->y) < 1.1f)
+                        peerSeat = &candidate;
+                }
+            }
+        }
+        const auto [y, sub] = layer(peerSeat, remote->facing, remote->y);
+        drawList.push_back({y, sub, false, false, nullptr, remote, peerSeat});
+    };
+    if (peer) addPeer(peer);
+    for (const auto* remote : peers) addPeer(remote);
 
     // When seated behind/beside a table or counter whose sortY > avatarSortY (North, West, or East seats),
     // keep legs naturally tucked UNDER the table while drawing the holding/eating hand + drink/food OVER the table!
@@ -4117,37 +4192,42 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
     const ui::Image* seatFgSpr = nullptr;
     ui::Rect seatFgRect{};
     bool seatFgFlip = false;
-    if (sittingOnSingleSeat) {
-        bool seatFlip = false;
-        const std::string seatKey = resolveFurnitureSpriteKey(seatItem->catalogId, seatItem->rot, seatFlip);
-        const ui::Image* sSpr = getEmbeddedSprite(seatKey);
-        const int sw = sSpr ? sSpr->w : 56;
-        const int sh = sSpr ? sSpr->h : 72;
-        const ui::Rect sRect = computeStoolDrawRect(
-            *seatItem, map,
-            worldToScreenX(static_cast<float>(seatItem->tx * kTileSize)),
-            worldToScreenY(static_cast<float>(seatItem->ty * kTileSize)),
-            tilePx, sw, sh);
-        avScreenX = sRect.x + sRect.w / 2 +
-                    static_cast<int>(std::round(chairSeatShiftXWorldPx(seatItem->catalogId, player.facing()) * effZoom));
-        avScreenY = (sRect.y + sRect.h) -
-                    static_cast<int>(std::round(stoolSeatLiftWorldPx(seatItem->catalogId, player.facing()) * effZoom));
-#ifdef XC_LOFT_STUDIO
-        // Single seats align to sprite pixels instead of the avatar's world point.
-        extern void studioSeatOffset(const PlacedItem&, int&, int&);
-        studioSeatOffset(*seatItem, avScreenX, avScreenY);
-#endif
-        // Optional foreground armrest overlay (<spriteKey>_fg) drawn OVER the seated avatar when avatar is in front
-        if (avatarSubLayer >= 0) {
-            const ui::Image* fgSpr = getTintedFurnitureSprite(
-                seatItem->catalogId, seatKey + "_fg", seatItem->primaryColor, seatItem->secondaryColor);
-            if (fgSpr && fgSpr->w > 0 && fgSpr->h > 0) {
-                seatFgSpr = fgSpr;
-                seatFgRect = sRect;
-                seatFgFlip = seatFlip;
+    auto anchor = [&](const PlacedItem* seatItem, Facing facing, int avatarSubLayer,
+                      int& avScreenX, int& avScreenY, const ui::Image*& seatFgSpr,
+                      ui::Rect& seatFgRect, bool& seatFgFlip) {
+        if (seatItem && isSingleSeatId(seatItem->catalogId)) {
+            bool seatFlip = false;
+            const std::string seatKey = resolveFurnitureSpriteKey(seatItem->catalogId, seatItem->rot, seatFlip);
+            const ui::Image* sSpr = getEmbeddedSprite(seatKey);
+            const int sw = sSpr ? sSpr->w : 56;
+            const int sh = sSpr ? sSpr->h : 72;
+            const ui::Rect sRect = computeStoolDrawRect(
+                *seatItem, map,
+                worldToScreenX(static_cast<float>(seatItem->tx * kTileSize)),
+                worldToScreenY(static_cast<float>(seatItem->ty * kTileSize)),
+                tilePx, sw, sh);
+            avScreenX = sRect.x + sRect.w / 2 +
+                        static_cast<int>(std::round(chairSeatShiftXWorldPx(seatItem->catalogId, facing) * effZoom));
+            avScreenY = (sRect.y + sRect.h) -
+                        static_cast<int>(std::round(stoolSeatLiftWorldPx(seatItem->catalogId, facing) * effZoom));
+    #ifdef XC_LOFT_STUDIO
+            // Single seats align to sprite pixels instead of the avatar's world point.
+            extern void studioSeatOffset(const PlacedItem&, int&, int&);
+            studioSeatOffset(*seatItem, avScreenX, avScreenY);
+    #endif
+            // Optional foreground armrest overlay (<spriteKey>_fg) drawn OVER the seated avatar when avatar is in front
+            if (avatarSubLayer >= 0) {
+                const ui::Image* fgSpr = getTintedFurnitureSprite(
+                    seatItem->catalogId, seatKey + "_fg", seatItem->primaryColor, seatItem->secondaryColor);
+                if (fgSpr && fgSpr->w > 0 && fgSpr->h > 0) {
+                    seatFgSpr = fgSpr;
+                    seatFgRect = sRect;
+                    seatFgFlip = seatFlip;
+                }
             }
         }
-    }
+    };
+    anchor(seatItem, player.facing(), avatarSubLayer, avScreenX, avScreenY, seatFgSpr, seatFgRect, seatFgFlip);
     const int avHeadTopY = avScreenY - static_cast<int>(std::round(74.0f * effZoom));
 
     // Pre-collect active lights BEFORE drawing furniture so dynamic directional shadows & lighting share exact sources
@@ -4270,11 +4350,18 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
                                   sittingOnSingleSeat,
                                   false,
                                   true);
-        } else if (e.isPeer) {
-            const int x = worldToScreenX(peer->x);
-            const int y = worldToScreenY(peer->y);
-            drawModularAvatar(canvas, &fonts, x, y, effZoom, peer->config, peer->facing,
-                              peer->animPhase, peer->moving, peer->sitting);
+        } else if (e.remote) {
+            const auto* peer = e.remote;
+            const auto* peerSeat = e.remoteSeat;
+            int x = worldToScreenX(peer->x), y = worldToScreenY(peer->y);
+            const ui::Image* fg = nullptr;
+            ui::Rect rect{};
+            bool flip = false;
+            anchor(peerSeat, peer->facing, e.subLayer, x, y, fg, rect, flip);
+            drawModularAvatarCore(canvas, &fonts, x, y, effZoom, peer->config, peer->facing,
+                                  peer->animPhase, peer->moving, peer->sitting, nullptr, {},
+                                  peerSeat && isSingleSeatId(peerSeat->catalogId), false, false);
+            if (fg) drawScaledImage(canvas, *fg, rect, 255, flip);
         } else if (e.item) {
             uint8_t sides = 0;
             if (activeTableSides && isCardGameId(e.item->catalogId) && !e.item->parentUid.empty()) {
@@ -4285,6 +4372,18 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
                                 worldToScreenX(static_cast<float>(e.item->tx * kTileSize)),
                                 worldToScreenY(static_cast<float>(e.item->ty * kTileSize)),
                                 tilePx, nowSeconds, 255, sides);
+            // Draw in the surface layer so the marker follows the game, not the avatar.
+            if (e.item->catalogId == "game_uno" && showInteraction && !showGrid && !inventoryOpen && !focusedTv) {
+                for (const auto* table : playingTables) {
+                    if (table->uid != e.item->parentUid) continue;
+                    const auto [w,h] = rotatedItemDims(table->catalogId, table->rot);
+                    const int x = tileScreenX(table->tx + w * 0.5f);
+                    const int y = tileScreenY(table->ty + h * 0.27f);
+                    if (x >= 0 && x < canvas.width() && y >= 105 && y < canvas.height()-76)
+                        drawMatchIndicator(canvas,x,y,std::max(26,int(std::lround(w*effTilePx*0.29f))),nowSeconds);
+                    break;
+                }
+            }
         }
     }
     g_shadowDynamicMode = false;
@@ -4363,6 +4462,9 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
         drawPlacedFurniture(canvas, &fonts, ghostItem, map, activeStyle, gx, gy, tilePx, nowSeconds, 165);
     }
 
+
+    if (canWatch && showInteraction && !showGrid)
+        drawInteractionBalloon(canvas, fonts, avScreenX, std::max(138, avHeadTopY - 54), loftText("Assistir"), true);
     // Floating concept-art interaction prompt balloon above nearby interactive furniture / avatar
     if (inventoryOpen) {
         if (pickup) {

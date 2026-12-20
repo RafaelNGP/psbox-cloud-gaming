@@ -510,6 +510,7 @@ public:
     void openLoft(const std::string& profilePath = "");
     void closeLoft();
     xc::loft::LoftScreen* loftScreen();
+    std::string loftObjectActivity() const;
     bool isLoftExploreMode() const;
     bool isLoftInventoryMode() const;
     bool isLoftKartMode(bool drivingOnly = false) const;

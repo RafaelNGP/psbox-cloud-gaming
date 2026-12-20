@@ -98,7 +98,10 @@ LoftPresenceMeta collectPresenceMeta() {
     meta.appVersion = XC_APP_VERSION;
     if (g_ui) {
         switch (g_ui->screen()) {
-            case ui::Screen::Loft: meta.screen = "loft"; break;
+            case ui::Screen::Loft:
+                meta.screen = "loft";
+                meta.objectActivity = g_ui->loftObjectActivity();
+                break;
             case ui::Screen::Home: meta.screen = "dashboard"; break;
             case ui::Screen::Streaming: meta.screen = "streaming"; break;
             default: meta.screen = "other"; break;
@@ -426,7 +429,9 @@ json::Value requestLoftRtc(const json::Value& payload) {
     const auto send = [&](const std::string& sessionToken) {
         request.headers = {{"Authorization", "Bearer " + sessionToken},
                            {"Content-Type", "application/json"},
-                           {"User-Agent", loftUserAgent(effectiveLoftPlatformHeader(meta))}};
+                           {"User-Agent", loftUserAgent(effectiveLoftPlatformHeader(meta))},
+                           {"X-PSBox-Platform", effectiveLoftPlatformHeader(meta)},
+                           {"X-PSBox-RTC-Metrics", "1"}};
         const auto action = payload["action"].asString();
         if (action == "friends" || action == "join_friend" ||
             (action == "visit_preference" && payload["allow"].asBool())) {

@@ -3,6 +3,7 @@
 
 #include "loft/minigames/arcade/arcade_media.h"
 #include "loft/loft_screen.h"
+#include "loft/minigames/cards/uno_room.h"
 #include "loft/loft_text.h"
 #include "app/loft_presence.h"
 
@@ -945,40 +946,36 @@ ui::Rect unoNewGameRect(int cw) {
     return {cw - 376, 22, 208, 48};
 }
 
-ui::Rect unoExitRect(int cw) {
-    return {cw - 156, 22, 126, 48};
+ui::Rect unoExitRect(int right) {
+    return {right - 99, 7, 76, 64};
 }
 
 ui::Rect unoDeckRect(ui::Rect box) {
-    return {box.x + box.w / 2 - 206, box.y + 365, 176, 248};
+    return {box.x + box.w / 2 - 319, 214, 272, 370};
 }
 
 ui::Rect unoTopPileRect(ui::Rect box) {
-    return {box.x + box.w / 2 + 30, box.y + 365, 176, 248};
+    return {box.x + box.w / 2 + 47, 214, 272, 370};
 }
 
 ui::Rect unoBuyLabelRect(ui::Rect deck) {
-    return {deck.x, deck.y + deck.h + 14, deck.w, 40};
+    return {deck.x, deck.y + deck.h + 26, deck.w, 66};
 }
 
-ui::Rect unoActionRect(ui::Rect box) {
-    return {box.x + box.w - 248, box.h - 94, 214, 58};
-}
-
+// Absolute seat order is south, west, north, east. Never rotate for a viewer.
 ui::Rect unoSeatRect(ui::Rect box, int seat) {
-    const int sideMargin = (box.w < 1600) ? 24 : 58;
-    const int sideW = (box.w < 1600) ? 290 : 312;
-    switch (seat) {
-        case 1:  return {box.x + sideMargin, box.y + 443, sideW, 94};
-        case 2:  return {box.x + box.w / 2 - 165, box.y + 18, 330, 96};
-        case 3:  return {box.x + box.w - sideMargin - sideW, box.y + 443, sideW, 94};
-        default: return {box.x + box.w / 2 - 69, box.y + box.h - 226, 138, 196};
-    }
+    const int margin = box.w * 18 / 100;
+    const int x = box.x + (seat == 1 || seat == 2 ? margin : box.w - margin);
+    return {x - 65, (seat >= 2 ? 251 : 544) - 65, 130, 130};
+}
+
+ui::Rect unoChoiceRect(int w, int h, bool right, bool result = false) {
+    return {w / 2 + (right ? 14 : -398), h / 2 + (result ? 124 : 28), 384, 78};
 }
 
 struct UnoHandGeom {
-    int cardW = 138;
-    int cardH = 196;
+    int cardW = 162;
+    int cardH = 226;
     int step = 0;
     int startX = 0;
     int baseY = 0;
@@ -986,7 +983,7 @@ struct UnoHandGeom {
 
 UnoHandGeom computeUnoHandGeom(ui::Rect box, int handCount) {
     UnoHandGeom G{};
-    const int availW = box.w - 510;
+    const int availW = box.w - 490;
     G.step = (handCount <= 1) ? G.cardW
                               : std::min(G.cardW + 12, (availW - G.cardW) / std::max(1, handCount - 1));
     const int totalW = (handCount == 0) ? 0 : (G.cardW + (handCount - 1) * G.step);
@@ -1080,12 +1077,16 @@ ui::Rect allowLoftFriendsRow(ui::Rect box) {
     return {box.x + 28, box.y + 160, box.w - 56, 72};
 }
 
+ui::Rect matchIndicatorsRow(ui::Rect box) {
+    return {box.x + 28, box.y + 244, box.w - 56, 52};
+}
+
 ui::Rect settingsModalRect(int cw, int ch) {
     if (cw <= 1280) {
         return {16, 84, cw - 32, ch - 98};
     }
     int w = std::min(900, cw - 80);
-    int h = std::min(640, ch - 160);
+    int h = std::min(704, ch - 160);
     return {(cw - w) / 2, (ch - h) / 2, w, h};
 }
 
@@ -1634,8 +1635,8 @@ std::string transactionDisplayText(const std::string& source) {
     return loftText(source);
 }
 
-std::string unoSeatNamePt(const cards::UnoEngine& uno, int seat) {
-    return seat == 0 ? "Você" : uno.playerLabel(seat);
+std::string unoSeatNamePt(const cards::UnoEngine& uno, int seat, int localSeat = 0) {
+    return seat >= 0 && seat == localSeat ? "Você" : uno.playerLabel(seat);
 }
 
 std::string unoSpecialCallout(const cards::UnoTurnEvent& ev) {
@@ -1653,8 +1654,8 @@ std::string unoSpecialCallout(const cards::UnoTurnEvent& ev) {
     return "";
 }
 
-std::string unoEventBannerTitle(const cards::UnoEngine& uno, const cards::UnoTurnEvent& ev) {
-    const std::string actor = unoSeatNamePt(uno, ev.actingPlayer);
+std::string unoEventBannerTitle(const cards::UnoEngine& uno, const cards::UnoTurnEvent& ev, int localSeat = 0) {
+    const std::string actor = unoSeatNamePt(uno, ev.actingPlayer, localSeat);
     if (ev.action == cards::UnoTurnAction::DrawAndPass) {
         return actor + loftText(" comprou 1 carta e passou");
     }
@@ -1672,20 +1673,20 @@ std::string unoEventBannerTitle(const cards::UnoEngine& uno, const cards::UnoTur
     }
     std::string title = actor + verb + desc;
     if (ev.drawPenaltyCount > 0 && ev.affectedPlayer >= 0) {
-        title += " (" + unoSeatNamePt(uno, ev.affectedPlayer) + " +" + std::to_string(ev.drawPenaltyCount) + ")";
+        title += " (" + unoSeatNamePt(uno, ev.affectedPlayer, localSeat) + " +" + std::to_string(ev.drawPenaltyCount) + ")";
     } else if (ev.skipped && ev.affectedPlayer >= 0) {
-        title += " (" + unoSeatNamePt(uno, ev.affectedPlayer) + loftText(" pulado)");
+        title += " (" + unoSeatNamePt(uno, ev.affectedPlayer, localSeat) + loftText(" pulado)");
     } else if (ev.reversed) {
         title += loftText(" (Inverteu!)");
     }
     return title;
 }
 
-std::string unoNextPlayerSubtitle(const cards::UnoEngine& uno, int nextPlayer) {
-    if (nextPlayer == 0) {
-        return loftText("Sua vez!");
+std::string unoNextPlayerSubtitle(const cards::UnoEngine& uno, int nextPlayer, int localSeat = 0) {
+    if (nextPlayer >= 0 && nextPlayer == localSeat) {
+        return loftText("SUA VEZ");
     }
-    if (nextPlayer > 0) {
+    if (nextPlayer >= 0) {
         return std::string(loftText("Próximo turno: ")) + uno.playerLabel(nextPlayer);
     }
     return "";
@@ -1764,6 +1765,11 @@ LoftScreen::LoftScreen(const ui::Fonts& fonts) : fonts_(fonts) {
     resetUnoUiState(false);
 }
 
+static void enterThroughDoor(LoftAvatar& avatar, const LoftMap& room) {
+    avatar.resetPosition((room.width()/2 + 0.5f) * room.tileWidth(),
+                         (room.height() - 1.5f) * room.tileHeight(), Facing::Up);
+}
+
 void LoftScreen::open(const std::string& profilePath, const std::string& gamertag, bool online) {
     profilePath_ = profilePath;
     isOpened_ = true;
@@ -1805,11 +1811,13 @@ void LoftScreen::open(const std::string& profilePath, const std::string& gamerta
     privateLoftRoomActive_ = false;
     loftRoomDraft_.clear();
     loftRoomError_.clear();
+    loftConnecting_.clear();
     loftRoomHosting_ = false;
     loftRoomWaiting_ = false;
     loftRoomForm_ = LoftRoomForm::None;
     loftRoomPin_.clear();
     loftRoomKey_ = 0;
+    resetRoomPlay();
     loftGuestMap_.reset();
     setLoftGuestRoom({});
     miniConsoleIdx_ = 0;
@@ -1868,8 +1876,7 @@ void LoftScreen::open(const std::string& profilePath, const std::string& gamerta
     }
 
     const bool clearedEntrance = !online && map_.clearSouthEntrance();
-    avatar_.resetPosition((map_.width() / 2 + 0.5f) * map_.tileWidth(),
-                          (map_.height() - 1.5f) * map_.tileHeight(), Facing::Up);
+    enterThroughDoor(avatar_, map_);
     cameraZoom_ = kNormalZoom;
     cameraX_ = cameraTopLeftXForFocus(12.5f * static_cast<float>(kTileSize), static_cast<float>(kVirtualW) * 0.5f, cameraZoom_);
     cameraY_ = cameraTopLeftYForFocus(5.4f * static_cast<float>(kTileSize),
@@ -1879,7 +1886,7 @@ void LoftScreen::open(const std::string& profilePath, const std::string& gamerta
     draftRoomStyle_ = savedRoomStyle_;
     savedAvatarCfg_ = map_.avatarConfig();
     draftAvatarCfg_ = savedAvatarCfg_;
-    uno_ = cards::UnoEngine{};
+    uno() = cards::UnoEngine{};
     unoWinAwarded_ = false;
     unoVerifiedGold_ = 0;
     resetUnoUiState(false);
@@ -2385,12 +2392,14 @@ bool LoftScreen::saveProfile() {
     local.tcgProfile().losses = map_.tcgProfile().losses;
     local.wallet().totalPlaySeconds = map_.wallet().totalPlaySeconds;
     local.wallet().roomLightOn = map_.wallet().roomLightOn;
+    local.wallet().showMatchIndicators = showMatchIndicators();
     local.wallet().visitedLoft = map_.wallet().visitedLoft;
     local.wallet().p2pRoomCode = map_.wallet().p2pRoomCode;
     return local.saveToFile(profilePath_);
 }
 
 void LoftScreen::showToast(const std::string& msg, uint64_t durationMs) {
+    roomToastColor_ = 0;
     toastText_ = msg;
     if (msg.empty()) {
         toastUntilMs_ = 0;
@@ -2411,6 +2420,16 @@ void LoftScreen::setShopTab(int tab) {
 }
 
 void LoftScreen::setMode(Mode m) {
+    if (unoTableActive()) {
+        if (mode_ == Mode::UnoGame && m != mode_) leaveUnoTable();
+        if (m == Mode::UnoGame && unoFocus_->view[localRoomRole()] == -2) return;
+    }
+    if (m != mode_ && mode_ != Mode::Explore) {
+        roomPlay_.localGame.clear();
+        roomPlay_.liveGame.clear();
+        roomPlay_.outgoing.clear();
+        roomPlay_.allow = roomPlay_.requested = false;
+    }
     if (m == Mode::Design && loftGuestMap_) {
         showToast(loftText("Você só pode editar a decoração no seu próprio Loft."));
         return;
@@ -2492,7 +2511,7 @@ void LoftScreen::setMode(Mode m) {
     } else if (m == Mode::UnoGame) {
         toastText_.clear();
         toastUntilMs_ = 0;
-        if (uno_.getHand(0).empty() || uno_.isGameOver() || (onlineAccount_ && unoMatch_.empty())) {
+        if (!unoTableActive() && (uno().getHand(0).empty() || uno().isGameOver() || (onlineAccount_ && unoMatch_.empty()))) {
             resetUnoUiState(true);
         } else {
             resetUnoUiState(false);
@@ -2934,9 +2953,8 @@ const PlacedItem* LoftScreen::rackConsoleForTv(const PlacedItem& tv) const {
 }
 
 bool LoftScreen::showsHomeOnTv() const {
-    if (roomTvGameChannel_) return false;
-    const LoftMap& room = loftGuestMap_ ? *loftGuestMap_ : map_;
-    return std::any_of(room.placedItems().begin(), room.placedItems().end(), [](const PlacedItem& tv) {
+    if (loftGuestMap_ || roomTvGameChannel_) return false;
+    return std::any_of(map_.placedItems().begin(), map_.placedItems().end(), [](const PlacedItem& tv) {
         return ObjectBehavior::of(tv).powered(tv);
     });
 }
@@ -2946,7 +2964,26 @@ json::Value LoftScreen::loftTvState() const {
 }
 
 bool LoftScreen::setLoftGuestTvState(const json::Value& state) {
-    return loftGuestMap_ && ObjectBehavior::synchronize(loftGuestMap_->placedItems(), roomTvGameChannel_, state);
+    if (!loftGuestMap_ || !ObjectBehavior::synchronize(loftGuestMap_->placedItems(), roomTvGameChannel_, state))
+        return false;
+    if (state["broadcasting"].asBool()) guestBroadcastActive_ = true;
+    else if (guestBroadcastActive_) endGuestBroadcast();
+    return true;
+}
+
+void LoftScreen::endGuestBroadcast() {
+    guestBroadcastActive_ = false;
+    loftGuestTvFrame_ = {};
+    if (loftGuestMap_) resetRoomTvFocus();
+    secondaryDirty_ = true;
+}
+
+bool LoftScreen::requireGuestBroadcast() {
+    if (!loftGuestMap_ || guestBroadcastActive_) return true;
+    resetRoomTvFocus();
+    showToast(loftText("O host ainda não iniciou a transmissão"), 3500);
+    roomToastColor_ = kDanger;
+    return false;
 }
 
 namespace {
@@ -2992,6 +3029,7 @@ bool roomTvMovement(const ui::NavInput& movement) {
 } // namespace
 
 void LoftScreen::focusRoomTv(const PlacedItem& tv) {
+    if (!requireGuestBroadcast()) return;
     if (focusedRoomTvUid_ != tv.uid) roomTvZoomProgress_ = 0.0f;
     focusedRoomTvUid_ = tv.uid;
     auto& room = loftGuestMap_ ? *loftGuestMap_ : map_;
@@ -3053,6 +3091,7 @@ void LoftScreen::resetRoomTvFocus() {
 }
 
 void LoftScreen::confirmRoomTv() {
+    if (!requireGuestBroadcast()) return;
     const auto* tv = focusedRoomTv();
     if (!tv) return;
     const bool guest = loftGuestMap_.has_value();
@@ -3146,9 +3185,31 @@ static std::optional<LoftScreen::Mode> roomGameMode(std::string_view game) {
     return std::nullopt;
 }
 
-bool LoftScreen::openRoomGame(std::string_view game) {
+#include "room_play.inc"
+#include "uno_table.inc"
+
+bool LoftScreen::openRoomGame(const PlacedItem* item) {
+    if (!item) return false;
+    const auto& game = item->catalogId;
     const auto mode = roomGameMode(game);
     if (!mode) return false;
+    auto& play = roomPlay_;
+    if (*mode == Mode::UnoGame) { openUnoTable(*item); return true; }
+    if (loftPeerAvatar_ && *mode == Mode::PokerGame) {
+        if (!play.compatible) {
+            showToast("A mesa compartilhada requer os dois clientes atualizados.");
+            return true;
+        }
+        play.table = roomObjectKey(*item);
+        play.join++;
+        play.command = -1;
+        play.cursor = 0;
+        play.peerJoin = play.lastRevision = 0;
+        play.engine.reset();
+        play.view = {};
+        return true;
+    }
+    play.localGame = roomObjectKey(*item);
     if (*mode == Mode::ArcadeGame) {
         arcadeVersion_ = arcadeRecord(std::string(game));
         arcadeGame_.reset();
@@ -3161,6 +3222,83 @@ bool LoftScreen::openRoomGame(std::string_view game) {
     }
     setMode(*mode);
     return true;
+}
+
+bool LoftScreen::sitInRoom(const LoftMap& room, LoftAvatar& who, const PlacedItem& item) {
+    const auto& catalogId = item.catalogId;
+    const auto* game = room.gameItemAtSeat(item);
+    const bool unChair = game && game->catalogId == "game_uno";
+    const int side = unChair ? unoChair(room,&item,roomObjectKey(*game)) : -1;
+    if (side >= 0) {
+        const auto key = roomObjectKey(*game);
+        if (const auto* table = unoTable(key); table && table->reserved(side,localRoomRole())) {
+            showToast("Reservado por " + table->game.playerLabel(side));
+            return true;
+        }
+        for (int role=0; role<kUnoRoles; ++role)
+            if (role != localRoomRole() && unoPosition(role,key) == side) return true;
+    }
+    unsigned occupied = 0;
+    for (const auto* peer : visiblePeers()) {
+        if (!peer->sitting) continue;
+        const auto* spec = findFurnitureSpec(catalogId);
+        for (int slot = 0; spec && slot < spec->seatCount; ++slot) {
+            const auto pos = sofaSeatWorldPos(item, slot);
+            if (std::abs(pos.x - peer->x) < 1.1f && std::abs(pos.y - peer->y) < 1.1f)
+                occupied |= 1u << slot;
+        }
+    }
+    if (who.sitOnSofa(item, item.uid, -1, occupied)) {
+        if (isSingleSeatId(catalogId)) {
+            const StoolTuckTiles tuck = computeStoolTuckTiles(item, room);
+            const float seatWx = (static_cast<float>(item.tx) + 0.5f + tuck.dx) * static_cast<float>(kTileSize);
+            const float seatWy = (static_cast<float>(item.ty) + 0.5f + tuck.dy) * static_cast<float>(kTileSize);
+            if (side >= 0) {
+                constexpr Facing facing[] = {Facing::Up,Facing::Right,Facing::Down,Facing::Left};
+                who.setFacing(facing[side]);
+                showToast(ui::formatPromptText(loftFormatText(
+                    "Sentado! Aperte [X] para jogar %1 ou mova para levantar.", loftText(findFurnitureSpec("game_uno")->name))));
+                return true;
+            }
+            const auto adj = room.findAdjacentRoundTableSide(seatWx, seatWy);
+            if (!adj.tableUid.empty()) {
+                // Backrest-less stools face the table automatically; rotatable chairs preserve their backrest facing.
+                if (isStoolId(catalogId)) {
+                    who.setFacing(adj.faceTable);
+                }
+                if (!adj.gameCatalogId.empty()) {
+                    const FurnitureSpec* gSpec = findFurnitureSpec(adj.gameCatalogId);
+                    const std::string gName = adj.gameCatalogId == "game_tcg" ? "PSBox TCG"
+                                              : gSpec ? loftText(gSpec->name) : loftText("o jogo");
+                    showToast(ui::formatPromptText(loftFormatText(
+                        "Sentado! Aperte [X] para jogar %1 ou mova para levantar.", gName)));
+                    return true;
+                }
+            }
+            for (const auto& tbl : room.placedItems()) {
+                if (tbl.onSurface || tbl.catalogId != "table_tcg") continue;
+                const auto [tw, th] = rotatedItemDims(tbl.catalogId, tbl.rot);
+                const float cx = (static_cast<float>(tbl.tx) + static_cast<float>(tw) * 0.5f) * static_cast<float>(kTileSize);
+                const float cy = (static_cast<float>(tbl.ty) + static_cast<float>(th) * 0.5f) * static_cast<float>(kTileSize);
+                if (std::abs(seatWx - cx) <= 2.85f * static_cast<float>(kTileSize) &&
+                    std::abs(seatWy - cy) <= 2.45f * static_cast<float>(kTileSize)) {
+                    if (isStoolId(catalogId)) {
+                        const float dx = seatWx - cx;
+                        const float dy = seatWy - cy;
+                        who.setFacing(std::abs(dy) >= std::abs(dx)
+                                              ? (dy < 0.0f ? Facing::Down : Facing::Up)
+                                              : (dx < 0.0f ? Facing::Right : Facing::Left));
+                    }
+                    showToast(ui::formatPromptText(loftFormatText(
+                        "Sentado! Aperte [X] para jogar %1 ou mova para levantar.", "PSBox TCG")));
+                    return true;
+                }
+            }
+        }
+        showToast(loftText("Sentado! Mova para levantar."));
+        return true;
+    }
+    return false;
 }
 
 bool LoftScreen::interactNearest() {
@@ -3180,7 +3318,7 @@ bool LoftScreen::interactNearest() {
                 focusRoomTv(*tv);
                 return true;
             }
-            if (openRoomGame(map_.gameAtSeat(*seat))) return true;
+            if (openRoomGame(map_.gameItemAtSeat(*seat))) return true;
         }
     }
 
@@ -3267,7 +3405,7 @@ bool LoftScreen::interactNearest() {
     }
 
     // 3. Minigames
-    if (openRoomGame(catalogId)) return true;
+    if (openRoomGame(found)) return true;
     if (catalogId == "mini_console" || spec->isMinigame) {
         setMode(Mode::MiniConsoleMenu);
         return true;
@@ -3354,50 +3492,7 @@ bool LoftScreen::interactNearest() {
 
     // 6. Sofa, Stool & Chair seating
     if (spec->seatCount > 0) {
-        if (avatar_.sitOnSofa(*found)) {
-            if (isSingleSeatId(catalogId)) {
-                const StoolTuckTiles tuck = computeStoolTuckTiles(*found, map_);
-                const float seatWx = (static_cast<float>(found->tx) + 0.5f + tuck.dx) * static_cast<float>(kTileSize);
-                const float seatWy = (static_cast<float>(found->ty) + 0.5f + tuck.dy) * static_cast<float>(kTileSize);
-                const auto adj = map_.findAdjacentRoundTableSide(seatWx, seatWy);
-                if (!adj.tableUid.empty()) {
-                    // Backrest-less stools face the table automatically; rotatable chairs preserve their backrest facing.
-                    if (isStoolId(catalogId)) {
-                        avatar_.setFacing(adj.faceTable);
-                    }
-                    if (!adj.gameCatalogId.empty()) {
-                        const FurnitureSpec* gSpec = findFurnitureSpec(adj.gameCatalogId);
-                        const std::string gName = adj.gameCatalogId == "game_tcg" ? "PSBox TCG"
-                                                  : gSpec ? loftText(gSpec->name) : loftText("o jogo");
-                        showToast(ui::formatPromptText(loftFormatText(
-                            "Sentado! Aperte [X] para jogar %1 ou mova para levantar.", gName)));
-                        return true;
-                    }
-                }
-                for (const auto& tbl : map_.placedItems()) {
-                    if (tbl.onSurface || tbl.catalogId != "table_tcg") continue;
-                    const auto [tw, th] = rotatedItemDims(tbl.catalogId, tbl.rot);
-                    const float cx = (static_cast<float>(tbl.tx) + static_cast<float>(tw) * 0.5f) * static_cast<float>(kTileSize);
-                    const float cy = (static_cast<float>(tbl.ty) + static_cast<float>(th) * 0.5f) * static_cast<float>(kTileSize);
-                    if (std::abs(seatWx - cx) <= 2.85f * static_cast<float>(kTileSize) &&
-                        std::abs(seatWy - cy) <= 2.45f * static_cast<float>(kTileSize)) {
-                        if (isStoolId(catalogId)) {
-                            const float dx = seatWx - cx;
-                            const float dy = seatWy - cy;
-                            avatar_.setFacing(std::abs(dy) >= std::abs(dx)
-                                                  ? (dy < 0.0f ? Facing::Down : Facing::Up)
-                                                  : (dx < 0.0f ? Facing::Right : Facing::Left));
-                        }
-                        showToast(ui::formatPromptText(loftFormatText(
-                            "Sentado! Aperte [X] para jogar %1 ou mova para levantar.", "PSBox TCG")));
-                        return true;
-                    }
-                }
-            }
-            showToast(loftText("Sentado! Mova para levantar."));
-            return true;
-        }
-        return false;
+        return sitInRoom(map_, avatar_, *found);
     }
 
     if (spec->light.enabled) {
@@ -3463,7 +3558,8 @@ bool LoftScreen::pickupNearestInInventoryMode() {
 }
 
 void LoftScreen::awardUnoVictoryIfNeeded() {
-    if (!uno_.isGameOver() || unoWinAwarded_) return;
+    if (unoTableActive()) return;
+    if (!uno().isGameOver() || unoWinAwarded_) return;
     unoWinAwarded_ = true;
     if (onlineAccount_) {
         if (unoMatch_.empty() || !onlineWriter) return;
@@ -3484,7 +3580,7 @@ void LoftScreen::awardUnoVictoryIfNeeded() {
             if (!reply["goldCredits"].isArray()) pendingGoldCredits_.push_back(unoVerifiedGold_);
         }
     } else {
-        if (uno_.winner() != 0) return;
+        if (uno().winner() != 0) return;
         unoVerifiedGold_ = map_.awardMinigameGold(kUnoWinGold, "Vitoria em minigame: PSBox Cards (UNO)");
         if (saveProfile() && unoVerifiedGold_ > 0) {
             pendingGoldCredits_.push_back(unoVerifiedGold_);
@@ -4145,7 +4241,9 @@ void LoftScreen::engageMatchAsync(const char* gameKey, const std::string& matchI
 
 void LoftScreen::resetUnoUiState(bool startNew) {
     unoAudio_ = {};
-    if (startNew) {
+    if (unoTableActive()) {
+        unoHandIdx_ = 0;
+    } else if (startNew) {
         awardUnoVictoryIfNeeded();
         unoMatch_.clear();
         unoEngaged_ = false;
@@ -4160,38 +4258,39 @@ void LoftScreen::resetUnoUiState(bool startNew) {
             auto reply = onlineWriter(std::move(request));
             unoMatch_ = reply["unoMatch"].str();
             if (!unoMatch_.empty()) {
-                uno_ = cards::UnoEngine(static_cast<uint32_t>(reply["unoSeed"].asInt()));
+                uno() = cards::UnoEngine(static_cast<uint32_t>(reply["unoSeed"].asInt()));
                 applyOnlineSnapshot(reply);
             } else {
-                uno_.startNewGame(4);
+                uno().startNewGame(4);
                 showToast(loftText("Partida de UNO sem recompensa online."));
             }
         } else {
-            uno_.startNewGame(4);
+            uno().startNewGame(4);
         }
         unoWinAwarded_ = false;
         unoVerifiedGold_ = 0;
         unoHandIdx_ = 0;
     }
+    unoExitOpen_ = false;
     unoResultExitFocused_ = false;
     unoWildPickerOpen_ = false;
     unoWildPendingCardIdx_ = -1;
     unoWildColorFocus_ = 0;
     unoAnim_ = UnoAnimState{};
     unoAnim_.phase = UnoAnimPhase::Idle;
-    unoAnim_.displayTopCard = uno_.topCard();
-    unoAnim_.displayActiveColor = uno_.activeColor();
-    unoAnim_.highlightedSeat = uno_.isGameOver() ? std::max(0, uno_.winner()) : uno_.currentPlayer();
-    if (uno_.isGameOver()) {
-        unoAnim_.bannerTitle = (uno_.winner() == 0)
+    unoAnim_.displayTopCard = uno().topCard();
+    unoAnim_.displayActiveColor = uno().activeColor();
+    unoAnim_.highlightedSeat = uno().isGameOver() ? std::max(0, uno().winner()) : uno().currentPlayer();
+    if (uno().isGameOver()) {
+        unoAnim_.bannerTitle = (uno().winner() == unoLocalSeat())
                                    ? loftText("Voce venceu o UNO!")
-                                   : (uno_.playerLabel(uno_.winner()) + loftText(" venceu o UNO!"));
-        unoAnim_.bannerSubtitle = loftText("Aperte [X] ou [Triangulo] para Nova Partida");
-    } else if (uno_.currentPlayer() > 0) {
-        beginUnoTurnLeadIn(uno_.currentPlayer());
+                                   : (uno().playerLabel(uno().winner()) + loftText(" venceu o UNO!"));
+        unoAnim_.bannerSubtitle = unoLocalSeat() < 0 ? "" : loftText("Aperte [X] ou [Triangulo] para Nova Partida");
+    } else if (!unoTableActive() && uno().currentPlayer() != unoLocalSeat()) {
+        beginUnoTurnLeadIn(uno().currentPlayer());
     } else {
-        unoAnim_.bannerTitle = loftText("Sua vez!");
-        unoAnim_.bannerSubtitle = loftText("Escolha uma carta compativel ou compre do monte.");
+        unoAnim_.bannerTitle = unoNextPlayerSubtitle(uno(), uno().currentPlayer(), unoLocalSeat());
+        unoAnim_.bannerSubtitle = uno().currentPlayer() == unoLocalSeat() ? loftText("Escolha uma carta compativel ou compre do monte.") : "";
     }
 }
 
@@ -4200,24 +4299,62 @@ void LoftScreen::beginUnoTurnLeadIn(int botPlayer) {
     unoAnim_.phase = UnoAnimPhase::TurnLeadIn;
     unoAnim_.elapsedSec = 0.0f;
     unoAnim_.durationSec = kUnoTurnLeadInSec;
-    unoAnim_.displayTopCard = uno_.topCard();
-    unoAnim_.displayActiveColor = uno_.activeColor();
+    unoAnim_.displayTopCard = uno().topCard();
+    unoAnim_.displayActiveColor = uno().activeColor();
     unoAnim_.highlightedSeat = botPlayer;
     unoAnim_.hasCustomStartRect = false;
-    unoAnim_.bannerTitle = std::string(loftText("Vez de ")) + uno_.playerLabel(botPlayer);
+    unoAnim_.bannerTitle = std::string(loftText("Vez de ")) + uno().playerLabel(botPlayer);
     unoAnim_.bannerSubtitle = loftText("Analisando jogada...");
 }
 
+void LoftScreen::animateRoomTurn(const cards::UnoTurnEvent& ev, cards::Card prevTop, cards::CardColor prevColor) {
+    if (!ev.valid) return;
+    const int localSeat = unoLocalSeat();
+    const bool local = ev.actingPlayer == localSeat;
+    const bool draw = ev.action == cards::UnoTurnAction::DrawAndPass;
+    if (draw || ev.action == cards::UnoTurnAction::DrawAndPlay) unoAudio_.draw = true;
+    unoWildPickerOpen_ = false;
+    unoWildPendingCardIdx_ = -1;
+    unoAnim_.event = ev;
+    unoAnim_.elapsedSec = 0.0f;
+    unoAnim_.hasCustomStartRect = false;
+    if (ev.action == cards::UnoTurnAction::PassNoCards) {
+        unoAnim_.phase = UnoAnimPhase::TurnBanner;
+        unoAnim_.durationSec = 0.48f;
+        unoAnim_.displayTopCard = uno().topCard();
+        unoAnim_.displayActiveColor = uno().activeColor();
+        unoAnim_.highlightedSeat = ev.nextPlayer >= 0 ? ev.nextPlayer : ev.actingPlayer;
+        unoAnim_.bannerTitle = unoEventBannerTitle(uno(), ev, localSeat);
+        unoAnim_.bannerSubtitle = unoNextPlayerSubtitle(uno(), ev.nextPlayer, localSeat);
+        return;
+    }
+    if (local && ev.action == cards::UnoTurnAction::PlayCard) {
+        const int count = static_cast<int>(uno().getHand(localSeat).size());
+        unoHandIdx_ = std::clamp(unoHandIdx_, 0, count);
+        const UnoHandGeom geom = computeUnoHandGeom(unoModalRect(kVirtualW, kVirtualH, compact43_), count + 1);
+        unoAnim_.customStartRect = {geom.startX + unoHandIdx_ * geom.step, geom.baseY - 26, geom.cardW, geom.cardH};
+        unoAnim_.hasCustomStartRect = true;
+    }
+    unoAnim_.phase = UnoAnimPhase::CardFlight;
+    unoAnim_.durationSec = local ? (draw ? 0.26f : 0.30f) : (draw ? 0.40f : 0.50f);
+    unoAnim_.displayTopCard = prevTop;
+    unoAnim_.displayActiveColor = prevColor;
+    unoAnim_.highlightedSeat = ev.actingPlayer;
+    unoAnim_.bannerTitle = local
+        ? (draw ? loftText("Voce comprou 1 carta") : unoEventBannerTitle(uno(), ev, localSeat))
+        : unoSeatNamePt(uno(), ev.actingPlayer, localSeat) +
+            (draw ? loftText(" comprando carta...") : loftText(" jogando carta..."));
+    unoAnim_.bannerSubtitle.clear();
+}
+
 void LoftScreen::updateUnoAnimation(float dt) {
-    constexpr float kUnoBotPlayFlightSec = 0.50f;
-    constexpr float kUnoBotDrawFlightSec = 0.40f;
     constexpr float kUnoTurnBannerSec = 0.48f;
 
     if (unoAnim_.phase == UnoAnimPhase::Idle) {
-        if (!uno_.isGameOver() && uno_.currentPlayer() > 0) {
-            beginUnoTurnLeadIn(uno_.currentPlayer());
-        } else if (uno_.isGameOver()) {
-            awardUnoVictoryIfNeeded();
+        if (!uno().isGameOver() && !unoTableActive() && uno().currentPlayer() != unoLocalSeat()) {
+            beginUnoTurnLeadIn(uno().currentPlayer());
+        } else if (uno().isGameOver()) {
+            if (!unoTableActive()) awardUnoVictoryIfNeeded();
         }
         return;
     }
@@ -4225,37 +4362,11 @@ void LoftScreen::updateUnoAnimation(float dt) {
     if (unoAnim_.phase == UnoAnimPhase::TurnLeadIn) {
         unoAnim_.elapsedSec += dt;
         if (unoAnim_.elapsedSec >= unoAnim_.durationSec) {
-            const cards::Card prevTop = uno_.topCard();
-            const cards::CardColor prevCol = uno_.activeColor();
+            const cards::Card prevTop = uno().topCard();
+            const cards::CardColor prevCol = uno().activeColor();
             cards::UnoTurnEvent ev{};
-            if (uno_.stepBotTurn(ev)) {
-                if (ev.action == cards::UnoTurnAction::DrawAndPass || ev.action == cards::UnoTurnAction::DrawAndPlay)
-                    unoAudio_.draw = true;
-                unoAnim_.event = ev;
-                unoAnim_.hasCustomStartRect = false;
-                if (ev.action == cards::UnoTurnAction::PassNoCards) {
-                    unoAnim_.phase = UnoAnimPhase::TurnBanner;
-                    unoAnim_.elapsedSec = 0.0f;
-                    unoAnim_.durationSec = kUnoTurnBannerSec;
-                    unoAnim_.displayTopCard = uno_.topCard();
-                    unoAnim_.displayActiveColor = uno_.activeColor();
-                    unoAnim_.highlightedSeat = (ev.nextPlayer >= 0) ? ev.nextPlayer : ev.actingPlayer;
-                    unoAnim_.bannerTitle = unoEventBannerTitle(uno_, ev);
-                    unoAnim_.bannerSubtitle = unoNextPlayerSubtitle(uno_, ev.nextPlayer);
-                } else {
-                    unoAnim_.phase = UnoAnimPhase::CardFlight;
-                    unoAnim_.elapsedSec = 0.0f;
-                    unoAnim_.durationSec = (ev.action == cards::UnoTurnAction::DrawAndPass)
-                                               ? kUnoBotDrawFlightSec
-                                               : kUnoBotPlayFlightSec;
-                    unoAnim_.displayTopCard = prevTop;
-                    unoAnim_.displayActiveColor = prevCol;
-                    unoAnim_.highlightedSeat = ev.actingPlayer;
-                    unoAnim_.bannerTitle = (ev.action == cards::UnoTurnAction::DrawAndPass)
-                                               ? (unoSeatNamePt(uno_, ev.actingPlayer) + loftText(" comprando carta..."))
-                                               : (unoSeatNamePt(uno_, ev.actingPlayer) + loftText(" jogando carta..."));
-                    unoAnim_.bannerSubtitle.clear();
-                }
+            if (!unoTableActive() && uno().stepBotTurn(ev)) {
+                animateRoomTurn(ev, prevTop, prevCol);
             } else {
                 unoAnim_.phase = UnoAnimPhase::Idle;
                 unoAnim_.elapsedSec = 0.0f;
@@ -4272,27 +4383,27 @@ void LoftScreen::updateUnoAnimation(float dt) {
             if (action == cards::UnoTurnAction::PlayCard || action == cards::UnoTurnAction::DrawAndPlay)
                 unoAudio_.place = true;
             if (unoAnim_.event.drawPenaltyCount > 0) unoAudio_.draw = true;
-            unoAnim_.displayTopCard = uno_.topCard();
-            unoAnim_.displayActiveColor = uno_.activeColor();
+            unoAnim_.displayTopCard = uno().topCard();
+            unoAnim_.displayActiveColor = uno().activeColor();
             unoAnim_.hasCustomStartRect = false;
-            if (unoAnim_.event.gameOver || uno_.isGameOver()) {
-                awardUnoVictoryIfNeeded();
+            if (unoAnim_.event.gameOver || uno().isGameOver()) {
+                if (!unoTableActive()) awardUnoVictoryIfNeeded();
                 unoAnim_.phase = UnoAnimPhase::Idle;
                 unoAnim_.elapsedSec = 0.0f;
                 unoAnim_.durationSec = 0.0f;
-                const int winSeat = (uno_.winner() >= 0) ? uno_.winner() : unoAnim_.event.winner;
+                const int winSeat = (uno().winner() >= 0) ? uno().winner() : unoAnim_.event.winner;
                 unoAnim_.highlightedSeat = std::max(0, winSeat);
-                unoAnim_.bannerTitle = (winSeat == 0)
+                unoAnim_.bannerTitle = (winSeat == unoLocalSeat())
                                            ? loftText("Voce venceu o UNO!")
-                                           : (uno_.playerLabel(winSeat) + loftText(" venceu o UNO!"));
-                unoAnim_.bannerSubtitle = loftText("Aperte [X] ou [Triangulo] para Nova Partida");
+                                           : (uno().playerLabel(winSeat) + loftText(" venceu o UNO!"));
+                unoAnim_.bannerSubtitle = unoLocalSeat() < 0 ? "" : loftText("Aperte [X] ou [Triangulo] para Nova Partida");
             } else {
                 unoAnim_.phase = UnoAnimPhase::TurnBanner;
                 unoAnim_.elapsedSec = 0.0f;
                 unoAnim_.durationSec = kUnoTurnBannerSec;
                 unoAnim_.highlightedSeat = std::max(0, unoAnim_.event.nextPlayer);
-                unoAnim_.bannerTitle = unoEventBannerTitle(uno_, unoAnim_.event);
-                unoAnim_.bannerSubtitle = unoNextPlayerSubtitle(uno_, unoAnim_.event.nextPlayer);
+                unoAnim_.bannerTitle = unoEventBannerTitle(uno(), unoAnim_.event, unoLocalSeat());
+                unoAnim_.bannerSubtitle = unoNextPlayerSubtitle(uno(), unoAnim_.event.nextPlayer, unoLocalSeat());
             }
         }
         return;
@@ -4301,20 +4412,20 @@ void LoftScreen::updateUnoAnimation(float dt) {
     if (unoAnim_.phase == UnoAnimPhase::TurnBanner) {
         unoAnim_.elapsedSec += dt;
         if (unoAnim_.elapsedSec >= unoAnim_.durationSec) {
-            if (uno_.isGameOver()) {
-                awardUnoVictoryIfNeeded();
+            if (uno().isGameOver()) {
+                if (!unoTableActive()) awardUnoVictoryIfNeeded();
                 unoAnim_.phase = UnoAnimPhase::Idle;
                 unoAnim_.elapsedSec = 0.0f;
                 unoAnim_.durationSec = 0.0f;
-            } else if (uno_.currentPlayer() > 0) {
-                beginUnoTurnLeadIn(uno_.currentPlayer());
+            } else if (!unoTableActive() && uno().currentPlayer() != unoLocalSeat()) {
+                beginUnoTurnLeadIn(uno().currentPlayer());
             } else {
                 unoAnim_.phase = UnoAnimPhase::Idle;
                 unoAnim_.elapsedSec = 0.0f;
                 unoAnim_.durationSec = 0.0f;
-                unoAnim_.highlightedSeat = 0;
-                unoAnim_.bannerTitle = loftText("Sua vez!");
-                unoAnim_.bannerSubtitle = loftText("Escolha uma carta compativel ou compre do monte.");
+                unoAnim_.highlightedSeat = uno().currentPlayer();
+                unoAnim_.bannerTitle = unoNextPlayerSubtitle(uno(), uno().currentPlayer(), unoLocalSeat());
+                unoAnim_.bannerSubtitle = uno().currentPlayer() == unoLocalSeat() ? loftText("Escolha uma carta compativel ou compre do monte.") : "";
             }
         }
     }
@@ -4324,8 +4435,8 @@ void LoftScreen::fastForwardUnoAnimation() {
     if (unoAnim_.phase != UnoAnimPhase::Idle) {
         unoAnim_.elapsedSec = unoAnim_.durationSec;
         updateUnoAnimation(0.001f);
-    } else if (!uno_.isGameOver() && uno_.currentPlayer() > 0) {
-        beginUnoTurnLeadIn(uno_.currentPlayer());
+    } else if (!uno().isGameOver() && !unoTableActive() && uno().currentPlayer() != unoLocalSeat()) {
+        beginUnoTurnLeadIn(uno().currentPlayer());
         unoAnim_.elapsedSec = unoAnim_.durationSec;
         updateUnoAnimation(0.001f);
     }
@@ -4404,6 +4515,10 @@ void LoftScreen::update(uint64_t nowMs) {
         lastUpdateMs_ = nowMs;
     }
 
+    decorReaders_ = 0;
+    if (!loftGuestMap_ && avatar_.isSitting() && !map_.findPlacedByUid(avatar_.sittingOnUid()))
+        avatar_.standUp();
+    tickUnoTable(dt);
     if (dt > 0.0f) {
         if (!focusedRoomTvUid_.empty()) {
             constexpr float zoomDurationSec = 0.36f;
@@ -4507,8 +4622,9 @@ void LoftScreen::update(uint64_t nowMs) {
             arcadeTicks_ -= 1;
         }
     } else if (mode_ == Mode::UnoGame) {
-        if (dt > 0.0f && !unoMatch_.empty() && !uno_.isGameOver()) unoMatchElapsedSec_ += dt;
+        if (!unoTableActive() && dt > 0.0f && !unoMatch_.empty() && !uno().isGameOver()) unoMatchElapsedSec_ += dt;
         updateUnoAnimation(dt);
+        if (uno().isGameOver()) unoExitOpen_ = false;
     } else if (mode_ == Mode::PokerGame) {
         if (dt > 0.0f && !pokerMatch_.empty() && pokerUi_.hasActiveMatch() && !pokerUi_.engine().isMatchOver())
             pokerMatchElapsedSec_ += dt;
@@ -4541,6 +4657,7 @@ void LoftScreen::update(uint64_t nowMs) {
 }
 
 bool LoftScreen::handleInput(const ui::NavInput& nav) {
+    if (roomInput(nav)) return false;
     if (loftGuestMap_ && mode_ == Mode::Explore) {
         handleGuestRoomInput(nav);
         return false;
@@ -4563,6 +4680,7 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
         nav.square || nav.triangle || nav.l1 || nav.r1 || nav.l2 || nav.r2 ||
         nav.options || nav.esc) {
         secondaryDirty_ = true;
+        unoPointer_ = false;
     }
 
     if (confirmExitOpen_) {
@@ -5559,25 +5677,70 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
         }
 
         case Mode::UnoGame: {
-            const auto& hand = uno_.getHand(0);
+            if (unoExitOpen_) {
+                if (nav.back || nav.esc) unoExitOpen_ = false;
+                else if (nav.right || nav.down) unoExitSelected_ = true;
+                else if (nav.left || nav.up) unoExitSelected_ = false;
+                else if (nav.accept) {
+                    unoExitOpen_ = false;
+                    if (unoExitSelected_) setMode(Mode::Explore);
+                }
+                break;
+            }
+            const int localSeat = unoLocalSeat();
+            if (localSeat < 0) {
+                if (nav.back || nav.esc) setMode(Mode::Explore);
+                break;
+            }
+            const auto& hand = uno().getHand(localSeat);
             const int handCount = static_cast<int>(hand.size());
             const int maxIdx = handCount; // handCount index = Draw Pile
             unoHandIdx_ = std::clamp(unoHandIdx_, 0, maxIdx);
 
+            if (nav.triangle && unoTableActive()) {
+                if (uno().isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle) restartUnoTable();
+                break;
+            }
             if (nav.triangle) {
                 resetUnoUiState(true);
                 showToast(loftText("Nova partida de UNO iniciada!"));
                 break;
             }
-            if (nav.back) {
+            if (nav.back || nav.esc) {
                 if (unoWildPickerOpen_) {
                     unoWildPickerOpen_ = false;
                     unoWildPendingCardIdx_ = -1;
                     break;
                 }
-                setMode(Mode::Explore);
+                requestUnoExit();
                 break;
             }
+
+            auto playTurn = [&](int index, cards::CardColor color) {
+                if (index >= 0) unoHandIdx_ = index;
+                if (unoTableActive()) {
+                    submitUnoTurn(index, index < 0 ? 0 : static_cast<int>(color));
+                    return;
+                }
+                const auto prevTop = uno().topCard();
+                const auto prevColor = uno().activeColor();
+                cards::UnoTurnEvent ev{};
+                if (index < 0) uno().drawCard(localSeat, &ev);
+                else if (!uno().playCard(localSeat, index, color, &ev)) return;
+                if (!ev.valid) return;
+                if (!unoMatch_.empty()) {
+                    auto move = json::Value::array();
+                    move.push(index);
+                    move.push(index < 0 ? 0 : static_cast<int>(color));
+                    unoMoves_.push(std::move(move));
+                    if (!unoEngaged_) {
+                        unoEngaged_ = true;
+                        engageMatchAsync("uno", unoMatch_);
+                    }
+                }
+                if (index >= 0) awardUnoVictoryIfNeeded();
+                animateRoomTurn(ev, prevTop, prevColor);
+            };
 
             if (unoWildPickerOpen_) {
                 if (nav.left) {
@@ -5595,57 +5758,27 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                     const cards::CardColor wildCol = kWildCols[static_cast<size_t>(std::clamp(unoWildColorFocus_, 0, 3))];
                     unoWildPickerOpen_ = false;
                     unoWildPendingCardIdx_ = -1;
-                    if (playIdx >= 0 && playIdx < handCount && uno_.currentPlayer() == 0 && uno_.canPlayCard(0, playIdx)) {
-                        const ui::Rect box = unoModalRect(kVirtualW, kVirtualH);
-                        const cards::Card prevTop = uno_.topCard();
-                        const cards::CardColor prevCol = uno_.activeColor();
-                        const UnoHandGeom HG = computeUnoHandGeom(box, handCount);
-                        const ui::Rect slotRect{HG.startX + playIdx * HG.step, HG.baseY - 28, HG.cardW, HG.cardH};
-                        cards::UnoTurnEvent ev{};
-                        if (uno_.playCard(0, playIdx, wildCol, &ev)) {
-                            if (!unoMatch_.empty()) {
-                                auto move = json::Value::array();
-                                move.push(playIdx);
-                                move.push(static_cast<int>(wildCol));
-                                unoMoves_.push(std::move(move));
-                                if (!unoEngaged_) {
-                                    unoEngaged_ = true;
-                                    engageMatchAsync("uno", unoMatch_);
-                                }
-                            }
-                            const int newCount = static_cast<int>(uno_.getHand(0).size());
-                            unoHandIdx_ = std::clamp(playIdx, 0, newCount);
-                            awardUnoVictoryIfNeeded();
-                            unoAnim_.event = ev;
-                            unoAnim_.displayTopCard = prevTop;
-                            unoAnim_.displayActiveColor = prevCol;
-                            unoAnim_.highlightedSeat = 0;
-                            unoAnim_.hasCustomStartRect = true;
-                            unoAnim_.customStartRect = slotRect;
-                            unoAnim_.phase = UnoAnimPhase::CardFlight;
-                            unoAnim_.elapsedSec = 0.0f;
-                            unoAnim_.durationSec = 0.30f;
-                            unoAnim_.bannerTitle = unoEventBannerTitle(uno_, ev);
-                            unoAnim_.bannerSubtitle.clear();
-                        }
+                    if (playIdx >= 0 && playIdx < handCount && uno().currentPlayer() == localSeat && uno().canPlayCard(localSeat, playIdx)) {
+                        playTurn(playIdx, wildCol);
                     }
                 }
                 break;
             }
 
-            if (unoAnim_.phase == UnoAnimPhase::TurnBanner && !uno_.isGameOver() && uno_.currentPlayer() == 0 &&
+            if (unoAnim_.phase == UnoAnimPhase::TurnBanner && !uno().isGameOver() && uno().currentPlayer() == localSeat &&
                 (nav.up || nav.down || nav.left || nav.right || nav.accept)) {
-                // Non-blocking transition once it's Player 0's turn
+                // Non-blocking transition once it's the local player's turn
                 unoAnim_.phase = UnoAnimPhase::Idle;
                 unoAnim_.elapsedSec = 0.0f;
                 unoAnim_.durationSec = 0.0f;
-                unoAnim_.highlightedSeat = 0;
+                unoAnim_.highlightedSeat = localSeat;
             }
 
-            if (uno_.isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle) {
+            if (uno().isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle) {
                 if (nav.left || nav.up) unoResultExitFocused_ = false;
                 else if (nav.right || nav.down) unoResultExitFocused_ = true;
                 else if (nav.accept && unoResultExitFocused_) setMode(Mode::Explore);
+                else if (nav.accept && unoTableActive()) restartUnoTable();
                 else if (nav.accept) resetUnoUiState(true);
                 break;
             }
@@ -5659,7 +5792,7 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                 break;
             }
 
-            if (unoAnim_.phase != UnoAnimPhase::Idle || uno_.currentPlayer() > 0) {
+            if (unoAnim_.phase != UnoAnimPhase::Idle || uno().currentPlayer() != localSeat) {
                 if (nav.accept || nav.r1) {
                     fastForwardUnoAnimation();
                 }
@@ -5670,49 +5803,10 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                 unoHandIdx_ = (unoHandIdx_ + maxIdx) % (maxIdx + 1);
             } else if (nav.right) {
                 unoHandIdx_ = (unoHandIdx_ + 1) % (maxIdx + 1);
-            } else if (nav.accept && uno_.currentPlayer() == 0) {
-                const ui::Rect box = unoModalRect(kVirtualW, kVirtualH);
-                const cards::Card prevTop = uno_.topCard();
-                const cards::CardColor prevCol = uno_.activeColor();
+            } else if (nav.accept && uno().currentPlayer() == localSeat) {
                 if (unoHandIdx_ == handCount) {
-                    cards::UnoTurnEvent ev{};
-                    uno_.drawCard(0, &ev);
-                    if (!ev.valid) {
-                        break;
-                    }
-                    if (!unoMatch_.empty()) {
-                        auto move = json::Value::array();
-                        move.push(-1);
-                        move.push(0);
-                        unoMoves_.push(std::move(move));
-                        if (!unoEngaged_) {
-                            unoEngaged_ = true;
-                            engageMatchAsync("uno", unoMatch_);
-                        }
-                    }
-                    unoAnim_.event = ev;
-                    unoAnim_.highlightedSeat = 0;
-                    unoAnim_.hasCustomStartRect = false;
-                    if (ev.action == cards::UnoTurnAction::PassNoCards) {
-                        unoAnim_.phase = UnoAnimPhase::TurnBanner;
-                        unoAnim_.elapsedSec = 0.0f;
-                        unoAnim_.durationSec = 0.48f;
-                        unoAnim_.displayTopCard = uno_.topCard();
-                        unoAnim_.displayActiveColor = uno_.activeColor();
-                        unoAnim_.highlightedSeat = (ev.nextPlayer >= 0) ? ev.nextPlayer : 0;
-                        unoAnim_.bannerTitle = unoEventBannerTitle(uno_, ev);
-                        unoAnim_.bannerSubtitle = unoNextPlayerSubtitle(uno_, ev.nextPlayer);
-                    } else {
-                        unoAudio_.draw = true;
-                        unoAnim_.displayTopCard = prevTop;
-                        unoAnim_.displayActiveColor = prevCol;
-                        unoAnim_.phase = UnoAnimPhase::CardFlight;
-                        unoAnim_.elapsedSec = 0.0f;
-                        unoAnim_.durationSec = 0.26f;
-                        unoAnim_.bannerTitle = loftText("Voce comprou 1 carta");
-                        unoAnim_.bannerSubtitle.clear();
-                    }
-                } else if (uno_.canPlayCard(0, unoHandIdx_)) {
+                    playTurn(-1, cards::CardColor::Red);
+                } else if (uno().canPlayCard(localSeat, unoHandIdx_)) {
                     const cards::Card& chosenCard = hand[static_cast<size_t>(unoHandIdx_)];
                     if (chosenCard.color == cards::CardColor::Wild ||
                         chosenCard.type == cards::CardType::WildChoice ||
@@ -5724,37 +5818,7 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                         break;
                     }
 
-                    const UnoHandGeom HG = computeUnoHandGeom(box, handCount);
-                    const ui::Rect slotRect{HG.startX + unoHandIdx_ * HG.step, HG.baseY - 26, HG.cardW, HG.cardH};
-
-                    cards::CardColor wildCol = bestWildColorForHand(hand, unoHandIdx_);
-                    cards::UnoTurnEvent ev{};
-                    if (uno_.playCard(0, unoHandIdx_, wildCol, &ev)) {
-                        if (!unoMatch_.empty()) {
-                            auto move = json::Value::array();
-                            move.push(unoHandIdx_);
-                            move.push(static_cast<int>(wildCol));
-                            unoMoves_.push(std::move(move));
-                            if (!unoEngaged_) {
-                                unoEngaged_ = true;
-                                engageMatchAsync("uno", unoMatch_);
-                            }
-                        }
-                        const int newCount = static_cast<int>(uno_.getHand(0).size());
-                        unoHandIdx_ = std::clamp(unoHandIdx_, 0, newCount);
-                        awardUnoVictoryIfNeeded();
-                        unoAnim_.event = ev;
-                        unoAnim_.displayTopCard = prevTop;
-                        unoAnim_.displayActiveColor = prevCol;
-                        unoAnim_.highlightedSeat = 0;
-                        unoAnim_.hasCustomStartRect = true;
-                        unoAnim_.customStartRect = slotRect;
-                        unoAnim_.phase = UnoAnimPhase::CardFlight;
-                        unoAnim_.elapsedSec = 0.0f;
-                        unoAnim_.durationSec = 0.30f;
-                        unoAnim_.bannerTitle = unoEventBannerTitle(uno_, ev);
-                        unoAnim_.bannerSubtitle.clear();
-                    }
+                    playTurn(unoHandIdx_, bestWildColorForHand(hand, unoHandIdx_));
                 } else {
                     showToast(loftText("Carta incompatível! Escolha outra ou compre."));
                 }
@@ -5889,7 +5953,7 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
         }
 
         case Mode::Settings: {
-            const int optionCount = dualScreen_ ? 3 : 2;
+            const int optionCount = dualScreen_ ? 4 : 3;
             if (nav.up || nav.down) {
                 settingsFocusIdx_ = (settingsFocusIdx_ + optionCount + (nav.down ? 1 : -1)) % optionCount;
             } else if (nav.left || nav.right || nav.accept) {
@@ -5901,7 +5965,11 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                 } else if (settingsFocusIdx_ == 1 && onAllowLoftFriendsChanged) {
                     setAllowLoftFriends(!allowLoftFriends_);
                     onAllowLoftFriendsChanged(allowLoftFriends_);
-                } else if (nav.accept && dualScreen_ && settingsFocusIdx_ == 2) {
+                } else if (settingsFocusIdx_ == 2) {
+                    map_.wallet().showMatchIndicators = !showMatchIndicators();
+                    secondaryDirty_ = true;
+                    saveProfile();
+                } else if (nav.accept && dualScreen_ && settingsFocusIdx_ == 3) {
                     wantsSmartGlassWebView_ = true;
                 }
             } else if (nav.back || nav.esc) {
@@ -6075,6 +6143,10 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
 
 bool LoftScreen::handleTouch(const app::shell::TouchEvent& ev) {
     using Kind = app::shell::TouchEvent::Kind;
+    if (roomPlay_.watch || !roomPlay_.table.empty()) {
+        if (ev.kind == Kind::Down) handlePointer(int(ev.x), int(ev.y), true, 0);
+        return true;
+    }
     if (mode_ != Mode::TcgGame && tcgUi_.isOnlineReadyCheckOpen()) {
         if (ev.kind == Kind::Down) {
             return handlePointer(static_cast<int>(std::lround(ev.x)), static_cast<int>(std::lround(ev.y)), true, 0);
@@ -6137,7 +6209,7 @@ bool LoftScreen::handleTouch(const app::shell::TouchEvent& ev) {
         }
         return true;
     }
-    if (mode_ == Mode::Feedback || mode_ == Mode::DailyWheel || mode_ == Mode::StartMenu) {
+    if (mode_ == Mode::UnoGame || mode_ == Mode::Feedback || mode_ == Mode::DailyWheel || mode_ == Mode::StartMenu) {
         if (ev.kind == Kind::Down) {
             return handlePointer(static_cast<int>(std::lround(ev.x)), static_cast<int>(std::lround(ev.y)), true, 0);
         }
@@ -6226,19 +6298,63 @@ void LoftScreen::activateLoftFriend(int index) {
         loftRoomError_ = loftText("O Loft deste amigo está indisponível.");
         return;
     }
-    loftRoomWaiting_ = true;
+    setLoftRoomConnecting(friendVisit.gamertag);
     onJoinLoftFriend(friendVisit.xuid);
 }
 
+void LoftScreen::notifyLoftRoom(RoomNotice notice, const std::string& name) {
+    const auto guest = name.empty() ? std::string(loftText("Visitante")) : name;
+    const char* message = nullptr;
+    ui::Color color = kTextSecondary;
+    switch (notice) {
+        case RoomNotice::Joining: message = "%1 está tentando entrar…"; color = kGold; break;
+        case RoomNotice::Joined: message = "%1 entrou no Loft."; color = kEmerald; break;
+        case RoomNotice::Failed: message = "%1 não conseguiu se conectar."; color = kDanger; break;
+        case RoomNotice::Left: message = "%1 saiu do Loft."; break;
+        case RoomNotice::Interrupted: message = "%1 perdeu a conexão."; color = kDanger; break;
+    }
+    showToast(loftFormatText(message,guest),notice == RoomNotice::Joining ? 30000 : 4500);
+    roomToastColor_ = color;
+}
+
+void LoftScreen::setLoftRoomConnecting(const std::string& hostName) {
+    if (roomToastColor_) showToast("");
+    loftConnecting_ = hostName.empty() ? loftText("Conectando ao Loft…")
+                                      : loftFormatText("Conectando ao Loft de %1…",hostName);
+    if (mode_ != Mode::Multiplayer) {
+        showToast(loftConnecting_,30000);
+        roomToastColor_ = kGold;
+    }
+    loftRoomError_.clear();
+    loftRoomWaiting_ = true;
+    secondaryDirty_ = true;
+}
+
 void LoftScreen::setLoftRoomStatus(std::string code, bool hosting, std::string error, bool privateRoomActive) {
+    if (!loftConnecting_.empty() && toastText_ == loftConnecting_) showToast("");
+    loftConnecting_.clear();
+    if (!error.empty() && code.empty()) {
+        loftRoomCode_.clear();
+        loftRoomHosting_ = privateLoftRoomActive_ = false;
+        if (mode_ != Mode::Multiplayer) {
+            showToast(error,5000);
+            roomToastColor_ = kDanger;
+        }
+    }
     if (error.empty()) {
+        if (loftRoomHosting_ && code.empty() && loftRoomWaiting_) enterThroughDoor(avatar_, map_);
+        const bool created = hosting && !code.empty() && loftRoomWaiting_ &&
+                             loftRoomForm_ == LoftRoomForm::Create;
         loftRoomCode_ = std::move(code);
         privateLoftRoomActive_ = privateRoomActive;
         loftRoomHosting_ = hosting && !loftRoomCode_.empty();
         loftRoomForm_ = LoftRoomForm::None;
         loftRoomPin_.clear();
         loftRoomDraft_.clear();
-        if (mode_ == Mode::Multiplayer) settingsFocusIdx_ = 0;
+        if (mode_ == Mode::Multiplayer) {
+            settingsFocusIdx_ = 0;
+            if (created) setMode(Mode::Explore);
+        }
     }
     loftRoomError_ = std::move(error);
     loftRoomWaiting_ = false;
@@ -6250,8 +6366,10 @@ void LoftScreen::setLoftGuestRoom(const json::Value& room) {
         pendingGuestRoom_.reset();
         guestEntryFadeAt_ = 0;
         const bool wasVisiting = loftGuestMap_.has_value();
+        guestBroadcastActive_ = false;
         loftGuestMap_.reset();
         if (wasVisiting) {
+            enterThroughDoor(avatar_, map_);
             resetRoomTvFocus();
             roomTvGameChannel_ = false;
             setMode(Mode::Explore);
@@ -6282,7 +6400,7 @@ void LoftScreen::setLoftGuestRoom(const json::Value& room) {
         resetRoomTvFocus();
         roomTvGameChannel_ = false;
     }
-    updateArcadeCatalog(room["arcades"]);
+    if (room.has("arcades")) updateArcadeCatalog(room["arcades"]);
     LoftMap guestMap;
     guestMap.placedItems().clear();
     guestMap.inventory().clear();
@@ -6297,7 +6415,7 @@ void LoftScreen::setLoftGuestRoom(const json::Value& room) {
         item.ty = static_cast<int>(row["y"].asInt());
         item.rot = static_cast<int>(row["rot"].asInt());
         if (item.tx < 0 || item.tx >= guestMap.width() || item.ty < 0 || item.ty >= guestMap.height() ||
-            item.rot < 0 || item.rot > 3) continue;
+            item.rot < 0 || item.rot > (item.catalogId == "game_tcg" ? 5 : isCardGameId(item.catalogId) ? 4 : 3)) continue;
         item.parentUid = row["surface"].str();
         item.onSurface = !item.parentUid.empty();
         item.inRackConsoleSlot = item.onSurface && isConsolePropId(item.catalogId) &&
@@ -6318,8 +6436,7 @@ void LoftScreen::setLoftGuestRoom(const json::Value& room) {
     guestMap.rebuildColliders();
     if (entering) {
         loftGuestAvatar_ = LoftAvatar{};
-        loftGuestAvatar_.resetPosition((guestMap.width() / 2 + 0.5f) * guestMap.tileWidth(),
-                                      (guestMap.height() - 1.5f) * guestMap.tileHeight(), Facing::Up);
+        enterThroughDoor(loftGuestAvatar_, guestMap);
         loftGuestMoveMs_ = 0;
         loftGuestTvFrame_ = {};
         touchMoveFinger_.reset();
@@ -6329,15 +6446,13 @@ void LoftScreen::setLoftGuestRoom(const json::Value& room) {
         loftGuestAvatar_.standUp();
     }
     loftGuestMap_ = std::move(guestMap);
-    loftGuestRoomTitle_ = room["gamertag"].str();
+    if (entering || room.has("gamertag")) loftGuestRoomTitle_ = room["gamertag"].str();
+    if (!entering) {
+        reconcileUnoTables();
+        if (!focusedRoomTvUid_.empty() && !loftGuestMap_->findPlacedByUid(focusedRoomTvUid_))
+            resetRoomTvFocus();
+    }
     secondaryDirty_ = true;
-}
-
-void LoftScreen::setLoftPeerAvatar(LoftPeerAvatar peer) {
-    const LoftMap& room = loftGuestMap_ ? *loftGuestMap_ : map_;
-    if (!std::isfinite(peer.x) || !std::isfinite(peer.y) || peer.x < 0 || peer.y < 0 ||
-        peer.x >= room.width() * room.tileWidth() || peer.y >= room.height() * room.tileHeight()) return;
-    loftPeerAvatar_ = std::move(peer);
 }
 
 void LoftScreen::requestLeaveGuestRoom() {
@@ -6362,7 +6477,7 @@ void LoftScreen::interactGuestRoom() {
         if (const auto* tv = sofaTv(room, loftGuestAvatar_)) {
             focusRoomTv(*tv);
         } else if (const auto* seat = room.findPlacedByUid(loftGuestAvatar_.sittingOnUid())) {
-            openRoomGame(room.gameAtSeat(*seat));
+            openRoomGame(room.gameItemAtSeat(*seat));
         }
         return;
     }
@@ -6371,9 +6486,9 @@ void LoftScreen::interactGuestRoom() {
     if (!isRoomTv(*target)) objectEvent(*loftGuestMap_, *target, "interact", {true});
     if (isRoomTv(*target)) {
         focusRoomTv(*target);
-    } else if (!openRoomGame(target->catalogId)) {
+    } else if (!openRoomGame(target)) {
         const auto* spec = findFurnitureSpec(target->catalogId);
-        if (spec && spec->seatCount > 0) loftGuestAvatar_.sitOnSofa(*target);
+        if (spec && spec->seatCount > 0) sitInRoom(room, loftGuestAvatar_, *target);
     }
 }
 
@@ -6401,6 +6516,40 @@ void LoftScreen::handleGuestRoomInput(const ui::NavInput& nav) {
     }
     loftGuestMoveMs_ = nav.nowMs;
     if (dt > 0.0f) loftGuestAvatar_.update(dt, movement, *loftGuestMap_);
+}
+
+std::vector<const PlacedItem*> LoftScreen::playingTables() const {
+    if (!showMatchIndicators()) return {};
+    std::vector<const PlacedItem*> tables;
+    const auto& room = visualLoftMap();
+    for (const auto& item : room.placedItems()) {
+        if (item.catalogId != "game_uno" || !activeUnoGame(item)) continue;
+        if (const auto* table = room.findPlacedByUid(item.parentUid)) tables.push_back(table);
+    }
+    return tables;
+}
+
+static std::unordered_map<std::string, uint8_t> seatedSides(
+    const LoftMap& room, const LoftAvatar& local, const std::vector<const LoftPeerAvatar*>& peers) {
+    std::unordered_map<std::string, uint8_t> sides;
+    auto add = [&](float x, float y) {
+        for (const auto& chair : room.placedItems()) {
+            if (!isSingleSeatId(chair.catalogId)) continue;
+            const auto pos = sofaSeatWorldPos(chair,0);
+            if (std::abs(pos.x-x)>=1.1f || std::abs(pos.y-y)>=1.1f) continue;
+            const auto* game = room.gameItemAtSeat(chair);
+            if (!game || game->catalogId != "game_uno") break;
+            constexpr uint8_t bits[] = {kTableSideSouth,kTableSideWest,kTableSideNorth,kTableSideEast};
+            const int side = unoChair(room,&chair,roomObjectKey(*game));
+            if (side >= 0) { sides[game->parentUid] |= bits[side]; return; }
+        }
+        const auto adj = room.findAdjacentRoundTableSide(x, y);
+        if (adj.gameCatalogId == "game_uno") return;
+        if (!adj.tableUid.empty() && adj.sideBit) sides[adj.tableUid] |= adj.sideBit;
+    };
+    if (local.isSitting()) add(local.x(), local.y());
+    for (const auto* peer:peers) if (peer->sitting) add(peer->x, peer->y);
+    return sides;
 }
 
 void LoftScreen::renderGuestRoom(ui::Canvas& canvas, float nowSec) {
@@ -6438,14 +6587,18 @@ void LoftScreen::renderGuestRoom(ui::Canvas& canvas, float nowSec) {
     }
     const ui::Image* frame = nullptr;
     if (!roomTvGameChannel_) {
-        const auto& cloud = loftGuestTvFrame_.px.empty() ? tvFrame_ : loftGuestTvFrame_;
+        const auto& cloud = loftGuestTvFrame_.px.empty() ? hostHomeFrame_ : loftGuestTvFrame_;
         if (!cloud.px.empty()) frame = &cloud;
     }
     const char* channel = focusedRoomTv() && tv->usesLeft > 0
         ? loftText(roomTvGameChannel_ ? "Videogame" : "Cloud Gaming") : nullptr;
+    const auto prompt = unoPrompt();
+    if (!prompt.empty()) action = prompt.c_str();
+    const auto peers = visiblePeers();
+    const auto sides = seatedSides(guestMap, loftGuestAvatar_, peers);
     renderer_.renderRoom(canvas, fonts_, guestMap, loftGuestAvatar_, guestMap.roomStyle(), map_.avatarConfig(),
-                         x, y, zoom, nowSec, false, {}, nullptr, false, nullptr, mode_ == Mode::Explore,
-                         frame, loftPeerAvatar_ ? &*loftPeerAvatar_ : nullptr, action, tv, channel);
+                         x, y, zoom, nowSec, false, {}, &sides, false, nullptr, mode_ == Mode::Explore,
+                         frame, nullptr, action, tv, channel, watchAvailable(), playingTables(), peers);
 }
 
 void LoftScreen::submitLoftRoomForm() {
@@ -6464,7 +6617,10 @@ void LoftScreen::submitLoftRoomForm() {
     if ((joining && !onJoinLoftRoom) || (!joining && !onCreateLoftRoom)) return;
     loftRoomError_.clear();
     loftRoomWaiting_ = true;
-    if (joining) onJoinLoftRoom(loftRoomDraft_, loftRoomPin_);
+    if (joining) {
+        setLoftRoomConnecting({});
+        onJoinLoftRoom(loftRoomDraft_, loftRoomPin_);
+    }
     else onCreateLoftRoom(loftRoomPin_);
 }
 
@@ -6502,6 +6658,25 @@ bool LoftScreen::handlePointer(int x, int y, bool clicked, int wheelDelta, int m
 }
 
 bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int ch, int wheelDelta, int mouseButton) {
+    const bool pointerChanged = !unoPointer_;
+    unoPointer_ = true;
+    if (mode_ == Mode::UnoGame && unoExitOpen_) {
+        if (clicked) clickUnoExit(x,y,cw,ch);
+        return true;
+    }
+    if (mode_ == Mode::UnoGame && !clicked) return pointerChanged;
+    if (roomPlay_.watch || !roomPlay_.table.empty()) {
+        if (clicked) {
+            ui::NavInput input;
+            if (roomPlay_.watch || y > ch*9/10) input.back = true;
+            else if (x < cw/3) input.left = true;
+            else if (x > cw*2/3) input.right = true;
+            else if (!roomPlay_.view.isObject()) input.square = true;
+            else input.accept = true;
+            roomInput(input);
+        }
+        return true;
+    }
     if (clicked || wheelDelta != 0) secondaryDirty_ = true;
     if (loftGuestMap_ && mode_ == Mode::Explore) {
         return false;
@@ -7184,30 +7359,38 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
         }
 
         case Mode::UnoGame: {
-            ui::Rect box = unoModalRect(kVirtualW, kVirtualH);
+            ui::Rect box = unoModalRect(kVirtualW, kVirtualH, compact43_);
             if (!pointInRect(x, y, box)) return false;
 
-            if (uno_.isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle) {
-                if (pointInRect(x, y, cards::cardResultButton(box.w, box.h, true)))
+            const int localSeat = unoLocalSeat();
+            if (localSeat < 0) {
+                if (pointInRect(x, y, unoExitRect(box.x + box.w)) || (uno().isGameOver() && pointInRect(x,y,unoChoiceRect(cw,ch,true,true)))) setMode(Mode::Explore);
+                return true;
+            }
+            if (uno().isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle) {
+                if (pointInRect(x, y, unoChoiceRect(cw,ch,true,true)))
                     setMode(Mode::Explore);
-                else if (pointInRect(x, y, cards::cardResultButton(box.w, box.h, false)))
-                    resetUnoUiState(true);
+                else if (pointInRect(x, y, unoChoiceRect(cw,ch,false,true))) {
+                    if (unoTableActive()) restartUnoTable();
+                    else resetUnoUiState(true);
+                }
                 return true;
             }
 
-            if (pointInRect(x, y, unoNewGameRect(kVirtualW))) {
+            if (!unoTableActive() && pointInRect(x, y, unoNewGameRect(box.x + box.w))) {
                 ui::NavInput nav{};
                 nav.triangle = true;
                 handleInput(nav);
+                unoPointer_ = true;
                 return true;
             }
-            if (pointInRect(x, y, unoExitRect(kVirtualW))) {
-                setMode(Mode::Explore);
+            if (pointInRect(x, y, unoExitRect(box.x + box.w))) {
+                requestUnoExit();
                 return true;
             }
             if (unoWildPickerOpen_) {
                 const int trayW = 620;
-                const int trayX = (box.w - trayW) / 2;
+                const int trayX = box.x + (box.w - trayW) / 2;
                 const int trayY = box.h / 2 - 42;
                 for (int ci = 0; ci < 4; ++ci) {
                     ui::Rect cr{trayX + 18 + ci * 148, trayY + 26, 136, 46};
@@ -7216,6 +7399,7 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
                         ui::NavInput nav{};
                         nav.accept = true;
                         handleInput(nav);
+                        unoPointer_ = true;
                         return true;
                     }
                 }
@@ -7224,28 +7408,29 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
                 return true;
             }
 
-            if (unoAnim_.phase == UnoAnimPhase::TurnBanner && !uno_.isGameOver() && uno_.currentPlayer() == 0) {
+            if (unoAnim_.phase == UnoAnimPhase::TurnBanner && !uno().isGameOver() && uno().currentPlayer() == localSeat) {
                 unoAnim_.phase = UnoAnimPhase::Idle;
                 unoAnim_.elapsedSec = 0.0f;
                 unoAnim_.durationSec = 0.0f;
-                unoAnim_.highlightedSeat = 0;
+                unoAnim_.highlightedSeat = localSeat;
             }
 
-            if (unoAnim_.phase != UnoAnimPhase::Idle || uno_.currentPlayer() > 0) {
+            if (unoAnim_.phase != UnoAnimPhase::Idle || uno().currentPlayer() != localSeat) {
                 fastForwardUnoAnimation();
                 return true;
             }
 
             ui::Rect deckRect = unoDeckRect(box);
             if (pointInRect(x, y, deckRect) || pointInRect(x, y, unoBuyLabelRect(deckRect))) {
-                unoHandIdx_ = static_cast<int>(uno_.getHand(0).size());
+                unoHandIdx_ = static_cast<int>(uno().getHand(localSeat).size());
                 ui::NavInput nav{};
                 nav.accept = true;
                 handleInput(nav);
+                unoPointer_ = true;
                 return true;
             }
 
-            const auto& hand = uno_.getHand(0);
+            const auto& hand = uno().getHand(localSeat);
             const int handCount = static_cast<int>(hand.size());
             const UnoHandGeom HG = computeUnoHandGeom(box, handCount);
             for (int i = handCount - 1; i >= 0; --i) {
@@ -7255,6 +7440,7 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
                     ui::NavInput nav{};
                     nav.accept = true;
                     handleInput(nav);
+                    unoPointer_ = true;
                     return true;
                 }
             }
@@ -7397,10 +7583,15 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
                 handleInput(ui::NavInput{.accept = true});
                 return true;
             }
+            if (pointInRect(x, y, matchIndicatorsRow(box))) {
+                settingsFocusIdx_ = 2;
+                handleInput(ui::NavInput{.accept = true});
+                return true;
+            }
             if (cw <= 1280) {
                 ui::Rect sgBtn{box.x + 28, box.y + box.h - 68, box.w - 56, 48};
                 if (pointInRect(x, y, sgBtn)) {
-                    settingsFocusIdx_ = 2;
+                    settingsFocusIdx_ = 3;
                     handleInput(ui::NavInput{.accept = true});
                     return true;
                 }
@@ -7588,6 +7779,10 @@ void LoftScreen::renderArcade(ui::Canvas& canvas) {
 }
 
 void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
+    if (roomPlay_.watch || !roomPlay_.table.empty()) {
+        renderRoomPlay(canvas);
+        return;
+    }
     if (waitingForAccount_) {
         if (waitingSinceMs_ == 0 && nowMs > 0) {
             waitingSinceMs_ = nowMs;
@@ -7674,22 +7869,15 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
         showGrid = true;
     }
 
-    // Compute live active sides for modular 3x3 round tables (Dynamic card game display!)
-    std::unordered_map<std::string, uint8_t> activeTableSides;
-    if (avatar_.isSitting() || mode_ == Mode::UnoGame || mode_ == Mode::PokerGame) {
-        const auto adj = map_.findAdjacentRoundTableSide(avatar_.x(), avatar_.y());
-        if (!adj.tableUid.empty() && adj.sideBit != 0) {
-            activeTableSides[adj.tableUid] |= adj.sideBit;
-        }
-    }
-
     if (mode_ == Mode::ArcadeGame) {
         renderArcade(canvas);
+        captureRoomGame(canvas, nowMs);
         return;
     }
     if (mode_ == Mode::KartGame) {
         // PSBox Kart runs in true edge-to-edge Full Screen (1920x1080) for maximum Mode-7 visibility & retro immersion!
         kartUi_.render(canvas, fonts_, nowSec);
+        captureRoomGame(canvas, nowMs);
         renderGoldHud(canvas, nowMs, GoldHud::CreditsOnly);
         renderToast(canvas);
         return;
@@ -7698,6 +7886,7 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
     if (mode_ == Mode::TcgGame && !(dualScreen_ && tcgUi_.isSupportOnly())) {
         // PSBox TCG runs in true edge-to-edge Full Screen (1920x1080) like PSBox Kart!
         tcgUi_.render(canvas, fonts_, nowSec);
+        captureRoomGame(canvas, nowMs);
         // Single unified Gold HUD overlay: shown ONLY on screens where Gold can be spent/earned via selling (BoosterShop, Album, Support)!
         const bool showGoldBalance =
             tcgUi_.screen() == tcg::TcgScreen::BoosterShop ||
@@ -7711,6 +7900,7 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
     if (mode_ == Mode::PokerGame) {
         // PSBox Poker runs in true edge-to-edge Full Screen (1920x1080) with diegetic table HUD!
         pokerUi_.render(canvas, fonts_, nowSec);
+        captureRoomGame(canvas, nowMs);
         renderGoldHud(canvas, nowMs, GoldHud::CreditsOnly);
         if (!pokerUi_.engine().isMatchOver()) renderToast(canvas);
         return;
@@ -7719,8 +7909,9 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
     if (mode_ == Mode::UnoGame) {
         // PSBox UM runs in true edge-to-edge Full Screen (1920x1080) with diegetic table HUD!
         renderUnoModal(canvas, nowSec);
+        captureRoomGame(canvas, nowMs);
         renderGoldHud(canvas, nowMs, GoldHud::CreditsOnly);
-        if (!uno_.isGameOver() || unoAnim_.phase != UnoAnimPhase::Idle) renderToast(canvas);
+        if (!uno().isGameOver() || unoAnim_.phase != UnoAnimPhase::Idle) renderToast(canvas);
         return;
     }
 
@@ -7745,11 +7936,15 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
             else if (sofaTv(map_, avatar_)) action = loftText("Assistir ou jogar");
         }
         const char* channel = focusedRoomTv() ? loftText(roomTvGameChannel_ ? "Videogame" : "Cloud Gaming") : nullptr;
+        const auto prompt = unoPrompt();
+        if (!prompt.empty()) action = prompt.c_str();
+        const auto peers = visiblePeers();
+        const auto activeTableSides = seatedSides(map_, avatar_, peers);
         renderer_.renderRoom(canvas, fonts_, map_, avatar_, activeStyle, activeAvatarCfg,
                              roomX, roomY, roomZoom, nowSec, showGrid, ghost,
                              &activeTableSides, inventoryOpen, pickup, mode_ == Mode::Explore && !tv,
                              showsHomeOnTv() && !tvFrame_.px.empty() ? &tvFrame_ : nullptr,
-                             !loftGuestMap_ && loftPeerAvatar_ ? &*loftPeerAvatar_ : nullptr, action, tv, channel);
+                             nullptr, action, tv, channel, watchAvailable(), playingTables(), peers);
         if (compact43_) {
             canvas.resetClip();
         }
@@ -7841,10 +8036,17 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
 
 std::string LoftScreen::loftHeaderNames() const {
     const std::string local = map_.wallet().gamertag.empty() ? "Player" : map_.wallet().gamertag;
-    const std::string peer = loftGuestMap_ ? loftGuestRoomTitle_
-        : loftPeerAvatar_ ? loftPeerAvatar_->name : std::string{};
-    if (peer.empty()) return local;
-    return loftGuestMap_ ? peer + " · " + local : local + " · " + peer;
+    std::string names;
+    for (int i=0;i<10;++i) {
+        const auto* p=roomPeer(i);
+        const auto& name = i==localRoomRole() ? local : p && !p->name.empty() ? p->name :
+                           i==0 ? loftGuestRoomTitle_ : std::string{};
+        if (!name.empty()) {
+            if (!names.empty()) names += " · ";
+            names += name;
+        }
+    }
+    return names;
 }
 
 void LoftScreen::renderTopBar(ui::Canvas& canvas, uint64_t nowMs) {
@@ -7865,14 +8067,26 @@ void LoftScreen::renderTopBar(ui::Canvas& canvas, uint64_t nowMs) {
     x += titleW + 18;
 
     const std::string tag = loftHeaderNames();
+    const int codeW = loftRoomCode_.empty() ? 0 : fonts_.bold.measure(loftRoomCode_, 19) + 46;
     const int tagW = std::min(fonts_.semibold.measure(tag, 16) + 20,
-                              std::max(20, rightLimit - x - (loftGuestMap_ ? 32 : 300)));
+                              std::max(20, rightLimit - x - codeW - (loftGuestMap_ ? 32 : 300)));
     ui::Rect tagPill{x, 24, tagW, 28};
     canvas.fillRect(tagPill, ui::rgba(255, 255, 255, 18), 14);
     fonts_.semibold.drawTruncated(canvas, tag, tagPill.x + 10,
                                  fonts_.semibold.centeredY(tagPill.y, tagPill.h, 16),
                                  16, tagPill.w - 20, kTextSecondary);
     x += tagW + 12;
+    if (codeW) {
+        const ui::Rect pill{x, 22, codeW, 32};
+        canvas.fillRect(pill, ui::withAlpha(kEmerald, 24), 16);
+        canvas.strokeRect(pill, ui::withAlpha(kEmerald, 145), 1, 16);
+        for (int dx : {14, 24}) {
+            canvas.fillCircle(x + dx, 34, 3, kEmerald);
+            canvas.fillRect({x + dx - 4, 39, 8, 6}, kEmerald, 3);
+        }
+        fonts_.bold.draw(canvas, loftRoomCode_, x + 34, fonts_.bold.centeredY(22, 32, 19), 19, kTextPrimary);
+        x += codeW + 12;
+    }
     if (loftGuestMap_) return;
 
     if (avatar_.heldConsumable().active()) {
@@ -8244,8 +8458,9 @@ void LoftScreen::renderToast(ui::Canvas& canvas) {
 
     canvas.fillRect({pill.x + 2, pill.y + 4, pill.w, pill.h}, ui::rgba(0, 0, 0, 125), 22);
     canvas.fillRect(pill, kPanelBg, 22);
-    canvas.strokeRect(pill, kEmeraldBorder, 2, 22);
-    canvas.fillCircle(static_cast<float>(pill.x + 22), static_cast<float>(pill.y + pill.h / 2), 5.0f, kEmerald);
+    canvas.strokeRect(pill, roomToastColor_ ? roomToastColor_ : kEmeraldBorder, 2, 22);
+    canvas.fillCircle(static_cast<float>(pill.x + 22), static_cast<float>(pill.y + pill.h / 2),
+                      5.0f, roomToastColor_ ? roomToastColor_ : kEmerald);
     fonts_.semibold.drawTruncated(canvas, toastText_, pill.x + 36,
                                   fonts_.semibold.centeredY(pill.y, pill.h, px),
                                   px, pill.w - 54, kTextPrimary);
@@ -9636,35 +9851,36 @@ void LoftScreen::renderTrophyWallModal(ui::Canvas& canvas) {
     }
 }
 
+#include "uno_layout.inc"
+
 void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
+    const int localSeat = unoLocalSeat();
+    const bool spectator = localSeat < 0;
     const ui::Rect box = unoModalRect(canvas.width(), canvas.height(), compact43_);
-    if (auto matBg = cards::getCardAssetScaled("um/table_backdrop.png", box.w, box.h)) {
-        canvas.drawImage(*matBg, box.x, box.y, 255, 0);
+    // Crop the side margins of the original artwork and repeat its wooden rim below the felt.
+    if (auto mat = cards::getCardAsset("um/table_backdrop.png")) {
+        static ui::Image backdrop;
+        if (backdrop.w != box.w || backdrop.h != box.h) {
+            ui::Canvas surface(box.w,box.h);
+            const int inset = mat->w*8/100;
+            LoftRenderer::drawScaledSubImage(surface,*mat,{inset,0,mat->w-2*inset,mat->h},
+                                             {0,-10,box.w,850},255);
+            for (int y=755;y<box.h;y+=78)
+                LoftRenderer::drawScaledSubImage(surface,*mat,{0,0,mat->w,45},{0,y,box.w,78},255);
+            backdrop.w=box.w;
+            backdrop.h=box.h;
+            backdrop.opaque=true;
+            backdrop.px.assign(surface.data(),surface.data()+box.w*box.h);
+        }
+        canvas.drawImage(backdrop,box.x,box.y);
     } else {
-        canvas.gradientV(box, ui::rgba(14, 54, 43, 255), ui::rgba(9, 30, 34, 255));
+        canvas.gradientV(box,ui::rgba(14,54,43),ui::rgba(9,30,34));
     }
-    // Soft ambient candlelit vignette at top & bottom edges (no Loft bars, no modal frame!)
-    canvas.gradientV({box.x, 0, box.w, 92}, ui::rgba(6, 8, 7, 132), ui::rgba(6, 8, 7, 0));
-    canvas.gradientV({box.x, box.h - 156, box.w, 156}, ui::rgba(6, 8, 7, 0), ui::rgba(6, 8, 7, 150));
+    canvas.gradientV({box.x,755,box.w,box.h-755},ui::rgba(23,9,0,158),ui::rgba(16,5,0,185));
+    canvas.fillRect({box.x,754,box.w,4},kGoldBorder);
+    canvas.gradientV({box.x,0,box.w,75},ui::rgba(12,6,0,130),ui::rgba(12,6,0,50));
 
-    if (uno_.isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle) {
-        const bool won = uno_.winner() == 0;
-        const int reward = won ? ((onlineAccount_ || unoWinAwarded_) ? unoVerifiedGold_ : kUnoWinGold) : 0;
-        const std::string winner = won && !map_.wallet().gamertag.empty()
-            ? map_.wallet().gamertag : unoSeatNamePt(uno_, uno_.winner());
-        cards::drawCardMatchResult(canvas, fonts_, false, won, winner, reward, unoResultExitFocused_);
-        return;
-    }
-
-    // Top-Right Diegetic Corner Prompts ([Triangle] Novo Jogo & [O] Sair) — moved to bottom screen in DS mode
-    if (!dualScreen_) {
-        cards::drawDiegeticPromptTrigger(canvas, fonts_, unoNewGameRect(box.x + box.w), ui::PadButton::Triangle, true,
-                                         "Novo Jogo", "", true, false, kGold);
-        cards::drawDiegeticPromptTrigger(canvas, fonts_, unoExitRect(box.x + box.w), ui::PadButton::Circle, true,
-                                         "Sair", "", true, false, kDanger);
-    }
-
-    // Cached Chibi Avatar busts for the 3 distinct Bot opponents!
+    // Cached portraits for seats currently controlled by the CPU.
     static bool sBotAvatarsBuilt = false;
     static std::array<ui::Image, 4> sBotAvatars{};
     if (!sBotAvatarsBuilt) {
@@ -9698,136 +9914,113 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
         b3.outfitStyle = "kimono";
         b3.outfitColor = ui::rgba(220, 38, 38);
 
+        sBotAvatars[0] = LoftRenderer::renderAvatarSprite(AvatarConfig{}, Facing::Down, 64);
         sBotAvatars[1] = LoftRenderer::renderAvatarSprite(b1, Facing::Down, 64);
         sBotAvatars[2] = LoftRenderer::renderAvatarSprite(b2, Facing::Down, 64);
         sBotAvatars[3] = LoftRenderer::renderAvatarSprite(b3, Facing::Down, 64);
         sBotAvatarsBuilt = true;
     }
 
-    const ui::Color actCol = unoCardColor(unoAnim_.displayActiveColor);
-
-    // Animated Directional Orbit Ring behind Center Piles!
-    cards::drawUnoDirectionRing(canvas,
-                                box.x + box.w / 2,
-                                box.y + 490,
-                                292,
-                                150,
-                                uno_.direction(),
-                                actCol,
-                                nowSec);
-
-    // Opponent seats
-    auto drawBotSeat = [&](int botIdx, ui::Rect r) {
-        const bool isHighlighted = !uno_.isGameOver() && (unoAnim_.highlightedSeat == botIdx);
-        const bool isPenaltyVictim = (unoAnim_.phase == UnoAnimPhase::TurnBanner &&
-                                      unoAnim_.event.affectedPlayer == botIdx &&
-                                      (unoAnim_.event.skipped || unoAnim_.event.drawPenaltyCount > 0));
-        const size_t cardsCount = uno_.getHand(botIdx).size();
-
-        if (isHighlighted) {
-            const float pulse = 0.65f + 0.35f * std::sin(nowSec * 6.0f);
-            canvas.fillRect({r.x - 4, r.y - 4, r.w + 8, r.h + 8},
-                            ui::withAlpha(kGold, static_cast<uint8_t>(68.0f * pulse)), 20);
+    const auto actCol = unoCardColor(unoAnim_.displayActiveColor);
+    auto seatName = [&](int seat) {
+        if (seat == localSeat && !map_.wallet().gamertag.empty()) return map_.wallet().gamertag;
+        return uno().playerLabel(seat);
+    };
+    auto portrait = [&](int seat, ui::Rect rect, bool active) {
+        const int owner = unoFocus_ ? unoFocus_->owner[seat] : -1;
+        const bool ai = owner == -2 || (owner >= 0 && unoFocus_->view[owner] != seat);
+        const auto* config = unoSeatAvatar(seat);
+        ui::Image image;
+        if (config) image = LoftRenderer::renderAvatarSprite(*config,Facing::Down,64);
+        if (ai) {
+            for (auto& px : image.px) {
+                const uint8_t gray = ((px&255)*3 + ((px>>8)&255)*6 + ((px>>16)&255))/10;
+                px = ui::rgba(gray,gray,gray,ui::alphaOf(px));
+            }
         }
-        canvas.fillRect({r.x + 2, r.y + 5, r.w, r.h}, ui::rgba(0, 0, 0, 150), 16);
-        ui::Color seatBg = isHighlighted ? ui::rgba(28, 22, 16, 240)
-                                         : (isPenaltyVictim ? ui::rgba(110, 22, 28, 234) : ui::rgba(19, 14, 12, 226));
-        ui::Color seatBorder = isPenaltyVictim ? kDanger
-                             : (isHighlighted ? kGold : ui::rgba(218, 174, 72, 145));
-        canvas.fillRect(r, seatBg, 16);
-        canvas.strokeRect(r, seatBorder, (isHighlighted || isPenaltyVictim) ? 2 : 1, 16);
-
-        // Chibi Avatar Portrait Box
-        const int avSz = r.h - 20;
-        ui::Rect avBox{r.x + 10, r.y + 10, avSz, avSz};
-        canvas.fillRect(avBox, ui::rgba(30, 22, 16), 11);
-        canvas.strokeRect(avBox, isHighlighted ? kGold : ui::rgba(218, 174, 72, 130), 1, 11);
-        if (sBotAvatars[static_cast<size_t>(botIdx)].w > 0) {
-            LoftRenderer::drawScaledSubImage(canvas,
-                                             sBotAvatars[static_cast<size_t>(botIdx)],
-                                             {14, 6, 36, 36},
-                                             {avBox.x + 2, avBox.y + 2, avBox.w - 4, avBox.h - 4},
-                                             255);
+        const int x=rect.x+rect.w/2, y=rect.y+rect.h/2, r=rect.w/2;
+        if (active) {
+            const float pulse=.7f+.3f*std::sin(nowSec*5);
+            for (int i=1;i<=6;++i)
+                canvas.fillCircle(x,y,r+3*i,ui::rgba(255,174,12,uint8_t((7-i)*11*pulse)));
         }
-
-        const int tx = avBox.x + avBox.w + 12;
-        fonts_.semibold.draw(canvas, loftCountText("%1 carta", "%1 cartas", static_cast<int>(cardsCount)),
-                             tx, r.y + 48, 17, cardsCount == 1 ? kGold : kTextSecondary);
-
-        // Real Miniature UM Card-Back Fan on the right of pod
-        const int fanN = std::min<int>(5, static_cast<int>(cardsCount));
-        const int fanCardW = 28;
-        const int fanCardH = 40;
-        const int fanStep = 9;
-        const int fanBaseX = r.x + r.w - 14 - fanCardW - std::max(0, fanN - 1) * fanStep;
-        fonts_.bold.drawTruncated(canvas, uno_.playerLabel(botIdx), tx, r.y + 15, 21, fanBaseX - tx - 8,
-                                  isHighlighted ? kGold : ui::rgba(252, 246, 232));
-        const int fanY = r.y + (r.h - fanCardH) / 2;
-        for (int k = 0; k < fanN; ++k) {
-            const int lift = (k == fanN / 2) ? -2 : 0;
-            ui::Rect cb{fanBaseX + k * fanStep, fanY + lift, fanCardW, fanCardH};
-            drawUnoCardBack(canvas, fonts_, cb, true, 0);
-        }
-
-        // "UM!" alert badge when down to 1 card!
-        if (cardsCount == 1) {
-            ui::Rect umBadge{r.x + r.w - 54, r.y + r.h - 14, 46, 20};
-            canvas.fillRect(umBadge, ui::rgba(220, 38, 38), 10);
-            canvas.strokeRect(umBadge, kGold, 1, 10);
-            fonts_.bold.draw(canvas, loftText("UM!"), umBadge.x + 9, fonts_.bold.centeredY(umBadge.y, umBadge.h, 11), 11, kGold);
-        }
-
-        if (isHighlighted) {
-            ui::Rect vezPill{r.x + r.w - 58, r.y - 11, 50, 20};
-            canvas.fillRect(vezPill, kGold, 10);
-            fonts_.bold.draw(canvas, loftText("VEZ"), vezPill.x + 11, fonts_.bold.centeredY(vezPill.y, vezPill.h, 11),
-                             11, ui::rgba(15, 23, 42));
-        }
-        if (isPenaltyVictim) {
-            const std::string pTxt = (unoAnim_.event.drawPenaltyCount > 0)
-                                         ? ("+" + std::to_string(unoAnim_.event.drawPenaltyCount))
-                                         : loftText("PULADO");
-            const int pw = fonts_.bold.measure(pTxt, 12) + 14;
-            ui::Rect pPill{r.x + 10, r.y - 11, pw, 22};
-            canvas.fillRect(pPill, kDanger, 11);
-            fonts_.bold.draw(canvas, pTxt, pPill.x + 7, fonts_.bold.centeredY(pPill.y, pPill.h, 12),
-                             12, kTextPrimary);
+        canvas.fillCircle(x,y,r,ui::rgba(17,13,14));
+        const auto& sprite = config ? image : sBotAvatars[seat];
+        if (sprite.w) LoftRenderer::drawScaledSubImage(canvas,sprite,{14,6,36,36},
+            {rect.x+9,rect.y+8,rect.w-18,rect.h-17},ai ? 185 : 255);
+        canvas.strokeCircle(x,y,r,active ? 5 : 2,active ? kGold : kGoldBorder);
+        if (ai) {
+            const ui::Rect badge{x+r-32,y+r-34,51,34};
+            canvas.fillRect(badge,ui::rgba(42,46,52),10);
+            canvas.strokeRect(badge,kTextSecondary,2,10);
+            unoCaption(canvas,fonts_,badge,"AI",22,kTextPrimary);
         }
     };
-
-    drawBotSeat(1, unoSeatRect(box, 1));
-    drawBotSeat(2, unoSeatRect(box, 2));
-    drawBotSeat(3, unoSeatRect(box, 3));
-
-    {
-        const auto& event = uno_.lastEvent();
-        const bool idle = unoAnim_.phase == UnoAnimPhase::Idle;
-        const bool myTurn = idle && uno_.currentPlayer() == 0;
-        const std::string title = myTurn ? loftText("Sua vez de jogar!")
-                                         : loftText("Aguardando os outros jogadores...");
-        const std::string detail = myTurn && event.valid ? unoEventBannerTitle(uno_, event) : "";
-
-        const int width = std::clamp(std::max(fonts_.bold.measure(title, 30),
-                                             fonts_.semibold.measure(detail, 19)) + 76, 340, 760);
-        const ui::Rect panel{box.x + (box.w - width) / 2, box.y + 144, width, detail.empty() ? 66 : 90};
-        const ui::Color accent = myTurn ? kEmerald : kBorderMuted;
-        canvas.fillRect({panel.x, panel.y + 6, panel.w, panel.h}, ui::rgba(0, 0, 0, 155), 16);
-        canvas.fillRect(panel, ui::rgba(16, 24, 22, 250), 16);
-        canvas.strokeRect(panel, ui::withAlpha(accent, 215), 2, 16);
-        canvas.fillRect({panel.x + 14, panel.y + 14, 4, panel.h - 28}, accent, 2);
-        fonts_.bold.drawTruncated(canvas, title, panel.x + 34, detail.empty()
-                                  ? fonts_.bold.centeredY(panel.y, panel.h, 30) : panel.y + 12,
-                                  30, panel.w - 60, kTextPrimary);
-        if (!detail.empty())
-            fonts_.semibold.drawTruncated(canvas, detail, panel.x + 34, panel.y + 54,
-                                          19, panel.w - 60, ui::rgba(212, 228, 220));
+    const int center=box.x+box.w/2;
+    if (uno().isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle) {
+        const int winner=uno().winner();
+        canvas.fillRect(box,ui::rgba(0,0,0,115));
+        ui::Rect panel{center-450,box.h/2-266,900,530};
+        canvas.fillRect(panel,ui::rgba(17,22,25,250),32);
+        canvas.strokeRect(panel,kGold,3,32);
+        portrait(winner,{center-76,panel.y+42,152,152},true);
+        unoCaption(canvas,fonts_,{center-420,panel.y+214,840,82},
+                   loftFormatText("%1 venceu!",seatName(winner)),54,kTextPrimary);
+        if (winner == localSeat && (!unoTableActive() || unoFocus_->view[localRoomRole()] == winner)) {
+            unoCaption(canvas,fonts_,{center-410,panel.y+300,820,56},
+                       "+"+std::to_string(unoFocus_ ? unoFocus_->gold[localRoomRole()] : unoVerifiedGold_)+" PSBox Gold",38,kGold);
+        }
+        if (!spectator) unoChoice(canvas,fonts_,false,true,!unoResultExitFocused_,loftText("Nova partida"));
+        unoChoice(canvas,fonts_,true,true,spectator || unoResultExitFocused_,loftText("Voltar ao Loft"));
+        return;
+    }
+    if (unoPointer_ && !dualScreen_) {
+        const auto exit = unoExitRect(box.x+box.w);
+        canvas.fillRect(exit,ui::rgba(184,14,23),9);
+        canvas.strokeRect(exit,ui::rgba(255,83,75),2,9);
+        unoCaption(canvas,fonts_,{exit.x+4,exit.y,exit.w-8,exit.h},loftText("Sair"),24,kTextPrimary);
+        if (!unoTableActive())
+            cards::drawDiegeticPromptTrigger(canvas,fonts_,unoNewGameRect(box.x+box.w),
+                ui::PadButton::Triangle,true,"Novo Jogo","",true,false,kGold);
+    }
+    if (spectator) {
+        fonts_.bold.draw(canvas,loftText("Assistindo à partida"),box.x+35,20,27,kTextPrimary);
+    } else if (unoFocus_) {
+        int x = box.x+34;
+        for (int role=0; role<kUnoRoles; ++role) {
+            if (unoFocus_->view[role] != -1) continue;
+            const auto* peer = roomPeer(role);
+            if (!peer) continue;
+            const auto sprite=LoftRenderer::renderAvatarSprite(peer->config,Facing::Down,64);
+            canvas.fillCircle(x+28,39,32,ui::rgba(20,15,20));
+            canvas.strokeCircle(x+28,39,32,2,kGold);
+            LoftRenderer::drawScaledSubImage(canvas,sprite,{14,6,36,36},{x,11,56,56},255);
+            const auto label=peer->name+" "+loftText("assistindo");
+            const int space=std::min(380,box.x+box.w-180-x);
+            if (space<140) break;
+            fonts_.bold.drawTruncated(canvas,label,x+74,20,27,space-74,kTextPrimary);
+            x+=std::min(space,fonts_.bold.measure(label,27)+74)+20;
+            if (x>=box.x+box.w-320) break;
+        }
+    }
+    const int turn=uno().isGameOver() ? uno().winner() : uno().currentPlayer();
+    const auto title = turn==localSeat ? std::string(loftText("SUA VEZ")) : loftFormatText("Vez de %1",seatName(turn));
+    unoTurnPlaque(canvas, fonts_, center, box.w, title);
+    unoArrows(canvas,box,uno().direction(),nowSec);
+    for (int seat=0;seat<4;++seat) {
+        const auto rect=unoSeatRect(box,seat);
+        const int x=rect.x+rect.w/2, width=box.w/4;
+        unoFan(canvas,x,rect.y+rect.h/2,int(uno().getHand(seat).size()));
+        portrait(seat,rect,seat==turn);
+        const auto label=seat==localSeat ? loftFormatText("%1 (Você)",seatName(seat)) : seatName(seat);
+        unoCaption(canvas,fonts_,{x-width/2,rect.y+rect.h+6,width,54},label,34,kTextPrimary);
     }
 
     // Center table: 3D Stacked Draw Deck & Top Discard Card (visual snapshot!) + Active Color Pill
-    const auto& hand = uno_.getHand(0);
+    const auto& hand = uno().getHand(localSeat);
     const int handCount = static_cast<int>(hand.size());
     const int focus = std::clamp(unoHandIdx_, 0, handCount);
-    const bool drawFocused = (focus == handCount) && (unoAnim_.phase == UnoAnimPhase::Idle) && (uno_.currentPlayer() == 0);
+    const bool drawFocused = (focus == handCount) && (unoAnim_.phase == UnoAnimPhase::Idle) && (uno().currentPlayer() == localSeat);
 
     const ui::Rect deckRect = unoDeckRect(box);
     if (drawFocused) {
@@ -9836,13 +10029,10 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
     drawUnoCardBack(canvas, fonts_, deckRect, true, 4);
     {
         const ui::Rect buyTag = unoBuyLabelRect(deckRect);
-        const std::string label = loftText("COMPRAR");
-        const int textW = fonts_.bold.measure(label, 19);
-        canvas.fillRect(buyTag, drawFocused ? kGold : ui::rgba(16, 24, 22, 250), 12);
-        canvas.strokeRect(buyTag, drawFocused ? ui::rgba(255, 255, 255) : kGoldBorder, 2, 12);
-        fonts_.bold.draw(canvas, label, buyTag.x + (buyTag.w - textW) / 2,
-                         fonts_.bold.centeredY(buyTag.y, buyTag.h, 19), 19,
-                         drawFocused ? ui::rgba(15, 23, 42) : kTextPrimary);
+        const auto label = ui::language()==ui::Language::PortugueseBR ? "Comprar" : loftText("COMPRAR");
+        canvas.fillRect(buyTag, drawFocused ? kGold : ui::rgba(16,18,20), 30);
+        canvas.strokeRect(buyTag,kGold,3,30);
+        unoCaption(canvas,fonts_,buyTag,label,34,drawFocused ? ui::rgba(10,16,24) : kTextPrimary);
     }
 
     const ui::Rect topRect = unoTopPileRect(box);
@@ -9859,7 +10049,7 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
         const std::string callout = unoSpecialCallout(unoAnim_.event);
         if (!callout.empty()) {
             const int cw = fonts_.bold.measure(callout, 18) + 32;
-            ui::Rect callPill{topRect.x + (topRect.w - cw) / 2, topRect.y - 44, cw, 34};
+            ui::Rect callPill{topRect.x + (topRect.w - cw) / 2, topRect.y - 36, cw, 34};
             canvas.fillRect(callPill, ui::rgba(16, 24, 22, 250), 12);
             canvas.strokeRect(callPill, ui::rgba(248, 250, 252, 230), 1, 12);
             fonts_.bold.draw(canvas, callout, callPill.x + 16,
@@ -9869,76 +10059,28 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
     drawUnoCardBox(canvas, fonts_, topRect, unoAnim_.displayTopCard, false, false, false);
 
     const std::string actTxt = unoColorLabelPt(unoAnim_.displayActiveColor);
-    const int actW = fonts_.bold.measure(actTxt, 19) + 52;
-    const ui::Rect actPill{topRect.x + (topRect.w - actW) / 2, unoBuyLabelRect(deckRect).y, actW, 40};
-    canvas.fillRect(actPill, ui::rgba(16, 24, 22, 250), 12);
-    canvas.strokeRect(actPill, actCol, 2, 12);
-    canvas.fillCircle(static_cast<float>(actPill.x + 20), static_cast<float>(actPill.y + 20), 8.0f, actCol);
-    canvas.strokeCircle(static_cast<float>(actPill.x + 20), static_cast<float>(actPill.y + 20),
-                        8.0f, 1, ui::rgba(255, 255, 255, 210));
-    fonts_.bold.draw(canvas, actTxt, actPill.x + 36, fonts_.bold.centeredY(actPill.y, actPill.h, 19), 19, kTextPrimary);
+    const auto pill = unoBuyLabelRect(topRect);
+    canvas.fillRect(pill,ui::rgba(16,18,20),30);
+    canvas.strokeRect(pill,actCol,3,30);
+    canvas.fillCircle(pill.x+36,pill.y+33,14,actCol);
+    canvas.strokeCircle(pill.x+36,pill.y+33,14,2,kTextPrimary);
+    unoCaption(canvas,fonts_,{pill.x+54,pill.y,pill.w-72,pill.h},actTxt,32,kTextPrimary);
 
-    // Player 0 hand at bottom (resting directly on the warm mahogany rail, zero grey dock!)
     const UnoHandGeom HG = computeUnoHandGeom(box, handCount);
-    const bool playerInteractive = !uno_.isGameOver() && uno_.currentPlayer() == 0 && unoAnim_.phase == UnoAnimPhase::Idle;
-
-    // Player 0 Sculpted Mahogany & Brass Medallion on Bottom-Left (clear of hand fan!)
-    {
-        ui::Rect p0Badge{box.x + 34, box.h - 108, 212, 74};
-        if (playerInteractive) {
-            const float pulse = 0.65f + 0.35f * std::sin(nowSec * 6.0f);
-            canvas.fillRect({p0Badge.x - 3, p0Badge.y - 3, p0Badge.w + 6, p0Badge.h + 6},
-                            ui::withAlpha(kGold, static_cast<uint8_t>(58.0f * pulse)), 19);
-        }
-        canvas.fillRect({p0Badge.x + 2, p0Badge.y + 5, p0Badge.w, p0Badge.h}, ui::rgba(0, 0, 0, 150), 16);
-        canvas.fillRect(p0Badge, playerInteractive ? ui::rgba(28, 22, 16, 240) : ui::rgba(19, 14, 12, 226), 16);
-        canvas.strokeRect(p0Badge, playerInteractive ? kGold : ui::rgba(218, 174, 72, 145), playerInteractive ? 2 : 1, 16);
-        ui::Image p0Spr = LoftRenderer::renderAvatarSprite(map_.avatarConfig(), Facing::Down, 64);
-        ui::Rect p0Av{p0Badge.x + 9, p0Badge.y + 9, 56, 56};
-        canvas.fillRect(p0Av, ui::rgba(30, 22, 16), 11);
-        canvas.strokeRect(p0Av, playerInteractive ? kGold : ui::rgba(218, 174, 72, 130), 1, 11);
-        if (p0Spr.w > 0) {
-            LoftRenderer::drawScaledSubImage(canvas, p0Spr, {14, 6, 36, 36},
-                                             {p0Av.x + 2, p0Av.y + 2, p0Av.w - 4, p0Av.h - 4}, 255);
-        }
-        const std::string& p0Name = map_.wallet().gamertag;
-        fonts_.bold.drawTruncated(canvas, p0Name.empty() ? "Voce" : p0Name, p0Av.x + 64, p0Badge.y + 13, 16, 126,
-                                  playerInteractive ? kGold : ui::rgba(252, 246, 232));
-        fonts_.semibold.draw(canvas, loftCountText("%1 carta", "%1 cartas", static_cast<int>(handCount)),
-                             p0Av.x + 64, p0Badge.y + 39, 14, handCount == 1 ? kGold : kTextSecondary);
-        if (handCount == 1) {
-            ui::Rect umBadge{p0Badge.x + p0Badge.w - 50, p0Badge.y - 10, 44, 20};
-            canvas.fillRect(umBadge, ui::rgba(220, 38, 38), 10);
-            canvas.strokeRect(umBadge, kGold, 1, 10);
-            fonts_.bold.draw(canvas, loftText("UM!"), umBadge.x + 8, fonts_.bold.centeredY(umBadge.y, umBadge.h, 11), 11, kGold);
-        }
-    }
-
-    // Bottom-Right Diegetic Contextual Trigger + Player Hand + Wild Picker (moved to bottom screen in DS mode!)
-    if (!dualScreen_) {
-        {
-            const ui::Rect actTrigger = unoActionRect(box);
-            if (playerInteractive) {
-                const bool onDeck = (focus == handCount);
-                const bool canAct = onDeck || (focus >= 0 && focus < handCount && uno_.canPlayCard(0, focus));
-                cards::drawDiegeticPromptTrigger(canvas, fonts_, actTrigger, ui::PadButton::Cross, true,
-                                                 onDeck ? (ui::language() == ui::Language::PortugueseBR ? "Comprar" : loftText("Comprar carta")) : loftText("Jogar"), "", canAct, canAct,
-                                                 onDeck ? kGold : kEmerald);
-            } else {
-                cards::drawDiegeticPromptTrigger(canvas, fonts_, actTrigger, ui::PadButton::Cross, true,
-                                                 loftText("Avancar"), "", true, false, kGold);
-            }
-        }
-
+    const bool playerInteractive = !uno().isGameOver() && uno().currentPlayer() == localSeat && unoAnim_.phase == UnoAnimPhase::Idle;
+    if (!dualScreen_ && !spectator) {
+        fonts_.bold.drawTruncated(canvas,loftText("Sua mão"),box.x+36,868,40,202,kTextPrimary);
+        fonts_.semibold.drawTruncated(canvas,loftCountText("%1 carta","%1 cartas",handCount),
+                                      box.x+36,929,29,202,kTextSecondary);
         for (int i = 0; i < handCount; ++i) {
-            const bool playable = playerInteractive && uno_.canPlayCard(0, i);
+            const bool playable = playerInteractive && uno().canPlayCard(localSeat, i);
             const bool isFocused = playerInteractive && (focus == i);
             int lift = isFocused ? 28 : (playable ? 12 : 0);
             ui::Rect cr{HG.startX + i * HG.step, HG.baseY - lift, HG.cardW, HG.cardH};
             drawUnoCardBox(canvas, fonts_, cr, hand[static_cast<size_t>(i)], playable, isFocused, playerInteractive);
         }
         if (playerInteractive && focus >= 0 && focus < handCount) {
-            const bool playable = uno_.canPlayCard(0, focus);
+            const bool playable = uno().canPlayCard(localSeat, focus);
             ui::Rect cr{HG.startX + focus * HG.step, HG.baseY - 28, HG.cardW, HG.cardH};
             drawUnoCardBox(canvas, fonts_, cr, hand[static_cast<size_t>(focus)], playable, true, true);
         }
@@ -9984,15 +10126,18 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
         const float u = 1.0f - std::pow(1.0f - t, 3.0f);
         const float arcY = -42.0f * 4.0f * t * (1.0f - t);
 
+        const int actor = unoAnim_.event.actingPlayer;
+        const auto seatRect = unoSeatRect(box,actor);
+        const ui::Rect privateHand{center-HG.cardW/2,HG.baseY,HG.cardW,HG.cardH};
         ui::Rect srcRect{};
         ui::Rect dstRect{};
         if (unoAnim_.event.action == cards::UnoTurnAction::DrawAndPass) {
             srcRect = deckRect;
-            dstRect = unoSeatRect(box, unoAnim_.event.actingPlayer);
+            dstRect = actor == localSeat ? privateHand : seatRect;
         } else {
-            srcRect = (unoAnim_.event.actingPlayer == 0 && unoAnim_.hasCustomStartRect)
+            srcRect = (actor == localSeat && unoAnim_.hasCustomStartRect)
                           ? unoAnim_.customStartRect
-                          : unoSeatRect(box, unoAnim_.event.actingPlayer);
+                          : (actor == localSeat ? privateHand : seatRect);
             dstRect = topRect;
         }
 
@@ -10009,13 +10154,13 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
         const int baseFlyH = 148;
         const int flyH = static_cast<int>(std::lround(static_cast<float>(baseFlyH) * popScale));
 
-        const bool isBotPlay = (unoAnim_.event.actingPlayer > 0 &&
+        const bool isOpponentPlay = (actor != localSeat &&
                                 unoAnim_.event.action != cards::UnoTurnAction::DrawAndPass);
         const bool isDraw = (unoAnim_.event.action == cards::UnoTurnAction::DrawAndPass);
 
         float scaleX = 1.0f;
         bool showBack = isDraw;
-        if (isBotPlay) {
+        if (isOpponentPlay) {
             if (t < 0.22f) {
                 showBack = true;
                 scaleX = std::max(0.10f, 1.0f - (t / 0.22f));
@@ -10036,6 +10181,7 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
             drawUnoCardBox(canvas, fonts_, flyRect, unoAnim_.event.card, true, false, false, scaleX >= 0.45f);
         }
     }
+    if (unoExitOpen_) renderUnoExit(canvas);
 }
 
 void LoftScreen::renderRackTvModal(ui::Canvas& canvas) {
@@ -10116,12 +10262,15 @@ void LoftScreen::renderMultiplayerModal(ui::Canvas& canvas) {
     fonts_.bold.draw(canvas, loftText(creating ? "Criar sala" : joining ? "Entrar na sala" : "Multiplayer"),
                      box.x + 28, box.y + 22, 26, kTextPrimary);
 
-    const char* status = creating ? loftText("Defina um PIN ou deixe em branco.")
+    const char* status = !loftConnecting_.empty() ? loftConnecting_.c_str()
+                       : !loftRoomError_.empty() ? loftRoomError_.c_str()
+                       : creating ? loftText("Defina um PIN ou deixe em branco.")
                        : joining ? loftText("Digite o código e o PIN, se houver.")
                        : active && loftRoomHosting_ ? loftText("Compartilhe este código com seus amigos.")
                        : active ? loftText("Você entrou em uma sala do Loft.")
                        : loftText("Crie uma sala ou entre com um código.");
-    fonts_.regular.drawTruncated(canvas, status, box.x + 28, box.y + 62, 18, box.w - 56, kTextSecondary);
+    fonts_.semibold.drawTruncated(canvas, status, box.x + 28, box.y + 62, 19, box.w - 56,
+                                  !loftRoomError_.empty() ? kDanger : !loftConnecting_.empty() ? kGold : kTextSecondary);
 
     const auto drawField = [&](bool pin, bool focused, const std::string& value) {
         const auto field = loftRoomFieldRect(box, pin, joining);
@@ -10203,8 +10352,7 @@ void LoftScreen::renderMultiplayerModal(ui::Canvas& canvas) {
         }
     }
 
-    const std::string feedback = loftRoomWaiting_ ? loftText("Aguarde...")
-                               : !loftRoomError_.empty() ? loftRoomError_
+    const std::string feedback = loftRoomWaiting_ && loftConnecting_.empty() ? loftText("Aguarde...")
                                : !active && !onCreateLoftRoom && !onJoinLoftRoom
                                    ? loftText("Visitas online indisponíveis.") : "";
     fonts_.semibold.drawTruncated(canvas, feedback, box.x + 28,
@@ -10255,9 +10403,22 @@ void LoftScreen::renderSettingsModal(ui::Canvas& canvas) {
                                  friendRow.x + 18, friendRow.y + 40, 14, friendRow.w - preferenceWidth - 68, kTextDim);
     drawPillButton(canvas, fonts_, preferencePill, preference, friendFocused, kBorderFocus);
 
+    const auto indicatorRow = matchIndicatorsRow(box);
+    const bool indicatorFocused = settingsFocusIdx_ == 2;
+    canvas.fillRect(indicatorRow, indicatorFocused ? kRowFocusBg : kRowBg, 12);
+    canvas.strokeRect(indicatorRow, indicatorFocused ? kBorderFocus : kBorderMuted, indicatorFocused ? 2 : 1, 12);
+    const char* indicatorValue = loftText(showMatchIndicators() ? "Sim" : "Não");
+    const int indicatorWidth = std::max(64, fonts_.bold.measure(indicatorValue, 18) + 28);
+    fonts_.semibold.drawTruncated(canvas, loftText("Mostrar indicadores de partidas em andamento"),
+                                  indicatorRow.x + 18, fonts_.semibold.centeredY(indicatorRow.y, indicatorRow.h, 19),
+                                  19, indicatorRow.w - indicatorWidth - 68, kTextPrimary);
+    drawPillButton(canvas, fonts_, {indicatorRow.x + indicatorRow.w - indicatorWidth - 18,
+                   indicatorRow.y + 7, indicatorWidth, 38}, indicatorValue, indicatorFocused, kBorderFocus);
+
     // Account & Wallet Summary
     const int bottomReserve = secScreen ? 84 : 28;
-    ui::Rect walletBox{box.x + 28, box.y + 246, box.w - 56, box.h - 246 - bottomReserve};
+    const int walletY = indicatorRow.y + indicatorRow.h + 14;
+    ui::Rect walletBox{box.x + 28, walletY, box.w - 56, box.y + box.h - walletY - bottomReserve};
     canvas.fillRect(walletBox, kPanelSubBg, 14);
     canvas.strokeRect(walletBox, kBorderMuted, 1, 14);
 
@@ -10281,7 +10442,7 @@ void LoftScreen::renderSettingsModal(ui::Canvas& canvas) {
     const auto& txs = map_.wallet().transactions;
     int ty = walletBox.y + 190;
     if (txs.empty()) {
-        fonts_.regular.draw(canvas, loftText("Nenhuma transacao registrada ainda."), walletBox.x + 20, ty + 12, 16, kTextDim);
+        fonts_.regular.draw(canvas, loftText("Nenhuma transacao registrada ainda."), walletBox.x + 20, ty + 4, 16, kTextDim);
     } else {
         const int maxShown = std::clamp((walletBox.h - 194) / 38, 0, 6);
         int shown = 0;
@@ -10305,7 +10466,7 @@ void LoftScreen::renderSettingsModal(ui::Canvas& canvas) {
     }
     if (secScreen) {
         ui::Rect sgBtn{box.x + 28, box.y + box.h - 68, box.w - 56, 48};
-        drawPillButton(canvas, fonts_, sgBtn, loftText("SmartGlass (Video & Audio)"), settingsFocusIdx_ == 2, kBorderFocus);
+        drawPillButton(canvas, fonts_, sgBtn, loftText("SmartGlass (Video & Audio)"), settingsFocusIdx_ == 3, kBorderFocus);
     }
 }
 
@@ -11131,7 +11292,7 @@ bool LoftScreen::needsSecondaryRedraw(uint64_t nowMs) const {
         return elapsed >= 33; // ~30 FPS live minimap, standings, and race timer
     }
     if (mode_ == Mode::UnoGame) {
-        return (unoAnim_.phase != UnoAnimPhase::Idle || uno_.currentPlayer() != 0) ? (elapsed >= 66) : (elapsed >= 400);
+        return (unoAnim_.phase != UnoAnimPhase::Idle || uno().currentPlayer() != 0) ? (elapsed >= 66) : (elapsed >= 400);
     }
     if (mode_ == Mode::PokerGame) {
         return (!pokerUi_.engine().isWaitingForHuman() && !pokerUi_.engine().isHandOver()) ? (elapsed >= 80) : (elapsed >= 400);
@@ -11181,6 +11342,7 @@ void LoftScreen::renderSecondaryTopBar(ui::Canvas& canvas, uint64_t nowMs) {
     x += titleW + 16;
 
     const std::string tag = loftHeaderNames();
+    const int codeW = loftRoomCode_.empty() ? 0 : fonts_.bold.measure(loftRoomCode_, 19) + 46;
     const int tagW = std::min(fonts_.semibold.measure(tag, 16) + 20, cw - 330 - x);
     if (tagW > 20) {
         ui::Rect tagPill{x, 22, tagW, 28};
@@ -11454,17 +11616,19 @@ void LoftScreen::renderConfirmExitModal(ui::Canvas& canvas) {
 }
 
 void LoftScreen::renderSecondaryUno(ui::Canvas& canvas, float /*nowSec*/) {
+    const int localSeat = unoLocalSeat();
     const int cw = canvas.width();
     const int ch = canvas.height();
     canvas.gradientV({0, 0, cw, ch}, ui::rgba(14, 52, 42), ui::rgba(8, 26, 28));
 
+    if (unoExitOpen_) { renderUnoExit(canvas); return; }
     // Top bar
     constexpr int kBarH = 72;
     canvas.fillRect({0, 0, cw, kBarH}, ui::rgba(9, 20, 20, 244));
     canvas.fillRect({0, kBarH - 1, cw, 1}, ui::rgba(218, 174, 72, 95));
 
-    const ui::Rect exitBtn{20, 13, 146, 46};
-    canvas.fillRect(exitBtn, ui::rgba(52, 20, 22, 235), 12);
+    const ui::Rect exitBtn{20, 5, 76, 62};
+    canvas.fillRect(exitBtn, ui::rgba(184, 14, 23), 9);
     canvas.strokeRect(exitBtn, ui::rgba(239, 68, 68, 175), 1, 12);
     {
         const std::string lbl = loftText("Sair");
@@ -11473,30 +11637,34 @@ void LoftScreen::renderSecondaryUno(ui::Canvas& canvas, float /*nowSec*/) {
                          fonts_.bold.centeredY(exitBtn.y, exitBtn.h, 18), 18, kTextPrimary);
     }
 
-    const ui::Rect newBtn{cw - 210, 13, 190, 46};
-    canvas.fillRect(newBtn, ui::rgba(32, 26, 14, 235), 12);
-    canvas.strokeRect(newBtn, kGold, 1, 12);
-    {
-        const std::string lbl = loftText("Novo Jogo");
-        const int lw = fonts_.bold.measure(lbl, 17);
-        fonts_.bold.draw(canvas, lbl, newBtn.x + (newBtn.w - lw) / 2,
-                         fonts_.bold.centeredY(newBtn.y, newBtn.h, 17), 17, kGold);
+    if (!unoTableActive()) {
+        const ui::Rect newBtn{cw - 210, 13, 190, 46};
+        canvas.fillRect(newBtn, ui::rgba(32, 26, 14, 235), 12);
+        canvas.strokeRect(newBtn, kGold, 1, 12);
+        {
+            const std::string lbl = loftText("Novo Jogo");
+            const int lw = fonts_.bold.measure(lbl, 17);
+            fonts_.bold.draw(canvas, lbl, newBtn.x + (newBtn.w - lw) / 2,
+                             fonts_.bold.centeredY(newBtn.y, newBtn.h, 17), 17, kGold);
+        }
     }
 
     // Active color dot + Turn label in center of top bar
     const ui::Color actCol = unoCardColor(unoAnim_.displayActiveColor);
-    const bool playerInteractive = (!uno_.isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle && uno_.currentPlayer() == 0);
-    const std::string turnTxt = uno_.isGameOver()
-        ? (uno_.winner() == 0 ? loftText("Você venceu!") : loftText("Fim de jogo"))
-        : (playerInteractive ? loftText("Sua vez!") : loftFormatText("Vez de %1...", unoSeatNamePt(uno_, uno_.currentPlayer())));
+    const bool playerInteractive = (!uno().isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle && uno().currentPlayer() == localSeat);
+    const std::string turnTxt = uno().isGameOver()
+        ? loftFormatText("%1 venceu!",uno().winner() == localSeat ? map_.wallet().gamertag : uno().playerLabel(uno().winner()))
+        : (playerInteractive ? loftText("SUA VEZ") : loftFormatText("Vez de %1...", unoSeatNamePt(uno(), uno().currentPlayer(), localSeat)));
     const int tw = fonts_.bold.measure(turnTxt, 24);
     const int tx = (cw - tw) / 2 + 16;
     canvas.fillCircle(static_cast<float>(tx - 24), static_cast<float>(kBarH / 2), 13.0f, actCol);
     fonts_.bold.draw(canvas, turnTxt, tx, fonts_.bold.centeredY(0, kBarH, 24), 24,
                      playerInteractive ? kGold : kTextPrimary);
 
+    if (localSeat < 0) return;
+
     // Match Over buttons
-    if (uno_.isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle) {
+    if (uno().isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle) {
         const ui::Rect replayBtn{cw / 2 - 280, ch / 2 - 110, 560, 96};
         const ui::Rect leaveBtn{cw / 2 - 280, ch / 2 + 16, 560, 96};
         canvas.fillRect(replayBtn, !unoResultExitFocused_ ? ui::rgba(22, 68, 48, 242) : ui::rgba(18, 28, 34, 230), 20);
@@ -11551,7 +11719,7 @@ void LoftScreen::renderSecondaryUno(ui::Canvas& canvas, float /*nowSec*/) {
 
     // Player's Hand: ALWAYS fixed large card size, vertically centered, overlapping smoothly as hand grows,
     // with the selected card lifted & drawn ON TOP of neighbors!
-    const auto& hand = uno_.getHand(0);
+    const auto& hand = uno().getHand(localSeat);
     const int handCount = static_cast<int>(hand.size());
     const int focus = std::clamp(unoHandIdx_, 0, handCount);
 
@@ -11570,13 +11738,13 @@ void LoftScreen::renderSecondaryUno(ui::Canvas& canvas, float /*nowSec*/) {
 
         for (int i = 0; i < handCount; ++i) {
             if (playerInteractive && focus == i) continue; // Draw focused card last so it sits on top!
-            const bool playable = playerInteractive && uno_.canPlayCard(0, i);
+            const bool playable = playerInteractive && uno().canPlayCard(localSeat, i);
             const int lift = playable ? 10 : 0;
             const ui::Rect cr{startX + i * step, baseY - lift, kCardW, kCardH};
             drawUnoCardBox(canvas, fonts_, cr, hand[static_cast<size_t>(i)], playable, false, playerInteractive);
         }
         if (playerInteractive && focus >= 0 && focus < handCount) {
-            const bool playable = uno_.canPlayCard(0, focus);
+            const bool playable = uno().canPlayCard(localSeat, focus);
             const ui::Rect cr{startX + focus * step, baseY - 36, kCardW, kCardH};
             canvas.fillRect({cr.x - 7, cr.y - 7, cr.w + 14, cr.h + 14}, ui::withAlpha(kGold, 220), 22);
             drawUnoCardBox(canvas, fonts_, cr, hand[static_cast<size_t>(focus)], playable, true, true);
@@ -11605,17 +11773,21 @@ bool LoftScreen::handleSecondaryUnoTouch(int x, int y, bool down) {
     constexpr int cw = 1280;
     constexpr int ch = 960;
 
-    if (pointInRect(x, y, {20, 13, 146, 46})) {
-        setMode(Mode::Explore);
+    if (unoExitOpen_) return clickUnoExit(x,y,cw,ch);
+    if (pointInRect(x, y, {20, 5, 76, 62})) {
+        requestUnoExit();
         return true;
     }
-    if (pointInRect(x, y, {cw - 210, 13, 190, 46})) {
+    const int localSeat = unoLocalSeat();
+    if (localSeat < 0) return true;
+    if (!unoTableActive() && pointInRect(x, y, {cw - 210, 13, 190, 46})) {
         setMode(Mode::UnoGame);
         return true;
     }
-    if (uno_.isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle) {
+    if (uno().isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle) {
         if (pointInRect(x, y, {cw / 2 - 280, ch / 2 - 110, 560, 96})) {
-            setMode(Mode::UnoGame);
+            if (unoTableActive()) restartUnoTable();
+            else setMode(Mode::UnoGame);
             return true;
         }
         if (pointInRect(x, y, {cw / 2 - 280, ch / 2 + 16, 560, 96})) {
@@ -11640,8 +11812,8 @@ bool LoftScreen::handleSecondaryUnoTouch(int x, int y, bool down) {
         return false;
     }
 
-    const bool playerInteractive = (!uno_.isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle && uno_.currentPlayer() == 0);
-    const auto& hand = uno_.getHand(0);
+    const bool playerInteractive = (!uno().isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle && uno().currentPlayer() == localSeat);
+    const auto& hand = uno().getHand(localSeat);
     const int handCount = static_cast<int>(hand.size());
 
     // Bottom Draw / Advance button
@@ -11671,7 +11843,7 @@ bool LoftScreen::handleSecondaryUnoTouch(int x, int y, bool down) {
     auto tapCard = [&](int i) -> bool {
         const bool alreadyFocused = (unoHandIdx_ == i);
         unoHandIdx_ = i;
-        if (alreadyFocused || uno_.canPlayCard(0, i)) {
+        if (alreadyFocused || uno().canPlayCard(localSeat, i)) {
             ui::NavInput nav{};
             nav.accept = true;
             handleInput(nav);

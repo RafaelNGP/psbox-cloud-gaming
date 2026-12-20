@@ -225,6 +225,7 @@ struct LoftWallet {
     int minigameGoldEarnedToday = 0;
     std::vector<std::pair<int64_t, int>> minigameHourlyAwards;
     bool roomLightOn = false; // false = Real Dynamic Lighting; true = Full Bright General Light
+    bool showMatchIndicators = true; // Personal preference, never a room property.
     std::string p2pRoomCode;
     std::vector<TransactionRecord> transactions;
     bool visitedLoft = false;

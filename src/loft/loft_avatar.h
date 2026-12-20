@@ -27,7 +27,7 @@ public:
     void tickPassive(float dtSeconds);
 
     // Sit on a multi-slot sofa (chooses closest free slot and faces sofa's orientation)
-    bool sitOnSofa(const PlacedItem& sofa, const std::string& occupiedByPeerUid = "", int occupiedPeerSlot = -1);
+    bool sitOnSofa(const PlacedItem& sofa, const std::string& occupiedByPeerUid = "", int occupiedPeerSlot = -1, unsigned occupiedSlots = 0);
     void standUp();
 
     // Pick up food/drink consumable:

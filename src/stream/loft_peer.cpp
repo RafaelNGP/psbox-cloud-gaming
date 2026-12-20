@@ -15,7 +15,9 @@ namespace xc::stream {
 namespace {
 
 constexpr char kInputChannel[] = "loft-p2";
-constexpr size_t kMaxInputSize = 512;
+// One 160x90 RGB565 preview plus its type byte. The application validates
+// each message independently and retains at most one preview per source.
+constexpr size_t kMaxInputSize = 32768;
 constexpr size_t kMaxSdpSize = 32768;
 constexpr uint32_t kVideoSsrc = 42;
 
@@ -241,7 +243,7 @@ void LoftPeer::sendAudio(const uint8_t* data, size_t size, uint32_t timestamp) {
 void LoftPeer::sendInput(const uint8_t* data, size_t size) {
     if (!state_->direct || !size || size > kMaxInputSize) return;
     const auto channel = state_->input();
-    if (channel && channel->isOpen() && channel->bufferedAmount() < 512) {
+    if (channel && channel->isOpen() && channel->bufferedAmount() < (size <= 512 ? 32768 : 1024)) {
         channel->send(reinterpret_cast<const rtc::byte*>(data), size);
     }
 }

@@ -62,7 +62,9 @@ public:
                     const LoftPeerAvatar* peer = nullptr,
                     const char* interactionLabel = nullptr,
                     const PlacedItem* focusedTv = nullptr,
-                    const char* tvChannel = nullptr);
+                    const char* tvChannel = nullptr, bool canWatch = false,
+                    const std::vector<const PlacedItem*>& playingTables = {},
+                    const std::vector<const LoftPeerAvatar*>& peers = {});
 
     // Shared building blocks (also used for large Shop Item Preview & Avatar Creator thumbnails!)
     static void drawFloorRegion(ui::Canvas& canvas, int x0, int y0, int cols, int rows,

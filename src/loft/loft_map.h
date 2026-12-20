@@ -140,6 +140,7 @@ public:
         uint8_t sideBit = 0;          // kTableSideNorth / East / South / West
         Facing faceTable = Facing::Down;
     };
+    const PlacedItem* gameItemAtSeat(const PlacedItem& seat) const;
     std::string gameAtSeat(const PlacedItem& seat) const;
     const PlacedItem* findCardGameOnTable(const std::string& tableUid) const;
     AdjacentTableSide findAdjacentRoundTableSide(float worldX, float worldY) const;

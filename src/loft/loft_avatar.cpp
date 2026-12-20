@@ -199,7 +199,7 @@ void LoftAvatar::update(float dtSeconds, const ui::NavInput& input, const LoftMa
     }
 }
 
-bool LoftAvatar::sitOnSofa(const PlacedItem& sofa, const std::string& occupiedByPeerUid, int occupiedPeerSlot) {
+bool LoftAvatar::sitOnSofa(const PlacedItem& sofa, const std::string& occupiedByPeerUid, int occupiedPeerSlot, unsigned occupiedSlots) {
     const FurnitureSpec* spec = findFurnitureSpec(sofa.catalogId);
     if (spec && spec->seatCount <= 0) {
         return false;
@@ -217,7 +217,7 @@ bool LoftAvatar::sitOnSofa(const PlacedItem& sofa, const std::string& occupiedBy
         const bool peerBlocking = !occupiedByPeerUid.empty() &&
                                   (occupiedByPeerUid == sofa.uid || sofa.uid.empty()) &&
                                   (i == occupiedPeerSlot);
-        if (peerBlocking) {
+        if (peerBlocking || (occupiedSlots & (1u << i))) {
             continue;
         }
         const SeatWorldPos pos = sofaSeatWorldPos(sofa, i);

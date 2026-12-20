@@ -4,6 +4,8 @@
 #pragma once
 
 #include <memory>
+#include <map>
+#include <utility>
 #include <optional>
 
 #include <cstdint>
@@ -13,6 +15,7 @@
 #include <vector>
 
 #include "loft/loft_avatar.h"
+#include "loft/room_table.h"
 #include "loft/loft_map.h"
 #include "loft/loft_renderer.h"
 #include "loft/loft_types.h"
@@ -143,6 +146,7 @@ public:
     void close();
     bool saveProfile();
     ui::AppUi::LoftWriter onlineWriter;
+    std::function<void()> onUnoReward;
     ui::AppUi::LoftWriter kartSettlementWriter;
     std::function<bool(const json::Value&)> acceptKartSettlementSnapshot;
     std::function<void(std::string)> onCreateLoftRoom;
@@ -154,17 +158,37 @@ public:
     std::function<void(bool)> onAllowLoftFriendsChanged;
     void setLoftFriends(std::vector<LoftFriendVisit> friends);
     void setAllowLoftFriends(bool allowed);
+    bool showMatchIndicators() const { return map_.wallet().showMatchIndicators; }
     bool allowsLoftFriends() const { return allowLoftFriends_; }
     bool loftFriendsVisible() const {
         return mode_ == Mode::Multiplayer && loftRoomForm_ == LoftRoomForm::None && loftRoomCode_.empty();
     }
+    enum class RoomNotice { Joining, Joined, Failed, Left, Interrupted };
+    void notifyLoftRoom(RoomNotice notice, const std::string& name);
+    void setLoftRoomConnecting(const std::string& hostName);
     void setLoftRoomStatus(std::string code, bool hosting, std::string error = {}, bool privateRoomActive = false);
     void setLoftGuestRoom(const json::Value& room);
     void setLoftGuestTvFrame(ui::Image frame) { loftGuestTvFrame_ = std::move(frame); }
     bool isVisitingLoftRoom() const { return loftGuestMap_.has_value(); }
+    const LoftMap& visualLoftMap() const { return loftGuestMap_ ? *loftGuestMap_ : map_; }
     const LoftAvatar& visualLoftAvatar() const { return loftGuestMap_ ? loftGuestAvatar_ : avatar_; }
     void setLoftPeerAvatar(LoftPeerAvatar peer);
-    void clearLoftPeerAvatar() { loftPeerAvatar_.reset(); }
+    void setLoftPeerAvatar(std::optional<LoftPeerAvatar> peer, int role);
+    void setLocalRoomRole(int role) { if (role > 0 && role < 10) guestRole_ = role; }
+    int localRoomRole() const { return loftGuestMap_ || pendingGuestRoom_ ? guestRole_ : 0; }
+    const LoftPeerAvatar* roomPeer(int role) const;
+    void setRoomOfferId(int role, int id) { if (role > 0 && role < 10) offers_[role] = id; }
+    int roomOfferId(int role) const { return role > 0 && role < 10 ? offers_[role] : 0; }
+    std::string roomMessage(int role = -1) const;
+    void receiveRoomMessage(const json::Value&, int role = -1);
+    std::string roomHomePreview() const;
+    void receiveRoomPreview(const std::string&);
+    std::string takeMatchPreview() { return std::exchange(roomPlay_.outgoing, {}); }
+    void clearLoftPeerAvatar() {
+        resetRoomPlay();
+        secondaryDirty_ = true;
+    }
+    std::string loftHeaderNames() const;
     json::Value loftRoomPublicSnapshot() const;
 
     // Returns true when the user exits the Loft back to the PSBox Home screen
@@ -178,6 +202,8 @@ public:
 
     bool showsHomeOnTv() const;
     json::Value loftTvState() const;
+    bool guestBroadcastActive() const { return guestBroadcastActive_; }
+    void endGuestBroadcast();
     bool setLoftGuestTvState(const json::Value& state);
     void setTvFrame(ui::Image frame) { tvFrame_ = std::move(frame); }
     bool isOpened() const { return isOpened_; }
@@ -201,8 +227,11 @@ public:
     LoftAvatar& avatar() { return avatar_; }
     const LoftAvatar& avatar() const { return avatar_; }
 
-    cards::UnoEngine& uno() { return uno_; }
-    const cards::UnoEngine& uno() const { return uno_; }
+    const char* objectActivity() const {
+        return mode_ == Mode::UnoGame ? uno().objectActivity(unoLocalSeat()) : "";
+    }
+    cards::UnoEngine& uno() { return unoFocus_ ? unoFocus_->game : uno_; }
+    const cards::UnoEngine& uno() const { return unoFocus_ ? unoFocus_->game : uno_; }
 
     cards::PokerUi& pokerUi() { return pokerUi_; }
     const cards::PokerUi& pokerUi() const { return pokerUi_; }
@@ -238,7 +267,25 @@ public:
 
     // Direct helpers for unit/selftest verification
     bool atMultiplayerDoor(const LoftMap& room, const LoftAvatar& avatar) const;
-    bool openRoomGame(std::string_view game);
+    bool sitInRoom(const LoftMap&, LoftAvatar&, const PlacedItem&);
+    struct RoomPlay {
+        std::optional<RoomTable> engine;
+        json::Value view;
+        std::string table, localGame, remoteGame, liveGame, outgoing;
+        int64_t join = 0, peerJoin = 0, lastRevision = 0;
+        int cursor = 0, command = -1;
+        bool watch = false, requested = false, allow = false, compatible = false;
+        uint64_t nextCapture = 0;
+        ui::Image received;
+    } roomPlay_;
+    ui::Image hostHomeFrame_;
+    void resetRoomPlay();
+    bool watchAvailable() const;
+    bool roomInput(const ui::NavInput&);
+    void renderRoomPlay(ui::Canvas&);
+    void captureRoomGame(ui::Canvas&, uint64_t);
+    std::string nearGameKey() const;
+    bool openRoomGame(const PlacedItem* item);
     bool interactNearest();
     const PlacedItem* rackConsoleForTv(const PlacedItem& tv) const;
     bool openRackTv(const PlacedItem& tv);
@@ -273,7 +320,6 @@ public:
     void fastForwardDailySpinAnimation();
 
 private:
-    std::string loftHeaderNames() const;
     void renderTopBar(ui::Canvas& canvas, uint64_t nowMs);
     enum class GoldHud { CreditsOnly, BoosterShop, Loft };
     void renderGoldHud(ui::Canvas& canvas, uint64_t nowMs, GoldHud style);
@@ -354,6 +400,53 @@ private:
     LoftMap map_;
     LoftAvatar avatar_;
     LoftRenderer renderer_;
+    static constexpr int kUnoRoles = 10;
+    struct UnoTableState {
+        std::string key, match;
+        cards::UnoEngine game{};
+        json::Value moves = json::Value::array();
+        // -1 unclaimed, -2 reserved for a disconnected participant.
+        std::array<int,4> owner{-1,-1,-1,-1};
+        std::array<std::optional<AvatarConfig>,4> portraits{};
+        // -2 outside, -1 watching, 0..3 playing at an absolute seat.
+        std::array<int,kUnoRoles> view{-2,-2,-2,-2,-2,-2,-2,-2,-2,-2};
+        std::array<int,kUnoRoles> gold{};
+        int64_t revision = 0, turn = 0;
+        float delay = 0, elapsed = 0;
+        bool reserved(int seat, int role) const {
+            return !game.isGameOver() && owner[seat] != -1 && owner[seat] != role;
+        }
+    };
+    // Node addresses stay stable while other objects start or finish matches.
+    std::map<std::string,UnoTableState> unoTables_;
+    UnoTableState* unoFocus_ = nullptr;
+    std::array<int64_t,kUnoRoles> unoPeerAck_{};
+    int64_t unRequest_ = 0, unAck_ = 0, unRevision_ = 0;
+    json::Value unPending_;
+    bool unoTableActive() const { return unoFocus_ != nullptr; }
+    int unoLocalSeat() const { return unoFocus_ ? std::max(-1,unoFocus_->view[localRoomRole()]) : 0; }
+    const UnoTableState* unoTable(const std::string&) const;
+    bool activeUnoGame(const PlacedItem&) const;
+    void reconcileUnoTables();
+    void disconnectUnoRole(int);
+    void resetUnoSession();
+    void closeUnoTable(UnoTableState&);
+    const AvatarConfig* unoSeatAvatar(int) const;
+    int unoPosition(int role, const std::string& key) const;
+    std::vector<const PlacedItem*> playingTables() const;
+    std::vector<const LoftPeerAvatar*> visiblePeers() const;
+    std::string unoPrompt() const;
+    void openUnoTable(const PlacedItem&);
+    bool joinUnoTable(const std::string&,int role,int seat);
+    void leaveUnoTable();
+    void restartUnoTable();
+    void tickUnoTable(float);
+    void submitUnoTurn(int,int);
+    void playUnoTurn(UnoTableState&,int role,int index,int color);
+    void animateRoomTurn(const cards::UnoTurnEvent&,cards::Card,cards::CardColor);
+    json::Value unoRoomMessage(int role) const;
+    void receiveUnoRoomMessage(const json::Value&,int role);
+    void requestUnoAction(const std::string&,const std::string&,int,int = 0);
     cards::UnoEngine uno_;
     cards::PokerUi pokerUi_;
     std::string pokerMatch_;
@@ -414,6 +507,8 @@ private:
     std::string focusedRoomTvUid_;
     float roomTvZoomProgress_ = 0.0f;
     bool roomTvFocused_ = false;
+    bool guestBroadcastActive_ = false;
+    bool requireGuestBroadcast();
     bool roomTvGameChannel_ = false;
     bool roomTvChannelInputHeld_ = false;
     ui::Image tvFrame_;
@@ -421,6 +516,8 @@ private:
     bool privateLoftRoomActive_ = false;
     std::string loftRoomDraft_;
     std::string loftRoomError_;
+    std::string loftConnecting_;
+    ui::Color roomToastColor_ = 0;
     bool loftRoomHosting_ = false;
     bool loftRoomWaiting_ = false;
     enum class LoftRoomForm { None, Create, Join };
@@ -454,7 +551,31 @@ private:
     uint64_t guestEntryFadeAt_ = 0;
     std::optional<json::Value> pendingGuestRoom_;
     uint64_t loftGuestMoveMs_ = 0;
-    std::optional<LoftPeerAvatar> loftPeerAvatar_;
+    std::optional<LoftPeerAvatar> loftPeerAvatar_; // first link for legacy two-player features
+    std::array<std::optional<LoftPeerAvatar>,10> roomPeers_;
+    std::array<int,10> offers_{};
+    int guestRole_ = 1;
+    struct DecorOut {
+        int64_t packet = 0;
+        int head = 0, tail = 0;
+        std::array<std::optional<AvatarConfig>,10> look;
+        int64_t ack = 0, sent = 0;
+        std::string baseline, pending;
+        std::vector<std::string> pieces;
+        size_t next = 0;
+    };
+    struct DecorIn {
+        int64_t packet = 0;
+        int64_t ack = 0, receiving = 0;
+        std::string baseline;
+        std::vector<std::string> pieces;
+    } decorIn_;
+    mutable std::array<DecorOut,10> decorOut_;
+    mutable int64_t decorSequence_ = 0;
+    mutable std::string publicDecor_;
+    mutable unsigned decorReaders_ = 0;
+    void appendRoomState(json::Value& msg, int role) const;
+    void readRoomState(const json::Value& msg, int role);
 
     // Inventory & Placement state
     int invFocusIdx_ = 0;
@@ -519,6 +640,12 @@ private:
 
     // UNO UI state
     int unoHandIdx_ = 0;
+    bool unoExitOpen_ = false;
+    bool unoExitSelected_ = false;
+    bool unoPointer_ = false;
+    void requestUnoExit();
+    void renderUnoExit(ui::Canvas&);
+    bool clickUnoExit(int x, int y, int w, int h);
     bool unoResultExitFocused_ = false;
     bool unoWildPickerOpen_ = false;
     int unoWildPendingCardIdx_ = -1;

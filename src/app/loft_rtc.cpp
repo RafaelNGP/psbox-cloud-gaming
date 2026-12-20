@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app/loft_rtc.h"
+#include "app/loft_rtc_events.h"
+#include "loft/loft_text.h"
 
 #include "app/app_state.h"
 #include "app/worker_internal.h"
@@ -29,6 +31,7 @@
 #include "util/log.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cinttypes>
 #include <cstdio>
@@ -133,9 +136,14 @@ struct GuestPlayback {
     }
 };
 
+constexpr int kMaxVisitors = 9;
+// Media callbacks run on codec threads. Publish immutable sets of active viewers.
+using Viewers = std::vector<std::shared_ptr<stream::LoftPeer>>;
+std::shared_ptr<const Viewers> mediaViewers;
 std::shared_ptr<stream::LoftPeer> mediaHost;
 std::atomic<bool> keyframeRequested{false};
 std::atomic<bool> streamEnded{false};
+std::atomic<uint64_t> lastHostFrameMs{0};
 std::atomic<bool> guestTvOpen{false};
 std::atomic<bool> guestBackRequested{false};
 std::atomic<bool> hostHasInput{false};
@@ -163,12 +171,46 @@ struct PeerPresence {
     bool hasPosition = false;
 };
 
-std::mutex peerPresenceMutex;
-PeerPresence peerPresence;
-// This is sent on the existing lossy input channel. Keep only the latest snapshot.
 constexpr size_t kMaxTvStateBytes = 8192;
-std::mutex guestTvStateMutex;
-std::string pendingGuestTvState;
+constexpr size_t kMaxRoomPacket = 32768; // the negotiated LoftPeer input limit
+struct RoomInbox {
+    std::string control, home, game;
+};
+// The callbacks retain only this inbox. Packets in flight on a retired
+// connection cannot be mistaken for a new occupant of the same seat.
+struct Inbox {
+    std::mutex mutex;
+    PeerPresence presence;
+    RoomInbox room;
+    std::string tvState;
+    std::atomic<uint64_t> watchAt{0};
+    std::atomic<unsigned> profile{0};
+    std::atomic<bool> controlsP2{false};
+};
+
+struct Link {
+    std::shared_ptr<Inbox> inbox = std::make_shared<Inbox>();
+    std::shared_ptr<stream::LoftPeer> peer;
+    std::string offerId, visitor, attempt;
+    uint64_t revision = 0, deadline = 0;
+    bool answered = false, connected = false;
+};
+
+bool receiveRoomPacket(Inbox& inbox, const uint8_t* bytes, size_t size, bool guest) {
+    if (!size) return false;
+    const auto type = bytes[0];
+    if (type != 'J' && type != 'V' && type != 'W') return false;
+    if (size == 8) return false; // streaming controller packet
+    std::lock_guard lock(inbox.mutex);
+    auto& roomInbox = inbox.room;
+    if (type == 'J' && size > 1 && size <= kMaxRoomPacket)
+        roomInbox.control.assign(reinterpret_cast<const char*>(bytes + 1), size - 1);
+    if (type == 'V' && guest && size == 7201)
+        roomInbox.home.assign(reinterpret_cast<const char*>(bytes), size);
+    if (type == 'W' && size == 28801)
+        roomInbox.game.assign(reinterpret_cast<const char*>(bytes), size);
+    return true;
+}
 constexpr float kWalkCycle = 6.28318530718f;
 constexpr size_t kMaxPeerNameBytes = 48;
 constexpr size_t kMaxPeerAppearanceBytes = 512;
@@ -190,7 +232,8 @@ loft::AvatarConfig readPeerAppearance(const json::Value& value) {
     return config;
 }
 
-bool receivePeerPresence(const uint8_t* data, size_t size) {
+bool receivePeerPresence(Inbox& inbox, const uint8_t* data, size_t size) {
+    auto& peerPresence = inbox.presence;
     // Gamepad reports are always exactly eight bytes.
     if (!size || size == 8) return false;
     if (data[0] == 'A') {
@@ -198,7 +241,7 @@ bool receivePeerPresence(const uint8_t* data, size_t size) {
         const auto value = json::parse(std::string_view(reinterpret_cast<const char*>(data + 1), size - 1));
         if (value && value->isObject()) {
             auto config = readPeerAppearance(*value);
-            std::lock_guard lock(peerPresenceMutex);
+            std::lock_guard lock(inbox.mutex);
             if (!(peerPresence.avatar.config == config)) {
                 peerPresence.avatar.config = std::move(config);
                 ++peerPresence.revision;
@@ -222,7 +265,7 @@ bool receivePeerPresence(const uint8_t* data, size_t size) {
     const bool moving = hasPose && (data[6] & 1);
     const bool sitting = hasPose && (data[6] & 2);
     const float animPhase = hasPose ? (data[7] * 256 + data[8]) * (kWalkCycle / 65535.0f) : 0.0f;
-    std::lock_guard lock(peerPresenceMutex);
+    std::lock_guard lock(inbox.mutex);
     auto& avatar = peerPresence.avatar;
     if (peerPresence.hasPosition && avatar.name == name && avatar.x == x && avatar.y == y &&
         avatar.facing == facing && avatar.moving == moving && avatar.sitting == sitting &&
@@ -263,7 +306,22 @@ private:
     Phase phase_ = Phase::Idle;
     bool hosting_ = false;
     bool friendsOnly_ = false;
-    bool answerApplied_ = false;
+    // One offer is kept warm for the next join. Its id, not the slot
+    // number, identifies the connection across leave/rejoin races.
+    std::array<std::unique_ptr<Link>,kMaxVisitors+1> visitors_;
+    std::unique_ptr<Link> offer_;
+    Link guest_;
+    int nextOfferId_ = 1, guestSlot_ = 1;
+    bool publishOffer_ = false, star_ = false;
+    std::vector<std::string> drops_;
+    size_t submittedDrops_ = 0;
+    std::string closingOffer_;
+    void prepareOffer(uint64_t now);
+    void updateVisitors(const json::Value& reply, uint64_t now);
+    void disconnect(int slot, bool left);
+    void tickVisitors(uint64_t now);
+    void exchangeState(uint64_t now);
+    void selectViewers(uint64_t now);
     uint64_t nextPreview_ = 0;
     std::unique_ptr<media::VideoDecoder> previewDecoder_;
     unsigned activeVideoProfile_ = 0;
@@ -271,11 +329,32 @@ private:
     bool waitForExitRelease_ = false;
     uint64_t deadline_ = 0;
     uint64_t nextPoll_ = 0;
-    uint64_t nextPresence_ = 0;
+    uint64_t nextPresence_ = 0, nextRoomSync_ = 0, nextRoomHome_ = 0;
     uint64_t nextAppearance_ = 0;
     uint64_t nextTvState_ = 0;
+    uint64_t guestLiveUntil_ = 0;
     std::string lastTvState_;
-    uint64_t lastRemotePresence_ = 0;
+    using Failure = loft_rtc::Failure;
+    using Notice = loft::LoftScreen::RoomNotice;
+    std::string attempt_;
+    uint64_t started_ = 0;
+    // Metrics are best-effort and independent of the signaling and media paths.
+    struct Report {
+        json::Value payload;
+        uint64_t due;
+        uint64_t generation;
+        std::string visitor;
+        bool host;
+    };
+    uint64_t generation_ = 0;
+    std::deque<Report> reports_;
+    platform::Thread reporter_;
+    std::atomic<bool> reportReady_{false};
+    bool remoteLeft_ = false;
+    void report(const char* event, const Link* link = nullptr);
+    void pumpReports(uint64_t now);
+    void failed(Failure reason);
+    void notify(Notice notice, const std::string& name);
     std::string code_;
     std::string passcode_;
     std::string targetFriend_;
@@ -310,6 +389,65 @@ void Room::status(const std::string& message) {
     }
 }
 
+void Room::notify(Notice notice, const std::string& name) {
+    if (!g_ui || !g_ui->loftScreen()) return;
+    g_ui->loftScreen()->notifyLoftRoom(notice,name);
+    g_ui->invalidate();
+}
+
+void Room::report(const char* event, const Link* link) {
+    const auto& attempt = link ? link->attempt : attempt_;
+    if (attempt.empty() || reports_.size() >= 32) return;
+    const auto now = platform::nowMs();
+    // Allow an explicit exit from the other client to arrive before classifying a drop.
+    const bool dropped = std::string_view(event) == "interrupted";
+    reports_.push_back({loft_rtc::event(attempt,event,now-started_),now+(dropped ? 500 : 0),
+                        generation_,link ? link->visitor : std::string{},hosting_});
+}
+
+void Room::pumpReports(uint64_t now) {
+    if (reporter_.joinable()) {
+        if (!reportReady_.load(std::memory_order_acquire)) return;
+        reporter_.join();
+        auto done = std::move(reports_.front());
+        reports_.pop_front();
+        if (done.generation == generation_ && done.payload["event"].str() == "interrupted" &&
+            g_ui && g_ui->loftScreen()) {
+            if (done.host) {
+                g_ui->loftScreen()->notifyLoftRoom(remoteLeft_ ? Notice::Left : Notice::Interrupted,done.visitor);
+            } else {
+                g_ui->loftScreen()->showToast(loft::loftText(remoteLeft_ ? "A sala foi encerrada pelo anfitrião."
+                                                                      : loft_rtc::failureText(Failure::Interrupted)));
+            }
+            g_ui->invalidate();
+        }
+    }
+    if (reports_.empty() || reports_.front().due > now) return;
+    reportReady_.store(false,std::memory_order_relaxed);
+    if (!platform::startThread(reporter_,[this,payload=reports_.front().payload] {
+        try { remoteLeft_ = requestLoftRtc(payload)["left"].asBool(); }
+        catch (...) { remoteLeft_ = false; }
+        reportReady_.store(true,std::memory_order_release);
+    })) reports_.pop_front();
+}
+
+void Room::failed(Failure reason) {
+    const bool connected = phase_ == Phase::Connected;
+    const bool host = hosting_;
+    const bool silent = friendsOnly_ && !connected;
+    const bool deferred = connected && !attempt_.empty() && reports_.size() < 32;
+    if (connected) {
+        reason = Failure::Interrupted;
+        report("interrupted");
+    } else if (!host) {
+        report(reason == Failure::Timeout ? "timeout" :
+               reason == Failure::Negotiation ? "negotiation" : "signaling");
+    }
+    reset();
+    status(silent || deferred ? "" : loft::loftText(loft_rtc::failureText(reason)));
+    if (g_ui) g_ui->invalidate();
+}
+
 void Room::request(const char* action, const std::string& sdp) {
     if (request_.joinable()) return;
     requestAction_ = action;
@@ -317,11 +455,31 @@ void Room::request(const char* action, const std::string& sdp) {
     payload.set("action", action);
     if (!code_.empty()) payload.set("code", code_);
     if (!passcode_.empty() && (requestAction_ == "create" || requestAction_ == "join")) {
-        payload.set("passcode", std::move(passcode_));
-        passcode_.clear();
+        payload.set("passcode", passcode_);
     }
-    if (requestAction_ == "close") payload.set("code", closeCode_);
-    if (!sdp.empty()) payload.set(requestAction_ == "create" ? "offer" : "answer", sdp);
+    if (requestAction_ == "close") {
+        payload.set("code", closeCode_);
+        if (!closingOffer_.empty()) payload.set("offerId", closingOffer_);
+    }
+    if (requestAction_ == "join" || requestAction_ == "join_friend" || requestAction_ == "create")
+        payload.set("multi", true);
+    if (requestAction_ == "answer") {
+        if (!guest_.offerId.empty()) payload.set("offerId",guest_.offerId);
+        payload.set("answer",sdp);
+    }
+    if (requestAction_ == "poll" && star_) {
+        auto answered = json::Value::array();
+        for (const auto& link : visitors_) if (link && link->answered) answered.push(link->offerId);
+        payload.set("answered",std::move(answered));
+        auto drops = json::Value::array();
+        submittedDrops_ = std::min(drops_.size(),size_t(kMaxVisitors));
+        for (size_t i=0; i<submittedDrops_; ++i) drops.push(drops_[i]);
+        payload.set("drop",std::move(drops));
+    }
+    if ((requestAction_ == "create" || requestAction_ == "poll") && offer_ && !sdp.empty()) {
+        payload.set("offerId", offer_->offerId);
+        payload.set("offer", sdp);
+    }
     if (requestAction_ == "create") {
         payload.set("room", roomSnapshot_);
         if (friendsOnly_) payload.set("friendsOnly", true);
@@ -335,13 +493,14 @@ void Room::request(const char* action, const std::string& sdp) {
 }
 
 void Room::reset() {
+    std::atomic_store(&mediaViewers, std::shared_ptr<const Viewers>{});
     auto oldHost = std::atomic_exchange(&mediaHost, std::shared_ptr<stream::LoftPeer>{});
 #if defined(__linux__) && !defined(__ANDROID__)
     std::atomic_store(&guestEncoder, std::shared_ptr<LoftLinuxTranscoder>{});
 #endif
     requestedVideoProfile.store(0);
     activeVideoProfile_ = 0;
-    if (oldHost) {
+    if (oldHost || hosting_) {
         guestWatchAt.store(0);
         hostHasInput.store(false);
         std::lock_guard<std::mutex> lock(guestPadMutex);
@@ -350,17 +509,23 @@ void Room::reset() {
     if (g_ui) {
         if (auto* loft = g_ui->loftScreen()) loft->clearLoftPeerAvatar();
     }
-    {
-        std::lock_guard lock(peerPresenceMutex);
-        peerPresence = {};
+    closingOffer_ = guest_.offerId;
+    guest_ = {};
+    for (auto& visitor : visitors_) {
+        if (visitor) visitor->inbox->controlsP2.store(false);
+        visitor.reset();
     }
-    lastRemotePresence_ = 0;
-    nextPresence_ = nextAppearance_ = nextTvState_ = 0;
+    offer_.reset();
+    nextOfferId_ = guestSlot_ = 1;
+    star_ = false;
+    drops_.clear();
+    submittedDrops_ = 0;
+    publishOffer_ = false;
+    nextPoll_ = nextPresence_ = nextAppearance_ = nextTvState_ = 0;
+    nextRoomSync_ = nextRoomHome_ = 0;
     lastTvState_.clear();
-    {
-        std::lock_guard lock(guestTvStateMutex);
-        pendingGuestTvState.clear();
-    }
+    guestLiveUntil_ = 0;
+    hostGameEnded.store(false);
     if (!hosting_ && g_ui) {
         if (auto* loft = g_ui->loftScreen()) loft->setLoftGuestRoom({});
     }
@@ -369,9 +534,9 @@ void Room::reset() {
     passcode_.clear();
     targetFriend_.clear();
     phase_ = Phase::Idle;
+    attempt_.clear();
     hosting_ = false;
     friendsOnly_ = false;
-    answerApplied_ = false;
     previewDecoder_.reset();
     peer_.reset();
     packets_.reset();
@@ -383,22 +548,38 @@ void Room::create(std::string passcode, bool friendsOnly) {
     if (phase_ != Phase::Idle || request_.joinable()) return;
     auto* loft = g_ui && g_ui->screen() == ui::Screen::Loft ? g_ui->loftScreen() : nullptr;
     if (!loft || !loft->isOpened()) {
-        status("Abra o Loft antes de criar uma sala.");
+        status(loft::loftText("Abra o Loft antes de criar uma sala."));
         return;
     }
     roomSnapshot_ = loft->loftRoomPublicSnapshot();
+    hosting_ = true;
+    friendsOnly_ = friendsOnly;
+    ++generation_;
+    try {
+        prepareOffer(platform::nowMs());
+        passcode_ = std::move(passcode);
+        phase_ = Phase::Offer;
+        deadline_ = offer_->deadline;
+    } catch (...) {
+        failed(Failure::Negotiation);
+    }
+}
+
+void Room::prepareOffer(uint64_t now) {
+    auto offer = std::make_unique<Link>();
+    offer->offerId = std::to_string(nextOfferId_++);
+    offer->deadline = now + 30000;
     stream::LoftPeerCallbacks callbacks;
-    callbacks.input = [](const uint8_t* data, size_t size) {
-        if (!std::atomic_load(&mediaHost)) return;
-        if (receivePeerPresence(data, size)) return;
+    callbacks.input = [inbox=offer->inbox](const uint8_t* data, size_t size) {
+        if (receiveRoomPacket(*inbox,data,size,false) || receivePeerPresence(*inbox,data,size)) return;
         if (size == 1 && data[0] == 2) {
-            const auto previous = requestedVideoProfile.exchange(kPreviewProfile);
-            guestWatchAt.store(platform::nowMs());
+            const auto previous = inbox->profile.exchange(kPreviewProfile);
+            inbox->watchAt.store(platform::nowMs());
             if (previous != kPreviewProfile) keyframeRequested.store(true);
             return;
         }
         if (size == 1 && data[0] == 0) {
-            guestWatchAt.store(0);
+            inbox->watchAt.store(0);
             return;
         }
         if (size == 4 && data[0] == 1 && data[1] <= 2 &&
@@ -406,12 +587,12 @@ void Room::create(std::string passcode, bool friendsOnly) {
             const unsigned profile = 0x1000000u | (unsigned(data[3]) << 16) |
                                      (unsigned(data[2]) << 8) | unsigned(data[1]);
             const auto now = platform::nowMs();
-            const auto previous = guestWatchAt.exchange(now);
-            if (requestedVideoProfile.exchange(profile) != profile || !previous || now - previous >= 1500)
+            const auto previous = inbox->watchAt.exchange(now);
+            if (inbox->profile.exchange(profile) != profile || !previous || now - previous >= 1500)
                 keyframeRequested.store(true);
             return;
         }
-        if (size != 8 || requestedVideoProfile.load() == kPreviewProfile || !hostHasInput.load() || !guestWatching()) return;
+        if (size != 8 || !inbox->controlsP2.load() || requestedVideoProfile.load() == kPreviewProfile || !hostHasInput.load() || !guestWatching()) return;
         input::ControllerState pad;
         pad.connected = true;
         pad.btnA = data[0] & 1; pad.btnB = data[0] & 2;
@@ -431,18 +612,10 @@ void Room::create(std::string passcode, bool friendsOnly) {
         guestPadAt = platform::nowMs();
     };
     callbacks.requestKeyframe = [] { keyframeRequested.store(true); };
-    try {
-        peer_ = std::make_shared<stream::LoftPeer>(true, std::move(callbacks));
-        peer_->startOffer();
-        passcode_ = std::move(passcode);
-        hosting_ = true;
-        friendsOnly_ = friendsOnly;
-        phase_ = Phase::Offer;
-        deadline_ = platform::nowMs() + 30000;
-    } catch (...) {
-        reset();
-        status("WebRTC: offer unavailable");
-    }
+    offer->peer = std::make_shared<stream::LoftPeer>(true, std::move(callbacks));
+    offer->peer->startOffer();
+    offer_ = std::move(offer);
+    publishOffer_ = true;
 }
 
 void Room::join(std::string invite, std::string passcode) {
@@ -451,11 +624,12 @@ void Room::join(std::string invite, std::string passcode) {
         code_ = std::move(invite);
         passcode_ = std::move(passcode);
         phase_ = Phase::Joining;
-        deadline_ = platform::nowMs() + 30000;
+        ++generation_;
+        started_ = platform::nowMs();
+        deadline_ = started_ + 30000;
         request("join");
     } catch (...) {
-        reset();
-        status("WebRTC: invitation unavailable");
+        failed(Failure::Signaling);
     }
 }
 
@@ -464,21 +638,30 @@ void Room::joinFriend(std::string xuid) {
     try {
         targetFriend_ = std::move(xuid);
         phase_ = Phase::Joining;
-        deadline_ = platform::nowMs() + 30000;
+        ++generation_;
+        started_ = platform::nowMs();
+        deadline_ = started_ + 30000;
         request("join_friend");
     } catch (...) {
-        reset();
-        status("WebRTC: invitation unavailable");
+        failed(Failure::Signaling);
     }
 }
 
 void Room::close() {
+    if (hosting_) {
+        for (auto& link : visitors_) if (link && link->connected) report("left", link.get());
+    } else if (phase_ == Phase::Connected) report("left");
+    else if (!hosting_) report("cancelled");
     reset();
     status();
 }
 
 void Room::watch() {
     if (hosting_ || phase_ != Phase::Connected || playback_) return;
+    if (hostGameEnded.load() || platform::nowMs() >= guestLiveUntil_) {
+        status(loft::loftText("O host ainda não iniciou a transmissão"));
+        return;
+    }
     crash::setStep("loft.tv.open");
     try {
         packets_->discardUntilKeyframe();
@@ -504,7 +687,7 @@ void Room::watch() {
     } catch (...) {
         playback_.reset();
         guestTvOpen.store(false);
-        status("WebRTC: TV unavailable");
+        status(loft::loftText("A TV do Loft está indisponível."));
     }
 }
 
@@ -520,8 +703,265 @@ void Room::stopWatching() {
     waitForExitRelease_ = true;
 }
 
+void Room::disconnect(int slot, bool left) {
+    auto link = std::move(visitors_[slot]);
+    if (!link) return;
+    link->inbox->controlsP2.store(false);
+    if (!left) drops_.push_back(link->offerId);
+    if (g_ui) {
+        if (auto* loft = g_ui->loftScreen()) {
+            loft->setLoftPeerAvatar(std::nullopt,slot);
+            loft->setRoomOfferId(slot,0);
+        }
+    }
+    if (link->connected && !left && !link->attempt.empty())
+        report("interrupted",link.get());
+    else
+        notify(link->connected ? (left ? Notice::Left : Notice::Interrupted) : Notice::Failed, link->visitor);
+    nextPoll_ = 0;
+}
+
+void Room::updateVisitors(const json::Value& reply, uint64_t now) {
+    json::Value legacy;
+    // Private friend rooms and older servers return one answer without a roster.
+    if (!star_) {
+        if (reply["answer"].asString().empty() && reply["guestName"].asString().empty()) return;
+        auto row = reply;
+        row.set("slot",1);
+        row.set("offerId","1");
+        legacy = json::Value::array();
+        legacy.push(std::move(row));
+    }
+    const auto& peers = star_ ? reply["peers"] : legacy;
+    if (!peers.isArray()) throw std::runtime_error("invalid room roster");
+    drops_.erase(drops_.begin(),drops_.begin()+submittedDrops_);
+    submittedDrops_ = 0;
+    std::array<bool,kMaxVisitors+1> seen{};
+    for (const auto& row : peers.items()) {
+        const auto slot = row["slot"].asInt();
+        if (slot < 1 || slot > kMaxVisitors || seen[slot]) continue;
+        const auto id = row["offerId"].str();
+        auto& link = visitors_[slot];
+        if (link && link->offerId != id) disconnect(int(slot),true);
+        if (!link) {
+            // A delayed poll can still name an offer we already retired.
+            if (!offer_ || id != offer_->offerId) continue;
+            link = std::move(offer_);
+            link->deadline = now + 30000;
+            link->visitor = loftTrimCollapsed(row["guestName"].str(),kMaxPeerNameBytes);
+            link->attempt = row["attempt"].str();
+            notify(Notice::Joining,link->visitor);
+        }
+        seen[slot] = true;
+        if (!link->answered && !row["answer"].asString().empty()) {
+            try {
+                link->peer->acceptAnswer(row["answer"].str());
+                link->answered = true;
+            } catch (...) {
+                disconnect(int(slot),false);
+            }
+        }
+    }
+    for (int slot=1; slot<=kMaxVisitors; ++slot) {
+        if (visitors_[slot] && !seen[slot]) disconnect(slot,true);
+    }
+    if (!star_) return;
+    // A visitor can join and leave before the first poll observes them.
+    // Never reuse an SDP after it may have been disclosed to another client.
+    if (offer_ && reply["pendingOfferId"].str() != offer_->offerId && (!publishOffer_ || reply["needOffer"].asBool()))
+        offer_.reset();
+    if (offer_ && reply["pendingOfferId"].str() == offer_->offerId) publishOffer_ = false;
+    if (reply["needOffer"].asBool() && !offer_) {
+        try { prepareOffer(now); } catch (...) { return; }
+        nextPoll_ = 0;
+    }
+}
+
+void Room::tickVisitors(uint64_t now) {
+    int count = 0;
+    for (int slot=1; slot<=kMaxVisitors; ++slot) {
+        auto& link = visitors_[slot];
+        if (!link) continue;
+        if (link->peer->failed() || (!link->connected && now >= link->deadline)) {
+            disconnect(slot,false);
+            continue;
+        }
+        if (!link->connected && link->answered && link->peer->connected()) {
+            link->connected = true;
+            if (g_ui) {
+                if (auto* loft = g_ui->loftScreen())
+                    loft->setRoomOfferId(slot,std::atoi(link->offerId.c_str()));
+            }
+            notify(Notice::Joined,link->visitor);
+            if (phase_ != Phase::Connected) streamEnded.store(false);
+            keyframeRequested.store(true);
+            nextPresence_ = nextRoomSync_ = nextAppearance_ = nextTvState_ = 0;
+        }
+        count += link->connected ? 1 : 0;
+    }
+    if (!star_ && !count && !offer_ && !visitors_[1]) {
+        reset();
+        status();
+        return;
+    }
+    if (count) {
+        phase_ = Phase::Connected;
+        deadline_ = now + 600000;
+    } else if (phase_ == Phase::Connected) {
+        phase_ = Phase::Waiting;
+        activeVideoProfile_ = 0;
+#if defined(__linux__) && !defined(__ANDROID__)
+        std::atomic_store(&guestEncoder,std::shared_ptr<LoftLinuxTranscoder>{});
+#endif
+    }
+    selectViewers(now);
+    if (request_.joinable() || (!star_ && count)) return;
+    if (offer_ && (offer_->peer->failed() || (publishOffer_ && now >= offer_->deadline))) {
+        drops_.push_back(offer_->offerId);
+        offer_.reset();
+    }
+    std::string sdp;
+    if (offer_ && publishOffer_) sdp = offer_->peer->localDescription();
+    if (now < nextPoll_ || (publishOffer_ && offer_ && sdp.empty() && drops_.empty())) return;
+    request("poll",sdp);
+    nextPoll_ = now + (count == kMaxVisitors ? 5000 : 1000);
+}
+
+void Room::selectViewers(uint64_t now) {
+    // A single upstream encoder and P2 controller are shared by the room.
+    // A background TV preview must never override a foreground viewer's profile.
+    Link* primary = nullptr;
+    unsigned profile = 0;
+    uint64_t last = 0;
+    const auto watching = [now](const Link& l) {
+        const auto t = l.inbox->watchAt.load();
+        return l.connected && t && now >= t && now-t < 1500;
+    };
+    for (auto& link : visitors_) {
+        if (!link || !watching(*link)) continue;
+        const auto p = link->inbox->profile.load();
+        if (p && (!primary || (profile == kPreviewProfile && p != kPreviewProfile))) {
+            primary = link.get();
+            profile = p;
+            last = link->inbox->watchAt.load();
+        }
+    }
+    Viewers viewers;
+    for (const auto& link : visitors_) {
+        if (!link) continue;
+        link->inbox->controlsP2.store(link.get() == primary && profile != kPreviewProfile);
+        if (watching(*link) && (link->inbox->profile.load() == kPreviewProfile) == (profile == kPreviewProfile))
+            viewers.push_back(link->peer);
+    }
+    const auto old = std::atomic_load(&mediaViewers);
+    if (old ? *old != viewers : !viewers.empty())
+        std::atomic_store(&mediaViewers,std::make_shared<const Viewers>(std::move(viewers)));
+    const auto target = primary ? primary->peer : std::shared_ptr<stream::LoftPeer>{};
+    if (std::atomic_load(&mediaHost) != target) {
+        std::atomic_store(&mediaHost,target);
+        std::lock_guard lock(guestPadMutex);
+        guestPadAt = 0;
+    }
+    guestWatchAt.store(last);
+    requestedVideoProfile.store(profile);
+}
+
+void Room::exchangeState(uint64_t now) {
+    auto* loft = g_ui->loftScreen();
+    if (!loft || !loft->isOpened()) return;
+    const auto& avatar = loft->visualLoftAvatar();
+    const int x = std::clamp(static_cast<int>(avatar.x()), 0, 4096);
+    const int y = std::clamp(static_cast<int>(avatar.y()), 0, 4096);
+    const auto phase = static_cast<unsigned>(
+        std::clamp(avatar.animPhase() / kWalkCycle, 0.0f, 1.0f) * 65535.0f);
+    const auto flags = static_cast<uint8_t>(avatar.isMoving() | (avatar.isSitting() << 1));
+    const auto name = loftTrimCollapsed(g_ui->gamertag(), kMaxPeerNameBytes);
+    std::vector<uint8_t> position{
+        'P', static_cast<uint8_t>(avatar.facing()), static_cast<uint8_t>(x >> 8), static_cast<uint8_t>(x),
+        static_cast<uint8_t>(y >> 8), static_cast<uint8_t>(y), flags,
+        static_cast<uint8_t>(phase >> 8), static_cast<uint8_t>(phase)};
+    position.insert(position.end(), name.begin(), name.end());
+    std::string appearance, tv, home;
+    if (now >= nextAppearance_) {
+        appearance = "A" + loft->map().avatarJson().dump();
+        nextAppearance_ = now + 1000;
+    }
+    if (hosting_) {
+        auto snapshot = loft->loftTvState();
+        const auto frame = lastHostFrameMs.load();
+        snapshot.set("broadcasting", frame && frame + 3000 > now &&
+                     g_ui->screen() == ui::Screen::Streaming && g_ui->isLoftTvActive());
+        auto state = "T" + snapshot.dump();
+        if (state.size() <= kMaxTvStateBytes && (state != lastTvState_ || now >= nextTvState_)) {
+            lastTvState_ = state;
+            tv = std::move(state);
+            nextTvState_ = now + 1000;
+        }
+        if (now >= nextRoomHome_ && g_ui->screen() == ui::Screen::Loft) {
+            nextRoomHome_ = now + 1000;
+            home = loft->roomHomePreview();
+        }
+    }
+    const bool sync = now >= nextRoomSync_;
+    if (sync) nextRoomSync_ = now + 150;
+    const auto preview = loft->takeMatchPreview();
+    auto exchange = [&](Link& link, int role) {
+        RoomInbox inbox;
+        PeerPresence remote;
+        std::string state;
+        {
+            std::lock_guard lock(link.inbox->mutex);
+            std::swap(inbox,link.inbox->room);
+            state.swap(link.inbox->tvState);
+            if (link.inbox->presence.hasPosition && link.inbox->presence.revision != link.revision)
+                remote = link.inbox->presence;
+        }
+        if (remote.hasPosition) {
+            link.revision = remote.revision;
+            if (hosting_ && link.visitor.empty()) link.visitor = remote.avatar.name;
+            if (hosting_ && !link.visitor.empty()) remote.avatar.name = link.visitor;
+            loft->setLoftPeerAvatar(std::move(remote.avatar),role);
+            if (g_ui->screen() == ui::Screen::Loft) g_ui->invalidate();
+        }
+        if (!hosting_ && !state.empty()) {
+            if (const auto decoded = json::parse(state); decoded && decoded->isObject() &&
+                loft->setLoftGuestTvState(*decoded)) {
+                // Renew even if the TV configuration is unchanged. Control packets can be lost.
+                if (loft->guestBroadcastActive()) guestLiveUntil_ = now + 4500;
+                else if (guestLiveUntil_) hostGameEnded.store(true);
+                if (g_ui->screen() == ui::Screen::Loft) g_ui->invalidate();
+            }
+        }
+        if (!inbox.control.empty()) {
+            if (const auto parsed = json::parse(inbox.control); parsed && parsed->isObject())
+                loft->receiveRoomMessage(*parsed,role);
+        }
+        if (!inbox.home.empty()) loft->receiveRoomPreview(inbox.home);
+        // Non-UM match previews have a single explicit grant. Do not broadcast them.
+        if (!inbox.game.empty() && role <= 1) loft->receiveRoomPreview(inbox.game);
+        if (!inbox.home.empty() || !inbox.game.empty() || !inbox.control.empty()) g_ui->invalidate();
+        auto send = [&](const std::string& packet) {
+            if (!packet.empty() && packet.size() <= kMaxRoomPacket)
+                link.peer->sendInput(reinterpret_cast<const uint8_t*>(packet.data()),packet.size());
+        };
+        link.peer->sendInput(position.data(),position.size());
+        send(appearance);
+        if (sync) send(loft->roomMessage(role));
+        send(tv);
+        send(home);
+        if (role <= 1) send(preview);
+    };
+    if (!hosting_) exchange(guest_,0);
+    else for (int slot=1; slot<=kMaxVisitors; ++slot) {
+        if (!visitors_[slot] || !visitors_[slot]->connected) continue;
+        try { exchange(*visitors_[slot],slot); }
+        catch (...) { disconnect(slot,false); }
+    }
+}
+
 void Room::tick() {
     const auto now = platform::nowMs();
+    pumpReports(now);
     try {
         if (request_.joinable() && ready_.load(std::memory_order_acquire)) {
             request_.join();
@@ -530,48 +970,72 @@ void Room::tick() {
                 if ((requestAction_ == "create" || requestAction_ == "join_friend") && reply["ok"].asBool())
                     closeCode_ = reply["code"].str();
             } else {
-                if (!reply["ok"].asBool()) throw std::runtime_error("invitation or signaling unavailable");
-                if (phase_ == Phase::Creating) {
+                if (!reply["ok"].asBool()) {
+                    const int http = int(reply["httpStatus"].asInt());
+                    // A brief signaling outage must not tear down established direct connections.
+                    if (requestAction_ == "poll" && (!http || http >= 500 || http == 429 || http == 408)) {
+                        nextPoll_ = now + (http == 429 ? 5000 : 2000);
+                    } else {
+                        failed(loft_rtc::signalingFailure(http,phase_ == Phase::Joining));
+                        return;
+                    }
+                } else if (requestAction_ == "poll") {
+                    updateVisitors(reply,now);
+                } else if (phase_ == Phase::Creating) {
                     code_ = reply["code"].str();
                     if (code_.empty()) throw std::runtime_error("signaling returned no invite");
                     phase_ = Phase::Waiting;
+                    passcode_.clear();
+                    star_ = reply["multi"].asBool();
+                    publishOffer_ = false;
                     deadline_ = now + 600000;
                     if (std::getenv("PSBOX_LOFT_PILOT_HOST")) {
                         std::fprintf(stdout, "Loft invite: %s\n", code_.c_str());
                         std::fflush(stdout);
                     }
                     status();
+                } else if (phase_ == Phase::Joining && reply["waiting"].asBool()) {
+                    nextPoll_ = now + 1250;
                 } else if (phase_ == Phase::Joining) {
+                    attempt_ = reply["attempt"].str();
+                    guestSlot_ = static_cast<int>(reply["slot"].asInt(1));
+                    if (guestSlot_ < 1 || guestSlot_ > kMaxVisitors) throw std::runtime_error("invalid room slot");
+                    guest_.offerId = reply["offerId"].str();
+                    passcode_.clear();
                     if (requestAction_ == "join_friend") {
                         code_ = reply["code"].str();
                         if (code_.empty()) throw std::runtime_error("friend room unavailable");
                     }
+                    if (g_ui && g_ui->loftScreen()) {
+                        auto name = reply["hostName"].str();
+                        if (name.empty()) name = reply["room"]["gamertag"].str();
+                        g_ui->loftScreen()->setLoftRoomConnecting(loftTrimCollapsed(name,kMaxPeerNameBytes));
+                        g_ui->invalidate();
+                    }
                     packets_ = std::make_shared<GuestPackets>();
                     stream::LoftPeerCallbacks callbacks;
-                    callbacks.input = [](const uint8_t* d, size_t n) {
+                    callbacks.input = [inbox=guest_.inbox](const uint8_t* d, size_t n) {
+                        if (receiveRoomPacket(*inbox, d, n, true)) return;
                         if (n == 1 && d[0] == 3) {
                             hostGameEnded.store(true);
                         } else if (n > 1 && n <= kMaxTvStateBytes && d[0] == 'T') {
-                            std::lock_guard lock(guestTvStateMutex);
-                            pendingGuestTvState.assign(reinterpret_cast<const char*>(d + 1), n - 1);
+                            std::lock_guard lock(inbox->mutex);
+                            inbox->tvState.assign(reinterpret_cast<const char*>(d + 1), n - 1);
                         } else {
-                            receivePeerPresence(d, n);
+                            receivePeerPresence(*inbox, d, n);
                         }
                     };
                     callbacks.video = [packets = packets_](const uint8_t* d, size_t n, uint32_t) { packets->push(true, d, n); };
                     callbacks.audio = [packets = packets_](const uint8_t* d, size_t n, uint32_t) { packets->push(false, d, n); };
                     peer_ = std::make_shared<stream::LoftPeer>(false, std::move(callbacks));
+                    guest_.peer = peer_;
                     roomSnapshot_ = reply["room"];
                     if (!roomSnapshot_["placements"].isArray()) throw std::runtime_error("host room unavailable");
                     peer_->acceptOffer(reply["offer"].str());
                     phase_ = Phase::Answer;
                 } else if (phase_ == Phase::SendingAnswer) {
+                    // An accepted SDP answer does not mean the data channel opened.
                     phase_ = Phase::Waiting;
-                    status();
-                } else if (phase_ == Phase::Waiting && hosting_ && !reply["answer"].str().empty()) {
-                    peer_->acceptAnswer(reply["answer"].str());
-                    answerApplied_ = true;
-                    deadline_ = now + 20000;
                 }
             }
         }
@@ -582,91 +1046,48 @@ void Room::tick() {
             }
             return;
         }
-        if (peer_ && peer_->failed()) throw std::runtime_error("direct connection failed");
-        if (phase_ != Phase::Connected && now >= deadline_) throw std::runtime_error("connection timed out");
+        if (peer_ && peer_->failed()) { failed(Failure::Negotiation); return; }
+        if (phase_ != Phase::Connected && now >= deadline_) {
+            failed(hosting_ && phase_ == Phase::Waiting ? Failure::Expired : Failure::Timeout);
+            return;
+        }
+        if (phase_ == Phase::Joining && !request_.joinable() && now >= nextPoll_)
+            request(targetFriend_.empty() ? "join" : "join_friend");
         if (phase_ == Phase::Offer || phase_ == Phase::Answer) {
-            const auto sdp = peer_->localDescription();
+            const auto sdp = (hosting_ ? offer_->peer : peer_)->localDescription();
             if (!sdp.empty()) {
                 request(hosting_ ? "create" : "answer", sdp);
                 phase_ = hosting_ ? Phase::Creating : Phase::SendingAnswer;
             }
         }
-        if (phase_ == Phase::Waiting && peer_->connected()) {
+        if (hosting_ && (phase_ == Phase::Waiting || phase_ == Phase::Connected)) {
+            tickVisitors(now);
+        } else if (phase_ == Phase::Waiting && peer_->connected()) {
             phase_ = Phase::Connected;
-            if (hosting_) {
-                streamEnded.store(false);
-                std::atomic_store(&mediaHost, peer_);
-                keyframeRequested.store(true);
-            } else {
-                if (g_ui) {
-                    if (auto* loft = g_ui->loftScreen()) loft->setLoftGuestRoom(roomSnapshot_);
+            report("connected");
+            status();
+            if (g_ui) {
+                if (auto* loft = g_ui->loftScreen()) {
+                    loft->setLoftGuestRoom(roomSnapshot_);
+                    loft->setLocalRoomRole(guestSlot_);
+                    loft->setRoomOfferId(guestSlot_,std::atoi(guest_.offerId.c_str()));
                 }
             }
         }
         if (phase_ == Phase::Connected && now >= nextPresence_ && g_ui &&
             (g_ui->screen() == ui::Screen::Loft || (hosting_ && g_ui->isLoftTvActive()))) {
             nextPresence_ = now + 50;
-            if (auto* loft = g_ui->loftScreen(); loft && loft->isOpened()) {
-                const auto& avatar = loft->visualLoftAvatar();
-                const int x = std::clamp(static_cast<int>(avatar.x()), 0, 4096);
-                const int y = std::clamp(static_cast<int>(avatar.y()), 0, 4096);
-                const auto phase = static_cast<unsigned>(
-                    std::clamp(avatar.animPhase() / kWalkCycle, 0.0f, 1.0f) * 65535.0f);
-                const auto flags = static_cast<uint8_t>(avatar.isMoving() | (avatar.isSitting() << 1));
-                const auto name = loftTrimCollapsed(g_ui->gamertag(), kMaxPeerNameBytes);
-                std::vector<uint8_t> position{
-                    'P', static_cast<uint8_t>(avatar.facing()), static_cast<uint8_t>(x >> 8), static_cast<uint8_t>(x),
-                    static_cast<uint8_t>(y >> 8), static_cast<uint8_t>(y), flags,
-                    static_cast<uint8_t>(phase >> 8), static_cast<uint8_t>(phase)};
-                position.insert(position.end(), name.begin(), name.end());
-                peer_->sendInput(position.data(), position.size());
-                if (now >= nextAppearance_) {
-                    const auto appearance = "A" + loft->map().avatarJson().dump();
-                    peer_->sendInput(reinterpret_cast<const uint8_t*>(appearance.data()), appearance.size());
-                    nextAppearance_ = now + 1000;
-                }
-                if (hosting_) {
-                    auto state = "T" + loft->loftTvState().dump();
-                    if (state.size() <= kMaxTvStateBytes && (state != lastTvState_ || now >= nextTvState_)) {
-                        peer_->sendInput(reinterpret_cast<const uint8_t*>(state.data()), state.size());
-                        lastTvState_ = std::move(state);
-                        nextTvState_ = now + 1000;
-                    }
-                } else {
-                    std::string state;
-                    {
-                        std::lock_guard lock(guestTvStateMutex);
-                        state.swap(pendingGuestTvState);
-                    }
-                    if (!state.empty() && state != lastTvState_) {
-                        if (const auto decoded = json::parse(state); decoded && decoded->isObject() &&
-                            loft->setLoftGuestTvState(*decoded)) {
-                            lastTvState_ = std::move(state);
-                            if (g_ui->screen() == ui::Screen::Loft) g_ui->invalidate();
-                        }
-                    }
-                }
-                PeerPresence remote;
-                {
-                    std::lock_guard lock(peerPresenceMutex);
-                    if (peerPresence.hasPosition && peerPresence.revision != lastRemotePresence_) {
-                        remote = peerPresence;
-                    }
-                }
-                if (remote.hasPosition) {
-                    lastRemotePresence_ = remote.revision;
-                    loft->setLoftPeerAvatar(std::move(remote.avatar));
-                    if (g_ui->screen() == ui::Screen::Loft) g_ui->invalidate();
-                }
-            }
+            exchangeState(now);
         }
         if (!hosting_ && phase_ == Phase::Connected) {
-            if (hostGameEnded.exchange(false)) {
+            if (hostGameEnded.exchange(false) || (guestLiveUntil_ && now >= guestLiveUntil_)) {
+                guestLiveUntil_ = 0;
+                nextPreview_ = 0;
                 playback_.reset();
                 previewDecoder_.reset();
                 guestTvOpen.store(false);
                 if (g_ui) {
-                    if (auto* loft = g_ui->loftScreen()) loft->setLoftGuestTvFrame({});
+                    if (auto* loft = g_ui->loftScreen()) loft->endGuestBroadcast();
                     g_ui->invalidate();
                 }
             }
@@ -719,7 +1140,11 @@ void Room::tick() {
         if (hosting_ && phase_ == Phase::Connected) {
             if (streamEnded.exchange(false)) {
                 const uint8_t stopped = 3;
-                peer_->sendInput(&stopped, 1);
+                for (const auto& link : visitors_) {
+                    if (link && link->connected) {
+                        try { link->peer->sendInput(&stopped, 1); } catch (...) {}
+                    }
+                }
                 activeVideoProfile_ = 0;
 #if defined(__linux__) && !defined(__ANDROID__)
                 std::atomic_store(&guestEncoder, std::shared_ptr<LoftLinuxTranscoder>{});
@@ -738,10 +1163,11 @@ void Room::tick() {
                     const int fps = fpsLimit ? std::min(fpsLimit, 60) : 60;
                     const int kbps = profile == kPreviewProfile ? 250 : bandwidth ? bandwidth * 1000 : height <= 720 ? 5500 : 9500;
                     auto encoder = std::make_shared<LoftLinuxTranscoder>(height * 16 / 9 & ~1, height, fps, kbps,
-                        [peer = std::weak_ptr<stream::LoftPeer>(peer_)](const uint8_t* data, size_t size, uint32_t ts) {
-                            if (auto live = peer.lock(); live && guestWatching()) {
-                                try { live->sendVideo(data, size, ts); }
-                                catch (...) { streamEnded.store(true); }
+                        [](const uint8_t* data, size_t size, uint32_t ts) {
+                            if (const auto peers = std::atomic_load(&mediaViewers); peers && guestWatching()) {
+                                for (const auto& live : *peers) {
+                                    try { live->sendVideo(data, size, ts); } catch (...) {}
+                                }
                             }
                         });
                     if (!encoder->healthy()) throw std::runtime_error("guest video encoder unavailable");
@@ -759,14 +1185,8 @@ void Room::tick() {
                 }
             }
         }
-        if (hosting_ && phase_ == Phase::Waiting && !answerApplied_ &&
-            !request_.joinable() && now >= nextPoll_) {
-            request("poll");
-            nextPoll_ = now + 1000;
-        }
-    } catch (const std::exception& error) {
-        reset();
-        status(std::string("WebRTC: ") + error.what());
+    } catch (const std::exception&) {
+        failed(peer_ ? Failure::Negotiation : Failure::Signaling);
     }
 }
 
@@ -918,7 +1338,7 @@ bool Room::drawGuest(const ui::Fonts& fonts) {
                 stats.recovered.load() - playback_->initialRecovered, stats.framesOut.load() - playback_->initialFrames,
                 stats.keyframeRequests.load() - playback_->initialKeyframeRequests);
         stopWatching();
-        status("WebRTC: TV unavailable");
+        status(loft::loftText("A TV do Loft está indisponível."));
         return true;
     }
     if (video.empty()) platform::sleepMs(4);
@@ -1062,24 +1482,30 @@ bool requestLoftRtcGuestBack() {
 }
 
 void shareLoftVideo(const uint8_t* data, std::size_t size, uint32_t timestamp) {
+    if (size) lastHostFrameMs.store(platform::nowMs());
 #if defined(__linux__) && !defined(__ANDROID__)
     if (auto encoder = std::atomic_load(&guestEncoder); encoder && guestWatching()) {
         if (!encoder->push(data, size, timestamp)) keyframeRequested.store(true);
     }
 #else
-    if (auto host = std::atomic_load(&mediaHost); host && guestWatching()) {
-        try { host->sendVideo(data, size, timestamp); } catch (...) { streamEnded.store(true); }
+    if (const auto peers = std::atomic_load(&mediaViewers); peers && guestWatching()) {
+        for (const auto& host : *peers) {
+            try { host->sendVideo(data, size, timestamp); } catch (...) {}
+        }
     }
 #endif
 }
 
 void shareLoftAudio(const uint8_t* data, std::size_t size, uint32_t timestamp) {
-    if (auto host = std::atomic_load(&mediaHost); host && guestWatching()) {
-        try { host->sendAudio(data, size, timestamp); } catch (...) { streamEnded.store(true); }
+    if (const auto peers = std::atomic_load(&mediaViewers); peers && guestWatching()) {
+        for (const auto& host : *peers) {
+            try { host->sendAudio(data, size, timestamp); } catch (...) {}
+        }
     }
 }
 
 void endLoftHostStream() {
+    lastHostFrameMs.store(0);
     hostHasInput.store(false);
     guestWatchAt.store(0);
     streamEnded.store(true);
