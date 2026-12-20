@@ -9,6 +9,19 @@ static void unoCaption(ui::Canvas& c, const ui::Fonts& f, ui::Rect r, const std:
     f.bold.drawTruncated(c,text,x,y,size,r.w,color);
 }
 
+static ui::Rect unoSecondaryDrawRect(int width, int height) {
+    const auto button = unoBuyLabelRect(unoDeckRect({0, 0, width, height}, true));
+    return {(width - button.w) / 2, height - 72 - button.h / 2, button.w, button.h};
+}
+
+static void unoDrawButton(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect rect,
+                          bool focused) {
+    const auto label = ui::language() == ui::Language::PortugueseBR ? "Comprar" : loftText("COMPRAR");
+    canvas.fillRect(rect, focused ? kGold : ui::rgba(16,18,20), 30);
+    canvas.strokeRect(rect, kGold, 3, 30);
+    unoCaption(canvas, fonts, rect, label, 34, focused ? ui::rgba(10,16,24) : kTextPrimary);
+}
+
 static void unoTurnPlaque(ui::Canvas& c, const ui::Fonts& f, int cx, int width,
                           const std::string& title) {
     constexpr int cy = 137, radius = 34;
@@ -77,7 +90,7 @@ void LoftScreen::renderUnoExit(ui::Canvas& c) {
 }
 
 // Cache the rotated backs for each hand size. Only counts enter this renderer.
-static void unoFan(ui::Canvas& c,int x,int y,int count) {
+static void unoFan(ui::Canvas& c,ui::Rect area,int count) {
     if (!count) return;
     const auto art = cards::getCardAssetScaled("um/card_back.png",48,68);
     if (!art || art->px.empty()) return;
@@ -88,7 +101,7 @@ static void unoFan(ui::Canvas& c,int x,int y,int count) {
         static std::array<ui::Image,16> fans{};
         auto& fan = fans[n];
         if (fan.px.empty()) {
-            fan.w=310; fan.h=122;
+            fan.w=area.w; fan.h=area.h;
             fan.px.resize(fan.w*fan.h);
             const float step = std::min(.32f,2.12f/std::max(1,n-1));
             for (int i=0;i<n;++i) {
@@ -107,12 +120,14 @@ static void unoFan(ui::Canvas& c,int x,int y,int count) {
                 }
             }
         }
-        c.drawImage(fan,x-155,y-136-row*std::min(32,55/std::max(1,rows-1)));
+        const int rise = row * std::min(32, 55 / std::max(1, rows - 1));
+        c.drawImage(fan, area.x, area.y - rise);
     }
 }
 
-static void unoArrows(ui::Canvas& c, ui::Rect box, int direction, float time) {
-    const int span=box.w<1600 ? 375 : 411;
+static void unoArrows(ui::Canvas& c, ui::Rect box, int direction, float time, bool dual) {
+    const float middle = dual ? 553.f : 402.f;
+    const int span = dual ? 432 : (box.w < 1600 ? 375 : 411);
     for (int side : {-1,1}) {
         const int sign=side*direction;
         const float center=box.x+box.w*.5f;
@@ -120,14 +135,14 @@ static void unoArrows(ui::Canvas& c, ui::Rect box, int direction, float time) {
         for (int t=-115;t<=90;++t) {
             const float offset=t+phase;
             const float x=center+side*(span-offset*offset*.0026f);
-            const float y=402+sign*offset;
+            const float y=middle+sign*offset;
             const float radius=1.4f+(t+115)*.014f;
             c.fillCircle(x,y,radius,kGold);
         }
         // A pointed arrowhead aligned with the tangent, including reverse turns.
         const float end=90+phase;
         const float x=center+side*(span-end*end*.0026f);
-        const float y=402+sign*end;
+        const float y=middle+sign*end;
         const float dx=-side*.0052f*end;
         for (int i=0;i<=32;++i) {
             const float width=(32-i)*.52f;

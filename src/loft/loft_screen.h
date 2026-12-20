@@ -347,6 +347,10 @@ private:
     void renderDailyWheelModal(ui::Canvas& canvas, uint64_t nowMs, float nowSec);
 
     void resetUnoUiState(bool startNew);
+    void selectUnoDraw(int count);
+    bool unoDrawFocused() const;
+    bool prepareUnoPointerTurn();
+    void activateUnoDraw();
     void engageMatchAsync(const char* gameKey, const std::string& matchId);
     void beginUnoTurnLeadIn(int botPlayer);
     void updateUnoAnimation(float dt);
@@ -640,6 +644,7 @@ private:
 
     // UNO UI state
     int unoHandIdx_ = 0;
+    int unoReturnCard_ = 0;
     bool unoExitOpen_ = false;
     bool unoExitSelected_ = false;
     bool unoPointer_ = false;
