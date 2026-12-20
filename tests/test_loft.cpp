@@ -2,6 +2,7 @@
 // Copyright (C) 2026 RafaelNGP
 
 #include "test_harness.h"
+#include "platform/platform.h"
 
 #include "app/loft_presence.h"
 #include "loft/minigames/tcg/tcg_text.h"
@@ -14,6 +15,7 @@
 #include "loft/minigames/cards/poker_engine.h"
 #include "loft/minigames/cards/poker_ui.h"
 #include "loft/minigames/cards/uno_engine.h"
+#include "loft/minigames/cards/uno_room.h"
 #include "loft/minigames/tcg/tcg_card_renderer.h"
 #include "loft/minigames/tcg/tcg_catalog.h"
 #include "loft/minigames/tcg/tcg_engine.h"
@@ -200,6 +202,496 @@ void testLoftMapCore() {
     const auto* neonSpec = loft::findFurnitureSpec("lamp_neon");
     CHECK(tripodSpec != nullptr && tripodSpec->light.enabled && loft::isLampId(tripodSpec->id));
     CHECK(neonSpec != nullptr && neonSpec->light.enabled && loft::isLampId(neonSpec->id));
+}
+
+void testLoftUnoRoom() {
+    using namespace loft::cards;
+    constexpr uint32_t seed = 0x12345678u;
+    const UnoEngine original(seed);
+    for (int first = 0; first < 4; ++first) {
+        UnoEngine host;
+        host.startRoomGame(seed, first);
+        CHECK(host.currentPlayer() == first);
+        CHECK(host.direction() == original.direction());
+        CHECK(UnoRoom::pack(host.topCard()) == UnoRoom::pack(original.topCard()));
+        for (int seat = 0; seat < 4; ++seat) {
+            CHECK(host.getHand(seat).size() == 7);
+            CHECK(std::equal(host.getHand(seat).begin(), host.getHand(seat).end(),
+                             original.getHand(seat).begin(), original.getHand(seat).end(),
+                             [](Card a, Card b) { return UnoRoom::pack(a) == UnoRoom::pack(b); }));
+        }
+        host.setSeatName(first, "Guest");
+        host.drawCard(first);
+        CHECK(host.getHand(first).size() == 8);
+        UnoEngine client;
+        for (int viewer = 3; viewer >= -1; --viewer) {
+            const auto view = UnoRoom::project(host, 2, viewer);
+            CHECK(view["hand"].items().size() == host.getHand(viewer).size());
+            CHECK(!view.has("card") && !view.has("deck") && !view.has("seed"));
+            CHECK(UnoRoom::receive(client, view));
+            CHECK(client.playerLabel(first) == "Guest");
+            CHECK(client.currentPlayer() == host.currentPlayer());
+            CHECK(client.lastEvent().actingPlayer == first);
+            CHECK(UnoRoom::pack(client.lastEvent().card) ==
+                  (viewer == first ? UnoRoom::pack(host.lastEvent().card) : 0));
+            for (int seat = 0; seat < 4; ++seat) {
+                const auto& hand = client.getHand(seat);
+                CHECK(hand.size() == host.getHand(seat).size());
+                for (size_t i = 0; i < hand.size(); ++i)
+                    CHECK(UnoRoom::pack(hand[i]) ==
+                          (viewer == seat ? UnoRoom::pack(host.getHand(seat)[i]) : 0));
+            }
+            UnoTurnEvent ev;
+            CHECK(!client.stepRoomBot(ev));
+            CHECK(!client.playCard(client.currentPlayer(), 0));
+        }
+        auto invalid = UnoRoom::project(host, 3, first);
+        invalid.set("viewer", -1);
+        CHECK(!UnoRoom::receive(client, invalid));
+        CHECK(client.currentPlayer() == host.currentPlayer());
+        host.startRoomGame(seed, first);
+        UnoTurnEvent ev;
+        if (first == 0) CHECK(!host.stepBotTurn(ev));
+        CHECK(host.stepRoomBot(ev));
+        CHECK(ev.valid && ev.actingPlayer == first);
+    }
+}
+
+void testLoftUnoTableSeats() {
+    using Screen = loft::LoftScreen;
+    using Mode = Screen::Mode;
+    ui::Fonts fonts;
+    auto host = std::make_unique<Screen>(fonts);
+    auto guest = std::make_unique<Screen>(fonts);
+    host->open("", "Host", false);
+    guest->open("", "Guest", false);
+    host->setMode(Mode::Explore);
+    guest->setMode(Mode::Explore);
+    auto& room = host->map();
+    room.placedItems() = {{"t","table_wood",11,6}, {"g","game_uno",12,6,0,true,"t",-1},
+                          {"west","stool_wood",10,6}, {"south","stool_wood",12,8},
+                          {"east","stool_wood",14,6}};
+    room.rebuildColliders();
+    guest->setLoftGuestRoom(host->loftRoomPublicSnapshot());
+    uint64_t now = platform::nowMs() + 500;
+    guest->update(now);
+    guest->update(now += 500);
+    CHECK(guest->isVisitingLoftRoom());
+    auto packet = [](const Screen& s) { return json::parse(s.roomMessage().substr(1)).value(); };
+    auto sync = [&] {
+        const auto& av = guest->visualLoftAvatar();
+        loft::LoftPeerAvatar peer;
+        peer.name = "Guest";
+        peer.x = av.x(); peer.y = av.y(); peer.sitting = av.isSitting();
+        host->setLoftPeerAvatar(peer);
+        auto msg = packet(*guest);
+        host->receiveRoomMessage(msg);
+        host->receiveRoomMessage(msg);
+        guest->receiveRoomMessage(packet(*host));
+    };
+    CHECK(host->sitInRoom(room, host->avatar(), room.placedItems()[2]));
+    ui::NavInput walk{};
+    walk.up = walk.upHeld = true;
+    walk.stickY = -1;
+    for (int i=0; i<175; ++i) { walk.nowMs = now += 17; guest->handleInput(walk); }
+    guest->handleInput(ui::NavInput{.accept=true});
+    sync();
+    CHECK(guest->visualLoftAvatar().isSitting());
+    CHECK(guest->mode() == Mode::Explore && host->mode() == Mode::Explore);
+    host->handleInput(ui::NavInput{.accept=true});
+    CHECK(packet(*host)["un"]["state"]["hand"].items().empty());
+    guest->handleInput(ui::NavInput{.accept=true});
+    sync();
+    CHECK(host->mode() == Mode::UnoGame && guest->mode() == Mode::UnoGame);
+    CHECK(std::string(host->objectActivity()) == "uno");
+    CHECK(std::string(guest->objectActivity()) == "uno");
+    CHECK(std::string(guest->uno().objectActivity(-1)).empty());
+    CHECK(host->uno().playerLabel(0) == "Guest" && guest->uno().playerLabel(1) == "Host");
+    CHECK(packet(*host)["un"]["state"]["viewer"].asInt(-1) == 0);
+    CHECK(guest->uno().currentPlayer() == host->uno().currentPlayer());
+    guest->handleInput(ui::NavInput{.back=true});
+    guest->handleInput(ui::NavInput{.accept=true});
+    sync();
+    CHECK(guest->mode() == Mode::UnoGame);
+    CHECK(packet(*host)["un"]["guest"].asInt(-2) == 0);
+    guest->handleInput(ui::NavInput{.esc=true});
+    guest->handleInput(ui::NavInput{.right=true});
+    guest->handleInput(ui::NavInput{.accept=true});
+    sync();
+    CHECK(packet(*host)["un"]["state"]["hand"].items().empty());
+    CHECK(std::string(host->objectActivity()) == "uno");
+    CHECK(std::string(guest->objectActivity()).empty());
+    const auto publicTables = packet(*host)["un"]["tables"].items();
+    CHECK(publicTables.size()==1 && publicTables.front().items().size()==9 &&
+          publicTables.front().items()[1].asInt()==1);
+    guest->handleInput(ui::NavInput{.accept=true});
+    sync();
+    CHECK(guest->mode() == Mode::UnoGame);
+    CHECK(std::string(guest->objectActivity()) == "uno");
+    host->handlePointer(1850,39,true);
+    CHECK(host->mode() == Mode::UnoGame);
+    host->handlePointer(1140,600,true);
+    CHECK(host->mode() == Mode::Explore);
+    host->avatar().standUp();
+    CHECK(host->sitInRoom(room, host->avatar(), room.placedItems()[4]));
+    host->handleInput(ui::NavInput{.accept=true});
+    CHECK(host->mode() == Mode::Explore);
+    // Both players quit but stay seated. The previous seat restriction must
+    // disappear without another animation, turn or movement.
+    guest->handleInput(ui::NavInput{.esc=true});
+    guest->handleInput(ui::NavInput{.right=true});
+    guest->handleInput(ui::NavInput{.accept=true});
+    sync();
+    CHECK(host->avatar().isSitting() && guest->visualLoftAvatar().isSitting());
+    CHECK(packet(*host)["un"]["tables"].items().empty());
+    host->handleInput(ui::NavInput{.accept=true});
+    CHECK(host->mode() == Mode::UnoGame);
+    host->setMode(Mode::Explore);
+    CHECK(host->avatar().isSitting() && packet(*host)["un"]["tables"].items().empty());
+    guest->avatar().resetPosition(160,180,loft::Facing::Down);
+    guest->setLoftGuestRoom({});
+    CHECK(guest->avatar().facing() == loft::Facing::Up);
+    CHECK(guest->avatar().x() == (guest->map().width()/2+0.5f)*loft::kTileSize);
+    CHECK(guest->avatar().y() == (guest->map().height()-1.5f)*loft::kTileSize);
+    CHECK(!guest->isVisitingLoftRoom() && guest->mode() == Mode::Explore);
+}
+
+void testLoftRoomDeltas() {
+    using Screen = loft::LoftScreen;
+    ui::Fonts fonts;
+    auto host = std::make_unique<Screen>(fonts);
+    auto guest = std::make_unique<Screen>(fonts);
+    host->open("", "Host", false);
+    guest->open("", "Guest", false);
+    host->setMode(Screen::Mode::Explore);
+    auto& room = host->map();
+    room.placedItems() = {{"t","table_wood",11,6},{"g","game_uno",12,6,0,true,"t",-1},
+                          {"west","stool_wood",10,6},{"south","stool_wood",12,8}};
+    room.rebuildColliders();
+    const auto original = guest->loftRoomPublicSnapshot().dump();
+    guest->setLoftGuestRoom(host->loftRoomPublicSnapshot());
+    auto now = platform::nowMs()+500;
+    guest->update(now);
+    guest->update(now+=500);
+    auto send = [&] { return json::parse(host->roomMessage(9).substr(1)).value(); };
+    auto ack = [&] { host->receiveRoomMessage(json::parse(guest->roomMessage(0).substr(1)).value(),9); };
+    const auto initial = send();
+    guest->receiveRoomMessage(initial,0);
+    ack();
+    CHECK(guest->localRoomRole()==9);
+    CHECK(!send().has("decor"));
+    auto& items = room.placedItems();
+    room.roomStyle().floorColor = ui::rgba(140,189,100);
+    room.roomStyle().wallPattern = "brick";
+    room.wallet().roomLightOn = !room.wallet().roomLightOn;
+    std::swap(items[0],items[2]);
+    items[0].rot=2;
+    items[0].primaryColor=ui::rgba(120,30,120);
+    for (int i=0;i<50;++i) items.push_back({"item"+std::to_string(i),"stool_wood",1+i%9,2+i/9});
+    auto lost = send();
+    const int parts=int(lost["decor"]["n"].asInt());
+    CHECK(parts>1 && parts<10);
+    for (int i=1;i<parts;++i) guest->receiveRoomMessage(send(),0);
+    CHECK(guest->visualLoftMap().placedItems().size()==4);
+    guest->receiveRoomMessage(send(),0);
+    ack();
+    guest->receiveRoomMessage(initial,0);
+    const auto& received=guest->visualLoftMap();
+    CHECK(received.roomStyle()==room.roomStyle());
+    CHECK(received.wallet().roomLightOn==room.wallet().roomLightOn);
+    CHECK(received.placedItems().size()==items.size());
+    CHECK(received.placedItems().front().uid=="west");
+    CHECK(received.placedItems().front().rot==2);
+    CHECK(received.placedItems().front().primaryColor==items[0].primaryColor);
+    CHECK(!send().has("decor"));
+    items.pop_back();
+    auto change=send();
+    CHECK(change["decor"]["body"].str().size()<200);
+    guest->receiveRoomMessage(change,0);
+    ack();
+    CHECK(guest->visualLoftMap().placedItems().size()==items.size());
+    CHECK(guest->loftRoomPublicSnapshot().dump()==original);
+    for (int i=1;i<9;++i) {
+        loft::LoftPeerAvatar p;
+        p.name="Guest"+std::to_string(i);
+        p.x=32*i; p.y=32;
+        host->setLoftPeerAvatar(p,i);
+    }
+    const auto roster=send();
+    guest->receiveRoomMessage(roster,0);
+    CHECK(guest->roomPeer(8) && guest->roomPeer(8)->x==256);
+    CHECK(!guest->roomPeer(9));
+    host->setLoftPeerAvatar(std::nullopt,8);
+    guest->receiveRoomMessage(send(),0);
+    guest->receiveRoomMessage(roster,0);
+    CHECK(!guest->roomPeer(8));
+    CHECK(guest->roomPeer(7));
+    host->receiveRoomMessage(initial,9);
+    CHECK(room.placedItems().size()==53);
+}
+
+void testLoftUnoIndependentTables() {
+    using Screen = loft::LoftScreen;
+    ui::Fonts fonts;
+    auto host = std::make_unique<Screen>(fonts);
+    host->open("", "Host", false);
+    host->setMode(Screen::Mode::Explore);
+    auto& room = host->map();
+    auto& items = room.placedItems();
+    items = {
+        {"a","table_wood",4,6}, {"ga","game_uno",5,6,0,true,"a",-1},
+        {"b","table_wood",15,6}, {"gb","game_uno",16,6,0,true,"b",-1},
+        {"s1","stool_wood",5,8}, {"w1","stool_wood",3,6},
+        {"n1","stool_wood",5,5}, {"e1","stool_wood",7,6},
+        {"s2","stool_wood",16,8}, {"w2","stool_wood",14,6},
+        {"n2","stool_wood",16,5}, {"e2","stool_wood",18,6}};
+    room.rebuildColliders();
+    const std::string a="game_uno/ga", b="game_uno/gb";
+    std::array<int,10> seq{};
+    auto send = [&](int role,const std::string& key,const char* op,int value,int64_t rev=0) {
+        auto packet=json::Value::object(), action=json::Value::object();
+        action.set("key",key);
+        action.set("op",op);
+        action.set("seq",++seq[role]);
+        action.set("value",value);
+        action.set("rev",rev);
+        action.set("color",0);
+        packet.set("table","");
+        packet.set("join",0);
+        packet.set("un",std::move(action));
+        host->receiveRoomMessage(packet,role);
+        host->receiveRoomMessage(packet,role);
+    };
+    auto view = [&](int role) {
+        const auto msg = json::parse(host->roomMessage(role).substr(1)).value();
+        return msg["un"];
+    };
+    for (int role=1;role<10;++role) {
+        loft::LoftPeerAvatar peer;
+        peer.name="Guest"+std::to_string(role);
+        if (role<=8) {
+            const auto pos = loft::sofaSeatWorldPos(items[role+3],0);
+            peer.x=pos.x; peer.y=pos.y; peer.sitting=true;
+        }
+        host->setLoftPeerAvatar(peer,role);
+    }
+    // Two guests can play separately against bots without the host joining.
+    send(1,a,"join",0);
+    send(5,b,"join",0);
+    CHECK(view(1)["key"].str()==a && view(5)["key"].str()==b);
+    CHECK(view(1)["state"]["hand"].items().size()==7);
+    CHECK(view(5)["state"]["hand"].items().size()==7);
+    CHECK(host->mode()==Screen::Mode::Explore);
+    // Spectators and idle seated players do not keep a match alive.
+    send(9,a,"join",-1);
+    const auto untouched = view(5)["state"].dump();
+    send(1,a,"leave",-2);
+    CHECK(view(9)["key"].str().empty());
+    CHECK(view(9)["tables"].items().size()==1);
+    CHECK(view(5)["state"].dump()==untouched);
+    send(1,a,"join",0);
+    CHECK(view(1)["key"].str()==a);
+    for (int role=1; role<=8; ++role) {
+        const int seat=(role-1)%4;
+        if (seat) send(role,role<=4 ? a : b,"join",seat);
+        const auto state=view(role)["state"];
+        CHECK(state["viewer"].asInt(-1)==seat);
+        CHECK(state["hand"].items().size()==7);
+    }
+    send(9,a,"join",-1);
+    CHECK(view(9)["state"]["viewer"].asInt(-2)==-1);
+    CHECK(view(9)["state"]["hand"].items().empty());
+    const auto first=view(1)["state"];
+    const auto other=view(5)["state"];
+    send(1+int(first["turn"].asInt()),a,"move",-1,first["rev"].asInt());
+    CHECK(view(1)["turn"].asInt()==1);
+    CHECK(view(5)["state"].dump()==other.dump());
+    host->setLoftPeerAvatar(std::nullopt,1);
+    const auto owners = view(2)["owners"].items();
+    CHECK(owners.size()==4 && owners.front().asInt()==-2);
+    items.erase(items.begin(),items.begin()+2);
+    room.rebuildColliders();
+    host->update(platform::nowMs()+500);
+    CHECK(view(2)["key"].str().empty());
+    CHECK(view(9)["key"].str().empty());
+    CHECK(view(5)["state"].dump()==other.dump());
+    for (int i=5;i<8;++i) send(i,b,"leave",-2);
+    CHECK(view(8)["key"].str()==b);
+    host->setLoftPeerAvatar(std::nullopt,8);
+    CHECK(view(5)["tables"].items().empty());
+}
+
+void testLoftRoomGames() {
+    ui::Fonts fonts;
+    using Screen = loft::LoftScreen;
+    {
+        auto host = std::make_unique<Screen>(fonts);
+        auto guest = std::make_unique<Screen>(fonts);
+        host->open("", "Host", false);
+        guest->open("", "Guest", false);
+        host->setMode(Screen::Mode::Explore);
+        auto& room = host->map();
+        room.placedItems() = {{"t", "table_wood", 11, 6},
+                              {"g", "game_poker", 12, 6, 0, true, "t", -1},
+                              {"tv", "tv_wall", 10, 1, 0, false, "", 1}};
+        room.rebuildColliders();
+        guest->setLoftGuestRoom(host->loftRoomPublicSnapshot());
+        uint64_t now = platform::nowMs() + 500;
+        guest->update(now);
+        CHECK(guest->isVisitingLoftRoom());
+        host->avatar().resetPosition(12.5f * 32, (room.height()-1.5f) * 32, loft::Facing::Up);
+        loft::LoftPeerAvatar peer;
+        peer.name = "Guest";
+        host->setLoftPeerAvatar(peer);
+        peer.name = "Host";
+        guest->setLoftPeerAvatar(peer);
+        auto packet = [](const Screen& from) { return json::parse(from.roomMessage().substr(1)).value(); };
+        auto sync = [&] {
+            host->receiveRoomMessage(packet(*guest));
+            guest->receiveRoomMessage(packet(*host));
+        };
+        sync();
+        ui::Image home;
+        home.w = home.h = 1;
+        home.px = {ui::rgba(255,0,0)};
+        host->setTvFrame(std::move(home));
+        const auto preview = host->roomHomePreview();
+        CHECK(preview.size() == 7201);
+        guest->receiveRoomPreview(preview);
+        CHECK(guest->roomHomePreview().empty());
+        CHECK(!guest->showsHomeOnTv());
+        for (int i = 0; i < 175; ++i) {
+            ui::NavInput nav;
+            nav.up = nav.upHeld = true;
+            nav.stickY = -1;
+            nav.nowMs = now += 17;
+            host->handleInput(nav);
+            guest->handleInput(nav);
+        }
+        host->handleInput(ui::NavInput{.accept=true});
+        guest->handleInput(ui::NavInput{.accept=true});
+        sync();
+        const auto state = packet(*host);
+        CHECK(state["view"]["rev"].asInt() == 1);
+        CHECK(state["view"]["hand"].items().size() == 2);
+        CHECK(!packet(*guest).has("view"));
+        for (int i = 0; i < 8; ++i) {
+            const auto v = packet(*host)["view"];
+            if (v["status"].str() == "Vitória!" || v["status"].str() == "Fim de jogo") break;
+            auto& actor = v["actions"].items().empty() ? host : guest;
+            actor->handleInput(ui::NavInput{.accept=true});
+            auto move = packet(*guest);
+            host->receiveRoomMessage(move);
+            host->receiveRoomMessage(move);
+            sync();
+            CHECK(packet(*host)["view"]["rev"].asInt() == v["rev"].asInt() + 1);
+        }
+        guest->handleInput(ui::NavInput{.back=true});
+        sync();
+        CHECK(packet(*host)["table"].str().empty());
+    }
+}
+
+void testLoftMatchIndicators() {
+    using Screen = loft::LoftScreen;
+    const auto path = "/tmp/psbox_loft_indicators_" + std::to_string(getpid()) + ".json";
+    std::remove(path.c_str());
+    ui::Fonts fonts;
+    auto screen = std::make_unique<Screen>(fonts);
+    screen->open(path,"Guest",false);
+    CHECK(screen->showMatchIndicators());
+    const auto snapshot = screen->loftRoomPublicSnapshot().dump();
+    screen->setMode(Screen::Mode::Settings);
+    for (int i=0; i<2; ++i) screen->handleInput(ui::NavInput{.down=true});
+    screen->handleInput(ui::NavInput{.accept=true});
+    CHECK(!screen->showMatchIndicators());
+    CHECK(screen->loftRoomPublicSnapshot().dump() == snapshot);
+    screen->close();
+    screen->open(path,"Guest",false);
+    CHECK(!screen->showMatchIndicators());
+    screen->setMode(Screen::Mode::Settings);
+    screen->handlePointer(960,458,true);
+    CHECK(screen->showMatchIndicators());
+    screen->close();
+    std::remove(path.c_str());
+}
+
+void testLoftGuestTvBroadcast() {
+    using Screen = loft::LoftScreen;
+    ui::Fonts fonts;
+    auto host = std::make_unique<Screen>(fonts);
+    auto guest = std::make_unique<Screen>(fonts);
+    host->open("", "Host", false);
+    guest->open("", "Guest", false);
+    host->map().placedItems() = {{"tv_wall","tv_wall",10,1,0,false,"",1},
+                                 {"sofa","sofa",10,6,0,false,"",-1}};
+    guest->setLoftGuestRoom(host->loftRoomPublicSnapshot());
+    auto now = platform::nowMs()+500;
+    guest->update(now);
+    guest->update(now+=500);
+    CHECK(guest->isVisitingLoftRoom());
+    auto accept = [&] { guest->handleInput(ui::NavInput{.accept=true}); };
+    for (int i=0; i<180; ++i) {
+        ui::NavInput walk{};
+        walk.up = walk.upHeld = true;
+        walk.stickY = -1;
+        walk.nowMs = now+=17;
+        guest->handleInput(walk);
+    }
+    accept();
+    CHECK(guest->visualLoftAvatar().isSitting());
+    int watches = 0;
+    guest->onWatchLoftTv = [&]{ ++watches; };
+    auto state = host->loftTvState();
+    CHECK(guest->setLoftGuestTvState(state));
+    accept();
+    accept();
+    CHECK(watches==0);
+    CHECK(guest->activeToast()==loft::loftText("O host ainda não iniciou a transmissão"));
+    state.set("broadcasting",true);
+    CHECK(guest->setLoftGuestTvState(state));
+    accept();
+    CHECK(watches==0);
+    accept();
+    CHECK(watches==1);
+    state.set("broadcasting",false);
+    CHECK(guest->setLoftGuestTvState(state));
+    CHECK(!guest->guestBroadcastActive());
+    accept();
+    accept();
+    CHECK(watches==1);
+    CHECK(guest->visualLoftAvatar().isSitting());
+}
+
+void testLoftSharedHeader() {
+    ui::Fonts fonts;
+    auto screen = std::make_unique<loft::LoftScreen>(fonts);
+    screen->open("", "Host", true);
+    CHECK(screen->loftHeaderNames() == "Host");
+    loft::LoftPeerAvatar peer;
+    peer.name = "Guest";
+    screen->setLoftPeerAvatar(peer);
+    const auto hostHeader = screen->loftHeaderNames();
+    CHECK(hostHeader == "Host · Guest");
+    screen->clearLoftPeerAvatar();
+    CHECK(screen->loftHeaderNames() == "Host");
+
+    screen->open("", "Guest", true);
+    auto room = json::Value::object();
+    room.set("placements", json::Value::array());
+    screen->setLoftGuestRoom(room);
+    screen->update(platform::nowMs() + 500);
+    CHECK(screen->isVisitingLoftRoom());
+    peer.name = "Host";
+    screen->setLoftPeerAvatar(peer);
+    CHECK(screen->loftHeaderNames() == hostHeader);
+    room.set("gamertag", "Old name");
+    screen->setLoftGuestRoom(room);
+    CHECK(screen->loftHeaderNames() == hostHeader);
+    screen->clearLoftPeerAvatar();
+    CHECK(screen->loftHeaderNames() == "Old name · Guest");
+    screen->setLoftGuestRoom({});
+    CHECK(screen->loftHeaderNames() == "Guest");
 }
 
 void testRackConsoleAndKartCartridge() {
@@ -7138,6 +7630,11 @@ void testLoftPresenceTelemetryHelpers() {
 
     app::LoftPresenceMeta idle{"PS5", "ultimate", false, ""};
     const json::Value idleJson = app::buildLoftPresencePayload(idle);
+    CHECK(idleJson.has("objectActivity") && idleJson["objectActivity"].str().empty());
+    auto playing = idle;
+    playing.objectActivity = "uno";
+    CHECK(playing != idle);
+    CHECK(app::buildLoftPresencePayload(playing)["objectActivity"].str() == "uno");
     CHECK(idleJson["platform"].str() == "PS5");
     CHECK(idleJson["subscription"].str() == "ultimate");
     CHECK(!idleJson.has("activity"));
@@ -9439,6 +9936,14 @@ void runLoftTests() {
     testOnlineLoftProjection();
     testOnlineLoftHardeningAndMinigames();
     testLoftMapCore();
+    testLoftUnoRoom();
+    testLoftUnoTableSeats();
+    testLoftRoomDeltas();
+    testLoftUnoIndependentTables();
+    testLoftRoomGames();
+    testLoftMatchIndicators();
+    testLoftGuestTvBroadcast();
+    testLoftSharedHeader();
     testRackConsoleAndKartCartridge();
     testLoftEconomyAndPersistence();
     testLoftPerColorOutfitEconomy();
