@@ -745,8 +745,8 @@ int desktopSelftest(const std::string& dir) {
             chooseSupport.accept = true;
             const auto supportEvent = ui.handle(chooseSupport);
             check(supportEvent.action == ui::Action::None &&
-                      ui.loftScreen()->tcgUi().supportAmountMinor() == 100,
-                  "Support banner opens the amount selector at R$ 1 without a checkout");
+                      ui.loftScreen()->tcgUi().supportAmountMinor() == 1000,
+                  "Support banner opens the amount selector at R$ 10 without a checkout");
             auto consoleCaps = caps;
             consoleCaps.console = true;
             consoleCaps.openUrl = false;
