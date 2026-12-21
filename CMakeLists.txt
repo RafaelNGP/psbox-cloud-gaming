@@ -16,8 +16,13 @@ option(XCLOUD_PS5 "Build for the PS5 (payload SDK)" OFF)
 option(XC_TARGET_PS4 "Build for the PS4 (OpenOrbis)" OFF)
 include(cmake/platform.cmake)
 
-if(ANDROID AND CMAKE_SIZEOF_VOID_P EQUAL 8)
-    add_link_options("-Wl,-z,max-page-size=16384")
+if(ANDROID)
+    set(CMAKE_C_VISIBILITY_PRESET hidden)
+    set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+    set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
+    if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+        add_link_options("-Wl,-z,max-page-size=16384")
+    endif()
 endif()
 
 
@@ -543,7 +548,10 @@ if(XC_DESKTOP_APP)
             jnigraphics
             vulkan
         )
-        target_link_options(psbox PRIVATE "-Wl,-Bsymbolic")
+        target_link_options(psbox PRIVATE
+            "-Wl,-Bsymbolic"
+            "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/cmake/android_libmain.map"
+        )
     else()
         # WIN32: a GUI app on Windows (SDL_main.h gives it its entry point).
         add_executable(psbox WIN32

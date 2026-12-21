@@ -378,7 +378,13 @@ jobs:
 
       - name: Verify 16 KB Page Alignment
         run: |
-          unzip -q android/app/build/outputs/apk/debug/app-debug.apk "lib/*/*.so" -d /tmp/apk-libs
+          apk="android/app/build/outputs/apk/debug/app-debug.apk"
+          zipalign_bin=$(ls -1 "$ANDROID_SDK_ROOT"/build-tools/*/zipalign 2>/dev/null | sort -V | tail -n1)
+          if [ -x "$zipalign_bin" ]; then
+            echo "Verifying APK zipalign 16 KB page alignment with $zipalign_bin"
+            "$zipalign_bin" -c -P 16 -v 4 "$apk" | grep -E '\.so|Verification'
+          fi
+          unzip -q "$apk" "lib/*/*.so" -d /tmp/apk-libs
           for so in /tmp/apk-libs/lib/arm64-v8a/*.so /tmp/apk-libs/lib/x86_64/*.so; do
             aligns=$(readelf -l -W "$so" | awk '/^[[:space:]]*LOAD[[:space:]]/ {print $NF}')
             if [ -z "$aligns" ]; then
@@ -394,6 +400,13 @@ jobs:
             done
           done
           echo "All 64-bit shared libraries in APK are 16 KB page-aligned."
+          for sym in SDL_main Java_com_rafaelngp_psbox_MainActivity_setWatchdogSuspended Java_com_rafaelngp_psbox_SmartGlassActivity_nativeSetSecondaryAttached; do
+            if ! nm -D --defined-only /tmp/apk-libs/lib/arm64-v8a/libmain.so | grep -q " $sym$"; then
+              echo "::error::Missing required exported JNI/entry symbol $sym in libmain.so"
+              exit 1
+            fi
+          done
+          echo "All required JNI/entry symbols are exported in libmain.so."
 
       - name: Upload Android APK Artifact
         uses: actions/upload-artifact@v7

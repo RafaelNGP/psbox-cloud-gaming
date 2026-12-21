@@ -1,0 +1,7 @@
+{
+  global:
+    SDL_main;
+    Java_com_rafaelngp_psbox_*;
+  local:
+    *;
+};

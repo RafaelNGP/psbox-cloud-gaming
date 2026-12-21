@@ -28,6 +28,9 @@
 #include <cstring>
 #include <deque>
 #include <utility>
+#if defined(__ANDROID__)
+#include <unistd.h>
+#endif
 
 namespace xc::display {
 
@@ -39,7 +42,11 @@ enum class Kind { None, Menu, Video };
 struct Frame {
     Kind kind = Kind::None;
     std::vector<uint32_t> rgba;    // Menu: kWidth x kHeight, 0xAABBGGRR
-    std::vector<uint8_t> y, u, v;  // Video: the planes, rows packed
+    std::vector<uint8_t> y, u, v;  // Video: the planes, rows packed (heap fallback)
+    int gpuSlotId = -1;            // Permanent Vulkan direct-staging slot id (0..2), swapped with Frame
+    bool inGpuSlot = false;        // Video: planes written directly into g_gpuSlotPtrs[gpuSlotId]
+    size_t gpuUOffset = 0;         // Byte offset of U (or interleaved UV) plane in the GPU slot
+    size_t gpuVOffset = 0;         // Byte offset of V plane in the GPU slot (planar YUV420)
     bool nv12 = false;             // Video: u holds the interleaved UV plane (the Vulkan path)
     bool nv21 = false;             // Video: u holds the interleaved VU plane (the Vulkan path)
     int width = 0, height = 0;     // Video
@@ -93,6 +100,48 @@ std::mutex g_mailboxMutex;
 std::condition_variable g_mailboxCv;
 Frame g_mailbox;  // the newest picture handed over
 bool g_mailboxFull = false;
+
+// 3-slot Vulkan direct staging (eliminates CPU copy #2 on Vulkan video streaming).
+// Allocated lazily on the main thread when the first video frame arrives; freed on shutdown().
+std::atomic<bool> g_gpuSlotsReady{false};
+bool g_gpuSlotsTried = false;  // main thread only
+uint8_t* g_gpuSlotPtrs[3] = {nullptr, nullptr, nullptr};
+size_t g_gpuSlotBytes = 0;
+
+void initFrameSlotIds() {
+    g_back.gpuSlotId = 0;
+    g_mailbox.gpuSlotId = 1;
+    g_front.gpuSlotId = 2;
+}
+
+void ensureGpuVideoSlotsMain(int width, int height) {
+    if (g_gpuSlotsTried || !gpu::ready()) return;
+    g_gpuSlotsTried = true;
+    const size_t frameNeed =
+        width > 0 && height > 0 ? static_cast<size_t>(width) * height * 3 / 2 + 4096 : 0;
+    size_t targetBytes = static_cast<size_t>(2560) * 1440 * 3 / 2 + 4096;  // ~5.5 MB (covers up to 1440p)
+#if defined(__ANDROID__)
+    const long pages = ::sysconf(_SC_PHYS_PAGES);
+    const long pageSize = ::sysconf(_SC_PAGE_SIZE);
+    if (pages > 0 && pageSize > 0) {
+        const uint64_t totalBytes = static_cast<uint64_t>(pages) * static_cast<uint64_t>(pageSize);
+        if (totalBytes < 3500ULL * 1024ULL * 1024ULL) {
+            targetBytes = static_cast<size_t>(1920) * 1088 * 3 / 2 + 4096;  // ~3.1 MB on < 3.5 GB devices
+        }
+    }
+#endif
+    const size_t allocBytes = std::max(targetBytes, frameNeed);
+    uint8_t* ptrs[3] = {nullptr, nullptr, nullptr};
+    if (gpu::videoSlots3(allocBytes, ptrs)) {
+        g_gpuSlotPtrs[0] = ptrs[0];
+        g_gpuSlotPtrs[1] = ptrs[1];
+        g_gpuSlotPtrs[2] = ptrs[2];
+        g_gpuSlotBytes = allocBytes;
+        g_gpuSlotsReady.store(true, std::memory_order_release);
+        XC_LOGI("display: Vulkan 3-slot direct video staging enabled (%.1f MB x 3)",
+                static_cast<double>(allocBytes) / (1024.0 * 1024.0));
+    }
+}
 uint64_t g_handed = 0;
 std::atomic<uint64_t> g_lastHanded{0};
 // readBackRgb() from another thread (the video thread's screenshots): asked
@@ -244,10 +293,20 @@ bool drawGpuFront() {
         constexpr bool kWaitSwapchain = true;
 #endif
         int cw = (g_front.width + 1) / 2;
-        bool drawn = g_front.nv12 ? gpu::drawNv12(g_front.y.data(), g_front.u.data(), g_front.width, cw * 2,
-                                                  g_front.width, g_front.height, kWaitSwapchain, g_front.nv21)
-                                  : gpu::drawYuv420(g_front.y.data(), g_front.u.data(), g_front.v.data(), g_front.width,
-                                                    cw, cw, g_front.width, g_front.height, kWaitSwapchain);
+        bool drawn = false;
+        if (g_front.inGpuSlot && g_front.gpuSlotId >= 0 && g_gpuSlotsReady.load(std::memory_order_relaxed)) {
+            const uint8_t* base = g_gpuSlotPtrs[g_front.gpuSlotId];
+            drawn = g_front.nv12
+                        ? gpu::drawNv12(base, base + g_front.gpuUOffset, g_front.width, cw * 2,
+                                        g_front.width, g_front.height, kWaitSwapchain, g_front.nv21)
+                        : gpu::drawYuv420(base, base + g_front.gpuUOffset, base + g_front.gpuVOffset,
+                                          g_front.width, cw, cw, g_front.width, g_front.height, kWaitSwapchain);
+        } else {
+            drawn = g_front.nv12 ? gpu::drawNv12(g_front.y.data(), g_front.u.data(), g_front.width, cw * 2,
+                                                 g_front.width, g_front.height, kWaitSwapchain, g_front.nv21)
+                                 : gpu::drawYuv420(g_front.y.data(), g_front.u.data(), g_front.v.data(), g_front.width,
+                                                   cw, cw, g_front.width, g_front.height, kWaitSwapchain);
+        }
         if (!drawn) return false;
     } else {
         return false;
@@ -330,6 +389,7 @@ bool init(bool preferGpu) {
             gpu::setPresentWait(false);
             gpu::setMailbox(g_lowLatencyPresent);
             if (wsi.getInstanceProcAddr && exts && gpu::init(wsi)) {
+                initFrameSlotIds();
                 XC_LOGI("display: SDL %d.%d.%d, video driver %s, renderer vulkan%s",
                         SDL_VERSIONNUM_MAJOR(SDL_GetVersion()), SDL_VERSIONNUM_MINOR(SDL_GetVersion()),
                         SDL_VERSIONNUM_MICRO(SDL_GetVersion()), SDL_GetCurrentVideoDriver(),
@@ -378,16 +438,25 @@ bool init(bool preferGpu) {
 
 void shutdown() {
     if (!g_window) return;
-    gpu::shutdown();
+    {
+        std::lock_guard<std::recursive_mutex> frameLock(g_frameMutex);
+        std::lock_guard<std::mutex> mailLock(g_mailboxMutex);
+        g_gpuSlotsReady.store(false, std::memory_order_release);
+        g_gpuSlotsTried = false;
+        g_gpuSlotPtrs[0] = g_gpuSlotPtrs[1] = g_gpuSlotPtrs[2] = nullptr;
+        g_gpuSlotBytes = 0;
+        g_front = Frame{};
+        g_back = Frame{};
+        g_mailbox = Frame{};
+        initFrameSlotIds();
+        gpu::shutdown();
+    }
     for (SDL_Texture** t : {&g_uiTex, &g_videoTex, &g_overlayTex, &g_readTex})
         if (*t) SDL_DestroyTexture(*t), *t = nullptr;
     if (g_renderer) SDL_DestroyRenderer(g_renderer), g_renderer = nullptr;
     SDL_DestroyWindow(g_window);
     g_window = nullptr;
     g_shown = false;
-    g_front = Frame{};
-    g_back = Frame{};
-    g_mailbox = Frame{};
     g_mailboxFull = false;
     g_frontPending = g_overlayPending = false;
     g_uiW = g_uiH = g_videoW = g_videoH = g_overlayW = g_overlayH = 0;
@@ -398,6 +467,7 @@ void drawRgba(const uint32_t* pixels, int w, int h) {
     const int uw = w > 0 ? w : static_cast<int>(kWidth);
     const int uh = h > 0 ? h : static_cast<int>(kHeight);
     g_back.kind = Kind::Menu;
+    g_back.inGpuSlot = false;
     g_back.width = uw;
     g_back.height = uh;
     g_back.rgba.assign(pixels, pixels + static_cast<size_t>(uw) * uh);
@@ -405,7 +475,7 @@ void drawRgba(const uint32_t* pixels, int w, int h) {
 
 bool videoSlots(size_t, uint8_t* out[2]) {
     out[0] = out[1] = nullptr;
-    return false;  // no hardware decoder writes into the display here
+    return false;  // display_sdl manages its own 3-slot Vulkan staging internally
 }
 void waitVideoSlot(const uint8_t*) {}
 
@@ -417,6 +487,34 @@ bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV,
     g_back.width = width, g_back.height = height;
     g_back.nv21 = isNv21;
     const size_t yBytes = static_cast<size_t>(width) * height;
+    const size_t row = static_cast<size_t>(cw) * 2;
+    const size_t uvBytes = row * ch;
+    const bool useGpu = gpu::ready();
+    g_back.nv12 = useGpu;
+    if (useGpu && g_gpuSlotsReady.load(std::memory_order_acquire) && g_back.gpuSlotId >= 0) {
+        const size_t uvOff = (yBytes + 63u) & ~size_t(63u);
+        if (uvOff + uvBytes <= g_gpuSlotBytes) {
+            uint8_t* dst = g_gpuSlotPtrs[g_back.gpuSlotId];
+            if (strideY == width) {
+                std::memcpy(dst, y, yBytes);
+            } else {
+                for (int r = 0; r < height; ++r)
+                    std::memcpy(dst + static_cast<size_t>(r) * width, y + static_cast<size_t>(r) * strideY, width);
+            }
+            uint8_t* dstUv = dst + uvOff;
+            if (static_cast<size_t>(strideUV) == row) {
+                std::memcpy(dstUv, uv, uvBytes);
+            } else {
+                for (int r = 0; r < ch; ++r)
+                    std::memcpy(dstUv + static_cast<size_t>(r) * row, uv + static_cast<size_t>(r) * strideUV, row);
+            }
+            g_back.inGpuSlot = true;
+            g_back.gpuUOffset = uvOff;
+            g_back.gpuVOffset = 0;
+            return true;
+        }
+    }
+    g_back.inGpuSlot = false;
     g_back.y.resize(yBytes);
     if (strideY == width) {
         std::memcpy(g_back.y.data(), y, yBytes);
@@ -426,10 +524,7 @@ bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV,
     }
     // The Vulkan path takes the UV plane as it is (a hardware decoder's
     // NV12/NV21); SDL_Renderer's IYUV texture needs it split.
-    g_back.nv12 = gpu::ready();
     if (g_back.nv12) {
-        const size_t row = static_cast<size_t>(cw) * 2;
-        const size_t uvBytes = row * ch;
         g_back.u.resize(uvBytes);
         if (static_cast<size_t>(strideUV) == row) {
             std::memcpy(g_back.u.data(), uv, uvBytes);
@@ -468,6 +563,35 @@ bool drawYuv420(const uint8_t* y, const uint8_t* u, const uint8_t* v, int stride
     g_back.width = width, g_back.height = height;
     const size_t yBytes = static_cast<size_t>(width) * height;
     const size_t uvBytes = static_cast<size_t>(cw) * ch;
+    if (gpu::ready() && g_gpuSlotsReady.load(std::memory_order_acquire) && g_back.gpuSlotId >= 0) {
+        const size_t uOff = (yBytes + 63u) & ~size_t(63u);
+        const size_t vOff = (uOff + uvBytes + 63u) & ~size_t(63u);
+        if (vOff + uvBytes <= g_gpuSlotBytes) {
+            uint8_t* dst = g_gpuSlotPtrs[g_back.gpuSlotId];
+            if (strideY == width) {
+                std::memcpy(dst, y, yBytes);
+            } else {
+                for (int r = 0; r < height; ++r)
+                    std::memcpy(dst + static_cast<size_t>(r) * width, y + static_cast<size_t>(r) * strideY, width);
+            }
+            uint8_t* dstU = dst + uOff;
+            uint8_t* dstV = dst + vOff;
+            if (strideU == cw && strideV == cw) {
+                std::memcpy(dstU, u, uvBytes);
+                std::memcpy(dstV, v, uvBytes);
+            } else {
+                for (int r = 0; r < ch; ++r) {
+                    std::memcpy(dstU + static_cast<size_t>(r) * cw, u + static_cast<size_t>(r) * strideU, cw);
+                    std::memcpy(dstV + static_cast<size_t>(r) * cw, v + static_cast<size_t>(r) * strideV, cw);
+                }
+            }
+            g_back.inGpuSlot = true;
+            g_back.gpuUOffset = uOff;
+            g_back.gpuVOffset = vOff;
+            return true;
+        }
+    }
+    g_back.inGpuSlot = false;
     g_back.y.resize(yBytes);
     g_back.u.resize(uvBytes);
     g_back.v.resize(uvBytes);
@@ -534,13 +658,27 @@ void pump() {
         }
     }
     if (gpu::ready()) pollShown();
+    bool wantSwap = false;
     {
         std::lock_guard<std::mutex> lock(g_mailboxMutex);
-        if (g_mailboxFull) {
-            std::swap(g_front, g_mailbox);
-            g_mailboxFull = false;
-            g_frontPending = true;
+        wantSwap = g_mailboxFull;
+    }
+    if (wantSwap) {
+        bool slotIdle = true;
+        if (g_front.inGpuSlot && g_front.gpuSlotId >= 0 && g_gpuSlotsReady.load(std::memory_order_relaxed)) {
+            slotIdle = gpu::waitVideoSlotReady(g_gpuSlotPtrs[g_front.gpuSlotId]);
         }
+        if (slotIdle) {
+            std::lock_guard<std::mutex> lock(g_mailboxMutex);
+            if (g_mailboxFull) {
+                std::swap(g_front, g_mailbox);
+                g_mailboxFull = false;
+                g_frontPending = true;
+            }
+        }
+    }
+    if (g_front.kind == Kind::Video && !g_gpuSlotsTried && gpu::ready()) {
+        ensureGpuVideoSlotsMain(g_front.width, g_front.height);
     }
     serveReadBack();
     {

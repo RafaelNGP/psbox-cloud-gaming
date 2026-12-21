@@ -167,9 +167,10 @@ struct State {
     Buffer staging;         // this frame's planes or canvas
     Buffer overlayStaging;  // the overlay, when it changed
     Buffer readback;
-    // The hardware decoder's pictures (videoSlots()), used in turn: the slot
-    // the frame being recorded reads, and the one the frame in flight does.
-    Buffer videoSlot[2];
+    // The decoder's pictures (videoSlots() / videoSlots3()), used in turn: the slot
+    // the frame being recorded reads, the one in flight, and (on SDL) the mailbox slot.
+    static constexpr int kMaxVideoSlots = 3;
+    Buffer videoSlot[kMaxVideoSlots];
     int recordingSlot = -1, inflightSlot = -1;
 
     // The frame being drawn: acquired image, recorded command buffer.
@@ -682,7 +683,7 @@ bool createBuffer(Buffer& b, size_t size, VkBufferUsageFlags usage) {
 
 // The video slot holding p, or -1.
 int slotOf(const uint8_t* p) {
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < State::kMaxVideoSlots; ++i) {
         const Buffer& b = g.videoSlot[i];
         if (b.map && p >= b.map && p < b.map + b.size) return i;
     }
@@ -1478,6 +1479,7 @@ void shutdown() {
                            &g.upscaled, &g.overlay})
             destroyImage(*img);
         for (Buffer* buf : {&g.staging, &g.overlayStaging, &g.readback}) destroyBuffer(*buf);
+        for (Buffer& slot : g.videoSlot) destroyBuffer(slot);
         if (g.descriptors && vkDestroyDescriptorPool) vkDestroyDescriptorPool(g.device, g.descriptors, nullptr);
         for (Pipeline* p : {&g.yuv, &g.nv12, &g.nv21, &g.nv12Direct, &g.easu, &g.rcas, &g.a4kD2s}) destroyPipeline(*p);
         for (int i = 0; i < 4; ++i) {
@@ -1509,7 +1511,8 @@ bool ready() { return g.ready; }
 bool videoSlots(size_t bytes, uint8_t* out[2]) {
     out[0] = out[1] = nullptr;
     if (!g.ready) return false;
-    for (Buffer& b : g.videoSlot) {
+    for (int i = 0; i < 2; ++i) {
+        Buffer& b = g.videoSlot[i];
         // Made once, kept for the app's life: a decoder holds their addresses.
         if (b.map && b.size >= bytes) continue;
         if (b.map) return false;  // smaller than asked: not remade under a decoder
@@ -1523,15 +1526,39 @@ bool videoSlots(size_t bytes, uint8_t* out[2]) {
     return true;
 }
 
-void waitVideoSlot(const uint8_t* p) {
+bool videoSlots3(size_t bytes, uint8_t* out[3]) {
+    out[0] = out[1] = out[2] = nullptr;
+    if (!g.ready) return false;
+    for (int i = 0; i < 3; ++i) {
+        Buffer& b = g.videoSlot[i];
+        if (b.map && b.size >= bytes) continue;
+        if (b.map) return false;
+        if (!createBuffer(b, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) {
+            XC_LOGW("gpu: no 3-slot video buffer of %zu bytes (slot %d)", bytes, i);
+            return false;
+        }
+    }
+    out[0] = g.videoSlot[0].map;
+    out[1] = g.videoSlot[1].map;
+    out[2] = g.videoSlot[2].map;
+    return true;
+}
+
+bool waitVideoSlotReady(const uint8_t* p) {
     const int slot = slotOf(p);
-    if (slot < 0 || !g.fencePending || g.inflightSlot != slot) return;
+    if (slot < 0 || !g.fencePending || g.inflightSlot != slot) return true;
     // The frame in flight still copies from this slot (frames came at once):
     // its GPU work first, bounded as in beginFrame().
     if (vkWaitForFences(g.device, 1, &g.fence, VK_TRUE, kGpuWaitNs) == VK_SUCCESS) {
         g.fencePending = false;
         g.inflightSlot = -1;
+        return true;
     }
+    return false;
+}
+
+void waitVideoSlot(const uint8_t* p) {
+    (void)waitVideoSlotReady(p);
 }
 
 bool drawYuv420(const uint8_t* y, const uint8_t* u, const uint8_t* v, int strideY, int strideU, int strideV,
@@ -1539,15 +1566,26 @@ bool drawYuv420(const uint8_t* y, const uint8_t* u, const uint8_t* v, int stride
     if (width <= 0 || height <= 0) return false;
     size_t ySize = static_cast<size_t>(strideY) * height, cSize = static_cast<size_t>(strideU) * ((height + 1) / 2);
     size_t vSize = static_cast<size_t>(strideV) * ((height + 1) / 2);
-    if (ySize + cSize + vSize > g.staging.size) return false;
+    const int slot = slotOf(y);
+    const bool fromSlot = (slot >= 0 && slotOf(y + ySize - 1) == slot && slotOf(u) == slot &&
+                           slotOf(u + cSize - 1) == slot && slotOf(v) == slot && slotOf(v + vSize - 1) == slot);
+    if (!fromSlot && ySize + cSize + vSize > g.staging.size) return false;
     if (!beginFrame(wait)) return false;
     if (!videoImages(static_cast<uint32_t>(width), static_cast<uint32_t>(height))) return false;
-    std::memcpy(g.staging.map, y, ySize);
-    std::memcpy(g.staging.map + ySize, u, cSize);
-    std::memcpy(g.staging.map + ySize + cSize, v, vSize);
-    copyToImage(g.staging, 0, static_cast<uint32_t>(strideY), g.luma);
-    copyToImage(g.staging, ySize, static_cast<uint32_t>(strideU), g.chromaU);
-    copyToImage(g.staging, ySize + cSize, static_cast<uint32_t>(strideV), g.chromaV);
+    if (fromSlot) {
+        const Buffer& b = g.videoSlot[slot];
+        copyToImage(b, static_cast<size_t>(y - b.map), static_cast<uint32_t>(strideY), g.luma);
+        copyToImage(b, static_cast<size_t>(u - b.map), static_cast<uint32_t>(strideU), g.chromaU);
+        copyToImage(b, static_cast<size_t>(v - b.map), static_cast<uint32_t>(strideV), g.chromaV);
+        g.recordingSlot = slot;
+    } else {
+        std::memcpy(g.staging.map, y, ySize);
+        std::memcpy(g.staging.map + ySize, u, cSize);
+        std::memcpy(g.staging.map + ySize + cSize, v, vSize);
+        copyToImage(g.staging, 0, static_cast<uint32_t>(strideY), g.luma);
+        copyToImage(g.staging, ySize, static_cast<uint32_t>(strideU), g.chromaU);
+        copyToImage(g.staging, ySize + cSize, static_cast<uint32_t>(strideV), g.chromaV);
+    }
     bool overlay = false;
     recordOverlay(overlay);
     barrier(g.rgb.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
@@ -1576,13 +1614,14 @@ bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV,
     if (!y || !uv || width <= 0 || height <= 0 || strideY < width || strideUV < width) return false;
     size_t ySize = static_cast<size_t>(strideY) * height;
     size_t uvSize = static_cast<size_t>(strideUV) * ((height + 1) / 2);
-    if (ySize + uvSize > g.staging.size) return false;
+    const int slot = slotOf(y);
+    const bool fromSlot = (slot >= 0 && slotOf(uv + uvSize - 1) == slot && slotOf(y + ySize - 1) == slot);
+    if (!fromSlot && ySize + uvSize > g.staging.size) return false;
     if (!beginFrame(wait)) return false;
     if (!videoImages(static_cast<uint32_t>(width), static_cast<uint32_t>(height))) return false;
-    // A picture the hardware decoder wrote into a video slot is copied to
+    // A picture the decoder wrote into a video slot is copied to
     // the images from there: no CPU copy.
-    const int slot = slotOf(y);
-    if (slot >= 0 && slotOf(uv + uvSize - 1) == slot && slotOf(y + ySize - 1) == slot) {
+    if (fromSlot) {
         const Buffer& b = g.videoSlot[slot];
         copyToImage(b, static_cast<size_t>(y - b.map), static_cast<uint32_t>(strideY), g.luma);
         copyToImage(b, static_cast<size_t>(uv - b.map), static_cast<uint32_t>(strideUV / 2), g.chromaUV);
