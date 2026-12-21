@@ -7465,6 +7465,10 @@ void testOnlineLoftHardeningAndMinigames() {
     CHECK(room->tcgUi().activeNotice() == loft::tcg::tcgText("Checkout aberto no navegador! O Gold cairá automaticamente após a confirmação."));
     app.notifyLoftSupportBrowserResult(false);
     CHECK(room->tcgUi().activeNotice() == loft::tcg::tcgText("Não foi possível abrir o navegador externo."));
+    if (room->tcgUi().supportQrOpen()) {
+        app.handle(ui::NavInput{.back = true}); // Close the browser+QR watcher before reopening
+        CHECK(!room->tcgUi().supportQrOpen());
+    }
 
     auto consoleCaps = desktopCaps;
     consoleCaps.console = true;
@@ -9057,6 +9061,7 @@ void testLoftStartMenuSupportProject() {
     CHECK(loft.tcgUi().screen() == loft::tcg::TcgScreen::MainMenu);
     CHECK(loft.tcgUi().isSupportOnly());
     CHECK(loft.tcgUi().supportAmountOpen());
+    CHECK(loft.tcgUi().supportAmountMinor() == 1000); // Default R$ 10 (Popular)
     CHECK(!loft.tcgUi().isQuickAlbumOnly());
 
     loft.render(canvas, 1600);
@@ -9065,12 +9070,12 @@ void testLoftStartMenuSupportProject() {
         writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/loft_9_support_modal.ppm");
     }
 
-    // Adjusting amount works; Esc/Back exits directly to Explore without TCG lobby/Deck/Album
+    // Adjusting amount works (+R$ 5 step -> 1500); Esc/Back exits directly to Explore without TCG lobby/Deck/Album
     {
         ui::NavInput right{};
         right.right = true;
         loft.handleInput(right);
-        CHECK(loft.tcgUi().supportAmountMinor() == 200);
+        CHECK(loft.tcgUi().supportAmountMinor() == 1500);
 
         ui::NavInput back{};
         back.back = true;
@@ -9079,12 +9084,21 @@ void testLoftStartMenuSupportProject() {
         CHECK(loft.mode() == loft::LoftScreen::Mode::Explore);
     }
 
-    // 2. Mouse/pointer click on StartMenu row 6 opens "Apoiar o Projeto", and Voltar button returns to Explore
+    // 2. Mouse/pointer click on StartMenu row 6 opens "Apoiar o Projeto", preset cards work, and Voltar returns to Explore
     loft.setMode(loft::LoftScreen::Mode::StartMenu);
     CHECK(loft.handlePointer(1680, 110 + 48 + 6 * 52 + 24, true, 0));
     CHECK(loft.mode() == loft::LoftScreen::Mode::TcgGame);
     CHECK(loft.tcgUi().isSupportOnly() && loft.tcgUi().supportAmountOpen());
-    CHECK(loft.handlePointer(795, 688, true, 0)); // kSupportCancel ("Voltar")
+    CHECK(loft.handlePointer(640, 420, true, 0)); // Preset 0 (R$ 5)
+    CHECK(loft.tcgUi().supportAmountMinor() == 500);
+    CHECK(loft.handlePointer(1060, 420, true, 0)); // Preset 2 (R$ 25)
+    CHECK(loft.tcgUi().supportAmountMinor() == 2500);
+    // Also render cleanly in English (rounded local currency, zero ugly decimals)
+    ui::setLanguage(ui::Language::English);
+    loft.render(canvas, 1650);
+    CHECK(canvasVaried(canvas));
+    ui::setLanguage(ui::Language::PortugueseBR);
+    CHECK(loft.handlePointer(720, 770, true, 0)); // kSupportCancel ("Voltar")
     CHECK(loft.mode() == loft::LoftScreen::Mode::Explore);
 
     // 3. Clicking outside the support modal also returns directly to Explore
@@ -9093,14 +9107,22 @@ void testLoftStartMenuSupportProject() {
     CHECK(loft.handlePointer(200, 200, true, 0));
     CHECK(loft.mode() == loft::LoftScreen::Mode::Explore);
 
-    // 4. Confirming checkout -> QR Code overlay -> closing QR returns directly to Explore
+    // 4. Confirming checkout -> browser auto-open + QR Code overlay -> auto-confirmation celebration -> Continue
     loft.openSupportProject();
-    CHECK(loft.handlePointer(1125, 688, true, 0)); // kSupportConfirm
+    CHECK(loft.handlePointer(1170, 770, true, 0)); // kSupportConfirm
     CHECK(loft.tcgUi().consumeSupportRequest());
-    loft.tcgUi().showSupportQr("https://checkout.stripe.com/c/pay/cs_test_support");
+    const int baseGold = loft.map().wallet().gold;
+    loft.tcgUi().showSupportQr("https://checkout.stripe.com/c/pay/cs_test_support", true);
     CHECK(loft.tcgUi().supportQrOpen());
+    CHECK(!loft.tcgUi().supportConfirmed());
+    loft.render(canvas, 1700);
     CHECK(loft.mode() == loft::LoftScreen::Mode::TcgGame);
-    CHECK(loft.handlePointer(535, 797, true, 0)); // kSupportQrClose ("Voltar")
+    // Simulate Stripe webhook crediting +1000 Gold arriving via 4s poll
+    loft.tcgUi().syncExternalGold(baseGold + 1000);
+    CHECK(loft.tcgUi().supportConfirmed());
+    CHECK(loft.tcgUi().supportConfirmedDelta() == 1000);
+    loft.render(canvas, 1750);
+    CHECK(loft.handlePointer(960, 734, true, 0)); // kSupportConfirmedClose ("Continuar")
     CHECK(!loft.tcgUi().supportQrOpen());
     CHECK(loft.mode() == loft::LoftScreen::Mode::Explore);
 
@@ -10050,15 +10072,19 @@ void testLoftSupportWriterReentrancy() {
     CHECK(supportCalls == 1);
     CHECK(openEv.action == ui::Action::OpenUrl);
     CHECK(openEv.url == "https://checkout.stripe.com/c/pay/cs_reentry_738");
+    // Desktop v2 keeps QR + live confirmation watcher visible alongside auto-opened browser
+    CHECK(room->tcgUi().supportQrOpen());
+    app.handle(ui::NavInput{.back = true});
+    CHECK(!room->tcgUi().supportQrOpen());
 
-    // 2. Console QR path via AppUi::onMouseDown on kSupportConfirm {970, 660, 310, 56}
+    // 2. Console QR path via AppUi::onMouseDown on kSupportConfirm {959, 742, 420, 58}
     auto consoleCaps = desktopCaps;
     consoleCaps.console = true;
     consoleCaps.openUrl = false;
     app.setCaps(consoleCaps);
     CHECK(app.handle(acc).action == ui::Action::None);
     CHECK(room->tcgUi().supportAmountOpen());
-    const auto qrEv = app.onMouseDown(1125.0f, 688.0f, 1);
+    const auto qrEv = app.onMouseDown(1170.0f, 770.0f, 1);
     CHECK(supportCalls == 2);
     CHECK(qrEv.action == ui::Action::None);
     CHECK(room->tcgUi().supportQrOpen());

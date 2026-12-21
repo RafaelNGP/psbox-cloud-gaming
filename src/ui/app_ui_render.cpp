@@ -532,6 +532,24 @@ void AppUi::drawTabs(Canvas& c) {
         x += widths[i] + kGap;
     }
     shoulder(g_keyboardHints ? "E" : buttonName(g_glyphStyle, PadButton::R1), x - kGap + (compact43_ ? 30 : 40));
+
+    // Subtle 1-click "Support" pill on 16:9 Home when online Loft snapshot is active
+    homeSupportRect_ = {};
+    if (screen_ == Screen::Home && !compact43_ && settings_.loftEnabled && !loftSnapshot_.isNull() &&
+        (loftSnapshot_["stripeLiveCheckout"].asBool() || loftSnapshot_["stripeTestCheckout"].asBool())) {
+        const int sx = x - kGap + (hasShoulder ? 84 : 26);
+        const std::string lbl = std::string("★ ") + tr(Str::SupportProject);
+        const int sPx = 17;
+        const int sw = std::min(220, fonts_.semibold.measure(lbl, sPx) + 28);
+        if (sx + sw < kW - 440) {
+            homeSupportRect_ = {sx, kY + 4, sw, kH - 8};
+            c.fillRect(homeSupportRect_, rgba(56, 42, 12, 175), homeSupportRect_.h / 2);
+            c.strokeRect(homeSupportRect_, rgba(250, 204, 21, 160), 1, homeSupportRect_.h / 2);
+            fonts_.semibold.drawTruncated(c, lbl, homeSupportRect_.x + 14,
+                                          fonts_.semibold.centeredY(homeSupportRect_.y, homeSupportRect_.h, sPx),
+                                          sPx, homeSupportRect_.w - 28, rgba(254, 240, 199));
+        }
+    }
 }
 
 void AppUi::drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, bool gamePassBadge) {

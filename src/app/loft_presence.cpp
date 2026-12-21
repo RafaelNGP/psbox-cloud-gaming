@@ -257,6 +257,7 @@ json::Value sendEdit(json::Value edit) {
         id += hex[byte >> 4];
         id += hex[byte & 15];
     }
+    const bool refreshMe = edit["refreshSnapshot"].asBool();
     const bool liveCheckout = edit["stripeLiveCheckout"].asBool();
     const bool checkout = liveCheckout || edit["stripeTestCheckout"].asBool();
     const bool dailySpin = edit.has("dailySpin");
@@ -268,7 +269,9 @@ json::Value sendEdit(json::Value edit) {
     const bool kart = edit.has("kart");
     const bool tcg = edit.has("tcg");
     const bool tcgOnline = edit.has("tcgOnline");
-    if (uno || poker || pokerWallet || pokerStakes || giftClaim || kart || tcg || tcgOnline) {
+    if (refreshMe) {
+        edit = json::Value{};
+    } else if (uno || poker || pokerWallet || pokerStakes || giftClaim || kart || tcg || tcgOnline) {
         edit = json::Value(edit[uno ? "uno"
                                     : poker ? "poker"
                                     : pokerWallet ? "pokerWallet"
@@ -285,9 +288,10 @@ json::Value sendEdit(json::Value edit) {
     }
 
     net::Request request;
-    request.method = "POST";
+    request.method = refreshMe ? "GET" : "POST";
     request.url = std::string(PSBOX_LOFT_ECONOMY_ORIGIN) +
-                  (liveCheckout  ? "/v1/stripe/checkout"
+                  (refreshMe     ? "/v1/me"
+                   : liveCheckout ? "/v1/stripe/checkout"
                    : checkout    ? "/v1/stripe/test-checkout"
                    : dailySpin   ? "/v1/daily-spin"
                    : uno         ? "/v1/uno"
@@ -308,7 +312,7 @@ json::Value sendEdit(json::Value edit) {
     const bool kartFinish = kart && edit.has("replay");
     const bool tcgFinish = tcg && edit.has("moves");
     request.timeoutMs = (checkout || kartFinish || tcgFinish) ? 10000 : 2500;
-    request.body = edit.dump();
+    request.body = refreshMe ? std::string() : edit.dump();
 
     auto reply = net::perform(request);
     // Starting a cup replaces the account's unfinished cup. Repeating a

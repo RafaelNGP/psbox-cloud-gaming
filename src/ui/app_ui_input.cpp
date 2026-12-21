@@ -43,9 +43,11 @@ UiEvent AppUi::takeLoftSupportEvent(std::unique_lock<std::mutex>& lock) {
             url.starts_with("https://checkout.stripe.com/") && url.find_first_of("\r\n") == std::string::npos &&
             url.find('\0') == std::string::npos) {
             if (consoleCheckout) {
-                loft_->tcgUi().showSupportQr(url);
+                loft_->tcgUi().showSupportQr(url, false);
                 dirty_ = true;
             } else {
+                loft_->tcgUi().showSupportQr(url, true);
+                dirty_ = true;
                 event.action = Action::OpenUrl;
                 event.url = url;
             }
@@ -803,8 +805,17 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
         }
     }
 
-    // Check top bar tabs
+    // Check top bar tabs & subtle Support pill
     if (screen_ == Screen::Home && !updatePrompt_ && !quitPrompt_ && !reportOpen_ && y >= 34 && y <= 110) {
+        if (homeSupportRect_.w > 0 && x >= homeSupportRect_.x && x < homeSupportRect_.x + homeSupportRect_.w &&
+            y >= homeSupportRect_.y && y < homeSupportRect_.y + homeSupportRect_.h) {
+            std::function<void()> nudge;
+            openLoftLocked("", nudge);
+            if (loft_) loft_->openSupportProject();
+            lock.unlock();
+            if (nudge) nudge();
+            return ev;
+        }
         const char* labels[4] = {tr(Str::TabGamePass), tr(Str::YourGames), tr(Str::TabConsoles), "Loft"};
         constexpr int kPx = 22, kPad = 26, kGap = 12;
         const int tabCount = settings_.loftEnabled ? 4 : 3;

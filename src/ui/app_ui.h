@@ -1022,5 +1022,6 @@ private:
     void finishLoftInputLocked();
     UiEvent handleLocked(const NavInput& in, std::unique_lock<std::mutex>& lock, std::function<void()>& outNudge);
     mutable std::vector<std::pair<int, Rect>> hintRects_;
+    mutable Rect homeSupportRect_{};
 };
 }  // namespace xc::ui

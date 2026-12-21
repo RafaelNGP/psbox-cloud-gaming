@@ -368,6 +368,7 @@ private:
     void pollFeedbackSubmission();
     void pollDailySpinSubmission();
     void pollTcgOnlineSubmissions();
+    void pollSupportRefresh();
     void flushPendingDailySpinSnapshot();
     int liveDailySpinResetSec(uint64_t nowMs) const;
     bool saveOfflineFeedback(const std::string& category, const std::string& message);
@@ -706,6 +707,9 @@ private:
     std::shared_ptr<DailySpinSubmission> pendingDailySpin_;
     struct TcgOnlineSubmission;
     std::vector<std::shared_ptr<TcgOnlineSubmission>> pendingTcgOnline_;
+    struct SupportRefreshSubmission;
+    std::shared_ptr<SupportRefreshSubmission> pendingSupportRefresh_;
+    mutable ui::Rect goldCounterRect_{};
     json::Value pendingDailySpinSnapshot_;
     DailySpinStatus dailySpinState_{};
     DailySpinPhase dailySpinPhase_ = DailySpinPhase::Idle;

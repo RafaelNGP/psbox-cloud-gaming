@@ -63,7 +63,13 @@ public:
     bool isSupportOnly() const { return supportOnly_; }
 
     void syncExternalProfile(const TcgProfile& profile) { profile_ = profile; }
-    void syncExternalGold(int currentGold) { gold_ = currentGold; }
+    void syncExternalGold(int currentGold) {
+        if (supportQrOpen() && !supportConfirmed_ && currentGold > supportGoldBaseline_) {
+            supportConfirmed_ = true;
+            supportConfirmedDelta_ = currentGold - supportGoldBaseline_;
+        }
+        gold_ = currentGold;
+    }
     int currentGold() const { return gold_; }
     void setP2pRoomCode(const std::string& code) { p2pRoomCode_ = code; }
 
@@ -97,14 +103,25 @@ public:
         supportCheckoutEnabled_ = enabled;
         supportLiveCheckout_ = live;
         supportPilotCheckout_ = pilot;
-        if (pilot) supportAmountMinor_ = 100;
+        supportAmountMinor_ = pilot ? 100 : 1000;
     }
     void setSupportFxRates(const std::unordered_map<std::string, double>& rates, const std::string& countryCode = "") {
         if (!rates.empty()) supportFxRates_ = rates;
         if (!countryCode.empty()) supportCountryCode_ = countryCode;
     }
     bool supportQrOpen() const { return !supportCheckoutUrl_.empty(); }
-    void showSupportQr(const std::string& url) { supportCheckoutUrl_ = url; }
+    bool supportConfirmed() const { return supportConfirmed_; }
+    int supportConfirmedDelta() const { return supportConfirmedDelta_; }
+    void showSupportQr(const std::string& url, bool openedInBrowser = false) {
+        supportCheckoutUrl_ = url;
+        supportOpenedInBrowser_ = openedInBrowser;
+        supportGoldBaseline_ = gold_;
+        supportConfirmed_ = false;
+        supportConfirmedDelta_ = 0;
+        supportPollAccumSec_ = 0.0f;
+        supportPollElapsedSec_ = 0.0f;
+    }
+    std::function<void()> onRequestSupportRefresh;
     void showCheckoutUnavailable();
     void notifySupportBrowserResult(bool opened);
     void showExternalNotice(const std::string& msg, float durationSec = 4.0f);
@@ -524,9 +541,15 @@ private:
     bool supportPilotCheckout_ = false;
     bool supportAmountOpen_ = false;
     std::string supportCheckoutUrl_;
-    int supportAmountMinor_ = 100;
+    bool supportOpenedInBrowser_ = false;
+    bool supportConfirmed_ = false;
+    int supportConfirmedDelta_ = 0;
+    int supportGoldBaseline_ = 0;
+    float supportPollAccumSec_ = 0.0f;
+    float supportPollElapsedSec_ = 0.0f;
+    int supportAmountMinor_ = 1000;
     int supportStepIndex_ = 0;
-    int supportHoverBtn_ = -1;
+    int supportHoverBtn_ = -1; // -1=none, 0=minus, 1=plus, 2=step, 3=cancel, 4=confirm, 10..13=presets
     std::unordered_map<std::string, double> supportFxRates_;
     std::string supportCountryCode_;
     int lobbyCarouselIdx_ = 0;

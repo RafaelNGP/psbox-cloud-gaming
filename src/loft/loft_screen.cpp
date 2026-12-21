@@ -2828,10 +2828,29 @@ struct LoftScreen::TcgOnlineSubmission {
     std::atomic<bool> done{false};
 };
 
+struct LoftScreen::SupportRefreshSubmission {
+    std::string xuid;
+    json::Value reply;
+    std::atomic<bool> done{false};
+};
+
 void LoftScreen::bindOnlineTcgCallbacks() {
     if (!onlineAccount_) return;
     tcgUi_.onlineSale = [this](const tcg::TcgCardVariantKey& card) {
         return sellOnlineItem("card", card.cardId + (card.fullArt ? "@fullart" : card.foil ? "@foil" : ""));
+    };
+    tcgUi_.onRequestSupportRefresh = [this]() {
+        if (!onlineAccount_ || !kartSettlementWriter || pendingSupportRefresh_) return;
+        auto sub = std::make_shared<SupportRefreshSubmission>();
+        sub->xuid = lastSnapshot_["xuid"].str();
+        pendingSupportRefresh_ = sub;
+        auto writer = kartSettlementWriter;
+        std::thread([sub, writer]() {
+            auto req = json::Value::object();
+            req.set("refreshSnapshot", true);
+            sub->reply = writer(std::move(req));
+            sub->done.store(true, std::memory_order_release);
+        }).detach();
     };
     tcgUi_.onFirstHumanDuelAction = [this]() {
         if (!tcgEngaged_ && !tcgMatch_.empty()) {
@@ -3752,6 +3771,18 @@ struct LoftScreen::FeedbackSubmission {
     json::Value reply;
     std::atomic<bool> done{false};
 };
+
+void LoftScreen::pollSupportRefresh() {
+    if (!pendingSupportRefresh_ || !pendingSupportRefresh_->done.load(std::memory_order_acquire)) return;
+    auto sub = std::move(pendingSupportRefresh_);
+    if (!onlineAccount_ || sub->reply.isNull()) return;
+    if (!sub->xuid.empty() && sub->reply["xuid"].str() != sub->xuid) return;
+    if (sub->reply.has("gold") && sub->reply["gold"].isNumber()) {
+        applyOnlineSnapshot(sub->reply);
+        tcgUi_.syncExternalGold(displayedGold());
+        secondaryDirty_ = true;
+    }
+}
 
 struct LoftScreen::DailySpinSubmission {
     std::string xuid;
@@ -4713,6 +4744,7 @@ void LoftScreen::update(uint64_t nowMs) {
     pollFeedbackSubmission();
     pollDailySpinSubmission();
     pollTcgOnlineSubmissions();
+    pollSupportRefresh();
     if (feedbackSystemImeOpen_) {
         std::string sysText;
         const auto st = platform::pollSystemKeyboard(sysText);
@@ -6991,6 +7023,11 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
         pokerObjects_.openWalletModal(*this);
         return true;
     }
+    if (clicked && onlineAccount_ && goldCounterRect_.w > 0 && pointInRect(x, y, goldCounterRect_) &&
+        (mode_ == Mode::Explore || mode_ == Mode::StartMenu || mode_ == Mode::Shop || mode_ == Mode::Inventory)) {
+        openSupportProject();
+        return true;
+    }
     if (mode_ == Mode::UnoGame && unoExitOpen_) {
         if (!dualScreen_ && clicked) clickUnoExit(x,y,cw,ch);
         return true;
@@ -8525,7 +8562,12 @@ void LoftScreen::renderGoldHud(ui::Canvas& canvas, uint64_t nowMs, GoldHud style
     int creditRightX = rightX;
     if (showBalance) {
         const int leftX = online::drawPsBoxGoldCounter(canvas, fonts_, rightX, barH, displayedGold(), compact);
+        if (!secScreen) {
+            goldCounterRect_ = {leftX - 8, 0, rightX - leftX + 16, barH};
+        }
         creditRightX = leftX - 16;
+    } else if (!secScreen) {
+        goldCounterRect_ = {};
     }
 
     if (showCredit) {
@@ -11687,6 +11729,9 @@ uint32_t LoftScreen::recommendedFrameIntervalMs() const {
     if (mode_ == Mode::DailyWheel &&
         (dailySpinPhase_ == DailySpinPhase::Requesting || dailySpinPhase_ == DailySpinPhase::Spinning)) {
         return 16; // Smooth 60 FPS wheel spin
+    }
+    if (mode_ == Mode::TcgGame && tcgUi_.supportQrOpen()) {
+        return 100; // Smooth pulsing status badge & timely 4s payment confirmation poll
     }
     if (mode_ == Mode::UnoGame || mode_ == Mode::PokerGame ||
         (mode_ == Mode::TcgGame && !tcgUi_.isSupportOnly())) {
