@@ -1158,7 +1158,11 @@ public class SmartGlassActivity extends Activity {
         if (inst != null && !inst.isFinishing() && !inst.isDestroyed()) {
             inst.runOnUiThread(() -> {
                 try {
-                    inst.finish();
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        inst.finishAndRemoveTask();
+                    } else {
+                        inst.finish();
+                    }
                 } catch (Throwable ignored) {
                 }
             });
@@ -1280,6 +1284,7 @@ public class SmartGlassActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         sInstance = new WeakReference<>(this);
+        LauncherActivity.finishIfRunning();
 
         Window win = getWindow();
         if (win != null) {

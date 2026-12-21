@@ -36,6 +36,8 @@ void usage(std::FILE* to) {
 #if defined(__ANDROID__)
 #include <SDL3/SDL_system.h>
 #include <SDL3/SDL_iostream.h>
+#include <jni.h>
+#include <unistd.h>
 #include "util/fs.h"
 #include <sstream>
 
@@ -139,6 +141,21 @@ int main(int argc, char* argv[]) {
         }
     }
     int code = selftest.empty() ? xc::app::runApp() : xc::app::desktopSelftest(selftest);
+#if defined(__ANDROID__)
+    // Gracefully finish MainActivity + SmartGlassActivity before terminating the process
+    // so Android WindowManager and GammaOS Nano cleanly restore the launcher instead of
+    // treating the exit as an abrupt process death.
+    if (JNIEnv* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv())) {
+        if (jclass cls = env->FindClass("com/rafaelngp/psbox/MainActivity")) {
+            if (jmethodID mid = env->GetStaticMethodID(cls, "finishAllForExit", "()V")) {
+                env->CallStaticVoidMethod(cls, mid);
+            }
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            env->DeleteLocalRef(cls);
+        }
+    }
+    ::usleep(250000);
+#endif
     // Not a return from main: the worker's threads may still run, and the
     // static destructors would free what they use (as on the PS5).
     std::fflush(nullptr);

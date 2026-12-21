@@ -114,7 +114,11 @@ public class MainActivity extends SDLActivity {
         // On dual-screen handhelds (e.g. Anbernic RG DS where Display 0 is the bottom touchscreen
         // and Display 2 is the top display), move MainActivity directly to the top display on cold
         // start so games, Loft, and TCG always open on the top screen with zero flicker.
-        if (!sInitialTopMoveDone && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+        // Skip on GammaOS Nano minimal-boot where MainActivity is launched as the HOME task:
+        // starting a STANDARD MainActivity across displays creates a duplicate SDLActivity
+        // instance which triggers SDLActivity's System.exit(0) and strands the device on black screen.
+        if (!sInitialTopMoveDone && !isGammaOsMinimalBoot()
+                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 && getCurrentDisplayId() == Display.DEFAULT_DISPLAY) {
             Display sec = findSecondaryDisplay();
             if (sec != null && sec.getDisplayId() != Display.DEFAULT_DISPLAY) {
@@ -177,6 +181,32 @@ public class MainActivity extends SDLActivity {
         sIsForeground = false;
         updateWifiLock();
         super.onPause();
+    }
+
+    @Override
+    public void finish() {
+        dismissSecondaryDisplay();
+        LauncherActivity.finishIfRunning();
+        super.finish();
+    }
+
+    public static void finishAllForExit() {
+        SmartGlassActivity.closeIfRunning();
+        LauncherActivity.finishIfRunning();
+        MainActivity act = sMainInstance;
+        if (act != null && !act.isFinishing() && !act.isDestroyed()) {
+            act.runOnUiThread(() -> {
+                try {
+                    act.dismissSecondaryDisplay();
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        act.finishAndRemoveTask();
+                    } else {
+                        act.finish();
+                    }
+                } catch (Throwable ignored) {
+                }
+            });
+        }
     }
 
     @Override
@@ -267,6 +297,7 @@ public class MainActivity extends SDLActivity {
         int targetSecId = secondary.getDisplayId();
         if (SmartGlassActivity.getRunningDisplayId() == targetSecId) {
             mSecondaryDisplayId = targetSecId;
+            LauncherActivity.finishIfRunning();
             return;
         }
         try {
@@ -317,6 +348,17 @@ public class MainActivity extends SDLActivity {
             return true;
         }
         return false;
+    }
+
+    private static boolean isGammaOsMinimalBoot() {
+        try {
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            java.lang.reflect.Method get = sp.getMethod("get", String.class, String.class);
+            String val = (String) get.invoke(null, "sys.gammaos.minimal_boot", "0");
+            return "1".equals(val);
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     public void swapScreens() {
