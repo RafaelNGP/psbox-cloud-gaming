@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "loft/loft_avatar.h"
+#include "loft/loft_gifts.h"
 #include "loft/minigames/cards/poker_objects.h"
 #include "loft/loft_map.h"
 #include "loft/loft_renderer.h"
@@ -243,6 +244,8 @@ public:
     const cards::PokerEngine& poker() const { return pokerObjects_.ui().engine(); }
     cards::PokerObjects& pokerObjects() { return pokerObjects_; }
     const cards::PokerObjects& pokerObjects() const { return pokerObjects_; }
+    LoftGifts& gifts() { return gifts_; }
+    const LoftGifts& gifts() const { return gifts_; }
 
     kart::KartUi& kartUi() { return kartUi_; }
     const kart::KartUi& kartUi() const { return kartUi_; }
@@ -462,6 +465,8 @@ private:
     cards::UnoEngine uno_;
     friend class cards::PokerObjects;
     cards::PokerObjects pokerObjects_;
+    friend class LoftGifts;
+    LoftGifts gifts_;
     std::string kartMatch_;
     struct KartSettlement;
     std::shared_ptr<KartSettlement> pendingKartSettlement_;

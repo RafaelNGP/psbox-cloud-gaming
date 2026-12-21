@@ -68,7 +68,8 @@ public:
                     const std::vector<const LoftPeerAvatar*>& peers = {}, bool informational = false,
                     const std::set<std::string>* stakesTableUids = nullptr,
                     const std::string* privatePokerChipBubble = nullptr,
-                    ui::Rect* outChipBubbleRect = nullptr);
+                    ui::Rect* outChipBubbleRect = nullptr,
+                    int pendingGiftCount = 0);
 
     // Shared building blocks (also used for large Shop Item Preview & Avatar Creator thumbnails!)
     static void drawFloorRegion(ui::Canvas& canvas, int x0, int y0, int cols, int rows,

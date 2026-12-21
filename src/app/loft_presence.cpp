@@ -264,18 +264,20 @@ json::Value sendEdit(json::Value edit) {
     const bool poker = edit.has("poker");
     const bool pokerWallet = edit.has("pokerWallet");
     const bool pokerStakes = edit.has("pokerStakes");
+    const bool giftClaim = edit.has("giftClaim");
     const bool kart = edit.has("kart");
     const bool tcg = edit.has("tcg");
     const bool tcgOnline = edit.has("tcgOnline");
-    if (uno || poker || pokerWallet || pokerStakes || kart || tcg || tcgOnline) {
+    if (uno || poker || pokerWallet || pokerStakes || giftClaim || kart || tcg || tcgOnline) {
         edit = json::Value(edit[uno ? "uno"
                                     : poker ? "poker"
                                     : pokerWallet ? "pokerWallet"
                                     : pokerStakes ? "pokerStakes"
+                                    : giftClaim ? "giftClaim"
                                     : kart ? "kart"
                                     : tcg ? "tcg"
                                           : "tcgOnline"]);
-        if ((uno || poker || pokerWallet || pokerStakes || kart || tcg) && !edit.has("match") && !edit.has("request_id")) {
+        if ((uno || poker || pokerWallet || pokerStakes || giftClaim || kart || tcg) && !edit.has("match") && !edit.has("request_id")) {
             edit.set("request_id", id);
         }
     } else {
@@ -292,6 +294,7 @@ json::Value sendEdit(json::Value edit) {
                    : poker       ? "/v1/poker"
                    : pokerWallet ? "/v1/poker/wallet"
                    : pokerStakes ? "/v1/poker/stakes"
+                   : giftClaim   ? "/v1/gifts/claim"
                    : kart        ? "/v1/kart"
                    : tcg         ? "/v1/tcg"
                    : tcgOnline   ? "/v1/tcg/online"
@@ -353,7 +356,7 @@ json::Value sendEdit(json::Value edit) {
     }
     if (!ownerStillMatches) return {};
     if (!reply.ok()) {
-        if ((tcgOnline || pokerWallet || pokerStakes) && reply.status > 0) {
+        if ((tcgOnline || pokerWallet || pokerStakes || giftClaim) && reply.status > 0) {
             auto errObj = json::Value::object();
             errObj.set("xuid", currentOwner);
             errObj.set("httpStatus", reply.status);

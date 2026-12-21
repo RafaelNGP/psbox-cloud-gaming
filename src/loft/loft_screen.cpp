@@ -1812,6 +1812,7 @@ void LoftScreen::open(const std::string& profilePath, const std::string& gamerta
     kartMatchElapsedSec_ = 0.0f;
     tcgMatchElapsedSec_ = 0.0f;
     pokerObjects_ = {};
+    gifts_.reset();
     pokerUi().setCompact43(compact43_);
     pokerUi().setDualScreen(dualScreen_);
     kartUi_.setCompact43(compact43_);
@@ -1970,6 +1971,7 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
                                (static_cast<bool>(kartSettlementWriter) || static_cast<bool>(onlineWriter)));
     if (waitingForAccount_) {
         if (!wasWaiting) waitingSinceMs_ = lastUpdateMs_;
+        gifts_.syncOnlineSnapshot({});
         onlineContents_.clear();
         onlineGold_ = 0;
         dailySpinState_ = {};
@@ -1997,6 +1999,7 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
     onlineGold_ = static_cast<int>(snapshot["gold"].asInt());
     map_.wallet().gold = onlineGold_;
     pokerObjects_.syncOnlineSnapshot(snapshot);
+    gifts_.syncOnlineSnapshot(snapshot);
     if (snapshot["passiveGoldToday"].isNumber()) {
         map_.wallet().passiveGoldEarnedToday = static_cast<int>(
             std::clamp<int64_t>(snapshot["passiveGoldToday"].asInt(0), 0, kPassiveDailyGoldCap));
@@ -3168,6 +3171,7 @@ static std::optional<LoftScreen::Mode> roomGameMode(std::string_view game) {
 #include "room_play.inc"
 #include "uno_table.inc"
 #include "minigames/cards/poker_objects.inc"
+#include "loft_gifts.inc"
 
 bool LoftScreen::openRoomGame(const PlacedItem* item) {
     if (!item) return false;
@@ -3277,6 +3281,9 @@ bool LoftScreen::interactNearest() {
             onLeaveLoftRoom();
         }
         return true;
+    }
+    if (gifts_.atSoloDoorGift(*this)) {
+        return gifts_.claimNext(*this);
     }
     // 0. If seated on a single-seat stool/chair (never a sofa!) adjacent to a table with a game,
     //    pressing [X] launches the table's game even if a rotatable chair is facing away!
@@ -4718,6 +4725,10 @@ void LoftScreen::update(uint64_t nowMs) {
 }
 
 bool LoftScreen::handleInput(const ui::NavInput& nav) {
+    if (gifts_.hasOverlay()) {
+        gifts_.handleOverlayInput(*this, nav);
+        return false;
+    }
     if (pokerObjects_.hasOverlay()) {
         pokerObjects_.handleOverlayInput(*this, nav);
         return false;
@@ -6748,6 +6759,9 @@ bool LoftScreen::handlePointer(int x, int y, bool clicked, int wheelDelta, int m
 bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int ch, int wheelDelta, int mouseButton) {
     const bool pointerChanged = !unoPointer_;
     unoPointer_ = true;
+    if (gifts_.hasOverlay()) {
+        return gifts_.handleOverlayPointer(*this, x, y, clicked, cw, ch);
+    }
     if (pokerObjects_.hasOverlay()) {
         return pokerObjects_.handleOverlayPointer(*this, x, y, clicked, cw, ch);
     }
@@ -8023,13 +8037,20 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
         const auto activeTableSides = seatedSides(map_, avatar_, peers);
         const auto stakesUids = pokerObjects_.activeStakesTableUids(*this);
         const auto chipBubble = pokerObjects_.privateChipBubbleText(*this);
+        const bool isSoloRoom = loftRoomCode_.empty() && !privateLoftRoomActive_ && !loftGuestMap_;
+        const int doorGiftCount = isSoloRoom ? gifts_.pendingCount() : 0;
+        if (!action && gifts_.atSoloDoorGift(*this)) {
+            static std::string sGiftPrompt;
+            sGiftPrompt = gifts_.prompt(*this);
+            action = sGiftPrompt.c_str();
+        }
         ui::Rect bubbleRect{};
         renderer_.renderRoom(canvas, fonts_, map_, avatar_, activeStyle, activeAvatarCfg,
                              roomX, roomY, roomZoom, nowSec, showGrid, ghost,
                              &activeTableSides, inventoryOpen, pickup, mode_ == Mode::Explore && !tv,
                              showsHomeOnTv() && !tvFrame_.px.empty() ? &tvFrame_ : nullptr,
                              nullptr, action, tv, channel, watchAvailable(), playingTables(), peers, informational,
-                             &stakesUids, chipBubble.empty() ? nullptr : &chipBubble, &bubbleRect);
+                             &stakesUids, chipBubble.empty() ? nullptr : &chipBubble, &bubbleRect, doorGiftCount);
         pokerObjects_.setChipBubbleRect(bubbleRect);
         if (compact43_) {
             canvas.resetClip();
@@ -8041,7 +8062,8 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
     if (!offloadUiToBottom) {
         switch (mode_) {
             case Mode::Explore:
-                if (pokerObjects_.hasOverlay()) pokerObjects_.renderOverlay(*this, canvas, fonts_);
+                if (gifts_.hasOverlay()) gifts_.renderOverlay(*this, canvas, fonts_);
+                else if (pokerObjects_.hasOverlay()) pokerObjects_.renderOverlay(*this, canvas, fonts_);
                 break;
             case Mode::StartMenu:
                 renderStartMenu(canvas, nowMs);
@@ -12040,6 +12062,10 @@ void LoftScreen::renderSecondary(ui::Canvas& canvas, uint64_t nowMs) {
 
     // Full-screen native DS minigame views (own their full 1280x960 bottom screen!)
     if (!waitingForAccount_) {
+        if (gifts_.hasOverlay()) {
+            gifts_.renderOverlay(*this, canvas, fonts_);
+            return;
+        }
         if (pokerObjects_.hasOverlay()) {
             pokerObjects_.renderOverlay(*this, canvas, fonts_);
             return;
@@ -12278,6 +12304,9 @@ bool LoftScreen::handleSecondaryTouch(const app::shell::TouchEvent& ev) {
     secondaryDirty_ = true;
 
     // 0. Native DS Minigames handle their own bottom-screen touch directly
+    if (gifts_.hasOverlay()) {
+        return gifts_.handleOverlayPointer(*this, x, y, true, cw, ch);
+    }
     if (pokerObjects_.hasOverlay()) {
         return pokerObjects_.handleOverlayPointer(*this, x, y, true, cw, ch);
     }

@@ -10641,6 +10641,115 @@ void testLoftAdaptiveFramePacingAndCacheRelease() {
     screen->releaseCachesForStreaming();
 }
 
+void testLoftSoloDoorstepGifts() {
+    ui::Fonts fonts;
+    auto screen = std::make_unique<loft::LoftScreen>(fonts);
+    screen->open("", "GiftTester", true);
+    screen->setCompact43(false);
+    screen->setDualScreen(false);
+    screen->setMode(loft::LoftScreen::Mode::Explore);
+
+    int claimCalls = 0;
+    bool returnFullOnce = true;
+    screen->onlineWriter = [&](json::Value req) -> json::Value {
+        if (!req.has("giftClaim")) return {};
+        ++claimCalls;
+        if (returnFullOnce) {
+            returnFullOnce = false;
+            auto err = json::Value::object();
+            err.set("error", "inventory_full");
+            return err;
+        }
+        auto snap = json::Value::object();
+        snap.set("gold", 150);
+        snap.set("placements", json::Value::array());
+        snap.set("inventory", json::Value::object());
+        snap.set("collection", json::Value::object());
+        snap.set("decks", json::Value::array());
+        snap.set("revision", 2);
+        auto rem = json::Value::array();
+        auto g2 = json::Value::object();
+        g2.set("id", 102);
+        g2.set("campaignId", "c2");
+        g2.set("sender", "Equipe PSBox");
+        g2.set("kind", "furniture");
+        g2.set("itemKey", "sofa_beige");
+        g2.set("amount", 1);
+        g2.set("message", "Segundo presente");
+        rem.push(std::move(g2));
+        snap.set("pendingGifts", std::move(rem));
+
+        auto rew = json::Value::object();
+        rew.set("kind", "gold");
+        rew.set("gold", 50);
+        auto rep = json::Value::object();
+        rep.set("ok", true);
+        rep.set("alreadyClaimed", false);
+        rep.set("reward", std::move(rew));
+        rep.set("snapshot", std::move(snap));
+        return rep;
+    };
+
+    auto snap = json::Value::object();
+    snap.set("gold", 100);
+    snap.set("placements", json::Value::array());
+    snap.set("inventory", json::Value::object());
+    snap.set("collection", json::Value::object());
+    snap.set("decks", json::Value::array());
+    snap.set("revision", 1);
+    auto pending = json::Value::array();
+    auto g1 = json::Value::object();
+    g1.set("id", 101);
+    g1.set("campaignId", "c1");
+    g1.set("sender", "Equipe PSBox");
+    g1.set("kind", "gold");
+    g1.set("itemKey", "");
+    g1.set("amount", 50);
+    g1.set("message", "Obrigado!");
+    pending.push(std::move(g1));
+    auto g2 = json::Value::object();
+    g2.set("id", 102);
+    g2.set("campaignId", "c2");
+    g2.set("sender", "Equipe PSBox");
+    g2.set("kind", "furniture");
+    g2.set("itemKey", "sofa_beige");
+    g2.set("amount", 1);
+    g2.set("message", "Segundo presente");
+    pending.push(std::move(g2));
+    snap.set("pendingGifts", std::move(pending));
+    screen->applyOnlineSnapshot(snap);
+
+    CHECK(screen->gifts().pendingCount() == 2);
+    // In solo mode right at the south entrance doorway: box is visible and interactable
+    CHECK(screen->gifts().atSoloDoorGift(*screen));
+    // In multiplayer room: NEVER shown or interactable
+    screen->setLoftRoomStatus("ROOM9", true);
+    CHECK(!screen->gifts().atSoloDoorGift(*screen));
+    screen->setLoftRoomStatus("", false);
+    CHECK(screen->gifts().atSoloDoorGift(*screen));
+
+    // Render with doorstep gift box
+    ui::Canvas canvas(1920, 1080);
+    screen->render(canvas, 1000);
+
+    // First claim hits inventory_full -> gift stays pending
+    CHECK(screen->gifts().claimNext(*screen));
+    CHECK(claimCalls == 1);
+    CHECK(screen->gifts().pendingCount() == 2);
+    CHECK(!screen->gifts().hasOverlay());
+
+    // Second claim succeeds -> decrements pending count & opens reveal overlay
+    CHECK(screen->gifts().claimNext(*screen));
+    CHECK(claimCalls == 2);
+    CHECK(screen->gifts().pendingCount() == 1);
+    CHECK(screen->gifts().hasOverlay());
+    screen->render(canvas, 1100);
+    ui::NavInput back{};
+    back.back = true;
+    screen->handleInput(back);
+    CHECK(!screen->gifts().hasOverlay());
+}
+
 void runLoftTests() {
     testCardGameLocalization();
     testPokerEconomyStakesAndDualScreen();
@@ -10714,4 +10823,5 @@ void runLoftTests() {
     testLoftSupportWriterReentrancy();
     testLoftConcurrentQueueLifecycleStress();
     testLoftAdaptiveFramePacingAndCacheRelease();
+    testLoftSoloDoorstepGifts();
 }

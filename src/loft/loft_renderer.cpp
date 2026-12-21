@@ -3947,7 +3947,8 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
                               const std::vector<const LoftPeerAvatar*>& peers, bool informational,
                               const std::set<std::string>* stakesTableUids,
                               const std::string* privatePokerChipBubble,
-                              ui::Rect* outChipBubbleRect) {
+                              ui::Rect* outChipBubbleRect,
+                              int pendingGiftCount) {
     if (canvas.width() <= 0 || canvas.height() <= 0) return;
 
     canvas.clear(ui::rgba(0x14, 0x18, 0x22));
@@ -4500,6 +4501,49 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
         canvas.fillRect({doorX - 1, by, 1, capH}, wallLip);
         canvas.fillRect({doorX + doorW, by, jambW, capH}, wallTrim);
         canvas.fillRect({doorX + doorW, by, 1, capH}, wallLip);
+
+        // Solo doorstep Gift Box (§22) — sits neatly beside the entrance threshold, never blocks movement!
+        if (pendingGiftCount > 0 && showInteraction && !showGrid && !inventoryOpen) {
+            const float gx = static_cast<float>(tileScreenX(11.65f));
+            const float bob = std::sin(nowSeconds * 3.0f) * std::max(1.0f, static_cast<float>(tilePx) * 0.03f);
+            const int boxW = std::max(22, static_cast<int>(std::round(tilePx * 0.88f)));
+            const int boxH = std::max(18, static_cast<int>(std::round(tilePx * 0.72f)));
+            const int bx = static_cast<int>(std::round(gx)) - boxW / 2;
+            const int gy = by - boxH - std::max(6, tilePx / 4) + static_cast<int>(std::round(bob));
+            const int pulseR = boxW / 2 + 8 + static_cast<int>(std::round(std::sin(nowSeconds * 3.0f) * 3.0f));
+            canvas.fillCircle(static_cast<float>(bx + boxW / 2), static_cast<float>(by - tilePx / 4),
+                              static_cast<float>(pulseR), ui::rgba(250, 204, 21, 56));
+            canvas.fillRect({bx + 2, gy + boxH - 2, boxW - 4, 6}, ui::rgba(0, 0, 0, 120), 3);
+            // Box body (rich crimson with dark outline)
+            canvas.fillRect({bx, gy + boxH / 4, boxW, boxH - boxH / 4}, ui::rgba(176, 28, 52), 4);
+            canvas.strokeRect({bx, gy + boxH / 4, boxW, boxH - boxH / 4}, ui::rgba(250, 204, 21, 180), 1, 4);
+            // Lid
+            const ui::Rect lid{bx - 2, gy, boxW + 4, std::max(8, boxH / 3)};
+            canvas.fillRect(lid, ui::rgba(210, 42, 68), 3);
+            canvas.strokeRect(lid, ui::rgba(255, 224, 130, 210), 1, 3);
+            // Satin gold vertical + horizontal ribbon
+            const int ribW = std::max(4, boxW / 6);
+            canvas.fillRect({bx + (boxW - ribW) / 2, gy, ribW, boxH}, ui::rgba(250, 204, 21));
+            canvas.fillRect({bx, gy + boxH / 2, boxW, std::max(3, ribW - 1)}, ui::rgba(250, 204, 21));
+            // Twin bow loops
+            const int bowY = gy - std::max(3, tilePx / 10);
+            const float bowR = std::max(3.5f, static_cast<float>(tilePx) * 0.12f);
+            canvas.fillCircle(static_cast<float>(bx + boxW / 2) - bowR * 0.9f, static_cast<float>(bowY), bowR, ui::rgba(252, 211, 77));
+            canvas.fillCircle(static_cast<float>(bx + boxW / 2) + bowR * 0.9f, static_cast<float>(bowY), bowR, ui::rgba(252, 211, 77));
+            canvas.fillCircle(static_cast<float>(bx + boxW / 2), static_cast<float>(bowY + 1), bowR * 0.55f, ui::rgba(217, 119, 6));
+            // Multi-gift counter badge
+            if (pendingGiftCount > 1) {
+                const int cr = std::max(10, tilePx / 4);
+                const int ccx = bx + boxW + 2;
+                const int ccy = gy - 2;
+                canvas.fillCircle(static_cast<float>(ccx), static_cast<float>(ccy), static_cast<float>(cr), ui::rgba(250, 204, 21));
+                canvas.fillCircle(static_cast<float>(ccx), static_cast<float>(ccy), static_cast<float>(cr - 2), ui::rgba(153, 27, 27));
+                const std::string cnt = std::to_string(pendingGiftCount);
+                const int cfs = std::max(10, cr + 1);
+                const int cwTxt = fonts.bold.measure(cnt, cfs);
+                fonts.bold.draw(canvas, cnt, ccx - cwTxt / 2, fonts.bold.centeredY(ccy - cr, cr * 2, cfs), cfs, ui::rgba(255, 248, 220));
+            }
+        }
     }
 
     // Ghost placement preview
