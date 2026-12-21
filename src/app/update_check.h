@@ -14,6 +14,7 @@ enum class UpdatePlatform {
     Windows,
     Android,
     MacOS,
+    iOS,
 };
 
 // Returns the target update platform for the running build.

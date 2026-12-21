@@ -116,8 +116,9 @@ std::string appImagePath();
 bool makeExecutable(const std::string& path);
 // Current OS process ID (getpid() on POSIX, GetCurrentProcessId() on Windows).
 uint32_t currentProcessId();
-// Triggers the Android package installer intent for a verified APK (via JNI MainActivity.installUpdateApk).
-bool installAndroidApk(const std::string& apkPath, std::string& err);
+// Triggers the Android package installer intent for a verified APK (via JNI MainActivity.installUpdateApkStatus).
+// Sets *permissionRequested = true when Android opened MANAGE_UNKNOWN_APP_SOURCES settings instead of the installer.
+bool installAndroidApk(const std::string& apkPath, std::string& err, bool* permissionRequested = nullptr);
 // Opens a URL using a platform-specific handler (e.g. Android dual-screen launches the
 // browser on the secondary display so sign-in stays visible on the primary screen).
 // Returns false where the caller should fall back to SDL_OpenURL.

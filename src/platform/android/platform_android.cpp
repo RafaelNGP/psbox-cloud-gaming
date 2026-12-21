@@ -307,7 +307,8 @@ bool openExternalUrl(const std::string&) { return false; }
 #endif
 
 #if defined(__ANDROID__)
-bool installAndroidApk(const std::string& apkPath, std::string& err) {
+bool installAndroidApk(const std::string& apkPath, std::string& err, bool* permissionRequested) {
+    if (permissionRequested) *permissionRequested = false;
     struct stat st{};
     if (::stat(apkPath.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
         err = "APK file not found: " + apkPath;
@@ -340,26 +341,34 @@ bool installAndroidApk(const std::string& apkPath, std::string& err) {
         err = "MainActivity class not found via JNI";
         return false;
     }
-    jmethodID mid = env->GetStaticMethodID(cls, "installUpdateApk", "(Ljava/lang/String;)Z");
-    if (!mid) {
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        env->DeleteLocalRef(cls);
-        err = "MainActivity.installUpdateApk method not found";
-        return false;
-    }
     jstring jpath = env->NewStringUTF(apkPath.c_str());
-    jboolean ok = JNI_FALSE;
-    if (jpath) {
-        ok = env->CallStaticBooleanMethod(cls, mid, jpath);
-        env->DeleteLocalRef(jpath);
+    int status = 0;
+    jmethodID statusMid = env->GetStaticMethodID(cls, "installUpdateApkStatus", "(Ljava/lang/String;)I");
+    if (statusMid && jpath) {
+        status = static_cast<int>(env->CallStaticIntMethod(cls, statusMid, jpath));
+    } else {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        jmethodID mid = env->GetStaticMethodID(cls, "installUpdateApk", "(Ljava/lang/String;)Z");
+        if (!mid) {
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            if (jpath) env->DeleteLocalRef(jpath);
+            env->DeleteLocalRef(cls);
+            err = "MainActivity.installUpdateApk method not found";
+            return false;
+        }
+        if (jpath) {
+            status = (env->CallStaticBooleanMethod(cls, mid, jpath) == JNI_TRUE) ? 1 : 0;
+        }
     }
+    if (jpath) env->DeleteLocalRef(jpath);
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
-        ok = JNI_FALSE;
+        status = 0;
     }
     env->DeleteLocalRef(cls);
-    if (ok != JNI_TRUE) {
-        err = "MainActivity.installUpdateApk returned false for " + apkPath;
+    if (status == 2 && permissionRequested) *permissionRequested = true;
+    if (status == 0) {
+        err = "MainActivity.installUpdateApk returned failure for " + apkPath;
         return false;
     }
     return true;

@@ -713,6 +713,8 @@ static void testUpdater() {
             {"name": "PSBoxCloudGaming[Windows]-v1.8.0.zip.sha256", "size": 80, "browser_download_url": "https://example.invalid/win.zip.sha256"},
             {"name": "PSBoxCloudGaming[macOS]-v1.8.0.zip", "size": 4504, "browser_download_url": "https://example.invalid/macos.zip"},
             {"name": "PSBoxCloudGaming[macOS]-v1.8.0.zip.sha256", "size": 80, "browser_download_url": "https://example.invalid/macos.zip.sha256"},
+            {"name": "PSBoxCloudGaming[iOS]-v1.8.0.ipa", "size": 4804, "browser_download_url": "https://example.invalid/ios.ipa"},
+            {"name": "PSBoxCloudGaming[iOS]-v1.8.0.ipa.sha256", "size": 80, "browser_download_url": "https://example.invalid/ios.ipa.sha256"},
             {"name": "PSBoxCloudGaming[Android]-v1.8.0.apk", "size": 5005, "browser_download_url": "https://example.invalid/android.apk"},
             {"name": "PSBoxCloudGaming[Android]-v1.8.0.apk.sha256", "size": 80, "browser_download_url": "https://example.invalid/android.apk.sha256"}
         ]
@@ -746,6 +748,13 @@ static void testUpdater() {
     CHECK(rel.platform == UpdatePlatform::MacOS && rel.assetName == "PSBoxCloudGaming[macOS]-v1.8.0.zip" && rel.zipSize == 4504);
     CHECK(rel.zipUrl == "https://example.invalid/macos.zip" && rel.sha256Url == "https://example.invalid/macos.zip.sha256");
     CHECK(rel.hasVerifiablePackage());
+
+    CHECK(selectReleaseAsset(releaseBracketed, UpdatePlatform::iOS, rel, err));
+    CHECK(rel.platform == UpdatePlatform::iOS && rel.assetName == "PSBoxCloudGaming[iOS]-v1.8.0.ipa" && rel.zipSize == 4804);
+    CHECK(rel.zipUrl == "https://example.invalid/ios.ipa" && rel.sha256Url == "https://example.invalid/ios.ipa.sha256");
+    CHECK(rel.hasVerifiablePackage());
+    CHECK(!installRelease(rel, "", "1.7.7", nullptr, err));
+    CHECK(err.find("iOS IPA") != std::string::npos);
 
     CHECK(selectReleaseAsset(releaseBracketed, UpdatePlatform::Android, rel, err));
     CHECK(rel.platform == UpdatePlatform::Android && rel.assetName == "PSBoxCloudGaming[Android]-v1.8.0.apk" && rel.zipSize == 5005);
@@ -924,8 +933,9 @@ static void testUpdater() {
         linuxRel.zipSize = static_cast<long>(newAppImageBytes.size());
 
         CHECK(installRelease(linuxRel, appImageFile, "1.7.7", nullptr, err));
-        std::string updatedBytes;
+        std::string updatedBytes, backupBytes;
         CHECK(xc::platform::readFile(appImageFile, updatedBytes) && updatedBytes == newAppImageBytes);
+        CHECK(xc::platform::readFile(appImageFile + ".bak", backupBytes) && backupBytes == "OLD_APPIMAGE_V177");
         CHECK(!xc::fs::exists(appImageFile + ".new.tmp"));
 
         // Corrupted SHA-256 leaves existing AppImage intact
@@ -1008,6 +1018,26 @@ static void testUpdater() {
         CHECK(installRelease(androidRel, androidDir, "1.7.7", nullptr, err));
         std::string savedApk;
         CHECK(xc::platform::readFile(androidDir + "/updates/update.apk", savedApk) && savedApk == apkBytes);
+
+        // Already-verified APK is reused without re-downloading android.apk
+        int apkDownloads = 0;
+        net::setTestTransport([&](const net::Request& req) {
+            net::Response r;
+            if (req.url == "https://example.invalid/android.apk.sha256") {
+                r.status = 200;
+                r.body = apkSha;
+            } else if (req.url == "https://example.invalid/android.apk") {
+                ++apkDownloads;
+                r.status = 200;
+                r.body = apkBytes;
+                if (req.onBody) req.onBody(r.body.data(), r.body.size());
+            } else {
+                r.status = 404;
+            }
+            return r;
+        });
+        CHECK(installRelease(androidRel, androidDir, "1.7.7", nullptr, err));
+        CHECK(apkDownloads == 0);
 
         // Negative SHA-256 check removes update.apk
         apkSha = "1111111111111111111111111111111111111111111111111111111111111111  PSBoxCloudGaming[Android]-v1.8.0.apk\n";

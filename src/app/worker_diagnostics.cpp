@@ -99,10 +99,18 @@ void runUpdate() {
         if (!g_autoplay.title.empty()) XC_LOGI("AUTOPLAY END: update failed");
         return;
     }
+#if defined(__ANDROID__)
+    // Keep the Android Activity alive so the system PackageInstaller or
+    // MANAGE_UNKNOWN_APP_SOURCES permission flow can complete and resume cleanly.
+    XC_LOGI("update to %s: Android installer flow launched", r.tag.c_str());
+    g_ui->showHome({});
+    return;
+#else
     g_ui->setUpdateStatus(ui::tr(ui::Str::UpdateRestarting), 1);
     platform::sleepMs(1500);
     XC_LOGI("update to %s: restarting", r.tag.c_str());
     g_restartWanted = true;
+#endif
 }
 
 

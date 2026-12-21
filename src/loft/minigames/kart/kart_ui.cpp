@@ -1276,9 +1276,16 @@ void KartUi::handleInput(const ui::NavInput& nav) {
         if (screen_ != KartScreen::RaceStandings) {
             screen_ = KartScreen::RaceStandings;
             standingsAnimSec_ = 2.80f;
+            standingsFocusBtn_ = 0;
+            postFinishLockSec_ = 0.45f;
         }
         pendingInput_ = KartInput{};
         if (nav.back || nav.esc) {
+            if (engine_.isCupMode() && !engine_.isCupComplete() && standingsFocusBtn_ != 1) {
+                if (standingsAnimSec_ < 2.25f) standingsAnimSec_ = 2.85f;
+                standingsFocusBtn_ = 1;
+                return;
+            }
             startMenuRace();
             return;
         }
@@ -1589,7 +1596,9 @@ bool KartUi::handlePointer(int x, int y, bool clicked, int /*wheelDelta*/) {
         for (int i = 0; i < 2; ++i) {
             ui::Rect btn{barX + i * (btnW + btnGap), btnY, btnW, 54};
             if (pointInRect(x, y, btn)) {
-                standingsFocusBtn_ = i;
+                if (clicked || (standingsAnimSec_ >= 2.25f && postFinishLockSec_ <= 0.0f)) {
+                    standingsFocusBtn_ = i;
+                }
                 if (clicked) {
                     if (standingsAnimSec_ < 2.25f) {
                         standingsAnimSec_ = 2.85f;
@@ -2708,14 +2717,44 @@ void KartUi::renderRaceStandingsScene(ui::Canvas& canvas, const ui::Fonts& fonts
         canvas.fillRect(hdr, ui::rgba(13, 21, 36, 238), 16);
         canvas.strokeRect(hdr, (player.place == 1) ? kGoldBorder : kBorderMuted, (player.place == 1) ? 2 : 1, 16);
 
+        const std::string localizedTrack = loftText(engine_.track().name.c_str());
         const std::string title = engine_.isCupMode()
-                                      ? (std::string(loftText("RESULTADO DA CORRIDA ")) + std::to_string(engine_.cupRaceIndex() + 1) + "/4 — " + engine_.track().name)
-                                      : (std::string(loftText("RESULTADO DA CORRIDA — ")) + engine_.track().name);
+                                      ? (std::string(loftText("RESULTADO DA CORRIDA ")) + std::to_string(engine_.cupRaceIndex() + 1) + "/4 — " + localizedTrack)
+                                      : (std::string(loftText("RESULTADO DA CORRIDA — ")) + localizedTrack);
         fonts.bold.draw(canvas, title, hdr.x + 24, hdr.y + 14, 28, kTextPrimary);
 
-        const std::string sub = std::string("Classe ") + difficultyLabel(engine_.difficulty()) +
-                                "  •  Voce chegou em " + std::to_string(player.place) + "o Lugar (+" +
-                                std::to_string(player.lastRacePoints) + " pts)";
+        const auto kartOrdinalPlace = [](int place) -> std::string {
+            const std::string n = std::to_string(place);
+            switch (ui::language()) {
+            case ui::Language::English: {
+                const int m100 = place % 100;
+                const int m10 = place % 10;
+                const char* suf = (m100 >= 11 && m100 <= 13) ? "th"
+                                : (m10 == 1) ? "st"
+                                : (m10 == 2) ? "nd"
+                                : (m10 == 3) ? "rd" : "th";
+                return n + suf + " Place";
+            }
+            case ui::Language::Spanish:
+                return n + ".º lugar";
+            case ui::Language::French:
+                return n + (place == 1 ? "re place" : "e place");
+            case ui::Language::German:
+                return n + ". Platz";
+            case ui::Language::Italian:
+                return n + "° posto";
+            case ui::Language::PortugueseBR:
+            default:
+                return n + "º Lugar";
+            }
+        };
+        std::string sub = loftText("Classe %1  •  Você chegou em %2 (+%3 pts)");
+        auto replaceToken = [](std::string& s, const char* tok, const std::string& val) {
+            if (const auto pos = s.find(tok); pos != std::string::npos) s.replace(pos, 2, val);
+        };
+        replaceToken(sub, "%1", difficultyLabel(engine_.difficulty()));
+        replaceToken(sub, "%2", kartOrdinalPlace(player.place));
+        replaceToken(sub, "%3", std::to_string(player.lastRacePoints));
         fonts.semibold.draw(canvas, sub, hdr.x + 24, hdr.y + 54, 16,
                             (player.place == 1) ? kGold : kTextSecondary);
 
@@ -3120,7 +3159,7 @@ void KartUi::renderPodiumScene(ui::Canvas& canvas, const ui::Fonts& fonts, ui::R
             if (playerWon) headline = loftText("VITORIA! 1o Lugar!");
             else if (playerOnPodium) headline = std::string(loftText("PODIO! ")) + rank + "!";
             else headline = std::string(loftText("Nao foi dessa vez... ")) + rank;
-            subline = engine_.track().name + " (" + loftCountText("%1 volta", "%1 voltas", engine_.totalLaps()) + ")" +
+            subline = std::string(loftText(engine_.track().name.c_str())) + " (" + loftCountText("%1 volta", "%1 voltas", engine_.totalLaps()) + ")" +
                       (engine_.isCupMode() ? (std::string(loftText("  •  Copa ")) + std::to_string(engine_.cupRaceIndex() + 1) + "/4  •  +" +
                                               std::to_string(player.lastRacePoints) + " pts (Total: " +
                                               std::to_string(player.cupPoints) + " pts)") : "");

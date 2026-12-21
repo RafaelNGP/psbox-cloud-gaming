@@ -104,8 +104,8 @@ const char* trackName(TrackId id) {
     switch (id) {
         case TrackId::CircuitoPsbox:  return "Circuito PSBox";
         case TrackId::PraiaDoSol:     return "Praia das Palmeiras";
-        case TrackId::ValeDoPorDoSol: return "Canion das Curvas";
-        case TrackId::CircuitoNeon:   return "Autodromo Neon";
+        case TrackId::ValeDoPorDoSol: return "Cânion das Curvas";
+        case TrackId::CircuitoNeon:   return "Autódromo Neon";
     }
     return "Circuito PSBox";
 }

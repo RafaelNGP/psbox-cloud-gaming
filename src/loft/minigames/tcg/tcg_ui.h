@@ -744,6 +744,8 @@ private:
     std::vector<OnlinePendingNetAction> onlinePendingOutbox_;
     bool onlineSettleSent_ = false;
     bool onlineSettleDone_ = false;
+    int onlineSettleRetries_ = 0;
+    float onlineSettleRetryTimer_ = 0.0f;
 };
 
 } // namespace xc::loft::tcg

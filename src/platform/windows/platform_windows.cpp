@@ -386,7 +386,8 @@ uint32_t currentProcessId() {
 #endif
 }
 
-bool installAndroidApk(const std::string&, std::string& err) {
+bool installAndroidApk(const std::string&, std::string& err, bool* permissionRequested) {
+    if (permissionRequested) *permissionRequested = false;
     err = "APK install is only supported on Android";
     return false;
 }

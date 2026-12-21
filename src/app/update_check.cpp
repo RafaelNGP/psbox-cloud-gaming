@@ -9,6 +9,9 @@
 #include <cctype>
 #include <cstdio>
 #include <vector>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 namespace xc::app {
 
@@ -64,6 +67,12 @@ int scorePrimaryAsset(const std::string& name, UpdatePlatform platform) {
         if (name.starts_with("PSBox-macOS-arm64-v") && endsWith(name, ".zip")) return 2;
         if (containsPlatformTag(name, "[macOS]", ".macOS.", "macOS", "macos") && endsWith(name, ".zip")) return 1;
         return 0;
+    case UpdatePlatform::iOS:
+        if (isNamedPlatformAsset(name, "[iOS]", ".iOS.") && endsWith(name, ".ipa")) return 3;
+        if (name.starts_with("PSBox-iOS-arm64-") && endsWith(name, ".ipa")) return 2;
+        if (containsPlatformTag(name, "[iOS]", ".iOS.", "iOS", "ios") && endsWith(name, ".ipa")) return 1;
+        if (endsWith(name, ".ipa")) return 1;
+        return 0;
     case UpdatePlatform::Linux:
         if (isNamedPlatformAsset(name, "[Linux]", ".Linux.") && endsWith(name, ".AppImage")) return 2;
         if (endsWith(name, ".AppImage")) return 1;
@@ -105,7 +114,11 @@ UpdatePlatform currentUpdatePlatform() {
 #elif defined(_WIN32)
     return UpdatePlatform::Windows;
 #elif defined(__APPLE__)
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    return UpdatePlatform::iOS;
+#else
     return UpdatePlatform::MacOS;
+#endif
 #else
     return UpdatePlatform::Linux;
 #endif

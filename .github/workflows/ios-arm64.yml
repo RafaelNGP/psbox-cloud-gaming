@@ -3,11 +3,15 @@ on:
   push:
     branches: ['release/v*']
   workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
   package:
     runs-on: macos-26
+    timeout-minutes: 45
     env:
       IPHONEOS_DEPLOYMENT_TARGET: '15.0'
     steps:

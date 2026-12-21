@@ -21,6 +21,7 @@ permissions:
 jobs:
   triage-rules:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
@@ -30,6 +31,7 @@ jobs:
 
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -66,12 +68,50 @@ jobs:
       - name: Unit tests
         run: ctest --test-dir build-host --output-on-failure
 
+  asan-ubsan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Tools
+        run: sudo apt-get update -q && sudo apt-get install -y -q cmake ninja-build clang llvm nasm
+
+      - name: FFmpeg cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/xcloud-ps5
+          key: ffmpeg-host-${{ hashFiles('.git/modules/deps/ffmpeg/HEAD', 'tools/build-ffmpeg.sh') }}
+
+      - name: Configure (ASan/UBSan)
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake -S . -B build-asan -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DXCLOUD_DESKTOP_APP=OFF \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=address -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+
+      - name: Build xcloud-tests
+        run: ninja -C build-asan xcloud-tests
+
+      - name: Unit tests (ASan/UBSan)
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: ctest --test-dir build-asan --output-on-failure
+
   # The SDL3 desktop app (psbox) and its Linux AppImage. Built on the oldest
   # supported runner: its glibc is the package's baseline (ubuntu-22.04 with glibc 2.35).
   # SDL3 is built from its release (every backend loaded at run time, so one libSDL3.so.0
   # serves X11 and Wayland, PulseAudio, PipeWire and ALSA) and bundled.
   linux-app:
     runs-on: ubuntu-22.04
+    timeout-minutes: 45
     env:
       SDL3_VERSION: 3.4.18
       CC: clang
@@ -159,6 +199,7 @@ jobs:
 
   windows-app:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     env:
       SDL3_VERSION: 3.4.18
       LLVM_MINGW_VERSION: 20261104
@@ -246,8 +287,8 @@ jobs:
           if-no-files-found: ignore
 
   account-data:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
@@ -257,17 +298,37 @@ jobs:
       # sign-in file, logs and captures never belong in the repository.
       - name: No account data in the changes
         run: |
-          base=${{ github.event.pull_request.base.sha }}
-          if git diff "$base"...HEAD | grep -nE '^\+.*(eyJ[A-Za-z0-9_-]{20,}|refresh_token"? *[:=] *"[A-Za-z0-9]|XBL3\.0 x=[0-9])'; then
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="${{ github.event.pull_request.base.sha }}"
+            diff_range="$base...HEAD"
+          else
+            before="${{ github.event.before }}"
+            if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$before^{commit}" 2>/dev/null; then
+              diff_range="$before..HEAD"
+            elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+              diff_range="HEAD~1..HEAD"
+            else
+              diff_range=""
+            fi
+          fi
+          if [ -n "$diff_range" ]; then
+            diff_cmd=(git diff "$diff_range")
+            files_cmd=(git diff --name-only --diff-filter=AM "$diff_range")
+          else
+            diff_cmd=(git show --format= HEAD)
+            files_cmd=(git ls-tree -r --name-only HEAD)
+          fi
+          if "${diff_cmd[@]}" | grep -nE '^\+.*(eyJ[A-Za-z0-9_-]{20,}|refresh_token"? *[:=] *"[A-Za-z0-9]|XBL3\.0 x=[0-9])'; then
             echo "::error::A token or sign-in data in the changes"; exit 1
           fi
-          if git diff --name-only --diff-filter=AM "$base"...HEAD | grep -nE '(^|/)account\.json$|\.log$|\.ppm$|\.aus$|\.h264$|(^|/)autoplay\.txt$'; then
+          if "${files_cmd[@]}" | grep -nE '(^|/)account\.json$|\.log$|\.ppm$|\.aus$|\.h264$|(^|/)autoplay\.txt$'; then
             echo "::error::A file that must not be committed"; exit 1
           fi
           echo "clean"
 
   android-app:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
@@ -319,12 +380,18 @@ jobs:
         run: |
           unzip -q android/app/build/outputs/apk/debug/app-debug.apk "lib/*/*.so" -d /tmp/apk-libs
           for so in /tmp/apk-libs/lib/arm64-v8a/*.so /tmp/apk-libs/lib/x86_64/*.so; do
-            align=$(readelf -l -W "$so" | awk '/LOAD/ {print $NF; exit}')
-            echo "Checking $so: alignment = $align"
-            if [[ "$align" != "0x4000" && "$align" != "0x10000" ]]; then
-              echo "::error::Binary $so is NOT 16 KB page-aligned (alignment: $align)"
+            aligns=$(readelf -l -W "$so" | awk '/^[[:space:]]*LOAD[[:space:]]/ {print $NF}')
+            if [ -z "$aligns" ]; then
+              echo "::error::Binary $so has no LOAD segments"
               exit 1
             fi
+            for align in $aligns; do
+              echo "Checking $so: LOAD alignment = $align"
+              if [[ "$align" != "0x4000" && "$align" != "0x10000" ]]; then
+                echo "::error::Binary $so has a LOAD segment NOT 16 KB page-aligned (alignment: $align)"
+                exit 1
+              fi
+            done
           done
           echo "All 64-bit shared libraries in APK are 16 KB page-aligned."
 

@@ -37,6 +37,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <set>
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 namespace xc::app {
 
@@ -185,8 +188,13 @@ bool downloadToFile(const std::string& url, long size, const std::string& dstPat
         }
     }
     bool flushOk = (std::fflush(f) == 0);
+#if !defined(_WIN32)
+    bool syncOk = flushOk && (::fsync(::fileno(f)) == 0);
+#else
+    bool syncOk = flushOk;
+#endif
     bool closeOk = (std::fclose(f) == 0);
-    if (writeErr || !flushOk || !closeOk) {
+    if (writeErr || !flushOk || !syncOk || !closeOk) {
         fs::removeFile(dstPath);
         err = "could not write " + dstPath;
         return false;
@@ -739,6 +747,40 @@ bool installLinuxRelease(const Release& release, const std::string& dir, const s
         err = "could not chmod +x " + tmpPath;
         return false;
     }
+    if (fs::exists(appImagePath)) {
+        const std::string bakPath = appImagePath + ".bak";
+        const std::string tmpBak = bakPath + ".tmp";
+        bool bakOk = false;
+        if (FILE* src = std::fopen(appImagePath.c_str(), "rb")) {
+            if (FILE* dst = std::fopen(tmpBak.c_str(), "wb")) {
+                char buf[65536];
+                size_t n = 0;
+                bool copyErr = false;
+                while ((n = std::fread(buf, 1, sizeof(buf), src)) > 0) {
+                    if (std::fwrite(buf, 1, n, dst) != n) {
+                        copyErr = true;
+                        break;
+                    }
+                }
+                if (std::ferror(src)) copyErr = true;
+                bool bFlush = !copyErr && (std::fflush(dst) == 0);
+#if !defined(_WIN32)
+                bool bSync = bFlush && (::fsync(::fileno(dst)) == 0);
+#else
+                bool bSync = bFlush;
+#endif
+                bool bClose = (std::fclose(dst) == 0);
+                if (!copyErr && bFlush && bSync && bClose && fs::renameReplace(tmpBak, bakPath)) {
+                    bakOk = true;
+                }
+            }
+            std::fclose(src);
+        }
+        if (!bakOk) {
+            fs::removeFile(tmpBak);
+            XC_LOGW("update linux: could not create backup %s", bakPath.c_str());
+        }
+    }
     if (!fs::renameReplace(tmpPath, appImagePath)) {
         fs::removeFile(tmpPath);
         err = "could not replace " + appImagePath;
@@ -829,26 +871,41 @@ bool installAndroidRelease(const Release& release, const std::string& dir, const
     std::string sha256Text, sigBytes;
     if (!release.sha256Url.empty() && !download(release.sha256Url, -1, sha256Text, nullptr, err)) return false;
     if (!release.sigUrl.empty() && !download(release.sigUrl, -1, sigBytes, nullptr, err)) return false;
-    if (!downloadToFile(release.zipUrl, release.zipSize, partPath, [&](double f) { report(UpdateStep::Downloading, f); }, err)) {
-        fs::removeFile(partPath);
-        return false;
+
+    bool reusedVerifiedApk = false;
+    if (fs::exists(apkPath)) {
+        report(UpdateStep::Verifying, -1);
+        std::string reuseErr;
+        bool okSha = release.sha256Url.empty() || verifyFileSha256(apkPath, sha256Text, reuseErr, release.assetName);
+        bool okSig = release.sigUrl.empty() || verifyFileSignature(apkPath, sigBytes, kReleaseKey, reuseErr);
+        if (okSha && okSig) {
+            reusedVerifiedApk = true;
+            XC_LOGI("update android: reusing verified APK at %s", apkPath.c_str());
+        }
     }
 
-    report(UpdateStep::Verifying, -1);
-    if (!release.sha256Url.empty() && !verifyFileSha256(partPath, sha256Text, err, release.assetName)) {
-        fs::removeFile(partPath);
-        fs::removeFile(apkPath);
-        return false;
-    }
-    if (!release.sigUrl.empty() && !verifyFileSignature(partPath, sigBytes, kReleaseKey, err)) {
-        fs::removeFile(partPath);
-        fs::removeFile(apkPath);
-        return false;
-    }
-    if (!fs::renameReplace(partPath, apkPath)) {
-        fs::removeFile(partPath);
-        err = "could not write " + apkPath;
-        return false;
+    if (!reusedVerifiedApk) {
+        if (!downloadToFile(release.zipUrl, release.zipSize, partPath, [&](double f) { report(UpdateStep::Downloading, f); }, err)) {
+            fs::removeFile(partPath);
+            return false;
+        }
+
+        report(UpdateStep::Verifying, -1);
+        if (!release.sha256Url.empty() && !verifyFileSha256(partPath, sha256Text, err, release.assetName)) {
+            fs::removeFile(partPath);
+            fs::removeFile(apkPath);
+            return false;
+        }
+        if (!release.sigUrl.empty() && !verifyFileSignature(partPath, sigBytes, kReleaseKey, err)) {
+            fs::removeFile(partPath);
+            fs::removeFile(apkPath);
+            return false;
+        }
+        if (!fs::renameReplace(partPath, apkPath)) {
+            fs::removeFile(partPath);
+            err = "could not write " + apkPath;
+            return false;
+        }
     }
 
     report(UpdateStep::Installing, -1);
@@ -877,6 +934,9 @@ bool installRelease(const Release& release, const std::string& dir, const std::s
         return installPs4Release(release, dir, report, err);
     case UpdatePlatform::MacOS:
         err = "Download the macOS arm64 ZIP from GitHub Releases and replace the application manually.";
+        return false;
+    case UpdatePlatform::iOS:
+        err = "Download the iOS IPA from GitHub Releases and sideload it manually.";
         return false;
     case UpdatePlatform::Linux:
         return installLinuxRelease(release, dir, report, err);

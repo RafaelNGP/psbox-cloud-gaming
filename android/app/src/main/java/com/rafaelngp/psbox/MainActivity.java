@@ -764,14 +764,15 @@ public class MainActivity extends SDLActivity {
     }
 
     // --- 6. In-App Update APK Installation ---
-    public static boolean installUpdateApk(String apkPath) {
+    // Returns: 0 = failed, 1 = PackageInstaller launched, 2 = requesting MANAGE_UNKNOWN_APP_SOURCES permission.
+    public static int installUpdateApkStatus(String apkPath) {
         try {
             Context ctx = getContext();
-            if (ctx == null || apkPath == null || apkPath.isEmpty()) return false;
+            if (ctx == null || apkPath == null || apkPath.isEmpty()) return 0;
             File apkFile = new File(apkPath);
             if (!apkFile.exists() || !apkFile.isFile()) {
                 Log.e(TAG, "installUpdateApk: file not found: " + apkPath);
-                return false;
+                return 0;
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 PackageManager pm = ctx.getPackageManager();
@@ -784,7 +785,7 @@ public class MainActivity extends SDLActivity {
                     );
                     settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     ctx.startActivity(settingsIntent);
-                    return true;
+                    return 2;
                 }
             }
             sPendingUpdateApkPath = null;
@@ -794,11 +795,15 @@ public class MainActivity extends SDLActivity {
             installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
             ctx.startActivity(installIntent);
             Log.i(TAG, "installUpdateApk: launched package installer for " + apkUri);
-            return true;
+            return 1;
         } catch (Exception e) {
             Log.e(TAG, "installUpdateApk error: " + e.getMessage());
-            return false;
+            return 0;
         }
+    }
+
+    public static boolean installUpdateApk(String apkPath) {
+        return installUpdateApkStatus(apkPath) != 0;
     }
 
     // --- 7. Native Android System Keyboard Dialog (xCloud ShowVirtualKeyboard) ---

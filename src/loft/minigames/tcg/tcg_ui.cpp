@@ -2566,6 +2566,8 @@ void TcgUi::openMainMenu(const TcgProfile& profile,
         onlinePendingOutbox_.clear();
         onlineSettleSent_ = false;
         onlineSettleDone_ = false;
+        onlineSettleRetries_ = 0;
+        onlineSettleRetryTimer_ = 0.0f;
     }
     if (!p2pRoomCode_.empty()) {
         setOnlineRoomCodeInput(p2pRoomCode_);
@@ -2985,6 +2987,8 @@ bool TcgUi::startOnlinePvpDuel(const TcgDeck& p0Deck,
     onlinePendingOutbox_.clear();
     onlineSettleSent_ = false;
     onlineSettleDone_ = false;
+    onlineSettleRetries_ = 0;
+    onlineSettleRetryTimer_ = 0.0f;
     isPracticeMatch_ = false;
     recordingDuel_ = false;
     duelGoldAwarded_ = 0;
@@ -3056,6 +3060,8 @@ bool TcgUi::startOnlineFogOfWarDuel(int localSeat,
     onlinePendingOutbox_.clear();
     onlineSettleSent_ = false;
     onlineSettleDone_ = false;
+    onlineSettleRetries_ = 0;
+    onlineSettleRetryTimer_ = 0.0f;
     isPracticeMatch_ = false;
     recordingDuel_ = false;
     duelGoldAwarded_ = 0;
@@ -3352,7 +3358,8 @@ void TcgUi::flushOnlinePvpOutbox() {
 }
 
 void TcgUi::sendOnlineSettleIfNeeded() {
-    if (!engine_.isPvpDuel() || !engine_.isGameOver() || onlineSettleSent_ ||
+    if (!engine_.isPvpDuel() || !engine_.isGameOver() || onlineSettleSent_ || onlineSettleDone_ ||
+        onlineSettleRetryTimer_ > 0.0f ||
         !onlinePendingOutbox_.empty() || onlineActInFlight_ ||
         onlineMatchId_.empty() || !onlinePvpAsyncRequest) {
         return;
@@ -3365,13 +3372,21 @@ void TcgUi::sendOnlineSettleIfNeeded() {
     req.set("matchId", mid);
     onlinePvpAsyncRequest(std::move(req), [this, gen, mid](json::Value reply) {
         if (gen != onlineSessionGen_ || mid != onlineMatchId_) return;
-        onlineSettleDone_ = true;
         if (!reply.isNull() && !reply.has("error")) {
+            onlineSettleDone_ = true;
+            onlineSettleRetries_ = 0;
+            onlineSettleRetryTimer_ = 0.0f;
             const int reward = static_cast<int>(reply["rewardGold"].asInt(0));
             duelGoldAwarded_ = reward;
             if (reward > 0) {
                 showNotice(tcgText("Vitória Online no PSBox TCG! +") + std::to_string(reward) + tcgText(" Gold!"), 4.2f);
             }
+        } else if (onlineSettleRetries_ < 3) {
+            ++onlineSettleRetries_;
+            onlineSettleSent_ = false;
+            onlineSettleRetryTimer_ = 1.5f;
+        } else {
+            onlineSettleDone_ = true;
         }
     });
 }
@@ -3445,8 +3460,11 @@ void TcgUi::pollOnlineLobbyOrDuel(float dtSeconds) {
                 flushOnlinePvpOutbox();
             }
             if (engine_.isGameOver()) {
+                if (onlineSettleRetryTimer_ > 0.0f) {
+                    onlineSettleRetryTimer_ = std::max(0.0f, onlineSettleRetryTimer_ - dtSeconds);
+                }
                 sendOnlineSettleIfNeeded();
-                if (onlinePostMatchPollSec_ > 30.0f) return;
+                if (onlinePostMatchPollSec_ > 30.0f && onlineSettleDone_) return;
             }
             onlinePollTimer_ -= dtSeconds;
             if (onlinePollTimer_ <= 0.0f && !onlinePollInFlight_) {
@@ -3692,6 +3710,8 @@ bool TcgUi::launchPreparedDuel(const TcgCatalog& cat,
     onlinePendingOutbox_.clear();
     onlineSettleSent_ = false;
     onlineSettleDone_ = false;
+    onlineSettleRetries_ = 0;
+    onlineSettleRetryTimer_ = 0.0f;
     isPracticeMatch_ = practiceMatch;
     humanActedInDuel_ = false;
     inAutoAdvance_ = false;
@@ -4285,8 +4305,7 @@ void TcgUi::consumeEngineVisualEvents(bool openingDeal) {
             return event.playerIdx == myIdx && (event.kind == K::PlayToBoard || event.kind == K::AttachEnergy ||
                    event.kind == K::AddFreeEnergy || event.kind == K::SpellCast);
         })) {
-        for (int i = 0; i < static_cast<int>(engine_.player(myIdx).hand.size()); ++i)
-            if (engine_.canPlayCardFromHand(myIdx, i)) return;
+        if (!engine_.player(myIdx).hand.empty()) return;
         for (int i = 0; i < 4; ++i) {
             if (engine_.canCreatureAttack(myIdx, i) || engine_.canActivateCreatureAbility(myIdx, i)) {
                 duelBoardSlot_ = i;
@@ -5055,6 +5074,11 @@ void TcgUi::handlePointerUp(int x, int y) {
                     clampDuelSelection();
                     consumeEngineVisualEvents();
                     checkAndAwardDuelResult();
+                } else if (engine_.canCreatureAttack(myIdx, attSlot)) {
+                    showNotice(engine_.hasEnemyGuardCreature(myIdx)
+                                   ? tcgText("Você deve atacar o Guardião inimigo primeiro!")
+                                   : tcgText("Alvo inválido para ataque."),
+                               2.6f);
                 }
             }
             return;
@@ -7314,6 +7338,11 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                         clampDuelSelection();
                         consumeEngineVisualEvents();
                         checkAndAwardDuelResult();
+                    } else if (engine_.canCreatureAttack(myIdx, duelBoardSlot_)) {
+                        showNotice(engine_.hasEnemyGuardCreature(myIdx)
+                                       ? tcgText("Você deve atacar o Guardião inimigo primeiro!")
+                                       : tcgText("Alvo inválido para ataque."),
+                                   2.6f);
                     }
                 }
                 break;
@@ -8931,6 +8960,12 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
                         usingPointerInput_ = prevPtr;
                         return true;
                     }
+                } else if (duelMode_ == DuelInputMode::SelectAttackTarget && ptIn(x, y, L.oppPvBox)) {
+                    showNotice(engine_.hasEnemyGuardCreature(myIdx)
+                                   ? tcgText("Um Guardião inimigo bloqueia ataques diretos!")
+                                   : tcgText("Derrote as criaturas inimigas antes de atacar os PV diretamente!"),
+                               2.6f);
+                    return true;
                 }
             }
             // Click opponent creatures OR their targeting arrows
@@ -9776,7 +9811,15 @@ void TcgUi::renderOnlineLobbyDualScreenHeader(ui::Canvas& canvas, const ui::Font
                  banner.y + 565, 24, cream);
     } else {
         centered(fonts.bold, playerName_.empty() ? tcgText("Duelista") : playerName_, banner.y + 478, 36, cream);
-        centered(fonts.semibold, tcgText("+20G Vit. • +5G Der."), banner.y + 544, 26, gold);
+        const char* rwLbl = tcgText("+20 Vit. • +5 Der.");
+        if (const auto* c18 = online::loadOnlineUiArt(online::OnlineArtId::IconGoldCoin18)) {
+            const int rwW = fonts.semibold.measure(rwLbl, 26);
+            const int startX = centerX - (rwW + 26) / 2;
+            canvas.drawImage(*c18, startX, banner.y + 548);
+            fonts.semibold.draw(canvas, rwLbl, startX + 26, banner.y + 544, 26, gold);
+        } else {
+            centered(fonts.semibold, rwLbl, banner.y + 544, 26, gold);
+        }
     }
 }
 
@@ -10080,7 +10123,7 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             const int pnW = std::min(226, fonts.bold.measure(pName, 21));
             fonts.bold.drawTruncated(canvas, pName, kW / 2 - pnW / 2, cb.y + 334, 21, 226, kCreamGold);
 
-            const char* rwLbl = tcgText("+20G Vit. • +5G Der.");
+            const char* rwLbl = tcgText("+20 Vit. • +5 Der.");
             const int rwTxtW = std::min(184, fonts.bold.measure(rwLbl, 13));
             const int pillW = rwTxtW + 44;
             const ui::Rect rwPill{kW / 2 - pillW / 2, cb.y + 368, pillW, 30};

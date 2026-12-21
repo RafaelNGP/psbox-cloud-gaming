@@ -528,7 +528,7 @@ void KartEngine::stepSubstep(float dt, const KartInput& playerInput, bool allowP
     if (!karts_.empty() && karts_[0].finished) {
         phase_ = RacePhase::Finished;
         finalizeRaceCupPoints();
-        statusBanner_ = std::to_string(karts_[0].place) + "o Lugar!";
+        statusBanner_ = std::to_string(karts_[0].place) + "º Lugar!";
         pendingWinGold_ = championshipGold();
     }
 }
