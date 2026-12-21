@@ -388,11 +388,14 @@ bool PokerEngine::loadCasualView(const json::Value& view) {
     next.dealerSeat_ = integer(view["dealer"], 0, 3);
     next.sbSeat_ = integer(view["sb"], 0, 3);
     next.bbSeat_ = integer(view["bb"], 0, 3);
+    const bool isStakes = view["stakes"].asBool();
+    const int chipCap = isStakes ? 1000000000 : 4000;
+    const int betCap = isStakes ? 1000000000 : 200000;
     next.currentSmallBlind_ = integer(view["small"], 1, 100000);
     next.currentBigBlind_ = integer(view["big"], 1, 200000);
-    next.potTotal_ = integer(view["pot"], 0, 4000);
-    next.currentHighestBet_ = integer(view["high"], 0, 200000);
-    next.minRaiseDelta_ = integer(view["raise"], 0, 200000);
+    next.potTotal_ = integer(view["pot"], 0, chipCap);
+    next.currentHighestBet_ = integer(view["high"], 0, betCap);
+    next.minRaiseDelta_ = integer(view["raise"], 0, betCap);
     next.fullRaiseEpoch_ = integer(view["epoch"], 0, 4000);
     next.matchWinnerSeat_ = integer(view["winner"], -1, 3);
     next.statusMessage_ = view["status"].str();
@@ -406,14 +409,14 @@ bool PokerEngine::loadCasualView(const json::Value& view) {
     }
     auto& result = next.lastHandResult_;
     result.handNumber = next.isHandOver() ? next.handNumber_ : 0;
-    result.totalPot = integer(view["total"], 0, 4000);
+    result.totalPot = integer(view["total"], 0, chipCap);
     result.wentToShowdown = view["show"].asBool();
     result.summaryMessage = view["summary"].str();
     if (result.summaryMessage.size() > 1024 ||
         (result.wentToShowdown && (!next.isHandOver() || board.size() != 5))) return false;
     for (const auto& pot : view["pots"].items()) {
         PokerSidePot p;
-        p.amount = integer(pot["amount"], 0, 4000);
+        p.amount = integer(pot["amount"], 0, chipCap);
         if (pot["eligible"].size() > 4 || pot["winners"].size() > 4) return false;
         for (const auto& i : pot["eligible"].items()) p.eligibleSeats.push_back(integer(i, 0, 3));
         for (const auto& i : pot["winners"].items()) p.winnerSeats.push_back(integer(i, 0, 3));
@@ -429,11 +432,11 @@ bool PokerEngine::loadCasualView(const json::Value& view) {
         if (s.displayName.size() > 256 || s.lastActionLabel.size() > 128 ||
             !readPortrait(row["look"], s.avatarConfig)) return false;
         s.hasAvatarConfig = true;
-        s.chips = integer(row["chips"], 0, 4000);
-        s.currentBet = integer(row["bet"], 0, 4000);
-        s.totalCommittedThisHand = integer(row["paid"], 0, 4000);
+        s.chips = integer(row["chips"], 0, chipCap);
+        s.currentBet = integer(row["bet"], 0, chipCap);
+        s.totalCommittedThisHand = integer(row["paid"], 0, chipCap);
         s.lastActedFullRaiseEpoch = integer(row["epoch"], -1, 4000);
-        s.lastHandNetDelta = integer(row["delta"], -4000, 4000);
+        s.lastHandNetDelta = integer(row["delta"], -chipCap, chipCap);
         s.folded = row["fold"].asBool();
         s.allIn = row["all"].asBool();
         s.eliminated = row["out"].asBool();

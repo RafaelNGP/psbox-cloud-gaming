@@ -261,12 +261,20 @@ json::Value sendEdit(json::Value edit) {
     const bool dailySpin = edit.has("dailySpin");
     const bool uno = edit.has("uno");
     const bool poker = edit.has("poker");
+    const bool pokerWallet = edit.has("pokerWallet");
+    const bool pokerStakes = edit.has("pokerStakes");
     const bool kart = edit.has("kart");
     const bool tcg = edit.has("tcg");
     const bool tcgOnline = edit.has("tcgOnline");
-    if (uno || poker || kart || tcg || tcgOnline) {
-        edit = json::Value(edit[uno ? "uno" : poker ? "poker" : kart ? "kart" : tcg ? "tcg" : "tcgOnline"]);
-        if ((uno || poker || kart || tcg) && !edit.has("match") && !edit.has("request_id")) {
+    if (uno || poker || pokerWallet || pokerStakes || kart || tcg || tcgOnline) {
+        edit = json::Value(edit[uno ? "uno"
+                                    : poker ? "poker"
+                                    : pokerWallet ? "pokerWallet"
+                                    : pokerStakes ? "pokerStakes"
+                                    : kart ? "kart"
+                                    : tcg ? "tcg"
+                                          : "tcgOnline"]);
+        if ((uno || poker || pokerWallet || pokerStakes || kart || tcg) && !edit.has("match") && !edit.has("request_id")) {
             edit.set("request_id", id);
         }
     } else {
@@ -276,15 +284,17 @@ json::Value sendEdit(json::Value edit) {
     net::Request request;
     request.method = "POST";
     request.url = std::string(PSBOX_LOFT_ECONOMY_ORIGIN) +
-                  (liveCheckout ? "/v1/stripe/checkout"
-                   : checkout   ? "/v1/stripe/test-checkout"
-                   : dailySpin  ? "/v1/daily-spin"
-                   : uno        ? "/v1/uno"
-                   : poker      ? "/v1/poker"
-                   : kart       ? "/v1/kart"
-                   : tcg        ? "/v1/tcg"
-                   : tcgOnline  ? "/v1/tcg/online"
-                                : "/v1/edit");
+                  (liveCheckout  ? "/v1/stripe/checkout"
+                   : checkout    ? "/v1/stripe/test-checkout"
+                   : dailySpin   ? "/v1/daily-spin"
+                   : uno         ? "/v1/uno"
+                   : poker       ? "/v1/poker"
+                   : pokerWallet ? "/v1/poker/wallet"
+                   : pokerStakes ? "/v1/poker/stakes"
+                   : kart        ? "/v1/kart"
+                   : tcg         ? "/v1/tcg"
+                   : tcgOnline   ? "/v1/tcg/online"
+                                 : "/v1/edit");
     const std::string plat = effectiveLoftPlatformHeader(meta);
     request.headers = {{"Authorization", "Bearer " + bearer},
                        {"Content-Type", "application/json"},
@@ -342,7 +352,7 @@ json::Value sendEdit(json::Value edit) {
     }
     if (!ownerStillMatches) return {};
     if (!reply.ok()) {
-        if (tcgOnline && reply.status > 0) {
+        if ((tcgOnline || pokerWallet || pokerStakes) && reply.status > 0) {
             auto errObj = json::Value::object();
             errObj.set("xuid", currentOwner);
             errObj.set("httpStatus", reply.status);

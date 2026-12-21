@@ -1996,6 +1996,7 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
     waitingSinceMs_ = 0;
     onlineGold_ = static_cast<int>(snapshot["gold"].asInt());
     map_.wallet().gold = onlineGold_;
+    pokerObjects_.syncOnlineSnapshot(snapshot);
     if (snapshot["passiveGoldToday"].isNumber()) {
         map_.wallet().passiveGoldEarnedToday = static_cast<int>(
             std::clamp<int64_t>(snapshot["passiveGoldToday"].asInt(0), 0, kPassiveDailyGoldCap));
@@ -2206,6 +2207,7 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
 }
 
 void LoftScreen::close() {
+    pokerObjects_.forceCloseAllStakes(*this, "loft_closed");
     flushPendingDailySpinSnapshot();
     setLoftGuestRoom({});
     isOpened_ = false;
@@ -4716,6 +4718,10 @@ void LoftScreen::update(uint64_t nowMs) {
 }
 
 bool LoftScreen::handleInput(const ui::NavInput& nav) {
+    if (pokerObjects_.hasOverlay()) {
+        pokerObjects_.handleOverlayInput(*this, nav);
+        return false;
+    }
     if (roomInput(nav)) return false;
     if (loftGuestMap_ && mode_ == Mode::Explore) {
         handleGuestRoomInput(nav);
@@ -4814,6 +4820,10 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
             }
             if (nav.accept) {
                 interactNearest();
+                break;
+            }
+            if (nav.square && pokerObjects_.seatedAtPokerTable(*this)) {
+                pokerObjects_.openWalletModal(*this);
                 break;
             }
             if (nav.triangle) {
@@ -6435,6 +6445,7 @@ void LoftScreen::setLoftGuestRoom(const json::Value& room) {
         guestBroadcastActive_ = false;
         loftGuestMap_.reset();
         if (wasVisiting) {
+            pokerObjects_.notifyRoomExit(*this);
             enterThroughDoor(avatar_, map_);
             resetRoomTvFocus();
             roomTvGameChannel_ = false;
@@ -6574,6 +6585,10 @@ void LoftScreen::handleGuestRoomInput(const ui::NavInput& nav) {
         interactGuestRoom();
         return;
     }
+    if (nav.square && pokerObjects_.seatedAtPokerTable(*this)) {
+        pokerObjects_.openWalletModal(*this);
+        return;
+    }
     float dt = 1.0f / 60.0f;
     if (nav.nowMs > 0 && loftGuestMoveMs_ > 0) {
         dt = nav.nowMs > loftGuestMoveMs_
@@ -6664,9 +6679,14 @@ void LoftScreen::renderGuestRoom(ui::Canvas& canvas, float nowSec) {
     if (!prompt.empty()) action = prompt.c_str();
     const auto peers = visiblePeers();
     const auto sides = seatedSides(guestMap, loftGuestAvatar_, peers);
+    const auto stakesUids = pokerObjects_.activeStakesTableUids(*this);
+    const auto chipBubble = pokerObjects_.privateChipBubbleText(*this);
+    ui::Rect bubbleRect{};
     renderer_.renderRoom(canvas, fonts_, guestMap, loftGuestAvatar_, guestMap.roomStyle(), map_.avatarConfig(),
                          x, y, zoom, nowSec, false, {}, &sides, false, nullptr, mode_ == Mode::Explore,
-                         frame, nullptr, action, tv, channel, watchAvailable(), playingTables(), peers, informational);
+                         frame, nullptr, action, tv, channel, watchAvailable(), playingTables(), peers, informational,
+                         &stakesUids, chipBubble.empty() ? nullptr : &chipBubble, &bubbleRect);
+    pokerObjects_.setChipBubbleRect(bubbleRect);
 }
 
 void LoftScreen::submitLoftRoomForm() {
@@ -6728,6 +6748,13 @@ bool LoftScreen::handlePointer(int x, int y, bool clicked, int wheelDelta, int m
 bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int ch, int wheelDelta, int mouseButton) {
     const bool pointerChanged = !unoPointer_;
     unoPointer_ = true;
+    if (pokerObjects_.hasOverlay()) {
+        return pokerObjects_.handleOverlayPointer(*this, x, y, clicked, cw, ch);
+    }
+    if (mode_ == Mode::Explore && clicked && pokerObjects_.seatedAtPokerTable(*this) && pokerObjects_.hitChipBubble(x, y)) {
+        pokerObjects_.openWalletModal(*this);
+        return true;
+    }
     if (mode_ == Mode::UnoGame && unoExitOpen_) {
         if (!dualScreen_ && clicked) clickUnoExit(x,y,cw,ch);
         return true;
@@ -7951,6 +7978,9 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
         pokerUi().render(canvas, fonts_, nowSec);
         captureRoomGame(canvas, nowMs);
         renderGoldHud(canvas, nowMs, GoldHud::CreditsOnly);
+        if (!dualScreen_ && pokerObjects_.hasOverlay()) {
+            pokerObjects_.renderOverlay(*this, canvas, fonts_);
+        }
         if (!pokerUi().engine().isMatchOver()) renderToast(canvas);
         return;
     }
@@ -7991,11 +8021,16 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
         if (!prompt.empty()) action = prompt.c_str();
         const auto peers = visiblePeers();
         const auto activeTableSides = seatedSides(map_, avatar_, peers);
+        const auto stakesUids = pokerObjects_.activeStakesTableUids(*this);
+        const auto chipBubble = pokerObjects_.privateChipBubbleText(*this);
+        ui::Rect bubbleRect{};
         renderer_.renderRoom(canvas, fonts_, map_, avatar_, activeStyle, activeAvatarCfg,
                              roomX, roomY, roomZoom, nowSec, showGrid, ghost,
                              &activeTableSides, inventoryOpen, pickup, mode_ == Mode::Explore && !tv,
                              showsHomeOnTv() && !tvFrame_.px.empty() ? &tvFrame_ : nullptr,
-                             nullptr, action, tv, channel, watchAvailable(), playingTables(), peers, informational);
+                             nullptr, action, tv, channel, watchAvailable(), playingTables(), peers, informational,
+                             &stakesUids, chipBubble.empty() ? nullptr : &chipBubble, &bubbleRect);
+        pokerObjects_.setChipBubbleRect(bubbleRect);
         if (compact43_) {
             canvas.resetClip();
         }
@@ -8006,6 +8041,7 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
     if (!offloadUiToBottom) {
         switch (mode_) {
             case Mode::Explore:
+                if (pokerObjects_.hasOverlay()) pokerObjects_.renderOverlay(*this, canvas, fonts_);
                 break;
             case Mode::StartMenu:
                 renderStartMenu(canvas, nowMs);
@@ -11453,9 +11489,9 @@ void LoftScreen::renderSecondaryTopBar(ui::Canvas& canvas, uint64_t nowMs) {
 }
 
 namespace {
-ui::Rect secondaryHubTileRect(int cw, int ch, int idx) {
+ui::Rect secondaryHubTileRect(int cw, int ch, int idx, int topOffset = 0) {
     constexpr int padX = 24;
-    constexpr int topY = 88;
+    const int topY = 88 + topOffset;
     constexpr int padBot = 80;
     constexpr int gap = 18;
     const int col = idx % 3;
@@ -11630,9 +11666,10 @@ void LoftScreen::renderSecondaryHub(ui::Canvas& canvas, uint64_t nowMs) {
 
     const bool showFocus = (mode_ == Mode::StartMenu);
     const int invCount = static_cast<int>(collectInventoryItems(map_).size());
+    const int hubTopOffset = pokerObjects_.seatedAtPokerTable(*this) ? 70 : 0;
 
     for (int i = 0; i < LoftExit; ++i) {
-        const ui::Rect r = secondaryHubTileRect(cw, ch, i);
+        const ui::Rect r = secondaryHubTileRect(cw, ch, i, hubTopOffset);
         const auto& def = kTiles[static_cast<size_t>(i)];
         const bool sel = showFocus && (startMenuIdx_ == i);
         const bool wheelReady = i == LoftDailyWheel && onlineAccount_ &&
@@ -11685,6 +11722,7 @@ void LoftScreen::renderSecondaryHub(ui::Canvas& canvas, uint64_t nowMs) {
     drawPillButton(canvas, fonts_, secondaryHubExitRect(cw, ch),
                    loftText(loftGuestMap_ ? "Sair da sala" : kLoftMenuLabels[LoftExit]),
                    showFocus && startMenuIdx_ == LoftExit, kDanger);
+    pokerObjects_.renderSecondaryChipBanner(*this, canvas, fonts_);
 
 }
 
@@ -11986,6 +12024,10 @@ void LoftScreen::renderSecondary(ui::Canvas& canvas, uint64_t nowMs) {
 
     // Full-screen native DS minigame views (own their full 1280x960 bottom screen!)
     if (!waitingForAccount_) {
+        if (pokerObjects_.hasOverlay()) {
+            pokerObjects_.renderOverlay(*this, canvas, fonts_);
+            return;
+        }
         if (mode_ == Mode::TcgGame && !tcgUi_.isSupportOnly()) {
             tcgUi_.renderSecondary(canvas, fonts_, nowSec);
             return;
@@ -12220,6 +12262,9 @@ bool LoftScreen::handleSecondaryTouch(const app::shell::TouchEvent& ev) {
     secondaryDirty_ = true;
 
     // 0. Native DS Minigames handle their own bottom-screen touch directly
+    if (pokerObjects_.hasOverlay()) {
+        return pokerObjects_.handleOverlayPointer(*this, x, y, true, cw, ch);
+    }
     if (mode_ == Mode::TcgGame && !tcgUi_.isSupportOnly()) {
         return tcgUi_.handleSecondaryTouch(x, y, true);
     }
@@ -12272,8 +12317,13 @@ bool LoftScreen::handleSecondaryTouch(const app::shell::TouchEvent& ev) {
     }
 
     if (mode_ == Mode::Explore || mode_ == Mode::StartMenu) {
+        if (pokerObjects_.hitSecondaryChipBanner(*this, x, y, cw, ch)) {
+            pokerObjects_.openWalletModal(*this);
+            return true;
+        }
+        const int hubTopOffset = pokerObjects_.seatedAtPokerTable(*this) ? 70 : 0;
         for (int i = 0; i < LoftMenuCount; ++i) {
-            const ui::Rect tile = i == LoftExit ? secondaryHubExitRect(cw, ch) : secondaryHubTileRect(cw, ch, i);
+            const ui::Rect tile = i == LoftExit ? secondaryHubExitRect(cw, ch) : secondaryHubTileRect(cw, ch, i, hubTopOffset);
             if (pointInRect(x, y, tile)) {
                 startMenuIdx_ = i;
                 activateLoftMenuItem(i);

@@ -240,6 +240,8 @@ public:
     const cards::PokerUi& pokerUi() const { return pokerObjects_.ui(); }
     cards::PokerEngine& poker() { return pokerObjects_.ui().engine(); }
     const cards::PokerEngine& poker() const { return pokerObjects_.ui().engine(); }
+    cards::PokerObjects& pokerObjects() { return pokerObjects_; }
+    const cards::PokerObjects& pokerObjects() const { return pokerObjects_; }
 
     kart::KartUi& kartUi() { return kartUi_; }
     const kart::KartUi& kartUi() const { return kartUi_; }

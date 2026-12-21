@@ -10210,7 +10210,10 @@ static void testCardGameLocalization() {
         if (ui::language() == ui::Language::PortugueseBR) continue;
         for (const char* key : {"HISTÓRICO DE JOGADAS", "Mesa (Poker)", "Principal: ", "Lateral ",
                                 "Reservado por %1", "Pagar/Mesa", "COMPRAR", "PULAR", "Inverter",
-                                "Próxima mão  %1s", "Sente-se para jogar.", "Volte ao seu lugar"}) {
+                                "Próxima mão  %1s", "Sente-se para jogar.", "Volte ao seu lugar",
+                                "Com apostas", "Casual (Grátis)", "Carteira de Fichas de Poker",
+                                "Recomprar", "Saída definitiva?", "Sem fichas na mesa",
+                                "Escolher modo de Poker", "Converter", "Gold → Fichas", "Fichas → Gold"}) {
             const auto* translation = loft::findLoftTranslation(key);
             CHECK(translation && *translation);
         }
@@ -10218,8 +10221,405 @@ static void testCardGameLocalization() {
     ui::setLanguage(saved);
 }
 
+static void testPokerEconomyStakesAndDualScreen() {
+    using namespace loft::cards;
+    using Screen = loft::LoftScreen;
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+
+    // 1. Offline account seated at Poker table MUST NOT show private chip bubble
+    {
+        auto offline = std::make_unique<Screen>(fonts);
+        offline->open("", "OfflinePlayer", false);
+        auto& room = offline->map();
+        room.placedItems() = {
+            {"t0", "table_wood", 6, 5},
+            {"g0", "game_poker", 7, 5, 0, true, "t0", -1},
+            {"s0", "stool_wood", 7, 7},
+        };
+        room.rebuildColliders();
+        CHECK(offline->sitInRoom(room, offline->avatar(), room.placedItems()[2]));
+        CHECK(!offline->pokerObjects().seatedAtPokerTable(*offline));
+        CHECK(offline->pokerObjects().privateChipBubbleText(*offline).empty());
+    }
+
+    // 2. Online account: private seated chip bubble (1-screen + DS), conversion, mode/buy-in, stakes gameplay, 5 mixed tables
+    auto screen = std::make_unique<Screen>(fonts);
+    screen->open("", "StakesHost", true);
+
+    int mockGold = 100;
+    int mockChips = 5000;
+    bool mockStakesEnabled = true;
+    int mockRev = 1;
+    std::vector<std::string> forceClosedIds;
+    std::string lastWalletOp, lastStakesOp;
+    int lastBuyIn = 0, lastRebuy = 0;
+
+    auto makePortrait = []() {
+        return json::Value::Array{
+            "male", int64_t(0xFFA0BFF0), "short", int64_t(0xFF223352), "classic", int64_t(0xFFA8643A),
+            "calm", "hoodie", int64_t(0xFFD84E1D), "jeans", int64_t(0xFF3B291E), "sneakers",
+            int64_t(0xFFF0E8E2), "none", int64_t(0xFF15CCFA)};
+    };
+
+    auto makeStakesReply = [&](const std::string& tid, int stack0, int pendingRb0, bool busted, int pot, int committed) {
+        auto seats = json::Value::array();
+        for (int i = 0; i < 4; ++i) {
+            auto row = json::Value::object();
+            row.set("name", i == 0 ? "StakesHost" : ("Bot " + std::to_string(i)));
+            row.set("look", makePortrait());
+            row.set("bot", i != 0);
+            row.set("chips", i == 0 ? stack0 : 1000);
+            row.set("bet", i == 0 ? committed : 20);
+            row.set("paid", i == 0 ? committed : 20);
+            row.set("fold", false);
+            row.set("all", false);
+            row.set("out", i == 0 && busted);
+            row.set("dealt", !busted);
+            row.set("epoch", 0);
+            row.set("action", i == 0 ? "" : "Call 20");
+            row.set("delta", 0);
+            if (i == 0 && !busted) row.set("cards", json::Value::Array{51, 47}); // As Ks
+            seats.push(std::move(row));
+        }
+        auto game = json::Value::object();
+        game.set("stakes", true);
+        game.set("history", json::Value::Array{"Mao #1 • Blinds 10/20"});
+        game.set("viewer", 0);
+        game.set("seats", std::move(seats));
+        game.set("board", json::Value::array());
+        game.set("hand", 1);
+        game.set("street", busted ? 5 : 0);
+        game.set("turn", busted ? -1 : 0);
+        game.set("dealer", 0);
+        game.set("sb", 1);
+        game.set("bb", 2);
+        game.set("small", 10);
+        game.set("big", 20);
+        game.set("pot", pot);
+        game.set("high", 20);
+        game.set("raise", 20);
+        game.set("epoch", 0);
+        game.set("winner", -1);
+        game.set("status", "Mao #1 • Blinds 10/20");
+        game.set("pots", json::Value::array());
+        game.set("total", pot);
+        game.set("show", false);
+        game.set("summary", "");
+
+        auto rep = json::Value::object();
+        rep.set("xuid", "9999");
+        rep.set("tableId", tid);
+        rep.set("status", "active");
+        rep.set("revision", ++mockRev);
+        rep.set("stakes", true);
+        rep.set("game", std::move(game));
+        rep.set("seconds", 8);
+        rep.set("ready", false);
+        rep.set("absent", json::Value::Array{false, false, false, false});
+        rep.set("pendingRebuys", json::Value::Array{pendingRb0, 0, 0, 0});
+        rep.set("bustedOptions", busted);
+        rep.set("availableCashout", stack0 + pendingRb0);
+        rep.set("committedInPot", committed);
+        rep.set("spectators", "");
+        rep.set("gold", mockGold);
+        rep.set("pokerChips", mockChips);
+        rep.set("pokerStakesEnabled", mockStakesEnabled);
+        return rep;
+    };
+
+    screen->onlineWriter = [&](json::Value req) -> json::Value {
+        if (req.has("pokerWallet")) {
+            const auto& pw = req["pokerWallet"];
+            lastWalletOp = pw["op"].str();
+            auto rep = json::Value::object();
+            rep.set("xuid", "9999");
+            if (lastWalletOp == "buy_chips") {
+                const int g = static_cast<int>(pw["gold"].asInt());
+                if (g > mockGold) { rep.set("error", "insufficient_gold"); return rep; }
+                mockGold -= g;
+                mockChips += g * 1000;
+                rep.set("convertedGold", g);
+                rep.set("convertedChips", g * 1000);
+            } else if (lastWalletOp == "redeem_chips") {
+                const int c = static_cast<int>(pw["chips"].asInt());
+                const int g = c / 1000;
+                if (g <= 0 || g * 1000 > mockChips) { rep.set("error", "insufficient_chips"); return rep; }
+                mockChips -= g * 1000;
+                mockGold += g;
+                rep.set("convertedGold", g);
+                rep.set("convertedChips", g * 1000);
+            }
+            rep.set("gold", mockGold);
+            rep.set("pokerChips", mockChips);
+            rep.set("pokerStakesEnabled", mockStakesEnabled);
+            auto hist = json::Value::array();
+            auto h0 = json::Value::object();
+            h0.set("kind", lastWalletOp);
+            h0.set("detail", "Conversão teste");
+            h0.set("chipDelta", 1000);
+            h0.set("goldDelta", -1);
+            hist.push(std::move(h0));
+            rep.set("pokerHistory", std::move(hist));
+            return rep;
+        }
+        if (req.has("pokerStakes")) {
+            const auto& ps = req["pokerStakes"];
+            lastStakesOp = ps["op"].str();
+            if (lastStakesOp == "create") {
+                lastBuyIn = static_cast<int>(ps["buyIn"].asInt());
+                mockChips -= lastBuyIn;
+                return makeStakesReply("pk_table_" + ps["objectKey"].str(), lastBuyIn, 0, false, 30, 10);
+            }
+            if (lastStakesOp == "rebuy") {
+                lastRebuy = static_cast<int>(ps["amount"].asInt());
+                mockChips -= lastRebuy;
+                return makeStakesReply(ps["tableId"].str(), lastBuyIn, lastRebuy, false, 30, 10);
+            }
+            if (lastStakesOp == "leave") {
+                mockChips += lastBuyIn;
+                auto rep = json::Value::object();
+                rep.set("xuid", "9999");
+                rep.set("left", true);
+                rep.set("returnedChips", lastBuyIn);
+                rep.set("committedInPot", 10);
+                rep.set("gold", mockGold);
+                rep.set("pokerChips", mockChips);
+                return rep;
+            }
+            if (lastStakesOp == "force_close") {
+                forceClosedIds.push_back(ps["tableId"].str());
+                auto rep = json::Value::object();
+                rep.set("xuid", "9999");
+                rep.set("status", "closed");
+                rep.set("gold", mockGold);
+                rep.set("pokerChips", mockChips);
+                return rep;
+            }
+            if (lastStakesOp == "act") {
+                return makeStakesReply(ps["tableId"].str(), lastBuyIn, lastRebuy, false, 40, 20);
+            }
+            if (lastStakesOp == "reconnect") {
+                if (ps["tableId"].str() == "pk_table_game_poker/g1") {
+                    return makeStakesReply(ps["tableId"].str(), lastBuyIn, 0, false, 30, 10);
+                }
+                auto rep = json::Value::object();
+                rep.set("xuid", "9999");
+                rep.set("status", "closed");
+                return rep;
+            }
+            if (lastStakesOp == "state") {
+                return makeStakesReply(ps["tableId"].str(), 50000, 0, false, 5000, 100);
+            }
+        }
+        // Standard /v1/edit saveProfile echo
+        auto echo = json::Value::object();
+        echo.set("xuid", "9999");
+        echo.set("gold", mockGold);
+        echo.set("pokerChips", mockChips);
+        echo.set("pokerStakesEnabled", mockStakesEnabled);
+        echo.set("pokerAccountingHalted", false);
+        echo.set("revision", ++mockRev);
+        if (req.has("placements")) echo.set("placements", req["placements"]);
+        if (req.has("style")) echo.set("style", req["style"]);
+        if (req.has("decks")) echo.set("decks", req["decks"]);
+        if (req.has("avatarConfig")) echo.set("avatarConfig", req["avatarConfig"]);
+        return echo;
+    };
+
+    auto snap = json::Value::object();
+    snap.set("xuid", "9999");
+    snap.set("gold", mockGold);
+    snap.set("pokerChips", mockChips);
+    snap.set("pokerStakesEnabled", true);
+    snap.set("pokerAccountingHalted", false);
+    screen->applyOnlineSnapshot(snap);
+    screen->setMode(Screen::Mode::Explore);
+    auto& room = screen->map();
+    room.placedItems().clear();
+    // Place 5 Poker tables + 1 UNO table
+    for (int i = 0; i < 5; ++i) {
+        const auto id = std::to_string(i);
+        const int x = 3 + (i % 3) * 7, y = 4 + (i / 3) * 5;
+        room.placedItems().push_back({"t" + id, "table_wood", x, y});
+        room.placedItems().push_back({"g" + id, "game_poker", x + 1, y, 0, true, "t" + id, -1});
+        room.placedItems().push_back({"s" + id, "stool_wood", x + 1, y + 2});
+        room.placedItems().push_back({"w" + id, "stool_wood", x - 1, y});
+    }
+    room.placedItems().push_back({"tu", "table_wood", 18, 9});
+    room.placedItems().push_back({"gu", "game_uno", 19, 9, 0, true, "tu", -1});
+    room.placedItems().push_back({"su", "stool_wood", 19, 11});
+    room.rebuildColliders();
+    CHECK(screen->pokerObjects().walletChips() == 5000);
+    CHECK(screen->pokerObjects().stakesEnabled());
+
+    // Standing -> NO chip bubble
+    CHECK(!screen->pokerObjects().seatedAtPokerTable(*screen));
+    CHECK(screen->pokerObjects().privateChipBubbleText(*screen).empty());
+
+    // Seated at UNO table -> NO chip bubble
+    CHECK(screen->sitInRoom(room, screen->avatar(), room.placedItems().back()));
+    CHECK(!screen->pokerObjects().seatedAtPokerTable(*screen));
+    CHECK(screen->pokerObjects().privateChipBubbleText(*screen).empty());
+
+    // Seated at Poker table 0 -> private chip bubble IS visible!
+    CHECK(screen->sitInRoom(room, screen->avatar(), room.placedItems()[2]));
+    CHECK(screen->pokerObjects().seatedAtPokerTable(*screen));
+    const std::string bubbleTxt = screen->pokerObjects().privateChipBubbleText(*screen);
+    CHECK(bubbleTxt.find("5.000") != std::string::npos);
+
+    // Verify P2P message NEVER leaks player's private chip balance!
+    loft::LoftPeerAvatar peer1;
+    peer1.name = "Visitor1";
+    const auto pPos = loft::sofaSeatWorldPos(room.placedItems()[3], 0);
+    peer1.x = pPos.x; peer1.y = pPos.y; peer1.sitting = true;
+    screen->setLoftPeerAvatar(peer1, 1);
+    const std::string p2pMsg = screen->roomMessage(1);
+    CHECK(p2pMsg.find("pokerChips") == std::string::npos);
+
+    // Render 1-screen Linux Explore (1920x1080) -> draws private chip bubble above local avatar
+    ui::Canvas mainCanvas(1920, 1080);
+    screen->render(mainCanvas, 1000);
+
+    // Open Wallet modal via [Square] button & test bidirectional conversion + fractional chips
+    screen->handleInput(ui::NavInput{.square = true, .nowMs = 1100});
+    CHECK(screen->pokerObjects().overlayKind() == PokerObjects::OverlayKind::WalletConvert);
+    screen->render(mainCanvas, 1200);
+    CHECK(screen->pokerObjects().convertGoldToChips(*screen, 5));
+    CHECK(screen->pokerObjects().walletChips() == 10000);
+    CHECK(mockGold == 95);
+    // Simulate fractional chips (+750) then redeem 2750 -> 2 Gold credited, 750 fractional remain!
+    mockChips += 750;
+    CHECK(screen->pokerObjects().redeemChipsToGold(*screen, 2750));
+    CHECK(screen->pokerObjects().walletChips() == 8750);
+    CHECK(mockGold == 97);
+    screen->pokerObjects().closeOverlay();
+
+    // Test Android DS dual-screen secondary chip banner & Wallet overlay rendering
+    screen->setDualScreen(true);
+    ui::Canvas dsCanvas(1280, 960);
+    screen->renderSecondary(dsCanvas, 1300);
+    CHECK(screen->pokerObjects().hitSecondaryChipBanner(*screen, 200, 100, 1280, 960));
+    screen->pokerObjects().openWalletModal(*screen);
+    screen->renderSecondary(dsCanvas, 1350);
+    screen->pokerObjects().closeOverlay();
+    screen->setDualScreen(false);
+
+    // Interact with idle Poker table 0 while online & stakes enabled -> opens ModeSelect!
+    CHECK(screen->interactNearest());
+    CHECK(screen->pokerObjects().overlayKind() == PokerObjects::OverlayKind::ModeSelect);
+    screen->render(mainCanvas, 1400);
+    // Select "Com apostas" (right -> accept) -> opens BuyIn chooser!
+    screen->handleInput(ui::NavInput{.right = true, .nowMs = 1450});
+    screen->handleInput(ui::NavInput{.accept = true, .nowMs = 1500});
+    CHECK(screen->pokerObjects().overlayKind() == PokerObjects::OverlayKind::BuyIn);
+    // Increase buy-in to 2,000 (+1k) and confirm -> enters API-authoritative Stakes PokerGame!
+    screen->handleInput(ui::NavInput{.right = true, .nowMs = 1550});
+    screen->handleInput(ui::NavInput{.down = true, .nowMs = 1560});
+    screen->handleInput(ui::NavInput{.down = true, .nowMs = 1570});
+    screen->handleInput(ui::NavInput{.down = true, .nowMs = 1580});
+    screen->handleInput(ui::NavInput{.accept = true, .nowMs = 1600});
+    CHECK(lastStakesOp == "create");
+    CHECK(lastBuyIn == 2000);
+    CHECK(screen->mode() == Screen::Mode::PokerGame);
+    CHECK(screen->pokerUi().stakesMode);
+    CHECK(screen->pokerObjects().isStakesActive("game_poker/g0"));
+    CHECK(screen->pokerObjects().activeStakesTableUids(*screen).count("t0") == 1);
+
+    // [Square] in Stakes mode MUST execute Check/Call (op="act"), NOT hijack for Rebuy!
+    screen->handleInput(ui::NavInput{.square = true, .nowMs = 1650});
+    CHECK(lastStakesOp == "act");
+    CHECK(screen->pokerObjects().overlayKind() == PokerObjects::OverlayKind::None);
+
+    // Open Rebuy modal inside Stakes table via [Options] -> submits next-hand rebuy!
+    screen->handleInput(ui::NavInput{.options = true, .nowMs = 1700});
+    CHECK(screen->pokerObjects().overlayKind() == PokerObjects::OverlayKind::Rebuy);
+    screen->handleInput(ui::NavInput{.down = true, .nowMs = 1710});
+    screen->handleInput(ui::NavInput{.down = true, .nowMs = 1720});
+    screen->handleInput(ui::NavInput{.down = true, .nowMs = 1730});
+    screen->handleInput(ui::NavInput{.accept = true, .nowMs = 1740});
+    CHECK(lastStakesOp == "rebuy");
+    CHECK(lastRebuy == 1000);
+    CHECK(screen->pokerUi().pendingRebuys[0] == 1000);
+
+    // Render Stakes Poker on both 1-screen and DS dual-screen (including high-stack 50,000 view!)
+    screen->render(mainCanvas, 1800);
+    screen->setDualScreen(true);
+    screen->render(mainCanvas, 1850);
+    screen->renderSecondary(dsCanvas, 1850);
+    screen->setDualScreen(false);
+
+    // Load unlimited >4000 chips stakes view directly into PokerEngine (Casual stays capped at 4000!)
+    {
+        PokerEngine eng;
+        const auto highRep = makeStakesReply("pk_hi", 50000, 0, false, 12000, 500);
+        CHECK(eng.loadCasualView(highRep["game"]));
+        CHECK(eng.seat(0).chips == 50000);
+        auto badCasual = highRep["game"];
+        badCasual.set("stakes", false);
+        CHECK(!eng.loadCasualView(badCasual)); // Casual MUST still reject >4000!
+    }
+
+    // Leave Stakes match cleanly -> calls op="leave" and returns available chips
+    screen->setMode(Screen::Mode::Explore);
+    CHECK(lastStakesOp == "leave");
+
+    // Start a 2nd Stakes table on g1, AND a Casual table on g2 (mixed modes!), then remove g0 -> ONLY g0 force-closed!
+    CHECK(screen->sitInRoom(room, screen->avatar(), room.placedItems()[6])); // stool s1 at table g1
+    CHECK(screen->interactNearest());
+    screen->handleInput(ui::NavInput{.right = true, .nowMs = 2000});
+    screen->handleInput(ui::NavInput{.accept = true, .nowMs = 2010});
+    for (int k = 0; k < 3; ++k) screen->handleInput(ui::NavInput{.down = true, .nowMs = uint64_t(2020 + k)});
+    screen->handleInput(ui::NavInput{.accept = true, .nowMs = 2050});
+    CHECK(screen->pokerObjects().isStakesActive("game_poker/g1"));
+    screen->setMode(Screen::Mode::Explore);
+
+    // Reconnecting to active stakes table g1 where player is already seated (even with 0 wallet chips!)
+    // MUST jump straight back into PokerGame via op="reconnect" without demanding a new buy-in!
+    {
+        const int savedWallet = mockChips;
+        mockChips = 0;
+        auto zSnap = json::Value::object();
+        zSnap.set("pokerChips", 0);
+        screen->pokerObjects().syncOnlineSnapshot(zSnap);
+        CHECK(screen->pokerObjects().walletChips() == 0);
+        CHECK(screen->interactNearest());
+        CHECK(lastStakesOp == "reconnect");
+        CHECK(screen->mode() == Screen::Mode::PokerGame);
+        CHECK(screen->pokerUi().stakesMode);
+        CHECK(screen->pokerObjects().overlayKind() == PokerObjects::OverlayKind::None);
+        screen->setMode(Screen::Mode::Explore);
+        mockChips = savedWallet;
+        zSnap.set("pokerChips", savedWallet);
+        screen->pokerObjects().syncOnlineSnapshot(zSnap);
+    }
+
+    // Start Casual on table g2 via kill-switch OFF -> skips ModeSelect and opens Casual directly!
+    snap.set("placements", screen->loftRoomPublicSnapshot()["placements"]);
+    snap.set("pokerStakesEnabled", false);
+    screen->applyOnlineSnapshot(snap);
+    CHECK(!screen->pokerObjects().stakesEnabled());
+    CHECK(screen->sitInRoom(room, screen->avatar(), room.placedItems()[10])); // stool s2 at table g2
+    CHECK(screen->interactNearest());
+    CHECK(screen->mode() == Screen::Mode::PokerGame);
+    CHECK(!screen->pokerUi().stakesMode);
+    CHECK(screen->pokerObjects().active("game_poker/g2"));
+
+    // Remove game_poker g0 from room -> tick() force-closes ONLY g0, leaving g1 (Stakes) and g2 (Casual) intact!
+    forceClosedIds.clear();
+    auto& placed = room.placedItems();
+    placed.erase(std::remove_if(placed.begin(), placed.end(), [](const auto& it) { return it.uid == "g0"; }), placed.end());
+    screen->update(3000);
+    CHECK(forceClosedIds.size() == 1);
+    if (!forceClosedIds.empty()) CHECK(forceClosedIds[0] == "pk_table_game_poker/g0");
+    CHECK(!screen->pokerObjects().isStakesActive("game_poker/g0"));
+    CHECK(screen->pokerObjects().isStakesActive("game_poker/g1"));
+    CHECK(screen->pokerObjects().active("game_poker/g2"));
+}
+
 void runLoftTests() {
     testCardGameLocalization();
+    testPokerEconomyStakesAndDualScreen();
     testLoftSouthEntrance();
     testOnlineLoftProjection();
     testOnlineLoftHardeningAndMinigames();

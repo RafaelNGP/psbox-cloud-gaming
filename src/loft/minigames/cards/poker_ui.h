@@ -34,6 +34,13 @@ public:
     bool ready = false;
     std::string spectators;
     std::array<bool, 6> absent{};
+    bool stakesMode = false;
+    int availableCashout = 0;
+    int committedInPot = 0;
+    bool bustedOptions = false;
+    std::array<int, 4> pendingRebuys{};
+    std::function<void()> onRequestRebuy;
+    std::function<void(const char*)> onBustedChoice;
 
     void update(float dtSeconds);
     media::CardAudioEvents takeAudioEvents();
@@ -91,9 +98,10 @@ private:
     void requestExit();
     void drawDialog(ui::Canvas& canvas, const ui::Fonts& fonts) const;
     bool dialogPointer(int x, int y, int width, int height);
-    enum class Dialog { None, Exit, Eliminated };
+    enum class Dialog { None, Exit, Eliminated, BustedStakes };
     Dialog dialog_ = Dialog::None;
     bool exitSelected_ = false;
+    int bustedFocus_ = 0; // 0=Recomprar, 1=Assistir, 2=Sair
     std::array<int,4> ranks_{};
     bool casual_ = false;
     std::function<void(PokerAction)> submit_;

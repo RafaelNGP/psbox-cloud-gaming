@@ -1981,6 +1981,69 @@ void drawMatchIndicator(ui::Canvas& canvas, int x, int y, int width, float secon
     }
 }
 
+// Golden casino chip badge drawn beside the green active-match icon for Com apostas Poker tables.
+void drawStakesChipIndicator(ui::Canvas& canvas, int cx, int cy, int diameter, float seconds) {
+    const int bob = int(std::lround(2.0f * std::sin(seconds * 3.14159265f)));
+    const float r = std::max(8.0f, diameter * 0.5f);
+    const float fx = static_cast<float>(cx);
+    const float fy = static_cast<float>(cy + bob);
+    canvas.fillCircle(fx + 1.0f, fy + 2.0f, r + 1.0f, ui::rgba(0, 0, 0, 140));
+    canvas.fillCircle(fx, fy, r, ui::rgba(250, 204, 21));
+    canvas.fillCircle(fx, fy, r * 0.72f, ui::rgba(146, 86, 12));
+    canvas.fillCircle(fx, fy, r * 0.48f, ui::rgba(253, 224, 71));
+    // 4 crisp white edge notches
+    const int nsz = std::max(2, int(r * 0.28f));
+    canvas.fillRect({cx - nsz / 2, int(fy - r) + 1, nsz, nsz}, ui::rgba(255, 251, 235));
+    canvas.fillRect({cx - nsz / 2, int(fy + r) - nsz - 1, nsz, nsz}, ui::rgba(255, 251, 235));
+    canvas.fillRect({int(fx - r) + 1, int(fy) - nsz / 2, nsz, nsz}, ui::rgba(255, 251, 235));
+    canvas.fillRect({int(fx + r) - nsz - 1, int(fy) - nsz / 2, nsz, nsz}, ui::rgba(255, 251, 235));
+}
+
+ui::Rect drawPrivatePokerChipBubble(ui::Canvas& canvas, const ui::Fonts& fonts,
+                                    int anchorX, int anchorTopY, const std::string& label) {
+    if (label.empty()) return {};
+    const bool kb = ui::g_keyboardHints.load();
+    const char* keyTxt = ui::keyLabelForButton(ui::PadButton::Square);
+    const int textPx = 18;
+    const int padX = 14;
+    const int chipD = 22;
+    const int keyBadgeW = kb && fonts.bold.loaded() ? std::max(22, fonts.bold.measure(keyTxt, 13) + 14) : 22;
+    const int textW = fonts.semibold.loaded() ? fonts.semibold.measure(label, textPx)
+                                              : static_cast<int>(label.size()) * 10;
+    const int pillW = std::clamp(padX * 2 + chipD + 10 + keyBadgeW + 10 + textW, 180, 440);
+    const int pillH = 38;
+    const int px = std::clamp(anchorX - pillW / 2, 14, std::max(14, canvas.width() - pillW - 14));
+    const int py = std::clamp(anchorTopY - pillH - 10, 84, std::max(84, canvas.height() - pillH - 130));
+    const ui::Rect rect{px, py, pillW, pillH};
+    canvas.fillRect({px + 2, py + 4, pillW, pillH}, ui::rgba(0, 0, 0, 125), 12);
+    canvas.fillRect(rect, ui::rgba(36, 26, 12, 236), 12);
+    canvas.strokeRect(rect, ui::rgba(250, 204, 21, 215), 2, 12);
+    // Golden chip icon inside bubble
+    const float chipCx = static_cast<float>(px + padX + chipD / 2);
+    const float chipCy = static_cast<float>(py + pillH / 2);
+    canvas.fillCircle(chipCx, chipCy, chipD * 0.48f, ui::rgba(250, 204, 21));
+    canvas.fillCircle(chipCx, chipCy, chipD * 0.28f, ui::rgba(146, 86, 12));
+    // Action glyph ([Square] / [H])
+    const int badgeX = px + padX + chipD + 8;
+    if (fonts.bold.loaded()) {
+        if (kb) {
+            const ui::Rect kr{badgeX, py + (pillH - 22) / 2, keyBadgeW, 22};
+            canvas.fillRect(kr, ui::rgba(250, 204, 21, 45), 6);
+            canvas.strokeRect(kr, ui::rgba(250, 204, 21, 170), 1, 6);
+            fonts.bold.draw(canvas, keyTxt, kr.x + (kr.w - fonts.bold.measure(keyTxt, 13)) / 2,
+                            fonts.bold.centeredY(kr.y, kr.h, 13), 13, ui::rgba(254, 243, 199));
+        } else {
+            ui::drawFaceButton(canvas, fonts.bold, ui::g_glyphStyle.load(), ui::PadButton::Square,
+                               static_cast<float>(badgeX + 11), chipCy, 11.0f);
+        }
+        fonts.semibold.drawTruncated(canvas, label, badgeX + keyBadgeW + 8,
+                                     fonts.semibold.centeredY(py, pillH, textPx), textPx,
+                                     pillW - (badgeX - px) - keyBadgeW - padX - 8,
+                                     ui::rgba(254, 243, 199));
+    }
+    return rect;
+}
+
 void drawInteractionBalloon(ui::Canvas& canvas,
                             const ui::Fonts& fonts,
                             int anchorX,
@@ -3881,7 +3944,10 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
                               const ui::Image* tvFrame, const LoftPeerAvatar* peer,
                               const char* interactionLabel, const PlacedItem* focusedTv,
                               const char* tvChannel, bool canWatch, const std::vector<const PlacedItem*>& playingTables,
-                              const std::vector<const LoftPeerAvatar*>& peers, bool informational) {
+                              const std::vector<const LoftPeerAvatar*>& peers, bool informational,
+                              const std::set<std::string>* stakesTableUids,
+                              const std::string* privatePokerChipBubble,
+                              ui::Rect* outChipBubbleRect) {
     if (canvas.width() <= 0 || canvas.height() <= 0) return;
 
     canvas.clear(ui::rgba(0x14, 0x18, 0x22));
@@ -4377,8 +4443,14 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
                     const auto [w,h] = rotatedItemDims(table->catalogId, table->rot);
                     const int x = tileScreenX(table->tx + w * 0.5f);
                     const int y = tileScreenY(table->ty + h * 0.27f);
-                    if (x >= 0 && x < canvas.width() && y >= 105 && y < canvas.height()-76)
-                        drawMatchIndicator(canvas,x,y,std::max(26,int(std::lround(w*effTilePx*0.29f))),nowSeconds);
+                    if (x >= 0 && x < canvas.width() && y >= 105 && y < canvas.height()-76) {
+                        const int indW = std::max(26, int(std::lround(w * effTilePx * 0.29f)));
+                        const bool isStakes = stakesTableUids && stakesTableUids->count(table->uid);
+                        drawMatchIndicator(canvas, isStakes ? (x - indW / 3) : x, y, indW, nowSeconds);
+                        if (isStakes) {
+                            drawStakesChipIndicator(canvas, x + indW / 2, y, std::max(18, indW * 55 / 100), nowSeconds);
+                        }
+                    }
                     break;
                 }
             }
@@ -4461,6 +4533,12 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
     }
 
 
+    if (outChipBubbleRect) *outChipBubbleRect = {};
+    if (privatePokerChipBubble && !privatePokerChipBubble->empty() && showInteraction && !showGrid && !inventoryOpen) {
+        const int chipTopY = std::max(132, avHeadTopY - (canWatch ? 104 : 54));
+        const ui::Rect r = drawPrivatePokerChipBubble(canvas, fonts, avScreenX, chipTopY, *privatePokerChipBubble);
+        if (outChipBubbleRect) *outChipBubbleRect = r;
+    }
     if (canWatch && showInteraction && !showGrid)
         drawInteractionBalloon(canvas, fonts, avScreenX, std::max(138, avHeadTopY - 54), loftText("Assistir"), true);
     // Floating concept-art interaction prompt balloon above nearby interactive furniture / avatar

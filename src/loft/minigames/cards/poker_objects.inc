@@ -1,248 +1,1217 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Loft adapter for the original Poker engine and UI. Included in namespace xc::loft.
-bool cards::PokerObjects::active(const std::string& key) const {
-    auto it=tables.find(key);
-    return remote.count(key) || (it!=tables.end() && !it->second.over() && !it->second.closed());
+// Loft adapter for the original Poker engine, Casual P2P tables, persistent Poker chip wallet,
+// private seated bubble, conversion overlay, and API-authoritative Stakes ("Com apostas") tables.
+// Included in loft_screen.cpp inside namespace xc::loft.
+
+namespace {
+json::Value pokerAvatarLook(const AvatarConfig& a) {
+    return json::Value::Array{
+        a.bodyType, int64_t(a.skinColor), a.hairStyle, int64_t(a.hairColor),
+        a.eyeStyle, int64_t(a.eyeColor), a.mouthStyle, a.outfitStyle, int64_t(a.outfitColor),
+        a.pantsStyle, int64_t(a.pantsColor), a.shoeStyle, int64_t(a.shoeColor),
+        a.accessoryStyle, int64_t(a.accessoryColor)};
 }
 
-std::string cards::PokerObjects::reservation(const std::string& key,int seat,int role) const {
-    if (seat<0 || seat>=4) return {};
-    if (auto it=tables.find(key); it!=tables.end() && !it->second.over()) {
-        if (it->second.eliminated(seat)) return loftText("Eliminado");
-        if (it->second.reserved(seat,role)) return loftFormatText("Reservado por %1", it->second.label(seat));
+std::string pokerFormat2(const char* source, std::string_view v1, std::string_view v2) {
+    std::string out = loftText(source);
+    if (const auto p = out.find("%1"); p != std::string::npos) out.replace(p, 2, v1);
+    if (const auto p = out.find("%2"); p != std::string::npos) out.replace(p, 2, v2);
+    return out;
+}
+
+std::string pokerApiErrorToast(const std::string& code) {
+    if (code == "insufficient_gold") return loftText("PSBox Gold insuficiente.");
+    if (code == "insufficient_chips") return loftText("Fichas insuficientes na carteira.");
+    if (code == "stakes_disabled") return loftText("Modo Com apostas temporariamente indisponível.");
+    if (code == "accounting_halted") return loftText("Movimentação de fichas temporariamente pausada.");
+    if (code == "seat_occupied" || code == "seat_pending_entry") return loftText("Lugar indisponível. Volte ao seu lugar.");
+    if (code == "table_closed") return loftText("Mesa encerrada.");
+    return loftText("Não foi possível completar a operação no servidor.");
+}
+} // namespace
+
+std::string cards::PokerObjects::formatNumberDots(int value) {
+    const bool neg = value < 0;
+    uint64_t v = static_cast<uint64_t>(neg ? -static_cast<int64_t>(value) : static_cast<int64_t>(value));
+    std::string raw = std::to_string(v);
+    std::string out;
+    int cnt = 0;
+    for (int i = static_cast<int>(raw.size()) - 1; i >= 0; --i) {
+        if (cnt > 0 && (cnt % 3) == 0) out.push_back('.');
+        out.push_back(raw[static_cast<std::size_t>(i)]);
+        ++cnt;
     }
-    if (auto it=remote.find(key); it!=remote.end()) {
+    std::reverse(out.begin(), out.end());
+    return neg ? ("-" + out) : out;
+}
+
+void cards::PokerObjects::syncOnlineSnapshot(const json::Value& snapshot) {
+    if (!snapshot.isObject()) return;
+    if (snapshot.has("pokerChips")) walletChips_ = std::max(0, static_cast<int>(snapshot["pokerChips"].asInt()));
+    if (snapshot.has("pokerStakesEnabled")) stakesEnabled_ = snapshot["pokerStakesEnabled"].asBool(true);
+    if (snapshot.has("pokerAccountingHalted")) accountingHalted_ = snapshot["pokerAccountingHalted"].asBool(false);
+    if (snapshot["pokerHistory"].isArray()) {
+        history_.clear();
+        for (const auto& item : snapshot["pokerHistory"].items()) {
+            if (!item.isObject()) continue;
+            ChipHistoryEntry e;
+            e.kind = item["kind"].str();
+            e.detail = item["detail"].str();
+            e.chipDelta = static_cast<int>(item["chipDelta"].asInt());
+            e.goldDelta = static_cast<int>(item["goldDelta"].asInt());
+            history_.push_back(std::move(e));
+        }
+    }
+}
+
+void cards::PokerObjects::syncWalletFields(LoftScreen& s, const json::Value& reply) {
+    if (!reply.isObject()) return;
+    if (reply.has("gold")) {
+        s.onlineGold_ = static_cast<int>(reply["gold"].asInt());
+        s.map_.wallet().gold = s.onlineGold_;
+    }
+    syncOnlineSnapshot(reply);
+    s.secondaryDirty_ = true;
+}
+
+bool cards::PokerObjects::active(const std::string& key) const {
+    if (stakesTables_.count(key)) return true;
+    auto it = tables.find(key);
+    return remote.count(key) || (it != tables.end() && !it->second.over() && !it->second.closed());
+}
+
+bool cards::PokerObjects::isStakesActive(const std::string& key) const {
+    return stakesTables_.count(key) > 0;
+}
+
+std::string cards::PokerObjects::stakesTableId(const std::string& key) const {
+    auto it = stakesTables_.find(key);
+    return it != stakesTables_.end() ? it->second.tableId : std::string{};
+}
+
+std::set<std::string> cards::PokerObjects::activeStakesTableUids(const LoftScreen& s) const {
+    std::set<std::string> out;
+    if (stakesTables_.empty()) return out;
+    const auto& room = s.visualLoftMap();
+    for (const auto& item : room.placedItems()) {
+        if (item.catalogId == "game_poker" && isStakesActive(roomObjectKey(item)) && !item.parentUid.empty()) {
+            out.insert(item.parentUid);
+        }
+    }
+    return out;
+}
+
+std::string cards::PokerObjects::roomKeyFor(const LoftScreen& s) const {
+    if (!s.loftRoomCode_.empty()) return "room:" + s.loftRoomCode_;
+    const std::string xuid = s.lastSnapshot_["xuid"].str();
+    return xuid.empty() ? "room:local" : ("xuid:" + xuid);
+}
+
+bool cards::PokerObjects::seatedAtPokerTable(const LoftScreen& s) const {
+    if (s.mode() != LoftScreen::Mode::Explore || !s.onlineAccount_) return false;
+    const auto& av = s.visualLoftAvatar();
+    if (!av.isSitting()) return false;
+    const auto& room = s.visualLoftMap();
+    const auto* seat = room.findPlacedByUid(av.sittingOnUid());
+    if (!seat || !isSingleSeatId(seat->catalogId)) return false;
+    const auto* game = room.gameItemAtSeat(*seat);
+    return game && game->catalogId == "game_poker";
+}
+
+std::string cards::PokerObjects::privateChipBubbleText(const LoftScreen& s) const {
+    if (!seatedAtPokerTable(s)) return {};
+    return loftFormatText("%1 fichas · Converter", formatNumberDots(walletChips_));
+}
+
+bool cards::PokerObjects::hitChipBubble(int x, int y) const {
+    return chipBubbleRect_.w > 0 && chipBubbleRect_.h > 0 && pointInRect(x, y, chipBubbleRect_);
+}
+
+void cards::PokerObjects::renderSecondaryChipBanner(const LoftScreen& s, ui::Canvas& canvas, const ui::Fonts& fonts) const {
+    if (!seatedAtPokerTable(s)) return;
+    const int cw = canvas.width();
+    const ui::Rect bar{24, 82, cw - 48, 62};
+    canvas.fillRect(bar, ui::rgba(36, 26, 12, 240), 16);
+    canvas.strokeRect(bar, ui::rgba(250, 204, 21, 210), 2, 16);
+    // Golden chip emblem
+    canvas.fillCircle(static_cast<float>(bar.x + 34), static_cast<float>(bar.y + bar.h / 2), 18.0f, ui::rgba(250, 204, 21));
+    canvas.fillCircle(static_cast<float>(bar.x + 34), static_cast<float>(bar.y + bar.h / 2), 12.0f, ui::rgba(146, 86, 12));
+    const std::string lbl = loftFormatText("Carteira de Poker: %1 fichas", formatNumberDots(walletChips_));
+    fonts.bold.drawTruncated(canvas, lbl, bar.x + 64, fonts.bold.centeredY(bar.y, bar.h, 24), 24, bar.w - 270, ui::rgba(254, 243, 199));
+    const ui::Rect btn{bar.x + bar.w - 196, bar.y + 10, 180, 42};
+    canvas.fillRect(btn, ui::rgba(250, 204, 21, 230), 12);
+    const std::string btnLbl = loftText("Converter");
+    const int bw = fonts.bold.measure(btnLbl, 20);
+    fonts.bold.draw(canvas, btnLbl, btn.x + (btn.w - bw) / 2, fonts.bold.centeredY(btn.y, btn.h, 20), 20, ui::rgba(20, 14, 8));
+}
+
+bool cards::PokerObjects::hitSecondaryChipBanner(const LoftScreen& s, int x, int y, int cw, int /*ch*/) const {
+    if (!seatedAtPokerTable(s)) return false;
+    const ui::Rect bar{24, 82, cw - 48, 62};
+    return pointInRect(x, y, bar);
+}
+
+std::string cards::PokerObjects::reservation(const std::string& key, int seat, int role) const {
+    if (seat < 0 || seat >= 4) return {};
+    if (auto it = tables.find(key); it != tables.end() && !it->second.over()) {
+        if (it->second.eliminated(seat)) return loftText("Eliminado");
+        if (it->second.reserved(seat, role)) return loftFormatText("Reservado por %1", it->second.label(seat));
+    }
+    if (auto it = remote.find(key); it != remote.end()) {
         if (it->second.eliminated[seat]) return loftText("Eliminado");
-        int owner=it->second.owner[seat];
-        if (owner!=-1 && owner!=role) return loftFormatText("Reservado por %1", it->second.names[seat]);
+        int owner = it->second.owner[seat];
+        if (owner != -1 && owner != role) return loftFormatText("Reservado por %1", it->second.names[seat]);
     }
     return {};
 }
 
 std::string cards::PokerObjects::prompt(const LoftScreen& s, bool& informational) const {
-    if (s.mode()!=LoftScreen::Mode::Explore || (remote.empty() && tables.empty())) return {};
-    const auto& av=s.visualLoftAvatar();
-    const auto& room=s.visualLoftMap();
-    const auto* item=av.isSitting()?room.findPlacedByUid(av.sittingOnUid()):av.checkInteraction(room,true);
+    if (s.mode() != LoftScreen::Mode::Explore || (remote.empty() && tables.empty() && stakesTables_.empty())) return {};
+    const auto& av = s.visualLoftAvatar();
+    const auto& room = s.visualLoftMap();
+    const auto* item = av.isSitting() ? room.findPlacedByUid(av.sittingOnUid()) : av.checkInteraction(room, true);
     if (!item) return {};
     if (active(roomObjectKey(*item))) return loftText("Assistir");
-    auto* game=room.gameItemAtSeat(*item);
+    auto* game = room.gameItemAtSeat(*item);
     if (!game || !active(roomObjectKey(*game))) return {};
-    auto key=roomObjectKey(*game);
-    auto text=reservation(key,tableChair(room,item,key),s.localRoomRole());
+    auto key = roomObjectKey(*game);
+    if (isStakesActive(key)) return loftText("Jogar Com apostas");
+    auto text = reservation(key, tableChair(room, item, key), s.localRoomRole());
     informational = !text.empty();
     if (!text.empty() || !av.isSitting()) return text;
     const int role = s.localRoomRole();
-    for (int i=0;i<4;++i) {
-        if (i==s.tablePosition(role,key)) continue;
-        if (auto it=tables.find(key); it!=tables.end() && it->second.owner(i)==role)
+    for (int i = 0; i < 4; ++i) {
+        if (i == s.tablePosition(role, key)) continue;
+        if (auto it = tables.find(key); it != tables.end() && it->second.owner(i) == role)
             { informational = true; return loftText("Volte ao seu lugar"); }
-        if (auto it=remote.find(key); it!=remote.end() && it->second.owner[i]==role)
+        if (auto it = remote.find(key); it != remote.end() && it->second.owner[i] == role)
             { informational = true; return loftText("Volte ao seu lugar"); }
     }
     return loftText("Jogar");
 }
 
-void cards::PokerObjects::request(const std::string& key,const char* op,int value,int amount) {
-    pending=json::Value::object();
-    pending.set("seq",++sent);
-    pending.set("key",key);
-    pending.set("op",op);
-    pending.set("value",value);
-    pending.set("amount",amount);
-    pending.set("rev",revision);
+void cards::PokerObjects::request(const std::string& key, const char* op, int value, int amount) {
+    pending = json::Value::object();
+    pending.set("seq", ++sent);
+    pending.set("key", key);
+    pending.set("op", op);
+    pending.set("value", value);
+    pending.set("amount", amount);
+    pending.set("rev", revision);
 }
 
-void cards::PokerObjects::open(LoftScreen& s,const PlacedItem& item) {
-    auto key=roomObjectKey(item);
-    int role=s.localRoomRole(), seat=s.tablePosition(role,key);
-    if (seat<0 && !active(key)) {
+void cards::PokerObjects::startCasualAt(LoftScreen& s, const std::string& key, int seat) {
+    const int role = s.localRoomRole();
+    if (role) request(key, "join", seat);
+    else if (!join(s, key, 0, seat)) s.showToast(loftText("Lugar indisponível. Volte ao seu lugar."));
+}
+
+void cards::PokerObjects::open(LoftScreen& s, const PlacedItem& item) {
+    auto key = roomObjectKey(item);
+    int role = s.localRoomRole(), seat = s.tablePosition(role, key);
+    if (seat < 0 && !active(key)) {
         s.showToast(loftText("Sente-se para jogar."));
         return;
     }
-    if (seat<0) { watch(s,key); return; }
-    if (role) request(key,"join",seat);
-    else if (!join(s,key,0,seat)) s.showToast(loftText("Lugar indisponível. Volte ao seu lugar."));
+    if (seat < 0) { watch(s, key); return; }
+
+    // If an active Com apostas table exists here, verify live state first (supports 30s reconnect & stale cleanup!)
+    if (isStakesActive(key)) {
+        if (!s.onlineAccount_ || !s.onlineWriter) {
+            s.showToast(loftText("Modo Com apostas exige conexão online."));
+            return;
+        }
+        const std::string existingTid = stakesTableId(key);
+        bool stillActive = true;
+        if (!existingTid.empty()) {
+            auto probe = json::Value::object();
+            probe.set("op", "reconnect");
+            probe.set("tableId", existingTid);
+            auto req = json::Value::object();
+            req.set("pokerStakes", std::move(probe));
+            const auto rep = s.onlineWriter(std::move(req));
+            if (rep.isObject()) {
+                const std::string err = rep["error"].str();
+                const std::string st = rep["status"].str();
+                if (err == "table_not_found" || err == "table_closed" || st == "closed" || st == "halted") {
+                    rememberClosedStakesId(existingTid);
+                    stakesTables_.erase(key);
+                    stillActive = false;
+                } else if (st == "active" && rep["game"].isObject() && rep["game"]["viewer"].asInt(-1) == seat) {
+                    // Already seated (e.g. reconnecting within 30s grace period): rejoin directly without new buy-in!
+                    applyStakesReply(s, key, rep);
+                    return;
+                }
+            }
+        }
+        if (stillActive) {
+            setupKey_ = key;
+            setupSeat_ = seat;
+            setupJoiningExisting_ = true;
+            buyInChips_ = std::max(1000, std::min(walletChips_, 1000));
+            overlay_ = OverlayKind::BuyIn;
+            overlayFocus_ = 0;
+            s.secondaryDirty_ = true;
+            return;
+        }
+    }
+
+    // If Casual table already active here, join Casual directly
+    if (active(key)) {
+        startCasualAt(s, key, seat);
+        return;
+    }
+
+    // First participant to start an idle table: if online and stakes enabled, let them choose Casual vs Com apostas!
+    if (s.onlineAccount_ && s.onlineWriter && stakesEnabled_ && !accountingHalted_) {
+        setupKey_ = key;
+        setupSeat_ = seat;
+        setupJoiningExisting_ = false;
+        buyInChips_ = std::max(1000, std::min(walletChips_, 1000));
+        overlay_ = OverlayKind::ModeSelect;
+        overlayFocus_ = 0;
+        s.secondaryDirty_ = true;
+        return;
+    }
+
+    // Offline or stakes disabled by kill-switch -> Casual only
+    startCasualAt(s, key, seat);
 }
 
-void cards::PokerObjects::watch(LoftScreen& s,const std::string& key) {
+void cards::PokerObjects::watch(LoftScreen& s, const std::string& key) {
     if (!active(key)) return;
-    if (s.localRoomRole()) request(key,"join",-1);
-    else join(s,key,0,-1);
+    if (auto it = stakesTables_.find(key); it != stakesTables_.end()) {
+        if (!s.onlineAccount_ || !s.onlineWriter) return;
+        auto body = json::Value::object();
+        body.set("op", "join");
+        body.set("tableId", it->second.tableId);
+        body.set("seat", -1);
+        body.set("gamertag", s.map_.wallet().gamertag);
+        auto req = json::Value::object();
+        req.set("pokerStakes", std::move(body));
+        const auto reply = s.onlineWriter(std::move(req));
+        applyStakesReply(s, key, reply);
+        return;
+    }
+    if (s.localRoomRole()) request(key, "join", -1);
+    else join(s, key, 0, -1);
 }
 
-bool cards::PokerObjects::join(LoftScreen& s,const std::string& key,int role,int seat) {
-    if (seat<0 && !active(key)) return false;
-    const auto* peer=role?s.roomPeer(role):nullptr;
+bool cards::PokerObjects::join(LoftScreen& s, const std::string& key, int role, int seat) {
+    if (seat < 0 && !active(key)) return false;
+    const auto* peer = role ? s.roomPeer(role) : nullptr;
     if (role && !peer) return false;
-    auto name=role?peer->name:s.map_.wallet().gamertag;
-    if (auto old=tables.find(key); old!=tables.end() && old->second.closed()) tables.erase(old);
-    auto [it,created]=tables.try_emplace(key);
-    auto& t=it->second;
-    if (!t.join(role,seat,name.empty()?loftText(role ? "Visitante" : "Anfitrião"):name,role?peer->config:s.map_.avatarConfig())) {
+    auto name = role ? peer->name : s.map_.wallet().gamertag;
+    if (auto old = tables.find(key); old != tables.end() && old->second.closed()) tables.erase(old);
+    auto [it, created] = tables.try_emplace(key);
+    auto& t = it->second;
+    if (!t.join(role, seat, name.empty() ? loftText(role ? "Visitante" : "Anfitrião") : name,
+                role ? peer->config : s.map_.avatarConfig())) {
         if (created) tables.erase(it);
         return false;
     }
-    for (auto& [id,other]:tables)
-        if (id!=key && other.seat(role)!=-2) other.leave(role);
-    if (!role) display(s,key,t.revision,t.view(0));
+    for (auto& [id, other] : tables)
+        if (id != key && other.seat(role) != -2) other.leave(role);
+    if (!role) display(s, key, t.revision, t.view(0));
     return true;
 }
 
-void cards::PokerObjects::display(LoftScreen& s,const std::string& key,int64_t rev,const json::Value& v) {
-    if (focus==key && revision==rev) return;
-    auto& ui=tableUi;
-    for (int i=0;i<4;++i) ui.absent[i]=v["absent"][i].asBool();
-    if (!ui.setCasualView(v["game"],[this,&s](PokerAction a){
+void cards::PokerObjects::applyStakesReply(LoftScreen& s, const std::string& key, const json::Value& reply) {
+    if (!reply.isObject() || reply.has("error") || !reply["game"].isObject()) {
+        if (reply.isObject() && reply["error"].isString()) {
+            s.showToast(pokerApiErrorToast(reply["error"].str()));
+        } else {
+            s.showToast(loftText("Não foi possível completar a operação no servidor."));
+        }
+        return;
+    }
+    syncWalletFields(s, reply);
+    const std::string tid = reply["tableId"].str();
+    const std::string status = reply["status"].str();
+    if (!tid.empty()) {
+        if (status == "active") {
+            auto& meta = stakesTables_[key];
+            meta.tableId = tid;
+        } else if (status == "closed" || status == "halted") {
+            rememberClosedStakesId(tid);
+            stakesTables_.erase(key);
+        }
+    }
+    focusedStakesId_ = tid;
+    stakesPollTimer_ = 0.0f;
+
+    auto& ui = tableUi;
+    ui.stakesMode = true;
+    ui.availableCashout = static_cast<int>(reply["availableCashout"].asInt());
+    ui.committedInPot = static_cast<int>(reply["committedInPot"].asInt());
+    ui.bustedOptions = reply["bustedOptions"].asBool();
+    for (int i = 0; i < 4; ++i) {
+        ui.absent[i] = reply["absent"][i].asBool();
+        ui.pendingRebuys[static_cast<std::size_t>(i)] = static_cast<int>(reply["pendingRebuys"][i].asInt());
+    }
+    ui.onRequestRebuy = [this, &s]() {
+        buyInChips_ = std::max(1000, std::min(walletChips_, 1000));
+        overlay_ = OverlayKind::Rebuy;
+        overlayFocus_ = 0;
+        s.secondaryDirty_ = true;
+    };
+    ui.onBustedChoice = [this, &s, key](const char* choice) {
+        if (!choice) return;
+        if (std::string_view(choice) == "rebuy") {
+            buyInChips_ = std::max(1000, std::min(walletChips_, 1000));
+            overlay_ = OverlayKind::Rebuy;
+            overlayFocus_ = 0;
+            s.secondaryDirty_ = true;
+            return;
+        }
+        if (!s.onlineWriter || focusedStakesId_.empty()) return;
+        auto body = json::Value::object();
+        body.set("op", "busted_choice");
+        body.set("tableId", focusedStakesId_);
+        body.set("choice", choice);
+        auto req = json::Value::object();
+        req.set("pokerStakes", std::move(body));
+        const auto rep = s.onlineWriter(std::move(req));
+        if (std::string_view(choice) == "leave") {
+            s.setMode(LoftScreen::Mode::Explore);
+            syncWalletFields(s, rep);
+        } else {
+            applyStakesReply(s, key, rep);
+        }
+    };
+
+    const int64_t rev = reply["revision"].asInt(1);
+    if (!ui.setCasualView(reply["game"], [this, &s, key](PokerAction a) {
+        if (focusedStakesId_.empty() || !s.onlineWriter) return;
+        auto body = json::Value::object();
+        body.set("op", "act");
+        body.set("tableId", focusedStakesId_);
+        body.set("action", static_cast<int>(a.type));
+        body.set("amount", a.amount);
+        auto req = json::Value::object();
+        req.set("pokerStakes", std::move(body));
+        const auto rep = s.onlineWriter(std::move(req));
+        applyStakesReply(s, key, rep);
+    })) return;
+
+    revision = rev;
+    focus = key;
+    ui.ready = reply["ready"].asBool();
+    ui.nextHandSeconds = static_cast<int>(reply["seconds"].asInt());
+    ui.spectators = reply["spectators"].str();
+    playing = ui.engine().tableConfig().localHumanSeatIndex >= 0 && !ui.engine().isMatchOver();
+    if (s.mode() != LoftScreen::Mode::PokerGame) s.setMode(LoftScreen::Mode::PokerGame);
+    if (reply["queuedForNextHand"].asBool()) {
+        s.showToast(loftText("Entrada confirmada! Você entra na próxima mão."));
+    }
+    s.secondaryDirty_ = true;
+}
+
+void cards::PokerObjects::display(LoftScreen& s, const std::string& key, int64_t rev, const json::Value& v) {
+    if (focus == key && revision == rev) return;
+    focusedStakesId_.clear();
+    auto& ui = tableUi;
+    ui.stakesMode = false;
+    ui.bustedOptions = false;
+    ui.availableCashout = 0;
+    ui.committedInPot = 0;
+    ui.pendingRebuys.fill(0);
+    ui.onRequestRebuy = {};
+    ui.onBustedChoice = {};
+    for (int i = 0; i < 4; ++i) ui.absent[i] = v["absent"][i].asBool();
+    if (!ui.setCasualView(v["game"], [this, &s](PokerAction a) {
         if (focus.empty()) return;
         if (s.localRoomRole()) {
             if (!pending.isObject()) {
-                request(focus,"move",int(a.type),a.amount);
-                pending.set("hand",tableUi.engine().handNumber());
+                request(focus, "move", int(a.type), a.amount);
+                pending.set("hand", tableUi.engine().handNumber());
             }
-        } else if (auto it=tables.find(focus);it!=tables.end() && it->second.revision==revision)
-            it->second.act(0,a);
+        } else if (auto it = tables.find(focus); it != tables.end() && it->second.revision == revision)
+            it->second.act(0, a);
     })) return;
-    revision=rev;
-    focus=key;
-    ui.ready=v["ready"].asBool();
-    ui.nextHandSeconds=int(v["seconds"].asInt());
-    ui.spectators=v["spectators"].str();
-    playing=ui.engine().tableConfig().localHumanSeatIndex>=0 && !ui.engine().isMatchOver();
-    if (s.mode()!=LoftScreen::Mode::PokerGame) s.setMode(LoftScreen::Mode::PokerGame);
-    s.secondaryDirty_=true;
+    revision = rev;
+    focus = key;
+    ui.ready = v["ready"].asBool();
+    ui.nextHandSeconds = int(v["seconds"].asInt());
+    ui.spectators = v["spectators"].str();
+    playing = ui.engine().tableConfig().localHumanSeatIndex >= 0 && !ui.engine().isMatchOver();
+    if (s.mode() != LoftScreen::Mode::PokerGame) s.setMode(LoftScreen::Mode::PokerGame);
+    s.secondaryDirty_ = true;
 }
 
 void cards::PokerObjects::leave(LoftScreen& s) {
     if (!focused()) return;
+    pendingStakesPoll_.reset();
     tableUi.releaseCaches();
-    if (s.localRoomRole()) request(focus,"leave",0);
-    else if (auto it=tables.find(focus); it!=tables.end()) it->second.leave(0);
+    if (!focusedStakesId_.empty()) {
+        const std::string tid = focusedStakesId_;
+        const std::string key = focus;
+        if (s.onlineWriter) {
+            auto body = json::Value::object();
+            body.set("op", "leave");
+            body.set("tableId", tid);
+            auto req = json::Value::object();
+            req.set("pokerStakes", std::move(body));
+            const auto rep = s.onlineWriter(std::move(req));
+            syncWalletFields(s, rep);
+            if (rep["tableStatus"].str() == "closed") {
+                rememberClosedStakesId(tid);
+                stakesTables_.erase(key);
+            }
+            const int ret = static_cast<int>(rep["returnedChips"].asInt());
+            if (ret > 0) {
+                s.showToast(loftFormatText("%1 fichas devolvidas à carteira.", formatNumberDots(ret)));
+            }
+        }
+        focusedStakesId_.clear();
+    } else if (s.localRoomRole()) {
+        request(focus, "leave", 0);
+    } else if (auto it = tables.find(focus); it != tables.end()) {
+        it->second.leave(0);
+    }
     focus.clear();
-    playing=false;
-    revision=-1;
+    playing = false;
+    revision = -1;
+    overlay_ = OverlayKind::None;
     tableUi.clearCasualView();
 }
 
-void cards::PokerObjects::disconnect(int role) {
-    ack[role]=0;
-    for (auto& [key,t]:tables) t.disconnect(role);
+void cards::PokerObjects::rememberClosedStakesId(const std::string& tableId) {
+    if (tableId.empty()) return;
+    if (closedStakesIds_.size() > 64) closedStakesIds_.clear();
+    closedStakesIds_.insert(tableId);
 }
 
-void cards::PokerObjects::tick(LoftScreen& s,float dt) {
+void cards::PokerObjects::forceCloseSingleStakes(LoftScreen& s, const std::string& tableId, const char* reason) {
+    if (tableId.empty() || !s.onlineWriter) return;
+    rememberClosedStakesId(tableId);
+    auto body = json::Value::object();
+    body.set("op", "force_close");
+    body.set("tableId", tableId);
+    body.set("reason", reason ? reason : "forced_close");
+    auto req = json::Value::object();
+    req.set("pokerStakes", std::move(body));
+    const auto rep = s.onlineWriter(std::move(req));
+    syncWalletFields(s, rep);
+}
+
+void cards::PokerObjects::notifyRoomExit(LoftScreen& s) {
+    pendingStakesPoll_.reset();
+    if (!focusedStakesId_.empty() && s.onlineWriter) {
+        auto body = json::Value::object();
+        body.set("op", "disconnect");
+        body.set("tableId", focusedStakesId_);
+        auto req = json::Value::object();
+        req.set("pokerStakes", std::move(body));
+        const auto rep = s.onlineWriter(std::move(req));
+        syncWalletFields(s, rep);
+    }
+    focusedStakesId_.clear();
+    focus.clear();
+    playing = false;
+    overlay_ = OverlayKind::None;
+    tableUi.clearCasualView();
+}
+
+void cards::PokerObjects::forceCloseAllStakes(LoftScreen& s, const char* reason) {
+    pendingStakesPoll_.reset();
+    if (!s.localRoomRole()) {
+        for (const auto& [key, meta] : stakesTables_) {
+            forceCloseSingleStakes(s, meta.tableId, reason);
+        }
+    } else if (!focusedStakesId_.empty() && s.onlineWriter) {
+        auto body = json::Value::object();
+        body.set("op", "disconnect");
+        body.set("tableId", focusedStakesId_);
+        auto req = json::Value::object();
+        req.set("pokerStakes", std::move(body));
+        const auto rep = s.onlineWriter(std::move(req));
+        syncWalletFields(s, rep);
+    }
+    stakesTables_.clear();
+    focusedStakesId_.clear();
+}
+
+void cards::PokerObjects::drainPendingStakesPoll(LoftScreen& s) {
+    if (!pendingStakesPoll_ || !pendingStakesPoll_->done.load(std::memory_order_acquire)) return;
+    auto st = std::move(pendingStakesPoll_);
+    if (st->tableId != focusedStakesId_ || st->key != focus) return;
+    if (st->reply.isObject() && st->reply["game"].isObject()) {
+        applyStakesReply(s, focus, st->reply);
+    }
+}
+
+void cards::PokerObjects::pollFocusedStakes(LoftScreen& s) {
+    if (focusedStakesId_.empty() || focus.empty()) return;
+    if (pendingStakesPoll_) return; // At most one async poll in flight
+    auto body = json::Value::object();
+    body.set("op", "state");
+    body.set("tableId", focusedStakesId_);
+    auto req = json::Value::object();
+    req.set("pokerStakes", std::move(body));
+    if (s.kartSettlementWriter) {
+        auto st = std::make_shared<StakesPollState>();
+        st->key = focus;
+        st->tableId = focusedStakesId_;
+        pendingStakesPoll_ = st;
+        try {
+            std::thread([st, writer = s.kartSettlementWriter, r = std::move(req)]() mutable {
+                try {
+                    st->reply = writer(std::move(r));
+                } catch (...) {
+                }
+                st->done.store(true, std::memory_order_release);
+            }).detach();
+            return;
+        } catch (const std::system_error&) {
+            pendingStakesPoll_.reset();
+        }
+    }
+    if (!s.onlineWriter) return;
+    const auto rep = s.onlineWriter(std::move(req));
+    if (rep.isObject() && rep["game"].isObject()) {
+        applyStakesReply(s, focus, rep);
+    }
+}
+
+void cards::PokerObjects::disconnect(int role) {
+    ack[role] = 0;
+    for (auto& [key, t] : tables) t.disconnect(role);
+}
+
+void cards::PokerObjects::tick(LoftScreen& s, float dt) {
+    drainPendingStakesPoll(s);
+    if (!focusedStakesId_.empty() && dt > 0.0f) {
+        stakesPollTimer_ += dt;
+        if (stakesPollTimer_ >= 0.85f) {
+            stakesPollTimer_ = 0.0f;
+            pollFocusedStakes(s);
+        }
+    }
     if (s.localRoomRole()) {
-        if (pending["op"].str()=="join" && pending["value"].asInt()>=0 &&
-            (s.mode()!=LoftScreen::Mode::Explore ||
-             s.tablePosition(s.localRoomRole(),pending["key"].str())!=pending["value"].asInt()))
-            request(pending["key"].str(),"leave",0);
+        if (pending["op"].str() == "join" && pending["value"].asInt() >= 0 &&
+            (s.mode() != LoftScreen::Mode::Explore ||
+             s.tablePosition(s.localRoomRole(), pending["key"].str()) != pending["value"].asInt()))
+            request(pending["key"].str(), "leave", 0);
         return;
     }
-    for (auto it=tables.begin();it!=tables.end();) {
-        auto& [key,t]=*it;
-        const auto& items=s.map_.placedItems();
-        const bool removed=std::none_of(items.begin(),items.end(),[&](const auto& item){
-            return item.catalogId=="game_poker" && roomObjectKey(item)==key;
+    // Check if any placed game_poker table with an active Stakes match was removed by host
+    const auto& items = s.map_.placedItems();
+    for (auto it = stakesTables_.begin(); it != stakesTables_.end();) {
+        const auto& key = it->first;
+        const bool removed = std::none_of(items.begin(), items.end(), [&](const auto& item) {
+            return item.catalogId == "game_poker" && roomObjectKey(item) == key;
+        });
+        if (removed) {
+            const std::string tid = it->second.tableId;
+            it = stakesTables_.erase(it);
+            if (key == focus) {
+                focusedStakesId_.clear();
+                focus.clear();
+                playing = false;
+                tableUi.clearCasualView();
+                s.setMode(LoftScreen::Mode::Explore);
+            }
+            forceCloseSingleStakes(s, tid, "table_removed");
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = tables.begin(); it != tables.end();) {
+        auto& [key, t] = *it;
+        const bool removed = std::none_of(items.begin(), items.end(), [&](const auto& item) {
+            return item.catalogId == "game_poker" && roomObjectKey(item) == key;
         });
         if (!removed) {
-            for (int r=0;r<10;++r)
-                if (t.seat(r)>=0 && s.tablePosition(r,key)!=t.seat(r)) t.leave(r);
+            for (int r = 0; r < 10; ++r)
+                if (t.seat(r) >= 0 && s.tablePosition(r, key) != t.seat(r)) t.leave(r);
             t.tick(dt);
         }
-        if (key==focus) {
-            if (removed || t.closed() || t.seat(0)==-2) s.setMode(LoftScreen::Mode::Explore);
-            else if (revision!=t.revision) display(s,key,t.revision,t.view(0));
+        if (key == focus && focusedStakesId_.empty()) {
+            if (removed || t.closed() || t.seat(0) == -2) s.setMode(LoftScreen::Mode::Explore);
+            else if (revision != t.revision) display(s, key, t.revision, t.view(0));
         }
-        if (removed || t.closed()) it=tables.erase(it);
+        if (removed || t.closed()) it = tables.erase(it);
         else ++it;
     }
 }
 
 json::Value cards::PokerObjects::message(int role) const {
-    if (!role) return pending;
-    auto msg=json::Value::object(), list=json::Value::array();
-    msg.set("ack",ack[role]);
-    for (const auto& [key,t]:tables) {
+    if (!role) {
+        if (!pending.isNull()) return pending;
+        // Guest shares any locally-created stakes table key/id with host
+        if (!stakesTables_.empty()) {
+            auto msg = json::Value::object();
+            auto st = json::Value::array();
+            for (const auto& [k, m] : stakesTables_) {
+                if (!m.ownedLocally) continue;
+                auto row = json::Value::array();
+                row.push(k);
+                row.push(m.tableId);
+                st.push(std::move(row));
+            }
+            if (!st.items().empty()) {
+                msg.set("stakes", std::move(st));
+                return msg;
+            }
+        }
+        return pending;
+    }
+    auto msg = json::Value::object(), list = json::Value::array();
+    msg.set("ack", ack[role]);
+    for (const auto& [key, t] : tables) {
         if (t.closed()) continue;
         if (!t.over()) {
-            auto row=json::Value::array();
+            auto row = json::Value::array();
             row.push(key);
-            for (int i=0;i<4;++i) {
+            for (int i = 0; i < 4; ++i) {
                 row.push(t.owner(i));
-                row.push(t.owner(i)==-1?std::string{}:t.label(i));
+                row.push(t.owner(i) == -1 ? std::string{} : t.label(i));
                 row.push(t.eliminated(i));
             }
             list.push(std::move(row));
         }
-        if (t.seat(role)!=-2) {
-            msg.set("key",key);
-            msg.set("rev",t.revision);
-            msg.set("state",t.view(role));
+        if (t.seat(role) != -2) {
+            msg.set("key", key);
+            msg.set("rev", t.revision);
+            msg.set("state", t.view(role));
         }
     }
-    msg.set("tables",std::move(list));
+    msg.set("tables", std::move(list));
+    auto st = json::Value::array();
+    for (const auto& [k, m] : stakesTables_) {
+        auto row = json::Value::array();
+        row.push(k);
+        row.push(m.tableId);
+        st.push(std::move(row));
+    }
+    msg.set("stakes", std::move(st));
     return msg;
 }
 
-void cards::PokerObjects::receive(LoftScreen& s,const json::Value& msg,int role,int64_t packet) {
+void cards::PokerObjects::receive(LoftScreen& s, const json::Value& msg, int role, int64_t packet) {
     if (!msg.isObject()) return;
-    const auto key=msg["key"].str();
-    if (key.size()>256) return;
+    const auto key = msg["key"].str();
+    if (key.size() > 256) return;
     if (role) {
-        auto seq=msg["seq"].asInt();
-        if (seq<=ack[role] || !s.roomPeer(role)) return;
-        auto op=msg["op"].str();
-        auto value=msg["value"].asInt(-2);
-        if (op=="join" && value>=-1 && value<4) {
-            if (value>=0 && s.tablePosition(role,key)!=value) return;
-            const auto& items=s.map_.placedItems();
-            if (std::any_of(items.begin(),items.end(),[&](const auto& item){
-                return item.catalogId=="game_poker" && roomObjectKey(item)==key;
-            })) join(s,key,role,int(value));
-        } else if (auto it=tables.find(key);it!=tables.end()) {
-            auto& t=it->second;
-            if (op=="leave") t.leave(role);
-            auto amount=msg["amount"].asInt();
-            if (op=="move" && t.seat(role)>=0 && t.seat(role)==s.tablePosition(role,key) &&
-                (msg["rev"].asInt()==t.revision || (value==int(PokerActionType::NextHand) &&
-                 msg["hand"].asInt()==t.hand())) && value>=0 && value<=int(PokerActionType::NextHand) &&
-                amount>=0 && amount<=4000) t.act(role,{PokerActionType(value),int(amount)});
+        // Accept stakes table announcements from visitors (ignore already-closed table IDs)
+        if (msg["stakes"].isArray()) {
+            for (const auto& row : msg["stakes"].items()) {
+                if (row.items().size() != 2) continue;
+                const auto sk = row[0].str();
+                const auto tid = row[1].str();
+                if (!sk.empty() && sk.size() <= 128 && !tid.empty() && tid.size() <= 64 && !closedStakesIds_.count(tid)) {
+                    stakesTables_[sk].tableId = tid;
+                }
+            }
         }
-        ack[role]=seq;
+        auto seq = msg["seq"].asInt();
+        if (seq <= ack[role] || !s.roomPeer(role)) return;
+        auto op = msg["op"].str();
+        auto value = msg["value"].asInt(-2);
+        if (op == "join" && value >= -1 && value < 4) {
+            if (value >= 0 && s.tablePosition(role, key) != value) return;
+            const auto& items = s.map_.placedItems();
+            if (std::any_of(items.begin(), items.end(), [&](const auto& item) {
+                return item.catalogId == "game_poker" && roomObjectKey(item) == key;
+            })) join(s, key, role, int(value));
+        } else if (auto it = tables.find(key); it != tables.end()) {
+            auto& t = it->second;
+            if (op == "leave") t.leave(role);
+            auto amount = msg["amount"].asInt();
+            if (op == "move" && t.seat(role) >= 0 && t.seat(role) == s.tablePosition(role, key) &&
+                (msg["rev"].asInt() == t.revision || (value == int(PokerActionType::NextHand) &&
+                 msg["hand"].asInt() == t.hand())) && value >= 0 && value <= int(PokerActionType::NextHand) &&
+                amount >= 0 && amount <= 4000) t.act(role, {PokerActionType(value), int(amount)});
+        }
+        ack[role] = seq;
         return;
     }
-    if (packet<=received || !msg["tables"].isArray() || msg["tables"].items().size()>10) return;
-    received=packet;
+    if (packet <= received || !msg["tables"].isArray() || msg["tables"].items().size() > 10) return;
+    received = packet;
     remote.clear();
-    for (const auto& row:msg["tables"].items()) {
-        if (row.items().size()!=13 || row[0].str().size()>256) continue;
-        auto& info=remote[row[0].str()];
-        for (int i=0;i<4;++i) {
-            info.owner[i]=int(row[1+i*3].asInt(-1));
-            info.names[i]=row[2+i*3].str();
-            info.eliminated[i]=row[3+i*3].asBool();
+    for (const auto& row : msg["tables"].items()) {
+        if (row.items().size() != 13 || row[0].str().size() > 256) continue;
+        auto& info = remote[row[0].str()];
+        for (int i = 0; i < 4; ++i) {
+            info.owner[i] = int(row[1 + i * 3].asInt(-1));
+            info.names[i] = row[2 + i * 3].str();
+            info.eliminated[i] = row[3 + i * 3].asBool();
         }
     }
-    if (msg["ack"].asInt()<sent) return;
-    bool joining=pending["op"].str()=="join";
-    pending={};
+    if (msg["stakes"].isArray()) {
+        std::map<std::string, StakesMeta> synced;
+        for (const auto& row : msg["stakes"].items()) {
+            if (row.items().size() != 2) continue;
+            const auto sk = row[0].str();
+            const auto tid = row[1].str();
+            if (!sk.empty() && sk.size() <= 128 && !tid.empty() && tid.size() <= 64 && !closedStakesIds_.count(tid)) {
+                synced[sk] = StakesMeta{tid, stakesTables_.count(sk) && stakesTables_[sk].ownedLocally};
+            }
+        }
+        // Preserve locally owned stakes table until host echoes it back
+        for (const auto& [sk, meta] : stakesTables_) {
+            if (meta.ownedLocally && !synced.count(sk)) synced[sk] = meta;
+        }
+        stakesTables_ = std::move(synced);
+    }
+    if (!focusedStakesId_.empty()) return; // Stakes view is owned by API, not P2P
+    if (msg["ack"].asInt() < sent) return;
+    bool joining = pending["op"].str() == "join";
+    pending = {};
     if (key.empty()) {
         if (focused()) s.setMode(LoftScreen::Mode::Explore);
         if (joining) s.showToast(loftText("Lugar indisponível. Volte ao seu lugar."));
-    } else if (key==focus || (joining && s.mode()==LoftScreen::Mode::Explore)) {
-        display(s,key,msg["rev"].asInt(),msg["state"]);
-    } else request(key,"leave",0);
+    } else if (key == focus || (joining && s.mode() == LoftScreen::Mode::Explore)) {
+        display(s, key, msg["rev"].asInt(), msg["state"]);
+    } else request(key, "leave", 0);
 }
 
 void cards::PokerObjects::resetRoom() {
     tables.clear();
     remote.clear();
+    stakesTables_.clear();
+    closedStakesIds_.clear();
+    pendingStakesPoll_.reset();
     ack.fill(0);
     pending = {};
     sent = received = 0;
     focus.clear();
+    focusedStakesId_.clear();
     playing = false;
     revision = -1;
+    overlay_ = OverlayKind::None;
     tableUi.clearCasualView();
+}
+
+// ============================================================================
+// Wallet Conversions & Stakes Overlays (Self-contained in PokerObjects)
+// ============================================================================
+
+void cards::PokerObjects::openWalletModal(LoftScreen& s, OverlayKind returnTo) {
+    if (!s.onlineAccount_ || !s.onlineWriter) {
+        s.showToast(loftText("Carteira de fichas disponível apenas online."));
+        return;
+    }
+    walletReturnOverlay_ = returnTo;
+    convertToGold_ = false;
+    convertGoldUnits_ = 1;
+    overlay_ = OverlayKind::WalletConvert;
+    overlayFocus_ = 0;
+    // Refresh latest balance & history from server
+    auto body = json::Value::object();
+    body.set("op", "status");
+    auto req = json::Value::object();
+    req.set("pokerWallet", std::move(body));
+    const auto rep = s.onlineWriter(std::move(req));
+    if (rep.isObject() && !rep.has("error")) syncWalletFields(s, rep);
+    s.secondaryDirty_ = true;
+}
+
+void cards::PokerObjects::closeOverlay() {
+    if (overlay_ == OverlayKind::WalletConvert && walletReturnOverlay_ != OverlayKind::None) {
+        overlay_ = std::exchange(walletReturnOverlay_, OverlayKind::None);
+        overlayFocus_ = 0;
+        return;
+    }
+    overlay_ = OverlayKind::None;
+    walletReturnOverlay_ = OverlayKind::None;
+    overlayFocus_ = 0;
+}
+
+bool cards::PokerObjects::convertGoldToChips(LoftScreen& s, int goldAmount) {
+    if (!s.onlineAccount_ || !s.onlineWriter || goldAmount <= 0) return false;
+    auto body = json::Value::object();
+    body.set("op", "buy_chips");
+    body.set("gold", goldAmount);
+    auto req = json::Value::object();
+    req.set("pokerWallet", std::move(body));
+    const auto rep = s.onlineWriter(std::move(req));
+    if (!rep.isObject() || rep.has("error")) {
+        s.showToast(pokerApiErrorToast(rep["error"].str()));
+        return false;
+    }
+    syncWalletFields(s, rep);
+    s.showToast(loftFormatText("Convertido: +%1 fichas de Poker!", formatNumberDots(goldAmount * 1000)));
+    return true;
+}
+
+bool cards::PokerObjects::redeemChipsToGold(LoftScreen& s, int chipsAmount) {
+    if (!s.onlineAccount_ || !s.onlineWriter || chipsAmount < 1000) return false;
+    auto body = json::Value::object();
+    body.set("op", "redeem_chips");
+    body.set("chips", chipsAmount);
+    auto req = json::Value::object();
+    req.set("pokerWallet", std::move(body));
+    const auto rep = s.onlineWriter(std::move(req));
+    if (!rep.isObject() || rep.has("error")) {
+        s.showToast(pokerApiErrorToast(rep["error"].str()));
+        return false;
+    }
+    syncWalletFields(s, rep);
+    const int goldGot = static_cast<int>(rep["convertedGold"].asInt(chipsAmount / 1000));
+    s.showToast(loftFormatText("Resgatado: +%1 PSBox Gold!", formatNumberDots(goldGot)));
+    return true;
+}
+
+bool cards::PokerObjects::submitCreateOrJoinStakes(LoftScreen& s) {
+    if (!s.onlineAccount_ || !s.onlineWriter || setupKey_.empty()) return false;
+    if (buyInChips_ < 1000) {
+        s.showToast(loftText("Buy-in mínimo: 1.000 fichas."));
+        return false;
+    }
+    if (buyInChips_ > walletChips_) {
+        s.showToast(loftText("Fichas insuficientes na carteira."));
+        return false;
+    }
+    auto body = json::Value::object();
+    body.set("op", setupJoiningExisting_ ? "join" : "create");
+    if (setupJoiningExisting_) {
+        body.set("tableId", stakesTableId(setupKey_));
+    }
+    body.set("roomKey", roomKeyFor(s));
+    body.set("objectKey", setupKey_);
+    body.set("seat", setupSeat_);
+    body.set("buyIn", buyInChips_);
+    body.set("gamertag", s.map_.wallet().gamertag.empty() ? loftText("Jogador") : s.map_.wallet().gamertag);
+    body.set("look", pokerAvatarLook(s.map_.avatarConfig()));
+    auto req = json::Value::object();
+    req.set("pokerStakes", std::move(body));
+    const auto rep = s.onlineWriter(std::move(req));
+    if (!rep.isObject() || rep.has("error") || !rep["game"].isObject()) {
+        const std::string err = rep.isObject() ? rep["error"].str() : std::string{};
+        if (err == "table_closed" || err == "table_not_found") {
+            rememberClosedStakesId(stakesTableId(setupKey_));
+            stakesTables_.erase(setupKey_);
+            overlay_ = OverlayKind::None;
+        }
+        s.showToast(pokerApiErrorToast(err));
+        return false;
+    }
+    stakesTables_[setupKey_] = StakesMeta{rep["tableId"].str(), true};
+    overlay_ = OverlayKind::None;
+    applyStakesReply(s, setupKey_, rep);
+    return true;
+}
+
+bool cards::PokerObjects::submitRebuyStakes(LoftScreen& s) {
+    if (!s.onlineAccount_ || !s.onlineWriter || focusedStakesId_.empty()) return false;
+    if (buyInChips_ < 1000 || buyInChips_ > walletChips_) {
+        s.showToast(loftText("Fichas insuficientes na carteira."));
+        return false;
+    }
+    auto body = json::Value::object();
+    body.set("op", "rebuy");
+    body.set("tableId", focusedStakesId_);
+    body.set("amount", buyInChips_);
+    auto req = json::Value::object();
+    req.set("pokerStakes", std::move(body));
+    const auto rep = s.onlineWriter(std::move(req));
+    if (!rep.isObject() || rep.has("error")) {
+        s.showToast(pokerApiErrorToast(rep["error"].str()));
+        return false;
+    }
+    overlay_ = OverlayKind::None;
+    applyStakesReply(s, focus, rep);
+    s.showToast(loftFormatText("Recompra de %1 fichas entrará na próxima mão.", formatNumberDots(buyInChips_)));
+    return true;
+}
+
+void cards::PokerObjects::handleOverlayInput(LoftScreen& s, const ui::NavInput& nav) {
+    if (overlay_ == OverlayKind::None) return;
+    if (nav.back || nav.esc) {
+        closeOverlay();
+        s.secondaryDirty_ = true;
+        return;
+    }
+    if (overlay_ == OverlayKind::ModeSelect) {
+        // 0 = Casual, 1 = Com apostas, 2 = Cancelar
+        if (nav.left || nav.up) overlayFocus_ = (overlayFocus_ + 2) % 3;
+        else if (nav.right || nav.down) overlayFocus_ = (overlayFocus_ + 1) % 3;
+        else if (nav.accept) {
+            if (overlayFocus_ == 0) {
+                const std::string key = setupKey_;
+                const int seat = setupSeat_;
+                overlay_ = OverlayKind::None;
+                startCasualAt(s, key, seat);
+            } else if (overlayFocus_ == 1) {
+                buyInChips_ = std::max(1000, std::min(walletChips_, 1000));
+                overlay_ = OverlayKind::BuyIn;
+                overlayFocus_ = 0;
+            } else {
+                overlay_ = OverlayKind::None;
+            }
+        }
+        s.secondaryDirty_ = true;
+        return;
+    }
+    if (overlay_ == OverlayKind::WalletConvert) {
+        // 0=Toggle direction, 1=Amount (-/+ via left/right), 2=Max, 3=Confirm, 4=Close
+        const int maxGold = convertToGold_ ? (walletChips_ / 1000) : std::max(0, s.displayedGold());
+        if (nav.up) overlayFocus_ = (overlayFocus_ + 4) % 5;
+        else if (nav.down) overlayFocus_ = (overlayFocus_ + 1) % 5;
+        else if (nav.left || nav.right) {
+            if (overlayFocus_ == 0) {
+                convertToGold_ = !convertToGold_;
+                convertGoldUnits_ = 1;
+            } else if (overlayFocus_ == 1) {
+                const int step = (nav.l1 || nav.r1) ? 10 : 1;
+                convertGoldUnits_ = std::clamp(convertGoldUnits_ + (nav.right ? step : -step), 1, std::max(1, maxGold));
+            }
+        } else if (nav.accept) {
+            if (overlayFocus_ == 0) {
+                convertToGold_ = !convertToGold_;
+                convertGoldUnits_ = 1;
+            } else if (overlayFocus_ == 2) {
+                convertGoldUnits_ = std::max(1, maxGold);
+            } else if (overlayFocus_ == 3) {
+                if (convertToGold_) redeemChipsToGold(s, convertGoldUnits_ * 1000);
+                else convertGoldToChips(s, convertGoldUnits_);
+            } else if (overlayFocus_ == 4) {
+                closeOverlay();
+            }
+        }
+        s.secondaryDirty_ = true;
+        return;
+    }
+    // OverlayKind::BuyIn or OverlayKind::Rebuy
+    // 0=Amount (-/+ via left/right), 1=Tudo, 2=Converter Gold, 3=Confirmar, 4=Cancelar
+    const int maxBuy = std::max(1000, walletChips_);
+    if (nav.up) overlayFocus_ = (overlayFocus_ + 4) % 5;
+    else if (nav.down) overlayFocus_ = (overlayFocus_ + 1) % 5;
+    else if (nav.left || nav.right) {
+        if (overlayFocus_ == 0) {
+            const int step = (nav.l1 || nav.r1) ? 5000 : 1000;
+            buyInChips_ = std::clamp(buyInChips_ + (nav.right ? step : -step), 1000, maxBuy);
+        }
+    } else if (nav.accept) {
+        if (overlayFocus_ == 1) {
+            buyInChips_ = maxBuy;
+        } else if (overlayFocus_ == 2) {
+            openWalletModal(s, overlay_);
+        } else if (overlayFocus_ == 3) {
+            if (overlay_ == OverlayKind::Rebuy) submitRebuyStakes(s);
+            else submitCreateOrJoinStakes(s);
+        } else if (overlayFocus_ == 4) {
+            closeOverlay();
+        }
+    }
+    s.secondaryDirty_ = true;
+}
+
+bool cards::PokerObjects::handleOverlayPointer(LoftScreen& s, int x, int y, bool clicked, int cw, int ch) {
+    if (overlay_ == OverlayKind::None) return false;
+    if (!clicked) return true;
+    const int pw = std::min(780, cw - 60);
+    const int ph = std::min(560, ch - 80);
+    const ui::Rect panel{(cw - pw) / 2, (ch - ph) / 2, pw, ph};
+    if (!pointInRect(x, y, panel)) {
+        closeOverlay();
+        s.secondaryDirty_ = true;
+        return true;
+    }
+    if (overlay_ == OverlayKind::ModeSelect) {
+        const int bw = (pw - 96) / 2;
+        const ui::Rect casualBtn{panel.x + 32, panel.y + 160, bw, 130};
+        const ui::Rect stakesBtn{panel.x + 64 + bw, panel.y + 160, bw, 130};
+        const ui::Rect cancelBtn{panel.x + (pw - 220) / 2, panel.y + ph - 82, 220, 52};
+        if (pointInRect(x, y, casualBtn)) {
+            const std::string key = setupKey_;
+            const int seat = setupSeat_;
+            overlay_ = OverlayKind::None;
+            startCasualAt(s, key, seat);
+        } else if (pointInRect(x, y, stakesBtn)) {
+            buyInChips_ = std::max(1000, std::min(walletChips_, 1000));
+            overlay_ = OverlayKind::BuyIn;
+            overlayFocus_ = 0;
+        } else if (pointInRect(x, y, cancelBtn)) {
+            closeOverlay();
+        }
+        s.secondaryDirty_ = true;
+        return true;
+    }
+    if (overlay_ == OverlayKind::WalletConvert) {
+        const int maxGold = convertToGold_ ? (walletChips_ / 1000) : std::max(0, s.displayedGold());
+        const ui::Rect tabBuy{panel.x + 32, panel.y + 132, (pw - 80) / 2, 48};
+        const ui::Rect tabRed{panel.x + 48 + (pw - 80) / 2, panel.y + 132, (pw - 80) / 2, 48};
+        const ui::Rect minus10{panel.x + 32, panel.y + 204, 72, 48};
+        const ui::Rect minus1{panel.x + 114, panel.y + 204, 64, 48};
+        const ui::Rect plus1{panel.x + pw - 270, panel.y + 204, 64, 48};
+        const ui::Rect plus10{panel.x + pw - 196, panel.y + 204, 72, 48};
+        const ui::Rect maxBtn{panel.x + pw - 114, panel.y + 204, 82, 48};
+        const ui::Rect confirmBtn{panel.x + 32, panel.y + ph - 78, (pw - 80) / 2, 52};
+        const ui::Rect closeBtn{panel.x + 48 + (pw - 80) / 2, panel.y + ph - 78, (pw - 80) / 2, 52};
+        if (pointInRect(x, y, tabBuy)) { convertToGold_ = false; convertGoldUnits_ = 1; }
+        else if (pointInRect(x, y, tabRed)) { convertToGold_ = true; convertGoldUnits_ = 1; }
+        else if (pointInRect(x, y, minus10)) convertGoldUnits_ = std::max(1, convertGoldUnits_ - 10);
+        else if (pointInRect(x, y, minus1)) convertGoldUnits_ = std::max(1, convertGoldUnits_ - 1);
+        else if (pointInRect(x, y, plus1)) convertGoldUnits_ = std::min(std::max(1, maxGold), convertGoldUnits_ + 1);
+        else if (pointInRect(x, y, plus10)) convertGoldUnits_ = std::min(std::max(1, maxGold), convertGoldUnits_ + 10);
+        else if (pointInRect(x, y, maxBtn)) convertGoldUnits_ = std::max(1, maxGold);
+        else if (pointInRect(x, y, confirmBtn)) {
+            if (convertToGold_) redeemChipsToGold(s, convertGoldUnits_ * 1000);
+            else convertGoldToChips(s, convertGoldUnits_);
+        } else if (pointInRect(x, y, closeBtn)) {
+            closeOverlay();
+        }
+        s.secondaryDirty_ = true;
+        return true;
+    }
+    // BuyIn / Rebuy
+    const int maxBuy = std::max(1000, walletChips_);
+    const ui::Rect minus5k{panel.x + 32, panel.y + 188, 86, 48};
+    const ui::Rect minus1k{panel.x + 126, panel.y + 188, 86, 48};
+    const ui::Rect plus1k{panel.x + pw - 306, panel.y + 188, 86, 48};
+    const ui::Rect plus5k{panel.x + pw - 212, panel.y + 188, 86, 48};
+    const ui::Rect allBtn{panel.x + pw - 118, panel.y + 188, 86, 48};
+    const ui::Rect convBtn{panel.x + 32, panel.y + 266, pw - 64, 48};
+    const ui::Rect confirmBtn{panel.x + 32, panel.y + ph - 78, (pw - 80) / 2, 52};
+    const ui::Rect cancelBtn{panel.x + 48 + (pw - 80) / 2, panel.y + ph - 78, (pw - 80) / 2, 52};
+    if (pointInRect(x, y, minus5k)) buyInChips_ = std::max(1000, buyInChips_ - 5000);
+    else if (pointInRect(x, y, minus1k)) buyInChips_ = std::max(1000, buyInChips_ - 1000);
+    else if (pointInRect(x, y, plus1k)) buyInChips_ = std::min(maxBuy, buyInChips_ + 1000);
+    else if (pointInRect(x, y, plus5k)) buyInChips_ = std::min(maxBuy, buyInChips_ + 5000);
+    else if (pointInRect(x, y, allBtn)) buyInChips_ = maxBuy;
+    else if (pointInRect(x, y, convBtn)) openWalletModal(s, overlay_);
+    else if (pointInRect(x, y, confirmBtn)) {
+        if (overlay_ == OverlayKind::Rebuy) submitRebuyStakes(s);
+        else submitCreateOrJoinStakes(s);
+    } else if (pointInRect(x, y, cancelBtn)) {
+        closeOverlay();
+    }
+    s.secondaryDirty_ = true;
+    return true;
+}
+
+void cards::PokerObjects::renderOverlay(const LoftScreen& s, ui::Canvas& canvas, const ui::Fonts& fonts) const {
+    if (overlay_ == OverlayKind::None) return;
+    const int cw = canvas.width(), ch = canvas.height();
+    canvas.fillRect({0, 0, cw, ch}, ui::rgba(4, 10, 18, 185));
+    const int pw = std::min(780, cw - 60);
+    const int ph = std::min(560, ch - 80);
+    const ui::Rect panel{(cw - pw) / 2, (ch - ph) / 2, pw, ph};
+    canvas.fillRect(panel, ui::rgba(14, 24, 34, 248), 22);
+    canvas.strokeRect(panel, ui::rgba(250, 204, 21, 210), 2, 22);
+
+    auto drawBtn = [&](ui::Rect r, const std::string& label, bool active, ui::Color accent) {
+        canvas.fillRect(r, active ? ui::rgba(52, 38, 16, 245) : ui::rgba(24, 34, 48, 230), 12);
+        canvas.strokeRect(r, active ? ui::rgba(250, 204, 21) : accent, active ? 2 : 1, 12);
+        const int lw = fonts.bold.measure(label, 20);
+        fonts.bold.drawTruncated(canvas, label, r.x + std::max(8, (r.w - lw) / 2),
+                                 fonts.bold.centeredY(r.y, r.h, 20), 20, r.w - 16,
+                                 active ? ui::rgba(250, 204, 21) : ui::rgba(245, 248, 255));
+    };
+
+    if (overlay_ == OverlayKind::ModeSelect) {
+        const std::string title = loftText("Escolher modo de Poker");
+        fonts.bold.draw(canvas, title, panel.x + (pw - fonts.bold.measure(title, 30)) / 2, panel.y + 32, 30, ui::rgba(250, 204, 21));
+        const std::string sub = loftText("O primeiro participante define o modo desta mesa.");
+        fonts.semibold.drawTruncated(canvas, sub, panel.x + 32, panel.y + 84, 20, pw - 64, ui::rgba(203, 213, 225));
+        const int bw = (pw - 96) / 2;
+        const ui::Rect casualBtn{panel.x + 32, panel.y + 160, bw, 130};
+        const ui::Rect stakesBtn{panel.x + 64 + bw, panel.y + 160, bw, 130};
+        drawBtn(casualBtn, loftText("Casual (Grátis)"), overlayFocus_ == 0, ui::rgba(16, 185, 129, 180));
+        fonts.semibold.drawTruncated(canvas, loftText("1.000 fichas efêmeras"), casualBtn.x + 16, casualBtn.y + 86, 16, casualBtn.w - 32, ui::rgba(148, 163, 184));
+        drawBtn(stakesBtn, loftText("Com apostas"), overlayFocus_ == 1, ui::rgba(250, 204, 21, 200));
+        fonts.semibold.drawTruncated(canvas, loftText("Fichas permanentes · Mín. 1.000"), stakesBtn.x + 16, stakesBtn.y + 86, 16, stakesBtn.w - 32, ui::rgba(254, 243, 199));
+        const ui::Rect cancelBtn{panel.x + (pw - 220) / 2, panel.y + ph - 82, 220, 52};
+        drawBtn(cancelBtn, loftText("Cancelar"), overlayFocus_ == 2, ui::rgba(148, 163, 184, 150));
+        return;
+    }
+
+    if (overlay_ == OverlayKind::WalletConvert) {
+        const std::string title = loftText("Carteira de Fichas de Poker");
+        fonts.bold.draw(canvas, title, panel.x + 32, panel.y + 26, 28, ui::rgba(250, 204, 21));
+        const std::string bal = pokerFormat2("PSBox Gold: %1   ·   Fichas: %2",
+                                             formatNumberDots(s.displayedGold()), formatNumberDots(walletChips_));
+        fonts.bold.drawTruncated(canvas, bal, panel.x + 32, panel.y + 70, 21, pw - 64, ui::rgba(248, 250, 252));
+        fonts.semibold.drawTruncated(canvas, loftText("1 PSBox Gold = 1.000 fichas  ·  Sobras < 1.000 ficam na carteira"),
+                                     panel.x + 32, panel.y + 100, 16, pw - 64, ui::rgba(148, 163, 184));
+
+        const ui::Rect tabBuy{panel.x + 32, panel.y + 132, (pw - 80) / 2, 48};
+        const ui::Rect tabRed{panel.x + 48 + (pw - 80) / 2, panel.y + 132, (pw - 80) / 2, 48};
+        drawBtn(tabBuy, loftText("Gold → Fichas"), !convertToGold_ || overlayFocus_ == 0, ui::rgba(250, 204, 21, 160));
+        drawBtn(tabRed, loftText("Fichas → Gold"), convertToGold_, ui::rgba(16, 185, 129, 160));
+
+        const ui::Rect minus10{panel.x + 32, panel.y + 204, 72, 48};
+        const ui::Rect minus1{panel.x + 114, panel.y + 204, 64, 48};
+        const ui::Rect plus1{panel.x + pw - 270, panel.y + 204, 64, 48};
+        const ui::Rect plus10{panel.x + pw - 196, panel.y + 204, 72, 48};
+        const ui::Rect maxBtn{panel.x + pw - 114, panel.y + 204, 82, 48};
+        drawBtn(minus10, "-10", false, ui::rgba(100, 116, 139, 160));
+        drawBtn(minus1, "-1", false, ui::rgba(100, 116, 139, 160));
+        const std::string qty = convertToGold_
+            ? pokerFormat2("%1 fichas → %2 Gold", formatNumberDots(convertGoldUnits_ * 1000), formatNumberDots(convertGoldUnits_))
+            : pokerFormat2("%1 Gold → %2 fichas", formatNumberDots(convertGoldUnits_), formatNumberDots(convertGoldUnits_ * 1000));
+        const ui::Rect qtyBox{panel.x + 186, panel.y + 204, std::max(120, pw - 464), 48};
+        canvas.fillRect(qtyBox, ui::rgba(8, 14, 22, 240), 10);
+        canvas.strokeRect(qtyBox, overlayFocus_ == 1 ? ui::rgba(250, 204, 21) : ui::rgba(100, 116, 139, 140), 2, 10);
+        fonts.bold.drawTruncated(canvas, qty, qtyBox.x + 12, fonts.bold.centeredY(qtyBox.y, qtyBox.h, 19), 19, qtyBox.w - 24, ui::rgba(250, 204, 21));
+        drawBtn(plus1, "+1", false, ui::rgba(100, 116, 139, 160));
+        drawBtn(plus10, "+10", false, ui::rgba(100, 116, 139, 160));
+        drawBtn(maxBtn, loftText("Máx"), overlayFocus_ == 2, ui::rgba(250, 204, 21, 160));
+
+        // Recent chip history (last 4 entries)
+        fonts.bold.draw(canvas, loftText("Histórico recente"), panel.x + 32, panel.y + 272, 18, ui::rgba(203, 213, 225));
+        int hy = panel.y + 302;
+        const size_t showN = std::min<size_t>(4, history_.size());
+        if (showN == 0) {
+            fonts.semibold.draw(canvas, loftText("Nenhuma movimentação registrada."), panel.x + 32, hy, 16, ui::rgba(148, 163, 184));
+        } else {
+            for (size_t i = 0; i < showN; ++i) {
+                const auto& h = history_[i];
+                const std::string sign = h.chipDelta >= 0 ? "+" : "";
+                const std::string line = sign + formatNumberDots(h.chipDelta) + " · " + (h.detail.empty() ? h.kind : h.detail);
+                fonts.semibold.drawTruncated(canvas, line, panel.x + 32, hy, 16, pw - 64,
+                                             h.chipDelta >= 0 ? ui::rgba(52, 211, 153) : ui::rgba(248, 113, 113));
+                hy += 26;
+            }
+        }
+        const ui::Rect confirmBtn{panel.x + 32, panel.y + ph - 78, (pw - 80) / 2, 52};
+        const ui::Rect closeBtn{panel.x + 48 + (pw - 80) / 2, panel.y + ph - 78, (pw - 80) / 2, 52};
+        drawBtn(confirmBtn, loftText("Confirmar"), overlayFocus_ == 3, ui::rgba(16, 185, 129, 200));
+        drawBtn(closeBtn, loftText("Fechar"), overlayFocus_ == 4, ui::rgba(148, 163, 184, 160));
+        return;
+    }
+
+    // BuyIn or Rebuy
+    const bool isRebuy = (overlay_ == OverlayKind::Rebuy);
+    const std::string title = loftText(isRebuy ? "Recomprar fichas (próxima mão)" : "Definir Buy-in (Com apostas)");
+    fonts.bold.draw(canvas, title, panel.x + 32, panel.y + 28, 27, ui::rgba(250, 204, 21));
+    const std::string sub = loftFormatText("Carteira: %1 fichas  ·  Mínimo: 1.000  ·  Sem máximo", formatNumberDots(walletChips_));
+    fonts.semibold.drawTruncated(canvas, sub, panel.x + 32, panel.y + 74, 19, pw - 64, ui::rgba(203, 213, 225));
+    if (isRebuy) {
+        fonts.semibold.drawTruncated(canvas, loftText("Fichas recompradas entram apenas na próxima mão."),
+                                     panel.x + 32, panel.y + 108, 17, pw - 64, ui::rgba(52, 211, 153));
+    } else {
+        fonts.semibold.drawTruncated(canvas, loftText("IAs entram sempre com 1.000 fichas. Sem prêmio fixo em Gold."),
+                                     panel.x + 32, panel.y + 108, 17, pw - 64, ui::rgba(148, 163, 184));
+    }
+
+    const ui::Rect minus5k{panel.x + 32, panel.y + 188, 86, 48};
+    const ui::Rect minus1k{panel.x + 126, panel.y + 188, 86, 48};
+    const ui::Rect plus1k{panel.x + pw - 306, panel.y + 188, 86, 48};
+    const ui::Rect plus5k{panel.x + pw - 212, panel.y + 188, 86, 48};
+    const ui::Rect allBtn{panel.x + pw - 118, panel.y + 188, 86, 48};
+    drawBtn(minus5k, "-5k", false, ui::rgba(100, 116, 139, 160));
+    drawBtn(minus1k, "-1k", false, ui::rgba(100, 116, 139, 160));
+    const ui::Rect valBox{panel.x + 220, panel.y + 188, std::max(100, pw - 534), 48};
+    canvas.fillRect(valBox, ui::rgba(8, 14, 22, 240), 10);
+    canvas.strokeRect(valBox, overlayFocus_ == 0 ? ui::rgba(250, 204, 21) : ui::rgba(100, 116, 139, 140), 2, 10);
+    const std::string vTxt = "$ " + formatNumberDots(buyInChips_);
+    fonts.bold.draw(canvas, vTxt, valBox.x + (valBox.w - fonts.bold.measure(vTxt, 24)) / 2,
+                    fonts.bold.centeredY(valBox.y, valBox.h, 24), 24, ui::rgba(250, 204, 21));
+    drawBtn(plus1k, "+1k", false, ui::rgba(100, 116, 139, 160));
+    drawBtn(plus5k, "+5k", false, ui::rgba(100, 116, 139, 160));
+    drawBtn(allBtn, loftText("Tudo"), overlayFocus_ == 1, ui::rgba(250, 204, 21, 160));
+
+    const ui::Rect convBtn{panel.x + 32, panel.y + 266, pw - 64, 48};
+    drawBtn(convBtn, loftText("Converter PSBox Gold ↔ Fichas"), overlayFocus_ == 2, ui::rgba(250, 204, 21, 180));
+
+    const ui::Rect confirmBtn{panel.x + 32, panel.y + ph - 78, (pw - 80) / 2, 52};
+    const ui::Rect cancelBtn{panel.x + 48 + (pw - 80) / 2, panel.y + ph - 78, (pw - 80) / 2, 52};
+    drawBtn(confirmBtn, loftText(isRebuy ? "Confirmar recompra" : "Entrar na mesa"), overlayFocus_ == 3, ui::rgba(16, 185, 129, 200));
+    drawBtn(cancelBtn, loftText("Cancelar"), overlayFocus_ == 4, ui::rgba(148, 163, 184, 160));
 }
 
 void cards::PokerObjects::enter(LoftScreen& s) {
@@ -250,13 +1219,13 @@ void cards::PokerObjects::enter(LoftScreen& s) {
     ui().setDualScreen(s.dualScreen_);
     ui().setOnlineRewards(!focused() && s.onlineAccount_);
     if (!focused()) {
-        ui().onFirstHumanAction = [this,&s]() {
+        ui().onFirstHumanAction = [this, &s]() {
             if (!pokerEngaged_ && !pokerMatch_.empty()) {
                 pokerEngaged_ = true;
                 s.engageMatchAsync("poker", pokerMatch_);
             }
         };
-        ui().beginVerifiedMatch = [this,&s]() -> uint32_t {
+        ui().beginVerifiedMatch = [this, &s]() -> uint32_t {
             pokerMatch_.clear();
             pokerEngaged_ = false;
             pokerSettled_ = false;
@@ -286,7 +1255,7 @@ void cards::PokerObjects::enter(LoftScreen& s) {
     }
 }
 
-void cards::PokerObjects::updateView(LoftScreen& s,float dt) {
+void cards::PokerObjects::updateView(LoftScreen& s, float dt) {
     if (!focused() && dt > 0.0f && !pokerMatch_.empty() && ui().hasActiveMatch() && !ui().engine().isMatchOver())
         pokerMatchElapsedSec_ += dt;
     ui().update(dt);

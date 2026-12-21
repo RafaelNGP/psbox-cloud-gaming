@@ -465,9 +465,16 @@ bool PokerUi::setCasualView(const json::Value& view, std::function<void(PokerAct
         audioBoardSize_ = 0;
         lastSyncedSeat_ = lastSyncedHand_ = -1;
         exitRequested_ = betDrawerOpen_ = exitSelected_ = false;
+        bustedFocus_ = 0;
         dialog_ = previous >= 0 && local < 0 && !engine_.isMatchOver() &&
                   previous < engine_.numSeats() && engine_.seat(previous).eliminated
                     ? Dialog::Eliminated : Dialog::None;
+    }
+    stakesMode = view["stakes"].asBool();
+    if (stakesMode && bustedOptions && !engine_.isMatchOver() && dialog_ != Dialog::Exit) {
+        dialog_ = Dialog::BustedStakes;
+    } else if (dialog_ == Dialog::BustedStakes && !bustedOptions) {
+        dialog_ = Dialog::None;
     }
     started_ = casual_ = true;
     recording_ = false;
@@ -480,8 +487,14 @@ bool PokerUi::setCasualView(const json::Value& view, std::function<void(PokerAct
 void PokerUi::clearCasualView() {
     if (!casual_) return;
     casual_ = started_ = exitRequested_ = betDrawerOpen_ = ready = false;
+    stakesMode = bustedOptions = false;
+    availableCashout = committedInPot = 0;
+    pendingRebuys.fill(0);
     submit_ = {};
+    onRequestRebuy = {};
+    onBustedChoice = {};
     dialog_ = Dialog::None;
+    bustedFocus_ = 0;
     nextHandSeconds = 0;
     spectators.clear();
     absent.fill(false);
@@ -497,15 +510,35 @@ void PokerUi::requestExit() {
     exitSelected_ = false;
 }
 
-static ui::Rect pokerDialogButton(int width, int height, bool exit) {
-    return {width / 2 + (exit ? 12 : -256), height / 2 + 12, 244, 62};
+static ui::Rect pokerDialogButton(int width, int height, bool exit, bool stakesExit = false) {
+    const int y = stakesExit ? (height / 2 + 54) : (height / 2 + 12);
+    return {width / 2 + (exit ? 12 : -256), y, 244, 62};
+}
+
+static ui::Rect pokerBustedButton(int width, int height, int idx) {
+    const int bw = 200, gap = 16;
+    const int startX = width / 2 - (3 * bw + 2 * gap) / 2;
+    return {startX + idx * (bw + gap), height / 2 + 32, bw, 62};
 }
 
 bool PokerUi::dialogPointer(int x, int y, int width, int height) {
-    if (pointInRect(x, y, pokerDialogButton(width, height, true))) {
+    if (dialog_ == Dialog::BustedStakes) {
+        for (int i = 0; i < 3; ++i) {
+            if (pointInRect(x, y, pokerBustedButton(width, height, i))) {
+                bustedFocus_ = i;
+                dialog_ = Dialog::None;
+                if (onBustedChoice) onBustedChoice(i == 0 ? "rebuy" : (i == 1 ? "spectate" : "leave"));
+                else if (i == 2) exitRequested_ = true;
+                return true;
+            }
+        }
+        return true;
+    }
+    const bool stakesExit = (dialog_ == Dialog::Exit && stakesMode);
+    if (pointInRect(x, y, pokerDialogButton(width, height, true, stakesExit))) {
         exitRequested_ = true;
         dialog_ = Dialog::None;
-    } else if (pointInRect(x, y, pokerDialogButton(width, height, false))) {
+    } else if (pointInRect(x, y, pokerDialogButton(width, height, false, stakesExit))) {
         dialog_ = Dialog::None;
     }
     return true;
@@ -513,16 +546,41 @@ bool PokerUi::dialogPointer(int x, int y, int width, int height) {
 
 void PokerUi::drawDialog(ui::Canvas& canvas, const ui::Fonts& fonts) const {
     const int w = canvas.width(), h = canvas.height();
-    canvas.fillRect({0, 0, w, h}, ui::rgba(0, 0, 0, 160));
-    const ui::Rect panel{w / 2 - 290, h / 2 - 110, 580, 220};
+    canvas.fillRect({0, 0, w, h}, ui::rgba(0, 0, 0, 170));
+    if (dialog_ == Dialog::BustedStakes) {
+        const ui::Rect panel{w / 2 - 350, h / 2 - 120, 700, 248};
+        canvas.fillRect(panel, ui::rgba(14, 29, 27), 24);
+        canvas.strokeRect(panel, kGoldBorder, 2, 24);
+        const std::string title = loftText("Sem fichas na mesa");
+        fonts.bold.draw(canvas, title, (w - fonts.bold.measure(title, 32)) / 2, panel.y + 30, 32, kGold);
+        const std::string sub = loftText("Escolha recomprar para a próxima mão, assistir ou sair.");
+        fonts.semibold.drawTruncated(canvas, sub, panel.x + 28, panel.y + 82, 20, panel.w - 56, kTextSecondary);
+        drawStepperKey(canvas, fonts, pokerBustedButton(w, h, 0), loftText("Recomprar"), true, bustedFocus_ == 0);
+        drawStepperKey(canvas, fonts, pokerBustedButton(w, h, 1), loftText("Assistir"), true, bustedFocus_ == 1);
+        drawStepperKey(canvas, fonts, pokerBustedButton(w, h, 2), loftText("Sair"), true, bustedFocus_ == 2);
+        return;
+    }
+    const bool stakesExit = (dialog_ == Dialog::Exit && stakesMode);
+    const ui::Rect panel = stakesExit
+        ? ui::Rect{w / 2 - 340, h / 2 - 148, 680, 296}
+        : ui::Rect{w / 2 - 290, h / 2 - 110, 580, 220};
     canvas.fillRect(panel, ui::rgba(14, 29, 27), 24);
     canvas.strokeRect(panel, kGoldBorder, 2, 24);
     const bool eliminated = dialog_ == Dialog::Eliminated;
-    const auto title = loftText(eliminated ? "Eliminado" : "Sair da partida?");
-    fonts.bold.draw(canvas, title, (w - fonts.bold.measure(title, 32)) / 2, panel.y + 38, 32, kTextPrimary);
-    drawStepperKey(canvas, fonts, pokerDialogButton(w, h, false),
+    const auto title = loftText(eliminated ? "Eliminado"
+                                : (stakesExit ? "Saída definitiva?" : "Sair da partida?"));
+    fonts.bold.draw(canvas, title, (w - fonts.bold.measure(title, 32)) / 2, panel.y + 30, 32, kTextPrimary);
+    if (stakesExit) {
+        const std::string availTxt = loftFormatText("Disponíveis (voltam à carteira): $%1", formatChips(availableCashout));
+        const std::string potTxt = loftFormatText("Comprometidas no pote: $%1", formatChips(committedInPot));
+        const std::string noteTxt = loftText("Apostas All-In continuam elegíveis ao pote.");
+        fonts.semibold.drawTruncated(canvas, availTxt, panel.x + 36, panel.y + 84, 22, panel.w - 72, kEmerald);
+        fonts.semibold.drawTruncated(canvas, potTxt, panel.x + 36, panel.y + 118, 22, panel.w - 72, kGold);
+        fonts.semibold.drawTruncated(canvas, noteTxt, panel.x + 36, panel.y + 152, 18, panel.w - 72, kTextDim);
+    }
+    drawStepperKey(canvas, fonts, pokerDialogButton(w, h, false, stakesExit),
                    loftText(eliminated ? "Assistir" : "Cancelar"), true, !exitSelected_);
-    drawStepperKey(canvas, fonts, pokerDialogButton(w, h, true), loftText("Sair"), true, exitSelected_);
+    drawStepperKey(canvas, fonts, pokerDialogButton(w, h, true, stakesExit), loftText("Sair"), true, exitSelected_);
 }
 
 void PokerUi::setBetDrawerOpen(bool open) {
@@ -886,12 +944,30 @@ void PokerUi::handleInput(const ui::NavInput& nav) {
     if (!started_) return;
 
     if (dialog_ != Dialog::None) {
+        if (dialog_ == Dialog::BustedStakes) {
+            if (nav.left || nav.up) bustedFocus_ = (bustedFocus_ + 2) % 3;
+            else if (nav.right || nav.down) bustedFocus_ = (bustedFocus_ + 1) % 3;
+            else if (nav.accept) {
+                dialog_ = Dialog::None;
+                if (onBustedChoice) onBustedChoice(bustedFocus_ == 0 ? "rebuy" : (bustedFocus_ == 1 ? "spectate" : "leave"));
+                else if (bustedFocus_ == 2) exitRequested_ = true;
+            } else if (nav.back || nav.esc) {
+                dialog_ = Dialog::None;
+                if (onBustedChoice) onBustedChoice("leave");
+                else exitRequested_ = true;
+            }
+            return;
+        }
         if (nav.back || nav.esc) dialog_ = Dialog::None;
         else if (nav.left || nav.right || nav.up || nav.down) exitSelected_ = !exitSelected_;
         else if (nav.accept) {
             exitRequested_ = exitSelected_;
             dialog_ = Dialog::None;
         }
+        return;
+    }
+    if (stakesMode && !watching() && !engine_.isMatchOver() && (nav.options || nav.r3) && !betDrawerOpen_ && onRequestRebuy) {
+        onRequestRebuy();
         return;
     }
     if (nav.back || nav.esc) {
@@ -1219,6 +1295,10 @@ bool PokerUi::handlePointer(int x, int y, bool clicked, int wheelDelta) {
         startRematchFromCurrentSeats();
         return true;
     }
+    if (stakesMode && !watching() && !engine_.isMatchOver() && pointInRect(x, y, layout.newMatchBtn) && onRequestRebuy) {
+        onRequestRebuy();
+        return true;
+    }
 
     if (pointInRect(x, y, layout.exitCornerBtn)) {
         requestExit();
@@ -1330,6 +1410,9 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
         fonts.semibold.draw(canvas, blindLabel, summary.x + 24, summary.y + 44, 17, kGold);
         if (!casual_) drawDiegeticPromptTrigger(canvas, fonts, layout.newMatchBtn, ui::PadButton::Options, false,
                                   loftText("Nova Mesa"), "", true, false, kGold);
+        else if (stakesMode && !watching() && !engine_.isMatchOver())
+            drawDiegeticPromptTrigger(canvas, fonts, layout.newMatchBtn, ui::PadButton::Options, false,
+                                      loftText("Recomprar"), "", true, false, kGold);
         drawDiegeticPromptTrigger(canvas, fonts, layout.exitCornerBtn, ui::PadButton::Circle, true,
                                   loftText("Sair"), "", true, false, kDanger);
     }
@@ -1516,6 +1599,10 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
             centered(name,x,y+d+3,dualScreen_ ? 29 : 27,210,kTextPrimary);
             centered(s.eliminated ? loftText("Eliminado") : "$" + formatChips(s.chips),
                      x,y+d+36,dualScreen_ ? 30 : 28,200,s.eliminated ? kDanger : kGold);
+            if (stakesMode && i < 4 && pendingRebuys[static_cast<std::size_t>(i)] > 0) {
+                centered("+$" + formatChips(pendingRebuys[static_cast<std::size_t>(i)]),
+                         x, y + d + 66, 18, 200, kEmerald);
+            }
             const int cy = y + (d-cardH)/2;
             if (s.hasCards && (!s.eliminated || revealShowdown)) {
                 for (int j=0;j<2;++j) {
@@ -1934,10 +2021,10 @@ void PokerUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                              fonts.bold.centeredY(0, kBarH, 22), 22,
                              R.newMatchTopBtn.x - (R.exitTopBtn.x + R.exitTopBtn.w + 44), kGold);
 
-    if (!casual_) {
+    if (!casual_ || (stakesMode && !watching() && !engine_.isMatchOver())) {
         canvas.fillRect(R.newMatchTopBtn, ui::rgba(44, 28, 14, 238), 12);
         canvas.strokeRect(R.newMatchTopBtn, kGoldBorder, 2, 12);
-        const std::string lbl = loftText("Nova Mesa");
+        const std::string lbl = loftText(stakesMode ? "Recomprar" : "Nova Mesa");
         const int lw = fonts.bold.measure(lbl, 18);
         fonts.bold.draw(canvas, lbl, R.newMatchTopBtn.x + (R.newMatchTopBtn.w - lw) / 2,
                         fonts.bold.centeredY(R.newMatchTopBtn.y, R.newMatchTopBtn.h, 18), 18, kGold);
@@ -2281,6 +2368,10 @@ bool PokerUi::handleSecondaryTouch(int x, int y, bool down) {
     }
     if (!casual_ && ptIn(x, y, R.newMatchTopBtn)) {
         startRematchFromCurrentSeats();
+        return true;
+    }
+    if (stakesMode && !watching() && !engine_.isMatchOver() && ptIn(x, y, R.newMatchTopBtn) && onRequestRebuy) {
+        onRequestRebuy();
         return true;
     }
 
