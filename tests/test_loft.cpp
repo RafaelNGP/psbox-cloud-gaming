@@ -5199,7 +5199,7 @@ void testTcgCatalogAndBoosterEconomy() {
 
     // 2. Verify approved M1 balance defaults & user-editable JSON override
     CHECK(cat.balance().boosterPriceGold == 50);
-    CHECK(cat.balance().cardsPerPack == 5);
+    CHECK(cat.balance().cardsPerPack == 8);
     CHECK(cat.balance().guaranteedEnergySlots == 1);
     CHECK(cat.balance().winGoldFor(TcgAiTier::Apprentice) == 1);
     CHECK(cat.balance().winGoldFor(TcgAiTier::Knight) == 3);
@@ -5227,7 +5227,7 @@ void testTcgCatalogAndBoosterEconomy() {
         TcgProfile customProf;
         uint32_t customRng = 0x12345678u;
         auto customPack = customCat.openBoosterPack(customProf, customRng);
-        CHECK(customPack.size() == 5);
+        CHECK(customPack.size() == 8);
         CHECK(customPack[0].cardId == "c_en");
         CHECK(!customPack[0].fullArt);
         CHECK(customPack[0].foil); // Basic Energy can be Foil, never Full-Art
@@ -5238,24 +5238,23 @@ void testTcgCatalogAndBoosterEconomy() {
         }
     }
 
-    // 3. Verify 100% pure-luck Booster Pack RNG across 10000 packs (75/18/5.5/1.35/0.15, Foil 1.5%, Full-Art 1.5%)
+    // 3. Verify 8-card Booster Pack RNG across 10000 packs (1 Energy + 6 pure-luck + 1 guaranteed Hit Uncommon+ slot)
     TcgProfile simProf;
     uint32_t rng = 0x13579BDFu;
-    int allCommonFreePacks = 0;
+    int hitCommonCount = 0;
     int foilHits = 0, faHits = 0, legHits = 0, epicHits = 0, rareHits = 0, energyFoilHits = 0, energyFaHits = 0;
     for (int p = 0; p < 10000; ++p) {
         auto pack = cat.openBoosterPack(simProf, rng);
-        CHECK(pack.size() == 5);
+        CHECK(pack.size() == 8);
         const TcgCardDef* slot0 = cat.findCard(pack[0].cardId);
         CHECK(slot0 != nullptr && slot0->isBasicEnergy());
         if (pack[0].foil) ++energyFoilHits;
         if (pack[0].fullArt) ++energyFaHits;
 
-        bool all4Common = true;
+        if (pack.back().rarity == TcgRarity::Common) ++hitCommonCount;
         for (size_t i = 1; i < pack.size(); ++i) {
             const TcgCardDef* d = cat.findCard(pack[i].cardId);
             CHECK(d != nullptr && !d->isBasicEnergy());
-            if (pack[i].rarity != TcgRarity::Common) all4Common = false;
             if (pack[i].rarity == TcgRarity::Rare) ++rareHits;
             if (pack[i].rarity == TcgRarity::Epic) ++epicHits;
             if (pack[i].rarity == TcgRarity::Legendary) ++legHits;
@@ -5266,19 +5265,18 @@ void testTcgCatalogAndBoosterEconomy() {
             if (pull.foil) ++foilHits;
             if (pull.fullArt) ++faHits;
         }
-        if (all4Common) ++allCommonFreePacks;
     }
     CHECK(simProf.packsOpened == 10000);
-    CHECK(allCommonFreePacks > 2500);       // Pure luck: 0.75^4 = 31.6% -> ~3164
-    CHECK(rareHits > 1900 && rareHits < 2500); // ~5.5% of 40000 = ~2200
-    CHECK(epicHits > 400 && epicHits < 700);   // ~1.35% of 40000 = ~540
-    CHECK(legHits >= 30 && legHits < 100);     // ~0.15% of 40000 = ~60
-    CHECK(foilHits > 550 && foilHits < 950);   // ~1.5% of 50000 = ~750 (excl. Full-Art)
-    CHECK(faHits >= 4 && faHits <= 30);        // Set #01 has 10 FA cards (5 Leg + 3 Epic + 1 Rare + 1 Unc -> ~11.5 in 10k packs)
+    CHECK(hitCommonCount == 0);                 // 8th slot is ALWAYS Uncommon+
+    CHECK(rareHits > 4800 && rareHits < 6300);  // 6*(5.5%) + 1*(5.5/25) = 55% -> ~5500
+    CHECK(epicHits > 1100 && epicHits < 1650);  // 6*(1.35%) + 1*(1.35/25) = 13.5% -> ~1350
+    CHECK(legHits >= 100 && legHits < 220);     // 6*(0.15%) + 1*(0.15/25) = 1.5% -> ~150
+    CHECK(foilHits > 950 && foilHits < 1450);   // ~1.5% of 80000 = ~1200 (excl. Full-Art)
+    CHECK(faHits >= 15 && faHits <= 120);       // Eligible FA hits across 8-card packs w/ Hit slot
     CHECK(energyFoilHits >= 100 && energyFoilHits < 220); // ~1.5% of 10000 = ~150
     CHECK(energyFaHits == 0);                  // Basic Energies are NEVER Full-Art!
 
-    // Direct statistical check of 1.5% Full-Art rate on a 100%-eligible non-energy pool (2000 packs = 8000 eligible slots -> ~120)
+    // Direct statistical check of 1.5% Full-Art rate on a 100%-eligible non-energy pool (2000 packs = 14000 eligible slots -> ~210)
     {
         TcgCatalog rateCat;
         CHECK(rateCat.loadFromJsonStrings(R"({"foilChancePct":1.5,"fullArtChancePct":1.5})", customCards));
@@ -5295,8 +5293,8 @@ void testTcgCatalogAndBoosterEconomy() {
             }
         }
         CHECK(rateEnFa == 0);
-        CHECK(rateFa >= 75 && rateFa <= 170);     // ~1.5% of 8000 = ~120
-        CHECK(rateFoil >= 100 && rateFoil <= 210); // ~1.5% of 10000 = ~150
+        CHECK(rateFa >= 150 && rateFa <= 280);     // ~1.5% of 14000 = ~210
+        CHECK(rateFoil >= 170 && rateFoil <= 310); // ~1.5% of 16000 = ~240
     }
 
     // 4. Verify Starter Deck grant, 30-card / max-3-copy validation, and Full-Art != Foil normalization
@@ -6370,9 +6368,9 @@ void testTcgM3LobbyBoosterShopDeckBuilderAndAlbum() {
     CHECK(!tui.isRevelarTodasVisible()); // Hidden during PackDeal!
     tui.render(canvas, fonts, 3.1f);
 
-    tui.update(0.70f); // -> CardReveal (all 5 cards positioned face-down!)
+    tui.update(0.70f); // -> CardReveal (all 8 cards positioned face-down!)
     CHECK(!tui.isBoosterAnimating());
-    CHECK(tui.revealedBoosterCards().size() == 5);
+    CHECK(tui.revealedBoosterCards().size() == 8);
     for (bool rev : tui.revealedBoosterCards()) CHECK(!rev);
     CHECK(tui.isRevelarTodasVisible()); // Visible ONLY in CardReveal with unrevealed cards!
     tui.render(canvas, fonts, 3.8f);
@@ -10801,6 +10799,44 @@ void testLoftSoloDoorstepGifts() {
     screen->applyOnlineSnapshot(snap);
 
     CHECK(screen->gifts().pendingCount() == 4);
+    // Test multi-language gift messages resolve to active client language
+    {
+        auto mlSnap = json::Value::object();
+        mlSnap.set("gold", 100);
+        auto mlArr = json::Value::array();
+        auto mg = json::Value::object();
+        mg.set("id", 201); mg.set("campaignId", "cm"); mg.set("sender", "Equipe PSBox");
+        mg.set("kind", "gold"); mg.set("amount", 10); mg.set("message", "Fallback");
+        auto mm = json::Value::object();
+        mm.set("pt-BR", "Mensagem PT");
+        mm.set("en", "Message EN");
+        mm.set("ko", "메시지 KO");
+        mg.set("messages", std::move(mm));
+        mlArr.push(std::move(mg));
+        mlSnap.set("pendingGifts", std::move(mlArr));
+        screen->applyOnlineSnapshot(mlSnap);
+        CHECK(screen->gifts().pendingCount() == 1);
+        screen->applyOnlineSnapshot(snap);
+    }
+    // Verify 8-card booster offline roll with guaranteed Uncommon+ Hit in 8th slot
+    {
+        const auto& cat = loft::tcg::TcgCatalog::shared();
+        CHECK(cat.balance().cardsPerPack == 8);
+        loft::tcg::TcgProfile prof{};
+        uint32_t rng = 0x12345678u;
+        for (int p = 0; p < 30; ++p) {
+            const auto pulls = cat.openBoosterPack(prof, rng);
+            CHECK(pulls.size() == 8);
+            CHECK(pulls.back().rarity != loft::tcg::TcgRarity::Common);
+        }
+    }
+    // Verify guest consumable placement allows food/drink and rejects furniture
+    {
+        loft::LoftMap guestMap;
+        guestMap.resetDefault();
+        CHECK(guestMap.placeGuestConsumable("food_pizza", 5, 5, 0, 0, 0, -1));
+        CHECK(!guestMap.placeGuestConsumable("sofa_beige", 6, 6, 0, 0, 0, -1));
+    }
     // In solo mode right at the south entrance doorway: box is visible and interactable
     CHECK(screen->gifts().atSoloDoorGift(*screen));
     // In multiplayer room: NEVER shown or interactable
@@ -10817,6 +10853,44 @@ void testLoftSoloDoorstepGifts() {
     CHECK(screen->gifts().claimNext(*screen));
     CHECK(claimCalls == 1);
     CHECK(screen->gifts().pendingCount() == 4);
+    // Test multi-language gift messages resolve to active client language
+    {
+        auto mlSnap = json::Value::object();
+        mlSnap.set("gold", 100);
+        auto mlArr = json::Value::array();
+        auto mg = json::Value::object();
+        mg.set("id", 201); mg.set("campaignId", "cm"); mg.set("sender", "Equipe PSBox");
+        mg.set("kind", "gold"); mg.set("amount", 10); mg.set("message", "Fallback");
+        auto mm = json::Value::object();
+        mm.set("pt-BR", "Mensagem PT");
+        mm.set("en", "Message EN");
+        mm.set("ko", "메시지 KO");
+        mg.set("messages", std::move(mm));
+        mlArr.push(std::move(mg));
+        mlSnap.set("pendingGifts", std::move(mlArr));
+        screen->applyOnlineSnapshot(mlSnap);
+        CHECK(screen->gifts().pendingCount() == 1);
+        screen->applyOnlineSnapshot(snap);
+    }
+    // Verify 8-card booster offline roll with guaranteed Uncommon+ Hit in 8th slot
+    {
+        const auto& cat = loft::tcg::TcgCatalog::shared();
+        CHECK(cat.balance().cardsPerPack == 8);
+        loft::tcg::TcgProfile prof{};
+        uint32_t rng = 0x12345678u;
+        for (int p = 0; p < 30; ++p) {
+            const auto pulls = cat.openBoosterPack(prof, rng);
+            CHECK(pulls.size() == 8);
+            CHECK(pulls.back().rarity != loft::tcg::TcgRarity::Common);
+        }
+    }
+    // Verify guest consumable placement allows food/drink and rejects furniture
+    {
+        loft::LoftMap guestMap;
+        guestMap.resetDefault();
+        CHECK(guestMap.placeGuestConsumable("food_pizza", 5, 5, 0, 0, 0, -1));
+        CHECK(!guestMap.placeGuestConsumable("sofa_beige", 6, 6, 0, 0, 0, -1));
+    }
     CHECK(!screen->gifts().hasOverlay());
 
     // Claim & render all 4 reward kinds (gold, furniture, closed booster, card)

@@ -2226,7 +2226,7 @@ void AppUi::render(Canvas& c, uint64_t nowMs) {
     if (mouseCursorVisible_ && nowMs >= mouseCursorVisibleUntil_) {
         mouseCursorVisible_ = false;
     }
-    if (mouseCursorVisible_ && screen_ != Screen::Streaming && screen_ != Screen::Splash) {
+    if (!hardwareCursor_ && mouseCursorVisible_ && screen_ != Screen::Streaming && screen_ != Screen::Splash) {
         drawMouseCursor(c, mouseCursorX_, mouseCursorY_);
     }
     if (queuedLoftFadeStart_ != 0) {

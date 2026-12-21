@@ -46,6 +46,7 @@ std::string takeTextInput() { return {}; }
 void setMouseHandler(std::function<void(const MouseEvent&)>) {}
 void setTouchHandler(std::function<void(const TouchEvent&)>) {}
 void setTextInputArea(int, int, int, int) {}
+void setCursorVisible(bool) {}
 
 void restartOrExit() {
     // Never asked (no update is installed here); closed as the PS5 does.

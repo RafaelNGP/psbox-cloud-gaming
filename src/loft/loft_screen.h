@@ -597,6 +597,9 @@ private:
     mutable int64_t decorSequence_ = 0;
     mutable std::string publicDecor_;
     mutable unsigned decorReaders_ = 0;
+    json::Value pendingGuestPlace_;
+    int64_t guestPlaceSeq_ = 0;
+    std::array<int64_t, 10> guestPlaceAck_{};
     void appendRoomState(json::Value& msg, int role) const;
     void readRoomState(const json::Value& msg, int role);
 

@@ -256,8 +256,9 @@ struct TcgBalanceConfig {
     std::string setName = tcgText("Crônicas do Reino");
     std::string setCode = "S01";
     int boosterPriceGold = 50;
-    int cardsPerPack = 5;
+    int cardsPerPack = 8;
     int guaranteedEnergySlots = 1;
+    bool guaranteedHitLastSlot = true;
     // Gold per AI duel victory, indexed by TcgAiTier (Aprendiz, Cavaleiro, Arquimago, Grão-Mestre).
     std::array<int, kAiTierCount> winGoldRewardByTier = {1, 3, 5, 8};
     int winGoldFor(TcgAiTier tier) const {

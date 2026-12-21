@@ -1927,6 +1927,48 @@ bool LoftMap::placeFromInventory(const std::string& inventoryKey, int tx, int ty
     return true;
 }
 
+bool LoftMap::placeGuestConsumable(const std::string& catalogId, int tx, int ty, int rot,
+                                   ui::Color primaryColor, ui::Color secondaryColor, int usesLeft,
+                                   float avatarWorldX, float avatarWorldY) {
+    const FurnitureSpec* spec = findFurnitureSpec(catalogId);
+    if (!spec || !spec->consumable.enabled) return false;
+    const PlacementResult res = canPlaceItem(catalogId, tx, ty, rot, avatarWorldX, avatarWorldY);
+    if (!res.ok) return false;
+
+    std::string uid;
+    do {
+        uid = "item_" + std::to_string(nextUidCounter_++);
+    } while (findPlacedByUid(uid) != nullptr);
+
+    PlacedItem item;
+    item.uid = std::move(uid);
+    item.catalogId = catalogId;
+    item.tx = tx;
+    item.ty = ty;
+    const int rotStates = itemRotationStates(catalogId);
+    item.rot = spec->rotatable ? (((rot % rotStates) + rotStates) % rotStates) : 0;
+    item.onSurface = res.onSurface;
+    item.parentUid = res.parentUid;
+    item.inRackConsoleSlot = res.inRackConsoleSlot;
+    if (item.onSurface && !item.parentUid.empty()) {
+        if (const PlacedItem* parent = findPlacedByUid(item.parentUid)) {
+            if (isRoundTableId(parent->catalogId)) {
+                item.tx = parent->tx + 1;
+                item.ty = parent->ty + 1;
+            } else if (parent->catalogId == "counter") {
+                item.tx = (tx < parent->tx + 2) ? (parent->tx + 1) : (parent->tx + 2);
+                item.ty = parent->ty;
+            }
+        }
+    }
+    item.usesLeft = (usesLeft >= 0) ? std::min(usesLeft, spec->consumable.maxUses) : spec->consumable.maxUses;
+    item.primaryColor = primaryColor;
+    item.secondaryColor = secondaryColor;
+    placedItems_.push_back(std::move(item));
+    rebuildColliders();
+    return true;
+}
+
 bool LoftMap::removePlacedToInventory(const std::string& uid) {
     auto targetIt = std::find_if(placedItems_.begin(), placedItems_.end(),
                                  [&](const PlacedItem& item) { return item.uid == uid; });

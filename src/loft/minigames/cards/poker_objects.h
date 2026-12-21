@@ -107,6 +107,8 @@ private:
     std::map<std::string, StakesMeta> stakesTables_;
     std::set<std::string> closedStakesIds_;
     std::shared_ptr<StakesPollState> pendingStakesPoll_;
+    std::shared_ptr<StakesPollState> hostStaleProbe_;
+    float hostStaleProbeTimer_ = 0.0f;
     std::array<int64_t, 10> ack{};
     int64_t sent = 0, received = 0, revision = -1;
     std::string focus;

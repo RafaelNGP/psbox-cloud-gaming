@@ -97,5 +97,7 @@ struct TouchEvent {
 };
 void setTouchHandler(std::function<void(const TouchEvent&)> handler);
 void setTextInputArea(int x, int y, int w, int h);
+// Shows or hides the native OS hardware cursor on desktop targets (no-op elsewhere).
+void setCursorVisible(bool visible);
 
 }  // namespace xc::app::shell

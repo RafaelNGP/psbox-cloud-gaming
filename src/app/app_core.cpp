@@ -1207,6 +1207,7 @@ bool coreStartup() {
     });
     startWebServer();
     g_ui->setWebUrl(webServerUrl());
+    g_ui->setHardwareCursor(shell::caps().window);
     {
         g_ui->setAllow1440(allow1440Locked());
         std::string displayVer = std::string(XC_APP_VERSION) + " (" + XC_BUILD_ID + ")";
@@ -1287,6 +1288,7 @@ bool coreStartup() {
             activateKb = true;
         }
         if (activateKb) {
+            shell::setCursorVisible(true);
             if (g_core) g_core->keyboardActiveAt = Core::now0();
             if (!ui::g_keyboardHints.load()) {
                 ui::g_keyboardHints = true;

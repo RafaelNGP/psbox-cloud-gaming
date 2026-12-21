@@ -133,7 +133,7 @@ bool afterDisplay(bool haveDisplay) {
         return false;
     }
     input::sdlInputInit(display::sdlWindow());
-    SDL_HideCursor();
+    SDL_ShowCursor();
     return true;
 }
 
@@ -405,6 +405,14 @@ void setTextInputArea(int x, int y, int w, int h) {
     if (!wnd) return;
     SDL_Rect r{x, y, w, h};
     SDL_SetTextInputArea(wnd, &r, 0);
+}
+
+void setCursorVisible(bool visible) {
+    static bool s_visible = true;
+    if (visible == s_visible) return;
+    s_visible = visible;
+    if (visible) SDL_ShowCursor();
+    else SDL_HideCursor();
 }
 
 void restartOrExit() {

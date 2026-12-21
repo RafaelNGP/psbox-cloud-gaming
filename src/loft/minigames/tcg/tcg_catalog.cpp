@@ -253,6 +253,9 @@ bool TcgCatalog::parseBalanceJson(const std::string& text) {
     balance_.cardsPerPack = std::clamp(static_cast<int>(r["cardsPerPack"].asInt(balance_.cardsPerPack)), 1, 15);
     balance_.guaranteedEnergySlots = std::clamp(static_cast<int>(r["guaranteedEnergySlots"].asInt(balance_.guaranteedEnergySlots)),
                                                 0, balance_.cardsPerPack);
+    if (r.has("guaranteedHitLastSlot")) {
+        balance_.guaranteedHitLastSlot = r["guaranteedHitLastSlot"].asBool(true);
+    }
     if (r["winGoldRewardByTier"].isObject()) {
         const auto& wg = r["winGoldRewardByTier"];
         balance_.winGoldRewardByTier[0] = std::max(0, static_cast<int>(wg["apprentice"].asInt(balance_.winGoldRewardByTier[0])));
@@ -800,17 +803,57 @@ std::vector<TcgBoosterPull> TcgCatalog::openBoosterPack(TcgProfile& profile, uin
         }
     }
 
-    // Remaining slots (default 4): 100% PURE LUCK independent RNG — NO guaranteed rare, NO pity!
+    auto rollHitRarity = [&]() -> TcgRarity {
+        double total = 0.0;
+        for (size_t i = static_cast<size_t>(TcgRarity::Uncommon); i < kRarityCount; ++i) {
+            total += std::max(0.0, balance_.rarityProbPct[i]);
+        }
+        if (total <= 0.0) return TcgRarity::Uncommon;
+        double pick = nextUnitDouble(rngState) * total;
+        double acc = 0.0;
+        for (size_t i = static_cast<size_t>(TcgRarity::Uncommon); i < kRarityCount; ++i) {
+            acc += std::max(0.0, balance_.rarityProbPct[i]);
+            if (pick <= acc) return static_cast<TcgRarity>(i);
+        }
+        return TcgRarity::Uncommon;
+    };
+
+    // Remaining slots: standard RNG for middle slots, plus guaranteed Hit (Uncommon+) in final slot
     while (static_cast<int>(pack.size()) < balance_.cardsPerPack) {
-        TcgRarity rar = rollRarityPureLuck(rngState);
+        const bool isLastHitSlot = balance_.guaranteedHitLastSlot &&
+                                   (static_cast<int>(pack.size()) == balance_.cardsPerPack - 1);
+        TcgRarity rar = isLastHitSlot ? rollHitRarity() : rollRarityPureLuck(rngState);
         const auto& pool = nonEnergyRarityPools_[static_cast<size_t>(rar)];
         if (!pool.empty()) {
             const size_t pick = pool[nextRng(rngState) % pool.size()];
             pullFromCard(cards_[pick]);
         } else {
-            // Fallback only if user emptied a rarity pool in custom cards.json
-            const size_t pick = nextRng(rngState) % cards_.size();
-            pullFromCard(cards_[pick]);
+            // Search non-energy pools before falling back to cards_ (which includes Basic Energy).
+            bool picked = false;
+            if (isLastHitSlot) {
+                for (size_t r = static_cast<size_t>(TcgRarity::Uncommon); r < kRarityCount; ++r) {
+                    const auto& alt = nonEnergyRarityPools_[r];
+                    if (!alt.empty()) {
+                        pullFromCard(cards_[alt[nextRng(rngState) % alt.size()]]);
+                        picked = true;
+                        break;
+                    }
+                }
+            }
+            if (!picked) {
+                for (size_t r = 0; r < kRarityCount; ++r) {
+                    const auto& alt = nonEnergyRarityPools_[r];
+                    if (!alt.empty()) {
+                        pullFromCard(cards_[alt[nextRng(rngState) % alt.size()]]);
+                        picked = true;
+                        break;
+                    }
+                }
+            }
+            if (!picked) {
+                const size_t pick = nextRng(rngState) % cards_.size();
+                pullFromCard(cards_[pick]);
+            }
         }
     }
 

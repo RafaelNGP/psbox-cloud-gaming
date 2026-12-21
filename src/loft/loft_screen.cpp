@@ -2446,9 +2446,24 @@ void LoftScreen::computeCarryBoundsFor(const std::string& catalogId, int rot, in
 
 bool LoftScreen::updateCarryTileFromScreen(int x, int y) {
     if (!carryingActive_ || carryingCatalogId_.empty()) return false;
-    const float zoom = std::max(0.25f, cameraZoom_);
-    const float wx = cameraX_ + static_cast<float>(x) / zoom;
-    const float wy = cameraY_ + static_cast<float>(y) / zoom;
+    float camX = cameraX_, camY = cameraY_, camZoom = cameraZoom_;
+    if (loftGuestMap_) {
+        const LoftMap& guestMap = *loftGuestMap_;
+        camZoom = compact43_ ? kNormalZoom * 1.40f : kNormalZoom;
+        const float roomW = static_cast<float>(guestMap.width() * guestMap.tileWidth());
+        const float roomH = static_cast<float>(guestMap.height() * guestMap.tileHeight());
+        const float wallY = -2.2f * guestMap.tileHeight();
+        const float halfW = (compact43_ ? 1080.0f * (2.0f / 3.0f) : 960.0f) / camZoom;
+        const float halfH = 540.0f / camZoom;
+        auto foc = [](float pos, float mn, float mx, float hs) {
+            return (mx - mn <= hs * 2) ? (mn + mx) * 0.5f : std::clamp(pos, mn + hs, mx - hs);
+        };
+        camX = cameraTopLeftXForFocus(foc(loftGuestAvatar_.x(), 0, roomW, halfW), 960.0f, camZoom);
+        camY = cameraTopLeftYForFocus(foc(loftGuestAvatar_.y(), wallY, roomH, halfH), 540.0f, camZoom);
+    }
+    const float zoom = std::max(0.25f, camZoom);
+    const float wx = camX + static_cast<float>(x) / zoom;
+    const float wy = camY + static_cast<float>(y) / zoom;
     const auto [rw, rh] = rotatedItemDims(carryingCatalogId_, carryingRot_);
     int minTy = 3, maxTy = 11, maxTx = 23;
     computeCarryBoundsFor(carryingCatalogId_, carryingRot_, minTy, maxTy, maxTx);
@@ -2461,7 +2476,7 @@ bool LoftScreen::updateCarryTileFromScreen(int x, int y) {
     const bool changed = (newTx != carryingTx_ || newTy != carryingTy_);
     carryingTx_ = newTx;
     carryingTy_ = newTy;
-    if (changed && isChairId(carryingCatalogId_)) {
+    if (changed && isChairId(carryingCatalogId_) && !loftGuestMap_) {
         const auto adj = map_.findAdjacentRoundTableSide(
             (static_cast<float>(carryingTx_) + 0.5f) * static_cast<float>(kTileSize),
             (static_cast<float>(carryingTy_) + 0.6f) * static_cast<float>(kTileSize));
@@ -5158,8 +5173,9 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                         useInventoryBoosterPack();
                         break;
                     }
-                    if (loftGuestMap_) {
-                        showToast(loftText("Você só pode editar a decoração no seu próprio Loft."));
+                    const FurnitureSpec* pickedSpec = findFurnitureSpec(pickedCatId);
+                    if (loftGuestMap_ && (!pickedSpec || !pickedSpec->consumable.enabled)) {
+                        showToast(loftText("No quarto de um amigo você só pode posicionar comidas e bebidas."));
                         break;
                     }
                     carryingInventoryKey_ = pickedKey;
@@ -5169,7 +5185,7 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                     carryingActive_ = true;
                     carryingRot_ = isChairId(carryingCatalogId_) ? 2 : 0;
 
-                    auto [px, py] = avatar_.interactionProbePoint();
+                    auto [px, py] = (loftGuestMap_ ? loftGuestAvatar_ : avatar_).interactionProbePoint();
                     const FurnitureSpec* spec = findFurnitureSpec(carryingCatalogId_);
                     int tx = std::clamp(static_cast<int>(std::floor(px / static_cast<float>(kTileSize))), 1, kMapWidth - 2);
                     int ty = std::clamp(static_cast<int>(std::floor(py / static_cast<float>(kTileSize))), 1, kMapHeight - 2);
@@ -5250,7 +5266,38 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                     }
                 } else if (nav.accept) {
                     if (loftGuestMap_) {
-                        showToast(loftText("Você só pode editar a decoração no seu próprio Loft."));
+                        if (!spec || !spec->consumable.enabled) {
+                            showToast(loftText("No quarto de um amigo você só pode posicionar comidas e bebidas."));
+                            break;
+                        }
+                        if (loftGuestMap_->placeGuestConsumable(carryingCatalogId_, carryingTx_, carryingTy_,
+                                                                carryingRot_, carryingPrimaryColor_,
+                                                                carryingSecondaryColor_, carryingUsesLeft_,
+                                                                loftGuestAvatar_.x(), loftGuestAvatar_.y())) {
+                            map_.addInventory(carryingInventoryKey_, -1);
+                            auto gp = json::Value::object();
+                            gp.set("seq", ++guestPlaceSeq_);
+                            gp.set("cat", carryingCatalogId_);
+                            gp.set("tx", carryingTx_);
+                            gp.set("ty", carryingTy_);
+                            gp.set("rot", carryingRot_);
+                            gp.set("p", static_cast<int64_t>(carryingPrimaryColor_));
+                            gp.set("s", static_cast<int64_t>(carryingSecondaryColor_));
+                            gp.set("uses", carryingUsesLeft_);
+                            pendingGuestPlace_ = std::move(gp);
+                            const std::string placedName = loftText(spec->name);
+                            carryingActive_ = false;
+                            carryingInventoryKey_.clear();
+                            carryingCatalogId_.clear();
+                            carryingPrimaryColor_ = 0;
+                            carryingSecondaryColor_ = 0;
+                            carryingUsesLeft_ = -1;
+                            if (onlineAccount_) queueAsyncLayoutSave();
+                            else saveProfile();
+                            showToast(std::string(loftText("Posicionado: ")) + placedName);
+                        } else {
+                            showToast(loftText("Espaco ocupado ou invalido!"));
+                        }
                         break;
                     }
                     if (map_.placeFromInventory(carryingInventoryKey_, carryingTx_, carryingTy_, carryingRot_,
@@ -6850,8 +6897,25 @@ void LoftScreen::renderGuestRoom(ui::Canvas& canvas, float nowSec) {
     const auto stakesUids = pokerObjects_.activeStakesTableUids(*this);
     const auto chipBubble = pokerObjects_.privateChipBubbleText(*this);
     ui::Rect bubbleRect{};
+    GhostPlacementPreview guestGhost{};
+    const bool guestInvOpen = (mode_ == Mode::Inventory);
+    if (guestInvOpen && carryingActive_ && !carryingCatalogId_.empty()) {
+        const auto res = guestMap.canPlaceItem(carryingCatalogId_, carryingTx_, carryingTy_, carryingRot_,
+                                               loftGuestAvatar_.x(), loftGuestAvatar_.y());
+        guestGhost.active = true;
+        guestGhost.catalogId = carryingCatalogId_;
+        guestGhost.tx = carryingTx_;
+        guestGhost.ty = carryingTy_;
+        guestGhost.rot = carryingRot_;
+        guestGhost.valid = res.ok;
+        guestGhost.onSurface = res.onSurface;
+        guestGhost.primaryColor = carryingPrimaryColor_;
+        guestGhost.secondaryColor = carryingSecondaryColor_;
+        guestGhost.usesLeft = carryingUsesLeft_;
+    }
     renderer_.renderRoom(canvas, fonts_, guestMap, loftGuestAvatar_, guestMap.roomStyle(), map_.avatarConfig(),
-                         x, y, zoom, nowSec, false, {}, &sides, false, nullptr, mode_ == Mode::Explore,
+                         x, y, zoom, nowSec, guestInvOpen, guestGhost, &sides, guestInvOpen, nullptr,
+                         mode_ == Mode::Explore,
                          frame, nullptr, action, tv, channel, watchAvailable(), playingTables(), peers, informational,
                          &stakesUids, chipBubble.empty() ? nullptr : &chipBubble, &bubbleRect);
     pokerObjects_.setChipBubbleRect(bubbleRect);
@@ -11641,7 +11705,13 @@ uint32_t LoftScreen::recommendedFrameIntervalMs() const {
         !pendingGoldCredits_.empty() || !visiblePeers().empty()) {
         return 33; // 30 FPS smooth walking, placement & live peers
     }
-    return compact43_ ? 125 : 100; // 8-10 FPS when standing idle so ambient TV lighting stays smooth at minimal CPU/battery
+    if (gifts_.pendingCount() > 0) {
+        return compact43_ ? 200 : 166; // Smooth doorstep gift bob (~5-6 FPS)
+    }
+    if (showsHomeOnTv()) {
+        return compact43_ ? 125 : 100; // 8-10 FPS ambient TV glow
+    }
+    return 333; // 3 FPS when completely static idle -> minimal CPU/GPU usage
 }
 
 bool LoftScreen::needsSecondaryRedraw(uint64_t nowMs) const {

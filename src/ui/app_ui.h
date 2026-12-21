@@ -582,6 +582,7 @@ public:
     float mouseCursorY() const { return mouseCursorY_; }
     bool mouseCursorVisible() const { return mouseCursorVisible_; }
     void setMouseCursor(float x, float y, bool visible = true);
+    void setHardwareCursor(bool on) { std::lock_guard<std::mutex> lock(mutex_); hardwareCursor_ = on; }
     // The keyboard keys' screen waits for a key: the main loop gives it the
     // next key or mouse button pressed (input::kMouseLeft..) instead of
     // moving through the screens with it.
@@ -952,6 +953,7 @@ private:
     float mouseCursorX_ = 960.0f;
     float mouseCursorY_ = 540.0f;
     bool mouseCursorVisible_ = false;
+    bool hardwareCursor_ = false;
     uint64_t mouseCursorVisibleUntil_ = 0;
     float loftWheelAccumY_ = 0.0f;
     uint64_t loftLastWheelMs_ = 0;

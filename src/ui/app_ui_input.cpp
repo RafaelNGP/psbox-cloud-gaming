@@ -300,13 +300,17 @@ UiEvent AppUi::onMouseMove(float x, float y) {
     mouseCursorY_ = std::clamp(y, 0.0f, 1079.0f);
     mouseCursorVisible_ = true;
     mouseCursorVisibleUntil_ = platform::nowMs() + 3000;
-    dirty_ = true;
+    if (!hardwareCursor_) {
+        dirty_ = true;
+    }
     if (screen_ == Screen::Streaming || screen_ == Screen::Splash) {
         return ev;
     }
     if (screen_ == Screen::Loft && !reportOpen_) {
         if (loft_) {
-            loft_->handlePointer(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)), false, 0);
+            if (loft_->handlePointer(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)), false, 0)) {
+                dirty_ = true;
+            }
         }
         return ev;
     }

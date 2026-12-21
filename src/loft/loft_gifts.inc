@@ -153,6 +153,13 @@ void LoftGifts::syncOnlineSnapshot(const json::Value& snapshot) {
         g.itemKey = item["itemKey"].str();
         g.amount = std::max(1, static_cast<int>(item["amount"].asInt(1)));
         g.message = item["message"].str();
+        if (item["messages"].isObject()) {
+            for (const auto& [lk, lv] : item["messages"].members()) {
+                if (lv.isString() && !lv.str().empty()) {
+                    g.messages[lk] = lv.str();
+                }
+            }
+        }
         g.createdAt = item["createdAt"].asInt(0);
         pending_.push_back(std::move(g));
     }
@@ -331,10 +338,39 @@ void LoftGifts::renderOverlay(const LoftScreen& /*s*/, ui::Canvas& canvas, const
         fonts.bold.draw(canvas, badge, br.x + 10, fonts.bold.centeredY(br.y, br.h, bfs), bfs, kIvory);
     }
 
-    // Custom message box
+    // Custom message box (localized to current client language with clean fallback)
+    auto toLowerAscii = [](std::string v) {
+        for (char& ch : v) {
+            if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+            else if (ch == '_') ch = '-';
+        }
+        return v;
+    };
+    auto lookupGiftMsg = [&](const PendingGift& g) -> std::string {
+        if (!g.messages.empty()) {
+            const std::string curCode = toLowerAscii(ui::languageCode(ui::language()));
+            const auto dash = curCode.find('-');
+            const std::string curBase = (dash == std::string::npos) ? curCode : curCode.substr(0, dash);
+            for (const auto& [lk, lv] : g.messages) {
+                if (!lv.empty() && toLowerAscii(lk) == curCode) return lv;
+            }
+            for (const auto& [lk, lv] : g.messages) {
+                const std::string low = toLowerAscii(lk);
+                const auto ld = low.find('-');
+                const std::string lb = (ld == std::string::npos) ? low : low.substr(0, ld);
+                if (!lv.empty() && lb == curBase) return lv;
+            }
+            for (const char* fb : {"en", "pt-br", "pt"}) {
+                for (const auto& [lk, lv] : g.messages) {
+                    if (!lv.empty() && toLowerAscii(lk) == fb) return lv;
+                }
+            }
+        }
+        return g.message.empty() ? std::string(loftText("Obrigado por fazer parte do PSBox!")) : g.message;
+    };
     canvas.fillRect(L.msgBox, ui::rgba(32, 28, 48, 225), 14);
     canvas.strokeRect(L.msgBox, ui::withAlpha(kGold, 110), 1, 14);
-    const std::string msg = reveal_.gift.message.empty() ? std::string(loftText("Obrigado por fazer parte do PSBox!")) : reveal_.gift.message;
+    const std::string msg = lookupGiftMsg(reveal_.gift);
     const int mfs = L.compact ? 15 : 18;
     const auto lines = wrapGiftText(fonts.semibold, msg, mfs, L.msgBox.w - 32, 3);
     int ly = L.msgBox.y + (L.msgBox.h - static_cast<int>(lines.size()) * (mfs + 6)) / 2;

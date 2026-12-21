@@ -125,6 +125,9 @@ public:
                                  float avatarWorldX = -1000.0f, float avatarWorldY = -1000.0f) const;
     bool placeFromInventory(const std::string& catalogId, int tx, int ty, int rot,
                             float avatarWorldX = -1000.0f, float avatarWorldY = -1000.0f);
+    bool placeGuestConsumable(const std::string& catalogId, int tx, int ty, int rot,
+                              ui::Color primaryColor, ui::Color secondaryColor, int usesLeft,
+                              float avatarWorldX = -1000.0f, float avatarWorldY = -1000.0f);
     bool clearSouthEntrance();
     bool overlapsSouthEntrance(int tx, int ty, int w, int h) const;
     bool removePlacedToInventory(const std::string& uid);

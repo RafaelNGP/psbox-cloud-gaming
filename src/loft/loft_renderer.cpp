@@ -4587,7 +4587,8 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
         const ui::Rect r = drawPrivatePokerChipBubble(canvas, fonts, avScreenX, chipTopY, *privatePokerChipBubble);
         if (outChipBubbleRect) *outChipBubbleRect = r;
     }
-    if (canWatch && showInteraction && !showGrid)
+    const bool primaryAlreadyWatch = (interactionLabel && std::string(interactionLabel) == loftText("Assistir"));
+    if (canWatch && !primaryAlreadyWatch && showInteraction && !showGrid)
         drawInteractionBalloon(canvas, fonts, avScreenX, std::max(138, avHeadTopY - 54), loftText("Assistir"), true);
     // Floating concept-art interaction prompt balloon above nearby interactive furniture / avatar
     if (inventoryOpen) {

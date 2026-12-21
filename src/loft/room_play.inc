@@ -61,6 +61,9 @@ void LoftScreen::resetRoomPlay() {
     decorIn_ = {};
     publicDecor_.clear();
     decorReaders_ = 0;
+    pendingGuestPlace_ = {};
+    guestPlaceSeq_ = 0;
+    guestPlaceAck_.fill(0);
     roomPlay_ = {};
     hostHomeFrame_ = {};
     loftGuestTvFrame_ = {};
@@ -76,6 +79,11 @@ std::string LoftScreen::roomMessage(int role) const {
     appendRoomState(msg,role);
     msg.set("un", unoRoomMessage(role));
     msg.set("poker",pokerObjects_.message(role));
+    if (role == 0 && !pendingGuestPlace_.isNull()) {
+        msg.set("guestPlace", pendingGuestPlace_);
+    } else if (role > 0 && guestPlaceAck_[role] > 0) {
+        msg.set("guestPlaceAck", guestPlaceAck_[role]);
+    }
     // Older clients require these envelope fields for room updates.
     msg.set("table", "");
     msg.set("join", 0);
@@ -95,6 +103,32 @@ void LoftScreen::receiveRoomMessage(const json::Value& msg, int role) {
     readRoomState(msg,role);
     receiveUnoRoomMessage(msg["un"],role);
     pokerObjects_.receive(*this,msg["poker"],role,msg["seq"].asInt());
+    if (role > 0 && msg["guestPlace"].isObject()) {
+        const auto& gp = msg["guestPlace"];
+        const int64_t gseq = gp["seq"].asInt(0);
+        const std::string cat = gp["cat"].str();
+        if (gseq > guestPlaceAck_[role] && !cat.empty()) {
+            const FurnitureSpec* spec = findFurnitureSpec(cat);
+            if (spec && spec->consumable.enabled) {
+                const int tx = static_cast<int>(gp["tx"].asInt(-1));
+                const int ty = static_cast<int>(gp["ty"].asInt(-1));
+                const int rot = static_cast<int>(gp["rot"].asInt(0));
+                const ui::Color pCol = static_cast<ui::Color>(gp["p"].asInt(0));
+                const ui::Color sCol = static_cast<ui::Color>(gp["s"].asInt(0));
+                const int uses = static_cast<int>(gp["uses"].asInt(-1));
+                if (map_.placeGuestConsumable(cat, tx, ty, rot, pCol, sCol, uses)) {
+                    if (onlineAccount_) queueAsyncLayoutSave();
+                    else saveProfile();
+                    const std::string peerName = roomPeer(role) ? roomPeer(role)->name : std::string(loftText("Visitante"));
+                    showToast(peerName + " " + loftText("colocou") + " " + loftText(spec->name) + ".");
+                }
+            }
+            guestPlaceAck_[role] = gseq;
+        }
+    } else if (role == 0 && !pendingGuestPlace_.isNull() &&
+               msg["guestPlaceAck"].asInt(0) >= pendingGuestPlace_["seq"].asInt(1)) {
+        pendingGuestPlace_ = {};
+    }
     if (role > 1) return;
     const auto remote = msg["game"].str();
     if (remote != p.remoteGame) {

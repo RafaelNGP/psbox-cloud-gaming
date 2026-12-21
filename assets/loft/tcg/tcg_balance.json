@@ -3,8 +3,9 @@
   "setName": "Crônicas do Reino",
   "setCode": "S01",
   "boosterPriceGold": 50,
-  "cardsPerPack": 5,
+  "cardsPerPack": 8,
   "guaranteedEnergySlots": 1,
+  "guaranteedHitLastSlot": true,
   "winGoldRewardByTier": {
     "apprentice": 1,
     "knight": 3,

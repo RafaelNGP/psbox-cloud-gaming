@@ -4,6 +4,7 @@
 #pragma once
 
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "ui/app_ui.h"
@@ -23,6 +24,7 @@ struct PendingGift {
     std::string itemKey; // furniture id or card id (@foil / @fullart optional)
     int amount = 1;
     std::string message;
+    std::unordered_map<std::string, std::string> messages;
     int64_t createdAt = 0;
 };
 

@@ -101,6 +101,7 @@ std::string takeTextInput() { return {}; }
 void setMouseHandler(std::function<void(const MouseEvent&)>) {}
 void setTouchHandler(std::function<void(const TouchEvent&)>) {}
 void setTextInputArea(int, int, int, int) {}
+void setCursorVisible(bool) {}
 
 bool isInstalledCopy(const std::string& dir) {
     // /app0 is the folder the system started the app from.

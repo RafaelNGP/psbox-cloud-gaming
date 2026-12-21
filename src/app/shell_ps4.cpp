@@ -151,6 +151,7 @@ std::string takeTextInput() { return {}; }
 void setMouseHandler(std::function<void(const MouseEvent&)>) {}
 void setTouchHandler(std::function<void(const TouchEvent&)>) {}
 void setTextInputArea(int, int, int, int) {}
+void setCursorVisible(bool) {}
 
 bool isInstalledCopy(const std::string& dir) {
     struct stat here {}, running {};

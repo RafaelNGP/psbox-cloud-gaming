@@ -327,6 +327,20 @@ void cards::PokerObjects::applyStakesReply(LoftScreen& s, const std::string& key
                 stakesPollTimer_ = 10.0f;
                 return;
             }
+            if (errCode == "table_not_found" || errCode == "table_closed" || errCode == "halted") {
+                if (auto it = stakesTables_.find(key); it != stakesTables_.end()) {
+                    rememberClosedStakesId(it->second.tableId);
+                    stakesTables_.erase(it);
+                }
+                if (key == focus) {
+                    focusedStakesId_.clear();
+                    focus.clear();
+                    playing = false;
+                    tableUi.clearCasualView();
+                    if (s.mode() == LoftScreen::Mode::PokerGame) s.setMode(LoftScreen::Mode::Explore);
+                }
+                s.secondaryDirty_ = true;
+            }
             s.showToast(pokerApiErrorToast(errCode));
         } else {
             s.showToast(loftText("Não foi possível completar a operação no servidor."));
@@ -458,6 +472,8 @@ void cards::PokerObjects::display(LoftScreen& s, const std::string& key, int64_t
 void cards::PokerObjects::leave(LoftScreen& s) {
     if (!focused()) return;
     pendingStakesPoll_.reset();
+    hostStaleProbe_.reset();
+    hostStaleProbeTimer_ = 0.0f;
     tableUi.releaseCaches();
     if (!focusedStakesId_.empty()) {
         const std::string tid = focusedStakesId_;
@@ -470,7 +486,11 @@ void cards::PokerObjects::leave(LoftScreen& s) {
             req.set("pokerStakes", std::move(body));
             const auto rep = s.onlineWriter(std::move(req));
             syncWalletFields(s, rep);
-            if (rep["tableStatus"].str() == "closed") {
+            const std::string tStatus = rep["tableStatus"].str().empty() ? rep["status"].str() : rep["tableStatus"].str();
+            const std::string errCode = rep["error"].str();
+            const int humansLeft = rep["game"].isObject() ? static_cast<int>(rep["game"]["humanCount"].asInt(-1)) : -1;
+            if (tStatus == "closed" || tStatus == "halted" || errCode == "table_closed" ||
+                errCode == "table_not_found" || humansLeft == 0) {
                 rememberClosedStakesId(tid);
                 stakesTables_.erase(key);
             }
@@ -513,6 +533,8 @@ void cards::PokerObjects::forceCloseSingleStakes(LoftScreen& s, const std::strin
 
 void cards::PokerObjects::notifyRoomExit(LoftScreen& s) {
     pendingStakesPoll_.reset();
+    hostStaleProbe_.reset();
+    hostStaleProbeTimer_ = 0.0f;
     if (!focusedStakesId_.empty() && s.onlineWriter) {
         auto body = json::Value::object();
         body.set("op", "disconnect");
@@ -531,6 +553,8 @@ void cards::PokerObjects::notifyRoomExit(LoftScreen& s) {
 
 void cards::PokerObjects::forceCloseAllStakes(LoftScreen& s, const char* reason) {
     pendingStakesPoll_.reset();
+    hostStaleProbe_.reset();
+    hostStaleProbeTimer_ = 0.0f;
     if (!s.localRoomRole()) {
         for (const auto& [key, meta] : stakesTables_) {
             forceCloseSingleStakes(s, meta.tableId, reason);
@@ -581,6 +605,8 @@ void cards::PokerObjects::pollFocusedStakes(LoftScreen& s) {
             return;
         } catch (const std::system_error&) {
             pendingStakesPoll_.reset();
+    hostStaleProbe_.reset();
+    hostStaleProbeTimer_ = 0.0f;
         }
     }
     if (!s.onlineWriter) return;
@@ -597,11 +623,54 @@ void cards::PokerObjects::disconnect(int role) {
 
 void cards::PokerObjects::tick(LoftScreen& s, float dt) {
     drainPendingStakesPoll(s);
+    if (hostStaleProbe_ && hostStaleProbe_->done.load(std::memory_order_acquire)) {
+        auto st = std::move(hostStaleProbe_);
+        const auto& rep = st->reply;
+        if (rep.isObject()) {
+            const std::string err = rep["error"].str();
+            const std::string status = rep["status"].str();
+            if (err == "table_not_found" || err == "table_closed" || status == "closed" || status == "halted") {
+                rememberClosedStakesId(st->tableId);
+                if (auto it = stakesTables_.find(st->key); it != stakesTables_.end() && it->second.tableId == st->tableId) {
+                    stakesTables_.erase(it);
+                }
+                s.secondaryDirty_ = true;
+            }
+        }
+    }
     if (!focusedStakesId_.empty() && dt > 0.0f) {
         stakesPollTimer_ += dt;
         if (stakesPollTimer_ >= 0.85f) {
             stakesPollTimer_ = 0.0f;
             pollFocusedStakes(s);
+        }
+    } else if (!stakesTables_.empty() && !hostStaleProbe_ && dt > 0.0f && s.onlineAccount_ && s.kartSettlementWriter) {
+        hostStaleProbeTimer_ += dt;
+        if (hostStaleProbeTimer_ >= 3.5f) {
+            hostStaleProbeTimer_ = 0.0f;
+            const auto& first = *stakesTables_.begin();
+            if (!first.second.tableId.empty()) {
+                auto st = std::make_shared<StakesPollState>();
+                st->key = first.first;
+                st->tableId = first.second.tableId;
+                hostStaleProbe_ = st;
+                auto body = json::Value::object();
+                body.set("op", "state");
+                body.set("tableId", first.second.tableId);
+                auto req = json::Value::object();
+                req.set("pokerStakes", std::move(body));
+                try {
+                    std::thread([st, writer = s.kartSettlementWriter, r = std::move(req)]() mutable {
+                        try {
+                            st->reply = writer(std::move(r));
+                        } catch (...) {
+                        }
+                        st->done.store(true, std::memory_order_release);
+                    }).detach();
+                } catch (const std::system_error&) {
+                    hostStaleProbe_.reset();
+                }
+            }
         }
     }
     if (s.localRoomRole()) {
@@ -655,9 +724,10 @@ void cards::PokerObjects::tick(LoftScreen& s, float dt) {
 json::Value cards::PokerObjects::message(int role) const {
     if (!role) {
         if (!pending.isNull()) return pending;
+        auto msg = json::Value::object();
+        bool hasData = false;
         // Guest shares any locally-created stakes table key/id with host
         if (!stakesTables_.empty()) {
-            auto msg = json::Value::object();
             auto st = json::Value::array();
             for (const auto& [k, m] : stakesTables_) {
                 if (!m.ownedLocally) continue;
@@ -668,10 +738,16 @@ json::Value cards::PokerObjects::message(int role) const {
             }
             if (!st.items().empty()) {
                 msg.set("stakes", std::move(st));
-                return msg;
+                hasData = true;
             }
         }
-        return pending;
+        if (!closedStakesIds_.empty()) {
+            auto closed = json::Value::array();
+            for (const auto& tid : closedStakesIds_) closed.push(tid);
+            msg.set("closedStakes", std::move(closed));
+            hasData = true;
+        }
+        return hasData ? msg : pending;
     }
     auto msg = json::Value::object(), list = json::Value::array();
     msg.set("ack", ack[role]);
@@ -702,6 +778,11 @@ json::Value cards::PokerObjects::message(int role) const {
         st.push(std::move(row));
     }
     msg.set("stakes", std::move(st));
+    if (!closedStakesIds_.empty()) {
+        auto closed = json::Value::array();
+        for (const auto& tid : closedStakesIds_) closed.push(tid);
+        msg.set("closedStakes", std::move(closed));
+    }
     return msg;
 }
 
@@ -710,8 +791,26 @@ void cards::PokerObjects::receive(LoftScreen& s, const json::Value& msg, int rol
     const auto key = msg["key"].str();
     if (key.size() > 256) return;
     if (role) {
+        if (msg["closedStakes"].isArray()) {
+            for (const auto& c : msg["closedStakes"].items()) {
+                const auto tid = c.str();
+                if (tid.empty() || tid.size() > 64) continue;
+                rememberClosedStakesId(tid);
+                for (auto it = stakesTables_.begin(); it != stakesTables_.end();) {
+                    if (it->second.tableId == tid) it = stakesTables_.erase(it);
+                    else ++it;
+                }
+            }
+        }
         // Accept stakes table announcements from visitors (ignore already-closed table IDs)
-        if (msg["stakes"].isArray()) {
+        if (msg["closedStakes"].isArray()) {
+        for (const auto& c : msg["closedStakes"].items()) {
+            const auto tid = c.str();
+            if (tid.empty() || tid.size() > 64) continue;
+            rememberClosedStakesId(tid);
+        }
+    }
+    if (msg["stakes"].isArray()) {
             for (const auto& row : msg["stakes"].items()) {
                 if (row.items().size() != 2) continue;
                 const auto sk = row[0].str();
@@ -755,6 +854,13 @@ void cards::PokerObjects::receive(LoftScreen& s, const json::Value& msg, int rol
             info.eliminated[i] = row[3 + i * 3].asBool();
         }
     }
+    if (msg["closedStakes"].isArray()) {
+        for (const auto& c : msg["closedStakes"].items()) {
+            const auto tid = c.str();
+            if (tid.empty() || tid.size() > 64) continue;
+            rememberClosedStakesId(tid);
+        }
+    }
     if (msg["stakes"].isArray()) {
         std::map<std::string, StakesMeta> synced;
         for (const auto& row : msg["stakes"].items()) {
@@ -789,6 +895,8 @@ void cards::PokerObjects::resetRoom() {
     stakesTables_.clear();
     closedStakesIds_.clear();
     pendingStakesPoll_.reset();
+    hostStaleProbe_.reset();
+    hostStaleProbeTimer_ = 0.0f;
     ack.fill(0);
     pending = {};
     sent = received = 0;
