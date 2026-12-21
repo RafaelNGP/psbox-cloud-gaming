@@ -469,34 +469,38 @@ static TcgDeck parseOnlineDeckJson(const json::Value& arr) {
 struct OnlineLobbyLayout {
     bool compact43 = false;
     ui::Rect backBtn{38, 22, 172, 46};
-    ui::Rect casualTab{710, 20, 240, 50};
-    ui::Rect rankedTab{962, 20, 240, 50};
-    ui::Rect presencePill{1546, 22, 336, 46};
+    ui::Rect casualTab{710, 96, 240, 50};
+    ui::Rect rankedTab{970, 96, 240, 50};
+    ui::Rect presencePill{1350, 22, 532, 54};
     ui::Rect goldPill{1670, 22, 212, 46};
 
-    ui::Rect deckPanel{64, 196, 412, 540};
-    ui::Rect deckArtHit{158, 286, 224, 232};
-    ui::Rect deckSwapBtn{104, 624, 332, 52};
+    ui::Rect deckPanel{104, 186, 480, 686};
+    ui::Rect deckArtHit{232, 290, 224, 232};
+    ui::Rect deckSwapBtn{178, 780, 332, 52};
 
-    ui::Rect centerBanner{730, 142, 460, 616};
+    ui::Rect centerBanner{730, 166, 460, 588};
 
-    ui::Rect friendPanel{1444, 196, 412, 540};
-    ui::Rect friendRoomBtn{1484, 392, 332, 52};
-    ui::Rect peerChallengeBtn{1696, 566, 112, 36};
+    ui::Rect friendPanel{1336, 186, 480, 686};
+    ui::Rect peerCard{1378, 334, 396, 200};
+    ui::Rect peerChallengeBtn{1642, 372, 116, 38};
+    ui::Rect peerAcceptBtn{1394, 478, 364, 40};
+    ui::Rect friendRoomBtn{1410, 780, 332, 52};
 
-    ui::Rect queueBtn{700, 916, 520, 86};
+    ui::Rect queueBtn{700, 906, 520, 86};
 
     explicit OnlineLobbyLayout(bool c43 = false) : compact43(c43) {
         if (compact43) {
-            backBtn = {264, 22, 160, 46};
-            presencePill = {1346, 22, 310, 46};
+            backBtn = {256, 22, 160, 46};
+            presencePill = {1220, 22, 436, 54};
             goldPill = {1444, 22, 212, 46};
-            deckPanel = {264, 196, 396, 540};
-            deckArtHit = {350, 286, 224, 232};
-            deckSwapBtn = {296, 624, 332, 52};
-            friendPanel = {1260, 196, 396, 540};
-            friendRoomBtn = {1292, 392, 332, 52};
-            peerChallengeBtn = {1528, 566, 112, 36};
+            deckPanel = {256, 186, 404, 686};
+            deckArtHit = {346, 290, 224, 232};
+            deckSwapBtn = {292, 780, 332, 52};
+            friendPanel = {1260, 186, 404, 686};
+            peerCard = {1302, 334, 320, 200};
+            peerChallengeBtn = {1490, 372, 116, 38};
+            peerAcceptBtn = {1318, 478, 288, 40};
+            friendRoomBtn = {1296, 780, 332, 52};
         }
     }
 };
@@ -525,10 +529,11 @@ struct OnlineLobbySecondaryLayout {
         deckSwapBtn = {deckPanel.x + margin, panelY + panelHeight - margin - buttonHeight,
                        panelWidth - margin * 2, buttonHeight};
         friendRoomBtn = {friendPanel.x + margin, deckSwapBtn.y, deckSwapBtn.w, deckSwapBtn.h};
-        const int peerY = panelY + height / 5;
-        peerCard = {friendRoomBtn.x, peerY, friendRoomBtn.w, friendRoomBtn.y - margin - peerY};
-        peerChallengeBtn = {peerCard.x + gap, peerCard.y + peerCard.h - gap - buttonHeight,
-                            peerCard.w - gap * 2, buttonHeight};
+        const int peerY = panelY + 132;
+        const int peerH = std::max(140, (friendRoomBtn.y - peerY - 128));
+        peerCard = {friendRoomBtn.x, peerY, friendRoomBtn.w, peerH};
+        peerChallengeBtn = {peerCard.x + gap, peerCard.y + peerCard.h - gap - std::min(buttonHeight, 58),
+                            peerCard.w - gap * 2, std::min(buttonHeight, 58)};
     }
 };
 
@@ -8346,7 +8351,9 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
                 }
                 return true;
             }
-            if (ptIn(x, y, OLL.peerChallengeBtn) && onlineState_ == OnlineLobbyState::Idle) {
+            if (onlineState_ == OnlineLobbyState::Idle &&
+                ((onlineIncomingInvite_.active && (ptIn(x, y, OLL.peerAcceptBtn) || ptIn(x, y, OLL.peerCard))) ||
+                 (!onlineIncomingInvite_.active && ptIn(x, y, OLL.peerChallengeBtn)))) {
                 if (onlineIncomingInvite_.active) {
                     joinOnlinePrivateRoom(onlineIncomingInvite_.roomCode);
                 } else if (!onlineDirectPeers_.empty()) {
@@ -9815,6 +9822,67 @@ static void drawOnlineLobbyBackground(ui::Canvas& canvas) {
     canvas.gradientV({0, height - 150, width, 150}, ui::rgba(3, 7, 16, 0), ui::rgba(3, 7, 16, 210));
 }
 
+static void drawOnlineNineSlicePanel(ui::Canvas& canvas, const ui::Image& img, ui::Rect dst, int corner = 64) {
+    const int c = std::min({corner, img.w / 2, img.h / 2, dst.w / 2, dst.h / 2});
+    if (c <= 0 || img.w <= 2 * c || img.h <= 2 * c) {
+        LoftRenderer::drawScaledSubImage(canvas, img, {0, 0, img.w, img.h}, dst);
+        return;
+    }
+    const int swMid = img.w - 2 * c;
+    const int shMid = img.h - 2 * c;
+    const int dwMid = dst.w - 2 * c;
+    const int dhMid = dst.h - 2 * c;
+    // Corners
+    LoftRenderer::drawScaledSubImage(canvas, img, {0, 0, c, c}, {dst.x, dst.y, c, c});
+    LoftRenderer::drawScaledSubImage(canvas, img, {img.w - c, 0, c, c}, {dst.x + dst.w - c, dst.y, c, c});
+    LoftRenderer::drawScaledSubImage(canvas, img, {0, img.h - c, c, c}, {dst.x, dst.y + dst.h - c, c, c});
+    LoftRenderer::drawScaledSubImage(canvas, img, {img.w - c, img.h - c, c, c}, {dst.x + dst.w - c, dst.y + dst.h - c, c, c});
+    // Edges
+    if (dwMid > 0) {
+        LoftRenderer::drawScaledSubImage(canvas, img, {c, 0, swMid, c}, {dst.x + c, dst.y, dwMid, c});
+        LoftRenderer::drawScaledSubImage(canvas, img, {c, img.h - c, swMid, c}, {dst.x + c, dst.y + dst.h - c, dwMid, c});
+    }
+    if (dhMid > 0) {
+        LoftRenderer::drawScaledSubImage(canvas, img, {0, c, c, shMid}, {dst.x, dst.y + c, c, dhMid});
+        LoftRenderer::drawScaledSubImage(canvas, img, {img.w - c, c, c, shMid}, {dst.x + dst.w - c, dst.y + c, c, dhMid});
+    }
+    // Center
+    if (dwMid > 0 && dhMid > 0) {
+        LoftRenderer::drawScaledSubImage(canvas, img, {c, c, swMid, shMid}, {dst.x + c, dst.y + c, dwMid, dhMid});
+    }
+}
+
+static void drawTwoLineRewardPlaque(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect rwPill,
+                                    int fontPx, int coinPx, ui::Color textCol, ui::Color borderCol) {
+    const int rad = std::min(44, rwPill.h / 2);
+    canvas.fillRect({rwPill.x + 2, rwPill.y + 4, rwPill.w, rwPill.h}, ui::rgba(0, 0, 0, 155), rad);
+    canvas.fillRect(rwPill, ui::rgba(11, 24, 48, 246), rad);
+    canvas.strokeRect(rwPill, borderCol, 2, rad);
+
+    const char* winTxt = tcgText("VIT.: +20");
+    const char* losTxt = tcgText("DER.: +5");
+    const int winW = fonts.bold.measure(winTxt, fontPx);
+    const int losW = fonts.bold.measure(losTxt, fontPx);
+    const int maxTxtW = std::max(winW, losW);
+    const int gap = 14;
+    const int totalW = maxTxtW + gap + coinPx;
+    const int startX = rwPill.x + std::max(18, (rwPill.w - totalW) / 2);
+    const int coinX = std::min(rwPill.x + rwPill.w - coinPx - 18, startX + maxTxtW + gap);
+    const int lineGap = std::max(4, (rwPill.h - 2 * fontPx) / 3);
+    const int y1 = rwPill.y + lineGap;
+    const int y2 = y1 + fontPx + lineGap;
+    const ui::Image* coin = online::loadOnlineUiArt(online::OnlineArtId::IconGoldCoin22);
+
+    fonts.bold.drawTruncated(canvas, winTxt, startX + (maxTxtW - winW), y1, fontPx, maxTxtW + 6, textCol);
+    fonts.bold.drawTruncated(canvas, losTxt, startX + (maxTxtW - losW), y2, fontPx, maxTxtW + 6, textCol);
+    if (coin) {
+        LoftRenderer::drawScaledSubImage(canvas, *coin, {0, 0, coin->w, coin->h},
+                                         {coinX, y1 + (fontPx - coinPx) / 2 + 1, coinPx, coinPx});
+        LoftRenderer::drawScaledSubImage(canvas, *coin, {0, 0, coin->w, coin->h},
+                                         {coinX, y2 + (fontPx - coinPx) / 2 + 1, coinPx, coinPx});
+    }
+}
+
 void TcgUi::renderOnlineLobbyDualScreenHeader(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {
     const OnlineLobbyLayout layout{offloadHandToSecondScreen_};
     const bool searching = onlineState_ == OnlineLobbyState::SearchingQueue;
@@ -9851,12 +9919,13 @@ void TcgUi::renderOnlineLobbyDualScreenHeader(ui::Canvas& canvas, const ui::Font
         canvas.fillRect({banner.x + 100, banner.y + 125, banner.w - 200, banner.h - 215},
                         ui::rgba(11, 22, 48, 245), 20);
     }
-    auto centered = [&](const auto& font, std::string_view text, int y, int size, ui::Color color) {
-        constexpr int maxWidth = 338;
-        const int width = std::min(maxWidth, font.measure(text, size));
-        font.drawTruncated(canvas, text, centerX - width / 2, y, size, maxWidth, color);
+    auto centeredFit = [&](const auto& font, std::string_view text, int y, int maxSize, int maxWidth, ui::Color color) {
+        int sz = maxSize;
+        while (sz > 18 && font.measure(text, sz) > maxWidth) --sz;
+        const int width = std::min(maxWidth, font.measure(text, sz));
+        font.drawTruncated(canvas, text, centerX - width / 2, y, sz, maxWidth, color);
     };
-    centered(fonts.bold, tcgText("FILA CASUAL · 1V1"), banner.y + 148, 31, cream);
+    centeredFit(fonts.bold, tcgText("FILA CASUAL · 1V1"), banner.y + 148, 30, 352, cream);
     if (const auto* art = online::loadOnlineUiArt(online::OnlineArtId::InsigniaCasual168)) {
         static const ui::Image crest = ui::coverResize(*art, 236, 236);
         const int offset = static_cast<int>(std::lround(std::sin(nowSec * (searching ? 3.4f : 1.8f)) * 5.0f));
@@ -9866,27 +9935,14 @@ void TcgUi::renderOnlineLobbyDualScreenHeader(ui::Canvas& canvas, const ui::Font
         const int elapsed = std::max(0, static_cast<int>(onlineWaitElapsedSec_));
         char timer[24];
         std::snprintf(timer, sizeof(timer), "%02d:%02d", elapsed / 60, elapsed % 60);
-        centered(fonts.bold, tcgText("BUSCANDO OPONENTE"), banner.y + 452, 28, kEmerald);
-        centered(fonts.bold, timer, banner.y + 492, 56, cream);
-        centered(fonts.semibold, elapsed >= 30 ? tcgText("Ou enfrente a IA") : tcgText("Explore o Loft livremente"),
-                 banner.y + 564, 26, cream);
+        centeredFit(fonts.bold, tcgText("BUSCANDO OPONENTE"), banner.y + 452, 28, 350, kEmerald);
+        centeredFit(fonts.bold, timer, banner.y + 492, 56, 350, cream);
+        centeredFit(fonts.semibold, elapsed >= 30 ? tcgText("Ou enfrente a IA") : tcgText("Explore o Loft livremente"),
+                    banner.y + 564, 26, 350, cream);
     } else {
-        centered(fonts.bold, playerName_.empty() ? tcgText("Duelista") : playerName_, banner.y + 462, 40, cream);
-        const char* rwLbl = tcgText("+20 Vit. • +5 Der.");
-        const int rwW = fonts.bold.measure(rwLbl, 28);
-        const int pillW = std::clamp(rwW + 66, 280, 420);
-        const ui::Rect rwPill{centerX - pillW / 2, banner.y + 530, pillW, 56};
-        canvas.fillRect({rwPill.x + 2, rwPill.y + 4, rwPill.w, rwPill.h}, ui::rgba(0, 0, 0, 140), 28);
-        canvas.fillRect(rwPill, ui::rgba(11, 24, 48, 244), 28);
-        canvas.strokeRect(rwPill, ui::rgba(216, 173, 78, 195), 2, 28);
-        if (const auto* c18 = online::loadOnlineUiArt(online::OnlineArtId::IconGoldCoin22)) {
-            canvas.drawImage(*c18, rwPill.x + 18, rwPill.y + (rwPill.h - 22) / 2);
-            fonts.bold.drawTruncated(canvas, rwLbl, rwPill.x + 48, fonts.bold.centeredY(rwPill.y, rwPill.h, 28), 28,
-                                     rwPill.w - 64, gold);
-        } else {
-            fonts.bold.drawTruncated(canvas, rwLbl, rwPill.x + std::max(12, (rwPill.w - rwW) / 2),
-                                     fonts.bold.centeredY(rwPill.y, rwPill.h, 28), 28, rwPill.w - 24, gold);
-        }
+        centeredFit(fonts.bold, playerName_.empty() ? tcgText("Duelista") : playerName_, banner.y + 454, 40, 352, cream);
+        drawTwoLineRewardPlaque(canvas, fonts, {centerX - 180, banner.y + 522, 360, 94},
+                                28, 24, cream, ui::rgba(216, 173, 78, 200));
     }
 }
 
@@ -9937,22 +9993,28 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                                    kBorderMuted, true, 13, nowSec, false,
                                    online::loadOnlineUiArt(online::OnlineArtId::IconSeasonLock20));
 
-    // Right Loft Presence Pill + Gold Coin Pill
-    canvas.fillRect(OLL.presencePill, ui::rgba(9, 20, 39, 234), 23);
-    canvas.strokeRect(OLL.presencePill, ui::rgba(216, 173, 78, 125), 1, 23);
-    if (const auto* lant = online::loadOnlineUiArt(online::OnlineArtId::IconLoftLantern24)) {
-        canvas.drawImage(*lant, OLL.presencePill.x + 14, OLL.presencePill.y + 11);
-    } else {
-        canvas.fillCircle(static_cast<float>(OLL.presencePill.x + 24), static_cast<float>(OLL.presencePill.y + 23), 5.0f, kEmerald);
-    }
+    // Right Loft Presence Pill (wide, legible & horizontally centered)
+    const int presRad = OLL.presencePill.h / 2;
+    canvas.fillRect(OLL.presencePill, ui::rgba(9, 20, 39, 238), presRad);
+    canvas.strokeRect(OLL.presencePill, ui::rgba(216, 173, 78, 138), 1, presRad);
     const std::string presTxt = onlinePvpEnabled_
                                     ? (std::to_string(std::max(1, onlineLiveDuelists_)) + std::string(tcgText(" no Loft  •  ")) +
                                        std::to_string(onlineLiveQueueCount_) + std::string(tcgText(" na fila")))
                                     : std::string(tcgText("Loft Offline"));
+    const int presTxtMaxW = OLL.presencePill.w - 78;
+    const int presTxtW = std::min(presTxtMaxW, fonts.bold.measure(presTxt, 18));
+    const int presGroupW = 24 + 12 + presTxtW;
+    const int presStartX = OLL.presencePill.x + std::max(18, (OLL.presencePill.w - presGroupW) / 2);
+    if (const auto* lant = online::loadOnlineUiArt(online::OnlineArtId::IconLoftLantern24)) {
+        canvas.drawImage(*lant, presStartX, OLL.presencePill.y + (OLL.presencePill.h - 24) / 2);
+    } else {
+        canvas.fillCircle(static_cast<float>(presStartX + 12),
+                          static_cast<float>(OLL.presencePill.y + OLL.presencePill.h / 2), 5.0f, kEmerald);
+    }
     fonts.bold.drawTruncated(canvas, presTxt,
-                             OLL.presencePill.x + 46,
-                             fonts.bold.centeredY(OLL.presencePill.y, OLL.presencePill.h, 14),
-                             14, OLL.presencePill.w - 60,
+                             presStartX + 36,
+                             fonts.bold.centeredY(OLL.presencePill.y, OLL.presencePill.h, 18),
+                             18, presTxtMaxW,
                              onlinePvpEnabled_ ? kEmerald : kWarmBrass);
 
     // =========================================================================
@@ -10019,31 +10081,31 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
     {
         const ui::Rect dp = OLL.deckPanel;
         canvas.fillRect({dp.x + 8, dp.y + 14, dp.w, dp.h}, ui::rgba(0, 0, 0, 175), 14);
-        if (const auto* pnl = online::loadOnlineUiArt(online::OnlineArtId::PanelSideDock);
-            pnl && pnl->w == dp.w && pnl->h == dp.h) {
-            canvas.drawImage(*pnl, dp.x, dp.y, 255, 8);
+        if (const auto* pnl = online::loadOnlineUiArt(online::OnlineArtId::PanelSideDock)) {
+            drawOnlineNineSlicePanel(canvas, *pnl, dp, 64);
         } else {
             canvas.fillRect(dp, ui::rgba(11, 21, 40, 246), 14);
             canvas.strokeRect(dp, kWarmBrass, 2, 14);
         }
 
-        fonts.bold.drawTruncated(canvas, tcgText("GRIMÓRIO ATIVO"), dp.x + 42, dp.y + 40, 17, 230, kWarmBrass);
+        fonts.bold.drawTruncated(canvas, tcgText("GRIMÓRIO ATIVO"), dp.x + 42, dp.y + 40, 18, 250, kWarmBrass);
         const std::string cntTxt = std::to_string(activeDeckCards) + " / 30";
-        const int cntW = fonts.bold.measure(cntTxt, 15) + 24;
-        const ui::Rect cntPill{dp.x + dp.w - 42 - cntW, dp.y + 36, cntW, 28};
-        canvas.fillRect(cntPill, deckValid ? ui::rgba(6, 62, 49, 232) : ui::rgba(88, 18, 28, 232), 14);
-        canvas.strokeRect(cntPill, deckValid ? kEmerald : kDanger, 1, 14);
-        fonts.bold.draw(canvas, cntTxt, cntPill.x + 12, fonts.bold.centeredY(cntPill.y, cntPill.h, 15), 15,
+        const int cntW = fonts.bold.measure(cntTxt, 16) + 28;
+        const ui::Rect cntPill{dp.x + dp.w - 42 - cntW, dp.y + 34, cntW, 32};
+        canvas.fillRect(cntPill, deckValid ? ui::rgba(6, 62, 49, 232) : ui::rgba(88, 18, 28, 232), 16);
+        canvas.strokeRect(cntPill, deckValid ? kEmerald : kDanger, 1, 16);
+        fonts.bold.draw(canvas, cntTxt, cntPill.x + 14, fonts.bold.centeredY(cntPill.y, cntPill.h, 16), 16,
                         deckValid ? kEmerald : kDanger);
-        canvas.fillRect({dp.x + 42, dp.y + 74, dp.w - 84, 1}, ui::rgba(216, 173, 78, 78));
+        canvas.fillRect({dp.x + 42, dp.y + 78, dp.w - 84, 1}, ui::rgba(216, 173, 78, 78));
 
-        // Physical 3-Card Deck Showcase (2 Astrolabe Card Backs + Gold-Rimmed Ace Cover Card)
-        const ui::Rect backL{dp.x + 98, dp.y + 116, 120, 172};
-        const ui::Rect backR{dp.x + 194, dp.y + 116, 120, 172};
+        // Physical 3-Card Deck Showcase centered in taller panel
+        const int dMidX = dp.x + dp.w / 2;
+        const ui::Rect backL{dMidX - 132, dp.y + 150, 134, 192};
+        const ui::Rect backR{dMidX - 2, dp.y + 150, 134, 192};
         drawTcgCardBack(canvas, fonts, backL, nowSec, false, kWarmBrass);
         drawTcgCardBack(canvas, fonts, backR, nowSec, false, kWarmBrass);
 
-        const ui::Rect aceFrame{dp.x + 134, dp.y + 96, 144, 204};
+        const ui::Rect aceFrame{dMidX - 88, dp.y + 118, 176, 252};
         canvas.fillRect({aceFrame.x + 4, aceFrame.y + 8, aceFrame.w, aceFrame.h}, ui::rgba(0, 0, 0, 180), 12);
         canvas.gradientV(aceFrame, ui::rgba(249, 223, 139), ui::rgba(138, 94, 24));
         if (aceDef) {
@@ -10061,20 +10123,20 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
 
         // Element Gems Badge on Bottom Rim of Ace Card
         const int gemCount = static_cast<int>(topElems.size());
-        const int gemPitch = 30;
-        const int gemStartX = dp.x + dp.w / 2 - ((gemCount - 1) * gemPitch) / 2;
+        const int gemPitch = 36;
+        const int gemStartX = dMidX - ((gemCount - 1) * gemPitch) / 2;
         for (int g = 0; g < gemCount; ++g) {
             const int gcx = gemStartX + g * gemPitch;
-            const int gcy = aceFrame.y + aceFrame.h - 2;
-            canvas.fillCircle(static_cast<float>(gcx), static_cast<float>(gcy), 15.0f, ui::rgba(9, 18, 36, 248));
-            canvas.strokeCircle(static_cast<float>(gcx), static_cast<float>(gcy), 15.0f, 1.5f, kWarmBrass);
-            drawTcgElementIcon(canvas, gcx, gcy, 12, topElems[static_cast<size_t>(g)]);
+            const int gcy = aceFrame.y + aceFrame.h + 2;
+            canvas.fillCircle(static_cast<float>(gcx), static_cast<float>(gcy), 17.0f, ui::rgba(9, 18, 36, 248));
+            canvas.strokeCircle(static_cast<float>(gcx), static_cast<float>(gcy), 17.0f, 1.5f, kWarmBrass);
+            drawTcgElementIcon(canvas, gcx, gcy, 13, topElems[static_cast<size_t>(g)]);
         }
 
         // Deck Title & Element Archetype Subtitle
-        const int dnW = std::min(dp.w - 68, fonts.bold.measure(activeDeckName, 24));
+        const int dnW = std::min(dp.w - 68, fonts.bold.measure(activeDeckName, 28));
         fonts.bold.drawTruncated(canvas, activeDeckName,
-                                 dp.x + (dp.w - dnW) / 2, dp.y + 324, 24, dp.w - 68, kCreamGold);
+                                 dMidX - dnW / 2, dp.y + 412, 28, dp.w - 68, kCreamGold);
 
         auto elemLabel = [](TcgElement el) -> const char* {
             switch (el) {
@@ -10091,15 +10153,15 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             archSub += std::string(" & ") + elemLabel(topElems[1]);
         }
         archSub += deckValid ? std::string(tcgText(" · Pronto para Duelo")) : std::string(tcgText(" · Deck Incompleto"));
-        const int asW = std::min(dp.w - 68, fonts.semibold.measure(archSub, 17));
+        const int asW = std::min(dp.w - 68, fonts.semibold.measure(archSub, 18));
         fonts.semibold.drawTruncated(canvas, archSub,
-                                     dp.x + (dp.w - asW) / 2, dp.y + 358, 17, dp.w - 68,
+                                     dMidX - asW / 2, dp.y + 454, 18, dp.w - 68,
                                      deckValid ? kTextSec : kDanger);
 
         online::drawOnlinePlaqueButton(canvas, fonts, OLL.deckSwapBtn, online::OnlineArtId::PlaqueDockSec,
                                        tcgText("‹ TROCAR DECK ›"),
                                        !modalOpen && onlineHoverBtn_ == 7,
-                                       kWarmBrass, onlineState_ != OnlineLobbyState::Idle, 14, nowSec);
+                                       kWarmBrass, onlineState_ != OnlineLobbyState::Idle, 15, nowSec);
     }
 
     // =========================================================================
@@ -10107,9 +10169,12 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
     // =========================================================================
     {
         const ui::Rect cb = OLL.centerBanner;
-        if (const auto* ban = online::loadOnlineUiArt(online::OnlineArtId::DuelistBanner);
-            ban && ban->w == cb.w && ban->h == cb.h) {
-            canvas.drawImage(*ban, cb.x, cb.y);
+        if (const auto* ban = online::loadOnlineUiArt(online::OnlineArtId::DuelistBanner)) {
+            if (ban->w == cb.w && ban->h == cb.h) {
+                canvas.drawImage(*ban, cb.x, cb.y);
+            } else {
+                LoftRenderer::drawScaledSubImage(canvas, *ban, {0, 0, ban->w, ban->h}, cb);
+            }
         } else {
             canvas.fillRect({cb.x + 70, cb.y + 88, cb.w - 140, cb.h - 150}, ui::rgba(11, 22, 48, 245), 14);
             canvas.strokeRect({cb.x + 70, cb.y + 88, cb.w - 140, cb.h - 150}, kWarmBrass, 2, 14);
@@ -10192,118 +10257,103 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         }
     }
 
-    // Dedicated large Reward Plaque centered in the open space between the banner and queue button
+    // Dedicated 2-line Reward Plaque centered cleanly between the banner and queue button
     if (!onlineRankedTab_ && !searching) {
-        const char* rwLbl = tcgText("+20 Vit. • +5 Der.");
-        const int rwTxtW = fonts.bold.measure(rwLbl, 22);
-        const int pillW = std::max(310, rwTxtW + 68);
-        const ui::Rect rwPill{kW / 2 - pillW / 2, 788, pillW, 54};
-        canvas.fillRect({rwPill.x + 2, rwPill.y + 4, rwPill.w, rwPill.h}, ui::rgba(0, 0, 0, 150), 27);
-        canvas.fillRect(rwPill, ui::rgba(11, 24, 48, 246), 27);
-        canvas.strokeRect(rwPill, ui::rgba(216, 173, 78, 200), 2, 27);
-        if (const auto* c22 = online::loadOnlineUiArt(online::OnlineArtId::IconGoldCoin22)) {
-            canvas.drawImage(*c22, rwPill.x + 18, rwPill.y + (rwPill.h - 22) / 2);
-            fonts.bold.drawTruncated(canvas, rwLbl,
-                                     rwPill.x + 48, fonts.bold.centeredY(rwPill.y, rwPill.h, 22),
-                                     22, rwPill.w - 64, kCreamGold);
-        } else {
-            fonts.bold.drawTruncated(canvas, rwLbl,
-                                     rwPill.x + std::max(12, (rwPill.w - rwTxtW) / 2),
-                                     fonts.bold.centeredY(rwPill.y, rwPill.h, 22),
-                                     22, rwPill.w - 24, kCreamGold);
-        }
+        drawTwoLineRewardPlaque(canvas, fonts, {kW / 2 - 226, 774, 452, 108},
+                                32, 26, kCreamGold, ui::rgba(216, 173, 78, 210));
     }
 
     // =========================================================================
-    // RIGHT COLUMN: DUELO COM AMIGO & SALA PRIVADA DOCK
+    // RIGHT COLUMN: DUELO COM AMIGO & SALA PRIVADA DOCK (SWAPPED: LOFT TOP, PIN BOTTOM)
     // =========================================================================
     {
         const ui::Rect fp = OLL.friendPanel;
         canvas.fillRect({fp.x + 8, fp.y + 14, fp.w, fp.h}, ui::rgba(0, 0, 0, 175), 14);
-        if (const auto* pnl = online::loadOnlineUiArt(online::OnlineArtId::PanelSideDock);
-            pnl && pnl->w == fp.w && pnl->h == fp.h) {
-            canvas.drawImage(*pnl, fp.x, fp.y, 255, 8);
+        if (const auto* pnl = online::loadOnlineUiArt(online::OnlineArtId::PanelSideDock)) {
+            drawOnlineNineSlicePanel(canvas, *pnl, fp, 64);
         } else {
             canvas.fillRect(fp, ui::rgba(11, 21, 40, 246), 14);
             canvas.strokeRect(fp, kWarmBrass, 2, 14);
         }
 
-        fonts.bold.drawTruncated(canvas, tcgText("DUELO COM AMIGO"), fp.x + 42, fp.y + 40, 17, 220, kWarmBrass);
+        fonts.bold.drawTruncated(canvas, tcgText("DUELO COM AMIGO"), fp.x + 42, fp.y + 40, 18, 240, kWarmBrass);
         const char* pinTag = tcgText("PIN 4 Dígitos");
-        fonts.bold.draw(canvas, pinTag, fp.x + fp.w - 42 - fonts.bold.measure(pinTag, 15), fp.y + 42, 15, kBorderFocus);
-        canvas.fillRect({fp.x + 42, fp.y + 74, fp.w - 84, 1}, ui::rgba(216, 173, 78, 78));
+        fonts.bold.draw(canvas, pinTag, fp.x + fp.w - 42 - fonts.bold.measure(pinTag, 16), fp.y + 42, 16, kBorderFocus);
+        canvas.fillRect({fp.x + 42, fp.y + 78, fp.w - 84, 1}, ui::rgba(216, 173, 78, 78));
 
-        // Enchanted Astrolabe Key Box + 3-line Clean Description
-        const ui::Rect keyBox{fp.x + 42, fp.y + 98, 68, 68};
-        canvas.fillRect(keyBox, ui::rgba(8, 17, 36, 236), 12);
-        canvas.strokeRect(keyBox, ui::rgba(216, 173, 78, 140), 1, 12);
-        if (const auto* k48 = online::loadOnlineUiArt(online::OnlineArtId::IconRoomKey48)) {
-            canvas.drawImage(*k48, keyBox.x + 10, keyBox.y + 10);
-        }
-        int descY = fp.y + 94;
-        for (const auto& ln : fonts.regular.wrap(
-                 tcgText("Crie uma Sala Privada com código rápido de 4 dígitos ou entre com o PIN de um amigo."),
-                 16, fp.w - 166, 3)) {
-            fonts.regular.draw(canvas, ln, fp.x + 124, descY, 16, ui::rgba(214, 224, 240));
-            descY += 24;
-        }
-
-        online::drawOnlinePlaqueButton(canvas, fonts, OLL.friendRoomBtn, online::OnlineArtId::PlaqueDockSec,
-                                       tcgText("SALA PRIVADA / PIN"),
-                                       !modalOpen && (onlineFocusBtn_ == 1 || onlineHoverBtn_ == 1),
-                                       kWarmBrass, searching, 14, nowSec);
-
-        // Live Loft Peer / Incoming Challenge Section
-        canvas.fillRect({fp.x + 42, fp.y + 276, fp.w - 84, 1}, ui::rgba(216, 173, 78, 64));
-        fonts.bold.drawTruncated(canvas, tcgText("NA SUA SALA DO LOFT"), fp.x + 42, fp.y + 294, 15, 220, kTextSec);
+        // TOP SECTION: Live Loft Peer / Incoming Challenge
+        fonts.bold.drawTruncated(canvas, tcgText("NA SUA SALA DO LOFT"), fp.x + 42, fp.y + 104, 16, 240, kTextSec);
         const char* oneClk = tcgText("Desafio 1-Clique");
-        fonts.semibold.draw(canvas, oneClk, fp.x + fp.w - 42 - fonts.semibold.measure(oneClk, 14), fp.y + 295, 14, kEmerald);
+        fonts.semibold.draw(canvas, oneClk, fp.x + fp.w - 42 - fonts.semibold.measure(oneClk, 15), fp.y + 105, 15, kEmerald);
 
-        const ui::Rect peerCard{fp.x + 42, fp.y + 332, fp.w - 84, 134};
-        canvas.fillRect(peerCard, ui::rgba(8, 17, 34, 228), 12);
-        canvas.strokeRect(peerCard, onlineIncomingInvite_.active ? kCreamGold : ui::rgba(216, 173, 78, 95),
-                          onlineIncomingInvite_.active ? 2 : 1, 12);
+        const ui::Rect peerCard = OLL.peerCard;
+        canvas.fillRect(peerCard, ui::rgba(8, 17, 34, 232), 14);
+        canvas.strokeRect(peerCard, onlineIncomingInvite_.active ? kCreamGold : ui::rgba(216, 173, 78, 105),
+                          onlineIncomingInvite_.active ? 2 : 1, 14);
 
         if (onlineIncomingInvite_.active) {
             fonts.bold.drawTruncated(canvas, tcgText("CONVITE DE DUELO RECEBIDO!"),
-                                     peerCard.x + 16, peerCard.y + 16, 13, peerCard.w - 32, kCreamGold);
+                                     peerCard.x + 20, peerCard.y + 24, 15, peerCard.w - 40, kCreamGold);
             fonts.bold.drawTruncated(canvas, onlineIncomingInvite_.fromGamertag,
-                                     peerCard.x + 16, peerCard.y + 42, 18, peerCard.w - 32, kTextPrimary);
-            const ui::Rect accBtn{peerCard.x + 16, peerCard.y + 82, peerCard.w - 32, 36};
-            canvas.fillRect(accBtn, ui::rgba(14, 78, 60, 236), 8);
-            canvas.strokeRect(accBtn, kEmerald, 1, 8);
+                                     peerCard.x + 20, peerCard.y + 58, 22, peerCard.w - 40, kTextPrimary);
+            const ui::Rect accBtn = OLL.peerAcceptBtn;
+            canvas.fillRect(accBtn, ui::rgba(14, 78, 60, 238), 10);
+            canvas.strokeRect(accBtn, kEmerald, 1, 10);
             const char* accLbl = tcgText("Aceitar Desafio Agora");
             fonts.bold.drawTruncated(canvas, accLbl,
-                                     accBtn.x + std::max(8, (accBtn.w - fonts.bold.measure(accLbl, 13)) / 2),
-                                     fonts.bold.centeredY(accBtn.y, accBtn.h, 13), 13, accBtn.w - 16, kCreamGold);
+                                     accBtn.x + std::max(8, (accBtn.w - fonts.bold.measure(accLbl, 15)) / 2),
+                                     fonts.bold.centeredY(accBtn.y, accBtn.h, 15), 15, accBtn.w - 16, kCreamGold);
         } else if (!onlineDirectPeers_.empty()) {
             const auto& peer = onlineDirectPeers_.front();
-            canvas.fillCircle(static_cast<float>(peerCard.x + 22), static_cast<float>(peerCard.y + 36), 5.0f, kEmerald);
-            fonts.bold.drawTruncated(canvas, peer.gamertag, peerCard.x + 36, peerCard.y + 24, 17, 168, kTextPrimary);
+            canvas.fillCircle(static_cast<float>(peerCard.x + 26), static_cast<float>(peerCard.y + 54), 6.0f, kEmerald);
+            fonts.bold.drawTruncated(canvas, peer.gamertag, peerCard.x + 42, peerCard.y + 40, 20, peerCard.w - 180, kTextPrimary);
             const char* relSub = (peer.relation == "loft") ? tcgText("Online no mesmo Loft") : tcgText("Oponente recente");
-            fonts.regular.drawTruncated(canvas, relSub, peerCard.x + 36, peerCard.y + 50, 13, 190, kTextSec);
+            fonts.regular.drawTruncated(canvas, relSub, peerCard.x + 42, peerCard.y + 72, 15, peerCard.w - 64, kTextSec);
 
             const ui::Rect chBtn = OLL.peerChallengeBtn;
             canvas.fillRect(chBtn, ui::rgba(24, 49, 89, 238), 8);
             canvas.strokeRect(chBtn, kWarmBrass, 1, 8);
             const char* chLbl = tcgText("Desafiar");
             fonts.bold.drawTruncated(canvas, chLbl,
-                                     chBtn.x + std::max(6, (chBtn.w - fonts.bold.measure(chLbl, 12)) / 2),
-                                     fonts.bold.centeredY(chBtn.y, chBtn.h, 12), 12, chBtn.w - 12, kCreamGold);
+                                     chBtn.x + std::max(6, (chBtn.w - fonts.bold.measure(chLbl, 13)) / 2),
+                                     fonts.bold.centeredY(chBtn.y, chBtn.h, 13), 13, chBtn.w - 12, kCreamGold);
 
             fonts.regular.drawTruncated(canvas, tcgText("Envia convite direto sem precisar digitar PIN."),
-                                        peerCard.x + 16, peerCard.y + 98, 12, peerCard.w - 32, kTextDim);
+                                        peerCard.x + 20, peerCard.y + 140, 14, peerCard.w - 40, kTextDim);
         } else {
-            int emptyY = peerCard.y + 20;
+            int emptyY = peerCard.y + 38;
             for (const auto& ln : fonts.regular.wrap(
                      onlinePvpEnabled_
                          ? tcgText("Nenhum outro duelista na sua sala do Loft agora. Use Sala Privada / PIN para convidar amigos.")
                          : tcgText("Conecte-se online ao PSBox Loft para desafiar amigos e entrar na fila."),
-                     15, peerCard.w - 32, 4)) {
-                fonts.regular.draw(canvas, ln, peerCard.x + 16, emptyY, 15, kTextSec);
-                emptyY += 20;
+                     17, peerCard.w - 40, 5)) {
+                fonts.regular.draw(canvas, ln, peerCard.x + 20, emptyY, 17, kTextSec);
+                emptyY += 26;
             }
         }
+
+        // Divider between Loft Peer & Private PIN Room
+        canvas.fillRect({fp.x + 42, fp.y + 382, fp.w - 84, 1}, ui::rgba(216, 173, 78, 68));
+
+        // BOTTOM SECTION: Enchanted Astrolabe Key Box + 3-line Description + SALA PRIVADA / PIN CTA
+        const ui::Rect keyBox{fp.x + 42, fp.y + 420, 72, 72};
+        canvas.fillRect(keyBox, ui::rgba(8, 17, 36, 236), 12);
+        canvas.strokeRect(keyBox, ui::rgba(216, 173, 78, 140), 1, 12);
+        if (const auto* k48 = online::loadOnlineUiArt(online::OnlineArtId::IconRoomKey48)) {
+            canvas.drawImage(*k48, keyBox.x + 12, keyBox.y + 12);
+        }
+        int descY = fp.y + 416;
+        for (const auto& ln : fonts.regular.wrap(
+                 tcgText("Crie uma Sala Privada com código rápido de 4 dígitos ou entre com o PIN de um amigo."),
+                 17, fp.w - 174, 4)) {
+            fonts.regular.draw(canvas, ln, fp.x + 132, descY, 17, ui::rgba(214, 224, 240));
+            descY += 26;
+        }
+
+        online::drawOnlinePlaqueButton(canvas, fonts, OLL.friendRoomBtn, online::OnlineArtId::PlaqueDockSec,
+                                       tcgText("SALA PRIVADA / PIN"),
+                                       !modalOpen && (onlineFocusBtn_ == 1 || onlineHoverBtn_ == 1),
+                                       kWarmBrass, searching, 15, nowSec);
     }
 
     // =========================================================================
@@ -14661,13 +14711,21 @@ void TcgUi::renderOnlineLobbySecondary(ui::Canvas& canvas, const ui::Fonts& font
     constexpr ui::Color cream = ui::rgba(253, 241, 200);
     drawOnlineLobbyBackground(canvas);
 
-    constexpr int modeFont = 34;
+    const char* casual = tcgText("Partida Casual");
     const char* ranked = tcgText("RANQUEADA · T1");
-    drawSplitActionRibbon(canvas, fonts, layout.modes, tcgText("Partida Casual"), ranked,
+    const int halfMaxText = std::max(140, layout.modes.w / 2 - 58);
+    int modeFont = 28;
+    while (modeFont > 18 &&
+           (fonts.bold.measure(casual, modeFont) > halfMaxText ||
+            fonts.bold.measure(ranked, modeFont) + 32 > halfMaxText)) {
+        --modeFont;
+    }
+    drawSplitActionRibbon(canvas, fonts, layout.modes, casual, ranked,
                           true, false, 1, nowSec, modeFont, true);
     if (const auto* lock = online::loadOnlineUiArt(online::OnlineArtId::IconSeasonLock20)) {
-        const int lockX = layout.modes.x + layout.modes.w * 3 / 4 -
-                          fonts.bold.measure(ranked, modeFont) / 2 - lock->w - 12;
+        const int lockX = std::max(layout.modes.x + layout.modes.w / 2 + 16,
+                                   layout.modes.x + layout.modes.w * 3 / 4 -
+                                       fonts.bold.measure(ranked, modeFont) / 2 - lock->w - 10);
         const int lockY = layout.modes.y + (layout.modes.h - lock->h) / 2;
         canvas.drawImage(*lock, lockX, lockY, 180);
     }
@@ -14676,7 +14734,9 @@ void TcgUi::renderOnlineLobbySecondary(ui::Canvas& canvas, const ui::Fonts& font
         canvas.fillRect({panel.x + 5, panel.y + 7, panel.w, panel.h}, ui::rgba(0, 0, 0, 150), 18);
         canvas.fillRect(panel, ui::rgba(10, 21, 41, 235), 18);
         canvas.strokeRect(panel, brass, 2, 18);
-        fonts.bold.drawTruncated(canvas, title, panel.x + 30, panel.y + 27, 31, panel.w - 60, brass);
+        int tPx = 30;
+        while (tPx > 20 && fonts.bold.measure(title, tPx) > panel.w - 60) --tPx;
+        fonts.bold.drawTruncated(canvas, title, panel.x + 30, panel.y + 27, tPx, panel.w - 60, brass);
         canvas.fillRect({panel.x + 30, panel.y + 76, panel.w - 60, 2}, ui::rgba(216, 173, 78, 85));
     };
 
@@ -14739,49 +14799,55 @@ void TcgUi::renderOnlineLobbySecondary(ui::Canvas& canvas, const ui::Fonts& font
 
     const auto& friendPanel = layout.friendPanel;
     drawPanel(friendPanel, tcgText("DUELO COM AMIGO"));
-    if (const auto* key = online::loadOnlineUiArt(online::OnlineArtId::IconRoomKey48)) {
-        canvas.drawImage(*key, friendPanel.x + 32, friendPanel.y + 99);
-    }
-    int descY = friendPanel.y + 94;
-    for (const auto& line : fonts.regular.wrap(
-             tcgText("Crie uma Sala Privada com código rápido de 4 dígitos ou entre com o PIN de um amigo."),
-             25, friendPanel.w - 130, 3)) {
-        fonts.regular.draw(canvas, line, friendPanel.x + 98, descY, 25, kTextPrimary);
-        descY += 31;
-    }
+    // TOP: Loft Peer / Direct Challenge Card
     const auto& peer = layout.peerCard;
+    const char* peerTitle = onlineIncomingInvite_.active ? tcgText("CONVITE DE DUELO RECEBIDO!") :
+                                                          tcgText("NA SUA SALA DO LOFT");
+    fonts.bold.drawTruncated(canvas, peerTitle, friendPanel.x + 30, friendPanel.y + 92, 22, friendPanel.w - 60, cream);
     canvas.fillRect(peer, ui::rgba(8, 17, 35, 228), 13);
     canvas.strokeRect(peer, onlineIncomingInvite_.active ? cream : ui::rgba(216, 173, 78, 105), 2, 13);
     const int peerTextX = peer.x + 22;
     const int peerTextW = peer.w - 44;
-    const char* peerTitle = onlineIncomingInvite_.active ? tcgText("CONVITE DE DUELO RECEBIDO!") :
-                                                          tcgText("NA SUA SALA DO LOFT");
-    fonts.bold.drawTruncated(canvas, peerTitle, peerTextX, peer.y + 20, 24, peerTextW, cream);
     if (onlineIncomingInvite_.active || !onlineDirectPeers_.empty()) {
         const std::string& name = onlineIncomingInvite_.active ? onlineIncomingInvite_.fromGamertag :
                                                                  onlineDirectPeers_.front().gamertag;
-        fonts.bold.drawTruncated(canvas, name, peerTextX, peer.y + 65, 30, peerTextW, kTextPrimary);
+        fonts.bold.drawTruncated(canvas, name, peerTextX, peer.y + 20, 28, peerTextW, kTextPrimary);
         if (!onlineIncomingInvite_.active) {
             const char* relation = onlineDirectPeers_.front().relation == "loft" ?
                 tcgText("Online no mesmo Loft") : tcgText("Oponente recente");
-            fonts.regular.drawTruncated(canvas, relation, peerTextX, peer.y + 107, 23, peerTextW, kTextSec);
+            fonts.regular.drawTruncated(canvas, relation, peerTextX, peer.y + 58, 22, peerTextW, kTextSec);
         }
         const char* action = onlineIncomingInvite_.active ? tcgText("Aceitar Desafio Agora") : tcgText("Desafiar");
         online::drawOnlinePlaqueButton(canvas, fonts, layout.peerChallengeBtn, online::OnlineArtId::PlaqueDockSec,
-                                       action, onlineFocusBtn_ == 10 && !modal, brass, !idle || modal, 26, nowSec);
+                                       action, onlineFocusBtn_ == 10 && !modal, brass, !idle || modal, 24, nowSec);
     } else {
-        int y = peer.y + 68;
+        int y = peer.y + 24;
         for (const auto& line : fonts.regular.wrap(onlinePvpEnabled_ ?
                  tcgText("Nenhum outro duelista na sua sala do Loft agora. Use Sala Privada / PIN para convidar amigos.") :
-                 tcgText("Conecte-se online ao PSBox Loft para desafiar amigos e entrar na fila."), 25, peerTextW, 4)) {
-            fonts.regular.draw(canvas, line, peerTextX, y, 25, kTextSec);
-            y += 33;
+                 tcgText("Conecte-se online ao PSBox Loft para desafiar amigos e entrar na fila."), 23, peerTextW, 5)) {
+            fonts.regular.draw(canvas, line, peerTextX, y, 23, kTextSec);
+            y += 30;
         }
+    }
+
+    // BOTTOM: Room Key + Description + SALA PRIVADA / PIN CTA
+    const int pinDescY = peer.y + peer.h + 18;
+    if (const auto* key = online::loadOnlineUiArt(online::OnlineArtId::IconRoomKey48)) {
+        canvas.drawImage(*key, friendPanel.x + 30, pinDescY + 6);
+    }
+    int descY = pinDescY;
+    for (const auto& line : fonts.regular.wrap(
+             tcgText("Crie uma Sala Privada com código rápido de 4 dígitos ou entre com o PIN de um amigo."),
+             21, friendPanel.w - 122, 3)) {
+        if (descY + 22 <= layout.friendRoomBtn.y - 8) {
+            fonts.regular.draw(canvas, line, friendPanel.x + 92, descY, 21, kTextPrimary);
+        }
+        descY += 26;
     }
 
     online::drawOnlinePlaqueButton(canvas, fonts, layout.friendRoomBtn, online::OnlineArtId::PlaqueDockSec,
                                    tcgText("SALA PRIVADA / PIN"), onlineFocusBtn_ == 1 && !modal,
-                                   brass, !idle || modal, 29, nowSec);
+                                   brass, !idle || modal, 27, nowSec);
 
     online::drawOnlinePlaqueButton(canvas, fonts, layout.queueBtn,
                                    searching ? online::OnlineArtId::PlaqueHeroCancel : online::OnlineArtId::PlaqueHeroIdle,
