@@ -546,15 +546,42 @@ bool PokerUi::dialogPointer(int x, int y, int width, int height) {
 
 void PokerUi::drawDialog(ui::Canvas& canvas, const ui::Fonts& fonts) const {
     const int w = canvas.width(), h = canvas.height();
-    canvas.fillRect({0, 0, w, h}, ui::rgba(0, 0, 0, 170));
+    canvas.fillRect({0, 0, w, h}, ui::rgba(6, 5, 8, 190));
+
+    auto drawSalonDialogFrame = [&](ui::Rect panel) {
+        constexpr ui::Color kBrass = ui::rgba(225, 179, 91, 225);
+        constexpr ui::Color kBrassSoft = ui::rgba(225, 179, 91, 130);
+        const ui::Rect inner{panel.x + 12, panel.y + 12, panel.w - 24, panel.h - 24};
+        canvas.fillRect({panel.x, panel.y + 10, panel.w, panel.h}, ui::rgba(0, 0, 0, 182), 24);
+        if (auto wood = getCardAssetScaled("poker/table_backdrop.png", panel.w, panel.h)) {
+            canvas.drawImage(*wood, panel.x, panel.y, 255, 24);
+        } else {
+            canvas.fillRect(panel, ui::rgba(62, 34, 21), 24);
+        }
+        canvas.fillRect(panel, ui::rgba(14, 7, 4, 88), 24);
+        canvas.strokeRect(panel, kBrass, 2, 24);
+
+        if (auto felt = getCardAssetScaled("poker/felt_mat.png", inner.w, inner.h)) {
+            canvas.drawImage(*felt, inner.x, inner.y, 255, 16);
+        } else {
+            canvas.fillRect(inner, ui::rgba(17, 69, 48), 16);
+        }
+        canvas.fillRect(inner, ui::rgba(3, 14, 10, 132), 16);
+        canvas.strokeRect(inner, kBrassSoft, 1, 16);
+    };
+
     if (dialog_ == Dialog::BustedStakes) {
-        const ui::Rect panel{w / 2 - 350, h / 2 - 120, 700, 248};
-        canvas.fillRect(panel, ui::rgba(14, 29, 27), 24);
-        canvas.strokeRect(panel, kGoldBorder, 2, 24);
+        const ui::Rect panel{w / 2 - 360, h / 2 - 134, 720, 272};
+        drawSalonDialogFrame(panel);
+        drawCardSpriteFit(canvas, "poker/chip_black.png", {panel.x + 34, panel.y + 30, 32, 32}, 230);
+        drawCardSpriteFit(canvas, "poker/chip_black.png", {panel.x + panel.w - 66, panel.y + 30, 32, 32}, 230);
         const std::string title = loftText("Sem fichas na mesa");
         fonts.bold.draw(canvas, title, (w - fonts.bold.measure(title, 32)) / 2, panel.y + 30, 32, kGold);
+        canvas.fillRect({panel.x + 48, panel.y + 76, panel.w - 96, 1}, ui::withAlpha(kGold, 110));
         const std::string sub = loftText("Escolha recomprar para a próxima mão, assistir ou sair.");
-        fonts.semibold.drawTruncated(canvas, sub, panel.x + 28, panel.y + 82, 20, panel.w - 56, kTextSecondary);
+        const int sw = fonts.semibold.measure(sub, 19);
+        fonts.semibold.drawTruncated(canvas, sub, panel.x + std::max(28, (panel.w - sw) / 2),
+                                     panel.y + 92, 19, panel.w - 56, kTextSecondary);
         drawStepperKey(canvas, fonts, pokerBustedButton(w, h, 0), loftText("Recomprar"), true, bustedFocus_ == 0);
         drawStepperKey(canvas, fonts, pokerBustedButton(w, h, 1), loftText("Assistir"), true, bustedFocus_ == 1);
         drawStepperKey(canvas, fonts, pokerBustedButton(w, h, 2), loftText("Sair"), true, bustedFocus_ == 2);
@@ -562,21 +589,30 @@ void PokerUi::drawDialog(ui::Canvas& canvas, const ui::Fonts& fonts) const {
     }
     const bool stakesExit = (dialog_ == Dialog::Exit && stakesMode);
     const ui::Rect panel = stakesExit
-        ? ui::Rect{w / 2 - 340, h / 2 - 148, 680, 296}
-        : ui::Rect{w / 2 - 290, h / 2 - 110, 580, 220};
-    canvas.fillRect(panel, ui::rgba(14, 29, 27), 24);
-    canvas.strokeRect(panel, kGoldBorder, 2, 24);
+        ? ui::Rect{w / 2 - 356, h / 2 - 166, 712, 326}
+        : ui::Rect{w / 2 - 304, h / 2 - 122, 608, 240};
+    drawSalonDialogFrame(panel);
     const bool eliminated = dialog_ == Dialog::Eliminated;
     const auto title = loftText(eliminated ? "Eliminado"
                                 : (stakesExit ? "Saída definitiva?" : "Sair da partida?"));
-    fonts.bold.draw(canvas, title, (w - fonts.bold.measure(title, 32)) / 2, panel.y + 30, 32, kTextPrimary);
+    fonts.bold.draw(canvas, title, (w - fonts.bold.measure(title, 32)) / 2, panel.y + 28, 32, stakesExit ? kGold : kTextPrimary);
     if (stakesExit) {
+        const ui::Rect box{panel.x + 34, panel.y + 78, panel.w - 68, 122};
+        canvas.fillRect(box, ui::rgba(6, 15, 13, 224), 14);
+        canvas.strokeRect(box, ui::rgba(225, 179, 91, 130), 1, 14);
+        if (availableCashout > 0) {
+            drawCasinoChipStack(canvas, box.x + 42, box.y + box.h - 26, availableCashout, 32);
+        } else {
+            drawCardSpriteFit(canvas, "poker/chip_black.png", {box.x + 26, box.y + (box.h - 30) / 2, 30, 30}, 190);
+        }
+        const int tx = box.x + 84;
+        const int tw = box.w - 102;
         const std::string availTxt = loftFormatText("Disponíveis (voltam à carteira): $%1", formatChips(availableCashout));
         const std::string potTxt = loftFormatText("Comprometidas no pote: $%1", formatChips(committedInPot));
         const std::string noteTxt = loftText("Apostas All-In continuam elegíveis ao pote.");
-        fonts.semibold.drawTruncated(canvas, availTxt, panel.x + 36, panel.y + 84, 22, panel.w - 72, kEmerald);
-        fonts.semibold.drawTruncated(canvas, potTxt, panel.x + 36, panel.y + 118, 22, panel.w - 72, kGold);
-        fonts.semibold.drawTruncated(canvas, noteTxt, panel.x + 36, panel.y + 152, 18, panel.w - 72, kTextDim);
+        fonts.semibold.drawTruncated(canvas, availTxt, tx, box.y + 16, 20, tw, kEmerald);
+        fonts.semibold.drawTruncated(canvas, potTxt, tx, box.y + 50, 20, tw, kGold);
+        fonts.semibold.drawTruncated(canvas, noteTxt, tx, box.y + 84, 16, tw, kTextDim);
     }
     drawStepperKey(canvas, fonts, pokerDialogButton(w, h, false, stakesExit),
                    loftText(eliminated ? "Assistir" : "Cancelar"), true, !exitSelected_);

@@ -999,32 +999,221 @@ void cards::PokerObjects::handleOverlayInput(LoftScreen& s, const ui::NavInput& 
     s.secondaryDirty_ = true;
 }
 
+namespace {
+
+struct PokerOverlayLayout {
+    bool compact = false;
+    ui::Rect panel{};
+    ui::Rect inner{};
+    int pad = 28;
+    // ModeSelect
+    ui::Rect casualCard{};
+    ui::Rect stakesCard{};
+    ui::Rect modeCancelBtn{};
+    // WalletConvert
+    ui::Rect tabBuy{};
+    ui::Rect tabRed{};
+    ui::Rect wMinus10{};
+    ui::Rect wMinus1{};
+    ui::Rect wQtyBox{};
+    ui::Rect wPlus1{};
+    ui::Rect wPlus10{};
+    ui::Rect wMaxBtn{};
+    ui::Rect wLedger{};
+    // BuyIn / Rebuy
+    ui::Rect bMinus5k{};
+    ui::Rect bMinus1k{};
+    ui::Rect bValBox{};
+    ui::Rect bPlus1k{};
+    ui::Rect bPlus5k{};
+    ui::Rect bAllBtn{};
+    ui::Rect bConvBtn{};
+    // Shared bottom action pair
+    ui::Rect confirmBtn{};
+    ui::Rect cancelBtn{};
+};
+
+PokerOverlayLayout computePokerOverlayLayout(int cw, int ch, bool isModeSelect) {
+    PokerOverlayLayout L{};
+    L.compact = (cw < 760 || ch < 540);
+    const int pw = isModeSelect ? std::min(900, cw - 36) : std::min(820, cw - 36);
+    const int ph = isModeSelect ? std::min(580, ch - 44) : std::min(570, ch - 44);
+    L.panel = {(cw - pw) / 2, (ch - ph) / 2, pw, ph};
+    const int frameInset = L.compact ? 10 : 14;
+    L.inner = {L.panel.x + frameInset, L.panel.y + frameInset, pw - 2 * frameInset, ph - 2 * frameInset};
+    L.pad = L.compact ? 18 : 28;
+
+    const int contentX = L.inner.x + L.pad;
+    const int contentW = L.inner.w - 2 * L.pad;
+    const int btnH = L.compact ? 44 : 52;
+    const int footerY = L.inner.y + L.inner.h - btnH - (L.compact ? 14 : 22);
+    const int halfGap = L.compact ? 12 : 16;
+    const int halfW = (contentW - halfGap) / 2;
+
+    // ModeSelect
+    const int cardTop = L.inner.y + (L.compact ? 84 : 112);
+    const int cardH = std::max(180, footerY - cardTop - (L.compact ? 16 : 24));
+    const int cardGap = L.compact ? 14 : 22;
+    const int cardW = (contentW - cardGap) / 2;
+    L.casualCard = {contentX, cardTop, cardW, cardH};
+    L.stakesCard = {contentX + cardW + cardGap, cardTop, cardW, cardH};
+    const int cancelW = std::min(260, contentW);
+    L.modeCancelBtn = {L.inner.x + (L.inner.w - cancelW) / 2, footerY, cancelW, btnH};
+
+    // Shared footer pair
+    L.confirmBtn = {contentX, footerY, halfW, btnH};
+    L.cancelBtn = {contentX + halfW + halfGap, footerY, halfW, btnH};
+
+    // WalletConvert responsive row
+    const int tabY = L.inner.y + (L.compact ? 136 : 178);
+    const int tabH = L.compact ? 40 : 46;
+    L.tabBuy = {contentX, tabY, halfW, tabH};
+    L.tabRed = {contentX + halfW + halfGap, tabY, halfW, tabH};
+
+    const int wRowY = tabY + tabH + (L.compact ? 12 : 18);
+    const int stepH = L.compact ? 42 : 48;
+    const int sGap = L.compact ? 6 : 8;
+    const int sWide = L.compact ? 54 : 68;
+    const int sNarrow = L.compact ? 46 : 58;
+    const int sMax = L.compact ? 64 : 80;
+    const int wBoxW = std::max(100, contentW - (sWide * 2 + sNarrow * 2 + sMax + sGap * 5));
+    int wx = contentX;
+    L.wMinus10 = {wx, wRowY, sWide, stepH}; wx += sWide + sGap;
+    L.wMinus1 = {wx, wRowY, sNarrow, stepH}; wx += sNarrow + sGap;
+    L.wQtyBox = {wx, wRowY, wBoxW, stepH}; wx += wBoxW + sGap;
+    L.wPlus1 = {wx, wRowY, sNarrow, stepH}; wx += sNarrow + sGap;
+    L.wPlus10 = {wx, wRowY, sWide, stepH}; wx += sWide + sGap;
+    L.wMaxBtn = {wx, wRowY, sMax, stepH};
+
+    const int ledgerTop = wRowY + stepH + (L.compact ? 14 : 20);
+    const int ledgerH = std::max(90, footerY - ledgerTop - (L.compact ? 14 : 18));
+    L.wLedger = {contentX, ledgerTop, contentW, ledgerH};
+
+    // BuyIn / Rebuy responsive row
+    const int bRowY = L.inner.y + (L.compact ? 156 : 202);
+    const int bBoxH = L.compact ? 70 : 88;
+    const int bBtnW = L.compact ? 56 : 74;
+    const int bAllW = L.compact ? 68 : 88;
+    const int bGap = L.compact ? 6 : 8;
+    const int bValW = std::max(120, contentW - (bBtnW * 4 + bAllW + bGap * 5));
+    int bx = contentX;
+    const int bBtnY = bRowY + (bBoxH - stepH) / 2;
+    L.bMinus5k = {bx, bBtnY, bBtnW, stepH}; bx += bBtnW + bGap;
+    L.bMinus1k = {bx, bBtnY, bBtnW, stepH}; bx += bBtnW + bGap;
+    L.bValBox = {bx, bRowY, bValW, bBoxH}; bx += bValW + bGap;
+    L.bPlus1k = {bx, bBtnY, bBtnW, stepH}; bx += bBtnW + bGap;
+    L.bPlus5k = {bx, bBtnY, bBtnW, stepH}; bx += bBtnW + bGap;
+    L.bAllBtn = {bx, bBtnY, bAllW, stepH};
+
+    const int convY = bRowY + bBoxH + (L.compact ? 22 : 34);
+    L.bConvBtn = {contentX, convY, contentW, L.compact ? 44 : 52};
+
+    return L;
+}
+
+void drawPokerSalonFrame(ui::Canvas& canvas, const PokerOverlayLayout& L) {
+    constexpr ui::Color kBrass = ui::rgba(225, 179, 91, 225);
+    constexpr ui::Color kBrassSoft = ui::rgba(225, 179, 91, 130);
+    const int rad = L.compact ? 18 : 24;
+    const int innerRad = L.compact ? 12 : 16;
+    canvas.fillRect({L.panel.x, L.panel.y + 10, L.panel.w, L.panel.h}, ui::rgba(0, 0, 0, 185), rad);
+    if (auto wood = cards::getCardAssetScaled("poker/table_backdrop.png", L.panel.w, L.panel.h)) {
+        canvas.drawImage(*wood, L.panel.x, L.panel.y, 255, rad);
+    } else {
+        canvas.fillRect(L.panel, ui::rgba(62, 34, 21), rad);
+    }
+    canvas.fillRect(L.panel, ui::rgba(14, 7, 4, 88), rad);
+    canvas.strokeRect(L.panel, kBrass, 2, rad);
+
+    if (auto felt = cards::getCardAssetScaled("poker/felt_mat.png", L.inner.w, L.inner.h)) {
+        canvas.drawImage(*felt, L.inner.x, L.inner.y, 255, innerRad);
+    } else {
+        canvas.fillRect(L.inner, ui::rgba(17, 69, 48), innerRad);
+    }
+    canvas.fillRect(L.inner, ui::rgba(3, 14, 10, 128), innerRad);
+    canvas.strokeRect(L.inner, kBrassSoft, 1, innerRad);
+}
+
+void drawPokerSalonBtn(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect r, const std::string& label,
+                       bool focused, bool primary = false, int fontSize = 19) {
+    constexpr ui::Color kBrightGold = ui::rgba(250, 212, 108);
+    constexpr ui::Color kBrassSoft = ui::rgba(225, 179, 91, 115);
+    const int rad = r.h >= 46 ? 12 : 10;
+    ui::Color fill = primary
+        ? (focused ? ui::rgba(18, 92, 60, 245) : ui::rgba(14, 62, 42, 232))
+        : (focused ? ui::rgba(82, 52, 18, 245) : ui::rgba(16, 22, 20, 224));
+    ui::Color border = focused ? kBrightGold : (primary ? ui::rgba(74, 202, 142, 170) : kBrassSoft);
+    ui::Color textCol = focused ? ui::rgba(255, 244, 210) : ui::rgba(244, 236, 220);
+
+    canvas.fillRect({r.x, r.y + 3, r.w, r.h}, ui::rgba(0, 0, 0, 110), rad);
+    canvas.fillRect(r, fill, rad);
+    if (focused) {
+        canvas.fillRect({r.x + 2, r.y + 2, std::max(1, r.w - 4), std::max(2, r.h / 4)}, ui::rgba(255, 240, 195, 36), rad);
+    }
+    canvas.strokeRect(r, border, focused ? 2 : 1, rad);
+    const int fs = std::min(fontSize, std::max(13, r.h - 22));
+    const int lw = fonts.bold.measure(label, fs);
+    fonts.bold.drawTruncated(canvas, label, r.x + std::max(6, (r.w - lw) / 2),
+                             fonts.bold.centeredY(r.y, r.h, fs), fs, std::max(12, r.w - 12), textCol);
+}
+
+void drawBottomVignette(ui::Canvas& canvas, ui::Rect r, ui::Color tint, int rad) {
+    const int gradTop = r.y + (r.h * 52) / 100;
+    const int gradH = r.y + r.h - gradTop;
+    constexpr int kSteps = 6;
+    for (int i = 0; i < kSteps; ++i) {
+        const int y0 = gradTop + (gradH * i) / kSteps;
+        const int y1 = (i == kSteps - 1) ? (r.y + r.h) : (gradTop + (gradH * (i + 1)) / kSteps);
+        const uint8_t alpha = static_cast<uint8_t>(42 + i * 37);
+        canvas.fillRect({r.x, y0, r.w, std::max(1, y1 - y0)}, ui::withAlpha(tint, alpha), i == kSteps - 1 ? rad : 0);
+    }
+}
+
+} // namespace
+
 bool cards::PokerObjects::handleOverlayPointer(LoftScreen& s, int x, int y, bool clicked, int cw, int ch) {
     if (overlay_ == OverlayKind::None) return false;
-    if (!clicked) return true;
-    const int pw = std::min(780, cw - 60);
-    const int ph = std::min(560, ch - 80);
-    const ui::Rect panel{(cw - pw) / 2, (ch - ph) / 2, pw, ph};
-    if (!pointInRect(x, y, panel)) {
+    const PokerOverlayLayout L = computePokerOverlayLayout(cw, ch, overlay_ == OverlayKind::ModeSelect);
+    if (!clicked) {
+        int prev = overlayFocus_;
+        if (overlay_ == OverlayKind::ModeSelect) {
+            if (pointInRect(x, y, L.casualCard)) overlayFocus_ = 0;
+            else if (pointInRect(x, y, L.stakesCard)) overlayFocus_ = 1;
+            else if (pointInRect(x, y, L.modeCancelBtn)) overlayFocus_ = 2;
+        } else if (overlay_ == OverlayKind::WalletConvert) {
+            if (pointInRect(x, y, L.tabBuy) || pointInRect(x, y, L.tabRed)) overlayFocus_ = 0;
+            else if (pointInRect(x, y, L.wMinus10) || pointInRect(x, y, L.wMinus1) || pointInRect(x, y, L.wQtyBox) ||
+                     pointInRect(x, y, L.wPlus1) || pointInRect(x, y, L.wPlus10)) overlayFocus_ = 1;
+            else if (pointInRect(x, y, L.wMaxBtn)) overlayFocus_ = 2;
+            else if (pointInRect(x, y, L.confirmBtn)) overlayFocus_ = 3;
+            else if (pointInRect(x, y, L.cancelBtn)) overlayFocus_ = 4;
+        } else {
+            if (pointInRect(x, y, L.bMinus5k) || pointInRect(x, y, L.bMinus1k) || pointInRect(x, y, L.bValBox) ||
+                pointInRect(x, y, L.bPlus1k) || pointInRect(x, y, L.bPlus5k)) overlayFocus_ = 0;
+            else if (pointInRect(x, y, L.bAllBtn)) overlayFocus_ = 1;
+            else if (pointInRect(x, y, L.bConvBtn)) overlayFocus_ = 2;
+            else if (pointInRect(x, y, L.confirmBtn)) overlayFocus_ = 3;
+            else if (pointInRect(x, y, L.cancelBtn)) overlayFocus_ = 4;
+        }
+        if (overlayFocus_ != prev) s.secondaryDirty_ = true;
+        return true;
+    }
+    if (!pointInRect(x, y, L.panel)) {
         closeOverlay();
         s.secondaryDirty_ = true;
         return true;
     }
     if (overlay_ == OverlayKind::ModeSelect) {
-        const int bw = (pw - 96) / 2;
-        const ui::Rect casualBtn{panel.x + 32, panel.y + 160, bw, 130};
-        const ui::Rect stakesBtn{panel.x + 64 + bw, panel.y + 160, bw, 130};
-        const ui::Rect cancelBtn{panel.x + (pw - 220) / 2, panel.y + ph - 82, 220, 52};
-        if (pointInRect(x, y, casualBtn)) {
+        if (pointInRect(x, y, L.casualCard)) {
             const std::string key = setupKey_;
             const int seat = setupSeat_;
             overlay_ = OverlayKind::None;
             startCasualAt(s, key, seat);
-        } else if (pointInRect(x, y, stakesBtn)) {
+        } else if (pointInRect(x, y, L.stakesCard)) {
             buyInChips_ = std::max(1000, std::min(walletChips_, 1000));
             overlay_ = OverlayKind::BuyIn;
             overlayFocus_ = 0;
-        } else if (pointInRect(x, y, cancelBtn)) {
+        } else if (pointInRect(x, y, L.modeCancelBtn)) {
             closeOverlay();
         }
         s.secondaryDirty_ = true;
@@ -1032,26 +1221,17 @@ bool cards::PokerObjects::handleOverlayPointer(LoftScreen& s, int x, int y, bool
     }
     if (overlay_ == OverlayKind::WalletConvert) {
         const int maxGold = convertToGold_ ? (walletChips_ / 1000) : std::max(0, s.displayedGold());
-        const ui::Rect tabBuy{panel.x + 32, panel.y + 132, (pw - 80) / 2, 48};
-        const ui::Rect tabRed{panel.x + 48 + (pw - 80) / 2, panel.y + 132, (pw - 80) / 2, 48};
-        const ui::Rect minus10{panel.x + 32, panel.y + 204, 72, 48};
-        const ui::Rect minus1{panel.x + 114, panel.y + 204, 64, 48};
-        const ui::Rect plus1{panel.x + pw - 270, panel.y + 204, 64, 48};
-        const ui::Rect plus10{panel.x + pw - 196, panel.y + 204, 72, 48};
-        const ui::Rect maxBtn{panel.x + pw - 114, panel.y + 204, 82, 48};
-        const ui::Rect confirmBtn{panel.x + 32, panel.y + ph - 78, (pw - 80) / 2, 52};
-        const ui::Rect closeBtn{panel.x + 48 + (pw - 80) / 2, panel.y + ph - 78, (pw - 80) / 2, 52};
-        if (pointInRect(x, y, tabBuy)) { convertToGold_ = false; convertGoldUnits_ = 1; }
-        else if (pointInRect(x, y, tabRed)) { convertToGold_ = true; convertGoldUnits_ = 1; }
-        else if (pointInRect(x, y, minus10)) convertGoldUnits_ = std::max(1, convertGoldUnits_ - 10);
-        else if (pointInRect(x, y, minus1)) convertGoldUnits_ = std::max(1, convertGoldUnits_ - 1);
-        else if (pointInRect(x, y, plus1)) convertGoldUnits_ = std::min(std::max(1, maxGold), convertGoldUnits_ + 1);
-        else if (pointInRect(x, y, plus10)) convertGoldUnits_ = std::min(std::max(1, maxGold), convertGoldUnits_ + 10);
-        else if (pointInRect(x, y, maxBtn)) convertGoldUnits_ = std::max(1, maxGold);
-        else if (pointInRect(x, y, confirmBtn)) {
+        if (pointInRect(x, y, L.tabBuy)) { convertToGold_ = false; convertGoldUnits_ = 1; }
+        else if (pointInRect(x, y, L.tabRed)) { convertToGold_ = true; convertGoldUnits_ = 1; }
+        else if (pointInRect(x, y, L.wMinus10)) convertGoldUnits_ = std::max(1, convertGoldUnits_ - 10);
+        else if (pointInRect(x, y, L.wMinus1)) convertGoldUnits_ = std::max(1, convertGoldUnits_ - 1);
+        else if (pointInRect(x, y, L.wPlus1)) convertGoldUnits_ = std::min(std::max(1, maxGold), convertGoldUnits_ + 1);
+        else if (pointInRect(x, y, L.wPlus10)) convertGoldUnits_ = std::min(std::max(1, maxGold), convertGoldUnits_ + 10);
+        else if (pointInRect(x, y, L.wMaxBtn)) convertGoldUnits_ = std::max(1, maxGold);
+        else if (pointInRect(x, y, L.confirmBtn)) {
             if (convertToGold_) redeemChipsToGold(s, convertGoldUnits_ * 1000);
             else convertGoldToChips(s, convertGoldUnits_);
-        } else if (pointInRect(x, y, closeBtn)) {
+        } else if (pointInRect(x, y, L.cancelBtn)) {
             closeOverlay();
         }
         s.secondaryDirty_ = true;
@@ -1059,24 +1239,16 @@ bool cards::PokerObjects::handleOverlayPointer(LoftScreen& s, int x, int y, bool
     }
     // BuyIn / Rebuy
     const int maxBuy = std::max(1000, walletChips_);
-    const ui::Rect minus5k{panel.x + 32, panel.y + 188, 86, 48};
-    const ui::Rect minus1k{panel.x + 126, panel.y + 188, 86, 48};
-    const ui::Rect plus1k{panel.x + pw - 306, panel.y + 188, 86, 48};
-    const ui::Rect plus5k{panel.x + pw - 212, panel.y + 188, 86, 48};
-    const ui::Rect allBtn{panel.x + pw - 118, panel.y + 188, 86, 48};
-    const ui::Rect convBtn{panel.x + 32, panel.y + 266, pw - 64, 48};
-    const ui::Rect confirmBtn{panel.x + 32, panel.y + ph - 78, (pw - 80) / 2, 52};
-    const ui::Rect cancelBtn{panel.x + 48 + (pw - 80) / 2, panel.y + ph - 78, (pw - 80) / 2, 52};
-    if (pointInRect(x, y, minus5k)) buyInChips_ = std::max(1000, buyInChips_ - 5000);
-    else if (pointInRect(x, y, minus1k)) buyInChips_ = std::max(1000, buyInChips_ - 1000);
-    else if (pointInRect(x, y, plus1k)) buyInChips_ = std::min(maxBuy, buyInChips_ + 1000);
-    else if (pointInRect(x, y, plus5k)) buyInChips_ = std::min(maxBuy, buyInChips_ + 5000);
-    else if (pointInRect(x, y, allBtn)) buyInChips_ = maxBuy;
-    else if (pointInRect(x, y, convBtn)) openWalletModal(s, overlay_);
-    else if (pointInRect(x, y, confirmBtn)) {
+    if (pointInRect(x, y, L.bMinus5k)) buyInChips_ = std::max(1000, buyInChips_ - 5000);
+    else if (pointInRect(x, y, L.bMinus1k)) buyInChips_ = std::max(1000, buyInChips_ - 1000);
+    else if (pointInRect(x, y, L.bPlus1k)) buyInChips_ = std::min(maxBuy, buyInChips_ + 1000);
+    else if (pointInRect(x, y, L.bPlus5k)) buyInChips_ = std::min(maxBuy, buyInChips_ + 5000);
+    else if (pointInRect(x, y, L.bAllBtn)) buyInChips_ = maxBuy;
+    else if (pointInRect(x, y, L.bConvBtn)) openWalletModal(s, overlay_);
+    else if (pointInRect(x, y, L.confirmBtn)) {
         if (overlay_ == OverlayKind::Rebuy) submitRebuyStakes(s);
         else submitCreateOrJoinStakes(s);
-    } else if (pointInRect(x, y, cancelBtn)) {
+    } else if (pointInRect(x, y, L.cancelBtn)) {
         closeOverlay();
     }
     s.secondaryDirty_ = true;
@@ -1086,132 +1258,224 @@ bool cards::PokerObjects::handleOverlayPointer(LoftScreen& s, int x, int y, bool
 void cards::PokerObjects::renderOverlay(const LoftScreen& s, ui::Canvas& canvas, const ui::Fonts& fonts) const {
     if (overlay_ == OverlayKind::None) return;
     const int cw = canvas.width(), ch = canvas.height();
-    canvas.fillRect({0, 0, cw, ch}, ui::rgba(4, 10, 18, 185));
-    const int pw = std::min(780, cw - 60);
-    const int ph = std::min(560, ch - 80);
-    const ui::Rect panel{(cw - pw) / 2, (ch - ph) / 2, pw, ph};
-    canvas.fillRect(panel, ui::rgba(14, 24, 34, 248), 22);
-    canvas.strokeRect(panel, ui::rgba(250, 204, 21, 210), 2, 22);
+    canvas.fillRect({0, 0, cw, ch}, ui::rgba(6, 5, 8, 194));
 
-    auto drawBtn = [&](ui::Rect r, const std::string& label, bool active, ui::Color accent) {
-        canvas.fillRect(r, active ? ui::rgba(52, 38, 16, 245) : ui::rgba(24, 34, 48, 230), 12);
-        canvas.strokeRect(r, active ? ui::rgba(250, 204, 21) : accent, active ? 2 : 1, 12);
-        const int lw = fonts.bold.measure(label, 20);
-        fonts.bold.drawTruncated(canvas, label, r.x + std::max(8, (r.w - lw) / 2),
-                                 fonts.bold.centeredY(r.y, r.h, 20), 20, r.w - 16,
-                                 active ? ui::rgba(250, 204, 21) : ui::rgba(245, 248, 255));
-    };
+    const bool isModeSelect = (overlay_ == OverlayKind::ModeSelect);
+    const PokerOverlayLayout L = computePokerOverlayLayout(cw, ch, isModeSelect);
+    drawPokerSalonFrame(canvas, L);
+
+    constexpr ui::Color kBrass = ui::rgba(225, 179, 91);
+    constexpr ui::Color kBrightGold = ui::rgba(252, 211, 77);
+    constexpr ui::Color kIvory = ui::rgba(255, 245, 226);
+    constexpr ui::Color kMutedCream = ui::rgba(218, 210, 194);
+    constexpr ui::Color kEmeraldText = ui::rgba(110, 231, 183);
+
+    const int contentX = L.inner.x + L.pad;
+    const int contentW = L.inner.w - 2 * L.pad;
 
     if (overlay_ == OverlayKind::ModeSelect) {
         const std::string title = loftText("Escolher modo de Poker");
-        fonts.bold.draw(canvas, title, panel.x + (pw - fonts.bold.measure(title, 30)) / 2, panel.y + 32, 30, ui::rgba(250, 204, 21));
+        const int tSize = L.compact ? 24 : 32;
+        const int tw = fonts.bold.measure(title, tSize);
+        const int tY = L.inner.y + (L.compact ? 18 : 26);
+        const int tx = L.inner.x + (L.inner.w - tw) / 2;
+        fonts.bold.draw(canvas, title, tx, tY, tSize, kBrightGold);
+        const int ruleY = tY + tSize / 2 + 2;
+        const int ruleGap = 18;
+        const int ruleW = std::max(0, tx - contentX - ruleGap);
+        if (ruleW > 24) {
+            canvas.fillRect({contentX, ruleY, ruleW, 1}, ui::withAlpha(kBrass, 145));
+            canvas.fillRect({tx + tw + ruleGap, ruleY, ruleW, 1}, ui::withAlpha(kBrass, 145));
+            cards::drawCardSpriteFit(canvas, "poker/dealer_puck.png", {contentX + ruleW - 22, ruleY - 11, 22, 22}, 215);
+            cards::drawCardSpriteFit(canvas, "poker/dealer_puck.png", {tx + tw + ruleGap, ruleY - 11, 22, 22}, 215);
+        }
         const std::string sub = loftText("O primeiro participante define o modo desta mesa.");
-        fonts.semibold.drawTruncated(canvas, sub, panel.x + 32, panel.y + 84, 20, pw - 64, ui::rgba(203, 213, 225));
-        const int bw = (pw - 96) / 2;
-        const ui::Rect casualBtn{panel.x + 32, panel.y + 160, bw, 130};
-        const ui::Rect stakesBtn{panel.x + 64 + bw, panel.y + 160, bw, 130};
-        drawBtn(casualBtn, loftText("Casual (Grátis)"), overlayFocus_ == 0, ui::rgba(16, 185, 129, 180));
-        fonts.semibold.drawTruncated(canvas, loftText("1.000 fichas efêmeras"), casualBtn.x + 16, casualBtn.y + 86, 16, casualBtn.w - 32, ui::rgba(148, 163, 184));
-        drawBtn(stakesBtn, loftText("Com apostas"), overlayFocus_ == 1, ui::rgba(250, 204, 21, 200));
-        fonts.semibold.drawTruncated(canvas, loftText("Fichas permanentes · Mín. 1.000"), stakesBtn.x + 16, stakesBtn.y + 86, 16, stakesBtn.w - 32, ui::rgba(254, 243, 199));
-        const ui::Rect cancelBtn{panel.x + (pw - 220) / 2, panel.y + ph - 82, 220, 52};
-        drawBtn(cancelBtn, loftText("Cancelar"), overlayFocus_ == 2, ui::rgba(148, 163, 184, 150));
+        const int sSize = L.compact ? 15 : 18;
+        const int sw = fonts.semibold.measure(sub, sSize);
+        fonts.semibold.drawTruncated(canvas, sub, L.inner.x + std::max(L.pad, (L.inner.w - sw) / 2),
+                                     tY + tSize + (L.compact ? 8 : 12), sSize, contentW, kMutedCream);
+
+        auto drawModeCard = [&](ui::Rect r, const char* artPath, bool focused, bool stakes) {
+            const int cRad = L.compact ? 14 : 18;
+            if (focused) {
+                canvas.fillRect({r.x - 4, r.y - 2, r.w + 8, r.h + 10}, ui::rgba(0, 0, 0, 175), cRad + 3);
+                canvas.strokeRect({r.x - 3, r.y - 3, r.w + 6, r.h + 6}, ui::withAlpha(kBrightGold, 90), 2, cRad + 3);
+            } else {
+                canvas.fillRect({r.x, r.y + 6, r.w, r.h}, ui::rgba(0, 0, 0, 125), cRad);
+            }
+            if (auto art = cards::getCardAssetScaled(artPath, r.w, r.h)) {
+                canvas.drawImage(*art, r.x, r.y, 255, cRad);
+            } else {
+                canvas.fillRect(r, stakes ? ui::rgba(62, 24, 24) : ui::rgba(14, 62, 46), cRad);
+            }
+            drawBottomVignette(canvas, r, stakes ? ui::rgba(28, 10, 6) : ui::rgba(4, 22, 16), cRad);
+            if (!focused) {
+                canvas.fillRect(r, ui::rgba(4, 10, 8, 86), cRad);
+            }
+            canvas.strokeRect(r, focused ? kBrightGold : ui::withAlpha(kBrass, 120), focused ? 3 : 1, cRad);
+
+            // Top-left decorative chip/coin balance badge
+            const std::string pillTxt = stakes ? formatNumberDots(walletChips_) : std::string("1.000");
+            const int pfs = L.compact ? 13 : 15;
+            const int pillW = fonts.bold.measure(pillTxt, pfs) + 42;
+            const ui::Rect pill{r.x + 14, r.y + 14, std::min(pillW, r.w - 28), L.compact ? 28 : 32};
+            canvas.fillRect(pill, stakes ? ui::rgba(46, 22, 12, 228) : ui::rgba(8, 38, 28, 228), pill.h / 2);
+            canvas.strokeRect(pill, ui::withAlpha(stakes ? kBrightGold : ui::rgba(110, 231, 183), 185), 1, pill.h / 2);
+            if (stakes) {
+                if (const auto* coin = online::loadOnlineUiArt(online::OnlineArtId::IconGoldCoin18)) {
+                    canvas.drawImage(*coin, pill.x + 9, pill.y + (pill.h - 18) / 2);
+                } else {
+                    cards::drawCardSpriteFit(canvas, "poker/chip_red.png", {pill.x + 9, pill.y + (pill.h - 18) / 2, 18, 18});
+                }
+            } else {
+                cards::drawCardSpriteFit(canvas, "poker/chip_green.png", {pill.x + 9, pill.y + (pill.h - 18) / 2, 18, 18});
+            }
+            fonts.bold.drawTruncated(canvas, pillTxt, pill.x + 32, fonts.bold.centeredY(pill.y, pill.h, pfs),
+                                     pfs, pill.w - 40, stakes ? kBrightGold : kEmeraldText);
+
+            // Bottom title & subtitle
+            const int titleSz = L.compact ? 21 : 28;
+            const int subSz = L.compact ? 14 : 16;
+            const std::string cTitle = loftText(stakes ? "Com apostas" : "Casual (Grátis)");
+            const std::string cSub = loftText(stakes ? "Fichas permanentes · Mín. 1.000" : "1.000 fichas efêmeras");
+            const int textX = r.x + (L.compact ? 16 : 22);
+            const int subY = r.y + r.h - (L.compact ? 30 : 38);
+            const int titleY = subY - titleSz - (L.compact ? 6 : 10);
+            fonts.bold.drawTruncated(canvas, cTitle, textX, titleY, titleSz, r.w - 36,
+                                     stakes ? kBrightGold : kIvory);
+            fonts.semibold.drawTruncated(canvas, cSub, textX, subY, subSz, r.w - 36,
+                                         stakes ? ui::rgba(254, 240, 199) : ui::rgba(209, 250, 229));
+        };
+
+        drawModeCard(L.casualCard, "poker/mode_casual.jpg", overlayFocus_ == 0, false);
+        drawModeCard(L.stakesCard, "poker/mode_stakes.jpg", overlayFocus_ == 1, true);
+        drawPokerSalonBtn(canvas, fonts, L.modeCancelBtn, loftText("Cancelar"), overlayFocus_ == 2, false, L.compact ? 16 : 19);
         return;
     }
 
     if (overlay_ == OverlayKind::WalletConvert) {
         const std::string title = loftText("Carteira de Fichas de Poker");
-        fonts.bold.draw(canvas, title, panel.x + 32, panel.y + 26, 28, ui::rgba(250, 204, 21));
-        const std::string bal = pokerFormat2("PSBox Gold: %1   ·   Fichas: %2",
-                                             formatNumberDots(s.displayedGold()), formatNumberDots(walletChips_));
-        fonts.bold.drawTruncated(canvas, bal, panel.x + 32, panel.y + 70, 21, pw - 64, ui::rgba(248, 250, 252));
+        const int tSize = L.compact ? 22 : 28;
+        fonts.bold.drawTruncated(canvas, title, contentX, L.inner.y + (L.compact ? 16 : 22), tSize, contentW, kBrightGold);
+
+        // Two side-by-side Balance Plaques
+        const int plY = L.inner.y + (L.compact ? 52 : 66);
+        const int plH = L.compact ? 56 : 70;
+        const int plGap = L.compact ? 12 : 16;
+        const int plW = (contentW - plGap) / 2;
+        const ui::Rect goldPlaque{contentX, plY, plW, plH};
+        const ui::Rect chipPlaque{contentX + plW + plGap, plY, plW, plH};
+        for (const auto& pr : {goldPlaque, chipPlaque}) {
+            canvas.fillRect(pr, ui::rgba(8, 18, 15, 228), 14);
+            canvas.strokeRect(pr, ui::withAlpha(kBrass, 145), 1, 14);
+        }
+        if (const auto* coin22 = online::loadOnlineUiArt(online::OnlineArtId::IconGoldCoin22)) {
+            canvas.drawImage(*coin22, goldPlaque.x + 16, goldPlaque.y + (goldPlaque.h - 22) / 2);
+        }
+        fonts.semibold.draw(canvas, "PSBox Gold", goldPlaque.x + 48, goldPlaque.y + (L.compact ? 8 : 12), L.compact ? 12 : 14, kMutedCream);
+        fonts.bold.drawTruncated(canvas, formatNumberDots(s.displayedGold()),
+                                 goldPlaque.x + 48, goldPlaque.y + (L.compact ? 25 : 32), L.compact ? 20 : 25,
+                                 goldPlaque.w - 60, kBrightGold);
+
+        cards::drawCasinoChipStack(canvas, chipPlaque.x + 28, chipPlaque.y + chipPlaque.h - (L.compact ? 14 : 18), std::max(100, walletChips_), L.compact ? 24 : 28);
+        fonts.semibold.draw(canvas, loftText("Fichas"), chipPlaque.x + 52, chipPlaque.y + (L.compact ? 8 : 12), L.compact ? 12 : 14, kMutedCream);
+        fonts.bold.drawTruncated(canvas, formatNumberDots(walletChips_),
+                                 chipPlaque.x + 52, chipPlaque.y + (L.compact ? 25 : 32), L.compact ? 20 : 25,
+                                 chipPlaque.w - 64, kEmeraldText);
+
         fonts.semibold.drawTruncated(canvas, loftText("1 PSBox Gold = 1.000 fichas  ·  Sobras < 1.000 ficam na carteira"),
-                                     panel.x + 32, panel.y + 100, 16, pw - 64, ui::rgba(148, 163, 184));
+                                     contentX, plY + plH + (L.compact ? 6 : 10), L.compact ? 13 : 15, contentW, kMutedCream);
 
-        const ui::Rect tabBuy{panel.x + 32, panel.y + 132, (pw - 80) / 2, 48};
-        const ui::Rect tabRed{panel.x + 48 + (pw - 80) / 2, panel.y + 132, (pw - 80) / 2, 48};
-        drawBtn(tabBuy, loftText("Gold → Fichas"), !convertToGold_ || overlayFocus_ == 0, ui::rgba(250, 204, 21, 160));
-        drawBtn(tabRed, loftText("Fichas → Gold"), convertToGold_, ui::rgba(16, 185, 129, 160));
+        drawPokerSalonBtn(canvas, fonts, L.tabBuy, loftText("Gold → Fichas"),
+                          !convertToGold_ && overlayFocus_ == 0, !convertToGold_, L.compact ? 15 : 18);
+        drawPokerSalonBtn(canvas, fonts, L.tabRed, loftText("Fichas → Gold"),
+                          convertToGold_ && overlayFocus_ == 0, convertToGold_, L.compact ? 15 : 18);
 
-        const ui::Rect minus10{panel.x + 32, panel.y + 204, 72, 48};
-        const ui::Rect minus1{panel.x + 114, panel.y + 204, 64, 48};
-        const ui::Rect plus1{panel.x + pw - 270, panel.y + 204, 64, 48};
-        const ui::Rect plus10{panel.x + pw - 196, panel.y + 204, 72, 48};
-        const ui::Rect maxBtn{panel.x + pw - 114, panel.y + 204, 82, 48};
-        drawBtn(minus10, "-10", false, ui::rgba(100, 116, 139, 160));
-        drawBtn(minus1, "-1", false, ui::rgba(100, 116, 139, 160));
+        drawPokerSalonBtn(canvas, fonts, L.wMinus10, "-10", false, false, L.compact ? 14 : 17);
+        drawPokerSalonBtn(canvas, fonts, L.wMinus1, "-1", false, false, L.compact ? 14 : 17);
+        canvas.fillRect(L.wQtyBox, ui::rgba(6, 14, 12, 240), 10);
+        canvas.strokeRect(L.wQtyBox, overlayFocus_ == 1 ? kBrightGold : ui::withAlpha(kBrass, 140), overlayFocus_ == 1 ? 2 : 1, 10);
         const std::string qty = convertToGold_
             ? pokerFormat2("%1 fichas → %2 Gold", formatNumberDots(convertGoldUnits_ * 1000), formatNumberDots(convertGoldUnits_))
             : pokerFormat2("%1 Gold → %2 fichas", formatNumberDots(convertGoldUnits_), formatNumberDots(convertGoldUnits_ * 1000));
-        const ui::Rect qtyBox{panel.x + 186, panel.y + 204, std::max(120, pw - 464), 48};
-        canvas.fillRect(qtyBox, ui::rgba(8, 14, 22, 240), 10);
-        canvas.strokeRect(qtyBox, overlayFocus_ == 1 ? ui::rgba(250, 204, 21) : ui::rgba(100, 116, 139, 140), 2, 10);
-        fonts.bold.drawTruncated(canvas, qty, qtyBox.x + 12, fonts.bold.centeredY(qtyBox.y, qtyBox.h, 19), 19, qtyBox.w - 24, ui::rgba(250, 204, 21));
-        drawBtn(plus1, "+1", false, ui::rgba(100, 116, 139, 160));
-        drawBtn(plus10, "+10", false, ui::rgba(100, 116, 139, 160));
-        drawBtn(maxBtn, loftText("Máx"), overlayFocus_ == 2, ui::rgba(250, 204, 21, 160));
+        const int qfs = L.compact ? 14 : 18;
+        const int qw = fonts.bold.measure(qty, qfs);
+        fonts.bold.drawTruncated(canvas, qty, L.wQtyBox.x + std::max(8, (L.wQtyBox.w - qw) / 2),
+                                 fonts.bold.centeredY(L.wQtyBox.y, L.wQtyBox.h, qfs), qfs, L.wQtyBox.w - 16, kBrightGold);
+        drawPokerSalonBtn(canvas, fonts, L.wPlus1, "+1", false, false, L.compact ? 14 : 17);
+        drawPokerSalonBtn(canvas, fonts, L.wPlus10, "+10", false, false, L.compact ? 14 : 17);
+        drawPokerSalonBtn(canvas, fonts, L.wMaxBtn, loftText("Máx"), overlayFocus_ == 2, false, L.compact ? 14 : 17);
 
-        // Recent chip history (last 4 entries)
-        fonts.bold.draw(canvas, loftText("Histórico recente"), panel.x + 32, panel.y + 272, 18, ui::rgba(203, 213, 225));
-        int hy = panel.y + 302;
+        // Recessed Ledger Panel
+        canvas.fillRect(L.wLedger, ui::rgba(6, 15, 13, 224), 14);
+        canvas.strokeRect(L.wLedger, ui::withAlpha(kBrass, 115), 1, 14);
+        fonts.bold.draw(canvas, loftText("Histórico recente"), L.wLedger.x + 18, L.wLedger.y + (L.compact ? 10 : 14), L.compact ? 14 : 17, kBrass);
+        int hy = L.wLedger.y + (L.compact ? 34 : 44);
+        const int rowH = L.compact ? 22 : 28;
         const size_t showN = std::min<size_t>(4, history_.size());
         if (showN == 0) {
-            fonts.semibold.draw(canvas, loftText("Nenhuma movimentação registrada."), panel.x + 32, hy, 16, ui::rgba(148, 163, 184));
+            fonts.semibold.draw(canvas, loftText("Nenhuma movimentação registrada."), L.wLedger.x + 18, hy, L.compact ? 13 : 16, kMutedCream);
         } else {
             for (size_t i = 0; i < showN; ++i) {
+                if (i > 0) canvas.fillRect({L.wLedger.x + 18, hy - 4, L.wLedger.w - 36, 1}, ui::rgba(225, 179, 91, 36));
                 const auto& h = history_[i];
                 const std::string sign = h.chipDelta >= 0 ? "+" : "";
                 const std::string line = sign + formatNumberDots(h.chipDelta) + " · " + (h.detail.empty() ? h.kind : h.detail);
-                fonts.semibold.drawTruncated(canvas, line, panel.x + 32, hy, 16, pw - 64,
-                                             h.chipDelta >= 0 ? ui::rgba(52, 211, 153) : ui::rgba(248, 113, 113));
-                hy += 26;
+                fonts.semibold.drawTruncated(canvas, line, L.wLedger.x + 18, hy, L.compact ? 13 : 15, L.wLedger.w - 36,
+                                             h.chipDelta >= 0 ? kEmeraldText : ui::rgba(252, 165, 165));
+                hy += rowH;
             }
         }
-        const ui::Rect confirmBtn{panel.x + 32, panel.y + ph - 78, (pw - 80) / 2, 52};
-        const ui::Rect closeBtn{panel.x + 48 + (pw - 80) / 2, panel.y + ph - 78, (pw - 80) / 2, 52};
-        drawBtn(confirmBtn, loftText("Confirmar"), overlayFocus_ == 3, ui::rgba(16, 185, 129, 200));
-        drawBtn(closeBtn, loftText("Fechar"), overlayFocus_ == 4, ui::rgba(148, 163, 184, 160));
+
+        drawPokerSalonBtn(canvas, fonts, L.confirmBtn, loftText("Confirmar"), overlayFocus_ == 3, true, L.compact ? 16 : 19);
+        drawPokerSalonBtn(canvas, fonts, L.cancelBtn, loftText("Fechar"), overlayFocus_ == 4, false, L.compact ? 16 : 19);
         return;
     }
 
     // BuyIn or Rebuy
     const bool isRebuy = (overlay_ == OverlayKind::Rebuy);
     const std::string title = loftText(isRebuy ? "Recomprar fichas (próxima mão)" : "Definir Buy-in (Com apostas)");
-    fonts.bold.draw(canvas, title, panel.x + 32, panel.y + 28, 27, ui::rgba(250, 204, 21));
+    const int tSize = L.compact ? 21 : 28;
+    fonts.bold.drawTruncated(canvas, title, contentX, L.inner.y + (L.compact ? 16 : 24), tSize, contentW, kBrightGold);
+
+    const ui::Rect summary{contentX, L.inner.y + (L.compact ? 54 : 74), contentW, L.compact ? 68 : 88};
+    canvas.fillRect(summary, ui::rgba(8, 18, 15, 224), 14);
+    canvas.strokeRect(summary, ui::withAlpha(kBrass, 130), 1, 14);
     const std::string sub = loftFormatText("Carteira: %1 fichas  ·  Mínimo: 1.000  ·  Sem máximo", formatNumberDots(walletChips_));
-    fonts.semibold.drawTruncated(canvas, sub, panel.x + 32, panel.y + 74, 19, pw - 64, ui::rgba(203, 213, 225));
-    if (isRebuy) {
-        fonts.semibold.drawTruncated(canvas, loftText("Fichas recompradas entram apenas na próxima mão."),
-                                     panel.x + 32, panel.y + 108, 17, pw - 64, ui::rgba(52, 211, 153));
-    } else {
-        fonts.semibold.drawTruncated(canvas, loftText("IAs entram sempre com 1.000 fichas. Sem prêmio fixo em Gold."),
-                                     panel.x + 32, panel.y + 108, 17, pw - 64, ui::rgba(148, 163, 184));
-    }
+    fonts.bold.drawTruncated(canvas, sub, summary.x + 18, summary.y + (L.compact ? 12 : 16), L.compact ? 15 : 19, summary.w - 36, kIvory);
+    const std::string ruleTxt = loftText(isRebuy ? "Fichas recompradas entram apenas na próxima mão."
+                                                 : "IAs entram sempre com 1.000 fichas. Sem prêmio fixo em Gold.");
+    fonts.semibold.drawTruncated(canvas, ruleTxt, summary.x + 18, summary.y + (L.compact ? 38 : 48), L.compact ? 13 : 16, summary.w - 36,
+                                 isRebuy ? kEmeraldText : kMutedCream);
 
-    const ui::Rect minus5k{panel.x + 32, panel.y + 188, 86, 48};
-    const ui::Rect minus1k{panel.x + 126, panel.y + 188, 86, 48};
-    const ui::Rect plus1k{panel.x + pw - 306, panel.y + 188, 86, 48};
-    const ui::Rect plus5k{panel.x + pw - 212, panel.y + 188, 86, 48};
-    const ui::Rect allBtn{panel.x + pw - 118, panel.y + 188, 86, 48};
-    drawBtn(minus5k, "-5k", false, ui::rgba(100, 116, 139, 160));
-    drawBtn(minus1k, "-1k", false, ui::rgba(100, 116, 139, 160));
-    const ui::Rect valBox{panel.x + 220, panel.y + 188, std::max(100, pw - 534), 48};
-    canvas.fillRect(valBox, ui::rgba(8, 14, 22, 240), 10);
-    canvas.strokeRect(valBox, overlayFocus_ == 0 ? ui::rgba(250, 204, 21) : ui::rgba(100, 116, 139, 140), 2, 10);
+    // Center Buy-In Showcase with Chip Stack
+    drawPokerSalonBtn(canvas, fonts, L.bMinus5k, "-5k", false, false, L.compact ? 14 : 17);
+    drawPokerSalonBtn(canvas, fonts, L.bMinus1k, "-1k", false, false, L.compact ? 14 : 17);
+    canvas.fillRect(L.bValBox, ui::rgba(6, 14, 12, 240), 14);
+    canvas.strokeRect(L.bValBox, overlayFocus_ == 0 ? kBrightGold : ui::withAlpha(kBrass, 155), overlayFocus_ == 0 ? 2 : 1, 14);
+    cards::drawCasinoChipStack(canvas, L.bValBox.x + (L.compact ? 30 : 42), L.bValBox.y + L.bValBox.h - (L.compact ? 14 : 18),
+                               buyInChips_, L.compact ? 26 : 34);
     const std::string vTxt = "$ " + formatNumberDots(buyInChips_);
-    fonts.bold.draw(canvas, vTxt, valBox.x + (valBox.w - fonts.bold.measure(vTxt, 24)) / 2,
-                    fonts.bold.centeredY(valBox.y, valBox.h, 24), 24, ui::rgba(250, 204, 21));
-    drawBtn(plus1k, "+1k", false, ui::rgba(100, 116, 139, 160));
-    drawBtn(plus5k, "+5k", false, ui::rgba(100, 116, 139, 160));
-    drawBtn(allBtn, loftText("Tudo"), overlayFocus_ == 1, ui::rgba(250, 204, 21, 160));
+    const int vfs = L.compact ? 22 : 28;
+    const int textStart = L.bValBox.x + (L.compact ? 56 : 78);
+    const int availW = std::max(40, L.bValBox.x + L.bValBox.w - textStart - 12);
+    const int vw = fonts.bold.measure(vTxt, vfs);
+    fonts.bold.drawTruncated(canvas, vTxt, textStart + std::max(0, (availW - vw) / 2),
+                             fonts.bold.centeredY(L.bValBox.y, L.bValBox.h, vfs), vfs, availW, kBrightGold);
+    drawPokerSalonBtn(canvas, fonts, L.bPlus1k, "+1k", false, false, L.compact ? 14 : 17);
+    drawPokerSalonBtn(canvas, fonts, L.bPlus5k, "+5k", false, false, L.compact ? 14 : 17);
+    drawPokerSalonBtn(canvas, fonts, L.bAllBtn, loftText("Tudo"), overlayFocus_ == 1, false, L.compact ? 14 : 17);
 
-    const ui::Rect convBtn{panel.x + 32, panel.y + 266, pw - 64, 48};
-    drawBtn(convBtn, loftText("Converter PSBox Gold ↔ Fichas"), overlayFocus_ == 2, ui::rgba(250, 204, 21, 180));
+    // Prominent Convert Gold <-> Chips button decorated with coin & chip sprites
+    drawPokerSalonBtn(canvas, fonts, L.bConvBtn, loftText("Converter PSBox Gold ↔ Fichas"), overlayFocus_ == 2, false, L.compact ? 15 : 18);
+    if (const auto* coin18 = online::loadOnlineUiArt(online::OnlineArtId::IconGoldCoin18)) {
+        canvas.drawImage(*coin18, L.bConvBtn.x + 18, L.bConvBtn.y + (L.bConvBtn.h - 18) / 2);
+    }
+    cards::drawCardSpriteFit(canvas, "poker/chip_red.png",
+                             {L.bConvBtn.x + L.bConvBtn.w - 36, L.bConvBtn.y + (L.bConvBtn.h - 20) / 2, 20, 20});
 
-    const ui::Rect confirmBtn{panel.x + 32, panel.y + ph - 78, (pw - 80) / 2, 52};
-    const ui::Rect cancelBtn{panel.x + 48 + (pw - 80) / 2, panel.y + ph - 78, (pw - 80) / 2, 52};
-    drawBtn(confirmBtn, loftText(isRebuy ? "Confirmar recompra" : "Entrar na mesa"), overlayFocus_ == 3, ui::rgba(16, 185, 129, 200));
-    drawBtn(cancelBtn, loftText("Cancelar"), overlayFocus_ == 4, ui::rgba(148, 163, 184, 160));
+    drawPokerSalonBtn(canvas, fonts, L.confirmBtn, loftText(isRebuy ? "Confirmar recompra" : "Entrar na mesa"), overlayFocus_ == 3, true, L.compact ? 16 : 19);
+    drawPokerSalonBtn(canvas, fonts, L.cancelBtn, loftText("Cancelar"), overlayFocus_ == 4, false, L.compact ? 16 : 19);
 }
 
 void cards::PokerObjects::enter(LoftScreen& s) {
