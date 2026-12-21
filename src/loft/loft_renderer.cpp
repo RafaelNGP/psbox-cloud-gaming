@@ -4521,8 +4521,12 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
         if (pendingGiftCount > 0 && showInteraction && !showGrid && !inventoryOpen) {
             const float gx = static_cast<float>(tileScreenX(11.65f));
             const float bob = std::sin(nowSeconds * 3.0f) * std::max(1.5f, static_cast<float>(tilePx) * 0.04f);
-            const int boxH = std::max(34, static_cast<int>(std::round(tilePx * 1.12f)));
-            const int boxW = std::max(28, static_cast<int>(std::round(static_cast<float>(boxH) * (58.0f / 69.0f))));
+            const int boxH = std::max(34, static_cast<int>(std::round(tilePx * 1.05f)));
+            const ui::Image* gSpr = getEmbeddedSprite("gift_box");
+            const float gAspect = (gSpr && gSpr->w > 0 && gSpr->h > 0)
+                                      ? (static_cast<float>(gSpr->w) / static_cast<float>(gSpr->h))
+                                      : (48.0f / 51.0f);
+            const int boxW = std::max(28, static_cast<int>(std::round(static_cast<float>(boxH) * gAspect)));
             const int bx = static_cast<int>(std::round(gx)) - boxW / 2;
             const int footY = by - std::max(4, tilePx / 6);
             const int gy = footY - boxH + static_cast<int>(std::round(bob));
