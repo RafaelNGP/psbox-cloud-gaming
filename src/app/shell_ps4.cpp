@@ -132,13 +132,13 @@ bool pumpEvents() {
     return true;
 }
 bool hasFocus() { return lifecycleTracker().hasFocus(); }
-bool canSelfUpdate() { return false; }
+bool canSelfUpdate() { return true; }
 void beforeShutdown() {}
 Caps caps() {
     Caps c;
     c.console = true;
     c.openUrl = false;
-    c.selfUpdate = false;
+    c.selfUpdate = true;
     c.window = false;
     return c;
 }

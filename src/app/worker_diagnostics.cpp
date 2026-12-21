@@ -30,32 +30,44 @@ namespace {
 // The newer release found at start (empty tag: none).
 std::mutex g_releaseMutex;
 Release g_release;
+std::string g_lastOfferedTag;
 
 
 }  // namespace
 
-// Asks for the latest release; a newer one with a signed package is offered
-// (the pop-up, unless the user said "Not now" to it) and shown in Settings.
-void checkForUpdate() {
+// Asks for the latest release; a newer one with a verifiable package is offered
+// (the pop-up, unless the user said "Not now" or was already prompted this session)
+// and shown in Settings. Returns true when the release feed responded cleanly.
+bool checkForUpdate(bool quiet) {
     std::string displayVer = std::string(XC_APP_VERSION) + " (" + XC_BUILD_ID + ")";
-    g_ui->setUpdateState(displayVer, {}, true);
+    if (!quiet) {
+        g_ui->setUpdateState(displayVer, {}, true);
+    }
     Release r;
     std::string err;
     bool found = findLatestRelease(r, err, g_autoplay.updateFeed);
     XC_LOGI("latest release: %s (this is %s)", found ? r.tag.c_str() : err.c_str(), XC_APP_VERSION);
+    if (!found && quiet) {
+        return false;
+    }
     bool newer = found && isNewerVersion(r.tag, XC_APP_VERSION);
-    bool offer = newer && !r.zipUrl.empty() && !r.sigUrl.empty();
-    if (newer && !offer) XC_LOGW("%s has no signed package", r.tag.c_str());
+    bool offer = newer && r.hasVerifiablePackage();
+    if (newer && !offer) XC_LOGW("%s has no verifiable package for this platform", r.tag.c_str());
     const bool selfUpdate = shell::canSelfUpdate();
     if (newer && !selfUpdate) {
-        // This build doesn't install updates itself (only the PS5's does):
+        // This build doesn't install updates itself (e.g. Windows/macOS/iOS or non-AppImage Linux):
         // Settings names the new version and opens its page instead.
         XC_LOGI("%s is out: this build doesn't update itself", r.tag.c_str());
         offer = false;
     }
+    bool alreadyOffered = false;
     {
         std::lock_guard<std::mutex> lock(g_releaseMutex);
         g_release = offer ? r : Release{};
+        if (offer) {
+            alreadyOffered = (g_lastOfferedTag == r.tag);
+            if (!alreadyOffered) g_lastOfferedTag = r.tag;
+        }
     }
     g_ui->setUpdateState(displayVer, offer || (newer && !selfUpdate) ? r.tag : std::string(), false, r.notes);
     bool skipped;
@@ -63,7 +75,8 @@ void checkForUpdate() {
         std::lock_guard<std::mutex> lock(g_settingsMutex);
         skipped = g_settings.skippedUpdate == r.tag;
     }
-    if (offer && !skipped) g_ui->offerUpdate(r.notes);
+    if (offer && !skipped && !alreadyOffered) g_ui->offerUpdate(r.notes);
+    return found;
 }
 
 // The update itself, then the restart into the new version. A failure
@@ -106,6 +119,13 @@ void runUpdate() {
     g_ui->showHome({});
     return;
 #else
+    if (platform::isPS4() && !err.empty()) {
+        // GoldHEN RPI wasn't reachable, so the verified .pkg was saved to /data/pkg/
+        // for manual installation. Don't restart into the old version.
+        XC_LOGI("update to %s: PS4 package saved for manual install (%s)", r.tag.c_str(), err.c_str());
+        g_ui->showHome({});
+        return;
+    }
     g_ui->setUpdateStatus(ui::tr(ui::Str::UpdateRestarting), 1);
     platform::sleepMs(1500);
     XC_LOGI("update to %s: restarting", r.tag.c_str());

@@ -328,4 +328,19 @@ std::string filterReleaseNotes(const std::string& notes, const std::string& lang
     return sections[0].content;
 }
 
+bool shouldRecheckUpdate(uint64_t nowMs, uint64_t lastAttemptMs, bool lastSucceeded, int consecutiveFailures) {
+    if (lastAttemptMs == 0) return true;
+    if (nowMs < lastAttemptMs) return false;
+    const uint64_t elapsed = nowMs - lastAttemptMs;
+    if (lastSucceeded) {
+        constexpr uint64_t kSuccessIntervalMs = 6ULL * 3600ULL * 1000ULL;  // 6 hours
+        return elapsed >= kSuccessIntervalMs;
+    }
+    const int exp = consecutiveFailures <= 1 ? 0 : (consecutiveFailures - 1 > 4 ? 4 : consecutiveFailures - 1);
+    uint64_t backoffMs = (5ULL * 60ULL * 1000ULL) << exp;  // 5m, 10m, 20m, 40m, 80m -> capped at 60m
+    constexpr uint64_t kMaxBackoffMs = 60ULL * 60ULL * 1000ULL;
+    if (backoffMs > kMaxBackoffMs) backoffMs = kMaxBackoffMs;
+    return elapsed >= backoffMs;
+}
+
 }  // namespace xc::app

@@ -36,7 +36,7 @@ bool keepSignedIn(auth::AuthManager& am, xcloud::GssvClient& gssv, std::string& 
 std::string play(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::GameTile& game, bool& failed,
                  const std::string& overrideRegion = {});
 void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefresh = false);
-void checkForUpdate();
+bool checkForUpdate(bool quiet = false);
 void runUpdate();
 void skipOfferedUpdate();
 void runSignInCheck(auth::AuthManager& am, xcloud::GssvClient& gssv, bool enablePreview);

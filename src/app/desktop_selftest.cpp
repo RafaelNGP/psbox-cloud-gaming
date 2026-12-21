@@ -197,7 +197,7 @@ int desktopSelftest(const std::string& dir) {
     ui.setSettings(settings);
     ui.setUpdateState(XC_APP_VERSION, {}, false);
     const display::DisplayCaps dc = display::caps();
-    check(!caps.console && caps.openUrl && !caps.selfUpdate && !caps.highRefresh &&
+    check(!caps.console && caps.openUrl && caps.selfUpdate == shell::canSelfUpdate() && !caps.highRefresh &&
               caps.upscalers == dc.upscalers && caps.sharpen == dc.sharpen && caps.deband == dc.deband,
           "desktop capabilities");
     ui::Canvas canvas(static_cast<int>(display::kWidth), static_cast<int>(display::kHeight));

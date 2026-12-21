@@ -3,6 +3,7 @@
 // Is there a newer release of the app on GitHub?
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace xc::app {
@@ -60,5 +61,11 @@ std::string filterReleaseNotes(const std::string& notes, const std::string& lang
 // none or it can't be asked (no network, rate limit).
 bool findLatestRelease(Release& out, std::string& err, const std::string& feedUrl = {},
                        UpdatePlatform platform = currentUpdatePlatform());
+
+// True when enough time has elapsed to check GitHub Releases again:
+// - first check (`lastAttemptMs == 0`): immediately;
+// - after a successful check: every 6 hours;
+// - after failed checks: exponential backoff from 5 minutes up to 60 minutes.
+bool shouldRecheckUpdate(uint64_t nowMs, uint64_t lastAttemptMs, bool lastSucceeded, int consecutiveFailures);
 
 }  // namespace xc::app

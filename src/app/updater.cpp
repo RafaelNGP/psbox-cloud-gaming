@@ -866,6 +866,7 @@ bool installAndroidRelease(const Release& release, const std::string& dir, const
     }
     std::string apkPath = updatesDir + "/update.apk";
     std::string partPath = apkPath + ".part";
+    std::string tagPath = updatesDir + "/update.tag";
 
     report(UpdateStep::Downloading, 0);
     std::string sha256Text, sigBytes;
@@ -907,6 +908,8 @@ bool installAndroidRelease(const Release& release, const std::string& dir, const
             return false;
         }
     }
+
+    platform::writeFileAtomic(tagPath, release.tag + "\n");
 
     report(UpdateStep::Installing, -1);
     if (!platform::installAndroidApk(apkPath, err)) {
@@ -981,6 +984,56 @@ bool recoverUpdate(const std::string& dir) {
     fs::removeTree(dir + "/update.new");
     fs::removeTree(dir + "/update.old");
     return rolledBack;
+}
+
+bool cleanupStaleAndroidUpdate(const std::string& baseDir, const std::string& currentVersion) {
+    if (baseDir.empty()) return false;
+    const std::string updatesDir = baseDir + "/updates";
+    const std::string apkPath = updatesDir + "/update.apk";
+    const std::string partPath = apkPath + ".part";
+    const std::string tagPath = updatesDir + "/update.tag";
+
+    bool cleaned = false;
+    if (fs::exists(partPath)) {
+        fs::removeFile(partPath);
+        cleaned = true;
+    }
+    if (!fs::exists(apkPath)) {
+        if (fs::exists(tagPath)) {
+            fs::removeFile(tagPath);
+            cleaned = true;
+        }
+        return cleaned;
+    }
+
+    std::string savedTag;
+    if (platform::readFile(tagPath, savedTag)) {
+        while (!savedTag.empty() &&
+               (savedTag.back() == '\n' || savedTag.back() == '\r' || savedTag.back() == ' ' || savedTag.back() == '\t')) {
+            savedTag.pop_back();
+        }
+    }
+    // Keep the verified APK only when its tag is strictly newer than the running build
+    // (e.g., returning from Android's "Install unknown apps" permission screen).
+    if (!savedTag.empty() && isNewerVersion(savedTag, currentVersion)) {
+        return cleaned;
+    }
+    fs::removeFile(apkPath);
+    fs::removeFile(tagPath);
+    XC_LOGI("update android: cleaned stale cached APK (saved=%s, running=%s)",
+            savedTag.empty() ? "unknown" : savedTag.c_str(), currentVersion.c_str());
+    return true;
+}
+
+bool cleanupStaleLinuxUpdate(const std::string& appImagePath) {
+    if (appImagePath.empty()) return false;
+    const std::string tmpPath = buildLinuxUpdateTempPath(appImagePath);
+    if (!tmpPath.empty() && fs::exists(tmpPath)) {
+        fs::removeFile(tmpPath);
+        XC_LOGI("update linux: cleaned stale temp file %s", tmpPath.c_str());
+        return true;
+    }
+    return false;
 }
 
 }  // namespace xc::app

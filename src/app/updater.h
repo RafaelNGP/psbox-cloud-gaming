@@ -38,6 +38,16 @@ bool installRelease(const Release& release, const std::string& dir, const std::s
 // did), and removes what updates left behind.
 bool recoverUpdate(const std::string& dir);
 
+// At start on Android: removes leftover partial downloads, and deletes
+// updates/update.apk once the installed app version is already >= the
+// downloaded release tag (keeping it intact if a newer APK is still awaiting
+// installation after a MANAGE_UNKNOWN_APP_SOURCES permission grant).
+bool cleanupStaleAndroidUpdate(const std::string& baseDir, const std::string& currentVersion);
+
+// At start on Linux AppImage: removes any leftover .new.tmp partial file
+// beside `appImagePath` without disturbing the .bak rollback copy.
+bool cleanupStaleLinuxUpdate(const std::string& appImagePath);
+
 // After an update by ProsperoStore (the homebrew store): it replaces the
 // whole app folder and keeps the old one in `previousDir`
 // (/data/prosperostore/previous/PPSA99810), so the sign-in and settings

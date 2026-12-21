@@ -11,6 +11,7 @@
 #include "app/price_loop.h"
 #include "app/shell.h"
 #include "app/stream_player.h"
+#include "app/update_check.h"
 #include "net/http.h"
 #include "platform/platform.h"
 #include "ui/cloud_time.h"
@@ -40,6 +41,42 @@ namespace xc::app {
 // Background catalog hydration (hero art, descriptions).
 std::atomic<bool> g_stopHydration{false};
 platform::Thread g_hydrationThread;
+
+namespace {
+platform::Thread s_updateThread;
+std::atomic<bool> s_updateCheckRunning{false};
+std::atomic<uint64_t> s_lastUpdateAttemptMs{0};
+std::atomic<bool> s_lastUpdateSucceeded{false};
+std::atomic<int> s_updateFailures{0};
+
+void maybeScheduleUpdateCheck(bool quiet) {
+    if (!g_autoplay.title.empty() && g_autoplay.title != "UPDATE" && g_autoplay.updateFeed.empty()) return;
+    if (s_updateCheckRunning.load(std::memory_order_acquire)) return;
+    const uint64_t now = platform::nowMs();
+    if (!shouldRecheckUpdate(now, s_lastUpdateAttemptMs.load(std::memory_order_relaxed),
+                             s_lastUpdateSucceeded.load(std::memory_order_relaxed),
+                             s_updateFailures.load(std::memory_order_relaxed))) {
+        return;
+    }
+    s_updateThread.join();
+    s_updateCheckRunning.store(true, std::memory_order_release);
+    s_lastUpdateAttemptMs.store(now, std::memory_order_relaxed);
+    if (!platform::startThread(s_updateThread, [quiet] {
+        platform::setThreadAffinity(platform::ThreadRole::Worker, "xcloud_upd");
+        const bool ok = checkForUpdate(quiet);
+        s_lastUpdateSucceeded.store(ok, std::memory_order_relaxed);
+        if (ok) {
+            s_updateFailures.store(0, std::memory_order_relaxed);
+        } else {
+            s_updateFailures.fetch_add(1, std::memory_order_relaxed);
+        }
+        s_lastUpdateAttemptMs.store(platform::nowMs(), std::memory_order_relaxed);
+        s_updateCheckRunning.store(false, std::memory_order_release);
+    }, 512u << 10)) {
+        s_updateCheckRunning.store(false, std::memory_order_release);
+    }
+}
+}  // namespace
 
 void stopHydration() {
     g_stopHydration = true;
@@ -346,15 +383,7 @@ void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
         if (changed) updateLibraryFavorites(favorites);
     }
     platform::notify(ui::trf(ui::Str::SignedInAs, am.profile().gamertag), "signed in (notification)");
-    static bool updateChecked = false;
-    static platform::Thread s_updateThread;
-    if (!updateChecked && (g_autoplay.title.empty() || g_autoplay.title == "UPDATE" || !g_autoplay.updateFeed.empty())) {
-        updateChecked = true;
-        platform::startThread(s_updateThread, [] {
-            platform::setThreadAffinity(platform::ThreadRole::Worker, "xcloud_upd");
-            checkForUpdate();
-        }, 512u << 10);
-    }
+    maybeScheduleUpdateCheck(false);
     std::vector<std::string> regions;
     for (const auto& r : gssv.session().regions) regions.push_back(r.name);
     const xcloud::Region* def = gssv.session().defaultRegion();
@@ -1068,6 +1097,9 @@ void worker() {
                     if (!ok) XC_LOGW("sign-in renewal: %s", err.c_str());
                     nextCheckAt = now + (ok ? 60000 : 300000);  // offline: not every minute
                 }
+                if (am.signedIn()) {
+                    maybeScheduleUpdateCheck(true);
+                }
                 platform::sleepMs(50);
                 break;
             }
@@ -1076,6 +1108,7 @@ void worker() {
     // Closing: the stream (if any) was stopped and its session closed by
     // play() as it returned; the library's background loading ends too.
     stopHydration();
+    s_updateThread.join();
     XC_LOGI("worker: stopped");
 }
 

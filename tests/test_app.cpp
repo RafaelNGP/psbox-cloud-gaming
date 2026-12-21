@@ -1016,8 +1016,17 @@ static void testUpdater() {
         androidRel.zipSize = static_cast<long>(apkBytes.size());
 
         CHECK(installRelease(androidRel, androidDir, "1.7.7", nullptr, err));
-        std::string savedApk;
+        std::string savedApk, savedTag;
         CHECK(xc::platform::readFile(androidDir + "/updates/update.apk", savedApk) && savedApk == apkBytes);
+        CHECK(xc::platform::readFile(androidDir + "/updates/update.tag", savedTag) && savedTag == "v1.8.0\n");
+
+        // Startup cleanup keeps a verified APK that is still newer than the running version,
+        // while removing leftover .part files.
+        xc::platform::writeFileAtomic(androidDir + "/updates/update.apk.part", "partial");
+        CHECK(cleanupStaleAndroidUpdate(androidDir, "1.7.7"));
+        CHECK(!xc::fs::exists(androidDir + "/updates/update.apk.part"));
+        CHECK(xc::fs::exists(androidDir + "/updates/update.apk"));
+        CHECK(xc::fs::exists(androidDir + "/updates/update.tag"));
 
         // Already-verified APK is reused without re-downloading android.apk
         int apkDownloads = 0;
@@ -1039,10 +1048,45 @@ static void testUpdater() {
         CHECK(installRelease(androidRel, androidDir, "1.7.7", nullptr, err));
         CHECK(apkDownloads == 0);
 
+        // Once the app is running the upgraded version (>= v1.8.0), startup cleanup deletes update.apk + update.tag
+        CHECK(cleanupStaleAndroidUpdate(androidDir, "1.8.0"));
+        CHECK(!xc::fs::exists(androidDir + "/updates/update.apk"));
+        CHECK(!xc::fs::exists(androidDir + "/updates/update.tag"));
+        CHECK(!cleanupStaleAndroidUpdate(androidDir, "1.8.0"));
+
+        // Orphan update.apk without tag sidecar is also cleaned up
+        xc::platform::writeFileAtomic(androidDir + "/updates/update.apk", "orphan");
+        CHECK(cleanupStaleAndroidUpdate(androidDir, "1.8.0"));
+        CHECK(!xc::fs::exists(androidDir + "/updates/update.apk"));
+
+        // Re-create for negative SHA-256 test
+        xc::platform::writeFileAtomic(androidDir + "/updates/update.apk", apkBytes);
+
         // Negative SHA-256 check removes update.apk
         apkSha = "1111111111111111111111111111111111111111111111111111111111111111  PSBoxCloudGaming[Android]-v1.8.0.apk\n";
         CHECK(!installRelease(androidRel, androidDir, "1.7.7", nullptr, err));
         CHECK(!xc::fs::exists(androidDir + "/updates/update.apk"));
+
+        // Linux stale .new.tmp cleanup preserves .bak
+        std::string linuxImg = testRoot + "/linux/PSBox.AppImage";
+        xc::platform::writeFileAtomic(linuxImg + ".new.tmp", "partial");
+        CHECK(cleanupStaleLinuxUpdate(linuxImg));
+        CHECK(!xc::fs::exists(linuxImg + ".new.tmp"));
+        CHECK(xc::fs::exists(linuxImg + ".bak"));
+        CHECK(!cleanupStaleLinuxUpdate(linuxImg));
+
+        // Periodic update re-check cadence & failure backoff
+        constexpr uint64_t kMin = 60ULL * 1000ULL;
+        constexpr uint64_t kHour = 60ULL * kMin;
+        CHECK(shouldRecheckUpdate(1000, 0, false, 0));
+        CHECK(!shouldRecheckUpdate(5 * kHour, 1000, true, 0));
+        CHECK(shouldRecheckUpdate(1000 + 6 * kHour, 1000, true, 0));
+        CHECK(!shouldRecheckUpdate(1000 + 4 * kMin, 1000, false, 1));
+        CHECK(shouldRecheckUpdate(1000 + 5 * kMin, 1000, false, 1));
+        CHECK(!shouldRecheckUpdate(1000 + 9 * kMin, 1000, false, 2));
+        CHECK(shouldRecheckUpdate(1000 + 10 * kMin, 1000, false, 2));
+        CHECK(!shouldRecheckUpdate(1000 + 59 * kMin, 1000, false, 8));
+        CHECK(shouldRecheckUpdate(1000 + 60 * kMin, 1000, false, 8));
     }
 
     net::setTestTransport({});

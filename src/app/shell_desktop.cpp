@@ -12,16 +12,22 @@
 
 #include "app/app_core.h"
 #include "app/crash_guard.h"
+#include "app/updater.h"
 #include "display/display.h"
 #include "display/display_sdl.h"
 #include "input/input_ext.h"
 #include "media/audio_out.h"
+#include "platform/platform.h"
 #include "platform/toasts.h"
+#include "util/fs.h"
 #include "util/log.h"
 
 #include <SDL3/SDL.h>
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
+#endif
+#if !defined(_WIN32)
+#include <unistd.h>
 #endif
 
 #include <atomic>
@@ -75,10 +81,25 @@ bool SDLCALL onIosLifecycleEvent(void*, SDL_Event* ev) {
     return true;
 }
 #endif
+#if defined(__linux__) && !defined(__ANDROID__)
+bool isWritableLinuxAppImage() {
+    const std::string img = platform::appImagePath();
+    if (img.empty() || !fs::exists(img)) return false;
+    const size_t slash = img.find_last_of('/');
+    const std::string parent = (slash == std::string::npos) ? "." : (slash == 0 ? "/" : img.substr(0, slash));
+    return ::access(parent.c_str(), W_OK) == 0;
+}
+#endif
+
 }  // namespace
 
 void beforeSettings() {
     platform::enableToasts(true);  // platform::notify() -> a toast in the window
+#if defined(__ANDROID__)
+    cleanupStaleAndroidUpdate(platform::dataDir(), XC_APP_VERSION);
+#elif defined(__linux__)
+    cleanupStaleLinuxUpdate(platform::appImagePath());
+#endif
 }
 
 void beforeDisplay(const Settings& settings) {
@@ -286,8 +307,28 @@ bool pumpEvents() {
 }
 
 bool hasFocus() { return g_focus; }
-bool canSelfUpdate() { return false; }
-bool isInstalledCopy(const std::string&) { return false; }
+
+bool canSelfUpdate() {
+#if defined(__ANDROID__)
+    return true;
+#elif defined(__linux__)
+    return isWritableLinuxAppImage();
+#else
+    return false;
+#endif
+}
+
+bool isInstalledCopy(const std::string& dir) {
+#if defined(__ANDROID__)
+    return !dir.empty();
+#elif defined(__linux__)
+    (void)dir;
+    return isWritableLinuxAppImage();
+#else
+    (void)dir;
+    return false;
+#endif
+}
 
 void beforeShutdown() {
 #if defined(__APPLE__) && TARGET_OS_IPHONE
@@ -297,7 +338,7 @@ void beforeShutdown() {
     input::sdlInputShutdown();
 }
 
-Caps caps() { return {false, true, false, true}; }
+Caps caps() { return {false, true, canSelfUpdate(), true}; }
 
 void setFullscreen(bool on) { display::sdlSetFullscreen(on); }
 
@@ -367,8 +408,10 @@ void setTextInputArea(int x, int y, int w, int h) {
 }
 
 void restartOrExit() {
-    // Never asked (no update is installed here).
     std::fflush(nullptr);
+#if defined(__linux__) && !defined(__ANDROID__)
+    platform::restartApp();
+#endif
     std::_Exit(0);
 }
 
