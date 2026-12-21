@@ -33,7 +33,7 @@
             android:alwaysRetainTaskState="true"
             android:launchMode="singleTask"
             android:resizeableActivity="true"
-            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density"
+            android:configChanges="mcc|mnc|layoutDirection|locale|touchscreen|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density|fontScale|colorMode|fontWeightAdjustment|grammaticalGender"
             android:screenOrientation="sensorLandscape">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -49,7 +49,7 @@
             android:launchMode="singleTask"
             android:taskAffinity="com.rafaelngp.psbox.smartglass"
             android:resizeableActivity="true"
-            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density"
+            android:configChanges="mcc|mnc|layoutDirection|locale|touchscreen|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density|fontScale|colorMode|fontWeightAdjustment|grammaticalGender"
             android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />
 
         <provider

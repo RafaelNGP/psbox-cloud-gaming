@@ -130,6 +130,7 @@ struct State {
     VkImageView views[8]{};
     uint32_t imageCount = 0;
     bool mailboxActive = false;
+    bool suboptimalExpected = false;  // preTransform != currentTransform (e.g. rotated Android display)
     bool needSwapchain = false;
     bool needSurface = false;
     VkCommandPool pool = VK_NULL_HANDLE;
@@ -549,6 +550,11 @@ bool buildSwapchain(bool first) {
     info.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
                             ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
                             : caps.currentTransform;
+    g.suboptimalExpected = (info.preTransform != caps.currentTransform);
+    if (g.suboptimalExpected) {
+        XC_LOGI("gpu: swapchain preTransform=0x%x != currentTransform=0x%x; ignoring steady-state VK_SUBOPTIMAL_KHR",
+                static_cast<unsigned>(info.preTransform), static_cast<unsigned>(caps.currentTransform));
+    }
     info.compositeAlpha = alpha;
     info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
     const bool mailboxWanted = g_mailbox;
@@ -1234,7 +1240,17 @@ bool beginFrame(bool wait) {
     if (r == VK_TIMEOUT && wait && g_gpuTimeouts++ % 60 == 0)
         XC_LOGW("gpu: no free image after 250 ms (%u times)", g_gpuTimeouts);
     if (r == VK_NOT_READY || r == VK_TIMEOUT) return false;
-    if (r == VK_SUBOPTIMAL_KHR) g.needSwapchain = true;
+    if (r == VK_SUBOPTIMAL_KHR) {
+        if (!g.suboptimalExpected) {
+            g.needSwapchain = true;
+        } else if (g.wsi.getExtent) {
+            uint32_t w = 0, h = 0;
+            g.wsi.getExtent(g.wsi.user, w, h);
+            if ((w > 0 && h > 0) && (w != g.extent.width || h != g.extent.height)) {
+                g.needSwapchain = true;
+            }
+        }
+    }
     uint64_t waited = platform::nowUs() - t0;
     g_acquireWaitUs += waited;
     g_acquireWaitMaxUs = std::max(g_acquireWaitMaxUs, waited);
@@ -1695,8 +1711,18 @@ void present() {
     present.pSwapchains = &g.swapchain;
     present.pImageIndices = &g.frameIndex;
     r = vkQueuePresentKHR(g.queue, &present);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
+    if (r == VK_ERROR_OUT_OF_DATE_KHR) {
         g.needSwapchain = true;
+    } else if (r == VK_SUBOPTIMAL_KHR) {
+        if (!g.suboptimalExpected) {
+            g.needSwapchain = true;
+        } else if (g.wsi.getExtent) {
+            uint32_t w = 0, h = 0;
+            g.wsi.getExtent(g.wsi.user, w, h);
+            if ((w > 0 && h > 0) && (w != g.extent.width || h != g.extent.height)) {
+                g.needSwapchain = true;
+            }
+        }
     } else if (r == VK_ERROR_SURFACE_LOST_KHR && g.wsi.createSurface) {
         XC_LOGW("gpu: present returned VK_ERROR_SURFACE_LOST_KHR; marking needSurface");
         g.needSurface = true;
