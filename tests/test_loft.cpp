@@ -277,6 +277,32 @@ void testLoftUnoTableSeats() {
     guest->update(now);
     guest->update(now += 500);
     CHECK(guest->isVisitingLoftRoom());
+    {
+        ui::Canvas guestCanvas(1920, 1080);
+        guest->render(guestCanvas, now);
+        bool sawGoldPixel = false;
+        for (int py = 16; py < 60 && !sawGoldPixel; ++py) {
+            for (int px = 1620; px < 1900; ++px) {
+                const uint32_t c = guestCanvas.data()[static_cast<size_t>(py * 1920 + px)];
+                const int r = c & 0xff, g = (c >> 8) & 0xff, b = (c >> 16) & 0xff;
+                if (r > 200 && g > 140 && b < 110) { sawGoldPixel = true; break; }
+            }
+        }
+        CHECK(sawGoldPixel);
+        guest->setDualScreen(true);
+        ui::Canvas secCanvas(1280, 960);
+        guest->renderSecondary(secCanvas, now);
+        bool sawSecGoldPixel = false;
+        for (int py = 12; py < 60 && !sawSecGoldPixel; ++py) {
+            for (int px = 980; px < 1265; ++px) {
+                const uint32_t c = secCanvas.data()[static_cast<size_t>(py * 1280 + px)];
+                const int r = c & 0xff, g = (c >> 8) & 0xff, b = (c >> 16) & 0xff;
+                if (r > 200 && g > 140 && b < 110) { sawSecGoldPixel = true; break; }
+            }
+        }
+        CHECK(sawSecGoldPixel);
+        guest->setDualScreen(false);
+    }
     auto packet = [](const Screen& s) { return json::parse(s.roomMessage().substr(1)).value(); };
     auto sync = [&] {
         const auto& av = guest->visualLoftAvatar();
@@ -1716,10 +1742,21 @@ void testLoftBackgroundProgressAndGoldCredits() {
     const auto trophyFill = pixel(75, 192);
     CHECK(pixel(75, 130) == trophyFill);
     CHECK(notFilled != trophyFill);
-    const int popupEdge = 1920 - 32 - 274 - 10 - 1;
-    const auto noPopup = pixel(popupEdge, 38);
-    const auto balanceBorder = pixel(1887, 38);
-    CHECK(balanceBorder != noPopup);
+    const int goldLeft = 1920 - 32 - loft::online::measurePsBoxGoldCounter(fonts, 201, false);
+    auto hasGoldPixels = [&](int x0, int x1) {
+        for (int py = 18; py < 58; ++py) {
+            for (int px = x0; px < x1; ++px) {
+                const uint32_t c = pixel(px, py);
+                const int r = c & 0xff, g = (c >> 8) & 0xff, b = (c >> 16) & 0xff;
+                if (r > 200 && g > 140 && b < 110) return true;
+            }
+        }
+        return false;
+    };
+    const int creditX0 = goldLeft - 110;
+    const int creditX1 = goldLeft - 12;
+    CHECK(!hasGoldPixels(creditX0, creditX1));
+    CHECK(hasGoldPixels(goldLeft, 1920 - 32));
 
     app.setCatalogState({}, {}, {}, false, false, {}, {}, true, 8, 10);
     auto credited = *json::parse(R"({"xuid":"123","revision":1,"gold":207,"goldLedgerVersion":4,
@@ -1729,18 +1766,17 @@ void testLoftBackgroundProgressAndGoldCredits() {
     app.render(canvas, 1016);
     CHECK(pixel(300, 130) == trophyFill);
     CHECK(pixel(75, 192) == trophyFill);
-    const auto creditPopup = pixel(popupEdge, 38);
-    CHECK(creditPopup != noPopup);
-    CHECK(pixel(1887, 38) == balanceBorder);
+    CHECK(hasGoldPixels(creditX0, creditX1));
+    CHECK(hasGoldPixels(goldLeft, 1920 - 32));
 
     app.setOnlineLoftSnapshot(starting); // A delayed presence reply cannot rewind the wallet.
     CHECK(app.activeUsageGold() == 207);
     app.setOnlineLoftSnapshot(credited); // The same receipts must not enqueue again.
     app.render(canvas, 2620);
-    CHECK(pixel(popupEdge, 38) != noPopup); // The second queued credit follows the first.
+    CHECK(hasGoldPixels(creditX0, creditX1)); // The second queued credit follows the first.
     app.render(canvas, 4240);
-    CHECK(pixel(popupEdge, 38) == noPopup);
-    CHECK(pixel(1887, 38) == balanceBorder);
+    CHECK(!hasGoldPixels(creditX0, creditX1));
+    CHECK(hasGoldPixels(goldLeft, 1920 - 32));
     app.setTrophySyncProgress(false);
     app.render(canvas, 4256);
     CHECK(pixel(300, 130) == trophyFill);

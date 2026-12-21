@@ -396,29 +396,56 @@ void drawOnlinePlaqueButton(ui::Canvas& canvas,
     }
 }
 
-void drawPsBoxGoldPill(ui::Canvas& canvas,
-                       const ui::Fonts& fonts,
-                       const ui::Rect& rect,
-                       int goldAmount) {
-    const int rad = rect.h / 2;
-    canvas.fillRect(rect, ui::rgba(20, 15, 13, 236), rad);
-    canvas.strokeRect(rect, ui::rgba(228, 184, 86, 235), 2, rad);
-    int numX = rect.x + 14;
-    if (const auto* coin = loadOnlineUiArt(OnlineArtId::IconGoldCoin22)) {
-        canvas.drawImage(*coin, rect.x + 13, rect.y + (rect.h - coin->h) / 2);
-        numX = rect.x + 13 + coin->w + 9;
-    }
+int measurePsBoxGoldCounter(const ui::Fonts& fonts, int goldAmount, bool compact) {
+    const int coinDia = compact ? 32 : 30;
+    const int px = compact ? 28 : 26;
     const std::string numStr = formatGoldDots(goldAmount);
-    const int numPx = rect.h >= 50 ? 28 : (rect.h >= 46 ? 17 : 15);
-    const int lblPx = rect.h >= 50 ? 18 : (rect.h >= 46 ? 13 : 12);
     const std::string lblStr = "PSBox Gold";
-    const int lblW = fonts.semibold.measure(lblStr, lblPx);
-    const int lblX = rect.x + rect.w - 16 - lblW;
-    const int numMaxW = std::max(40, lblX - numX - 10);
-    fonts.bold.drawTruncated(canvas, numStr, numX, fonts.bold.centeredY(rect.y, rect.h, numPx),
-                             numPx, numMaxW, ui::rgba(255, 246, 214));
-    fonts.semibold.draw(canvas, lblStr, lblX, fonts.semibold.centeredY(rect.y, rect.h, lblPx),
-                        lblPx, ui::rgba(232, 192, 102));
+    return coinDia + 10 + fonts.bold.measure(numStr, px) + 8 + fonts.semibold.measure(lblStr, px);
+}
+
+int drawPsBoxGoldCounter(ui::Canvas& canvas,
+                         const ui::Fonts& fonts,
+                         int rightX,
+                         int barH,
+                         int goldAmount,
+                         bool compact) {
+    const int coinDia = compact ? 32 : 30;
+    const int coinR = coinDia / 2;
+    const int px = compact ? 28 : 26;
+    const std::string numStr = formatGoldDots(goldAmount);
+    const std::string lblStr = "PSBox Gold";
+    const int numW = fonts.bold.measure(numStr, px);
+    const int lblW = fonts.semibold.measure(lblStr, px);
+    const int totalW = coinDia + 10 + numW + 8 + lblW;
+    const int leftX = rightX - totalW;
+
+    // 1. Sculpted gold coin emblem (open, high-contrast, no cramping capsule)
+    const float cx = static_cast<float>(leftX + coinR);
+    const float cy = static_cast<float>(barH) * 0.5f;
+    const float r = static_cast<float>(coinR);
+    canvas.fillCircle(cx + 1.0f, cy + 2.0f, r, ui::rgba(0, 0, 0, 150));
+    canvas.fillCircle(cx, cy, r, ui::rgba(250, 204, 21));
+    canvas.fillCircle(cx, cy, r - 2.5f, ui::rgba(217, 146, 18));
+    canvas.strokeCircle(cx, cy, r - 3.5f, 1.5f, ui::rgba(254, 240, 138, 220));
+    const int gPx = compact ? 19 : 17;
+    const int gW = fonts.bold.measure("G", gPx);
+    const int gX = static_cast<int>(std::lround(cx)) - gW / 2;
+    const int gY = fonts.bold.centeredY(0, barH, gPx);
+    fonts.bold.draw(canvas, "G", gX + 1, gY + 1, gPx, ui::rgba(110, 62, 6, 220));
+    fonts.bold.draw(canvas, "G", gX, gY, gPx, ui::rgba(255, 250, 220));
+
+    // 2. Unified balance number & "PSBox Gold" label at the exact same font size and vertical alignment
+    const int numX = leftX + coinDia + 10;
+    const int textY = fonts.bold.centeredY(0, barH, px);
+    fonts.bold.draw(canvas, numStr, numX + 1, textY + 2, px, ui::rgba(0, 0, 0, 180));
+    fonts.bold.draw(canvas, numStr, numX, textY, px, ui::rgba(255, 248, 220));
+
+    const int lblX = numX + numW + 8;
+    fonts.semibold.draw(canvas, lblStr, lblX + 1, textY + 2, px, ui::rgba(0, 0, 0, 175));
+    fonts.semibold.draw(canvas, lblStr, lblX, textY, px, ui::rgba(242, 200, 96));
+
+    return leftX;
 }
 
 void RoomPinPad::setCode(std::string_view raw) {

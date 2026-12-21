@@ -8145,37 +8145,39 @@ void LoftScreen::renderTopBar(ui::Canvas& canvas, uint64_t nowMs) {
     fonts_.bold.draw(canvas, title, x, fonts_.bold.centeredY(0, kTopBarH, 26), 26, kTextPrimary);
     x += titleW + 18;
 
-    x = drawLoftHeaderIdentity(canvas, x, kTopBarH, rightLimit - (loftGuestMap_ ? 32 : 300));
-    if (loftGuestMap_) return;
+    const int goldReserve = goldHudWidth(cw) + 52;
+    x = drawLoftHeaderIdentity(canvas, x, kTopBarH, rightLimit - goldReserve);
 
-    if (avatar_.heldConsumable().active()) {
-        int rem = static_cast<int>(std::ceil(avatar_.heldConsumable().remainSec));
-        std::string holdTxt = (avatar_.heldConsumable().kind == "drink" ? "Bebendo " : "Comendo ") +
-                              std::to_string(rem) + "s";
-        int hw = fonts_.semibold.measure(holdTxt, 14) + 20;
-        ui::Rect holdPill{x, 24, hw, 28};
-        canvas.fillRect(holdPill, ui::withAlpha(avatar_.heldConsumable().color, 44), 14);
-        canvas.strokeRect(holdPill, ui::withAlpha(avatar_.heldConsumable().color, 180), 1, 14);
-        fonts_.semibold.draw(canvas, holdTxt, holdPill.x + 10,
-                             fonts_.semibold.centeredY(holdPill.y, holdPill.h, 14), 14, kTextPrimary);
-        x += hw + 12;
-    }
+    if (!loftGuestMap_) {
+        if (avatar_.heldConsumable().active()) {
+            int rem = static_cast<int>(std::ceil(avatar_.heldConsumable().remainSec));
+            std::string holdTxt = (avatar_.heldConsumable().kind == "drink" ? "Bebendo " : "Comendo ") +
+                                  std::to_string(rem) + "s";
+            int hw = fonts_.semibold.measure(holdTxt, 14) + 20;
+            ui::Rect holdPill{x, 24, hw, 28};
+            canvas.fillRect(holdPill, ui::withAlpha(avatar_.heldConsumable().color, 44), 14);
+            canvas.strokeRect(holdPill, ui::withAlpha(avatar_.heldConsumable().color, 180), 1, 14);
+            fonts_.semibold.draw(canvas, holdTxt, holdPill.x + 10,
+                                 fonts_.semibold.centeredY(holdPill.y, holdPill.h, 14), 14, kTextPrimary);
+            x += hw + 12;
+        }
 
-    if (onlineAccount_ && !waitingForAccount_ && dailySpinState_.canSpin && mode_ != Mode::DailyWheel) {
-        const std::string spinLbl = loftText("Roleta Diária");
-        const int sw = fonts_.semibold.measure(spinLbl, 14) + 34;
-        if (x + sw < rightLimit - 300) {
-            ui::Rect spinPill{x, 24, sw, 28};
-            canvas.fillRect(spinPill, ui::rgba(251, 191, 36, 30), 14);
-            canvas.strokeRect(spinPill, ui::rgba(251, 191, 36, 138), 1, 14);
-            canvas.fillCircle(static_cast<float>(spinPill.x + 14), static_cast<float>(spinPill.y + 14), 4.5f, kGold);
-            fonts_.semibold.draw(canvas, spinLbl, spinPill.x + 24,
-                                 fonts_.semibold.centeredY(spinPill.y, spinPill.h, 14), 14, kGold);
+        if (onlineAccount_ && !waitingForAccount_ && dailySpinState_.canSpin && mode_ != Mode::DailyWheel) {
+            const std::string spinLbl = loftText("Roleta Diária");
+            const int sw = fonts_.semibold.measure(spinLbl, 14) + 34;
+            if (x + sw < rightLimit - goldReserve) {
+                ui::Rect spinPill{x, 24, sw, 28};
+                canvas.fillRect(spinPill, ui::rgba(251, 191, 36, 30), 14);
+                canvas.strokeRect(spinPill, ui::rgba(251, 191, 36, 138), 1, 14);
+                canvas.fillCircle(static_cast<float>(spinPill.x + 14), static_cast<float>(spinPill.y + 14), 4.5f, kGold);
+                fonts_.semibold.draw(canvas, spinLbl, spinPill.x + 24,
+                                     fonts_.semibold.centeredY(spinPill.y, spinPill.h, 14), 14, kGold);
+            }
         }
     }
 
     renderGoldHud(canvas, nowMs, GoldHud::Loft);
-    if (mode_ == Mode::Explore && hasLoftVirtualPad()) renderExploreTouchControls(canvas);
+    if (!loftGuestMap_ && mode_ == Mode::Explore && hasLoftVirtualPad()) renderExploreTouchControls(canvas);
 }
 
 void LoftScreen::renderExploreTouchControls(ui::Canvas& canvas) const {
@@ -8198,8 +8200,12 @@ void LoftScreen::renderExploreTouchControls(ui::Canvas& canvas) const {
     drawButton(kTouchMenu, loftText("Menu"));
 }
 
+int LoftScreen::goldHudWidth(int canvasWidth) const {
+    const bool compact = (canvasWidth <= 1280) || compact43_;
+    return online::measurePsBoxGoldCounter(fonts_, displayedGold(), compact);
+}
+
 void LoftScreen::renderGoldHud(ui::Canvas& canvas, uint64_t nowMs, GoldHud style) {
-    constexpr int y = 19;
     constexpr uint64_t durationMs = 1600;
     if (!pendingGoldCredits_.empty() && goldCreditStartMs_ != 0 &&
         nowMs >= goldCreditStartMs_ + durationMs) {
@@ -8211,16 +8217,14 @@ void LoftScreen::renderGoldHud(ui::Canvas& canvas, uint64_t nowMs, GoldHud style
     if (!showBalance && !showCredit) return;
 
     const bool secScreen = canvas.width() <= 1280;
-    const int rightX = secScreen ? (canvas.width() - 20)
+    const bool compact = secScreen || compact43_;
+    const int barH = secScreen ? 72 : kTopBarH;
+    const int rightX = secScreen ? (canvas.width() - 22)
                                  : (compact43_ ? 1656 : (canvas.width() - 32));
     int creditRightX = rightX;
     if (showBalance) {
-        const int pillW = secScreen ? 286 : (compact43_ ? 340 : 274);
-        const int pillH = secScreen ? 46 : (compact43_ ? 52 : 40);
-        const int pillY = secScreen ? 13 : (compact43_ ? 12 : (y - 1));
-        const ui::Rect goldPill{rightX - pillW, pillY, pillW, pillH};
-        online::drawPsBoxGoldPill(canvas, fonts_, goldPill, displayedGold());
-        creditRightX = goldPill.x - 10;
+        const int leftX = online::drawPsBoxGoldCounter(canvas, fonts_, rightX, barH, displayedGold(), compact);
+        creditRightX = leftX - 16;
     }
 
     if (showCredit) {
@@ -8228,13 +8232,13 @@ void LoftScreen::renderGoldHud(ui::Canvas& canvas, uint64_t nowMs, GoldHud style
         const uint64_t elapsed = nowMs >= goldCreditStartMs_ ? nowMs - goldCreditStartMs_ : 0;
         const float opacity = elapsed < 1100 ? 1.0f : static_cast<float>(durationMs - elapsed) / 500.0f;
         const auto alpha = static_cast<uint8_t>(std::lround(255.0f * opacity));
+        const int creditPx = compact ? 30 : 26;
         const std::string label = "+" + formatIntDots(pendingGoldCredits_.front());
-        const int labelW = fonts_.bold.measure(label, 22);
-        const ui::Rect popup{creditRightX - labelW - 24, y, labelW + 24, 38};
-        canvas.fillRect(popup, ui::withAlpha(kPanelBg, alpha), 17);
-        canvas.strokeRect(popup, ui::withAlpha(kGold, alpha), 1, 17);
-        fonts_.bold.draw(canvas, label, popup.x + 12,
-                         fonts_.bold.centeredY(popup.y, popup.h, 22), 22, ui::withAlpha(kGold, alpha));
+        const int labelW = fonts_.bold.measure(label, creditPx);
+        const int lx = creditRightX - labelW;
+        const int ly = fonts_.bold.centeredY(0, barH, creditPx);
+        fonts_.bold.draw(canvas, label, lx + 1, ly + 2, creditPx, ui::rgba(0, 0, 0, static_cast<uint8_t>(alpha * 0.7f)));
+        fonts_.bold.draw(canvas, label, lx, ly, creditPx, ui::withAlpha(kGold, alpha));
     }
 }
 
@@ -11049,8 +11053,9 @@ void LoftScreen::renderDailyWheelModal(ui::Canvas& canvas, uint64_t nowMs, float
         fonts_.bold.draw(canvas, loftText("PSBOX LOFT · CHECK-IN DIÁRIO"), 234, 20, 12, ui::rgba(234, 188, 84));
         fonts_.bold.draw(canvas, loftText("ROLETA DIÁRIA"), 234, 38, 24, ui::rgba(248, 250, 252));
 
-        const int globalGoldLeftX = cw - 32 - 274; // Matches LoftScreen::renderGoldHud single global pill!
-        const ui::Rect streakPill{globalGoldLeftX - 14 - streakW, 18, streakW, 40};
+        const int goldRightX = compact43_ ? 1656 : (cw - 32);
+        const int globalGoldLeftX = goldRightX - goldHudWidth(cw); // Matches LoftScreen::renderGoldHud single global counter!
+        const ui::Rect streakPill{globalGoldLeftX - 18 - streakW, 18, streakW, 40};
         canvas.fillRect(streakPill, streakVal > 0 ? ui::rgba(46, 33, 12, 222) : ui::rgba(14, 20, 36, 214), 20);
         canvas.strokeRect(streakPill, streakVal > 0 ? ui::rgba(234, 188, 84, 195) : ui::rgba(100, 116, 139, 135), 1, 20);
         canvas.fillCircle(static_cast<float>(streakPill.x + 20), static_cast<float>(streakPill.y + 20),
@@ -11441,9 +11446,9 @@ void LoftScreen::renderSecondaryTopBar(ui::Canvas& canvas, uint64_t nowMs) {
     fonts_.bold.draw(canvas, title, x, fonts_.bold.centeredY(0, kSecBarH, 26), 26, kTextPrimary);
     x += titleW + 16;
 
-    drawLoftHeaderIdentity(canvas, x, kSecBarH, cw - 290);
+    drawLoftHeaderIdentity(canvas, x, kSecBarH, cw - goldHudWidth(cw) - 38);
 
-    // Real PSBox Gold HUD pill (moved from top screen!)
+    // Single shared PSBox Gold header counter (DS displays it on the secondary screen)
     renderGoldHud(canvas, nowMs, GoldHud::Loft);
 }
 

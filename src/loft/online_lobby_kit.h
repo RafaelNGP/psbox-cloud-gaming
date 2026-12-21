@@ -86,12 +86,15 @@ void drawOnlinePlaqueButton(ui::Canvas& canvas,
                             bool shimmer = false,
                             const ui::Image* leadingIcon = nullptr);
 
-// Standardized PSBox Gold pill across the entire experience:
-// [Gold Coin left] [formatted number left-aligned] ... wide space ... [PSBox Gold right-aligned]
-void drawPsBoxGoldPill(ui::Canvas& canvas,
-                       const ui::Fonts& fonts,
-                       const ui::Rect& rect,
-                       int goldAmount);
+// Standardized capsule-free PSBox Gold header counter shared across all Loft & TCG headers.
+// Right-aligned to rightX and vertically centered within barH. Returns left X edge drawn.
+int measurePsBoxGoldCounter(const ui::Fonts& fonts, int goldAmount, bool compact = false);
+int drawPsBoxGoldCounter(ui::Canvas& canvas,
+                         const ui::Fonts& fonts,
+                         int rightX,
+                         int barH,
+                         int goldAmount,
+                         bool compact = false);
 
 struct PrivateRoomModalLabels {
     const char* eyebrow = "DUELO ENTRE AMIGOS";

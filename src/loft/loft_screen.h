@@ -321,6 +321,7 @@ public:
 private:
     void renderTopBar(ui::Canvas& canvas, uint64_t nowMs);
     enum class GoldHud { CreditsOnly, BoosterShop, Loft };
+    int goldHudWidth(int canvasWidth) const;
     void renderGoldHud(ui::Canvas& canvas, uint64_t nowMs, GoldHud style);
     void trackGoldCredits(const json::Value& snapshot);
     void renderBottomHud(ui::Canvas& canvas);
