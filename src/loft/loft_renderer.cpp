@@ -4517,40 +4517,25 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
         canvas.fillRect({doorX + doorW, by, jambW, capH}, wallTrim);
         canvas.fillRect({doorX + doorW, by, 1, capH}, wallLip);
 
-        // Solo doorstep Gift Box (§22) — sits neatly beside the entrance threshold, never blocks movement!
+        // Solo doorstep Gift Box (§22) — pixel-art sprite beside the entrance threshold, never blocks movement!
         if (pendingGiftCount > 0 && showInteraction && !showGrid && !inventoryOpen) {
             const float gx = static_cast<float>(tileScreenX(11.65f));
-            const float bob = std::sin(nowSeconds * 3.0f) * std::max(1.0f, static_cast<float>(tilePx) * 0.03f);
-            const int boxW = std::max(22, static_cast<int>(std::round(tilePx * 0.88f)));
-            const int boxH = std::max(18, static_cast<int>(std::round(tilePx * 0.72f)));
+            const float bob = std::sin(nowSeconds * 3.0f) * std::max(1.5f, static_cast<float>(tilePx) * 0.04f);
+            const int boxH = std::max(34, static_cast<int>(std::round(tilePx * 1.12f)));
+            const int boxW = std::max(28, static_cast<int>(std::round(static_cast<float>(boxH) * (58.0f / 69.0f))));
             const int bx = static_cast<int>(std::round(gx)) - boxW / 2;
-            const int gy = by - boxH - std::max(6, tilePx / 4) + static_cast<int>(std::round(bob));
-            const int pulseR = boxW / 2 + 8 + static_cast<int>(std::round(std::sin(nowSeconds * 3.0f) * 3.0f));
-            canvas.fillCircle(static_cast<float>(bx + boxW / 2), static_cast<float>(by - tilePx / 4),
-                              static_cast<float>(pulseR), ui::rgba(250, 204, 21, 56));
-            canvas.fillRect({bx + 2, gy + boxH - 2, boxW - 4, 6}, ui::rgba(0, 0, 0, 120), 3);
-            // Box body (rich crimson with dark outline)
-            canvas.fillRect({bx, gy + boxH / 4, boxW, boxH - boxH / 4}, ui::rgba(176, 28, 52), 4);
-            canvas.strokeRect({bx, gy + boxH / 4, boxW, boxH - boxH / 4}, ui::rgba(250, 204, 21, 180), 1, 4);
-            // Lid
-            const ui::Rect lid{bx - 2, gy, boxW + 4, std::max(8, boxH / 3)};
-            canvas.fillRect(lid, ui::rgba(210, 42, 68), 3);
-            canvas.strokeRect(lid, ui::rgba(255, 224, 130, 210), 1, 3);
-            // Satin gold vertical + horizontal ribbon
-            const int ribW = std::max(4, boxW / 6);
-            canvas.fillRect({bx + (boxW - ribW) / 2, gy, ribW, boxH}, ui::rgba(250, 204, 21));
-            canvas.fillRect({bx, gy + boxH / 2, boxW, std::max(3, ribW - 1)}, ui::rgba(250, 204, 21));
-            // Twin bow loops
-            const int bowY = gy - std::max(3, tilePx / 10);
-            const float bowR = std::max(3.5f, static_cast<float>(tilePx) * 0.12f);
-            canvas.fillCircle(static_cast<float>(bx + boxW / 2) - bowR * 0.9f, static_cast<float>(bowY), bowR, ui::rgba(252, 211, 77));
-            canvas.fillCircle(static_cast<float>(bx + boxW / 2) + bowR * 0.9f, static_cast<float>(bowY), bowR, ui::rgba(252, 211, 77));
-            canvas.fillCircle(static_cast<float>(bx + boxW / 2), static_cast<float>(bowY + 1), bowR * 0.55f, ui::rgba(217, 119, 6));
+            const int footY = by - std::max(4, tilePx / 6);
+            const int gy = footY - boxH + static_cast<int>(std::round(bob));
+            const int pulseR = boxW / 2 + 10 + static_cast<int>(std::round(std::sin(nowSeconds * 3.0f) * 3.0f));
+            canvas.fillCircle(static_cast<float>(bx + boxW / 2), static_cast<float>(footY - boxH / 3),
+                              static_cast<float>(pulseR), ui::rgba(250, 204, 21, 48));
+            canvas.fillRect({bx + boxW / 8, footY - 4, (boxW * 3) / 4, 8}, ui::rgba(0, 0, 0, 128), 4);
+            LoftRenderer::drawGiftBoxSprite(canvas, {bx, gy, boxW, boxH});
             // Multi-gift counter badge
             if (pendingGiftCount > 1) {
                 const int cr = std::max(10, tilePx / 4);
-                const int ccx = bx + boxW + 2;
-                const int ccy = gy - 2;
+                const int ccx = bx + boxW - 2;
+                const int ccy = gy + 4;
                 canvas.fillCircle(static_cast<float>(ccx), static_cast<float>(ccy), static_cast<float>(cr), ui::rgba(250, 204, 21));
                 canvas.fillCircle(static_cast<float>(ccx), static_cast<float>(ccy), static_cast<float>(cr - 2), ui::rgba(153, 27, 27));
                 const std::string cnt = std::to_string(pendingGiftCount);
@@ -4635,5 +4620,22 @@ std::string studioSprite(const std::string& id, int rot, bool& flip) {
 const ui::Image* studioOriginal(const std::string& key) { return getEmbeddedSprite(key); }
 bool studioEmissive(const std::string& id) { return furnitureSecondaryIsEmissive(id); }
 #endif
+
+void LoftRenderer::drawGiftBoxSprite(ui::Canvas& canvas, ui::Rect dst) {
+    if (dst.w <= 0 || dst.h <= 0) return;
+    if (const ui::Image* spr = getEmbeddedSprite("gift_box")) {
+        if (spr->w > 0 && spr->h > 0) {
+            const float sc = std::min(static_cast<float>(dst.w) / static_cast<float>(spr->w),
+                                      static_cast<float>(dst.h) / static_cast<float>(spr->h));
+            const int dw = std::max(1, static_cast<int>(std::round(static_cast<float>(spr->w) * sc)));
+            const int dh = std::max(1, static_cast<int>(std::round(static_cast<float>(spr->h) * sc)));
+            const ui::Rect fit{dst.x + (dst.w - dw) / 2, dst.y + (dst.h - dh) / 2, dw, dh};
+            drawScaledImage(canvas, *spr, fit, 255, false);
+            return;
+        }
+    }
+    canvas.fillRect(dst, ui::rgba(176, 28, 52), 4);
+    canvas.strokeRect(dst, ui::rgba(250, 204, 21, 210), 1, 4);
+}
 
 } // namespace xc::loft

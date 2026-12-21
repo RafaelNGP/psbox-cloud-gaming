@@ -126,6 +126,9 @@ public:
                                        float nowSeconds,
                                        ui::Color primaryColor = 0,
                                        ui::Color secondaryColor = 0);
+
+    // Pixel-art Gift Box sprite baked from assets/loft/sprites/furniture/gift_box.png
+    static void drawGiftBoxSprite(ui::Canvas& canvas, ui::Rect dst);
 };
 
 } // namespace xc::loft

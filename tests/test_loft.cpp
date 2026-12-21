@@ -10693,6 +10693,7 @@ void testLoftSoloDoorstepGifts() {
     screen->onlineWriter = [&](json::Value req) -> json::Value {
         if (!req.has("giftClaim")) return {};
         ++claimCalls;
+        const int gid = static_cast<int>(req["giftClaim"]["giftId"].asInt(0));
         if (returnFullOnce) {
             returnFullOnce = false;
             auto err = json::Value::object();
@@ -10702,25 +10703,64 @@ void testLoftSoloDoorstepGifts() {
         auto snap = json::Value::object();
         snap.set("gold", 150);
         snap.set("placements", json::Value::array());
-        snap.set("inventory", json::Value::object());
+        auto inv = json::Value::object();
+        if (gid >= 102) inv.set("sofa_beige", 1);
+        if (gid >= 103) inv.set("tcg_booster_pack", 2);
+        snap.set("inventory", std::move(inv));
         snap.set("collection", json::Value::object());
         snap.set("decks", json::Value::array());
-        snap.set("revision", 2);
+        snap.set("revision", 1 + claimCalls);
         auto rem = json::Value::array();
-        auto g2 = json::Value::object();
-        g2.set("id", 102);
-        g2.set("campaignId", "c2");
-        g2.set("sender", "Equipe PSBox");
-        g2.set("kind", "furniture");
-        g2.set("itemKey", "sofa_beige");
-        g2.set("amount", 1);
-        g2.set("message", "Segundo presente");
-        rem.push(std::move(g2));
+        auto rew = json::Value::object();
+        if (gid == 101) {
+            rew.set("kind", "gold");
+            rew.set("gold", 50);
+            auto g2 = json::Value::object();
+            g2.set("id", 102); g2.set("campaignId", "c2"); g2.set("sender", "Equipe PSBox");
+            g2.set("kind", "furniture"); g2.set("itemKey", "sofa_beige"); g2.set("amount", 1);
+            g2.set("message", "Segundo presente");
+            rem.push(std::move(g2));
+            auto g3 = json::Value::object();
+            g3.set("id", 103); g3.set("campaignId", "c3"); g3.set("sender", "Equipe PSBox");
+            g3.set("kind", "booster"); g3.set("itemKey", ""); g3.set("amount", 2);
+            g3.set("message", "Boosters fechados!");
+            rem.push(std::move(g3));
+            auto g4 = json::Value::object();
+            g4.set("id", 104); g4.set("campaignId", "c4"); g4.set("sender", "Equipe PSBox");
+            g4.set("kind", "card"); g4.set("itemKey", "s01_001@foil"); g4.set("amount", 1);
+            g4.set("message", "Carta especial!");
+            rem.push(std::move(g4));
+        } else if (gid == 102) {
+            rew.set("kind", "furniture");
+            rew.set("item", "sofa_beige");
+            rew.set("amount", 1);
+            auto g3 = json::Value::object();
+            g3.set("id", 103); g3.set("campaignId", "c3"); g3.set("sender", "Equipe PSBox");
+            g3.set("kind", "booster"); g3.set("itemKey", ""); g3.set("amount", 2);
+            g3.set("message", "Boosters fechados!");
+            rem.push(std::move(g3));
+            auto g4 = json::Value::object();
+            g4.set("id", 104); g4.set("campaignId", "c4"); g4.set("sender", "Equipe PSBox");
+            g4.set("kind", "card"); g4.set("itemKey", "s01_001@foil"); g4.set("amount", 1);
+            g4.set("message", "Carta especial!");
+            rem.push(std::move(g4));
+        } else if (gid == 103) {
+            rew.set("kind", "booster");
+            rew.set("item", "tcg_booster_pack");
+            rew.set("packs", 2);
+            rew.set("amount", 2);
+            auto g4 = json::Value::object();
+            g4.set("id", 104); g4.set("campaignId", "c4"); g4.set("sender", "Equipe PSBox");
+            g4.set("kind", "card"); g4.set("itemKey", "s01_001@foil"); g4.set("amount", 1);
+            g4.set("message", "Carta especial!");
+            rem.push(std::move(g4));
+        } else {
+            rew.set("kind", "card");
+            rew.set("card", "s01_001@foil");
+            rew.set("amount", 1);
+        }
         snap.set("pendingGifts", std::move(rem));
 
-        auto rew = json::Value::object();
-        rew.set("kind", "gold");
-        rew.set("gold", 50);
         auto rep = json::Value::object();
         rep.set("ok", true);
         rep.set("alreadyClaimed", false);
@@ -10738,27 +10778,29 @@ void testLoftSoloDoorstepGifts() {
     snap.set("revision", 1);
     auto pending = json::Value::array();
     auto g1 = json::Value::object();
-    g1.set("id", 101);
-    g1.set("campaignId", "c1");
-    g1.set("sender", "Equipe PSBox");
-    g1.set("kind", "gold");
-    g1.set("itemKey", "");
-    g1.set("amount", 50);
+    g1.set("id", 101); g1.set("campaignId", "c1"); g1.set("sender", "Equipe PSBox");
+    g1.set("kind", "gold"); g1.set("itemKey", ""); g1.set("amount", 50);
     g1.set("message", "Obrigado!");
     pending.push(std::move(g1));
     auto g2 = json::Value::object();
-    g2.set("id", 102);
-    g2.set("campaignId", "c2");
-    g2.set("sender", "Equipe PSBox");
-    g2.set("kind", "furniture");
-    g2.set("itemKey", "sofa_beige");
-    g2.set("amount", 1);
+    g2.set("id", 102); g2.set("campaignId", "c2"); g2.set("sender", "Equipe PSBox");
+    g2.set("kind", "furniture"); g2.set("itemKey", "sofa_beige"); g2.set("amount", 1);
     g2.set("message", "Segundo presente");
     pending.push(std::move(g2));
+    auto g3 = json::Value::object();
+    g3.set("id", 103); g3.set("campaignId", "c3"); g3.set("sender", "Equipe PSBox");
+    g3.set("kind", "booster"); g3.set("itemKey", ""); g3.set("amount", 2);
+    g3.set("message", "Boosters fechados!");
+    pending.push(std::move(g3));
+    auto g4 = json::Value::object();
+    g4.set("id", 104); g4.set("campaignId", "c4"); g4.set("sender", "Equipe PSBox");
+    g4.set("kind", "card"); g4.set("itemKey", "s01_001@foil"); g4.set("amount", 1);
+    g4.set("message", "Carta especial!");
+    pending.push(std::move(g4));
     snap.set("pendingGifts", std::move(pending));
     screen->applyOnlineSnapshot(snap);
 
-    CHECK(screen->gifts().pendingCount() == 2);
+    CHECK(screen->gifts().pendingCount() == 4);
     // In solo mode right at the south entrance doorway: box is visible and interactable
     CHECK(screen->gifts().atSoloDoorGift(*screen));
     // In multiplayer room: NEVER shown or interactable
@@ -10767,26 +10809,28 @@ void testLoftSoloDoorstepGifts() {
     screen->setLoftRoomStatus("", false);
     CHECK(screen->gifts().atSoloDoorGift(*screen));
 
-    // Render with doorstep gift box
+    // Render with pixel-art doorstep gift box
     ui::Canvas canvas(1920, 1080);
     screen->render(canvas, 1000);
 
     // First claim hits inventory_full -> gift stays pending
     CHECK(screen->gifts().claimNext(*screen));
     CHECK(claimCalls == 1);
-    CHECK(screen->gifts().pendingCount() == 2);
+    CHECK(screen->gifts().pendingCount() == 4);
     CHECK(!screen->gifts().hasOverlay());
 
-    // Second claim succeeds -> decrements pending count & opens reveal overlay
-    CHECK(screen->gifts().claimNext(*screen));
-    CHECK(claimCalls == 2);
-    CHECK(screen->gifts().pendingCount() == 1);
-    CHECK(screen->gifts().hasOverlay());
-    screen->render(canvas, 1100);
+    // Claim & render all 4 reward kinds (gold, furniture, closed booster, card)
     ui::NavInput back{};
     back.back = true;
-    screen->handleInput(back);
-    CHECK(!screen->gifts().hasOverlay());
+    for (int i = 0; i < 4; ++i) {
+        CHECK(screen->gifts().claimNext(*screen));
+        CHECK(screen->gifts().pendingCount() == 3 - i);
+        CHECK(screen->gifts().hasOverlay());
+        screen->render(canvas, 1100 + i * 50);
+        screen->handleInput(back);
+        CHECK(!screen->gifts().hasOverlay());
+    }
+    CHECK(claimCalls == 5);
 }
 
 void runLoftTests() {

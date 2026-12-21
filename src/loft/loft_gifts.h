@@ -26,18 +26,12 @@ struct PendingGift {
     int64_t createdAt = 0;
 };
 
-struct GiftBoosterPull {
-    std::string cardKey;
-    bool isNew = false;
-};
-
 struct ClaimedGiftReveal {
     PendingGift gift;
     std::string rewardKind;
     int goldAmount = 0;
     std::string itemKey;
     int itemQty = 0;
-    std::vector<GiftBoosterPull> pulls;
     bool alreadyClaimed = false;
 };
 

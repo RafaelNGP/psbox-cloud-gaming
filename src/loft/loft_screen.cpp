@@ -30,6 +30,7 @@
 #include "util/fs.h"
 #include "util/log.h"
 #include "loft/minigames/cards/card_assets.h"
+#include "loft/minigames/tcg/tcg_card_renderer.h"
 #include "loft/online_lobby_kit.h"
 #include "platform/platform.h"
 #include "platform/secondary_display.h"

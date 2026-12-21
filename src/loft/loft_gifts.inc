@@ -211,14 +211,13 @@ bool LoftGifts::claimNext(LoftScreen& s) {
     const auto& rew = reply["reward"];
     rev.rewardKind = rew["kind"].str().empty() ? target.kind : rew["kind"].str();
     rev.goldAmount = static_cast<int>(rew["gold"].asInt(target.kind == "gold" ? target.amount : 0));
-    rev.itemKey = rew["item"].str().empty() ? rew["card"].str() : rew["item"].str();
-    if (rev.itemKey.empty()) rev.itemKey = target.itemKey;
-    rev.itemQty = static_cast<int>(rew["amount"].asInt(target.amount));
-    if (rew["pulls"].isArray()) {
-        for (const auto& p : rew["pulls"].items()) {
-            if (!p.isObject()) continue;
-            rev.pulls.push_back({p["card"].str(), p["new"].asBool(false)});
-        }
+    if (rev.rewardKind == "booster") {
+        rev.itemKey = rew["item"].str().empty() ? std::string("tcg_booster_pack") : rew["item"].str();
+        rev.itemQty = std::max(1, static_cast<int>(rew["packs"].asInt(rew["amount"].asInt(target.amount))));
+    } else {
+        rev.itemKey = rew["item"].str().empty() ? rew["card"].str() : rew["item"].str();
+        if (rev.itemKey.empty()) rev.itemKey = target.itemKey;
+        rev.itemQty = std::max(1, static_cast<int>(rew["amount"].asInt(target.amount)));
     }
 
     if (reply["snapshot"].isObject()) {
@@ -305,22 +304,28 @@ void LoftGifts::renderOverlay(const LoftScreen& /*s*/, ui::Canvas& canvas, const
     // Decorative top ribbon stripe
     canvas.fillRect({L.panel.x + 2, L.panel.y + 2, L.panel.w - 4, L.compact ? 8 : 10}, kCrimson, rad);
 
-    // Header
-    const std::string title = loftText("Presente da Equipe PSBox");
-    const int tSz = L.compact ? 22 : 28;
+    // Header with pixel-art gift box icon
     const int pad = L.compact ? 18 : 28;
-    fonts.bold.drawTruncated(canvas, title, L.panel.x + pad, L.panel.y + (L.compact ? 20 : 28),
-                             tSz, L.panel.w - 2 * pad - (hasMore ? 96 : 0), kGold);
+    const int hIconSz = L.compact ? 38 : 48;
+    const ui::Rect headerIcon{L.panel.x + pad, L.panel.y + (L.compact ? 18 : 24), hIconSz, hIconSz};
+    LoftRenderer::drawGiftBoxSprite(canvas, headerIcon);
+    const int hTextX = headerIcon.x + headerIcon.w + (L.compact ? 12 : 14);
+    const int hAvailW = L.panel.x + L.panel.w - pad - hTextX - (hasMore ? (L.compact ? 96 : 118) : 0);
+
+    const std::string title = loftText("Presente da Equipe PSBox");
+    const int tSz = L.compact ? 21 : 27;
+    fonts.bold.drawTruncated(canvas, title, hTextX, L.panel.y + (L.compact ? 19 : 25),
+                             tSz, std::max(40, hAvailW), kGold);
     if (!reveal_.gift.sender.empty()) {
-        fonts.semibold.drawTruncated(canvas, reveal_.gift.sender, L.panel.x + pad,
-                                     L.panel.y + (L.compact ? 48 : 62), L.compact ? 13 : 15,
-                                     L.panel.w - 2 * pad, kMuted);
+        fonts.semibold.drawTruncated(canvas, reveal_.gift.sender, hTextX,
+                                     L.panel.y + (L.compact ? 45 : 58), L.compact ? 13 : 15,
+                                     std::max(40, hAvailW), kMuted);
     }
     if (hasMore) {
         const std::string badge = loftFormatText("+%1 na porta", std::to_string(pending_.size()));
         const int bfs = L.compact ? 12 : 14;
         const int bw = fonts.bold.measure(badge, bfs) + 20;
-        const ui::Rect br{L.panel.x + L.panel.w - pad - bw, L.panel.y + (L.compact ? 22 : 30), bw, L.compact ? 26 : 30};
+        const ui::Rect br{L.panel.x + L.panel.w - pad - bw, L.panel.y + (L.compact ? 24 : 32), bw, L.compact ? 26 : 30};
         canvas.fillRect(br, ui::rgba(190, 38, 62, 225), br.h / 2);
         canvas.strokeRect(br, kGold, 1, br.h / 2);
         fonts.bold.draw(canvas, badge, br.x + 10, fonts.bold.centeredY(br.y, br.h, bfs), bfs, kIvory);
@@ -338,51 +343,110 @@ void LoftGifts::renderOverlay(const LoftScreen& /*s*/, ui::Canvas& canvas, const
         ly += mfs + 6;
     }
 
-    // Reward showcase box
+    // Graphical reward showcase card (real icon/art for every reward type)
     canvas.fillRect(L.rewardBox, ui::rgba(12, 16, 28, 236), 16);
     canvas.strokeRect(L.rewardBox, ui::withAlpha(kGold, 165), 1, 16);
-    const int rx = L.rewardBox.x + 22;
-    const int rw = L.rewardBox.w - 44;
+    const int innerPad = L.compact ? 16 : 24;
+    const int iconSz = std::clamp(L.rewardBox.h - innerPad * 2, 64, L.compact ? 84 : 112);
+    const ui::Rect iconBox{
+        L.rewardBox.x + innerPad,
+        L.rewardBox.y + (L.rewardBox.h - iconSz) / 2,
+        iconSz,
+        iconSz
+    };
+    const int tx = iconBox.x + iconBox.w + (L.compact ? 16 : 24);
+    const int tw = std::max(40, L.rewardBox.x + L.rewardBox.w - innerPad - tx);
+    const int midY = L.rewardBox.y + L.rewardBox.h / 2;
+    const float animSec = 0.0f;
 
     if (reveal_.rewardKind == "gold") {
+        canvas.fillRect(iconBox, ui::rgba(38, 30, 14, 240), 16);
+        canvas.strokeRect(iconBox, ui::withAlpha(kGold, 190), 2, 16);
         if (const auto* coin = online::loadOnlineUiArt(online::OnlineArtId::IconGoldCoin22)) {
-            canvas.drawImage(*coin, rx, L.rewardBox.y + (L.rewardBox.h - 22) / 2);
+            const int cSz = std::min(iconBox.w - 18, 44);
+            static ui::Image cachedCoinScaled;
+            static int cachedCoinSz = 0;
+            if (cachedCoinSz != cSz || cachedCoinScaled.w <= 0) {
+                cachedCoinScaled = ui::coverResize(*coin, cSz, cSz);
+                cachedCoinSz = cSz;
+            }
+            canvas.drawImage(cachedCoinScaled,
+                             iconBox.x + (iconBox.w - cachedCoinScaled.w) / 2,
+                             iconBox.y + (iconBox.h - cachedCoinScaled.h) / 2);
+        } else {
+            canvas.fillCircle(static_cast<float>(iconBox.x + iconBox.w / 2),
+                              static_cast<float>(iconBox.y + iconBox.h / 2),
+                              static_cast<float>(iconBox.w) * 0.28f, kGold);
         }
         const std::string headline = "+" + giftFormatDots(reveal_.goldAmount) + " PSBox Gold";
-        fonts.bold.drawTruncated(canvas, headline, rx + 36, L.rewardBox.y + L.rewardBox.h / 2 - (L.compact ? 22 : 28),
-                                 L.compact ? 24 : 32, rw - 36, kGold);
-        fonts.semibold.drawTruncated(canvas, loftText("Creditado na sua conta"), rx + 36,
-                                     L.rewardBox.y + L.rewardBox.h / 2 + (L.compact ? 10 : 12),
-                                     L.compact ? 14 : 16, rw - 36, kEmerald);
+        fonts.bold.drawTruncated(canvas, headline, tx, midY - (L.compact ? 22 : 28),
+                                 L.compact ? 24 : 32, tw, kGold);
+        fonts.semibold.drawTruncated(canvas, loftText("Creditado na sua conta"), tx,
+                                     midY + (L.compact ? 10 : 12),
+                                     L.compact ? 14 : 16, tw, kEmerald);
     } else if (reveal_.rewardKind == "furniture") {
+        const auto pos = reveal_.itemKey.find('@');
+        const std::string baseId = (pos == std::string::npos) ? reveal_.itemKey : reveal_.itemKey.substr(0, pos);
+        if (const auto* spec = findFurnitureSpec(baseId)) {
+            LoftRenderer::drawFurnitureThumbnail(canvas, fonts, iconBox, *spec, animSec);
+        } else {
+            canvas.fillRect(iconBox, ui::rgba(22, 28, 44, 240), 14);
+            canvas.strokeRect(iconBox, ui::withAlpha(kGold, 120), 1, 14);
+            LoftRenderer::drawGiftBoxSprite(canvas, {iconBox.x + 10, iconBox.y + 10, iconBox.w - 20, iconBox.h - 20});
+        }
         const std::string name = giftFormatFurnitureDisplay(reveal_.itemKey) +
                                  (reveal_.itemQty > 1 ? (" ×" + std::to_string(reveal_.itemQty)) : "");
-        fonts.bold.drawTruncated(canvas, name, rx, L.rewardBox.y + L.rewardBox.h / 2 - (L.compact ? 22 : 26),
-                                 L.compact ? 22 : 28, rw, kIvory);
-        fonts.semibold.drawTruncated(canvas, loftText("Adicionado ao inventário"), rx,
-                                     L.rewardBox.y + L.rewardBox.h / 2 + (L.compact ? 10 : 12),
-                                     L.compact ? 14 : 16, rw, kEmerald);
+        fonts.bold.drawTruncated(canvas, name, tx, midY - (L.compact ? 22 : 26),
+                                 L.compact ? 22 : 28, tw, kIvory);
+        fonts.semibold.drawTruncated(canvas, loftText("Adicionado ao inventário"), tx,
+                                     midY + (L.compact ? 10 : 12),
+                                     L.compact ? 14 : 16, tw, kEmerald);
     } else if (reveal_.rewardKind == "card") {
+        const auto pos = reveal_.itemKey.find('@');
+        const std::string baseId = (pos == std::string::npos) ? reveal_.itemKey : reveal_.itemKey.substr(0, pos);
+        const std::string suffix = (pos == std::string::npos) ? "" : reveal_.itemKey.substr(pos + 1);
+        const int cardH = std::clamp(L.rewardBox.h - (L.compact ? 18 : 26), 72, L.compact ? 94 : 124);
+        const int cardW = std::max(50, (cardH * 5) / 7);
+        const ui::Rect cardRect{
+            iconBox.x + (iconBox.w - cardW) / 2,
+            L.rewardBox.y + (L.rewardBox.h - cardH) / 2,
+            cardW,
+            cardH
+        };
+        if (const auto* def = tcg::TcgCatalog::shared().findCard(baseId)) {
+            tcg::TcgCardRenderOptions opt{};
+            opt.compact = true;
+            opt.foil = (suffix == "foil");
+            opt.fullArt = (suffix == "fullart");
+            opt.cornerRadius = 6;
+            tcg::drawTcgCard(canvas, fonts, tcg::TcgCatalog::shared(), *def, cardRect, animSec, opt);
+        } else {
+            tcg::drawTcgCardBack(canvas, fonts, cardRect, animSec, true, kGold);
+        }
         const std::string name = giftFormatCardDisplay(reveal_.itemKey) +
                                  (reveal_.itemQty > 1 ? (" ×" + std::to_string(reveal_.itemQty)) : "");
-        fonts.bold.drawTruncated(canvas, name, rx, L.rewardBox.y + L.rewardBox.h / 2 - (L.compact ? 22 : 26),
-                                 L.compact ? 19 : 24, rw, kGold);
-        fonts.semibold.drawTruncated(canvas, loftText("Adicionada à coleção TCG"), rx,
-                                     L.rewardBox.y + L.rewardBox.h / 2 + (L.compact ? 10 : 12),
-                                     L.compact ? 14 : 16, rw, kEmerald);
+        fonts.bold.drawTruncated(canvas, name, tx, midY - (L.compact ? 22 : 26),
+                                 L.compact ? 19 : 24, tw, kGold);
+        fonts.semibold.drawTruncated(canvas, loftText("Adicionada à coleção TCG"), tx,
+                                     midY + (L.compact ? 10 : 12),
+                                     L.compact ? 14 : 16, tw, kEmerald);
     } else {
-        const std::string head = loftFormatText("Booster PSBox TCG ×%1", std::to_string(std::max(1, reveal_.itemQty)));
-        fonts.bold.drawTruncated(canvas, head, rx, L.rewardBox.y + (L.compact ? 12 : 16), L.compact ? 18 : 22, rw, kGold);
-        int py = L.rewardBox.y + (L.compact ? 38 : 48);
-        const int rowH = L.compact ? 20 : 24;
-        const size_t maxRows = static_cast<size_t>(std::max(1, (L.rewardBox.y + L.rewardBox.h - py - 10) / rowH));
-        for (size_t i = 0; i < std::min(maxRows, reveal_.pulls.size()); ++i) {
-            std::string ln = giftFormatCardDisplay(reveal_.pulls[i].cardKey);
-            if (reveal_.pulls[i].isNew) ln += std::string("  ★ ") + loftText("NOVO");
-            fonts.semibold.drawTruncated(canvas, ln, rx, py, L.compact ? 13 : 15, rw,
-                                         reveal_.pulls[i].isNew ? kEmerald : kIvory);
-            py += rowH;
+        if (const auto* boosterSpec = findFurnitureSpec("tcg_booster_pack")) {
+            LoftRenderer::drawFurnitureThumbnail(canvas, fonts, iconBox, *boosterSpec, animSec);
+        } else {
+            canvas.fillRect(iconBox, ui::rgba(24, 34, 72, 240), 14);
+            canvas.strokeRect(iconBox, ui::withAlpha(kGold, 180), 2, 14);
+            LoftRenderer::drawGiftBoxSprite(canvas, {iconBox.x + 12, iconBox.y + 12, iconBox.w - 24, iconBox.h - 24});
         }
+        const int qty = std::max(1, reveal_.itemQty);
+        const std::string head = (qty > 1)
+            ? loftFormatText("Booster PSBox TCG ×%1", std::to_string(qty))
+            : loftText("Booster PSBox TCG");
+        fonts.bold.drawTruncated(canvas, head, tx, midY - (L.compact ? 22 : 26),
+                                 L.compact ? 21 : 27, tw, kGold);
+        fonts.semibold.drawTruncated(canvas, loftText("Adicionado ao inventário · Abra no Inventário do Loft"), tx,
+                                     midY + (L.compact ? 10 : 12),
+                                     L.compact ? 13 : 15, tw, kEmerald);
     }
 
     auto drawBtn = [&](ui::Rect r, const std::string& label, bool focused, bool primary) {
