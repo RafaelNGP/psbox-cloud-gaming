@@ -4,6 +4,7 @@
 #include "loft/minigames/arcade/arcade_media.h"
 #include "loft/loft_renderer.h"
 #include "loft/loft_text.h"
+#include "loft/minigames/cards/card_assets.h"
 #include "loft/minigames/kart/kart_tracks.h"
 #include "platform/platform.h"
 
@@ -1981,22 +1982,19 @@ void drawMatchIndicator(ui::Canvas& canvas, int x, int y, int width, float secon
     }
 }
 
-// Golden casino chip badge drawn beside the green active-match icon for Com apostas Poker tables.
+// Poker chip badge drawn beside the green active-match icon for Com apostas Poker tables.
 void drawStakesChipIndicator(ui::Canvas& canvas, int cx, int cy, int diameter, float seconds) {
     const int bob = int(std::lround(2.0f * std::sin(seconds * 3.14159265f)));
-    const float r = std::max(8.0f, diameter * 0.5f);
+    const int d = std::max(16, diameter);
+    const float r = static_cast<float>(d) * 0.5f;
     const float fx = static_cast<float>(cx);
     const float fy = static_cast<float>(cy + bob);
     canvas.fillCircle(fx + 1.0f, fy + 2.0f, r + 1.0f, ui::rgba(0, 0, 0, 140));
-    canvas.fillCircle(fx, fy, r, ui::rgba(250, 204, 21));
-    canvas.fillCircle(fx, fy, r * 0.72f, ui::rgba(146, 86, 12));
-    canvas.fillCircle(fx, fy, r * 0.48f, ui::rgba(253, 224, 71));
-    // 4 crisp white edge notches
-    const int nsz = std::max(2, int(r * 0.28f));
-    canvas.fillRect({cx - nsz / 2, int(fy - r) + 1, nsz, nsz}, ui::rgba(255, 251, 235));
-    canvas.fillRect({cx - nsz / 2, int(fy + r) - nsz - 1, nsz, nsz}, ui::rgba(255, 251, 235));
-    canvas.fillRect({int(fx - r) + 1, int(fy) - nsz / 2, nsz, nsz}, ui::rgba(255, 251, 235));
-    canvas.fillRect({int(fx + r) - nsz - 1, int(fy) - nsz / 2, nsz, nsz}, ui::rgba(255, 251, 235));
+    const ui::Rect chipRect{cx - d / 2, cy + bob - d / 2, d, d};
+    if (!cards::drawCardSpriteFit(canvas, "poker/chip_red.png", chipRect)) {
+        canvas.fillCircle(fx, fy, r, ui::rgba(190, 32, 40));
+        canvas.strokeCircle(fx, fy, r * 0.78f, 2.0f, ui::rgba(255, 251, 235));
+    }
 }
 
 ui::Rect drawPrivatePokerChipBubble(ui::Canvas& canvas, const ui::Fonts& fonts,
@@ -2006,25 +2004,27 @@ ui::Rect drawPrivatePokerChipBubble(ui::Canvas& canvas, const ui::Fonts& fonts,
     const char* keyTxt = ui::keyLabelForButton(ui::PadButton::Square);
     const int textPx = 18;
     const int padX = 14;
-    const int chipD = 22;
+    const int chipD = 26;
     const int keyBadgeW = kb && fonts.bold.loaded() ? std::max(22, fonts.bold.measure(keyTxt, 13) + 14) : 22;
     const int textW = fonts.semibold.loaded() ? fonts.semibold.measure(label, textPx)
                                               : static_cast<int>(label.size()) * 10;
-    const int pillW = std::clamp(padX * 2 + chipD + 10 + keyBadgeW + 10 + textW, 180, 440);
-    const int pillH = 38;
+    const int pillW = std::clamp(padX * 2 + chipD + 10 + keyBadgeW + 10 + textW, 190, 460);
+    const int pillH = 42;
     const int px = std::clamp(anchorX - pillW / 2, 14, std::max(14, canvas.width() - pillW - 14));
     const int py = std::clamp(anchorTopY - pillH - 10, 84, std::max(84, canvas.height() - pillH - 130));
     const ui::Rect rect{px, py, pillW, pillH};
-    canvas.fillRect({px + 2, py + 4, pillW, pillH}, ui::rgba(0, 0, 0, 125), 12);
-    canvas.fillRect(rect, ui::rgba(36, 26, 12, 236), 12);
-    canvas.strokeRect(rect, ui::rgba(250, 204, 21, 215), 2, 12);
-    // Golden chip icon inside bubble
-    const float chipCx = static_cast<float>(px + padX + chipD / 2);
+    canvas.fillRect({px + 2, py + 4, pillW, pillH}, ui::rgba(0, 0, 0, 125), 14);
+    canvas.fillRect(rect, ui::rgba(36, 26, 12, 238), 14);
+    canvas.strokeRect(rect, ui::rgba(250, 204, 21, 215), 2, 14);
+    // Real Poker chip sprite inside bubble
+    const int chipX = px + padX;
+    const int chipY = py + (pillH - chipD) / 2;
     const float chipCy = static_cast<float>(py + pillH / 2);
-    canvas.fillCircle(chipCx, chipCy, chipD * 0.48f, ui::rgba(250, 204, 21));
-    canvas.fillCircle(chipCx, chipCy, chipD * 0.28f, ui::rgba(146, 86, 12));
+    if (!cards::drawCardSpriteFit(canvas, "poker/chip_red.png", {chipX, chipY, chipD, chipD})) {
+        canvas.fillCircle(static_cast<float>(chipX + chipD / 2), chipCy, chipD * 0.48f, ui::rgba(190, 32, 40));
+    }
     // Action glyph ([Square] / [H])
-    const int badgeX = px + padX + chipD + 8;
+    const int badgeX = chipX + chipD + 8;
     if (fonts.bold.loaded()) {
         if (kb) {
             const ui::Rect kr{badgeX, py + (pillH - 22) / 2, keyBadgeW, 22};

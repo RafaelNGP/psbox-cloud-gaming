@@ -132,6 +132,8 @@ private:
     int buyInChips_ = 1000;
     float stakesPollTimer_ = 0.0f;
     float discoverTimer_ = 0.0f;
+    bool stakesRequestBusy_ = false;
+    uint64_t lastStakesActMs_ = 0;
 
     void request(const std::string&, const char*, int, int = 0);
     bool join(LoftScreen&, const std::string&, int, int);

@@ -133,9 +133,11 @@ void cards::PokerObjects::renderSecondaryChipBanner(const LoftScreen& s, ui::Can
     const ui::Rect bar{24, 82, cw - 48, 62};
     canvas.fillRect(bar, ui::rgba(36, 26, 12, 240), 16);
     canvas.strokeRect(bar, ui::rgba(250, 204, 21, 210), 2, 16);
-    // Golden chip emblem
-    canvas.fillCircle(static_cast<float>(bar.x + 34), static_cast<float>(bar.y + bar.h / 2), 18.0f, ui::rgba(250, 204, 21));
-    canvas.fillCircle(static_cast<float>(bar.x + 34), static_cast<float>(bar.y + bar.h / 2), 12.0f, ui::rgba(146, 86, 12));
+    // Real Poker chip sprite
+    const int chipD = 36;
+    if (!cards::drawCardSpriteFit(canvas, "poker/chip_red.png", {bar.x + 16, bar.y + (bar.h - chipD) / 2, chipD, chipD})) {
+        canvas.fillCircle(static_cast<float>(bar.x + 34), static_cast<float>(bar.y + bar.h / 2), 18.0f, ui::rgba(190, 32, 40));
+    }
     const std::string lbl = loftFormatText("Carteira de Poker: %1 fichas", formatNumberDots(walletChips_));
     fonts.bold.drawTruncated(canvas, lbl, bar.x + 64, fonts.bold.centeredY(bar.y, bar.h, 24), 24, bar.w - 270, ui::rgba(254, 243, 199));
     const ui::Rect btn{bar.x + bar.w - 196, bar.y + 10, 180, 42};
@@ -319,7 +321,13 @@ bool cards::PokerObjects::join(LoftScreen& s, const std::string& key, int role, 
 void cards::PokerObjects::applyStakesReply(LoftScreen& s, const std::string& key, const json::Value& reply) {
     if (!reply.isObject() || reply.has("error") || !reply["game"].isObject()) {
         if (reply.isObject() && reply["error"].isString()) {
-            s.showToast(pokerApiErrorToast(reply["error"].str()));
+            const std::string errCode = reply["error"].str();
+            // Benign rapid double-tap races: silently skip toast and refresh state on next poll.
+            if (errCode == "not_your_turn" || errCode == "hand_not_waiting" || errCode == "stale_action") {
+                stakesPollTimer_ = 10.0f;
+                return;
+            }
+            s.showToast(pokerApiErrorToast(errCode));
         } else {
             s.showToast(loftText("Não foi possível completar a operação no servidor."));
         }
@@ -364,7 +372,9 @@ void cards::PokerObjects::applyStakesReply(LoftScreen& s, const std::string& key
             s.secondaryDirty_ = true;
             return;
         }
-        if (!s.onlineWriter || focusedStakesId_.empty()) return;
+        if (!s.onlineWriter || focusedStakesId_.empty() || stakesRequestBusy_) return;
+        stakesRequestBusy_ = true;
+        struct BusyReset { bool& b; ~BusyReset() { b = false; } } guard{stakesRequestBusy_};
         auto body = json::Value::object();
         body.set("op", "busted_choice");
         body.set("tableId", focusedStakesId_);
@@ -382,7 +392,13 @@ void cards::PokerObjects::applyStakesReply(LoftScreen& s, const std::string& key
 
     const int64_t rev = reply["revision"].asInt(1);
     if (!ui.setCasualView(reply["game"], [this, &s, key](PokerAction a) {
-        if (focusedStakesId_.empty() || !s.onlineWriter) return;
+        if (focusedStakesId_.empty() || !s.onlineWriter || stakesRequestBusy_) return;
+        const uint64_t nowMs = platform::nowMs();
+        if (lastStakesActMs_ != 0 && nowMs >= lastStakesActMs_ && (nowMs - lastStakesActMs_) < 180u) return;
+        if (!tableUi.engine().isWaitingForHuman()) return;
+        lastStakesActMs_ = nowMs;
+        stakesRequestBusy_ = true;
+        struct BusyReset { bool& b; ~BusyReset() { b = false; } } guard{stakesRequestBusy_};
         auto body = json::Value::object();
         body.set("op", "act");
         body.set("tableId", focusedStakesId_);
@@ -820,7 +836,9 @@ void cards::PokerObjects::closeOverlay() {
 }
 
 bool cards::PokerObjects::convertGoldToChips(LoftScreen& s, int goldAmount) {
-    if (!s.onlineAccount_ || !s.onlineWriter || goldAmount <= 0) return false;
+    if (!s.onlineAccount_ || !s.onlineWriter || goldAmount <= 0 || stakesRequestBusy_) return false;
+    stakesRequestBusy_ = true;
+    struct BusyReset { bool& b; ~BusyReset() { b = false; } } guard{stakesRequestBusy_};
     auto body = json::Value::object();
     body.set("op", "buy_chips");
     body.set("gold", goldAmount);
@@ -832,12 +850,16 @@ bool cards::PokerObjects::convertGoldToChips(LoftScreen& s, int goldAmount) {
         return false;
     }
     syncWalletFields(s, rep);
+    const int maxAfter = convertToGold_ ? (walletChips_ / 1000) : std::max(0, s.displayedGold());
+    convertGoldUnits_ = std::clamp(convertGoldUnits_, 1, std::max(1, maxAfter));
     s.showToast(loftFormatText("Convertido: +%1 fichas de Poker!", formatNumberDots(goldAmount * 1000)));
     return true;
 }
 
 bool cards::PokerObjects::redeemChipsToGold(LoftScreen& s, int chipsAmount) {
-    if (!s.onlineAccount_ || !s.onlineWriter || chipsAmount < 1000) return false;
+    if (!s.onlineAccount_ || !s.onlineWriter || chipsAmount < 1000 || stakesRequestBusy_) return false;
+    stakesRequestBusy_ = true;
+    struct BusyReset { bool& b; ~BusyReset() { b = false; } } guard{stakesRequestBusy_};
     auto body = json::Value::object();
     body.set("op", "redeem_chips");
     body.set("chips", chipsAmount);
@@ -849,13 +871,17 @@ bool cards::PokerObjects::redeemChipsToGold(LoftScreen& s, int chipsAmount) {
         return false;
     }
     syncWalletFields(s, rep);
+    const int maxAfter = convertToGold_ ? (walletChips_ / 1000) : std::max(0, s.displayedGold());
+    convertGoldUnits_ = std::clamp(convertGoldUnits_, 1, std::max(1, maxAfter));
     const int goldGot = static_cast<int>(rep["convertedGold"].asInt(chipsAmount / 1000));
     s.showToast(loftFormatText("Resgatado: +%1 PSBox Gold!", formatNumberDots(goldGot)));
     return true;
 }
 
 bool cards::PokerObjects::submitCreateOrJoinStakes(LoftScreen& s) {
-    if (!s.onlineAccount_ || !s.onlineWriter || setupKey_.empty()) return false;
+    if (!s.onlineAccount_ || !s.onlineWriter || setupKey_.empty() || stakesRequestBusy_) return false;
+    stakesRequestBusy_ = true;
+    struct BusyReset { bool& b; ~BusyReset() { b = false; } } guard{stakesRequestBusy_};
     if (buyInChips_ < 1000) {
         s.showToast(loftText("Buy-in mínimo: 1.000 fichas."));
         return false;
@@ -895,7 +921,9 @@ bool cards::PokerObjects::submitCreateOrJoinStakes(LoftScreen& s) {
 }
 
 bool cards::PokerObjects::submitRebuyStakes(LoftScreen& s) {
-    if (!s.onlineAccount_ || !s.onlineWriter || focusedStakesId_.empty()) return false;
+    if (!s.onlineAccount_ || !s.onlineWriter || focusedStakesId_.empty() || stakesRequestBusy_) return false;
+    stakesRequestBusy_ = true;
+    struct BusyReset { bool& b; ~BusyReset() { b = false; } } guard{stakesRequestBusy_};
     if (buyInChips_ < 1000 || buyInChips_ > walletChips_) {
         s.showToast(loftText("Fichas insuficientes na carteira."));
         return false;
@@ -965,8 +993,10 @@ void cards::PokerObjects::handleOverlayInput(LoftScreen& s, const ui::NavInput& 
             } else if (overlayFocus_ == 2) {
                 convertGoldUnits_ = std::max(1, maxGold);
             } else if (overlayFocus_ == 3) {
-                if (convertToGold_) redeemChipsToGold(s, convertGoldUnits_ * 1000);
-                else convertGoldToChips(s, convertGoldUnits_);
+                if (maxGold > 0) {
+                    if (convertToGold_) redeemChipsToGold(s, convertGoldUnits_ * 1000);
+                    else convertGoldToChips(s, convertGoldUnits_);
+                }
             } else if (overlayFocus_ == 4) {
                 closeOverlay();
             }
@@ -1229,8 +1259,10 @@ bool cards::PokerObjects::handleOverlayPointer(LoftScreen& s, int x, int y, bool
         else if (pointInRect(x, y, L.wPlus10)) convertGoldUnits_ = std::min(std::max(1, maxGold), convertGoldUnits_ + 10);
         else if (pointInRect(x, y, L.wMaxBtn)) convertGoldUnits_ = std::max(1, maxGold);
         else if (pointInRect(x, y, L.confirmBtn)) {
-            if (convertToGold_) redeemChipsToGold(s, convertGoldUnits_ * 1000);
-            else convertGoldToChips(s, convertGoldUnits_);
+            if (maxGold > 0) {
+                if (convertToGold_) redeemChipsToGold(s, convertGoldUnits_ * 1000);
+                else convertGoldToChips(s, convertGoldUnits_);
+            }
         } else if (pointInRect(x, y, L.cancelBtn)) {
             closeOverlay();
         }
@@ -1321,15 +1353,8 @@ void cards::PokerObjects::renderOverlay(const LoftScreen& s, ui::Canvas& canvas,
             const ui::Rect pill{r.x + 14, r.y + 14, std::min(pillW, r.w - 28), L.compact ? 28 : 32};
             canvas.fillRect(pill, stakes ? ui::rgba(46, 22, 12, 228) : ui::rgba(8, 38, 28, 228), pill.h / 2);
             canvas.strokeRect(pill, ui::withAlpha(stakes ? kBrightGold : ui::rgba(110, 231, 183), 185), 1, pill.h / 2);
-            if (stakes) {
-                if (const auto* coin = online::loadOnlineUiArt(online::OnlineArtId::IconGoldCoin18)) {
-                    canvas.drawImage(*coin, pill.x + 9, pill.y + (pill.h - 18) / 2);
-                } else {
-                    cards::drawCardSpriteFit(canvas, "poker/chip_red.png", {pill.x + 9, pill.y + (pill.h - 18) / 2, 18, 18});
-                }
-            } else {
-                cards::drawCardSpriteFit(canvas, "poker/chip_green.png", {pill.x + 9, pill.y + (pill.h - 18) / 2, 18, 18});
-            }
+            cards::drawCardSpriteFit(canvas, stakes ? "poker/chip_red.png" : "poker/chip_green.png",
+                                     {pill.x + 9, pill.y + (pill.h - 20) / 2, 20, 20});
             fonts.bold.drawTruncated(canvas, pillTxt, pill.x + 32, fonts.bold.centeredY(pill.y, pill.h, pfs),
                                      pfs, pill.w - 40, stakes ? kBrightGold : kEmeraldText);
 
@@ -1383,8 +1408,18 @@ void cards::PokerObjects::renderOverlay(const LoftScreen& s, ui::Canvas& canvas,
                                  chipPlaque.x + 52, chipPlaque.y + (L.compact ? 25 : 32), L.compact ? 20 : 25,
                                  chipPlaque.w - 64, kEmeraldText);
 
-        fonts.semibold.drawTruncated(canvas, loftText("1 PSBox Gold = 1.000 fichas  ·  Sobras < 1.000 ficam na carteira"),
-                                     contentX, plY + plH + (L.compact ? 6 : 10), L.compact ? 13 : 15, contentW, kMutedCream);
+        const int maxGoldConv = convertToGold_ ? (walletChips_ / 1000) : std::max(0, s.displayedGold());
+        const int effUnits = std::clamp(convertGoldUnits_, 1, std::max(1, maxGoldConv));
+        const int afterGold = convertToGold_ ? (s.displayedGold() + (maxGoldConv > 0 ? effUnits : 0))
+                                             : std::max(0, s.displayedGold() - (maxGoldConv > 0 ? effUnits : 0));
+        const int afterChips = convertToGold_ ? std::max(0, walletChips_ - (maxGoldConv > 0 ? effUnits * 1000 : 0))
+                                              : (walletChips_ + (maxGoldConv > 0 ? effUnits * 1000 : 0));
+        const std::string rateLine = maxGoldConv > 0
+            ? pokerFormat2("Após converter: %1 PSBox Gold  ·  %2 fichas", formatNumberDots(afterGold), formatNumberDots(afterChips))
+            : loftText(convertToGold_ ? "Saldo insuficiente (mín. 1.000 fichas para resgatar)"
+                                      : "Saldo insuficiente de PSBox Gold para converter");
+        fonts.semibold.drawTruncated(canvas, rateLine, contentX, plY + plH + (L.compact ? 6 : 10),
+                                     L.compact ? 13 : 15, contentW, maxGoldConv > 0 ? kEmeraldText : ui::rgba(252, 165, 165));
 
         drawPokerSalonBtn(canvas, fonts, L.tabBuy, loftText("Gold → Fichas"),
                           !convertToGold_ && overlayFocus_ == 0, !convertToGold_, L.compact ? 15 : 18);
@@ -1396,12 +1431,27 @@ void cards::PokerObjects::renderOverlay(const LoftScreen& s, ui::Canvas& canvas,
         canvas.fillRect(L.wQtyBox, ui::rgba(6, 14, 12, 240), 10);
         canvas.strokeRect(L.wQtyBox, overlayFocus_ == 1 ? kBrightGold : ui::withAlpha(kBrass, 140), overlayFocus_ == 1 ? 2 : 1, 10);
         const std::string qty = convertToGold_
-            ? pokerFormat2("%1 fichas → %2 Gold", formatNumberDots(convertGoldUnits_ * 1000), formatNumberDots(convertGoldUnits_))
-            : pokerFormat2("%1 Gold → %2 fichas", formatNumberDots(convertGoldUnits_), formatNumberDots(convertGoldUnits_ * 1000));
-        const int qfs = L.compact ? 14 : 18;
+            ? pokerFormat2("%1  →  %2", formatNumberDots(effUnits * 1000), formatNumberDots(effUnits))
+            : pokerFormat2("%1  →  %2", formatNumberDots(effUnits), formatNumberDots(effUnits * 1000));
+        const int qfs = L.compact ? 16 : 20;
         const int qw = fonts.bold.measure(qty, qfs);
-        fonts.bold.drawTruncated(canvas, qty, L.wQtyBox.x + std::max(8, (L.wQtyBox.w - qw) / 2),
-                                 fonts.bold.centeredY(L.wQtyBox.y, L.wQtyBox.h, qfs), qfs, L.wQtyBox.w - 16, kBrightGold);
+        const int iconSpan = 22;
+        const int totalQtyW = iconSpan + 8 + qw + 8 + iconSpan;
+        const int qStartX = L.wQtyBox.x + std::max(8, (L.wQtyBox.w - totalQtyW) / 2);
+        const int qIconY = L.wQtyBox.y + (L.wQtyBox.h - iconSpan) / 2;
+        const auto* coinIc = online::loadOnlineUiArt(online::OnlineArtId::IconGoldCoin22);
+        if (convertToGold_) {
+            cards::drawCardSpriteFit(canvas, "poker/chip_red.png", {qStartX, qIconY, iconSpan, iconSpan});
+            fonts.bold.drawTruncated(canvas, qty, qStartX + iconSpan + 8,
+                                     fonts.bold.centeredY(L.wQtyBox.y, L.wQtyBox.h, qfs), qfs, std::max(24, L.wQtyBox.w - 84), kBrightGold);
+            if (coinIc) canvas.drawImage(*coinIc, std::min(L.wQtyBox.x + L.wQtyBox.w - iconSpan - 8, qStartX + iconSpan + 8 + qw + 8), qIconY);
+        } else {
+            if (coinIc) canvas.drawImage(*coinIc, qStartX, qIconY);
+            fonts.bold.drawTruncated(canvas, qty, qStartX + iconSpan + 8,
+                                     fonts.bold.centeredY(L.wQtyBox.y, L.wQtyBox.h, qfs), qfs, std::max(24, L.wQtyBox.w - 84), kBrightGold);
+            cards::drawCardSpriteFit(canvas, "poker/chip_red.png",
+                                     {std::min(L.wQtyBox.x + L.wQtyBox.w - iconSpan - 8, qStartX + iconSpan + 8 + qw + 8), qIconY, iconSpan, iconSpan});
+        }
         drawPokerSalonBtn(canvas, fonts, L.wPlus1, "+1", false, false, L.compact ? 14 : 17);
         drawPokerSalonBtn(canvas, fonts, L.wPlus10, "+10", false, false, L.compact ? 14 : 17);
         drawPokerSalonBtn(canvas, fonts, L.wMaxBtn, loftText("Máx"), overlayFocus_ == 2, false, L.compact ? 14 : 17);
@@ -1427,7 +1477,7 @@ void cards::PokerObjects::renderOverlay(const LoftScreen& s, ui::Canvas& canvas,
             }
         }
 
-        drawPokerSalonBtn(canvas, fonts, L.confirmBtn, loftText("Confirmar"), overlayFocus_ == 3, true, L.compact ? 16 : 19);
+        drawPokerSalonBtn(canvas, fonts, L.confirmBtn, loftText("Confirmar"), overlayFocus_ == 3 && maxGoldConv > 0, maxGoldConv > 0, L.compact ? 16 : 19);
         drawPokerSalonBtn(canvas, fonts, L.cancelBtn, loftText("Fechar"), overlayFocus_ == 4, false, L.compact ? 16 : 19);
         return;
     }
