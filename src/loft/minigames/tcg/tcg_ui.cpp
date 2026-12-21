@@ -432,9 +432,35 @@ struct BoosterLayout {
         const auto cr = weeklyCard(slot);
         return {cr.x + cr.w - 62, cr.y + cr.h - 24, 56, 20};
     }
-    ui::Rect revealAllBtn{kW / 2 - 170, 790, 340, 62};
-    ui::Rect buyAgainBtn{kW / 2 - 310, 790, 340, 62};
-    ui::Rect backMenuBtn{kW / 2 + 54, 790, 256, 62};
+    ui::Rect revealAllBtn{kW / 2 - 170, 898, 340, 62};
+    ui::Rect buyAgainBtn{kW / 2 - 310, 898, 340, 62};
+    ui::Rect backMenuBtn{kW / 2 + 54, 898, 256, 62};
+    static ui::Rect heroCardRect() { return {kW / 2 - 170, 196, 340, 488}; }
+    static ui::Rect summaryCardRect(int idx, int n, bool c43) {
+        if (n <= 5) {
+            const int cw = c43 ? 248 : 290;
+            const int ch = c43 ? 356 : 416;
+            const int gap = c43 ? 20 : 34;
+            const int startX = (kW - (n * cw + std::max(0, n - 1) * gap)) / 2;
+            return {startX + idx * (cw + gap), 232, cw, ch};
+        }
+        const int cols = 4;
+        const int cw = c43 ? 200 : 216;
+        const int ch = c43 ? 286 : 308;
+        const int gapX = c43 ? 22 : 28;
+        const int gapY = c43 ? 44 : 52;
+        const int col = idx % cols;
+        const int row = idx / cols;
+        const int rowStart = row * cols;
+        const int rowCount = std::min(cols, std::max(0, n - rowStart));
+        const int startX = (kW - (rowCount * cw + std::max(0, rowCount - 1) * gapX)) / 2;
+        return {startX + col * (cw + gapX), 160 + row * (ch + gapY), cw, ch};
+    }
+    static ui::Rect progressPipRect(int idx, int n) {
+        const int pw = 42, ph = 24, gap = 10;
+        const int totalW = n * pw + std::max(0, n - 1) * gap;
+        return {(kW - totalW) / 2 + idx * (pw + gap), 108, pw, ph};
+    }
 };
 
 static constexpr const char* kOnlineRoomAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -6265,10 +6291,11 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                         if (!revealedCards_[static_cast<size_t>(f)]) {
                             revealedCards_[static_cast<size_t>(f)] = true;
                         } else {
-                            for (int i = 0; i < n; ++i) {
-                                if (!revealedCards_[static_cast<size_t>(i)]) {
-                                    revealedCards_[static_cast<size_t>(i)] = true;
-                                    boosterRevealFocusIdx_ = i;
+                            // Advance to the next unrevealed card face-down (building suspense to the 8th Hit slot!)
+                            for (int step = 1; step <= n; ++step) {
+                                const int nextIdx = (f + step) % n;
+                                if (!revealedCards_[static_cast<size_t>(nextIdx)]) {
+                                    boosterRevealFocusIdx_ = nextIdx;
                                     break;
                                 }
                             }
@@ -8436,23 +8463,41 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
                 fastForwardBoosterAnimations();
                 return true;
             } else if (boosterPhase_ == BoosterPhase::CardReveal) {
-                const int cw = offloadHandToSecondScreen_ ? 248 : 290, ch = offloadHandToSecondScreen_ ? 356 : 416, gap = offloadHandToSecondScreen_ ? 20 : 34;
                 const int n = static_cast<int>(lastPack_.size());
-                const int startX = (kW - (n * cw + std::max(0, n - 1) * gap)) / 2;
-                for (int i = 0; i < n; ++i) {
-                    if (ptIn(x, y, {startX + i * (cw + gap), 232, cw, ch})) {
-                        const bool alreadyRev = revealedCards_[static_cast<size_t>(i)];
-                        boosterRevealFocusIdx_ = i;
-                        if (!alreadyRev) {
-                            revealedCards_[static_cast<size_t>(i)] = true;
+                const bool allRev = std::all_of(revealedCards_.begin(), revealedCards_.end(), [](bool b) { return b; });
+                if (!allRev) {
+                    // Clicking top progress pips jumps straight to that card
+                    for (int i = 0; i < n; ++i) {
+                        if (ptIn(x, y, BoosterLayout::progressPipRect(i, n))) {
+                            boosterRevealFocusIdx_ = i;
+                            return true;
+                        }
+                    }
+                    // Clicking the hero card flips it, or advances to the next unrevealed card
+                    if (ptIn(x, y, BoosterLayout::heroCardRect()) && n > 0) {
+                        const int f = std::clamp(boosterRevealFocusIdx_, 0, n - 1);
+                        if (!revealedCards_[static_cast<size_t>(f)]) {
+                            revealedCards_[static_cast<size_t>(f)] = true;
                         } else {
-                            tryCycleOrOpenZoom();
+                            for (int step = 1; step <= n; ++step) {
+                                const int nextIdx = (f + step) % n;
+                                if (!revealedCards_[static_cast<size_t>(nextIdx)]) {
+                                    boosterRevealFocusIdx_ = nextIdx;
+                                    break;
+                                }
+                            }
                         }
                         return true;
                     }
-                }
-                const bool allRev = std::all_of(revealedCards_.begin(), revealedCards_.end(), [](bool b) { return b; });
-                if (allRev) {
+                    if (ptIn(x, y, BL.revealAllBtn)) { revealAllBoosterCards(); return true; }
+                } else {
+                    for (int i = 0; i < n; ++i) {
+                        if (ptIn(x, y, BoosterLayout::summaryCardRect(i, n, offloadHandToSecondScreen_))) {
+                            boosterRevealFocusIdx_ = i;
+                            tryCycleOrOpenZoom();
+                            return true;
+                        }
+                    }
                     if (boosterReturnToLoft_) {
                         const ui::Rect backLoftBtn{kW / 2 - 190, BL.backMenuBtn.y, 380, BL.backMenuBtn.h};
                         if (ptIn(x, y, backLoftBtn)) {
@@ -8465,8 +8510,6 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
                         if (ptIn(x, y, BL.buyAgainBtn)) { boosterFocusBtn_ = 0; buyAndOpenOneBooster(); return true; }
                         if (ptIn(x, y, BL.backMenuBtn)) { boosterFocusBtn_ = 1; boosterPhase_ = BoosterPhase::Idle; screen_ = TcgScreen::MainMenu; return true; }
                     }
-                } else {
-                    if (ptIn(x, y, BL.revealAllBtn)) { revealAllBoosterCards(); return true; }
                 }
             }
             return true;
@@ -10996,13 +11039,6 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
     const auto& bal = cat.balance();
     BoosterLayout BL{offloadHandToSecondScreen_};
 
-    canvas.fillRect({0, 0, kW, 88}, ui::rgba(10, 16, 30, 235));
-    canvas.fillRect({0, 88, kW, 2}, ui::rgba(250, 204, 21, 100));
-    fonts.bold.draw(canvas, tcgText("LOJA DE BOOSTERS — SET #01: ") + bal.setName, BL.compact43 ? 274 : 54, 26, 28, kGold);
-    const std::string pStr = tcgText("Pacotes Abertos: ") + std::to_string(profile_.packsOpened);
-    const int pw = fonts.semibold.measure(pStr, 17);
-    fonts.semibold.draw(canvas, pStr, (BL.compact43 ? 1646 : kW - 260) - pw, 33, 17, kTextSec);
-
     // Determine inner pack rarity aura color for opening spectacle
     ui::Color packRarityGlow = kGold;
     for (const auto& p : lastPack_) {
@@ -11011,8 +11047,13 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         else if ((p.rarity == TcgRarity::Rare || p.foil) && packRarityGlow == kGold) packRarityGlow = kBorderFocus;
     }
 
-    if (boosterPhase_ == BoosterPhase::Idle || boosterPhase_ == BoosterPhase::PackShake) {
-        const bool shaking = (boosterPhase_ == BoosterPhase::PackShake);
+    if (boosterPhase_ == BoosterPhase::Idle) {
+        canvas.fillRect({0, 0, kW, 88}, ui::rgba(10, 16, 30, 235));
+        canvas.fillRect({0, 88, kW, 2}, ui::rgba(250, 204, 21, 100));
+        fonts.bold.draw(canvas, tcgText("LOJA DE BOOSTERS — SET #01: ") + bal.setName, BL.compact43 ? 274 : 54, 26, 28, kGold);
+        const std::string pStr = tcgText("Pacotes Abertos: ") + std::to_string(profile_.packsOpened);
+        const int pw = fonts.semibold.measure(pStr, 17);
+        fonts.semibold.draw(canvas, pStr, (BL.compact43 ? 1646 : kW - 260) - pw, 33, 17, kTextSec);
 
         // Compute unique collection progress (overall & per-element) for Left Column
         std::set<std::string> uniqueOwned;
@@ -11092,12 +11133,7 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         }
 
         auto pack = BL.packIdle;
-        if (shaking) {
-            pack.x += static_cast<int>(std::sin(boosterAnimSec_ * 68.0f) * 14);
-            pack.y += static_cast<int>(std::cos(boosterAnimSec_ * 56.0f) * 6);
-        } else {
-            pack.y += static_cast<int>(std::sin(nowSec * 2.1f) * 7.0f) - 14;
-        }
+        pack.y += static_cast<int>(std::sin(nowSec * 2.1f) * 7.0f) - 14;
         if (auto image = loadBoosterPackArt(cat, bal.setCode, pack.w, pack.h))
             canvas.drawImage(*image, pack.x, pack.y);
 
@@ -11137,7 +11173,7 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
 
         const auto themeEv = elementVisual(shop.themeElement);
         const ui::Color themeAccent = shop.themeAllElements ? kGold : themeEv.color;
-        const bool anyWeeklyFocused = (!shaking && boosterFocusBtn_ >= 2 && boosterFocusBtn_ < 2 + kWeeklyShopSlotCount);
+        const bool anyWeeklyFocused = (boosterFocusBtn_ >= 2 && boosterFocusBtn_ < 2 + kWeeklyShopSlotCount);
 
         canvas.fillRect(BL.weeklyPanel, ui::rgba(14, 18, 30, 238), 14);
         canvas.fillRect({BL.weeklyPanel.x + 2, BL.weeklyPanel.y + 2, BL.weeklyPanel.w - 4, 54},
@@ -11182,7 +11218,7 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
 
         for (int s = 0; s < kWeeklyShopSlotCount; ++s) {
             const auto& item = shop.items[static_cast<size_t>(s)];
-            const bool slotFocused = (!shaking && boosterFocusBtn_ == 2 + s);
+            const bool slotFocused = (boosterFocusBtn_ == 2 + s);
             const ui::Color rCol = slotRarityColors[s];
             const ui::Rect baseCardR = BL.weeklyCard(s);
             const ui::Rect cardR{baseCardR.x, baseCardR.y - (slotFocused ? 4 : 0), baseCardR.w, baseCardR.h};
@@ -11251,186 +11287,261 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                                      12, BL.weeklyPanel.w - 28, kTextSec);
 
         online::drawOnlinePlaqueButton(canvas, fonts, BL.backBtn, online::OnlineArtId::PlaqueBackSec,
-                                       ui::tr(Str::Back), boosterFocusBtn_ == 1, kBorderFocus, shaking, 17, nowSec);
+                                       ui::tr(Str::Back), boosterFocusBtn_ == 1, kBorderFocus, false, 17, nowSec);
         online::drawOnlinePlaqueButton(canvas, fonts, BL.buyBtn, online::OnlineArtId::PlaqueHeroIdle,
                                        ui::trf(Str::TcgBuyPack, std::to_string(bal.cardsPerPack), fmtDots(bal.boosterPriceGold)),
-                                       boosterFocusBtn_ == 0, kGold, shaking || gold_ < bal.boosterPriceGold, 19, nowSec, true);
+                                       boosterFocusBtn_ == 0, kGold, gold_ < bal.boosterPriceGold, 19, nowSec, true);
         return;
+    }
+
+    // Dedicated Celestial Pack Opening Stage (Pokémon TCG Pocket inspired — NEVER shows Booster Shop!)
+    drawOnlineLobbyBackground(canvas);
+    online::renderAstrolabeStage(canvas, nowSec, kW / 2, 480, online::AstrolabeStageMode::Idle);
+    canvas.fillCircle(static_cast<float>(kW / 2), 452.0f, 340.0f, ui::withAlpha(packRarityGlow, 28));
+
+    if (boosterPhase_ == BoosterPhase::PackShake) {
+        const float t = std::clamp(boosterAnimSec_ / kBoosterShakeSec, 0.0f, 1.0f);
+        const int pw2 = 330, ph2 = 472;
+        const int shakeX = static_cast<int>(std::sin(boosterAnimSec_ * 68.0f) * (10.0f + 8.0f * t));
+        const int shakeY = static_cast<int>(std::cos(boosterAnimSec_ * 56.0f) * 5.0f);
+        const int px = kW / 2 - pw2 / 2 + shakeX;
+        const int py = 236 + shakeY;
+        const int seamY = py + 72;
+
+        canvas.fillCircle(static_cast<float>(kW / 2), static_cast<float>(py + ph2 / 2),
+                          220.0f + t * 90.0f, ui::withAlpha(packRarityGlow, static_cast<uint8_t>(38 + 44 * t)));
+        if (auto packImg = loadBoosterPackArt(cat, bal.setCode, pw2, ph2)) {
+            canvas.drawImage(*packImg, px, py);
+        } else {
+            canvas.fillRect({px, py, pw2, ph2}, ui::rgba(28, 22, 46, 244), 16);
+            canvas.strokeRect({px, py, pw2, ph2}, kGold, 3, 16);
+        }
+        // Shimmering tear-guide laser line sweeping across top crimp
+        const int sweepW = static_cast<int>(static_cast<float>(pw2 + 24) * t);
+        canvas.fillRect({px - 12, seamY - 3, sweepW, 6}, ui::withAlpha(kGold, 210), 3);
+        canvas.fillCircle(static_cast<float>(px - 12 + sweepW), static_cast<float>(seamY), 9.0f, ui::rgba(255, 255, 240, 245));
+        const char* openMsg = tcgText("Abrindo pacote...");
+        fonts.bold.draw(canvas, openMsg, (kW - fonts.bold.measure(openMsg, 24)) / 2, 760, 24, kGold);
     } else if (boosterPhase_ == BoosterPhase::PackOpen) {
         const float t = std::clamp(boosterAnimSec_ / kBoosterOpenSec, 0.0f, 1.0f);
         const float e = easeOutCubic(t);
-        const int pw2 = 308;
-        const int ph2 = 440;
+        const int pw2 = 330, ph2 = 472;
         const int px = kW / 2 - pw2 / 2;
-        const int py = 216;
-        const int crimpH = 68;
+        const int py = 236;
+        const int crimpH = 72;
         const int seamY = py + crimpH;
 
-        // Static center sphere + erupting inner rarity aura & upward light rays!
-        canvas.fillCircle(static_cast<float>(kW / 2), static_cast<float>(py + ph2 / 2),
-                          220.0f, ui::rgba(249, 115, 22, 28));
-        canvas.fillCircle(static_cast<float>(kW / 2), static_cast<float>(seamY + 26),
-                          110.0f + e * 145.0f, ui::withAlpha(packRarityGlow, static_cast<uint8_t>(68 * (1.0f - 0.25f * t))));
-        canvas.fillCircle(static_cast<float>(kW / 2), static_cast<float>(seamY + 12),
-                          64.0f + e * 72.0f, ui::rgba(255, 250, 220, static_cast<uint8_t>(92 * (1.0f - 0.35f * t))));
+        canvas.fillCircle(static_cast<float>(kW / 2), static_cast<float>(seamY + 20),
+                          125.0f + e * 180.0f, ui::withAlpha(packRarityGlow, static_cast<uint8_t>(78 * (1.0f - 0.25f * t))));
+        canvas.fillCircle(static_cast<float>(kW / 2), static_cast<float>(seamY + 8),
+                          70.0f + e * 85.0f, ui::rgba(255, 250, 224, static_cast<uint8_t>(104 * (1.0f - 0.35f * t))));
 
-        // Dramatic upward light beams erupting out of the ripped booster pouch
+        // Dramatic upward light beams erupting from torn booster seam
         for (int ray = -2; ray <= 2; ++ray) {
-            const float rx = static_cast<float>(kW / 2 + ray * 42);
-            const float spread = static_cast<float>(ray) * (88.0f + e * 65.0f);
-            const float topYRay = static_cast<float>(seamY) - (95.0f + e * 155.0f);
-            const uint8_t rayA = static_cast<uint8_t>(std::clamp(44.0f * (1.0f - 0.35f * std::abs(ray)) * (1.0f - 0.35f * t), 0.0f, 60.0f));
-            fillTriangleScan(canvas, rx - 14.0f, static_cast<float>(seamY + 24),
-                             rx + spread - 36.0f, topYRay,
-                             rx + spread + 36.0f, topYRay,
+            const float rx = static_cast<float>(kW / 2 + ray * 46);
+            const float spread = static_cast<float>(ray) * (96.0f + e * 74.0f);
+            const float topYRay = static_cast<float>(seamY) - (110.0f + e * 175.0f);
+            const uint8_t rayA = static_cast<uint8_t>(std::clamp(50.0f * (1.0f - 0.32f * std::abs(ray)) * (1.0f - 0.30f * t), 0.0f, 68.0f));
+            fillTriangleScan(canvas, rx - 15.0f, static_cast<float>(seamY + 24),
+                             rx + spread - 38.0f, topYRay,
+                             rx + spread + 38.0f, topYRay,
                              ui::withAlpha(packRarityGlow, rayA));
         }
 
-        // 5 Cards fanning upward from INSIDE the opened pouch
-        if (t > 0.14f) {
-            const float peekT = easeOutCubic((t - 0.14f) / 0.86f);
-            const int n = static_cast<int>(lastPack_.size());
-            for (int i = 0; i < n; ++i) {
-                const float rel = static_cast<float>(i) - static_cast<float>(n - 1) * 0.5f;
-                const int spreadX = static_cast<int>(std::lround(rel * 34.0f * peekT));
-                const int fanArchY = static_cast<int>(std::abs(rel) * 14.0f * peekT);
-                const int cardY = lerpInt(py + 108, py - 46, peekT) + fanArchY;
-                const auto& rv = rarityVisual(lastPack_[static_cast<size_t>(i)].rarity);
-                drawTcgCardBack(canvas, fonts, {kW / 2 - 98 + spreadX, cardY, 196, 280}, nowSec, i == n / 2, rv.border);
+        // Physical stack rising up from inside the opened pouch
+        if (t > 0.16f) {
+            const float peekT = easeOutCubic((t - 0.16f) / 0.84f);
+            const int cardY = lerpInt(py + 116, py - 52, peekT);
+            for (int depth = 3; depth >= 0; --depth) {
+                drawTcgCardBack(canvas, fonts,
+                                {kW / 2 - 110 + depth * 4, cardY + depth * 3, 220, 314},
+                                nowSec, depth == 0, depth == 0 ? kGold : kBorderMuted);
             }
         }
 
-        // Pouch body slides gently downward while torn top foil crimp blasts upward & drifts right!
-        const int pyBody = py + static_cast<int>(e * 34.0f);
+        // Lower pouch body slides gently down while torn top foil cap lifts off cleanly right-upward
+        const int pyBody = py + static_cast<int>(e * 38.0f);
         auto packImg = loadBoosterPackArt(cat, bal.setCode, pw2, ph2);
         if (packImg) {
             canvas.setClip({px, pyBody + crimpH, pw2, ph2 - crimpH});
             canvas.drawImage(*packImg, px, pyBody);
             canvas.resetClip();
-            // Crisp glowing golden lip on the opened lower pouch edge
-            canvas.fillRect({px + 2, pyBody + crimpH, pw2 - 4, 3}, ui::withAlpha(kGold, 210), 1);
+            canvas.fillRect({px + 2, pyBody + crimpH, pw2 - 4, 3}, ui::withAlpha(kGold, 220), 1);
 
-            const uint8_t topAlpha = static_cast<uint8_t>(std::clamp(255.0f * (1.0f - t * 0.92f), 0.0f, 255.0f));
-            const int topY = py - static_cast<int>(e * 136.0f);
-            const int topX = px + static_cast<int>(e * 38.0f);
+            const uint8_t topAlpha = static_cast<uint8_t>(std::clamp(255.0f * (1.0f - t * 0.90f), 0.0f, 255.0f));
+            const int topY = py - static_cast<int>(e * 150.0f);
+            const int topX = px + static_cast<int>(e * 48.0f);
             canvas.setClip({topX, std::max(0, topY), pw2, crimpH});
             canvas.drawImage(*packImg, topX, topY, topAlpha);
             canvas.resetClip();
-        } else {
-            canvas.fillRect({px, pyBody + crimpH, pw2, ph2 - crimpH}, ui::rgba(28, 22, 42, 240), 14);
-            canvas.strokeRect({px, pyBody + crimpH, pw2, ph2 - crimpH}, kGold, 3, 14);
         }
 
-        // Sweeping energy slash beam + diamond star flare + rising golden foil sparks
-        const float slashFade = std::clamp(1.0f - t * 0.85f, 0.0f, 1.0f);
-        const int slashHalfW = static_cast<int>((pw2 / 2 + 64) * (0.45f + 0.55f * e));
+        // Horizontal foil tear flash + starburst sparks
+        const float slashFade = std::clamp(1.0f - t * 0.82f, 0.0f, 1.0f);
+        const int slashHalfW = static_cast<int>((pw2 / 2 + 78) * (0.45f + 0.55f * e));
         canvas.fillRect({kW / 2 - slashHalfW, seamY - 5, slashHalfW * 2, 10},
-                        ui::withAlpha(packRarityGlow, static_cast<uint8_t>(165 * slashFade)), 5);
+                        ui::withAlpha(packRarityGlow, static_cast<uint8_t>(185 * slashFade)), 5);
         canvas.fillRect({kW / 2 - slashHalfW + 18, seamY - 2, (slashHalfW - 18) * 2, 4},
-                        ui::rgba(255, 255, 255, static_cast<uint8_t>(240 * slashFade)), 2);
-
-        for (int sp = 0; sp < 14; ++sp) {
-            const float ang = (static_cast<float>(sp) / 14.0f) * 6.28318f + 0.25f;
-            const float dist = 24.0f + e * 210.0f;
+                        ui::rgba(255, 255, 255, static_cast<uint8_t>(248 * slashFade)), 2);
+        for (int sp = 0; sp < 16; ++sp) {
+            const float ang = (static_cast<float>(sp) / 16.0f) * 6.28318f + 0.25f;
+            const float dist = 28.0f + e * 235.0f;
             const float sx = static_cast<float>(kW / 2) + std::cos(ang) * dist;
-            const float sy = static_cast<float>(seamY) + std::sin(ang) * dist * 0.52f - e * 28.0f;
-            canvas.fillCircle(sx, sy, 5.5f * (1.0f - 0.55f * t),
+            const float sy = static_cast<float>(seamY) + std::sin(ang) * dist * 0.52f - e * 30.0f;
+            canvas.fillCircle(sx, sy, 5.5f * (1.0f - 0.5f * t),
                               ui::withAlpha((sp % 2 == 0) ? kGold : packRarityGlow, static_cast<uint8_t>(235 * (1.0f - t))));
         }
-
         const char* openMsg = tcgText("Abrindo pacote...");
-        fonts.bold.draw(canvas, openMsg, (kW - fonts.bold.measure(openMsg, 22)) / 2, 742, 22, kGold);
+        fonts.bold.draw(canvas, openMsg, (kW - fonts.bold.measure(openMsg, 24)) / 2, 770, 24, kGold);
     } else if (boosterPhase_ == BoosterPhase::PackDeal) {
         const float t = std::clamp(boosterAnimSec_ / kBoosterDealSec, 0.0f, 1.0f);
-        const int cw = offloadHandToSecondScreen_ ? 248 : 290, ch = offloadHandToSecondScreen_ ? 356 : 416, gap = offloadHandToSecondScreen_ ? 20 : 34;
-        const int n = static_cast<int>(lastPack_.size());
-        const int startX = (kW - (n * cw + std::max(0, n - 1) * gap)) / 2;
-        const int cardY = 232;
+        const float ease = easeOutCubic(t);
+        const ui::Rect hero = BoosterLayout::heroCardRect();
 
-        // Opened pack receding smoothly downward in background
-        if (auto packImg = loadBoosterPackArt(cat, bal.setCode, 308, 440)) {
-            const uint8_t packA = static_cast<uint8_t>(std::clamp(220.0f * (1.0f - easeOutCubic(t)), 0.0f, 220.0f));
+        if (auto packImg = loadBoosterPackArt(cat, bal.setCode, 330, 472)) {
+            const uint8_t packA = static_cast<uint8_t>(std::clamp(220.0f * (1.0f - ease), 0.0f, 220.0f));
             if (packA > 8) {
-                const int py = 250 + static_cast<int>(easeOutCubic(t) * 90.0f);
-                canvas.setClip({kW / 2 - 154, py + 68, 308, 372});
-                canvas.drawImage(*packImg, kW / 2 - 154, py, packA);
+                const int py = 274 + static_cast<int>(ease * 120.0f);
+                canvas.setClip({kW / 2 - 165, py + 72, 330, 400});
+                canvas.drawImage(*packImg, kW / 2 - 165, py, packA);
                 canvas.resetClip();
             }
         }
-
-        // 5 face-down cards arcing smoothly from the opened pouch into their 5 reveal slots
-        const int originX = kW / 2 - cw / 2;
-        const int originY = 204;
-        const float staggerSpan = std::max(0.0f, static_cast<float>(std::max(0, n - 1)) * 0.07f);
-        for (int i = 0; i < n; ++i) {
-            const float delay = static_cast<float>(i) * 0.07f;
-            const float denom = std::max(0.25f, 1.0f - staggerSpan);
-            const float localT = std::clamp((t - delay) / denom, 0.0f, 1.0f);
-            const float ease = easeOutCubic(localT);
-            const int dstX = startX + i * (cw + gap);
-            const int curX = lerpInt(originX, dstX, ease);
-            const int arcLift = static_cast<int>(std::sin(localT * 3.14159265f) * 38.0f);
-            const int curY = lerpInt(originY, cardY, ease) - arcLift;
-            const auto& rv = rarityVisual(lastPack_[static_cast<size_t>(i)].rarity);
-            drawTcgCardBack(canvas, fonts, {curX, curY, cw, ch}, nowSec, true, rv.border);
+        // Physical 8-card stack rising smoothly into the center hero spotlight
+        const int curW = lerpInt(220, hero.w, ease);
+        const int curH = lerpInt(314, hero.h, ease);
+        const int curY = lerpInt(184, hero.y, ease);
+        for (int depth = std::min(4, static_cast<int>(lastPack_.size()) - 1); depth >= 0; --depth) {
+            drawTcgCardBack(canvas, fonts,
+                            {kW / 2 - curW / 2 + depth * 6, curY + depth * 4, curW, curH},
+                            nowSec, depth == 0, depth == 0 ? kGold : kBorderMuted);
         }
     } else {
-        // Card Reveal Theater — 5 large cards across the screen!
-        const int cw = offloadHandToSecondScreen_ ? 248 : 290, ch = offloadHandToSecondScreen_ ? 356 : 416, gap = offloadHandToSecondScreen_ ? 20 : 34;
         const int n = static_cast<int>(lastPack_.size());
-        const int startX = (kW - (n * cw + std::max(0, n - 1) * gap)) / 2;
-        const int cardY = 232;
+        const bool allRev = std::all_of(revealedCards_.begin(), revealedCards_.end(), [](bool b) { return b; });
 
-        const std::string heading = tcgText("SEU BOOSTER — SET #01: ") + bal.setName;
-        fonts.bold.draw(canvas, heading, (kW - fonts.bold.measure(heading, 26)) / 2, 132, 26, kTextPrimary);
-
-        for (int i = 0; i < n; ++i) {
-            const ui::Rect cr{startX + i * (cw + gap), cardY, cw, ch};
-            const auto& pull = lastPack_[static_cast<size_t>(i)];
-            const bool rev = (static_cast<size_t>(i) < revealedCards_.size() && revealedCards_[static_cast<size_t>(i)]);
+        if (!allRev && n > 0) {
+            // Sub-view 4a: Pokémon TCG Pocket Hero Card Stack (one dramatic flip at a time!)
+            const int f = std::clamp(boosterRevealFocusIdx_, 0, n - 1);
+            const auto& pull = lastPack_[static_cast<size_t>(f)];
+            const bool rev = (static_cast<size_t>(f) < revealedCards_.size() && revealedCards_[static_cast<size_t>(f)]);
+            const bool isHitSlot = (n >= 8 && f == n - 1);
             const auto& rv = rarityVisual(pull.rarity);
 
+            // Top progress pips (1..8, Hit slot marked with golden ★)
+            for (int i = 0; i < n; ++i) {
+                const ui::Rect pip = BoosterLayout::progressPipRect(i, n);
+                const bool pRev = (static_cast<size_t>(i) < revealedCards_.size() && revealedCards_[static_cast<size_t>(i)]);
+                const bool pHit = (n >= 8 && i == n - 1);
+                const auto& pRv = rarityVisual(lastPack_[static_cast<size_t>(i)].rarity);
+                const ui::Color fill = pRev ? ui::withAlpha(pRv.border, 220) : (pHit ? ui::rgba(92, 62, 16, 230) : ui::rgba(18, 26, 46, 225));
+                const ui::Color border = (i == f) ? ui::rgba(255, 250, 225) : (pHit ? kGold : (pRev ? pRv.border : kBorderMuted));
+                canvas.fillRect(pip, fill, 8);
+                canvas.strokeRect(pip, border, (i == f) ? 2 : 1, 8);
+                const std::string pLbl = pHit ? "★" : std::to_string(i + 1);
+                fonts.bold.draw(canvas, pLbl, pip.x + (pip.w - fonts.bold.measure(pLbl, 13)) / 2,
+                                fonts.bold.centeredY(pip.y, pip.h, 13), 13,
+                                (pHit || i == f || pRev) ? ui::rgba(255, 252, 235) : kTextSec);
+            }
+
+            const ui::Rect hero = BoosterLayout::heroCardRect();
+            const float pulse = 0.5f + 0.5f * std::sin(nowSec * 4.5f);
+
+            // 3D remaining stack peeking behind the hero card
+            int remainBehind = 0;
+            for (int i = f + 1; i < n; ++i) {
+                if (!revealedCards_[static_cast<size_t>(i)]) ++remainBehind;
+            }
+            for (int d = std::min(4, remainBehind); d >= 1; --d) {
+                drawTcgCardBack(canvas, fonts, {hero.x + d * 7, hero.y + d * 5, hero.w, hero.h},
+                                nowSec, false, ui::rgba(160, 130, 72, 190));
+            }
+
             if (!rev) {
-                const bool cardFoc = (i == boosterRevealFocusIdx_);
-                drawTcgCardBack(canvas, fonts, cr, nowSec, cardFoc, cardFoc ? kGold : rv.border);
-                const char* tap = tcgText("Revelar");
-                fonts.bold.draw(canvas, tap, cr.x + (cr.w - fonts.bold.measure(tap, 16)) / 2, cr.y + cr.h + 16, 16,
-                                cardFoc ? kGold : kTextSec);
-            } else {
-                // Dramatic glow behind Rare / Epic / Legendary / Full-Art / Foil pulls!
-                if (pull.rarity >= TcgRarity::Rare || pull.fullArt || pull.foil) {
-                    const ui::Color aura = pull.fullArt ? kGold : rv.border;
-                    canvas.fillCircle(static_cast<float>(cr.x + cr.w / 2), static_cast<float>(cr.y + cr.h / 2),
-                                      195.0f, ui::withAlpha(aura, 44));
+                if (isHitSlot) {
+                    canvas.fillCircle(static_cast<float>(hero.x + hero.w / 2), static_cast<float>(hero.y + hero.h / 2),
+                                      285.0f + 16.0f * pulse, ui::rgba(250, 204, 21, static_cast<uint8_t>(48 + 38 * pulse)));
+                    const char* hitTxt = tcgText("CARTA HIT GARANTIDA!");
+                    const int hw = fonts.bold.measure(hitTxt, 19) + 40;
+                    const ui::Rect hitBar{kW / 2 - hw / 2, hero.y - 44, hw, 32};
+                    canvas.fillRect(hitBar, ui::rgba(92, 56, 10, 238), 16);
+                    canvas.strokeRect(hitBar, kGold, 2, 16);
+                    fonts.bold.draw(canvas, hitTxt, hitBar.x + 20, fonts.bold.centeredY(hitBar.y, hitBar.h, 19), 19, kGold);
                 }
+                drawTcgCardBack(canvas, fonts, hero, nowSec, true, isHitSlot ? kGold : kBorderFocus);
+                const char* prompt = tcgText("Clique para revelar");
+                fonts.bold.draw(canvas, prompt, (kW - fonts.bold.measure(prompt, 24)) / 2, hero.y + hero.h + 36, 24,
+                                isHitSlot ? kGold : ui::rgba(253, 241, 200));
+            } else {
+                const ui::Color aura = pull.fullArt ? kGold : rv.border;
+                canvas.fillCircle(static_cast<float>(hero.x + hero.w / 2), static_cast<float>(hero.y + hero.h / 2),
+                                  (pull.rarity >= TcgRarity::Epic || pull.fullArt ? 340.0f : 265.0f) + 12.0f * pulse,
+                                  ui::withAlpha(aura, static_cast<uint8_t>(pull.rarity >= TcgRarity::Rare || pull.fullArt || pull.foil ? 68 : 34)));
                 if (const TcgCardDef* def = cat.findCard(pull.cardId)) {
                     TcgCardRenderOptions opt{};
                     opt.foil = pull.foil;
                     opt.fullArt = pull.fullArt;
-                    opt.focused = (i == boosterRevealFocusIdx_) || (pull.rarity >= TcgRarity::Epic || pull.fullArt);
-                    drawTcgCard(canvas, fonts, cat, *def, cr, nowSec, opt);
+                    opt.focused = true;
+                    drawTcgCard(canvas, fonts, cat, *def, hero, nowSec, opt);
                 }
-
-                // Badges above card (NOVO / FULL ART / FOIL)
-                int bx = cr.x;
+                // Badges above revealed hero card
+                int bx = hero.x;
                 auto drawTag = [&](const char* txt, ui::Color bg, ui::Color fg) {
-                    const int tw = fonts.bold.measure(txt, 13) + 16;
-                    canvas.fillRect({bx, cr.y - 34, tw, 24}, bg, 6);
-                    fonts.bold.draw(canvas, txt, bx + 8, fonts.bold.centeredY(cr.y - 34, 24, 13), 13, fg);
-                    bx += tw + 6;
+                    const int tw = fonts.bold.measure(txt, 14) + 20;
+                    canvas.fillRect({bx, hero.y - 38, tw, 28}, bg, 8);
+                    fonts.bold.draw(canvas, txt, bx + 10, fonts.bold.centeredY(hero.y - 38, 28, 14), 14, fg);
+                    bx += tw + 8;
                 };
                 if (pull.isNew)   drawTag(tcgText("NOVO!"), kEmeraldBg, kEmerald);
                 if (pull.fullArt) drawTag(tcgText("FULL ART"), kGoldBg, kGold);
                 if (pull.foil)    drawTag(tcgText("* FOIL"), ui::rgba(56, 189, 248, 56), kBorderFocus);
 
-                const std::string cardLbl = tcgText("Carta ") + std::to_string(i + 1) + " • " + rv.name;
-                fonts.semibold.draw(canvas, cardLbl, cr.x + (cr.w - fonts.semibold.measure(cardLbl, 15)) / 2,
-                                    cr.y + cr.h + 16, 15, rv.border);
+                const std::string cardLbl = tcgText("Carta ") + std::to_string(f + 1) + "/" + std::to_string(n) + " • " + rv.name;
+                fonts.bold.draw(canvas, cardLbl, (kW - fonts.bold.measure(cardLbl, 24)) / 2, hero.y + hero.h + 28, 24, rv.border);
+                const char* nextHint = tcgText("Próxima carta →");
+                fonts.semibold.draw(canvas, nextHint, (kW - fonts.semibold.measure(nextHint, 18)) / 2, hero.y + hero.h + 62, 18, kTextSec);
             }
-        }
 
-        const bool allRev = std::all_of(revealedCards_.begin(), revealedCards_.end(), [](bool b) { return b; });
-        if (allRev) {
+            online::drawOnlinePlaqueButton(canvas, fonts, BL.revealAllBtn, online::OnlineArtId::PlaqueHeroIdle,
+                                           tcgText("Revelar Todas"), true, kGold, false, 18, nowSec, true);
+        } else {
+            // Sub-view 4b: Full 4×2 8-card Summary Gallery (zero overflow!)
+            const std::string heading = tcgText("SEU BOOSTER — SET #01: ") + bal.setName;
+            fonts.bold.draw(canvas, heading, (kW - fonts.bold.measure(heading, 28)) / 2, 92, 28, ui::rgba(253, 241, 200));
+
+            for (int i = 0; i < n; ++i) {
+                const ui::Rect cr = BoosterLayout::summaryCardRect(i, n, offloadHandToSecondScreen_);
+                const auto& pull = lastPack_[static_cast<size_t>(i)];
+                const auto& rv = rarityVisual(pull.rarity);
+                if (pull.rarity >= TcgRarity::Rare || pull.fullArt || pull.foil) {
+                    const ui::Color aura = pull.fullArt ? kGold : rv.border;
+                    canvas.fillCircle(static_cast<float>(cr.x + cr.w / 2), static_cast<float>(cr.y + cr.h / 2),
+                                      static_cast<float>(cr.w) * 0.72f, ui::withAlpha(aura, 46));
+                }
+                if (const TcgCardDef* def = cat.findCard(pull.cardId)) {
+                    TcgCardRenderOptions opt{};
+                    opt.foil = pull.foil;
+                    opt.fullArt = pull.fullArt;
+                    opt.compact = (n > 5);
+                    opt.focused = (i == boosterRevealFocusIdx_) || (pull.rarity >= TcgRarity::Epic || pull.fullArt);
+                    drawTcgCard(canvas, fonts, cat, *def, cr, nowSec, opt);
+                }
+                int bx = cr.x;
+                auto drawTag = [&](const char* txt, ui::Color bg, ui::Color fg) {
+                    const int tw = fonts.bold.measure(txt, 11) + 12;
+                    canvas.fillRect({bx, cr.y - 26, tw, 20}, bg, 5);
+                    fonts.bold.draw(canvas, txt, bx + 6, fonts.bold.centeredY(cr.y - 26, 20, 11), 11, fg);
+                    bx += tw + 5;
+                };
+                if (pull.isNew)   drawTag(tcgText("NOVO!"), kEmeraldBg, kEmerald);
+                if (pull.fullArt) drawTag(tcgText("FULL ART"), kGoldBg, kGold);
+                if (pull.foil)    drawTag(tcgText("* FOIL"), ui::rgba(56, 189, 248, 56), kBorderFocus);
+
+                const std::string cardLbl = rv.name;
+                fonts.semibold.draw(canvas, cardLbl, cr.x + (cr.w - fonts.semibold.measure(cardLbl, 14)) / 2,
+                                    cr.y + cr.h + 8, 14, rv.border);
+            }
+
             if (boosterReturnToLoft_) {
                 const ui::Rect backLoftBtn{kW / 2 - 190, BL.backMenuBtn.y, 380, BL.backMenuBtn.h};
                 online::drawOnlinePlaqueButton(canvas, fonts, backLoftBtn, online::OnlineArtId::PlaqueHeroIdle,
@@ -11442,9 +11553,6 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                 online::drawOnlinePlaqueButton(canvas, fonts, BL.backMenuBtn, online::OnlineArtId::PlaqueBackSec,
                                                tcgText("Voltar ao Menu"), boosterFocusBtn_ == 1, kBorderFocus, false, 17, nowSec);
             }
-        } else {
-            online::drawOnlinePlaqueButton(canvas, fonts, BL.revealAllBtn, online::OnlineArtId::PlaqueHeroIdle,
-                                           tcgText("Revelar Todas"), true, kGold, false, 18, nowSec, true);
         }
     }
 }

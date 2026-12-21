@@ -41,6 +41,8 @@ class LoftGifts {
 public:
     void reset();
     void syncOnlineSnapshot(const json::Value& snapshot);
+    void update(float dt);
+    bool isAnimating() const { return revealOpen_ && revealAnimSec_ < 1.25f; }
     int pendingCount() const { return static_cast<int>(pending_.size()); }
     bool hasOverlay() const { return revealOpen_; }
 
@@ -55,6 +57,7 @@ public:
 private:
     std::vector<PendingGift> pending_;
     bool revealOpen_ = false;
+    float revealAnimSec_ = 0.0f;
     bool claiming_ = false;
     int focusBtn_ = 0; // 0 = Primary (Próximo/Fechar), 1 = Fechar
     ClaimedGiftReveal reveal_{};

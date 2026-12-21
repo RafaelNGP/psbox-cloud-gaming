@@ -130,9 +130,16 @@ bool giftPtIn(int x, int y, ui::Rect r) {
 void LoftGifts::reset() {
     pending_.clear();
     revealOpen_ = false;
+    revealAnimSec_ = 0.0f;
     claiming_ = false;
     focusBtn_ = 0;
     reveal_ = {};
+}
+
+void LoftGifts::update(float dt) {
+    if (revealOpen_ && dt > 0.0f) {
+        revealAnimSec_ = std::min(10.0f, revealAnimSec_ + dt);
+    }
 }
 
 void LoftGifts::syncOnlineSnapshot(const json::Value& snapshot) {
@@ -235,6 +242,7 @@ bool LoftGifts::claimNext(LoftScreen& s) {
 
     reveal_ = std::move(rev);
     revealOpen_ = true;
+    revealAnimSec_ = 0.0f;
     focusBtn_ = 0;
     s.secondaryDirty_ = true;
     return true;
@@ -294,30 +302,95 @@ bool LoftGifts::handleOverlayPointer(LoftScreen& s, int x, int y, bool clicked, 
 void LoftGifts::renderOverlay(const LoftScreen& /*s*/, ui::Canvas& canvas, const ui::Fonts& fonts) const {
     if (!revealOpen_) return;
     const int cw = canvas.width(), ch = canvas.height();
-    canvas.fillRect({0, 0, cw, ch}, ui::rgba(6, 8, 16, 192));
+    canvas.fillRect({0, 0, cw, ch}, ui::rgba(5, 8, 18, 208));
 
     const bool hasMore = !pending_.empty();
     const GiftOverlayLayout L = computeGiftOverlayLayout(cw, ch, hasMore);
     constexpr ui::Color kGold = ui::rgba(250, 204, 21);
+    constexpr ui::Color kBrass = ui::rgba(225, 179, 91);
     constexpr ui::Color kCrimson = ui::rgba(190, 38, 62);
+    constexpr ui::Color kCrimsonLight = ui::rgba(235, 72, 92);
     constexpr ui::Color kIvory = ui::rgba(255, 246, 228);
     constexpr ui::Color kMuted = ui::rgba(203, 213, 225);
     constexpr ui::Color kEmerald = ui::rgba(52, 211, 153);
 
-    const int rad = L.compact ? 18 : 24;
-    canvas.fillRect({L.panel.x, L.panel.y + 10, L.panel.w, L.panel.h}, ui::rgba(0, 0, 0, 180), rad);
-    canvas.fillRect(L.panel, ui::rgba(20, 18, 34, 248), rad);
-    canvas.strokeRect(L.panel, ui::withAlpha(kGold, 220), 2, rad);
-    // Decorative top ribbon stripe
-    canvas.fillRect({L.panel.x + 2, L.panel.y + 2, L.panel.w - 4, L.compact ? 8 : 10}, kCrimson, rad);
+    // Subtle unboxing progress (starts crisp even on static frame 0, animates smoothly live)
+    const float t = (revealAnimSec_ <= 0.0001f) ? 1.0f : std::clamp(revealAnimSec_ / 0.85f, 0.0f, 1.0f);
+    const float invT = 1.0f - t;
+    const float easeOut = 1.0f - invT * invT * invT;
+    const float pulse = 0.5f + 0.5f * std::sin(revealAnimSec_ * 3.8f);
+    const int pcx = L.panel.x + L.panel.w / 2;
+    const int pcy = L.panel.y + L.panel.h / 2;
 
-    // Header with pixel-art gift box icon
+    // Warm celebratory radial spotlight behind the royal gift showcase
+    canvas.fillCircle(static_cast<float>(pcx), static_cast<float>(pcy - 20),
+                      static_cast<float>(std::max(L.panel.w, L.panel.h)) * 0.58f,
+                      ui::rgba(250, 204, 21, static_cast<uint8_t>(26 + 18 * easeOut)));
+    canvas.fillCircle(static_cast<float>(pcx), static_cast<float>(L.rewardBox.y + L.rewardBox.h / 2),
+                      static_cast<float>(L.rewardBox.w) * 0.42f * (0.6f + 0.4f * easeOut),
+                      ui::rgba(255, 224, 130, static_cast<uint8_t>(38 * (1.0f - 0.35f * easeOut))));
+
+    // Decorative orbiting starlight sparkles around the panel
+    for (int sp = 0; sp < 14; ++sp) {
+        const float ang = static_cast<float>(sp) * 0.4488f + revealAnimSec_ * 0.42f;
+        const float rx = static_cast<float>(L.panel.w) * 0.54f + 16.0f * std::sin(revealAnimSec_ * 1.9f + sp);
+        const float ry = static_cast<float>(L.panel.h) * 0.53f;
+        const float sx = static_cast<float>(pcx) + std::cos(ang) * rx;
+        const float sy = static_cast<float>(pcy) + std::sin(ang) * ry;
+        const float sz = (sp % 3 == 0) ? 4.5f : 2.8f;
+        canvas.fillCircle(sx, sy, sz, ui::withAlpha(sp % 2 == 0 ? kGold : kIvory, static_cast<uint8_t>(110 + 95 * pulse)));
+    }
+
+    // Ornate 9-sliced velvet & brass panel frame matching the Loft/TCG Astrolabe Kit
+    const int rad = L.compact ? 18 : 22;
+    canvas.fillRect({L.panel.x + 6, L.panel.y + 12, L.panel.w, L.panel.h}, ui::rgba(0, 0, 0, 190), rad);
+    if (const auto* dockArt = online::loadOnlineUiArt(online::OnlineArtId::PanelSideDock)) {
+        const int c = std::min({64, dockArt->w / 2, dockArt->h / 2, L.panel.w / 2, L.panel.h / 2});
+        const int swMid = dockArt->w - 2 * c;
+        const int shMid = dockArt->h - 2 * c;
+        const int dwMid = L.panel.w - 2 * c;
+        const int dhMid = L.panel.h - 2 * c;
+        LoftRenderer::drawScaledSubImage(canvas, *dockArt, {0, 0, c, c}, {L.panel.x, L.panel.y, c, c});
+        LoftRenderer::drawScaledSubImage(canvas, *dockArt, {dockArt->w - c, 0, c, c}, {L.panel.x + L.panel.w - c, L.panel.y, c, c});
+        LoftRenderer::drawScaledSubImage(canvas, *dockArt, {0, dockArt->h - c, c, c}, {L.panel.x, L.panel.y + L.panel.h - c, c, c});
+        LoftRenderer::drawScaledSubImage(canvas, *dockArt, {dockArt->w - c, dockArt->h - c, c, c}, {L.panel.x + L.panel.w - c, L.panel.y + L.panel.h - c, c, c});
+        if (dwMid > 0) {
+            LoftRenderer::drawScaledSubImage(canvas, *dockArt, {c, 0, swMid, c}, {L.panel.x + c, L.panel.y, dwMid, c});
+            LoftRenderer::drawScaledSubImage(canvas, *dockArt, {c, dockArt->h - c, swMid, c}, {L.panel.x + c, L.panel.y + L.panel.h - c, dwMid, c});
+        }
+        if (dhMid > 0) {
+            LoftRenderer::drawScaledSubImage(canvas, *dockArt, {0, c, c, shMid}, {L.panel.x, L.panel.y + c, c, dhMid});
+            LoftRenderer::drawScaledSubImage(canvas, *dockArt, {dockArt->w - c, c, c, shMid}, {L.panel.x + L.panel.w - c, L.panel.y + c, c, dhMid});
+        }
+        if (dwMid > 0 && dhMid > 0) {
+            LoftRenderer::drawScaledSubImage(canvas, *dockArt, {c, c, swMid, shMid}, {L.panel.x + c, L.panel.y + c, dwMid, dhMid});
+        }
+    } else {
+        canvas.fillRect(L.panel, ui::rgba(14, 20, 38, 250), rad);
+        canvas.strokeRect(L.panel, ui::withAlpha(kBrass, 225), 2, rad);
+    }
+
+    // Crimson & gold ceremonial ribbon bow crowning the top edge of the panel
+    const int bowY = L.panel.y - 2;
+    const int ribH = L.compact ? 6 : 8;
+    canvas.fillRect({L.panel.x + 28, L.panel.y + 3, L.panel.w - 56, ribH}, kCrimson, ribH / 2);
+    canvas.fillRect({L.panel.x + 28, L.panel.y + 3, L.panel.w - 56, 2}, ui::withAlpha(kGold, 200));
+    canvas.fillCircle(static_cast<float>(pcx - 18), static_cast<float>(bowY + 4), 14.0f, kCrimson);
+    canvas.fillCircle(static_cast<float>(pcx + 18), static_cast<float>(bowY + 4), 14.0f, kCrimson);
+    canvas.strokeCircle(static_cast<float>(pcx - 18), static_cast<float>(bowY + 4), 14.0f, 1.8f, kGold);
+    canvas.strokeCircle(static_cast<float>(pcx + 18), static_cast<float>(bowY + 4), 14.0f, 1.8f, kGold);
+    canvas.fillCircle(static_cast<float>(pcx - 19), static_cast<float>(bowY + 1), 6.0f, kCrimsonLight);
+    canvas.fillCircle(static_cast<float>(pcx + 17), static_cast<float>(bowY + 1), 6.0f, kCrimsonLight);
+    canvas.fillCircle(static_cast<float>(pcx), static_cast<float>(bowY + 4), 9.0f, kGold);
+
+    // Header with gently bouncing pixel-art gift box icon
     const int pad = L.compact ? 18 : 28;
-    const int hIconSz = L.compact ? 38 : 48;
-    const ui::Rect headerIcon{L.panel.x + pad, L.panel.y + (L.compact ? 18 : 24), hIconSz, hIconSz};
+    const int bounceDy = static_cast<int>(std::lround(-std::abs(std::sin(revealAnimSec_ * 5.2f)) * (1.0f - easeOut) * 14.0f));
+    const int hIconSz = L.compact ? 42 : 52;
+    const ui::Rect headerIcon{L.panel.x + pad, L.panel.y + (L.compact ? 18 : 24) + bounceDy, hIconSz, hIconSz};
     LoftRenderer::drawGiftBoxSprite(canvas, headerIcon);
-    const int hTextX = headerIcon.x + headerIcon.w + (L.compact ? 12 : 14);
-    const int hAvailW = L.panel.x + L.panel.w - pad - hTextX - (hasMore ? (L.compact ? 96 : 118) : 0);
+    const int hTextX = headerIcon.x + headerIcon.w + (L.compact ? 12 : 16);
+    const int hAvailW = L.panel.x + L.panel.w - pad - hTextX - (hasMore ? (L.compact ? 102 : 126) : 0);
 
     const std::string title = loftText("Presente da Equipe PSBox");
     const int tSz = L.compact ? 21 : 27;
@@ -331,11 +404,11 @@ void LoftGifts::renderOverlay(const LoftScreen& /*s*/, ui::Canvas& canvas, const
     if (hasMore) {
         const std::string badge = loftFormatText("+%1 na porta", std::to_string(pending_.size()));
         const int bfs = L.compact ? 12 : 14;
-        const int bw = fonts.bold.measure(badge, bfs) + 20;
-        const ui::Rect br{L.panel.x + L.panel.w - pad - bw, L.panel.y + (L.compact ? 24 : 32), bw, L.compact ? 26 : 30};
-        canvas.fillRect(br, ui::rgba(190, 38, 62, 225), br.h / 2);
+        const int bw = fonts.bold.measure(badge, bfs) + 22;
+        const ui::Rect br{L.panel.x + L.panel.w - pad - bw, L.panel.y + (L.compact ? 24 : 32), bw, L.compact ? 26 : 32};
+        canvas.fillRect(br, ui::rgba(190, 38, 62, 232), br.h / 2);
         canvas.strokeRect(br, kGold, 1, br.h / 2);
-        fonts.bold.draw(canvas, badge, br.x + 10, fonts.bold.centeredY(br.y, br.h, bfs), bfs, kIvory);
+        fonts.bold.draw(canvas, badge, br.x + 11, fonts.bold.centeredY(br.y, br.h, bfs), bfs, kIvory);
     }
 
     // Custom message box (localized to current client language with clean fallback)
@@ -368,51 +441,56 @@ void LoftGifts::renderOverlay(const LoftScreen& /*s*/, ui::Canvas& canvas, const
         }
         return g.message.empty() ? std::string(loftText("Obrigado por fazer parte do PSBox!")) : g.message;
     };
-    canvas.fillRect(L.msgBox, ui::rgba(32, 28, 48, 225), 14);
-    canvas.strokeRect(L.msgBox, ui::withAlpha(kGold, 110), 1, 14);
+    canvas.fillRect(L.msgBox, ui::rgba(9, 16, 32, 232), 14);
+    canvas.strokeRect(L.msgBox, ui::withAlpha(kBrass, 128), 1, 14);
+    canvas.fillRect({L.msgBox.x + 14, L.msgBox.y + 1, L.msgBox.w - 28, 1}, ui::withAlpha(kGold, 80));
     const std::string msg = lookupGiftMsg(reveal_.gift);
     const int mfs = L.compact ? 15 : 18;
-    const auto lines = wrapGiftText(fonts.semibold, msg, mfs, L.msgBox.w - 32, 3);
+    const auto lines = wrapGiftText(fonts.semibold, msg, mfs, L.msgBox.w - 36, 3);
     int ly = L.msgBox.y + (L.msgBox.h - static_cast<int>(lines.size()) * (mfs + 6)) / 2;
     for (const auto& ln : lines) {
-        fonts.semibold.drawTruncated(canvas, ln, L.msgBox.x + 16, ly, mfs, L.msgBox.w - 32, kIvory);
+        fonts.semibold.drawTruncated(canvas, ln, L.msgBox.x + 18, ly, mfs, L.msgBox.w - 36, kIvory);
         ly += mfs + 6;
     }
 
-    // Graphical reward showcase card (real icon/art for every reward type)
-    canvas.fillRect(L.rewardBox, ui::rgba(12, 16, 28, 236), 16);
-    canvas.strokeRect(L.rewardBox, ui::withAlpha(kGold, 165), 1, 16);
+    // Collector Reward Pedestal with radiant golden burst behind the item art
+    canvas.fillRect(L.rewardBox, ui::rgba(8, 14, 28, 240), 16);
+    canvas.strokeRect(L.rewardBox, ui::withAlpha(kGold, static_cast<uint8_t>(165 + 65 * pulse)), 2, 16);
     const int innerPad = L.compact ? 16 : 24;
-    const int iconSz = std::clamp(L.rewardBox.h - innerPad * 2, 64, L.compact ? 84 : 112);
+    const int iconSz = std::clamp(L.rewardBox.h - innerPad * 2, 70, L.compact ? 90 : 122);
+    const float popScale = (revealAnimSec_ <= 0.0001f) ? 1.0f : (0.78f + 0.22f * easeOut);
+    const int scaledIconSz = std::max(48, static_cast<int>(std::lround(static_cast<float>(iconSz) * popScale)));
+    const int iconCx = L.rewardBox.x + innerPad + iconSz / 2;
+    const int iconCy = L.rewardBox.y + L.rewardBox.h / 2;
+    // Soft radial aura behind the real graphic icon
+    canvas.fillCircle(static_cast<float>(iconCx), static_cast<float>(iconCy),
+                      static_cast<float>(iconSz) * 0.62f,
+                      ui::rgba(250, 204, 21, static_cast<uint8_t>(28 + 26 * pulse)));
+    canvas.fillCircle(static_cast<float>(iconCx), static_cast<float>(iconCy),
+                      static_cast<float>(iconSz) * 0.42f,
+                      ui::rgba(255, 248, 205, static_cast<uint8_t>(30 * easeOut)));
+
     const ui::Rect iconBox{
-        L.rewardBox.x + innerPad,
-        L.rewardBox.y + (L.rewardBox.h - iconSz) / 2,
-        iconSz,
-        iconSz
+        iconCx - scaledIconSz / 2,
+        iconCy - scaledIconSz / 2,
+        scaledIconSz,
+        scaledIconSz
     };
-    const int tx = iconBox.x + iconBox.w + (L.compact ? 16 : 24);
+    const int tx = L.rewardBox.x + innerPad + iconSz + (L.compact ? 16 : 24);
     const int tw = std::max(40, L.rewardBox.x + L.rewardBox.w - innerPad - tx);
     const int midY = L.rewardBox.y + L.rewardBox.h / 2;
-    const float animSec = 0.0f;
+    const float animSec = revealAnimSec_;
 
     if (reveal_.rewardKind == "gold") {
-        canvas.fillRect(iconBox, ui::rgba(38, 30, 14, 240), 16);
-        canvas.strokeRect(iconBox, ui::withAlpha(kGold, 190), 2, 16);
+        canvas.fillRect(iconBox, ui::rgba(42, 30, 12, 242), 18);
+        canvas.strokeRect(iconBox, ui::withAlpha(kGold, 210), 2, 18);
         if (const auto* coin = online::loadOnlineUiArt(online::OnlineArtId::IconGoldCoin22)) {
-            const int cSz = std::min(iconBox.w - 18, 44);
-            static ui::Image cachedCoinScaled;
-            static int cachedCoinSz = 0;
-            if (cachedCoinSz != cSz || cachedCoinScaled.w <= 0) {
-                cachedCoinScaled = ui::coverResize(*coin, cSz, cSz);
-                cachedCoinSz = cSz;
-            }
-            canvas.drawImage(cachedCoinScaled,
-                             iconBox.x + (iconBox.w - cachedCoinScaled.w) / 2,
-                             iconBox.y + (iconBox.h - cachedCoinScaled.h) / 2);
+            const int cSz = std::max(28, iconBox.w - 26);
+            LoftRenderer::drawScaledSubImage(canvas, *coin, {0, 0, coin->w, coin->h},
+                                             {iconBox.x + (iconBox.w - cSz) / 2, iconBox.y + (iconBox.h - cSz) / 2, cSz, cSz});
         } else {
-            canvas.fillCircle(static_cast<float>(iconBox.x + iconBox.w / 2),
-                              static_cast<float>(iconBox.y + iconBox.h / 2),
-                              static_cast<float>(iconBox.w) * 0.28f, kGold);
+            canvas.fillCircle(static_cast<float>(iconCx), static_cast<float>(iconCy),
+                              static_cast<float>(iconBox.w) * 0.30f, kGold);
         }
         const std::string headline = "+" + giftFormatDots(reveal_.goldAmount) + " PSBox Gold";
         fonts.bold.drawTruncated(canvas, headline, tx, midY - (L.compact ? 22 : 28),
@@ -426,8 +504,8 @@ void LoftGifts::renderOverlay(const LoftScreen& /*s*/, ui::Canvas& canvas, const
         if (const auto* spec = findFurnitureSpec(baseId)) {
             LoftRenderer::drawFurnitureThumbnail(canvas, fonts, iconBox, *spec, animSec);
         } else {
-            canvas.fillRect(iconBox, ui::rgba(22, 28, 44, 240), 14);
-            canvas.strokeRect(iconBox, ui::withAlpha(kGold, 120), 1, 14);
+            canvas.fillRect(iconBox, ui::rgba(22, 28, 44, 240), 16);
+            canvas.strokeRect(iconBox, ui::withAlpha(kGold, 150), 1, 16);
             LoftRenderer::drawGiftBoxSprite(canvas, {iconBox.x + 10, iconBox.y + 10, iconBox.w - 20, iconBox.h - 20});
         }
         const std::string name = giftFormatFurnitureDisplay(reveal_.itemKey) +
@@ -441,14 +519,9 @@ void LoftGifts::renderOverlay(const LoftScreen& /*s*/, ui::Canvas& canvas, const
         const auto pos = reveal_.itemKey.find('@');
         const std::string baseId = (pos == std::string::npos) ? reveal_.itemKey : reveal_.itemKey.substr(0, pos);
         const std::string suffix = (pos == std::string::npos) ? "" : reveal_.itemKey.substr(pos + 1);
-        const int cardH = std::clamp(L.rewardBox.h - (L.compact ? 18 : 26), 72, L.compact ? 94 : 124);
+        const int cardH = std::clamp(L.rewardBox.h - (L.compact ? 18 : 26), 72, L.compact ? 96 : 126);
         const int cardW = std::max(50, (cardH * 5) / 7);
-        const ui::Rect cardRect{
-            iconBox.x + (iconBox.w - cardW) / 2,
-            L.rewardBox.y + (L.rewardBox.h - cardH) / 2,
-            cardW,
-            cardH
-        };
+        const ui::Rect cardRect{iconCx - cardW / 2, iconCy - cardH / 2, cardW, cardH};
         if (const auto* def = tcg::TcgCatalog::shared().findCard(baseId)) {
             tcg::TcgCardRenderOptions opt{};
             opt.compact = true;
@@ -470,8 +543,8 @@ void LoftGifts::renderOverlay(const LoftScreen& /*s*/, ui::Canvas& canvas, const
         if (const auto* boosterSpec = findFurnitureSpec("tcg_booster_pack")) {
             LoftRenderer::drawFurnitureThumbnail(canvas, fonts, iconBox, *boosterSpec, animSec);
         } else {
-            canvas.fillRect(iconBox, ui::rgba(24, 34, 72, 240), 14);
-            canvas.strokeRect(iconBox, ui::withAlpha(kGold, 180), 2, 14);
+            canvas.fillRect(iconBox, ui::rgba(24, 34, 72, 240), 16);
+            canvas.strokeRect(iconBox, ui::withAlpha(kGold, 190), 2, 16);
             LoftRenderer::drawGiftBoxSprite(canvas, {iconBox.x + 12, iconBox.y + 12, iconBox.w - 24, iconBox.h - 24});
         }
         const int qty = std::max(1, reveal_.itemQty);
@@ -485,23 +558,17 @@ void LoftGifts::renderOverlay(const LoftScreen& /*s*/, ui::Canvas& canvas, const
                                      L.compact ? 13 : 15, tw, kEmerald);
     }
 
-    auto drawBtn = [&](ui::Rect r, const std::string& label, bool focused, bool primary) {
-        const int br = 12;
-        ui::Color fill = primary
-            ? (focused ? ui::rgba(190, 38, 62, 248) : ui::rgba(130, 26, 44, 232))
-            : (focused ? ui::rgba(58, 48, 86, 245) : ui::rgba(28, 26, 44, 224));
-        canvas.fillRect(r, fill, br);
-        canvas.strokeRect(r, focused ? kGold : ui::withAlpha(kGold, 115), focused ? 2 : 1, br);
-        const int bfs = L.compact ? 16 : 19;
-        const int tw = fonts.bold.measure(label, bfs);
-        fonts.bold.drawTruncated(canvas, label, r.x + std::max(8, (r.w - tw) / 2),
-                                 fonts.bold.centeredY(r.y, r.h, bfs), bfs, r.w - 16, kIvory);
-    };
-
+    // Bespoke sculpted plaque action buttons matching the Loft/TCG visual kit
     if (hasMore) {
-        drawBtn(L.primaryBtn, loftText("Próximo presente"), focusBtn_ == 0, true);
-        drawBtn(L.closeBtn, loftText("Fechar"), focusBtn_ == 1, false);
+        online::drawOnlinePlaqueButton(canvas, fonts, L.primaryBtn, online::OnlineArtId::PlaqueHeroIdle,
+                                       loftText("Próximo presente"), focusBtn_ == 0, kGold, false,
+                                       L.compact ? 15 : 18, revealAnimSec_, focusBtn_ == 0);
+        online::drawOnlinePlaqueButton(canvas, fonts, L.closeBtn, online::OnlineArtId::PlaqueModalCancel,
+                                       loftText("Fechar"), focusBtn_ == 1, kBrass, false,
+                                       L.compact ? 15 : 18, revealAnimSec_);
     } else {
-        drawBtn(L.primaryBtn, loftText("Fechar"), true, true);
+        online::drawOnlinePlaqueButton(canvas, fonts, L.primaryBtn, online::OnlineArtId::PlaqueHeroIdle,
+                                       loftText("Fechar"), true, kGold, false,
+                                       L.compact ? 15 : 18, revealAnimSec_, true);
     }
 }

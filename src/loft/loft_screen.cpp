@@ -4765,6 +4765,7 @@ void LoftScreen::update(uint64_t nowMs) {
         avatar_.standUp();
     tickUnoTable(dt);
     pokerObjects_.tick(*this,dt);
+    gifts_.update(dt);
     if (dt > 0.0f) {
         if (!focusedRoomTvUid_.empty()) {
             constexpr float zoomDurationSec = 0.36f;
@@ -11682,7 +11683,7 @@ uint32_t LoftScreen::recommendedFrameIntervalMs() const {
     if (mode_ == Mode::KartGame) {
         return (kartUi_.screen() == kart::KartScreen::MainMenu && !kartUi_.isGarageOpen()) ? 33 : 16;
     }
-    if (mode_ == Mode::ArcadeGame) return 16; // 60 FPS for arcade
+    if (mode_ == Mode::ArcadeGame || gifts_.isAnimating()) return 16; // 60 FPS for arcade & gift unboxing
     if (mode_ == Mode::DailyWheel &&
         (dailySpinPhase_ == DailySpinPhase::Requesting || dailySpinPhase_ == DailySpinPhase::Spinning)) {
         return 16; // Smooth 60 FPS wheel spin
