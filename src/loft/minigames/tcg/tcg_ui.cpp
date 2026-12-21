@@ -2358,7 +2358,10 @@ struct KeywordExplanation {
 
 KeywordExplanation explainPrimaryKeyword(const TcgCardDef& def, uint32_t extraKw = 0) {
     const uint32_t kw = def.effectiveKeywords() | extraKw;
-    if (kw == 0) return {};
+    const bool hasOnEnterExtra = (def.kind == TcgCardKind::Creature &&
+                                  TcgEngine::isOnEnterEffect(def.effectId) &&
+                                  def.effectId != TcgEffectId::OnEnterAttachFreeEnergy);
+    if (kw == 0 && !hasOnEnterExtra) return {};
     std::string title;
     std::string desc;
     auto add = [&](const char* t, const char* d) {
@@ -2384,6 +2387,10 @@ KeywordExplanation explainPrimaryKeyword(const TcgCardDef& def, uint32_t extraKw
     }
     if (kw & kKwLifesteal) {
         add(tcgText("DRENAR"), tcgText("Ao atacar, restaura o seu PV proporcionalmente ao dano causado."));
+    }
+    if (hasOnEnterExtra) {
+        add(tcgText("AO ENTRAR (+1 ENERGIA)"),
+            tcgText("Exige +1 Energia livre pronta na Reserva além do custo para ativar. Sem ela, entra sem o efeito."));
     }
     return {std::move(title), std::move(desc)};
 }
@@ -5641,7 +5648,13 @@ void TcgUi::beginPlayingHandCard(int handIdx) {
                 }
             }
         }
-        performDuelMove(DuelMove::Summon, handIdx, -1, -2);
+        const bool hadOnEnter = TcgEngine::isOnEnterEffect(def->effectId) &&
+                                def->effectId != TcgEffectId::OnEnterAttachFreeEnergy;
+        const bool canEtb = engine_.canActivateEtbOnSummon(myIdx, handIdx);
+        const std::string summonedName = def->name;
+        if (performDuelMove(DuelMove::Summon, handIdx, -1, -2) && hadOnEnter && !canEtb) {
+            showNotice(summonedName + tcgText(" entrou sem efeito: faltou 1 energia extra pronta!"), 3.4f);
+        }
         clampDuelSelection();
         checkAndAwardDuelResult();
         return;
@@ -12647,6 +12660,21 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                     drawTcgCard(canvas, fonts, cat, *def, r, nowSec, o);
                     if (playable && myTurn) {
                         canvas.strokeRect({r.x - 2, r.y - 2, r.w + 4, r.h + 4}, kEmeraldBd, 2, 13);
+                        if (def->kind == TcgCardKind::Creature && TcgEngine::isOnEnterEffect(def->effectId)) {
+                            const bool etbReady = engine_.canActivateEtbOnSummon(myIdx, topHandIdx);
+                            const bool isRelink = (def->effectId == TcgEffectId::OnEnterAttachFreeEnergy);
+                            const char* badgeLbl = etbReady
+                                ? (isRelink ? tcgText("Religar Energia ATIVO") : tcgText("Efeito Ao Entrar ATIVO (+1 Energ.)"))
+                                : (isRelink ? tcgText("Sem energia na reserva para religar") : tcgText("Sem energia extra: entra SEM efeito!"));
+                            const int bw = fonts.bold.measure(badgeLbl, 13) + 22;
+                            const int bx = std::clamp(r.x + (r.w - bw) / 2, 8, std::max(8, (kExpandedArena ? kW : L.sidebar.x) - bw - 8));
+                            const int by = std::max(8, r.y - 30);
+                            const ui::Rect tag{bx, by, bw, 24};
+                            canvas.fillRect(tag, etbReady ? ui::rgba(14, 62, 42, 242) : ui::rgba(92, 46, 8, 246), 8);
+                            canvas.strokeRect(tag, etbReady ? ui::rgba(52, 211, 153, 245) : ui::rgba(251, 191, 36, 250), 2, 8);
+                            fonts.bold.draw(canvas, badgeLbl, tag.x + 11, fonts.bold.centeredY(tag.y, tag.h, 13), 13,
+                                            etbReady ? ui::rgba(209, 250, 229) : ui::rgba(254, 243, 199));
+                        }
                     }
                 }
             }
@@ -13146,7 +13174,7 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
             const uint32_t dynKw = (selBoardOwner >= 0) ? engine_.effectiveKeywords(selBoardOwner, selBoardSlot) : 0u;
             const uint32_t kwBits = selDef->effectiveKeywords() | dynKw;
             const auto kwInfo = explainPrimaryKeyword(*selDef, dynKw);
-            if (kwBits != 0 && !kwInfo.title.empty() && !kwInfo.desc.empty()) {
+            if (!kwInfo.title.empty() && !kwInfo.desc.empty()) {
                 const int kwW = dsCompact ? 490 : 340;
                 const int kwBodyPx = dsCompact ? 21 : 13;
                 const int kwLineStep = dsCompact ? 27 : 19;
@@ -14893,6 +14921,21 @@ void TcgUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                 opt.foil = inst.foil;
                 opt.fullArt = inst.fullArt;
                 drawTcgCard(canvas, fonts, cat, *def, r, nowSec, opt);
+                if (selected && playable && def->kind == TcgCardKind::Creature && TcgEngine::isOnEnterEffect(def->effectId)) {
+                    const bool etbReady = engine_.canActivateEtbOnSummon(myIdx, i);
+                    const bool isRelink = (def->effectId == TcgEffectId::OnEnterAttachFreeEnergy);
+                    const char* badgeLbl = etbReady
+                        ? (isRelink ? tcgText("Religar Energia ATIVO") : tcgText("Efeito Ao Entrar ATIVO (+1 Energ.)"))
+                        : (isRelink ? tcgText("Sem energia na reserva para religar") : tcgText("Sem energia extra: entra SEM efeito!"));
+                    const int bw = fonts.bold.measure(badgeLbl, 15) + 24;
+                    const int bx = std::clamp(r.x + (r.w - bw) / 2, 16, std::max(16, cw - bw - 16));
+                    const int by = std::max(12, r.y - 34);
+                    const ui::Rect tag{bx, by, bw, 28};
+                    canvas.fillRect(tag, etbReady ? ui::rgba(14, 62, 42, 244) : ui::rgba(92, 46, 8, 248), 9);
+                    canvas.strokeRect(tag, etbReady ? ui::rgba(52, 211, 153, 245) : ui::rgba(251, 191, 36, 250), 2, 9);
+                    fonts.bold.draw(canvas, badgeLbl, tag.x + 12, fonts.bold.centeredY(tag.y, tag.h, 15), 15,
+                                    etbReady ? ui::rgba(209, 250, 229) : ui::rgba(254, 243, 199));
+                }
                 if (isMyTurn && !playable && !selected) {
                     canvas.fillRect(r, ui::rgba(0, 0, 0, 95), 10);
                 }
