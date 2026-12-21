@@ -16,7 +16,7 @@ static ui::Rect unoSecondaryDrawRect(int width, int height) {
 
 static void unoDrawButton(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect rect,
                           bool focused) {
-    const auto label = ui::language() == ui::Language::PortugueseBR ? "Comprar" : loftText("COMPRAR");
+    const auto label = loftContextText("COMPRAR", "Comprar");
     canvas.fillRect(rect, focused ? kGold : ui::rgba(16,18,20), 30);
     canvas.strokeRect(rect, kGold, 3, 30);
     unoCaption(canvas, fonts, rect, label, 34, focused ? ui::rgba(10,16,24) : kTextPrimary);

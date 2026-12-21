@@ -18,6 +18,11 @@ inline const char* findLoftTranslation(std::string_view source) {
     static constexpr Message messages[] = {
 #include "loft/loft_catalog_messages.inc"
     };
+    static_assert([] {
+        for (size_t i = 1; i < std::size(messages); ++i)
+            if (!(messages[i-1].source < messages[i].source)) return false;
+        return true;
+    }(), "Loft catalog must be sorted and unique");
     const auto language = ui::language();
     if (language == ui::Language::PortugueseBR) return nullptr;
     const auto* row = std::lower_bound(std::begin(messages), std::end(messages), source,
@@ -25,6 +30,12 @@ inline const char* findLoftTranslation(std::string_view source) {
     if (row == std::end(messages) || row->source != source) return nullptr;
     const size_t index = language == ui::Language::English ? 0 : static_cast<size_t>(language) - 1;
     return row->translations[index];
+}
+
+// A context key distinguishes homonyms such as a poker check and a furniture table.
+inline const char* loftContextText(const char* key, const char* portuguese) {
+    if (const auto* translated = findLoftTranslation(key)) return translated;
+    return portuguese;
 }
 
 inline const char* loftText(const char* source) {

@@ -24,7 +24,7 @@ public:
     void tick(LoftScreen&,float);
     void disconnect(int);
     bool active(const std::string&) const;
-    std::string prompt(const LoftScreen&) const;
+    std::string prompt(const LoftScreen&, bool& informational) const;
     std::string reservation(const std::string&,int,int) const;
     json::Value message(int) const;
     void receive(LoftScreen&,const json::Value&,int,int64_t);

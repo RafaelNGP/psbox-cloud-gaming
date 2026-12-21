@@ -1985,7 +1985,7 @@ void drawInteractionBalloon(ui::Canvas& canvas,
                             const ui::Fonts& fonts,
                             int anchorX,
                             int anchorTopY,
-                            const std::string& itemName, bool pickup = false) {
+                            const std::string& itemName, bool pickup = false, bool informational = false) {
     if (itemName.empty()) return;
     const bool kb = ui::g_keyboardHints.load();
     const int textPx = 19;
@@ -1996,8 +1996,6 @@ void drawInteractionBalloon(ui::Canvas& canvas,
     const int keyBadgeH = 24;
     const int textW = fonts.semibold.loaded() ? fonts.semibold.measure(itemName, textPx)
                                               : static_cast<int>(itemName.size()) * 11;
-    const bool informational = itemName.starts_with("Reservado por ") ||
-                               itemName == loftText("Volte ao seu lugar");
     const int pillW = informational ? std::min(380, padX * 2 + textW)
                              : std::clamp(padX * 2 + keyBadgeW + 18 + textW, kb ? 136 : 120, kb ? 410 : 380);
     const int pillH = 42;
@@ -3883,7 +3881,7 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
                               const ui::Image* tvFrame, const LoftPeerAvatar* peer,
                               const char* interactionLabel, const PlacedItem* focusedTv,
                               const char* tvChannel, bool canWatch, const std::vector<const PlacedItem*>& playingTables,
-                              const std::vector<const LoftPeerAvatar*>& peers) {
+                              const std::vector<const LoftPeerAvatar*>& peers, bool informational) {
     if (canvas.width() <= 0 || canvas.height() <= 0) return;
 
     canvas.clear(ui::rgba(0x14, 0x18, 0x22));
@@ -4473,7 +4471,7 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
         }
     } else if (showInteraction && !showGrid && interactionLabel) {
         if (*interactionLabel) {
-            drawInteractionBalloon(canvas, fonts, avScreenX, avHeadTopY, interactionLabel);
+            drawInteractionBalloon(canvas, fonts, avScreenX, avHeadTopY, interactionLabel, false, informational);
         }
     } else if (showInteraction && player.isSitting() && !showGrid) {
         if (const auto* seat = map.findPlacedByUid(player.sittingOnUid())) {

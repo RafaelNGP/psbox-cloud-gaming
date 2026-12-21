@@ -3,6 +3,7 @@
 
 #include "loft/minigames/cards/poker_engine.h"
 #include "loft/minigames/bot_names.h"
+#include "loft/loft_text.h"
 
 #include <algorithm>
 #include <array>
@@ -175,7 +176,7 @@ const char* PokerEngine::handCategoryNameEn(HandCategory cat) {
 
 PokerEngine::PokerEngine(uint32_t seed)
     : rngState_(seed != 0u ? seed : kDefaultPokerSeed) {
-    startNewMatch(4, 1000, 10, 20, "Player", nullptr);
+    startNewMatch(4, 1000, 10, 20, loftText("Jogador"), nullptr);
 }
 
 void PokerEngine::reseed(uint32_t seed) {
@@ -209,7 +210,7 @@ void PokerEngine::startNewMatch(int numSeats,
         if (i == 0) {
             sc.type = PokerSeatType::Human;
             sc.playerId = "local_0";
-            sc.displayName = humanName.empty() ? "Player" : humanName;
+            sc.displayName = humanName.empty() ? loftText("Jogador") : humanName;
             if (humanAvatar) {
                 sc.hasAvatarConfig = true;
                 sc.avatarConfig = *humanAvatar;
@@ -468,7 +469,7 @@ void PokerEngine::initializeMatch(const PokerTableConfig& config, bool casual) {
     if (tableConfig_.seats.size() < 2) {
         tableConfig_.seats.resize(2);
         tableConfig_.seats[0].type = PokerSeatType::Human;
-        tableConfig_.seats[0].displayName = "Player";
+        tableConfig_.seats[0].displayName = loftText("Jogador");
         tableConfig_.seats[0].startingChips = tableConfig_.defaultStartingChips;
         tableConfig_.seats[1].type = PokerSeatType::Bot;
         tableConfig_.seats[1].startingChips = tableConfig_.defaultStartingChips;
@@ -497,7 +498,7 @@ void PokerEngine::initializeMatch(const PokerTableConfig& config, bool casual) {
         s.type = sc.type;
         s.playerId = sc.playerId.empty() ? ("seat_" + std::to_string(i)) : sc.playerId;
         s.displayName = sc.displayName.empty()
-                            ? ("Player " + std::to_string(i))
+                            ? loftFormatText("Jogador %1", std::to_string(i))
                             : sc.displayName;
         s.avatarSeed = sc.avatarSeed;
         s.hasAvatarConfig = sc.hasAvatarConfig;

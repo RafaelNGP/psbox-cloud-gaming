@@ -10075,7 +10075,33 @@ void testLoftConcurrentQueueLifecycleStress() {
     std::remove(path.c_str());
 }
 
+static void testCardGameLocalization() {
+    const auto saved = ui::language();
+    const char* wild[] = {"Wild", "Coringa", "Comodín", "Joker", "Joker", "Jolly"};
+    const char* hand[] = {"Hand: ", "Mão: ", "Mano: ", "Main : ", "Hand: ", "Mano: "};
+    static_assert(std::size(wild) == static_cast<size_t>(ui::Language::Count));
+    static_assert(std::size(hand) == std::size(wild));
+    loft::cards::Card card;
+    card.type = loft::cards::CardType::WildChoice;
+    for (size_t i = 0; i < std::size(wild); ++i) {
+        ui::setLanguage(static_cast<ui::Language>(i));
+        CHECK(card.label() == wild[i]);
+        CHECK(std::string(loft::loftText("Mão: ")) == hand[i]);
+        const auto reserved = loft::loftFormatText("Reservado por %1", "Guest %1");
+        CHECK(reserved.find("Guest %1") != std::string::npos);
+        if (ui::language() == ui::Language::PortugueseBR) continue;
+        for (const char* key : {"HISTÓRICO DE JOGADAS", "Mesa (Poker)", "Principal: ", "Lateral ",
+                                "Reservado por %1", "Pagar/Mesa", "COMPRAR", "PULAR", "Inverter",
+                                "Próxima mão  %1s", "Sente-se para jogar.", "Volte ao seu lugar"}) {
+            const auto* translation = loft::findLoftTranslation(key);
+            CHECK(translation && *translation);
+        }
+    }
+    ui::setLanguage(saved);
+}
+
 void runLoftTests() {
+    testCardGameLocalization();
     testLoftSouthEntrance();
     testOnlineLoftProjection();
     testOnlineLoftHardeningAndMinigames();

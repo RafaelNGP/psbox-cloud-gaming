@@ -156,7 +156,7 @@ std::string unoCornerSymbol(const Card& card) {
         case CardType::Skip:         return "X";
         case CardType::Reverse:      return "<>";
         case CardType::DrawTwo:      return "+2";
-        case CardType::WildChoice:   return "W";
+        case CardType::WildChoice:   return loftContextText("Coringa (inicial)", "C");
         case CardType::WildDrawFour: return "+4";
     }
     return card.label();
@@ -307,8 +307,9 @@ void drawDealerPuck(ui::Canvas& canvas,
     if (!drawCardSpriteFit(canvas, "poker/dealer_puck.png", dst, 255)) {
         canvas.fillCircle(static_cast<float>(centerX), static_cast<float>(centerY),
                           static_cast<float>(diameter) * 0.48f, ui::rgba(245, 240, 224));
-        const int dw = fonts.bold.measure("D", 13);
-        fonts.bold.draw(canvas, "D", centerX - dw / 2, fonts.bold.centeredY(dst.y, dst.h, 13),
+        const auto dealer = loftContextText("Distribuidor (inicial)", "D");
+        const int dw = fonts.bold.measure(dealer, 13);
+        fonts.bold.draw(canvas, dealer, centerX - dw / 2, fonts.bold.centeredY(dst.y, dst.h, 13),
                         13, ui::rgba(15, 23, 42));
     }
 }
@@ -377,12 +378,12 @@ void drawStylizedUnoCardFace(ui::Canvas& canvas,
             }
             case CardType::Skip:
                 if (!drawCardSpriteFit(canvas, "um/action_skip.png", iconR, 255)) {
-                    drawShadowedText(canvas, fonts.bold, "SKIP", cx - 20, cy - 10, 18, cornerInk, cornerShadow);
+                    drawShadowedText(canvas, fonts.bold, loftText("PULAR"), cx - 20, cy - 10, 18, cornerInk, cornerShadow);
                 }
                 break;
             case CardType::Reverse:
                 if (!drawCardSpriteFit(canvas, "um/action_reverse.png", iconR, 255)) {
-                    drawShadowedText(canvas, fonts.bold, "REV", cx - 18, cy - 10, 18, cornerInk, cornerShadow);
+                    drawShadowedText(canvas, fonts.bold, loftText("INV"), cx - 18, cy - 10, 18, cornerInk, cornerShadow);
                 }
                 break;
             case CardType::DrawTwo:
@@ -453,8 +454,8 @@ void drawStylizedUnoCardBack(ui::Canvas& canvas,
     canvas.fillRect(inner, ui::rgba(15, 23, 42), std::max(2, rad - 2));
     canvas.strokeRect(inner, ui::rgba(232, 184, 62, 210), 1, std::max(2, rad - 2));
     if (drawContent && box.w >= 52) {
-        const int uw = fonts.bold.measure("UM", 20);
-        fonts.bold.draw(canvas, "UM", box.x + (box.w - uw) / 2, fonts.bold.centeredY(box.y, box.h, 20),
+        const int uw = fonts.bold.measure(loftText("UM"), 20);
+        fonts.bold.draw(canvas, loftText("UM"), box.x + (box.w - uw) / 2, fonts.bold.centeredY(box.y, box.h, 20),
                         20, ui::rgba(250, 204, 21));
     }
 }
@@ -680,14 +681,14 @@ void drawCardMatchResult(ui::Canvas& canvas, const ui::Fonts& fonts, bool poker,
     }
 
     const int x = panel.x + 516;
-    fonts.semibold.draw(canvas, poker ? "POKER" : "UNO", x, panel.y + 63, 22, brass);
+    fonts.semibold.draw(canvas, loftText(poker ? "POKER" : "UM"), x, panel.y + 63, 22, brass);
     fonts.bold.draw(canvas, loftText(won ? "Vitória" : "Derrota"), x, panel.y + 105, 66, accent);
     canvas.fillRect({x, panel.y + 197, 534, 1}, ui::withAlpha(brass, 150));
     if (!winner.empty())
         fonts.semibold.drawTruncated(canvas, std::string(loftText("Vencedor: ")) + winner, x,
                                      panel.y + 225, 28, 534, ink);
     if (gold > 0)
-        fonts.bold.draw(canvas, "+" + std::to_string(gold) + " Gold", x, panel.y + 292, 27, brass);
+        fonts.bold.draw(canvas, loftFormatText("+%1 Gold", std::to_string(gold)), x, panel.y + 292, 27, brass);
     drawDiegeticPromptTrigger(canvas, fonts, cardResultButton(width, height, false),
                               ui::PadButton::Cross, true, loftText("Revanche"), "", true, !exitFocused, brass);
     drawDiegeticPromptTrigger(canvas, fonts, cardResultButton(width, height, true),

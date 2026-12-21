@@ -140,8 +140,8 @@ void LoftScreen::renderRoomPlay(ui::Canvas& canvas) {
     if (p.watch) {
         if (!p.received.px.empty())
             LoftRenderer::drawScaledSubImage(canvas, p.received, {0,0,160,90}, {x-720,90,1440,810});
-        else line("Aguardando o jogador autorizar a visualização…", 495, 31, white);
-        line("Assistindo   ·   Voltar para sair", 950, 26, mint);
+        else line(loftText("Aguardando o jogador autorizar a visualização…"), 495, 31, white);
+        line(loftText("Assistindo   ·   Voltar para sair"), 950, 26, mint);
         return;
     }
 }
@@ -193,8 +193,8 @@ void LoftScreen::captureRoomGame(ui::Canvas& canvas, uint64_t now) {
         p.nextCapture = now + 200;
         p.outgoing = roomPreview('W', canvas.data(), canvas.bufferWidth(), canvas.bufferHeight());
     }
-    const auto hint = ui::formatPromptText(p.allow ? "[Triangulo] Parar de compartilhar" :
-        "[Triangulo] Permitir que o outro jogador veja sua tela e cartas");
+    const auto hint = ui::formatPromptText(p.allow ? loftText("[Triangulo] Parar de compartilhar") :
+        loftText("[Triangulo] Permitir que o outro jogador veja sua tela e cartas"));
     canvas.fillRect({360,80,1200,52}, ui::rgba(12,18,28,235), 14);
     fonts_.bold.draw(canvas,hint,390,91,24,kTextPrimary);
 }

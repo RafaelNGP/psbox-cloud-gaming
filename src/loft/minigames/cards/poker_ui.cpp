@@ -386,6 +386,29 @@ void drawStepperKey(ui::Canvas& c, const ui::Fonts& fonts, ui::Rect r,
 
 namespace {
 
+const char* checkLabel() {
+    return loftContextText("Mesa (Poker)", "Mesa");
+}
+
+// Action tokens are part of the shared table snapshot. Translate only for display.
+std::string actionLabel(std::string_view action) {
+    std::string result;
+    while (!action.empty()) {
+        const auto space = action.find(' ');
+        const auto token = action.substr(0, space);
+        if (!result.empty()) result += ' ';
+        if (token == "Check") result += checkLabel();
+        else if (token == "Fold") result += loftText("Desistir");
+        else if (token == "Call") result += loftText("Pagar");
+        else if (token == "Bet") result += loftText("Apostar");
+        else if (token == "Raise") result += loftText("Aumentar");
+        else result += loftText(std::string(token));
+        if (space == std::string_view::npos) break;
+        action.remove_prefix(space + 1);
+    }
+    return result;
+}
+
 std::string pokerStatusText(const PokerEngine& engine, std::string text = {}) {
     if (text.empty()) text = engine.statusMessage();
     size_t start = 0;
@@ -400,14 +423,22 @@ std::string pokerStatusText(const PokerEngine& engine, std::string text = {}) {
                                " apostou ", " aumentou para ", " venceu o torneio!", " venceu +",
                                " venceu com ", " recebeu aposta nao paga."}) {
         const std::string_view token(prefix);
+        // Older entries may refer to a player who has left this seat.
+        if (!start && token.starts_with(' ')) {
+            const auto pos = text.rfind(token);
+            if (pos == std::string::npos) continue;
+            start = pos;
+        }
         if (!std::string_view(text).substr(start).starts_with(token)) continue;
         text.replace(start, token.size(), loftText(prefix));
         break;
     }
     for (const char* fragment : {" • Blinds ", " (todos desistiram).", "Carta Alta", "Um Par",
-                                 "Dois Pares", "Trinca", "Sequencia", "Quadra"}) {
-        if (const auto pos = text.find(fragment, start); pos != std::string::npos)
+                                 "Dois Pares", "Trinca", "Sequencia", "Quadra", "Royal Flush", "Straight Flush", "Flush", "Full House"}) {
+        if (const auto pos = text.find(fragment, start); pos != std::string::npos) {
             text.replace(pos, std::char_traits<char>::length(fragment), loftText(fragment));
+            break;
+        }
     }
     return text;
 }
@@ -512,7 +543,7 @@ void PokerUi::setBetDrawerOpen(bool open) {
 void PokerUi::startRematchFromCurrentSeats() {
     const auto& seats = engine_.seats();
     const AvatarConfig av = seats.empty() ? AvatarConfig{} : seats[0].avatarConfig;
-    const std::string name = seats.empty() ? "Player" : seats[0].displayName;
+    const std::string name = seats.empty() ? loftText("Jogador") : seats[0].displayName;
     const uint32_t nextSeed = 0x504F4B52u ^
                               static_cast<uint32_t>(engine_.handNumber() * 977u) ^
                               (++rematchCounter_ * 0x9E3779B9u);
@@ -1288,7 +1319,7 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
 
     if (!dualScreen_) {
         const std::string handLabel = std::string(loftText("Mao #")) + std::to_string(engine_.handNumber());
-        const std::string blindLabel = "Blinds  " + formatChips(engine_.currentSmallBlind()) + " / " +
+        const std::string blindLabel = std::string(loftText("Blinds")) + "  " + formatChips(engine_.currentSmallBlind()) + " / " +
                                        formatChips(engine_.currentBigBlind());
         const int summaryWidth = std::max(fonts.bold.measure(handLabel, 24),
                                           fonts.semibold.measure(blindLabel, 17)) + 48;
@@ -1311,7 +1342,7 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
                 loftFormatText("Vez de %1",engine_.seat(engine_.currentSeat()).displayName);
         } else if (engine_.isMatchOver()) {
             title = loftFormatText("%1 venceu!",engine_.seat(engine_.matchWinnerSeat()).displayName);
-        } else title = std::string(loftText("Proxima Mao")) + "  " + std::to_string(nextHandSeconds) + "s";
+        } else title = loftFormatText("Próxima mão  %1s", std::to_string(nextHandSeconds));
         const int width = std::min(620, fonts.bold.measure(title, 34));
         fonts.bold.drawTruncated(canvas,title,center-width/2,25,34,620,kGold);
         if (!spectators.empty()) {
@@ -1395,8 +1426,8 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
             canvas.fillRect(cr, ui::rgba(6, 32, 22, 135), 10);
             canvas.strokeRect(cr, ui::rgba(232, 190, 92, 82), 1, 10);
             canvas.strokeRect({cr.x + 5, cr.y + 5, cr.w - 10, cr.h - 10}, ui::rgba(255, 255, 255, 22), 1, 7);
-            const int hwHint = fonts.bold.measure(kSlotHints[static_cast<std::size_t>(i)], 16);
-            fonts.bold.draw(canvas, kSlotHints[static_cast<std::size_t>(i)],
+            const int hwHint = fonts.bold.measure(loftText(kSlotHints[static_cast<std::size_t>(i)]), 16);
+            fonts.bold.draw(canvas, loftText(kSlotHints[static_cast<std::size_t>(i)]),
                             cr.x + (cr.w - hwHint) / 2, fonts.bold.centeredY(cr.y, cr.h, 16),
                             16, ui::rgba(232, 198, 112, 145));
         }
@@ -1480,7 +1511,7 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
                 const int width = std::min(maxW,fonts.bold.measure(text,fs));
                 fonts.bold.drawTruncated(canvas,text,center-width/2,ty,fs,maxW,color);
             };
-            std::string name = (absent[i] ? "AI · " : "") + s.displayName;
+            std::string name = (absent[i] ? loftText("IA · ") : "") + s.displayName;
             if (engine_.isMatchOver()) name = "#" + std::to_string(ranks_[i]) + "  " + name;
             centered(name,x,y+d+3,dualScreen_ ? 29 : 27,210,kTextPrimary);
             centered(s.eliminated ? loftText("Eliminado") : "$" + formatChips(s.chips),
@@ -1503,9 +1534,9 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
                 const ui::Rect badge{badgeX-34,badgeY-21,68,42};
                 canvas.fillRect(badge, small ? ui::rgba(24,68,145) : ui::rgba(124,43,24), 15);
                 canvas.strokeRect(badge,kGoldBorder,2,15);
-                centered(small ? "SB" : "BB",badgeX,fonts.bold.centeredY(badge.y,badge.h,29),29,64,kTextPrimary);
+                centered(small ? loftText("SB") : loftText("BB"),badgeX,fonts.bold.centeredY(badge.y,badge.h,29),29,64,kTextPrimary);
             }
-            centered(s.lastActionLabel,mid,cy+cardH+3,18,132,s.folded ? kDanger : kTextSecondary);
+            centered(actionLabel(s.lastActionLabel),mid,cy+cardH+3,18,132,s.folded ? kDanger : kTextSecondary);
             if (s.currentBet>0 && !engine_.isHandOver())
                 centered("$"+formatChips(s.currentBet),mid,cy+cardH+25,20,110,kGold);
             for (const auto& chip : potChips_) {
@@ -1574,19 +1605,19 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
                 ui::Rect sb{badgeX, badgeY + 1, 34, 20};
                 canvas.fillRect(sb, ui::rgba(37, 99, 235, 110), 10);
                 canvas.strokeRect(sb, ui::rgba(147, 197, 253, 185), 1, 10);
-                fonts.bold.draw(canvas, "SB", sb.x + 7, fonts.bold.centeredY(sb.y, sb.h, 11), 11, kTextPrimary);
+                fonts.bold.draw(canvas, loftText("SB"), sb.x + 7, fonts.bold.centeredY(sb.y, sb.h, 11), 11, kTextPrimary);
                 badgeX += 40;
             } else if (i == engine_.bigBlindSeat() && !s.eliminated) {
                 ui::Rect bb{badgeX, badgeY + 1, 34, 20};
                 canvas.fillRect(bb, ui::rgba(180, 130, 14, 120), 10);
                 canvas.strokeRect(bb, kGoldBorder, 1, 10);
-                fonts.bold.draw(canvas, "BB", bb.x + 7, fonts.bold.centeredY(bb.y, bb.h, 11), 11, kGold);
+                fonts.bold.draw(canvas, loftText("BB"), bb.x + 7, fonts.bold.centeredY(bb.y, bb.h, 11), 11, kGold);
                 badgeX += 40;
             }
 
             if (!s.lastActionLabel.empty()) {
                 ui::Color actCol = s.folded ? kDanger : (s.allIn ? kGold : kEmerald);
-                fonts.semibold.drawTruncated(canvas, s.lastActionLabel, badgeX + 4, badgeY + 3, 13,
+                fonts.semibold.drawTruncated(canvas, actionLabel(s.lastActionLabel), badgeX + 4, badgeY + 3, 13,
                                              std::max(40, (medal.x + medal.w - 108) - (badgeX + 4)), actCol);
             } else if (isTurn) {
                 fonts.bold.draw(canvas, loftText("Sua Vez"), badgeX + 4, badgeY + 3, 13, kGold);
@@ -1642,7 +1673,7 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
 
         const int textX = avBox.x + avBox.w + 12;
         const int maxNameW = std::max(70, pod.w - (textX - pod.x) - 16);
-        std::string label = (absent[i] ? "AI · " : "") + s.displayName;
+        std::string label = (absent[i] ? loftText("IA · ") : "") + s.displayName;
         if (casual_ && engine_.isMatchOver()) label = "#" + std::to_string(ranks_[i]) + "  " + label;
         fonts.bold.drawTruncated(canvas, label, textX, pod.y + 10, 19, maxNameW,
                                  s.eliminated ? kTextDim : ui::rgba(252, 246, 232));
@@ -1661,19 +1692,19 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
             ui::Rect sb{badgeX, badgeY + 2, 32, 20};
             canvas.fillRect(sb, ui::rgba(37, 99, 235, 95), 10);
             canvas.strokeRect(sb, ui::rgba(147, 197, 253, 185), 1, 10);
-            fonts.bold.draw(canvas, "SB", sb.x + 6, fonts.bold.centeredY(sb.y, sb.h, 11), 11, kTextPrimary);
+            fonts.bold.draw(canvas, loftText("SB"), sb.x + 6, fonts.bold.centeredY(sb.y, sb.h, 11), 11, kTextPrimary);
             badgeX += 36;
         } else if (i == engine_.bigBlindSeat() && !s.eliminated) {
             ui::Rect bb{badgeX, badgeY + 2, 32, 20};
             canvas.fillRect(bb, ui::rgba(180, 130, 14, 110), 10);
             canvas.strokeRect(bb, kGoldBorder, 1, 10);
-            fonts.bold.draw(canvas, "BB", bb.x + 6, fonts.bold.centeredY(bb.y, bb.h, 11), 11, kGold);
+            fonts.bold.draw(canvas, loftText("BB"), bb.x + 6, fonts.bold.centeredY(bb.y, bb.h, 11), 11, kGold);
             badgeX += 36;
         }
 
         const int maxActW = (pod.w < 300) ? 114 : 142;
         if (!s.lastActionLabel.empty()) {
-            const int lw = std::min(maxActW, fonts.semibold.measure(s.lastActionLabel, 12) + 16);
+            const int lw = std::min(maxActW, fonts.semibold.measure(actionLabel(s.lastActionLabel), 12) + 16);
             ui::Rect actPill{pod.x + 12, pod.y + pod.h - 30, lw, 22};
             ui::Color actCol = kTextSecondary;
             if (s.folded) actCol = kDanger;
@@ -1681,7 +1712,7 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
             else if (s.lastActionLabel.rfind("Bet", 0) == 0 || s.lastActionLabel.rfind("Raise", 0) == 0) actCol = kEmerald;
             canvas.fillRect(actPill, ui::rgba(12, 10, 9, 210), 11);
             canvas.strokeRect(actPill, ui::withAlpha(actCol, 170), 1, 11);
-            fonts.semibold.drawTruncated(canvas, s.lastActionLabel, actPill.x + 8,
+            fonts.semibold.drawTruncated(canvas, actionLabel(s.lastActionLabel), actPill.x + 8,
                                          fonts.semibold.centeredY(actPill.y, actPill.h, 12), 12, lw - 16, actCol);
         } else if (isTurn) {
             ui::Rect turnPill{pod.x + 12, pod.y + pod.h - 30, 96, 22};
@@ -1745,7 +1776,7 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
                                       loftText("Desistir"), "", la.canFold,
                                       focusIdx_ == static_cast<int>(FocusTarget::Fold), kDanger);
 
-            const std::string ccVerb = la.canCheck ? (ui::language() == ui::Language::PortugueseBR ? "Mesa" : loftText("Mesa (Poker)")) : loftText("Pagar");
+            const std::string ccVerb = la.canCheck ? checkLabel() : loftText("Pagar");
             const std::string ccVal = la.canCheck ? "" : ("$ " + formatChips(la.callAmount));
             drawDiegeticPromptTrigger(canvas, fonts, layout.checkCallBtn, ui::PadButton::Square, true,
                                       ccVerb, ccVal, la.canCheck || la.canCall,
@@ -1753,7 +1784,7 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
 
             const std::string aggVerb = la.canBet
                                             ? loftText("Apostar...")
-                                            : (la.canRaise ? loftText("Aumentar...") : (la.canAllIn ? "All-In" : loftText("Aumentar")));
+                                            : (la.canRaise ? loftText("Aumentar...") : (la.canAllIn ? loftText("All-In") : loftText("Aumentar")));
             const std::string aggVal = (!canAggro && la.canAllIn) ? ("$ " + formatChips(la.maxBetOrRaiseTo)) : "";
             drawDiegeticPromptTrigger(canvas, fonts, layout.betRaiseBtn, ui::PadButton::Cross, true,
                                       aggVerb, aggVal, canAggro || la.canAllIn,
@@ -1793,13 +1824,13 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
             drawStepperKey(canvas, fonts, layout.plusBtn, "+", canAggro,
                            focusIdx_ == static_cast<int>(FocusTarget::StepPlus));
 
-            drawCasinoChipMedallion(canvas, fonts, layout.presetMinBtn, "poker/chip_blue.png", "Min", canAggro,
+            drawCasinoChipMedallion(canvas, fonts, layout.presetMinBtn, "poker/chip_blue.png", loftText("Min"), canAggro,
                                     focusIdx_ == static_cast<int>(FocusTarget::PresetMin), kBlue);
-            drawCasinoChipMedallion(canvas, fonts, layout.presetHalfPotBtn, "poker/chip_green.png", "1/2 Pote", canAggro,
+            drawCasinoChipMedallion(canvas, fonts, layout.presetHalfPotBtn, "poker/chip_green.png", loftText("1/2 Pote"), canAggro,
                                     focusIdx_ == static_cast<int>(FocusTarget::PresetHalfPot), kEmerald);
-            drawCasinoChipMedallion(canvas, fonts, layout.presetPotBtn, "poker/chip_red.png", "Pote", canAggro,
+            drawCasinoChipMedallion(canvas, fonts, layout.presetPotBtn, "poker/chip_red.png", loftText("Pote"), canAggro,
                                     focusIdx_ == static_cast<int>(FocusTarget::PresetPot), kDanger);
-            drawCasinoChipMedallion(canvas, fonts, layout.presetAllInBtn, "poker/chip_black.png", "All-In",
+            drawCasinoChipMedallion(canvas, fonts, layout.presetAllInBtn, "poker/chip_black.png", loftText("All-In"),
                                     canAggro || la.canAllIn,
                                     focusIdx_ == static_cast<int>(FocusTarget::PresetAllIn), kGold);
 
@@ -1889,8 +1920,8 @@ void PokerUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float 
     }
 
     // Title & Blinds
-    const std::string title = std::string("PSBox Poker  •  ") + loftText("Mao #") +
-                              std::to_string(engine_.handNumber()) + "  •  Blinds " +
+    const std::string title = std::string(loftText("PSBox Poker")) + "  •  " + loftText("Mao #") +
+                              std::to_string(engine_.handNumber()) + "  •  " + loftText("Blinds") + " " +
                               formatChips(engine_.currentSmallBlind()) + "/" +
                               formatChips(engine_.currentBigBlind());
     fonts.bold.drawTruncated(canvas, title, R.exitTopBtn.x + R.exitTopBtn.w + 22,
@@ -2035,14 +2066,14 @@ void PokerUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                             focusIdx_ == static_cast<int>(FocusTarget::Fold));
 
         const std::string ccVerb = la.canCheck
-            ? loftText("Mesa")
+            ? checkLabel()
             : loftText("Pagar");
         const std::string ccVal = la.canCheck ? "" : ("$ " + formatChips(la.callAmount));
         drawCasinoActionBtn(R.checkCallBtn, ccVerb, ccVal, ui::rgba(20, 44, 78, 238), kBlue, la.canCheck || la.canCall,
                             focusIdx_ == static_cast<int>(FocusTarget::CheckCall), "poker/chip_blue.png");
 
         const std::string aggVerb = la.canBet ? loftText("Apostar")
-                                              : (la.canRaise ? loftText("Aumentar") : "All-In");
+                                              : (la.canRaise ? loftText("Aumentar") : loftText("All-In"));
         const int aggAmt = (canAggro ? raiseTarget_ : la.maxBetOrRaiseTo);
         const std::string aggVal = (canAggro || la.canAllIn) ? ("$ " + formatChips(aggAmt)) : "";
         drawCasinoActionBtn(R.betRaiseBtn, aggVerb, aggVal, ui::rgba(16, 68, 48, 242), kEmerald, canAggro || la.canAllIn,
@@ -2088,13 +2119,13 @@ void PokerUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                                      enabled ? (focused ? kGold : kTextPrimary) : kTextDim);
         };
 
-        drawChipPreset(R.presetMin, "poker/chip_blue.png", "Min", kBlue, canAggro,
+        drawChipPreset(R.presetMin, "poker/chip_blue.png", loftText("Min"), kBlue, canAggro,
                        focusIdx_ == static_cast<int>(FocusTarget::PresetMin));
         drawChipPreset(R.presetHalf, "poker/chip_green.png", loftText("1/2 Pote"), kEmerald, canAggro,
                        focusIdx_ == static_cast<int>(FocusTarget::PresetHalfPot));
         drawChipPreset(R.presetPot, "poker/chip_red.png", loftText("Pote"), kDanger, canAggro,
                        focusIdx_ == static_cast<int>(FocusTarget::PresetPot));
-        drawChipPreset(R.presetAllIn, "poker/chip_black.png", "All-In", kGold, canAggro || la.canAllIn,
+        drawChipPreset(R.presetAllIn, "poker/chip_black.png", loftText("All-In"), kGold, canAggro || la.canAllIn,
                        focusIdx_ == static_cast<int>(FocusTarget::PresetAllIn));
     } else {
         const ui::Rect waitCard{644, 390, 594, 180};

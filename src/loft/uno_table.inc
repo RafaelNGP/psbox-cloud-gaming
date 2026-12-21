@@ -24,7 +24,7 @@ const AvatarConfig* LoftScreen::unoSeatAvatar(int seat) const {
     return saved ? &*saved : nullptr;
 }
 
-std::string LoftScreen::unoPrompt() const {
+std::string LoftScreen::unoPrompt(bool& informational) const {
     if (mode_ != Mode::Explore || unoTables_.empty()) return {};
     const auto& room = loftGuestMap_ ? *loftGuestMap_ : map_;
     const auto& av = visualLoftAvatar();
@@ -37,10 +37,10 @@ std::string LoftScreen::unoPrompt() const {
     const int seat = tableChair(room,item,table.key);
     if (seat < 0) return {};
     const int role = localRoomRole();
-    if (table.reserved(seat,role)) return "Reservado por " + table.game.playerLabel(seat);
+    if (table.reserved(seat,role)) { informational = true; return loftFormatText("Reservado por %1", table.game.playerLabel(seat)); }
     if (av.isSitting()) {
         for (int i=0;i<4;++i)
-            if (table.owner[i] == role && i != seat) return loftText("Volte ao seu lugar");
+            if (table.owner[i] == role && i != seat) { informational = true; return loftText("Volte ao seu lugar"); }
         return loftText("Jogar");
     }
     return {};
@@ -113,7 +113,7 @@ bool LoftScreen::joinUnoTable(const std::string& key,int role,int seat) {
         if (peer) table.portraits[s] = peer->config;
         else if (!i) table.portraits[s] = map_.avatarConfig();
         const auto name = peer ? peer->name : map_.wallet().gamertag;
-        table.game.setSeatName(s,name.empty() ? (i ? "Visitante" : "Player") : name);
+        table.game.setSeatName(s,name.empty() ? loftText(i ? "Visitante" : "Jogador") : name);
     }
     table.revision = ++unRevision_;
     if (!role) {

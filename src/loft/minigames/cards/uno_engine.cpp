@@ -3,6 +3,7 @@
 
 #include "loft/minigames/cards/uno_engine.h"
 #include "loft/minigames/bot_names.h"
+#include "loft/loft_text.h"
 
 #include <algorithm>
 #include <array>
@@ -63,11 +64,11 @@ int wrappedPlayerIndex(int idx, int numPlayers) {
 
 const char* colorName(CardColor color) {
     switch (color) {
-        case CardColor::Red:    return "Red";
-        case CardColor::Blue:   return "Blue";
-        case CardColor::Green:  return "Green";
-        case CardColor::Yellow: return "Yellow";
-        case CardColor::Wild:   return "Wild";
+        case CardColor::Red:    return loftText("Vermelho");
+        case CardColor::Blue:   return loftText("Azul");
+        case CardColor::Green:  return loftText("Verde");
+        case CardColor::Yellow: return loftText("Amarelo");
+        case CardColor::Wild:   return loftText("Coringa");
     }
     return "?";
 }
@@ -77,10 +78,10 @@ const char* colorName(CardColor color) {
 std::string Card::label() const {
     switch (type) {
         case CardType::Number0_9:    return std::to_string(value);
-        case CardType::Skip:         return "Skip";
-        case CardType::Reverse:      return "Rev";
+        case CardType::Skip:         return loftText("Pular");
+        case CardType::Reverse:      return loftText("Inverter");
         case CardType::DrawTwo:      return "+2";
-        case CardType::WildChoice:   return "Wild";
+        case CardType::WildChoice:   return loftText("Coringa");
         case CardType::WildDrawFour: return "+4";
     }
     return "?";
@@ -146,7 +147,7 @@ void UnoEngine::startNewGame(int numPlayers) {
 
     discardPile_.push_back(topCard_);
     activeColor_ = isRegularColor(topCard_.color) ? topCard_.color : CardColor::Red;
-    statusMessage_ = "New " + std::to_string(numPlayers_) + "-player UNO game! Top card: " +
+    statusMessage_ = loftFormatText("Nova partida de UM para %1 jogadores! Carta inicial: ", std::to_string(numPlayers_)) +
                      colorName(activeColor_) + " " + topCard_.label() + ".";
     lastEvent_ = UnoTurnEvent{};
 }
@@ -156,7 +157,7 @@ std::string UnoEngine::playerLabel(int playerIndex) const {
         if (!seatNames_[playerIndex].empty()) return seatNames_[playerIndex];
         if (playerIndex > 0 || roomGame_) return botNames_[playerIndex];
     }
-    return "You";
+    return loftText("Você");
 }
 
 bool UnoEngine::canPlayCard(int playerIndex, int cardHandIndex) const {
@@ -228,8 +229,8 @@ bool UnoEngine::playCardInternal(int playerIndex, int cardHandIndex, CardColor c
 
     if (hand.empty()) {
         winner_ = playerIndex;
-        statusMessage_ = playerLabel(playerIndex) + " played " + colorName(activeColor_) + " " +
-                         played.label() + " and won the game!";
+        statusMessage_ = playerLabel(playerIndex) + loftText(" jogou ") + colorName(activeColor_) + " " +
+                         played.label() + loftText(" e venceu a partida!");
         ev.gameOver = true;
         ev.winner = playerIndex;
         ev.nextPlayer = -1;
@@ -248,12 +249,12 @@ bool UnoEngine::playCardInternal(int playerIndex, int cardHandIndex, CardColor c
                 const int skipped = wrappedPlayerIndex(currentPlayer_ + direction_, numPlayers_);
                 ev.skipped = true;
                 ev.affectedPlayer = skipped;
-                statusMessage_ = playerLabel(playerIndex) + " played " + colorName(activeColor_) +
-                                 " Rev (acts as Skip).";
+                statusMessage_ = playerLabel(playerIndex) + loftText(" jogou ") + colorName(activeColor_) +
+                                 loftText(" Inverter (equivale a Pular).");
                 advanceTurn(2);
             } else {
-                statusMessage_ = playerLabel(playerIndex) + " played " + colorName(activeColor_) +
-                                 " Rev.";
+                statusMessage_ = playerLabel(playerIndex) + loftText(" jogou ") + colorName(activeColor_) +
+                                 loftText(" Inverter.");
                 advanceTurn(1);
             }
             break;
@@ -262,8 +263,8 @@ bool UnoEngine::playCardInternal(int playerIndex, int cardHandIndex, CardColor c
             const int skipped = wrappedPlayerIndex(currentPlayer_ + direction_, numPlayers_);
             ev.skipped = true;
             ev.affectedPlayer = skipped;
-            statusMessage_ = playerLabel(playerIndex) + " played " + colorName(activeColor_) +
-                             " Skip (" + playerLabel(skipped) + " skipped).";
+            statusMessage_ = playerLabel(playerIndex) + loftText(" jogou ") + colorName(activeColor_) +
+                             loftText(" Pular (") + playerLabel(skipped) + loftText(" pulado).");
             advanceTurn(2);
             break;
         }
@@ -283,8 +284,8 @@ bool UnoEngine::playCardInternal(int playerIndex, int cardHandIndex, CardColor c
             ev.skipped = true;
             ev.affectedPlayer = victim;
             ev.drawPenaltyCount = drawnCount;
-            statusMessage_ = playerLabel(playerIndex) + " played " +
-                             (wild ? (std::string("Wild ") + played.label() + " -> " + colorName(activeColor_))
+            statusMessage_ = playerLabel(playerIndex) + loftText(" jogou ") +
+                             (wild ? (std::string(loftText("Coringa ")) + played.label() + " -> " + colorName(activeColor_))
                                    : (std::string(colorName(activeColor_)) + " " + played.label())) +
                              " (" + playerLabel(victim) + " +" + std::to_string(drawnCount) + ").";
             advanceTurn(2);
@@ -293,8 +294,8 @@ bool UnoEngine::playCardInternal(int playerIndex, int cardHandIndex, CardColor c
 
         case CardType::Number0_9:
         case CardType::WildChoice:
-            statusMessage_ = playerLabel(playerIndex) + " played " +
-                             (wild ? (std::string("Wild -> ") + colorName(activeColor_))
+            statusMessage_ = playerLabel(playerIndex) + loftText(" jogou ") +
+                             (wild ? (std::string(loftText("Coringa -> ")) + colorName(activeColor_))
                                    : (std::string(colorName(activeColor_)) + " " + played.label())) +
                              ".";
             advanceTurn(1);
@@ -331,10 +332,10 @@ void UnoEngine::drawCard(int playerIndex, UnoTurnEvent* outEvent) {
         hands_[static_cast<std::size_t>(playerIndex)].push_back(drawn);
         ev.action = UnoTurnAction::DrawAndPass;
         ev.card = drawn;
-        statusMessage_ = playerLabel(playerIndex) + " drew a card.";
+        statusMessage_ = playerLabel(playerIndex) + loftText(" comprou uma carta.");
     } else {
         ev.action = UnoTurnAction::PassNoCards;
-        statusMessage_ = "No cards remaining in deck.";
+        statusMessage_ = loftText("Não há cartas no monte.");
     }
 
     if (playerIndex == currentPlayer_) {
@@ -410,10 +411,10 @@ bool UnoEngine::stepRoomBot(UnoTurnEvent& outEvent) {
         }
         outEvent.action = UnoTurnAction::DrawAndPass;
         outEvent.card = drawn;
-        statusMessage_ = playerLabel(bot) + " drew a card and passed.";
+        statusMessage_ = playerLabel(bot) + loftText(" comprou 1 carta e passou");
     } else {
         outEvent.action = UnoTurnAction::PassNoCards;
-        statusMessage_ = playerLabel(bot) + " passed (no cards remaining).";
+        statusMessage_ = playerLabel(bot) + loftText(" passou (monte vazio)");
     }
 
     advanceTurn(1);

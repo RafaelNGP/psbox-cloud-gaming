@@ -1591,7 +1591,7 @@ const char* unoColorLabelPt(cards::CardColor c) {
         case cards::CardColor::Blue:   return loftText("Azul");
         case cards::CardColor::Green:  return loftText("Verde");
         case cards::CardColor::Yellow: return loftText("Amarelo");
-        case cards::CardColor::Wild:   return "Coringa";
+        case cards::CardColor::Wild:   return loftText("Coringa");
     }
     return "-";
 }
@@ -1646,7 +1646,7 @@ std::string transactionDisplayText(const std::string& source) {
 }
 
 std::string unoSeatNamePt(const cards::UnoEngine& uno, int seat, int localSeat = 0) {
-    return seat >= 0 && seat == localSeat ? "Você" : uno.playerLabel(seat);
+    return seat >= 0 && seat == localSeat ? loftText("Você") : uno.playerLabel(seat);
 }
 
 std::string unoSpecialCallout(const cards::UnoTurnEvent& ev) {
@@ -1656,8 +1656,8 @@ std::string unoSpecialCallout(const cards::UnoTurnEvent& ev) {
     switch (ev.card.type) {
         case cards::CardType::DrawTwo:      return "+2";
         case cards::CardType::WildDrawFour: return "+4";
-        case cards::CardType::Skip:         return "SKIP";
-        case cards::CardType::Reverse:      return "REV";
+        case cards::CardType::Skip:         return loftText("PULAR");
+        case cards::CardType::Reverse:      return loftText("INV");
         case cards::CardType::WildChoice:   return loftText("CORINGA");
         case cards::CardType::Number0_9:    return "";
     }
@@ -3193,7 +3193,7 @@ bool LoftScreen::sitInRoom(const LoftMap& room, LoftAvatar& who, const PlacedIte
         const auto key = roomObjectKey(*game);
         if (auto text=pokerObjects_.reservation(key,side,localRoomRole()); !text.empty()) { showToast(text); return true; }
         if (const auto* table = unoTable(key); table && table->reserved(side,localRoomRole())) {
-            showToast("Reservado por " + table->game.playerLabel(side));
+            showToast(loftFormatText("Reservado por %1", table->game.playerLabel(side)));
             return true;
         }
         for (int role=0; role<kUnoRoles; ++role)
@@ -4260,7 +4260,7 @@ void LoftScreen::beginUnoTurnLeadIn(int botPlayer) {
     unoAnim_.displayActiveColor = uno().activeColor();
     unoAnim_.highlightedSeat = botPlayer;
     unoAnim_.hasCustomStartRect = false;
-    unoAnim_.bannerTitle = std::string(loftText("Vez de ")) + uno().playerLabel(botPlayer);
+    unoAnim_.bannerTitle = loftFormatText("Vez de %1", uno().playerLabel(botPlayer));
     unoAnim_.bannerSubtitle = loftText("Analisando jogada...");
 }
 
@@ -6547,14 +6547,15 @@ void LoftScreen::renderGuestRoom(ui::Canvas& canvas, float nowSec) {
     }
     const char* channel = focusedRoomTv() && tv->usesLeft > 0
         ? loftText(roomTvGameChannel_ ? "Videogame" : "Cloud Gaming") : nullptr;
-    auto prompt = unoPrompt();
-    if (prompt.empty()) prompt = pokerObjects_.prompt(*this);
+    bool informational = false;
+    auto prompt = unoPrompt(informational);
+    if (prompt.empty()) prompt = pokerObjects_.prompt(*this, informational);
     if (!prompt.empty()) action = prompt.c_str();
     const auto peers = visiblePeers();
     const auto sides = seatedSides(guestMap, loftGuestAvatar_, peers);
     renderer_.renderRoom(canvas, fonts_, guestMap, loftGuestAvatar_, guestMap.roomStyle(), map_.avatarConfig(),
                          x, y, zoom, nowSec, false, {}, &sides, false, nullptr, mode_ == Mode::Explore,
-                         frame, nullptr, action, tv, channel, watchAvailable(), playingTables(), peers);
+                         frame, nullptr, action, tv, channel, watchAvailable(), playingTables(), peers, informational);
 }
 
 void LoftScreen::submitLoftRoomForm() {
@@ -7873,8 +7874,9 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
             else if (sofaTv(map_, avatar_)) action = loftText("Assistir ou jogar");
         }
         const char* channel = focusedRoomTv() ? loftText(roomTvGameChannel_ ? "Videogame" : "Cloud Gaming") : nullptr;
-        auto prompt = unoPrompt();
-        if (prompt.empty()) prompt = pokerObjects_.prompt(*this);
+        bool informational = false;
+        auto prompt = unoPrompt(informational);
+        if (prompt.empty()) prompt = pokerObjects_.prompt(*this, informational);
         if (!prompt.empty()) action = prompt.c_str();
         const auto peers = visiblePeers();
         const auto activeTableSides = seatedSides(map_, avatar_, peers);
@@ -7882,7 +7884,7 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
                              roomX, roomY, roomZoom, nowSec, showGrid, ghost,
                              &activeTableSides, inventoryOpen, pickup, mode_ == Mode::Explore && !tv,
                              showsHomeOnTv() && !tvFrame_.px.empty() ? &tvFrame_ : nullptr,
-                             nullptr, action, tv, channel, watchAvailable(), playingTables(), peers);
+                             nullptr, action, tv, channel, watchAvailable(), playingTables(), peers, informational);
         if (compact43_) {
             canvas.resetClip();
         }
@@ -8315,26 +8317,26 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
             break;
         case Mode::UnoGame:
             hints = {
-                {HudHint::Kind::Pill, ui::PadButton::L1, "</>", "Carta"},
-                {HudHint::Kind::Face, ui::PadButton::Cross, "", "Jogar / Comprar"},
-                {HudHint::Kind::Face, ui::PadButton::Triangle, "", "Novo Jogo"},
-                {HudHint::Kind::Face, ui::PadButton::Circle, "", "Sair"},
+                {HudHint::Kind::Pill, ui::PadButton::L1, "</>", loftText("Carta")},
+                {HudHint::Kind::Face, ui::PadButton::Cross, "", loftText("Jogar / Comprar")},
+                {HudHint::Kind::Face, ui::PadButton::Triangle, "", loftText("Novo Jogo")},
+                {HudHint::Kind::Face, ui::PadButton::Circle, "", loftText("Sair")},
             };
             break;
         case Mode::RackTv:
         case Mode::MiniConsoleMenu:
             hints = {
-                {HudHint::Kind::Face, ui::PadButton::Cross, "", "Iniciar"},
+                {HudHint::Kind::Face, ui::PadButton::Cross, "", loftText("Iniciar")},
                 {HudHint::Kind::Face, ui::PadButton::Circle, "", loftText("Voltar")},
             };
             break;
         case Mode::PokerGame:
             hints = {
-                {HudHint::Kind::Pill, ui::PadButton::L1, "</>", "Acao"},
-                {HudHint::Kind::Pill, ui::PadButton::R1, "L1/R1", "Aposta"},
-                {HudHint::Kind::Face, ui::PadButton::Cross, "", "Confirmar"},
-                {HudHint::Kind::Face, ui::PadButton::Square, "", "Call/Check"},
-                {HudHint::Kind::Face, ui::PadButton::Circle, "", "Sair"},
+                {HudHint::Kind::Pill, ui::PadButton::L1, "</>", loftText("Ação")},
+                {HudHint::Kind::Pill, ui::PadButton::R1, "L1/R1", loftText("Aposta")},
+                {HudHint::Kind::Face, ui::PadButton::Cross, "", loftText("Confirmar")},
+                {HudHint::Kind::Face, ui::PadButton::Square, "", loftText("Pagar/Mesa")},
+                {HudHint::Kind::Face, ui::PadButton::Circle, "", loftText("Sair")},
             };
             break;
         case Mode::KartGame:
@@ -9895,7 +9897,7 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
             const ui::Rect badge{x+r-32,y+r-34,51,34};
             canvas.fillRect(badge,ui::rgba(42,46,52),10);
             canvas.strokeRect(badge,kTextSecondary,2,10);
-            unoCaption(canvas,fonts_,badge,"AI",22,kTextPrimary);
+            unoCaption(canvas,fonts_,badge,loftText("IA"),22,kTextPrimary);
         }
     };
     const int center=box.x+box.w/2;
@@ -9910,7 +9912,7 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
                    loftFormatText("%1 venceu!",seatName(winner)),54,kTextPrimary);
         if (winner == localSeat && (!unoTableActive() || unoFocus_->view[localRoomRole()] == winner)) {
             unoCaption(canvas,fonts_,{center-410,panel.y+300,820,56},
-                       "+"+std::to_string(unoFocus_ ? unoFocus_->gold[localRoomRole()] : unoVerifiedGold_)+" PSBox Gold",38,kGold);
+                       loftFormatText("+%1 PSBox Gold", std::to_string(unoFocus_ ? unoFocus_->gold[localRoomRole()] : unoVerifiedGold_)),38,kGold);
         }
         if (!spectator) unoChoice(canvas,fonts_,false,true,!unoResultExitFocused_,loftText("Nova partida"));
         unoChoice(canvas,fonts_,true,true,spectator || unoResultExitFocused_,loftText("Voltar ao Loft"));
@@ -9923,7 +9925,7 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
         unoCaption(canvas,fonts_,{exit.x+4,exit.y,exit.w-8,exit.h},loftText("Sair"),24,kTextPrimary);
         if (!unoTableActive())
             cards::drawDiegeticPromptTrigger(canvas,fonts_,unoNewGameRect(box.x+box.w),
-                ui::PadButton::Triangle,true,"Novo Jogo","",true,false,kGold);
+                ui::PadButton::Triangle,true,loftText("Novo Jogo"),"",true,false,kGold);
     }
     if (spectator) {
         fonts_.bold.draw(canvas,loftText("Assistindo à partida"),box.x+35,20,27,kTextPrimary);
@@ -10049,8 +10051,8 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
                 }
                 canvas.fillRect(cr, cc, 23);
                 canvas.strokeRect(cr, sel ? ui::rgba(255, 255, 255) : ui::rgba(255, 255, 255, 130), sel ? 3 : 1, 23);
-                const int lw = fonts_.bold.measure(kWildChoices[static_cast<size_t>(ci)].second, 15);
-                fonts_.bold.draw(canvas, kWildChoices[static_cast<size_t>(ci)].second,
+                const int lw = fonts_.bold.measure(unoColorLabelPt(kWildChoices[static_cast<size_t>(ci)].first), 15);
+                fonts_.bold.draw(canvas, unoColorLabelPt(kWildChoices[static_cast<size_t>(ci)].first),
                                  cr.x + (cr.w - lw) / 2, fonts_.bold.centeredY(cr.y, cr.h, 15), 15,
                                  ci == 3 ? ui::rgba(24, 18, 8) : ui::rgba(255, 255, 255));
             }
@@ -10176,9 +10178,9 @@ void LoftScreen::renderMiniConsoleModal(ui::Canvas& canvas) {
         if (sel) {
             drawPointerTriangle(canvas, row.x + 18, row.y + row.h / 2, 7, kOptions[static_cast<size_t>(i)].accent);
         }
-        fonts_.bold.draw(canvas, i == 3 ? tcg::tcgText(kOptions[3].title) : kOptions[static_cast<size_t>(i)].title, row.x + 40, row.y + 15, 20,
+        fonts_.bold.draw(canvas, i == 3 ? tcg::tcgText(kOptions[3].title) : loftText(kOptions[static_cast<size_t>(i)].title), row.x + 40, row.y + 15, 20,
                          sel ? kTextPrimary : kTextSecondary);
-        fonts_.regular.drawTruncated(canvas, i == 3 ? tcg::tcgText(kOptions[3].desc) : kOptions[static_cast<size_t>(i)].desc, row.x + 40, row.y + 44,
+        fonts_.regular.drawTruncated(canvas, i == 3 ? tcg::tcgText(kOptions[3].desc) : loftText(kOptions[static_cast<size_t>(i)].desc), row.x + 40, row.y + 44,
                                      14, row.w - 58, kTextDim);
     }
 

@@ -435,7 +435,7 @@ private:
     int tablePosition(int role, const std::string& key) const;
     std::vector<const PlacedItem*> playingTables() const;
     std::vector<const LoftPeerAvatar*> visiblePeers() const;
-    std::string unoPrompt() const;
+    std::string unoPrompt(bool& informational) const;
     void openUnoTable(const PlacedItem&);
     bool joinUnoTable(const std::string&,int role,int seat);
     void leaveUnoTable();

@@ -9,17 +9,17 @@ std::string cards::PokerObjects::reservation(const std::string& key,int seat,int
     if (seat<0 || seat>=4) return {};
     if (auto it=tables.find(key); it!=tables.end() && !it->second.over()) {
         if (it->second.eliminated(seat)) return loftText("Eliminado");
-        if (it->second.reserved(seat,role)) return "Reservado por " + it->second.label(seat);
+        if (it->second.reserved(seat,role)) return loftFormatText("Reservado por %1", it->second.label(seat));
     }
     if (auto it=remote.find(key); it!=remote.end()) {
         if (it->second.eliminated[seat]) return loftText("Eliminado");
         int owner=it->second.owner[seat];
-        if (owner!=-1 && owner!=role) return "Reservado por " + it->second.names[seat];
+        if (owner!=-1 && owner!=role) return loftFormatText("Reservado por %1", it->second.names[seat]);
     }
     return {};
 }
 
-std::string cards::PokerObjects::prompt(const LoftScreen& s) const {
+std::string cards::PokerObjects::prompt(const LoftScreen& s, bool& informational) const {
     if (s.mode()!=LoftScreen::Mode::Explore || (remote.empty() && tables.empty())) return {};
     const auto& av=s.visualLoftAvatar();
     const auto& room=s.visualLoftMap();
@@ -30,14 +30,15 @@ std::string cards::PokerObjects::prompt(const LoftScreen& s) const {
     if (!game || !active(roomObjectKey(*game))) return {};
     auto key=roomObjectKey(*game);
     auto text=reservation(key,tableChair(room,item,key),s.localRoomRole());
+    informational = !text.empty();
     if (!text.empty() || !av.isSitting()) return text;
     const int role = s.localRoomRole();
     for (int i=0;i<4;++i) {
         if (i==s.tablePosition(role,key)) continue;
         if (auto it=tables.find(key); it!=tables.end() && it->second.owner(i)==role)
-            return loftText("Volte ao seu lugar");
+            { informational = true; return loftText("Volte ao seu lugar"); }
         if (auto it=remote.find(key); it!=remote.end() && it->second.owner[i]==role)
-            return loftText("Volte ao seu lugar");
+            { informational = true; return loftText("Volte ao seu lugar"); }
     }
     return loftText("Jogar");
 }
@@ -78,7 +79,7 @@ bool cards::PokerObjects::join(LoftScreen& s,const std::string& key,int role,int
     if (auto old=tables.find(key); old!=tables.end() && old->second.closed()) tables.erase(old);
     auto [it,created]=tables.try_emplace(key);
     auto& t=it->second;
-    if (!t.join(role,seat,name.empty()?(role?"Guest":"Host"):name,role?peer->config:s.map_.avatarConfig())) {
+    if (!t.join(role,seat,name.empty()?loftText(role ? "Visitante" : "Anfitrião"):name,role?peer->config:s.map_.avatarConfig())) {
         if (created) tables.erase(it);
         return false;
     }
@@ -279,7 +280,7 @@ void cards::PokerObjects::enter(LoftScreen& s) {
             return seed;
         };
         if (!ui().hasActiveMatch() || ui().engine().isMatchOver()) {
-            const std::string pName = s.map_.wallet().gamertag.empty() ? "Player" : s.map_.wallet().gamertag;
+            const std::string pName = s.map_.wallet().gamertag.empty() ? loftText("Jogador") : s.map_.wallet().gamertag;
             ui().startNewMatch(s.map_.avatarConfig(), pName);
         }
     }

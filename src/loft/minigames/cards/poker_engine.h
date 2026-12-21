@@ -196,7 +196,7 @@ public:
                        int startingChips = 1000,
                        int smallBlind = 10,
                        int bigBlind = 20,
-                       const std::string& humanName = "Player",
+                       const std::string& humanName = {},
                        const xc::loft::AvatarConfig* humanAvatar = nullptr);
     void startCustomMatch(const PokerTableConfig& config);
     // One authoritative engine per casual table. A client receives a read-only
