@@ -128,7 +128,7 @@ private:
     int chipHand_ = -1;
     std::array<int, 6> committed_{};
     struct PotChip {
-        int seat, x, y, color;
+        int seat, x, y, tierIndex;
         float remaining;
     };
     std::vector<PotChip> potChips_;

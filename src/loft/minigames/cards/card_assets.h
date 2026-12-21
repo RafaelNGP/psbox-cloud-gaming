@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "loft/minigames/cards/uno_engine.h"
 #include "ui/canvas.h"
@@ -25,12 +26,35 @@ bool drawCardSpriteFit(ui::Canvas& canvas,
                        ui::Rect dstRect,
                        uint8_t opacity = 255);
 
-// Draws 1..3 neat stacked columns of casino poker chips representing `amount`.
+struct ChipDenomCount {
+    int tierIndex = 0; // 0=25k platinum, 1=5k teal, 2=1k gold, 3=500 purple, 4=100 black, 5=25 green, 6=10 blue, 7=5 red
+    int denom = 5;
+    int count = 0;
+    const char* asset = "";
+    ui::Color fallbackCol{};
+};
+
+// Returns exact greedy chip breakdown across the 8 canonical casino denominations.
+// For any multiple of 5, sum(denom * count) == amount is exact.
+// Residuals 1..4 add 1 red chip so non-zero amounts are never visually empty.
+std::vector<ChipDenomCount> decomposeCasinoChips(int amount);
+
+// Returns the asset path ("poker/chip_*.png") for a tier index 0..7.
+const char* casinoChipAssetForTier(int tierIndex);
+
+// Draws neat stacked columns of casino poker chips representing exact denominations of `amount`.
 void drawCasinoChipStack(ui::Canvas& canvas,
                          int centerX,
                          int baseBottomY,
                          int amount,
                          int chipDiameter = 26);
+
+// Draws exact denomination stacks strictly clipped inside `bounds`, optionally flush-right aligned.
+void drawCasinoChipStackInRect(ui::Canvas& canvas,
+                               ui::Rect bounds,
+                               int amount,
+                               int preferredDiameter = 26,
+                               bool alignRight = false);
 
 // Draws the ivory & gold Dealer button puck ("D").
 void drawDealerPuck(ui::Canvas& canvas,

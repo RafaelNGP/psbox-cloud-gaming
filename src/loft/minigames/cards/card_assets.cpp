@@ -235,65 +235,153 @@ bool drawCardSpriteFit(ui::Canvas& canvas,
     return false;
 }
 
+namespace {
+struct CasinoChipTier {
+    int denom;
+    const char* asset;
+    ui::Color fallbackCol;
+};
+
+constexpr std::array<CasinoChipTier, 8> kCasinoChipTiers = {{
+    {25000, "poker/chip_platinum.png", ui::rgba(203, 213, 225)},
+    {5000,  "poker/chip_teal.png",     ui::rgba(20, 184, 166)},
+    {1000,  "poker/chip_gold.png",     ui::rgba(234, 179, 8)},
+    {500,   "poker/chip_purple.png",   ui::rgba(147, 51, 234)},
+    {100,   "poker/chip_black.png",    ui::rgba(38, 42, 54)},
+    {25,    "poker/chip_green.png",    ui::rgba(22, 163, 74)},
+    {10,    "poker/chip_blue.png",     ui::rgba(37, 99, 235)},
+    {5,     "poker/chip_red.png",      ui::rgba(220, 38, 38)},
+}};
+} // namespace
+
+std::vector<ChipDenomCount> decomposeCasinoChips(int amount) {
+    std::vector<ChipDenomCount> out;
+    if (amount <= 0) return out;
+    int rem = amount;
+    for (int idx = 0; idx < static_cast<int>(kCasinoChipTiers.size()); ++idx) {
+        const auto& t = kCasinoChipTiers[static_cast<size_t>(idx)];
+        if (rem >= t.denom) {
+            const int n = rem / t.denom;
+            rem %= t.denom;
+            out.push_back(ChipDenomCount{idx, t.denom, n, t.asset, t.fallbackCol});
+        }
+    }
+    if (rem > 0) {
+        constexpr int kRedIdx = 7;
+        const auto& red = kCasinoChipTiers[kRedIdx];
+        if (!out.empty() && out.back().tierIndex == kRedIdx) {
+            out.back().count += 1;
+        } else {
+            out.push_back(ChipDenomCount{kRedIdx, red.denom, 1, red.asset, red.fallbackCol});
+        }
+    }
+    return out;
+}
+
+const char* casinoChipAssetForTier(int tierIndex) {
+    const int clamped = std::clamp(tierIndex, 0, static_cast<int>(kCasinoChipTiers.size()) - 1);
+    return kCasinoChipTiers[static_cast<size_t>(clamped)].asset;
+}
+
 void drawCasinoChipStack(ui::Canvas& canvas,
                          int centerX,
                          int baseBottomY,
                          int amount,
                          int chipDiameter) {
     if (amount <= 0 || chipDiameter < 10) return;
+    const auto parts = decomposeCasinoChips(amount);
+    if (parts.empty()) return;
 
-    struct ChipTier {
-        int denom;
-        const char* asset;
-        ui::Color fallbackCol;
-    };
-    static constexpr std::array<ChipTier, 4> kTiers = {{
-        {100, "poker/chip_black.png", ui::rgba(38, 42, 54)},
-        {25,  "poker/chip_green.png", ui::rgba(22, 163, 74)},
-        {10,  "poker/chip_blue.png",  ui::rgba(37, 99, 235)},
-        {5,   "poker/chip_red.png",   ui::rgba(220, 38, 38)},
-    }};
-
-    struct ColStack {
-        const ChipTier* tier;
-        int count;
-    };
-    std::vector<ColStack> cols;
-    int rem = amount;
-    for (const auto& t : kTiers) {
-        if (rem >= t.denom && cols.size() < 3) {
-            int n = std::min(6, rem / t.denom);
-            cols.push_back({&t, std::max(1, n)});
-            rem -= n * t.denom;
-        }
-    }
-    if (cols.empty()) {
-        cols.push_back({&kTiers[3], 1});
-    }
-
-    const int gapX = chipDiameter - 4;
-    const int totalSpan = static_cast<int>(cols.size() - 1) * gapX;
+    const int gapX = std::max(8, chipDiameter - 4);
+    const int totalSpan = static_cast<int>(parts.size() - 1) * gapX;
     const int startCx = centerX - totalSpan / 2;
     const int stepY = std::max(2, chipDiameter / 8);
 
-    for (size_t cIdx = 0; cIdx < cols.size(); ++cIdx) {
+    for (size_t cIdx = 0; cIdx < parts.size(); ++cIdx) {
+        const auto& part = parts[cIdx];
+        const int drawCount = std::min(10, part.count);
         const int cx = startCx + static_cast<int>(cIdx) * gapX;
-        const int by = baseBottomY + ((cIdx == 1 && cols.size() == 3) ? 3 : 0);
-        // Felt shadow beneath column
+        const int by = baseBottomY + ((parts.size() == 3 && cIdx == 1) ? 3 : 0);
         canvas.fillCircle(static_cast<float>(cx + 2), static_cast<float>(by - chipDiameter / 2 + 3),
                           static_cast<float>(chipDiameter) * 0.48f, ui::rgba(0, 0, 0, 115));
 
-        for (int k = 0; k < cols[cIdx].count; ++k) {
+        for (int k = 0; k < drawCount; ++k) {
             const int yTop = by - chipDiameter - k * stepY;
             ui::Rect dst{cx - chipDiameter / 2, yTop, chipDiameter, chipDiameter};
-            if (!drawCardSpriteFit(canvas, cols[cIdx].tier->asset, dst, 255)) {
+            if (!drawCardSpriteFit(canvas, part.asset, dst, 255)) {
                 canvas.fillCircle(static_cast<float>(cx), static_cast<float>(yTop + chipDiameter / 2),
-                                  static_cast<float>(chipDiameter) * 0.46f, cols[cIdx].tier->fallbackCol);
+                                  static_cast<float>(chipDiameter) * 0.46f, part.fallbackCol);
                 canvas.fillCircle(static_cast<float>(cx), static_cast<float>(yTop + chipDiameter / 2),
                                   static_cast<float>(chipDiameter) * 0.30f, ui::rgba(250, 204, 21));
             }
         }
     }
+}
+
+void drawCasinoChipStackInRect(ui::Canvas& canvas,
+                               ui::Rect bounds,
+                               int amount,
+                               int preferredDiameter,
+                               bool alignRight) {
+    if (amount <= 0 || bounds.w < 12 || bounds.h < 12) return;
+    const auto parts = decomposeCasinoChips(amount);
+    if (parts.empty()) return;
+
+    const int nCols = static_cast<int>(parts.size());
+    const int padX = 4;
+    const int padY = 2;
+    const int availW = std::max(1, bounds.w - padX * 2);
+    const int availH = std::max(1, bounds.h - padY * 2);
+
+    int chipD = std::clamp(preferredDiameter, 14, std::max(14, availH));
+    int gapX = (nCols <= 1) ? 0 : std::max(10, chipD - 3);
+    int totalW = chipD + (nCols - 1) * gapX;
+    if (totalW > availW && nCols > 1) {
+        // Compress spacing first, then shrink diameter if still tight
+        const int minGap = std::max(8, chipD / 2);
+        gapX = std::clamp((availW - chipD) / (nCols - 1), minGap, gapX);
+        totalW = chipD + (nCols - 1) * gapX;
+        if (totalW > availW) {
+            chipD = std::max(14, availW / std::max(1, nCols));
+            gapX = (nCols <= 1) ? 0 : std::max(6, (availW - chipD) / (nCols - 1));
+            totalW = chipD + (nCols - 1) * gapX;
+        }
+    }
+
+    const int maxExtraH = std::max(0, availH - chipD);
+    int maxCnt = 1;
+    for (const auto& p : parts) maxCnt = std::max(maxCnt, std::min(10, p.count));
+    int stepY = std::max(2, chipD / 8);
+    if (maxCnt > 1 && maxExtraH > 0) {
+        stepY = std::clamp(maxExtraH / (maxCnt - 1), 2, stepY);
+    }
+    const int maxDrawPerCol = std::max(1, (maxExtraH / std::max(1, stepY)) + 1);
+
+    int startX = bounds.x + padX + (availW - totalW) / 2;
+    if (alignRight) {
+        startX = bounds.x + bounds.w - 6 - totalW;
+    }
+    const int baseBottomY = bounds.y + bounds.h - padY;
+
+    canvas.setClip(bounds);
+    for (int cIdx = 0; cIdx < nCols; ++cIdx) {
+        const auto& part = parts[static_cast<size_t>(cIdx)];
+        const int drawCount = std::min({part.count, 10, maxDrawPerCol});
+        const int cx = startX + chipD / 2 + cIdx * gapX;
+        canvas.fillCircle(static_cast<float>(cx + 1), static_cast<float>(baseBottomY - chipD / 2 + 2),
+                          static_cast<float>(chipD) * 0.48f, ui::rgba(0, 0, 0, 110));
+        for (int k = 0; k < drawCount; ++k) {
+            const int yTop = baseBottomY - chipD - k * stepY;
+            ui::Rect dst{cx - chipD / 2, yTop, chipD, chipD};
+            if (!drawCardSpriteFit(canvas, part.asset, dst, 255)) {
+                canvas.fillCircle(static_cast<float>(cx), static_cast<float>(yTop + chipD / 2),
+                                  static_cast<float>(chipD) * 0.46f, part.fallbackCol);
+                canvas.fillCircle(static_cast<float>(cx), static_cast<float>(yTop + chipD / 2),
+                                  static_cast<float>(chipD) * 0.30f, ui::rgba(250, 204, 21));
+            }
+        }
+    }
+    canvas.resetClip();
 }
 
 void drawDealerPuck(ui::Canvas& canvas,

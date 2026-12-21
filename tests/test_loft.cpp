@@ -12,6 +12,7 @@
 #include "loft/loft_renderer.h"
 #include "loft/loft_screen.h"
 #include "loft/loft_types.h"
+#include "loft/minigames/cards/card_assets.h"
 #include "loft/minigames/cards/poker_engine.h"
 #include "loft/minigames/cards/poker_ui.h"
 #include "loft/minigames/cards/uno_engine.h"
@@ -10613,6 +10614,37 @@ static void testPokerEconomyStakesAndDualScreen() {
     CHECK(!screen->pokerObjects().isStakesActive("game_poker/g0"));
     CHECK(screen->pokerObjects().isStakesActive("game_poker/g1"));
     CHECK(screen->pokerObjects().active("game_poker/g2"));
+
+    // Verify exact 8-tier casino chip decomposition and clipped right-aligned stack rendering
+    {
+        auto sumParts = [](int amount) {
+            const auto parts = loft::cards::decomposeCasinoChips(amount);
+            int total = 0;
+            for (const auto& p : parts) total += p.denom * p.count;
+            return total;
+        };
+        for (int amt : {5, 10, 25, 100, 290, 700, 1000, 4000, 12650, 50000}) {
+            CHECK(sumParts(amt) == amt);
+        }
+        CHECK(loft::cards::decomposeCasinoChips(0).empty());
+        const auto d290 = loft::cards::decomposeCasinoChips(290);
+        CHECK(d290.size() == 4); // 2x100 + 3x25 + 1x10 + 1x5
+        CHECK(d290[0].denom == 100 && d290[0].count == 2);
+        CHECK(d290[1].denom == 25 && d290[1].count == 3);
+        CHECK(d290[2].denom == 10 && d290[2].count == 1);
+        CHECK(d290[3].denom == 5 && d290[3].count == 1);
+        const auto d1k = loft::cards::decomposeCasinoChips(1000);
+        CHECK(d1k.size() == 1 && d1k[0].denom == 1000 && d1k[0].count == 1);
+        CHECK(std::string(d1k[0].asset) == "poker/chip_gold.png");
+        const auto d50k = loft::cards::decomposeCasinoChips(50000);
+        CHECK(d50k.size() == 1 && d50k[0].denom == 25000 && d50k[0].count == 2);
+        CHECK(std::string(d50k[0].asset) == "poker/chip_platinum.png");
+
+        ui::Canvas chipCv(220, 70);
+        loft::cards::drawCasinoChipStackInRect(chipCv, {4, 4, 212, 62}, 12650, 26, true);
+        loft::cards::drawCasinoChipStackInRect(chipCv, {4, 4, 212, 62}, 50000, 26, false);
+        loft::cards::drawCasinoChipStackInRect(chipCv, {4, 4, 212, 62}, 290, 22, true);
+    }
 }
 
 void testLoftAdaptiveFramePacingAndCacheRelease() {

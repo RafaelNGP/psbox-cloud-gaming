@@ -930,27 +930,31 @@ void PokerUi::updatePotChips(float dt) {
         const int added = paid - committed_[seat];
         committed_[seat] = paid;
         if (added <= 0) continue;
-        const int count = added >= 100 ? 3 : added >= 20 ? 2 : 1;
-        for (int j = 0; j < count; ++j) {
-            PotChip chip{seat, 0, 0, int(rng()%3), casual_ ? 0.33f + j*0.045f : 0.f};
-            // A few random candidates keep stacks spread out even on a busy table.
-            int best = -1;
-            for (int attempt = 0; attempt < 10; ++attempt) {
-                const int x = std::uniform_int_distribution<int>(-228,228)(rng);
-                const int y = std::uniform_int_distribution<int>(-42,42)(rng);
-                int distance = 48*48;
-                for (const auto& other : potChips_) {
-                    const int dx = x-other.x, dy = y-other.y;
-                    distance = std::min(distance, dx*dx + dy*dy);
+        const auto parts = decomposeCasinoChips(added);
+        int spawnIdx = 0;
+        for (const auto& part : parts) {
+            const int spawnCount = std::min(12, part.count);
+            for (int j = 0; j < spawnCount; ++j, ++spawnIdx) {
+                PotChip chip{seat, 0, 0, part.tierIndex, casual_ ? 0.33f + static_cast<float>(spawnIdx) * 0.035f : 0.f};
+                // A few random candidates keep stacks spread out even on a busy table.
+                int best = -1;
+                for (int attempt = 0; attempt < 10; ++attempt) {
+                    const int x = std::uniform_int_distribution<int>(-228, 228)(rng);
+                    const int y = std::uniform_int_distribution<int>(-42, 42)(rng);
+                    int distance = 44 * 44;
+                    for (const auto& other : potChips_) {
+                        const int dx = x - other.x, dy = y - other.y;
+                        distance = std::min(distance, dx * dx + dy * dy);
+                    }
+                    if (distance > best) {
+                        best = distance;
+                        chip.x = x;
+                        chip.y = y;
+                    }
+                    if (best == 44 * 44) break;
                 }
-                if (distance > best) {
-                    best = distance;
-                    chip.x = x;
-                    chip.y = y;
-                }
-                if (best == 48*48) break;
+                potChips_.push_back(chip);
             }
-            potChips_.push_back(chip);
         }
     }
 }
@@ -1508,13 +1512,12 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
     const int py = fonts.bold.centeredY(tr.y, middle.y - tr.y, size);
     fonts.bold.draw(canvas, potValue, px+2, py+3, size, ui::rgba(0,0,0,190));
     fonts.bold.draw(canvas, potValue, px, py, size, kGold);
-    auto chipAt = [&](int x, int y, int color) {
-        static constexpr const char* chips[] = {"poker/chip_red.png","poker/chip_blue.png","poker/chip_green.png"};
-        if (auto img = getCardAssetScaled(chips[color % 3], 48, 48))
-            canvas.drawImage(*img, x-24, y-24, 255, 0);
+    auto chipAt = [&](int x, int y, int tierIndex) {
+        if (auto img = getCardAssetScaled(casinoChipAssetForTier(tierIndex), 44, 44))
+            canvas.drawImage(*img, x - 22, y - 22, 255, 0);
     };
     for (const auto& chip : potChips_) {
-        if (chip.remaining <= 0) chipAt(cx + chip.x, chipY + chip.y, chip.color);
+        if (chip.remaining <= 0) chipAt(cx + chip.x, chipY + chip.y, chip.tierIndex);
     }
     {
         const int mainAmount = sidePots.empty() ? totalPot : sidePots.front().amount;
@@ -1668,7 +1671,7 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
                 const float u = t*t*(3-2*t);
                 const int start = mid + (left ? 90 : -90);
                 chipAt(start + int(std::round((cx + chip.x - start)*u)),
-                       cy + int(std::round((chipY + chip.y - cy)*u)), chip.color);
+                       cy + int(std::round((chipY + chip.y - cy)*u)), chip.tierIndex);
             }
             continue;
         }

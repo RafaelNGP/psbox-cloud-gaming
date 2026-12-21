@@ -135,7 +135,7 @@ void cards::PokerObjects::renderSecondaryChipBanner(const LoftScreen& s, ui::Can
     canvas.strokeRect(bar, ui::rgba(250, 204, 21, 210), 2, 16);
     // Real Poker chip sprite
     const int chipD = 36;
-    if (!cards::drawCardSpriteFit(canvas, "poker/chip_red.png", {bar.x + 16, bar.y + (bar.h - chipD) / 2, chipD, chipD})) {
+    if (!cards::drawCardSpriteFit(canvas, "poker/chip_gold.png", {bar.x + 16, bar.y + (bar.h - chipD) / 2, chipD, chipD})) {
         canvas.fillCircle(static_cast<float>(bar.x + 34), static_cast<float>(bar.y + bar.h / 2), 18.0f, ui::rgba(190, 32, 40));
     }
     const std::string lbl = loftFormatText("Carteira de Poker: %1 fichas", formatNumberDots(walletChips_));
@@ -1510,11 +1510,24 @@ void cards::PokerObjects::renderOverlay(const LoftScreen& s, ui::Canvas& canvas,
                                  goldPlaque.x + 48, goldPlaque.y + (L.compact ? 25 : 32), L.compact ? 20 : 25,
                                  goldPlaque.w - 60, kBrightGold);
 
-        cards::drawCasinoChipStack(canvas, chipPlaque.x + 28, chipPlaque.y + chipPlaque.h - (L.compact ? 14 : 18), std::max(100, walletChips_), L.compact ? 24 : 28);
-        fonts.semibold.draw(canvas, loftText("Fichas"), chipPlaque.x + 52, chipPlaque.y + (L.compact ? 8 : 12), L.compact ? 12 : 14, kMutedCream);
-        fonts.bold.drawTruncated(canvas, formatNumberDots(walletChips_),
-                                 chipPlaque.x + 52, chipPlaque.y + (L.compact ? 25 : 32), L.compact ? 20 : 25,
-                                 chipPlaque.w - 64, kEmeraldText);
+        const int lblFs = L.compact ? 12 : 14;
+        const int numFs = L.compact ? 20 : 25;
+        const std::string chipLbl = loftText("Fichas");
+        const std::string chipValStr = formatNumberDots(walletChips_);
+        fonts.semibold.draw(canvas, chipLbl, chipPlaque.x + 16, chipPlaque.y + (L.compact ? 8 : 12), lblFs, kMutedCream);
+        const int leftUsed = std::max(fonts.semibold.measure(chipLbl, lblFs),
+                                      fonts.bold.measure(chipValStr, numFs)) + 26;
+        const int maxTextW = std::max(40, chipPlaque.w - 32);
+        fonts.bold.drawTruncated(canvas, chipValStr,
+                                 chipPlaque.x + 16, chipPlaque.y + (L.compact ? 25 : 32), numFs,
+                                 maxTextW, kEmeraldText);
+        if (walletChips_ > 0) {
+            const ui::Rect chipArea{chipPlaque.x + leftUsed, chipPlaque.y + 4,
+                                    std::max(0, chipPlaque.w - leftUsed - 6), chipPlaque.h - 8};
+            if (chipArea.w >= 20) {
+                cards::drawCasinoChipStackInRect(canvas, chipArea, walletChips_, L.compact ? 22 : 26, true);
+            }
+        }
 
         const int maxGoldConv = convertToGold_ ? (walletChips_ / 1000) : std::max(0, s.displayedGold());
         const int effUnits = std::clamp(convertGoldUnits_, 1, std::max(1, maxGoldConv));
@@ -1549,7 +1562,7 @@ void cards::PokerObjects::renderOverlay(const LoftScreen& s, ui::Canvas& canvas,
         const int qIconY = L.wQtyBox.y + (L.wQtyBox.h - iconSpan) / 2;
         const auto* coinIc = online::loadOnlineUiArt(online::OnlineArtId::IconGoldCoin22);
         if (convertToGold_) {
-            cards::drawCardSpriteFit(canvas, "poker/chip_red.png", {qStartX, qIconY, iconSpan, iconSpan});
+            cards::drawCardSpriteFit(canvas, "poker/chip_gold.png", {qStartX, qIconY, iconSpan, iconSpan});
             fonts.bold.drawTruncated(canvas, qty, qStartX + iconSpan + 8,
                                      fonts.bold.centeredY(L.wQtyBox.y, L.wQtyBox.h, qfs), qfs, std::max(24, L.wQtyBox.w - 84), kBrightGold);
             if (coinIc) canvas.drawImage(*coinIc, std::min(L.wQtyBox.x + L.wQtyBox.w - iconSpan - 8, qStartX + iconSpan + 8 + qw + 8), qIconY);
@@ -1557,22 +1570,25 @@ void cards::PokerObjects::renderOverlay(const LoftScreen& s, ui::Canvas& canvas,
             if (coinIc) canvas.drawImage(*coinIc, qStartX, qIconY);
             fonts.bold.drawTruncated(canvas, qty, qStartX + iconSpan + 8,
                                      fonts.bold.centeredY(L.wQtyBox.y, L.wQtyBox.h, qfs), qfs, std::max(24, L.wQtyBox.w - 84), kBrightGold);
-            cards::drawCardSpriteFit(canvas, "poker/chip_red.png",
+            cards::drawCardSpriteFit(canvas, "poker/chip_gold.png",
                                      {std::min(L.wQtyBox.x + L.wQtyBox.w - iconSpan - 8, qStartX + iconSpan + 8 + qw + 8), qIconY, iconSpan, iconSpan});
         }
         drawPokerSalonBtn(canvas, fonts, L.wPlus1, "+1", false, false, L.compact ? 14 : 17);
         drawPokerSalonBtn(canvas, fonts, L.wPlus10, "+10", false, false, L.compact ? 14 : 17);
         drawPokerSalonBtn(canvas, fonts, L.wMaxBtn, loftText("Máx"), overlayFocus_ == 2, false, L.compact ? 14 : 17);
 
-        // Recessed Ledger Panel
+        // Recessed Ledger Panel (strictly clipped to panel bounds so rows never overflow)
         canvas.fillRect(L.wLedger, ui::rgba(6, 15, 13, 224), 14);
         canvas.strokeRect(L.wLedger, ui::withAlpha(kBrass, 115), 1, 14);
+        canvas.setClip(L.wLedger);
         fonts.bold.draw(canvas, loftText("Histórico recente"), L.wLedger.x + 18, L.wLedger.y + (L.compact ? 10 : 14), L.compact ? 14 : 17, kBrass);
         int hy = L.wLedger.y + (L.compact ? 34 : 44);
         const int rowH = L.compact ? 22 : 28;
-        const size_t showN = std::min<size_t>(4, history_.size());
-        if (showN == 0) {
-            fonts.semibold.draw(canvas, loftText("Nenhuma movimentação registrada."), L.wLedger.x + 18, hy, L.compact ? 13 : 16, kMutedCream);
+        const int maxRows = std::max(0, (L.wLedger.y + L.wLedger.h - hy - 8) / rowH);
+        const size_t showN = std::min<size_t>(static_cast<size_t>(maxRows), history_.size());
+        if (history_.empty()) {
+            fonts.semibold.drawTruncated(canvas, loftText("Nenhuma movimentação registrada."), L.wLedger.x + 18, hy,
+                                         L.compact ? 13 : 16, L.wLedger.w - 36, kMutedCream);
         } else {
             for (size_t i = 0; i < showN; ++i) {
                 if (i > 0) canvas.fillRect({L.wLedger.x + 18, hy - 4, L.wLedger.w - 36, 1}, ui::rgba(225, 179, 91, 36));
@@ -1584,6 +1600,7 @@ void cards::PokerObjects::renderOverlay(const LoftScreen& s, ui::Canvas& canvas,
                 hy += rowH;
             }
         }
+        canvas.resetClip();
 
         drawPokerSalonBtn(canvas, fonts, L.confirmBtn, loftText("Confirmar"), overlayFocus_ == 3 && maxGoldConv > 0, maxGoldConv > 0, L.compact ? 16 : 19);
         drawPokerSalonBtn(canvas, fonts, L.cancelBtn, loftText("Fechar"), overlayFocus_ == 4, false, L.compact ? 16 : 19);
@@ -1611,15 +1628,17 @@ void cards::PokerObjects::renderOverlay(const LoftScreen& s, ui::Canvas& canvas,
     drawPokerSalonBtn(canvas, fonts, L.bMinus1k, "-1k", false, false, L.compact ? 14 : 17);
     canvas.fillRect(L.bValBox, ui::rgba(6, 14, 12, 240), 14);
     canvas.strokeRect(L.bValBox, overlayFocus_ == 0 ? kBrightGold : ui::withAlpha(kBrass, 155), overlayFocus_ == 0 ? 2 : 1, 14);
-    cards::drawCasinoChipStack(canvas, L.bValBox.x + (L.compact ? 30 : 42), L.bValBox.y + L.bValBox.h - (L.compact ? 14 : 18),
-                               buyInChips_, L.compact ? 26 : 34);
     const std::string vTxt = "$ " + formatNumberDots(buyInChips_);
     const int vfs = L.compact ? 22 : 28;
-    const int textStart = L.bValBox.x + (L.compact ? 56 : 78);
-    const int availW = std::max(40, L.bValBox.x + L.bValBox.w - textStart - 12);
-    const int vw = fonts.bold.measure(vTxt, vfs);
-    fonts.bold.drawTruncated(canvas, vTxt, textStart + std::max(0, (availW - vw) / 2),
-                             fonts.bold.centeredY(L.bValBox.y, L.bValBox.h, vfs), vfs, availW, kBrightGold);
+    const int valUsed = fonts.bold.measure(vTxt, vfs) + 24;
+    const int maxValW = std::max(40, L.bValBox.w - 28);
+    fonts.bold.drawTruncated(canvas, vTxt, L.bValBox.x + 14,
+                             fonts.bold.centeredY(L.bValBox.y, L.bValBox.h, vfs), vfs, maxValW, kBrightGold);
+    const ui::Rect buyChipArea{L.bValBox.x + valUsed, L.bValBox.y + 4,
+                               std::max(0, L.bValBox.w - valUsed - 6), L.bValBox.h - 8};
+    if (buyChipArea.w >= 20) {
+        cards::drawCasinoChipStackInRect(canvas, buyChipArea, buyInChips_, L.compact ? 24 : 30, true);
+    }
     drawPokerSalonBtn(canvas, fonts, L.bPlus1k, "+1k", false, false, L.compact ? 14 : 17);
     drawPokerSalonBtn(canvas, fonts, L.bPlus5k, "+5k", false, false, L.compact ? 14 : 17);
     drawPokerSalonBtn(canvas, fonts, L.bAllBtn, loftText("Tudo"), overlayFocus_ == 1, false, L.compact ? 14 : 17);
@@ -1629,7 +1648,7 @@ void cards::PokerObjects::renderOverlay(const LoftScreen& s, ui::Canvas& canvas,
     if (const auto* coin18 = online::loadOnlineUiArt(online::OnlineArtId::IconGoldCoin18)) {
         canvas.drawImage(*coin18, L.bConvBtn.x + 18, L.bConvBtn.y + (L.bConvBtn.h - 18) / 2);
     }
-    cards::drawCardSpriteFit(canvas, "poker/chip_red.png",
+    cards::drawCardSpriteFit(canvas, "poker/chip_gold.png",
                              {L.bConvBtn.x + L.bConvBtn.w - 36, L.bConvBtn.y + (L.bConvBtn.h - 20) / 2, 20, 20});
 
     drawPokerSalonBtn(canvas, fonts, L.confirmBtn, loftText(isRebuy ? "Confirmar recompra" : "Entrar na mesa"), overlayFocus_ == 3, true, L.compact ? 16 : 19);
