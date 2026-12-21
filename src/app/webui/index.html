@@ -72,25 +72,27 @@
     <span class="ds-nav-svg ds-nav-svg-trophy" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg></span>
     <span class="ds-nav-lbl" id="dsNavSearchLabel">Buscar</span>
   </div>
-  <div class="nav-tab" id="navTab-settings" onclick="switchTab('settings')" title="Melhorias">
-    <span class="ds-std-nav">⚙️ Configurações</span>
+  <div class="nav-tab" id="navTab-settings" onclick="switchTab('settings')" title="Ajustes">
+    <span class="ds-std-nav">⚙️ Ajustes</span>
     <span class="ds-nav-svg" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg></span>
-    <span class="ds-nav-lbl">Melhorias</span>
+    <span class="ds-nav-lbl">Ajustes</span>
   </div>
   <div class="nav-tab" id="navTab-stream" onclick="switchTab('stream')" title="Stats">
     <span class="ds-std-nav">📺 Jogo Atual</span>
     <span class="ds-nav-svg" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></span>
     <span class="ds-nav-lbl">Stats</span>
   </div>
-  <div class="nav-tab" id="navTab-remap" onclick="switchTab('remap')" title="Controles">
-    <span class="ds-std-nav">🎮 Mapeamento</span>
+  <div class="nav-tab" id="navTab-remap" onclick="switchTab('remap')" title="Mapear">
+    <span class="ds-std-nav">🎮 Mapear</span>
     <span class="ds-nav-svg" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v10M7 12h10"/></svg></span>
-    <span class="ds-nav-lbl">Controles</span>
+    <span class="ds-nav-lbl">Mapear</span>
   </div>
-  <div class="nav-tab" id="navTab-gamepad" onclick="switchTab('gamepad')" title="Celular">
-    <span class="ds-std-nav">🕹️ Controle</span>
-    <span class="ds-nav-svg" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM19 14h2v2h-2zM14 19h2v2h-2zM18 18h3v3h-3z"/></svg></span>
-    <span class="ds-nav-lbl">Celular</span>
+  <div class="nav-tab" id="navTab-gamepad" onclick="switchTab('gamepad')">
+    <span class="ds-std-nav">🎮 Controle</span>
+    <span class="ds-nav-svg browser-gamepad-nav" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 7h11a4 4 0 0 1 3.9 3.1l1.1 5a2.4 2.4 0 0 1-4.1 2.1L16 15H8l-2.4 2.2a2.4 2.4 0 0 1-4.1-2.1l1.1-5A4 4 0 0 1 6.5 7Z"/><path d="M6 11h4m-2-2v4m8-2h.01m3 2h.01"/></svg></span>
+    <span class="ds-nav-lbl browser-gamepad-nav">Controle</span>
+    <span class="ds-nav-svg dualscreen-gamepad-nav" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM19 14h2v2h-2zM14 19h2v2h-2zM18 18h3v3h-3z"/></svg></span>
+    <span class="ds-nav-lbl dualscreen-gamepad-nav">Celular</span>
   </div>
   <div class="nav-tab" id="navTab-logs" onclick="switchTab('logs')" title="Serviços">
     <span class="ds-std-nav">📋 Logs</span>
@@ -102,7 +104,7 @@
 <div class="content">
   <!-- TAB: SETTINGS -->
   <div id="tab-settings" class="tab-pane" style="display:none;" data-ds-sub="video">
-    <div class="ds-subnav ds-settings-subnav" role="tablist" aria-label="Melhorias">
+    <div class="ds-subnav ds-settings-subnav" role="tablist" aria-label="Ajustes">
       <button type="button" class="ds-sub-btn active" id="btnDsSetVideo" onclick="switchDsSettingsSub('video')">
         <span class="ds-action-svg" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span>
         <span>Vídeo & Performance</span>
@@ -114,7 +116,7 @@
     </div>
     <div class="card rows-half">
       <h2>⚙️ Configurações Gerais</h2>
-      <p>Ajuste a imagem, a transmissão e o comportamento do aplicativo. Os ajustes do controle ficam em Mapeamento.</p>
+      <p>Ajuste a imagem, a transmissão e o comportamento do aplicativo. Os ajustes do controle ficam em Mapear.</p>
 
       <div class="map-item" style="margin-bottom: 10px;" data-ds-group="video">
         <div class="ds-lbl-wrap"><label>Decodificador de Vídeo</label><button type="button" class="ds-help-btn" onclick="showDsHelp('decoder')" aria-label="?">?</button></div>
@@ -264,8 +266,10 @@
       <button type="button" class="ds-sub-btn" id="btnDsStatSession" onclick="switchDsStatsSub('session')">Sessão</button>
     </div>
     <div class="card">
-      <h2>📺 Jogo Atual & Telemetria</h2>
-      <p>Métricas da transmissão em tempo real, atualizadas a cada segundo. Somente leitura. <span id="telState" class="tel-state">--</span></p>
+      <div class="stats-heading">
+        <h2><span class="wide-panel-title">📺 Jogo Atual & Telemetria</span><span class="mobile-panel-title">Stats</span></h2>
+        <p><span class="wide-panel-title">Métricas da transmissão em tempo real, atualizadas a cada segundo. Somente leitura. </span><span id="telState" class="tel-state">--</span></p>
+      </div>
       <div class="ds-stream-banner" id="dsStreamBanner">
         <span class="ds-banner-dot"></span>
         <span id="dsTelState" class="tel-state">Sem transmissão.</span>
@@ -544,7 +548,7 @@
 
     <div id="subRemapPad">
       <div class="ds-subnav ds-pad-subnav" role="tablist" aria-label="Gamepad">
-        <button type="button" class="ds-sub-btn active" id="btnDsPadTuning" onclick="switchDsPadSub('tuning')">Ajustes</button>
+        <button type="button" class="ds-sub-btn active" id="btnDsPadTuning" onclick="switchDsPadSub('tuning')" data-sg-i18n-key="Ajustes do controle">Ajustes</button>
         <button type="button" class="ds-sub-btn" id="btnDsPadButtons" onclick="switchDsPadSub('buttons')">Botões</button>
       </div>
       <div class="card" id="cardPadButtons">
@@ -725,11 +729,13 @@
       </div>
     </div>
     <div class="card" id="gamepadCard">
+      <div class="gamepad-fullscreen-toolbar" id="gamepadFullscreenToolbar"></div>
       <div class="gamepad-intro">
         <div class="gamepad-toolbar">
           <button type="button" class="btn btn-primary" id="btnFullscreenPad" onclick="toggleGamepadFullscreen()" style="padding: 6px 12px; font-size: 0.78rem;">
             ⛶ Tela Cheia
           </button>
+          <div id="gamepadToolbarPlayers"></div>
           <button type="button" class="btn btn-secondary" id="btnToggleStudio" onclick="toggleLayoutStudio()" style="padding: 6px 12px; font-size: 0.78rem; margin-left: 6px;">
             🎨 Layout Studio
           </button>
@@ -737,7 +743,7 @@
       </div>
 
       <div id="studioToolbar" style="display:none; margin: 10px 0; background: #0f172a; border: 1px solid #1e293b; border-radius: 8px; padding: 12px; font-size: 0.82rem;">
-        <div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;">
+        <div class="studio-adjustments" style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;">
           <div style="display: flex; align-items: center; gap: 8px;">
             <label for="studioModuleSelect" style="font-weight: 600; color: #94a3b8;">Módulo:</label>
             <select id="studioModuleSelect" onchange="onStudioSelectModule(this.value)" style="background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: 6px; padding: 4px 8px; font-size: 0.8rem;">
@@ -752,7 +758,6 @@
               <option value="mod_btn_rb">Botão RB (R1)</option>
               <option value="mod_btn_rt">Gatilho RT (R2)</option>
               <option value="mod_center_sys">Sistema (View/Xbox/Menu)</option>
-              <option value="mod_player_bar">Barra de Jogadores (P1..P4)</option>
             </select>
           </div>
           <div style="display: flex; align-items: center; gap: 8px;">
@@ -769,7 +774,10 @@
             <button type="button" class="btn btn-secondary" onclick="testHaptic()" style="padding: 2px 8px; font-size: 0.72rem;">Testar</button>
           </div>
         </div>
-        <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; align-items: center;">
+        <div id="studioToolbarPlayers"></div>
+        <button type="button" class="btn studio-landscape-button" id="btnStudioFullscreen" onclick="toggleStudioFullscreen()">Tela cheia</button>
+        <button type="button" class="btn studio-landscape-button" id="btnStudioTools" aria-expanded="false" onclick="toggleStudioTools()">Ferramentas</button>
+        <div class="studio-actions" style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; align-items: center;">
           <button type="button" class="btn btn-primary" id="btnExportLayout" onclick="exportStudioLayout()" style="padding: 4px 10px; font-size: 0.78rem;">📥 Exportar JSON</button>
           <button type="button" class="btn btn-secondary" id="btnImportLayout" onclick="document.getElementById('studioImportFile').click()" style="padding: 4px 10px; font-size: 0.78rem;">📤 Importar JSON</button>
           <button type="button" class="btn btn-secondary" id="btnResetLayout" onclick="resetStudioLayout()" style="padding: 4px 10px; font-size: 0.78rem;">↺ Restaurar Padrão</button>
@@ -779,6 +787,7 @@
       </div>
 
       <div class="gamepad-viewport-wrapper" id="gamepadScaleContainer">
+        <div class="gamepad-canvas">
         <div class="gamepad-container" id="gamepadArea">
 
           <!-- MODULE 1: Left Stick -->
@@ -873,6 +882,7 @@
           </div>
 
         </div>
+        </div>
       </div>
 
       <div class="status-pill gamepad-status-bar" style="margin-top: 10px;">
@@ -938,7 +948,7 @@
     </div>
 
     <div class="card ds-logs-card">
-      <h2>🐛 Enviar Relatório de Erro (GitHub)</h2>
+      <h2><span class="wide-panel-title">🐛 Enviar Relatório de Erro (GitHub)</span><span class="mobile-panel-title">Relatório de erro</span></h2>
       <p>Gere um relatório completo da sessão atual com logs sanitizados (sem dados privados, e-mails ou tokens) formatado automaticamente para o repositório oficial no GitHub.</p>
 
       <div class="form-group" style="margin-bottom: 10px;">
@@ -959,7 +969,7 @@
     </div>
 
     <div class="card ds-logs-card">
-      <h2>📋 Download de Logs Cru</h2>
+      <h2><span class="wide-panel-title">📋 Download de Logs Cru</span><span class="mobile-panel-title">Logs</span></h2>
       <p>Baixe o arquivo <code>xcloud.log</code> sanitizado (sem tokens ou dados privados) para inspeção local ou envio manual.</p>
       <div class="btn-row" style="margin-top: 0; margin-bottom: 14px; gap: 8px; display: flex; flex-wrap: wrap;">
         <a href="/api/log" download="xcloud.log" class="btn btn-primary">⬇️ Baixar xcloud.log (Atual)</a>

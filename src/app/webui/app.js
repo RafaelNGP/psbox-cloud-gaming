@@ -114,15 +114,19 @@ let currentFilters = {
 };
 
 function switchTab(name) {
+  const pane = document.getElementById('tab-' + name);
+  const alreadyActive = pane?.classList.contains('active');
   document.querySelectorAll('.tab-pane').forEach(el => {
     el.style.display = 'none';
     el.classList.remove('active');
   });
   document.querySelectorAll('.nav-tab').forEach(el => el.classList.remove('active'));
-  const pane = document.getElementById('tab-' + name);
   if (pane) {
     pane.style.display = 'block';
     pane.classList.add('active');
+    if (!alreadyActive && !document.body.classList.contains('dualscreen')) {
+      pane.parentElement.scrollTop = 0;
+    }
   }
   const tabBtn = document.getElementById('navTab-' + name);
   if (tabBtn) tabBtn.classList.add('active');
@@ -1554,8 +1558,7 @@ const defaultLayoutConfig = {
     mod_btn_rs: { x: 669, y: 11, scale: 1.0 },
     mod_btn_rb: { x: 729, y: 11, scale: 1.0 },
     mod_btn_rt: { x: 811, y: 10, scale: 1.0 },
-    mod_center_sys: { x: 342, y: 66, scale: 1.0 },
-    mod_player_bar: { x: 381, y: 12, scale: 1.0 }
+    mod_center_sys: { x: 342, y: 66, scale: 1.0 }
   }
 };
 
@@ -1572,7 +1575,8 @@ function loadStudioLayout() {
         return {
           hapticMs: typeof parsed.hapticMs === 'number' ? Math.max(0, Math.min(50, parsed.hapticMs)) : 14,
           stickSensitivity: typeof parsed.stickSensitivity === 'number' ? Math.max(0.5, Math.min(2.0, parsed.stickSensitivity)) : 1.0,
-          modules: (parsed.modules && typeof parsed.modules === 'object') ? parsed.modules : {}
+          modules: (parsed.modules && typeof parsed.modules === 'object') ? parsed.modules : {},
+          portraitModules: parsed.portraitModules && typeof parsed.portraitModules === 'object' ? parsed.portraitModules : {}
         };
       }
     }
@@ -1583,40 +1587,89 @@ function loadStudioLayout() {
 function saveStudioLayout() {
   try {
     localStorage.setItem('psbox_layout_studio_v1', JSON.stringify(studioLayout));
-  } catch (_) {}
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function studioModules() {
+  if (window.innerWidth > window.innerHeight) return studioLayout.modules;
+  return studioLayout.portraitModules ??= {};
+}
+
+function studioPositionBounds(element, width, height) {
+  const transform = getComputedStyle(element).transform;
+  const scale = transform === 'none' ? 1 : new DOMMatrixReadOnly(transform).a;
+  const insetX = (scale - 1) * element.offsetWidth / 2;
+  const insetY = (scale - 1) * element.offsetHeight / 2;
+  return {
+    x: insetX,
+    y: insetY,
+    width: Math.max(0, width - element.offsetWidth * scale),
+    height: Math.max(0, height - element.offsetHeight * scale)
+  };
 }
 
 function applyStudioLayout() {
-  const isLandscape = window.innerWidth > window.innerHeight;
-  if (!isLandscape) {
-    document.querySelectorAll('.gamepad-module').forEach(m => {
-      m.style.removeProperty('left');
-      m.style.removeProperty('top');
-      m.style.removeProperty('transform');
-    });
-    return;
-  }
-  if (!studioLayout || !studioLayout.modules) return;
-  for (const [modId, conf] of Object.entries(studioLayout.modules)) {
-    const el = document.getElementById(modId);
-    if (el && conf) {
-      if (typeof conf.x === 'number' && typeof conf.y === 'number') {
-        el.style.setProperty('left', conf.x + 'px', 'important');
-        el.style.setProperty('top', conf.y + 'px', 'important');
-      }
-      if (typeof conf.scale === 'number') {
-        el.style.setProperty('transform', 'scale(' + conf.scale + ')', 'important');
-      }
+  const area = document.getElementById('gamepadArea');
+  const modules = studioModules();
+  const landscape = modules === studioLayout.modules;
+  const baseWidth = landscape ? 915 : 412;
+  const baseHeight = landscape ? 428 : 680;
+  const width = area.offsetWidth;
+  const height = area.offsetHeight;
+  const responsive = area.closest('.responsive-gamepad') && width;
+
+  area.querySelectorAll('.gamepad-module:not(#mod_player_bar)').forEach(el => {
+    const conf = modules[el.id];
+    const scale = conf?.scale;
+    if (Number.isFinite(scale)) el.style.setProperty('transform', `scale(${scale})`, 'important');
+    else el.style.removeProperty('transform');
+    el.style.removeProperty('left');
+    el.style.removeProperty('top');
+    if (!responsive && !Number.isFinite(conf?.relativeX) && !Number.isFinite(conf?.relativeY)) {
+      if (Number.isFinite(conf?.x)) el.style.setProperty('left', `${conf.x}px`, 'important');
+      if (Number.isFinite(conf?.y)) el.style.setProperty('top', `${conf.y}px`, 'important');
+      return;
+    }
+
+    const base = studioPositionBounds(el, baseWidth, baseHeight);
+    const bounds = studioPositionBounds(el, width || baseWidth, height || baseHeight);
+    const x = conf?.relativeX ?? ((conf?.x ?? el.offsetLeft) - base.x) / (base.width || 1);
+    const y = conf?.relativeY ?? ((conf?.y ?? el.offsetTop) - base.y) / (base.height || 1);
+    el.style.setProperty('left', `${bounds.x + bounds.width * Math.max(0, Math.min(1, x))}px`, 'important');
+    el.style.setProperty('top', `${bounds.y + bounds.height * Math.max(0, Math.min(1, y))}px`, 'important');
+  });
+
+  if (responsive && landscape && !isStudioEditing) {
+    for (const [innerId, outerId, direction] of [['mod_btn_lb', 'mod_btn_lt', 1], ['mod_btn_rb', 'mod_btn_rt', -1]]) {
+      const inner = document.getElementById(innerId);
+      const outer = document.getElementById(outerId);
+      const a = inner.getBoundingClientRect();
+      const b = outer.getBoundingClientRect();
+      if (a.bottom <= b.top || b.bottom <= a.top || a.right <= b.left || b.right <= a.left) continue;
+      const overlap = direction > 0 ? b.right - a.left : a.right - b.left;
+      const scale = area.getBoundingClientRect().width / width;
+      const offset = parseFloat(inner.style.left) + direction * (overlap + 4) / scale;
+      const limits = studioPositionBounds(inner, width, height);
+      inner.style.setProperty('left', `${Math.max(limits.x, Math.min(limits.x + limits.width, offset))}px`, 'important');
     }
   }
 }
 
 function toggleLayoutStudio() {
+  if (isStudioEditing && !saveStudioLayout()) {
+    showToast('Não foi possível salvar o layout neste navegador.');
+    return;
+  }
   isStudioEditing = !isStudioEditing;
   const toolbar = document.getElementById('studioToolbar');
   const card = document.getElementById('gamepadCard');
   const btn = document.getElementById('btnToggleStudio');
   if (toolbar) toolbar.style.display = isStudioEditing ? 'block' : 'none';
+  toolbar?.classList.remove('studio-tools-open');
+  document.getElementById('btnStudioTools')?.setAttribute('aria-expanded', 'false');
   if (card) card.classList.toggle('studio-editing', isStudioEditing);
   if (btn) {
     btn.classList.toggle('btn-primary', isStudioEditing);
@@ -1624,11 +1677,31 @@ function toggleLayoutStudio() {
     btn.innerHTML = isStudioEditing ? '✓ Concluir Edição' : '🎨 Layout Studio';
   }
   if (isStudioEditing) {
+    studioLayout = loadStudioLayout();
     selectStudioModule(activeStudioModuleId);
     syncStudioControls();
   } else {
-    saveStudioLayout();
     document.querySelectorAll('.gamepad-module').forEach(m => m.classList.remove('active-module'));
+    if (document.fullscreenElement === card?.closest('.content')) {
+      card.classList.add('gamepad-fullscreen');
+    }
+  }
+  updateGamepadScale();
+}
+
+function toggleStudioTools() {
+  const toolbar = document.getElementById('studioToolbar');
+  const button = document.getElementById('btnStudioTools');
+  button.setAttribute('aria-expanded', String(toolbar.classList.toggle('studio-tools-open')));
+  updateGamepadScale();
+}
+
+function toggleStudioFullscreen() {
+  const content = document.getElementById('tab-gamepad').parentElement;
+  if (document.fullscreenElement === content) {
+    document.exitFullscreen().catch(() => {});
+  } else {
+    content.requestFullscreen?.().catch(() => {});
   }
 }
 
@@ -1639,7 +1712,7 @@ function selectStudioModule(modId) {
   document.querySelectorAll('.gamepad-module').forEach(m => {
     m.classList.toggle('active-module', m.id === modId);
   });
-  const conf = (studioLayout.modules && studioLayout.modules[modId]) || { scale: 1.0 };
+  const conf = studioModules()[modId] || { scale: 1.0 };
   const scale = conf.scale !== undefined ? conf.scale : 1.0;
   const slider = document.getElementById('studioScaleSlider');
   if (slider) slider.value = scale.toFixed(2);
@@ -1653,12 +1726,9 @@ function onStudioSelectModule(modId) {
 
 function onStudioScaleChange(scale) {
   scale = Math.max(0.8, Math.min(1.6, scale));
-  if (!studioLayout.modules[activeStudioModuleId]) {
-    studioLayout.modules[activeStudioModuleId] = {};
-  }
-  studioLayout.modules[activeStudioModuleId].scale = Math.round(scale * 100) / 100;
-  const el = document.getElementById(activeStudioModuleId);
-  if (el) el.style.setProperty('transform', 'scale(' + scale + ')', 'important');
+  const config = studioModules()[activeStudioModuleId] ??= {};
+  config.scale = Math.round(scale * 100) / 100;
+  applyStudioLayout();
   const lbl = document.getElementById('lblModScale');
   if (lbl) lbl.textContent = 'Escala: ' + scale.toFixed(2) + 'x';
   saveStudioLayout();
@@ -1713,6 +1783,7 @@ function importStudioLayout(event) {
         if (parsed.modules && typeof parsed.modules === 'object') {
           studioLayout.modules = parsed.modules;
         }
+        studioLayout.portraitModules = parsed.portraitModules && typeof parsed.portraitModules === 'object' ? parsed.portraitModules : {};
         applyStudioLayout();
         saveStudioLayout();
         syncStudioControls();
@@ -1738,7 +1809,7 @@ function resetStudioLayout() {
 
 function syncStudioControls() {
   const modId = activeStudioModuleId;
-  const conf = (studioLayout.modules && studioLayout.modules[modId]) || { scale: 1.0 };
+  const conf = studioModules()[modId] || { scale: 1.0 };
   const scale = conf.scale !== undefined ? conf.scale : 1.0;
   const scaleSlider = document.getElementById('studioScaleSlider');
   if (scaleSlider) scaleSlider.value = scale.toFixed(2);
@@ -1760,114 +1831,46 @@ function syncStudioControls() {
 
 function initStudioDraggableModules() {
   const area = document.getElementById('gamepadArea');
-  if (!area) return;
+  const viewport = document.getElementById('gamepadScaleContainer');
+  if (!area || !viewport) return;
+  let drag = null;
 
-  document.querySelectorAll('.gamepad-module').forEach(mod => {
-    const modId = mod.id;
-    let startX = 0, startY = 0, origLeft = 0, origTop = 0;
-    let isDragging = false;
-    let dragTouchId = null;
-
-    const onDragStart = (clientX, clientY, touchId) => {
-      if (!isStudioEditing) return;
-      selectStudioModule(modId);
-      isDragging = true;
-      dragTouchId = touchId;
-      startX = clientX;
-      startY = clientY;
-      origLeft = parseFloat(mod.style.left) || mod.offsetLeft;
-      origTop = parseFloat(mod.style.top) || mod.offsetTop;
+  viewport.addEventListener('pointerdown', event => {
+    if (!isStudioEditing || drag || event.button !== 0) return;
+    const module = event.target.closest('.gamepad-module:not(#mod_player_bar)');
+    event.preventDefault();
+    viewport.setPointerCapture(event.pointerId);
+    drag = {
+      id: event.pointerId, module, x: event.clientX, y: event.clientY,
+      left: module?.offsetLeft, top: module?.offsetTop, scroll: viewport.scrollTop
     };
+    if (module) selectStudioModule(module.id);
+  });
 
-    const onDragMove = (clientX, clientY) => {
-      if (!isDragging || !isStudioEditing) return;
-      const rect = area.getBoundingClientRect();
-      const scaleX = rect.width / (area.offsetWidth || 1);
-      const scale = scaleX > 0 ? scaleX : 1.0;
-      const dx = (clientX - startX) / scale;
-      const dy = (clientY - startY) / scale;
-      const maxW = area.offsetWidth || 915;
-      const maxH = area.offsetHeight || 412;
-      const minX = modId === 'mod_stick_left' ? -25 : 0;
-      const newX = Math.max(minX, Math.min(maxW - 40, origLeft + dx));
-      const newY = Math.max(0, Math.min(maxH - 30, origTop + dy));
-      mod.style.setProperty('left', Math.round(newX) + 'px', 'important');
-      mod.style.setProperty('top', Math.round(newY) + 'px', 'important');
-      if (!studioLayout.modules[modId]) studioLayout.modules[modId] = {};
-      studioLayout.modules[modId].x = Math.round(newX);
-      studioLayout.modules[modId].y = Math.round(newY);
-    };
+  viewport.addEventListener('pointermove', event => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const module = drag.module;
+    const dy = event.clientY - drag.y;
+    if (!module) {
+      viewport.scrollTop = drag.scroll - dy;
+      return;
+    }
 
-    const onDragEnd = () => {
-      if (!isDragging) return;
-      isDragging = false;
-      dragTouchId = null;
-      saveStudioLayout();
-    };
+    const scale = area.getBoundingClientRect().width / area.offsetWidth;
+    const bounds = studioPositionBounds(module, area.offsetWidth, area.offsetHeight);
+    const x = Math.max(0, Math.min(1, (drag.left + (event.clientX - drag.x) / scale - bounds.x) / (bounds.width || 1)));
+    const y = Math.max(0, Math.min(1, (drag.top + dy / scale - bounds.y) / (bounds.height || 1)));
+    module.style.setProperty('left', `${bounds.x + x * bounds.width}px`, 'important');
+    module.style.setProperty('top', `${bounds.y + y * bounds.height}px`, 'important');
+    const config = studioModules()[module.id] ??= {};
+    config.relativeX = x;
+    config.relativeY = y;
+  });
 
-    mod.addEventListener('mousedown', (e) => {
-      if (isStudioEditing) {
-        e.preventDefault();
-        e.stopPropagation();
-        onDragStart(e.clientX, e.clientY, null);
-      }
-    });
-
-    mod.addEventListener('touchstart', (e) => {
-      if (isStudioEditing) {
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.changedTouches.length > 0) {
-          const t = e.changedTouches[0];
-          onDragStart(t.clientX, t.clientY, t.identifier);
-        }
-      }
-    }, { passive: false });
-
-    window.addEventListener('mousemove', (e) => {
-      if (isDragging && dragTouchId === null) {
-        e.preventDefault();
-        onDragMove(e.clientX, e.clientY);
-      }
-    });
-
-    window.addEventListener('touchmove', (e) => {
-      if (isDragging && dragTouchId !== null) {
-        for (let i = 0; i < e.changedTouches.length; i++) {
-          if (e.changedTouches[i].identifier === dragTouchId) {
-            e.preventDefault();
-            onDragMove(e.changedTouches[i].clientX, e.changedTouches[i].clientY);
-            break;
-          }
-        }
-      }
-    }, { passive: false });
-
-    window.addEventListener('mouseup', () => {
-      if (isDragging && dragTouchId === null) onDragEnd();
-    });
-
-    window.addEventListener('touchend', (e) => {
-      if (isDragging && dragTouchId !== null) {
-        for (let i = 0; i < e.changedTouches.length; i++) {
-          if (e.changedTouches[i].identifier === dragTouchId) {
-            onDragEnd();
-            break;
-          }
-        }
-      }
-    });
-
-    window.addEventListener('touchcancel', (e) => {
-      if (isDragging && dragTouchId !== null) {
-        for (let i = 0; i < e.changedTouches.length; i++) {
-          if (e.changedTouches[i].identifier === dragTouchId) {
-            onDragEnd();
-            break;
-          }
-        }
-      }
-    });
+  viewport.addEventListener('lostpointercapture', event => {
+    if (!drag || event.pointerId !== drag.id) return;
+    if (drag.module) saveStudioLayout();
+    drag = null;
   });
 }
 
@@ -3927,12 +3930,42 @@ setInterval(() => {
   }
 }, 300);
 
+const compactGamepadQuery = window.matchMedia('(max-width: 1024px), (hover: none) and (pointer: coarse)');
+compactGamepadQuery.addEventListener?.('change', () => updateGamepadScale());
+
 function updateGamepadScale() {
   const container = document.getElementById('gamepadScaleContainer');
   const card = document.getElementById('gamepadCard');
   if (!container || !card) return;
   const isFs = card.classList.contains('gamepad-fullscreen') || document.fullscreenElement === card || document.webkitFullscreenElement === card;
   const isLandscape = window.innerWidth > window.innerHeight;
+  const compact = compactGamepadQuery.matches && !isDualScreen && !isFs && !isStudioEditing;
+  const players = card.querySelector('.player-bar-container');
+  const fullscreenToolbar = document.getElementById('gamepadFullscreenToolbar');
+  const useFullscreenToolbar = isFs && !isDualScreen;
+  const playersHome = useFullscreenToolbar ? fullscreenToolbar :
+    document.getElementById(isStudioEditing ? 'studioToolbarPlayers' : compact ? 'gamepadToolbarPlayers' : 'mod_player_bar');
+  if (players && playersHome && players.parentElement !== playersHome) playersHome.append(players);
+  const exit = document.getElementById('btn_exit_fs');
+  const exitHome = useFullscreenToolbar ? fullscreenToolbar : document.querySelector('#mod_center_sys .center-sys-container');
+  if (exitHome && exit.parentElement !== exitHome) exitHome.append(exit);
+  card.classList.toggle('compact-gamepad', compact);
+
+  const responsive = !isDualScreen && (isFs || compact || isStudioEditing);
+  card.classList.toggle('responsive-gamepad', responsive);
+  if (responsive && container.clientWidth && container.clientHeight) {
+    const width = isLandscape ? 915 : 412;
+    const height = isLandscape ? 428 : 680;
+    const availableWidth = Math.max(1, container.clientWidth - (isStudioEditing ? 12 : 0));
+    const widthScale = availableWidth / width;
+    const heightScale = container.clientHeight / height;
+    const scale = Math.min(1, widthScale, isStudioEditing && !isLandscape ? 1 : heightScale);
+    card.style.setProperty('--gp-layout-width', `${Math.floor(availableWidth / scale)}px`);
+    card.style.setProperty('--gp-layout-height', `${Math.max(height, Math.floor(container.clientHeight / scale))}px`);
+    document.documentElement.style.setProperty('--gp-scale', String(scale));
+    applyStudioLayout();
+    return;
+  }
 
   if (isFs) {
     const w = window.innerWidth;
@@ -3972,12 +4005,24 @@ function updateGamepadScale() {
   applyStudioLayout();
 }
 window.addEventListener('resize', updateGamepadScale);
+window.addEventListener('storage', event => {
+  if (event.key !== 'psbox_layout_studio_v1' || isStudioEditing) return;
+  studioLayout = loadStudioLayout();
+  applyStudioLayout();
+});
 window.addEventListener('orientationchange', () => setTimeout(updateGamepadScale, 50));
 window.addEventListener('DOMContentLoaded', updateGamepadScale);
 if (window.ResizeObserver) {
   const ro = new ResizeObserver(() => updateGamepadScale());
   const cardEl = document.getElementById('gamepadCard');
   if (cardEl) ro.observe(cardEl);
+  const viewport = document.getElementById('gamepadScaleContainer');
+  if (viewport) {
+    const fitObserver = new ResizeObserver(() => {
+      if (cardEl?.classList.contains('responsive-gamepad')) updateGamepadScale();
+    });
+    fitObserver.observe(viewport);
+  }
 }
 
 // Hash & route navigation support: #gamepad, #gamepad-fs, #logs, #settings, /boost, /gamepad, etc.
@@ -4186,15 +4231,25 @@ Object.assign(SG_I18N_DICT, {
   "Teclado": ["Keyboard", "Teclado", "Clavier", "Tastatur", "Tastiera"],
   "Touchpad": ["Touchpad", "Touchpad", "Pavé tactile", "Touchpad", "Touchpad"],
   "Giroscópio": ["Gyroscope", "Giroscopio", "Gyroscope", "Gyroskop", "Giroscopio"],
-  "Ajustes": ["Tuning", "Ajustes", "Réglages", "Feintuning", "Regolazioni"],
+  "Ajustes do controle": ["Tuning", "Ajustes", "Réglages", "Feintuning", "Regolazioni"],
   "Botões": ["Buttons", "Botones", "Boutons", "Tasten", "Tasti"],
   "Jogos": ["Games", "Juegos", "Jeux", "Spiele", "Giochi"],
   "Buscar": ["Search", "Buscar", "Chercher", "Suchen", "Cerca"],
-  "Melhorias": ["Display", "Mejoras", "Affichage", "Anzeige", "Video"],
+  "Ajustes": ["Display", "Ajustes", "Affichage", "Anzeige", "Video"],
+  "⚙️ Ajustes": ["⚙️ Display", "⚙️ Ajustes", "⚙️ Affichage", "⚙️ Anzeige", "⚙️ Video"],
   "Stats": ["Stats", "Stats", "Stats", "Stats", "Stats"],
-  "Controles": ["Controls", "Controles", "Contrôles", "Steuerung", "Comandi"],
+  "Mapear": ["Mapping", "Mapear", "Mappage", "Belegung", "Mappatura"],
+  "🎮 Mapear": ["🎮 Mapping", "🎮 Mapear", "🎮 Mappage", "🎮 Belegung", "🎮 Mappatura"],
+  "Ajuste a imagem, a transmissão e o comportamento do aplicativo. Os ajustes do controle ficam em Mapear.": ["Adjust image, streaming, and app behavior. Controller settings are in Mapping.", "Ajusta la imagen, la transmisión y el comportamiento de la aplicación. Los ajustes del mando están en Mapear.", "Ajustez l’image, le streaming et le comportement de l’application. Les réglages de la manette sont dans Mappage.", "Passe Bild, Streaming und App-Verhalten an. Controller-Einstellungen findest du unter Belegung.", "Regola immagine, streaming e comportamento dell’app. Le impostazioni del controller sono in Mappatura."],
+  "Controle": ["Gamepad", "Mando", "Manette", "Gamepad", "Gamepad"],
+  "🎮 Controle": ["🎮 Gamepad", "🎮 Mando", "🎮 Manette", "🎮 Gamepad", "🎮 Gamepad"],
   "Celular": ["Phone", "Móvil", "Mobile", "Handy", "Telefono"],
   "Serviços": ["Services", "Servicios", "Services", "Dienste", "Servizi"],
+  "Ferramentas": ["Tools", "Herramientas", "Outils", "Werkzeuge", "Strumenti"],
+  "Tela cheia": ["Fullscreen", "Pantalla completa", "Plein écran", "Vollbild", "Schermo intero"],
+  "Não foi possível salvar o layout neste navegador.": ["Could not save the layout in this browser.", "No se pudo guardar el diseño en este navegador.", "Impossible d’enregistrer la disposition dans ce navigateur.", "Das Layout konnte in diesem Browser nicht gespeichert werden.", "Impossibile salvare il layout in questo browser."],
+  "Relatório de erro": ["Bug report", "Informe de error", "Rapport de bug", "Fehlerbericht", "Segnalazione bug"],
+  "Logs": ["Logs", "Registros", "Journaux", "Protokolle", "Log"],
   "Desempenho": ["Perf", "Rendimiento", "Perf.", "Leistung", "Prestazioni"],
   "Sistema": ["System", "Sistema", "Système", "System", "Sistema"],
   "Resumo": ["Summary", "Resumen", "Résumé", "Übersicht", "Riepilogo"],
@@ -4326,13 +4381,13 @@ function sgResolveLangIdx(code) {
   return 0;
 }
 
-function sgTr(str) {
+function sgTr(str, translationKey) {
   if (str == null) return '';
   const raw = String(str);
   if (sgLangIdx < 0) return raw;
   const trimmed = raw.trim();
   if (!trimmed) return raw;
-  const entry = SG_I18N_DICT[trimmed];
+  const entry = SG_I18N_DICT[translationKey || trimmed];
   if (entry && entry[sgLangIdx]) {
     const lead = raw.slice(0, raw.indexOf(trimmed));
     const tail = raw.slice(raw.indexOf(trimmed) + trimmed.length);
@@ -4378,7 +4433,7 @@ function sgTranslateSubtree(root) {
         if (orig.trim()) SG_ORIG_NODES.set(node, orig);
         else continue;
       }
-      const next = sgTr(orig);
+      const next = sgTr(orig, p.dataset.sgI18nKey);
       if (node.nodeValue !== next) node.nodeValue = next;
     }
     const attrs = ['placeholder', 'title', 'aria-label'];
