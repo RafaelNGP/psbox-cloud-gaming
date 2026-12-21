@@ -55,12 +55,19 @@ void drawTcgCardBack(ui::Canvas& canvas,
                      bool highlighted = false,
                      ui::Color accent = ui::rgba(0x38, 0xbd, 0xf8));
 
-// Draws a PSBox Cyber hexagonal element badge (used on cards, free energy reserve, and filters).
+// Draws a PSBox Cyber hexagonal element badge (used on cards, deck previews, and filters).
 void drawElementHexBadge(ui::Canvas& canvas,
                          const ui::Fonts& fonts,
                          int cx, int cy, int radius,
                          TcgElement elem,
                          const std::string& label,
+                         bool spent = false);
+
+// Draws a pure circular field energy icon (no hexagon or frame). Spent icons are
+// greyed out and crossed through with a diagonal slash.
+void drawFieldEnergyIcon(ui::Canvas& canvas,
+                         int cx, int cy, int diameter,
+                         TcgElement elem,
                          bool spent = false);
 
 // Draws high-contrast outlined text (used on edge-to-edge Full-Art cards and overlays).

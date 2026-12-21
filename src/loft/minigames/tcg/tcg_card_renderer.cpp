@@ -693,6 +693,76 @@ void drawElementHexBadge(ui::Canvas& canvas,
     }
 }
 
+void drawFieldEnergyIcon(ui::Canvas& canvas,
+                         int cx, int cy, int diameter,
+                         TcgElement elem,
+                         bool spent) {
+    if (diameter <= 0) return;
+    const int d = std::max(12, diameter);
+    const float r = static_cast<float>(d) * 0.5f;
+    const int drawX = cx - d / 2;
+    const int drawY = cy - d / 2;
+
+    static const std::array<std::string, kElementCount> keys{
+        "@element/fire", "@element/frost", "@element/nature", "@element/light", "@element/shadow"
+    };
+    const std::string& key = keys[static_cast<size_t>(elem)];
+
+    // Subtle soft circular shadow underneath for crisp separation from the playmat (no frame/hexagon).
+    canvas.fillCircle(static_cast<float>(cx) + 1.0f, static_cast<float>(cy) + 2.0f, r * 0.96f, ui::rgba(0, 0, 0, spent ? 95 : 135));
+
+    const auto icon = loadResizedCardArt(TcgCatalog::shared(), key, false, d, d);
+    if (!spent) {
+        if (icon) {
+            canvas.drawImage(*icon, drawX, drawY);
+        } else {
+            const auto& ev = elementVisual(elem);
+            canvas.fillCircle(static_cast<float>(cx), static_cast<float>(cy), r * 0.92f, ev.color);
+            drawElementGlyph(canvas, cx, cy, std::max(4, d / 2 - 2), elem, ui::rgba(255, 255, 255), ev.light);
+        }
+        return;
+    }
+
+    // Spent state: desaturated greyscale circular icon + bold diagonal slash.
+    if (icon) {
+        static std::unordered_map<std::string, ui::Image> grayCache;
+        const std::string cacheKey = key + ":" + std::to_string(d);
+        auto it = grayCache.find(cacheKey);
+        if (it == grayCache.end()) {
+            ui::Image g;
+            g.w = icon->w;
+            g.h = icon->h;
+            g.px.resize(icon->px.size());
+            for (size_t i = 0; i < icon->px.size(); ++i) {
+                const ui::Color c = icon->px[i];
+                const uint8_t a = static_cast<uint8_t>((c >> 24) & 0xFFu);
+                const uint8_t rr = static_cast<uint8_t>(c & 0xFFu);
+                const uint8_t gg = static_cast<uint8_t>((c >> 8) & 0xFFu);
+                const uint8_t bb = static_cast<uint8_t>((c >> 16) & 0xFFu);
+                const uint8_t lum = static_cast<uint8_t>(
+                    std::clamp<int>((static_cast<int>(rr) * 77 + static_cast<int>(gg) * 150 + static_cast<int>(bb) * 29) >> 8, 0, 255));
+                const uint8_t dim = static_cast<uint8_t>((lum * 165) / 255 + 24);
+                g.px[i] = ui::rgba(dim, dim, std::min<uint8_t>(255, static_cast<uint8_t>(dim + 6)), static_cast<uint8_t>((a * 215) / 255));
+            }
+            it = grayCache.emplace(cacheKey, std::move(g)).first;
+        }
+        canvas.drawImage(it->second, drawX, drawY);
+    } else {
+        canvas.fillCircle(static_cast<float>(cx), static_cast<float>(cy), r * 0.92f, ui::rgba(74, 82, 94, 220));
+        drawElementGlyph(canvas, cx, cy, std::max(4, d / 2 - 2), elem, ui::rgba(148, 156, 168), ui::rgba(116, 124, 136));
+    }
+
+    // Diagonal slash across the circular icon (dark outline + silver/slate core).
+    const float off = r * 0.68f;
+    const float thick = std::max(3.0f, static_cast<float>(d) * 0.095f);
+    canvas.line(static_cast<float>(cx) - off, static_cast<float>(cy) + off,
+                static_cast<float>(cx) + off, static_cast<float>(cy) - off,
+                thick + 2.5f, ui::rgba(10, 14, 22, 230));
+    canvas.line(static_cast<float>(cx) - off, static_cast<float>(cy) + off,
+                static_cast<float>(cx) + off, static_cast<float>(cy) - off,
+                thick, ui::rgba(226, 232, 240, 240));
+}
+
 void drawTcgCard(ui::Canvas& canvas,
                  const ui::Fonts& fonts,
                  const TcgCatalog& catalog,

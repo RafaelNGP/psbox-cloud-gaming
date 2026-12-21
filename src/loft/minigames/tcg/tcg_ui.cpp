@@ -1234,6 +1234,54 @@ bool matchesDeckElementMask(uint8_t mask, TcgElement elem) {
 }
 
 // Refined Sculpted 5-Segment Multi-Toggle Elemental Filter Ribbon (Fire | Frost | Nature | Light | Shadow)
+void drawOnEnterPreviewPill(ui::Canvas& canvas,
+                            const ui::Fonts& fonts,
+                            ui::Rect cardRect,
+                            int boundsX0,
+                            int boundsX1,
+                            bool etbReady,
+                            bool isRelink,
+                            bool largeSecondary,
+                            float nowSec) {
+    const char* badgeLbl = etbReady
+        ? (isRelink ? tcgText("Religar Energia ATIVO") : tcgText("Efeito Ao Entrar ATIVO (+1 Energ.)"))
+        : (isRelink ? tcgText("Sem energia na reserva para religar") : tcgText("Sem energia extra: entra SEM efeito!"));
+    const int fs = largeSecondary ? 22 : 20;
+    const int pillH = largeSecondary ? 44 : 40;
+    const int orbR = largeSecondary ? 13 : 12;
+    const int padX = 14;
+    const int textW = fonts.bold.measure(badgeLbl, fs);
+    const int maxW = std::max(220, boundsX1 - boundsX0 - 20);
+    const int pillW = std::min(maxW, padX * 2 + orbR * 2 + 12 + textW);
+    const int bx = std::clamp(cardRect.x + (cardRect.w - pillW) / 2, boundsX0 + 10, std::max(boundsX0 + 10, boundsX1 - pillW - 10));
+    const int by = std::max(10, cardRect.y - pillH - 12);
+    const ui::Rect tag{bx, by, pillW, pillH};
+    const int rad = pillH / 2;
+
+    const float pulse = 0.85f + 0.15f * std::sin(nowSec * 4.5f);
+    const ui::Color bg = etbReady ? ui::rgba(8, 56, 36, 246) : ui::rgba(104, 48, 8, 248);
+    const ui::Color border = etbReady
+        ? ui::rgba(52, 211, 153, static_cast<uint8_t>(std::lround(235 * pulse)))
+        : ui::rgba(251, 191, 36, static_cast<uint8_t>(std::lround(245 * pulse)));
+    const ui::Color textCol = etbReady ? ui::rgba(220, 252, 231) : ui::rgba(254, 243, 199);
+
+    canvas.fillRect({tag.x + 2, tag.y + 4, tag.w, tag.h}, ui::rgba(0, 0, 0, 155), rad);
+    canvas.fillRect(tag, bg, rad);
+    canvas.strokeRect(tag, border, 2, rad);
+
+    const float ocx = static_cast<float>(tag.x + padX + orbR);
+    const float ocy = static_cast<float>(tag.y + tag.h / 2);
+    canvas.fillCircle(ocx, ocy, static_cast<float>(orbR), etbReady ? ui::rgba(16, 185, 129) : ui::rgba(245, 158, 11));
+    const char* sym = etbReady ? (isRelink ? "+" : "+1") : "!";
+    const int sfs = largeSecondary ? 14 : 13;
+    fonts.bold.draw(canvas, sym, static_cast<int>(ocx) - fonts.bold.measure(sym, sfs) / 2,
+                    fonts.bold.centeredY(tag.y, tag.h, sfs), sfs, ui::rgba(12, 16, 24));
+
+    const int txtX = tag.x + padX + orbR * 2 + 10;
+    const int txtMax = std::max(40, tag.x + tag.w - txtX - padX);
+    fonts.bold.drawTruncated(canvas, badgeLbl, txtX, fonts.bold.centeredY(tag.y, tag.h, fs), fs, txtMax, textCol);
+}
+
 void drawElementalToggleRibbon(ui::Canvas& canvas, ui::Rect r, uint8_t activeMask,
                                bool zoneFocused, int focusIdx, float nowSec) {
     if (r.w < 120 || r.h < 28) return;
@@ -9808,30 +9856,36 @@ void TcgUi::renderOnlineLobbyDualScreenHeader(ui::Canvas& canvas, const ui::Font
         const int width = std::min(maxWidth, font.measure(text, size));
         font.drawTruncated(canvas, text, centerX - width / 2, y, size, maxWidth, color);
     };
-    centered(fonts.bold, tcgText("FILA CASUAL · 1V1"), banner.y + 153, 27, cream);
+    centered(fonts.bold, tcgText("FILA CASUAL · 1V1"), banner.y + 148, 31, cream);
     if (const auto* art = online::loadOnlineUiArt(online::OnlineArtId::InsigniaCasual168)) {
         static const ui::Image crest = ui::coverResize(*art, 236, 236);
         const int offset = static_cast<int>(std::lround(std::sin(nowSec * (searching ? 3.4f : 1.8f)) * 5.0f));
-        canvas.drawImage(crest, centerX - crest.w / 2, banner.y + 205 + offset);
+        canvas.drawImage(crest, centerX - crest.w / 2, banner.y + 200 + offset);
     }
     if (searching) {
         const int elapsed = std::max(0, static_cast<int>(onlineWaitElapsedSec_));
         char timer[24];
         std::snprintf(timer, sizeof(timer), "%02d:%02d", elapsed / 60, elapsed % 60);
-        centered(fonts.bold, tcgText("BUSCANDO OPONENTE"), banner.y + 456, 26, kEmerald);
-        centered(fonts.bold, timer, banner.y + 495, 52, cream);
+        centered(fonts.bold, tcgText("BUSCANDO OPONENTE"), banner.y + 452, 28, kEmerald);
+        centered(fonts.bold, timer, banner.y + 492, 56, cream);
         centered(fonts.semibold, elapsed >= 30 ? tcgText("Ou enfrente a IA") : tcgText("Explore o Loft livremente"),
-                 banner.y + 565, 24, cream);
+                 banner.y + 564, 26, cream);
     } else {
-        centered(fonts.bold, playerName_.empty() ? tcgText("Duelista") : playerName_, banner.y + 478, 36, cream);
+        centered(fonts.bold, playerName_.empty() ? tcgText("Duelista") : playerName_, banner.y + 462, 40, cream);
         const char* rwLbl = tcgText("+20 Vit. • +5 Der.");
-        if (const auto* c18 = online::loadOnlineUiArt(online::OnlineArtId::IconGoldCoin18)) {
-            const int rwW = fonts.semibold.measure(rwLbl, 26);
-            const int startX = centerX - (rwW + 26) / 2;
-            canvas.drawImage(*c18, startX, banner.y + 548);
-            fonts.semibold.draw(canvas, rwLbl, startX + 26, banner.y + 544, 26, gold);
+        const int rwW = fonts.bold.measure(rwLbl, 28);
+        const int pillW = std::clamp(rwW + 66, 280, 420);
+        const ui::Rect rwPill{centerX - pillW / 2, banner.y + 530, pillW, 56};
+        canvas.fillRect({rwPill.x + 2, rwPill.y + 4, rwPill.w, rwPill.h}, ui::rgba(0, 0, 0, 140), 28);
+        canvas.fillRect(rwPill, ui::rgba(11, 24, 48, 244), 28);
+        canvas.strokeRect(rwPill, ui::rgba(216, 173, 78, 195), 2, 28);
+        if (const auto* c18 = online::loadOnlineUiArt(online::OnlineArtId::IconGoldCoin22)) {
+            canvas.drawImage(*c18, rwPill.x + 18, rwPill.y + (rwPill.h - 22) / 2);
+            fonts.bold.drawTruncated(canvas, rwLbl, rwPill.x + 48, fonts.bold.centeredY(rwPill.y, rwPill.h, 28), 28,
+                                     rwPill.w - 64, gold);
         } else {
-            centered(fonts.semibold, rwLbl, banner.y + 544, 26, gold);
+            fonts.bold.drawTruncated(canvas, rwLbl, rwPill.x + std::max(12, (rwPill.w - rwW) / 2),
+                                     fonts.bold.centeredY(rwPill.y, rwPill.h, 28), 28, rwPill.w - 24, gold);
         }
     }
 }
@@ -9973,13 +10027,13 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             canvas.strokeRect(dp, kWarmBrass, 2, 14);
         }
 
-        fonts.bold.drawTruncated(canvas, tcgText("GRIMÓRIO ATIVO"), dp.x + 42, dp.y + 42, 14, 220, kWarmBrass);
+        fonts.bold.drawTruncated(canvas, tcgText("GRIMÓRIO ATIVO"), dp.x + 42, dp.y + 40, 17, 230, kWarmBrass);
         const std::string cntTxt = std::to_string(activeDeckCards) + " / 30";
-        const int cntW = fonts.bold.measure(cntTxt, 13) + 22;
-        const ui::Rect cntPill{dp.x + dp.w - 42 - cntW, dp.y + 37, cntW, 26};
-        canvas.fillRect(cntPill, deckValid ? ui::rgba(6, 62, 49, 232) : ui::rgba(88, 18, 28, 232), 13);
-        canvas.strokeRect(cntPill, deckValid ? kEmerald : kDanger, 1, 13);
-        fonts.bold.draw(canvas, cntTxt, cntPill.x + 11, fonts.bold.centeredY(cntPill.y, cntPill.h, 13), 13,
+        const int cntW = fonts.bold.measure(cntTxt, 15) + 24;
+        const ui::Rect cntPill{dp.x + dp.w - 42 - cntW, dp.y + 36, cntW, 28};
+        canvas.fillRect(cntPill, deckValid ? ui::rgba(6, 62, 49, 232) : ui::rgba(88, 18, 28, 232), 14);
+        canvas.strokeRect(cntPill, deckValid ? kEmerald : kDanger, 1, 14);
+        fonts.bold.draw(canvas, cntTxt, cntPill.x + 12, fonts.bold.centeredY(cntPill.y, cntPill.h, 15), 15,
                         deckValid ? kEmerald : kDanger);
         canvas.fillRect({dp.x + 42, dp.y + 74, dp.w - 84, 1}, ui::rgba(216, 173, 78, 78));
 
@@ -10018,9 +10072,9 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         }
 
         // Deck Title & Element Archetype Subtitle
-        const int dnW = std::min(dp.w - 76, fonts.bold.measure(activeDeckName, 22));
+        const int dnW = std::min(dp.w - 68, fonts.bold.measure(activeDeckName, 24));
         fonts.bold.drawTruncated(canvas, activeDeckName,
-                                 dp.x + (dp.w - dnW) / 2, dp.y + 326, 22, dp.w - 76, kCreamGold);
+                                 dp.x + (dp.w - dnW) / 2, dp.y + 324, 24, dp.w - 68, kCreamGold);
 
         auto elemLabel = [](TcgElement el) -> const char* {
             switch (el) {
@@ -10037,9 +10091,9 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             archSub += std::string(" & ") + elemLabel(topElems[1]);
         }
         archSub += deckValid ? std::string(tcgText(" · Pronto para Duelo")) : std::string(tcgText(" · Deck Incompleto"));
-        const int asW = std::min(dp.w - 76, fonts.semibold.measure(archSub, 14));
+        const int asW = std::min(dp.w - 68, fonts.semibold.measure(archSub, 17));
         fonts.semibold.drawTruncated(canvas, archSub,
-                                     dp.x + (dp.w - asW) / 2, dp.y + 358, 14, dp.w - 76,
+                                     dp.x + (dp.w - asW) / 2, dp.y + 358, 17, dp.w - 68,
                                      deckValid ? kTextSec : kDanger);
 
         online::drawOnlinePlaqueButton(canvas, fonts, OLL.deckSwapBtn, online::OnlineArtId::PlaqueDockSec,
@@ -10065,13 +10119,13 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         const char* eyeTxt = onlineRankedTab_
                                  ? tcgText("LIGA COMPETITIVA · T1")
                                  : (searching ? tcgText("PAREAMENTO ATIVO · 1V1") : tcgText("FILA CASUAL · 1V1"));
-        const int ew = std::min(246, fonts.bold.measure(eyeTxt, 12) + 26);
-        const ui::Rect eyePill{kW / 2 - ew / 2, cb.y + 102, ew, 26};
-        canvas.fillRect(eyePill, ui::rgba(8, 18, 38, 232), 13);
-        canvas.strokeRect(eyePill, ui::rgba(227, 184, 87, 130), 1, 13);
+        const int ew = std::min(300, fonts.bold.measure(eyeTxt, 18) + 32);
+        const ui::Rect eyePill{kW / 2 - ew / 2, cb.y + 98, ew, 34};
+        canvas.fillRect(eyePill, ui::rgba(8, 18, 38, 238), 17);
+        canvas.strokeRect(eyePill, ui::rgba(227, 184, 87, 165), 1, 17);
         fonts.bold.drawTruncated(canvas, eyeTxt,
-                                 eyePill.x + 13, fonts.bold.centeredY(eyePill.y, eyePill.h, 12),
-                                 12, eyePill.w - 26, kCreamGold);
+                                 eyePill.x + 16, fonts.bold.centeredY(eyePill.y, eyePill.h, 18),
+                                 18, eyePill.w - 32, kCreamGold);
 
         // Floating Master Insignia Crest (168x168)
         const int floatDy = static_cast<int>(std::lround(std::sin(nowSec * (searching ? 3.4f : 1.8f)) * 4.0f));
@@ -10133,21 +10187,30 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                                          onlineWaitElapsedSec_ >= 30.0f ? kCreamGold : ui::rgba(186, 230, 253));
         } else {
             const std::string pName = playerName_.empty() ? std::string(tcgText("Duelista")) : playerName_;
-            const int pnW = std::min(226, fonts.bold.measure(pName, 21));
-            fonts.bold.drawTruncated(canvas, pName, kW / 2 - pnW / 2, cb.y + 334, 21, 226, kCreamGold);
+            const int pnW = std::min(256, fonts.bold.measure(pName, 28));
+            fonts.bold.drawTruncated(canvas, pName, kW / 2 - pnW / 2, cb.y + 340, 28, 256, kCreamGold);
+        }
+    }
 
-            const char* rwLbl = tcgText("+20 Vit. • +5 Der.");
-            const int rwTxtW = std::min(184, fonts.bold.measure(rwLbl, 13));
-            const int pillW = rwTxtW + 44;
-            const ui::Rect rwPill{kW / 2 - pillW / 2, cb.y + 368, pillW, 30};
-            canvas.fillRect(rwPill, ui::rgba(11, 24, 48, 238), 15);
-            canvas.strokeRect(rwPill, ui::rgba(216, 173, 78, 135), 1, 15);
-            if (const auto* c18 = online::loadOnlineUiArt(online::OnlineArtId::IconGoldCoin18)) {
-                canvas.drawImage(*c18, rwPill.x + 12, rwPill.y + 6);
-            }
+    // Dedicated large Reward Plaque centered in the open space between the banner and queue button
+    if (!onlineRankedTab_ && !searching) {
+        const char* rwLbl = tcgText("+20 Vit. • +5 Der.");
+        const int rwTxtW = fonts.bold.measure(rwLbl, 22);
+        const int pillW = std::max(310, rwTxtW + 68);
+        const ui::Rect rwPill{kW / 2 - pillW / 2, 788, pillW, 54};
+        canvas.fillRect({rwPill.x + 2, rwPill.y + 4, rwPill.w, rwPill.h}, ui::rgba(0, 0, 0, 150), 27);
+        canvas.fillRect(rwPill, ui::rgba(11, 24, 48, 246), 27);
+        canvas.strokeRect(rwPill, ui::rgba(216, 173, 78, 200), 2, 27);
+        if (const auto* c22 = online::loadOnlineUiArt(online::OnlineArtId::IconGoldCoin22)) {
+            canvas.drawImage(*c22, rwPill.x + 18, rwPill.y + (rwPill.h - 22) / 2);
             fonts.bold.drawTruncated(canvas, rwLbl,
-                                     rwPill.x + 34, fonts.bold.centeredY(rwPill.y, rwPill.h, 13),
-                                     13, rwTxtW, kCreamGold);
+                                     rwPill.x + 48, fonts.bold.centeredY(rwPill.y, rwPill.h, 22),
+                                     22, rwPill.w - 64, kCreamGold);
+        } else {
+            fonts.bold.drawTruncated(canvas, rwLbl,
+                                     rwPill.x + std::max(12, (rwPill.w - rwTxtW) / 2),
+                                     fonts.bold.centeredY(rwPill.y, rwPill.h, 22),
+                                     22, rwPill.w - 24, kCreamGold);
         }
     }
 
@@ -10165,9 +10228,9 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             canvas.strokeRect(fp, kWarmBrass, 2, 14);
         }
 
-        fonts.bold.drawTruncated(canvas, tcgText("DUELO COM AMIGO"), fp.x + 42, fp.y + 42, 14, 210, kWarmBrass);
+        fonts.bold.drawTruncated(canvas, tcgText("DUELO COM AMIGO"), fp.x + 42, fp.y + 40, 17, 220, kWarmBrass);
         const char* pinTag = tcgText("PIN 4 Dígitos");
-        fonts.bold.draw(canvas, pinTag, fp.x + fp.w - 42 - fonts.bold.measure(pinTag, 13), fp.y + 43, 13, kBorderFocus);
+        fonts.bold.draw(canvas, pinTag, fp.x + fp.w - 42 - fonts.bold.measure(pinTag, 15), fp.y + 42, 15, kBorderFocus);
         canvas.fillRect({fp.x + 42, fp.y + 74, fp.w - 84, 1}, ui::rgba(216, 173, 78, 78));
 
         // Enchanted Astrolabe Key Box + 3-line Clean Description
@@ -10177,12 +10240,12 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         if (const auto* k48 = online::loadOnlineUiArt(online::OnlineArtId::IconRoomKey48)) {
             canvas.drawImage(*k48, keyBox.x + 10, keyBox.y + 10);
         }
-        int descY = fp.y + 98;
+        int descY = fp.y + 94;
         for (const auto& ln : fonts.regular.wrap(
                  tcgText("Crie uma Sala Privada com código rápido de 4 dígitos ou entre com o PIN de um amigo."),
-                 14, fp.w - 166, 3)) {
-            fonts.regular.draw(canvas, ln, fp.x + 124, descY, 14, ui::rgba(214, 224, 240));
-            descY += 22;
+                 16, fp.w - 166, 3)) {
+            fonts.regular.draw(canvas, ln, fp.x + 124, descY, 16, ui::rgba(214, 224, 240));
+            descY += 24;
         }
 
         online::drawOnlinePlaqueButton(canvas, fonts, OLL.friendRoomBtn, online::OnlineArtId::PlaqueDockSec,
@@ -10192,9 +10255,9 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
 
         // Live Loft Peer / Incoming Challenge Section
         canvas.fillRect({fp.x + 42, fp.y + 276, fp.w - 84, 1}, ui::rgba(216, 173, 78, 64));
-        fonts.bold.drawTruncated(canvas, tcgText("NA SUA SALA DO LOFT"), fp.x + 42, fp.y + 296, 12, 200, kTextSec);
+        fonts.bold.drawTruncated(canvas, tcgText("NA SUA SALA DO LOFT"), fp.x + 42, fp.y + 294, 15, 220, kTextSec);
         const char* oneClk = tcgText("Desafio 1-Clique");
-        fonts.semibold.draw(canvas, oneClk, fp.x + fp.w - 42 - fonts.semibold.measure(oneClk, 12), fp.y + 296, 12, kEmerald);
+        fonts.semibold.draw(canvas, oneClk, fp.x + fp.w - 42 - fonts.semibold.measure(oneClk, 14), fp.y + 295, 14, kEmerald);
 
         const ui::Rect peerCard{fp.x + 42, fp.y + 332, fp.w - 84, 134};
         canvas.fillRect(peerCard, ui::rgba(8, 17, 34, 228), 12);
@@ -10231,13 +10294,13 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             fonts.regular.drawTruncated(canvas, tcgText("Envia convite direto sem precisar digitar PIN."),
                                         peerCard.x + 16, peerCard.y + 98, 12, peerCard.w - 32, kTextDim);
         } else {
-            int emptyY = peerCard.y + 26;
+            int emptyY = peerCard.y + 20;
             for (const auto& ln : fonts.regular.wrap(
                      onlinePvpEnabled_
                          ? tcgText("Nenhum outro duelista na sua sala do Loft agora. Use Sala Privada / PIN para convidar amigos.")
                          : tcgText("Conecte-se online ao PSBox Loft para desafiar amigos e entrar na fila."),
-                     13, peerCard.w - 32, 4)) {
-                fonts.regular.draw(canvas, ln, peerCard.x + 16, emptyY, 13, kTextSec);
+                     15, peerCard.w - 32, 4)) {
+                fonts.regular.draw(canvas, ln, peerCard.x + 16, emptyY, 15, kTextSec);
                 emptyY += 20;
             }
         }
@@ -12128,15 +12191,20 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                                 (draggingAttacker_ && duelTargetSlot_ == -1);
     const bool directAllowed  = (duelMode_ == DuelInputMode::SelectAttackTarget && engine_.canAttackDirect(myIdx, duelBoardSlot_)) ||
                                 (draggingAttacker_ && dragAttackerSlot_ >= 0 && engine_.canAttackDirect(myIdx, dragAttackerSlot_));
-    auto drawClothStatus = [&](const auto& player, ui::Rect bar, bool isEnemy, bool targeted) {
+        auto drawClothStatus = [&](const auto& player, ui::Rect bar, bool isEnemy, bool targeted) {
         drawSegmentedPvBar(canvas, fonts, bar, player.hp, cat.balance().startingPlayerHp, isEnemy, targeted, nowSec);
-        const int enStartX = bar.x + bar.w + 26;
-        const int maxSpan = 560;
-        const int step = std::min(34, maxSpan / std::max(1, int(player.freeEnergies.size())));
-        for (int i = 0; i < int(player.freeEnergies.size()); ++i)
-            drawElementHexBadge(canvas, fonts, enStartX + i * step, bar.y + bar.h / 2, 13,
-                                player.freeEnergies[i].element, "", player.freeEnergies[i].spent);
-        drawOutlinedText(canvas, fonts.bold, player.name, (L.compact43 ? 1656 : 1870) - fonts.bold.measure(player.name, 21),
+        const int iconDiam = std::max(50, bar.h);
+        const int enStartX = bar.x + bar.w + iconDiam / 2 + 18;
+        const int nameRight = L.compact43 ? 1656 : 1870;
+        const int nameW = fonts.bold.measure(player.name, 21);
+        const int nameX = nameRight - nameW;
+        const int maxSpan = std::max(iconDiam, nameX - enStartX - iconDiam / 2 - 20);
+        const int count = int(player.freeEnergies.size());
+        const int step = count <= 1 ? (iconDiam + 10) : std::min(iconDiam + 10, maxSpan / (count - 1));
+        for (int i = 0; i < count; ++i)
+            drawFieldEnergyIcon(canvas, enStartX + i * step, bar.y + bar.h / 2, iconDiam,
+                                player.freeEnergies[i].element, player.freeEnergies[i].spent);
+        drawOutlinedText(canvas, fonts.bold, player.name, nameX,
                          bar.y + (bar.h - 24) / 2, 21, kTextPrimary, ui::rgba(28, 21, 22), 2);
     };
     if (kExpandedArena) drawClothStatus(opp, oppPv, true, directSelected);
@@ -12194,8 +12262,8 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                                     std::to_string(opp.freeEnergies.size()) + ")",
                             L.oppResBox.x + 14, L.oppResBox.y + 8, 13, kTextSec);
         for (size_t i = 0; i < opp.freeEnergies.size() && i < 10; ++i) {
-            drawElementHexBadge(canvas, fonts, L.oppResBox.x + 24 + static_cast<int>(i) * 28, L.oppResBox.y + 38, 11,
-                                opp.freeEnergies[i].element, "", opp.freeEnergies[i].spent);
+            drawFieldEnergyIcon(canvas, L.oppResBox.x + 26 + static_cast<int>(i) * 34, L.oppResBox.y + 38, 30,
+                                opp.freeEnergies[i].element, opp.freeEnergies[i].spent);
         }
         const std::string oppPileTxt = tcgText("Deck: ") + std::to_string(opp.deck.size()) + tcgText("  •  Cem: ") + std::to_string(opp.graveyard.size());
         fonts.semibold.draw(canvas, oppPileTxt,
@@ -12591,8 +12659,8 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
             fonts.regular.draw(canvas, tcgText("Vazia — jogue 1 Energia/turno aqui ou em uma criatura"), resX, L.plyBar.y + 28, 13, kTextDim);
         } else {
             for (size_t i = 0; i < hum.freeEnergies.size() && i < 14; ++i) {
-                drawElementHexBadge(canvas, fonts, resX + 14 + static_cast<int>(i) * 30, L.plyBar.y + 37, 11,
-                                    hum.freeEnergies[i].element, "", hum.freeEnergies[i].spent);
+                drawFieldEnergyIcon(canvas, resX + 16 + static_cast<int>(i) * 34, L.plyBar.y + 37, 30,
+                                    hum.freeEnergies[i].element, hum.freeEnergies[i].spent);
             }
         }
         const std::string energyTurnStr = tcgText("Energia/Turno: ") + std::to_string(engine_.canPlayEnergyThisTurn(myIdx) ? 1 : 0) + "/1";
@@ -12663,17 +12731,8 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                         if (def->kind == TcgCardKind::Creature && TcgEngine::isOnEnterEffect(def->effectId)) {
                             const bool etbReady = engine_.canActivateEtbOnSummon(myIdx, topHandIdx);
                             const bool isRelink = (def->effectId == TcgEffectId::OnEnterAttachFreeEnergy);
-                            const char* badgeLbl = etbReady
-                                ? (isRelink ? tcgText("Religar Energia ATIVO") : tcgText("Efeito Ao Entrar ATIVO (+1 Energ.)"))
-                                : (isRelink ? tcgText("Sem energia na reserva para religar") : tcgText("Sem energia extra: entra SEM efeito!"));
-                            const int bw = fonts.bold.measure(badgeLbl, 13) + 22;
-                            const int bx = std::clamp(r.x + (r.w - bw) / 2, 8, std::max(8, (kExpandedArena ? kW : L.sidebar.x) - bw - 8));
-                            const int by = std::max(8, r.y - 30);
-                            const ui::Rect tag{bx, by, bw, 24};
-                            canvas.fillRect(tag, etbReady ? ui::rgba(14, 62, 42, 242) : ui::rgba(92, 46, 8, 246), 8);
-                            canvas.strokeRect(tag, etbReady ? ui::rgba(52, 211, 153, 245) : ui::rgba(251, 191, 36, 250), 2, 8);
-                            fonts.bold.draw(canvas, badgeLbl, tag.x + 11, fonts.bold.centeredY(tag.y, tag.h, 13), 13,
-                                            etbReady ? ui::rgba(209, 250, 229) : ui::rgba(254, 243, 199));
+                            drawOnEnterPreviewPill(canvas, fonts, r, 0, kExpandedArena ? kW : L.sidebar.x,
+                                                   etbReady, isRelink, /*largeSecondary=*/false, nowSec);
                         }
                     }
                 }
@@ -14924,17 +14983,8 @@ void TcgUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                 if (selected && playable && def->kind == TcgCardKind::Creature && TcgEngine::isOnEnterEffect(def->effectId)) {
                     const bool etbReady = engine_.canActivateEtbOnSummon(myIdx, i);
                     const bool isRelink = (def->effectId == TcgEffectId::OnEnterAttachFreeEnergy);
-                    const char* badgeLbl = etbReady
-                        ? (isRelink ? tcgText("Religar Energia ATIVO") : tcgText("Efeito Ao Entrar ATIVO (+1 Energ.)"))
-                        : (isRelink ? tcgText("Sem energia na reserva para religar") : tcgText("Sem energia extra: entra SEM efeito!"));
-                    const int bw = fonts.bold.measure(badgeLbl, 15) + 24;
-                    const int bx = std::clamp(r.x + (r.w - bw) / 2, 16, std::max(16, cw - bw - 16));
-                    const int by = std::max(12, r.y - 34);
-                    const ui::Rect tag{bx, by, bw, 28};
-                    canvas.fillRect(tag, etbReady ? ui::rgba(14, 62, 42, 244) : ui::rgba(92, 46, 8, 248), 9);
-                    canvas.strokeRect(tag, etbReady ? ui::rgba(52, 211, 153, 245) : ui::rgba(251, 191, 36, 250), 2, 9);
-                    fonts.bold.draw(canvas, badgeLbl, tag.x + 12, fonts.bold.centeredY(tag.y, tag.h, 15), 15,
-                                    etbReady ? ui::rgba(209, 250, 229) : ui::rgba(254, 243, 199));
+                    drawOnEnterPreviewPill(canvas, fonts, r, 0, cw,
+                                           etbReady, isRelink, /*largeSecondary=*/true, nowSec);
                 }
                 if (isMyTurn && !playable && !selected) {
                     canvas.fillRect(r, ui::rgba(0, 0, 0, 95), 10);
