@@ -10617,6 +10617,30 @@ static void testPokerEconomyStakesAndDualScreen() {
     CHECK(screen->pokerObjects().active("game_poker/g2"));
 }
 
+void testLoftAdaptiveFramePacingAndCacheRelease() {
+    ui::Fonts fonts;
+    auto screen = std::make_unique<loft::LoftScreen>(fonts);
+    screen->open("", "Pacer", false);
+    screen->setCompact43(false);
+    screen->setDualScreen(false);
+    screen->setMode(loft::LoftScreen::Mode::Explore);
+    CHECK(screen->recommendedFrameIntervalMs() == 33u); // Active welcome toast animates at 30 FPS
+    screen->update(1000);
+    screen->update(10000); // Expire welcome toast
+    CHECK(screen->recommendedFrameIntervalMs() == 66u); // Idle Explore drops to 15 FPS
+    screen->setMode(loft::LoftScreen::Mode::StartMenu);
+    CHECK(screen->recommendedFrameIntervalMs() == 250u);
+    screen->setMode(loft::LoftScreen::Mode::Shop);
+    CHECK(screen->recommendedFrameIntervalMs() == 250u);
+    screen->setMode(loft::LoftScreen::Mode::UnoGame);
+    CHECK(screen->recommendedFrameIntervalMs() == 33u);
+    screen->setMode(loft::LoftScreen::Mode::PokerGame);
+    CHECK(screen->recommendedFrameIntervalMs() == 33u);
+    screen->setMode(loft::LoftScreen::Mode::KartGame);
+    CHECK(screen->recommendedFrameIntervalMs() == 16u);
+    screen->releaseCachesForStreaming();
+}
+
 void runLoftTests() {
     testCardGameLocalization();
     testPokerEconomyStakesAndDualScreen();
@@ -10689,4 +10713,5 @@ void runLoftTests() {
     testLoftPresenceNudgeReentrancy();
     testLoftSupportWriterReentrancy();
     testLoftConcurrentQueueLifecycleStress();
+    testLoftAdaptiveFramePacingAndCacheRelease();
 }

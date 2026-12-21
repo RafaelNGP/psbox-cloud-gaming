@@ -64,6 +64,8 @@ enum class OnlineArtId : uint8_t {
 
 // Lazy 1:1 exact-pixel asset loader for the shared Loft/TCG Online Ghibli-Astrolabe UI Kit.
 const ui::Image* loadOnlineUiArt(OnlineArtId id);
+// Drops cached scaled plaque images when entering xCloud streaming to reclaim RAM on low-memory devices.
+void releaseOnlineUiArtCaches();
 
 // Renders the 60fps celestial astrolabe ring, degree ticks, sweeping comet arcs, and floating starlight motes.
 void renderAstrolabeStage(ui::Canvas& canvas,

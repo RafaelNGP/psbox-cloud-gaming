@@ -1609,6 +1609,9 @@ bool Core::frame() {
                                    platform::dataDir() + "/xcloud.log", names);
         }
         postStreamFramePending = previousScreen == ui::Screen::Streaming && sc == ui::Screen::Home;
+        if (sc == ui::Screen::Streaming && g_ui) {
+            g_ui->releaseLoftCachesForStreaming();
+        }
 #ifdef PSBOX_LOFT_ECONOMY_ORIGIN
         if (sc == ui::Screen::Streaming || previousScreen == ui::Screen::Streaming) {
             nudgeLoftPresencePoll();

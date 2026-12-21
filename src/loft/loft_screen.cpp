@@ -11403,26 +11403,42 @@ bool LoftScreen::wantsSecondaryScreen() const {
     return dualScreen_ && !wantsSmartGlassWebView_ && mode_ != Mode::ArcadeGame;
 }
 
+void LoftScreen::releaseCachesForStreaming() {
+    tcgUi_.releaseCaches();
+    pokerUi().releaseCaches();
+    kartUi_.releaseCaches();
+    online::releaseOnlineUiArtCaches();
+}
+
 uint32_t LoftScreen::recommendedFrameIntervalMs() const {
-    if (!compact43_) return 16;
-    if (guestEntryFadeAt_ || guestExitFadeAt_ || (roomTvFocused_ ? roomTvZoomProgress_ < 1.0f : roomTvZoomProgress_ > 0.0f)) return 16;
-    if (loftGuestMap_ && mode_ == Mode::Explore)
-        return loftGuestAvatar_.isMoving() || !loftGuestTvFrame_.px.empty() ? 33 : 66;
-    if (mode_ == Mode::KartGame || mode_ == Mode::ArcadeGame) return 16; // 60 FPS for Mode-7 racing
+    if (guestEntryFadeAt_ || guestExitFadeAt_ ||
+        (roomTvFocused_ ? roomTvZoomProgress_ < 1.0f : roomTvZoomProgress_ > 0.0f)) {
+        return 16;
+    }
+    if (mode_ == Mode::KartGame || mode_ == Mode::ArcadeGame) return 16; // 60 FPS for Mode-7 racing & arcade
+    if (mode_ == Mode::DailyWheel &&
+        (dailySpinPhase_ == DailySpinPhase::Requesting || dailySpinPhase_ == DailySpinPhase::Spinning)) {
+        return 16; // Smooth 60 FPS wheel spin
+    }
     if (mode_ == Mode::UnoGame || mode_ == Mode::PokerGame ||
         (mode_ == Mode::TcgGame && !tcgUi_.isSupportOnly())) {
         return 33; // 30 FPS smooth card animations
     }
-    // When any menu is open on the bottom screen, the top room is static unless dirty_ triggers immediate redraw!
-    if (dualScreen_ && mode_ != Mode::Explore && mode_ != Mode::Inventory) {
-        return 250; // 4 FPS ambient clock/TV tick while letting CPU sleep
+    if (loftGuestMap_ && mode_ == Mode::Explore) {
+        return (loftGuestAvatar_.isMoving() || !loftGuestTvFrame_.px.empty() || !visiblePeers().empty()) ? 33 : 66;
+    }
+    // Static modal menus (StartMenu, Shop, Settings, AvatarEditor, Cart, Multiplayer, Feedback, etc.)
+    // redraw immediately on any input via AppUi::dirty_, so a 4 FPS ambient tick saves massive CPU/battery
+    // on both single-screen and dual-screen devices.
+    if (mode_ != Mode::Explore && mode_ != Mode::Inventory) {
+        return 250;
     }
     if (avatar_.isMoving() || carryingActive_ || !toastText_.empty() ||
         avatar_.heldConsumable().active() || !avatar_.activeEmote().empty() ||
-        !pendingGoldCredits_.empty()) {
-        return 33; // 30 FPS smooth walking & placement on RK3568
+        !pendingGoldCredits_.empty() || !visiblePeers().empty()) {
+        return 33; // 30 FPS smooth walking, placement & live peers
     }
-    return 66; // 15 FPS when standing idle so TV equalizer & arcade road animations stay smooth!
+    return 66; // 15 FPS when standing idle so ambient TV equalizer & lighting stay smooth at ~3x lower CPU
 }
 
 bool LoftScreen::needsSecondaryRedraw(uint64_t nowMs) const {

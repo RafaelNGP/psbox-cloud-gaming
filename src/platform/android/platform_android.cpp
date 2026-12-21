@@ -420,6 +420,7 @@ void forceHandheld(bool) {}
 namespace {
 void setAndroidThreadPriority(int nicePrio) {
 #if defined(__ANDROID__)
+    bool appliedViaJni = false;
     typedef void* (*PFN_GetJNIEnv)();
     static auto pfnGetJNIEnv = reinterpret_cast<PFN_GetJNIEnv>(dlsym(RTLD_DEFAULT, "SDL_GetAndroidJNIEnv"));
     if (pfnGetJNIEnv) {
@@ -429,18 +430,23 @@ void setAndroidThreadPriority(int nicePrio) {
                 jmethodID mid = env->GetStaticMethodID(procCls, "setThreadPriority", "(I)V");
                 if (mid) {
                     env->CallStaticVoidMethod(procCls, mid, static_cast<jint>(nicePrio));
-                }
-                if (env->ExceptionCheck()) {
-                    env->ExceptionClear();
+                    if (!env->ExceptionCheck()) {
+                        appliedViaJni = true;
+                    } else {
+                        env->ExceptionClear();
+                    }
                 }
                 env->DeleteLocalRef(procCls);
             }
         }
     }
-    // Fallback or reinforce with direct POSIX setpriority
-    int rc = ::setpriority(PRIO_PROCESS, 0, nicePrio);
-    if (rc != 0 && nicePrio < 0) {
-        ::setpriority(PRIO_PROCESS, 0, std::max(nicePrio, -8));
+    if (!appliedViaJni) {
+        // Target ONLY the calling thread (TID) so we never clobber process-wide thread priorities.
+        const id_t tid = static_cast<id_t>(::gettid());
+        int rc = ::setpriority(PRIO_PROCESS, tid, nicePrio);
+        if (rc != 0 && nicePrio < 0) {
+            ::setpriority(PRIO_PROCESS, tid, std::max(nicePrio, -8));
+        }
     }
 #else
     (void)nicePrio;

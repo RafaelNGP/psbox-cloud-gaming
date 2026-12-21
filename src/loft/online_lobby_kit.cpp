@@ -228,27 +228,29 @@ void renderAstrolabeStage(ui::Canvas& canvas,
 
 namespace {
 
+struct PlaqueCacheKey {
+    uint8_t id;
+    int w;
+    int h;
+    bool operator<(const PlaqueCacheKey& o) const {
+        if (id != o.id) return id < o.id;
+        if (w != o.w) return w < o.w;
+        return h < o.h;
+    }
+};
+
+std::mutex gPlaqueCacheMtx;
+std::map<PlaqueCacheKey, ui::Image> gPlaqueCache;
+
 // Cached 9-slice / bilinear plaque resizer so sculpted TCG plaques render at ANY button size (never flat fallback!)
 const ui::Image* getScaledPlaqueArt(OnlineArtId plaqueArt, int targetW, int targetH) {
     const ui::Image* src = loadOnlineUiArt(plaqueArt);
     if (!src || src->w <= 0 || src->h <= 0 || targetW <= 0 || targetH <= 0) return nullptr;
     if (src->w == targetW && src->h == targetH) return src;
 
-    struct CacheKey {
-        uint8_t id;
-        int w;
-        int h;
-        bool operator<(const CacheKey& o) const {
-            if (id != o.id) return id < o.id;
-            if (w != o.w) return w < o.w;
-            return h < o.h;
-        }
-    };
-    static std::mutex sMtx;
-    static std::map<CacheKey, ui::Image> sCache;
-    std::lock_guard<std::mutex> lk(sMtx);
-    const CacheKey key{static_cast<uint8_t>(plaqueArt), targetW, targetH};
-    if (auto it = sCache.find(key); it != sCache.end()) return &it->second;
+    std::lock_guard<std::mutex> lk(gPlaqueCacheMtx);
+    const PlaqueCacheKey key{static_cast<uint8_t>(plaqueArt), targetW, targetH};
+    if (auto it = gPlaqueCache.find(key); it != gPlaqueCache.end()) return &it->second;
 
     // 9-slice horizontal (preserve ornate beveled left/right caps proportionally) + vertical bilinear
     ui::Image out;
@@ -305,8 +307,8 @@ const ui::Image* getScaledPlaqueArt(OnlineArtId plaqueArt, int targetW, int targ
             dstRow[x] = sampleSrc(sx, sy);
         }
     }
-    if (sCache.size() > 160) sCache.clear();
-    auto [it, _] = sCache.emplace(key, std::move(out));
+    if (gPlaqueCache.size() > 160) gPlaqueCache.clear();
+    auto [it, _] = gPlaqueCache.emplace(key, std::move(out));
     return &it->second;
 }
 
@@ -326,6 +328,11 @@ std::string formatGoldDots(int value) {
 }
 
 } // namespace
+
+void releaseOnlineUiArtCaches() {
+    std::lock_guard<std::mutex> lk(gPlaqueCacheMtx);
+    gPlaqueCache.clear();
+}
 
 void drawOnlinePlaqueButton(ui::Canvas& canvas,
                             const ui::Fonts& fonts,

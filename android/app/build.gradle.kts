@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
 }
@@ -42,15 +44,29 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    val localProps = Properties().apply {
+        val f = rootProject.file("local.properties")
+        if (f.exists()) f.inputStream().use { load(it) }
+    }
+
     signingConfigs {
         create("release") {
-            val ksPath = System.getenv("ANDROID_KEYSTORE_PATH") ?: "../keystore/psbox-release.jks"
+            val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+                ?: localProps.getProperty("psbox.keystore.path")
+                ?: "../keystore/psbox-release.jks"
+            val ksPass = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                ?: localProps.getProperty("psbox.keystore.password")
+            val kAlias = System.getenv("ANDROID_KEY_ALIAS")
+                ?: localProps.getProperty("psbox.key.alias")
+                ?: "psbox"
+            val kPass = System.getenv("ANDROID_KEY_PASSWORD")
+                ?: localProps.getProperty("psbox.key.password")
             val ksFile = file(ksPath)
-            if (ksFile.exists()) {
+            if (ksFile.exists() && !ksPass.isNullOrBlank() && !kPass.isNullOrBlank()) {
                 storeFile = ksFile
-                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "psboxrelease2026"
-                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "psbox"
-                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: "psboxrelease2026"
+                storePassword = ksPass
+                keyAlias = kAlias
+                keyPassword = kPass
             }
         }
     }

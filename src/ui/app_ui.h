@@ -509,6 +509,7 @@ public:
     void showTab(Tab t);
     void openLoft(const std::string& profilePath = "");
     void closeLoft();
+    void releaseLoftCachesForStreaming();
     xc::loft::LoftScreen* loftScreen();
     std::string loftObjectActivity() const;
     bool isLoftExploreMode() const;

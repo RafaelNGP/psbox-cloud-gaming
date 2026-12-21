@@ -16,6 +16,7 @@
 #include <dlfcn.h>
 #include <strings.h>
 #include <sys/system_properties.h>
+#include <unistd.h>
 #endif
 
 namespace xc::media {
@@ -206,7 +207,21 @@ bool HwDecoder::init(int maxWidth, int maxHeight) {
 #endif
 }
 
-bool HwDecoder::supportsQhd() { return true; }
+bool HwDecoder::supportsQhd() {
+#if defined(__ANDROID__)
+    // Avoid advertising 1440p on memory-constrained handhelds/TV boxes (< 3.5 GB RAM)
+    // where weak SoCs risk falling back to software decode or OOM pressure.
+    const long pages = ::sysconf(_SC_PHYS_PAGES);
+    const long pageSize = ::sysconf(_SC_PAGE_SIZE);
+    if (pages > 0 && pageSize > 0) {
+        const uint64_t totalBytes = static_cast<uint64_t>(pages) * static_cast<uint64_t>(pageSize);
+        if (totalBytes < 3500ULL * 1024ULL * 1024ULL) {
+            return false;
+        }
+    }
+#endif
+    return true;
+}
 bool HwDecoder::ensureConfig(int, int, uint32_t, uint32_t) { return ready(); }
 
 void HwDecoder::releaseOutput() {

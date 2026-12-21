@@ -36,6 +36,7 @@ PresenceReply pendingReply;
 std::string owner;
 std::string token;
 uint64_t nextPoll = 0;
+int consecutiveFailures = 0;
 bool configured = false;
 bool hasLastMeta = false;
 LoftPresenceMeta lastSentMeta{};
@@ -485,6 +486,7 @@ void pollLoftPresence() {
         token.clear();
         configured = false;
         nextPoll = 0;
+        consecutiveFailures = 0;
         hasLastMeta = false;
         lastSentMeta = {};
         return;
@@ -505,6 +507,7 @@ void pollLoftPresence() {
             owner = activeXuid;
             token.clear();
             nextPoll = 0;
+            consecutiveFailures = 0;
             hasLastMeta = false;
             lastSentMeta = {};
         }
@@ -532,16 +535,27 @@ void pollLoftPresence() {
                 if (response.token.empty()) {
                     if (!response.sentBearer.empty() && token == response.sentBearer) {
                         // An expired bearer can be replaced immediately. Failed initial
-                        // session requests keep the regular polling interval.
+                        // session requests apply exponential backoff.
                         token.clear();
                         nextPoll = 0;
+                    } else if (!discardPending) {
+                        consecutiveFailures = std::min(consecutiveFailures + 1, 4);
+                        const uint64_t backoffMs = std::min<uint64_t>(120000ULL, 20000ULL << (consecutiveFailures - 1));
+                        nextPoll = platform::nowMs() + backoffMs;
                     }
                     wipeToWaiting = owner.empty() || xbox.empty();
                 } else {
                     if (token.empty() || token == response.sentBearer) {
                         token = std::move(response.token);
                     }
-                    deliverSnapshot = !response.snapshot.isNull();
+                    if (!response.snapshot.isNull()) {
+                        consecutiveFailures = 0;
+                        deliverSnapshot = true;
+                    } else if (!discardPending) {
+                        consecutiveFailures = std::min(consecutiveFailures + 1, 4);
+                        const uint64_t backoffMs = std::min<uint64_t>(120000ULL, 20000ULL << (consecutiveFailures - 1));
+                        nextPoll = platform::nowMs() + backoffMs;
+                    }
                 }
             }
         }
@@ -563,7 +577,8 @@ void pollLoftPresence() {
             nextPoll = 0;
         }
         if (now < nextPoll) return;
-        nextPoll = now + 20000;
+        const uint64_t intervalMs = (currentMeta.screen == "loft") ? 20000ULL : 60000ULL;
+        nextPoll = now + intervalMs;
         if (owner.empty() || (token.empty() && xbox.empty())) return;
         launchXuid = owner;
         launchBearer = token;
@@ -621,6 +636,7 @@ void stopLoftPresence() {
     configured = false;
     owner.clear();
     nextPoll = 0;
+    consecutiveFailures = 0;
     hasLastMeta = false;
     lastSentMeta = {};
 }

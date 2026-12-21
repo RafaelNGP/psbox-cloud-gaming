@@ -199,6 +199,7 @@ public:
     bool handlePointer(int x, int y, bool clicked, int wheelDelta = 0, int mouseButton = 1);
     void handlePointerUp(int x = -1, int y = -1);
     void typeText(std::string_view utf8);
+    void releaseCachesForStreaming();
     void update(uint64_t nowMs);
     void render(ui::Canvas& canvas, uint64_t nowMs);
 

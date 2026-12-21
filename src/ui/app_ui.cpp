@@ -1885,6 +1885,11 @@ void AppUi::closeLoftLocked() {
     dirty_ = true;
 }
 
+void AppUi::releaseLoftCachesForStreaming() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (loft_) loft_->releaseCachesForStreaming();
+}
+
 xc::loft::LoftScreen* AppUi::loftScreen() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!settings_.loftEnabled) return nullptr;

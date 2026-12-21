@@ -622,6 +622,14 @@ void setUiFullFrame(bool full) {
 void physicalSize(int& outW, int& outH) {
     uint32_t w = 0, h = 0;
     gpu::currentExtent(w, h);
+    if ((w == 0 || h == 0) && g_window) {
+        int winW = 0, winH = 0;
+        if (SDL_GetWindowSizeInPixels(g_window, &winW, &winH) && winW > 0 && winH > 0) {
+            outW = winW;
+            outH = winH;
+            return;
+        }
+    }
     outW = static_cast<int>(w);
     outH = static_cast<int>(h);
 }
