@@ -2226,17 +2226,20 @@ bool Core::frame() {
         if (lastVideoMs && (now < lastVideoMs || now - lastVideoMs < 150)) drawMenu = false;
     }
 #endif
+    static uint64_t lastUiPresentUs = 0;
+    constexpr uint64_t kMinUiFrameUs = 16667ull;  // 60 FPS cap across all platforms
     if (drawMenu && g_ui->needsRedraw(now)) {
-#if defined(__ANDROID__)
-        // Frame pacing in UI menus: clamp redraws to 60 FPS (~16ms) to prevent Mailbox GPU churn
-        static uint64_t lastUiPresentMs = 0;
-        uint64_t elapsed = now - lastUiPresentMs;
-        if (elapsed < 16) {
-            platform::sleepMs(16 - elapsed);
+        const uint64_t nowUs = platform::nowUs();
+        if (lastUiPresentUs != 0 && nowUs >= lastUiPresentUs && (nowUs - lastUiPresentUs) < kMinUiFrameUs) {
+            const uint64_t remUs = kMinUiFrameUs - (nowUs - lastUiPresentUs);
+            if (remUs > 2000ull) {
+                platform::sleepMs(static_cast<uint32_t>((remUs - 1000ull) / 1000ull));
+            } else {
+                platform::sleepMs(1);
+            }
             now = platform::nowMs();
         }
-        lastUiPresentMs = now;
-#endif
+        lastUiPresentUs = platform::nowUs();
         uint64_t t0 = platform::nowMs();
         if (postStreamFramePending) crash::setStage("catalog render");
         crash::setStep("ui.render");
@@ -2279,11 +2282,22 @@ bool Core::frame() {
         }
     } else {
         crash::setStep("idle.sleep");
-#if defined(__ANDROID__)
-        platform::sleepMs(16);  // 60 Hz polling when idle in menus to reduce CPU wakeups
-#else
-        platform::sleepMs(8);
-#endif
+        // Deadline-aware sleep: wake cleanly near the next frame boundary (capped at 16 ms for input responsiveness)
+        // so 60 FPS minigames like Kart don't overshoot their 16.67 ms budget.
+        uint32_t sleepMsVal = 16u;
+        const uint64_t targetIntervalUs = std::min<uint64_t>(
+            kMinUiFrameUs, static_cast<uint64_t>(std::max<uint32_t>(1u, g_ui->targetFrameIntervalMs())) * 1000ull);
+        if (lastUiPresentUs != 0) {
+            const uint64_t nowUs = platform::nowUs();
+            const uint64_t elapsedUs = (nowUs >= lastUiPresentUs) ? (nowUs - lastUiPresentUs) : 0ull;
+            if (elapsedUs + 2000ull < targetIntervalUs) {
+                const uint64_t remMs = (targetIntervalUs - elapsedUs - 1000ull) / 1000ull;
+                sleepMsVal = static_cast<uint32_t>(std::clamp<uint64_t>(remMs, 1ull, 16ull));
+            } else {
+                sleepMsVal = 1u;
+            }
+        }
+        platform::sleepMs(sleepMsVal);
     }
     if (dsAttached && g_ui->wantsSecondaryScreen()) {
         if (g_ui->needsSecondaryRedraw(now)) {

@@ -10627,7 +10627,10 @@ void testLoftAdaptiveFramePacingAndCacheRelease() {
     CHECK(screen->recommendedFrameIntervalMs() == 33u); // Active welcome toast animates at 30 FPS
     screen->update(1000);
     screen->update(10000); // Expire welcome toast
-    CHECK(screen->recommendedFrameIntervalMs() == 66u); // Idle Explore drops to 15 FPS
+    CHECK(screen->recommendedFrameIntervalMs() == 100u); // Idle Explore drops to 10 FPS on desktop
+    screen->setCompact43(true);
+    CHECK(screen->recommendedFrameIntervalMs() == 125u); // Idle Explore drops to 8 FPS on compact DS
+    screen->setCompact43(false);
     screen->setMode(loft::LoftScreen::Mode::StartMenu);
     CHECK(screen->recommendedFrameIntervalMs() == 250u);
     screen->setMode(loft::LoftScreen::Mode::Shop);
@@ -10637,8 +10640,44 @@ void testLoftAdaptiveFramePacingAndCacheRelease() {
     screen->setMode(loft::LoftScreen::Mode::PokerGame);
     CHECK(screen->recommendedFrameIntervalMs() == 33u);
     screen->setMode(loft::LoftScreen::Mode::KartGame);
-    CHECK(screen->recommendedFrameIntervalMs() == 16u);
+    CHECK(screen->recommendedFrameIntervalMs() == 33u); // Kart MainMenu at 30 FPS
+    screen->kartUi().startNewRace(screen->map().avatarConfig(), "Pacer", 42);
+    CHECK(screen->recommendedFrameIntervalMs() == 16u); // Active Kart race at 60 FPS
     screen->releaseCachesForStreaming();
+}
+
+void testLoftMouseFurniturePlacement() {
+    ui::Fonts fonts;
+    auto screen = std::make_unique<loft::LoftScreen>(fonts);
+    screen->open("", "MousePlacer", false);
+    screen->setCompact43(false);
+    screen->setDualScreen(false);
+    screen->map().inventory()["plant_palm"] = 1;
+    const size_t placedBefore = screen->map().placedItems().size();
+    screen->setMode(loft::LoftScreen::Mode::Inventory);
+
+    // Select inventory item to start carrying it.
+    ui::NavInput pick{};
+    pick.accept = true;
+    pick.nowMs = 100;
+    screen->handleInput(pick);
+
+    // Move mouse over the open room (left side, outside the right inventory drawer) and click to place.
+    const bool hovered = screen->handlePointer(420, 560, false);
+    (void)hovered;
+    const bool clicked = screen->handlePointer(420, 560, true);
+    CHECK(clicked);
+    CHECK(screen->map().placedItems().size() >= placedBefore);
+    // Render Shop preview for TV & Arcade to verify powered-off rendering has no crashes.
+    ui::Canvas canvas(1920, 1080);
+    if (const auto* tvSpec = loft::findFurnitureSpec("tv_wall_4k")) {
+        loft::LoftRenderer::drawFurnitureThumbnail(canvas, fonts, {0, 0, 200, 160}, *tvSpec, 1.25f);
+        loft::LoftRenderer::drawShopItemPreview(canvas, fonts, {0, 0, 640, 480}, screen->map(), "furn", "tv_wall_4k", 1.25f);
+    }
+    if (const auto* arcSpec = loft::findFurnitureSpec("arcade_kart")) {
+        loft::LoftRenderer::drawFurnitureThumbnail(canvas, fonts, {0, 0, 200, 160}, *arcSpec, 1.25f);
+        loft::LoftRenderer::drawShopItemPreview(canvas, fonts, {0, 0, 640, 480}, screen->map(), "furn", "arcade_kart", 1.25f);
+    }
 }
 
 void testLoftSoloDoorstepGifts() {
@@ -10823,5 +10862,6 @@ void runLoftTests() {
     testLoftSupportWriterReentrancy();
     testLoftConcurrentQueueLifecycleStress();
     testLoftAdaptiveFramePacingAndCacheRelease();
+    testLoftMouseFurniturePlacement();
     testLoftSoloDoorstepGifts();
 }

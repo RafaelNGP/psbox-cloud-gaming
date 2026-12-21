@@ -594,6 +594,7 @@ public:
     // the last character, "\n" goes to the results (as Right past the keys).
     void typeText(std::string_view utf8);
     bool needsRedraw(uint64_t nowMs) const;
+    uint32_t targetFrameIntervalMs() const;
     void render(Canvas& c, uint64_t nowMs);
 
 private:

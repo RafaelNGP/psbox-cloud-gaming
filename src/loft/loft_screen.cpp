@@ -1781,6 +1781,19 @@ LoftScreen::LoftScreen(const ui::Fonts& fonts) : fonts_(fonts) {
     resetUnoUiState(false);
 }
 
+struct LoftScreen::AsyncLayoutSave {
+    std::string xuid;
+    std::atomic<bool> done{false};
+    json::Value reply;
+    std::thread worker;
+};
+
+LoftScreen::~LoftScreen() {
+    if (asyncLayoutSave_ && asyncLayoutSave_->worker.joinable()) {
+        asyncLayoutSave_->worker.join();
+    }
+}
+
 static void enterThroughDoor(LoftAvatar& avatar, const LoftMap& room) {
     avatar.resetPosition((room.width()/2 + 0.5f) * room.tileWidth(),
                          (room.height() - 1.5f) * room.tileHeight(), Facing::Up);
@@ -2210,6 +2223,7 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
 }
 
 void LoftScreen::close() {
+    flushAsyncLayoutSave();
     pokerObjects_.forceCloseAllStakes(*this, "loft_closed");
     flushPendingDailySpinSnapshot();
     setLoftGuestRoom({});
@@ -2303,6 +2317,7 @@ json::Value LoftScreen::editableState() const {
 }
 
 bool LoftScreen::commitOnlineEdit(json::Value edit) {
+    flushAsyncLayoutSave();
     edit.set("revision", lastSnapshot_["revision"].asInt());
     committingOnlineEdit_ = true;
     auto reply = onlineWriter ? onlineWriter(std::move(edit)) : json::Value{};
@@ -2312,6 +2327,148 @@ bool LoftScreen::commitOnlineEdit(json::Value edit) {
     committingOnlineEdit_ = false;
     if (!ok) showToast(loftText("Alteração não confirmada pelo servidor."));
     return ok;
+}
+
+void LoftScreen::queueAsyncLayoutSave() {
+    if (!isOpened_) return;
+    if (!onlineAccount_) {
+        if (!profilePath_.empty()) map_.saveToFile(profilePath_);
+        return;
+    }
+    if (waitingForAccount_ || !kartSettlementWriter) {
+        saveProfile();
+        return;
+    }
+    if (asyncLayoutSave_) {
+        // Another layout save is already in flight; coalesce the next diff once it finishes.
+        asyncLayoutDirty_ = true;
+        return;
+    }
+    const auto current = editableState();
+    auto edit = json::Value::object();
+    for (const auto& [key, value] : current.members()) {
+        if (value.dump() != savedEdit_[key].dump()) edit.set(key, value);
+    }
+    if (!pendingConsumedKeys_.empty()) {
+        auto consumed = json::Value::array();
+        for (const auto& k : pendingConsumedKeys_) consumed.push(k);
+        edit.set("consumed", std::move(consumed));
+        edit.set("placements", current["placements"]);
+        pendingConsumedKeys_.clear();
+    }
+    if (edit.members().empty()) return;
+    edit.set("revision", lastSnapshot_["revision"].asInt());
+    auto save = std::make_shared<AsyncLayoutSave>();
+    save->xuid = lastSnapshot_["xuid"].str();
+    try {
+        save->worker = std::thread([writer = kartSettlementWriter, req = std::move(edit), save]() mutable {
+            try {
+                save->reply = writer(std::move(req));
+            } catch (...) {
+            }
+            save->done.store(true, std::memory_order_release);
+        });
+        asyncLayoutSave_ = std::move(save);
+        asyncLayoutDirty_ = false;
+    } catch (const std::system_error&) {
+        saveProfile();
+    }
+}
+
+void LoftScreen::pollAsyncLayoutSave() {
+    if (!asyncLayoutSave_ || !asyncLayoutSave_->done.load(std::memory_order_acquire)) return;
+    auto save = std::move(asyncLayoutSave_);
+    if (save->worker.joinable()) save->worker.join();
+    if (!onlineAccount_ || lastSnapshot_["xuid"].str() != save->xuid) {
+        asyncLayoutDirty_ = false;
+        return;
+    }
+    const bool ok = save->reply.has("revision");
+    if (ok) {
+        if (asyncLayoutDirty_) {
+            // Preserve newer local furniture edits: only advance the server revision and immediately
+            // fire the coalesced edit so the local room never snaps back visually.
+            lastSnapshot_.set("revision", save->reply["revision"].asInt());
+            if (acceptKartSettlementSnapshot) acceptKartSettlementSnapshot(save->reply);
+            asyncLayoutDirty_ = false;
+            queueAsyncLayoutSave();
+            return;
+        }
+        onlineContents_.clear();
+        if (!acceptKartSettlementSnapshot || acceptKartSettlementSnapshot(save->reply)) {
+            applyOnlineSnapshot(save->reply);
+        }
+    } else {
+        asyncLayoutDirty_ = false;
+        showToast(loftText("Alteração não confirmada pelo servidor."));
+    }
+}
+
+void LoftScreen::flushAsyncLayoutSave() {
+    if (!asyncLayoutSave_) {
+        if (asyncLayoutDirty_) {
+            asyncLayoutDirty_ = false;
+            saveProfile();
+        }
+        return;
+    }
+    auto save = std::move(asyncLayoutSave_);
+    if (save->worker.joinable()) save->worker.join();
+    if (onlineAccount_ && lastSnapshot_["xuid"].str() == save->xuid && save->reply.has("revision")) {
+        if (asyncLayoutDirty_) {
+            lastSnapshot_.set("revision", save->reply["revision"].asInt());
+            if (acceptKartSettlementSnapshot) acceptKartSettlementSnapshot(save->reply);
+        } else {
+            onlineContents_.clear();
+            if (!acceptKartSettlementSnapshot || acceptKartSettlementSnapshot(save->reply)) {
+                applyOnlineSnapshot(save->reply);
+            }
+        }
+    }
+    if (asyncLayoutDirty_) {
+        asyncLayoutDirty_ = false;
+        saveProfile();
+    }
+}
+
+void LoftScreen::computeCarryBoundsFor(const std::string& catalogId, int rot, int& outMinTy, int& outMaxTy, int& outMaxTx) const {
+    const FurnitureSpec* spec = findFurnitureSpec(catalogId);
+    auto [rw, rh] = rotatedItemDims(catalogId, rot);
+    outMinTy = (spec && spec->placement == PlacementType::Window) ? 1
+             : (spec && (spec->placement == PlacementType::Tall || spec->tabletop || isLampId(catalogId))) ? 2 : 3;
+    outMaxTy = (spec && spec->placement == PlacementType::Window) ? 1
+             : (spec && spec->placement == PlacementType::Floor)
+                   ? std::max(outMinTy, kMapHeight - rh)
+                   : std::max(outMinTy, kMapHeight - 1 - rh);
+    outMaxTx = std::max(1, kMapWidth - 1 - rw);
+}
+
+bool LoftScreen::updateCarryTileFromScreen(int x, int y) {
+    if (!carryingActive_ || carryingCatalogId_.empty()) return false;
+    const float zoom = std::max(0.25f, cameraZoom_);
+    const float wx = cameraX_ + static_cast<float>(x) / zoom;
+    const float wy = cameraY_ + static_cast<float>(y) / zoom;
+    const auto [rw, rh] = rotatedItemDims(carryingCatalogId_, carryingRot_);
+    int minTy = 3, maxTy = 11, maxTx = 23;
+    computeCarryBoundsFor(carryingCatalogId_, carryingRot_, minTy, maxTy, maxTx);
+    const int newTx = std::clamp(
+        static_cast<int>(std::floor(wx / static_cast<float>(kTileSize) - static_cast<float>(rw) * 0.5f + 0.5f)),
+        1, maxTx);
+    const int newTy = std::clamp(
+        static_cast<int>(std::floor(wy / static_cast<float>(kTileSize) - static_cast<float>(rh) * 0.5f + 0.5f)),
+        minTy, maxTy);
+    const bool changed = (newTx != carryingTx_ || newTy != carryingTy_);
+    carryingTx_ = newTx;
+    carryingTy_ = newTy;
+    if (changed && isChairId(carryingCatalogId_)) {
+        const auto adj = map_.findAdjacentRoundTableSide(
+            (static_cast<float>(carryingTx_) + 0.5f) * static_cast<float>(kTileSize),
+            (static_cast<float>(carryingTy_) + 0.6f) * static_cast<float>(kTileSize));
+        if (!adj.tableUid.empty()) {
+            carryingRot_ = static_cast<int>(adj.faceTable);
+        }
+    }
+    return changed;
 }
 
 int LoftScreen::sellOnlineItem(const char* kind, const std::string& key) {
@@ -2544,7 +2701,8 @@ void LoftScreen::setMode(Mode m) {
         kartUi_.setDualScreen(dualScreen_);
         kartUi_.setOnlineRewards(onlineAccount_);
         kartUi_.canStartCup = [this]() {
-            pollKartSettlement();
+            pollAsyncLayoutSave();
+    pollKartSettlement();
             if (!pendingKartSettlement_) return true;
             showToast(loftText("Aguarde a confirmação da copa anterior."));
             return false;
@@ -3528,8 +3686,8 @@ bool LoftScreen::pickupNearestInInventoryMode() {
         }
     }
 
-    if (saveProfile())
-        showToast(std::string(loftText("Recolhido ao inventario: ")) + name);
+    queueAsyncLayoutSave();
+    showToast(std::string(loftText("Recolhido ao inventario: ")) + name);
     return true;
 }
 
@@ -4534,6 +4692,7 @@ void LoftScreen::update(uint64_t nowMs) {
         }
     }
 
+    pollAsyncLayoutSave();
     pollKartSettlement();
     pollFeedbackSubmission();
     pollDailySpinSubmission();
@@ -5039,14 +5198,7 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
             } else {
                 const FurnitureSpec* spec = findFurnitureSpec(carryingCatalogId_);
                 auto computeCarryBounds = [&](int rot, int& outMinTy, int& outMaxTy, int& outMaxTx) {
-                    auto [rw, rh] = rotatedItemDims(carryingCatalogId_, rot);
-                    outMinTy = (spec && spec->placement == PlacementType::Window) ? 1
-                             : (spec && (spec->placement == PlacementType::Tall || spec->tabletop || isLampId(carryingCatalogId_))) ? 2 : 3;
-                    outMaxTy = (spec && spec->placement == PlacementType::Window) ? 1
-                             : (spec && spec->placement == PlacementType::Floor)
-                                   ? std::max(outMinTy, kMapHeight - rh)
-                                   : std::max(outMinTy, kMapHeight - 1 - rh);
-                    outMaxTx = std::max(1, kMapWidth - 1 - rw);
+                    computeCarryBoundsFor(carryingCatalogId_, rot, outMinTy, outMaxTy, outMaxTx);
                 };
                 int minTy = 3, maxTy = 11, maxTx = 23;
                 computeCarryBounds(carryingRot_, minTy, maxTy, maxTx);
@@ -5109,8 +5261,12 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                         carryingPrimaryColor_ = 0;
                         carryingSecondaryColor_ = 0;
                         carryingUsesLeft_ = -1;
-                        if (saveProfile())
+                        if (onlineAccount_) {
+                            queueAsyncLayoutSave();
                             showToast(std::string(loftText("Posicionado: ")) + placedName);
+                        } else if (saveProfile()) {
+                            showToast(std::string(loftText("Posicionado: ")) + placedName);
+                        }
                     } else {
                         showToast(loftText("Espaco ocupado ou invalido!"));
                     }
@@ -6804,6 +6960,12 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
             if (tcgUi_.consumeExitRequest()) setMode(Mode::Explore);
             return handled;
         }
+        if (mode_ == Mode::Inventory && carryingActive_) {
+            ui::NavInput nav{};
+            nav.r1 = true;
+            handleInput(nav);
+            return true;
+        }
         return false;
     }
     if (mode_ != Mode::TcgGame && tcgUi_.isOnlineReadyCheckOpen()) {
@@ -6897,6 +7059,12 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
                 return confirmSellFocusBtn_ != prev;
             }
             ui::Rect box = inventoryDrawerRect(cw, ch, map_.inventory().size());
+            if (!pointInRect(x, y, box)) {
+                if (carryingActive_) {
+                    return updateCarryTileFromScreen(x, y);
+                }
+                return false;
+            }
             if (pointInRect(x, y, box)) {
                 auto inv = collectInventoryItems(map_);
                 const int listY = box.y + 74;
@@ -6994,7 +7162,16 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
             }
 
             ui::Rect box = inventoryDrawerRect(cw, ch, map_.inventory().size());
-            if (!pointInRect(x, y, box)) return false;
+            if (!pointInRect(x, y, box)) {
+                if (carryingActive_) {
+                    updateCarryTileFromScreen(x, y);
+                    ui::NavInput nav{};
+                    nav.accept = true;
+                    handleInput(nav);
+                    return true;
+                }
+                return false;
+            }
 
             auto inv = collectInventoryItems(map_);
             int listY = box.y + 74;
@@ -11437,7 +11614,10 @@ uint32_t LoftScreen::recommendedFrameIntervalMs() const {
         (roomTvFocused_ ? roomTvZoomProgress_ < 1.0f : roomTvZoomProgress_ > 0.0f)) {
         return 16;
     }
-    if (mode_ == Mode::KartGame || mode_ == Mode::ArcadeGame) return 16; // 60 FPS for Mode-7 racing & arcade
+    if (mode_ == Mode::KartGame) {
+        return (kartUi_.screen() == kart::KartScreen::MainMenu && !kartUi_.isGarageOpen()) ? 33 : 16;
+    }
+    if (mode_ == Mode::ArcadeGame) return 16; // 60 FPS for arcade
     if (mode_ == Mode::DailyWheel &&
         (dailySpinPhase_ == DailySpinPhase::Requesting || dailySpinPhase_ == DailySpinPhase::Spinning)) {
         return 16; // Smooth 60 FPS wheel spin
@@ -11460,7 +11640,7 @@ uint32_t LoftScreen::recommendedFrameIntervalMs() const {
         !pendingGoldCredits_.empty() || !visiblePeers().empty()) {
         return 33; // 30 FPS smooth walking, placement & live peers
     }
-    return 66; // 15 FPS when standing idle so ambient TV equalizer & lighting stay smooth at ~3x lower CPU
+    return compact43_ ? 125 : 100; // 8-10 FPS when standing idle so ambient TV lighting stays smooth at minimal CPU/battery
 }
 
 bool LoftScreen::needsSecondaryRedraw(uint64_t nowMs) const {

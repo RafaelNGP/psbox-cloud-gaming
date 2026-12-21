@@ -112,6 +112,7 @@ public:
     };
 
     explicit LoftScreen(const ui::Fonts& fonts);
+    ~LoftScreen();
 
     void open(const std::string& profilePath = "", const std::string& gamertag = "Player", bool online = false);
     void setCompact43(bool on) {
@@ -387,6 +388,14 @@ private:
     json::Value savedEdit_;
     json::Value editableState() const;
     bool commitOnlineEdit(json::Value edit);
+    void queueAsyncLayoutSave();
+    void pollAsyncLayoutSave();
+    void flushAsyncLayoutSave();
+    void computeCarryBoundsFor(const std::string& catalogId, int rot, int& outMinTy, int& outMaxTy, int& outMaxTx) const;
+    bool updateCarryTileFromScreen(int x, int y);
+    struct AsyncLayoutSave;
+    std::shared_ptr<AsyncLayoutSave> asyncLayoutSave_;
+    bool asyncLayoutDirty_ = false;
     int sellOnlineItem(const char* kind, const std::string& key);
     bool checkout(const std::vector<CartEntry>& cart);
     int shopBasePrice(const FurnitureSpec& spec) const;

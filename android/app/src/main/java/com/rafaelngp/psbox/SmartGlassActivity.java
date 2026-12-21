@@ -334,7 +334,7 @@ public class SmartGlassActivity extends Activity {
                 } catch (UnsatisfiedLinkError ignored) {
                 }
             }
-            final long nextDelay = (nowMs - lastFrameChangeMs < 600L) ? 24L : 160L;
+            final long nextDelay = (nowMs - lastFrameChangeMs < 250L) ? 33L : 250L;
             handler.postDelayed(this, nextDelay);
         }
     };

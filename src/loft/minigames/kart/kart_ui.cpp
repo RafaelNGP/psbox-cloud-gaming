@@ -653,7 +653,7 @@ void KartUi::startMenuRace() {
     skidMarks_.clear();
     prevSkidValid_.fill(false);
     skidEmitAccum_ = 0.0f;
-    const int warmupFrames = 240 + static_cast<int>(config.seed % 360u);
+    const int warmupFrames = 90 + static_cast<int>(config.seed % 90u);
     for (int i = 0; i < warmupFrames; ++i) engine_.step(1.0f / 60.0f, {});
     rebuildAllKartCaches();
 }
@@ -969,18 +969,20 @@ void KartUi::rebuildMenuGaragePreview() {
 }
 
 void KartUi::rebuildAllKartCaches() {
-    // Bake pixel-accurate ground shadows for all 8 PixelLab angles + 4 progressive turn angles!
-    for (int d = 0; d < 8; ++d) {
-        const ui::Image* baseSpr = LoftRenderer::embeddedSprite(kDirLayouts[static_cast<size_t>(d)].spriteKey);
-        if (baseSpr && baseSpr->w > 0 && baseSpr->h > 0) {
-            cachedKartShadows_[static_cast<size_t>(d)] = bakeKartGroundShadow(*baseSpr);
+    // Bake pixel-accurate ground shadows once (they depend only on static base sprites).
+    if (cachedKartShadows_[0].w <= 0) {
+        for (int d = 0; d < 8; ++d) {
+            const ui::Image* baseSpr = LoftRenderer::embeddedSprite(kDirLayouts[static_cast<size_t>(d)].spriteKey);
+            if (baseSpr && baseSpr->w > 0 && baseSpr->h > 0) {
+                cachedKartShadows_[static_cast<size_t>(d)] = bakeKartGroundShadow(*baseSpr);
+            }
         }
-    }
-    if (const ui::Image* baseN = LoftRenderer::embeddedSprite("kart_n"); baseN && baseN->w > 0 && baseN->h > 0) {
-        cachedKartShadows_[8]  = bakeKartGroundShadow(shearSteerKart(*baseN, -2.6f));
-        cachedKartShadows_[9]  = bakeKartGroundShadow(shearSteerKart(*baseN, +2.6f));
-        cachedKartShadows_[10] = bakeKartGroundShadow(rotatePixelKart(*baseN, -18.0f));
-        cachedKartShadows_[11] = bakeKartGroundShadow(rotatePixelKart(*baseN, +18.0f));
+        if (const ui::Image* baseN = LoftRenderer::embeddedSprite("kart_n"); baseN && baseN->w > 0 && baseN->h > 0) {
+            cachedKartShadows_[8]  = bakeKartGroundShadow(shearSteerKart(*baseN, -2.6f));
+            cachedKartShadows_[9]  = bakeKartGroundShadow(shearSteerKart(*baseN, +2.6f));
+            cachedKartShadows_[10] = bakeKartGroundShadow(rotatePixelKart(*baseN, -18.0f));
+            cachedKartShadows_[11] = bakeKartGroundShadow(rotatePixelKart(*baseN, +18.0f));
+        }
     }
 
     const int n = std::min(engine_.numRacers(), kMaxRacers);
@@ -3374,7 +3376,16 @@ void KartUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds
     }
 
     if (screen_ == KartScreen::RaceStandings || (engine_.isFinished() && screen_ != KartScreen::Podium)) {
-        renderRaceStandingsScene(canvas, fonts, box, nowSeconds);
+        if (dualScreen_) {
+            // Dual-screen DS: bottom screen shows the full Race Results & buttons; keep the top screen clean
+            // with only the live Mode-7 scenic track flyover vista.
+            const float flyT = std::fmod(nowSeconds * 0.025f, 1.0f);
+            float cx = 0.0f, cy = 0.0f, ch = 0.0f;
+            engine_.track().worldPosAt(flyT, 0.0f, cx, cy, ch);
+            renderMode7Background(canvas, box, cx, cy, ch, kCamHeight + 16.0f, kFocalLen, nowSeconds);
+        } else {
+            renderRaceStandingsScene(canvas, fonts, box, nowSeconds);
+        }
         if (playerKartStyle_.retroShader) applyRetroCrtShader(canvas, box);
         return;
     }

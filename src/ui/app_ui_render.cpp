@@ -36,6 +36,14 @@ bool AppUi::needsRedraw(uint64_t nowMs) const {
     return spinner && nowMs - lastRender_ >= 33;
 }
 
+uint32_t AppUi::targetFrameIntervalMs() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (screen_ == Screen::Loft && loft_) {
+        return loft_->recommendedFrameIntervalMs();
+    }
+    return 16u;
+}
+
 void AppUi::drawCentered(Canvas& c, const Font& f, const std::string& text, int y, int px, Color color) {
     f.draw(c, text, (kW - f.measure(text, px)) / 2, y, px, color);
 }

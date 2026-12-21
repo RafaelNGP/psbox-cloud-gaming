@@ -81,7 +81,8 @@ public:
                                     const RoomStyle& style, int screenX, int screenY,
                                     int tilePx, float nowSeconds, uint8_t alpha = 255,
                                     uint8_t activeTableSides = 0, ui::Rect rugFootprint = {},
-                                    const ui::Image* tvFrame = nullptr, const char* tvChannel = nullptr);
+                                    const ui::Image* tvFrame = nullptr, const char* tvChannel = nullptr,
+                                    bool allowScreenAnim = true);
     static void drawModularAvatar(ui::Canvas& canvas, const ui::Fonts* fonts,
                                   int centerX, int footY, float scale,
                                   const AvatarConfig& cfg, Facing facing,

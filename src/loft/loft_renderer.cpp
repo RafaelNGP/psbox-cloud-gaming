@@ -2768,7 +2768,8 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
                                        float nowSeconds,
                                        uint8_t alpha,
                                        uint8_t activeTableSides, ui::Rect rugFootprint,
-                                       const ui::Image* tvFrame, const char* tvChannel) {
+                                       const ui::Image* tvFrame, const char* tvChannel,
+                                       bool allowScreenAnim) {
     if (tilePx <= 0 || alpha == 0 || item.inRackConsoleSlot) return;
 
     const auto [dw, dh] = rotatedItemDims(item.catalogId, item.rot);
@@ -2905,7 +2906,7 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
         const int dstBotY = screenY + static_cast<int>(std::round(botOffsetTiles * tilePx));
         dst = {dstX, dstBotY - dstH, dstW, dstH};
         drawScaledImage(canvas, *spr, dst, alpha, false);
-        if (item.usesLeft > 0 || tvFrame) {
+        if (allowScreenAnim && (item.usesLeft > 0 || tvFrame)) {
             drawTvWallScreenOverlay(canvas, id, dst, nowSeconds, alpha, tvFrame, item.appearance.get());
         }
         if (fonts && tvChannel) {
@@ -2969,82 +2970,89 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
         const int anchorBotY = footBotY - wallSnug;
         dst = {screenX + (footW - dstW) / 2, anchorBotY - dstH, dstW, dstH};
         drawScaledImage(canvas, *spr, dst, alpha, flipX);
-        ui::Image frame;
-        frame.w = 56;
-        frame.h = 42;
-        frame.px.resize(static_cast<size_t>(frame.w * frame.h), ui::rgba(58, 106, 190));
-        // Clean artifact-free Mode-7 attract preview: crisp sky, stadium horizon, lush green grass,
-        // red/white rumble curbs, and smooth curving asphalt road (zero deformed boost-pad/barrier blocks!).
-        const float scrollArc = nowSeconds * 168.0f;
-        const float roadCurve = 10.5f * std::sin(nowSeconds * 0.85f) + 4.5f * std::sin(nowSeconds * 0.41f + 1.1f);
-        for (int y = 0; y < frame.h; ++y) {
-            if (y < 11) {
-                const ui::Color skyCol = (y < 4) ? ui::rgba(52, 98, 184)
-                                       : ((y < 9) ? ui::rgba(82, 138, 218) : ui::rgba(40, 114, 72));
-                for (int x = 0; x < frame.w; ++x) {
-                    frame.px[static_cast<size_t>(y * frame.w + x)] = skyCol;
-                }
-                continue;
-            }
-            const float rowT = static_cast<float>(y - 11) / 30.0f;
-            const float depth = 250.0f / (static_cast<float>(y) - 9.2f);
-            const float arc = scrollArc + depth;
-            const int band = (static_cast<int>(std::floor(arc * 0.085f)) & 1);
-            const float centerShift = (1.0f - rowT) * (1.0f - rowT) * roadCurve;
-            const float halfRoad = 6.8f + rowT * 17.8f;
-            const float curbWidth = std::max(1.2f, 0.95f + rowT * 2.3f);
-            const float edgeLineW = std::max(0.85f, rowT * 1.35f);
-            for (int x = 0; x < frame.w; ++x) {
-                const float dx = (static_cast<float>(x) - 27.5f) - centerShift;
-                const float adx = std::fabs(dx);
-                ui::Color col;
-                if (adx <= halfRoad) {
-                    if (adx < 0.75f && band == 0 && y > 14) {
-                        col = ui::rgba(234, 240, 248);
-                    } else if (adx >= halfRoad - edgeLineW) {
-                        col = ui::rgba(214, 222, 236);
-                    } else {
-                        col = band ? ui::rgba(66, 72, 88) : ui::rgba(74, 80, 96);
-                    }
-                } else if (adx <= halfRoad + curbWidth) {
-                    col = band ? ui::rgba(230, 54, 68) : ui::rgba(246, 248, 252);
-                } else {
-                    col = band ? ui::rgba(46, 138, 72) : ui::rgba(58, 154, 82);
-                }
-                frame.px[static_cast<size_t>(y * frame.w + x)] = col;
-            }
-        }
-        // Preserve 1px dark curved CRT tube corners matching arcade_kart.png bezel (x=18..73, y=42..83).
-        const ui::Color bezelCorner = ui::rgba(14, 10, 26);
-        frame.px[0] = bezelCorner;
-        frame.px[static_cast<size_t>(frame.w - 1)] = bezelCorner;
-        frame.px[static_cast<size_t>((frame.h - 1) * frame.w)] = bezelCorner;
-        frame.px[static_cast<size_t>(frame.h * frame.w - 1)] = bezelCorner;
-
         // Map both exclusive edges with the same nearest-neighbor rule as the cabinet blit (x=18..74, y=42..84).
         const auto edgeX = [&](int x) { return dst.x + (x * dst.w + 91) / 92; };
         const auto edgeY = [&](int y) { return dst.y + (y * dst.h + 174) / 175; };
         const ui::Rect crt{edgeX(18), edgeY(42), edgeX(74) - edgeX(18), edgeY(84) - edgeY(42)};
-        drawScaledImage(canvas, frame, crt, alpha, false);
-        const float sway = std::sin(nowSeconds * 1.7f);
-        auto drawRacer = [&](const char* sprite, ui::Rect crop, float center, int top, int w, int h,
-                             ui::Color helmetColor) {
-            const auto* kartImage = getEmbeddedSprite(sprite);
-            if (!kartImage) return;
-            const ui::Rect car{crt.x + static_cast<int>((center - 0.5f * w) * crt.w / frame.w),
-                               crt.y + top * crt.h / frame.h,
-                               std::max(1, w * crt.w / frame.w), std::max(1, h * crt.h / frame.h)};
-            blitScaledSubImage(canvas, *kartImage, crop, car, alpha);
-            const int helmetW = std::max(1, car.w / 3);
-            canvas.fillRect({car.x + (car.w - helmetW) / 2, car.y + car.h / 4,
-                             helmetW, std::max(1, car.h / 3)}, applyAlpha(helmetColor, alpha));
-        };
-        // Crop the transparent margins of the 64x64 sprites before scaling to CRT pixels.
-        const float curveLead = -0.32f * roadCurve;
-        drawRacer("kart_ne", {3, 10, 57, 46}, 25.5f + curveLead - 3.8f * sway, 18, 6, 5, ui::rgba(250, 190, 60));
-        drawRacer("kart_n", {10, 13, 43, 40}, 28.0f + 2.6f * sway, 28, 12, 10, ui::rgba(62, 218, 246));
-        for (int y = 1; y < crt.h; y += 3)
-            canvas.fillRect({crt.x, crt.y + y, crt.w, 1}, applyAlpha(ui::rgba(0, 0, 0, 26), alpha));
+        if (!allowScreenAnim) {
+            // Powered-off CRT glass (Shop preview / thumbnails): no Mode-7 attract animation.
+            canvas.fillRect(crt, applyAlpha(ui::rgba(14, 18, 28), alpha), 2);
+            canvas.fillRect({crt.x + 2, crt.y + 2, std::max(1, crt.w / 3), std::max(1, crt.h / 6)},
+                            applyAlpha(ui::rgba(148, 163, 184, 34), alpha), 1);
+        } else {
+            ui::Image frame;
+            frame.w = 56;
+            frame.h = 42;
+            frame.px.resize(static_cast<size_t>(frame.w * frame.h), ui::rgba(58, 106, 190));
+            // Clean artifact-free Mode-7 attract preview: crisp sky, stadium horizon, lush green grass,
+            // red/white rumble curbs, and smooth curving asphalt road (zero deformed boost-pad/barrier blocks!).
+            const float scrollArc = nowSeconds * 168.0f;
+            const float roadCurve = 10.5f * std::sin(nowSeconds * 0.85f) + 4.5f * std::sin(nowSeconds * 0.41f + 1.1f);
+            for (int y = 0; y < frame.h; ++y) {
+                if (y < 11) {
+                    const ui::Color skyCol = (y < 4) ? ui::rgba(52, 98, 184)
+                                           : ((y < 9) ? ui::rgba(82, 138, 218) : ui::rgba(40, 114, 72));
+                    for (int x = 0; x < frame.w; ++x) {
+                        frame.px[static_cast<size_t>(y * frame.w + x)] = skyCol;
+                    }
+                    continue;
+                }
+                const float rowT = static_cast<float>(y - 11) / 30.0f;
+                const float depth = 250.0f / (static_cast<float>(y) - 9.2f);
+                const float arc = scrollArc + depth;
+                const int band = (static_cast<int>(std::floor(arc * 0.085f)) & 1);
+                const float centerShift = (1.0f - rowT) * (1.0f - rowT) * roadCurve;
+                const float halfRoad = 6.8f + rowT * 17.8f;
+                const float curbWidth = std::max(1.2f, 0.95f + rowT * 2.3f);
+                const float edgeLineW = std::max(0.85f, rowT * 1.35f);
+                for (int x = 0; x < frame.w; ++x) {
+                    const float dx = (static_cast<float>(x) - 27.5f) - centerShift;
+                    const float adx = std::fabs(dx);
+                    ui::Color col;
+                    if (adx <= halfRoad) {
+                        if (adx < 0.75f && band == 0 && y > 14) {
+                            col = ui::rgba(234, 240, 248);
+                        } else if (adx >= halfRoad - edgeLineW) {
+                            col = ui::rgba(214, 222, 236);
+                        } else {
+                            col = band ? ui::rgba(66, 72, 88) : ui::rgba(74, 80, 96);
+                        }
+                    } else if (adx <= halfRoad + curbWidth) {
+                        col = band ? ui::rgba(230, 54, 68) : ui::rgba(246, 248, 252);
+                    } else {
+                        col = band ? ui::rgba(46, 138, 72) : ui::rgba(58, 154, 82);
+                    }
+                    frame.px[static_cast<size_t>(y * frame.w + x)] = col;
+                }
+            }
+            // Preserve 1px dark curved CRT tube corners matching arcade_kart.png bezel (x=18..73, y=42..83).
+            const ui::Color bezelCorner = ui::rgba(14, 10, 26);
+            frame.px[0] = bezelCorner;
+            frame.px[static_cast<size_t>(frame.w - 1)] = bezelCorner;
+            frame.px[static_cast<size_t>((frame.h - 1) * frame.w)] = bezelCorner;
+            frame.px[static_cast<size_t>(frame.h * frame.w - 1)] = bezelCorner;
+
+            drawScaledImage(canvas, frame, crt, alpha, false);
+            const float sway = std::sin(nowSeconds * 1.7f);
+            auto drawRacer = [&](const char* sprite, ui::Rect crop, float center, int top, int w, int h,
+                                 ui::Color helmetColor) {
+                const auto* kartImage = getEmbeddedSprite(sprite);
+                if (!kartImage) return;
+                const ui::Rect car{crt.x + static_cast<int>((center - 0.5f * w) * crt.w / frame.w),
+                                   crt.y + top * crt.h / frame.h,
+                                   std::max(1, w * crt.w / frame.w), std::max(1, h * crt.h / frame.h)};
+                blitScaledSubImage(canvas, *kartImage, crop, car, alpha);
+                const int helmetW = std::max(1, car.w / 3);
+                canvas.fillRect({car.x + (car.w - helmetW) / 2, car.y + car.h / 4,
+                                 helmetW, std::max(1, car.h / 3)}, applyAlpha(helmetColor, alpha));
+            };
+            // Crop the transparent margins of the 64x64 sprites before scaling to CRT pixels.
+            const float curveLead = -0.32f * roadCurve;
+            drawRacer("kart_ne", {3, 10, 57, 46}, 25.5f + curveLead - 3.8f * sway, 18, 6, 5, ui::rgba(250, 190, 60));
+            drawRacer("kart_n", {10, 13, 43, 40}, 28.0f + 2.6f * sway, 28, 12, 10, ui::rgba(62, 218, 246));
+            for (int y = 1; y < crt.h; y += 3)
+                canvas.fillRect({crt.x, crt.y + y, crt.w, 1}, applyAlpha(ui::rgba(0, 0, 0, 26), alpha));
+        }
     } else if (isFridgeId(id)) {
         // Low shoulder/chest-height gamer mini-fridges (fridge_slim ~35x48, fridge double ~58x50 world px)
         const float maxW = (id == "fridge_slim") ? (1.10f * tilePx) : (1.8125f * tilePx);
@@ -3811,8 +3819,14 @@ void LoftRenderer::drawFurnitureThumbnail(ui::Canvas& canvas,
         else drawCityWindowBackdrop(canvas, hole, nowSeconds, 255);
     }
     drawScaledImage(canvas, *spr, dst, 255, flipX);
-    if (isWallTvId(spec.id)) {
-        drawTvWallScreenOverlay(canvas, spec.id, dst, nowSeconds, 255);
+    if (spec.id == "arcade_kart") {
+        // Powered-off CRT glass on shop/inventory thumbnails.
+        const auto edgeX = [&](int x) { return dst.x + (x * dst.w + 91) / 92; };
+        const auto edgeY = [&](int y) { return dst.y + (y * dst.h + 174) / 175; };
+        const ui::Rect crt{edgeX(18), edgeY(42), edgeX(74) - edgeX(18), edgeY(84) - edgeY(42)};
+        canvas.fillRect(crt, ui::rgba(14, 18, 28), 2);
+        canvas.fillRect({crt.x + 2, crt.y + 2, std::max(1, crt.w / 3), std::max(1, crt.h / 6)},
+                        ui::rgba(148, 163, 184, 34), 1);
     } else if (spec.id == "lamp_neon") {
         drawNeonLampRgbOverlay(canvas, dst, primaryColor, nowSeconds, 255);
     }
@@ -3887,7 +3901,8 @@ void LoftRenderer::drawShopItemPreview(ui::Canvas& canvas,
             sy = box.y + static_cast<int>(std::round(4.1f * tilePx));
         }
 
-        drawPlacedFurniture(canvas, &fonts, previewItem, map, previewStyle, sx, sy, previewTilePx, nowSeconds);
+        drawPlacedFurniture(canvas, &fonts, previewItem, map, previewStyle, sx, sy, previewTilePx, nowSeconds,
+                            255, 0, {}, nullptr, nullptr, /*allowScreenAnim=*/false);
 
         if (spec->light.enabled) {
             const float zoomScale = static_cast<float>(tilePx) / static_cast<float>(kTileSize);
