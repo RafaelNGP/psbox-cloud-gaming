@@ -1032,7 +1032,7 @@ ui::Rect multiplayerModalRect(int cw, int ch, MultiplayerLayout layout = Multipl
     const int width = layout == MultiplayerLayout::Friends ? 1120
                     : layout == MultiplayerLayout::RoomForm ? 760 : 640;
     const int height = layout == MultiplayerLayout::Friends ? 770
-                     : layout == MultiplayerLayout::RoomForm ? 460 : 258;
+                     : layout == MultiplayerLayout::RoomForm ? 506 : 258;
     const int w = std::min(width, cw - (secondary ? 48 : 96));
     const int h = std::min(height, availableHeight);
     return {(cw - w) / 2, top + (availableHeight - h) / 2, w, h};
@@ -1059,7 +1059,7 @@ ui::Rect loftRoomKeyRect(ui::Rect box, int key) {
 
 ui::Rect loftRoomActionRect(ui::Rect box, int option) {
     const int width = (box.w - 72) / 2;
-    return {box.x + 28 + option * (width + 16), box.y + box.h - 82, width, 52};
+    return {box.x + 28 + option * (width + 16), box.y + box.h - 116, width, 52};
 }
 
 ui::Rect loftRoomLandingActionRect(ui::Rect box, int option) {
@@ -1668,6 +1668,12 @@ std::string unoEventBannerTitle(const cards::UnoEngine& uno, const cards::UnoTur
     const std::string actor = unoSeatNamePt(uno, ev.actingPlayer, localSeat);
     if (ev.action == cards::UnoTurnAction::DrawAndPass) {
         return actor + loftText(" comprou 1 carta e passou");
+    }
+    if (ev.action == cards::UnoTurnAction::DrawKeepTurn) {
+        return actor + loftText(" comprou 1 carta jogável.");
+    }
+    if (ev.action == cards::UnoTurnAction::PassAfterDraw) {
+        return actor + loftText(" passou a vez.");
     }
     if (ev.action == cards::UnoTurnAction::PassNoCards) {
         return actor + loftText(" passou (monte vazio)");
@@ -4264,22 +4270,96 @@ void LoftScreen::beginUnoTurnLeadIn(int botPlayer) {
     unoAnim_.bannerSubtitle = loftText("Analisando jogada...");
 }
 
-void LoftScreen::animateRoomTurn(const cards::UnoTurnEvent& ev, cards::Card prevTop, cards::CardColor prevColor) {
+std::array<int, 4> LoftScreen::captureUnoCounts(const cards::UnoEngine& game) {
+    std::array<int, 4> counts{0, 0, 0, 0};
+    for (int i = 0; i < 4; ++i) {
+        counts[static_cast<size_t>(i)] = static_cast<int>(game.getHand(i).size());
+    }
+    return counts;
+}
+
+int LoftScreen::unoRecordedMoveIndex(const cards::UnoTurnEvent& ev, int requestedIndex) {
+    switch (ev.action) {
+        case cards::UnoTurnAction::PlayCard:
+        case cards::UnoTurnAction::DrawAndPlay:
+            return requestedIndex;
+        case cards::UnoTurnAction::DrawKeepTurn:
+            return -2;
+        case cards::UnoTurnAction::PassAfterDraw:
+            return -3;
+        case cards::UnoTurnAction::DrawAndPass:
+        case cards::UnoTurnAction::PassNoCards:
+        case cards::UnoTurnAction::None:
+            return -1;
+    }
+    return -1;
+}
+
+void LoftScreen::executeUnoEngineAction(cards::UnoEngine& game, int seat, int index,
+                                        cards::CardColor color, bool isBot, cards::UnoTurnEvent& outEvent) {
+    outEvent = {};
+    if (isBot) {
+        game.stepRoomBot(outEvent);
+    } else if (index == -2) {
+        game.passAfterDraw(seat, &outEvent);
+    } else if (index == -1) {
+        game.drawCard(seat, &outEvent);
+    } else {
+        game.playCard(seat, index, color, &outEvent);
+    }
+}
+
+void LoftScreen::executeUnoLocalTurn(int index, cards::CardColor color) {
+    const int localSeat = unoLocalSeat();
+    if (localSeat < 0 || uno().isGameOver() || uno().currentPlayer() != localSeat) return;
+    if (index >= 0) unoHandIdx_ = index;
+    if (unoTableActive()) {
+        submitUnoTurn(index, index < 0 ? 0 : static_cast<int>(color));
+        return;
+    }
+    const auto prevTop = uno().topCard();
+    const auto prevColor = uno().activeColor();
+    const auto prevCounts = captureUnoCounts(uno());
+    cards::UnoTurnEvent ev{};
+    executeUnoEngineAction(uno(), localSeat, index, color, false, ev);
+    if (!ev.valid) return;
+    if (!unoMatch_.empty()) {
+        const int moveIdx = unoRecordedMoveIndex(ev, index);
+        auto move = json::Value::array();
+        move.push(moveIdx);
+        move.push(moveIdx < 0 ? 0 : static_cast<int>(color));
+        unoMoves_.push(std::move(move));
+        if (!unoEngaged_) {
+            unoEngaged_ = true;
+            engageMatchAsync("uno", unoMatch_);
+        }
+    }
+    if (index >= 0) awardUnoVictoryIfNeeded();
+    animateRoomTurn(ev, prevTop, prevColor, prevCounts);
+}
+
+void LoftScreen::animateRoomTurn(const cards::UnoTurnEvent& ev, cards::Card prevTop,
+                                 cards::CardColor prevColor, const std::array<int, 4>& prevCounts) {
     if (!ev.valid) return;
     const int localSeat = unoLocalSeat();
     const bool local = ev.actingPlayer == localSeat;
-    const bool draw = ev.action == cards::UnoTurnAction::DrawAndPass;
+    const bool draw = (ev.action == cards::UnoTurnAction::DrawAndPass ||
+                       ev.action == cards::UnoTurnAction::DrawKeepTurn);
     if (draw || ev.action == cards::UnoTurnAction::DrawAndPlay) unoAudio_.draw = true;
     unoWildPickerOpen_ = false;
     unoWildPendingCardIdx_ = -1;
     unoAnim_.event = ev;
     unoAnim_.elapsedSec = 0.0f;
     unoAnim_.hasCustomStartRect = false;
-    if (ev.action == cards::UnoTurnAction::PassNoCards) {
+    unoAnim_.preTurnCounts = prevCounts;
+    unoAnim_.hasPreTurnCounts = true;
+    secondaryDirty_ = true;
+    if (ev.action == cards::UnoTurnAction::PassNoCards || ev.action == cards::UnoTurnAction::PassAfterDraw) {
         unoAnim_.phase = UnoAnimPhase::TurnBanner;
         unoAnim_.durationSec = 0.48f;
         unoAnim_.displayTopCard = uno().topCard();
         unoAnim_.displayActiveColor = uno().activeColor();
+        unoAnim_.hasPreTurnCounts = false;
         unoAnim_.highlightedSeat = ev.nextPlayer >= 0 ? ev.nextPlayer : ev.actingPlayer;
         unoAnim_.bannerTitle = unoEventBannerTitle(uno(), ev, localSeat);
         unoAnim_.bannerSubtitle = unoNextPlayerSubtitle(uno(), ev.nextPlayer, localSeat);
@@ -4291,6 +4371,8 @@ void LoftScreen::animateRoomTurn(const cards::UnoTurnEvent& ev, cards::Card prev
         const UnoHandGeom geom = computeUnoHandGeom(unoModalRect(kVirtualW, kVirtualH, compact43_), count + 1);
         unoAnim_.customStartRect = {geom.startX + unoHandIdx_ * geom.step, geom.baseY - 26, geom.cardW, geom.cardH};
         unoAnim_.hasCustomStartRect = true;
+    } else if (local && ev.action == cards::UnoTurnAction::DrawKeepTurn && uno().hasPendingDrawnCard(localSeat)) {
+        unoHandIdx_ = uno().pendingDrawnIndex();
     }
     unoAnim_.phase = UnoAnimPhase::CardFlight;
     unoAnim_.durationSec = local ? (draw ? 0.26f : 0.30f) : (draw ? 0.40f : 0.50f);
@@ -4321,13 +4403,15 @@ void LoftScreen::updateUnoAnimation(float dt) {
         if (unoAnim_.elapsedSec >= unoAnim_.durationSec) {
             const cards::Card prevTop = uno().topCard();
             const cards::CardColor prevCol = uno().activeColor();
+            const auto prevCounts = captureUnoCounts(uno());
             cards::UnoTurnEvent ev{};
             if (!unoTableActive() && uno().stepBotTurn(ev)) {
-                animateRoomTurn(ev, prevTop, prevCol);
+                animateRoomTurn(ev, prevTop, prevCol, prevCounts);
             } else {
                 unoAnim_.phase = UnoAnimPhase::Idle;
                 unoAnim_.elapsedSec = 0.0f;
                 unoAnim_.durationSec = 0.0f;
+                secondaryDirty_ = true;
             }
         }
         return;
@@ -4343,6 +4427,8 @@ void LoftScreen::updateUnoAnimation(float dt) {
             unoAnim_.displayTopCard = uno().topCard();
             unoAnim_.displayActiveColor = uno().activeColor();
             unoAnim_.hasCustomStartRect = false;
+            unoAnim_.hasPreTurnCounts = false;
+            secondaryDirty_ = true;
             if (unoAnim_.event.gameOver || uno().isGameOver()) {
                 if (!unoTableActive()) awardUnoVictoryIfNeeded();
                 unoAnim_.phase = UnoAnimPhase::Idle;
@@ -4354,6 +4440,16 @@ void LoftScreen::updateUnoAnimation(float dt) {
                                            ? loftText("Voce venceu o UNO!")
                                            : (uno().playerLabel(winSeat) + loftText(" venceu o UNO!"));
                 unoAnim_.bannerSubtitle = unoLocalSeat() < 0 ? "" : loftText("Aperte [X] ou [Triangulo] para Nova Partida");
+            } else if (action == cards::UnoTurnAction::DrawKeepTurn &&
+                       unoAnim_.event.actingPlayer == unoLocalSeat() &&
+                       uno().hasPendingDrawnCard(unoLocalSeat())) {
+                unoAnim_.phase = UnoAnimPhase::Idle;
+                unoAnim_.elapsedSec = 0.0f;
+                unoAnim_.durationSec = 0.0f;
+                unoAnim_.highlightedSeat = unoLocalSeat();
+                unoHandIdx_ = uno().pendingDrawnIndex();
+                unoAnim_.bannerTitle = unoEventBannerTitle(uno(), unoAnim_.event, unoLocalSeat());
+                unoAnim_.bannerSubtitle = loftText("Jogue a carta comprada ou passe a vez.");
             } else {
                 unoAnim_.phase = UnoAnimPhase::TurnBanner;
                 unoAnim_.elapsedSec = 0.0f;
@@ -4369,6 +4465,7 @@ void LoftScreen::updateUnoAnimation(float dt) {
     if (unoAnim_.phase == UnoAnimPhase::TurnBanner) {
         unoAnim_.elapsedSec += dt;
         if (unoAnim_.elapsedSec >= unoAnim_.durationSec) {
+            secondaryDirty_ = true;
             if (uno().isGameOver()) {
                 if (!unoTableActive()) awardUnoVictoryIfNeeded();
                 unoAnim_.phase = UnoAnimPhase::Idle;
@@ -4381,8 +4478,15 @@ void LoftScreen::updateUnoAnimation(float dt) {
                 unoAnim_.elapsedSec = 0.0f;
                 unoAnim_.durationSec = 0.0f;
                 unoAnim_.highlightedSeat = uno().currentPlayer();
+                if (uno().hasPendingDrawnCard(unoLocalSeat())) {
+                    unoHandIdx_ = uno().pendingDrawnIndex();
+                }
                 unoAnim_.bannerTitle = unoNextPlayerSubtitle(uno(), uno().currentPlayer(), unoLocalSeat());
-                unoAnim_.bannerSubtitle = uno().currentPlayer() == unoLocalSeat() ? loftText("Escolha uma carta compativel ou compre do monte.") : "";
+                unoAnim_.bannerSubtitle = uno().currentPlayer() == unoLocalSeat()
+                    ? (uno().hasPendingDrawnCard(unoLocalSeat())
+                           ? loftText("Jogue a carta comprada ou passe a vez.")
+                           : loftText("Escolha uma carta compativel ou compre do monte."))
+                    : "";
             }
         }
     }
@@ -5671,32 +5775,6 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                 break;
             }
 
-            auto playTurn = [&](int index, cards::CardColor color) {
-                if (index >= 0) unoHandIdx_ = index;
-                if (unoTableActive()) {
-                    submitUnoTurn(index, index < 0 ? 0 : static_cast<int>(color));
-                    return;
-                }
-                const auto prevTop = uno().topCard();
-                const auto prevColor = uno().activeColor();
-                cards::UnoTurnEvent ev{};
-                if (index < 0) uno().drawCard(localSeat, &ev);
-                else if (!uno().playCard(localSeat, index, color, &ev)) return;
-                if (!ev.valid) return;
-                if (!unoMatch_.empty()) {
-                    auto move = json::Value::array();
-                    move.push(index);
-                    move.push(index < 0 ? 0 : static_cast<int>(color));
-                    unoMoves_.push(std::move(move));
-                    if (!unoEngaged_) {
-                        unoEngaged_ = true;
-                        engageMatchAsync("uno", unoMatch_);
-                    }
-                }
-                if (index >= 0) awardUnoVictoryIfNeeded();
-                animateRoomTurn(ev, prevTop, prevColor);
-            };
-
             if (unoWildPickerOpen_) {
                 if (nav.left) {
                     unoWildColorFocus_ = (unoWildColorFocus_ + 3) % 4;
@@ -5714,7 +5792,7 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                     unoWildPickerOpen_ = false;
                     unoWildPendingCardIdx_ = -1;
                     if (playIdx >= 0 && playIdx < handCount && uno().currentPlayer() == localSeat && uno().canPlayCard(localSeat, playIdx)) {
-                        playTurn(playIdx, wildCol);
+                        executeUnoLocalTurn(playIdx, wildCol);
                     }
                 }
                 break;
@@ -5760,7 +5838,8 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                 if (slots > 0) unoHandIdx_ = (unoHandIdx_ + (nav.left ? slots - 1 : 1)) % slots;
             } else if (nav.accept && uno().currentPlayer() == localSeat) {
                 if (unoHandIdx_ == handCount) {
-                    playTurn(-1, cards::CardColor::Red);
+                    const int drawOrPass = uno().hasPendingDrawnCard(localSeat) ? -2 : -1;
+                    executeUnoLocalTurn(drawOrPass, cards::CardColor::Red);
                 } else if (uno().canPlayCard(localSeat, unoHandIdx_)) {
                     const cards::Card& chosenCard = hand[static_cast<size_t>(unoHandIdx_)];
                     if (chosenCard.color == cards::CardColor::Wild ||
@@ -5773,9 +5852,11 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                         break;
                     }
 
-                    playTurn(unoHandIdx_, bestWildColorForHand(hand, unoHandIdx_));
+                    executeUnoLocalTurn(unoHandIdx_, bestWildColorForHand(hand, unoHandIdx_));
                 } else {
-                    showToast(loftText("Carta incompatível! Escolha outra ou compre."));
+                    showToast(uno().hasPendingDrawnCard(localSeat)
+                                  ? loftText("Jogue a carta comprada ou passe a vez.")
+                                  : loftText("Carta incompatível! Escolha outra ou compre."));
                 }
             }
             break;
@@ -5854,16 +5935,46 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
             }
             if (loftRoomWaiting_) break;
             if (loftRoomForm_ != LoftRoomForm::None) {
+                constexpr int kKeyErase = 10;
+                constexpr int kKeySubmit = 11;
                 if ((nav.l1 || nav.r1) && loftRoomForm_ == LoftRoomForm::Join) {
                     loftRoomEditingPin_ = !loftRoomEditingPin_;
-                } else if (nav.square) typeText("\b");
-                else if (nav.triangle) submitLoftRoomForm();
-                else if (nav.accept) typeText(kLoftRoomDigits.substr(loftRoomKey_, 1));
-                else {
-                    const int count = static_cast<int>(kLoftRoomDigits.size());
-                    const int delta = nav.left ? -1 : nav.right ? 1
-                                    : nav.up ? -kLoftRoomKeyColumns : nav.down ? kLoftRoomKeyColumns : 0;
-                    loftRoomKey_ = (loftRoomKey_ + count + delta) % count;
+                } else if (nav.square) {
+                    typeText("\b");
+                } else if (nav.triangle) {
+                    submitLoftRoomForm();
+                } else if (nav.accept) {
+                    if (loftRoomKey_ == kKeyErase) {
+                        typeText("\b");
+                    } else if (loftRoomKey_ == kKeySubmit) {
+                        submitLoftRoomForm();
+                    } else if (loftRoomKey_ >= 0 && loftRoomKey_ < static_cast<int>(kLoftRoomDigits.size())) {
+                        typeText(kLoftRoomDigits.substr(static_cast<size_t>(loftRoomKey_), 1));
+                    }
+                } else if (nav.left || nav.right || nav.up || nav.down) {
+                    if (loftRoomKey_ >= kKeyErase) {
+                        if (nav.left || nav.right) {
+                            loftRoomKey_ = (loftRoomKey_ == kKeyErase) ? kKeySubmit : kKeyErase;
+                        } else if (nav.up) {
+                            loftRoomKey_ = (loftRoomKey_ == kKeyErase) ? 6 : 8;
+                        } else if (nav.down) {
+                            loftRoomKey_ = (loftRoomKey_ == kKeyErase) ? 1 : 3;
+                        }
+                    } else {
+                        const int row = loftRoomKey_ / kLoftRoomKeyColumns;
+                        const int col = loftRoomKey_ % kLoftRoomKeyColumns;
+                        if (nav.left) {
+                            loftRoomKey_ = row * kLoftRoomKeyColumns + (col + kLoftRoomKeyColumns - 1) % kLoftRoomKeyColumns;
+                        } else if (nav.right) {
+                            loftRoomKey_ = row * kLoftRoomKeyColumns + (col + 1) % kLoftRoomKeyColumns;
+                        } else if (nav.up) {
+                            loftRoomKey_ = (row == 0) ? (col < 3 ? kKeyErase : kKeySubmit)
+                                                      : (row - 1) * kLoftRoomKeyColumns + col;
+                        } else if (nav.down) {
+                            loftRoomKey_ = (row == 1) ? (col < 3 ? kKeyErase : kKeySubmit)
+                                                      : (row + 1) * kLoftRoomKeyColumns + col;
+                        }
+                    }
                 }
                 break;
             }
@@ -5900,7 +6011,7 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                         loftRoomForm_ = creating ? LoftRoomForm::Create : LoftRoomForm::Join;
                         loftRoomEditingPin_ = creating;
                         loftRoomPin_.clear();
-                        loftRoomKey_ = 0;
+                        loftRoomKey_ = creating ? 11 : 0;
                     }
                 }
             }
@@ -7989,6 +8100,34 @@ std::string LoftScreen::loftHeaderNames() const {
     return names;
 }
 
+int LoftScreen::drawLoftHeaderIdentity(ui::Canvas& canvas, int x, int barH, int rightLimit) const {
+    const std::string tag = loftHeaderNames();
+    const int codeW = loftRoomCode_.empty() ? 0 : fonts_.bold.measure(loftRoomCode_, 19) + 46;
+    const int tagBudget = std::max(0, rightLimit - x - (codeW ? codeW + 12 : 0));
+    const int tagW = std::min(fonts_.semibold.measure(tag, 16) + 20, tagBudget);
+    if (tagW > 20) {
+        const ui::Rect tagPill{x, (barH - 28) / 2, tagW, 28};
+        canvas.fillRect(tagPill, ui::rgba(255, 255, 255, 18), 14);
+        fonts_.semibold.drawTruncated(canvas, tag, tagPill.x + 10,
+                                     fonts_.semibold.centeredY(tagPill.y, tagPill.h, 16),
+                                     16, tagPill.w - 20, kTextSecondary);
+        x += tagW + 12;
+    }
+    if (codeW && x + codeW <= rightLimit + 20) {
+        const int pillY = (barH - 32) / 2;
+        const ui::Rect pill{x, pillY, codeW, 32};
+        canvas.fillRect(pill, ui::withAlpha(kEmerald, 24), 16);
+        canvas.strokeRect(pill, ui::withAlpha(kEmerald, 145), 1, 16);
+        for (int dx : {14, 24}) {
+            canvas.fillCircle(x + dx, pillY + 12, 3, kEmerald);
+            canvas.fillRect({x + dx - 4, pillY + 17, 8, 6}, kEmerald, 3);
+        }
+        fonts_.bold.draw(canvas, loftRoomCode_, x + 34, fonts_.bold.centeredY(pillY, 32, 19), 19, kTextPrimary);
+        x += codeW + 12;
+    }
+    return x;
+}
+
 void LoftScreen::renderTopBar(ui::Canvas& canvas, uint64_t nowMs) {
     const int cw = canvas.width();
     canvas.fillRect({0, 0, cw, kTopBarH}, kMenuHeader);
@@ -8006,27 +8145,7 @@ void LoftScreen::renderTopBar(ui::Canvas& canvas, uint64_t nowMs) {
     fonts_.bold.draw(canvas, title, x, fonts_.bold.centeredY(0, kTopBarH, 26), 26, kTextPrimary);
     x += titleW + 18;
 
-    const std::string tag = loftHeaderNames();
-    const int codeW = loftRoomCode_.empty() ? 0 : fonts_.bold.measure(loftRoomCode_, 19) + 46;
-    const int tagW = std::min(fonts_.semibold.measure(tag, 16) + 20,
-                              std::max(20, rightLimit - x - codeW - (loftGuestMap_ ? 32 : 300)));
-    ui::Rect tagPill{x, 24, tagW, 28};
-    canvas.fillRect(tagPill, ui::rgba(255, 255, 255, 18), 14);
-    fonts_.semibold.drawTruncated(canvas, tag, tagPill.x + 10,
-                                 fonts_.semibold.centeredY(tagPill.y, tagPill.h, 16),
-                                 16, tagPill.w - 20, kTextSecondary);
-    x += tagW + 12;
-    if (codeW) {
-        const ui::Rect pill{x, 22, codeW, 32};
-        canvas.fillRect(pill, ui::withAlpha(kEmerald, 24), 16);
-        canvas.strokeRect(pill, ui::withAlpha(kEmerald, 145), 1, 16);
-        for (int dx : {14, 24}) {
-            canvas.fillCircle(x + dx, 34, 3, kEmerald);
-            canvas.fillRect({x + dx - 4, 39, 8, 6}, kEmerald, 3);
-        }
-        fonts_.bold.draw(canvas, loftRoomCode_, x + 34, fonts_.bold.centeredY(22, 32, 19), 19, kTextPrimary);
-        x += codeW + 12;
-    }
+    x = drawLoftHeaderIdentity(canvas, x, kTopBarH, rightLimit - (loftGuestMap_ ? 32 : 300));
     if (loftGuestMap_) return;
 
     if (avatar_.heldConsumable().active()) {
@@ -9947,16 +10066,30 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
             if (x>=box.x+box.w-320) break;
         }
     }
-    const int turn=uno().isGameOver() ? uno().winner() : uno().currentPlayer();
-    const auto title = turn==localSeat ? std::string(loftText("SUA VEZ")) : loftFormatText("Vez de %1",seatName(turn));
+    const int turn = uno().isGameOver() ? uno().winner() : uno().currentPlayer();
+    const int activeSeat = (unoAnim_.phase == UnoAnimPhase::CardFlight) ? unoAnim_.highlightedSeat : turn;
+    const auto title = activeSeat == localSeat ? std::string(loftText("SUA VEZ")) : loftFormatText("Vez de %1", seatName(activeSeat));
     unoTurnPlaque(canvas, fonts_, center, box.w, title);
     unoArrows(canvas,box,uno().direction(),nowSec,dualScreen_);
     for (int seat=0;seat<4;++seat) {
         const auto rect=unoSeatRect(box,seat,dualScreen_);
         const int x = rect.x + rect.w / 2;
+        const int y = rect.y + rect.h / 2;
+        const int r = rect.w / 2;
         const int width = 2 * (std::min(x - box.x, box.x + box.w - x) - 14);
-        unoFan(canvas,unoFanRect(box,seat,dualScreen_),int(uno().getHand(seat).size()));
-        portrait(seat,rect,seat==turn);
+        const int shownCount = (unoAnim_.phase == UnoAnimPhase::CardFlight && unoAnim_.hasPreTurnCounts)
+                                   ? unoAnim_.preTurnCounts[static_cast<size_t>(seat)]
+                                   : static_cast<int>(uno().getHand(seat).size());
+        unoFan(canvas,unoFanRect(box,seat,dualScreen_),shownCount);
+        portrait(seat,rect,seat==activeSeat);
+        // Numeric hand-count badge on the bottom-left of each avatar (opposite the bottom-right IA badge).
+        {
+            const bool unoAlert = (shownCount == 1);
+            const ui::Rect countBadge{x - r - 18, y + r - 34, 48, 34};
+            canvas.fillRect(countBadge, unoAlert ? ui::rgba(196, 28, 36, 248) : ui::rgba(16, 22, 28, 240), 11);
+            canvas.strokeRect(countBadge, unoAlert ? kGold : kGoldBorder, unoAlert ? 3 : 2, 11);
+            unoCaption(canvas, fonts_, countBadge, std::to_string(shownCount), 22, kTextPrimary);
+        }
         const auto label=seat==localSeat ? loftFormatText("%1 (Você)",seatName(seat)) : seatName(seat);
         unoCaption(canvas,fonts_,{x-width/2,rect.y+rect.h+6,width,54},label,dualScreen_ ? 40 : 34,kTextPrimary);
     }
@@ -9964,15 +10097,23 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
     // Center table: 3D Stacked Draw Deck & Top Discard Card (visual snapshot!) + Active Color Pill
     const auto& hand = uno().getHand(localSeat);
     const int handCount = static_cast<int>(hand.size());
-    const int focus = std::clamp(unoHandIdx_, 0, handCount);
+    const bool hidingIncomingLocalDraw =
+        unoAnim_.phase == UnoAnimPhase::CardFlight &&
+        unoAnim_.event.actingPlayer == localSeat &&
+        (unoAnim_.event.action == cards::UnoTurnAction::DrawAndPass ||
+         unoAnim_.event.action == cards::UnoTurnAction::DrawKeepTurn) &&
+        handCount > 0;
+    const int visibleHandCount = hidingIncomingLocalDraw ? (handCount - 1) : handCount;
+    const int focus = std::clamp(unoHandIdx_, 0, visibleHandCount);
     const bool drawFocused = unoDrawFocused();
+    const bool passMode = (localSeat >= 0 && uno().hasPendingDrawnCard(localSeat));
 
     const ui::Rect deckRect = unoDeckRect(box,dualScreen_);
     if (drawFocused) {
         canvas.fillRect({deckRect.x - 5, deckRect.y - 5, deckRect.w + 10, deckRect.h + 10}, ui::rgba(253, 224, 71, 225), 16);
     }
     drawUnoCardBack(canvas, fonts_, deckRect, true, 4);
-    unoDrawButton(canvas, fonts_, unoBuyLabelRect(deckRect), drawFocused);
+    unoDrawButton(canvas, fonts_, unoBuyLabelRect(deckRect), drawFocused, passMode);
 
     const ui::Rect topRect = unoTopPileRect(box,dualScreen_);
     canvas.fillRect({topRect.x - 4, topRect.y + 4, topRect.w, topRect.h}, ui::rgba(232, 236, 244, 120), 13);
@@ -10005,20 +10146,20 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
     canvas.strokeCircle(pill.x+36,pill.y+33,14,2,kTextPrimary);
     unoCaption(canvas,fonts_,{pill.x+54,pill.y,pill.w-72,pill.h},actTxt,32,kTextPrimary);
 
-    const UnoHandGeom HG = computeUnoHandGeom(box, handCount);
+    const UnoHandGeom HG = computeUnoHandGeom(box, visibleHandCount);
     const bool playerInteractive = !uno().isGameOver() && uno().currentPlayer() == localSeat && unoAnim_.phase == UnoAnimPhase::Idle;
     if (!dualScreen_ && !spectator) {
         fonts_.bold.drawTruncated(canvas,loftText("Sua mão"),box.x+36,868,40,202,kTextPrimary);
-        fonts_.semibold.drawTruncated(canvas,loftCountText("%1 carta","%1 cartas",handCount),
+        fonts_.semibold.drawTruncated(canvas,loftCountText("%1 carta","%1 cartas",visibleHandCount),
                                       box.x+36,929,29,202,kTextSecondary);
-        for (int i = 0; i < handCount; ++i) {
+        for (int i = 0; i < visibleHandCount; ++i) {
             const bool playable = playerInteractive && uno().canPlayCard(localSeat, i);
             const bool isFocused = playerInteractive && (focus == i);
             int lift = isFocused ? 28 : (playable ? 12 : 0);
             ui::Rect cr{HG.startX + i * HG.step, HG.baseY - lift, HG.cardW, HG.cardH};
             drawUnoCardBox(canvas, fonts_, cr, hand[static_cast<size_t>(i)], playable, isFocused, playerInteractive);
         }
-        if (playerInteractive && focus >= 0 && focus < handCount) {
+        if (playerInteractive && focus >= 0 && focus < visibleHandCount) {
             const bool playable = uno().canPlayCard(localSeat, focus);
             ui::Rect cr{HG.startX + focus * HG.step, HG.baseY - 28, HG.cardW, HG.cardH};
             drawUnoCardBox(canvas, fonts_, cr, hand[static_cast<size_t>(focus)], playable, true, true);
@@ -10070,9 +10211,17 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
         const ui::Rect privateHand = dualScreen_ ? seatRect : ui::Rect{center-HG.cardW/2,HG.baseY,HG.cardW,HG.cardH};
         ui::Rect srcRect{};
         ui::Rect dstRect{};
-        if (unoAnim_.event.action == cards::UnoTurnAction::DrawAndPass) {
+        const bool isDrawAction = (unoAnim_.event.action == cards::UnoTurnAction::DrawAndPass ||
+                                   unoAnim_.event.action == cards::UnoTurnAction::DrawKeepTurn);
+        if (isDrawAction) {
             srcRect = deckRect;
             dstRect = actor == localSeat ? privateHand : seatRect;
+        } else if (unoAnim_.event.action == cards::UnoTurnAction::DrawAndPlay) {
+            // Card was drawn from the deck and played immediately — fly straight from the deck
+            // so opponents with 1 card visibly keep their remaining card instead of appearing to
+            // play their last card without winning.
+            srcRect = deckRect;
+            dstRect = topRect;
         } else {
             srcRect = (!dualScreen_ && actor == localSeat && unoAnim_.hasCustomStartRect)
                           ? unoAnim_.customStartRect
@@ -10093,9 +10242,8 @@ void LoftScreen::renderUnoModal(ui::Canvas& canvas, float nowSec) {
         const int baseFlyH = 148;
         const int flyH = static_cast<int>(std::lround(static_cast<float>(baseFlyH) * popScale));
 
-        const bool isOpponentPlay = (actor != localSeat &&
-                                unoAnim_.event.action != cards::UnoTurnAction::DrawAndPass);
-        const bool isDraw = (unoAnim_.event.action == cards::UnoTurnAction::DrawAndPass);
+        const bool isOpponentPlay = (actor != localSeat && !isDrawAction);
+        const bool isDraw = isDrawAction;
 
         float scaleX = 1.0f;
         bool showBack = isDraw;
@@ -10235,12 +10383,25 @@ void LoftScreen::renderMultiplayerModal(ui::Canvas& canvas) {
                            std::string(kLoftRoomDigits.substr(key, 1)),
                            loftRoomKey_ == static_cast<int>(key), kBorderFocus);
         }
-        drawPillButton(canvas, fonts_, loftRoomActionRect(box, 0), loftText("Apagar"), false, kBorderFocus);
+        drawPillButton(canvas, fonts_, loftRoomActionRect(box, 0), loftText("Apagar"),
+                       loftRoomKey_ == 10 && !loftRoomWaiting_, kBorderFocus);
         const bool validPin = loftRoomPin_.empty() || loftRoomPin_.size() >= kLoftRoomPinMin;
         const bool ready = validPin && (creating || loftRoomDraft_.size() == kLoftRoomCodeLength);
         drawPillButton(canvas, fonts_, loftRoomActionRect(box, 1),
                        loftText(creating ? "Criar sala" : "Entrar na sala"),
-                       ready && !loftRoomWaiting_, kBorderFocus);
+                       loftRoomKey_ == 11 && !loftRoomWaiting_,
+                       ready ? kEmerald : kBorderFocus);
+        // Shared gamepad/keyboard shortcut bar inside the form (visible on both 1-screen and DS!)
+        std::string shortcutBar;
+        if (joining) {
+            shortcutBar += std::string("[L1/R1] ") + loftText("Trocar campo") + "   •   ";
+        }
+        shortcutBar += std::string("[Quadrado] ") + loftText("Apagar") + "   •   [Triangulo] " +
+                       loftText(creating ? "Criar sala" : "Entrar na sala") + "   •   [O] " + loftText("Voltar");
+        const std::string formatted = ui::formatPromptText(shortcutBar);
+        const int sw = std::min(box.w - 48, fonts_.semibold.measure(formatted, 15));
+        fonts_.semibold.drawTruncated(canvas, formatted, box.x + (box.w - sw) / 2, box.y + box.h - 42,
+                                     15, box.w - 48, kTextSecondary);
     } else if (active) {
         drawPillButton(canvas, fonts_, loftRoomActionRect(box, 0),
                        loftText(loftRoomHosting_ ? "Encerrar Sessao" : "Sair da sala"), !loftRoomWaiting_, kDanger);
@@ -11231,7 +11392,7 @@ bool LoftScreen::needsSecondaryRedraw(uint64_t nowMs) const {
         return elapsed >= 33; // ~30 FPS live minimap, standings, and race timer
     }
     if (mode_ == Mode::UnoGame) {
-        return (unoAnim_.phase != UnoAnimPhase::Idle || uno().currentPlayer() != 0) ? (elapsed >= 66) : (elapsed >= 400);
+        return (unoAnim_.phase != UnoAnimPhase::Idle || uno().currentPlayer() != unoLocalSeat()) ? (elapsed >= 66) : (elapsed >= 400);
     }
     if (mode_ == Mode::PokerGame) {
         return (!pokerUi().engine().isWaitingForHuman() && !pokerUi().engine().isHandOver()) ? (elapsed >= 80) : (elapsed >= 400);
@@ -11280,16 +11441,7 @@ void LoftScreen::renderSecondaryTopBar(ui::Canvas& canvas, uint64_t nowMs) {
     fonts_.bold.draw(canvas, title, x, fonts_.bold.centeredY(0, kSecBarH, 26), 26, kTextPrimary);
     x += titleW + 16;
 
-    const std::string tag = loftHeaderNames();
-    const int codeW = loftRoomCode_.empty() ? 0 : fonts_.bold.measure(loftRoomCode_, 19) + 46;
-    const int tagW = std::min(fonts_.semibold.measure(tag, 16) + 20, cw - 330 - x);
-    if (tagW > 20) {
-        ui::Rect tagPill{x, 22, tagW, 28};
-        canvas.fillRect(tagPill, ui::rgba(255, 255, 255, 18), 14);
-        fonts_.semibold.drawTruncated(canvas, tag, tagPill.x + 10,
-                                     fonts_.semibold.centeredY(tagPill.y, tagPill.h, 16),
-                                     16, tagPill.w - 20, kTextSecondary);
-    }
+    drawLoftHeaderIdentity(canvas, x, kSecBarH, cw - 290);
 
     // Real PSBox Gold HUD pill (moved from top screen!)
     renderGoldHud(canvas, nowMs, GoldHud::Loft);
@@ -11591,10 +11743,11 @@ void LoftScreen::renderSecondaryUno(ui::Canvas& canvas, float /*nowSec*/) {
     // Active color dot + Turn label in center of top bar
     const ui::Color actCol = unoCardColor(unoAnim_.displayActiveColor);
     const bool playerInteractive = (!uno().isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle && uno().currentPlayer() == localSeat);
+    const int activeSeat = (unoAnim_.phase == UnoAnimPhase::CardFlight) ? unoAnim_.highlightedSeat : uno().currentPlayer();
     const std::string turnTxt = uno().isGameOver()
         ? loftFormatText("%1 venceu!",uno().winner() == localSeat ? map_.wallet().gamertag : uno().playerLabel(uno().winner()))
-        : (uno().currentPlayer() == localSeat ? loftText("SUA VEZ") :
-           loftFormatText("Vez de %1",unoSeatNamePt(uno(),uno().currentPlayer(),localSeat)));
+        : (activeSeat == localSeat ? loftText("SUA VEZ") :
+           loftFormatText("Vez de %1",unoSeatNamePt(uno(),activeSeat,localSeat)));
     const int tw = std::min(760, fonts_.bold.measure(turnTxt, 34));
     const int tx = (cw - tw) / 2 + 16;
     canvas.fillCircle(tx - 28, kBarH / 2, 15, actCol);
@@ -11662,8 +11815,16 @@ void LoftScreen::renderSecondaryUno(ui::Canvas& canvas, float /*nowSec*/) {
     // Player's Hand: ALWAYS fixed large card size, vertically centered, overlapping smoothly as hand grows,
     // with the selected card lifted & drawn ON TOP of neighbors!
     const auto& hand = uno().getHand(localSeat);
-    const int handCount = static_cast<int>(hand.size());
+    const int fullHandCount = static_cast<int>(hand.size());
+    const bool hidingIncomingLocalDraw =
+        unoAnim_.phase == UnoAnimPhase::CardFlight &&
+        unoAnim_.event.actingPlayer == localSeat &&
+        (unoAnim_.event.action == cards::UnoTurnAction::DrawAndPass ||
+         unoAnim_.event.action == cards::UnoTurnAction::DrawKeepTurn) &&
+        fullHandCount > 0;
+    const int handCount = hidingIncomingLocalDraw ? (fullHandCount - 1) : fullHandCount;
     const int focus = std::clamp(unoHandIdx_, 0, handCount);
+    const bool passMode = uno().hasPendingDrawnCard(localSeat);
 
     if (handCount > 0) {
         constexpr int kCardW = 224;
@@ -11693,10 +11854,55 @@ void LoftScreen::renderSecondaryUno(ui::Canvas& canvas, float /*nowSec*/) {
         }
     }
 
-    unoDrawButton(canvas, fonts_, unoSecondaryDrawRect(cw, ch), unoDrawFocused());
+    unoDrawButton(canvas, fonts_, unoSecondaryDrawRect(cw, ch), unoDrawFocused(), passMode);
 }
 
-bool LoftScreen::handleSecondaryUnoTouch(int x, int y, bool down) {
+int LoftScreen::unoSecondaryCardAt(int x, int y, int cw, int ch, int localSeat, bool horizontalStrip) const {
+    if (localSeat < 0) return -1;
+    const auto& hand = uno().getHand(localSeat);
+    const int handCount = static_cast<int>(hand.size());
+    if (handCount <= 0) return -1;
+
+    constexpr int kBarH = 72;
+    constexpr int kCardW = 224;
+    constexpr int kCardH = 318;
+    constexpr int kIdealGap = 20;
+    const int availW = cw - 64;
+    const int maxStep = kCardW + kIdealGap;
+    const int step = (handCount <= 1)
+        ? maxStep
+        : std::min(maxStep, std::max(52, (availW - kCardW) / (handCount - 1)));
+    const int totalW = kCardW + std::max(0, handCount - 1) * step;
+    const int startX = (cw - totalW) / 2;
+    const int baseY = kBarH + (ch - kBarH - 120 - kCardH) / 2 + 10;
+
+    if (horizontalStrip) {
+        if (y < baseY - 60 || y > baseY + kCardH + 40) return -1;
+        if (handCount == 1) return (x >= startX - 24 && x <= startX + kCardW + 24) ? 0 : -1;
+        if (x < startX - 24 || x > startX + totalW + 24) return -1;
+        // Map horizontal finger position smoothly across overlapping cards (each slot owns step px, last owns full card)
+        const int rel = x - startX;
+        const int idx = std::clamp(rel / std::max(1, step), 0, handCount - 1);
+        return idx;
+    }
+
+    // Hit-test focused card first (drawn on top!), then right-to-left for overlapping cards
+    const int focus = std::clamp(unoHandIdx_, 0, handCount);
+    if (focus >= 0 && focus < handCount) {
+        if (pointInRect(x, y, {startX + focus * step, baseY - 36, kCardW, kCardH})) {
+            return focus;
+        }
+    }
+    for (int i = handCount - 1; i >= 0; --i) {
+        if (i == focus) continue;
+        if (pointInRect(x, y, {startX + i * step, baseY - 12, kCardW, kCardH + 12})) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+bool LoftScreen::handleSecondaryUnoTouch(int x, int y, bool down, bool playSelected) {
     if (!down || mode_ != Mode::UnoGame) return false;
     constexpr int cw = 1280;
     constexpr int ch = 960;
@@ -11709,13 +11915,15 @@ bool LoftScreen::handleSecondaryUnoTouch(int x, int y, bool down) {
     const int localSeat = unoLocalSeat();
     if (localSeat < 0) return true;
     if (!unoTableActive() && pointInRect(x, y, {cw - 210, 13, 190, 46})) {
-        setMode(Mode::UnoGame);
+        resetUnoUiState(true);
+        secondaryDirty_ = true;
         return true;
     }
     if (uno().isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle) {
         if (pointInRect(x, y, {cw / 2 - 280, ch / 2 - 110, 560, 96})) {
             if (unoTableActive()) restartUnoTable();
-            else setMode(Mode::UnoGame);
+            else resetUnoUiState(true);
+            secondaryDirty_ = true;
             return true;
         }
         if (pointInRect(x, y, {cw / 2 - 280, ch / 2 + 16, 560, 96})) {
@@ -11751,42 +11959,17 @@ bool LoftScreen::handleSecondaryUnoTouch(int x, int y, bool down) {
 
     if (!playerInteractive || handCount <= 0) return false;
 
-    constexpr int kBarH = 72;
-    constexpr int kCardW = 224;
-    constexpr int kCardH = 318;
-    constexpr int kIdealGap = 20;
-    const int availW = cw - 64;
-    const int maxStep = kCardW + kIdealGap;
-    const int step = (handCount <= 1)
-        ? maxStep
-        : std::min(maxStep, std::max(52, (availW - kCardW) / (handCount - 1)));
-    const int totalW = kCardW + std::max(0, handCount - 1) * step;
-    const int startX = (cw - totalW) / 2;
-    const int baseY = kBarH + (ch - kBarH - 120 - kCardH) / 2 + 10;
-
-    auto tapCard = [&](int i) -> bool {
-        const bool alreadyFocused = (unoHandIdx_ == i);
-        unoHandIdx_ = i;
-        if (alreadyFocused || uno().canPlayCard(localSeat, i)) {
+    const int hit = unoSecondaryCardAt(x, y, cw, ch, localSeat, false);
+    if (hit >= 0) {
+        const bool alreadyFocused = (unoHandIdx_ == hit);
+        unoHandIdx_ = hit;
+        secondaryDirty_ = true;
+        if (playSelected && alreadyFocused && uno().canPlayCard(localSeat, hit)) {
             ui::NavInput nav{};
             nav.accept = true;
             handleInput(nav);
         }
         return true;
-    };
-
-    // Hit-test focused card first (drawn on top!), then right-to-left for overlapping cards
-    const int focus = std::clamp(unoHandIdx_, 0, handCount);
-    if (focus >= 0 && focus < handCount) {
-        if (pointInRect(x, y, {startX + focus * step, baseY - 36, kCardW, kCardH})) {
-            return tapCard(focus);
-        }
-    }
-    for (int i = handCount - 1; i >= 0; --i) {
-        if (i == focus) continue;
-        if (pointInRect(x, y, {startX + i * step, baseY - 12, kCardW, kCardH + 12})) {
-            return tapCard(i);
-        }
     }
     return false;
 }
@@ -11908,6 +12091,69 @@ bool LoftScreen::handleSecondaryTouch(const app::shell::TouchEvent& ev) {
         const bool handled = tcgUi_.handleSecondaryTouchEvent(act, x, y);
         if (handled) secondaryDirty_ = true;
         return handled;
+    }
+
+    // Native UM (UNO) bottom-screen touch: supports smooth horizontal swiping across cards
+    // and highlights an unselected card on first tap before playing it on a second tap.
+    if (mode_ == Mode::UnoGame) {
+        static bool sUnoTracking = false;
+        static bool sUnoSwiped = false;
+        static int sUnoDownX = 0;
+        static int sUnoDownCard = -1;
+        static bool sUnoWasFocused = false;
+        const int localSeat = unoLocalSeat();
+        const bool canSelectHand = (localSeat >= 0 && !unoExitOpen_ && !unoWildPickerOpen_ &&
+                                    !uno().isGameOver() && unoAnim_.phase == UnoAnimPhase::Idle &&
+                                    uno().currentPlayer() == localSeat);
+        if (ev.kind == app::shell::TouchEvent::Kind::Down) {
+            sUnoTracking = true;
+            sUnoSwiped = false;
+            sUnoDownX = x;
+            sUnoDownCard = canSelectHand ? unoSecondaryCardAt(x, y, cw, ch, localSeat, false) : -1;
+            sUnoWasFocused = (sUnoDownCard >= 0 && unoHandIdx_ == sUnoDownCard);
+            if (sUnoDownCard >= 0 && !sUnoWasFocused) {
+                unoHandIdx_ = sUnoDownCard;
+                secondaryDirty_ = true;
+                return true;
+            }
+            return false;
+        }
+        if (ev.kind == app::shell::TouchEvent::Kind::Motion) {
+            if (!sUnoTracking || !canSelectHand) return false;
+            if (!sUnoSwiped && std::abs(x - sUnoDownX) > 14) {
+                sUnoSwiped = true;
+            }
+            if (sUnoSwiped) {
+                const int hover = unoSecondaryCardAt(x, y, cw, ch, localSeat, true);
+                if (hover >= 0 && hover != unoHandIdx_) {
+                    unoHandIdx_ = hover;
+                    secondaryDirty_ = true;
+                    return true;
+                }
+            }
+            return false;
+        }
+        // Touch Up
+        const bool swiped = sUnoSwiped;
+        const int downCard = sUnoDownCard;
+        const bool wasFocused = sUnoWasFocused;
+        sUnoTracking = false;
+        sUnoSwiped = false;
+        sUnoDownCard = -1;
+        sUnoWasFocused = false;
+        if (swiped) return true; // Keep highlighted card without playing
+        if (downCard >= 0) {
+            if (wasFocused && canSelectHand && unoHandIdx_ == downCard && uno().canPlayCard(localSeat, downCard)) {
+                ui::NavInput nav{};
+                nav.accept = true;
+                handleInput(nav);
+                secondaryDirty_ = true;
+                return true;
+            }
+            return true; // First tap already highlighted the card on Down
+        }
+        secondaryDirty_ = true;
+        return handleSecondaryUnoTouch(x, y, true, true);
     }
 
     static bool sDragging = false;

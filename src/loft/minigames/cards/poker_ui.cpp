@@ -281,15 +281,15 @@ struct PokerLayout {
         }
 
         // Symmetrical floating contextual triggers centered at cx = box.x + box.w / 2
-        const int trigSpan = 300 + 28 + 340 + 28 + 300; // 996
+        const int trigSpan = 300 + 24 + 340 + 24 + 300; // 988
         const int trigX0 = box.x + (box.w - trigSpan) / 2;
-        foldBtn = {trigX0, ch - 130, 300, 56};
-        checkCallBtn = {trigX0 + 328, ch - 130, 340, 56};
-        betRaiseBtn = {trigX0 + 696, ch - 130, 300, 56};
+        foldBtn = {trigX0, ch - 116, 300, 62};
+        checkCallBtn = {trigX0 + 324, ch - 116, 340, 62};
+        betRaiseBtn = {trigX0 + 688, ch - 116, 300, 62};
 
-        // Carved mahogany Chip Tray Drawer ("Gaveta de Fichas")
-        drawerTray = {box.x + box.w / 2 - 636, ch - 152, 1272, 120};
-        const int dy = drawerTray.y + 16;
+        // Carved mahogany Chip Tray Drawer ("Gaveta de Fichas") — sleek without footer clutter
+        drawerTray = {box.x + box.w / 2 - 636, ch - 128, 1272, 86};
+        const int dy = drawerTray.y + 19;
         minusBtn = {drawerTray.x + 86, dy, 46, 48};
         readoutBox = {drawerTray.x + 138, dy, 148, 48};
         plusBtn = {drawerTray.x + 292, dy, 46, 48};
@@ -300,8 +300,8 @@ struct PokerLayout {
         confirmBetBtn = {drawerTray.x + 882, dy - 3, 246, 54};
         closeDrawerBtn = {drawerTray.x + 1136, dy - 3, 118, 54};
 
-        nextHandBtn = {box.x + box.w / 2 - 292, ch - 130, 296, 56};
-        exitBtn = {box.x + box.w / 2 + 28, ch - 130, 264, 56};
+        nextHandBtn = {box.x + box.w / 2 - 316, ch - 116, 320, 62};
+        exitBtn = {box.x + box.w / 2 + 24, ch - 116, 288, 62};
 
         newMatchBtn = {box.x + box.w - 352, 22, 196, 38};
         exitCornerBtn = {box.x + box.w - 144, 22, 114, 38};
@@ -1740,8 +1740,15 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
     if (casual_ && !dualScreen_ && !watching()) {
         const auto& local = engine_.seat(engine_.tableConfig().localHumanSeatIndex);
         if (local.hasCards) {
-            for (int i=0; i<2; ++i)
-                drawPokerCardFace(canvas,fonts,{box.x+box.w/2-122+i*126,754,118,164},local.hand[i],local.folded);
+            const ui::Rect handFrame{box.x + box.w / 2 - 142, 744, 284, 184};
+            canvas.fillRect({handFrame.x + 3, handFrame.y + 6, handFrame.w, handFrame.h}, ui::rgba(0, 0, 0, 140), 22);
+            canvas.fillRect(handFrame, ui::rgba(22, 14, 10, 224), 22);
+            canvas.strokeRect(handFrame, canAct() ? kGold : kGoldBorder, canAct() ? 2 : 1, 22);
+            for (int i = 0; i < 2; ++i) {
+                const ui::Rect cr{box.x + box.w / 2 - 122 + i * 126, 754, 118, 164};
+                canvas.fillRect({cr.x + 3, cr.y + 5, cr.w, cr.h}, ui::rgba(0, 0, 0, 135), 11);
+                drawPokerCardFace(canvas, fonts, cr, local.hand[i], local.folded);
+            }
         }
     }
     if (!dualScreen_ && dialog_ != Dialog::None) { drawDialog(canvas,fonts); return; }
@@ -1759,8 +1766,13 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
     // Bottom Diegetic Contextual Zone (moved to bottom screen in DS mode!)
     if (dualScreen_) return;
     if (engine_.isHandOver()) {
+        const std::string nextLbl = engine_.isMatchOver()
+            ? loftText("Nova Mesa")
+            : ((casual_ && nextHandSeconds > 0)
+                ? loftFormatText("Próxima mão  %1s", std::to_string(nextHandSeconds))
+                : loftText("Proxima Mao"));
         drawDiegeticPromptTrigger(canvas, fonts, layout.nextHandBtn, ui::PadButton::Cross, true,
-                                  loftText(engine_.isMatchOver() ? "Nova Mesa" : "Proxima Mao"), "", !ready,
+                                  nextLbl, "", !casual_ || !ready,
                                   focusIdx_ == static_cast<int>(FocusTarget::NextHandOrMatch), kEmerald);
         drawDiegeticPromptTrigger(canvas, fonts, layout.exitBtn, ui::PadButton::Circle, true,
                                   loftText("Sair ao Loft"), "", true,
@@ -1790,26 +1802,18 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
                                       aggVerb, aggVal, canAggro || la.canAllIn,
                                       focusIdx_ == static_cast<int>(FocusTarget::BetRaise), kEmerald,
                                       "poker/chip_red.png");
-
-            const std::string whisper = ui::formatPromptText(
-                loftText(canAggro ? "[L1/R1] Ajustar fichas direto   •   [</>] Escolher" : "[</>] Escolher acao"));
-            const int ww = fonts.semibold.measure(whisper, 13);
-            const int wx = (box.w - ww) / 2;
-            const int wy = layout.checkCallBtn.y + layout.checkCallBtn.h + 10;
-            fonts.semibold.draw(canvas, whisper, wx + 1, wy + 2, 13, ui::rgba(0, 0, 0, 175));
-            fonts.semibold.draw(canvas, whisper, wx, wy, 13, ui::rgba(232, 214, 178, 195));
         } else {
             // Carved Mahogany & Baize "Gaveta de Fichas" (Chip Tray Drawer)
             const ui::Rect dt = layout.drawerTray;
-            canvas.fillRect({dt.x + 3, dt.y + 6, dt.w, dt.h}, ui::rgba(0, 0, 0, 175), 26);
-            canvas.fillRect(dt, ui::rgba(32, 17, 11, 244), 26);
-            canvas.strokeRect(dt, ui::rgba(226, 180, 82, 210), 2, 26);
+            canvas.fillRect({dt.x + 3, dt.y + 6, dt.w, dt.h}, ui::rgba(0, 0, 0, 175), 24);
+            canvas.fillRect(dt, ui::rgba(32, 17, 11, 244), 24);
+            canvas.strokeRect(dt, ui::rgba(226, 180, 82, 210), 2, 24);
             ui::Rect groove{dt.x + 8, dt.y + 8, dt.w - 16, dt.h - 16};
-            canvas.fillRect(groove, ui::rgba(11, 40, 28, 226), 20);
-            canvas.strokeRect(groove, ui::rgba(217, 169, 78, 95), 1, 20);
+            canvas.fillRect(groove, ui::rgba(11, 40, 28, 226), 18);
+            canvas.strokeRect(groove, ui::rgba(217, 169, 78, 95), 1, 18);
 
             // Live 3D Chip Stack inside left socket of the tray!
-            drawCasinoChipStack(canvas, dt.x + 48, dt.y + 78, std::max(10, raiseTarget_), 28);
+            drawCasinoChipStack(canvas, dt.x + 48, dt.y + 62, std::max(10, raiseTarget_), 26);
 
             drawStepperKey(canvas, fonts, layout.minusBtn, "-", canAggro,
                            focusIdx_ == static_cast<int>(FocusTarget::StepMinus));
@@ -1841,12 +1845,6 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
             drawDiegeticPromptTrigger(canvas, fonts, layout.closeDrawerBtn, ui::PadButton::Circle, true,
                                       loftText("Voltar"), "", true,
                                       focusIdx_ == static_cast<int>(FocusTarget::CancelDrawer), kBorderMuted);
-
-            const std::string trayHint = ui::formatPromptText(
-                loftText("[L1/R1] Ajustar valor (+/- 1 BB)   •   [</>] Escolher atalho de pote"));
-            const int thw = fonts.semibold.measure(trayHint, 13);
-            fonts.semibold.draw(canvas, trayHint, dt.x + (dt.w - thw) / 2, dt.y + dt.h - 28,
-                                13, ui::rgba(226, 212, 182, 200));
         }
     } else if (!casual_) {
         const std::string waitTxt = (engine_.currentSeat() >= 0 && engine_.currentSeat() < engine_.numSeats())
@@ -1883,6 +1881,14 @@ struct PokerSecondaryRects {
     // HandOver / MatchOver buttons
     ui::Rect nextHandBtn{644, 290, 594, 146};
     ui::Rect exitGameBtn{644, 474, 594, 136};
+    // MatchOver casual standings + buttons (fills full 114..904 console cleanly)
+    ui::Rect standingsCard{644, 114, 594, 478};
+    ui::Rect matchRematchBtn{644, 612, 594, 136};
+    ui::Rect matchExitBtn{644, 768, 594, 136};
+    // Spectator right console (fills full 114..908 console cleanly)
+    ui::Rect spectateStatusCard{644, 114, 594, 182};
+    ui::Rect spectateSeatsCard{644, 314, 594, 444};
+    ui::Rect spectateExitBtn{644, 776, 594, 132};
 };
 
 bool ptIn(int x, int y, const ui::Rect& r) {
@@ -1994,7 +2000,7 @@ void PokerUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         canvas.strokeRect(stBox, ui::rgba(217, 169, 78, 120), 1, 18);
         fonts.semibold.draw(canvas, loftText("HISTÓRICO DE JOGADAS"), stBox.x + 20, stY + 14, 22, kGold);
         const auto& actions = engine_.recentActions();
-        const int step = std::min(58, (stBox.h - 100) / 5);
+        const int step = std::min(58, (stBox.h - 68) / 5);
         int y = stY + 52;
         for (auto it = actions.rbegin(); it != actions.rend(); ++it) {
             fonts.bold.drawTruncated(canvas, pokerStatusText(engine_, *it), stBox.x + 20, y,
@@ -2003,9 +2009,6 @@ void PokerUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         }
         if (actions.empty())
             fonts.bold.drawTruncated(canvas,pokerStatusText(engine_),stBox.x+20,y,23,stBox.w-40,kTextPrimary);
-        if (!watching())
-            fonts.regular.drawTruncated(canvas, loftText("D-Pad / Toque para apostar  •  L1/R1 ajusta fichas"),
-                                        stBox.x + 20, stY + stBox.h - 36, 15, stBox.w - 40, kTextSecondary);
     }
 
     // Right Panel: Carved Mahogany & Brass Casino Betting Console (full height 92..938!)
@@ -2042,18 +2045,139 @@ void PokerUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                                  enabled ? kTextPrimary : kTextDim);
     };
 
+    auto drawStandingsCard = [&](const ui::Rect& card) {
+        canvas.fillRect(card, ui::rgba(18, 13, 10, 236), 22);
+        canvas.strokeRect(card, kGoldBorder, 2, 22);
+        const int winner = engine_.matchWinnerSeat();
+        const int nSeats = engine_.numSeats();
+        const std::string hdr = (winner >= 0 && winner < nSeats)
+            ? loftFormatText("%1 venceu!", engine_.seat(winner).displayName)
+            : loftText("Resultado");
+        const int hw = std::min(card.w - 40, fonts.bold.measure(hdr, 32));
+        fonts.bold.drawTruncated(canvas, hdr, card.x + (card.w - hw) / 2, card.y + 22, 32, card.w - 40, kGold);
+        canvas.fillRect({card.x + 24, card.y + 74, card.w - 48, 2}, ui::rgba(226, 180, 82, 120));
+        std::array<int, 4> order{0, 1, 2, 3};
+        const int count = std::min(4, nSeats);
+        std::sort(order.begin(), order.begin() + count, [&](int a, int b) {
+            return ranks_[static_cast<std::size_t>(a)] < ranks_[static_cast<std::size_t>(b)];
+        });
+        const int availH = card.h - 104;
+        const int rowStep = availH / std::max(1, count);
+        const int rowH = std::max(56, rowStep - 12);
+        for (int idx = 0; idx < count; ++idx) {
+            const int seatIdx = order[static_cast<std::size_t>(idx)];
+            const auto& s = engine_.seat(seatIdx);
+            const int rowY = card.y + 92 + idx * rowStep;
+            const ui::Rect row{card.x + 20, rowY, card.w - 40, rowH};
+            canvas.fillRect(row, idx == 0 ? ui::rgba(56, 40, 16, 230) : ui::rgba(26, 19, 15, 200), 14);
+            canvas.strokeRect(row, idx == 0 ? kGold : ui::rgba(217, 169, 78, 75), idx == 0 ? 2 : 1, 14);
+            const std::string rankLbl = "#" + std::to_string(ranks_[static_cast<std::size_t>(seatIdx)]);
+            fonts.bold.draw(canvas, rankLbl, row.x + 18, fonts.bold.centeredY(row.y, row.h, 28), 28,
+                            idx == 0 ? kGold : kTextSecondary);
+            const std::string nameLbl = (absent[static_cast<std::size_t>(seatIdx)] ? loftText("IA · ") : "") + s.displayName;
+            const std::string stackLbl = s.eliminated ? loftText("Eliminado") : ("$ " + formatChips(s.chips));
+            const int sw = fonts.bold.measure(stackLbl, 26);
+            fonts.bold.drawTruncated(canvas, nameLbl, row.x + 84, fonts.bold.centeredY(row.y, row.h, 26), 26,
+                                     std::max(100, row.w - 118 - sw), kTextPrimary);
+            fonts.bold.draw(canvas, stackLbl, row.x + row.w - sw - 18, fonts.bold.centeredY(row.y, row.h, 26), 26,
+                            s.eliminated ? kDanger : kGold);
+        }
+    };
+
     if (dialog_ != Dialog::None) { drawDialog(canvas,fonts); return; }
     if (watching()) {
-        fonts.bold.draw(canvas,loftText("Assistindo à partida"),80,190,30,kGold);
+        const std::string watchLbl = loftText("Assistindo à partida");
+        const int ww = std::min(leftFelt.w - 40, fonts.bold.measure(watchLbl, 30));
+        fonts.bold.drawTruncated(canvas, watchLbl, leftFelt.x + (leftFelt.w - ww) / 2,
+                                 leftFelt.y + 44, 30, leftFelt.w - 40, kGold);
+        if (engine_.isMatchOver()) {
+            drawStandingsCard({644, 114, 594, 644});
+        } else {
+            const ui::Rect& card = R.spectateStatusCard;
+            canvas.fillRect(card, ui::rgba(18, 13, 10, 236), 22);
+            canvas.strokeRect(card, kGoldBorder, 2, 22);
+            drawCasinoChipStack(canvas, card.x + 64, card.y + 94, std::max(20, engine_.potTotal()), 40);
+            const std::string potTxt = std::string(loftText("Pote")) + ": $ " + formatChips(engine_.potTotal());
+            fonts.bold.drawTruncated(canvas, potTxt, card.x + 124, card.y + 24, 30, card.w - 144, kGold);
+            const std::string turnTxt = engine_.isHandOver()
+                ? (nextHandSeconds > 0
+                    ? loftFormatText("Próxima mão  %1s", std::to_string(nextHandSeconds))
+                    : loftText("Proxima Mao"))
+                : ((engine_.currentSeat() >= 0 && engine_.currentSeat() < engine_.numSeats())
+                    ? loftFormatText("Vez de %1...", engine_.seat(engine_.currentSeat()).displayName)
+                    : loftText("Distribuindo cartas..."));
+            fonts.bold.drawTruncated(canvas, turnTxt, card.x + 124, card.y + 76, 24, card.w - 144, kTextPrimary);
+            const std::string blindTxt = std::string(loftText("Blinds")) + " " +
+                                         formatChips(engine_.currentSmallBlind()) + "/" +
+                                         formatChips(engine_.currentBigBlind());
+            fonts.semibold.drawTruncated(canvas, blindTxt, card.x + 124, card.y + 124, 21, card.w - 144, kTextSecondary);
+
+            // Live 4-seat table overview filling middle of spectator console
+            const ui::Rect& seatsCard = R.spectateSeatsCard;
+            canvas.fillRect(seatsCard, ui::rgba(18, 13, 10, 236), 22);
+            canvas.strokeRect(seatsCard, ui::rgba(217, 169, 78, 135), 2, 22);
+            const int count = std::min(4, engine_.numSeats());
+            const int rowStep = (seatsCard.h - 28) / std::max(1, count);
+            const int rowH = std::max(68, rowStep - 10);
+            for (int i = 0; i < count; ++i) {
+                const auto& s = engine_.seat(i);
+                const bool isTurn = !engine_.isHandOver() && (i == engine_.currentSeat());
+                const ui::Rect row{seatsCard.x + 18, seatsCard.y + 18 + i * rowStep, seatsCard.w - 36, rowH};
+                canvas.fillRect(row, isTurn ? ui::rgba(52, 36, 14, 235) : ui::rgba(26, 19, 15, 200), 14);
+                canvas.strokeRect(row, isTurn ? kGold : ui::rgba(217, 169, 78, 65), isTurn ? 2 : 1, 14);
+
+                std::string roleTag;
+                if (i == engine_.dealerSeat()) roleTag = "D";
+                if (!s.eliminated && i == engine_.smallBlindSeat()) roleTag += (roleTag.empty() ? "SB" : "·SB");
+                else if (!s.eliminated && i == engine_.bigBlindSeat()) roleTag += (roleTag.empty() ? "BB" : "·BB");
+
+                const std::string nameLbl = (absent[static_cast<std::size_t>(i)] ? loftText("IA · ") : "") +
+                                            s.displayName + (roleTag.empty() ? "" : ("  [" + roleTag + "]"));
+                const std::string stackLbl = s.eliminated ? loftText("Eliminado") : ("$ " + formatChips(s.chips));
+                const int sw = fonts.bold.measure(stackLbl, 25);
+                fonts.bold.drawTruncated(canvas, nameLbl, row.x + 18, row.y + 12, 24,
+                                         std::max(120, row.w - 48 - sw),
+                                         s.eliminated ? kTextDim : (isTurn ? kGold : kTextPrimary));
+                fonts.bold.draw(canvas, stackLbl, row.x + row.w - sw - 18, row.y + 12, 25,
+                                s.eliminated ? kDanger : kGold);
+
+                std::string subTxt = s.lastActionLabel.empty()
+                    ? (isTurn ? loftText("Pensando...") : (s.folded ? loftText("Desistiu") : ""))
+                    : actionLabel(s.lastActionLabel);
+                if (s.currentBet > 0 && !s.eliminated) {
+                    const std::string betStr = std::string(loftText("Aposta")) + ": $" + formatChips(s.currentBet);
+                    subTxt = subTxt.empty() ? betStr : (subTxt + "   •   " + betStr);
+                }
+                if (!subTxt.empty()) {
+                    const ui::Color subCol = s.folded ? kDanger : (s.allIn ? kGold : kTextSecondary);
+                    fonts.semibold.drawTruncated(canvas, subTxt, row.x + 18, row.y + row.h - 34, 19,
+                                                 row.w - 36, subCol);
+                }
+            }
+        }
+        drawCasinoActionBtn(R.spectateExitBtn, loftText("Sair ao Loft"), "", ui::rgba(68, 22, 24, 240), kDanger,
+                            true, false);
         return;
     }
     if (engine_.isMatchOver()) {
-        drawCasinoActionBtn(R.nextHandBtn, loftText("Nova Mesa"), "", ui::rgba(18, 66, 46, 240), kEmerald, true,
-                            focusIdx_ == static_cast<int>(FocusTarget::NextHandOrMatch), "poker/chip_green.png");
-        drawCasinoActionBtn(R.exitGameBtn, loftText("Sair ao Loft"), "", ui::rgba(68, 22, 24, 240), kDanger, true,
-                            focusIdx_ == static_cast<int>(FocusTarget::ExitToLoft));
+        if (casual_) {
+            drawStandingsCard(R.standingsCard);
+            drawCasinoActionBtn(R.matchRematchBtn, loftText("Nova Mesa"), "", ui::rgba(18, 66, 46, 240), kEmerald,
+                                !ready, focusIdx_ == static_cast<int>(FocusTarget::NextHandOrMatch), "poker/chip_green.png");
+            drawCasinoActionBtn(R.matchExitBtn, loftText("Sair ao Loft"), "", ui::rgba(68, 22, 24, 240), kDanger,
+                                true, focusIdx_ == static_cast<int>(FocusTarget::ExitToLoft));
+        } else {
+            drawCasinoActionBtn(R.nextHandBtn, loftText("Nova Mesa"), "", ui::rgba(18, 66, 46, 240), kEmerald, true,
+                                focusIdx_ == static_cast<int>(FocusTarget::NextHandOrMatch), "poker/chip_green.png");
+            drawCasinoActionBtn(R.exitGameBtn, loftText("Sair ao Loft"), "", ui::rgba(68, 22, 24, 240), kDanger, true,
+                                focusIdx_ == static_cast<int>(FocusTarget::ExitToLoft));
+        }
     } else if (engine_.isHandOver()) {
-        drawCasinoActionBtn(R.nextHandBtn, loftText("Proxima Mao"), "", ui::rgba(18, 66, 46, 240), kEmerald, true,
+        const std::string nextLbl = (casual_ && nextHandSeconds > 0)
+            ? loftFormatText("Próxima mão  %1s", std::to_string(nextHandSeconds))
+            : loftText("Proxima Mao");
+        drawCasinoActionBtn(R.nextHandBtn, nextLbl, "", ui::rgba(18, 66, 46, 240), kEmerald,
+                            !casual_ || !ready,
                             focusIdx_ == static_cast<int>(FocusTarget::NextHandOrMatch), "poker/chip_green.png");
         drawCasinoActionBtn(R.exitGameBtn, loftText("Sair ao Loft"), "", ui::rgba(68, 22, 24, 240), kDanger, true,
                             focusIdx_ == static_cast<int>(FocusTarget::ExitToLoft));
@@ -2149,14 +2273,32 @@ bool PokerUi::handleSecondaryTouch(int x, int y, bool down) {
         requestExit();
         return true;
     }
-    if (watching()) return true;
+    if (watching()) {
+        if (ptIn(x, y, R.spectateExitBtn)) {
+            requestExit();
+        }
+        return true;
+    }
     if (!casual_ && ptIn(x, y, R.newMatchTopBtn)) {
         startRematchFromCurrentSeats();
         return true;
     }
 
-    if (engine_.isMatchOver() || engine_.isHandOver()) {
-        if (ptIn(x, y, R.nextHandBtn)) {
+    if (engine_.isMatchOver()) {
+        const ui::Rect& nextBtn = casual_ ? R.matchRematchBtn : R.nextHandBtn;
+        const ui::Rect& exitBtn = casual_ ? R.matchExitBtn : R.exitGameBtn;
+        if ((!casual_ || !ready) && ptIn(x, y, nextBtn)) {
+            focusIdx_ = static_cast<int>(FocusTarget::NextHandOrMatch);
+            return executeFocusedAction();
+        }
+        if (ptIn(x, y, exitBtn)) {
+            requestExit();
+            return true;
+        }
+        return false;
+    }
+    if (engine_.isHandOver()) {
+        if ((!casual_ || !ready) && ptIn(x, y, R.nextHandBtn)) {
             focusIdx_ = static_cast<int>(FocusTarget::NextHandOrMatch);
             return executeFocusedAction();
         }

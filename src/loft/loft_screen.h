@@ -95,10 +95,12 @@ public:
         float durationSec = 0.0f;
         cards::UnoTurnEvent event{};
 
-        // Visual snapshot so discard pile & active color wait until card lands
+        // Visual snapshot so discard pile, active color & hand counts wait until card lands
         cards::Card displayTopCard{};
         cards::CardColor displayActiveColor = cards::CardColor::Red;
         int highlightedSeat = 0;
+        std::array<int, 4> preTurnCounts{7, 7, 7, 7};
+        bool hasPreTurnCounts = false;
 
         // Exact Player 0 hand card start rect when Player 0 plays
         bool hasCustomStartRect = false;
@@ -335,7 +337,8 @@ private:
     void renderTrophyWallModal(ui::Canvas& canvas);
     void renderUnoModal(ui::Canvas& canvas, float nowSec);
     void renderSecondaryUno(ui::Canvas& canvas, float nowSec);
-    bool handleSecondaryUnoTouch(int x, int y, bool down);
+    int unoSecondaryCardAt(int x, int y, int cw, int ch, int localSeat, bool horizontalStrip = false) const;
+    bool handleSecondaryUnoTouch(int x, int y, bool down, bool playSelected = true);
     void renderMiniConsoleModal(ui::Canvas& canvas);
     void renderRackTvModal(ui::Canvas& canvas);
     void renderMultiplayerModal(ui::Canvas& canvas);
@@ -441,9 +444,14 @@ private:
     void leaveUnoTable();
     void restartUnoTable();
     void tickUnoTable(float);
+    static std::array<int, 4> captureUnoCounts(const cards::UnoEngine& game);
+    static int unoRecordedMoveIndex(const cards::UnoTurnEvent& ev, int requestedIndex);
+    static void executeUnoEngineAction(cards::UnoEngine& game, int seat, int index,
+                                       cards::CardColor color, bool isBot, cards::UnoTurnEvent& outEvent);
+    void executeUnoLocalTurn(int index, cards::CardColor color);
     void submitUnoTurn(int,int);
     void playUnoTurn(UnoTableState&,int role,int index,int color);
-    void animateRoomTurn(const cards::UnoTurnEvent&,cards::Card,cards::CardColor);
+    void animateRoomTurn(const cards::UnoTurnEvent&,cards::Card,cards::CardColor,const std::array<int,4>&);
     json::Value unoRoomMessage(int role) const;
     void receiveUnoRoomMessage(const json::Value&,int role);
     void requestUnoAction(const std::string&,const std::string&,int,int = 0);
@@ -688,6 +696,7 @@ private:
     float dailySpinDurationSec_ = 2.8f;
     int dailySpinFocusBtn_ = 0; // 0=Spin CTA, 1=Close/Back
     std::string dailySpinErrorMsg_;
+    int drawLoftHeaderIdentity(ui::Canvas& canvas, int x, int barH, int rightLimit) const;
     void renderSecondaryTopBar(ui::Canvas& canvas, uint64_t nowMs);
     void renderSecondaryHub(ui::Canvas& canvas, uint64_t nowMs);
     void renderConfirmExitModal(ui::Canvas& canvas);

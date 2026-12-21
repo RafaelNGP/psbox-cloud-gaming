@@ -40,7 +40,9 @@ enum class UnoTurnAction {
     PlayCard,      // Played a card directly from hand
     DrawAndPlay,   // Drew 1 card from deck and immediately played it
     DrawAndPass,   // Drew 1 card from deck (unplayable) and passed turn
-    PassNoCards    // Deck & discard exhausted; passed turn
+    PassNoCards,   // Deck & discard exhausted; passed turn
+    DrawKeepTurn,  // Human drew 1 playable card and keeps turn to play it or pass
+    PassAfterDraw  // Human chose to pass after drawing a playable card
 };
 
 struct UnoTurnEvent {
@@ -72,6 +74,16 @@ public:
     bool playCard(int playerIndex, int cardHandIndex, CardColor chosenWildColor, UnoTurnEvent* outEvent);
     void drawCard(int playerIndex);
     void drawCard(int playerIndex, UnoTurnEvent* outEvent);
+    bool passAfterDraw(int playerIndex, UnoTurnEvent* outEvent = nullptr);
+    bool hasPendingDrawnCard(int playerIndex) const {
+        return !isGameOver() &&
+               pendingDrawnSeat_ >= 0 &&
+               pendingDrawnSeat_ == playerIndex &&
+               pendingDrawnSeat_ == currentPlayer_ &&
+               pendingDrawnIndex_ >= 0 &&
+               pendingDrawnIndex_ < static_cast<int>(getHand(playerIndex).size());
+    }
+    int pendingDrawnIndex() const { return pendingDrawnIndex_; }
 
     std::string playerLabel(int playerIndex) const;
     int numPlayers() const { return numPlayers_; }
@@ -99,6 +111,7 @@ public:
     void updateBots();
 
 private:
+    bool cardMatchesTop(const Card& card) const;
     bool playCardInternal(int playerIndex, int cardHandIndex, CardColor chosenWildColor,
                           bool drewBeforePlay, UnoTurnEvent* outEvent);
     void buildAndShuffleDeck();
@@ -111,6 +124,8 @@ private:
     int currentPlayer_ = 0;
     int direction_ = 1; // +1 or -1
     int winner_ = -1;
+    int pendingDrawnSeat_ = -1;
+    int pendingDrawnIndex_ = -1;
 
     std::array<const char*, 4> botNames_{};
     std::array<std::string, 4> seatNames_{};

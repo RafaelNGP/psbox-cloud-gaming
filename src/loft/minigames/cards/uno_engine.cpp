@@ -114,6 +114,8 @@ void UnoEngine::startNewGame(int numPlayers) {
     currentPlayer_ = 0;
     direction_ = 1;
     winner_ = -1;
+    pendingDrawnSeat_ = -1;
+    pendingDrawnIndex_ = -1;
 
     discardPile_.clear();
     hands_.assign(static_cast<std::size_t>(numPlayers_), {});
@@ -160,17 +162,7 @@ std::string UnoEngine::playerLabel(int playerIndex) const {
     return loftText("Você");
 }
 
-bool UnoEngine::canPlayCard(int playerIndex, int cardHandIndex) const {
-    if (projected_ && playerIndex != viewer_) return false;
-    if (playerIndex < 0 || playerIndex >= static_cast<int>(hands_.size())) {
-        return false;
-    }
-    const auto& hand = hands_[static_cast<std::size_t>(playerIndex)];
-    if (cardHandIndex < 0 || cardHandIndex >= static_cast<int>(hand.size())) {
-        return false;
-    }
-
-    const Card& card = hand[static_cast<std::size_t>(cardHandIndex)];
+bool UnoEngine::cardMatchesTop(const Card& card) const {
     if (isWildCard(card)) {
         return true;
     }
@@ -186,6 +178,22 @@ bool UnoEngine::canPlayCard(int playerIndex, int cardHandIndex) const {
         return true;
     }
     return false;
+}
+
+bool UnoEngine::canPlayCard(int playerIndex, int cardHandIndex) const {
+    if (projected_ && playerIndex != viewer_) return false;
+    if (playerIndex < 0 || playerIndex >= static_cast<int>(hands_.size())) {
+        return false;
+    }
+    if (pendingDrawnSeat_ == playerIndex && cardHandIndex != pendingDrawnIndex_) {
+        return false;
+    }
+    const auto& hand = hands_[static_cast<std::size_t>(playerIndex)];
+    if (cardHandIndex < 0 || cardHandIndex >= static_cast<int>(hand.size())) {
+        return false;
+    }
+
+    return cardMatchesTop(hand[static_cast<std::size_t>(cardHandIndex)]);
 }
 
 bool UnoEngine::playCard(int playerIndex, int cardHandIndex, CardColor chosenWildColor) {
@@ -208,6 +216,10 @@ bool UnoEngine::playCardInternal(int playerIndex, int cardHandIndex, CardColor c
     auto& hand = hands_[static_cast<std::size_t>(playerIndex)];
     const Card played = hand[static_cast<std::size_t>(cardHandIndex)];
     hand.erase(hand.begin() + cardHandIndex);
+    if (pendingDrawnSeat_ == playerIndex) {
+        pendingDrawnSeat_ = -1;
+        pendingDrawnIndex_ = -1;
+    }
 
     discardPile_.push_back(played);
     topCard_ = played;
@@ -315,7 +327,8 @@ void UnoEngine::drawCard(int playerIndex) {
 }
 
 void UnoEngine::drawCard(int playerIndex, UnoTurnEvent* outEvent) {
-    if (projected_ || isGameOver() || playerIndex < 0 || playerIndex >= static_cast<int>(hands_.size())) {
+    if (projected_ || isGameOver() || playerIndex < 0 || playerIndex >= static_cast<int>(hands_.size()) ||
+        hasPendingDrawnCard(playerIndex)) {
         if (outEvent) {
             *outEvent = UnoTurnEvent{};
         }
@@ -329,9 +342,23 @@ void UnoEngine::drawCard(int playerIndex, UnoTurnEvent* outEvent) {
 
     if (!deck_.empty() || discardPile_.size() > 1) {
         const Card drawn = drawFromDeck();
-        hands_[static_cast<std::size_t>(playerIndex)].push_back(drawn);
-        ev.action = UnoTurnAction::DrawAndPass;
+        auto& hand = hands_[static_cast<std::size_t>(playerIndex)];
+        hand.push_back(drawn);
+        const int drawnIdx = static_cast<int>(hand.size()) - 1;
         ev.card = drawn;
+        if (playerIndex == currentPlayer_ && cardMatchesTop(drawn)) {
+            pendingDrawnSeat_ = playerIndex;
+            pendingDrawnIndex_ = drawnIdx;
+            ev.action = UnoTurnAction::DrawKeepTurn;
+            ev.nextPlayer = currentPlayer_;
+            statusMessage_ = playerLabel(playerIndex) + loftText(" comprou 1 carta jogável.");
+            lastEvent_ = ev;
+            if (outEvent) {
+                *outEvent = ev;
+            }
+            return;
+        }
+        ev.action = UnoTurnAction::DrawAndPass;
         statusMessage_ = playerLabel(playerIndex) + loftText(" comprou uma carta.");
     } else {
         ev.action = UnoTurnAction::PassNoCards;
@@ -346,6 +373,32 @@ void UnoEngine::drawCard(int playerIndex, UnoTurnEvent* outEvent) {
     if (outEvent) {
         *outEvent = ev;
     }
+}
+
+bool UnoEngine::passAfterDraw(int playerIndex, UnoTurnEvent* outEvent) {
+    if (projected_ || isGameOver() || !hasPendingDrawnCard(playerIndex)) {
+        if (outEvent) {
+            *outEvent = UnoTurnEvent{};
+        }
+        return false;
+    }
+
+    pendingDrawnSeat_ = -1;
+    pendingDrawnIndex_ = -1;
+    advanceTurn(1);
+
+    UnoTurnEvent ev{};
+    ev.valid = true;
+    ev.actingPlayer = playerIndex;
+    ev.action = UnoTurnAction::PassAfterDraw;
+    ev.activeColorAfter = activeColor_;
+    ev.nextPlayer = currentPlayer_;
+    statusMessage_ = playerLabel(playerIndex) + loftText(" passou a vez.");
+    lastEvent_ = ev;
+    if (outEvent) {
+        *outEvent = ev;
+    }
+    return true;
 }
 
 const std::vector<Card>& UnoEngine::getHand(int playerIndex) const {
@@ -395,6 +448,9 @@ bool UnoEngine::stepRoomBot(UnoTurnEvent& outEvent) {
     if (chosenIdx >= 0) {
         const CardColor wildColor = pickBestBotWildColor(bot);
         return playCardInternal(bot, chosenIdx, wildColor, false, &outEvent);
+    }
+    if (hasPendingDrawnCard(bot)) {
+        return passAfterDraw(bot, &outEvent);
     }
 
     outEvent.valid = true;

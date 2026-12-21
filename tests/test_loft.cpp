@@ -3663,6 +3663,88 @@ void testUnoBotTurnEventsAndAnimations() {
             }
         }
 
+        // 6. Verify Official Rule B: human drawing a playable card keeps turn (can play ONLY drawn card OR pass)
+        {
+            bool verifiedPlayAfterDraw = false;
+            bool verifiedPassAfterDraw = false;
+            bool verifiedBotTakeoverAfterDraw = false;
+            for (uint32_t seed = 1u; seed <= 200u && (!verifiedPlayAfterDraw || !verifiedPassAfterDraw || !verifiedBotTakeoverAfterDraw); ++seed) {
+                loft::cards::UnoEngine eng(seed);
+                // Advance until seat 0 has NO playable card and drawCard yields DrawKeepTurn
+                for (int step = 0; step < 60 && !eng.isGameOver(); ++step) {
+                    if (eng.currentPlayer() != 0) {
+                        eng.updateBots();
+                        continue;
+                    }
+                    const auto& h = eng.getHand(0);
+                    int p = -1;
+                    for (int i = 0; i < static_cast<int>(h.size()); ++i) {
+                        if (eng.canPlayCard(0, i)) { p = i; break; }
+                    }
+                    if (p >= 0) {
+                        eng.playCard(0, p, loft::cards::CardColor::Red);
+                        continue;
+                    }
+                    // Try drawCard on copies to test all three branches
+                    loft::cards::UnoEngine copyPlay = eng;
+                    loft::cards::UnoTurnEvent ev{};
+                    copyPlay.drawCard(0, &ev);
+                    if (ev.action == loft::cards::UnoTurnAction::DrawKeepTurn) {
+                        CHECK(copyPlay.currentPlayer() == 0);
+                        CHECK(copyPlay.hasPendingDrawnCard(0));
+                        const int drawnIdx = copyPlay.pendingDrawnIndex();
+                        CHECK(drawnIdx == static_cast<int>(copyPlay.getHand(0).size()) - 1);
+                        CHECK(copyPlay.canPlayCard(0, drawnIdx));
+                        for (int i = 0; i < drawnIdx; ++i) {
+                            CHECK(!copyPlay.canPlayCard(0, i));
+                        }
+                        // Branch A: play the drawn card
+                        if (!verifiedPlayAfterDraw) {
+                            loft::cards::UnoTurnEvent playEv{};
+                            CHECK(copyPlay.playCard(0, drawnIdx, loft::cards::CardColor::Blue, &playEv));
+                            CHECK(playEv.valid && playEv.action == loft::cards::UnoTurnAction::PlayCard);
+                            CHECK(!copyPlay.hasPendingDrawnCard(0));
+                            verifiedPlayAfterDraw = true;
+                        }
+                        // Branch B: pass after draw
+                        if (!verifiedPassAfterDraw) {
+                            loft::cards::UnoEngine copyPass = eng;
+                            loft::cards::UnoTurnEvent dEv{}, passEv{};
+                            copyPass.drawCard(0, &dEv);
+                            CHECK(dEv.action == loft::cards::UnoTurnAction::DrawKeepTurn);
+                            // Also verify projection preserves pendingDraw cleanly
+                            const auto proj = loft::cards::UnoRoom::project(copyPass, 7, 0);
+                            loft::cards::UnoEngine guestProj;
+                            CHECK(loft::cards::UnoRoom::receive(guestProj, proj));
+                            CHECK(guestProj.hasPendingDrawnCard(0));
+                            CHECK(guestProj.pendingDrawnIndex() == copyPass.pendingDrawnIndex());
+                            CHECK(copyPass.passAfterDraw(0, &passEv));
+                            CHECK(passEv.valid && passEv.action == loft::cards::UnoTurnAction::PassAfterDraw);
+                            CHECK(!copyPass.hasPendingDrawnCard(0));
+                            CHECK(copyPass.currentPlayer() != 0);
+                            verifiedPassAfterDraw = true;
+                        }
+                        // Branch C: bot takeover when human leaves mid-pending-draw
+                        if (!verifiedBotTakeoverAfterDraw) {
+                            loft::cards::UnoEngine copyBot = eng;
+                            loft::cards::UnoTurnEvent dEv{}, botEv{};
+                            copyBot.drawCard(0, &dEv);
+                            CHECK(dEv.action == loft::cards::UnoTurnAction::DrawKeepTurn);
+                            CHECK(copyBot.stepRoomBot(botEv));
+                            CHECK(botEv.valid && botEv.action == loft::cards::UnoTurnAction::PlayCard);
+                            CHECK(!copyBot.hasPendingDrawnCard(0));
+                            verifiedBotTakeoverAfterDraw = true;
+                        }
+                        break;
+                    }
+                    eng = std::move(copyPlay);
+                }
+            }
+            CHECK(verifiedPlayAfterDraw);
+            CHECK(verifiedPassAfterDraw);
+            CHECK(verifiedBotTakeoverAfterDraw);
+        }
+
         std::remove(path.c_str());
     }
 }

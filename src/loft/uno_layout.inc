@@ -15,11 +15,14 @@ static ui::Rect unoSecondaryDrawRect(int width, int height) {
 }
 
 static void unoDrawButton(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect rect,
-                          bool focused) {
-    const auto label = loftContextText("COMPRAR", "Comprar");
-    canvas.fillRect(rect, focused ? kGold : ui::rgba(16,18,20), 30);
+                          bool focused, bool passMode = false) {
+    const auto label = passMode ? loftContextText("PASSAR", "Passar")
+                                : loftContextText("COMPRAR", "Comprar");
+    const ui::Color bg = focused ? kGold : (passMode ? ui::rgba(56, 36, 12) : ui::rgba(16, 18, 20));
+    const ui::Color fg = focused ? ui::rgba(10, 16, 24) : (passMode ? kGold : kTextPrimary);
+    canvas.fillRect(rect, bg, 30);
     canvas.strokeRect(rect, kGold, 3, 30);
-    unoCaption(canvas, fonts, rect, label, 34, focused ? ui::rgba(10,16,24) : kTextPrimary);
+    unoCaption(canvas, fonts, rect, label, 34, fg);
 }
 
 static void unoTurnPlaque(ui::Canvas& c, const ui::Fonts& f, int cx, int width,

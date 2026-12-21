@@ -41,6 +41,9 @@ struct UnoRoom {
         v.set("winner", game.winner());
         v.set("dir", game.direction());
         v.set("rev", revision);
+        if (game.hasPendingDrawnCard(game.currentPlayer())) {
+            v.set("pendingDraw", game.pendingDrawnIndex());
+        }
         const auto& e = game.lastEvent();
         if (e.valid) {
             // e.card may be a private draw. A played card already appears in top.
@@ -80,11 +83,15 @@ struct UnoRoom {
         for (size_t i = 0; i < hand.size(); ++i)
             if (!unpack(hand[i], hands[viewer][i])) return false;
 
+        const auto pendingDraw = v.has("pendingDraw") ? v["pendingDraw"].asInt(-2) : int64_t(-1);
+        if (pendingDraw < -1 || (pendingDraw >= 0 && (winner >= 0 || pendingDraw >= int64_t(hands[turn].size()))))
+            return false;
+
         UnoTurnEvent e;
         if (v.has("actor")) {
             const auto actor = v["actor"].asInt(-1), action = v["action"].asInt();
             const auto victim = v["affected"].asInt(-2), draw = v["penalty"].asInt(-1);
-            if (actor < 0 || actor >= 4 || action < 1 || action > 4 ||
+            if (actor < 0 || actor >= 4 || action < 1 || action > 6 ||
                 victim < -1 || victim >= 4 || draw < 0 || draw > 4 ||
                 !v["skip"].isBool() || !v["reverse"].isBool()) return false;
             e.valid = true;
@@ -92,7 +99,8 @@ struct UnoRoom {
             e.action = UnoTurnAction(action);
             if (e.action == UnoTurnAction::PlayCard || e.action == UnoTurnAction::DrawAndPlay)
                 e.card = top;
-            else if (e.action == UnoTurnAction::DrawAndPass && actor == viewer && !hands[actor].empty())
+            else if ((e.action == UnoTurnAction::DrawAndPass || e.action == UnoTurnAction::DrawKeepTurn) &&
+                     actor == viewer && !hands[actor].empty())
                 e.card = hands[actor].back();
             e.activeColorAfter = CardColor(color);
             if (e.action == UnoTurnAction::PlayCard || e.action == UnoTurnAction::DrawAndPlay)
@@ -119,6 +127,8 @@ struct UnoRoom {
         game.direction_ = int(dir);
         game.currentPlayer_ = int(turn);
         game.winner_ = int(winner);
+        game.pendingDrawnSeat_ = (pendingDraw >= 0 && winner < 0) ? int(turn) : -1;
+        game.pendingDrawnIndex_ = (pendingDraw >= 0 && winner < 0) ? int(pendingDraw) : -1;
         game.lastEvent_ = e;
         return true;
     }

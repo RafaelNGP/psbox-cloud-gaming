@@ -222,7 +222,10 @@ void LoftScreen::tickUnoTable(float dt) {
         const int seat = table.game.currentPlayer();
         const int owner = table.owner[seat];
         if (owner >= 0 && table.view[owner] == seat) continue;
-        if ((table.delay += dt) >= 1.35f) playUnoTurn(table,-1,-1,0);
+        // Wait for any active card flight / banner on the focused table before stepping the next bot.
+        if (unoFocus_ == &table && unoAnim_.phase != UnoAnimPhase::Idle) continue;
+        const float stepDelay = (unoFocus_ == &table) ? 0.55f : 1.55f;
+        if ((table.delay += dt) >= stepDelay) playUnoTurn(table,-1,-1,0);
     }
 }
 
@@ -236,24 +239,25 @@ void LoftScreen::submitUnoTurn(int index,int color) {
 void LoftScreen::playUnoTurn(UnoTableState& table,int role,int index,int color) {
     auto& game = table.game;
     const int seat = game.currentPlayer();
-    if (game.isGameOver() || index < -1 || color < 0 || color > 3 ||
+    if (game.isGameOver() || index < -2 || color < 0 || color > 3 ||
         (role >= 0 && table.view[role] != seat)) return;
     const auto top = game.topCard();
     const auto active = game.activeColor();
+    const auto prevCounts = captureUnoCounts(game);
     cards::UnoTurnEvent event;
-    if (role < 0) game.stepRoomBot(event);
-    else if (index == -1) game.drawCard(seat,&event);
-    else game.playCard(seat,index,cards::CardColor(color),&event);
+    executeUnoEngineAction(game, seat, index, cards::CardColor(color), role < 0, event);
     if (!event.valid) return;
     table.delay = 0;
     table.revision = ++unRevision_;
     ++table.turn;
-    if (unoFocus_ == &table) animateRoomTurn(event,top,active);
+    if (unoFocus_ == &table) animateRoomTurn(event,top,active,prevCounts);
     // Never misattribute an unlinked guest move to actor zero (the host).
     if (role > 0 && roomOfferId(role) <= 0) table.match.clear();
     if (!table.match.empty()) {
+        const int moveIdx = role < 0 ? -1 : unoRecordedMoveIndex(event, index);
+        const int moveCol = (role < 0 || moveIdx < 0) ? 0 : color;
         auto move = json::Value::array();
-        move.push(role>0 ? roomOfferId(role) : role); move.push(index); move.push(color);
+        move.push(role>0 ? roomOfferId(role) : role); move.push(moveIdx); move.push(moveCol);
         table.moves.push(std::move(move));
     }
     if (!game.isGameOver()) return;
@@ -342,7 +346,7 @@ void LoftScreen::receiveUnoRoomMessage(const json::Value& msg,int role) {
                 table.revision = ++unRevision_;
             }
             if (op == "move" && msg["rev"].asInt() == table.revision &&
-                value >= -1 && value < 108 && table.view[role] == tablePosition(role,key))
+                value >= -2 && value < 108 && table.view[role] == tablePosition(role,key))
                 playUnoTurn(table,role,int(value),int(msg["color"].asInt()));
         }
         // A join can also replace a lost leave from another table.
@@ -373,6 +377,7 @@ void LoftScreen::receiveUnoRoomMessage(const json::Value& msg,int role) {
     const bool moved = watching && msg["turn"].asInt() > unoFocus_->turn;
     const auto top = uno().topCard();
     const auto active = uno().activeColor();
+    const auto prevCounts = captureUnoCounts(uno());
     UnoTableState* selected = nullptr;
     if (!key.empty()) {
         const auto& state = msg["state"];
@@ -432,5 +437,5 @@ void LoftScreen::receiveUnoRoomMessage(const json::Value& msg,int role) {
     unoFocus_ = selected;
     if (!wasOver && uno().isGameOver() && selected->gold[local]>0 && onUnoReward) onUnoReward();
     if (join || (wasOver && !uno().isGameOver())) setMode(Mode::UnoGame);
-    else if (moved && uno().lastEvent().valid) animateRoomTurn(uno().lastEvent(),top,active);
+    else if (moved && uno().lastEvent().valid) animateRoomTurn(uno().lastEvent(),top,active,prevCounts);
 }
