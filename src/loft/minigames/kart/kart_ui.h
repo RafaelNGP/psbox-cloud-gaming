@@ -70,9 +70,9 @@ public:
     std::function<uint32_t(KartDifficulty)> beginVerifiedCup;
     std::function<bool()> canStartCup;
     std::function<void()> onFirstCupInput;
-    std::function<void(const KartSavedCup&)> onSaveCupProgress;
+    std::function<void(KartSavedCup&)> onSaveCupProgress;
     std::function<void()> onClearCupProgress;
-    std::function<void(const KartSavedCup&)> onResumeCup;
+    std::function<bool(KartSavedCup&)> onResumeCup;
     void setOnlineRewards(bool enabled) { onlineRewards_ = enabled; }
     void setVerifiedReward(int reward) { verifiedReward_ = reward; rewardPending_ = false; }
     void setRewardPending(bool pending) { rewardPending_ = pending; }

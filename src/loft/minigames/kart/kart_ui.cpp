@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <limits>
 #include <vector>
 
@@ -845,7 +846,7 @@ void KartUi::setSavedCup(std::optional<KartSavedCup> saved) {
 bool KartUi::resumeSavedCup() {
     if (!savedCup_) return false;
     if (canStartCup && !canStartCup()) return false;
-    const KartSavedCup saved = *savedCup_;
+    KartSavedCup saved = *savedCup_;
 
     std::vector<ReplayRun> runs;
     if (!parseReplayRuns(saved.replay, runs)) {
@@ -938,7 +939,9 @@ bool KartUi::resumeSavedCup() {
     mode7Fb_.assign(static_cast<size_t>(kIntW * kIntH), 0xFF000000u);
     rebuildAllKartCaches();
 
-    if (onResumeCup) onResumeCup(saved);
+    const bool onlineActive = onResumeCup ? onResumeCup(saved) : (saved.online && !saved.expired);
+    resumedCupOffline_ = !onlineActive;
+    savedCup_ = saved;
     XC_LOGI("Kart cup resumed: class=%s nextRace=%d/4 online=%d expired=%d runs=%zu",
             difficultyLabel(saved.difficulty), engine_.cupRaceIndex() + 1,
             saved.online ? 1 : 0, saved.expired ? 1 : 0, replayRuns_.size());
@@ -1357,8 +1360,8 @@ void KartUi::update(float dtSeconds) {
                     snap.engaged = cupEngaged_;
                     snap.online = onlineRewards_ && !resumedCupOffline_;
                     snap.expired = false;
-                    savedCup_ = snap;
                     if (onSaveCupProgress) onSaveCupProgress(snap);
+                    savedCup_ = snap;
                 }
             } else {
                 savedCup_.reset();
@@ -1730,7 +1733,7 @@ bool KartUi::handleTouch(const app::shell::TouchEvent& ev) {
 
 bool KartUi::handlePointer(int x, int y, bool clicked, int /*wheelDelta*/) {
     if (!started_) return false;
-    const ui::Rect box = kartViewportRect(1920, 1080);
+    const ui::Rect box = kartViewportRect(1920, 1080, compact43_);
 
     if (garageOpen_) {
         const ui::Rect modal = garageModalRect(box);
@@ -2810,8 +2813,12 @@ void KartUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect
             const int barW = compact43_ ? (row.w - 110) : (row.w - 16);
             for (int y = 0; y < row.h; y += 2) {
                 const int x = row.x + (row.h - y) / 5;
-                canvas.fillRect({x, row.y + y, barW, 2}, isResumeRow ? kEmerald : red);
-                canvas.fillRect({x, row.y + y, 8, 2}, yellow);
+                const int edgeAtY = topEdge - ((row.y - box.y + y) / stepHeight) * pixelSize;
+                const int drawW = std::min(barW, std::max(0, (box.x + edgeAtY - 6) - x));
+                if (drawW > 0) {
+                    canvas.fillRect({x, row.y + y, drawW, 2}, isResumeRow ? kEmerald : red);
+                    canvas.fillRect({x, row.y + y, std::min(8, drawW), 2}, yellow);
+                }
             }
         }
         const auto color = mode.upcoming && !selected ? kTextDim : kTextPrimary;
@@ -2819,13 +2826,19 @@ void KartUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect
                          (selected || isResumeRow) ? yellow : color);
         if (isResumeRow && savedCup_) {
             const int nextRaceNum = std::clamp(savedCup_->completedRaceIndex + 2, 2, kCupTrackCount);
+            const int64_t nowEpoch = static_cast<int64_t>(std::time(nullptr));
+            const bool isExpired = savedCup_->expired ||
+                (savedCup_->online && savedCup_->startedAtSec > 0 && nowEpoch >= savedCup_->startedAtSec + 7200);
+            const bool isOfflineOnOnline = onlineRewards_ && (!savedCup_->online || isExpired);
             std::string sub = std::string(difficultyLabel(savedCup_->difficulty)) + "  •  " +
                               loftText("Corrida ") + std::to_string(nextRaceNum) + "/4";
-            if (savedCup_->online && savedCup_->expired) {
+            if (isExpired) {
                 sub += std::string("  •  ") + loftText("Offline (2h)");
+            } else if (isOfflineOnOnline) {
+                sub += std::string("  •  ") + loftText("Offline");
             }
             pixel.draw(canvas, loftText(mode.title), row.x + 92, row.y + 8, compact43_ ? 24 : 28, color);
-            const ui::Color subCol = (savedCup_->online && savedCup_->expired)
+            const ui::Color subCol = isOfflineOnOnline
                                          ? ui::rgba(253, 186, 116)
                                          : (selected ? kTextPrimary : yellow);
             fonts.semibold.drawTruncated(canvas, sub, row.x + 92, row.y + 42, 16,
@@ -3829,11 +3842,11 @@ void KartUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds
         const ui::Rect card{box.x + (box.w - width) / 2, box.y + box.h - u(152), width, u(121)};
         frame(card);
         const std::string heading = engine_.isCupMode()
-            ? "COPA PSBOX  •  " + std::to_string(engine_.cupRaceIndex() + 1) + "/4"
+            ? std::string(loftText("COPA PSBOX")) + "  •  " + std::to_string(engine_.cupRaceIndex() + 1) + "/4"
             : loftText("PRÓXIMA CORRIDA");
         label(pixel, heading, {card.x, card.y + u(12), card.w, u(21)}, 14, colors.light);
         const auto& name = engine_.track().name;
-        label(fonts.bold, name, {card.x, card.y + u(33), card.w, u(40)}, 30, digits);
+        label(fonts.bold, loftText(name.c_str()), {card.x, card.y + u(33), card.w, u(40)}, 30, digits);
         const std::string skip = showTouchControls ? loftText("Pular apresentação")
             : ui::formatPromptText(loftText("[X] Pular apresentação"));
         label(fonts.semibold, skip, {card.x, card.y + u(76), card.w, u(25)}, 14, colors.label);
@@ -3892,7 +3905,7 @@ void KartUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds
             frame(clock);
             const ui::Rect clockReadout{clock.x+u(9),clock.y+u(9),clock.w-u(18),clock.h-u(15)};
             label(fonts.bold,formatClock(engine_.raceElapsedSec()),clockReadout,16,digits);
-            label(fonts.bold, track.name, {mapCard.x+u(9),mapCard.y+u(10),mapCard.w-u(18),u(24)},
+            label(fonts.bold, loftText(track.name.c_str()), {mapCard.x+u(9),mapCard.y+u(10),mapCard.w-u(18),u(24)},
                   12, colors.light);
             const ui::Rect mapWell{mapCard.x+u(12),mapCard.y+u(36),mapCard.w-u(24),mapCard.h-u(48)};
             angled(mapWell,u(4),ink);
@@ -3977,7 +3990,7 @@ void KartUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds
             const bool nitro = player.nitroTimer > 0.0f;
             const bool boost = nitro || player.boostTimer > 0.0f;
             const char* mode = nitro ? "NITRO" : boost ? "TURBO" : player.shieldActive ? loftText("ESCUDO")
-                             : player.speed < -1.0f ? "RÉ" : player.offRoad ? "FORA" : "TURBO";
+                             : player.speed < -1.0f ? loftText("RÉ") : player.offRoad ? loftText("FORA") : "TURBO";
             const auto active = nitro ? kGold : colors.light;
             const int lit = boost ? 6 : player.drifting ? (player.driftChargeSec >= 2.05f ? 6
                         : player.driftChargeSec >= 1.25f ? 4 : player.driftChargeSec >= 0.55f ? 2 : 0) : 0;
@@ -4624,7 +4637,9 @@ void KartUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float n
             canvas.fillRect({row.x, row.y, 4, row.h}, colors.light);
             canvas.strokeRect(row, colors.light, 1, 0);
         }
-        const std::string pStr = std::to_string(k.place) + "º";
+        const std::string pStr = (ui::language() == ui::Language::PortugueseBR)
+                                     ? (std::to_string(k.place) + "º")
+                                     : ("#" + std::to_string(k.place));
         label(fonts.bold, pStr, {row.x + 10, row.y, 46, row.h}, 20,
               k.place == 1 ? kGold : (k.isPlayer ? digits : colors.label), -1);
         canvas.fillCircle(static_cast<float>(row.x + 68), static_cast<float>(row.y + row.h / 2), 8.0f, k.kartColor);

@@ -349,6 +349,12 @@ void drawHudHintsRight(ui::Canvas& c, const ui::Fonts& fonts, int rightX, int cy
         if (raw == "</>") {
             return kb ? "← / →" : "</>";
         }
+        if (raw == "D-Pad") {
+            return kb ? "↑↓←→" : "D-Pad";
+        }
+        if (raw == "Stick") {
+            return kb ? "WASD" : (style == ui::GlyphStyle::Xbox ? "L-Stick" : loftText("Analógico"));
+        }
         return std::string(raw);
     };
 
@@ -2850,12 +2856,14 @@ void LoftScreen::setMode(Mode m) {
             }
         };
         kartUi_.beginVerifiedCup = [this](kart::KartDifficulty difficulty) -> uint32_t {
-            kartMatch_.clear();
-            kartMatchStartedAtSec_ = 0;
-            kartEngaged_ = false;
-            kartSettled_ = false;
-            kartMatchElapsedSec_ = 0.0f;
-            if (!onlineAccount_) return 0;
+            if (!onlineAccount_) {
+                kartMatch_.clear();
+                kartMatchStartedAtSec_ = 0;
+                kartEngaged_ = false;
+                kartSettled_ = false;
+                kartMatchElapsedSec_ = 0.0f;
+                return 0;
+            }
             // Settle any unconfirmed previous cup BEFORE starting a new one,
             // since starting a new cup deletes unfinished kart_matches server-side.
             flushUnconfirmedKartReplayBeforeNewCup();
@@ -2870,6 +2878,7 @@ void LoftScreen::setMode(Mode m) {
                 if (!reply["kartMatch"].str().empty() && reply["kartSeed"].asInt() > 0) {
                     kartMatch_ = reply["kartMatch"].str();
                     kartMatchStartedAtSec_ = static_cast<int64_t>(std::time(nullptr));
+                    kartEngaged_ = false;
                     kartSettled_ = false;
                     kartMatchElapsedSec_ = 0.0f;
                     XC_LOGI("Kart cup accepted: match=%.8s class=%s", kartMatch_.c_str(), kart::difficultyLabel(difficulty));
@@ -2880,21 +2889,27 @@ void LoftScreen::setMode(Mode m) {
             if (seed == 0) showToast(loftText("O servidor não confirmou o início da copa."));
             return seed;
         };
-        kartUi_.onSaveCupProgress = [this](const kart::KartSavedCup& snap) {
-            kart::KartSavedCup enriched = snap;
-            enriched.online = onlineAccount_ && !kartMatch_.empty();
-            enriched.matchId = enriched.online ? kartMatch_ : std::string{};
-            enriched.startedAtSec = enriched.online ? kartMatchStartedAtSec_ : 0;
-            enriched.elapsedSec = kartMatchElapsedSec_;
-            enriched.engaged = kartEngaged_;
-            enriched.expired = false;
-            saveSavedKartCup(enriched);
+        kartUi_.onSaveCupProgress = [this](kart::KartSavedCup& snap) {
+            const bool wasExpired = snap.expired;
+            snap.online = onlineAccount_ && !kartMatch_.empty();
+            snap.matchId = snap.online ? kartMatch_ : std::string{};
+            snap.startedAtSec = snap.online ? kartMatchStartedAtSec_ : 0;
+            snap.elapsedSec = kartMatchElapsedSec_;
+            snap.engaged = kartEngaged_;
+            const int64_t nowSec = static_cast<int64_t>(std::time(nullptr));
+            snap.expired = wasExpired || (snap.online && snap.startedAtSec > 0 && nowSec >= snap.startedAtSec + 7200);
+            saveSavedKartCup(snap);
         };
         kartUi_.onClearCupProgress = [this]() {
             clearSavedKartCup();
         };
-        kartUi_.onResumeCup = [this](const kart::KartSavedCup& saved) {
+        kartUi_.onResumeCup = [this](kart::KartSavedCup& saved) -> bool {
             kartSettled_ = false;
+            const int64_t nowSec = static_cast<int64_t>(std::time(nullptr));
+            const bool liveExpired = saved.online &&
+                (!onlineAccount_ || saved.matchId.empty() ||
+                 (saved.startedAtSec > 0 && nowSec >= saved.startedAtSec + 7200));
+            if (liveExpired) saved.expired = true;
             if (onlineAccount_ && saved.online && !saved.expired && !saved.matchId.empty()) {
                 kartMatch_ = saved.matchId;
                 kartMatchStartedAtSec_ = saved.startedAtSec;
@@ -2902,15 +2917,16 @@ void LoftScreen::setMode(Mode m) {
                 kartEngaged_ = saved.engaged;
                 XC_LOGI("Kart verified cup resumed: match=%.8s nextRace=%d/4",
                         kartMatch_.c_str(), saved.completedRaceIndex + 2);
-            } else {
-                kartMatch_.clear();
-                kartMatchStartedAtSec_ = 0;
-                kartMatchElapsedSec_ = saved.elapsedSec;
-                kartEngaged_ = false;
-                if (saved.online && saved.expired) {
-                    showToast(loftText("Copa retomada offline (janela 2h expirou)."));
-                }
+                return true;
             }
+            kartMatch_.clear();
+            kartMatchStartedAtSec_ = 0;
+            kartMatchElapsedSec_ = saved.elapsedSec;
+            kartEngaged_ = false;
+            if (saved.online && saved.expired) {
+                showToast(loftText("Copa retomada offline (janela 2h expirou)."));
+            }
+            return false;
         };
         const std::string pName = map_.wallet().gamertag.empty() ? "Player" : map_.wallet().gamertag;
         const uint32_t seed = static_cast<uint32_t>(lastUpdateMs_ ^ (lastUpdateMs_ >> 32)) ^
@@ -9493,6 +9509,8 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
                 };
             } else if (carryingActive_) {
                 hints = {
+                    {HudHint::Kind::Pill, ui::PadButton::L1, "D-Pad", "Mover móvel"},
+                    {HudHint::Kind::Pill, ui::PadButton::L1, "Stick", "Andar"},
                     {HudHint::Kind::Face, ui::PadButton::Cross, "", "Posicionar"},
                     {HudHint::Kind::Pill, ui::PadButton::R1, "R1", "Girar"},
                     {HudHint::Kind::Face, ui::PadButton::Circle, "", "Cancelar"},
