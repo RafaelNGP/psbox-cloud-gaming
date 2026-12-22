@@ -1800,7 +1800,7 @@ void composeModularAvatar(std::array<uint32_t, kAvW * kAvH>& buf,
     const bool fullCostume = isFullCostumeOutfit(cfg.outfitStyle);
     const LayerTintMode outfitTintMode = fullCostume ? LayerTintMode::CostumeTint : LayerTintMode::FullTint;
     const bool wearsHat = (cfg.accessoryStyle == "cap" || fullCostume);
-    const int hairClipMinY = wearsHat ? 18 : 0;
+    const int hairClipMinY = fullCostume ? 15 : (cfg.accessoryStyle == "cap" ? 18 : 0);
 
     // Layer 0: Back Hair (for long hair / ponytail behind shoulders)
     if (!cfg.hairStyle.empty() && cfg.hairStyle != "bald") {
