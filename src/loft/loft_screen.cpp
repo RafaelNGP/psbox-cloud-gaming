@@ -16,6 +16,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <ctime>
 #include <deque>
 #include <limits>
 #include <mutex>
@@ -4374,16 +4375,22 @@ std::string kartUnconfirmedFilePath() {
     return platform::dataDir() + "/kart-unconfirmed.json";
 }
 
+int64_t currentEpochSec() {
+    return static_cast<int64_t>(std::time(nullptr));
+}
+
+bool isKartCaptureExpired(const json::Value& capture, int64_t nowSec) {
+    const int64_t savedAtSec = capture["savedAtSec"].asInt(0);
+    // Server kart_matches expire after 7200s (2h); ignore negative clock skew.
+    return savedAtSec > 0 && nowSec > savedAtSec + 7200;
+}
+
 bool isPermanentKartRejectStatus(int httpStatus) {
     return httpStatus == 400 || httpStatus == 403 || httpStatus == 404 || httpStatus == 409;
 }
 
-void removeKartUnconfirmedIfMatch(const std::string& match, bool unconditional) {
+void removeKartUnconfirmedIfMatch(const std::string& match) {
     const std::string path = kartUnconfirmedFilePath();
-    if (unconditional) {
-        std::remove(path.c_str());
-        return;
-    }
     std::string raw;
     if (!platform::readFile(path, raw)) return;
     auto parsed = json::parse(raw);
@@ -4396,16 +4403,21 @@ void removeKartUnconfirmedIfMatch(const std::string& match, bool unconditional) 
 void LoftScreen::pollKartSettlement() {
     if (!pendingKartSettlement_ || !pendingKartSettlement_->done.load(std::memory_order_acquire)) return;
     auto settlement = std::move(pendingKartSettlement_);
-    if (!onlineAccount_ || lastSnapshot_["xuid"].str() != settlement->xuid) return;
     const auto& reply = settlement->reply;
+    const bool settledOk = reply.has("kartReward") && reply["xuid"].str() == settlement->xuid;
+    const int httpStatus = static_cast<int>(reply["httpStatus"].asInt(0));
+    if (settledOk) {
+        removeKartUnconfirmedIfMatch(settlement->match);
+    } else if (settlement->fromRetry && isPermanentKartRejectStatus(httpStatus)) {
+        XC_LOGW("Kart unconfirmed replay rejected (HTTP=%d); discarding match=%.8s",
+                httpStatus, settlement->match.c_str());
+        removeKartUnconfirmedIfMatch(settlement->match);
+    }
+    if (!onlineAccount_ || waitingForAccount_ || lastSnapshot_["xuid"].str() != settlement->xuid) return;
     if (kartMatch_ == settlement->match) kartUi_.setRewardPending(false);
-    if (!reply.has("kartReward") || reply["xuid"].str() != settlement->xuid) {
-        const int httpStatus = static_cast<int>(reply["httpStatus"].asInt(0));
+    if (!settledOk) {
         if (settlement->fromRetry) {
             if (isPermanentKartRejectStatus(httpStatus)) {
-                XC_LOGW("Kart unconfirmed replay rejected (HTTP=%d); discarding match=%.8s",
-                        httpStatus, settlement->match.c_str());
-                removeKartUnconfirmedIfMatch(settlement->match, false);
                 checkUnconfirmedKart_ = false;
                 kartRetryBackoffStep_ = 0;
                 nextKartRetryMs_ = 0;
@@ -4427,7 +4439,6 @@ void LoftScreen::pollKartSettlement() {
         }
         return;
     }
-    removeKartUnconfirmedIfMatch(settlement->match, settlement->fromRetry);
     checkUnconfirmedKart_ = false;
     kartRetryBackoffStep_ = 0;
     nextKartRetryMs_ = 0;
@@ -4479,15 +4490,12 @@ void LoftScreen::retryUnconfirmedKartReplayIfNeeded(uint64_t nowMs) {
         checkUnconfirmedKart_ = false;
         return;
     }
-    if (savedMatch.empty() || !savedReplay.isArray() || savedReplay.size() == 0) {
+    if (savedMatch.empty() || !savedReplay.isString() || savedReplay.str().empty()) {
         std::remove(path.c_str());
         checkUnconfirmedKart_ = false;
         return;
     }
-    // Server kart_matches expire after 7200s (2h); discard stale captures past that window.
-    const int64_t savedAtMs = (*capture)["savedAtMs"].asInt(0);
-    const uint64_t wallNowMs = platform::nowMs();
-    if (savedAtMs > 0 && wallNowMs > static_cast<uint64_t>(savedAtMs) + 7200000ULL) {
+    if (isKartCaptureExpired(*capture, currentEpochSec())) {
         XC_LOGI("Kart unconfirmed replay expired locally; discarding match=%.8s", savedMatch.c_str());
         std::remove(path.c_str());
         checkUnconfirmedKart_ = false;
@@ -4504,7 +4512,7 @@ void LoftScreen::retryUnconfirmedKartReplayIfNeeded(uint64_t nowMs) {
     settlement->fromRetry = true;
     try {
         XC_LOGI("Retrying unconfirmed Kart settlement: match=%.8s attempt=%d", savedMatch.c_str(), attempts);
-        std::thread([settlement, writer = std::move(writer), replay = savedReplay, durationSeconds]() mutable {
+        std::thread([settlement, writer = std::move(writer), replay = savedReplay.str(), durationSeconds]() mutable {
             try {
                 auto submission = json::Value::object();
                 submission.set("match", settlement->match);
@@ -4539,18 +4547,28 @@ void LoftScreen::flushUnconfirmedKartReplayBeforeNewCup() {
     if ((*capture)["xuid"].str() != curXuid) return;
     const std::string savedMatch = (*capture)["match"].str();
     const auto& savedReplay = (*capture)["replay"];
-    if (savedMatch.empty() || !savedReplay.isArray() || savedReplay.size() == 0) return;
+    if (savedMatch.empty() || !savedReplay.isString() || savedReplay.str().empty()) {
+        std::remove(path.c_str());
+        checkUnconfirmedKart_ = false;
+        return;
+    }
+    if (isKartCaptureExpired(*capture, currentEpochSec())) {
+        XC_LOGI("Kart unconfirmed replay expired before new cup; discarding match=%.8s", savedMatch.c_str());
+        std::remove(path.c_str());
+        checkUnconfirmedKart_ = false;
+        return;
+    }
     const int durationSeconds = std::max(1, static_cast<int>((*capture)["durationSeconds"].asInt(1)));
 
     auto submission = json::Value::object();
     submission.set("match", savedMatch);
-    submission.set("replay", savedReplay);
+    submission.set("replay", savedReplay.str());
     submission.set("durationSeconds", durationSeconds);
     auto request = json::Value::object();
     request.set("kart", std::move(submission));
     auto reply = writer(std::move(request));
     if (reply.has("kartReward") && reply["xuid"].str() == curXuid) {
-        std::remove(path.c_str());
+        removeKartUnconfirmedIfMatch(savedMatch);
         checkUnconfirmedKart_ = false;
         kartRetryBackoffStep_ = 0;
         nextKartRetryMs_ = 0;
@@ -4559,7 +4577,7 @@ void LoftScreen::flushUnconfirmedKartReplayBeforeNewCup() {
         XC_LOGI("Kart unconfirmed replay settled before new cup: match=%.8s gold=%d", savedMatch.c_str(), gold);
         if (gold > 0 && !reply["goldCredits"].isArray()) pendingGoldCredits_.push_back(gold);
     } else if (isPermanentKartRejectStatus(static_cast<int>(reply["httpStatus"].asInt(0)))) {
-        std::remove(path.c_str());
+        removeKartUnconfirmedIfMatch(savedMatch);
         checkUnconfirmedKart_ = false;
     }
 }
@@ -4602,7 +4620,7 @@ void LoftScreen::awardKartVictoryIfNeeded() {
                         capture.set("seed", static_cast<int64_t>(seed));
                         capture.set("difficulty", static_cast<int>(difficulty));
                         capture.set("replay", submission["replay"]);
-                        capture.set("savedAtMs", static_cast<int64_t>(platform::nowMs()));
+                        capture.set("savedAtSec", currentEpochSec());
                         capture.set("attempts", 1);
                         capture.set("retryable", !isPermanentKartRejectStatus(httpStatus));
                         if (platform::writeFileAtomic(kartUnconfirmedFilePath(), capture.dump())) {

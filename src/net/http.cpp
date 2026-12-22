@@ -869,24 +869,12 @@ Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
             resp.body.resize(static_cast<size_t>(contentLength));
         bodyEnd = contentLength;
     }
-    canKeepAlive = keepAliveAfter(resp.status, http10, resp.header("connection"), bodyEnd, received);
     if (!resp.body.empty()) {
-        const std::string enc = lower(resp.header("content-encoding"));
-        bool isGzip = false;
-        size_t pos = 0;
-        while (pos < enc.size()) {
-            size_t comma = enc.find(',', pos);
-            std::string_view tok = std::string_view(enc).substr(pos, comma == std::string::npos ? enc.size() - pos : comma - pos);
-            while (!tok.empty() && (tok.front() == ' ' || tok.front() == '\t')) tok.remove_prefix(1);
-            while (!tok.empty() && (tok.back() == ' ' || tok.back() == '\t')) tok.remove_suffix(1);
-            if (tok == "gzip" || tok == "x-gzip") {
-                isGzip = true;
-                break;
-            }
-            if (comma == std::string::npos) break;
-            pos = comma + 1;
-        }
-        if (isGzip) {
+        std::string_view enc = resp.header("content-encoding");
+        while (!enc.empty() && (enc.front() == ' ' || enc.front() == '\t')) enc.remove_prefix(1);
+        while (!enc.empty() && (enc.back() == ' ' || enc.back() == '\t')) enc.remove_suffix(1);
+        const std::string encLower = lower(std::string(enc));
+        if (encLower == "gzip" || encLower == "x-gzip") {
             std::string decoded;
             if (!gunzip(resp.body, decoded)) {
                 resp.status = 0;
@@ -894,8 +882,10 @@ Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
                 return finish("malformed gzip body");
             }
             resp.body = std::move(decoded);
+            resp.headers.erase("content-encoding");
         }
     }
+    canKeepAlive = keepAliveAfter(resp.status, http10, resp.header("connection"), bodyEnd, received);
     return finish({});
 }
 
@@ -1038,32 +1028,30 @@ bool gunzip(std::string_view in, std::string& out) {
     constexpr uint32_t kMaxGunzipBytes = 8u << 20;  // 8 MiB safety cap against zip bombs
     if (expectedSize > kMaxGunzipBytes) return false;
 
-    int outLen = 0;
-    char* decoded = stbi_zlib_decode_noheader_malloc(in.data() + pos, static_cast<int>(deflateLen), &outLen);
-    if (!decoded || outLen < 0 || static_cast<uint32_t>(outLen) > kMaxGunzipBytes) {
-        if (decoded) STBI_FREE(decoded);
-        return false;
+    std::string buf;
+    char emptyDummy = 0;
+    char* dest = &emptyDummy;
+    int destCap = 1;
+    if (expectedSize > 0) {
+        buf.resize(expectedSize);
+        dest = buf.data();
+        destCap = static_cast<int>(expectedSize);
     }
-    if (static_cast<uint32_t>(outLen) != expectedSize) {
-        STBI_FREE(decoded);
-        return false;
-    }
+    const int outLen =
+        stbi_zlib_decode_noheader_buffer(dest, destCap, in.data() + pos, static_cast<int>(deflateLen));
+    if (outLen < 0 || static_cast<uint32_t>(outLen) != expectedSize) return false;
 
     uint32_t crc = 0xFFFFFFFFu;
-    for (int i = 0; i < outLen; ++i) {
-        crc ^= static_cast<uint8_t>(decoded[i]);
+    for (uint32_t i = 0; i < expectedSize; ++i) {
+        crc ^= static_cast<uint8_t>(buf[i]);
         for (int b = 0; b < 8; ++b) {
             crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
         }
     }
     crc ^= 0xFFFFFFFFu;
-    if (crc != expectedCrc) {
-        STBI_FREE(decoded);
-        return false;
-    }
+    if (crc != expectedCrc) return false;
 
-    out.assign(decoded, static_cast<size_t>(outLen));
-    STBI_FREE(decoded);
+    out = std::move(buf);
     return true;
 }
 

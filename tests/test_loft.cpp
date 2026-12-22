@@ -38,6 +38,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <limits>
 #include <mutex>
@@ -11234,7 +11235,7 @@ void testKartUnconfirmedReplayRetryAndFlush() {
     const std::string unconfirmedPath = platform::dataDir() + "/kart-unconfirmed.json";
     std::remove(unconfirmedPath.c_str());
 
-    auto makeSnapshot = [](int gold) {
+    auto makeSnapshotFor = [](const std::string& xuid, int gold) {
         auto s = json::parse(R"({
             "xuid":"1001",
             "gold":0,
@@ -11245,26 +11246,22 @@ void testKartUnconfirmedReplayRetryAndFlush() {
             "collection":{},
             "decks":[{"slot":0,"name":"Starter","cards":{"s01_096":5}}]
         })");
+        s->set("xuid", xuid);
         s->set("gold", gold);
         return *s;
     };
+    auto makeSnapshot = [&](int gold) { return makeSnapshotFor("1001", gold); };
 
-    auto writePendingReplay = [&](const std::string& matchId) {
+    const std::string kSampleReplay = "v7:411c0001000a";
+    auto writePendingReplay = [&](const std::string& matchId, int64_t ageSec = 0, const std::string& xuid = "1001") {
         auto cap = json::Value::object();
-        cap.set("xuid", "1001");
+        cap.set("xuid", xuid);
         cap.set("match", matchId);
         cap.set("durationSeconds", 312);
         cap.set("seed", 42);
         cap.set("difficulty", 0);
-        auto replay = json::Value::array();
-        auto step = json::Value::array();
-        step.push(16667);
-        step.push(0);
-        step.push(1);
-        step.push(10);
-        replay.push(std::move(step));
-        cap.set("replay", std::move(replay));
-        cap.set("savedAtMs", static_cast<int64_t>(platform::nowMs()));
+        cap.set("replay", kSampleReplay);
+        cap.set("savedAtSec", static_cast<int64_t>(std::time(nullptr)) - ageSec);
         cap.set("attempts", 1);
         cap.set("retryable", true);
         CHECK(platform::writeFileAtomic(unconfirmedPath, cap.dump()));
@@ -11274,6 +11271,7 @@ void testKartUnconfirmedReplayRetryAndFlush() {
     std::atomic<int> callCount{0};
     std::atomic<bool> allowSuccess{false};
     std::string lastMatchSent;
+    std::string lastReplaySent;
     int lastDurationSent = 0;
     std::mutex reqMu;
 
@@ -11285,6 +11283,7 @@ void testKartUnconfirmedReplayRetryAndFlush() {
             {
                 std::lock_guard<std::mutex> lock(reqMu);
                 lastMatchSent = k["match"].str();
+                lastReplaySent = k["replay"].isString() ? k["replay"].str() : "";
                 lastDurationSent = static_cast<int>(k["durationSeconds"].asInt(0));
             }
             if (!allowSuccess.load(std::memory_order_acquire)) {
@@ -11337,6 +11336,7 @@ void testKartUnconfirmedReplayRetryAndFlush() {
     {
         std::lock_guard<std::mutex> lock(reqMu);
         CHECK(lastMatchSent == "bc5473a3deadbeef0011223344556677");
+        CHECK(lastReplaySent == kSampleReplay);
         CHECK(lastDurationSent == 312);
     }
     CHECK(screen.map().wallet().gold == 104);
@@ -11407,6 +11407,74 @@ void testKartUnconfirmedReplayRetryAndFlush() {
     CHECK(order[1] == "start");
     CHECK(!platform::readFile(unconfirmedPath, removedCheck));
     CHECK(screen.map().wallet().gold == 108);
+
+    // 4) Expired capture (> 7200s wall clock) is discarded locally without making an HTTP call.
+    std::atomic<int> expiredCalls{0};
+    auto expiredWriter = [&](json::Value req) -> json::Value {
+        const auto& k = req["kart"];
+        if (k.has("replay")) {
+            expiredCalls.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (k.has("difficulty")) {
+            auto started = makeSnapshot(108);
+            started.set("kartMatch", "afterexp0011223344556677889900bb");
+            started.set("kartSeed", 888);
+            return started;
+        }
+        return {};
+    };
+    screen.onlineWriter = expiredWriter;
+    screen.kartSettlementWriter = expiredWriter;
+    writePendingReplay("stale2h0001111222233334444555566", 7300);
+    screen.applyOnlineSnapshot(json::Value{});
+    screen.applyOnlineSnapshot(makeSnapshot(108));
+    screen.update(100000);
+    CHECK(expiredCalls.load(std::memory_order_relaxed) == 0);
+    CHECK(!platform::readFile(unconfirmedPath, removedCheck));
+
+    // Expired capture also discarded locally before starting a new cup.
+    writePendingReplay("stale2hflush00112233445566778899", 7300);
+    screen.setMode(loft::LoftScreen::Mode::KartGame);
+    CHECK(screen.kartUi().beginVerifiedCup(loft::kart::KartDifficulty::Cc50) == 888);
+    CHECK(expiredCalls.load(std::memory_order_relaxed) == 0);
+    CHECK(!platform::readFile(unconfirmedPath, removedCheck));
+
+    // 5) Account switch mid-flight during User A's retry: cleans up User A's file,
+    //    does NOT clobber User B's gold/snapshot.
+    std::atomic<bool> releaseUserA{false};
+    std::atomic<bool> enteredUserA{false};
+    auto raceWriter = [&](json::Value req) -> json::Value {
+        if (req["kart"].has("replay")) {
+            enteredUserA.store(true, std::memory_order_release);
+            while (!releaseUserA.load(std::memory_order_acquire)) {
+                platform::sleepMs(5);
+            }
+            auto ok = makeSnapshotFor("1001", 999);
+            ok.set("kartReward", 4);
+            return ok;
+        }
+        return {};
+    };
+    screen.onlineWriter = raceWriter;
+    screen.kartSettlementWriter = raceWriter;
+    writePendingReplay("raceuserA011223344556677889900cc", 0, "1001");
+    screen.applyOnlineSnapshot(json::Value{});
+    screen.applyOnlineSnapshot(makeSnapshotFor("1001", 108));
+    screen.update(110000);
+    for (int i = 0; i < 100 && !enteredUserA.load(std::memory_order_acquire); ++i) {
+        platform::sleepMs(10);
+    }
+    CHECK(enteredUserA.load(std::memory_order_acquire));
+    // Switch to User B while User A's retry is in flight.
+    screen.applyOnlineSnapshot(json::Value{});
+    screen.applyOnlineSnapshot(makeSnapshotFor("2002", 250));
+    releaseUserA.store(true, std::memory_order_release);
+    for (int i = 0; i < 100 && platform::readFile(unconfirmedPath, removedCheck); ++i) {
+        screen.update(110050 + static_cast<uint64_t>(i));
+        platform::sleepMs(10);
+    }
+    CHECK(!platform::readFile(unconfirmedPath, removedCheck));
+    CHECK(screen.map().wallet().gold == 250);
 }
 
 void runLoftTests() {

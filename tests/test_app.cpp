@@ -3592,6 +3592,101 @@ static void testPs4MemoryOptimizations() {
         // Wrong magic / truncated input must fail.
         CHECK(!net::gunzip("not gzip data at all", out));
         CHECK(!net::gunzip(std::string_view(reinterpret_cast<const char*>(gzJson), 12), out));
+
+        // Forged smaller ISIZE (zip-bomb style overflow beyond declared size) must fail.
+        std::string smallIsize(reinterpret_cast<const char*>(gzJson), sizeof(gzJson));
+        smallIsize[smallIsize.size() - 4] = 4;  // claim 4 bytes for a 22-byte payload
+        CHECK(!net::gunzip(smallIsize, out));
+
+        // Oversized ISIZE (> 8 MiB cap) must fail before allocating.
+        std::string hugeIsize(reinterpret_cast<const char*>(gzJson), sizeof(gzJson));
+        hugeIsize[hugeIsize.size() - 1] = static_cast<char>(0x10);  // > 256 MiB
+        CHECK(!net::gunzip(hugeIsize, out));
+    }
+
+    // 6c. Client Loft presence ETag / 304 / delta / edit-invalidation state machine.
+    {
+        auto hasHeader = [](const std::vector<std::pair<std::string, std::string>>& hdrs,
+                            const std::string& k, const std::string& v) {
+            for (const auto& [hk, hv] : hdrs) {
+                if (hk == k && hv == v) return true;
+            }
+            return false;
+        };
+
+        // Initial session request sends Accept-Encoding: gzip and no conditional headers.
+        std::vector<std::pair<std::string, std::string>> h0;
+        app::appendLoftPresenceHeaders(h0, "", "\"p-1\"", "\"s-1\"");
+        CHECK(hasHeader(h0, "Accept-Encoding", "gzip"));
+        CHECK(h0.size() == 1);
+
+        // Full snapshot populates cache & ETags.
+        app::LoftPresenceSyncCache cache;
+        const std::string fullBody =
+            R"({"xuid":"123","token":"tok1","gold":200,"placements":[{"id":"sofa"}],"inventory":{"sofa":1},"collection":{},"decks":[{"slot":0,"name":"Starter","cards":{}}],"avatarConfig":{"bodyType":"male"}})";
+        auto rFull = app::parseLoftPresenceReply("123", "", 200, fullBody, "\"p-1\"", "\"s-1\"", "", "", cache.generation);
+        CHECK(rFull.token == "tok1");
+        CHECK(!rFull.notModified && !rFull.isDelta);
+        CHECK(rFull.snapshot["token"].isNull());
+        CHECK(cache.apply("123", rFull) == app::LoftPresenceSyncCache::Outcome::SnapshotReady);
+        CHECK(cache.etag == "\"p-1\"");
+        CHECK(cache.staticEtag == "\"s-1\"");
+
+        // Subsequent presence request includes If-None-Match + delta + static ETag headers.
+        std::vector<std::pair<std::string, std::string>> h1;
+        app::appendLoftPresenceHeaders(h1, "tok1", cache.etag, cache.staticEtag);
+        CHECK(hasHeader(h1, "Accept-Encoding", "gzip"));
+        CHECK(hasHeader(h1, "If-None-Match", "\"p-1\""));
+        CHECK(hasHeader(h1, "X-PSBox-Presence-Delta", "1"));
+        CHECK(hasHeader(h1, "X-PSBox-Static-ETag", "\"s-1\""));
+
+        // 304 Not Modified preserves snapshot & ETags without re-delivering snapshot.
+        auto r304 = app::parseLoftPresenceReply("123", "tok1", 304, "", "", "", cache.etag, cache.staticEtag, cache.generation);
+        CHECK(r304.notModified);
+        CHECK(r304.etag == "\"p-1\"");
+        CHECK(cache.apply("123", r304) == app::LoftPresenceSyncCache::Outcome::NotModified);
+        CHECK(cache.snapshot["gold"].asInt() == 200);
+
+        // Delta response merges volatile fields onto cached static sections.
+        const std::string deltaBody = R"({"delta":true,"xuid":"123","gold":201,"passiveGoldToday":1})";
+        auto rDelta = app::parseLoftPresenceReply("123", "tok1", 200, deltaBody, "\"p-2\"", "\"s-1\"",
+                                                  cache.etag, cache.staticEtag, cache.generation);
+        CHECK(rDelta.isDelta);
+        CHECK(cache.apply("123", rDelta) == app::LoftPresenceSyncCache::Outcome::SnapshotReady);
+        CHECK(rDelta.snapshot["gold"].asInt() == 201);
+        CHECK(rDelta.snapshot["passiveGoldToday"].asInt() == 1);
+        CHECK(rDelta.snapshot["placements"].size() == 1);
+        CHECK(rDelta.snapshot["avatarConfig"]["bodyType"].str() == "male");
+        CHECK(!rDelta.snapshot.has("delta"));
+        CHECK(cache.etag == "\"p-2\"");
+
+        // Stale in-flight 304 or full response arriving AFTER sendEdit() reset must NOT
+        // restore stale ETags or clobber post-edit state; forces clean refetch.
+        const uint64_t preEditGen = cache.generation;
+        cache.reset();
+        auto stale304 = app::parseLoftPresenceReply("123", "tok1", 304, "", "\"p-2\"", "\"s-1\"",
+                                                    "\"p-2\"", "\"s-1\"", preEditGen);
+        CHECK(cache.apply("123", stale304) == app::LoftPresenceSyncCache::Outcome::NeedRefetch);
+        CHECK(cache.etag.empty());
+        CHECK(cache.staticEtag.empty());
+
+        auto staleFull = app::parseLoftPresenceReply("123", "tok1", 200, fullBody, "\"p-1\"", "\"s-1\"",
+                                                     "", "", preEditGen);
+        CHECK(cache.apply("123", staleFull) == app::LoftPresenceSyncCache::Outcome::NeedRefetch);
+        CHECK(cache.snapshot.isNull());
+
+        // Delta arriving without a matching cached base snapshot requests clean refetch.
+        auto orphanDelta = app::parseLoftPresenceReply("123", "tok1", 200, deltaBody, "\"p-3\"", "\"s-1\"",
+                                                       "", "", cache.generation);
+        CHECK(cache.apply("123", orphanDelta) == app::LoftPresenceSyncCache::Outcome::NeedRefetch);
+
+        // Legacy server (no ETag / no static ETag) works seamlessly.
+        auto legacyFull = app::parseLoftPresenceReply("123", "tok1", 200, fullBody, "", "", "", "", cache.generation);
+        CHECK(cache.apply("123", legacyFull) == app::LoftPresenceSyncCache::Outcome::SnapshotReady);
+        CHECK(cache.etag.empty() && cache.staticEtag.empty());
+        std::vector<std::pair<std::string, std::string>> hLegacy;
+        app::appendLoftPresenceHeaders(hLegacy, "tok1", cache.etag, cache.staticEtag);
+        CHECK(hLegacy.size() == 1 && hasHeader(hLegacy, "Accept-Encoding", "gzip"));
     }
 
     // 7. ImageCache failed-entry cap (>600 404 URLs) and tight-budget pre-decode eviction.

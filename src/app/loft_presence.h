@@ -4,8 +4,10 @@
 #include "util/json.h"
 
 #include <cctype>
+#include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace xc::app {
@@ -146,6 +148,145 @@ inline json::Value buildLoftPresencePayload(const LoftPresenceMeta& meta) {
     }
     return payload;
 }
+
+struct LoftPresenceReply {
+    std::string xuid;
+    std::string sentBearer;
+    std::string token;
+    std::string etag;
+    std::string staticEtag;
+    uint64_t generation = 0;
+    bool notModified = false;
+    bool isDelta = false;
+    json::Value snapshot{};
+};
+
+inline void appendLoftPresenceHeaders(std::vector<std::pair<std::string, std::string>>& headers,
+                                      const std::string& bearer, const std::string& knownEtag,
+                                      const std::string& knownStaticEtag) {
+    headers.emplace_back("Accept-Encoding", "gzip");
+    if (!bearer.empty() && !knownEtag.empty()) {
+        headers.emplace_back("If-None-Match", knownEtag);
+        if (!knownStaticEtag.empty()) {
+            headers.emplace_back("X-PSBox-Presence-Delta", "1");
+            headers.emplace_back("X-PSBox-Static-ETag", knownStaticEtag);
+        }
+    }
+}
+
+inline LoftPresenceReply parseLoftPresenceReply(const std::string& xuid, const std::string& bearer,
+                                                int status, const std::string& bodyText,
+                                                const std::string& respEtag, const std::string& respStaticEtag,
+                                                const std::string& knownEtag, const std::string& knownStaticEtag,
+                                                uint64_t generation = 0) {
+    if (status == 401) {
+        LoftPresenceReply unauth;
+        unauth.xuid = xuid;
+        unauth.sentBearer = bearer;
+        unauth.generation = generation;
+        return unauth;
+    }
+    if (status == 304 && !bearer.empty()) {
+        LoftPresenceReply nm;
+        nm.xuid = xuid;
+        nm.sentBearer = bearer;
+        nm.token = bearer;
+        nm.etag = respEtag.empty() ? knownEtag : respEtag;
+        nm.staticEtag = respStaticEtag.empty() ? knownStaticEtag : respStaticEtag;
+        nm.generation = generation;
+        nm.notModified = true;
+        return nm;
+    }
+    if (status >= 200 && status < 300) {
+        auto body = json::parse(bodyText);
+        if (body && (*body)["delta"].asBool() && (*body)["xuid"].str() == xuid && !bearer.empty()) {
+            LoftPresenceReply dr;
+            dr.xuid = xuid;
+            dr.sentBearer = bearer;
+            dr.token = bearer;
+            dr.etag = respEtag;
+            dr.staticEtag = respStaticEtag.empty() ? knownStaticEtag : respStaticEtag;
+            dr.generation = generation;
+            dr.isDelta = true;
+            dr.snapshot = std::move(*body);
+            return dr;
+        }
+        if (body && (*body)["xuid"].str() == xuid && (*body)["gold"].isNumber() &&
+            (*body)["placements"].isArray() && (*body)["inventory"].isObject() &&
+            (*body)["collection"].isObject() && (*body)["decks"].isArray()) {
+            auto session = bearer.empty() ? (*body)["token"].str() : bearer;
+            body->set("token", {});
+            LoftPresenceReply full;
+            full.xuid = xuid;
+            full.sentBearer = bearer;
+            full.token = std::move(session);
+            full.etag = respEtag;
+            full.staticEtag = respStaticEtag;
+            full.generation = generation;
+            full.snapshot = std::move(*body);
+            return full;
+        }
+    }
+    LoftPresenceReply failed;
+    failed.xuid = xuid;
+    failed.sentBearer = bearer;
+    failed.token = bearer;
+    failed.generation = generation;
+    return failed;
+}
+
+struct LoftPresenceSyncCache {
+    enum class Outcome {
+        Failed,
+        NotModified,
+        SnapshotReady,
+        NeedRefetch,
+    };
+
+    std::string etag;
+    std::string staticEtag;
+    json::Value snapshot{};
+    uint64_t generation = 0;
+
+    void reset() {
+        etag.clear();
+        staticEtag.clear();
+        snapshot = {};
+        ++generation;
+    }
+
+    Outcome apply(const std::string& ownerXuid, LoftPresenceReply& response) {
+        if (response.notModified) {
+            if (response.generation != generation) return Outcome::NeedRefetch;
+            if (!response.etag.empty()) etag = std::move(response.etag);
+            if (!response.staticEtag.empty()) staticEtag = std::move(response.staticEtag);
+            return Outcome::NotModified;
+        }
+        if (response.isDelta) {
+            if (response.generation == generation && !snapshot.isNull() &&
+                snapshot["xuid"].str() == ownerXuid) {
+                for (const auto& [k, v] : response.snapshot.members()) {
+                    if (k == "delta") continue;
+                    snapshot.set(k, v);
+                }
+                etag = std::move(response.etag);
+                if (!response.staticEtag.empty()) staticEtag = std::move(response.staticEtag);
+                response.snapshot = snapshot;
+                return Outcome::SnapshotReady;
+            }
+            reset();
+            return Outcome::NeedRefetch;
+        }
+        if (!response.snapshot.isNull()) {
+            if (response.generation != generation) return Outcome::NeedRefetch;
+            etag = std::move(response.etag);
+            staticEtag = std::move(response.staticEtag);
+            snapshot = response.snapshot;
+            return Outcome::SnapshotReady;
+        }
+        return Outcome::Failed;
+    }
+};
 
 // Blocking signaling request. Call from a worker, never the UI or media threads.
 bool loftRtcAccountReady();
