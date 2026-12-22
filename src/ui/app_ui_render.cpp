@@ -33,7 +33,12 @@ bool AppUi::needsRedraw(uint64_t nowMs) const {
                    screen_ == Screen::Updating ||
                    (screen_ == Screen::Settings && ((tester_ == Tester::SignInCheck && signInCheck_.running) ||
                                                     (tester_ == Tester::NetworkTest && networkTest_.running)));
-    return spinner && nowMs - lastRender_ >= 33;
+#if defined(XC_TARGET_WEBOS)
+    constexpr uint64_t kSpinnerIntervalMs = 66;
+#else
+    constexpr uint64_t kSpinnerIntervalMs = 33;
+#endif
+    return spinner && nowMs - lastRender_ >= kSpinnerIntervalMs;
 }
 
 uint32_t AppUi::targetFrameIntervalMs() const {

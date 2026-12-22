@@ -168,7 +168,19 @@ void Canvas::fillRect(Rect r, Color c, int radius) {
             if (a >= 255) {
                 std::fill_n(&row[b.x], b.w, opaqueVal);
             } else {
-                for (int x = b.x; x < b.x + b.w; ++x) blend(row[x], c, a);
+                const uint32_t s_rb = (c & 0x00FF00FFu) * a + 0x00800080u;
+                const uint32_t s_g = (c & 0x0000FF00u) * a + 0x00008000u;
+                const uint32_t inv = 255 - a;
+                for (int x = b.x; x < b.x + b.w; ++x) {
+                    const uint32_t d = row[x];
+                    if ((d >> 24) == 255) {
+                        const uint32_t rb = ((s_rb + (d & 0x00FF00FFu) * inv) >> 8) & 0x00FF00FFu;
+                        const uint32_t g = ((s_g + (d & 0x0000FF00u) * inv) >> 8) & 0x0000FF00u;
+                        row[x] = 0xFF000000u | rb | g;
+                    } else {
+                        blend(row[x], c, a);
+                    }
+                }
             }
         } else {
             int leftEnd = std::min(b.x + b.w, r.x + radius);
@@ -249,20 +261,44 @@ void Canvas::gradientH(Rect r, Color left, Color right) {
     if (scaleDiv_ > 1) r = toBufRect(r);
     Rect b = intersect(r, bufClip_);
     if (b.w <= 0 || b.h <= 0) return;
-    Color stackCols[2048];
-    std::vector<Color> heapCols;
-    Color* cols = b.w <= 2048 ? stackCols : (heapCols.resize(static_cast<size_t>(b.w)), heapCols.data());
+    struct ColData {
+        uint32_t c;
+        uint32_t a;
+        uint32_t inv;
+        uint32_t s_rb;
+        uint32_t s_g;
+    };
+    ColData stackCols[2048];
+    std::vector<ColData> heapCols;
+    ColData* cols = b.w <= 2048 ? stackCols : (heapCols.resize(static_cast<size_t>(b.w)), heapCols.data());
     for (int x = b.x; x < b.x + b.w; ++x) {
         uint32_t t = r.w > 1 ? static_cast<uint32_t>((x - r.x) * 255 / (r.w - 1)) : 0;
         Color c = 0;
         for (int s = 0; s < 32; s += 8) c |= lerp8((left >> s) & 0xFF, (right >> s) & 0xFF, t) << s;
-        cols[static_cast<size_t>(x - b.x)] = c;
+        const uint32_t a = alphaOf(c);
+        cols[static_cast<size_t>(x - b.x)] = {
+            c, a, 255 - a,
+            (c & 0x00FF00FFu) * a + 0x00800080u,
+            (c & 0x0000FF00u) * a + 0x00008000u,
+        };
     }
     for (int y = b.y; y < b.y + b.h; ++y) {
-        uint32_t* row = &px_[static_cast<size_t>(y) * bufW_];
-        for (int x = b.x; x < b.x + b.w; ++x) {
-            Color c = cols[static_cast<size_t>(x - b.x)];
-            blend(row[x], c, alphaOf(c));
+        uint32_t* row = &px_[static_cast<size_t>(y) * bufW_ + b.x];
+        for (int i = 0; i < b.w; ++i) {
+            const ColData& cd = cols[i];
+            if (cd.a == 0) continue;
+            if (cd.a >= 255) {
+                row[i] = cd.c | 0xFF000000u;
+                continue;
+            }
+            const uint32_t d = row[i];
+            if ((d >> 24) == 255) {
+                const uint32_t rb = ((cd.s_rb + (d & 0x00FF00FFu) * cd.inv) >> 8) & 0x00FF00FFu;
+                const uint32_t g = ((cd.s_g + (d & 0x0000FF00u) * cd.inv) >> 8) & 0x0000FF00u;
+                row[i] = 0xFF000000u | rb | g;
+            } else {
+                blend(row[i], cd.c, cd.a);
+            }
         }
     }
 }

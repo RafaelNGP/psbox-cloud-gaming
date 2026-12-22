@@ -2284,19 +2284,22 @@ bool Core::frame() {
         }
     } else {
         crash::setStep("idle.sleep");
-        // Deadline-aware sleep: wake cleanly near the next frame boundary (capped at 16 ms for input responsiveness)
-        // so 60 FPS minigames like Kart don't overshoot their 16.67 ms budget.
-        uint32_t sleepMsVal = 16u;
+        // Deadline-aware sleep: wake cleanly near the next frame boundary when a
+        // frame budget is still in flight; when truly idle, sleep a full 16 ms
+        // (50 ms unfocused) instead of spinning at 1 ms.
+        uint32_t sleepMsVal = shell::hasFocus() ? 16u : 50u;
         const uint64_t targetIntervalUs = std::min<uint64_t>(
             kMinUiFrameUs, static_cast<uint64_t>(std::max<uint32_t>(1u, g_ui->targetFrameIntervalMs())) * 1000ull);
         if (lastUiPresentUs != 0) {
             const uint64_t nowUs = platform::nowUs();
             const uint64_t elapsedUs = (nowUs >= lastUiPresentUs) ? (nowUs - lastUiPresentUs) : 0ull;
-            if (elapsedUs + 2000ull < targetIntervalUs) {
-                const uint64_t remMs = (targetIntervalUs - elapsedUs - 1000ull) / 1000ull;
-                sleepMsVal = static_cast<uint32_t>(std::clamp<uint64_t>(remMs, 1ull, 16ull));
-            } else {
-                sleepMsVal = 1u;
+            if (elapsedUs < targetIntervalUs) {
+                if (elapsedUs + 2000ull < targetIntervalUs) {
+                    const uint64_t remMs = (targetIntervalUs - elapsedUs - 1000ull) / 1000ull;
+                    sleepMsVal = static_cast<uint32_t>(std::clamp<uint64_t>(remMs, 1ull, 16ull));
+                } else {
+                    sleepMsVal = 1u;
+                }
             }
         }
         platform::sleepMs(sleepMsVal);

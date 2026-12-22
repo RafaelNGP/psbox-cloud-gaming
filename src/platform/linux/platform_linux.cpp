@@ -322,6 +322,8 @@ bool isPS5() { return false; }
 size_t imageCacheBudget() {
 #if defined(__APPLE__) && TARGET_OS_IPHONE
     return 64u << 20;
+#elif defined(XC_TARGET_WEBOS)
+    return 64u << 20;
 #else
     return 160u << 20;
 #endif

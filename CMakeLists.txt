@@ -276,6 +276,8 @@ if(XCLOUD_PS5 OR ANDROID OR APPLE OR WIN32)
 endif()
 # Use the same floating-point operations as the native Kart replay verifier.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_property(SOURCE src/ui/canvas.cpp
+                 APPEND PROPERTY COMPILE_OPTIONS -O3)
     set_property(SOURCE src/loft/minigames/kart/kart_engine.cpp src/loft/minigames/kart/kart_tracks.cpp
                  APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
 endif()

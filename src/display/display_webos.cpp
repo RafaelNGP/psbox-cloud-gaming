@@ -61,6 +61,8 @@ std::atomic<bool> g_streamingMode{false};
 std::atomic<bool> g_uiFullFrame{false};
 std::atomic<int> g_streamAspect{0};
 bool g_directSurfaceCleared = false;
+bool g_uiTexDirectUploaded = false;
+SDL_threadID g_mainThreadId = 0;
 int g_physW = kWidth;
 int g_physH = kHeight;
 
@@ -108,6 +110,7 @@ std::recursive_mutex& frameMutex() { return g_frameMutex; }
 
 bool init(bool) {
     if (g_window) return true;
+    g_mainThreadId = SDL_ThreadID();
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
     SDL_SetHint("SDL_HINT_VIDEO_WEBOS_ENABLE_CURSOR", "1");
     SDL_SetHint(SDL_HINT_WEBOS_ACCESS_POLICY_KEYS_BACK, "true");
@@ -166,8 +169,19 @@ void drawRgba(const uint32_t* pixels, int w, int h) {
     g_back.kind = FrameKind::Rgba;
     g_back.width = w;
     g_back.height = h;
+    if (g_renderer && SDL_ThreadID() == g_mainThreadId) {
+        ensureUiTexture(w, h);
+        if (g_uiTex && SDL_UpdateTexture(g_uiTex, nullptr, pixels, w * 4) == 0) {
+            g_back.rgba.clear();
+            std::lock_guard<std::mutex> pl(g_presentMutex);
+            g_uiTexDirectUploaded = true;
+            return;
+        }
+    }
     const size_t n = static_cast<size_t>(w) * static_cast<size_t>(h);
     g_back.rgba.assign(pixels, pixels + n);
+    std::lock_guard<std::mutex> pl(g_presentMutex);
+    g_uiTexDirectUploaded = false;
 }
 
 bool drawYuv420(const uint8_t* y, const uint8_t* u, const uint8_t* v,
@@ -245,13 +259,17 @@ bool videoSlots(size_t, uint8_t* out[2]) {
 void waitVideoSlot(const uint8_t*) {}
 
 void present() {
+    bool notify = false;
     {
         std::lock_guard<std::recursive_mutex> fl(g_frameMutex);
         std::lock_guard<std::mutex> pl(g_presentMutex);
         std::swap(g_front, g_back);
-        g_hasPending = true;
+        if (!(g_front.kind == FrameKind::DirectVideo && g_directSurfaceCleared && !g_overlay.dirty)) {
+            g_hasPending = true;
+            notify = true;
+        }
     }
-    g_wakeCv.notify_one();
+    if (notify) g_wakeCv.notify_one();
 }
 
 void pump() {
@@ -297,13 +315,17 @@ void pump() {
     SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
     SDL_RenderClear(g_renderer);
 
-    if (g_front.kind == FrameKind::Rgba && !g_front.rgba.empty()) {
-        ensureUiTexture(g_front.width, g_front.height);
-        if (g_uiTex) {
-            if (upload) {
-                SDL_UpdateTexture(g_uiTex, nullptr, g_front.rgba.data(), g_front.width * 4);
-            }
+    if (g_front.kind == FrameKind::Rgba && (g_uiTexDirectUploaded || !g_front.rgba.empty())) {
+        if (g_uiTexDirectUploaded && g_uiTex) {
             SDL_RenderCopy(g_renderer, g_uiTex, nullptr, &full);
+        } else {
+            ensureUiTexture(g_front.width, g_front.height);
+            if (g_uiTex) {
+                if (upload) {
+                    SDL_UpdateTexture(g_uiTex, nullptr, g_front.rgba.data(), g_front.width * 4);
+                }
+                SDL_RenderCopy(g_renderer, g_uiTex, nullptr, &full);
+            }
         }
     } else if (g_front.kind == FrameKind::Yuv420 && !g_front.y.empty()) {
         ensureVideoTexture(g_front.width, g_front.height);
@@ -335,7 +357,7 @@ void pump() {
 void idleWait(uint32_t ms) {
     if (ms == 0) return;
     std::unique_lock<std::mutex> lock(g_presentMutex);
-    g_wakeCv.wait_for(lock, std::chrono::milliseconds(std::min<uint32_t>(ms, 16)),
+    g_wakeCv.wait_for(lock, std::chrono::milliseconds(std::clamp<uint32_t>(ms, 8u, 16u)),
                       [] { return g_hasPending; });
 }
 
@@ -361,7 +383,20 @@ void setSharpness(int) {}
 void setDeband(int) {}
 void setUpscaler(int) {}
 void setStreamAspect(int mode) { g_streamAspect.store(mode); }
-void setStreamingMode(bool active) { g_streamingMode.store(active); }
+void setStreamingMode(bool active) {
+    g_streamingMode.store(active);
+    if (active) {
+        std::lock_guard<std::recursive_mutex> fl(g_frameMutex);
+        std::lock_guard<std::mutex> pl(g_presentMutex);
+        for (FrontFrame* f : {&g_back, &g_front}) {
+            std::vector<uint32_t>().swap(f->rgba);
+            std::vector<uint8_t>().swap(f->y);
+            std::vector<uint8_t>().swap(f->u);
+            std::vector<uint8_t>().swap(f->v);
+        }
+        g_uiTexDirectUploaded = false;
+    }
+}
 void setUiFullFrame(bool full) { g_uiFullFrame.store(full); }
 void physicalSize(int& outW, int& outH) { outW = g_physW; outH = g_physH; }
 void setRestore(bool) {}
