@@ -39,14 +39,16 @@ UiEvent AppUi::takeLoftSupportEvent(std::unique_lock<std::mutex>& lock) {
             return event;
         }
         const auto url = reply["checkoutUrl"].str();
+        const auto ref = reply["reference"].str();
+        const bool isLive = reply["live"].asBool(liveCheckout);
         if (reply["amountMinor"].asInt() == amountMinor &&
             url.starts_with("https://checkout.stripe.com/") && url.find_first_of("\r\n") == std::string::npos &&
             url.find('\0') == std::string::npos) {
             if (consoleCheckout) {
-                loft_->tcgUi().showSupportQr(url, false);
+                loft_->tcgUi().showSupportQr(url, false, ref, isLive);
                 dirty_ = true;
             } else {
-                loft_->tcgUi().showSupportQr(url, true);
+                loft_->tcgUi().showSupportQr(url, true, ref, isLive);
                 dirty_ = true;
                 event.action = Action::OpenUrl;
                 event.url = url;

@@ -2841,13 +2841,19 @@ void LoftScreen::bindOnlineTcgCallbacks() {
     };
     tcgUi_.onRequestSupportRefresh = [this]() {
         if (!onlineAccount_ || !kartSettlementWriter || pendingSupportRefresh_) return;
+        const std::string ref = tcgUi_.supportCheckoutRef();
+        if (ref.empty()) return;
+        const bool isLive = tcgUi_.supportCheckoutIsLive();
         auto sub = std::make_shared<SupportRefreshSubmission>();
         sub->xuid = lastSnapshot_["xuid"].str();
         pendingSupportRefresh_ = sub;
         auto writer = kartSettlementWriter;
-        std::thread([sub, writer]() {
+        std::thread([sub, writer, ref, isLive]() {
+            auto order = json::Value::object();
+            order.set("reference", ref);
+            order.set("live", isLive);
             auto req = json::Value::object();
-            req.set("refreshSnapshot", true);
+            req.set("stripeOrder", std::move(order));
             sub->reply = writer(std::move(req));
             sub->done.store(true, std::memory_order_release);
         }).detach();
@@ -3776,10 +3782,17 @@ void LoftScreen::pollSupportRefresh() {
     if (!pendingSupportRefresh_ || !pendingSupportRefresh_->done.load(std::memory_order_acquire)) return;
     auto sub = std::move(pendingSupportRefresh_);
     if (!onlineAccount_ || sub->reply.isNull()) return;
-    if (!sub->xuid.empty() && sub->reply["xuid"].str() != sub->xuid) return;
-    if (sub->reply.has("gold") && sub->reply["gold"].isNumber()) {
-        applyOnlineSnapshot(sub->reply);
-        tcgUi_.syncExternalGold(displayedGold());
+    if (!sub->xuid.empty() && !sub->reply["xuid"].str().empty() && sub->reply["xuid"].str() != sub->xuid) return;
+    const std::string ref = sub->reply["reference"].str();
+    if (sub->reply["paid"].asBool() && !ref.empty() && ref == tcgUi_.supportCheckoutRef()) {
+        const int credited = static_cast<int>(sub->reply["goldCredited"].asInt(0));
+        if (sub->reply["snapshot"].isObject()) {
+            applyOnlineSnapshot(sub->reply["snapshot"]);
+            tcgUi_.syncExternalGold(displayedGold());
+        }
+        if (credited > 0) {
+            tcgUi_.confirmSupportPayment(credited);
+        }
         secondaryDirty_ = true;
     }
 }
@@ -5303,11 +5316,32 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                             showToast(loftText("No quarto de um amigo você só pode posicionar comidas e bebidas."));
                             break;
                         }
+                        const int effectiveUses = (carryingUsesLeft_ >= 0) ? carryingUsesLeft_ : spec->consumable.maxUses;
+                        if (!loftGuestMap_->canPlaceItem(carryingCatalogId_, carryingTx_, carryingTy_, carryingRot_,
+                                                         loftGuestAvatar_.x(), loftGuestAvatar_.y()).ok) {
+                            showToast(loftText("Espaco ocupado ou invalido!"));
+                            break;
+                        }
+                        if (onlineAccount_ && onlineWriter) {
+                            auto body = json::Value::object();
+                            body.set("item", carryingInventoryKey_);
+                            auto req = json::Value::object();
+                            req.set("giftConsumable", std::move(body));
+                            const json::Value reply = onlineWriter(std::move(req));
+                            if (!reply["ok"].asBool()) {
+                                showToast(loftText("Nao foi possivel transferir o item para o quarto do amigo."));
+                                break;
+                            }
+                            if (reply["snapshot"].isObject()) {
+                                applyOnlineSnapshot(reply["snapshot"]);
+                            }
+                        } else {
+                            map_.addInventory(carryingInventoryKey_, -1);
+                        }
                         if (loftGuestMap_->placeGuestConsumable(carryingCatalogId_, carryingTx_, carryingTy_,
                                                                 carryingRot_, carryingPrimaryColor_,
-                                                                carryingSecondaryColor_, carryingUsesLeft_,
+                                                                carryingSecondaryColor_, effectiveUses,
                                                                 loftGuestAvatar_.x(), loftGuestAvatar_.y())) {
-                            map_.addInventory(carryingInventoryKey_, -1);
                             auto gp = json::Value::object();
                             gp.set("seq", ++guestPlaceSeq_);
                             gp.set("cat", carryingCatalogId_);
@@ -5316,7 +5350,7 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                             gp.set("rot", carryingRot_);
                             gp.set("p", static_cast<int64_t>(carryingPrimaryColor_));
                             gp.set("s", static_cast<int64_t>(carryingSecondaryColor_));
-                            gp.set("uses", carryingUsesLeft_);
+                            gp.set("uses", effectiveUses);
                             pendingGuestPlace_ = std::move(gp);
                             const std::string placedName = loftText(spec->name);
                             carryingActive_ = false;
@@ -5325,8 +5359,7 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                             carryingPrimaryColor_ = 0;
                             carryingSecondaryColor_ = 0;
                             carryingUsesLeft_ = -1;
-                            if (onlineAccount_) queueAsyncLayoutSave();
-                            else saveProfile();
+                            if (!onlineAccount_) saveProfile();
                             showToast(std::string(loftText("Posicionado: ")) + placedName);
                         } else {
                             showToast(loftText("Espaco ocupado ou invalido!"));
@@ -6813,6 +6846,67 @@ void LoftScreen::interactGuestRoom() {
         focusRoomTv(*target);
     } else if (!openRoomGame(target)) {
         const auto* spec = findFurnitureSpec(target->catalogId);
+        if (target->catalogId == "fridge" || target->catalogId == "fridge_slim") {
+            static constexpr const char* kFridgeDrinks[] = {
+                "drink_soda_cola", "drink_soda_orange", "drink_soda_lime", "drink_soda_blue",
+                "drink_juice_orange", "drink_juice_grape", "drink_juice_strawberry", "drink_juice_tropical",
+                "drink_energy_neon", "drink_energy_silver", "drink_energy_volt", "drink_energy_blaze",
+            };
+            const uint32_t seed = static_cast<uint32_t>(platform::nowMs() ^ static_cast<uint64_t>(loftGuestAvatar_.x() * 31.0f));
+            const char* drinkId = kFridgeDrinks[seed % (sizeof(kFridgeDrinks) / sizeof(kFridgeDrinks[0]))];
+            const FurnitureSpec* drinkSpec = findFurnitureSpec(drinkId);
+            const std::string kind = (drinkSpec && !drinkSpec->consumable.kind.empty()) ? drinkSpec->consumable.kind : "soda";
+            const ui::Color color = drinkSpec ? drinkSpec->consumable.color : ui::rgba(56, 189, 248);
+            if (!loftGuestAvatar_.tryHoldConsumable(drinkId, kind, color)) {
+                showToast(loftText("Termine primeiro o que ja esta na sua mao!"));
+                return;
+            }
+            const std::string verb = (drinkSpec && !drinkSpec->consumable.verb.empty())
+                                         ? drinkSpec->consumable.verb
+                                         : loftText(drinkSpec ? drinkSpec->name : "uma bebida gelada");
+            showToast(std::string(loftText("Voce pegou ")) + verb + loftText(" na geladeira!"));
+            return;
+        }
+        if (spec && spec->consumable.enabled) {
+            if (!loftGuestAvatar_.tryHoldConsumable(target->catalogId, spec->consumable.kind, spec->consumable.color)) {
+                showToast(loftText("Termine primeiro o que ja esta na sua mao!"));
+                return;
+            }
+            const std::string uid = target->uid;
+            const std::string cat = target->catalogId;
+            const int tx = target->tx;
+            const int ty = target->ty;
+            int remain = 0;
+            if (PlacedItem* mut = loftGuestMap_->findPlacedByUid(uid)) {
+                if (mut->usesLeft > 0) {
+                    mut->usesLeft -= 1;
+                } else if (mut->usesLeft < 0 && spec->consumable.maxUses > 0) {
+                    mut->usesLeft = spec->consumable.maxUses - 1;
+                }
+                remain = mut->usesLeft;
+                if (remain <= 0) {
+                    auto& items = loftGuestMap_->placedItems();
+                    items.erase(std::remove_if(items.begin(), items.end(),
+                                               [&](const PlacedItem& p) { return p.uid == uid; }),
+                                items.end());
+                    loftGuestMap_->rebuildColliders();
+                }
+            }
+            auto gc = json::Value::object();
+            gc.set("seq", ++guestConsumeSeq_);
+            gc.set("uid", uid);
+            gc.set("cat", cat);
+            gc.set("tx", tx);
+            gc.set("ty", ty);
+            pendingGuestConsume_ = std::move(gc);
+            if (remain > 0) {
+                const std::string verb = spec->consumable.verb.empty() ? loftText(spec->name) : spec->consumable.verb;
+                showToast(std::string(loftText("Voce pegou ")) + verb + "! (" + loftCountText("%1 restante", "%1 restantes", remain) + ")");
+            } else {
+                showToast(std::string(loftText("Voce pegou a ultima porcao de ")) + loftText(spec->name) + "!");
+            }
+            return;
+        }
         if (spec && spec->seatCount > 0) sitInRoom(room, loftGuestAvatar_, *target);
     }
 }
@@ -11729,6 +11823,9 @@ uint32_t LoftScreen::recommendedFrameIntervalMs() const {
     if (mode_ == Mode::DailyWheel &&
         (dailySpinPhase_ == DailySpinPhase::Requesting || dailySpinPhase_ == DailySpinPhase::Spinning)) {
         return 16; // Smooth 60 FPS wheel spin
+    }
+    if (mode_ == Mode::TcgGame && tcgUi_.isBoosterEffectActive()) {
+        return 16; // Smooth 60 FPS booster flip, drag, fling & rarity particles
     }
     if (mode_ == Mode::TcgGame && tcgUi_.supportQrOpen()) {
         return 100; // Smooth pulsing status badge & timely 4s payment confirmation poll

@@ -6376,8 +6376,9 @@ void testTcgM3LobbyBoosterShopDeckBuilderAndAlbum() {
     CHECK(tui.isRevelarTodasVisible()); // Visible ONLY in CardReveal with unrevealed cards!
     tui.render(canvas, fonts, 3.8f);
 
-    // Reveal 1 card -> 4 remain unrevealed -> Revelar Todas still visible
+    // Reveal 1 card via 3D flip animation -> 7 remain unrevealed -> Revelar Todas still visible
     tui.handleInput(accept);
+    tui.update(0.40f);
     CHECK(tui.revealedBoosterCards()[0]);
     CHECK(!tui.revealedBoosterCards()[1]);
     CHECK(tui.isRevelarTodasVisible());
@@ -9070,11 +9071,23 @@ void testLoftStartMenuSupportProject() {
         writeCanvasPpmForTest(canvas, std::string(dumpDir) + "/loft_9_support_modal.ppm");
     }
 
-    // Adjusting amount works (+R$ 5 step -> 1500); Esc/Back exits directly to Explore without TCG lobby/Deck/Album
+    // Natural arrow navigation: Left/Right on bottom row moves focus without mutating custom amount;
+    // Up focuses '+' stepper, Accept increments (+R$ 5 -> 1500); Esc/Back exits directly to Explore.
     {
+        ui::NavInput left{};
+        left.left = true;
+        loft.handleInput(left);
+        CHECK(loft.tcgUi().supportAmountMinor() == 1000); // Arrow navigation never mutates amount!
+
         ui::NavInput right{};
         right.right = true;
-        loft.handleInput(right);
+        loft.handleInput(right); // Back to Continuar
+        ui::NavInput up{};
+        up.up = true;
+        loft.handleInput(up); // Focus '+' stepper
+        ui::NavInput acc{};
+        acc.accept = true;
+        loft.handleInput(acc); // +R$ 5 -> 1500
         CHECK(loft.tcgUi().supportAmountMinor() == 1500);
 
         ui::NavInput back{};
@@ -9112,13 +9125,18 @@ void testLoftStartMenuSupportProject() {
     CHECK(loft.handlePointer(1170, 770, true, 0)); // kSupportConfirm
     CHECK(loft.tcgUi().consumeSupportRequest());
     const int baseGold = loft.map().wallet().gold;
-    loft.tcgUi().showSupportQr("https://checkout.stripe.com/c/pay/cs_test_support", true);
+    loft.tcgUi().showSupportQr("https://checkout.stripe.com/c/pay/cs_test_support", true,
+                               "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", true);
     CHECK(loft.tcgUi().supportQrOpen());
     CHECK(!loft.tcgUi().supportConfirmed());
     loft.render(canvas, 1700);
     CHECK(loft.mode() == loft::LoftScreen::Mode::TcgGame);
-    // Simulate Stripe webhook crediting +1000 Gold arriving via 4s poll
-    loft.tcgUi().syncExternalGold(baseGold + 1000);
+    // Passive Loft Gold (+1) MUST NOT falsely confirm a Stripe donation!
+    loft.tcgUi().syncExternalGold(baseGold + 1);
+    CHECK(!loft.tcgUi().supportConfirmed());
+    // Explicit Stripe order confirmation via /v1/stripe/order confirms with exact goldCredited
+    loft.tcgUi().syncExternalGold(baseGold + 1001);
+    loft.tcgUi().confirmSupportPayment(1000);
     CHECK(loft.tcgUi().supportConfirmed());
     CHECK(loft.tcgUi().supportConfirmedDelta() == 1000);
     loft.render(canvas, 1750);

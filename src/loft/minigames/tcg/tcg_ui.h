@@ -64,10 +64,6 @@ public:
 
     void syncExternalProfile(const TcgProfile& profile) { profile_ = profile; }
     void syncExternalGold(int currentGold) {
-        if (supportQrOpen() && !supportConfirmed_ && currentGold > supportGoldBaseline_) {
-            supportConfirmed_ = true;
-            supportConfirmedDelta_ = currentGold - supportGoldBaseline_;
-        }
         gold_ = currentGold;
     }
     int currentGold() const { return gold_; }
@@ -112,14 +108,28 @@ public:
     bool supportQrOpen() const { return !supportCheckoutUrl_.empty(); }
     bool supportConfirmed() const { return supportConfirmed_; }
     int supportConfirmedDelta() const { return supportConfirmedDelta_; }
-    void showSupportQr(const std::string& url, bool openedInBrowser = false) {
+    const std::string& supportCheckoutRef() const { return supportCheckoutRef_; }
+    bool supportCheckoutIsLive() const { return supportCheckoutLive_; }
+    void showSupportQr(const std::string& url, bool openedInBrowser = false,
+                       const std::string& orderRef = "", bool isLive = true) {
         supportCheckoutUrl_ = url;
+        supportCheckoutRef_ = orderRef;
+        supportCheckoutLive_ = isLive;
         supportOpenedInBrowser_ = openedInBrowser;
-        supportGoldBaseline_ = gold_;
         supportConfirmed_ = false;
         supportConfirmedDelta_ = 0;
         supportPollAccumSec_ = 0.0f;
         supportPollElapsedSec_ = 0.0f;
+    }
+    void confirmSupportPayment(int goldCredited) {
+        if (!supportQrOpen() || goldCredited <= 0) return;
+        supportConfirmed_ = true;
+        supportConfirmedDelta_ = goldCredited;
+    }
+    bool isBoosterEffectActive() const {
+        return screen_ == TcgScreen::BoosterShop &&
+               (isBoosterAnimating() || boosterFlipSec_ >= 0.0f || boosterFlingSec_ >= 0.0f ||
+                boosterDragging_ || !boosterParticles_.empty());
     }
     std::function<void()> onRequestSupportRefresh;
     void showCheckoutUnavailable();
@@ -541,14 +551,16 @@ private:
     bool supportPilotCheckout_ = false;
     bool supportAmountOpen_ = false;
     std::string supportCheckoutUrl_;
+    std::string supportCheckoutRef_;
+    bool supportCheckoutLive_ = true;
     bool supportOpenedInBrowser_ = false;
     bool supportConfirmed_ = false;
     int supportConfirmedDelta_ = 0;
-    int supportGoldBaseline_ = 0;
     float supportPollAccumSec_ = 0.0f;
     float supportPollElapsedSec_ = 0.0f;
     int supportAmountMinor_ = 1000;
     int supportStepIndex_ = 0;
+    int supportFocusItem_ = 1; // 0..3=presets, 4=minus, 5=plus, 6=step, 7=cancel, 8=confirm
     int supportHoverBtn_ = -1; // -1=none, 0=minus, 1=plus, 2=step, 3=cancel, 4=confirm, 10..13=presets
     std::unordered_map<std::string, double> supportFxRates_;
     std::string supportCountryCode_;
@@ -568,13 +580,42 @@ private:
     float menuAnimSec_ = 0.0f;
 
     // Booster Shop state
+    struct BoosterParticle {
+        float x = 0.0f;
+        float y = 0.0f;
+        float vx = 0.0f;
+        float vy = 0.0f;
+        float radius = 4.0f;
+        float age = 0.0f;
+        float maxAge = 1.0f;
+        ui::Color color{};
+        bool star = false;
+    };
     BoosterPhase boosterPhase_ = BoosterPhase::Idle;
     bool boosterReturnToLoft_ = false;
+    bool boosterSummaryShown_ = false;
     int boosterFocusBtn_ = 0; // 0=Abrir 1 Booster, 1=Voltar, 2..4=Vitrine Semanal (slots 0..2)
     int boosterRevealFocusIdx_ = 0;
     float boosterAnimSec_ = 0.0f;
+    float boosterFlipSec_ = -1.0f;
+    bool boosterFlipMidDone_ = false;
+    bool boosterDragging_ = false;
+    int boosterDragStartX_ = 0;
+    float boosterDragDx_ = 0.0f;
+    float boosterFlingSec_ = -1.0f;
+    float boosterFlingStartX_ = 0.0f;
+    int boosterFlingDir_ = 0;
+    int boosterFlingCardIdx_ = -1;
+    bool boosterPendingSummary_ = false;
+    std::vector<BoosterParticle> boosterParticles_;
     std::vector<TcgBoosterPull> lastPack_;
     std::vector<bool> revealedCards_;
+    void resetBoosterRevealEffects();
+    void sortLastPackRarestLast();
+    void startBoosterCardFlip();
+    void finishBoosterCardFlipNow();
+    void startBoosterCardFling(int dir);
+    void spawnBoosterRarityParticles(const TcgBoosterPull& pull);
     int64_t weeklyClockOverrideSec_ = 0;
     bool hasServerWeeklyShop_ = false;
     TcgWeeklyShopState serverWeeklyShop_{};

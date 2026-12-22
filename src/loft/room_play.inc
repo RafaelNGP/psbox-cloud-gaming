@@ -64,6 +64,9 @@ void LoftScreen::resetRoomPlay() {
     pendingGuestPlace_ = {};
     guestPlaceSeq_ = 0;
     guestPlaceAck_.fill(0);
+    pendingGuestConsume_ = {};
+    guestConsumeSeq_ = 0;
+    guestConsumeAck_.fill(0);
     roomPlay_ = {};
     hostHomeFrame_ = {};
     loftGuestTvFrame_ = {};
@@ -83,6 +86,11 @@ std::string LoftScreen::roomMessage(int role) const {
         msg.set("guestPlace", pendingGuestPlace_);
     } else if (role > 0 && guestPlaceAck_[role] > 0) {
         msg.set("guestPlaceAck", guestPlaceAck_[role]);
+    }
+    if (role == 0 && !pendingGuestConsume_.isNull()) {
+        msg.set("guestConsume", pendingGuestConsume_);
+    } else if (role > 0 && guestConsumeAck_[role] > 0) {
+        msg.set("guestConsumeAck", guestConsumeAck_[role]);
     }
     // Older clients require these envelope fields for room updates.
     msg.set("table", "");
@@ -128,6 +136,53 @@ void LoftScreen::receiveRoomMessage(const json::Value& msg, int role) {
     } else if (role == 0 && !pendingGuestPlace_.isNull() &&
                msg["guestPlaceAck"].asInt(0) >= pendingGuestPlace_["seq"].asInt(1)) {
         pendingGuestPlace_ = {};
+    }
+    if (role > 0 && msg["guestConsume"].isObject()) {
+        const auto& gc = msg["guestConsume"];
+        const int64_t cseq = gc["seq"].asInt(0);
+        const std::string targetUid = gc["uid"].str();
+        const std::string targetCat = gc["cat"].str();
+        const int targetTx = static_cast<int>(gc["tx"].asInt(-1));
+        const int targetTy = static_cast<int>(gc["ty"].asInt(-1));
+        if (cseq > guestConsumeAck_[role]) {
+            PlacedItem* mut = !targetUid.empty() ? map_.findPlacedByUid(targetUid) : nullptr;
+            if (!mut && !targetCat.empty() && targetTx >= 0 && targetTy >= 0) {
+                for (auto& p : map_.placedItems()) {
+                    if (p.catalogId == targetCat && p.tx == targetTx && p.ty == targetTy) {
+                        mut = &p;
+                        break;
+                    }
+                }
+            }
+            if (mut) {
+                const FurnitureSpec* spec = findFurnitureSpec(mut->catalogId);
+                if (spec && spec->consumable.enabled) {
+                    if (mut->usesLeft > 0) {
+                        mut->usesLeft -= 1;
+                    } else if (mut->usesLeft < 0 && spec->consumable.maxUses > 0) {
+                        mut->usesLeft = spec->consumable.maxUses - 1;
+                    }
+                    if (mut->usesLeft <= 0) {
+                        if (onlineAccount_) {
+                            pendingConsumedKeys_.push_back(
+                                encodeFurnitureVariantKey(mut->catalogId, mut->primaryColor, mut->secondaryColor));
+                        }
+                        const std::string eraseUid = mut->uid;
+                        auto& items = map_.placedItems();
+                        items.erase(std::remove_if(items.begin(), items.end(),
+                                                   [&](const PlacedItem& p) { return p.uid == eraseUid; }),
+                                    items.end());
+                        map_.rebuildColliders();
+                    }
+                    if (onlineAccount_) queueAsyncLayoutSave();
+                    else saveProfile();
+                }
+            }
+            guestConsumeAck_[role] = cseq;
+        }
+    } else if (role == 0 && !pendingGuestConsume_.isNull() &&
+               msg["guestConsumeAck"].asInt(0) >= pendingGuestConsume_["seq"].asInt(1)) {
+        pendingGuestConsume_ = {};
     }
     if (role > 1) return;
     const auto remote = msg["game"].str();

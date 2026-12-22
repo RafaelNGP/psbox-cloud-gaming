@@ -600,19 +600,21 @@ void PokerUi::drawDialog(ui::Canvas& canvas, const ui::Fonts& fonts) const {
         const ui::Rect box{panel.x + 34, panel.y + 78, panel.w - 68, 122};
         canvas.fillRect(box, ui::rgba(6, 15, 13, 224), 14);
         canvas.strokeRect(box, ui::rgba(225, 179, 91, 130), 1, 14);
-        if (availableCashout > 0) {
-            drawCasinoChipStack(canvas, box.x + 42, box.y + box.h - 26, availableCashout, 32);
-        } else {
-            drawCardSpriteFit(canvas, "poker/chip_black.png", {box.x + 26, box.y + (box.h - 30) / 2, 30, 30}, 190);
-        }
-        const int tx = box.x + 84;
-        const int tw = box.w - 102;
+        const int tx = box.x + 22;
+        const int tw = box.w - 204;
         const std::string availTxt = loftFormatText("Disponíveis (voltam à carteira): $%1", formatChips(availableCashout));
         const std::string potTxt = loftFormatText("Comprometidas no pote: $%1", formatChips(committedInPot));
         const std::string noteTxt = loftText("Apostas All-In continuam elegíveis ao pote.");
         fonts.semibold.drawTruncated(canvas, availTxt, tx, box.y + 16, 20, tw, kEmerald);
         fonts.semibold.drawTruncated(canvas, potTxt, tx, box.y + 50, 20, tw, kGold);
         fonts.semibold.drawTruncated(canvas, noteTxt, tx, box.y + 84, 16, tw, kTextDim);
+        const ui::Rect chipRect{box.x + box.w - 172, box.y + 12, 156, box.h - 24};
+        if (availableCashout > 0) {
+            drawCasinoChipStackInRect(canvas, chipRect, availableCashout, 30);
+        } else {
+            drawCardSpriteFit(canvas, "poker/chip_black.png",
+                              {chipRect.x + (chipRect.w - 32) / 2, chipRect.y + (chipRect.h - 32) / 2, 32, 32}, 190);
+        }
     }
     drawStepperKey(canvas, fonts, pokerDialogButton(w, h, false, stakesExit),
                    loftText(eliminated ? "Assistir" : "Cancelar"), true, !exitSelected_);

@@ -2639,7 +2639,9 @@ void TcgUi::openMainMenu(const TcgProfile& profile,
     menuCarouselFocused_ = false;
     supportRequested_ = false;
     supportCheckoutUrl_.clear();
+    supportCheckoutRef_.clear();
     supportAmountOpen_ = false;
+    supportFocusItem_ = 8;
     supportHoverBtn_ = -1;
     lobbyCarouselIdx_ = 0;
     carouselSlideRemaining_ = 0.0f;
@@ -2685,6 +2687,7 @@ void TcgUi::openSupportOnly(int currentGold, const std::string& playerName) {
     unavailableModalKind_ = 0;
     supportRequested_ = false;
     supportCheckoutUrl_.clear();
+    supportCheckoutRef_.clear();
     supportOpenedInBrowser_ = false;
     supportConfirmed_ = false;
     supportConfirmedDelta_ = 0;
@@ -2693,6 +2696,7 @@ void TcgUi::openSupportOnly(int currentGold, const std::string& playerName) {
     supportAmountOpen_ = true;
     supportAmountMinor_ = supportPilotCheckout_ ? 100 : 1000;
     supportStepIndex_ = 0;
+    supportFocusItem_ = 8;
     supportHoverBtn_ = -1;
     screen_ = TcgScreen::MainMenu;
 }
@@ -3593,7 +3597,9 @@ void TcgUi::openRewardBoosterReveal(const TcgProfile& profile,
     screen_ = TcgScreen::BoosterShop;
     boosterReturnToLoft_ = returnToLoft;
     lastPack_ = pulls;
+    sortLastPackRarestLast();
     revealedCards_.assign(lastPack_.size(), false);
+    resetBoosterRevealEffects();
     boosterPhase_ = BoosterPhase::PackShake;
     zoomMode_ = CardZoomMode::Off;
     hasExplicitZoomCard_ = false;
@@ -3613,6 +3619,7 @@ void TcgUi::openBoosterShopScreen() {
     boosterAnimSec_ = 0.0f;
     lastPack_.clear();
     revealedCards_.clear();
+    resetBoosterRevealEffects();
     noticeText_.clear();
     noticeTimer_ = 0.0f;
 }
@@ -4435,13 +4442,168 @@ bool TcgUi::buyAndOpenOneBooster() {
         lastPack_ = cat.openBoosterPack(profile_, rngState_);
         markProfileDirty();
     }
+    sortLastPackRarestLast();
     revealedCards_.assign(lastPack_.size(), false);
+    resetBoosterRevealEffects();
     boosterPhase_ = BoosterPhase::PackShake;
     zoomMode_ = CardZoomMode::Off;
     boosterAnimSec_ = 0.0f;
     boosterFocusBtn_ = 0;
     boosterRevealFocusIdx_ = 0;
     return true;
+}
+
+void TcgUi::resetBoosterRevealEffects() {
+    boosterSummaryShown_ = false;
+    boosterFlipSec_ = -1.0f;
+    boosterFlipMidDone_ = false;
+    boosterDragging_ = false;
+    boosterDragStartX_ = 0;
+    boosterDragDx_ = 0.0f;
+    boosterFlingSec_ = -1.0f;
+    boosterFlingStartX_ = 0.0f;
+    boosterFlingDir_ = 0;
+    boosterFlingCardIdx_ = -1;
+    boosterPendingSummary_ = false;
+    boosterParticles_.clear();
+}
+
+void TcgUi::sortLastPackRarestLast() {
+    const auto& cat = TcgCatalog::shared();
+    std::stable_sort(lastPack_.begin(), lastPack_.end(), [&](const TcgBoosterPull& a, const TcgBoosterPull& b) {
+        const TcgCardDef* da = cat.findCard(a.cardId);
+        const TcgCardDef* db = cat.findCard(b.cardId);
+        const int aBasic = (da && da->isBasicEnergy()) ? 0 : 1;
+        const int bBasic = (db && db->isBasicEnergy()) ? 0 : 1;
+        if (aBasic != bBasic) return aBasic < bBasic;
+        if (a.rarity != b.rarity) return static_cast<int>(a.rarity) < static_cast<int>(b.rarity);
+        if (a.fullArt != b.fullArt) return !a.fullArt && b.fullArt;
+        if (a.foil != b.foil) return !a.foil && b.foil;
+        return false;
+    });
+}
+
+void TcgUi::spawnBoosterRarityParticles(const TcgBoosterPull& pull) {
+    if (pull.rarity < TcgRarity::Rare && !pull.fullArt) return;
+    const ui::Rect hero = BoosterLayout::heroCardRect();
+    const float cx = static_cast<float>(hero.x + hero.w / 2);
+    const float cy = static_cast<float>(hero.y + hero.h / 2);
+    const bool isLeg = (pull.rarity >= TcgRarity::Legendary) || pull.fullArt;
+    const bool isEpic = !isLeg && (pull.rarity == TcgRarity::Epic);
+    const int count = isLeg ? 68 : (isEpic ? 46 : 32);
+
+    const ui::Color palRare[3] = {ui::rgba(56, 189, 248), ui::rgba(125, 211, 252), ui::rgba(224, 242, 254)};
+    const ui::Color palEpic[3] = {ui::rgba(192, 132, 252), ui::rgba(232, 121, 249), ui::rgba(245, 208, 254)};
+    const ui::Color palLeg[3]  = {ui::rgba(250, 204, 21), ui::rgba(253, 224, 71), ui::rgba(255, 251, 235)};
+    const ui::Color* pal = isLeg ? palLeg : (isEpic ? palEpic : palRare);
+
+    uint32_t s = static_cast<uint32_t>(rngState_ ^ (static_cast<uint64_t>(boosterRevealFocusIdx_ + 1) * 2654435761u));
+    auto nextF = [&]() -> float {
+        s = s * 1664525u + 1013904223u;
+        return static_cast<float>((s >> 8) & 0xFFFFu) / 65535.0f;
+    };
+
+    boosterParticles_.clear();
+    boosterParticles_.reserve(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        const float angle = (static_cast<float>(i) / static_cast<float>(count)) * 6.2831853f + (nextF() - 0.5f) * 0.25f;
+        const float edgeT = nextF();
+        float px = cx;
+        float py = cy;
+        if (edgeT < 0.25f) {
+            px = static_cast<float>(hero.x) + nextF() * static_cast<float>(hero.w);
+            py = static_cast<float>(hero.y);
+        } else if (edgeT < 0.50f) {
+            px = static_cast<float>(hero.x) + nextF() * static_cast<float>(hero.w);
+            py = static_cast<float>(hero.y + hero.h);
+        } else if (edgeT < 0.75f) {
+            px = static_cast<float>(hero.x);
+            py = static_cast<float>(hero.y) + nextF() * static_cast<float>(hero.h);
+        } else {
+            px = static_cast<float>(hero.x + hero.w);
+            py = static_cast<float>(hero.y) + nextF() * static_cast<float>(hero.h);
+        }
+        const float dirX = px - cx;
+        const float dirY = py - cy;
+        const float len = std::max(1.0f, std::hypot(dirX, dirY));
+        const float spd = (isLeg ? 155.0f : (isEpic ? 120.0f : 90.0f)) + nextF() * (isLeg ? 210.0f : 140.0f);
+        BoosterParticle p{};
+        p.x = px;
+        p.y = py;
+        p.vx = (dirX / len) * spd + std::cos(angle) * 35.0f;
+        p.vy = (dirY / len) * spd - 35.0f + std::sin(angle) * 35.0f;
+        p.radius = (isLeg ? 4.5f : 3.5f) + nextF() * (isLeg ? 5.0f : 3.5f);
+        p.age = 0.0f;
+        p.maxAge = (isLeg ? 1.15f : (isEpic ? 0.95f : 0.80f)) + nextF() * 0.55f;
+        p.color = pal[i % 3];
+        p.star = (i % 2 == 0) || isLeg;
+        boosterParticles_.push_back(p);
+    }
+    rngState_ ^= s;
+}
+
+void TcgUi::startBoosterCardFlip() {
+    const int n = static_cast<int>(lastPack_.size());
+    if (n <= 0 || boosterSummaryShown_ || boosterFlingSec_ >= 0.0f) return;
+    const int f = std::clamp(boosterRevealFocusIdx_, 0, n - 1);
+    if (static_cast<size_t>(f) >= revealedCards_.size() || revealedCards_[static_cast<size_t>(f)]) return;
+    if (boosterFlipSec_ >= 0.0f) {
+        finishBoosterCardFlipNow();
+        return;
+    }
+    boosterFlipSec_ = 0.0f;
+    boosterFlipMidDone_ = false;
+    boosterDragging_ = false;
+    boosterDragDx_ = 0.0f;
+    pendingAudio_.draw = true;
+}
+
+void TcgUi::finishBoosterCardFlipNow() {
+    const int n = static_cast<int>(lastPack_.size());
+    if (n <= 0) {
+        boosterFlipSec_ = -1.0f;
+        boosterFlipMidDone_ = false;
+        return;
+    }
+    const int f = std::clamp(boosterRevealFocusIdx_, 0, n - 1);
+    if (static_cast<size_t>(f) < revealedCards_.size() && !revealedCards_[static_cast<size_t>(f)]) {
+        revealedCards_[static_cast<size_t>(f)] = true;
+        spawnBoosterRarityParticles(lastPack_[static_cast<size_t>(f)]);
+    }
+    boosterFlipSec_ = -1.0f;
+    boosterFlipMidDone_ = false;
+}
+
+void TcgUi::startBoosterCardFling(int dir) {
+    const int n = static_cast<int>(lastPack_.size());
+    if (n <= 0 || boosterSummaryShown_) return;
+    if (boosterFlipSec_ >= 0.0f) finishBoosterCardFlipNow();
+    const int f = std::clamp(boosterRevealFocusIdx_, 0, n - 1);
+    if (static_cast<size_t>(f) >= revealedCards_.size() || !revealedCards_[static_cast<size_t>(f)]) return;
+
+    boosterFlingCardIdx_ = f;
+    boosterFlingStartX_ = boosterDragDx_;
+    boosterFlingDir_ = (dir < 0) ? -1 : 1;
+    boosterFlingSec_ = 0.0f;
+    boosterDragging_ = false;
+    boosterDragDx_ = 0.0f;
+    pendingAudio_.draw = true;
+
+    // Find next unrevealed card; if none remain, transition to summary once fling finishes!
+    int nextIdx = -1;
+    for (int step = 1; step < n; ++step) {
+        const int cand = (f + step) % n;
+        if (!revealedCards_[static_cast<size_t>(cand)]) {
+            nextIdx = cand;
+            break;
+        }
+    }
+    if (nextIdx >= 0) {
+        boosterRevealFocusIdx_ = nextIdx;
+        boosterPendingSummary_ = false;
+    } else {
+        boosterPendingSummary_ = true;
+    }
 }
 
 TcgWeeklyShopState TcgUi::currentWeeklyShop() const {
@@ -4512,13 +4674,22 @@ void TcgUi::revealAllBoosterCards() {
     for (size_t i = 0; i < revealedCards_.size(); ++i) {
         revealedCards_[i] = true;
     }
+    boosterFlipSec_ = -1.0f;
+    boosterFlipMidDone_ = false;
+    boosterDragging_ = false;
+    boosterDragDx_ = 0.0f;
+    boosterFlingSec_ = -1.0f;
+    boosterFlingCardIdx_ = -1;
+    boosterPendingSummary_ = false;
+    boosterParticles_.clear();
+    boosterSummaryShown_ = true;
 }
 
 bool TcgUi::isRevelarTodasVisible() const {
     if (screen_ != TcgScreen::BoosterShop || boosterPhase_ != BoosterPhase::CardReveal) {
         return false;
     }
-    return std::any_of(revealedCards_.begin(), revealedCards_.end(), [](bool b) { return !b; });
+    return !boosterSummaryShown_;
 }
 
 bool TcgUi::consumeExitRequest() {
@@ -4593,6 +4764,7 @@ void TcgUi::activateCarouselSlide(int slideIdx) {
         supportAmountOpen_ = true;
         supportAmountMinor_ = supportPilotCheckout_ ? 100 : 1000;
         supportStepIndex_ = 0;
+        supportFocusItem_ = 8;
         supportHoverBtn_ = -1;
         return;
     }
@@ -4816,6 +4988,52 @@ void TcgUi::update(float dtSeconds) {
             boosterAnimSec_ = 0.0f;
             boosterPhase_ = BoosterPhase::CardReveal;
             boosterRevealFocusIdx_ = 0;
+        }
+    }
+
+    if (screen_ == TcgScreen::BoosterShop && boosterPhase_ == BoosterPhase::CardReveal) {
+        constexpr float kBoosterFlipSec = 0.34f;
+        constexpr float kBoosterFlingSec = 0.24f;
+        if (boosterFlipSec_ >= 0.0f) {
+            boosterFlipSec_ += dtSeconds;
+            if (!boosterFlipMidDone_ && boosterFlipSec_ >= kBoosterFlipSec * 0.5f) {
+                boosterFlipMidDone_ = true;
+                const int n = static_cast<int>(lastPack_.size());
+                const int f = n > 0 ? std::clamp(boosterRevealFocusIdx_, 0, n - 1) : -1;
+                if (f >= 0 && static_cast<size_t>(f) < revealedCards_.size()) {
+                    revealedCards_[static_cast<size_t>(f)] = true;
+                    spawnBoosterRarityParticles(lastPack_[static_cast<size_t>(f)]);
+                }
+            }
+            if (boosterFlipSec_ >= kBoosterFlipSec) {
+                boosterFlipSec_ = -1.0f;
+                boosterFlipMidDone_ = false;
+            }
+        }
+        if (boosterFlingSec_ >= 0.0f) {
+            boosterFlingSec_ += dtSeconds;
+            if (boosterFlingSec_ >= kBoosterFlingSec) {
+                boosterFlingSec_ = -1.0f;
+                boosterFlingCardIdx_ = -1;
+                if (boosterPendingSummary_) {
+                    boosterPendingSummary_ = false;
+                    boosterSummaryShown_ = true;
+                    boosterParticles_.clear();
+                }
+            }
+        }
+        if (!boosterParticles_.empty()) {
+            for (auto& p : boosterParticles_) {
+                p.age += dtSeconds;
+                p.x += p.vx * dtSeconds;
+                p.y += p.vy * dtSeconds;
+                p.vx *= std::max(0.0f, 1.0f - dtSeconds * 2.2f);
+                p.vy = p.vy * std::max(0.0f, 1.0f - dtSeconds * 1.8f) + 42.0f * dtSeconds;
+            }
+            boosterParticles_.erase(
+                std::remove_if(boosterParticles_.begin(), boosterParticles_.end(),
+                               [](const BoosterParticle& p) { return p.age >= p.maxAge; }),
+                boosterParticles_.end());
         }
     }
 
@@ -5134,6 +5352,20 @@ void TcgUi::handlePointerUp(int x, int y) {
     touchHoldSec_ = 0.0f;
     albumSellPointerHeld_ = false;
     if (!albumSellKeyHeld_) albumSellHoldSec_ = 0.0f;
+    if (boosterDragging_) {
+        if (x >= 0) {
+            boosterDragDx_ = static_cast<float>(x - boosterDragStartX_);
+        }
+        boosterDragging_ = false;
+        if (std::abs(boosterDragDx_) >= 75.0f) {
+            startBoosterCardFling(boosterDragDx_ < 0.0f ? -1 : 1);
+        } else if (std::abs(boosterDragDx_) < 18.0f) {
+            startBoosterCardFling(1);
+        } else {
+            boosterDragDx_ = 0.0f;
+        }
+        return;
+    }
     if (touchHoldTriggered_) {
         touchHoldTriggered_ = false;
         dragAttackerSlot_ = -1;
@@ -5844,6 +6076,7 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
     if (supportQrOpen()) {
         if (nav.back || nav.esc || nav.accept) {
             supportCheckoutUrl_.clear();
+            supportCheckoutRef_.clear();
             supportOpenedInBrowser_ = false;
             supportConfirmed_ = false;
             if (supportOnly_) exitRequested_ = true;
@@ -5876,15 +6109,74 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                     supportAmountOpen_ = false;
                     supportHoverBtn_ = -1;
                     if (supportOnly_) exitRequested_ = true;
-                } else if (!supportPilotCheckout_ && nav.up) supportStepIndex_ = (supportStepIndex_ + 1) % kSupportSteps.size();
-                else if (!supportPilotCheckout_ && nav.down) supportStepIndex_ = (supportStepIndex_ + kSupportSteps.size() - 1) % kSupportSteps.size();
-                else if (!supportPilotCheckout_ && (nav.left || nav.right)) {
-                    const int delta = kSupportSteps[supportStepIndex_] * (nav.right ? 1 : -1);
-                    supportAmountMinor_ = std::clamp(supportAmountMinor_ + delta, 100, 100000);
-                } else if (nav.accept && supportCheckoutEnabled_ && gold_ >= 0) {
-                    supportAmountOpen_ = false;
+                } else if (supportPilotCheckout_) {
+                    if (nav.left || nav.right) {
+                        supportFocusItem_ = (supportFocusItem_ == 7) ? 8 : 7;
+                    } else if (nav.accept) {
+                        if (supportFocusItem_ == 7) {
+                            supportAmountOpen_ = false;
+                            supportHoverBtn_ = -1;
+                            if (supportOnly_) exitRequested_ = true;
+                        } else if (supportCheckoutEnabled_ && gold_ >= 0) {
+                            supportAmountOpen_ = false;
+                            supportHoverBtn_ = -1;
+                            supportRequested_ = true;
+                        }
+                    }
+                } else {
                     supportHoverBtn_ = -1;
-                    supportRequested_ = true;
+                    if (nav.left) {
+                        if (supportFocusItem_ >= 0 && supportFocusItem_ <= 3) {
+                            supportFocusItem_ = (supportFocusItem_ + 3) % 4;
+                        } else if (supportFocusItem_ >= 4 && supportFocusItem_ <= 6) {
+                            supportFocusItem_ = (supportFocusItem_ == 4) ? 6 : (supportFocusItem_ - 1);
+                        } else {
+                            supportFocusItem_ = (supportFocusItem_ == 7) ? 8 : 7;
+                        }
+                    } else if (nav.right) {
+                        if (supportFocusItem_ >= 0 && supportFocusItem_ <= 3) {
+                            supportFocusItem_ = (supportFocusItem_ + 1) % 4;
+                        } else if (supportFocusItem_ >= 4 && supportFocusItem_ <= 6) {
+                            supportFocusItem_ = (supportFocusItem_ == 6) ? 4 : (supportFocusItem_ + 1);
+                        } else {
+                            supportFocusItem_ = (supportFocusItem_ == 7) ? 8 : 7;
+                        }
+                    } else if (nav.down) {
+                        if (supportFocusItem_ <= 3) {
+                            supportFocusItem_ = (supportFocusItem_ <= 1) ? 4 : (supportFocusItem_ == 2 ? 5 : 6);
+                        } else if (supportFocusItem_ <= 6) {
+                            supportFocusItem_ = (supportFocusItem_ == 4) ? 7 : 8;
+                        } else {
+                            supportFocusItem_ = (supportFocusItem_ == 7) ? 0 : 1;
+                        }
+                    } else if (nav.up) {
+                        if (supportFocusItem_ <= 3) {
+                            supportFocusItem_ = (supportFocusItem_ <= 1) ? 7 : 8;
+                        } else if (supportFocusItem_ <= 6) {
+                            supportFocusItem_ = (supportFocusItem_ == 4) ? 0 : (supportFocusItem_ == 5 ? 2 : 3);
+                        } else {
+                            supportFocusItem_ = (supportFocusItem_ == 7) ? 4 : 5;
+                        }
+                    } else if (nav.accept) {
+                        if (supportFocusItem_ >= 0 && supportFocusItem_ <= 3) {
+                            supportAmountMinor_ = kSupportPresetCents[static_cast<size_t>(supportFocusItem_)];
+                            supportFocusItem_ = 8;
+                        } else if (supportFocusItem_ == 4) {
+                            supportAmountMinor_ = std::clamp(supportAmountMinor_ - kSupportSteps[supportStepIndex_], 100, 100000);
+                        } else if (supportFocusItem_ == 5) {
+                            supportAmountMinor_ = std::clamp(supportAmountMinor_ + kSupportSteps[supportStepIndex_], 100, 100000);
+                        } else if (supportFocusItem_ == 6) {
+                            supportStepIndex_ = (supportStepIndex_ + 1) % kSupportSteps.size();
+                        } else if (supportFocusItem_ == 7) {
+                            supportAmountOpen_ = false;
+                            supportHoverBtn_ = -1;
+                            if (supportOnly_) exitRequested_ = true;
+                        } else if (supportFocusItem_ == 8 && supportCheckoutEnabled_ && gold_ >= 0) {
+                            supportAmountOpen_ = false;
+                            supportHoverBtn_ = -1;
+                            supportRequested_ = true;
+                        }
+                    }
                 }
                 break;
             }
@@ -6299,26 +6591,20 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                     else screen_ = TcgScreen::MainMenu;
                 }
             } else if (boosterPhase_ == BoosterPhase::CardReveal) {
-                const bool allRevealed = std::all_of(revealedCards_.begin(), revealedCards_.end(), [](bool b) { return b; });
                 const int n = static_cast<int>(revealedCards_.size());
                 if (nav.r3) {
                     tryCycleOrOpenZoom();
-                } else if (nav.triangle && !allRevealed) {
+                } else if (nav.triangle && !boosterSummaryShown_) {
                     revealAllBoosterCards();
                 } else if (nav.accept) {
-                    if (!allRevealed && n > 0) {
+                    if (!boosterSummaryShown_ && n > 0) {
                         const int f = std::clamp(boosterRevealFocusIdx_, 0, n - 1);
-                        if (!revealedCards_[static_cast<size_t>(f)]) {
-                            revealedCards_[static_cast<size_t>(f)] = true;
+                        if (boosterFlipSec_ >= 0.0f) {
+                            finishBoosterCardFlipNow();
+                        } else if (!revealedCards_[static_cast<size_t>(f)]) {
+                            startBoosterCardFlip();
                         } else {
-                            // Advance to the next unrevealed card face-down (building suspense to the 8th Hit slot!)
-                            for (int step = 1; step <= n; ++step) {
-                                const int nextIdx = (f + step) % n;
-                                if (!revealedCards_[static_cast<size_t>(nextIdx)]) {
-                                    boosterRevealFocusIdx_ = nextIdx;
-                                    break;
-                                }
-                            }
+                            startBoosterCardFling(1);
                         }
                     } else if (boosterReturnToLoft_) {
                         boosterPhase_ = BoosterPhase::Idle;
@@ -6331,11 +6617,18 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                             screen_ = TcgScreen::MainMenu;
                         }
                     }
-                } else if (!allRevealed && n > 0 && (nav.left || nav.right)) {
-                    boosterRevealFocusIdx_ = (boosterRevealFocusIdx_ + (nav.right ? 1 : n - 1)) % n;
-                } else if (allRevealed && n > 0 && (nav.up || nav.down)) {
+                } else if (!boosterSummaryShown_ && n > 0 && (nav.left || nav.right)) {
+                    const int f = std::clamp(boosterRevealFocusIdx_, 0, n - 1);
+                    if (boosterFlipSec_ >= 0.0f) {
+                        finishBoosterCardFlipNow();
+                    } else if (revealedCards_[static_cast<size_t>(f)]) {
+                        startBoosterCardFling(nav.left ? -1 : 1);
+                    } else {
+                        boosterRevealFocusIdx_ = (boosterRevealFocusIdx_ + (nav.right ? 1 : n - 1)) % n;
+                    }
+                } else if (boosterSummaryShown_ && n > 0 && (nav.up || nav.down)) {
                     boosterRevealFocusIdx_ = (boosterRevealFocusIdx_ + (nav.down ? 1 : n - 1)) % n;
-                } else if (allRevealed && !boosterReturnToLoft_ && (nav.left || nav.right)) {
+                } else if (boosterSummaryShown_ && !boosterReturnToLoft_ && (nav.left || nav.right)) {
                     boosterFocusBtn_ = 1 - boosterFocusBtn_;
                 } else if (nav.back || nav.esc) {
                     boosterPhase_ = BoosterPhase::Idle;
@@ -7590,6 +7883,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
         const ui::Rect closeBtn = supportConfirmed_ ? kSupportConfirmedClose : kSupportQrClose;
         if (clicked && (ptIn(x, y, closeBtn) || !ptIn(x, y, kSupportQrPanel))) {
             supportCheckoutUrl_.clear();
+            supportCheckoutRef_.clear();
             supportOpenedInBrowser_ = false;
             supportConfirmed_ = false;
             if (supportOnly_) exitRequested_ = true;
@@ -7982,19 +8276,23 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
                 return prev != graveyardPickerFocusIdx_;
             }
         }
+        if (screen_ == TcgScreen::BoosterShop && boosterPhase_ == BoosterPhase::CardReveal && boosterDragging_) {
+            boosterDragDx_ = static_cast<float>(x - boosterDragStartX_);
+            return true;
+        }
         if (screen_ == TcgScreen::MainMenu && supportAmountOpen_) {
             const int prevHover = supportHoverBtn_;
             supportHoverBtn_ = -1;
             if (!supportPilotCheckout_) {
                 for (int i = 0; i < 4; ++i) {
-                    if (ptIn(x, y, supportPresetRect(i))) { supportHoverBtn_ = 10 + i; break; }
+                    if (ptIn(x, y, supportPresetRect(i))) { supportHoverBtn_ = 10 + i; supportFocusItem_ = i; break; }
                 }
-                if (supportHoverBtn_ < 0 && ptIn(x, y, kSupportMinus)) supportHoverBtn_ = 0;
-                else if (supportHoverBtn_ < 0 && ptIn(x, y, kSupportPlus)) supportHoverBtn_ = 1;
-                else if (supportHoverBtn_ < 0 && ptIn(x, y, kSupportStep)) supportHoverBtn_ = 2;
+                if (supportHoverBtn_ < 0 && ptIn(x, y, kSupportMinus)) { supportHoverBtn_ = 0; supportFocusItem_ = 4; }
+                else if (supportHoverBtn_ < 0 && ptIn(x, y, kSupportPlus)) { supportHoverBtn_ = 1; supportFocusItem_ = 5; }
+                else if (supportHoverBtn_ < 0 && ptIn(x, y, kSupportStep)) { supportHoverBtn_ = 2; supportFocusItem_ = 6; }
             }
-            if (supportHoverBtn_ < 0 && ptIn(x, y, kSupportCancel)) supportHoverBtn_ = 3;
-            else if (supportHoverBtn_ < 0 && ptIn(x, y, kSupportConfirm)) supportHoverBtn_ = 4;
+            if (supportHoverBtn_ < 0 && ptIn(x, y, kSupportCancel)) { supportHoverBtn_ = 3; supportFocusItem_ = 7; }
+            else if (supportHoverBtn_ < 0 && ptIn(x, y, kSupportConfirm)) { supportHoverBtn_ = 4; supportFocusItem_ = 8; }
             return prevHover != supportHoverBtn_;
         }
         const DuelHoverKind prevKind = duelHoverKind_;
@@ -8231,16 +8529,20 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
                         if (ptIn(x, y, supportPresetRect(i))) {
                             supportAmountMinor_ = kSupportPresetCents[static_cast<size_t>(i)];
                             supportHoverBtn_ = 10 + i;
+                            supportFocusItem_ = i;
                             return true;
                         }
                     }
                     if (ptIn(x, y, kSupportMinus) || ptIn(x, y, kSupportPlus)) {
-                        const int delta = kSupportSteps[supportStepIndex_] * (ptIn(x, y, kSupportPlus) ? 1 : -1);
+                        const bool isPlus = ptIn(x, y, kSupportPlus);
+                        const int delta = kSupportSteps[supportStepIndex_] * (isPlus ? 1 : -1);
                         supportAmountMinor_ = std::clamp(supportAmountMinor_ + delta, 100, 100000);
+                        supportFocusItem_ = isPlus ? 5 : 4;
                         return true;
                     }
                     if (ptIn(x, y, kSupportStep)) {
                         supportStepIndex_ = (supportStepIndex_ + 1) % kSupportSteps.size();
+                        supportFocusItem_ = 6;
                         return true;
                     }
                 }
@@ -8504,28 +8806,29 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
                 return true;
             } else if (boosterPhase_ == BoosterPhase::CardReveal) {
                 const int n = static_cast<int>(lastPack_.size());
-                const bool allRev = std::all_of(revealedCards_.begin(), revealedCards_.end(), [](bool b) { return b; });
-                if (!allRev) {
+                if (!boosterSummaryShown_) {
                     // Clicking top progress pips jumps straight to that card
                     for (int i = 0; i < n; ++i) {
                         if (ptIn(x, y, BoosterLayout::progressPipRect(i, n))) {
                             boosterRevealFocusIdx_ = i;
+                            boosterDragging_ = false;
+                            boosterDragDx_ = 0.0f;
+                            boosterFlipSec_ = -1.0f;
+                            boosterFlipMidDone_ = false;
                             return true;
                         }
                     }
-                    // Clicking the hero card flips it, or advances to the next unrevealed card
+                    // Clicking the hero card flips it (face-down) or starts a left/right drag swipe (face-up)
                     if (ptIn(x, y, BoosterLayout::heroCardRect()) && n > 0) {
                         const int f = std::clamp(boosterRevealFocusIdx_, 0, n - 1);
-                        if (!revealedCards_[static_cast<size_t>(f)]) {
-                            revealedCards_[static_cast<size_t>(f)] = true;
+                        if (boosterFlipSec_ >= 0.0f) {
+                            finishBoosterCardFlipNow();
+                        } else if (!revealedCards_[static_cast<size_t>(f)]) {
+                            startBoosterCardFlip();
                         } else {
-                            for (int step = 1; step <= n; ++step) {
-                                const int nextIdx = (f + step) % n;
-                                if (!revealedCards_[static_cast<size_t>(nextIdx)]) {
-                                    boosterRevealFocusIdx_ = nextIdx;
-                                    break;
-                                }
-                            }
+                            boosterDragging_ = true;
+                            boosterDragStartX_ = x;
+                            boosterDragDx_ = 0.0f;
                         }
                         return true;
                     }
@@ -10514,7 +10817,7 @@ void TcgUi::renderSupportOverlays(ui::Canvas& canvas, const ui::Fonts& fonts) co
             }
             const char* thx = tcgText("Obrigado pelo seu apoio!");
             fonts.bold.draw(canvas, thx, qcx - fonts.bold.measure(thx, 42) / 2, qrPanel.y + 248, 42, kGold);
-            const std::string creditTxt = "+" + fmtDots(std::max(supportAmountMinor_, supportConfirmedDelta_)) + " PSBox Gold";
+            const std::string creditTxt = "+" + fmtDots(supportConfirmedDelta_) + " PSBox Gold";
             fonts.bold.draw(canvas, creditTxt, qcx - fonts.bold.measure(creditTxt, 52) / 2, qrPanel.y + 324, 52, kCream);
             const ui::Rect okBtn = (cw < 1400)
                 ? ui::Rect{qcx - 170, qrPanel.y + qrPanel.h - 110, 340, 60}
@@ -10532,7 +10835,7 @@ void TcgUi::renderSupportOverlays(ui::Canvas& canvas, const ui::Fonts& fonts) co
         fonts.bold.drawTruncated(canvas, head, tx, qrPanel.y + 72, 34, textW, kGold);
         int textY = qrPanel.y + 162;
         for (const auto& line : fonts.semibold.wrap(
-                 tcgText("Ou escaneie o QR Code no celular (Pix, Cartão, Apple/Google Pay)."), 23, textW, 4)) {
+                 tcgText("Ou escaneie o QR Code no celular para finalizar pelo Stripe."), 23, textW, 4)) {
             fonts.semibold.draw(canvas, line, tx, textY, 23, kCream);
             textY += 34;
         }
@@ -10617,12 +10920,13 @@ void TcgUi::renderSupportOverlays(ui::Canvas& canvas, const ui::Fonts& fonts) co
                 const int cents = kSupportPresetCents[static_cast<size_t>(i)];
                 const ui::Rect pr = shiftRect(supportPresetRect(i));
                 const bool selected = (supportAmountMinor_ == cents);
-                const bool hovered = (supportHoverBtn_ == 10 + i);
-                if (selected) {
-                    canvas.fillRect({pr.x - 4, pr.y - 4, pr.w + 8, pr.h + 8}, ui::rgba(250, 204, 21, 38), 18);
+                const bool focused = (supportFocusItem_ == i) || (supportHoverBtn_ == 10 + i);
+                if (selected || focused) {
+                    canvas.fillRect({pr.x - 4, pr.y - 4, pr.w + 8, pr.h + 8},
+                                    focused ? ui::rgba(250, 204, 21, 52) : ui::rgba(250, 204, 21, 28), 18);
                 }
-                canvas.fillRect(pr, selected ? ui::rgba(36, 46, 78, 248) : (hovered ? ui::rgba(22, 34, 62, 242) : ui::rgba(11, 20, 40, 236)), 14);
-                canvas.strokeRect(pr, selected ? kGold : (hovered ? kBrass : ui::rgba(216, 173, 78, 110)), selected ? 3 : 1, 14);
+                canvas.fillRect(pr, selected ? ui::rgba(36, 46, 78, 248) : (focused ? ui::rgba(22, 34, 62, 242) : ui::rgba(11, 20, 40, 236)), 14);
+                canvas.strokeRect(pr, focused ? ui::rgba(255, 245, 190) : (selected ? kGold : ui::rgba(216, 173, 78, 110)), (focused || selected) ? 3 : 1, 14);
 
                 if (i == 1) {
                     const char* pop = tcgText("POPULAR");
@@ -10648,7 +10952,7 @@ void TcgUi::renderSupportOverlays(ui::Canvas& canvas, const ui::Fonts& fonts) co
             // Custom Amount Stepper Row
             const char* customLbl = tcgText("Valor personalizado");
             fonts.semibold.draw(canvas, customLbl, panel.x + 42, panel.y + 294, 16, kBrass);
-            drawButton(canvas, fonts, shiftRect(kSupportMinus), "−", supportHoverBtn_ == 0, kGold);
+            drawButton(canvas, fonts, shiftRect(kSupportMinus), "−", supportFocusItem_ == 4 || supportHoverBtn_ == 0, kGold);
             const ui::Rect valBox{641 + dx, 556 + dy, 464, 56};
             canvas.fillRect(valBox, ui::rgba(8, 16, 32, 240), 12);
             canvas.strokeRect(valBox, ui::withAlpha(kBrass, 145), 1, 12);
@@ -10656,9 +10960,9 @@ void TcgUi::renderSupportOverlays(ui::Canvas& canvas, const ui::Fonts& fonts) co
             fonts.bold.drawTruncated(canvas, value,
                                      valBox.x + std::max(14, (valBox.w - fonts.bold.measure(value, 22)) / 2),
                                      fonts.bold.centeredY(valBox.y, valBox.h, 22), 22, valBox.w - 24, kCream);
-            drawButton(canvas, fonts, shiftRect(kSupportPlus), "+", supportHoverBtn_ == 1, kGold);
+            drawButton(canvas, fonts, shiftRect(kSupportPlus), "+", supportFocusItem_ == 5 || supportHoverBtn_ == 1, kGold);
             const std::string stepLbl = "+" + fmtCleanLocal(kSupportSteps[supportStepIndex_]);
-            drawButton(canvas, fonts, shiftRect(kSupportStep), stepLbl, supportHoverBtn_ == 2, kBrass);
+            drawButton(canvas, fonts, shiftRect(kSupportStep), stepLbl, supportFocusItem_ == 6 || supportHoverBtn_ == 2, kBrass);
         } else {
             const std::string pilotVal = fmtCleanLocal(100) + "  •  100 PSBox Gold";
             fonts.bold.draw(canvas, pilotVal, panel.x + (panel.w - fonts.bold.measure(pilotVal, 30)) / 2, panel.y + 260, 30, kGold);
@@ -10666,18 +10970,14 @@ void TcgUi::renderSupportOverlays(ui::Canvas& canvas, const ui::Fonts& fonts) co
 
         // Bottom Plaque Actions
         online::drawOnlinePlaqueButton(canvas, fonts, shiftRect(kSupportCancel), online::OnlineArtId::PlaqueModalCancel,
-                                       tcgText("Voltar"), supportHoverBtn_ == 3, kBrass, false, 18, menuAnimSec_);
+                                       tcgText("Voltar"), supportFocusItem_ == 7 || supportHoverBtn_ == 3, kBrass, false, 18, menuAnimSec_);
         const auto status = !supportCheckoutEnabled_ ? tcgText("Checkout desativado") :
                             gold_ < 0 ? tcgText("Conta com pendência") :
                             supportLiveCheckout_ ? tcgText("Continuar para pagar") : tcgText("Checkout de teste");
         online::drawOnlinePlaqueButton(canvas, fonts, shiftRect(kSupportConfirm), online::OnlineArtId::PlaqueHeroIdle,
-                                       status, supportHoverBtn_ < 0 || supportHoverBtn_ == 4, kGold,
+                                       status, supportFocusItem_ == 8 || supportHoverBtn_ == 4, kGold,
                                        !supportCheckoutEnabled_ || gold_ < 0, 19, menuAnimSec_,
                                        supportCheckoutEnabled_ && gold_ >= 0);
-        const auto hint = tcgText("[Esq/Dir] Valor  •  [Cima/Baixo] Passo  •  [X] Continuar  •  [O] Voltar");
-        fonts.semibold.drawTruncated(canvas, hint,
-                                     panel.x + std::max(32, (panel.w - fonts.semibold.measure(hint, 14)) / 2),
-                                     panel.y + panel.h - 32, 14, panel.w - 64, kTextSec);
     }
 }
 
@@ -11542,30 +11842,27 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         }
     } else {
         const int n = static_cast<int>(lastPack_.size());
-        const bool allRev = std::all_of(revealedCards_.begin(), revealedCards_.end(), [](bool b) { return b; });
 
-        if (!allRev && n > 0) {
-            // Sub-view 4a: Pokémon TCG Pocket Hero Card Stack (one dramatic flip at a time!)
+        if (!boosterSummaryShown_ && n > 0) {
+            // Sub-view 4a: Interactive Hero Card Stack (3D flip + drag left/right fling + rarity particles!)
             const int f = std::clamp(boosterRevealFocusIdx_, 0, n - 1);
             const auto& pull = lastPack_[static_cast<size_t>(f)];
             const bool rev = (static_cast<size_t>(f) < revealedCards_.size() && revealedCards_[static_cast<size_t>(f)]);
-            const bool isHitSlot = (n >= 8 && f == n - 1);
             const auto& rv = rarityVisual(pull.rarity);
 
-            // Top progress pips (1..8, Hit slot marked with golden ★)
+            // Top progress pips (1..8)
             for (int i = 0; i < n; ++i) {
                 const ui::Rect pip = BoosterLayout::progressPipRect(i, n);
                 const bool pRev = (static_cast<size_t>(i) < revealedCards_.size() && revealedCards_[static_cast<size_t>(i)]);
-                const bool pHit = (n >= 8 && i == n - 1);
                 const auto& pRv = rarityVisual(lastPack_[static_cast<size_t>(i)].rarity);
-                const ui::Color fill = pRev ? ui::withAlpha(pRv.border, 220) : (pHit ? ui::rgba(92, 62, 16, 230) : ui::rgba(18, 26, 46, 225));
-                const ui::Color border = (i == f) ? ui::rgba(255, 250, 225) : (pHit ? kGold : (pRev ? pRv.border : kBorderMuted));
+                const ui::Color fill = pRev ? ui::withAlpha(pRv.border, 220) : ui::rgba(18, 26, 46, 225);
+                const ui::Color border = (i == f) ? ui::rgba(255, 250, 225) : (pRev ? pRv.border : kBorderMuted);
                 canvas.fillRect(pip, fill, 8);
                 canvas.strokeRect(pip, border, (i == f) ? 2 : 1, 8);
-                const std::string pLbl = pHit ? "★" : std::to_string(i + 1);
+                const std::string pLbl = std::to_string(i + 1);
                 fonts.bold.draw(canvas, pLbl, pip.x + (pip.w - fonts.bold.measure(pLbl, 13)) / 2,
                                 fonts.bold.centeredY(pip.y, pip.h, 13), 13,
-                                (pHit || i == f || pRev) ? ui::rgba(255, 252, 235) : kTextSec);
+                                (i == f || pRev) ? ui::rgba(255, 252, 235) : kTextSec);
             }
 
             const ui::Rect hero = BoosterLayout::heroCardRect();
@@ -11573,57 +11870,130 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
 
             // 3D remaining stack peeking behind the hero card
             int remainBehind = 0;
-            for (int i = f + 1; i < n; ++i) {
-                if (!revealedCards_[static_cast<size_t>(i)]) ++remainBehind;
+            for (int i = 0; i < n; ++i) {
+                if (i != f && !revealedCards_[static_cast<size_t>(i)]) ++remainBehind;
             }
             for (int d = std::min(4, remainBehind); d >= 1; --d) {
                 drawTcgCardBack(canvas, fonts, {hero.x + d * 7, hero.y + d * 5, hero.w, hero.h},
                                 nowSec, false, ui::rgba(160, 130, 72, 190));
             }
 
-            if (!rev) {
-                if (isHitSlot) {
-                    canvas.fillCircle(static_cast<float>(hero.x + hero.w / 2), static_cast<float>(hero.y + hero.h / 2),
-                                      285.0f + 16.0f * pulse, ui::rgba(250, 204, 21, static_cast<uint8_t>(48 + 38 * pulse)));
-                    const char* hitTxt = tcgText("CARTA HIT GARANTIDA!");
-                    const int hw = fonts.bold.measure(hitTxt, 19) + 40;
-                    const ui::Rect hitBar{kW / 2 - hw / 2, hero.y - 44, hw, 32};
-                    canvas.fillRect(hitBar, ui::rgba(92, 56, 10, 238), 16);
-                    canvas.strokeRect(hitBar, kGold, 2, 16);
-                    fonts.bold.draw(canvas, hitTxt, hitBar.x + 20, fonts.bold.centeredY(hitBar.y, hitBar.h, 19), 19, kGold);
-                }
-                drawTcgCardBack(canvas, fonts, hero, nowSec, true, isHitSlot ? kGold : kBorderFocus);
-                const char* prompt = tcgText("Clique para revelar");
-                fonts.bold.draw(canvas, prompt, (kW - fonts.bold.measure(prompt, 24)) / 2, hero.y + hero.h + 36, 24,
-                                isHitSlot ? kGold : ui::rgba(253, 241, 200));
-            } else {
-                const ui::Color aura = pull.fullArt ? kGold : rv.border;
-                canvas.fillCircle(static_cast<float>(hero.x + hero.w / 2), static_cast<float>(hero.y + hero.h / 2),
-                                  (pull.rarity >= TcgRarity::Epic || pull.fullArt ? 340.0f : 265.0f) + 12.0f * pulse,
-                                  ui::withAlpha(aura, static_cast<uint8_t>(pull.rarity >= TcgRarity::Rare || pull.fullArt || pull.foil ? 68 : 34)));
-                if (const TcgCardDef* def = cat.findCard(pull.cardId)) {
-                    TcgCardRenderOptions opt{};
-                    opt.foil = pull.foil;
-                    opt.fullArt = pull.fullArt;
-                    opt.focused = true;
-                    drawTcgCard(canvas, fonts, cat, *def, hero, nowSec, opt);
-                }
-                // Badges above revealed hero card
-                int bx = hero.x;
-                auto drawTag = [&](const char* txt, ui::Color bg, ui::Color fg) {
-                    const int tw = fonts.bold.measure(txt, 14) + 20;
-                    canvas.fillRect({bx, hero.y - 38, tw, 28}, bg, 8);
-                    fonts.bold.draw(canvas, txt, bx + 10, fonts.bold.centeredY(hero.y - 38, 28, 14), 14, fg);
-                    bx += tw + 8;
-                };
-                if (pull.isNew)   drawTag(tcgText("NOVO!"), kEmeraldBg, kEmerald);
-                if (pull.fullArt) drawTag(tcgText("FULL ART"), kGoldBg, kGold);
-                if (pull.foil)    drawTag(tcgText("* FOIL"), ui::rgba(56, 189, 248, 56), kBorderFocus);
+            // Compute 3D flip scaleX and live drag offset
+            constexpr float kBoosterFlipSec = 0.34f;
+            constexpr float kBoosterFlingSec = 0.24f;
+            const bool isFlipping = (boosterFlipSec_ >= 0.0f);
+            float flipScaleX = 1.0f;
+            int flipLiftY = 0;
+            if (isFlipping) {
+                const float u = std::clamp(boosterFlipSec_ / kBoosterFlipSec, 0.0f, 1.0f);
+                flipScaleX = std::abs(std::cos(u * 3.14159265f));
+                flipLiftY = -static_cast<int>(std::sin(u * 3.14159265f) * 26.0f);
+            }
 
-                const std::string cardLbl = tcgText("Carta ") + std::to_string(f + 1) + "/" + std::to_string(n) + " • " + rv.name;
-                fonts.bold.draw(canvas, cardLbl, (kW - fonts.bold.measure(cardLbl, 24)) / 2, hero.y + hero.h + 28, 24, rv.border);
-                const char* nextHint = tcgText("Próxima carta →");
-                fonts.semibold.draw(canvas, nextHint, (kW - fonts.semibold.measure(nextHint, 18)) / 2, hero.y + hero.h + 62, 18, kTextSec);
+            const int dragOffX = (!isFlipping && rev && boosterDragging_) ? static_cast<int>(boosterDragDx_) : 0;
+            const int dragOffY = -static_cast<int>(std::abs(static_cast<float>(dragOffX)) * 0.07f);
+
+            // Draw the active hero card (unless we're only finishing the final card's fling into summary)
+            if (!boosterPendingSummary_) {
+                const int cx = hero.x + hero.w / 2 + dragOffX;
+                const int drawW = std::max(10, static_cast<int>(std::round(static_cast<float>(hero.w) * flipScaleX)));
+                const ui::Rect curRect{cx - drawW / 2, hero.y + flipLiftY + dragOffY, drawW, hero.h};
+
+                if (isFlipping && flipScaleX < 0.18f) {
+                    // Thin glowing metallic card edge at the 90-degree flip midpoint
+                    const ui::Color edgeCol = (pull.rarity >= TcgRarity::Rare || pull.fullArt) ? rv.border : kGold;
+                    canvas.fillRect(curRect, ui::rgba(255, 250, 232, 245), 6);
+                    canvas.strokeRect(curRect, edgeCol, 2, 6);
+                } else if (!rev) {
+                    drawTcgCardBack(canvas, fonts, curRect, nowSec, true, kBorderFocus);
+                    if (!isFlipping) {
+                        const char* prompt = tcgText("Clique para revelar");
+                        fonts.bold.draw(canvas, prompt, (kW - fonts.bold.measure(prompt, 24)) / 2,
+                                        hero.y + hero.h + 36, 24, ui::rgba(253, 241, 200));
+                    }
+                } else {
+                    const ui::Color aura = pull.fullArt ? kGold : rv.border;
+                    if (pull.rarity >= TcgRarity::Rare || pull.fullArt || pull.foil) {
+                        const float auraR = (pull.rarity >= TcgRarity::Legendary || pull.fullArt ? 360.0f
+                                            : pull.rarity == TcgRarity::Epic ? 320.0f : 275.0f) + 14.0f * pulse;
+                        const uint8_t auraA = static_cast<uint8_t>(
+                            (pull.rarity >= TcgRarity::Legendary || pull.fullArt ? 88 : pull.rarity == TcgRarity::Epic ? 72 : 56) +
+                            18.0f * pulse);
+                        canvas.fillCircle(static_cast<float>(cx), static_cast<float>(hero.y + hero.h / 2 + dragOffY), auraR,
+                                          ui::withAlpha(aura, auraA));
+                    } else {
+                        canvas.fillCircle(static_cast<float>(cx), static_cast<float>(hero.y + hero.h / 2 + dragOffY),
+                                          250.0f, ui::withAlpha(aura, 28));
+                    }
+                    if (const TcgCardDef* def = cat.findCard(pull.cardId)) {
+                        TcgCardRenderOptions opt{};
+                        opt.foil = pull.foil;
+                        opt.fullArt = pull.fullArt;
+                        opt.focused = true;
+                        drawTcgCard(canvas, fonts, cat, *def, curRect, nowSec, opt);
+                    }
+                    if (isFlipping && flipScaleX >= 0.18f) {
+                        const uint8_t flashA = static_cast<uint8_t>(std::clamp((1.0f - flipScaleX) * 180.0f, 0.0f, 180.0f));
+                        canvas.fillRect(curRect, ui::rgba(255, 252, 235, flashA), 14);
+                    }
+                    if (!isFlipping) {
+                        int bx = curRect.x;
+                        auto drawTag = [&](const char* txt, ui::Color bg, ui::Color fg) {
+                            const int tw = fonts.bold.measure(txt, 14) + 20;
+                            canvas.fillRect({bx, curRect.y - 38, tw, 28}, bg, 8);
+                            fonts.bold.draw(canvas, txt, bx + 10, fonts.bold.centeredY(curRect.y - 38, 28, 14), 14, fg);
+                            bx += tw + 8;
+                        };
+                        if (pull.isNew)   drawTag(tcgText("NOVO!"), kEmeraldBg, kEmerald);
+                        if (pull.fullArt) drawTag(tcgText("FULL ART"), kGoldBg, kGold);
+                        if (pull.foil)    drawTag(tcgText("* FOIL"), ui::rgba(56, 189, 248, 56), kBorderFocus);
+
+                        const std::string cardLbl = tcgText("Carta ") + std::to_string(f + 1) + "/" + std::to_string(n) + " • " + rv.name;
+                        fonts.bold.draw(canvas, cardLbl, (kW - fonts.bold.measure(cardLbl, 24)) / 2, hero.y + hero.h + 28, 24, rv.border);
+                        const bool hasMoreUnrevealed = std::any_of(revealedCards_.begin(), revealedCards_.end(), [](bool b) { return !b; });
+                        const char* nextHint = hasMoreUnrevealed
+                            ? tcgText("Arraste para os lados para a próxima carta")
+                            : tcgText("Arraste para ver o resumo do pacote");
+                        fonts.semibold.draw(canvas, nextHint, (kW - fonts.semibold.measure(nextHint, 18)) / 2,
+                                            hero.y + hero.h + 62, 18, kTextSec);
+                    }
+                }
+            }
+
+            // Flying dismissed card sliding off to the left or right!
+            if (boosterFlingSec_ >= 0.0f && boosterFlingCardIdx_ >= 0 && boosterFlingCardIdx_ < n) {
+                const float ft = std::clamp(boosterFlingSec_ / kBoosterFlingSec, 0.0f, 1.0f);
+                const float fe = easeOutCubic(ft);
+                const float targetOffX = static_cast<float>(boosterFlingDir_) * 980.0f;
+                const int fx = hero.x + static_cast<int>(boosterFlingStartX_ + (targetOffX - boosterFlingStartX_) * fe);
+                const int fy = hero.y - static_cast<int>(std::sin(ft * 3.14159265f) * 48.0f);
+                const auto& fPull = lastPack_[static_cast<size_t>(boosterFlingCardIdx_)];
+                if (const TcgCardDef* fDef = cat.findCard(fPull.cardId)) {
+                    TcgCardRenderOptions fOpt{};
+                    fOpt.foil = fPull.foil;
+                    fOpt.fullArt = fPull.fullArt;
+                    fOpt.focused = false;
+                    drawTcgCard(canvas, fonts, cat, *fDef, {fx, fy, hero.w, hero.h}, nowSec, fOpt);
+                }
+            }
+
+            // Rarity-colored particles orbiting & bursting around Rare / Epic / Legendary reveals!
+            for (const auto& p : boosterParticles_) {
+                const float life = std::clamp(1.0f - (p.age / std::max(0.01f, p.maxAge)), 0.0f, 1.0f);
+                const float twinkle = 0.65f + 0.35f * std::sin(p.age * 16.0f + p.x * 0.1f);
+                const uint8_t alpha = static_cast<uint8_t>(std::clamp(life * twinkle * 255.0f, 0.0f, 255.0f));
+                if (alpha < 6) continue;
+                const ui::Color col = ui::withAlpha(p.color, alpha);
+                const float r = std::max(1.5f, p.radius * (0.45f + 0.55f * life));
+                canvas.fillCircle(p.x, p.y, r * 1.45f, ui::withAlpha(p.color, static_cast<uint8_t>(alpha / 3)));
+                canvas.fillCircle(p.x, p.y, r, col);
+                if (p.star && r >= 2.5f) {
+                    const int arm = static_cast<int>(std::round(r * 2.4f));
+                    const int ix = static_cast<int>(std::round(p.x));
+                    const int iy = static_cast<int>(std::round(p.y));
+                    canvas.fillRect({ix - arm, iy - 1, arm * 2 + 1, 2}, col);
+                    canvas.fillRect({ix - 1, iy - arm, 2, arm * 2 + 1}, col);
+                }
             }
 
             online::drawOnlinePlaqueButton(canvas, fonts, BL.revealAllBtn, online::OnlineArtId::PlaqueHeroIdle,

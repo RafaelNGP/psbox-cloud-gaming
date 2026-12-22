@@ -258,6 +258,8 @@ json::Value sendEdit(json::Value edit) {
         id += hex[byte & 15];
     }
     const bool refreshMe = edit["refreshSnapshot"].asBool();
+    const bool stripeOrder = edit.has("stripeOrder");
+    const bool giftConsumable = edit.has("giftConsumable");
     const bool liveCheckout = edit["stripeLiveCheckout"].asBool();
     const bool checkout = liveCheckout || edit["stripeTestCheckout"].asBool();
     const bool dailySpin = edit.has("dailySpin");
@@ -271,16 +273,18 @@ json::Value sendEdit(json::Value edit) {
     const bool tcgOnline = edit.has("tcgOnline");
     if (refreshMe) {
         edit = json::Value{};
-    } else if (uno || poker || pokerWallet || pokerStakes || giftClaim || kart || tcg || tcgOnline) {
-        edit = json::Value(edit[uno ? "uno"
-                                    : poker ? "poker"
-                                    : pokerWallet ? "pokerWallet"
-                                    : pokerStakes ? "pokerStakes"
-                                    : giftClaim ? "giftClaim"
-                                    : kart ? "kart"
-                                    : tcg ? "tcg"
-                                          : "tcgOnline"]);
-        if ((uno || poker || pokerWallet || pokerStakes || giftClaim || kart || tcg) && !edit.has("match") && !edit.has("request_id")) {
+    } else if (stripeOrder || giftConsumable || uno || poker || pokerWallet || pokerStakes || giftClaim || kart || tcg || tcgOnline) {
+        edit = json::Value(edit[stripeOrder     ? "stripeOrder"
+                                : giftConsumable ? "giftConsumable"
+                                : uno           ? "uno"
+                                : poker         ? "poker"
+                                : pokerWallet   ? "pokerWallet"
+                                : pokerStakes   ? "pokerStakes"
+                                : giftClaim     ? "giftClaim"
+                                : kart          ? "kart"
+                                : tcg           ? "tcg"
+                                                : "tcgOnline"]);
+        if ((giftConsumable || uno || poker || pokerWallet || pokerStakes || giftClaim || kart || tcg) && !edit.has("match") && !edit.has("request_id")) {
             edit.set("request_id", id);
         }
     } else {
@@ -290,19 +294,21 @@ json::Value sendEdit(json::Value edit) {
     net::Request request;
     request.method = refreshMe ? "GET" : "POST";
     request.url = std::string(PSBOX_LOFT_ECONOMY_ORIGIN) +
-                  (refreshMe     ? "/v1/me"
-                   : liveCheckout ? "/v1/stripe/checkout"
-                   : checkout    ? "/v1/stripe/test-checkout"
-                   : dailySpin   ? "/v1/daily-spin"
-                   : uno         ? "/v1/uno"
-                   : poker       ? "/v1/poker"
-                   : pokerWallet ? "/v1/poker/wallet"
-                   : pokerStakes ? "/v1/poker/stakes"
-                   : giftClaim   ? "/v1/gifts/claim"
-                   : kart        ? "/v1/kart"
-                   : tcg         ? "/v1/tcg"
-                   : tcgOnline   ? "/v1/tcg/online"
-                                 : "/v1/edit");
+                  (refreshMe       ? "/v1/me"
+                   : stripeOrder   ? "/v1/stripe/order"
+                   : giftConsumable ? "/v1/room/gift-consumable"
+                   : liveCheckout  ? "/v1/stripe/checkout"
+                   : checkout      ? "/v1/stripe/test-checkout"
+                   : dailySpin     ? "/v1/daily-spin"
+                   : uno           ? "/v1/uno"
+                   : poker         ? "/v1/poker"
+                   : pokerWallet   ? "/v1/poker/wallet"
+                   : pokerStakes   ? "/v1/poker/stakes"
+                   : giftClaim     ? "/v1/gifts/claim"
+                   : kart          ? "/v1/kart"
+                   : tcg           ? "/v1/tcg"
+                   : tcgOnline     ? "/v1/tcg/online"
+                                   : "/v1/edit");
     const std::string plat = effectiveLoftPlatformHeader(meta);
     request.headers = {{"Authorization", "Bearer " + bearer},
                        {"Content-Type", "application/json"},

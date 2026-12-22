@@ -857,6 +857,19 @@ std::vector<TcgBoosterPull> TcgCatalog::openBoosterPack(TcgProfile& profile, uin
         }
     }
 
+    // Always sort the pack so Basic Energies come first and the rarest pull is always at the final slot.
+    std::stable_sort(pack.begin(), pack.end(), [&](const TcgBoosterPull& a, const TcgBoosterPull& b) {
+        const TcgCardDef* da = findCard(a.cardId);
+        const TcgCardDef* db = findCard(b.cardId);
+        const int aBasic = (da && da->isBasicEnergy()) ? 0 : 1;
+        const int bBasic = (db && db->isBasicEnergy()) ? 0 : 1;
+        if (aBasic != bBasic) return aBasic < bBasic;
+        if (a.rarity != b.rarity) return static_cast<int>(a.rarity) < static_cast<int>(b.rarity);
+        if (a.fullArt != b.fullArt) return !a.fullArt && b.fullArt;
+        if (a.foil != b.foil) return !a.foil && b.foil;
+        return false;
+    });
+
     profile.packsOpened += 1;
     return pack;
 }

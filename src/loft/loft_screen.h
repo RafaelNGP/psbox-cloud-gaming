@@ -601,6 +601,9 @@ private:
     json::Value pendingGuestPlace_;
     int64_t guestPlaceSeq_ = 0;
     std::array<int64_t, 10> guestPlaceAck_{};
+    json::Value pendingGuestConsume_;
+    int64_t guestConsumeSeq_ = 0;
+    std::array<int64_t, 10> guestConsumeAck_{};
     void appendRoomState(json::Value& msg, int role) const;
     void readRoomState(const json::Value& msg, int role);
 
