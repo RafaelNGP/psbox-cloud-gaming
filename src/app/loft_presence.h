@@ -70,6 +70,7 @@ inline std::string detectLoftPlatform(std::string_view rawPlatform, bool handhel
     if (key == "android") return dualScreen ? "Android DS" : "Android";
     if (key == "ios" || key == "iphoneos" || key == "ipados") return "iOS";
     if (key == "nintendo switch" || key == "nintendo_switch" || key == "switch" || key == "nx") return "Nintendo Switch";
+    if (key == "webos" || key == "lg webos" || key == "lg-webos" || key == "lg_webos") return "webOS";
     return {};
 }
 

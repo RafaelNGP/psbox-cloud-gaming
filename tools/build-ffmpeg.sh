@@ -159,6 +159,21 @@ elif [[ $target == android-* ]]; then
         --cc="$cc" --cxx="$cxx" --ar="$ar" --nm="$nm" --ranlib="$ranlib" --strip="$strip" \
         --extra-cflags="${cflags[*]}" --extra-ldflags="${ldflags[*]}" \
         "${asm[@]}"
+elif [[ $target == webos ]]; then
+    webos_sdk=${WEBOS_SDK:-${XDG_CACHE_HOME:-$HOME/.cache}/xcloud-ps5/webos-sdk}
+    [[ -x "$webos_sdk/bin/arm-webos-linux-gnueabi-gcc" ]] || {
+        echo "error: WEBOS_SDK not found at $webos_sdk" >&2
+        exit 1
+    }
+    sysroot="$webos_sdk/arm-webos-linux-gnueabi/sysroot"
+    cross="$webos_sdk/bin/arm-webos-linux-gnueabi-"
+    mkdir -p "$work/tmp"
+    TMPDIR="$work/tmp" "$src/configure" "${common[@]}" \
+        --enable-cross-compile --target-os=linux --arch=arm --cpu=armv7-a \
+        --cross-prefix="$cross" --sysroot="$sysroot" \
+        --extra-cflags="-mfloat-abi=softfp -mfpu=neon -O2 -fPIC" \
+        --extra-ldflags="--sysroot=$sysroot" \
+        --enable-neon --disable-x86asm
 elif [[ $target == ios-* ]]; then
     abi=${target#ios-}
     [[ "$abi" == arm64 ]] || { echo "error: unsupported iOS ABI $abi" >&2; exit 1; }

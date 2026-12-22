@@ -33,8 +33,9 @@
 #endif
 #include <sys/ucontext.h>
 #endif
-#ifndef __APPLE__
+#if !defined(__APPLE__) && __has_include(<sys/random.h>)
 #include <sys/random.h>
+#define XC_HAVE_SYS_RANDOM 1
 #endif
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -159,7 +160,7 @@ bool randomBytes(void* out, size_t len) {
 #ifdef __APPLE__
     ::arc4random_buf(out, len);
     return true;
-#else
+#elif defined(XC_HAVE_SYS_RANDOM)
     auto* p = static_cast<unsigned char*>(out);
     while (len) {
         ssize_t n = ::getrandom(p, len, 0);
@@ -168,6 +169,12 @@ bool randomBytes(void* out, size_t len) {
         len -= static_cast<size_t>(n);
     }
     return true;
+#else
+    FILE* f = std::fopen("/dev/urandom", "rb");
+    if (!f) return false;
+    const size_t got = std::fread(out, 1, len, f);
+    std::fclose(f);
+    return got == len;
 #endif
 }
 
@@ -291,7 +298,9 @@ bool restartApp() {
 std::string firmwareVersion() { return {}; }
 std::string diagnostics() { return {}; }
 std::string platformName() {
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if defined(XC_TARGET_WEBOS)
+    return "webOS";
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
     return "iOS";
 #elif defined(__APPLE__)
     return "macOS";

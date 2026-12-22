@@ -14,7 +14,14 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # XCLOUD_PS5 is set by cmake/ps5.toolchain.cmake.
 option(XCLOUD_PS5 "Build for the PS5 (payload SDK)" OFF)
 option(XC_TARGET_PS4 "Build for the PS4 (OpenOrbis)" OFF)
+option(XC_TARGET_WEBOS "Build for LG webOS Homebrew (ARMv7 SDL2)" OFF)
 include(cmake/platform.cmake)
+if(XC_TARGET_WEBOS)
+    add_compile_definitions(XC_TARGET_WEBOS=1 XC_PLATFORM_LINUX=1 XC_PLATFORM_DESKTOP=1)
+    if(NOT CMAKE_BUILD_TYPE)
+        set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+    endif()
+endif()
 
 if(ANDROID)
     set(CMAKE_C_VISIBILITY_PRESET hidden)
@@ -409,7 +416,7 @@ else()
         target_sources(xcloud_core PRIVATE src/platform/posix_common.cpp src/platform/linux/platform_linux.cpp)
     endif()
 
-    if(NOT ANDROID AND NOT IOS)
+    if(NOT ANDROID AND NOT IOS AND NOT XC_TARGET_WEBOS)
         # No screen, pads, USB keyboard or hardware decoder: what a desktop
         # build links in place of the PS5's backends (docs/multiplatform.md).
         add_library(xcloud_backends_null OBJECT
@@ -473,7 +480,42 @@ endif()
 # --- The desktop app on SDL3 (psbox) ----------------------------------------
 # cmake/deps/sdl3.cmake decides (XCLOUD_DESKTOP_APP); xcloud-cli, xcloud-tests
 # and psbox-headless stay SDL-free either way.
-if(NOT XCLOUD_PS5 AND NOT XC_TARGET_PS4)
+if(XC_TARGET_WEBOS)
+    find_package(SDL2 REQUIRED)
+    add_library(xcloud_backends_webos OBJECT
+        src/display/display_webos.cpp
+        src/input/controller_webos.cpp
+        src/input/kbm_null.cpp
+        src/media/hw_decoder_null.cpp
+        src/media/audio_out_webos.cpp
+        src/media/audio_in_null.cpp
+        src/app/shell_webos.cpp
+    )
+    target_link_libraries(xcloud_backends_webos PUBLIC xcloud_core xcloud_media xcloud_ui)
+    target_include_directories(xcloud_backends_webos PUBLIC ${SDL2_INCLUDE_DIRS})
+    target_compile_options(xcloud_backends_webos PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
+    add_executable(psbox
+        $<TARGET_OBJECTS:xcloud_appcore>
+        src/app/webos_main.cpp
+    )
+    target_link_libraries(psbox PRIVATE
+        xcloud_backends_webos
+        xcloud_stream
+        xcloud_media
+        xcloud_ui
+        xc_ffmpeg
+        datachannel-static
+        SDL2
+        pthread
+        dl
+        m
+        rt
+        atomic
+    )
+    target_link_options(psbox PRIVATE -static-libstdc++ -static-libgcc -Wl,--as-needed)
+    target_compile_options(psbox PRIVATE -Wall -Wextra -Wno-unused-parameter)
+elseif(NOT XCLOUD_PS5 AND NOT XC_TARGET_PS4)
     include(cmake/deps/sdl3.cmake)
 endif()
 if(XC_DESKTOP_APP)
