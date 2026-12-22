@@ -2676,6 +2676,7 @@ void TcgUi::openMainMenu(const TcgProfile& profile,
     quickAlbumOnly_ = false;
     supportOnly_ = false;
     boosterReturnToLoft_ = false;
+    boosterReturnToTutorial_ = false;
     exitRequested_ = false;
     duelPaused_ = false;
     zoomMode_ = CardZoomMode::Off;
@@ -3689,6 +3690,7 @@ void TcgUi::openRewardBoosterReveal(const TcgProfile& profile,
     if (pulls.empty()) return;
     screen_ = TcgScreen::BoosterShop;
     boosterReturnToLoft_ = returnToLoft;
+    boosterReturnToTutorial_ = false;
     lastPack_ = pulls;
     sortLastPackRarestLast();
     revealedCards_.assign(lastPack_.size(), false);
@@ -3704,6 +3706,8 @@ void TcgUi::openRewardBoosterReveal(const TcgProfile& profile,
 void TcgUi::openBoosterShopScreen() {
     if (quickAlbumOnly_) return; // Start Menu quick access strictly forbids Booster Shop!
     screen_ = TcgScreen::BoosterShop;
+    boosterReturnToLoft_ = false;
+    boosterReturnToTutorial_ = false;
     zoomMode_ = CardZoomMode::Off;
     zoomVariantIdx_ = 0;
     boosterPhase_ = BoosterPhase::Idle;
@@ -4026,9 +4030,10 @@ bool TcgUi::openPendingTutorialBooster() {
     revealedCards_.assign(lastPack_.size(), false);
     resetBoosterRevealEffects();
     boosterReturnToLoft_ = false;
+    boosterReturnToTutorial_ = true;
     boosterPhase_ = BoosterPhase::PackShake;
     boosterAnimSec_ = 0.0f;
-    boosterFocusBtn_ = 0;
+    boosterFocusBtn_ = 1;
     boosterRevealFocusIdx_ = 0;
     zoomMode_ = CardZoomMode::Off;
     hasExplicitZoomCard_ = false;
@@ -4155,6 +4160,34 @@ bool TcgUi::checkTutorialMoveAllowed(DuelMove move, int first, int second, int /
     return ok;
 }
 
+bool TcgUi::checkTutorialHandCardAllowed(int handIdx) {
+    if (tutorialLesson_ < 0 || tutorialStepIdx_ < 0 ||
+        tutorialStepIdx_ >= static_cast<int>(tutorialSteps_.size())) {
+        return true;
+    }
+    const auto& step = tutorialSteps_[static_cast<size_t>(tutorialStepIdx_)];
+    const auto& hand = engine_.player(0).hand;
+    const bool expectsHandCard =
+        step.action == TutorialExpectedAction::Any ||
+        step.action == TutorialExpectedAction::PlayEnergyReserve ||
+        step.action == TutorialExpectedAction::PlayEnergyAttach ||
+        step.action == TutorialExpectedAction::SummonCard ||
+        step.action == TutorialExpectedAction::PlaySpell ||
+        step.action == TutorialExpectedAction::PlayField ||
+        step.action == TutorialExpectedAction::EquipCard ||
+        step.action == TutorialExpectedAction::SetTrap;
+    const bool cardMatches =
+        step.cardId.empty() ||
+        (handIdx >= 0 && handIdx < static_cast<int>(hand.size()) &&
+         hand[static_cast<size_t>(handIdx)].cardId == step.cardId);
+    if (expectsHandCard && cardMatches) return true;
+    const char* hint = (step.wrongMoveHint && step.wrongMoveHint[0])
+                           ? step.wrongMoveHint
+                           : step.instruction;
+    if (hint && hint[0]) showNotice(tcgText(hint), 3.0f);
+    return false;
+}
+
 void TcgUi::advanceTutorialAfterMove(DuelMove move, int /*first*/, int /*second*/, int /*third*/) {
     if (tutorialLesson_ < 0 || tutorialStepIdx_ < 0 ||
         tutorialStepIdx_ >= static_cast<int>(tutorialSteps_.size())) {
@@ -4202,6 +4235,12 @@ void TcgUi::openTutorialSelectScreen() {
     syncTutorialCompletedFromProfile();
     screen_ = TcgScreen::TutorialSelect;
     tutorialFocusIdx_ = 0;
+    for (int i = 0; i < kTutorialLessonCount; ++i) {
+        if (!tutorialCompleted_[static_cast<size_t>(i)]) {
+            tutorialFocusIdx_ = i;
+            break;
+        }
+    }
     tutorialHoverIdx_ = -1;
     zoomMode_ = CardZoomMode::Off;
 }
@@ -4567,14 +4606,14 @@ void TcgUi::advanceHumanPhase(bool showBanner) {
     if (engine_.activePlayer() != myIdx || engine_.hasPendingTrapPrompt()) return;
     duelAutoPassSec_ = 0.0f;
     if (engine_.stage() == TurnStage::Final) {
-        performDuelMove(DuelMove::EndTurn);
+        if (!performDuelMove(DuelMove::EndTurn)) return;
         aiThinkTimer_ = 0.55f;
         duelMode_ = DuelInputMode::BrowseHand;
         consumeEngineVisualEvents();
         checkAndAwardDuelResult();
         return;
     }
-    performDuelMove(DuelMove::Stage);
+    if (!performDuelMove(DuelMove::Stage)) return;
     const bool combat = engine_.stage() == TurnStage::Combat;
     duelMode_ = combat ? DuelInputMode::BrowseBoard : DuelInputMode::BrowseHand;
     duelHoverKind_ = DuelHoverKind::None;
@@ -5319,42 +5358,44 @@ void TcgUi::checkAndAwardDuelResult() {
     const int oppIdx = duelOppPlayerIdx();
     const bool iWon = (engine_.winner() == myIdx);
     const bool isTie = (engine_.winner() < 0);
-    if (tutorialLesson_ >= 0 && tutorialLesson_ < kTutorialLessonCount && iWon) {
-        const std::string lid = tutorialLessonId(tutorialLesson_);
-        const bool wasAlreadyCompleted = isTutorialLessonCompleted(tutorialLesson_);
+    if (tutorialLesson_ >= 0 && tutorialLesson_ < kTutorialLessonCount) {
         pendingTutorialBoosterPulls_.clear();
         tutorialBoosterGrantedThisDuel_ = false;
-        tutorialBoosterAlreadyClaimed_ = wasAlreadyCompleted;
         tutorialClaimFailed_ = false;
-        if (claimTutorialReward) {
-            bool already = false;
-            auto pulls = claimTutorialReward(lid, already);
-            if (!already && !pulls.empty()) {
+        if (iWon) {
+            const std::string lid = tutorialLessonId(tutorialLesson_);
+            const bool wasAlreadyCompleted = isTutorialLessonCompleted(tutorialLesson_);
+            tutorialBoosterAlreadyClaimed_ = wasAlreadyCompleted;
+            if (claimTutorialReward) {
+                bool already = false;
+                auto pulls = claimTutorialReward(lid, already);
+                if (!already && !pulls.empty()) {
+                    markTutorialLessonCompletedLocal(tutorialLesson_);
+                    pendingTutorialBoosterPulls_ = std::move(pulls);
+                    tutorialBoosterGrantedThisDuel_ = true;
+                    tutorialBoosterAlreadyClaimed_ = false;
+                    showNotice(tcgText("Lição concluída! +1 Pacote Booster S01 liberado!"), 4.2f);
+                } else if (already || wasAlreadyCompleted) {
+                    markTutorialLessonCompletedLocal(tutorialLesson_);
+                    tutorialBoosterAlreadyClaimed_ = true;
+                    showNotice(tcgText("Lição concluída! (Booster desta lição já foi resgatado)"), 3.4f);
+                } else {
+                    tutorialClaimFailed_ = true;
+                    tutorialBoosterAlreadyClaimed_ = false;
+                    showNotice(tcgText("Lição concluída! Erro ao confirmar booster no servidor — tente novamente."), 4.2f);
+                }
+            } else if (!wasAlreadyCompleted) {
                 markTutorialLessonCompletedLocal(tutorialLesson_);
-                pendingTutorialBoosterPulls_ = std::move(pulls);
-                tutorialBoosterGrantedThisDuel_ = true;
-                tutorialBoosterAlreadyClaimed_ = false;
-                showNotice(tcgText("Lição concluída! +1 Pacote Booster S01 liberado!"), 4.2f);
-            } else if (already || wasAlreadyCompleted) {
-                markTutorialLessonCompletedLocal(tutorialLesson_);
-                tutorialBoosterAlreadyClaimed_ = true;
-                showNotice(tcgText("Lição concluída! (Booster desta lição já foi resgatado)"), 3.4f);
+                auto pulls = TcgCatalog::shared().openBoosterPack(profile_, rngState_);
+                if (!pulls.empty()) {
+                    pendingTutorialBoosterPulls_ = std::move(pulls);
+                    tutorialBoosterGrantedThisDuel_ = true;
+                    markProfileDirty();
+                    showNotice(tcgText("Lição concluída! +1 Pacote Booster S01 liberado!"), 4.2f);
+                }
             } else {
-                tutorialClaimFailed_ = true;
-                tutorialBoosterAlreadyClaimed_ = false;
-                showNotice(tcgText("Lição concluída! Erro ao confirmar booster no servidor — tente novamente."), 4.2f);
+                showNotice(tcgText("Lição concluída! (Booster desta lição já foi resgatado)"), 3.4f);
             }
-        } else if (!wasAlreadyCompleted) {
-            markTutorialLessonCompletedLocal(tutorialLesson_);
-            auto pulls = TcgCatalog::shared().openBoosterPack(profile_, rngState_);
-            if (!pulls.empty()) {
-                pendingTutorialBoosterPulls_ = std::move(pulls);
-                tutorialBoosterGrantedThisDuel_ = true;
-                markProfileDirty();
-                showNotice(tcgText("Lição concluída! +1 Pacote Booster S01 liberado!"), 4.2f);
-            }
-        } else {
-            showNotice(tcgText("Lição concluída! (Booster desta lição já foi resgatado)"), 3.4f);
         }
         duelGoldAwarded_ = 0;
         recordingDuel_ = false;
@@ -5955,14 +5996,17 @@ void TcgUi::handlePointerUp(int x, int y) {
                 targetSlot = -1;
             }
             if (targetSlot >= -1) {
-                if (kExpandedArena && engine_.stage() == TurnStage::Main) advanceHumanPhase();
+                if (kExpandedArena && engine_.stage() == TurnStage::Main) {
+                    advanceHumanPhase();
+                    if (engine_.stage() != TurnStage::Combat) return;
+                }
                 if (performDuelMove(DuelMove::Attack, attSlot, targetSlot)) {
                     duelMode_ = DuelInputMode::BrowseBoard;
                     duelBoardSlot_ = attSlot;
                     clampDuelSelection();
                     consumeEngineVisualEvents();
                     checkAndAwardDuelResult();
-                } else if (engine_.canCreatureAttack(myIdx, attSlot)) {
+                } else if (tutorialLesson_ < 0 && engine_.canCreatureAttack(myIdx, attSlot)) {
                     showNotice(engine_.hasEnemyGuardCreature(myIdx)
                                    ? tcgText("Você deve atacar o Guardião inimigo primeiro!")
                                    : tcgText("Alvo inválido para ataque."),
@@ -6456,6 +6500,7 @@ void TcgUi::beginPlayingHandCard(int handIdx) {
     }
     const TcgCardDef* def = cat.findCard(hum.hand[static_cast<size_t>(handIdx)].cardId);
     if (!def) return;
+    if (tutorialLesson_ >= 0 && !checkTutorialHandCardAllowed(handIdx)) return;
 
     if (def->kind == TcgCardKind::Energy) {
         // When no friendly creature exists on board, add Energy directly to Free Reserve (skip modal!)
@@ -6469,6 +6514,11 @@ void TcgUi::beginPlayingHandCard(int handIdx) {
         pendingHandCardIdx_ = handIdx;
         duelMode_ = DuelInputMode::EnergyChoice;
         energyChoiceIdx_ = 0;
+        if (tutorialLesson_ >= 0 && tutorialStepIdx_ >= 0 &&
+            tutorialStepIdx_ < static_cast<int>(tutorialSteps_.size()) &&
+            tutorialSteps_[static_cast<size_t>(tutorialStepIdx_)].action == TutorialExpectedAction::PlayEnergyReserve) {
+            energyChoiceIdx_ = 1;
+        }
         return;
     }
     if (def->kind == TcgCardKind::Creature) {
@@ -7153,6 +7203,7 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                 } else if (nav.back || nav.esc) {
                     boosterPhase_ = BoosterPhase::Idle;
                     if (boosterReturnToLoft_) { boosterReturnToLoft_ = false; exitRequested_ = true; }
+                    else if (boosterReturnToTutorial_) { boosterReturnToTutorial_ = false; openTutorialSelectScreen(); }
                     else screen_ = TcgScreen::MainMenu;
                 }
             } else if (boosterPhase_ == BoosterPhase::CardReveal) {
@@ -7175,6 +7226,10 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                         boosterPhase_ = BoosterPhase::Idle;
                         boosterReturnToLoft_ = false;
                         exitRequested_ = true;
+                    } else if (boosterReturnToTutorial_) {
+                        boosterPhase_ = BoosterPhase::Idle;
+                        boosterReturnToTutorial_ = false;
+                        openTutorialSelectScreen();
                     } else {
                         if (boosterFocusBtn_ == 0) buyAndOpenOneBooster();
                         else {
@@ -7193,11 +7248,12 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                     }
                 } else if (boosterSummaryShown_ && n > 0 && (nav.up || nav.down)) {
                     boosterRevealFocusIdx_ = (boosterRevealFocusIdx_ + (nav.down ? 1 : n - 1)) % n;
-                } else if (boosterSummaryShown_ && !boosterReturnToLoft_ && (nav.left || nav.right)) {
+                } else if (boosterSummaryShown_ && !boosterReturnToLoft_ && !boosterReturnToTutorial_ && (nav.left || nav.right)) {
                     boosterFocusBtn_ = 1 - boosterFocusBtn_;
                 } else if (nav.back || nav.esc) {
                     boosterPhase_ = BoosterPhase::Idle;
                     if (boosterReturnToLoft_) { boosterReturnToLoft_ = false; exitRequested_ = true; }
+                    else if (boosterReturnToTutorial_) { boosterReturnToTutorial_ = false; openTutorialSelectScreen(); }
                     else screen_ = TcgScreen::MainMenu;
                 }
             }
@@ -8075,7 +8131,14 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                         clampDuelSelection();
                         consumeEngineVisualEvents();
                     } else {
-                        if (!engine_.hasAnyFriendlyCreature(myIdx)) {
+                        if (tutorialLesson_ >= 0 && tutorialStepIdx_ >= 0 &&
+                            tutorialStepIdx_ < static_cast<int>(tutorialSteps_.size()) &&
+                            tutorialSteps_[static_cast<size_t>(tutorialStepIdx_)].action == TutorialExpectedAction::PlayEnergyReserve) {
+                            const auto& step = tutorialSteps_[static_cast<size_t>(tutorialStepIdx_)];
+                            const char* hint = (step.wrongMoveHint && step.wrongMoveHint[0]) ? step.wrongMoveHint : step.instruction;
+                            if (hint && hint[0]) showNotice(tcgText(hint), 3.0f);
+                            energyChoiceIdx_ = 1;
+                        } else if (!engine_.hasAnyFriendlyCreature(myIdx)) {
                             showNotice(tcgText("Invoque uma criatura primeiro ou coloque na Reserva Livre!"), 2.4f);
                         } else {
                             duelMode_ = DuelInputMode::SelectFriendlySlot;
@@ -8146,6 +8209,9 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                             clampDuelSelection();
                             consumeEngineVisualEvents();
                             checkAndAwardDuelResult();
+                        } else if (tutorialLesson_ >= 0) {
+                            duelMode_ = DuelInputMode::BrowseHand;
+                            pendingHandCardIdx_ = -1;
                         }
                     }
                 }
@@ -8404,7 +8470,13 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                     if (tryAutoPassIfNoActions()) break;
                     std::string why;
                     if (engine_.canCreatureAttack(myIdx, duelBoardSlot_, &why)) {
-                        if (kExpandedArena && engine_.stage() == TurnStage::Main) advanceHumanPhase();
+                        if (kExpandedArena && engine_.stage() == TurnStage::Main) {
+                            advanceHumanPhase();
+                            if (engine_.stage() != TurnStage::Combat) {
+                                duelMode_ = DuelInputMode::BrowseHand;
+                                break;
+                            }
+                        }
                         duelMode_ = DuelInputMode::SelectAttackTarget;
                         if (engine_.canAttackDirect(myIdx, duelBoardSlot_) && !engine_.hasAnyEnemyCreature(myIdx)) {
                             duelTargetSlot_ = -1;
@@ -8756,7 +8828,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
                         }
                     }
                 }
-            } else if (boosterPhase_ == BoosterPhase::CardReveal && !boosterReturnToLoft_) {
+            } else if (boosterPhase_ == BoosterPhase::CardReveal && !boosterReturnToLoft_ && !boosterReturnToTutorial_) {
                 if (ptIn(x, y, BL.buyAgainBtn)) boosterFocusBtn_ = 0;
                 else if (ptIn(x, y, BL.backMenuBtn)) boosterFocusBtn_ = 1;
             }
@@ -9430,12 +9502,17 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
                             return true;
                         }
                     }
-                    if (boosterReturnToLoft_) {
+                    if (boosterReturnToLoft_ || boosterReturnToTutorial_) {
                         const ui::Rect backLoftBtn{kW / 2 - 190, BL.backMenuBtn.y, 380, BL.backMenuBtn.h};
                         if (ptIn(x, y, backLoftBtn)) {
                             boosterPhase_ = BoosterPhase::Idle;
-                            boosterReturnToLoft_ = false;
-                            exitRequested_ = true;
+                            if (boosterReturnToLoft_) {
+                                boosterReturnToLoft_ = false;
+                                exitRequested_ = true;
+                            } else {
+                                boosterReturnToTutorial_ = false;
+                                openTutorialSelectScreen();
+                            }
                             return true;
                         }
                     } else {
@@ -9828,9 +9905,14 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
                 tryCycleOrOpenZoom();
                 return true;
             }
-            if (kExpandedArena && duelMode_ == DuelInputMode::BrowseBoard && engine_.stage() != TurnStage::Combat &&
-                ptIn(x, y, {700, 920, 520, 160})) {
+            if (kExpandedArena &&
+                (duelMode_ == DuelInputMode::BrowseBoard ||
+                 duelMode_ == DuelInputMode::SelectFriendlySlot ||
+                 duelMode_ == DuelInputMode::SelectEnemySlot) &&
+                engine_.stage() != TurnStage::Combat &&
+                ptIn(x, y, {360, 920, 1200, 160})) {
                 duelMode_ = DuelInputMode::BrowseHand;
+                pendingHandCardIdx_ = -1;
                 setDuelPhase(DuelPhase::Main, false);
                 return true;
             }
@@ -10087,7 +10169,14 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
                         draggingAttacker_ = false;
                         dragStartX_ = dragCurX_ = x;
                         dragStartY_ = dragCurY_ = y;
-                        if (kExpandedArena && engine_.stage() == TurnStage::Main) advanceHumanPhase();
+                        if (kExpandedArena && engine_.stage() == TurnStage::Main) {
+                            advanceHumanPhase();
+                            if (engine_.stage() != TurnStage::Combat) {
+                                duelMode_ = DuelInputMode::BrowseHand;
+                                dragAttackerSlot_ = -1;
+                                return true;
+                            }
+                        }
                         duelMode_ = DuelInputMode::SelectAttackTarget;
                         const auto& opp = engine_.player(oppIdx);
                         if (engine_.canAttackDirect(myIdx, duelBoardSlot_) && !engine_.hasAnyEnemyCreature(myIdx)) {
@@ -10112,7 +10201,14 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
                 tryCycleOrOpenZoom();
                 return true;
             }
-            // Clicking empty board clears hover cleanly so tooltips disappear immediately
+            // Clicking empty board cancels active spell/equip/energy targeting / hidden-hand state cleanly and clears hover
+            if (duelMode_ == DuelInputMode::SelectFriendlySlot || duelMode_ == DuelInputMode::SelectEnemySlot) {
+                duelMode_ = DuelInputMode::BrowseHand;
+                pendingHandCardIdx_ = -1;
+            } else if (kExpandedArena && duelMode_ == DuelInputMode::BrowseBoard && engine_.stage() != TurnStage::Combat) {
+                duelMode_ = DuelInputMode::BrowseHand;
+                setDuelPhase(DuelPhase::Main, false);
+            }
             duelHoverKind_ = DuelHoverKind::None;
             duelHoverSlot_ = -1;
             return true;
@@ -12680,10 +12776,11 @@ void TcgUi::renderBoosterShop(ui::Canvas& canvas, const ui::Fonts& fonts, float 
                                     cr.y + cr.h + 8, 14, rv.border);
             }
 
-            if (boosterReturnToLoft_) {
+            if (boosterReturnToLoft_ || boosterReturnToTutorial_) {
                 const ui::Rect backLoftBtn{kW / 2 - 190, BL.backMenuBtn.y, 380, BL.backMenuBtn.h};
                 online::drawOnlinePlaqueButton(canvas, fonts, backLoftBtn, online::OnlineArtId::PlaqueHeroIdle,
-                                               tcgText("Voltar ao Loft"), true, kGold, false, 18, nowSec, true);
+                                               boosterReturnToLoft_ ? tcgText("Voltar ao Loft") : tcgText("Voltar ao Tutorial"),
+                                               true, kGold, false, 18, nowSec, true);
             } else {
                 online::drawOnlinePlaqueButton(canvas, fonts, BL.buyAgainBtn, online::OnlineArtId::PlaqueHeroIdle,
                                                tcgText("Abrir Outro Booster (") + fmtDots(bal.boosterPriceGold) + tcgText("G)"),
@@ -13822,7 +13919,7 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                 canvas.strokeRect({r.x - 6, r.y - 6, r.w + 12, r.h + 12}, ui::rgba(250, 204, 21, ta), 4, 15);
                 const char* tag = tutAttacker ? tcgText("ATAQUE!") : tcgText("ALVO!");
                 const int tw = fonts.bold.measure(tag, 12) + 16;
-                const ui::Rect pill{r.x + (r.w - tw) / 2, r.y - 26, tw, 21};
+                const ui::Rect pill{r.x + (r.w - tw) / 2, r.y - 32, tw, 20};
                 canvas.fillRect(pill, ui::rgba(133, 77, 14, 246), 10);
                 canvas.strokeRect(pill, ui::rgba(254, 240, 138, 255), 1, 10);
                 fonts.bold.draw(canvas, tag, pill.x + 8, fonts.bold.centeredY(pill.y, pill.h, 12), 12, ui::rgba(254, 249, 195));

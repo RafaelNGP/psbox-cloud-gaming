@@ -11548,11 +11548,29 @@ void testTcgWave4TutorialOnlineCapMulliganAndUx() {
         tui.render(canvas, fonts, 2.0f);
         CHECK(canvasVaried(canvas));
 
-        // Open pending tutorial booster directly from victory screen
+        // Open pending tutorial booster directly from victory screen -> reveal -> Accept MUST return to TutorialSelect
+        // (NEVER accidentally charge 50G for another booster!) and auto-focus the next uncompleted lesson (1)!
         CHECK(tui.openPendingTutorialBooster());
         CHECK(tui.screen() == TcgScreen::BoosterShop);
         CHECK(tui.lastBoosterPack().size() == 8);
         CHECK(!tui.hasPendingTutorialBooster());
+        const int goldBeforeTutorialBooster = tui.currentGold();
+        tui.handleInput(ui::NavInput{.accept = true});   // Fast-forward PackShake -> CardReveal
+        tui.handleInput(ui::NavInput{.triangle = true}); // Reveal all 8 cards -> summary
+        tui.handleInput(ui::NavInput{.accept = true});   // Confirm "Voltar ao Tutorial"
+        CHECK(tui.screen() == TcgScreen::TutorialSelect);
+        CHECK(tui.currentGold() == goldBeforeTutorialBooster);
+        CHECK(tui.tutorialFocusIndex() == 1);
+
+        // Surrendering a tutorial lesson MUST NOT pollute profile_.cardStats!
+        const size_t cardStatsBeforeSurrender = tui.profile().cardStats.size();
+        CHECK(tui.startTutorialLesson(1));
+        tui.handleInput(ui::NavInput{.options = true}); // Pause
+        tui.handleInput(ui::NavInput{.down = true});    // 1=Auto-Pass
+        tui.handleInput(ui::NavInput{.down = true});    // 2=Render-se
+        tui.handleInput(ui::NavInput{.accept = true});  // Concede tutorial
+        CHECK(tui.engine().isGameOver());
+        CHECK(tui.profile().cardStats.size() == cardStatsBeforeSurrender);
 
         // Replay Lesson 0 -> completing again MUST NOT grant a second booster!
         CHECK(tui.startTutorialLesson(0));
@@ -11567,15 +11585,32 @@ void testTcgWave4TutorialOnlineCapMulliganAndUx() {
         CHECK(tui.profile().packsOpened == basePacks + 1);
         CHECK(totalCards(tui.profile()) == baseCards + 8);
 
-        // Lesson 1 (Reserve & Attach Energy): Attach Fire Energy -> Canalizar Brasas (2000 ATK) -> Combat -> Direct Attack -> Victory!
+        // Lesson 1 (Reserve & Attach Energy): test off-script mouse clicks BEFORE completing!
         CHECK(tui.startTutorialLesson(1));
         CHECK(tui.tutorialStepCount() == 4);
+        // Off-script mouse click on ready friendly creature (slot 0 center 519,757) MUST NOT get stuck in SelectAttackTarget!
+        tui.handlePointer(519, 757, true, 0, 1);
+        tui.handlePointerUp(519, 757);
+        CHECK(tui.engine().stage() == TurnStage::Main);
+        CHECK(tui.isDuelBrowseHandMode());
+        CHECK(tui.tutorialStepIndex() == 0);
+        // Off-script play of Canalizar Brasas (hand index 1) MUST NOT trap mouse-only player in SelectFriendlySlot!
+        tui.handleInput(ui::NavInput{.right = true});   // Focus Canalizar Brasas (index 1)
+        tui.handleInput(ui::NavInput{.accept = true});  // Try playing off-script card
+        CHECK(tui.isDuelBrowseHandMode());
+        CHECK(tui.tutorialStepIndex() == 0);
+        CHECK(!tui.activeNotice().empty());
+        tui.handleInput(ui::NavInput{.left = true});    // Back to Fire Energy (index 0)
         tui.handleInput(ui::NavInput{.accept = true}); // Open EnergyChoice modal on Fire Energy
         tui.handleInput(ui::NavInput{.accept = true}); // Index 0 = Attach to Creature -> SelectFriendlySlot (slot 0)
         tui.handleInput(ui::NavInput{.accept = true}); // Confirm slot 0 (Batedor Ígneo -> 1600 ATK)
         CHECK(tui.tutorialStepIndex() == 1);
         CHECK(tui.engine().effectiveAtk(0, 0) == 1600);
         tui.handleInput(ui::NavInput{.accept = true}); // Cast Canalizar Brasas -> SelectFriendlySlot (slot 0)
+        // Clicking empty board cancels SelectFriendlySlot back to BrowseHand (§25.1 hidden-hand fix!)
+        tui.handlePointer(100, 480, true, 0, 1);
+        CHECK(tui.isDuelBrowseHandMode());
+        tui.handleInput(ui::NavInput{.accept = true}); // Re-open Canalizar Brasas -> SelectFriendlySlot
         tui.handleInput(ui::NavInput{.accept = true}); // Confirm slot 0 (transfers reserve Fire -> 2000 ATK!)
         CHECK(tui.tutorialStepIndex() == 2);
         CHECK(tui.engine().effectiveAtk(0, 0) == 2000);
@@ -11597,10 +11632,13 @@ void testTcgWave4TutorialOnlineCapMulliganAndUx() {
         tui.handleInput(ui::NavInput{.accept = true}); // Step 0: Summon 1st Acolyte (no reserve!)
         CHECK(tui.engine().player(0).hp == 3500);
         CHECK(tui.tutorialStepIndex() == 1);
-        // Step 1: Play Light Energy to Free Reserve (EnergyChoice modal opens since Acolyte is on board!)
-        tui.handleInput(ui::NavInput{.accept = true}); // Open EnergyChoice modal
-        tui.handleInput(ui::NavInput{.right = true});  // Select "Reserva Livre" (index 1)
-        tui.handleInput(ui::NavInput{.accept = true}); // Confirm Free Reserve
+        // Step 1: Play Light Energy to Free Reserve (EnergyChoice modal defaults to "Reserva Livre" in PlayEnergyReserve step!)
+        tui.handleInput(ui::NavInput{.accept = true}); // Open EnergyChoice modal (defaults to index 1 = Free Reserve)
+        tui.handleInput(ui::NavInput{.left = true});   // Switch to "Ligar em Criatura" (index 0)
+        tui.handleInput(ui::NavInput{.accept = true}); // Gently blocked with hint and snaps focus back to Free Reserve (index 1)!
+        CHECK(tui.tutorialStepIndex() == 1);
+        CHECK(tui.engine().player(0).freeEnergies.empty());
+        tui.handleInput(ui::NavInput{.accept = true}); // Confirm Free Reserve (index 1)
         CHECK(tui.tutorialStepIndex() == 2);
         CHECK(tui.engine().player(0).freeEnergies.size() == 1);
         // Step 2: End Turn (Main -> Final -> EndTurn)
@@ -11654,16 +11692,16 @@ void testTcgWave4TutorialOnlineCapMulliganAndUx() {
         // Now Guard is gone, Goblin remains in enemy slot 1, and Stealth Huntress (slot 1) CAN attack direct!
         CHECK(tui.engine().player(1).creatures[1].has_value());
         CHECK(tui.engine().canAttackDirect(0, 1));
-        // Step 3: Attack direct (-1) with Forest Huntress (auto-focused on slot 1) -> 1700 dmg -> Victory!
-        tui.handleInput(ui::NavInput{.accept = true}); // Select Huntress (slot 1)
-        // Cycle target to direct attack (-1) if default target is enemy slot 1
-        tui.handleInput(ui::NavInput{.left = true});
-        tui.handleInput(ui::NavInput{.accept = true}); // Direct attack -> Victory!
-        if (!tui.engine().isGameOver()) {
-            // Try opposite direction in case target cycling landed on slot 1
-            tui.handleInput(ui::NavInput{.right = true});
-            tui.handleInput(ui::NavInput{.accept = true});
-        }
+        // Step 3: Dragging Stealth Huntress (slot 1 center 779,757) onto regular Goblin (enemy slot 1 center 779,281)
+        // MUST preserve the tutorial hint (NOT overwrite with generic "Alvo inválido para ataque.")!
+        tui.handlePointer(779, 757, true, 0, 1);
+        tui.handlePointer(779, 281, false, 0, 0);
+        tui.handlePointerUp(779, 281);
+        CHECK(!tui.engine().isGameOver());
+        CHECK(tui.activeNotice().find("Caçadora") != std::string::npos);
+        // Now attack direct (-1) via clicking oppPvBox (center 244, 49) -> 1700 dmg -> Victory!
+        tui.handlePointer(244, 49, true, 0, 1);
+        tui.handlePointerUp(244, 49);
         tui.fastForwardDuelAnimations();
         CHECK(tui.engine().isGameOver());
         CHECK(tui.engine().winner() == 0);
@@ -11840,29 +11878,40 @@ void testTcgWave4TutorialOnlineCapMulliganAndUx() {
         TcgUi tui;
         tui.openMainMenu(prof, 100, "RulesTester", 0x9303u);
 
+        // Find a guaranteed seed where P0 opens without a turn-1 summonable creature so Mulligan assertions ALWAYS execute!
+        uint32_t mulliganSeed = 0u;
+        for (uint32_t cand = 1u; cand <= 500u; ++cand) {
+            TcgEngine probe;
+            const TcgDeck aiDeck = cat.buildAiOpponentDeck(TcgCatalog::pickAiOpponentForTier(TcgAiTier::Apprentice, cand), cand);
+            if (probe.startDuel(cat, prof.decks[0], aiDeck, "RulesTester", TcgAiTier::Apprentice, cand) &&
+                !probe.hasTurnOneSummonableCreature(0)) {
+                mulliganSeed = cand;
+                break;
+            }
+        }
+        CHECK(mulliganSeed != 0u);
+
         // Verified duel with old server (verifiedMulliganEnabled=false): no Mulligan prompt
-        tui.beginVerifiedDuel = [](TcgAiTier, const TcgDeck&) -> uint32_t { return 4u; };
+        tui.beginVerifiedDuel = [mulliganSeed](TcgAiTier, const TcgDeck&) -> uint32_t { return mulliganSeed; };
         json::Value recordedMoves;
         tui.finishVerifiedDuel = [&](const json::Value& moves) -> int {
             recordedMoves = moves;
             return 1;
         };
         tui.setVerifiedMulliganEnabled(false);
-        CHECK(tui.startDuelNow(TcgAiTier::Apprentice, 4u));
+        CHECK(tui.startDuelNow(TcgAiTier::Apprentice, mulliganSeed));
         CHECK(!tui.isMulliganPromptOpen());
 
-        // Verified duel with new server (verifiedMulliganEnabled=true): Mulligan opens & records DuelMove::Mulligan (14)!
+        // Verified duel with new server (verifiedMulliganEnabled=true): Mulligan MUST open & record DuelMove::Mulligan (14)!
         tui.setVerifiedMulliganEnabled(true);
-        CHECK(tui.startDuelNow(TcgAiTier::Apprentice, 4u));
-        if (!tui.engine().hasTurnOneSummonableCreature(0)) {
-            CHECK(tui.isMulliganPromptOpen());
-            tui.handleInput(ui::NavInput{.accept = true});
-            CHECK(!tui.isMulliganPromptOpen());
-            tui.engine().concede(0);
-            tui.update(0.10f);
-            CHECK(recordedMoves.isArray() && !recordedMoves.items().empty());
-            CHECK(recordedMoves.items()[0].items()[0].asInt(-1) == static_cast<int>(DuelMove::Mulligan));
-        }
+        CHECK(tui.startDuelNow(TcgAiTier::Apprentice, mulliganSeed));
+        CHECK(tui.isMulliganPromptOpen());
+        tui.handleInput(ui::NavInput{.accept = true});
+        CHECK(!tui.isMulliganPromptOpen());
+        tui.engine().concede(0);
+        tui.update(0.10f);
+        CHECK(recordedMoves.isArray() && !recordedMoves.items().empty());
+        CHECK(recordedMoves.items()[0].items()[0].asInt(-1) == static_cast<int>(DuelMove::Mulligan));
 
         // Auto-Pass toggle
         tui.setAutoPassEnabled(false);

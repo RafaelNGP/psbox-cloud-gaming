@@ -158,6 +158,8 @@ public:
     int tutorialCompletedCount() const;
     int tutorialStepIndex() const { return tutorialStepIdx_; }
     int tutorialStepCount() const { return static_cast<int>(tutorialSteps_.size()); }
+    int tutorialFocusIndex() const { return tutorialFocusIdx_; }
+    bool isDuelBrowseHandMode() const { return duelMode_ == DuelInputMode::BrowseHand; }
     bool hasPendingTutorialBooster() const { return !pendingTutorialBoosterPulls_.empty(); }
     bool openPendingTutorialBooster();
     void setVerifiedMulliganEnabled(bool enabled) { verifiedMulliganEnabled_ = enabled; }
@@ -611,6 +613,7 @@ private:
     };
     BoosterPhase boosterPhase_ = BoosterPhase::Idle;
     bool boosterReturnToLoft_ = false;
+    bool boosterReturnToTutorial_ = false;
     bool boosterSummaryShown_ = false;
     int boosterFocusBtn_ = 0; // 0=Abrir 1 Booster, 1=Voltar, 2..4=Vitrine Semanal (slots 0..2)
     int boosterRevealFocusIdx_ = 0;
@@ -778,6 +781,7 @@ private:
     };
 
     bool checkTutorialMoveAllowed(DuelMove move, int first, int second, int third);
+    bool checkTutorialHandCardAllowed(int handIdx);
     void advanceTutorialAfterMove(DuelMove move, int first, int second, int third);
     bool stepTutorialAiAction();
     void syncTutorialCompletedFromProfile();

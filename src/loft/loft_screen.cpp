@@ -2056,34 +2056,9 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
     lastSnapshot_ = snapshot;
     waitingForAccount_ = snapshot.isNull();
     tcgUi_.setVerifiedMulliganEnabled(!onlineAccount_ || lastSnapshot_["tcgMulligan"].asBool(false));
-    tcgUi_.claimTutorialReward = [this](const std::string& lessonId, bool& outAlreadyClaimed) {
-        std::vector<tcg::TcgBoosterPull> pulls;
-        outAlreadyClaimed = false;
-        if (!onlineAccount_ || !onlineWriter || lessonId.empty()) return pulls;
-        auto body = json::Value::object();
-        body.set("lessonId", lessonId);
-        auto req = json::Value::object();
-        req.set("tcgTutorialClaim", std::move(body));
-        auto reply = onlineWriter(std::move(req));
-        if (reply.has("alreadyClaimed")) {
-            outAlreadyClaimed = reply["alreadyClaimed"].asBool(false);
-        }
-        if (reply["boosterPulls"].isArray()) {
-            for (const auto& row : reply["boosterPulls"].items()) {
-                const auto key = cardVariant(row["card"].str());
-                const auto* card = tcg::TcgCatalog::shared().findCard(key.cardId);
-                if (card) {
-                    pulls.push_back({key.cardId, card->rarity, key.foil, key.fullArt, row["new"].asBool()});
-                }
-            }
-        }
-        if (reply["snapshot"].isObject()) {
-            applyOnlineSnapshot(reply["snapshot"]);
-        } else if (reply.has("revision")) {
-            applyOnlineSnapshot(reply);
-        }
-        return pulls;
-    };
+    if (!onlineAccount_) {
+        tcgUi_.claimTutorialReward = {};
+    }
     tcgUi_.setOnlinePvpEnabled(onlineAccount_ && !waitingForAccount_ &&
                                (static_cast<bool>(kartSettlementWriter) || static_cast<bool>(onlineWriter)));
     if (waitingForAccount_) {
@@ -2173,7 +2148,8 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
     const auto contents = snapshot["placements"].dump() + snapshot["inventory"].dump() +
                           snapshot["collection"].dump() + snapshot["decks"].dump() + snapshot["revision"].dump() +
                           snapshot["avatarConfig"].dump() + snapshot["avatarSync"].dump() +
-                          snapshot["trophyShowcase"].dump() + snapshot["style"].dump() + snapshot["unlocks"].dump();
+                          snapshot["trophyShowcase"].dump() + snapshot["style"].dump() + snapshot["unlocks"].dump() +
+                          snapshot["tcgTutorialCompleted"].dump();
     if (contents == onlineContents_) {
         if (welcomeToastPending_) {
             welcomeToastPending_ = false;
