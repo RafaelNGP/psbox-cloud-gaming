@@ -4438,8 +4438,9 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
             ui::Rect rect{};
             bool flip = false;
             anchor(peerSeat, peer->facing, e.subLayer, x, y, fg, rect, flip);
+            const HeldConsumable* peerHeld = peer->held.active() ? &peer->held : nullptr;
             drawModularAvatarCore(canvas, &fonts, x, y, effZoom, peer->config, peer->facing,
-                                  peer->animPhase, peer->moving, peer->sitting, nullptr, {},
+                                  peer->animPhase, peer->moving, peer->sitting, peerHeld, {},
                                   peerSeat && isSingleSeatId(peerSeat->catalogId), false, false);
             if (fg) drawScaledImage(canvas, *fg, rect, 255, flip);
         } else if (e.item) {

@@ -318,7 +318,7 @@ bool cards::PokerObjects::join(LoftScreen& s, const std::string& key, int role, 
     return true;
 }
 
-void cards::PokerObjects::applyStakesReply(LoftScreen& s, const std::string& key, const json::Value& reply) {
+void cards::PokerObjects::applyStakesReply(LoftScreen& s, std::string key, const json::Value& reply) {
     if (!reply.isObject() || reply.has("error") || !reply["game"].isObject()) {
         if (reply.isObject() && reply["error"].isString()) {
             const std::string errCode = reply["error"].str();
@@ -350,7 +350,7 @@ void cards::PokerObjects::applyStakesReply(LoftScreen& s, const std::string& key
     syncWalletFields(s, reply);
     const std::string tid = reply["tableId"].str();
     const std::string status = reply["status"].str();
-    if (!tid.empty()) {
+    if (!tid.empty() && !key.empty()) {
         if (status == "active") {
             auto& meta = stakesTables_[key];
             meta.tableId = tid;
@@ -684,7 +684,7 @@ void cards::PokerObjects::tick(LoftScreen& s, float dt) {
     const auto& items = s.map_.placedItems();
     for (auto it = stakesTables_.begin(); it != stakesTables_.end();) {
         const auto& key = it->first;
-        const bool removed = std::none_of(items.begin(), items.end(), [&](const auto& item) {
+        const bool removed = !key.empty() && std::none_of(items.begin(), items.end(), [&](const auto& item) {
             return item.catalogId == "game_poker" && roomObjectKey(item) == key;
         });
         if (removed) {

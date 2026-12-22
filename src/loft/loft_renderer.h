@@ -24,6 +24,7 @@ struct LoftPeerAvatar {
     float animPhase = 0.0f;
     bool moving = false;
     bool sitting = false;
+    HeldConsumable held;
 };
 
 struct GhostPlacementPreview {

@@ -19,12 +19,40 @@ void LoftScreen::setLoftPeerAvatar(LoftPeerAvatar peer) {
     setLoftPeerAvatar(std::move(peer),localRoomRole() ? 0 : 1);
 }
 
-void LoftScreen::setLoftPeerAvatar(std::optional<LoftPeerAvatar> peer, int role) {
+static json::Value heldConsumableToJson(const HeldConsumable& h) {
+    if (!h.active()) return {};
+    auto obj = json::Value::object();
+    obj.set("id", h.catalogId);
+    obj.set("k", h.kind);
+    obj.set("c", static_cast<int64_t>(h.color));
+    obj.set("s", h.sipping);
+    return obj;
+}
+
+static HeldConsumable heldConsumableFromJson(const json::Value& v) {
+    HeldConsumable h;
+    if (!v.isObject()) return h;
+    const std::string id = v["id"].str();
+    if (id.empty() || id.size() > 64) return h;
+    const FurnitureSpec* spec = findFurnitureSpec(id);
+    h.catalogId = id;
+    h.kind = v["k"].str();
+    if (h.kind.empty() && spec) h.kind = spec->consumable.kind;
+    h.color = static_cast<ui::Color>(v["c"].asInt(spec ? static_cast<int64_t>(spec->consumable.color) : 0));
+    h.sipping = v["s"].asBool();
+    h.remainSec = 10.0f;
+    return h;
+}
+
+void LoftScreen::setLoftPeerAvatar(std::optional<LoftPeerAvatar> peer, int role, bool syncHeld) {
     if (role < 0 || role >= 10) return;
     if (peer) {
         const auto& room = loftGuestMap_ ? *loftGuestMap_ : map_;
         if (!std::isfinite(peer->x) || !std::isfinite(peer->y) || peer->x < 0 || peer->y < 0 ||
             peer->x >= room.width()*room.tileWidth() || peer->y >= room.height()*room.tileHeight()) return;
+        if (!syncHeld && roomPeers_[role]) {
+            peer->held = roomPeers_[role]->held;
+        }
     } else {
         if (!localRoomRole() && role > 0) { disconnectUnoRole(role); pokerObjects_.disconnect(role); }
         offers_[role] = 0;
@@ -39,9 +67,11 @@ void LoftScreen::setLoftPeerAvatar(std::optional<LoftPeerAvatar> peer, int role)
 void LoftScreen::appendRoomState(json::Value& msg, int role) const {
     if (!role) {
         msg.set("decorAck",decorIn_.ack);
+        msg.set("held", heldConsumableToJson(loftGuestAvatar_.heldConsumable()));
         return;
     }
     msg.set("role",role);
+    msg.set("held", heldConsumableToJson(avatar_.heldConsumable()));
     auto& out = decorOut_[role];
     const auto seq = ++out.packet;
     msg.set("seq",seq);
@@ -58,6 +88,7 @@ void LoftScreen::appendRoomState(json::Value& msg, int role) const {
         row.set("a",double(p->animPhase));
         row.set("m",p->moving);
         row.set("s",p->sitting);
+        if (p->held.active()) row.set("h", heldConsumableToJson(p->held));
         // Periodic refresh repairs a lost appearance without resending every pose.
         if (!out.look[i] || *out.look[i] != p->config || seq % 12 == i) {
             row.set("look",LoftMap::avatarJson(p->config));
@@ -110,6 +141,10 @@ void LoftScreen::appendRoomState(json::Value& msg, int role) const {
 
 void LoftScreen::readRoomState(const json::Value& msg, int role) {
     if (role) {
+        if (role > 0 && role < 10 && msg.has("held") && roomPeers_[role]) {
+            roomPeers_[role]->held = heldConsumableFromJson(msg["held"]);
+            if (role == 1) loftPeerAvatar_ = roomPeers_[role];
+        }
         auto& out = decorOut_[role];
         if (out.sent && !out.pieces.empty() && msg["decorAck"].asInt()==out.sent) {
             out.ack=out.sent;
@@ -118,6 +153,10 @@ void LoftScreen::readRoomState(const json::Value& msg, int role) {
             out.next=0;
         }
         return;
+    }
+    if (msg.has("held") && roomPeers_[0]) {
+        roomPeers_[0]->held = heldConsumableFromJson(msg["held"]);
+        loftPeerAvatar_ = roomPeers_[0];
     }
     const auto assigned=msg["role"].asInt();
     if (assigned<1 || assigned>9) return;
@@ -137,9 +176,10 @@ void LoftScreen::readRoomState(const json::Value& msg, int role) {
             p.animPhase=float(std::clamp(row["a"].asNumber(),0.0,100.0));
             p.moving=row["m"].asBool();
             p.sitting=row["s"].asBool();
+            if (row["h"].isObject()) p.held=heldConsumableFromJson(row["h"]);
             if (row["look"].isObject()) p.config=LoftMap::avatarFromJson(row["look"]);
             else if (roomPeer(i) && roomPeer(i)->name==p.name) p.config=roomPeer(i)->config;
-            setLoftPeerAvatar(std::move(p),int(i));
+            setLoftPeerAvatar(std::move(p),int(i),true);
         }
         for (int i=1;i<10;++i) if (!seen[i] && roomPeers_[i]) setLoftPeerAvatar(std::nullopt,i);
     }

@@ -141,7 +141,7 @@ private:
     bool join(LoftScreen&, const std::string&, int, int);
     void display(LoftScreen&, const std::string&, int64_t, const json::Value&);
     std::string roomKeyFor(const LoftScreen&) const;
-    void applyStakesReply(LoftScreen&, const std::string& key, const json::Value& reply);
+    void applyStakesReply(LoftScreen&, std::string key, const json::Value& reply);
     void syncWalletFields(LoftScreen&, const json::Value& reply);
     void startCasualAt(LoftScreen&, const std::string& key, int seat);
     bool submitCreateOrJoinStakes(LoftScreen&);

@@ -177,7 +177,7 @@ public:
     const LoftMap& visualLoftMap() const { return loftGuestMap_ ? *loftGuestMap_ : map_; }
     const LoftAvatar& visualLoftAvatar() const { return loftGuestMap_ ? loftGuestAvatar_ : avatar_; }
     void setLoftPeerAvatar(LoftPeerAvatar peer);
-    void setLoftPeerAvatar(std::optional<LoftPeerAvatar> peer, int role);
+    void setLoftPeerAvatar(std::optional<LoftPeerAvatar> peer, int role, bool syncHeld = false);
     void setLocalRoomRole(int role) { if (role > 0 && role < 10) guestRole_ = role; }
     int localRoomRole() const { return loftGuestMap_ || pendingGuestRoom_ ? guestRole_ : 0; }
     const LoftPeerAvatar* roomPeer(int role) const;

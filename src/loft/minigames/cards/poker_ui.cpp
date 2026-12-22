@@ -527,7 +527,7 @@ bool PokerUi::dialogPointer(int x, int y, int width, int height) {
             if (pointInRect(x, y, pokerBustedButton(width, height, i))) {
                 bustedFocus_ = i;
                 dialog_ = Dialog::None;
-                if (onBustedChoice) onBustedChoice(i == 0 ? "rebuy" : (i == 1 ? "spectate" : "leave"));
+                if (auto cb = onBustedChoice) cb(i == 0 ? "rebuy" : (i == 1 ? "spectate" : "leave"));
                 else if (i == 2) exitRequested_ = true;
                 return true;
             }
@@ -672,7 +672,9 @@ void PokerUi::startNewMatch(const AvatarConfig& humanAvatar,
 
 void PokerUi::recordAction(int seat, PokerAction action) {
     if (casual_) {
-        if (canAct() && submit_) submit_(action);
+        if (canAct()) {
+            if (auto cb = submit_) cb(action);
+        }
         return;
     }
     if (engine_.submitAction(seat, action)) {
@@ -786,7 +788,9 @@ bool PokerUi::executeFocusedAction() {
             return true;
         }
         if (casual_) {
-            if (!ready && !watching() && submit_) submit_({PokerActionType::NextHand, 0});
+            if (!ready && !watching()) {
+                if (auto cb = submit_) cb({PokerActionType::NextHand, 0});
+            }
         } else if (engine_.isMatchOver()) {
             startRematchFromCurrentSeats();
         } else {
@@ -991,11 +995,11 @@ void PokerUi::handleInput(const ui::NavInput& nav) {
             else if (nav.right || nav.down) bustedFocus_ = (bustedFocus_ + 1) % 3;
             else if (nav.accept) {
                 dialog_ = Dialog::None;
-                if (onBustedChoice) onBustedChoice(bustedFocus_ == 0 ? "rebuy" : (bustedFocus_ == 1 ? "spectate" : "leave"));
+                if (auto cb = onBustedChoice) cb(bustedFocus_ == 0 ? "rebuy" : (bustedFocus_ == 1 ? "spectate" : "leave"));
                 else if (bustedFocus_ == 2) exitRequested_ = true;
             } else if (nav.back || nav.esc) {
                 dialog_ = Dialog::None;
-                if (onBustedChoice) onBustedChoice("leave");
+                if (auto cb = onBustedChoice) cb("leave");
                 else exitRequested_ = true;
             }
             return;

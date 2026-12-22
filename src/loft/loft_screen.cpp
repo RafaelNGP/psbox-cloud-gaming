@@ -4851,6 +4851,7 @@ void LoftScreen::update(uint64_t nowMs) {
 
         // Tick consumable/emote/walk-grace timers without wiping active walk animation phase
         avatar_.tickPassive(dt);
+        if (loftGuestMap_) loftGuestAvatar_.tickPassive(dt);
 
         // Smooth camera zoom and pan (cameraX_/cameraY_ are top-left world coords in LoftRenderer)
         float targetZoom = (mode_ == Mode::Design) ? kDesignModeZoom
@@ -7006,6 +7007,10 @@ void LoftScreen::renderGuestRoom(ui::Canvas& canvas, float nowSec) {
             else if (isSofaId(target->catalogId)) action = loftText("Sentar no sofá");
             else if (roomGameMode(target->catalogId)) action = loftText("Jogar");
             else if (isSingleSeatId(target->catalogId)) action = loftText("Sentar na cadeira");
+            else if (target->catalogId == "fridge" || target->catalogId == "fridge_slim") action = loftText("Pegar bebida");
+            else if (const auto* spec = findFurnitureSpec(target->catalogId); spec && spec->consumable.enabled) {
+                action = (spec->consumable.kind == "food") ? loftText("Comer") : loftText("Beber");
+            }
         }
     }
     const ui::Image* frame = nullptr;
@@ -11835,7 +11840,8 @@ uint32_t LoftScreen::recommendedFrameIntervalMs() const {
         return 33; // 30 FPS smooth card animations
     }
     if (loftGuestMap_ && mode_ == Mode::Explore) {
-        return (loftGuestAvatar_.isMoving() || !loftGuestTvFrame_.px.empty() || !visiblePeers().empty()) ? 33 : 66;
+        return (loftGuestAvatar_.isMoving() || loftGuestAvatar_.heldConsumable().active() ||
+                !loftGuestTvFrame_.px.empty() || !visiblePeers().empty()) ? 33 : 66;
     }
     // Static modal menus (StartMenu, Shop, Settings, AvatarEditor, Cart, Multiplayer, Feedback, etc.)
     // redraw immediately on any input via AppUi::dirty_, so a 4 FPS ambient tick saves massive CPU/battery
