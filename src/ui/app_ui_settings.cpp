@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <ctime>
 #include "ui/app_ui_internal.h"
+#include "app/web_server.h"
 #include "ui/session_choices.h"
 #include "ui/stream_menu.h"
 #include "input/gyro.h"
@@ -1428,7 +1429,9 @@ void AppUi::drawSettings(Canvas& c) {
 
     // Web UI / Remote QR panel on the right side (x = 1310..1850; omitted on compact 4:3 dual-screen)
     if (tester_ == Tester::None && !pickerOpen_ && !compact43_) {
-        std::string qrUrl = !webUrl_.empty() ? webUrl_ : "http://" + platform::localIPv4() + ":8080";
+        std::string displayUrl = !webUrl_.empty() ? webUrl_ : "http://" + platform::localIPv4() + ":8080";
+        std::string qrUrl = app::appendWebServerToken(displayUrl);
+        std::string pairCode = app::webServerPairingCode();
         Rect panel{1310, 184, 540, 724};
         c.fillRect(panel, rgba(255, 255, 255, 14), 16);
         c.strokeRect(panel, rgba(255, 255, 255, 30), 1, 16);
@@ -1457,19 +1460,29 @@ void AppUi::drawSettings(Canvas& c) {
         }
         int qrRight = panel.x + (panel.w + qrCardW) / 2;
 
-        Rect pill{panel.x + 36, panel.y + panel.h - 42 - 18, panel.w - 72, 42};
+        const int codeH = pairCode.empty() ? 0 : 26;
+        const int codeY = panel.y + panel.h - 14 - codeH;
+        const int pillY = (codeH > 0 ? codeY - 6 : panel.y + panel.h - 18) - 42;
+        Rect pill{panel.x + 36, pillY, panel.w - 72, 42};
 
         // Center QR vertically in available space between py and pill.y
         int availH = pill.y - py;
-        int qrTop = py + (availH - qrCardW) / 2;
+        int qrTop = py + std::max(0, (availH - qrCardW) / 2);
         drawQr(c, qrUrl, qrRight, qrTop, qrTarget, qrcodegen_Ecc_LOW);
 
         c.fillRect(pill, rgba(0, 0, 0, 70), 12);
         c.strokeRect(pill, rgba(255, 255, 255, 30), 1, 12);
 
-        std::string urlDisp = fonts_.semibold.fit(qrUrl, 20, pill.w - 24);
+        std::string urlDisp = fonts_.semibold.fit(displayUrl, 20, pill.w - 24);
         int urlW = fonts_.semibold.measure(urlDisp, 20);
         fonts_.semibold.draw(c, urlDisp, pill.x + (pill.w - urlW) / 2, fonts_.semibold.centeredY(pill.y, pill.h, 20), 20, rgba(140, 230, 160));
+
+        if (!pairCode.empty()) {
+            std::string codeLabel = fonts_.semibold.fit("PIN: " + pairCode, 16, panel.w - 48);
+            int codeW = fonts_.semibold.measure(codeLabel, 16);
+            fonts_.semibold.draw(c, codeLabel, panel.x + (panel.w - codeW) / 2,
+                                 fonts_.semibold.centeredY(codeY, codeH, 16), 16, rgba(226, 232, 240));
+        }
     }
 
     if (s_gyroCalModalOpen) {

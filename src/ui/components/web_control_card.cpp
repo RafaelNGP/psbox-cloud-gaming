@@ -2,6 +2,7 @@
 // Copyright (C) 2026 RafaelNGP
 #include <cstdint>
 #include "ui/components/web_control_card.h"
+#include "app/web_server.h"
 #include "platform/platform.h"
 #include "ui/app_ui_internal.h"
 
@@ -14,6 +15,10 @@ std::string WebControlCard::resolveUrl(const std::string& customUrl, const std::
     std::string ip = platform::localIPv4();
     if (ip.empty() || ip == "0.0.0.0") ip = "127.0.0.1";
     return "http://" + ip + ":8080" + path;
+}
+
+std::string WebControlCard::resolveQrUrl(const std::string& customUrl, const std::string& path) {
+    return app::appendWebServerToken(resolveUrl(customUrl, path));
 }
 
 void WebControlCard::draw(Canvas& c, const Fonts& fonts) const {
@@ -45,22 +50,26 @@ void WebControlCard::draw(Canvas& c, const Fonts& fonts, const Options& opts) co
         fonts.regular.draw(c, l, card.x + (card.w - lw) / 2, cy, descPx, kGray);
         cy += descStep;
     }
-    cy += 14;
+    cy += 12;
 
-    std::string finalUrl = resolveUrl(opts.url, opts.path);
+    std::string displayUrl = resolveUrl(opts.url, opts.path);
+    std::string qrTargetUrl = resolveQrUrl(opts.url, opts.path);
+    std::string pairCode = app::webServerPairingCode();
 
-    // Compute available space for QR code and bottom pill
-    int pillH = opts.showPill ? 44 : 0;
-    int bottomPad = 24;
-    int pillY = card.y + card.h - bottomPad - pillH;
+    // Compute available space for QR code, bottom URL pill, and optional manual pairing code
+    int pillH = opts.showPill ? 40 : 0;
+    int codeH = (opts.showPill && !pairCode.empty()) ? 24 : 0;
+    int bottomPad = 18;
+    int codeY = card.y + card.h - bottomPad - codeH;
+    int pillY = (codeH > 0 ? codeY - 6 : card.y + card.h - bottomPad) - pillH;
 
     int availH = (opts.showPill ? pillY : (card.y + card.h - bottomPad)) - cy;
-    int targetQr = std::clamp(std::min(card.w - 80, availH - 20), 180, 320);
+    int targetQr = std::clamp(std::min(card.w - 80, availH - 18), 180, 320);
 
     // Encode to determine exact card width
     uint8_t qrBuf[qrcodegen_BUFFER_LEN_MAX], tmpBuf[qrcodegen_BUFFER_LEN_MAX];
     int qrCardW = targetQr + 40;
-    if (qrcodegen_encodeText(finalUrl.c_str(), tmpBuf, qrBuf, qrcodegen_Ecc_LOW,
+    if (qrcodegen_encodeText(qrTargetUrl.c_str(), tmpBuf, qrBuf, qrcodegen_Ecc_LOW,
                              qrcodegen_VERSION_MIN, qrcodegen_VERSION_MAX, qrcodegen_Mask_AUTO, true)) {
         int n = qrcodegen_getSize(qrBuf);
         int mod = targetQr / (n + 2);
@@ -69,19 +78,27 @@ void WebControlCard::draw(Canvas& c, const Fonts& fonts, const Options& opts) co
 
     int qrTop = cy + std::max(0, (availH - qrCardW) / 2);
     int qrRight = card.x + (card.w + qrCardW) / 2;
-    drawQr(c, finalUrl, qrRight, qrTop, targetQr, qrcodegen_Ecc_LOW);
+    drawQr(c, qrTargetUrl, qrRight, qrTop, targetQr, qrcodegen_Ecc_LOW);
 
-    // Bottom URL pill
+    // Bottom URL pill + manual pairing code
     if (opts.showPill) {
         Rect pill{card.x + 32, pillY, card.w - 64, pillH};
         c.fillRect(pill, rgba(0, 0, 0, 140), 12);
         c.strokeRect(pill, rgba(255, 255, 255, 40), 1, 12);
 
-        int urlPx = (card.w < 440) ? 17 : 20;
-        std::string urlDisp = fonts.semibold.fit(finalUrl, urlPx, pill.w - 20);
+        int urlPx = (card.w < 440) ? 16 : 19;
+        std::string urlDisp = fonts.semibold.fit(displayUrl, urlPx, pill.w - 20);
         int uw = fonts.semibold.measure(urlDisp, urlPx);
         fonts.semibold.draw(c, urlDisp, pill.x + (pill.w - uw) / 2,
                             fonts.semibold.centeredY(pill.y, pill.h, urlPx), urlPx, rgba(74, 222, 128));
+
+        if (!pairCode.empty()) {
+            int codePx = (card.w < 440) ? 13 : 15;
+            std::string codeLabel = fonts.semibold.fit("PIN: " + pairCode, codePx, card.w - 48);
+            int cw = fonts.semibold.measure(codeLabel, codePx);
+            fonts.semibold.draw(c, codeLabel, card.x + (card.w - cw) / 2,
+                                fonts.semibold.centeredY(codeY, codeH, codePx), codePx, rgba(226, 232, 240));
+        }
     }
 }
 

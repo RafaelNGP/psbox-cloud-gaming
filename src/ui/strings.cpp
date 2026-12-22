@@ -43,6 +43,17 @@ using Column = std::array<const char*, kStrs>;
 constexpr std::array<const Column*, kLangs> kTable = {&kEnglish, &kPortugueseBR, &kSpanish,
                                                       &kFrench,  &kGerman,       &kItalian};
 
+static_assert([] {
+    for (size_t l = 0; l < kLangs; ++l) {
+        if (!kTable[l]) return false;
+        for (size_t i = 0; i < kStrs; ++i) {
+            const char* s = (*kTable[l])[i];
+            if (!s || s[0] == '\0') return false;
+        }
+    }
+    return true;
+}(), "Every UI string table column must cover all Str::Count entries with non-empty strings");
+
 const LangInfo& info() { return kInfo[static_cast<size_t>(g_language.load())]; }
 
 }  // namespace

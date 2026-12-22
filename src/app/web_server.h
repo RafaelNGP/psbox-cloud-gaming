@@ -12,9 +12,12 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 #include "net/socket.h"
 
@@ -86,6 +89,13 @@ bool parseGamepadJson(const json::Value& val, int& outSlot, input::ControllerSta
 
 class WebServer {
 public:
+    static constexpr size_t kMaxHeaderBytes = 16384;
+    static constexpr size_t kMaxBodyBytes = 65536;
+    static constexpr int kMaxHttpClients = 12;
+    static constexpr int kMaxWsClients = 4;
+    static constexpr uint64_t kRequestTimeoutMs = 5000;
+    static constexpr uint64_t kWsIdleTimeoutMs = 60000;
+
     WebServer();
     ~WebServer();
 
@@ -95,6 +105,20 @@ public:
     uint16_t port() const { return port_; }
     std::string localIp() const;
     std::string url() const;
+    // Authenticated QR code URL embedding the per-session pairing token (?token=...).
+    std::string qrUrl(const std::string& path = "") const;
+    // Per-session cryptographically random pairing token (raw & hyphen-grouped for TV display).
+    std::string sessionToken() const;
+    std::string pairingCode() const;
+    bool isValidToken(std::string_view candidate) const;
+
+    struct HttpRequest {
+        std::string method;
+        std::string path;
+        std::string body;
+        std::vector<std::pair<std::string, std::string>> headers;
+        std::string remoteIp;
+    };
 
     // Direct request handler for testing without networking
     struct HttpResponse {
@@ -103,24 +127,42 @@ public:
         std::string extraHeaders;
         std::string body;
     };
+    HttpResponse handleRequest(const HttpRequest& req);
     HttpResponse handleRequest(const std::string& method, const std::string& path, const std::string& body);
 
 private:
+    struct RateBucket {
+        uint64_t windowStartMs = 0;
+        int count = 0;
+    };
+
     void threadLoop();
-    void handleClient(net::Socket clientFd);
+    void handleClient(net::Socket clientFd, std::string remoteIp);
     void handleWebSocket(net::Socket wsFd);
+    bool checkRateLimit(std::map<std::string, RateBucket>& table, const std::string& key, int maxCount, uint64_t windowMs);
+    bool isAuthRateLimited(const std::string& remoteIp);
+    void recordAuthFailure(const std::string& remoteIp);
 
     std::atomic<bool> running_{false};
+    std::atomic<int> activeHttpClients_{0};
     uint16_t port_ = 8080;
+    std::string sessionToken_;
     net::Socket listenFd_{};
     platform::Thread thread_{};
     std::mutex wsMutex_;
     std::vector<net::Socket> wsClients_;
+    std::mutex rateMutex_;
+    std::map<std::string, RateBucket> authFailBuckets_;
+    std::map<std::string, RateBucket> taSearchBuckets_;
 };
 
 extern std::unique_ptr<WebServer> g_webServer;
 void startWebServer(uint16_t port = 8080);
 void stopWebServer();
 std::string webServerUrl();
+std::string webServerQrUrl(const std::string& path = "");
+std::string webServerToken();
+std::string webServerPairingCode();
+std::string appendWebServerToken(const std::string& baseUrl);
 
 }  // namespace xc::app

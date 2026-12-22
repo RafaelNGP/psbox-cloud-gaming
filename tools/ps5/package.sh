@@ -16,6 +16,25 @@ app=$out/$title
 
 [[ -f $build/eboot.bin ]] || { echo "missing $build/eboot.bin (run tools/ps5/link.sh)" >&2; exit 2; }
 
+# Refuse to package unoptimised Debug builds unless explicitly allowed for local dev tests.
+BUILD_TYPE="$(sed -n 's/^CMAKE_BUILD_TYPE:[A-Z]*=//p' "$build/CMakeCache.txt" 2>/dev/null || true)"
+case "$BUILD_TYPE" in
+    Release|RelWithDebInfo|MinSizeRel) ;;
+    *)
+        if [[ ${XC_PS5_ALLOW_DEBUG:-0} != 1 ]]; then
+            echo "error: $build is a '${BUILD_TYPE:-unset}' build (-O0)." >&2
+            echo "       Reconfigure with -DCMAKE_BUILD_TYPE=Release, or set XC_PS5_ALLOW_DEBUG=1 for a local test." >&2
+            exit 1
+        fi
+        echo "warning: packaging an unoptimised '${BUILD_TYPE:-unset}' PS5 build" >&2 ;;
+esac
+
+if git -C "$vk" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    vk_rev=$(git -C "$vk" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
+    vk_dirty=$(git -C "$vk" status --porcelain 2>/dev/null | head -c1)
+    echo "PS5_Vulkan toolchain: ${vk_rev}${vk_dirty:+-dirty} (build type: ${BUILD_TYPE:-unset})"
+fi
+
 rm -rf -- "$app"
 mkdir -p "$app/sce_sys" "$app/sce_module" "$app/assets"
 

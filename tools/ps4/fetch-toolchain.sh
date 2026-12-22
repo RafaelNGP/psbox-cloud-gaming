@@ -6,7 +6,18 @@ set -euo pipefail
 
 DEST="${1:-$(pwd)/ps4-toolchain}"
 LLVM_VER="${2:-18}"
-URL="https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/latest/download/toolchain-llvm-${LLVM_VER}.tar.gz"
+VERSION="${OO_PS4_TOOLCHAIN_VERSION:-v0.5.4}"
+# Verified SHA-256 of OpenOrbis-PS4-Toolchain v0.5.4 toolchain-llvm-18.tar.gz
+PINNED_SHA256_V054_LLVM18="3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526"
+EXPECTED_SHA256="${OO_PS4_TOOLCHAIN_SHA256:-}"
+if [ -z "$EXPECTED_SHA256" ] && [ "$VERSION" = "v0.5.4" ] && [ "$LLVM_VER" = "18" ]; then
+    EXPECTED_SHA256="$PINNED_SHA256_V054_LLVM18"
+fi
+if [ "$VERSION" = "latest" ]; then
+    URL="https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/latest/download/toolchain-llvm-${LLVM_VER}.tar.gz"
+else
+    URL="https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/${VERSION}/toolchain-llvm-${LLVM_VER}.tar.gz"
+fi
 
 if [ -f "$DEST/link.x" ] && [ -f "$DEST/lib/crt1.o" ]; then
     echo "OpenOrbis toolchain already present at $DEST"
@@ -14,11 +25,16 @@ if [ -f "$DEST/link.x" ] && [ -f "$DEST/lib/crt1.o" ]; then
 fi
 
 mkdir -p "$DEST"
-echo "Downloading $URL"
+echo "Downloading OpenOrbis $VERSION (LLVM $LLVM_VER) from $URL"
 curl -sSL --fail -o "$DEST/toolchain.tar.gz" "$URL"
+if [ -n "$EXPECTED_SHA256" ]; then
+    echo "Verifying archive SHA-256..."
+    echo "$EXPECTED_SHA256  $DEST/toolchain.tar.gz" | sha256sum -c -
+fi
 echo "Extracting to $DEST"
 tar -xzf "$DEST/toolchain.tar.gz" -C "$DEST" --strip-components=2
 rm -f "$DEST/toolchain.tar.gz"
+printf '%s\n' "$VERSION" > "$DEST/.psbox-toolchain-version"
 
 if [ ! -f "$DEST/link.x" ] || [ ! -f "$DEST/lib/crt1.o" ]; then
     echo "error: $DEST does not contain link.x / lib/crt1.o after extraction" >&2

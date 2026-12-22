@@ -20,7 +20,7 @@
 # psbox checked for tokens and the version, its symbols in
 # symbols/vX.Y.Z/psbox.debug. Its glibc baseline is this machine's: the one
 # attached to a release is built by .github/workflows/release-linux.yml on
-# ubuntu-24.04. The PS5 assets are always made and
+# ubuntu-22.04 (glibc 2.35). The PS5 assets are always made and
 # always required; the Linux ones are optional (the desktop app only points
 # to the release page). Last, it prints the commands that publish the
 # release and the catalog record.
@@ -95,6 +95,22 @@ done <<<"$pub"
 ok "signing key matches the app's"
 
 echo "== build"
+# Explicit Release build-type gate so Debug/unoptimised builds never ship as PS5 releases.
+[[ -f "$root/build-ps5/CMakeCache.txt" ]] || fail "build-ps5 is not configured (run cmake with -DCMAKE_TOOLCHAIN_FILE=cmake/ps5.toolchain.cmake -DCMAKE_BUILD_TYPE=Release)"
+ps5_build_type=$(sed -n 's/^CMAKE_BUILD_TYPE:[A-Z]*=//p' "$root/build-ps5/CMakeCache.txt" 2>/dev/null || true)
+[[ $ps5_build_type == Release ]] || fail "build-ps5 is '${ps5_build_type:-unset}'; PS5 releases require -DCMAKE_BUILD_TYPE=Release"
+ok "PS5 build type: $ps5_build_type"
+
+vk=${PS5_VULKAN:-$(cd "$root/../PS5_Vulkan" 2>/dev/null && pwd || true)}
+ps5_vk_rev="unknown"
+if [[ -n $vk ]] && git -C "$vk" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    ps5_vk_rev=$(git -C "$vk" rev-parse HEAD 2>/dev/null || echo unknown)
+    if [[ -n ${PS5_VULKAN_EXPECTED_REV:-} && $ps5_vk_rev != "$PS5_VULKAN_EXPECTED_REV"* ]]; then
+        fail "PS5_Vulkan revision $ps5_vk_rev does not match PS5_VULKAN_EXPECTED_REV=$PS5_VULKAN_EXPECTED_REV"
+    fi
+fi
+ok "PS5_Vulkan revision: $ps5_vk_rev"
+
 buildlog=$(mktemp)
 cmake --build build-ps5 -j"$(nproc)" >"$buildlog" 2>&1 || { cat "$buildlog"; fail "the PS5 build failed"; }
 XC_VERSION="$tag" tools/ps5/link.sh build-ps5 >"$buildlog" 2>&1 || { cat "$buildlog"; fail "linking eboot.bin failed"; }
@@ -103,7 +119,7 @@ rm -f "$buildlog"
 ok "PS5 build linked (symbols at symbols/$tag/eboot.elf)"
 rm -rf "$out"
 mkdir -p "$out"
-env -u XC_INCLUDE_ACCOUNT XC_VERSION="$tag" tools/ps5/package.sh build-ps5 "$out" >/dev/null
+env -u XC_INCLUDE_ACCOUNT -u XC_PS5_ALLOW_DEBUG XC_VERSION="$tag" tools/ps5/package.sh build-ps5 "$out" >/dev/null
 # Every file 0777 in the zip: the console won't start an app whose files
 # aren't (CE-107750-0), and installers such as ProsperoStore keep the modes.
 chmod -R 0777 "$out/PPSA99810"
@@ -143,12 +159,18 @@ if [ -z "${OO_PS4_TOOLCHAIN:-}" ] && [ -d "$root/ps4-toolchain" ]; then
     export OO_PS4_TOOLCHAIN="$root/ps4-toolchain"
 fi
 [[ -d "${OO_PS4_TOOLCHAIN:-}" ]] || fail "PS4 toolchain not found at OO_PS4_TOOLCHAIN or $root/ps4-toolchain"
+[[ -f "$root/build-ps4/CMakeCache.txt" ]] || fail "build-ps4 is not configured"
+ps4_build_type=$(sed -n 's/^CMAKE_BUILD_TYPE:[A-Z]*=//p' "$root/build-ps4/CMakeCache.txt" 2>/dev/null || true)
+case "$ps4_build_type" in
+    Release|RelWithDebInfo|MinSizeRel) ok "PS4 build type: $ps4_build_type" ;;
+    *) fail "build-ps4 is '${ps4_build_type:-unset}'; PS4 releases require Release/RelWithDebInfo/MinSizeRel" ;;
+esac
 ps4_buildlog=$(mktemp)
 cmake --build build-ps4 -j"$(nproc)" >"$ps4_buildlog" 2>&1 || { cat "$ps4_buildlog"; rm -f "$ps4_buildlog"; fail "the PS4 build failed"; }
 rm -f "$ps4_buildlog"
 ps4_ver=$(printf '%02d.%02d' "$major" "$((minor * 10 + patch))")
 ps4_out="$out/ps4_pkg"
-XC_PS4_VERSION="$ps4_ver" tools/ps4/package.sh build-ps4 "$ps4_out" >/dev/null
+env -u XC_PS4_ALLOW_DEBUG XC_PS4_VERSION="$ps4_ver" tools/ps4/package.sh build-ps4 "$ps4_out" >/dev/null
 
 ps4_pkg_name="PSBoxCloudGaming[PS4]-$tag.pkg"
 mv -f "$ps4_out/PSBox Cloud Gaming - PS4.pkg" "$out/$ps4_pkg_name"

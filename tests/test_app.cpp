@@ -1886,8 +1886,10 @@ static void testBlock3Features() {
         CHECK(htmlRes.body.find("chipSelectModeLib") != std::string::npos);
         CHECK(htmlRes.body.find("chipSelectLangLib") != std::string::npos);
 
+        const std::string authQ = "?token=" + ws.sessionToken();
+
         // Test GET /api/settings
-        auto getSetRes = ws.handleRequest("GET", "/api/settings", "");
+        auto getSetRes = ws.handleRequest("GET", "/api/settings" + authQ, "");
         CHECK(getSetRes.status == 200);
         CHECK(getSetRes.contentType.find("application/json") != std::string::npos);
         auto jSet = json::parse(getSetRes.body);
@@ -1897,14 +1899,14 @@ static void testBlock3Features() {
         CHECK((*jSet).has("filters") && (*jSet)["filters"].isObject());
 
         // Test POST /api/search with query only
-        auto searchRes = ws.handleRequest("POST", "/api/search", R"({"query":"Gears of War"})");
+        auto searchRes = ws.handleRequest("POST", "/api/search" + authQ, R"({"query":"Gears of War"})");
         CHECK(searchRes.status == 200);
         auto jSearch = json::parse(searchRes.body);
         CHECK(jSearch.has_value() && (*jSearch)["ok"].asBool());
         CHECK((*jSearch)["query"].str() == "Gears of War");
 
         // Test POST /api/search with tab and interactive filters (Game Pass)
-        auto searchGPRes = ws.handleRequest("POST", "/api/search", R"({
+        auto searchGPRes = ws.handleRequest("POST", "/api/search" + authQ, R"({
             "query": "Halo",
             "tab": "gamepass",
             "filters": {
@@ -1927,7 +1929,7 @@ static void testBlock3Features() {
         CHECK((*jSearchGP)["filters"]["mouseKeyboard"].asBool() == true);
 
         // Test POST /api/search with tab and interactive filters (Library / Meus jogos)
-        auto searchLibRes = ws.handleRequest("POST", "/api/search", R"({
+        auto searchLibRes = ws.handleRequest("POST", "/api/search" + authQ, R"({
             "query": "Forza",
             "tab": "library",
             "filters": {
@@ -1971,14 +1973,14 @@ static void testBlock3Features() {
                 }
             });
 
-            ws.handleRequest("POST", "/api/search", R"({"query":"Starfield","tab":"library","filters":{"wishlist":true,"console":1,"mode":2}})");
+            ws.handleRequest("POST", "/api/search" + authQ, R"({"query":"Starfield","tab":"library","filters":{"wishlist":true,"console":1,"mode":2}})");
             CHECK(hookedQ == "Starfield");
             CHECK(hookedTab == "library");
             CHECK(hookedFilters["wishlist"].asBool() == true);
             CHECK(hookedFilters["console"].asInt() == 1);
             CHECK(hookedFilters["mode"].asInt() == 2);
 
-            auto hookGetRes = ws.handleRequest("GET", "/api/settings", "");
+            auto hookGetRes = ws.handleRequest("GET", "/api/settings" + authQ, "");
             auto jHookGet = json::parse(hookGetRes.body);
             CHECK(jHookGet.has_value() && (*jHookGet)["query"].str() == "Starfield");
             CHECK((*jHookGet)["tab"].str() == "library");
@@ -1986,7 +1988,7 @@ static void testBlock3Features() {
             CHECK((*jHookGet)["filters"]["mode"].asInt() == 2);
 
             // Test POST without tab: should resolve current tab from hooks
-            auto noTabRes = ws.handleRequest("POST", "/api/search", R"({"query":"Flight Simulator"})");
+            auto noTabRes = ws.handleRequest("POST", "/api/search" + authQ, R"({"query":"Flight Simulator"})");
             auto jNoTab = json::parse(noTabRes.body);
             CHECK(jNoTab.has_value() && (*jNoTab)["ok"].asBool());
             CHECK((*jNoTab)["tab"].str() == "library");  // resolved from hookedTab
@@ -1996,26 +1998,26 @@ static void testBlock3Features() {
         }
 
         // Test POST /api/settings (bad json, padMap only, and padMap + keyMap)
-        auto badSetRes = ws.handleRequest("POST", "/api/settings", "not-a-json");
+        auto badSetRes = ws.handleRequest("POST", "/api/settings" + authQ, "not-a-json");
         CHECK(badSetRes.status == 400);
 
-        auto goodSetRes = ws.handleRequest("POST", "/api/settings", R"({"padMap":{"version":1,"map":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]}})");
+        auto goodSetRes = ws.handleRequest("POST", "/api/settings" + authQ, R"({"padMap":{"version":1,"map":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]}})");
         CHECK(goodSetRes.status == 200);
 
-        auto fullSetRes = ws.handleRequest("POST", "/api/settings", R"({
+        auto fullSetRes = ws.handleRequest("POST", "/api/settings" + authQ, R"({
             "padMap": [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],
             "keyMap": [87,0,83,0,65,0,68,0,38,0,40,0,37,0,39,0,32,0,67,0,82,0,69,0,81,0,70,0,242,0,241,0,16,0,86,243,9,0,27,0]
         })");
         CHECK(fullSetRes.status == 200);
 
         // Test GET /api/log
-        auto logRes = ws.handleRequest("GET", "/api/log", "");
+        auto logRes = ws.handleRequest("GET", "/api/log" + authQ, "");
         CHECK(logRes.status == 200);
         CHECK(logRes.contentType.find("text/plain") != std::string::npos);
         CHECK(logRes.extraHeaders.find("Content-Disposition") != std::string::npos);
 
         // Test 404
-        auto notFoundRes = ws.handleRequest("GET", "/api/unknown_endpoint", "");
+        auto notFoundRes = ws.handleRequest("GET", "/api/unknown_endpoint" + authQ, "");
         CHECK(notFoundRes.status == 404);
 
         // Test start/stop on a high ephemeral port (e.g. 18088)

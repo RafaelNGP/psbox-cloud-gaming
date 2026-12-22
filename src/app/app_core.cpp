@@ -1208,7 +1208,9 @@ bool coreStartup() {
             return g_ui ? g_ui->achievementIconRemoteUrl(xboxTitleId, achId) : std::string();
         }
     });
-    startWebServer();
+    if (g_settings.webServerEnabled) {
+        startWebServer();
+    }
     g_ui->setWebUrl(webServerUrl());
     g_ui->setHardwareCursor(shell::caps().window);
     {

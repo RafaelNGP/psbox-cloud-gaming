@@ -3,26 +3,29 @@
 </p>
 
 <h1 align="center">PSBox Cloud Gaming</h1>
-<p align="center"><em>Xbox Cloud Gaming, running natively on PlayStation 5, PlayStation 4, Windows, Linux, and Android.</em></p>
+<p align="center"><em>Xbox Cloud Gaming, running natively on PlayStation 5, PlayStation 4, Windows, Linux, Android, macOS, iOS, and LG webOS.</em></p>
 
 <p align="center">
   <a href="https://github.com/RafaelNGP/psbox-cloud-gaming/releases/latest"><img alt="release" src="https://img.shields.io/github/v/release/RafaelNGP/psbox-cloud-gaming?color=brightgreen"></a>
-  <a href="#installation"><img alt="platforms: PS5, PS4, Linux" src="https://img.shields.io/badge/platforms-PS5%20%7C%20PS4%20%7C%20Linux-003791"></a>
+  <a href="#installation"><img alt="platforms: PS5, PS4, Windows, Linux, Android, macOS, iOS, webOS" src="https://img.shields.io/badge/platforms-PS5%20%7C%20PS4%20%7C%20Win%20%7C%20Linux%20%7C%20Android%20%7C%20macOS%20%7C%20iOS%20%7C%20webOS-003791"></a>
   <img alt="stream: 1080p60" src="https://img.shields.io/badge/stream-1080p60%20H.264-5c2d91">
   <a href="LICENSE"><img alt="license: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
   <a href="https://github.com/RafaelNGP/psbox-cloud-gaming/issues/new?template=bug_report.yml"><img alt="issues: report a problem" src="https://img.shields.io/badge/issues-report%20a%20problem-ff0000"></a>
 </p>
 
 A native Xbox Cloud Gaming client running natively across:
-**PlayStation 5**,
+**PlayStation 5** *(primary)*,
 **PlayStation 4**,
-**Windows** (including Windows handhelds PCs),
-**Linux** (including Steam Deck Desktop & Game Mode), and 
-**Android** (including Android handhelds)
+**Windows** (including Windows handheld PCs),
+**Linux** (including Steam Deck Desktop & Game Mode),
+**Android** (phones, Android handhelds, and dual-screen devices),
+**macOS** *(experimental)*,
+**iOS** *(experimental)*, and
+**LG webOS** *(Phase 2 native ARMv7 SDL2 + `libNDL_directmedia` v2 hardware H.264)*.
 
-Browse the cloud catalog and stream games at 1080p60 (or more), with your DualSense, 
-DualShock 4, Xbox controller, 8bitdo controller, guitar controller or even use a 
-smartphone as a controller. Your device, your rules.
+Browse the cloud catalog and stream games at 1080p60 (or more), with your DualSense,
+DualShock 4, Xbox controller, 8BitDo controller, guitar controller or even use a
+smartphone as a controller via SmartGlass (QR-paired per-session). Your device, your rules.
 
 - **Sign in on your phone** with a code shown on the TV; no password on the console.
 - **Game Pass and Your games** tabs, search, and free-to-play games.
@@ -68,38 +71,51 @@ the app's folder, so updating or reinstalling keeps it. The sign-in is
 
 Needs a PS4 with GoldHEN.
 
-1. Download the PS4 `PSBoxCloudGaming[PS4]-vx.x.x.pkg` from the
+1. Download `PSBoxCloudGaming[PS4]-vx.x.x.pkg` from the
    [latest release](https://github.com/RafaelNGP/psbox-cloud-gaming/releases/latest).
 2. Copy it to the root of a USB drive formatted as exFAT or FAT32, and plug the
    drive into the PS4.
 3. Install it from *Settings > GoldHEN > Package Installer*.
 
-**Updates** manually download the newest releases here (for now)
+**Updates** can be installed in-app via GoldHEN Remote Package Installer (RPI) when enabled, or manually by downloading the newest `.pkg`.
 
 ### Linux and Steam Deck
 
-Download the `PSBoxCloudGaming[Linux]-vx.x.x.AppImage` from the
+Download `PSBoxCloudGaming[Linux]-vx.x.x.AppImage` (or `PSBox-vx.x.x-linux-x86_64.AppImage`) from the
 [latest release](https://github.com/RafaelNGP/psbox-cloud-gaming/releases/latest),
-make it executable (`chmod +x`) and run it. It works in the Steam Deck's Desktop
-and Game modes. Your data lives in `~/.local/share/psbox`.
+make it executable (`chmod +x`) and run it. Requires x86-64 Linux with **glibc 2.35 or newer** (Ubuntu 22.04+, SteamOS / Steam Deck, Fedora 36+, Debian 12+). It works in the Steam Deck's Desktop and Game modes. Your data lives in `~/.local/share/psbox` (`$XDG_DATA_HOME/psbox` or `--data-dir`).
 
-**Updates** manually download the newest releases here (for now)
+**Updates** support atomic in-app AppImage self-update (when run from a writable AppImage path, via Settings > Updates), or you can replace the AppImage manually.
 
 ### Windows
 
-Download the `PSBoxCloudGaming[Windows]-vx.x.x.zip` from the
+Download `PSBoxCloudGaming[Windows]-vx.x.x.zip` from the
 [latest release](https://github.com/RafaelNGP/psbox-cloud-gaming/releases/latest),
-extract it and run the .exe file. It should work in both Desktop and Windows handheld PCs.
+extract it and run `psbox.exe`. It works on both desktop PCs and Windows handhelds. Your data (sign-in, settings, caches, log) lives in `%APPDATA%\PSBox` (overridable via `--data-dir`), outside the program folder.
 
-**Updates** manually download the newest releases here (for now)
+**Updates** are installed manually by downloading and extracting the latest release zip (your data in `%APPDATA%\PSBox` is preserved).
 
 ### Android
 
-Download the `PSBoxCloudGaming[Android]-vx.x.x.apk` from the
-[latest release](https://github.com/RafaelNGP/psbox-cloud-gaming/releases/latest),
-and install the .pkg on the android. It should work for phones and android handhelds.
+Download the **universal APK** `PSBoxCloudGaming[Android]-vx.x.x.apk` (covers `arm64-v8a`, `armeabi-v7a`, and `x86_64` in one package) from the
+[latest release](https://github.com/RafaelNGP/psbox-cloud-gaming/releases/latest)
+and install the `.apk` on your Android phone, handheld, or dual-screen device.
 
-**Updates** manually download the newest releases here (for now)
+**Updates** install from inside the app (Settings > Updates downloads the universal APK, verifies its SHA-256 checksum, and launches the Android package installer).
+
+### macOS *(experimental)*
+
+Download `PSBoxCloudGaming[macOS]-vx.x.x.zip` (Apple Silicon `arm64`, SDL_Renderer/Metal + VideoToolbox hardware H.264) from the
+[latest release](https://github.com/RafaelNGP/psbox-cloud-gaming/releases/latest), extract it, and launch the `.app` bundle. Builds are currently ad-hoc signed (not notarized): on first run, right-click > Open (or allow in System Settings > Privacy & Security). Updates are manual.
+
+### iOS *(experimental)*
+
+Download `PSBoxCloudGaming[iOS]-vx.x.x.ipa` (`arm64`, Metal + VideoToolbox) from the
+[latest release](https://github.com/RafaelNGP/psbox-cloud-gaming/releases/latest) and sideload it (e.g., via AltStore, SideStore, or Sideloadly). Experimental build; updates are installed manually by sideloading the newest `.ipa`.
+
+### LG webOS *(homebrew — Phase 2)*
+
+Native ARMv7 build using SDL2 and `libNDL_directmedia` v2 hardware H.264 decoding (`org.psbox.cloudgaming_*_arm.ipk`), built with `tools/webos/build-webos.sh` and installed on rooted / Developer Mode LG TVs via webOS Dev Manager or the webOS Homebrew Channel.
 
 
 ## Building (for devs and agents)

@@ -135,6 +135,18 @@ public class SmartGlassActivity extends Activity {
     private static native String nativeGetSecondaryImeInitialText();
     private static native int nativeGetSecondaryImeMaxLen();
     private static native void nativeOnSecondaryImeChanged(String text, boolean submitted);
+    private static native String nativeGetWebServerToken();
+
+    private static String buildSmartGlassUrl() {
+        try {
+            String tok = nativeGetWebServerToken();
+            if (tok != null && !tok.isEmpty()) {
+                return SMARTGLASS_URL + "&token=" + tok;
+            }
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+        return SMARTGLASS_URL;
+    }
 
     private EditText imeEdit;
     private boolean secondaryImeVisible = false;
@@ -345,7 +357,7 @@ public class SmartGlassActivity extends Activity {
             if (destroyed || webView == null) return;
             Log.i(TAG, "retrying SmartGlass WebUI load");
             pageError = false;
-            webView.loadUrl(SMARTGLASS_URL);
+            webView.loadUrl(buildSmartGlassUrl());
         }
     };
 
@@ -1406,7 +1418,7 @@ public class SmartGlassActivity extends Activity {
         root.addView(webView, 0, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        webView.loadUrl(SMARTGLASS_URL);
+        webView.loadUrl(buildSmartGlassUrl());
     }
 
     @Override

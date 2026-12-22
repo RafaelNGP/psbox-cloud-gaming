@@ -20,8 +20,9 @@ Desktop or Game mode):
     ./PSBox-@XC_PACKAGE_VERSION@-linux-x86_64.AppImage     # --windowed, --fullscreen, --data-dir <dir>
 
 SDL3, the fonts and the certificates are inside it. Needs an x86-64
-Linux with glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13 or
-later), X11 or Wayland, and PulseAudio, PipeWire or ALSA.
+Linux with glibc 2.35 or newer (Ubuntu 22.04, SteamOS / Steam Deck,
+Fedora 36+, Debian 12 or later), X11 or Wayland, and PulseAudio,
+PipeWire or ALSA.
 F11 or Alt+Enter switches fullscreen; Settings > Display mode keeps it.
 Without FUSE, run it with APPIMAGE_EXTRACT_AND_RUN=1 set. A menu entry:
 an AppImage launcher (AppImageLauncher, Gear Lever) adds one, or add the
@@ -62,9 +63,10 @@ are hidden.
 
 Updates
 -------
-The app tells you in Settings > Updates when a new version is out and opens
-its page; it doesn't update itself. Download the new AppImage and use it
-in place of the old one (your data stays in ~/.local/share/psbox).
+When run from a writable AppImage path, Settings > Updates supports atomic
+in-app self-update (downloading and verifying the new release before replacing
+the AppImage). Otherwise, download the new AppImage and use it in place of the
+old one (your data stays in ~/.local/share/psbox).
 
 
 Licenses

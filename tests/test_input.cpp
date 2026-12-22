@@ -2586,7 +2586,7 @@ static void testTouchpadShortcutsAndSlots() {
 
             // Send input for player p
             std::string body = "{\"player\":" + std::to_string(p) + ",\"btnA\":true,\"leftStickX\":0.5}";
-            auto res = srv.handleRequest("POST", "/api/gamepad", body);
+            auto res = srv.handleRequest("POST", "/api/gamepad?token=" + srv.sessionToken(), body);
             CHECK(res.status == 200);
 
             bool ok = app::virtualGamepadState(slotIdx, st, conn);
@@ -2712,7 +2712,7 @@ static void testTouchpadShortcutsAndSlots() {
         CHECK(res.body.find("P1") != std::string::npos && res.body.find("P4") != std::string::npos);
 
         // Check settingsVersion in /api/status or /api/settings
-        auto statusRes = srv.handleRequest("GET", "/api/status", "");
+        auto statusRes = srv.handleRequest("GET", "/api/status?token=" + srv.sessionToken(), "");
         CHECK(statusRes.status == 200);
         auto jStatus = json::parse(statusRes.body);
         CHECK(jStatus && jStatus->isObject());

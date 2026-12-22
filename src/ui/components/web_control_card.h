@@ -41,8 +41,9 @@ public:
     static void drawCard(Canvas& c, const Fonts& fonts, int x, int y, int w, int h,
                          const std::string& customUrl = "", const std::string& path = "");
 
-    // Static URL resolver
+    // Static URL resolvers (display URL without token, and QR target URL with per-session pairing token)
     static std::string resolveUrl(const std::string& customUrl, const std::string& path = "");
+    static std::string resolveQrUrl(const std::string& customUrl, const std::string& path = "");
 
 private:
     Options opts_;

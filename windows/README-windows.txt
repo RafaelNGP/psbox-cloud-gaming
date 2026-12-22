@@ -31,8 +31,8 @@ Self-test without signing in:
 Your data
 ---------
 Sign-in credentials, settings, caches and log (xcloud.log) are kept in:
-    %LOCALAPPDATA%\psbox\ (or specified by --data-dir)
-Nothing is written to the program folder. Deleting %LOCALAPPDATA%\psbox\
+    %APPDATA%\PSBox\ (or specified by --data-dir)
+Nothing is written to the program folder. Deleting %APPDATA%\PSBox\
 completely resets the app.
 
 

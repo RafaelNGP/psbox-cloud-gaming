@@ -1,4 +1,137 @@
 let isInitializing = true;
+
+// --- SmartGlass Per-Session Pairing Token (QR 1-click + manual PIN fallback) ---
+const PSBOX_TOKEN_KEY = 'psbox_sg_token_' + (typeof location !== 'undefined' ? location.host : 'local');
+let psboxSessionToken = '';
+let pairingModalOpen = false;
+
+function normalizePairingToken(raw) {
+  return String(raw || '').replace(/[\s-]+/g, '').toUpperCase();
+}
+
+function storePairingToken(tok) {
+  const clean = normalizePairingToken(tok);
+  psboxSessionToken = clean;
+  try {
+    if (clean) {
+      sessionStorage.setItem(PSBOX_TOKEN_KEY, clean);
+      localStorage.setItem(PSBOX_TOKEN_KEY, clean);
+    } else {
+      sessionStorage.removeItem(PSBOX_TOKEN_KEY);
+      localStorage.removeItem(PSBOX_TOKEN_KEY);
+    }
+  } catch (_) {}
+}
+
+(function initPairingTokenFromUrlOrStorage() {
+  try {
+    let fromUrl = '';
+    const params = new URLSearchParams(location.search || '');
+    if (params.has('token')) {
+      fromUrl = params.get('token') || '';
+      params.delete('token');
+    }
+    let hashStr = location.hash || '';
+    if (!fromUrl && hashStr.length > 1) {
+      const hp = new URLSearchParams(hashStr.slice(1));
+      if (hp.has('token')) {
+        fromUrl = hp.get('token') || '';
+        hp.delete('token');
+        hashStr = hp.toString() ? '#' + hp.toString() : '';
+      }
+    }
+    if (fromUrl) {
+      storePairingToken(fromUrl);
+      if (typeof history !== 'undefined' && history.replaceState) {
+        const qs = params.toString();
+        const cleanUrl = location.pathname + (qs ? '?' + qs : '') + hashStr;
+        history.replaceState(null, '', cleanUrl);
+      }
+    } else {
+      const saved = sessionStorage.getItem(PSBOX_TOKEN_KEY) || localStorage.getItem(PSBOX_TOKEN_KEY) || '';
+      if (saved) psboxSessionToken = normalizePairingToken(saved);
+    }
+  } catch (_) {}
+})();
+
+function showPairingModal(show, errMsg) {
+  const modal = document.getElementById('pairingModal');
+  if (!modal) return;
+  pairingModalOpen = !!show;
+  modal.classList.toggle('open', pairingModalOpen);
+  modal.setAttribute('aria-hidden', pairingModalOpen ? 'false' : 'true');
+  const errEl = document.getElementById('pairingError');
+  if (errEl) errEl.textContent = errMsg || '';
+  if (pairingModalOpen) {
+    const inp = document.getElementById('pairingTokenInput');
+    if (inp) setTimeout(() => { try { inp.focus(); } catch (_) {} }, 50);
+  }
+}
+
+(function wrapApiFetchWithToken() {
+  if (typeof window === 'undefined' || typeof window.fetch !== 'function') return;
+  const origFetch = window.fetch.bind(window);
+  window.fetch = function(input, init) {
+    const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+    const isLocalApi = typeof url === 'string' && (url.startsWith('/api/') || url.startsWith(location.origin + '/api/'));
+    let nextInit = init;
+    if (isLocalApi && psboxSessionToken) {
+      nextInit = Object.assign({}, init || {});
+      const hdrs = new Headers(nextInit.headers || (typeof input !== 'string' && input && input.headers ? input.headers : undefined));
+      if (!hdrs.has('X-PSBox-Token') && !hdrs.has('Authorization')) {
+        hdrs.set('X-PSBox-Token', psboxSessionToken);
+      }
+      nextInit.headers = hdrs;
+    }
+    return origFetch(input, nextInit).then(res => {
+      if (isLocalApi && res && res.status === 401 && url.indexOf('/api/auth/pair') === -1) {
+        storePairingToken('');
+        if (typeof ws !== 'undefined' && ws) {
+          try { ws.close(); } catch (_) {}
+          ws = null;
+        }
+        if (!pairingModalOpen) showPairingModal(true, '');
+      }
+      return res;
+    });
+  };
+})();
+
+function submitPairingToken() {
+  const inp = document.getElementById('pairingTokenInput');
+  const btn = document.getElementById('btnSubmitPairing');
+  const errEl = document.getElementById('pairingError');
+  const raw = inp ? inp.value : '';
+  const clean = normalizePairingToken(raw);
+  if (clean.length < 8) {
+    if (errEl) errEl.textContent = 'Digite o código completo exibido na TV.';
+    return;
+  }
+  if (btn) btn.disabled = true;
+  if (errEl) errEl.textContent = '';
+  fetch('/api/auth/pair', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-PSBox-Token': clean },
+    body: JSON.stringify({ token: clean })
+  }).then(r => {
+    if (btn) btn.disabled = false;
+    if (r.ok) {
+      storePairingToken(clean);
+      showPairingModal(false, '');
+      if (typeof showToast === 'function') showToast('SmartGlass pareado com sucesso!');
+      if (typeof loadAllSettingsFromServer === 'function') loadAllSettingsFromServer();
+      if (typeof initWs === 'function') initWs();
+      if (typeof pollStreamingState === 'function') pollStreamingState();
+    } else if (r.status === 429) {
+      if (errEl) errEl.textContent = 'Muitas tentativas. Aguarde alguns segundos.';
+    } else {
+      if (errEl) errEl.textContent = 'Código inválido. Verifique o PIN na TV ou escaneie o QR Code.';
+    }
+  }).catch(() => {
+    if (btn) btn.disabled = false;
+    if (errEl) errEl.textContent = 'Falha ao conectar ao PSBox.';
+  });
+}
 const padFunctions = [
   "A (Sul / Cruz)", "B (Leste / Círculo)", "X (Oeste / Quadrado)", "Y (Norte / Triângulo)",
   "LB (L1)", "RB (R1)", "LT (L2)", "RT (R2)", "LS (L3)", "RS (R3)",
@@ -986,9 +1119,11 @@ function drawFpsChart() {
 
 let ws = null;
 function initWs() {
+  if (!psboxSessionToken || pairingModalOpen) return;
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
   try {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    ws = new WebSocket(proto + '//' + location.host + '/ws');
+    ws = new WebSocket(proto + '//' + location.host + '/ws?token=' + encodeURIComponent(psboxSessionToken));
     ws.onmessage = (ev) => {
       if (typeof dualSleepActive !== 'undefined' && dualSleepActive) return;
       const streamTab = document.getElementById('tab-stream');

@@ -30,6 +30,8 @@
 #include "input/sdl_mapping.h"
 #include "input/tuning.h"
 #include "input/usb_xray.h"
+#include "loft/loft_text.h"
+#include "loft/minigames/tcg/tcg_text.h"
 #include "media/audio_encoder.h"
 #include "media/audio_in.h"
 #include "media/audio_in_common.h"
@@ -113,6 +115,54 @@ static void testStrings() {
     CHECK(prettyRegion("MEXICOCENTRAL") == "Mexico Central");
     CHECK(prettyRegion("SWEDENCENTRAL") == "Sweden Central");
     CHECK(prettyRegion("UAENORTH") == "UAE North");
+
+    // Verify no column shift across UI i18n tables and verify ordered binary-search catalogs
+    {
+        setLanguage(Language::English);
+        CHECK(std::string(tr(Str::Settings)) == "Settings");
+        setLanguage(Language::PortugueseBR);
+        CHECK(std::string(tr(Str::Settings)) != "Settings");
+        setLanguage(Language::Spanish);
+        CHECK(std::string(tr(Str::Settings)) != "Settings");
+        setLanguage(Language::French);
+        CHECK(std::string(tr(Str::Settings)) != "Settings");
+        setLanguage(Language::German);
+        CHECK(std::string(tr(Str::Settings)) != "Settings");
+        setLanguage(Language::Italian);
+        CHECK(std::string(tr(Str::Settings)) != "Settings");
+        setLanguage(Language::English);
+
+        // Verify sorted unique ordering and non-empty translations of Loft & TCG catalogs
+        struct CatalogRow {
+            std::string_view source;
+            std::array<const char*, 5> translations;
+        };
+        static constexpr CatalogRow kLoftRows[] = {
+#include "loft/loft_catalog_messages.inc"
+        };
+        static constexpr CatalogRow kTcgRows[] = {
+#include "loft/minigames/tcg/tcg_messages.inc"
+        };
+        auto checkOrderedCatalog = [](const CatalogRow* rows, size_t count) {
+            CHECK(count > 0);
+            for (size_t i = 0; i < count; ++i) {
+                CHECK(!rows[i].source.empty());
+                if (i > 0) CHECK(rows[i - 1].source < rows[i].source);
+                for (size_t l = 0; l < 5; ++l) {
+                    CHECK(rows[i].translations[l] != nullptr && rows[i].translations[l][0] != '\0');
+                }
+            }
+        };
+        checkOrderedCatalog(kLoftRows, std::size(kLoftRows));
+        checkOrderedCatalog(kTcgRows, std::size(kTcgRows));
+
+        // Verify runtime binary search resolves boundary entries in English
+        setLanguage(Language::English);
+        CHECK(loft::findLoftTranslation(kLoftRows[0].source) != nullptr);
+        CHECK(loft::findLoftTranslation(kLoftRows[std::size(kLoftRows) - 1].source) != nullptr);
+        CHECK(loft::findLoftTranslation("__nonexistent_catalog_key__") == nullptr);
+        CHECK(std::string(loft::tcg::tcgText(kTcgRows[0].source.data())) == kTcgRows[0].translations[0]);
+    }
 }
 
 static void testAccentColor() {
@@ -869,7 +919,7 @@ static void testM3PlatformAndBitrateUi() {
     // 2. WebServer /api/settings exposes platform flags even without custom hooks
     {
         app::WebServer srv;
-        auto res = srv.handleRequest("GET", "/api/settings", "");
+        auto res = srv.handleRequest("GET", "/api/settings?token=" + srv.sessionToken(), "");
         CHECK(res.status == 200);
         auto j = json::parse(res.body);
         CHECK(j && j->isObject());

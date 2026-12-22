@@ -3,6 +3,7 @@
 // The Android platform layer (psbox): app data directory in internal storage,
 // assets from package, POSIX threads and networking.
 #include "app/loft_rtc.h"
+#include "app/web_server.h"
 #include <cstdint>
 #include "platform/platform.h"
 #include "platform/secondary_display.h"
@@ -653,5 +654,11 @@ Java_com_rafaelngp_psbox_SmartGlassActivity_nativeOnSecondaryImeChanged(JNIEnv* 
         }
     }
     xc::platform::pushSecondaryImeText(text, submitted == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_rafaelngp_psbox_SmartGlassActivity_nativeGetWebServerToken(JNIEnv* env, jclass) {
+    const std::string tok = xc::app::webServerToken();
+    return env->NewStringUTF(tok.c_str());
 }
 #endif

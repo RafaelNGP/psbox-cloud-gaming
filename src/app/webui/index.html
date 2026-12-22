@@ -1007,6 +1007,15 @@
 <div id="dualSleepOverlay" class="dual-sleep-overlay" onclick="toggleDualSleep(false)">
   <div class="dual-sleep-hint">Toque para acordar a tela SmartGlass</div>
 </div>
+<div id="pairingModal" class="pairing-modal" role="dialog" aria-modal="true" aria-hidden="true">
+  <div class="pairing-box">
+    <h2>🔐 Parear SmartGlass</h2>
+    <p class="pairing-desc">Escaneie o QR Code na TV ou digite o PIN exibido na tela de Configurações / Menu do Jogo:</p>
+    <input type="text" id="pairingTokenInput" class="pairing-input" placeholder="XXXX-XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" onkeydown="if(event.key==='Enter')submitPairingToken()">
+    <div id="pairingError" class="pairing-error" aria-live="polite"></div>
+    <button type="button" id="btnSubmitPairing" class="btn btn-primary pairing-submit" onclick="submitPairingToken()">Conectar</button>
+  </div>
+</div>
 
 <script>
 {{XC_WEBUI_SCRIPT}}</script>

@@ -173,6 +173,7 @@ struct Settings {
     int voiceRouting = 0;   // 0: Auto (DualSense Speaker if available), 1: Always TV/Headset
     int padSpeakerVolume = 100; // 0 to 100% (DualSense controller speaker)
     bool loftEnabled = true;
+    bool webServerEnabled = true; // SmartGlass local web server (:8080)
     bool queueReadyAlert = true; // Queue-ready chime and rumble alert
     SessionPreferences sessionPrefs;
     SessionClockRecord sessionClock;

@@ -52,6 +52,7 @@
 #include "ui/app_ui.h"
 #include "ui/app_ui_internal.h"
 #include "ui/cloud_time.h"
+#include "ui/components/web_control_card.h"
 #include "ui/image_cache.h"
 #include "ui/input_mode.h"
 #include "ui/pad_glyphs.h"
@@ -105,10 +106,11 @@ void testWebStreamingAndGamepad() {
         if (f) currentFilters = *f;
     };
     xc::app::setWebServerHooks(hooks);
+    const std::string authQ = "?token=" + srv.sessionToken();
 
     // 1. GET /api/status when not streaming
     {
-        auto res = srv.handleRequest("GET", "/api/status", "");
+        auto res = srv.handleRequest("GET", "/api/status" + authQ, "");
         CHECK(res.status == 200);
         auto j = json::parse(res.body);
         CHECK(j && j->isObject());
@@ -118,7 +120,7 @@ void testWebStreamingAndGamepad() {
 
     // 2. POST /api/search when not streaming should succeed
     {
-        auto res = srv.handleRequest("POST", "/api/search", "{\"query\":\"halo\",\"tab\":\"gamepass\"}");
+        auto res = srv.handleRequest("POST", "/api/search" + authQ, "{\"query\":\"halo\",\"tab\":\"gamepass\"}");
         CHECK(res.status == 200);
         auto j = json::parse(res.body);
         CHECK(j && (*j)["ok"].asBool(false) == true);
@@ -128,7 +130,7 @@ void testWebStreamingAndGamepad() {
     // 3. GET /api/status when streaming is active
     streamingFlag = true;
     {
-        auto res = srv.handleRequest("GET", "/api/status", "");
+        auto res = srv.handleRequest("GET", "/api/status" + authQ, "");
         CHECK(res.status == 200);
         auto j = json::parse(res.body);
         CHECK(j && (*j)["streaming"].asBool(false) == true);
@@ -136,7 +138,7 @@ void testWebStreamingAndGamepad() {
 
     // 4. POST /api/search when streaming must be blocked with 409 Conflict
     {
-        auto res = srv.handleRequest("POST", "/api/search", "{\"query\":\"gears\",\"tab\":\"gamepass\"}");
+        auto res = srv.handleRequest("POST", "/api/search" + authQ, "{\"query\":\"gears\",\"tab\":\"gamepass\"}");
         CHECK(res.status == 409);
         auto j = json::parse(res.body);
         CHECK(j && (*j)["ok"].asBool(true) == false);
@@ -152,7 +154,7 @@ void testWebStreamingAndGamepad() {
         xc::app::virtualGamepadState(0, s0, conn0);
         CHECK(!conn0);
 
-        auto res = srv.handleRequest("POST", "/api/gamepad",
+        auto res = srv.handleRequest("POST", "/api/gamepad" + authQ,
             "{\"player\":1,\"btnA\":true,\"leftStickX\":0.75,\"leftStickY\":-0.5,\"btnNexus\":true}");
         CHECK(res.status == 200);
         bool ok = xc::app::virtualGamepadState(0, s0, conn0);
@@ -172,7 +174,7 @@ void testWebStreamingAndGamepad() {
         xc::app::virtualGamepadState(1, s1, conn1);
         CHECK(!conn1);
 
-        auto res = srv.handleRequest("POST", "/api/gamepad",
+        auto res = srv.handleRequest("POST", "/api/gamepad" + authQ,
             "{\"player\":2,\"btnB\":true,\"triggerR2\":0.9,\"btnView\":true,\"dpadUp\":true}");
         CHECK(res.status == 200);
         bool ok = xc::app::virtualGamepadState(1, s1, conn1);
@@ -186,7 +188,7 @@ void testWebStreamingAndGamepad() {
         // Test L3 and R3 buttons on Virtual Gamepad
         input::ControllerState s0;
         bool conn0 = false;
-        auto resL3R3 = srv.handleRequest("POST", "/api/gamepad",
+        auto resL3R3 = srv.handleRequest("POST", "/api/gamepad" + authQ,
             "{\"player\":1,\"btnL3\":true,\"btnR3\":true}");
         CHECK(resL3R3.status == 200);
         bool okL3R3 = xc::app::virtualGamepadState(0, s0, conn0);
@@ -284,10 +286,11 @@ static void testWebSettingsAndStreamMenu() {
         lastStreamAction = action;
     };
     xc::app::setWebServerHooks(hooks);
+    const std::string authQ = "?token=" + srv.sessionToken();
 
     // 1. GET /api/settings
     {
-        auto res = srv.handleRequest("GET", "/api/settings", "");
+        auto res = srv.handleRequest("GET", "/api/settings" + authQ, "");
         CHECK(res.status == 200);
         auto j = json::parse(res.body);
         CHECK(j && j->isObject());
@@ -298,7 +301,7 @@ static void testWebSettingsAndStreamMenu() {
 
     // 2. POST /api/settings
     {
-        auto res = srv.handleRequest("POST", "/api/settings", R"({"bitrateMbps":40,"voiceRouting":2})");
+        auto res = srv.handleRequest("POST", "/api/settings" + authQ, R"({"bitrateMbps":40,"voiceRouting":2})");
         CHECK(res.status == 200);
         auto j = json::parse(res.body);
         CHECK(j && (*j)["ok"].asBool() == true);
@@ -308,7 +311,7 @@ static void testWebSettingsAndStreamMenu() {
 
     // 3. GET /api/stats
     {
-        auto res = srv.handleRequest("GET", "/api/stats", "");
+        auto res = srv.handleRequest("GET", "/api/stats" + authQ, "");
         CHECK(res.status == 200);
         auto j = json::parse(res.body);
         CHECK(j && j->isObject());
@@ -319,7 +322,7 @@ static void testWebSettingsAndStreamMenu() {
 
     // 4. GET /api/stream
     {
-        auto res = srv.handleRequest("GET", "/api/stream", "");
+        auto res = srv.handleRequest("GET", "/api/stream" + authQ, "");
         CHECK(res.status == 200);
         auto j = json::parse(res.body);
         CHECK(j && j->isObject());
@@ -333,7 +336,7 @@ static void testWebSettingsAndStreamMenu() {
     // 5. POST /api/stream with action
     {
         lastStreamAction.clear();
-        auto res = srv.handleRequest("POST", "/api/stream", R"({"action":"disconnect"})");
+        auto res = srv.handleRequest("POST", "/api/stream" + authQ, R"({"action":"disconnect"})");
         CHECK(res.status == 200);
         auto j = json::parse(res.body);
         CHECK(j && (*j)["ok"].asBool() == true);
@@ -343,7 +346,7 @@ static void testWebSettingsAndStreamMenu() {
     // 6. POST /api/stream with stream menu update
     {
         streamMenuUpdated = false;
-        auto res = srv.handleRequest("POST", "/api/stream", R"({"volume":65,"sharpness":1})");
+        auto res = srv.handleRequest("POST", "/api/stream" + authQ, R"({"volume":65,"sharpness":1})");
         CHECK(res.status == 200);
         CHECK(streamMenuUpdated == true);
         CHECK(lastStreamUpdate["volume"].asInt() == 65);
@@ -352,7 +355,7 @@ static void testWebSettingsAndStreamMenu() {
 
     // 7. Error handling: invalid JSON
     {
-        auto res = srv.handleRequest("POST", "/api/stream", "invalid{json");
+        auto res = srv.handleRequest("POST", "/api/stream" + authQ, "invalid{json");
         CHECK(res.status == 400);
     }
 
@@ -513,9 +516,10 @@ static void testPlayerSwitchAndUnresolvedTiles() {
     {
         app::resetVirtualGamepads();
         app::WebServer srv;
+        const std::string authQ = "?token=" + srv.sessionToken();
 
         // Player 1 connects and sends input
-        auto resP1 = srv.handleRequest("POST", "/api/gamepad", "{\"player\":1,\"btnA\":true}");
+        auto resP1 = srv.handleRequest("POST", "/api/gamepad" + authQ, "{\"player\":1,\"btnA\":true}");
         CHECK(resP1.status == 200);
         input::ControllerState s0{};
         bool conn0 = false;
@@ -524,7 +528,7 @@ static void testPlayerSwitchAndUnresolvedTiles() {
         CHECK(app::virtualGamepadActiveAt(0) > 0);
 
         // Player 2 connects concurrently and sends input
-        auto resP2 = srv.handleRequest("POST", "/api/gamepad", "{\"player\":2,\"btnB\":true}");
+        auto resP2 = srv.handleRequest("POST", "/api/gamepad" + authQ, "{\"player\":2,\"btnB\":true}");
         CHECK(resP2.status == 200);
         input::ControllerState s1{};
         bool conn1 = false;
@@ -541,7 +545,7 @@ static void testPlayerSwitchAndUnresolvedTiles() {
         CHECK(app::virtualGamepadActiveAt(0) > 0);
 
         // Active switch without prevPlayer: touches slot 2 without dropping slots 0 or 1
-        auto resP3 = srv.handleRequest("POST", "/api/gamepad", "{\"player\":3,\"activeSwitch\":true,\"btnX\":true}");
+        auto resP3 = srv.handleRequest("POST", "/api/gamepad" + authQ, "{\"player\":3,\"activeSwitch\":true,\"btnX\":true}");
         CHECK(resP3.status == 200);
         input::ControllerState s2{};
         bool conn2 = false;
@@ -551,7 +555,7 @@ static void testPlayerSwitchAndUnresolvedTiles() {
         CHECK(app::virtualGamepadState(1, s1, conn1) && conn1);
 
         // Migration with optional prevPlayer: Player 2 (slot 1) migrates to Player 1 (slot 0)
-        auto resMigrate = srv.handleRequest("POST", "/api/gamepad",
+        auto resMigrate = srv.handleRequest("POST", "/api/gamepad" + authQ,
             "{\"player\":1,\"activeSwitch\":true,\"prevPlayer\":1,\"btnY\":true}");
         CHECK(resMigrate.status == 200);
         CHECK(app::virtualGamepadState(0, s0, conn0) && conn0);
@@ -680,10 +684,11 @@ static void testPlayerSwitchAndUnresolvedTiles() {
 
 static void testWebReportAndGamepadLayout() {
     app::WebServer srv;
+    const std::string authQ = "?token=" + srv.sessionToken();
 
     // 1. GET /api/report-issue
     {
-        auto res = srv.handleRequest("GET", "/api/report-issue", "");
+        auto res = srv.handleRequest("GET", "/api/report-issue" + authQ, "");
         CHECK(res.status == 200);
         auto j = json::parse(res.body);
         CHECK(j.has_value() && (*j)["ok"].asBool());
@@ -694,7 +699,7 @@ static void testWebReportAndGamepadLayout() {
 
     // 2. POST /api/report-issue with custom title and description
     {
-        auto res = srv.handleRequest("POST", "/api/report-issue",
+        auto res = srv.handleRequest("POST", "/api/report-issue" + authQ,
                                      "{\"title\":\"Audio crackling on PS5\",\"what\":\"Sound started stuttering during stream\"}");
         CHECK(res.status == 200);
         auto j = json::parse(res.body);
@@ -925,9 +930,10 @@ static void testCompanionTelemetryAndActions() {
     {
         app::WebServer srv;
         app::setWebServerHooks({});
+        const std::string authQ = "?token=" + srv.sessionToken();
 
         // Unset hook -> 400
-        auto noHookRes = srv.handleRequest("POST", "/api/companion/action", "{\"action\":\"refresh_library\"}");
+        auto noHookRes = srv.handleRequest("POST", "/api/companion/action" + authQ, "{\"action\":\"refresh_library\"}");
         CHECK(noHookRes.status == 400);
 
         bool busy = false;
@@ -945,19 +951,19 @@ static void testCompanionTelemetryAndActions() {
         };
         app::setWebServerHooks(hooks);
 
-        CHECK(srv.handleRequest("POST", "/api/companion/action", "bad{json").status == 400);
-        CHECK(srv.handleRequest("POST", "/api/companion/action", "{}").status == 400);
-        CHECK(srv.handleRequest("POST", "/api/companion/action", "{\"action\":\"\"}").status == 400);
-        CHECK(srv.handleRequest("POST", "/api/companion/action", "{\"action\":\"unknown\"}").status == 400);
+        CHECK(srv.handleRequest("POST", "/api/companion/action" + authQ, "bad{json").status == 400);
+        CHECK(srv.handleRequest("POST", "/api/companion/action" + authQ, "{}").status == 400);
+        CHECK(srv.handleRequest("POST", "/api/companion/action" + authQ, "{\"action\":\"\"}").status == 400);
+        CHECK(srv.handleRequest("POST", "/api/companion/action" + authQ, "{\"action\":\"unknown\"}").status == 400);
 
-        auto okRes = srv.handleRequest("POST", "/api/companion/action", "{\"action\":\"network_test\"}");
+        auto okRes = srv.handleRequest("POST", "/api/companion/action" + authQ, "{\"action\":\"network_test\"}");
         CHECK(okRes.status == 200);
         CHECK(lastAction == "network_test");
         auto okJson = json::parse(okRes.body);
         CHECK(okJson && (*okJson)["ok"].asBool(false) == true);
 
         busy = true;
-        auto busyRes = srv.handleRequest("POST", "/api/companion/action", "{\"action\":\"refresh_library\"}");
+        auto busyRes = srv.handleRequest("POST", "/api/companion/action" + authQ, "{\"action\":\"refresh_library\"}");
         CHECK(busyRes.status == 409);
         auto busyJson = json::parse(busyRes.body);
         CHECK(busyJson && (*busyJson)["ok"].asBool(true) == false);
@@ -978,7 +984,8 @@ static void testCompanionTelemetryAndActions() {
                 net::Socket sock = net::connectTcpSocket("127.0.0.1", boundPort, 2000, err);
                 if (!sock.valid()) return {};
                 std::string req = "POST " + path + " HTTP/1.1\r\n"
-                                  "Host: 127.0.0.1\r\n"
+                                  "Host: 127.0.0.1:" + std::to_string(boundPort) + "\r\n"
+                                  "X-PSBox-Token: " + srv.sessionToken() + "\r\n"
                                   "Content-Type: application/json\r\n"
                                   "Content-Length: " + std::to_string(body.size()) + "\r\n"
                                   "Connection: close\r\n\r\n" + body;
@@ -1100,36 +1107,38 @@ static void testAchievementsFpsChartAndSessionActions() {
             stats.set("fpsTarget", static_cast<int64_t>(60));
         };
         app::setWebServerHooks(hooks);
+        const std::string authQ = "?token=" + srv.sessionToken();
+        const std::string authAmp = "&token=" + srv.sessionToken();
 
-        auto r1 = srv.handleRequest("GET", "/api/achievements", "");
+        auto r1 = srv.handleRequest("GET", "/api/achievements" + authQ, "");
         CHECK(r1.status == 200);
         CHECK(!lastForceRefresh);
         auto j1 = json::parse(r1.body);
         CHECK(j1 && (*j1)["available"].asBool() && (*j1)["items"].size() == 1);
 
-        auto rRefresh = srv.handleRequest("GET", "/api/achievements?refresh=1", "");
+        auto rRefresh = srv.handleRequest("GET", "/api/achievements?refresh=1" + authAmp, "");
         CHECK(rRefresh.status == 200);
         CHECK(lastForceRefresh);
 
         mode = "unavailable";
-        auto rUnavail = srv.handleRequest("GET", "/api/achievements", "");
+        auto rUnavail = srv.handleRequest("GET", "/api/achievements" + authQ, "");
         auto jUnavail = json::parse(rUnavail.body);
         CHECK(jUnavail && !(*jUnavail)["available"].asBool() && !(*jUnavail)["loading"].asBool());
 
         mode = "error";
-        auto rErr = srv.handleRequest("GET", "/api/achievements", "");
+        auto rErr = srv.handleRequest("GET", "/api/achievements" + authQ, "");
         auto jErr = json::parse(rErr.body);
         CHECK(jErr && (*jErr)["error"].asString() == "HTTP 503");
 
         // R2: /api/stats returns fpsHistory array and fpsTarget
-        auto rStats = srv.handleRequest("GET", "/api/stats", "");
+        auto rStats = srv.handleRequest("GET", "/api/stats" + authQ, "");
         CHECK(rStats.status == 200);
         auto jStats = json::parse(rStats.body);
         CHECK(jStats && (*jStats)["fpsHistory"].isArray() && (*jStats)["fpsHistory"].size() == 2);
         CHECK((*jStats)["fpsTarget"].asInt() == 60);
 
         // R1: /api/achievements/ta-search missing q -> 400
-        auto rMissingQ = srv.handleRequest("GET", "/api/achievements/ta-search", "");
+        auto rMissingQ = srv.handleRequest("GET", "/api/achievements/ta-search" + authQ, "");
         CHECK(rMissingQ.status == 400);
 
         // R1: /api/achievements/ta-search Cloudflare 403 -> blocked: true
@@ -1141,7 +1150,7 @@ static void testAchievementsFpsChartAndSessionActions() {
             res.body = "<html>Just a moment...</html>";
             return res;
         });
-        auto rTaBlocked = srv.handleRequest("GET", "/api/achievements/ta-search?q=Fortnite%20Victory", "");
+        auto rTaBlocked = srv.handleRequest("GET", "/api/achievements/ta-search?q=Fortnite%20Victory" + authAmp, "");
         CHECK(rTaBlocked.status == 200);
         auto jTaBlocked = json::parse(rTaBlocked.body);
         CHECK(jTaBlocked && (*jTaBlocked)["blocked"].asBool() && (*jTaBlocked)["results"].size() == 0);
@@ -1153,7 +1162,7 @@ static void testAchievementsFpsChartAndSessionActions() {
             res.body = R"(<div><a href="/a123456/victory-royale-achievement">Victory Royale</a></div>)";
             return res;
         });
-        auto rTaOk = srv.handleRequest("GET", "/api/achievements/ta-search?q=Victory%20Royale", "");
+        auto rTaOk = srv.handleRequest("GET", "/api/achievements/ta-search?q=Victory%20Royale" + authAmp, "");
         CHECK(rTaOk.status == 200);
         auto jTaOk = json::parse(rTaOk.body);
         CHECK(jTaOk && !(*jTaOk)["blocked"].asBool() && (*jTaOk)["results"].size() == 1);
@@ -1205,7 +1214,7 @@ static void testAchievementsFpsChartAndSessionActions() {
         net::setTestTransport({});
 
         app::WebServer srv;
-        auto rBad = srv.handleRequest("GET", "/api/achievements/icon?title=../etc&id=42", "");
+        auto rBad = srv.handleRequest("GET", "/api/achievements/icon?title=../etc&id=42&token=" + srv.sessionToken(), "");
         CHECK(rBad.status == 400);
         fs::removeTree(tmpCache);
     }
@@ -1223,6 +1232,313 @@ static void testAchievementsFpsChartAndSessionActions() {
     }
 }
 
+static void testWebServerSecurityAndHardening() {
+    // 1. Cryptographic per-session token generation, formatting & QR URLs
+    {
+        app::WebServer s1;
+        app::WebServer s2;
+        CHECK(s1.sessionToken().size() == 16);
+        CHECK(s2.sessionToken().size() == 16);
+        CHECK(s1.sessionToken() != s2.sessionToken());
+        CHECK(s1.pairingCode().size() == 19); // XXXX-XXXX-XXXX-XXXX
+        CHECK(s1.pairingCode()[4] == '-' && s1.pairingCode()[9] == '-' && s1.pairingCode()[14] == '-');
+
+        CHECK(s1.isValidToken(s1.sessionToken()));
+        CHECK(s1.isValidToken(s1.pairingCode()));
+        std::string lowerCode = s1.pairingCode();
+        for (char& c : lowerCode) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        CHECK(s1.isValidToken(lowerCode));
+        CHECK(!s1.isValidToken(""));
+        CHECK(!s1.isValidToken("WRONG-TOKEN-1234"));
+        CHECK(!s1.isValidToken(s2.sessionToken()));
+
+        const std::string qrRoot = s1.qrUrl();
+        CHECK(qrRoot.find("/?token=" + s1.sessionToken()) != std::string::npos);
+        const std::string qrGp = s1.qrUrl("/?tab=gamepad");
+        CHECK(qrGp.find("/?tab=gamepad&token=" + s1.sessionToken()) != std::string::npos);
+
+        // WebControlCard::resolveUrl stays clean while resolveQrUrl appends active g_webServer token
+        auto savedGlobal = std::move(app::g_webServer);
+        app::g_webServer = std::make_unique<app::WebServer>();
+        const std::string disp = ui::WebControlCard::resolveUrl("http://192.168.1.50:8080");
+        const std::string qr = ui::WebControlCard::resolveQrUrl("http://192.168.1.50:8080");
+        CHECK(disp == "http://192.168.1.50:8080");
+        CHECK(qr == "http://192.168.1.50:8080/?token=" + app::g_webServer->sessionToken());
+        CHECK(ui::WebControlCard::resolveQrUrl(qr) == qr); // idempotent
+        app::g_webServer = std::move(savedGlobal);
+    }
+
+    // 2. Unauthenticated API mutations & sensitive reads rejected with 401; valid token accepted with 200
+    {
+        app::WebServer srv;
+        bool settingsMutated = false;
+        bool searchMutated = false;
+        bool streamMutated = false;
+        bool companionMutated = false;
+        bool minigameMutated = false;
+        bool gamepadMutated = false;
+
+        app::WebServerHooks hooks;
+        hooks.isStreaming = []() { return false; };
+        hooks.updateSettings = [&](const json::Value&) { settingsMutated = true; return true; };
+        hooks.setSearchParams = [&](const std::string*, const std::string*, const json::Value*) { searchMutated = true; };
+        hooks.streamAction = [&](const std::string&) { streamMutated = true; };
+        hooks.companionAction = [&](const std::string&) { companionMutated = true; return 0; };
+        hooks.minigameAction = [&](const json::Value&) { minigameMutated = true; return true; };
+        hooks.injectGamepad = [&](int, const input::ControllerState&) { gamepadMutated = true; };
+        app::setWebServerHooks(hooks);
+
+        // Unauthenticated mutations -> 401 and zero side effects
+        CHECK(srv.handleRequest("POST", "/api/settings", R"({"resolution":"720p"})").status == 401);
+        CHECK(srv.handleRequest("POST", "/api/search", R"({"query":"halo"})").status == 401);
+        CHECK(srv.handleRequest("POST", "/api/stream", R"({"action":"end_session"})").status == 401);
+        CHECK(srv.handleRequest("POST", "/api/companion/action", R"({"action":"refresh_library"})").status == 401);
+        CHECK(srv.handleRequest("POST", "/api/minigame/action", R"({"action":"pass"})").status == 401);
+        CHECK(srv.handleRequest("POST", "/api/gamepad", R"({"player":1,"btnA":true})").status == 401);
+        CHECK(srv.handleRequest("POST", "/api/input", R"({"player":1,"btnA":true})").status == 401);
+        CHECK(srv.handleRequest("POST", "/api/report-issue", R"({"title":"x"})").status == 401);
+        CHECK(!settingsMutated && !searchMutated && !streamMutated && !companionMutated && !minigameMutated && !gamepadMutated);
+
+        // Unauthenticated sensitive reads -> 401
+        CHECK(srv.handleRequest("GET", "/api/log", "").status == 401);
+        CHECK(srv.handleRequest("GET", "/api/log/prev", "").status == 401);
+        CHECK(srv.handleRequest("GET", "/api/report-issue", "").status == 401);
+        CHECK(srv.handleRequest("GET", "/api/qr/gamepad.svg", "").status == 401);
+        CHECK(srv.handleRequest("GET", "/api/settings", "").status == 401);
+        CHECK(srv.handleRequest("GET", "/api/status", "").status == 401);
+        CHECK(srv.handleRequest("GET", "/api/achievements/ta-search?q=halo", "").status == 401);
+
+        // Public UI shell & auth status still reachable without token
+        auto rIndex = srv.handleRequest("GET", "/", "");
+        CHECK(rIndex.status == 200);
+        CHECK(rIndex.extraHeaders.find("Set-Cookie:") == std::string::npos);
+        auto rAuthNoTok = srv.handleRequest("GET", "/api/auth/status", "");
+        CHECK(rAuthNoTok.status == 200);
+        auto jAuthNoTok = json::parse(rAuthNoTok.body);
+        CHECK(jAuthNoTok && (*jAuthNoTok)["authenticated"].asBool(true) == false);
+
+        // Wrong token rejected with 401 across header, Bearer, query, cookie, and /api/auth/pair
+        app::WebServer::HttpRequest badHdr{"POST", "/api/settings", R"({"resolution":"720p"})",
+                                           {{"X-PSBox-Token", "BADTOKEN12345678"}}, "192.168.1.20"};
+        CHECK(srv.handleRequest(badHdr).status == 401);
+        app::WebServer::HttpRequest badBearer{"POST", "/api/settings", R"({"resolution":"720p"})",
+                                              {{"Authorization", "Bearer BADTOKEN12345678"}}, "192.168.1.20"};
+        CHECK(srv.handleRequest(badBearer).status == 401);
+        CHECK(srv.handleRequest("POST", "/api/settings?token=BADTOKEN12345678", R"({"resolution":"720p"})").status == 401);
+        app::WebServer::HttpRequest badCookie{"POST", "/api/settings", R"({"resolution":"720p"})",
+                                              {{"Cookie", "psbox_token=BADTOKEN12345678"}}, "192.168.1.20"};
+        CHECK(srv.handleRequest(badCookie).status == 401);
+        CHECK(srv.handleRequest("POST", "/api/auth/pair", R"({"token":"BADTOKEN12345678"})").status == 401);
+        CHECK(!settingsMutated);
+
+        // Valid token accepted via X-PSBox-Token, Bearer, Cookie, query, and /api/auth/pair
+        app::WebServer::HttpRequest okHdr{"POST", "/api/settings", R"({"resolution":"720p"})",
+                                          {{"X-PSBox-Token", srv.sessionToken()}}, "192.168.1.21"};
+        CHECK(srv.handleRequest(okHdr).status == 200);
+        CHECK(settingsMutated);
+
+        app::WebServer::HttpRequest okBearer{"POST", "/api/search", R"({"query":"halo"})",
+                                             {{"Authorization", "Bearer " + srv.pairingCode()}}, "192.168.1.21"};
+        CHECK(srv.handleRequest(okBearer).status == 200);
+        CHECK(searchMutated);
+
+        app::WebServer::HttpRequest okCookie{"GET", "/api/qr/gamepad.svg", "",
+                                             {{"Cookie", "other=1; psbox_token=" + srv.sessionToken()}}, "192.168.1.21"};
+        auto rQrSvg = srv.handleRequest(okCookie);
+        CHECK(rQrSvg.status == 200);
+        CHECK(rQrSvg.body.find("<svg") != std::string::npos);
+
+        // Initial QR page load sets HttpOnly SameSite=Strict cookie
+        auto rQrPage = srv.handleRequest("GET", "/?token=" + srv.sessionToken(), "");
+        CHECK(rQrPage.status == 200);
+        CHECK(rQrPage.extraHeaders.find("Set-Cookie: psbox_token=" + srv.sessionToken()) != std::string::npos);
+        CHECK(rQrPage.extraHeaders.find("SameSite=Strict") != std::string::npos);
+        CHECK(rQrPage.extraHeaders.find("HttpOnly") != std::string::npos);
+
+        // POST /api/auth/pair with formatted pairing code succeeds and sets cookie
+        auto rPair = srv.handleRequest("POST", "/api/auth/pair", "{\"token\":\"" + srv.pairingCode() + "\"}");
+        CHECK(rPair.status == 200);
+        CHECK(rPair.extraHeaders.find("Set-Cookie: psbox_token=") != std::string::npos);
+
+        // 3. Strict CORS / Origin / Host validation (anti-CSRF + anti-DNS-rebinding)
+        app::WebServer::HttpRequest crossOriginPost{
+            "POST", "/api/settings", R"({"resolution":"720p"})",
+            {{"Host", "192.168.1.50:8080"}, {"Origin", "https://evil.example"}, {"X-PSBox-Token", srv.sessionToken()}},
+            "192.168.1.21"};
+        CHECK(srv.handleRequest(crossOriginPost).status == 403);
+
+        app::WebServer::HttpRequest crossOriginOptions{
+            "OPTIONS", "/api/settings", "",
+            {{"Host", "192.168.1.50:8080"}, {"Origin", "https://evil.example"}},
+            "192.168.1.21"};
+        CHECK(srv.handleRequest(crossOriginOptions).status == 403);
+
+        app::WebServer::HttpRequest crossPortOrigin{
+            "POST", "/api/settings", R"({"resolution":"720p"})",
+            {{"Host", "192.168.1.50:8080"}, {"Origin", "http://192.168.1.50:3000"}, {"X-PSBox-Token", srv.sessionToken()}},
+            "192.168.1.21"};
+        CHECK(srv.handleRequest(crossPortOrigin).status == 403);
+
+        app::WebServer::HttpRequest nullOrigin{
+            "POST", "/api/settings", R"({"resolution":"720p"})",
+            {{"Host", "192.168.1.50:8080"}, {"Origin", "null"}, {"X-PSBox-Token", srv.sessionToken()}},
+            "192.168.1.21"};
+        CHECK(srv.handleRequest(nullOrigin).status == 403);
+
+        app::WebServer::HttpRequest rebindHost{
+            "GET", "/api/status?token=" + srv.sessionToken(), "",
+            {{"Host", "attacker.evil.com:8080"}},
+            "192.168.1.21"};
+        CHECK(srv.handleRequest(rebindHost).status == 403);
+
+        app::WebServer::HttpRequest sameOriginOk{
+            "POST", "/api/settings", R"({"resolution":"1080p"})",
+            {{"Host", "192.168.1.50:8080"}, {"Origin", "http://192.168.1.50:8080"}, {"X-PSBox-Token", srv.sessionToken()}},
+            "192.168.1.21"};
+        CHECK(srv.handleRequest(sameOriginOk).status == 200);
+
+        // 4. Oversized body rejected with 413 Payload Too Large
+        std::string hugeBody(app::WebServer::kMaxBodyBytes + 128, 'A');
+        app::WebServer::HttpRequest hugeReq{"POST", "/api/settings", hugeBody,
+                                            {{"X-PSBox-Token", srv.sessionToken()}}, "192.168.1.21"};
+        CHECK(srv.handleRequest(hugeReq).status == 413);
+
+        // 5. Auth failure rate limiting -> 429 Too Many Requests for abusive IP, unaffected for other IP
+        for (int i = 0; i < 20; ++i) {
+            app::WebServer::HttpRequest brute{"POST", "/api/settings", "{}",
+                                              {{"X-PSBox-Token", "WRONG00000000000"}}, "10.99.99.5"};
+            CHECK(srv.handleRequest(brute).status == 401);
+        }
+        app::WebServer::HttpRequest rateLimited{"POST", "/api/settings", "{}",
+                                                {{"X-PSBox-Token", srv.sessionToken()}}, "10.99.99.5"};
+        CHECK(srv.handleRequest(rateLimited).status == 429);
+        app::WebServer::HttpRequest otherIpOk{"POST", "/api/settings", "{}",
+                                              {{"X-PSBox-Token", srv.sessionToken()}}, "10.99.99.6"};
+        CHECK(srv.handleRequest(otherIpOk).status == 200);
+
+        // 6. Wire-level TCP tests: no ACAO:*, 401 unauth, 200 auth, 403 cross-origin, 413 oversized, WS auth/origin
+        uint16_t boundPort = 0;
+        for (uint16_t p = 18210; p <= 18229; ++p) {
+            if (srv.start(p)) {
+                boundPort = p;
+                break;
+            }
+        }
+        CHECK(boundPort != 0);
+        if (boundPort != 0) {
+            auto sendRaw = [&](const std::string& rawReq) -> std::string {
+                std::string err;
+                net::Socket sock = net::connectTcpSocket("127.0.0.1", boundPort, 2000, err);
+                if (!sock.valid()) return {};
+                net::setRecvTimeout(sock, 2000);
+                net::sendNoSignal(sock, rawReq.data(), rawReq.size());
+                std::string resp;
+                char buf[2048];
+                for (;;) {
+                    ssize_t n = net::recvSocket(sock, buf, sizeof(buf), 0);
+                    if (n <= 0) break;
+                    resp.append(buf, static_cast<size_t>(n));
+                    if (resp.find("\r\n\r\n") != std::string::npos &&
+                        resp.rfind("HTTP/1.1 101 ", 0) == 0) {
+                        break; // WebSocket upgraded
+                    }
+                }
+                net::closeSocket(sock);
+                return resp;
+            };
+
+            const std::string hostLine = "Host: 127.0.0.1:" + std::to_string(boundPort) + "\r\n";
+
+            // Unauthenticated wire POST -> 401 and NO Access-Control-Allow-Origin: *
+            std::string rWireUnauth = sendRaw(
+                "POST /api/settings HTTP/1.1\r\n" + hostLine +
+                "Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+            CHECK(rWireUnauth.rfind("HTTP/1.1 401 Unauthorized\r\n", 0) == 0);
+            CHECK(rWireUnauth.find("Access-Control-Allow-Origin") == std::string::npos);
+            CHECK(rWireUnauth.find("Referrer-Policy: no-referrer\r\n") != std::string::npos);
+            CHECK(rWireUnauth.find("X-Frame-Options: DENY\r\n") != std::string::npos);
+
+            // Valid token wire POST -> 200 and NO Access-Control-Allow-Origin: *
+            std::string rWireOk = sendRaw(
+                "POST /api/settings HTTP/1.1\r\n" + hostLine +
+                "X-PSBox-Token: " + srv.sessionToken() + "\r\n"
+                "Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+            CHECK(rWireOk.rfind("HTTP/1.1 200 OK\r\n", 0) == 0);
+            CHECK(rWireOk.find("Access-Control-Allow-Origin") == std::string::npos);
+
+            // Cross-origin wire OPTIONS -> 403
+            std::string rWireCors = sendRaw(
+                "OPTIONS /api/settings HTTP/1.1\r\n" + hostLine +
+                "Origin: https://evil.example\r\nConnection: close\r\n\r\n");
+            CHECK(rWireCors.rfind("HTTP/1.1 403 Forbidden\r\n", 0) == 0);
+            CHECK(rWireCors.find("Access-Control-Allow-Origin") == std::string::npos);
+
+            // Oversized Content-Length wire POST -> 413 Payload Too Large immediately
+            std::string rWire413 = sendRaw(
+                "POST /api/settings HTTP/1.1\r\n" + hostLine +
+                "X-PSBox-Token: " + srv.sessionToken() + "\r\n"
+                "Content-Type: application/json\r\nContent-Length: 999999\r\nConnection: close\r\n\r\n{}");
+            CHECK(rWire413.rfind("HTTP/1.1 413 Payload Too Large\r\n", 0) == 0);
+
+            // Unauthenticated WebSocket upgrade -> 401
+            std::string rWsUnauth = sendRaw(
+                "GET /ws HTTP/1.1\r\n" + hostLine +
+                "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
+            CHECK(rWsUnauth.rfind("HTTP/1.1 401 Unauthorized\r\n", 0) == 0);
+
+            // Cross-origin WebSocket upgrade (even with valid token) -> 403
+            std::string rWsCross = sendRaw(
+                "GET /ws?token=" + srv.sessionToken() + " HTTP/1.1\r\n" + hostLine +
+                "Origin: https://evil.example\r\n"
+                "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
+            CHECK(rWsCross.rfind("HTTP/1.1 403 Forbidden\r\n", 0) == 0);
+
+            // Authenticated same-origin WebSocket upgrade -> 101 Switching Protocols
+            std::string rWsOk = sendRaw(
+                "GET /ws?token=" + srv.sessionToken() + " HTTP/1.1\r\n" + hostLine +
+                "Origin: http://127.0.0.1:" + std::to_string(boundPort) + "\r\n"
+                "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
+            CHECK(rWsOk.rfind("HTTP/1.1 101 Switching Protocols\r\n", 0) == 0);
+
+            srv.stop();
+        }
+
+        // 7. Embedded WebUI pairing client invariants
+        std::string html = app::webServerIndexHtml();
+        CHECK(html.find("id=\"pairingModal\"") != std::string::npos);
+        CHECK(html.find("submitPairingToken") != std::string::npos);
+        CHECK(html.find("X-PSBox-Token") != std::string::npos);
+        CHECK(html.find("/api/auth/pair") != std::string::npos);
+
+        // 8. /api/log redacts session token & Settings::webServerEnabled defaults to true and persists
+        {
+            const std::string logPath = platform::dataDir() + "/xcloud.log";
+            std::string prevLog;
+            bool hadPrev = platform::readFile(logPath, prevLog);
+            platform::writeFileAtomic(logPath, "line1 token=" + srv.sessionToken() + " pin=" + srv.pairingCode() + "\n");
+            app::WebServer::HttpRequest logReq{"GET", "/api/log", "", {{"X-PSBox-Token", srv.sessionToken()}}, "127.0.0.1"};
+            auto logRes = srv.handleRequest(logReq);
+            CHECK(logRes.status == 200);
+            CHECK(logRes.body.find(srv.sessionToken()) == std::string::npos);
+            CHECK(logRes.body.find(srv.pairingCode()) == std::string::npos);
+            if (hadPrev) platform::writeFileAtomic(logPath, prevLog);
+            else std::remove(logPath.c_str());
+
+            app::Settings stDefault;
+            CHECK(stDefault.webServerEnabled == true);
+            const std::string tmpSet = platform::dataDir() + "/test_webserver_settings.json";
+            stDefault.webServerEnabled = false;
+            CHECK(stDefault.save(tmpSet));
+            app::Settings stLoaded;
+            CHECK(stLoaded.load(tmpSet));
+            CHECK(stLoaded.webServerEnabled == false);
+            std::remove(tmpSet.c_str());
+        }
+
+        app::setWebServerHooks({});
+    }
+}
+
 void runWebUiTests() {
     testWebStreamingAndGamepad();
     testWebSettingsAndStreamMenu();
@@ -1231,4 +1547,5 @@ void runWebUiTests() {
     testWebReportAndGamepadLayout();
     testCompanionTelemetryAndActions();
     testAchievementsFpsChartAndSessionActions();
+    testWebServerSecurityAndHardening();
 }
