@@ -29,7 +29,15 @@ echo "Downloading OpenOrbis $VERSION (LLVM $LLVM_VER) from $URL"
 curl -sSL --fail -o "$DEST/toolchain.tar.gz" "$URL"
 if [ -n "$EXPECTED_SHA256" ]; then
     echo "Verifying archive SHA-256..."
-    echo "$EXPECTED_SHA256  $DEST/toolchain.tar.gz" | sha256sum -c -
+    if command -v sha256sum >/dev/null 2>&1; then
+        echo "$EXPECTED_SHA256  $DEST/toolchain.tar.gz" | sha256sum -c - || { rm -f "$DEST/toolchain.tar.gz"; exit 1; }
+    elif command -v shasum >/dev/null 2>&1; then
+        echo "$EXPECTED_SHA256  $DEST/toolchain.tar.gz" | shasum -a 256 -c - || { rm -f "$DEST/toolchain.tar.gz"; exit 1; }
+    else
+        echo "error: neither sha256sum nor shasum found to verify toolchain archive" >&2
+        rm -f "$DEST/toolchain.tar.gz"
+        exit 1
+    fi
 fi
 echo "Extracting to $DEST"
 tar -xzf "$DEST/toolchain.tar.gz" -C "$DEST" --strip-components=2

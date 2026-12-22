@@ -1360,6 +1360,74 @@ static void testWebServerSecurityAndHardening() {
         CHECK(rPair.status == 200);
         CHECK(rPair.extraHeaders.find("Set-Cookie: psbox_token=") != std::string::npos);
 
+        // Regression test: stale HttpOnly cookie from an older PSBox session must NOT shadow a newly typed PIN in body
+        app::WebServer::HttpRequest staleCookiePair{
+            "POST", "/api/auth/pair", "{\"token\":\"" + srv.pairingCode() + "\"}",
+            {{"Cookie", "psbox_token=OLDSTALETOKEN1234"}}, "192.168.1.25"};
+        auto rStalePair = srv.handleRequest(staleCookiePair);
+        CHECK(rStalePair.status == 200);
+        CHECK(rStalePair.extraHeaders.find("Set-Cookie: psbox_token=" + srv.sessionToken()) != std::string::npos);
+
+        // /generative_ui?token=<valid> also sets HttpOnly SameSite=Strict cookie
+        auto rGenPage = srv.handleRequest("GET", "/generative_ui?token=" + srv.sessionToken(), "");
+        CHECK(rGenPage.status == 200);
+        CHECK(rGenPage.extraHeaders.find("Set-Cookie: psbox_token=" + srv.sessionToken()) != std::string::npos);
+
+        // GET /api/auth/status:
+        // - stale cookie with no explicit token returns authenticated=false and clears cookie without penalizing rate limit
+        // - repeated cookie-less checks never trigger 429
+        // - repeated explicit wrong token guesses DO trigger 429 rate limit
+        {
+            app::WebServer::HttpRequest staleStatus{
+                "GET", "/api/auth/status", "",
+                {{"Cookie", "psbox_token=OLDSTALETOKEN1234"}}, "10.88.0.1"};
+            auto rStaleSt = srv.handleRequest(staleStatus);
+            CHECK(rStaleSt.status == 200);
+            CHECK(rStaleSt.body.find("\"authenticated\":false") != std::string::npos);
+            CHECK(rStaleSt.extraHeaders.find("Max-Age=0") != std::string::npos);
+
+            for (int i = 0; i < 25; ++i) {
+                app::WebServer::HttpRequest anonStatus{"GET", "/api/auth/status", "", {}, "10.88.0.2"};
+                CHECK(srv.handleRequest(anonStatus).status == 200);
+            }
+            for (int i = 0; i < 20; ++i) {
+                app::WebServer::HttpRequest guessStatus{"GET", "/api/auth/status?token=WRONGTOKEN123456", "", {}, "10.88.0.3"};
+                CHECK(srv.handleRequest(guessStatus).status == 200);
+            }
+            app::WebServer::HttpRequest blockedStatus{"GET", "/api/auth/status?token=" + srv.sessionToken(), "", {}, "10.88.0.3"};
+            CHECK(srv.handleRequest(blockedStatus).status == 429);
+        }
+
+        // Duplicate Host -> 400; duplicate Origin -> 403
+        {
+            app::WebServer::HttpRequest dupHost{
+                "GET", "/api/status", "",
+                {{"Host", "127.0.0.1:8080"}, {"Host", "evil.example:8080"}, {"X-PSBox-Token", srv.sessionToken()}},
+                "192.168.1.21"};
+            CHECK(srv.handleRequest(dupHost).status == 400);
+
+            app::WebServer::HttpRequest dupOrigin{
+                "POST", "/api/settings", "{}",
+                {{"Host", "127.0.0.1:8080"}, {"Origin", "http://127.0.0.1:8080"}, {"Origin", "https://evil.example"},
+                 {"X-PSBox-Token", srv.sessionToken()}},
+                "192.168.1.21"};
+            CHECK(srv.handleRequest(dupOrigin).status == 403);
+        }
+
+        // ta-search per-IP rate limit (10/10s -> 11th returns 429; empty q returns 400 locally without network I/O)
+        {
+            for (int i = 0; i < 10; ++i) {
+                app::WebServer::HttpRequest taReq{
+                    "GET", "/api/achievements/ta-search?q=", "",
+                    {{"X-PSBox-Token", srv.sessionToken()}}, "10.77.0.1"};
+                CHECK(srv.handleRequest(taReq).status == 400);
+            }
+            app::WebServer::HttpRequest taBlocked{
+                "GET", "/api/achievements/ta-search?q=halo", "",
+                {{"X-PSBox-Token", srv.sessionToken()}}, "10.77.0.1"};
+            CHECK(srv.handleRequest(taBlocked).status == 429);
+        }
+
         // 3. Strict CORS / Origin / Host validation (anti-CSRF + anti-DNS-rebinding)
         app::WebServer::HttpRequest crossOriginPost{
             "POST", "/api/settings", R"({"resolution":"720p"})",
@@ -1480,6 +1548,20 @@ static void testWebServerSecurityAndHardening() {
                 "Content-Type: application/json\r\nContent-Length: 999999\r\nConnection: close\r\n\r\n{}");
             CHECK(rWire413.rfind("HTTP/1.1 413 Payload Too Large\r\n", 0) == 0);
 
+            // Duplicate Content-Length -> 400 Bad Request
+            std::string rWireDupCl = sendRaw(
+                "POST /api/settings HTTP/1.1\r\n" + hostLine +
+                "X-PSBox-Token: " + srv.sessionToken() + "\r\n"
+                "Content-Length: 2\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+            CHECK(rWireDupCl.rfind("HTTP/1.1 400 Bad Request\r\n", 0) == 0);
+
+            // Transfer-Encoding: chunked -> 400 Bad Request (no request smuggling / silent truncation)
+            std::string rWireChunked = sendRaw(
+                "POST /api/settings HTTP/1.1\r\n" + hostLine +
+                "X-PSBox-Token: " + srv.sessionToken() + "\r\n"
+                "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n2\r\n{}\r\n0\r\n\r\n");
+            CHECK(rWireChunked.rfind("HTTP/1.1 400 Bad Request\r\n", 0) == 0);
+
             // Unauthenticated WebSocket upgrade -> 401
             std::string rWsUnauth = sendRaw(
                 "GET /ws HTTP/1.1\r\n" + hostLine +
@@ -1500,6 +1582,95 @@ static void testWebServerSecurityAndHardening() {
                 "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
             CHECK(rWsOk.rfind("HTTP/1.1 101 Switching Protocols\r\n", 0) == 0);
 
+            // WebSocket client cap (> kMaxWsClients -> 503 Service Unavailable)
+            {
+                std::vector<net::Socket> heldWs;
+                const std::string wsUpgradeReq =
+                    "GET /ws?token=" + srv.sessionToken() + " HTTP/1.1\r\n" + hostLine +
+                    "Origin: http://127.0.0.1:" + std::to_string(boundPort) + "\r\n"
+                    "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+                for (int i = 0; i < app::WebServer::kMaxWsClients; ++i) {
+                    std::string err;
+                    net::Socket s = net::connectTcpSocket("127.0.0.1", boundPort, 2000, err);
+                    CHECK(s.valid());
+                    if (s.valid()) {
+                        net::setRecvTimeout(s, 2000);
+                        net::sendNoSignal(s, wsUpgradeReq.data(), wsUpgradeReq.size());
+                        char b[512];
+                        ssize_t n = net::recvSocket(s, b, sizeof(b), 0);
+                        CHECK(n > 0 && std::string(b, static_cast<size_t>(n)).rfind("HTTP/1.1 101 ", 0) == 0);
+                        heldWs.push_back(s);
+                    }
+                }
+                std::string rWsOver = sendRaw(wsUpgradeReq);
+                CHECK(rWsOver.rfind("HTTP/1.1 503 Service Unavailable\r\n", 0) == 0);
+                for (auto& s : heldWs) net::closeSocket(s);
+                platform::sleepMs(80);
+            }
+
+            // Slowloris partial headers timeout -> 408 Request Timeout (using short test timeout)
+            {
+                app::WebServer slowSrv;
+                slowSrv.setRequestTimeoutMs(250);
+                CHECK(slowSrv.start(0)); // also verifies ephemeral port 0 discovery via getsockname
+                CHECK(slowSrv.port() != 0);
+                std::string err;
+                net::Socket s = net::connectTcpSocket("127.0.0.1", slowSrv.port(), 2000, err);
+                CHECK(s.valid());
+                if (s.valid()) {
+                    net::setRecvTimeout(s, 2000);
+                    const char* partial = "GET /api/auth/status HTTP/1.1\r\nHost: 127.0.0.1\r\n";
+                    net::sendNoSignal(s, partial, std::strlen(partial));
+                    std::string resp;
+                    char b[512];
+                    for (;;) {
+                        ssize_t n = net::recvSocket(s, b, sizeof(b), 0);
+                        if (n <= 0) break;
+                        resp.append(b, static_cast<size_t>(n));
+                    }
+                    CHECK(resp.rfind("HTTP/1.1 408 Request Timeout\r\n", 0) == 0);
+                    net::closeSocket(s);
+                }
+                slowSrv.stop();
+            }
+
+            // HTTP concurrency cap (> kMaxHttpClients -> 503 Service Unavailable)
+            {
+                app::WebServer capSrv;
+                capSrv.setRequestTimeoutMs(1500);
+                CHECK(capSrv.start(0));
+                CHECK(capSrv.port() != 0);
+                std::vector<net::Socket> stalled;
+                const char* partial = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n";
+                for (int i = 0; i < app::WebServer::kMaxHttpClients; ++i) {
+                    std::string err;
+                    net::Socket s = net::connectTcpSocket("127.0.0.1", capSrv.port(), 2000, err);
+                    if (s.valid()) {
+                        net::sendNoSignal(s, partial, std::strlen(partial));
+                        stalled.push_back(s);
+                    }
+                }
+                CHECK(static_cast<int>(stalled.size()) == app::WebServer::kMaxHttpClients);
+                platform::sleepMs(80);
+                std::string err;
+                net::Socket extra = net::connectTcpSocket("127.0.0.1", capSrv.port(), 2000, err);
+                CHECK(extra.valid());
+                if (extra.valid()) {
+                    net::setRecvTimeout(extra, 2000);
+                    std::string resp;
+                    char b[512];
+                    for (;;) {
+                        ssize_t n = net::recvSocket(extra, b, sizeof(b), 0);
+                        if (n <= 0) break;
+                        resp.append(b, static_cast<size_t>(n));
+                    }
+                    CHECK(resp.rfind("HTTP/1.1 503 Service Unavailable\r\n", 0) == 0);
+                    net::closeSocket(extra);
+                }
+                for (auto& s : stalled) net::closeSocket(s);
+                capSrv.stop();
+            }
+
             srv.stop();
         }
 
@@ -1507,6 +1678,8 @@ static void testWebServerSecurityAndHardening() {
         std::string html = app::webServerIndexHtml();
         CHECK(html.find("id=\"pairingModal\"") != std::string::npos);
         CHECK(html.find("submitPairingToken") != std::string::npos);
+        CHECK(html.find("bootstrapSmartGlassAuth") != std::string::npos);
+        CHECK(html.find("onSmartGlassAuthenticated") != std::string::npos);
         CHECK(html.find("X-PSBox-Token") != std::string::npos);
         CHECK(html.find("/api/auth/pair") != std::string::npos);
 

@@ -3,6 +3,8 @@ let isInitializing = true;
 // --- SmartGlass Per-Session Pairing Token (QR 1-click + manual PIN fallback) ---
 const PSBOX_TOKEN_KEY = 'psbox_sg_token_' + (typeof location !== 'undefined' ? location.host : 'local');
 let psboxSessionToken = '';
+let psboxTokenFromQuery = false;
+let psboxAuthReady = false;
 let pairingModalOpen = false;
 
 function normalizePairingToken(raw) {
@@ -30,6 +32,7 @@ function storePairingToken(tok) {
     if (params.has('token')) {
       fromUrl = params.get('token') || '';
       params.delete('token');
+      if (fromUrl) psboxTokenFromQuery = true;
     }
     let hashStr = location.hash || '';
     if (!fromUrl && hashStr.length > 1) {
@@ -42,6 +45,7 @@ function storePairingToken(tok) {
     }
     if (fromUrl) {
       storePairingToken(fromUrl);
+      if (psboxTokenFromQuery) psboxAuthReady = true;
       if (typeof history !== 'undefined' && history.replaceState) {
         const qs = params.toString();
         const cleanUrl = location.pathname + (qs ? '?' + qs : '') + hashStr;
@@ -55,9 +59,9 @@ function storePairingToken(tok) {
 })();
 
 function showPairingModal(show, errMsg) {
+  pairingModalOpen = !!show;
   const modal = document.getElementById('pairingModal');
   if (!modal) return;
-  pairingModalOpen = !!show;
   modal.classList.toggle('open', pairingModalOpen);
   modal.setAttribute('aria-hidden', pairingModalOpen ? 'false' : 'true');
   const errEl = document.getElementById('pairingError');
@@ -68,12 +72,81 @@ function showPairingModal(show, errMsg) {
   }
 }
 
+function onSmartGlassAuthenticated() {
+  psboxAuthReady = true;
+  showPairingModal(false, '');
+  if (typeof loadAllSettingsFromServer === 'function') loadAllSettingsFromServer();
+  if (typeof initWs === 'function') initWs();
+  if (typeof pollStreamingState === 'function') pollStreamingState();
+  if (typeof pollMinigameState === 'function') {
+    if (typeof mgPollTimer !== 'undefined' && mgPollTimer) {
+      clearTimeout(mgPollTimer);
+      mgPollTimer = null;
+    }
+    pollMinigameState();
+  }
+  const qrImg = document.getElementById('dsGamepadQrImg');
+  if (qrImg) qrImg.src = '/api/qr/gamepad.svg?t=' + Date.now();
+}
+
+function bootstrapSmartGlassAuth() {
+  // QR scan via /?token=... already received HttpOnly Set-Cookie on initial HTML GET.
+  if (psboxTokenFromQuery && psboxSessionToken) {
+    psboxAuthReady = true;
+    return;
+  }
+  // #token=... or stored token: sync HttpOnly cookie (needed for <img> and <a href="/api/log">)
+  // and validate before starting background pollers.
+  if (psboxSessionToken) {
+    fetch('/api/auth/pair', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-PSBox-Token': psboxSessionToken },
+      body: JSON.stringify({ token: psboxSessionToken })
+    }).then(r => {
+      if (r.ok) {
+        onSmartGlassAuthenticated();
+      } else if (r.status === 429) {
+        psboxAuthReady = false;
+        showPairingModal(true, 'Muitas tentativas. Aguarde alguns segundos.');
+      } else {
+        psboxAuthReady = false;
+        storePairingToken('');
+        showPairingModal(true, '');
+      }
+    }).catch(() => {
+      psboxAuthReady = false;
+      showPairingModal(true, '');
+    });
+    return;
+  }
+  // No JS token: check whether the browser already holds a valid HttpOnly session cookie.
+  fetch('/api/auth/status').then(r => (r.ok ? r.json() : null)).then(data => {
+    if (data && data.authenticated) {
+      onSmartGlassAuthenticated();
+    } else {
+      psboxAuthReady = false;
+      showPairingModal(true, '');
+    }
+  }).catch(() => {
+    psboxAuthReady = false;
+    showPairingModal(true, '');
+  });
+}
+
 (function wrapApiFetchWithToken() {
   if (typeof window === 'undefined' || typeof window.fetch !== 'function') return;
   const origFetch = window.fetch.bind(window);
   window.fetch = function(input, init) {
     const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
     const isLocalApi = typeof url === 'string' && (url.startsWith('/api/') || url.startsWith(location.origin + '/api/'));
+    const isAuthEndpoint = isLocalApi && (url.indexOf('/api/auth/pair') !== -1 || url.indexOf('/api/auth/status') !== -1);
+    if (isLocalApi && !isAuthEndpoint && (!psboxAuthReady || pairingModalOpen)) {
+      const body = '{"ok":false,"error":"unauthorized"}';
+      if (typeof Response === 'function') {
+        return Promise.resolve(new Response(body, { status: 401, headers: { 'Content-Type': 'application/json' } }));
+      }
+      return Promise.resolve({ ok: false, status: 401, json: () => Promise.resolve({ ok: false, error: 'unauthorized' }), text: () => Promise.resolve(body) });
+    }
     let nextInit = init;
     if (isLocalApi && psboxSessionToken) {
       nextInit = Object.assign({}, init || {});
@@ -84,7 +157,8 @@ function showPairingModal(show, errMsg) {
       nextInit.headers = hdrs;
     }
     return origFetch(input, nextInit).then(res => {
-      if (isLocalApi && res && res.status === 401 && url.indexOf('/api/auth/pair') === -1) {
+      if (isLocalApi && res && res.status === 401 && !isAuthEndpoint) {
+        psboxAuthReady = false;
         storePairingToken('');
         if (typeof ws !== 'undefined' && ws) {
           try { ws.close(); } catch (_) {}
@@ -117,11 +191,8 @@ function submitPairingToken() {
     if (btn) btn.disabled = false;
     if (r.ok) {
       storePairingToken(clean);
-      showPairingModal(false, '');
       if (typeof showToast === 'function') showToast('SmartGlass pareado com sucesso!');
-      if (typeof loadAllSettingsFromServer === 'function') loadAllSettingsFromServer();
-      if (typeof initWs === 'function') initWs();
-      if (typeof pollStreamingState === 'function') pollStreamingState();
+      onSmartGlassAuthenticated();
     } else if (r.status === 429) {
       if (errEl) errEl.textContent = 'Muitas tentativas. Aguarde alguns segundos.';
     } else {
@@ -1119,11 +1190,13 @@ function drawFpsChart() {
 
 let ws = null;
 function initWs() {
-  if (!psboxSessionToken || pairingModalOpen) return;
+  if (!psboxAuthReady || pairingModalOpen) return;
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
   try {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    ws = new WebSocket(proto + '//' + location.host + '/ws?token=' + encodeURIComponent(psboxSessionToken));
+    const wsUrl = proto + '//' + location.host + '/ws' +
+      (psboxSessionToken ? ('?token=' + encodeURIComponent(psboxSessionToken)) : '');
+    ws = new WebSocket(wsUrl);
     ws.onmessage = (ev) => {
       if (typeof dualSleepActive !== 'undefined' && dualSleepActive) return;
       const streamTab = document.getElementById('tab-stream');
@@ -1139,7 +1212,9 @@ function initWs() {
     };
     ws.onclose = () => {
       ws = null;
-      setTimeout(initWs, 2000);
+      if (psboxAuthReady && !pairingModalOpen) {
+        setTimeout(initWs, 2000);
+      }
     };
     ws.onerror = () => {
       try { ws.close(); } catch(_) {}
@@ -1151,12 +1226,17 @@ function initWs() {
 initWs();
 
 function fetchStatsNow() {
+  if (!psboxAuthReady || pairingModalOpen) return;
   const streamTab = document.getElementById('tab-stream');
   if (!streamTab || streamTab.style.display === 'none') return;
-  fetch('/api/stats').then(r => r.json()).then(renderTelemetry).catch(() => {});
+  fetch('/api/stats').then(r => {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }).then(renderTelemetry).catch(() => {});
 }
 
 function pollStats() {
+  if (!psboxAuthReady || pairingModalOpen) return;
   if (ws && ws.readyState === WebSocket.OPEN) return;
   fetchStatsNow();
 }
@@ -1569,7 +1649,11 @@ function syncFromHost() {
 }
 
 function loadAllSettingsFromServer() {
-  fetch('/api/settings').then(r => r.json()).then(s => {
+  if (!psboxAuthReady || pairingModalOpen) return;
+  fetch('/api/settings').then(r => {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }).then(s => {
     applyLoadedSettings(s);
     setTimeout(() => { isInitializing = false; }, 250);
   }).catch(() => {
@@ -1654,6 +1738,7 @@ document.addEventListener('webkitfullscreenchange', () => {
 });
 
 function sendPadState(activeSwitch = false, prevPlayer = -1) {
+  if (!psboxAuthReady || pairingModalOpen) return;
   const payload = { player: activePlayer, activeSwitch: !!activeSwitch, ...padState };
   if (prevPlayer !== null && prevPlayer !== undefined && prevPlayer >= 0 && prevPlayer < 4 && prevPlayer !== (activePlayer - 1)) {
     payload.prevPlayer = prevPlayer;
@@ -3977,11 +4062,15 @@ function pollStreamingState() {
     clearTimeout(statusPollTimer);
     statusPollTimer = null;
   }
+  if (!psboxAuthReady || pairingModalOpen) return;
   if (dualSleepActive) {
     scheduleStatusPoll();
     return;
   }
-  fetch('/api/status').then(r => r.json()).then(data => {
+  fetch('/api/status').then(r => {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }).then(data => {
     if (typeof setSmartGlassLanguage === 'function' && (data.resolvedLanguage || data.language)) {
       setSmartGlassLanguage(data.resolvedLanguage || data.language);
     }
@@ -4039,7 +4128,9 @@ function pollStreamingState() {
   }).catch(() => {
     if (isDualScreen) notifyDsUiReadyOnce();
   }).finally(() => {
-    scheduleStatusPoll();
+    if (psboxAuthReady && !pairingModalOpen) {
+      scheduleStatusPoll();
+    }
   });
 }
 
@@ -4293,6 +4384,7 @@ function onTcgHandTap(index, alreadySelected) {
 }
 
 function pollMinigameState() {
+  if (!psboxAuthReady || pairingModalOpen) return;
   if (document.hidden || isCurrentlyStreaming || (document.body && document.body.classList.contains('dual-asleep'))) {
     mgPollTimer = setTimeout(pollMinigameState, isCurrentlyStreaming ? 4000 : 1500);
     return;
@@ -4300,7 +4392,12 @@ function pollMinigameState() {
   fetch('/api/minigame')
     .then(r => r.ok ? r.json() : null)
     .then(data => {
-      if (!data) return;
+      if (!data) {
+        if (psboxAuthReady && !pairingModalOpen) {
+          mgPollTimer = setTimeout(pollMinigameState, 2000);
+        }
+        return;
+      }
       const mode = data.mode || 'none';
       if (mode !== mgLastMode) {
         mgLastMode = mode;
@@ -4650,3 +4747,5 @@ const sgObserver = new MutationObserver(muts => {
 if (document.body) {
   sgObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
 }
+
+bootstrapSmartGlassAuth();

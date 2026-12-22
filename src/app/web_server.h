@@ -99,6 +99,7 @@ public:
     WebServer();
     ~WebServer();
 
+    void setRequestTimeoutMs(uint64_t ms) { requestTimeoutMs_ = ms; }
     bool start(uint16_t port = 8080);
     void stop();
     bool isRunning() const { return running_.load(); }
@@ -145,10 +146,14 @@ private:
 
     std::atomic<bool> running_{false};
     std::atomic<int> activeHttpClients_{0};
+    std::atomic<int> activeClientThreads_{0};
+    uint64_t requestTimeoutMs_ = kRequestTimeoutMs;
     uint16_t port_ = 8080;
     std::string sessionToken_;
     net::Socket listenFd_{};
     platform::Thread thread_{};
+    std::mutex httpClientsMutex_;
+    std::vector<net::Socket> httpClients_;
     std::mutex wsMutex_;
     std::vector<net::Socket> wsClients_;
     std::mutex rateMutex_;

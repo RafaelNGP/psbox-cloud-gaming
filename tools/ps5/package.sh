@@ -31,7 +31,8 @@ esac
 
 if git -C "$vk" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     vk_rev=$(git -C "$vk" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
-    vk_dirty=$(git -C "$vk" status --porcelain 2>/dev/null | head -c1)
+    vk_status=$(git -C "$vk" status --porcelain 2>/dev/null || true)
+    vk_dirty=${vk_status:0:1}
     echo "PS5_Vulkan toolchain: ${vk_rev}${vk_dirty:+-dirty} (build type: ${BUILD_TYPE:-unset})"
 fi
 
