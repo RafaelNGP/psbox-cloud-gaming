@@ -62,6 +62,7 @@ std::atomic<bool> g_uiFullFrame{false};
 std::atomic<int> g_streamAspect{0};
 bool g_directSurfaceCleared = false;
 bool g_uiTexDirectUploaded = false;
+std::atomic<bool> g_dropUiTexOnPump{false};
 SDL_threadID g_mainThreadId = 0;
 int g_physW = kWidth;
 int g_physH = kHeight;
@@ -274,6 +275,14 @@ void present() {
 
 void pump() {
     if (!g_renderer) return;
+    if (g_dropUiTexOnPump.exchange(false, std::memory_order_acq_rel)) {
+        std::lock_guard<std::mutex> pl(g_presentMutex);
+        if (g_uiTex && g_streamingMode.load(std::memory_order_acquire)) {
+            SDL_DestroyTexture(g_uiTex);
+            g_uiTex = nullptr;
+            g_uiTexDirectUploaded = false;
+        }
+    }
     bool upload = false;
     {
         std::lock_guard<std::mutex> pl(g_presentMutex);
@@ -384,7 +393,7 @@ void setDeband(int) {}
 void setUpscaler(int) {}
 void setStreamAspect(int mode) { g_streamAspect.store(mode); }
 void setStreamingMode(bool active) {
-    g_streamingMode.store(active);
+    g_streamingMode.store(active, std::memory_order_release);
     if (active) {
         std::lock_guard<std::recursive_mutex> fl(g_frameMutex);
         std::lock_guard<std::mutex> pl(g_presentMutex);
@@ -395,6 +404,16 @@ void setStreamingMode(bool active) {
             std::vector<uint8_t>().swap(f->v);
         }
         g_uiTexDirectUploaded = false;
+        if (g_uiTex) {
+            if (SDL_ThreadID() == g_mainThreadId) {
+                SDL_DestroyTexture(g_uiTex);
+                g_uiTex = nullptr;
+            } else {
+                g_dropUiTexOnPump.store(true, std::memory_order_release);
+            }
+        }
+    } else {
+        g_dropUiTexOnPump.store(false, std::memory_order_release);
     }
 }
 void setUiFullFrame(bool full) { g_uiFullFrame.store(full); }

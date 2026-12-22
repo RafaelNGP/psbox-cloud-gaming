@@ -64,6 +64,9 @@
 #include <thread>
 #include <unordered_set>
 #include <utility>
+#if defined(XC_TARGET_WEBOS)
+#include <malloc.h>
+#endif
 
 namespace xc::app {
 
@@ -1613,6 +1616,9 @@ bool Core::frame() {
         postStreamFramePending = previousScreen == ui::Screen::Streaming && sc == ui::Screen::Home;
         if (sc == ui::Screen::Streaming && g_ui) {
             g_ui->releaseLoftCachesForStreaming();
+#if defined(XC_TARGET_WEBOS)
+            malloc_trim(0);
+#endif
         }
 #ifdef PSBOX_LOFT_ECONOMY_ORIGIN
         if (sc == ui::Screen::Streaming || previousScreen == ui::Screen::Streaming) {
@@ -1658,9 +1664,17 @@ bool Core::frame() {
     const ui::Screen curScr = g_ui->screen();
     static ui::Screen s_prevShrinkScreen = ui::Screen::Splash;
     if (curScr != s_prevShrinkScreen) {
-        if (g_images && g_ui->isCompact43() &&
+#if defined(XC_TARGET_WEBOS)
+        constexpr bool kShrinkOnEnter = true;
+#else
+        const bool kShrinkOnEnter = g_ui->isCompact43();
+#endif
+        if (g_images && kShrinkOnEnter &&
             (curScr == ui::Screen::Streaming || curScr == ui::Screen::Loft)) {
             g_images->shrink();
+#if defined(XC_TARGET_WEBOS)
+            malloc_trim(0);
+#endif
         }
         s_prevShrinkScreen = curScr;
     }
