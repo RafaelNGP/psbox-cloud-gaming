@@ -1404,7 +1404,7 @@ static constexpr std::array<DailyWheelSliceSpec, 8> kDailyWheelSlices = {{
     {1, "Jogo de UM",          "Minigame do Loft",  "3,5%",  "game_uno",   0,  false, false, ui::rgba(154, 52, 18),  ui::rgba(124, 45, 18),  ui::rgba(251, 146, 60), 32.0f},
     {2, "+50 Gold",            "Moedas do Loft",    "22%",   "",           50, false, false, ui::rgba(30, 64, 115),  ui::rgba(23, 37, 84),   ui::rgba(251, 191, 36), 62.0f},
     {3, "Jogo de Poker",       "Minigame do Loft",  "3,5%",  "game_poker", 0,  false, false, ui::rgba(14, 116, 144), ui::rgba(21, 94, 117),  ui::rgba(56, 189, 248), 32.0f},
-    {4, "Pacote TCG",          "5 cartas S01",      "20%",   "",           0,  true,  false, ui::rgba(109, 40, 217), ui::rgba(76, 29, 149),  ui::rgba(192, 132, 252), 58.0f},
+    {4, "Pacote TCG",          "8 cartas S01",      "20%",   "",           0,  true,  false, ui::rgba(109, 40, 217), ui::rgba(76, 29, 149),  ui::rgba(192, 132, 252), 58.0f},
     {5, "Mesa de TCG",         "Móvel raro",        "2%",    "table_tcg",  0,  false, false, ui::rgba(6, 95, 70),    ui::rgba(6, 78, 59),    ui::rgba(52, 211, 153), 26.0f},
     {6, "+75 Gold",            "Moedas do Loft",    "14%",   "",           75, false, false, ui::rgba(146, 64, 14),  ui::rgba(120, 53, 15),  ui::rgba(252, 211, 77), 48.0f},
     {7, "Espada Vorpal #080",  "Full-Art Exclusiva","1%",    "",           0,  false, true,  ui::rgba(159, 18, 57),  ui::rgba(136, 19, 55),  ui::rgba(251, 113, 133), 20.0f},
@@ -1943,6 +1943,8 @@ void LoftScreen::open(const std::string& profilePath, const std::string& gamerta
     tcgUi_.beginVerifiedDuel = {};
     tcgUi_.finishVerifiedDuel = {};
     tcgUi_.onFirstHumanDuelAction = {};
+    tcgUi_.claimTutorialReward = {};
+    tcgUi_.setVerifiedMulliganEnabled(false);
     tcgUi_.onlinePvpAsyncRequest = {};
     tcgUi_.setOnlinePvpEnabled(false);
     pendingTcgOnline_.clear();
@@ -2053,6 +2055,35 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
     }
     lastSnapshot_ = snapshot;
     waitingForAccount_ = snapshot.isNull();
+    tcgUi_.setVerifiedMulliganEnabled(!onlineAccount_ || lastSnapshot_["tcgMulligan"].asBool(false));
+    tcgUi_.claimTutorialReward = [this](const std::string& lessonId, bool& outAlreadyClaimed) {
+        std::vector<tcg::TcgBoosterPull> pulls;
+        outAlreadyClaimed = false;
+        if (!onlineAccount_ || !onlineWriter || lessonId.empty()) return pulls;
+        auto body = json::Value::object();
+        body.set("lessonId", lessonId);
+        auto req = json::Value::object();
+        req.set("tcgTutorialClaim", std::move(body));
+        auto reply = onlineWriter(std::move(req));
+        if (reply.has("alreadyClaimed")) {
+            outAlreadyClaimed = reply["alreadyClaimed"].asBool(false);
+        }
+        if (reply["boosterPulls"].isArray()) {
+            for (const auto& row : reply["boosterPulls"].items()) {
+                const auto key = cardVariant(row["card"].str());
+                const auto* card = tcg::TcgCatalog::shared().findCard(key.cardId);
+                if (card) {
+                    pulls.push_back({key.cardId, card->rarity, key.foil, key.fullArt, row["new"].asBool()});
+                }
+            }
+        }
+        if (reply["snapshot"].isObject()) {
+            applyOnlineSnapshot(reply["snapshot"]);
+        } else if (reply.has("revision")) {
+            applyOnlineSnapshot(reply);
+        }
+        return pulls;
+    };
     tcgUi_.setOnlinePvpEnabled(onlineAccount_ && !waitingForAccount_ &&
                                (static_cast<bool>(kartSettlementWriter) || static_cast<bool>(onlineWriter)));
     if (waitingForAccount_) {
@@ -2183,6 +2214,17 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
     profile.wins = prevWins;
     profile.losses = prevLosses;
     profile.packsOpened = static_cast<int>(snapshot["packsOpened"].asInt());
+    if (snapshot["tcgTutorialCompleted"].isArray()) {
+        for (const auto& lid : snapshot["tcgTutorialCompleted"].items()) {
+            const std::string s = lid.str();
+            if (!s.empty() &&
+                std::find(profile.tutorialCompletedLessons.begin(), profile.tutorialCompletedLessons.end(), s) ==
+                    profile.tutorialCompletedLessons.end()) {
+                profile.tutorialCompletedLessons.push_back(s);
+            }
+        }
+    }
+    tcgUi_.setVerifiedMulliganEnabled(snapshot["tcgMulligan"].asBool(false));
     for (const auto& [id, count] : snapshot["collection"].members()) {
         const auto card = cardVariant(id);
         profile.collection.push_back({card.cardId, card.foil, card.fullArt, static_cast<int>(count.asInt())});
@@ -3063,6 +3105,35 @@ void LoftScreen::bindOnlineTcgCallbacks() {
             applyOnlineSnapshot(reply);
         }
         return ok;
+    };
+    tcgUi_.setVerifiedMulliganEnabled(!onlineAccount_ || lastSnapshot_["tcgMulligan"].asBool(false));
+    tcgUi_.claimTutorialReward = [this](const std::string& lessonId, bool& outAlreadyClaimed) {
+        std::vector<tcg::TcgBoosterPull> pulls;
+        outAlreadyClaimed = false;
+        if (!onlineAccount_ || !onlineWriter || lessonId.empty()) return pulls;
+        auto body = json::Value::object();
+        body.set("lessonId", lessonId);
+        auto req = json::Value::object();
+        req.set("tcgTutorialClaim", std::move(body));
+        auto reply = onlineWriter(std::move(req));
+        if (reply.has("alreadyClaimed")) {
+            outAlreadyClaimed = reply["alreadyClaimed"].asBool(false);
+        }
+        if (reply["boosterPulls"].isArray()) {
+            for (const auto& row : reply["boosterPulls"].items()) {
+                const auto key = cardVariant(row["card"].str());
+                const auto* card = tcg::TcgCatalog::shared().findCard(key.cardId);
+                if (card) {
+                    pulls.push_back({key.cardId, card->rarity, key.foil, key.fullArt, row["new"].asBool()});
+                }
+            }
+        }
+        if (reply["snapshot"].isObject()) {
+            applyOnlineSnapshot(reply["snapshot"]);
+        } else if (reply.has("revision")) {
+            applyOnlineSnapshot(reply);
+        }
+        return pulls;
     };
     tcgUi_.setOnlinePvpEnabled(onlineAccount_ && !waitingForAccount_ &&
                                (static_cast<bool>(kartSettlementWriter) || static_cast<bool>(onlineWriter)));

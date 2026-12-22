@@ -743,17 +743,18 @@ void drawSegmentedPvBar(ui::Canvas& canvas,
     canvas.fillCircle(static_cast<float>(bar.x + bar.w - 6), midY, 3.0f, goldOuter);
 
     // Right-side sculpted PV numeric readout capsule (leaves clean space for 8 segments on the left)
+    const bool hasOverheal = (hp > maxBaseHp);
     const std::string pvText = std::to_string(std::max(0, hp)) + tcgText(" PV");
     const int pvBadgeW = 112;
     constexpr int pvFontSize = 24;
     const ui::Rect pvBadge{bar.x + bar.w - pvBadgeW - 10, bar.y + 6, pvBadgeW, bar.h - 12};
-    canvas.fillRect(pvBadge, ui::rgba(10, 14, 26, 235), 5);
-    canvas.strokeRect(pvBadge, ui::withAlpha(goldOuter, 175), 1, 5);
+    canvas.fillRect(pvBadge, hasOverheal ? ui::rgba(36, 26, 8, 240) : ui::rgba(10, 14, 26, 235), 5);
+    canvas.strokeRect(pvBadge, hasOverheal ? ui::rgba(250, 204, 21, 240) : ui::withAlpha(goldOuter, 175), hasOverheal ? 2 : 1, 5);
     const int tw = fonts.bold.measure(pvText, pvFontSize);
     drawOutlinedText(canvas, fonts.bold, pvText,
                      pvBadge.x + (pvBadge.w - tw) / 2,
                      fonts.bold.centeredY(pvBadge.y, pvBadge.h, pvFontSize), pvFontSize,
-                     targeted ? ui::rgba(254, 240, 138) : kTextPrimary, ui::rgba(10, 12, 18), 1);
+                     (targeted || hasOverheal) ? ui::rgba(254, 240, 138) : kTextPrimary, ui::rgba(10, 12, 18), 1);
 
     // 8 Discrete Glowing Segments inside dark recessed channel (500 PV each)
     constexpr int kSegments = 8;
@@ -768,6 +769,10 @@ void drawSegmentedPvBar(ui::Canvas& canvas,
     const int segW = std::max(8, (chanW - gap * (kSegments - 1)) / kSegments);
     const float denom = static_cast<float>(std::max(1, maxBaseHp));
     const float exactFilled = std::clamp(static_cast<float>(hp) / denom, 0.0f, 1.0f) * static_cast<float>(kSegments);
+    // Intentional Overheal above startingPlayerHp (up to +2000 PV) renders as a radiant gold overlay bar
+    const float overhealFilled = hasOverheal
+                                     ? std::clamp(static_cast<float>(hp - maxBaseHp) / 2000.0f, 0.0f, 1.0f) * static_cast<float>(kSegments)
+                                     : 0.0f;
 
     for (int i = 0; i < kSegments; ++i) {
         const ui::Rect sr{chanX + i * (segW + gap), chanY, segW, chanH};
@@ -780,6 +785,13 @@ void drawSegmentedPvBar(ui::Canvas& canvas,
             // Crisp specular top highlight inside segment
             canvas.fillRect({fr.x + 1, fr.y + 1, std::max(1, fr.w - 2), 4}, ui::withAlpha(segGlow, 145), 1);
             canvas.strokeRect(fr, ui::withAlpha(segGlow, 175), 1, 2);
+            const float oFrac = std::clamp(overhealFilled - static_cast<float>(i), 0.0f, 1.0f);
+            if (oFrac > 0.01f) {
+                const int ow = std::max(3, static_cast<int>(std::lround(static_cast<float>(sr.w) * oFrac)));
+                const ui::Rect orr{sr.x, sr.y, ow, std::max(6, sr.h / 2)};
+                canvas.gradientV(orr, ui::rgba(254, 240, 138, 245), ui::rgba(217, 119, 6, 235));
+                canvas.strokeRect(orr, ui::rgba(255, 251, 235, 210), 1, 2);
+            }
         } else {
             canvas.strokeRect(sr, ui::rgba(56, 68, 92, 130), 1, 2);
         }
@@ -2692,9 +2704,12 @@ void TcgUi::openMainMenu(const TcgProfile& profile,
         onlinePendingOutbox_.clear();
         onlineSettleSent_ = false;
         onlineSettleDone_ = false;
+        onlineSettleFailed_ = false;
+        onlineRewardCapReason_.clear();
         onlineSettleRetries_ = 0;
         onlineSettleRetryTimer_ = 0.0f;
     }
+    syncTutorialCompletedFromProfile();
     if (!p2pRoomCode_.empty()) {
         setOnlineRoomCodeInput(p2pRoomCode_);
     }
@@ -3120,11 +3135,21 @@ bool TcgUi::startOnlinePvpDuel(const TcgDeck& p0Deck,
     onlinePendingOutbox_.clear();
     onlineSettleSent_ = false;
     onlineSettleDone_ = false;
+    onlineSettleFailed_ = false;
+    onlineRewardCapReason_.clear();
     onlineSettleRetries_ = 0;
     onlineSettleRetryTimer_ = 0.0f;
     isPracticeMatch_ = false;
     recordingDuel_ = false;
     duelGoldAwarded_ = 0;
+    tutorialLesson_ = -1;
+    tutorialSteps_.clear();
+    tutorialStepIdx_ = 0;
+    tutorialAiStepIdx_ = 0;
+    tutorialBoosterGrantedThisDuel_ = false;
+    tutorialBoosterAlreadyClaimed_ = false;
+    tutorialClaimFailed_ = false;
+    pendingTutorialBoosterPulls_.clear();
     showDuelHistory_ = false;
     screen_ = TcgScreen::DuelArena;
     zoomMode_ = CardZoomMode::Off;
@@ -3193,11 +3218,21 @@ bool TcgUi::startOnlineFogOfWarDuel(int localSeat,
     onlinePendingOutbox_.clear();
     onlineSettleSent_ = false;
     onlineSettleDone_ = false;
+    onlineSettleFailed_ = false;
+    onlineRewardCapReason_.clear();
     onlineSettleRetries_ = 0;
     onlineSettleRetryTimer_ = 0.0f;
     isPracticeMatch_ = false;
     recordingDuel_ = false;
     duelGoldAwarded_ = 0;
+    tutorialLesson_ = -1;
+    tutorialSteps_.clear();
+    tutorialStepIdx_ = 0;
+    tutorialAiStepIdx_ = 0;
+    tutorialBoosterGrantedThisDuel_ = false;
+    tutorialBoosterAlreadyClaimed_ = false;
+    tutorialClaimFailed_ = false;
+    pendingTutorialBoosterPulls_.clear();
     showDuelHistory_ = false;
     screen_ = TcgScreen::DuelArena;
     zoomMode_ = CardZoomMode::Off;
@@ -3442,6 +3477,14 @@ void TcgUi::handleOnlineMatchReply(const json::Value& reply) {
                 checkAndAwardDuelResult();
             }
         }
+        if (reply["settled"].asBool(false)) {
+            onlineSettleDone_ = true;
+            onlineSettleFailed_ = false;
+            duelGoldAwarded_ = static_cast<int>(reply["rewardGold"].asInt(duelGoldAwarded_));
+            if (reply["rewardCapReason"].isString()) {
+                onlineRewardCapReason_ = reply["rewardCapReason"].str();
+            }
+        }
         if (engine_.isGameOver()) {
             sendOnlineSettleIfNeeded();
         }
@@ -3507,12 +3550,27 @@ void TcgUi::sendOnlineSettleIfNeeded() {
         if (gen != onlineSessionGen_ || mid != onlineMatchId_) return;
         if (!reply.isNull() && !reply.has("error")) {
             onlineSettleDone_ = true;
+            onlineSettleFailed_ = false;
             onlineSettleRetries_ = 0;
             onlineSettleRetryTimer_ = 0.0f;
             const int reward = static_cast<int>(reply["rewardGold"].asInt(0));
             duelGoldAwarded_ = reward;
+            onlineRewardCapReason_ = reply["rewardCapReason"].isString() ? reply["rewardCapReason"].str() : "";
+            const bool won = (engine_.winner() == duelMyPlayerIdx());
             if (reward > 0) {
-                showNotice(tcgText("Vitória Online no PSBox TCG! +") + std::to_string(reward) + tcgText(" Gold!"), 4.2f);
+                if (won) {
+                    showNotice(tcgText("Vitória Online no PSBox TCG! +") + std::to_string(reward) + tcgText(" Gold!"), 4.2f);
+                } else {
+                    showNotice(tcgText("Recompensa Casual Online: +") + std::to_string(reward) + tcgText(" Gold!"), 4.0f);
+                }
+            } else if (onlineRewardCapReason_ == "pair_cap") {
+                showNotice(tcgText("0 Gold: limite de 2 partidas pagas por hora contra este oponente."), 4.2f);
+            } else if (onlineRewardCapReason_ == "hourly_cap") {
+                showNotice(tcgText("0 Gold: limite de 60 Gold/hora em minigames atingido."), 4.2f);
+            } else if (onlineRewardCapReason_ == "daily_cap") {
+                showNotice(tcgText("0 Gold: limite diário de 120 Gold em minigames atingido."), 4.2f);
+            } else if (onlineRewardCapReason_ == "room_short_match") {
+                showNotice(tcgText("0 Gold: sala privada precisa de pelo menos 2 turnos."), 4.0f);
             }
         } else if (onlineSettleRetries_ < 3) {
             ++onlineSettleRetries_;
@@ -3520,6 +3578,7 @@ void TcgUi::sendOnlineSettleIfNeeded() {
             onlineSettleRetryTimer_ = 1.5f;
         } else {
             onlineSettleDone_ = true;
+            onlineSettleFailed_ = true;
         }
     });
 }
@@ -3776,6 +3835,7 @@ bool TcgUi::performDuelMove(DuelMove move, int first, int second, int third) {
             case DuelMove::Respond:   act.kind = "trap_resp";     break;
             case DuelMove::Concede:   act.kind = "concede";       act.a = -1; act.b = -1; break;
             case DuelMove::AiStep:    return false;
+            case DuelMove::Mulligan:  return false;
         }
         if (onlineFogOfWar_ && !onlineMatchId_.empty() && onlinePvpAsyncRequest) {
             if (onlineActInFlight_) return false;
@@ -3804,8 +3864,17 @@ bool TcgUi::performDuelMove(DuelMove move, int first, int second, int third) {
         return accepted;
     }
 
+    if (tutorialLesson_ >= 0 && move != DuelMove::AiStep && move != DuelMove::Concede) {
+        if (!checkTutorialMoveAllowed(move, first, second, third)) {
+            return false;
+        }
+    }
+
     const bool accepted = executeDuelMove(engine_, move, first, second, third);
     if (accepted) {
+        if (tutorialLesson_ >= 0 && move != DuelMove::AiStep && move != DuelMove::Concede) {
+            advanceTutorialAfterMove(move, first, second, third);
+        }
         if (recordingDuel_ && duelReplay_.items().size() <= 4096) {
             auto row = json::Value::array();
             row.push(static_cast<int>(move));
@@ -3846,6 +3915,8 @@ bool TcgUi::launchPreparedDuel(const TcgCatalog& cat,
     onlinePendingOutbox_.clear();
     onlineSettleSent_ = false;
     onlineSettleDone_ = false;
+    onlineSettleFailed_ = false;
+    onlineRewardCapReason_.clear();
     onlineSettleRetries_ = 0;
     onlineSettleRetryTimer_ = 0.0f;
     isPracticeMatch_ = practiceMatch;
@@ -3874,6 +3945,13 @@ bool TcgUi::launchPreparedDuel(const TcgCatalog& cat,
     draggingAttacker_ = false;
     freeEnergyAttachMask_ = 0;
     tutorialLesson_ = -1;
+    tutorialSteps_.clear();
+    tutorialStepIdx_ = 0;
+    tutorialAiStepIdx_ = 0;
+    tutorialBoosterGrantedThisDuel_ = false;
+    tutorialBoosterAlreadyClaimed_ = false;
+    tutorialClaimFailed_ = false;
+    pendingTutorialBoosterPulls_.clear();
     duelPaused_ = false;
     duelPauseIdx_ = 0;
     duelResultIdx_ = 0;
@@ -3882,15 +3960,246 @@ bool TcgUi::launchPreparedDuel(const TcgCatalog& cat,
 
     resetDuelVisualState();
     consumeEngineVisualEvents(true);
-    if (practiceMatch && engine_.canMulliganOpeningHand(0)) {
+    const bool allowMulligan = practiceMatch || verifiedMulliganEnabled_ || !beginVerifiedDuel;
+    if (allowMulligan && engine_.canMulliganOpeningHand(0)) {
         duelMode_ = DuelInputMode::MulliganChoice;
         mulliganChoiceIdx_ = 0;
     }
     return true;
 }
 
+const char* TcgUi::tutorialLessonId(int lessonIdx) {
+    static constexpr std::array<const char*, kTutorialLessonCount> kIds = {{
+        "tut_01_cost",
+        "tut_02_reserve",
+        "tut_03_on_enter",
+        "tut_04_keywords",
+        "tut_05_traps",
+        "tut_06_equip_field",
+    }};
+    if (lessonIdx < 0 || lessonIdx >= kTutorialLessonCount) return "";
+    return kIds[static_cast<size_t>(lessonIdx)];
+}
+
+void TcgUi::syncTutorialCompletedFromProfile() {
+    tutorialCompleted_.fill(false);
+    for (int i = 0; i < kTutorialLessonCount; ++i) {
+        const char* id = tutorialLessonId(i);
+        if (std::find(profile_.tutorialCompletedLessons.begin(),
+                      profile_.tutorialCompletedLessons.end(), id) != profile_.tutorialCompletedLessons.end()) {
+            tutorialCompleted_[static_cast<size_t>(i)] = true;
+        }
+    }
+}
+
+void TcgUi::markTutorialLessonCompletedLocal(int lessonIdx) {
+    if (lessonIdx < 0 || lessonIdx >= kTutorialLessonCount) return;
+    tutorialCompleted_[static_cast<size_t>(lessonIdx)] = true;
+    const std::string lid = tutorialLessonId(lessonIdx);
+    if (std::find(profile_.tutorialCompletedLessons.begin(),
+                  profile_.tutorialCompletedLessons.end(), lid) == profile_.tutorialCompletedLessons.end()) {
+        profile_.tutorialCompletedLessons.push_back(lid);
+        markProfileDirty();
+    }
+}
+
+bool TcgUi::isTutorialLessonCompleted(int lessonIdx) const {
+    if (lessonIdx < 0 || lessonIdx >= kTutorialLessonCount) return false;
+    return tutorialCompleted_[static_cast<size_t>(lessonIdx)];
+}
+
+int TcgUi::tutorialCompletedCount() const {
+    int count = 0;
+    for (bool done : tutorialCompleted_) {
+        if (done) ++count;
+    }
+    return count;
+}
+
+bool TcgUi::openPendingTutorialBooster() {
+    if (pendingTutorialBoosterPulls_.empty()) return false;
+    lastPack_ = std::move(pendingTutorialBoosterPulls_);
+    pendingTutorialBoosterPulls_.clear();
+    tutorialLesson_ = -1;
+    tutorialSteps_.clear();
+    sortLastPackRarestLast();
+    revealedCards_.assign(lastPack_.size(), false);
+    resetBoosterRevealEffects();
+    boosterReturnToLoft_ = false;
+    boosterPhase_ = BoosterPhase::PackShake;
+    boosterAnimSec_ = 0.0f;
+    boosterFocusBtn_ = 0;
+    boosterRevealFocusIdx_ = 0;
+    zoomMode_ = CardZoomMode::Off;
+    hasExplicitZoomCard_ = false;
+    screen_ = TcgScreen::BoosterShop;
+    return true;
+}
+
+int TcgUi::tutorialExpectedHandIndex() const {
+    if (tutorialLesson_ < 0 || tutorialStepIdx_ < 0 ||
+        tutorialStepIdx_ >= static_cast<int>(tutorialSteps_.size())) {
+        return -1;
+    }
+    const auto& step = tutorialSteps_[static_cast<size_t>(tutorialStepIdx_)];
+    if (step.cardId.empty()) return -1;
+    const auto& hand = engine_.player(0).hand;
+    for (int i = 0; i < static_cast<int>(hand.size()); ++i) {
+        if (hand[static_cast<size_t>(i)].cardId == step.cardId) return i;
+    }
+    return -1;
+}
+
+bool TcgUi::isTutorialExpectedAttacker(int slot) const {
+    if (tutorialLesson_ < 0 || tutorialStepIdx_ < 0 ||
+        tutorialStepIdx_ >= static_cast<int>(tutorialSteps_.size())) {
+        return false;
+    }
+    const auto& step = tutorialSteps_[static_cast<size_t>(tutorialStepIdx_)];
+    return step.action == TutorialExpectedAction::AttackTarget && (step.slot < 0 || step.slot == slot);
+}
+
+bool TcgUi::isTutorialExpectedAttackTarget(int targetSlot) const {
+    if (tutorialLesson_ < 0 || tutorialStepIdx_ < 0 ||
+        tutorialStepIdx_ >= static_cast<int>(tutorialSteps_.size())) {
+        return false;
+    }
+    const auto& step = tutorialSteps_[static_cast<size_t>(tutorialStepIdx_)];
+    return step.action == TutorialExpectedAction::AttackTarget && step.targetSlot == targetSlot;
+}
+
+bool TcgUi::isTutorialExpectedFriendlyTarget(int slot) const {
+    if (tutorialLesson_ < 0 || tutorialStepIdx_ < 0 ||
+        tutorialStepIdx_ >= static_cast<int>(tutorialSteps_.size())) {
+        return false;
+    }
+    const auto& step = tutorialSteps_[static_cast<size_t>(tutorialStepIdx_)];
+    const bool isFriendlyAction =
+        step.action == TutorialExpectedAction::PlayEnergyAttach ||
+        step.action == TutorialExpectedAction::EquipCard ||
+        step.action == TutorialExpectedAction::PlaySpell;
+    return isFriendlyAction && step.slot >= 0 && step.slot == slot;
+}
+
+bool TcgUi::isTutorialExpectedPhaseAction() const {
+    if (tutorialLesson_ < 0 || tutorialStepIdx_ < 0 ||
+        tutorialStepIdx_ >= static_cast<int>(tutorialSteps_.size())) {
+        return false;
+    }
+    const auto& step = tutorialSteps_[static_cast<size_t>(tutorialStepIdx_)];
+    return step.action == TutorialExpectedAction::AdvanceToCombat ||
+           step.action == TutorialExpectedAction::EndTurn;
+}
+
+bool TcgUi::checkTutorialMoveAllowed(DuelMove move, int first, int second, int /*third*/) {
+    if (tutorialLesson_ < 0 || tutorialStepIdx_ < 0 ||
+        tutorialStepIdx_ >= static_cast<int>(tutorialSteps_.size())) {
+        return true;
+    }
+    const auto& step = tutorialSteps_[static_cast<size_t>(tutorialStepIdx_)];
+    const auto& hand = engine_.player(0).hand;
+    auto handMatches = [&](int idx) {
+        if (step.cardId.empty()) return true;
+        return idx >= 0 && idx < static_cast<int>(hand.size()) &&
+               hand[static_cast<size_t>(idx)].cardId == step.cardId;
+    };
+
+    bool ok = false;
+    switch (step.action) {
+        case TutorialExpectedAction::Any:
+            ok = true;
+            break;
+        case TutorialExpectedAction::PlayEnergyReserve:
+            ok = (move == DuelMove::Reserve && handMatches(first));
+            break;
+        case TutorialExpectedAction::PlayEnergyAttach:
+            ok = (move == DuelMove::Attach && handMatches(first) && (step.slot < 0 || second == step.slot));
+            break;
+        case TutorialExpectedAction::SummonCard:
+            ok = (move == DuelMove::Summon && handMatches(first));
+            break;
+        case TutorialExpectedAction::PlaySpell:
+            ok = (move == DuelMove::Spell && handMatches(first) && (step.slot < 0 || second == step.slot));
+            break;
+        case TutorialExpectedAction::PlayField:
+            ok = (move == DuelMove::Field && handMatches(first));
+            break;
+        case TutorialExpectedAction::EquipCard:
+            ok = (move == DuelMove::Equipment && handMatches(first) && (step.slot < 0 || second == step.slot));
+            break;
+        case TutorialExpectedAction::SetTrap:
+            ok = (move == DuelMove::Trap && handMatches(first));
+            break;
+        case TutorialExpectedAction::RespondTrapActivate:
+            ok = (move == DuelMove::Respond && first != 0);
+            break;
+        case TutorialExpectedAction::AttackTarget:
+            ok = (move == DuelMove::Attack &&
+                  (step.slot < 0 || first == step.slot) &&
+                  (step.targetSlot == -2 || second == step.targetSlot));
+            break;
+        case TutorialExpectedAction::AdvanceToCombat:
+            ok = (move == DuelMove::Stage && engine_.stage() == TurnStage::Main);
+            break;
+        case TutorialExpectedAction::EndTurn:
+            // Allow Main -> Final stage transition on the way to EndTurn!
+            ok = (move == DuelMove::EndTurn) || (move == DuelMove::Stage && engine_.stage() != TurnStage::Final);
+            break;
+    }
+    if (!ok) {
+        const char* hint = (step.wrongMoveHint && step.wrongMoveHint[0])
+                               ? step.wrongMoveHint
+                               : step.instruction;
+        if (hint && hint[0]) showNotice(tcgText(hint), 3.0f);
+    }
+    return ok;
+}
+
+void TcgUi::advanceTutorialAfterMove(DuelMove move, int /*first*/, int /*second*/, int /*third*/) {
+    if (tutorialLesson_ < 0 || tutorialStepIdx_ < 0 ||
+        tutorialStepIdx_ >= static_cast<int>(tutorialSteps_.size())) {
+        return;
+    }
+    const auto& step = tutorialSteps_[static_cast<size_t>(tutorialStepIdx_)];
+    // For EndTurn steps, advancing Main->Final is only a sub-step; advance the lesson step on EndTurn itself.
+    if (step.action == TutorialExpectedAction::EndTurn && move == DuelMove::Stage) {
+        return;
+    }
+    ++tutorialStepIdx_;
+    // Auto-focus the next expected hand card or board attacker so gamepad & mouse immediately see it!
+    const int nextHand = tutorialExpectedHandIndex();
+    if (nextHand >= 0) duelHandIdx_ = nextHand;
+    if (tutorialStepIdx_ >= 0 && tutorialStepIdx_ < static_cast<int>(tutorialSteps_.size())) {
+        const auto& nextStep = tutorialSteps_[static_cast<size_t>(tutorialStepIdx_)];
+        if (nextStep.action == TutorialExpectedAction::AttackTarget && nextStep.slot >= 0 && nextStep.slot < 4) {
+            duelBoardSlot_ = nextStep.slot;
+        }
+    }
+}
+
+bool TcgUi::stepTutorialAiAction() {
+    if (!engine_.isActive() || engine_.isGameOver() || engine_.activePlayer() != 1 || engine_.hasPendingTrapPrompt()) {
+        return false;
+    }
+    // Deterministic scripted opponent behavior per lesson!
+    if (tutorialLesson_ == 4 && tutorialAiStepIdx_ == 0) {
+        // Lesson 5 (Traps): opponent attacks directly with slot 0 to open the player's Trap modal!
+        ++tutorialAiStepIdx_;
+        if (engine_.canCreatureAttack(1, 0) && engine_.canAttackDirect(1, 0)) {
+            return engine_.declareAttack(1, 0, -1);
+        }
+    }
+    // All other tutorial AI turns pass cleanly so the player gets their scripted follow-up turn.
+    if (engine_.turnStagesEnabled() && engine_.stage() != TurnStage::Final) {
+        engine_.advanceStage();
+        return true;
+    }
+    return engine_.endTurn(1);
+}
+
 void TcgUi::openTutorialSelectScreen() {
     if (quickAlbumOnly_) return;
+    syncTutorialCompletedFromProfile();
     screen_ = TcgScreen::TutorialSelect;
     tutorialFocusIdx_ = 0;
     tutorialHoverIdx_ = -1;
@@ -3899,10 +4208,11 @@ void TcgUi::openTutorialSelectScreen() {
 
 bool TcgUi::startTutorialLesson(int lessonIdx) {
     if (quickAlbumOnly_) return false;
-    const int lesson = std::clamp(lessonIdx, 0, 3);
+    const int lesson = std::clamp(lessonIdx, 0, kTutorialLessonCount - 1);
     const auto& cat = TcgCatalog::shared();
     if (!beginVerifiedDuel) cat.ensureStarterDeckGranted(profile_);
     if (profile_.decks.empty()) return false;
+    syncTutorialCompletedFromProfile();
     const TcgDeck tutorialDeck = cat.buildAiDeck(TcgAiTier::Apprentice, 0x70700001u + static_cast<uint32_t>(lesson));
     const uint32_t seed = 0x70701000u + static_cast<uint32_t>(lesson) * 77u;
 
@@ -3913,37 +4223,202 @@ bool TcgUi::startTutorialLesson(int lessonIdx) {
         return false;
     }
     tutorialLesson_ = lesson;
+    tutorialSteps_.clear();
+    tutorialStepIdx_ = 0;
+    tutorialAiStepIdx_ = 0;
+    tutorialBoosterGrantedThisDuel_ = false;
+    tutorialBoosterAlreadyClaimed_ = false;
+    tutorialClaimFailed_ = false;
+    pendingTutorialBoosterPulls_.clear();
     duelMode_ = DuelInputMode::BrowseHand;
 
-    // Seed each tutorial lesson with thematic cards so the player immediately practices its mechanics!
+    // Clear random opening hands/boards and build exact deterministic scripted lesson states!
+    auto& p0 = engine_.playerMut(0);
+    auto& p1 = engine_.playerMut(1);
+    p0.hand.clear();
+    p1.hand.clear();
+    p0.freeEnergies.clear();
+    p1.freeEnergies.clear();
+    for (auto& sl : p0.creatures) sl.reset();
+    for (auto& sl : p1.creatures) sl.reset();
+    for (auto& tr : p0.traps) tr.reset();
+    for (auto& tr : p1.traps) tr.reset();
+    p0.fieldCard.reset();
+    p1.fieldCard.reset();
+
+    uint32_t nextTutId = 90000u + static_cast<uint32_t>(lesson) * 100u;
+    auto placeCreature = [&](int owner, int slot, const std::string& cid, bool ready) {
+        const TcgCardDef* def = cat.findCard(cid);
+        if (!def || slot < 0 || slot >= 4) return;
+        TcgFieldCreature fc{};
+        fc.card = TcgCardInstance{nextTutId++, cid, false, false};
+        fc.baseAtk = def->atk;
+        fc.maxHp = def->hp;
+        fc.currentHp = def->hp;
+        fc.summonedThisTurn = !ready;
+        fc.attackedThisTurn = false;
+        engine_.playerMut(owner).creatures[static_cast<size_t>(slot)] = std::move(fc);
+    };
+
     if (lesson == 0) {
-        // Lesson 1: Fundamentals & Energy (1 creature/turn, Auto-Reserve vs Attach +100/+100, Attack)
-        engine_.injectCardToHandForTest(0, "s01_051"); // Goblin Saqueador (cost 0)
-        engine_.injectCardToHandForTest(0, "s01_096"); // Energia de Fogo
-        triggerDuelBanner(tcgText("LIÇÃO 1 • FUNDAMENTOS"), tcgText("JOGUE ENERGIA E INVOQUE 1 CRIATURA POR TURNO"), kGold, 1.8f);
-    } else if (lesson == 1) {
-        // Lesson 2: Combat, Keywords & Targeting (Perfurar, Furtivo, Congelar, Drag/Arrow Attack)
-        engine_.conjureFreeEnergy(0, TcgElement::Shadow, 2);
+        // Lesson 1: Cost Composition (1 Element + 1 Generic), Permanent Reserve & Pierce/Rush
+        p0.hp = 4000;
+        p1.hp = 1200;
         engine_.conjureFreeEnergy(0, TcgElement::Fire, 1);
-        engine_.injectCardToHandForTest(0, "s01_028"); // Caçadora da Floresta (Furtivo)
-        engine_.injectCardToHandForTest(0, "s01_019"); // Berserker Rubro (Perfurar)
-        triggerDuelBanner(tcgText("LIÇÃO 2 • COMBATE & ATRIBUTOS"), tcgText("USE FURTIVO, PERFURAR E ARRASTE PARA ATACAR"), kGold, 1.8f);
+        engine_.injectCardToHandForTest(0, "s01_099"); // Energia da Luz
+        engine_.injectCardToHandForTest(0, "s01_019"); // Berserker Rubro (cost 2 = 1 Fire + 1 Any, 2000 ATK, Rush+Pierce)
+        placeCreature(1, 0, "s01_051", false);         // Goblin Saqueador (1100/800)
+        tutorialSteps_ = {
+            {TutorialExpectedAction::PlayEnergyReserve, "s01_099", -1, -2,
+             "Passo 1/4: Baixe a Energia da Luz na Reserva Livre (custo 2 = 1 Fogo + 1 Qualquer!).",
+             "Primeiro baixe a Energia da Luz na Reserva Livre para pagar o custo 2!"},
+            {TutorialExpectedAction::SummonCard, "s01_019", -1, -2,
+             "Passo 2/4: Invoque o Berserker Rubro! Ele gira 1 Fogo + 1 Luz (destravam no próximo turno).",
+             "Agora invoque o Berserker Rubro usando as 2 Energias da reserva!"},
+            {TutorialExpectedAction::AdvanceToCombat, "", -1, -2,
+             "Passo 3/4: Entre em Combate! Com Ímpeto, o Berserker ataca criaturas no mesmo turno.",
+             "Clique no botão de fase para entrar em Combate!"},
+            {TutorialExpectedAction::AttackTarget, "", 0, 0,
+             "Passo 4/4: Ataque o Goblin (800 HP)! Os 2000 ATK causam 1200 de Perfurar direto nos PV!",
+             "Selecione o Berserker Rubro e ataque o Goblin inimigo para vencer com Perfurar!"}
+        };
+        triggerDuelBanner(tcgText("LIÇÃO 1 • CUSTO & ELEMENTOS"),
+                          tcgText("CUSTO 2 = 1 DO ELEMENTO + 1 GENÉRICO"), kGold, 1.8f);
+    } else if (lesson == 1) {
+        // Lesson 2: Permanent Reserve vs Attaching Energy (+100/+100 + Attach Scaling + Spell Transfer)
+        p0.hp = 4000;
+        p1.hp = 2000;
+        engine_.conjureFreeEnergy(0, TcgElement::Fire, 1);
+        placeCreature(0, 0, "s01_041", true);          // Batedor Ígneo (1200/1000, +300 ATK on attach)
+        engine_.injectCardToHandForTest(0, "s01_096"); // Energia de Fogo
+        engine_.injectCardToHandForTest(0, "s01_061"); // Canalizar Brasas (cost 1 -> transfers spent energy!)
+        tutorialSteps_ = {
+            {TutorialExpectedAction::PlayEnergyAttach, "s01_096", 0, -2,
+             "Passo 1/4: Ligue a Energia de Fogo no Batedor Ígneo (+100/+100 e +300 ATK = 1600 ATK!).",
+             "Escolha a Energia de Fogo e ligue-a diretamente no Batedor Ígneo!"},
+            {TutorialExpectedAction::PlaySpell, "s01_061", 0, -2,
+             "Passo 2/4: Use Canalizar Brasas no Batedor para mover a Energia da reserva (2000 ATK!).",
+             "Use a magia Canalizar Brasas mirando no seu Batedor Ígneo!"},
+            {TutorialExpectedAction::AdvanceToCombat, "", -1, -2,
+             "Passo 3/4: Entre em Combate com seu Batedor fortalecido (2000 ATK)!",
+             "Avance para a Fase de Combate!"},
+            {TutorialExpectedAction::AttackTarget, "", 0, -1,
+             "Passo 4/4: Ataque direto os 2000 PV inimigos para concluir a lição!",
+             "Ataque direto os PV do oponente com o Batedor Ígneo!"}
+        };
+        triggerDuelBanner(tcgText("LIÇÃO 2 • RESERVA & LIGAR ENERGIA"),
+                          tcgText("RESERVA PAGA CUSTOS; LIGAR FORTALECE CRIATURAS"), kGold, 1.8f);
     } else if (lesson == 2) {
-        // Lesson 3: Equipments, Fields & Traps
-        engine_.conjureFreeEnergy(0, TcgElement::Fire, 3);
-        engine_.conjureFreeEnergy(0, TcgElement::Shadow, 2);
-        engine_.injectCardToHandForTest(0, "s01_041"); // Batedor Ígneo (cost 0)
-        engine_.injectCardToHandForTest(0, "s01_080"); // Espada Vorpal Runada (Equipamento)
-        engine_.injectCardToHandForTest(0, "s01_086"); // Forja dos Anões (Campo)
-        triggerDuelBanner(tcgText("LIÇÃO 3 • EQUIPAMENTOS & CAMPOS"), tcgText("EQUIPE ARMAS, ATIVE CAMPOS E ARMADILHAS"), kGold, 1.8f);
-    } else {
-        // Lesson 4: Deck Strategy & Interactive Synergy (Valquíria Solar + Mana Curve!)
+        // Lesson 3: On-Enter (+1 Extra Ready Energy) Contrast Lesson (§18.3.5 & §19.3 #3!)
+        p0.hp = 3500;
+        p1.hp = 800;
+        engine_.injectCardToHandForTest(0, "s01_059"); // Acólito da Luz #1 (no reserve -> NO effect!)
+        engine_.injectCardToHandForTest(0, "s01_099"); // Energia da Luz
+        engine_.injectCardToHandForTest(0, "s01_059"); // Acólito da Luz #2 (with reserve -> +300 PV!)
+        tutorialSteps_ = {
+            {TutorialExpectedAction::SummonCard, "s01_059", -1, -2,
+             "Passo 1/6 (Contraste): Invoque o Acólito SEM energia livre — veja o aviso âmbar (sem cura!).",
+             "Primeiro invoque o Acólito da Luz com a reserva vazia para ver o efeito não ativar!"},
+            {TutorialExpectedAction::PlayEnergyReserve, "s01_099", -1, -2,
+             "Passo 2/6: Viu? Sem +1 energia extra pronta, não cura! Agora baixe a Energia da Luz na Reserva.",
+             "Baixe a Energia da Luz na Reserva Livre para preparar o próximo turno!"},
+            {TutorialExpectedAction::EndTurn, "", -1, -2,
+             "Passo 3/6: Encerre o turno (limite de 1 criatura/turno; sua reserva ficará pronta!).",
+             "Encerre o turno para invocar o 2º Acólito com energia extra pronta!"},
+            {TutorialExpectedAction::SummonCard, "s01_059", -1, -2,
+             "Passo 4/6 (Contraste): Agora com 1 Energia pronta, veja o selo verde ATIVO e invoque o 2º Acólito!",
+             "Invoque o segundo Acólito da Luz agora que há 1 Energia pronta na reserva!"},
+            {TutorialExpectedAction::AdvanceToCombat, "", -1, -2,
+             "Passo 5/6: Ele curou +300 PV (3500 -> 3800)! Agora entre em Combate!",
+             "Entre na Fase de Combate!"},
+            {TutorialExpectedAction::AttackTarget, "", 0, -1,
+             "Passo 6/6: Ataque direto com o 1º Acólito (800 ATK) para vencer a lição!",
+             "Ataque direto os PV inimigos com o primeiro Acólito!"}
+        };
+        triggerDuelBanner(tcgText("LIÇÃO 3 • REGRA 'AO ENTRAR'"),
+                          tcgText("ENERGIA PRIMEIRO, CRIATURA 'AO ENTRAR' DEPOIS"), kGold, 1.8f);
+    } else if (lesson == 3) {
+        // Lesson 4: Combat Keywords (Shield, Guard, Stealth) & Relink Synergy
+        // Guard blocks ALL attacks (including Stealth!) until defeated; once Guard is gone, Stealth bypasses normal defenders!
+        p0.hp = 4000;
+        p1.hp = 1700;
         engine_.conjureFreeEnergy(0, TcgElement::Light, 3);
-        engine_.injectCardToHandForTest(0, "s01_009"); // Valquíria Solar (escolha 0..2 energias livres!)
-        engine_.injectCardToHandForTest(0, "s01_099"); // Energia de Luz
-        triggerDuelBanner(tcgText("LIÇÃO 4 • ESTRATÉGIA & SINERGIA"), tcgText("COMBINE ENERGIAS, CURVA DE CUSTO E SINERGIAS"), kGold, 1.8f);
+        engine_.conjureFreeEnergy(0, TcgElement::Nature, 2);
+        placeCreature(0, 0, "s01_041", true);          // Batedor Ígneo (1200/1000, ready to break Guard)
+        placeCreature(0, 1, "s01_028", true);          // Caçadora da Floresta (Stealth, 1700/1500)
+        placeCreature(1, 0, "s01_054", false);         // Escudeiro do Reino (Guard, 800/1200)
+        placeCreature(1, 1, "s01_051", false);         // Goblin Saqueador (1100/800, normal defender)
+        engine_.injectCardToHandForTest(0, "s01_009"); // Valquíria Solar (relink -> Shield + Pierce)
+        tutorialSteps_ = {
+            {TutorialExpectedAction::SummonCard, "s01_009", -1, -2,
+             "Passo 1/4: Invoque a Valquíria Solar e religue Energias para ativar Escudo e Perfurar!",
+             "Invoque a Valquíria Solar da sua mão!"},
+            {TutorialExpectedAction::AdvanceToCombat, "", -1, -2,
+             "Passo 2/4: Entre em Combate! Guardião bloqueia até Furtivo — derrote o Escudeiro primeiro!",
+             "Avance para a Fase de Combate!"},
+            {TutorialExpectedAction::AttackTarget, "", 0, 0,
+             "Passo 3/4: Ataque o Escudeiro (Guardião) com o Batedor Ígneo para abrir o caminho!",
+             "Selecione o Batedor Ígneo e derrote o Escudeiro com Guardião primeiro!"},
+            {TutorialExpectedAction::AttackTarget, "", 1, -1,
+             "Passo 4/4: Sem Guardião, Furtivo passa pelo Goblin! Ataque os 1700 PV com a Caçadora!",
+             "Selecione a Caçadora da Floresta (Furtivo) e ataque direto os PV inimigos!"}
+        };
+        triggerDuelBanner(tcgText("LIÇÃO 4 • COMBATE & KEYWORDS"),
+                          tcgText("GUARDIÃO, ESCUDO E FURTIVO EM AÇÃO"), kGold, 1.8f);
+    } else if (lesson == 4) {
+        // Lesson 5: Traps, Decision Modal & Overheal (> 4000 PV)
+        p0.hp = 3800;
+        p1.hp = 700;
+        engine_.conjureFreeEnergy(0, TcgElement::Light, 2);
+        engine_.conjureFreeEnergy(0, TcgElement::Shadow, 1);
+        placeCreature(1, 0, "s01_051", true);          // Goblin Saqueador inimigo pronto para atacar!
+        engine_.injectCardToHandForTest(0, "s01_094"); // Escudo Divino (Trap cost 2: negate + heal 500 PV)
+        engine_.injectCardToHandForTest(0, "s01_070"); // Toque Macabro (Spell cost 2: 700 direct PV dmg)
+        tutorialSteps_ = {
+            {TutorialExpectedAction::SetTrap, "s01_094", -1, -2,
+             "Passo 1/4: Prepare a Armadilha Escudo Divino virada para baixo (gira 2 Energias).",
+             "Jogue a Armadilha Escudo Divino virada para baixo primeiro!"},
+            {TutorialExpectedAction::EndTurn, "", -1, -2,
+             "Passo 2/4: Encerre o turno e aguarde o ataque inimigo disparar o modal da Armadilha!",
+             "Encerre o turno para o inimigo atacar e acionar sua Armadilha!"},
+            {TutorialExpectedAction::RespondTrapActivate, "", -1, -2,
+             "Passo 3/4: Escolha ATIVAR! Anula o ataque e cura +500 PV (3800 -> 4300: overheal dourado!).",
+             "Clique em ATIVAR ARMADILHA para anular o ataque e curar +500 PV!"},
+            {TutorialExpectedAction::PlaySpell, "s01_070", -1, -2,
+             "Passo 4/4: Reserva destravada! Lance Toque Macabro para causar 700 de dano direto e vencer!",
+             "Lance a magia Toque Macabro para vencer o duelo!"}
+        };
+        triggerDuelBanner(tcgText("LIÇÃO 5 • ARMADILHAS & OVERHEAL"),
+                          tcgText("PREPARE A ARMADILHA E DECIDA NO MODAL"), kGold, 1.8f);
+    } else {
+        // Lesson 6: Fields & Equipment Synergy (Cost Reduction + Stat Buffs + Pierce)
+        p0.hp = 4000;
+        p1.hp = 1300;
+        engine_.conjureFreeEnergy(0, TcgElement::Fire, 3);
+        placeCreature(0, 0, "s01_041", true);          // Batedor Ígneo (1200/1000, Fire)
+        placeCreature(1, 0, "s01_051", false);         // Goblin Saqueador (1100/800)
+        engine_.injectCardToHandForTest(0, "s01_086"); // Forja dos Anões (Field cost 2: Fire +300 ATK, Equip -1 cost!)
+        engine_.injectCardToHandForTest(0, "s01_076"); // Lança Flamejante (Equip cost 2 -> 1! +600 ATK + Pierce)
+        tutorialSteps_ = {
+            {TutorialExpectedAction::PlayField, "s01_086", -1, -2,
+             "Passo 1/4: Ative o Campo Forja dos Anões! Dá +300 ATK ao Fogo e reduz o custo de Equipamentos!",
+             "Ative o Campo Forja dos Anões primeiro para reduzir o custo da Lança!"},
+            {TutorialExpectedAction::EquipCard, "s01_076", 0, -2,
+             "Passo 2/4: Equipe a Lança Flamejante (agora custa só 1!) no Batedor (2100 ATK + Perfurar!).",
+             "Equipe a Lança Flamejante no seu Batedor Ígneo!"},
+            {TutorialExpectedAction::AdvanceToCombat, "", -1, -2,
+             "Passo 3/4: Entre em Combate com seu Batedor armado!",
+             "Avance para a Fase de Combate!"},
+            {TutorialExpectedAction::AttackTarget, "", 0, 0,
+             "Passo 4/4: Ataque o Goblin (800 HP)! 2100 ATK + Perfurar = 1300 nos PV -> Vitória!",
+             "Ataque o Goblin inimigo com o Batedor equipado!"}
+        };
+        triggerDuelBanner(tcgText("LIÇÃO 6 • CAMPOS & EQUIPAMENTOS"),
+                          tcgText("COMBINANDO AURA DE CAMPO E ARMAS"), kGold, 1.8f);
     }
-    consumeEngineVisualEvents();
+
+    duelHandIdx_ = std::max(0, tutorialExpectedHandIndex());
+    consumeEngineVisualEvents(true);
     return true;
 }
 
@@ -4039,6 +4514,7 @@ std::string TcgUi::duelPhaseLabel() const {
 }
 
 bool TcgUi::isAutoPassPrimed() const {
+    if (!autoPassEnabled_) return false;
     const int myIdx = duelMyPlayerIdx();
     return screen_ == TcgScreen::DuelArena &&
            engine_.isActive() &&
@@ -4434,7 +4910,7 @@ void TcgUi::consumeEngineVisualEvents(bool openingDeal) {
             }
         }
     }
-    if (kExpandedArena && engine_.stage() == TurnStage::Main && duelMode_ == DuelInputMode::BrowseHand && engine_.activePlayer() == myIdx &&
+    if (kExpandedArena && !isTutorialMatch() && autoPassEnabled_ && engine_.stage() == TurnStage::Main && duelMode_ == DuelInputMode::BrowseHand && engine_.activePlayer() == myIdx &&
         !engine_.isGameOver() && !engine_.hasPendingTrapPrompt() &&
         std::any_of(events.begin(), events.end(), [myIdx](const auto& event) {
             using K = TcgVisualEventKind;
@@ -4843,8 +5319,46 @@ void TcgUi::checkAndAwardDuelResult() {
     const int oppIdx = duelOppPlayerIdx();
     const bool iWon = (engine_.winner() == myIdx);
     const bool isTie = (engine_.winner() < 0);
-    if (tutorialLesson_ >= 0 && tutorialLesson_ < 4 && iWon) {
-        tutorialCompleted_[static_cast<size_t>(tutorialLesson_)] = true;
+    if (tutorialLesson_ >= 0 && tutorialLesson_ < kTutorialLessonCount && iWon) {
+        const std::string lid = tutorialLessonId(tutorialLesson_);
+        const bool wasAlreadyCompleted = isTutorialLessonCompleted(tutorialLesson_);
+        pendingTutorialBoosterPulls_.clear();
+        tutorialBoosterGrantedThisDuel_ = false;
+        tutorialBoosterAlreadyClaimed_ = wasAlreadyCompleted;
+        tutorialClaimFailed_ = false;
+        if (claimTutorialReward) {
+            bool already = false;
+            auto pulls = claimTutorialReward(lid, already);
+            if (!already && !pulls.empty()) {
+                markTutorialLessonCompletedLocal(tutorialLesson_);
+                pendingTutorialBoosterPulls_ = std::move(pulls);
+                tutorialBoosterGrantedThisDuel_ = true;
+                tutorialBoosterAlreadyClaimed_ = false;
+                showNotice(tcgText("Lição concluída! +1 Pacote Booster S01 liberado!"), 4.2f);
+            } else if (already || wasAlreadyCompleted) {
+                markTutorialLessonCompletedLocal(tutorialLesson_);
+                tutorialBoosterAlreadyClaimed_ = true;
+                showNotice(tcgText("Lição concluída! (Booster desta lição já foi resgatado)"), 3.4f);
+            } else {
+                tutorialClaimFailed_ = true;
+                tutorialBoosterAlreadyClaimed_ = false;
+                showNotice(tcgText("Lição concluída! Erro ao confirmar booster no servidor — tente novamente."), 4.2f);
+            }
+        } else if (!wasAlreadyCompleted) {
+            markTutorialLessonCompletedLocal(tutorialLesson_);
+            auto pulls = TcgCatalog::shared().openBoosterPack(profile_, rngState_);
+            if (!pulls.empty()) {
+                pendingTutorialBoosterPulls_ = std::move(pulls);
+                tutorialBoosterGrantedThisDuel_ = true;
+                markProfileDirty();
+                showNotice(tcgText("Lição concluída! +1 Pacote Booster S01 liberado!"), 4.2f);
+            }
+        } else {
+            showNotice(tcgText("Lição concluída! (Booster desta lição já foi resgatado)"), 3.4f);
+        }
+        duelGoldAwarded_ = 0;
+        recordingDuel_ = false;
+        return;
     }
 
     // Record persistent per-card performance stats (Abates / Mortes / Empates / Vitórias) for active deck cards
@@ -5153,7 +5667,11 @@ void TcgUi::update(float dtSeconds) {
         if (!engine_.isPvpDuel() && engine_.activePlayer() == 1 && !engine_.hasPendingTrapPrompt() && zoomMode_ == CardZoomMode::Off) {
             aiThinkTimer_ -= dtSeconds;
             if (aiThinkTimer_ <= 0.0f) {
-                performDuelMove(DuelMove::AiStep);
+                if (isTutorialMatch()) {
+                    stepTutorialAiAction();
+                } else {
+                    performDuelMove(DuelMove::AiStep);
+                }
                 consumeEngineVisualEvents();
                 aiThinkTimer_ = 0.52f;
                 clampDuelSelection();
@@ -6276,18 +6794,31 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                 screen_ = TcgScreen::MainMenu;
                 break;
             }
+            constexpr int kBackIdx = kTutorialLessonCount;
             if (nav.left) {
-                if (tutorialFocusIdx_ == 4) tutorialFocusIdx_ = 3;
-                else tutorialFocusIdx_ = (tutorialFocusIdx_ + 3) % 4;
+                if (tutorialFocusIdx_ == kBackIdx) tutorialFocusIdx_ = kTutorialLessonCount - 1;
+                else {
+                    const int row = tutorialFocusIdx_ / 3;
+                    const int col = (tutorialFocusIdx_ % 3 + 2) % 3;
+                    tutorialFocusIdx_ = row * 3 + col;
+                }
             } else if (nav.right) {
-                if (tutorialFocusIdx_ == 4) tutorialFocusIdx_ = 0;
-                else tutorialFocusIdx_ = (tutorialFocusIdx_ + 1) % 4;
+                if (tutorialFocusIdx_ == kBackIdx) tutorialFocusIdx_ = 0;
+                else {
+                    const int row = tutorialFocusIdx_ / 3;
+                    const int col = (tutorialFocusIdx_ % 3 + 1) % 3;
+                    tutorialFocusIdx_ = row * 3 + col;
+                }
             } else if (nav.up) {
-                tutorialFocusIdx_ = (tutorialFocusIdx_ == 4) ? 0 : 4;
+                if (tutorialFocusIdx_ == kBackIdx) tutorialFocusIdx_ = 3;
+                else if (tutorialFocusIdx_ < 3) tutorialFocusIdx_ = kBackIdx;
+                else tutorialFocusIdx_ -= 3;
             } else if (nav.down) {
-                if (tutorialFocusIdx_ == 4) tutorialFocusIdx_ = 0;
+                if (tutorialFocusIdx_ == kBackIdx) tutorialFocusIdx_ = 0;
+                else if (tutorialFocusIdx_ < 3) tutorialFocusIdx_ += 3;
+                else tutorialFocusIdx_ = kBackIdx;
             } else if (nav.accept) {
-                if (tutorialFocusIdx_ == 4) {
+                if (tutorialFocusIdx_ == kBackIdx) {
                     screen_ = TcgScreen::MainMenu;
                 } else {
                     startTutorialLesson(tutorialFocusIdx_);
@@ -7397,27 +7928,35 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                 } else if (nav.accept) {
                     if (duelResultIdx_ == 0) {
                         if (engine_.isPvpDuel()) requestOnlineRematch();
+                        else if (hasPendingTutorialBooster()) openPendingTutorialBooster();
+                        else if (tutorialLesson_ >= 0) startTutorialLesson(tutorialLesson_);
                         else if (isPracticeMatch_) startDuelAgainstOpponent(selectedOpponentIdx_);
                         else startDuelNow(selectedAiTier_);
                     } else {
                         if (engine_.isPvpDuel()) openOnlineLobbyScreen();
+                        else if (tutorialLesson_ >= 0) { tutorialLesson_ = -1; openTutorialSelectScreen(); }
                         else screen_ = TcgScreen::MainMenu;
                     }
                 } else if (nav.back || nav.esc) {
                     if (engine_.isPvpDuel()) openOnlineLobbyScreen();
+                    else if (tutorialLesson_ >= 0) { tutorialLesson_ = -1; openTutorialSelectScreen(); }
                     else screen_ = TcgScreen::MainMenu;
                 }
                 break;
             }
 
-            // 2. Pause Overlay
+            // 2. Pause Overlay (0=Continuar, 1=Auto-Passar, 2=Render-se, 3=Sair)
             if (duelPaused_) {
-                if (nav.up) duelPauseIdx_ = (duelPauseIdx_ + 2) % 3;
-                else if (nav.down) duelPauseIdx_ = (duelPauseIdx_ + 1) % 3;
+                if (nav.up) duelPauseIdx_ = (duelPauseIdx_ + 3) % 4;
+                else if (nav.down) duelPauseIdx_ = (duelPauseIdx_ + 1) % 4;
                 else if (nav.back || nav.options || nav.esc) duelPaused_ = false;
                 else if (nav.accept) {
                     if (duelPauseIdx_ == 0) duelPaused_ = false;
                     else if (duelPauseIdx_ == 1) {
+                        autoPassEnabled_ = !autoPassEnabled_;
+                        showNotice(autoPassEnabled_ ? tcgText("Auto-Passar: Ligado")
+                                                    : tcgText("Auto-Passar: Desligado"), 2.0f);
+                    } else if (duelPauseIdx_ == 2) {
                         duelPaused_ = false;
                         performDuelMove(DuelMove::Concede);
                         checkAndAwardDuelResult();
@@ -7427,7 +7966,12 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                             performDuelMove(DuelMove::Concede);
                             checkAndAwardDuelResult();
                         }
-                        screen_ = TcgScreen::MainMenu;
+                        if (tutorialLesson_ >= 0) {
+                            tutorialLesson_ = -1;
+                            openTutorialSelectScreen();
+                        } else {
+                            screen_ = TcgScreen::MainMenu;
+                        }
                     }
                 }
                 break;
@@ -7500,7 +8044,7 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                 } else if (nav.back || nav.esc) {
                     duelMode_ = DuelInputMode::BrowseHand;
                 } else if (nav.accept) {
-                    if (mulliganChoiceIdx_ == 0 && engine_.mulliganOpeningHand(myIdx)) {
+                    if (mulliganChoiceIdx_ == 0 && performDuelMove(DuelMove::Mulligan)) {
                         duelHandIdx_ = 0;
                         duelMode_ = DuelInputMode::BrowseHand;
                         consumeEngineVisualEvents();
@@ -7778,7 +8322,7 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                         clampDuelSelection();
                         consumeEngineVisualEvents();
                         checkAndAwardDuelResult();
-                    } else if (engine_.canCreatureAttack(myIdx, duelBoardSlot_)) {
+                    } else if (tutorialLesson_ < 0 && engine_.canCreatureAttack(myIdx, duelBoardSlot_)) {
                         showNotice(engine_.hasEnemyGuardCreature(myIdx)
                                        ? tcgText("Você deve atacar o Guardião inimigo primeiro!")
                                        : tcgText("Alvo inválido para ataque."),
@@ -8145,13 +8689,20 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
             const int prevF = tutorialFocusIdx_;
             tutorialHoverIdx_ = -1;
             const ui::Rect backBtn = offloadHandToSecondScreen_ ? ui::Rect{264, 28, 160, 46} : ui::Rect{44, 28, 176, 46};
+            auto lessonRect = [&](int idx) -> ui::Rect {
+                const int col = idx % 3;
+                const int row = idx / 3;
+                if (offloadHandToSecondScreen_) {
+                    return {264 + col * 468, 152 + row * 442, 444, 418};
+                }
+                return {56 + col * 612, 152 + row * 442, 584, 418};
+            };
             if (ptIn(x, y, backBtn)) {
-                tutorialHoverIdx_ = 4;
-                tutorialFocusIdx_ = 4;
+                tutorialHoverIdx_ = kTutorialLessonCount;
+                tutorialFocusIdx_ = kTutorialLessonCount;
             } else {
-                for (int i = 0; i < 4; ++i) {
-                    const ui::Rect card = offloadHandToSecondScreen_ ? ui::Rect{264 + i * 352, 198, 334, 720} : ui::Rect{56 + i * 458, 198, 434, 720};
-                    if (ptIn(x, y, card)) {
+                for (int i = 0; i < kTutorialLessonCount; ++i) {
+                    if (ptIn(x, y, lessonRect(i))) {
                         tutorialHoverIdx_ = i;
                         tutorialFocusIdx_ = i;
                         break;
@@ -8247,8 +8798,8 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
             }
             if (duelPaused_) {
                 const int prev = duelPauseIdx_;
-                for (int i = 0; i < 3; ++i) {
-                    if (ptIn(x, y, {kW / 2 - 210, 430 + i * 74, 420, 58})) { duelPauseIdx_ = i; break; }
+                for (int i = 0; i < 4; ++i) {
+                    if (ptIn(x, y, {kW / 2 - 210, 396 + i * 70, 420, 56})) { duelPauseIdx_ = i; break; }
                 }
                 return prev != duelPauseIdx_;
             }
@@ -8618,8 +9169,12 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
                 screen_ = TcgScreen::MainMenu;
                 return true;
             }
-            for (int i = 0; i < 4; ++i) {
-                const ui::Rect card = offloadHandToSecondScreen_ ? ui::Rect{264 + i * 352, 198, 334, 720} : ui::Rect{56 + i * 458, 198, 434, 720};
+            for (int i = 0; i < kTutorialLessonCount; ++i) {
+                const int col = i % 3;
+                const int row = i / 3;
+                const ui::Rect card = offloadHandToSecondScreen_
+                                          ? ui::Rect{264 + col * 468, 152 + row * 442, 444, 418}
+                                          : ui::Rect{56 + col * 612, 152 + row * 442, 584, 418};
                 if (ptIn(x, y, card)) {
                     tutorialFocusIdx_ = i;
                     startTutorialLesson(i);
@@ -9189,6 +9744,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
             if (engine_.isGameOver()) {
                 if (ptIn(x, y, resultButton(0))) {
                     if (engine_.isPvpDuel()) requestOnlineRematch();
+                    else if (hasPendingTutorialBooster()) openPendingTutorialBooster();
                     else if (tutorialLesson_ >= 0) startTutorialLesson(tutorialLesson_);
                     else if (isPracticeMatch_) startDuelAgainstOpponent(selectedOpponentIdx_);
                     else startDuelNow(selectedAiTier_);
@@ -9207,8 +9763,8 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
                 return true;
             }
             if (duelPaused_) {
-                for (int i = 0; i < 3; ++i) {
-                    if (ptIn(x, y, {kW / 2 - 210, 430 + i * 74, 420, 58})) {
+                for (int i = 0; i < 4; ++i) {
+                    if (ptIn(x, y, {kW / 2 - 210, 396 + i * 70, 420, 56})) {
                         duelPauseIdx_ = i;
                         ui::NavInput n{}; n.accept = true; handleInput(n);
                         return true;
@@ -9272,7 +9828,8 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
                 tryCycleOrOpenZoom();
                 return true;
             }
-            if (kExpandedArena && duelMode_ == DuelInputMode::BrowseBoard && engine_.stage() != TurnStage::Combat && ptIn(x, y, {780, 920, 360, 48})) {
+            if (kExpandedArena && duelMode_ == DuelInputMode::BrowseBoard && engine_.stage() != TurnStage::Combat &&
+                ptIn(x, y, {700, 920, 520, 160})) {
                 duelMode_ = DuelInputMode::BrowseHand;
                 setDuelPhase(DuelPhase::Main, false);
                 return true;
@@ -9475,6 +10032,14 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
                     hitTarget = pointNearDuelArrow(x, y, sx, sy, static_cast<float>(tr.x + tr.w / 2), static_cast<float>(tr.y + tr.h / 2));
                 }
                 if (hitTarget) {
+                    if (duelMode_ == DuelInputMode::SelectAttackTarget &&
+                        !engine_.canAttackTarget(myIdx, duelBoardSlot_, s)) {
+                        showNotice(engine_.hasEnemyGuardCreature(myIdx)
+                                       ? tcgText("Você deve atacar o Guardião inimigo primeiro!")
+                                       : tcgText("Alvo inválido para ataque."),
+                                   2.6f);
+                        return true;
+                    }
                     if (duelMode_ == DuelInputMode::SelectEnemySlot || duelMode_ == DuelInputMode::SelectAttackTarget) {
                         duelTargetSlot_ = s;
                         const bool prevPtr = usingPointerInput_;
@@ -10429,6 +10994,10 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
     bool aceFoil = false;
     bool aceFullArt = false;
     std::array<int, kElementCount> elemCounts{};
+    std::array<int, 5> costCurve{};
+    int deckCreatureCnt = 0;
+    int deckEnergyCnt = 0;
+    int deckSupportCnt = 0;
 
     if (!profile_.decks.empty()) {
         const int dIdx = std::clamp(profile_.activeDeckIdx, 0, static_cast<int>(profile_.decks.size()) - 1);
@@ -10444,6 +11013,14 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
             if (!def) continue;
             const int ei = static_cast<int>(def->element);
             if (ei >= 0 && ei < kElementCount) elemCounts[static_cast<size_t>(ei)]++;
+            if (def->kind == TcgCardKind::Energy) {
+                ++deckEnergyCnt;
+            } else {
+                const int bucket = std::clamp(def->cost, 0, 4);
+                costCurve[static_cast<size_t>(bucket)]++;
+                if (def->kind == TcgCardKind::Creature) ++deckCreatureCnt;
+                else ++deckSupportCnt;
+            }
             if (def->isBasicEnergy()) continue;
             const int score = static_cast<int>(def->rarity) * 100 + (def->hasFullArt ? 50 : 0) +
                               (vk.fullArt ? 30 : 0) + (def->cost * 10) + (def->atk / 100);
@@ -10559,6 +11136,39 @@ void TcgUi::renderOnlineLobby(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         fonts.semibold.drawTruncated(canvas, archSub,
                                      dMidX - asW / 2, dp.y + 454, 18, dp.w - 68,
                                      deckValid ? kTextSec : kDanger);
+
+        // Compact Deck Cost Curve (0, 1, 2, 3, 4+) + Composition Summary (§21.2.9)
+        {
+            const ui::Rect cBox{dp.x + 38, dp.y + 492, dp.w - 76, 86};
+            canvas.fillRect(cBox, ui::rgba(8, 15, 30, 215), 10);
+            canvas.strokeRect(cBox, ui::rgba(216, 173, 78, 95), 1, 10);
+            const std::string compStr = std::to_string(deckCreatureCnt) + tcgText(" Criat.") + "  •  " +
+                                        std::to_string(deckEnergyCnt) + tcgText(" Energ.") + "  •  " +
+                                        std::to_string(deckSupportCnt) + tcgText(" Sup.");
+            const int compW = std::min(cBox.w - 16, fonts.semibold.measure(compStr, 13));
+            fonts.semibold.drawTruncated(canvas, compStr, cBox.x + (cBox.w - compW) / 2, cBox.y + 7, 13, cBox.w - 16, kCreamGold);
+
+            int maxBucket = 1;
+            for (int c : costCurve) maxBucket = std::max(maxBucket, c);
+            const int barAreaW = cBox.w - 28;
+            const int colW = barAreaW / 5;
+            const int barMaxH = 34;
+            const int barBaseY = cBox.y + 64;
+            static constexpr const char* kCurveLbl[5] = {"0", "1", "2", "3", "4+"};
+            for (int b = 0; b < 5; ++b) {
+                const int cx = cBox.x + 14 + b * colW + colW / 2;
+                const int cnt = costCurve[static_cast<size_t>(b)];
+                const int bw = std::max(16, colW - 18);
+                const int bh = cnt > 0 ? std::max(4, (cnt * barMaxH) / maxBucket) : 2;
+                canvas.fillRect({cx - bw / 2, barBaseY - bh, bw, bh},
+                                cnt > 0 ? ui::rgba(234, 179, 8, 220) : ui::rgba(71, 85, 105, 110), 3);
+                if (cnt > 0) {
+                    const std::string nStr = std::to_string(cnt);
+                    fonts.bold.draw(canvas, nStr, cx - fonts.bold.measure(nStr, 11) / 2, barBaseY - bh - 13, 11, kTextPrimary);
+                }
+                fonts.semibold.draw(canvas, kCurveLbl[b], cx - fonts.semibold.measure(kCurveLbl[b], 11) / 2, barBaseY + 3, 11, kTextSec);
+            }
+        }
 
         online::drawOnlinePlaqueButton(canvas, fonts, OLL.deckSwapBtn, online::OnlineArtId::PlaqueDockSec,
                                        tcgText("‹ TROCAR DECK ›"),
@@ -13197,6 +13807,27 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
             canvas.fillRect(abPip, ui::rgba(14, 116, 144, 235), 5);
             fonts.bold.draw(canvas, tcgText("HAB."), abPip.x + 8, fonts.bold.centeredY(abPip.y, abPip.h, 10), 10, ui::rgba(224, 242, 254));
         }
+
+        // Scripted Tutorial highlight on expected board attacker / target creature
+        if (isTutorialMatch() && engine_.activePlayer() == myIdx && !engine_.isGameOver()) {
+            const bool tutAttacker = (ownerIdx == myIdx && engine_.stage() == TurnStage::Combat &&
+                                      duelMode_ == DuelInputMode::BrowseBoard && isTutorialExpectedAttacker(s));
+            const bool tutEnemyTarget = (ownerIdx == oppIdx && duelMode_ == DuelInputMode::SelectAttackTarget &&
+                                         isTutorialExpectedAttackTarget(s));
+            const bool tutFriendlyTarget = (ownerIdx == myIdx && duelMode_ == DuelInputMode::SelectFriendlySlot &&
+                                            isTutorialExpectedFriendlyTarget(s));
+            if (tutAttacker || tutEnemyTarget || tutFriendlyTarget) {
+                const float tp = 0.5f + 0.5f * std::sin(nowSec * 6.5f);
+                const uint8_t ta = static_cast<uint8_t>(125 + static_cast<int>(tp * 120.0f));
+                canvas.strokeRect({r.x - 6, r.y - 6, r.w + 12, r.h + 12}, ui::rgba(250, 204, 21, ta), 4, 15);
+                const char* tag = tutAttacker ? tcgText("ATAQUE!") : tcgText("ALVO!");
+                const int tw = fonts.bold.measure(tag, 12) + 16;
+                const ui::Rect pill{r.x + (r.w - tw) / 2, r.y - 26, tw, 21};
+                canvas.fillRect(pill, ui::rgba(133, 77, 14, 246), 10);
+                canvas.strokeRect(pill, ui::rgba(254, 240, 138, 255), 1, 10);
+                fonts.bold.draw(canvas, tag, pill.x + 8, fonts.bold.centeredY(pill.y, pill.h, 12), 12, ui::rgba(254, 249, 195));
+            }
+        }
     };
 
     for (int s = 0; s < 4; ++s) {
@@ -13320,6 +13951,12 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                                    phaseActionLbl, autoPassReady,
                                    autoPassReady ? kGold : kEmerald, !myTurn || waitingOppTrap, 14, nowSec,
                                    myTurn && !waitingOppTrap && (autoPassReady || engine_.stage() == TurnStage::Main));
+    if (isTutorialMatch() && myTurn && !waitingOppTrap && !engine_.isGameOver() && isTutorialExpectedPhaseAction()) {
+        const float pp = 0.5f + 0.5f * std::sin(nowSec * 6.5f);
+        const uint8_t pa = static_cast<uint8_t>(125 + static_cast<int>(pp * 120.0f));
+        canvas.strokeRect({endPlaque.x - 4, endPlaque.y - 4, endPlaque.w + 8, endPlaque.h + 8},
+                          ui::rgba(250, 204, 21, pa), 4, 14);
+    }
 
     // 8. COMPACT PLAYER PV & FREE FIELD ENERGY RESERVE STRIP (integrated inside lower playmat)
     const int plyShakeX = (pvShakeSec_[static_cast<size_t>(myIdx)] > 0.0f) ? static_cast<int>(std::sin(nowSec * 68.0f) * 6.0f) : 0;
@@ -13380,6 +14017,18 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
             }
             return false;
         };
+        const int expectedTutHand = (isTutorialMatch() && myTurn) ? tutorialExpectedHandIndex() : -1;
+        auto drawTutorialHandHighlight = [&](const ui::Rect& r) {
+            const float p = 0.5f + 0.5f * std::sin(nowSec * 6.5f);
+            const uint8_t haloA = static_cast<uint8_t>(110 + static_cast<int>(p * 115.0f));
+            canvas.strokeRect({r.x - 5, r.y - 5, r.w + 10, r.h + 10}, ui::rgba(250, 204, 21, haloA), 4, 15);
+            const char* tag = tcgText("JOGUE ESTA!");
+            const int tw = fonts.bold.measure(tag, 13) + 18;
+            const ui::Rect pill{r.x + (r.w - tw) / 2, r.y - 26, tw, 22};
+            canvas.fillRect(pill, ui::rgba(133, 77, 14, 245), 11);
+            canvas.strokeRect(pill, ui::rgba(254, 240, 138, 255), 1, 11);
+            fonts.bold.draw(canvas, tag, pill.x + 9, fonts.bold.centeredY(pill.y, pill.h, 13), 13, ui::rgba(254, 249, 195));
+        };
         for (int i = 0; i < hc; ++i) {
             if (i == topHandIdx) continue;
             const auto& inst = hum.hand[static_cast<size_t>(i)];
@@ -13395,7 +14044,9 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                 o.dimmed = (myTurn && !playable);
                 canvas.fillRect({r.x + 4, r.y + 8, r.w, r.h}, ui::rgba(0, 0, 0, 125), 12);
                 drawTcgCard(canvas, fonts, cat, *def, r, nowSec, o);
-                if (playable && myTurn) {
+                if (i == expectedTutHand) {
+                    drawTutorialHandHighlight(r);
+                } else if (playable && myTurn) {
                     canvas.strokeRect({r.x - 2, r.y - 2, r.w + 4, r.h + 4}, kEmeraldBd, 2, 13);
                 }
             }
@@ -13415,8 +14066,13 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                     o.focused = playable;
                     canvas.fillRect({r.x + 6, r.y + 12, r.w, r.h}, ui::rgba(0, 0, 0, 155), 13);
                     drawTcgCard(canvas, fonts, cat, *def, r, nowSec, o);
+                    if (topHandIdx == expectedTutHand) {
+                        drawTutorialHandHighlight(r);
+                    }
                     if (playable && myTurn) {
-                        canvas.strokeRect({r.x - 2, r.y - 2, r.w + 4, r.h + 4}, kEmeraldBd, 2, 13);
+                        if (topHandIdx != expectedTutHand) {
+                            canvas.strokeRect({r.x - 2, r.y - 2, r.w + 4, r.h + 4}, kEmeraldBd, 2, 13);
+                        }
                         if (def->kind == TcgCardKind::Creature && TcgEngine::isOnEnterEffect(def->effectId)) {
                             const bool etbReady = engine_.canActivateEtbOnSummon(myIdx, topHandIdx);
                             const bool isRelink = (def->effectId == TcgEffectId::OnEnterAttachFreeEnergy);
@@ -13723,10 +14379,11 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
 
         if (duelMode_ == DuelInputMode::SelectAttackTarget) {
             const bool directOk = engine_.canAttackDirect(myIdx, duelBoardSlot_);
-            // Draw unselected arrows first, then selected arrow ON TOP!
+            // Draw unselected arrows first, then selected arrow ON TOP (only LEGAL attack targets — respects Guard!)
             for (int pass = 0; pass < 2; ++pass) {
                 for (int s = 0; s < 4; ++s) {
                     if (!opp.creatures[static_cast<size_t>(s)].has_value()) continue;
+                    if (!engine_.canAttackTarget(myIdx, duelBoardSlot_, s)) continue;
                     const bool isSel = (duelTargetSlot_ == s);
                     if ((pass == 0) == isSel) continue;
                     const ui::Rect tr = L.oppCreatures[static_cast<size_t>(s)];
@@ -13746,6 +14403,12 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
                         fonts.bold.draw(canvas, daTxt, badge.x + (badge.w - fonts.bold.measure(daTxt, 12)) / 2,
                                         fonts.bold.centeredY(badge.y, badge.h, 12), 12,
                                         isSel ? ui::rgba(255, 252, 232) : ui::rgba(253, 224, 71));
+                        if (isTutorialMatch() && isTutorialExpectedAttackTarget(-1)) {
+                            const float tp = 0.5f + 0.5f * std::sin(nowSec * 6.5f);
+                            const uint8_t ta = static_cast<uint8_t>(135 + static_cast<int>(tp * 115.0f));
+                            canvas.strokeRect({L.oppPvBox.x - 5, L.oppPvBox.y - 5, L.oppPvBox.w + 10, L.oppPvBox.h + 10},
+                                              ui::rgba(250, 204, 21, ta), 4, 14);
+                        }
                     }
                 }
             }
@@ -14152,16 +14815,32 @@ void TcgUi::renderTutorialSelect(ui::Canvas& canvas, const ui::Fonts& fonts, flo
     } else {
         canvas.gradientV({0, 0, kW, kH}, ui::rgba(10, 18, 36), ui::rgba(5, 10, 20));
     }
-    canvas.gradientV({0, 0, kW, 140}, ui::rgba(4, 8, 18, 232), ui::rgba(4, 8, 18, 0));
+    canvas.gradientV({0, 0, kW, 130}, ui::rgba(4, 8, 18, 232), ui::rgba(4, 8, 18, 0));
 
     const ui::Rect backBtn = offloadHandToSecondScreen_ ? ui::Rect{264, 28, 160, 46} : ui::Rect{44, 28, 176, 46};
     online::drawOnlinePlaqueButton(canvas, fonts, backBtn, online::OnlineArtId::PlaqueBackSec,
-                                   tcgText("VOLTAR"), tutorialFocusIdx_ == 4 || tutorialHoverIdx_ == 4, kGold, false, 14, nowSec);
+                                   tcgText("VOLTAR"),
+                                   tutorialFocusIdx_ == kTutorialLessonCount || tutorialHoverIdx_ == kTutorialLessonCount,
+                                   kGold, false, 14, nowSec);
 
     const int tutTitleX = offloadHandToSecondScreen_ ? 446 : 256;
     canvas.fillRect({tutTitleX - 18, 28, 1, 46}, ui::rgba(216, 173, 78, 120));
-    fonts.bold.draw(canvas, tcgText("ACADEMIA DO REINO • OPCIONAL & REJOGÁVEL"), tutTitleX, 26, 13, kGold);
-    fonts.bold.draw(canvas, tcgText("TUTORIAL INTERATIVO DE PSBOX TCG"), tutTitleX, 44, 24, ui::rgba(253, 241, 200));
+    fonts.bold.draw(canvas, tcgText("ACADEMIA DO REINO • PARTIDAS GUIADAS ROTEIRIZADAS"), tutTitleX, 24, 13, kGold);
+    fonts.bold.draw(canvas, tcgText("TUTORIAL INTERATIVO DE PSBOX TCG"), tutTitleX, 42, 24, ui::rgba(253, 241, 200));
+
+    // Progress & finite booster reward counter pill at top-right
+    {
+        const int doneCnt = tutorialCompletedCount();
+        const std::string prog = std::to_string(doneCnt) + "/" + std::to_string(kTutorialLessonCount) +
+                                 tcgText(" Lições  •  1 Booster S01 na 1ª conclusão");
+        const int pw = fonts.bold.measure(prog, 14) + 32;
+        const int rightEdge = offloadHandToSecondScreen_ ? 1660 : 1872;
+        const ui::Rect progPill{rightEdge - pw, 32, pw, 38};
+        canvas.fillRect(progPill, ui::rgba(14, 26, 48, 235), 19);
+        canvas.strokeRect(progPill, doneCnt == kTutorialLessonCount ? kEmerald : kGold, 1, 19);
+        fonts.bold.draw(canvas, prog, progPill.x + 16, fonts.bold.centeredY(progPill.y, progPill.h, 14), 14,
+                        doneCnt == kTutorialLessonCount ? kEmerald : ui::rgba(254, 240, 138));
+    }
 
     struct LessonSpec {
         const char* tag;
@@ -14169,163 +14848,143 @@ void TcgUi::renderTutorialSelect(ui::Canvas& canvas, const ui::Fonts& fonts, flo
         const char* summary;
         const char* tip1;
         const char* tip2;
-        const char* tip3;
         TcgElement elem;
     };
-    static constexpr LessonSpec kLessons[4] = {
+    static constexpr LessonSpec kLessons[kTutorialLessonCount] = {
         {
-            "LIÇÃO 1", "Fundamentos & Energia",
-            "Aprenda o ritmo base de cada turno: invocar criaturas e gerir sua Reserva de Energia.",
-            "• Máximo de 1 Criatura invocada por turno",
-            "• Reserva Livre paga custos; Ligar dá +100/+100",
-            "• Energia sem criatura em campo vai direto à Reserva",
+            "LIÇÃO 1", "Custo & Elementos",
+            "Aprenda a compor custos (1 do elemento + 1 genérico), usar a Reserva e atacar com Ímpeto/Perfurar.",
+            "• Custo 2 = 1 Energia do elemento + 1 Qualquer",
+            "• Reserva gira ao pagar e destrava no próximo turno",
             TcgElement::Fire
         },
         {
-            "LIÇÃO 2", "Combate, Atributos & Alvos",
-            "Domine palavras-chave táticas e o ataque por clique ou arrasto direto no campo.",
-            "• Furtivo ignora defensores e ataca PV direto",
-            "• Perfurar causa dano excedente nos PV inimigos",
-            "• Arraste sua criatura até o alvo na Fase de Combate",
-            TcgElement::Frost
+            "LIÇÃO 2", "Reserva & Ligar Energia",
+            "Veja a diferença entre manter na Reserva Livre ou Ligar na criatura (+100/+100 e bônus).",
+            "• Ligar fortalece a criatura e ativa efeitos de escala",
+            "• Magias podem transferir Energias da Reserva Livre",
+            TcgElement::Fire
         },
         {
-            "LIÇÃO 3", "Equipamentos, Campos & Traps",
-            "Amplifique suas criaturas com armas, auras de Campo e Armadilhas surpresa.",
-            "• Fichas de Equipamento e tooltips ao lado da carta",
-            "• Campos mudam as regras do seu lado da arena",
-            "• Armadilhas permitem escolher Ativar ou Guardar",
+            "LIÇÃO 3", "Regra 'Ao Entrar'",
+            "Aprenda pelo contraste: efeitos 'Ao Entrar' exigem +1 Energia extra pronta na reserva.",
+            "• Sem energia extra: criatura entra sem o efeito",
+            "• Sequência certa: Energia primeiro, Criatura depois",
+            TcgElement::Light
+        },
+        {
+            "LIÇÃO 4", "Combate & Keywords",
+            "Domine Guardião, Escudo (sobrevive a golpe letal), Furtivo e religação da Valquíria Solar.",
+            "• Guardião bloqueia todos os ataques até ser derrotado",
+            "• Furtivo ignora defensores comuns e ataca os PV direto",
+            TcgElement::Nature
+        },
+        {
+            "LIÇÃO 5", "Armadilhas & Overheal",
+            "Prepare Armadilhas viradas para baixo, decida no modal e cure acima dos 4000 PV iniciais.",
+            "• O modal permite Ativar agora ou Guardar a trap",
+            "• Curar acima de 4000 PV (até 6000) é overheal!",
             TcgElement::Shadow
         },
         {
-            "LIÇÃO 4", "Estratégia & Deck Building",
-            "Monte decks equilibrados e explore sinergias avançadas como a Valquíria Solar.",
-            "• Base ideal: 10–12 Criaturas, 10–12 Energias",
-            "• 6–8 Suportes (Magias, Equipamentos, Campos, Traps)",
-            "• Combine 1 ou 2 elementos com boa curva de custo",
-            TcgElement::Light
+            "LIÇÃO 6", "Campos & Equipamentos",
+            "Combine auras de Campo que reduzem custos com Equipamentos poderosos para virar o jogo.",
+            "• Forja dos Anões: +300 ATK Fogo e Equip. -1 custo",
+            "• Equipamentos concedem bônus e keywords extras",
+            TcgElement::Frost
         }
     };
 
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < kTutorialLessonCount; ++i) {
         const auto& L = kLessons[i];
         const auto ev = elementVisual(L.elem);
         const bool foc = (tutorialFocusIdx_ == i || tutorialHoverIdx_ == i);
         const bool done = tutorialCompleted_[static_cast<size_t>(i)];
-        const ui::Rect card = offloadHandToSecondScreen_ ? ui::Rect{264 + i * 352, 198, 334, 720} : ui::Rect{56 + i * 458, 198, 434, 720};
+        const int col = i % 3;
+        const int row = i / 3;
+        const ui::Rect card = offloadHandToSecondScreen_
+                                  ? ui::Rect{264 + col * 468, 152 + row * 442, 444, 418}
+                                  : ui::Rect{56 + col * 612, 152 + row * 442, 584, 418};
 
         canvas.fillRect({card.x + 5, card.y + 8, card.w, card.h}, ui::rgba(0, 0, 0, 165), 18);
         canvas.fillRect(card, foc ? ui::rgba(18, 30, 52, 248) : ui::rgba(11, 19, 36, 238), 18);
         canvas.strokeRect(card, foc ? ui::rgba(254, 240, 138, 255) : ui::rgba(216, 173, 78, 150), foc ? 3 : 2, 18);
-        canvas.fillRect({card.x + 2, card.y + 2, card.w - 4, 8}, ev.color, 6);
+        canvas.fillRect({card.x + 2, card.y + 2, card.w - 4, 7}, ev.color, 5);
 
-        // Element medallion crest at top center
-        const int medX = card.x + card.w / 2;
-        const int medY = card.y + 92;
-        canvas.fillCircle(static_cast<float>(medX), static_cast<float>(medY), 46.0f, ui::withAlpha(ev.color, 55));
-        canvas.fillCircle(static_cast<float>(medX), static_cast<float>(medY), 38.0f, ui::rgba(14, 20, 34, 248));
-        canvas.strokeCircle(static_cast<float>(medX), static_cast<float>(medY), 38.0f, 2.5f, kGold);
-        drawTcgElementIcon(canvas, medX, medY, 26, L.elem);
+        // Element medallion at top-left
+        const int medX = card.x + 48;
+        const int medY = card.y + 52;
+        canvas.fillCircle(static_cast<float>(medX), static_cast<float>(medY), 28.0f, ui::withAlpha(ev.color, 55));
+        canvas.fillCircle(static_cast<float>(medX), static_cast<float>(medY), 23.0f, ui::rgba(14, 20, 34, 248));
+        canvas.strokeCircle(static_cast<float>(medX), static_cast<float>(medY), 23.0f, 2.0f, kGold);
+        drawTcgElementIcon(canvas, medX, medY, 16, L.elem);
 
-        // Lesson number + completion status pill
-        const std::string tagStr = done ? (std::string(tcgText(L.tag)) + tcgText(" • CONCLUÍDA")) : std::string(tcgText(L.tag));
+        // Lesson number + reward / completed badge
+        const std::string tagStr = done
+                                       ? (std::string(tcgText(L.tag)) + tcgText(" • CONCLUÍDA"))
+                                       : (std::string(tcgText(L.tag)) + tcgText(" • +1 BOOSTER"));
         const int tw = fonts.bold.measure(tagStr, 13) + 22;
-        const ui::Rect pill{card.x + (card.w - tw) / 2, card.y + 150, tw, 26};
-        canvas.fillRect(pill, done ? ui::rgba(6, 78, 59, 230) : ui::rgba(28, 36, 56, 230), 13);
+        const ui::Rect pill{card.x + 88, card.y + 24, std::min(card.w - 108, tw), 26};
+        canvas.fillRect(pill, done ? ui::rgba(6, 78, 59, 230) : ui::rgba(113, 63, 18, 230), 13);
         canvas.strokeRect(pill, done ? kEmerald : kGold, 1, 13);
-        fonts.bold.draw(canvas, tagStr, pill.x + 11, fonts.bold.centeredY(pill.y, pill.h, 13), 13, done ? kEmerald : kGold);
+        fonts.bold.drawTruncated(canvas, tagStr, pill.x + 11, fonts.bold.centeredY(pill.y, pill.h, 13), 13, pill.w - 22,
+                                 done ? kEmerald : ui::rgba(254, 240, 138));
 
-        const int titleW = fonts.bold.measure(tcgText(L.title), 24);
-        fonts.bold.drawTruncated(canvas, tcgText(L.title), card.x + std::max(20, (card.w - titleW) / 2), card.y + 194, 24, card.w - 40, kTextPrimary);
+        fonts.bold.drawTruncated(canvas, tcgText(L.title), card.x + 88, card.y + 58, 22, card.w - 108, kTextPrimary);
 
-        int ty = card.y + 242;
-        for (const auto& ln : fonts.regular.wrap(tcgText(L.summary), 16, card.w - 48, 3)) {
-            fonts.regular.draw(canvas, ln, card.x + 24, ty, 16, kTextSec);
-            ty += 23;
+        int ty = card.y + 104;
+        for (const auto& ln : fonts.regular.wrap(tcgText(L.summary), 15, card.w - 44, 3)) {
+            fonts.regular.draw(canvas, ln, card.x + 22, ty, 15, kTextSec);
+            ty += 21;
         }
 
-        // Key Takeaways parchment inset (vertically balanced inside box)
-        const ui::Rect tipBox{card.x + 20, card.y + 332, card.w - 40, 272};
+        const ui::Rect tipBox{card.x + 20, card.y + 186, card.w - 40, 134};
         canvas.fillRect(tipBox, ui::rgba(8, 13, 24, 210), 12);
         canvas.strokeRect(tipBox, ui::rgba(216, 173, 78, 95), 1, 12);
-        const char* tips[3] = {L.tip1, L.tip2, L.tip3};
-        std::vector<std::vector<std::string>> wrappedTips(3);
-        int totalTipH = 0;
-        for (int k = 0; k < 3; ++k) {
-            wrappedTips[k] = fonts.semibold.wrap(tcgText(tips[k]), 16, tipBox.w - 32, 3);
-            totalTipH += static_cast<int>(wrappedTips[k].size()) * 24;
-            if (k < 2) totalTipH += 24;
-        }
-        int by = tipBox.y + std::max(18, (tipBox.h - totalTipH) / 2);
-        for (int k = 0; k < 3; ++k) {
-            for (const auto& ln : wrappedTips[k]) {
-                fonts.semibold.draw(canvas, ln, tipBox.x + 16, by, 16, ui::rgba(235, 242, 250));
-                by += 24;
+        const char* tips[2] = {L.tip1, L.tip2};
+        int by = tipBox.y + 18;
+        for (int k = 0; k < 2; ++k) {
+            for (const auto& ln : fonts.semibold.wrap(tcgText(tips[k]), 15, tipBox.w - 28, 2)) {
+                fonts.semibold.draw(canvas, ln, tipBox.x + 14, by, 15, ui::rgba(235, 242, 250));
+                by += 22;
             }
-            by += 24;
+            by += 10;
         }
 
-        const ui::Rect startBtn{card.x + 36, card.y + card.h - 80, card.w - 72, 54};
+        const ui::Rect startBtn{card.x + 28, card.y + card.h - 72, card.w - 56, 50};
         online::drawOnlinePlaqueButton(canvas, fonts, startBtn, online::OnlineArtId::PlaqueHeroIdle,
-                                       done ? tcgText("Rejogar Lição") : tcgText("Iniciar Lição"),
-                                       foc, kGold, false, 16, nowSec, foc);
+                                       done ? tcgText("Rejogar Lição (sem booster extra)") : tcgText("Iniciar Lição (+1 Booster)"),
+                                       foc, kGold, false, 15, nowSec, foc);
     }
 }
 
 void TcgUi::renderTutorialGuideBanner(ui::Canvas& canvas, const ui::Fonts& fonts, float /*nowSec*/) const {
-    if (tutorialLesson_ < 0 || tutorialLesson_ > 3) return;
-    const int myIdx = duelMyPlayerIdx();
-    const auto& hum = engine_.player(myIdx);
+    if (tutorialLesson_ < 0 || tutorialLesson_ >= kTutorialLessonCount) return;
 
-    std::string header;
-    std::string body;
-    if (tutorialLesson_ == 0) {
-        header = tcgText("TUTORIAL 1 • FUNDAMENTOS & ENERGIA");
-        if (hum.freeEnergies.empty() && engine_.canPlayEnergyThisTurn(myIdx)) {
-            body = tcgText("Passo 1: Clique na Energia de Fogo na mão — sem criatura em campo, ela vai direto para a Reserva Livre!");
-        } else if (!engine_.hasAnyFriendlyCreature(myIdx)) {
-            body = tcgText("Passo 2: Clique no Goblin Saqueador para invocá-lo (limite de 1 criatura por turno!).");
-        } else if (engine_.hasReadyAttacker(myIdx)) {
-            body = tcgText("Passo 3: Clique em 'Entrar em combate' e arraste (ou clique) sua criatura até o inimigo ou PV!");
-        } else {
-            body = tcgText("Ótimo! Encerre o turno para liberar o ataque da sua criatura e ligar mais Energias (+100/+100).");
-        }
-    } else if (tutorialLesson_ == 1) {
-        header = tcgText("TUTORIAL 2 • COMBATE, ATRIBUTOS & ALVOS");
-        if (!engine_.hasAnyFriendlyCreature(myIdx)) {
-            body = tcgText("Passe o cursor sobre Caçadora (Furtivo) ou Berserker (Perfurar) para ler o tooltip e invoque 1 deles!");
-        } else if (engine_.hasReadyAttacker(myIdx)) {
-            body = tcgText("Hora de atacar! Arraste sua criatura até um inimigo ou direto nos PV (se tiver Furtivo / campo livre)!");
-        } else {
-            body = tcgText("Encerre o turno para atacar no próximo turno usando Perfurar, Furtivo e as setas de alvo!");
-        }
-    } else if (tutorialLesson_ == 2) {
-        header = tcgText("TUTORIAL 3 • EQUIPAMENTOS, CAMPOS & ARMADILHAS");
-        if (!engine_.hasAnyFriendlyCreature(myIdx)) {
-            body = tcgText("Passo 1: Invoque o Batedor Ígneo (custo 0) ou ative o Campo Forja dos Anões!");
-        } else {
-            bool anyEquip = false;
-            for (const auto& c : hum.creatures) if (c.has_value() && !c->equipments.empty()) anyEquip = true;
-            if (!anyEquip) {
-                body = tcgText("Passo 2: Equipe a Espada Vorpal Runada na sua criatura (ou arraste-a) e veja a ficha + tooltip!");
-            } else {
-                body = tcgText("Perfeito! Passe o cursor na criatura equipada para ver o efeito da arma e avance para a vitória!");
-            }
-        }
-    } else {
-        header = tcgText("TUTORIAL 4 • ESTRATÉGIA & MONTAGEM DE DECK");
-        if (!engine_.hasAnyFriendlyCreature(myIdx)) {
-            body = tcgText("Invoque a Valquíria Solar e escolha quantas Energias livres (0, 1 ou 2) deseja religar nela (+300/+300 cada)!");
-        } else {
-            body = tcgText("Dica de Deck: mantenha 10–12 Criaturas, 10–12 Energias e 6–8 Suportes para dominar a curva de mana!");
-        }
+    static constexpr const char* kHeaders[kTutorialLessonCount] = {
+        "LIÇÃO 1 • CUSTO & ELEMENTOS",
+        "LIÇÃO 2 • RESERVA & LIGAR ENERGIA",
+        "LIÇÃO 3 • REGRA 'AO ENTRAR'",
+        "LIÇÃO 4 • COMBATE & KEYWORDS",
+        "LIÇÃO 5 • ARMADILHAS & OVERHEAL",
+        "LIÇÃO 6 • CAMPOS & EQUIPAMENTOS",
+    };
+
+    const int totalSteps = static_cast<int>(tutorialSteps_.size());
+    const int curStep = std::clamp(tutorialStepIdx_, 0, std::max(0, totalSteps - 1));
+    std::string header = tcgText(kHeaders[tutorialLesson_]);
+    if (totalSteps > 0) {
+        header += "  •  " + std::to_string(std::min(tutorialStepIdx_ + 1, totalSteps)) + "/" + std::to_string(totalSteps);
     }
+    std::string body = (tutorialStepIdx_ >= 0 && tutorialStepIdx_ < totalSteps &&
+                        tutorialSteps_[static_cast<size_t>(curStep)].instruction)
+                           ? std::string(tcgText(tutorialSteps_[static_cast<size_t>(curStep)].instruction))
+                           : std::string(tcgText("Finalize a jogada para concluir a lição!"));
 
     // Position cleanly inside the open top header strip between Opponent PV bar (x=48..416) and Opponent Hand Fan (x=1130)
-    // so it NEVER overlaps any enemy creature card on the board!
-    const ui::Rect r{436, 16, 676, 68};
+    const ui::Rect r{436, 14, 676, 72};
     canvas.fillRect({r.x + 3, r.y + 5, r.w, r.h}, ui::rgba(0, 0, 0, 155), 12);
-    canvas.fillRect(r, ui::rgba(14, 22, 38, 242), 12);
+    canvas.fillRect(r, ui::rgba(14, 22, 38, 244), 12);
     canvas.strokeRect(r, ui::rgba(232, 192, 102, 235), 2, 12);
     canvas.fillRect({r.x + 4, r.y + 4, 5, r.h - 8}, kGold, 3);
     fonts.bold.draw(canvas, header, r.x + 18, r.y + 7, 12, kGold);
@@ -14348,7 +15007,9 @@ void TcgUi::renderMulliganChoiceOverlay(ui::Canvas& canvas, const ui::Fonts& fon
     }
     const char* title = tcgText("Sem criatura para o 1º turno");
     fonts.bold.draw(canvas, title, box.x + (box.w - fonts.bold.measure(title, 28)) / 2, box.y + 24, 28, kGold);
-    const char* sub = tcgText("Treino: troque esta mão uma vez para comprar 5 novas cartas.");
+    const char* sub = isPracticeMatch_
+                          ? tcgText("Treino: troque esta mão uma vez para comprar 5 novas cartas.")
+                          : tcgText("Mulligan: troque esta mão uma vez para comprar 5 novas cartas.");
     fonts.regular.draw(canvas, sub, box.x + (box.w - fonts.regular.measure(sub, 16)) / 2, box.y + 62, 16, kTextSec);
 
     const auto& hum = engine_.player(duelMyPlayerIdx());
@@ -14589,15 +15250,20 @@ void TcgUi::renderTrapPromptOverlay(ui::Canvas& canvas, const ui::Fonts& fonts, 
 
 void TcgUi::renderDuelPauseOverlay(ui::Canvas& canvas, const ui::Fonts& fonts) const {
     canvas.fillRect({0, 0, kW, kH}, ui::rgba(4, 8, 18, 185));
-    const ui::Rect box{kW / 2 - 260, 320, 520, 380};
+    const ui::Rect box{kW / 2 - 260, 300, 520, 412};
     canvas.fillRect(box, kPanel, 20);
     canvas.strokeRect(box, kBorderFocus, 2, 20);
     const char* title = tcgText("PAUSA — PSBOX TCG");
-    fonts.bold.draw(canvas, title, box.x + (box.w - fonts.bold.measure(title, 26)) / 2, box.y + 30, 26, kTextPrimary);
+    fonts.bold.draw(canvas, title, box.x + (box.w - fonts.bold.measure(title, 26)) / 2, box.y + 28, 26, kTextPrimary);
 
-    drawButton(canvas, fonts, {kW / 2 - 210, 430, 420, 58}, tcgText("Continuar Duelo"), duelPauseIdx_ == 0, kEmerald, false, 20);
-    drawButton(canvas, fonts, {kW / 2 - 210, 504, 420, 58}, tcgText("Render-se"), duelPauseIdx_ == 1, kDanger, false, 20);
-    drawButton(canvas, fonts, {kW / 2 - 210, 578, 420, 58}, tcgText("Sair ao Menu TCG"), duelPauseIdx_ == 2, kBorderFocus, false, 20);
+    drawButton(canvas, fonts, {kW / 2 - 210, 396, 420, 56}, tcgText("Continuar Duelo"), duelPauseIdx_ == 0, kEmerald, false, 19);
+    drawButton(canvas, fonts, {kW / 2 - 210, 466, 420, 56},
+               autoPassEnabled_ ? tcgText("Auto-Passar: Ligado") : tcgText("Auto-Passar: Desligado"),
+               duelPauseIdx_ == 1, kGold, false, 19);
+    drawButton(canvas, fonts, {kW / 2 - 210, 536, 420, 56}, tcgText("Render-se"), duelPauseIdx_ == 2, kDanger, false, 19);
+    drawButton(canvas, fonts, {kW / 2 - 210, 606, 420, 56},
+               tutorialLesson_ >= 0 ? tcgText("Voltar ao Tutorial") : tcgText("Sair ao Menu TCG"),
+               duelPauseIdx_ == 3, kBorderFocus, false, 19);
 }
 
 void TcgUi::renderDuelResultOverlay(ui::Canvas& canvas, const ui::Fonts& fonts) const {
@@ -14605,6 +15271,14 @@ void TcgUi::renderDuelResultOverlay(ui::Canvas& canvas, const ui::Fonts& fonts) 
     const int oppIdx = 1 - myIdx;
     const bool won = (engine_.winner() == myIdx);
     const auto& st = engine_.stats();
+    auto onlineZeroReasonLabel = [&]() -> const char* {
+        if (onlineSettleFailed_) return tcgText("0 Gold (erro ao confirmar)");
+        if (onlineRewardCapReason_ == "pair_cap") return tcgText("0 Gold (limite 2/h vs oponente)");
+        if (onlineRewardCapReason_ == "hourly_cap") return tcgText("0 Gold (teto 60G/h atingido)");
+        if (onlineRewardCapReason_ == "daily_cap") return tcgText("0 Gold (teto 120G/dia atingido)");
+        if (onlineRewardCapReason_ == "room_short_match") return tcgText("0 Gold (sala < 2 turnos)");
+        return tcgText("Casual Online · 0 Gold");
+    };
     if (kExpandedArena) {
         const ui::Rect panel{(kW - 1080) / 2, (kH - 530) / 2, 1080, 530};
         canvas.fillRect({0, 0, kW, kH}, ui::rgba(6, 9, 16, 130));
@@ -14626,7 +15300,7 @@ void TcgUi::renderDuelResultOverlay(ui::Canvas& canvas, const ui::Fonts& fonts) 
         }
         const bool showCoinIcon =
             (!isPracticeMatch_ &&
-             ((engine_.isPvpDuel() && ((won && !onlineMatchId_.empty() && !onlineSettleDone_) || duelGoldAwarded_ > 0)) ||
+             ((engine_.isPvpDuel() && ((!onlineMatchId_.empty() && !onlineSettleDone_) || duelGoldAwarded_ > 0)) ||
               (!engine_.isPvpDuel() && won && duelGoldAwarded_ > 0)));
         if (showCoinIcon) {
             if (const ui::Image* coin = online::loadOnlineUiArt(online::OnlineArtId::IconGoldCoin22)) {
@@ -14641,15 +15315,29 @@ void TcgUi::renderDuelResultOverlay(ui::Canvas& canvas, const ui::Fonts& fonts) 
         fonts.semibold.drawTruncated(canvas, engine_.player(oppIdx).name, x, panel.y + 171, 27, 394, kTextPrimary);
         fonts.regular.draw(canvas, std::to_string(st.turnsPlayed) + (st.turnsPlayed == 1 ? tcgText(" turno") : tcgText(" turnos")),
                            x, panel.y + 237, 25, kTextPrimary);
-        if (isPracticeMatch_) {
+        if (tutorialLesson_ >= 0) {
+            if (won && tutorialBoosterGrantedThisDuel_) {
+                fonts.bold.drawTruncated(canvas, tcgText("+1 Pacote Booster S01!"), x, panel.y + 303, 25, 394, kGold);
+            } else if (won && tutorialClaimFailed_) {
+                fonts.bold.drawTruncated(canvas, tcgText("Erro ao confirmar booster — tente novamente"), x, panel.y + 305, 18, 394, kDanger);
+            } else if (won) {
+                fonts.bold.drawTruncated(canvas, tcgText("Lição concluída · Booster já resgatado"), x, panel.y + 305, 19, 394, kEmerald);
+            } else {
+                fonts.bold.drawTruncated(canvas, tcgText("Tutorial · Tente novamente!"), x, panel.y + 303, 22, 394, kBorderFocus);
+            }
+        } else if (isPracticeMatch_) {
             fonts.bold.draw(canvas, tcgText("Prática · 0 Gold"), x, panel.y + 303, 25, kBorderFocus);
         } else if (engine_.isPvpDuel()) {
             if (duelGoldAwarded_ > 0) {
-                fonts.bold.draw(canvas, "+" + std::to_string(duelGoldAwarded_) + tcgText(" PSBox Gold"), x, panel.y + 303, 27, kGold);
-            } else if (won && !onlineMatchId_.empty() && !onlineSettleDone_) {
-                fonts.bold.draw(canvas, tcgText("Confirmando +20 Gold..."), x, panel.y + 303, 24, kGold);
+                const std::string rewStr = "+" + std::to_string(duelGoldAwarded_) + tcgText(" PSBox Gold") +
+                                           (!onlineRewardCapReason_.empty() ? tcgText(" (teto parcial)") : "");
+                fonts.bold.drawTruncated(canvas, rewStr, x, panel.y + 303, 25, 394, kGold);
+            } else if (!onlineMatchId_.empty() && !onlineSettleDone_) {
+                fonts.bold.drawTruncated(canvas, won ? tcgText("Confirmando +20 Gold...") : tcgText("Confirmando +5 Gold..."),
+                                         x, panel.y + 303, 24, 394, kGold);
             } else if (!onlineMatchId_.empty()) {
-                fonts.bold.draw(canvas, tcgText("Casual Online · 0 Gold"), x, panel.y + 303, 24, kBorderFocus);
+                fonts.bold.drawTruncated(canvas, onlineZeroReasonLabel(), x, panel.y + 305, 20, 394,
+                                         onlineSettleFailed_ ? kDanger : kBorderFocus);
             } else {
                 fonts.bold.draw(canvas, tcgText("Duelo Online Casual"), x, panel.y + 303, 24, won ? kEmerald : kTextSec);
             }
@@ -14663,10 +15351,18 @@ void TcgUi::renderDuelResultOverlay(ui::Canvas& canvas, const ui::Fonts& fonts) 
         const char* pvpRemLbl = onlineMyRematch_
                                     ? tcgText("Aguardando...")
                                     : (onlineOppRematch_ ? tcgText("Aceitar Revanche!") : tcgText("Revanche"));
+        const char* primaryLbl = engine_.isPvpDuel()
+                                     ? pvpRemLbl
+                                     : (hasPendingTutorialBooster()
+                                            ? tcgText("Abrir Booster!")
+                                            : (tutorialLesson_ >= 0 ? tcgText("Rejogar Lição") : tcgText("Revanche")));
+        const char* secondaryLbl = engine_.isPvpDuel()
+                                       ? tcgText("Lobby Online")
+                                       : (tutorialLesson_ >= 0 ? tcgText("Lições") : tcgText("Menu TCG"));
         const ui::Rect splitR{resultButton(0).x, resultButton(0).y, resultButton(0).w + resultButton(1).w, resultButton(0).h};
         drawSplitActionRibbon(canvas, fonts, splitR,
-                              engine_.isPvpDuel() ? pvpRemLbl : tcgText("Revanche"),
-                              engine_.isPvpDuel() ? tcgText("Lobby Online") : tcgText("Menu TCG"),
+                              primaryLbl,
+                              secondaryLbl,
                               !onlineMyRematch_, true, duelResultIdx_ == 0 ? 1 : 2, menuAnimSec_);
         return;
     }
@@ -14680,9 +15376,30 @@ void TcgUi::renderDuelResultOverlay(ui::Canvas& canvas, const ui::Fonts& fonts) 
     fonts.bold.draw(canvas, title, box.x + (box.w - fonts.bold.measure(title, 36)) / 2, box.y + 38, 36,
                     won ? kGold : kDanger);
 
-    if (isPracticeMatch_) {
+    if (tutorialLesson_ >= 0) {
+        const char* tutRes = (won && tutorialBoosterGrantedThisDuel_)
+                                 ? tcgText("+1 Pacote Booster S01!")
+                                 : (won && tutorialClaimFailed_
+                                        ? tcgText("Erro ao confirmar booster — tente novamente")
+                                        : (won ? tcgText("Lição concluída · Booster já resgatado")
+                                               : tcgText("Tutorial · Tente novamente!")));
+        fonts.bold.draw(canvas, tutRes, box.x + (box.w - fonts.bold.measure(tutRes, 20)) / 2, box.y + 96, 20,
+                        (won && tutorialBoosterGrantedThisDuel_) ? kGold : (tutorialClaimFailed_ ? kDanger : kEmerald));
+    } else if (isPracticeMatch_) {
         const char* prac = tcgText("Prática · 0 Gold");
         fonts.bold.draw(canvas, prac, box.x + (box.w - fonts.bold.measure(prac, 20)) / 2, box.y + 96, 20, kBorderFocus);
+    } else if (engine_.isPvpDuel()) {
+        if (duelGoldAwarded_ > 0) {
+            const std::string rew = "+" + std::to_string(duelGoldAwarded_) + tcgText(" Gold adicionado à carteira do Loft!");
+            fonts.bold.draw(canvas, rew, box.x + (box.w - fonts.bold.measure(rew, 20)) / 2, box.y + 96, 20, kEmerald);
+        } else if (!onlineMatchId_.empty() && !onlineSettleDone_) {
+            const char* pend = won ? tcgText("Confirmando +20 Gold...") : tcgText("Confirmando +5 Gold...");
+            fonts.bold.draw(canvas, pend, box.x + (box.w - fonts.bold.measure(pend, 20)) / 2, box.y + 96, 20, kGold);
+        } else if (!onlineMatchId_.empty()) {
+            const char* capLbl = onlineZeroReasonLabel();
+            fonts.bold.draw(canvas, capLbl, box.x + (box.w - fonts.bold.measure(capLbl, 19)) / 2, box.y + 96, 19,
+                            onlineSettleFailed_ ? kDanger : kBorderFocus);
+        }
     } else if (won && duelGoldAwarded_ > 0) {
         const std::string rew = "+" + std::to_string(duelGoldAwarded_) + tcgText(" Gold adicionado à carteira do Loft!");
         fonts.bold.draw(canvas, rew, box.x + (box.w - fonts.bold.measure(rew, 20)) / 2, box.y + 96, 20, kEmerald);
@@ -14698,9 +15415,12 @@ void TcgUi::renderDuelResultOverlay(ui::Canvas& canvas, const ui::Fonts& fonts) 
                        statBox.x + 24, statBox.y + 126, 17, kTextSec);
 
     drawButton(canvas, fonts, {kW / 2 - 250, 620, 230, 58},
-               engine_.isPvpDuel() ? tcgText("Lobby Online") : tcgText("Revanche"),
+               engine_.isPvpDuel() ? tcgText("Lobby Online")
+                                   : (hasPendingTutorialBooster() ? tcgText("Abrir Booster!") : tcgText("Revanche")),
                duelResultIdx_ == 0, kEmerald, false, 20);
-    drawButton(canvas, fonts, {kW / 2 + 20, 620, 230, 58}, tcgText("Menu TCG"), duelResultIdx_ == 1, kBorderFocus, false, 20);
+    drawButton(canvas, fonts, {kW / 2 + 20, 620, 230, 58},
+               tutorialLesson_ >= 0 ? tcgText("Lições") : tcgText("Menu TCG"),
+               duelResultIdx_ == 1, kBorderFocus, false, 20);
 }
 
 void TcgUi::renderDuelInspector(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec) const {

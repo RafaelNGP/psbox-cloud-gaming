@@ -11477,6 +11477,425 @@ void testKartUnconfirmedReplayRetryAndFlush() {
     CHECK(screen.map().wallet().gold == 250);
 }
 
+void testTcgWave4TutorialOnlineCapMulliganAndUx() {
+    using namespace xc::loft::tcg;
+    xc::ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    xc::ui::Canvas canvas(1920, 1080);
+
+    const auto prevLang = ui::language();
+    ui::setLanguage(ui::Language::PortugueseBR);
+
+    // 1) Scripted Guided Tutorial: off-script gentle block, exact step progression,
+    //    first-completion-only 8-card booster grant (offline + online server callback idempotency),
+    //    and all 6 lessons start/render cleanly (including On-Enter contrast & Overheal!).
+    {
+        TcgProfile prof{};
+        TcgUi tui;
+        tui.openMainMenu(prof, 100, "TutTester", 0x9101u);
+        const int basePacks = tui.profile().packsOpened;
+        auto totalCards = [](const TcgProfile& p) {
+            int sum = 0;
+            for (const auto& e : p.collection) sum += e.count;
+            return sum;
+        };
+        const int baseCards = totalCards(tui.profile());
+
+        tui.openTutorialSelectScreen();
+        CHECK(tui.screen() == TcgScreen::TutorialSelect);
+        CHECK(tui.tutorialCompletedCount() == 0);
+        tui.render(canvas, fonts, 1.0f);
+        CHECK(canvasVaried(canvas));
+
+        // Start Lesson 0 (Cost & Elements): 4 scripted steps
+        CHECK(tui.startTutorialLesson(0));
+        CHECK(tui.isTutorialMatch());
+        CHECK(tui.tutorialStepIndex() == 0);
+        CHECK(tui.tutorialStepCount() == 4);
+        CHECK(!tui.isMulliganPromptOpen()); // Scripted tutorials never prompt Mulligan
+
+        // Try an off-script move (advance phase before playing Light Energy) -> gently blocked with hint!
+        tui.handleInput(ui::NavInput{.r1 = true});
+        CHECK(tui.tutorialStepIndex() == 0);
+        CHECK(!tui.activeNotice().empty());
+
+        // Step 0: Play Light Energy (s01_099) to Free Reserve via accept on hand card 0
+        tui.handleInput(ui::NavInput{.accept = true});
+        CHECK(tui.tutorialStepIndex() == 1);
+        CHECK(tui.engine().player(0).freeEnergies.size() == 2);
+
+        // Step 1: Summon Berserker Rubro (s01_019, cost 2 = 1 Fire + 1 Light)
+        tui.handleInput(ui::NavInput{.accept = true});
+        CHECK(tui.tutorialStepIndex() == 2);
+        CHECK(tui.engine().hasAnyFriendlyCreature(0));
+
+        // Step 2: Advance Main -> Combat
+        tui.handleInput(ui::NavInput{.r1 = true});
+        CHECK(tui.tutorialStepIndex() == 3);
+        CHECK(tui.engine().stage() == TurnStage::Combat);
+
+        // Step 3: Attack Goblin (slot 0 -> enemy slot 0) -> 1200 Pierce -> Victory!
+        tui.handleInput(ui::NavInput{.accept = true}); // Select Berserker
+        tui.handleInput(ui::NavInput{.accept = true}); // Confirm attack on enemy slot 0
+        tui.fastForwardDuelAnimations();
+        CHECK(tui.engine().isGameOver());
+        CHECK(tui.engine().winner() == 0);
+        CHECK(tui.isTutorialLessonCompleted(0));
+        CHECK(tui.tutorialCompletedCount() == 1);
+        CHECK(tui.hasPendingTutorialBooster());
+        CHECK(tui.profile().packsOpened == basePacks + 1);
+        CHECK(totalCards(tui.profile()) == baseCards + 8);
+        tui.render(canvas, fonts, 2.0f);
+        CHECK(canvasVaried(canvas));
+
+        // Open pending tutorial booster directly from victory screen
+        CHECK(tui.openPendingTutorialBooster());
+        CHECK(tui.screen() == TcgScreen::BoosterShop);
+        CHECK(tui.lastBoosterPack().size() == 8);
+        CHECK(!tui.hasPendingTutorialBooster());
+
+        // Replay Lesson 0 -> completing again MUST NOT grant a second booster!
+        CHECK(tui.startTutorialLesson(0));
+        tui.handleInput(ui::NavInput{.accept = true}); // Reserve Light Energy
+        tui.handleInput(ui::NavInput{.accept = true}); // Summon Berserker
+        tui.handleInput(ui::NavInput{.r1 = true});     // Combat
+        tui.handleInput(ui::NavInput{.accept = true}); // Select attacker
+        tui.handleInput(ui::NavInput{.accept = true}); // Attack Goblin -> Win
+        tui.fastForwardDuelAnimations();
+        CHECK(tui.engine().isGameOver());
+        CHECK(!tui.hasPendingTutorialBooster());
+        CHECK(tui.profile().packsOpened == basePacks + 1);
+        CHECK(totalCards(tui.profile()) == baseCards + 8);
+
+        // Lesson 1 (Reserve & Attach Energy): Attach Fire Energy -> Canalizar Brasas (2000 ATK) -> Combat -> Direct Attack -> Victory!
+        CHECK(tui.startTutorialLesson(1));
+        CHECK(tui.tutorialStepCount() == 4);
+        tui.handleInput(ui::NavInput{.accept = true}); // Open EnergyChoice modal on Fire Energy
+        tui.handleInput(ui::NavInput{.accept = true}); // Index 0 = Attach to Creature -> SelectFriendlySlot (slot 0)
+        tui.handleInput(ui::NavInput{.accept = true}); // Confirm slot 0 (Batedor Ígneo -> 1600 ATK)
+        CHECK(tui.tutorialStepIndex() == 1);
+        CHECK(tui.engine().effectiveAtk(0, 0) == 1600);
+        tui.handleInput(ui::NavInput{.accept = true}); // Cast Canalizar Brasas -> SelectFriendlySlot (slot 0)
+        tui.handleInput(ui::NavInput{.accept = true}); // Confirm slot 0 (transfers reserve Fire -> 2000 ATK!)
+        CHECK(tui.tutorialStepIndex() == 2);
+        CHECK(tui.engine().effectiveAtk(0, 0) == 2000);
+        tui.handleInput(ui::NavInput{.r1 = true});     // Combat
+        CHECK(tui.tutorialStepIndex() == 3);
+        tui.handleInput(ui::NavInput{.accept = true}); // Select Batedor (slot 0)
+        tui.handleInput(ui::NavInput{.accept = true}); // Direct Attack (-1) -> 2000 dmg -> Victory!
+        tui.fastForwardDuelAnimations();
+        CHECK(tui.engine().isGameOver());
+        CHECK(tui.engine().winner() == 0);
+        CHECK(tui.isTutorialLessonCompleted(1));
+        CHECK(tui.hasPendingTutorialBooster());
+        CHECK(tui.openPendingTutorialBooster());
+
+        // Lesson 2 (On-Enter contrast): 1st Acolyte without energy keeps HP=3500;
+        // play Light Energy -> EndTurn -> AI passes -> 2nd Acolyte with 1 ready energy heals 3500->3800 -> Combat -> Direct Attack -> Victory!
+        CHECK(tui.startTutorialLesson(2));
+        CHECK(tui.engine().player(0).hp == 3500);
+        tui.handleInput(ui::NavInput{.accept = true}); // Step 0: Summon 1st Acolyte (no reserve!)
+        CHECK(tui.engine().player(0).hp == 3500);
+        CHECK(tui.tutorialStepIndex() == 1);
+        // Step 1: Play Light Energy to Free Reserve (EnergyChoice modal opens since Acolyte is on board!)
+        tui.handleInput(ui::NavInput{.accept = true}); // Open EnergyChoice modal
+        tui.handleInput(ui::NavInput{.right = true});  // Select "Reserva Livre" (index 1)
+        tui.handleInput(ui::NavInput{.accept = true}); // Confirm Free Reserve
+        CHECK(tui.tutorialStepIndex() == 2);
+        CHECK(tui.engine().player(0).freeEnergies.size() == 1);
+        // Step 2: End Turn (Main -> Final -> EndTurn)
+        tui.handleInput(ui::NavInput{.r1 = true});
+        tui.handleInput(ui::NavInput{.r1 = true});
+        CHECK(tui.tutorialStepIndex() == 3);
+        CHECK(tui.engine().activePlayer() == 1);
+        // Step scripted AI turn back to player
+        for (int i = 0; i < 6 && tui.engine().activePlayer() == 1; ++i) {
+            tui.update(0.60f);
+        }
+        CHECK(tui.engine().activePlayer() == 0);
+        // Step 3: Summon 2nd Acolyte with 1 ready energy -> heals +300 PV (3500 -> 3800)!
+        tui.handleInput(ui::NavInput{.accept = true});
+        CHECK(tui.engine().player(0).hp == 3800);
+        CHECK(tui.tutorialStepIndex() == 4);
+        // Step 4: Combat -> Step 5: Direct Attack with 1st Acolyte (800 ATK) -> Victory!
+        tui.handleInput(ui::NavInput{.r1 = true});
+        CHECK(tui.tutorialStepIndex() == 5);
+        tui.handleInput(ui::NavInput{.accept = true}); // Select slot 0 (1st Acolyte)
+        tui.handleInput(ui::NavInput{.accept = true}); // Direct Attack (-1) -> Victory!
+        tui.fastForwardDuelAnimations();
+        CHECK(tui.engine().isGameOver());
+        CHECK(tui.engine().winner() == 0);
+        CHECK(tui.isTutorialLessonCompleted(2));
+        CHECK(tui.hasPendingTutorialBooster());
+        CHECK(tui.openPendingTutorialBooster());
+
+        // Lesson 3 (Keywords: Shield relink + Guard blocks Stealth + Stealth bypasses regular Goblin after Guard falls!)
+        CHECK(tui.startTutorialLesson(3));
+        CHECK(tui.tutorialStepCount() == 4);
+        // Step 0: Summon Solar Valkyrie (opens SelectFreeEnergyAttach modal: pick 2 energies -> Down -> Confirm!)
+        tui.handleInput(ui::NavInput{.accept = true}); // Open Free Energy picker
+        tui.handleInput(ui::NavInput{.accept = true}); // Toggle energy #0
+        tui.handleInput(ui::NavInput{.right = true});
+        tui.handleInput(ui::NavInput{.accept = true}); // Toggle energy #1 (2 relinked -> Shield + Pierce!)
+        tui.handleInput(ui::NavInput{.down = true});   // Move focus to Confirm button
+        tui.handleInput(ui::NavInput{.accept = true}); // Confirm summon
+        CHECK(tui.tutorialStepIndex() == 1);
+        CHECK(tui.engine().player(0).creatures[2].has_value());
+        CHECK(tui.engine().player(0).creatures[2]->shieldThisTurn);
+        // Step 1: Advance to Combat
+        tui.handleInput(ui::NavInput{.r1 = true});
+        CHECK(tui.tutorialStepIndex() == 2);
+        // Guard MUST block Stealth direct attack while Escudeiro is alive!
+        CHECK(!tui.engine().canAttackDirect(0, 1));
+        // Step 2: Attack Guard Squire (slot 0 -> enemy slot 0) with Batedor Ígneo (1200 ATK kills 1200 HP Guard!)
+        tui.handleInput(ui::NavInput{.accept = true}); // Select Batedor (auto-focused on slot 0)
+        tui.handleInput(ui::NavInput{.accept = true}); // Attack enemy slot 0 (Guard Squire)
+        CHECK(tui.tutorialStepIndex() == 3);
+        // Now Guard is gone, Goblin remains in enemy slot 1, and Stealth Huntress (slot 1) CAN attack direct!
+        CHECK(tui.engine().player(1).creatures[1].has_value());
+        CHECK(tui.engine().canAttackDirect(0, 1));
+        // Step 3: Attack direct (-1) with Forest Huntress (auto-focused on slot 1) -> 1700 dmg -> Victory!
+        tui.handleInput(ui::NavInput{.accept = true}); // Select Huntress (slot 1)
+        // Cycle target to direct attack (-1) if default target is enemy slot 1
+        tui.handleInput(ui::NavInput{.left = true});
+        tui.handleInput(ui::NavInput{.accept = true}); // Direct attack -> Victory!
+        if (!tui.engine().isGameOver()) {
+            // Try opposite direction in case target cycling landed on slot 1
+            tui.handleInput(ui::NavInput{.right = true});
+            tui.handleInput(ui::NavInput{.accept = true});
+        }
+        tui.fastForwardDuelAnimations();
+        CHECK(tui.engine().isGameOver());
+        CHECK(tui.engine().winner() == 0);
+        CHECK(tui.isTutorialLessonCompleted(3));
+        CHECK(tui.hasPendingTutorialBooster());
+        CHECK(tui.openPendingTutorialBooster());
+
+        // Lesson 4 (Traps & Overheal > 4000 PV -> Turn 2 Grim Touch -> Victory!)
+        CHECK(tui.startTutorialLesson(4));
+        CHECK(tui.engine().player(0).hp == 3800);
+        tui.handleInput(ui::NavInput{.accept = true}); // Step 0: Set Escudo Divino
+        tui.handleInput(ui::NavInput{.r1 = true});     // Step 1: Main -> Final
+        tui.handleInput(ui::NavInput{.r1 = true});     // EndTurn
+        for (int i = 0; i < 6 && !tui.engine().hasPendingTrapPrompt(); ++i) {
+            tui.update(0.60f);
+        }
+        CHECK(tui.engine().hasPendingTrapPrompt());
+        tui.handleInput(ui::NavInput{.accept = true}); // Step 2: Activate Escudo Divino -> +500 PV overheal (3800 -> 4300!)
+        CHECK(tui.engine().player(0).hp == 4300);
+        CHECK(tui.tutorialStepIndex() == 3);
+        tui.render(canvas, fonts, 3.0f); // Render overheal golden PV bar
+        CHECK(canvasVaried(canvas));
+        // Step scripted AI rest of turn back to player Turn 2
+        for (int i = 0; i < 6 && tui.engine().activePlayer() == 1; ++i) {
+            tui.update(0.60f);
+        }
+        CHECK(tui.engine().activePlayer() == 0);
+        // Step 3: Cast Toque Macabro (s01_070) -> 700 direct dmg -> Victory!
+        tui.handleInput(ui::NavInput{.accept = true});
+        tui.fastForwardDuelAnimations();
+        CHECK(tui.engine().isGameOver());
+        CHECK(tui.engine().winner() == 0);
+        CHECK(tui.isTutorialLessonCompleted(4));
+        CHECK(tui.hasPendingTutorialBooster());
+        CHECK(tui.openPendingTutorialBooster());
+
+        // Verify all 6 lessons start and render cleanly
+        for (int lid = 0; lid < TcgUi::kTutorialLessonCount; ++lid) {
+            CHECK(tui.startTutorialLesson(lid));
+            CHECK(tui.tutorialStepCount() >= 4);
+            tui.render(canvas, fonts, 4.0f + static_cast<float>(lid));
+            CHECK(canvasVaried(canvas));
+        }
+
+        // Verify server-backed claimTutorialReward failure path (must NOT falsely mark completed or claim redeemed!)
+        int serverClaims = 0;
+        tui.claimTutorialReward = [&](const std::string& lessonId, bool& outAlready) {
+            ++serverClaims;
+            if (serverClaims == 1) {
+                // Simulate network / server error: already=false, empty pulls
+                outAlready = false;
+                return std::vector<TcgBoosterPull>{};
+            }
+            if (lessonId == "tut_06_equip_field" && serverClaims == 2) {
+                outAlready = false;
+                return std::vector<TcgBoosterPull>(8, TcgBoosterPull{"s01_096", TcgRarity::Common, false, false, false});
+            }
+            outAlready = true;
+            return std::vector<TcgBoosterPull>{};
+        };
+        auto playLesson5 = [&]() {
+            CHECK(tui.startTutorialLesson(5));
+            tui.handleInput(ui::NavInput{.accept = true}); // Play Field Forja dos Anões
+            tui.handleInput(ui::NavInput{.accept = true}); // Pick Equipment Lança Flamejante -> SelectFriendlySlot
+            tui.handleInput(ui::NavInput{.accept = true}); // Confirm target friendly creature slot 0
+            tui.handleInput(ui::NavInput{.r1 = true});     // Combat
+            tui.handleInput(ui::NavInput{.accept = true}); // Select attacker
+            tui.handleInput(ui::NavInput{.accept = true}); // Attack Goblin -> Win
+            tui.fastForwardDuelAnimations();
+            CHECK(tui.engine().isGameOver());
+        };
+        // Attempt 1 (server failure) -> NOT marked completed, NO booster, honest error notice
+        playLesson5();
+        CHECK(serverClaims == 1);
+        CHECK(!tui.isTutorialLessonCompleted(5));
+        CHECK(!tui.hasPendingTutorialBooster());
+        CHECK(tui.activeNotice().find("Erro") != std::string::npos);
+        tui.render(canvas, fonts, 4.8f);
+        CHECK(canvasVaried(canvas));
+
+        // Attempt 2 (server succeeds) -> marked completed, 8-card booster granted!
+        playLesson5();
+        CHECK(serverClaims == 2);
+        CHECK(tui.isTutorialLessonCompleted(5));
+        CHECK(tui.hasPendingTutorialBooster());
+        CHECK(tui.openPendingTutorialBooster());
+
+        // Attempt 3 (replay) -> server says alreadyClaimed=true -> no second booster!
+        playLesson5();
+        CHECK(serverClaims == 3);
+        CHECK(!tui.hasPendingTutorialBooster());
+
+        // Verify syncExternalProfile immediately mirrors tutorialCompletedLessons
+        TcgProfile extProf = tui.profile();
+        extProf.tutorialCompletedLessons = {"tut_01_cost", "tut_04_keywords"};
+        tui.syncExternalProfile(extProf);
+        CHECK(tui.tutorialCompletedCount() == 2);
+        CHECK(tui.isTutorialLessonCompleted(0));
+        CHECK(!tui.isTutorialLessonCompleted(1));
+        CHECK(tui.isTutorialLessonCompleted(3));
+
+        // Verify Wave 4 tutorial strings are translated in English
+        ui::setLanguage(ui::Language::English);
+        CHECK(std::string(tcgText("Passo 1/4: Baixe a Energia da Luz na Reserva Livre (custo 2 = 1 Fogo + 1 Qualquer!)."))
+                  .find("Step 1/4:") != std::string::npos);
+        CHECK(std::string(tcgText("Mulligan: troque esta mão uma vez para comprar 5 novas cartas."))
+                  .find("Mulligan: redraw") != std::string::npos);
+        ui::setLanguage(ui::Language::PortugueseBR);
+    }
+
+    // 2) Online Casual Settlement & Cap Reason Feedback (+0G vs +20G / +5G loss notice!)
+    {
+        const auto& cat = TcgCatalog::shared();
+        TcgProfile prof{};
+        cat.ensureStarterDeckGranted(prof);
+        TcgUi tui;
+        tui.openMainMenu(prof, 100, "CapTester", 0x9202u);
+        tui.setOnlinePvpEnabled(true);
+
+        // Case A: Winner hits pair_cap -> rewardGold=0, rewardCapReason="pair_cap"
+        tui.onlinePvpAsyncRequest = [](json::Value req, std::function<void(json::Value)> onReply) {
+            if (req["op"].str() == "settle") {
+                auto rep = json::Value::object();
+                rep.set("settled", true);
+                rep.set("rewardGold", 0);
+                rep.set("rawRewardGold", 20);
+                rep.set("rewardCapReason", "pair_cap");
+                onReply(std::move(rep));
+            }
+        };
+        CHECK(tui.startOnlinePvpDuel(prof.decks[0], prof.decks[0], "CapTester", "Rival", 0x9202u, 0, "m_pair_cap", ""));
+        tui.engine().concede(1); // Local seat 0 wins
+        tui.update(0.10f);
+        CHECK(tui.isOnlineSettleDone());
+        CHECK(!tui.isOnlineSettleFailed());
+        CHECK(tui.duelGoldAwarded() == 0);
+        CHECK(tui.onlineRewardCapReason() == "pair_cap");
+        CHECK(tui.activeNotice().find("limite de 2") != std::string::npos);
+        tui.render(canvas, fonts, 5.0f);
+        CHECK(canvasVaried(canvas));
+
+        // Case B: Loser receives +5G consolation -> notice MUST NOT say "Vitória"!
+        tui.onlinePvpAsyncRequest = [](json::Value req, std::function<void(json::Value)> onReply) {
+            if (req["op"].str() == "settle") {
+                auto rep = json::Value::object();
+                rep.set("settled", true);
+                rep.set("rewardGold", 5);
+                rep.set("rawRewardGold", 5);
+                rep.set("rewardCapReason", "");
+                onReply(std::move(rep));
+            }
+        };
+        CHECK(tui.startOnlinePvpDuel(prof.decks[0], prof.decks[0], "CapTester", "Rival", 0x9203u, 0, "m_loss_5g", ""));
+        tui.engine().concede(0); // Local seat 0 loses
+        tui.update(0.10f);
+        CHECK(tui.isOnlineSettleDone());
+        CHECK(tui.duelGoldAwarded() == 5);
+        CHECK(tui.activeNotice().find("Vitória") == std::string::npos);
+        CHECK(tui.activeNotice().find("+5") != std::string::npos);
+        tui.render(canvas, fonts, 5.5f);
+        CHECK(canvasVaried(canvas));
+
+        // Online Lobby deck cost curve preview renders cleanly
+        tui.openOnlineLobbyScreen();
+        tui.render(canvas, fonts, 6.0f);
+        CHECK(canvasVaried(canvas));
+    }
+
+    // 3) Verified AI Mulligan gating + AI Order II creature-before-field + Auto-Pass toggle + Daily Wheel 8-card label
+    {
+        const auto& cat = TcgCatalog::shared();
+        TcgProfile prof{};
+        cat.ensureStarterDeckGranted(prof);
+        TcgUi tui;
+        tui.openMainMenu(prof, 100, "RulesTester", 0x9303u);
+
+        // Verified duel with old server (verifiedMulliganEnabled=false): no Mulligan prompt
+        tui.beginVerifiedDuel = [](TcgAiTier, const TcgDeck&) -> uint32_t { return 4u; };
+        json::Value recordedMoves;
+        tui.finishVerifiedDuel = [&](const json::Value& moves) -> int {
+            recordedMoves = moves;
+            return 1;
+        };
+        tui.setVerifiedMulliganEnabled(false);
+        CHECK(tui.startDuelNow(TcgAiTier::Apprentice, 4u));
+        CHECK(!tui.isMulliganPromptOpen());
+
+        // Verified duel with new server (verifiedMulliganEnabled=true): Mulligan opens & records DuelMove::Mulligan (14)!
+        tui.setVerifiedMulliganEnabled(true);
+        CHECK(tui.startDuelNow(TcgAiTier::Apprentice, 4u));
+        if (!tui.engine().hasTurnOneSummonableCreature(0)) {
+            CHECK(tui.isMulliganPromptOpen());
+            tui.handleInput(ui::NavInput{.accept = true});
+            CHECK(!tui.isMulliganPromptOpen());
+            tui.engine().concede(0);
+            tui.update(0.10f);
+            CHECK(recordedMoves.isArray() && !recordedMoves.items().empty());
+            CHECK(recordedMoves.items()[0].items()[0].asInt(-1) == static_cast<int>(DuelMove::Mulligan));
+        }
+
+        // Auto-Pass toggle
+        tui.setAutoPassEnabled(false);
+        CHECK(!tui.isAutoPassEnabled());
+        CHECK(!tui.isAutoPassPrimed());
+        tui.setAutoPassEnabled(true);
+        CHECK(tui.isAutoPassEnabled());
+
+        // AI Order II creature-before-field fix: empty AI board + affordable Field + affordable Creature -> summons Creature FIRST!
+        TcgEngine aiEng;
+        CHECK(aiEng.startDuel(cat, prof.decks[0], prof.decks[0], "P", TcgAiTier::Knight, 0x9304u));
+        CHECK(aiEng.endTurn(0));
+        auto& aiP = aiEng.playerMut(1);
+        for (auto& sl : aiP.creatures) sl.reset();
+        aiP.fieldCard.reset();
+        aiP.hand.clear();
+        aiP.freeEnergies.clear();
+        aiEng.conjureFreeEnergy(1, TcgElement::Fire, 2);
+        aiEng.injectCardToHandForTest(1, "s01_086"); // Forja dos Anões (Field, cost 2 Fire)
+        aiEng.injectCardToHandForTest(1, "s01_019"); // Berserker Rubro (Creature, cost 2 Fire)
+        CHECK(aiEng.stepAiAction());
+        CHECK(aiEng.hasAnyFriendlyCreature(1)); // Must summon creature instead of blowing reserve on Field!
+        CHECK(!aiP.fieldCard.has_value());
+
+        // Verify Daily Wheel / Booster item description updated to 8 cards
+        const auto* boosterSpec = xc::loft::findFurnitureSpec("tcg_booster_pack");
+        CHECK(boosterSpec != nullptr);
+        CHECK(std::string(boosterSpec->description).find("8 cartas") != std::string::npos);
+    }
+
+    ui::setLanguage(prevLang);
+}
+
 void runLoftTests() {
     testCardGameLocalization();
     testPokerEconomyStakesAndDualScreen();
@@ -11535,6 +11954,7 @@ void runLoftTests() {
     testTcgDynamicOpponentsAndUiGallery();
     testTcgWeeklyShowcaseAndParity();
     testTcgDynamicFieldBackgroundRendering();
+    testTcgWave4TutorialOnlineCapMulliganAndUx();
     ui::setLanguage(previousLanguage);
     testLoftProportionsCollidersCurtainsRugsAndNeon();
     testDynamicInputPromptsAndKartAlignment();

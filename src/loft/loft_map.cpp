@@ -370,7 +370,7 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
         },
         FurnitureSpec{
             "tcg_booster_pack", "Pacote de Booster TCG",
-            "Pacote selado Set #01 com 5 cartas de PSBox TCG. Use no Inventário para abrir!",
+            "Pacote selado Set #01 com 8 cartas de PSBox TCG. Use no Inventário para abrir!",
             1, 1, PlacementType::Floor, false, false, false, false, false, false, 0,
             Currency::Gold, 0,
             LightEmitterSpec{},
@@ -2911,6 +2911,18 @@ bool LoftMap::loadFromJson(const std::string& jsonString) {
         next.tcgProfile_.wins = std::max(0, static_cast<int>(tp["wins"].asInt(0)));
         next.tcgProfile_.losses = std::max(0, static_cast<int>(tp["losses"].asInt(0)));
         next.tcgProfile_.packsOpened = std::max(0, static_cast<int>(tp["packsOpened"].asInt(0)));
+        next.tcgProfile_.tutorialCompletedLessons.clear();
+        if (tp["tutorialCompletedLessons"].isArray()) {
+            for (const auto& lv : tp["tutorialCompletedLessons"].items()) {
+                const std::string lid = lv.str();
+                if (!lid.empty() &&
+                    std::find(next.tcgProfile_.tutorialCompletedLessons.begin(),
+                              next.tcgProfile_.tutorialCompletedLessons.end(), lid) ==
+                        next.tcgProfile_.tutorialCompletedLessons.end()) {
+                    next.tcgProfile_.tutorialCompletedLessons.push_back(lid);
+                }
+            }
+        }
         next.tcgProfile_.cardStats.clear();
         if (tp["cardStats"].isArray()) {
             for (const auto& sv : tp["cardStats"].items()) {
@@ -3209,6 +3221,13 @@ std::string LoftMap::saveToJson() const {
     tcgVal.set("wins", tcgProfile_.wins);
     tcgVal.set("losses", tcgProfile_.losses);
     tcgVal.set("packsOpened", tcgProfile_.packsOpened);
+    if (!tcgProfile_.tutorialCompletedLessons.empty()) {
+        json::Value tutArr = json::Value::array();
+        for (const auto& lid : tcgProfile_.tutorialCompletedLessons) {
+            if (!lid.empty()) tutArr.push(lid);
+        }
+        tcgVal.set("tutorialCompletedLessons", std::move(tutArr));
+    }
     if (!tcgProfile_.cardStats.empty()) {
         json::Value csArr = json::Value::array();
         for (const auto& [cid, st] : tcgProfile_.cardStats) {

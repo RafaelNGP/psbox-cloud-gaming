@@ -3176,8 +3176,20 @@ bool TcgEngine::stepAiAction() {
         }
     }
 
-    // 3. Play Field card if affordable and none active yet
-    if (!ai.fieldCard.has_value()) {
+    // 3. Play Field card if affordable and none active yet — EXCEPT when the AI has an empty
+    //    creature board and an affordable creature in hand (develop board first so Order II/IV
+    //    duelists like Lyra/Aurelia don't pass multiple turns empty-boarded after playing a Field).
+    bool deferFieldForCreature = false;
+    if (!ai.fieldCard.has_value() && !hasAnyFriendlyCreature(1) && findFirstEmptyCreatureSlot(1) >= 0) {
+        for (int i = 0; i < static_cast<int>(ai.hand.size()); ++i) {
+            const TcgCardDef* d = catalog_->findCard(ai.hand[static_cast<size_t>(i)].cardId);
+            if (d && d->kind == TcgCardKind::Creature && canPlayCardFromHand(1, i)) {
+                deferFieldForCreature = true;
+                break;
+            }
+        }
+    }
+    if (!ai.fieldCard.has_value() && !deferFieldForCreature) {
         for (int i = 0; i < static_cast<int>(ai.hand.size()); ++i) {
             const TcgCardDef* d = catalog_->findCard(ai.hand[static_cast<size_t>(i)].cardId);
             if (d && d->kind == TcgCardKind::Field && canPlayCardFromHand(1, i)) {
@@ -3199,6 +3211,16 @@ bool TcgEngine::stepAiAction() {
         }
         if (bestIdx >= 0) {
             return summonCreature(1, bestIdx);
+        }
+    }
+
+    // 4b. Play deferred Field card if still affordable after developing a creature
+    if (!ai.fieldCard.has_value() && deferFieldForCreature) {
+        for (int i = 0; i < static_cast<int>(ai.hand.size()); ++i) {
+            const TcgCardDef* d = catalog_->findCard(ai.hand[static_cast<size_t>(i)].cardId);
+            if (d && d->kind == TcgCardKind::Field && canPlayCardFromHand(1, i)) {
+                return playFieldCard(1, i);
+            }
         }
     }
 
@@ -3369,6 +3391,7 @@ bool executeDuelMove(TcgEngine& engine, DuelMove move, int first, int second, in
         case DuelMove::Trap: return engine.setTrap(0, first, second);
         case DuelMove::Ability: return engine.activateCreatureAbility(0, first);
         case DuelMove::Attack: return engine.declareAttack(0, first, second);
+        case DuelMove::Mulligan: return engine.mulliganOpeningHand(0);
         default: return false;
     }
 }

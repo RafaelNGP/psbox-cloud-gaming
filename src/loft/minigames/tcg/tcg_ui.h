@@ -62,7 +62,10 @@ public:
     void openSupportOnly(int currentGold, const std::string& playerName);
     bool isSupportOnly() const { return supportOnly_; }
 
-    void syncExternalProfile(const TcgProfile& profile) { profile_ = profile; }
+    void syncExternalProfile(const TcgProfile& profile) {
+        profile_ = profile;
+        syncTutorialCompletedFromProfile();
+    }
     void syncExternalGold(int currentGold) {
         gold_ = currentGold;
     }
@@ -149,6 +152,20 @@ public:
     void openTutorialSelectScreen();
     bool startTutorialLesson(int lessonIdx);
     bool isTutorialMatch() const { return tutorialLesson_ >= 0; }
+    static constexpr int kTutorialLessonCount = 6;
+    static const char* tutorialLessonId(int lessonIdx);
+    bool isTutorialLessonCompleted(int lessonIdx) const;
+    int tutorialCompletedCount() const;
+    int tutorialStepIndex() const { return tutorialStepIdx_; }
+    int tutorialStepCount() const { return static_cast<int>(tutorialSteps_.size()); }
+    bool hasPendingTutorialBooster() const { return !pendingTutorialBoosterPulls_.empty(); }
+    bool openPendingTutorialBooster();
+    void setVerifiedMulliganEnabled(bool enabled) { verifiedMulliganEnabled_ = enabled; }
+    void setAutoPassEnabled(bool enabled) { autoPassEnabled_ = enabled; }
+    bool isAutoPassEnabled() const { return autoPassEnabled_; }
+    const std::string& onlineRewardCapReason() const { return onlineRewardCapReason_; }
+    bool isOnlineSettleDone() const { return onlineSettleDone_; }
+    bool isOnlineSettleFailed() const { return onlineSettleFailed_; }
     // Practice Mode (0 Gold): choose any of the 12 duelists freely without Gold settlement
     bool startDuelAgainstOpponent(int opponentIdx, uint32_t seed = 0);
     // Ranked AI Duel (Valendo Gold): opponent deterministically drawn from (tier, seed)
@@ -220,6 +237,7 @@ public:
     std::function<uint32_t(TcgAiTier, const TcgDeck&)> beginVerifiedDuel;
     std::function<int(const json::Value&)> finishVerifiedDuel;
     std::function<void()> onFirstHumanDuelAction;
+    std::function<std::vector<TcgBoosterPull>(const std::string& lessonId, bool& outAlreadyClaimed)> claimTutorialReward;
     std::function<void(json::Value payload, std::function<void(json::Value)> onReply)> onlinePvpAsyncRequest;
     std::function<void(const std::string&)> copyToClipboard;
 
@@ -735,10 +753,54 @@ private:
     uint32_t freeEnergyAttachMask_ = 0;
     int freeEnergyAttachMax_ = 2;
     int freeEnergyPickerFocus_ = 0;
-    int tutorialLesson_ = -1;      // -1 = normal duel, 0..3 = guided tutorial lesson
-    int tutorialFocusIdx_ = 0;     // 0..3 = lesson card, 4 = back
+    enum class TutorialExpectedAction : uint8_t {
+        Any = 0,
+        PlayEnergyReserve = 1,
+        PlayEnergyAttach = 2,
+        SummonCard = 3,
+        PlaySpell = 4,
+        PlayField = 5,
+        EquipCard = 6,
+        SetTrap = 7,
+        RespondTrapActivate = 8,
+        AttackTarget = 9,
+        AdvanceToCombat = 10,
+        EndTurn = 11
+    };
+
+    struct TutorialStep {
+        TutorialExpectedAction action = TutorialExpectedAction::Any;
+        std::string cardId;
+        int slot = -1;
+        int targetSlot = -2;
+        const char* instruction = "";
+        const char* wrongMoveHint = "";
+    };
+
+    bool checkTutorialMoveAllowed(DuelMove move, int first, int second, int third);
+    void advanceTutorialAfterMove(DuelMove move, int first, int second, int third);
+    bool stepTutorialAiAction();
+    void syncTutorialCompletedFromProfile();
+    void markTutorialLessonCompletedLocal(int lessonIdx);
+    int tutorialExpectedHandIndex() const;
+    bool isTutorialExpectedAttacker(int slot) const;
+    bool isTutorialExpectedAttackTarget(int targetSlot) const;
+    bool isTutorialExpectedFriendlyTarget(int slot) const;
+    bool isTutorialExpectedPhaseAction() const;
+
+    int tutorialLesson_ = -1;      // -1 = normal duel, 0..5 = scripted guided tutorial lesson
+    int tutorialFocusIdx_ = 0;     // 0..5 = lesson card, 6 = back
     int tutorialHoverIdx_ = -1;
-    std::array<bool, 4> tutorialCompleted_{false, false, false, false};
+    std::array<bool, 6> tutorialCompleted_{false, false, false, false, false, false};
+    std::vector<TutorialStep> tutorialSteps_;
+    int tutorialStepIdx_ = 0;
+    int tutorialAiStepIdx_ = 0;
+    bool tutorialBoosterGrantedThisDuel_ = false;
+    bool tutorialBoosterAlreadyClaimed_ = false;
+    bool tutorialClaimFailed_ = false;
+    std::vector<TcgBoosterPull> pendingTutorialBoosterPulls_;
+    bool verifiedMulliganEnabled_ = false;
+    bool autoPassEnabled_ = true;
     bool touchHoldActive_ = false;
     bool touchHoldTriggered_ = false;
     float touchHoldSec_ = 0.0f;
@@ -808,6 +870,8 @@ private:
     std::vector<OnlinePendingNetAction> onlinePendingOutbox_;
     bool onlineSettleSent_ = false;
     bool onlineSettleDone_ = false;
+    bool onlineSettleFailed_ = false;
+    std::string onlineRewardCapReason_;
     int onlineSettleRetries_ = 0;
     float onlineSettleRetryTimer_ = 0.0f;
 };

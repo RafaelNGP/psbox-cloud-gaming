@@ -340,20 +340,22 @@ json::Value sendEdit(json::Value edit) {
     const bool kart = edit.has("kart");
     const bool tcg = edit.has("tcg");
     const bool tcgOnline = edit.has("tcgOnline");
+    const bool tcgTutorialClaim = edit.has("tcgTutorialClaim");
     if (refreshMe) {
         edit = json::Value{};
-    } else if (stripeOrder || giftConsumable || uno || poker || pokerWallet || pokerStakes || giftClaim || kart || tcg || tcgOnline) {
-        edit = json::Value(edit[stripeOrder     ? "stripeOrder"
-                                : giftConsumable ? "giftConsumable"
-                                : uno           ? "uno"
-                                : poker         ? "poker"
-                                : pokerWallet   ? "pokerWallet"
-                                : pokerStakes   ? "pokerStakes"
-                                : giftClaim     ? "giftClaim"
-                                : kart          ? "kart"
-                                : tcg           ? "tcg"
-                                                : "tcgOnline"]);
-        if ((giftConsumable || uno || poker || pokerWallet || pokerStakes || giftClaim || kart || tcg) && !edit.has("match") && !edit.has("request_id")) {
+    } else if (stripeOrder || giftConsumable || uno || poker || pokerWallet || pokerStakes || giftClaim || kart || tcg || tcgOnline || tcgTutorialClaim) {
+        edit = json::Value(edit[stripeOrder       ? "stripeOrder"
+                                : giftConsumable  ? "giftConsumable"
+                                : uno             ? "uno"
+                                : poker           ? "poker"
+                                : pokerWallet     ? "pokerWallet"
+                                : pokerStakes     ? "pokerStakes"
+                                : giftClaim       ? "giftClaim"
+                                : kart            ? "kart"
+                                : tcg             ? "tcg"
+                                : tcgTutorialClaim ? "tcgTutorialClaim"
+                                                  : "tcgOnline"]);
+        if ((giftConsumable || uno || poker || pokerWallet || pokerStakes || giftClaim || kart || tcg || tcgTutorialClaim) && !edit.has("match") && !edit.has("request_id")) {
             edit.set("request_id", id);
         }
     } else {
@@ -376,6 +378,7 @@ json::Value sendEdit(json::Value edit) {
                    : giftClaim     ? "/v1/gifts/claim"
                    : kart          ? "/v1/kart"
                    : tcg           ? "/v1/tcg"
+                   : tcgTutorialClaim ? "/v1/tcg/tutorial/claim"
                    : tcgOnline     ? "/v1/tcg/online"
                                    : "/v1/edit");
     const std::string plat = effectiveLoftPlatformHeader(meta);
@@ -387,15 +390,16 @@ json::Value sendEdit(json::Value edit) {
     configureTransport(request);
     const bool kartFinish = kart && edit.has("replay");
     const bool tcgFinish = tcg && edit.has("moves");
-    request.timeoutMs = kartFinish ? 15000 : ((checkout || tcgFinish) ? 10000 : 2500);
+    const bool tcgOnlineSettle = tcgOnline && edit["op"].str() == "settle";
+    request.timeoutMs = kartFinish ? 15000 : ((checkout || tcgFinish || tcgOnlineSettle || tcgTutorialClaim) ? 10000 : 2500);
     request.body = refreshMe ? std::string() : edit.dump();
 
     auto reply = net::perform(request);
     // Starting a cup replaces the account's unfinished cup. Repeating a
-    // settlement is safe because the server credits the same match only once.
+    // settlement or tutorial claim is safe because the server credits once.
     if ((!kart && !tcgOnline && !reply.status) ||
-        (tcgOnline && edit["op"].str() == "settle" && !reply.status) ||
-        ((kartFinish || tcgFinish) && (!reply.status || reply.status == 502 || reply.status == 503 || reply.status == 504))) {
+        ((kartFinish || tcgFinish || tcgOnlineSettle || tcgTutorialClaim) &&
+         (!reply.status || reply.status == 502 || reply.status == 503 || reply.status == 504))) {
         reply = net::perform(request);
     }
     if (reply.status == 401) {

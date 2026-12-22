@@ -250,6 +250,7 @@ struct TcgProfile {
     std::vector<TcgCollectionEntry> collection;
     std::map<std::string, TcgCardPerfStats> cardStats;
     std::vector<TcgDeck> decks;
+    std::vector<std::string> tutorialCompletedLessons;
 };
 
 struct TcgBalanceConfig {
