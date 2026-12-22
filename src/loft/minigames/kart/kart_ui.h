@@ -26,6 +26,22 @@ enum class KartScreen : uint8_t {
     Podium = 3         // Championship Finale Visual Podium Ceremony ONLY (after Race 4/4!)
 };
 
+struct KartSavedCup {
+    uint32_t seed = 0;
+    KartDifficulty difficulty = KartDifficulty::Cc100;
+    int completedRaceIndex = -1; // 0, 1, or 2 (next race is completedRaceIndex + 2 of 4)
+    int playerCupPoints = 0;
+    int playerCupRank = 1;
+    float introSeconds = 3.6f;
+    std::string replay;          // "v8:..." exact RLE input stream through end of completedRaceIndex
+    std::string matchId;         // Online server kartMatch id (empty if offline)
+    int64_t startedAtSec = 0;    // Wall-clock epoch seconds when match started
+    float elapsedSec = 0.0f;     // Accumulated elapsed seconds
+    bool engaged = false;        // Whether server engage was already sent
+    bool online = false;         // Started with online verified rewards
+    bool expired = false;        // True if 2h online server window expired (resumes offline-only)
+};
+
 class KartUi {
 public:
     KartUi() = default;
@@ -47,9 +63,16 @@ public:
                       float introSeconds = 3.6f);
 
     void startChampionship(float introSeconds = 3.6f);
+    void setSavedCup(std::optional<KartSavedCup> saved);
+    bool hasSavedCup() const { return savedCup_.has_value(); }
+    const std::optional<KartSavedCup>& savedCup() const { return savedCup_; }
+    bool resumeSavedCup();
     std::function<uint32_t(KartDifficulty)> beginVerifiedCup;
     std::function<bool()> canStartCup;
     std::function<void()> onFirstCupInput;
+    std::function<void(const KartSavedCup&)> onSaveCupProgress;
+    std::function<void()> onClearCupProgress;
+    std::function<void(const KartSavedCup&)> onResumeCup;
     void setOnlineRewards(bool enabled) { onlineRewards_ = enabled; }
     void setVerifiedReward(int reward) { verifiedReward_ = reward; rewardPending_ = false; }
     void setRewardPending(bool pending) { rewardPending_ = pending; }
@@ -96,15 +119,21 @@ private:
         unsigned repeats;
     };
     void recordReplay(int micros, int steering = 0, unsigned flags = 0);
+    static bool parseReplayRuns(const std::string& data, std::vector<ReplayRun>& outRuns);
     void notifyCupInputIfNeeded(const KartInput& input);
     bool advanceCupRace();
+    int menuItemCount() const { return savedCup_.has_value() ? 6 : 5; }
+    void activateMainMenuRow(int rowIdx);
     bool recordingCup_ = false;
     bool cupEngaged_ = false;
     bool replayOverflow_ = false;
     bool onlineRewards_ = false;
+    bool resumedCupOffline_ = false;
+    float cupIntroSeconds_ = 3.6f;
     int verifiedReward_ = 0;
     bool rewardPending_ = false;
     std::vector<ReplayRun> replayRuns_;
+    std::optional<KartSavedCup> savedCup_;
 
     void startMenuRace();
     void updateSkidMarks(float dt);

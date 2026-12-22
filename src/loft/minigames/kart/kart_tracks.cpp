@@ -112,7 +112,7 @@ const char* trackName(TrackId id) {
 
 const char* trackSubtitle(TrackId id) {
     switch (id) {
-        case TrackId::CircuitoPsbox:  return "Copa 1/4 • Estadio Classico";
+        case TrackId::CircuitoPsbox:  return "Copa 1/4 • Estádio Clássico";
         case TrackId::PraiaDoSol:     return "Copa 2/4 • Palmeiras, Mar e Rampa";
         case TrackId::ValeDoPorDoSol: return "Copa 3/4 • Curvas Fechadas & Drift";
         case TrackId::CircuitoNeon:   return "Copa 4/4 • Circuito Longo (Alta Vel.)";

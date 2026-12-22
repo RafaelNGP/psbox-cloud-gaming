@@ -23,7 +23,7 @@ enum class TrackId : uint8_t {
     CircuitoNeon = 3
 };
 
-enum class KartRules : uint8_t { Original, Coastal, Desert, EqualPace, NeonTunnel, TwinTunnels, NeonItems };
+enum class KartRules : uint8_t { Original, Coastal, Desert, EqualPace, NeonTunnel, TwinTunnels, NeonItems, Balanced50cc };
 
 struct TrackRamp {
     float startT;
@@ -183,6 +183,6 @@ struct BakedTrackMap {
 const char* trackName(TrackId id);
 const char* trackSubtitle(TrackId id);
 TrackTheme trackTheme(TrackId id);
-BakedTrackMap bakeTrack(TrackId id, KartRules rules = KartRules::NeonItems);
+BakedTrackMap bakeTrack(TrackId id, KartRules rules = KartRules::Balanced50cc);
 
 } // namespace xc::loft::kart

@@ -210,11 +210,30 @@ ui::Rect kartViewportRect(int cw, int ch, bool compact43 = false) {
     return {0, 0, cw, ch};
 }
 
+constexpr KartMenuMode kResumeMenuMode = {
+    "Continuar Copa", {
+        "..##........",
+        "..####......",
+        "..######....",
+        "..########..",
+        "..##########",
+        "..##########",
+        "..##########",
+        "..########..",
+        "..######....",
+        "..####......",
+        "..##........",
+        "............"}};
+
 // The menu is drawn and hit-tested in the Loft's 1920 x 1080 logical space.
 struct KartMenuLayout {
     ui::Rect box;
+    bool hasResume = false;
 
     ui::Rect mode(int index) const {
+        if (hasResume) {
+            return {box.x + 104, box.y + 292 + index * 77, 560, 68};
+        }
         return {box.x + 104, box.y + 306 + index * 89, 540, 78};
     }
     ui::Rect difficulty(int index) const {
@@ -644,6 +663,7 @@ void KartUi::openMainMenu(const AvatarConfig& playerAvatar,
 // Start in mid-race. Advance the same simulation a spectator will keep watching.
 void KartUi::startMenuRace() {
     screen_ = KartScreen::MainMenu;
+    menuFocusIdx_ = 0;
     const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
     KartRaceConfig config;
     config.seed = baseSeed_ ^ static_cast<uint32_t>(ticks) ^ (++menuRaceSerial_ * 0x9e3779b9u);
@@ -737,7 +757,7 @@ void KartUi::recordReplay(int micros, int steering, unsigned flags) {
 
 std::string KartUi::serializedReplay() const {
     if (replayOverflow_ || replayRuns_.empty()) return {};
-    std::string output = "v7:";
+    std::string output = "v8:";
     output.reserve(output.size() + replayRuns_.size() * 12);
     constexpr char hex[] = "0123456789abcdef";
     const auto append = [&](unsigned value, int digits) {
@@ -750,6 +770,201 @@ std::string KartUi::serializedReplay() const {
         append(run.repeats, 4);
     }
     return output;
+}
+
+bool KartUi::parseReplayRuns(const std::string& data, std::vector<ReplayRun>& outRuns) {
+    outRuns.clear();
+    if (data.size() < 15 || data.compare(0, 3, "v8:") != 0) return false;
+    const size_t hexLen = data.size() - 3;
+    if ((hexLen % 12) != 0) return false;
+    const size_t runCount = hexLen / 12;
+    if (runCount == 0 || runCount > kMaxReplayRuns) return false;
+    auto hexNib = [](char ch) -> int {
+        if (ch >= '0' && ch <= '9') return ch - '0';
+        if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
+        if (ch >= 'A' && ch <= 'F') return 10 + (ch - 'A');
+        return -1;
+    };
+    auto readHex = [&](size_t pos, int digits, unsigned& val) -> bool {
+        unsigned acc = 0;
+        for (int i = 0; i < digits; ++i) {
+            const int n = hexNib(data[pos + static_cast<size_t>(i)]);
+            if (n < 0) return false;
+            acc = (acc << 4) | static_cast<unsigned>(n);
+        }
+        val = acc;
+        return true;
+    };
+    outRuns.reserve(runCount);
+    unsigned totalFrames = 0;
+    for (size_t i = 0; i < runCount; ++i) {
+        const size_t off = 3 + i * 12;
+        unsigned rawMicros = 0, rawSteer = 0, flags = 0, repeats = 0;
+        if (!readHex(off, 4, rawMicros) || !readHex(off + 4, 2, rawSteer) ||
+            !readHex(off + 6, 2, flags) || !readHex(off + 8, 4, repeats)) {
+            outRuns.clear();
+            return false;
+        }
+        const int micros = static_cast<int>(rawMicros) - 1;
+        const int steering = static_cast<int>(static_cast<int8_t>(rawSteer & 0xFFu));
+        if (micros < -1 || micros > 50000 || steering < -127 || steering > 127 ||
+            flags > 15u || repeats < 1u || repeats > 65535u) {
+            outRuns.clear();
+            return false;
+        }
+        if (micros <= 0) {
+            if (repeats != 1u || steering != 0 || flags != 0u) {
+                outRuns.clear();
+                return false;
+            }
+        } else {
+            totalFrames += repeats;
+            if (totalFrames > 150000u) {
+                outRuns.clear();
+                return false;
+            }
+        }
+        outRuns.push_back({micros, steering, flags, repeats});
+    }
+    return true;
+}
+
+void KartUi::setSavedCup(std::optional<KartSavedCup> saved) {
+    if (saved) {
+        std::vector<ReplayRun> check;
+        if (saved->seed == 0 || saved->completedRaceIndex < 0 ||
+            saved->completedRaceIndex >= kCupTrackCount - 1 ||
+            !parseReplayRuns(saved->replay, check)) {
+            saved.reset();
+        }
+    }
+    savedCup_ = std::move(saved);
+    if (menuFocusIdx_ >= menuItemCount()) menuFocusIdx_ = 0;
+}
+
+bool KartUi::resumeSavedCup() {
+    if (!savedCup_) return false;
+    if (canStartCup && !canStartCup()) return false;
+    const KartSavedCup saved = *savedCup_;
+
+    std::vector<ReplayRun> runs;
+    if (!parseReplayRuns(saved.replay, runs)) {
+        savedCup_.reset();
+        if (onClearCupProgress) onClearCupProgress();
+        menuNotice_ = loftText("Copa salva incompatível ou corrompida.");
+        menuNoticeTimer_ = 3.2f;
+        return false;
+    }
+
+    // Reconstruct exact deterministic championship state from recorded runs so final replay
+    // remains 100% bit-identical to services/loft/truenas/replay.cpp!
+    KartEngine rebuilt(0x50534258u, engine_.rules());
+    rebuilt.startChampionship(playerAvatar_, playerName_, playerKartStyle_, saved.seed, 3,
+                              saved.difficulty, std::max(0.0f, saved.introSeconds));
+    bool ok = true;
+    for (const auto& run : runs) {
+        if (rebuilt.isCupComplete()) {
+            ok = false;
+            break;
+        }
+        if (run.micros <= 0) {
+            if (run.micros == -1) {
+                if (!rebuilt.isIntro()) { ok = false; break; }
+                rebuilt.skipIntro();
+            } else if (!rebuilt.advanceToNextCupRace()) {
+                ok = false;
+                break;
+            }
+            continue;
+        }
+        KartInput in{run.steering / 127.0f, (run.flags & 1u) != 0u, (run.flags & 2u) != 0u,
+                     (run.flags & 4u) != 0u, (run.flags & 8u) != 0u};
+        for (unsigned tick = 0; tick < run.repeats; ++tick) {
+            if (rebuilt.isFinished()) { ok = false; break; }
+            rebuilt.step(run.micros / 1000000.0f, in);
+        }
+        if (!ok) break;
+    }
+    if (!ok || !rebuilt.isCupMode() || !rebuilt.isFinished() || rebuilt.isCupComplete() ||
+        rebuilt.cupRaceIndex() != saved.completedRaceIndex) {
+        savedCup_.reset();
+        if (onClearCupProgress) onClearCupProgress();
+        menuNotice_ = loftText("Não foi possível retomar a copa salva.");
+        menuNoticeTimer_ = 3.2f;
+        return false;
+    }
+
+    engine_ = std::move(rebuilt);
+    selectedDifficulty_ = saved.difficulty;
+    cupIntroSeconds_ = std::max(0.0f, saved.introSeconds);
+    resumedCupOffline_ = saved.expired || !saved.online;
+    recordingCup_ = true;
+    cupEngaged_ = saved.engaged;
+    replayOverflow_ = false;
+    replayRuns_ = std::move(runs);
+    verifiedReward_ = 0;
+    rewardPending_ = false;
+
+    if (!advanceCupRace()) {
+        savedCup_.reset();
+        if (onClearCupProgress) onClearCupProgress();
+        return false;
+    }
+
+    started_ = true;
+    screen_ = KartScreen::Racing;
+    paused_ = false;
+    garageOpen_ = false;
+    exitRequested_ = false;
+    pauseFocusBtn_ = 0;
+    standingsFocusBtn_ = 0;
+    standingsAnimSec_ = 0.0f;
+    podiumFocusBtn_ = 0;
+    camHeading_ = engine_.playerKart().heading;
+    camHeadingInit_ = true;
+    postFinishLockSec_ = 0.0f;
+    podiumTransSec_ = 0.0f;
+    podiumAnimSec_ = 0.0f;
+    goBannerTimer_ = 0.0f;
+    rouletteTimer_ = 0.0f;
+    physicsAccumSec_ = 0.0f;
+    lastCompletedLaps_ = 0;
+    lapStartSec_ = 0.0f;
+    bestLapSec_ = 0.0f;
+    pendingInput_ = KartInput{};
+    skidMarks_.clear();
+    prevSkidValid_.fill(false);
+    skidEmitAccum_ = 0.0f;
+    mode7Fb_.assign(static_cast<size_t>(kIntW * kIntH), 0xFF000000u);
+    rebuildAllKartCaches();
+
+    if (onResumeCup) onResumeCup(saved);
+    XC_LOGI("Kart cup resumed: class=%s nextRace=%d/4 online=%d expired=%d runs=%zu",
+            difficultyLabel(saved.difficulty), engine_.cupRaceIndex() + 1,
+            saved.online ? 1 : 0, saved.expired ? 1 : 0, replayRuns_.size());
+    return true;
+}
+
+void KartUi::activateMainMenuRow(int rowIdx) {
+    const int offset = savedCup_.has_value() ? 1 : 0;
+    if (savedCup_.has_value() && rowIdx == 0) {
+        resumeSavedCup();
+        return;
+    }
+    const int baseIdx = rowIdx - offset;
+    if (baseIdx == 0) {
+        startChampionship();
+    } else if (baseIdx == 1) {
+        menuNotice_ = loftText("Co-op com amigos chegará em breve.");
+        menuNoticeTimer_ = 3.0f;
+    } else if (baseIdx == 2) {
+        menuNotice_ = loftText("As corridas online chegarão em breve.");
+        menuNoticeTimer_ = 3.0f;
+    } else if (baseIdx == 3) {
+        openGarage();
+    } else {
+        exitRequested_ = true;
+    }
 }
 
 void KartUi::notifyCupInputIfNeeded(const KartInput& input) {
@@ -782,14 +997,19 @@ void KartUi::startChampionship(float introSeconds) {
     }
     const uint32_t serverSeed = beginVerifiedCup ? beginVerifiedCup(selectedDifficulty_) : 0;
     if (onlineRewards_ && !serverSeed) return;
-    recordingCup_ = serverSeed != 0;
+    const bool verified = serverSeed != 0;
+    savedCup_.reset();
+    if (onClearCupProgress) onClearCupProgress();
+    recordingCup_ = true;
+    resumedCupOffline_ = !verified;
+    cupIntroSeconds_ = verified ? 3.6f : std::max(0.0f, introSeconds);
     cupEngaged_ = false;
     replayOverflow_ = false;
     replayRuns_.clear();
     verifiedReward_ = 0;
     rewardPending_ = false;
-    engine_.startChampionship(playerAvatar_, playerName_, playerKartStyle_, recordingCup_ ? serverSeed : cupSeed, 3,
-                              selectedDifficulty_, recordingCup_ ? 3.6f : std::max(0.0f, introSeconds));
+    engine_.startChampionship(playerAvatar_, playerName_, playerKartStyle_, verified ? serverSeed : cupSeed, 3,
+                              selectedDifficulty_, cupIntroSeconds_);
     started_ = true;
     screen_ = KartScreen::Racing;
     paused_ = false;
@@ -1122,6 +1342,29 @@ void KartUi::update(float dtSeconds) {
                     difficultyLabel(engine_.difficulty()), engine_.cupRaceIndex() + 1,
                     kCupTrackCount, replayRuns_.size(), replayOverflow_ ? 1 : 0);
         }
+        if (engine_.isCupMode()) {
+            if (!engine_.isCupComplete()) {
+                const std::string rep = serializedReplay();
+                if (!rep.empty()) {
+                    KartSavedCup snap;
+                    snap.seed = engine_.cupSeed();
+                    snap.difficulty = engine_.difficulty();
+                    snap.completedRaceIndex = engine_.cupRaceIndex();
+                    snap.playerCupPoints = engine_.playerKart().cupPoints;
+                    snap.playerCupRank = engine_.playerKart().cupRank;
+                    snap.introSeconds = cupIntroSeconds_;
+                    snap.replay = rep;
+                    snap.engaged = cupEngaged_;
+                    snap.online = onlineRewards_ && !resumedCupOffline_;
+                    snap.expired = false;
+                    savedCup_ = snap;
+                    if (onSaveCupProgress) onSaveCupProgress(snap);
+                }
+            } else {
+                savedCup_.reset();
+                if (onClearCupProgress) onClearCupProgress();
+            }
+        }
         // After EVERY race, show animated Race Standings & Cup Points tally!
         // Visual Podium ONLY appears after the final Race 4/4 of the Championship!
         screen_ = KartScreen::RaceStandings;
@@ -1239,14 +1482,16 @@ void KartUi::handleInput(const ui::NavInput& nav) {
     // 2. Main Menu Screen (+ 50cc / 100cc / 150cc Difficulty Class Selector via Left/Right!)
     if (screen_ == KartScreen::MainMenu) {
         pendingInput_ = KartInput{};
+        const int count = menuItemCount();
+        if (menuFocusIdx_ < 0 || menuFocusIdx_ >= count) menuFocusIdx_ = 0;
         if (nav.back || nav.esc) {
             exitRequested_ = true;
             return;
         }
         if (nav.up) {
-            menuFocusIdx_ = (menuFocusIdx_ + 4) % 5;
+            menuFocusIdx_ = (menuFocusIdx_ + count - 1) % count;
         } else if (nav.down) {
-            menuFocusIdx_ = (menuFocusIdx_ + 1) % 5;
+            menuFocusIdx_ = (menuFocusIdx_ + 1) % count;
         } else if (nav.left || nav.l1) {
             const int d = (static_cast<int>(selectedDifficulty_) + 2) % 3;
             selectedDifficulty_ = static_cast<KartDifficulty>(d);
@@ -1256,19 +1501,7 @@ void KartUi::handleInput(const ui::NavInput& nav) {
         } else if (nav.triangle) {
             setRetroShaderEnabled(!playerKartStyle_.retroShader);
         } else if (nav.accept) {
-            if (menuFocusIdx_ == 0) {
-                startChampionship();
-            } else if (menuFocusIdx_ == 1) {
-                menuNotice_ = loftText("Co-op com amigos chegará em breve.");
-                menuNoticeTimer_ = 3.0f;
-            } else if (menuFocusIdx_ == 2) {
-                menuNotice_ = loftText("As corridas online chegarão em breve.");
-                menuNoticeTimer_ = 3.0f;
-            } else if (menuFocusIdx_ == 3) {
-                openGarage();
-            } else {
-                exitRequested_ = true;
-            }
+            activateMainMenuRow(menuFocusIdx_);
         }
         return;
     }
@@ -1560,7 +1793,7 @@ bool KartUi::handlePointer(int x, int y, bool clicked, int /*wheelDelta*/) {
     }
 
     if (screen_ == KartScreen::MainMenu) {
-        const KartMenuLayout layout{box};
+        const KartMenuLayout layout{box, savedCup_.has_value()};
         if (pointInRect(x, y, layout.crt())) {
             if (clicked) setRetroShaderEnabled(!playerKartStyle_.retroShader);
             return true;
@@ -1572,17 +1805,12 @@ bool KartUi::handlePointer(int x, int y, bool clicked, int /*wheelDelta*/) {
                 return true;
             }
         }
-        for (int i = 0; i < 5; ++i) {
+        const int count = menuItemCount();
+        for (int i = 0; i < count; ++i) {
             const ui::Rect row = layout.mode(i);
             if (pointInRect(x, y, row)) {
                 menuFocusIdx_ = i;
-                if (clicked) {
-                    if (i == 0) startChampionship();
-                    else if (i == 1) { menuNotice_ = loftText("Co-op com amigos chegará em breve."); menuNoticeTimer_ = 3.0f; }
-                    else if (i == 2) { menuNotice_ = loftText("As corridas online chegarão em breve."); menuNoticeTimer_ = 3.0f; }
-                    else if (i == 3) openGarage();
-                    else exitRequested_ = true;
-                }
+                if (clicked) activateMainMenuRow(i);
                 return true;
             }
         }
@@ -2540,7 +2768,8 @@ void KartUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect
     renderMenuRace(canvas, fonts, box, nowSeconds);
 
     const ui::Font& pixel = kartPixelFont(fonts.bold);
-    const KartMenuLayout layout{box};
+    const bool hasResume = savedCup_.has_value();
+    const KartMenuLayout layout{box, hasResume};
     const int left = layout.mode(0).x;
     constexpr ui::Color ink = ui::rgba(13, 29, 55);
     const ui::Color red = engine_.track().theme.curbA;
@@ -2569,26 +2798,47 @@ void KartUi::renderMainMenu(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect
         }
     }
 
-    for (int i = 0; i < static_cast<int>(std::size(kMenuModes)); ++i) {
-        const auto& mode = kMenuModes[i];
+    const int count = menuItemCount();
+    const int titlePx = hasResume ? (compact43_ ? 28 : 33) : 40;
+    for (int i = 0; i < count; ++i) {
+        const bool isResumeRow = hasResume && (i == 0);
+        const int baseIdx = hasResume ? (i - 1) : i;
+        const auto& mode = isResumeRow ? kResumeMenuMode : kMenuModes[baseIdx];
         const ui::Rect row = layout.mode(i);
         const bool selected = i == menuFocusIdx_;
         if (selected) {
             const int barW = compact43_ ? (row.w - 110) : (row.w - 16);
             for (int y = 0; y < row.h; y += 2) {
                 const int x = row.x + (row.h - y) / 5;
-                canvas.fillRect({x, row.y + y, barW, 2}, red);
+                canvas.fillRect({x, row.y + y, barW, 2}, isResumeRow ? kEmerald : red);
                 canvas.fillRect({x, row.y + y, 8, 2}, yellow);
             }
         }
         const auto color = mode.upcoming && !selected ? kTextDim : kTextPrimary;
-        drawKartMenuIcon(canvas, mode, row.x + 34, row.y + (row.h - 36) / 2, selected ? yellow : color);
-        pixel.draw(canvas, loftText(mode.title), row.x + 92, pixel.centeredY(row.y, row.h, 40), 40, color);
-        if (mode.upcoming) {
-            const char* soonTxt = loftText("Em breve");
-            const int soonPx = compact43_ ? 16 : 21;
-            const int soonX = compact43_ ? (row.x + 256) : (row.x + 384);
-            pixel.draw(canvas, soonTxt, soonX, pixel.centeredY(row.y, row.h, soonPx), soonPx, color);
+        drawKartMenuIcon(canvas, mode, row.x + 34, row.y + (row.h - 36) / 2,
+                         (selected || isResumeRow) ? yellow : color);
+        if (isResumeRow && savedCup_) {
+            const int nextRaceNum = std::clamp(savedCup_->completedRaceIndex + 2, 2, kCupTrackCount);
+            std::string sub = std::string(difficultyLabel(savedCup_->difficulty)) + "  •  " +
+                              loftText("Corrida ") + std::to_string(nextRaceNum) + "/4";
+            if (savedCup_->online && savedCup_->expired) {
+                sub += std::string("  •  ") + loftText("Offline (2h)");
+            }
+            pixel.draw(canvas, loftText(mode.title), row.x + 92, row.y + 8, compact43_ ? 24 : 28, color);
+            const ui::Color subCol = (savedCup_->online && savedCup_->expired)
+                                         ? ui::rgba(253, 186, 116)
+                                         : (selected ? kTextPrimary : yellow);
+            fonts.semibold.drawTruncated(canvas, sub, row.x + 92, row.y + 42, 16,
+                                         compact43_ ? (row.w - 200) : (row.w - 110), subCol);
+        } else {
+            const char* rowTitle = (hasResume && baseIdx == 0) ? loftText("Nova Copa") : loftText(mode.title);
+            pixel.draw(canvas, rowTitle, row.x + 92, pixel.centeredY(row.y, row.h, titlePx), titlePx, color);
+            if (mode.upcoming) {
+                const char* soonTxt = loftText("Em breve");
+                const int soonPx = compact43_ ? 16 : 21;
+                const int soonX = compact43_ ? (row.x + 256) : (row.x + 384);
+                pixel.draw(canvas, soonTxt, soonX, pixel.centeredY(row.y, row.h, soonPx), soonPx, color);
+            }
         }
     }
 
@@ -2711,6 +2961,32 @@ void KartUi::renderRaceStandingsScene(ui::Canvas& canvas, const ui::Fonts& fonts
         newSlot[static_cast<size_t>(newOrder[static_cast<size_t>(s)])] = s;
     }
 
+    const auto kartOrdinalPlace = [](int place) -> std::string {
+        const std::string n = std::to_string(place);
+        switch (ui::language()) {
+        case ui::Language::English: {
+            const int m100 = place % 100;
+            const int m10 = place % 10;
+            const char* suf = (m100 >= 11 && m100 <= 13) ? "th"
+                            : (m10 == 1) ? "st"
+                            : (m10 == 2) ? "nd"
+                            : (m10 == 3) ? "rd" : "th";
+            return n + suf + " Place";
+        }
+        case ui::Language::Spanish:
+            return n + ".º lugar";
+        case ui::Language::French:
+            return n + (place == 1 ? "re place" : "e place");
+        case ui::Language::German:
+            return n + ". Platz";
+        case ui::Language::Italian:
+            return n + "° posto";
+        case ui::Language::PortugueseBR:
+        default:
+            return n + "º Lugar";
+        }
+    };
+
     // 1. Top Race Result Banner
     const int boardW = std::min(1160, box.w - 80);
     const int boardX = box.x + (box.w - boardW) / 2;
@@ -2725,31 +3001,6 @@ void KartUi::renderRaceStandingsScene(ui::Canvas& canvas, const ui::Fonts& fonts
                                       : (std::string(loftText("RESULTADO DA CORRIDA — ")) + localizedTrack);
         fonts.bold.draw(canvas, title, hdr.x + 24, hdr.y + 14, 28, kTextPrimary);
 
-        const auto kartOrdinalPlace = [](int place) -> std::string {
-            const std::string n = std::to_string(place);
-            switch (ui::language()) {
-            case ui::Language::English: {
-                const int m100 = place % 100;
-                const int m10 = place % 10;
-                const char* suf = (m100 >= 11 && m100 <= 13) ? "th"
-                                : (m10 == 1) ? "st"
-                                : (m10 == 2) ? "nd"
-                                : (m10 == 3) ? "rd" : "th";
-                return n + suf + " Place";
-            }
-            case ui::Language::Spanish:
-                return n + ".º lugar";
-            case ui::Language::French:
-                return n + (place == 1 ? "re place" : "e place");
-            case ui::Language::German:
-                return n + ". Platz";
-            case ui::Language::Italian:
-                return n + "° posto";
-            case ui::Language::PortugueseBR:
-            default:
-                return n + "º Lugar";
-            }
-        };
         std::string sub = loftText("Classe %1  •  Você chegou em %2 (+%3 pts)");
         auto replaceToken = [](std::string& s, const char* tok, const std::string& val) {
             if (const auto pos = s.find(tok); pos != std::string::npos) s.replace(pos, 2, val);
@@ -2788,7 +3039,7 @@ void KartUi::renderRaceStandingsScene(ui::Canvas& canvas, const ui::Fonts& fonts
         const int colBar   = tbl.x + 730;
         const int colTotal = tbl.x + tbl.w - 118;
         const int hy = tbl.y + 14;
-        fonts.bold.draw(canvas, "COPA",           colPos,   hy, 13, kTextDim);
+        fonts.bold.draw(canvas, loftText("COPA"),           colPos,   hy, 13, kTextDim);
         fonts.bold.draw(canvas, loftText("PILOTO"),         colName,  hy, 13, kTextDim);
         fonts.bold.draw(canvas, loftText("CHEGADA"),        colPlace, hy, 13, kTextDim);
         fonts.bold.draw(canvas, loftText("PONTOS CORRIDA"), colGain,  hy, 13, kTextDim);
@@ -2845,9 +3096,9 @@ void KartUi::renderRaceStandingsScene(ui::Canvas& canvas, const ui::Fonts& fonts
             fonts.semibold.draw(canvas, nameLbl, colName, fonts.semibold.centeredY(row.y, row.h, 18), 18,
                                 rk.isPlayer ? kGold : kTextPrimary);
 
-            // Race Finish Position pill ("1o lugar" .. "8o lugar")
-            const std::string plStr = std::to_string(rk.place) + "o lugar";
-            ui::Rect plPill{colPlace, row.y + (row.h - 32) / 2, 102, 32};
+            // Race Finish Position pill (localized ordinal)
+            const std::string plStr = kartOrdinalPlace(rk.place);
+            ui::Rect plPill{colPlace, row.y + (row.h - 32) / 2, 118, 32};
             const ui::Color plCol = (rk.place == 1) ? kGold : ((rk.place <= 3) ? kEmerald : kTextDim);
             canvas.fillRect(plPill, ui::withAlpha(plCol, 28), 16);
             canvas.strokeRect(plPill, ui::withAlpha(plCol, 160), 1, 16);
@@ -3031,11 +3282,21 @@ void KartUi::renderPodiumScene(ui::Canvas& canvas, const ui::Fonts& fonts, ui::R
             ui::Color frontCol;
             const char* numTxt;
         };
+        const auto pedestalRankTxt = [](int rank) -> const char* {
+            if (ui::language() == ui::Language::English) {
+                if (rank == 1) return "1st";
+                if (rank == 2) return "2nd";
+                return "3rd";
+            }
+            if (rank == 1) return "1º";
+            if (rank == 2) return "2º";
+            return "3º";
+        };
         const int sideOff = dualScreen_ ? 226 : 178;
         const std::array<PedestalSpec, 3> peds = {{
-            {1, stageCx - sideOff, dualScreen_ ? 214 : 168, dualScreen_ ? 172 : 124, ui::rgba(226, 232, 240), ui::rgba(100, 116, 139), "2o"},
-            {0, stageCx,           dualScreen_ ? 242 : 190, dualScreen_ ? 240 : 174, kGold,                   ui::rgba(180, 120, 14),  "1o"},
-            {2, stageCx + sideOff, dualScreen_ ? 214 : 168, dualScreen_ ? 124 :  88, ui::rgba(245, 158, 11),  ui::rgba(124, 58, 18),   "3o"}
+            {1, stageCx - sideOff, dualScreen_ ? 214 : 168, dualScreen_ ? 172 : 124, ui::rgba(226, 232, 240), ui::rgba(100, 116, 139), pedestalRankTxt(2)},
+            {0, stageCx,           dualScreen_ ? 242 : 190, dualScreen_ ? 240 : 174, kGold,                   ui::rgba(180, 120, 14),  pedestalRankTxt(1)},
+            {2, stageCx + sideOff, dualScreen_ ? 214 : 168, dualScreen_ ? 124 :  88, ui::rgba(245, 158, 11),  ui::rgba(124, 58, 18),   pedestalRankTxt(3)}
         }};
 
         for (const auto& ped : peds) {
@@ -3121,7 +3382,10 @@ void KartUi::renderPodiumScene(ui::Canvas& canvas, const ui::Fonts& fonts, ui::R
             canvas.strokeRect(sighBox, ui::rgba(148, 163, 184, 180), 1, 13);
             fonts.bold.draw(canvas, "...", sighBox.x + 15, fonts.bold.centeredY(sighBox.y, sighBox.h, 15), 15, kCyanNeon);
 
-            const std::string sadTag = player.name + " (" + std::to_string(playerDisplayRank) + "o)";
+            const std::string sadTag = player.name + " (" +
+                (ui::language() == ui::Language::PortugueseBR
+                     ? (std::to_string(playerDisplayRank) + "º")
+                     : ("#" + std::to_string(playerDisplayRank))) + ")";
             const int sw = fonts.semibold.measure(sadTag, 14) + 18;
             ui::Rect pill{sadCx - sw / 2, sadFootY + 14, sw, 24};
             canvas.fillRect(pill, ui::rgba(239, 68, 68, 48), 12);
@@ -3153,10 +3417,11 @@ void KartUi::renderPodiumScene(ui::Canvas& canvas, const ui::Fonts& fonts, ui::R
             if (playerWon) headline = loftText("CAMPEAO DA COPA PSBOX!");
             else if (playerOnPodium) headline = std::string(loftText("PODIO DA COPA — ")) + rank + "!";
             else headline = std::string(loftText("Copa Finalizada — ")) + rank;
-            const int prize = onlineRewards_ ? verifiedReward_ : engine_.championshipGold();
+            const int prize = onlineRewards_ ? (resumedCupOffline_ ? 0 : verifiedReward_) : engine_.championshipGold();
             if (prize > 0) headline += " (+" + std::to_string(prize) + " PSBox Gold)";
             subline = std::string(loftText("Classificacao Geral Final das 4 Corridas • Total: ")) + std::to_string(player.cupPoints) + " pts";
             if (rewardPending_) subline += std::string("  •  ") + loftText("Verificando Gold...");
+            else if (onlineRewards_ && resumedCupOffline_) subline += std::string("  •  ") + loftText("Offline (janela 2h expirada)");
         } else {
             if (playerWon) headline = loftText("VITORIA! 1o Lugar!");
             else if (playerOnPodium) headline = std::string(loftText("PODIO! ")) + rank + "!";
@@ -3200,7 +3465,7 @@ void KartUi::renderPodiumScene(ui::Canvas& canvas, const ui::Fonts& fonts, ui::R
                                     rk.isPlayer ? kGold : kTextPrimary);
                 const std::string ptsTxt = engine_.isCupMode()
                                                ? (std::to_string(rk.cupPoints) + " pts")
-                                               : (rk.finished ? formatClock(rk.finishTimeSec) : "Em pista");
+                                               : (rk.finished ? formatClock(rk.finishTimeSec) : loftText("Em pista"));
                 const int pw = fonts.regular.measure(ptsTxt, 12);
                 fonts.regular.draw(canvas, ptsTxt, cell.x + cell.w - pw - 8,
                                    fonts.regular.centeredY(cell.y, cell.h, 12), 12, kTextDim);
@@ -3810,8 +4075,8 @@ void KartUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds
         fonts.bold.draw(canvas, loftText("PSBox Kart — Pausado"), modal.x + 28, modal.y + 24, 24, kTextPrimary);
 
         const std::string crtItem = playerKartStyle_.retroShader
-                                        ? "Shader Retro CRT:  LIGADO"
-                                        : "Shader Retro CRT:  DESLIGADO";
+                                        ? loftText("Shader Retro CRT:  LIGADO")
+                                        : loftText("Shader Retro CRT:  DESLIGADO");
         const std::array<std::string, 5> kPauseItems = {{
             loftText("Continuar Corrida"),
             crtItem,
@@ -3940,10 +4205,10 @@ void KartUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float n
             std::vector<Vec2> pts;
         };
         static std::array<CupTrackPreview, 4> sCupPreviews = {{
-            {TrackId::CircuitoPsbox, "Circuito PSBox", rgba(50,89,143,255), rgba(141,220,255,255), rgba(22,40,65,255), rgba(198,224,246,255), {}},
-            {TrackId::PraiaDoSol,    "Praia do Sol",   rgba(50,110,112,255), rgba(158,243,214,255), rgba(24,55,59,255), rgba(209,236,224,255), {}},
-            {TrackId::ValeDoPorDoSol,"Vale do Pôr do Sol", rgba(151,84,54,255), rgba(255,203,139,255), rgba(65,35,39,255), rgba(245,215,192,255), {}},
-            {TrackId::CircuitoNeon,  "Circuito Neon",  rgba(118,84,198,255), rgba(143,249,255,255), rgba(37,29,71,255), rgba(210,201,247,255), {}},
+            {TrackId::CircuitoPsbox,  trackName(TrackId::CircuitoPsbox),  rgba(50,89,143,255),  rgba(141,220,255,255), rgba(22,40,65,255), rgba(198,224,246,255), {}},
+            {TrackId::PraiaDoSol,     trackName(TrackId::PraiaDoSol),     rgba(50,110,112,255), rgba(158,243,214,255), rgba(24,55,59,255), rgba(209,236,224,255), {}},
+            {TrackId::ValeDoPorDoSol, trackName(TrackId::ValeDoPorDoSol), rgba(151,84,54,255),  rgba(255,203,139,255), rgba(65,35,39,255), rgba(245,215,192,255), {}},
+            {TrackId::CircuitoNeon,   trackName(TrackId::CircuitoNeon),   rgba(118,84,198,255), rgba(143,249,255,255), rgba(37,29,71,255), rgba(210,201,247,255), {}},
         }};
         static bool sCupSplinesBuilt = false;
         if (!sCupSplinesBuilt) {
@@ -3964,15 +4229,25 @@ void KartUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float n
         const int cellGap = 18;
         const int cellW = (rightCard.w - 48 - cellGap) / 2;
         const int cellH = (rightCard.h - 90 - cellGap) / 2;
+        const int resumeNextIdx = savedCup_ ? std::clamp(savedCup_->completedRaceIndex + 1, 0, 3) : -1;
         for (int i = 0; i < 4; ++i) {
             const auto& cp = sCupPreviews[static_cast<size_t>(i)];
             const int col = i % 2;
             const int row = i / 2;
             const ui::Rect cell{rightCard.x + 24 + col * (cellW + cellGap),
                                 rightCard.y + 66 + row * (cellH + cellGap), cellW, cellH};
-            frame(cell, cp.trim, cp.light, cp.panel);
+            const bool isNextResume = (i == resumeNextIdx);
+            frame(cell, isNextResume ? kGold : cp.trim, isNextResume ? kGold : cp.light, cp.panel);
             const std::string trackTitle = std::to_string(i + 1) + ". " + loftText(cp.name);
-            fonts.bold.drawTruncated(canvas, trackTitle, cell.x + 18, cell.y + 18, 22, cell.w - 36, cp.light);
+            fonts.bold.drawTruncated(canvas, trackTitle, cell.x + 18, cell.y + 18, 22,
+                                     isNextResume ? (cell.w - 130) : (cell.w - 36), isNextResume ? kGold : cp.light);
+            if (isNextResume) {
+                const char* nxtLbl = loftText("PRÓXIMA");
+                const int nw2 = fonts.bold.measure(nxtLbl, 14) + 18;
+                const ui::Rect badge{cell.x + cell.w - nw2 - 14, cell.y + 16, nw2, 26};
+                canvas.fillRect(badge, ui::withAlpha(kEmerald, 210), 8);
+                fonts.bold.draw(canvas, nxtLbl, badge.x + 9, fonts.bold.centeredY(badge.y, badge.h, 14), 14, digits);
+            }
             const ui::Rect well{cell.x + 16, cell.y + 52, cell.w - 32, cell.h - 68};
             angled(well, 6, ink);
 
@@ -4079,6 +4354,8 @@ void KartUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float n
         if (engine_.isCupMode()) {
             if (!engine_.isCupComplete()) {
                 btn0 = std::string(loftText("Próxima Corrida")) + " (" + std::to_string(engine_.cupRaceIndex() + 2) + "/4)";
+            } else if (screen_ == KartScreen::RaceStandings) {
+                btn0 = loftText("Cerimônia do Pódio");
             } else {
                 btn0 = loftText("Novo Campeonato");
             }
@@ -4148,7 +4425,7 @@ void KartUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float n
     // Left 54%: Large live Track Minimap using exact circuit HUD chassis
     const ui::Rect mapPanel{20, 20, 676, ch - 40};
     frame(mapPanel);
-    label(fonts.bold, track.name, {mapPanel.x + 22, mapPanel.y + 18, mapPanel.w - 200, 34}, 24, colors.light, -1);
+    label(fonts.bold, loftText(track.name.c_str()), {mapPanel.x + 22, mapPanel.y + 18, mapPanel.w - 200, 34}, 24, colors.light, -1);
     {
         const int pLap = std::clamp(player.completedLaps + 1, 1, engine_.totalLaps());
         const std::string lapHdr = std::string(loftText("VOLTA")) + " " +

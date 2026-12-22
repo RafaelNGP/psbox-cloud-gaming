@@ -1868,6 +1868,7 @@ void LoftScreen::open(const std::string& profilePath, const std::string& gamerta
     unoWinAwarded_ = false;
     unoMatch_.clear();
     kartMatch_.clear();
+    kartMatchStartedAtSec_ = 0;
     unoEngaged_ = false;
     kartEngaged_ = false;
     tcgEngaged_ = false;
@@ -2850,6 +2851,7 @@ void LoftScreen::setMode(Mode m) {
         };
         kartUi_.beginVerifiedCup = [this](kart::KartDifficulty difficulty) -> uint32_t {
             kartMatch_.clear();
+            kartMatchStartedAtSec_ = 0;
             kartEngaged_ = false;
             kartSettled_ = false;
             kartMatchElapsedSec_ = 0.0f;
@@ -2867,6 +2869,7 @@ void LoftScreen::setMode(Mode m) {
                 auto reply = onlineWriter(std::move(request));
                 if (!reply["kartMatch"].str().empty() && reply["kartSeed"].asInt() > 0) {
                     kartMatch_ = reply["kartMatch"].str();
+                    kartMatchStartedAtSec_ = static_cast<int64_t>(std::time(nullptr));
                     kartSettled_ = false;
                     kartMatchElapsedSec_ = 0.0f;
                     XC_LOGI("Kart cup accepted: match=%.8s class=%s", kartMatch_.c_str(), kart::difficultyLabel(difficulty));
@@ -2877,11 +2880,44 @@ void LoftScreen::setMode(Mode m) {
             if (seed == 0) showToast(loftText("O servidor não confirmou o início da copa."));
             return seed;
         };
+        kartUi_.onSaveCupProgress = [this](const kart::KartSavedCup& snap) {
+            kart::KartSavedCup enriched = snap;
+            enriched.online = onlineAccount_ && !kartMatch_.empty();
+            enriched.matchId = enriched.online ? kartMatch_ : std::string{};
+            enriched.startedAtSec = enriched.online ? kartMatchStartedAtSec_ : 0;
+            enriched.elapsedSec = kartMatchElapsedSec_;
+            enriched.engaged = kartEngaged_;
+            enriched.expired = false;
+            saveSavedKartCup(enriched);
+        };
+        kartUi_.onClearCupProgress = [this]() {
+            clearSavedKartCup();
+        };
+        kartUi_.onResumeCup = [this](const kart::KartSavedCup& saved) {
+            kartSettled_ = false;
+            if (onlineAccount_ && saved.online && !saved.expired && !saved.matchId.empty()) {
+                kartMatch_ = saved.matchId;
+                kartMatchStartedAtSec_ = saved.startedAtSec;
+                kartMatchElapsedSec_ = saved.elapsedSec;
+                kartEngaged_ = saved.engaged;
+                XC_LOGI("Kart verified cup resumed: match=%.8s nextRace=%d/4",
+                        kartMatch_.c_str(), saved.completedRaceIndex + 2);
+            } else {
+                kartMatch_.clear();
+                kartMatchStartedAtSec_ = 0;
+                kartMatchElapsedSec_ = saved.elapsedSec;
+                kartEngaged_ = false;
+                if (saved.online && saved.expired) {
+                    showToast(loftText("Copa retomada offline (janela 2h expirou)."));
+                }
+            }
+        };
         const std::string pName = map_.wallet().gamertag.empty() ? "Player" : map_.wallet().gamertag;
         const uint32_t seed = static_cast<uint32_t>(lastUpdateMs_ ^ (lastUpdateMs_ >> 32)) ^
                               static_cast<uint32_t>(map_.wallet().totalPlaySeconds * 2654435761u) ^
                               0x4B415254u;
         kartUi_.openMainMenu(map_.avatarConfig(), pName, seed, map_.kartStyle());
+        kartUi_.setSavedCup(loadSavedKartCup());
     } else if (m == Mode::TcgGame) {
         const std::string pName = map_.wallet().gamertag.empty() ? "Player" : map_.wallet().gamertag;
         const uint32_t seed = static_cast<uint32_t>(lastUpdateMs_ ^ (lastUpdateMs_ >> 32)) ^
@@ -4446,6 +4482,98 @@ void removeKartUnconfirmedIfMatch(const std::string& match) {
     }
 }
 }  // namespace
+
+std::string LoftScreen::kartResumeFilePath() const {
+    std::string suffix = "local";
+    if (onlineAccount_) {
+        const std::string xuid = lastSnapshot_["xuid"].str();
+        if (!xuid.empty()) {
+            suffix.clear();
+            suffix.reserve(xuid.size());
+            for (char c : xuid) {
+                if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+                    (c >= 'A' && c <= 'Z') || c == '_' || c == '-') {
+                    suffix.push_back(c);
+                }
+            }
+            if (suffix.empty()) suffix = "online";
+        } else {
+            suffix = "online";
+        }
+    }
+    return platform::dataDir() + "/kart-cup-" + suffix + ".json";
+}
+
+std::optional<kart::KartSavedCup> LoftScreen::loadSavedKartCup() const {
+    const std::string path = kartResumeFilePath();
+    std::string raw;
+    if (!platform::readFile(path, raw) || raw.empty()) return std::nullopt;
+    auto parsed = json::parse(raw);
+    if (!parsed || !parsed->isObject()) {
+        std::remove(path.c_str());
+        return std::nullopt;
+    }
+    const auto& obj = *parsed;
+    const int version = static_cast<int>(obj["version"].asInt(0));
+    const int64_t seedVal = obj["seed"].asInt(0);
+    const int diffVal = static_cast<int>(obj["difficulty"].asInt(-1));
+    const int completedIdx = static_cast<int>(obj["completedRaceIndex"].asInt(-1));
+    const std::string replay = obj["replay"].str();
+    if (version != 1 || seedVal <= 0 || diffVal < 0 || diffVal > 2 ||
+        completedIdx < 0 || completedIdx >= kart::kCupTrackCount - 1 ||
+        replay.size() < 15 || replay.compare(0, 3, "v8:") != 0) {
+        std::remove(path.c_str());
+        return std::nullopt;
+    }
+    kart::KartSavedCup cup;
+    cup.seed = static_cast<uint32_t>(seedVal);
+    cup.difficulty = static_cast<kart::KartDifficulty>(diffVal);
+    cup.completedRaceIndex = completedIdx;
+    cup.playerCupPoints = static_cast<int>(obj["playerCupPoints"].asInt(0));
+    cup.playerCupRank = std::clamp(static_cast<int>(obj["playerCupRank"].asInt(1)), 1, kart::kMaxRacers);
+    cup.introSeconds = std::clamp(static_cast<float>(obj["introSeconds"].asNumber(3.6)), 0.0f, 10.0f);
+    cup.replay = replay;
+    cup.matchId = obj["match"].str();
+    cup.startedAtSec = obj["startedAtSec"].asInt(0);
+    cup.elapsedSec = std::max(0.0f, static_cast<float>(obj["elapsedSec"].asNumber(0.0)));
+    cup.engaged = obj["engaged"].asBool(false);
+    cup.online = obj["online"].asBool(false);
+    const int64_t nowSec = currentEpochSec();
+    const bool windowExpired = cup.startedAtSec > 0 && nowSec >= cup.startedAtSec + 7200;
+    cup.expired = cup.online && (!onlineAccount_ || cup.matchId.empty() || windowExpired);
+    return cup;
+}
+
+void LoftScreen::saveSavedKartCup(const kart::KartSavedCup& cup) {
+    if (cup.seed == 0 || cup.completedRaceIndex < 0 ||
+        cup.completedRaceIndex >= kart::kCupTrackCount - 1 || cup.replay.empty()) {
+        return;
+    }
+    auto obj = json::Value::object();
+    obj.set("version", 1);
+    obj.set("seed", static_cast<int64_t>(cup.seed));
+    obj.set("difficulty", static_cast<int>(cup.difficulty));
+    obj.set("completedRaceIndex", cup.completedRaceIndex);
+    obj.set("playerCupPoints", cup.playerCupPoints);
+    obj.set("playerCupRank", cup.playerCupRank);
+    obj.set("introSeconds", static_cast<double>(cup.introSeconds));
+    obj.set("replay", cup.replay);
+    obj.set("match", cup.matchId);
+    obj.set("startedAtSec", cup.startedAtSec);
+    obj.set("elapsedSec", static_cast<double>(cup.elapsedSec));
+    obj.set("engaged", cup.engaged);
+    obj.set("online", cup.online);
+    obj.set("savedAtSec", currentEpochSec());
+    const std::string path = kartResumeFilePath();
+    if (platform::writeFileAtomic(path, obj.dump())) {
+        XC_LOGI("Kart mid-cup progress saved: class=%s nextRace=%d/4 online=%d",
+                kart::difficultyLabel(cup.difficulty), cup.completedRaceIndex + 2, cup.online ? 1 : 0);
+    }
+}
+
+void LoftScreen::clearSavedKartCup() {
+    std::remove(kartResumeFilePath().c_str());
+}
 
 void LoftScreen::pollKartSettlement() {
     if (!pendingKartSettlement_ || !pendingKartSettlement_->done.load(std::memory_order_acquire)) return;

@@ -11945,6 +11945,290 @@ void testTcgWave4TutorialOnlineCapMulliganAndUx() {
     ui::setLanguage(prevLang);
 }
 
+void testKartWave5ResumeBalanceSpritesAndUx() {
+    using namespace xc::loft::kart;
+
+    // 1. 50CC AI Balance across all 4 tracks (headless 3-lap simulation under Balanced50cc)
+    {
+        const std::array<TrackId, 4> kTracks = {{
+            TrackId::CircuitoPsbox,
+            TrackId::PraiaDoSol,
+            TrackId::ValeDoPorDoSol,
+            TrackId::CircuitoNeon
+        }};
+        std::array<double, 4> avgPaces{};
+        for (int t = 0; t < 4; ++t) {
+            KartEngine eng(0x50534258u, KartRules::Balanced50cc);
+            KartRaceConfig cfg;
+            cfg.trackId = kTracks[static_cast<size_t>(t)];
+            cfg.difficulty = KartDifficulty::Cc50;
+            cfg.totalLaps = 3;
+            cfg.numRacers = 8;
+            cfg.introSeconds = 0.0f;
+            cfg.countdownSeconds = 0.0f;
+            cfg.allCpu = true;
+            cfg.seed = 0x50534258u + static_cast<uint32_t>(t) * 0x9E3779B9u;
+            eng.startNewRace(cfg);
+
+            const float ideal3LapSec = (3.0f * eng.track().totalLength) / eng.classMaxRoadSpeed();
+            std::array<int, 8> offFrames{};
+            std::array<int, 8> totFrames{};
+            constexpr float dt = 1.0f / 60.0f;
+            int steps = 0;
+            while (steps < 60 * 380) {
+                bool allDone = true;
+                for (int i = 0; i < 8; ++i) {
+                    const auto& k = eng.kart(i);
+                    if (!k.finished) {
+                        allDone = false;
+                        ++totFrames[static_cast<size_t>(i)];
+                        if (k.offRoad) ++offFrames[static_cast<size_t>(i)];
+                    }
+                }
+                if (allDone) break;
+                eng.step(dt, {});
+                ++steps;
+            }
+            double sumFinish = 0.0;
+            double sumOffPct = 0.0;
+            for (int i = 0; i < 8; ++i) {
+                const auto& k = eng.kart(i);
+                CHECK(k.finished); // Zero stuck bots on any of the 4 tracks!
+                sumFinish += k.finishTimeSec;
+                sumOffPct += 100.0 * static_cast<double>(offFrames[static_cast<size_t>(i)]) /
+                             static_cast<double>(std::max(1, totFrames[static_cast<size_t>(i)]));
+            }
+            const double avgFinish = sumFinish / 8.0;
+            const double avgOffPct = sumOffPct / 8.0;
+            const double avgPace = static_cast<double>(ideal3LapSec) / avgFinish;
+            avgPaces[static_cast<size_t>(t)] = avgPace;
+            CHECK(avgOffPct < 3.0);
+            CHECK(avgPace >= 0.82 && avgPace <= 0.98);
+        }
+        const double minPace = *std::min_element(avgPaces.begin(), avgPaces.end());
+        const double maxPace = *std::max_element(avgPaces.begin(), avgPaces.end());
+        CHECK(maxPace / minPace < 1.12); // Tight <12% cross-track consistency in 50CC!
+    }
+
+    // 2. Persistent per-account mid-cup Save & Resume + Replay continuation + 2h expiry + Focus
+    {
+        const std::string p1File = platform::dataDir() + "/kart-cup-w5acct1.json";
+        const std::string p2File = platform::dataDir() + "/kart-cup-w5acct2.json";
+        std::remove(p1File.c_str());
+        std::remove(p2File.c_str());
+
+        auto makeSnap = [](const std::string& xuid) {
+            auto s = json::parse(R"({
+                "xuid":"w5acct1","gold":500,"revision":1,"minigameRewards":true,
+                "placements":[],"inventory":{},"collection":{},
+                "decks":[{"slot":0,"name":"Starter","cards":{"s01_096":5}}]
+            })");
+            s->set("xuid", xuid);
+            return *s;
+        };
+
+        auto onlineWriterFn = [&](json::Value req) -> json::Value {
+            const auto& k = req["kart"];
+            if (k.isObject() && k.has("difficulty")) {
+                auto rep = makeSnap("w5acct1");
+                rep.set("kartMatch", "w5match1234567890abcdef123456789");
+                rep.set("kartSeed", 424242);
+                return rep;
+            }
+            return {};
+        };
+
+        // Drive player Kart along the spline using a simple steering follower to finish Race 1/4 cleanly!
+        auto driveOneRace = [](KartUi& ui) {
+            if (ui.engine().isIntro()) {
+                ui::NavInput skip{};
+                skip.accept = true;
+                ui.handleInput(skip);
+            }
+            for (int tick = 0; tick < 60 * 180 && ui.screen() == KartScreen::Racing; ++tick) {
+                const auto& eng = ui.engine();
+                const auto& pk = eng.playerKart();
+                const auto q = eng.track().queryPoint(pk.x, pk.y);
+                const float lookT = std::fmod(q.normT + 0.020f, 1.0f);
+                float tx = 0.0f, ty = 0.0f, nh = 0.0f;
+                eng.track().worldPosAt(lookT, 0.0f, tx, ty, nh);
+                const float desired = std::atan2(ty - pk.y, tx - pk.x);
+                const float err = KartEngine::wrapAnglePi(desired - pk.heading);
+                ui::NavInput nav{};
+                nav.acceptHeld = true;
+                nav.stickX = std::clamp(err * 2.5f, -1.0f, 1.0f);
+                ui.handleInput(nav);
+                ui.update(0.016667f);
+            }
+        };
+
+        ui::Fonts fonts;
+        fonts.load("assets/fonts");
+        int race1CupPts = -1;
+        {
+            loft::LoftScreen screen(fonts);
+            screen.open("", "Wave5Racer", true);
+            screen.onlineWriter = onlineWriterFn;
+            screen.kartSettlementWriter = onlineWriterFn;
+            screen.applyOnlineSnapshot(makeSnap("w5acct1"));
+            screen.setMode(loft::LoftScreen::Mode::KartGame);
+            CHECK(!screen.kartUi().hasSavedCup());
+
+            screen.kartUi().setDifficulty(KartDifficulty::Cc50);
+            screen.kartUi().startChampionship();
+            CHECK(screen.kartUi().screen() == KartScreen::Racing);
+            driveOneRace(screen.kartUi());
+            CHECK(screen.kartUi().screen() == KartScreen::RaceStandings);
+            CHECK(screen.kartUi().engine().cupRaceIndex() == 0);
+            CHECK(screen.kartUi().hasSavedCup());
+            CHECK(screen.kartUi().savedCup()->completedRaceIndex == 0);
+            CHECK(screen.kartUi().savedCup()->replay.compare(0, 3, "v8:") == 0);
+            race1CupPts = screen.kartUi().engine().playerKart().cupPoints;
+
+            // Verify RaceStandings default focus is Next Race (0): pressing Back once moves focus to Menu (1),
+            // NOT immediately exiting; pressing Back a second time returns to MainMenu while keeping savedCup!
+            ui::NavInput back{};
+            back.back = true;
+            screen.kartUi().handleInput(back);
+            CHECK(screen.kartUi().screen() == KartScreen::RaceStandings);
+            screen.kartUi().handleInput(back);
+            CHECK(screen.kartUi().screen() == KartScreen::MainMenu);
+            CHECK(screen.kartUi().hasSavedCup());
+        }
+
+        // Verify per-account isolation: w5acct2 must NOT see w5acct1's saved cup!
+        {
+            loft::LoftScreen other(fonts);
+            other.open("", "Wave5Other", true);
+            other.applyOnlineSnapshot(makeSnap("w5acct2"));
+            other.setMode(loft::LoftScreen::Mode::KartGame);
+            CHECK(!other.kartUi().hasSavedCup());
+        }
+
+        // Simulate app restart for w5acct1 -> Resume loads Race 2/4 with exact Race 1 points & v8 replay!
+        {
+            loft::LoftScreen resumed(fonts);
+            resumed.open("", "Wave5Racer", true);
+            resumed.onlineWriter = onlineWriterFn;
+            resumed.kartSettlementWriter = onlineWriterFn;
+            resumed.applyOnlineSnapshot(makeSnap("w5acct1"));
+            resumed.setMode(loft::LoftScreen::Mode::KartGame);
+            CHECK(resumed.kartUi().hasSavedCup());
+            CHECK(!resumed.kartUi().savedCup()->expired);
+            CHECK(resumed.kartUi().savedCup()->completedRaceIndex == 0);
+
+            // Row 0 in MainMenu is "Continuar Copa" -> pressing Accept resumes straight into Race 2/4!
+            ui::NavInput accept{};
+            accept.accept = true;
+            resumed.kartUi().handleInput(accept);
+            CHECK(resumed.kartUi().screen() == KartScreen::Racing);
+            CHECK(resumed.kartUi().engine().isCupMode());
+            CHECK(resumed.kartUi().engine().cupRaceIndex() == 1);
+            CHECK(resumed.kartUi().engine().playerKart().cupPoints == race1CupPts);
+            const std::string rep = resumed.kartUi().serializedReplay();
+            CHECK(rep.size() >= 27 && rep.compare(0, 3, "v8:") == 0);
+            // Last run must be advanceToNextCupRace marker: micros=0 -> 0001, steer=00, flags=00, repeats=0001
+            CHECK(rep.substr(rep.size() - 12) == "000100000001");
+        }
+
+        // Simulate 2h server window expiration -> marked expired & resumes offline cleanly!
+        {
+            std::string raw;
+            CHECK(platform::readFile(p1File, raw));
+            auto doc = json::parse(raw);
+            CHECK(doc && doc->isObject());
+            doc->set("startedAtSec", static_cast<int64_t>(std::time(nullptr)) - 7500);
+            CHECK(platform::writeFileAtomic(p1File, doc->dump()));
+
+            loft::LoftScreen expired(fonts);
+            expired.open("", "Wave5Racer", true);
+            expired.onlineWriter = onlineWriterFn;
+            expired.kartSettlementWriter = onlineWriterFn;
+            expired.applyOnlineSnapshot(makeSnap("w5acct1"));
+            expired.setMode(loft::LoftScreen::Mode::KartGame);
+            CHECK(expired.kartUi().hasSavedCup());
+            CHECK(expired.kartUi().savedCup()->expired);
+            CHECK(expired.kartUi().resumeSavedCup());
+            CHECK(expired.kartUi().engine().cupRaceIndex() == 1);
+
+            // Starting a fresh championship explicitly clears the saved cup file!
+            expired.kartUi().startChampionship();
+            CHECK(!expired.kartUi().hasSavedCup());
+            std::string afterClear;
+            CHECK(!platform::readFile(p1File, afterClear));
+        }
+
+        // Corrupted / legacy v7 saved cup file is safely discarded on load!
+        {
+            CHECK(platform::writeFileAtomic(p1File, R"({"version":1,"seed":42,"difficulty":0,"completedRaceIndex":0,"replay":"v7:411c0001000a"})"));
+            loft::LoftScreen bad(fonts);
+            bad.open("", "Wave5Racer", true);
+            bad.applyOnlineSnapshot(makeSnap("w5acct1"));
+            bad.setMode(loft::LoftScreen::Mode::KartGame);
+            CHECK(!bad.kartUi().hasSavedCup());
+        }
+
+        std::remove(p1File.c_str());
+        std::remove(p2File.c_str());
+    }
+
+    // 3. Poker & UNO Tabletop Sprites are enlarged (144x96) and boldly fill >= 70% of canvas width
+    {
+        auto checkKitSprite = [](const char* prefix) {
+            const ui::Image* base = loft::LoftRenderer::embeddedSprite(std::string(prefix) + "base");
+            CHECK(base != nullptr);
+            CHECK(base->w == 144 && base->h == 96);
+            int minX = base->w, maxX = -1;
+            for (int y = 0; y < base->h; ++y) {
+                for (int x = 0; x < base->w; ++x) {
+                    const uint32_t px = base->px[static_cast<size_t>(y * base->w + x)];
+                    if (((px >> 24) & 0xFFu) > 128u) {
+                        minX = std::min(minX, x);
+                        maxX = std::max(maxX, x);
+                    }
+                }
+            }
+            CHECK(maxX > minX);
+            CHECK((maxX - minX + 1) >= 108); // >= 75% of 144px canvas (was 62px / 32% before!)
+            for (const char* side : {"n", "s", "w", "e"}) {
+                const ui::Image* s = loft::LoftRenderer::embeddedSprite(std::string(prefix) + side);
+                CHECK(s != nullptr && s->w == 144 && s->h == 96);
+            }
+        };
+        checkKitSprite("game_poker_");
+        checkKitSprite("game_uno_");
+    }
+
+    // 4. §9.3 items 4-6: WASD/Arrows prompt tokens, Put away / Returned to inventory, Kart accents & EN i18n
+    {
+        const bool prevKb = ui::g_keyboardHints.load();
+        const auto prevLang = ui::language();
+        ui::g_keyboardHints.store(true);
+        ui::setLanguage(ui::Language::English);
+        const std::string enPlacement = ui::formatPromptText(
+            loft::loftText("Local livre • [D-Pad] Mover movel · [Analogico] Andar · [X] Colocar · [Quadrado] Girar · [O] Cancelar"));
+        CHECK(enPlacement.find("[↑↓←→]") != std::string::npos);
+        CHECK(enPlacement.find("[WASD]") != std::string::npos);
+        CHECK(std::string(loft::loftText("Recolher ")) == "Put away ");
+        CHECK(std::string(loft::loftText("Recolhido ao inventario: ")) == "Returned to inventory: ");
+        CHECK(std::string(loft::loftText("Continuar Copa")) == "Resume Cup");
+        CHECK(std::string(loft::loftText(trackName(TrackId::ValeDoPorDoSol))) == "Curve Canyon");
+        CHECK(std::string(loft::loftText(trackName(TrackId::CircuitoNeon))) == "Neon Speedway");
+
+        ui::setLanguage(ui::Language::PortugueseBR);
+        const std::string ptPlacement = ui::formatPromptText(
+            loft::loftText("Local livre • [D-Pad] Mover movel · [Analogico] Andar · [X] Colocar · [Quadrado] Girar · [O] Cancelar"));
+        CHECK(ptPlacement.find("[↑↓←→]") != std::string::npos);
+        CHECK(ptPlacement.find("[WASD]") != std::string::npos);
+        CHECK(std::string(trackName(TrackId::ValeDoPorDoSol)) == "Cânion das Curvas");
+        CHECK(std::string(trackName(TrackId::CircuitoNeon)) == "Autódromo Neon");
+        CHECK(std::string(trackSubtitle(TrackId::CircuitoPsbox)) == "Copa 1/4 • Estádio Clássico");
+
+        ui::setLanguage(prevLang);
+        ui::g_keyboardHints.store(prevKb);
+    }
+}
+
 void runLoftTests() {
     testCardGameLocalization();
     testPokerEconomyStakesAndDualScreen();
@@ -12024,4 +12308,5 @@ void runLoftTests() {
     testLoftSoloDoorstepGifts();
     testLoftFaqStoreAndUnifiedModal();
     testKartUnconfirmedReplayRetryAndFlush();
+    testKartWave5ResumeBalanceSpritesAndUx();
 }

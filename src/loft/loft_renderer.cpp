@@ -3263,9 +3263,10 @@ void LoftRenderer::drawPlacedFurniture(ui::Canvas& canvas,
             const std::string prefix = (id == "game_poker") ? "game_poker_" : "game_uno_";
             const ui::Image* baseSpr = getEmbeddedSprite(prefix + "base");
             if (!baseSpr) return;
-            const int dstW = static_cast<int>(std::round(1.58f * tilePx));
+            const int dstW = static_cast<int>(std::round(1.94f * tilePx));
             const int dstH = std::max(tilePx, (dstW * baseSpr->h) / baseSpr->w);
-            dst = {cx - dstW / 2, cy - dstH / 2, dstW, dstH};
+            const int cardCy = cy + (item.onSurface ? static_cast<int>(std::round(0.04f * tilePx)) : 0);
+            dst = {cx - dstW / 2, cardCy - dstH / 2, dstW, dstH};
             drawScaledImage(canvas, *baseSpr, dst, alpha, false);
 
             uint8_t sides = 0;
@@ -4662,7 +4663,7 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
     if (inventoryOpen) {
         if (pickup) {
             if (const auto* spec = findFurnitureSpec(pickup->catalogId))
-                drawInteractionBalloon(canvas, fonts, avScreenX, avHeadTopY, std::string(loftText("Recolher ")) + spec->name, true);
+                drawInteractionBalloon(canvas, fonts, avScreenX, avHeadTopY, std::string(loftText("Recolher ")) + loftText(spec->name), true);
         }
     } else if (showInteraction && !showGrid && interactionLabel) {
         if (*interactionLabel) {

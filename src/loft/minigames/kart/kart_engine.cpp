@@ -27,7 +27,7 @@ float wrapNormTDelta(float cur, float prev) {
 
 KartEngine::KartEngine(uint32_t seed, KartRules rules) : rules_(rules) {
     reseed(seed);
-    track_ = bakeTrack(TrackId::CircuitoPsbox);
+    track_ = bakeTrack(TrackId::CircuitoPsbox, rules_);
 }
 
 void KartEngine::reseed(uint32_t seed) {
@@ -658,6 +658,10 @@ void KartEngine::stepKartPhysics(int index, float dt, const KartInput& input) {
                               !(rules_ >= KartRules::EqualPace && difficulty_ == KartDifficulty::Cc150);
         // Keep the original speed modifiers for lower classes and their recorded replays.
         float capScale = tunedBot ? k.aiSkillSpeedFactor : 1.0f;
+        if (tunedBot && rules_ >= KartRules::Balanced50cc && difficulty_ == KartDifficulty::Cc50 &&
+            surf != SurfaceType::TunnelBoost && !k.rampAirborne) {
+            capScale *= 0.92f;
+        }
         if (tunedBot && karts_[0].isPlayer) {
             const float deltaLaps = k.progressLaps - karts_[0].progressLaps;
             if (difficulty_ == KartDifficulty::Cc50) {
@@ -883,27 +887,31 @@ KartInput KartEngine::computeBotInput(int index, float dt) {
     float targetLat = std::clamp(self.aiLaneOffset, -W * 0.58f, W * 0.58f);
     const bool expert = rules_ >= KartRules::Desert && difficulty_ == KartDifficulty::Cc150;
     const bool racecraft = rules_ >= KartRules::TwinTunnels && expert;
+    const bool balanced50 = rules_ >= KartRules::Balanced50cc && difficulty_ == KartDifficulty::Cc50;
+    const bool smartSteer = racecraft || balanced50;
     float approachCurve = 0.0f;
-    if (racecraft) {
+    if (smartSteer) {
         const auto bend = track_.sampleAtNormT(q.normT + (95.0f + self.speed * 0.25f) / track_.totalLength);
         approachCurve = kartHeading(q.tx * bend.ty - q.ty * bend.tx, q.tx * bend.tx + q.ty * bend.ty);
         // Aim for the inside of a sustained bend. Keep a smaller driver-specific lane bias.
-        targetLat = std::clamp(self.aiLaneOffset * 0.45f + approachCurve * W * 0.85f, -W * 0.47f, W * 0.47f);
+        const float laneWeight = racecraft ? 0.45f : 0.55f;
+        const float curveWeight = racecraft ? 0.85f : 0.65f;
+        targetLat = std::clamp(self.aiLaneOffset * laneWeight + approachCurve * W * curveWeight, -W * 0.47f, W * 0.47f);
     }
 
     for (const auto& bp : track_.boostPads) {
         const float dn = wrapNormTDelta(bp.normT, q.normT);
-        if (racecraft ? (dn * track_.totalLength > 5.0f && dn * track_.totalLength < 163.0f)
-                      : (dn > 0.004f && dn < 0.042f)) {
+        if (smartSteer ? (dn * track_.totalLength > 5.0f && dn * track_.totalLength < 163.0f)
+                       : (dn > 0.004f && dn < 0.042f)) {
             targetLat = std::clamp(bp.lateralOffset, -W * 0.60f, W * 0.60f);
             break;
         }
     }
 
-    if (expert) {
+    if (expert || balanced50) {
         for (const auto& ramp : track_.ramps) {
             const float toLip = wrapNormTDelta(ramp.lipT, q.normT);
-            if (toLip > 0.0f && (racecraft ? toLip * track_.totalLength < 175.0f : toLip < 0.032f)) {
+            if (toLip > 0.0f && (smartSteer ? toLip * track_.totalLength < 175.0f : toLip < 0.032f)) {
                 targetLat = ramp.lateral;
                 break;
             }
@@ -972,10 +980,10 @@ KartInput KartEngine::computeBotInput(int index, float dt) {
     }
 
     // 3. Look ahead for steering + upcoming curve curvature (for real apex drifting & hairpin braking!)
-    const float lookAhead = expert ? std::clamp((55.0f + self.speed * 0.25f) / track_.totalLength,
-                                                0.012f, 0.024f) : 0.024f;
-    const float lookT = std::fmod(q.normT + (expert && longTrack ? 0.009f : lookAhead * lapScale), 1.0f);
-    const float farT = std::fmod(q.normT + (expert ? 0.035f : 0.056f) * lapScale, 1.0f);
+    const float lookAhead = (expert || balanced50) ? std::clamp((55.0f + self.speed * 0.25f) / track_.totalLength,
+                                                                0.012f, 0.024f) : 0.024f;
+    const float lookT = std::fmod(q.normT + ((expert || balanced50) && longTrack ? 0.009f : lookAhead * lapScale), 1.0f);
+    const float farT = std::fmod(q.normT + ((expert || balanced50) ? 0.035f : 0.056f) * lapScale, 1.0f);
     float tx = 0.0f, ty = 0.0f, nearH = 0.0f;
     float fx = 0.0f, fy = 0.0f, farH = 0.0f;
     track_.worldPosAt(lookT, targetLat, tx, ty, nearH);
@@ -1003,11 +1011,12 @@ KartInput KartEngine::computeBotInput(int index, float dt) {
     }
 
     // Brake briefly if entering an extreme hairpin off-line (prevents bots plowing into barriers!)
-    if (racecraft) {
+    if (smartSteer) {
         const float bend = std::max(std::fabs(upcomingCurve), std::fabs(approachCurve));
         const bool sameDirection = (self.driftDir * err > 0.02f);
         const bool startDrift = std::fabs(err) > 0.19f && bend > 0.25f && !self.rampAirborne;
-        const bool holdDrift = self.drifting && sameDirection && self.driftChargeSec < 2.1f;
+        const float maxHoldCharge = racecraft ? 2.1f : 0.85f;
+        const bool holdDrift = self.drifting && sameDirection && self.driftChargeSec < maxHoldCharge;
         in.drift = !inTunnelLine && !self.offRoad && !self.inWater && self.speed > 125.0f &&
                    (self.drifting ? holdDrift : startDrift);
         if (in.drift && self.drifting) {
@@ -1017,7 +1026,7 @@ KartInput KartEngine::computeBotInput(int index, float dt) {
             in.steer = std::copysign(std::max(0.24f, std::fabs(in.steer)), err);
         }
     }
-    if (!in.drift && std::fabs(err) > (racecraft ? 0.69f : 0.85f) && self.speed > 140.0f) {
+    if (!in.drift && std::fabs(err) > (smartSteer ? 0.69f : 0.85f) && self.speed > 140.0f) {
         in.accelerate = false;
         in.brakeOrReverse = true;
     }

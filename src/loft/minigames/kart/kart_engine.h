@@ -222,7 +222,8 @@ struct ProjectileShell {
 class KartEngine {
     KartRules rules_;
 public:
-    explicit KartEngine(uint32_t seed = 0x50534258u, KartRules rules = KartRules::NeonItems);
+    explicit KartEngine(uint32_t seed = 0x50534258u, KartRules rules = KartRules::Balanced50cc);
+    KartRules rules() const { return rules_; }
 
     void reseed(uint32_t seed);
     void startNewRace(const KartRaceConfig& config = KartRaceConfig{});

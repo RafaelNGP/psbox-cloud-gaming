@@ -82,6 +82,11 @@ std::string formatPromptText(std::string_view text) {
         {"Touchpad", "Del", "View", "Touchpad"},
         {"D-Pad", "↑↓←→", "D-Pad", "D-Pad"},
         {"D-pad", "↑↓←→", "D-pad", "D-pad"},
+        {"Croix", "↑↓←→", "D-Pad", "Croix"},
+        {"Steuerkreuz", "↑↓←→", "D-Pad", "Steuerkreuz"},
+        {"Analogico", "WASD", "L-Stick", "Analógico"},
+        {"Analógico", "WASD", "L-Stick", "Analógico"},
+        {"Stick", "WASD", "L-Stick", "Stick"},
         {"</>", "←/→", "</>", "</>"},
     };
 
