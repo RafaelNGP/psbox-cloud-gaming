@@ -1515,6 +1515,26 @@ std::string TcgCatalog::resolveCardArtPath(const std::string& cardId, bool fullA
     return findFirstExistingFile(sub);
 }
 
+std::string TcgCatalog::resolveFieldBgPath(const std::string& cardId) const {
+    if (cardId.empty()) return {};
+    const std::string dataDir = platform::dataDir();
+    constexpr const char* kExts[] = {".jpg", ".png"};
+    for (const char* ext : kExts) {
+        const std::string sub = std::string("set01/fields/") + cardId + ext;
+        if (!dataDir.empty()) {
+            const std::string userPath = dataDir + "/tcg/" + sub;
+            if (fs::isFile(userPath)) return userPath;
+        }
+        if (!assetBaseDir_.empty()) {
+            const std::string basePath = assetBaseDir_ + "/" + sub;
+            if (fs::isFile(basePath)) return basePath;
+        }
+        const std::string found = findFirstExistingFile(sub);
+        if (!found.empty()) return found;
+    }
+    return resolveCardArtPath(cardId, false);
+}
+
 std::string TcgCatalog::resolveBoosterArtPath(const std::string& setCode) const {
     std::string folder = "set01";
     if (!setCode.empty()) {

@@ -67,6 +67,8 @@ public:
 
     // Resolve standard or full-art PNG path (checks user override dir then bundled assets dir)
     std::string resolveCardArtPath(const std::string& cardId, bool fullArt) const;
+    // Resolve high-resolution battlefield background for a Field card (falls back to standard card art)
+    std::string resolveFieldBgPath(const std::string& cardId) const;
     std::string resolveBoosterArtPath(const std::string& setCode = "S01") const;
 
     // Shared singleton catalog (reloaded automatically if needed)

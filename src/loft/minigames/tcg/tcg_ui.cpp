@@ -859,13 +859,25 @@ bool drawTavernTable(ui::Canvas& mat, const std::array<std::string, 2>& fields) 
         if (fields[side].empty()) continue;
         std::string bytes;
         ui::Image illustration;
-        const auto path = TcgCatalog::shared().resolveCardArtPath(fields[side], false);
-        if (fs::readFile(path, bytes) && ui::decodeImage(bytes, illustration)) {
+        const auto path = TcgCatalog::shared().resolveFieldBgPath(fields[side]);
+        if (fs::readFile(path, bytes) && ui::decodeImage(bytes, illustration) &&
+            illustration.w > 0 && illustration.h > 0) {
             const auto r = cloth[side];
-            mat.drawImage(ui::coverResize(illustration, r.w, r.h), r.x, r.y, 255, 0);
+            mat.drawImage(ui::coverResize(illustration, r.w, r.h), r.x, r.y, 228, 0);
+            // Balanced darkening veil so cards, stats, and glowing energy icons remain sharp
+            mat.fillRect(r, ui::rgba(14, 16, 24, 58));
+            // Feathered HUD contrast strip where PV bar, energy reserve, and player name sit
+            if (side == 1) {
+                mat.gradientV({r.x, r.y, r.w, 78}, ui::rgba(10, 12, 20, 120), ui::rgba(10, 12, 20, 0));
+            } else {
+                mat.gradientV({r.x, r.y + r.h - 86, r.w, 86}, ui::rgba(10, 12, 20, 0), ui::rgba(10, 12, 20, 124));
+            }
+            // Subtle warm stitched inner frame anchoring the field art inside the wooden table
+            mat.strokeRect({r.x + 1, r.y + 1, r.w - 2, r.h - 2}, ui::rgba(232, 205, 148, 76), 2, 0);
+            mat.strokeRect(r, ui::rgba(18, 12, 9, 138), 1, 0);
         }
     }
-    mat.fillRect({0, 0, mat.width(), mat.height()}, ui::rgba(24, 17, 13, 52));
+    mat.fillRect({0, 0, mat.width(), mat.height()}, ui::rgba(24, 17, 13, 44));
     return true;
 }
 
@@ -902,6 +914,25 @@ std::shared_ptr<const ui::Image> getCachedStylizedPlaymat(const DuelLayout& L,
         pm.fillCircle(static_cast<float>(W) * 0.50f, 520.0f, 410.0f, ui::rgba(16, 185, 129, 22));
         pm.fillCircle(static_cast<float>(W) * 0.75f, 520.0f, 240.0f, ui::rgba(14, 165, 233, 18));
 
+        // Dynamic high-resolution field backgrounds in non-tavern fallback mode
+        const int fallbackDivY = (L.centerStrip.y - L.playmat.y) + L.centerStrip.h / 2;
+        const std::array<ui::Rect, 2> fallbackHalves = {{
+            {8, fallbackDivY, std::max(1, W - 16), std::max(1, H - fallbackDivY - 8)},
+            {8, 8, std::max(1, W - 16), std::max(1, fallbackDivY - 8)},
+        }};
+        for (size_t side = 0; side < fields.size(); ++side) {
+            if (fields[side].empty()) continue;
+            std::string bytes;
+            ui::Image illustration;
+            const auto path = TcgCatalog::shared().resolveFieldBgPath(fields[side]);
+            if (fs::readFile(path, bytes) && ui::decodeImage(bytes, illustration) &&
+                illustration.w > 0 && illustration.h > 0) {
+                const auto r = fallbackHalves[side];
+                pm.drawImage(ui::coverResize(illustration, r.w, r.h), r.x, r.y, 170, 12);
+                pm.fillRect(r, ui::rgba(10, 14, 26, 78), 12);
+            }
+        }
+
         // Subtle inner apron arc at bottom where player's floating hand rests
         if (!kExpandedArena) {
             pm.fillRect({12, H - 156, W - 24, 144}, ui::rgba(5, 10, 20, 115), 14);
@@ -931,10 +962,11 @@ std::shared_ptr<const ui::Image> getCachedStylizedPlaymat(const DuelLayout& L,
     }
 
     // Bake recessed zoned pads for all board positions
-    auto bakeZone = [&](ui::Rect screenR, ui::Color accent, ui::Color fill, bool isCreaturePad) {
+    auto bakeZone = [&](ui::Rect screenR, ui::Color accent, ui::Color fill, bool isCreaturePad, bool hasActiveField) {
         const ui::Rect r{screenR.x - L.playmat.x, screenR.y - L.playmat.y, screenR.w, screenR.h};
         pm.fillRect({r.x + 2, r.y + 4, r.w, r.h}, ui::rgba(0, 0, 0, 80), 12);
-        pm.fillRect(r, tavern ? ui::rgba(31, 25, 25, 110) : fill, 12);
+        const ui::Color tavernPad = hasActiveField ? ui::rgba(20, 18, 24, 132) : ui::rgba(31, 25, 25, 110);
+        pm.fillRect(r, tavern ? tavernPad : fill, 12);
         pm.strokeRect(r, ui::withAlpha(accent, 75), 1, 12);
         drawZoneCornerBrackets(pm, {r.x + 3, r.y + 3, r.w - 6, r.h - 6}, isCreaturePad ? 16 : 11, 2,
                                ui::withAlpha(accent, 155));
@@ -950,21 +982,23 @@ std::shared_ptr<const ui::Image> getCachedStylizedPlaymat(const DuelLayout& L,
     const ui::Color plyCol = ui::rgba(52, 211, 153);
     const ui::Color cryptCol = ui::rgba(168, 85, 247);
     const ui::Color fieldCol = ui::rgba(56, 189, 248);
+    const bool plyFieldActive = !fields[0].empty();
+    const bool oppFieldActive = !fields[1].empty();
 
-    bakeZone(L.oppField, fieldCol, ui::rgba(14, 24, 46, 195), false);
-    bakeZone(L.plyField, fieldCol, ui::rgba(14, 24, 46, 195), false);
-    bakeZone(L.oppGrave, cryptCol, ui::rgba(18, 16, 36, 200), false);
-    bakeZone(L.plyGrave, cryptCol, ui::rgba(18, 16, 36, 200), false);
-    bakeZone(L.oppDeck, kGold, ui::rgba(20, 22, 40, 200), false);
-    bakeZone(L.plyDeck, kGold, ui::rgba(20, 22, 40, 200), false);
+    bakeZone(L.oppField, fieldCol, ui::rgba(14, 24, 46, 195), false, oppFieldActive);
+    bakeZone(L.plyField, fieldCol, ui::rgba(14, 24, 46, 195), false, plyFieldActive);
+    bakeZone(L.oppGrave, cryptCol, ui::rgba(18, 16, 36, 200), false, oppFieldActive);
+    bakeZone(L.plyGrave, cryptCol, ui::rgba(18, 16, 36, 200), false, plyFieldActive);
+    bakeZone(L.oppDeck, kGold, ui::rgba(20, 22, 40, 200), false, oppFieldActive);
+    bakeZone(L.plyDeck, kGold, ui::rgba(20, 22, 40, 200), false, plyFieldActive);
 
     for (int i = 0; i < 4; ++i) {
-        bakeZone(L.oppCreatures[static_cast<size_t>(i)], oppCol, ui::rgba(20, 20, 40, 175), true);
-        bakeZone(L.plyCreatures[static_cast<size_t>(i)], plyCol, ui::rgba(12, 26, 42, 175), true);
+        bakeZone(L.oppCreatures[static_cast<size_t>(i)], oppCol, ui::rgba(20, 20, 40, 175), true, oppFieldActive);
+        bakeZone(L.plyCreatures[static_cast<size_t>(i)], plyCol, ui::rgba(12, 26, 42, 175), true, plyFieldActive);
     }
     for (int i = 0; i < 3; ++i) {
-        bakeZone(L.oppTraps[static_cast<size_t>(i)], cryptCol, ui::rgba(16, 20, 38, 170), false);
-        bakeZone(L.plyTraps[static_cast<size_t>(i)], plyCol, ui::rgba(12, 24, 40, 170), false);
+        bakeZone(L.oppTraps[static_cast<size_t>(i)], cryptCol, ui::rgba(16, 20, 38, 170), false, oppFieldActive);
+        bakeZone(L.plyTraps[static_cast<size_t>(i)], plyCol, ui::rgba(12, 24, 40, 170), false, plyFieldActive);
     }
 
     auto img = std::make_shared<ui::Image>();

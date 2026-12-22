@@ -28,6 +28,7 @@
 #include "ui/input_mode.h"
 #include "ui/pad_glyphs.h"
 #include "ui/strings.h"
+#include "util/fs.h"
 
 #include <algorithm>
 #include <atomic>
@@ -5231,7 +5232,19 @@ void testTcgCatalogAndBoosterEconomy() {
                 CHECK(c.text.find("HP") == std::string::npos);
                 CHECK(c.atk != 0 || c.hp != 0);
                 break;
-            case TcgCardKind::Field:     ++nFi; break;
+            case TcgCardKind::Field:
+                ++nFi;
+                {
+                    const std::string fieldBg = cat.resolveFieldBgPath(c.id);
+                    CHECK(!fieldBg.empty());
+                    CHECK(fieldBg.find("fields/" + c.id) != std::string::npos);
+                    std::string bytes;
+                    ui::Image decoded;
+                    CHECK(fs::readFile(fieldBg, bytes));
+                    CHECK(ui::decodeImage(bytes, decoded));
+                    CHECK(decoded.w >= 1024 && decoded.h >= 500);
+                }
+                break;
             case TcgCardKind::Trap:
                 ++nTr;
                 CHECK(c.trigger != TcgTrapTrigger::None);
@@ -5251,6 +5264,23 @@ void testTcgCatalogAndBoosterEconomy() {
     CHECK(nEq == 10);
     CHECK(nFi == 5);
     CHECK(nTr == 5);
+
+    // Edge cases for resolveFieldBgPath
+    CHECK(cat.resolveFieldBgPath("").empty());
+    CHECK(cat.resolveFieldBgPath("s01_001").find("cards/s01_001.png") != std::string::npos);
+    CHECK(cat.resolveFieldBgPath("nonexistent_field_id").empty());
+
+    // Reworked Wave 1 standard card artworks must decode at standard 280x205 resolution
+    for (const char* cid : {"s01_007", "s01_021", "s01_059", "s01_079",
+                            "s01_086", "s01_087", "s01_088", "s01_089", "s01_090"}) {
+        const std::string p = cat.resolveCardArtPath(cid, false);
+        CHECK(!p.empty());
+        std::string bytes;
+        ui::Image img;
+        CHECK(fs::readFile(p, bytes));
+        CHECK(ui::decodeImage(bytes, img));
+        CHECK(img.w == 280 && img.h == 205);
+    }
 
     int totalFA = 0;
     for (int e = 0; e < kElementCount; ++e) {
@@ -11051,6 +11081,78 @@ void testLoftSoloDoorstepGifts() {
     CHECK(claimCalls == 5);
 }
 
+void testTcgDynamicFieldBackgroundRendering() {
+    using namespace loft::tcg;
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+
+    auto hashBand = [](const ui::Canvas& c, int x0, int y0, int x1, int y1) -> uint64_t {
+        uint64_t h = 14695981039346656037ull;
+        const uint32_t* px = c.data();
+        const int w = c.width();
+        for (int y = y0; y < y1; y += 7) {
+            for (int x = x0; x < x1; x += 11) {
+                h ^= px[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)];
+                h *= 1099511628211ull;
+            }
+        }
+        return h;
+    };
+
+    for (bool dsCompact : {false, true}) {
+        TcgProfile prof{};
+        TcgCatalog::shared().ensureStarterDeckGranted(prof);
+        TcgUi tui;
+        tui.setOffloadHandToSecondScreen(dsCompact);
+        tui.openMainMenu(prof, 500, "FieldTester", 0x1357u);
+        CHECK(tui.startDuelNow(TcgAiTier::Knight, 0x1357u));
+        tui.fastForwardDuelAnimations();
+
+        auto& eng = tui.engine();
+        eng.playerMut(0).fieldCard.reset();
+        eng.playerMut(1).fieldCard.reset();
+
+        ui::Canvas canvas(1920, 1080, ui::rgba(10, 14, 22));
+        const int bandX0 = dsCompact ? 260 : 60;
+        const int bandX1 = dsCompact ? 1660 : 1860;
+
+        tui.render(canvas, fonts, 1.0f);
+        CHECK(canvasVaried(canvas));
+        const uint64_t basePly = hashBand(canvas, bandX0, 540, bandX1, 930);
+        const uint64_t baseOpp = hashBand(canvas, bandX0, 95, bandX1, 440);
+
+        std::set<uint64_t> fieldHashes;
+        for (const char* fid : {"s01_086", "s01_087", "s01_088", "s01_089", "s01_090"}) {
+            eng.playerMut(0).fieldCard = TcgCardInstance{9001, fid, false, false};
+            eng.playerMut(1).fieldCard.reset();
+            tui.render(canvas, fonts, 1.0f);
+            const uint64_t hPly = hashBand(canvas, bandX0, 540, bandX1, 930);
+            const uint64_t hOpp = hashBand(canvas, bandX0, 95, bandX1, 440);
+            CHECK(hPly != basePly);
+            CHECK(hOpp == baseOpp);
+            fieldHashes.insert(hPly);
+        }
+        // All 5 Field cards must render distinct battlefield backgrounds!
+        CHECK(fieldHashes.size() == 5);
+
+        // Both halves active simultaneously with different fields
+        eng.playerMut(0).fieldCard = TcgCardInstance{9002, "s01_089", false, false};
+        eng.playerMut(1).fieldCard = TcgCardInstance{9003, "s01_090", false, false};
+        tui.render(canvas, fonts, 1.0f);
+        const uint64_t bothPly = hashBand(canvas, bandX0, 540, bandX1, 930);
+        const uint64_t bothOpp = hashBand(canvas, bandX0, 95, bandX1, 440);
+        CHECK(bothPly != basePly);
+        CHECK(bothOpp != baseOpp);
+
+        // Clearing both fields restores exact baseline playmat
+        eng.playerMut(0).fieldCard.reset();
+        eng.playerMut(1).fieldCard.reset();
+        tui.render(canvas, fonts, 1.0f);
+        CHECK(hashBand(canvas, bandX0, 540, bandX1, 930) == basePly);
+        CHECK(hashBand(canvas, bandX0, 95, bandX1, 440) == baseOpp);
+    }
+}
+
 void testLoftFaqStoreAndUnifiedModal() {
     const std::string cacheFile = "/tmp/psbox-faq-cache-test-" + std::to_string(getpid()) + ".json";
     std::remove(cacheFile.c_str());
@@ -11168,6 +11270,7 @@ void runLoftTests() {
     testTcgCardZoomAndArtworkShowcase();
     testTcgDynamicOpponentsAndUiGallery();
     testTcgWeeklyShowcaseAndParity();
+    testTcgDynamicFieldBackgroundRendering();
     ui::setLanguage(previousLanguage);
     testLoftProportionsCollidersCurtainsRugsAndNeon();
     testDynamicInputPromptsAndKartAlignment();
