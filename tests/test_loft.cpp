@@ -1204,6 +1204,40 @@ void testLoftPerColorOutfitEconomy() {
     CHECK(reloaded.isOutfitAllColorsUnlocked("jacket"));
     CHECK(reloaded.isOutfitColorUnlocked("jacket", customHsl));
     CHECK(!reloaded.isOutfitAllColorsUnlocked("tee"));
+
+    // 5. Full-body Santa costume: 500G per color (even #283246!), 2000G all-colors HSL, no double-charge
+    CHECK(loft::isFullCostumeOutfit("costume_santa"));
+    CHECK(!loft::isFullCostumeOutfit("kimono"));
+    loft::LoftMap santaMap;
+    santaMap.wallet().gold = 5000;
+    loft::AvatarConfig sCfg = santaMap.avatarConfig();
+    sCfg.outfitStyle = "costume_santa";
+    sCfg.outfitColor = ui::rgba(0x28, 0x32, 0x46);
+    CHECK(!santaMap.isOutfitColorUnlocked("costume_santa", sCfg.outfitColor));
+    auto navyCart = santaMap.unownedInAvatarConfig(sCfg);
+    CHECK(navyCart.size() == 1);
+    CHECK(navyCart[0].kind == "outfit_color" && navyCart[0].unitPrice == 500);
+
+    // Gift unlocks red (#DC2626) only; green still costs 500G, custom HSL costs 2000G
+    santaMap.unlockOption("outfit_color", "costume_santa:#DC2626");
+    sCfg.outfitColor = ui::rgba(0xDC, 0x26, 0x26);
+    CHECK(santaMap.isOutfitColorUnlocked("costume_santa", sCfg.outfitColor));
+    CHECK(santaMap.unownedInAvatarConfig(sCfg).empty());
+    sCfg.outfitColor = green;
+    auto greenCart = santaMap.unownedInAvatarConfig(sCfg);
+    CHECK(greenCart.size() == 1 && greenCart[0].unitPrice == 500);
+    sCfg.outfitColor = customHsl;
+    auto hslCart = santaMap.unownedInAvatarConfig(sCfg);
+    CHECK(hslCart.size() == 1 && hslCart[0].kind == "outfit_all" && hslCart[0].unitPrice == 2000);
+
+    // White beard accessory: single 200G unlock, zero color fee
+    sCfg.outfitColor = ui::rgba(0xDC, 0x26, 0x26);
+    sCfg.accessoryStyle = "santa_beard";
+    sCfg.accessoryColor = ui::rgba(0x10, 0xB9, 0x81);
+    auto beardCart = santaMap.unownedInAvatarConfig(sCfg);
+    CHECK(beardCart.size() == 1 && beardCart[0].kind == "accessory" && beardCart[0].id == "santa_beard" && beardCart[0].unitPrice == 200);
+    CHECK(santaMap.checkoutCart(beardCart));
+    CHECK(santaMap.unownedInAvatarConfig(sCfg).empty());
 }
 
 void testLoftAvatarMechanics() {

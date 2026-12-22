@@ -299,7 +299,7 @@ bool LoftGifts::handleOverlayPointer(LoftScreen& s, int x, int y, bool clicked, 
     return true;
 }
 
-void LoftGifts::renderOverlay(const LoftScreen& /*s*/, ui::Canvas& canvas, const ui::Fonts& fonts) const {
+void LoftGifts::renderOverlay(const LoftScreen& s, ui::Canvas& canvas, const ui::Fonts& fonts) const {
     if (!revealOpen_) return;
     const int cw = canvas.width(), ch = canvas.height();
     canvas.fillRect({0, 0, cw, ch}, ui::rgba(5, 8, 18, 208));
@@ -537,6 +537,74 @@ void LoftGifts::renderOverlay(const LoftScreen& /*s*/, ui::Canvas& canvas, const
         fonts.bold.drawTruncated(canvas, name, tx, midY - (L.compact ? 22 : 26),
                                  L.compact ? 19 : 24, tw, kGold);
         fonts.semibold.drawTruncated(canvas, loftText("Adicionada à coleção TCG"), tx,
+                                     midY + (L.compact ? 10 : 12),
+                                     L.compact ? 14 : 16, tw, kEmerald);
+    } else if (reveal_.rewardKind == "avatar") {
+        auto hexVal = [](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+            if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+            return -1;
+        };
+        auto parseHexColor = [&](const std::string& h, ui::Color& out) -> bool {
+            if (h.size() != 7 || h[0] != '#') return false;
+            int r1 = hexVal(h[1]), r2 = hexVal(h[2]);
+            int g1 = hexVal(h[3]), g2 = hexVal(h[4]);
+            int b1 = hexVal(h[5]), b2 = hexVal(h[6]);
+            if (r1 < 0 || r2 < 0 || g1 < 0 || g2 < 0 || b1 < 0 || b2 < 0) return false;
+            out = ui::rgba(static_cast<uint8_t>(r1 * 16 + r2),
+                           static_cast<uint8_t>(g1 * 16 + g2),
+                           static_cast<uint8_t>(b1 * 16 + b2));
+            return true;
+        };
+        AvatarConfig previewCfg = s.map_.avatarConfig();
+        std::string thumbCat = "outfit";
+        std::string thumbId = reveal_.itemKey;
+        std::string dispName = reveal_.itemKey;
+        const auto c1 = reveal_.itemKey.find(':');
+        if (c1 != std::string::npos) {
+            const std::string kPrefix = reveal_.itemKey.substr(0, c1);
+            const std::string kRest = reveal_.itemKey.substr(c1 + 1);
+            if (kPrefix == "outfit_color") {
+                const auto c2 = kRest.find(':');
+                const std::string piece = (c2 == std::string::npos) ? kRest : kRest.substr(0, c2);
+                const std::string hexStr = (c2 == std::string::npos) ? "" : kRest.substr(c2 + 1);
+                previewCfg.outfitStyle = piece;
+                ui::Color col = ui::rgba(220, 38, 38);
+                if (parseHexColor(hexStr, col)) previewCfg.outfitColor = col;
+                thumbCat = isFullCostumeOutfit(piece) ? "costume" : "outfit";
+                thumbId = piece;
+                const auto* spec = findAvatarOption("outfit", piece);
+                dispName = spec ? std::string(loftText(spec->name)) : piece;
+                std::string cName;
+                if (LoftMap::isStandardOutfitPresetColor(previewCfg.outfitColor, &cName) && !cName.empty()) {
+                    dispName += std::string(" (") + loftText(cName) + ")";
+                } else if (!hexStr.empty()) {
+                    dispName += " (" + hexStr + ")";
+                }
+            } else if (kPrefix == "outfit_all") {
+                previewCfg.outfitStyle = kRest;
+                thumbCat = isFullCostumeOutfit(kRest) ? "costume" : "outfit";
+                thumbId = kRest;
+                const auto* spec = findAvatarOption("outfit", kRest);
+                dispName = (spec ? std::string(loftText(spec->name)) : kRest) + loftText(" (Todas as cores)");
+            } else {
+                thumbCat = (isFullCostumeOutfit(kRest) && kPrefix == "outfit") ? "costume" : kPrefix;
+                thumbId = kRest;
+                if (const auto* spec = findAvatarOption(kPrefix, kRest)) {
+                    dispName = loftText(spec->name);
+                } else {
+                    dispName = kRest;
+                }
+            }
+        }
+        canvas.fillRect(iconBox, ui::rgba(22, 28, 44, 240), 16);
+        canvas.strokeRect(iconBox, ui::withAlpha(kGold, 190), 2, 16);
+        LoftRenderer::drawAvatarPartThumbnail(canvas, {iconBox.x + 4, iconBox.y + 4, iconBox.w - 8, iconBox.h - 8},
+                                              previewCfg, thumbCat, thumbId);
+        fonts.bold.drawTruncated(canvas, dispName, tx, midY - (L.compact ? 22 : 26),
+                                 L.compact ? 21 : 26, tw, kGold);
+        fonts.semibold.drawTruncated(canvas, loftText("Desbloqueado no Editor de Avatar"), tx,
                                      midY + (L.compact ? 10 : 12),
                                      L.compact ? 14 : 16, tw, kEmerald);
     } else {

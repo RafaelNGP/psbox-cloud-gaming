@@ -250,17 +250,21 @@ struct AvatarConfig {
     std::string eyeStyle = "classic";     // "classic" | "wide" | "determined" | "relaxed" | "happy"
     ui::Color eyeColor = ui::rgba(0x3a, 0x64, 0xa8);
     std::string mouthStyle = "calm";      // "calm" | "smile" | "happy" | "smirk" | "surprised"
-    std::string outfitStyle = "hoodie";   // "none" | "hoodie" | "tee" | "jacket" | "dress" | "cyber" | "kimono"
+    std::string outfitStyle = "hoodie";   // "none" | "hoodie" | "tee" | "jacket" | "dress" | "cyber" | "kimono" | "costume_*"
     ui::Color outfitColor = ui::rgba(0x28, 0x32, 0x46);
     std::string pantsStyle = "jeans";     // "none" | "jeans" | "shorts" | "skirt" | "cargo"
     ui::Color pantsColor = ui::rgba(0x3a, 0x4b, 0x68);
     std::string shoeStyle = "none";       // "none" | "sneakers" | "highTops" | "boots"
     ui::Color shoeColor = ui::rgba(0xe2, 0xe8, 0xf0);
-    std::string accessoryStyle = "none";  // "none" | "glasses" | "headset" | "cap"
+    std::string accessoryStyle = "none";  // "none" | "glasses" | "headset" | "cap" | "santa_beard"
     ui::Color accessoryColor = ui::rgba(0x24, 0x2b, 0x3b);
 
     bool operator==(const AvatarConfig& o) const = default;
 };
+
+inline bool isFullCostumeOutfit(std::string_view outfitId) {
+    return outfitId.starts_with("costume_");
+}
 struct LoftFriendVisit {
     std::string xuid;
     std::string gamertag;

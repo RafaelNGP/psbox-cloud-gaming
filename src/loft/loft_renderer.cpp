@@ -1395,10 +1395,49 @@ constexpr int kAvFootY = 52;
 
 enum class LayerTintMode {
     None = 0,
-    SkinMask,  // Recolors warm peach base skin to ANY arbitrary RGB color (preserving outlines & neutral tank/shorts)
-    EyeTint,   // Recolors blue-encoded iris pixels to ANY arbitrary RGB eyeColor (preserving white sclera, dark lashes/brows & rosy blush)
-    FullTint,  // Recolors modular clothing/hair/shoes/accessories to ANY arbitrary RGB color (preserving outlines & pure white)
+    SkinMask,     // Recolors warm peach base skin to ANY arbitrary RGB color (preserving outlines & neutral tank/shorts)
+    EyeTint,      // Recolors blue-encoded iris pixels to ANY arbitrary RGB eyeColor (preserving white sclera, dark lashes/brows & rosy blush)
+    FullTint,     // Recolors modular clothing/hair/shoes/accessories to ANY arbitrary RGB color (preserving outlines & pure white)
+    CostumeTint,  // Recolors full-body costumes preserving dark ink/belt/boots, pure white fur trim, and golden buckles
 };
+
+inline uint32_t tintCostumePixel(uint32_t src, ui::Color target) {
+    const uint8_t a = ui::alphaOf(src);
+    const int r = static_cast<int>(rOf(src));
+    const int g = static_cast<int>(gOf(src));
+    const int b = static_cast<int>(bOf(src));
+    const float luma = 0.299f * static_cast<float>(r) + 0.587f * static_cast<float>(g) + 0.114f * static_cast<float>(b);
+    const int cmax = std::max({r, g, b});
+    const int cmin = std::min({r, g, b});
+    const int chroma = cmax - cmin;
+
+    // Preserve dark ink outlines & neutral charcoal/black belt & boots
+    if (luma < 44.0f || (chroma < 20 && luma < 92.0f)) return src;
+    // Preserve pure white fur trim & pompom
+    if (cmin > 205 && chroma < 26) return src;
+    // Preserve warm golden belt buckle
+    if (r > 185 && g > 140 && b < 95 && (r - b) > 95) return src;
+
+    const float tr = static_cast<float>(rOf(target));
+    const float tg = static_cast<float>(gOf(target));
+    const float tb = static_cast<float>(bOf(target));
+
+    float s = static_cast<float>(cmax) / 205.0f;
+    if (s > 1.05f) {
+        const float mix = std::min(0.45f, (s - 1.0f) * 1.4f);
+        return ui::rgba(clampU8(static_cast<int>(std::lround(tr * (1.0f - mix) + 255.0f * mix))),
+                        clampU8(static_cast<int>(std::lround(tg * (1.0f - mix) + 255.0f * mix))),
+                        clampU8(static_cast<int>(std::lround(tb * (1.0f - mix) + 255.0f * mix))),
+                        a);
+    }
+    if (s < 0.92f) {
+        s *= 0.92f;
+    }
+    return ui::rgba(clampU8(static_cast<int>(std::lround(tr * s))),
+                    clampU8(static_cast<int>(std::lround(tg * s))),
+                    clampU8(static_cast<int>(std::lround(tb * s))),
+                    a);
+}
 
 inline uint32_t tintFreeColorPixel(uint32_t src, ui::Color target, float baseLuma, bool preservePureWhite) {
     const uint8_t a = ui::alphaOf(src);
@@ -1503,6 +1542,8 @@ void blitModularChibiLayer(std::array<uint32_t, kAvW * kAvH>& dst,
                 }
             } else if (tintMode == LayerTintMode::FullTint) {
                 s = tintFreeColorPixel(s, tintColor, 175.0f, true);
+            } else if (tintMode == LayerTintMode::CostumeTint) {
+                s = tintCostumePixel(s, tintColor);
             }
 
             if (a >= 250) {
@@ -1581,6 +1622,8 @@ void blitModularChibiLayerRegion(std::array<uint32_t, kAvW * kAvH>& dst,
                 }
             } else if (tintMode == LayerTintMode::FullTint) {
                 s = tintFreeColorPixel(s, tintColor, 175.0f, true);
+            } else if (tintMode == LayerTintMode::CostumeTint) {
+                s = tintCostumePixel(s, tintColor);
             }
 
             if (a >= 250) {
@@ -1627,6 +1670,8 @@ void blitWalkLayerWithHeldArm(std::array<uint32_t, kAvW * kAvH>& dst,
             }
         } else if (tintMode == LayerTintMode::FullTint) {
             return tintFreeColorPixel(s, tintColor, 175.0f, true);
+        } else if (tintMode == LayerTintMode::CostumeTint) {
+            return tintCostumePixel(s, tintColor);
         }
         return s;
     };
@@ -1750,9 +1795,11 @@ void composeModularAvatar(std::array<uint32_t, kAvW * kAvH>& buf,
         }
     };
 
-    // Wearing a hat/cap tucks upper hair crown neatly inside the cap (y < 18 clipped)
+    // Wearing a hat/cap or full costume with hat tucks upper hair crown neatly inside (y < 18 clipped)
     // so spiky/messy hair never pokes through the crown while bangs & long hair flow cleanly below!
-    const bool wearsHat = (cfg.accessoryStyle == "cap");
+    const bool fullCostume = isFullCostumeOutfit(cfg.outfitStyle);
+    const LayerTintMode outfitTintMode = fullCostume ? LayerTintMode::CostumeTint : LayerTintMode::FullTint;
+    const bool wearsHat = (cfg.accessoryStyle == "cap" || fullCostume);
     const int hairClipMinY = wearsHat ? 18 : 0;
 
     // Layer 0: Back Hair (for long hair / ponytail behind shoulders)
@@ -1780,21 +1827,21 @@ void composeModularAvatar(std::array<uint32_t, kAvW * kAvH>& buf,
         blitHeadLayer("chibi_mouth_" + cfg.mouthStyle, ui::rgba(255, 255, 255), LayerTintMode::None);
     }
 
-    // Layer 3: Pants / Bottoms
-    if (!cfg.pantsStyle.empty() && cfg.pantsStyle != "none") {
+    // Layer 3: Pants / Bottoms (skipped for full-body costumes)
+    if (!fullCostume && !cfg.pantsStyle.empty() && cfg.pantsStyle != "none") {
         if (const ui::Image* spr = resolveChibiLayerSprite("chibi_pants_" + cfg.pantsStyle, dirTag, poseTag)) {
             blitModularChibiLayer(buf, spr, cfg.pantsColor, flipX, LayerTintMode::FullTint);
         }
     }
 
-    // Layer 4: Shoes (hidden from behind when sitting: legs & feet extend forward away from camera)
-    if (!(sitting && isBack) && !cfg.shoeStyle.empty() && cfg.shoeStyle != "none") {
+    // Layer 4: Shoes (skipped for full-body costumes or from behind when sitting)
+    if (!fullCostume && !(sitting && isBack) && !cfg.shoeStyle.empty() && cfg.shoeStyle != "none") {
         if (const ui::Image* spr = resolveChibiLayerSprite("chibi_shoes_" + cfg.shoeStyle, dirTag, poseTag)) {
             blitModularChibiLayer(buf, spr, cfg.shoeColor, flipX, LayerTintMode::FullTint);
         }
     }
 
-    // Layer 5: Tops / Outfits
+    // Layer 5: Tops / Outfits / Full Costumes
     const ui::Image* outfitSpr = nullptr;
     const ui::Image* outfitArmSpr = nullptr;
     if (!cfg.outfitStyle.empty() && cfg.outfitStyle != "none") {
@@ -1809,10 +1856,10 @@ void composeModularAvatar(std::array<uint32_t, kAvW * kAvH>& buf,
         if (outfitSpr) {
             if (useWalkArmOverlay && outfitArmSpr) {
                 blitWalkLayerWithHeldArm(buf, outfitSpr, outfitIdleSpr, outfitArmSpr, cfg.outfitColor, flipX,
-                                         LayerTintMode::FullTint, isSide || isBack, cfg.outfitStyle == "dress",
+                                         outfitTintMode, isSide || isBack, cfg.outfitStyle == "dress",
                                          headDx, headDy);
             } else {
-                blitModularChibiLayer(buf, outfitSpr, cfg.outfitColor, flipX, LayerTintMode::FullTint);
+                blitModularChibiLayer(buf, outfitSpr, cfg.outfitColor, flipX, outfitTintMode);
             }
             // Optional kart racing livery Channel-2 collar & back stripe strictly inside jacket layer
             // (applied BEFORE Layer 6 Front Hair so long hair / ponytails always flow naturally over it!)
@@ -1861,17 +1908,25 @@ void composeModularAvatar(std::array<uint32_t, kAvW * kAvH>& buf,
                                         ox, oy, 36, 42, 29, 34);
         }
         if (fgOutfit) {
-            blitModularChibiLayerRegion(buf, fgOutfit, cfg.outfitColor, flipX, LayerTintMode::FullTint,
+            blitModularChibiLayerRegion(buf, fgOutfit, cfg.outfitColor, flipX, outfitTintMode,
                                         ox, oy, 37, 42, 32, 35);
         }
     }
 
-    // Layer 7: Accessories (Glasses, Headset RGB LED, Cap — 100% independent layer)
-    if (!cfg.accessoryStyle.empty() && cfg.accessoryStyle != "none") {
-        const LayerTintMode accTintMode = (cfg.accessoryStyle == "headset")
-                                              ? LayerTintMode::EyeTint
-                                              : LayerTintMode::FullTint;
+    // Layer 7: Accessories (Glasses, Headset RGB LED, Cap, Santa Beard — skip Cap when wearing full costume hat)
+    if (!cfg.accessoryStyle.empty() && cfg.accessoryStyle != "none" &&
+        !(fullCostume && cfg.accessoryStyle == "cap")) {
+        const LayerTintMode accTintMode = (cfg.accessoryStyle == "santa_beard")
+                                              ? LayerTintMode::None
+                                              : ((cfg.accessoryStyle == "headset")
+                                                     ? LayerTintMode::EyeTint
+                                                     : LayerTintMode::FullTint);
         blitHeadLayer("chibi_acc_" + cfg.accessoryStyle, cfg.accessoryColor, accTintMode);
+    }
+
+    // Layer 7b: Full-body costume matching hat
+    if (fullCostume) {
+        blitHeadLayer("chibi_hat_" + cfg.outfitStyle, cfg.outfitColor, LayerTintMode::CostumeTint);
     }
 }
 
@@ -3573,7 +3628,13 @@ void LoftRenderer::drawAvatarPartThumbnail(ui::Canvas& canvas,
         srcCrop = {14, 5, 36, 36};
     } else if (category == "accessory") {
         cfg.accessoryStyle = optionId;
-        srcCrop = {15, 7, 34, 24};
+        srcCrop = (optionId == "santa_beard") ? ui::Rect{17, 16, 30, 24} : ui::Rect{15, 7, 34, 24};
+    } else if (category == "costume") {
+        cfg.outfitStyle = optionId;
+        if (!isFullCostumeOutfit(baseCfg.outfitStyle)) {
+            cfg.outfitColor = ui::rgba(220, 38, 38);
+        }
+        srcCrop = {14, 6, 36, 48};
     } else if (category == "outfit") {
         cfg.outfitStyle = optionId;
         srcCrop = {17, 27, 30, 20};

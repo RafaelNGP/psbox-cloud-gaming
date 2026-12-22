@@ -560,7 +560,7 @@ struct AvatarRowDef {
     int heightPx;
 };
 
-constexpr int kAvatarGalleryRowCount = 8;
+constexpr int kAvatarGalleryRowCount = 9;
 constexpr int kAvatarSkinRowIdx = kAvatarGalleryRowCount;
 constexpr int kAvatarSaveRowIdx = kAvatarSkinRowIdx + 1;
 constexpr int kAvatarTotalRowCount = kAvatarSaveRowIdx + 1;
@@ -571,7 +571,7 @@ constexpr int kAvatarCardHeight = 98;
 constexpr int kAvatarCardGap = 7;
 constexpr int kAvatarCardPitch = kAvatarCardHeight + kAvatarCardGap;
 
-// Right-pane order: Cabelo -> Olhos -> Boca -> Roupa -> Calca -> Sapato -> Acessorios
+// Right-pane order: Cabelo -> Olhos -> Boca -> Roupa -> Calca -> Sapato -> Acessorios -> Fantasias -> Emotes
 // Left preview pane: Cor da Pele (8 natural tones + HSL) -> Salvar Avatar
 constexpr std::array<AvatarRowDef, kAvatarTotalRowCount> kAvatarRows = {{
     {AvatarRowKind::CategoryWithColor, "Cabelo",        "hair",      3, kAvatarUnifiedRowH},
@@ -581,6 +581,7 @@ constexpr std::array<AvatarRowDef, kAvatarTotalRowCount> kAvatarRows = {{
     {AvatarRowKind::CategoryWithColor, "Calca",         "pants",     5, kAvatarUnifiedRowH},
     {AvatarRowKind::CategoryWithColor, "Sapato",        "shoe",      6, kAvatarUnifiedRowH},
     {AvatarRowKind::CategoryWithColor, "Acessorios",    "accessory", 2, kAvatarUnifiedRowH},
+    {AvatarRowKind::CategoryWithColor, "Fantasias",     "costume",   4, kAvatarUnifiedRowH},
     {AvatarRowKind::CategoryOnly,      "Emotes",       "emote",    -1, kAvatarUnifiedRowH},
     {AvatarRowKind::LeftSkinPanel,     "Cor da Pele",   "",          0, 0},
     {AvatarRowKind::SaveAction,        "Salvar Avatar", "",         -1, 0},
@@ -693,7 +694,13 @@ ui::Rect avatarStyleCardRect(const AvatarUnifiedRowLayout& layout, int index) {
 std::vector<const AvatarOptionSpec*> avatarOptionsForCategory(const std::string& cat) {
     std::vector<const AvatarOptionSpec*> out;
     for (const auto& opt : avatarOptionsCatalog()) {
-        if (opt.category == cat) out.push_back(&opt);
+        if (cat == "outfit") {
+            if (opt.category == "outfit" && !isFullCostumeOutfit(opt.id)) out.push_back(&opt);
+        } else if (cat == "costume") {
+            if (opt.category == "outfit" && isFullCostumeOutfit(opt.id)) out.push_back(&opt);
+        } else if (opt.category == cat) {
+            out.push_back(&opt);
+        }
     }
     return out;
 }
@@ -755,7 +762,7 @@ std::string* avatarStyleFieldForCategory(AvatarConfig& cfg, const std::string& c
     if (cat == "mouth") return &cfg.mouthStyle;
     if (cat == "accessory") return &cfg.accessoryStyle;
     if (cat == "hair") return &cfg.hairStyle;
-    if (cat == "outfit") return &cfg.outfitStyle;
+    if (cat == "outfit" || cat == "costume") return &cfg.outfitStyle;
     if (cat == "pants") return &cfg.pantsStyle;
     if (cat == "shoe") return &cfg.shoeStyle;
     return nullptr;
@@ -5785,10 +5792,31 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                             }
                         } else if (std::string* field = avatarStyleFieldForCategory(draftAvatarCfg_, def.category)) {
                             *field = chosenId;
+                            if (std::string_view(def.category) == "costume" && isFullCostumeOutfit(chosenId)) {
+                                if (!map_.isOutfitColorUnlocked(chosenId, draftAvatarCfg_.outfitColor)) {
+                                    const ui::Color santaRed = ui::rgba(220, 38, 38);
+                                    if (map_.isOutfitColorUnlocked(chosenId, santaRed)) {
+                                        draftAvatarCfg_.outfitColor = santaRed;
+                                    } else {
+                                        ui::Color pick = santaRed;
+                                        for (const auto& sw : outfitPresetPalette()) {
+                                            if (map_.isOutfitColorUnlocked(chosenId, sw.color)) {
+                                                pick = sw.color;
+                                                break;
+                                            }
+                                        }
+                                        draftAvatarCfg_.outfitColor = pick;
+                                    }
+                                }
+                            }
                         }
                     } else if (def.kind == AvatarRowKind::CategoryWithColor) {
                         const int swIdx = avatarColIdx_ - nOpts;
                         if (swIdx >= 0 && swIdx < 16) {
+                            if (std::string_view(def.category) == "costume" &&
+                                !isFullCostumeOutfit(draftAvatarCfg_.outfitStyle) && !opts.empty()) {
+                                draftAvatarCfg_.outfitStyle = opts[0]->id;
+                            }
                             if (ui::Color* cp = avatarColorPtrForSlot(draftAvatarCfg_, def.colorSlot)) {
                                 *cp = avatarPaletteForSlot(def.colorSlot)[static_cast<size_t>(swIdx)].color;
                             }
@@ -5891,6 +5919,11 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                     const auto& def = kAvatarRows[static_cast<size_t>(avatarSectionIdx_)];
                     const int nOpts = avatarOptionCountForRow(avatarSectionIdx_);
                     if (def.kind == AvatarRowKind::CategoryWithColor && avatarColIdx_ == nOpts + 16) {
+                        if (std::string_view(def.category) == "costume" &&
+                            !isFullCostumeOutfit(draftAvatarCfg_.outfitStyle)) {
+                            const auto costumeOpts = avatarOptionsForCategory(def.category);
+                            if (!costumeOpts.empty()) draftAvatarCfg_.outfitStyle = costumeOpts[0]->id;
+                        }
                         openHslForSlot(def.colorSlot);
                     } else if (def.kind == AvatarRowKind::LeftSkinPanel &&
                                avatarColIdx_ == static_cast<int>(kSkinPalette.size())) {
@@ -7749,6 +7782,23 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
                                 }
                             } else if (std::string* field = avatarStyleFieldForCategory(draftAvatarCfg_, def.category)) {
                                 *field = chosenId;
+                                if (std::string_view(def.category) == "costume" && isFullCostumeOutfit(chosenId)) {
+                                    if (!map_.isOutfitColorUnlocked(chosenId, draftAvatarCfg_.outfitColor)) {
+                                        const ui::Color santaRed = ui::rgba(220, 38, 38);
+                                        if (map_.isOutfitColorUnlocked(chosenId, santaRed)) {
+                                            draftAvatarCfg_.outfitColor = santaRed;
+                                        } else {
+                                            ui::Color pick = santaRed;
+                                            for (const auto& sw : outfitPresetPalette()) {
+                                                if (map_.isOutfitColorUnlocked(chosenId, sw.color)) {
+                                                    pick = sw.color;
+                                                    break;
+                                                }
+                                            }
+                                            draftAvatarCfg_.outfitColor = pick;
+                                        }
+                                    }
+                                }
                             }
                             ensureAvatarRowInView(rowIdx, avatarColIdx_, listH, avatarScrollOffset_);
                             return true;
@@ -7766,6 +7816,10 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
                             if (pointInRect(x, y, swR)) {
                                 avatarSectionIdx_ = rowIdx;
                                 avatarColIdx_ = nOpts + i;
+                                if (std::string_view(def.category) == "costume" &&
+                                    !isFullCostumeOutfit(draftAvatarCfg_.outfitStyle) && !opts.empty()) {
+                                    draftAvatarCfg_.outfitStyle = opts[0]->id;
+                                }
                                 if (ui::Color* cp = avatarColorPtrForSlot(draftAvatarCfg_, def.colorSlot)) {
                                     *cp = avatarPaletteForSlot(def.colorSlot)[static_cast<size_t>(i)].color;
                                 }
@@ -7776,6 +7830,10 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
                         if (pointInRect(x, y, U.hslBtn)) {
                             avatarSectionIdx_ = rowIdx;
                             avatarColIdx_ = nOpts + 16;
+                            if (std::string_view(def.category) == "costume" &&
+                                !isFullCostumeOutfit(draftAvatarCfg_.outfitStyle) && !opts.empty()) {
+                                draftAvatarCfg_.outfitStyle = opts[0]->id;
+                            }
                             if (ui::Color* cp = avatarColorPtrForSlot(draftAvatarCfg_, def.colorSlot)) {
                                 colorPickerOpen_ = true;
                                 colorPickerTargetSec_ = def.colorSlot;
@@ -9972,6 +10030,7 @@ void LoftScreen::renderAvatarEditorModal(ui::Canvas& canvas) {
                              ui::formatPromptText(loftText("   ([D-Pad] ou clique na barra  •  [O] Cancelar)"));
         for (const auto& row : kAvatarRows) {
             if (row.kind != AvatarRowKind::CategoryWithColor || row.colorSlot != colorPickerTargetSec_) continue;
+            if (std::string_view(row.category) == "costume") continue;
             AvatarConfig preview = draftAvatarCfg_;
             *avatarColorPtrForSlot(preview, row.colorSlot) = curCol;
             if (const auto line = map_.pendingAvatarColor(row.category, preview)) {
@@ -10053,7 +10112,12 @@ void LoftScreen::renderAvatarEditorModal(ui::Canvas& canvas) {
             rowR, def.kind, nOpts, kAvatarCardsPerLine);
         std::string* curField = avatarStyleFieldForCategory(draftAvatarCfg_, def.category);
         const std::string curId = curField ? *curField : draftEmote_;
-        const AvatarOptionSpec* curSpec = findAvatarOption(def.category, curId);
+        const bool isCostumeRow = (std::string_view(def.category) == "costume");
+        const bool isRegularOutfitRow = (std::string_view(def.category) == "outfit");
+        const std::string specCat = isCostumeRow ? "outfit" : def.category;
+        const bool matchRow = isCostumeRow ? isFullCostumeOutfit(curId)
+                             : (isRegularOutfitRow ? !isFullCostumeOutfit(curId) : true);
+        const AvatarOptionSpec* curSpec = matchRow ? findAvatarOption(specCat, curId) : nullptr;
 
         // Left-zone header: Category title + equipped style name
         fonts_.bold.draw(canvas, loftText(def.title), rowR.x + 14, rowR.y + 7, 15,
@@ -10072,9 +10136,9 @@ void LoftScreen::renderAvatarEditorModal(ui::Canvas& canvas) {
             const bool equipped = (std::string_view(def.category) == "emote")
                                       ? (curId == opt->id ||
                                          std::find(draftEmotes_.begin(), draftEmotes_.end(), opt->id) != draftEmotes_.end())
-                                      : (curId == opt->id);
+                                      : (matchRow && curId == opt->id);
             const bool focused = rowFocused && (avatarColIdx_ == i);
-            const bool unlocked = map_.isOptionUnlocked(def.category, opt->id);
+            const bool unlocked = map_.isOptionUnlocked(specCat, opt->id);
 
             const ui::Rect cardR = avatarStyleCardRect(U, i);
             const ui::Color cardBg = focused ? kRowFocusBg
@@ -10128,13 +10192,19 @@ void LoftScreen::renderAvatarEditorModal(ui::Canvas& canvas) {
             const ui::Color displayColor = inspectSwatch ? pal[focusSwatch].color : curCol;
             const char* name = paletteColorName(pal, displayColor);
             const std::string colTxt = std::string_view(name) == "Personalizada" ? formatHexColor(displayColor) : loftText(name);
-            const std::string category = def.category;
+            const std::string category = specCat;
+            const std::string effId = isCostumeRow
+                                          ? (isFullCostumeOutfit(curId) ? curId : (opts.empty() ? std::string("costume_santa") : opts[0]->id))
+                                          : curId;
+            const AvatarOptionSpec* effSpec = isCostumeRow ? findAvatarOption("outfit", effId) : curSpec;
             const bool hair = category == "hair";
-            const bool allColors = !curSpec || curSpec->price == 0 || category == "eye" ||
-                                   (hair && curId == "bald") ||
-                                   map_.isOptionUnlocked(category + "_all", hair ? "all" : curId) ||
-                                   (category == "outfit" && map_.isOutfitAllColorsUnlocked(curId));
+            const bool allColors = !effSpec || effSpec->price == 0 || category == "eye" ||
+                                   (hair && effId == "bald") ||
+                                   (category == "accessory" && effId == "santa_beard") ||
+                                   map_.isOptionUnlocked(category + "_all", hair ? "all" : effId) ||
+                                   (category == "outfit" && map_.isOutfitAllColorsUnlocked(effId));
             AvatarConfig preview = draftAvatarCfg_;
+            if (isCostumeRow) preview.outfitStyle = effId;
             auto* previewColor = avatarColorPtrForSlot(preview, def.colorSlot);
             *previewColor = displayColor;
             const auto colorLine = map_.pendingAvatarColor(category, preview);
@@ -10189,7 +10259,8 @@ void LoftScreen::renderAvatarEditorModal(ui::Canvas& canvas) {
             std::string hslTxt = isCustom ? ("HSL " + formatHexColor(curCol)) : loftText("Cor Livre HSL");
             ui::Color hslBorder = hslFocused ? kBorderFocus : (isCustom ? kEmeraldBorder : kBorderMuted);
             if (!allColors) {
-                hslTxt = "HSL • 1.000G";
+                const int bundlePrice = (category == "outfit") ? map_.outfitAllColorsBundlePrice(effId) : 1000;
+                hslTxt = "HSL • " + formatIntDots(bundlePrice > 0 ? bundlePrice : 1000) + "G";
                 if (!hslFocused) hslBorder = kGold;
             }
             fonts_.bold.drawTruncated(canvas, hslTxt, U.hslBtn.x + 48,

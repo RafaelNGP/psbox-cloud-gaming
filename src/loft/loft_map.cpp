@@ -1441,6 +1441,7 @@ const std::vector<AvatarOptionSpec>& avatarOptionsCatalog() {
         AvatarOptionSpec{"dress", "outfit", "Vestido", "Vestido casual vendido por cor.", Currency::Gold, 200, false},
         AvatarOptionSpec{"cyber", "outfit", "Traje Cyber", "Uniforme futurista vendido por cor.", Currency::Gold, 500, false},
         AvatarOptionSpec{"kimono", "outfit", "Kimono", "Kimono tradicional vendido por cor.", Currency::Gold, 500, false},
+        AvatarOptionSpec{"costume_santa", "outfit", "Papai Noel", "Fantasia completa de Papai Noel com gorro, vendida por cor.", Currency::Gold, 500, false},
         // Pants / Bottoms
         AvatarOptionSpec{"none", "pants", "Padrão", "Short básico da base.", Currency::Gold, 0, true},
         AvatarOptionSpec{"jeans", "pants", "Jeans", "Calça jeans casual.", Currency::Gold, 0, true},
@@ -1457,6 +1458,7 @@ const std::vector<AvatarOptionSpec>& avatarOptionsCatalog() {
         AvatarOptionSpec{"glasses", "accessory", "Óculos", "Armação gamer estilosa.", Currency::Gold, 200, false},
         AvatarOptionSpec{"headset", "accessory", "Headset", "Headset gamer com LED.", Currency::Gold, 200, false},
         AvatarOptionSpec{"cap", "accessory", "Boné", "Boné casual estiloso.", Currency::Gold, 200, false},
+        AvatarOptionSpec{"santa_beard", "accessory", "Barba Branca", "Barba branca de Papai Noel.", Currency::Gold, 200, false},
         // Emotes
         AvatarOptionSpec{"wave", "emote", "Acenar", "Acena amigavelmente para os amigos.", Currency::Gold, 0, true},
         AvatarOptionSpec{"heart", "emote", "Coração", "Mostra um coração flutuante.", Currency::Gold, 0, true},
@@ -2237,6 +2239,9 @@ bool LoftMap::isOutfitAllColorsUnlocked(const std::string& outfitId) const {
 bool LoftMap::isOutfitColorUnlocked(const std::string& outfitId, ui::Color color) const {
     if (isOutfitAllColorsUnlocked(outfitId)) return true;
     const auto hex = formatRgbHexKey(color);
+    if (isFullCostumeOutfit(outfitId)) {
+        return isOptionUnlocked("outfit_color", outfitId + ":" + hex);
+    }
     return hex == "#283246" || isOptionUnlocked("outfit_color", outfitId + ":" + hex);
 }
 
@@ -2253,6 +2258,7 @@ int LoftMap::countOwnedOutfitPresetColors(const std::string& outfitId) const {
 
 int LoftMap::outfitAllColorsBundlePrice(const std::string& outfitId) const {
     if (outfitId.empty() || outfitId == "none" || outfitId == "hoodie") return 0;
+    if (isFullCostumeOutfit(outfitId)) return 2000;
     const AvatarOptionSpec* spec = findAvatarOption("outfit", outfitId);
     if (!spec || spec->price <= 0) return 0;
     return 1000;
@@ -2493,10 +2499,12 @@ std::optional<CartEntry> LoftMap::pendingAvatarColor(const std::string& category
         if (category != piece.category) continue;
         const auto& id = draft.*piece.style;
         const auto* spec = findAvatarOption(category, id);
-        if (!spec || spec->defaultUnlocked || (category == "hair" && id == "bald")) return {};
+        if (!spec || spec->defaultUnlocked || (category == "hair" && id == "bald") ||
+            (category == "accessory" && id == "santa_beard")) return {};
         const auto color = draft.*piece.color;
         const auto sameRgb = [&](ui::Color other) { return ((color ^ other) & 0xffffffu) == 0; };
-        if (std::any_of(piece.freeColors.begin(), piece.freeColors.end(), sameRgb) ||
+        const bool isCostume = (category == "outfit" && isFullCostumeOutfit(id));
+        if ((!isCostume && std::any_of(piece.freeColors.begin(), piece.freeColors.end(), sameRgb)) ||
             (id == avatarConfig_.*piece.style && sameRgb(avatarConfig_.*piece.color))) return {};
 
         const bool hair = category == "hair";
@@ -2508,8 +2516,11 @@ std::optional<CartEntry> LoftMap::pendingAvatarColor(const std::string& category
         const auto kind = category + (preset ? "_color" : "_all");
         const auto key = preset ? (hair ? hex : id + ":" + hex) : bundle;
         if (isOptionUnlocked(kind, key)) return {};
+        const int unitPrice = isCostume
+            ? (preset ? spec->price : outfitAllColorsBundlePrice(id))
+            : (preset ? 100 : 1000);
         return CartEntry{kind, key, spec->name + (preset ? " " + hex : " (Todas as cores)"),
-                         Currency::Gold, preset ? 100 : 1000, 1};
+                         Currency::Gold, unitPrice, 1};
     }
     return {};
 }
@@ -2524,7 +2535,10 @@ std::vector<CartEntry> LoftMap::unownedInAvatarConfig(const AvatarConfig& draft)
     style("eye", draft.eyeStyle, avatarConfig_.eyeStyle);
     style("mouth", draft.mouthStyle, avatarConfig_.mouthStyle);
     for (const auto& piece : kAvatarPieces) {
-        style(piece.category, draft.*piece.style, avatarConfig_.*piece.style);
+        const bool isCostume = (std::string_view(piece.category) == "outfit" && isFullCostumeOutfit(draft.*piece.style));
+        if (!isCostume) {
+            style(piece.category, draft.*piece.style, avatarConfig_.*piece.style);
+        }
         if (auto color = pendingAvatarColor(piece.category, draft)) cart.push_back(*color);
     }
     return cart;
