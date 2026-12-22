@@ -868,9 +868,88 @@ const std::vector<FurnitureSpec>& furnitureCatalog() {
 namespace {
 std::map<std::string, FurnitureSpec> cabinets;
 std::map<std::string, json::Value> records;
+std::map<std::string, FurnitureSpec> g_dynamicFurniture;
+std::vector<AvatarOptionSpec> g_dynamicAvatarOptions;
+std::map<std::string, std::string> g_dynamicSpriteHashes;
+std::map<std::string, int64_t> g_dynamicRevisions;
+// Store persistent dynamic strings so FurnitureSpec::id/name/description pointers remain valid.
+std::map<std::string, std::tuple<std::string, std::string, std::string>> g_dynamicOptionStrings;
 }
 
 const std::map<std::string, FurnitureSpec>& arcadeFurniture() { return cabinets; }
+const std::map<std::string, FurnitureSpec>& dynamicFurniture() { return g_dynamicFurniture; }
+const std::vector<AvatarOptionSpec>& dynamicAvatarOptions() { return g_dynamicAvatarOptions; }
+
+std::string dynamicSpriteHash(const std::string& spriteName) {
+    auto it = g_dynamicSpriteHashes.find(spriteName);
+    return it == g_dynamicSpriteHashes.end() ? std::string{} : it->second;
+}
+
+bool isDefaultHolidayLockedOffline(const std::string& category, const std::string& id, int64_t nowEpochOverride) {
+    // 2026-12-24 00:00:00 -03:00 (Brasilia time)
+    constexpr int64_t kChristmas2026Start = 1798081200;
+    const int64_t now = (nowEpochOverride >= 0) ? nowEpochOverride : static_cast<int64_t>(std::time(nullptr));
+    if (now >= kChristmas2026Start) return false;
+    return (category == "outfit" && id == "costume_santa") ||
+           (category == "accessory" && id == "santa_beard");
+}
+
+void updateDynamicCatalog(const json::Value& items) {
+    if (!items.isArray()) return;
+    for (const auto& row : items.items()) {
+        if (!row.isObject()) continue;
+        const std::string key = row["key"].str();
+        const std::string kind = row["kind"].str();
+        const std::string itemId = row["itemId"].str();
+        const std::string name = row["name"].str();
+        const int64_t rev = row["revision"].asInt(0);
+        const int price = static_cast<int>(row["price"].asInt(0));
+        if (key.empty() || itemId.empty() || name.empty() || price < 1 || price > 100000) continue;
+        if (rev > 0 && g_dynamicRevisions.count(key) && rev < g_dynamicRevisions[key]) continue;
+        g_dynamicRevisions[key] = rev;
+
+        if (row["sprites"].isObject()) {
+            for (const auto& [sname, sval] : row["sprites"].members()) {
+                const std::string h = sval.str();
+                if (h.size() == 64) {
+                    g_dynamicSpriteHashes[sname] = h;
+                }
+            }
+        }
+
+        if (kind == "furniture") {
+            const std::string cat = row["meta"]["category"].str();
+            const bool wallMounted = row["meta"]["wallMounted"].asBool(false);
+            const bool walkable = row["meta"]["walkable"].asBool(false);
+            FurnitureSpec spec{};
+            spec.id = itemId;
+            spec.name = name;
+            spec.description = row["description"].str();
+            spec.w = std::clamp(static_cast<int>(row["meta"]["w"].asInt(1)), 1, 6);
+            spec.h = std::clamp(static_cast<int>(row["meta"]["h"].asInt(1)), 1, 6);
+            spec.placement = wallMounted ? PlacementType::Window : (walkable ? PlacementType::Rug : PlacementType::Floor);
+            spec.collides = !walkable && !wallMounted;
+            spec.rotatable = row["meta"]["rotatable"].asBool(false);
+            spec.isMinigame = (cat == "minigame");
+            spec.price = price;
+            spec.currency = Currency::Gold;
+            g_dynamicFurniture[itemId] = std::move(spec);
+        } else if (kind == "outfit" || kind == "accessory" || kind == "hair" ||
+                   kind == "eye" || kind == "pants" || kind == "shoe") {
+            const std::string desc = row["description"].str();
+            AvatarOptionSpec opt{itemId, kind, name, desc, Currency::Gold, price, false};
+            auto it = std::find_if(g_dynamicAvatarOptions.begin(), g_dynamicAvatarOptions.end(),
+                                   [&](const AvatarOptionSpec& existing) {
+                                       return existing.category == kind && existing.id == itemId;
+                                   });
+            if (it != g_dynamicAvatarOptions.end()) {
+                *it = std::move(opt);
+            } else {
+                g_dynamicAvatarOptions.push_back(std::move(opt));
+            }
+        }
+    }
+}
 
 const json::Value& arcadeRecord(const std::string& id) {
     static const json::Value empty;
@@ -909,6 +988,9 @@ const FurnitureSpec* findFurnitureSpec(const std::string& id) {
     if (id.starts_with("cab_")) {
         const auto it = cabinets.find(id);
         return it == cabinets.end() ? nullptr : &it->second;
+    }
+    if (const auto dynIt = g_dynamicFurniture.find(id); dynIt != g_dynamicFurniture.end()) {
+        return &dynIt->second;
     }
     for (const auto& spec : furnitureCatalog()) {
         if (spec.id == id) return &spec;
@@ -1470,6 +1552,9 @@ const std::vector<AvatarOptionSpec>& avatarOptionsCatalog() {
 
 const AvatarOptionSpec* findAvatarOption(const std::string& category, const std::string& id) {
     for (const auto& opt : avatarOptionsCatalog()) {
+        if (opt.category == category && opt.id == id) return &opt;
+    }
+    for (const auto& opt : g_dynamicAvatarOptions) {
         if (opt.category == category && opt.id == id) return &opt;
     }
     return nullptr;

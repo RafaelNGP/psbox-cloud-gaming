@@ -2,6 +2,7 @@
 // Copyright (C) 2026 RafaelNGP
 
 #include "loft/minigames/arcade/arcade_media.h"
+#include "loft/loft_dynamic_media.h"
 #include "loft/loft_renderer.h"
 #include "loft/loft_text.h"
 #include "loft/minigames/cards/card_assets.h"
@@ -143,6 +144,11 @@ const ui::Image* getEmbeddedSprite(const std::string& name) {
 
     auto idxIt = s_index.find(name);
     if (idxIt == s_index.end()) {
+#ifndef XC_LOFT_STUDIO
+        if (!dynamicSpriteHash(name).empty()) {
+            return dynamic_media::requestSprite(name);
+        }
+#endif
         s_cache.emplace(name, ui::Image{});
         return nullptr;
     }

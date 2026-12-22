@@ -1238,6 +1238,40 @@ void testLoftPerColorOutfitEconomy() {
     CHECK(beardCart.size() == 1 && beardCart[0].kind == "accessory" && beardCart[0].id == "santa_beard" && beardCart[0].unitPrice == 200);
     CHECK(santaMap.checkoutCart(beardCart));
     CHECK(santaMap.unownedInAvatarConfig(sCfg).empty());
+
+    // 6. Dynamic catalog registration & offline Dec 24 holiday gate
+    CHECK(loft::isDefaultHolidayLockedOffline("outfit", "costume_santa", 1798081199));
+    CHECK(!loft::isDefaultHolidayLockedOffline("outfit", "costume_santa", 1798081200));
+    CHECK(loft::isDefaultHolidayLockedOffline("accessory", "santa_beard", 1798081199));
+    CHECK(!loft::isDefaultHolidayLockedOffline("accessory", "santa_beard", 1798081200));
+    CHECK(!loft::isDefaultHolidayLockedOffline("outfit", "kimono", 1798081199));
+
+    auto dynArr = json::Value::array();
+    auto dynFurn = json::Value::object();
+    dynFurn.set("key", "xmas_tree_dyn_test");
+    dynFurn.set("kind", "furniture");
+    dynFurn.set("itemId", "xmas_tree_dyn_test");
+    dynFurn.set("name", "Arvore Teste");
+    dynFurn.set("description", "Item dinamico de teste");
+    dynFurn.set("price", 350);
+    dynFurn.set("revision", 1);
+    auto fSprites = json::Value::object();
+    fSprites.set("xmas_tree_dyn_test", std::string(64, 'a'));
+    dynFurn.set("sprites", std::move(fSprites));
+    dynArr.push(std::move(dynFurn));
+    auto dynCostume = json::Value::object();
+    dynCostume.set("key", "outfit:costume_elf_test");
+    dynCostume.set("kind", "outfit");
+    dynCostume.set("itemId", "costume_elf_test");
+    dynCostume.set("name", "Elfo Teste");
+    dynCostume.set("price", 500);
+    dynCostume.set("revision", 1);
+    dynArr.push(std::move(dynCostume));
+    loft::updateDynamicCatalog(dynArr);
+    CHECK(loft::findFurnitureSpec("xmas_tree_dyn_test") != nullptr);
+    CHECK(loft::findFurnitureSpec("xmas_tree_dyn_test")->price == 350);
+    CHECK(loft::dynamicSpriteHash("xmas_tree_dyn_test") == std::string(64, 'a'));
+    CHECK(loft::findAvatarOption("outfit", "costume_elf_test") != nullptr);
 }
 
 void testLoftAvatarMechanics() {

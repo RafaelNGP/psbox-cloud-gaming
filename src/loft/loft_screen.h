@@ -386,6 +386,7 @@ private:
 
     const ui::Fonts& fonts_;
     json::Value lastSnapshot_;
+    int64_t lastDynamicCatalogVersion_ = -1;
     json::Value savedEdit_;
     json::Value editableState() const;
     bool commitOnlineEdit(json::Value edit);

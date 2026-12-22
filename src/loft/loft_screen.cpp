@@ -2,6 +2,7 @@
 // Copyright (C) 2026 RafaelNGP
 
 #include "loft/minigames/arcade/arcade_media.h"
+#include "loft/loft_dynamic_media.h"
 #include "loft/loft_screen.h"
 #include "loft/minigames/cards/uno_room.h"
 #include "loft/loft_text.h"
@@ -691,24 +692,56 @@ ui::Rect avatarStyleCardRect(const AvatarUnifiedRowLayout& layout, int index) {
             layout.cardW, layout.cardH};
 }
 
+struct AvatarVisibilityScope {
+    const LoftMap* map = nullptr;
+    bool online = false;
+    const json::Value* hidden = nullptr;
+};
+const AvatarVisibilityScope* g_avatarVisScope = nullptr;
+
+struct ScopedAvatarVis {
+    const AvatarVisibilityScope* prev;
+    AvatarVisibilityScope cur;
+    ScopedAvatarVis(const LoftMap& map, bool online, const json::Value& hidden)
+        : prev(g_avatarVisScope), cur{&map, online, &hidden} {
+        g_avatarVisScope = &cur;
+    }
+    ~ScopedAvatarVis() { g_avatarVisScope = prev; }
+};
+
+bool isAvatarOptionVisibleWithCtx(const std::string& specCat, const std::string& id) {
+    if (!g_avatarVisScope) return true;
+    if (g_avatarVisScope->map && g_avatarVisScope->map->isOptionUnlocked(specCat, id)) return true;
+    if (g_avatarVisScope->online && g_avatarVisScope->hidden) {
+        return !(*g_avatarVisScope->hidden)[specCat + ":" + id].asBool();
+    }
+    return !isDefaultHolidayLockedOffline(specCat, id);
+}
+
 std::vector<const AvatarOptionSpec*> avatarOptionsForCategory(const std::string& cat) {
     std::vector<const AvatarOptionSpec*> out;
-    for (const auto& opt : avatarOptionsCatalog()) {
+    auto pushIfMatch = [&](const AvatarOptionSpec& opt) {
         if (cat == "outfit") {
-            if (opt.category == "outfit" && !isFullCostumeOutfit(opt.id)) out.push_back(&opt);
+            if (opt.category == "outfit" && !isFullCostumeOutfit(opt.id) &&
+                isAvatarOptionVisibleWithCtx("outfit", opt.id)) out.push_back(&opt);
         } else if (cat == "costume") {
-            if (opt.category == "outfit" && isFullCostumeOutfit(opt.id)) out.push_back(&opt);
-        } else if (opt.category == cat) {
+            if (opt.category == "outfit" && isFullCostumeOutfit(opt.id) &&
+                isAvatarOptionVisibleWithCtx("outfit", opt.id)) out.push_back(&opt);
+        } else if (opt.category == cat && isAvatarOptionVisibleWithCtx(cat, opt.id)) {
             out.push_back(&opt);
         }
-    }
+    };
+    for (const auto& opt : avatarOptionsCatalog()) pushIfMatch(opt);
+    for (const auto& opt : dynamicAvatarOptions()) pushIfMatch(opt);
     return out;
 }
 
 int avatarOptionCountForRow(int rowIdx);
 
 int avatarCategoryHeight(int rowIdx) {
-    const int extraLines = std::max(0, avatarOptionCountForRow(rowIdx) - 1) / kAvatarCardsPerLine;
+    const int nOpts = avatarOptionCountForRow(rowIdx);
+    if (nOpts == 0) return 0;
+    const int extraLines = std::max(0, nOpts - 1) / kAvatarCardsPerLine;
     return kAvatarRows[static_cast<size_t>(rowIdx)].heightPx + extraLines * kAvatarCardPitch;
 }
 
@@ -716,7 +749,8 @@ int avatarRowTopY(int rowIdx) {
     int y = 0;
     const int lim = std::clamp(rowIdx, 0, kAvatarGalleryRowCount);
     for (int i = 0; i < lim; ++i) {
-        y += avatarCategoryHeight(i) + kAvatarRowGapPx;
+        const int h = avatarCategoryHeight(i);
+        if (h > 0) y += h + kAvatarRowGapPx;
     }
     return y;
 }
@@ -1569,6 +1603,14 @@ std::vector<const FurnitureSpec*> filterShopItems(int tab, bool online, const js
         for (const auto& [id, spec] : arcadeFurniture())
             if (!hidden[id].asBool()) out.push_back(&spec);
     }
+    if (online) {
+        for (const auto& [id, spec] : dynamicFurniture()) {
+            if (hidden[id].asBool()) continue;
+            if (clamped == 0 || static_cast<int>(furnitureShopCategory(spec)) == clamped) {
+                out.push_back(&spec);
+            }
+        }
+    }
     return out;
 }
 
@@ -1986,6 +2028,12 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
     const bool wasWaiting = waitingForAccount_;
     const int prevOnlineGold = onlineGold_;
     updateArcadeCatalog(snapshot["arcades"]);
+    const int64_t newDynVer = snapshot["dynamicCatalogVersion"].asInt(0);
+    if (newDynVer != lastDynamicCatalogVersion_) {
+        lastDynamicCatalogVersion_ = newDynVer;
+        auto dynFetch = kartSettlementWriter ? kartSettlementWriter : onlineWriter;
+        if (dynFetch) dynamic_media::refresh(dynFetch);
+    }
     lastSnapshot_ = snapshot;
     waitingForAccount_ = snapshot.isNull();
     tcgUi_.setOnlinePvpEnabled(onlineAccount_ && !waitingForAccount_ &&
@@ -2534,6 +2582,22 @@ bool LoftScreen::checkout(const std::vector<CartEntry>& cart) {
             showToast(loftText("Um item do carrinho saiu da loja."));
             return false;
         }
+        if (entry.kind == "outfit" || entry.kind == "accessory" || entry.kind == "hair" ||
+            entry.kind == "eye" || entry.kind == "pants" || entry.kind == "shoe" || entry.kind == "emote") {
+            const std::string optKey = entry.kind + ":" + entry.id;
+            if (lastSnapshot_["avatarHiddenItems"][optKey].asBool() && !map_.isOptionUnlocked(entry.kind, entry.id)) {
+                showToast(loftText("Um item do carrinho saiu da loja."));
+                return false;
+            }
+        }
+        if (entry.kind == "outfit_color" || entry.kind == "outfit_all") {
+            const auto piece = entry.id.substr(0, entry.id.find(':'));
+            const std::string optKey = "outfit:" + piece;
+            if (lastSnapshot_["avatarHiddenItems"][optKey].asBool() && !map_.isOptionUnlocked("outfit", piece)) {
+                showToast(loftText("Um item do carrinho saiu da loja."));
+                return false;
+            }
+        }
         auto row = json::Value::object();
         row.set("kind", entry.kind);
         row.set("key", entry.kind == "furn" ?
@@ -2698,7 +2762,11 @@ void LoftScreen::setMode(Mode m) {
         confirmSellKey_.clear();
         confirmSellFocusBtn_ = 0;
     } else if (m == Mode::Shop) {
-        if (onlineAccount_) arcade::refresh(kartSettlementWriter);
+        if (onlineAccount_) {
+            arcade::refresh(kartSettlementWriter);
+            auto dynFetch = kartSettlementWriter ? kartSettlementWriter : onlineWriter;
+            if (dynFetch) dynamic_media::refresh(dynFetch);
+        }
         shopItemIdx_ = 0;
         shopScrollOffset_ = 0;
     } else if (m == Mode::Cart) {
@@ -3071,6 +3139,10 @@ void LoftScreen::openAvatarEditorOnFirstVisit() {
 }
 
 void LoftScreen::openAvatarEditorMode() {
+    if (onlineAccount_) {
+        auto dynFetch = kartSettlementWriter ? kartSettlementWriter : onlineWriter;
+        if (dynFetch) dynamic_media::refresh(dynFetch);
+    }
     savedAvatarCfg_ = map_.avatarConfig();
     draftAvatarCfg_ = savedAvatarCfg_;
     previewFacing_ = Facing::Down;
@@ -4739,6 +4811,9 @@ void LoftScreen::fastForwardUnoAnimation() {
 
 void LoftScreen::update(uint64_t nowMs) {
     arcade::poll(kartSettlementWriter);
+    if (dynamic_media::poll(kartSettlementWriter ? kartSettlementWriter : onlineWriter)) {
+        secondaryDirty_ = true;
+    }
     if (guestEntryFadeAt_ && nowMs >= guestEntryFadeAt_ + 220) {
         if (pendingGuestRoom_) {
             auto room = std::move(*pendingGuestRoom_);
@@ -5759,6 +5834,11 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
         }
 
         case Mode::AvatarEditor: {
+            ScopedAvatarVis avVisScope(map_, onlineAccount_, std::as_const(lastSnapshot_)["avatarHiddenItems"]);
+            if (avatarSectionIdx_ < kAvatarGalleryRowCount && avatarOptionCountForRow(avatarSectionIdx_) == 0) {
+                avatarSectionIdx_ = 0;
+                avatarColIdx_ = 0;
+            }
             auto openHslForSlot = [&](int slot) {
                 if (ui::Color* colPtr = avatarColorPtrForSlot(draftAvatarCfg_, slot)) {
                     colorPickerOpen_ = true;
@@ -5894,7 +5974,10 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
                 if (targetCol >= 0) {
                     avatarColIdx_ = targetCol;
                 } else {
-                    avatarSectionIdx_ = (avatarSectionIdx_ + delta + kAvatarTotalRowCount) % kAvatarTotalRowCount;
+                    for (int step = 0; step < kAvatarTotalRowCount; ++step) {
+                        avatarSectionIdx_ = (avatarSectionIdx_ + delta + kAvatarTotalRowCount) % kAvatarTotalRowCount;
+                        if (avatarSectionIdx_ >= kAvatarGalleryRowCount || avatarOptionCountForRow(avatarSectionIdx_) > 0) break;
+                    }
                     avatarColIdx_ = avatarEquippedColForRow(draftAvatarCfg_, avatarSectionIdx_, inPalette);
                 }
                 ensureAvatarRowInView(avatarSectionIdx_, avatarColIdx_, viewportH, avatarScrollOffset_);
@@ -7218,6 +7301,7 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
             return handled;
         }
         if (mode_ == Mode::AvatarEditor && !colorPickerOpen_) {
+            ScopedAvatarVis avVisScope(map_, onlineAccount_, std::as_const(lastSnapshot_)["avatarHiddenItems"]);
             const ui::Rect box = avatarModalRect(cw, ch);
             const int viewportH = box.h - 90;
             const int maxScroll = std::max(0, avatarGalleryTotalHeight() - viewportH);
@@ -7678,6 +7762,7 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
         }
 
         case Mode::AvatarEditor: {
+            ScopedAvatarVis avVisScope(map_, onlineAccount_, std::as_const(lastSnapshot_)["avatarHiddenItems"]);
             ui::Rect box = avatarModalRect(cw, ch);
             if (!pointInRect(x, y, box)) return false;
 
@@ -7755,8 +7840,10 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
             if (x >= rightX && x < rightX + contentW && y >= listY && y < listY + listH) {
                 for (int rowIdx = 0; rowIdx < kAvatarGalleryRowCount; ++rowIdx) {
                     const auto& def = kAvatarRows[static_cast<size_t>(rowIdx)];
+                    const int categoryH = avatarCategoryHeight(rowIdx);
+                    if (categoryH <= 0) continue;
                     const int ry = listY + avatarRowTopY(rowIdx) - avatarScrollOffset_;
-                    const ui::Rect rowR{rightX, ry, contentW, avatarCategoryHeight(rowIdx)};
+                    const ui::Rect rowR{rightX, ry, contentW, categoryH};
                     if (!pointInRect(x, y, rowR)) continue;
 
                     const auto opts = avatarOptionsForCategory(def.category);
@@ -9920,6 +10007,7 @@ void LoftScreen::renderShopPreviewModal(ui::Canvas& canvas, float nowSec) {
 }
 
 void LoftScreen::renderAvatarEditorModal(ui::Canvas& canvas) {
+    ScopedAvatarVis avVisScope(map_, onlineAccount_, std::as_const(lastSnapshot_)["avatarHiddenItems"]);
     canvas.fillRect({0, 0, canvas.width(), canvas.height()}, kScrim);
 
     const ui::Rect box = avatarModalRect(canvas.width(), canvas.height());
@@ -10097,8 +10185,9 @@ void LoftScreen::renderAvatarEditorModal(ui::Canvas& canvas) {
     canvas.setClip({rightX - 4, listY, contentW + 8, listH});
     for (int rowIdx = 0; rowIdx < kAvatarGalleryRowCount; ++rowIdx) {
         const auto& def = kAvatarRows[static_cast<size_t>(rowIdx)];
-        const int ry = listY + avatarRowTopY(rowIdx) - avatarScrollOffset_;
         const int categoryHeight = avatarCategoryHeight(rowIdx);
+        if (categoryHeight <= 0) continue;
+        const int ry = listY + avatarRowTopY(rowIdx) - avatarScrollOffset_;
         if (ry + categoryHeight < listY || ry > listY + listH) continue;
 
         const bool rowFocused = (avatarSectionIdx_ == rowIdx);
@@ -12739,6 +12828,7 @@ bool LoftScreen::handleSecondaryTouch(const app::shell::TouchEvent& ev) {
             sLastY = y;
             if (mode_ == Mode::AvatarEditor && !colorPickerOpen_) {
                 const ui::Rect box = avatarModalRect(cw, ch);
+                ScopedAvatarVis avVisScope(map_, onlineAccount_, std::as_const(lastSnapshot_)["avatarHiddenItems"]);
                 const int maxScroll = std::max(0, avatarGalleryTotalHeight() - (box.h - 90));
                 avatarScrollOffset_ = std::clamp(avatarScrollOffset_ - dy, 0, maxScroll);
                 secondaryDirty_ = true;

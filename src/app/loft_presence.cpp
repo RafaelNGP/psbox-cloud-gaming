@@ -249,6 +249,50 @@ json::Value sendEdit(json::Value edit) {
         return json::Value(std::move(bytes));
     }
 
+    if (edit.has("dynamicCatalog") || edit.has("dynamicAsset")) {
+        net::Request request;
+        request.url = std::string(PSBOX_LOFT_ECONOMY_ORIGIN) + "/v1/catalog/dynamic";
+        request.headers = {{"Authorization", "Bearer " + bearer}};
+        request.timeoutMs = 8000;
+        configureTransport(request);
+        if (edit.has("dynamicCatalog")) {
+            const auto tag = edit["dynamicCatalog"].str();
+            if (!tag.empty()) request.headers.emplace_back("If-None-Match", tag);
+            auto response = net::perform(request);
+            if (!response.ok()) return {};
+            auto payload = json::parse(response.body);
+            if (!payload || !payload->isObject()) return {};
+            auto result = json::Value::object();
+            if ((*payload)["items"].isArray()) {
+                result.set("items", (*payload)["items"]);
+            }
+            if ((*payload)["version"].isNumber()) {
+                result.set("version", (*payload)["version"]);
+            }
+            result.set("etag", response.header("etag"));
+            return result;
+        }
+        const auto hash = edit["dynamicAsset"].str();
+        if (hash.size() != 64 || hash.find_first_not_of("0123456789abcdef") != std::string::npos) return {};
+        const auto path = platform::dataDir() + "/loft-dyn-" + hash.substr(0, 16) + ".png";
+        std::string bytes;
+        if (!platform::readFile(path, bytes) || sha256Hex(bytes) != hash) {
+            request.url = std::string(PSBOX_LOFT_ECONOMY_ORIGIN) + "/v1/catalog/asset/" + hash;
+            bytes.clear();
+            request.onBody = [&](const char* data, size_t len) {
+                if (bytes.size() + len > 262144) return false;
+                bytes.append(data, len);
+                return true;
+            };
+            auto response = net::perform(request);
+            if (!response.ok()) return {};
+            if (bytes.empty()) bytes = std::move(response.body);
+            if (bytes.size() > 262144 || sha256Hex(bytes) != hash) return {};
+            platform::writeFileAtomic(path, bytes);
+        }
+        return json::Value(std::move(bytes));
+    }
+
     unsigned char nonce[16];
     if (!platform::randomBytes(nonce, sizeof(nonce))) return {};
     std::string id;
