@@ -11225,6 +11225,190 @@ void testLoftFaqStoreAndUnifiedModal() {
     CHECK(screen.mode() == loft::LoftScreen::Mode::Explore);
 }
 
+void testKartUnconfirmedReplayRetryAndFlush() {
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    loft::LoftScreen screen(fonts);
+    screen.open("", "KartRetryTester", true);
+
+    const std::string unconfirmedPath = platform::dataDir() + "/kart-unconfirmed.json";
+    std::remove(unconfirmedPath.c_str());
+
+    auto makeSnapshot = [](int gold) {
+        auto s = json::parse(R"({
+            "xuid":"1001",
+            "gold":0,
+            "revision":1,
+            "minigameRewards":true,
+            "placements":[],
+            "inventory":{},
+            "collection":{},
+            "decks":[{"slot":0,"name":"Starter","cards":{"s01_096":5}}]
+        })");
+        s->set("gold", gold);
+        return *s;
+    };
+
+    auto writePendingReplay = [&](const std::string& matchId) {
+        auto cap = json::Value::object();
+        cap.set("xuid", "1001");
+        cap.set("match", matchId);
+        cap.set("durationSeconds", 312);
+        cap.set("seed", 42);
+        cap.set("difficulty", 0);
+        auto replay = json::Value::array();
+        auto step = json::Value::array();
+        step.push(16667);
+        step.push(0);
+        step.push(1);
+        step.push(10);
+        replay.push(std::move(step));
+        cap.set("replay", std::move(replay));
+        cap.set("savedAtMs", static_cast<int64_t>(platform::nowMs()));
+        cap.set("attempts", 1);
+        cap.set("retryable", true);
+        CHECK(platform::writeFileAtomic(unconfirmedPath, cap.dump()));
+    };
+
+    // 1) Transient HTTP=0 failure preserves file; connectivity return retries & settles cleanly.
+    std::atomic<int> callCount{0};
+    std::atomic<bool> allowSuccess{false};
+    std::string lastMatchSent;
+    int lastDurationSent = 0;
+    std::mutex reqMu;
+
+    auto writer = [&](json::Value req) -> json::Value {
+        const auto& k = req["kart"];
+        if (!k.isObject()) return {};
+        if (k.has("replay")) {
+            callCount.fetch_add(1, std::memory_order_relaxed);
+            {
+                std::lock_guard<std::mutex> lock(reqMu);
+                lastMatchSent = k["match"].str();
+                lastDurationSent = static_cast<int>(k["durationSeconds"].asInt(0));
+            }
+            if (!allowSuccess.load(std::memory_order_acquire)) {
+                return {};  // Simulate HTTP=0 network outage
+            }
+            auto ok = makeSnapshot(104);
+            ok.set("kartReward", 4);
+            return ok;
+        }
+        if (k.has("difficulty")) {
+            auto started = makeSnapshot(104);
+            started.set("kartMatch", "newcup1234567890abcdef1234567890");
+            started.set("kartSeed", 777);
+            return started;
+        }
+        return {};
+    };
+    screen.onlineWriter = writer;
+    screen.kartSettlementWriter = writer;
+
+    writePendingReplay("bc5473a3deadbeef0011223344556677");
+    screen.applyOnlineSnapshot(makeSnapshot(100));
+
+    // First update launches background retry; mock returns HTTP=0 (empty reply).
+    screen.update(1000);
+    for (int i = 0; i < 100 && callCount.load(std::memory_order_relaxed) < 1; ++i) {
+        platform::sleepMs(10);
+    }
+    for (int i = 0; i < 50; ++i) {
+        screen.update(1050 + static_cast<uint64_t>(i));
+        platform::sleepMs(5);
+    }
+    CHECK(callCount.load(std::memory_order_relaxed) == 1);
+    std::string stillThere;
+    CHECK(platform::readFile(unconfirmedPath, stillThere) && !stillThere.empty());
+    CHECK(screen.map().wallet().gold == 100);
+
+    // Connectivity returns: receiving an online snapshot immediately triggers retry and settles!
+    allowSuccess.store(true, std::memory_order_release);
+    screen.applyOnlineSnapshot(makeSnapshot(100));
+    screen.update(2000);
+    for (int i = 0; i < 100 && callCount.load(std::memory_order_relaxed) < 2; ++i) {
+        platform::sleepMs(10);
+    }
+    for (int i = 0; i < 100 && screen.map().wallet().gold != 104; ++i) {
+        screen.update(2050 + static_cast<uint64_t>(i));
+        platform::sleepMs(10);
+    }
+    CHECK(callCount.load(std::memory_order_relaxed) == 2);
+    {
+        std::lock_guard<std::mutex> lock(reqMu);
+        CHECK(lastMatchSent == "bc5473a3deadbeef0011223344556677");
+        CHECK(lastDurationSent == 312);
+    }
+    CHECK(screen.map().wallet().gold == 104);
+    std::string removedCheck;
+    CHECK(!platform::readFile(unconfirmedPath, removedCheck));
+
+    // 2) Permanent HTTP 409 rejection deletes file and does not retry endlessly.
+    std::atomic<int> rejectCalls{0};
+    auto rejectWriter = [&](json::Value req) -> json::Value {
+        if (req["kart"].has("replay")) {
+            rejectCalls.fetch_add(1, std::memory_order_relaxed);
+            auto err = json::Value::object();
+            err.set("xuid", "1001");
+            err.set("httpStatus", 409);
+            err.set("error", "http_409");
+            return err;
+        }
+        return {};
+    };
+    screen.onlineWriter = rejectWriter;
+    screen.kartSettlementWriter = rejectWriter;
+    writePendingReplay("expired409match00112233445566778");
+    // Simulate re-open / fresh online session check
+    screen.applyOnlineSnapshot(json::Value{});
+    screen.applyOnlineSnapshot(makeSnapshot(104));
+    screen.update(5000);
+    for (int i = 0; i < 100 && rejectCalls.load(std::memory_order_relaxed) < 1; ++i) {
+        platform::sleepMs(10);
+    }
+    for (int i = 0; i < 60 && platform::readFile(unconfirmedPath, removedCheck); ++i) {
+        screen.update(5050 + static_cast<uint64_t>(i));
+        platform::sleepMs(10);
+    }
+    CHECK(rejectCalls.load(std::memory_order_relaxed) == 1);
+    CHECK(!platform::readFile(unconfirmedPath, removedCheck));
+    screen.update(90000);
+    platform::sleepMs(20);
+    CHECK(rejectCalls.load(std::memory_order_relaxed) == 1);
+
+    // 3) Starting a new Kart cup flushes a pending unconfirmed replay BEFORE starting the new cup.
+    std::vector<std::string> order;
+    auto flushWriter = [&](json::Value req) -> json::Value {
+        const auto& k = req["kart"];
+        if (k.has("replay")) {
+            order.push_back("settle:" + k["match"].str());
+            auto ok = makeSnapshot(108);
+            ok.set("kartReward", 4);
+            return ok;
+        }
+        if (k.has("difficulty")) {
+            order.push_back("start");
+            auto started = makeSnapshot(108);
+            started.set("kartMatch", "freshcup0011223344556677889900aa");
+            started.set("kartSeed", 999);
+            return started;
+        }
+        return {};
+    };
+    screen.onlineWriter = flushWriter;
+    screen.kartSettlementWriter = flushWriter;
+    writePendingReplay("flushme0000111122223333444455556");
+    screen.setMode(loft::LoftScreen::Mode::KartGame);
+    CHECK(screen.kartUi().beginVerifiedCup != nullptr);
+    const uint32_t newSeed = screen.kartUi().beginVerifiedCup(loft::kart::KartDifficulty::Cc50);
+    CHECK(newSeed == 999);
+    CHECK(order.size() == 2);
+    CHECK(order[0] == "settle:flushme0000111122223333444455556");
+    CHECK(order[1] == "start");
+    CHECK(!platform::readFile(unconfirmedPath, removedCheck));
+    CHECK(screen.map().wallet().gold == 108);
+}
+
 void runLoftTests() {
     testCardGameLocalization();
     testPokerEconomyStakesAndDualScreen();
@@ -11302,4 +11486,5 @@ void runLoftTests() {
     testLoftMouseFurniturePlacement();
     testLoftSoloDoorstepGifts();
     testLoftFaqStoreAndUnifiedModal();
+    testKartUnconfirmedReplayRetryAndFlush();
 }

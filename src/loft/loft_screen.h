@@ -488,6 +488,11 @@ private:
     std::string kartMatch_;
     struct KartSettlement;
     std::shared_ptr<KartSettlement> pendingKartSettlement_;
+    bool checkUnconfirmedKart_ = true;
+    uint64_t nextKartRetryMs_ = 0;
+    int kartRetryBackoffStep_ = 0;
+    void retryUnconfirmedKartReplayIfNeeded(uint64_t nowMs);
+    void flushUnconfirmedKartReplayBeforeNewCup();
     std::string tcgMatch_;
     bool unoEngaged_ = false;
     bool kartEngaged_ = false;

@@ -17,6 +17,25 @@
 
 #include "net/socket.h"
 
+// stb_image's inflate, for Content-Encoding: gzip responses (its own static copy).
+#define STB_IMAGE_IMPLEMENTATION
+#define STB_IMAGE_STATIC
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#endif
+#include "stb_image.h"
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <ctime>
@@ -851,6 +870,32 @@ Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
         bodyEnd = contentLength;
     }
     canKeepAlive = keepAliveAfter(resp.status, http10, resp.header("connection"), bodyEnd, received);
+    if (!resp.body.empty()) {
+        const std::string enc = lower(resp.header("content-encoding"));
+        bool isGzip = false;
+        size_t pos = 0;
+        while (pos < enc.size()) {
+            size_t comma = enc.find(',', pos);
+            std::string_view tok = std::string_view(enc).substr(pos, comma == std::string::npos ? enc.size() - pos : comma - pos);
+            while (!tok.empty() && (tok.front() == ' ' || tok.front() == '\t')) tok.remove_prefix(1);
+            while (!tok.empty() && (tok.back() == ' ' || tok.back() == '\t')) tok.remove_suffix(1);
+            if (tok == "gzip" || tok == "x-gzip") {
+                isGzip = true;
+                break;
+            }
+            if (comma == std::string::npos) break;
+            pos = comma + 1;
+        }
+        if (isGzip) {
+            std::string decoded;
+            if (!gunzip(resp.body, decoded)) {
+                resp.status = 0;
+                std::string().swap(resp.body);
+                return finish("malformed gzip body");
+            }
+            resp.body = std::move(decoded);
+        }
+    }
     return finish({});
 }
 
@@ -947,6 +992,79 @@ Response perform(const Request& req) {
         resp = performPaced(next);
     }
     return resp;
+}
+
+bool gunzip(std::string_view in, std::string& out) {
+    out.clear();
+    // RFC 1952: 10-byte header + deflate stream + 8-byte trailer (CRC32 + ISIZE).
+    if (in.size() < 18) return false;
+    auto u8 = [&](size_t idx) -> uint8_t { return static_cast<uint8_t>(in[idx]); };
+    if (u8(0) != 0x1Fu || u8(1) != 0x8Bu || u8(2) != 0x08u) return false;
+    const uint8_t flg = u8(3);
+    if (flg & 0xE0u) return false;  // reserved bits must be zero
+    size_t pos = 10;
+    const size_t trailerStart = in.size() - 8;
+    if (flg & 0x04u) {  // FEXTRA
+        if (pos + 2 > trailerStart) return false;
+        const size_t xlen = static_cast<size_t>(u8(pos)) | (static_cast<size_t>(u8(pos + 1)) << 8);
+        pos += 2;
+        if (xlen > trailerStart - pos) return false;
+        pos += xlen;
+    }
+    if (flg & 0x08u) {  // FNAME (NUL-terminated)
+        while (pos < trailerStart && u8(pos) != 0) ++pos;
+        if (pos >= trailerStart) return false;
+        ++pos;
+    }
+    if (flg & 0x10u) {  // FCOMMENT (NUL-terminated)
+        while (pos < trailerStart && u8(pos) != 0) ++pos;
+        if (pos >= trailerStart) return false;
+        ++pos;
+    }
+    if (flg & 0x02u) {  // FHCRC
+        if (pos + 2 > trailerStart) return false;
+        pos += 2;
+    }
+    if (pos >= trailerStart) return false;
+
+    const size_t deflateLen = trailerStart - pos;
+    if (deflateLen > static_cast<size_t>(INT_MAX)) return false;
+    const auto le32 = [&](size_t at) -> uint32_t {
+        return static_cast<uint32_t>(u8(at)) | (static_cast<uint32_t>(u8(at + 1)) << 8) |
+               (static_cast<uint32_t>(u8(at + 2)) << 16) | (static_cast<uint32_t>(u8(at + 3)) << 24);
+    };
+    const uint32_t expectedCrc = le32(trailerStart);
+    const uint32_t expectedSize = le32(trailerStart + 4);
+    constexpr uint32_t kMaxGunzipBytes = 8u << 20;  // 8 MiB safety cap against zip bombs
+    if (expectedSize > kMaxGunzipBytes) return false;
+
+    int outLen = 0;
+    char* decoded = stbi_zlib_decode_noheader_malloc(in.data() + pos, static_cast<int>(deflateLen), &outLen);
+    if (!decoded || outLen < 0 || static_cast<uint32_t>(outLen) > kMaxGunzipBytes) {
+        if (decoded) STBI_FREE(decoded);
+        return false;
+    }
+    if (static_cast<uint32_t>(outLen) != expectedSize) {
+        STBI_FREE(decoded);
+        return false;
+    }
+
+    uint32_t crc = 0xFFFFFFFFu;
+    for (int i = 0; i < outLen; ++i) {
+        crc ^= static_cast<uint8_t>(decoded[i]);
+        for (int b = 0; b < 8; ++b) {
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+        }
+    }
+    crc ^= 0xFFFFFFFFu;
+    if (crc != expectedCrc) {
+        STBI_FREE(decoded);
+        return false;
+    }
+
+    out.assign(decoded, static_cast<size_t>(outLen));
+    STBI_FREE(decoded);
+    return true;
 }
 
 std::string urlEncode(const std::string& s) {

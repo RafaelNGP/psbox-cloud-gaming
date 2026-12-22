@@ -4,7 +4,11 @@
 #include "test_harness.h"
 #include "platform/platform.h"
 
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <string>
 
 int g_failures = 0;
 
@@ -21,7 +25,31 @@ int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
 #endif
-    if (!xc::platform::init()) return 1;
+    // Isolate tests from the developer's real ~/.local/share/psbox profile & settings.
+    std::filesystem::path isolatedDataDir;
+    if (!std::getenv("XCLOUD_DATA_DIR") || !*std::getenv("XCLOUD_DATA_DIR")) {
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        isolatedDataDir = std::filesystem::temp_directory_path() /
+                          ("psbox-unit-tests-" + std::to_string(stamp));
+        std::error_code ec;
+        std::filesystem::create_directories(isolatedDataDir, ec);
+        const std::string dirStr = isolatedDataDir.string();
+#ifdef _WIN32
+        _putenv_s("XCLOUD_DATA_DIR", dirStr.c_str());
+#else
+        setenv("XCLOUD_DATA_DIR", dirStr.c_str(), 1);
+#endif
+    }
+    auto cleanupIsolated = [&]() {
+        if (!isolatedDataDir.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(isolatedDataDir, ec);
+        }
+    };
+    if (!xc::platform::init()) {
+        cleanupIsolated();
+        return 1;
+    }
     runCoreTests();
     runAuthTests();
     runXcloudTests();
@@ -33,6 +61,7 @@ int main(int argc, char** argv) {
     runAppTests();
     runLoftTests();
     runArcadeTests();
+    cleanupIsolated();
     if (g_failures) {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);
         return 1;

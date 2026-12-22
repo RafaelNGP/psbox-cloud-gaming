@@ -3555,6 +3555,45 @@ static void testPs4MemoryOptimizations() {
         CHECK(!net::dechunk("5\r\nhelloXX0\r\n\r\n", out));
     }
 
+    // 6b. net::gunzip RFC 1952 decompression and corruption checks.
+    {
+        const unsigned char gzJson[] = {
+            0x1f,0x8b,0x08,0x00,0x00,0x00,0x00,0x00,0x02,0xff,0xab,0x56,0xca,0xcf,
+            0x56,0xb2,0x2a,0x29,0x2a,0x4d,0xd5,0x51,0x4a,0xcf,0xcf,0x49,0x51,0xb2,
+            0x32,0x32,0x35,0xa8,0x05,0x00,0xef,0xe7,0x1b,0x0a,0x16,0x00,0x00,0x00
+        };
+        const unsigned char gzEmpty[] = {
+            0x1f,0x8b,0x08,0x00,0x00,0x00,0x00,0x00,0x02,0xff,0x03,0x00,0x00,0x00,
+            0x00,0x00,0x00,0x00,0x00,0x00
+        };
+        const unsigned char gzFname[] = {
+            0x1f,0x8b,0x08,0x08,0x00,0x00,0x00,0x00,0x02,0xff,0x70,0x2e,0x6a,0x73,
+            0x6f,0x6e,0x00,0xcb,0x48,0xcd,0xc9,0xc9,0xd7,0x4d,0xcb,0x4b,0xcc,0x4d,
+            0x05,0x00,0xf2,0xc7,0x94,0x24,0x0b,0x00,0x00,0x00
+        };
+        std::string out;
+        CHECK(net::gunzip(std::string_view(reinterpret_cast<const char*>(gzJson), sizeof(gzJson)), out));
+        CHECK(out == "{\"ok\":true,\"gold\":250}");
+        CHECK(net::gunzip(std::string_view(reinterpret_cast<const char*>(gzEmpty), sizeof(gzEmpty)), out));
+        CHECK(out.empty());
+        CHECK(net::gunzip(std::string_view(reinterpret_cast<const char*>(gzFname), sizeof(gzFname)), out));
+        CHECK(out == "hello-fname");
+
+        // Corrupt CRC32 must fail.
+        std::string badCrc(reinterpret_cast<const char*>(gzJson), sizeof(gzJson));
+        badCrc[badCrc.size() - 6] ^= 0xFF;
+        CHECK(!net::gunzip(badCrc, out));
+
+        // Reserved header flag bit must fail.
+        std::string badFlag(reinterpret_cast<const char*>(gzJson), sizeof(gzJson));
+        badFlag[3] = static_cast<char>(0x20);
+        CHECK(!net::gunzip(badFlag, out));
+
+        // Wrong magic / truncated input must fail.
+        CHECK(!net::gunzip("not gzip data at all", out));
+        CHECK(!net::gunzip(std::string_view(reinterpret_cast<const char*>(gzJson), 12), out));
+    }
+
     // 7. ImageCache failed-entry cap (>600 404 URLs) and tight-budget pre-decode eviction.
     {
         auto makePng64x64 = [](uint8_t r, uint8_t g, uint8_t b) {

@@ -119,6 +119,8 @@ private:
 void setTestTransport(std::function<Response(const Request&)> transport);
 // A chunked body decoded; false on malformed framing.
 bool dechunk(const std::string& in, std::string& out);
+// A gzip-compressed body (RFC 1952) decoded; false on malformed or corrupt data.
+bool gunzip(std::string_view in, std::string& out);
 // Where a chunked body that starts `in` ends (its last chunk, trailers and
 // the closing empty line included): its length once complete, 0 while more
 // must come, -1 when the framing is broken.

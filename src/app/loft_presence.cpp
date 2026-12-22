@@ -25,6 +25,10 @@ struct PresenceReply {
     std::string xuid;
     std::string sentBearer;
     std::string token;
+    std::string etag;
+    std::string staticEtag;
+    bool notModified = false;
+    bool isDelta = false;
     json::Value snapshot{};
 };
 std::mutex g_presenceMutex;
@@ -35,6 +39,9 @@ PresenceReply pendingReply;
 
 std::string owner;
 std::string token;
+std::string lastEtag;
+std::string lastStaticEtag;
+json::Value cachedSnapshot{};
 uint64_t nextPoll = 0;
 int consecutiveFailures = 0;
 bool configured = false;
@@ -163,6 +170,7 @@ std::string refreshSessionToken(const std::string& expectedXuid, const std::stri
     const std::string plat = effectiveLoftPlatformHeader(meta);
     request.headers = {{"Authorization", xblAuth},
                        {"Content-Type", "application/json"},
+                       {"Accept-Encoding", "gzip"},
                        {"User-Agent", loftUserAgent(plat)},
                        {"X-PSBox-Platform", plat}};
     request.body = buildLoftPresencePayload(meta).dump();
@@ -385,12 +393,13 @@ json::Value sendEdit(json::Value edit) {
     const std::string plat = effectiveLoftPlatformHeader(meta);
     request.headers = {{"Authorization", "Bearer " + bearer},
                        {"Content-Type", "application/json"},
+                       {"Accept-Encoding", "gzip"},
                        {"User-Agent", loftUserAgent(plat)},
                        {"X-PSBox-Platform", plat}, {"X-PSBox-Arcade", "1"}};
     configureTransport(request);
     const bool kartFinish = kart && edit.has("replay");
     const bool tcgFinish = tcg && edit.has("moves");
-    request.timeoutMs = (checkout || kartFinish || tcgFinish) ? 10000 : 2500;
+    request.timeoutMs = kartFinish ? 15000 : ((checkout || tcgFinish) ? 10000 : 2500);
     request.body = refreshMe ? std::string() : edit.dump();
 
     auto reply = net::perform(request);
@@ -415,6 +424,7 @@ json::Value sendEdit(json::Value edit) {
         if (!bearer.empty()) {
             request.headers = {{"Authorization", "Bearer " + bearer},
                                {"Content-Type", "application/json"},
+                               {"Accept-Encoding", "gzip"},
                                {"User-Agent", loftUserAgent(plat)},
                                {"X-PSBox-Platform", plat}, {"X-PSBox-Arcade", "1"}};
             reply = net::perform(request);
@@ -433,13 +443,16 @@ json::Value sendEdit(json::Value edit) {
     bool ownerStillMatches = false;
     {
         std::lock_guard<std::mutex> lock(g_presenceMutex);
-        if (!tcgOnline || edit["op"].str() == "settle") nextPoll = 0;
+        if (!tcgOnline || edit["op"].str() == "settle") {
+            nextPoll = 0;
+            if (reply.ok()) lastEtag.clear();
+        }
         if (reply.status == 401 && owner == currentOwner && token == bearer) token.clear();
         ownerStillMatches = (owner == currentOwner);
     }
     if (!ownerStillMatches) return {};
     if (!reply.ok()) {
-        if ((tcgOnline || pokerWallet || pokerStakes || giftClaim) && reply.status > 0) {
+        if ((tcgOnline || pokerWallet || pokerStakes || giftClaim || kart) && reply.status > 0) {
             auto errObj = json::Value::object();
             errObj.set("xuid", currentOwner);
             errObj.set("httpStatus", reply.status);
@@ -459,22 +472,56 @@ json::Value sendEdit(json::Value edit) {
 }
 
 PresenceReply fetchPresence(const std::string& xuid, const std::string& bearer, const std::string& xbox,
-                            const LoftPresenceMeta& meta) {
+                            const LoftPresenceMeta& meta, const std::string& knownEtag,
+                            const std::string& knownStaticEtag) {
     net::Request request;
     request.method = "POST";
     request.url = std::string(PSBOX_LOFT_ECONOMY_ORIGIN) + (bearer.empty() ? "/v1/session" : "/v1/presence");
     const std::string plat = effectiveLoftPlatformHeader(meta);
     request.headers = {{"Authorization", bearer.empty() ? xbox : "Bearer " + bearer},
                        {"Content-Type", "application/json"},
+                       {"Accept-Encoding", "gzip"},
                        {"User-Agent", loftUserAgent(plat)},
                        {"X-PSBox-Platform", plat}};
+    if (!bearer.empty() && !knownEtag.empty()) {
+        request.headers.emplace_back("If-None-Match", knownEtag);
+        if (!knownStaticEtag.empty()) {
+            request.headers.emplace_back("X-PSBox-Presence-Delta", "1");
+            request.headers.emplace_back("X-PSBox-Static-ETag", knownStaticEtag);
+        }
+    }
     request.body = buildLoftPresencePayload(meta).dump();
     configureTransport(request);
     request.timeoutMs = 6000;
     auto response = net::perform(request);
     if (response.status == 401) return PresenceReply{xuid, bearer, {}};
+    if (response.status == 304 && !bearer.empty()) {
+        PresenceReply nm;
+        nm.xuid = xuid;
+        nm.sentBearer = bearer;
+        nm.token = bearer;
+        nm.etag = response.header("etag");
+        if (nm.etag.empty()) nm.etag = knownEtag;
+        nm.staticEtag = response.header("x-psbox-static-etag");
+        if (nm.staticEtag.empty()) nm.staticEtag = knownStaticEtag;
+        nm.notModified = true;
+        return nm;
+    }
     if (response.ok()) {
         auto body = json::parse(response.body);
+        const std::string respEtag = response.header("etag");
+        const std::string respStaticEtag = response.header("x-psbox-static-etag");
+        if (body && (*body)["delta"].asBool() && (*body)["xuid"].str() == xuid && !bearer.empty()) {
+            PresenceReply dr;
+            dr.xuid = xuid;
+            dr.sentBearer = bearer;
+            dr.token = bearer;
+            dr.etag = respEtag;
+            dr.staticEtag = respStaticEtag.empty() ? knownStaticEtag : respStaticEtag;
+            dr.isDelta = true;
+            dr.snapshot = std::move(*body);
+            return dr;
+        }
         if (body && (*body)["xuid"].str() == xuid && (*body)["gold"].isNumber() &&
             (*body)["placements"].isArray() && (*body)["inventory"].isObject() &&
             (*body)["collection"].isObject() && (*body)["decks"].isArray()) {
@@ -486,7 +533,14 @@ PresenceReply fetchPresence(const std::string& xuid, const std::string& bearer, 
                     (*body)["placements"].size(), deck["name"].str().c_str(), cards);
             auto session = bearer.empty() ? (*body)["token"].str() : bearer;
             body->set("token", {});
-            return PresenceReply{xuid, bearer, std::move(session), std::move(*body)};
+            PresenceReply full;
+            full.xuid = xuid;
+            full.sentBearer = bearer;
+            full.token = std::move(session);
+            full.etag = respEtag;
+            full.staticEtag = respStaticEtag;
+            full.snapshot = std::move(*body);
+            return full;
         }
     }
     return PresenceReply{xuid, bearer, bearer};
@@ -570,6 +624,9 @@ void pollLoftPresence() {
         if (!configured) return;
         owner.clear();
         token.clear();
+        lastEtag.clear();
+        lastStaticEtag.clear();
+        cachedSnapshot = {};
         configured = false;
         nextPoll = 0;
         consecutiveFailures = 0;
@@ -592,6 +649,9 @@ void pollLoftPresence() {
         if (changed) {
             owner = activeXuid;
             token.clear();
+            lastEtag.clear();
+            lastStaticEtag.clear();
+            cachedSnapshot = {};
             nextPoll = 0;
             consecutiveFailures = 0;
             hasLastMeta = false;
@@ -634,7 +694,32 @@ void pollLoftPresence() {
                     if (token.empty() || token == response.sentBearer) {
                         token = std::move(response.token);
                     }
-                    if (!response.snapshot.isNull()) {
+                    if (response.notModified) {
+                        consecutiveFailures = 0;
+                        if (!response.etag.empty()) lastEtag = std::move(response.etag);
+                        if (!response.staticEtag.empty()) lastStaticEtag = std::move(response.staticEtag);
+                    } else if (response.isDelta) {
+                        if (!cachedSnapshot.isNull() && cachedSnapshot["xuid"].str() == owner) {
+                            for (const auto& [k, v] : response.snapshot.members()) {
+                                if (k == "delta") continue;
+                                cachedSnapshot.set(k, v);
+                            }
+                            lastEtag = std::move(response.etag);
+                            if (!response.staticEtag.empty()) lastStaticEtag = std::move(response.staticEtag);
+                            response.snapshot = cachedSnapshot;
+                            consecutiveFailures = 0;
+                            deliverSnapshot = true;
+                        } else {
+                            // Delta arrived without a matching base snapshot: force a clean full fetch.
+                            lastEtag.clear();
+                            lastStaticEtag.clear();
+                            cachedSnapshot = {};
+                            nextPoll = 0;
+                        }
+                    } else if (!response.snapshot.isNull()) {
+                        lastEtag = std::move(response.etag);
+                        lastStaticEtag = std::move(response.staticEtag);
+                        cachedSnapshot = response.snapshot;
                         consecutiveFailures = 0;
                         deliverSnapshot = true;
                     } else if (!discardPending) {
@@ -656,7 +741,7 @@ void pollLoftPresence() {
 
     const LoftPresenceMeta currentMeta = collectPresenceMeta();
     const uint64_t now = platform::nowMs();
-    std::string launchXuid, launchBearer;
+    std::string launchXuid, launchBearer, launchEtag, launchStaticEtag;
     {
         std::lock_guard<std::mutex> lock(g_presenceMutex);
         if (hasLastMeta && currentMeta != lastSentMeta) {
@@ -668,6 +753,8 @@ void pollLoftPresence() {
         if (owner.empty() || (token.empty() && xbox.empty())) return;
         launchXuid = owner;
         launchBearer = token;
+        launchEtag = lastEtag;
+        launchStaticEtag = lastStaticEtag;
         hasLastMeta = true;
         lastSentMeta = currentMeta;
     }
@@ -675,8 +762,9 @@ void pollLoftPresence() {
     discardPending = false;
     replyReady.store(false);
     platform::startThread(pending, [xuid = std::move(launchXuid), bearer = std::move(launchBearer),
-                                    xbox = std::move(xbox), meta = currentMeta] {
-        pendingReply = fetchPresence(xuid, bearer, xbox, meta);
+                                    xbox = std::move(xbox), meta = currentMeta,
+                                    etag = std::move(launchEtag), staticEtag = std::move(launchStaticEtag)] {
+        pendingReply = fetchPresence(xuid, bearer, xbox, meta, etag, staticEtag);
         replyReady.store(true, std::memory_order_release);
     });
 }
@@ -719,6 +807,9 @@ void stopLoftPresence() {
     }
     std::lock_guard<std::mutex> lock(g_presenceMutex);
     token.clear();
+    lastEtag.clear();
+    lastStaticEtag.clear();
+    cachedSnapshot = {};
     configured = false;
     owner.clear();
     nextPoll = 0;
