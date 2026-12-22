@@ -248,6 +248,7 @@ add_library(xcloud_ui STATIC
     src/loft/minigames/arcade/arcade_game.cpp
     src/loft/minigames/arcade/arcade_media.cpp
     src/loft/loft_dynamic_media.cpp
+    src/loft/loft_faq.cpp
     src/loft/minigames/cards/uno_engine.cpp
     src/loft/minigames/cards/poker_engine.cpp
     src/loft/minigames/cards/card_assets.cpp

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "loft/loft_avatar.h"
+#include "loft/loft_faq.h"
 #include "loft/loft_gifts.h"
 #include "loft/minigames/cards/poker_objects.h"
 #include "loft/loft_map.h"
@@ -53,7 +54,8 @@ public:
         Feedback,
         DailyWheel,
         RackTv,
-        ArcadeGame
+        ArcadeGame,
+        Faq
     };
 
     enum class DailySpinPhase {
@@ -313,6 +315,10 @@ public:
     const std::string& feedbackStatusMessage() const { return feedbackStatusMsg_; }
     std::string offlineFeedbackPath() const;
     bool submitFeedbackNow();
+    LoftFaqStore& faqStore() { return faqStore_; }
+    const LoftFaqStore& faqStore() const { return faqStore_; }
+    int faqSelectedIndex() const { return faqSelectedIdx_; }
+    int faqAnswerScroll() const { return faqAnswerScrollPx_; }
 
     // Daily Wheel helpers
     const DailySpinStatus& dailySpinStatus() const { return dailySpinState_; }
@@ -352,6 +358,7 @@ private:
     void renderMultiplayerModal(ui::Canvas& canvas);
     void renderSettingsModal(ui::Canvas& canvas);
     void renderFeedbackModal(ui::Canvas& canvas, float nowSec);
+    void renderFaqModal(ui::Canvas& canvas, float nowSec);
     void renderDailyWheelModal(ui::Canvas& canvas, uint64_t nowMs, float nowSec);
 
     void resetUnoUiState(bool startNew);
@@ -714,6 +721,18 @@ private:
     struct SupportRefreshSubmission;
     std::shared_ptr<SupportRefreshSubmission> pendingSupportRefresh_;
     mutable ui::Rect goldCounterRect_{};
+    mutable ui::Rect faqHeaderBtnRect_{};
+    mutable ui::Rect faqSecHeaderBtnRect_{};
+    LoftFaqStore faqStore_;
+    int64_t lastFaqServerVersion_ = 0;
+    int faqSelectedIdx_ = 0;
+    int faqListScrollPx_ = 0;
+    int faqAnswerScrollPx_ = 0;
+    int faqMaxListScrollPx_ = 0;
+    int faqMaxAnswerScrollPx_ = 0;
+    int faqTouchDragZone_ = 0; // 0=none, 1=list, 2=answer
+    int faqTouchLastY_ = 0;
+    bool faqTouchDragged_ = false;
     json::Value pendingDailySpinSnapshot_;
     DailySpinStatus dailySpinState_{};
     DailySpinPhase dailySpinPhase_ = DailySpinPhase::Idle;

@@ -293,6 +293,35 @@ json::Value sendEdit(json::Value edit) {
         return json::Value(std::move(bytes));
     }
 
+    if (edit.has("faq")) {
+        net::Request request;
+        request.url = std::string(PSBOX_LOFT_ECONOMY_ORIGIN) + "/v1/faq";
+        if (!bearer.empty()) {
+            request.headers.emplace_back("Authorization", "Bearer " + bearer);
+        }
+        const auto tag = edit["faq"].str();
+        if (!tag.empty()) {
+            request.headers.emplace_back("If-None-Match", tag);
+        }
+        request.timeoutMs = 8000;
+        configureTransport(request);
+        auto response = net::perform(request);
+        if (response.status == 304) {
+            auto nm = json::Value::object();
+            nm.set("notModified", true);
+            return nm;
+        }
+        if (!response.ok()) return {};
+        auto payload = json::parse(response.body);
+        if (!payload || !payload->isObject()) return {};
+        auto result = json::Value::object();
+        if ((*payload)["entries"].isArray()) result.set("entries", (*payload)["entries"]);
+        if ((*payload)["version"].isNumber()) result.set("version", (*payload)["version"]);
+        if ((*payload)["updated"].isNumber()) result.set("updated", (*payload)["updated"]);
+        result.set("etag", response.header("etag"));
+        return result;
+    }
+
     unsigned char nonce[16];
     if (!platform::randomBytes(nonce, sizeof(nonce))) return {};
     std::string id;

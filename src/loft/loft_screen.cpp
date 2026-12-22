@@ -3,6 +3,7 @@
 
 #include "loft/minigames/arcade/arcade_media.h"
 #include "loft/loft_dynamic_media.h"
+#include "loft/loft_faq.h"
 #include "loft/loft_screen.h"
 #include "loft/minigames/cards/uno_room.h"
 #include "loft/loft_text.h"
@@ -1876,6 +1877,11 @@ void LoftScreen::open(const std::string& profilePath, const std::string& gamerta
     tcgMatchElapsedSec_ = 0.0f;
     pokerObjects_ = {};
     gifts_.reset();
+    faqStore_.loadCache();
+    faqSelectedIdx_ = 0;
+    faqListScrollPx_ = 0;
+    faqAnswerScrollPx_ = 0;
+    lastFaqServerVersion_ = 0;
     pokerUi().setCompact43(compact43_);
     pokerUi().setDualScreen(dualScreen_);
     kartUi_.setCompact43(compact43_);
@@ -2033,6 +2039,13 @@ void LoftScreen::applyOnlineSnapshot(const json::Value& snapshot) {
         lastDynamicCatalogVersion_ = newDynVer;
         auto dynFetch = kartSettlementWriter ? kartSettlementWriter : onlineWriter;
         if (dynFetch) dynamic_media::refresh(dynFetch);
+    }
+    const int64_t newFaqVer = snapshot["faqVersion"].asInt(0);
+    if (newFaqVer > 0 && newFaqVer != lastFaqServerVersion_) {
+        lastFaqServerVersion_ = newFaqVer;
+        if (auto faqFetch = kartSettlementWriter ? kartSettlementWriter : onlineWriter) {
+            faqStore_.syncIfNeeded(lastFaqServerVersion_, faqFetch, false);
+        }
     }
     lastSnapshot_ = snapshot;
     waitingForAccount_ = snapshot.isNull();
@@ -2851,6 +2864,19 @@ void LoftScreen::setMode(Mode m) {
         if (loftRoomCode_.empty() && onRefreshLoftFriends) onRefreshLoftFriends();
     } else if (m == Mode::Settings) {
         settingsFocusIdx_ = 0;
+    } else if (m == Mode::Faq) {
+        const auto items = faqStore_.resolvedEntries(ui::language());
+        if (!items.empty()) {
+            faqSelectedIdx_ = std::clamp(faqSelectedIdx_, 0, static_cast<int>(items.size()) - 1);
+        } else {
+            faqSelectedIdx_ = 0;
+        }
+        faqAnswerScrollPx_ = 0;
+        if (lastFaqServerVersion_ > 0) {
+            if (auto faqFetch = kartSettlementWriter ? kartSettlementWriter : onlineWriter) {
+                faqStore_.syncIfNeeded(lastFaqServerVersion_, faqFetch, false);
+            }
+        }
     } else if (m == Mode::Feedback) {
         const bool hasSysKb = platform::systemKeyboardAvailable();
         feedbackFocusZone_ = hasSysKb ? 6 : 1;
@@ -4814,6 +4840,9 @@ void LoftScreen::update(uint64_t nowMs) {
     if (dynamic_media::poll(kartSettlementWriter ? kartSettlementWriter : onlineWriter)) {
         secondaryDirty_ = true;
     }
+    if (faqStore_.poll()) {
+        secondaryDirty_ = true;
+    }
     if (guestEntryFadeAt_ && nowMs >= guestEntryFadeAt_ + 220) {
         if (pendingGuestRoom_) {
             auto room = std::move(*pendingGuestRoom_);
@@ -6452,6 +6481,32 @@ bool LoftScreen::handleInput(const ui::NavInput& nav) {
             break;
         }
 
+        case Mode::Faq: {
+            const auto items = faqStore_.resolvedEntries(ui::language());
+            const int count = static_cast<int>(items.size());
+            if (nav.back || nav.esc) {
+                setMode(Mode::Explore);
+            } else if (nav.triangle) {
+                if (auto faqFetch = kartSettlementWriter ? kartSettlementWriter : onlineWriter) {
+                    faqStore_.syncIfNeeded(lastFaqServerVersion_, faqFetch, true);
+                    secondaryDirty_ = true;
+                } else {
+                    showToast(loftText("Modo offline — exibindo FAQ local."));
+                }
+            } else if ((nav.up || nav.down) && count > 0) {
+                faqSelectedIdx_ = (faqSelectedIdx_ + count + (nav.down ? 1 : -1)) % count;
+                faqAnswerScrollPx_ = 0;
+                secondaryDirty_ = true;
+            } else if (nav.l1 || nav.left) {
+                faqAnswerScrollPx_ = std::max(0, faqAnswerScrollPx_ - 120);
+                secondaryDirty_ = true;
+            } else if (nav.r1 || nav.right) {
+                faqAnswerScrollPx_ = std::min(faqMaxAnswerScrollPx_, faqAnswerScrollPx_ + 120);
+                secondaryDirty_ = true;
+            }
+            break;
+        }
+
         case Mode::Feedback: {
             if (pendingFeedback_) {
                 if (nav.esc || (nav.back && !ui::g_keyboardHints.load())) {
@@ -7343,6 +7398,19 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
             handleInput(nav);
             return true;
         }
+        if (mode_ == Mode::Faq) {
+            const bool isSec = (cw <= 1280 && dualScreen_);
+            const int sidePad = isSec ? 18 : (compact43_ ? 264 : 48);
+            const int boxW = cw - sidePad * 2;
+            const int listW = std::clamp(boxW * 37 / 100, 300, 480);
+            if (x <= sidePad + 16 + listW) {
+                faqListScrollPx_ = std::clamp(faqListScrollPx_ - wheelDelta * 64, 0, faqMaxListScrollPx_);
+            } else {
+                faqAnswerScrollPx_ = std::clamp(faqAnswerScrollPx_ - wheelDelta * 72, 0, faqMaxAnswerScrollPx_);
+            }
+            secondaryDirty_ = true;
+            return true;
+        }
         return false;
     }
 
@@ -8213,6 +8281,54 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
             return true;
         }
 
+        case Mode::Faq: {
+            const bool isSec = (cw <= 1280 && dualScreen_);
+            const int topPad = isSec ? 84 : (kTopBarH + 18);
+            const int botPad = isSec ? 18 : (kBottomHudH + 18);
+            const int sidePad = isSec ? 18 : (compact43_ ? 264 : 48);
+            const ui::Rect box{sidePad, topPad, cw - sidePad * 2, ch - topPad - botPad};
+            if (!pointInRect(x, y, box)) {
+                setMode(Mode::Explore);
+                return true;
+            }
+            const int headerH = 66;
+            const int btnH = 38;
+            const int btnY = box.y + (headerH - btnH) / 2;
+            const int closeW = isSec ? 0 : 108;
+            const ui::Rect closeBtn{box.x + box.w - 18 - closeW, btnY, closeW, btnH};
+            const int refreshW = 132;
+            const ui::Rect refreshBtn{(closeW > 0 ? closeBtn.x - 10 : box.x + box.w - 18) - refreshW, btnY, refreshW, btnH};
+            if (closeW > 0 && pointInRect(x, y, closeBtn)) {
+                setMode(Mode::Explore);
+                return true;
+            }
+            if (pointInRect(x, y, refreshBtn)) {
+                if (auto faqFetch = kartSettlementWriter ? kartSettlementWriter : onlineWriter) {
+                    faqStore_.syncIfNeeded(lastFaqServerVersion_, faqFetch, true);
+                    secondaryDirty_ = true;
+                } else {
+                    showToast(loftText("Modo offline — exibindo FAQ local."));
+                }
+                return true;
+            }
+            const int bodyTop = box.y + headerH + 14;
+            const int bodyH = box.h - headerH - 30;
+            const int listW = std::clamp(box.w * 37 / 100, 300, 480);
+            const ui::Rect listRect{box.x + 16, bodyTop, listW, bodyH};
+            if (pointInRect(x, y, listRect)) {
+                const auto items = faqStore_.resolvedEntries(ui::language());
+                const int rowH = isSec ? 78 : 74;
+                const int rowGap = 8;
+                const int idx = (y - listRect.y + faqListScrollPx_) / (rowH + rowGap);
+                if (idx >= 0 && idx < static_cast<int>(items.size())) {
+                    faqSelectedIdx_ = idx;
+                    faqAnswerScrollPx_ = 0;
+                    secondaryDirty_ = true;
+                }
+            }
+            return true;
+        }
+
         case Mode::Feedback: {
             const bool hasSysKb = platform::systemKeyboardAvailable();
             const FeedbackModalLayout L = computeFeedbackLayout(cw, ch, hasSysKb, compact43_, dualScreen_);
@@ -8310,6 +8426,10 @@ bool LoftScreen::handlePointerInCanvas(int x, int y, bool clicked, int cw, int c
         }
 
         case Mode::Explore:
+            if (faqHeaderBtnRect_.w > 0 && pointInRect(x, y, faqHeaderBtnRect_)) {
+                setMode(Mode::Faq);
+                return true;
+            }
             if (onlineAccount_ && !waitingForAccount_ && dailySpinState_.canSpin && y >= 18 && y <= 58) {
                 setMode(Mode::DailyWheel);
                 return true;
@@ -8640,6 +8760,9 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
             case Mode::Settings:
                 renderSettingsModal(canvas);
                 break;
+            case Mode::Faq:
+                renderFaqModal(canvas, nowSec);
+                break;
             case Mode::Feedback:
                 renderFeedbackModal(canvas, nowSec);
                 break;
@@ -8727,7 +8850,8 @@ void LoftScreen::renderTopBar(ui::Canvas& canvas, uint64_t nowMs) {
     fonts_.bold.draw(canvas, title, x, fonts_.bold.centeredY(0, kTopBarH, 26), 26, kTextPrimary);
     x += titleW + 18;
 
-    const int goldReserve = goldHudWidth(cw) + 52;
+    const int faqBtnW = 92;
+    const int goldReserve = goldHudWidth(cw) + 52 + faqBtnW + 14;
     x = drawLoftHeaderIdentity(canvas, x, kTopBarH, rightLimit - goldReserve);
 
     if (!loftGuestMap_) {
@@ -8759,6 +8883,21 @@ void LoftScreen::renderTopBar(ui::Canvas& canvas, uint64_t nowMs) {
     }
 
     renderGoldHud(canvas, nowMs, GoldHud::Loft);
+    // Persistent "? FAQ" button left of the shared PSBox Gold counter
+    {
+        const int goldLeft = (goldCounterRect_.w > 0) ? goldCounterRect_.x : (rightLimit - goldHudWidth(cw) - 32);
+        const int btnH = 34;
+        const int btnY = (kTopBarH - btnH) / 2;
+        faqHeaderBtnRect_ = {goldLeft - 14 - faqBtnW, btnY, faqBtnW, btnH};
+        const bool active = (mode_ == Mode::Faq);
+        canvas.fillRect(faqHeaderBtnRect_, active ? ui::rgba(56, 189, 248, 65) : ui::rgba(30, 41, 59, 220), 17);
+        canvas.strokeRect(faqHeaderBtnRect_, active ? kAccentBlue : ui::rgba(148, 163, 184, 150), 1, 17);
+        const std::string faqLbl = "? FAQ";
+        const int flw = fonts_.bold.measure(faqLbl, 15);
+        fonts_.bold.draw(canvas, faqLbl, faqHeaderBtnRect_.x + (faqHeaderBtnRect_.w - flw) / 2,
+                         fonts_.bold.centeredY(faqHeaderBtnRect_.y, faqHeaderBtnRect_.h, 15), 15,
+                         active ? kTextPrimary : ui::rgba(226, 232, 240));
+    }
     if (!loftGuestMap_ && mode_ == Mode::Explore && hasLoftVirtualPad()) renderExploreTouchControls(canvas);
 }
 
@@ -8905,6 +9044,9 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
         dotColor = loftRoomCode_.empty() ? kTextDim : kEmerald;
     } else if (mode_ == Mode::Settings) {
         statusText = loftText("Configuracoes & Carteira");
+        dotColor = kAccentBlue;
+    } else if (mode_ == Mode::Faq) {
+        statusText = loftText("FAQ · PSBox Loft");
         dotColor = kAccentBlue;
     } else if (mode_ == Mode::Feedback) {
         statusText = loftText("Feedback do Loft");
@@ -9071,6 +9213,13 @@ void LoftScreen::renderBottomHud(ui::Canvas& canvas) {
         case Mode::Settings:
             hints = {
                 {HudHint::Kind::Face, ui::PadButton::Cross, "", "Confirmar"},
+                {HudHint::Kind::Face, ui::PadButton::Circle, "", loftText("Voltar")},
+            };
+            break;
+        case Mode::Faq:
+            hints = {
+                {HudHint::Kind::Pill, ui::PadButton::L1, "L1/R1", loftText("Rolar")},
+                {HudHint::Kind::Face, ui::PadButton::Triangle, "", loftText("Atualizar")},
                 {HudHint::Kind::Face, ui::PadButton::Circle, "", loftText("Voltar")},
             };
             break;
@@ -12080,10 +12229,27 @@ void LoftScreen::renderSecondaryTopBar(ui::Canvas& canvas, uint64_t nowMs) {
     fonts_.bold.draw(canvas, title, x, fonts_.bold.centeredY(0, kSecBarH, 26), 26, kTextPrimary);
     x += titleW + 16;
 
-    drawLoftHeaderIdentity(canvas, x, kSecBarH, cw - goldHudWidth(cw) - 38);
+    const int secFaqW = 94;
+    drawLoftHeaderIdentity(canvas, x, kSecBarH, cw - goldHudWidth(cw) - 38 - secFaqW - 14);
 
     // Single shared PSBox Gold header counter (DS displays it on the secondary screen)
     renderGoldHud(canvas, nowMs, GoldHud::Loft);
+
+    // Persistent "? FAQ" pill button on DS secondary header (left of PSBox Gold)
+    {
+        const int goldLeft = (goldCounterRect_.w > 0) ? goldCounterRect_.x : (cw - goldHudWidth(cw) - 20);
+        const int btnH = 40;
+        const int btnY = (kSecBarH - btnH) / 2;
+        faqSecHeaderBtnRect_ = {goldLeft - 12 - secFaqW, btnY, secFaqW, btnH};
+        const bool active = (mode_ == Mode::Faq);
+        canvas.fillRect(faqSecHeaderBtnRect_, active ? ui::rgba(56, 189, 248, 70) : ui::rgba(30, 41, 59, 228), 20);
+        canvas.strokeRect(faqSecHeaderBtnRect_, active ? kAccentBlue : ui::rgba(148, 163, 184, 155), 1, 20);
+        const std::string faqLbl = "? FAQ";
+        const int flw = fonts_.bold.measure(faqLbl, 17);
+        fonts_.bold.draw(canvas, faqLbl, faqSecHeaderBtnRect_.x + (faqSecHeaderBtnRect_.w - flw) / 2,
+                         fonts_.bold.centeredY(faqSecHeaderBtnRect_.y, faqSecHeaderBtnRect_.h, 17), 17,
+                         active ? kTextPrimary : ui::rgba(226, 232, 240));
+    }
 }
 
 namespace {
@@ -12699,6 +12865,9 @@ void LoftScreen::renderSecondary(ui::Canvas& canvas, uint64_t nowMs) {
         case Mode::Settings:
             renderSettingsModal(canvas);
             break;
+        case Mode::Faq:
+            renderFaqModal(canvas, nowSec);
+            break;
         case Mode::Feedback: {
             // Feedback text & category selector render full-screen on the TOP display;
             // bottom screen hosts the native Android system keyboard (IME).
@@ -12922,6 +13091,50 @@ bool LoftScreen::handleSecondaryTouch(const app::shell::TouchEvent& ev) {
         return true;
     }
 
+    // Persistent "? FAQ" button in DS secondary header (always accessible)
+    if (faqSecHeaderBtnRect_.w > 0 && pointInRect(x, y, faqSecHeaderBtnRect_) &&
+        ev.kind == app::shell::TouchEvent::Kind::Down) {
+        setMode(mode_ == Mode::Faq ? Mode::Explore : Mode::Faq);
+        secondaryDirty_ = true;
+        return true;
+    }
+
+    // Smooth touch drag scrolling inside unified FAQ modal on DS bottom screen
+    if (mode_ == Mode::Faq) {
+        const ui::Rect box{18, 84, cw - 36, ch - 84 - 18};
+        const int listW = std::clamp(box.w * 37 / 100, 300, 480);
+        const ui::Rect listRect{box.x + 16, box.y + 80, listW, box.h - 96};
+        if (ev.kind == app::shell::TouchEvent::Kind::Down) {
+            faqTouchDragZone_ = pointInRect(x, y, listRect) ? 1 : (pointInRect(x, y, box) ? 2 : 0);
+            faqTouchLastY_ = y;
+            faqTouchDragged_ = false;
+            return true;
+        }
+        if (ev.kind == app::shell::TouchEvent::Kind::Motion && faqTouchDragZone_ != 0) {
+            const int dy = faqTouchLastY_ - y;
+            if (std::abs(dy) > 4) faqTouchDragged_ = true;
+            if (faqTouchDragged_) {
+                if (faqTouchDragZone_ == 1) {
+                    faqListScrollPx_ = std::clamp(faqListScrollPx_ + dy, 0, faqMaxListScrollPx_);
+                } else {
+                    faqAnswerScrollPx_ = std::clamp(faqAnswerScrollPx_ + dy, 0, faqMaxAnswerScrollPx_);
+                }
+                faqTouchLastY_ = y;
+                secondaryDirty_ = true;
+            }
+            return true;
+        }
+        if (ev.kind == app::shell::TouchEvent::Kind::Up) {
+            const bool dragged = faqTouchDragged_;
+            faqTouchDragZone_ = 0;
+            faqTouchDragged_ = false;
+            if (!dragged) {
+                return handlePointerInCanvas(x, y, true, cw, ch);
+            }
+            return true;
+        }
+    }
+
     if (mode_ == Mode::Explore || mode_ == Mode::StartMenu) {
         if (pokerObjects_.hitSecondaryChipBanner(*this, x, y, cw, ch)) {
             pokerObjects_.openWalletModal(*this);
@@ -12946,6 +13159,223 @@ bool LoftScreen::handleSecondaryTouch(const app::shell::TouchEvent& ev) {
 
     // 5. All real existing C++ sub-screens reuse handlePointerInCanvas directly!
     return handlePointerInCanvas(x, y, true, cw, ch);
+}
+
+namespace {
+std::vector<std::string> wrapFaqParagraphs(const ui::Font& font, const std::string& text, int fontPx, int maxW) {
+    std::vector<std::string> lines;
+    if (maxW <= 40) {
+        lines.push_back(text);
+        return lines;
+    }
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        size_t nl = text.find('\n', pos);
+        const std::string para = (nl == std::string::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
+        if (para.empty()) {
+            lines.emplace_back();
+        } else {
+            std::string current;
+            size_t wp = 0;
+            while (wp < para.size()) {
+                while (wp < para.size() && para[wp] == ' ') ++wp;
+                if (wp >= para.size()) break;
+                size_t we = para.find(' ', wp);
+                if (we == std::string::npos) we = para.size();
+                const std::string word = para.substr(wp, we - wp);
+                const std::string candidate = current.empty() ? word : (current + " " + word);
+                if (!current.empty() && font.measure(candidate, fontPx) > maxW) {
+                    lines.push_back(current);
+                    current = word;
+                } else {
+                    current = candidate;
+                }
+                wp = we;
+            }
+            if (!current.empty()) lines.push_back(current);
+        }
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+    return lines;
+}
+
+std::string faqCategoryBadgeLabel(const std::string& cat) {
+    if (cat == "gold") return "PSBox Gold";
+    if (cat == "multiplayer") return "Multiplayer";
+    if (cat == "minigames") return "Minigames";
+    if (cat == "loft") return "Loft";
+    return "Geral";
+}
+} // namespace
+
+void LoftScreen::renderFaqModal(ui::Canvas& canvas, float /*nowSec*/) {
+    const int cw = canvas.width();
+    const int ch = canvas.height();
+    const bool isSec = (cw <= 1280 && dualScreen_);
+
+    if (!isSec) {
+        canvas.fillRect({0, 0, cw, ch}, ui::rgba(6, 10, 20, 178));
+    }
+
+    const int topPad = isSec ? 84 : (kTopBarH + 18);
+    const int botPad = isSec ? 18 : (kBottomHudH + 18);
+    const int sidePad = isSec ? 18 : (compact43_ ? 264 : 48);
+    const ui::Rect box{sidePad, topPad, cw - sidePad * 2, ch - topPad - botPad};
+
+    canvas.fillRect({box.x + 4, box.y + 6, box.w, box.h}, ui::rgba(0, 0, 0, 130), 16);
+    canvas.fillRect(box, ui::rgba(15, 23, 42, 246), 16);
+    canvas.strokeRect(box, kBorderMuted, 2, 16);
+
+    // Header row
+    const int headerH = 66;
+    const int titlePx = isSec ? 24 : 26;
+    fonts_.bold.draw(canvas, loftText("FAQ · PSBox Loft"), box.x + 22,
+                     fonts_.bold.centeredY(box.y, headerH, titlePx), titlePx, kTextPrimary);
+
+    // Sync status pill
+    const std::string st = faqStore_.isSyncing()
+        ? loftText("Atualizando...")
+        : (faqStore_.hasServerData() ? ("v" + std::to_string(faqStore_.version())) : loftText("Local / Offline"));
+    const int titleW = fonts_.bold.measure(loftText("FAQ · PSBox Loft"), titlePx);
+    const int stW = fonts_.semibold.measure(st, 14) + 22;
+    const ui::Rect stPill{box.x + 22 + titleW + 14, box.y + (headerH - 28) / 2, stW, 28};
+    const ui::Color stColor = faqStore_.hasServerData() ? kEmerald : kGold;
+    canvas.fillRect(stPill, ui::withAlpha(stColor, 34), 14);
+    canvas.strokeRect(stPill, ui::withAlpha(stColor, 165), 1, 14);
+    fonts_.semibold.draw(canvas, st, stPill.x + 11, fonts_.semibold.centeredY(stPill.y, stPill.h, 14), 14, stColor);
+
+    const int btnH = 38;
+    const int btnY = box.y + (headerH - btnH) / 2;
+    const int closeW = isSec ? 0 : 108;
+    const ui::Rect closeBtn{box.x + box.w - 18 - closeW, btnY, closeW, btnH};
+    const int refreshW = 132;
+    const ui::Rect refreshBtn{(closeW > 0 ? closeBtn.x - 10 : box.x + box.w - 18) - refreshW, btnY, refreshW, btnH};
+
+    canvas.fillRect(refreshBtn, ui::rgba(30, 58, 138, 195), 10);
+    canvas.strokeRect(refreshBtn, kAccentBlue, 1, 10);
+    const std::string refLbl = loftText("Atualizar");
+    const int rlw = fonts_.bold.measure(refLbl, 15);
+    fonts_.bold.draw(canvas, refLbl, refreshBtn.x + (refreshBtn.w - rlw) / 2,
+                     fonts_.bold.centeredY(refreshBtn.y, refreshBtn.h, 15), 15, kTextPrimary);
+
+    if (closeW > 0) {
+        canvas.fillRect(closeBtn, kPanelSubBg, 10);
+        canvas.strokeRect(closeBtn, kBorderMuted, 1, 10);
+        const std::string clsLbl = loftText("Voltar");
+        const int clw = fonts_.bold.measure(clsLbl, 15);
+        fonts_.bold.draw(canvas, clsLbl, closeBtn.x + (closeBtn.w - clw) / 2,
+                         fonts_.bold.centeredY(closeBtn.y, closeBtn.h, 15), 15, kTextPrimary);
+    }
+
+    canvas.fillRect({box.x + 16, box.y + headerH, box.w - 32, 1}, kBorderMuted);
+
+    // Body: unified 2-column layout on ONE single screen (Desktop & DS alike!)
+    const auto items = faqStore_.resolvedEntries(ui::language());
+    const int bodyTop = box.y + headerH + 14;
+    const int bodyH = box.h - headerH - 30;
+    const int listW = std::clamp(box.w * 37 / 100, 300, 480);
+    const ui::Rect listRect{box.x + 16, bodyTop, listW, bodyH};
+    const ui::Rect ansRect{listRect.x + listRect.w + 16, bodyTop, box.w - 32 - listRect.w - 16, bodyH};
+
+    canvas.fillRect(listRect, ui::rgba(9, 14, 28, 220), 12);
+    canvas.strokeRect(listRect, ui::rgba(71, 85, 105, 110), 1, 12);
+    canvas.fillRect(ansRect, ui::rgba(9, 14, 28, 220), 12);
+    canvas.strokeRect(ansRect, ui::rgba(71, 85, 105, 110), 1, 12);
+
+    if (items.empty()) {
+        fonts_.semibold.draw(canvas, loftText("Nenhuma pergunta disponível."), ansRect.x + 24, ansRect.y + 28, 18, kTextSecondary);
+        faqMaxListScrollPx_ = 0;
+        faqMaxAnswerScrollPx_ = 0;
+        return;
+    }
+
+    faqSelectedIdx_ = std::clamp(faqSelectedIdx_, 0, static_cast<int>(items.size()) - 1);
+
+    // Left column: scrollable question list
+    const int rowH = isSec ? 78 : 74;
+    const int rowGap = 8;
+    const int totalListH = static_cast<int>(items.size()) * (rowH + rowGap) - rowGap + 16;
+    faqMaxListScrollPx_ = std::max(0, totalListH - listRect.h);
+    faqListScrollPx_ = std::clamp(faqListScrollPx_, 0, faqMaxListScrollPx_);
+
+    const ui::Rect prevListClip = canvas.clip();
+    canvas.setClip({listRect.x + 4, listRect.y + 4, listRect.w - 8, listRect.h - 8});
+    for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+        const ui::Rect row{listRect.x + 10, listRect.y + 8 + i * (rowH + rowGap) - faqListScrollPx_, listRect.w - 22, rowH};
+        if (row.y + row.h < listRect.y || row.y > listRect.y + listRect.h) continue;
+        const bool sel = (i == faqSelectedIdx_);
+        canvas.fillRect(row, sel ? kRowFocusBg : ui::rgba(20, 30, 52, 185), 10);
+        canvas.strokeRect(row, sel ? kAccentBlue : ui::rgba(71, 85, 105, 95), sel ? 2 : 1, 10);
+        const std::string catLbl = faqCategoryBadgeLabel(items[i].category);
+        fonts_.bold.draw(canvas, catLbl, row.x + 12, row.y + 10, 12, sel ? kGold : kAccentBlue);
+        const int qPx = isSec ? 16 : 16;
+        const auto qLines = wrapFaqParagraphs(fonts_.semibold, items[i].question, qPx, row.w - 24);
+        int qy = row.y + 28;
+        for (size_t li = 0; li < qLines.size() && li < 2; ++li) {
+            fonts_.semibold.drawTruncated(canvas, qLines[li], row.x + 12, qy, qPx, row.w - 24,
+                                          sel ? kTextPrimary : kTextSecondary);
+            qy += qPx + 4;
+        }
+    }
+    canvas.setClip(prevListClip);
+
+    if (faqMaxListScrollPx_ > 0) {
+        const int barH = std::max(36, listRect.h * listRect.h / totalListH);
+        const int barY = listRect.y + (listRect.h - barH) * faqListScrollPx_ / faqMaxListScrollPx_;
+        canvas.fillRect({listRect.x + listRect.w - 6, barY, 4, barH}, ui::rgba(148, 163, 184, 150), 2);
+    }
+
+    // Right column: selected question + wrapped scrollable answer
+    const auto& selItem = items[faqSelectedIdx_];
+    const int padX = 24;
+    const int textW = ansRect.w - padX * 2 - 8;
+    const int qHeadPx = isSec ? 23 : 25;
+    const int bodyPx = isSec ? 18 : 19;
+    const int lineStep = bodyPx + 9;
+
+    const auto headLines = wrapFaqParagraphs(fonts_.bold, selItem.question, qHeadPx, textW);
+    const auto bodyLines = wrapFaqParagraphs(fonts_.regular, selItem.answer, bodyPx, textW);
+
+    const int headH = 38 + static_cast<int>(headLines.size()) * (qHeadPx + 6) + 18;
+    const int totalAnsH = headH + static_cast<int>(bodyLines.size()) * lineStep + 28;
+    faqMaxAnswerScrollPx_ = std::max(0, totalAnsH - ansRect.h);
+    faqAnswerScrollPx_ = std::clamp(faqAnswerScrollPx_, 0, faqMaxAnswerScrollPx_);
+
+    const ui::Rect prevAnsClip = canvas.clip();
+    canvas.setClip({ansRect.x + 6, ansRect.y + 6, ansRect.w - 12, ansRect.h - 12});
+    int curY = ansRect.y + 20 - faqAnswerScrollPx_;
+    const std::string catText = faqCategoryBadgeLabel(selItem.category);
+    const int cwBadge = fonts_.bold.measure(catText, 13) + 20;
+    const ui::Rect cBadge{ansRect.x + padX, curY, cwBadge, 26};
+    canvas.fillRect(cBadge, ui::rgba(251, 191, 36, 36), 13);
+    canvas.strokeRect(cBadge, ui::rgba(251, 191, 36, 165), 1, 13);
+    fonts_.bold.draw(canvas, catText, cBadge.x + 10, fonts_.bold.centeredY(cBadge.y, cBadge.h, 13), 13, kGold);
+    curY += 38;
+
+    for (const auto& hl : headLines) {
+        fonts_.bold.draw(canvas, hl, ansRect.x + padX, curY, qHeadPx, kTextPrimary);
+        curY += qHeadPx + 6;
+    }
+    curY += 8;
+    canvas.fillRect({ansRect.x + padX, curY, textW, 1}, ui::rgba(71, 85, 105, 140));
+    curY += 16;
+
+    for (const auto& bl : bodyLines) {
+        if (bl.empty()) {
+            curY += lineStep / 2;
+            continue;
+        }
+        fonts_.regular.draw(canvas, bl, ansRect.x + padX, curY, bodyPx, ui::rgba(226, 232, 240));
+        curY += lineStep;
+    }
+    canvas.setClip(prevAnsClip);
+
+    if (faqMaxAnswerScrollPx_ > 0) {
+        const int barH = std::max(36, ansRect.h * ansRect.h / totalAnsH);
+        const int barY = ansRect.y + (ansRect.h - barH) * faqAnswerScrollPx_ / faqMaxAnswerScrollPx_;
+        canvas.fillRect({ansRect.x + ansRect.w - 6, barY, 4, barH}, ui::rgba(148, 163, 184, 150), 2);
+    }
 }
 
 void LoftScreen::fillMinigameJson(json::Value& out) const {

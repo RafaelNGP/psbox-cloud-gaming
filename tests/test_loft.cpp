@@ -11051,6 +11051,66 @@ void testLoftSoloDoorstepGifts() {
     CHECK(claimCalls == 5);
 }
 
+void testLoftFaqStoreAndUnifiedModal() {
+    const std::string cacheFile = "/tmp/psbox-faq-cache-test-" + std::to_string(getpid()) + ".json";
+    std::remove(cacheFile.c_str());
+
+    loft::LoftFaqStore store;
+    store.setCachePathOverride(cacheFile);
+    CHECK(!store.loadCache());
+    const auto ptItems = store.resolvedEntries(ui::Language::PortugueseBR);
+    CHECK(ptItems.size() >= 7);
+    CHECK(ptItems[0].slug == "earn_gold");
+    const auto enItems = store.resolvedEntries(ui::Language::English);
+    CHECK(enItems.size() == ptItems.size());
+    CHECK(enItems[0].question.find("PSBox Gold") != std::string::npos);
+
+    auto payload = *json::parse(R"({
+        "version": 4,
+        "updated": 1798000000,
+        "entries": [
+            {
+                "slug": "custom_admin_q",
+                "category": "loft",
+                "sortOrder": 1,
+                "updated": 1798000000,
+                "translations": {
+                    "pt-BR": {"question": "Atualizado pelo Admin?", "answer": "Sim, sincronizado localmente!"},
+                    "en": {"question": "Updated from Admin?", "answer": "Yes, cached locally!"}
+                }
+            }
+        ]
+    })");
+    CHECK(store.applyServerPayload(payload, "\"faq-4\""));
+    CHECK(store.version() == 4);
+    CHECK(store.etag() == "\"faq-4\"");
+    CHECK(store.hasServerData());
+
+    // Reload from disk cache in a fresh instance
+    loft::LoftFaqStore reloaded;
+    reloaded.setCachePathOverride(cacheFile);
+    CHECK(reloaded.loadCache());
+    CHECK(reloaded.version() == 4);
+    CHECK(reloaded.resolvedEntries(ui::Language::PortugueseBR)[0].question == "Atualizado pelo Admin?");
+    std::remove(cacheFile.c_str());
+
+    // Verify unified single-screen FAQ modal works on both desktop and Android DS!
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    loft::LoftScreen screen(fonts);
+    screen.open("", "FaqTester", false);
+    screen.setDualScreen(true);
+    screen.setMode(loft::LoftScreen::Mode::Faq);
+    CHECK(screen.mode() == loft::LoftScreen::Mode::Faq);
+    ui::Canvas secCanvas(1280, 960);
+    screen.renderSecondary(secCanvas, 1000);
+    CHECK(screen.faqSelectedIndex() == 0);
+    screen.handleInput(ui::NavInput{.down = true});
+    CHECK(screen.faqSelectedIndex() == 1);
+    screen.handleInput(ui::NavInput{.back = true});
+    CHECK(screen.mode() == loft::LoftScreen::Mode::Explore);
+}
+
 void runLoftTests() {
     testCardGameLocalization();
     testPokerEconomyStakesAndDualScreen();
@@ -11126,4 +11186,5 @@ void runLoftTests() {
     testLoftAdaptiveFramePacingAndCacheRelease();
     testLoftMouseFurniturePlacement();
     testLoftSoloDoorstepGifts();
+    testLoftFaqStoreAndUnifiedModal();
 }
