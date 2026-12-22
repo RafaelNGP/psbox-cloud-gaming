@@ -5267,8 +5267,20 @@ void testTcgCatalogAndBoosterEconomy() {
 
     // Edge cases for resolveFieldBgPath
     CHECK(cat.resolveFieldBgPath("").empty());
+    CHECK(cat.resolveFieldBgPath("../s01_086").empty());
+    CHECK(cat.resolveFieldBgPath("cards/s01_086").empty());
     CHECK(cat.resolveFieldBgPath("s01_001").find("cards/s01_001.png") != std::string::npos);
     CHECK(cat.resolveFieldBgPath("nonexistent_field_id").empty());
+    if (!platform::dataDir().empty()) {
+        const std::string overridePng = platform::dataDir() + "/tcg/set01/fields/s01_086.png";
+        if (!fs::isFile(overridePng)) {
+            CHECK(fs::makeDirsForFile(overridePng));
+            CHECK(fs::writeFile(overridePng, "override-test"));
+            // User override .png must take precedence over bundled .jpg
+            CHECK(cat.resolveFieldBgPath("s01_086") == overridePng);
+            CHECK(fs::removeFile(overridePng));
+        }
+    }
 
     // Reworked Wave 1 standard card artworks must decode at standard 280x205 resolution
     for (const char* cid : {"s01_007", "s01_021", "s01_059", "s01_079",

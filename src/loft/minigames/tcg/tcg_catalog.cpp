@@ -1516,20 +1516,29 @@ std::string TcgCatalog::resolveCardArtPath(const std::string& cardId, bool fullA
 }
 
 std::string TcgCatalog::resolveFieldBgPath(const std::string& cardId) const {
-    if (cardId.empty()) return {};
+    if (cardId.empty() || cardId.find('/') != std::string::npos ||
+        cardId.find('\\') != std::string::npos || cardId.find("..") != std::string::npos) {
+        return {};
+    }
     const std::string dataDir = platform::dataDir();
     constexpr const char* kExts[] = {".jpg", ".png"};
-    for (const char* ext : kExts) {
-        const std::string sub = std::string("set01/fields/") + cardId + ext;
-        if (!dataDir.empty()) {
-            const std::string userPath = dataDir + "/tcg/" + sub;
+    // 1. User override directory always wins across all supported extensions
+    if (!dataDir.empty()) {
+        for (const char* ext : kExts) {
+            const std::string userPath = dataDir + "/tcg/set01/fields/" + cardId + ext;
             if (fs::isFile(userPath)) return userPath;
         }
-        if (!assetBaseDir_.empty()) {
-            const std::string basePath = assetBaseDir_ + "/" + sub;
+    }
+    // 2. Resolved catalog asset directory
+    if (!assetBaseDir_.empty()) {
+        for (const char* ext : kExts) {
+            const std::string basePath = assetBaseDir_ + "/set01/fields/" + cardId + ext;
             if (fs::isFile(basePath)) return basePath;
         }
-        const std::string found = findFirstExistingFile(sub);
+    }
+    // 3. Fallback asset search candidates
+    for (const char* ext : kExts) {
+        const std::string found = findFirstExistingFile(std::string("set01/fields/") + cardId + ext);
         if (!found.empty()) return found;
     }
     return resolveCardArtPath(cardId, false);

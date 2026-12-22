@@ -12978,11 +12978,13 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
         canvas.strokeRect(badge, accent, 1, 11);
         fonts.bold.draw(canvas, cnt, badge.x + (badge.w - fonts.bold.measure(cnt, 13)) / 2,
                         fonts.bold.centeredY(badge.y, badge.h, 13), 13, kTextPrimary);
-        fonts.bold.draw(canvas, tag, r.x + (r.w - fonts.bold.measure(tag, 11)) / 2, r.y - 16, 11, kTextSec);
+        drawOutlinedText(canvas, fonts.bold, tag, r.x + (r.w - fonts.bold.measure(tag, 11)) / 2,
+                         r.y - 16, 11, kTextPrimary, ui::rgba(10, 12, 20, 235), 1);
     };
 
     auto drawGraveyardPile = [&](int ownerIdx, ui::Rect r, const std::vector<TcgCardInstance>& grave, bool hovered, const char* tag) {
-        fonts.bold.draw(canvas, tag, r.x + (r.w - fonts.bold.measure(tag, 11)) / 2, r.y - 16, 11, ui::rgba(192, 132, 252));
+        drawOutlinedText(canvas, fonts.bold, tag, r.x + (r.w - fonts.bold.measure(tag, 11)) / 2,
+                         r.y - 16, 11, ui::rgba(216, 180, 254), ui::rgba(10, 12, 20, 235), 1);
         // Snapshot suppression if top card is still mid-DestroyFlight to this graveyard
         size_t visibleCount = grave.size();
         if (visibleCount > 0) {
@@ -13032,7 +13034,8 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
 
     // 4. FIELD CARDS
     auto drawFieldSlot = [&](int ownerIdx, ui::Rect r, const std::optional<TcgCardInstance>& fc, const char* emptyLbl, bool hovered) {
-        fonts.bold.draw(canvas, emptyLbl, r.x + (r.w - fonts.bold.measure(emptyLbl, 11)) / 2, r.y - 16, 11, kBorderFocus);
+        drawOutlinedText(canvas, fonts.bold, emptyLbl, r.x + (r.w - fonts.bold.measure(emptyLbl, 11)) / 2,
+                         r.y - 16, 11, ui::rgba(125, 211, 252), ui::rgba(10, 12, 20, 235), 1);
         bool suppressed = false;
         for (const auto& a : duelAnims_) {
             if (a.kind == DuelAnimKind::PlayFlight && a.dstPlayerIdx == ownerIdx && a.cardKind == TcgCardKind::Field) {
@@ -13235,8 +13238,8 @@ void TcgUi::renderDuelArena(ui::Canvas& canvas, const ui::Fonts& fonts, float no
             const bool isTrapHov = (duelHoverKind_ == DuelHoverKind::PlayerTrap && duelHoverSlot_ == t);
             drawTcgCardBack(canvas, fonts, singleTrap(ptr), nowSec, isElig || isTrapHov, isElig ? kGold : (isTrapHov ? kBorderFocus : kEmerald));
             const char* armLbl = isElig ? tcgText("PRONTA!") : tcgText("ARMADA");
-            fonts.bold.draw(canvas, armLbl, ptr.x + (ptr.w - fonts.bold.measure(armLbl, 11)) / 2,
-                            ptr.y + ptr.h + 4, 11, isElig ? kGold : kEmerald);
+            drawOutlinedText(canvas, fonts.bold, armLbl, ptr.x + (ptr.w - fonts.bold.measure(armLbl, 11)) / 2,
+                             ptr.y + ptr.h + 4, 11, isElig ? kGold : kEmerald, ui::rgba(10, 12, 20, 235), 1);
         } else {
             fonts.regular.draw(canvas, tcgText("ARM."), ptr.x + 15, fonts.regular.centeredY(ptr.y, ptr.h, 10), 10, kTextDim);
         }
