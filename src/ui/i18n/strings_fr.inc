@@ -598,6 +598,8 @@ constexpr Column kFrench = {
     "Très grand (130%)",                                                              // UiScaleExtraLarge
     "Agrandit les menus, les textes et les lignes pour faciliter la lecture sur téléviseurs, consoles portables et mobiles.", // SettingDescUiScale
     "Affiche l’onglet Loft et active ses services en arrière-plan.", // LoftSettingDescription
+    "Mouvement fluide 60 FPS (bêta)", // SmoothMotion
+    "Affiche les jeux à 30 FPS en 60 avec des images intermédiaires. Ajoute un peu de latence ; le texte rapide peut trembler.", // SettingDescSmoothMotion
     "Attendre dans le Loft", // WaitInLoft
     "SÉRIE 01 • LANCEMENT", // TcgLaunch
     "Chroniques du royaume", // TcgChronicles

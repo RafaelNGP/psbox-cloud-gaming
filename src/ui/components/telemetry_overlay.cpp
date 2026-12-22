@@ -83,7 +83,7 @@ void TelemetryOverlay::drawTwoColumnStats(Canvas& c, const Fonts& fonts, int x, 
     drawRow(col1X, r1Y, colW, Str::StatBitrate, bitStr);
     r1Y += 20;
 
-    std::string fpsStr = info.fps > 0 ? fmt("%.0f fps", info.fps) : none;
+    std::string fpsStr = info.fps > 0 ? fpsText(info) : none;
     if (info.width > 0 && info.height > 0) {
         fpsStr = std::to_string(info.height) + "p  " + fpsStr;
     }
@@ -184,7 +184,7 @@ Canvas TelemetryOverlay::renderHud(const Fonts& fonts, const StreamInfo& info, b
     std::string text;
     if (statsMask_ & StatsFps) {
         if (info.height > 0) text += std::to_string(info.height) + "p  ";
-        text += fmt("%.0f fps", info.fps);
+        text += fpsText(info);
     }
     if (statsMask_ & StatsBitrate) {
         if (!text.empty()) text += "  ";

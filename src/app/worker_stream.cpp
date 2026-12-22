@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
 #include <cstdint>
+#include "media/interp_hooks.h"
 #include "app/worker_internal.h"
 
 #include "app/autoplay.h"
@@ -659,6 +660,12 @@ std::string playStream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& clo
                                                                    (st.droppedFrames - last.droppedFrames)) /
                                                    dt)
                                : 60.0;
+                {
+                    static uint64_t lastShown = 0;
+                    const uint64_t shown = media::g_videoOnScreen.load();
+                    if (dt > 0.05) info.shownFps = static_cast<double>(shown - lastShown) / dt;
+                    lastShown = shown;
+                }
                 info.mbps = st.rtpKbps / 1000.0;
                 uint64_t lost = st.rtpLost - last.rtpLost, got = st.rtpPackets - last.rtpPackets;
                 info.lossPct = got + lost ? 100.0 * lost / (got + lost) : 0;

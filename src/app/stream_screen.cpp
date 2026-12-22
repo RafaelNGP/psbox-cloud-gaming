@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
 // The streaming screen on the main thread; see stream_screen.h.
+#include "media/interp_hooks.h"
 #include "app/loft_rtc.h"
+#include <cstdlib>
 #include <cstddef>
 #include <cstdint>
 #include "app/stream_screen.h"
@@ -176,6 +178,7 @@ void StreamScreen::syncFromSettings() {
         g_player->setFpsLimit(fpsLim);
         int cap = g_autoplay.bitrateMbps > 0 ? g_autoplay.bitrateMbps : g_settings.maxBitrateMbps;
         g_player->setMaxBitrate(cap);
+        media::g_interpWanted = g_settings.frameInterpolation || std::getenv("XC_FRAME_INTERP") != nullptr;
         bool want120 = (hasCustom ? prof.highRefresh : g_settings.highRefresh) && !g_autoplay.hz60;
         highRefresh_ = want120 && display::setHighRefresh(true);
         if (!highRefresh_) {
@@ -371,6 +374,7 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         touchOverlay_.setOpacity((hasCustom ? prof.touchOpacity : g_settings.touchOpacity) / 100.0f);
         if (g_ui) g_ui->setCircleConfirms(prof.circleConfirms);
         // 120 Hz (VRR) for this game's stream: active when enabled in settings/profile
+        media::g_interpWanted = g_settings.frameInterpolation || std::getenv("XC_FRAME_INTERP") != nullptr;
         bool want120 = (hasCustom ? prof.highRefresh : g_settings.highRefresh) && !g_autoplay.hz60;
         highRefresh_ = want120 && display::setHighRefresh(true);
         if (!highRefresh_) {

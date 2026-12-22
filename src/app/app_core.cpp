@@ -65,6 +65,14 @@
 #include <unordered_set>
 #include <utility>
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#include "media/frame_interp.h"
+#define XC_FRAME_INTERP_BUILT 1
+#endif
+#endif
+
 namespace xc::app {
 
 namespace {
@@ -283,6 +291,9 @@ ui::UiCaps uiCaps() {
     const input::PadCaps pc = input::anyPadCaps();
     ui::UiCaps c;
     c.lightBar = pc.lightBar;
+#ifdef XC_FRAME_INTERP_BUILT
+    c.frameInterpolation = media::FrameInterpolator::supported();
+#endif
     c.triggerRumble = pc.triggerRumble;
     c.adaptiveTriggers = pc.adaptiveTriggers;
     c.gyro = pc.gyro;

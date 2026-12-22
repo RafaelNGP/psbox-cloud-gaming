@@ -7,6 +7,7 @@
 
 #include "display/display.h"
 #include "input/controller.h"
+#include "media/interp_hooks.h"
 #include "media/audio_out.h"
 #include "media/audio_queue.h"
 #include "media/audio_in.h"
@@ -27,12 +28,21 @@
 #include <cstdio>
 #include <condition_variable>
 #include <deque>
+#include <cmath>
 #include <mutex>
 #include <set>
 #include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#include "media/frame_interp.h"
+#define XC_FRAME_INTERP_BUILT 1
+#endif
+#endif
 
 namespace xc::app {
 
@@ -684,6 +694,10 @@ struct StreamPlayer::Impl {
                 if (t.joinable()) t.join();
             }
         } presentGuard{this, presentThread, useAsyncPresent};
+#ifdef XC_FRAME_INTERP_BUILT
+        // With interpolation on, it hands every picture to the display's video layer.
+        auto interpolator = media::FrameInterpolator::create();
+#endif
         VideoFrame frame;
         std::vector<uint8_t>& au = frame.data;
         // Timings of the frames handed to the decoder, by RTP timestamp:
@@ -918,6 +932,19 @@ struct StreamPlayer::Impl {
                 continue;
             }
             bool screenshot = snapshotter.saveSnapshotIfAsked(pic);
+#ifdef XC_FRAME_INTERP_BUILT
+            // A screenshot takes the usual path: it saves what was just drawn.
+            if (interpolator && !screenshot && pic.format == media::Picture::Format::Nv12 && !pic.nv21 &&
+                interpolator->push(pic.y, pic.u, pic.strideY, pic.strideU, pic.width, pic.height,
+                                   static_cast<uint32_t>(pic.tag))) {
+                g_lastVideoPresentMs.store(platform::nowMs(), std::memory_order_relaxed);
+                if (auto s = current(); s && known) {
+                    meta.renderedMs = stream::clockMs();
+                    s->reportFrame(meta);
+                }
+                continue;
+            }
+#endif
             std::unique_lock<std::recursive_mutex> lock(display::frameMutex());
             if (decodedFrames == 1) {
                 XC_LOGI("first draw %dx%d (%s, %s)", pic.width, pic.height,
@@ -1397,6 +1424,16 @@ void StreamPlayer::sendInput(const input::ControllerState& p, int index) {
     f.rightY = -p.rightStickY;
     f.leftTrigger = p.triggerL2;
     f.rightTrigger = p.triggerR2;
+    {
+        static media::InputWatch watch[input::kMaxPads];
+        media::InputWatch& w = watch[index];
+        const uint64_t now = media::interpNowMs();
+        const bool moving = std::hypot(f.leftX, f.leftY) > 0.3f || std::hypot(f.rightX, f.rightY) > 0.3f ||
+                            f.leftTrigger > 0.3f || f.rightTrigger > 0.3f || f.buttons != 0;
+        const bool backLeft = w.turned(w.left, f.leftX, f.leftY, 0.5f, now);
+        const bool back = w.turned(w.right, f.rightX, f.rightY, 0.5f, now) || backLeft;
+        w.note(moving, back, now);
+    }
 
     {
         std::lock_guard<std::mutex> lock(impl_->inputMutex);
@@ -1416,6 +1453,10 @@ void StreamPlayer::sendKbm(const input::KbmInput& in) {
             }
         }
         if (in.moved) {
+            static media::InputWatch watch;
+            const uint64_t now = media::interpNowMs();
+            const bool back = watch.turned(watch.mouse, static_cast<float>(in.dx), static_cast<float>(in.dy), 3.f, now);
+            watch.note(in.dx || in.dy || in.buttons, back, now);
             stream::MouseFrame m;
             m.dx = in.dx * 2;  // as the web client: twice the pointer's movement
             m.dy = in.dy * 2;

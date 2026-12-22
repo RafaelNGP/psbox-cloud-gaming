@@ -200,6 +200,7 @@ bool Settings::load(const std::string& path) {
     for (const auto& [name, ms] : (*j)["regionRtt"].members())
         if (ms.asInt() > 0) regionRtt[name] = static_cast<int>(ms.asInt());
     loftEnabled = (*j)["loftEnabled"].asBool(loftEnabled);
+    frameInterpolation = (*j)["frameInterpolation"].asBool(frameInterpolation);
     queueReadyAlert = (*j)["queueReadyAlert"].asBool(queueReadyAlert);
     auto readSessionPrefs = [](const json::Value& object) {
         auto readChoices = [](const json::Value& choices, SessionChoices values, int minimum) {
@@ -475,6 +476,7 @@ bool Settings::save(const std::string& path) const {
     v.set("voiceRouting", voiceRouting);
     v.set("padSpeakerVolume", padSpeakerVolume);
     v.set("loftEnabled", loftEnabled);
+    v.set("frameInterpolation", frameInterpolation);
     v.set("queueReadyAlert", queueReadyAlert);
     const auto writeSessionPrefs = [](json::Value& object, const SessionPreferences& prefs) {
         auto writeChoices = [](const SessionChoices& values) {

@@ -598,6 +598,8 @@ constexpr Column kItalian = {
     "Molto grande (130%)",                                                            // UiScaleExtraLarge
     "Ingrandisce menu, testi e righe per facilitare la lettura su TV, console portatili e smartphone.", // SettingDescUiScale
     "Mostra la scheda Loft e attiva i suoi servizi in background.", // LoftSettingDescription
+    "Movimento fluido 60 FPS (Beta)", // SmoothMotion
+    "Mostra i giochi a 30 FPS a 60 con fotogrammi intermedi. Aggiunge un po' di ritardo; il testo veloce può tremolare.", // SettingDescSmoothMotion
     "Attendi nel Loft", // WaitInLoft
     "SET 01 • LANCIO", // TcgLaunch
     "Cronache del regno", // TcgChronicles
