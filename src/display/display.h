@@ -45,6 +45,9 @@ bool drawYuv420(const uint8_t* y, const uint8_t* u, const uint8_t* v, int stride
                 int width, int height, bool wait);
 bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV,
               int width, int height, bool wait, bool isNv21 = false);
+// Marks a frame decoded and displayed directly by a hardware video plane
+// (e.g. LG webOS NDL DirectMedia) without CPU/GPU YUV buffer upload.
+bool drawDirectVideo(int width, int height);
 // Two GPU-visible buffers of `bytes` a hardware decoder writes its pictures
 // into, in turn: drawNv12() takes a picture there to the GPU without a CPU
 // copy. False where there are none (only the PS5 has them). Video thread.

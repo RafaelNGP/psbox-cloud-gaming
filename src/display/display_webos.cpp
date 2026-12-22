@@ -8,6 +8,7 @@
 #include "util/log.h"
 
 #include <SDL2/SDL.h>
+#include <SDL2/SDL_webOS.h>
 
 #include <algorithm>
 #include <atomic>
@@ -31,7 +32,7 @@ std::mutex g_presentMutex;
 std::condition_variable g_wakeCv;
 bool g_hasPending = false;
 
-enum class FrameKind { None, Rgba, Yuv420 };
+enum class FrameKind { None, Rgba, Yuv420, DirectVideo };
 struct FrontFrame {
     FrameKind kind = FrameKind::None;
     int width = 0;
@@ -59,6 +60,7 @@ OverlayState g_overlay;
 std::atomic<bool> g_streamingMode{false};
 std::atomic<bool> g_uiFullFrame{false};
 std::atomic<int> g_streamAspect{0};
+bool g_directSurfaceCleared = false;
 int g_physW = kWidth;
 int g_physH = kHeight;
 
@@ -108,6 +110,8 @@ bool init(bool) {
     if (g_window) return true;
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
     SDL_SetHint("SDL_HINT_VIDEO_WEBOS_ENABLE_CURSOR", "1");
+    SDL_SetHint(SDL_HINT_WEBOS_ACCESS_POLICY_KEYS_BACK, "true");
+    SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
     if (!SDL_WasInit(SDL_INIT_VIDEO)) {
         if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
             XC_LOGE("webos display: SDL_InitSubSystem(VIDEO): %s", SDL_GetError());
@@ -225,6 +229,15 @@ bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV,
     return true;
 }
 
+bool drawDirectVideo(int width, int height) {
+    if (width <= 0 || height <= 0) return false;
+    std::lock_guard<std::recursive_mutex> lock(g_frameMutex);
+    g_back.kind = FrameKind::DirectVideo;
+    g_back.width = width;
+    g_back.height = height;
+    return true;
+}
+
 bool videoSlots(size_t, uint8_t* out[2]) {
     out[0] = out[1] = nullptr;
     return false;
@@ -253,11 +266,37 @@ void pump() {
     }
     if (!upload && !g_overlay.dirty) return;
 
-    SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
-    SDL_RenderClear(g_renderer);
     const SDL_Rect full{0, 0, static_cast<int>(kWidth), static_cast<int>(kHeight)};
 
     std::lock_guard<std::mutex> pl(g_presentMutex);
+    if (g_front.kind == FrameKind::DirectVideo) {
+        if (!g_directSurfaceCleared || g_overlay.dirty) {
+            SDL_SetRenderDrawBlendMode(g_renderer, SDL_BLENDMODE_NONE);
+            SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 0);
+            SDL_RenderClear(g_renderer);
+            if (g_overlay.active && g_overlay.w > 0 && g_overlay.h > 0 && !g_overlay.pixels.empty()) {
+                ensureOverlayTexture(g_overlay.w, g_overlay.h);
+                if (g_overlayTex) {
+                    if (g_overlay.dirty) {
+                        SDL_UpdateTexture(g_overlayTex, nullptr, g_overlay.pixels.data(), g_overlay.w * 4);
+                        SDL_SetTextureAlphaMod(g_overlayTex, g_overlay.opacity);
+                    }
+                    const SDL_Rect dst{g_overlay.x, g_overlay.y, g_overlay.w, g_overlay.h};
+                    SDL_RenderCopy(g_renderer, g_overlayTex, nullptr, &dst);
+                }
+            }
+            g_overlay.dirty = false;
+            SDL_RenderPresent(g_renderer);
+            g_directSurfaceCleared = true;
+        }
+        return;
+    }
+
+    g_directSurfaceCleared = false;
+    SDL_SetRenderDrawBlendMode(g_renderer, SDL_BLENDMODE_NONE);
+    SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
+    SDL_RenderClear(g_renderer);
+
     if (g_front.kind == FrameKind::Rgba && !g_front.rgba.empty()) {
         ensureUiTexture(g_front.width, g_front.height);
         if (g_uiTex) {

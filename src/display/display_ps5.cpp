@@ -439,6 +439,7 @@ bool videoSlots(size_t bytes, uint8_t* out[2]) { return gpu::ready() && gpu::vid
 void waitVideoSlot(const uint8_t* p) {
     if (gpu::ready()) gpu::waitVideoSlot(p);
 }
+bool drawDirectVideo(int, int) { return false; }
 
 bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV,
               int width, int height, bool wait, bool isNv21) {

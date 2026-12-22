@@ -486,7 +486,7 @@ if(XC_TARGET_WEBOS)
         src/display/display_webos.cpp
         src/input/controller_webos.cpp
         src/input/kbm_null.cpp
-        src/media/hw_decoder_null.cpp
+        src/media/hw_decoder_webos.cpp
         src/media/audio_out_webos.cpp
         src/media/audio_in_null.cpp
         src/app/shell_webos.cpp

@@ -22,6 +22,7 @@ struct Picture {
     enum class Format : uint8_t {
         Yuv420p = 0,
         Nv12 = 1,
+        Direct = 2,
     };
     Format format = Format::Yuv420p;
     const uint8_t* y = nullptr;

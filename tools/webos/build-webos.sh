@@ -32,7 +32,8 @@ cmake --build "$BUILD_DIR" -j"$(nproc)" --target psbox
 "$WEBOS_SDK/bin/arm-webos-linux-gnueabi-readelf" -d "$BUILD_DIR/psbox" | grep NEEDED
 
 rm -rf "$STAGE_DIR"
-mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/assets"
+mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/assets" "$STAGE_DIR/data"
+chmod 777 "$STAGE_DIR/data"
 cp "$BUILD_DIR/psbox" "$STAGE_DIR/bin/psbox"
 "$WEBOS_SDK/bin/arm-webos-linux-gnueabi-strip" "$STAGE_DIR/bin/psbox"
 chmod 755 "$STAGE_DIR/bin/psbox"

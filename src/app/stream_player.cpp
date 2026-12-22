@@ -538,7 +538,7 @@ struct StreamPlayer::Impl {
                 cur.isHw = latestPic.isHw;
                 cur.arrivalUs = latestPic.arrivalUs;
                 cur.seq = latestPic.seq;
-                if (!cur.isHw) {
+                if (!cur.isHw && cur.pic.format != media::Picture::Format::Direct) {
                     cur.yPlane.swap(latestPic.yPlane);
                     cur.uPlane.swap(latestPic.uPlane);
                     cur.vPlane.swap(latestPic.vPlane);
@@ -548,11 +548,13 @@ struct StreamPlayer::Impl {
                 }
             }
 
-            bool screenshot = snapshotter.saveSnapshotIfAsked(cur.pic);
+            bool screenshot = cur.pic.format != media::Picture::Format::Direct &&
+                              snapshotter.saveSnapshotIfAsked(cur.pic);
             std::unique_lock<std::recursive_mutex> lock(display::frameMutex());
             if (!loggedFirstPresent) {
                 XC_LOGI("first draw %dx%d (%s, %s)", cur.pic.width, cur.pic.height,
-                        cur.pic.format == media::Picture::Format::Nv12 ? "NV12" : "YUV420P",
+                        cur.pic.format == media::Picture::Format::Direct ? "DIRECT"
+                            : (cur.pic.format == media::Picture::Format::Nv12 ? "NV12" : "YUV420P"),
                         cur.isHw ? "hardware" : "software");
             }
             uint64_t t2 = platform::nowUs();
@@ -570,6 +572,9 @@ struct StreamPlayer::Impl {
                 }
             }
             auto drawPic = [](const media::Picture& p, bool wait) {
+                if (p.format == media::Picture::Format::Direct) {
+                    return display::drawDirectVideo(p.width, p.height);
+                }
                 if (p.format == media::Picture::Format::Nv12) {
                     return display::drawNv12(p.y, p.u, p.strideY, p.strideU, p.width, p.height, wait, p.nv21);
                 }
@@ -880,7 +885,7 @@ struct StreamPlayer::Impl {
                     latestPic.isHw = decoder->isHardware();
                     latestPic.arrivalUs = frame.arrivalUs;
                     ++latestPic.seq;
-                    if (!latestPic.isHw) {
+                    if (!latestPic.isHw && pic.format != media::Picture::Format::Direct) {
                         size_t yBytes = static_cast<size_t>(pic.strideY) * pic.height;
                         size_t uvH = (pic.height + 1) / 2;
                         size_t uBytes = static_cast<size_t>(pic.strideU) * uvH;
@@ -918,11 +923,13 @@ struct StreamPlayer::Impl {
                 ++droppedFrames;
                 continue;
             }
-            bool screenshot = snapshotter.saveSnapshotIfAsked(pic);
+            bool screenshot = pic.format != media::Picture::Format::Direct &&
+                              snapshotter.saveSnapshotIfAsked(pic);
             std::unique_lock<std::recursive_mutex> lock(display::frameMutex());
             if (decodedFrames == 1) {
                 XC_LOGI("first draw %dx%d (%s, %s)", pic.width, pic.height,
-                        pic.format == media::Picture::Format::Nv12 ? "NV12" : "YUV420P",
+                        pic.format == media::Picture::Format::Direct ? "DIRECT"
+                            : (pic.format == media::Picture::Format::Nv12 ? "NV12" : "YUV420P"),
                         decoder->isHardware() ? "hardware" : "software");
             }
             uint64_t t2 = platform::nowUs();
@@ -941,6 +948,9 @@ struct StreamPlayer::Impl {
             }
             // Try acquire with zero wait first; if not ready, wait for swapchain image.
             auto drawPic = [](const media::Picture& p, bool wait) {
+                if (p.format == media::Picture::Format::Direct) {
+                    return display::drawDirectVideo(p.width, p.height);
+                }
                 if (p.format == media::Picture::Format::Nv12) {
                     return display::drawNv12(p.y, p.u, p.strideY, p.strideU, p.width, p.height, wait, p.nv21);
                 }

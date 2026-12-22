@@ -478,6 +478,7 @@ bool videoSlots(size_t, uint8_t* out[2]) {
     return false;  // display_sdl manages its own 3-slot Vulkan staging internally
 }
 void waitVideoSlot(const uint8_t*) {}
+bool drawDirectVideo(int, int) { return false; }
 
 bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV,
               int width, int height, bool, bool isNv21) {

@@ -31,9 +31,11 @@ def _add_tree(tar: tarfile.TarFile, src_dir: str, arc_prefix: str, mtime: int) -
         arc_dir = arc_prefix if rel_root == "." else f"{arc_prefix}/{rel_root}"
         di = tarfile.TarInfo(arc_dir)
         di.type = tarfile.DIRTYPE
-        di.mode = 0o755
-        di.uid = di.gid = 0
-        di.uname = di.gname = "root"
+        di.mode = 0o777 if rel_root == "data" or rel_root.startswith("data/") else 0o775
+        di.uid = 0
+        di.gid = 5000
+        di.uname = "root"
+        di.gname = ""
         di.mtime = mtime
         tar.addfile(di)
         for fname in files:
@@ -42,9 +44,11 @@ def _add_tree(tar: tarfile.TarFile, src_dir: str, arc_prefix: str, mtime: int) -
             st = os.stat(fpath)
             ti = tarfile.TarInfo(arc_path)
             ti.size = st.st_size
-            ti.mode = 0o755 if (st.st_mode & 0o111) else 0o644
-            ti.uid = ti.gid = 0
-            ti.uname = ti.gname = "root"
+            ti.mode = 0o775 if (st.st_mode & 0o111) else 0o664
+            ti.uid = 0
+            ti.gid = 5000
+            ti.uname = "root"
+            ti.gname = ""
             ti.mtime = mtime
             with open(fpath, "rb") as fh:
                 tar.addfile(ti, fh)

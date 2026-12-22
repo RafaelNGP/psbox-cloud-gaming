@@ -10,11 +10,15 @@
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <cstring>
 #include <mutex>
 #include <thread>
 #include <vector>
 
 namespace xc::media {
+
+bool webosNdlAudioActive();
+bool webosNdlPlayAudio(const float* interleavedStereo, size_t frames);
 
 namespace {
 
@@ -32,6 +36,10 @@ void SDLCALL audioCallback(void*, Uint8* stream, int len) {
     const int hapticsLvl = audioHapticsLevel();
     if (hapticsLvl > 0) {
         audioToHaptics().process(out, frames, hapticsLvl);
+    }
+    if (webosNdlAudioActive()) {
+        webosNdlPlayAudio(out, frames);
+        std::memset(stream, 0, static_cast<size_t>(len));
     }
 }
 

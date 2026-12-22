@@ -600,7 +600,7 @@ bool VideoDecoder::init(int threads, bool preferHw) {
     if (preferHw_) {
         if (hw_.init(1920, 1088)) {
             isHw_ = true;
-            XC_LOGI("h264 decoder: hardware decoder (libSceVideodec2) active");
+            XC_LOGI("h264 decoder: hardware decoder active");
         } else {
             XC_LOGI("h264 decoder: hardware decoder not available");
         }
@@ -746,7 +746,17 @@ bool VideoDecoder::decode(const uint8_t* data, size_t len, Picture& out, uint32_
             consecutiveHwErrors_ = 0;
             consecutivePending_ = 0;
             needsKeyframe_ = false;
-            if (hp.isYuv420p) {
+            if (hp.directPresent) {
+                out.format = Picture::Format::Direct;
+                out.width = hp.width;
+                out.height = hp.visibleHeight ? hp.visibleHeight : ((hp.height == 1088) ? 1080 : hp.height);
+                out.strideY = out.strideU = out.strideV = 0;
+                out.y = out.u = out.v = out.uv = nullptr;
+                out.uvPitchBytes = 0;
+                out.nv21 = false;
+                out.visibleHeight = out.height;
+                out.tag = static_cast<uint32_t>(hp.pts);
+            } else if (hp.isYuv420p) {
                 out.format = Picture::Format::Yuv420p;
                 out.width = hp.width;
                 out.height = hp.visibleHeight ? hp.visibleHeight : ((hp.height == 1088) ? 1080 : hp.height);
@@ -780,7 +790,7 @@ bool VideoDecoder::decode(const uint8_t* data, size_t len, Picture& out, uint32_
             if (!profileLogged_) {
                 profileLogged_ = true;
                 XC_LOGI("hwdec stream active: %ux%u (pitch %u, %s)", out.width, out.height, out.strideY,
-                        hp.isYuv420p ? "yuv420p" : (out.nv21 ? "nv21" : "nv12"));
+                        hp.directPresent ? "direct" : (hp.isYuv420p ? "yuv420p" : (out.nv21 ? "nv21" : "nv12")));
             }
             return true;
         }

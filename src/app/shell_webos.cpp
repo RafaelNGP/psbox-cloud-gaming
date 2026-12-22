@@ -6,6 +6,7 @@
 #include "util/log.h"
 
 #include <SDL2/SDL.h>
+#include <SDL2/SDL_webOS.h>
 #include <dlfcn.h>
 
 #include <cstdlib>
@@ -20,7 +21,11 @@ SDL_Window* webosSdlWindow();
 
 namespace xc::input {
 void webosHandleControllerEvent(const SDL_Event& ev);
-void webosHandleRemoteKey(SDL_Keycode sym, bool down);
+void webosHandleRemoteKey(SDL_Keycode sym, SDL_Scancode scancode, bool down);
+}
+
+namespace xc::media {
+void webosNdlSetForeground(bool fg);
 }
 
 namespace xc::app::shell {
@@ -71,8 +76,13 @@ bool pumpEvents() {
             case SDL_APP_TERMINATING:
                 return false;
             case SDL_WINDOWEVENT:
-                if (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) g_hasFocus = true;
-                else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) g_hasFocus = false;
+                if (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
+                    g_hasFocus = true;
+                    media::webosNdlSetForeground(true);
+                } else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+                    g_hasFocus = false;
+                    media::webosNdlSetForeground(false);
+                }
                 break;
             case SDL_CONTROLLERDEVICEADDED:
             case SDL_CONTROLLERDEVICEREMOVED:
@@ -81,14 +91,20 @@ bool pumpEvents() {
             case SDL_KEYDOWN:
             case SDL_KEYUP: {
                 const bool down = (ev.type == SDL_KEYDOWN);
+                const bool isBack = (static_cast<int>(ev.key.keysym.scancode) == SDL_WEBOS_SCANCODE_BACK ||
+                                     ev.key.keysym.sym == SDLK_AC_BACK ||
+                                     ev.key.keysym.sym == SDLK_ESCAPE ||
+                                     ev.key.keysym.sym == 461);
                 if (g_textInput && down) {
                     std::lock_guard<std::mutex> lock(g_textMutex);
                     if (ev.key.keysym.sym == SDLK_BACKSPACE) g_typed.push_back('\b');
                     else if (ev.key.keysym.sym == SDLK_RETURN || ev.key.keysym.sym == SDLK_KP_ENTER) g_typed.push_back('\n');
                 }
-                if (!g_textInput || ev.key.keysym.sym == SDLK_AC_BACK ||
-                    ev.key.keysym.sym == SDLK_ESCAPE || ev.key.keysym.sym == 461) {
-                    input::webosHandleRemoteKey(ev.key.keysym.sym, down);
+                if (g_textInput && isBack && down) {
+                    setTextInput(false);
+                }
+                if (!g_textInput || isBack) {
+                    input::webosHandleRemoteKey(ev.key.keysym.sym, ev.key.keysym.scancode, down);
                 }
                 break;
             }

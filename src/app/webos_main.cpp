@@ -33,25 +33,47 @@ std::string resolveAppDir(const char* argv0) {
     return binDir;
 }
 
+bool isWritableDir(const std::string& dir) {
+    xc::fs::makeDirs(dir);
+    const std::string probe = dir + "/.write_test";
+    FILE* f = std::fopen(probe.c_str(), "wb");
+    if (!f) return false;
+    std::fclose(f);
+    std::remove(probe.c_str());
+    return true;
+}
+
+std::string pickDataDir(const std::string& appDir) {
+    const std::string candidates[] = {
+        appDir + "/data",
+        "/media/developer/psbox-data",
+        "/tmp/psbox-data",
+    };
+    for (const auto& dir : candidates) {
+        if (isWritableDir(dir)) return dir;
+    }
+    return appDir + "/data";
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
     const std::string appDir = resolveAppDir(argc > 0 ? argv[0] : nullptr);
-    const std::string dataDir = appDir + "/data";
+    const std::string dataDir = pickDataDir(appDir);
     const std::string assetsDir = appDir + "/assets";
-    xc::fs::makeDirs(dataDir);
 
-    setenv("XCLOUD_DATA_DIR", dataDir.c_str(), 0);
-    setenv("XCLOUD_ASSETS", assetsDir.c_str(), 0);
-    setenv("XCLOUD_CA_BUNDLE", (assetsDir + "/cacert.pem").c_str(), 0);
-    setenv("HOME", dataDir.c_str(), 0);
+    setenv("XCLOUD_DATA_DIR", dataDir.c_str(), 1);
+    setenv("XCLOUD_ASSETS", assetsDir.c_str(), 1);
+    setenv("XCLOUD_CA_BUNDLE", (assetsDir + "/cacert.pem").c_str(), 1);
+    setenv("HOME", dataDir.c_str(), 1);
 
     const std::string bootLog = dataDir + "/psbox-webos.log";
     if (FILE* f = std::freopen(bootLog.c_str(), "a", stderr)) {
         (void)f;
         std::setvbuf(stderr, nullptr, _IOLBF, 0);
     }
-    std::fprintf(stderr, "=== PSBox webOS starting (appDir=%s) ===\n", appDir.c_str());
+    std::fprintf(stderr, "=== PSBox webOS starting (appDir=%s dataDir=%s) ===\n",
+                 appDir.c_str(), dataDir.c_str());
 
     const int code = xc::app::runApp();
     std::fprintf(stderr, "=== PSBox webOS exiting (code=%d) ===\n", code);

@@ -30,6 +30,7 @@ public:
         int strideU = 0;
         int strideV = 0;
         bool isYuv420p = false;
+        bool directPresent = false;
     };
 
     ~HwDecoder();

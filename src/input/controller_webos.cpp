@@ -7,6 +7,7 @@
 #include "util/log.h"
 
 #include <SDL2/SDL.h>
+#include <SDL2/SDL_webOS.h>
 
 #include <algorithm>
 #include <array>
@@ -100,48 +101,77 @@ void webosHandleControllerEvent(const SDL_Event& ev) {
     }
 }
 
-void webosHandleRemoteKey(SDL_Keycode sym, bool down) {
+void webosHandleRemoteKey(SDL_Keycode sym, SDL_Scancode scancode, bool down) {
     std::lock_guard<std::mutex> lock(g_mutex);
     bool matched = true;
-    switch (sym) {
-        case SDLK_UP: g_remoteState.dpadUp = down; break;
-        case SDLK_DOWN: g_remoteState.dpadDown = down; break;
-        case SDLK_LEFT: g_remoteState.dpadLeft = down; break;
-        case SDLK_RIGHT: g_remoteState.dpadRight = down; break;
-        case SDLK_RETURN:
-        case SDLK_KP_ENTER:
-        case SDLK_SELECT:
-            g_remoteState.btnA = down;
-            break;
-        case SDLK_AC_BACK:
-        case SDLK_ESCAPE:
-        case SDLK_BACKSPACE:
-        case 461:  // LG webOS Back key
+    switch (static_cast<int>(scancode)) {
+        case SDL_WEBOS_SCANCODE_BACK:
             g_remoteState.btnB = down;
             break;
-        case 403:  // LG Red
+        case SDL_WEBOS_SCANCODE_RED:
             g_remoteState.btnX = down;
             break;
-        case 404:  // LG Green
+        case SDL_WEBOS_SCANCODE_GREEN:
             g_remoteState.btnY = down;
             break;
-        case 405:  // LG Yellow
+        case SDL_WEBOS_SCANCODE_YELLOW:
             g_remoteState.btnOptions = down;
             break;
-        case 406:  // LG Blue
+        case SDL_WEBOS_SCANCODE_BLUE:
             g_remoteState.btnTouchpad = down;
             break;
-        case SDLK_PAGEUP:
-        case 427:  // LG Channel Up
+        case SDL_WEBOS_SCANCODE_CH_UP:
             g_remoteState.btnL1 = down;
             break;
-        case SDLK_PAGEDOWN:
-        case 428:  // LG Channel Down
+        case SDL_WEBOS_SCANCODE_CH_DOWN:
             g_remoteState.btnR1 = down;
             break;
         default:
             matched = false;
             break;
+    }
+    if (!matched) {
+        matched = true;
+        switch (sym) {
+            case SDLK_UP: g_remoteState.dpadUp = down; break;
+            case SDLK_DOWN: g_remoteState.dpadDown = down; break;
+            case SDLK_LEFT: g_remoteState.dpadLeft = down; break;
+            case SDLK_RIGHT: g_remoteState.dpadRight = down; break;
+            case SDLK_RETURN:
+            case SDLK_KP_ENTER:
+            case SDLK_SELECT:
+                g_remoteState.btnA = down;
+                break;
+            case SDLK_AC_BACK:
+            case SDLK_ESCAPE:
+            case SDLK_BACKSPACE:
+            case 461:  // LG webOS Back key
+                g_remoteState.btnB = down;
+                break;
+            case 403:  // LG Red
+                g_remoteState.btnX = down;
+                break;
+            case 404:  // LG Green
+                g_remoteState.btnY = down;
+                break;
+            case 405:  // LG Yellow
+                g_remoteState.btnOptions = down;
+                break;
+            case 406:  // LG Blue
+                g_remoteState.btnTouchpad = down;
+                break;
+            case SDLK_PAGEUP:
+            case 427:  // LG Channel Up
+                g_remoteState.btnL1 = down;
+                break;
+            case SDLK_PAGEDOWN:
+            case 428:  // LG Channel Down
+                g_remoteState.btnR1 = down;
+                break;
+            default:
+                matched = false;
+                break;
+        }
     }
     if (matched) {
         g_remoteActive = true;
