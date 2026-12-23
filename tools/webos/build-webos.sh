@@ -8,7 +8,11 @@ cd "$root"
 
 WEBOS_SDK=${WEBOS_SDK:-${XDG_CACHE_HOME:-$HOME/.cache}/xcloud-ps5/webos-sdk}
 APP_ID="org.psbox.cloudgaming"
-APP_VER="1.9.8"
+APP_VER="${APP_VER:-$(sed -n 's/^project(xcloud_ps5 VERSION \([0-9.]*\).*/\1/p' "$root/CMakeLists.txt")}"
+if [[ -z "$APP_VER" ]]; then
+    echo "error: failed to read project VERSION from CMakeLists.txt" >&2
+    exit 1
+fi
 BUILD_DIR="$root/build-webos"
 STAGE_DIR="$BUILD_DIR/ipk-stage"
 OUT_IPK="$BUILD_DIR/${APP_ID}_${APP_VER}_arm.ipk"
