@@ -118,6 +118,39 @@ else
 fi
 rm -f "$STAGE_DIR/temp.oelf"
 
+echo "==> verifying eboot.bin segment alignment"
+python3 - "$STAGE_DIR/eboot.bin" <<'PY'
+import struct, sys
+
+path = sys.argv[1]
+d = open(path, "rb").read()
+magic, ver, mode, end, attr, keyt, hdr_sz, meta_sz, file_sz, nseg, flags, pad = struct.unpack_from("<IBBBBIHHQHHI", d, 0)
+if magic != 0x1D3D154F:
+    sys.exit(f"error: {path}: unexpected SELF magic {magic:#x}")
+elf_off = 0x20 + nseg * 32
+if d[elf_off:elf_off + 4] != b"\x7fELF":
+    sys.exit(f"error: {path}: missing embedded ELF header at {elf_off:#x}")
+e_phoff = struct.unpack_from("<Q", d, elf_off + 32)[0]
+e_phentsize, e_phnum = struct.unpack_from("<HH", d, elf_off + 54)
+LOAD_TYPES = {0x1: "PT_LOAD", 0x61000010: "PT_SCE_RELRO"}
+segs = []
+for i in range(e_phnum):
+    p_type, p_flags, p_off, p_vaddr, p_paddr, p_filesz, p_memsz, p_align = struct.unpack_from(
+        "<IIQQQQQQ", d, elf_off + e_phoff + i * e_phentsize
+    )
+    if p_type not in LOAD_TYPES:
+        continue
+    name = LOAD_TYPES[p_type]
+    if p_vaddr % 0x4000 != 0 or p_off % 0x4000 != 0:
+        sys.exit(f"error: {path}: ph[{i}] ({name}) not 16 KiB aligned (vaddr={p_vaddr:#x}, off={p_off:#x})")
+    segs.append((p_vaddr, p_vaddr + p_memsz, i, name))
+segs.sort()
+for (s0, e0, i0, n0), (s1, e1, i1, n1) in zip(segs, segs[1:]):
+    if e0 > s1:
+        sys.exit(f"error: {path}: ph[{i0}] ({n0} {s0:#x}..{e0:#x}) overlaps ph[{i1}] ({n1} {s1:#x}..{e1:#x})")
+print(f"    OK: {len(segs)} LOAD/RELRO segments 16 KiB aligned, no overlap")
+PY
+
 echo "==> sce_sys"
 cp "$REPO_DIR/ps4/sce_sys/icon0.png" "$STAGE_DIR/sce_sys/icon0.png"
 if [ -f "$REPO_DIR/ps4/sce_sys/pic1.png" ]; then

@@ -59,9 +59,9 @@ set(CMAKE_CXX_FLAGS_INIT "${XC_PS4_COMMON_FLAGS} -fcxx-exceptions -isystem \"${C
 
 set(CMAKE_EXE_LINKER_FLAGS_INIT "")
 set(CMAKE_C_LINK_EXECUTABLE
-    "${XC_PS4_LLD} -m elf_x86_64 -pie --script \"${OO_PS4_TOOLCHAIN}/link.x\" --eh-frame-hdr --error-limit=0 -L\"${OO_PS4_TOOLCHAIN}/lib\" <LINK_FLAGS> <OBJECTS> -o <TARGET> --start-group <LINK_LIBRARIES> --end-group -lc -lkernel \"${OO_PS4_TOOLCHAIN}/lib/crt1.o\"")
+    "${XC_PS4_LLD} -m elf_x86_64 -pie --script \"${CMAKE_CURRENT_LIST_DIR}/../ps4/link.x\" --eh-frame-hdr --error-limit=0 -L\"${OO_PS4_TOOLCHAIN}/lib\" <LINK_FLAGS> <OBJECTS> -o <TARGET> --start-group <LINK_LIBRARIES> --end-group -lc -lkernel \"${OO_PS4_TOOLCHAIN}/lib/crt1.o\"")
 set(CMAKE_CXX_LINK_EXECUTABLE
-    "${XC_PS4_LLD} -m elf_x86_64 -pie --script \"${OO_PS4_TOOLCHAIN}/link.x\" --eh-frame-hdr --error-limit=0 -L\"${OO_PS4_TOOLCHAIN}/lib\" <LINK_FLAGS> <OBJECTS> -o <TARGET> --start-group <LINK_LIBRARIES> --end-group -lc++ -lc -lkernel \"${OO_PS4_TOOLCHAIN}/lib/crt1.o\"")
+    "${XC_PS4_LLD} -m elf_x86_64 -pie --script \"${CMAKE_CURRENT_LIST_DIR}/../ps4/link.x\" --eh-frame-hdr --error-limit=0 -L\"${OO_PS4_TOOLCHAIN}/lib\" <LINK_FLAGS> <OBJECTS> -o <TARGET> --start-group <LINK_LIBRARIES> --end-group -lc++ -lc -lkernel \"${OO_PS4_TOOLCHAIN}/lib/crt1.o\"")
 
 set(BUILD_SHARED_LIBS OFF)
 set(CMAKE_FIND_ROOT_PATH "${OO_PS4_TOOLCHAIN}")

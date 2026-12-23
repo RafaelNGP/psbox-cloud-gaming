@@ -598,7 +598,7 @@ void applyRetroCrtShader(ui::Canvas& canvas, ui::Rect box) {
     const int rw = x1 - x0;
     static thread_local int s_cachedRw = 0;
     static thread_local int s_cachedX0 = 0;
-    static thread_local float s_cachedCx = -1.0f;
+    static thread_local float s_cachedCx = 0.0f;
     static thread_local std::vector<uint8_t> s_vigX;
     if (s_cachedRw != rw || s_cachedX0 != x0 || s_cachedCx != cx) {
         s_vigX.resize(static_cast<size_t>(rw));
