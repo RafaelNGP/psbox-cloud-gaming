@@ -781,6 +781,7 @@ std::string playStream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& clo
         g_player = nullptr;
     }
     if (!probeDone && player.stats().decodedFrames > 0) recordProbe();  // a short stream still measured
+    const auto finalStats = player.stats();
     std::string reason = g_cancel ? "left the game" : autoplayDone ? "autoplay finished" : player.endReason();
     player.stop();
     {
@@ -823,7 +824,7 @@ std::string playStream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& clo
         XC_LOGI("region %s: %d ms round trip", gssv.region().name.c_str(), bestRtt);
         g_ui->setRegionLatency(rtt);
     }
-    auto st = player.stats();
+    const auto& st = finalStats;
     if (session.seconds >= 10) {
         // The session in one line: the log (and so a report) and a notification.
         double lossPct = st.rtpPackets + st.rtpLost ? 100.0 * (st.rtpLost - std::min(st.rtpRecovered, st.rtpLost)) /

@@ -31,6 +31,17 @@ CardAssetCache& assetCache() {
     return s;
 }
 
+}  // namespace
+
+void releaseCardAssetCaches() {
+    auto& cache = assetCache();
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    cache.raw.clear();
+    cache.scaled.clear();
+}
+
+namespace {
+
 std::string resolveCardAssetPath(const std::string& relPath) {
     const std::string base = platform::assetDir();
     const std::array<std::string, 4> candidates = {

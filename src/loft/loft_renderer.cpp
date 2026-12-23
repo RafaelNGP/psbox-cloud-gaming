@@ -20,6 +20,9 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_STATIC
@@ -112,23 +115,56 @@ struct ClipGuard {
 
 // --- Embedded Sprite Decoder & Blitter --------------------------------------
 
+struct LoftSpriteCacheState {
+#ifndef XC_LOFT_STUDIO
+    std::mutex mutex;
+#endif
+    std::unordered_map<std::string, ui::Image> sprites;
+    std::unordered_map<std::string, const EmbeddedSpriteEntry*> index;
+    bool indexReady = false;
+    static constexpr size_t kAtlasCount = sizeof(kEmbeddedAtlases) / sizeof(kEmbeddedAtlases[0]);
+    std::array<ui::Image, kAtlasCount> atlases;
+    std::array<bool, kAtlasCount> atlasLoaded{};
+    std::unordered_map<std::string, ui::Image> tintCache;
+    std::unordered_map<std::string, ui::Image> rotRugCache;
+
+    // Static room shell cache (bezel + walls + floor + cutaway rims + doorway corridor)
+    struct RoomShellCache {
+        int mapW = 0, mapH = 0;
+        int effZoomQ = 0;
+        int shellDiv = 1;
+        int lastZoomQ = 0;
+        int stableZoomFrames = 0;
+        std::string floorPattern;
+        ui::Color floorColor = 0;
+        std::string wallPattern;
+        ui::Color wallColor = 0;
+        int logicalW = 0, logicalH = 0;
+        int offX = 0, offY = 0;  // offset from (0,0) world at cam=0
+        std::shared_ptr<const ui::Image> img;
+    } roomShell;
+};
+
+LoftSpriteCacheState& loftSpriteCache() {
+    static LoftSpriteCacheState s;
+    return s;
+}
+
 const ui::Image* getEmbeddedSprite(const std::string& name) {
 #ifdef XC_LOFT_STUDIO
     if (auto* image = studioImage(name)) return image;
 #endif
+    auto& state = loftSpriteCache();
 #ifndef XC_LOFT_STUDIO
-    static std::mutex s_mutex;
+    std::lock_guard<std::mutex> lock(state.mutex);
 #endif
-    static std::unordered_map<std::string, ui::Image> s_cache;
-    static std::unordered_map<std::string, const EmbeddedSpriteEntry*> s_index;
-    static bool s_indexReady = false;
-    static constexpr size_t kAtlasCount = sizeof(kEmbeddedAtlases) / sizeof(kEmbeddedAtlases[0]);
-    static std::array<ui::Image, kAtlasCount> s_atlases;
-    static std::array<bool, kAtlasCount> s_atlasLoaded{};
+    auto& s_cache = state.sprites;
+    auto& s_index = state.index;
+    auto& s_indexReady = state.indexReady;
+    constexpr size_t kAtlasCount = LoftSpriteCacheState::kAtlasCount;
+    auto& s_atlases = state.atlases;
+    auto& s_atlasLoaded = state.atlasLoaded;
 
-#ifndef XC_LOFT_STUDIO
-    std::lock_guard<std::mutex> lock(s_mutex);
-#endif
     if (!s_indexReady) {
         s_index.reserve(sizeof(kEmbeddedSprites) / sizeof(kEmbeddedSprites[0]));
         for (const auto& entry : kEmbeddedSprites) {
@@ -270,31 +306,51 @@ void blitScaledSubImage(ui::Canvas& canvas,
     const int cw = canvas.bufferWidth();
     const int iw = img.w;
 
-    for (int y = y0; y < y1; ++y) {
-        const int srcY = sy0 + ((y - dst.y) * sh) / dst.h;
-        const uint32_t* __restrict__ srcRow = imgPx + static_cast<size_t>(srcY) * iw;
+    const uint32_t stepX = (static_cast<uint32_t>(sw) << 16) / static_cast<uint32_t>(dst.w);
+    const uint32_t stepY = (static_cast<uint32_t>(sh) << 16) / static_cast<uint32_t>(dst.h);
+    const uint32_t uStart = static_cast<uint32_t>(x0 - dst.x) * stepX;
+    uint32_t vAcc = static_cast<uint32_t>(y0 - dst.y) * stepY;
+
+    for (int y = y0; y < y1; ++y, vAcc += stepY) {
+        const int relY = std::min(sh - 1, static_cast<int>(vAcc >> 16));
+        const int srcY = sy0 + relY;
+        const uint32_t* __restrict__ srcRow = imgPx + static_cast<size_t>(srcY) * iw + sx0;
         uint32_t* __restrict__ dstRow = canvasPx + static_cast<size_t>(y) * cw;
+        uint32_t uAcc = uStart;
 
         if (masterAlpha >= 255) {
-            for (int x = x0; x < x1; ++x) {
-                int relX = ((x - dst.x) * sw) / dst.w;
-                if (flipX) relX = sw - 1 - relX;
-                const uint32_t s = srcRow[sx0 + relX];
-                const uint32_t a = ui::alphaOf(s);
-                if (a >= 255u) {
-                    dstRow[x] = s | 0xFF000000u;
-                } else if (a > 0u) {
-                    blendPixel(dstRow[x], s, a);
+            if (!flipX) {
+                for (int x = x0; x < x1; ++x, uAcc += stepX) {
+                    const int relX = std::min(sw - 1, static_cast<int>(uAcc >> 16));
+                    const uint32_t sp = srcRow[relX];
+                    const uint32_t a = ui::alphaOf(sp);
+                    if (a >= 255u) {
+                        dstRow[x] = sp | 0xFF000000u;
+                    } else if (a > 0u) {
+                        blendPixel(dstRow[x], sp, a);
+                    }
+                }
+            } else {
+                for (int x = x0; x < x1; ++x, uAcc += stepX) {
+                    const int relX = sw - 1 - std::min(sw - 1, static_cast<int>(uAcc >> 16));
+                    const uint32_t sp = srcRow[relX];
+                    const uint32_t a = ui::alphaOf(sp);
+                    if (a >= 255u) {
+                        dstRow[x] = sp | 0xFF000000u;
+                    } else if (a > 0u) {
+                        blendPixel(dstRow[x], sp, a);
+                    }
                 }
             }
         } else {
-            for (int x = x0; x < x1; ++x) {
-                int relX = ((x - dst.x) * sw) / dst.w;
+            for (int x = x0; x < x1; ++x, uAcc += stepX) {
+                int relX = std::min(sw - 1, static_cast<int>(uAcc >> 16));
                 if (flipX) relX = sw - 1 - relX;
-                const uint32_t s = srcRow[sx0 + relX];
-                const uint32_t a = (static_cast<uint32_t>(ui::alphaOf(s)) * masterAlpha + 127u) / 255u;
+                const uint32_t sp = srcRow[relX];
+                const uint32_t prod = static_cast<uint32_t>(ui::alphaOf(sp)) * masterAlpha + 128u;
+                const uint32_t a = (prod + (prod >> 8)) >> 8;
                 if (a > 0u) {
-                    blendPixel(dstRow[x], s, a);
+                    blendPixel(dstRow[x], sp, a);
                 }
             }
         }
@@ -1196,7 +1252,15 @@ void applyDynamicLighting(ui::Canvas& canvas,
     const int rh = ry1 - ry0;
     if (rw <= 0 || rh <= 0) return;
 
+#if defined(XC_TARGET_WEBOS)
+    constexpr int kStep = 16;
+    constexpr int kStepShift = 4;
+    constexpr int kStepMask = 15;
+#else
     constexpr int kStep = 8;
+    constexpr int kStepShift = 3;
+    constexpr int kStepMask = 7;
+#endif
     const int gw = (rw + kStep - 1) / kStep + 1;
     const int gh = (rh + kStep - 1) / kStep + 1;
 
@@ -1317,27 +1381,32 @@ void applyDynamicLighting(ui::Canvas& canvas,
     const int tailStart = rx0 + fullBlocks * kStep;
 
     for (int y = ry0; y < ry1; ++y) {
-        const int by = (y - ry0) >> 3;
-        const int wy = (y - ry0) & 7;
-        const int wyInv = 8 - wy;
+        const int by = (y - ry0) >> kStepShift;
+        const int wy = (y - ry0) & kStepMask;
+        const int wyInv = kStep - wy;
         const LightNode* __restrict__ gTop = &s_grid[static_cast<size_t>(by) * gw];
         const LightNode* __restrict__ gBot = &s_grid[static_cast<size_t>(by + 1) * gw];
         uint32_t* __restrict__ row = pixels + static_cast<size_t>(y) * cw;
 
-        int mR0 = (gTop[0].mulR * wyInv + gBot[0].mulR * wy) >> 3;
-        int mG0 = (gTop[0].mulG * wyInv + gBot[0].mulG * wy) >> 3;
-        int mB0 = (gTop[0].mulB * wyInv + gBot[0].mulB * wy) >> 3;
-        int aR0 = (gTop[0].addR * wyInv + gBot[0].addR * wy) >> 3;
-        int aG0 = (gTop[0].addG * wyInv + gBot[0].addG * wy) >> 3;
-        int aB0 = (gTop[0].addB * wyInv + gBot[0].addB * wy) >> 3;
+        int mR0 = (gTop[0].mulR * wyInv + gBot[0].mulR * wy) >> kStepShift;
+        int mG0 = (gTop[0].mulG * wyInv + gBot[0].mulG * wy) >> kStepShift;
+        int mB0 = (gTop[0].mulB * wyInv + gBot[0].mulB * wy) >> kStepShift;
+        int aR0 = (gTop[0].addR * wyInv + gBot[0].addR * wy) >> kStepShift;
+        int aG0 = (gTop[0].addG * wyInv + gBot[0].addG * wy) >> kStepShift;
+        int aB0 = (gTop[0].addB * wyInv + gBot[0].addB * wy) >> kStepShift;
 
+#if defined(__ARM_NEON)
+        const uint16x8_t v16 = vdupq_n_u16(16u);
+        const uint16x8_t v255 = vdupq_n_u16(255u);
+        const uint16x8_t v256 = vdupq_n_u16(256u);
+#endif
         for (int bx = 0; bx < fullBlocks; ++bx) {
-            const int mR1 = (gTop[bx + 1].mulR * wyInv + gBot[bx + 1].mulR * wy) >> 3;
-            const int mG1 = (gTop[bx + 1].mulG * wyInv + gBot[bx + 1].mulG * wy) >> 3;
-            const int mB1 = (gTop[bx + 1].mulB * wyInv + gBot[bx + 1].mulB * wy) >> 3;
-            const int aR1 = (gTop[bx + 1].addR * wyInv + gBot[bx + 1].addR * wy) >> 3;
-            const int aG1 = (gTop[bx + 1].addG * wyInv + gBot[bx + 1].addG * wy) >> 3;
-            const int aB1 = (gTop[bx + 1].addB * wyInv + gBot[bx + 1].addB * wy) >> 3;
+            const int mR1 = (gTop[bx + 1].mulR * wyInv + gBot[bx + 1].mulR * wy) >> kStepShift;
+            const int mG1 = (gTop[bx + 1].mulG * wyInv + gBot[bx + 1].mulG * wy) >> kStepShift;
+            const int mB1 = (gTop[bx + 1].mulB * wyInv + gBot[bx + 1].mulB * wy) >> kStepShift;
+            const int aR1 = (gTop[bx + 1].addR * wyInv + gBot[bx + 1].addR * wy) >> kStepShift;
+            const int aG1 = (gTop[bx + 1].addG * wyInv + gBot[bx + 1].addG * wy) >> kStepShift;
+            const int aB1 = (gTop[bx + 1].addB * wyInv + gBot[bx + 1].addB * wy) >> kStepShift;
 
             const uint32_t mR = static_cast<uint32_t>((mR0 + mR1) >> 1);
             const uint32_t mG = static_cast<uint32_t>((mG0 + mG1) >> 1);
@@ -1347,6 +1416,35 @@ void applyDynamicLighting(ui::Canvas& canvas,
             const uint32_t aB = static_cast<uint32_t>((aB0 + aB1) >> 1);
 
             uint32_t* __restrict__ p = row + rx0 + bx * kStep;
+#if defined(__ARM_NEON)
+            const uint16x8_t vmR = vdupq_n_u16(static_cast<uint16_t>(mR));
+            const uint16x8_t vmG = vdupq_n_u16(static_cast<uint16_t>(mG));
+            const uint16x8_t vmB = vdupq_n_u16(static_cast<uint16_t>(mB));
+            const uint16x8_t vaR = vdupq_n_u16(static_cast<uint16_t>(aR));
+            const uint16x8_t vaG = vdupq_n_u16(static_cast<uint16_t>(aG));
+            const uint16x8_t vaB = vdupq_n_u16(static_cast<uint16_t>(aB));
+            for (int k = 0; k < kStep; k += 8) {
+                uint8_t* ptr = reinterpret_cast<uint8_t*>(p + k);
+                uint8x8x4_t px8 = vld4_u8(ptr);
+                const uint16x8_t sr = vmovl_u8(px8.val[0]);
+                const uint16x8_t sg = vmovl_u8(px8.val[1]);
+                const uint16x8_t sb = vmovl_u8(px8.val[2]);
+                const uint16x8_t ink = vminq_u16(v256, vaddq_u16(v16, vaddq_u16(sr, vaddq_u16(sg, sb))));
+                const uint16x8_t litR = vminq_u16(v255, vshrq_n_u16(vmulq_u16(sr, vmR), 8));
+                const uint16x8_t litG = vminq_u16(v255, vshrq_n_u16(vmulq_u16(sg, vmG), 8));
+                const uint16x8_t litB = vminq_u16(v255, vshrq_n_u16(vmulq_u16(sb, vmB), 8));
+                const uint16x8_t effR = vshrq_n_u16(vmulq_u16(vaR, ink), 8);
+                const uint16x8_t effG = vshrq_n_u16(vmulq_u16(vaG, ink), 8);
+                const uint16x8_t effB = vshrq_n_u16(vmulq_u16(vaB, ink), 8);
+                const uint16x8_t outR = vaddq_u16(litR, vshrq_n_u16(vmulq_u16(vsubq_u16(v255, litR), effR), 8));
+                const uint16x8_t outG = vaddq_u16(litG, vshrq_n_u16(vmulq_u16(vsubq_u16(v255, litG), effG), 8));
+                const uint16x8_t outB = vaddq_u16(litB, vshrq_n_u16(vmulq_u16(vsubq_u16(v255, litB), effB), 8));
+                px8.val[0] = vmovn_u16(outR);
+                px8.val[1] = vmovn_u16(outG);
+                px8.val[2] = vmovn_u16(outB);
+                vst4_u8(ptr, px8);
+            }
+#else
             for (int k = 0; k < kStep; ++k) {
                 const uint32_t c = p[k];
                 const uint32_t sr = c & 0xFFu;
@@ -1361,6 +1459,7 @@ void applyDynamicLighting(ui::Canvas& canvas,
                 const uint32_t b = litB + (((255u - litB) * ((aB * inkGuard) >> 8)) >> 8);
                 p[k] = (c & 0xFF000000u) | (b << 16) | (g << 8) | r;
             }
+#endif
 
             mR0 = mR1; mG0 = mG1; mB0 = mB1;
             aR0 = aR1; aG0 = aG1; aB0 = aB1;
@@ -2300,7 +2399,7 @@ const ui::Image* getTintedFurnitureSprite(const std::string& catalogId,
     const bool rugFallback = !m1 && (primaryColor != 0) && isRugId(catalogId);
     if (!m1 && !m2 && !rugFallback) return base;
 
-    static std::unordered_map<std::string, ui::Image> s_tintCache;
+    auto& s_tintCache = loftSpriteCache().tintCache;
 #ifdef XC_LOFT_STUDIO
     static unsigned version = 0;
     if (version != studioArtVersion()) {
@@ -2339,7 +2438,7 @@ const ui::Image* getRotatedRugSprite(const ui::Image* src,
     const int r = ((rot % 4) + 4) % 4;
     if ((r % 2) == 0) return src;
 
-    static std::unordered_map<std::string, ui::Image> s_rotRugCache;
+    auto& s_rotRugCache = loftSpriteCache().rotRugCache;
 #ifdef XC_LOFT_STUDIO
     static unsigned version = 0;
     if (version != studioArtVersion()) {
@@ -4034,8 +4133,6 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
                               int pendingGiftCount) {
     if (canvas.width() <= 0 || canvas.height() <= 0) return;
 
-    canvas.clear(ui::rgba(0x14, 0x18, 0x22));
-
     const float effZoom = std::max(0.25f, zoom);
     const float effTilePx = static_cast<float>(kTileSize) * effZoom;
     const int tilePx = std::max(4, static_cast<int>(std::lround(effTilePx)));
@@ -4075,80 +4172,292 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
     const int frameW = innerW + rimThick * 2;
     const int topRimH = rimThick;
 
-    // Outer dark architectural bezel (#141822 + flush #2a3140 wall rim with zero corner overhang)
-    canvas.fillRect({frameX - outerPad, wallTopY - topRimH - outerPad,
-                     frameW + outerPad * 2, (roomBotY - wallTopY) + topRimH + outerPad * 2},
-                    ui::rgba(0x14, 0x18, 0x22), 4);
-    canvas.fillRect({frameX, wallTopY - topRimH,
-                     frameW, (roomBotY - wallTopY) + topRimH},
-                    ui::rgba(0x2a, 0x31, 0x40), 2);
-
-    // Architectural Back Wall (-2.2 .. 2.6 tiles) & Warm Wood Interior Floor (2.6 .. height-1)
-    const float innerX0f = (1.0f * static_cast<float>(kTileSize) - cameraX) * effZoom;
-    const float wallBotYf = (2.6f * static_cast<float>(kTileSize) - cameraY) * effZoom;
-    drawWallRegionScaled(canvas, innerX0f, wallTopY, innerW, wallH, effTilePx, activeStyle);
-    const int floorRows = std::max(1, map.height() - 3);
-    const int floorDrawH = std::max(1, by - wallBotY);
-    if (map.width() > 2) {
-        drawFloorRegionScaled(canvas, innerX0f, wallBotYf, map.width() - 2, floorRows,
-                              effTilePx, innerW, floorDrawH, activeStyle);
-    }
-
-    // Side & bottom cutaway wall rims matching LoftMap colliders (tx==0, tx==width-1, ty==height-1)
     const ui::Color wallTrim = ui::rgba(0x2a, 0x31, 0x40);
     const ui::Color wallEdge = ui::rgba(0x14, 0x18, 0x22);
     const ui::Color wallLip = ui::rgba(0x47, 0x52, 0x66);
-    // Left wall (tx==0)
-    canvas.fillRect({roomX, wallTopY, leftWallW, roomBotY - wallTopY}, wallEdge);
-    canvas.fillRect({innerX0 - rimThick, wallTopY, rimThick, roomBotY - wallTopY}, wallTrim);
-    canvas.fillRect({innerX0 - 1, wallTopY, 1, roomBotY - wallTopY}, wallLip);
-    // Right wall (tx==width-1)
-    if (map.width() > 1) {
-        const int rx = innerX1;
-        canvas.fillRect({rx, wallTopY, rightWallW, roomBotY - wallTopY}, wallEdge);
-        canvas.fillRect({rx, wallTopY, rimThick, roomBotY - wallTopY}, wallTrim);
-        canvas.fillRect({rx, wallTopY, 1, roomBotY - wallTopY}, wallLip);
+
+    auto drawStaticShellOn = [&](ui::Canvas& dst, float camX, float camY) {
+        auto sX = [&](float tx) -> int {
+            return static_cast<int>(std::round((tx * static_cast<float>(kTileSize) - camX) * effZoom));
+        };
+        auto sY = [&](float ty) -> int {
+            return static_cast<int>(std::round((ty * static_cast<float>(kTileSize) - camY) * effZoom));
+        };
+        const int rX = sX(0.0f);
+        const int iX0 = sX(1.0f);
+        const int iX1 = sX(static_cast<float>(map.width() - 1));
+        const int rX1 = sX(static_cast<float>(map.width()));
+        const int iW = std::max(0, iX1 - iX0);
+        const int rW = std::max(0, rX1 - rX);
+        const int lWW = std::max(1, iX0 - rX);
+        const int rWW = std::max(1, rX1 - iX1);
+        const int wTopY = sY(-2.2f);
+        const int wBotY = sY(2.6f);
+        const int wH = std::max(12, wBotY - wTopY);
+        const int bY = sY(static_cast<float>(map.height() - 1));
+        const int rBotY = sY(static_cast<float>(map.height()));
+        const int bWH = std::max(1, rBotY - bY);
+        const int fX = iX0 - rimThick;
+        const int fW = iW + rimThick * 2;
+
+        // Outer dark architectural bezel (#141822 + flush #2a3140 wall rim with zero corner overhang)
+        dst.fillRect({fX - outerPad, wTopY - topRimH - outerPad,
+                      fW + outerPad * 2, (rBotY - wTopY) + topRimH + outerPad * 2},
+                     wallEdge, 4);
+        dst.fillRect({fX, wTopY - topRimH,
+                      fW, (rBotY - wTopY) + topRimH},
+                     wallTrim, 2);
+
+        // Architectural Back Wall (-2.2 .. 2.6 tiles) & Warm Wood Interior Floor (2.6 .. height-1)
+        const float iX0f = (1.0f * static_cast<float>(kTileSize) - camX) * effZoom;
+        const float wBotYf = (2.6f * static_cast<float>(kTileSize) - camY) * effZoom;
+        drawWallRegionScaled(dst, iX0f, wTopY, iW, wH, effTilePx, activeStyle);
+        const int floorRows = std::max(1, map.height() - 3);
+        const int floorDrawH = std::max(1, bY - wBotY);
+        if (map.width() > 2) {
+            drawFloorRegionScaled(dst, iX0f, wBotYf, map.width() - 2, floorRows,
+                                  effTilePx, iW, floorDrawH, activeStyle);
+        }
+
+        // Left wall (tx==0)
+        dst.fillRect({rX, wTopY, lWW, rBotY - wTopY}, wallEdge);
+        dst.fillRect({iX0 - rimThick, wTopY, rimThick, rBotY - wTopY}, wallTrim);
+        dst.fillRect({iX0 - 1, wTopY, 1, rBotY - wTopY}, wallLip);
+        // Right wall (tx==width-1)
+        if (map.width() > 1) {
+            const int rx = iX1;
+            dst.fillRect({rx, wTopY, rWW, rBotY - wTopY}, wallEdge);
+            dst.fillRect({rx, wTopY, rimThick, rBotY - wTopY}, wallTrim);
+            dst.fillRect({rx, wTopY, 1, rBotY - wTopY}, wallLip);
+        }
+        // Bottom cutaway wall (ty==height-1) with recessed central doorway corridor (tx=11..13)
+        if (map.height() > 1) {
+            dst.fillRect({rX, bY, rW, bWH}, wallEdge);
+            dst.fillRect({iX0 - rimThick, bY, iW + rimThick * 2, rimThick}, wallTrim);
+            dst.fillRect({iX0, bY, iW, 2}, wallLip);
+
+            if (map.width() >= 15) {
+                const int doorX = sX(11.0f);
+                const int doorX1 = sX(14.0f);
+                const int doorW = std::max(1, doorX1 - doorX);
+                const int corrH = bWH + outerPad;
+                const int jambW = std::max(4, tilePx / 5);
+                const int sillOffset = std::max(3, static_cast<int>(std::round(0.28f * effTilePx)));
+                const int sillY = bY + sillOffset;
+
+                dst.fillRect({doorX - jambW - 2, bY, doorW + jambW * 2 + 4, corrH}, wallEdge, 2);
+                {
+                    ClipGuard corrClip(dst, {doorX, bY, doorW, corrH});
+                    drawFloorRegionScaled(dst, iX0f, static_cast<float>(bY), map.width() - 2, 2,
+                                          effTilePx, iW, corrH, activeStyle);
+                    const int fadeH = std::max(1, (bY + corrH) - sillY);
+                    for (int y = sillY; y < bY + corrH; ++y) {
+                        const float t = static_cast<float>(y - sillY) / static_cast<float>(std::max(1, fadeH - 1));
+                        const uint8_t shadeA = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(38.0f + t * t * 204.0f)), 0, 242));
+                        dst.fillRect({doorX, y, doorW, 1}, ui::rgba(0x14, 0x18, 0x22, shadeA));
+                    }
+                }
+
+                dst.fillRect({doorX - jambW, bY, jambW, corrH}, wallTrim);
+                dst.fillRect({doorX - 1, bY, 1, corrH}, wallLip);
+                dst.fillRect({doorX + doorW, bY, jambW, corrH}, wallTrim);
+                dst.fillRect({doorX + doorW, bY, 1, corrH}, wallLip);
+                const int sillThick = std::max(2, tilePx / 10);
+                dst.fillRect({doorX, sillY, doorW, sillThick}, ui::rgba(0x3b, 0x1e, 0x0e));
+                dst.fillRect({doorX, sillY + sillThick, doorW, std::max(1, tilePx / 20)}, ui::rgba(0x7c, 0x48, 0x28, 195));
+            }
+        }
+    };
+
+    // Cached static room shell (baked once per zoom/style; avoids redrawing walls & wood planks every frame!)
+    const int effZoomQ = static_cast<int>(std::lround(effZoom * 256.0f));
+#if defined(XC_TARGET_WEBOS)
+    const int wantShellDiv = (canvas.scaleDiv() == 1) ? 2 : canvas.scaleDiv();
+#else
+    const int wantShellDiv = canvas.scaleDiv();
+#endif
+    auto& state = loftSpriteCache();
+    int zInnerX0 = static_cast<int>(std::round(1.0f * static_cast<float>(kTileSize) * effZoom));
+    int zInnerX1 = static_cast<int>(std::round(static_cast<float>(map.width() - 1) * static_cast<float>(kTileSize) * effZoom));
+    int zRoomX1 = static_cast<int>(std::round(static_cast<float>(map.width()) * static_cast<float>(kTileSize) * effZoom));
+    int zWallTopY = static_cast<int>(std::round(-2.2f * static_cast<float>(kTileSize) * effZoom));
+    int zRoomBotY = static_cast<int>(std::round(static_cast<float>(map.height()) * static_cast<float>(kTileSize) * effZoom));
+    int zFrameX = zInnerX0 - rimThick;
+    int zFrameW = std::max(0, zInnerX1 - zInnerX0) + rimThick * 2;
+    int zShellX0 = std::min(0, zFrameX - outerPad);
+    int zShellX1 = std::max(zRoomX1, zFrameX + zFrameW + outerPad);
+    int zShellY0 = zWallTopY - topRimH - outerPad;
+    int zShellY1 = zRoomBotY + outerPad;
+    int shellLogicalW = zShellX1 - zShellX0;
+    int shellLogicalH = zShellY1 - zShellY0;
+
+    std::shared_ptr<const ui::Image> shellImg;
+    int shellDiv = 0;
+    int shellLogicalWCached = 0;
+    int shellLogicalHCached = 0;
+    int shellOffX = 0;
+    int shellOffY = 0;
+    bool cacheMatches = false;
+    int stableZoomFrames = 0;
+    {
+#ifndef XC_LOFT_STUDIO
+        std::lock_guard<std::mutex> lock(state.mutex);
+#endif
+        auto& shell = state.roomShell;
+        if (shell.lastZoomQ == effZoomQ) {
+            if (shell.stableZoomFrames < 4) ++shell.stableZoomFrames;
+        } else {
+            shell.lastZoomQ = effZoomQ;
+            shell.stableZoomFrames = 0;
+        }
+        stableZoomFrames = shell.stableZoomFrames;
+        cacheMatches =
+            shell.img && !shell.img->px.empty() &&
+            shell.mapW == map.width() && shell.mapH == map.height() &&
+            shell.effZoomQ == effZoomQ && shell.shellDiv == wantShellDiv &&
+            shell.floorPattern == activeStyle.floorPattern && shell.floorColor == activeStyle.floorColor &&
+            shell.wallPattern == activeStyle.wallPattern && shell.wallColor == activeStyle.wallColor;
+        if (cacheMatches) {
+            shellImg = shell.img;
+            shellDiv = shell.shellDiv;
+            shellLogicalWCached = shell.logicalW;
+            shellLogicalHCached = shell.logicalH;
+            shellOffX = shell.offX;
+            shellOffY = shell.offY;
+        }
     }
-    // Bottom cutaway wall (ty==height-1) with recessed central doorway corridor (tx=11..13)
-    if (map.height() > 1) {
-        canvas.fillRect({roomX, by, roomW, botWallH}, wallEdge);
-        canvas.fillRect({innerX0 - rimThick, by, innerW + rimThick * 2, rimThick}, wallTrim);
-        canvas.fillRect({innerX0, by, innerW, 2}, wallLip);
 
-        // Recessed exit corridor at tx = 11..13 (3 tiles wide): threshold pushed lower, zero chevron arrow!
-        if (map.width() >= 15) {
-            const int doorX = tileScreenX(11.0f);
-            const int doorX1 = tileScreenX(14.0f);
-            const int doorW = std::max(1, doorX1 - doorX);
-            const int corrH = botWallH + outerPad;
-            const int jambW = std::max(4, tilePx / 5);
-            const int sillOffset = std::max(3, static_cast<int>(std::round(0.28f * effTilePx)));
-            const int sillY = by + sillOffset;
+    const bool canCache = shellLogicalW > 0 && shellLogicalH > 0 &&
+                          shellLogicalW <= 4096 && shellLogicalH <= 3072 &&
+                          (cacheMatches || stableZoomFrames >= 1);
 
-            // Cutaway frame below by
-            canvas.fillRect({doorX - jambW - 2, by, doorW + jambW * 2 + 4, corrH}, wallEdge, 2);
+    if (canCache) {
+        if (!cacheMatches) {
+            ui::Canvas off(shellLogicalW, shellLogicalH, wallEdge, wantShellDiv);
+            const float bakeCamX = static_cast<float>(zShellX0) / effZoom;
+            const float bakeCamY = static_cast<float>(zShellY0) / effZoom;
+            drawStaticShellOn(off, bakeCamX, bakeCamY);
+            auto baked = std::make_shared<ui::Image>();
+            baked->w = off.bufferWidth();
+            baked->h = off.bufferHeight();
+            baked->opaque = true;
+            baked->px.assign(off.data(), off.data() + static_cast<size_t>(off.bufferWidth()) * static_cast<size_t>(off.bufferHeight()));
+            shellImg = baked;
+            shellDiv = wantShellDiv;
+            shellLogicalWCached = shellLogicalW;
+            shellLogicalHCached = shellLogicalH;
+            shellOffX = zShellX0;
+            shellOffY = zShellY0;
             {
-                ClipGuard corrClip(canvas, {doorX, by, doorW, corrH});
-                drawFloorRegionScaled(canvas, innerX0f, static_cast<float>(by), map.width() - 2, 2,
-                                      effTilePx, innerW, corrH, activeStyle);
-                // Progressive smooth corridor shadow starting BELOW the lowered wooden sill
-                const int fadeH = std::max(1, (by + corrH) - sillY);
-                for (int y = sillY; y < by + corrH; ++y) {
-                    const float t = static_cast<float>(y - sillY) / static_cast<float>(std::max(1, fadeH - 1));
-                    const uint8_t shadeA = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(38.0f + t * t * 204.0f)), 0, 242));
-                    canvas.fillRect({doorX, y, doorW, 1}, ui::rgba(0x14, 0x18, 0x22, shadeA));
+#ifndef XC_LOFT_STUDIO
+                std::lock_guard<std::mutex> lock(state.mutex);
+#endif
+                auto& shell = state.roomShell;
+                shell.mapW = map.width();
+                shell.mapH = map.height();
+                shell.effZoomQ = effZoomQ;
+                shell.shellDiv = wantShellDiv;
+                shell.floorPattern = activeStyle.floorPattern;
+                shell.floorColor = activeStyle.floorColor;
+                shell.wallPattern = activeStyle.wallPattern;
+                shell.wallColor = activeStyle.wallColor;
+                shell.logicalW = shellLogicalW;
+                shell.logicalH = shellLogicalH;
+                shell.offX = zShellX0;
+                shell.offY = zShellY0;
+                shell.img = std::move(baked);
+            }
+        }
+
+        const int dstX = shellOffX - static_cast<int>(std::round(cameraX * effZoom));
+        const int dstY = shellOffY - static_cast<int>(std::round(cameraY * effZoom));
+        const int cw = canvas.width();
+        const int ch = canvas.height();
+        const int topH = std::clamp(dstY, 0, ch);
+        const int botY0 = std::clamp(dstY + shellLogicalHCached, 0, ch);
+        if (topH > 0) canvas.fillRect({0, 0, cw, topH}, wallEdge);
+        if (botY0 < ch) canvas.fillRect({0, botY0, cw, ch - botY0}, wallEdge);
+        const int midH = botY0 - topH;
+        if (midH > 0) {
+            const int leftW = std::clamp(dstX, 0, cw);
+            const int rightX0 = std::clamp(dstX + shellLogicalWCached, 0, cw);
+            if (leftW > 0) canvas.fillRect({0, topH, leftW, midH}, wallEdge);
+            if (rightX0 < cw) canvas.fillRect({rightX0, topH, cw - rightX0, midH}, wallEdge);
+        }
+
+        const int cs = canvas.scaleDiv();
+        if (shellDiv == cs && cs == 1) {
+            canvas.drawImage(*shellImg, dstX, dstY, 255, 0);
+        } else if (shellDiv == 2 && cs == 1) {
+            // Fast 2x2 blit from half-res baked shell onto crisp 1080p canvas
+            const ui::Rect clip = canvas.clip();
+            const int vx0 = std::max(clip.x, std::max(0, dstX));
+            const int vy0 = std::max(clip.y, std::max(0, dstY));
+            const int vx1 = std::min(clip.x + clip.w, std::min(cw, dstX + shellLogicalWCached));
+            const int vy1 = std::min(clip.y + clip.h, std::min(ch, dstY + shellLogicalHCached));
+            if (vx1 > vx0 && vy1 > vy0) {
+                uint32_t* __restrict__ dstPx = canvas.data();
+                const int stride = canvas.bufferWidth();
+                const uint32_t* __restrict__ srcPx = shellImg->px.data();
+                const int sw = shellImg->w;
+                const int sh = shellImg->h;
+                const size_t rowBytes = static_cast<size_t>(vx1 - vx0) * sizeof(uint32_t);
+                for (int y = vy0; y < vy1; ) {
+                    const int relY = y - dstY;
+                    const int sy = std::min(sh - 1, relY >> 1);
+                    const uint32_t* __restrict__ sRow = srcPx + static_cast<size_t>(sy) * static_cast<size_t>(sw);
+                    uint32_t* __restrict__ dRow = dstPx + static_cast<size_t>(y) * static_cast<size_t>(stride);
+                    int x = vx0;
+                    if (((x - dstX) & 1) != 0) {
+                        const int sx = std::min(sw - 1, (x - dstX) >> 1);
+                        dRow[x] = sRow[sx];
+                        ++x;
+                    }
+                    int sx = (x - dstX) >> 1;
+                    for (; x + 1 < vx1; x += 2, ++sx) {
+                        const uint32_t p = sRow[std::min(sw - 1, sx)];
+                        dRow[x] = p;
+                        dRow[x + 1] = p;
+                    }
+                    if (x < vx1) {
+                        dRow[x] = sRow[std::min(sw - 1, sx)];
+                    }
+                    if ((relY & 1) == 0 && y + 1 < vy1) {
+                        std::memcpy(dRow + stride + vx0, dRow + vx0, rowBytes);
+                        y += 2;
+                    } else {
+                        ++y;
+                    }
                 }
             }
-
-            // Doorway jambs & lowered wooden threshold sill strip (matching concept art!)
-            canvas.fillRect({doorX - jambW, by, jambW, corrH}, wallTrim);
-            canvas.fillRect({doorX - 1, by, 1, corrH}, wallLip);
-            canvas.fillRect({doorX + doorW, by, jambW, corrH}, wallTrim);
-            canvas.fillRect({doorX + doorW, by, 1, corrH}, wallLip);
-            const int sillThick = std::max(2, tilePx / 10);
-            canvas.fillRect({doorX, sillY, doorW, sillThick}, ui::rgba(0x3b, 0x1e, 0x0e));
-            canvas.fillRect({doorX, sillY + sillThick, doorW, std::max(1, tilePx / 20)}, ui::rgba(0x7c, 0x48, 0x28, 195));
+        } else if (shellDiv == cs) {
+            // Direct buffer-space 1:1 copy for scaleDiv > 1 (e.g. 4:3 compact handhelds)
+            const ui::Rect clip = canvas.clip();
+            const int bDstX = dstX / cs;
+            const int bDstY = dstY / cs;
+            const int vx0 = std::max(clip.x / cs, std::max(0, bDstX));
+            const int vy0 = std::max(clip.y / cs, std::max(0, bDstY));
+            const int vx1 = std::min((clip.x + clip.w + cs - 1) / cs, std::min(canvas.bufferWidth(), bDstX + shellImg->w));
+            const int vy1 = std::min((clip.y + clip.h + cs - 1) / cs, std::min(canvas.bufferHeight(), bDstY + shellImg->h));
+            if (vx1 > vx0 && vy1 > vy0) {
+                uint32_t* __restrict__ dstPx = canvas.data();
+                const int stride = canvas.bufferWidth();
+                const uint32_t* __restrict__ srcPx = shellImg->px.data();
+                const size_t rowBytes = static_cast<size_t>(vx1 - vx0) * sizeof(uint32_t);
+                for (int y = vy0; y < vy1; ++y) {
+                    const int sy = y - bDstY;
+                    std::memcpy(dstPx + static_cast<size_t>(y) * stride + vx0,
+                                srcPx + static_cast<size_t>(sy) * shellImg->w + (vx0 - bDstX),
+                                rowBytes);
+                }
+            }
+        } else {
+            canvas.clear(wallEdge);
+            drawStaticShellOn(canvas, cameraX, cameraY);
         }
+    } else {
+        canvas.clear(wallEdge);
+        drawStaticShellOn(canvas, cameraX, cameraY);
     }
 
     // Placement grid overlay (Design / Inventory carry mode)
@@ -4710,6 +5019,24 @@ void LoftRenderer::drawGiftBoxSprite(ui::Canvas& canvas, ui::Rect dst) {
     }
     canvas.fillRect(dst, ui::rgba(176, 28, 52), 4);
     canvas.strokeRect(dst, ui::rgba(250, 204, 21, 210), 1, 4);
+}
+
+void LoftRenderer::releaseCaches() {
+    auto& state = loftSpriteCache();
+#ifndef XC_LOFT_STUDIO
+    std::lock_guard<std::mutex> lock(state.mutex);
+#endif
+    state.sprites.clear();
+    for (size_t i = 0; i < LoftSpriteCacheState::kAtlasCount; ++i) {
+        state.atlases[i] = ui::Image{};
+        state.atlasLoaded[i] = false;
+    }
+    state.tintCache.clear();
+    state.rotRugCache.clear();
+    state.roomShell.img.reset();
+    state.roomShell.mapW = 0;
+    state.roomShell.mapH = 0;
+    state.roomShell.effZoomQ = 0;
 }
 
 } // namespace xc::loft

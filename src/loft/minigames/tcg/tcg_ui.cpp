@@ -19,6 +19,9 @@
 #include <set>
 #include <unordered_map>
 #include <utility>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 #include "loft/minigames/tcg/tcg_card_renderer.h"
 #include "loft/loft_renderer.h"
@@ -893,17 +896,26 @@ bool drawTavernTable(ui::Canvas& mat, const std::array<std::string, 2>& fields) 
     return true;
 }
 
+struct PlaymatCache {
+    std::mutex mutex;
+    std::shared_ptr<const ui::Image> mat;
+    std::array<std::string, 2> fields;
+    bool compact43 = false;
+};
+
+PlaymatCache& playmatCache() {
+    static PlaymatCache s;
+    return s;
+}
+
 std::shared_ptr<const ui::Image> getCachedStylizedPlaymat(const DuelLayout& L,
                                                        const std::array<std::string, 2>& fields) {
-    static std::mutex sMutex;
-    static std::shared_ptr<const ui::Image> sMat;
-    std::lock_guard<std::mutex> lock(sMutex);
-    static std::array<std::string, 2> cachedFields;
-    static bool cachedCompact43 = false;
-    if (sMat && cachedFields == fields && cachedCompact43 == L.compact43 && sMat->w == L.playmat.w && sMat->h == L.playmat.h) {
-        return sMat;
+    auto& pc = playmatCache();
+    std::lock_guard<std::mutex> lock(pc.mutex);
+    if (pc.mat && pc.fields == fields && pc.compact43 == L.compact43 && pc.mat->w == L.playmat.w && pc.mat->h == L.playmat.h) {
+        return pc.mat;
     }
-    cachedCompact43 = L.compact43;
+    pc.compact43 = L.compact43;
 
     const int W = L.playmat.w;
     const int H = L.playmat.h;
@@ -1016,11 +1028,11 @@ std::shared_ptr<const ui::Image> getCachedStylizedPlaymat(const DuelLayout& L,
     auto img = std::make_shared<ui::Image>();
     img->w = W;
     img->h = H;
-    img->opaque = false;
+    img->opaque = true;
     img->px.assign(pm.data(), pm.data() + static_cast<size_t>(W) * H);
-    cachedFields = fields;
-    sMat = img;
-    return sMat;
+    pc.fields = fields;
+    pc.mat = img;
+    return pc.mat;
 }
 
 
@@ -1250,19 +1262,41 @@ void desaturateCanvasRect(ui::Canvas& canvas, ui::Rect r, float brightness = 0.5
     const int y0 = std::max(0, r.y / s);
     const int x1 = std::min(canvas.bufferWidth(), (r.x + r.w + s - 1) / s);
     const int y1 = std::min(canvas.bufferHeight(), (r.y + r.h + s - 1) / s);
-    uint32_t* px = canvas.data();
+    if (x0 >= x1 || y0 >= y1) return;
+    const uint32_t wR = static_cast<uint32_t>(std::clamp(static_cast<int>(std::lround(0.299f * brightness * 256.0f)), 0, 255));
+    const uint32_t wG = static_cast<uint32_t>(std::clamp(static_cast<int>(std::lround(0.587f * brightness * 256.0f)), 0, 255));
+    const uint32_t wB = static_cast<uint32_t>(std::clamp(static_cast<int>(std::lround(0.114f * brightness * 256.0f)), 0, 255));
+    uint32_t* __restrict__ px = canvas.data();
     const int w = canvas.bufferWidth();
+#if defined(__ARM_NEON)
+    const uint8x8_t vwR = vdup_n_u8(static_cast<uint8_t>(wR));
+    const uint8x8_t vwG = vdup_n_u8(static_cast<uint8_t>(wG));
+    const uint8x8_t vwB = vdup_n_u8(static_cast<uint8_t>(wB));
+#endif
     for (int y = y0; y < y1; ++y) {
-        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(w);
-        for (int x = x0; x < x1; ++x) {
+        uint32_t* __restrict__ row = px + static_cast<size_t>(y) * static_cast<size_t>(w);
+        int x = x0;
+#if defined(__ARM_NEON)
+        for (; x + 8 <= x1; x += 8) {
+            uint8_t* ptr = reinterpret_cast<uint8_t*>(row + x);
+            uint8x8x4_t p = vld4_u8(ptr);
+            uint16x8_t acc = vmull_u8(p.val[0], vwR);
+            acc = vmlal_u8(acc, p.val[1], vwG);
+            acc = vmlal_u8(acc, p.val[2], vwB);
+            const uint8x8_t l = vshrn_n_u16(acc, 8);
+            p.val[0] = l;
+            p.val[1] = l;
+            p.val[2] = l;
+            vst4_u8(ptr, p);
+        }
+#endif
+        for (; x < x1; ++x) {
             const uint32_t c = row[x];
-            const uint32_t r8 = (c >> 0) & 0xFFu;
+            const uint32_t r8 = c & 0xFFu;
             const uint32_t g8 = (c >> 8) & 0xFFu;
             const uint32_t b8 = (c >> 16) & 0xFFu;
-            const uint32_t a8 = (c >> 24) & 0xFFu;
-            const uint32_t lum = static_cast<uint32_t>((0.299f * r8 + 0.587f * g8 + 0.114f * b8) * brightness);
-            const uint32_t l = lum > 255u ? 255u : lum;
-            row[x] = (a8 << 24) | (l << 16) | (l << 8) | l;
+            const uint32_t l = std::min<uint32_t>(255u, (r8 * wR + g8 * wG + b8 * wB) >> 8);
+            row[x] = (c & 0xFF000000u) | (l << 16) | (l << 8) | l;
         }
     }
 }
@@ -2606,21 +2640,27 @@ struct GrimoireSceneArtCache {
     ui::Image cardBackInsp{};
 };
 
-const GrimoireSceneArtCache& grimoireSceneArt() {
+GrimoireSceneArtCache& grimoireSceneArtCache() {
     static GrimoireSceneArtCache cache;
+    return cache;
+}
+
+const GrimoireSceneArtCache& grimoireSceneArt() {
+    auto& cache = grimoireSceneArtCache();
     if (!cache.loaded) {
         cache.loaded = true;
-        auto loadOne = [](const char* rel, ui::Image& dst, int tw = 0, int th = 0) {
+        auto loadOne = [](const char* rel, ui::Image& dst, int tw = 0, int th = 0, bool forceOpaque = false) {
             std::string bytes;
             ui::Image tmp;
             if (fs::readFile(platform::assetDir() + "/" + rel, bytes) && ui::decodeImage(bytes, tmp)) {
                 dst = (tw > 0 && th > 0 && (tmp.w != tw || tmp.h != th))
                           ? ui::coverResize(tmp, tw, th)
                           : std::move(tmp);
+                if (forceOpaque) dst.opaque = true;
             }
         };
-        loadOne("loft/tcg/deck_builder/scene_strategist_table.jpg", cache.strategistTable, 1920, 1080);
-        loadOne("loft/tcg/album/scene_open_grimoire.jpg", cache.openGrimoire, 1920, 1080);
+        loadOne("loft/tcg/deck_builder/scene_strategist_table.jpg", cache.strategistTable, 1920, 1080, true);
+        loadOne("loft/tcg/album/scene_open_grimoire.jpg", cache.openGrimoire, 1920, 1080, true);
         loadOne("loft/tcg/card_back_astrolabe.png", cache.cardBackSmall, 180, 238);
         loadOne("loft/tcg/card_back_astrolabe.png", cache.cardBackInsp, 202, 278);
     }
@@ -10741,7 +10781,14 @@ void TcgUi::render(ui::Canvas& canvas, const ui::Fonts& defaultFonts, float nowS
         }
     }
     const auto& fonts = *selectedFonts;
-    canvas.gradientV({0, 0, canvas.width(), canvas.height()}, kBgTop, kBgBot);
+    const bool screenPaintsFullBg =
+        (screen_ == TcgScreen::DuelArena && kExpandedArena) ||
+        screen_ == TcgScreen::DeckBuilder ||
+        screen_ == TcgScreen::Album ||
+        screen_ == TcgScreen::AiTierSelect;
+    if (!screenPaintsFullBg) {
+        canvas.gradientV({0, 0, canvas.width(), canvas.height()}, kBgTop, kBgBot);
+    }
 
     switch (screen_) {
         case TcgScreen::MainMenu:
@@ -11769,21 +11816,27 @@ struct AiDuelArtCache {
     std::array<ui::Image, 4> crests{};
 };
 
-const AiDuelArtCache& aiDuelArt() {
+AiDuelArtCache& aiDuelArtCache() {
     static AiDuelArtCache cache;
+    return cache;
+}
+
+const AiDuelArtCache& aiDuelArt() {
+    auto& cache = aiDuelArtCache();
     if (!cache.loaded) {
         cache.loaded = true;
-        auto loadOne = [](const char* rel, ui::Image& dst, int targetW = 0, int targetH = 0) {
+        auto loadOne = [](const char* rel, ui::Image& dst, int targetW = 0, int targetH = 0, bool forceOpaque = false) {
             std::string bytes;
             ui::Image tmp;
             if (fs::readFile(platform::assetDir() + "/" + rel, bytes) && ui::decodeImage(bytes, tmp)) {
                 dst = (targetW > 0 && targetH > 0 && (tmp.w != targetW || tmp.h != targetH))
                           ? ui::coverResize(tmp, targetW, targetH)
                           : std::move(tmp);
+                if (forceOpaque) dst.opaque = true;
             }
         };
-        loadOne("loft/tcg/ai_duel/bg_ai_arena.jpg", cache.bg, 1920, 1080);
-        loadOne("loft/tcg/ai_duel/panel_tier_card.jpg", cache.tierPanel, 438, 796);
+        loadOne("loft/tcg/ai_duel/bg_ai_arena.jpg", cache.bg, 1920, 1080, true);
+        loadOne("loft/tcg/ai_duel/panel_tier_card.jpg", cache.tierPanel, 438, 796, true);
         loadOne("loft/tcg/ai_duel/crest_apprentice.png", cache.crests[0], 144, 144);
         loadOne("loft/tcg/ai_duel/crest_knight.png", cache.crests[1], 144, 144);
         loadOne("loft/tcg/ai_duel/crest_archmage.png", cache.crests[2], 144, 144);
@@ -12858,31 +12911,63 @@ void TcgUi::renderDeckBuilder(ui::Canvas& canvas, const ui::Fonts& fonts, float 
         }
     }
 
-    std::vector<AlbumRowEntry> colEntries;
-    for (const auto& ce : profile_.collection) {
-        if (ce.count <= 0) continue;
-        const TcgCardVariantKey vk = ce.key();
-        const TcgCardDef* def = cat.findCard(vk.cardId);
-        if (!def) continue;
-        if (!matchesDeckElementMask(deckElementMask_, def->element)) continue;
-        if (!matchesDeckKindMask(deckKindMask_, def->kind)) continue;
-        const int inDk = inDeckMap.count(vk) ? inDeckMap[vk] : 0;
-        if (deckAvailableOnly_ && ce.count <= inDk) continue;
-        colEntries.push_back({vk.cardId, vk.foil, vk.fullArt, ce.count, inDk});
+    struct DeckColCache {
+        uint64_t sig = 0;
+        bool valid = false;
+        std::vector<AlbumRowEntry> entries;
+    };
+    static thread_local DeckColCache sDeckColCache;
+    uint64_t colSig = 14695981039346656037ull;
+    auto mixSig = [&](uint64_t v) { colSig = (colSig ^ v) * 1099511628211ull; };
+    mixSig(reinterpret_cast<uintptr_t>(this));
+    mixSig(static_cast<uint64_t>(deckElementMask_));
+    mixSig(static_cast<uint64_t>(deckKindMask_));
+    mixSig(static_cast<uint64_t>(deckSortMode_));
+    mixSig(deckAvailableOnly_ ? 1ull : 0ull);
+    mixSig(static_cast<uint64_t>(dIdx));
+    mixSig(static_cast<uint64_t>(dcards.size()));
+    for (const auto& ck : dcards) {
+        mixSig(std::hash<std::string>{}(ck.cardId));
+        mixSig((ck.foil ? 1ull : 0ull) | (ck.fullArt ? 2ull : 0ull));
     }
-    std::sort(colEntries.begin(), colEntries.end(), [&](const AlbumRowEntry& a, const AlbumRowEntry& b) {
-        const TcgCardDef* da = cat.findCard(a.cardId);
-        const TcgCardDef* db = cat.findCard(b.cardId);
-        if (da && db) {
-            if (deckSortMode_ == 0 && da->cost != db->cost) return da->cost < db->cost;
-            if (deckSortMode_ == 1 && da->atk != db->atk) return da->atk > db->atk;
-            if (deckSortMode_ == 2 && da->rarity != db->rarity) return static_cast<int>(da->rarity) > static_cast<int>(db->rarity);
-            if (deckSortMode_ == 3 && da->name != db->name) return da->name < db->name;
+    mixSig(static_cast<uint64_t>(profile_.collection.size()));
+    for (const auto& ce : profile_.collection) {
+        mixSig(static_cast<uint64_t>(ce.count));
+        if (ce.count > 0) {
+            mixSig(std::hash<std::string>{}(ce.cardId));
+            mixSig((ce.foil ? 1ull : 0ull) | (ce.fullArt ? 2ull : 0ull));
         }
-        if (a.cardId != b.cardId) return a.cardId < b.cardId;
-        if (a.fullArt != b.fullArt) return a.fullArt > b.fullArt;
-        return a.foil > b.foil;
-    });
+    }
+    if (!sDeckColCache.valid || sDeckColCache.sig != colSig) {
+        sDeckColCache.entries.clear();
+        for (const auto& ce : profile_.collection) {
+            if (ce.count <= 0) continue;
+            const TcgCardVariantKey vk = ce.key();
+            const TcgCardDef* def = cat.findCard(vk.cardId);
+            if (!def) continue;
+            if (!matchesDeckElementMask(deckElementMask_, def->element)) continue;
+            if (!matchesDeckKindMask(deckKindMask_, def->kind)) continue;
+            const int inDk = inDeckMap.count(vk) ? inDeckMap[vk] : 0;
+            if (deckAvailableOnly_ && ce.count <= inDk) continue;
+            sDeckColCache.entries.push_back({vk.cardId, vk.foil, vk.fullArt, ce.count, inDk});
+        }
+        std::sort(sDeckColCache.entries.begin(), sDeckColCache.entries.end(), [&](const AlbumRowEntry& a, const AlbumRowEntry& b) {
+            const TcgCardDef* da = cat.findCard(a.cardId);
+            const TcgCardDef* db = cat.findCard(b.cardId);
+            if (da && db) {
+                if (deckSortMode_ == 0 && da->cost != db->cost) return da->cost < db->cost;
+                if (deckSortMode_ == 1 && da->atk != db->atk) return da->atk > db->atk;
+                if (deckSortMode_ == 2 && da->rarity != db->rarity) return static_cast<int>(da->rarity) > static_cast<int>(db->rarity);
+                if (deckSortMode_ == 3 && da->name != db->name) return da->name < db->name;
+            }
+            if (a.cardId != b.cardId) return a.cardId < b.cardId;
+            if (a.fullArt != b.fullArt) return a.fullArt > b.fullArt;
+            return a.foil > b.foil;
+        });
+        sDeckColCache.sig = colSig;
+        sDeckColCache.valid = true;
+    }
+    const auto& colEntries = sDeckColCache.entries;
 
     const int dFocus = deckTotal > 0 ? std::clamp(deckFocusIdx_, 0, deckTotal - 1) : -1;
     const int dTotalRows = (bal.maxDeckSize + AlbumLayout::kCols - 1) / AlbumLayout::kCols;
@@ -13249,39 +13334,78 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
         canvas.fillRect({0, 0, kW, kH}, ui::rgba(16, 14, 18));
     }
 
-    int uniqueDiscovered = 0;
-    int normalUniqueOwned = 0, foilUniqueOwned = 0, foilPossible = 0;
-    int faUniqueOwned = 0, faPossible = 0;
-    int extraCopies = 0;
-    std::array<int, kElementCount> elemOwned{};
-    std::array<int, kElementCount> elemTotal{};
-    for (const auto& c : cat.cards()) {
-        const int n = cat.ownedCount(profile_, {c.id, false, false});
-        const int f = cat.ownedCount(profile_, {c.id, true, false});
-        const int fa = c.hasFullArt ? cat.ownedCount(profile_, {c.id, false, true}) : 0;
-        const bool anyOwned = (n + f + fa > 0);
-        if (anyOwned) uniqueDiscovered++;
-        if (n > 0) normalUniqueOwned++;
-        if (!c.isBasicEnergy()) {
-            foilPossible++;
-            if (f > 0) foilUniqueOwned++;
+    struct AlbumSummaryCache {
+        uint64_t sig = 0;
+        bool valid = false;
+        int uniqueDiscovered = 0;
+        int normalUniqueOwned = 0, foilUniqueOwned = 0, foilPossible = 0;
+        int faUniqueOwned = 0, faPossible = 0;
+        int extraCopies = 0;
+        std::array<int, kElementCount> elemOwned{};
+        std::array<int, kElementCount> elemTotal{};
+    };
+    static thread_local AlbumSummaryCache sAlbSum;
+    uint64_t sumSig = 14695981039346656037ull;
+    auto mixSum = [&](uint64_t v) { sumSig = (sumSig ^ v) * 1099511628211ull; };
+    mixSum(reinterpret_cast<uintptr_t>(this));
+    mixSum(static_cast<uint64_t>(cat.cards().size()));
+    mixSum(static_cast<uint64_t>(profile_.collection.size()));
+    for (const auto& ce : profile_.collection) {
+        mixSum(static_cast<uint64_t>(ce.count));
+        if (ce.count > 0) {
+            mixSum(std::hash<std::string>{}(ce.cardId));
+            mixSum((ce.foil ? 1ull : 0ull) | (ce.fullArt ? 2ull : 0ull));
         }
-        if (c.hasFullArt) {
-            faPossible++;
-            if (fa > 0) faUniqueOwned++;
+    }
+    mixSum(static_cast<uint64_t>(profile_.decks.size()));
+    for (const auto& dk : profile_.decks) {
+        mixSum(static_cast<uint64_t>(dk.cards.size()));
+        for (const auto& ck : dk.cards) {
+            mixSum(std::hash<std::string>{}(ck.cardId));
+            mixSum((ck.foil ? 1ull : 0ull) | (ck.fullArt ? 2ull : 0ull));
         }
-        const int ei = static_cast<int>(c.element);
-        if (ei >= 0 && ei < kElementCount) {
-            elemTotal[static_cast<size_t>(ei)]++;
-            if (anyOwned) elemOwned[static_cast<size_t>(ei)]++;
-        }
-        for (const TcgCardVariantKey& vk : std::array<TcgCardVariantKey, 3>{{{c.id, false, false}, {c.id, true, false}, {c.id, false, true}}}) {
-            int av = 0;
-            if (cat.canSellVariant(profile_, vk, av) && av > 0) {
-                extraCopies += av;
+    }
+    if (!sAlbSum.valid || sAlbSum.sig != sumSig) {
+        sAlbSum = AlbumSummaryCache{};
+        sAlbSum.sig = sumSig;
+        sAlbSum.valid = true;
+        for (const auto& c : cat.cards()) {
+            const int n = cat.ownedCount(profile_, {c.id, false, false});
+            const int f = cat.ownedCount(profile_, {c.id, true, false});
+            const int fa = c.hasFullArt ? cat.ownedCount(profile_, {c.id, false, true}) : 0;
+            const bool anyOwned = (n + f + fa > 0);
+            if (anyOwned) sAlbSum.uniqueDiscovered++;
+            if (n > 0) sAlbSum.normalUniqueOwned++;
+            if (!c.isBasicEnergy()) {
+                sAlbSum.foilPossible++;
+                if (f > 0) sAlbSum.foilUniqueOwned++;
+            }
+            if (c.hasFullArt) {
+                sAlbSum.faPossible++;
+                if (fa > 0) sAlbSum.faUniqueOwned++;
+            }
+            const int ei = static_cast<int>(c.element);
+            if (ei >= 0 && ei < kElementCount) {
+                sAlbSum.elemTotal[static_cast<size_t>(ei)]++;
+                if (anyOwned) sAlbSum.elemOwned[static_cast<size_t>(ei)]++;
+            }
+            for (const TcgCardVariantKey& vk : std::array<TcgCardVariantKey, 3>{{{c.id, false, false}, {c.id, true, false}, {c.id, false, true}}}) {
+                int av = 0;
+                if (cat.canSellVariant(profile_, vk, av) && av > 0) {
+                    sAlbSum.extraCopies += av;
+                }
             }
         }
     }
+    const int uniqueDiscovered = sAlbSum.uniqueDiscovered;
+    const int normalUniqueOwned = sAlbSum.normalUniqueOwned;
+    const int foilUniqueOwned = sAlbSum.foilUniqueOwned;
+    const int foilPossible = sAlbSum.foilPossible;
+    const int faUniqueOwned = sAlbSum.faUniqueOwned;
+    const int faPossible = sAlbSum.faPossible;
+    const int extraCopies = sAlbSum.extraCopies;
+    const auto& elemOwned = sAlbSum.elemOwned;
+    const auto& elemTotal = sAlbSum.elemTotal;
     const int totalSet = static_cast<int>(cat.cards().size());
     const int missingCount = std::max(0, totalSet - uniqueDiscovered);
 
@@ -13320,7 +13444,35 @@ void TcgUi::renderAlbum(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSec
     drawTextToggleRibbon(canvas, fonts, ACL.sortRibbonRect, {std::string(albumSortModeLabel(albumSortMode_))}, -1,
                          albumZone_ == AlbumZone::ElemTabs && albumElemFocus_ == 10, 0, 12, nowSec);
 
-    auto entries = buildAlbumCatalogEntries();
+    struct AlbumEntriesCache {
+        uint64_t sig = 0;
+        bool valid = false;
+        std::vector<AlbumCatalogEntry> entries;
+    };
+    static thread_local AlbumEntriesCache sAlbumEntriesCache;
+    uint64_t albSig = 14695981039346656037ull;
+    auto mixAlb = [&](uint64_t v) { albSig = (albSig ^ v) * 1099511628211ull; };
+    mixAlb(reinterpret_cast<uintptr_t>(this));
+    mixAlb(static_cast<uint64_t>(albumCatalogFilter_));
+    mixAlb(static_cast<uint64_t>(albumElementMask_));
+    mixAlb(static_cast<uint64_t>(albumKindMask_));
+    mixAlb(static_cast<uint64_t>(albumSortMode_));
+    mixAlb(static_cast<uint64_t>(uniqueDiscovered));
+    mixAlb(static_cast<uint64_t>(extraCopies));
+    mixAlb(static_cast<uint64_t>(profile_.collection.size()));
+    for (const auto& ce : profile_.collection) {
+        mixAlb(static_cast<uint64_t>(ce.count));
+        if (ce.count > 0) {
+            mixAlb(std::hash<std::string>{}(ce.cardId));
+            mixAlb((ce.foil ? 1ull : 0ull) | (ce.fullArt ? 2ull : 0ull));
+        }
+    }
+    if (!sAlbumEntriesCache.valid || sAlbumEntriesCache.sig != albSig) {
+        sAlbumEntriesCache.entries = buildAlbumCatalogEntries();
+        sAlbumEntriesCache.sig = albSig;
+        sAlbumEntriesCache.valid = true;
+    }
+    const auto& entries = sAlbumEntriesCache.entries;
     const int totalRows = (static_cast<int>(entries.size()) + AlbumCatalogLayout::kCols - 1) / AlbumCatalogLayout::kCols;
     const int scroll = std::clamp(albumScrollRow_, 0, std::max(0, totalRows - AlbumCatalogLayout::kVisRows));
     const int focus = entries.empty() ? -1 : std::clamp(albumFocusIdx_, 0, static_cast<int>(entries.size()) - 1);
@@ -16704,6 +16856,34 @@ void TcgUi::releaseCaches() {
     auto& wood = tcgWoodTableCache();
     wood.img = ui::Image{};
     wood.loaded = false;
+    {
+        auto& pc = playmatCache();
+        std::lock_guard<std::mutex> lock(pc.mutex);
+        pc.mat.reset();
+        pc.fields = {};
+    }
+    {
+        auto& bc = boosterArtCache();
+        std::lock_guard<std::mutex> lock(bc.mutex);
+        bc.raw.clear();
+        bc.sized.clear();
+    }
+    {
+        auto& gr = grimoireSceneArtCache();
+        gr.strategistTable = ui::Image{};
+        gr.openGrimoire = ui::Image{};
+        gr.cardBackSmall = ui::Image{};
+        gr.cardBackInsp = ui::Image{};
+        gr.loaded = false;
+    }
+    {
+        auto& ai = aiDuelArtCache();
+        ai.bg = ui::Image{};
+        ai.tierPanel = ui::Image{};
+        for (auto& cr : ai.crests) cr = ui::Image{};
+        ai.loaded = false;
+    }
+    clearTcgArtCache();
 }
 
 } // namespace xc::loft::tcg

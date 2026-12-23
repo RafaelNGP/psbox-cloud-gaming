@@ -13,6 +13,9 @@
 #include <ctime>
 #include <limits>
 #include <vector>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 #include "input/controller.h"
 #include "loft/loft_renderer.h"
@@ -591,18 +594,50 @@ void applyRetroCrtShader(ui::Canvas& canvas, ui::Rect box) {
     const float cx = static_cast<float>(x0 + x1) * 0.5f;
     const float cy = static_cast<float>(y0 + y1) * 0.5f;
 
-    // Precompute per-X vignette & gentle aperture grille triad multipliers (fast O(W) setup!)
+    // Precompute per-X vignette & gentle aperture grille triad multipliers (cached across frames!)
     const int rw = x1 - x0;
-    std::vector<uint8_t> vigX(static_cast<size_t>(rw));
-    for (int i = 0; i < rw; ++i) {
-        const float nx = (static_cast<float>(x0 + i) - cx) * invHalfW; // [-1..1]
-        const float d2 = nx * nx;
-        const float edge = std::max(0.0f, d2 - 0.62f) / 0.38f;
-        vigX[static_cast<size_t>(i)] = static_cast<uint8_t>(std::lround(edge * edge * 48.0f));
+    static thread_local int s_cachedRw = 0;
+    static thread_local int s_cachedX0 = 0;
+    static thread_local float s_cachedCx = -1.0f;
+    static thread_local std::vector<uint8_t> s_vigX;
+    if (s_cachedRw != rw || s_cachedX0 != x0 || s_cachedCx != cx) {
+        s_vigX.resize(static_cast<size_t>(rw));
+        for (int i = 0; i < rw; ++i) {
+            const float nx = (static_cast<float>(x0 + i) - cx) * invHalfW; // [-1..1]
+            const float d2 = nx * nx;
+            const float edge = std::max(0.0f, d2 - 0.62f) / 0.38f;
+            s_vigX[static_cast<size_t>(i)] = static_cast<uint8_t>(std::lround(edge * edge * 48.0f));
+        }
+        s_cachedRw = rw;
+        s_cachedX0 = x0;
+        s_cachedCx = cx;
     }
+    const uint8_t* __restrict__ vigX = s_vigX.data();
+
+#if defined(__ARM_NEON)
+    alignas(16) static constexpr int16_t kTriadR[3][8] = {
+        { 6, -2, -2,  6, -2, -2,  6, -2},
+        {-2, -2,  6, -2, -2,  6, -2, -2},
+        {-2,  6, -2, -2,  6, -2, -2,  6},
+    };
+    alignas(16) static constexpr int16_t kTriadG[3][8] = {
+        {-2,  6, -2, -2,  6, -2, -2,  6},
+        { 6, -2, -2,  6, -2, -2,  6, -2},
+        {-2, -2,  6, -2, -2,  6, -2, -2},
+    };
+    alignas(16) static constexpr int16_t kTriadB[3][8] = {
+        {-2, -2,  6, -2, -2,  6, -2, -2},
+        {-2,  6, -2, -2,  6, -2, -2,  6},
+        { 6, -2, -2,  6, -2, -2,  6, -2},
+    };
+    const int16x8_t vTriR[3] = {vld1q_s16(kTriadR[0]), vld1q_s16(kTriadR[1]), vld1q_s16(kTriadR[2])};
+    const int16x8_t vTriG[3] = {vld1q_s16(kTriadG[0]), vld1q_s16(kTriadG[1]), vld1q_s16(kTriadG[2])};
+    const int16x8_t vTriB[3] = {vld1q_s16(kTriadB[0]), vld1q_s16(kTriadB[1]), vld1q_s16(kTriadB[2])};
+    const int16x8_t vMinS = vdupq_n_s16(145);
+#endif
 
     for (int y = y0; y < y1; ++y) {
-        uint32_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(cw) + x0;
+        uint32_t* __restrict__ row = px + static_cast<size_t>(y) * static_cast<size_t>(cw) + x0;
         const int scanPhase = y & 3;
         // Every 4th pixel row = crisp 270p CRT scanline groove (~18% dim); peak rows slightly warm
         const int baseScale = (scanPhase == 3) ? 210 : ((scanPhase == 0) ? 260 : 252);
@@ -610,15 +645,43 @@ void applyRetroCrtShader(ui::Canvas& canvas, ui::Rect box) {
         const float edgeY = std::max(0.0f, ny * ny - 0.62f) / 0.38f;
         const int vigY = static_cast<int>(std::lround(edgeY * edgeY * 54.0f));
 
-        for (int i = 0; i < rw; ++i) {
+        int i = 0;
+        int triad = 0;
+#if defined(__ARM_NEON)
+        const int16x8_t vBase = vdupq_n_s16(static_cast<int16_t>(baseScale - vigY));
+        for (; i + 8 <= rw; i += 8) {
+            uint8_t* ptr = reinterpret_cast<uint8_t*>(row + i);
+            uint8x8x4_t p = vld4_u8(ptr);
+            const int16x8_t vVx = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(vigX + i)));
+            const int16x8_t vS = vmaxq_s16(vMinS, vsubq_s16(vBase, vVx));
+            const uint16x8_t vSr = vreinterpretq_u16_s16(vaddq_s16(vS, vTriR[triad]));
+            const uint16x8_t vSg = vreinterpretq_u16_s16(vaddq_s16(vS, vTriG[triad]));
+            const uint16x8_t vSb = vreinterpretq_u16_s16(vaddq_s16(vS, vTriB[triad]));
+            const uint16x8_t r16 = vmovl_u8(p.val[0]);
+            const uint16x8_t g16 = vmovl_u8(p.val[1]);
+            const uint16x8_t b16 = vmovl_u8(p.val[2]);
+            const uint16x8_t rOut = vcombine_u16(vshrn_n_u32(vmull_u16(vget_low_u16(r16), vget_low_u16(vSr)), 8),
+                                                 vshrn_n_u32(vmull_u16(vget_high_u16(r16), vget_high_u16(vSr)), 8));
+            const uint16x8_t gOut = vcombine_u16(vshrn_n_u32(vmull_u16(vget_low_u16(g16), vget_low_u16(vSg)), 8),
+                                                 vshrn_n_u32(vmull_u16(vget_high_u16(g16), vget_high_u16(vSg)), 8));
+            const uint16x8_t bOut = vcombine_u16(vshrn_n_u32(vmull_u16(vget_low_u16(b16), vget_low_u16(vSb)), 8),
+                                                 vshrn_n_u32(vmull_u16(vget_high_u16(b16), vget_high_u16(vSb)), 8));
+            p.val[0] = vqmovn_u16(rOut);
+            p.val[1] = vqmovn_u16(gOut);
+            p.val[2] = vqmovn_u16(bOut);
+            vst4_u8(ptr, p);
+            triad = (triad == 0) ? 2 : (triad - 1);
+        }
+#endif
+        for (; i < rw; ++i) {
             const uint32_t c = row[i];
-            const int vig = vigY + vigX[static_cast<size_t>(i)];
+            const int vig = vigY + vigX[i];
             const int s = std::max(145, baseScale - vig);
             // Gentle CRT RGB aperture-grille micro-contrast (only +/- 2.5% so text stays razor sharp!)
-            const int triad = i % 3;
             const int sr = s + ((triad == 0) ? 6 : -2);
             const int sg = s + ((triad == 1) ? 6 : -2);
             const int sb = s + ((triad == 2) ? 6 : -2);
+            if (++triad == 3) triad = 0;
             const uint32_t r = std::min<uint32_t>(255u, ((c & 0xFFu) * static_cast<uint32_t>(sr)) >> 8);
             const uint32_t g = std::min<uint32_t>(255u, (((c >> 8) & 0xFFu) * static_cast<uint32_t>(sg)) >> 8);
             const uint32_t b = std::min<uint32_t>(255u, (((c >> 16) & 0xFFu) * static_cast<uint32_t>(sb)) >> 8);
@@ -2010,6 +2073,13 @@ void KartUi::renderMode7Background(ui::Canvas& canvas, ui::Rect box,
     const int sxEnd = slice43 ? 420 : kIntW;
     const uint32_t fogCol = th.skyBot;
     const float uLeft = (0.5f - static_cast<float>(kIntW) * 0.5f) / focalLen;
+    const int texSize = trk.textureSize;
+    const float worldHalf = trk.worldHalf;
+    const float texScale = static_cast<float>(texSize) / (2.0f * worldHalf);
+    const uint32_t* __restrict__ colorTexPtr = trk.colorTex.data();
+    const uint32_t farA = th.farTerrainA;
+    const uint32_t farB = th.farTerrainB;
+    const float farScale = 0.045f;
     for (int sy = kHorizonY; sy < kIntH; ++sy) {
         const float dy = static_cast<float>(sy - kHorizonY) + 0.5f;
         const float dist = (camHeight * focalLen) / dy;
@@ -2017,15 +2087,51 @@ void KartUi::renderMode7Background(ui::Canvas& canvas, ui::Rect box,
 
         const float stepWx = (dist / focalLen) * rightX;
         const float stepWy = (dist / focalLen) * rightY;
-        float wx = camX + dist * (fwdX + uLeft * rightX) + static_cast<float>(sxBegin) * stepWx;
-        float wy = camY + dist * (fwdY + uLeft * rightY) + static_cast<float>(sxBegin) * stepWy;
+        const float wx0 = camX + dist * (fwdX + uLeft * rightX) + static_cast<float>(sxBegin) * stepWx;
+        const float wy0 = camY + dist * (fwdY + uLeft * rightY) + static_cast<float>(sxBegin) * stepWy;
 
-        uint32_t* dst = &mode7Fb_[static_cast<size_t>(sy) * static_cast<size_t>(kIntW)];
-        for (int sx = sxBegin; sx < sxEnd; ++sx) {
-            const uint32_t pxCol = trk.sampleColor(wx, wy);
-            dst[sx] = (fog256 > 0) ? lerpColor(pxCol, fogCol, fog256) : pxCol;
-            wx += stepWx;
-            wy += stepWy;
+        float u = (wx0 + worldHalf) * texScale;
+        float v = (wy0 + worldHalf) * texScale;
+        const float du = stepWx * texScale;
+        const float dv = stepWy * texScale;
+        float gxF = wx0 * farScale;
+        float gyF = wy0 * farScale;
+        const float dgxF = stepWx * farScale;
+        const float dgyF = stepWy * farScale;
+
+        uint32_t* __restrict__ dst = &mode7Fb_[static_cast<size_t>(sy) * static_cast<size_t>(kIntW)];
+        if (fog256 == 0) {
+            for (int sx = sxBegin; sx < sxEnd; ++sx) {
+                const int ix = static_cast<int>(u);
+                const int iy = static_cast<int>(v);
+                if (static_cast<unsigned>(ix) < static_cast<unsigned>(texSize) &&
+                    static_cast<unsigned>(iy) < static_cast<unsigned>(texSize)) {
+                    dst[sx] = colorTexPtr[static_cast<size_t>(iy) * static_cast<size_t>(texSize) + static_cast<size_t>(ix)];
+                } else {
+                    dst[sx] = ((static_cast<int>(gxF) ^ static_cast<int>(gyF)) & 1) ? farA : farB;
+                }
+                u += du;
+                v += dv;
+                gxF += dgxF;
+                gyF += dgyF;
+            }
+        } else {
+            for (int sx = sxBegin; sx < sxEnd; ++sx) {
+                const int ix = static_cast<int>(u);
+                const int iy = static_cast<int>(v);
+                uint32_t pxCol;
+                if (static_cast<unsigned>(ix) < static_cast<unsigned>(texSize) &&
+                    static_cast<unsigned>(iy) < static_cast<unsigned>(texSize)) {
+                    pxCol = colorTexPtr[static_cast<size_t>(iy) * static_cast<size_t>(texSize) + static_cast<size_t>(ix)];
+                } else {
+                    pxCol = ((static_cast<int>(gxF) ^ static_cast<int>(gyF)) & 1) ? farA : farB;
+                }
+                dst[sx] = lerpColor(pxCol, fogCol, fog256);
+                u += du;
+                v += dv;
+                gxF += dgxF;
+                gyF += dgyF;
+            }
         }
     }
 
@@ -2065,6 +2171,26 @@ void KartUi::renderMode7Background(ui::Canvas& canvas, ui::Rect box,
                     std::memcpy(row0 + stride, row0, 720 * sizeof(uint32_t));
                 }
             }
+        } else if (!slice43 && s == 2 && dstBox.w == kIntW * 2 && dstBox.h == kIntH * 2 &&
+                   dstX0 == dstBox.x && dstX1 == dstBox.x + dstBox.w) {
+            // Exact 2x2 integer fast-path blit for 480x270 -> 960x540 (webOS / 540p 16:9)
+            const size_t rowBytes = static_cast<size_t>(dstBox.w) * sizeof(uint32_t);
+            for (int sy = 0; sy < kIntH; ++sy) {
+                const int outY = dstBox.y + sy * 2;
+                if (outY + 2 <= dstY0 || outY >= dstY1) continue;
+                const uint32_t* srcRow = &mode7Fb_[static_cast<size_t>(sy) * static_cast<size_t>(kIntW)];
+                const int firstY = std::max(outY, dstY0);
+                uint32_t* row0 = canvasPx + static_cast<size_t>(firstY) * static_cast<size_t>(stride) +
+                                 static_cast<size_t>(dstBox.x);
+                for (int sx = 0; sx < kIntW; ++sx) {
+                    const uint32_t p = srcRow[sx];
+                    row0[sx * 2] = p;
+                    row0[sx * 2 + 1] = p;
+                }
+                if (firstY == outY && outY + 1 < dstY1) {
+                    std::memcpy(row0 + stride, row0, rowBytes);
+                }
+            }
         } else if (s == 1 && dstBox.w == kIntW * kScale && dstBox.h == kIntH * kScale && dstX0 == dstBox.x &&
             dstX1 == dstBox.x + dstBox.w) {
             for (int sy = 0; sy < kIntH; ++sy) {
@@ -2078,7 +2204,11 @@ void KartUi::renderMode7Background(ui::Canvas& canvas, ui::Rect box,
                 for (int sx = 0; sx < kIntW; ++sx) {
                     const uint32_t p = srcRow[sx];
                     uint32_t* dst4 = baseRow + sx * kScale;
+#if defined(__ARM_NEON)
+                    vst1q_u32(dst4, vdupq_n_u32(p));
+#else
                     dst4[0] = p; dst4[1] = p; dst4[2] = p; dst4[3] = p;
+#endif
                 }
                 const size_t rowBytes = static_cast<size_t>(dstBox.w) * sizeof(uint32_t);
                 for (int ry = firstY + 1; ry < lastY; ++ry) {
@@ -2142,6 +2272,10 @@ void KartUi::renderRaceWorld(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rec
             ui::Color color;
         };
         std::vector<OccluderSpan> occluders;
+        int occMinX = std::numeric_limits<int>::max();
+        int occMaxX = std::numeric_limits<int>::min();
+        int occMinY = std::numeric_limits<int>::max();
+        int occMaxY = std::numeric_limits<int>::min();
         struct WorldVertex { float x, y, z; };
         struct ViewVertex { float lateral, depth, z; };
         struct ScreenVertex { float x, y, inverseDepth; };
@@ -2203,6 +2337,10 @@ void KartUi::renderRaceWorld(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rec
                     if (maskTrackBillboards) {
                         const float step = (rightDepth - leftDepth) / (right - left);
                         occluders.push_back({x0, x1, y, leftDepth + (x0 + 0.5f - left) * step, step, color});
+                        occMinX = std::min(occMinX, x0);
+                        occMaxX = std::max(occMaxX, x1);
+                        occMinY = std::min(occMinY, y);
+                        occMaxY = std::max(occMaxY, y);
                     }
                 }
             }
@@ -2320,6 +2458,9 @@ void KartUi::renderRaceWorld(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rec
         // A mesh face can be in front of only part of a sprite. Compare reciprocal
         // depth along each covered scanline and redraw only that part of the face.
         auto occludeBillboard = [&](ui::Rect bounds, float depth) {
+            if (occluders.empty()) return;
+            if (bounds.y + bounds.h <= occMinY || bounds.y > occMaxY ||
+                bounds.x + bounds.w <= occMinX || bounds.x >= occMaxX) return;
             const float spriteDepth = 1.0f / depth;
             for (const auto& span : occluders) {
                 if (span.y < bounds.y || span.y >= bounds.y + bounds.h) continue;
@@ -3643,8 +3784,10 @@ void KartUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds
     const int ch = canvas.height();
     const ui::Rect box = kartViewportRect(cw, ch, compact43_);
 
-    canvas.fillRect({0, 0, cw, ch}, kScrim);
-    canvas.fillRect({box.x + 4, box.y + 8, box.w, box.h}, ui::rgba(0, 0, 0, 150), 16);
+    if (box.x != 0 || box.y != 0 || box.w != cw || box.h != ch) {
+        canvas.fillRect({0, 0, cw, ch}, kScrim);
+        canvas.fillRect({box.x + 4, box.y + 8, box.w, box.h}, ui::rgba(0, 0, 0, 150), 16);
+    }
 
     if (screen_ == KartScreen::MainMenu) {
         renderMainMenu(canvas, fonts, box, nowSeconds);

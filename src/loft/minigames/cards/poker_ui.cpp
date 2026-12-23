@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <mutex>
 #include <random>
 #include <cstddef>
 #include <string>
@@ -51,6 +52,79 @@ std::string formatChips(int value) {
 
 bool pointInRect(int x, int y, ui::Rect r) {
     return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
+}
+
+struct PokerTableBackdropCache {
+    std::mutex mu;
+    int boxW = 0, boxH = 0;
+    int trRelX = 0, trRelY = 0, trW = 0, trH = 0;
+    std::shared_ptr<ui::Image> img;
+};
+
+PokerTableBackdropCache& pokerTableBackdropCache() {
+    static PokerTableBackdropCache s;
+    return s;
+}
+
+std::shared_ptr<const ui::Image> getCachedPokerTableBackdrop(ui::Rect box, ui::Rect tr) {
+    auto& cache = pokerTableBackdropCache();
+    const int relX = tr.x - box.x;
+    const int relY = tr.y - box.y;
+    std::lock_guard<std::mutex> lock(cache.mu);
+    if (cache.img && cache.img->w == box.w && cache.img->h == box.h &&
+        cache.trRelX == relX && cache.trRelY == relY &&
+        cache.trW == tr.w && cache.trH == tr.h && !cache.img->px.empty()) {
+        return cache.img;
+    }
+
+    ui::Canvas bg(box.w, box.h, ui::rgba(12, 9, 8, 255));
+    const ui::Rect localBox{0, 0, box.w, box.h};
+    if (auto woodBg = getCardAssetScaled("poker/table_backdrop.png", box.w, box.h)) {
+        bg.drawImage(*woodBg, 0, 0, 255, 0);
+        bg.fillRect(localBox, ui::rgba(10, 8, 7, 76), 0);
+    } else {
+        bg.gradientV(localBox, ui::rgba(22, 15, 11, 255), ui::rgba(12, 9, 8, 255));
+    }
+    bg.gradientV({0, 0, box.w, 96}, ui::rgba(6, 5, 4, 138), ui::rgba(6, 5, 4, 0));
+    bg.gradientV({0, box.h - 170, box.w, 170}, ui::rgba(6, 5, 4, 0), ui::rgba(6, 5, 4, 156));
+
+    // Luxury Padded Oxblood/Mahogany Leather Rail + Brass Studs + Woven Emerald Baize Felt
+    const ui::Rect ltr{relX, relY, tr.w, tr.h};
+    bg.fillRect({ltr.x - 16, ltr.y - 10, ltr.w + 32, ltr.h + 32}, ui::rgba(0, 0, 0, 175), 240);
+    bg.fillRect({ltr.x - 4, ltr.y - 4, ltr.w + 8, ltr.h + 8}, ui::rgba(44, 22, 14), 234);
+    bg.fillRect(ltr, ui::rgba(82, 42, 24), 230);
+    bg.strokeRect({ltr.x + 6, ltr.y + 6, ltr.w - 12, ltr.h - 12}, ui::rgba(46, 24, 14, 210), 2, 224);
+
+    const ui::Rect felt{ltr.x + 24, ltr.y + 24, ltr.w - 48, ltr.h - 48};
+    if (auto feltImg = getCardAssetScaled("poker/felt_mat.png", felt.w, felt.h)) {
+        bg.drawImage(*feltImg, felt.x, felt.y, 255, 206);
+    } else {
+        bg.fillRect(felt, ui::rgba(14, 78, 54), 206);
+    }
+    bg.strokeRect(felt, ui::rgba(12, 32, 22, 235), 3, 206);
+
+    for (int sIdx = 0; sIdx < 5; ++sIdx) {
+        const float studX = static_cast<float>(ltr.x + 280 + sIdx * ((ltr.w - 560) / 4));
+        for (float studY : {static_cast<float>(ltr.y + 12), static_cast<float>(ltr.y + ltr.h - 12)}) {
+            bg.fillCircle(studX + 1.0f, studY + 1.0f, 3.2f, ui::rgba(20, 10, 6, 190));
+            bg.fillCircle(studX, studY, 3.0f, ui::rgba(236, 194, 96));
+            bg.fillCircle(studX - 0.8f, studY - 0.8f, 1.2f, ui::rgba(255, 245, 205));
+        }
+    }
+
+    auto out = std::make_shared<ui::Image>();
+    out->w = box.w;
+    out->h = box.h;
+    out->opaque = true;
+    out->px.assign(bg.data(), bg.data() + static_cast<size_t>(box.w) * static_cast<size_t>(box.h));
+    cache.boxW = box.w;
+    cache.boxH = box.h;
+    cache.trRelX = relX;
+    cache.trRelY = relY;
+    cache.trW = tr.w;
+    cache.trH = tr.h;
+    cache.img = out;
+    return out;
 }
 
 void fillTriangleScan(ui::Canvas& c, int x0, int y0, int x1, int y1, int x2, int y2, ui::Color col) {
@@ -1432,16 +1506,11 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
     const PokerLayout layout(canvas.width(), canvas.height(), compact43_, dualScreen_, casual_);
     const ui::Rect box = layout.box;
 
-    // Edge-to-edge casino parquet floor (no Loft bars, no modal frame!)
-    if (auto woodBg = getCardAssetScaled("poker/table_backdrop.png", box.w, box.h)) {
-        canvas.drawImage(*woodBg, box.x, box.y, 255, 0);
-        canvas.fillRect(box, ui::rgba(10, 8, 7, 76), 0);
-    } else {
-        canvas.gradientV(box, ui::rgba(22, 15, 11, 255), ui::rgba(12, 9, 8, 255));
+    // Pre-baked edge-to-edge casino parquet floor + ambient vignette + padded leather rail + felt + studs
+    const ui::Rect tr = layout.tableRect;
+    if (auto tableBg = getCachedPokerTableBackdrop(box, tr)) {
+        canvas.drawImage(*tableBg, box.x, box.y, 255, 0);
     }
-    // Subtle ambient candlelit vignette at top & bottom edges (no rectangular bars!)
-    canvas.gradientV({box.x, 0, box.w, 96}, ui::rgba(6, 5, 4, 138), ui::rgba(6, 5, 4, 0));
-    canvas.gradientV({box.x, box.h - 170, box.w, 170}, ui::rgba(6, 5, 4, 0), ui::rgba(6, 5, 4, 156));
 
     if (!dualScreen_) {
         const std::string handLabel = std::string(loftText("Mao #")) + std::to_string(engine_.handNumber());
@@ -1480,30 +1549,7 @@ void PokerUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSecond
                                           76,18,650,kTextSecondary);
         }
     }
-    // Luxury Padded Oxblood/Mahogany Leather Rail + Brass Studs + Woven Emerald Baize Felt
-    const ui::Rect tr = layout.tableRect;
-    canvas.fillRect({tr.x - 16, tr.y - 10, tr.w + 32, tr.h + 32}, ui::rgba(0, 0, 0, 175), 240);
-    canvas.fillRect({tr.x - 4, tr.y - 4, tr.w + 8, tr.h + 8}, ui::rgba(44, 22, 14), 234);
-    canvas.fillRect(tr, ui::rgba(82, 42, 24), 230);
-    canvas.strokeRect({tr.x + 6, tr.y + 6, tr.w - 12, tr.h - 12}, ui::rgba(46, 24, 14, 210), 2, 224);
-
-    ui::Rect felt{tr.x + 24, tr.y + 24, tr.w - 48, tr.h - 48};
-    if (auto feltImg = getCardAssetScaled("poker/felt_mat.png", felt.w, felt.h)) {
-        canvas.drawImage(*feltImg, felt.x, felt.y, 255, 206);
-    } else {
-        canvas.fillRect(felt, ui::rgba(14, 78, 54), 206);
-    }
-    canvas.strokeRect(felt, ui::rgba(12, 32, 22, 235), 3, 206);
-
-    // Subtle embossed gold brand watermark on center baize above community cards
-    for (int sIdx = 0; sIdx < 5; ++sIdx) {
-        const float studX = static_cast<float>(tr.x + 280 + sIdx * ((tr.w - 560) / 4));
-        for (float studY : {static_cast<float>(tr.y + 12), static_cast<float>(tr.y + tr.h - 12)}) {
-            canvas.fillCircle(studX + 1.0f, studY + 1.0f, 3.2f, ui::rgba(20, 10, 6, 190));
-            canvas.fillCircle(studX, studY, 3.0f, ui::rgba(236, 194, 96));
-            canvas.fillCircle(studX - 0.8f, studY - 0.8f, 1.2f, ui::rgba(255, 245, 205));
-        }
-    }
+    // Table rail, felt and studs are pre-baked into tableBg above.
 
     const auto& sidePots = engine_.liveSidePots();
     const int totalPot = engine_.potTotal();
@@ -2496,6 +2542,13 @@ bool PokerUi::handleSecondaryTouch(int x, int y, bool down) {
 
 void PokerUi::releaseCaches() {
     for (auto& img : cachedAvatars_) img = ui::Image{};
+    {
+        auto& cache = pokerTableBackdropCache();
+        std::lock_guard<std::mutex> lock(cache.mu);
+        cache.img.reset();
+        cache.boxW = cache.boxH = 0;
+    }
+    releaseCardAssetCaches();
 }
 
 } // namespace xc::loft::cards

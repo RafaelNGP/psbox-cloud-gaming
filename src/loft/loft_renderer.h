@@ -130,6 +130,9 @@ public:
 
     // Pixel-art Gift Box sprite baked from assets/loft/sprites/furniture/gift_box.png
     static void drawGiftBoxSprite(ui::Canvas& canvas, ui::Rect dst);
+
+    // Releases static sprite/atlas/tint/rug/room-shell caches before entering cloud streaming.
+    static void releaseCaches();
 };
 
 } // namespace xc::loft

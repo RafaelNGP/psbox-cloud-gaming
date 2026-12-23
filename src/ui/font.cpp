@@ -81,6 +81,7 @@ bool Font::loadMemory(const unsigned char* bytes, size_t size, const char* what)
     {
         std::lock_guard<std::mutex> lock(mutex_);
         cache_.clear();
+        pages_.clear();
     }
     loaded_ = true;
     return true;
@@ -130,17 +131,34 @@ uint32_t nextCodepoint(std::string_view s, size_t& i) {
     return cp;
 }
 
-const Font::Glyph& Font::glyph(uint32_t cp, int px) const {
-    static const Glyph kNone;
-    if (!usable()) return kNone;
-    std::lock_guard<std::mutex> lock(mutex_);
+Font::Latin1Page* Font::glyphPageLocked(int px) const {
+    for (const auto& entry : pages_) {
+        if (entry.first == px) return entry.second.get();
+    }
+    auto page = std::make_unique<Latin1Page>();
+    page->fill(nullptr);
+    Latin1Page* raw = page.get();
+    pages_.emplace_back(px, std::move(page));
+    return raw;
+}
+
+const Font::Glyph& Font::glyphLocked(uint32_t cp, int px, Latin1Page* page) const {
+    if (cp < 256u && page) {
+        if (const Glyph* cached = (*page)[cp]) return *cached;
+    }
     uint64_t key = (static_cast<uint64_t>(cp) << 32) | static_cast<uint32_t>(px);
     auto it = cache_.find(key);
-    if (it != cache_.end()) return it->second;
+    if (it != cache_.end()) {
+        if (cp < 256u && page) (*page)[cp] = &it->second;
+        return it->second;
+    }
     Glyph g;
     // Characters the font lacks are skipped instead of drawn as boxes.
-    if (cp != ' ' && stbtt_FindGlyphIndex(&impl_->info, static_cast<int>(cp)) == 0)
-        return cache_.emplace(key, std::move(g)).first->second;
+    if (cp != ' ' && stbtt_FindGlyphIndex(&impl_->info, static_cast<int>(cp)) == 0) {
+        const Glyph& ref = cache_.emplace(key, std::move(g)).first->second;
+        if (cp < 256u && page) (*page)[cp] = &ref;
+        return ref;
+    }
     float s = scale(px);
     int advance, lsb;
     stbtt_GetCodepointHMetrics(&impl_->info, static_cast<int>(cp), &advance, &lsb);
@@ -151,22 +169,36 @@ const Font::Glyph& Font::glyph(uint32_t cp, int px) const {
         g.bitmap.assign(bmp, bmp + static_cast<size_t>(g.w) * g.h);
         stbtt_FreeBitmap(bmp, nullptr);
     }
-    return cache_.emplace(key, std::move(g)).first->second;
+    const Glyph& ref = cache_.emplace(key, std::move(g)).first->second;
+    if (cp < 256u && page) (*page)[cp] = &ref;
+    return ref;
+}
+
+const Font::Glyph& Font::glyph(uint32_t cp, int px) const {
+    static const Glyph kNone;
+    if (!usable()) return kNone;
+    std::lock_guard<std::mutex> lock(mutex_);
+    return glyphLocked(cp, px, glyphPageLocked(px));
 }
 
 int Font::measure(std::string_view text, int px) const {
+    if (text.empty() || !usable()) return 0;
     const int effPx = scaledPx(px);
+    std::lock_guard<std::mutex> lock(mutex_);
+    Latin1Page* page = glyphPageLocked(effPx);
     int w = 0;
-    for (size_t i = 0; i < text.size();) w += glyph(nextCodepoint(text, i), effPx).advance;
+    for (size_t i = 0; i < text.size();) w += glyphLocked(nextCodepoint(text, i), effPx, page).advance;
     return w;
 }
 
 int Font::draw(Canvas& c, std::string_view text, int x, int y, int px, Color color) const {
-    if (!usable()) return x;
+    if (text.empty() || !usable()) return x;
     const int effPx = scaledPx(px);
     int baseline = y + static_cast<int>(std::lround(impl_->ascent * scale(effPx)));
+    std::lock_guard<std::mutex> lock(mutex_);
+    Latin1Page* page = glyphPageLocked(effPx);
     for (size_t i = 0; i < text.size();) {
-        const Glyph& g = glyph(nextCodepoint(text, i), effPx);
+        const Glyph& g = glyphLocked(nextCodepoint(text, i), effPx, page);
         if (!g.bitmap.empty()) c.drawMask(g.bitmap.data(), g.w, g.h, g.w, x + g.xoff, baseline + g.yoff, color);
         x += g.advance;
     }
@@ -180,16 +212,19 @@ int Font::drawTruncated(Canvas& c, std::string_view text, int x, int y, int px, 
 }
 
 std::string Font::fit(std::string_view text, int px, int maxWidth) const {
+    if (!usable()) return std::string(text);
     const int effPx = scaledPx(px);
     const char* dots = "...";
-    int dotsW = measure(dots, px);
+    std::lock_guard<std::mutex> lock(mutex_);
+    Latin1Page* page = glyphPageLocked(effPx);
+    int dotsW = glyphLocked('.', effPx, page).advance * 3;
     int budget = maxWidth - dotsW;
     int totalW = 0;
     size_t cutIdx = 0;
     bool cutSet = false;
     for (size_t i = 0; i < text.size();) {
         size_t start = i;
-        int adv = glyph(nextCodepoint(text, i), effPx).advance;
+        int adv = glyphLocked(nextCodepoint(text, i), effPx, page).advance;
         if (!cutSet && totalW + adv > budget) {
             cutIdx = start;
             cutSet = true;
@@ -217,12 +252,40 @@ std::vector<std::string> Font::wrap(std::string_view input, int px, int maxWidth
     }
     std::string_view text = cleaned;
     std::vector<std::string> lines;
+    std::vector<int> lineWidths;
+    if (maxLines <= 0) return lines;
+    lines.reserve(static_cast<size_t>(std::min(maxLines, 16)));
+    lineWidths.reserve(static_cast<size_t>(std::min(maxLines, 16)));
+
+    const bool canMeasure = usable();
+    const int effPx = scaledPx(px);
+    int spaceW = 0;
+    auto measureSpan = [&](std::string_view s) -> int {
+        if (!canMeasure || s.empty()) return 0;
+        std::lock_guard<std::mutex> lock(mutex_);
+        Latin1Page* page = glyphPageLocked(effPx);
+        int w = 0;
+        for (size_t k = 0; k < s.size();) w += glyphLocked(nextCodepoint(s, k), effPx, page).advance;
+        return w;
+    };
+    if (canMeasure) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        Latin1Page* page = glyphPageLocked(effPx);
+        spaceW = glyphLocked(' ', effPx, page).advance;
+    }
+
     std::string current;
+    int currentW = 0;
     size_t i = 0;
     auto flush = [&] {
-        while (!current.empty() && current.back() == ' ') current.pop_back();
-        lines.push_back(current);
+        while (!current.empty() && current.back() == ' ') {
+            current.pop_back();
+            currentW -= spaceW;
+        }
+        lines.push_back(std::move(current));
+        lineWidths.push_back(currentW);
         current.clear();
+        currentW = 0;
     };
     while (i < text.size()) {
         if (text[i] == '\n') {
@@ -233,21 +296,34 @@ std::vector<std::string> Font::wrap(std::string_view input, int px, int maxWidth
         }
         size_t end = text.find_first_of(" \n", i);
         if (end == std::string_view::npos) end = text.size();
-        std::string word(text.substr(i, end - i));
-        std::string candidate = current.empty() ? word : current + " " + word;
-        if (!current.empty() && measure(candidate, px) > maxWidth) {
+        const std::string_view word = text.substr(i, end - i);
+        const int wordW = measureSpan(word);
+        if (!current.empty() && currentW + spaceW + wordW > maxWidth) {
             flush();
             if (static_cast<int>(lines.size()) >= maxLines) break;
-            current = word;
+            current.assign(word.data(), word.size());
+            currentW = wordW;
         } else {
-            current = candidate;
+            if (!current.empty()) {
+                current.push_back(' ');
+                currentW += spaceW;
+            }
+            current.append(word.data(), word.size());
+            currentW += wordW;
         }
         i = end < text.size() && text[end] == ' ' ? end + 1 : end;
     }
     if (!current.empty() && static_cast<int>(lines.size()) < maxLines) flush();
     bool truncated = i < text.size();
-    if (truncated && !lines.empty()) lines.back() = fit(lines.back() + " ...", px, maxWidth);
-    for (auto& l : lines) l = fit(l, px, maxWidth);
+    if (truncated && !lines.empty()) {
+        lines.back() = fit(lines.back() + " ...", px, maxWidth);
+        lineWidths.back() = maxWidth;
+    }
+    for (size_t idx = 0; idx < lines.size(); ++idx) {
+        if (lineWidths[idx] > maxWidth) {
+            lines[idx] = fit(lines[idx], px, maxWidth);
+        }
+    }
     return lines;
 }
 

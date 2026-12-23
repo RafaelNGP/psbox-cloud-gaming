@@ -23,7 +23,9 @@ namespace {
 
 SDL_Window* g_window = nullptr;
 SDL_Renderer* g_renderer = nullptr;
-SDL_Texture* g_uiTex = nullptr;
+SDL_Texture* g_uiTex[2] = {nullptr, nullptr};
+int g_uiTexWriteIdx = 0;
+int g_uiTexDrawIdx = 0;
 SDL_Texture* g_videoTex = nullptr;
 SDL_Texture* g_overlayTex = nullptr;
 
@@ -67,20 +69,35 @@ SDL_threadID g_mainThreadId = 0;
 int g_physW = kWidth;
 int g_physH = kHeight;
 
+void destroyUiTextures() {
+    for (SDL_Texture*& tex : g_uiTex) {
+        if (tex) { SDL_DestroyTexture(tex); tex = nullptr; }
+    }
+    g_uiTexWriteIdx = 0;
+    g_uiTexDrawIdx = 0;
+    g_uiTexDirectUploaded = false;
+}
+
 void destroyTextures() {
-    if (g_uiTex) { SDL_DestroyTexture(g_uiTex); g_uiTex = nullptr; }
+    destroyUiTextures();
     if (g_videoTex) { SDL_DestroyTexture(g_videoTex); g_videoTex = nullptr; }
     if (g_overlayTex) { SDL_DestroyTexture(g_overlayTex); g_overlayTex = nullptr; }
 }
 
-void ensureUiTexture(int w, int h) {
+SDL_Texture* ensureUiTexture(int slot, int w, int h) {
+    SDL_Texture*& tex = g_uiTex[slot & 1];
     int tw = 0, th = 0;
-    if (g_uiTex && SDL_QueryTexture(g_uiTex, nullptr, nullptr, &tw, &th) == 0 && tw == w && th == h) {
-        return;
+    if (tex && SDL_QueryTexture(tex, nullptr, nullptr, &tw, &th) == 0 && tw == w && th == h) {
+        return tex;
     }
-    if (g_uiTex) SDL_DestroyTexture(g_uiTex);
-    g_uiTex = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, w, h);
-    if (!g_uiTex) XC_LOGE("webos display: ui texture %dx%d: %s", w, h, SDL_GetError());
+    if (tex) SDL_DestroyTexture(tex);
+    tex = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, w, h);
+    if (tex) {
+        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE);
+    } else {
+        XC_LOGE("webos display: ui texture %dx%d: %s", w, h, SDL_GetError());
+    }
+    return tex;
 }
 
 void ensureVideoTexture(int w, int h) {
@@ -99,7 +116,7 @@ void ensureOverlayTexture(int w, int h) {
         return;
     }
     if (g_overlayTex) SDL_DestroyTexture(g_overlayTex);
-    g_overlayTex = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, w, h);
+    g_overlayTex = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, w, h);
     if (g_overlayTex) SDL_SetTextureBlendMode(g_overlayTex, SDL_BLENDMODE_BLEND);
 }
 
@@ -171,10 +188,13 @@ void drawRgba(const uint32_t* pixels, int w, int h) {
     g_back.width = w;
     g_back.height = h;
     if (g_renderer && SDL_ThreadID() == g_mainThreadId) {
-        ensureUiTexture(w, h);
-        if (g_uiTex && SDL_UpdateTexture(g_uiTex, nullptr, pixels, w * 4) == 0) {
+        const int slot = g_uiTexWriteIdx & 1;
+        SDL_Texture* tex = ensureUiTexture(slot, w, h);
+        if (tex && SDL_UpdateTexture(tex, nullptr, pixels, w * 4) == 0) {
             g_back.rgba.clear();
             std::lock_guard<std::mutex> pl(g_presentMutex);
+            g_uiTexDrawIdx = slot;
+            g_uiTexWriteIdx = slot ^ 1;
             g_uiTexDirectUploaded = true;
             return;
         }
@@ -277,10 +297,8 @@ void pump() {
     if (!g_renderer) return;
     if (g_dropUiTexOnPump.exchange(false, std::memory_order_acq_rel)) {
         std::lock_guard<std::mutex> pl(g_presentMutex);
-        if (g_uiTex && g_streamingMode.load(std::memory_order_acquire)) {
-            SDL_DestroyTexture(g_uiTex);
-            g_uiTex = nullptr;
-            g_uiTexDirectUploaded = false;
+        if (g_streamingMode.load(std::memory_order_acquire)) {
+            destroyUiTextures();
         }
     }
     bool upload = false;
@@ -321,22 +339,25 @@ void pump() {
 
     g_directSurfaceCleared = false;
     SDL_SetRenderDrawBlendMode(g_renderer, SDL_BLENDMODE_NONE);
-    SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
-    SDL_RenderClear(g_renderer);
 
     if (g_front.kind == FrameKind::Rgba && (g_uiTexDirectUploaded || !g_front.rgba.empty())) {
-        if (g_uiTexDirectUploaded && g_uiTex) {
-            SDL_RenderCopy(g_renderer, g_uiTex, nullptr, &full);
+        if (g_uiTexDirectUploaded && g_uiTex[g_uiTexDrawIdx & 1]) {
+            SDL_RenderCopy(g_renderer, g_uiTex[g_uiTexDrawIdx & 1], nullptr, &full);
         } else {
-            ensureUiTexture(g_front.width, g_front.height);
-            if (g_uiTex) {
+            const int slot = g_uiTexWriteIdx & 1;
+            SDL_Texture* tex = ensureUiTexture(slot, g_front.width, g_front.height);
+            if (tex) {
                 if (upload) {
-                    SDL_UpdateTexture(g_uiTex, nullptr, g_front.rgba.data(), g_front.width * 4);
+                    SDL_UpdateTexture(tex, nullptr, g_front.rgba.data(), g_front.width * 4);
+                    g_uiTexDrawIdx = slot;
+                    g_uiTexWriteIdx = slot ^ 1;
                 }
-                SDL_RenderCopy(g_renderer, g_uiTex, nullptr, &full);
+                SDL_RenderCopy(g_renderer, g_uiTex[g_uiTexDrawIdx & 1], nullptr, &full);
             }
         }
     } else if (g_front.kind == FrameKind::Yuv420 && !g_front.y.empty()) {
+        SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
+        SDL_RenderClear(g_renderer);
         ensureVideoTexture(g_front.width, g_front.height);
         if (g_videoTex) {
             if (upload) {
@@ -405,10 +426,9 @@ void setStreamingMode(bool active) {
             std::vector<uint8_t>().swap(f->v);
         }
         g_uiTexDirectUploaded = false;
-        if (g_uiTex) {
+        if (g_uiTex[0] || g_uiTex[1]) {
             if (SDL_ThreadID() == g_mainThreadId) {
-                SDL_DestroyTexture(g_uiTex);
-                g_uiTex = nullptr;
+                destroyUiTextures();
             } else {
                 g_dropUiTexOnPump.store(true, std::memory_order_release);
             }

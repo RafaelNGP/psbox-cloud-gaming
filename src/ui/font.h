@@ -8,11 +8,13 @@
 #include <cstdint>
 #include "ui/canvas.h"
 
+#include <array>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace xc::ui {
@@ -57,6 +59,9 @@ private:
         int w = 0, h = 0, xoff = 0, yoff = 0, advance = 0;
         std::vector<uint8_t> bitmap;
     };
+    using Latin1Page = std::array<const Glyph*, 256>;
+    Latin1Page* glyphPageLocked(int px) const;
+    const Glyph& glyphLocked(uint32_t codepoint, int px, Latin1Page* page) const;
     const Glyph& glyph(uint32_t codepoint, int px) const;
     float scale(int px) const;
     // loaded_, else false and a line in the log (the first time).
@@ -69,6 +74,7 @@ private:
     mutable float uiScale_ = 1.0f;
     mutable std::mutex mutex_;
     mutable std::unordered_map<uint64_t, Glyph> cache_;
+    mutable std::vector<std::pair<int, std::unique_ptr<Latin1Page>>> pages_;
 };
 
 // The three weights the UI uses.

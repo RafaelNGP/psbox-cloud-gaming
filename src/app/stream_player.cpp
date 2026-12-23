@@ -138,6 +138,16 @@ struct StreamPlayer::Impl {
     std::atomic<uint32_t> reconnects{0};
     uint64_t lastRtpPackets = 0, lastAudioPackets = 0;
     int silentTicks = 0;
+    // Snapshot of the final StreamSession's RTP counters preserved across stop()
+    // so end-of-session summaries read real loss/recovery/drop totals.
+    bool hasFinalRtpStats = false;
+    uint64_t finalRtpPackets = 0;
+    uint64_t finalRtpLost = 0;
+    uint64_t finalRtpRecovered = 0;
+    uint64_t finalRtpNacks = 0;
+    uint64_t finalRtpDroppedFrames = 0;
+    uint64_t finalRtpHolds = 0;
+    uint64_t finalKeyframeRequests = 0;
 
     std::mutex mutex;
     std::condition_variable cv;
@@ -1295,6 +1305,17 @@ struct StreamPlayer::Impl {
         std::shared_ptr<stream::StreamSession> last;
         {
             std::lock_guard<std::mutex> lock(sessionMutex);
+            if (session) {
+                const auto& v = session->videoStats();
+                finalRtpPackets = v.packets;
+                finalRtpLost = v.lost;
+                finalRtpRecovered = v.recovered;
+                finalRtpNacks = v.nacks;
+                finalRtpDroppedFrames = v.framesDropped;
+                finalRtpHolds = v.holds;
+                finalKeyframeRequests = v.keyframeRequests;
+                hasFinalRtpStats = true;
+            }
             last = std::move(session);
         }
         last.reset();  // its teardown waits for libdatachannel's callbacks: not under the lock
@@ -1604,6 +1625,14 @@ StreamPlayer::Stats StreamPlayer::stats(const std::function<void(const char*)>& 
         if (checkpoint) checkpoint("player.stats: WebRTC round-trip time");
         st.rttMs = s->rttMs();
         st.rembKbps = v.estimate / 1000;
+    } else if (impl_->hasFinalRtpStats) {
+        st.rtpPackets = impl_->finalRtpPackets;
+        st.rtpLost = impl_->finalRtpLost;
+        st.rtpRecovered = impl_->finalRtpRecovered;
+        st.rtpNacks = impl_->finalRtpNacks;
+        st.rtpDroppedFrames = impl_->finalRtpDroppedFrames;
+        st.rtpHolds = impl_->finalRtpHolds;
+        st.keyframeRequests += impl_->finalKeyframeRequests;
     }
     if (checkpoint) checkpoint("player.stats: video queue lock");
     st.queued = impl_->queuedFrames.load(std::memory_order_relaxed);

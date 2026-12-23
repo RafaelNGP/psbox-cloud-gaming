@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 namespace xc::ui {
 
@@ -27,6 +30,12 @@ Rect intersect(Rect a, Rect b) {
 }
 
 inline uint32_t lerp8(uint32_t a, uint32_t b, uint32_t t /*0..255*/) { return a + (((b - a) * t + 128) >> 8); }
+
+// Exact rounded division by 255 for v in [0, 65025] with zero integer division instruction.
+inline uint32_t div255(uint32_t v) {
+    const uint32_t t = v + 128u;
+    return (t + (t >> 8)) >> 8;
+}
 
 inline uint32_t clampCoverage(float v) {
     if (v <= 0) return 0;
@@ -63,29 +72,7 @@ struct CornerCoverageLut {
 static CornerCoverageLut s_cornerLut;
 static bool s_lutInit = [] { s_cornerLut.init(); return true; }();
 
-}  // namespace
-
-Rect Canvas::toBufRect(Rect r) const {
-    if (scaleDiv_ <= 1) return r;
-    const int x0 = floorDiv(r.x, scaleDiv_);
-    const int y0 = floorDiv(r.y, scaleDiv_);
-    int x1 = floorDiv(r.x + r.w, scaleDiv_);
-    int y1 = floorDiv(r.y + r.h, scaleDiv_);
-    if (r.w > 0 && x1 <= x0) x1 = x0 + 1;
-    if (r.h > 0 && y1 <= y0) y1 = y0 + 1;
-    return {x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0)};
-}
-
-void Canvas::setClip(Rect r) {
-    clip_ = intersect(r, {0, 0, w_, h_});
-    if (scaleDiv_ <= 1) {
-        bufClip_ = clip_;
-    } else {
-        bufClip_ = intersect(toBufRect(clip_), {0, 0, bufW_, bufH_});
-    }
-}
-
-inline void Canvas::blend(uint32_t& dst, Color src, uint32_t a) const {
+inline void blendPixelScalar(uint32_t& dst, Color src, uint32_t a) {
     if (a == 0) return;
     if (a >= 255) {
         dst = src | 0xFF000000u;
@@ -111,6 +98,75 @@ inline void Canvas::blend(uint32_t& dst, Color src, uint32_t a) const {
     uint32_t g = (((src >> 8) & 0xFFu) * a + ((d >> 8) & 0xFFu) * dstWeight) / outA;
     uint32_t b = (((src >> 16) & 0xFFu) * a + (((d >> 16) & 0xFFu) * dstWeight)) / outA;
     dst = (outA << 24) | ((b & 0xFFu) << 16) | ((g & 0xFFu) << 8) | (r & 0xFFu);
+}
+
+inline void blendSpanConstAlpha(uint32_t* __restrict__ row, int count, Color c, uint32_t a) {
+    if (count <= 0 || a == 0) return;
+    if (a >= 255) {
+        std::fill_n(row, count, c | 0xFF000000u);
+        return;
+    }
+    const uint32_t inv = 255u - a;
+    int i = 0;
+#if defined(__ARM_NEON)
+    const uint16x8_t vSr = vdupq_n_u16(static_cast<uint16_t>((c & 0xFFu) * a + 128u));
+    const uint16x8_t vSg = vdupq_n_u16(static_cast<uint16_t>(((c >> 8) & 0xFFu) * a + 128u));
+    const uint16x8_t vSb = vdupq_n_u16(static_cast<uint16_t>(((c >> 16) & 0xFFu) * a + 128u));
+    const uint8x8_t vInv = vdup_n_u8(static_cast<uint8_t>(inv));
+    const uint8x8_t vFullA = vdup_n_u8(255u);
+    for (; i + 8 <= count; i += 8) {
+        uint8_t* ptr = reinterpret_cast<uint8_t*>(row + i);
+        uint8x8x4_t d = vld4_u8(ptr);
+        if (vget_lane_u64(vreinterpret_u64_u8(d.val[3]), 0) == 0xFFFFFFFFFFFFFFFFull) {
+            uint8x8x4_t out;
+            out.val[0] = vshrn_n_u16(vmlal_u8(vSr, d.val[0], vInv), 8);
+            out.val[1] = vshrn_n_u16(vmlal_u8(vSg, d.val[1], vInv), 8);
+            out.val[2] = vshrn_n_u16(vmlal_u8(vSb, d.val[2], vInv), 8);
+            out.val[3] = vFullA;
+            vst4_u8(ptr, out);
+        } else {
+            for (int k = 0; k < 8; ++k) blendPixelScalar(row[i + k], c, a);
+        }
+    }
+#endif
+    const uint32_t s_rb = (c & 0x00FF00FFu) * a + 0x00800080u;
+    const uint32_t s_g = (c & 0x0000FF00u) * a + 0x00008000u;
+    for (; i < count; ++i) {
+        const uint32_t d = row[i];
+        if ((d >> 24) == 255u) {
+            const uint32_t rb = ((s_rb + (d & 0x00FF00FFu) * inv) >> 8) & 0x00FF00FFu;
+            const uint32_t g = ((s_g + (d & 0x0000FF00u) * inv) >> 8) & 0x0000FF00u;
+            row[i] = 0xFF000000u | rb | g;
+        } else {
+            blendPixelScalar(row[i], c, a);
+        }
+    }
+}
+
+}  // namespace
+
+Rect Canvas::toBufRect(Rect r) const {
+    if (scaleDiv_ <= 1) return r;
+    const int x0 = floorDiv(r.x, scaleDiv_);
+    const int y0 = floorDiv(r.y, scaleDiv_);
+    int x1 = floorDiv(r.x + r.w, scaleDiv_);
+    int y1 = floorDiv(r.y + r.h, scaleDiv_);
+    if (r.w > 0 && x1 <= x0) x1 = x0 + 1;
+    if (r.h > 0 && y1 <= y0) y1 = y0 + 1;
+    return {x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0)};
+}
+
+void Canvas::setClip(Rect r) {
+    clip_ = intersect(r, {0, 0, w_, h_});
+    if (scaleDiv_ <= 1) {
+        bufClip_ = clip_;
+    } else {
+        bufClip_ = intersect(toBufRect(clip_), {0, 0, bufW_, bufH_});
+    }
+}
+
+inline void Canvas::blend(uint32_t& dst, Color src, uint32_t a) const {
+    blendPixelScalar(dst, src, a);
 }
 
 void Canvas::clear(Color c) { std::fill(px_.begin(), px_.end(), c); }
@@ -160,35 +216,25 @@ void Canvas::fillRect(Rect r, Color c, int radius) {
     uint32_t a = alphaOf(c);
     if (b.w <= 0 || b.h <= 0 || a == 0) return;
     radius = std::min(radius, std::min(r.w, r.h) / 2);
-    uint32_t opaqueVal = c | 0xFF000000u;
+    const int bxEnd = b.x + b.w;
+    const int leftEnd = std::clamp(r.x + radius, b.x, bxEnd);
+    const int rightStart = std::clamp(r.x + r.w - radius, leftEnd, bxEnd);
     for (int y = b.y; y < b.y + b.h; ++y) {
         uint32_t* row = &px_[static_cast<size_t>(y) * bufW_];
         bool cornerRow = radius > 0 && (y < r.y + radius || y >= r.y + r.h - radius);
         if (!cornerRow) {
-            if (a >= 255) {
-                std::fill_n(&row[b.x], b.w, opaqueVal);
-            } else {
-                const uint32_t s_rb = (c & 0x00FF00FFu) * a + 0x00800080u;
-                const uint32_t s_g = (c & 0x0000FF00u) * a + 0x00008000u;
-                const uint32_t inv = 255 - a;
-                for (int x = b.x; x < b.x + b.w; ++x) {
-                    const uint32_t d = row[x];
-                    if ((d >> 24) == 255) {
-                        const uint32_t rb = ((s_rb + (d & 0x00FF00FFu) * inv) >> 8) & 0x00FF00FFu;
-                        const uint32_t g = ((s_g + (d & 0x0000FF00u) * inv) >> 8) & 0x0000FF00u;
-                        row[x] = 0xFF000000u | rb | g;
-                    } else {
-                        blend(row[x], c, a);
-                    }
-                }
-            }
+            blendSpanConstAlpha(&row[b.x], b.w, c, a);
         } else {
-            int leftEnd = std::min(b.x + b.w, r.x + radius);
-            int rightStart = std::max(b.x, r.x + r.w - radius);
-            for (int x = b.x; x < b.x + b.w; ++x) {
-                uint32_t cov = 255;
-                if (x < leftEnd || x >= rightStart) cov = cornerCoverage(r, radius, x, y);
-                blend(row[x], c, (a * cov + 127) / 255);
+            for (int x = b.x; x < leftEnd; ++x) {
+                const uint32_t cov = cornerCoverage(r, radius, x, y);
+                if (cov) blend(row[x], c, div255(a * cov));
+            }
+            if (rightStart > leftEnd) {
+                blendSpanConstAlpha(&row[leftEnd], rightStart - leftEnd, c, a);
+            }
+            for (int x = rightStart; x < bxEnd; ++x) {
+                const uint32_t cov = cornerCoverage(r, radius, x, y);
+                if (cov) blend(row[x], c, div255(a * cov));
             }
         }
     }
@@ -202,31 +248,69 @@ void Canvas::strokeRect(Rect r, Color c, int t, int radius) {
     }
     Rect b = intersect(r, bufClip_);
     uint32_t a = alphaOf(c);
-    if (b.w <= 0 || b.h <= 0 || a == 0) return;
+    if (b.w <= 0 || b.h <= 0 || a == 0 || t <= 0) return;
+
+    radius = std::min(radius, std::min(r.w, r.h) / 2);
+    if (radius <= 0) {
+        // Fast exact 4-bar path for unrounded borders (zero cornerCoverage / div255)
+        const int bxEnd = b.x + b.w;
+        const int byEnd = b.y + b.h;
+        const int topEnd = std::min(byEnd, r.y + t);
+        const int botStart = std::max(topEnd, std::max(b.y, r.y + r.h - t));
+        for (int y = b.y; y < topEnd; ++y) {
+            blendSpanConstAlpha(&px_[static_cast<size_t>(y) * bufW_ + b.x], b.w, c, a);
+        }
+        const int leftEnd = std::min(bxEnd, r.x + t);
+        const int rightStart = std::max(leftEnd, std::max(b.x, r.x + r.w - t));
+        for (int y = topEnd; y < botStart; ++y) {
+            uint32_t* row = &px_[static_cast<size_t>(y) * bufW_];
+            if (leftEnd > b.x) blendSpanConstAlpha(&row[b.x], leftEnd - b.x, c, a);
+            if (bxEnd > rightStart) blendSpanConstAlpha(&row[rightStart], bxEnd - rightStart, c, a);
+        }
+        for (int y = botStart; y < byEnd; ++y) {
+            blendSpanConstAlpha(&px_[static_cast<size_t>(y) * bufW_ + b.x], b.w, c, a);
+        }
+        return;
+    }
+
     Rect inner{r.x + t, r.y + t, r.w - 2 * t, r.h - 2 * t};
     int innerRadius = std::max(0, radius - t);
-
-    int holeX0 = inner.x + innerRadius;
-    int holeX1 = inner.x + inner.w - innerRadius;
-    int holeY0 = inner.y + innerRadius;
-    int holeY1 = inner.y + inner.h - innerRadius;
+    const int bxEnd = b.x + b.w;
+    const int topCornerEnd = r.y + radius;
+    const int botCornerStart = r.y + r.h - radius;
+    const int leftCornerEnd = std::clamp(r.x + radius, b.x, bxEnd);
+    const int rightCornerStart = std::clamp(r.x + r.w - radius, leftCornerEnd, bxEnd);
+    const int leftBarEnd = std::clamp(r.x + t, b.x, bxEnd);
+    const int rightBarStart = std::clamp(r.x + r.w - t, leftBarEnd, bxEnd);
 
     for (int y = b.y; y < b.y + b.h; ++y) {
         uint32_t* row = &px_[static_cast<size_t>(y) * bufW_];
-        bool inHoleY = (y >= holeY0 && y < holeY1 && holeX1 > holeX0);
-
-        for (int x = b.x; x < b.x + b.w; ++x) {
-            if (inHoleY && x == holeX0) {
-                x = holeX1 - 1;
-                continue;
-            }
-            uint32_t outer = radius == 0 ? 255 : cornerCoverage(r, radius, x, y);
-            uint32_t in = 0;
-            if (x >= inner.x && x < inner.x + inner.w && y >= inner.y && y < inner.y + inner.h)
-                in = innerRadius ? cornerCoverage(inner, innerRadius, x, y) : 255;
-            uint32_t cov = outer > in ? outer - in : 0;
-            if (cov) blend(row[x], c, (a * cov + 127) / 255);
+        if (y >= topCornerEnd && y < botCornerStart) {
+            // Pure vertical side bars (zero cornerCoverage!)
+            if (leftBarEnd > b.x) blendSpanConstAlpha(&row[b.x], leftBarEnd - b.x, c, a);
+            if (bxEnd > rightBarStart) blendSpanConstAlpha(&row[rightBarStart], bxEnd - rightBarStart, c, a);
+            continue;
         }
+        // Top/bottom corner band: left corner [b.x, leftCornerEnd), middle [leftCornerEnd, rightCornerStart), right corner [rightCornerStart, bxEnd)
+        auto drawCornerSpan = [&](int xStart, int xEnd) {
+            for (int x = xStart; x < xEnd; ++x) {
+                const uint32_t outer = cornerCoverage(r, radius, x, y);
+                uint32_t in = 0;
+                if (x >= inner.x && x < inner.x + inner.w && y >= inner.y && y < inner.y + inner.h)
+                    in = innerRadius ? cornerCoverage(inner, innerRadius, x, y) : 255u;
+                const uint32_t cov = outer > in ? outer - in : 0u;
+                if (cov) blend(row[x], c, div255(a * cov));
+            }
+        };
+        if (leftCornerEnd > b.x) drawCornerSpan(b.x, leftCornerEnd);
+        if (rightCornerStart > leftCornerEnd) {
+            // Inside horizontal middle span: outer == 255 always; in == 255 iff y inside [inner.y, inner.y + inner.h)
+            const bool inInnerY = (y >= inner.y && y < inner.y + inner.h && inner.w > 0);
+            if (!inInnerY) {
+                blendSpanConstAlpha(&row[leftCornerEnd], rightCornerStart - leftCornerEnd, c, a);
+            }
+        }
+        if (bxEnd > rightCornerStart) drawCornerSpan(rightCornerStart, bxEnd);
     }
 }
 
@@ -241,19 +325,7 @@ void Canvas::gradientV(Rect r, Color top, Color bottom) {
         uint32_t a = alphaOf(c);
         if (a == 0) continue;
         uint32_t* row = &px_[static_cast<size_t>(y) * bufW_];
-        if (a >= 255) {
-            std::fill_n(&row[b.x], b.w, c | 0xFF000000u);
-        } else {
-            uint32_t s_rb = (c & 0x00FF00FFu) * a + 0x00800080u;
-            uint32_t s_g  = (c & 0x0000FF00u) * a + 0x00008000u;
-            uint32_t inv  = 255 - a;
-            for (int x = b.x; x < b.x + b.w; ++x) {
-                uint32_t d = row[x];
-                uint32_t rb = ((s_rb + (d & 0x00FF00FFu) * inv) >> 8) & 0x00FF00FFu;
-                uint32_t g  = ((s_g  + (d & 0x0000FF00u) * inv) >> 8) & 0x0000FF00u;
-                row[x] = 0xFF000000u | rb | g;
-            }
-        }
+        blendSpanConstAlpha(&row[b.x], b.w, c, a);
     }
 }
 
@@ -304,6 +376,8 @@ void Canvas::gradientH(Rect r, Color left, Color right) {
 }
 
 void Canvas::fillCircle(float cx, float cy, float radius, Color c) {
+    uint32_t a = alphaOf(c);
+    if (a == 0 || radius <= 0.0f) return;
     if (scaleDiv_ > 1) {
         const float inv = 1.0f / static_cast<float>(scaleDiv_);
         cx *= inv;
@@ -313,16 +387,63 @@ void Canvas::fillCircle(float cx, float cy, float radius, Color c) {
     Rect r{static_cast<int>(cx - radius - 1), static_cast<int>(cy - radius - 1), static_cast<int>(radius * 2 + 3),
            static_cast<int>(radius * 2 + 3)};
     Rect b = intersect(r, bufClip_);
-    uint32_t a = alphaOf(c);
-    for (int y = b.y; y < b.y + b.h; ++y)
-        for (int x = b.x; x < b.x + b.w; ++x) {
-            float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
-            uint32_t cov = clampCoverage(radius + 0.5f - std::sqrt(dx * dx + dy * dy));
-            if (cov) blend(px_[static_cast<size_t>(y) * bufW_ + x], c, (a * cov + 127) / 255);
+    if (b.w <= 0 || b.h <= 0) return;
+
+    const float rOut = radius + 0.5f;
+    const float rOut2 = rOut * rOut;
+    const float rIn = std::max(0.0f, radius - 0.5f);
+    const float rIn2 = rIn * rIn;
+    const int bxEnd = b.x + b.w;
+
+    for (int y = b.y; y < b.y + b.h; ++y) {
+        const float dy = y + 0.5f - cy;
+        const float dy2 = dy * dy;
+        if (dy2 >= rOut2) continue;
+
+        const float dxOut = std::sqrt(rOut2 - dy2);
+        const int rowX0 = std::max(b.x, static_cast<int>(std::floor(cx - dxOut - 0.5f)));
+        const int rowX1 = std::min(bxEnd, static_cast<int>(std::ceil(cx + dxOut - 0.5f)) + 1);
+        if (rowX0 >= rowX1) continue;
+
+        uint32_t* row = &px_[static_cast<size_t>(y) * bufW_];
+        if (rIn > 0.0f && dy2 < rIn2) {
+            const float dxIn = std::sqrt(rIn2 - dy2) - 1e-4f;
+            if (dxIn > 0.0f) {
+                const int inX0 = std::clamp(static_cast<int>(std::ceil(cx - dxIn - 0.5f)), rowX0, rowX1);
+                const int inX1 = std::clamp(static_cast<int>(std::floor(cx + dxIn - 0.5f)) + 1, inX0, rowX1);
+                for (int x = rowX0; x < inX0; ++x) {
+                    const float dx = x + 0.5f - cx;
+                    const float d2 = dx * dx + dy2;
+                    if (d2 >= rOut2) continue;
+                    const uint32_t cov = clampCoverage(rOut - std::sqrt(d2));
+                    if (cov) blend(row[x], c, div255(a * cov));
+                }
+                if (inX1 > inX0) {
+                    blendSpanConstAlpha(&row[inX0], inX1 - inX0, c, a);
+                }
+                for (int x = inX1; x < rowX1; ++x) {
+                    const float dx = x + 0.5f - cx;
+                    const float d2 = dx * dx + dy2;
+                    if (d2 >= rOut2) continue;
+                    const uint32_t cov = clampCoverage(rOut - std::sqrt(d2));
+                    if (cov) blend(row[x], c, div255(a * cov));
+                }
+                continue;
+            }
         }
+        for (int x = rowX0; x < rowX1; ++x) {
+            const float dx = x + 0.5f - cx;
+            const float d2 = dx * dx + dy2;
+            if (d2 >= rOut2) continue;
+            const uint32_t cov = clampCoverage(rOut - std::sqrt(d2));
+            if (cov) blend(row[x], c, div255(a * cov));
+        }
+    }
 }
 
 void Canvas::strokeCircle(float cx, float cy, float radius, float thickness, Color c) {
+    uint32_t a = alphaOf(c);
+    if (a == 0 || thickness <= 0.0f) return;
     if (scaleDiv_ > 1) {
         const float inv = 1.0f / static_cast<float>(scaleDiv_);
         cx *= inv;
@@ -330,19 +451,54 @@ void Canvas::strokeCircle(float cx, float cy, float radius, float thickness, Col
         radius *= inv;
         thickness = std::max(1.0f, thickness * inv);
     }
-    float outer = radius + thickness / 2, inner = radius - thickness / 2;
+    const float outer = radius + thickness * 0.5f;
+    const float inner = radius - thickness * 0.5f;
     Rect r{static_cast<int>(cx - outer - 1), static_cast<int>(cy - outer - 1), static_cast<int>(outer * 2 + 3),
            static_cast<int>(outer * 2 + 3)};
     Rect b = intersect(r, bufClip_);
-    uint32_t a = alphaOf(c);
-    for (int y = b.y; y < b.y + b.h; ++y)
-        for (int x = b.x; x < b.x + b.w; ++x) {
-            float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
-            float d = std::sqrt(dx * dx + dy * dy);
-            uint32_t cov = std::min(clampCoverage(outer + 0.5f - d), clampCoverage(d - inner + 0.5f));
-            if (!cov) continue;
-            blend(px_[static_cast<size_t>(y) * bufW_ + x], c, (a * cov + 127) / 255);
+    if (b.w <= 0 || b.h <= 0) return;
+
+    const float rOut = outer + 0.5f;
+    const float rOut2 = rOut * rOut;
+    const float rHole = std::max(0.0f, inner - 0.5f);
+    const float rHole2 = rHole * rHole;
+    const int bxEnd = b.x + b.w;
+
+    for (int y = b.y; y < b.y + b.h; ++y) {
+        const float dy = y + 0.5f - cy;
+        const float dy2 = dy * dy;
+        if (dy2 >= rOut2) continue;
+        const float dxOut = std::sqrt(rOut2 - dy2);
+        const int rowX0 = std::max(b.x, static_cast<int>(std::floor(cx - dxOut - 0.5f)));
+        const int rowX1 = std::min(bxEnd, static_cast<int>(std::ceil(cx + dxOut - 0.5f)) + 1);
+        if (rowX0 >= rowX1) continue;
+
+        int holeX0 = rowX1, holeX1 = rowX1;
+        if (rHole > 0.0f && dy2 < rHole2) {
+            const float dxHole = std::sqrt(rHole2 - dy2) - 1e-4f;
+            if (dxHole > 0.0f) {
+                holeX0 = std::clamp(static_cast<int>(std::ceil(cx - dxHole - 0.5f)), rowX0, rowX1);
+                holeX1 = std::clamp(static_cast<int>(std::floor(cx + dxHole - 0.5f)) + 1, holeX0, rowX1);
+            }
         }
+        uint32_t* row = &px_[static_cast<size_t>(y) * bufW_];
+        auto drawSpan = [&](int xStart, int xEnd) {
+            for (int x = xStart; x < xEnd; ++x) {
+                const float dx = x + 0.5f - cx;
+                const float d2 = dx * dx + dy2;
+                if (d2 >= rOut2 || (rHole > 0.0f && d2 <= rHole2)) continue;
+                const float d = std::sqrt(d2);
+                const uint32_t cov = std::min(clampCoverage(rOut - d), clampCoverage(d - inner + 0.5f));
+                if (cov) blend(row[x], c, div255(a * cov));
+            }
+        };
+        if (holeX1 > holeX0) {
+            drawSpan(rowX0, holeX0);
+            drawSpan(holeX1, rowX1);
+        } else {
+            drawSpan(rowX0, rowX1);
+        }
+    }
 }
 
 void Canvas::strokeArc(float cx, float cy, float radius, float thickness, float start, float sweep, Color c, bool fadeTail) {
@@ -350,6 +506,8 @@ void Canvas::strokeArc(float cx, float cy, float radius, float thickness, float 
         strokeCircle(cx, cy, radius, thickness, c);
         return;
     }
+    uint32_t a = alphaOf(c);
+    if (a == 0 || thickness <= 0.0f) return;
     if (scaleDiv_ > 1) {
         const float inv = 1.0f / static_cast<float>(scaleDiv_);
         cx *= inv;
@@ -357,34 +515,49 @@ void Canvas::strokeArc(float cx, float cy, float radius, float thickness, float 
         radius *= inv;
         thickness = std::max(1.0f, thickness * inv);
     }
-    float outer = radius + thickness / 2, inner = radius - thickness / 2;
+    const float outer = radius + thickness * 0.5f;
+    const float inner = radius - thickness * 0.5f;
     Rect r{static_cast<int>(cx - outer - 1), static_cast<int>(cy - outer - 1), static_cast<int>(outer * 2 + 3),
            static_cast<int>(outer * 2 + 3)};
     Rect b = intersect(r, bufClip_);
-    uint32_t a = alphaOf(c);
+    if (b.w <= 0 || b.h <= 0) return;
+
+    const float rOut = outer + 0.5f;
+    const float rOut2 = rOut * rOut;
+    const float rHole = std::max(0.0f, inner - 0.5f);
+    const float rHole2 = rHole * rHole;
     start = std::fmod(start, 2 * kPi);
     if (start < 0) start += 2 * kPi;
-    for (int y = b.y; y < b.y + b.h; ++y)
+    for (int y = b.y; y < b.y + b.h; ++y) {
+        const float dy = y + 0.5f - cy;
+        const float dy2 = dy * dy;
+        if (dy2 >= rOut2) continue;
+        uint32_t* row = &px_[static_cast<size_t>(y) * bufW_];
         for (int x = b.x; x < b.x + b.w; ++x) {
-            float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
-            float d = std::sqrt(dx * dx + dy * dy);
-            uint32_t cov = std::min(clampCoverage(outer + 0.5f - d), clampCoverage(d - inner + 0.5f));
+            const float dx = x + 0.5f - cx;
+            const float d2 = dx * dx + dy2;
+            if (d2 >= rOut2 || (rHole > 0.0f && d2 <= rHole2)) continue;
+            const float d = std::sqrt(d2);
+            const uint32_t cov = std::min(clampCoverage(rOut - d), clampCoverage(d - inner + 0.5f));
             if (!cov) continue;
             float ang = std::atan2(dy, dx);
             if (ang < 0) ang += 2 * kPi;
             float rel = ang - start;
             if (rel < 0) rel += 2 * kPi;
             if (rel > sweep) continue;
-            uint32_t blendAlpha = (a * cov + 127) / 255;
+            uint32_t blendAlpha = div255(a * cov);
             if (fadeTail && sweep > 0.001f) {
                 uint32_t fade = static_cast<uint32_t>(255 * (0.25f + 0.75f * rel / sweep));
-                blendAlpha = (blendAlpha * fade) / 255;
+                blendAlpha = div255(blendAlpha * fade);
             }
-            blend(px_[static_cast<size_t>(y) * bufW_ + x], c, blendAlpha);
+            blend(row[x], c, blendAlpha);
         }
+    }
 }
 
 void Canvas::line(float x0, float y0, float x1, float y1, float thickness, Color c) {
+    uint32_t a = alphaOf(c);
+    if (a == 0 || thickness <= 0.0f) return;
     if (scaleDiv_ > 1) {
         const float inv = 1.0f / static_cast<float>(scaleDiv_);
         x0 *= inv;
@@ -393,20 +566,51 @@ void Canvas::line(float x0, float y0, float x1, float y1, float thickness, Color
         y1 *= inv;
         thickness = std::max(1.0f, thickness * inv);
     }
-    float half = thickness / 2;
+    const float half = thickness * 0.5f;
     Rect r{static_cast<int>(std::min(x0, x1) - half - 1), static_cast<int>(std::min(y0, y1) - half - 1),
            static_cast<int>(std::fabs(x1 - x0) + thickness + 3), static_cast<int>(std::fabs(y1 - y0) + thickness + 3)};
     Rect b = intersect(r, bufClip_);
-    float vx = x1 - x0, vy = y1 - y0, len2 = vx * vx + vy * vy;
-    uint32_t a = alphaOf(c);
-    for (int y = b.y; y < b.y + b.h; ++y)
-        for (int x = b.x; x < b.x + b.w; ++x) {
-            float px = x + 0.5f - x0, py = y + 0.5f - y0;
-            float t = len2 > 0 ? std::clamp((px * vx + py * vy) / len2, 0.0f, 1.0f) : 0;
-            float dx = px - t * vx, dy = py - t * vy;
-            uint32_t cov = clampCoverage(half + 0.5f - std::sqrt(dx * dx + dy * dy));
-            if (cov) blend(px_[static_cast<size_t>(y) * bufW_ + x], c, (a * cov + 127) / 255);
+    if (b.w <= 0 || b.h <= 0) return;
+
+    const float vx = x1 - x0, vy = y1 - y0;
+    const float len2 = vx * vx + vy * vy;
+    const float rOut = half + 0.5f;
+    const float rOut2 = rOut * rOut;
+    const float rIn = std::max(0.0f, half - 0.5f);
+    const float rIn2 = rIn * rIn;
+    const float invLen2 = len2 > 1e-6f ? (1.0f / len2) : 0.0f;
+    const bool useSpan = std::fabs(vy) > 1e-4f && len2 > 1e-6f;
+    const float slopeX = useSpan ? (vx / vy) : 0.0f;
+    const float spanPad = useSpan ? (rOut * (std::sqrt(len2) / std::fabs(vy)) + 1.0f) : 0.0f;
+    const int bxEnd = b.x + b.w;
+
+    for (int y = b.y; y < b.y + b.h; ++y) {
+        const float py = y + 0.5f - y0;
+        int rowX0 = b.x;
+        int rowX1 = bxEnd;
+        if (useSpan) {
+            const float xLine = x0 + py * slopeX;
+            rowX0 = std::max(b.x, static_cast<int>(std::floor(xLine - spanPad - 0.5f)));
+            rowX1 = std::min(bxEnd, static_cast<int>(std::ceil(xLine + spanPad - 0.5f)) + 1);
+            if (rowX0 >= rowX1) continue;
         }
+        uint32_t* row = &px_[static_cast<size_t>(y) * bufW_];
+        const float pyVy = py * vy;
+        for (int x = rowX0; x < rowX1; ++x) {
+            const float px = x + 0.5f - x0;
+            const float t = invLen2 > 0.0f ? std::clamp((px * vx + pyVy) * invLen2, 0.0f, 1.0f) : 0.0f;
+            const float dx = px - t * vx;
+            const float dy = py - t * vy;
+            const float d2 = dx * dx + dy * dy;
+            if (d2 >= rOut2) continue;
+            if (rIn > 0.0f && d2 <= rIn2) {
+                blend(row[x], c, a);
+            } else {
+                const uint32_t cov = clampCoverage(rOut - std::sqrt(d2));
+                if (cov) blend(row[x], c, div255(a * cov));
+            }
+        }
+    }
 }
 
 void Canvas::drawImage(const Image& img, int x, int y, uint8_t opacity, int radius) {
@@ -418,26 +622,75 @@ void Canvas::drawImage(const Image& img, int x, int y, uint8_t opacity, int radi
         bool circle = radius < 0;
         if (circle) radius = std::min(img.w, img.h) / 2;
         radius = std::min(radius, std::min(img.w, img.h) / 2);
+        const int bxEnd = b.x + b.w;
+        const int leftEnd = std::clamp(x + radius, b.x, bxEnd);
+        const int rightStart = std::clamp(x + img.w - radius, leftEnd, bxEnd);
         for (int yy = b.y; yy < b.y + b.h; ++yy) {
-            uint32_t* row = &px_[static_cast<size_t>(yy) * bufW_];
-            const uint32_t* src = &img.px[static_cast<size_t>(yy - y) * img.w];
+            uint32_t* __restrict__ row = &px_[static_cast<size_t>(yy) * bufW_];
+            const uint32_t* __restrict__ src = &img.px[static_cast<size_t>(yy - y) * img.w];
             bool cornerRow = radius > 0 && (circle || yy < y + radius || yy >= y + img.h - radius);
             if (!cornerRow && img.opaque) {
                 if (opacity >= 255) {
                     std::memcpy(&row[b.x], &src[b.x - x], static_cast<size_t>(b.w) * sizeof(uint32_t));
                 } else {
-                    for (int xx = b.x; xx < b.x + b.w; ++xx) {
-                        blend(row[xx], src[xx - x], opacity);
+                    const uint32_t inv = 255u - opacity;
+                    for (int xx = b.x; xx < bxEnd; ++xx) {
+                        const uint32_t s = src[xx - x];
+                        const uint32_t d = row[xx];
+                        if ((d >> 24) == 255u) {
+                            const uint32_t rb = (((s & 0x00FF00FFu) * opacity + (d & 0x00FF00FFu) * inv + 0x00800080u) >> 8) & 0x00FF00FFu;
+                            const uint32_t g = (((s & 0x0000FF00u) * opacity + (d & 0x0000FF00u) * inv + 0x00008000u) >> 8) & 0x0000FF00u;
+                            row[xx] = 0xFF000000u | rb | g;
+                        } else {
+                            blend(row[xx], s, opacity);
+                        }
                     }
                 }
                 continue;
             }
-            for (int xx = b.x; xx < b.x + b.w; ++xx) {
+            if (!cornerRow && opacity >= 255) {
+                // Fast unrounded non-opaque full-opacity blit (zero div255; skips alpha==0, direct store alpha==255)
+                for (int xx = b.x; xx < bxEnd; ++xx) {
+                    const uint32_t s = src[xx - x];
+                    const uint32_t a = s >> 24;
+                    if (a == 255u) {
+                        row[xx] = s;
+                    } else if (a > 0u) {
+                        const uint32_t d = row[xx];
+                        if ((d >> 24) == 255u) {
+                            const uint32_t inv = 255u - a;
+                            const uint32_t rb = (((s & 0x00FF00FFu) * a + (d & 0x00FF00FFu) * inv + 0x00800080u) >> 8) & 0x00FF00FFu;
+                            const uint32_t g = (((s & 0x0000FF00u) * a + (d & 0x0000FF00u) * inv + 0x00008000u) >> 8) & 0x0000FF00u;
+                            row[xx] = 0xFF000000u | rb | g;
+                        } else {
+                            blend(row[xx], s, a);
+                        }
+                    }
+                }
+                continue;
+            }
+            if (cornerRow && !circle && img.opaque && opacity >= 255) {
+                // Rounded opaque image: AA only the 2 corner spans, memcpy the middle span!
+                for (int xx = b.x; xx < leftEnd; ++xx) {
+                    const uint32_t cov = cornerCoverage(r, radius, xx, yy);
+                    if (cov) blend(row[xx], src[xx - x], cov);
+                }
+                if (rightStart > leftEnd) {
+                    std::memcpy(&row[leftEnd], &src[leftEnd - x], static_cast<size_t>(rightStart - leftEnd) * sizeof(uint32_t));
+                }
+                for (int xx = rightStart; xx < bxEnd; ++xx) {
+                    const uint32_t cov = cornerCoverage(r, radius, xx, yy);
+                    if (cov) blend(row[xx], src[xx - x], cov);
+                }
+                continue;
+            }
+            for (int xx = b.x; xx < bxEnd; ++xx) {
                 uint32_t s = src[xx - x];
-                uint32_t a = (alphaOf(s) * opacity + 127) / 255;
+                uint32_t a = img.opaque ? opacity : (opacity >= 255 ? alphaOf(s) : div255(alphaOf(s) * opacity));
+                if (a == 0u) continue;
                 if (cornerRow && (circle || xx < x + radius || xx >= x + img.w - radius))
-                    a = a * cornerCoverage(r, radius, xx, yy) / 255;
-                blend(row[xx], s, a);
+                    a = div255(a * cornerCoverage(r, radius, xx, yy));
+                if (a) blend(row[xx], s, a);
             }
         }
         return;
@@ -476,9 +729,9 @@ void Canvas::drawImage(const Image& img, int x, int y, uint8_t opacity, int radi
                 row[xx] = pxSample | 0xFF000000u;
                 continue;
             }
-            uint32_t a = img.opaque ? opacity : (alphaOf(pxSample) * opacity + 127) / 255;
+            uint32_t a = img.opaque ? opacity : div255(alphaOf(pxSample) * opacity);
             if (cornerRow && (circle || xx < r.x + bradius || xx >= r.x + r.w - bradius))
-                a = a * cornerCoverage(r, bradius, xx, yy) / 255;
+                a = div255(a * cornerCoverage(r, bradius, xx, yy));
             blend(row[xx], pxSample, a);
         }
     }
@@ -490,12 +743,40 @@ void Canvas::drawMask(const uint8_t* mask, int mw, int mh, int stride, int x, in
     if (a == 0) return;
     if (scaleDiv_ <= 1) {
         Rect b = intersect({x, y, mw, mh}, bufClip_);
-        for (int yy = b.y; yy < b.y + b.h; ++yy) {
-            uint32_t* row = &px_[static_cast<size_t>(yy) * bufW_];
-            const uint8_t* m = mask + static_cast<size_t>(yy - y) * stride;
-            for (int xx = b.x; xx < b.x + b.w; ++xx) {
-                uint32_t cov = m[xx - x];
-                if (cov) blend(row[xx], c, (a * cov + 127) / 255);
+        if (b.w <= 0 || b.h <= 0) return;
+        const uint32_t srcRb = c & 0x00FF00FFu;
+        const uint32_t srcG = c & 0x0000FF00u;
+        const uint32_t opaqueC = c | 0xFF000000u;
+        if (a >= 255u) {
+            for (int yy = b.y; yy < b.y + b.h; ++yy) {
+                uint32_t* __restrict__ row = &px_[static_cast<size_t>(yy) * bufW_];
+                const uint8_t* __restrict__ m = mask + static_cast<size_t>(yy - y) * stride;
+                for (int xx = b.x; xx < b.x + b.w; ++xx) {
+                    const uint32_t cov = m[xx - x];
+                    if (cov == 0u) continue;
+                    if (cov == 255u) {
+                        row[xx] = opaqueC;
+                    } else {
+                        const uint32_t d = row[xx];
+                        if ((d >> 24) == 255u) {
+                            const uint32_t inv = 255u - cov;
+                            const uint32_t rb = ((srcRb * cov + (d & 0x00FF00FFu) * inv + 0x00800080u) >> 8) & 0x00FF00FFu;
+                            const uint32_t g = ((srcG * cov + (d & 0x0000FF00u) * inv + 0x00008000u) >> 8) & 0x0000FF00u;
+                            row[xx] = 0xFF000000u | rb | g;
+                        } else {
+                            blend(row[xx], c, cov);
+                        }
+                    }
+                }
+            }
+        } else {
+            for (int yy = b.y; yy < b.y + b.h; ++yy) {
+                uint32_t* __restrict__ row = &px_[static_cast<size_t>(yy) * bufW_];
+                const uint8_t* __restrict__ m = mask + static_cast<size_t>(yy - y) * stride;
+                for (int xx = b.x; xx < b.x + b.w; ++xx) {
+                    const uint32_t cov = m[xx - x];
+                    if (cov) blend(row[xx], c, div255(a * cov));
+                }
             }
         }
         return;
@@ -505,6 +786,31 @@ void Canvas::drawMask(const uint8_t* mask, int mw, int mh, int stride, int x, in
     Rect b = intersect(r, bufClip_);
     if (b.w <= 0 || b.h <= 0) return;
     const int s = scaleDiv_;
+    if (s == 2) {
+        for (int yy = b.y; yy < b.y + b.h; ++yy) {
+            uint32_t* row = &px_[static_cast<size_t>(yy) * bufW_];
+            const int sy0 = (yy - r.y) << 1;
+            if (sy0 < 0 || sy0 >= mh) continue;
+            const uint8_t* m0 = mask + static_cast<size_t>(sy0) * stride;
+            const uint8_t* m1 = (sy0 + 1 < mh) ? (m0 + stride) : nullptr;
+            for (int xx = b.x; xx < b.x + b.w; ++xx) {
+                const int sx0 = (xx - r.x) << 1;
+                if (sx0 < 0 || sx0 >= mw) continue;
+                uint32_t cov;
+                if (m1 && sx0 + 1 < mw) {
+                    cov = (static_cast<uint32_t>(m0[sx0]) + m0[sx0 + 1] + m1[sx0] + m1[sx0 + 1] + 2u) >> 2;
+                } else if (sx0 + 1 < mw) {
+                    cov = (static_cast<uint32_t>(m0[sx0]) + m0[sx0 + 1] + 1u) >> 1;
+                } else if (m1) {
+                    cov = (static_cast<uint32_t>(m0[sx0]) + m1[sx0] + 1u) >> 1;
+                } else {
+                    cov = m0[sx0];
+                }
+                if (cov) blend(row[xx], c, div255(a * cov));
+            }
+        }
+        return;
+    }
     for (int yy = b.y; yy < b.y + b.h; ++yy) {
         uint32_t* row = &px_[static_cast<size_t>(yy) * bufW_];
         const int sy0 = (yy - r.y) * s;
@@ -524,7 +830,7 @@ void Canvas::drawMask(const uint8_t* mask, int mw, int mh, int stride, int x, in
                 }
             }
             uint32_t cov = cnt ? (sum + cnt / 2) / cnt : 0;
-            if (cov) blend(row[xx], c, (a * cov + 127) / 255);
+            if (cov) blend(row[xx], c, div255(a * cov));
         }
     }
 }

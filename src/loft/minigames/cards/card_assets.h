@@ -20,6 +20,9 @@ std::shared_ptr<const ui::Image> getCardAsset(const std::string& relPath);
 // Loads & cover-resizes an asset from assets/loft/cards/<relPath> to w x h (cached across frames).
 std::shared_ptr<const ui::Image> getCardAssetScaled(const std::string& relPath, int w, int h);
 
+// Releases all cached raw & scaled card/table images (called before entering cloud streaming).
+void releaseCardAssetCaches();
+
 // Blits an RGBA sprite from assets/loft/cards/<relPath> scaled cleanly into dstRect with alpha.
 bool drawCardSpriteFit(ui::Canvas& canvas,
                        const std::string& relPath,

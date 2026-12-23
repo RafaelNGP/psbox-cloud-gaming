@@ -16,6 +16,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <ctime>
 #include <deque>
 #include <limits>
@@ -1438,6 +1439,20 @@ ui::Rect dailyWheelModalRect(int cw, int ch) {
     const int w = std::min(1260, cw - 80);
     const int h = std::min(770, ch - 168);
     return {(cw - w) / 2, (ch - h) / 2, w, h};
+}
+
+struct DailyWheelBackdropCache {
+    bool valid = false;
+    int bw = 0;
+    int bh = 0;
+    bool compact43 = false;
+    bool roomLightOn = false;
+    std::vector<uint32_t> px;
+};
+
+DailyWheelBackdropCache& dailyWheelBackdropCache() {
+    static DailyWheelBackdropCache s;
+    return s;
 }
 
 struct DailyWheelLayout {
@@ -2981,6 +2996,7 @@ void LoftScreen::setMode(Mode m) {
             }
         }
     } else if (m == Mode::DailyWheel) {
+        dailyWheelBackdropCache().valid = false;
         dailySpinErrorMsg_.clear();
         const bool canSpinNow = onlineAccount_ && !waitingForAccount_ && dailySpinState_.canSpin;
         const bool hasRewardBooster = !canSpinNow && dailySpinState_.lastReward.valid &&
@@ -2999,6 +3015,7 @@ void LoftScreen::setMode(Mode m) {
     }
 
     if (mode_ == Mode::DailyWheel && m != Mode::DailyWheel) {
+        dailyWheelBackdropCache().valid = false;
         flushPendingDailySpinSnapshot();
         if (dailySpinPhase_ == DailySpinPhase::Spinning) {
             dailyWheelAngleRad_ = dailyWheelTargetAngleRad_;
@@ -9063,7 +9080,23 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
         return;
     }
 
-    if (loftGuestMap_) {
+    bool dailyWheelScrimApplied = false;
+    const bool useDailyWheelBgCache = (mode_ == Mode::DailyWheel && !loftGuestMap_ && !dualScreen_);
+    if (useDailyWheelBgCache) {
+        auto& bg = dailyWheelBackdropCache();
+        const int bw = canvas.bufferWidth();
+        const int bh = canvas.bufferHeight();
+        const bool roomLight = map_.wallet().roomLightOn;
+        if (bg.valid && bg.bw == bw && bg.bh == bh && bg.compact43 == compact43_ &&
+            bg.roomLightOn == roomLight && bg.px.size() == static_cast<size_t>(bw) * static_cast<size_t>(bh)) {
+            std::memcpy(canvas.data(), bg.px.data(), bg.px.size() * sizeof(uint32_t));
+            dailyWheelScrimApplied = true;
+        }
+    }
+
+    if (dailyWheelScrimApplied) {
+        // Dimmed Loft backdrop already copied from cache for DailyWheel
+    } else if (loftGuestMap_) {
         renderGuestRoom(canvas, nowSec);
     } else {
         const bool inventoryOpen = mode_ == Mode::Inventory;
@@ -9109,6 +9142,21 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
         pokerObjects_.setChipBubbleRect(bubbleRect);
         if (compact43_) {
             canvas.resetClip();
+        }
+        if (useDailyWheelBgCache && !dailyWheelScrimApplied) {
+            const int cw = canvas.width();
+            const int ch = canvas.height();
+            canvas.fillRect({0, 0, cw, ch}, ui::rgba(6, 10, 20, 182));
+            canvas.gradientV({0, 0, cw, 116}, ui::rgba(5, 9, 20, 224), ui::rgba(5, 9, 20, 0));
+            auto& bg = dailyWheelBackdropCache();
+            bg.bw = canvas.bufferWidth();
+            bg.bh = canvas.bufferHeight();
+            bg.compact43 = compact43_;
+            bg.roomLightOn = map_.wallet().roomLightOn;
+            const size_t nPx = static_cast<size_t>(bg.bw) * static_cast<size_t>(bg.bh);
+            bg.px.assign(canvas.data(), canvas.data() + nPx);
+            bg.valid = true;
+            dailyWheelScrimApplied = true;
         }
     }
 
@@ -9178,7 +9226,7 @@ void LoftScreen::render(ui::Canvas& canvas, uint64_t nowMs) {
                 renderFeedbackModal(canvas, nowSec);
                 break;
             case Mode::DailyWheel:
-                renderDailyWheelModal(canvas, nowMs, nowSec);
+                renderDailyWheelModal(canvas, nowMs, nowSec, dailyWheelScrimApplied);
                 break;
         }
 
@@ -11996,8 +12044,13 @@ struct DailyWheelArtCache {
     ui::Image rareCardBanner{};
 };
 
-const DailyWheelArtCache& dailyWheelArt() {
+DailyWheelArtCache& dailyWheelArtCache() {
     static DailyWheelArtCache cache;
+    return cache;
+}
+
+const DailyWheelArtCache& dailyWheelArt() {
+    auto& cache = dailyWheelArtCache();
     if (!cache.loaded) {
         cache.loaded = true;
         auto loadResized = [](const char* rel, ui::Image& dst, int targetW = 0, int targetH = 0) {
@@ -12110,6 +12163,102 @@ ui::Image buildDailyWheelImage(int radius, float wheelAngleRad, int highlightSli
     return img;
 }
 
+struct DailyWheelBaseCache {
+    int radius = 0;
+    int highlightSlice = -2;
+    ui::Image img;
+};
+
+DailyWheelBaseCache& dailyWheelBaseCache() {
+    static DailyWheelBaseCache s;
+    return s;
+}
+
+const ui::Image& getCachedDailyWheelBase(int radius, int highlightSlice) {
+    auto& c = dailyWheelBaseCache();
+    if (c.radius != radius || c.highlightSlice != highlightSlice || c.img.px.empty()) {
+        c.img = buildDailyWheelImage(radius, 0.0f, highlightSlice);
+        c.radius = radius;
+        c.highlightSlice = highlightSlice;
+    }
+    return c.img;
+}
+
+void blitRotatedDailyWheel(ui::Canvas& canvas, const ui::Image& wheel, int cx, int cy, float angleRad) {
+    if (wheel.w <= 0 || wheel.h <= 0 || wheel.px.empty()) return;
+    constexpr float kTwoPi = 6.28318530718f;
+    float normAng = std::fmod(angleRad, kTwoPi);
+    if (normAng < 0.0f) normAng += kTwoPi;
+    if (normAng < 1e-4f || kTwoPi - normAng < 1e-4f) {
+        canvas.drawImage(wheel, cx - wheel.w / 2, cy - wheel.h / 2);
+        return;
+    }
+
+    const int s = canvas.scaleDiv();
+    const float invS = 1.0f / static_cast<float>(s);
+    const int bufW = canvas.bufferWidth();
+    const int bufH = canvas.bufferHeight();
+    const ui::Rect clip = canvas.clip();
+    const int clipX0 = std::max(0, clip.x / s);
+    const int clipY0 = std::max(0, clip.y / s);
+    const int clipX1 = std::min(bufW, (clip.x + clip.w + s - 1) / s);
+    const int clipY1 = std::min(bufH, (clip.y + clip.h + s - 1) / s);
+
+    const float bcx = static_cast<float>(cx) * invS;
+    const float bcy = static_cast<float>(cy) * invS;
+    const float bRad = static_cast<float>(wheel.w) * 0.5f * invS + 1.0f;
+    const float bRad2 = bRad * bRad;
+
+    const int y0 = std::max(clipY0, static_cast<int>(std::floor(bcy - bRad)));
+    const int y1 = std::min(clipY1, static_cast<int>(std::ceil(bcy + bRad)) + 1);
+    if (y0 >= y1 || clipX0 >= clipX1) return;
+
+    const float cosA = std::cos(angleRad) * static_cast<float>(s);
+    const float sinA = std::sin(angleRad) * static_cast<float>(s);
+    const float wheelCx = static_cast<float>(wheel.w) * 0.5f;
+    const float wheelCy = static_cast<float>(wheel.h) * 0.5f;
+    const int32_t duFix = static_cast<int32_t>(std::lround(cosA * 65536.0f));
+    const int32_t dvFix = static_cast<int32_t>(std::lround(-sinA * 65536.0f));
+
+    const uint32_t* __restrict__ srcPx = wheel.px.data();
+    const unsigned uw = static_cast<unsigned>(wheel.w);
+    const unsigned uh = static_cast<unsigned>(wheel.h);
+    uint32_t* __restrict__ dstPx = canvas.data();
+
+    for (int y = y0; y < y1; ++y) {
+        const float dy = (static_cast<float>(y) + 0.5f) - bcy;
+        const float dy2 = dy * dy;
+        if (dy2 > bRad2) continue;
+        const float dxSpan = std::sqrt(bRad2 - dy2);
+        const int rx0 = std::max(clipX0, static_cast<int>(std::floor(bcx - dxSpan)));
+        const int rx1 = std::min(clipX1, static_cast<int>(std::ceil(bcx + dxSpan)) + 1);
+        if (rx0 >= rx1) continue;
+
+        const float dx0 = (static_cast<float>(rx0) + 0.5f) - bcx;
+        int32_t uFix = static_cast<int32_t>(std::lround((wheelCx + dx0 * cosA + dy * sinA) * 65536.0f));
+        int32_t vFix = static_cast<int32_t>(std::lround((wheelCy - dx0 * sinA + dy * cosA) * 65536.0f));
+        uint32_t* __restrict__ dstRow = dstPx + static_cast<size_t>(y) * static_cast<size_t>(bufW);
+
+        for (int x = rx0; x < rx1; ++x, uFix += duFix, vFix += dvFix) {
+            const int sx = uFix >> 16;
+            const int sy = vFix >> 16;
+            if (static_cast<unsigned>(sx) < uw && static_cast<unsigned>(sy) < uh) {
+                const uint32_t sp = srcPx[static_cast<size_t>(sy) * uw + static_cast<size_t>(sx)];
+                const uint32_t a = sp >> 24;
+                if (a == 255u) {
+                    dstRow[x] = sp;
+                } else if (a > 0u) {
+                    const uint32_t d = dstRow[x];
+                    const uint32_t inv = 255u - a;
+                    const uint32_t rb = (((sp & 0x00FF00FFu) * a + (d & 0x00FF00FFu) * inv + 0x00800080u) >> 8) & 0x00FF00FFu;
+                    const uint32_t g = (((sp & 0x0000FF00u) * a + (d & 0x0000FF00u) * inv + 0x00008000u) >> 8) & 0x0000FF00u;
+                    dstRow[x] = 0xFF000000u | rb | g;
+                }
+            }
+        }
+    }
+}
+
 void drawBoosterPackEmblem(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rect r) {
     canvas.fillRect({r.x + 2, r.y + 3, r.w, r.h}, ui::rgba(0, 0, 0, 95), 8);
     canvas.gradientV(r, ui::rgba(124, 58, 237), ui::rgba(67, 20, 130));
@@ -12154,23 +12303,31 @@ void drawWrappedRegularText(ui::Canvas& canvas, const ui::Font& font, const std:
                             int x, int y, int maxW, int px, int lineH, int maxLines, ui::Color col) {
     std::vector<std::string> lines;
     std::string current;
+    const int spaceW = font.measure(" ", px);
+    int currentW = 0;
     size_t pos = 0;
     while (pos < text.size()) {
         while (pos < text.size() && text[pos] == ' ') ++pos;
         if (pos >= text.size()) break;
         size_t next = text.find(' ', pos);
         if (next == std::string::npos) next = text.size();
-        std::string word = text.substr(pos, next - pos);
-        std::string candidate = current.empty() ? word : (current + " " + word);
-        if (!current.empty() && font.measure(candidate, px) > maxW) {
+        const std::string_view word(text.data() + pos, next - pos);
+        const int wordW = font.measure(word, px);
+        if (!current.empty() && currentW + spaceW + wordW > maxW) {
             lines.push_back(std::move(current));
-            current = std::move(word);
+            current.assign(word.data(), word.size());
+            currentW = wordW;
             if (static_cast<int>(lines.size()) >= maxLines - 1) {
-                if (next < text.size()) current += text.substr(next);
+                if (next < text.size()) current.append(text.data() + next, text.size() - next);
                 break;
             }
         } else {
-            current = std::move(candidate);
+            if (!current.empty()) {
+                current.push_back(' ');
+                currentW += spaceW;
+            }
+            current.append(word.data(), word.size());
+            currentW += wordW;
         }
         pos = next;
     }
@@ -12184,7 +12341,7 @@ void drawWrappedRegularText(ui::Canvas& canvas, const ui::Font& font, const std:
 
 } // namespace
 
-void LoftScreen::renderDailyWheelModal(ui::Canvas& canvas, uint64_t nowMs, float nowSec) {
+void LoftScreen::renderDailyWheelModal(ui::Canvas& canvas, uint64_t nowMs, float nowSec, bool scrimAlreadyApplied) {
     const int cw = canvas.width();
     const int ch = canvas.height();
     const DailyWheelLayout L = computeDailyWheelLayout(cw, ch);
@@ -12199,8 +12356,10 @@ void LoftScreen::renderDailyWheelModal(ui::Canvas& canvas, uint64_t nowMs, float
     const int highlightSlice = (!spinning && hasTodayReward) ? activeReward.sliceIndex : -1;
 
     // 1. Keep the live Loft room visible in the background under a soft dark scrim
-    canvas.fillRect({0, 0, cw, ch}, ui::rgba(6, 10, 20, 182));
-    canvas.gradientV({0, 0, cw, 116}, ui::rgba(5, 9, 20, 224), ui::rgba(5, 9, 20, 0));
+    if (!scrimAlreadyApplied) {
+        canvas.fillRect({0, 0, cw, ch}, ui::rgba(6, 10, 20, 182));
+        canvas.gradientV({0, 0, cw, 116}, ui::rgba(5, 9, 20, 224), ui::rgba(5, 9, 20, 0));
+    }
 
     // 2. Clean Top Header Bar (on secondary 1280x960 screen, renderSecondaryTopBar already draws brand + Back + Gold!)
     const bool secScreen = (cw <= 1280);
@@ -12231,11 +12390,11 @@ void LoftScreen::renderDailyWheelModal(ui::Canvas& canvas, uint64_t nowMs, float
         fonts_.bold.draw(canvas, loftText("ROLETA DIÁRIA"), 38, 96, 22, ui::rgba(248, 250, 252));
     }
 
-    // 3. Left Stage: Large Physical Prize Wheel floating over the Loft
-    const ui::Image wheelImg = buildDailyWheelImage(L.wheelRadius, dailyWheelAngleRad_, highlightSlice);
+    // 3. Left Stage: Large Physical Prize Wheel floating over the Loft (pre-baked at angle 0 + fast affine rotation!)
+    const ui::Image& wheelImg = getCachedDailyWheelBase(L.wheelRadius, highlightSlice);
     canvas.fillCircle(static_cast<float>(L.wheelCx + 4), static_cast<float>(L.wheelCy + 10),
                       static_cast<float>(L.wheelRadius + 24), ui::rgba(0, 0, 0, 155));
-    canvas.drawImage(wheelImg, L.wheelCx - wheelImg.w / 2, L.wheelCy - wheelImg.h / 2);
+    blitRotatedDailyWheel(canvas, wheelImg, L.wheelCx, L.wheelCy, dailyWheelAngleRad_);
 
     // 16 warm lantern bezel studs
     constexpr float kTwoPi = 6.28318530718f;
@@ -12532,10 +12691,71 @@ bool LoftScreen::wantsSecondaryScreen() const {
 }
 
 void LoftScreen::releaseCachesForStreaming() {
+    LoftRenderer::releaseCaches();
+    {
+        auto& art = dailyWheelArtCache();
+        art = DailyWheelArtCache{};
+    }
+    {
+        auto& base = dailyWheelBaseCache();
+        base = DailyWheelBaseCache{};
+    }
+    {
+        auto& bg = dailyWheelBackdropCache();
+        bg.px.clear();
+        bg.px.shrink_to_fit();
+        bg.valid = false;
+    }
     tcgUi_.releaseCaches();
     pokerUi().releaseCaches();
     kartUi_.releaseCaches();
     online::releaseOnlineUiArtCaches();
+}
+
+const char* LoftScreen::debugModeName() const {
+    switch (mode_) {
+        case Mode::Explore: return loftGuestMap_ ? "GuestExplore" : "Explore";
+        case Mode::StartMenu: return "StartMenu";
+        case Mode::Inventory: return "Inventory";
+        case Mode::Design: return "Design";
+        case Mode::Shop: return "Shop";
+        case Mode::ShopPreview: return "ShopPreview";
+        case Mode::AvatarEditor: return "AvatarEditor";
+        case Mode::Cart: return "Cart";
+        case Mode::TrophyWall: return "TrophyWall";
+        case Mode::UnoGame: return "UNO";
+        case Mode::RackTv: return "RackTv";
+        case Mode::MiniConsoleMenu: return "MiniConsole";
+        case Mode::PokerGame: return "Poker";
+        case Mode::ArcadeGame: return "Arcade";
+        case Mode::Multiplayer: return "Multiplayer";
+        case Mode::Settings: return "Settings";
+        case Mode::Faq: return "Faq";
+        case Mode::Feedback: return "Feedback";
+        case Mode::DailyWheel: return "DailyWheel";
+        case Mode::KartGame:
+            switch (kartUi_.screen()) {
+                case kart::KartScreen::MainMenu: return kartUi_.isGarageOpen() ? "Kart:Garage" : "Kart:Menu";
+                case kart::KartScreen::Racing: return "Kart:Racing";
+                case kart::KartScreen::RaceStandings: return "Kart:Standings";
+                case kart::KartScreen::Podium: return "Kart:Podium";
+            }
+            return "Kart";
+        case Mode::TcgGame:
+            switch (tcgUi_.screen()) {
+                case tcg::TcgScreen::MainMenu: return "TCG:Menu";
+                case tcg::TcgScreen::AiTierSelect: return "TCG:AiTier";
+                case tcg::TcgScreen::OpponentSelect: return "TCG:Opponent";
+                case tcg::TcgScreen::OnlineLobby: return "TCG:Online";
+                case tcg::TcgScreen::BoosterShop: return "TCG:BoosterShop";
+                case tcg::TcgScreen::DeckBuilder: return "TCG:DeckBuilder";
+                case tcg::TcgScreen::Album: return "TCG:Album";
+                case tcg::TcgScreen::DuelArena: return "TCG:Duel";
+                case tcg::TcgScreen::TutorialSelect: return "TCG:Tutorial";
+            }
+            return "TCG";
+    }
+    return "Loft";
 }
 
 uint32_t LoftScreen::recommendedFrameIntervalMs() const {

@@ -1759,6 +1759,129 @@ static void testWave6DisplayLayoutSafeAreaHandheldAndTouchTargets() {
     }
 }
 
+static void testCanvasAndFontWebosPerfEquivalence() {
+    auto pxAt = [](const ui::Canvas& c, int x, int y) -> uint32_t {
+        return c.data()[static_cast<size_t>(y) * static_cast<size_t>(c.bufferWidth()) + static_cast<size_t>(x)];
+    };
+
+    // 1. Large-radius fillRect (Poker table scale: radius = 220) opaque and translucent
+    {
+        const ui::Color bg = ui::rgba(10, 20, 30, 255);
+        ui::Canvas c(640, 520, bg);
+        const ui::Rect r{40, 30, 560, 460};
+        const ui::Color fillOpaque = ui::rgba(20, 120, 70, 255);
+        c.fillRect(r, fillOpaque, 220);
+        // Outer corner must remain untouched background
+        CHECK(pxAt(c, r.x, r.y) == bg);
+        CHECK(pxAt(c, r.x + r.w - 1, r.y + r.h - 1) == bg);
+        // Center and middle-span edge pixels must match opaque fill
+        CHECK(pxAt(c, r.x + r.w / 2, r.y + r.h / 2) == fillOpaque);
+        CHECK(pxAt(c, r.x + r.w / 2, r.y + 10) == fillOpaque);
+        CHECK(pxAt(c, r.x + 10, r.y + r.h / 2) == fillOpaque);
+
+        // Translucent overlay (alpha < 255) over opaque background
+        ui::Canvas ct(640, 520, bg);
+        ct.fillRect(r, ui::rgba(210, 110, 10, 128), 220);
+        CHECK(pxAt(ct, r.x, r.y) == bg);
+        const uint32_t blended = pxAt(ct, r.x + r.w / 2, r.y + r.h / 2);
+        const int br = static_cast<int>(blended & 0xFFu);
+        const int bgc = static_cast<int>((blended >> 8) & 0xFFu);
+        const int bb = static_cast<int>((blended >> 16) & 0xFFu);
+        CHECK(std::abs(br - 110) <= 2);
+        CHECK(std::abs(bgc - 65) <= 2);
+        CHECK(std::abs(bb - 20) <= 2);
+        CHECK((blended >> 24) == 255u);
+    }
+
+    // 2. strokeRect (radius = 0 and radius > 0)
+    {
+        const ui::Color bg = ui::rgba(0, 0, 0, 255);
+        const ui::Color stroke = ui::rgba(240, 180, 60, 255);
+        ui::Canvas c(200, 140, bg);
+        c.strokeRect({20, 20, 100, 60}, stroke, 4, 0);
+        CHECK(pxAt(c, 50, 21) == stroke);
+        CHECK(pxAt(c, 50, 78) == stroke);
+        CHECK(pxAt(c, 21, 50) == stroke);
+        CHECK(pxAt(c, 118, 50) == stroke);
+        CHECK(pxAt(c, 70, 50) == bg);
+
+        ui::Canvas cr(200, 140, bg);
+        cr.strokeRect({20, 20, 120, 80}, stroke, 4, 24);
+        CHECK(pxAt(cr, 20, 20) == bg);        // rounded outside corner
+        CHECK(pxAt(cr, 80, 21) == stroke);    // top straight span
+        CHECK(pxAt(cr, 80, 98) == stroke);    // bottom straight span
+        CHECK(pxAt(cr, 80, 60) == bg);        // hollow interior
+    }
+
+    // 3. fillCircle (solid interior + AA edge), strokeCircle, and line
+    {
+        const ui::Color bg = ui::rgba(8, 12, 20, 255);
+        const ui::Color col = ui::rgba(60, 200, 120, 255);
+        ui::Canvas c(200, 200, bg);
+        c.fillCircle(100.0f, 100.0f, 40.0f, col);
+        CHECK(pxAt(c, 100, 100) == col);
+        CHECK(pxAt(c, 130, 100) == col);
+        CHECK(pxAt(c, 100, 130) == col);
+        CHECK(pxAt(c, 100, 150) == bg);
+        CHECK(pxAt(c, 50, 50) == bg);
+
+        ui::Canvas sc(200, 200, bg);
+        sc.strokeCircle(100.0f, 100.0f, 40.0f, 6.0f, col);
+        CHECK(pxAt(sc, 100, 100) == bg);
+        CHECK(pxAt(sc, 140, 100) == col);
+        CHECK(pxAt(sc, 100, 60) == col);
+
+        ui::Canvas lc(200, 200, bg);
+        lc.line(20.0f, 20.0f, 180.0f, 180.0f, 6.0f, col);
+        CHECK(pxAt(lc, 100, 100) == col);
+        CHECK(pxAt(lc, 20, 180) == bg);
+    }
+
+    // 4. drawImage (opaque=true without and with rounded corners)
+    {
+        const ui::Color bg = ui::rgba(5, 5, 10, 255);
+        const ui::Color imgCol = ui::rgba(180, 90, 220, 255);
+        ui::Image img;
+        img.w = 64;
+        img.h = 48;
+        img.opaque = true;
+        img.px.assign(static_cast<size_t>(img.w) * static_cast<size_t>(img.h), imgCol);
+
+        ui::Canvas c(120, 100, bg);
+        c.drawImage(img, 20, 20, 255, 0);
+        CHECK(pxAt(c, 20, 20) == imgCol);
+        CHECK(pxAt(c, 83, 67) == imgCol);
+        CHECK(pxAt(c, 19, 20) == bg);
+
+        ui::Canvas cr(120, 100, bg);
+        cr.drawImage(img, 20, 20, 255, 12);
+        CHECK(pxAt(cr, 20, 20) == bg);      // rounded corner clipped
+        CHECK(pxAt(cr, 52, 44) == imgCol);  // middle span copied verbatim
+        CHECK(pxAt(cr, 52, 22) == imgCol);  // top middle span
+    }
+
+    // 5. Font::wrap() O(N) path: multi-word wrapping, long single-word truncation, maxLines
+    {
+        ui::Fonts fonts;
+        CHECK(fonts.load(platform::assetDir() + "/fonts"));
+        const ui::Font& font = fonts.regular;
+        const auto wrapped = font.wrap("one two three four five six seven eight", 20, 120, 4);
+        CHECK(wrapped.size() >= 2);
+        CHECK(wrapped.size() <= 4);
+        for (const auto& ln : wrapped) {
+            CHECK(font.measure(ln, 20) <= 120);
+        }
+
+        const auto capped = font.wrap("alpha beta gamma delta epsilon zeta eta theta", 20, 100, 2);
+        CHECK(capped.size() == 2);
+
+        const auto longWord = font.wrap("Supercalifragilisticexpialidocious", 20, 100, 2);
+        CHECK(longWord.size() == 1);
+        CHECK(!longWord[0].empty());
+        CHECK(font.measure(longWord[0], 20) <= 100);
+    }
+}
+
 void runUiTests() {
     testStrings();
     testAccentColor();
@@ -1781,4 +1904,5 @@ void runUiTests() {
     testSettingsWrapAroundAndTouchButtons();
     testXboxServicePlayErrorFormatting();
     testWave6DisplayLayoutSafeAreaHandheldAndTouchTargets();
+    testCanvasAndFontWebosPerfEquivalence();
 }

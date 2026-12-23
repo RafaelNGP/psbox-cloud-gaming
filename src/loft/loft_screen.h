@@ -204,6 +204,7 @@ public:
     void handlePointerUp(int x = -1, int y = -1);
     void typeText(std::string_view utf8);
     void releaseCachesForStreaming();
+    const char* debugModeName() const;
     void update(uint64_t nowMs);
     void render(ui::Canvas& canvas, uint64_t nowMs);
 
@@ -359,7 +360,7 @@ private:
     void renderSettingsModal(ui::Canvas& canvas);
     void renderFeedbackModal(ui::Canvas& canvas, float nowSec);
     void renderFaqModal(ui::Canvas& canvas, float nowSec);
-    void renderDailyWheelModal(ui::Canvas& canvas, uint64_t nowMs, float nowSec);
+    void renderDailyWheelModal(ui::Canvas& canvas, uint64_t nowMs, float nowSec, bool scrimAlreadyApplied = false);
 
     void resetUnoUiState(bool startNew);
     void selectUnoDraw(int count);

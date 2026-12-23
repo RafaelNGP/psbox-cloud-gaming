@@ -169,6 +169,7 @@ void loop() {
   double carry = 0;
   int lastRate = 0, transitions = 0;
   uint64_t sent = 0, refusedCount = 0, windowStart = nowUs(), pausedUntil = 0;
+  int consecutiveBadWindows = 0;
   while (g_running) {
     const uint64_t now = nowUs();
     const int rate =
@@ -189,11 +190,12 @@ void loop() {
     } else {
       carry = 0;
     }
-    // The refusals that came back; an attempt left unanswered for 300 ms is let
-    // go.
+    // The refusals that came back; an attempt left unanswered for 750 ms is let
+    // go (longer than LG webOS's ~460 ms periodic Miracast P2P off-channel radio
+    // blackout so queued SYNs are not falsely counted as router drops).
     for (size_t i = 0; i < pending.size();) {
       bool refused = false;
-      if (attemptDone(pending[i].sock, refused) || now - pending[i].at > 300000) {
+      if (attemptDone(pending[i].sock, refused) || now - pending[i].at > 750000) {
         refusedCount += refused;
         xc::net::closeSocket(pending[i].sock);
         pending[i] = pending.back();
@@ -203,14 +205,20 @@ void loop() {
       }
     }
     // A router that stops refusing (it started dropping them): left alone for a
-    // minute.
+    // minute, after two consecutive bad windows so transient radio blackouts do
+    // not falsely trip a 60 s pause.
     if (now - windowStart >= 1000000) {
       if (sent >= 50 && refusedCount * 2 < sent) {
-        XC_LOGW(
-            "wifi filler: the router refused %llu of %llu: paused for a minute",
-            static_cast<unsigned long long>(refusedCount),
-            static_cast<unsigned long long>(sent));
-        pausedUntil = now + 60000000;
+        if (++consecutiveBadWindows >= 2) {
+          XC_LOGW(
+              "wifi filler: the router refused %llu of %llu: paused for a minute",
+              static_cast<unsigned long long>(refusedCount),
+              static_cast<unsigned long long>(sent));
+          pausedUntil = now + 60000000;
+          consecutiveBadWindows = 0;
+        }
+      } else if (sent >= 10) {
+        consecutiveBadWindows = 0;
       }
       sent = refusedCount = 0, windowStart = now;
     }

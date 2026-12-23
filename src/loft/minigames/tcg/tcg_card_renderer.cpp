@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -19,12 +20,136 @@ namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
 
+template <typename Key, typename Val>
+struct LruCache {
+    size_t capacity = 128;
+    std::list<std::pair<Key, Val>> items;
+    std::unordered_map<Key, typename std::list<std::pair<Key, Val>>::iterator> index;
+
+    bool get(const Key& key, Val& out) {
+        auto it = index.find(key);
+        if (it == index.end()) return false;
+        items.splice(items.begin(), items, it->second);
+        out = it->second->second;
+        return true;
+    }
+
+    void put(const Key& key, Val val) {
+        auto it = index.find(key);
+        if (it != index.end()) {
+            it->second->second = std::move(val);
+            items.splice(items.begin(), items, it->second);
+            return;
+        }
+        items.emplace_front(key, std::move(val));
+        index[items.front().first] = items.begin();
+        while (items.size() > capacity) {
+            index.erase(items.back().first);
+            items.pop_back();
+        }
+    }
+
+    void clear() {
+        index.clear();
+        items.clear();
+    }
+};
+
+struct RenderedCardKey {
+    std::string id;
+    const ui::Fonts* fontsPtr = nullptr;
+    const char* langSentinel = nullptr;
+    int w = 0, h = 0, rad = 0;
+    int fontScaleQ = 100;
+    int elementCost = 0, anyCost = 0;
+    int overrideAtk = -1, overrideHp = -1, overrideMaxHp = -1;
+    int defAtk = 0, defHp = 0, defCost = 0;
+    uint32_t extraKeywords = 0;
+    uint8_t flags = 0;  // bit0=fullArt, bit1=foil, bit2=compact, bit3=showHandCost
+
+    bool operator==(const RenderedCardKey& o) const = default;
+};
+
+struct RenderedCardKeyHash {
+    size_t operator()(const RenderedCardKey& k) const noexcept {
+        size_t h = std::hash<std::string>{}(k.id);
+        auto mix = [&](size_t v) { h ^= v + 0x9e3779b9u + (h << 6) + (h >> 2); };
+        mix(reinterpret_cast<uintptr_t>(k.fontsPtr));
+        mix(reinterpret_cast<uintptr_t>(k.langSentinel));
+        mix(static_cast<size_t>(k.w * 4099 + k.h));
+        mix(static_cast<size_t>(k.rad * 131 + k.fontScaleQ));
+        mix(static_cast<size_t>((k.elementCost << 8) ^ k.anyCost));
+        mix(static_cast<size_t>((k.overrideAtk + 2) * 257 + (k.overrideHp + 2) * 17 + (k.overrideMaxHp + 2)));
+        mix(static_cast<size_t>((k.defAtk << 16) ^ (k.defHp << 8) ^ k.defCost));
+        mix(static_cast<size_t>(k.extraKeywords));
+        mix(static_cast<size_t>(k.flags));
+        return h;
+    }
+};
+
+struct RenderedCardLru {
+    size_t capacity = 96;
+    std::list<std::pair<RenderedCardKey, std::shared_ptr<ui::Image>>> items;
+    std::unordered_map<RenderedCardKey,
+                       std::list<std::pair<RenderedCardKey, std::shared_ptr<ui::Image>>>::iterator,
+                       RenderedCardKeyHash> index;
+
+    std::shared_ptr<const ui::Image> get(const RenderedCardKey& key) {
+        auto it = index.find(key);
+        if (it == index.end()) return nullptr;
+        items.splice(items.begin(), items, it->second);
+        return it->second->second;
+    }
+
+    void put(RenderedCardKey key, std::shared_ptr<ui::Image> val) {
+        auto it = index.find(key);
+        if (it != index.end()) {
+            it->second->second = std::move(val);
+            items.splice(items.begin(), items, it->second);
+            return;
+        }
+        items.emplace_front(std::move(key), std::move(val));
+        index[items.front().first] = items.begin();
+        while (items.size() > capacity) {
+            index.erase(items.back().first);
+            items.pop_back();
+        }
+    }
+
+    void clear() {
+        index.clear();
+        items.clear();
+    }
+};
+
 struct ArtCacheState {
     std::mutex mutex;
     // Key: "<cardId>|<fa:0/1>" -> raw decoded image (or empty image if missing on disk)
-    std::unordered_map<std::string, std::shared_ptr<ui::Image>> rawCache;
+    LruCache<std::string, std::shared_ptr<ui::Image>> rawCache{
+#if defined(XC_TARGET_WEBOS)
+        64
+#else
+        192
+#endif
+    };
     // Key: "<cardId>|<fa:0/1>|<w>x<h>" -> resized cover image
-    std::unordered_map<std::string, std::shared_ptr<ui::Image>> sizedCache;
+    LruCache<std::string, std::shared_ptr<ui::Image>> sizedCache{
+#if defined(XC_TARGET_WEBOS)
+        192
+#else
+        448
+#endif
+    };
+    // Pre-rendered static TCG card faces (shadow/glow/foil/shield/dim composited live on top)
+    RenderedCardLru renderedCards{
+#if defined(XC_TARGET_WEBOS)
+        96
+#else
+        192
+#endif
+    };
+    // Spent/greyscale field energy icons (released with clearTcgArtCache)
+    std::unordered_map<uint64_t, std::shared_ptr<ui::Image>> grayEnergyIcons;
 };
 
 ArtCacheState& artCache() {
@@ -39,9 +164,9 @@ std::shared_ptr<ui::Image> loadRawCardArt(const TcgCatalog& catalog,
     const std::string rawKey = cardId + (fullArt ? "|1" : "|0");
     {
         std::lock_guard<std::mutex> lock(cache.mutex);
-        auto it = cache.rawCache.find(rawKey);
-        if (it != cache.rawCache.end()) {
-            return it->second;
+        std::shared_ptr<ui::Image> hit;
+        if (cache.rawCache.get(rawKey, hit)) {
+            return hit;
         }
     }
 
@@ -81,7 +206,7 @@ std::shared_ptr<ui::Image> loadRawCardArt(const TcgCatalog& catalog,
         }
     }
     std::lock_guard<std::mutex> lock(cache.mutex);
-    cache.rawCache[rawKey] = decoded;
+    cache.rawCache.put(rawKey, decoded);
     return decoded;
 }
 
@@ -97,26 +222,23 @@ std::shared_ptr<const ui::Image> loadResizedCardArt(const TcgCatalog& catalog,
 
     {
         std::lock_guard<std::mutex> lock(cache.mutex);
-        auto it = cache.sizedCache.find(szKey);
-        if (it != cache.sizedCache.end()) {
-            return (it->second && it->second->w > 0) ? it->second : nullptr;
+        std::shared_ptr<ui::Image> hit;
+        if (cache.sizedCache.get(szKey, hit)) {
+            return (hit && hit->w > 0) ? hit : nullptr;
         }
     }
 
     std::shared_ptr<ui::Image> rawImg = loadRawCardArt(catalog, cardId, fullArt);
     if (!rawImg || rawImg->w <= 0 || rawImg->h <= 0) {
         std::lock_guard<std::mutex> lock(cache.mutex);
-        cache.sizedCache[szKey] = std::make_shared<ui::Image>();
+        cache.sizedCache.put(szKey, std::make_shared<ui::Image>());
         return nullptr;
     }
 
     auto resized = std::make_shared<ui::Image>(ui::coverResize(*rawImg, targetW, targetH));
     {
         std::lock_guard<std::mutex> lock(cache.mutex);
-        if (cache.sizedCache.size() > 448) {
-            cache.sizedCache.clear();
-        }
-        cache.sizedCache[szKey] = resized;
+        cache.sizedCache.put(szKey, resized);
     }
     return resized;
 }
@@ -725,14 +847,21 @@ void drawFieldEnergyIcon(ui::Canvas& canvas,
 
     // Spent state: desaturated greyscale circular icon + bold diagonal slash.
     if (icon) {
-        static std::unordered_map<std::string, ui::Image> grayCache;
-        const std::string cacheKey = key + ":" + std::to_string(d);
-        auto it = grayCache.find(cacheKey);
-        if (it == grayCache.end()) {
-            ui::Image g;
-            g.w = icon->w;
-            g.h = icon->h;
-            g.px.resize(icon->px.size());
+        auto& cache = artCache();
+        const uint64_t cacheKey = (static_cast<uint64_t>(static_cast<uint32_t>(elem)) << 32) | static_cast<uint32_t>(d);
+        std::shared_ptr<ui::Image> grayImg;
+        {
+            std::lock_guard<std::mutex> lock(cache.mutex);
+            auto it = cache.grayEnergyIcons.find(cacheKey);
+            if (it != cache.grayEnergyIcons.end()) {
+                grayImg = it->second;
+            }
+        }
+        if (!grayImg) {
+            auto g = std::make_shared<ui::Image>();
+            g->w = icon->w;
+            g->h = icon->h;
+            g->px.resize(icon->px.size());
             for (size_t i = 0; i < icon->px.size(); ++i) {
                 const ui::Color c = icon->px[i];
                 const uint8_t a = static_cast<uint8_t>((c >> 24) & 0xFFu);
@@ -742,11 +871,13 @@ void drawFieldEnergyIcon(ui::Canvas& canvas,
                 const uint8_t lum = static_cast<uint8_t>(
                     std::clamp<int>((static_cast<int>(rr) * 77 + static_cast<int>(gg) * 150 + static_cast<int>(bb) * 29) >> 8, 0, 255));
                 const uint8_t dim = static_cast<uint8_t>((lum * 165) / 255 + 24);
-                g.px[i] = ui::rgba(dim, dim, std::min<uint8_t>(255, static_cast<uint8_t>(dim + 6)), static_cast<uint8_t>((a * 215) / 255));
+                g->px[i] = ui::rgba(dim, dim, std::min<uint8_t>(255, static_cast<uint8_t>(dim + 6)), static_cast<uint8_t>((a * 215) / 255));
             }
-            it = grayCache.emplace(cacheKey, std::move(g)).first;
+            std::lock_guard<std::mutex> lock(cache.mutex);
+            cache.grayEnergyIcons[cacheKey] = g;
+            grayImg = std::move(g);
         }
-        canvas.drawImage(it->second, drawX, drawY);
+        canvas.drawImage(*grayImg, drawX, drawY);
     } else {
         canvas.fillCircle(static_cast<float>(cx), static_cast<float>(cy), r * 0.92f, ui::rgba(74, 82, 94, 220));
         drawElementGlyph(canvas, cx, cy, std::max(4, d / 2 - 2), elem, ui::rgba(148, 156, 168), ui::rgba(116, 124, 136));
@@ -763,15 +894,14 @@ void drawFieldEnergyIcon(ui::Canvas& canvas,
                 thick, ui::rgba(226, 232, 240, 240));
 }
 
-void drawTcgCard(ui::Canvas& canvas,
-                 const ui::Fonts& fonts,
-                 const TcgCatalog& catalog,
-                 const TcgCardDef& def,
-                 ui::Rect rect,
-                 float nowSeconds,
-                 const TcgCardRenderOptions& opt) {
-    if (rect.w < 40 || rect.h < 56) return;
+namespace {
 
+void drawTcgCardStaticFace(ui::Canvas& canvas,
+                           const ui::Fonts& fonts,
+                           const TcgCatalog& catalog,
+                           const TcgCardDef& def,
+                           ui::Rect rect,
+                           const TcgCardRenderOptions& opt) {
     const auto& ev = elementVisual(def.element);
     const auto& rv = rarityVisual(def.rarity);
     const bool showHandCost = opt.handElementCost >= 0;
@@ -789,15 +919,6 @@ void drawTcgCard(ui::Canvas& canvas,
     const int rad = std::min(scaledCorner, std::min(rect.w, rect.h) / 10);
     const int borderThick = opt.compact ? 3 : sc(4);
     const int outThickBody = (zoomScale > 1.55f) ? 2 : 1;
-
-    // Soft drop shadow + focus/rarity glow
-    canvas.fillRect({rect.x + sc(4), rect.y + sc(7), rect.w, rect.h}, ui::rgba(0, 0, 0, 128), rad);
-    if (opt.showGlow && (opt.focused || def.rarity >= TcgRarity::Rare || isFullArt)) {
-        const ui::Color glowCol = opt.focused ? ui::rgba(250, 204, 21, 95) : ui::withAlpha(rv.border, 64);
-        const int gw = sc(2);
-        canvas.strokeRect({rect.x - gw, rect.y - gw, rect.w + gw * 2, rect.h + gw * 2},
-                          glowCol, opt.focused ? sc(3) : sc(2), rad + gw);
-    }
 
     const ui::Color borderCol = isBasicEnergy ? ev.color : rv.border;
     const ui::Rect inner{rect.x + borderThick, rect.y + borderThick,
@@ -848,9 +969,7 @@ void drawTcgCard(ui::Canvas& canvas,
                              ui::rgba(254, 240, 138, 245), ui::rgba(6, 10, 20, 225), outThickBody);
         }
 
-        if (isFoil) drawFoilOverlay(canvas, inner, nowSeconds);
         canvas.strokeRect(rect, borderCol, borderThick, rad);
-        if (opt.dimmed) canvas.fillRect(rect, ui::rgba(6, 10, 18, 135), rad);
         return;
     }
 
@@ -994,15 +1113,6 @@ void drawTcgCard(ui::Canvas& canvas,
 
         canvas.strokeRect(inner, ui::rgba(255, 255, 255, 85), 1, std::max(0, rad - borderThick));
         canvas.strokeRect(rect, borderCol, borderThick, rad);
-        if (opt.shielded) {
-            const float pulse = 0.5f + 0.5f * std::sin(nowSeconds * 4.5f);
-            const int sw = sc(4);
-            canvas.strokeRect({rect.x - sw, rect.y - sw, rect.w + sw * 2, rect.h + sw * 2},
-                              ui::rgba(125, 211, 252, static_cast<uint8_t>(110 + pulse * 85.0f)), sc(3), rad + sw);
-            canvas.strokeRect({rect.x - sc(2), rect.y - sc(2), rect.w + sc(4), rect.h + sc(4)},
-                              ui::rgba(254, 240, 138, static_cast<uint8_t>(185 + pulse * 65.0f)), sc(2), rad + sc(2));
-        }
-        if (opt.dimmed) canvas.fillRect(rect, ui::rgba(6, 10, 18, 135), rad);
         return;
     }
 
@@ -1211,14 +1321,100 @@ void drawTcgCard(ui::Canvas& canvas,
         drawRarityCornerMark(canvas, fonts, contentRightX, rightCap.y + rightCap.h / 2, footPx, def.rarity, false);
     }
 
-    // Apply independent Foil overlay ON TOP of standard card when applicable!
-    if (opt.foil) {
-        drawFoilOverlay(canvas, inner, nowSeconds);
+    canvas.strokeRect(rect, borderCol, borderThick, rad);
+}
+
+}  // namespace
+
+void drawTcgCard(ui::Canvas& canvas,
+                 const ui::Fonts& fonts,
+                 const TcgCatalog& catalog,
+                 const TcgCardDef& def,
+                 ui::Rect rect,
+                 float nowSeconds,
+                 const TcgCardRenderOptions& opt) {
+    if (rect.w < 40 || rect.h < 56) return;
+
+    const auto& ev = elementVisual(def.element);
+    const auto& rv = rarityVisual(def.rarity);
+    const bool showHandCost = opt.handElementCost >= 0;
+    const int elementCost = showHandCost ? opt.handElementCost : def.elementCost;
+    const int anyCost = showHandCost ? opt.handAnyCost : def.anyCost;
+    const bool isBasicEnergy = def.isBasicEnergy();
+    const bool isFullArt = opt.fullArt && !isBasicEnergy;
+    const bool isFoil = opt.foil && !isFullArt;
+    const float zoomScale = (!opt.compact && rect.h > 420) ? (static_cast<float>(rect.h) / 400.0f) : 1.0f;
+    auto sc = [&](int base) { return std::max(1, static_cast<int>(std::lround(static_cast<float>(base) * zoomScale))); };
+
+    const int scaledCorner = (zoomScale > 1.05f) ? sc(opt.cornerRadius) : opt.cornerRadius;
+    const int rad = std::min(scaledCorner, std::min(rect.w, rect.h) / 10);
+    const int borderThick = opt.compact ? 3 : sc(4);
+    const ui::Color borderCol = isBasicEnergy ? ev.color : rv.border;
+    const ui::Rect inner{rect.x + borderThick, rect.y + borderThick,
+                         std::max(1, rect.w - borderThick * 2), std::max(1, rect.h - borderThick * 2)};
+
+    // Soft drop shadow + focus/rarity glow (drawn outside rect)
+    canvas.fillRect({rect.x + sc(4), rect.y + sc(7), rect.w, rect.h}, ui::rgba(0, 0, 0, 128), rad);
+    if (opt.showGlow && (opt.focused || def.rarity >= TcgRarity::Rare || isFullArt)) {
+        const ui::Color glowCol = opt.focused ? ui::rgba(250, 204, 21, 95) : ui::withAlpha(rv.border, 64);
+        const int gw = sc(2);
+        canvas.strokeRect({rect.x - gw, rect.y - gw, rect.w + gw * 2, rect.h + gw * 2},
+                          glowCol, opt.focused ? sc(3) : sc(2), rad + gw);
     }
 
-    canvas.strokeRect(rect, borderCol, borderThick, rad);
+    // Cache static card face bitmap in bounded LRU for all standard/hand/board/grid/inspector cards
+    if (static_cast<int64_t>(rect.w) * static_cast<int64_t>(rect.h) <= 360 * 500) {
+        RenderedCardKey key;
+        key.id = def.id;
+        key.fontsPtr = &fonts;
+        key.langSentinel = tcgText("ENERGIA");
+        key.w = rect.w;
+        key.h = rect.h;
+        key.rad = rad;
+        key.fontScaleQ = static_cast<int>(std::lround(fonts.scale() * 100.0f));
+        key.elementCost = elementCost;
+        key.anyCost = anyCost;
+        key.overrideAtk = opt.overrideAtk;
+        key.overrideHp = opt.overrideHp;
+        key.overrideMaxHp = opt.overrideMaxHp;
+        key.defAtk = def.atk;
+        key.defHp = def.hp;
+        key.defCost = def.cost;
+        key.extraKeywords = opt.extraKeywords;
+        key.flags = static_cast<uint8_t>((isFullArt ? 1u : 0u) |
+                                         ((isFoil && isBasicEnergy) ? 2u : 0u) |
+                                         (opt.compact ? 4u : 0u) |
+                                         (showHandCost ? 8u : 0u));
 
-    if (opt.shielded) {
+        auto& cache = artCache();
+        std::shared_ptr<const ui::Image> cachedFace;
+        {
+            std::lock_guard<std::mutex> lock(cache.mutex);
+            cachedFace = cache.renderedCards.get(key);
+        }
+        if (!cachedFace) {
+            ui::Canvas off(rect.w, rect.h, ui::rgba(9, 13, 26, 255));
+            drawTcgCardStaticFace(off, fonts, catalog, def, {0, 0, rect.w, rect.h}, opt);
+            auto img = std::make_shared<ui::Image>();
+            img->w = rect.w;
+            img->h = rect.h;
+            img->opaque = true;
+            img->px.assign(off.data(), off.data() + static_cast<size_t>(rect.w) * static_cast<size_t>(rect.h));
+            std::lock_guard<std::mutex> lock(cache.mutex);
+            cache.renderedCards.put(std::move(key), img);
+            cachedFace = std::move(img);
+        }
+        canvas.drawImage(*cachedFace, rect.x, rect.y, 255, rad);
+    } else {
+        drawTcgCardStaticFace(canvas, fonts, catalog, def, rect, opt);
+    }
+
+    // Dynamic animated/stateful overlays on top of static card face
+    if (isFoil) {
+        drawFoilOverlay(canvas, inner, nowSeconds);
+        canvas.strokeRect(rect, borderCol, borderThick, rad);
+    }
+    if (!isBasicEnergy && opt.shielded) {
         const float pulse = 0.5f + 0.5f * std::sin(nowSeconds * 4.5f);
         const int sw = sc(4);
         canvas.strokeRect({rect.x - sw, rect.y - sw, rect.w + sw * 2, rect.h + sw * 2},
@@ -1226,7 +1422,6 @@ void drawTcgCard(ui::Canvas& canvas,
         canvas.strokeRect({rect.x - sc(2), rect.y - sc(2), rect.w + sc(4), rect.h + sc(4)},
                           ui::rgba(254, 240, 138, static_cast<uint8_t>(185 + pulse * 65.0f)), sc(2), rad + sc(2));
     }
-
     if (opt.dimmed) {
         canvas.fillRect(rect, ui::rgba(6, 10, 18, 135), rad);
     }
@@ -1264,18 +1459,18 @@ void drawTcgCardArtworkShowcase(ui::Canvas& canvas,
         const std::string blurKey = rawKey + "|blur|" + std::to_string(screenRect.w) + "x" + std::to_string(screenRect.h);
         std::shared_ptr<const ui::Image> blurBg;
         {
+            auto& cache = artCache();
             std::lock_guard<std::mutex> lock(cache.mutex);
-            auto it = cache.sizedCache.find(blurKey);
-            if (it != cache.sizedCache.end() && it->second && it->second->w > 0) {
-                blurBg = it->second;
+            std::shared_ptr<ui::Image> hit;
+            if (cache.sizedCache.get(blurKey, hit) && hit && hit->w > 0) {
+                blurBg = hit;
             }
         }
         if (!blurBg) {
             ui::Image tiny = ui::coverResize(*rawImg, 36, 24);
             auto up = std::make_shared<ui::Image>(ui::coverResize(tiny, screenRect.w, screenRect.h));
             std::lock_guard<std::mutex> lock(cache.mutex);
-            if (cache.sizedCache.size() > 448) cache.sizedCache.clear();
-            cache.sizedCache[blurKey] = up;
+            cache.sizedCache.put(blurKey, up);
             blurBg = up;
         }
         if (blurBg) {
@@ -1301,16 +1496,15 @@ void drawTcgCardArtworkShowcase(ui::Canvas& canvas,
         const std::string fitKey = rawKey + "|fit|" + std::to_string(fitW) + "x" + std::to_string(fitH);
         {
             std::lock_guard<std::mutex> lock(cache.mutex);
-            auto it = cache.sizedCache.find(fitKey);
-            if (it != cache.sizedCache.end() && it->second && it->second->w > 0) {
-                fitImg = it->second;
+            std::shared_ptr<ui::Image> hit;
+            if (cache.sizedCache.get(fitKey, hit) && hit && hit->w > 0) {
+                fitImg = hit;
             }
         }
         if (!fitImg) {
             auto scaled = std::make_shared<ui::Image>(ui::coverResize(*rawImg, fitW, fitH));
             std::lock_guard<std::mutex> lock(cache.mutex);
-            if (cache.sizedCache.size() > 448) cache.sizedCache.clear();
-            cache.sizedCache[fitKey] = scaled;
+            cache.sizedCache.put(fitKey, scaled);
             fitImg = scaled;
         }
     } else {
@@ -1407,6 +1601,8 @@ void clearTcgArtCache() {
     std::lock_guard<std::mutex> lock(cache.mutex);
     cache.rawCache.clear();
     cache.sizedCache.clear();
+    cache.renderedCards.clear();
+    cache.grayEnergyIcons.clear();
 }
 
 } // namespace xc::loft::tcg

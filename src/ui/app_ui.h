@@ -511,6 +511,7 @@ public:
     void openLoft(const std::string& profilePath = "");
     void closeLoft();
     void releaseLoftCachesForStreaming();
+    const char* loftDebugModeName() const;
     xc::loft::LoftScreen* loftScreen();
     std::string loftObjectActivity() const;
     bool isLoftExploreMode() const;

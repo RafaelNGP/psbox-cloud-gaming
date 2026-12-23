@@ -2312,10 +2312,17 @@ bool Core::frame() {
         }
         lastUiPresentUs = platform::nowUs();
         uint64_t t0 = platform::nowMs();
+#if defined(XC_TARGET_WEBOS)
+        const uint64_t perfRenderStartUs = platform::nowUs();
+#endif
         if (postStreamFramePending) crash::setStage("catalog render");
         crash::setStep("ui.render");
         g_ui->render(*canvas, now);
         uint64_t t1 = platform::nowMs();
+#if defined(XC_TARGET_WEBOS)
+        const uint64_t perfRenderEndUs = platform::nowUs();
+        uint64_t perfUploadUs = 0;
+#endif
         static int logged = 0;
         if (logged < 5 && g_ui->screen() == ui::Screen::Home) {
             ++logged;
@@ -2330,6 +2337,9 @@ bool Core::frame() {
             crash::setStep("display.drawRgba");
             const int bw = canvas->bufferWidth();
             const int bh = canvas->bufferHeight();
+#if defined(XC_TARGET_WEBOS)
+            const uint64_t perfUpStartUs = platform::nowUs();
+#endif
             if (compact43 && !fullFrame && bw == 960 && bh == 540) {
                 // Upload only the visible centered 4:3 slice (720x540) instead of 960x540 (-25% DMA/GPU work)
                 constexpr int kCropW = 720;
@@ -2348,9 +2358,61 @@ bool Core::frame() {
             } else {
                 display::drawRgba(canvas->data(), bw, bh);
             }
+#if defined(XC_TARGET_WEBOS)
+            perfUploadUs = platform::nowUs() - perfUpStartUs;
+#endif
             crash::setStep("display.present");
             display::present();  // paced by the next draw waiting for a free buffer
         }
+#if defined(XC_TARGET_WEBOS)
+        static uint64_t s_winStartMs = 0;
+        static uint32_t s_frames = 0;
+        static uint64_t s_sumRenderUs = 0;
+        static uint64_t s_sumUploadUs = 0;
+        static const char* s_lastMode = nullptr;
+        if (g_ui->screen() == ui::Screen::Loft) {
+            const char* curMode = g_ui->loftDebugModeName();
+            if (s_lastMode && curMode && std::strcmp(s_lastMode, curMode) != 0) {
+                if (s_frames > 0 && now > s_winStartMs) {
+                    const double elapsedSec = static_cast<double>(now - s_winStartMs) / 1000.0;
+                    XC_LOGI("webos loft perf: mode=%s canvas=%dx%d fps=%.1f render=%.1fms upload=%.1fms (n=%u)",
+                            s_lastMode, canvas->bufferWidth(), canvas->bufferHeight(),
+                            static_cast<double>(s_frames) / std::max(0.1, elapsedSec),
+                            (static_cast<double>(s_sumRenderUs) / static_cast<double>(s_frames)) / 1000.0,
+                            (static_cast<double>(s_sumUploadUs) / static_cast<double>(s_frames)) / 1000.0,
+                            s_frames);
+                }
+                s_winStartMs = now;
+                s_frames = 0;
+                s_sumRenderUs = 0;
+                s_sumUploadUs = 0;
+            }
+            s_lastMode = curMode;
+            if (s_winStartMs == 0) s_winStartMs = now;
+            ++s_frames;
+            s_sumRenderUs += (perfRenderEndUs - perfRenderStartUs);
+            s_sumUploadUs += perfUploadUs;
+            if (now >= s_winStartMs + 5000ull && s_frames > 0) {
+                const double elapsedSec = static_cast<double>(now - s_winStartMs) / 1000.0;
+                XC_LOGI("webos loft perf: mode=%s canvas=%dx%d fps=%.1f render=%.1fms upload=%.1fms (n=%u)",
+                        curMode ? curMode : "?", canvas->bufferWidth(), canvas->bufferHeight(),
+                        static_cast<double>(s_frames) / std::max(0.1, elapsedSec),
+                        (static_cast<double>(s_sumRenderUs) / static_cast<double>(s_frames)) / 1000.0,
+                        (static_cast<double>(s_sumUploadUs) / static_cast<double>(s_frames)) / 1000.0,
+                        s_frames);
+                s_winStartMs = now;
+                s_frames = 0;
+                s_sumRenderUs = 0;
+                s_sumUploadUs = 0;
+            }
+        } else {
+            s_winStartMs = 0;
+            s_frames = 0;
+            s_sumRenderUs = 0;
+            s_sumUploadUs = 0;
+            s_lastMode = nullptr;
+        }
+#endif
     } else {
         crash::setStep("idle.sleep");
         // Deadline-aware sleep: wake cleanly near the next frame boundary when a

@@ -1890,6 +1890,11 @@ void AppUi::releaseLoftCachesForStreaming() {
     if (loft_) loft_->releaseCachesForStreaming();
 }
 
+const char* AppUi::loftDebugModeName() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return loft_ ? loft_->debugModeName() : "none";
+}
+
 xc::loft::LoftScreen* AppUi::loftScreen() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!settings_.loftEnabled) return nullptr;
