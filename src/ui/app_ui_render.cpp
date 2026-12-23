@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include "ui/app_ui_internal.h"
@@ -2260,56 +2261,106 @@ void AppUi::render(Canvas& c, uint64_t nowMs) {
     if (clip43) c.resetClip();
 }
 
-static const char* const kCursorRows[23] = {
-    "#...............",
-    "##..............",
-    "#W#.............",
-    "#WW#............",
-    "#WWW#...........",
-    "#WWWW#..........",
-    "#WWWWW#.........",
-    "#WWWWWW#........",
-    "#WWWWWWW#.......",
-    "#WWWWWWWW#......",
-    "#WWWWWWWWW#.....",
-    "#WWWWWWWWWW#....",
-    "#WWWWWWWWWWW#...",
-    "#WWWWWW######...",
-    "#WWWW##WW#......",
-    "#WW##.#WW#......",
-    "#W#...#WW#......",
-    "##.....#WW#.....",
-    "#......#WW#.....",
-    "........#WW#....",
-    "........#WW#....",
-    ".........#WW#...",
-    ".........####..."
+namespace {
+// Game-style arrowhead (tip at 0,0, no tail), rasterised once with 4x4 supersampling.
+// The outline follows the distance to the edges, which also rounds the corners.
+constexpr int kCurW = 44, kCurH = 56;  // mask size at Extra large text size
+constexpr int kCurMargin = 5;
+// The arrowhead as sharp corners, and the radius of the arc that replaces each one. The outline is
+// drawn inward from this shape, so each radius must exceed kBorder for the white fill to round too.
+struct CurPt {
+    float x, y;
 };
+constexpr CurPt kCurCorners[] = {{0.f, 0.f}, {44.f, 40.2f}, {17.9f, 39.4f}, {0.f, 59.5f}};
+constexpr float kCurRadius[] = {5.5f, 5.5f, 4.f, 5.5f};
+constexpr float kBorder = 2.4f;
+
+// Outline with circular corners, moved so the rounded tip sits at 0,0.
+const std::vector<CurPt>& curPoly() {
+    static const std::vector<CurPt> poly = [] {
+        constexpr int n = 4, steps = 12;
+        constexpr float kPi = 3.14159265f;
+        std::vector<CurPt> out;
+        for (int i = 0; i < n; ++i) {
+            const CurPt v = kCurCorners[i], p = kCurCorners[(i + n - 1) % n], q = kCurCorners[(i + 1) % n];
+            const float lp = std::hypot(p.x - v.x, p.y - v.y), lq = std::hypot(q.x - v.x, q.y - v.y);
+            const CurPt a = {(p.x - v.x) / lp, (p.y - v.y) / lp}, b = {(q.x - v.x) / lq, (q.y - v.y) / lq};
+            const float half = 0.5f * std::acos(a.x * b.x + a.y * b.y);
+            const float r = kCurRadius[i], t = r / std::tan(half);  // corner to tangent point
+            const float bl = std::hypot(a.x + b.x, a.y + b.y), d = r / std::sin(half);
+            const CurPt o = {v.x + (a.x + b.x) / bl * d, v.y + (a.y + b.y) / bl * d};  // arc centre
+            const float from = std::atan2(v.y + a.y * t - o.y, v.x + a.x * t - o.x);
+            const float sweep =
+                std::remainder(std::atan2(v.y + b.y * t - o.y, v.x + b.x * t - o.x) - from, 2 * kPi);
+            for (int k = 0; k <= steps; ++k) {
+                const float an = from + sweep * k / steps;
+                out.push_back({o.x + r * std::cos(an), o.y + r * std::sin(an)});
+            }
+        }
+        const CurPt tip = out[steps / 2];
+        for (CurPt& c : out) c = {c.x - tip.x, c.y - tip.y};
+        return out;
+    }();
+    return poly;
+}
+
+bool curInside(float x, float y) {
+    const auto& p = curPoly();
+    bool in = false;
+    for (size_t i = 0, j = p.size() - 1; i < p.size(); j = i++) {
+        if (((p[i].y > y) != (p[j].y > y)) && (x < (p[j].x - p[i].x) * (y - p[i].y) / (p[j].y - p[i].y) + p[i].x)) in = !in;
+    }
+    return in;
+}
+
+float curEdgeDist(float x, float y) {
+    const auto& p = curPoly();
+    float best = 1e9f;
+    for (size_t i = 0, j = p.size() - 1; i < p.size(); j = i++) {
+        const float ax = p[j].x, ay = p[j].y, dx = p[i].x - ax, dy = p[i].y - ay;
+        const float len2 = dx * dx + dy * dy;
+        const float t = len2 > 0.f ? std::clamp(((x - ax) * dx + (y - ay) * dy) / len2, 0.f, 1.f) : 0.f;
+        best = std::min(best, std::hypot(x - (ax + t * dx), y - (ay + t * dy)));
+    }
+    return best;
+}
+}  // namespace
 
 void AppUi::drawMouseCursor(Canvas& c, float cursorX, float cursorY) {
-    static bool s_inited = false;
-    static uint8_t s_outline[23 * 16];
-    static uint8_t s_fill[23 * 16];
-    static uint8_t s_shadow[23 * 16];
-    if (!s_inited) {
-        s_inited = true;
-        for (int y = 0; y < 23; ++y) {
-            for (int x = 0; x < 16; ++x) {
-                char ch = kCursorRows[y][x];
-                s_shadow[y * 16 + x] = (ch == '#' || ch == 'W') ? 255 : 0;
-                s_outline[y * 16 + x] = (ch == '#') ? 255 : 0;
-                s_fill[y * 16 + x] = (ch == 'W') ? 255 : 0;
+    // Follows the text size setting; the polygon above is the Extra large size.
+    const float scale = app::uiScaleFactor(settings_.uiScale) / app::uiScaleFactor(2);
+    const int w = static_cast<int>(std::ceil(kCurW * scale)), h = static_cast<int>(std::ceil(kCurH * scale));
+    static float s_scale = 0.f;
+    static std::vector<uint8_t> s_outline, s_fill;
+    if (s_scale != scale) {
+        s_scale = scale;
+        s_outline.assign(w * h, 0);
+        s_fill.assign(w * h, 0);
+        constexpr int SS = 4;
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                int outer = 0, inner = 0;
+                for (int sy = 0; sy < SS; ++sy) {
+                    for (int sx = 0; sx < SS; ++sx) {
+                        // Sample in unscaled cursor units.
+                        float px = (x + (sx + 0.5f) / SS - kCurMargin) / scale;
+                        float py = (y + (sy + 0.5f) / SS - kCurMargin) / scale;
+                        const bool in = curInside(px, py);
+                        if (!in) continue;
+                        ++outer;
+                        if (curEdgeDist(px, py) >= kBorder) ++inner;
+                    }
+                }
+                s_outline[y * w + x] = static_cast<uint8_t>(255 * outer / (SS * SS));
+                s_fill[y * w + x] = static_cast<uint8_t>(255 * inner / (SS * SS));
             }
         }
     }
-    int ix = static_cast<int>(std::round(cursorX));
-    int iy = static_cast<int>(std::round(cursorY));
-    // Sombra sutil
-    c.drawMask(s_shadow, 16, 23, 16, ix + 2, iy + 2, rgba(0, 0, 0, 80));
-    // Borda preta fina
-    c.drawMask(s_outline, 16, 23, 16, ix, iy, rgba(0, 0, 0, 240));
-    // Seta branca nítida
-    c.drawMask(s_fill, 16, 23, 16, ix, iy, rgba(255, 255, 255, 255));
+    int ix = static_cast<int>(std::round(cursorX)) - kCurMargin;
+    int iy = static_cast<int>(std::round(cursorY)) - kCurMargin;
+    c.drawMask(s_outline.data(), w, h, w, ix + 3, iy + 3, rgba(0, 0, 0, 70));  // soft shadow
+    c.drawMask(s_outline.data(), w, h, w, ix, iy, rgba(0, 0, 0, 240));
+    c.drawMask(s_fill.data(), w, h, w, ix, iy, rgba(255, 255, 255, 255));
 }
 
 
