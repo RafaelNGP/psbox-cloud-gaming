@@ -23,6 +23,14 @@
 #include "ui/strings.h"
 #include "util/log.h"
 #include "xcloud/catalog.h"
+
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#include "media/interp_hooks.h"
+#define XC_FRAME_INTERP_BUILT 1
+#endif
+#endif
 #include "xcloud/regions.h"
 #include "trophy/trophy_sync.h"
 #include "trophy/trophy_registry.h"
@@ -659,6 +667,14 @@ std::string playStream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& clo
                                                                    (st.droppedFrames - last.droppedFrames)) /
                                                    dt)
                                : 60.0;
+#ifdef XC_FRAME_INTERP_BUILT
+                {
+                    static uint64_t lastShown = 0;
+                    const uint64_t shown = media::g_videoOnScreen.load(std::memory_order_relaxed);
+                    if (dt > 0.05) info.shownFps = static_cast<double>(shown - lastShown) / dt;
+                    lastShown = shown;
+                }
+#endif
                 info.mbps = st.rtpKbps / 1000.0;
                 uint64_t lost = st.rtpLost - last.rtpLost, got = st.rtpPackets - last.rtpPackets;
                 info.lossPct = got + lost ? 100.0 * lost / (got + lost) : 0;

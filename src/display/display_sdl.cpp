@@ -33,6 +33,14 @@
 #include <unistd.h>
 #endif
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#include "display/metal_video_mac.h"
+#define XC_METAL_VIDEO 1
+#endif
+#endif
+
 namespace xc::display {
 
 namespace {
@@ -420,6 +428,9 @@ bool init(bool preferGpu) {
         return false;
     }
     if (!SDL_SetRenderVSync(g_renderer, 1)) XC_LOGW("display: no vsync (%s)", SDL_GetError());
+#if XC_METAL_VIDEO
+    metalvideo::install();
+#endif
     SDL_SetRenderLogicalPresentation(g_renderer, kWidth, kHeight, SDL_LOGICAL_PRESENTATION_LETTERBOX);
     g_uiTex = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, kWidth, kHeight);
     if (!g_uiTex) {
@@ -457,6 +468,9 @@ void shutdown() {
     for (SDL_Texture** t : {&g_uiTex, &g_videoTex, &g_overlayTex, &g_readTex})
         if (*t) SDL_DestroyTexture(*t), *t = nullptr;
     if (g_renderer) SDL_DestroyRenderer(g_renderer), g_renderer = nullptr;
+#if XC_METAL_VIDEO
+    metalvideo::shutdown();
+#endif
     SDL_DestroyWindow(g_window);
     g_window = nullptr;
     g_shown = false;
@@ -648,6 +662,9 @@ void serveReadBack() {
 }  // namespace
 
 void pump() {
+#if XC_METAL_VIDEO
+    if ((g_renderer || gpu::ready()) && onMainThread()) metalvideo::mainTick(g_window, false);
+#endif
     if (g_suspended.load()) return;
     if ((!g_renderer && !gpu::ready()) || !onMainThread()) return;
     if (g_needSurfaceRecreate.load()) {
@@ -699,6 +716,12 @@ void pump() {
     bool repaint = g_repaint.exchange(false);
     if (!g_frontPending && !g_overlayPending && !repaint) return;
     if (g_front.kind == Kind::None) return;
+#if XC_METAL_VIDEO
+    // Only a newly drawn menu takes the screen back: an overlay change while the
+    // last SDL frame is an old menu must not hide the stream.
+    if (g_front.kind == Kind::Menu && g_frontPending) metalvideo::mainTick(g_window, true);
+    else if (metalvideo::covering()) return;  // the layer shows the stream
+#endif
     if (gpu::ready()) {
         drawGpuFront();
         return;
@@ -724,6 +747,9 @@ void idleWait(uint32_t ms) {
 
 void setOverlay(const uint32_t* pixels, int x, int y, int w, int h, uint8_t opacity) {
     gpu::setOverlay(pixels, x, y, w, h, opacity);
+#if XC_METAL_VIDEO
+    metalvideo::setOverlay(pixels, x, y, w, h, opacity);
+#endif
     Overlay next;
     if (pixels && w > 0 && h > 0) {
         next.pixels.assign(pixels, pixels + static_cast<size_t>(w) * h);

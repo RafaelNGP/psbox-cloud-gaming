@@ -598,6 +598,8 @@ constexpr Column kEnglish = {
     "Extra Large (130%)",                                                             // UiScaleExtraLarge
     "Scales menus, text and list rows for easier reading on TVs, handhelds and phones.", // SettingDescUiScale
     "Show the Loft tab and enable Loft background services.", // LoftSettingDescription
+    "Smooth motion 60 FPS (Beta)", // SmoothMotion
+    "Shows 30 FPS games at 60 by adding in-between frames. Adds some input lag; fast text may wobble.", // SettingDescSmoothMotion
     "Wait in the Loft", // WaitInLoft
     "SET #01 • LAUNCH", // TcgLaunch
     "Chronicles of the Realm", // TcgChronicles

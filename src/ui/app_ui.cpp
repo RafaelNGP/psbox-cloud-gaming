@@ -37,6 +37,7 @@ std::vector<SettingsRowPos> visibleSettingsRows(const UiCaps& caps) {
         case 15: return caps.gyro;
         case 24: return caps.trophies;
         case 25: return caps.trophies;
+        case 30: return caps.frameInterpolation;
         default: return true;
         }
     });

@@ -187,6 +187,7 @@ struct Settings {
     bool automaticReports = true;
     bool previewFeatures = true; // xCloud preview client identification & ad-supported F2P streaming
     bool syncTrophies = false;   // Xbox achievement to PlayStation trophy conversion
+    bool frameInterpolation = false;  // macOS 26+ beta: 30 fps streams shown at 60
     // `hidden`, `favorites`, `titlePlaytime` and `sessionPrefs` belong to the Xbox account signed in, not to the
     // console's user: another account signed in on the same user starts with its own (empty)
     // lists and the first one finds its own again. The live ones are `listsAccount`'s (its

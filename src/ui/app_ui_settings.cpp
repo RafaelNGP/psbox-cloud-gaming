@@ -652,7 +652,7 @@ std::vector<std::string> AppUi::settingOptions(int row) const {
     } else if (row == 14) {
         // So do the controller buttons'.
         out = {tr(settings_.padMap == input::defaultPadMap() ? Str::ProfileDefault : Str::ProfileCustom)};
-    } else if (row == 29) {
+    } else if (row == 29 || row == 30) {
         out = {tr(Str::Deactivated), tr(Str::Activated)};
     } else if (row == kAutoReconnectSetting) {
         for (int i = 0; i < app::sessionChoiceCounts[app::Reconnect]; ++i) out.push_back(sessionChoiceLabel(app::Reconnect, i));
@@ -718,6 +718,7 @@ int AppUi::settingSelected(int row) const {
     if (row == 20) return std::clamp(settings_.videoDecoder, 0, 1);
     if (row == 21) return std::clamp(settings_.audioHaptics, 0, 3);
     if (row == 29) return settings_.loftEnabled ? 1 : 0;
+    if (row == 30) return settings_.frameInterpolation ? 1 : 0;
     if (row == kAutoReconnectSetting) return settings_.sessionPrefs.general[app::Reconnect];
     if (row == 24) return settings_.syncTrophies ? 1 : 0;
     if (row == 26) {
@@ -858,6 +859,8 @@ void AppUi::applySetting(int row, int index) {
         settings_.automaticReports = (index == 1);
     } else if (row == 21) {
         settings_.audioHaptics = std::clamp(index, 0, 3);
+    } else if (row == 30) {
+        settings_.frameInterpolation = index == 1;
     } else if (row == 29) {
         setLoftEnabledLocked(index == 1);
     } else if (row == kAutoReconnectSetting) {
@@ -1262,7 +1265,8 @@ void AppUi::drawSettings(Canvas& c) {
                                         tr(Str::CheckSignIn),   tr(Str::NetworkTest),   tr(Str::SupportProject),
                                         tr(Str::VideoDecoder),  tr(Str::AudioHaptics),  tr(Str::AutomaticReports),
                                         tr(Str::ResetSettings), tr(Str::SyncTrophies),  tr(Str::RemoveTrophies),
-                                        tr(Str::FpsLimit),      tr(Str::StoreCountry),  tr(Str::UiScale), "PSBox Loft"};
+                                        tr(Str::FpsLimit),      tr(Str::StoreCountry),  tr(Str::UiScale), "PSBox Loft",
+                                        tr(Str::SmoothMotion)};
     const int kRowW = compact43_ ? 1392 : kSettingsRowW;
     constexpr int kRowPx = kSettingsRowPx;
     const int kRowH = settingsRowH(settings_.uiScale);
@@ -1412,6 +1416,7 @@ void AppUi::drawSettings(Canvas& c) {
         Str::SettingDescStoreCountry,
         Str::SettingDescUiScale,
         Str::LoftSettingDescription,
+        Str::SettingDescSmoothMotion,
     };
     if (settingsRow_ >= 0 && settingsRow_ <= kAutoReconnectSetting) {
         const char* desc = settingsRow_ < kSettingRows ? tr(kSettingDescs[settingsRow_]) :

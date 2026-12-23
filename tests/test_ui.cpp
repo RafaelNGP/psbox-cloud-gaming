@@ -848,6 +848,16 @@ static void testVisibleSettingsRows() {
     CHECK(ui::settingsRowPosition(ps5, 7) == 27 && ui::settingsRowPosition(ps5, 19) == 26 && ui::settingsRowPosition(ps5, 2) == 2);
     CHECK(ui::settingsRowPosition(ps5, 21) == 22);
     CHECK(ui::settingsRowPosition(pc, 5) == 17 && ui::settingsRowPosition(pc, 6) == -1 && ui::settingsRowPosition(pc, 4) == -1);
+    // macOS 26+ Smooth Motion row stays hidden everywhere else and sits between FPS Limit (26) and Bitrate Cap (10) when supported.
+    CHECK(ui::settingsRowPosition(ps5, 30) == -1);
+    CHECK(ui::settingsRowPosition(pc, 30) == -1);
+    CHECK(ui::settingsRowPosition(win, 30) == -1);
+    CHECK(ui::settingsRowPosition(ps4, 30) == -1);
+    ui::UiCaps mac26 = win;
+    mac26.frameInterpolation = true;
+    auto macRows = ui::visibleSettingsRows(mac26);
+    CHECK((ids(macRows) == std::vector<int>{0, 28, 2, 8, 27, 17, 18, 29, ui::kAutoReconnectSetting, 22, 1, 20, 13, 26, 30, 10, 14, 12, 3, 5, 16, 19, 7, 23}));
+    CHECK((groups(macRows) == std::vector<bool>{false, false, false, false, false, false, false, false, false, false, true, false, false, false, false, false, true, false, false, false, false, true, false, true}));
 }
 
 // The controller's glyphs by pad kind (ui/pad_glyphs.h).

@@ -134,6 +134,7 @@ struct SettingsChoice {
     int maxBitrateMbps = 0;    // 0 automatic, else 5 / 10 / 15 / 20 / 25 / 30 / 35 / 40 / 45 / 50
     int gameVolume = 100;      // percent: 25 / 50 / 75 / 100 / 150
     bool loftEnabled = true;
+    bool frameInterpolation = false;
     bool queueReadyAlert = true; // Queue-ready chime and rumble alert
     app::SessionPreferences sessionPrefs;
     bool automaticReports = true;
@@ -183,6 +184,7 @@ struct UiCaps {
     // PS5's Settings stay as they are.
     bool desktopWindow = false;
     bool trophies = true;          // PlayStation trophy sync and management (PS5/PS4 consoles only)
+    bool frameInterpolation = false;  // macOS 26+ beta: show 30 fps streams at 60
     bool operator==(const UiCaps&) const = default;
 };
 
@@ -205,12 +207,12 @@ std::vector<SettingsRowPos> visibleGameSettingsRows(const UiCaps& caps, bool cus
 
 // The largest stick dead zone Settings offers, in percent of the travel.
 constexpr int kMaxDeadzone = 30;
-constexpr int kSettingRows = 30;  // language, resolution, region, dead zone, triggers, confirm, light bar, updates,
+constexpr int kSettingRows = 31;  // language, resolution, region, dead zone, triggers, confirm, light bar, updates,
                                   // sign-in country, 120 Hz output, bitrate cap, game volume, keyboard keys,
                                   // display mode (a desktop's window), controller buttons, gyro aiming, queue chime,
                                   // check sign-in, network test, support project, video decoder, audio-to-haptics,
                                   // touchpad shortcuts, restore defaults, sync trophies, remove trophies, fps limit,
-                                  // store country, interface & text scale
+                                  // store country, interface & text scale, Loft, smooth motion (macOS 26+ beta)
 
 constexpr int kAutoReconnectSetting = kSettingRows;
 struct SignInStage {

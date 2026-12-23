@@ -139,6 +139,13 @@ add_library(xcloud_stream STATIC
     src/stream/rtcp_reporter.cpp
     src/stream/stream_session.cpp
 )
+if(APPLE AND NOT IOS)
+    # Here, not with the desktop backends: every program with the stream player needs it.
+    enable_language(OBJCXX)
+    target_sources(xcloud_stream PRIVATE src/media/frame_interp_videotoolbox.mm)
+    set_source_files_properties(src/media/frame_interp_videotoolbox.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(xcloud_stream PUBLIC "-framework VideoToolbox" "-framework CoreMedia" "-framework CoreVideo" "-framework Foundation" "-framework QuartzCore")
+endif()
 target_link_libraries(xcloud_stream PUBLIC xcloud_core PRIVATE datachannel-static)
 if(NOT MSVC)
     target_compile_options(xcloud_stream PRIVATE -Wall -Wextra -Wno-unused-parameter)
@@ -555,6 +562,12 @@ if(XC_DESKTOP_APP)
         ${XC_HW_DECODER_DESKTOP_SRC}
     )
     target_link_libraries(xcloud_backends_desktop PUBLIC xcloud_core xcloud_media xcloud_ui SDL3::SDL3)
+    if(APPLE AND NOT IOS)
+        enable_language(OBJCXX)
+        target_sources(xcloud_backends_desktop PRIVATE src/display/metal_video_mac.mm)
+        set_source_files_properties(src/display/metal_video_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_link_libraries(xcloud_backends_desktop PUBLIC "-framework Cocoa" "-framework Metal" "-framework QuartzCore")
+    endif()
     if(APPLE)
         target_link_libraries(xcloud_backends_desktop PUBLIC "-framework VideoToolbox" "-framework CoreMedia" "-framework CoreVideo" "-framework CoreFoundation")
         if(IOS)

@@ -29,6 +29,15 @@
 #include <algorithm>
 #include <cmath>
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#include "media/interp_hooks.h"
+#include <cstdlib>
+#define XC_FRAME_INTERP_BUILT 1
+#endif
+#endif
+
 namespace xc::app {
 std::string stageGameName();  // worker_stream.cpp: the game being played
 namespace {
@@ -176,6 +185,9 @@ void StreamScreen::syncFromSettings() {
         g_player->setFpsLimit(fpsLim);
         int cap = g_autoplay.bitrateMbps > 0 ? g_autoplay.bitrateMbps : g_settings.maxBitrateMbps;
         g_player->setMaxBitrate(cap);
+#ifdef XC_FRAME_INTERP_BUILT
+        media::g_interpWanted = g_settings.frameInterpolation || std::getenv("XC_FRAME_INTERP") != nullptr;
+#endif
         bool want120 = (hasCustom ? prof.highRefresh : g_settings.highRefresh) && !g_autoplay.hz60;
         highRefresh_ = want120 && display::setHighRefresh(true);
         if (!highRefresh_) {
@@ -371,6 +383,9 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         touchOverlay_.setOpacity((hasCustom ? prof.touchOpacity : g_settings.touchOpacity) / 100.0f);
         if (g_ui) g_ui->setCircleConfirms(prof.circleConfirms);
         // 120 Hz (VRR) for this game's stream: active when enabled in settings/profile
+#ifdef XC_FRAME_INTERP_BUILT
+        media::g_interpWanted = g_settings.frameInterpolation || std::getenv("XC_FRAME_INTERP") != nullptr;
+#endif
         bool want120 = (hasCustom ? prof.highRefresh : g_settings.highRefresh) && !g_autoplay.hz60;
         highRefresh_ = want120 && display::setHighRefresh(true);
         if (!highRefresh_) {

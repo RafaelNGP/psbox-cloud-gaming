@@ -607,6 +607,8 @@ enum class Str {
     UiScaleExtraLarge,
     SettingDescUiScale,
     LoftSettingDescription,
+    SmoothMotion,
+    SettingDescSmoothMotion,
     WaitInLoft,
     TcgLaunch,
     TcgChronicles,

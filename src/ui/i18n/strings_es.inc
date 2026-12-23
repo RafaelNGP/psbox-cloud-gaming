@@ -598,6 +598,8 @@ constexpr Column kSpanish = {
     "Muy Grande (130%)",                                                              // UiScaleExtraLarge
     "Aumenta el tamaño de los textos, menús y filas para facilitar la lectura en televisores, portátiles y móviles.", // SettingDescUiScale
     "Muestra la pestaña Loft y activa sus servicios en segundo plano.", // LoftSettingDescription
+    "Movimiento fluido 60 FPS (Beta)", // SmoothMotion
+    "Muestra juegos de 30 FPS a 60 con fotogramas intermedios. Añade algo de retardo; el texto rápido puede temblar.", // SettingDescSmoothMotion
     "Esperar en el Loft", // WaitInLoft
     "SET #01 • LANZAMIENTO", // TcgLaunch
     "Crónicas del Reino", // TcgChronicles

@@ -598,6 +598,8 @@ constexpr Column kGerman = {
     "Sehr groß (130%)",                                                               // UiScaleExtraLarge
     "Vergrößert Menüs, Texte und Zeilen für bessere Lesbarkeit auf Fernsehern, Handhelds und Smartphones.", // SettingDescUiScale
     "Zeigt den Loft-Tab an und aktiviert seine Hintergrunddienste.", // LoftSettingDescription
+    "Flüssige Bewegung 60 FPS (Beta)", // SmoothMotion
+    "Zeigt 30-FPS-Spiele mit 60 durch Zwischenbilder. Etwas mehr Eingabeverzögerung; schneller Text kann flimmern.", // SettingDescSmoothMotion
     "Im Loft warten", // WaitInLoft
     "SET 01 • NEU", // TcgLaunch
     "Chroniken des Reiches", // TcgChronicles

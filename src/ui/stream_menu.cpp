@@ -1575,7 +1575,7 @@ Canvas StreamMenu::renderStats(const StreamInfo& info) const {
     std::string text;
     if (statsMask_ & StatsFps) {
         if (info.height > 0) text += std::to_string(info.height) + "p  ";
-        text += fmt("%.0f fps", info.fps);
+        text += fpsText(info);
     }
     if (statsMask_ & StatsBitrate) {
         if (!text.empty()) text += "  ";

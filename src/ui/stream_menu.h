@@ -34,6 +34,7 @@ struct StreamInfo {
     std::string region;
     int rttMs = -1;
     double fps = 0, mbps = 0, lossPct = 0, decodeMs = 0;
+    double shownFps = 0;  // pictures on screen a second, where the display counts them (Mac video layer)
     double onScreenMs = 0;  // network arrival to on the TV (GPU path); 0 = unknown
     bool isHwDecode = false;
     int width = 0, height = 0;  // of the decoded picture
@@ -46,6 +47,15 @@ struct StreamInfo {
     uint64_t playtimeSeconds = 0; // total playtime for this title in seconds
     std::vector<float> frametimes;  // presentation frametimes (ms)
 };
+
+// The frame rate as the stats show it: what is on screen, with the stream's own
+// rate beside it when in-between pictures make them differ.
+inline std::string fpsText(const StreamInfo& info) {
+    auto whole = [](double v) { return std::to_string(static_cast<int>(v + 0.5)); };
+    if (info.shownFps < 1) return whole(info.fps) + " fps";
+    if (info.shownFps < info.fps * 1.2) return whole(info.shownFps) + " fps";
+    return whole(info.shownFps) + " fps (from " + whole(info.fps) + ")";
+}
 
 enum StatsIndicator : uint32_t {
     StatsFps       = 1 << 0,  // "1080p 60 fps"
