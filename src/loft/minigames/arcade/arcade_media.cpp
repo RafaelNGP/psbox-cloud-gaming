@@ -5,6 +5,7 @@
 #include <atomic>
 #include <deque>
 #include <memory>
+#include <system_error>
 #include <thread>
 
 namespace xc::loft::arcade {

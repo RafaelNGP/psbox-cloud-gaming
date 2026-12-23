@@ -8,6 +8,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <system_error>
 #include <thread>
 
 #define STB_IMAGE_IMPLEMENTATION

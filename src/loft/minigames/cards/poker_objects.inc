@@ -683,7 +683,7 @@ void cards::PokerObjects::tick(LoftScreen& s, float dt) {
     // Check if any placed game_poker table with an active Stakes match was removed by host
     const auto& items = s.map_.placedItems();
     for (auto it = stakesTables_.begin(); it != stakesTables_.end();) {
-        const auto& key = it->first;
+        const std::string key = it->first;
         const bool removed = !key.empty() && std::none_of(items.begin(), items.end(), [&](const auto& item) {
             return item.catalogId == "game_poker" && roomObjectKey(item) == key;
         });
@@ -703,7 +703,8 @@ void cards::PokerObjects::tick(LoftScreen& s, float dt) {
         }
     }
     for (auto it = tables.begin(); it != tables.end();) {
-        auto& [key, t] = *it;
+        const std::string key = it->first;
+        auto& t = it->second;
         const bool removed = std::none_of(items.begin(), items.end(), [&](const auto& item) {
             return item.catalogId == "game_poker" && roomObjectKey(item) == key;
         });
