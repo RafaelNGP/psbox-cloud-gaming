@@ -38,8 +38,8 @@ cp "$BUILD_DIR/psbox" "$STAGE_DIR/bin/psbox"
 "$WEBOS_SDK/bin/arm-webos-linux-gnueabi-strip" "$STAGE_DIR/bin/psbox"
 chmod 755 "$STAGE_DIR/bin/psbox"
 
-# Copy runtime assets (skip desktop/store showcase screenshots to keep IPK slim on TV storage)
-rsync -a --exclude='media_showcase' "$root/assets/" "$STAGE_DIR/assets/"
+# Copy runtime assets (skip store showcase screenshots and baked source sprites to keep IPK slim on TV storage)
+rsync -a --exclude='media_showcase' --exclude='loft/sprites' "$root/assets/" "$STAGE_DIR/assets/"
 
 cat > "$STAGE_DIR/appinfo.json" <<EOF
 {

@@ -3,6 +3,7 @@ import os
 import sys
 
 EXCLUDED_DIRS = {"media_showcase", "__pycache__"}
+EXCLUDED_REL_DIRS = {"loft/sprites"}
 
 
 def generate_asset_list(out_path=None):
@@ -12,7 +13,16 @@ def generate_asset_list(out_path=None):
 
     entries = []
     for dirpath, dirnames, filenames in os.walk(assets_dir):
-        dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS and not d.startswith("."))
+        rel_dir = os.path.relpath(dirpath, assets_dir).replace(os.sep, "/")
+        kept = []
+        for d in sorted(dirnames):
+            if d in EXCLUDED_DIRS or d.startswith("."):
+                continue
+            child_rel = d if rel_dir == "." else f"{rel_dir}/{d}"
+            if child_rel in EXCLUDED_REL_DIRS:
+                continue
+            kept.append(d)
+        dirnames[:] = kept
         for f in filenames:
             if f == "asset-list.txt" or f.startswith("."):
                 continue

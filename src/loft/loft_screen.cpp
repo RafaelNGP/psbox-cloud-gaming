@@ -27,7 +27,7 @@
 #include <vector>
 
 #include "input/controller.h"
-#if defined(__ANDROID__)
+#if defined(XC_PLATFORM_MOBILE)
 #include "display/display.h"
 #endif
 #include "util/fs.h"
@@ -58,7 +58,7 @@ constexpr ui::Rect kTouchMenu{1640, 682, 204, 108};
 constexpr int kTopBarH = 76;
 
 bool hasLoftVirtualPad() {
-#if defined(__ANDROID__)
+#if defined(XC_PLATFORM_MOBILE)
     return platform::hasTouchscreen() && !input::hasGamepad();
 #else
     return false;
@@ -7115,12 +7115,12 @@ bool LoftScreen::handleTouch(const app::shell::TouchEvent& ev) {
     if (mode_ == Mode::TcgGame) {
         float x = ev.x;
         float y = ev.y;
-#if defined(__ANDROID__)
+#if defined(XC_PLATFORM_MOBILE)
         if (dualScreen_ && compact43_) {
             int width = 0, height = 0;
             display::physicalSize(width, height);
             if (width > 0 && height > 0) {
-                // Touch is mapped through the full canvas, but Android presents its centered 4:3 crop.
+                // Touch is mapped through the full canvas, but mobile presents its centered 4:3 crop.
                 constexpr float centerX = kVirtualW / 2.0f;
                 constexpr float centerY = kVirtualH / 2.0f;
                 constexpr float croppedWidth = kVirtualH * 4.0f / 3.0f;

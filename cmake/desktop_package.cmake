@@ -52,7 +52,9 @@ else()
     message(WARNING "SDL3 is not a shared library here: nothing to bundle in ${_pkg}/lib")
 endif()
 
-install(DIRECTORY "${_src}/assets/" DESTINATION ${_pkg}/assets)
+install(DIRECTORY "${_src}/assets/" DESTINATION ${_pkg}/assets
+    PATTERN "media_showcase" EXCLUDE
+    PATTERN "loft/sprites" EXCLUDE)
 
 # The icon, drawn by xcloud-cli like the PS5's icon0.png.
 set(_icon "${CMAKE_CURRENT_BINARY_DIR}/psbox.png")

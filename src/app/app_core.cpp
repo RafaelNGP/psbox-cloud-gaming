@@ -46,6 +46,7 @@
 #include "platform/platform.h"
 #include "platform/secondary_display.h"
 #include "ui/app_ui.h"
+#include "ui/display_layout.h"
 #include "ui/strings.h"
 #include "util/log.h"
 #include "trophy/trophy_sync.h"
@@ -214,6 +215,45 @@ struct Core {
     std::unique_ptr<ui::Canvas> secondaryCanvas;
     bool secondaryFrameActive = false;
     bool compact43 = false;
+    int lastPhysW = 0;
+    int lastPhysH = 0;
+    int lastSafeArea = -1;
+    int lastUiScaleDiv = 0;
+    void applyDisplayLayout(int physW, int physH, int safeAreaLevel, bool forceRebuild = false) {
+        const int clampedSafe = std::clamp(safeAreaLevel, 0, 2);
+        const bool sizeValid = (physW > 0 && physH > 0);
+        const int effW = sizeValid ? physW : lastPhysW;
+        const int effH = sizeValid ? physH : lastPhysH;
+        const ui::DisplayLayoutMetrics layout = ui::classifyDisplayLayout(effW, effH);
+        const bool rebuildCanvas = forceRebuild || !canvas.has_value() || (layout.uiScaleDiv != lastUiScaleDiv);
+        const bool layoutChanged = forceRebuild || (layout.compact43 != compact43) || rebuildCanvas;
+        compact43 = layout.compact43;
+        if (g_ui && (forceRebuild || layoutChanged)) {
+            g_ui->setCompact43(compact43);
+            g_ui->invalidate();
+        }
+        if (rebuildCanvas) {
+            if (layout.uiScaleDiv > 1 || forceRebuild) {
+                XC_LOGI("display: UI canvas %ux%u (scaleDiv=%d, compact43=%d, ultrawide=%d, safeArea=%d for %dx%d screen)",
+                        display::kWidth / static_cast<unsigned>(layout.uiScaleDiv),
+                        display::kHeight / static_cast<unsigned>(layout.uiScaleDiv),
+                        layout.uiScaleDiv, compact43 ? 1 : 0, layout.ultrawide ? 1 : 0,
+                        clampedSafe, effW, effH);
+            }
+            canvas.emplace(display::kWidth, display::kHeight, ui::rgba(0, 0, 0, 0), layout.uiScaleDiv);
+            lastUiScaleDiv = layout.uiScaleDiv;
+            uiCropBuf.clear();
+        }
+        if (haveDisplay && (forceRebuild || sizeValid || clampedSafe != lastSafeArea)) {
+            const ui::SafeAreaPixels si = ui::computeSafeAreaInsets(effW, effH, clampedSafe);
+            display::setSafeAreaInsets(si.left, si.top, si.right, si.bottom);
+        }
+        if (sizeValid) {
+            lastPhysW = physW;
+            lastPhysH = physH;
+        }
+        lastSafeArea = clampedSafe;
+    }
     std::vector<uint32_t> uiCropBuf;
     explicit Core(bool withDisplay) : haveDisplay(withDisplay) {}
     bool frame();
@@ -510,6 +550,7 @@ bool coreStartup() {
             root.set("language", g_settings.language);
             root.set("resolvedLanguage", ui::languageCode(ui::language()));
             root.set("uiScale", std::clamp(g_settings.uiScale, 0, 2));
+            root.set("safeArea", std::clamp(g_settings.safeArea, 0, 2));
             root.set("streamAspect", std::clamp(g_settings.streamAspect, 0, 2));
             root.set("storeCountry", g_settings.storeCountry);
             root.set("resolution", g_settings.resolution);
@@ -616,6 +657,14 @@ bool coreStartup() {
                     int val = parseUiScale(rawScale, g_settings.uiScale);
                     if (val != g_settings.uiScale) {
                         g_settings.uiScale = val;
+                        changed = true;
+                    }
+                }
+                if (root.has("safeArea") || root.has("safe_area")) {
+                    const json::Value& rawSafe = root.has("safeArea") ? root["safeArea"] : root["safe_area"];
+                    int val = parseSafeArea(rawSafe, g_settings.safeArea);
+                    if (val != g_settings.safeArea) {
+                        g_settings.safeArea = val;
                         changed = true;
                     }
                 }
@@ -1251,25 +1300,16 @@ bool coreStartup() {
         }
     }
     g_ui->setCaps(uiCaps());
-    int uiScaleDiv = 1;
-    bool compact43 = false;
     {
-        int physW = 0, physH = 0;
-        display::physicalSize(physW, physH);
-        if (physW > 0 && physH > 0) {
-            if (physW <= 640 && physH <= 360) uiScaleDiv = 3;
-            else if (physW <= 960 && physH <= 540) uiScaleDiv = 2;
-            compact43 = (physW <= 960 && physW * 9 < physH * 16);
+        int startPhysW = 0, startPhysH = 0;
+        if (haveDisplay) display::physicalSize(startPhysW, startPhysH);
+        int startSafeArea = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_settingsMutex);
+            startSafeArea = g_settings.safeArea;
         }
-        if (uiScaleDiv > 1) {
-            XC_LOGI("display: capping UI canvas render to %ux%u (scaleDiv=%d, compact43=%d for %dx%d screen)",
-                    display::kWidth / static_cast<unsigned>(uiScaleDiv),
-                    display::kHeight / static_cast<unsigned>(uiScaleDiv), uiScaleDiv, compact43 ? 1 : 0, physW, physH);
-        }
+        g_core->applyDisplayLayout(startPhysW, startPhysH, startSafeArea, /*forceRebuild=*/true);
     }
-    g_core->compact43 = compact43;
-    g_ui->setCompact43(compact43);
-    g_core->canvas.emplace(display::kWidth, display::kHeight, ui::rgba(0, 0, 0, 0), uiScaleDiv);
     if (shell::caps().window && input::anyPadCaps().kind == input::PadKind::None) {
         ui::g_keyboardHints = true;
     }
@@ -1578,6 +1618,19 @@ void Core::dispatchUiAction(const ui::UiEvent& ev) {
 bool Core::frame() {
     crash::setStep("frame.events");
     if (!shell::pumpEvents() || quitAsked_) return false;
+    if (haveDisplay) {
+        int curPhysW = 0, curPhysH = 0;
+        display::physicalSize(curPhysW, curPhysH);
+        int curSafeArea = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_settingsMutex);
+            curSafeArea = std::clamp(g_settings.safeArea, 0, 2);
+        }
+        if ((curPhysW > 0 && curPhysH > 0 && (curPhysW != lastPhysW || curPhysH != lastPhysH)) ||
+            curSafeArea != lastSafeArea) {
+            applyDisplayLayout(curPhysW, curPhysH, curSafeArea);
+        }
+    }
     if (bool on; shell::fullscreenSwitched(on)) {
         // F11 / Alt+Enter on a desktop: the Display mode setting follows.
         {

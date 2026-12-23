@@ -540,6 +540,9 @@ void physicalSize(int& outW, int& outH) {
     outW = static_cast<int>(w);
     outH = static_cast<int>(h);
 }
+void setSafeAreaInsets(int left, int top, int right, int bottom) {
+    gpu::setSafeAreaInsets(left, top, right, bottom);
+}
 void setRestore(bool on) { gpu::setRestore(on); }
 void setLegacyPrecision(bool on) { gpu::setLegacyPrecision(on); }
 void setChromaGuide(bool on) { gpu::setChromaGuide(on); }

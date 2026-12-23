@@ -44,6 +44,25 @@ int parseUiScale(const json::Value& v, int fallback) {
     return std::clamp(fallback, 0, 2);
 }
 
+int parseSafeArea(const json::Value& v, int fallback) {
+    if (v.isNumber()) {
+        double d = v.asNumber(static_cast<double>(fallback));
+        if (d > 2.0 && d < 3.75) return 1;     // 2.5 (%)
+        if (d >= 3.75 && d <= 10.0) return 2;  // 5 (%)
+        if (d > 0.01 && d < 0.0375) return 1;  // 0.025
+        if (d >= 0.0375 && d < 0.10) return 2; // 0.05
+        return std::clamp(static_cast<int>(d), 0, 2);
+    }
+    if (v.isString()) {
+        std::string s = v.str();
+        for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (s == "0" || s == "0%" || s == "off" || s == "none" || s == "default") return 0;
+        if (s == "1" || s == "2.5" || s == "2.5%" || s == "small" || s == "medium") return 1;
+        if (s == "2" || s == "5" || s == "5%" || s == "5.0%" || s == "large") return 2;
+    }
+    return std::clamp(fallback, 0, 2);
+}
+
 std::string Settings::storeMarket(const std::string& sessionMarket) const {
     std::string market = normalizeStoreCountry(storeCountry);
     if (market.empty()) market = sessionMarket.empty() ? "US" : sessionMarket;
@@ -101,6 +120,8 @@ bool Settings::load(const std::string& path) {
     language = (*j)["language"].str(language);
     if (j->has("uiScale")) uiScale = parseUiScale((*j)["uiScale"], uiScale);
     else if (j->has("ui_scale")) uiScale = parseUiScale((*j)["ui_scale"], uiScale);
+    if (j->has("safeArea")) safeArea = parseSafeArea((*j)["safeArea"], safeArea);
+    else if (j->has("safe_area")) safeArea = parseSafeArea((*j)["safe_area"], safeArea);
     if (j->has("streamAspect")) streamAspect = std::clamp(static_cast<int>((*j)["streamAspect"].asInt(0)), 0, 2);
     resolution = (*j)["resolution"].str(resolution);
     region = (*j)["region"].str(region);
@@ -407,6 +428,7 @@ bool Settings::save(const std::string& path) const {
     json::Value v = json::Value::object();
     v.set("language", language);
     v.set("uiScale", std::clamp(uiScale, 0, 2));
+    v.set("safeArea", std::clamp(safeArea, 0, 2));
     v.set("streamAspect", std::clamp(streamAspect, 0, 2));
     v.set("resolution", resolution);
     v.set("region", region);

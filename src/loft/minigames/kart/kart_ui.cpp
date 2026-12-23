@@ -1675,7 +1675,7 @@ ui::Rect KartUi::touchControlRect(TouchControl control, const ui::Rect& box) {
 
 bool KartUi::touchControlsActive() const {
     if (dualScreen_) return false;
-#if defined(__ANDROID__)
+#if defined(XC_PLATFORM_MOBILE)
     return started_ && screen_ == KartScreen::Racing && !paused_ &&
            !engine_.isFinished() && platform::hasTouchscreen() && !input::hasGamepad();
 #else

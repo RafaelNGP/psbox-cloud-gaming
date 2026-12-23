@@ -23,6 +23,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
@@ -77,6 +78,8 @@ bool g_shown = false;  // the window shows from its first picture on
 std::atomic<bool> g_lowLatencyPresent{true};  // setLowLatencyPresent(): MAILBOX when offered
 std::atomic<bool> g_suspended{false};
 std::atomic<bool> g_needSurfaceRecreate{false};
+SafeAreaInsets g_osSafeArea{};
+SafeAreaInsets g_userSafeArea{};
 SafeAreaInsets g_safeArea{};
 
 // Video frames handed to the GPU, by present id, until the screen shows them
@@ -759,9 +762,7 @@ void setUiFullFrame(bool full) {
     g_repaint = true;
 }
 void physicalSize(int& outW, int& outH) {
-    uint32_t w = 0, h = 0;
-    gpu::currentExtent(w, h);
-    if ((w == 0 || h == 0) && g_window) {
+    if (g_window) {
         int winW = 0, winH = 0;
         if (SDL_GetWindowSizeInPixels(g_window, &winW, &winH) && winW > 0 && winH > 0) {
             outW = winW;
@@ -769,8 +770,46 @@ void physicalSize(int& outW, int& outH) {
             return;
         }
     }
+    uint32_t w = 0, h = 0;
+    gpu::currentExtent(w, h);
     outW = static_cast<int>(w);
     outH = static_cast<int>(h);
+}
+void applyMergedSafeArea() {
+    int winW = 0, winH = 0, pixW = 0, pixH = 0;
+    if (g_window) {
+        SDL_GetWindowSize(g_window, &winW, &winH);
+        SDL_GetWindowSizeInPixels(g_window, &pixW, &pixH);
+    }
+    const float toWinX = (pixW > 0 && winW > 0) ? (static_cast<float>(winW) / static_cast<float>(pixW)) : 1.0f;
+    const float toWinY = (pixH > 0 && winH > 0) ? (static_cast<float>(winH) / static_cast<float>(pixH)) : 1.0f;
+    const float toPixX = (winW > 0 && pixW > 0) ? (static_cast<float>(pixW) / static_cast<float>(winW)) : 1.0f;
+    const float toPixY = (winH > 0 && pixH > 0) ? (static_cast<float>(pixH) / static_cast<float>(winH)) : 1.0f;
+    const int userWinL = static_cast<int>(std::lround(static_cast<float>(g_userSafeArea.left) * toWinX));
+    const int userWinT = static_cast<int>(std::lround(static_cast<float>(g_userSafeArea.top) * toWinY));
+    const int userWinR = static_cast<int>(std::lround(static_cast<float>(g_userSafeArea.right) * toWinX));
+    const int userWinB = static_cast<int>(std::lround(static_cast<float>(g_userSafeArea.bottom) * toWinY));
+    g_safeArea.left = std::max(g_osSafeArea.left, userWinL);
+    g_safeArea.top = std::max(g_osSafeArea.top, userWinT);
+    g_safeArea.right = std::max(g_osSafeArea.right, userWinR);
+    g_safeArea.bottom = std::max(g_osSafeArea.bottom, userWinB);
+
+    const int osPixL = static_cast<int>(std::lround(static_cast<float>(g_osSafeArea.left) * toPixX));
+    const int osPixT = static_cast<int>(std::lround(static_cast<float>(g_osSafeArea.top) * toPixY));
+    const int osPixR = static_cast<int>(std::lround(static_cast<float>(g_osSafeArea.right) * toPixX));
+    const int osPixB = static_cast<int>(std::lround(static_cast<float>(g_osSafeArea.bottom) * toPixY));
+    gpu::setSafeAreaInsets(std::max(osPixL, g_userSafeArea.left),
+                           std::max(osPixT, g_userSafeArea.top),
+                           std::max(osPixR, g_userSafeArea.right),
+                           std::max(osPixB, g_userSafeArea.bottom));
+    g_repaint = true;
+}
+void setSafeAreaInsets(int left, int top, int right, int bottom) {
+    g_userSafeArea.left = std::max(0, left);
+    g_userSafeArea.top = std::max(0, top);
+    g_userSafeArea.right = std::max(0, right);
+    g_userSafeArea.bottom = std::max(0, bottom);
+    applyMergedSafeArea();
 }
 void setRestore(bool on) {
     gpu::setRestore(on);
@@ -940,19 +979,19 @@ void sdlUpdateSafeArea() {
                     if (insetsArr) {
                         jint* insets = env->GetIntArrayElements(insetsArr, nullptr);
                         if (insets) {
-                            g_safeArea.left = insets[0];
-                            g_safeArea.top = insets[1];
-                            g_safeArea.right = insets[2];
-                            g_safeArea.bottom = insets[3];
+                            g_osSafeArea.left = insets[0];
+                            g_osSafeArea.top = insets[1];
+                            g_osSafeArea.right = insets[2];
+                            g_osSafeArea.bottom = insets[3];
                             env->ReleaseIntArrayElements(insetsArr, insets, JNI_ABORT);
                         }
                         env->DeleteLocalRef(insetsArr);
                         env->DeleteLocalRef(cls);
                         int winW = 0, winH = 0;
                         SDL_GetWindowSize(g_window, &winW, &winH);
+                        applyMergedSafeArea();
                         XC_LOGI("display: cutout insets L=%d T=%d R=%d B=%d (window %dx%d)",
                                 g_safeArea.left, g_safeArea.top, g_safeArea.right, g_safeArea.bottom, winW, winH);
-                        gpu::setSafeAreaInsets(g_safeArea.left, g_safeArea.top, g_safeArea.right, g_safeArea.bottom);
                         if (winH > winW) {
                             gpu::setPresentationMode(gpu::DisplayPresentationMode::TopScreenOnly);
                         } else {
@@ -972,13 +1011,13 @@ void sdlUpdateSafeArea() {
         int winW = 0, winH = 0;
         SDL_GetWindowSize(g_window, &winW, &winH);
         if (winW > 0 && winH > 0) {
-            g_safeArea.left = safeRect.x;
-            g_safeArea.top = safeRect.y;
-            g_safeArea.right = winW - (safeRect.x + safeRect.w);
-            g_safeArea.bottom = winH - (safeRect.y + safeRect.h);
+            g_osSafeArea.left = safeRect.x;
+            g_osSafeArea.top = safeRect.y;
+            g_osSafeArea.right = winW - (safeRect.x + safeRect.w);
+            g_osSafeArea.bottom = winH - (safeRect.y + safeRect.h);
+            applyMergedSafeArea();
             XC_LOGI("display: safe area insets L=%d T=%d R=%d B=%d (window %dx%d)",
                     g_safeArea.left, g_safeArea.top, g_safeArea.right, g_safeArea.bottom, winW, winH);
-            gpu::setSafeAreaInsets(g_safeArea.left, g_safeArea.top, g_safeArea.right, g_safeArea.bottom);
             if (winH > winW) {
                 gpu::setPresentationMode(gpu::DisplayPresentationMode::TopScreenOnly);
             } else {

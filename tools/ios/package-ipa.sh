@@ -40,12 +40,16 @@ mkdir -p "$app/Licenses"
 
 cp "$bin" "$app/psbox"
 chmod +x "$app/psbox"
+if command -v strip >/dev/null 2>&1; then
+    strip -S "$app/psbox" || true
+fi
 
 if [[ -d "$build/assets" ]]; then
     cp -R "$build/assets" "$app/assets"
 else
     cp -R "$root/assets" "$app/assets"
 fi
+rm -rf "$app/assets/media_showcase" "$app/assets/loft/sprites"
 
 cp "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$app/Licenses/"
 cp "$root/deps/SDL/LICENSE.txt" "$app/Licenses/SDL3.txt"
@@ -115,8 +119,8 @@ cat > "$app/Info.plist" <<PLIST
     <dict><key>ProfileName</key><string>ExtendedGamepad</string></dict>
     <dict><key>ProfileName</key><string>MicroGamepad</string></dict>
   </array>
-  <key>UIFileSharingEnabled</key><true/>
-  <key>LSSupportsOpeningDocumentsInPlace</key><true/>
+  <key>UIFileSharingEnabled</key><false/>
+  <key>LSSupportsOpeningDocumentsInPlace</key><false/>
 </dict>
 </plist>
 PLIST

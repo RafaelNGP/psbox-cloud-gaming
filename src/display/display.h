@@ -76,6 +76,8 @@ void setStreamingMode(bool active);
 void setUiFullFrame(bool full);
 // Current physical display/window dimensions (0 when unknown/headless).
 void physicalSize(int& outW, int& outH);
+// User-configured TV overscan safe-area insets in physical pixels (merged with OS cutout insets).
+void setSafeAreaInsets(int left, int top, int right, int bottom);
 // Anime4K Restore before the upscale (GPU only).
 void setRestore(bool on);
 // Measurements only (autoplay "imgtest"): the picture rounded to 8 bits between

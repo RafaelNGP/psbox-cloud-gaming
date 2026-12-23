@@ -4,6 +4,7 @@
 // QueryPerformanceCounter timers, and thread pinning via SetThreadAffinityMask.
 #include <cstdint>
 #include "platform/platform.h"
+#include "platform/handheld.h"
 #include "platform/toasts.h"
 #include "util/log.h"
 
@@ -307,9 +308,49 @@ void Thread::join() {
 #endif
 }
 
+namespace {
+int g_handheldForced = -1;  // forceHandheld(): -1 not forced
+
+#if defined(_WIN32) || defined(__CYGWIN__)
+std::string readBiosRegString(const char* valueName) {
+    HKEY key = nullptr;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\BIOS", 0, KEY_READ, &key) != ERROR_SUCCESS) {
+        return {};
+    }
+    char buf[256] = {};
+    DWORD type = 0;
+    DWORD size = sizeof(buf) - 1;
+    std::string out;
+    if (RegQueryValueExA(key, valueName, nullptr, &type, reinterpret_cast<LPBYTE>(buf), &size) == ERROR_SUCCESS &&
+        (type == REG_SZ || type == REG_EXPAND_SZ)) {
+        buf[sizeof(buf) - 1] = '\0';
+        out = buf;
+    }
+    RegCloseKey(key);
+    return out;
+}
+#endif
+}  // namespace
+
 void setNoThreadPinning(bool) {}
-bool isHandheld() { return false; }
-void forceHandheld(bool) {}
+
+bool isHandheld() {
+    if (g_handheldForced >= 0) return g_handheldForced == 1;
+    if (const char* env = std::getenv("PSBOX_HANDHELD"); env && *env) return std::strcmp(env, "0") != 0;
+    if (const char* env = std::getenv("SteamDeck"); env && std::strcmp(env, "1") == 0) return true;
+#if defined(_WIN32) || defined(__CYGWIN__)
+    static const bool detected = [] {
+        const std::string vendor = readBiosRegString("SystemManufacturer");
+        const std::string product = readBiosRegString("SystemProductName");
+        return handheldDmi(vendor, product);
+    }();
+    return detected;
+#else
+    return false;
+#endif
+}
+
+void forceHandheld(bool on) { g_handheldForced = on ? 1 : 0; }
 
 void setThreadAffinity(ThreadRole role, const char* name) {
 #if defined(_WIN32) || defined(__CYGWIN__)

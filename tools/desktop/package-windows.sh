@@ -62,6 +62,29 @@ if [[ ! -f "$pkgdir/SDL3.dll" ]]; then
     cp "$sdl" "$pkgdir/SDL3.dll"
 fi
 
+# Strip DWARF debug info if not already stripped during cmake --install (saves ~24 MB)
+mingw_bin="${XC_MINGW_ROOT:-$HOME/.cache/xcloud-ps5/llvm-mingw-20261104}/bin"
+objcopy_bin=""
+strip_bin=""
+for cand in "$mingw_bin/x86_64-w64-mingw32-objcopy" "$mingw_bin/llvm-objcopy" "$(command -v x86_64-w64-mingw32-objcopy 2>/dev/null || true)" "$(command -v llvm-objcopy 2>/dev/null || true)" "$(command -v objcopy 2>/dev/null || true)"; do
+    if [[ -n "$cand" && -x "$cand" ]]; then objcopy_bin="$cand"; break; fi
+done
+for cand in "$mingw_bin/x86_64-w64-mingw32-strip" "$mingw_bin/llvm-strip" "$(command -v x86_64-w64-mingw32-strip 2>/dev/null || true)" "$(command -v llvm-strip 2>/dev/null || true)" "$(command -v strip 2>/dev/null || true)"; do
+    if [[ -n "$cand" && -x "$cand" ]]; then strip_bin="$cand"; break; fi
+done
+if [[ -n "$strip_bin" ]]; then
+    sym_dir="$root/symbols/$version"
+    if [[ -n "$objcopy_bin" && ! -s "$sym_dir/psbox.exe.debug" ]]; then
+        mkdir -p "$sym_dir"
+        "$objcopy_bin" --only-keep-debug "$pkgdir/psbox.exe" "$sym_dir/psbox.exe.debug" || true
+    fi
+    "$strip_bin" --strip-debug "$pkgdir/psbox.exe"
+    ok "stripped DWARF symbols from psbox.exe ($(du -h "$pkgdir/psbox.exe" | cut -f1))"
+fi
+
+# Ensure showcase screenshots and baked source sprites are excluded from the distribution zip
+rm -rf "$pkgdir/assets/media_showcase" "$pkgdir/assets/loft/sprites"
+
 echo "== create zip ($zipfile)"
 rm -f "$zipfile" "$shafile"
 python3 - << PY
@@ -118,11 +141,40 @@ with zipfile.ZipFile("$zipfile", 'r') as zf:
         if forbidden.search(name) and not name.endswith("cacert.pem"):
             print(f"Error: forbidden file in package: {name}", file=sys.stderr)
             sys.exit(1)
+        if name.startswith("PSBox/assets/media_showcase/") or name.startswith("PSBox/assets/loft/sprites/"):
+            print(f"Error: excluded asset in package: {name}", file=sys.stderr)
+            sys.exit(1)
     
     exe_info = zf.getinfo("PSBox/psbox.exe")
     if exe_info.file_size == 0:
         print("Error: PSBox/psbox.exe is 0 bytes (dummy file forbidden)", file=sys.stderr)
         sys.exit(1)
+    # Inspect PE section headers (including COFF long section names via string table)
+    import struct
+    exe_bytes = zf.read("PSBox/psbox.exe")
+    if len(exe_bytes) > 0x40 and exe_bytes[:2] == b"MZ":
+        pe_off = struct.unpack_from("<I", exe_bytes, 0x3C)[0]
+        if pe_off + 24 <= len(exe_bytes) and exe_bytes[pe_off:pe_off + 4] == b"PE\x00\x00":
+            num_sections = struct.unpack_from("<H", exe_bytes, pe_off + 6)[0]
+            symtab_off = struct.unpack_from("<I", exe_bytes, pe_off + 12)[0]
+            num_syms = struct.unpack_from("<I", exe_bytes, pe_off + 16)[0]
+            opt_size = struct.unpack_from("<H", exe_bytes, pe_off + 20)[0]
+            strtab_off = symtab_off + num_syms * 18 if symtab_off and num_syms else 0
+            sec_off = pe_off + 24 + opt_size
+            for i in range(num_sections):
+                raw_name = exe_bytes[sec_off + i * 40:sec_off + i * 40 + 8].rstrip(b"\x00")
+                if raw_name.startswith(b"/") and strtab_off:
+                    try:
+                        so = strtab_off + int(raw_name[1:].decode("ascii"))
+                        end = exe_bytes.index(b"\x00", so)
+                        sec_name = exe_bytes[so:end].decode("ascii", errors="ignore")
+                    except (ValueError, IndexError):
+                        sec_name = ""
+                else:
+                    sec_name = raw_name.decode("ascii", errors="ignore")
+                if sec_name in (".debug_info", ".debug_line", ".debug_abbrev"):
+                    print(f"Error: PSBox/psbox.exe still carries unstripped DWARF section: {sec_name}", file=sys.stderr)
+                    sys.exit(1)
         
     sdl_info = zf.getinfo("PSBox/SDL3.dll")
     if sdl_info.file_size == 0:

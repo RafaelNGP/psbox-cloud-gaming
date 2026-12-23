@@ -27,6 +27,8 @@ set(CMAKE_CXX_COMPILER "${XC_MINGW_ROOT}/bin/x86_64-w64-mingw32-clang++")
 set(CMAKE_RC_COMPILER  "${XC_MINGW_ROOT}/bin/x86_64-w64-mingw32-windres")
 set(CMAKE_AR           "${XC_MINGW_ROOT}/bin/llvm-ar")
 set(CMAKE_RANLIB       "${XC_MINGW_ROOT}/bin/llvm-ranlib")
+set(CMAKE_OBJCOPY      "${XC_MINGW_ROOT}/bin/x86_64-w64-mingw32-objcopy")
+set(CMAKE_STRIP        "${XC_MINGW_ROOT}/bin/x86_64-w64-mingw32-strip")
 
 list(APPEND CMAKE_FIND_ROOT_PATH "${XC_MINGW_ROOT}/x86_64-w64-mingw32")
 if(DEFINED CMAKE_PREFIX_PATH)

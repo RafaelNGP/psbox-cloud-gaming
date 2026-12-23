@@ -11,13 +11,33 @@ set(_src "${CMAKE_CURRENT_SOURCE_DIR}")
 # The executable target
 install(TARGETS psbox RUNTIME DESTINATION ${_pkg})
 
+# Save DWARF debug symbols to symbols/<version>/psbox.exe.debug and strip the packaged binary.
+set(XC_SYMBOLS_DIR "${_src}/symbols/${XC_PACKAGE_VERSION}")
+if(CMAKE_OBJCOPY AND CMAKE_STRIP)
+    install(CODE "
+        set(_exe \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${_pkg}/psbox.exe\")
+        file(MAKE_DIRECTORY \"${XC_SYMBOLS_DIR}\")
+        execute_process(COMMAND \"${CMAKE_OBJCOPY}\" --only-keep-debug \"\${_exe}\" \"${XC_SYMBOLS_DIR}/psbox.exe.debug\"
+                        RESULT_VARIABLE _r1)
+        execute_process(COMMAND \"${CMAKE_STRIP}\" --strip-debug \"\${_exe}\" RESULT_VARIABLE _r2)
+        if(_r1 OR _r2)
+            message(FATAL_ERROR \"psbox.exe: saving its symbols or stripping it failed\")
+        endif()
+        message(STATUS \"psbox.exe symbols: ${XC_SYMBOLS_DIR}/psbox.exe.debug\")
+    ")
+else()
+    message(WARNING "objcopy/strip not found: the packaged psbox.exe keeps its debug info")
+endif()
+
 # Bundle SDL3.dll beside psbox.exe
 if(TARGET SDL3::SDL3-shared)
     install(FILES "$<TARGET_FILE:SDL3::SDL3-shared>" DESTINATION ${_pkg})
 endif()
 
-# Fonts and CA bundle
-install(DIRECTORY "${_src}/assets/" DESTINATION ${_pkg}/assets)
+# Runtime assets (exclude marketing screenshots and baked source sprites)
+install(DIRECTORY "${_src}/assets/" DESTINATION ${_pkg}/assets
+    PATTERN "media_showcase" EXCLUDE
+    PATTERN "loft/sprites" EXCLUDE)
 
 # Documentation and icon
 install(FILES "${_src}/windows/README-windows.txt" DESTINATION ${_pkg})

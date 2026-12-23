@@ -392,6 +392,7 @@ void setSharpness(int) {}
 void setDeband(int) {}
 void setUpscaler(int) {}
 void setStreamAspect(int mode) { g_streamAspect.store(mode); }
+void setSafeAreaInsets(int, int, int, int) {}
 void setStreamingMode(bool active) {
     g_streamingMode.store(active, std::memory_order_release);
     if (active) {

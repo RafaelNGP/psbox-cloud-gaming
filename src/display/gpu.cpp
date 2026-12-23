@@ -355,12 +355,15 @@ bool createDevice() {
         VkPhysicalDeviceFeatures supported{};
         vkGetPhysicalDeviceFeatures(dev, &supported);
         if (!supported.shaderStorageImageWriteWithoutFormat) continue;
-        static VkExtensionProperties ext[512];
-        uint32_t count = 512;
+        uint32_t count = 0;
         bool hasSwapchain = false;
-        if (vkEnumerateDeviceExtensionProperties(dev, nullptr, &count, ext) >= VK_SUCCESS)
-            for (uint32_t i = 0; i < count; ++i)
-                hasSwapchain |= std::strcmp(ext[i].extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0;
+        if (vkEnumerateDeviceExtensionProperties(dev, nullptr, &count, nullptr) == VK_SUCCESS && count > 0) {
+            std::vector<VkExtensionProperties> ext(count);
+            if (vkEnumerateDeviceExtensionProperties(dev, nullptr, &count, ext.data()) >= VK_SUCCESS) {
+                for (uint32_t i = 0; i < count; ++i)
+                    hasSwapchain |= std::strcmp(ext[i].extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0;
+            }
+        }
         if (!hasSwapchain) continue;
         VkQueueFamilyProperties families[16]{};
         uint32_t qCount = 16;
@@ -409,10 +412,15 @@ bool createDevice() {
         XC_LOGI("gpu: queue family %u: flags 0x%x, %u queue(s)%s", i, families[i].queueFlags, families[i].queueCount,
                 (families[i].queueFlags & kQueueVideoDecode) ? " (video decode)" : "");
     {
-        static VkExtensionProperties ext[512];
-        uint32_t count = 512;
+        uint32_t count = 0;
         std::string video;
-        if (vkEnumerateDeviceExtensionProperties(g.physical, nullptr, &count, ext) < VK_SUCCESS) count = 0;
+        std::vector<VkExtensionProperties> ext;
+        if (vkEnumerateDeviceExtensionProperties(g.physical, nullptr, &count, nullptr) == VK_SUCCESS && count > 0) {
+            ext.resize(count);
+            if (vkEnumerateDeviceExtensionProperties(g.physical, nullptr, &count, ext.data()) < VK_SUCCESS) count = 0;
+        } else {
+            count = 0;
+        }
         for (uint32_t i = 0; i < count; ++i) {
             const char* name = ext[i].extensionName;
             if (std::strcmp(name, VK_KHR_PRESENT_WAIT_EXTENSION_NAME) == 0) g.presentWait = true;

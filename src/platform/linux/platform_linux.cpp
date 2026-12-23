@@ -389,7 +389,7 @@ bool isHandheld() {
     std::string vendor, product;
     readFile("/sys/class/dmi/id/sys_vendor", vendor);
     readFile("/sys/class/dmi/id/product_name", product);
-    return steamDeckDmi(vendor, product);
+    return handheldDmi(vendor, product);
 }
 
 void forceHandheld(bool on) { g_handheldForced = on ? 1 : 0; }

@@ -618,7 +618,9 @@ if(XC_DESKTOP_APP)
         target_compile_options(psbox PRIVATE -Wall -Wextra -Wno-unused-parameter)
     endif()
     if(WIN32)
-        target_sources(psbox PRIVATE windows/psbox.rc)
+        configure_file("${CMAKE_CURRENT_SOURCE_DIR}/windows/psbox.rc.in"
+                       "${CMAKE_CURRENT_BINARY_DIR}/generated/psbox.rc" @ONLY)
+        target_sources(psbox PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated/psbox.rc")
         target_include_directories(psbox PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/windows")
         if(TARGET SDL3::SDL3-shared)
             add_custom_command(TARGET psbox POST_BUILD

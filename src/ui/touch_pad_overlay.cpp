@@ -265,15 +265,17 @@ TouchControl TouchPadOverlay::hitTest_(float x, float y) const {
     if (distSq(x, y, currentLayout_.btnView.x, currentLayout_.btnView.y) <= 46.0f * 46.0f) return TouchControl::ButtonView;
     if (distSq(x, y, currentLayout_.btnMenu.x, currentLayout_.btnMenu.y) <= 46.0f * 46.0f) return TouchControl::ButtonMenu;
 
-    // 2. Bumpers & Triggers (top corners, vertically stacked pills)
+    // 2. Bumpers & Triggers (top corners, vertically stacked pills; >= 88 px logical hit target)
     if (inRect(x, y, Rect{static_cast<int>(currentLayout_.triggerLt.x), static_cast<int>(currentLayout_.triggerLt.y), 230, 90})) return TouchControl::TriggerLT;
-    if (inRect(x, y, Rect{static_cast<int>(currentLayout_.bumperLb.x), static_cast<int>(currentLayout_.bumperLb.y), 230, 84})) return TouchControl::BumperLB;
+    if (inRect(x, y, Rect{static_cast<int>(currentLayout_.bumperLb.x), static_cast<int>(currentLayout_.bumperLb.y), 230, 88})) return TouchControl::BumperLB;
     if (inRect(x, y, Rect{static_cast<int>(currentLayout_.triggerRt.x), static_cast<int>(currentLayout_.triggerRt.y), 230, 90})) return TouchControl::TriggerRT;
-    if (inRect(x, y, Rect{static_cast<int>(currentLayout_.bumperRb.x), static_cast<int>(currentLayout_.bumperRb.y), 230, 84})) return TouchControl::BumperRB;
+    if (inRect(x, y, Rect{static_cast<int>(currentLayout_.bumperRb.x), static_cast<int>(currentLayout_.bumperRb.y), 230, 88})) return TouchControl::BumperRB;
 
-    // 3. L3 / R3 Stick Clicks (bottom corners)
-    if (inRect(x, y, Rect{static_cast<int>(currentLayout_.btnL3.x), static_cast<int>(currentLayout_.btnL3.y), 136, 66})) return TouchControl::ButtonL3;
-    if (inRect(x, y, Rect{static_cast<int>(currentLayout_.btnR3.x), static_cast<int>(currentLayout_.btnR3.y), 136, 66})) return TouchControl::ButtonR3;
+    // 3. L3 / R3 Stick Clicks (bottom corners; centered 88 px tall hit target for mobile ergonomics)
+    const Rect l3Hit{static_cast<int>(currentLayout_.btnL3.x), static_cast<int>(currentLayout_.btnL3.y) - 11, 136, 88};
+    const Rect r3Hit{static_cast<int>(currentLayout_.btnR3.x), static_cast<int>(currentLayout_.btnR3.y) - 11, 136, 88};
+    if (inRect(x, y, l3Hit)) return TouchControl::ButtonL3;
+    if (inRect(x, y, r3Hit)) return TouchControl::ButtonR3;
 
     // 4. ABXY Diamond Buttons
     if (distSq(x, y, currentLayout_.btnA.x, currentLayout_.btnA.y) <= 78.0f * 78.0f) return TouchControl::ButtonA;
@@ -311,7 +313,7 @@ TouchControl TouchPadOverlay::hitTest_(float x, float y) const {
         if (x >= 40.0f && x <= 750.0f && y >= 360.0f && y <= 1040.0f) {
             // Avoid conflict with DPad wings and L3 button
             if (distSq(x, y, dpadCx, dpadCy) > 140.0f * 140.0f &&
-                !inRect(x, y, Rect{static_cast<int>(currentLayout_.btnL3.x), static_cast<int>(currentLayout_.btnL3.y), 136, 66})) {
+                !inRect(x, y, l3Hit)) {
                 return TouchControl::LeftStick;
             }
         }

@@ -106,7 +106,7 @@ android {
     }
 
     androidResources {
-        ignoreAssetsPattern = "media_showcase:!.svn:!.git:!.ds_store:!*.scc:.*:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~"
+        ignoreAssetsPattern = "media_showcase:<dir>sprites:!.svn:!.git:!.ds_store:!*.scc:.*:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~"
     }
 
     sourceSets["main"].apply {

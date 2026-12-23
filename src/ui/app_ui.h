@@ -110,6 +110,7 @@ enum class Tab { GamePass, Library, Consoles };
 struct SettingsChoice {
     int language = 0;      // ui::Language
     int uiScale = 0;       // 0 = Normal (100%), 1 = Large (115%), 2 = Extra Large (130%)
+    int safeArea = 0;      // TV overscan safe area: 0 = 0%, 1 = 2.5%, 2 = 5%
     int resolution = 0;    // 0 = 1080p, 1 = 720p, 2 = 1440p (experimental)
     std::string region;    // gssv region name; empty = automatic
     std::string storeCountry;  // store offers; empty = the cloud session’s market

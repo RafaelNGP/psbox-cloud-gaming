@@ -54,6 +54,7 @@
 #include "ui/app_ui.h"
 #include "ui/app_ui_internal.h"
 #include "ui/cloud_time.h"
+#include "ui/display_layout.h"
 #include "ui/image_cache.h"
 #include "ui/input_mode.h"
 #include "ui/pad_glyphs.h"
@@ -1595,6 +1596,169 @@ static void testXboxServicePlayErrorFormatting() {
     ui::setLanguage(prev);
 }
 
+static void testWave6DisplayLayoutSafeAreaHandheldAndTouchTargets() {
+    // 1. Display layout classification across desktop, ultrawide, and handheld resolutions
+    {
+        auto m = ui::classifyDisplayLayout(1920, 1080);
+        CHECK(m.uiScaleDiv == 1);
+        CHECK(!m.compact43);
+        CHECK(!m.ultrawide);
+        CHECK(!m.mobileLandscape);
+
+        m = ui::classifyDisplayLayout(1280, 720);
+        CHECK(m.uiScaleDiv == 1);
+        CHECK(!m.compact43);
+        CHECK(!m.ultrawide);
+        CHECK(!m.mobileLandscape);
+
+        m = ui::classifyDisplayLayout(1280, 800);
+        CHECK(m.uiScaleDiv == 1);
+        CHECK(!m.compact43);
+        CHECK(!m.ultrawide);
+        CHECK(!m.mobileLandscape);
+
+        m = ui::classifyDisplayLayout(1024, 768);
+        CHECK(m.uiScaleDiv == 1);
+        CHECK(!m.compact43);
+        CHECK(!m.ultrawide);
+        CHECK(!m.mobileLandscape);
+
+        m = ui::classifyDisplayLayout(640, 480);
+        CHECK(m.uiScaleDiv == 2);
+        CHECK(m.compact43);
+        CHECK(!m.ultrawide);
+        CHECK(!m.mobileLandscape);
+
+        m = ui::classifyDisplayLayout(3440, 1440);
+        CHECK(m.uiScaleDiv == 1);
+        CHECK(!m.compact43);
+        CHECK(m.ultrawide);
+        CHECK(!m.mobileLandscape);
+
+        m = ui::classifyDisplayLayout(960, 540);
+        CHECK(m.uiScaleDiv == 2);
+        CHECK(!m.compact43);
+        CHECK(!m.ultrawide);
+        CHECK(m.mobileLandscape);
+
+        m = ui::classifyDisplayLayout(640, 360);
+        CHECK(m.uiScaleDiv == 3);
+        CHECK(!m.compact43);
+        CHECK(!m.ultrawide);
+        CHECK(m.mobileLandscape);
+
+        m = ui::classifyDisplayLayout(0, 0);
+        CHECK(m.uiScaleDiv == 1);
+        CHECK(!m.compact43);
+        CHECK(!m.ultrawide);
+        CHECK(!m.mobileLandscape);
+    }
+
+    // 2. TV safe-area insets + parseSafeArea + Settings/SettingsManager round-trip
+    {
+        auto s0 = ui::computeSafeAreaInsets(1920, 1080, 0);
+        CHECK(s0.left == 0);
+        CHECK(s0.top == 0);
+        CHECK(s0.right == 0);
+        CHECK(s0.bottom == 0);
+
+        auto s1 = ui::computeSafeAreaInsets(1920, 1080, 1);
+        CHECK(s1.left == 48);
+        CHECK(s1.top == 27);
+        CHECK(s1.right == 48);
+        CHECK(s1.bottom == 27);
+
+        auto s2 = ui::computeSafeAreaInsets(1920, 1080, 2);
+        CHECK(s2.left == 96);
+        CHECK(s2.top == 54);
+        CHECK(s2.right == 96);
+        CHECK(s2.bottom == 54);
+
+        auto sClampedLow = ui::computeSafeAreaInsets(1920, 1080, -3);
+        CHECK(sClampedLow.left == 0);
+        auto sClampedHigh = ui::computeSafeAreaInsets(1920, 1080, 9);
+        CHECK(sClampedHigh.left == 96);
+        auto sZero = ui::computeSafeAreaInsets(0, 1080, 2);
+        CHECK(sZero.left == 0);
+
+        CHECK(app::parseSafeArea(json::Value(int64_t{0})) == 0);
+        CHECK(app::parseSafeArea(json::Value(int64_t{1})) == 1);
+        CHECK(app::parseSafeArea(json::Value(int64_t{2})) == 2);
+        CHECK(app::parseSafeArea(json::Value(2.5)) == 1);
+        CHECK(app::parseSafeArea(json::Value(5.0)) == 2);
+        CHECK(app::parseSafeArea(json::Value(0.025)) == 1);
+        CHECK(app::parseSafeArea(json::Value(0.05)) == 2);
+        CHECK(app::parseSafeArea(json::Value("0%")) == 0);
+        CHECK(app::parseSafeArea(json::Value("2.5%")) == 1);
+        CHECK(app::parseSafeArea(json::Value("5%")) == 2);
+        CHECK(app::parseSafeArea(json::Value("large")) == 2);
+        CHECK(app::parseSafeArea(json::Value("invalid"), 1) == 1);
+
+        const std::string tmpPath = platform::dataDir() + "/test_wave6_safe_area.json";
+        app::Settings saved;
+        saved.safeArea = 2;
+        CHECK(saved.save(tmpPath));
+        app::Settings loaded;
+        CHECK(loaded.load(tmpPath));
+        CHECK(loaded.safeArea == 2);
+        std::remove(tmpPath.c_str());
+
+        ui::SettingsChoice c = ui::choiceFromSettings(loaded);
+        CHECK(c.safeArea == 2);
+        c.safeArea = 1;
+        ui::applyChoice(c, loaded);
+        CHECK(loaded.safeArea == 1);
+
+        app::SettingsManager::instance().syncFrom(loaded);
+        json::Value patch = json::Value::object();
+        patch.set("safe_area", "5%");
+        CHECK(app::SettingsManager::instance().updateFromJson(patch, true));
+        CHECK(app::SettingsManager::instance().get().safeArea == 2);
+        patch.set("safeArea", int64_t{0});
+        CHECK(app::SettingsManager::instance().updateFromJson(patch, true));
+        CHECK(app::SettingsManager::instance().get().safeArea == 0);
+    }
+
+    // 3. Cross-platform handheld DMI detection (Linux + Windows models)
+    {
+        CHECK(platform::handheldDmi("Valve", "Jupiter"));
+        CHECK(platform::handheldDmi("VALVE", "Galileo"));
+        CHECK(platform::handheldDmi("ASUSTeK COMPUTER INC.", "ROG Ally RC71L_RC71L"));
+        CHECK(platform::handheldDmi("ASUSTeK COMPUTER INC.", "RC72L"));
+        CHECK(platform::handheldDmi("LENOVO", "83E1"));
+        CHECK(platform::handheldDmi("Lenovo", "Legion Go S"));
+        CHECK(platform::handheldDmi("Micro-Star International Co., Ltd.", "Claw A1M"));
+        CHECK(platform::handheldDmi("MSI", "MS-1T52"));
+        CHECK(platform::handheldDmi("AYANEO", "AYANEO 2"));
+        CHECK(platform::handheldDmi("GPD", "G1618-04"));
+        CHECK(platform::handheldDmi("GPD", "WIN Mini"));
+
+        CHECK(!platform::handheldDmi("ASUSTeK COMPUTER INC.", "PRIME B650-PLUS"));
+        CHECK(!platform::handheldDmi("Dell Inc.", "OptiPlex 7090"));
+        CHECK(!platform::handheldDmi("", ""));
+    }
+
+    // 4. TouchPadOverlay minimum >= 88 px logical hit target height for LB/RB/L3/R3
+    {
+        ui::Fonts fonts;
+        ui::TouchPadOverlay overlay(fonts);
+        overlay.setVisible(true);
+        const ui::TouchLayout& lay = overlay.layout();
+
+        // Bumpers LB/RB: 88 px tall starting at y
+        CHECK(overlay.hitTest(lay.bumperLb.x + 115.0f, lay.bumperLb.y + 1.0f) == ui::TouchControl::BumperLB);
+        CHECK(overlay.hitTest(lay.bumperLb.x + 115.0f, lay.bumperLb.y + 87.0f) == ui::TouchControl::BumperLB);
+        CHECK(overlay.hitTest(lay.bumperRb.x + 115.0f, lay.bumperRb.y + 1.0f) == ui::TouchControl::BumperRB);
+        CHECK(overlay.hitTest(lay.bumperRb.x + 115.0f, lay.bumperRb.y + 87.0f) == ui::TouchControl::BumperRB);
+
+        // L3/R3: 88 px tall centered around 66 px visual button (y - 11 .. y + 77)
+        CHECK(overlay.hitTest(lay.btnL3.x + 68.0f, lay.btnL3.y - 10.0f) == ui::TouchControl::ButtonL3);
+        CHECK(overlay.hitTest(lay.btnL3.x + 68.0f, lay.btnL3.y + 76.0f) == ui::TouchControl::ButtonL3);
+        CHECK(overlay.hitTest(lay.btnR3.x + 68.0f, lay.btnR3.y - 10.0f) == ui::TouchControl::ButtonR3);
+        CHECK(overlay.hitTest(lay.btnR3.x + 68.0f, lay.btnR3.y + 76.0f) == ui::TouchControl::ButtonR3);
+    }
+}
+
 void runUiTests() {
     testStrings();
     testAccentColor();
@@ -1616,4 +1780,5 @@ void runUiTests() {
     testUiScalePersistenceAndMetrics();
     testSettingsWrapAroundAndTouchButtons();
     testXboxServicePlayErrorFormatting();
+    testWave6DisplayLayoutSafeAreaHandheldAndTouchTargets();
 }

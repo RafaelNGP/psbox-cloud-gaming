@@ -523,6 +523,16 @@ bool SettingsManager::updateFromJson(const json::Value& root, bool fromWebUi) {
                 ev.affectsDisplay = true;
             }
         }
+        if (root.has("safeArea") || root.has("safe_area")) {
+            const json::Value& rawSafe = root.has("safeArea") ? root["safeArea"] : root["safe_area"];
+            int v = parseSafeArea(rawSafe, settings_.safeArea);
+            if (v != settings_.safeArea) {
+                settings_.safeArea = v;
+                changed = true;
+                ev.affectsUi = true;
+                ev.affectsDisplay = true;
+            }
+        }
         if (root.has("padMap")) {
             input::PadMap newPad;
             if (input::readPadMap(root["padMap"], newPad)) {
