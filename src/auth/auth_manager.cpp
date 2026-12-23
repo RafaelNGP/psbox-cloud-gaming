@@ -429,19 +429,32 @@ bool parseContentAccessPlaytime(const std::string& body, ContentAccessPlaytime& 
         out.accountRemaining = out.common.first;
         out.accountMax = out.common.second;
     }
-    // The account's own record wins: its first bucket that carries a time
-    // (2 so far); all bits set there means no limit.
+    // The account's own record wins: sum all finite time-limited buckets
+    // (e.g. bucket 2 monthly allowance + bucket 3 purchased time pack, #865).
+    // An unlimited bucket (e.g. Ultimate's bucket 2) only makes the account
+    // unlimited when no finite buckets are present — limited accounts can also
+    // carry an unrelated unlimited bucket (e.g. bucket 4).
+    bool hasFinite = false;
+    bool hasUnlimited = false;
+    int64_t totalRemaining = 0;
+    int64_t totalMax = 0;
     for (const auto& [bucket, t] : out.accountBuckets) {
         if (t.first < 0 && t.second < 0) continue;
         if (t.first == ContentAccessPlaytime::kUnlimited || t.second == ContentAccessPlaytime::kUnlimited) {
-            out.unlimited = true;
-            out.accountRemaining = out.accountMax = -1;
+            hasUnlimited = true;
         } else {
-            out.unlimited = false;
-            out.accountRemaining = t.first;
-            out.accountMax = t.second;
+            hasFinite = true;
+            if (t.first > 0) totalRemaining += t.first;
+            if (t.second > 0) totalMax += t.second;
         }
-        break;
+    }
+    if (hasFinite) {
+        out.unlimited = false;
+        out.accountRemaining = totalRemaining;
+        out.accountMax = totalMax;
+    } else if (hasUnlimited) {
+        out.unlimited = true;
+        out.accountRemaining = out.accountMax = -1;
     }
     return true;
 }

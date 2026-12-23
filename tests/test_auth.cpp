@@ -189,6 +189,34 @@ static void testPlaytimeLimit() {
     CHECK(t.accountRemaining == 15000 && t.accountMax == 54000);
     CHECK(auth::parsePlaytimeLimit(limited, rem, max) && rem == 15000 && max == 54000);
 
+    // 5b. Multiple buckets: bucket 2 monthly allowance + bucket 3 purchased pack,
+    // while bucket 4 may be unlimited even on a limited account (#865).
+    auto accountBuckets3 = [&](uint64_t b2Rem, uint64_t b2Max, uint64_t b3Rem, uint64_t b3Max,
+                               uint64_t b4Rem, uint64_t b4Max) {
+        auto makeBucket = [&](uint64_t r, uint64_t m) {
+            return pbInt(2, r) + pbInt(3, 1791335750u) + pbInt(4, m) + pbInt(5, 1);
+        };
+        return pbMsg(3, pbMsg(1, "puid-1") + pbMsg(2, pbMsg(2, makeBucket(b2Rem, b2Max)) +
+                                                       pbMsg(3, makeBucket(b3Rem, b3Max)) +
+                                                       pbMsg(4, makeBucket(b4Rem, b4Max))));
+    };
+    // Case A (#865 exact log): 0h16/15h00 + 10h00/10h00 + unlimited bucket 4.
+    std::string withPack = passes + pbProduct("9NZQPT0MWTD0", "puid-1", -1, -1) +
+                           accountBuckets3(960, 54000, 36000, 36000, ~0ull, ~0ull);
+    CHECK(auth::parseContentAccessPlaytime(withPack, t) && !t.unlimited);
+    CHECK(t.accountRemaining == 36960 && t.accountMax == 90000);
+    CHECK(auth::parsePlaytimeLimit(withPack, rem, max) && rem == 36960 && max == 90000);
+    // Case B: monthly allowance exhausted, purchased pack intact.
+    std::string packOnly = passes + accountBuckets3(0, 54000, 36000, 36000, ~0ull, ~0ull);
+    CHECK(auth::parseContentAccessPlaytime(packOnly, t) && !t.unlimited);
+    CHECK(t.accountRemaining == 36000 && t.accountMax == 90000);
+    CHECK(auth::parsePlaytimeLimit(packOnly, rem, max) && rem == 36000 && max == 90000);
+    // Case C: both finite buckets exhausted, bucket 4 still unlimited.
+    std::string exhausted = passes + accountBuckets3(0, 54000, 0, 36000, ~0ull, ~0ull);
+    CHECK(auth::parseContentAccessPlaytime(exhausted, t) && !t.unlimited);
+    CHECK(t.accountRemaining == 0 && t.accountMax == 90000);
+    CHECK(auth::parsePlaytimeLimit(exhausted, rem, max) && rem == 0 && max == 90000);
+
     // 6. Empty and invalid answers.
     CHECK(!auth::parsePlaytimeLimit("", rem, max));
     CHECK(!auth::parsePlaytimeLimit("not a valid payload", rem, max));
