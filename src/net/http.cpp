@@ -870,7 +870,8 @@ Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
         bodyEnd = contentLength;
     }
     if (!resp.body.empty()) {
-        std::string_view enc = resp.header("content-encoding");
+        const std::string encRaw = resp.header("content-encoding");
+        std::string_view enc = encRaw;
         while (!enc.empty() && (enc.front() == ' ' || enc.front() == '\t')) enc.remove_prefix(1);
         while (!enc.empty() && (enc.back() == ' ' || enc.back() == '\t')) enc.remove_suffix(1);
         const std::string encLower = lower(std::string(enc));
