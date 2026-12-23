@@ -774,6 +774,38 @@ static void testIssue767NonBlockingRttAndTeardown() {
         }
         CHECK(session->rttMs() == 75);
         CHECK(player.stats().rttMs == 75);
+
+        // Sequential RTT probes must reuse a single worker thread (avoiding 1 Hz thread/stack churn on PS4).
+        auto idsMutex = std::make_shared<std::mutex>();
+        auto threadIds = std::make_shared<std::vector<std::thread::id>>();
+        auto probeCount = std::make_shared<std::atomic<int>>(0);
+        session->setRttProbeForTest([idsMutex, threadIds, probeCount]() -> std::optional<int> {
+            {
+                std::lock_guard<std::mutex> lk(*idsMutex);
+                threadIds->push_back(std::this_thread::get_id());
+            }
+            return 80 + probeCount->fetch_add(1, std::memory_order_relaxed);
+        });
+        for (int i = 0; i < 200 && probeCount->load() < 1; ++i) {
+            session->tick();
+            platform::sleepMs(5);
+        }
+        session->setRttProbeForTest([idsMutex, threadIds, probeCount]() -> std::optional<int> {
+            {
+                std::lock_guard<std::mutex> lk(*idsMutex);
+                threadIds->push_back(std::this_thread::get_id());
+            }
+            return 80 + probeCount->fetch_add(1, std::memory_order_relaxed);
+        });
+        for (int i = 0; i < 200 && probeCount->load() < 2; ++i) {
+            session->tick();
+            platform::sleepMs(5);
+        }
+        CHECK(probeCount->load() == 2);
+        {
+            std::lock_guard<std::mutex> lk(*idsMutex);
+            CHECK(threadIds->size() == 2 && (*threadIds)[0] == (*threadIds)[1]);
+        }
     }
 
     // Test 2: With RTT probe blocked, StreamSession::close() and destruction return promptly without deadlock or UAF,

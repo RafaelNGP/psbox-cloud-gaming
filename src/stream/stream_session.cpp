@@ -130,6 +130,13 @@ struct StreamSession::Impl {
         std::atomic<int> cachedRttMs{-1};
         std::atomic<bool> inFlight{false};
         std::atomic<bool> cancelled{false};
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool workerStarted = false;
+        bool requested = false;
+        std::weak_ptr<rtc::PeerConnection> weakPc;
+        std::weak_ptr<H264Receiver> weakRx;
+        std::function<std::optional<int>()> testProbe;
     };
     std::shared_ptr<RttProbeState> rttState = std::make_shared<RttProbeState>();
     std::mutex rttProbeTestMutex;
@@ -793,37 +800,80 @@ struct StreamSession::Impl {
             std::lock_guard<std::mutex> lock(rttProbeTestMutex);
             testProbe = rttProbeForTest;
         }
-        std::weak_ptr<rtc::PeerConnection> weakPc = pc;
-        std::weak_ptr<H264Receiver> weakRx = videoReceiver;
         std::shared_ptr<RttProbeState> state = rttState;
+        bool startWorker = false;
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            if (state->cancelled.load(std::memory_order_acquire)) {
+                state->inFlight.store(false, std::memory_order_release);
+                return;
+            }
+            state->weakPc = pc;
+            state->weakRx = videoReceiver;
+            state->testProbe = std::move(testProbe);
+            state->requested = true;
+            if (!state->workerStarted) {
+                state->workerStarted = true;
+                startWorker = true;
+            }
+        }
+        if (!startWorker) {
+            state->cv.notify_one();
+            return;
+        }
 
         try {
-            std::thread([state, weakPc, weakRx, testProbe = std::move(testProbe)]() mutable {
-                struct FlagReset {
-                    std::shared_ptr<RttProbeState> s;
-                    ~FlagReset() { s->inFlight.store(false, std::memory_order_release); }
-                } reset{state};
-
-                if (state->cancelled.load(std::memory_order_acquire)) return;
-                std::optional<int> measured;
-                try {
-                    if (testProbe) {
-                        measured = testProbe();
-                    } else if (auto p = weakPc.lock()) {
-                        if (auto rtt = p->rtt()) {
-                            measured = static_cast<int>(rtt->count());
+            std::thread([state]() mutable {
+                for (;;) {
+                    std::weak_ptr<rtc::PeerConnection> weakPc;
+                    std::weak_ptr<H264Receiver> weakRx;
+                    std::function<std::optional<int>()> probe;
+                    {
+                        std::unique_lock<std::mutex> lock(state->mutex);
+                        state->cv.wait(lock, [&] {
+                            return state->cancelled.load(std::memory_order_acquire) || state->requested;
+                        });
+                        if (state->cancelled.load(std::memory_order_acquire)) {
+                            state->requested = false;
+                            state->workerStarted = false;
+                            state->inFlight.store(false, std::memory_order_release);
+                            return;
                         }
+                        state->requested = false;
+                        weakPc = state->weakPc;
+                        weakRx = state->weakRx;
+                        probe = std::move(state->testProbe);
+                        state->testProbe = nullptr;
                     }
-                } catch (const std::exception&) {
-                }
-                if (state->cancelled.load(std::memory_order_acquire)) return;
-                const int ms = measured ? *measured : -1;
-                state->cachedRttMs.store(ms, std::memory_order_relaxed);
-                if (ms >= 0) {
-                    if (auto rx = weakRx.lock()) rx->setRttMs(ms);
+
+                    struct FlagReset {
+                        std::shared_ptr<RttProbeState> s;
+                        ~FlagReset() { s->inFlight.store(false, std::memory_order_release); }
+                    } reset{state};
+
+                    std::optional<int> measured;
+                    try {
+                        if (probe) {
+                            measured = probe();
+                        } else if (auto p = weakPc.lock()) {
+                            if (auto rtt = p->rtt()) {
+                                measured = static_cast<int>(rtt->count());
+                            }
+                        }
+                    } catch (const std::exception&) {
+                    }
+                    if (state->cancelled.load(std::memory_order_acquire)) return;
+                    const int ms = measured ? *measured : -1;
+                    state->cachedRttMs.store(ms, std::memory_order_relaxed);
+                    if (ms >= 0) {
+                        if (auto rx = weakRx.lock()) rx->setRttMs(ms);
+                    }
                 }
             }).detach();
         } catch (...) {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->workerStarted = false;
+            state->requested = false;
             state->inFlight.store(false, std::memory_order_release);
         }
     }
@@ -893,7 +943,15 @@ struct StreamSession::Impl {
 
     void close() {
         closed.store(true, std::memory_order_release);
-        rttState->cancelled.store(true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(rttState->mutex);
+            rttState->cancelled.store(true, std::memory_order_release);
+            rttState->requested = false;
+            rttState->testProbe = nullptr;
+            rttState->weakPc.reset();
+            rttState->weakRx.reset();
+        }
+        rttState->cv.notify_all();
         open = false;
         netdiag::stopWatch();
         if (pc) {

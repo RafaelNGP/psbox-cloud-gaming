@@ -31,6 +31,7 @@ std::string owner;
 std::string token;
 LoftPresenceSyncCache syncCache;
 uint64_t nextPoll = 0;
+uint64_t lastMetaCheckMs = 0;
 int consecutiveFailures = 0;
 bool configured = false;
 bool hasLastMeta = false;
@@ -437,6 +438,7 @@ json::Value sendEdit(json::Value edit) {
         std::lock_guard<std::mutex> lock(g_presenceMutex);
         if (!tcgOnline || edit["op"].str() == "settle") {
             nextPoll = 0;
+            lastMetaCheckMs = 0;
             if (reply.ok() && owner == currentOwner) syncCache.reset();
         }
         if (reply.status == 401 && owner == currentOwner && token == bearer) token.clear();
@@ -574,6 +576,7 @@ void pollLoftPresence() {
         syncCache.reset();
         configured = false;
         nextPoll = 0;
+        lastMetaCheckMs = 0;
         consecutiveFailures = 0;
         hasLastMeta = false;
         lastSentMeta = {};
@@ -596,6 +599,7 @@ void pollLoftPresence() {
             token.clear();
             syncCache.reset();
             nextPoll = 0;
+            lastMetaCheckMs = 0;
             consecutiveFailures = 0;
             hasLastMeta = false;
             lastSentMeta = {};
@@ -627,6 +631,7 @@ void pollLoftPresence() {
                         // session requests apply exponential backoff.
                         token.clear();
                         nextPoll = 0;
+                        lastMetaCheckMs = 0;
                     } else if (!discardPending) {
                         consecutiveFailures = std::min(consecutiveFailures + 1, 4);
                         const uint64_t backoffMs = std::min<uint64_t>(120000ULL, 20000ULL << (consecutiveFailures - 1));
@@ -647,6 +652,7 @@ void pollLoftPresence() {
                             break;
                         case LoftPresenceSyncCache::Outcome::NeedRefetch:
                             nextPoll = 0;
+                            lastMetaCheckMs = 0;
                             break;
                         case LoftPresenceSyncCache::Outcome::Failed:
                             if (!discardPending) {
@@ -668,8 +674,15 @@ void pollLoftPresence() {
         }
     }
 
-    const LoftPresenceMeta currentMeta = collectPresenceMeta();
     const uint64_t now = platform::nowMs();
+    {
+        std::lock_guard<std::mutex> lock(g_presenceMutex);
+        if (hasLastMeta && now < nextPoll && lastMetaCheckMs != 0 && now - lastMetaCheckMs < 1000ULL) {
+            return;
+        }
+        lastMetaCheckMs = now;
+    }
+    const LoftPresenceMeta currentMeta = collectPresenceMeta();
     std::string launchXuid, launchBearer, launchEtag, launchStaticEtag;
     uint64_t launchGen = 0;
     {
@@ -704,6 +717,7 @@ void pollLoftPresence() {
 void nudgeLoftPresencePoll() {
     std::lock_guard<std::mutex> lock(g_presenceMutex);
     nextPoll = 0;
+    lastMetaCheckMs = 0;
 }
 
 void pauseLoftPresence() {
@@ -716,6 +730,7 @@ void pauseLoftPresence() {
                 token = std::move(response.token);
             }
             nextPoll = 0;
+            lastMetaCheckMs = 0;
             return;
         }
         // Still blocked in network/DNS: never stall the main thread (watchdog-stall).
@@ -723,6 +738,7 @@ void pauseLoftPresence() {
     }
     std::lock_guard<std::mutex> lock(g_presenceMutex);
     nextPoll = 0;
+    lastMetaCheckMs = 0;
 }
 
 void stopLoftPresence() {
@@ -743,6 +759,7 @@ void stopLoftPresence() {
     configured = false;
     owner.clear();
     nextPoll = 0;
+    lastMetaCheckMs = 0;
     consecutiveFailures = 0;
     hasLastMeta = false;
     lastSentMeta = {};
