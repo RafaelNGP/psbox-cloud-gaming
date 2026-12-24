@@ -178,9 +178,19 @@ if len(rw_loads) != 1:
 rw = rw_loads[0]
 rw_start, rw_file_end, rw_mem_end = rw[3], rw[3] + rw[5], rw[3] + rw[6]
 
+rx_loads = [ph for ph in phs if ph[0] == 0x1 and (ph[1] & 1)]
+if len(rx_loads) != 1:
+    sys.exit(f"error: {path}: expected exactly 1 RX PT_LOAD segment, found {len(rx_loads)}")
+rx = rx_loads[0]
+rx_start, rx_file_end = rx[3], rx[3] + rx[5]
+
 relro_list = [ph for ph in phs if ph[0] == 0x61000010]
+if len(relro_list) != 1:
+    sys.exit(f"error: {path}: expected exactly 1 PT_SCE_RELRO segment, found {len(relro_list)}")
+relro_start, relro_end = relro_list[0][3], relro_list[0][3] + relro_list[0][6]
 tls_list = [ph for ph in phs if ph[0] == 0x7]
 procparam_list = [ph for ph in phs if ph[0] == 0x61000001]
+ehframe_list = [i for i, ph in enumerate(phs) if ph[0] == 0x6474e550]
 
 if not procparam_list:
     sys.exit(f"error: {path}: missing PT_SCE_PROCPARAM")
@@ -191,14 +201,32 @@ if not (rw_start <= pp[3] and pp[3] + pp[5] <= rw_file_end and pp[3] + pp[6] <= 
         f"({rw_start:#x}..file {rw_file_end:#x} / mem {rw_mem_end:#x})"
     )
 
+# Verify PT_GNU_EH_FRAME is inside RX PT_LOAD and has a valid .eh_frame_hdr table
+if not ehframe_list:
+    sys.exit(f"error: {path}: missing PT_GNU_EH_FRAME")
+eh_idx = ehframe_list[0]
+eh = phs[eh_idx]
+if not (rx_start <= eh[3] and eh[3] + eh[5] <= rx_file_end) or eh[5] < 12:
+    sys.exit(f"error: {path}: PT_GNU_EH_FRAME ({eh[3]:#x}..{eh[3]+eh[5]:#x}) invalid or outside RX PT_LOAD")
+eh_bytes = read_ph_bytes(eh_idx)
+if eh_bytes is None or len(eh_bytes) < 12:
+    sys.exit(f"error: {path}: could not locate PT_GNU_EH_FRAME bytes in SELF")
+eh_ver, eh_ptr_enc, eh_cnt_enc, eh_tbl_enc = struct.unpack_from("<BBBB", eh_bytes, 0)
+_, eh_fde_cnt = struct.unpack_from("<ii", eh_bytes, 4)
+if eh_ver != 1 or eh_fde_cnt <= 0 or (12 + eh_fde_cnt * 8) != eh[5]:
+    sys.exit(
+        f"error: {path}: corrupt PT_GNU_EH_FRAME (ver={eh_ver}, fde_cnt={eh_fde_cnt}, "
+        f"expected_sz={12 + eh_fde_cnt * 8:#x}, actual_sz={eh[5]:#x})"
+    )
+
 # Parse input ELF section headers for e_shnum and .tdata/.data/.bss coverage checks
 ed = open(elf_path, "rb").read()
 if ed[:4] != b"\x7fELF":
     sys.exit(f"error: {elf_path}: invalid ELF header")
 ee_shoff = struct.unpack_from("<Q", ed, 40)[0]
 ee_shentsize, ee_shnum, ee_shstrndx = struct.unpack_from("<HHH", ed, 58)
-if ee_shnum >= 100:
-    sys.exit(f"error: {elf_path}: excessive section count e_shnum={ee_shnum} (>= 100; orphan sections?)")
+if ee_shnum == 0 or ee_shnum >= 100:
+    sys.exit(f"error: {elf_path}: excessive/invalid section count e_shnum={ee_shnum} (expected 1..99)")
 shstr_off = struct.unpack_from("<Q", ed, ee_shoff + ee_shstrndx * ee_shentsize + 24)[0]
 elf_secs = {}
 for i in range(ee_shnum):
@@ -234,9 +262,14 @@ jmprel_checked = 0
 if tls_list:
     tls = tls_list[0]
     tls_start, tls_file_end, tls_mem_end, tls_align = tls[3], tls[3] + tls[5], tls[3] + tls[6], tls[7]
-    req_align = max(tls_align, 0x20)
+    tdata_align = elf_secs[".tdata"][2] if ".tdata" in elf_secs else 0
+    tbss_align = elf_secs[".tbss"][2] if ".tbss" in elf_secs else 0
+    req_align = max(tls_align, 0x20, tdata_align, tbss_align)
     if tls_align < 0x20 or (tls_start % req_align) != 0:
-        sys.exit(f"error: {path}: PT_TLS not 32-byte aligned (vaddr={tls_start:#x}, p_align={tls_align:#x})")
+        sys.exit(
+            f"error: {path}: PT_TLS misaligned (vaddr={tls_start:#x}, p_align={tls_align:#x}, "
+            f"req_align={req_align:#x})"
+        )
     if not (rw_start <= tls_start and tls_file_end <= rw_file_end and tls_mem_end <= rw_mem_end):
         sys.exit(
             f"error: {path}: PT_TLS ({tls_start:#x}..file {tls_file_end:#x}/mem {tls_mem_end:#x}) "
@@ -281,10 +314,17 @@ if tls_list:
                 jmprel_checked = cnt
             for k in range(cnt):
                 r_offset, r_info, _ = struct.unpack_from("<QQq", dynlib_bytes, t_off + k * 24)
-                if tls_start <= r_offset < tls_mem_end:
+                if r_offset < tls_mem_end and (r_offset + 8) > tls_start:
                     sys.exit(
                         f"error: {path}: {label}[{k}] r_offset={r_offset:#x} (type={r_info & 0xffffffff:#x}) "
                         f"overlaps PT_TLS ({tls_start:#x}..{tls_mem_end:#x})"
+                    )
+                in_relro = (relro_start <= r_offset and (r_offset + 8) <= relro_end)
+                in_rw = (rw_start <= r_offset and (r_offset + 8) <= rw_file_end)
+                if not (in_relro or in_rw):
+                    sys.exit(
+                        f"error: {path}: {label}[{k}] r_offset={r_offset:#x} (type={r_info & 0xffffffff:#x}) "
+                        f"outside PT_SCE_RELRO ({relro_start:#x}..{relro_end:#x}) and RW PT_LOAD ({rw_start:#x}..{rw_file_end:#x})"
                     )
 
 tls_msg = (
@@ -295,7 +335,7 @@ bss_end = elf_secs[".bss"][0] + elf_secs[".bss"][1] if ".bss" in elf_secs else 0
 print(
     f"    OK: {len(segs)} LOAD/RELRO 16 KiB aligned/disjoint; {tls_msg} inside RW PT_LOAD; "
     f"0/{rela_checked} RELA & 0/{jmprel_checked} JMPREL overlap; "
-    f"RW mem_end={rw_mem_end:#x} >= .bss_end={bss_end:#x}; PROCPARAM ok; e_shnum={ee_shnum}"
+    f"RW mem_end={rw_mem_end:#x} >= .bss_end={bss_end:#x}; EH_FRAME={eh_fde_cnt} FDEs; PROCPARAM ok; e_shnum={ee_shnum}"
 )
 PY
 

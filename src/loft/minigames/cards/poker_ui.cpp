@@ -1002,7 +1002,8 @@ void PokerUi::updatePotChips(float dt) {
     // is unavailable) and avoid thread_local TLS bloat for UI-thread-only state.
     static std::mt19937 rng{[]() {
         uint32_t seed = static_cast<uint32_t>(platform::nowUs());
-        platform::randomBytes(&seed, sizeof(seed));
+        uint32_t randSeed = 0;
+        if (platform::randomBytes(&randSeed, sizeof(randSeed))) seed ^= randSeed;
         return seed;
     }()};
     const bool newHand = chipHand_ != engine_.handNumber();

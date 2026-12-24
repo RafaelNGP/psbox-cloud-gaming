@@ -392,6 +392,9 @@ elseif(XC_TARGET_PS4)
         src/platform/ps4/xcloud4/stream_sps.c
         src/platform/ps4/xcloud4/stream_color_policy.c
     )
+    set_target_properties(xcloud_ps4.elf PROPERTIES
+        LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/ps4/link.x"
+    )
     target_link_libraries(xcloud_ps4.elf PRIVATE
         xcloud_stream
         xcloud_media
