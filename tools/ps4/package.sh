@@ -118,11 +118,11 @@ else
 fi
 rm -f "$STAGE_DIR/temp.oelf"
 
-echo "==> verifying eboot.bin segment alignment"
-python3 - "$STAGE_DIR/eboot.bin" <<'PY'
+echo "==> verifying eboot.bin segment layout, PT_TLS, RELA/JMPREL, BSS and PROCPARAM"
+python3 - "$STAGE_DIR/eboot.bin" "$ELF" <<'PY'
 import struct, sys
 
-path = sys.argv[1]
+path, elf_path = sys.argv[1], sys.argv[2]
 d = open(path, "rb").read()
 magic, ver, mode, end, attr, keyt, hdr_sz, meta_sz, file_sz, nseg, flags, pad = struct.unpack_from("<IBBBBIHHQHHI", d, 0)
 if magic != 0x1D3D154F:
@@ -132,12 +132,21 @@ if d[elf_off:elf_off + 4] != b"\x7fELF":
     sys.exit(f"error: {path}: missing embedded ELF header at {elf_off:#x}")
 e_phoff = struct.unpack_from("<Q", d, elf_off + 32)[0]
 e_phentsize, e_phnum = struct.unpack_from("<HH", d, elf_off + 54)
+
+self_segs = []
+for i in range(nseg):
+    s_flags, s_off, s_filesz, s_memsz = struct.unpack_from("<QQQQ", d, 0x20 + i * 32)
+    ph_idx = (s_flags >> 20) & 0xfff
+    is_blocked = bool(s_flags & 0x800)
+    self_segs.append((ph_idx, is_blocked, s_off, s_filesz, s_memsz))
+
 LOAD_TYPES = {0x1: "PT_LOAD", 0x61000010: "PT_SCE_RELRO"}
+phs = []
 segs = []
 for i in range(e_phnum):
-    p_type, p_flags, p_off, p_vaddr, p_paddr, p_filesz, p_memsz, p_align = struct.unpack_from(
-        "<IIQQQQQQ", d, elf_off + e_phoff + i * e_phentsize
-    )
+    ph = struct.unpack_from("<IIQQQQQQ", d, elf_off + e_phoff + i * e_phentsize)
+    p_type, p_flags, p_off, p_vaddr, p_paddr, p_filesz, p_memsz, p_align = ph
+    phs.append(ph)
     if p_type not in LOAD_TYPES:
         continue
     name = LOAD_TYPES[p_type]
@@ -148,7 +157,146 @@ segs.sort()
 for (s0, e0, i0, n0), (s1, e1, i1, n1) in zip(segs, segs[1:]):
     if e0 > s1:
         sys.exit(f"error: {path}: ph[{i0}] ({n0} {s0:#x}..{e0:#x}) overlaps ph[{i1}] ({n1} {s1:#x}..{e1:#x})")
-print(f"    OK: {len(segs)} LOAD/RELRO segments 16 KiB aligned, no overlap")
+
+def read_ph_bytes(target_idx):
+    for ph_idx, is_blocked, s_off, s_filesz, _ in self_segs:
+        if ph_idx == target_idx and is_blocked:
+            return d[s_off:s_off + s_filesz]
+    _, _, t_off, _, _, t_filesz, _, _ = phs[target_idx]
+    for ph_idx, is_blocked, s_off, s_filesz, _ in self_segs:
+        if not is_blocked or ph_idx >= len(phs):
+            continue
+        _, _, c_off, _, _, c_filesz, _, _ = phs[ph_idx]
+        if c_off <= t_off and t_off + t_filesz <= c_off + c_filesz:
+            rel = t_off - c_off
+            return d[s_off + rel:s_off + rel + t_filesz]
+    return None
+
+rw_loads = [ph for ph in phs if ph[0] == 0x1 and (ph[1] & 2)]
+if len(rw_loads) != 1:
+    sys.exit(f"error: {path}: expected exactly 1 RW PT_LOAD segment, found {len(rw_loads)}")
+rw = rw_loads[0]
+rw_start, rw_file_end, rw_mem_end = rw[3], rw[3] + rw[5], rw[3] + rw[6]
+
+relro_list = [ph for ph in phs if ph[0] == 0x61000010]
+tls_list = [ph for ph in phs if ph[0] == 0x7]
+procparam_list = [ph for ph in phs if ph[0] == 0x61000001]
+
+if not procparam_list:
+    sys.exit(f"error: {path}: missing PT_SCE_PROCPARAM")
+pp = procparam_list[0]
+if not (rw_start <= pp[3] and pp[3] + pp[5] <= rw_file_end and pp[3] + pp[6] <= rw_mem_end):
+    sys.exit(
+        f"error: {path}: PT_SCE_PROCPARAM ({pp[3]:#x}..{pp[3]+pp[6]:#x}) not inside RW PT_LOAD "
+        f"({rw_start:#x}..file {rw_file_end:#x} / mem {rw_mem_end:#x})"
+    )
+
+# Parse input ELF section headers for e_shnum and .tdata/.data/.bss coverage checks
+ed = open(elf_path, "rb").read()
+if ed[:4] != b"\x7fELF":
+    sys.exit(f"error: {elf_path}: invalid ELF header")
+ee_shoff = struct.unpack_from("<Q", ed, 40)[0]
+ee_shentsize, ee_shnum, ee_shstrndx = struct.unpack_from("<HHH", ed, 58)
+if ee_shnum >= 100:
+    sys.exit(f"error: {elf_path}: excessive section count e_shnum={ee_shnum} (>= 100; orphan sections?)")
+shstr_off = struct.unpack_from("<Q", ed, ee_shoff + ee_shstrndx * ee_shentsize + 24)[0]
+elf_secs = {}
+for i in range(ee_shnum):
+    sh_name, sh_type, sh_flags, sh_addr, sh_off, sh_size, _, _, sh_addralign, _ = struct.unpack_from(
+        "<IIQQQQIIQQ", ed, ee_shoff + i * ee_shentsize
+    )
+    end = ed.find(b"\x00", shstr_off + sh_name)
+    nm = ed[shstr_off + sh_name:end].decode("utf-8", "replace")
+    elf_secs[nm] = (sh_addr, sh_size, sh_addralign)
+
+for sec_name, check_file in ((".tdata", True), (".data", True), (".bss", False)):
+    if sec_name not in elf_secs:
+        continue
+    s_addr, s_size, _ = elf_secs[sec_name]
+    if s_size == 0:
+        continue
+    s_end = s_addr + s_size
+    limit = rw_file_end if check_file else rw_mem_end
+    kind = "filesz" if check_file else "memsz"
+    if not (rw_start <= s_addr and s_end <= limit):
+        sys.exit(
+            f"error: {path}: input ELF {sec_name} ({s_addr:#x}..{s_end:#x}) exceeds RW PT_LOAD {kind} "
+            f"({rw_start:#x}..{limit:#x})"
+        )
+
+# Verify PT_TLS alignment, placement inside RW PT_LOAD, non-overlap with PT_SCE_RELRO and RELA/JMPREL
+if (".tdata" in elf_secs and elf_secs[".tdata"][1] > 0) or (".tbss" in elf_secs and elf_secs[".tbss"][1] > 0):
+    if not tls_list:
+        sys.exit(f"error: {path}: input ELF has TLS sections but eboot.bin has no PT_TLS")
+
+rela_checked = 0
+jmprel_checked = 0
+if tls_list:
+    tls = tls_list[0]
+    tls_start, tls_file_end, tls_mem_end, tls_align = tls[3], tls[3] + tls[5], tls[3] + tls[6], tls[7]
+    req_align = max(tls_align, 0x20)
+    if tls_align < 0x20 or (tls_start % req_align) != 0:
+        sys.exit(f"error: {path}: PT_TLS not 32-byte aligned (vaddr={tls_start:#x}, p_align={tls_align:#x})")
+    if not (rw_start <= tls_start and tls_file_end <= rw_file_end and tls_mem_end <= rw_mem_end):
+        sys.exit(
+            f"error: {path}: PT_TLS ({tls_start:#x}..file {tls_file_end:#x}/mem {tls_mem_end:#x}) "
+            f"not inside RW PT_LOAD ({rw_start:#x}..file {rw_file_end:#x}/mem {rw_mem_end:#x})"
+        )
+    for relro in relro_list:
+        r_start, r_end = relro[3], relro[3] + relro[6]
+        if tls_start < r_end and tls_mem_end > r_start:
+            sys.exit(
+                f"error: {path}: PT_TLS ({tls_start:#x}..{tls_mem_end:#x}) overlaps PT_SCE_RELRO "
+                f"({r_start:#x}..{r_end:#x})"
+            )
+
+    dyn_indices = [i for i, ph in enumerate(phs) if ph[0] == 0x2]
+    dynlib_indices = [i for i, ph in enumerate(phs) if ph[0] == 0x61000000]
+    if not dyn_indices or not dynlib_indices:
+        sys.exit(f"error: {path}: missing PT_DYNAMIC or PT_SCE_DYNLIBDATA for relocation audit")
+    dyn_bytes = read_ph_bytes(dyn_indices[0])
+    dynlib_bytes = read_ph_bytes(dynlib_indices[0])
+    if dyn_bytes is None or dynlib_bytes is None:
+        sys.exit(f"error: {path}: could not locate PT_DYNAMIC/PT_SCE_DYNLIBDATA bytes in SELF")
+
+    tags = {}
+    for off in range(0, len(dyn_bytes) - 15, 16):
+        d_tag, d_val = struct.unpack_from("<QQ", dyn_bytes, off)
+        if d_tag == 0:
+            break
+        tags[d_tag] = d_val
+
+    for label, off_tag, sz_tag in (
+        ("DT_SCE_RELA", 0x6100002f, 0x61000031),
+        ("DT_SCE_JMPREL", 0x61000029, 0x6100002d),
+    ):
+        if off_tag in tags and sz_tag in tags:
+            t_off, t_sz = tags[off_tag], tags[sz_tag]
+            if t_off + t_sz > len(dynlib_bytes):
+                sys.exit(f"error: {path}: {label} ({t_off:#x}+{t_sz:#x}) out of PT_SCE_DYNLIBDATA bounds ({len(dynlib_bytes):#x})")
+            cnt = t_sz // 24
+            if label == "DT_SCE_RELA":
+                rela_checked = cnt
+            else:
+                jmprel_checked = cnt
+            for k in range(cnt):
+                r_offset, r_info, _ = struct.unpack_from("<QQq", dynlib_bytes, t_off + k * 24)
+                if tls_start <= r_offset < tls_mem_end:
+                    sys.exit(
+                        f"error: {path}: {label}[{k}] r_offset={r_offset:#x} (type={r_info & 0xffffffff:#x}) "
+                        f"overlaps PT_TLS ({tls_start:#x}..{tls_mem_end:#x})"
+                    )
+
+tls_msg = (
+    f"PT_TLS={tls_list[0][3]:#x}..{tls_list[0][3]+tls_list[0][6]:#x} (align={tls_list[0][7]:#x})"
+    if tls_list else "no PT_TLS"
+)
+bss_end = elf_secs[".bss"][0] + elf_secs[".bss"][1] if ".bss" in elf_secs else 0
+print(
+    f"    OK: {len(segs)} LOAD/RELRO 16 KiB aligned/disjoint; {tls_msg} inside RW PT_LOAD; "
+    f"0/{rela_checked} RELA & 0/{jmprel_checked} JMPREL overlap; "
+    f"RW mem_end={rw_mem_end:#x} >= .bss_end={bss_end:#x}; PROCPARAM ok; e_shnum={ee_shnum}"
+)
 PY
 
 echo "==> sce_sys"

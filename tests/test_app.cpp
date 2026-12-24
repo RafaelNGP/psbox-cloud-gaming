@@ -836,13 +836,13 @@ static void testUpdater() {
     std::string testRoot = "/tmp/xcloud-multi-updater-test";
     xc::fs::removeTree(testRoot);
 
-    // 1. PS4: valid SHA-256 + GoldHEN RPI success, GoldHEN RPI offline fallback, and invalid SHA-256 rejection
+    // 1. PS4: valid SHA-256 saves verified .pkg to /data/pkg/ without invalid local-path RPI POST,
+    //    and invalid SHA-256 rejects and deletes corrupted .pkg
     {
         std::string ps4Dir = testRoot + "/ps4_pkg";
         std::string pkgBytes = "ORBIS_PKG_BINARY_CONTENT_V180";
         std::string pkgSha = sha256Hex(pkgBytes) + "  PSBoxCloudGaming[PS4]-v1.8.0.pkg\n";
-        bool rpiAvailable = true;
-        std::string lastRpiBody;
+        bool rpiCalled = false;
 
         net::setTestTransport([&](const net::Request& req) {
             net::Response r;
@@ -854,14 +854,9 @@ static void testUpdater() {
                 r.body = pkgBytes;
                 if (req.onBody) req.onBody(r.body.data(), r.body.size());
             } else if (req.url == "http://127.0.0.1:12800/api/install") {
-                lastRpiBody = req.body;
-                if (rpiAvailable) {
-                    r.status = 200;
-                    r.body = R"({"status":"success","task_id":1})";
-                } else {
-                    r.status = 0;
-                    r.error = "Connection refused";
-                }
+                rpiCalled = true;
+                r.status = 400;
+                r.body = R"({"status":"fail"})";
             } else {
                 r.status = 404;
             }
@@ -876,21 +871,16 @@ static void testUpdater() {
         ps4Rel.sha256Url = "https://example.invalid/ps4.pkg.sha256";
         ps4Rel.zipSize = static_cast<long>(pkgBytes.size());
 
-        // 1a. GoldHEN RPI active on port 12800
+        // 1a. Valid SHA-256 -> saves verified .pkg for GoldHEN Package Installer (no invalid local-path RPI POST)
         CHECK(installRelease(ps4Rel, ps4Dir, "1.7.7", nullptr, err));
-        CHECK(err.empty());
-        CHECK(lastRpiBody == buildPs4GoldHenInstallPayload(ps4Dir + "/PSBoxCloudGaming[PS4]-v1.8.0.pkg"));
+        CHECK(!rpiCalled);
+        CHECK(err.find("GoldHEN Package Installer") != std::string::npos);
+        CHECK(err.find(ps4Dir + "/PSBoxCloudGaming[PS4]-v1.8.0.pkg") != std::string::npos);
         std::string savedPkg;
         CHECK(xc::platform::readFile(ps4Dir + "/PSBoxCloudGaming[PS4]-v1.8.0.pkg", savedPkg) && savedPkg == pkgBytes);
+        CHECK(!xc::fs::exists(ps4Dir + "/PSBoxCloudGaming[PS4]-v1.8.0.pkg.part"));
 
-        // 1b. GoldHEN RPI offline on port 12800 -> friendly fallback keeps validated .pkg
-        xc::fs::removeFile(ps4Dir + "/PSBoxCloudGaming[PS4]-v1.8.0.pkg");
-        rpiAvailable = false;
-        CHECK(installRelease(ps4Rel, ps4Dir, "1.7.7", nullptr, err));
-        CHECK(err.find("GoldHEN Package Installer") != std::string::npos);
-        CHECK(xc::platform::readFile(ps4Dir + "/PSBoxCloudGaming[PS4]-v1.8.0.pkg", savedPkg) && savedPkg == pkgBytes);
-
-        // 1c. Invalid SHA-256 -> fails and deletes corrupted .pkg
+        // 1b. Invalid SHA-256 -> fails and deletes corrupted .pkg
         xc::fs::removeFile(ps4Dir + "/PSBoxCloudGaming[PS4]-v1.8.0.pkg");
         pkgSha = "0000000000000000000000000000000000000000000000000000000000000000  PSBoxCloudGaming[PS4]-v1.8.0.pkg\n";
         CHECK(!installRelease(ps4Rel, ps4Dir, "1.7.7", nullptr, err));

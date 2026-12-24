@@ -678,33 +678,13 @@ bool installPs4Release(const Release& release, const std::string& dir, const std
     XC_LOGI("update ps4: %s verified at %s", release.tag.c_str(), pkgPath.c_str());
 
     report(UpdateStep::Installing, -1);
-    net::Request req;
-    req.method = "POST";
-    req.url = "http://127.0.0.1:12800/api/install";
-    req.headers = {{"Content-Type", "application/json"}, {"User-Agent", "PSBox-Cloud-Gaming"}};
-    req.body = buildPs4GoldHenInstallPayload(pkgPath);
-    req.timeoutMs = 15000;
-    auto r = net::perform(req);
-
-    bool rpiOk = r.ok();
-    if (rpiOk && !r.body.empty()) {
-        if (auto j = json::parse(r.body)) {
-            std::string status = (*j)["status"].str();
-            if (status == "fail" || status == "error") rpiOk = false;
-        }
-    }
-    if (rpiOk) {
-        XC_LOGI("update ps4: GoldHEN RPI accepted install of %s (%s)", pkgPath.c_str(), r.body.c_str());
-        platform::notify("GoldHEN Package Installer: installing " + filename, "ps4 update via GoldHEN RPI");
-        err.clear();
-        return true;
-    }
-
-    std::string rpiReason = r.status ? ("HTTP " + std::to_string(r.status))
-                                     : (r.error.empty() ? "RPC server unavailable" : r.error);
-    err = "Package verified and saved to " + pkgPath + " (GoldHEN RPI 127.0.0.1:12800 unavailable: " + rpiReason +
-          "; ready to install via GoldHEN Package Installer)";
-    XC_LOGW("update ps4: %s", err.c_str());
+    // GoldHEN / flatz Remote Package Installer (port 12800) "type":"direct"
+    // requires an HTTP URL, not a local /data/pkg/... filesystem path.
+    // Save the SHA-256 verified .pkg directly to /data/pkg/ for clean install
+    // via GoldHEN Package Installer without hanging on an invalid RPI POST.
+    err = "Package verified and saved to " + pkgPath +
+          "; ready to install via GoldHEN Package Installer";
+    XC_LOGI("update ps4: %s", err.c_str());
     platform::notify("Update saved to " + pkgPath + " (install via GoldHEN Package Installer)", err);
     return true;
 }

@@ -17,6 +17,7 @@ SECTIONS
 
 	.rodata : ALIGN(0x10) {
 		*(.rodata .rodata.*)
+		*(.gcc_except_table .gcc_except_table.*)
 	}
 
     # Since we lack a proper POSIX dladdr() on a PS4, we define these global symbols
@@ -35,31 +36,24 @@ SECTIONS
 	}
 
 	.data.rel.ro : ALIGN(0x4000) {
-	   __data_relro_start = .;	
-	   KEEP(*(.data.rel.ro .data.rel.ro.*))
 	   __data_relro_start = .;
+	   KEEP(*(.data.rel.ro .data.rel.ro.*))
+	   __data_relro_end = .;
 	}
-	
+
 	.init_array : {
 		*(.init_array);
 	}
-	
+
 	.dynamic : {
 		*(.dynamic);
 	}
 
-	.tls : {
-		*(.tdata .tdata.*);
-		*(.tbss .tbss.*);
-	}
-
-	# Align .got to 0x4000 if .data.rel.ro doesn't exist
-	.got : ALIGN(SIZEOF(.data.rel.ro) > 0 ? 8 : 0x4000) {
+	.got : ALIGN(8) {
 		*(.got)
 	}
 
-	# Align .got.plt to 0x4000 if .got doesn't exist
-	.got.plt : ALIGN((SIZEOF(.got) > 0 || SIZEOF(.data.rel.ro) > 0) ? 8 : 0x4000) {
+	.got.plt : ALIGN(8) {
 		*(.got.plt)
 	}
 
@@ -71,8 +65,19 @@ SECTIONS
 		KEEP(*(.data.sce_module_param))
 	}
 
+	.tdata : ALIGN(0x20) {
+		*(.tdata .tdata.*)
+	}
+
+	.tbss : ALIGN(0x20) {
+		*(.tbss .tbss.*)
+	}
+
+	. = ALIGN(ADDR(.tbss) + SIZEOF(.tbss), 0x20);
+
 	.data : {
 		*(.data .data.*)
+		. = ALIGN(0x40);
 	}
 
 	.bss : {

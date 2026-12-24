@@ -15,6 +15,7 @@
 
 #include "loft/loft_renderer.h"
 #include "loft/minigames/cards/card_assets.h"
+#include "platform/platform.h"
 #include "ui/input_mode.h"
 #include "ui/pad_glyphs.h"
 
@@ -997,7 +998,13 @@ media::CardAudioEvents PokerUi::takeAudioEvents() {
 
 void PokerUi::updatePotChips(float dt) {
     // Cosmetic randomness stays independent of the deck and bot decisions.
-    static thread_local std::mt19937 rng{std::random_device{}()};
+    // Avoid std::random_device (throws std::system_error on PS4 where /dev/urandom
+    // is unavailable) and avoid thread_local TLS bloat for UI-thread-only state.
+    static std::mt19937 rng{[]() {
+        uint32_t seed = static_cast<uint32_t>(platform::nowUs());
+        platform::randomBytes(&seed, sizeof(seed));
+        return seed;
+    }()};
     const bool newHand = chipHand_ != engine_.handNumber();
     if (newHand) {
         potChips_.clear();

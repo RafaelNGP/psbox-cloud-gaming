@@ -136,18 +136,24 @@ int ioctl(int fd, unsigned long request, ...) {
     arg = va_arg(ap, void*);
     va_end(ap);
 
-    if (request == 0x5421 || request == 0x8004667eUL || request == FIONBIO) {
-        int on = arg ? (*reinterpret_cast<const int*>(arg) ? 1 : 0) : 1;
-        setSocketNonBlock(fd, on);
-        return 0;
+    if (isSocket(fd)) {
+        if (request == 0x5421 || request == 0x8004667eUL || request == FIONBIO) {
+            int on = arg ? (*reinterpret_cast<const int*>(arg) ? 1 : 0) : 1;
+            setSocketNonBlock(fd, on);
+            return 0;
+        }
+
+        // On PS4/shadPS4, socket ioctls like FIONREAD must be routed to sceNetIoctl.
+        int rc = sceNetIoctl(fd, request, arg);
+        if (rc >= 0) {
+            return rc;
+        }
+        int err = getNetErrno(rc);
+        if (int* netErr = sceNetErrnoLoc()) *netErr = 0;
+        errno = err;
+        return -1;
     }
 
-    // On PS4/shadPS4, socket ioctls like FIONREAD must be routed to sceNetIoctl.
-    int rc = sceNetIoctl(fd, request, arg);
-    if (rc >= 0) {
-        return rc;
-    }
-    if (int* err = sceNetErrnoLoc()) *err = 0;
     return _ioctl(fd, request, arg);
 }
 
@@ -658,16 +664,22 @@ int getsockopt(int fd, int level, int optname, void* optval, socklen_t* optlen) 
 }
 
 int close(int fd) {
+    bool wasSocket = false;
     {
         std::lock_guard<std::mutex> lock(s_sockMutex);
         s_boundPorts.erase(fd);
-        s_openSockets.erase(fd);
+        wasSocket = (s_openSockets.erase(fd) > 0);
     }
-    int netRet = sceNetSocketClose(fd);
-    if (netRet >= 0) {
+    if (wasSocket) {
+        int netRet = sceNetSocketClose(fd);
+        if (netRet < 0) {
+            int err = getNetErrno(netRet);
+            if (int* netErr = sceNetErrnoLoc()) *netErr = 0;
+            errno = err;
+            return -1;
+        }
         return 0;
     }
-    if (int* err = sceNetErrnoLoc()) *err = 0;
     return _close(fd);
 }
 }
