@@ -179,6 +179,8 @@ void setMouseHandler(std::function<void(const MouseEvent&)> handler) { g_mouseHa
 void setTouchHandler(std::function<void(const TouchEvent&)> handler) { g_touchHandler = std::move(handler); }
 void setTextInputArea(int, int, int, int) {}
 
+bool cursorMetrics(float&, float&) { return false; }
+void setCursorImage(const uint32_t*, int, int, int, const uint32_t*, int, int) {}
 void setCursorVisible(bool visible) {
     SDL_ShowCursor(visible ? SDL_ENABLE : SDL_DISABLE);
     using Fn = void (*)(int);

@@ -319,6 +319,22 @@ struct Core {
 };
 std::unique_ptr<Core> g_core;
 
+// The system cursor is the game's arrow, redrawn when the window or the text size changes.
+void syncSystemCursor() {
+    float points = 0.f, density = 1.f;
+    if (!g_ui || !shell::cursorMetrics(points, density)) return;
+    static float s_points = 0.f, s_density = 0.f;
+    static int s_textSize = -1;
+    const int textSize = g_ui->textSizeChoice();
+    if (points == s_points && density == s_density && textSize == s_textSize) return;
+    s_points = points;
+    s_density = density;
+    s_textSize = textSize;
+    const ui::CursorImage lo = g_ui->cursorImage(points);
+    const ui::CursorImage hi = density > 1.f ? g_ui->cursorImage(points * density) : ui::CursorImage{};
+    shell::setCursorImage(lo.px.data(), lo.w, lo.h, lo.hot, hi.px.empty() ? nullptr : hi.px.data(), hi.w, hi.h);
+}
+
 }  // namespace
 
 bool saveSettingsChoice(const ui::SettingsChoice& choice) { return saveSettings(choice); }
@@ -1273,6 +1289,7 @@ bool coreStartup() {
     }
     g_ui->setWebUrl(webServerUrl());
     g_ui->setHardwareCursor(shell::caps().window);
+    syncSystemCursor();
     {
         g_ui->setAllow1440(allow1440Locked());
         std::string displayVer = std::string(XC_APP_VERSION) + " (" + XC_BUILD_ID + ")";
@@ -1343,6 +1360,7 @@ bool coreStartup() {
             s_lastMy = mev.y;
             activateKb = true;
         }
+        syncSystemCursor();
         if (activateKb) {
             shell::setCursorVisible(true);
             if (g_core) g_core->keyboardActiveAt = Core::now0();

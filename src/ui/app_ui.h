@@ -306,6 +306,12 @@ std::string formatPlaytime(uint64_t seconds);
 
 class GyroWheelDialog;
 
+// The mouse cursor as straight-alpha RGBA, for a system cursor; the tip is at (hot, hot).
+struct CursorImage {
+    int w = 0, h = 0, hot = 0;
+    std::vector<uint32_t> px;
+};
+
 class AppUi {
 public:
     AppUi(const Fonts& fonts, ImageCache& images);
@@ -586,6 +592,9 @@ public:
     float mouseCursorY() const { return mouseCursorY_; }
     bool mouseCursorVisible() const { return mouseCursorVisible_; }
     void setMouseCursor(float x, float y, bool visible = true);
+    // pixelsPerUnit: image pixels for one unit of the 1920x1080 picture.
+    CursorImage cursorImage(float pixelsPerUnit);
+    int textSizeChoice() { std::lock_guard<std::mutex> lock(mutex_); return settings_.uiScale; }
     void setHardwareCursor(bool on) { std::lock_guard<std::mutex> lock(mutex_); hardwareCursor_ = on; }
     // The keyboard keys' screen waits for a key: the main loop gives it the
     // next key or mouse button pressed (input::kMouseLeft..) instead of

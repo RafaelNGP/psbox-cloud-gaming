@@ -2265,7 +2265,6 @@ namespace {
 // Game-style arrowhead (tip at 0,0, no tail), rasterised once with 4x4 supersampling.
 // The outline follows the distance to the edges, which also rounds the corners.
 constexpr int kCurW = 44, kCurH = 56;  // mask size at Extra large text size
-constexpr int kCurMargin = 5;
 // The arrowhead as sharp corners, and the radius of the arc that replaces each one. The outline is
 // drawn inward from this shape, so each radius must exceed kBorder for the white fill to round too.
 struct CurPt {
@@ -2326,41 +2325,79 @@ float curEdgeDist(float x, float y) {
 }
 }  // namespace
 
-void AppUi::drawMouseCursor(Canvas& c, float cursorX, float cursorY) {
-    // Follows the text size setting; the polygon above is the Extra large size.
-    const float scale = app::uiScaleFactor(settings_.uiScale) / app::uiScaleFactor(2);
-    const int w = static_cast<int>(std::ceil(kCurW * scale)), h = static_cast<int>(std::ceil(kCurH * scale));
-    static float s_scale = 0.f;
-    static std::vector<uint8_t> s_outline, s_fill;
-    if (s_scale != scale) {
-        s_scale = scale;
-        s_outline.assign(w * h, 0);
-        s_fill.assign(w * h, 0);
-        constexpr int SS = 4;
-        for (int y = 0; y < h; ++y) {
-            for (int x = 0; x < w; ++x) {
-                int outer = 0, inner = 0;
-                for (int sy = 0; sy < SS; ++sy) {
-                    for (int sx = 0; sx < SS; ++sx) {
-                        // Sample in unscaled cursor units.
-                        float px = (x + (sx + 0.5f) / SS - kCurMargin) / scale;
-                        float py = (y + (sy + 0.5f) / SS - kCurMargin) / scale;
-                        const bool in = curInside(px, py);
-                        if (!in) continue;
-                        ++outer;
-                        if (curEdgeDist(px, py) >= kBorder) ++inner;
-                    }
+namespace {
+struct CursorMasks {
+    int w = 0, h = 0, margin = 0;  // the tip is at (margin, margin)
+    std::vector<uint8_t> outline, fill;
+};
+
+CursorMasks rasteriseCursor(float scale) {
+    CursorMasks m;
+    m.margin = static_cast<int>(std::ceil(4.f * scale));
+    m.w = static_cast<int>(std::ceil((kCurW + 4) * scale));
+    m.h = static_cast<int>(std::ceil((kCurH + 4) * scale));
+    m.outline.assign(m.w * m.h, 0);
+    m.fill.assign(m.w * m.h, 0);
+    constexpr int SS = 4;
+    for (int y = 0; y < m.h; ++y) {
+        for (int x = 0; x < m.w; ++x) {
+            int outer = 0, inner = 0;
+            for (int sy = 0; sy < SS; ++sy) {
+                for (int sx = 0; sx < SS; ++sx) {
+                    // Sample in unscaled cursor units.
+                    const float px = (x + (sx + 0.5f) / SS - m.margin) / scale;
+                    const float py = (y + (sy + 0.5f) / SS - m.margin) / scale;
+                    if (!curInside(px, py)) continue;
+                    ++outer;
+                    if (curEdgeDist(px, py) >= kBorder) ++inner;
                 }
-                s_outline[y * w + x] = static_cast<uint8_t>(255 * outer / (SS * SS));
-                s_fill[y * w + x] = static_cast<uint8_t>(255 * inner / (SS * SS));
             }
+            m.outline[y * m.w + x] = static_cast<uint8_t>(255 * outer / (SS * SS));
+            m.fill[y * m.w + x] = static_cast<uint8_t>(255 * inner / (SS * SS));
         }
     }
-    int ix = static_cast<int>(std::round(cursorX)) - kCurMargin;
-    int iy = static_cast<int>(std::round(cursorY)) - kCurMargin;
-    c.drawMask(s_outline.data(), w, h, w, ix + 3, iy + 3, rgba(0, 0, 0, 70));  // soft shadow
-    c.drawMask(s_outline.data(), w, h, w, ix, iy, rgba(0, 0, 0, 240));
-    c.drawMask(s_fill.data(), w, h, w, ix, iy, rgba(255, 255, 255, 255));
+    return m;
+}
+
+// The cursor follows the text size setting; the polygon above is the Extra large size.
+float cursorTextScale(int uiScale) { return app::uiScaleFactor(uiScale) / app::uiScaleFactor(2); }
+}  // namespace
+
+void AppUi::drawMouseCursor(Canvas& c, float cursorX, float cursorY) {
+    static float s_scale = 0.f;
+    static CursorMasks s_m;
+    const float scale = cursorTextScale(settings_.uiScale);
+    if (s_scale != scale) {
+        s_scale = scale;
+        s_m = rasteriseCursor(scale);
+    }
+    const int ix = static_cast<int>(std::round(cursorX)) - s_m.margin;
+    const int iy = static_cast<int>(std::round(cursorY)) - s_m.margin;
+    c.drawMask(s_m.outline.data(), s_m.w, s_m.h, s_m.w, ix + 3, iy + 3, rgba(0, 0, 0, 70));  // soft shadow
+    c.drawMask(s_m.outline.data(), s_m.w, s_m.h, s_m.w, ix, iy, rgba(0, 0, 0, 240));
+    c.drawMask(s_m.fill.data(), s_m.w, s_m.h, s_m.w, ix, iy, rgba(255, 255, 255, 255));
+}
+
+CursorImage AppUi::cursorImage(float pixelsPerUnit) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const float scale = cursorTextScale(settings_.uiScale) * pixelsPerUnit;
+    const CursorMasks m = rasteriseCursor(scale);
+    CursorImage img{m.w, m.h, m.margin, std::vector<uint32_t>(m.w * m.h, 0)};
+    const int shadow = static_cast<int>(std::lround(3.f * scale));
+    for (int y = 0; y < m.h; ++y) {
+        for (int x = 0; x < m.w; ++x) {
+            const int sx = x - shadow, sy = y - shadow;
+            const float sh = sx >= 0 && sy >= 0 ? m.outline[sy * m.w + sx] / 255.f * (70.f / 255.f) : 0.f;
+            const float line = m.outline[y * m.w + x] / 255.f * (240.f / 255.f);
+            const float fill = m.fill[y * m.w + x] / 255.f;
+            const float black = line + sh * (1.f - line);
+            const float alpha = fill + black * (1.f - fill);
+            if (alpha <= 0.f) continue;
+            const auto v = static_cast<uint8_t>(std::lround(255.f * fill / alpha));
+            img.px[y * m.w + x] = rgba(v, v, v, static_cast<uint8_t>(std::lround(255.f * alpha)));
+        }
+    }
+    return img;
 }
 
 

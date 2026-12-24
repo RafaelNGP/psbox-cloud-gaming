@@ -23,6 +23,8 @@
 #include "util/log.h"
 
 #include <SDL3/SDL.h>
+
+#include <algorithm>
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #endif
@@ -413,6 +415,35 @@ void setCursorVisible(bool visible) {
     s_visible = visible;
     if (visible) SDL_ShowCursor();
     else SDL_HideCursor();
+}
+
+bool cursorMetrics(float& pointsPerUnit, float& density) {
+    SDL_Window* wnd = display::sdlWindow();
+    int w = 0, h = 0;
+    if (!wnd || !SDL_GetWindowSize(wnd, &w, &h) || w <= 0 || h <= 0) return false;
+    pointsPerUnit = std::clamp(std::min(w / 1920.0f, h / 1080.0f), 0.5f, 2.0f);
+    density = std::max(1.0f, SDL_GetWindowPixelDensity(wnd));
+    return true;
+}
+
+void setCursorImage(const uint32_t* px, int w, int h, int hot, const uint32_t* hi, int hiW, int hiH) {
+    static SDL_Cursor* s_cursor = nullptr;
+    SDL_Surface* base = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, const_cast<uint32_t*>(px), w * 4);
+    if (!base) return;
+    if (hi) {
+        if (SDL_Surface* big = SDL_CreateSurfaceFrom(hiW, hiH, SDL_PIXELFORMAT_RGBA32, const_cast<uint32_t*>(hi), hiW * 4)) {
+            SDL_AddSurfaceAlternateImage(base, big);
+            SDL_DestroySurface(big);  // the base keeps its own reference
+        }
+    }
+    if (SDL_Cursor* cursor = SDL_CreateColorCursor(base, hot, hot)) {
+        SDL_SetCursor(cursor);
+        if (s_cursor) SDL_DestroyCursor(s_cursor);
+        s_cursor = cursor;
+    } else {
+        XC_LOGW("SDL_CreateColorCursor: %s", SDL_GetError());
+    }
+    SDL_DestroySurface(base);
 }
 
 void restartOrExit() {
