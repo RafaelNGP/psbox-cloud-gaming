@@ -263,7 +263,8 @@ void openPad(SDL_JoystickID id, int preferred = -1) {
     const char* deviceName = isTv ? SDL_GetJoystickNameForID(id) : nullptr;
     const std::string_view tvName = deviceName ? deviceName : "";
     // These Android TV devices handle navigation and search via key events.
-    if (tvName == "virtual-remote" || tvName == "virtual-search" || tvName == "Hisense") {
+    if (tvName == "virtual-remote" || tvName == "virtual-search" || tvName == "Hisense" ||
+        tvName.find("IR Receiver") != std::string_view::npos) {
         XC_LOGI("gamepad %s: TV remote, not given a slot", deviceName);
         return;
     }
