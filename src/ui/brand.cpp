@@ -32,7 +32,8 @@ void drawBrandMark(Canvas& c, float cx, float cy, float r, Color color) {
     // Render white-on-black into a scratch canvas, then use it as a coverage
     // mask, so the cut-outs are transparent over any background.
     int size = static_cast<int>(std::ceil(r * 2)) + 4;
-    Canvas m(size, size);
+    const int mul = c.mul();
+    Canvas m(size, size, rgba(0, 0, 0, 0), 1, mul);
     m.clear(rgba(0, 0, 0));
     float mx = size / 2.0f, my = size / 2.0f;
     m.fillCircle(mx, my, r, rgba(255, 255, 255));
@@ -45,10 +46,12 @@ void drawBrandMark(Canvas& c, float cx, float cy, float r, Color color) {
            cut);
     swoosh(m, mx + r * 1.05f, my - r * 0.95f, mx - r * bow, my - r * bow, mx - r * endX, my + r * 1.05f, thin, wide,
            cut);
-    std::vector<uint8_t> mask(static_cast<size_t>(size) * size);
+    const int bs = m.bufferWidth();
+    std::vector<uint8_t> mask(static_cast<size_t>(bs) * bs);
     for (size_t i = 0; i < mask.size(); ++i) mask[i] = static_cast<uint8_t>(m.data()[i] & 0xFF);
-    c.drawMask(mask.data(), size, size, size, static_cast<int>(std::lround(cx - mx)),
-               static_cast<int>(std::lround(cy - my)), color);
+    const int left = static_cast<int>(std::lround(cx - mx)), top = static_cast<int>(std::lround(cy - my));
+    if (mul > 1) c.drawMaskDevice(mask.data(), bs, bs, bs, left * mul, top * mul, color);
+    else c.drawMask(mask.data(), size, size, size, left, top, color);
 }
 
 void drawAppIcon(Canvas& c, const Fonts& fonts) {

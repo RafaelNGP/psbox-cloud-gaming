@@ -213,10 +213,20 @@ int Font::draw(Canvas& c, std::string_view text, int x, int y, int px, Color col
     const int effPx = scaledPx(px);
     int baseline = y + static_cast<int>(std::lround(impl_->ascent * scale(effPx)));
     std::lock_guard<std::mutex> lock(mutex_);
+    const int mul = c.mul();
     Latin1Page* page = glyphPageLocked(effPx);
+    Latin1Page* hiPage = mul > 1 ? glyphPageLocked(effPx * mul) : nullptr;
     for (size_t i = 0; i < text.size();) {
-        const Glyph& g = glyphLocked(nextCodepoint(text, i), effPx, page);
-        if (!g.bitmap.empty()) c.drawMask(g.bitmap.data(), g.w, g.h, g.w, x + g.xoff, baseline + g.yoff, color);
+        const uint32_t cp = nextCodepoint(text, i);
+        const Glyph& g = glyphLocked(cp, effPx, page);
+        if (hiPage) {
+            // Drawn from a glyph rasterised at the buffer's size; spacing stays the canvas's.
+            const Glyph& hg = glyphLocked(cp, effPx * mul, hiPage);
+            if (!hg.bitmap.empty())
+                c.drawMaskDevice(hg.bitmap.data(), hg.w, hg.h, hg.w, x * mul + hg.xoff, baseline * mul + hg.yoff, color);
+        } else if (!g.bitmap.empty()) {
+            c.drawMask(g.bitmap.data(), g.w, g.h, g.w, x + g.xoff, baseline + g.yoff, color);
+        }
         x += g.advance;
     }
     return x;

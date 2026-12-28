@@ -501,6 +501,14 @@ struct Core {
             lastUiScaleDiv = layout.uiScaleDiv;
             uiCropBuf.clear();
         }
+        hiResMul = 1;
+#if defined(__APPLE__)
+        // A Retina Mac: the 1920x1080 canvas would be stretched and look soft.
+        if (haveDisplay && layout.uiScaleDiv == 1 && effW >= 2880 && !display::caps().upscalers) hiResMul = 2;
+        if (const char* s = std::getenv("XC_UI_SCALE"); s && *s) hiResMul = std::clamp(std::atoi(s), 1, 3);
+        if (layout.uiScaleDiv != 1) hiResMul = 1;
+#endif
+        if (g_images) g_images->setHiRes(hiResMul);
         if (haveDisplay && (forceRebuild || sizeValid || clampedSafe != lastSafeArea)) {
             const ui::SafeAreaPixels si = ui::computeSafeAreaInsets(effW, effH, clampedSafe);
             display::setSafeAreaInsets(si.left, si.top, si.right, si.bottom);
@@ -512,6 +520,7 @@ struct Core {
         lastSafeArea = clampedSafe;
     }
     std::vector<uint32_t> uiCropBuf;
+    int hiResMul = 1;  // canvas pixels per unit on dense displays
     explicit Core(bool withDisplay) : haveDisplay(withDisplay) {}
     bool frame();
     void dispatchUiAction(const ui::UiEvent& ev);
@@ -2913,6 +2922,12 @@ bool Core::frame() {
 #endif
         if (postStreamFramePending) crash::setStage("catalog render");
         crash::setStep("ui.render");
+        // The Loft and its games write pixels directly: they keep the 1x canvas.
+        const int wantMul = (g_ui->screen() == ui::Screen::Loft || g_ui->isFullFrameMinigame()) ? 1 : hiResMul;
+        if (canvas->scaleDiv() == 1 && canvas->mul() != wantMul) {
+            canvas.emplace(display::kWidth, display::kHeight, ui::rgba(0, 0, 0, 0), 1, wantMul);
+            XC_LOGI("display: UI canvas drawn at %dx%d", canvas->bufferWidth(), canvas->bufferHeight());
+        }
         g_ui->render(*canvas, now);
         uint64_t t1 = platform::nowMs();
 #if defined(XC_TARGET_WEBOS) || defined(__SWITCH__)

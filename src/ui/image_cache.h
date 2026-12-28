@@ -39,6 +39,8 @@ public:
     ~ImageCache();
     void stop();
     void shrink();
+    // Images loaded from now on also carry a copy `mul` times as large (Image::hi).
+    void setHiRes(int mul);
 
     // The image scaled to w x h, or nullptr while it loads (or if it failed).
     std::shared_ptr<const Image> get(const std::string& url, int w, int h);
@@ -71,6 +73,7 @@ private:
     std::unordered_map<std::string, Entry> entries_;
     std::deque<Job> jobs_;  // newest first: what is on screen now wins
     size_t bytes_ = 0;
+    int hiMul_ = 1;
     uint64_t clock_ = 0;
     bool stop_ = false;
     std::vector<platform::Thread> threads_;
