@@ -735,35 +735,51 @@ bool GfnSessionClient::startSession(const std::string& appId, std::string& err, 
     }
 
     // CloudMatch's discovery host may accept catalog requests but cannot
-    // allocate a seat. Resolve the advertised regional allocation host first.
+    // allocate a seat. Resolve the advertised regional allocation host first,
+    // falling back across known partner regional/global hosts on DNS or 5xx errors.
     if (cfgCopy.streamingBaseUrl.find(".nvidiagrid.net") != std::string::npos) {
-        net::Request info;
-        info.url = cfgCopy.streamingBaseUrl + "/v2/serverInfo";
-        info.headers = buildHeaders(false, /*serverInfo=*/true);
-        auto response = net::perform(info);
-        auto data = json::parse(response.body);
-        if (response.ok() && data) {
-            const auto& metadata = (*data)["metaData"].items();
-            auto valueFor = [&](const std::string& key) {
-                for (const auto& m : metadata)
-                    if (m["key"].str() == key) return m["value"].str();
-                return std::string{};
-            };
-            auto region = valueFor("local-region");
-            if (!cfgCopy.vpcId.empty() && !valueFor(cfgCopy.vpcId).empty())
-                region = cfgCopy.vpcId;
-            if (region.empty()) region = valueFor("gfn-regions").substr(0, valueFor("gfn-regions").find(','));
-            const std::string raw = valueFor(region);
-            net::Url url;
-            if (!region.empty() && net::Url::parse(raw, url) && url.scheme == "https" &&
-                url.port == 443 && trustedGridHost(url.host)) {
-                cfgCopy.streamingBaseUrl = "https://" + url.host;
-                // The region name selects the endpoint. It is not a zone ID.
-                cfgCopy.vpcId.clear();
-                std::lock_guard<std::mutex> lock(mutex_);
-                controlBase_ = cfgCopy.streamingBaseUrl;
+        const auto candidates = auth::gfnCloudMatchCandidates(cfgCopy.streamingBaseUrl);
+        for (size_t idx = 0; idx < candidates.size(); ++idx) {
+            const std::string& cand = candidates[idx];
+            net::Request info;
+            info.url = cand + "/v2/serverInfo";
+            info.headers = buildHeaders(false, /*serverInfo=*/true);
+            auto response = net::perform(info);
+            auto data = json::parse(response.body);
+            if (response.ok() && data) {
+                if (idx > 0) {
+                    XC_LOGW("GFN serverInfo recovered via fallback host %s (from %s)",
+                            hostFromBaseUrl(cand).c_str(), hostFromBaseUrl(cfgCopy.streamingBaseUrl).c_str());
+                }
+                cfgCopy.streamingBaseUrl = cand;
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    controlBase_ = cand;
+                }
+                const auto& metadata = (*data)["metaData"].items();
+                auto valueFor = [&](const std::string& key) {
+                    for (const auto& m : metadata)
+                        if (m["key"].str() == key) return m["value"].str();
+                    return std::string{};
+                };
+                auto region = valueFor("local-region");
+                if (!cfgCopy.vpcId.empty() && !valueFor(cfgCopy.vpcId).empty())
+                    region = cfgCopy.vpcId;
+                if (region.empty()) region = valueFor("gfn-regions").substr(0, valueFor("gfn-regions").find(','));
+                const std::string raw = valueFor(region);
+                net::Url url;
+                if (!region.empty() && net::Url::parse(raw, url) && url.scheme == "https" &&
+                    url.port == 443 && trustedGridHost(url.host)) {
+                    cfgCopy.streamingBaseUrl = "https://" + url.host;
+                    // The region name selects the endpoint. It is not a zone ID.
+                    cfgCopy.vpcId.clear();
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    controlBase_ = cfgCopy.streamingBaseUrl;
+                }
+                XC_LOGI("GFN regional allocation: %s", cfgCopy.streamingBaseUrl.c_str());
+                break;
             }
-            XC_LOGI("GFN regional allocation: %s", cfgCopy.streamingBaseUrl.c_str());
+            if (response.status != 0 && response.status < 500) break;
         }
     }
     const auto policy = provider::policyForTier(cfgCopy.tier);

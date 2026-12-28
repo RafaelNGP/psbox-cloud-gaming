@@ -332,6 +332,8 @@ struct UiEvent {
     std::string gfnRegion;          // SaveGfnSettings
     std::string gfnPreferredStore;  // SaveGfnSettings
     std::string gfnProvider;        // SaveGfnSettings
+    std::string gfnPreviousProvider;  // SaveGfnSettings: provider prior to edit (for rollback on cancel)
+    bool gfnProviderConfirmed = false;  // SaveGfnSettings: apply provider switch immediately
     std::string gfnStoreTarget;     // LinkGfnStore / SyncGfnStore / UnlinkGfnStore (lowercase slug)
 };
 
@@ -482,6 +484,8 @@ public:
     // The game whose page is open, if its description or hero art hasn't
     // arrived; asked again every 5 s while missing (empty otherwise).
     std::string detailWanted(uint64_t nowMs);
+    // Open GFN Details page whose cold description was stripped (at most once per opened title).
+    std::string gfnDetailWanted();
     // Focused game on the Home screen whose hero art is missing; asked again
     // every 5 s while missing (empty otherwise).
     std::string heroWanted(uint64_t nowMs);
@@ -914,6 +918,11 @@ private:
     mutable Image kbmIconBadge_, kbmIconDetail_;
     int accountCenterFocus_ = 0;
     bool accountCenterEditing_ = false;
+    std::string accountCenterProviderBeforeEdit_;
+    std::string accountCenterProviderBaseline_;
+    bool accountCenterProviderPendingConfirm_ = false;
+    bool gfnSearchSharedInGamePassPool_ = false;
+    std::string gfnDetailHydratedId_;
     bool gfnStoresModalOpen_ = false;
     int gfnStoresModalFocus_ = 0;
     int gfnStoresModalCol_ = 0;

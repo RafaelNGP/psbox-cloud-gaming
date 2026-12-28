@@ -31,12 +31,50 @@ TileIdentity tileIdentity(const ui::GameTile& t) {
             !t.productId.empty() ? t.productId : t.titleId};
 }
 
-void appendDedupedTiles(std::vector<ui::GameTile>& dst, const std::vector<ui::GameTile>& src) {
+void appendDedupedTiles(std::vector<ui::GameTile>& dst, std::vector<ui::GameTile>&& src) {
+    if (src.empty()) return;
+    if (dst.empty()) {
+        std::set<TileIdentity> seen;
+        size_t write = 0;
+        for (size_t i = 0; i < src.size(); ++i) {
+            if (seen.insert(tileIdentity(src[i])).second) {
+                if (write != i) src[write] = std::move(src[i]);
+                ++write;
+            }
+        }
+        src.resize(write);
+        dst = std::move(src);
+        return;
+    }
     std::set<TileIdentity> seen;
     for (const auto& t : dst) {
         seen.insert(tileIdentity(t));
     }
-    dst.reserve(dst.size() + src.size());
+    size_t uniqueCount = 0;
+    for (const auto& t : src) {
+        if (!seen.count(tileIdentity(t))) ++uniqueCount;
+    }
+    if (uniqueCount == 0) return;
+    dst.reserve(dst.size() + uniqueCount);
+    for (auto& t : src) {
+        if (seen.insert(tileIdentity(t)).second) {
+            dst.push_back(std::move(t));
+        }
+    }
+}
+
+void appendDedupedTiles(std::vector<ui::GameTile>& dst, const std::vector<ui::GameTile>& src) {
+    if (src.empty()) return;
+    std::set<TileIdentity> seen;
+    for (const auto& t : dst) {
+        seen.insert(tileIdentity(t));
+    }
+    size_t uniqueCount = 0;
+    for (const auto& t : src) {
+        if (!seen.count(tileIdentity(t))) ++uniqueCount;
+    }
+    if (uniqueCount == 0) return;
+    dst.reserve(dst.size() + uniqueCount);
     for (const auto& t : src) {
         if (seen.insert(tileIdentity(t)).second) {
             dst.push_back(t);
@@ -79,7 +117,7 @@ std::vector<ui::GameRow> localizedGfnRows(const gfn::GfnCatalog& gfn) {
             return existing.title == r.title;
         });
         if (it != out.end()) {
-            appendDedupedTiles(it->tiles, r.tiles);
+            appendDedupedTiles(it->tiles, std::move(r.tiles));
         } else {
             out.push_back(std::move(r));
         }
@@ -117,15 +155,25 @@ std::string foldTitleForCrossMatch(std::string_view raw) {
     return out;
 }
 
+bool isXboxStoreName(const std::string& s) {
+    std::string u;
+    u.reserve(s.size());
+    for (unsigned char ch : s) u.push_back(static_cast<char>(std::toupper(ch)));
+    return u == "XBOX" || u == "MS_STORE" || u == "MICROSOFT" || u == "MICROSOFT_STORE" || u == "GAME_PASS";
+}
+
+bool gameHasXboxStoreVariant(const gfn::GfnGame& g) {
+    if (isXboxStoreName(g.storePlatform)) return true;
+    for (const auto& v : g.variants) {
+        if (isXboxStoreName(v.appStore)) return true;
+    }
+    return false;
+}
+
 bool tileHasXboxStoreVariant(const ui::GameTile& t) {
-    auto isXboxStore = [](const std::string& s) {
-        std::string u;
-        for (unsigned char ch : s) u.push_back(static_cast<char>(std::toupper(ch)));
-        return u == "XBOX" || u == "MS_STORE" || u == "MICROSOFT" || u == "MICROSOFT_STORE" || u == "GAME_PASS";
-    };
-    if (isXboxStore(t.storePlatform)) return true;
+    if (isXboxStoreName(t.storePlatform)) return true;
     for (const auto& v : t.storeVariants) {
-        if (isXboxStore(v.store)) return true;
+        if (isXboxStoreName(v.store)) return true;
     }
     return false;
 }
@@ -196,7 +244,7 @@ std::vector<ui::GameRow> CatalogComposer::rows() const {
                 return isFavoritesRowTitle(r.title);
             });
             if (it != out.end()) {
-                appendDedupedTiles(it->tiles, gRow.tiles);
+                appendDedupedTiles(it->tiles, std::move(gRow.tiles));
             } else {
                 out.insert(out.begin(), std::move(gRow));
             }
@@ -207,7 +255,7 @@ std::vector<ui::GameRow> CatalogComposer::rows() const {
                 return isRecentlyPlayedRowTitle(r.title);
             });
             if (it != out.end()) {
-                appendDedupedTiles(it->tiles, gRow.tiles);
+                appendDedupedTiles(it->tiles, std::move(gRow.tiles));
             } else {
                 size_t insertPos = (!out.empty() && isFavoritesRowTitle(out.front().title)) ? 1 : 0;
                 out.insert(out.begin() + static_cast<std::ptrdiff_t>(insertPos), std::move(gRow));
@@ -218,7 +266,7 @@ std::vector<ui::GameRow> CatalogComposer::rows() const {
             return r.title == gRow.title;
         });
         if (it != out.end()) {
-            appendDedupedTiles(it->tiles, gRow.tiles);
+            appendDedupedTiles(it->tiles, std::move(gRow.tiles));
         } else {
             out.push_back(std::move(gRow));
         }
@@ -241,25 +289,30 @@ std::vector<ui::GameTile> CatalogComposer::owned() const {
     }
     appendDedupedTiles(out, gfn_->owned());
     // Cross-promote Xbox-owned games that also have an Xbox storefront variant in GeForce NOW.
+    // Scan GfnGame metadata directly before constructing GameTiles to avoid materializing 6,500+
+    // temporary tiles on PS4 just to filter for the few dozen cross-owned matches.
     if (!xboxOwnedTitles.empty()) {
+        const bool stripCold = gfn_->isPs4();
         std::vector<ui::GameTile> crossOwned;
-        for (auto gt : gfn_->purchasable()) {
-            if (!tileHasXboxStoreVariant(gt)) continue;
-            if (xboxOwnedTitles.count(foldTitleForCrossMatch(gt.name)) > 0) {
-                gt.purchasable = false;
-                for (auto& v : gt.storeVariants) {
-                    std::string u;
-                    for (unsigned char ch : v.store) u.push_back(static_cast<char>(std::toupper(ch)));
-                    if (u == "XBOX" || u == "MS_STORE" || u == "MICROSOFT" || u == "MICROSOFT_STORE") {
-                        v.owned = true;
-                        gt.titleId = v.appId;
-                        gt.storePlatform = v.store;
-                    }
+        for (const auto& g : gfn_->games()) {
+            if (!gfn::matchesStoreFilter(g, gfn_->storeFilter())) continue;
+            if (!gameHasXboxStoreVariant(g)) continue;
+            if (xboxOwnedTitles.count(foldTitleForCrossMatch(g.title)) == 0) continue;
+            ui::GameTile gt = gfn::toGameTile(g, gfn_->tierPolicy(), gfn_->storeFilter(), stripCold);
+            if (!gt.purchasable || !tileHasXboxStoreVariant(gt)) continue;
+            gt.purchasable = false;
+            for (auto& v : gt.storeVariants) {
+                std::string u;
+                for (unsigned char ch : v.store) u.push_back(static_cast<char>(std::toupper(ch)));
+                if (u == "XBOX" || u == "MS_STORE" || u == "MICROSOFT" || u == "MICROSOFT_STORE") {
+                    v.owned = true;
+                    gt.titleId = v.appId;
+                    gt.storePlatform = v.store;
                 }
-                crossOwned.push_back(std::move(gt));
             }
+            crossOwned.push_back(std::move(gt));
         }
-        appendDedupedTiles(out, crossOwned);
+        appendDedupedTiles(out, std::move(crossOwned));
     }
     return out;
 }
@@ -277,15 +330,14 @@ std::vector<ui::GameTile> CatalogComposer::purchasable() const {
         std::string norm = foldTitleForCrossMatch(xt.name);
         if (!norm.empty()) xboxOwnedTitles.insert(std::move(norm));
     }
-    std::vector<ui::GameTile> gfnPurch;
-    for (auto& gt : gfn_->purchasable()) {
-        if (!xboxOwnedTitles.empty() && tileHasXboxStoreVariant(gt) &&
-            xboxOwnedTitles.count(foldTitleForCrossMatch(gt.name)) > 0) {
-            continue;
-        }
-        gfnPurch.push_back(std::move(gt));
+    std::vector<ui::GameTile> gfnPurch = gfn_->purchasable();
+    if (!xboxOwnedTitles.empty()) {
+        std::erase_if(gfnPurch, [&](const ui::GameTile& gt) {
+            return tileHasXboxStoreVariant(gt) &&
+                   xboxOwnedTitles.count(foldTitleForCrossMatch(gt.name)) > 0;
+        });
     }
-    appendDedupedTiles(out, gfnPurch);
+    appendDedupedTiles(out, std::move(gfnPurch));
     return out;
 }
 
@@ -301,9 +353,9 @@ std::vector<ui::GameTile> CatalogComposer::gamePassSearchPool() const {
     return out;
 }
 
-std::vector<ui::GameTile> CatalogComposer::librarySearchPool() const {
+std::vector<ui::GameTile> CatalogComposer::librarySearchPool(bool includeGfn) const {
     const bool useXbox = hasXbox();
-    const bool useGfn = hasGfn();
+    const bool useGfn = includeGfn && hasGfn();
     if (!useXbox && !useGfn) return {};
     if (useXbox && !useGfn) return xbox_->librarySearchPool();
     if (!useXbox && useGfn) return gfn_->searchPool();

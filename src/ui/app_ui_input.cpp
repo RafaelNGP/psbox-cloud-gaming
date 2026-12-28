@@ -971,12 +971,26 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
                 }
                 const bool isCycleable = (rowId == 10 || rowId == 11 || rowId == 12 || rowId == 5 || rowId == 3);
                 if (isCycleable) {
+                    if (rowId == 5 && !accountCenterProviderPendingConfirm_) {
+                        accountCenterProviderBaseline_ = gfnProvider_;
+                    }
                     accountCenterEditing_ = true;
+                    if (rowId == 5) accountCenterProviderBeforeEdit_ = gfnProvider_;
                     NavInput sim;
                     sim.right = true;
                     handleAccountCenter(sim, ev);
                     accountCenterEditing_ = false;
+                    if (rowId == 5 && ev.action == Action::SaveGfnSettings) {
+                        // Do not kick the user out to QR sign-in on every mouse click while cycling
+                        // through 12 providers; confirm when leaving Account Center or clicking Reconnect.
+                        accountCenterProviderPendingConfirm_ = (gfnProvider_ != accountCenterProviderBaseline_);
+                        accountCenterProviderBeforeEdit_ = gfnProvider_;
+                    }
                     return ev;
+                }
+                if (rowId == 2) {
+                    accountCenterProviderPendingConfirm_ = false;
+                    accountCenterProviderBaseline_ = gfnProvider_;
                 }
                 NavInput sim;
                 sim.accept = true;
@@ -3095,7 +3109,44 @@ void AppUi::handleAccountCenter(const NavInput& in, UiEvent& ev) {
     const bool onLeft = leftIdx >= 0;
     const bool onRight = rightIdx >= 0;
 
+    auto confirmPendingProviderEdit = [&]() {
+        if (accountCenterEditing_ && rowId == 5 && gfnProvider_ != accountCenterProviderBeforeEdit_) {
+            const std::string prev = accountCenterProviderBeforeEdit_;
+            accountCenterProviderBeforeEdit_ = gfnProvider_;
+            accountCenterProviderBaseline_ = gfnProvider_;
+            accountCenterProviderPendingConfirm_ = false;
+            gfnRegion_.clear();
+            ev.action = Action::SaveGfnSettings;
+            ev.gfnRegion.clear();
+            ev.gfnPreferredStore = gfnPreferredStore_;
+            ev.gfnProvider = gfnProvider_;
+            ev.gfnPreviousProvider = prev;
+            ev.gfnProviderConfirmed = true;
+            dirty_ = true;
+        }
+    };
+    auto confirmMousePendingProviderOnExit = [&]() {
+        if (accountCenterProviderPendingConfirm_) {
+            accountCenterProviderPendingConfirm_ = false;
+            if (gfnProvider_ != accountCenterProviderBaseline_) {
+                const std::string prev = accountCenterProviderBaseline_;
+                accountCenterProviderBaseline_ = gfnProvider_;
+                accountCenterProviderBeforeEdit_ = gfnProvider_;
+                gfnRegion_.clear();
+                ev.action = Action::SaveGfnSettings;
+                ev.gfnRegion.clear();
+                ev.gfnPreferredStore = gfnPreferredStore_;
+                ev.gfnProvider = gfnProvider_;
+                ev.gfnPreviousProvider = prev;
+                ev.gfnProviderConfirmed = true;
+                dirty_ = true;
+            }
+        }
+    };
+
     if (in.options) {
+        confirmPendingProviderEdit();
+        if (ev.action == Action::None) confirmMousePendingProviderOnExit();
         accountCenterEditing_ = false;
         screen_ = accountCenterReturnScreen_;
         dirty_ = true;
@@ -3104,16 +3155,26 @@ void AppUi::handleAccountCenter(const NavInput& in, UiEvent& ev) {
 
     if (in.back) {
         if (accountCenterEditing_) {
+            if (rowId == 5 && gfnProvider_ != accountCenterProviderBeforeEdit_) {
+                gfnProvider_ = accountCenterProviderBeforeEdit_;
+                ev.action = Action::SaveGfnSettings;
+                ev.gfnRegion = gfnRegion_;
+                ev.gfnPreferredStore = gfnPreferredStore_;
+                ev.gfnProvider = gfnProvider_;
+                ev.gfnProviderConfirmed = false;
+            }
             accountCenterEditing_ = false;
             dirty_ = true;
             return;
         }
+        confirmMousePendingProviderOnExit();
         screen_ = accountCenterReturnScreen_;
         dirty_ = true;
         return;
     }
 
     if (in.down) {
+        confirmPendingProviderEdit();
         accountCenterEditing_ = false;
         if (onLeft) {
             if (leftIdx + 1 < static_cast<int>(leftRows.size())) setFocusRow(leftRows[static_cast<size_t>(leftIdx + 1)]);
@@ -3126,6 +3187,7 @@ void AppUi::handleAccountCenter(const NavInput& in, UiEvent& ev) {
     }
 
     if (in.up) {
+        confirmPendingProviderEdit();
         accountCenterEditing_ = false;
         if (onLeft) {
             if (leftIdx > 0) setFocusRow(leftRows[static_cast<size_t>(leftIdx - 1)]);
@@ -3138,6 +3200,7 @@ void AppUi::handleAccountCenter(const NavInput& in, UiEvent& ev) {
     }
 
     auto switchColumn = [&]() {
+        confirmPendingProviderEdit();
         accountCenterEditing_ = false;
         if (onLeft && !rightRows.empty()) {
             const int targetIdx = std::min(leftIdx, static_cast<int>(rightRows.size()) - 1);
@@ -3206,6 +3269,7 @@ void AppUi::handleAccountCenter(const NavInput& in, UiEvent& ev) {
             }
         }
         if (in.accept) {
+            confirmPendingProviderEdit();
             accountCenterEditing_ = false;
             dirty_ = true;
             return;
@@ -3222,6 +3286,7 @@ void AppUi::handleAccountCenter(const NavInput& in, UiEvent& ev) {
     if (!in.accept) return;
     if (isCycleable) {
         accountCenterEditing_ = true;
+        if (rowId == 5) accountCenterProviderBeforeEdit_ = gfnProvider_;
         dirty_ = true;
         return;
     }
@@ -3248,12 +3313,16 @@ void AppUi::handleAccountCenter(const NavInput& in, UiEvent& ev) {
             ev.action = Action::SignOutXbox;
             break;
         case 2:
+            accountCenterProviderPendingConfirm_ = false;
+            accountCenterProviderBaseline_ = gfnProvider_;
             ev.action = Action::SignInGfn;
             break;
         case 5:
             ev.action = Action::RefreshGfnLibrary;
             break;
         case 6:
+            accountCenterProviderPendingConfirm_ = false;
+            accountCenterProviderBaseline_ = gfnProvider_;
             ev.action = Action::SignOutGfn;
             break;
         default:

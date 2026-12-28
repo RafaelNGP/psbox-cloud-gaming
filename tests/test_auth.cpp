@@ -1197,6 +1197,136 @@ static void testGfnAuthManager() {
         CHECK(!am.profileMatchesProvider("ABYA"));
     }
 
+    // Discontinued partner DNS helpers (DIG regional fallbacks + ZAI/STR/KDD global fallback + Auto skip)
+    {
+        CHECK(isDiscontinuedGfnPartnerCode("ZAI"));
+        CHECK(isDiscontinuedGfnPartnerCode("Zain"));
+        CHECK(isDiscontinuedGfnPartnerCode("STR"));
+        CHECK(isDiscontinuedGfnPartnerCode("StarHub"));
+        CHECK(isDiscontinuedGfnPartnerCode("KDD"));
+        CHECK(isDiscontinuedGfnPartnerCode("KDDI"));
+        CHECK(isDiscontinuedGfnPartnerCode("au"));
+        CHECK(!isDiscontinuedGfnPartnerCode("DIG"));
+        CHECK(!isDiscontinuedGfnPartnerCode("ABYA"));
+        CHECK(!isDiscontinuedGfnPartnerCode("NVIDIA"));
+
+        CHECK(isDiscontinuedGfnPartnerHost("https://prod.zai.geforcenow.nvidiagrid.net"));
+        CHECK(isDiscontinuedGfnPartnerHost("https://prod.str.geforcenow.nvidiagrid.net/"));
+        CHECK(isDiscontinuedGfnPartnerHost("https://prod.kdd.geforcenow.nvidiagrid.net"));
+        CHECK(!isDiscontinuedGfnPartnerHost("https://prod.DIG.geforcenow.nvidiagrid.net"));
+        CHECK(!isDiscontinuedGfnPartnerHost("https://prod.cloudmatchbeta.nvidiagrid.net"));
+
+        CHECK(isSameGfnPartnerHost("https://prod.DIG.geforcenow.nvidiagrid.net",
+                                   "https://latam-west.dig.geforcenow.nvidiagrid.net"));
+        CHECK(isSameGfnPartnerHost("https://latam-west.dig.geforcenow.nvidiagrid.net",
+                                   "https://latam-north.dig.geforcenow.nvidiagrid.net"));
+        CHECK(isSameGfnPartnerHost("https://prod.cloudmatchbeta.nvidiagrid.net",
+                                   "https://us-east.cloudmatchbeta.nvidiagrid.net"));
+        CHECK(!isSameGfnPartnerHost("https://prod.zai.geforcenow.nvidiagrid.net",
+                                    "https://prod.cloudmatchbeta.nvidiagrid.net"));
+        CHECK(!isSameGfnPartnerHost("https://prod.DIG.geforcenow.nvidiagrid.net",
+                                    "https://prod.cloudmatchbeta.nvidiagrid.net"));
+
+        const auto digCands = gfnCloudMatchCandidates("https://prod.DIG.geforcenow.nvidiagrid.net/");
+        CHECK(digCands.size() == 4);
+        CHECK(digCands[0] == "https://prod.DIG.geforcenow.nvidiagrid.net");
+        CHECK(digCands[1] == "https://latam-west.dig.geforcenow.nvidiagrid.net");
+        CHECK(digCands[2] == "https://latam-north.dig.geforcenow.nvidiagrid.net");
+        CHECK(digCands[3] == "https://prod.cloudmatchbeta.nvidiagrid.net");
+
+        // Starting from a regional DIG host still includes the sibling DIG host before global fallback
+        const auto digWestCands = gfnCloudMatchCandidates("https://latam-west.dig.geforcenow.nvidiagrid.net");
+        CHECK(digWestCands.size() == 3);
+        CHECK(digWestCands[0] == "https://latam-west.dig.geforcenow.nvidiagrid.net");
+        CHECK(digWestCands[1] == "https://latam-north.dig.geforcenow.nvidiagrid.net");
+        CHECK(digWestCands[2] == "https://prod.cloudmatchbeta.nvidiagrid.net");
+
+        const auto zaiCands = gfnCloudMatchCandidates("https://prod.zai.geforcenow.nvidiagrid.net");
+        CHECK(zaiCands.size() == 2);
+        CHECK(zaiCands[0] == "https://prod.zai.geforcenow.nvidiagrid.net");
+        CHECK(zaiCands[1] == "https://prod.cloudmatchbeta.nvidiagrid.net");
+
+        const auto mockCands = gfnCloudMatchCandidates("https://gfn.test");
+        CHECK(mockCands.size() == 1 && mockCands[0] == "https://gfn.test");
+
+        // Auto sign-in skips discontinued ZAI/STR/KDD partners even when PCS recommends them,
+        // falling through to NVIDIA.
+        GfnEndpoints device;
+        const auto file = dir + "/auto_skip_discontinued.json";
+        bool usedNvidiaIdp = false;
+        net::setTestTransport([&](const net::Request& req) {
+            net::Response r;
+            r.status = 200;
+            if (req.url == device.providersUrl) {
+                r.body = R"({"gfnServiceInfo":{"clientCountryCode":"SA","defaultProvider":"ZAI","loginPreferredProviders":["Zain","StarHub","KDDI"],"gfnServiceEndpoints":[
+                    {"loginProviderCode":"ZAI","loginProvider":"Zain","loginProviderDisplayName":"Zain","idpId":"zai-dead","streamingServiceUrl":"https://prod.zai.geforcenow.nvidiagrid.net/"},
+                    {"loginProviderCode":"STR","loginProvider":"StarHub","loginProviderDisplayName":"StarHub","idpId":"str-dead","streamingServiceUrl":"https://prod.str.geforcenow.nvidiagrid.net/"},
+                    {"loginProviderCode":"KDD","loginProvider":"KDDI","loginProviderDisplayName":"au","idpId":"kdd-dead","streamingServiceUrl":"https://prod.kdd.geforcenow.nvidiagrid.net/"},
+                    {"loginProviderCode":"NVIDIA","loginProvider":"NVIDIA","loginProviderDisplayName":"NVIDIA","idpId":"nv-live","streamingServiceUrl":"https://prod.cloudmatchbeta.nvidiagrid.net/"}
+                ]}})";
+            } else if (req.url == device.deviceUrl) {
+                usedNvidiaIdp = req.body.find("idp_id=nv-live") != std::string::npos;
+                r.body = R"({"user_code":"AUTO-1111","device_code":"auto-dev","verification_uri_complete":"https://example.test/auto","interval":1,"expires_in":30})";
+            } else if (req.url == device.tokenUrl) {
+                r.body = R"({"access_token":"auto-at","id_token":"auto-id","expires_in":3600})";
+            } else if (req.url == device.userInfoUrl) {
+                r.body = R"({"sub":"auto-player"})";
+            } else {
+                r.status = 404;
+            }
+            return r;
+        });
+        std::string error;
+        GfnAuthManager am(file, device);
+        CHECK(am.signIn([](const std::string&, const std::string&) {}, error, nullptr, true, ""));
+        CHECK(usedNvidiaIdp);
+        CHECK(am.profile().streamingBaseUrl == "https://prod.cloudmatchbeta.nvidiagrid.net");
+        CHECK(am.profile().providerName == "NVIDIA");
+
+        // A saved profile stuck on a discontinued partner host does not match Auto,
+        // and setStreamingBaseUrl() persists the recovered host.
+        am.setStreamingBaseUrl("https://prod.zai.geforcenow.nvidiagrid.net");
+        CHECK(!am.profileMatchesProvider(""));
+        CHECK(!am.profileMatchesProvider("AUTO"));
+        am.setStreamingBaseUrl("https://latam-west.dig.geforcenow.nvidiagrid.net/");
+        GfnAuthManager reloaded(file, device);
+        CHECK(reloaded.profile().streamingBaseUrl == "https://latam-west.dig.geforcenow.nvidiagrid.net");
+
+        // Regression: a legacy ZAIN profile whose URL fell back to cloudmatchbeta must NEVER
+        // falsely match NVIDIA (otherwise switching provider to NVIDIA skips re-authentication!).
+        {
+            const auto zaiFile = dir + "/legacy_zai_provider.json";
+            net::setTestTransport([&](const net::Request& req) {
+                net::Response r;
+                r.status = 200;
+                if (req.url == device.providersUrl) {
+                    r.body = R"({"gfnServiceInfo":{"clientCountryCode":"SA","defaultProvider":"ZAI","loginPreferredProviders":["Zain"],"gfnServiceEndpoints":[
+                        {"loginProviderCode":"ZAI","loginProvider":"Zain","loginProviderDisplayName":"Zain","idpId":"zai-dead","streamingServiceUrl":"https://prod.zai.geforcenow.nvidiagrid.net/"}
+                    ]}})";
+                } else if (req.url == device.deviceUrl) {
+                    r.body = R"({"user_code":"ZAI-1","device_code":"zai-dev","verification_uri_complete":"https://example.test/zai","interval":1,"expires_in":30})";
+                } else if (req.url == device.tokenUrl) {
+                    r.body = R"({"access_token":"zai-at","id_token":"zai-id","expires_in":3600})";
+                } else if (req.url == device.userInfoUrl) {
+                    r.body = R"({"sub":"zai-player"})";
+                } else {
+                    r.status = 404;
+                }
+                return r;
+            });
+            GfnAuthManager zaiAm(zaiFile, device);
+            CHECK(zaiAm.signIn([](const std::string&, const std::string&) {}, error, nullptr, true, "ZAI"));
+            CHECK(zaiAm.profile().providerName == "ZAIN");
+            CHECK(!zaiAm.profileMatchesProvider(""));
+            CHECK(!zaiAm.profileMatchesProvider("AUTO"));
+            CHECK(!zaiAm.profileMatchesProvider("NVIDIA"));
+            // Even if streamingBaseUrl were manually pointed at cloudmatchbeta, providerName "ZAIN" still rejects NVIDIA
+            zaiAm.setStreamingBaseUrl("https://prod.cloudmatchbeta.nvidiagrid.net");
+            CHECK(!zaiAm.profileMatchesProvider("NVIDIA"));
+            CHECK(!zaiAm.profileMatchesProvider("AUTO"));
+        }
+    }
+
     // 1. signInWithCode (PKCE token exchange + entitlements) + sealed storage + load roundtrip
     {
         const std::string store = dir + "/gfn_code.json";

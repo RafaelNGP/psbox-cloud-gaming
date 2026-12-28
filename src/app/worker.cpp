@@ -105,6 +105,7 @@ std::string playGfn(auth::GfnAuthManager& gfnAm, const ui::GameTile& game, bool&
 void publishCurrentCatalog();
 
 std::string g_gfnStoreArg;
+GfnProviderRollback g_gfnProviderRollback;
 std::atomic<bool> g_gfnLinkCancel{false};
 
 namespace {
@@ -208,7 +209,8 @@ void publishComposed(const app::Library* libPtr, const gfn::GfnCatalog* gfnPtr,
     CatalogComposer composer(libPtr, gfnPtr, xboxConn, snap.gfnConnected && !snap.gfnNeedsReauth);
     g_ui->setCatalogState(composer.rows(), composer.owned(), composer.purchasable(),
                           composer.ownedKnown(), composer.gamePassMember(),
-                          composer.gamePassSearchPool(), composer.librarySearchPool(),
+                          composer.gamePassSearchPool(),
+                          composer.librarySearchPool(/*includeGfn=*/!composer.hasGfn()),
                           loadingActive, loadingDone, loadingTotal);
     g_ui->setFreeTierSession(composer.hasXbox() ? libPtr->freeTierSessionSeconds() : 0);
 }
@@ -280,16 +282,22 @@ bool loadGfnCatalog(auth::GfnAuthManager& gfnAm, bool forceRefresh, bool silentO
                     bool waitForXbox = false) {
     // Keep the published catalog stable while the Xbox hydration thread and
     // UI read it. Only exchange the snapshot once the new catalog is ready.
-    std::shared_ptr<gfn::GfnCatalog> next;
+    // Avoid copying 6,500+ games upfront: keep existing snapshot as fallback
+    // and only allocate a lightweight target catalog for the fresh network load.
+    std::shared_ptr<gfn::GfnCatalog> existing;
     {
         std::lock_guard<std::mutex> lock(s_libraryMutex);
-        if (s_gfnCatalog) next = std::make_shared<gfn::GfnCatalog>(*s_gfnCatalog);
+        existing = s_gfnCatalog;
     }
-    if (!next) {
-        next = std::make_shared<gfn::GfnCatalog>();
-        next->setCachePath(gfnLibraryCachePath());
-        next->loadCache();
+    const bool existingWasShared = (existing != nullptr);
+    if (!existing) {
+        existing = std::make_shared<gfn::GfnCatalog>();
+        existing->setCachePath(gfnLibraryCachePath());
+        existing->loadCache();
     }
+    auto next = std::make_shared<gfn::GfnCatalog>();
+    next->copyMetadataFrom(*existing);
+    if (next->cachePath().empty()) next->setCachePath(gfnLibraryCachePath());
     auto finish = [&](const std::string& notice = {}) {
         publishCurrentCatalog();
         g_ui->setLoading(false, 0, 0);
@@ -307,7 +315,7 @@ bool loadGfnCatalog(auth::GfnAuthManager& gfnAm, bool forceRefresh, bool silentO
         finish(ui::tr(ui::Str::GfnAuthExpired));
         return false;
     }
-    updateGfnStatusFromAuth(gfnAm, true, false, next.get());
+    updateGfnStatusFromAuth(gfnAm, true, false, existing.get());
     next->setTier(gfnAm.profile().tier);
     std::string vpc = gfnAm.profile().vpcId;
     std::string gfnPriceMarket;
@@ -327,11 +335,17 @@ bool loadGfnCatalog(auth::GfnAuthManager& gfnAm, bool forceRefresh, bool silentO
         g_ui->setLoading(true, 0, 0);
         gfn::GfnClient client(gfnAm.endpoints(), gfnAm.profile());
         std::vector<std::string> regions;
-        if (client.resolveRegion(gfnAm.profile().streamingToken(), vpc, err, &regions) && !g_cancel) {
+        std::string resolvedBaseUrl;
+        if (client.resolveRegion(gfnAm.profile().streamingToken(), vpc, err, &regions, &resolvedBaseUrl) && !g_cancel) {
+            if (!resolvedBaseUrl.empty() && resolvedBaseUrl != gfnAm.profile().streamingBaseUrl &&
+                auth::isSameGfnPartnerHost(gfnAm.profile().streamingBaseUrl, resolvedBaseUrl)) {
+                gfnAm.setStreamingBaseUrl(resolvedBaseUrl);
+                client = gfn::GfnClient(gfnAm.endpoints(), gfnAm.profile());
+            }
             g_ui->setGfnRegions(regions);
             if (gfnAm.refreshMembership(vpc)) {
                 next->setTier(gfnAm.profile().tier);
-                updateGfnStatusFromAuth(gfnAm, true, false, next.get());
+                updateGfnStatusFromAuth(gfnAm, true, false, existing.get());
             }
             std::vector<std::string> linkedStores;
             std::vector<provider::GfnLinkedStoreInfo> linkedDetails;
@@ -340,7 +354,7 @@ bool loadGfnCatalog(auth::GfnAuthManager& gfnAm, bool forceRefresh, bool silentO
             if (client.fetchUserAccountStores(gfnAm.profile().alsToken(), linkedStores, storesErr,
                                               &syncedGames, &linkedDetails)) {
                 gfnAm.setLinkedStoreDetails(linkedDetails);
-                updateGfnStatusFromAuth(gfnAm, true, false, next.get());
+                updateGfnStatusFromAuth(gfnAm, true, false, existing.get());
                 XC_LOGI("gfn account: provider=%s linkedStores=%zu syncedGames=%d",
                         gfnAm.profile().providerName.empty() ? "UNKNOWN" : gfnAm.profile().providerName.c_str(),
                         linkedStores.size(), syncedGames);
@@ -350,25 +364,30 @@ bool loadGfnCatalog(auth::GfnAuthManager& gfnAm, bool forceRefresh, bool silentO
             fetched = next->load(client, gfnAm.profile().streamingToken(), vpc, ui::catalogLanguage(), err, &g_cancel);
         }
     }
+    std::shared_ptr<gfn::GfnCatalog> published = fetched ? next : existing;
     if (!fetched && !g_cancel) {
         XC_LOGW("gfn: catalog unavailable (%s)", err.c_str());
-        if (!next->loaded()) platform::notify(ui::trf(ui::Str::LibraryFailed, err));
+        if (!published->loaded()) platform::notify(ui::trf(ui::Str::LibraryFailed, err));
         else if (!silentOffline || forceRefresh) platform::notify(ui::tr(ui::Str::GfnOfflineCached));
     }
-    {
+    if (fetched || !existingWasShared) {
         std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
-        next->setStoreFilter(g_settings.gfnPreferredStore);
-        next->setFavorites(g_settings.favorites);
-        next->setPlaytime(g_settings.titlePlaytime);
+        published->setTier(gfnAm.profile().tier);
+        published->setStoreFilter(g_settings.gfnPreferredStore);
+        published->setFavorites(g_settings.favorites);
+        published->setPlaytime(g_settings.titlePlaytime);
         std::lock_guard<std::mutex> libraryLock(s_libraryMutex);
-        s_gfnCatalog = next;
+        s_gfnCatalog = published;
     }
-    updateGfnStatusFromAuth(gfnAm, true, false);
+    updateGfnStatusFromAuth(gfnAm, true, false, published.get());
+    // Release the unused 6,500+ game snapshot before publishCurrentCatalog() builds UI tiles.
+    if (fetched) existing.reset();
+    else next.reset();
     finish();
-    return next->loaded();
+    return published->loaded();
 }
 
-bool signInGfnInteractive(auth::GfnAuthManager& gfnAm) {
+bool signInGfnInteractive(auth::GfnAuthManager& gfnAm, bool forceInteractive = false) {
     const std::string previousUserId = gfnAm.profile().userId;
     const std::string previousProvider = gfnAm.profile().providerName;
     const std::string previousBaseUrl = gfnAm.profile().streamingBaseUrl;
@@ -383,7 +402,7 @@ bool signInGfnInteractive(auth::GfnAuthManager& gfnAm) {
     // instead of immediately kicking the user out to the interactive login screen,
     // unless the user switched to a different login provider.
     const bool hasStored = gfnAm.signedIn() || gfnAm.hasStoredAccount();
-    if (hasStored && gfnAm.profileMatchesProvider(preferredProvider)) {
+    if (!forceInteractive && hasStored && gfnAm.profileMatchesProvider(preferredProvider)) {
         std::string refreshErr;
         if (gfnAm.ensureFresh(refreshErr, /*forceRefresh=*/true)) {
             std::string entErr;
@@ -639,6 +658,16 @@ void setInitialLibrary(std::shared_ptr<Library> lib) {
 std::shared_ptr<Library> currentLibrary() {
     std::lock_guard<std::mutex> lock(s_libraryMutex);
     return s_library;
+}
+
+void setInitialGfnCatalog(std::shared_ptr<gfn::GfnCatalog> cat) {
+    std::lock_guard<std::mutex> lock(s_libraryMutex);
+    s_gfnCatalog = std::move(cat);
+}
+
+std::shared_ptr<gfn::GfnCatalog> currentGfnCatalog() {
+    std::lock_guard<std::mutex> lock(s_libraryMutex);
+    return s_gfnCatalog;
 }
 
 std::string g_xblAuth;
@@ -1307,6 +1336,7 @@ void worker() {
                     onboarded = g_settings.onboardingCompleted;
                 }
                 if (!hasXbox) setInitialLibrary(nullptr);
+                if (!hasGfn) setInitialGfnCatalog(nullptr);
                 if (g_autoplay.provider == provider::ProviderKind::GeForceNow &&
                     !g_autoplay.title.empty() && g_autoplay.title != "AUTOTEST" &&
                     g_autoplay.title != "UPDATE" && g_autoplay.title != "XHOME") {
@@ -1390,6 +1420,50 @@ void worker() {
             case kSignInGfn:
                 signInGfnInteractive(gfnAm);
                 break;
+            case kSwitchGfnProvider: {
+                std::string preferredProvider;
+                {
+                    std::lock_guard<std::mutex> lock(g_settingsMutex);
+                    preferredProvider = g_settings.gfnProvider;
+                }
+                GfnProviderRollback rollback;
+                {
+                    std::lock_guard<std::mutex> lock(g_argMutex);
+                    rollback = std::move(g_gfnProviderRollback);
+                    g_gfnProviderRollback = {};
+                }
+                if (gfnAm.signedIn() || gfnAm.hasStoredAccount()) {
+                    const bool alreadyOnTarget =
+                        !preferredProvider.empty() &&
+                        gfnAm.profileMatchesProvider(preferredProvider) &&
+                        !auth::isDiscontinuedGfnPartnerHost(gfnAm.profile().streamingBaseUrl) &&
+                        !auth::isDiscontinuedGfnPartnerCode(gfnAm.profile().providerName);
+                    if (alreadyOnTarget) {
+                        loadGfnCatalog(gfnAm, true, false);
+                    } else if (!signInGfnInteractive(gfnAm, /*forceInteractive=*/true)) {
+                        // Sign-in cancelled or failed while previous GFN account is still active:
+                        // restore previous provider/region/zones so Account Center & Server Region stay consistent.
+                        if (rollback.valid && (gfnAm.signedIn() || gfnAm.hasStoredAccount())) {
+                            std::string store;
+                            {
+                                std::lock_guard<std::mutex> lock(g_settingsMutex);
+                                g_settings.gfnProvider = rollback.provider;
+                                g_settings.gfnRegion = rollback.region;
+                                g_settings.save(settingsPath());
+                                g_settingsVersion.fetch_add(1);
+                                store = g_settings.gfnPreferredStore;
+                            }
+                            if (g_ui) {
+                                g_ui->setGfnRegions(rollback.regions);
+                                g_ui->setGfnSettings(rollback.region, store, rollback.provider);
+                            }
+                        }
+                    }
+                } else if (g_ui && g_ui->screen() == ui::Screen::Splash) {
+                    g_ui->showAccountCenter();
+                }
+                break;
+            }
             case kSignOutGfn:
                 signOutGfn(gfnAm);
                 if (!am.signedIn() && !am.hasStoredAccount() && !gfnAm.signedIn() && !gfnAm.hasStoredAccount()) {

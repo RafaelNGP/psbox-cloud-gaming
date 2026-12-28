@@ -180,6 +180,18 @@ void priceLoop() {
             lastSaveMs = platform::nowMs();
             if (!shown.empty()) g_ui->setPrices(shown);
         }
+        // Open GFN Details page whose cold description was stripped (e.g. on PS4 / search):
+        // hydrate instantaneously from the in-memory GfnCatalog without any network request.
+        if (std::string gfnId = g_ui->gfnDetailWanted(); !gfnId.empty()) {
+            if (auto gfnCat = currentGfnCatalog()) {
+                if (const auto* g = gfnCat->findGame(gfnId)) {
+                    if (!g->description.empty() || !g->heroUrl.empty() || !g->publisherName.empty()) {
+                        g_ui->setDetailInfo(gfnId, g->description, g->publisherName, g->genres,
+                                            g->heroUrl, {}, {}, {});
+                    }
+                }
+            }
+        }
         // The open page's description, for games that only have the light
         // catalog data (games to buy, search results).
         if (std::string rawId = market.empty() ? std::string() : g_ui->detailWanted(platform::nowMs());

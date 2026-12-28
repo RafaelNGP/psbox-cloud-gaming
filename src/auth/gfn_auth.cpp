@@ -417,9 +417,108 @@ void GfnAuthManager::clearPendingSubmission() {
     secureZero(pendingRefreshToken_);
 }
 
+bool isDiscontinuedGfnPartnerCode(std::string_view codeOrName) {
+    const std::string up = toUpperAscii(std::string(codeOrName));
+    return up == "ZAI" || up == "ZAIN" ||
+           up == "STR" || up == "STARHUB" ||
+           up == "KDD" || up == "KDDI" || up == "AU";
+}
+
+bool isDiscontinuedGfnPartnerHost(std::string_view urlOrHost) {
+    const std::string up = toUpperAscii(std::string(urlOrHost));
+    return up.find(".ZAI.GEFORCENOW.") != std::string::npos ||
+           up.find(".STR.GEFORCENOW.") != std::string::npos ||
+           up.find(".KDD.GEFORCENOW.") != std::string::npos;
+}
+
+bool isSameGfnPartnerHost(std::string_view urlOrHostA, std::string_view urlOrHostB) {
+    auto extractHostUpper = [](std::string_view raw) -> std::string {
+        std::string s(raw);
+        while (!s.empty() && s.back() == '/') s.pop_back();
+        if (s.empty()) return {};
+        net::Url parsed;
+        if (s.find("://") != std::string::npos && net::Url::parse(s, parsed) && !parsed.host.empty()) {
+            return toUpperAscii(parsed.host);
+        }
+        return toUpperAscii(s);
+    };
+    auto partnerKey = [](const std::string& hostUpper) -> std::string {
+        if (hostUpper.empty()) return {};
+        constexpr std::string_view kGlobalSuffix = "CLOUDMATCHBETA.NVIDIAGRID.NET";
+        if (hostUpper == kGlobalSuffix ||
+            (hostUpper.size() > kGlobalSuffix.size() &&
+             hostUpper[hostUpper.size() - kGlobalSuffix.size() - 1] == '.' &&
+             hostUpper.compare(hostUpper.size() - kGlobalSuffix.size(), kGlobalSuffix.size(), kGlobalSuffix) == 0)) {
+            return "NVIDIA";
+        }
+        constexpr std::string_view kPartnerSuffix = ".GEFORCENOW.NVIDIAGRID.NET";
+        if (hostUpper.size() > kPartnerSuffix.size() &&
+            hostUpper.compare(hostUpper.size() - kPartnerSuffix.size(), kPartnerSuffix.size(), kPartnerSuffix) == 0) {
+            const size_t prefixLen = hostUpper.size() - kPartnerSuffix.size();
+            const size_t dot = hostUpper.rfind('.', prefixLen - 1);
+            const size_t start = (dot == std::string::npos) ? 0 : (dot + 1);
+            return "PARTNER:" + hostUpper.substr(start, prefixLen - start);
+        }
+        return "HOST:" + hostUpper;
+    };
+    const std::string ha = extractHostUpper(urlOrHostA);
+    const std::string hb = extractHostUpper(urlOrHostB);
+    if (ha.empty() || hb.empty()) return false;
+    if (ha == hb) return true;
+    return partnerKey(ha) == partnerKey(hb);
+}
+
+std::vector<std::string> gfnCloudMatchCandidates(const std::string& primaryUrl,
+                                                 const std::string& globalFallback) {
+    auto trimSlash = [](std::string s) {
+        while (!s.empty() && s.back() == '/') s.pop_back();
+        return s;
+    };
+    std::vector<std::string> out;
+    auto pushUnique = [&](std::string url) {
+        url = trimSlash(std::move(url));
+        if (url.empty()) return;
+        for (const auto& existing : out) {
+            if (toUpperAscii(existing) == toUpperAscii(url)) return;
+        }
+        out.push_back(std::move(url));
+    };
+
+    const std::string primary = trimSlash(primaryUrl);
+    if (!primary.empty()) pushUnique(primary);
+
+    net::Url parsed;
+    if (!primary.empty() && net::Url::parse(primary, parsed) && parsed.scheme == "https") {
+        const std::string hostUpper = toUpperAscii(parsed.host);
+        if (hostUpper == "PROD.DIG.GEFORCENOW.NVIDIAGRID.NET" ||
+            hostUpper == "LATAM-WEST.DIG.GEFORCENOW.NVIDIAGRID.NET" ||
+            hostUpper == "LATAM-NORTH.DIG.GEFORCENOW.NVIDIAGRID.NET") {
+            // NVIDIA PCS advertises prod.DIG.geforcenow.nvidiagrid.net which has no A/CNAME record;
+            // Digevo's live CloudMatch endpoints are regional (Santiago & Bogota).
+            pushUnique("https://latam-west.dig.geforcenow.nvidiagrid.net");
+            pushUnique("https://latam-north.dig.geforcenow.nvidiagrid.net");
+        }
+        constexpr std::string_view kPartnerSuffix = ".GEFORCENOW.NVIDIAGRID.NET";
+        if (hostUpper.size() > kPartnerSuffix.size() &&
+            hostUpper.compare(hostUpper.size() - kPartnerSuffix.size(), kPartnerSuffix.size(), kPartnerSuffix) == 0) {
+            pushUnique(globalFallback);
+        }
+    } else if (out.empty()) {
+        pushUnique(globalFallback);
+    }
+    return out;
+}
+
 bool GfnAuthManager::profileMatchesProvider(const std::string& preferredProvider) const {
     const std::string want = toUpperAscii(preferredProvider);
-    if (want.empty() || want == "AUTO") return true;
+    if (want.empty() || want == "AUTO") {
+        // Never keep a discontinued Alliance Partner (Zain / StarHub / KDDI) when Auto is selected.
+        if (isDiscontinuedGfnPartnerHost(profile_.streamingBaseUrl) ||
+            isDiscontinuedGfnPartnerCode(profile_.providerName)) {
+            return false;
+        }
+        return true;
+    }
     const std::string cur = toUpperAscii(profile_.providerName);
     const std::string url = toUpperAscii(profile_.streamingBaseUrl);
     if (!cur.empty() && cur == want) return true;
@@ -442,9 +541,10 @@ bool GfnAuthManager::profileMatchesProvider(const std::string& preferredProvider
     };
     for (const auto& a : kAliases) {
         if (want == a.code || want == a.alt1 || (*a.alt2 && want == a.alt2)) {
-            if (!cur.empty() && (cur == a.code || cur == a.alt1 || (*a.alt2 && cur == a.alt2))) return true;
-            if (url.find(a.host) != std::string::npos) return true;
-            return false;
+            if (!cur.empty()) {
+                return cur == a.code || cur == a.alt1 || (*a.alt2 && cur == a.alt2);
+            }
+            return url.find(a.host) != std::string::npos;
         }
     }
     return false;
@@ -468,24 +568,33 @@ bool GfnAuthManager::signInDevice(const std::function<void(const std::string&, c
     }
     const auto& info = (*response)["gfnServiceInfo"];
     const std::string forced = toUpperAscii(preferredProvider);
+    const bool autoMode = forced.empty() || forced == "AUTO";
     std::vector<std::string> choices;
-    if (!forced.empty() && forced != "AUTO") {
+    if (!autoMode) {
         choices.push_back(forced);
     } else {
         if (info["clientCountryCode"].str() == "BR") choices.emplace_back("ABYA");
         for (const auto& choice : info["loginPreferredProviders"].items()) choices.push_back(toUpperAscii(choice.str()));
         choices.push_back(toUpperAscii(info["defaultProvider"].str("NVIDIA")));
+        choices.emplace_back("NVIDIA");
     }
     std::string idp, base, resolvedProviderName;
     for (const auto& choice : choices) {
         if (choice.empty()) continue;
         for (const auto& entry : info["gfnServiceEndpoints"].items()) {
-            if (choice != toUpperAscii(entry["loginProviderCode"].str()) &&
-                choice != toUpperAscii(entry["loginProvider"].str()) &&
-                choice != toUpperAscii(entry["loginProviderDisplayName"].str())) continue;
+            const std::string code = toUpperAscii(entry["loginProviderCode"].str());
+            const std::string prov = toUpperAscii(entry["loginProvider"].str());
+            const std::string disp = toUpperAscii(entry["loginProviderDisplayName"].str());
+            if (choice != code && choice != prov && choice != disp) continue;
             auto url = entry["streamingServiceUrl"].str();
             net::Url parsed;
             if (entry["idpId"].str().empty() || !net::Url::parse(url, parsed) || parsed.scheme != "https") continue;
+            if (autoMode && isDiscontinuedGfnPartnerHost(parsed.host) &&
+                (isDiscontinuedGfnPartnerCode(code) || isDiscontinuedGfnPartnerCode(prov) || isDiscontinuedGfnPartnerCode(disp))) {
+                XC_LOGW("gfn auth: skipping discontinued partner %s (%s) in Auto mode",
+                        code.empty() ? prov.c_str() : code.c_str(), parsed.host.c_str());
+                continue;
+            }
             while (!url.empty() && url.back() == '/') url.pop_back();
             idp = entry["idpId"].str();
             base = url;
@@ -1056,6 +1165,13 @@ bool GfnAuthManager::refreshMembership(const std::string& vpcId) {
         return save();
     }
     return true;
+}
+
+void GfnAuthManager::setStreamingBaseUrl(std::string baseUrl) {
+    while (!baseUrl.empty() && baseUrl.back() == '/') baseUrl.pop_back();
+    if (baseUrl.empty() || profile_.streamingBaseUrl == baseUrl) return;
+    profile_.streamingBaseUrl = std::move(baseUrl);
+    if (hasStoredAccount()) save();
 }
 
 void GfnAuthManager::setLinkedStores(std::vector<std::string> stores) {

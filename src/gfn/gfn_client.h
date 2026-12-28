@@ -59,7 +59,7 @@ std::string stripProductIdPrefix(const std::string& productId);
 bool isGfnProductId(const std::string& productId);
 bool matchesStoreFilter(const GfnGame& game, const std::string& storeFilter);
 ui::GameTile toGameTile(const GfnGame& game, const provider::GfnTierPolicy& tierPolicy,
-                        const std::string& storeFilter = {});
+                        const std::string& storeFilter = {}, bool stripColdDetails = false);
 
 struct GfnPriceResult {
     double list = 0.0;
@@ -123,7 +123,8 @@ public:
                       int pageSize = 200) const;
 
     bool resolveRegion(const std::string& token, std::string& region, std::string& err,
-                       std::vector<std::string>* streamingRegions = nullptr) const;
+                       std::vector<std::string>* streamingRegions = nullptr,
+                       std::string* resolvedBaseUrl = nullptr) const;
     bool fetchUserAccountStores(const std::string& accessToken,
                                 std::vector<std::string>& outStores,
                                 std::string& err,
@@ -190,6 +191,11 @@ public:
 
     void setFavorites(std::vector<std::string> favs) { favorites_ = std::move(favs); }
     void setPlaytime(const std::map<std::string, uint64_t>& playtime) { playtime_ = playtime; }
+    void setPs4ForTest(int ps4) { ps4Override_ = ps4; }
+    bool isPs4() const;
+
+    // Copies cache path, tier, store filter, recents, favorites and playtime without duplicating games_.
+    void copyMetadataFrom(const GfnCatalog& other);
 
     bool load(const GfnClient& client,
               const std::string& accessToken,
@@ -231,6 +237,7 @@ private:
     std::vector<std::string> favorites_;   // productIds (may include Xbox + GFN IDs)
     std::map<std::string, uint64_t> playtime_;
     bool loaded_ = false;
+    int ps4Override_ = -1;  // -1 = use platform::isPS4(), 0/1 = test override
 };
 
 }  // namespace xc::gfn

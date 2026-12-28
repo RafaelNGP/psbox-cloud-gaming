@@ -2098,8 +2098,36 @@ static void testMultiProviderM4Ui() {
         const auto provEv = app.handle(right);
         CHECK(provEv.action == ui::Action::SaveGfnSettings);
         CHECK(provEv.gfnProvider == "NVIDIA");
+        CHECK(!provEv.gfnProviderConfirmed);  // still editing; confirmed on Accept
         accept.nowMs = 358;
-        app.handle(accept);  // exits edit mode
+        const auto confirmProvEv = app.handle(accept);  // exits edit mode and confirms provider switch
+        CHECK(confirmProvEv.action == ui::Action::SaveGfnSettings);
+        CHECK(confirmProvEv.gfnProvider == "NVIDIA");
+        CHECK(confirmProvEv.gfnProviderConfirmed);
+        CHECK(confirmProvEv.gfnRegion.empty());
+
+        // Re-entering and exiting row 5 without changing provider must NOT re-trigger confirmation
+        accept.nowMs = 358;
+        CHECK(app.handle(accept).action == ui::Action::None);
+        accept.nowMs = 359;
+        CHECK(app.handle(accept).action == ui::Action::None);
+
+        // Pressing Back while editing row 5 CANCELS the edit and reverts to previous provider without switching
+        accept.nowMs = 359;
+        CHECK(app.handle(accept).action == ui::Action::None);  // enter edit mode (currently NVIDIA)
+        right.nowMs = 359;
+        const auto editPreviewEv = app.handle(right);
+        CHECK(editPreviewEv.action == ui::Action::SaveGfnSettings);
+        CHECK(editPreviewEv.gfnProvider == "ABYA");
+        CHECK(!editPreviewEv.gfnProviderConfirmed);
+        ui::NavInput cancelEdit;
+        cancelEdit.back = true;
+        cancelEdit.nowMs = 359;
+        const auto cancelEditEv = app.handle(cancelEdit);
+        CHECK(cancelEditEv.action == ui::Action::SaveGfnSettings);
+        CHECK(cancelEditEv.gfnProvider == "NVIDIA");
+        CHECK(!cancelEditEv.gfnProviderConfirmed);
+        CHECK(app.screen() == ui::Screen::AccountCenter);
 
         // Down to row 3 (GFN server region): Left/Right switches column until Accept enters edit mode
         down.nowMs = 360;
@@ -2129,18 +2157,83 @@ static void testMultiProviderM4Ui() {
         modalBack.nowMs = 395;
         app.handle(modalBack);  // closes modal
 
-        // Mouse click on Account Center row 5 (Provedor GFN) cycles immediately (NVIDIA -> ABYA).
+        // Mouse clicks on Account Center row 5 (Provedor GFN) cycle smoothly (NVIDIA -> ABYA -> DIG)
+        // without kicking the user out to QR on every click; exiting Account Center confirms the switch.
         app.render(canvas, 398);
         const auto clickProvEv = app.onMouseDown(1402.0f, 369.0f, 1);
         CHECK(clickProvEv.action == ui::Action::SaveGfnSettings);
         CHECK(clickProvEv.gfnProvider == "ABYA");
+        CHECK(!clickProvEv.gfnProviderConfirmed);
+        const auto clickProvEv2 = app.onMouseDown(1402.0f, 369.0f, 1);
+        CHECK(clickProvEv2.action == ui::Action::SaveGfnSettings);
+        CHECK(clickProvEv2.gfnProvider == "DIG");
+        CHECK(!clickProvEv2.gfnProviderConfirmed);
 
-        // Back returns cleanly to Settings (since Account Center was opened from Settings)
+        // Back returns cleanly to Settings and emits the confirmed provider switch once
         ui::NavInput back;
         back.back = true;
         back.nowMs = 420;
-        app.handle(back);
+        const auto backEv = app.handle(back);
         CHECK(app.screen() == ui::Screen::Settings);
+        CHECK(backEv.action == ui::Action::SaveGfnSettings);
+        CHECK(backEv.gfnProvider == "DIG");
+        CHECK(backEv.gfnPreviousProvider == "NVIDIA");
+        CHECK(backEv.gfnProviderConfirmed);
+        CHECK(backEv.gfnRegion.empty());
+
+        // Regression: deduplicated GFN search pool in setCatalogState still supports Library-tab GFN search,
+        // gfnDetailWanted() requests cold description once when stripped, and Canvas::takePixels() moves without copy.
+        {
+            ui::Canvas scratch(16, 8, ui::rgba(10, 20, 30, 255));
+            const uint32_t* origPtr = scratch.data();
+            auto movedPx = scratch.takePixels();
+            CHECK(movedPx.size() == 128);
+            CHECK(movedPx.data() == origPtr);
+            CHECK(scratch.bufferWidth() == 0 && scratch.bufferHeight() == 0);
+
+            ui::AppUi gfnSearchApp(fonts, images);
+            ui::AccountUiStatus st;
+            st.xboxConnected = true;
+            st.gfnConnected = true;
+            gfnSearchApp.setAccountStatus(st);
+            ui::GameTile gfnTile;
+            gfnTile.provider = provider::ProviderKind::GeForceNow;
+            gfnTile.productId = "gfn:9991";
+            gfnTile.titleId = "999100";
+            gfnTile.name = "Cyberpunk Cloud Test";
+            gfnTile.categories = {"ROLE_PLAYING"};
+            gfnTile.playable = true;
+            gfnTile.purchasable = true;
+            ui::GameTile xbTile;
+            xbTile.provider = provider::ProviderKind::XboxCloud;
+            xbTile.productId = "9NBLGGH4XBOX";
+            xbTile.titleId = "XBOX1";
+            xbTile.name = "Halo Test";
+            xbTile.categories = {"Shooter"};
+            xbTile.playable = true;
+            gfnSearchApp.setCatalogState({}, {}, {gfnTile}, true, true, {xbTile, gfnTile}, {xbTile, gfnTile});
+            gfnSearchApp.showHome();
+            // Switch to GeForce NOW master tab + Library sub-tab and search
+            ui::NavInput r2;
+            r2.r2 = true;
+            r2.nowMs = 500;
+            gfnSearchApp.handle(r2);
+            gfnSearchApp.setSearchTab(ui::Tab::Library);
+            gfnSearchApp.setSearchQuery("Cyberpunk");
+            const auto gfnHits = gfnSearchApp.searchResults(10);
+            CHECK(gfnHits.size() == 1 && gfnHits[0].first == "Cyberpunk Cloud Test");
+
+            // Opening a GFN Details page with stripped cold description triggers gfnDetailWanted() once
+            gfnSearchApp.showDetails(gfnTile);
+            CHECK(gfnSearchApp.gfnDetailWanted() == "gfn:9991");
+            CHECK(gfnSearchApp.gfnDetailWanted().empty());
+            // Reopening the same GFN title after a catalog refresh still re-hydrates when description is missing
+            gfnSearchApp.setCatalogState({}, {}, {gfnTile}, true, true, {xbTile, gfnTile}, {xbTile});
+            gfnSearchApp.showDetails(gfnTile);
+            CHECK(gfnSearchApp.gfnDetailWanted() == "gfn:9991");
+            gfnSearchApp.setDetailInfo("gfn:9991", "Hydrated GFN description", "CDPR", {"RPG"}, "", "", "", {});
+            CHECK(gfnSearchApp.gfnDetailWanted().empty());
+        }
     }
 
     // 3a2. Regression: GFN Sign-In "Open in browser" mouse click must not self-deadlock on mutex_

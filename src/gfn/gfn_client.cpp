@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <set>
@@ -26,6 +27,9 @@ constexpr int kMaxCatalogPages = 50;
 constexpr size_t kMaxRecentEntries = 50;
 constexpr size_t kMaxPopularRowItems = 60;
 constexpr size_t kMaxGenreRows = 16;
+constexpr size_t kMaxGenreRowItems = 120;
+constexpr size_t kPs4MaxGenreRows = 10;
+constexpr size_t kPs4MaxRowItems = 60;
 constexpr uint16_t kAlsLoopbackPorts[] = {2259, 6460, 7119, 8870, 9096};
 
 constexpr const char* kGfnCatalogGraphqlQuery =
@@ -326,6 +330,10 @@ GfnGame parseGameItem(const json::Value& item) {
     if (g.heroUrl.empty()) {
         g.heroUrl = !g.tvBannerUrl.empty() ? g.tvBannerUrl : g.keyArtUrl;
     }
+    if (platform::isPS4()) {
+        std::string().swap(g.keyArtUrl);
+        std::string().swap(g.tvBannerUrl);
+    }
 
     const auto& gfnObj = item["gfn"];
     g.playType = toUpperAscii(gfnObj["playType"].str(item["playType"].str()));
@@ -351,8 +359,8 @@ GfnGame parseGameItem(const json::Value& item) {
         for (const auto& ctrl : varVal["supportedControls"].items()) {
             const std::string c = ctrl.str();
             if (!c.empty()) {
-                v.supportedControls.push_back(c);
                 if (controlIndicatesMkb(c)) g.mouseKeyboard = true;
+                if (!platform::isPS4()) v.supportedControls.push_back(c);
             }
         }
         v.freeToPlay = freePaymentModel(varVal["paymentModels"]);
@@ -382,51 +390,72 @@ GfnGame parseGameItem(const json::Value& item) {
     return g;
 }
 
-json::Value serializeGame(const GfnGame& g) {
-    json::Value obj = json::Value::object();
-    obj.set("cmsId", g.cmsId);
-    obj.set("appId", g.appId);
-    obj.set("title", g.title);
-    obj.set("sortName", g.sortName);
-    obj.set("publisherName", g.publisherName);
-    obj.set("description", g.description);
-
-    json::Value genres = json::Value::array();
-    for (const auto& genre : g.genres) genres.push(genre);
-    obj.set("genres", std::move(genres));
-
-    obj.set("boxArtUrl", g.boxArtUrl);
-    obj.set("heroUrl", g.heroUrl);
-    obj.set("keyArtUrl", g.keyArtUrl);
-    obj.set("tvBannerUrl", g.tvBannerUrl);
-    obj.set("storePlatform", g.storePlatform);
-    obj.set("playType", g.playType);
-    obj.set("catalogType", g.catalogType);
-    obj.set("freeToPlay", g.freeToPlay);
-    obj.set("owned", g.owned);
-    obj.set("selected", g.selected);
-    obj.set("mouseKeyboard", g.mouseKeyboard);
-
-    json::Value variants = json::Value::array();
-    for (const auto& v : g.variants) {
-        json::Value vo = json::Value::object();
-        vo.set("appId", v.appId);
-        vo.set("appStore", v.appStore);
-        vo.set("storeUrl", v.storeUrl);
-        vo.set("osType", v.osType);
-        vo.set("owned", v.owned);
-        vo.set("freeToPlay", v.freeToPlay);
-        vo.set("selected", v.selected);
-        json::Value ctrls = json::Value::array();
-        for (const auto& c : v.supportedControls) ctrls.push(c);
-        vo.set("supportedControls", std::move(ctrls));
-        variants.push(std::move(vo));
-    }
-    obj.set("variants", std::move(variants));
-    return obj;
+void appendJsonStr(std::string& out, std::string_view s) {
+    out.push_back('"');
+    json::appendEscaped(out, s);
+    out.push_back('"');
 }
 
-GfnGame deserializeGame(const json::Value& obj) {
+void appendJsonKey(std::string& out, bool& first, std::string_view key) {
+    if (!first) out.push_back(',');
+    first = false;
+    appendJsonStr(out, key);
+    out.push_back(':');
+}
+
+void skipJsonWs(std::string_view sv, size_t& pos) {
+    while (pos < sv.size() && (sv[pos] == ' ' || sv[pos] == '\t' || sv[pos] == '\r' || sv[pos] == '\n')) ++pos;
+}
+
+bool skipJsonString(std::string_view sv, size_t& pos) {
+    if (pos >= sv.size() || sv[pos] != '"') return false;
+    ++pos;
+    while (pos < sv.size()) {
+        char c = sv[pos++];
+        if (c == '\\') {
+            if (pos >= sv.size()) return false;
+            ++pos;
+        } else if (c == '"') {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool skipJsonValue(std::string_view sv, size_t& pos) {
+    skipJsonWs(sv, pos);
+    if (pos >= sv.size()) return false;
+    char c = sv[pos];
+    if (c == '"') return skipJsonString(sv, pos);
+    if (c == '{' || c == '[') {
+        int depth = 0;
+        while (pos < sv.size()) {
+            char cur = sv[pos];
+            if (cur == '"') {
+                if (!skipJsonString(sv, pos)) return false;
+                continue;
+            }
+            if (cur == '{' || cur == '[') ++depth;
+            else if (cur == '}' || cur == ']') {
+                if (--depth == 0) {
+                    ++pos;
+                    return true;
+                }
+            }
+            ++pos;
+        }
+        return false;
+    }
+    size_t start = pos;
+    while (pos < sv.size()) {
+        char cur = sv[pos];
+        if (cur == ',' || cur == '}' || cur == ']' || cur == ' ' || cur == '\t' || cur == '\r' || cur == '\n') break;
+        ++pos;
+    }
+    return pos > start;
+}
+
+GfnGame deserializeGame(const json::Value& obj, bool compactPs4 = false) {
     GfnGame g;
     g.cmsId = obj["cmsId"].str();
     g.appId = obj["appId"].str();
@@ -439,8 +468,19 @@ GfnGame deserializeGame(const json::Value& obj) {
     }
     g.boxArtUrl = obj["boxArtUrl"].str();
     g.heroUrl = obj["heroUrl"].str();
-    g.keyArtUrl = obj["keyArtUrl"].str();
-    g.tvBannerUrl = obj["tvBannerUrl"].str();
+    if (!compactPs4) {
+        g.keyArtUrl = obj["keyArtUrl"].str();
+        g.tvBannerUrl = obj["tvBannerUrl"].str();
+    } else {
+        if (g.boxArtUrl.empty()) {
+            std::string ka = obj["keyArtUrl"].str();
+            g.boxArtUrl = !ka.empty() ? std::move(ka) : obj["tvBannerUrl"].str();
+        }
+        if (g.heroUrl.empty()) {
+            std::string tv = obj["tvBannerUrl"].str();
+            g.heroUrl = !tv.empty() ? std::move(tv) : obj["keyArtUrl"].str();
+        }
+    }
     g.storePlatform = obj["storePlatform"].str();
     g.playType = obj["playType"].str();
     g.catalogType = obj["catalogType"].str();
@@ -460,12 +500,90 @@ GfnGame deserializeGame(const json::Value& obj) {
         v.freeToPlay = vo["freeToPlay"].asBool(false);
         v.selected = vo["selected"].asBool(false);
         for (const auto& c : vo["supportedControls"].items()) {
-            if (!c.str().empty()) v.supportedControls.push_back(c.str());
+            const std::string cs = c.str();
+            if (!cs.empty()) {
+                if (controlIndicatesMkb(cs)) g.mouseKeyboard = true;
+                if (!compactPs4) v.supportedControls.push_back(cs);
+            }
         }
         g.variants.push_back(std::move(v));
     }
     if (g.appId.empty()) g.appId = g.cmsId;
     return g;
+}
+
+// Scans top-level `"games": [ {...}, ... ]`, parsing one game object at a time so
+// loading a 6,500+ game cache on PS4 never materializes an 80-120 MB json::Value DOM.
+// Replaces the array interior with spaces so the subsequent small top-level json::parse
+// only parses metadata (version, tier, storeFilter, recent).
+bool extractGfnGamesIncrementally(std::string& text, std::vector<GfnGame>& out, bool compactPs4) {
+    std::string_view sv(text);
+    size_t pos = 0;
+    skipJsonWs(sv, pos);
+    if (pos >= sv.size() || sv[pos] != '{') return false;
+    ++pos;
+    for (;;) {
+        skipJsonWs(sv, pos);
+        if (pos >= sv.size() || sv[pos] == '}') return false;
+        if (sv[pos] != '"') return false;
+        const size_t kStart = pos;
+        if (!skipJsonString(sv, pos)) return false;
+        const size_t kEnd = pos;
+        skipJsonWs(sv, pos);
+        if (pos >= sv.size() || sv[pos] != ':') return false;
+        ++pos;
+        skipJsonWs(sv, pos);
+        bool isGames = (kEnd - kStart == 7 && sv.compare(kStart, 7, "\"games\"") == 0);
+        if (!isGames && sv.substr(kStart, kEnd - kStart).find('\\') != std::string_view::npos) {
+            auto kv = json::parse(sv.substr(kStart, kEnd - kStart));
+            isGames = kv && kv->isString() && kv->str() == "games";
+        }
+        if (!isGames) {
+            if (!skipJsonValue(sv, pos)) return false;
+            skipJsonWs(sv, pos);
+            if (pos < sv.size() && sv[pos] == ',') {
+                ++pos;
+                continue;
+            }
+            return false;
+        }
+        if (pos >= sv.size() || sv[pos] != '[') return false;
+        const size_t bodyStart = pos + 1;
+        ++pos;
+        std::set<std::string> seenCms;
+        for (;;) {
+            skipJsonWs(sv, pos);
+            if (pos >= sv.size()) return false;
+            if (sv[pos] == ']') {
+                const size_t bodyEnd = pos;
+                std::fill(text.begin() + static_cast<std::ptrdiff_t>(bodyStart),
+                          text.begin() + static_cast<std::ptrdiff_t>(bodyEnd), ' ');
+                return true;
+            }
+            const size_t vStart = pos;
+            if (!skipJsonValue(sv, pos)) return false;
+            const size_t vEnd = pos;
+            if (auto item = json::parse(sv.substr(vStart, vEnd - vStart)); item && item->isObject()) {
+                GfnGame g = deserializeGame(*item, compactPs4);
+                if (!g.cmsId.empty() && !g.title.empty() && seenCms.insert(g.cmsId).second) {
+                    out.push_back(std::move(g));
+                }
+            }
+            skipJsonWs(sv, pos);
+            if (pos >= sv.size()) return false;
+            if (sv[pos] == ',') {
+                ++pos;
+                continue;
+            }
+            if (sv[pos] == ']') {
+                const size_t bodyEnd = pos;
+                std::fill(text.begin() + static_cast<std::ptrdiff_t>(bodyStart),
+                          text.begin() + static_cast<std::ptrdiff_t>(bodyEnd), ' ');
+                return true;
+            }
+            return false;
+        }
+    }
 }
 
 std::string sortKeyOf(const GfnGame& g) {
@@ -507,14 +625,14 @@ bool matchesStoreFilter(const GfnGame& game, const std::string& storeFilter) {
 }
 
 ui::GameTile toGameTile(const GfnGame& game, const provider::GfnTierPolicy& tierPolicy,
-                        const std::string& storeFilter) {
+                        const std::string& storeFilter, bool stripColdDetails) {
     ui::GameTile t;
     t.productId = canonicalProductId(game.cmsId);
     t.provider = provider::ProviderKind::GeForceNow;
     t.providerGameId = game.cmsId;
     t.name = game.title;
     t.publisher = game.publisherName;
-    t.description = game.description;
+    if (!stripColdDetails) t.description = game.description;
     t.categories = game.genres;
 
     const GfnVariant* v = selectVariant(game, storeFilter);
@@ -557,7 +675,7 @@ ui::GameTile toGameTile(const GfnGame& game, const provider::GfnTierPolicy& tier
     // keep `purchasable` true when neither F2P nor synced-owned in GFN.
     t.playable = !t.titleId.empty();
     t.purchasable = !t.freeToPlay && !effectiveOwned;
-    t.detailed = !t.description.empty();
+    t.detailed = !stripColdDetails && !t.description.empty();
     t.sessionLimitSeconds = tierPolicy.maxSessionSeconds;
 
     // Populate unique multi-store launch variants for Details store selector
@@ -1593,42 +1711,70 @@ bool GfnClient::parseLibraryPanelIds(const std::string& responseBody,
 }
 
 bool GfnClient::resolveRegion(const std::string& accessToken, std::string& region, std::string& err,
-                              std::vector<std::string>* streamingRegions) const {
+                              std::vector<std::string>* streamingRegions,
+                              std::string* resolvedBaseUrl) const {
     if (streamingRegions) streamingRegions->clear();
+    if (resolvedBaseUrl) resolvedBaseUrl->clear();
     if ((region.empty() || streamingRegions) && !accessToken.empty()) {
-        net::Request info;
-        info.url = endpoints_.cloudMatchBase;
-        while (!info.url.empty() && info.url.back() == '/') info.url.pop_back();
-        info.url += "/v2/serverInfo";
-        info.headers.emplace_back("Accept", "application/json");
-        authorizeCatalogRequest(info, endpoints_, accessToken, deviceId_);
-        const auto response = net::perform(info);
-        auto data = json::parse(response.body);
-        if (response.ok() && data && (*data)["requestStatus"]["statusCode"].asInt(1) == 1) {
-            if (region.empty()) region = (*data)["requestStatus"]["serverId"].str();
-            // The catalog uses a VPC ID. CloudMatch advertises separate,
-            // human-readable allocation regions for the current partner.
-            if (streamingRegions) {
-                for (const auto& field : (*data)["metaData"].items()) {
-                    if (field["key"].str() != "gfn-regions") continue;
-                    const auto list = field["value"].str();
-                    size_t start = 0;
-                    while (start < list.size() && streamingRegions->size() < 128) {
-                        const auto end = list.find(',', start);
-                        auto name = list.substr(start, end - start);
-                        name.erase(0, name.find_first_not_of(" "));
-                        name.erase(name.find_last_not_of(" ") + 1);
-                        if (!name.empty() && name.size() <= 64 && name.find_first_of("\r\n") == std::string::npos)
-                            streamingRegions->push_back(name);
-                        if (end == std::string::npos) break;
-                        start = end + 1;
+        const auto candidates = auth::gfnCloudMatchCandidates(endpoints_.cloudMatchBase);
+        std::string firstError;
+        for (size_t idx = 0; idx < candidates.size(); ++idx) {
+            const std::string& cand = candidates[idx];
+            net::Request info;
+            info.url = cand + "/v2/serverInfo";
+            info.headers.emplace_back("Accept", "application/json");
+            authorizeCatalogRequest(info, endpoints_, accessToken, deviceId_);
+            const auto response = net::perform(info);
+            auto data = json::parse(response.body);
+            if (response.ok() && data && (*data)["requestStatus"]["statusCode"].asInt(1) == 1) {
+                if (region.empty()) region = (*data)["requestStatus"]["serverId"].str();
+                // The catalog uses a VPC ID. CloudMatch advertises separate,
+                // human-readable allocation regions for the current partner.
+                if (streamingRegions) {
+                    std::string localRegion;
+                    for (const auto& field : (*data)["metaData"].items()) {
+                        const std::string key = field["key"].str();
+                        if (key == "local-region" && localRegion.empty()) {
+                            localRegion = field["value"].str();
+                            continue;
+                        }
+                        if (key != "gfn-regions") continue;
+                        const auto list = field["value"].str();
+                        size_t start = 0;
+                        while (start < list.size() && streamingRegions->size() < 128) {
+                            const auto end = list.find(',', start);
+                            auto name = list.substr(start, end - start);
+                            const auto firstNonSpace = name.find_first_not_of(' ');
+                            if (firstNonSpace == std::string::npos) {
+                                name.clear();
+                            } else {
+                                name.erase(0, firstNonSpace);
+                                name.erase(name.find_last_not_of(' ') + 1);
+                            }
+                            if (!name.empty() && name.size() <= 64 && name.find_first_of("\r\n") == std::string::npos)
+                                streamingRegions->push_back(name);
+                            if (end == std::string::npos) break;
+                            start = end + 1;
+                        }
                     }
-                    break;
+                    if (streamingRegions->empty() && !localRegion.empty() && localRegion.size() <= 64 &&
+                        localRegion.find_first_of("\r\n") == std::string::npos) {
+                        streamingRegions->push_back(std::move(localRegion));
+                    }
                 }
+                if (resolvedBaseUrl) *resolvedBaseUrl = cand;
+                if (idx > 0) {
+                    XC_LOGW("gfn: regional server %s failed (%s); recovered via %s",
+                            candidates.front().c_str(), firstError.c_str(), cand.c_str());
+                }
+                break;
             }
+            if (firstError.empty()) firstError = describeHttpError(response);
+            // Retry alternate regional/global endpoints only on transport/DNS errors or 5xx.
+            if (response.status != 0 && response.status < 500) break;
         }
         if (region.empty()) {
-            err = "GFN regional server unavailable: " + describeHttpError(response);
+            err = "GFN regional server unavailable: " + firstError;
             return false;
         }
     }
@@ -1657,6 +1803,10 @@ bool GfnClient::fetchCatalog(const std::string& accessToken,
         return false;
     }
     if (pageSize <= 0) pageSize = 200;
+    if (platform::isPS4() && pageSize > 100) pageSize = 100;
+    // Scale page cap with pageSize so PS4's 100-item pages (and smaller test pages)
+    // can load 6,500+ GFN titles without prematurely hitting the 50-page cap (50*100 = 5,000).
+    const int maxPages = std::max(kMaxCatalogPages, std::min(250, (12000 + pageSize - 1) / pageSize));
 
     if (cancel && cancel->load()) { err = "GFN catalog fetch cancelled"; return false; }
     std::string region = vpcId;
@@ -1678,7 +1828,7 @@ bool GfnClient::fetchCatalog(const std::string& accessToken,
         std::set<std::string> seenCmsIds;
         bool endpointOk = false;
 
-        for (int page = 0; page < kMaxCatalogPages; ++page) {
+        for (int page = 0; page < maxPages; ++page) {
             if (cancel && cancel->load()) {
                 err = "GFN catalog fetch cancelled";
                 return false;
@@ -1784,7 +1934,7 @@ bool GfnClient::fetchCatalog(const std::string& accessToken,
         // 1. Official my_library filtered query ($filters: AppFilterFields!).
         std::string myCursor;
         std::set<std::string> seenMyCursors;
-        for (int page = 0; page < kMaxCatalogPages; ++page) {
+        for (int page = 0; page < maxPages; ++page) {
             if (cancel && cancel->load()) break;
 
             json::Value statusFilter = json::Value::object();
@@ -1974,10 +2124,30 @@ void GfnCatalog::clear() {
     loaded_ = false;
 }
 
+bool GfnCatalog::isPs4() const {
+    return (ps4Override_ >= 0) ? (ps4Override_ != 0) : platform::isPS4();
+}
+
+void GfnCatalog::copyMetadataFrom(const GfnCatalog& other) {
+    cachePath_ = other.cachePath_;
+    tierPolicy_ = other.tierPolicy_;
+    tierSetExplicitly_ = other.tierSetExplicitly_;
+    storeFilter_ = other.storeFilter_;
+    storeFilterSetExplicitly_ = other.storeFilterSetExplicitly_;
+    recent_ = other.recent_;
+    favorites_ = other.favorites_;
+    playtime_ = other.playtime_;
+    ps4Override_ = other.ps4Override_;
+}
+
 bool GfnCatalog::loadCache() {
     if (cachePath_.empty()) return false;
     std::string text;
     if (!fs::readFile(cachePath_, text)) return false;
+
+    const bool compactPs4 = isPs4();
+    std::vector<GfnGame> loadedGames;
+    const bool usedStreamed = extractGfnGamesIncrementally(text, loadedGames, compactPs4);
 
     auto j = json::parse(text);
     std::string().swap(text);
@@ -1995,13 +2165,14 @@ bool GfnCatalog::loadCache() {
         storeFilter_ = canonicalStoreToken((*j)["storeFilter"].str());
     }
 
-    std::vector<GfnGame> loadedGames;
-    std::set<std::string> seenCms;
-    for (const auto& item : (*j)["games"].items()) {
-        if (!item.isObject()) continue;
-        GfnGame g = deserializeGame(item);
-        if (!g.cmsId.empty() && !g.title.empty() && seenCms.insert(g.cmsId).second) {
-            loadedGames.push_back(std::move(g));
+    if (!usedStreamed) {
+        std::set<std::string> seenCms;
+        for (const auto& item : (*j)["games"].items()) {
+            if (!item.isObject()) continue;
+            GfnGame g = deserializeGame(item, compactPs4);
+            if (!g.cmsId.empty() && !g.title.empty() && seenCms.insert(g.cmsId).second) {
+                loadedGames.push_back(std::move(g));
+            }
         }
     }
 
@@ -2012,6 +2183,7 @@ bool GfnCatalog::loadCache() {
             loadedRecent.push_back(std::move(pid));
         }
     }
+    j.reset();
 
     games_ = std::move(loadedGames);
     recent_ = std::move(loadedRecent);
@@ -2022,23 +2194,115 @@ bool GfnCatalog::loadCache() {
 
 bool GfnCatalog::saveCache() const {
     if (cachePath_.empty()) return false;
-
-    json::Value root = json::Value::object();
-    root.set("version", kGfnCacheVersion);
-    root.set("tier", static_cast<int>(tierPolicy_.tier));
-    root.set("maxSessionSeconds", tierPolicy_.maxSessionSeconds);
-    root.set("storeFilter", storeFilter_);
-
-    json::Value recentArr = json::Value::array();
-    for (const auto& r : recent_) recentArr.push(r);
-    root.set("recent", std::move(recentArr));
-
-    json::Value gamesArr = json::Value::array();
-    for (const auto& g : games_) gamesArr.push(serializeGame(g));
-    root.set("games", std::move(gamesArr));
-
     fs::makeDirsForFile(cachePath_);
-    if (!fs::writeFileAtomic(cachePath_, root.dump())) {
+
+    // Stream-serialize via a small chunked buffer directly to a temp file and
+    // rename atomically so saving 6,500+ games never allocates a 100 MB DOM + string in RAM.
+    const std::string tmp = cachePath_ + ".tmp";
+    FILE* f = std::fopen(tmp.c_str(), "wb");
+    if (!f) {
+        XC_LOGW("gfn catalog: failed to open temp cache %s", tmp.c_str());
+        return false;
+    }
+
+    std::string out;
+    out.reserve(32768);
+    bool writeOk = true;
+    auto flush = [&](bool force) {
+        if (!force && out.size() < 16384) return;
+        if (!out.empty()) {
+            if (writeOk && std::fwrite(out.data(), 1, out.size(), f) != out.size()) writeOk = false;
+            out.clear();
+        }
+    };
+    auto emitStrArray = [&](const std::vector<std::string>& items) {
+        out.push_back('[');
+        for (size_t i = 0; i < items.size(); ++i) {
+            if (i) out.push_back(',');
+            appendJsonStr(out, items[i]);
+            flush(false);
+        }
+        out.push_back(']');
+    };
+
+    out.push_back('{');
+    bool first = true;
+    appendJsonKey(out, first, "version");
+    out += std::to_string(kGfnCacheVersion);
+    appendJsonKey(out, first, "tier");
+    out += std::to_string(static_cast<int>(tierPolicy_.tier));
+    appendJsonKey(out, first, "maxSessionSeconds");
+    out += std::to_string(tierPolicy_.maxSessionSeconds);
+    appendJsonKey(out, first, "storeFilter");
+    appendJsonStr(out, storeFilter_);
+    appendJsonKey(out, first, "recent");
+    emitStrArray(recent_);
+
+    appendJsonKey(out, first, "games");
+    out.push_back('[');
+    for (size_t gi = 0; gi < games_.size(); ++gi) {
+        const auto& g = games_[gi];
+        if (gi) out.push_back(',');
+        out.push_back('{');
+        bool gf = true;
+        appendJsonKey(out, gf, "cmsId");          appendJsonStr(out, g.cmsId);
+        appendJsonKey(out, gf, "appId");          appendJsonStr(out, g.appId);
+        appendJsonKey(out, gf, "title");          appendJsonStr(out, g.title);
+        appendJsonKey(out, gf, "sortName");       appendJsonStr(out, g.sortName);
+        appendJsonKey(out, gf, "publisherName");  appendJsonStr(out, g.publisherName);
+        appendJsonKey(out, gf, "description");    appendJsonStr(out, g.description);
+        appendJsonKey(out, gf, "genres");         emitStrArray(g.genres);
+        appendJsonKey(out, gf, "boxArtUrl");      appendJsonStr(out, g.boxArtUrl);
+        appendJsonKey(out, gf, "heroUrl");        appendJsonStr(out, g.heroUrl);
+        if (!g.keyArtUrl.empty()) {
+            appendJsonKey(out, gf, "keyArtUrl");  appendJsonStr(out, g.keyArtUrl);
+        }
+        if (!g.tvBannerUrl.empty()) {
+            appendJsonKey(out, gf, "tvBannerUrl"); appendJsonStr(out, g.tvBannerUrl);
+        }
+        appendJsonKey(out, gf, "storePlatform");  appendJsonStr(out, g.storePlatform);
+        appendJsonKey(out, gf, "playType");       appendJsonStr(out, g.playType);
+        appendJsonKey(out, gf, "catalogType");    appendJsonStr(out, g.catalogType);
+        appendJsonKey(out, gf, "freeToPlay");     out += g.freeToPlay ? "true" : "false";
+        appendJsonKey(out, gf, "owned");          out += g.owned ? "true" : "false";
+        appendJsonKey(out, gf, "selected");       out += g.selected ? "true" : "false";
+        appendJsonKey(out, gf, "mouseKeyboard");  out += g.mouseKeyboard ? "true" : "false";
+        appendJsonKey(out, gf, "variants");
+        out.push_back('[');
+        for (size_t vi = 0; vi < g.variants.size(); ++vi) {
+            const auto& v = g.variants[vi];
+            if (vi) out.push_back(',');
+            out.push_back('{');
+            bool vf = true;
+            appendJsonKey(out, vf, "appId");       appendJsonStr(out, v.appId);
+            appendJsonKey(out, vf, "appStore");    appendJsonStr(out, v.appStore);
+            if (!v.storeUrl.empty()) {
+                appendJsonKey(out, vf, "storeUrl"); appendJsonStr(out, v.storeUrl);
+            }
+            if (!v.osType.empty()) {
+                appendJsonKey(out, vf, "osType");  appendJsonStr(out, v.osType);
+            }
+            appendJsonKey(out, vf, "owned");       out += v.owned ? "true" : "false";
+            appendJsonKey(out, vf, "freeToPlay");  out += v.freeToPlay ? "true" : "false";
+            appendJsonKey(out, vf, "selected");    out += v.selected ? "true" : "false";
+            if (!v.supportedControls.empty()) {
+                appendJsonKey(out, vf, "supportedControls");
+                emitStrArray(v.supportedControls);
+            }
+            out.push_back('}');
+        }
+        out.push_back(']');
+        out.push_back('}');
+        flush(false);
+    }
+    out.push_back(']');
+    out.push_back('}');
+    flush(true);
+
+    if (std::fflush(f) != 0) writeOk = false;
+    if (std::fclose(f) != 0) writeOk = false;
+    if (!writeOk || !fs::renameReplace(tmp, cachePath_)) {
+        fs::removeFile(tmp);
         XC_LOGW("gfn catalog: failed to write cache %s", cachePath_.c_str());
         return false;
     }
@@ -2068,7 +2332,10 @@ std::vector<ui::GameRow> GfnCatalog::rows() const {
     std::vector<ui::GameRow> out;
     if (games_.empty()) return out;
 
-    auto makeTile = [&](const GfnGame& g) { return toGameTile(g, tierPolicy_, storeFilter_); };
+    const bool ps4 = isPs4();
+    const size_t maxGenreRows = ps4 ? kPs4MaxGenreRows : kMaxGenreRows;
+    const size_t maxRowItems = ps4 ? kPs4MaxRowItems : kMaxGenreRowItems;
+    auto makeTile = [&](const GfnGame& g) { return toGameTile(g, tierPolicy_, storeFilter_, ps4); };
 
     // 1. Favorites
     if (!favorites_.empty()) {
@@ -2127,8 +2394,9 @@ std::vector<ui::GameRow> GfnCatalog::rows() const {
         std::sort(f2pGames.begin(), f2pGames.end(), [](const GfnGame* a, const GfnGame* b) {
             return sortKeyOf(*a) < sortKeyOf(*b);
         });
-        f2pRow.tiles.reserve(f2pGames.size());
-        for (const auto* g : f2pGames) f2pRow.tiles.push_back(makeTile(*g));
+        const size_t f2pLimit = std::min(f2pGames.size(), maxRowItems);
+        f2pRow.tiles.reserve(f2pLimit);
+        for (size_t i = 0; i < f2pLimit; ++i) f2pRow.tiles.push_back(makeTile(*f2pGames[i]));
         if (!f2pRow.tiles.empty()) {
             hasF2pShelf = true;
             out.push_back(std::move(f2pRow));
@@ -2167,7 +2435,7 @@ std::vector<ui::GameRow> GfnCatalog::rows() const {
         if (a.second.size() != b.second.size()) return a.second.size() > b.second.size();
         return a.first < b.first;
     });
-    if (genreList.size() > kMaxGenreRows) genreList.resize(kMaxGenreRows);
+    if (genreList.size() > maxGenreRows) genreList.resize(maxGenreRows);
     for (auto& [genre, list] : genreList) {
         std::sort(list.begin(), list.end(), [&](const GfnGame* a, const GfnGame* b) {
             const bool pa = a->freeToPlay || a->owned;
@@ -2179,8 +2447,9 @@ std::vector<ui::GameRow> GfnCatalog::rows() const {
         row.title = genre;
         row.gamePassBadges = false;
         row.isGrid = false;
-        row.tiles.reserve(list.size());
-        for (const auto* g : list) row.tiles.push_back(makeTile(*g));
+        const size_t limit = std::min(list.size(), maxRowItems);
+        row.tiles.reserve(limit);
+        for (size_t i = 0; i < limit; ++i) row.tiles.push_back(makeTile(*list[i]));
         if (!row.tiles.empty()) out.push_back(std::move(row));
     }
 
@@ -2188,6 +2457,7 @@ std::vector<ui::GameRow> GfnCatalog::rows() const {
 }
 
 std::vector<ui::GameTile> GfnCatalog::owned() const {
+    const bool stripCold = isPs4();
     struct Entry {
         const GfnGame* game;
         ui::GameTile tile;
@@ -2195,11 +2465,10 @@ std::vector<ui::GameTile> GfnCatalog::owned() const {
     std::vector<Entry> entries;
     for (const auto& g : games_) {
         if (!matchesStoreFilter(g, storeFilter_)) continue;
-        ui::GameTile t = toGameTile(g, tierPolicy_, storeFilter_);
         const GfnVariant* v = selectVariant(g, storeFilter_);
         const bool isOwned = ownsVariant(g, v);
         if (!isOwned) continue;
-        entries.push_back({&g, std::move(t)});
+        entries.push_back({&g, toGameTile(g, tierPolicy_, storeFilter_, stripCold)});
     }
 
     auto rankRecent = [&](const ui::GameTile& t) -> size_t {
@@ -2239,10 +2508,12 @@ std::vector<ui::GameTile> GfnCatalog::owned() const {
 }
 
 std::vector<ui::GameTile> GfnCatalog::purchasable() const {
+    const bool stripCold = isPs4();
     std::vector<ui::GameTile> out;
+    out.reserve(games_.size());
     for (const auto& g : games_) {
         if (!matchesStoreFilter(g, storeFilter_)) continue;
-        ui::GameTile t = toGameTile(g, tierPolicy_, storeFilter_);
+        ui::GameTile t = toGameTile(g, tierPolicy_, storeFilter_, stripCold);
         if (t.purchasable) {
             out.push_back(std::move(t));
         }
@@ -2252,11 +2523,12 @@ std::vector<ui::GameTile> GfnCatalog::purchasable() const {
 
 std::vector<ui::GameTile> GfnCatalog::searchPool() const {
     std::vector<ui::GameTile> out;
+    out.reserve(games_.size());
     std::set<std::string> seen;
     for (const auto& g : games_) {
         if (!matchesStoreFilter(g, storeFilter_)) continue;
         if (!seen.insert(g.cmsId).second) continue;
-        out.push_back(toGameTile(g, tierPolicy_, storeFilter_));
+        out.push_back(toGameTile(g, tierPolicy_, storeFilter_, /*stripColdDetails=*/true));
     }
     return out;
 }

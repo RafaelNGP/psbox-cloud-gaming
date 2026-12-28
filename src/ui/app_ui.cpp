@@ -663,6 +663,20 @@ void AppUi::setCatalogState(std::vector<GameRow> rows, std::vector<GameTile> own
     if (subscription_.empty() || subscription_ == "GamePass") {
         subscription_ = member ? "GamePass" : "";
     }
+    // Avoid keeping a duplicate 6,500+ tile copy of the GFN search pool in both
+    // gamePassPool_ and libraryPool_: when gamePassPool_ already holds GFN tiles,
+    // keep only Xbox tiles in libraryPool_ and share GFN tiles from gamePassPool_.
+    const bool gpHasGfn = std::any_of(gpPool.begin(), gpPool.end(), [](const GameTile& t) {
+        return t.provider == provider::ProviderKind::GeForceNow;
+    });
+    if (gpHasGfn) {
+        std::erase_if(libPool, [](const GameTile& t) {
+            return t.provider == provider::ProviderKind::GeForceNow;
+        });
+        libPool.shrink_to_fit();
+    }
+    gfnSearchSharedInGamePassPool_ = gpHasGfn;
+    gfnDetailHydratedId_.clear();
     gamePassPool_ = std::move(gpPool);
     libraryPool_ = std::move(libPool);
     loading_ = loadingActive;
@@ -721,11 +735,19 @@ void AppUi::rebuildLocked(bool keepPosition, CursorSnapshot snap) {
     std::vector<GameTile>().swap(purchasable_);
     std::vector<GameTile>().swap(hiddenTiles_);
     std::vector<GameRow>().swap(rows_);
+    auto isVisibleTile = [&](const GameTile& t) {
+        return !hidden_.count(t.productId) && !storeUnavailableLocked(t) && matchesMasterTabLocked(t);
+    };
     auto visible = [&](const std::vector<GameTile>& in) {
+        size_t matchCount = 0;
+        for (const auto& t : in) {
+            if (isVisibleTile(t)) ++matchCount;
+        }
         std::vector<GameTile> out;
-        out.reserve(in.size());
-        for (const auto& t : in)
-            if (!hidden_.count(t.productId) && !storeUnavailableLocked(t) && matchesMasterTabLocked(t)) out.push_back(t);
+        out.reserve(matchCount);
+        for (const auto& t : in) {
+            if (isVisibleTile(t)) out.push_back(t);
+        }
         return out;
     };
     auto sortByName = [](std::vector<GameTile>& v) {
@@ -795,13 +817,27 @@ void AppUi::rebuildLocked(bool keepPosition, CursorSnapshot snap) {
         }
     }
     purchasable_.clear();
-    for (auto t : visible(allPurchasable_)) {
-        if (t.provider == provider::ProviderKind::GeForceNow &&
-            !t.productId.empty() && gfnOwned_.count(t.productId) > 0) {
-            t.purchasable = false;
-            if (ownedGfnPids.insert(t.productId).second) owned_.push_back(std::move(t));
-        } else {
-            purchasable_.push_back(std::move(t));
+    {
+        size_t purchCount = 0;
+        for (const auto& t : allPurchasable_) {
+            if (!isVisibleTile(t)) continue;
+            const bool promotedOwned = (t.provider == provider::ProviderKind::GeForceNow &&
+                                        !t.productId.empty() && gfnOwned_.count(t.productId) > 0);
+            if (!promotedOwned) ++purchCount;
+        }
+        purchasable_.reserve(purchCount);
+        for (const auto& src : allPurchasable_) {
+            if (!isVisibleTile(src)) continue;
+            if (src.provider == provider::ProviderKind::GeForceNow &&
+                !src.productId.empty() && gfnOwned_.count(src.productId) > 0) {
+                if (ownedGfnPids.insert(src.productId).second) {
+                    GameTile t = src;
+                    t.purchasable = false;
+                    owned_.push_back(std::move(t));
+                }
+            } else {
+                purchasable_.push_back(src);
+            }
         }
     }
     sortTiles(owned_);
@@ -1081,6 +1117,7 @@ void AppUi::toggleWishlist(const GameTile& tile, UiEvent& ev) {
 
 void AppUi::setSearchPools(std::vector<GameTile> gamePass, std::vector<GameTile> library) {
     std::lock_guard<std::mutex> lock(mutex_);
+    gfnSearchSharedInGamePassPool_ = false;
     gamePassPool_ = std::move(gamePass);
     libraryPool_ = std::move(library);
     rebuild(true);  // hidden games may be in the pools only; keep position in search and library
@@ -1283,6 +1320,16 @@ std::string AppUi::gfnStoreUrl(const std::string& productId, const std::string& 
     }
     auto it = gfnStoreUrls_.find(productId);
     return it != gfnStoreUrls_.end() ? it->second : std::string{};
+}
+
+std::string AppUi::gfnDetailWanted() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (screen_ != Screen::Details) return {};
+    if (detail_.provider != provider::ProviderKind::GeForceNow || detail_.productId.empty()) return {};
+    if (!detail_.description.empty()) return {};
+    if (gfnDetailHydratedId_ == detail_.productId) return {};
+    gfnDetailHydratedId_ = detail_.productId;
+    return detail_.productId;
 }
 
 std::string AppUi::detailWanted(uint64_t nowMs) {
@@ -2493,6 +2540,7 @@ void AppUi::openDetails(const GameTile& tile) {
     // Caller holds mutex_.
     if (!loftTvActive_) leaveLoftIfOpenLocked();
     detail_ = tile;
+    gfnDetailHydratedId_.clear();
     detail_.productId = xcloud::normalizeProductId(detail_.productId);
     if (detail_.productId.empty() && !detail_.titleId.empty()) {
         for (const auto* list : {&gamePassPool_, &libraryPool_, &allOwned_, &allPurchasable_}) {

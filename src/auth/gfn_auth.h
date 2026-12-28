@@ -55,6 +55,26 @@ struct GfnProfile {
     std::vector<provider::GfnLinkedStoreInfo> linkedStoreDetails;
 };
 
+// Returns true for Alliance Partners whose GeForce NOW service has been
+// formally discontinued and whose prod.<partner>.geforcenow.nvidiagrid.net
+// DNS records are no longer active (KDDI/au, StarHub, Zain).
+bool isDiscontinuedGfnPartnerCode(std::string_view codeOrName);
+bool isDiscontinuedGfnPartnerHost(std::string_view urlOrHost);
+
+// Returns true when two CloudMatch URLs/hosts belong to the same partner domain
+// (e.g. prod.DIG -> latam-west.dig), and false for cross-partner fallbacks
+// (e.g. prod.zai -> prod.cloudmatchbeta.nvidiagrid.net).
+bool isSameGfnPartnerHost(std::string_view urlOrHostA, std::string_view urlOrHostB);
+
+// Ordered CloudMatch base URL candidates to try for /v2/serverInfo and session
+// allocation when a partner's primary DNS record is missing or discontinued
+// (e.g. Digevo's prod.DIG -> latam-west.dig / latam-north.dig, or discontinued
+// partners -> global CloudMatch). Non-nvidiagrid.net hosts (such as test mocks)
+// are returned untouched as a single-element list.
+std::vector<std::string> gfnCloudMatchCandidates(
+    const std::string& primaryUrl,
+    const std::string& globalFallback = "https://prod.cloudmatchbeta.nvidiagrid.net");
+
 class GfnAuthManager {
 public:
     explicit GfnAuthManager(std::string filePath, GfnEndpoints endpoints = {});
@@ -79,6 +99,7 @@ public:
     bool ensureFresh(std::string& err, bool forceRefresh = false);
     bool fetchEntitlements(std::string& err);
     bool refreshMembership(const std::string& vpcId);
+    void setStreamingBaseUrl(std::string baseUrl);
     void setLinkedStores(std::vector<std::string> stores);
     void setLinkedStoreDetails(std::vector<provider::GfnLinkedStoreInfo> details);
     int lastStatus() const { return lastStatus_; }

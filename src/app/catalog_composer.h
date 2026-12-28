@@ -48,7 +48,7 @@ public:
     std::vector<ui::GameTile> owned() const;
     std::vector<ui::GameTile> purchasable() const;
     std::vector<ui::GameTile> gamePassSearchPool() const;
-    std::vector<ui::GameTile> librarySearchPool() const;
+    std::vector<ui::GameTile> librarySearchPool(bool includeGfn = true) const;
     ui::GameTile tile(const std::string& productId, const std::string& titleId = {}) const;
     ui::GameTile gfnAutoplayTile(const std::string& target) const;
 

@@ -97,6 +97,29 @@ void beginProviderSignIn(provider::ProviderKind provider) {
     g_command.store(provider == provider::ProviderKind::GeForceNow ? kSignInGfn : kSignInXbox);
 }
 
+void beginGfnProviderSwitch(std::string prevProvider, std::string prevRegion) {
+    const AccountStatusSnapshot snap = accountStatusSnapshot();
+    if (!snap.gfnConnected && !snap.gfnNeedsReauth) return;
+    std::vector<std::string> prevRegions;
+    if (g_ui) {
+        for (const auto& z : g_ui->gfnRegions()) {
+            if (!z.empty()) prevRegions.push_back(z);
+        }
+        g_ui->setPendingAuthProvider(provider::ProviderKind::GeForceNow);
+        g_ui->setGfnRegions({});
+        g_ui->showSplash(ui::tr(ui::Str::SigningIn));
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_argMutex);
+        g_gfnProviderRollback.valid = true;
+        g_gfnProviderRollback.provider = std::move(prevProvider);
+        g_gfnProviderRollback.region = std::move(prevRegion);
+        g_gfnProviderRollback.regions = std::move(prevRegions);
+    }
+    g_cancel = true;
+    g_command.store(kSwitchGfnProvider);
+}
+
 void pushAccountStatusToUi() {
     if (!g_ui) return;
     const AccountStatusSnapshot snap = accountStatusSnapshot();
@@ -161,7 +184,7 @@ bool handleAccountAction(const std::string& action, const json::Value& body, std
         if (snap.gfnStoreLink.active || snap.gfnStoreLink.busy ||
             cmd == kLinkGfnStore || cmd == kSyncGfnStore || cmd == kUnlinkGfnStore ||
             cmd == kReloadGfnLibrary || cmd == kSignInGfn || cmd == kSignOutGfn ||
-            cmd == kSignInXbox || cmd == kSignOutXbox) {
+            cmd == kSwitchGfnProvider || cmd == kSignInXbox || cmd == kSignOutXbox) {
             err = "busy";
             return false;
         }
@@ -250,13 +273,44 @@ bool handleAccountAction(const std::string& action, const json::Value& body, std
         return true;
     }
     if (action == "gfn_settings") {
-        std::string reg, store, prov;
+        std::string reg, store, prov, prevProv, prevReg;
         bool storeChanged = false;
+        bool providerChanged = false;
+        bool willSwitchProvider = false;
+        if (body.has("provider") && body["provider"].isString()) {
+            const std::string wantProv = normalizeGfnProvider(body["provider"].str());
+            std::string curProv;
+            {
+                std::lock_guard<std::mutex> lock(g_settingsMutex);
+                curProv = g_settings.gfnProvider;
+            }
+            if (wantProv != curProv) {
+                const AccountStatusSnapshot snap = accountStatusSnapshot();
+                willSwitchProvider = snap.gfnConnected || snap.gfnNeedsReauth;
+                if (willSwitchProvider) {
+                    const int cmd = g_command.load();
+                    if (snap.gfnStoreLink.active || snap.gfnStoreLink.busy ||
+                        cmd == kLinkGfnStore || cmd == kSyncGfnStore || cmd == kUnlinkGfnStore ||
+                        cmd == kReloadGfnLibrary || cmd == kSignInGfn || cmd == kSignOutGfn ||
+                        cmd == kSwitchGfnProvider || cmd == kSignInXbox || cmd == kSignOutXbox) {
+                        err = "busy";
+                        return false;
+                    }
+                }
+            }
+        }
         {
             std::lock_guard<std::mutex> lock(g_settingsMutex);
+            prevProv = g_settings.gfnProvider;
+            prevReg = g_settings.gfnRegion;
             if (body.has("region") && body["region"].isString()) g_settings.gfnRegion = body["region"].str();
             if (body.has("provider") && body["provider"].isString()) {
-                g_settings.gfnProvider = normalizeGfnProvider(body["provider"].str());
+                const std::string normProv = normalizeGfnProvider(body["provider"].str());
+                if (normProv != g_settings.gfnProvider) {
+                    g_settings.gfnProvider = normProv;
+                    g_settings.gfnRegion.clear();
+                    providerChanged = true;
+                }
             }
             if (body.has("preferredStore") && body["preferredStore"].isString()) {
                 const std::string norm = normalizeGfnStore(body["preferredStore"].str());
@@ -271,8 +325,13 @@ bool handleAccountAction(const std::string& action, const json::Value& body, std
             store = g_settings.gfnPreferredStore;
             prov = g_settings.gfnProvider;
         }
-        if (g_ui) g_ui->setGfnSettings(reg, store, prov);
         if (storeChanged) updateGfnStoreFilter(store);
+        if (providerChanged) {
+            beginGfnProviderSwitch(prevProv, prevReg);
+            if (g_ui) g_ui->setGfnSettings(reg, store, prov);
+        } else if (g_ui) {
+            g_ui->setGfnSettings(reg, store, prov);
+        }
         return true;
     }
     if (action == "psbox_profile") {
@@ -1656,12 +1715,12 @@ bool coreStartup() {
         initialLib->setFavorites(g_settings.favorites);
         initialLib->setWishlist(g_settings.wishlist);
 
-        gfn::GfnCatalog initialGfn;
-        initialGfn.setCachePath(gfnLibraryCachePath());
-        initialGfn.setStoreFilter(g_settings.gfnPreferredStore);
-        initialGfn.setFavorites(g_settings.favorites);
-        initialGfn.setPlaytime(g_settings.titlePlaytime);
-        const auto comp = CatalogComposer::restoreCached(*initialLib, initialGfn, hasXboxAccount, hasGfnAccount);
+        auto initialGfn = std::make_shared<gfn::GfnCatalog>();
+        initialGfn->setCachePath(gfnLibraryCachePath());
+        initialGfn->setStoreFilter(g_settings.gfnPreferredStore);
+        initialGfn->setFavorites(g_settings.favorites);
+        initialGfn->setPlaytime(g_settings.titlePlaytime);
+        const auto comp = CatalogComposer::restoreCached(*initialLib, *initialGfn, hasXboxAccount, hasGfnAccount);
         const bool xboxCacheOk = comp.hasXbox();
         const bool gfnCacheOk = comp.hasGfn();
 
@@ -1671,13 +1730,17 @@ bool coreStartup() {
                 if (!initialLib->subscription().empty()) g_ui->setSubscription(initialLib->subscription());
                 g_ui->setFreeTierSession(initialLib->freeTierSessionSeconds());
             }
+            if (gfnCacheOk) {
+                setInitialGfnCatalog(initialGfn);
+            }
             auto rows = comp.rows();
             auto owned = comp.owned();
             const auto rowCount = rows.size();
             const auto ownedCount = owned.size();
             g_ui->setCatalogState(std::move(rows), std::move(owned), comp.purchasable(),
                                   comp.ownedKnown(), comp.gamePassMember(),
-                                  comp.gamePassSearchPool(), comp.librarySearchPool());
+                                  comp.gamePassSearchPool(),
+                                  comp.librarySearchPool(/*includeGfn=*/!comp.hasGfn()));
             XC_LOGI("instant-resume: loaded offline cache (%zu rows, %zu owned, gfn=%d)",
                     rowCount, ownedCount, gfnCacheOk ? 1 : 0);
         }
@@ -2060,22 +2123,35 @@ void Core::dispatchUiAction(const ui::UiEvent& ev) {
             break;
         }
         case ui::Action::SaveGfnSettings: {
-            std::string store;
+            std::string reg, store, prov, prevProv, prevReg;
             bool storeChanged = false;
             {
                 std::lock_guard<std::mutex> lock(g_settingsMutex);
-                g_settings.gfnRegion = ev.gfnRegion;
-                g_settings.gfnProvider = normalizeGfnProvider(ev.gfnProvider);
+                prevProv = normalizeGfnProvider(ev.gfnPreviousProvider);
+                prevReg = g_settings.gfnRegion;
+                const std::string normProv = normalizeGfnProvider(ev.gfnProvider);
+                g_settings.gfnProvider = normProv;
+                if (ev.gfnProviderConfirmed) {
+                    g_settings.gfnRegion.clear();
+                } else {
+                    g_settings.gfnRegion = ev.gfnRegion;
+                }
                 const std::string normStore = normalizeGfnStore(ev.gfnPreferredStore);
                 if (normStore != g_settings.gfnPreferredStore) {
                     g_settings.gfnPreferredStore = normStore;
                     storeChanged = true;
                 }
+                reg = g_settings.gfnRegion;
                 store = g_settings.gfnPreferredStore;
+                prov = g_settings.gfnProvider;
                 g_settings.save(settingsPath());
                 g_settingsVersion.fetch_add(1);
             }
             if (storeChanged) updateGfnStoreFilter(store);
+            if (ev.gfnProviderConfirmed) {
+                beginGfnProviderSwitch(prevProv, prevReg);
+                if (g_ui) g_ui->setGfnSettings(reg, store, prov);
+            }
             break;
         }
         case ui::Action::SavePsboxDisplayName: {

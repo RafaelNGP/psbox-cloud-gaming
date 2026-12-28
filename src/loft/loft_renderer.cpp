@@ -4290,6 +4290,8 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
     const int effZoomQ = static_cast<int>(std::lround(effZoom * 256.0f));
 #if defined(XC_TARGET_WEBOS) || defined(__SWITCH__)
     const int wantShellDiv = (canvas.scaleDiv() == 1) ? 2 : canvas.scaleDiv();
+#elif !defined(XC_LOFT_STUDIO)
+    const int wantShellDiv = (platform::isPS4() && canvas.scaleDiv() == 1) ? 2 : canvas.scaleDiv();
 #else
     const int wantShellDiv = canvas.scaleDiv();
 #endif
@@ -4350,6 +4352,14 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
 
     if (canCache) {
         if (!cacheMatches) {
+            // Release any previous baked room shell before allocating the replacement canvas
+            // so two full-room RGBA buffers never coexist in RAM on PS4.
+            {
+#ifndef XC_LOFT_STUDIO
+                std::lock_guard<std::mutex> lock(state.mutex);
+#endif
+                state.roomShell.img.reset();
+            }
             ui::Canvas off(shellLogicalW, shellLogicalH, wallEdge, wantShellDiv);
             const float bakeCamX = static_cast<float>(zShellX0) / effZoom;
             const float bakeCamY = static_cast<float>(zShellY0) / effZoom;
@@ -4358,7 +4368,7 @@ void LoftRenderer::renderRoom(ui::Canvas& canvas,
             baked->w = off.bufferWidth();
             baked->h = off.bufferHeight();
             baked->opaque = true;
-            baked->px.assign(off.data(), off.data() + static_cast<size_t>(off.bufferWidth()) * static_cast<size_t>(off.bufferHeight()));
+            baked->px = off.takePixels();
             shellImg = baked;
             shellDiv = wantShellDiv;
             shellLogicalWCached = shellLogicalW;

@@ -2215,6 +2215,47 @@ static void testGfnSessionClient() {
         sess.stopSession();
         net::setTestTransport({});
     }
+
+    // Digevo DNS fallback in startSession(): prod.DIG fails DNS -> recovers via latam-west.dig
+    {
+        GfnSessionConfig cfg;
+        cfg.accessToken = "tok";
+        cfg.streamingBaseUrl = "https://prod.DIG.geforcenow.nvidiagrid.net";
+
+        std::vector<std::string> hitUrls;
+        net::setTestTransport([&](const net::Request& req) {
+            hitUrls.push_back(req.url);
+            net::Response r;
+            if (req.url == "https://prod.DIG.geforcenow.nvidiagrid.net/v2/serverInfo") {
+                r.status = 0;
+                r.error = "DNS lookup failed for prod.DIG.geforcenow.nvidiagrid.net (0x804101e9)";
+                return r;
+            }
+            if (req.url == "https://latam-west.dig.geforcenow.nvidiagrid.net/v2/serverInfo") {
+                r.status = 200;
+                r.body = R"({"metaData":[{"key":"local-region","value":"LATAM West"},{"key":"LATAM West","value":"https://latam-west.dig.geforcenow.nvidiagrid.net"}]})";
+                return r;
+            }
+            if (req.method == "POST" && req.url.find("https://latam-west.dig.geforcenow.nvidiagrid.net/v2/session") == 0) {
+                r.status = 200;
+                r.body = R"({"session":{"sessionId":"dig-ok-1","status":1,"seatSetupInfo":{"queuePosition":5}}})";
+                return r;
+            }
+            r.status = 200;
+            r.body = "{}";
+            return r;
+        });
+
+        GfnSessionClient sess(cfg);
+        std::string err;
+        CHECK(sess.startSession("100", err) && sess.queuePosition() == 5);
+        CHECK(hitUrls.size() >= 3);
+        CHECK(hitUrls[0] == "https://prod.DIG.geforcenow.nvidiagrid.net/v2/serverInfo");
+        CHECK(hitUrls[1] == "https://latam-west.dig.geforcenow.nvidiagrid.net/v2/serverInfo");
+        CHECK(hitUrls[2].rfind("https://latam-west.dig.geforcenow.nvidiagrid.net/v2/session", 0) == 0);
+        sess.stopSession();
+        net::setTestTransport({});
+    }
 }
 
 namespace {

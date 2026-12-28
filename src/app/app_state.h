@@ -19,6 +19,10 @@
 #include <string>
 #include <vector>
 
+namespace xc::gfn {
+class GfnCatalog;
+}
+
 namespace xc::app {
 
 class StreamPlayer;
@@ -73,6 +77,7 @@ enum Command {
     kSignOutXbox,
     kSignInGfn,
     kSignOutGfn,
+    kSwitchGfnProvider,
     kReloadGfnLibrary,
     kLinkGfnStore,
     kSyncGfnStore,
@@ -121,6 +126,14 @@ extern std::atomic<bool> g_cancel;
 extern std::mutex g_argMutex;
 extern ui::GameTile g_playTile;  // what kPlay plays
 extern std::string g_gfnStoreArg;  // protected by g_argMutex (kLinkGfnStore / kSyncGfnStore / kUnlinkGfnStore)
+// Saved before kSwitchGfnProvider so cancelling/failing sign-in restores the previous provider & regions.
+struct GfnProviderRollback {
+    bool valid = false;
+    std::string provider;
+    std::string region;
+    std::vector<std::string> regions;
+};
+extern GfnProviderRollback g_gfnProviderRollback;  // protected by g_argMutex
 extern std::atomic<bool> g_gfnLinkCancel;
 void worker();
 // The worker thread started (detached), as coreStartup() does.
@@ -141,6 +154,9 @@ void recordGfnSessionPlayed(const std::string& productOrTitleId,
 // Sets the initial library loaded from offline cache before worker thread runs.
 void setInitialLibrary(std::shared_ptr<Library> lib);
 std::shared_ptr<Library> currentLibrary();
+// Sets/gets the initial GFN catalog loaded from offline cache so the worker reuses it without re-parsing.
+void setInitialGfnCatalog(std::shared_ptr<gfn::GfnCatalog> cat);
+std::shared_ptr<gfn::GfnCatalog> currentGfnCatalog();
 
 // The running stream, for the input thread.
 extern std::mutex g_playerMutex;

@@ -2526,6 +2526,140 @@ static void testGfnClientCatalogAndTile() {
         std::atomic<bool> cancel{true};
         CHECK(!client.fetchCatalog("gfn-tok-123", "NP-SAO-01", "en-US", out, err, &cancel));
     }
+
+    // DNS fallback for Digevo (prod.DIG -> latam-west.dig / latam-north.dig) and discontinued partners (prod.zai -> cloudmatchbeta)
+    {
+        auth::GfnEndpoints digEp;
+        digEp.cloudMatchBase = "https://prod.DIG.geforcenow.nvidiagrid.net";
+        GfnClient digClient(digEp);
+        std::vector<std::string> hitUrls;
+        net::setTestTransport([&](const net::Request& req) {
+            hitUrls.push_back(req.url);
+            net::Response r;
+            if (req.url == "https://prod.DIG.geforcenow.nvidiagrid.net/v2/serverInfo") {
+                r.status = 0;
+                r.error = "DNS lookup failed for prod.DIG.geforcenow.nvidiagrid.net (0x804101e9)";
+                return r;
+            }
+            if (req.url == "https://latam-west.dig.geforcenow.nvidiagrid.net/v2/serverInfo") {
+                r.status = 200;
+                r.body = R"({"requestStatus":{"statusCode":1,"serverId":"NPA-DIG-SCL-01"},"metaData":[{"key":"local-region","value":"LATAM West"},{"key":"gfn-regions","value":"LATAM West"}]})";
+                return r;
+            }
+            r.status = 404;
+            return r;
+        });
+        std::string server, err, resolvedBase;
+        std::vector<std::string> regions;
+        CHECK(digClient.resolveRegion("gfn-tok", server, err, &regions, &resolvedBase));
+        CHECK(server == "NPA-DIG-SCL-01");
+        CHECK((regions == std::vector<std::string>{"LATAM West"}));
+        CHECK(resolvedBase == "https://latam-west.dig.geforcenow.nvidiagrid.net");
+        CHECK(hitUrls.size() == 2);
+
+        // Second fallback (latam-north.dig) + local-region fallback when gfn-regions is omitted
+        hitUrls.clear();
+        net::setTestTransport([&](const net::Request& req) {
+            hitUrls.push_back(req.url);
+            net::Response r;
+            if (req.url == "https://latam-north.dig.geforcenow.nvidiagrid.net/v2/serverInfo") {
+                r.status = 200;
+                r.body = R"({"requestStatus":{"statusCode":1,"serverId":"NPA-DIG-BOG-01"},"metaData":[{"key":"local-region","value":"LATAM North"}]})";
+                return r;
+            }
+            r.status = 0;
+            r.error = "DNS lookup failed";
+            return r;
+        });
+        server.clear();
+        regions.clear();
+        resolvedBase.clear();
+        CHECK(digClient.resolveRegion("gfn-tok", server, err, &regions, &resolvedBase));
+        CHECK(server == "NPA-DIG-BOG-01");
+        CHECK((regions == std::vector<std::string>{"LATAM North"}));
+        CHECK(resolvedBase == "https://latam-north.dig.geforcenow.nvidiagrid.net");
+        CHECK(hitUrls.size() == 3);
+
+        // Discontinued Zain host recovers via prod.cloudmatchbeta.nvidiagrid.net
+        auth::GfnEndpoints zaiEp;
+        zaiEp.cloudMatchBase = "https://prod.zai.geforcenow.nvidiagrid.net";
+        GfnClient zaiClient(zaiEp);
+        hitUrls.clear();
+        net::setTestTransport([&](const net::Request& req) {
+            hitUrls.push_back(req.url);
+            net::Response r;
+            if (req.url == "https://prod.zai.geforcenow.nvidiagrid.net/v2/serverInfo") {
+                r.status = 0;
+                r.error = "DNS lookup failed for prod.zai.geforcenow.nvidiagrid.net (0x804101e6)";
+                return r;
+            }
+            if (req.url == "https://prod.cloudmatchbeta.nvidiagrid.net/v2/serverInfo") {
+                r.status = 200;
+                r.body = R"({"requestStatus":{"statusCode":1,"serverId":"NP-FRK-05"},"metaData":[{"key":"gfn-regions","value":"EU Central, EU Southeast"}]})";
+                return r;
+            }
+            r.status = 404;
+            return r;
+        });
+        server.clear();
+        regions.clear();
+        resolvedBase.clear();
+        CHECK(zaiClient.resolveRegion("gfn-tok", server, err, &regions, &resolvedBase));
+        CHECK(server == "NP-FRK-05");
+        CHECK((regions == std::vector<std::string>{"EU Central", "EU Southeast"}));
+        CHECK(resolvedBase == "https://prod.cloudmatchbeta.nvidiagrid.net");
+        CHECK(hitUrls.size() == 2);
+
+        // HTTP 401 auth error must NOT silently fall back to another host
+        hitUrls.clear();
+        net::setTestTransport([&](const net::Request& req) {
+            hitUrls.push_back(req.url);
+            net::Response r;
+            r.status = 401;
+            return r;
+        });
+        server.clear();
+        CHECK(!digClient.resolveRegion("gfn-tok", server, err, &regions, &resolvedBase));
+        CHECK(hitUrls.size() == 1);
+
+        // Regression: PS4 clamps pageSize=100; pagination limit MUST scale beyond 50 pages so 6,505+ games
+        // (66 pages at pageSize=100) never fail with "GFN catalog pagination limit reached".
+        auth::GfnEndpoints pageEp;
+        pageEp.catalogGraphql = "https://gfn.test/graphql";
+        pageEp.catalogGraphqlFallback = pageEp.catalogGraphql;
+        GfnClient pageClient(pageEp);
+        int gqlCalls = 0;
+        net::setTestTransport([&](const net::Request& req) {
+            net::Response r;
+            r.status = 200;
+            if (req.url == "https://gfn.test/graphql") {
+                if (req.body.find("panels(") != std::string::npos) {
+                    r.body = R"({"data":{"panels":[]}})";
+                    return r;
+                }
+                if (req.body.find("AppFilterFields") != std::string::npos) {
+                    r.body = R"({"data":{"apps":{"pageInfo":{"hasNextPage":false,"endCursor":""},"items":[]}}})";
+                    return r;
+                }
+                ++gqlCalls;
+                const bool more = (gqlCalls < 66);
+                r.body = R"({"data":{"apps":{"pageInfo":{"hasNextPage":)" + std::string(more ? "true" : "false") +
+                         R"(,"endCursor":"c)" + std::to_string(gqlCalls) +
+                         R"("},"items":[{"id":")" + std::to_string(500000 + gqlCalls) +
+                         R"(","title":"Page Game )" + std::to_string(gqlCalls) +
+                         R"(","variants":[{"id":")" + std::to_string(600000 + gqlCalls) +
+                         R"(","appStore":"STEAM"}]}]}}})";
+                return r;
+            }
+            r.status = 404;
+            return r;
+        });
+        std::vector<GfnGame> pagedOut;
+        err.clear();
+        CHECK(pageClient.fetchCatalog("gfn-tok", "NP-SAO-01", "en-US", pagedOut, err, nullptr, 100));
+        CHECK(gqlCalls == 66);
+        CHECK(pagedOut.size() == 66);
+    }
 }
 
 static void testGfnCatalogAndCache() {
@@ -2617,6 +2751,94 @@ static void testGfnCatalogAndCache() {
         CHECK(restored.tierPolicy().tier == GfnTier::Free);
         CHECK(restored.tierPolicy().maxSessionSeconds == 3600);
         CHECK(restored.owned().size() == 1 && restored.owned()[0].productId == "gfn:102");
+    }
+
+    // PS4 large-catalog (6,505 games) memory cap, cold-detail stripping, streaming saveCache & incremental loadCache
+    {
+        const std::string bigCacheFile = dir + "/gfn_ps4_6505.json";
+        static constexpr const char* kGenres[] = {
+            "ACTION", "ADVENTURE", "ROLE_PLAYING", "STRATEGY", "INDIE", "SIMULATION",
+            "SHOOTER", "SPORTS", "RACING", "PUZZLE", "HORROR", "CASUAL", "SURVIVAL", "PLATFORMER"
+        };
+        std::vector<GfnGame> bigGames;
+        bigGames.reserve(6505);
+        const std::string longDesc(320, 'D');
+        for (int i = 0; i < 6505; ++i) {
+            GfnGame g;
+            g.cmsId = std::to_string(100000 + i);
+            g.appId = std::to_string(200000 + i);
+            g.title = "GFN Stress Game " + std::to_string(i);
+            g.sortName = g.title;
+            g.publisherName = "Publisher " + std::to_string(i % 20);
+            g.description = longDesc;
+            g.genres = {
+                kGenres[static_cast<size_t>(i % 14)],
+                kGenres[static_cast<size_t>((i + 3) % 14)],
+                kGenres[static_cast<size_t>((i + 7) % 14)],
+                kGenres[static_cast<size_t>((i + 11) % 14)]
+            };
+            g.boxArtUrl = "https://img.test/box/" + g.cmsId + ".jpg";
+            g.heroUrl = "https://img.test/hero/" + g.cmsId + ".jpg";
+            g.keyArtUrl = "https://img.test/key/" + g.cmsId + ".jpg";
+            g.tvBannerUrl = "https://img.test/tv/" + g.cmsId + ".jpg";
+            g.storePlatform = "STEAM";
+            g.freeToPlay = (i < 300);
+            g.owned = (i >= 300 && i < 320);
+            g.mouseKeyboard = (i % 2 == 0);
+            GfnVariant v;
+            v.appId = g.appId;
+            v.appStore = "STEAM";
+            v.owned = g.owned;
+            v.freeToPlay = g.freeToPlay;
+            v.supportedControls = {"GAMEPAD", "KEYBOARD_MOUSE"};
+            g.variants.push_back(std::move(v));
+            bigGames.push_back(std::move(g));
+        }
+
+        GfnCatalog ps4Cat;
+        ps4Cat.setPs4ForTest(1);
+        ps4Cat.setCachePath(bigCacheFile);
+        ps4Cat.setGames(std::move(bigGames));
+        CHECK(ps4Cat.saveCache());
+
+        GfnCatalog restoredPs4;
+        restoredPs4.setPs4ForTest(1);
+        restoredPs4.setCachePath(bigCacheFile);
+        CHECK(restoredPs4.loadCache());
+        CHECK(restoredPs4.size() == 6505);
+        // Compact PS4 load preserves mouseKeyboard & descriptions in GfnGame (for on-demand Details)
+        // while dropping redundant keyArtUrl/tvBannerUrl/supportedControls.
+        const GfnGame* sample = restoredPs4.findGame("gfn:100000");
+        CHECK(sample != nullptr);
+        CHECK(sample->mouseKeyboard);
+        CHECK(sample->description.size() == 320);
+        CHECK(sample->keyArtUrl.empty() && sample->tvBannerUrl.empty());
+        CHECK(!sample->variants.empty() && sample->variants[0].supportedControls.empty());
+
+        // PS4 rows() caps shelves to <= 60 tiles per row & <= 10 genre rows (preventing 25,000-tile OOM)
+        const auto ps4Rows = restoredPs4.rows();
+        size_t totalRowTiles = 0;
+        for (const auto& r : ps4Rows) {
+            CHECK(r.tiles.size() <= 60);
+            totalRowTiles += r.tiles.size();
+            for (const auto& t : r.tiles) {
+                CHECK(t.description.empty());  // cold descriptions stripped on PS4
+            }
+        }
+        CHECK(ps4Rows.size() <= 12);  // F2P + Popular + up to 10 genre rows
+        CHECK(totalRowTiles <= 720);
+
+        const auto ps4Owned = restoredPs4.owned();
+        CHECK(ps4Owned.size() == 20);
+        CHECK(ps4Owned[0].description.empty());
+
+        const auto ps4Purch = restoredPs4.purchasable();
+        CHECK(ps4Purch.size() == 6505 - 320);
+        CHECK(ps4Purch[0].description.empty());
+
+        const auto ps4Pool = restoredPs4.searchPool();
+        CHECK(ps4Pool.size() == 6505);
+        CHECK(ps4Pool[0].description.empty());
     }
 }
 
@@ -2752,6 +2974,8 @@ static void testCatalogComposer() {
         }
         CHECK(hasXboxOwned && hasGfnOwned);
         CHECK(comp.gamePassSearchPool().size() == xbox.gamePassSearchPool().size() + gfn.searchPool().size());
+        CHECK(comp.librarySearchPool().size() == xbox.librarySearchPool().size() + gfn.searchPool().size());
+        CHECK(comp.librarySearchPool(/*includeGfn=*/false).size() == xbox.librarySearchPool().size());
         CHECK(comp.tile("gfn:2001").provider == ProviderKind::GeForceNow);
         CHECK(comp.tile("XBOX_P1").provider == ProviderKind::XboxCloud);
 

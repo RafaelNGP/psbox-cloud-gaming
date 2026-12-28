@@ -49,6 +49,11 @@ public:
     int scaleDiv() const { return scaleDiv_; }
     const uint32_t* data() const { return px_.data(); }
     uint32_t* data() { return px_.data(); }
+    std::vector<uint32_t> takePixels() {
+        bufW_ = 0;
+        bufH_ = 0;
+        return std::move(px_);
+    }
 
     void setClip(Rect r);
     Rect clip() const { return clip_; }

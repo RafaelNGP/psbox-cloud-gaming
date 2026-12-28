@@ -540,13 +540,10 @@ inline constexpr GfnProviderChoice kGfnProviderChoices[] = {
     {"ABYA", "ABYA"},
     {"DIG", "Digevo"},
     {"GKR", "GFN Korea"},
-    {"KDD", "KDDI (au)"},
     {"TWM", "Taiwan Mobile"},
-    {"STR", "StarHub"},
     {"PNT", "Cloud.GG"},
     {"TKC", "GAME+"},
     {"YES", "YES"},
-    {"ZAI", "Zain"},
     {"GCS", "GFN.AM"},
     {"RAN", "rain"},
     {"BPC", "Brothers Pictures"},
@@ -560,6 +557,9 @@ inline std::string gfnProviderDisplayName(std::string_view code) {
     for (const auto& ch : kGfnProviderChoices) {
         if (up == ch.code) return ch.label;
     }
+    if (up == "KDD" || up == "KDDI" || up == "AU") return "KDDI (au)";
+    if (up == "STR" || up == "STARHUB") return "StarHub";
+    if (up == "ZAI" || up == "ZAIN") return "Zain";
     return up;
 }
 

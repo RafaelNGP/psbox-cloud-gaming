@@ -115,7 +115,9 @@ void AppUi::runSearch(bool keepPosition, const std::string* focusedPidOverride,
         const GameTile* tile;
     };
     std::vector<Hit> hits;
-    for (const auto& t : tab_ == Tab::GamePass ? gamePassPool_ : libraryPool_) {
+    auto scanPool = [&](const std::vector<GameTile>& pool, bool onlyGfn) {
+    for (const auto& t : pool) {
+        if (onlyGfn && t.provider != provider::ProviderKind::GeForceNow) continue;
         if (hidden_.count(t.productId) || storeUnavailableLocked(t)) continue;
         // Provider scope: explicit Filter::Provider overrides; otherwise default to active MasterTab when initialized.
         if (filterProvider_ == 1 && t.provider != provider::ProviderKind::XboxCloud) continue;
@@ -238,6 +240,13 @@ void AppUi::runSearch(bool keepPosition, const std::string* focusedPidOverride,
         if (filterCheapest_) order = priced ? price->second.list : 1e12;
         if (filterCheapest_ && priced && price->second.msrp > 0) discount = 1.0 - price->second.list / price->second.msrp;
         hits.push_back({score, order, discount, &t});
+    }
+    };
+    if (tab_ == Tab::GamePass) {
+        scanPool(gamePassPool_, false);
+    } else {
+        scanPool(libraryPool_, false);
+        if (gfnSearchSharedInGamePassPool_) scanPool(gamePassPool_, true);
     }
     bool byOrder = tab_ == Tab::Library && filterCheapest_;
     std::stable_sort(hits.begin(), hits.end(), [&](const Hit& a, const Hit& b) {
@@ -389,13 +398,22 @@ std::vector<std::string> AppUi::poolGenres() const {
     // Caller holds mutex_. Deduplicate by localized display name so mixed Xbox/GFN
     // catalogs never emit duplicate entries like "RPG" + "ROLE_PLAYING".
     std::map<std::string, int> count;
-    for (const auto& t : tab_ == Tab::GamePass ? gamePassPool_ : libraryPool_) {
-        if (accountStatusInitialized_ && filterProvider_ == 0 && !matchesMasterTabLocked(t)) continue;
-        std::set<std::string> seenTile;
-        for (const auto& c : t.categories) {
-            std::string loc = localizeGenre(c);
-            if (!loc.empty() && seenTile.insert(loc).second) ++count[loc];
+    auto scanGenres = [&](const std::vector<GameTile>& pool, bool onlyGfn) {
+        for (const auto& t : pool) {
+            if (onlyGfn && t.provider != provider::ProviderKind::GeForceNow) continue;
+            if (accountStatusInitialized_ && filterProvider_ == 0 && !matchesMasterTabLocked(t)) continue;
+            std::set<std::string> seenTile;
+            for (const auto& c : t.categories) {
+                std::string loc = localizeGenre(c);
+                if (!loc.empty() && seenTile.insert(loc).second) ++count[loc];
+            }
         }
+    };
+    if (tab_ == Tab::GamePass) {
+        scanGenres(gamePassPool_, false);
+    } else {
+        scanGenres(libraryPool_, false);
+        if (gfnSearchSharedInGamePassPool_) scanGenres(gamePassPool_, true);
     }
     std::vector<std::pair<int, std::string>> order;
     for (const auto& [g, n] : count) order.push_back({-n, g});
