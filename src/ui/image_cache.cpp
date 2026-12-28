@@ -144,6 +144,16 @@ void ImageCache::stop() {
     }
 }
 
+void ImageCache::setHiRes(int mul) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (mul <= hiMul_) return;
+    budget_ = budget_ / (hiMul_ * hiMul_) * (mul * mul);
+    hiMul_ = mul;
+    entries_.clear();  // loaded without the larger copy
+    jobs_.clear();
+    bytes_ = 0;
+}
+
 std::shared_ptr<const Image> ImageCache::get(const std::string& url, int w, int h) {
     if (url.empty() || w <= 0 || h <= 0) return nullptr;
     std::string key = url + "#" + std::to_string(w) + "x" + std::to_string(h);
@@ -267,12 +277,14 @@ void ImageCache::loop() {
     platform::setThreadAffinity(platform::ThreadRole::Worker, "xcloud_img");
     for (;;) {
         Job job;
+        int mul = 1;
         {
             std::unique_lock<std::mutex> lock(mutex_);
             cv_.wait(lock, [this] { return stop_ || !jobs_.empty(); });
             if (stop_) return;
             job = std::move(jobs_.front());
             jobs_.pop_front();
+            mul = hiMul_;
             // Evict old cached images before decoding/resizing a new one so peak live RAM stays within budget_.
             const size_t targetBytes =
                 std::min<size_t>(budget_, static_cast<size_t>(job.w) * static_cast<size_t>(job.h) * 4u);
@@ -287,7 +299,7 @@ void ImageCache::loop() {
             }
         }
         net::Request req;
-        req.url = sizedUrl(job.url, job.w, job.h);
+        req.url = sizedUrl(job.url, job.w * mul, job.h * mul);
         req.headers = {{"Accept", "image/*"}};
         Image decoded;
         std::shared_ptr<Image> result;
@@ -312,9 +324,12 @@ void ImageCache::loop() {
         std::string().swap(r.body);
         if (r.ok() && decoded.w > 0) {
             try {
+                std::shared_ptr<const Image> hi;
+                if (mul > 1) hi = std::make_shared<const Image>(coverResize(decoded, job.w * mul, job.h * mul));
                 result = std::make_shared<Image>(decoded.w == job.w && decoded.h == job.h
                                                      ? std::move(decoded)
                                                      : coverResize(decoded, job.w, job.h));
+                result->hi = std::move(hi);
             } catch (const std::bad_alloc&) {
                 XC_LOGW("image cache: out of memory resizing %s", req.url.c_str());
                 result.reset();

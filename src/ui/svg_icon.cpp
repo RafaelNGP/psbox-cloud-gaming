@@ -95,9 +95,11 @@ const Mask* maskFor(SvgIcon icon, int w) {
 
 bool drawSvgIcon(Canvas& c, SvgIcon icon, int x, int y, int w, Color color) {
     std::lock_guard<std::mutex> lock(g_mutex);
-    const Mask* m = maskFor(icon, w);
+    const int mul = c.mul();
+    const Mask* m = maskFor(icon, w * mul);
     if (!m) return false;
-    c.drawMask(m->coverage.data(), m->w, m->h, m->w, x, y, color);
+    if (mul > 1) c.drawMaskDevice(m->coverage.data(), m->w, m->h, m->w, x * mul, y * mul, color);
+    else c.drawMask(m->coverage.data(), m->w, m->h, m->w, x, y, color);
     return true;
 }
 

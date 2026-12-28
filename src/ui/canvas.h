@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace xc::ui {
@@ -23,7 +24,9 @@ struct Image {
     int w = 0, h = 0;
     bool opaque = false;
     std::vector<uint32_t> px;  // straight (not premultiplied) alpha
-    size_t bytes() const { return px.size() * 4; }
+    // The same picture at a whole multiple of w x h, for a canvas with mul() > 1.
+    std::shared_ptr<const Image> hi{};
+    size_t bytes() const { return px.size() * 4 + (hi ? hi->bytes() : 0); }
 };
 
 struct Rect {
@@ -32,12 +35,13 @@ struct Rect {
 
 class Canvas {
 public:
-    Canvas(int w, int h, Color initialColor = rgba(0, 0, 0, 0), int scaleDiv = 1)
+    Canvas(int w, int h, Color initialColor = rgba(0, 0, 0, 0), int scaleDiv = 1, int mul = 1)
         : w_(w),
           h_(h),
           scaleDiv_(scaleDiv > 1 ? scaleDiv : 1),
-          bufW_((w + scaleDiv_ - 1) / scaleDiv_),
-          bufH_((h + scaleDiv_ - 1) / scaleDiv_),
+          mul_(scaleDiv_ == 1 && mul > 1 ? mul : 1),
+          bufW_((w * mul_ + scaleDiv_ - 1) / scaleDiv_),
+          bufH_((h * mul_ + scaleDiv_ - 1) / scaleDiv_),
           px_(static_cast<size_t>(bufW_) * bufH_, initialColor) {
         resetClip();
     }
@@ -47,6 +51,8 @@ public:
     int bufferWidth() const { return bufW_; }
     int bufferHeight() const { return bufH_; }
     int scaleDiv() const { return scaleDiv_; }
+    // Buffer pixels per canvas unit (sharp menus on dense displays).
+    int mul() const { return mul_; }
     const uint32_t* data() const { return px_.data(); }
     uint32_t* data() { return px_.data(); }
 
@@ -86,8 +92,12 @@ public:
                            Color dividerGlow, Color dividerCore);
     // Blends a single colour through an 8-bit coverage mask (text, QR).
     void drawMask(const uint8_t* mask, int mw, int mh, int stride, int x, int y, Color c);
+    // The same, with the mask and (x, y) already in buffer pixels.
+    void drawMaskDevice(const uint8_t* mask, int mw, int mh, int stride, int x, int y, Color c);
 
 private:
+    void drawImageDevice(const Image& img, int x, int y, uint8_t opacity, int radius);
+    bool scaled() const { return scaleDiv_ > 1 || mul_ > 1; }
     void blend(uint32_t& dst, Color src, uint32_t alpha /*0..255*/) const;
     // Coverage (0..255) of a rounded rectangle at pixel (px, py).
     static uint32_t cornerCoverage(Rect r, int radius, int px, int py);
@@ -95,6 +105,7 @@ private:
 
     int w_, h_;
     int scaleDiv_;
+    int mul_;
     int bufW_, bufH_;
     std::vector<uint32_t> px_;
     Rect clip_;

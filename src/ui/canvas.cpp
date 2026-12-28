@@ -143,9 +143,37 @@ inline void blendSpanConstAlpha(uint32_t* __restrict__ row, int count, Color c, 
     }
 }
 
+// Bilinear upscale by a whole factor, for what only exists at canvas size.
+template <typename T, int N>
+std::vector<T> upscale(const T* src, int w, int h, int stride, int m) {
+    const int ow = w * m, oh = h * m;
+    std::vector<T> out(static_cast<size_t>(ow) * oh);
+    for (int y = 0; y < oh; ++y) {
+        const float fy = std::clamp((y + 0.5f) / m - 0.5f, 0.0f, static_cast<float>(h - 1));
+        const int y0 = static_cast<int>(fy), y1 = std::min(y0 + 1, h - 1);
+        const float ty = fy - y0;
+        for (int x = 0; x < ow; ++x) {
+            const float fx = std::clamp((x + 0.5f) / m - 0.5f, 0.0f, static_cast<float>(w - 1));
+            const int x0 = static_cast<int>(fx), x1 = std::min(x0 + 1, w - 1);
+            const float tx = fx - x0;
+            const T p[4] = {src[y0 * stride + x0], src[y0 * stride + x1], src[y1 * stride + x0], src[y1 * stride + x1]};
+            uint32_t v = 0;
+            for (int k = 0; k < N; ++k) {
+                const int sh = k * 8;
+                const float top = ((p[0] >> sh) & 0xFF) * (1 - tx) + ((p[1] >> sh) & 0xFF) * tx;
+                const float bot = ((p[2] >> sh) & 0xFF) * (1 - tx) + ((p[3] >> sh) & 0xFF) * tx;
+                v |= static_cast<uint32_t>(top * (1 - ty) + bot * ty + 0.5f) << sh;
+            }
+            out[static_cast<size_t>(y) * ow + x] = static_cast<T>(v);
+        }
+    }
+    return out;
+}
+
 }  // namespace
 
 Rect Canvas::toBufRect(Rect r) const {
+    if (mul_ > 1) return {r.x * mul_, r.y * mul_, r.w * mul_, r.h * mul_};
     if (scaleDiv_ <= 1) return r;
     const int x0 = floorDiv(r.x, scaleDiv_);
     const int y0 = floorDiv(r.y, scaleDiv_);
@@ -158,7 +186,7 @@ Rect Canvas::toBufRect(Rect r) const {
 
 void Canvas::setClip(Rect r) {
     clip_ = intersect(r, {0, 0, w_, h_});
-    if (scaleDiv_ <= 1) {
+    if (!scaled()) {
         bufClip_ = clip_;
     } else {
         bufClip_ = intersect(toBufRect(clip_), {0, 0, bufW_, bufH_});
@@ -176,7 +204,7 @@ void Canvas::clearTransparent() { std::fill(px_.begin(), px_.end(), 0u); }
 void Canvas::clearRgba(Color c) { std::fill(px_.begin(), px_.end(), c); }
 
 void Canvas::clearRect(Rect r) {
-    if (scaleDiv_ > 1) r = toBufRect(r);
+    if (scaled()) r = toBufRect(r);
     Rect b = intersect(r, bufClip_);
     if (b.w <= 0 || b.h <= 0) return;
     for (int y = b.y; y < b.y + b.h; ++y) {
@@ -208,9 +236,9 @@ uint32_t Canvas::cornerCoverage(Rect r, int radius, int px, int py) {
 }
 
 void Canvas::fillRect(Rect r, Color c, int radius) {
-    if (scaleDiv_ > 1) {
+    if (scaled()) {
         r = toBufRect(r);
-        if (radius > 0) radius = std::max(1, radius / scaleDiv_);
+        if (radius > 0) radius = std::max(1, radius * mul_ / scaleDiv_);
     }
     Rect b = intersect(r, bufClip_);
     uint32_t a = alphaOf(c);
@@ -241,10 +269,10 @@ void Canvas::fillRect(Rect r, Color c, int radius) {
 }
 
 void Canvas::strokeRect(Rect r, Color c, int t, int radius) {
-    if (scaleDiv_ > 1) {
+    if (scaled()) {
         r = toBufRect(r);
-        t = std::max(1, (t + scaleDiv_ / 2) / scaleDiv_);
-        if (radius > 0) radius = std::max(1, radius / scaleDiv_);
+        t = std::max(1, (t * mul_ + scaleDiv_ / 2) / scaleDiv_);
+        if (radius > 0) radius = std::max(1, radius * mul_ / scaleDiv_);
     }
     Rect b = intersect(r, bufClip_);
     uint32_t a = alphaOf(c);
@@ -315,7 +343,7 @@ void Canvas::strokeRect(Rect r, Color c, int t, int radius) {
 }
 
 void Canvas::gradientV(Rect r, Color top, Color bottom) {
-    if (scaleDiv_ > 1) r = toBufRect(r);
+    if (scaled()) r = toBufRect(r);
     Rect b = intersect(r, bufClip_);
     if (b.w <= 0 || b.h <= 0) return;
     for (int y = b.y; y < b.y + b.h; ++y) {
@@ -330,7 +358,7 @@ void Canvas::gradientV(Rect r, Color top, Color bottom) {
 }
 
 void Canvas::gradientH(Rect r, Color left, Color right) {
-    if (scaleDiv_ > 1) r = toBufRect(r);
+    if (scaled()) r = toBufRect(r);
     Rect b = intersect(r, bufClip_);
     if (b.w <= 0 || b.h <= 0) return;
     struct ColData {
@@ -378,8 +406,8 @@ void Canvas::gradientH(Rect r, Color left, Color right) {
 void Canvas::fillCircle(float cx, float cy, float radius, Color c) {
     uint32_t a = alphaOf(c);
     if (a == 0 || radius <= 0.0f) return;
-    if (scaleDiv_ > 1) {
-        const float inv = 1.0f / static_cast<float>(scaleDiv_);
+    if (scaled()) {
+        const float inv = static_cast<float>(mul_) / static_cast<float>(scaleDiv_);
         cx *= inv;
         cy *= inv;
         radius *= inv;
@@ -444,8 +472,8 @@ void Canvas::fillCircle(float cx, float cy, float radius, Color c) {
 void Canvas::strokeCircle(float cx, float cy, float radius, float thickness, Color c) {
     uint32_t a = alphaOf(c);
     if (a == 0 || thickness <= 0.0f) return;
-    if (scaleDiv_ > 1) {
-        const float inv = 1.0f / static_cast<float>(scaleDiv_);
+    if (scaled()) {
+        const float inv = static_cast<float>(mul_) / static_cast<float>(scaleDiv_);
         cx *= inv;
         cy *= inv;
         radius *= inv;
@@ -508,8 +536,8 @@ void Canvas::strokeArc(float cx, float cy, float radius, float thickness, float 
     }
     uint32_t a = alphaOf(c);
     if (a == 0 || thickness <= 0.0f) return;
-    if (scaleDiv_ > 1) {
-        const float inv = 1.0f / static_cast<float>(scaleDiv_);
+    if (scaled()) {
+        const float inv = static_cast<float>(mul_) / static_cast<float>(scaleDiv_);
         cx *= inv;
         cy *= inv;
         radius *= inv;
@@ -558,8 +586,8 @@ void Canvas::strokeArc(float cx, float cy, float radius, float thickness, float 
 void Canvas::line(float x0, float y0, float x1, float y1, float thickness, Color c) {
     uint32_t a = alphaOf(c);
     if (a == 0 || thickness <= 0.0f) return;
-    if (scaleDiv_ > 1) {
-        const float inv = 1.0f / static_cast<float>(scaleDiv_);
+    if (scaled()) {
+        const float inv = static_cast<float>(mul_) / static_cast<float>(scaleDiv_);
         x0 *= inv;
         y0 *= inv;
         x1 *= inv;
@@ -613,9 +641,7 @@ void Canvas::line(float x0, float y0, float x1, float y1, float thickness, Color
     }
 }
 
-void Canvas::drawImage(const Image& img, int x, int y, uint8_t opacity, int radius) {
-    if (img.w <= 0 || img.h <= 0 || opacity == 0) return;
-    if (scaleDiv_ <= 1) {
+void Canvas::drawImageDevice(const Image& img, int x, int y, uint8_t opacity, int radius) {
         Rect r{x, y, img.w, img.h};
         Rect b = intersect(r, bufClip_);
         if (b.w <= 0 || b.h <= 0) return;
@@ -693,6 +719,23 @@ void Canvas::drawImage(const Image& img, int x, int y, uint8_t opacity, int radi
                 if (a) blend(row[xx], s, a);
             }
         }
+}
+
+void Canvas::drawImage(const Image& img, int x, int y, uint8_t opacity, int radius) {
+    if (img.w <= 0 || img.h <= 0 || opacity == 0) return;
+    if (mul_ > 1) {
+        const int br = radius > 0 ? radius * mul_ : radius;
+        if (img.hi && img.hi->w == img.w * mul_ && img.hi->h == img.h * mul_) {
+            drawImageDevice(*img.hi, x * mul_, y * mul_, opacity, br);
+        } else {
+            Image big{img.w * mul_, img.h * mul_, img.opaque,
+                      upscale<uint32_t, 4>(img.px.data(), img.w, img.h, img.w, mul_)};
+            drawImageDevice(big, x * mul_, y * mul_, opacity, br);
+        }
+        return;
+    }
+    if (scaleDiv_ <= 1) {
+        drawImageDevice(img, x, y, opacity, radius);
         return;
     }
 
@@ -741,44 +784,13 @@ void Canvas::drawMask(const uint8_t* mask, int mw, int mh, int stride, int x, in
     if (mw <= 0 || mh <= 0) return;
     uint32_t a = alphaOf(c);
     if (a == 0) return;
+    if (mul_ > 1) {
+        const auto big = upscale<uint8_t, 1>(mask, mw, mh, stride, mul_);
+        drawMaskDevice(big.data(), mw * mul_, mh * mul_, mw * mul_, x * mul_, y * mul_, c);
+        return;
+    }
     if (scaleDiv_ <= 1) {
-        Rect b = intersect({x, y, mw, mh}, bufClip_);
-        if (b.w <= 0 || b.h <= 0) return;
-        const uint32_t srcRb = c & 0x00FF00FFu;
-        const uint32_t srcG = c & 0x0000FF00u;
-        const uint32_t opaqueC = c | 0xFF000000u;
-        if (a >= 255u) {
-            for (int yy = b.y; yy < b.y + b.h; ++yy) {
-                uint32_t* __restrict__ row = &px_[static_cast<size_t>(yy) * bufW_];
-                const uint8_t* __restrict__ m = mask + static_cast<size_t>(yy - y) * stride;
-                for (int xx = b.x; xx < b.x + b.w; ++xx) {
-                    const uint32_t cov = m[xx - x];
-                    if (cov == 0u) continue;
-                    if (cov == 255u) {
-                        row[xx] = opaqueC;
-                    } else {
-                        const uint32_t d = row[xx];
-                        if ((d >> 24) == 255u) {
-                            const uint32_t inv = 255u - cov;
-                            const uint32_t rb = ((srcRb * cov + (d & 0x00FF00FFu) * inv + 0x00800080u) >> 8) & 0x00FF00FFu;
-                            const uint32_t g = ((srcG * cov + (d & 0x0000FF00u) * inv + 0x00008000u) >> 8) & 0x0000FF00u;
-                            row[xx] = 0xFF000000u | rb | g;
-                        } else {
-                            blend(row[xx], c, cov);
-                        }
-                    }
-                }
-            }
-        } else {
-            for (int yy = b.y; yy < b.y + b.h; ++yy) {
-                uint32_t* __restrict__ row = &px_[static_cast<size_t>(yy) * bufW_];
-                const uint8_t* __restrict__ m = mask + static_cast<size_t>(yy - y) * stride;
-                for (int xx = b.x; xx < b.x + b.w; ++xx) {
-                    const uint32_t cov = m[xx - x];
-                    if (cov) blend(row[xx], c, div255(a * cov));
-                }
-            }
-        }
+        drawMaskDevice(mask, mw, mh, stride, x, y, c);
         return;
     }
 
@@ -847,7 +859,7 @@ void Canvas::drawDiagonalSplit(const Image& leftColor, const Image& leftGray,
     const bool hasLeftGray = (leftGray.w == leftColor.w && leftGray.h == leftColor.h && leftGray.px.size() == leftColor.px.size());
     const bool hasRightGray = (rightGray.w == rightColor.w && rightGray.h == rightColor.h && rightGray.px.size() == rightColor.px.size());
 
-    const float invScale = 1.0f / static_cast<float>(scaleDiv_);
+    const float invScale = static_cast<float>(mul_) / static_cast<float>(scaleDiv_);
     const float topX = splitTopX * invScale;
     const float botX = splitBotX * invScale;
     const float invBufH = bufH_ > 1 ? 1.0f / static_cast<float>(bufH_ - 1) : 0.0f;
@@ -995,6 +1007,48 @@ void Canvas::drawDiagonalSplit(const Image& leftColor, const Image& leftGray,
             row[x] = sampleSide(rightColor, rightGray, hasRightGray, rMapX[x], rsy, rSat, rKeep, rightDimAlpha);
         }
     }
+}
+
+void Canvas::drawMaskDevice(const uint8_t* mask, int mw, int mh, int stride, int x, int y, Color c) {
+    const uint32_t a = alphaOf(c);
+    if (mw <= 0 || mh <= 0 || a == 0) return;
+        Rect b = intersect({x, y, mw, mh}, bufClip_);
+        if (b.w <= 0 || b.h <= 0) return;
+        const uint32_t srcRb = c & 0x00FF00FFu;
+        const uint32_t srcG = c & 0x0000FF00u;
+        const uint32_t opaqueC = c | 0xFF000000u;
+        if (a >= 255u) {
+            for (int yy = b.y; yy < b.y + b.h; ++yy) {
+                uint32_t* __restrict__ row = &px_[static_cast<size_t>(yy) * bufW_];
+                const uint8_t* __restrict__ m = mask + static_cast<size_t>(yy - y) * stride;
+                for (int xx = b.x; xx < b.x + b.w; ++xx) {
+                    const uint32_t cov = m[xx - x];
+                    if (cov == 0u) continue;
+                    if (cov == 255u) {
+                        row[xx] = opaqueC;
+                    } else {
+                        const uint32_t d = row[xx];
+                        if ((d >> 24) == 255u) {
+                            const uint32_t inv = 255u - cov;
+                            const uint32_t rb = ((srcRb * cov + (d & 0x00FF00FFu) * inv + 0x00800080u) >> 8) & 0x00FF00FFu;
+                            const uint32_t g = ((srcG * cov + (d & 0x0000FF00u) * inv + 0x00008000u) >> 8) & 0x0000FF00u;
+                            row[xx] = 0xFF000000u | rb | g;
+                        } else {
+                            blend(row[xx], c, cov);
+                        }
+                    }
+                }
+            }
+        } else {
+            for (int yy = b.y; yy < b.y + b.h; ++yy) {
+                uint32_t* __restrict__ row = &px_[static_cast<size_t>(yy) * bufW_];
+                const uint8_t* __restrict__ m = mask + static_cast<size_t>(yy - y) * stride;
+                for (int xx = b.x; xx < b.x + b.w; ++xx) {
+                    const uint32_t cov = m[xx - x];
+                    if (cov) blend(row[xx], c, div255(a * cov));
+                }
+            }
+        }
 }
 
 }  // namespace xc::ui
