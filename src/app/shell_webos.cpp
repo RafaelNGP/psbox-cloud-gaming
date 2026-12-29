@@ -21,7 +21,7 @@ SDL_Window* webosSdlWindow();
 
 namespace xc::input {
 void webosHandleControllerEvent(const SDL_Event& ev);
-void webosHandleRemoteKey(SDL_Keycode sym, SDL_Scancode scancode, bool down);
+bool webosHandleRemoteKey(SDL_Keycode sym, SDL_Scancode scancode, bool down);
 void webosHandleKbmEvent(const SDL_Event& ev);
 bool webosKbmCaptured();
 void webosResetRemoteKeys();
@@ -45,12 +45,15 @@ bool g_hasFocus = true;
 bool isDedicatedWebosRemoteKey(SDL_Keycode sym, SDL_Scancode scancode) {
     switch (static_cast<int>(scancode)) {
         case SDL_WEBOS_SCANCODE_BACK:
+        case SDL_SCANCODE_AC_BACK:
         case SDL_WEBOS_SCANCODE_RED:
         case SDL_WEBOS_SCANCODE_GREEN:
         case SDL_WEBOS_SCANCODE_YELLOW:
         case SDL_WEBOS_SCANCODE_BLUE:
         case SDL_WEBOS_SCANCODE_CH_UP:
         case SDL_WEBOS_SCANCODE_CH_DOWN:
+        case SDL_SCANCODE_MENU:
+        case SDL_SCANCODE_APPLICATION:
             return true;
         default:
             break;
@@ -112,6 +115,18 @@ bool pumpEvents() {
             case SDL_QUIT:
             case SDL_APP_TERMINATING:
                 return false;
+            case SDL_APP_WILLENTERBACKGROUND:
+            case SDL_APP_DIDENTERBACKGROUND:
+                g_hasFocus = false;
+                media::webosNdlSetForeground(false);
+                input::webosHandleKbmEvent(ev);
+                break;
+            case SDL_APP_WILLENTERFOREGROUND:
+            case SDL_APP_DIDENTERFOREGROUND:
+                g_hasFocus = true;
+                media::webosNdlSetForeground(true);
+                input::webosHandleKbmEvent(ev);
+                break;
             case SDL_WINDOWEVENT:
                 if (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
                     g_hasFocus = true;
@@ -134,6 +149,7 @@ bool pumpEvents() {
             case SDL_KEYUP: {
                 const bool down = (ev.type == SDL_KEYDOWN);
                 const bool isBack = (static_cast<int>(ev.key.keysym.scancode) == SDL_WEBOS_SCANCODE_BACK ||
+                                     ev.key.keysym.scancode == SDL_SCANCODE_AC_BACK ||
                                      ev.key.keysym.sym == SDLK_AC_BACK ||
                                      ev.key.keysym.sym == SDLK_ESCAPE ||
                                      ev.key.keysym.sym == 461);
@@ -145,12 +161,31 @@ bool pumpEvents() {
                 if (g_textInput && isBack && down) {
                     setTextInput(false);
                 }
-                if (!g_textInput) {
-                    input::webosHandleKbmEvent(ev);
-                }
+                const bool captured = input::webosKbmCaptured();
+                bool consumedByRemote = false;
                 if ((!g_textInput || isBack) &&
-                    (!input::webosKbmCaptured() || isDedicatedWebosRemoteKey(ev.key.keysym.sym, ev.key.keysym.scancode))) {
-                    input::webosHandleRemoteKey(ev.key.keysym.sym, ev.key.keysym.scancode, down);
+                    (!captured || isDedicatedWebosRemoteKey(ev.key.keysym.sym, ev.key.keysym.scancode))) {
+                    consumedByRemote = input::webosHandleRemoteKey(ev.key.keysym.sym, ev.key.keysym.scancode, down);
+                }
+                static int s_keyLogs = 0;
+                if (down && s_keyLogs < 40) {
+                    ++s_keyLogs;
+                    XC_LOGI("webos key: sym=%d sc=%d rep=%d cap=%d remote=%d text=%d",
+                            static_cast<int>(ev.key.keysym.sym),
+                            static_cast<int>(ev.key.keysym.scancode),
+                            static_cast<int>(ev.key.repeat),
+                            captured ? 1 : 0,
+                            consumedByRemote ? 1 : 0,
+                            g_textInput ? 1 : 0);
+                }
+                // Keep TV remote keys out of KBM state so UI button hints do not flicker
+                // between keyboard/mouse and controller glyphs, and dedicated remote keys
+                // (e.g. Back/AC_BACK) never double-fire into KBM while mouse is captured.
+                // Always forward SDL_KEYUP so keys pressed while captured (or before text
+                // input) never stick in KBM if capture/text state flips before release;
+                // kbm_webos.cpp ignores unmatched KEYUPs without setting g_seenKeyboard.
+                if (!down || (!g_textInput && !consumedByRemote)) {
+                    input::webosHandleKbmEvent(ev);
                 }
                 break;
             }

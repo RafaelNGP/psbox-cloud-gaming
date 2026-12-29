@@ -21,6 +21,7 @@ public:
         uint64_t pts = 0;
         bool error = false;
         bool pending = false;
+        bool requestKeyframe = false;
         const uint8_t* uv = nullptr;
         int uvPitchBytes = 0;
         bool nv21 = false;

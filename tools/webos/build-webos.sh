@@ -91,6 +91,9 @@ cat > "$STAGE_DIR/appinfo.json" <<EOF
     "iconColor": "#0b1220",
     "splashBackground": "splash.png",
     "appDescription": "PSBox Cloud Gaming & Loft for LG webOS",
+    "transparent": true,
+    "nativeLifeCycleInterfaceVersion": 2,
+    "requiredMemory": 160,
     "supportTouchMode": "full",
     "useAllMouseButtons": true,
     "resolution": "1920x1080"

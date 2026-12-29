@@ -2,6 +2,7 @@
 """Pure-Python LG webOS .ipk packager (ar + debian-binary + control.tar.gz + data.tar.gz)."""
 
 import io
+import json
 import os
 import sys
 import tarfile
@@ -31,11 +32,11 @@ def _add_tree(tar: tarfile.TarFile, src_dir: str, arc_prefix: str, mtime: int) -
         arc_dir = arc_prefix if rel_root == "." else f"{arc_prefix}/{rel_root}"
         di = tarfile.TarInfo(arc_dir)
         di.type = tarfile.DIRTYPE
-        di.mode = 0o777 if rel_root == "data" or rel_root.startswith("data/") else 0o775
+        di.mode = 0o777 if (rel_root == "data" or rel_root.startswith("data/")) else 0o755
         di.uid = 0
-        di.gid = 5000
+        di.gid = 0
         di.uname = "root"
-        di.gname = ""
+        di.gname = "root"
         di.mtime = mtime
         tar.addfile(di)
         for fname in files:
@@ -44,11 +45,11 @@ def _add_tree(tar: tarfile.TarFile, src_dir: str, arc_prefix: str, mtime: int) -
             st = os.stat(fpath)
             ti = tarfile.TarInfo(arc_path)
             ti.size = st.st_size
-            ti.mode = 0o775 if (st.st_mode & 0o111) else 0o664
+            ti.mode = 0o755 if (st.st_mode & 0o111) else 0o644
             ti.uid = 0
-            ti.gid = 5000
+            ti.gid = 0
             ti.uname = "root"
-            ti.gname = ""
+            ti.gname = "root"
             ti.mtime = mtime
             with open(fpath, "rb") as fh:
                 tar.addfile(ti, fh)
@@ -79,7 +80,7 @@ def build_ipk(app_dir: str, app_id: str, version: str, arch: str, out_path: str)
     ).encode("utf-8")
 
     ctrl_buf = io.BytesIO()
-    with tarfile.open(fileobj=ctrl_buf, mode="w:gz", format=tarfile.USTAR_FORMAT) as tar:
+    with tarfile.open(fileobj=ctrl_buf, mode="w:gz", format=tarfile.GNU_FORMAT) as tar:
         ci = tarfile.TarInfo("./control")
         ci.size = len(control_txt)
         ci.mode = 0o644
@@ -89,9 +90,28 @@ def build_ipk(app_dir: str, app_id: str, version: str, arch: str, out_path: str)
         tar.addfile(ci, io.BytesIO(control_txt))
     control_tgz = ctrl_buf.getvalue()
 
+    app_title = app_id
+    appinfo_path = os.path.join(app_dir, "appinfo.json")
+    if os.path.isfile(appinfo_path):
+        try:
+            with open(appinfo_path, "r", encoding="utf-8") as fh:
+                app_title = json.load(fh).get("title", app_id)
+        except Exception:
+            pass
+    packageinfo_bytes = json.dumps(
+        {"id": app_id, "version": version, "app": app_id, "loc_name": app_title},
+        indent=2,
+    ).encode("utf-8")
+
     data_buf = io.BytesIO()
-    with tarfile.open(fileobj=data_buf, mode="w:gz", format=tarfile.USTAR_FORMAT) as tar:
-        for prefix in ("./usr", "./usr/palm", "./usr/palm/applications"):
+    with tarfile.open(fileobj=data_buf, mode="w:gz", format=tarfile.GNU_FORMAT) as tar:
+        for prefix in (
+            "./usr",
+            "./usr/palm",
+            "./usr/palm/applications",
+            "./usr/palm/packages",
+            f"./usr/palm/packages/{app_id}",
+        ):
             di = tarfile.TarInfo(prefix)
             di.type = tarfile.DIRTYPE
             di.mode = 0o755
@@ -99,6 +119,13 @@ def build_ipk(app_dir: str, app_id: str, version: str, arch: str, out_path: str)
             di.uname = di.gname = "root"
             di.mtime = mtime
             tar.addfile(di)
+        pi = tarfile.TarInfo(f"./usr/palm/packages/{app_id}/packageinfo.json")
+        pi.size = len(packageinfo_bytes)
+        pi.mode = 0o644
+        pi.uid = pi.gid = 0
+        pi.uname = pi.gname = "root"
+        pi.mtime = mtime
+        tar.addfile(pi, io.BytesIO(packageinfo_bytes))
         _add_tree(tar, app_dir, f"./usr/palm/applications/{app_id}", mtime)
     data_tgz = data_buf.getvalue()
 
@@ -116,7 +143,8 @@ def main() -> int:
     if len(sys.argv) != 5:
         print("usage: package-ipk.py <app_dir> <app_id> <version> <out.ipk>", file=sys.stderr)
         return 2
-    build_ipk(sys.argv[1], sys.argv[2], sys.argv[3], "arm", sys.argv[4])
+    # Use Architecture: all so opkg accepts the package on every LG SoC (k6lp, m16p, o20, etc.)
+    build_ipk(sys.argv[1], sys.argv[2], sys.argv[3], "all", sys.argv[4])
     return 0
 
 

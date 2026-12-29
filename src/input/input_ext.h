@@ -41,4 +41,11 @@ void sdlInputInit(SDL_Window* window);
 void sdlInputEvent(const SDL_Event& event);
 void sdlInputShutdown();
 
+// TV / remote one-shot Back and Menu pulses (consumed by main loop so fast
+// KEYDOWN+KEYUP pulses never get lost and in-game Back opens the stream menu).
+void notifyRemoteBackPressed();
+void notifyRemoteMenuPressed();
+bool takeRemoteBackPressed();
+bool takeRemoteMenuPressed();
+
 }  // namespace xc::input

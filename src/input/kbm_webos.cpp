@@ -274,10 +274,11 @@ void applyCapture() {
         g_captured = hold;
         turnedOn = hold;
         g_dx = g_dy = 0;
+        g_wheel = 0;
         g_hasLastPos = false;
+        g_sdlButtons = 0;
+        g_sdlClicked = 0;
         if (hold) {
-            g_sdlButtons = 0;
-            g_sdlClicked = 0;
             openRawMiceLocked();
             if (!g_evMice.empty()) mode = "evdev";
             else if (!g_hidMice.empty()) mode = "hidraw";
@@ -312,12 +313,13 @@ void webosHandleKbmEvent(const SDL_Event& e) {
         const uint8_t vk = scancodeToVk(sc);
         if (vk == 0) break;  // Ignore TV remote-only scancodes without VK mapping.
         std::lock_guard<std::mutex> lock(g_mutex);
-        g_seenKeyboard = true;
         if (e.type == SDL_KEYDOWN) {
+            g_seenKeyboard = true;
             if (!g_down[sc]) g_pressed.push_back(sc);
             g_down[sc] = true;
         } else {
-            const bool quick = g_down[sc] && std::find(g_pressed.begin(), g_pressed.end(), sc) != g_pressed.end();
+            if (!g_down[sc]) break;  // Ignore orphan KEYUPs across capture/remote transitions.
+            const bool quick = std::find(g_pressed.begin(), g_pressed.end(), sc) != g_pressed.end();
             if (quick) g_tapped.push_back(vk);
             g_down[sc] = false;
         }
@@ -361,11 +363,13 @@ void webosHandleKbmEvent(const SDL_Event& e) {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (g_captured && rawMouseActiveLocked()) break;
         g_seenMouse = true;
-        if (e.type == SDL_MOUSEBUTTONDOWN) {
-            g_sdlButtons |= bit;
-            g_sdlClicked |= bit;
-        } else {
-            g_sdlButtons &= ~bit;
+        if (g_captured) {
+            if (e.type == SDL_MOUSEBUTTONDOWN) {
+                g_sdlButtons |= bit;
+                g_sdlClicked |= bit;
+            } else {
+                g_sdlButtons &= ~bit;
+            }
         }
         break;
     }
@@ -375,7 +379,30 @@ void webosHandleKbmEvent(const SDL_Event& e) {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (g_captured && rawMouseActiveLocked()) break;
         g_seenMouse = true;
-        g_wheel += notches;
+        if (g_captured) {
+            g_wheel += notches;
+        }
+        break;
+    }
+    case SDL_APP_WILLENTERFOREGROUND:
+    case SDL_APP_DIDENTERFOREGROUND: {
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            g_focused = true;
+        }
+        applyCapture();
+        break;
+    }
+    case SDL_APP_WILLENTERBACKGROUND:
+    case SDL_APP_DIDENTERBACKGROUND: {
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            g_focused = false;
+            std::fill(std::begin(g_down), std::end(g_down), false);
+            g_sdlButtons = 0;
+            g_sdlClicked = 0;
+        }
+        applyCapture();
         break;
     }
     case SDL_WINDOWEVENT:
@@ -391,6 +418,7 @@ void webosHandleKbmEvent(const SDL_Event& e) {
                 g_focused = false;
                 std::fill(std::begin(g_down), std::end(g_down), false);
                 g_sdlButtons = 0;
+                g_sdlClicked = 0;
             }
             applyCapture();
         }

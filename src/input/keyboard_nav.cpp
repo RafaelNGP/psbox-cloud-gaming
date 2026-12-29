@@ -231,7 +231,8 @@ bool touchpadAsMouse(const ControllerState& pad, uint64_t nowMs, TouchpadMouse& 
 
 void controllerAsMouse(const ControllerState& pad, uint64_t nowMs, ControllerMouse& state, KbmInput& io) {
     constexpr float kDeadzone = 0.18f;
-    constexpr float kMaxSpeed = 650.0f;
+    static constexpr float kSpeeds[] = {250.0f, 650.0f, 1400.0f};
+    const float maxSpeed = kSpeeds[std::clamp(state.speedLevel, 0, 2)];
     float dt = 0.016f;
     if (state.lastMs != 0 && nowMs >= state.lastMs) {
         dt = std::clamp(static_cast<float>(nowMs - state.lastMs) / 1000.0f, 0.0f, 0.05f);
@@ -247,7 +248,7 @@ void controllerAsMouse(const ControllerState& pad, uint64_t nowMs, ControllerMou
     if (mag > kDeadzone) {
         const float norm = std::clamp((mag - kDeadzone) / (1.0f - kDeadzone), 0.0f, 1.0f);
         const float curve = std::pow(norm, 1.75f);
-        const float scale = curve * kMaxSpeed * dt / mag;
+        const float scale = curve * maxSpeed * dt / mag;
         state.remX += sx * scale;
         state.remY += sy * scale;
         const int32_t dx = static_cast<int32_t>(state.remX);
@@ -293,7 +294,14 @@ void releaseControllerMouse(ControllerMouse& state, KbmInput& io) {
     if (state.prevButtons != 0) io.moved = true;
     if (state.prevEnter) io.keys.push_back({0x0D, false});
     if (state.prevEsc) io.keys.push_back({0x1B, false});
+    const int savedSpeed = state.speedLevel;
     state = {};
+    state.speedLevel = savedSpeed;
+}
+
+int cycleControllerMouseSpeed(ControllerMouse& state) {
+    state.speedLevel = (state.speedLevel + 1) % 3;
+    return state.speedLevel;
 }
 
 }  // namespace xc::input

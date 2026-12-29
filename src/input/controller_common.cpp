@@ -231,6 +231,13 @@ void notePadActivity(int slot) {
 }
 
 static std::atomic<bool> g_vibrationEnabled{true};
+static std::atomic<bool> g_remoteBackPressed{false};
+static std::atomic<bool> g_remoteMenuPressed{false};
+
+void notifyRemoteBackPressed() { g_remoteBackPressed.store(true, std::memory_order_release); }
+void notifyRemoteMenuPressed() { g_remoteMenuPressed.store(true, std::memory_order_release); }
+bool takeRemoteBackPressed() { return g_remoteBackPressed.exchange(false, std::memory_order_acq_rel); }
+bool takeRemoteMenuPressed() { return g_remoteMenuPressed.exchange(false, std::memory_order_acq_rel); }
 
 void setVibrationEnabled(bool on) {
     g_vibrationEnabled.store(on, std::memory_order_relaxed);

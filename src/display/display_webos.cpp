@@ -448,7 +448,14 @@ void setRestore(bool) {}
 void setLegacyPrecision(bool) {}
 void setChromaGuide(bool) {}
 void setOverlayRefreshAlways(bool) {}
-DisplayCaps caps() { return {}; }
+DisplayCaps caps() {
+    DisplayCaps c{};
+    // 20 Mbps TV default (matching gfn-webos for unprivileged webOS 512 KiB rmem_max)
+    // and 250 ms max video lag backlog before keyframe reset.
+    c.defaultMaxBitrate = 20000000u;
+    c.maxVideoLagMs = 250u;
+    return c;
+}
 void setSwapImages(int) {}
 void setLowLatencyPresent(bool) {}
 void setPresentWait(bool) {}

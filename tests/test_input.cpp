@@ -782,6 +782,21 @@ static void testControllerAsMouse() {
     CHECK(io.moved && io.buttons == 0);
     CHECK(io.keys.size() == 1 && io.keys[0].vk == 0x0D && !io.keys[0].pressed);
     CHECK(cm.prevButtons == 0 && !cm.prevEnter && !cm.prevEsc && cm.lastMs == 0);
+
+    // 8. LauncherMouse speed tiers (Slow < Normal < Fast) cycle cleanly and survive release.
+    CHECK(cm.speedLevel == 1);
+    CHECK(cycleControllerMouseSpeed(cm) == 2);
+    pad = {}; io = {}; pad.leftStickX = 1.0f;
+    controllerAsMouse(pad, 2000, cm, io);
+    const int32_t fastDx = io.dx;
+    CHECK(cycleControllerMouseSpeed(cm) == 0);
+    pad = {}; io = {}; pad.leftStickX = 1.0f;
+    controllerAsMouse(pad, 2016, cm, io);
+    const int32_t slowDx = io.dx;
+    CHECK(fastDx > slowDx && slowDx > 0);
+    io = {};
+    releaseControllerMouse(cm, io);
+    CHECK(cm.speedLevel == 0);
 }
 
 static void testSwitchSixAxisConversion() {
@@ -3827,9 +3842,36 @@ static void testHidMouseParser() {
     }
 }
 
+static void testRemoteBackAndMenuPulses() {
+    using namespace xc::input;
+    // Drain any prior state
+    (void)takeRemoteBackPressed();
+    (void)takeRemoteMenuPressed();
+    CHECK(!takeRemoteBackPressed());
+    CHECK(!takeRemoteMenuPressed());
+
+    // Single-shot pulse semantics: set -> true once -> false next read
+    notifyRemoteBackPressed();
+    CHECK(takeRemoteBackPressed());
+    CHECK(!takeRemoteBackPressed());
+
+    notifyRemoteMenuPressed();
+    CHECK(takeRemoteMenuPressed());
+    CHECK(!takeRemoteMenuPressed());
+
+    // Independent channels: back does not clear menu and vice versa
+    notifyRemoteBackPressed();
+    notifyRemoteMenuPressed();
+    CHECK(takeRemoteBackPressed());
+    CHECK(takeRemoteMenuPressed());
+    CHECK(!takeRemoteBackPressed());
+    CHECK(!takeRemoteMenuPressed());
+}
+
 void runInputTests() {
     testControllerTuning();
     testHidMouseParser();
+    testRemoteBackAndMenuPulses();
     testUsbPadRumblePacket();
     testUsbInstruments();
     testHidToVk();

@@ -92,10 +92,13 @@ struct ControllerMouse {
     uint8_t prevButtons = 0;
     bool prevEnter = false;
     bool prevEsc = false;
+    int speedLevel = 1;  // 0 = slow (250 px/s), 1 = normal (650 px/s), 2 = fast (1400 px/s)
 };
 // Converts `pad` into mouse movement/clicks/wheel and Enter/Esc keys in `io`.
 void controllerAsMouse(const ControllerState& pad, uint64_t nowMs, ControllerMouse& state, KbmInput& io);
 // Releases any held mouse buttons or Enter/Esc keys and resets `state`.
 void releaseControllerMouse(ControllerMouse& state, KbmInput& io);
+// Cycles speed tier (0 -> 1 -> 2 -> 0) and returns the new tier.
+int cycleControllerMouseSpeed(ControllerMouse& state);
 
 }  // namespace xc::input

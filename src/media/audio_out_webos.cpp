@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
-// LG webOS audio output backend using SDL2 (48 kHz S16LE stereo, 20 ms period).
+// LG webOS audio output backend using SDL2 (48 kHz S16LSB stereo, 10 ms period).
+// Decoupled completely from Starfish (needAudio=false) and NDL DirectMedia so
+// audio callbacks never contend with hardware video decoding.
 #include "media/audio_out.h"
 #include "media/audio_queue.h"
 #include "util/log.h"
@@ -17,9 +19,6 @@
 #include <vector>
 
 namespace xc::media {
-
-bool webosNdlAudioActive();
-bool webosNdlPlayAudio(const float* interleavedStereo, size_t frames);
 
 namespace {
 
@@ -39,11 +38,6 @@ void SDLCALL audioCallback(void*, Uint8* stream, int len) {
     const int hapticsLvl = audioHapticsLevel();
     if (hapticsLvl > 0) {
         audioToHaptics().process(g_pullScratch.data(), frames, hapticsLvl);
-    }
-    if (webosNdlAudioActive()) {
-        webosNdlPlayAudio(g_pullScratch.data(), frames);
-        std::memset(stream, 0, static_cast<size_t>(len));
-        return;
     }
     int16_t* out = reinterpret_cast<int16_t*>(stream);
     for (size_t i = 0; i < samples; ++i) {
@@ -66,9 +60,9 @@ bool audioStart() {
     }
     SDL_AudioSpec want{}, have{};
     want.freq = AudioQueue::kRate;
-    want.format = AUDIO_S16SYS;
+    want.format = AUDIO_S16LSB;
     want.channels = 2;
-    want.samples = 960;  // 20 ms matches PulseAudio/Opus frame period on LG TVs
+    want.samples = 480;  // 10 ms low-latency period (matches gfn-webos)
     want.callback = audioCallback;
     g_pullScratch.resize(static_cast<size_t>(want.samples) * 2);
     g_dev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
@@ -80,7 +74,7 @@ bool audioStart() {
     }
     audioQueue().open();
     SDL_PauseAudioDevice(g_dev, 0);
-    XC_LOGI("webos audio: open (driver=%s freq=%d fmt=0x%x ch=%d samples=%d)",
+    XC_LOGI("webos audio: open SDL2 independent (driver=%s freq=%d fmt=0x%x ch=%d samples=%d)",
             SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?",
             have.freq, static_cast<unsigned>(have.format), have.channels, have.samples);
     return true;

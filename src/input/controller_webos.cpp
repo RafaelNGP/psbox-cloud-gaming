@@ -105,6 +105,7 @@ std::mutex g_mutex;
 std::array<PadSlot, kWebosMaxPads> g_slots{};
 std::set<SDL_JoystickID> g_ignoredJoyIds;
 RawPad g_remoteState{};
+RawPad g_remoteLatched{};
 bool g_remoteActive = false;
 
 float axisToFloat(Sint16 v) {
@@ -322,20 +323,21 @@ void readRawJoystick(SDL_Joystick* joy, RawPad& out) {
 
 void mergeRemote(RawPad& out) {
     if (!g_remoteActive) return;
-    out.dpadUp |= g_remoteState.dpadUp;
-    out.dpadDown |= g_remoteState.dpadDown;
-    out.dpadLeft |= g_remoteState.dpadLeft;
-    out.dpadRight |= g_remoteState.dpadRight;
-    out.btnA |= g_remoteState.btnA;
-    out.btnB |= g_remoteState.btnB;
-    out.btnX |= g_remoteState.btnX;
-    out.btnY |= g_remoteState.btnY;
-    out.btnOptions |= g_remoteState.btnOptions;
-    out.btnTouchpad |= g_remoteState.btnTouchpad;
-    out.btnL1 |= g_remoteState.btnL1;
-    out.btnR1 |= g_remoteState.btnR1;
-    out.l2 = std::max(out.l2, g_remoteState.l2);
-    out.r2 = std::max(out.r2, g_remoteState.r2);
+    out.dpadUp |= g_remoteState.dpadUp || g_remoteLatched.dpadUp;
+    out.dpadDown |= g_remoteState.dpadDown || g_remoteLatched.dpadDown;
+    out.dpadLeft |= g_remoteState.dpadLeft || g_remoteLatched.dpadLeft;
+    out.dpadRight |= g_remoteState.dpadRight || g_remoteLatched.dpadRight;
+    out.btnA |= g_remoteState.btnA || g_remoteLatched.btnA;
+    out.btnB |= g_remoteState.btnB || g_remoteLatched.btnB;
+    out.btnX |= g_remoteState.btnX || g_remoteLatched.btnX;
+    out.btnY |= g_remoteState.btnY || g_remoteLatched.btnY;
+    out.btnOptions |= g_remoteState.btnOptions || g_remoteLatched.btnOptions;
+    out.btnTouchpad |= g_remoteState.btnTouchpad || g_remoteLatched.btnTouchpad;
+    out.btnL1 |= g_remoteState.btnL1 || g_remoteLatched.btnL1;
+    out.btnR1 |= g_remoteState.btnR1 || g_remoteLatched.btnR1;
+    out.l2 = std::max(out.l2, std::max(g_remoteState.l2, g_remoteLatched.l2));
+    out.r2 = std::max(out.r2, std::max(g_remoteState.r2, g_remoteLatched.r2));
+    g_remoteLatched = {};
 }
 
 }  // namespace
@@ -358,32 +360,62 @@ void webosHandleControllerEvent(const SDL_Event& ev) {
 void webosResetRemoteKeys() {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_remoteState = {};
+    g_remoteLatched = {};
 }
 
-void webosHandleRemoteKey(SDL_Keycode sym, SDL_Scancode scancode, bool down) {
+bool webosHandleRemoteKey(SDL_Keycode sym, SDL_Scancode scancode, bool down) {
     std::lock_guard<std::mutex> lock(g_mutex);
+    auto setBtn = [&](bool RawPad::*field) {
+        g_remoteState.*field = down;
+        if (down) g_remoteLatched.*field = true;
+    };
     bool matched = true;
     switch (static_cast<int>(scancode)) {
         case SDL_WEBOS_SCANCODE_BACK:
-            g_remoteState.btnB = down;
+        case SDL_SCANCODE_AC_BACK:
+        case SDL_SCANCODE_ESCAPE:
+        case SDL_SCANCODE_BACKSPACE:
+            if (down) notifyRemoteBackPressed();
             break;
         case SDL_WEBOS_SCANCODE_RED:
-            g_remoteState.btnX = down;
+            setBtn(&RawPad::btnX);
             break;
         case SDL_WEBOS_SCANCODE_GREEN:
-            g_remoteState.btnY = down;
+            setBtn(&RawPad::btnY);
             break;
         case SDL_WEBOS_SCANCODE_YELLOW:
-            g_remoteState.btnOptions = down;
+        case SDL_SCANCODE_MENU:
+        case SDL_SCANCODE_APPLICATION:
+            setBtn(&RawPad::btnOptions);
+            if (down) notifyRemoteMenuPressed();
             break;
         case SDL_WEBOS_SCANCODE_BLUE:
-            g_remoteState.btnTouchpad = down;
+            setBtn(&RawPad::btnTouchpad);
             break;
         case SDL_WEBOS_SCANCODE_CH_UP:
-            g_remoteState.btnL1 = down;
+        case SDL_SCANCODE_PAGEUP:
+            setBtn(&RawPad::btnL1);
             break;
         case SDL_WEBOS_SCANCODE_CH_DOWN:
-            g_remoteState.btnR1 = down;
+        case SDL_SCANCODE_PAGEDOWN:
+            setBtn(&RawPad::btnR1);
+            break;
+        case SDL_SCANCODE_UP:
+            setBtn(&RawPad::dpadUp);
+            break;
+        case SDL_SCANCODE_DOWN:
+            setBtn(&RawPad::dpadDown);
+            break;
+        case SDL_SCANCODE_LEFT:
+            setBtn(&RawPad::dpadLeft);
+            break;
+        case SDL_SCANCODE_RIGHT:
+            setBtn(&RawPad::dpadRight);
+            break;
+        case SDL_SCANCODE_RETURN:
+        case SDL_SCANCODE_KP_ENTER:
+        case SDL_SCANCODE_SELECT:
+            setBtn(&RawPad::btnA);
             break;
         default:
             matched = false;
@@ -392,53 +424,58 @@ void webosHandleRemoteKey(SDL_Keycode sym, SDL_Scancode scancode, bool down) {
     if (!matched) {
         matched = true;
         switch (sym) {
-            case SDLK_UP: g_remoteState.dpadUp = down; break;
-            case SDLK_DOWN: g_remoteState.dpadDown = down; break;
-            case SDLK_LEFT: g_remoteState.dpadLeft = down; break;
-            case SDLK_RIGHT: g_remoteState.dpadRight = down; break;
+            case SDLK_UP: setBtn(&RawPad::dpadUp); break;
+            case SDLK_DOWN: setBtn(&RawPad::dpadDown); break;
+            case SDLK_LEFT: setBtn(&RawPad::dpadLeft); break;
+            case SDLK_RIGHT: setBtn(&RawPad::dpadRight); break;
             case SDLK_RETURN:
             case SDLK_KP_ENTER:
             case SDLK_SELECT:
-                g_remoteState.btnA = down;
+                setBtn(&RawPad::btnA);
                 break;
             case SDLK_AC_BACK:
             case SDLK_ESCAPE:
             case SDLK_BACKSPACE:
             case 461:  // LG webOS Back key
-                g_remoteState.btnB = down;
+                if (down) notifyRemoteBackPressed();
                 break;
             case 403:  // LG Red
-                g_remoteState.btnX = down;
+                setBtn(&RawPad::btnX);
                 break;
             case 404:  // LG Green
-                g_remoteState.btnY = down;
+                setBtn(&RawPad::btnY);
                 break;
             case 405:  // LG Yellow
             case 457:  // LG Info / Settings
             case SDLK_MENU:
             case SDLK_APPLICATION:
+                setBtn(&RawPad::btnOptions);
+                if (down) notifyRemoteMenuPressed();
+                break;
             case SDLK_m:
             case SDLK_0:
-                g_remoteState.btnOptions = down;
+                setBtn(&RawPad::btnOptions);
                 break;
             case 406:  // LG Blue
-                g_remoteState.btnTouchpad = down;
+                setBtn(&RawPad::btnTouchpad);
                 break;
             case SDLK_PAGEUP:
             case 427:  // LG Channel Up
-                g_remoteState.btnL1 = down;
+                setBtn(&RawPad::btnL1);
                 break;
             case SDLK_PAGEDOWN:
             case 428:  // LG Channel Down
-                g_remoteState.btnR1 = down;
+                setBtn(&RawPad::btnR1);
                 break;
             case 412:  // LG Rewind
             case SDLK_1:
                 g_remoteState.l2 = down ? 1.0f : 0.0f;
+                if (down) g_remoteLatched.l2 = 1.0f;
                 break;
             case 417:  // LG Fast Forward
             case SDLK_2:
                 g_remoteState.r2 = down ? 1.0f : 0.0f;
+                if (down) g_remoteLatched.r2 = 1.0f;
                 break;
             default:
                 matched = false;
@@ -449,6 +486,7 @@ void webosHandleRemoteKey(SDL_Keycode sym, SDL_Scancode scancode, bool down) {
         g_remoteActive = true;
         if (down) notePadActivity(0);
     }
+    return matched;
 }
 
 namespace backend {

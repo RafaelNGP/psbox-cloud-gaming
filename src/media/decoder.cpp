@@ -1049,6 +1049,7 @@ bool VideoDecoder::decode(const uint8_t* data, size_t len, Picture& out, uint32_
             return true;
         }
         if (hp.pending) {
+            if (hp.requestKeyframe) needsKeyframe_ = true;
             ++consecutivePending_;
             const int pendingLimit = profileLogged_ ? 60 : 24;
             if (consecutivePending_ <= pendingLimit) {
