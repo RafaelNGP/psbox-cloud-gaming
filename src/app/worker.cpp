@@ -1983,18 +1983,13 @@ void worker() {
                         std::lock_guard<std::mutex> lock(g_settingsMutex);
                         previewActive = g_settings.previewFeatures;
                     }
+                    static std::string claimedFor;
                     if (tile.titleId == "FORTNITE" && result.find("code=NoEntitlement") != std::string::npos) {
                         g_ui->showPlayError(ui::tr(ui::Str::FortniteAccessDenied), tile,
                                             "https://play.xbox.com/products/BT5P2X999VH2/fortnite");
-                    } else if (isFreeUser && isF2P) {
-                        if (!previewActive) {
-                            g_ui->showPlayError(ui::tr(ui::Str::F2pPreviewRequiredDesc), tile, "https://www.xbox.com/play");
-                        } else {
-                            g_ui->showPlayError(ui::tr(ui::Str::F2pPreviewAccountNeededDesc), tile, "https://www.xbox.com/play");
-                        }
-                    } else if (static std::string claimedFor; tile.freeInStore && !tile.productId.empty() && claimedFor != tile.productId) {
-                        // Free in the store and not on the account yet: got here and now (once per
-                        // game; a second refusal is shown as it is).
+                    } else if (tile.freeInStore && !tile.productId.empty() && claimedFor != tile.productId) {
+                        // Free in the store and not on the account yet: claim it once before
+                        // falling back to Preview/entitlement guidance (#944).
                         claimedFor = tile.productId;
                         XC_LOGI("play: %s is free and not on the account yet; getting it", tile.titleId.c_str());
                         {
@@ -2002,6 +1997,12 @@ void worker() {
                             g_playTile = tile;
                         }
                         g_command = kClaimFree;
+                    } else if (isFreeUser && isF2P) {
+                        if (!previewActive) {
+                            g_ui->showPlayError(ui::tr(ui::Str::F2pPreviewRequiredDesc), tile, "https://www.xbox.com/play");
+                        } else {
+                            g_ui->showPlayError(ui::tr(ui::Str::F2pPreviewAccountNeededDesc), tile, "https://www.xbox.com/play");
+                        }
                     } else {
                         g_ui->showPlayError(ui::trf(tile.freeInStore ? ui::Str::NoEntitlementFree : ui::Str::NoEntitlement,
                                                     tile.name),
@@ -2041,6 +2042,8 @@ void worker() {
                         g_ui->showError(dnsLookupMessage());
                     } else if (std::string serviceMsg = ui::formatXboxServicePlayError(result); !serviceMsg.empty()) {
                         g_ui->showPlayError(serviceMsg, tile);
+                    } else if (std::string gfnMsg = ui::formatGfnServicePlayError(result); !gfnMsg.empty()) {
+                        g_ui->showPlayError(gfnMsg, tile);
                     } else {
                         g_ui->showPlayError(result.rfind("ERROR: ", 0) == 0 ? result.substr(7) : result, tile);
                     }

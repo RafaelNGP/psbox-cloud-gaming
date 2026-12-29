@@ -829,6 +829,8 @@ enum class Str {
     ResSwitchReconnectingHq,
     ResSwitchAdjusting,
     ResSwitchDoneSub,
+    GfnEntitlementDenied,
+    GfnLimitedModeDenied,
     Count
 };
 
@@ -852,6 +854,10 @@ std::string clockWarning(bool console, bool partialContent, const std::string& d
 // game closed on server) to a localized message clarifying the issue is on Xbox's
 // side rather than PSBox. Returns empty string if `rawError` is not recognized.
 std::string formatXboxServicePlayError(const std::string& rawError);
+// Maps GeForce NOW session refusal codes (ENTITLEMENT_FAILURE_STATUS / 8A910006,
+// STREAMING_NOT_ALLOWED_IN_LIMITED_MODE / 8A91000D) to localized guidance.
+// Returns empty string if `rawError` is not recognized.
+std::string formatGfnServicePlayError(const std::string& rawError);
 // tr() with one "%s" substituted.
 std::string trf(Str id, const std::string& arg);
 // tr() with two "%s" substituted in order.

@@ -458,6 +458,7 @@ bool saveSettings(const ui::SettingsChoice& choice) {
     bool storeChanged = false;
     bool queueAlertToggledOn = false;
     Settings snapshot;
+    std::string path;
     {
         std::lock_guard<std::mutex> lock(g_settingsMutex);
         std::string language = g_settings.language;
@@ -469,11 +470,13 @@ bool saveSettings(const ui::SettingsChoice& choice) {
         languageChanged = g_settings.language != language;
         storeChanged = g_settings.storeCountry != storeCountry;
         fullscreenChanged = g_settings.desktopFullscreen != fullscreen;
-        g_settings.save(settingsPath());  // warns itself
         snapshot = g_settings;
-        XC_LOGI("settings saved: language %s, %s, region %s", g_settings.language.c_str(), g_settings.resolution.c_str(),
-                g_settings.region.empty() ? "auto" : g_settings.region.c_str());
+        path = settingsPath();
     }
+    // Persist settings outside g_settingsMutex so disk/SSD flush never blocks other threads (#942).
+    snapshot.save(path);  // warns itself
+    XC_LOGI("settings saved: language %s, %s, region %s", snapshot.language.c_str(), snapshot.resolution.c_str(),
+            snapshot.region.empty() ? "auto" : snapshot.region.c_str());
     SettingsManager::instance().syncFrom(snapshot);
     if (!snapshot.automaticReports) report::clearAutomatic();
     applyControllerSettings();
@@ -2356,6 +2359,7 @@ bool Core::frame() {
         }
         input::setSensorsActive(needSensors);
     }
+    crash::setStep("frame.input");
     const bool tcgOpen = g_ui->screen() == ui::Screen::Loft && g_ui->isLoftTcgMode();
     int tcgPad = -1;
     if (tcgOpen) {
@@ -2956,6 +2960,7 @@ bool Core::frame() {
         }
     }
 
+    crash::setStep("frame.handle");
     ui::UiEvent ev = g_ui->handle(nav);
     int strength, hz, resistance, profile = 0;
     bool pulses;
@@ -2981,6 +2986,7 @@ bool Core::frame() {
         std::swap(prev.btnA, prev.btnB);
         XC_LOGI("confirm button: %s", circle ? "circle" : "cross");
     }
+    crash::setStep("frame.dispatch");
     dispatchUiAction(ev);
     autoplayScreens(*canvas, now);
 

@@ -424,6 +424,11 @@ void queueAutomatic(std::string_view kind, std::string_view stage, std::string_v
         // do not flood the anonymous bug-report collector with them.
         static constexpr std::string_view kNoisePatterns[] = {
             "code=NoEntitlement",
+            "Auth Status Code: NoEntitlement",
+            "ENTITLEMENT_FAILURE_STATUS",
+            "8A910006",
+            "STREAMING_NOT_ALLOWED_IN_LIMITED_MODE",
+            "8A91000D",
             "code=CloudHoursExhausted",
             "code=DuplicateSessionRequest",
             "code=DeviceTypeNotAllowed",

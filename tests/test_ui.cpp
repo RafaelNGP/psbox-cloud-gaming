@@ -3372,6 +3372,33 @@ static void testResolutionProgressBarAndMenuWidget() {
     setLanguage(Language::English);
 }
 
+static void testGfnServicePlayErrorAndLockFreeScreen() {
+    const std::string entMsg =
+        ui::formatGfnServicePlayError("GFN session start failed: HTTP 403: ENTITLEMENT_FAILURE_STATUS 8A910006");
+    CHECK(!entMsg.empty());
+    CHECK(entMsg == ui::tr(ui::Str::GfnEntitlementDenied));
+    CHECK(entMsg.find("8A910006") != std::string::npos);
+
+    const std::string limMsg =
+        ui::formatGfnServicePlayError("GFN session start failed: HTTP 500: STREAMING_NOT_ALLOWED_IN_LIMITED_MODE 8A91000D");
+    CHECK(!limMsg.empty());
+    CHECK(limMsg == ui::tr(ui::Str::GfnLimitedModeDenied));
+    CHECK(limMsg.find("8A91000D") != std::string::npos);
+
+    CHECK(ui::formatGfnServicePlayError("unrelated error").empty());
+
+    ui::Fonts fonts;
+    ui::ImageCache images([] {});
+    ui::AppUi ui(fonts, images);
+    CHECK(ui.screen() == ui::Screen::Splash);
+    ui.showHome();
+    CHECK(ui.screen() == ui::Screen::Home);
+    ui.showAccountCenter();
+    CHECK(ui.screen() == ui::Screen::AccountCenter);
+    ui.showHome();
+    CHECK(ui.screen() == ui::Screen::Home);
+}
+
 void runUiTests() {
     testStrings();
     testAccentColor();
@@ -3405,4 +3432,5 @@ void runUiTests() {
     testMasterConnectButtonClick();
     testHomeRowVerticalNavigation();
     testResolutionProgressBarAndMenuWidget();
+    testGfnServicePlayErrorAndLockFreeScreen();
 }

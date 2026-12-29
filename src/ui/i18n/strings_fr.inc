@@ -820,4 +820,6 @@ constexpr Column kFrench = {
     "Reconnexion vidéo en haut débit (~3 s)...", // ResSwitchReconnectingHq
     "Ajustement du flux vidéo...", // ResSwitchAdjusting
     "Résolution et débit mis à jour", // ResSwitchDoneSub
+    "GeForce NOW n'a pas pu vérifier l'accès à ce jeu (8A910006). Associez et synchronisez votre compte de boutique (Steam, Epic, Xbox ou Ubisoft) dans GeForce NOW et vérifiez que le jeu est dans votre bibliothèque.", // GfnEntitlementDenied
+    "GeForce NOW a bloqué le streaming car votre compte ou fournisseur partenaire est actuellement en mode limité (8A91000D). Vérifiez votre abonnement et l'état de votre compte GeForce NOW sur nvidia.com.", // GfnLimitedModeDenied
 };

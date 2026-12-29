@@ -185,6 +185,19 @@ std::string formatXboxServicePlayError(const std::string& rawError) {
     return {};
 }
 
+std::string formatGfnServicePlayError(const std::string& rawError) {
+    if (rawError.empty()) return {};
+    if (rawError.find("ENTITLEMENT_FAILURE_STATUS") != std::string::npos ||
+        rawError.find("8A910006") != std::string::npos) {
+        return tr(Str::GfnEntitlementDenied);
+    }
+    if (rawError.find("STREAMING_NOT_ALLOWED_IN_LIMITED_MODE") != std::string::npos ||
+        rawError.find("8A91000D") != std::string::npos) {
+        return tr(Str::GfnLimitedModeDenied);
+    }
+    return {};
+}
+
 std::string localizeGenre(std::string_view raw) {
     if (raw.empty()) return {};
     std::string key;

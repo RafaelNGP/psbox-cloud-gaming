@@ -648,24 +648,8 @@ std::vector<GameTile> AppUi::catalogForTrophySync() const {
 void AppUi::setCatalogState(std::vector<GameRow> rows, std::vector<GameTile> owned, std::vector<GameTile> purchasable,
                             bool ownedKnown, bool member, std::vector<GameTile> gpPool, std::vector<GameTile> libPool,
                             bool loadingActive, size_t loadingDone, size_t loadingTotal) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    CursorSnapshot snap = captureCursorSnapshotLocked();
-    // Release previous derived & catalog vectors before moving/rebuilding to avoid 2x peak RAM.
-    std::vector<GameTile>().swap(owned_);
-    std::vector<GameTile>().swap(purchasable_);
-    std::vector<GameTile>().swap(hiddenTiles_);
-    std::vector<GameRow>().swap(rows_);
-    std::vector<GameTile>().swap(results_);
-    allRows_ = std::move(rows);
-    allOwned_ = std::move(owned);
-    allPurchasable_ = std::move(purchasable);
-    ownedKnown_ = ownedKnown;
-    if (subscription_.empty() || subscription_ == "GamePass") {
-        subscription_ = member ? "GamePass" : "";
-    }
     // Avoid keeping a duplicate 6,500+ tile copy of the GFN search pool in both
-    // gamePassPool_ and libraryPool_: when gamePassPool_ already holds GFN tiles,
-    // keep only Xbox tiles in libraryPool_ and share GFN tiles from gamePassPool_.
+    // gamePassPool_ and libraryPool_ (done outside mutex_ to avoid stalling the UI thread).
     const bool gpHasGfn = std::any_of(gpPool.begin(), gpPool.end(), [](const GameTile& t) {
         return t.provider == provider::ProviderKind::GeForceNow;
     });
@@ -675,14 +659,41 @@ void AppUi::setCatalogState(std::vector<GameRow> rows, std::vector<GameTile> own
         });
         libPool.shrink_to_fit();
     }
-    gfnSearchSharedInGamePassPool_ = gpHasGfn;
-    gfnDetailHydratedId_.clear();
-    gamePassPool_ = std::move(gpPool);
-    libraryPool_ = std::move(libPool);
-    loading_ = loadingActive;
-    loadingDone_ = loadingDone;
-    loadingTotal_ = loadingTotal;
-    rebuildLocked(true, std::move(snap));
+
+    // Hold previous vectors outside mutex_ so freeing thousands of GameTile strings
+    // never blocks AppUi callers (e.g. main-loop watchdog during Settings, #942).
+    std::vector<GameRow> oldAllRows, oldRows;
+    std::vector<GameTile> oldAllOwned, oldAllPurch, oldGpPool, oldLibPool;
+    std::vector<GameTile> oldOwned, oldPurch, oldHidden, oldResults;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        CursorSnapshot snap = captureCursorSnapshotLocked();
+        oldOwned.swap(owned_);
+        oldPurch.swap(purchasable_);
+        oldHidden.swap(hiddenTiles_);
+        oldRows.swap(rows_);
+        oldResults.swap(results_);
+        oldAllRows.swap(allRows_);
+        oldAllOwned.swap(allOwned_);
+        oldAllPurch.swap(allPurchasable_);
+        oldGpPool.swap(gamePassPool_);
+        oldLibPool.swap(libraryPool_);
+        allRows_ = std::move(rows);
+        allOwned_ = std::move(owned);
+        allPurchasable_ = std::move(purchasable);
+        ownedKnown_ = ownedKnown;
+        if (subscription_.empty() || subscription_ == "GamePass") {
+            subscription_ = member ? "GamePass" : "";
+        }
+        gfnSearchSharedInGamePassPool_ = gpHasGfn;
+        gfnDetailHydratedId_.clear();
+        gamePassPool_ = std::move(gpPool);
+        libraryPool_ = std::move(libPool);
+        loading_ = loadingActive;
+        loadingDone_ = loadingDone;
+        loadingTotal_ = loadingTotal;
+        rebuildLocked(true, std::move(snap));
+    }
 }
 
 bool AppUi::storeUnavailableLocked(const GameTile& t) const {
@@ -3112,8 +3123,7 @@ bool AppUi::accentColor(Color& out) {
 }
 
 Screen AppUi::screen() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return screen_;
+    return screen_.load(std::memory_order_acquire);
 }
 
 void AppUi::invalidate() {
@@ -3224,7 +3234,7 @@ void AppUi::fillCompanionJson(json::Value& out) const {
     static const char* const kScreens[] = {"splash", "sign-in", "home", "game page", "launching",
                                            "streaming", "error", "settings", "updating", "loft",
                                            "onboarding", "account-center"};
-    size_t si = static_cast<size_t>(screen_);
+    size_t si = static_cast<size_t>(screen_.load(std::memory_order_relaxed));
     out.set("screen", si < std::size(kScreens) ? kScreens[si] : "home");
     const char* tabName = tab_ == Tab::Library ? "library"
                         : tab_ == Tab::Consoles ? "consoles"

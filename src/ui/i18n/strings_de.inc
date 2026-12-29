@@ -820,4 +820,6 @@ constexpr Column kGerman = {
     "Video wird für hohe Bitrate neu verbunden (~3 s)...", // ResSwitchReconnectingHq
     "Videostream wird angepasst...", // ResSwitchAdjusting
     "Auflösung und Bitrate aktualisiert", // ResSwitchDoneSub
+    "GeForce NOW konnte den Zugriff auf dieses Spiel nicht überprüfen (8A910006). Verknüpfe und synchronisiere dein Store-Konto (Steam, Epic, Xbox oder Ubisoft) in GeForce NOW und prüfe, ob das Spiel in deiner Bibliothek ist.", // GfnEntitlementDenied
+    "GeForce NOW hat das Streaming blockiert, da sich dein Konto oder Partneranbieter derzeit im eingeschränkten Modus befindet (8A91000D). Prüfe deine GeForce NOW-Mitgliedschaft und deinen Kontostatus auf nvidia.com.", // GfnLimitedModeDenied
 };

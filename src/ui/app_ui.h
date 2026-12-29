@@ -21,6 +21,7 @@
 #include "xcloud/achievements.h"
 #include "xcloud/provider.h"
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -896,7 +897,7 @@ private:
     mutable std::mutex mutex_;
     UiCaps caps_;
     uint64_t toastsDrawn_ = 0;  // platform::toasts()'s version last drawn
-    Screen screen_ = Screen::Splash;
+    std::atomic<Screen> screen_{Screen::Splash};
     bool dirty_ = true;
     std::string status_;
     std::string code_, codeUrl_;
