@@ -342,13 +342,16 @@ bool patchOfferWithRtxAndFlexFec(std::string& sdp, RtxFecOffer& outOffer) {
     return true;
 }
 
-RtxFecNegotiation parseAnswerRtxAndFlexFec(const std::string& answerSdp) {
+RtxFecNegotiation parseAnswerRtxAndFlexFec(const std::string& answerSdp,
+                                           media::VideoCodec codec,
+                                           bool requireFidSsrc) {
     RtxFecNegotiation neg;
     VideoBounds vb = findVideoSection(answerSdp);
     if (!vb.found || !vb.active) return neg;
     neg.videoFound = true;
 
-    enum class Codec : uint8_t { Unknown = 0, H264 = 1, Rtx = 2, FlexFec = 3, Other = 4 };
+    enum class Codec : uint8_t { Unknown = 0, H264 = 1, H265 = 2, Rtx = 3, FlexFec = 4, Other = 5 };
+    const Codec targetCodec = (codec == media::VideoCodec::Hevc) ? Codec::H265 : Codec::H264;
     struct PtMap {
         Codec codec = Codec::Unknown;
         bool aptSeen = false;
@@ -356,13 +359,29 @@ RtxFecNegotiation parseAnswerRtxAndFlexFec(const std::string& answerSdp) {
     };
     PtMap maps[128]{};
     bool listed[128]{};
-    std::vector<uint32_t> declaredSsrcs;
-    uint32_t fidMedia = 0, fidRtx = 0;
-    uint32_t fecMedia = 0, fecSsrc = 0;
-    int fidCount = 0, fecCount = 0;
+    std::vector<uint8_t> listedOrder;
+    struct SsrcTag {
+        uint32_t ssrc = 0;
+        bool mentionsH264 = false;
+        bool mentionsH265 = false;
+        bool mentionsOther = false;
+    };
+    std::vector<SsrcTag> declaredSsrcs;
+    struct SsrcPair {
+        uint32_t media = 0;
+        uint32_t aux = 0;
+    };
+    std::vector<SsrcPair> fidGroups;
+    std::vector<SsrcPair> fecGroups;
 
+    auto findSsrcTag = [&](uint32_t id) -> SsrcTag* {
+        for (auto& t : declaredSsrcs) {
+            if (t.ssrc == id) return &t;
+        }
+        return nullptr;
+    };
     auto ssrcDeclared = [&](uint32_t id) {
-        return std::find(declaredSsrcs.begin(), declaredSsrcs.end(), id) != declaredSsrcs.end();
+        return findSsrcTag(id) != nullptr;
     };
 
     {
@@ -375,7 +394,10 @@ RtxFecNegotiation parseAnswerRtxAndFlexFec(const std::string& answerSdp) {
             std::string_view tok = nextToken(rest);
             if (tok.empty()) break;
             uint32_t pt = 0;
-            if (parseU32(tok, 127, pt)) listed[pt] = true;
+            if (parseU32(tok, 127, pt)) {
+                if (!listed[pt]) listedOrder.push_back(static_cast<uint8_t>(pt));
+                listed[pt] = true;
+            }
         }
     }
 
@@ -389,6 +411,7 @@ RtxFecNegotiation parseAnswerRtxAndFlexFec(const std::string& answerSdp) {
             if (parseU32(nextToken(rest), 127, pt)) {
                 std::string_view c = nextToken(rest);
                 if (iequal(c, "H264/90000")) maps[pt].codec = Codec::H264;
+                else if (iequal(c, "H265/90000") || iequal(c, "HEVC/90000")) maps[pt].codec = Codec::H265;
                 else if (iequal(c, "rtx/90000")) maps[pt].codec = Codec::Rtx;
                 else if (iequal(c, "flexfec-03/90000")) maps[pt].codec = Codec::FlexFec;
                 else maps[pt].codec = Codec::Other;
@@ -418,8 +441,19 @@ RtxFecNegotiation parseAnswerRtxAndFlexFec(const std::string& answerSdp) {
         } else if (startsWith(line, "a=ssrc:")) {
             std::string_view rest = line.substr(7);
             uint32_t ssrc = 0;
-            if (parseU32(nextToken(rest), std::numeric_limits<uint32_t>::max(), ssrc) && ssrc != 0 && !ssrcDeclared(ssrc)) {
-                if (declaredSsrcs.size() < 64) declaredSsrcs.push_back(ssrc);
+            if (parseU32(nextToken(rest), std::numeric_limits<uint32_t>::max(), ssrc) && ssrc != 0) {
+                SsrcTag* tag = findSsrcTag(ssrc);
+                if (!tag && declaredSsrcs.size() < 64) {
+                    declaredSsrcs.push_back(SsrcTag{ssrc});
+                    tag = &declaredSsrcs.back();
+                }
+                if (tag) {
+                    if (icontains(rest, "h264")) tag->mentionsH264 = true;
+                    if (icontains(rest, "h265") || icontains(rest, "hevc")) tag->mentionsH265 = true;
+                    if (icontains(rest, "av1") || icontains(rest, "vp8") || icontains(rest, "vp9")) {
+                        tag->mentionsOther = true;
+                    }
+                }
             }
         } else if (startsWith(line, "a=ssrc-group:FID ")) {
             std::string_view rest = line.substr(17);
@@ -427,9 +461,7 @@ RtxFecNegotiation parseAnswerRtxAndFlexFec(const std::string& answerSdp) {
             if (parseU32(nextToken(rest), std::numeric_limits<uint32_t>::max(), a) &&
                 parseU32(nextToken(rest), std::numeric_limits<uint32_t>::max(), b) &&
                 a != 0 && b != 0 && a != b) {
-                ++fidCount;
-                fidMedia = a;
-                fidRtx = b;
+                fidGroups.push_back(SsrcPair{a, b});
             }
         } else if (startsWith(line, "a=ssrc-group:FEC-FR ")) {
             std::string_view rest = line.substr(20);
@@ -437,9 +469,7 @@ RtxFecNegotiation parseAnswerRtxAndFlexFec(const std::string& answerSdp) {
             if (parseU32(nextToken(rest), std::numeric_limits<uint32_t>::max(), a) &&
                 parseU32(nextToken(rest), std::numeric_limits<uint32_t>::max(), b) &&
                 a != 0 && b != 0 && a != b) {
-                ++fecCount;
-                fecMedia = a;
-                fecSsrc = b;
+                fecGroups.push_back(SsrcPair{a, b});
             }
         } else if (startsWith(line, "a=extmap:") &&
                    (icontains(line, "abs-send-time") || icontains(line, "transport-wide-cc") ||
@@ -449,33 +479,92 @@ RtxFecNegotiation parseAnswerRtxAndFlexFec(const std::string& answerSdp) {
         pos = lv.end;
     }
 
-    for (int pt = 0; pt < 128; ++pt) {
-        if (listed[pt] && maps[pt].codec == Codec::H264 && neg.mediaPt == 0) {
-            neg.mediaPt = static_cast<uint8_t>(pt);
+    for (uint8_t pt : listedOrder) {
+        if (maps[pt].codec == targetCodec) {
+            neg.mediaPts.push_back(pt);
+            if (neg.mediaPt == 0) neg.mediaPt = pt;
         }
-        if (listed[pt] && maps[pt].codec == Codec::Rtx && maps[pt].aptSeen &&
-            listed[maps[pt].apt] && maps[maps[pt].apt].codec == Codec::H264) {
-            neg.rtxPtToApt.emplace_back(static_cast<uint8_t>(pt), maps[pt].apt);
+        if (maps[pt].codec == Codec::Rtx && maps[pt].aptSeen &&
+            listed[maps[pt].apt] && maps[maps[pt].apt].codec == targetCodec) {
+            neg.rtxPtToApt.emplace_back(pt, maps[pt].apt);
             if (neg.rtxPt == 0) {
-                neg.rtxPt = static_cast<uint8_t>(pt);
+                neg.rtxPt = pt;
                 if (neg.mediaPt == 0) neg.mediaPt = maps[pt].apt;
             }
         }
-        if (listed[pt] && maps[pt].codec == Codec::FlexFec && neg.fecPt == 0) {
-            neg.fecPt = static_cast<uint8_t>(pt);
+        if (maps[pt].codec == Codec::FlexFec && neg.fecPt == 0) {
+            neg.fecPt = pt;
         }
     }
 
-    if (fidCount >= 1 && ssrcDeclared(fidMedia)) neg.mediaSsrc = fidMedia;
-    if (neg.mediaPt != 0 && !neg.rtxPtToApt.empty() && fidCount >= 1 && ssrcDeclared(fidMedia) && ssrcDeclared(fidRtx)) {
-        neg.rtxAccepted = true;
-        neg.mediaSsrc = fidMedia;
-        neg.rtxSsrc = fidRtx;
+    std::vector<SsrcPair> validFids;
+    for (const auto& g : fidGroups) {
+        if (ssrcDeclared(g.media) && ssrcDeclared(g.aux)) {
+            validFids.push_back(g);
+        }
     }
-    if (neg.fecPt != 0 && fecCount >= 1 && ssrcDeclared(fecMedia) && ssrcDeclared(fecSsrc) && fecSsrc != neg.rtxSsrc) {
-        neg.fecAccepted = true;
-        if (neg.mediaSsrc == 0) neg.mediaSsrc = fecMedia;
-        neg.fecSsrc = fecSsrc;
+
+    bool hasSelectedFid = false;
+    SsrcPair selectedFid{};
+    if (validFids.size() == 1) {
+        selectedFid = validFids.front();
+        hasSelectedFid = true;
+    } else if (validFids.size() > 1) {
+        auto matchesCodec = [&](const SsrcPair& g) {
+            const SsrcTag* tm = findSsrcTag(g.media);
+            const SsrcTag* tr = findSsrcTag(g.aux);
+            const bool h264 = (tm && tm->mentionsH264) || (tr && tr->mentionsH264);
+            const bool h265 = (tm && tm->mentionsH265) || (tr && tr->mentionsH265);
+            const bool other = (tm && tm->mentionsOther) || (tr && tr->mentionsOther);
+            if (targetCodec == Codec::H265) return h265 && !h264 && !other;
+            return h264 && !h265 && !other;
+        };
+        for (const auto& g : validFids) {
+            if (matchesCodec(g)) {
+                selectedFid = g;
+                hasSelectedFid = true;
+                break;
+            }
+        }
+        if (!hasSelectedFid && requireFidSsrc) {
+            selectedFid = validFids.front();
+            hasSelectedFid = true;
+        }
+    }
+
+    if (hasSelectedFid) {
+        neg.mediaSsrc = selectedFid.media;
+    }
+    if (neg.mediaPt != 0 && !neg.rtxPtToApt.empty()) {
+        if (hasSelectedFid) {
+            neg.rtxAccepted = true;
+            neg.mediaSsrc = selectedFid.media;
+            neg.rtxSsrc = selectedFid.aux;
+        } else if (!requireFidSsrc) {
+            neg.rtxAccepted = true;
+        }
+    }
+
+    if (neg.fecPt != 0) {
+        SsrcPair selectedFec{};
+        bool hasSelectedFec = false;
+        for (const auto& g : fecGroups) {
+            if (!ssrcDeclared(g.media) || !ssrcDeclared(g.aux) || g.aux == neg.rtxSsrc) continue;
+            if (neg.mediaSsrc != 0 && g.media == neg.mediaSsrc) {
+                selectedFec = g;
+                hasSelectedFec = true;
+                break;
+            }
+            if (!hasSelectedFec) {
+                selectedFec = g;
+                hasSelectedFec = true;
+            }
+        }
+        if (hasSelectedFec) {
+            neg.fecAccepted = true;
+            if (neg.mediaSsrc == 0) neg.mediaSsrc = selectedFec.media;
+            neg.fecSsrc = selectedFec.aux;
+        }
     }
     return neg;
 }

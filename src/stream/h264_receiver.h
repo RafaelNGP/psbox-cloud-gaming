@@ -56,6 +56,7 @@ public:
     // frozen until the next key frame).
     void setRttMs(int rttMs) { rttMs_ = rttMs; }
     void configureRepair(const RtxFecNegotiation& neg) { repair_.configure(neg); }
+    void setPrimaryFilter(const std::vector<uint8_t>& mediaPts, uint32_t expectedSsrc = 0);
     uint64_t lossWaitMs() const;
     uint64_t renackMs() const;
     uint64_t p95NackReturnMs() const;
@@ -87,7 +88,8 @@ private:
     void erasePacket(int64_t s);
     void clearRing();
 
-    void accept(const uint8_t* d, size_t n, uint64_t now, const rtc::message_callback& send);
+    bool isAllowedMediaPt(uint8_t pt) const;
+    void accept(const uint8_t* d, size_t n, uint64_t now, const rtc::message_callback& send, bool fromRepair = false);
     int64_t unwrap(uint16_t seq);
     void noteGap(int64_t from, int64_t to, uint64_t now, const rtc::message_callback& send);
     void resendNacks(uint64_t now, const rtc::message_callback& send);
@@ -131,6 +133,18 @@ private:
     int64_t nextSeq_ = -1;    // first packet of the next frame to emit; -1 = resync
     bool waitingKeyframe_ = true;
     bool paramSetsSeen_ = false;  // a key frame has gone to the decoder: it holds the parameter sets
+    std::atomic<uint64_t> allowedPtMaskLo_{0};
+    std::atomic<uint64_t> allowedPtMaskHi_{0};
+    std::atomic<uint32_t> expectedSsrc_{0};
+    uint32_t lockedSsrc_ = 0;
+    uint32_t candidateSsrc_ = 0;
+    uint16_t candidateLastRawSeq_ = 0;
+    int candidateStreak_ = 0;
+    int pendingJumpCount_ = 0;
+    int64_t pendingJumpSeq_ = -1;
+    uint64_t pendingJumpNow_ = 0;
+    uint64_t pendingJumpArrivalUs_ = 0;
+    std::vector<uint8_t> pendingJumpPacket_;
     uint32_t mediaSsrc_ = 0;
     uint64_t lastKeyframeRequestMs_ = 0;
     uint64_t oversized_ = 0;  // payloads too large for a slot, dropped

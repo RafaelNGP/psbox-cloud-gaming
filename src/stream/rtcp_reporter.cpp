@@ -44,21 +44,59 @@ RtcpReporter::RtcpReporter(uint32_t clockRate, uint32_t maxBitrate)
 }
 
 void RtcpReporter::setMaxBitrate(uint32_t maxBitrate) {
-    maxBitrate_.store(maxBitrate, std::memory_order_relaxed);
-    if (maxBitrate > 0 && estimate_.load(std::memory_order_relaxed) > maxBitrate) {
+    const uint32_t prev = maxBitrate_.exchange(maxBitrate, std::memory_order_relaxed);
+    const uint32_t est = estimate_.load(std::memory_order_relaxed);
+    if (maxBitrate > 0 && (est > maxBitrate || (prev > 0 && maxBitrate > prev && est >= prev))) {
         estimate_.store(maxBitrate, std::memory_order_relaxed);
     }
 }
 
+void RtcpReporter::setPrimaryFilter(uint32_t ssrc, uint8_t mediaPt) {
+    uint64_t lo = 0;
+    uint64_t hi = 0;
+    if (mediaPt > 0 && mediaPt < 64) {
+        lo = uint64_t(1) << mediaPt;
+    } else if (mediaPt >= 64 && mediaPt < 128) {
+        hi = uint64_t(1) << (mediaPt - 64);
+    }
+    allowedPtMaskLo_.store(lo, std::memory_order_release);
+    allowedPtMaskHi_.store(hi, std::memory_order_release);
+    expectedSsrc_.store(ssrc, std::memory_order_release);
+}
+
+void RtcpReporter::setPrimaryFilter(uint32_t ssrc, const std::vector<uint8_t>& mediaPts) {
+    uint64_t lo = 0;
+    uint64_t hi = 0;
+    for (uint8_t pt : mediaPts) {
+        if (pt < 64) {
+            lo |= (uint64_t(1) << pt);
+        } else if (pt < 128) {
+            hi |= (uint64_t(1) << (pt - 64));
+        }
+    }
+    allowedPtMaskLo_.store(lo, std::memory_order_release);
+    allowedPtMaskHi_.store(hi, std::memory_order_release);
+    expectedSsrc_.store(ssrc, std::memory_order_release);
+}
+
+bool RtcpReporter::isAllowedPt(uint8_t pt) const {
+    const uint64_t lo = allowedPtMaskLo_.load(std::memory_order_acquire);
+    const uint64_t hi = allowedPtMaskHi_.load(std::memory_order_acquire);
+    if (lo == 0 && hi == 0) return true;
+    if (pt < 64) return (lo & (uint64_t(1) << pt)) != 0;
+    if (pt < 128) return (hi & (uint64_t(1) << (pt - 64))) != 0;
+    return false;
+}
+
 void RtcpReporter::onRtp(const uint8_t* d, size_t n, uint64_t now) {
     uint32_t ssrc = get32(d + 8);
-    const uint32_t expSsrc = expectedSsrc_.load(std::memory_order_relaxed);
-    const uint8_t expPt = expectedPt_.load(std::memory_order_relaxed);
-    if ((expSsrc != 0 && ssrc != expSsrc) || (expPt != 0 && (d[1] & 0x7Fu) != expPt)) return;
+    const uint32_t expSsrc = expectedSsrc_.load(std::memory_order_acquire);
+    if ((expSsrc != 0 && ssrc != expSsrc) || !isAllowedPt(d[1] & 0x7Fu)) return;
     uint16_t seq = get16(d + 2);
     if (!started_ || ssrc != mediaSsrc_) {  // RFC 3550 A.1, without probation
         started_ = true;
         mediaSsrc_ = ssrc;
+        startUs_ = now;
         baseSeq_ = seq;
         maxSeq_ = seq;
         cycles_ = 0;
@@ -196,10 +234,13 @@ void RtcpReporter::report(uint64_t now, const rtc::message_callback& send) {
 
             uint32_t est = estimate_.load(std::memory_order_relaxed);
             if (est == 0) est = curMax;
+            const bool warmup = (startUs_ != 0 && now >= startUs_ && (now - startUs_) < 2000000u);
             if (lossPpm > 20000u || filteredDelayUs_ > kMaxDelayUs) {
                 stableSeconds_ = 0;
-                const uint32_t reduced = static_cast<uint32_t>(uint64_t(recBps) * 85 / 100);
-                est = std::clamp<uint32_t>(reduced, kMinBitrate, curMax);
+                if (!warmup) {
+                    const uint32_t reduced = static_cast<uint32_t>(uint64_t(recBps) * 85 / 100);
+                    est = std::clamp<uint32_t>(reduced, kMinBitrate, curMax);
+                }
             } else if (recBps == 0) {
                 stableSeconds_ = 0;
             } else {

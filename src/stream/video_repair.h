@@ -7,6 +7,8 @@
 // RFC 4588 / draft-ietf-payload-flexible-fec-scheme-03 wire formats.
 #pragma once
 
+#include "media/video_codec.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -47,6 +49,7 @@ struct RtxFecNegotiation {
     bool fecAccepted = false;
     bool mutableExtensions = false;
     uint8_t mediaPt = 0;
+    std::vector<uint8_t> mediaPts;
     uint8_t rtxPt = 0;
     uint8_t fecPt = 0;
     uint32_t mediaSsrc = 0;
@@ -56,8 +59,11 @@ struct RtxFecNegotiation {
 };
 
 // Strictly checks negotiated payload types and SSRC groups (`FID`, `FEC-FR`)
-// inside the `m=video` section of an SDP answer.
-RtxFecNegotiation parseAnswerRtxAndFlexFec(const std::string& answerSdp);
+// inside the `m=video` section of an SDP answer (or server offer when
+// `requireFidSsrc` is false).
+RtxFecNegotiation parseAnswerRtxAndFlexFec(const std::string& answerSdp,
+                                           media::VideoCodec codec = media::VideoCodec::H264,
+                                           bool requireFidSsrc = true);
 
 // Rate-limits and coalesces PLI / keyframe requests so packet loss bursts do
 // not trigger keyframe storms that worsen congestion.
@@ -99,6 +105,9 @@ public:
     static constexpr uint64_t kMaxAgeMs = 300;
 
     void configure(const RtxFecNegotiation& neg);
+    void setMediaSsrc(uint32_t ssrc) {
+        if (ssrc != 0) mediaSsrc_ = ssrc;
+    }
     void reset();
     bool enabled() const { return rtxEnabled_ || fecEnabled_; }
 

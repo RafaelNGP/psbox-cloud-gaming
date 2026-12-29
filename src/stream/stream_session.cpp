@@ -131,7 +131,7 @@ struct StreamSession::Impl {
     StreamOptions opt;
 
     std::shared_ptr<rtc::PeerConnection> pc;
-    std::shared_ptr<rtc::DataChannel> chat, control, controlPartial, input, inputReliable, message;
+    std::shared_ptr<rtc::DataChannel> chat, control, controlPartial, cursorChannel, input, inputReliable, message;
     std::vector<std::shared_ptr<rtc::DataChannel>> extraChannels;
     std::shared_ptr<rtc::Track> audio, video;
 
@@ -155,8 +155,17 @@ struct StreamSession::Impl {
     std::atomic<uint32_t> inputSequence{1};
     uint64_t lastKeepaliveMs = 0;
     uint64_t lastGfnInputHeartbeatMs = 0;
+    std::atomic<uint64_t> lastGfnCursorCaptureMs{0};
     uint64_t gfnStreamStartMs = 0;
+    std::atomic<uint64_t> gfnHandshakeAtUs{0};
     uint32_t gfnQosSequence = 0;
+    std::atomic<int> gfnPreHandshakeLogs{0};
+    std::atomic<int> gfnPadSendLogs{0};
+    std::atomic<int> gfnMouseSendLogs{0};
+    std::atomic<int> xcloudMouseSendLogs{0};
+    std::atomic<int> gfnKeySendLogs{0};
+    std::atomic<int> gfnCursorEventLogs{0};
+    std::atomic<bool> gfnRemoteCursorVisible{false};
     std::atomic<bool> keepaliveInFlight{false};
     std::mutex keepaliveMutex;
     std::condition_variable keepaliveCv;
@@ -168,6 +177,10 @@ struct StreamSession::Impl {
     VideoReceiveStats videoStats;
     std::shared_ptr<RtcpReporter> videoReporter;
     std::weak_ptr<H264Receiver> videoReceiver;  // owned by the video track
+    std::string remoteOfferSdp;
+    media::VideoCodec videoCodecSelected = media::VideoCodec::H264;
+    std::vector<uint8_t> videoKeptMediaPts;
+    bool videoRepairConfigured = false;
     struct RttProbeState {
         std::atomic<int> cachedRttMs{-1};
         std::atomic<bool> inFlight{false};
@@ -328,12 +341,46 @@ struct StreamSession::Impl {
         sendText(snapshotMessage(), v.dump());
     }
 
+    void sendDimensionsForAlias(const std::string& alias) {
+        auto msgCh = snapshotMessage();
+        int w = 1920, h = 1080;
+        if (alias == "1440") {
+            w = 2560;
+            h = 1440;
+        } else if (alias == "720" || alias == "720HQ") {
+            w = 1280;
+            h = 720;
+        }
+        json::Value dims = json::Value::object();
+        // horizontal / vertical: the screen's physical size in millimetres,
+        // as the web client derives it (a 19" 16:9 panel's).
+        dims.set("horizontal", 423);
+        dims.set("vertical", 238);
+        dims.set("preferredWidth", w);
+        dims.set("preferredHeight", h);
+        dims.set("safeAreaLeft", 0);
+        dims.set("safeAreaTop", 0);
+        dims.set("safeAreaRight", w);
+        dims.set("safeAreaBottom", h);
+        dims.set("supportsCustomResolution", true);
+        sendText(msgCh, messageEnvelope("/streaming/characteristics/dimensionschanged", dims));
+    }
+
     void sendResolution(const std::string& alias) {
         // The HQ tiers and 1440 need Game Pass Ultimate in a market where
         // they're enabled; elsewhere the service ignores them and keeps what
         // it had (1080 at the start). 720: the plain tier first, then:
         // measured, "720" switches in a few seconds, "720HQ" is ignored in Brazil.
         // 1440 alone, as the xbox.com client sends it (never 1080 before it).
+        opt.resolutionAlias = alias;
+        bool midStream = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            midStream = handshakeDone;
+        }
+        if (midStream) {
+            sendDimensionsForAlias(alias);
+        }
         std::string base = alias;
         if (base.size() > 2 && base.compare(base.size() - 2, 2, "HQ") == 0) base.resize(base.size() - 2);
         // The user's own Xbox offers every tier on any plan: just the one asked for.
@@ -342,6 +389,9 @@ struct StreamSession::Impl {
         // first pins the plain tier. Measured 2026-11-10 in a Fortnite match
         // (Brazil): 1080 then 1080HQ ~11.3 Mbps p50, QP ~28; 1080HQ alone
         // ~16.4 Mbps, QP ~26 (2 sessions each). 720 keeps the plain tier first.
+        // Note: 720p -> 1080HQ/1440 upshifts are staged by StreamPlayer (plain
+        // "1080" first, then HQ once 1920x1080 frames arrive) because sending
+        // "1080HQ" immediately while still in 720p cancels xCloud's upshift.
         if (alias == "1080HQ" && opt.tierSequence != "plain") base = alias;
         auto send = [this](const std::string& a) {
             json::Value res = json::Value::object();
@@ -352,6 +402,7 @@ struct StreamSession::Impl {
         };
         send(base);
         if (alias != base) send(alias);
+        if (midStream) requestKeyframe();
     }
 
     void sendClientConfig() {
@@ -382,21 +433,8 @@ struct StreamSession::Impl {
         sendText(msgCh, messageEnvelope("/streaming/characteristics/clientdevicecapabilities", json::Value::object()));
 
         // The picture's size, as the web client sends its video element's:
-        // a 1440p tier needs a 1440p one (the display itself is 4K).
-        int w = opt.resolutionAlias == "1440" ? 2560 : 1920, h = opt.resolutionAlias == "1440" ? 1440 : 1080;
-        json::Value dims = json::Value::object();
-        // horizontal / vertical: the screen's physical size in millimetres,
-        // as the web client derives it (a 19" 16:9 panel's).
-        dims.set("horizontal", 423);
-        dims.set("vertical", 238);
-        dims.set("preferredWidth", w);
-        dims.set("preferredHeight", h);
-        dims.set("safeAreaLeft", 0);
-        dims.set("safeAreaTop", 0);
-        dims.set("safeAreaRight", w);
-        dims.set("safeAreaBottom", h);
-        dims.set("supportsCustomResolution", true);
-        sendText(msgCh, messageEnvelope("/streaming/characteristics/dimensionschanged", dims));
+        // a 1440p tier needs a 1440p one (the display itself is 4K), 720p needs 1280x720.
+        sendDimensionsForAlias(opt.resolutionAlias);
 
         // Last of the web client's handshake: the title isn't constrained.
         json::Value constrain = json::Value::object();
@@ -548,10 +586,92 @@ struct StreamSession::Impl {
         return ch;
     }
 
+    static std::string hexPreview(const uint8_t* data, size_t len, size_t maxBytes = 16) {
+        if (!data || len == 0) return "";
+        const size_t n = std::min(len, maxBytes);
+        std::string out;
+        out.reserve(n * 3);
+        static constexpr char kHex[] = "0123456789abcdef";
+        for (size_t i = 0; i < n; ++i) {
+            if (i) out.push_back(' ');
+            out.push_back(kHex[(data[i] >> 4) & 0xFu]);
+            out.push_back(kHex[data[i] & 0xFu]);
+        }
+        if (len > n) out += " ...";
+        return out;
+    }
+
+    uint64_t gfnTimestampUs() const {
+        const uint64_t now = platform::nowUs();
+        const uint64_t base = gfnHandshakeAtUs.load(std::memory_order_acquire);
+        return (base > 0 && now >= base) ? (now - base) : 0u;
+    }
+
+    void onNvstCursorMessage(const rtc::message_variant& m) {
+        bool parsed = false;
+        bool visible = false;
+        if (const auto* text = std::get_if<std::string>(&m)) {
+            if (auto j = json::parse(*text)) {
+                const std::string t = (*j)["type"].str();
+                if ((*j)["visible"].isBool()) {
+                    visible = (*j)["visible"].asBool();
+                    parsed = true;
+                } else if ((*j)["cursorId"].isNumber()) {
+                    visible = (*j)["cursorId"].asInt(0) != 0;
+                    parsed = true;
+                } else if (t == "hide" || t == "hidden" || t == "none") {
+                    visible = false;
+                    parsed = true;
+                } else if (t == "show" || t == "predefined" || t == "custom") {
+                    visible = true;
+                    parsed = true;
+                }
+            }
+            if (gfnCursorEventLogs.fetch_add(1, std::memory_order_relaxed) < 8) {
+                XC_LOGI("GFN cursor_channel text (%zu B, parsed=%d visible=%d): %s",
+                        text->size(), parsed ? 1 : 0, visible ? 1 : 0, text->substr(0, 120).c_str());
+            }
+        } else if (const auto* bytes = std::get_if<rtc::binary>(&m); bytes && !bytes->empty()) {
+            const auto* d = reinterpret_cast<const uint8_t*>(bytes->data());
+            if (bytes->size() >= 4) {
+                const uint16_t code = static_cast<uint16_t>(d[0]) | (static_cast<uint16_t>(d[1]) << 8);
+                if (code == 0x010Fu && bytes->size() >= 6) {
+                    const uint32_t cursorId = (bytes->size() >= 8)
+                        ? (static_cast<uint32_t>(d[4]) |
+                           (static_cast<uint32_t>(d[5]) << 8) |
+                           (static_cast<uint32_t>(d[6]) << 16) |
+                           (static_cast<uint32_t>(d[7]) << 24))
+                        : (static_cast<uint32_t>(d[4]) | (static_cast<uint32_t>(d[5]) << 8));
+                    visible = (cursorId != 0);
+                    parsed = true;
+                } else if (code == 0x0110u) {
+                    visible = true;
+                    parsed = true;
+                }
+            }
+            if (gfnCursorEventLogs.fetch_add(1, std::memory_order_relaxed) < 8) {
+                XC_LOGI("GFN cursor_channel bin (%zu B, parsed=%d visible=%d): [%s]",
+                        bytes->size(), parsed ? 1 : 0, visible ? 1 : 0,
+                        hexPreview(d, bytes->size()).c_str());
+            }
+        }
+        if (parsed && gfnRemoteCursorVisible.exchange(visible, std::memory_order_acq_rel) != visible) {
+            XC_LOGI("GFN remote cursor %s", visible ? "visible" : "hidden");
+            if (cb.remoteCursor) cb.remoteCursor(visible);
+        }
+    }
+
     void onNvstControl(const rtc::message_variant& m) {
         const auto* bytes = std::get_if<rtc::binary>(&m);
         if (!bytes) return;
-        forEachControlEvent(reinterpret_cast<const uint8_t*>(bytes->data()), bytes->size(), cb.vibration,
+        const auto* raw = reinterpret_cast<const uint8_t*>(bytes->data());
+        if (bytes->size() >= 4) {
+            const uint16_t code = static_cast<uint16_t>(raw[0]) | (static_cast<uint16_t>(raw[1]) << 8);
+            if (code == 0x010Fu || code == 0x0110u) {
+                onNvstCursorMessage(m);
+            }
+        }
+        forEachControlEvent(raw, bytes->size(), cb.vibration,
                             [this](uint16_t code, uint32_t value) {
             if (code == 0x0109) {
                 XC_LOGI("GFN server ended session (0x%08x)", static_cast<unsigned>(value));
@@ -567,16 +687,25 @@ struct StreamSession::Impl {
         if (!open || !transportCfg.clientOpensInput) return;
         const auto ch = snapshotControlPartial();
         if (!ch || !ch->isOpen()) return;
-        const auto packet = nvstQosPacket(gfnQosSequence + 1, platform::nowMs() - gfnStreamStartMs);
+        const uint64_t nowMs = platform::nowMs();
+        const auto packet = nvstQosPacket(gfnQosSequence + 1, nowMs - gfnStreamStartMs);
         if (sendBinary(ch, packet.data(), packet.size())) {
             if (++gfnQosSequence == 1) XC_LOGI("GFN NVST QoS 0x0207 first report sent");
+        }
+        // Periodically assert cursor capture (0x0308 = 1) every 1 s (matches OpenNOW-PS5)
+        // so external launchers (Battle.net, EA, Steam) composite their cursor in the video.
+        uint64_t prevCapMs = lastGfnCursorCaptureMs.load(std::memory_order_acquire);
+        if (nowMs >= prevCapMs + 1000 &&
+            lastGfnCursorCaptureMs.compare_exchange_strong(prevCapMs, nowMs, std::memory_order_acq_rel)) {
+            const auto cmd = nvstCursorCaptureCommand(true);
+            sendBinary(ch, cmd.data(), cmd.size());
         }
     }
 
     void openNvstInput(const std::string& offer) {
-        // A GFN seat offers SCTP, but expects its two input channels to be
-        // opened locally. The reliable one delivers the input protocol version
-        // and expects the client to echo the 0x0e handshake packet back.
+        // A GFN seat offers SCTP, but expects its input channels to be opened
+        // locally. The reliable one delivers the input protocol version (0x0e
+        // or 0x020e) and expects the client to echo the handshake packet back.
         const std::string attr = "a=ri.partialReliableThresholdMs:";
         auto pos = offer.find(attr);
         int lifetimeMs = 0;
@@ -595,14 +724,26 @@ struct StreamSession::Impl {
         auto relCh = makeChannel("input_channel_v1", "");
         auto partialCh = pc->createDataChannel("input_channel_partially_reliable", partial);
         auto controlPartialCh = pc->createDataChannel("control_channel_partially_reliable", partial);
+        // Intentionally do NOT open "cursor_channel" without a local PNG cursor renderer
+        // (matches OpenNOW-PS5): opening cursor_channel tells GFN to offload cursor sprites
+        // out of the H.264 video stream, making the remote cursor invisible. Keeping it closed
+        // with 0x0308=1 makes GFN composite the cursor directly into the video stream.
         {
             std::lock_guard<std::mutex> lock(mutex);
             inputReliable = relCh;
             input = partialCh;
             controlPartial = controlPartialCh;
+            cursorChannel.reset();
             gfnStreamStartMs = platform::nowMs();
+            lastGfnCursorCaptureMs.store(0, std::memory_order_release);
         }
-        controlPartialCh->onOpen([] { XC_LOGI("data channel control_channel_partially_reliable open"); });
+        controlPartialCh->onOpen([this] {
+            XC_LOGI("data channel control_channel_partially_reliable open");
+            const auto cmd = nvstCursorCaptureCommand(true);
+            sendBinary(snapshotControlPartial(), cmd.data(), cmd.size());
+            lastGfnCursorCaptureMs.store(platform::nowMs(), std::memory_order_release);
+            XC_LOGI("GFN cursor capture 0x0308=1 sent on control_channel_partially_reliable");
+        });
         controlPartialCh->onClosed([] { XC_LOGI("data channel control_channel_partially_reliable closed"); });
         controlPartialCh->onMessage([this](rtc::message_variant m) { onNvstControl(m); });
         partialCh->onOpen([] { XC_LOGI("data channel input_channel_partially_reliable open"); });
@@ -613,21 +754,39 @@ struct StreamSession::Impl {
         partialCh->onMessage([this](rtc::message_variant m) { onNvstControl(m); });
         relCh->onMessage([this](rtc::message_variant m) {
             auto bytes = std::get_if<rtc::binary>(&m);
-            if (!bytes) return;
+            if (!bytes) {
+                if (gfnPreHandshakeLogs.fetch_add(1, std::memory_order_relaxed) < 8) {
+                    XC_LOGI("GFN input_channel_v1 text msg: %s", asText(m).substr(0, 120).c_str());
+                }
+                return;
+            }
             auto data = reinterpret_cast<const uint8_t*>(bytes->data());
             bool handshake = false;
             uint16_t protoVer = 2;
+            uint16_t wireMask = 0;
             {
                 std::lock_guard<std::mutex> lock(gfnInputMutex);
                 handshake = gfnInput.acceptHandshake(data, bytes->size());
                 protoVer = gfnInput.protocolVersion();
+                wireMask = gfnInput.wireConnectedMask(0);
             }
             if (handshake) {
-                // NVST requires echoing the 0x0e handshake packet back on
+                gfnHandshakeAtUs.store(platform::nowUs(), std::memory_order_release);
+                auto rel = snapshotInputReliable();
+                // NVST WebRTC requires echoing the handshake packet back on
                 // input_channel_v1 before the server accepts input events.
-                sendBinary(snapshotInputReliable(), data, bytes->size());
-                XC_LOGI("GFN input handshake accepted (v%u, %zu bytes), echoed",
-                        static_cast<unsigned>(protoVer), bytes->size());
+                sendBinary(rel, data, bytes->size());
+                // Signal controller haptics enabled (type 13) right after handshake.
+                std::vector<uint8_t> hapticsPkt;
+                {
+                    std::lock_guard<std::mutex> lock(gfnInputMutex);
+                    hapticsPkt = gfnInput.encodeHapticsEnabled(true, gfnTimestampUs());
+                }
+                sendBinary(rel, hapticsPkt);
+                XC_LOGI("GFN input handshake accepted (v%u, %zu bytes [%s], wireMask=0x%04x), echoed + haptics=1",
+                        static_cast<unsigned>(protoVer), bytes->size(),
+                        hexPreview(data, bytes->size()).c_str(),
+                        static_cast<unsigned>(wireMask));
                 {
                     std::lock_guard<std::mutex> lock(mutex);
                     if (closed || failed) return;
@@ -636,6 +795,11 @@ struct StreamSession::Impl {
                 }
                 cv.notify_all();
             } else {
+                if (!open.load(std::memory_order_acquire) &&
+                    gfnPreHandshakeLogs.fetch_add(1, std::memory_order_relaxed) < 8) {
+                    XC_LOGW("GFN input_channel_v1 unrecognized pre-handshake msg (%zu B): [%s]",
+                            bytes->size(), hexPreview(data, bytes->size()).c_str());
+                }
                 onNvstControl(m);
             }
         });
@@ -678,6 +842,33 @@ struct StreamSession::Impl {
                          lockedRx ? lockedRx->firstPacketUs(info.timestamp) : 0);
             }
         });
+    }
+
+    void configureVideoRepairAndFilter(const std::string& sdp, media::VideoCodec codec,
+                                       const std::vector<uint8_t>& fallbackPts, bool requireFidSsrc) {
+        RtxFecNegotiation neg = parseAnswerRtxAndFlexFec(sdp, codec, requireFidSsrc);
+        if (neg.mediaPts.empty() && !fallbackPts.empty()) {
+            neg.mediaPts = fallbackPts;
+            if (neg.mediaPt == 0) neg.mediaPt = neg.mediaPts.front();
+        }
+        XC_LOGI("sdp %s: repair codec=%s mediaPts=%zu (primary=%u) rtx=%s (pt=%u ssrc=%u) flexfec=%s (pt=%u ssrc=%u)",
+                requireFidSsrc ? "answer" : "remote-offer",
+                media::videoCodecName(codec),
+                neg.mediaPts.size(), static_cast<unsigned>(neg.mediaPt),
+                neg.rtxAccepted ? "accepted" : "no", static_cast<unsigned>(neg.rtxPt), neg.rtxSsrc,
+                neg.fecAccepted ? "accepted" : "no", static_cast<unsigned>(neg.fecPt), neg.fecSsrc);
+        if (auto rx = videoReceiver.lock()) {
+            rx->configureRepair(neg);
+            rx->setPrimaryFilter(neg.mediaPts, neg.mediaSsrc);
+        }
+        if (videoReporter && (neg.mediaSsrc != 0 || !neg.mediaPts.empty() || neg.mediaPt != 0)) {
+            if (!neg.mediaPts.empty()) {
+                videoReporter->setPrimaryFilter(neg.mediaSsrc, neg.mediaPts);
+            } else {
+                videoReporter->setPrimaryFilter(neg.mediaSsrc, neg.mediaPt);
+            }
+        }
+        videoRepairConfigured = true;
     }
 
     void createPeer() {
@@ -895,11 +1086,11 @@ struct StreamSession::Impl {
 
                 if (mediaType == "video" || mid.find("video") != std::string::npos) {
                     // Select H.265/HEVC when allowed and offered by the server; otherwise H.264.
-                    // Strip unselected codecs and any orphaned RTX payload types whose apt=
-                    // belonged to removed codecs (AV1, VP8/VP9, etc.).
+                    // Strip RED, ULPFEC, unselected codecs, and any orphaned RTX payload types
+                    // whose apt= did not belong to the selected primary codec.
                     std::vector<int> h264Pts;
                     std::vector<int> hevcPts;
-                    std::vector<int> auxPts;
+                    std::vector<int> flexFecPts;
                     std::vector<int> rtxPts;
                     std::vector<int> toRemove;
                     for (int pt : desc.payloadTypes()) {
@@ -911,8 +1102,8 @@ struct StreamSession::Impl {
                             h264Pts.push_back(pt);
                         } else if (fmt == "H265" || fmt == "HEVC") {
                             hevcPts.push_back(pt);
-                        } else if (fmt == "RED" || fmt == "ULPFEC") {
-                            auxPts.push_back(pt);
+                        } else if (fmt == "FLEXFEC-03") {
+                            flexFecPts.push_back(pt);
                         } else if (fmt == "RTX") {
                             rtxPts.push_back(pt);
                         } else {
@@ -920,23 +1111,31 @@ struct StreamSession::Impl {
                         }
                     }
                     media::VideoCodec chosenCodec = media::VideoCodec::H264;
-                    std::set<int> keptPts(auxPts.begin(), auxPts.end());
+                    std::set<int> keptPrimaryPts;
+                    std::vector<uint8_t> keptMediaPts;
                     if (opt.allowHevc && !hevcPts.empty()) {
                         chosenCodec = media::VideoCodec::Hevc;
-                        keptPts.insert(hevcPts.begin(), hevcPts.end());
+                        for (int pt : hevcPts) {
+                            keptPrimaryPts.insert(pt);
+                            if (pt >= 0 && pt < 128) keptMediaPts.push_back(static_cast<uint8_t>(pt));
+                        }
                         toRemove.insert(toRemove.end(), h264Pts.begin(), h264Pts.end());
                     } else if (!h264Pts.empty()) {
                         chosenCodec = media::VideoCodec::H264;
-                        keptPts.insert(h264Pts.begin(), h264Pts.end());
+                        for (int pt : h264Pts) {
+                            keptPrimaryPts.insert(pt);
+                            if (pt >= 0 && pt < 128) keptMediaPts.push_back(static_cast<uint8_t>(pt));
+                        }
                         toRemove.insert(toRemove.end(), hevcPts.begin(), hevcPts.end());
                     } else {
                         fail("GeForce NOW did not offer a supported video codec (H.264/H.265)", false);
                         return;
                     }
+                    (void)flexFecPts;
                     for (int pt : rtxPts) {
                         const auto* rtpMap = desc.rtpMap(pt);
                         int apt = -1;
-                        if (!rtpMap || !parseRtxApt(rtpMap->fmtps, apt) || keptPts.count(apt) == 0) {
+                        if (!rtpMap || !parseRtxApt(rtpMap->fmtps, apt) || keptPrimaryPts.count(apt) == 0) {
                             toRemove.push_back(pt);
                         }
                     }
@@ -949,11 +1148,19 @@ struct StreamSession::Impl {
                         XC_LOGI("video track: kept %s", media::videoCodecName(chosenCodec));
                     }
                     if (cb.videoCodec) cb.videoCodec(chosenCodec);
+                    std::string remoteOfferSnap;
                     {
                         std::lock_guard<std::mutex> lock(mutex);
                         video = track;
+                        videoCodecSelected = chosenCodec;
+                        videoKeptMediaPts = keptMediaPts;
+                        remoteOfferSnap = remoteOfferSdp;
                     }
                     attachVideoTrackCallbacks(track, chosenCodec);
+                    if (!remoteOfferSnap.empty()) {
+                        configureVideoRepairAndFilter(remoteOfferSnap, chosenCodec, keptMediaPts,
+                                                      /*requireFidSsrc=*/false);
+                    }
                 } else if (mediaType == "audio" || mid.find("audio") != std::string::npos) {
                     // Keep standard stereo Opus only; strip RED / multiopus / CN /
                     // telephone-event / RTX payload types so non-Opus RTP payloads
@@ -1069,11 +1276,20 @@ struct StreamSession::Impl {
         // Video: H.264 only.
         rtc::Description::Video v("1", rtc::Description::Direction::RecvOnly);
         if (platform::isPS4()) {
-            // On PS4, prefer Level 4.2 (1080p60) before 5.1 so the hardware decoder does not
-            // allocate oversized DPB buffers (matching XCloud4).
+            // On PS4, prefer Level 4.2 (1080p60) before 5.1 so the hardware
+            // decoder does not reject High@L5.1 or allocate oversized DPB buffers.
             v.addH264Codec(100, "level-asymmetry-allowed=0;packetization-mode=1;profile-level-id=42e02a;max-fs=8704;max-mbps=522240");
             v.addH264Codec(101, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64002a");
             v.addH264Codec(102, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d002a");
+            v.addH264Codec(104, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f");
+            v.addH264Codec(106, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f");
+        } else if (platform::platformName() == "webOS") {
+            // On LG webOS TVs, Starfish HW H.264 supports High@L4.2 (1080p60) with
+            // 8x8 transform + CABAC; offer High@L4.2 first for sharper image quality
+            // while staying within L4.2 (1080p60) DPB/macroblock bounds.
+            v.addH264Codec(100, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64002a;max-fs=8704;max-mbps=522240");
+            v.addH264Codec(101, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d002a;max-fs=8704;max-mbps=522240");
+            v.addH264Codec(102, "level-asymmetry-allowed=0;packetization-mode=1;profile-level-id=42e02a;max-fs=8704;max-mbps=522240");
             v.addH264Codec(104, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f");
             v.addH264Codec(106, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f");
         } else {
@@ -1180,6 +1396,11 @@ struct StreamSession::Impl {
         }
         hasRemoteApplication = (remoteOffer.find("m=application") != std::string::npos);
         bool offerHasCandidates = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            remoteOfferSdp = remoteOffer;
+            videoRepairConfigured = false;
+        }
         try {
             rtc::Description offerDesc(remoteOffer, rtc::Description::Type::Offer);
             offerHasCandidates = !offerDesc.candidates().empty();
@@ -1188,6 +1409,16 @@ struct StreamSession::Impl {
         } catch (const std::exception& e) {
             err = std::string("remote SDP offer rejected: ") + e.what();
             return false;
+        }
+        if (!videoRepairConfigured && videoReceiver.lock()) {
+            media::VideoCodec codecSnap = media::VideoCodec::H264;
+            std::vector<uint8_t> ptsSnap;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                codecSnap = videoCodecSelected;
+                ptsSnap = videoKeptMediaPts;
+            }
+            configureVideoRepairAndFilter(remoteOffer, codecSnap, ptsSnap, /*requireFidSsrc=*/false);
         }
 
         try {
@@ -1335,16 +1566,7 @@ struct StreamSession::Impl {
         if (ansBw.asLines > 0) {
             XC_LOGI("sdp answer: video b=AS:%u kbps (lines=%u)", ansBw.firstAsKbps, ansBw.asLines);
         }
-        const RtxFecNegotiation neg = parseAnswerRtxAndFlexFec(answer);
-        XC_LOGI("sdp answer: repair rtx=%s (pt=%u ssrc=%u) flexfec=%s (pt=%u ssrc=%u)",
-                neg.rtxAccepted ? "accepted" : "no", static_cast<unsigned>(neg.rtxPt), neg.rtxSsrc,
-                neg.fecAccepted ? "accepted" : "no", static_cast<unsigned>(neg.fecPt), neg.fecSsrc);
-        if (auto rx = videoReceiver.lock()) {
-            rx->configureRepair(neg);
-        }
-        if (videoReporter && (neg.mediaSsrc != 0 || neg.mediaPt != 0)) {
-            videoReporter->setPrimaryFilter(neg.mediaSsrc, neg.mediaPt);
-        }
+        configureVideoRepairAndFilter(answer, media::VideoCodec::H264, {}, /*requireFidSsrc=*/true);
         XC_LOGD("remote answer:\n%s", answer.c_str());
         for (size_t p = answer.find("a=rtpmap:"); p != std::string::npos; p = answer.find("a=rtpmap:", p + 1))
             XC_LOGI("answer %s", answer.substr(p, answer.find_first_of("\r\n", p) - p).c_str());
@@ -1516,8 +1738,8 @@ struct StreamSession::Impl {
         if (checkpoint) checkpoint("session.tick: RTT probe");
         maybeProbeRtt(now);
         if (transportCfg.clientOpensInput && now - lastGfnInputHeartbeatMs >= 2000) {
-            static constexpr uint8_t heartbeat[] = {2, 0, 0, 0};
-            sendBinary(snapshotInputReliable(), heartbeat, sizeof heartbeat);
+            const auto heartbeat = GfnInputEncoder::encodeHeartbeat();
+            sendBinary(snapshotInputReliable(), heartbeat.data(), heartbeat.size());
             lastGfnInputHeartbeatMs = now;
         }
         const uint64_t keepaliveIntervalMs =
@@ -1611,7 +1833,7 @@ struct StreamSession::Impl {
             guard->self = nullptr;
         }
         std::shared_ptr<rtc::PeerConnection> pcSnap;
-        std::shared_ptr<rtc::DataChannel> chSnap[6];
+        std::shared_ptr<rtc::DataChannel> chSnap[7];
         std::vector<std::shared_ptr<rtc::DataChannel>> extraSnap;
         std::shared_ptr<rtc::Track> trackSnap[2];
         {
@@ -1623,6 +1845,7 @@ struct StreamSession::Impl {
             chSnap[3] = std::move(inputReliable);
             chSnap[4] = std::move(message);
             chSnap[5] = std::move(controlPartial);
+            chSnap[6] = std::move(cursorChannel);
             extraSnap = std::move(extraChannels);
             trackSnap[0] = std::move(audio);
             trackSnap[1] = std::move(video);
@@ -1709,28 +1932,70 @@ void StreamSession::sendMouse(const MouseFrame& frame) {
     if (!impl_->open) return;
     auto inputSnap = impl_->snapshotInput();
     if (!impl_->transportCfg.requiresXboxHandshake) {
-        std::vector<std::vector<uint8_t>> pkts;
+        std::vector<RoutedInputPacket> pkts;
+        uint16_t protoVer = 2;
         {
             std::lock_guard<std::mutex> lock(impl_->gfnInputMutex);
-            pkts = impl_->gfnInput.encodeMouse(frame, platform::nowUs());
+            pkts = impl_->gfnInput.encodeMouseRouted(frame, impl_->gfnTimestampUs());
+            protoVer = impl_->gfnInput.protocolVersion();
         }
         auto reliable = impl_->snapshotInputReliable();
-        for (const auto& p : pkts) Impl::sendBinary(reliable, p);
+        const bool prOpen = inputSnap && inputSnap != reliable && inputSnap->isOpen();
+        for (const auto& p : pkts) {
+            auto& target = (p.partiallyReliable && prOpen) ? inputSnap : reliable;
+            Impl::sendBinary(target, p.bytes);
+        }
+        if (!pkts.empty() && impl_->gfnMouseSendLogs.fetch_add(1, std::memory_order_relaxed) < 3) {
+            XC_LOGI("GFN mouse send #%d (proto=v%u dx=%d dy=%d btn=0x%02x wheel=%d pkts=%zu pr=%d)",
+                    impl_->gfnMouseSendLogs.load(std::memory_order_relaxed),
+                    static_cast<unsigned>(protoVer), frame.dx, frame.dy,
+                    static_cast<unsigned>(frame.buttons), frame.wheelY, pkts.size(), prOpen ? 1 : 0);
+        }
         return;
     }
     Impl::sendBinary(inputSnap, mouseReport(impl_->inputSequence++, impl_->nowMs(), {frame}));
+    if (impl_->xcloudMouseSendLogs.fetch_add(1, std::memory_order_relaxed) < 5) {
+        XC_LOGI("xCloud mouse send #%d (dx=%d dy=%d btn=0x%02x wheel=%d)",
+                impl_->xcloudMouseSendLogs.load(std::memory_order_relaxed),
+                frame.dx, frame.dy, static_cast<unsigned>(frame.buttons), frame.wheelY);
+    }
+}
+
+void StreamSession::sendMouseAbsolute(int x, int y, int width, int height) {
+    if (!impl_->open || impl_->transportCfg.requiresXboxHandshake) return;
+    std::vector<uint8_t> pkt;
+    {
+        std::lock_guard<std::mutex> lock(impl_->gfnInputMutex);
+        pkt = impl_->gfnInput.encodeMouseAbsolute(x, y, width, height, impl_->gfnTimestampUs());
+    }
+    auto inputSnap = impl_->snapshotInput();
+    auto reliable = impl_->snapshotInputReliable();
+    auto& target = (inputSnap && inputSnap != reliable && inputSnap->isOpen()) ? inputSnap : reliable;
+    Impl::sendBinary(target, pkt);
+    if (impl_->gfnMouseSendLogs.fetch_add(1, std::memory_order_relaxed) < 3) {
+        XC_LOGI("GFN mouse abs send (%d,%d in %dx%d, %zu B)", x, y, width, height, pkt.size());
+    }
 }
 
 void StreamSession::sendKeys(const std::vector<KeyFrame>& keys) {
     if (!impl_->open || keys.empty()) return;
     if (!impl_->transportCfg.requiresXboxHandshake) {
         std::vector<std::vector<uint8_t>> pkts;
+        uint16_t protoVer = 2;
         {
             std::lock_guard<std::mutex> lock(impl_->gfnInputMutex);
-            pkts = impl_->gfnInput.encodeKeys(keys, platform::nowUs());
+            pkts = impl_->gfnInput.encodeKeys(keys, impl_->gfnTimestampUs());
+            protoVer = impl_->gfnInput.protocolVersion();
         }
         auto ch = impl_->snapshotInputReliable();
         for (const auto& p : pkts) Impl::sendBinary(ch, p);
+        if (!pkts.empty() && impl_->gfnKeySendLogs.fetch_add(1, std::memory_order_relaxed) < 3) {
+            XC_LOGI("GFN key send #%d (proto=v%u vk=0x%02x scan=0x%02x down=%d pkts=%zu)",
+                    impl_->gfnKeySendLogs.load(std::memory_order_relaxed),
+                    static_cast<unsigned>(protoVer), static_cast<unsigned>(keys[0].vk),
+                    static_cast<unsigned>(GfnInputEncoder::vkToPs2Scancode(keys[0].vk)),
+                    keys[0].pressed ? 1 : 0, pkts.size());
+        }
         return;
     }
     Impl::sendBinary(impl_->snapshotInput(), keyboardReport(impl_->inputSequence++, impl_->nowMs(), keys));
@@ -1767,11 +2032,22 @@ void StreamSession::sendGamepad(const GamepadFrame& frame) {
         const bool partial = inputSnap && inputSnap != reliable && inputSnap->isOpen();
         if (!partial) inputSnap = reliable;
         std::vector<uint8_t> pkt;
+        uint16_t protoVer = 2;
+        uint16_t wireMask = 0;
         {
             std::lock_guard<std::mutex> lock(d.gfnInputMutex);
-            pkt = d.gfnInput.encodeGamepad(frame, platform::nowUs(), partial);
+            pkt = d.gfnInput.encodeGamepad(frame, d.gfnTimestampUs(), partial);
+            protoVer = d.gfnInput.protocolVersion();
+            wireMask = d.gfnInput.wireConnectedMask(frame.index);
         }
         Impl::sendBinary(inputSnap, pkt);
+        if (d.gfnPadSendLogs.fetch_add(1, std::memory_order_relaxed) < 3) {
+            XC_LOGI("GFN gamepad send #%d (slot=%u wireMask=0x%04x btn=0x%04x proto=v%u partial=%d bytes=%zu)",
+                    d.gfnPadSendLogs.load(std::memory_order_relaxed),
+                    static_cast<unsigned>(frame.index), static_cast<unsigned>(wireMask),
+                    static_cast<unsigned>(frame.buttons), static_cast<unsigned>(protoVer),
+                    partial ? 1 : 0, pkt.size());
+        }
         return;
     }
     uint8_t reportBuf[stream::kGamepadReportSize];

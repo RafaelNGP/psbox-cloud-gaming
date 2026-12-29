@@ -15,6 +15,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <vector>
 
 namespace xc::stream {
 
@@ -38,12 +39,11 @@ public:
     uint32_t maxBitrate() const { return maxBitrate_.load(std::memory_order_relaxed); }
     // Filters out RTX / FlexFEC-03 packets on the same video track so they
     // never reset sequence tracking, loss stats, or jitter calculations.
-    void setPrimaryFilter(uint32_t ssrc, uint8_t mediaPt = 0) {
-        expectedSsrc_.store(ssrc, std::memory_order_relaxed);
-        expectedPt_.store(mediaPt, std::memory_order_relaxed);
-    }
+    void setPrimaryFilter(uint32_t ssrc, uint8_t mediaPt = 0);
+    void setPrimaryFilter(uint32_t ssrc, const std::vector<uint8_t>& mediaPts);
 
 private:
+    bool isAllowedPt(uint8_t pt) const;
     void onRtp(const uint8_t* d, size_t n, uint64_t nowUs);
     void onRtcp(const uint8_t* d, size_t n, uint64_t nowUs);
     void report(uint64_t nowUs, const rtc::message_callback& send);
@@ -51,7 +51,8 @@ private:
     const uint32_t clockRate_;
     std::atomic<uint32_t> maxBitrate_{0};
     std::atomic<uint32_t> expectedSsrc_{0};
-    std::atomic<uint8_t> expectedPt_{0};
+    std::atomic<uint64_t> allowedPtMaskLo_{0};
+    std::atomic<uint64_t> allowedPtMaskHi_{0};
     uint32_t mediaSsrc_ = 0;
     bool started_ = false;
     uint16_t maxSeq_ = 0;
@@ -63,6 +64,7 @@ private:
     bool haveTransit_ = false;
     uint32_t lastSr_ = 0;          // middle 32 bits of the last SR's NTP time
     uint64_t lastSrArrivalUs_ = 0;
+    uint64_t startUs_ = 0;
     uint64_t lastReportUs_ = 0;
     uint64_t lastRembUpdateUs_ = 0;
     uint64_t lastRembSendUs_ = 0;

@@ -53,6 +53,8 @@ struct StreamCallbacks {
     // The game gained or lost the focus on the cloud console (lost: another
     // window is up, such as a publisher's web page wanting touch).
     std::function<void(bool focused)> titleFocus;
+    // Remote cursor visibility reported by GFN cursor_channel / 0x010f.
+    std::function<void(bool visible)> remoteCursor;
     // Set: the game's keyboard requests come here (else the server draws its
     // own); `textInputCancelled` when the game withdraws one.
     std::function<void(const TextInputRequest&)> textInput;
@@ -122,6 +124,8 @@ public:
     void sendAudio(const uint8_t* opus, size_t size, uint32_t timestamp);
     // Native mouse and keyboard (games that take them).
     void sendMouse(const MouseFrame& frame);
+    // Absolute mouse coordinates (e.g. GFN touch-as-pointer / Magic Remote).
+    void sendMouseAbsolute(int x, int y, int width, int height);
     void sendKeys(const std::vector<KeyFrame>& keys);
     // Touch input on or off (off at the start).
     void setTouchEnabled(bool on);

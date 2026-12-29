@@ -106,6 +106,30 @@ H264Receiver::H264Receiver(std::function<void()> onKeyframeNeeded, VideoReceiveS
     clearRing();
 }
 
+void H264Receiver::setPrimaryFilter(const std::vector<uint8_t>& mediaPts, uint32_t expectedSsrc) {
+    uint64_t lo = 0;
+    uint64_t hi = 0;
+    for (uint8_t pt : mediaPts) {
+        if (pt < 64) {
+            lo |= (uint64_t(1) << pt);
+        } else if (pt < 128) {
+            hi |= (uint64_t(1) << (pt - 64));
+        }
+    }
+    allowedPtMaskLo_.store(lo, std::memory_order_release);
+    allowedPtMaskHi_.store(hi, std::memory_order_release);
+    expectedSsrc_.store(expectedSsrc, std::memory_order_release);
+}
+
+bool H264Receiver::isAllowedMediaPt(uint8_t pt) const {
+    const uint64_t lo = allowedPtMaskLo_.load(std::memory_order_acquire);
+    const uint64_t hi = allowedPtMaskHi_.load(std::memory_order_acquire);
+    if (lo == 0 && hi == 0) return true;
+    if (pt < 64) return (lo & (uint64_t(1) << pt)) != 0;
+    if (pt < 128) return (hi & (uint64_t(1) << (pt - 64))) != 0;
+    return false;
+}
+
 void H264Receiver::putPacket(int64_t s, uint32_t ts, bool marker, const uint8_t* data, size_t len) {
     size_t idx = static_cast<size_t>(s) & kRingMask;
     if (ring_[idx].seq == -1) {
@@ -310,6 +334,7 @@ bool H264Receiver::resync(rtc::message_vector& out) {
     // second case a key frame right after a packet lost for good, and the first
     // one of a session (nothing came before it), could never be resumed at: the
     // picture stayed frozen until another key frame was asked for and sent.
+    if (highest_ < 0) return false;
     int64_t startSeq = std::max<int64_t>(0, highest_ - static_cast<int64_t>(kRingSize - 1));
     for (int64_t s = startSeq; s <= highest_; ++s) {
         const auto* cur = getPacket(s);
@@ -418,17 +443,9 @@ void H264Receiver::drain(uint64_t now, rtc::message_vector& out, const rtc::mess
     }
 }
 
-void H264Receiver::accept(const uint8_t* d, size_t n, uint64_t now, const rtc::message_callback& send) {
+void H264Receiver::accept(const uint8_t* d, size_t n, uint64_t now, const rtc::message_callback& send,
+                          bool fromRepair) {
     if (n < 12 || (d[0] >> 6) != 2) return;
-    uint16_t rawSeq = static_cast<uint16_t>((d[2] << 8) | d[3]);
-    if (simulatedLoss_ > 0) {
-        lossState_ = lossState_ * 1103515245u + 12345u;
-        if ((lossState_ >> 16) % 100 < static_cast<uint32_t>(simulatedLoss_) && !held_.count(rawSeq)) {
-            held_[rawSeq].assign(d, d + n);
-            if (held_.size() > 2000) held_.erase(held_.begin());
-            return;
-        }
-    }
     size_t off = 12 + 4u * (d[0] & 0x0F);
     if (d[0] & 0x10) {  // header extension
         if (off + 4 > n) return;
@@ -440,10 +457,168 @@ void H264Receiver::accept(const uint8_t* d, size_t n, uint64_t now, const rtc::m
         end -= d[n - 1];
     }
     if (off > end) return;
-    mediaSsrc_ = (uint32_t(d[8]) << 24) | (uint32_t(d[9]) << 16) | (uint32_t(d[10]) << 8) | d[11];
-    ++stats_.packets;
 
-    int64_t seq = unwrap(rawSeq);
+    const uint8_t pt = d[1] & 0x7Fu;
+    const uint32_t ssrc = (uint32_t(d[8]) << 24) | (uint32_t(d[9]) << 16) | (uint32_t(d[10]) << 8) | d[11];
+    const uint16_t rawSeq = static_cast<uint16_t>((d[2] << 8) | d[3]);
+    const uint32_t expSsrc = expectedSsrc_.load(std::memory_order_acquire);
+
+    if (!fromRepair) {
+        if (!isAllowedMediaPt(pt)) return;
+        if (expSsrc != 0) {
+            if (ssrc != expSsrc) return;
+        } else {
+            if (lockedSsrc_ == 0) {
+                lockedSsrc_ = ssrc;
+                candidateSsrc_ = 0;
+                candidateStreak_ = 0;
+                if (repair_.enabled()) repair_.setMediaSsrc(lockedSsrc_);
+            } else if (ssrc != lockedSsrc_) {
+                if (ssrc != candidateSsrc_) {
+                    candidateSsrc_ = ssrc;
+                    candidateLastRawSeq_ = rawSeq;
+                    candidateStreak_ = 1;
+                    return;
+                }
+                const int16_t seqDiff = static_cast<int16_t>(rawSeq - candidateLastRawSeq_);
+                if (seqDiff != 0 && seqDiff >= -8 && seqDiff <= 32) {
+                    candidateLastRawSeq_ = rawSeq;
+                    ++candidateStreak_;
+                } else {
+                    candidateLastRawSeq_ = rawSeq;
+                    candidateStreak_ = 1;
+                    return;
+                }
+                if (candidateStreak_ < 3) return;
+                XC_LOGW("video: switching locked SSRC %u -> %u after %d consecutive packets",
+                        lockedSsrc_, ssrc, candidateStreak_);
+                clearRing();
+                missing_.clear();
+                nextSeq_ = -1;
+                highest_ = -1;
+                lastSeq_ = -1;
+                pendingJumpCount_ = 0;
+                pendingJumpSeq_ = -1;
+                pendingJumpNow_ = 0;
+                pendingJumpArrivalUs_ = 0;
+                pendingJumpPacket_.clear();
+                waitingKeyframe_ = true;
+                lockedSsrc_ = ssrc;
+                candidateSsrc_ = 0;
+                candidateStreak_ = 0;
+                if (repair_.enabled()) repair_.setMediaSsrc(lockedSsrc_);
+                askKeyframe(send);
+            } else {
+                candidateSsrc_ = 0;
+                candidateStreak_ = 0;
+            }
+        }
+    }
+
+    if (simulatedLoss_ > 0) {
+        lossState_ = lossState_ * 1103515245u + 12345u;
+        if ((lossState_ >> 16) % 100 < static_cast<uint32_t>(simulatedLoss_) && !held_.count(rawSeq)) {
+            held_[rawSeq].assign(d, d + n);
+            if (held_.size() > 2000) held_.erase(held_.begin());
+            return;
+        }
+    }
+
+    if (!fromRepair) {
+        mediaSsrc_ = ssrc;
+    } else if (expSsrc != 0) {
+        mediaSsrc_ = expSsrc;
+    } else if (lockedSsrc_ != 0) {
+        mediaSsrc_ = lockedSsrc_;
+    } else if (mediaSsrc_ == 0) {
+        mediaSsrc_ = ssrc;
+    }
+
+    const int64_t seq = unwrap(rawSeq);
+    if (highest_ >= 0 && seq > highest_ + 512) {
+        const int64_t diff = seq - pendingJumpSeq_;
+        const int64_t absDiff = diff < 0 ? -diff : diff;
+        const bool confirmsPending = (pendingJumpCount_ > 0 && seq != pendingJumpSeq_ && absDiff <= 32);
+        if (!confirmsPending) {
+            pendingJumpSeq_ = seq;
+            pendingJumpNow_ = now;
+            pendingJumpArrivalUs_ = platform::nowUs();
+            pendingJumpPacket_.assign(d, d + n);
+            pendingJumpCount_ = 1;
+            return;
+        }
+        const int64_t jumpSeq1 = pendingJumpSeq_;
+        const uint64_t jumpArrivalUs1 = pendingJumpArrivalUs_;
+        std::vector<uint8_t> jumpPkt1 = std::move(pendingJumpPacket_);
+        pendingJumpCount_ = 0;
+        pendingJumpSeq_ = -1;
+        pendingJumpNow_ = 0;
+        pendingJumpArrivalUs_ = 0;
+        pendingJumpPacket_.clear();
+
+        clearRing();
+        missing_.clear();
+        nextSeq_ = -1;
+        highest_ = std::max(seq, jumpSeq1);
+        waitingKeyframe_ = true;
+
+        auto insertStashedOrCurrent = [&](int64_t pktSeq, const uint8_t* pktData, size_t pktLen, uint64_t pktArrivalUs) {
+            if (pktLen < 12 || (pktData[0] >> 6) != 2) return;
+            size_t pktOff = 12 + 4u * (pktData[0] & 0x0F);
+            if (pktData[0] & 0x10) {
+                if (pktOff + 4 > pktLen) return;
+                pktOff += 4 + 4u * ((static_cast<size_t>(pktData[pktOff + 2]) << 8) | pktData[pktOff + 3]);
+            }
+            size_t pktEnd = pktLen;
+            if (pktData[0] & 0x20) {
+                if (pktData[pktLen - 1] > pktLen) return;
+                pktEnd -= pktData[pktLen - 1];
+            }
+            if (pktOff > pktEnd) return;
+            const uint32_t pktTs = (uint32_t(pktData[4]) << 24) | (uint32_t(pktData[5]) << 16) |
+                                   (uint32_t(pktData[6]) << 8) | pktData[7];
+            if (!anyTs_ || pktTs != lastNewTs_) {
+                bool known = false;
+                for (const auto& f : firstPacket_) known |= f.second && f.first == pktTs;
+                if (!known) {
+                    firstPacket_[firstPacketNext_++ % kFirstPacketRing] = {pktTs, pktArrivalUs};
+                    lastNewTs_ = pktTs;
+                    anyTs_ = true;
+                }
+            }
+            if (pktEnd - pktOff > kMaxPayload) {
+                if (oversized_++ == 0)
+                    XC_LOGW("video: RTP payload of %zu bytes is larger than %zu, treated as lost",
+                            pktEnd - pktOff, kMaxPayload);
+                return;
+            }
+            const bool pktMarker = (pktData[1] & 0x80) != 0;
+            putPacket(pktSeq, pktTs, pktMarker, pktData + pktOff, pktEnd - pktOff);
+        };
+
+        stats_.packets += 2;
+        if (highest_ - jumpSeq1 < static_cast<int64_t>(kRingSize)) {
+            insertStashedOrCurrent(jumpSeq1, jumpPkt1.data(), jumpPkt1.size(), jumpArrivalUs1);
+        }
+        insertStashedOrCurrent(seq, d, n, platform::nowUs());
+        const int64_t loSeq = std::min(jumpSeq1, seq);
+        const int64_t hiSeq = std::max(jumpSeq1, seq);
+        if (hiSeq > loSeq + 1) {
+            noteGap(loSeq + 1, hiSeq, now, send);
+        }
+        lastSeq_ = highest_;
+        askKeyframe(send);
+        return;
+    }
+    if (pendingJumpCount_ > 0) {
+        pendingJumpCount_ = 0;
+        pendingJumpSeq_ = -1;
+        pendingJumpNow_ = 0;
+        pendingJumpArrivalUs_ = 0;
+        pendingJumpPacket_.clear();
+    }
+
+    ++stats_.packets;
     lastSeq_ = seq;
     if (nextSeq_ >= 0 && seq < nextSeq_) return;  // too late or duplicate
     if (hasPacket(seq)) return;
@@ -500,7 +675,7 @@ void H264Receiver::incoming(rtc::message_vector& messages, const rtc::message_ca
         }
         std::vector<uint8_t> packet = std::move(it->second);
         it = redeliver_.erase(it);
-        accept(packet.data(), packet.size(), now, send);
+        accept(packet.data(), packet.size(), now, send, false);
     }
     for (auto& message : messages) {
         if (message->type == rtc::Message::Control) continue;  // RTCP: handled down the chain
@@ -535,21 +710,21 @@ void H264Receiver::incoming(rtc::message_vector& messages, const rtc::message_ca
                 std::vector<uint8_t> unwrapped;
                 if (repair_.unwrapRtx(pktData, pktSize, unwrapped)) {
                     ++stats_.rtxRecovered;
-                    accept(unwrapped.data(), unwrapped.size(), now, send);
+                    accept(unwrapped.data(), unwrapped.size(), now, send, /*fromRepair=*/true);
                     repair_.onMediaPacket(unwrapped.data(), unwrapped.size(), now, recovered);
                 }
             } else if (repair_.isFecPacket(pktData, pktSize)) {
                 repair_.onFecPacket(pktData, pktSize, now, recovered);
             } else {
-                accept(pktData, pktSize, now, send);
+                accept(pktData, pktSize, now, send, /*fromRepair=*/false);
                 repair_.onMediaPacket(pktData, pktSize, now, recovered);
             }
             for (const auto& rec : recovered) {
                 ++stats_.fecRecovered;
-                accept(rec.data(), rec.size(), now, send);
+                accept(rec.data(), rec.size(), now, send, /*fromRepair=*/true);
             }
         } else {
-            accept(pktData, pktSize, now, send);
+            accept(pktData, pktSize, now, send, /*fromRepair=*/false);
         }
         if (diag && pause_.active && pause_.firstAfter < 0) pause_.firstAfter = lastSeq_;
     }
@@ -564,6 +739,14 @@ void H264Receiver::incoming(rtc::message_vector& messages, const rtc::message_ca
         clearRing();
         missing_.clear();
         nextSeq_ = -1;
+        highest_ = -1;
+        lastSeq_ = -1;
+        pendingJumpCount_ = 0;
+        pendingJumpSeq_ = -1;
+        pendingJumpNow_ = 0;
+        pendingJumpArrivalUs_ = 0;
+        pendingJumpPacket_.clear();
+        waitingKeyframe_ = true;
         askKeyframe(send);
     }
     if (diag) {
