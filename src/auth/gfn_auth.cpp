@@ -670,7 +670,12 @@ bool GfnAuthManager::signInDevice(const std::function<void(const std::string&, c
         std::string reason;
         const auto previous = profile_;
         if (!exchangeTokenForm({{"grant_type", "urn:ietf:params:oauth:grant-type:device_code"},
-                                {"device_code", code}, {"client_id", endpoints_.clientId}}, err, false, &reason)) {
+                                {"device_code", code}, {"client_id", endpoints_.clientId}},
+                               err, false, &reason, cancel, false)) {
+            if (lastStatus_ == 0 || lastStatus_ == 408 || lastStatus_ == 429 || lastStatus_ >= 500) {
+                XC_LOGW("gfn auth: device poll transient error (%s), continuing", err.c_str());
+                continue;
+            }
             if (reason == "slow_down") interval += 5;
             else if (reason != "authorization_pending") return false;
             continue;
@@ -850,11 +855,43 @@ bool GfnAuthManager::signIn(const std::function<void(const std::string& code, co
                             continue;
                         }
                         sendHttpResponse(client, 200, "OK",
+#if defined(__ANDROID__)
+                                         "<html><head>"
+                                         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+                                         "<meta http-equiv=\"refresh\" content=\"0;url=psbox://auth-complete\">"
+                                         "</head><body style=\"font-family:sans-serif;text-align:center;padding:32px;background:#111;color:#fff\">"
+                                         "<h2>GeForce NOW sign-in complete</h2>"
+                                         "<p>Returning to PSBox...</p>"
+                                         "<p><a href=\"psbox://auth-complete\" style=\"display:inline-block;padding:14px 28px;"
+                                         "background:#107c10;color:#fff;text-decoration:none;border-radius:8px;font-weight:bold\">"
+                                         "Return to PSBox</a></p>"
+                                         "<script>try{window.location.href='psbox://auth-complete';}catch(e){}</script>"
+                                         "</body></html>"
+#else
                                          "<html><body><h2>GeForce NOW sign-in complete</h2>"
-                                         "<p>You can close this window and return to PSBox.</p></body></html>");
+                                         "<p>You can close this window and return to PSBox.</p></body></html>"
+#endif
+                        );
                         net::closeSocket(client);
                         net::closeSocket(listenSock);
-                        return signInWithCode(cbCode, codeVerifier, redirectUri, err);
+                        // On Android 15+, background apps have outbound DNS/network blocked by netd
+                        // while the browser is in the foreground. Wait for PSBox to return to the
+                        // foreground before exchanging the single-use authorization code.
+                        if (!platform::isAppInForeground()) {
+                            XC_LOGI("gfn auth: loopback callback received in background; waiting for foreground before token exchange");
+                            const uint64_t fgDeadline = platform::nowMs() + 120000;
+                            while (!platform::isAppInForeground() && platform::nowMs() < fgDeadline) {
+                                if (cancel && cancel->load()) {
+                                    err = "sign-in cancelled";
+                                    return false;
+                                }
+                                platform::sleepMs(100);
+                            }
+                            if (platform::isAppInForeground()) {
+                                platform::sleepMs(250);  // allow netd BPF chain to unblock UID
+                            }
+                        }
+                        return signInWithCode(cbCode, codeVerifier, redirectUri, err, cancel);
                     }
 
                     sendHttpResponse(client, 404, "Not Found",
@@ -873,7 +910,8 @@ bool GfnAuthManager::signIn(const std::function<void(const std::string& code, co
 }
 
 bool GfnAuthManager::exchangeTokenForm(const std::vector<std::pair<std::string, std::string>>& fields,
-                                       std::string& err, bool preserveRefreshIfOmitted, std::string* oauthErrorOut) {
+                                       std::string& err, bool preserveRefreshIfOmitted, std::string* oauthErrorOut,
+                                       const std::atomic<bool>* cancel, bool retryTransient) {
     err.clear();
     lastStatus_ = 0;
     lastAuthRejected_ = false;
@@ -899,8 +937,43 @@ bool GfnAuthManager::exchangeTokenForm(const std::vector<std::pair<std::string, 
     req.body = net::formEncode(reqFields);
     req.reuseConnection = false;
 
-    const net::Response r = net::perform(req);
-    lastStatus_ = r.status;
+    static constexpr uint32_t kRetryDelaysMs[] = {350, 700, 1200, 2000, 3000};
+    const int maxAttempts = retryTransient ? 6 : 1;
+    net::Response r;
+    for (int attempt = 1; attempt <= maxAttempts; ++attempt) {
+        if (retryTransient && !platform::isAppInForeground()) {
+            XC_LOGI("gfn auth: waiting for foreground before token exchange attempt %d/%d", attempt, maxAttempts);
+            const uint64_t fgWaitEnd = platform::nowMs() + 60000;
+            while (!platform::isAppInForeground() && platform::nowMs() < fgWaitEnd) {
+                if (cancel && cancel->load()) {
+                    err = "sign-in cancelled";
+                    return false;
+                }
+                platform::sleepMs(100);
+            }
+            if (platform::isAppInForeground()) platform::sleepMs(250);
+        }
+
+        r = net::perform(req);
+        lastStatus_ = r.status;
+        const bool transient = (r.status == 0 || r.status == 408 || r.status == 429 || r.status >= 500);
+        if (!transient || attempt == maxAttempts) break;
+        if (cancel && cancel->load()) {
+            err = "sign-in cancelled";
+            return false;
+        }
+        XC_LOGW("gfn auth: token exchange transient failure (%s), retrying (%d/%d)",
+                describeHttpError(r).c_str(), attempt + 1, maxAttempts);
+        const uint32_t delayMs = kRetryDelaysMs[std::min(attempt - 1, 4)];
+        const uint64_t waitEnd = platform::nowMs() + delayMs;
+        while (platform::nowMs() < waitEnd) {
+            if (cancel && cancel->load()) {
+                err = "sign-in cancelled";
+                return false;
+            }
+            platform::sleepMs(50);
+        }
+    }
 
     auto j = json::parse(r.body);
     const std::string oauthError = (j && j->isObject()) ? (*j)["error"].str() : std::string();
@@ -955,7 +1028,8 @@ bool GfnAuthManager::exchangeTokenForm(const std::vector<std::pair<std::string, 
 }
 
 bool GfnAuthManager::signInWithCode(const std::string& authCode, const std::string& codeVerifier,
-                                    const std::string& redirectUri, std::string& err) {
+                                    const std::string& redirectUri, std::string& err,
+                                    const std::atomic<bool>* cancel) {
     if (authCode.empty()) {
         err = "authorization code is empty";
         return false;
@@ -971,7 +1045,7 @@ bool GfnAuthManager::signInWithCode(const std::string& authCode, const std::stri
         fields.emplace_back("code_verifier", codeVerifier);
     }
 
-    if (!exchangeTokenForm(fields, err, false)) {
+    if (!exchangeTokenForm(fields, err, false, nullptr, cancel, true)) {
         return false;
     }
 

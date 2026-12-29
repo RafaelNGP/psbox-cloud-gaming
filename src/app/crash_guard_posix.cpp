@@ -20,7 +20,9 @@
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_rafaelngp_psbox_MainActivity_setWatchdogSuspended(JNIEnv*, jclass, jboolean suspended) {
-    xc::app::crash::setSuspended(suspended == JNI_TRUE);
+    const bool bg = (suspended == JNI_TRUE);
+    xc::app::crash::setSuspended(bg);
+    xc::platform::setAppForeground(!bg);
 }
 #endif
 

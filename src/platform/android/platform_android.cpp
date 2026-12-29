@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <arpa/inet.h>
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -120,6 +121,23 @@ bool randomBytes(void* out, size_t len) {
     return true;
 }
 
+namespace {
+std::atomic<bool> g_appInForeground{true};
+}  // namespace
+
+bool isAppInForeground() {
+    return g_appInForeground.load(std::memory_order_acquire);
+}
+
+void setAppForeground(bool fg) {
+    const bool prev = g_appInForeground.exchange(fg, std::memory_order_acq_rel);
+    if (prev != fg) {
+#if defined(__ANDROID__)
+        __android_log_print(ANDROID_LOG_INFO, "PSBox", "android lifecycle: foreground=%d", fg ? 1 : 0);
+#endif
+    }
+}
+
 bool resolveIPv4(const std::string& host, std::vector<uint32_t>& addrs, std::string& err) {
     in_addr literal{};
     if (::inet_pton(AF_INET, host.c_str(), &literal) == 1) {
@@ -129,26 +147,66 @@ bool resolveIPv4(const std::string& host, std::vector<uint32_t>& addrs, std::str
     addrinfo hints{};
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
-    addrinfo* res = nullptr;
-    int rc = ::getaddrinfo(host.c_str(), nullptr, &hints, &res);
-    if (rc != 0 || !res) {
-        err = "DNS lookup failed for " + host + ": " + gai_strerror(rc);
-        return false;
-    }
-    for (addrinfo* p = res; p != nullptr; p = p->ai_next) {
-        if (p->ai_family == AF_INET && p->ai_addr) {
-            uint32_t a = reinterpret_cast<sockaddr_in*>(p->ai_addr)->sin_addr.s_addr;
-            if (std::find(addrs.begin(), addrs.end(), a) == addrs.end()) {
-                addrs.push_back(a);
+
+    // Android 15+ blocks outbound DNS for cached background UIDs (EAI_NODATA /
+    // "No address associated with hostname") and can also drop DNS briefly
+    // during app-resume or Wi-Fi handover. Retry transient failures and give
+    // foreground transitions a moment to unblock netd.
+    static constexpr uint32_t kBackoffMs[] = {150, 350, 700, 1200};
+    int lastRc = 0;
+    for (int attempt = 0; attempt <= 4; ++attempt) {
+        addrinfo* res = nullptr;
+        const int rc = ::getaddrinfo(host.c_str(), nullptr, &hints, &res);
+        if (rc == 0 && res) {
+            for (addrinfo* p = res; p != nullptr; p = p->ai_next) {
+                if (p->ai_family == AF_INET && p->ai_addr) {
+                    uint32_t a = reinterpret_cast<sockaddr_in*>(p->ai_addr)->sin_addr.s_addr;
+                    if (std::find(addrs.begin(), addrs.end(), a) == addrs.end()) {
+                        addrs.push_back(a);
+                    }
+                }
+            }
+            ::freeaddrinfo(res);
+            if (!addrs.empty()) {
+                if (attempt > 0) {
+#if defined(__ANDROID__)
+                    __android_log_print(ANDROID_LOG_INFO, "PSBox",
+                                        "android dns: resolved %s on retry %d (%zu addr, fg=%d)",
+                                        host.c_str(), attempt, addrs.size(), isAppInForeground() ? 1 : 0);
+#endif
+                }
+                return true;
+            }
+            lastRc = EAI_NODATA;
+        } else {
+            if (res) ::freeaddrinfo(res);
+            lastRc = rc;
+        }
+
+        const bool retryable = (lastRc == EAI_AGAIN || lastRc == EAI_NODATA || lastRc == EAI_NONAME);
+        if (!retryable || attempt == 4) break;
+
+        // If backgrounded during transition back from browser, wait briefly for foreground.
+        if (!isAppInForeground()) {
+            const uint64_t waitEnd = nowMs() + 1500;
+            while (!isAppInForeground() && nowMs() < waitEnd) {
+                sleepMs(50);
+            }
+            if (isAppInForeground()) {
+                sleepMs(150);
+                continue;
             }
         }
+        sleepMs(kBackoffMs[attempt]);
     }
-    ::freeaddrinfo(res);
-    if (addrs.empty()) {
-        err = "DNS lookup failed for " + host + ": no IPv4 address found";
-        return false;
-    }
-    return true;
+
+#if defined(__ANDROID__)
+    __android_log_print(ANDROID_LOG_WARN, "PSBox",
+                        "android dns: resolveIPv4(%s) failed after retries: rc=%d (%s) fg=%d",
+                        host.c_str(), lastRc, gai_strerror(lastRc), isAppInForeground() ? 1 : 0);
+#endif
+    err = "DNS lookup failed for " + host + ": " + gai_strerror(lastRc);
+    return false;
 }
 
 bool resolveIPv4(const std::string& host, uint32_t& addr, std::string& err) {

@@ -93,7 +93,8 @@ public:
                 bool allowLoopback = true, const std::string& preferredProvider = {});
     bool profileMatchesProvider(const std::string& preferredProvider) const;
     bool signInWithCode(const std::string& authCode, const std::string& codeVerifier,
-                        const std::string& redirectUri, std::string& err);
+                        const std::string& redirectUri, std::string& err,
+                        const std::atomic<bool>* cancel = nullptr);
     bool signInWithTokens(const std::string& accessToken, const std::string& refreshToken,
                           std::string& err);
     bool ensureFresh(std::string& err, bool forceRefresh = false);
@@ -119,7 +120,8 @@ private:
                       std::string& err, const std::atomic<bool>* cancel,
                       const std::string& preferredProvider = {});
     bool exchangeTokenForm(const std::vector<std::pair<std::string, std::string>>& fields,
-                           std::string& err, bool preserveRefreshIfOmitted, std::string* oauthErrorOut = nullptr);
+                           std::string& err, bool preserveRefreshIfOmitted, std::string* oauthErrorOut = nullptr,
+                           const std::atomic<bool>* cancel = nullptr, bool retryTransient = true);
 
     std::string filePath_;
     GfnEndpoints endpoints_;

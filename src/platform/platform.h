@@ -56,6 +56,11 @@ void probeNetworking();
 // Windows WLAN media streaming mode / Android low-latency Wi-Fi lock.
 // Suppresses background Wi-Fi scanning during active gameplay. No-op on consoles/Linux.
 void setLowLatencyNetwork(bool on);
+// True while the app is in the foreground (always true on consoles/desktop;
+// tracks Activity onResume/onPause on Android so network calls do not hit
+// Android 15+ background UID DNS/network blocks).
+bool isAppInForeground();
+void setAppForeground(bool fg);
 
 // Starts a joinable thread with an explicit stack size (the console's default
 // thread stack is too small for the H.264 decoder). Returns false on failure.

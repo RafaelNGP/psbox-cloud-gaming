@@ -675,4 +675,7 @@ void extractSignalContext(void*, void*, uintptr_t& pc, uintptr_t& rbp, uintptr_t
     pc = 0; rbp = 0; rsp = 0; faultAddr = 0;
 }
 
+bool isAppInForeground() { return true; }
+void setAppForeground(bool) {}
+
 }  // namespace xc::platform

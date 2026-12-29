@@ -402,6 +402,8 @@ void setThreadRealtimePriority() {
 }
 
 void setLowLatencyNetwork(bool) {}
+bool isAppInForeground() { return true; }
+void setAppForeground(bool) {}
 
 std::string deviceHardwareId() {
 #if defined(__APPLE__) && !TARGET_OS_IPHONE

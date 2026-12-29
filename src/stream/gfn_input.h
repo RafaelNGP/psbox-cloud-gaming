@@ -16,26 +16,39 @@
 namespace xc::stream {
 
 enum class NvstEventType : uint32_t {
+    Heartbeat       = 0x00000002u,
     KeyDown         = 0x00000003u,
     KeyUp           = 0x00000004u,
+    MouseAbsolute   = 0x00000005u,
     MouseMove       = 0x00000007u,
     MouseButtonDown = 0x00000008u,
     MouseButtonUp   = 0x00000009u,
     MouseWheel      = 0x0000000Au,
     Controller      = 0x0000000Cu,
     Rumble          = 0x0000000Du,
+    Haptics         = 0x0000000Du,
+    LockKeys        = 0x00000013u,
 };
 
 // Sizes of the v2 payloads, before any negotiated v3 envelope.
+constexpr size_t kNvstHeartbeatPacketSize  = 4;
 constexpr size_t kNvstControllerPacketSize = 38;
+constexpr size_t kNvstMouseAbsPacketSize   = 26;
 constexpr size_t kNvstMouseMovePacketSize  = 22;
 constexpr size_t kNvstMouseBtnPacketSize   = 18;
 constexpr size_t kNvstMouseWheelPacketSize = 22;
 constexpr size_t kNvstKeyPacketSize        = 18;
+constexpr size_t kNvstHapticsPacketSize    = 6;
 constexpr size_t kNvstRumbleHeaderSize     = 16;
 constexpr size_t kNvstRumbleMinPacketSize  = kNvstRumbleHeaderSize + 6;
 
+struct RoutedInputPacket {
+    std::vector<uint8_t> bytes;
+    bool partiallyReliable = false;
+};
+
 std::array<uint8_t, 56> nvstQosPacket(uint32_t sequence, uint64_t elapsedMs);
+std::array<uint8_t, 5> nvstCursorCaptureCommand(bool enable = true);
 void forEachControlEvent(const uint8_t* data, size_t len,
                          const std::function<void(const Vibration&)>& rumble,
                          const std::function<void(uint16_t, uint32_t)>& sessionCommand);
@@ -50,15 +63,23 @@ public:
 
     void setGamepadConnected(int index, bool connected);
     uint16_t connectedMask() const { return connectedMask_; }
+    // Wire bitmap at offset 8 of Controller (12): low nibble = connected slots,
+    // high nibble (bit i+8) = Xbox/XInput device identity (e.g. 0x0101 for slot 0).
+    uint16_t wireConnectedMask(int activeSlot = -1) const;
 
     std::vector<uint8_t> encodeGamepad(const GamepadFrame& frame, uint64_t timestampUs = 0,
                                       bool partiallyReliable = true);
     std::vector<uint8_t> encodeControllerState(const input::ControllerState& state, int index = 0,
                                                uint64_t timestampUs = 0);
+    std::vector<RoutedInputPacket> encodeMouseRouted(const MouseFrame& frame, uint64_t timestampUs = 0);
     std::vector<std::vector<uint8_t>> encodeMouse(const MouseFrame& frame, uint64_t timestampUs = 0);
+    std::vector<uint8_t> encodeMouseAbsolute(int x, int y, int width, int height, uint64_t timestampUs = 0);
     std::vector<uint8_t> encodeKey(const KeyFrame& frame, uint64_t timestampUs = 0);
     std::vector<std::vector<uint8_t>> encodeKeys(const std::vector<KeyFrame>& keys, uint64_t timestampUs = 0);
+    std::vector<uint8_t> encodeHapticsEnabled(bool enabled, uint64_t timestampUs = 0);
+    static std::array<uint8_t, kNvstHeartbeatPacketSize> encodeHeartbeat();
 
+    static uint16_t vkToPs2Scancode(uint8_t vk);
     static bool decodeVibration(const uint8_t* data, size_t len, Vibration& out);
     static uint32_t mapGamepadButtons(uint16_t xcButtons);
     static GamepadFrame toGamepadFrame(const input::ControllerState& state, int index = 0);

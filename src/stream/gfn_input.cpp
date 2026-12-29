@@ -119,18 +119,42 @@ void GfnInputEncoder::setGamepadConnected(int index, bool connected) {
     else connectedMask_ &= static_cast<uint16_t>(~bit);
 }
 
-bool GfnInputEncoder::acceptHandshake(const uint8_t* data, size_t len) {
-    if (!data || len < 2 || data[0] != 0x0eu) return false;
-    const uint8_t major = data[1];
-    const uint8_t minor = len >= 3 ? data[2] : 0u;
-    if (major == 2u) {
-        protocol_ = (minor >= 3u) ? static_cast<uint16_t>(minor) : 2u;
-    } else if (major >= 3u) {
-        protocol_ = major;
-    } else {
-        protocol_ = 2u;
+uint16_t GfnInputEncoder::wireConnectedMask(int activeSlot) const {
+    uint16_t slots = connectedMask_ & 0x000Fu;
+    if (activeSlot >= 0 && activeSlot < 4) {
+        slots = static_cast<uint16_t>(slots | (1u << activeSlot));
     }
-    return true;
+    return static_cast<uint16_t>(slots | (slots << 8));
+}
+
+bool GfnInputEncoder::acceptHandshake(const uint8_t* data, size_t len) {
+    if (!data || len < 2) return false;
+    const uint16_t firstLe = get16le(data);
+    if (firstLe == 0x020Eu) {
+        // Standard NVST handshake (0x020e = 526): [0x0e, 0x02, version, flags]
+        const uint8_t minor = len >= 3 ? data[2] : 0u;
+        protocol_ = (minor >= 3u) ? static_cast<uint16_t>(minor) : 2u;
+        return true;
+    }
+    if (data[0] == 0x0Eu) {
+        // Legacy / Android handshake: [0x0e, major, ...]
+        const uint8_t major = data[1];
+        protocol_ = (major >= 3u) ? static_cast<uint16_t>(major) : 2u;
+        return true;
+    }
+    if (data[0] == 0x02u && data[1] == 0x0Eu) {
+        // Defensive big-endian 0x020e variant
+        uint16_t ver = 2u;
+        if (len >= 4) {
+            const uint16_t be = static_cast<uint16_t>((static_cast<uint16_t>(data[2]) << 8) | data[3]);
+            ver = (be >= 3u && be <= 16u) ? be : (data[2] >= 3u ? static_cast<uint16_t>(data[2]) : 2u);
+        } else if (len == 3 && data[2] >= 3u) {
+            ver = data[2];
+        }
+        protocol_ = ver;
+        return true;
+    }
+    return false;
 }
 
 // v3 wraps the raw event in a timestamped envelope. Movement and controller
@@ -138,7 +162,9 @@ bool GfnInputEncoder::acceptHandshake(const uint8_t* data, size_t len) {
 std::vector<uint8_t> GfnInputEncoder::wrap(std::vector<uint8_t> packet, uint64_t timestampUs, int pad) {
     if (protocol_ <= 2) return packet;
     const auto type = static_cast<NvstEventType>(get32le(packet.data()));
-    const bool sized = type == NvstEventType::Controller || type == NvstEventType::MouseMove;
+    const bool sized = type == NvstEventType::Controller ||
+                       type == NvstEventType::MouseMove ||
+                       type == NvstEventType::MouseAbsolute;
     const size_t prefix = (sized ? 12 : 10) + (pad >= 0 ? 4 : 0);
     const auto len = static_cast<uint16_t>(packet.size());
     packet.insert(packet.begin(), prefix, 0);
@@ -211,7 +237,9 @@ std::vector<uint8_t> GfnInputEncoder::encodeGamepad(const GamepadFrame& frame, u
     put32le(pkt.data(), 0, static_cast<uint32_t>(NvstEventType::Controller));
     put16le(pkt.data(), 4, 26);
     put16le(pkt.data(), 6, idx);
-    put16le(pkt.data(), 8, static_cast<uint16_t>(connectedMask_ | (1u << idx)));
+    // Low nibble = connected slots, high nibble (bit i+8) = Xbox/XInput device identity
+    // (0x0101 for slot 0, matching OpenNOW-PS5 / Opennow-web / OpenNOW).
+    put16le(pkt.data(), 8, wireConnectedMask(idx));
     put16le(pkt.data(), 10, 20);
     put16le(pkt.data(), 12, static_cast<uint16_t>(mapGamepadButtons(frame.buttons)));
     pkt[14] = scaleTrigger(frame.leftTrigger);
@@ -230,17 +258,17 @@ std::vector<uint8_t> GfnInputEncoder::encodeControllerState(const input::Control
     return encodeGamepad(toGamepadFrame(state, index), timestampUs);
 }
 
-std::vector<std::vector<uint8_t>> GfnInputEncoder::encodeMouse(const MouseFrame& frame, uint64_t timestampUs) {
-    std::vector<std::vector<uint8_t>> packets;
-    auto movement = [&](NvstEventType type, int horizontal, int vertical) {
+std::vector<RoutedInputPacket> GfnInputEncoder::encodeMouseRouted(const MouseFrame& frame, uint64_t timestampUs) {
+    std::vector<RoutedInputPacket> packets;
+    auto movement = [&](NvstEventType type, int horizontal, int vertical, bool partial) {
         std::vector<uint8_t> pkt(kNvstMouseMovePacketSize);
         put32le(pkt.data(), 0, static_cast<uint32_t>(type));
         put16be(pkt.data(), 4, static_cast<uint16_t>(std::clamp(horizontal, -32768, 32767)));
         put16be(pkt.data(), 6, static_cast<uint16_t>(std::clamp(vertical, -32768, 32767)));
         put64be(pkt.data(), 14, timestampUs);
-        packets.push_back(wrap(std::move(pkt), timestampUs));
+        packets.push_back({wrap(std::move(pkt), timestampUs), partial});
     };
-    if (frame.dx || frame.dy) movement(NvstEventType::MouseMove, frame.dx, frame.dy);
+    if (frame.dx || frame.dy) movement(NvstEventType::MouseMove, frame.dx, frame.dy, true);
     constexpr uint8_t buttonIds[] = {1, 3, 2, 4, 5};  // L, R, middle, back, forward
     const uint8_t changed = frame.buttons ^ lastMouseButtons_;
     for (int bit = 0; bit < 5; ++bit) {
@@ -251,11 +279,120 @@ std::vector<std::vector<uint8_t>> GfnInputEncoder::encodeMouse(const MouseFrame&
         put32le(pkt.data(), 0, static_cast<uint32_t>(type));
         pkt[4] = buttonIds[bit];
         put64be(pkt.data(), 10, timestampUs);
-        packets.push_back(wrap(std::move(pkt), timestampUs));
+        packets.push_back({wrap(std::move(pkt), timestampUs), false});
     }
     lastMouseButtons_ = frame.buttons;
-    if (frame.wheelY || frame.wheelX) movement(NvstEventType::MouseWheel, frame.wheelX, frame.wheelY);
+    if (frame.wheelY || frame.wheelX) movement(NvstEventType::MouseWheel, frame.wheelX, frame.wheelY, false);
     return packets;
+}
+
+std::vector<std::vector<uint8_t>> GfnInputEncoder::encodeMouse(const MouseFrame& frame, uint64_t timestampUs) {
+    auto routed = encodeMouseRouted(frame, timestampUs);
+    std::vector<std::vector<uint8_t>> out;
+    out.reserve(routed.size());
+    for (auto& r : routed) out.push_back(std::move(r.bytes));
+    return out;
+}
+
+std::vector<uint8_t> GfnInputEncoder::encodeMouseAbsolute(int x, int y, int width, int height, uint64_t timestampUs) {
+    const uint16_t w = static_cast<uint16_t>(std::clamp(width, 1, 65535));
+    const uint16_t h = static_cast<uint16_t>(std::clamp(height, 1, 65535));
+    const uint16_t cx = static_cast<uint16_t>(std::clamp(x, 0, static_cast<int>(w)));
+    const uint16_t cy = static_cast<uint16_t>(std::clamp(y, 0, static_cast<int>(h)));
+    std::vector<uint8_t> pkt(kNvstMouseAbsPacketSize, 0);
+    put32le(pkt.data(), 0, static_cast<uint32_t>(NvstEventType::MouseAbsolute));
+    put16be(pkt.data(), 4, cx);
+    put16be(pkt.data(), 6, cy);
+    put16be(pkt.data(), 8, 0);
+    put16be(pkt.data(), 10, w);
+    put16be(pkt.data(), 12, h);
+    put64be(pkt.data(), 18, timestampUs);
+    return wrap(std::move(pkt), timestampUs);
+}
+
+uint16_t GfnInputEncoder::vkToPs2Scancode(uint8_t vk) {
+    switch (vk) {
+        case 0x1B: return 0x01;  // Esc
+        case '1':  return 0x02;
+        case '2':  return 0x03;
+        case '3':  return 0x04;
+        case '4':  return 0x05;
+        case '5':  return 0x06;
+        case '6':  return 0x07;
+        case '7':  return 0x08;
+        case '8':  return 0x09;
+        case '9':  return 0x0A;
+        case '0':  return 0x0B;
+        case 0xBD: return 0x0C;  // - / _
+        case 0xBB: return 0x0D;  // = / +
+        case 0x08: return 0x0E;  // Backspace
+        case 0x09: return 0x0F;  // Tab
+        case 'Q':  return 0x10;
+        case 'W':  return 0x11;
+        case 'E':  return 0x12;
+        case 'R':  return 0x13;
+        case 'T':  return 0x14;
+        case 'Y':  return 0x15;
+        case 'U':  return 0x16;
+        case 'I':  return 0x17;
+        case 'O':  return 0x18;
+        case 'P':  return 0x19;
+        case 0xDB: return 0x1A;  // [ / {
+        case 0xDD: return 0x1B;  // ] / }
+        case 0x0D: return 0x1C;  // Enter
+        case 0x11: case 0xA2: case 0xA3: return 0x1D;  // Ctrl
+        case 'A':  return 0x1E;
+        case 'S':  return 0x1F;
+        case 'D':  return 0x20;
+        case 'F':  return 0x21;
+        case 'G':  return 0x22;
+        case 'H':  return 0x23;
+        case 'J':  return 0x24;
+        case 'K':  return 0x25;
+        case 'L':  return 0x26;
+        case 0xBA: return 0x27;  // ; / :
+        case 0xDE: return 0x28;  // ' / "
+        case 0xC0: return 0x29;  // ` / ~
+        case 0x10: case 0xA0: return 0x2A;  // Left Shift
+        case 0xDC: return 0x2B;  // \ / |
+        case 'Z':  return 0x2C;
+        case 'X':  return 0x2D;
+        case 'C':  return 0x2E;
+        case 'V':  return 0x2F;
+        case 'B':  return 0x30;
+        case 'N':  return 0x31;
+        case 'M':  return 0x32;
+        case 0xBC: return 0x33;  // , / <
+        case 0xBE: return 0x34;  // . / >
+        case 0xBF: return 0x35;  // / / ?
+        case 0xA1: return 0x36;  // Right Shift
+        case 0x12: case 0xA4: case 0xA5: return 0x38;  // Alt
+        case 0x20: return 0x39;  // Space
+        case 0x14: return 0x3A;  // CapsLock
+        case 0x70: return 0x3B;  // F1
+        case 0x71: return 0x3C;  // F2
+        case 0x72: return 0x3D;  // F3
+        case 0x73: return 0x3E;  // F4
+        case 0x74: return 0x3F;  // F5
+        case 0x75: return 0x40;  // F6
+        case 0x76: return 0x41;  // F7
+        case 0x77: return 0x42;  // F8
+        case 0x78: return 0x43;  // F9
+        case 0x79: return 0x44;  // F10
+        case 0x7A: return 0x57;  // F11
+        case 0x7B: return 0x58;  // F12
+        case 0x24: return 0x47;  // Home
+        case 0x26: return 0x48;  // Up
+        case 0x21: return 0x49;  // Page Up
+        case 0x25: return 0x4B;  // Left
+        case 0x27: return 0x4D;  // Right
+        case 0x23: return 0x4F;  // End
+        case 0x28: return 0x50;  // Down
+        case 0x22: return 0x51;  // Page Down
+        case 0x2D: return 0x52;  // Insert
+        case 0x2E: return 0x53;  // Delete
+        default:   return 0x00;
+    }
 }
 
 std::vector<uint8_t> GfnInputEncoder::encodeKey(const KeyFrame& frame, uint64_t timestampUs) {
@@ -270,6 +407,7 @@ std::vector<uint8_t> GfnInputEncoder::encodeKey(const KeyFrame& frame, uint64_t 
     put32le(pkt.data(), 0, static_cast<uint32_t>(type));
     put16be(pkt.data(), 4, frame.vk);
     put16be(pkt.data(), 6, modifierMask_);
+    put16be(pkt.data(), 8, vkToPs2Scancode(frame.vk));
     put64be(pkt.data(), 10, timestampUs);
     return wrap(std::move(pkt), timestampUs);
 }
@@ -281,6 +419,23 @@ std::vector<std::vector<uint8_t>> GfnInputEncoder::encodeKeys(const std::vector<
         packets.push_back(encodeKey(k, timestampUs));
     }
     return packets;
+}
+
+std::vector<uint8_t> GfnInputEncoder::encodeHapticsEnabled(bool enabled, uint64_t timestampUs) {
+    std::vector<uint8_t> pkt(kNvstHapticsPacketSize, 0);
+    put32le(pkt.data(), 0, static_cast<uint32_t>(NvstEventType::Haptics));
+    put16be(pkt.data(), 4, enabled ? 1u : 0u);
+    return wrap(std::move(pkt), timestampUs);
+}
+
+std::array<uint8_t, kNvstHeartbeatPacketSize> GfnInputEncoder::encodeHeartbeat() {
+    std::array<uint8_t, kNvstHeartbeatPacketSize> pkt{};
+    put32le(pkt.data(), 0, static_cast<uint32_t>(NvstEventType::Heartbeat));
+    return pkt;
+}
+
+std::array<uint8_t, 5> nvstCursorCaptureCommand(bool enable) {
+    return {0x08u, 0x03u, 0x01u, 0x00u, static_cast<uint8_t>(enable ? 0x01u : 0x00u)};
 }
 
 bool GfnInputEncoder::decodeVibration(const uint8_t* data, size_t len, Vibration& out) {

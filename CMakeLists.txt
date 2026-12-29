@@ -25,7 +25,7 @@ if(XC_TARGET_SWITCH)
     include_directories(BEFORE "${CMAKE_CURRENT_SOURCE_DIR}/switch/compat")
 endif()
 if(XC_TARGET_WEBOS)
-    add_compile_definitions(XC_TARGET_WEBOS=1 XC_PLATFORM_LINUX=1 XC_PLATFORM_DESKTOP=1)
+    add_compile_definitions(XC_TARGET_WEBOS=1 XC_PLATFORM_LINUX=1 XC_PLATFORM_DESKTOP=1 XC_HWDEC_NO_SOFTWARE_FALLBACK=1)
     add_compile_options(-O3 -fomit-frame-pointer -mtune=cortex-a55)
     if(NOT CMAKE_BUILD_TYPE)
         set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -267,6 +267,7 @@ add_library(xcloud_ui STATIC
     src/ui/app_ui_render.cpp
     src/ui/settings_choice.cpp
     src/ui/stream_menu.cpp
+    src/ui/stream_keyboard.cpp
     src/ui/toast_view.cpp
     src/ui/touch_pad_overlay.cpp
     src/ui/pad_icons.cpp
@@ -671,7 +672,12 @@ if(XC_TARGET_WEBOS)
         rt
         atomic
     )
-    target_link_options(psbox PRIVATE -static-libstdc++ -static-libgcc -Wl,--as-needed)
+    target_link_options(psbox PRIVATE
+        -static-libstdc++
+        -static-libgcc
+        -Wl,--as-needed
+        -Wl,--export-dynamic-symbol=_ZN17StarfishMediaAPIs20callbackFunctionHookEixPKc
+    )
     target_compile_options(psbox PRIVATE -Wall -Wextra -Wno-unused-parameter)
     set_target_properties(psbox PROPERTIES
         BUILD_RPATH "\$ORIGIN/../lib/backports"

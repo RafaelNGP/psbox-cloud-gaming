@@ -1399,7 +1399,7 @@ bool GfnSessionClient::sendSdpAnswer(const std::string& answer, std::string& err
     line("a=vqos.resControl.cpmRtc.resolutionChangeHoldonMs:999999");
     line("a=vqos.resControl.cpmRtc.ignoreOutOfFocusWindowState:1");
     line("a=vqos.resControl.perfHistory.rtcIgnoreOutOfFocusWindowState:1");
-    line("a=vqos.adjustStreamingFpsDuringOutOfFocus:0");
+    line("a=vqos.adjustStreamingFpsDuringOutOfFocus:1");
     line("a=bwe.useOwdCongestionControl:1");
     line("a=vqos.bw.enableBandwidthEstimation:1");
     line("a=vqos.bw.disableBitrateLimit:0");

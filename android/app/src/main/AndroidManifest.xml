@@ -50,7 +50,14 @@
             android:taskAffinity="com.rafaelngp.psbox.main"
             android:resizeableActivity="true"
             android:configChanges="mcc|mnc|layoutDirection|locale|touchscreen|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density|fontScale|colorMode|fontWeightAdjustment|grammaticalGender"
-            android:screenOrientation="sensorLandscape" />
+            android:screenOrientation="sensorLandscape">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="psbox" android:host="auth-complete" />
+            </intent-filter>
+        </activity>
 
         <activity
             android:name=".SmartGlassActivity"
