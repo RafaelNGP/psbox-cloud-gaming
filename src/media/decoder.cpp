@@ -966,7 +966,17 @@ bool VideoDecoder::decode(const uint8_t* data, size_t len, Picture& out, uint32_
     pending_ = false;
     if (!data || len == 0) return false;
 
-    // --- Path 1: PS5 Hardware Decoder (libSceVideodec2) ---
+    // --- Path 1: Platform Hardware Decoder (libSceVideodec2 / MediaCodec / VideoToolbox / Starfish) ---
+    if (isHw_ && !hw_.ready() && !hwDeviceCtx_) {
+#if defined(XC_HWDEC_NO_SOFTWARE_FALLBACK)
+        needsKeyframe_ = true;
+        return false;
+#else
+        XC_LOGW("hwdec: hardware decoder unavailable; switching to CPU software decoder");
+        isHw_ = false;
+        if (ctx_) avcodec_flush_buffers(ctx_);
+#endif
+    }
     if (isHw_ && hw_.ready()) {
         const bool isKey = (len >= 5) && (data[0] == 0 && data[1] == 0 &&
             ((data[2] == 1 && ((data[3] & 0x1F) == 5 || (data[3] & 0x1F) == 7)) ||
@@ -997,6 +1007,26 @@ bool VideoDecoder::decode(const uint8_t* data, size_t len, Picture& out, uint32_
         HwDecoder::Picture hp;
         bool ok = hw_.decode(data, len, tag, hp);
         if (ok && !hp.error) {
+            if (!hp.directPresent) {
+                const bool dimsBad = (!hp.data || hp.width == 0 || hp.height == 0 || hp.pitchBytes < hp.width);
+                bool boundsBad = false;
+                if (!dimsBad && !hp.isYuv420p && !hp.uv && hp.size != 0) {
+                    const uint64_t luma = static_cast<uint64_t>(hp.pitchBytes) * static_cast<uint64_t>(hp.height);
+                    const uint64_t chroma = static_cast<uint64_t>(hp.pitchBytes) *
+                                            ((static_cast<uint64_t>(hp.height) + 1ULL) / 2ULL);
+                    boundsBad = (luma + chroma) > static_cast<uint64_t>(hp.size);
+                }
+                if (dimsBad || boundsBad) {
+                    HwDecoder::releasePicture(hp.data);
+                    hw_.releaseOutput();
+                    if (failuresLogged_++ < 20) {
+                        XC_LOGW("hwdec: rejected invalid picture (data=%p %ux%u pitch=%u size=%zu)",
+                                static_cast<const void*>(hp.data), hp.width, hp.height, hp.pitchBytes, hp.size);
+                    }
+                    needsKeyframe_ = true;
+                    return false;
+                }
+            }
             consecutiveHwErrors_ = 0;
             consecutivePending_ = 0;
             needsKeyframe_ = false;

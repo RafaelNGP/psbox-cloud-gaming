@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
 #include "media/hw_decoder.h"
+#include "media/ps4_hwdec_policy.h"
 #include "platform/ps4/video_color_ps4.h"
 #include "util/log.h"
 
@@ -10,12 +11,13 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <cstdint>
-#include <deque>
 #include <mutex>
 #include <unistd.h>
 #include <unordered_map>
@@ -133,7 +135,6 @@ int sceVideodec2CreateDecoder(const Vdec2DecoderConfig* cfg, const Vdec2DecoderM
 int sceVideodec2DeleteDecoder(void* decoder);
 int sceVideodec2Decode(void* decoder, const Vdec2Input* input, Vdec2Frame* frame, Vdec2Output* output);
 int sceVideodec2Flush(void* decoder, Vdec2Frame* frame, Vdec2Output* output);
-int sceVideodec2Reset(void* decoder);
 }
 
 namespace xc::media {
@@ -146,7 +147,7 @@ constexpr int kMemoryTypeGarlic = 3;         // GPU Direct Memory (WC_GARLIC)
 constexpr int kProtectionRw = 0x33;          // CPU RW | GPU RW
 constexpr size_t kInputRingSlots = 8;
 constexpr size_t kInputSlotBytes = 2u << 20; // 2 MB per input slot
-constexpr size_t kOutputRingSlots = 6;
+constexpr size_t kOutputRingSlots = kPs4VdecOutputSlots;
 
 inline size_t alignUp(size_t n, size_t align) {
     if (align < 0x4000) align = 0x4000;
@@ -222,33 +223,29 @@ struct DecoderAllocations {
     DirectMem inputBufs[kInputRingSlots];
     DirectMem frameBufs[kOutputRingSlots];
     size_t inputSlot = 0;
-    size_t outputSlot = 0;
-    // Frames the decoder accepted and has not handed back yet, oldest first: with a
-    // pipeline depth of 2 a picture comes out one access unit later, so its buffer and
-    // timestamp are the ones queued here, not the current call's.
-    struct InFlight { size_t slot; uint64_t pts; };
-    std::deque<InFlight> inFlight;
+    // Strict depth-2 slot lease ledger: tracks Offered/InDecoder vs Presented slots
+    // with explicit refcount release from asyncPresentLoop (no blind overwrites).
+    Ps4VdecSlotLedger ledger;
     // After a decode error: drop access units until the next IDR (XCloud4's recovery).
     bool awaitingIdr = false;
-    // The last two pictures handed out: the present thread may still be converting them
-    // straight from these buffers, so the decoder must not write into them yet (a burst
-    // of decodes after a NACK hole could otherwise recycle the slot being drawn).
-    size_t recent[2] = {SIZE_MAX, SIZE_MAX};
+    // Fatal/non-zero decode errors schedule a clean DeleteDecoder + CreateDecoder
+    // on the next IDR instead of calling sceVideodec2Reset().
+    bool needRecreateOnIdr = false;
     // The decoder as created, to re-create it once the stream's SPS is known.
     Vdec2DecoderConfig cfg{};
     Vdec2DecoderMemory mem{};
     X4StreamSps sps{};
     bool haveSps = false;
-    bool slotBusy(size_t slot) const {
-        if (slot == recent[0] || slot == recent[1]) return true;
-        for (const auto& f : inFlight)
-            if (f.slot == slot) return true;
-        return false;
-    }
 };
 
 static std::mutex s_allocMutex;
+static std::condition_variable s_slotCv;
 static std::unordered_map<const HwDecoder*, DecoderAllocations> s_allocations;
+
+static bool waitPresenterIdle(std::unique_lock<std::mutex>& lock, const DecoderAllocations& a, int maxMs = 200) {
+    return s_slotCv.wait_for(lock, std::chrono::milliseconds(maxMs),
+                             [&]() { return !a.ledger.anyPresented(); });
+}
 
 void freeAllAllocations(DecoderAllocations& a) {
     for (auto& fb : a.frameBufs) freeDirect(fb);
@@ -262,20 +259,59 @@ void freeAllAllocations(DecoderAllocations& a) {
 
 } // namespace
 
+void HwDecoder::releasePicture(const uint8_t* data) {
+    if (!data) return;
+    bool notify = false;
+    {
+        std::lock_guard<std::mutex> lock(s_allocMutex);
+        for (auto& kv : s_allocations) {
+            DecoderAllocations& a = kv.second;
+            for (size_t i = 0; i < kOutputRingSlots; ++i) {
+                if (a.frameBufs[i].addr == data) {
+                    if (a.ledger.releasePresented(i) || !a.ledger.anyPresented()) {
+                        notify = true;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    if (notify) s_slotCv.notify_all();
+}
+
 HwDecoder::~HwDecoder() {
+    bool presentedBusy = false;
+    {
+        std::unique_lock<std::mutex> lock(s_allocMutex);
+        auto it = s_allocations.find(this);
+        if (it != s_allocations.end()) {
+            presentedBusy = !waitPresenterIdle(lock, it->second, 250);
+        }
+    }
+    int delRc = 0;
     if (decoder_) {
-        sceVideodec2DeleteDecoder(decoder_);
+        delRc = sceVideodec2DeleteDecoder(decoder_);
         decoder_ = nullptr;
     }
+    int relRc = 0;
     if (computeQueue_) {
-        sceVideodec2ReleaseComputeQueue(computeQueue_);
+        relRc = sceVideodec2ReleaseComputeQueue(computeQueue_);
         computeQueue_ = nullptr;
     }
     {
         std::lock_guard<std::mutex> lock(s_allocMutex);
         auto it = s_allocations.find(this);
         if (it != s_allocations.end()) {
-            freeAllAllocations(it->second);
+            if (delRc == 0) it->second.ledger.releaseDecoderOwned();
+            const bool anyPresented = presentedBusy || it->second.ledger.anyPresented();
+            if (!anyPresented && delRc == 0 && relRc == 0) {
+                freeAllAllocations(it->second);
+            } else {
+                // Quarantine allocations rather than unmapping memory a live GPU/decoder
+                // or presenter might still touch (XCloud4 / OpenNOW-PS4 retention policy).
+                XC_LOGW("hwdec: retaining direct/flexible allocations (delRc=0x%08x relRc=0x%08x presented=%d)",
+                        static_cast<unsigned>(delRc), static_cast<unsigned>(relRc), anyPresented ? 1 : 0);
+            }
             s_allocations.erase(it);
         }
     }
@@ -369,10 +405,12 @@ bool HwDecoder::init(int maxWidth, int maxHeight) {
     const uint32_t codedHeight = static_cast<uint32_t>(maxHeight);
     const uint32_t altHeight = (maxHeight == 1088) ? 1080u : codedHeight;
     const Preset presets[] = {
-        {100, 42, 4, codedHeight}, // High Profile, Level 4.2 (1920x1088 coded height)
-        {100, 51, 4, codedHeight}, // High Profile, Level 5.1 (1920x1088 coded height)
-        {100, 42, 4, altHeight},   // Fallback if firmware rejects 1088 at Level 4.2
-        {66,  31, 4, altHeight},   // Baseline Profile, Level 3.1
+        {100, 42, kPs4VdecDefaultDpb, codedHeight}, // High L4.2, DPB 6 (covers GFN 4-ref + xCloud)
+        {100, 51, kPs4VdecDefaultDpb, codedHeight}, // High L5.1, DPB 6
+        {100, 42, 4, codedHeight},                  // Fallback DPB 4
+        {100, 51, 4, codedHeight},                  // Fallback L5.1 DPB 4
+        {100, 42, 4, altHeight},                    // Fallback if firmware rejects 1088 at Level 4.2
+        {66,  31, 4, altHeight},                    // Baseline Profile, Level 3.1
     };
 
     Vdec2DecoderConfig decCfg{};
@@ -395,7 +433,7 @@ bool HwDecoder::init(int maxWidth, int maxHeight) {
         decCfg.computeQueue = computeQueue_;
         // Any of the title's cores (0x20 put the decoder's own threads on xcloud_vdec's core).
         decCfg.cpuAffinityMask = 0x3F;
-        decCfg.cpuThreadPriority = 700;
+        decCfg.cpuThreadPriority = kPs4VdecCpuPriority;
         decCfg.optimizeProgressiveVideo = true;
         decCfg.checkMemoryType = false;
 
@@ -544,27 +582,82 @@ bool hasIdrSlice(const uint8_t* p, size_t n) {
 
 }  // namespace
 
+static bool recreateDecoderSafe(void*& decoder, DecoderAllocations& a,
+                                const Vdec2DecoderConfig& targetCfg,
+                                std::unique_lock<std::mutex>& lock) {
+    if (!waitPresenterIdle(lock, a, 200)) {
+        XC_LOGW("hwdec: presenter still holds output slot(s); deferring decoder recreate");
+        return false;
+    }
+    if (decoder) {
+        int delRc = sceVideodec2DeleteDecoder(decoder);
+        if (delRc != 0) {
+            XC_LOGE("hwdec: sceVideodec2DeleteDecoder failed: 0x%08x; retaining memory safely",
+                    static_cast<unsigned>(delRc));
+            decoder = nullptr;
+            return false;
+        }
+        decoder = nullptr;
+        a.ledger.releaseDecoderOwned();
+    }
+    void* fresh = nullptr;
+    int rc = sceVideodec2CreateDecoder(&targetCfg, &a.mem, &fresh);
+    if (rc == 0 && fresh) {
+        decoder = fresh;
+        a.cfg = targetCfg;
+        return true;
+    }
+    XC_LOGW("hwdec: create decoder (depth %u, %d refs, level %u, %dx%d) failed: 0x%08x",
+            targetCfg.decodePipelineDepth, targetCfg.maxDpbFrameCount,
+            targetCfg.maxLevel, targetCfg.maxFrameWidth, targetCfg.maxFrameHeight,
+            static_cast<unsigned>(rc));
+    const bool sameCfg = (std::memcmp(&targetCfg, &a.cfg, sizeof(targetCfg)) == 0);
+    if (!sameCfg) {
+        fresh = nullptr;
+        rc = sceVideodec2CreateDecoder(&a.cfg, &a.mem, &fresh);
+        if (rc == 0 && fresh) {
+            decoder = fresh;
+            XC_LOGI("hwdec: restored previous decoder (depth %u, %d refs)",
+                    a.cfg.decodePipelineDepth, a.cfg.maxDpbFrameCount);
+            return true;
+        }
+        XC_LOGE("hwdec: failed to restore previous decoder: 0x%08x", static_cast<unsigned>(rc));
+    }
+    decoder = nullptr;
+    return false;
+}
+
 // The stream's SPS: pick the colour conversion, and re-create the decoder for the
 // stream's resolution and references (XCloud4's live_h264.c / stream_profile.c policy):
 // pipeline depth 1 up to 720p (one frame less of delay), 2 above (1080p60 needs it), and
 // enough reference frames for the SPS. Only when the new configuration fits the memory
 // already given to the decoder; if the new decoder fails, the old configuration returns.
 static void reconfigureForSps(void*& decoder, DecoderAllocations& a, size_t frameBufferSize,
-                              const X4StreamSps& sps) {
+                              const X4StreamSps& sps, std::unique_lock<std::mutex>& lock) {
     const unsigned w = sps.visible_width, h = sps.visible_height;
     const unsigned matrix = x4_stream_color_resolve(sps.matrix_coefficients, w, h, 0);
     xc::display::ps4::setVideoColor(matrix == 6, sps.full_range != 0);
 
     const uint32_t depth = (w > 1280 || h > 720) ? 2u : 1u;
-    int32_t dpb = std::max<int32_t>({4, static_cast<int32_t>(sps.max_num_ref_frames) + 1,
-                                     static_cast<int32_t>(sps.max_dec_frame_buffering)});
-    dpb = std::min<int32_t>(dpb, 16);
+    const int32_t dpb = computePs4DpbFrames(sps.max_num_ref_frames, sps.max_dec_frame_buffering);
+    const uint32_t wantProfile = (sps.profile_idc <= 100) ? std::max<uint32_t>(a.cfg.profile, sps.profile_idc) : a.cfg.profile;
+    const uint32_t wantLevel = std::max<uint32_t>(a.cfg.maxLevel, sps.level_idc);
+    const int32_t wantW = std::max<int32_t>(a.cfg.maxFrameWidth, static_cast<int32_t>((w + 15u) & ~15u));
+    const int32_t wantH = std::max<int32_t>(a.cfg.maxFrameHeight, static_cast<int32_t>((h + 15u) & ~15u));
     XC_LOGI("hwdec: SPS profile %u level %u, %ux%u, %u refs, matrix %u (%s), %s range",
             sps.profile_idc, sps.level_idc, w, h, sps.max_num_ref_frames, sps.matrix_coefficients,
             matrix == 6 ? "BT.601" : "BT.709", sps.full_range ? "full" : "limited");
-    if (depth == a.cfg.decodePipelineDepth && dpb <= a.cfg.maxDpbFrameCount) return;
+    if (depth == a.cfg.decodePipelineDepth && dpb <= a.cfg.maxDpbFrameCount &&
+        wantProfile <= a.cfg.profile && wantLevel <= a.cfg.maxLevel &&
+        wantW <= a.cfg.maxFrameWidth && wantH <= a.cfg.maxFrameHeight) {
+        return;
+    }
 
     Vdec2DecoderConfig cfg = a.cfg;
+    cfg.profile = wantProfile;
+    cfg.maxLevel = wantLevel;
+    cfg.maxFrameWidth = wantW;
+    cfg.maxFrameHeight = wantH;
     cfg.decodePipelineDepth = depth;
     cfg.maxDpbFrameCount = std::max(dpb, a.cfg.maxDpbFrameCount);
     Vdec2DecoderMemory need{};
@@ -572,53 +665,48 @@ static void reconfigureForSps(void*& decoder, DecoderAllocations& a, size_t fram
     int rc = sceVideodec2QueryDecoderMemoryInfo(&cfg, &need);
     if (rc != 0 || need.cpuMemorySize > a.mem.cpuMemorySize || need.gpuMemorySize > a.mem.gpuMemorySize ||
         need.cpuGpuMemorySize > a.mem.cpuGpuMemorySize || need.maxFrameBufferSize > frameBufferSize) {
-        XC_LOGW("hwdec: keeping depth %u / %d references: the SPS's configuration (depth %u, %d) %s",
-                a.cfg.decodePipelineDepth, a.cfg.maxDpbFrameCount, depth, cfg.maxDpbFrameCount,
+        XC_LOGW("hwdec: keeping depth %u / %d references / level %u: the SPS's configuration (depth %u, %d, level %u) %s",
+                a.cfg.decodePipelineDepth, a.cfg.maxDpbFrameCount, a.cfg.maxLevel,
+                depth, cfg.maxDpbFrameCount, cfg.maxLevel,
                 rc != 0 ? "was refused" : "needs more memory than the decoder has");
         return;
     }
-    sceVideodec2DeleteDecoder(decoder);
-    void* fresh = nullptr;
-    rc = sceVideodec2CreateDecoder(&cfg, &a.mem, &fresh);
-    if (rc != 0 || !fresh) {
-        XC_LOGW("hwdec: decoder with depth %u / %d references: 0x%08x, back to the previous one", depth,
-                cfg.maxDpbFrameCount, static_cast<unsigned>(rc));
-        fresh = nullptr;
-        rc = sceVideodec2CreateDecoder(&a.cfg, &a.mem, &fresh);
-        if (rc != 0) fresh = nullptr;
-    } else {
-        XC_LOGI("hwdec: decoder re-created for the stream: depth %u, %d references", depth, cfg.maxDpbFrameCount);
-        a.cfg = cfg;
+    if (recreateDecoderSafe(decoder, a, cfg, lock)) {
+        XC_LOGI("hwdec: decoder re-created for the stream: depth %u, %d references, level %u",
+                a.cfg.decodePipelineDepth, a.cfg.maxDpbFrameCount, a.cfg.maxLevel);
     }
-    decoder = fresh;
-    a.inFlight.clear();  // the old decoder's frames never come out; `recent` may still be on screen
 }
 
 bool HwDecoder::decode(const uint8_t* data, size_t len, uint64_t pts, Picture& out) {
     out = Picture{};
-    if (!decoder_ || !data || len == 0 || !frameBuffer_) return false;
+    if (!data || len == 0 || !frameBuffer_) return false;
 
     void* inBuf = nullptr;
     void* outBuf = nullptr;
     size_t outBufSize = frameBufferSize_;
-    size_t outSlotUsed = 0;
+    size_t outSlotUsed = SIZE_MAX;
+    void* localDecoder = nullptr;
     {
-        std::lock_guard<std::mutex> lock(s_allocMutex);
+        std::unique_lock<std::mutex> lock(s_allocMutex);
         auto it = s_allocations.find(this);
         if (it == s_allocations.end() || len > it->second.inputBufs[0].size) {
             return false;
         }
+        DecoderAllocations& a = it->second;
         const uint8_t* spsNal = nullptr;
         size_t spsLen = 0;
         if (findSps(data, len, spsNal, spsLen)) {
             X4StreamSps sps{};
             int spsRc = x4_stream_sps_parse(spsNal, spsLen, &sps);
-            if (spsRc == 0 && (!it->second.haveSps || !x4_stream_sps_compatible(&sps, &it->second.sps))) {
-                it->second.sps = sps;
-                it->second.haveSps = true;
-                reconfigureForSps(decoder_, it->second, frameBufferSize_, sps);
+            if (spsRc == 0 && (!a.haveSps || !x4_stream_sps_compatible(&sps, &a.sps))) {
+                a.sps = sps;
+                a.haveSps = true;
+                reconfigureForSps(decoder_, a, frameBufferSize_, sps, lock);
                 if (!decoder_) {
                     XC_LOGE("hwdec: no decoder after re-creating it");
+                    a.needRecreateOnIdr = true;
+                    a.awaitingIdr = true;
+                    out.error = true;
                     return false;
                 }
             } else if (spsRc != 0) {
@@ -626,25 +714,51 @@ bool HwDecoder::decode(const uint8_t* data, size_t len, uint64_t pts, Picture& o
                 if (spsLogged++ < 3) XC_LOGW("hwdec: SPS not parsed (%s)", x4_stream_sps_error_name(spsRc));
             }
         }
-        if (it->second.awaitingIdr) {
+        if (a.awaitingIdr) {
             if (!hasIdrSlice(data, len)) {
                 out.error = true;  // keeps the keyframe request going
                 return false;
             }
-            it->second.awaitingIdr = false;
+            if (a.needRecreateOnIdr) {
+                if (!recreateDecoderSafe(decoder_, a, a.cfg, lock) || !decoder_) {
+                    out.error = true;
+                    return false;
+                }
+                a.needRecreateOnIdr = false;
+            }
+            a.awaitingIdr = false;
             XC_LOGI("hwdec: IDR received, decoding again");
         }
-        size_t inSlot = it->second.inputSlot;
-        it->second.inputSlot = (inSlot + 1) % kInputRingSlots;
-        inBuf = it->second.inputBufs[inSlot].addr;
+        if (!decoder_) {
+            out.error = true;
+            return false;
+        }
+        outSlotUsed = a.ledger.acquireFreeSlot();
+        if (outSlotUsed == SIZE_MAX) {
+            s_slotCv.wait_for(lock, std::chrono::milliseconds(50), [&]() {
+                return a.ledger.freeCount() > 0;
+            });
+            outSlotUsed = a.ledger.acquireFreeSlot();
+            if (outSlotUsed == SIZE_MAX) {
+                static int blockedLogged = 0;
+                if (blockedLogged++ < 10) {
+                    XC_LOGW("hwdec: all %zu output slots busy (inDec=%zu, pres=%zu); blocking frame safely",
+                            kOutputRingSlots, a.ledger.inDecoderCount(), a.ledger.presentedCount());
+                }
+                out.pending = true;
+                out.error = false;
+                return false;
+            }
+        }
+        size_t inSlot = a.inputSlot;
+        a.inputSlot = (inSlot + 1) % kInputRingSlots;
+        inBuf = a.inputBufs[inSlot].addr;
         std::memcpy(inBuf, data, len);
 
-        outSlotUsed = it->second.outputSlot;
-        for (size_t tries = 0; tries < kOutputRingSlots && it->second.slotBusy(outSlotUsed); ++tries) {
-            outSlotUsed = (outSlotUsed + 1) % kOutputRingSlots;
-        }
-        outBuf = it->second.frameBufs[outSlotUsed].addr;
-        outBufSize = it->second.frameBufs[outSlotUsed].size;
+        outBuf = a.frameBufs[outSlotUsed].addr;
+        outBufSize = a.frameBufs[outSlotUsed].size;
+        a.ledger.markOffered(outSlotUsed, pts);
+        localDecoder = decoder_;
     }
 
     Vdec2Input input{};
@@ -662,7 +776,7 @@ bool HwDecoder::decode(const uint8_t* data, size_t len, uint64_t pts, Picture& o
     Vdec2Output output{};
     output.thisSize = sizeof(output);
 
-    int decodeRc = sceVideodec2Decode(decoder_, &input, &frame, &output);
+    int decodeRc = sceVideodec2Decode(localDecoder, &input, &frame, &output);
 
     static int logged = 0;
     if ((decodeRc != 0 || output.isValid || output.isErrorFrame) && logged < 12) {
@@ -680,67 +794,92 @@ bool HwDecoder::decode(const uint8_t* data, size_t len, uint64_t pts, Picture& o
     if (it == s_allocations.end()) return false;
     DecoderAllocations& a = it->second;
 
-    if (decodeRc != 0 || output.isErrorFrame) {
-        // No Flush, no software decoder: reset the decoder and wait for the next IDR, as
-        // XCloud4 does. Flushing after every frame with no picture (5e18fd3) and the switch
-        // to FFmpeg (too slow for 1080p on this CPU) both ended in a frozen stream.
-        int resetRc = sceVideodec2Reset(decoder_);
-        static int resetsLogged = 0;
-        if (resetsLogged++ < 20) {
-            XC_LOGW("hwdec: decode 0x%08x%s; decoder reset 0x%08x, waiting for an IDR",
-                    static_cast<unsigned>(decodeRc), output.isErrorFrame ? " (error frame)" : "",
-                    static_cast<unsigned>(resetRc));
+    const void* slotAddrs[kOutputRingSlots];
+    size_t slotSizes[kOutputRingSlots];
+    for (size_t i = 0; i < kOutputRingSlots; ++i) {
+        slotAddrs[i] = a.frameBufs[i].addr;
+        slotSizes[i] = a.frameBufs[i].size;
+    }
+
+    auto findSlotByAddr = [&](const void* addr) -> size_t {
+        if (!addr) return SIZE_MAX;
+        for (size_t i = 0; i < kOutputRingSlots; ++i) {
+            if (slotAddrs[i] == addr) return i;
         }
-        a.inFlight.clear();
+        return SIZE_MAX;
+    };
+
+    // Case A: clean error frame returned with a valid buffer -> drop corrupt picture and wait for IDR
+    if (decodeRc == 0 && output.isValid && output.isErrorFrame) {
+        size_t errSlot = findSlotByAddr(output.frameBuffer);
+        if (errSlot != SIZE_MAX) a.ledger.releaseErrorSlot(errSlot);
+        if (!frame.isAccepted && errSlot != outSlotUsed) a.ledger.rollbackUnaccepted(outSlotUsed);
+        static int errFramesLogged = 0;
+        if (errFramesLogged++ < 20) {
+            XC_LOGW("hwdec: error frame returned (accepted=%d); dropping and waiting for IDR",
+                    static_cast<int>(frame.isAccepted));
+        }
         a.awaitingIdr = true;
         out.error = true;
         return false;
     }
 
-    if (frame.isAccepted) {
-        a.inFlight.push_back({outSlotUsed, pts});
-        a.outputSlot = (outSlotUsed + 1) % kOutputRingSlots;
-        // Room for the two pictures being shown plus one free slot to decode into.
-        while (a.inFlight.size() > kOutputRingSlots - 3) a.inFlight.pop_front();
+    // Case B: hard decode failure -> never call sceVideodec2Reset(); schedule clean recreate on next IDR
+    if (decodeRc != 0 || output.isErrorFrame) {
+        if (!frame.isAccepted) a.ledger.rollbackUnaccepted(outSlotUsed);
+        static int resetsLogged = 0;
+        if (resetsLogged++ < 20) {
+            XC_LOGW("hwdec: decode 0x%08x%s; scheduling clean recreate on next IDR",
+                    static_cast<unsigned>(decodeRc), output.isErrorFrame ? " (error frame)" : "");
+        }
+        a.needRecreateOnIdr = true;
+        a.awaitingIdr = true;
+        out.error = true;
+        return false;
     }
 
     if (!output.isValid || output.pictureCount == 0) {
-        // The pipeline is filling (or the picture comes with the next access unit).
+        if (!frame.isAccepted) a.ledger.rollbackUnaccepted(outSlotUsed);
         out.pending = true;
         return false;
     }
 
-    // Match the picture to the frame it was decoded into: by buffer address when the
-    // decoder reports one, otherwise the oldest frame in flight.
-    size_t slot = outSlotUsed;
-    uint64_t picPts = pts;
-    bool matched = false;
-    for (auto f = a.inFlight.begin(); f != a.inFlight.end(); ++f) {
-        if (output.frameBuffer && output.frameBuffer != a.frameBufs[f->slot].addr) continue;
-        slot = f->slot;
-        picPts = f->pts;
-        a.inFlight.erase(a.inFlight.begin(), f + 1);
-        matched = true;
-        break;
+    size_t matchedSlot = (output.frameBuffer == nullptr) ? a.ledger.oldestInDecoderSlot() : SIZE_MAX;
+    if (output.frameBuffer == nullptr && matchedSlot == SIZE_MAX) matchedSlot = outSlotUsed;
+    const Ps4VdecOutputSurface surface{
+        output.frameBuffer,
+        static_cast<size_t>(output.frameBufferSize),
+        output.frameFormat,
+        output.frameWidth,
+        output.frameHeight,
+        output.pitchBytes ? output.pitchBytes : (output.framePitch ? output.framePitch : output.frameWidth)
+    };
+    if (!validatePs4OutputSurface(surface, slotAddrs, slotSizes, kOutputRingSlots, matchedSlot)) {
+        if (!frame.isAccepted) a.ledger.rollbackUnaccepted(outSlotUsed);
+        static int invalidSurfLogged = 0;
+        if (invalidSurfLogged++ < 20) {
+            XC_LOGE("hwdec: invalid output surface (buf=%p size=%llu fmt=%u %ux%u pitch=%u); scheduling recreate on IDR",
+                    output.frameBuffer, static_cast<unsigned long long>(output.frameBufferSize),
+                    output.frameFormat, output.frameWidth, output.frameHeight, surface.pitchBytes);
+        }
+        a.needRecreateOnIdr = true;
+        a.awaitingIdr = true;
+        out.error = true;
+        return false;
     }
-    if (!matched && !a.inFlight.empty() && !output.frameBuffer) {
-        slot = a.inFlight.front().slot;
-        picPts = a.inFlight.front().pts;
-        a.inFlight.pop_front();
+    if (!frame.isAccepted && matchedSlot != outSlotUsed) {
+        a.ledger.rollbackUnaccepted(outSlotUsed);
     }
-    if (!matched && output.frameBuffer) {
-        for (size_t i = 0; i < kOutputRingSlots; ++i)
-            if (a.frameBufs[i].addr == output.frameBuffer) slot = i;
-    }
-    a.recent[1] = a.recent[0];
-    a.recent[0] = slot;
 
-    out.data = static_cast<const uint8_t*>(output.frameBuffer ? output.frameBuffer : a.frameBufs[slot].addr);
-    out.size = output.frameBufferSize ? output.frameBufferSize : a.frameBufs[slot].size;
+    uint64_t picPts = pts;
+    a.ledger.markPresented(matchedSlot, picPts);
+
+    out.data = static_cast<const uint8_t*>(slotAddrs[matchedSlot]);
+    out.size = output.frameBufferSize ? std::min<size_t>(output.frameBufferSize, slotSizes[matchedSlot]) : slotSizes[matchedSlot];
     out.width = output.frameWidth;
     out.height = output.frameHeight;
     out.pitch = output.framePitch ? output.framePitch : output.frameWidth;
-    out.pitchBytes = output.pitchBytes ? output.pitchBytes : out.pitch;
+    out.pitchBytes = surface.pitchBytes;
     out.format = output.frameFormat;
     out.pts = picPts;
     out.error = false;

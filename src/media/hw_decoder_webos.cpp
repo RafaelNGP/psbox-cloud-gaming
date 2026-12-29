@@ -1501,6 +1501,8 @@ void dispatchStarfishCallbackHook(void* self, int type, long long num, const cha
 }  // namespace
 #endif
 
+void HwDecoder::releasePicture(const uint8_t*) {}
+
 }  // namespace xc::media
 
 #if defined(XC_TARGET_WEBOS)

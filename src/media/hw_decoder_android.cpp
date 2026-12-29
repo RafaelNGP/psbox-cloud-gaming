@@ -223,6 +223,7 @@ bool HwDecoder::supportsQhd() {
     return true;
 }
 bool HwDecoder::ensureConfig(int, int, uint32_t, uint32_t) { return ready(); }
+void HwDecoder::releasePicture(const uint8_t*) {}
 
 void HwDecoder::releaseOutput() {
 #if defined(__ANDROID__)

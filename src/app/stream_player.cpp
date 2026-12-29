@@ -384,9 +384,23 @@ struct StreamPlayer::Impl {
     };
     std::mutex presentMutex;
     std::condition_variable presentCv;
+    std::condition_variable presentIdleCv;
     LatestPicture latestPic;
     uint64_t consumedPicSeq = 0;
+    bool presentDrawing = false;
     bool presentStop = false;
+
+    void quiescePresent() {
+        std::unique_lock<std::mutex> lock(presentMutex);
+        if (latestPic.seq > consumedPicSeq) {
+            if (latestPic.isHw && latestPic.pic.y) {
+                media::HwDecoder::releasePicture(latestPic.pic.y);
+            }
+            consumedPicSeq = latestPic.seq;
+            latestPic.pic = {};
+        }
+        presentIdleCv.wait(lock, [&] { return !presentDrawing || presentStop; });
+    }
     std::mutex inputMutex;
     std::condition_variable inputCv;
     std::array<stream::GamepadFrame, input::kMaxPads> pendingPads{};
@@ -683,6 +697,8 @@ struct StreamPlayer::Impl {
                 cur.isHw = latestPic.isHw;
                 cur.arrivalUs = latestPic.arrivalUs;
                 cur.seq = latestPic.seq;
+                latestPic.pic = {};
+                presentDrawing = true;
                 if (!cur.isHw && cur.pic.format != media::Picture::Format::Direct) {
                     cur.yPlane.swap(latestPic.yPlane);
                     cur.uPlane.swap(latestPic.uPlane);
@@ -692,6 +708,22 @@ struct StreamPlayer::Impl {
                     cur.pic.v = cur.pic.format == media::Picture::Format::Nv12 ? nullptr : cur.vPlane.data();
                 }
             }
+
+            struct PresentFrameGuard {
+                Impl* self;
+                bool isHw;
+                const uint8_t* picY;
+                ~PresentFrameGuard() {
+                    if (isHw && picY) {
+                        media::HwDecoder::releasePicture(picY);
+                    }
+                    {
+                        std::lock_guard<std::mutex> lock(self->presentMutex);
+                        self->presentDrawing = false;
+                    }
+                    self->presentIdleCv.notify_all();
+                }
+            } frameGuard{this, cur.isHw, cur.pic.y};
 
             bool screenshot = cur.pic.format != media::Picture::Format::Direct &&
                               snapshotter.saveSnapshotIfAsked(cur.pic);
@@ -997,6 +1029,7 @@ struct StreamPlayer::Impl {
             const media::VideoCodec wantCodec = activeVideoCodec.load(std::memory_order_acquire);
             if (!decoder || decoder->codec() != wantCodec) {
                 const bool wasReinit = (decoder != nullptr);
+                if (useAsyncPresent) quiescePresent();
                 decoder.reset();
                 auto next = std::make_unique<media::VideoDecoder>();
                 if (!next->init(decodeThreads, preferHwDecode, wantCodec)) {
@@ -1019,6 +1052,7 @@ struct StreamPlayer::Impl {
                     queuedFrames.store(0, std::memory_order_relaxed);
                 }
                 inFlight.clear();
+                if (useAsyncPresent) quiescePresent();
                 decoder.reset();
                 auto next = std::make_unique<media::VideoDecoder>();
                 next->init(decodeThreads, preferHwDecode, wantCodec);
@@ -1039,6 +1073,7 @@ struct StreamPlayer::Impl {
             } else if (want >= 0) {
                 auto next = std::make_unique<media::VideoDecoder>();
                 if (next->init(decodeThreads, want == 1, wantCodec)) {
+                    if (useAsyncPresent) quiescePresent();
                     decoder = std::move(next);
                     keyframeWanted = true;
                     requestKeyframeIfWanted();
@@ -1083,16 +1118,24 @@ struct StreamPlayer::Impl {
             ++decodedFrames;
             struct HwOutGuard {
                 media::VideoDecoder* dec;
+                const uint8_t* picY;
+                bool isHw;
                 bool active;
                 ~HwOutGuard() {
-                    if (active && dec) dec->releaseHwOutput();
+                    if (!active) return;
+                    if (isHw && picY) media::HwDecoder::releasePicture(picY);
+                    if (dec) dec->releaseHwOutput();
                 }
-            } hwOutGuard{decoder.get(), !useAsyncPresent};
+            } hwOutGuard{decoder.get(), pic.y, decoder->isHardware(), true};
             if (!outputEnabled) continue;
             if (useAsyncPresent) {
+                hwOutGuard.active = false;  // ownership transfers to latestPic / asyncPresentLoop
                 {
                     std::lock_guard<std::mutex> lock(presentMutex);
                     if (latestPic.seq > consumedPicSeq) {
+                        if (latestPic.isHw && latestPic.pic.y) {
+                            media::HwDecoder::releasePicture(latestPic.pic.y);
+                        }
                         ++droppedFrames;
                     }
                     latestPic.pic = pic;

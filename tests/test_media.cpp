@@ -14,6 +14,7 @@
 #include "app/update_check.h"
 #include "app/updater.h"
 #include "app/web_server.h"
+#include "media/ps4_hwdec_policy.h"
 #include "auth/account_seal.h"
 #include "auth/auth_manager.h"
 #include "auth/msa.h"
@@ -1325,6 +1326,101 @@ static void testVideoDecoderHevc() {
 #endif
 }
 
+static void testPs4HwDecoderPolicy() {
+    // 1. DPB reservation: covers GFN 4-ref (DPB 5) upfront and clamps cleanly.
+    CHECK(media::kPs4VdecDefaultDpb >= 5);
+    CHECK(media::kPs4VdecCpuPriority <= 500);
+    CHECK(media::computePs4DpbFrames(4, 0) == 5);
+    CHECK(media::computePs4DpbFrames(2, 0) == 4);
+    CHECK(media::computePs4DpbFrames(4, 8) == 8);
+    CHECK(media::computePs4DpbFrames(20, 30) == 16);
+
+    // 2. Output surface validation against 6 allocated slots.
+    uint8_t fakeSlots[media::kPs4VdecOutputSlots]{};
+    const void* slotAddrs[media::kPs4VdecOutputSlots]{};
+    size_t slotSizes[media::kPs4VdecOutputSlots]{};
+    constexpr size_t kSlotCap = 1920u * 1088u * 3u / 2u;
+    for (size_t i = 0; i < media::kPs4VdecOutputSlots; ++i) {
+        slotAddrs[i] = &fakeSlots[i];
+        slotSizes[i] = kSlotCap;
+    }
+    size_t matched = SIZE_MAX;
+    media::Ps4VdecOutputSurface ok1080{slotAddrs[2], kSlotCap, 0, 1920, 1088, 1920};
+    CHECK(media::validatePs4OutputSurface(ok1080, slotAddrs, slotSizes, media::kPs4VdecOutputSlots, matched));
+    CHECK(matched == 2);
+
+    media::Ps4VdecOutputSurface ok720{slotAddrs[4], 1280u * 720u * 3u / 2u, 0, 1280, 720, 1280};
+    CHECK(media::validatePs4OutputSurface(ok720, slotAddrs, slotSizes, media::kPs4VdecOutputSlots, matched));
+    CHECK(matched == 4);
+
+    // Null frameBuffer falls back to caller's candidate slot if in bounds.
+    matched = 1;
+    media::Ps4VdecOutputSurface nullBuf{nullptr, kSlotCap, 0, 1920, 1080, 1920};
+    CHECK(media::validatePs4OutputSurface(nullBuf, slotAddrs, slotSizes, media::kPs4VdecOutputSlots, matched));
+    CHECK(matched == 1);
+
+    // Reject tiled/non-linear format, unknown pointer, bad pitch, truncated size, tiny dims.
+    uint8_t foreignByte = 0;
+    CHECK(!media::validatePs4OutputSurface({slotAddrs[0], kSlotCap, 1, 1920, 1080, 1920},
+                                           slotAddrs, slotSizes, media::kPs4VdecOutputSlots, matched));
+    CHECK(!media::validatePs4OutputSurface({&foreignByte, kSlotCap, 0, 1920, 1080, 1920},
+                                           slotAddrs, slotSizes, media::kPs4VdecOutputSlots, matched));
+    CHECK(!media::validatePs4OutputSurface({slotAddrs[0], kSlotCap, 0, 1920, 1080, 1918},
+                                           slotAddrs, slotSizes, media::kPs4VdecOutputSlots, matched));
+    CHECK(!media::validatePs4OutputSurface({slotAddrs[0], kSlotCap, 0, 1920, 1080, 1921},
+                                           slotAddrs, slotSizes, media::kPs4VdecOutputSlots, matched));
+    CHECK(!media::validatePs4OutputSurface({slotAddrs[0], 1000, 0, 1920, 1080, 1920},
+                                           slotAddrs, slotSizes, media::kPs4VdecOutputSlots, matched));
+    CHECK(!media::validatePs4OutputSurface({slotAddrs[0], kSlotCap, 0, 8, 8, 16},
+                                           slotAddrs, slotSizes, media::kPs4VdecOutputSlots, matched));
+
+    // 3. Strict depth-2 slot lease ledger.
+    media::Ps4VdecSlotLedger ledger;
+    CHECK(ledger.freeCount() == media::kPs4VdecOutputSlots);
+    const size_t s0 = ledger.acquireFreeSlot();
+    ledger.markOffered(s0, 100);
+    const size_t s1 = ledger.acquireFreeSlot();
+    ledger.markOffered(s1, 200);
+    CHECK(s0 != s1);
+    CHECK(ledger.oldestInDecoderSlot() == s0);
+
+    // Completing s1 MUST NOT drop s0 (still InDecoder!).
+    uint64_t pts = 0;
+    CHECK(ledger.markPresented(s1, pts));
+    CHECK(pts == 200);
+    CHECK(ledger.inDecoderCount() == 1);
+    CHECK(ledger.oldestInDecoderSlot() == s0);
+    CHECK(ledger.presentedCount() == 1);
+    CHECK(ledger.anyPresented());
+
+    // Rollback unaccepted slot returns it cleanly to Free.
+    const size_t s2 = ledger.acquireFreeSlot();
+    ledger.markOffered(s2, 300);
+    ledger.rollbackUnaccepted(s2);
+    CHECK(ledger.slot(s2).state == media::Ps4VdecSlotLedger::State::Free);
+
+    // Exhaust remaining free slots; acquiring must return SIZE_MAX (never overwrite busy slots).
+    std::vector<size_t> held;
+    while (true) {
+        size_t s = ledger.acquireFreeSlot();
+        if (s == SIZE_MAX) break;
+        ledger.markOffered(s, 1000 + s);
+        held.push_back(s);
+    }
+    CHECK(ledger.acquireFreeSlot() == SIZE_MAX);
+
+    // releaseDecoderOwned() frees InDecoder slots while protecting Presented s1.
+    ledger.releaseDecoderOwned();
+    CHECK(ledger.inDecoderCount() == 0);
+    CHECK(ledger.anyPresented());
+    CHECK(ledger.slot(s1).state == media::Ps4VdecSlotLedger::State::Presented);
+
+    // Releasing Presented s1 frees the last slot.
+    CHECK(ledger.releasePresented(s1));
+    CHECK(!ledger.anyPresented());
+    CHECK(ledger.freeCount() == media::kPs4VdecOutputSlots);
+}
+
 void runMediaTests() {
     testAutoDeband();
     testAudioEncoder();
@@ -1343,5 +1439,6 @@ void runMediaTests() {
     testHwPictureContract();
     testAudioOutputPortController();
     testBurstDecodeAndAudioCutAheadStress();
+    testPs4HwDecoderPolicy();
     testVideoDecoderHevc();
 }

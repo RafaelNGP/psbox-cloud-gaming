@@ -65,6 +65,7 @@ int g_currentBuffer = 0;
 bool g_videoFlip = false;
 int g_onScreenBuffer = 0;
 int g_pendingBuffer = -1;
+int g_quarantinedBuffer = -1;
 int64_t g_flipMarker = 0;
 int64_t g_pendingFlipMarker = -1;
 uint64_t g_lastFlipCount = 0;
@@ -73,6 +74,7 @@ std::atomic<uint64_t> g_shownAtUs{0};
 std::recursive_mutex g_frameMutex;
 std::atomic<int> g_sharpness{0};
 X4GpuConvert* g_gpuConvert = nullptr;
+bool g_gpuConvertEnabled = false;
 bool g_gpuConvertTried = false;
 bool g_gpuConvertLogged = false;
 
@@ -120,15 +122,30 @@ public:
 
     RowPool() {
         for (int i = 0; i < kNumWorkers; ++i) {
-            platform::startThread(workers_[i], [this, i]() {
+            if (!platform::startThread(workers_[i], [this, i]() {
                 const char* tname = (i == 0) ? "ps4_disp_1" : "ps4_disp_2";
                 platform::setThreadAffinity(platform::ThreadRole::Worker, tname);
                 workerLoop(i);
-            }, 512u << 10);
+            }, 512u << 10)) {
+                XC_LOGW("display: RowPool worker %d failed to start; falling back to single-thread SIMD", i);
+                started_ = false;
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    stop_ = true;
+                    cvWork_.notify_all();
+                }
+                for (int j = 0; j < i; ++j) {
+                    if (workers_[j].joinable()) workers_[j].join();
+                }
+                break;
+            }
         }
     }
 
+    bool ready() const { return started_; }
+
     ~RowPool() {
+        if (!started_) return;
         {
             std::lock_guard<std::mutex> runLock(runMutex_);
             std::lock_guard<std::mutex> lock(mutex_);
@@ -141,6 +158,11 @@ public:
     }
 
     void run(const std::function<void(int yStart, int yEnd)>& fn) {
+        if (!started_) {
+            fn(0, static_cast<int>(kHeight));
+            _mm_sfence();
+            return;
+        }
         std::unique_lock<std::mutex> runLock(runMutex_);
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -200,6 +222,7 @@ private:
     int remaining_ = 0;
     uint64_t taskSeq_ = 0;
     bool stop_ = false;
+    bool started_ = true;
 };
 
 static std::unique_ptr<RowPool> g_rowPool;
@@ -553,13 +576,19 @@ bool acquireBuffer(bool /*wait*/ = true) {
     pollFlipStatus();
     for (int i = 0; i < kBuffers; ++i) {
         int cand = (g_currentBuffer + 1 + i) % kBuffers;
-        if (cand != g_onScreenBuffer && cand != g_pendingBuffer) {
+        if (cand != g_onScreenBuffer && cand != g_pendingBuffer && cand != g_quarantinedBuffer) {
             g_currentBuffer = cand;
             return true;
         }
     }
-    g_currentBuffer = (g_onScreenBuffer + 1) % kBuffers;
-    return true;
+    for (int i = 0; i < kBuffers; ++i) {
+        int cand = (g_onScreenBuffer + 1 + i) % kBuffers;
+        if (cand != g_quarantinedBuffer) {
+            g_currentBuffer = cand;
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace
@@ -614,6 +643,12 @@ bool init(bool /*preferGpu*/) {
     g_currentBuffer = 0;
     g_onScreenBuffer = 0;
     g_pendingBuffer = -1;
+    g_quarantinedBuffer = -1;
+    const char* gpuEnv = std::getenv("XC_PS4_GPU_CONVERT");
+    g_gpuConvertEnabled = (gpuEnv && gpuEnv[0] == '1');
+    if (g_gpuConvertEnabled) {
+        XC_LOGI("display: XC_PS4_GPU_CONVERT=1 enabled (experimental GPU NV12->RGBA)");
+    }
     g_flipMarker = 0;
     g_pendingFlipMarker = -1;
     g_shownId = 0;
@@ -640,6 +675,7 @@ bool init(bool /*preferGpu*/) {
     }
 
     g_rowPool = std::make_unique<RowPool>();
+    if (!g_rowPool->ready()) g_rowPool.reset();
 
     // Submit initial cleared buffer 0 and notify GnmDriver
     int64_t initMarker = ++g_flipMarker;
@@ -658,13 +694,17 @@ bool init(bool /*preferGpu*/) {
 }
 
 void shutdown() {
+    bool gpuBusy = false;
     if (g_gpuConvert) {
+        std::lock_guard<std::mutex> submitLock(g_submitDoneMutex);
         if (!x4_gpu_convert_close(&g_gpuConvert, sceKernelGetProcessTime())) {
-            XC_LOGW("display: GPU NV12 converter kept live (pending EOP)");
+            gpuBusy = true;
+            XC_LOGW("display: GPU NV12 converter kept live (pending EOP); retaining scanout memory");
         }
     }
     g_gpuConvertTried = false;
     g_gpuConvertLogged = false;
+    g_gpuConvertEnabled = false;
     g_rowPool.reset();
     if (g_videoHandle >= 0) {
         waitPendingFlip();
@@ -672,16 +712,19 @@ void shutdown() {
         sceVideoOutClose(g_videoHandle);
         g_videoHandle = -1;
     }
-    if (g_mappedMemory) {
-        sceKernelMunmap(g_mappedMemory, kMemoryBytes);
-        g_mappedMemory = nullptr;
+    if (!gpuBusy) {
+        g_quarantinedBuffer = -1;
+        if (g_mappedMemory) {
+            sceKernelMunmap(g_mappedMemory, kMemoryBytes);
+            g_mappedMemory = nullptr;
+        }
+        if (g_isDirectMemory && g_physAddr != 0) {
+            sceKernelReleaseDirectMemory(g_physAddr, kMemoryBytes);
+            g_physAddr = 0;
+            g_isDirectMemory = false;
+        }
+        for (auto& b : g_buffers) b = nullptr;
     }
-    if (g_isDirectMemory && g_physAddr != 0) {
-        sceKernelReleaseDirectMemory(g_physAddr, kMemoryBytes);
-        g_physAddr = 0;
-        g_isDirectMemory = false;
-    }
-    for (auto& b : g_buffers) b = nullptr;
 }
 
 std::recursive_mutex& frameMutex() { return g_frameMutex; }
@@ -881,10 +924,21 @@ bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV,
         activeOverlay = g_overlay;
     }
 
-    // Phase 3 (XCloud4): run NV12 -> A8B8G8R8 conversion on the PS4 GPU compute
-    // queue whenever there is no CPU overlay covering the frame (zero WC readback)
-    // and the source matches the contiguous 1080p/720p NV12 direct-memory layout.
-    if (!activeOverlay && g_isDirectMemory && (is1080p || is720p) && (strideY % 4 == 0) && strideUV == strideY) {
+    // Keep polling any quarantined GPU compute job until EOP releases the scanout buffer.
+    if (g_gpuConvert && g_quarantinedBuffer >= 0) {
+        const X4GpuConvertPoll late = x4_gpu_convert_poll(g_gpuConvert, sceKernelGetProcessTime(), nullptr);
+        if (late == X4_GPU_CONVERT_LATE_DONE || late == X4_GPU_CONVERT_IDLE) {
+            XC_LOGI("display: quarantined GPU scanout buffer %d retired (poll=%d)",
+                    g_quarantinedBuffer, static_cast<int>(late));
+            g_quarantinedBuffer = -1;
+        }
+    }
+
+    // Opt-in GPU NV12 -> A8B8G8R8 compute path (XC_PS4_GPU_CONVERT=1). Defaults OFF
+    // so PS4 ships with the proven 2.7 ms CPU SSE2 3-stripe converter until validated
+    // on real PS4 hardware with logs.
+    if (g_gpuConvertEnabled && g_quarantinedBuffer < 0 && !activeOverlay &&
+        g_isDirectMemory && (is1080p || is720p) && (strideY % 4 == 0) && strideUV == strideY) {
         const size_t storageH = is1080p ? 1088u : 720u;
         const ptrdiff_t uvOff = uv - y;
         if (uvOff > 0 && static_cast<size_t>(uvOff) == static_cast<size_t>(strideY) * storageH) {
@@ -929,7 +983,15 @@ bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV,
                 gf.quality_word = 0;
 
                 const uint64_t nowUs = sceKernelGetProcessTime();
-                const int startRc = x4_gpu_convert_start(g_gpuConvert, &gf, nowUs);
+                int startRc = 0;
+                {
+                    // Serialise x4_gpu_convert_start's internal sceGnmSubmitDone() with pump()/present().
+                    std::lock_guard<std::mutex> submitLock(g_submitDoneMutex);
+                    startRc = x4_gpu_convert_start(g_gpuConvert, &gf, nowUs);
+                    if (startRc == X4_GPU_CONVERT_ACCEPTED) {
+                        g_lastSubmitDoneUs.store(platform::nowUs(), std::memory_order_relaxed);
+                    }
+                }
                 if (startRc == X4_GPU_CONVERT_ACCEPTED) {
                     uint64_t elapsedUs = 0;
                     X4GpuConvertPoll poll = X4_GPU_CONVERT_WAIT;
@@ -945,8 +1007,12 @@ bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV,
                         }
                         return true;
                     }
-                    XC_LOGW("display: GPU NV12->RGBA poll=%d reason=%s; falling back to CPU SSE2",
-                            static_cast<int>(poll), x4_gpu_convert_reason(g_gpuConvert));
+                    // Quarantine the in-flight scanout buffer and pick a different one for SSE2 fallback.
+                    g_quarantinedBuffer = g_currentBuffer;
+                    XC_LOGW("display: GPU NV12->RGBA poll=%d reason=%s; quarantining buffer %d and falling back to CPU SSE2",
+                            static_cast<int>(poll), x4_gpu_convert_reason(g_gpuConvert), g_quarantinedBuffer);
+                    if (!acquireBuffer(wait)) return false;
+                    dst = reinterpret_cast<uint32_t*>(g_buffers[g_currentBuffer]);
                 } else if (!g_gpuConvertLogged && x4_gpu_convert_disabled(g_gpuConvert)) {
                     g_gpuConvertLogged = true;
                     XC_LOGW("display: GPU NV12->RGBA disabled (%s); falling back to CPU SSE2",

@@ -283,6 +283,7 @@ bool HwDecoder::init(int maxWidth, int maxHeight) {
 }
 
 bool HwDecoder::supportsQhd() { return true; }
+void HwDecoder::releasePicture(const uint8_t*) {}
 
 bool HwDecoder::ensureConfig(int width, int height, uint32_t levelIdc, uint32_t maxNumRefFrames) {
     if (!decoder_ || !computeQueue_) return false;

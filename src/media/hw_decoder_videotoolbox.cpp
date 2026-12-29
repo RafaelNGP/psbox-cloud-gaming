@@ -325,4 +325,6 @@ bool HwDecoder::decode(const uint8_t* data, size_t len, uint64_t pts, Picture& o
     return true;
 }
 
+void HwDecoder::releasePicture(const uint8_t*) {}
+
 }  // namespace xc::media
