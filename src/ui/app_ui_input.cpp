@@ -1742,8 +1742,21 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
                     }
                     return ev;
                 } else if (i == 10) {
-                    int n = static_cast<int>(settingOptions(10).size());
-                    if (n > 0) applySetting(10, (settingSelected(10) + 1) % n);
+                    const int rowX = compact43_ ? 264 : kMargin;
+                    const int rowW = compact43_ ? 1392 : kSettingsRowW;
+                    const int valRight = rowX + rowW - 28;
+                    const int valAreaW = fonts_.scaleMetric(165);
+                    const int barRight = valRight - valAreaW - 24;
+                    const int barW = 360;
+                    const int barLeft = barRight - barW;
+                    if (x >= barLeft - 12 && x <= barRight + 12) {
+                        float t = std::clamp(static_cast<float>(x - barLeft) / static_cast<float>(barW), 0.0f, 1.0f);
+                        int idx = static_cast<int>(std::lround(t * static_cast<float>(kBitrateAutoIndex)));
+                        applySetting(10, std::clamp(idx, 0, kBitrateAutoIndex));
+                    } else {
+                        int n = static_cast<int>(settingOptions(10).size());
+                        if (n > 0) applySetting(10, (settingSelected(10) + 1) % n);
+                    }
                     ev.action = Action::SettingsChanged;
                     ev.settings = settings_;
                     dirty_ = true;

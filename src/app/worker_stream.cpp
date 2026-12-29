@@ -135,6 +135,8 @@ std::string playStreamCore(stream::IStreamSignaling& signaling, xcloud::GssvClie
     if (g_autoplay.dump) player.dumpVideo(platform::dataDir() + "/stream.aus", g_autoplay.seconds + 15);
 #if defined(__SWITCH__)
     player.setDecodeThreads(g_autoplay.decodeThreads > 1 ? g_autoplay.decodeThreads : 3);
+#elif defined(XC_TARGET_WEBOS)
+    player.setDecodeThreads(g_autoplay.decodeThreads > 1 ? g_autoplay.decodeThreads : 3);
 #else
     player.setDecodeThreads(g_autoplay.decodeThreads);
 #endif
@@ -176,20 +178,7 @@ std::string playStreamCore(stream::IStreamSignaling& signaling, xcloud::GssvClie
         int cap = g_autoplay.bitrateMbps > 0 ? g_autoplay.bitrateMbps : g_settings.maxBitrateMbps;
         player.setMaxBitrate(cap);
         if (!isGfn) {
-            std::string chosenRes = g_autoplay.resolution;
-            if (chosenRes.empty()) {
-                chosenRes = hasCustom ? (prof.resolution == 1 ? "720p"
-                                       : prof.resolution == 3 ? "1080p-8m"
-                                       : prof.resolution == 4 ? "1080p-hq"
-                                       : prof.resolution == 2 ? "best"
-                                                              : "1080p")
-                                      : g_settings.resolution;
-            }
-            if (chosenRes == "1080p-8m" && cap <= 0) {
-                player.setSdpVideoBitrateKbps(8000);
-            } else {
-                player.setSdpVideoBitrateKbps(0);
-            }
+            player.setSdpVideoBitrateKbps(0);
         }
         media::audioSetVolume(g_settings.gameVolume / 100.0f);
         XC_LOGI("stream: bitrate cap %s, game volume %d%%",
@@ -200,10 +189,10 @@ std::string playStreamCore(stream::IStreamSignaling& signaling, xcloud::GssvClie
         int hapticLvl = hasCustom ? prof.audioHaptics : g_settings.audioHaptics;
         media::setAudioHapticsLevel(hapticLvl);
     }
-    // The stream can decode its first frame while the Loft still owns the display.
-    // Hold video, audio and microphone output until the UI completes its handoff.
+    // Hold video, audio and microphone output until showStreaming() takes over the
+    // display so the Launching screen never alternates with early video frames (flicker).
     const bool queuedLoft = g_ui->isWaitingInLoft();
-    if (queuedLoft) player.setOutputEnabled(false);
+    player.setOutputEnabled(false);
     int64_t initialElapsed = -1;
     uint64_t clockStarted = platform::nowMs();
     std::string sessionKey;
@@ -263,8 +252,11 @@ std::string playStreamCore(stream::IStreamSignaling& signaling, xcloud::GssvClie
         std::lock_guard<std::mutex> lock(g_playerMutex);
         g_player = &player;
     }
-    g_ui->showStreaming();
-    if (queuedLoft) player.setOutputEnabled(true);
+    {
+        std::lock_guard<std::recursive_mutex> lock(display::frameMutex());
+        g_ui->showStreaming();
+    }
+    player.setOutputEnabled(true);
     {
         // The touchpad's gestures, in the first three streams only.
         std::lock_guard<std::mutex> lock(g_settingsMutex);
@@ -1043,13 +1035,13 @@ static std::string playOnce(auth::AuthManager& am, xcloud::GssvClient& gssv, con
             res = g_autoplay.resolution;
         } else if (hasCustom) {
             res = prof.resolution == 1 ? "720p"
-                : prof.resolution == 3 ? "1080p-8m"
                 : prof.resolution == 4 ? "1080p-hq"
                 : prof.resolution == 2 ? "best"
                                        : "1080p";
         } else {
             res = g_settings.resolution;
         }
+        if (res == "1080p-8m") res = "1080p";
         if (res == "best") {
             int physW = 0, physH = 0;
             display::physicalSize(physW, physH);
@@ -1068,14 +1060,11 @@ static std::string playOnce(auth::AuthManager& am, xcloud::GssvClient& gssv, con
         if (!g_autoplay.resolution.empty())
             tier = res == "720p"       ? xcloud::Resolution::P720
                    : res == "1440p"    ? xcloud::Resolution::P1440
-                   : res == "1080p-8m" ? xcloud::Resolution::P1080
                    : res == "1080p-hq" ? xcloud::Resolution::P1080HQ
                    : isBest            ? (allow1440Locked() ? xcloud::Resolution::P1440 : xcloud::Resolution::P1080HQ)
                                        : xcloud::Resolution::P1080;
         else if (res == "720p")
             tier = xcloud::Resolution::P720;
-        else if (res == "1080p-8m")
-            tier = xcloud::Resolution::P1080;
         else if (res == "1080p-hq")
             tier = xcloud::Resolution::P1080HQ;
         else if (home)

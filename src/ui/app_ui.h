@@ -146,7 +146,7 @@ struct SettingsChoice {
     bool switchDeko3d = false; // Switch: false = Framebuffer + NEON, true = deko3d GPU
     int fpsLimit = 0;          // 0 Unlimited, 30, 60, 120
     bool highRefresh = false;  // 120 Hz output while a game streams
-    int maxBitrateMbps = 0;    // 0 automatic, else 5 / 10 / 15 / 20 / 25 / 30 / 35 / 40 / 45 / 50
+    int maxBitrateMbps = 0;    // 0 automatic (last slider position after 75), else 5..75 Mbps
     int gameVolume = 100;      // percent: 25 / 50 / 75 / 100 / 150
     bool loftEnabled = true;
     bool frameInterpolation = false;

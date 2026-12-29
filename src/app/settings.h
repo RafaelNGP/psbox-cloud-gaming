@@ -162,7 +162,7 @@ struct Settings {
     bool micEnabled = true;
     bool highRefresh = false;  // 119.88 Hz output (VRR where the console turns it on) while streaming
     int fpsLimit = 0;          // presentation pacing FPS limit: 0 unlimited, 30, 60, 120
-    int maxBitrateMbps = 0;    // the stream's bitrate cap: 0 automatic (the tier's), else 50, 45, 40, 35, 30, 25, 20, 15, 10 or 5
+    int maxBitrateMbps = 0;    // the stream's bitrate cap: 0 automatic (last slider position after 75), else 5..75 Mbps (1 Mbps step)
     int gameVolume = 100;      // percent: 25, 50, 75, 100 or 150
     input::KeyMap keyMap = input::defaultKeyMap();  // the keys when the keyboard is a player's controller
     // Which pad button plays which Xbox button in a game (input/pad_map.h;

@@ -14,10 +14,9 @@ SettingsChoice choiceFromSettings(const app::Settings& s) {
     c.uiScale = std::clamp(s.uiScale, 0, 2);
     c.safeArea = std::clamp(s.safeArea, 0, 2);
     c.resolution = s.resolution == "720p"      ? 1
-                 : s.resolution == "1080p-8m"  ? 3
                  : s.resolution == "1080p-hq"  ? 4
                  : (s.resolution == "1440p" || s.resolution == "best") ? 2
-                                               : 0;
+                                               : 0;  // also migrates legacy "1080p-8m"
     c.region = s.region;
     c.loginCountry = s.loginCountry;
     c.storeCountry = s.storeCountry;
@@ -70,7 +69,6 @@ void applyChoice(const SettingsChoice& c, app::Settings& s) {
     s.uiScale = std::clamp(c.uiScale, 0, 2);
     s.safeArea = std::clamp(c.safeArea, 0, 2);
     s.resolution = c.resolution == 1 ? "720p"
-                 : c.resolution == 3 ? "1080p-8m"
                  : c.resolution == 4 ? "1080p-hq"
                  : c.resolution == 2 ? "best"
                                      : "1080p";

@@ -384,7 +384,7 @@ constexpr Column kKorean = {
     "PC 없이 콘솔에서 직접 공식 앱 업데이트를 확인하고 자동으로 설치합니다.", // SettingDescUpdates
     "다른 지역을 통해 Xbox 계정에 로그인하여 대체 카탈로그에 액세스할 수 있습니다.", // SettingDescLoginCountry
     "디스플레이 지연을 줄이고 입력 대기 시간을 줄이기 위해 콘솔에서 120 Hz 비디오 출력을 활성화합니다.", // SettingDescHighRefresh
-    "자동은 Xbox의 프로필 캡을 사용합니다. Unlimited는 앱 한도를 서버 최대치까지 제거합니다. 15Mbps 이상은 실험적입니다.", // SettingDescBitrateCap
+    "네트워크에 맞게 최대 비트 전송률을 5~75 Mbps(1 Mbps 단위)로 조절합니다. 마지막 위치(자동)는 서비스 프로필 기본 한도를 사용합니다.", // SettingDescBitrateCap
     "게임 스트리밍 세션 중에 재생되는 마스터 오디오 볼륨 레벨을 조정합니다.", // SettingDescGameVolume
     "게임 플레이 중에 USB 또는 Bluetooth 키보드 키를 해당 Xbox 컨트롤러 버튼에 매핑합니다.", // SettingDescKeyboardKeys
     "지원되는 데스크탑 플랫폼에서 창 모드와 전체 화면 디스플레이 모드 간을 전환합니다.", // SettingDescDisplayMode
@@ -810,4 +810,14 @@ constexpr Column kKorean = {
     "GeForce NOW가 대기열 순번을 종료했습니다(서버 혼잡 또는 시간 초과). 대기열에 다시 참가해 주세요.", // GfnQueueAbandoned
     "자동 로그인만 지원", // GfnStoreLinkOnly
     "GeForce NOW는 이 스토어를 자동 동기화하지 않습니다. 각 게임 페이지에서 '+ 내 게임'으로 직접 추가하세요.", // GfnStoreSyncUnsupported
+    "가상 키보드", // MenuVirtualKeyboard
+    "PC 런처(Battle.net, EA, Steam 등)에서 이메일, 비밀번호 또는 2FA 코드를 입력할 수 있는 화면 키보드를 엽니다.", // SettingDescVirtualKeyboard
+    "컨트롤러 마우스 속도: %s", // LauncherMouseSpeedToast
+    "터치 포인터 켜짐 — 탭: 클릭 · 드래그: 이동 · 길게 누르기: 우클릭", // TouchPointerToast
+    "해상도를 %s(으)로 변경하는 중...", // ResSwitchingTitle
+    "해상도 %s 적용됨", // ResSwitchDoneTitle
+    "서버 응답 대기 중 (~15초)...", // ResSwitchWaitingServer
+    "고비트레이트로 비디오 재연결 중 (~3초)...", // ResSwitchReconnectingHq
+    "비디오 스트림 조정 중...", // ResSwitchAdjusting
+    "해상도 및 비트레이트 업데이트됨", // ResSwitchDoneSub
 };

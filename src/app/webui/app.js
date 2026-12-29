@@ -681,9 +681,7 @@ function onBitrateInput(val) {
   const v = parseInt(val, 10);
   const el = document.getElementById('valBitrate');
   if (el) {
-    if (v === 0) el.textContent = 'Auto';
-    else if (v === 55 || v === -1 || v >= 100) el.textContent = 'Sem Limite';
-    else if (v > 15) el.textContent = v + ' Mbps*';
+    if (v <= 0 || v >= 76) el.textContent = 'Auto';
     else el.textContent = v + ' Mbps';
   }
 }
@@ -724,7 +722,7 @@ function saveGeneralSettings() {
     deband: parseInt(document.getElementById('selectDeband').value, 10),
     highRefresh: document.getElementById('check120Hz').checked,
     fpsLimit: fpsEl ? parseInt(fpsEl.value, 10) : 0,
-    maxBitrateMbps: (rawBitrate === 55) ? -1 : rawBitrate,
+    maxBitrateMbps: (rawBitrate <= 0 || rawBitrate >= 76) ? 0 : Math.min(75, Math.max(5, rawBitrate)),
     queueReadyAlert: document.getElementById('checkQueueAlert').checked,
     voiceRouting: parseInt(document.getElementById('selectVoiceRouting').value, 10),
     uiScale: parseInt(document.getElementById('selectUiScale').value, 10),
@@ -1541,7 +1539,7 @@ function applyLoadedSettings(s) {
   if (s.maxBitrateMbps !== undefined) {
     const el = document.getElementById('inputBitrate');
     if (el) {
-      const sliderVal = (s.maxBitrateMbps === -1 || s.maxBitrateMbps >= 100) ? 55 : s.maxBitrateMbps;
+      const sliderVal = (s.maxBitrateMbps <= 0 || s.maxBitrateMbps >= 100) ? 76 : Math.min(75, Math.max(5, s.maxBitrateMbps));
       el.value = sliderVal;
       onBitrateInput(sliderVal);
     }
@@ -2402,12 +2400,12 @@ const DS_HELP_ENTRIES = {
   bitrate: {
     t: ['Bitrate Máximo', 'Max Bitrate', 'Bitrate Máximo', 'Débit Maximal', 'Max. Bitrate', 'Bitrate Massimo'],
     b: [
-      'Auto usa o teto nativo do Xbox (720p ~12 Mbps, 1080p ~25–30 Mbps). Reduza se houver travamentos no Wi-Fi; Sem Limite libera o máximo do servidor.',
-      'Auto uses the native Xbox cap (720p ~12 Mbps, 1080p ~25–30 Mbps). Lower it on unstable Wi-Fi; Unlimited removes the app cap.',
-      'Auto usa el tope nativo de Xbox. Redúcelo si el Wi-Fi se corta; Sin Límite elimina el tope de la app.',
-      'Auto utilise le plafond Xbox. Réduisez si le Wi-Fi saccade ; Sans Limite retire la limite de l’app.',
-      'Auto nutzt das Xbox-Limit. Bei instabilem WLAN senken; Kein Limit entfernt die App-Grenze.',
-      'Auto usa il limite nativo Xbox. Riduci se il Wi-Fi scatta; Senza Limite rimuove il tetto dell’app.'
+      'Define o teto de bitrate de 5 a 75 Mbps (em passos de 1 Mbps) para otimizar conforme sua rede. A última posição (Auto) usa o teto nativo do serviço.',
+      'Sets the bitrate ceiling from 5 to 75 Mbps (1 Mbps steps) to tune for your network. The last position (Auto) uses the service native cap.',
+      'Define el tope de bitrate de 5 a 75 Mbps (pasos de 1 Mbps) para tu red. La última posición (Auto) usa el límite nativo del servicio.',
+      'Définit le plafond de 5 à 75 Mbps (par pas de 1 Mbps) selon votre réseau. La dernière position (Auto) suit le plafond du service.',
+      'Legt die Bitrate von 5 bis 75 Mbps (1-Mbps-Schritte) fest. Die letzte Position (Auto) nutzt das Standardlimit des Dienstes.',
+      'Imposta il limite da 5 a 75 Mbps (passi di 1 Mbps) per la tua rete. L’ultima posizione (Auto) usa il limite nativo del servizio.'
     ]
   },
   hz120: {
@@ -3009,8 +3007,7 @@ function updateDualScreenDashboard(data) {
   const statBitrate = document.getElementById('dsStatBitrate');
   if (statBitrate) {
     const mbps = Number(data.maxBitrateMbps || 0);
-    if (mbps === 0) setDsText(statBitrate, 'Auto');
-    else if (mbps === -1 || mbps >= 55) setDsText(statBitrate, 'Sem Limite');
+    if (mbps <= 0 || mbps >= 100) setDsText(statBitrate, 'Auto');
     else setDsText(statBitrate, mbps + ' Mbps');
   }
   const statSearch = document.getElementById('dsStatSearch');

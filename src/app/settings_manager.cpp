@@ -202,7 +202,7 @@ bool SettingsManager::updateFromJson(const json::Value& root, bool fromWebUi) {
         }
         if (root.has("maxBitrateMbps")) {
             int parsed = static_cast<int>(root["maxBitrateMbps"].asInt(settings_.maxBitrateMbps));
-            int v = (parsed == -1 || parsed >= 100) ? -1 : std::clamp(parsed, 0, 50);
+            int v = (parsed <= 0 || parsed >= 100) ? 0 : std::clamp(parsed, 5, 75);
             if (v != settings_.maxBitrateMbps) {
                 settings_.maxBitrateMbps = v;
                 changed = true;

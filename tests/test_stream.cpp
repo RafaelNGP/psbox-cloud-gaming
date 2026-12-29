@@ -47,6 +47,7 @@
 #include "stream/gfn_input.h"
 #include "stream/h264_receiver.h"
 #include "stream/input_packet.h"
+#include "stream/rtcp_reporter.h"
 #include "stream/stream_session.h"
 #include "stream/stream_transport.h"
 #include "stream/video_repair.h"
@@ -100,6 +101,7 @@
 namespace xc::app::testing {
 void setStreamPlayerTestHooksEnabled(bool enabled);
 bool attachSessionForTest(StreamPlayer& player, std::shared_ptr<xc::stream::StreamSession> session);
+bool setResolutionTimeoutsForTest(StreamPlayer& player, uint64_t inbandMs, uint64_t postReconnectMs);
 }  // namespace xc::app::testing
 
 using namespace xc;
@@ -1306,7 +1308,9 @@ static void testGfnInputEncoder() {
     CHECK(readLe32(ctrlPkt.data() + 0) == static_cast<uint32_t>(NvstEventType::Controller));
     CHECK(readLe16(ctrlPkt.data() + 4) == 26);
     CHECK(readLe16(ctrlPkt.data() + 6) == 0);
-    CHECK(readLe16(ctrlPkt.data() + 8) == 3);
+    // Low nibble = connected slots (0|1 -> 0x03), high nibble = Xbox/XInput identity (0x0300).
+    CHECK(readLe16(ctrlPkt.data() + 8) == 0x0303u);
+    CHECK(enc.wireConnectedMask(0) == 0x0303u);
     CHECK(readLe16(ctrlPkt.data() + 10) == 20);
     CHECK(readLe16(ctrlPkt.data() + 12) == (0x1000u | 0x2000u | 0x0001u));
     CHECK(ctrlPkt[15] == 255u);
@@ -1423,6 +1427,61 @@ static void testGfnInputEncoder() {
     auto m = enc.encodeMouse(MouseFrame{1, 0, 0, 0, 2}, 100);
     CHECK(m.size() == 2 && m[0][9] == 0x21 && m[0][11] == 22 && m[1][14] == 3);
 
+    // PS/2 scancode verification in encodeKey (v3 offset 10 + 8 = 18..19)
+    CHECK(GfnInputEncoder::vkToPs2Scancode('A') == 0x1Eu);
+    CHECK(GfnInputEncoder::vkToPs2Scancode(0x0D) == 0x1Cu);
+    CHECK(GfnInputEncoder::vkToPs2Scancode(0x1B) == 0x01u);
+    CHECK(GfnInputEncoder::vkToPs2Scancode(0x09) == 0x0Fu);
+    CHECK(GfnInputEncoder::vkToPs2Scancode(0x20) == 0x39u);
+    CHECK(k[18] == 0x00u && k[19] == 0x1Eu);
+
+    // Routed mouse encoding: MouseMove -> partiallyReliable, buttons/wheel -> reliable
+    (void)enc.encodeMouse(MouseFrame{0, 0, 0, 0, 0}, 150);  // release button 2 from prior check
+    auto routed = enc.encodeMouseRouted(MouseFrame{5, -3, 0, 120, 1}, 200);
+    CHECK(routed.size() == 3);
+    CHECK(routed[0].partiallyReliable);
+    CHECK(!routed[1].partiallyReliable);
+    CHECK(!routed[2].partiallyReliable);
+
+    // Absolute mouse (v3: 12-byte header + 26-byte payload = 38 bytes, sized 0x21)
+    auto absPkt = enc.encodeMouseAbsolute(960, 540, 1920, 1080, 300);
+    CHECK(absPkt.size() == 12 + kNvstMouseAbsPacketSize);
+    CHECK(absPkt[0] == 0x23u && absPkt[9] == 0x21u && absPkt[11] == kNvstMouseAbsPacketSize);
+    CHECK(readLe32(absPkt.data() + 12) == static_cast<uint32_t>(NvstEventType::MouseAbsolute));
+    CHECK(((absPkt[16] << 8) | absPkt[17]) == 960);
+    CHECK(((absPkt[18] << 8) | absPkt[19]) == 540);
+    CHECK(((absPkt[22] << 8) | absPkt[23]) == 1920);
+    CHECK(((absPkt[24] << 8) | absPkt[25]) == 1080);
+
+    // Edge cases: negative/overflow absolute mouse coordinates clamp safely
+    auto absClamp = enc.encodeMouseAbsolute(-50, 9999, 1920, 1080, 400);
+    CHECK(((absClamp[16] << 8) | absClamp[17]) == 0);
+    CHECK(((absClamp[18] << 8) | absClamp[19]) == 1080);
+
+    // Heartbeat (4 B raw), Haptics (v3 wrapped), Cursor capture command (5 B)
+    const auto hb = GfnInputEncoder::encodeHeartbeat();
+    CHECK(hb.size() == 4 && readLe32(hb.data()) == 2u);
+    const auto hap = enc.encodeHapticsEnabled(true, 500);
+    CHECK(hap.size() == 10 + kNvstHapticsPacketSize && hap[9] == 0x22u &&
+          readLe32(hap.data() + 10) == static_cast<uint32_t>(NvstEventType::Haptics) && hap[15] == 1u);
+    const auto cap = nvstCursorCaptureCommand(true);
+    CHECK(cap[0] == 0x08u && cap[1] == 0x03u && cap[2] == 0x01u && cap[3] == 0x00u && cap[4] == 0x01u);
+
+    // Handshake variants: 0x020e LE 2-byte, BE defensive, and invalid rejection
+    {
+        GfnInputEncoder h;
+        const uint8_t le2[] = {0x0eu, 0x02u};
+        CHECK(h.acceptHandshake(le2, sizeof le2) && h.protocolVersion() == 2);
+        h.reset();
+        CHECK(h.wireConnectedMask(0) == 0x0101u);
+        const uint8_t be4[] = {0x02u, 0x0eu, 0x00u, 0x03u};
+        CHECK(h.acceptHandshake(be4, sizeof be4) && h.protocolVersion() == 3);
+        const uint8_t bad1[] = {0x0eu};
+        const uint8_t bad2[] = {0x11u, 0x22u, 0x33u};
+        CHECK(!h.acceptHandshake(bad1, sizeof bad1));
+        CHECK(!h.acceptHandshake(bad2, sizeof bad2));
+    }
+
 }
 
 static void testGfnSessionClient() {
@@ -1519,6 +1578,7 @@ static void testGfnSessionClient() {
         auto reqJson = json::parse(seenStartBody);
         CHECK(reqJson && (*reqJson)["sessionRequestData"].isObject());
         CHECK(reqJson && (*reqJson)["sessionRequestData"]["accountLinked"].asBool());
+        CHECK(reqJson && (*reqJson)["sessionRequestData"]["appLaunchMode"].asInt() == 1);
         CHECK(seenStartBody.find("GSStreamerType") != std::string::npos);
         CHECK(seenStartBody.find("WebRTC") != std::string::npos);
         const auto& mon = (*reqJson)["sessionRequestData"]["clientRequestMonitorSettings"][0];
@@ -1593,6 +1653,7 @@ static void testGfnSessionClient() {
                     CHECK(nvst.find("a=general.icePassword:pwd") != std::string::npos);
                     CHECK(nvst.find("a=general.dtlsFingerprint:AA:BB") != std::string::npos);
                     CHECK(nvst.find("a=ri.partialReliableThresholdMs:150") != std::string::npos);
+                    CHECK(nvst.find("a=vqos.adjustStreamingFpsDuringOutOfFocus:1") != std::string::npos);
                     CHECK(nvst.find("a=video.clientViewportWd:1920") != std::string::npos);
                     CHECK((*message)["sdp"].str().find("m=video 9 RTP/AVP 96\r\nb=AS:75000\r\na=recvonly\r\n")
                           != std::string::npos);
@@ -2629,16 +2690,24 @@ static void testServerOfferWebRtcAndIStreamSignaling() {
 
         {
             std::unique_lock<std::mutex> lock(rxMtx);
-            CHECK(rxCv.wait_for(lock, std::chrono::seconds(3), [&] { return serverReceived.size() >= 2; }));
-            bool hasPad = false, hasMouse = false;
-            for (const auto& packet : serverReceived) {
-                CHECK(packet[0] == 0x23);
-                const size_t offset = packet[9] == 0x26 ? 16 : 12;
-                if (packet.size() <= offset) continue;
-                if (packet[offset] == 12) hasPad = true;
-                if (packet[offset] == 7) hasMouse = true;
-            }
-            CHECK(hasPad && hasMouse);
+            auto checkPackets = [&](bool& hasPad, bool& hasMouse, bool& hasHaptics) {
+                hasPad = hasMouse = hasHaptics = false;
+                for (const auto& packet : serverReceived) {
+                    if (packet[0] != 0x23) continue;
+                    const size_t offset = packet[9] == 0x26 ? 16 : (packet[9] == 0x21 ? 12 : 10);
+                    if (packet.size() <= offset) continue;
+                    if (packet[offset] == 12) hasPad = true;
+                    if (packet[offset] == 7) hasMouse = true;
+                    if (packet[offset] == 13) hasHaptics = true;
+                }
+            };
+            bool hasPad = false, hasMouse = false, hasHaptics = false;
+            CHECK(rxCv.wait_for(lock, std::chrono::seconds(3), [&] {
+                checkPackets(hasPad, hasMouse, hasHaptics);
+                return hasPad && hasMouse && hasHaptics;
+            }));
+            for (const auto& packet : serverReceived) CHECK(packet[0] == 0x23);
+            CHECK(hasPad && hasMouse && hasHaptics);
         }
 
         // Verify supportsReconnect == false prevents Xbox reconnect loop, and a dropped peer ends immediately
@@ -2789,7 +2858,10 @@ static void testServerOfferWebRtcAndIStreamSignaling() {
         (void)aTrack;
 
         std::vector<uint8_t> echoedHandshake;
-        std::shared_ptr<rtc::DataChannel> srvPartial, srvControlPartial;
+        bool sawHapticsEnable = false;
+        bool sawCursorCaptureCmd = false;
+        std::vector<uint8_t> seenMouseAbs;
+        std::shared_ptr<rtc::DataChannel> srvPartial, srvControlPartial, srvCursor;
         std::vector<std::shared_ptr<rtc::DataChannel>> srvChans;
         serverPc->onDataChannel([&](std::shared_ptr<rtc::DataChannel> ch) {
             {
@@ -2797,6 +2869,34 @@ static void testServerOfferWebRtcAndIStreamSignaling() {
                 srvChans.push_back(ch);
                 if (ch->label() == "input_channel_partially_reliable") srvPartial = ch;
                 if (ch->label() == "control_channel_partially_reliable") srvControlPartial = ch;
+                if (ch->label() == "cursor_channel") srvCursor = ch;
+            }
+            if (ch->label() == "input_channel_partially_reliable") {
+                ch->onMessage([&](rtc::message_variant msg) {
+                    if (auto b = std::get_if<rtc::binary>(&msg)) {
+                        if (b->size() == 12 + kNvstMouseAbsPacketSize &&
+                            static_cast<uint8_t>((*b)[0]) == 0x23u &&
+                            readLe32(reinterpret_cast<const uint8_t*>(b->data()) + 12) ==
+                                static_cast<uint32_t>(NvstEventType::MouseAbsolute)) {
+                            std::lock_guard<std::mutex> lock(m);
+                            seenMouseAbs.assign(reinterpret_cast<const uint8_t*>(b->data()),
+                                                reinterpret_cast<const uint8_t*>(b->data()) + b->size());
+                            cv.notify_all();
+                        }
+                    }
+                });
+            }
+            if (ch->label() == "control_channel_partially_reliable") {
+                ch->onMessage([&](rtc::message_variant msg) {
+                    if (auto b = std::get_if<rtc::binary>(&msg); b && b->size() == 5) {
+                        const auto* d = reinterpret_cast<const uint8_t*>(b->data());
+                        if (d[0] == 0x08u && d[1] == 0x03u && d[2] == 0x01u && d[3] == 0x00u && d[4] == 0x01u) {
+                            std::lock_guard<std::mutex> lock(m);
+                            sawCursorCaptureCmd = true;
+                            cv.notify_all();
+                        }
+                    }
+                });
             }
             if (ch->label() == "input_channel_v1") {
                 ch->onMessage([&](rtc::message_variant msg) {
@@ -2805,6 +2905,15 @@ static void testServerOfferWebRtcAndIStreamSignaling() {
                             std::lock_guard<std::mutex> lock(m);
                             echoedHandshake.assign(reinterpret_cast<const uint8_t*>(b->data()),
                                                    reinterpret_cast<const uint8_t*>(b->data()) + b->size());
+                            cv.notify_all();
+                        } else if (b->size() == 10 + kNvstHapticsPacketSize &&
+                                   static_cast<uint8_t>((*b)[0]) == 0x23u &&
+                                   static_cast<uint8_t>((*b)[9]) == 0x22u &&
+                                   readLe32(reinterpret_cast<const uint8_t*>(b->data()) + 10) ==
+                                       static_cast<uint32_t>(NvstEventType::Haptics) &&
+                                   static_cast<uint8_t>((*b)[15]) == 1u) {
+                            std::lock_guard<std::mutex> lock(m);
+                            sawHapticsEnable = true;
                             cv.notify_all();
                         }
                     }
@@ -2845,11 +2954,17 @@ static void testServerOfferWebRtcAndIStreamSignaling() {
         sig.delayedIceReadyAtMs = platform::nowMs() + 250u;
 
         std::vector<Vibration> partialRumbles;
+        std::vector<bool> remoteCursorEvents;
         std::atomic<bool> closedFired{false};
         StreamCallbacks cb;
         cb.vibration = [&](const Vibration& vib) {
             std::lock_guard<std::mutex> lock(m);
             partialRumbles.push_back(vib);
+            cv.notify_all();
+        };
+        cb.remoteCursor = [&](bool vis) {
+            std::lock_guard<std::mutex> lock(m);
+            remoteCursorEvents.push_back(vis);
             cv.notify_all();
         };
         cb.closed = [&](const std::string&, bool, SessionEndCause) {
@@ -2889,23 +3004,59 @@ static void testServerOfferWebRtcAndIStreamSignaling() {
         CHECK(traceDc->isOpen());
         CHECK(!closedFired.load(std::memory_order_acquire));
 
-        // Verify exact 0x0e handshake echo arrived on input_channel_v1
+        // Verify exact 0x0e handshake echo and haptics=1 arrived on input_channel_v1
         {
             std::unique_lock<std::mutex> lock(m);
-            CHECK(cv.wait_for(lock, std::chrono::seconds(3), [&] { return echoedHandshake.size() == 4; }));
+            CHECK(cv.wait_for(lock, std::chrono::seconds(3), [&] {
+                return echoedHandshake.size() == 4 && sawHapticsEnable;
+            }));
             CHECK((echoedHandshake == std::vector<uint8_t>{0x0eu, 0x02u, 0x03u, 0x01u}));
+            CHECK(sawHapticsEnable);
         }
 
         // Verify rumble delivered over input_channel_partially_reliable invokes cb.vibration
-        std::shared_ptr<rtc::DataChannel> partialSnap, controlSnap;
+        std::shared_ptr<rtc::DataChannel> partialSnap, controlSnap, cursorSnap;
         for (int i = 0; i < 100; ++i) {
             {
                 std::lock_guard<std::mutex> lock(m);
                 partialSnap = srvPartial;
                 controlSnap = srvControlPartial;
+                cursorSnap = srvCursor;
             }
             if (partialSnap && partialSnap->isOpen() && controlSnap && controlSnap->isOpen()) break;
             platform::sleepMs(10);
+        }
+        // Verify 0x0308=1 cursor capture command arrived on control_channel_partially_reliable
+        {
+            std::unique_lock<std::mutex> lock(m);
+            CHECK(cv.wait_for(lock, std::chrono::seconds(3), [&] { return sawCursorCaptureCmd; }));
+            CHECK(sawCursorCaptureCmd);
+        }
+        // cursor_channel is intentionally NOT opened (so GFN composites the cursor in video);
+        // verify 0x010f cursor visibility events on control_channel_partially_reliable still parse.
+        CHECK(!cursorSnap);
+        CHECK(controlSnap && controlSnap->isOpen());
+        if (controlSnap && controlSnap->isOpen()) {
+            const uint8_t curShow[] = {0x0fu, 0x01u, 0x04u, 0x00u, 0x07u, 0x00u, 0x00u, 0x00u};
+            const uint8_t curHide6[] = {0x0fu, 0x01u, 0x02u, 0x00u, 0x00u, 0x00u};
+            controlSnap->send(reinterpret_cast<const rtc::byte*>(curShow), sizeof curShow);
+            controlSnap->send(reinterpret_cast<const rtc::byte*>(curHide6), sizeof curHide6);
+            std::unique_lock<std::mutex> lock(m);
+            CHECK(cv.wait_for(lock, std::chrono::seconds(3), [&] { return remoteCursorEvents.size() >= 2; }));
+            CHECK(remoteCursorEvents.size() == 2 &&
+                  remoteCursorEvents[0] == true &&
+                  remoteCursorEvents[1] == false);
+        }
+        // Verify sendMouseAbsolute routes over input_channel_partially_reliable
+        session.sendMouseAbsolute(960, 540, 1920, 1080);
+        {
+            std::unique_lock<std::mutex> lock(m);
+            CHECK(cv.wait_for(lock, std::chrono::seconds(3), [&] { return !seenMouseAbs.empty(); }));
+            CHECK(seenMouseAbs.size() == 12 + kNvstMouseAbsPacketSize);
+            if (seenMouseAbs.size() == 12 + kNvstMouseAbsPacketSize) {
+                CHECK(((seenMouseAbs[16] << 8) | seenMouseAbs[17]) == 960);
+                CHECK(((seenMouseAbs[18] << 8) | seenMouseAbs[19]) == 540);
+            }
         }
         CHECK(partialSnap && partialSnap->isOpen());
         if (partialSnap && partialSnap->isOpen()) {
@@ -3336,6 +3487,991 @@ static void testHevcReceiverAndGfnBitstreamFormat() {
     }
 }
 
+static void testResolutionTwoStageUpshiftAndRembRecovery() {
+    using xc::app::StreamPlayer;
+    using xc::stream::RtcpReporter;
+
+    // 1. Two-stage upshift policy: leaving <= 720p on cloud xCloud stages plain "1080" first,
+    //    deferring "1080HQ" / "1440" until 1080p frames actually arrive.
+    std::string pending;
+    CHECK(StreamPlayer::stageResolutionUpshift(720, "1080HQ", false, pending) == "1080");
+    CHECK(pending == "1080HQ");
+
+    CHECK(StreamPlayer::stageResolutionUpshift(720, "1440", false, pending) == "1080");
+    CHECK(pending == "1440");
+
+    // Plain 1080 or 720 clears any deferred upgrade.
+    CHECK(StreamPlayer::stageResolutionUpshift(720, "1080", false, pending) == "1080");
+    CHECK(pending.empty());
+    CHECK(StreamPlayer::stageResolutionUpshift(720, "720", false, pending) == "720");
+    CHECK(pending.empty());
+
+    // Already at 1080p (or Home console): request target tier directly with no deferral.
+    CHECK(StreamPlayer::stageResolutionUpshift(1080, "1080HQ", false, pending) == "1080HQ");
+    CHECK(pending.empty());
+    CHECK(StreamPlayer::stageResolutionUpshift(720, "1440", true, pending) == "1440");
+    CHECK(pending.empty());
+
+    // 1b. Silent WebRTC HQ reconnect policy: only on cloud xCloud with reconnect support
+    //     when leaving a plain-tier-pinned session for 1080HQ / 1440.
+    CHECK(StreamPlayer::needsSilentHqReconnect("1080HQ", true, false, true));
+    CHECK(StreamPlayer::needsSilentHqReconnect("1440", true, false, true));
+    CHECK(!StreamPlayer::needsSilentHqReconnect("1080HQ", false, false, true));
+    CHECK(!StreamPlayer::needsSilentHqReconnect("1080", true, false, true));
+    CHECK(!StreamPlayer::needsSilentHqReconnect("720", true, false, true));
+    CHECK(!StreamPlayer::needsSilentHqReconnect("1080HQ", true, true, true));
+    CHECK(!StreamPlayer::needsSilentHqReconnect("1080HQ", true, false, false));
+
+    // 2. RtcpReporter::setMaxBitrate restores estimate immediately when raised after a cap clamp.
+    RtcpReporter rep(90000, 20000000u);
+    CHECK(rep.estimate() == 20000000u);
+    rep.setMaxBitrate(12000000u);
+    CHECK(rep.estimate() == 12000000u);
+    rep.setMaxBitrate(20000000u);
+    CHECK(rep.estimate() == 20000000u);
+
+    // 3. Startup warmup grace period: simulated initial burst loss inside first 2 s
+    //    must NOT crash REMB estimate down to 3 Mbps, while loss after >= 2 s backs off.
+    {
+        RtcpReporter warmupRep(90000, 30000000u);
+        rtc::message_callback sink = [](rtc::message_ptr) {};
+        auto makeRtp = [](uint16_t seq, uint32_t ts) {
+            std::vector<uint8_t> pkt(1200, 0);
+            pkt[0] = 0x80;
+            pkt[1] = 102;
+            pkt[2] = static_cast<uint8_t>(seq >> 8);
+            pkt[3] = static_cast<uint8_t>(seq & 0xFF);
+            pkt[4] = static_cast<uint8_t>(ts >> 24);
+            pkt[5] = static_cast<uint8_t>((ts >> 16) & 0xFF);
+            pkt[6] = static_cast<uint8_t>((ts >> 8) & 0xFF);
+            pkt[7] = static_cast<uint8_t>(ts & 0xFF);
+            pkt[8] = 0x11; pkt[9] = 0x22; pkt[10] = 0x33; pkt[11] = 0x44;
+            auto* p = reinterpret_cast<const std::byte*>(pkt.data());
+            return rtc::make_message(p, p + pkt.size(), rtc::Message::Binary);
+        };
+        rtc::message_vector v1;
+        v1.push_back(makeRtp(1, 0));
+        warmupRep.incoming(v1, sink);
+        platform::sleepMs(1050);
+        // Simulate 50% loss during warmup (< 2 s)
+        rtc::message_vector v2;
+        v2.push_back(makeRtp(100, 90000));
+        warmupRep.incoming(v2, sink);
+        CHECK(warmupRep.estimate() == 30000000u);
+        platform::sleepMs(1050);
+        // Now past 2 s warmup: heavy loss must trigger congestion backoff.
+        rtc::message_vector v3;
+        v3.push_back(makeRtp(200, 180000));
+        warmupRep.incoming(v3, sink);
+        CHECK(warmupRep.estimate() < 30000000u);
+    }
+}
+
+namespace {
+
+class MockXboxLoopbackSignaling final : public stream::IStreamSignaling {
+public:
+    ~MockXboxLoopbackSignaling() override { closePeers(); }
+
+    provider::ProviderKind provider() const override { return provider::ProviderKind::XboxCloud; }
+    const std::string& activeSessionId() const override { return sid_; }
+    stream::StreamTransportConfig transportConfig() const override {
+        stream::StreamTransportConfig tc;
+        tc.resolutionAlias = initialAlias;
+        tc.defaultMaxBitrate = initialBitrate;
+        tc.remoteOffersFirst = false;
+        tc.clientOpensInput = false;
+        tc.requiresXboxHandshake = true;
+        tc.supportsReconnect = true;
+        return tc;
+    }
+
+    bool sendSdpOffer(const std::string& sdp, std::string& err) override {
+        std::function<void()> hook;
+        {
+            std::lock_guard<std::mutex> lk(mtx_);
+            hook = std::move(onNextSdpOffer);
+            onNextSdpOffer = nullptr;
+        }
+        if (hook) hook();
+
+        auto pc = std::make_shared<rtc::PeerConnection>([] {
+            rtc::Configuration cfg;
+            cfg.disableAutoNegotiation = true;
+            return cfg;
+        }());
+        std::vector<xcloud::IceCandidate> localCands;
+        bool gathered = false;
+        std::mutex gatherMtx;
+        std::condition_variable gatherCv;
+
+        pc->onLocalCandidate([&](rtc::Candidate c) {
+            std::lock_guard<std::mutex> lk(gatherMtx);
+            localCands.push_back({std::string(c), c.mid(), 0});
+        });
+        pc->onGatheringStateChange([&](rtc::PeerConnection::GatheringState s) {
+            if (s == rtc::PeerConnection::GatheringState::Complete) {
+                {
+                    std::lock_guard<std::mutex> lk(gatherMtx);
+                    gathered = true;
+                }
+                gatherCv.notify_all();
+            }
+        });
+
+        std::shared_ptr<rtc::Track> srvVideo;
+        pc->onTrack([&](std::shared_ptr<rtc::Track> track) {
+            if (!track) return;
+            auto desc = track->description();
+            if (desc.type() == "video" || desc.mid() == "1") {
+                desc.addSSRC(7777, "video");
+                track->setDescription(std::move(desc));
+                std::lock_guard<std::mutex> lk(mtx_);
+                srvVideo = track;
+            }
+        });
+
+        pc->onDataChannel([this](std::shared_ptr<rtc::DataChannel> ch) {
+            if (!ch) return;
+            {
+                std::lock_guard<std::mutex> lk(mtx_);
+                serverChannels_.push_back(ch);
+            }
+            const std::string label = ch->label();
+            auto msgText = [](const rtc::message_variant& m) -> std::string {
+                if (const auto* s = std::get_if<std::string>(&m)) return *s;
+                if (const auto* b = std::get_if<rtc::binary>(&m)) {
+                    return std::string(reinterpret_cast<const char*>(b->data()), b->size());
+                }
+                return {};
+            };
+            if (label == "message") {
+                ch->onMessage([weak = std::weak_ptr<rtc::DataChannel>(ch), msgText](rtc::message_variant m) {
+                    const std::string text = msgText(m);
+                    if (text.empty()) return;
+                    auto j = json::parse(text);
+                    if (!j) return;
+                    if ((*j)["type"].str() == "Handshake") {
+                        if (auto c = weak.lock()) {
+                            const std::string ack = R"({"type":"HandshakeAck","version":"messageV1"})";
+                            c->send(reinterpret_cast<const rtc::byte*>(ack.data()), ack.size());
+                        }
+                    }
+                });
+            } else if (label == "control") {
+                ch->onMessage([this, msgText](rtc::message_variant m) {
+                    const std::string text = msgText(m);
+                    if (text.empty()) return;
+                    auto j = json::parse(text);
+                    if (!j) return;
+                    if ((*j)["message"].str() == "userRequestedResolutionUpdate") {
+                        std::lock_guard<std::mutex> lk(mtx_);
+                        requestedResolutions.push_back((*j)["resolutionAlias"].str());
+                    }
+                });
+            }
+        });
+
+        try {
+            pc->setRemoteDescription(rtc::Description(sdp, rtc::Description::Type::Offer));
+            pc->setLocalDescription(rtc::Description::Type::Answer);
+        } catch (const std::exception& e) {
+            err = e.what();
+            return false;
+        }
+        {
+            std::unique_lock<std::mutex> lk(gatherMtx);
+            gatherCv.wait_for(lk, std::chrono::seconds(5), [&] { return gathered; });
+        }
+        pc->onLocalCandidate(nullptr);
+        pc->onGatheringStateChange(nullptr);
+        auto ans = pc->localDescription();
+        if (!ans) {
+            err = "no local answer";
+            return false;
+        }
+        {
+            std::lock_guard<std::mutex> lk(mtx_);
+            sdpOffers.push_back(sdp);
+            serverPcs_.push_back(pc);
+            activeVideo_ = srvVideo;
+            pendingAnswer_ = std::string(*ans);
+            pendingCands_ = std::move(localCands);
+        }
+        return true;
+    }
+
+    bool pollSdpAnswer(std::string& answer, std::string&) override {
+        std::lock_guard<std::mutex> lk(mtx_);
+        answer = std::move(pendingAnswer_);
+        pendingAnswer_.clear();
+        return true;
+    }
+
+    bool sendSdpAnswer(const std::string&, std::string&) override { return false; }
+
+    bool sendIceCandidates(const std::vector<xcloud::IceCandidate>& cands, std::string&) override {
+        std::shared_ptr<rtc::PeerConnection> pc;
+        {
+            std::lock_guard<std::mutex> lk(mtx_);
+            if (!serverPcs_.empty()) pc = serverPcs_.back();
+        }
+        if (pc) {
+            for (const auto& c : cands) {
+                if (!c.candidate.empty()) pc->addRemoteCandidate(rtc::Candidate(c.candidate, c.sdpMid));
+            }
+        }
+        return true;
+    }
+
+    bool pollIceCandidates(std::vector<xcloud::IceCandidate>& out, std::string&) override {
+        std::lock_guard<std::mutex> lk(mtx_);
+        out.swap(pendingCands_);
+        return true;
+    }
+
+    bool pollSessionAlive(bool& shouldWait, std::string&) override {
+        shouldWait = false;
+        return true;
+    }
+    bool keepalive(std::string&) override { return true; }
+    void stopSession() override {}
+
+    bool sendH264Frame(bool is1080p) {
+        std::shared_ptr<rtc::Track> track;
+        {
+            std::lock_guard<std::mutex> lk(mtx_);
+            track = activeVideo_;
+        }
+        for (int i = 0; i < 100 && (!track || !track->isOpen()); ++i) {
+            platform::sleepMs(10);
+            std::lock_guard<std::mutex> lk(mtx_);
+            track = activeVideo_;
+        }
+        if (!track || !track->isOpen()) return false;
+
+        // 720p SPS/PPS/IDR from test_media.cpp; 1080p baseline QP=51 black IDR.
+        static const uint8_t kSps720[] = {
+            0x67, 0x42, 0xc0, 0x1f, 0xd9, 0x80, 0x50, 0x05, 0xbb, 0x01, 0x10, 0x00, 0x00,
+            0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x03, 0xc0, 0xf1, 0x83, 0x26, 0x80};
+        static const uint8_t kPps720[] = {0x68, 0xc9, 0x60, 0xf2, 0xc8};
+        static const uint8_t kIdr720[] = {
+            0x65, 0x88, 0x84, 0x11, 0xfc, 0x9c, 0x4e, 0x4f, 0x77, 0x8e, 0xa0, 0xc2,
+            0x00, 0x02, 0x02, 0xbe, 0x15, 0xa8, 0xb5, 0x9e, 0xf7, 0x1f, 0x7c, 0x98,
+            0x0f, 0xb3, 0x9c, 0x48, 0x2f, 0x6c, 0x66, 0xfb};
+        static const uint8_t kSps1080[] = {
+            0x67, 0x42, 0xc0, 0x28, 0xda, 0x01, 0xe0, 0x08, 0x9f, 0x97, 0x01, 0x10, 0x00,
+            0x00, 0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x00, 0x20, 0xf1, 0x83, 0x2a};
+        static const uint8_t kPps1080[] = {0x68, 0xce, 0x01, 0x94, 0xb2};
+
+        const uint32_t ts = (rtpTs_ += 1500);
+        auto sendNal = [&](const uint8_t* nal, size_t len, bool marker) {
+            constexpr size_t kMaxChunk = 1000;
+            if (len <= kMaxChunk) {
+                std::vector<uint8_t> pkt = {
+                    0x80, static_cast<uint8_t>((marker ? 0x80u : 0u) | 100u),
+                    static_cast<uint8_t>(rtpSeq_ >> 8), static_cast<uint8_t>(rtpSeq_ & 0xFFu),
+                    static_cast<uint8_t>(ts >> 24), static_cast<uint8_t>(ts >> 16),
+                    static_cast<uint8_t>(ts >> 8), static_cast<uint8_t>(ts & 0xFFu),
+                    0x00, 0x00, 0x1e, 0x61};
+                ++rtpSeq_;
+                pkt.insert(pkt.end(), nal, nal + len);
+                track->send(reinterpret_cast<const rtc::byte*>(pkt.data()), pkt.size());
+                return;
+            }
+            const uint8_t nri = nal[0] & 0x60u;
+            const uint8_t type = nal[0] & 0x1Fu;
+            size_t off = 1;
+            bool first = true;
+            while (off < len) {
+                const size_t chunk = std::min(kMaxChunk, len - off);
+                const bool last = (off + chunk == len);
+                std::vector<uint8_t> pkt = {
+                    0x80, static_cast<uint8_t>((marker && last ? 0x80u : 0u) | 100u),
+                    static_cast<uint8_t>(rtpSeq_ >> 8), static_cast<uint8_t>(rtpSeq_ & 0xFFu),
+                    static_cast<uint8_t>(ts >> 24), static_cast<uint8_t>(ts >> 16),
+                    static_cast<uint8_t>(ts >> 8), static_cast<uint8_t>(ts & 0xFFu),
+                    0x00, 0x00, 0x1e, 0x61,
+                    static_cast<uint8_t>(nri | 28u),
+                    static_cast<uint8_t>((first ? 0x80u : 0u) | (last ? 0x40u : 0u) | type)};
+                ++rtpSeq_;
+                pkt.insert(pkt.end(), nal + off, nal + off + chunk);
+                track->send(reinterpret_cast<const rtc::byte*>(pkt.data()), pkt.size());
+                off += chunk;
+                first = false;
+            }
+        };
+
+        if (is1080p) {
+            std::vector<uint8_t> idr1080 = {0x65, 0x88, 0x84, 0x3f, 0x26, 0x28, 0x00, 0x15};
+            idr1080.insert(idr1080.end(), 119, 0x93);
+            for (int i = 0; i < 2010; ++i) {
+                idr1080.push_back(0xae);
+                idr1080.push_back(0xba);
+                idr1080.push_back(0xeb);
+            }
+            idr1080.push_back(0xc0);
+            sendNal(kSps1080, sizeof(kSps1080), false);
+            sendNal(kPps1080, sizeof(kPps1080), false);
+            sendNal(idr1080.data(), idr1080.size(), true);
+        } else {
+            sendNal(kSps720, sizeof(kSps720), false);
+            sendNal(kPps720, sizeof(kPps720), false);
+            sendNal(kIdr720, sizeof(kIdr720), true);
+        }
+        return true;
+    }
+
+    std::vector<std::string> snapshotResolutions() {
+        std::lock_guard<std::mutex> lk(mtx_);
+        return requestedResolutions;
+    }
+
+    std::vector<std::string> snapshotOffers() {
+        std::lock_guard<std::mutex> lk(mtx_);
+        return sdpOffers;
+    }
+
+    void closePeers() {
+        std::vector<std::shared_ptr<rtc::DataChannel>> chs;
+        std::vector<std::shared_ptr<rtc::PeerConnection>> pcs;
+        {
+            std::lock_guard<std::mutex> lk(mtx_);
+            chs.swap(serverChannels_);
+            pcs.swap(serverPcs_);
+            activeVideo_.reset();
+        }
+        for (auto& c : chs) c->resetCallbacks();
+        for (auto& p : pcs) {
+            p->resetCallbacks();
+            p->close();
+        }
+    }
+
+    std::string initialAlias = "720";
+    uint32_t initialBitrate = 10000000u;
+    std::function<void()> onNextSdpOffer;
+    std::vector<std::string> requestedResolutions;
+    std::vector<std::string> sdpOffers;
+
+private:
+    std::string sid_ = "mock-xbox-loopback";
+    std::mutex mtx_;
+    std::vector<std::shared_ptr<rtc::PeerConnection>> serverPcs_;
+    std::vector<std::shared_ptr<rtc::DataChannel>> serverChannels_;
+    std::shared_ptr<rtc::Track> activeVideo_;
+    std::string pendingAnswer_;
+    std::vector<xcloud::IceCandidate> pendingCands_;
+    uint16_t rtpSeq_ = 1;
+    uint32_t rtpTs_ = 0;
+};
+
+}  // namespace
+
+static void testR1ResolutionUpshiftStateAndBitrate() {
+    using xc::app::StreamPlayer;
+
+    xc::app::testing::setStreamPlayerTestHooksEnabled(true);
+    MockXboxLoopbackSignaling sig;
+    StreamPlayer player(sig);
+    CHECK(xc::app::testing::setResolutionTimeoutsForTest(player, 2000, 2500));
+    player.setPreferHwDecode(false);
+    std::string err;
+    CHECK(player.start(err));
+    CHECK(player.running());
+    if (!player.running()) {
+        player.stop();
+        sig.closePeers();
+        return;
+    }
+    CHECK(player.stats().rembKbps == 10000);
+
+    // 1. Deliver initial 1280x720 frame and verify decoded videoSize().
+    CHECK(sig.sendH264Frame(false));
+    int w = 0, h = 0;
+    for (int i = 0; i < 200; ++i) {
+        player.videoSize(w, h);
+        if (w == 1280 && h == 720) break;
+        platform::sleepMs(10);
+    }
+    CHECK(w == 1280 && h == 720);
+
+    // 2. Auto bitrate derivation from target alias (not stale 720p launch cap)
+    //    + explicit SDP b=AS:8000 preservation across setMaxBitrate(12).
+    player.requestResolution("1440");
+    player.setMaxBitrate(0);
+    CHECK(player.stats().rembKbps == 40000);
+
+    player.requestResolution("1080");
+    player.setMaxBitrate(0);
+    CHECK(player.stats().rembKbps == 20000);
+
+    player.requestResolution("720");
+    player.setMaxBitrate(0);
+    CHECK(player.stats().rembKbps == 10000);
+
+    player.requestResolution("1080HQ");
+    player.setMaxBitrate(0);
+    CHECK(player.stats().rembKbps == 30000);
+
+    // Explicit 1080p (8M) profile: setSdpVideoBitrateKbps(8000) + setMaxBitrate(12)
+    // must keep 8000 kbps in SDP offers while raising REMB ceiling to 12000 kbps.
+    player.setSdpVideoBitrateKbps(8000u);
+    player.setMaxBitrate(12);
+    CHECK(player.stats().rembKbps == 12000);
+    player.requestReconnect();
+    player.tick();
+    CHECK(player.reconnects() == 1);
+    {
+        const auto offers = sig.snapshotOffers();
+        CHECK(offers.size() == 2);
+        if (offers.size() >= 2) {
+            const auto bw = stream::inspectSdpVideoBandwidth(offers.back());
+            CHECK(bw.asLines == 1 && bw.firstAsKbps == 8000);
+        }
+    }
+    // Restore Auto bitrate for the upshift tests.
+    player.setSdpVideoBitrateKbps(0);
+    player.setMaxBitrate(0);
+    CHECK(player.stats().rembKbps == 30000);
+
+    // 3. Two-stage upshift from 720p -> 1080HQ:
+    //    - sends plain "1080" first (never "1080HQ" directly at 720p),
+    //    - repeated const resolutionSwitchStatus() calls do NOT mutate phase or drop pendingResolutionTier,
+    //    - when 1920x1080 arrives, silent reconnect fires for "1080HQ",
+    //    - reconnect() leaves status in HqReconnect (not prematurely Done) until post-reconnect 1080p frame arrives.
+    const size_t resCountBefore = sig.snapshotResolutions().size();
+    player.requestResolution("1080HQ");
+    for (int i = 0; i < 40 && sig.snapshotResolutions().size() == resCountBefore; ++i) {
+        platform::sleepMs(10);
+    }
+    {
+        const auto res = sig.snapshotResolutions();
+        CHECK(res.size() > resCountBefore);
+        if (res.size() > resCountBefore) CHECK(res.back() == "1080");
+    }
+
+    for (int i = 0; i < 10; ++i) {
+        const auto st = player.resolutionSwitchStatus();
+        CHECK(st.active);
+        CHECK(!st.completed);
+        CHECK(st.waitingServer);
+        CHECK(!st.reloading);
+        CHECK(st.targetAlias == "1080HQ");
+    }
+
+    // Deliver 1920x1080 frame -> tick() pops deferred "1080HQ" and runs silent WebRTC reconnect.
+    CHECK(sig.sendH264Frame(true));
+    for (int i = 0; i < 200; ++i) {
+        player.videoSize(w, h);
+        if (w == 1920 && h == 1080) break;
+        platform::sleepMs(10);
+    }
+    CHECK(w == 1920 && h == 1080);
+
+    player.tick();
+    CHECK(player.reconnects() == 2);
+    for (int i = 0; i < 50; ++i) {
+        const auto res = sig.snapshotResolutions();
+        if (!res.empty() && res.back() == "1080HQ") break;
+        platform::sleepMs(10);
+    }
+    {
+        const auto res = sig.snapshotResolutions();
+        CHECK(!res.empty() && res.back() == "1080HQ");
+    }
+
+    // Must still be active & incomplete in HqReconnect until a fresh post-reconnect frame arrives.
+    {
+        const auto st = player.resolutionSwitchStatus();
+        CHECK(st.active);
+        CHECK(!st.completed);
+        CHECK(st.targetAlias == "1080HQ");
+    }
+
+    const uint64_t decodedBeforePostFrame = player.stats().decodedFrames;
+    CHECK(sig.sendH264Frame(true));
+    for (int i = 0; i < 200 && player.stats().decodedFrames == decodedBeforePostFrame; ++i) {
+        platform::sleepMs(10);
+    }
+    CHECK(player.stats().decodedFrames > decodedBeforePostFrame);
+    player.tick();
+    {
+        const auto st = player.resolutionSwitchStatus();
+        CHECK(st.active && st.completed && st.progress == 1.0f && st.targetAlias == "1080HQ");
+    }
+
+    // 4. In-band 1080 upshift timeout fallback (2000 ms via test hook; 20000 ms in production):
+    //    Downshift back to 720p, request 1080HQ, keep sending only 720p frames so in-band "1080" stalls.
+    //    After >= 2000 ms, Impl::tick() must trigger a silent reconnect keeping "1080" (not "1080HQ" at 720p),
+    //    and only promote to "1080HQ" once 1920x1080 arrives on the fresh PeerConnection.
+    player.requestResolution("720");
+    CHECK(sig.sendH264Frame(false));
+    for (int i = 0; i < 200; ++i) {
+        player.videoSize(w, h);
+        if (w == 1280 && h == 720) break;
+        platform::sleepMs(10);
+    }
+    CHECK(w == 1280 && h == 720);
+    player.tick();
+
+    const size_t resBeforeFallback = sig.snapshotResolutions().size();
+    player.requestResolution("1080HQ");
+    const uint32_t recBeforeFallback = player.reconnects();
+    for (int i = 0; i < 5; ++i) {
+        platform::sleepMs(600);
+        CHECK(sig.sendH264Frame(false));
+        player.tick();
+        if (player.reconnects() > recBeforeFallback) break;
+    }
+    CHECK(player.reconnects() == recBeforeFallback + 1);
+    for (int i = 0; i < 50 && sig.snapshotResolutions().size() == resBeforeFallback + 1; ++i) {
+        platform::sleepMs(10);
+    }
+    {
+        const auto res = sig.snapshotResolutions();
+        // Both initial stage and fallback reconnect must request "1080" while still at 720p.
+        CHECK(res.size() >= resBeforeFallback + 2);
+        if (res.size() >= 2) {
+            CHECK(res[res.size() - 2] == "1080");
+            CHECK(res[res.size() - 1] == "1080");
+        }
+    }
+    // Pending target "1080HQ" must still be preserved across the fallback reconnect.
+    {
+        const auto st = player.resolutionSwitchStatus();
+        CHECK(st.active && !st.completed && st.targetAlias == "1080HQ");
+    }
+
+    // 4b. Simulate post-reconnect timeout abort (2500 ms via test hook; 22000 ms in production):
+    //     even after the progress bar aborts in 720p, desiredResolutionAlias remains "1080HQ",
+    //     so a LATE 1920x1080 frame STILL triggers silent HQ reconnect!
+    for (int i = 0; i < 6; ++i) {
+        platform::sleepMs(600);
+        CHECK(sig.sendH264Frame(false));
+        player.tick();
+        if (!player.resolutionSwitchStatus().active) break;
+    }
+    CHECK(!player.resolutionSwitchStatus().active);
+
+    // Late 1080p arrives after abort -> safety net promotes desired "1080HQ" silently!
+    CHECK(sig.sendH264Frame(true));
+    for (int i = 0; i < 200; ++i) {
+        player.videoSize(w, h);
+        if (w == 1920 && h == 1080) break;
+        platform::sleepMs(10);
+    }
+    CHECK(w == 1920 && h == 1080);
+    player.tick();
+    CHECK(player.reconnects() == recBeforeFallback + 2);
+    for (int i = 0; i < 50; ++i) {
+        const auto res = sig.snapshotResolutions();
+        if (!res.empty() && res.back() == "1080HQ") break;
+        platform::sleepMs(10);
+    }
+    {
+        const auto res = sig.snapshotResolutions();
+        CHECK(!res.empty() && res.back() == "1080HQ");
+    }
+
+    const uint64_t decodedFinal = player.stats().decodedFrames;
+    CHECK(sig.sendH264Frame(true));
+    for (int i = 0; i < 200 && player.stats().decodedFrames == decodedFinal; ++i) {
+        platform::sleepMs(10);
+    }
+    player.tick();
+    CHECK(player.resolutionSwitchStatus().completed);
+
+    // 4c. Manual reload after being pinned in plain "1080" while desired is "1080HQ"
+    //     restores "1080HQ" immediately.
+    player.requestReconnect();
+    player.tick();
+    CHECK(player.reconnects() == recBeforeFallback + 3);
+    for (int i = 0; i < 50; ++i) {
+        const auto res = sig.snapshotResolutions();
+        if (!res.empty() && res.back() == "1080HQ") break;
+        platform::sleepMs(10);
+    }
+    {
+        const auto res = sig.snapshotResolutions();
+        CHECK(!res.empty() && res.back() == "1080HQ");
+    }
+
+    // 5. Bug R1-1 regression: mid-reconnect resolution/bitrate override preserves plainTierPinned
+    //    and forwards the new tier ("720") and bitrate (12 Mbps) onto the new session instead of
+    //    letting stale pre-reconnect opts ("1080HQ", 30 Mbps) clobber plainTierPinned to false.
+    {
+        const size_t resBefore1080 = sig.snapshotResolutions().size();
+        player.requestResolution("1080");
+        player.setMaxBitrate(0);
+        CHECK(player.stats().rembKbps == 20000);
+        for (int i = 0; i < 50 && sig.snapshotResolutions().size() == resBefore1080; ++i) {
+            platform::sleepMs(10);
+        }
+
+        player.requestResolution("1080HQ");
+        player.setMaxBitrate(0);
+        CHECK(player.stats().rembKbps == 30000);
+        {
+            const auto stHq = player.resolutionSwitchStatus();
+            CHECK(stHq.active && stHq.reloading && stHq.targetAlias == "1080HQ");
+        }
+
+        const uint32_t recBeforeMid = player.reconnects();
+        const size_t resBeforeMid = sig.snapshotResolutions().size();
+        sig.onNextSdpOffer = [&]() {
+            player.requestResolution("720");
+            player.setMaxBitrate(12);
+        };
+        player.tick();
+        CHECK(player.reconnects() == recBeforeMid + 1);
+        CHECK(player.stats().rembKbps == 12000);
+        for (int i = 0; i < 100; ++i) {
+            const auto res = sig.snapshotResolutions();
+            if (res.size() >= resBeforeMid + 2 && res.back() == "720") break;
+            platform::sleepMs(10);
+        }
+        {
+            const auto res = sig.snapshotResolutions();
+            CHECK(res.size() >= resBeforeMid + 2);
+            if (!res.empty()) CHECK(res.back() == "720");
+        }
+        {
+            const auto stMid = player.resolutionSwitchStatus();
+            CHECK(stMid.targetAlias == "720");
+        }
+        // pictureSize is still 1920x1080: requesting "1080HQ" must still trigger silent HqReconnect
+        // (proving plainTierPinned remained true for "720" instead of being overwritten by stale "1080HQ").
+        player.requestResolution("1080HQ");
+        {
+            const auto stReHq = player.resolutionSwitchStatus();
+            CHECK(stReHq.active && stReHq.reloading && stReHq.targetAlias == "1080HQ");
+        }
+        player.tick();
+        CHECK(player.reconnects() == recBeforeMid + 2);
+    }
+
+    // 6. Bug R1-2 underlying StreamPlayer contract: explicit bitrate (20 Mbps) survives
+    //    subsequent resolution switches & reconnects instead of snapping back to Auto defaults.
+    //    (StreamScreen::applyPendingResolution_() reads g_settings.maxBitrateMbps at apply-time
+    //    after the 600 ms debounce; StreamScreen itself depends on app_state globals and is not
+    //    linked into xcloud-tests.)
+    {
+        player.setSdpVideoBitrateKbps(0);
+        player.setMaxBitrate(20);
+        CHECK(player.stats().rembKbps == 20000);
+
+        player.requestResolution("720");
+        CHECK(player.stats().rembKbps == 20000);
+
+        player.requestResolution("1080");
+        CHECK(player.stats().rembKbps == 20000);
+
+        player.requestResolution("1080HQ");
+        CHECK(player.stats().rembKbps == 20000);
+        player.tick();
+        CHECK(player.stats().rembKbps == 20000);
+
+        player.requestResolution("1440");
+        CHECK(player.stats().rembKbps == 20000);
+
+        // Restoring Auto (0) derives full alias bitrate again.
+        player.setMaxBitrate(0);
+        CHECK(player.stats().rembKbps == 40000);
+    }
+
+    player.stop();
+    sig.closePeers();
+}
+
+static void testR2Issue937GfnRepairAndReceiverHardening() {
+    using namespace xc::stream;
+    using xc::media::VideoCodec;
+
+    auto makeRtp = [](uint8_t pt, uint16_t seq, uint32_t ts, uint32_t ssrc, bool marker,
+                      const std::vector<uint8_t>& payload) {
+        std::vector<uint8_t> b = {
+            0x80,
+            static_cast<uint8_t>((marker ? 0x80u : 0u) | (pt & 0x7Fu)),
+            static_cast<uint8_t>(seq >> 8),
+            static_cast<uint8_t>(seq & 0xFFu),
+            static_cast<uint8_t>(ts >> 24),
+            static_cast<uint8_t>(ts >> 16),
+            static_cast<uint8_t>(ts >> 8),
+            static_cast<uint8_t>(ts & 0xFFu),
+            static_cast<uint8_t>(ssrc >> 24),
+            static_cast<uint8_t>(ssrc >> 16),
+            static_cast<uint8_t>(ssrc >> 8),
+            static_cast<uint8_t>(ssrc & 0xFFu),
+        };
+        b.insert(b.end(), payload.begin(), payload.end());
+        return rtc::make_message(reinterpret_cast<const std::byte*>(b.data()),
+                                 reinterpret_cast<const std::byte*>(b.data()) + b.size());
+    };
+
+    // 1. parseAnswerRtxAndFlexFec(): codec scoping (H264 vs HEVC), ignoring RED/ULPFEC/unselected RTX,
+    //    multi-PT collection, and GFN server-offer mode without a=ssrc-group:FID.
+    {
+        const std::string multiCodecWithFids =
+            "v=0\r\n"
+            "m=video 9 UDP/TLS/RTP/SAVPF 96 97 98 99 100 101 102 103 104 105 106 107 49\r\n"
+            "a=rtpmap:96 H264/90000\r\n"
+            "a=rtpmap:97 H264/90000\r\n"
+            "a=rtpmap:98 rtx/90000\r\n"
+            "a=fmtp:98 apt=96\r\n"
+            "a=rtpmap:99 rtx/90000\r\n"
+            "a=fmtp:99 apt=97\r\n"
+            "a=rtpmap:100 H265/90000\r\n"
+            "a=rtpmap:101 rtx/90000\r\n"
+            "a=fmtp:101 apt=100\r\n"
+            "a=rtpmap:102 HEVC/90000\r\n"
+            "a=rtpmap:103 rtx/90000\r\n"
+            "a=fmtp:103 apt=102\r\n"
+            "a=rtpmap:104 AV1/90000\r\n"
+            "a=rtpmap:105 rtx/90000\r\n"
+            "a=fmtp:105 apt=104\r\n"
+            "a=rtpmap:106 red/90000\r\n"
+            "a=rtpmap:107 ulpfec/90000\r\n"
+            "a=rtpmap:49 flexfec-03/90000\r\n"
+            "a=ssrc:1111 cname:h264-primary\r\n"
+            "a=ssrc:2222 cname:h264-rtx\r\n"
+            "a=ssrc:3333 cname:hevc-primary\r\n"
+            "a=ssrc:4444 cname:hevc-rtx\r\n"
+            "a=ssrc:5555 cname:av1-primary\r\n"
+            "a=ssrc:6666 cname:av1-rtx\r\n"
+            "a=ssrc-group:FID 5555 6666\r\n"
+            "a=ssrc-group:FID 3333 4444\r\n"
+            "a=ssrc-group:FID 1111 2222\r\n";
+
+        const auto h264Neg = parseAnswerRtxAndFlexFec(multiCodecWithFids, VideoCodec::H264, true);
+        CHECK(h264Neg.rtxAccepted);
+        CHECK(h264Neg.mediaPt == 96);
+        CHECK((h264Neg.mediaPts == std::vector<uint8_t>{96, 97}));
+        CHECK((h264Neg.rtxPtToApt == std::vector<std::pair<uint8_t, uint8_t>>{{98, 96}, {99, 97}}));
+        CHECK(h264Neg.mediaSsrc == 1111 && h264Neg.rtxSsrc == 2222);
+
+        const auto hevcNeg = parseAnswerRtxAndFlexFec(multiCodecWithFids, VideoCodec::Hevc, true);
+        CHECK(hevcNeg.rtxAccepted);
+        CHECK(hevcNeg.mediaPt == 100);
+        CHECK((hevcNeg.mediaPts == std::vector<uint8_t>{100, 102}));
+        CHECK((hevcNeg.rtxPtToApt == std::vector<std::pair<uint8_t, uint8_t>>{{101, 100}, {103, 102}}));
+        CHECK(hevcNeg.mediaSsrc == 3333 && hevcNeg.rtxSsrc == 4444);
+
+        // GFN server-offer without a=ssrc-group:FID
+        const std::string gfnNoFidOffer =
+            "v=0\r\n"
+            "m=video 9 UDP/TLS/RTP/SAVPF 96 97 98 100 101 104 105 106 107\r\n"
+            "a=rtpmap:96 H264/90000\r\n"
+            "a=rtpmap:97 H264/90000\r\n"
+            "a=rtpmap:98 rtx/90000\r\n"
+            "a=fmtp:98 apt=96\r\n"
+            "a=rtpmap:100 H265/90000\r\n"
+            "a=rtpmap:101 rtx/90000\r\n"
+            "a=fmtp:101 apt=100\r\n"
+            "a=rtpmap:104 AV1/90000\r\n"
+            "a=rtpmap:105 rtx/90000\r\n"
+            "a=fmtp:105 apt=104\r\n"
+            "a=rtpmap:106 red/90000\r\n"
+            "a=rtpmap:107 ulpfec/90000\r\n";
+
+        CHECK(!parseAnswerRtxAndFlexFec(gfnNoFidOffer, VideoCodec::H264, true).rtxAccepted);
+        const auto gfnH264 = parseAnswerRtxAndFlexFec(gfnNoFidOffer, VideoCodec::H264, false);
+        CHECK(gfnH264.rtxAccepted && gfnH264.mediaSsrc == 0 && gfnH264.rtxSsrc == 0);
+        CHECK((gfnH264.mediaPts == std::vector<uint8_t>{96, 97}));
+        CHECK((gfnH264.rtxPtToApt == std::vector<std::pair<uint8_t, uint8_t>>{{98, 96}}));
+
+        const auto gfnHevc = parseAnswerRtxAndFlexFec(gfnNoFidOffer, VideoCodec::Hevc, false);
+        CHECK(gfnHevc.rtxAccepted && gfnHevc.mediaSsrc == 0 && gfnHevc.rtxSsrc == 0);
+        CHECK((gfnHevc.mediaPts == std::vector<uint8_t>{100}));
+        CHECK((gfnHevc.rtxPtToApt == std::vector<std::pair<uint8_t, uint8_t>>{{101, 100}}));
+    }
+
+    // 2. RtcpReporter::setPrimaryFilter(ssrc, mediaPts) accepts all negotiated primary PTs
+    //    while rejecting RTX / FEC / unknown PTs and foreign SSRCs.
+    {
+        RtcpReporter rep(90000, 20000000u);
+        rep.setPrimaryFilter(1111u, std::vector<uint8_t>{102, 104, 106});
+        rtc::message_vector mv{
+            makeRtp(102, 10, 1000, 1111u, true, {0x65, 0x01}),
+            makeRtp(104, 11, 2500, 1111u, true, {0x41, 0x02}),
+            makeRtp(106, 12, 4000, 1111u, true, {0x41, 0x03}),
+            makeRtp(103, 26000, 4000, 1111u, true, {0x00, 0x0A, 0x41}),  // RTX PT on same SSRC
+            makeRtp(49, 27000, 4000, 1111u, true, {0x00, 0x00}),          // FlexFEC PT
+            makeRtp(99, 28000, 4000, 1111u, true, {0x41, 0x04}),          // unknown PT
+            makeRtp(102, 29000, 4000, 9999u, true, {0x41, 0x05}),         // wrong SSRC
+        };
+        std::vector<std::vector<uint8_t>> rtcpSent;
+        auto sendCb = [&](rtc::message_ptr m) {
+            const auto* p = reinterpret_cast<const uint8_t*>(m->data());
+            rtcpSent.emplace_back(p, p + m->size());
+            return true;
+        };
+        rep.incoming(mv, sendCb);
+        platform::sleepMs(520);
+        rtc::message_vector mv2{makeRtp(106, 13, 5500, 1111u, true, {0x41, 0x06})};
+        rep.incoming(mv2, sendCb);
+        CHECK(!rtcpSent.empty());
+        if (!rtcpSent.empty() && rtcpSent.back().size() >= 20) {
+            const auto& rr = rtcpSent.back();
+            const uint32_t rrMediaSsrc =
+                (uint32_t(rr[8]) << 24) | (uint32_t(rr[9]) << 16) | (uint32_t(rr[10]) << 8) | rr[11];
+            const uint32_t cumLost = (uint32_t(rr[13]) << 16) | (uint32_t(rr[14]) << 8) | rr[15];
+            const uint32_t extMax =
+                (uint32_t(rr[16]) << 24) | (uint32_t(rr[17]) << 16) | (uint32_t(rr[18]) << 8) | rr[19];
+            CHECK(rrMediaSsrc == 1111u);
+            CHECK(cumLost == 0u);
+            CHECK(extMax == 13u);
+        }
+    }
+
+    // 3. H264Receiver multi-PT acceptance (102, 104, 106) + issue #937 foreign RTX SSRC / +26k seq injection.
+    {
+        VideoReceiveStats stats;
+        int kf = 0;
+        H264Receiver rx([&] { ++kf; }, stats, 90);
+        rx.setPrimaryFilter({102, 104, 106}, 0);
+
+        rtc::message_vector mv{
+            makeRtp(102, 100, 1000, 1111u, true, {0x67, 0x42, 0x00, 0x1f}),
+            makeRtp(102, 101, 2500, 1111u, true, {0x65, 0x88, 0x84}),
+            makeRtp(104, 102, 4000, 1111u, true, {0x41, 0x9a, 0x01}),
+            makeRtp(106, 103, 5500, 1111u, true, {0x41, 0x9a, 0x02}),
+        };
+        rx.incoming(mv, [](rtc::message_ptr) { return true; });
+        CHECK(mv.size() == 4);
+        CHECK(stats.lost == 0);
+
+        // Exact issue_937.log failure signature: foreign RTX SSRC (2222) and non-media PT (97/103/107)
+        // at +26,000 seq must be completely rejected with stats.lost == 0 and zero freeze.
+        rtc::message_vector poison{
+            makeRtp(103, 26103, 5500, 2222u, true, {0x00, 0x67, 0x41, 0x01}),
+            makeRtp(97, 26104, 5500, 2222u, true, {0x41, 0x02}),
+            makeRtp(107, 26105, 5500, 2222u, true, {0x41, 0x03}),
+            // Even 2 packets on a foreign SSRC with primary PT (below 3-packet lock-switch threshold) are ignored.
+            makeRtp(102, 26106, 5500, 2222u, true, {0x41, 0x04}),
+            makeRtp(102, 26107, 5500, 2222u, true, {0x41, 0x05}),
+            // Normal primary stream resumes uninterrupted on SSRC 1111.
+            makeRtp(104, 104, 7000, 1111u, true, {0x41, 0x9a, 0x03}),
+            makeRtp(106, 105, 8500, 1111u, true, {0x41, 0x9a, 0x04}),
+        };
+        rx.incoming(poison, [](rtc::message_ptr) { return true; });
+        CHECK(poison.size() == 2);
+        CHECK(stats.lost == 0);
+        CHECK(stats.framesDropped == 0);
+        CHECK(kf == 0);
+    }
+
+    // 4. H264Receiver 2-packet forward jump (> 512) stashes candidate #1 (SPS/PPS) and recovers on packet #2.
+    {
+        VideoReceiveStats stats;
+        int kf = 0;
+        H264Receiver rx([&] { ++kf; }, stats, 90);
+        rx.setPrimaryFilter({96}, 1111u);
+
+        rtc::message_vector init{
+            makeRtp(96, 100, 1000, 1111u, false, {0x67, 0x42, 0xc0, 0x1f}),
+            makeRtp(96, 101, 1000, 1111u, true, {0x65, 0x88, 0x84}),
+            makeRtp(96, 102, 2500, 1111u, true, {0x41, 0x9a, 0x01}),
+        };
+        rx.incoming(init, [](rtc::message_ptr) { return true; });
+        CHECK(init.size() == 2);
+
+        // Single stray jump packet (> +512) does NOT poison highest_ or drop normal seq 103.
+        rtc::message_vector stray{
+            makeRtp(96, 26100, 3000, 1111u, true, {0x41, 0x9a}),
+            makeRtp(96, 103, 4000, 1111u, true, {0x41, 0x9a, 0x02}),
+        };
+        rx.incoming(stray, [](rtc::message_ptr) { return true; });
+        CHECK(stray.size() == 1);
+        CHECK(stats.lost == 0);
+
+        // Real 2-packet forward discontinuity (> 512): packet #1 carries SPS (0x67, marker=false),
+        // packet #2 carries IDR (0x65, marker=true). Candidate #1 must be stashed & assembled with #2.
+        rtc::message_vector jump2{
+            makeRtp(96, 10000, 90000, 1111u, false, {0x67, 0x42, 0xc0, 0x1f}),
+            makeRtp(96, 10001, 90000, 1111u, true, {0x65, 0x88, 0x84}),
+        };
+        rx.incoming(jump2, [](rtc::message_ptr) { return true; });
+        CHECK(jump2.size() == 1);
+        if (jump2.size() == 1) {
+            const auto* out = reinterpret_cast<const uint8_t*>(jump2[0]->data());
+            const size_t outLen = jump2[0]->size();
+            bool hasSps = false, hasIdr = false;
+            for (size_t i = 0; i + 4 < outLen; ++i) {
+                if (out[i] == 0 && out[i + 1] == 0 && out[i + 2] == 0 && out[i + 3] == 1) {
+                    const uint8_t nt = out[i + 4] & 0x1Fu;
+                    if (nt == 7) hasSps = true;
+                    if (nt == 5) hasIdr = true;
+                }
+            }
+            CHECK(hasSps && hasIdr);
+        }
+        CHECK(kf >= 1);
+    }
+
+    // 5. H264Receiver overflow reset clears highest_ = -1 so a new keyframe recovers immediately.
+    {
+        VideoReceiveStats stats;
+        int kf = 0;
+        H264Receiver rx([&] { ++kf; }, stats, 90);
+        rx.setPrimaryFilter({96}, 1111u);
+
+        // Prime at seq 1, then overflow (> kMaxBuffered = 1800 packets without completing a frame).
+        rtc::message_vector stall;
+        stall.push_back(makeRtp(96, 1, 1000, 1111u, false, {0x67, 0x42, 0xc0, 0x1f}));
+        for (uint16_t s = 2; s <= 1850; ++s) {
+            stall.push_back(makeRtp(96, s, 2000, 1111u, false, {0x41, 0x01}));
+        }
+        rx.incoming(stall, [](rtc::message_ptr) { return true; });
+        CHECK(stall.empty());
+
+        // Now send a fresh keyframe at seq 10 (far below the pre-overflow seq 1850).
+        // Because overflow reset highest_ = -1, this recovers immediately on the first keyframe.
+        rtc::message_vector recover{
+            makeRtp(96, 10, 5000, 1111u, false, {0x67, 0x42, 0xc0, 0x1f}),
+            makeRtp(96, 11, 5000, 1111u, true, {0x65, 0x88, 0x84}),
+        };
+        rx.incoming(recover, [](rtc::message_ptr) { return true; });
+        CHECK(recover.size() == 1);
+    }
+
+    // 6. VideoRepair fromRepair = true bypass in H264Receiver (GFN RTX without FID SSRC).
+    {
+        const std::string gfnOfferNoFid =
+            "v=0\r\n"
+            "m=video 9 UDP/TLS/RTP/SAVPF 96 98\r\n"
+            "a=rtpmap:96 H264/90000\r\n"
+            "a=rtpmap:98 rtx/90000\r\n"
+            "a=fmtp:98 apt=96\r\n";
+        const auto neg = parseAnswerRtxAndFlexFec(gfnOfferNoFid, VideoCodec::H264, false);
+        CHECK(neg.rtxAccepted && neg.rtxSsrc == 0 && neg.mediaSsrc == 0);
+
+        VideoReceiveStats stats;
+        H264Receiver rx([] {}, stats, 90);
+        rx.configureRepair(neg);
+        rx.setPrimaryFilter(neg.mediaPts, neg.mediaSsrc);
+
+        // Frame 1 (seq 1..2: SPS + IDR), Frame 2 split across seq 3 (arrives) and seq 4 (retransmitted via RTX from SSRC 8888).
+        rtc::message_vector mv1{
+            makeRtp(96, 1, 1000, 1111u, false, {0x67, 0x42, 0xc0, 0x1f}),
+            makeRtp(96, 2, 1000, 1111u, true, {0x65, 0x88, 0x84}),
+            makeRtp(96, 3, 2500, 1111u, false, {0x41, 0x9a, 0x01}),
+        };
+        rx.incoming(mv1, [](rtc::message_ptr) { return true; });
+        CHECK(mv1.size() == 1);
+
+        // RTX packet carrying OSN=4 (bytes 0..1 of payload = 0x00, 0x04) on separate SSRC 8888.
+        rtc::message_vector mv2{
+            makeRtp(98, 500, 2500, 8888u, true, {0x00, 0x04, 0x41, 0x9a, 0x02}),
+            makeRtp(96, 5, 4000, 1111u, true, {0x41, 0x9a, 0x03}),
+        };
+        rx.incoming(mv2, [](rtc::message_ptr) { return true; });
+        CHECK(stats.rtxRecovered == 1);
+        CHECK(mv2.size() == 2);
+        CHECK(stats.framesDropped == 0);
+    }
+}
+
 void runStreamTests() {
     testInputPacket();
     testTeredo();
@@ -3355,4 +4491,7 @@ void runStreamTests() {
     testServerOfferWebRtcAndIStreamSignaling();
     testXCloud4StreamQualityAndRepair();
     testHevcReceiverAndGfnBitstreamFormat();
+    testResolutionTwoStageUpshiftAndRembRecovery();
+    testR1ResolutionUpshiftStateAndBitrate();
+    testR2Issue937GfnRepairAndReceiverHardening();
 }

@@ -53,6 +53,7 @@
 #include "ui/accent_color.h"
 #include "ui/app_ui.h"
 #include "ui/app_ui_internal.h"
+#include "ui/stream_keyboard.h"
 #include "ui/cloud_time.h"
 #include "ui/display_layout.h"
 #include "ui/image_cache.h"
@@ -60,6 +61,7 @@
 #include "ui/pad_glyphs.h"
 #include "ui/stream_menu.h"
 #include "ui/strings.h"
+#include "ui/toast_view.h"
 #include "ui/touch_pad_overlay.h"
 #include "util/fs.h"
 #include "util/json.h"
@@ -333,11 +335,9 @@ static void testStreamMenu() {
     press([](xc::ui::NavInput& n) { n.right = true; });  // -> auto
     CHECK(menu.deband() == 3);
     press([](xc::ui::NavInput& n) { n.down = true; });
-    press([](xc::ui::NavInput& n) { n.left = true; });  // 1080p (0) -> 1080p-8m (3)
-    CHECK(menu.resolution() == 3);
-    press([](xc::ui::NavInput& n) { n.left = true; });  // -> 720p (1)
+    CHECK(press([](xc::ui::NavInput& n) { n.left = true; }) == MenuAction::Resolution);  // 1080p (0) -> 720p (1)
     CHECK(menu.resolution() == 1);
-    press([](xc::ui::NavInput& n) { n.left = true; });  // wraps to Best (2)
+    CHECK(press([](xc::ui::NavInput& n) { n.left = true; }) == MenuAction::Resolution);  // wraps to Best (2)
     CHECK(menu.resolution() == 2);
     CHECK(press([](xc::ui::NavInput& n) { n.accept = true; }) == MenuAction::Resolution);
     press([](xc::ui::NavInput& n) { n.down = true; }); // VideoDecoderItem
@@ -346,8 +346,13 @@ static void testStreamMenu() {
     press([](xc::ui::NavInput& n) { n.down = true; }); // FpsLimiterItem
     CHECK(press([](xc::ui::NavInput& n) { n.right = true; }) == MenuAction::FpsLimiter);
     CHECK(menu.fpsLimit() == 30);
-    press([](xc::ui::NavInput& n) { n.down = true; }); // BitrateLimiterItem
+    press([](xc::ui::NavInput& n) { n.down = true; }); // BitrateLimiterItem (starts at Auto -> wraps right to 5 Mbps, left back to Auto, left to 75 Mbps)
     CHECK(press([](xc::ui::NavInput& n) { n.right = true; }) == MenuAction::BitrateLimiter);
+    CHECK(menu.maxBitrateMbps() == 5);
+    CHECK(press([](xc::ui::NavInput& n) { n.left = true; }) == MenuAction::BitrateLimiter);
+    CHECK(menu.maxBitrateMbps() == 0);
+    CHECK(press([](xc::ui::NavInput& n) { n.left = true; }) == MenuAction::BitrateLimiter);
+    CHECK(menu.maxBitrateMbps() == 75);
     press([](xc::ui::NavInput& n) { n.down = true; }); // VrrItem
     CHECK(press([](xc::ui::NavInput& n) { n.right = true; }) == MenuAction::VrrToggle);
     CHECK(menu.highRefresh());
@@ -395,16 +400,14 @@ static void testStreamMenu() {
     CHECK(!menu.isOpen());
     menu.open(1, true);
     CHECK(press([](xc::ui::NavInput& n) { n.back = true; }) == MenuAction::Close);
-    // Best (Auto) offered as resolution 2; cycling is 720p (1) -> 1080p-8m (3) -> 1080p (0) -> 1080p-hq (4) -> Best (2).
+    // Best (Auto) offered as resolution 2; cycling is 720p (1) -> 1080p (0) -> 1080p-hq (4) -> Best (2).
     menu.open(2, false, 0, 1, 0, false, false);
     CHECK(menu.resolution() == 2);
     for (int i = 0; i < 5; ++i) press([](xc::ui::NavInput& n) { n.down = true; });  // to the resolution (Xbox -> Stats -> Upscaler -> Sharpness -> Deband -> Resolution)
     press([](xc::ui::NavInput& n) { n.right = true; });
     CHECK(menu.resolution() == 1);  // Best (2) -> wraps to 720p (1)
     press([](xc::ui::NavInput& n) { n.right = true; });
-    CHECK(menu.resolution() == 3);  // 720p -> 1080p-8m
-    press([](xc::ui::NavInput& n) { n.right = true; });
-    CHECK(menu.resolution() == 0);  // 1080p-8m -> 1080p
+    CHECK(menu.resolution() == 0);  // 720p -> 1080p
     press([](xc::ui::NavInput& n) { n.right = true; });
     CHECK(menu.resolution() == 4);  // 1080p -> 1080p-hq
     press([](xc::ui::NavInput& n) { n.right = true; });
@@ -975,26 +978,27 @@ static void testM3PlatformAndBitrateUi() {
         CHECK(htmlRes.body.find("id=\"subRemapGyro\"") != std::string::npos);
         CHECK(htmlRes.body.find("onclick=\"saveControllerSettings()\"") != std::string::npos);
         CHECK(htmlRes.body.find("sendStreamParam('") == std::string::npos);
-        CHECK(htmlRes.body.find("' Mbps*'") != std::string::npos);
+        CHECK(htmlRes.body.find("max=\"76\" step=\"1\"") != std::string::npos);
         CHECK(htmlRes.body.find("Automático:") != std::string::npos);
-        CHECK(htmlRes.body.find("Sem Limite:") != std::string::npos);
+        CHECK(htmlRes.body.find("5–75 Mbps:") != std::string::npos);
     }
 
-    // 3. Bitrate labels & description distinguish Auto vs Unlimited and mark > 15 Mbps (experimental)
+    // 3. Bitrate labels & description cover 5..75 Mbps (1 Mbps steps) + Auto (no Unlimited)
     {
         ui::setLanguage(ui::Language::PortugueseBR);
         CHECK(ui::StreamMenu::formatBitrateLabel(0) == "Automático");
-        CHECK(ui::StreamMenu::formatBitrateLabel(-1) == "Sem Limite");
-        CHECK(ui::StreamMenu::formatBitrateLabel(15) == "15 Mbps");
-        CHECK(ui::StreamMenu::formatBitrateLabel(20) == "20 Mbps (experimental)");
-        CHECK(ui::StreamMenu::formatBitrateLabel(50) == "50 Mbps (experimental)");
+        CHECK(ui::StreamMenu::formatBitrateLabel(-1) == "Automático");
+        CHECK(ui::StreamMenu::formatBitrateLabel(5) == "5 Mbps");
+        CHECK(ui::StreamMenu::formatBitrateLabel(22) == "22 Mbps");
+        CHECK(ui::StreamMenu::formatBitrateLabel(75) == "75 Mbps");
         std::string descPt = ui::tr(ui::Str::SettingDescBitrateCap);
         CHECK(descPt.find("Automático") != std::string::npos);
-        CHECK(descPt.find("Sem Limite") != std::string::npos);
+        CHECK(descPt.find("75 Mbps") != std::string::npos);
         ui::setLanguage(ui::Language::English);
         CHECK(ui::StreamMenu::formatBitrateLabel(0) == "Automatic");
-        CHECK(ui::StreamMenu::formatBitrateLabel(-1) == "Unlimited");
-        CHECK(ui::StreamMenu::formatBitrateLabel(25) == "25 Mbps (experimental)");
+        CHECK(ui::StreamMenu::formatBitrateLabel(-1) == "Automatic");
+        CHECK(ui::StreamMenu::formatBitrateLabel(25) == "25 Mbps");
+        CHECK(ui::StreamMenu::formatBitrateLabel(75) == "75 Mbps");
     }
 }
 
@@ -3052,6 +3056,86 @@ static void testVirtualMouseMenu() {
     menu.setGfnStream(false);
     menu.setMouseKeyboard(true);
     CHECK(menu.itemShown(StreamMenu::VirtualMouseItem));
+    CHECK(menu.itemShown(StreamMenu::VirtualKeyboardItem));
+
+    // Selecting VirtualKeyboardItem (right after VirtualMouseItem on GFN) returns VirtualKeyboard
+    menu.setGfnStream(true);
+    menu.open(0, false);
+    xc::ui::NavInput down;
+    down.down = true;
+    CHECK(menu.handle(down) == MenuAction::None);
+    CHECK(menu.handle(accept) == MenuAction::VirtualKeyboard);
+}
+
+static void testStreamKeyboardOsk() {
+    using xc::ui::StreamKeyboard;
+    xc::ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    StreamKeyboard kb(fonts);
+    CHECK(!kb.isOpen());
+
+    kb.open();
+    CHECK(kb.isOpen());
+    CHECK(kb.cursorRow() == 1 && kb.cursorCol() == 1);  // 'q'
+
+    // Press focused key 'q', verify 32 ms hold + 32 ms gap pacing
+    bool closed = false;
+    xc::ui::NavInput accept;
+    accept.accept = true;
+    CHECK(kb.handle(accept, closed) && !closed);
+    CHECK(kb.hasPending());
+
+    std::vector<xc::input::KeyEvent> evs;
+    kb.pump(1000, evs);
+    CHECK(evs.size() == 1 && evs[0].vk == 'Q' && evs[0].pressed);
+    evs.clear();
+    kb.pump(1020, evs);  // still within 32 ms hold
+    CHECK(evs.empty());
+    kb.pump(1032, evs);  // hold expired -> KeyUp
+    CHECK(evs.size() == 1 && evs[0].vk == 'Q' && !evs[0].pressed);
+
+    // Enqueue UTF-8 text with uppercase, '@', and trailing Enter
+    kb.enqueueText("U@", true);
+    evs.clear();
+    kb.pump(1050, evs);  // still within 32 ms gap
+    CHECK(evs.empty());
+    kb.pump(1064, evs);  // gap expired -> Shift down + 'U' down
+    CHECK(evs.size() == 2 && evs[0].vk == 0x10 && evs[0].pressed && evs[1].vk == 'U' && evs[1].pressed);
+    evs.clear();
+    kb.pump(1096, evs);  // 'U' up + Shift up
+    CHECK(evs.size() == 2 && evs[0].vk == 'U' && !evs[0].pressed && evs[1].vk == 0x10 && !evs[1].pressed);
+    evs.clear();
+    kb.pump(1128, evs);  // Shift down + '2' down ('@')
+    CHECK(evs.size() == 2 && evs[0].vk == 0x10 && evs[0].pressed && evs[1].vk == '2' && evs[1].pressed);
+
+    // releaseHeld() releases held key+modifier cleanly and empties queue
+    evs.clear();
+    kb.releaseHeld(evs);
+    CHECK(evs.size() == 2 && evs[0].vk == '2' && !evs[0].pressed && evs[1].vk == 0x10 && !evs[1].pressed);
+    CHECK(!kb.hasPending());
+
+    // Render smoke check
+    xc::ui::Canvas c = kb.render();
+    CHECK(c.width() == StreamKeyboard::kW && c.height() == StreamKeyboard::kH);
+
+    // CapsLock resets cleanly on close()/open() so prior sessions never leak Caps state
+    xc::ui::NavInput navMove;
+    navMove.down = true;
+    CHECK(kb.handle(navMove, closed));
+    navMove = {}; navMove.left = true;
+    CHECK(kb.handle(navMove, closed));  // row 2, col 0 = Caps
+    CHECK(kb.handle(accept, closed));
+    CHECK(kb.capsActive());
+    kb.close();
+    CHECK(!kb.capsActive());
+    kb.open();
+    CHECK(!kb.capsActive());
+
+    // Touch tap outside bounds returns false; Back closes keyboard
+    CHECK(!kb.onTouchTap(10.0f, 10.0f, closed));
+    xc::ui::NavInput back;
+    back.back = true;
+    CHECK(kb.handle(back, closed) && closed && !kb.isOpen());
 }
 
 static void testMasterConnectButtonClick() {
@@ -3193,6 +3277,101 @@ static void testHomeRowVerticalNavigation() {
     CHECK(app.focusDescription() == "Game Pass row 1 card 7");
 }
 
+static void testStreamMenuResolutionAutoApply() {
+    using xc::ui::MenuAction;
+    using xc::ui::StreamMenu;
+    xc::ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    StreamMenu menu(fonts);
+
+    // Open menu at 1080p (resolution=0), navigate to Quality tab -> Resolution row.
+    // StreamMenu::open(resolution, showStats, sharpness, deband, upscaler, ...)
+    menu.open(0, false, 0, 0, 0, false, true);
+    CHECK(menu.isOpen());
+    CHECK(menu.resolution() == 0);
+
+    // Navigate down in General tab to Resolution:
+    // XboxButton -> Stats -> Upscaler -> Sharpness -> Deband -> Resolution (5 downs with default UiCaps).
+    xc::ui::NavInput down{};
+    down.down = true;
+    for (int i = 0; i < 5; ++i) CHECK(menu.handle(down) == MenuAction::None);
+
+    // Left from 1080p (0) moves directly to 720p (1) and auto-applies immediately (no Accept required).
+    xc::ui::NavInput left{};
+    left.left = true;
+    CHECK(menu.handle(left) == MenuAction::Resolution);
+    CHECK(menu.resolution() == 1);
+
+    // Right steps back through 1080p (0) -> 1080p HQ (4) -> Best/1440p (2).
+    xc::ui::NavInput right{};
+    right.right = true;
+    CHECK(menu.handle(right) == MenuAction::Resolution && menu.resolution() == 0);
+    CHECK(menu.handle(right) == MenuAction::Resolution && menu.resolution() == 4);
+    CHECK(menu.handle(right) == MenuAction::Resolution && menu.resolution() == 2);
+
+    // Bitrate row in StreamMenu: verify 5..75 (1 Mbps step) + Auto at end, no Unlimited.
+    CHECK(StreamMenu::formatBitrateLabel(0) == "Automatic");
+    CHECK(StreamMenu::formatBitrateLabel(-1) == "Automatic");
+    CHECK(StreamMenu::formatBitrateLabel(5) == "5 Mbps");
+    CHECK(StreamMenu::formatBitrateLabel(37) == "37 Mbps");
+    CHECK(StreamMenu::formatBitrateLabel(75) == "75 Mbps");
+}
+
+static void testResolutionProgressBarAndMenuWidget() {
+    using namespace xc::ui;
+    Fonts fonts;
+    fonts.load("assets/fonts");
+    setLanguage(Language::PortugueseBR);
+
+    const std::string title = trf(Str::ResSwitchingTitle, "1080p HQ");
+    const std::string subWait = tr(Str::ResSwitchWaitingServer);
+    const std::string subHq = tr(Str::ResSwitchReconnectingHq);
+    const std::string doneTitle = trf(Str::ResSwitchDoneTitle, "1080p HQ");
+    const std::string doneSub = tr(Str::ResSwitchDoneSub);
+
+    Canvas p0 = renderProgressPanel(fonts, title, subWait, 0.0f, false);
+    Canvas p55 = renderProgressPanel(fonts, title, subHq, 0.55f, false);
+    Canvas p100 = renderProgressPanel(fonts, doneTitle, doneSub, 1.0f, true);
+    CHECK(p0.width() >= 480 && p0.height() >= 80);
+    CHECK(p55.width() >= 480 && p55.height() >= 80);
+    CHECK(p100.width() >= 480 && p100.height() >= 80);
+
+    // Ensure progress fill actually draws green pixels at 55% and 100%.
+    auto countGreen = [](const Canvas& c) {
+        int n = 0;
+        const uint32_t* px = c.data();
+        const size_t total = static_cast<size_t>(c.width()) * c.height();
+        for (size_t i = 0; i < total; ++i) {
+            const uint8_t r = px[i] & 0xFFu;
+            const uint8_t g = (px[i] >> 8) & 0xFFu;
+            const uint8_t b = (px[i] >> 16) & 0xFFu;
+            if (g >= 180 && r < 150 && b < 180) ++n;
+        }
+        return n;
+    };
+    const int g0 = countGreen(p0);
+    const int g55 = countGreen(p55);
+    const int g100 = countGreen(p100);
+    CHECK(g55 > g0);
+    CHECK(g100 > g55);
+
+    StreamMenu menu(fonts);
+    menu.open(4, false);
+    StreamInfo info;
+    Canvas base = menu.renderMenu(info);
+    StreamMenu::ProgressBanner banner{true, false, 0.78f, title, subHq};
+    menu.setResolutionProgress(banner);
+    Canvas withBar = menu.renderMenu(info);
+    CHECK(withBar.width() == base.width());
+    CHECK(withBar.height() == base.height());
+    menu.clearResolutionProgress();
+    Canvas cleared = menu.renderMenu(info);
+    CHECK(cleared.width() == base.width());
+    CHECK(cleared.height() == base.height());
+
+    setLanguage(Language::English);
+}
+
 void runUiTests() {
     testStrings();
     testAccentColor();
@@ -3200,6 +3379,7 @@ void runUiTests() {
     testFontsFallBackToBuiltin();
     testSplashInputBlocking();
     testStreamMenu();
+    testStreamMenuResolutionAutoApply();
     testSmartGlassInGameMenuInvariants();
     testMissingFont();
     testVisibleSettingsRows();
@@ -3221,6 +3401,8 @@ void runUiTests() {
     testGearAndStoreIconsTransparencyAndGfnLibraryUx();
     testGfnStoresModalAndSearchFilterM3();
     testVirtualMouseMenu();
+    testStreamKeyboardOsk();
     testMasterConnectButtonClick();
     testHomeRowVerticalNavigation();
+    testResolutionProgressBarAndMenuWidget();
 }

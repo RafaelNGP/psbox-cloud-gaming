@@ -90,6 +90,7 @@ struct Autoplay {
     bool vibeTest = false;       // each motor alone, with a notification
     bool imeTest = false;        // open the system keyboard on the home screen
     bool menuTest = false;       // in the game: open the menu, switch to 720p
+    bool webosVerify = false;    // webosverify: real-TV automated test of Magic Remote mouse, TV remote Back/nav, no glyph flicker, and live 720p/1080p switch
     int decodeThreads = 1;
     int videoLoss = 0;
     bool kbHints = false;  // kbhints: as if a keyboard were plugged in and used           // loss=N: N% of the video packets held back, delivered when NACKed

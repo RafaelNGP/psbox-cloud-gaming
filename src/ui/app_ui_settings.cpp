@@ -617,7 +617,7 @@ std::vector<std::string> AppUi::settingOptions(int row) const {
     if (row == 0) {
         for (int i = 0; i < static_cast<int>(Language::Count); ++i) out.push_back(languageName(static_cast<Language>(i)));
     } else if (row == 1) {
-        out = {tr(Str::Res720), tr(Str::Res1080_8M), tr(Str::Res1080), tr(Str::Res1080HQ), tr(Str::ResBest)};  // kResolutionOrder
+        out = {tr(Str::Res720), tr(Str::Res1080), tr(Str::Res1080HQ), tr(Str::ResBest)};  // kResolutionOrder
     } else if (row == 3) {
         // Left and right stick (the tester changes them).
         out = {std::to_string(settings_.deadzone[0]) + " %  \xC2\xB7  " + std::to_string(settings_.deadzone[1]) + " %"};
@@ -635,11 +635,11 @@ std::vector<std::string> AppUi::settingOptions(int row) const {
     } else if (row == 13) {
         out = {tr(Str::DisplayWindow), tr(Str::DisplayFullscreen)};
     } else if (row == 10) {
-        out.push_back(StreamMenu::formatBitrateLabel(0));
-        for (int mbps : kBitrateCaps) {
+        out.reserve(kBitrateOptionCount);
+        for (int mbps = kBitrateMinMbps; mbps <= kBitrateMaxMbps; ++mbps) {
             out.push_back(StreamMenu::formatBitrateLabel(mbps));
         }
-        out.push_back(StreamMenu::formatBitrateLabel(-1));
+        out.push_back(StreamMenu::formatBitrateLabel(0));
     } else if (row == 26) {
         out = {tr(Str::FpsUnlimited), "30 FPS", "60 FPS", "120 FPS"};
     } else if (row == 11) {
@@ -707,8 +707,9 @@ int AppUi::settingSelected(int row) const {
     if (row == 22) return settings_.automaticReports ? 1 : 0;
     if (row == 28) return std::clamp(settings_.uiScale, 0, 2);
     if (row == 1) {
-        for (int i = 0; i < 5; ++i)
-            if (kResolutionOrder[i] == settings_.resolution) return i;
+        const int curRes = settings_.resolution == 3 ? 0 : settings_.resolution;
+        for (int i = 0; i < 4; ++i)
+            if (kResolutionOrder[i] == curRes) return i;
     }
     if (row == 3 || row == 12 || row == 14 || row == 17 || row == 18 || row == 19 || row == 23 || row == 25) return 0;
     if (row == 4) return settings_.triggerStrength;
@@ -734,19 +735,9 @@ int AppUi::settingSelected(int row) const {
         return 0;
     }
     if (row == 10) {
-        if (settings_.maxBitrateMbps == -1 || settings_.maxBitrateMbps >= 100)
-            return static_cast<int>(std::size(kBitrateCaps)) + 1;
-        if (settings_.maxBitrateMbps <= 0) return 0;
-        int closest = 1;
-        int minDiff = 1000;
-        for (size_t i = 0; i < std::size(kBitrateCaps); ++i) {
-            int diff = std::abs(kBitrateCaps[i] - settings_.maxBitrateMbps);
-            if (diff < minDiff) {
-                minDiff = diff;
-                closest = static_cast<int>(i) + 1;
-            }
-        }
-        return closest;
+        if (settings_.maxBitrateMbps <= 0 || settings_.maxBitrateMbps >= 100)
+            return kBitrateAutoIndex;
+        return std::clamp(settings_.maxBitrateMbps, kBitrateMinMbps, kBitrateMaxMbps) - kBitrateMinMbps;
     }
     if (row == 11) {
         for (size_t i = 0; i < std::size(kVolumes); ++i)
@@ -845,12 +836,10 @@ void AppUi::applySetting(int row, int index) {
             input::setGyroCalibration(s_gyroBias, s_gyroYawScale / 100.0f, s_gyroPitchScale / 100.0f);
         }
     } else if (row == 10) {
-        if (index == 0) {
+        if (index < 0 || index >= kBitrateAutoIndex) {
             settings_.maxBitrateMbps = 0;
-        } else if (index == static_cast<int>(std::size(kBitrateCaps)) + 1) {
-            settings_.maxBitrateMbps = -1;
         } else {
-            settings_.maxBitrateMbps = kBitrateCaps[index - 1];
+            settings_.maxBitrateMbps = kBitrateMinMbps + index;
         }
     } else if (row == 26) {
         static constexpr int kFpsLimits[] = {0, 30, 60, 120};
@@ -897,9 +886,9 @@ void AppUi::changeSetting(int delta) {
         return;
     }
     if (settingsRow_ == 10) {
-        // Bitrate slider: clamp between 0 (Automatic) and n - 1 (50 Mbps)
+        // Bitrate slider: clamp between 0 (5 Mbps) and kBitrateAutoIndex (Auto after 75 Mbps)
         int cur = settingSelected(10);
-        int next = std::clamp(cur + delta, 0, n - 1);
+        int next = std::clamp(cur + delta, 0, kBitrateAutoIndex);
         if (next != cur) applySetting(10, next);
         return;
     }
@@ -969,10 +958,11 @@ void AppUi::handleGameSettings(const NavInput& in, UiEvent& ev) {
             activeGameHasCustom_ = true;
             dirty_ = true;
             break;
-        case 4: { // Resolution (1=720p, 3=1080p-8m, 0=1080p, 4=1080p-hq, 2=Best)
+        case 4: { // Resolution (1=720p, 0=1080p, 4=1080p-hq, 2=Best)
             int pos = 0;
-            for (int i = 0; i < 5; ++i) if (kResolutionOrder[i] == activeGameProfile_.resolution) pos = i;
-            activeGameProfile_.resolution = kResolutionOrder[(pos + 5 + dir) % 5];
+            const int curRes = activeGameProfile_.resolution == 3 ? 0 : activeGameProfile_.resolution;
+            for (int i = 0; i < 4; ++i) if (kResolutionOrder[i] == curRes) pos = i;
+            activeGameProfile_.resolution = kResolutionOrder[(pos + 4 + dir) % 4];
             activeGameHasCustom_ = true;
             dirty_ = true;
             break;
@@ -1067,8 +1057,9 @@ void AppUi::handleGameSettings(const NavInput& in, UiEvent& ev) {
             break;
         case 4: {
             int pos = 0;
-            for (int i = 0; i < 5; ++i) if (kResolutionOrder[i] == activeGameProfile_.resolution) pos = i;
-            activeGameProfile_.resolution = kResolutionOrder[(pos + 1) % 5];
+            const int curRes = activeGameProfile_.resolution == 3 ? 0 : activeGameProfile_.resolution;
+            for (int i = 0; i < 4; ++i) if (kResolutionOrder[i] == curRes) pos = i;
+            activeGameProfile_.resolution = kResolutionOrder[(pos + 1) % 4];
             activeGameHasCustom_ = true;
             dirty_ = true;
             break;
@@ -1341,14 +1332,68 @@ void AppUi::drawSettings(Canvas& c) {
                 const Color arrowCol = focused ? rgba(74, 222, 128) : rgba(215, 215, 215);
                 c.line(acx - 2.0f, acy - 4.0f, acx + 2.5f, acy, 2.0f, arrowCol);
                 c.line(acx + 2.5f, acy, acx - 2.0f, acy + 4.0f, 2.0f, arrowCol);
-            } else if (i != 7 && i != 17 && i != 18 && i != 19 && i != 25) {
+            } else if (i != 7 && i != 10 && i != 17 && i != 18 && i != 19 && i != 25) {
                 c.line(cx - 8, cy - 3, cx, cy + 4, 2.5f, focused ? kWhite : kGray);
                 c.line(cx, cy + 4, cx + 8, cy - 3, 2.5f, focused ? kWhite : kGray);
             }
             int vx = r.x + r.w - 68;
             int maxValW = std::max(80, vx - labelEnd - 24);
 
-            if (i == 7) {
+            if (i == 10) {
+                // Inline progress-bar slider: 5..75 Mbps (1 Mbps step) + Auto at the far right
+                const int sel = settingSelected(10);
+                const bool isAuto = (sel >= kBitrateAutoIndex);
+                const float frac = static_cast<float>(std::clamp(sel, 0, kBitrateAutoIndex)) /
+                                   static_cast<float>(kBitrateAutoIndex);
+                const int valRight = r.x + r.w - 28;
+                const int valAreaW = fonts_.scaleMetric(165);
+                const int barRight = valRight - valAreaW - 24;
+                const int barW = std::clamp(barRight - (labelEnd + 44), 120, 360);
+                const int barLeft = barRight - barW;
+                const int barH = 12;
+                const int barY = r.y + (r.h - barH) / 2;
+
+                c.fillRect({barLeft, barY, barW, barH}, rgba(255, 255, 255, 34), 6);
+                c.strokeRect({barLeft, barY, barW, barH}, rgba(255, 255, 255, focused ? 85 : 45), 1, 6);
+
+                const Color fillColor = isAuto
+                    ? (focused ? rgba(59, 130, 246) : rgba(59, 130, 246, 195))
+                    : (focused ? rgba(34, 197, 94) : rgba(34, 197, 94, 195));
+                const int fillW = isAuto
+                    ? barW
+                    : std::clamp(static_cast<int>(std::lround(barW * frac)), barH, barW);
+                if (fillW > 0) {
+                    c.fillRect({barLeft, barY, fillW, barH}, fillColor, 6);
+                }
+
+                const float thumbX = std::clamp(
+                    static_cast<float>(barLeft) + frac * static_cast<float>(barW),
+                    static_cast<float>(barLeft + 6),
+                    static_cast<float>(barRight - 6));
+                const float thumbR = focused ? 10.0f : 8.0f;
+                c.fillCircle(thumbX, cy, thumbR, focused ? kWhite : rgba(220, 220, 220));
+                if (focused) {
+                    c.strokeArc(thumbX, cy, thumbR, 2.0f, 0.0f, 6.2832f, fillColor);
+                    const Color leftCol = sel > 0 ? kWhite : rgba(255, 255, 255, 55);
+                    const Color rightCol = sel < kBitrateAutoIndex ? kWhite : rgba(255, 255, 255, 55);
+                    const float lx = static_cast<float>(barLeft - 14);
+                    const float rx = static_cast<float>(barRight + 14);
+                    c.line(lx + 4.0f, cy - 6.0f, lx - 2.0f, cy, 2.2f, leftCol);
+                    c.line(lx - 2.0f, cy, lx + 4.0f, cy + 6.0f, 2.2f, leftCol);
+                    c.line(rx - 4.0f, cy - 6.0f, rx + 2.0f, cy, 2.2f, rightCol);
+                    c.line(rx + 2.0f, cy, rx - 4.0f, cy + 6.0f, 2.2f, rightCol);
+                }
+
+                std::string value = StreamMenu::formatBitrateLabel(settings_.maxBitrateMbps);
+                if (fonts_.semibold.measure(value, kRowPx) > valAreaW) {
+                    value = fonts_.semibold.fit(value, kRowPx, valAreaW);
+                }
+                const int vw = fonts_.semibold.measure(value, kRowPx);
+                const Color valCol = isAuto
+                    ? (focused ? rgba(147, 197, 253) : rgba(147, 197, 253, 195))
+                    : (focused ? kWhite : kGray);
+                fonts_.semibold.draw(c, value, valRight - vw, fonts_.semibold.centeredY(r.y, r.h, kRowPx), kRowPx, valCol);
+            } else if (i == 7) {
                 // Updates: the state; Cross updates when there is a newer version.
                 std::string value = updateChecking_ ? tr(Str::UpdateChecking)
                                     : !updateAvailable_.empty()
@@ -2515,7 +2560,6 @@ void AppUi::drawGameSettings(Canvas& c) {
         case 4:
             label = tr(Str::Resolution);
             value = activeGameProfile_.resolution == 1 ? "720p"
-                  : activeGameProfile_.resolution == 3 ? "1080p (8M)"
                   : activeGameProfile_.resolution == 4 ? "1080p HQ"
                   : activeGameProfile_.resolution == 2 ? tr(Str::ResBest)
                                                        : "1080p";

@@ -384,7 +384,7 @@ constexpr Column kEnglish = {
     "Checks for and automatically installs official app updates directly on your console without needing a PC", // SettingDescUpdates
     "Allows signing in to your Xbox account via a different geographic region to access alternative catalogs", // SettingDescLoginCountry
     "Enables 120 Hz video output on your console for lower display lag and reduced input latency", // SettingDescHighRefresh
-    "Automatic uses Xbox's profile cap; Unlimited removes the app ceiling up to the server maximum. Above 15 Mbps is experimental.", // SettingDescBitrateCap
+    "Set the maximum bitrate from 5 to 75 Mbps (1 Mbps steps) for your network. The last position (Automatic) uses the service profile cap.", // SettingDescBitrateCap
     "Adjusts the master audio volume level played during game streaming sessions", // SettingDescGameVolume
     "Maps USB or Bluetooth keyboard keys to the corresponding Xbox controller buttons during gameplay", // SettingDescKeyboardKeys
     "Toggles between windowed and fullscreen display mode on supported desktop platforms", // SettingDescDisplayMode
@@ -810,4 +810,14 @@ constexpr Column kEnglish = {
     "GeForce NOW dropped your spot in the queue (server busy or timed out). Please try joining the queue again.", // GfnQueueAbandoned
     "Auto-login only", // GfnStoreLinkOnly
     "GeForce NOW does not auto-sync this store. Mark games you own with '+ My games' on each game's page.", // GfnStoreSyncUnsupported
+    "Virtual keyboard", // MenuVirtualKeyboard
+    "Open the on-screen keyboard to type email, password, or 2FA codes in external PC launchers (Battle.net, EA, Steam, etc.).", // SettingDescVirtualKeyboard
+    "Controller mouse speed: %s", // LauncherMouseSpeedToast
+    "Touch pointer ON — Tap: click · Drag: move · Hold: right-click", // TouchPointerToast
+    "Switching resolution to %s...", // ResSwitchingTitle
+    "Resolution %s applied", // ResSwitchDoneTitle
+    "Waiting for server (~15 s)...", // ResSwitchWaitingServer
+    "Reconnecting video for high bitrate (~3 s)...", // ResSwitchReconnectingHq
+    "Adjusting video stream...", // ResSwitchAdjusting
+    "Resolution and bitrate updated", // ResSwitchDoneSub
 };

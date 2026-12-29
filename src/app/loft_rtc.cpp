@@ -672,7 +672,7 @@ void Room::watch() {
             std::lock_guard<std::mutex> lock(g_settingsMutex);
             watchProfile_[1] = g_settings.resolution == "720p" ? 1 : g_settings.resolution == "1440p" ? 2 : 0;
             watchProfile_[2] = static_cast<uint8_t>(std::clamp(g_settings.fpsLimit, 0, 120));
-            watchProfile_[3] = static_cast<uint8_t>(std::clamp(g_settings.maxBitrateMbps, 0, 50));
+            watchProfile_[3] = static_cast<uint8_t>(std::clamp(g_settings.maxBitrateMbps, 0, 75));
         }
         playback_ = std::make_unique<GuestPlayback>();
         const auto& stats = peer_->videoReceiveStats();

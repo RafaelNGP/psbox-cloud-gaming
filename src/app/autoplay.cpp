@@ -21,6 +21,14 @@
 #include "trophy/trophy_sync.h"
 #include "util/log.h"
 
+#if defined(XC_TARGET_WEBOS)
+#include <SDL2/SDL.h>
+#include <SDL2/SDL_webOS.h>
+namespace xc::input {
+bool webosKbmCaptured();
+}
+#endif
+
 #include <thread>
 #include <cerrno>
 #include <cmath>
@@ -128,6 +136,9 @@ struct SettingsWalk {
 void loadAutoplay() {
     std::string text;
     if (!platform::readFile(platform::dataDir() + "/autoplay.txt", text) &&
+#if defined(XC_TARGET_WEBOS)
+        !platform::readFile("/tmp/psbox-autoplay.txt", text) &&
+#endif
         !platform::readFile("/data/homebrew/PPSA99810/autoplay.txt", text)) return;
     char title[128] = {};
     char option[512] = {};
@@ -200,6 +211,7 @@ void loadAutoplay() {
         if (opt == "bitratetest") g_autoplay.bitrateTest = true;
         if (opt == "imetest") g_autoplay.imeTest = true;
         if (opt == "menutest") g_autoplay.menuTest = true;
+        if (opt == "webosverify") g_autoplay.webosVerify = true;
         if (opt.rfind("res=", 0) == 0) g_autoplay.resolution = opt.substr(4);
         if (opt.rfind("tierseq=", 0) == 0) g_autoplay.tierSeq = opt.substr(8);
         if (opt.rfind("gyrolevel=", 0) == 0) g_autoplay.gyroLevel = std::atoi(opt.c_str() + 10);
@@ -315,7 +327,7 @@ void runDecodeBench() {
 void autoplayPad(input::ControllerState& pad) {
     // Autoplay runs unattended: the physical pad must not interfere
     // (unless "pad": someone is playing along, and each press is logged).
-    if (!g_autoplay.title.empty() && !g_autoplay.pad) pad = input::ControllerState{};
+    if (!g_autoplay.title.empty() && !g_autoplay.pad && !g_autoplay.webosVerify) pad = input::ControllerState{};
     if (g_autoplay.tuneTest && uiSaved) {
         // Settings, down to the dead zone, its tester: the left stick inside
         // its dead zone, the right one out; left 15 -> 20 %, R1, right 15 ->
@@ -801,6 +813,169 @@ void autoplayNav(ui::NavInput& nav, bool& menuCombo, uint64_t now) {
             ++step;
         }
     }
+#if defined(XC_TARGET_WEBOS)
+    if (g_autoplay.webosVerify) {
+        auto pushMotion = [](int x, int y) {
+            SDL_Event ev{};
+            ev.type = SDL_MOUSEMOTION;
+            ev.motion.x = x;
+            ev.motion.y = y;
+            SDL_PushEvent(&ev);
+        };
+        auto pushBtn = [](bool down, Uint8 btn, int x, int y) {
+            SDL_Event ev{};
+            ev.type = down ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+            ev.button.button = btn;
+            ev.button.state = down ? SDL_PRESSED : SDL_RELEASED;
+            ev.button.x = x;
+            ev.button.y = y;
+            SDL_PushEvent(&ev);
+        };
+        auto pushWheel = [](int y) {
+            SDL_Event ev{};
+            ev.type = SDL_MOUSEWHEEL;
+            ev.wheel.y = y;
+            ev.wheel.direction = SDL_MOUSEWHEEL_NORMAL;
+            SDL_PushEvent(&ev);
+        };
+        auto pushKey = [](bool down, SDL_Keycode sym, SDL_Scancode sc) {
+            SDL_Event ev{};
+            ev.type = down ? SDL_KEYDOWN : SDL_KEYUP;
+            ev.key.state = down ? SDL_PRESSED : SDL_RELEASED;
+            ev.key.repeat = 0;
+            ev.key.keysym.sym = sym;
+            ev.key.keysym.scancode = sc;
+            SDL_PushEvent(&ev);
+        };
+        // Phase 1: UI phase before entering stream - exercise Magic Remote cursor + click + wheel + TV remote key.
+        static int uiStep = 0;
+        static uint64_t uiStart = 0;
+        if (g_ui->screen() != ui::Screen::Streaming) {
+            if (!uiStart) uiStart = now;
+            if (uiStep == 0 && now - uiStart >= 500) {
+                pushMotion(300, 400);
+                pushMotion(340, 415);
+                pushBtn(true, SDL_BUTTON_LEFT, 340, 415);
+                pushBtn(false, SDL_BUTTON_LEFT, 340, 415);
+                pushWheel(1);
+                pushKey(true, SDLK_DOWN, SDL_SCANCODE_DOWN);
+                pushKey(false, SDLK_DOWN, SDL_SCANCODE_DOWN);
+                XC_LOGI("webosverify: pushed UI Magic Remote move/click/wheel + TV remote DOWN");
+                uiStep = 1;
+            } else if (uiStep == 1 && now - uiStart >= 800) {
+                XC_LOGI("webosverify: UI_CHECK kbHints=%d captured=%d",
+                        ui::g_keyboardHints.load() ? 1 : 0,
+                        input::webosKbmCaptured() ? 1 : 0);
+                uiStep = 2;
+            }
+        }
+        // Phase 2: Live stream phase - verify mouse capture, live WebRTC mouse packets,
+        // TV Remote Back -> Stream Menu -> live 720p/1080p switch -> Back closes menu -> mouse re-captured.
+        if (g_ui->screen() == ui::Screen::Streaming) {
+            static uint64_t streamStart = 0;
+            static int sStep = 0;
+            if (!streamStart) streamStart = now;
+            const uint64_t elapsed = now - streamStart;
+            if (sStep == 0 && elapsed >= 4000) {
+                XC_LOGI("webosverify: STREAM_CAPTURE captured=%d kbHints=%d",
+                        input::webosKbmCaptured() ? 1 : 0,
+                        ui::g_keyboardHints.load() ? 1 : 0);
+                // Push Magic Remote motion + click + wheel inside the live game
+                pushMotion(500, 500);
+                pushMotion(524, 512);
+                pushMotion(548, 504);
+                pushBtn(true, SDL_BUTTON_LEFT, 548, 504);
+                pushBtn(false, SDL_BUTTON_LEFT, 548, 504);
+                pushWheel(1);
+                XC_LOGI("webosverify: pushed in-game Magic Remote move/click/wheel");
+                sStep = 1;
+            } else if (sStep == 1 && elapsed >= 6000) {
+                XC_LOGI("webosverify: POST_MOUSE kbHints=%d captured=%d",
+                        ui::g_keyboardHints.load() ? 1 : 0,
+                        input::webosKbmCaptured() ? 1 : 0);
+                // Press RETURN while captured (simulates in-game keyboard/OK activity that could flip kbHints=1),
+                // then immediately press TV Remote Back (sc=482) to open Stream Menu: Back must reset kbHints=0.
+                pushKey(true, SDLK_RETURN, SDL_SCANCODE_RETURN);
+                pushKey(false, SDLK_RETURN, SDL_SCANCODE_RETURN);
+                pushKey(true, static_cast<SDL_Keycode>(1073742306),
+                        static_cast<SDL_Scancode>(SDL_WEBOS_SCANCODE_BACK));
+                pushKey(false, static_cast<SDL_Keycode>(1073742306),
+                        static_cast<SDL_Scancode>(SDL_WEBOS_SCANCODE_BACK));
+                XC_LOGI("webosverify: pushed in-game RETURN + TV Remote BACK (open stream menu)");
+                sStep = 2;
+            } else if (sStep == 2 && elapsed >= 7500) {
+                XC_LOGI("webosverify: MENU_OPENED captured=%d kbHints=%d mkb=%d",
+                        input::webosKbmCaptured() ? 1 : 0,
+                        ui::g_keyboardHints.load() ? 1 : 0,
+                        g_playTile.mouseKeyboard ? 1 : 0);
+                sStep = 3;
+            } else if (sStep == 3) {
+                // Move down in General tab to Resolution one TV Remote DOWN press every 250 ms.
+                // On webOS (Upscaler/Sharpness/Deband hidden):
+                // XboxButton -> [VirtualMouse -> VirtualKeyboard ->] Stats -> Resolution.
+                static int downsSent = 0;
+                static uint64_t nextDownAt = 0;
+                const int targetDowns = g_playTile.mouseKeyboard ? 4 : 2;
+                if (downsSent < targetDowns && elapsed >= nextDownAt) {
+                    pushKey(true, SDLK_DOWN, SDL_SCANCODE_DOWN);
+                    pushKey(false, SDLK_DOWN, SDL_SCANCODE_DOWN);
+                    ++downsSent;
+                    nextDownAt = elapsed + 250;
+                } else if (downsSent >= targetDowns && elapsed >= nextDownAt) {
+                    XC_LOGI("webosverify: pushed %d TV Remote DOWN presses to reach Resolution", downsSent);
+                    sStep = 4;
+                }
+            } else if (sStep == 4 && elapsed >= 9500) {
+                // Step Left once: 1080p -> 720p (auto-applies immediately)
+                pushKey(true, SDLK_LEFT, SDL_SCANCODE_LEFT);
+                pushKey(false, SDLK_LEFT, SDL_SCANCODE_LEFT);
+                XC_LOGI("webosverify: switched resolution to 720p via TV Remote LEFT");
+                sStep = 55;
+            } else if (sStep == 55 && elapsed >= 11000) {
+                std::string savedRes;
+                {
+                    std::lock_guard<std::mutex> lock(g_settingsMutex);
+                    savedRes = g_settings.resolution;
+                }
+                XC_LOGI("webosverify: RES_SAVED_720=%s", savedRes.c_str());
+                sStep = 6;
+            } else if (sStep == 6 && elapsed >= 24000) {
+                // Switch back to 1080p (Right once)
+                pushKey(true, SDLK_RIGHT, SDL_SCANCODE_RIGHT);
+                pushKey(false, SDLK_RIGHT, SDL_SCANCODE_RIGHT);
+                XC_LOGI("webosverify: switched resolution back to 1080p via TV Remote RIGHT");
+                sStep = 75;
+            } else if (sStep == 75 && elapsed >= 25500) {
+                std::string savedRes;
+                {
+                    std::lock_guard<std::mutex> lock(g_settingsMutex);
+                    savedRes = g_settings.resolution;
+                }
+                XC_LOGI("webosverify: RES_SAVED_1080=%s", savedRes.c_str());
+                sStep = 8;
+            } else if (sStep == 8 && elapsed >= 37000) {
+                // Close Stream Menu with TV Remote Back (sc=482)
+                pushKey(true, static_cast<SDL_Keycode>(1073742306),
+                        static_cast<SDL_Scancode>(SDL_WEBOS_SCANCODE_BACK));
+                pushKey(false, static_cast<SDL_Keycode>(1073742306),
+                        static_cast<SDL_Scancode>(SDL_WEBOS_SCANCODE_BACK));
+                XC_LOGI("webosverify: pushed TV Remote BACK (close stream menu)");
+                sStep = 9;
+            } else if (sStep == 9 && elapsed >= 38500) {
+                XC_LOGI("webosverify: MENU_CLOSED_RECAPTURE captured=%d kbHints=%d",
+                        input::webosKbmCaptured() ? 1 : 0,
+                        ui::g_keyboardHints.load() ? 1 : 0);
+                // Verify Magic Remote works again immediately after closing menu
+                pushMotion(600, 400);
+                pushMotion(620, 410);
+                pushBtn(true, SDL_BUTTON_LEFT, 620, 410);
+                pushBtn(false, SDL_BUTTON_LEFT, 620, 410);
+                XC_LOGI("webosverify: pushed post-menu Magic Remote move/click");
+                sStep = 10;
+            }
+        }
+    }
+#endif
 
     if (g_autoplay.keysTest && uiSaved) {
         // Settings down to the keyboard keys, their screen, a reserved key

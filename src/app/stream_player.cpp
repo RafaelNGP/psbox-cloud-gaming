@@ -24,6 +24,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstdio>
 #include <condition_variable>
@@ -65,6 +66,27 @@ bool hasIdrSlice(const std::vector<uint8_t>& au) {
             i += 2;
         }
     return false;
+}
+
+uint32_t defaultBitrateForAlias(const std::string& alias, const stream::StreamTransportConfig& tcfg) {
+    uint32_t bps = 0;
+    if (tcfg.clientOpensInput && tcfg.defaultMaxBitrate > 0) {
+        bps = tcfg.defaultMaxBitrate;
+    } else if (alias == "1440") {
+        bps = 40000000u;
+    } else if (alias == "1080HQ") {
+        bps = 30000000u;
+    } else if (alias == "1080") {
+        bps = 20000000u;
+    } else if (alias == "720" || alias == "720HQ") {
+        bps = 10000000u;
+    } else {
+        bps = tcfg.defaultMaxBitrate > 0 ? tcfg.defaultMaxBitrate : 25000000u;
+    }
+    if (uint32_t deviceCap = display::caps().defaultMaxBitrate; deviceCap > 0 && alias != "1080HQ") {
+        bps = std::min(bps, deviceCap);
+    }
+    return bps;
 }
 }  // namespace
 
@@ -151,11 +173,30 @@ struct StreamPlayer::Impl {
     // reconnects (worker thread), read by the video, input and main threads.
     mutable std::mutex sessionMutex;
     std::shared_ptr<stream::StreamSession> session;
+    std::atomic<uint64_t> sessionEpoch{0};
     std::shared_ptr<stream::StreamSession> current() const {
         std::lock_guard<std::mutex> lock(sessionMutex);
         return session;
     }
     stream::StreamCallbacks callbacks;
+    stream::StreamCallbacks sessionCallbacks(uint64_t epoch) {
+        stream::StreamCallbacks cb = callbacks;
+        cb.closed = [this, epoch](const std::string& reason, bool recoverable, stream::SessionEndCause cause) {
+            if (epoch != sessionEpoch.load(std::memory_order_acquire)) {
+                return;
+            }
+            if (std::string res = platform::diagnostics(); !res.empty())
+                XC_LOGI("resources at stream close: %s", res.c_str());
+            // A lost connection: the worker's tick() reconnects when supported. The server
+            // ending the session (or no game left) ends the stream.
+            if (recoverable && running && signaling.transportConfig().supportsReconnect) {
+                if (!reconnecting.exchange(true)) XC_LOGW("connection lost (%s): reconnecting", reason.c_str());
+            } else {
+                end(reason, cause);
+            }
+        };
+        return cb;
+    }
     stream::StreamOptions options;
     // Reconnecting after a lost connection, as the xbox.com client does: up
     // to 20 attempts a second apart while the cloud session is still there.
@@ -164,6 +205,7 @@ struct StreamPlayer::Impl {
     bool spsProfileLogged = false;
     enum class TitleFocus { Unknown, Unfocused, Focused };
     std::atomic<TitleFocus> titleFocus{TitleFocus::Unknown};
+    std::atomic<bool> remoteCursorVisible{false};
     int reconnectAttempts = 0;
     std::atomic<uint32_t> reconnects{0};
     uint64_t lastRtpPackets = 0, lastAudioPackets = 0;
@@ -210,6 +252,29 @@ struct StreamPlayer::Impl {
     std::atomic<uint64_t> decodeFailures{0}, queueResets{0}, keyframeRequests{0};
     std::atomic<bool> keyframeWanted{false};
     std::atomic<uint32_t> pictureSize{0};  // width << 16 | height
+    std::atomic<bool> silentReconnect{false};
+    enum class ResSwitchPhase { None, Downshift720, Upshift1080, HqReconnect, Done };
+    static constexpr uint64_t kDownshiftTimeoutMs = 10000;
+    static constexpr uint64_t kInbandUpshiftTimeoutMs = 20000;
+    static constexpr uint64_t kPostReconnectUpshiftTimeoutMs = 22000;
+    static constexpr uint64_t kUpshiftNoReconnectTimeoutMs = 30000;
+    static constexpr uint64_t kHqReconnectTimeoutMs = 15000;
+    static constexpr uint64_t k1440GraceWindowMs = 5000;
+    uint64_t inbandUpshiftTimeoutMs = kInbandUpshiftTimeoutMs;
+    uint64_t postReconnectUpshiftTimeoutMs = kPostReconnectUpshiftTimeoutMs;
+    mutable std::mutex resMutex;
+    std::string pendingResolutionTier;  // deferred HQ/1440 upgrade waiting for 720p -> 1080p arrival
+    std::string desiredResolutionAlias; // user's latest requested alias (preserved across staged "1080" & aborts)
+    ResSwitchPhase resPhase = ResSwitchPhase::None;
+    uint64_t resPhaseStartMs = 0;
+    uint64_t resDoneUntilMs = 0;
+    uint64_t res1080ArrivedMs = 0;
+    uint64_t resDecodedBaseline = 0;
+    std::string resTargetAlias;
+    uint32_t resReconnectsAtStart = 0;
+    int upshiftFallbackReconnects = 0;
+    bool resWasTwoStage = false;
+    bool plainTierPinned = false;
     std::atomic<uint64_t> vibrations{0}, lateFrames{0};
     std::atomic<uint64_t> triggerVibrations{0};
     std::atomic<uint64_t> displayUs{0}, displayCount{0}, displayMaxUs{0};
@@ -326,8 +391,12 @@ struct StreamPlayer::Impl {
     std::condition_variable inputCv;
     std::array<stream::GamepadFrame, input::kMaxPads> pendingPads{};
     std::array<bool, input::kMaxPads> pendingPadDirty{};
+    struct PendingMouseAbs {
+        int x = 0, y = 0, width = 0, height = 0;
+    };
     std::vector<stream::KeyFrame> pendingKeys;
     std::vector<stream::MouseFrame> pendingMouse;
+    std::vector<PendingMouseAbs> pendingMouseAbs;
 
     // Opening and closing the microphone happen on several threads (start,
     // reconnect, the end of the stream): one at a time.
@@ -388,6 +457,15 @@ struct StreamPlayer::Impl {
 
     void end(const std::string& reason, stream::SessionEndCause cause = stream::SessionEndCause::Other) {
         closeMic();
+        silentReconnect.store(false, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(resMutex);
+            pendingResolutionTier.clear();
+            resPhase = ResSwitchPhase::None;
+            res1080ArrivedMs = 0;
+            upshiftFallbackReconnects = 0;
+            resTargetAlias.clear();
+        }
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (endReason.empty()) {
@@ -424,11 +502,12 @@ struct StreamPlayer::Impl {
             std::array<bool, input::kMaxPads> dirty{};
             std::vector<stream::KeyFrame> keys;
             std::vector<stream::MouseFrame> mouse;
+            std::vector<PendingMouseAbs> mouseAbs;
             {
                 std::unique_lock<std::mutex> lock(inputMutex);
                 auto inputReady = [&] {
                     if (!running) return true;
-                    if (!pendingKeys.empty() || !pendingMouse.empty()) return true;
+                    if (!pendingKeys.empty() || !pendingMouse.empty() || !pendingMouseAbs.empty()) return true;
                     for (bool d : pendingPadDirty) if (d) return true;
                     return false;
                 };
@@ -442,6 +521,8 @@ struct StreamPlayer::Impl {
                 pendingKeys.clear();
                 mouse = std::move(pendingMouse);
                 pendingMouse.clear();
+                mouseAbs = std::move(pendingMouseAbs);
+                pendingMouseAbs.clear();
             }
             auto s = current();
             if (sendQos && std::chrono::steady_clock::now() >= nextQos) {
@@ -453,6 +534,7 @@ struct StreamPlayer::Impl {
                     if (dirty[i]) s->sendGamepad(pads[i]);
                 }
                 if (!keys.empty()) s->sendKeys(keys);
+                for (const auto& ma : mouseAbs) s->sendMouseAbsolute(ma.x, ma.y, ma.width, ma.height);
                 for (const auto& m : mouse) s->sendMouse(m);
             }
         }
@@ -844,7 +926,15 @@ struct StreamPlayer::Impl {
                 bool lagReset = false;
                 if (maxLagUs && !lagAwaitingIdr && platform::nowUs() - frame.arrivalUs > maxLagUs) {
                     // Too far behind for this device: the backlog would only add delay.
-                    ++queueResets;
+                    const uint64_t lagMs = (platform::nowUs() - frame.arrivalUs) / 1000u;
+                    const uint64_t resets = ++queueResets;
+                    if (resets <= 5 || (resets % 10 == 0)) {
+                        XC_LOGW("video: lag reset #%llu (age=%llu ms > maxLag=%llu ms, dropped=%zu queued)",
+                                static_cast<unsigned long long>(resets),
+                                static_cast<unsigned long long>(lagMs),
+                                static_cast<unsigned long long>(maxLagUs / 1000u),
+                                frames.size());
+                    }
                     frames.clear();
                     keyframeWanted = true;
                     lagAwaitingIdr = true;
@@ -984,6 +1074,12 @@ struct StreamPlayer::Impl {
                 if (!decoder->pending()) ++decodeFailures;
                 continue;
             }
+            if (decoder->lastQp() >= 0) {
+                qpSumX100 += static_cast<uint64_t>(decoder->lastQp() * 100);
+                ++qpCount;
+            }
+            pictureSize.store((static_cast<uint32_t>(pic.width) << 16) | static_cast<uint32_t>(pic.height),
+                              std::memory_order_release);
             ++decodedFrames;
             struct HwOutGuard {
                 media::VideoDecoder* dec;
@@ -992,11 +1088,6 @@ struct StreamPlayer::Impl {
                     if (active && dec) dec->releaseHwOutput();
                 }
             } hwOutGuard{decoder.get(), !useAsyncPresent};
-            if (decoder->lastQp() >= 0) {
-                qpSumX100 += static_cast<uint64_t>(decoder->lastQp() * 100);
-                ++qpCount;
-            }
-            pictureSize = (static_cast<uint32_t>(pic.width) << 16) | static_cast<uint32_t>(pic.height);
             if (!outputEnabled) continue;
             if (useAsyncPresent) {
                 {
@@ -1179,7 +1270,11 @@ struct StreamPlayer::Impl {
             std::lock_guard<std::mutex> lock(mutex);
             if (frames.size() >= kMaxQueuedFrames) {
                 // Hopelessly behind: start over from the next key frame.
-                ++queueResets;
+                const uint64_t resets = ++queueResets;
+                if (resets <= 5 || (resets % 10 == 0)) {
+                    XC_LOGW("video: queue overflow reset #%llu (queued=%zu >= %zu)",
+                            static_cast<unsigned long long>(resets), frames.size(), kMaxQueuedFrames);
+                }
                 frames.clear();
                 keyframeWanted = true;
             }
@@ -1245,6 +1340,9 @@ struct StreamPlayer::Impl {
             const auto next = focused ? TitleFocus::Focused : TitleFocus::Unfocused;
             if (titleFocus.exchange(next) != next) XC_LOGI("title %s the focus", focused ? "has" : "lost");
         };
+        cb.remoteCursor = [this](bool visible) {
+            remoteCursorVisible.store(visible, std::memory_order_release);
+        };
         cb.idleWarning = [](int seconds) {
             platform::notify(ui::trf(ui::Str::IdleWarning, std::to_string(seconds)));
         };
@@ -1274,23 +1372,18 @@ struct StreamPlayer::Impl {
         // the plain tier the session asks for first holds.
         opts.resolutionAlias = tcfg.resolutionAlias;
         opts.tierSequence = tierSequence;
-        opts.maxBitrate = tcfg.defaultMaxBitrate;
+        opts.maxBitrate = defaultBitrateForAlias(opts.resolutionAlias, tcfg);
         opts.sdpVideoBitrateKbps = sdpVideoBitrateKbps;
-        if (maxBitrateMbps == -1 || maxBitrateMbps >= 100) {
-            // Explicit Unlimited bitrate option: align GFN ceiling (75 Mbps) with NVST SDP, 100 Mbps elsewhere
-            opts.maxBitrate = tcfg.clientOpensInput ? std::max(tcfg.defaultMaxBitrate, 75000000u) : 100000000u;
-            opts.sdpVideoBitrateKbps = 0;
-        } else if (maxBitrateMbps > 0) {  // the user's cap (Wi-Fi) or test override: REMB + SDP b=AS
+        if (maxBitrateMbps > 0 && maxBitrateMbps < 100) {  // the user's 5..75 Mbps cap: REMB + SDP b=AS
             opts.maxBitrate = static_cast<uint32_t>(std::clamp(maxBitrateMbps, 5, 75)) * 1000000u;
             if (!tcfg.clientOpensInput) {
-                opts.sdpVideoBitrateKbps = static_cast<uint32_t>(std::clamp(maxBitrateMbps, 5, 75)) * 1000u;
+                opts.sdpVideoBitrateKbps = (sdpVideoBitrateKbps > 0)
+                    ? sdpVideoBitrateKbps
+                    : (static_cast<uint32_t>(std::clamp(maxBitrateMbps, 5, 75)) * 1000u);
             }
         } else if (sdpVideoBitrateKbps > 0 && !tcfg.clientOpensInput) {
             // Profile 1080p (8 Mbps): SDP b=AS:8000 with 12 Mbps REMB ceiling (matches XCloud4 1080p-G8).
             opts.maxBitrate = std::min(opts.maxBitrate, std::max<uint32_t>(sdpVideoBitrateKbps * 1000u + 4000000u, 12000000u));
-        } else if (uint32_t deviceCap = display::caps().defaultMaxBitrate; deviceCap > 0 && opts.resolutionAlias != "1080HQ") {
-            // Auto mode on constrained devices (PS4): respect deviceCap unless user explicitly asked for 1080p HQ.
-            opts.maxBitrate = std::min(opts.maxBitrate, deviceCap);
         }
         if (legacy) opts.keyframeIntervalSec = 5;
         opts.allowHevc = tcfg.remoteOffersFirst && !tcfg.requiresXboxHandshake && preferHwDecode &&
@@ -1298,10 +1391,25 @@ struct StreamPlayer::Impl {
         opts.simulatedVideoLoss = simulatedLoss;
         if (const char* loss = std::getenv("XC_SIM_LOSS")) opts.simulatedVideoLoss = std::atoi(loss);
         callbacks = cb;
-        options = opts;
+        {
+            std::lock_guard<std::mutex> lock(resMutex);
+            options = opts;
+            desiredResolutionAlias = opts.resolutionAlias;
+            plainTierPinned = (!signaling.isHome() &&
+                               (opts.resolutionAlias == "720" || opts.resolutionAlias == "1080"));
+            resPhase = ResSwitchPhase::None;
+            pendingResolutionTier.clear();
+            resTargetAlias.clear();
+            res1080ArrivedMs = 0;
+            resDecodedBaseline = 0;
+            upshiftFallbackReconnects = 0;
+            resWasTwoStage = false;
+        }
+        silentReconnect.store(false, std::memory_order_release);
+        const uint64_t initialEpoch = sessionEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
         {
             std::lock_guard<std::mutex> lock(sessionMutex);
-            session = std::make_shared<stream::StreamSession>(signaling, cb, opts);
+            session = std::make_shared<stream::StreamSession>(signaling, sessionCallbacks(initialEpoch), opts);
         }
         running = true;
         if (!platform::startThread(videoThread, [this] { videoLoop(); }) ||
@@ -1326,7 +1434,8 @@ struct StreamPlayer::Impl {
             end("the connection was lost and couldn't be restored", stream::SessionEndCause::ConnectionLost);
             return;
         }
-        if (reconnectAttempts == 0) platform::notify(ui::tr(ui::Str::Reconnecting));
+        if (reconnectAttempts == 0 && !silentReconnect.load(std::memory_order_acquire))
+            platform::notify(ui::tr(ui::Str::Reconnecting));
         if (++reconnectAttempts > 20) {
             end("the connection was lost and couldn't be restored", stream::SessionEndCause::ConnectionLost);
             return;
@@ -1354,6 +1463,7 @@ struct StreamPlayer::Impl {
             if (signaling.isHome() && reconnectAttempts >= 4) end("the connection was lost and couldn't be restored");
             return;
         }
+        const uint64_t nextEpoch = sessionEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
         std::shared_ptr<stream::StreamSession> old;
         {
             std::lock_guard<std::mutex> lock(sessionMutex);
@@ -1363,9 +1473,15 @@ struct StreamPlayer::Impl {
         if (old) old->close();
         if (checkpoint) checkpoint("player.reconnect: release old session");
         old.reset();
-        stream::StreamOptions opts = options;
+        stream::StreamOptions opts;
+        std::string optsPending;
+        {
+            std::lock_guard<std::mutex> lock(resMutex);
+            opts = options;
+            optsPending = pendingResolutionTier;
+        }
         opts.connectTimeoutMs = 8000;
-        auto next = std::make_shared<stream::StreamSession>(signaling, callbacks, opts);
+        auto next = std::make_shared<stream::StreamSession>(signaling, sessionCallbacks(nextEpoch), opts);
         // Cleared first: the new session's own failure must count again.
         reconnecting = false;
         if (checkpoint) checkpoint("player.reconnect: start new session");
@@ -1386,7 +1502,44 @@ struct StreamPlayer::Impl {
         lastAudioPackets = 0;
         ++reconnects;
         keyframeWanted = true;
-        platform::notify(ui::tr(ui::Str::Reconnected));
+        const uint64_t now = platform::nowMs();
+        const uint64_t decodedNow = decodedFrames.load(std::memory_order_relaxed);
+        const bool pendingAnotherReconnect = reconnecting.load(std::memory_order_acquire);
+        const bool wasSilent = pendingAnotherReconnect
+                                   ? silentReconnect.load(std::memory_order_acquire)
+                                   : silentReconnect.exchange(false, std::memory_order_acq_rel);
+        std::string liveAlias;
+        std::string livePending;
+        uint32_t liveMaxBitrate = 0;
+        bool needSendResolution = false;
+        bool needSendMaxBitrate = false;
+        {
+            std::lock_guard<std::mutex> lock(resMutex);
+            liveAlias = options.resolutionAlias;
+            livePending = pendingResolutionTier;
+            liveMaxBitrate = options.maxBitrate;
+            plainTierPinned = (!signaling.isHome() &&
+                               (liveAlias == "720" || liveAlias == "1080"));
+            resDecodedBaseline = decodedNow;
+            if (resPhase == ResSwitchPhase::Upshift1080 || resPhase == ResSwitchPhase::HqReconnect) {
+                resPhaseStartMs = now;
+                res1080ArrivedMs = 0;
+            }
+            if (!pendingAnotherReconnect) {
+                needSendResolution = (liveAlias != opts.resolutionAlias) || (livePending != optsPending);
+                needSendMaxBitrate = (liveMaxBitrate != opts.maxBitrate);
+            }
+        }
+        if (needSendMaxBitrate) {
+            next->setMaxBitrate(liveMaxBitrate);
+        }
+        if (needSendResolution) {
+            const std::string wireAlias = livePending.empty() ? liveAlias : std::string("1080");
+            XC_LOGI("reconnect: forwarding mid-reconnect resolution change (%s -> %s)",
+                    opts.resolutionAlias.c_str(), wireAlias.c_str());
+            next->requestResolution(wireAlias);
+        }
+        if (!wasSilent) platform::notify(ui::tr(ui::Str::Reconnected));
     }
 
     // Measurements (autoplay "imgtest"): this picture drawn again with each
@@ -1416,6 +1569,167 @@ struct StreamPlayer::Impl {
         if (reconnecting) return reconnect(checkpoint);
         auto s = current();
         if (!s) return;
+        {
+            const uint64_t now = platform::nowMs();
+            const uint32_t sz = pictureSize.load(std::memory_order_acquire);
+            const int curW = static_cast<int>(sz >> 16);
+            const int curH = static_cast<int>(sz & 0xFFFFu);
+            const uint64_t curDecoded = decodedFrames.load(std::memory_order_relaxed);
+            const uint32_t curReconnects = reconnects.load(std::memory_order_relaxed);
+            const bool isHome = signaling.isHome();
+            const bool supportsReconnect = signaling.transportConfig().supportsReconnect;
+
+            std::string upgradeTarget;
+            bool triggerSilentHq = false;
+            bool triggerSilent1080Fallback = false;
+            {
+                std::lock_guard<std::mutex> lock(resMutex);
+                const uint64_t elapsed = now >= resPhaseStartMs ? (now - resPhaseStartMs) : 0;
+                const bool hasFreshFrame = curDecoded > resDecodedBaseline;
+
+                switch (resPhase) {
+                case ResSwitchPhase::None:
+                    // Safety net: if 1920x1080 arrived late (e.g. after a previous timeout abort)
+                    // while the user's desired tier is still HQ/1440 on a plain-tier-pinned xCloud
+                    // session, run the silent HQ reconnect now to unlock 18-19 Mbps.
+                    if (hasFreshFrame && curW >= 1920 && curH >= 1080 && plainTierPinned &&
+                        StreamPlayer::needsSilentHqReconnect(desiredResolutionAlias, true, isHome, supportsReconnect)) {
+                        upgradeTarget = desiredResolutionAlias;
+                        options.resolutionAlias = upgradeTarget;
+                        resTargetAlias = upgradeTarget;
+                        res1080ArrivedMs = 0;
+                        resDecodedBaseline = curDecoded;
+                        resPhase = ResSwitchPhase::HqReconnect;
+                        resPhaseStartMs = now;
+                        resWasTwoStage = false;
+                        resReconnectsAtStart = curReconnects;
+                        triggerSilentHq = true;
+                    }
+                    break;
+
+                case ResSwitchPhase::Downshift720:
+                    if (hasFreshFrame && curH > 0 && curH <= 720) {
+                        resPhase = ResSwitchPhase::Done;
+                        resDoneUntilMs = now + 1200;
+                    } else if (elapsed >= kDownshiftTimeoutMs) {
+                        resPhase = ResSwitchPhase::None;
+                    }
+                    break;
+
+                case ResSwitchPhase::Upshift1080:
+                    if (hasFreshFrame && curW >= 1920 && curH >= 1080) {
+                        if (!pendingResolutionTier.empty()) {
+                            upgradeTarget = std::move(pendingResolutionTier);
+                            pendingResolutionTier.clear();
+                            options.resolutionAlias = upgradeTarget;
+                            resTargetAlias = upgradeTarget;
+                            res1080ArrivedMs = 0;
+                            resDecodedBaseline = curDecoded;
+                            if (supportsReconnect && !isHome) {
+                                resPhase = ResSwitchPhase::HqReconnect;
+                                resPhaseStartMs = now;
+                                resWasTwoStage = true;
+                                resReconnectsAtStart = curReconnects;
+                                triggerSilentHq = true;
+                            } else if (upgradeTarget == "1440") {
+                                resPhase = ResSwitchPhase::Upshift1080;
+                                resPhaseStartMs = now;
+                                res1080ArrivedMs = now;
+                            } else {
+                                resPhase = ResSwitchPhase::Done;
+                                resDoneUntilMs = now + 1200;
+                            }
+                        } else if (resTargetAlias == "1440") {
+                            if (curH >= 1440) {
+                                resPhase = ResSwitchPhase::Done;
+                                resDoneUntilMs = now + 1200;
+                            } else {
+                                if (res1080ArrivedMs == 0) res1080ArrivedMs = now;
+                                if (now - res1080ArrivedMs >= k1440GraceWindowMs ||
+                                    elapsed >= kUpshiftNoReconnectTimeoutMs) {
+                                    resPhase = ResSwitchPhase::Done;
+                                    resDoneUntilMs = now + 1200;
+                                }
+                            }
+                        } else {
+                            resPhase = ResSwitchPhase::Done;
+                            resDoneUntilMs = now + 1200;
+                        }
+                    } else if (curH > 0 && curH <= 720 && supportsReconnect && !isHome) {
+                        if (upshiftFallbackReconnects == 0 && elapsed >= inbandUpshiftTimeoutMs) {
+                            ++upshiftFallbackReconnects;
+                            // Keep options.resolutionAlias = "1080" and preserve pendingResolutionTier
+                            // so "1080HQ"/"1440" is never sent directly while still at <= 720p.
+                            options.resolutionAlias = "1080";
+                            plainTierPinned = true;
+                            resPhaseStartMs = now;
+                            resReconnectsAtStart = curReconnects;
+                            resDecodedBaseline = curDecoded;
+                            triggerSilent1080Fallback = true;
+                        } else if (upshiftFallbackReconnects >= 1 &&
+                                   curReconnects > resReconnectsAtStart &&
+                                   elapsed >= postReconnectUpshiftTimeoutMs) {
+                            XC_LOGW("resolution upshift to %s stayed at %dp after silent 1080 reconnect; aborting",
+                                    resTargetAlias.c_str(), curH);
+                            pendingResolutionTier.clear();
+                            resPhase = ResSwitchPhase::None;
+                        }
+                    } else if (elapsed >= kUpshiftNoReconnectTimeoutMs) {
+                        pendingResolutionTier.clear();
+                        resPhase = ResSwitchPhase::None;
+                    }
+                    break;
+
+                case ResSwitchPhase::HqReconnect: {
+                    const int targetH = (resTargetAlias == "1440") ? 1440 : 1080;
+                    const bool reconnected = curReconnects > resReconnectsAtStart;
+                    if (reconnected && hasFreshFrame && curH >= targetH) {
+                        resPhase = ResSwitchPhase::Done;
+                        resDoneUntilMs = now + 1400;
+                    } else if (reconnected && hasFreshFrame && resTargetAlias == "1440" && curH >= 1080) {
+                        if (res1080ArrivedMs == 0) res1080ArrivedMs = now;
+                        if (now - res1080ArrivedMs >= k1440GraceWindowMs) {
+                            XC_LOGI("resolution switch to 1440 settled at %dx%d after grace window", curW, curH);
+                            resPhase = ResSwitchPhase::Done;
+                            resDoneUntilMs = now + 1400;
+                        }
+                    } else if (elapsed >= kHqReconnectTimeoutMs) {
+                        XC_LOGW("resolution switch to %s timed out in HqReconnect at %dx%d",
+                                resTargetAlias.c_str(), curW, curH);
+                        resPhase = ResSwitchPhase::None;
+                    }
+                    break;
+                }
+
+                case ResSwitchPhase::Done:
+                    if (now >= resDoneUntilMs) {
+                        resPhase = ResSwitchPhase::None;
+                    }
+                    break;
+                }
+            }
+            if (triggerSilentHq) {
+                XC_LOGI("resolution upshift reached %dx%d: triggering silent WebRTC reconnect for %s",
+                        curW, curH, upgradeTarget.c_str());
+                s.reset();
+                silentReconnect.store(true, std::memory_order_release);
+                reconnecting.store(true, std::memory_order_release);
+                return reconnect(checkpoint);
+            }
+            if (triggerSilent1080Fallback) {
+                XC_LOGW("resolution upshift in-band 1080 timed out at %dx%d: triggering silent WebRTC reconnect with 1080 (pending=%s)",
+                        curW, curH, resTargetAlias.c_str());
+                s.reset();
+                silentReconnect.store(true, std::memory_order_release);
+                reconnecting.store(true, std::memory_order_release);
+                return reconnect(checkpoint);
+            }
+            if (!upgradeTarget.empty()) {
+                XC_LOGI("resolution upshift reached %dx%d: upgrading tier to %s",
+                        curW, curH, upgradeTarget.c_str());
+                s->requestResolution(upgradeTarget);
+            }
+        }
         s->tick(checkpoint);
         // xCloud sends video all the time, even for a still picture: three
         // seconds without a packet is a dead connection, long before WebRTC
@@ -1434,6 +1748,10 @@ struct StreamPlayer::Impl {
     }
 
     void stop() {
+        {
+            std::lock_guard<std::mutex> lock(resMutex);
+            pendingResolutionTier.clear();
+        }
         end("stopped");
         if (auto s = current()) s->close();
         if (inputThread.joinable()) inputThread.join();
@@ -1474,6 +1792,7 @@ struct StreamPlayerTestOps {
     std::function<void()> popFrame;
     std::function<void(const stream::TextInputRequest&)> pushText;
     std::function<void(const std::string&)> cancelText;
+    std::function<void(uint64_t, uint64_t)> setResTimeouts;
 };
 
 std::atomic<bool> g_streamPlayerTestHooksEnabled{false};
@@ -1511,6 +1830,11 @@ StreamPlayer::StreamPlayer(stream::IStreamSignaling& signaling) : impl_(std::mak
         };
         ops.pushText = [raw](const stream::TextInputRequest& req) { raw->enqueueTextInput(req); };
         ops.cancelText = [raw](const std::string& id) { raw->cancelTextInput(id); };
+        ops.setResTimeouts = [raw](uint64_t inbandMs, uint64_t postReconnectMs) {
+            std::lock_guard<std::mutex> lock(raw->resMutex);
+            raw->inbandUpshiftTimeoutMs = inbandMs;
+            raw->postReconnectUpshiftTimeoutMs = postReconnectMs;
+        };
         std::lock_guard<std::mutex> lock(g_streamPlayerTestMutex);
         g_streamPlayerTestOps[this] = std::move(ops);
     }
@@ -1622,6 +1946,30 @@ void StreamPlayer::sendKbm(const input::KbmInput& in) {
     impl_->inputCv.notify_one();
 }
 
+void StreamPlayer::sendMouseAbsolute(int x, int y, int width, int height) {
+    if (!impl_->running || width <= 0 || height <= 0) return;
+    {
+        std::lock_guard<std::mutex> lock(impl_->inputMutex);
+        // Coalesce consecutive absolute pointer moves to keep the live cursor crisp.
+        if (!impl_->pendingMouseAbs.empty()) {
+            impl_->pendingMouseAbs.back() = {x, y, width, height};
+        } else {
+            impl_->pendingMouseAbs.push_back({x, y, width, height});
+        }
+    }
+    impl_->inputCv.notify_one();
+}
+
+bool StreamPlayer::remoteCursorVisible() const {
+    return impl_->remoteCursorVisible.load(std::memory_order_acquire);
+}
+
+void StreamPlayer::videoSize(int& width, int& height) const {
+    const uint32_t sz = impl_->pictureSize.load(std::memory_order_relaxed);
+    width = static_cast<int>(sz >> 16);
+    height = static_cast<int>(sz & 0xFFFFu);
+}
+
 bool StreamPlayer::titleFocused() const { return impl_->titleFocus != Impl::TitleFocus::Unfocused; }
 
 bool StreamPlayer::titleFocusConfirmed() const { return impl_->titleFocus == Impl::TitleFocus::Focused; }
@@ -1670,6 +2018,18 @@ uint32_t StreamPlayer::reconnects() const { return impl_->reconnects; }
 
 void StreamPlayer::requestReconnect() {
     if (!impl_->signaling.transportConfig().supportsReconnect) return;
+    const int curH = static_cast<int>(impl_->pictureSize.load(std::memory_order_relaxed) & 0xFFFFu);
+    {
+        std::lock_guard<std::mutex> lock(impl_->resMutex);
+        if (!impl_->desiredResolutionAlias.empty() && (curH == 0 || curH > 720)) {
+            impl_->options.resolutionAlias = impl_->desiredResolutionAlias;
+            impl_->pendingResolutionTier.clear();
+            if (impl_->maxBitrateMbps == 0 && impl_->sdpVideoBitrateKbps == 0) {
+                impl_->options.maxBitrate =
+                    defaultBitrateForAlias(impl_->desiredResolutionAlias, impl_->signaling.transportConfig());
+            }
+        }
+    }
     if (!impl_->reconnecting.exchange(true)) {
         XC_LOGI("user requested stream reload / reconnect");
     }
@@ -1683,8 +2043,173 @@ void StreamPlayer::simulateDrop() {
     if (auto s = impl_->current()) s->simulateDrop();
 }
 
+bool StreamPlayer::needsSilentHqReconnect(const std::string& requestedAlias, bool plainTierPinned,
+                                          bool isHome, bool supportsReconnect) {
+    return !isHome && supportsReconnect && plainTierPinned &&
+           (requestedAlias == "1080HQ" || requestedAlias == "1440");
+}
+
+std::string StreamPlayer::stageResolutionUpshift(int currentHeight, const std::string& requestedAlias,
+                                                 bool isHome, std::string& pendingTier) {
+    if (!isHome && currentHeight > 0 && currentHeight <= 720 &&
+        (requestedAlias == "1080HQ" || requestedAlias == "1440")) {
+        pendingTier = requestedAlias;
+        return "1080";
+    }
+    pendingTier.clear();
+    return requestedAlias;
+}
+
+StreamPlayer::ResolutionSwitchStatus StreamPlayer::resolutionSwitchStatus() const {
+    ResolutionSwitchStatus st;
+    const uint64_t now = platform::nowMs();
+    const bool isReconnectingNow = impl_->reconnecting.load(std::memory_order_relaxed);
+    const uint32_t curReconnects = impl_->reconnects.load(std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(impl_->resMutex);
+    switch (impl_->resPhase) {
+    case Impl::ResSwitchPhase::None:
+        return st;
+    case Impl::ResSwitchPhase::Downshift720: {
+        const uint64_t elapsed = now >= impl_->resPhaseStartMs ? (now - impl_->resPhaseStartMs) : 0;
+        st.active = true;
+        st.progress = std::clamp(static_cast<float>(0.10 + 0.82 * (1.0 - std::exp(-2.2 * static_cast<double>(elapsed) / 2200.0))),
+                                 0.10f, 0.92f);
+        st.targetAlias = impl_->resTargetAlias;
+        return st;
+    }
+    case Impl::ResSwitchPhase::Upshift1080: {
+        const uint64_t elapsed = now >= impl_->resPhaseStartMs ? (now - impl_->resPhaseStartMs) : 0;
+        st.active = true;
+        st.reloading = isReconnectingNow;
+        st.waitingServer = !st.reloading;
+        if (!impl_->pendingResolutionTier.empty()) {
+            const double base = impl_->upshiftFallbackReconnects > 0 ? 0.38 : 0.06;
+            const double span = 0.72 - base;
+            st.progress = std::clamp(static_cast<float>(base + span * (1.0 - std::exp(-2.0 * static_cast<double>(elapsed) / 15000.0))),
+                                     0.06f, 0.72f);
+        } else {
+            st.progress = std::clamp(static_cast<float>(0.06 + 0.86 * (1.0 - std::exp(-2.0 * static_cast<double>(elapsed) / 15000.0))),
+                                     0.06f, 0.92f);
+        }
+        st.targetAlias = impl_->resTargetAlias;
+        return st;
+    }
+    case Impl::ResSwitchPhase::HqReconnect: {
+        const uint64_t elapsed = now >= impl_->resPhaseStartMs ? (now - impl_->resPhaseStartMs) : 0;
+        st.active = true;
+        st.reloading = isReconnectingNow || curReconnects <= impl_->resReconnectsAtStart;
+        st.waitingServer = !st.reloading;
+        st.targetAlias = impl_->resTargetAlias;
+        if (impl_->resWasTwoStage) {
+            st.progress = std::clamp(static_cast<float>(0.72 + 0.24 * (1.0 - std::exp(-2.2 * static_cast<double>(elapsed) / 3500.0))),
+                                     0.72f, 0.96f);
+        } else {
+            st.progress = std::clamp(static_cast<float>(0.12 + 0.83 * (1.0 - std::exp(-2.2 * static_cast<double>(elapsed) / 3500.0))),
+                                     0.12f, 0.95f);
+        }
+        return st;
+    }
+    case Impl::ResSwitchPhase::Done:
+        if (now < impl_->resDoneUntilMs) {
+            st.active = true;
+            st.completed = true;
+            st.progress = 1.0f;
+            st.targetAlias = impl_->resTargetAlias;
+        }
+        return st;
+    }
+    return st;
+}
+
 void StreamPlayer::requestResolution(const std::string& alias) {
-    if (auto s = impl_->current()) s->requestResolution(alias);
+    const int curH = static_cast<int>(impl_->pictureSize.load(std::memory_order_relaxed) & 0xFFFFu);
+    const uint64_t curDecoded = impl_->decodedFrames.load(std::memory_order_relaxed);
+    const uint64_t now = platform::nowMs();
+    const bool isHome = impl_->signaling.isHome();
+    const auto tcfg = impl_->signaling.transportConfig();
+    const bool canReconnect = tcfg.supportsReconnect;
+    std::string deferred;
+    std::string immediate;
+    bool triggerSilentReconnect = false;
+    {
+        std::lock_guard<std::mutex> lock(impl_->resMutex);
+        impl_->desiredResolutionAlias = alias;
+        immediate = stageResolutionUpshift(curH, alias, isHome, impl_->pendingResolutionTier);
+        deferred = impl_->pendingResolutionTier;
+        impl_->res1080ArrivedMs = 0;
+        impl_->resDecodedBaseline = curDecoded;
+        impl_->upshiftFallbackReconnects = 0;
+        impl_->resTargetAlias = alias;
+        if (impl_->maxBitrateMbps == 0 && impl_->sdpVideoBitrateKbps == 0) {
+            impl_->options.maxBitrate = defaultBitrateForAlias(alias, tcfg);
+        }
+        if (!deferred.empty()) {
+            // Case A: <= 720p on cloud xCloud requesting 1080HQ/1440 -> stage plain "1080" first.
+            impl_->plainTierPinned = true;
+            impl_->options.resolutionAlias = "1080";
+            impl_->resPhase = Impl::ResSwitchPhase::Upshift1080;
+            impl_->resPhaseStartMs = now;
+            impl_->resWasTwoStage = true;
+            impl_->resReconnectsAtStart = impl_->reconnects.load(std::memory_order_relaxed);
+        } else if (needsSilentHqReconnect(alias, impl_->plainTierPinned, isHome, canReconnect)) {
+            // Case B: already > 720p (or unknown) on plain-tier-pinned xCloud -> silent WebRTC reconnect.
+            impl_->options.resolutionAlias = alias;
+            impl_->resPhase = Impl::ResSwitchPhase::HqReconnect;
+            impl_->resPhaseStartMs = now;
+            impl_->resWasTwoStage = false;
+            impl_->resReconnectsAtStart = impl_->reconnects.load(std::memory_order_relaxed);
+            triggerSilentReconnect = true;
+        } else if (alias == "720") {
+            // Case C: downshift to 720p.
+            if (!isHome) impl_->plainTierPinned = true;
+            impl_->options.resolutionAlias = "720";
+            if (curH == 0 || curH > 720) {
+                impl_->resPhase = Impl::ResSwitchPhase::Downshift720;
+                impl_->resPhaseStartMs = now;
+                impl_->resWasTwoStage = false;
+            } else if (impl_->resPhase != Impl::ResSwitchPhase::None) {
+                impl_->resPhase = Impl::ResSwitchPhase::Done;
+                impl_->resDoneUntilMs = now + 900;
+            }
+        } else if (alias == "1080") {
+            // Case D: plain 1080p.
+            if (!isHome) impl_->plainTierPinned = true;
+            impl_->options.resolutionAlias = "1080";
+            if (curH > 0 && curH <= 720) {
+                impl_->resPhase = Impl::ResSwitchPhase::Upshift1080;
+                impl_->resPhaseStartMs = now;
+                impl_->resWasTwoStage = false;
+                impl_->resReconnectsAtStart = impl_->reconnects.load(std::memory_order_relaxed);
+            } else {
+                impl_->resPhase = Impl::ResSwitchPhase::Done;
+                impl_->resDoneUntilMs = now + 1000;
+            }
+        } else {
+            // Case E: already on HQ or Home console requesting 1080HQ/1440.
+            impl_->options.resolutionAlias = alias;
+            if ((alias == "1440" && curH > 0 && curH < 1440) || (curH > 0 && curH <= 720)) {
+                impl_->resPhase = Impl::ResSwitchPhase::Upshift1080;
+                impl_->resPhaseStartMs = now;
+                impl_->resWasTwoStage = false;
+                impl_->resReconnectsAtStart = impl_->reconnects.load(std::memory_order_relaxed);
+            } else {
+                impl_->resPhase = Impl::ResSwitchPhase::Done;
+                impl_->resDoneUntilMs = now + 1000;
+            }
+        }
+    }
+    if (triggerSilentReconnect) {
+        XC_LOGI("resolution promotion to %s from plain tier (%dp): triggering silent WebRTC reconnect",
+                alias.c_str(), curH);
+        impl_->silentReconnect.store(true, std::memory_order_release);
+        impl_->reconnecting.store(true, std::memory_order_release);
+        return;
+    }
+    if (!deferred.empty()) {
+        XC_LOGI("resolution upshift from %dp: requesting %s first, deferring %s until 1080p arrives",
+                curH, immediate.c_str(), deferred.c_str());
+    }
+    if (auto s = impl_->current()) s->requestResolution(immediate);
 }
 
 void StreamPlayer::tick(const std::function<void(const char*)>& checkpoint) { impl_->tick(checkpoint); }
@@ -1720,28 +2245,42 @@ void StreamPlayer::setPreferHwDecode(bool on) { impl_->preferHwDecode = on; }
 bool StreamPlayer::preferHwDecode() const { return impl_->preferHwDecode; }
 
 void StreamPlayer::setSdpVideoBitrateKbps(uint32_t kbps) {
+    std::lock_guard<std::mutex> lock(impl_->resMutex);
     impl_->sdpVideoBitrateKbps = kbps;
+    impl_->options.sdpVideoBitrateKbps = kbps;
 }
 
 void StreamPlayer::setMaxBitrate(int mbps) {
-    if (mbps == -1 || mbps >= 100) {
-        impl_->maxBitrateMbps = -1;
+    if (mbps <= 0 || mbps >= 100) {
+        impl_->maxBitrateMbps = 0;
     } else {
-        impl_->maxBitrateMbps = std::clamp(mbps, 0, 75);
+        impl_->maxBitrateMbps = std::clamp(mbps, 5, 75);
     }
-    if (auto s = impl_->current()) {
-        const auto tcfg = impl_->signaling.transportConfig();
-        uint32_t bps = 0;
-        if (impl_->maxBitrateMbps == -1) {
-            bps = tcfg.clientOpensInput ? std::max(tcfg.defaultMaxBitrate, 75000000u) : 100000000u;
-        } else if (impl_->maxBitrateMbps > 0) {
+    const auto tcfg = impl_->signaling.transportConfig();
+    uint32_t bps = 0;
+    {
+        std::lock_guard<std::mutex> lock(impl_->resMutex);
+        const std::string activeAlias = !impl_->resTargetAlias.empty()
+                                            ? impl_->resTargetAlias
+                                            : (!impl_->options.resolutionAlias.empty() ? impl_->options.resolutionAlias
+                                                                                       : tcfg.resolutionAlias);
+        if (impl_->maxBitrateMbps > 0) {
             bps = static_cast<uint32_t>(impl_->maxBitrateMbps) * 1000000u;
         } else {
-            bps = tcfg.defaultMaxBitrate > 0 ? tcfg.defaultMaxBitrate : 25000000u;
-            if (uint32_t deviceCap = display::caps().defaultMaxBitrate; deviceCap > 0) {
-                bps = std::min(bps, deviceCap);
+            bps = defaultBitrateForAlias(activeAlias, tcfg);
+        }
+        impl_->options.maxBitrate = bps;
+        if (!tcfg.clientOpensInput) {
+            if (impl_->maxBitrateMbps > 0) {
+                impl_->options.sdpVideoBitrateKbps = (impl_->sdpVideoBitrateKbps > 0)
+                    ? impl_->sdpVideoBitrateKbps
+                    : (static_cast<uint32_t>(impl_->maxBitrateMbps) * 1000u);
+            } else {
+                impl_->options.sdpVideoBitrateKbps = impl_->sdpVideoBitrateKbps;
             }
         }
+    }
+    if (auto s = impl_->current()) {
         s->setMaxBitrate(bps);
     }
 }
@@ -1974,6 +2513,13 @@ bool cancelTextInputForTest(StreamPlayer& player, const std::string& id) {
     auto ops = findTestOps(player);
     if (!ops.cancelText) return false;
     ops.cancelText(id);
+    return true;
+}
+
+bool setResolutionTimeoutsForTest(StreamPlayer& player, uint64_t inbandMs, uint64_t postReconnectMs) {
+    auto ops = findTestOps(player);
+    if (!ops.setResTimeouts) return false;
+    ops.setResTimeouts(inbandMs, postReconnectMs);
     return true;
 }
 

@@ -151,9 +151,8 @@ namespace {
 int resolutionToInt(const std::string& res) {
     if (res == "720p") return 1;
     if (res == "1440p" || res == "best") return 2;
-    if (res == "1080p-8m") return 3;
     if (res == "1080p-hq") return 4;
-    return 0;
+    return 0;  // includes legacy "1080p-8m" -> "1080p"
 }
 
 // "padMap": absent keeps `fallback`; present but not a complete map of
@@ -193,9 +192,9 @@ bool Settings::load(const std::string& path) {
     region = (*j)["region"].str(region);
     loginCountry = (*j)["loginCountry"].str(loginCountry);
     storeCountry = normalizeStoreCountry((*j)["storeCountry"].str(storeCountry));
-    if (resolution != "720p" && resolution != "1080p-8m" && resolution != "1080p-hq" &&
+    if (resolution != "720p" && resolution != "1080p-hq" &&
         resolution != "1440p" && resolution != "best") {
-        resolution = "1080p";
+        resolution = "1080p";  // also migrates legacy "1080p-8m"
     }
     hidden.clear();
     for (const auto& id : (*j)["hidden"].items())
@@ -245,8 +244,8 @@ bool Settings::load(const std::string& path) {
     desktopFullscreen = (*j)["desktopFullscreen"].asBool(desktopFullscreen);
     handheldProfile = (*j)["handheldProfile"].asBool(handheldProfile);
     int parsedBitrate = static_cast<int>((*j)["maxBitrateMbps"].asInt(maxBitrateMbps));
-    if (parsedBitrate == -1 || parsedBitrate >= 100) maxBitrateMbps = -1;
-    else maxBitrateMbps = std::clamp(parsedBitrate, 0, 50);
+    if (parsedBitrate <= 0 || parsedBitrate >= 100) maxBitrateMbps = 0;
+    else maxBitrateMbps = std::clamp(parsedBitrate, 5, 75);
     gameVolume = static_cast<int>(std::clamp<int64_t>((*j)["gameVolume"].asInt(gameVolume), 0, 200));
     keyMap = keyMapFromJson((*j)["keyMap"], input::defaultKeyMap());
     padMap = readPadMapOr((*j)["padMap"], input::defaultPadMap(), "the settings");
@@ -378,6 +377,7 @@ bool Settings::load(const std::string& path) {
         p.fpsLimit = (pFps == 30 || pFps == 60 || pFps == 120) ? pFps : 0;
         int resDef = resolutionToInt(resolution);
         p.resolution = static_cast<int>(std::clamp<int64_t>(obj["resolution"].asInt(resDef), 0, 4));
+        if (p.resolution == 3) p.resolution = 0;  // migrate legacy 1080p-8m -> 1080p
         p.deadzoneLeft = static_cast<int>(std::clamp<int64_t>(obj["deadzoneLeft"].asInt(deadzoneLeft), 0, 50));
         p.deadzoneRight = static_cast<int>(std::clamp<int64_t>(obj["deadzoneRight"].asInt(deadzoneRight), 0, 50));
         p.triggerStrength = static_cast<int>(std::clamp<int64_t>(obj["triggerStrength"].asInt(triggerStrength), 0, 4));

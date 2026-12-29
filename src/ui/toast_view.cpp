@@ -76,4 +76,58 @@ Canvas renderToastPanel(const Fonts& fonts, const std::vector<std::string>& text
     return c;
 }
 
+Canvas renderProgressPanel(const Fonts& fonts, const std::string& title,
+                           const std::string& subtitle, float progress, bool completed) {
+    const float clamped = std::clamp(progress, 0.0f, 1.0f);
+    const int pct = completed ? 100 : static_cast<int>(clamped * 100.0f + 0.5f);
+    const std::string pctText = std::to_string(pct) + "%";
+
+    const int titlePx = 20;
+    const int subPx = 14;
+    const int padX = fonts.scaleMetric(22);
+    const int padY = fonts.scaleMetric(14);
+    const int barH = fonts.scaleMetric(10);
+    const int pctW = fonts.bold.measure("100%", titlePx);
+    const int titleW = fonts.semibold.measure(title, titlePx);
+    const int subW = fonts.regular.measure(subtitle, subPx);
+    const int maxTextW = std::max(titleW + pctW + fonts.scaleMetric(28), subW);
+    const int w = std::clamp(maxTextW + 2 * padX + 10, fonts.scaleMetric(480), fonts.scaleMetric(680));
+    const int h = fonts.scaleMetric(92);
+
+    Canvas c(w, h);
+    c.clear(rgba(26, 28, 32, 242));
+    c.strokeRect({0, 0, w, h}, rgba(255, 255, 255, 42), 1, 0);
+
+    const Color accent = completed ? rgba(34, 197, 94) : kAccent;
+    c.fillRect({0, 0, 5, h}, accent);
+
+    const int contentX = padX + 3;
+    const int contentW = w - contentX - padX;
+    const int titleY = padY - fonts.scaleMetric(2);
+    const int rightPctW = fonts.bold.measure(pctText, titlePx);
+    const int titleMaxW = std::max(80, contentW - rightPctW - fonts.scaleMetric(14));
+    fonts.semibold.drawTruncated(c, title, contentX, titleY, titlePx, titleMaxW, kText);
+    fonts.bold.draw(c, pctText, contentX + contentW - rightPctW, titleY, titlePx,
+                    completed ? rgba(74, 222, 128) : kText);
+
+    const int barY = titleY + fonts.semibold.scaledPx(titlePx) + fonts.scaleMetric(10);
+    const int barR = std::max(2, barH / 2);
+    c.fillRect({contentX, barY, contentW, barH}, rgba(255, 255, 255, 28), barR);
+    const int fillW = completed ? contentW : std::max(barH, static_cast<int>(contentW * clamped));
+    if (clamped > 0.0f || completed) {
+        c.fillRect({contentX, barY, std::min(fillW, contentW), barH}, rgba(34, 197, 94), barR);
+        if (!completed && fillW > barH + 8) {
+            const int hiW = std::min(fonts.scaleMetric(18), fillW - 4);
+            c.fillRect({contentX + fillW - hiW - 2, barY + 1, hiW, std::max(2, barH - 2)},
+                       rgba(134, 239, 172, 180), std::max(1, barR - 1));
+        }
+    }
+
+    if (!subtitle.empty()) {
+        const int subY = barY + barH + fonts.scaleMetric(8);
+        fonts.regular.drawTruncated(c, subtitle, contentX, subY, subPx, contentW, rgba(185, 192, 200));
+    }
+    return c;
+}
+
 }  // namespace xc::ui

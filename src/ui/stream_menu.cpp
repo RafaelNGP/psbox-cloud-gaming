@@ -23,12 +23,9 @@ namespace {
 
 constexpr Color kDark = rgba(20, 20, 20);
 constexpr Color kWarnColor = rgba(255, 176, 32);  // the connection warning
-constexpr int kBitrates[] = {-1, 0, 15, 20, 25, 30, 35, 40, 45, 50};
-constexpr int kBitratesCount = sizeof(kBitrates) / sizeof(kBitrates[0]);
 
 const char* resolutionName(int r) {
     return r == 1 ? "720p"
-         : r == 3 ? "1080p (8M)"
          : r == 4 ? "1080p HQ"
          : r == 2 ? tr(Str::ResBest)
                   : "1080p";
@@ -120,7 +117,7 @@ bool StreamMenu::itemInTab(int item, MenuTab tab) const {
         return false;
     }
     if (tab == MenuTab::General) {
-        return item == XboxButton || item == VirtualMouseItem || item == TouchOverlayItem || item == TouchInvertSticksItem ||
+        return item == XboxButton || item == VirtualMouseItem || item == VirtualKeyboardItem || item == TouchOverlayItem || item == TouchInvertSticksItem ||
                item == TouchLayoutStudioItem || item == MicMuteItem ||
                item == Stats || item == Upscaler || item == Sharpness || item == Deband ||
                item == Resolution || item == VideoDecoderItem || item == FpsLimiterItem ||
@@ -147,7 +144,8 @@ bool StreamMenu::itemShown(int item) const {
     case VibrationItem:
     case MicMuteItem:
         return kPolicy.showTouchItems;
-    case VirtualMouseItem: return mouseKeyboard_ || gfnStream_;
+    case VirtualMouseItem:
+    case VirtualKeyboardItem: return mouseKeyboard_ || gfnStream_;
     case VideoDecoderItem: return true;
     case FpsLimiterItem: return true;
     case BitrateLimiterItem: return true;
@@ -523,6 +521,9 @@ MenuAction StreamMenu::handle(const NavInput& navIn) {
         virtualMouse_ = !virtualMouse_;
         return MenuAction::VirtualMouseToggle;
     }
+    if (selected_ == VirtualKeyboardItem && in.accept) {
+        return MenuAction::VirtualKeyboard;
+    }
     if (selected_ == TouchOverlayItem && (in.left || in.right || in.accept)) {
         touchOverlayEnabled_ = !touchOverlayEnabled_;
         return MenuAction::TouchOverlayToggle;
@@ -554,11 +555,15 @@ MenuAction StreamMenu::handle(const NavInput& navIn) {
     }
     if (selected_ == Resolution && (in.left || in.right)) {
         int pos = 0;
-        int n = 5;  // 720p, 1080p-8m, 1080p, 1080p-hq, Best (Auto)
+        int n = 4;  // 720p, 1080p, 1080p-hq, Best (Auto)
+        const int curRes = resolution_ == 3 ? 0 : resolution_;
         for (int i = 0; i < n; ++i)
-            if (kResolutionOrder[i] == resolution_) pos = i;
+            if (kResolutionOrder[i] == curRes) pos = i;
         pos = in.left ? (pos + n - 1) % n : (pos + 1) % n;
         resolution_ = kResolutionOrder[pos];
+        applied_ = resolution_;
+        resolutionAsked_ = true;
+        return MenuAction::Resolution;
     }
     if (selected_ == VideoDecoderItem && (in.left || in.right || in.accept)) {
         videoDecoder_ = (videoDecoder_ == 0) ? 1 : 0;
@@ -575,12 +580,12 @@ MenuAction StreamMenu::handle(const NavInput& navIn) {
         return MenuAction::FpsLimiter;
     }
     if (selected_ == BitrateLimiterItem && (in.left || in.right)) {
-        int pos = 1; // default to Auto (0)
-        for (int i = 0; i < kBitratesCount; ++i) {
-            if (kBitrates[i] == maxBitrateMbps_) pos = i;
-        }
-        pos = in.left ? (pos + kBitratesCount - 1) % kBitratesCount : (pos + 1) % kBitratesCount;
-        maxBitrateMbps_ = kBitrates[pos];
+        int pos = (maxBitrateMbps_ <= 0 || maxBitrateMbps_ >= 100)
+                      ? kBitrateAutoIndex
+                      : (std::clamp(maxBitrateMbps_, kBitrateMinMbps, kBitrateMaxMbps) - kBitrateMinMbps);
+        int nextPos = in.left ? (pos + kBitrateOptionCount - 1) % kBitrateOptionCount
+                              : (pos + 1) % kBitrateOptionCount;
+        maxBitrateMbps_ = (nextPos >= kBitrateAutoIndex) ? 0 : (kBitrateMinMbps + nextPos);
         return MenuAction::BitrateLimiter;
     }
     if (selected_ == VrrItem && (in.left || in.right || in.accept)) {
@@ -675,9 +680,8 @@ MenuAction StreamMenu::handle(const NavInput& navIn) {
 }
 
 std::string StreamMenu::formatBitrateLabel(int mbps) {
-    if (mbps == -1 || mbps >= 100) return tr(Str::BitrateUnlimited);
-    if (mbps == 0) return tr(Str::BitrateAuto);
-    return std::to_string(mbps) + (mbps > 15 ? " Mbps (experimental)" : " Mbps");
+    if (mbps <= 0 || mbps >= 100) return tr(Str::BitrateAuto);
+    return std::to_string(std::clamp(mbps, kBitrateMinMbps, kBitrateMaxMbps)) + " Mbps";
 }
 
 // The guitar's tab: its settings, then what to bind in Fortnite Festival, one lane per row in the
@@ -803,6 +807,7 @@ const char* StreamMenu::itemDescription(int item) const {
     switch (item) {
         case XboxButton: return tr(Str::MenuDescXboxButton);
         case VirtualMouseItem: return tr(Str::SettingDescVirtualMouse);
+        case VirtualKeyboardItem: return tr(Str::SettingDescVirtualKeyboard);
         case TouchOverlayItem: return tr(Str::SettingDescTouchOverlay);
         case TouchOpacityItem: return tr(Str::SettingDescTouchOpacity);
         case TouchInvertSticksItem: return tr(Str::SettingDescTouchInvertSticks);
@@ -1212,6 +1217,7 @@ Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
 
         const char* label = i == XboxButton            ? tr(Str::MenuXboxButton)
                             : i == VirtualMouseItem      ? tr(Str::MenuVirtualMouse)
+                            : i == VirtualKeyboardItem   ? tr(Str::MenuVirtualKeyboard)
                             : i == SessionItem           ? tr(Str::AutoReconnect)
                             : i == TouchOverlayItem      ? tr(Str::TouchOverlay)
                             : i == TouchOpacityItem      ? tr(Str::TouchOpacity)
@@ -1489,7 +1495,38 @@ Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
     // 4. Dynamic Description of Selected Option & Button Hints at bottom
     const int hy = kMenuH - 46;
     c.fillRect({kPad, 930, kMenuW - 2 * kPad, 1}, rgba(50, 50, 50));
-    {
+    if (resProgress_.active) {
+        const float clamped = std::clamp(resProgress_.progress, 0.0f, 1.0f);
+        const int pct = resProgress_.completed ? 100 : static_cast<int>(clamped * 100.0f + 0.5f);
+        const std::string pctText = std::to_string(pct) + "%";
+        const Rect box{kPad, 938, kMenuW - 2 * kPad, 72};
+        c.fillRect(box, rgba(32, 36, 40), 8);
+        c.strokeRect(box, resProgress_.completed ? rgba(34, 197, 94, 140) : rgba(255, 255, 255, 36), 1, 8);
+        c.fillRect({box.x, box.y + 8, 4, box.h - 16}, resProgress_.completed ? rgba(34, 197, 94) : rgba(16, 124, 16), 2);
+
+        const int ix = box.x + 14;
+        const int iw = box.w - 26;
+        const int titlePx = 16;
+        const int subPx = 13;
+        const int pctW = fonts_.bold.measure(pctText, titlePx);
+        fonts_.semibold.drawTruncated(c, resProgress_.title, ix, box.y + 8, titlePx, std::max(80, iw - pctW - 10), kWhite);
+        fonts_.bold.draw(c, pctText, ix + iw - pctW, box.y + 8, titlePx, resProgress_.completed ? rgba(74, 222, 128) : kWhite);
+
+        const int barY = box.y + 34;
+        const int barH = 10;
+        c.fillRect({ix, barY, iw, barH}, rgba(255, 255, 255, 28), 5);
+        const int fillW = resProgress_.completed ? iw : std::max(barH, static_cast<int>(iw * clamped));
+        if (clamped > 0.0f || resProgress_.completed) {
+            c.fillRect({ix, barY, std::min(fillW, iw), barH}, rgba(34, 197, 94), 5);
+            if (!resProgress_.completed && fillW > barH + 8) {
+                const int hiW = std::min(16, fillW - 4);
+                c.fillRect({ix + fillW - hiW - 2, barY + 1, hiW, barH - 2}, rgba(134, 239, 172, 180), 4);
+            }
+        }
+        if (!resProgress_.subtitle.empty()) {
+            fonts_.regular.drawTruncated(c, resProgress_.subtitle, ix, box.y + 49, subPx, iw, kGray);
+        }
+    } else {
         const char* desc = itemDescription(selected_);
         if (desc && desc[0] != '\0') {
             constexpr int kDescPx = 15;

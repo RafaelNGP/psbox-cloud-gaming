@@ -72,7 +72,7 @@ enum StatsIndicator : uint32_t {
 // Close: the menu went away (Circle, OPTIONS, or the Xbox button): a fresh key frame is asked for.
 enum class MenuAction {
     None, Close, Leave, Resolution, Stats, Sharpness, Deband, Upscaler, XboxButton,
-    VirtualMouseToggle,
+    VirtualMouseToggle, VirtualKeyboard,
     ProfileToggle, Triggers, Deadzone, ConfirmButton, MicToggle, Gyro, GyroCalibrate, PadSpeakerVolume,
     TouchpadShortcuts, Player, AudioHaptics, ReloadStream, GuitarStrum, GuitarTilt, GuitarBinding,
     VideoDecoder, FpsLimiter, BitrateLimiter, VrrToggle,
@@ -258,6 +258,15 @@ public:
     void setMicMuted(bool muted) { micMuted_ = muted; }
     float micLevel() const { return micLevel_; }
     void setMicLevel(float lvl) { micLevel_ = lvl; }
+    struct ProgressBanner {
+        bool active = false;
+        bool completed = false;
+        float progress = 0.0f;
+        std::string title;
+        std::string subtitle;
+    };
+    void setResolutionProgress(const ProgressBanner& banner) { resProgress_ = banner; }
+    void clearResolutionProgress() { resProgress_ = {}; }
     // The block smoothing level "auto" picked for the bitrate (shown as "Auto (low)").
     void setDebandInUse(int level) { debandInUse_ = level; }
     // Circle confirms: the hints swap their buttons.
@@ -310,6 +319,7 @@ public:
         // Tab General
         XboxButton = 0,
         VirtualMouseItem,
+        VirtualKeyboardItem,
         TouchOverlayItem,
         TouchOpacityItem,
         TouchInvertSticksItem,
@@ -431,6 +441,7 @@ private:
     input::GyroCalibrator calibrator_{};
     bool micMuted_ = false;
     float micLevel_ = 0.0f;
+    ProgressBanner resProgress_{};
     int padSpeakerVolume_ = 100;
     bool touchOverlayEnabled_ = true;
     bool touchInvertSticks_ = false;
@@ -460,6 +471,7 @@ private:
     static constexpr int kAndroidOrder[] = {
         XboxButton,
         VirtualMouseItem,
+        VirtualKeyboardItem,
         Stats,
         SessionItem,
         TouchOverlayItem,

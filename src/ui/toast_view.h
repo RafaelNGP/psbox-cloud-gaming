@@ -18,5 +18,8 @@ void drawToasts(Canvas& c, const Fonts& fonts, const std::vector<std::string>& t
 // The notices in one panel of their own, for display::setOverlay() while a
 // game streams (`texts` not empty).
 Canvas renderToastPanel(const Fonts& fonts, const std::vector<std::string>& texts);
+// A standalone progress bar panel for display::setOverlay() (e.g. mid-stream resolution switch).
+Canvas renderProgressPanel(const Fonts& fonts, const std::string& title,
+                           const std::string& subtitle, float progress, bool completed = false);
 
 }  // namespace xc::ui

@@ -60,8 +60,8 @@ constexpr Color kPlaceholder = rgba(44, 44, 44);
 enum Icon { kIconCross, kIconCircle, kIconOptions, kIconTriangle, kIconTouchpad, kIconSquare, kIconR3, kIconL3, kIconL2R2, kIconDpadLR, kIconL1R1 };
 
 // The resolution list, lowest first: SettingsChoice::resolution value per
-// position (0 = 1080p, 1 = 720p, 2 = Best/1440p, 3 = 1080p-8m, 4 = 1080p-hq).
-constexpr int kResolutionOrder[5] = {1, 3, 0, 4, 2};
+// position (0 = 1080p, 1 = 720p, 2 = Best/1440p, 4 = 1080p-hq; legacy 3 migrates to 0).
+constexpr int kResolutionOrder[4] = {1, 0, 4, 2};
 // Settings' rows on screen, alike ones together (the row ids stay what
 // settingsRow_ and the helpers use): language, sign-in country, and sign-in check; the
 // stream (resolution, a desktop's display mode, 120 Hz, bitrate, region, network test);
@@ -332,8 +332,11 @@ inline void colourHsv(Color c, float& h, float& s, float& v) {
 constexpr int kWheelR = 180;
 constexpr float kMinValue = 0.2f;  // darker turns the light bar all but off
 
-// Settings' bitrate caps (Mbps, after Automatic) and game volumes (percent).
-constexpr int kBitrateCaps[] = {5, 10, 15, 20, 25, 30, 35, 40, 45, 50};
+// Settings' bitrate slider: 5..75 Mbps (1 Mbps step, indices 0..70) followed by Automatic (index 71, value 0).
+constexpr int kBitrateMinMbps = 5;
+constexpr int kBitrateMaxMbps = 75;
+constexpr int kBitrateAutoIndex = kBitrateMaxMbps - kBitrateMinMbps + 1;  // 71
+constexpr int kBitrateOptionCount = kBitrateAutoIndex + 1;                // 72
 constexpr int kVolumes[] = {25, 50, 75, 100, 150};
 
 // Moves `focus` in a grid of `count` items, `cols` wide. Returns true if it moved.

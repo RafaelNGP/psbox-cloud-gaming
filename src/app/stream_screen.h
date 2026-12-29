@@ -14,12 +14,14 @@
 #include "input/keyboard_nav.h"
 #include "input/pad_map.h"
 #include "ui/app_ui.h"
+#include "ui/stream_keyboard.h"
 #include "ui/stream_menu.h"
 #include "ui/touch_pad_overlay.h"
 #include "display/display.h"
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <map>
 
 namespace xc::app {
@@ -76,6 +78,7 @@ private:
 
     const ui::Fonts& fonts_;
     ui::StreamMenu menu_;
+    ui::StreamKeyboard streamKeyboard_;
     ui::TouchPadOverlay touchOverlay_;
     const StreamPlayer* overlayPlayer_ = nullptr;
     int streamResolution_ = 0;  // as SettingsChoice::resolution
@@ -141,15 +144,47 @@ private:
     input::TouchpadMouse touchMouse_;
     bool virtualMouse_ = false;
     input::ControllerMouse ctrlMouse_;
+    bool prevLauncherMouseChord_ = false;
+    bool prevKeyboardChord_ = false;
+    bool prevSpeedBtn_ = false;
+    bool lastRemoteCursorVisible_ = false;
+    bool gfnImeOpen_ = false;
+    bool touchPointerMode_ = false;
+    [[maybe_unused]] bool touchPtrActive_ = false;
+    [[maybe_unused]] uint64_t touchPtrPrimaryId_ = 0;
+    [[maybe_unused]] uint64_t touchPtrSecondaryId_ = 0;
+    [[maybe_unused]] bool touchPtrHadSecond_ = false;
+    [[maybe_unused]] bool touchPtrMoved_ = false;
+    [[maybe_unused]] float touchPtrStartX_ = 0.0f;
+    [[maybe_unused]] float touchPtrStartY_ = 0.0f;
+    [[maybe_unused]] float touchPtrLastX_ = 0.0f;
+    [[maybe_unused]] float touchPtrLastY_ = 0.0f;
+    [[maybe_unused]] float touchPtrDeltaRemX_ = 0.0f;
+    [[maybe_unused]] float touchPtrDeltaRemY_ = 0.0f;
+    [[maybe_unused]] uint64_t touchPtrDownMs_ = 0;
+    std::deque<uint8_t> touchPtrClickQueue_;
+    uint8_t touchPtrHeldBtn_ = 0;
+    uint64_t touchPtrHoldUntilMs_ = 0;
+    [[maybe_unused]] float touchPtrWheelRem_ = 0.0f;
+    int32_t touchPtrPendingDx_ = 0;
+    int32_t touchPtrPendingDy_ = 0;
+    int32_t touchPtrPendingWheel_ = 0;
+    uint8_t touchPtrPrevButtons_ = 0;
     input::ControllerState kbPad_;  // the keyboard as a controller, this pass
     std::vector<uint8_t> keysInGame_;  // keys the game was told are down
     bool wasStreaming_ = false;
     uint64_t lastMenuRedrawMs_ = 0;
     uint64_t lastStatsRedrawMs_ = 0;
     uint64_t lastTouchOverlayRedrawMs_ = 0;
+    uint64_t lastResSwitchRedrawMs_ = 0;
+    bool lastResSwitchActive_ = false;
     bool lastTouchOverlayVisible_ = false;
     uint64_t toastsShown_ = 0;    // platform::toasts()'s version in the overlay
     bool mouseCaptured_ = false;  // as last asked of input::kbmSetCaptured
+    bool pendingResApply_ = false;
+    uint64_t pendingResApplyAtMs_ = 0;
+    bool pendingResAllow1440_ = false;
+    void applyPendingResolution_();
     ui::NavInput pendingTouchNav_{};
     std::vector<uint64_t> activeTouchFingers_;
     std::map<uint64_t, uint64_t> fingerDownTimeMs_;

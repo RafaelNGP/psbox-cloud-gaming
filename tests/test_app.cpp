@@ -320,13 +320,20 @@ static void testSettingsChoiceRoundTrip() {
     CHECK(ui::formatPlaytime(3600) == "1 h");
     CHECK(ui::formatPlaytime(3660) == "1 h 1 min");
     CHECK(ui::formatPlaytime(8100) == "2 h 15 min");
-    // Every resolution, both ways ("1440p" from older versions reads as the top tier).
-    for (const char* res : {"1080p", "1080p-8m", "1080p-hq", "720p", "best"}) {
+    // Every active resolution round-trips cleanly; legacy "1080p-8m" migrates silently to "1080p".
+    for (const char* res : {"1080p", "1080p-hq", "720p", "best"}) {
         xc::app::Settings r;
         r.resolution = res;
         xc::app::Settings out;
         ui::applyChoice(ui::choiceFromSettings(r), out);
         CHECK(out.resolution == res);
+    }
+    {
+        xc::app::Settings legacy;
+        legacy.resolution = "1080p-8m";
+        xc::app::Settings migrated;
+        ui::applyChoice(ui::choiceFromSettings(legacy), migrated);
+        CHECK(migrated.resolution == "1080p");
     }
     xc::app::Settings old;
     old.resolution = "1440p";
@@ -340,27 +347,27 @@ static void testSettingsChoiceRoundTrip() {
 }
 
 static void testGeneralSettingsR2() {
-    // 1. Bitrate unlimited (-1) roundtrip
+    // 1. Bitrate 75 Mbps roundtrip
     {
         xc::app::Settings s;
-        s.maxBitrateMbps = -1;
+        s.maxBitrateMbps = 75;
         s.fpsLimit = 120;
         s.highRefresh = true;
         s.videoDecoder = 1;
         ui::SettingsChoice c = ui::choiceFromSettings(s);
-        CHECK(c.maxBitrateMbps == -1);
+        CHECK(c.maxBitrateMbps == 75);
         CHECK(c.fpsLimit == 120);
         CHECK(c.highRefresh == true);
         CHECK(c.videoDecoder == 1);
         xc::app::Settings back;
         ui::applyChoice(c, back);
-        CHECK(back.maxBitrateMbps == -1);
+        CHECK(back.maxBitrateMbps == 75);
         CHECK(back.fpsLimit == 120);
         CHECK(back.highRefresh == true);
         CHECK(back.videoDecoder == 1);
     }
 
-    // 2. Settings JSON parsing for R2 options
+    // 2. Settings JSON parsing for R2 options (legacy -1 normalizes to 0 Automatic)
     {
         xc::app::Settings s;
         json::Value root = json::Value::object();
@@ -376,24 +383,24 @@ static void testGeneralSettingsR2() {
         std::fclose(f);
 
         CHECK(s.load(path));
-        CHECK(s.maxBitrateMbps == -1);
+        CHECK(s.maxBitrateMbps == 0);
         CHECK(s.fpsLimit == 30);
         CHECK(s.videoDecoder == 0);
         CHECK(s.highRefresh == true);
         std::remove(path.c_str());
     }
 
-    // 3. SettingsManager JSON updates
+    // 3. SettingsManager JSON updates (legacy 100 normalizes to 0 Automatic)
     {
         auto& mgr = xc::app::SettingsManager::instance();
         json::Value patch = json::Value::object();
-        patch.set("maxBitrateMbps", static_cast<int64_t>(100)); // 100 Mbps maps to -1 (unlimited)
+        patch.set("maxBitrateMbps", static_cast<int64_t>(100)); // legacy >= 100 normalizes to 0 (Automatic)
         patch.set("fpsLimit", static_cast<int64_t>(60));
         patch.set("videoDecoder", static_cast<int64_t>(1));
         patch.set("highRefresh", true);
         CHECK(mgr.updateFromJson(patch, true));
         xc::app::Settings cur = mgr.get();
-        CHECK(cur.maxBitrateMbps == -1);
+        CHECK(cur.maxBitrateMbps == 0);
         CHECK(cur.fpsLimit == 60);
         CHECK(cur.videoDecoder == 1);
         CHECK(cur.highRefresh == true);
@@ -1506,59 +1513,56 @@ static void testBlock2Features() {
     }
     CHECK(app.settingsFocus() == 10);
 
-    // Test inline slider navigation on BitrateCap (row 10)
+    // Test inline 1-Mbps bitrate slider on BitrateCap (row 10): 5..75 Mbps, then Auto (0) at far right
     CHECK(app.settings().maxBitrateMbps == 0);
 
-    // Pressing left at 0 (Automatic) should clamp at 0
+    // Pressing right at Auto (last position after 75) should clamp at 0 (Auto)
+    ui::NavInput navRight;
+    navRight.right = true;
+    app.handle(navRight);
+    CHECK(app.settings().maxBitrateMbps == 0);
+
+    // Pressing left from Auto steps down to 75 Mbps, then 74, ..., down to 5 Mbps
     ui::NavInput navLeft;
     navLeft.left = true;
     app.handle(navLeft);
-    CHECK(app.settings().maxBitrateMbps == 0);
+    CHECK(app.settings().maxBitrateMbps == 75);
+    app.handle(navLeft);
+    CHECK(app.settings().maxBitrateMbps == 74);
 
-    // Pressing right increases the bitrate in 5 Mbps increments up to 50 Mbps
-    ui::NavInput navRight;
-    navRight.right = true;
-    const int expectedMbps[] = {5, 10, 15, 20, 25, 30, 35, 40, 45, 50};
-    for (int exp : expectedMbps) {
+    // Jump to 5 Mbps and verify left clamps at 5 and right steps 1 by 1 through 75 to Auto
+    auto st = app.settings();
+    st.maxBitrateMbps = 5;
+    app.setSettings(st);
+    app.handle(navLeft);
+    CHECK(app.settings().maxBitrateMbps == 5);
+    for (int exp = 6; exp <= 75; ++exp) {
         app.handle(navRight);
         CHECK(app.settings().maxBitrateMbps == exp);
     }
-
-    // Pressing right advances to Unlimited (-1) and clamps at Unlimited
     app.handle(navRight);
-    CHECK(app.settings().maxBitrateMbps == -1);
+    CHECK(app.settings().maxBitrateMbps == 0); // Auto after 75
     app.handle(navRight);
-    CHECK(app.settings().maxBitrateMbps == -1);
+    CHECK(app.settings().maxBitrateMbps == 0); // Clamped at Auto
 
-    // Pressing left reduces from Unlimited to 50 Mbps, then to 45 Mbps
-    app.handle(navLeft);
-    CHECK(app.settings().maxBitrateMbps == 50);
-    app.handle(navLeft);
-    CHECK(app.settings().maxBitrateMbps == 45);
-
-    // Pressing accept (Cross) on row 10 cycles/alternates to next option (no dropdown opened)
+    // Pressing accept (Cross) on row 10 wraps Auto -> 5 Mbps -> 6 Mbps (no dropdown opened)
     ui::NavInput acc;
     acc.accept = true;
     app.handle(acc);
-    CHECK(app.settings().maxBitrateMbps == 50);
-    app.handle(acc);
-    CHECK(app.settings().maxBitrateMbps == -1); // Unlimited
-    app.handle(acc);
-    CHECK(app.settings().maxBitrateMbps == 0); // wrapped to Automatic
-    app.handle(acc);
     CHECK(app.settings().maxBitrateMbps == 5);
+    app.handle(acc);
+    CHECK(app.settings().maxBitrateMbps == 6);
 
-    // Non-exact bitrate snapping test:
-    // If a legacy or custom setting such as 22 Mbps is loaded, it should snap to nearest option (20 Mbps)
-    auto st = app.settings();
+    // Exact 1-Mbps step from arbitrary value (22 -> 23 -> 22 -> 21)
+    st = app.settings();
     st.maxBitrateMbps = 22;
     app.setSettings(st);
-    app.handle(navRight); // from snapped 20 Mbps -> 25 Mbps
-    CHECK(app.settings().maxBitrateMbps == 25);
-    app.handle(navLeft);  // 25 -> 20 Mbps
-    CHECK(app.settings().maxBitrateMbps == 20);
-    app.handle(navLeft);  // 20 -> 15 Mbps
-    CHECK(app.settings().maxBitrateMbps == 15);
+    app.handle(navRight);
+    CHECK(app.settings().maxBitrateMbps == 23);
+    app.handle(navLeft);
+    CHECK(app.settings().maxBitrateMbps == 22);
+    app.handle(navLeft);
+    CHECK(app.settings().maxBitrateMbps == 21);
 
     // Test rendering on row 10 with controller and keyboard hints
     ui::Canvas canvas(1920, 1080);

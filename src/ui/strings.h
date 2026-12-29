@@ -819,6 +819,16 @@ enum class Str {
     GfnQueueAbandoned,
     GfnStoreLinkOnly,
     GfnStoreSyncUnsupported,
+    MenuVirtualKeyboard,
+    SettingDescVirtualKeyboard,
+    LauncherMouseSpeedToast,
+    TouchPointerToast,
+    ResSwitchingTitle,
+    ResSwitchDoneTitle,
+    ResSwitchWaitingServer,
+    ResSwitchReconnectingHq,
+    ResSwitchAdjusting,
+    ResSwitchDoneSub,
     Count
 };
 

@@ -384,7 +384,7 @@ constexpr Column kFrench = {
     "Vérifie et installe automatiquement les mises à jour officielles de l'application directement sur votre console", // SettingDescUpdates
     "Permet de vous connecter à votre compte Xbox via une autre région pour accéder à d'autres catalogues", // SettingDescLoginCountry
     "Active la sortie vidéo 120 Hz sur votre console pour une réactivité accrue et une latence réduite", // SettingDescHighRefresh
-    "Automatique suit le plafond du profil Xbox ; Sans limite lève la limite locale jusqu'au max du serveur. Au-dessus de 15 Mbps est expérimental.", // SettingDescBitrateCap
+    "Réglez le débit maximal de 5 à 75 Mbps (par pas de 1 Mbps) selon votre réseau. La dernière position (Automatique) suit le plafond natif du profil.", // SettingDescBitrateCap
     "Ajuste le niveau du volume audio principal pendant les sessions de jeu en streaming", // SettingDescGameVolume
     "Associe les touches du clavier USB ou Bluetooth aux boutons correspondants de la manette Xbox en jeu", // SettingDescKeyboardKeys
     "Bascule entre mode fenêtré et plein écran sur les plates-formes de bureau compatibles", // SettingDescDisplayMode
@@ -810,4 +810,14 @@ constexpr Column kFrench = {
     "GeForce NOW a annulé votre place dans la file d'attente (serveur saturé ou délai expiré). Veuillez réessayer.", // GfnQueueAbandoned
     "Connexion auto uniquement", // GfnStoreLinkOnly
     "GeForce NOW ne synchronise pas cette boutique automatiquement. Ajoutez vos jeux via '+ Mes jeux' sur leur fiche.", // GfnStoreSyncUnsupported
+    "Clavier virtuel", // MenuVirtualKeyboard
+    "Ouvre le clavier virtuel à l'écran pour saisir e-mail, mot de passe ou codes 2FA dans les lanceurs PC (Battle.net, EA, Steam, etc.).", // SettingDescVirtualKeyboard
+    "Vitesse de la souris manette : %s", // LauncherMouseSpeedToast
+    "Pointeur tactile ACTIF — Appui : clic · Glisser : déplacer · Maintenir : clic droit", // TouchPointerToast
+    "Changement de résolution vers %s...", // ResSwitchingTitle
+    "Résolution %s appliquée", // ResSwitchDoneTitle
+    "En attente du serveur (~15 s)...", // ResSwitchWaitingServer
+    "Reconnexion vidéo en haut débit (~3 s)...", // ResSwitchReconnectingHq
+    "Ajustement du flux vidéo...", // ResSwitchAdjusting
+    "Résolution et débit mis à jour", // ResSwitchDoneSub
 };

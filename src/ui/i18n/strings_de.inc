@@ -384,7 +384,7 @@ constexpr Column kGerman = {
     "Prüft und installiert offizielle App-Updates automatisch direkt auf der Konsole ohne PC", // SettingDescUpdates
     "Ermöglicht die Xbox-Konto-Anmeldung über eine andere Region für alternative Spielkataloge", // SettingDescLoginCountry
     "Aktiviert 120-Hz-Videoausgabe auf Ihrer Konsole für minimale Eingabelatenz und höhere Bildwiederholrate", // SettingDescHighRefresh
-    "Automatisch nutzt das Xbox-Profillimit; Unbegrenzt hebt die App-Grenze bis zum Serverlimit auf. Über 15 Mbps ist experimentell.", // SettingDescBitrateCap
+    "Stelle die maximale Bitrate von 5 bis 75 Mbps (in 1-Mbps-Schritten) für dein Netzwerk ein. Die letzte Position (Automatisch) nutzt das Profillimit.", // SettingDescBitrateCap
     "Regelt die Gesamtlautstärke während der Spielsitzungen im Cloud-Streaming", // SettingDescGameVolume
     "Weist Tasten der USB- oder Bluetooth-Tastatur den entsprechenden Xbox-Controller-Tasten beim Spielen zu", // SettingDescKeyboardKeys
     "Wechselt zwischen Fenster- und Vollbildmodus auf unterstützten Desktop-Plattformen", // SettingDescDisplayMode
@@ -810,4 +810,14 @@ constexpr Column kGerman = {
     "GeForce NOW hat deinen Warteschlangenplatz beendet (Server ausgelastet oder Zeitüberschreitung). Bitte versuche es erneut.", // GfnQueueAbandoned
     "Nur automatische Anmeldung", // GfnStoreLinkOnly
     "GeForce NOW synchronisiert diesen Store nicht automatisch. Markiere deine Spiele mit '+ Meine Spiele' auf der Spielseite.", // GfnStoreSyncUnsupported
+    "Bildschirmtastatur", // MenuVirtualKeyboard
+    "Öffnet die Bildschirmtastatur zur Eingabe von E-Mail, Passwort oder 2FA-Codes in PC-Launchern (Battle.net, EA, Steam usw.).", // SettingDescVirtualKeyboard
+    "Controller-Maus-Tempo: %s", // LauncherMouseSpeedToast
+    "Touch-Zeiger AN — Tippen: Klick · Ziehen: Bewegen · Halten: Rechtsklick", // TouchPointerToast
+    "Auflösung wird auf %s geändert...", // ResSwitchingTitle
+    "Auflösung %s angewendet", // ResSwitchDoneTitle
+    "Warte auf Server (~15 s)...", // ResSwitchWaitingServer
+    "Video wird für hohe Bitrate neu verbunden (~3 s)...", // ResSwitchReconnectingHq
+    "Videostream wird angepasst...", // ResSwitchAdjusting
+    "Auflösung und Bitrate aktualisiert", // ResSwitchDoneSub
 };

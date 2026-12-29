@@ -1045,7 +1045,7 @@ bool coreStartup() {
                 }
                 if (root.has("maxBitrateMbps")) {
                     int raw = static_cast<int>(root["maxBitrateMbps"].asInt(g_settings.maxBitrateMbps));
-                    int val = (raw == -1 || raw >= 100) ? -1 : static_cast<int>(std::clamp(raw, 0, 50));
+                    int val = (raw <= 0 || raw >= 100) ? 0 : static_cast<int>(std::clamp(raw, 5, 75));
                     if (val != g_settings.maxBitrateMbps) {
                         g_settings.maxBitrateMbps = val;
                         changed = true;
@@ -1779,6 +1779,7 @@ bool coreStartup() {
             activateKb = true;
         }
         syncSystemCursor();
+#if !defined(XC_TARGET_WEBOS)
         if (activateKb) {
             shell::setCursorVisible(true);
             if (g_core) g_core->keyboardActiveAt = Core::now0();
@@ -1788,6 +1789,11 @@ bool coreStartup() {
                 if (g_core && g_core->streamScreen) g_core->streamScreen->redrawMenu();
             }
         }
+#else
+        if (activateKb) {
+            shell::setCursorVisible(true);
+        }
+#endif
         ui::UiEvent ev;
         if (mev.kind == shell::MouseEvent::Kind::Move) {
             ev = g_ui->onMouseMove(mev.x, mev.y);
@@ -2402,16 +2408,30 @@ bool Core::frame() {
     // controller; in a game otherwise, its keys and the mouse go to the game.
     input::KbmInput kbm = input::kbmPoll();
     bool inGame = g_ui->screen() == ui::Screen::Streaming;
+    const bool remoteMenuPressed = input::takeRemoteMenuPressed();
+    const bool remoteBackPressed = input::takeRemoteBackPressed();
     {
         // The hints follow the device last used: a key or the mouse
         // switches them to the keyboard's keys, the controller back.
         bool keyPressed = std::any_of(kbm.keys.begin(), kbm.keys.end(), [](const input::KeyEvent& k) { return k.pressed; });
         bool padUsed = pad.btnA || pad.btnB || pad.btnX || pad.btnY || pad.dpadUp || pad.dpadDown || pad.dpadLeft ||
                        pad.dpadRight || pad.btnR3 || pad.btnL3 || pad.triggerL2 > 0.25f || pad.triggerR2 > 0.25f || pad.btnL1 || pad.btnR1 || pad.btnOptions || pad.btnTouchpad ||
+                       remoteBackPressed || remoteMenuPressed ||
                        std::abs(pad.leftStickX) > 0.25f || std::abs(pad.leftStickY) > 0.25f ||
                        std::abs(pad.rightStickX) > 0.25f || std::abs(pad.rightStickY) > 0.25f;
         bool keyboard = ui::g_keyboardHints;
+#if defined(XC_TARGET_WEBOS)
+        // On LG webOS, Magic Remote pointer activity (kbm.moved) acts as the in-game
+        // mouse without flipping UI prompts between keyboard/mouse and controller glyphs.
+        // Dedicated TV remote Back/Menu pulses also switch prompts back to controller.
+        if (remoteBackPressed || remoteMenuPressed) {
+            keyboard = false;
+        } else if (keyPressed) {
+            keyboard = true, keyboardActiveAt = now0();
+        }
+#else
         if (keyPressed || kbm.moved) keyboard = true, keyboardActiveAt = now0();
+#endif
         else if (padUsed) {
             keyboard = false;
             if (g_ui->mouseCursorVisible()) {
@@ -2514,14 +2534,14 @@ bool Core::frame() {
     if (inGame && homeKey && !homeKeyBefore && !streamScreen->menuOpen()) g_xboxButtonUntil = now0() + 250;
     homeKeyBefore = homeKey;
     bool appMenuKey = std::binary_search(kbm.held.begin(), kbm.held.end(), input::kVkAppMenu);
-    bool appMenuPressed = appMenuKey && !appMenuKeyBefore;
+    bool appMenuPressed = (appMenuKey && !appMenuKeyBefore) || (inGame && remoteMenuPressed);
     appMenuKeyBefore = appMenuKey;
 
     bool backKey = std::binary_search(kbm.held.begin(), kbm.held.end(), input::kVkAndroidBack) ||
                    std::any_of(kbm.keys.begin(), kbm.keys.end(), [](const input::KeyEvent& k) {
                        return k.vk == input::kVkAndroidBack && k.pressed;
                    });
-    bool backPressed = backKey && !backKeyBefore;
+    bool backPressed = (backKey && !backKeyBefore) || remoteBackPressed;
     backKeyBefore = backKey;
 
     if (inGame) {
@@ -2533,7 +2553,7 @@ bool Core::frame() {
             }
         }
     } else {
-        if (backPressed || backKey) {
+        if ((backPressed || backKey) && !(g_ui->isLoftKartMode(true) && input::circleConfirms())) {
             pad.btnB = true;
         }
     }
@@ -2650,7 +2670,13 @@ bool Core::frame() {
         escKeyBefore = false;
         spaceHeldBefore = false;
     }
+#if defined(XC_TARGET_WEBOS)
+    // On webOS, Magic Remote pointer activity sets kbm.mouse so in-game mouse capture
+    // works, but should not make the header player slot show a Keyboard icon.
+    kbmConnected = kbm.keyboard || g_autoplay.kbHints;
+#else
     kbmConnected = kbm.keyboard || kbm.mouse || g_autoplay.kbHints;
+#endif
     if (int shown = keyboardIconSlot(); shown != keyboardIconShown) {
         keyboardIconShown = shown;
         padsCheckedAt = 0;  // the players' row at once, as the device in use changes
@@ -2788,7 +2814,9 @@ bool Core::frame() {
     nav.rightHeld = pad.dpadRight;
     nav.accept = pad.btnA && !prev.btnA;
     nav.acceptHeld = pad.btnA;
-    nav.back = (pad.btnB && !prev.btnB) || (!inGame && (backPressed || escPressed));
+    nav.back = (pad.btnB && !prev.btnB) ||
+               ((!inGame || streamScreen->menuOpen()) && backPressed) ||
+               (!inGame && escPressed);
     if (kartPhysicalButtons) {
         nav.accept = kartCross && !prev.btnB;
         nav.acceptHeld = kartCross || kartKeyboardConfirm;

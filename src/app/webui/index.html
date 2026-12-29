@@ -188,8 +188,8 @@
           <div class="ds-lbl-wrap"><span>Bitrate Máximo</span><button type="button" class="ds-help-btn" onclick="showDsHelp('bitrate')" aria-label="?">?</button></div>
           <span class="slider-val" id="valBitrate">Auto</span>
         </div>
-        <input type="range" id="inputBitrate" min="0" max="55" step="5" value="0" oninput="onBitrateInput(this.value)">
-        <p style="font-size:0.76rem; color:var(--text-dim); margin:4px 0 0 0;"><strong>Automático:</strong> usa o teto nativo do perfil Xbox (720p ~12 Mbps, 1080p ~25–30 Mbps, 1440p ~40 Mbps). <strong>Sem Limite:</strong> remove a trava do app até o limite real do servidor Xbox. *Valores acima de 15 Mbps são experimentais.</p>
+        <input type="range" id="inputBitrate" min="5" max="76" step="1" value="76" oninput="onBitrateInput(this.value)">
+        <p style="font-size:0.76rem; color:var(--text-dim); margin:4px 0 0 0;"><strong>5–75 Mbps:</strong> ajuste em passos de 1 Mbps para otimizar o stream conforme sua rede. <strong>Automático:</strong> última posição da barra, usa o teto nativo do perfil do serviço.</p>
       </div>
 
       <div class="toggle-row" data-ds-group="video">

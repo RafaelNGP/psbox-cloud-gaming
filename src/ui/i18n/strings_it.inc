@@ -384,7 +384,7 @@ constexpr Column kItalian = {
     "Verifica e installa automaticamente gli aggiornamenti ufficiali dell'app direttamente sulla console", // SettingDescUpdates
     "Consente di accedere al proprio account Xbox tramite un'altra regione per accedere a cataloghi alternativi", // SettingDescLoginCountry
     "Abilita l'uscita video a 120 Hz sulla console per un ritardo di visualizzazione e latenza di input ridotti", // SettingDescHighRefresh
-    "Automatico usa il limite del profilo Xbox; Senza limite rimuove il blocco dell'app fino al max del server. Oltre 15 Mbps è sperimentale.", // SettingDescBitrateCap
+    "Imposta il bitrate massimo da 5 a 75 Mbps (a passi di 1 Mbps) per la tua rete. L'ultima posizione (Automatico) usa il limite nativo del profilo.", // SettingDescBitrateCap
     "Regola il livello del volume audio principale durante le sessioni di gioco in streaming", // SettingDescGameVolume
     "Mappa i tasti della tastiera USB o Bluetooth sui pulsanti corrispondenti del controller Xbox durante il gioco", // SettingDescKeyboardKeys
     "Alterna tra modalità finestra e schermo intero sulle piattaforme desktop supportate", // SettingDescDisplayMode
@@ -810,4 +810,14 @@ constexpr Column kItalian = {
     "GeForce NOW ha annullato il tuo posto in coda (server occupato o timeout). Riprova a entrare in coda.", // GfnQueueAbandoned
     "Solo accesso automatico", // GfnStoreLinkOnly
     "GeForce NOW non sincronizza automaticamente questo negozio. Aggiungi i tuoi giochi con '+ I miei giochi' nella scheda del gioco.", // GfnStoreSyncUnsupported
+    "Tastiera virtuale", // MenuVirtualKeyboard
+    "Apre la tastiera su schermo per digitare email, password o codici 2FA nei launcher PC (Battle.net, EA, Steam, ecc.).", // SettingDescVirtualKeyboard
+    "Velocità mouse con controller: %s", // LauncherMouseSpeedToast
+    "Puntatore touch ATTIVO — Tocca: clic · Trascina: sposta · Tieni premuto: clic destro", // TouchPointerToast
+    "Cambio risoluzione a %s...", // ResSwitchingTitle
+    "Risoluzione %s applicata", // ResSwitchDoneTitle
+    "In attesa del server (~15 s)...", // ResSwitchWaitingServer
+    "Riconnessione video ad alto bitrate (~3 s)...", // ResSwitchReconnectingHq
+    "Regolazione flusso video...", // ResSwitchAdjusting
+    "Risoluzione e bitrate aggiornati", // ResSwitchDoneSub
 };

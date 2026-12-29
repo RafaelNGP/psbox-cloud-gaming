@@ -69,6 +69,12 @@ public:
     void sendInput(const input::ControllerState& pad, int index = 0);
     // USB mouse and keyboard (input/kbm.h), for the games that take them.
     void sendKbm(const input::KbmInput& in);
+    // Absolute pointer coordinates (e.g. GFN touch-as-pointer / Magic Remote).
+    void sendMouseAbsolute(int x, int y, int width, int height);
+    // True when GFN cursor_channel reported a visible remote cursor (e.g. launcher login).
+    bool remoteCursorVisible() const;
+    // Last decoded stream dimensions (0, 0 before first frame).
+    void videoSize(int& width, int& height) const;
     // False while another window has the focus on the cloud console (the
     // account picker, a publisher's page).
     bool titleFocused() const;
@@ -96,6 +102,22 @@ public:
     void simulateDrop();
     // Another stream tier mid-session: "720", "720HQ", "1080", "1080HQ", "1440".
     void requestResolution(const std::string& alias);
+    struct ResolutionSwitchStatus {
+        bool active = false;
+        bool completed = false;
+        bool reloading = false;
+        bool waitingServer = false;
+        float progress = 0.0f;       // 0.0..1.0
+        std::string targetAlias;     // "720", "1080", "1080HQ", "1440"
+    };
+    ResolutionSwitchStatus resolutionSwitchStatus() const;
+    static bool needsSilentHqReconnect(const std::string& requestedAlias, bool plainTierPinned,
+                                       bool isHome, bool supportsReconnect);
+    // Two-stage upshift policy: while live video is <= 720p on cloud xCloud,
+    // requesting 1080HQ/1440 first requests plain "1080" and defers the target
+    // tier in `pendingTier` until 1080p frames actually arrive.
+    static std::string stageResolutionUpshift(int currentHeight, const std::string& requestedAlias,
+                                              bool isHome, std::string& pendingTier);
     // Keepalives etc.; about once a second from the thread owning `gssv`.
     void tick(const std::function<void(const char*)>& checkpoint = {});
     void stop();
