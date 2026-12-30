@@ -434,7 +434,7 @@ int desktopSelftest(const std::string& dir) {
         ui::NavInput confirm;
         confirm.accept = true;
         const auto choice = ui.handle(confirm);
-        check(choice.action == ui::Action::SettingsChanged &&
+        check(choice.action == ui::Action::None &&
                   ui.screen() == ui::Screen::Settings && ui.settings().language == lastLanguage.language,
               "confirming the last Language option preserves the selection");
         ui.setSettings(settings);

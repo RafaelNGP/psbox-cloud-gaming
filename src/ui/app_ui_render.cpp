@@ -3921,7 +3921,8 @@ void AppUi::drawAccountCenter(Canvas& c, uint64_t nowMs) {
             fonts_.regular.draw(c, v, r.x + r.w - 24 - vw, fonts_.regular.centeredY(r.y, r.h, kSettingsRowPx),
                                 kSettingsRowPx, (on && accountCenterEditing_) ? rgba(134, 239, 172) : (on ? kWhite : kGray));
         } else {
-            const int pillW = on ? 42 : 24;
+            const bool showPrompt = on && (g_keyboardHints || input::hasGamepad());
+            const int pillW = showPrompt ? 42 : 24;
             const int pillH = 22;
             const int pillX = r.x + r.w - 18 - pillW;
             const int pillY = r.y + (r.h - pillH) / 2;
@@ -3929,7 +3930,7 @@ void AppUi::drawAccountCenter(Canvas& c, uint64_t nowMs) {
                        on ? rgba(24, 28, 32) : rgba(255, 255, 255, 22), 6);
             c.strokeRect({pillX, pillY, pillW, pillH},
                          on ? rgba(74, 222, 128) : rgba(255, 255, 255, 55), 1, 6);
-            if (on) {
+            if (showPrompt) {
                 if (g_keyboardHints) {
                     fonts_.bold.draw(c, "OK", pillX + 4, fonts_.bold.centeredY(pillY, pillH, 10), 10, rgba(74, 222, 128));
                 } else {

@@ -10385,6 +10385,7 @@ void testLoftConcurrentQueueLifecycleStress() {
 
     ui::Canvas canvas(1920, 1080);
     uint64_t tick = 1000;
+    int loopIter = 0;
     while (!workerDone.load(std::memory_order_acquire)) {
         if ((tick / 16) % 2 == 0) {
             app.handle(ui::NavInput{.accept = true, .nowMs = tick});
@@ -10394,13 +10395,23 @@ void testLoftConcurrentQueueLifecycleStress() {
         if (app.isWaitingInLoft()) {
             ++enteredLoftCount;
         }
-        app.render(canvas, tick);
+        const bool shouldRender = (loopIter % 4 == 0);
+        if (shouldRender) {
+            app.render(canvas, tick);
+        }
         app.handle(ui::NavInput{.down = true, .nowMs = tick + 4});
         if (tick % 80 == 0) {
             app.closeLoft();
         }
         tick += 16;
-        std::this_thread::yield();
+        ++loopIter;
+        // Software-rendering a 1920x1080 Loft frame holds AppUi::mutex_ long enough
+        // to starve worker/presence on an unthrottled loop under Linux futex scheduling.
+        if (shouldRender) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        } else {
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+        }
     }
 
     worker.join();

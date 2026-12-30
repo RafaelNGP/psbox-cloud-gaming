@@ -3560,6 +3560,103 @@ static void testTouchOverlayRedesignAndEmptyStatsSuppression() {
     }
 }
 
+static void testTouchOnlyHintsAndSettingsNoOpGuard() {
+    ui::Fonts fonts;
+    CHECK(fonts.load("assets/fonts"));
+    ui::ImageCache images([] {}, 1u << 20);
+    const bool prevKb = ui::g_keyboardHints.load();
+
+    // 1. Home shoulder/footer hint badges are hidden when !g_keyboardHints && !input::hasGamepad(),
+    //    and appear once g_keyboardHints is enabled.
+    if (!input::hasGamepad()) {
+        ui::AppUi app(fonts, images);
+        ui::UiCaps caps;
+        caps.desktopWindow = true;
+        caps.openUrl = true;
+        app.setCaps(caps);
+        app.setSettings(ui::SettingsChoice{});
+        app.showHome();
+
+        ui::Canvas cTouch(1920, 1080);
+        ui::Canvas cKb(1920, 1080);
+        ui::g_keyboardHints = false;
+        app.render(cTouch, 100);
+        ui::g_keyboardHints = true;
+        app.render(cKb, 100);
+
+        auto countDiff = [&](int x0, int y0, int x1, int y1) {
+            int diff = 0;
+            const int w = cTouch.width();
+            const uint32_t* pTouch = cTouch.data();
+            const uint32_t* pKb = cKb.data();
+            for (int y = y0; y < y1; ++y) {
+                for (int x = x0; x < x1; ++x) {
+                    if (pTouch[y * w + x] != pKb[y * w + x]) ++diff;
+                }
+            }
+            return diff;
+        };
+        // Bottom footer hints region & top tab shoulder badges region
+        CHECK(countDiff(600, 1000, 1880, 1070) > 200);
+        CHECK(countDiff(480, 24, 1440, 114) > 100);
+    }
+    ui::g_keyboardHints = prevKb;
+
+    // 2. Issue #924: Left/Right on action-only rows, clamped bitrate slider bounds, and
+    //    accepting an unchanged dropdown selection must NOT emit Action::SettingsChanged.
+    {
+        ui::AppUi app(fonts, images);
+        ui::UiCaps caps;
+        caps.desktopWindow = true;
+        caps.openUrl = true;
+        app.setCaps(caps);
+        ui::SettingsChoice initial;
+        initial.maxBitrateMbps = 0;  // Auto (max slider index)
+        app.setSettings(initial);
+        app.showHome();
+
+        ui::NavInput openNav;
+        openNav.options = true;
+        openNav.nowMs = 100;
+        app.handle(openNav);
+        CHECK(app.screen() == ui::Screen::Settings);
+
+        const auto rows = ui::visibleSettingsRows(caps);
+        auto walkToRow = [&](int targetRow, uint64_t& t) {
+            for (size_t i = 0; i < rows.size() + 2 && app.settingsFocus() != targetRow; ++i) {
+                ui::NavInput d;
+                d.down = true;
+                d.nowMs = t += 50;
+                app.handle(d);
+            }
+            CHECK(app.settingsFocus() == targetRow);
+        };
+
+        uint64_t t = 200;
+        // Action-only row: Account Center
+        walkToRow(ui::kAccountCenterSetting, t);
+        CHECK(app.handle(ui::NavInput{.right = true, .nowMs = t += 50}).action == ui::Action::None);
+        CHECK(app.handle(ui::NavInput{.left = true, .nowMs = t += 50}).action == ui::Action::None);
+
+        // Bitrate slider clamped at Auto (right = no-op) and 5 Mbps (left = no-op)
+        walkToRow(10, t);
+        CHECK(app.handle(ui::NavInput{.right = true, .nowMs = t += 50}).action == ui::Action::None);
+        auto downEv = app.handle(ui::NavInput{.left = true, .nowMs = t += 50});
+        CHECK(downEv.action == ui::Action::SettingsChanged);
+        CHECK(downEv.settings.maxBitrateMbps == 75);
+
+        ui::SettingsChoice minBr = downEv.settings;
+        minBr.maxBitrateMbps = 5;
+        app.setSettings(minBr);
+        CHECK(app.handle(ui::NavInput{.left = true, .nowMs = t += 50}).action == ui::Action::None);
+
+        // Unchanged dropdown accept on Language row (row 0) emits Action::None
+        walkToRow(0, t);
+        CHECK(app.handle(ui::NavInput{.accept = true, .nowMs = t += 50}).action == ui::Action::None);
+        CHECK(app.handle(ui::NavInput{.accept = true, .nowMs = t += 50}).action == ui::Action::None);
+    }
+}
+
 void runUiTests() {
     testStrings();
     testAccentColor();
@@ -3595,4 +3692,5 @@ void runUiTests() {
     testHomeRowVerticalNavigation();
     testResolutionProgressBarAndMenuWidget();
     testGfnServicePlayErrorAndLockFreeScreen();
+    testTouchOnlyHintsAndSettingsNoOpGuard();
 }

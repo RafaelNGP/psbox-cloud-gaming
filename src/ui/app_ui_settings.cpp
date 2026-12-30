@@ -876,23 +876,31 @@ void AppUi::applySetting(int row, int index) {
     dirty_ = true;
 }
 
-void AppUi::changeSetting(int delta) {
+bool AppUi::changeSetting(int delta) {
     // Caller holds mutex_. Left / right: the previous / next choice.
+    // Returns true only when the selected value actually changed.
     int n = static_cast<int>(settingOptions(settingsRow_).size());
-    if (n <= 0) return;
+    if (n <= 0) return false;
     if (settingsRow_ == 15) {
         int cur = std::clamp(settings_.gyroMode, 0, 4);
-        applySetting(15, (cur + delta + 5) % 5);
-        return;
+        int next = (cur + delta + 5) % 5;
+        if (next == cur) return false;
+        applySetting(15, next);
+        return true;
     }
     if (settingsRow_ == 10) {
         // Bitrate slider: clamp between 0 (5 Mbps) and kBitrateAutoIndex (Auto after 75 Mbps)
         int cur = settingSelected(10);
         int next = std::clamp(cur + delta, 0, kBitrateAutoIndex);
-        if (next != cur) applySetting(10, next);
-        return;
+        if (next == cur) return false;
+        applySetting(10, next);
+        return true;
     }
-    applySetting(settingsRow_, (settingSelected(settingsRow_) + delta + n) % n);
+    int cur = settingSelected(settingsRow_);
+    int next = (cur + delta + n) % n;
+    if (next == cur) return false;
+    applySetting(settingsRow_, next);
+    return true;
 }
 
 bool AppUi::selectGameSettingsRow(int rowId) {
@@ -1311,7 +1319,8 @@ void AppUi::drawSettings(Canvas& c) {
             float cx = static_cast<float>(r.x + r.w - 40), cy = static_cast<float>(r.y + r.h / 2);
             const bool isSubmenuRow = (i == 3 || i == 4 || i == 12 || i == 14 || i == 15 || i == kAccountCenterSetting);
             if (isSubmenuRow) {
-                const int pillW = focused ? 42 : 24;
+                const bool showPrompt = focused && (g_keyboardHints || input::hasGamepad());
+                const int pillW = showPrompt ? 42 : 24;
                 const int pillH = 22;
                 const int pillX = r.x + r.w - 16 - pillW;
                 const int pillY = r.y + (r.h - pillH) / 2;
@@ -1319,7 +1328,7 @@ void AppUi::drawSettings(Canvas& c) {
                            focused ? rgba(24, 28, 32) : rgba(255, 255, 255, 22), 6);
                 c.strokeRect({pillX, pillY, pillW, pillH},
                              focused ? rgba(22, 163, 74) : rgba(255, 255, 255, 55), 1, 6);
-                if (focused) {
+                if (showPrompt) {
                     if (g_keyboardHints) {
                         fonts_.bold.draw(c, "OK", pillX + 4, fonts_.bold.centeredY(pillY, pillH, 10), 10, rgba(74, 222, 128));
                     } else {
@@ -2662,7 +2671,8 @@ void AppUi::drawGameSettings(Canvas& c) {
             const bool canCycle = (i != 9 && i != 11 && i != 17);
             int valueRight = r.x + r.w - 28;
             if (hasSubmenu) {
-                const int pillW = focused ? 50 : 28;
+                const bool showPrompt = focused && (g_keyboardHints || input::hasGamepad());
+                const int pillW = showPrompt ? 50 : 28;
                 const int pillH = 24;
                 const int pillX = r.x + r.w - 20 - pillW;
                 const int pillY = r.y + (r.h - pillH) / 2;
@@ -2673,7 +2683,7 @@ void AppUi::drawGameSettings(Canvas& c) {
                 c.strokeRect({pillX, pillY, pillW, pillH},
                              focused ? rgba(22, 163, 74) : rgba(255, 255, 255, 55), 1, 6);
 
-                if (focused) {
+                if (showPrompt) {
                     if (g_keyboardHints) {
                         fonts_.bold.draw(c, "OK", pillX + 6, fonts_.bold.centeredY(pillY, pillH, 11), 11, rgba(74, 222, 128));
                     } else {

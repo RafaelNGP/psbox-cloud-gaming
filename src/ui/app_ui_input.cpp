@@ -1677,7 +1677,7 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
                         dirty_ = true;
                         if (settingsRow_ == 6 && i == 1) {
                             openColourPicker(before);
-                        } else if (settingsRow_ != 8) {
+                        } else if (settingsRow_ != 8 && i != before) {
                             ev.action = settingsRow_ == 27 ? Action::StoreCountry : Action::SettingsChanged;
                             ev.settings = settings_;
                         }
@@ -1749,17 +1749,21 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
                     const int barRight = valRight - valAreaW - 24;
                     const int barW = 360;
                     const int barLeft = barRight - barW;
+                    const int before = settingSelected(10);
+                    int next = before;
                     if (x >= barLeft - 12 && x <= barRight + 12) {
                         float t = std::clamp(static_cast<float>(x - barLeft) / static_cast<float>(barW), 0.0f, 1.0f);
-                        int idx = static_cast<int>(std::lround(t * static_cast<float>(kBitrateAutoIndex)));
-                        applySetting(10, std::clamp(idx, 0, kBitrateAutoIndex));
+                        next = std::clamp(static_cast<int>(std::lround(t * static_cast<float>(kBitrateAutoIndex))), 0, kBitrateAutoIndex);
                     } else {
                         int n = static_cast<int>(settingOptions(10).size());
-                        if (n > 0) applySetting(10, (settingSelected(10) + 1) % n);
+                        if (n > 0) next = (before + 1) % n;
                     }
-                    ev.action = Action::SettingsChanged;
-                    ev.settings = settings_;
-                    dirty_ = true;
+                    if (next != before) {
+                        applySetting(10, next);
+                        ev.action = Action::SettingsChanged;
+                        ev.settings = settings_;
+                        dirty_ = true;
+                    }
                     return ev;
                 } else if (i == kAccountCenterSetting) {
                     accountCenterReturnScreen_ = Screen::Settings;
@@ -1785,8 +1789,7 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
                         dirty_ = true;
                         return ev;
                     }
-                    changeSetting(1);
-                    if (i != 8) {
+                    if (changeSetting(1) && i != 8) {
                         ev.action = Action::SettingsChanged;
                         ev.settings = settings_;
                     }
@@ -2461,7 +2464,7 @@ UiEvent AppUi::handleLocked(const NavInput& in, std::unique_lock<std::mutex>& lo
                 if (in.accept || in.back) dropdownOpen_ = false;
                 if (in.accept && settingsRow_ == 6 && dropdownIndex_ == 1) {
                     openColourPicker(before);
-                } else if (in.accept && settingsRow_ != 8) {
+                } else if (in.accept && settingsRow_ != 8 && dropdownIndex_ != before) {
                     ev.action = settingsRow_ == 27 ? Action::StoreCountry : Action::SettingsChanged;
                     ev.settings = settings_;
                 }
@@ -2527,15 +2530,13 @@ UiEvent AppUi::handleLocked(const NavInput& in, std::unique_lock<std::mutex>& lo
                 resetSettingsHoldStart_ = 0;
             }
             if (in.right && settingsRow_ != 23 && settingsRow_ != 25) {
-                changeSetting(+1);
-                if (settingsRow_ != 8) {
+                if (changeSetting(+1) && settingsRow_ != 8) {
                     ev.action = settingsRow_ == 27 ? Action::StoreCountry : Action::SettingsChanged;
                     ev.settings = settings_;
                 }
             }
             if (in.left && settingsRow_ != 23 && settingsRow_ != 25) {
-                changeSetting(-1);
-                if (settingsRow_ != 8) {
+                if (changeSetting(-1) && settingsRow_ != 8) {
                     ev.action = settingsRow_ == 27 ? Action::StoreCountry : Action::SettingsChanged;
                     ev.settings = settings_;
                 }

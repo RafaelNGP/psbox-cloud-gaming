@@ -878,7 +878,7 @@ private:
     // A modal panel over Settings with its title; returns its rectangle.
     Rect drawModal(Canvas& c, int w, int h, const std::string& title, int yOffset = -30);
     void drawUpdating(Canvas& c, uint64_t nowMs);
-    void changeSetting(int delta);
+    bool changeSetting(int delta);
     // Settings drop-downs: the choices of a row, the chosen one, choosing.
     std::vector<std::string> settingOptions(int row) const;
     int settingSelected(int row) const;

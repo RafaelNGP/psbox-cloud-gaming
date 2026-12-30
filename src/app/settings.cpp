@@ -584,7 +584,7 @@ Settings::ListsSwitch Settings::useListsOf(const std::string& xuid) {
     return ListsSwitch::Changed;
 }
 
-bool Settings::save(const std::string& path) const {
+std::string Settings::toJsonString() const {
     json::Value v = json::Value::object();
     v.set("language", language);
     v.set("uiScale", std::clamp(uiScale, 0, 2));
@@ -778,7 +778,11 @@ bool Settings::save(const std::string& path) const {
     }
     v.set("perGame", pg);
     v.set("settingsVersion", 3);
-    if (platform::writeFileAtomic(path, v.dump())) {
+    return v.dump();
+}
+
+bool Settings::save(const std::string& path) const {
+    if (platform::writeFileAtomic(path, toJsonString())) {
         SettingsManager::noteSaved(*this, path);  // the manager holds the same settings from here on
         return true;
     }

@@ -51,6 +51,7 @@
 #include "ui/app_ui.h"
 #include "ui/display_layout.h"
 #include "ui/strings.h"
+#include "util/fs.h"
 #include "util/log.h"
 #include "trophy/trophy_sync.h"
 #include "trophy/trophy_registry.h"
@@ -459,19 +460,29 @@ bool saveSettings(const ui::SettingsChoice& choice) {
     bool queueAlertToggledOn = false;
     Settings snapshot;
     std::string path;
+    bool unchanged = false;
     {
         std::lock_guard<std::mutex> lock(g_settingsMutex);
         std::string language = g_settings.language;
         std::string storeCountry = g_settings.storeCountry;
         bool fullscreen = g_settings.desktopFullscreen;
         bool prevQueue = g_settings.queueReadyAlert;
-        ui::applyChoice(choice, g_settings);
-        queueAlertToggledOn = !prevQueue && g_settings.queueReadyAlert;
-        languageChanged = g_settings.language != language;
-        storeChanged = g_settings.storeCountry != storeCountry;
-        fullscreenChanged = g_settings.desktopFullscreen != fullscreen;
-        snapshot = g_settings;
         path = settingsPath();
+        const std::string beforeJson = g_settings.toJsonString();
+        ui::applyChoice(choice, g_settings);
+        const std::string afterJson = g_settings.toJsonString();
+        if (afterJson == beforeJson && fs::exists(path)) {
+            unchanged = true;
+        } else {
+            queueAlertToggledOn = !prevQueue && g_settings.queueReadyAlert;
+            languageChanged = g_settings.language != language;
+            storeChanged = g_settings.storeCountry != storeCountry;
+            fullscreenChanged = g_settings.desktopFullscreen != fullscreen;
+            snapshot = g_settings;
+        }
+    }
+    if (unchanged) {
+        return false;
     }
     // Persist settings outside g_settingsMutex so disk/SSD flush never blocks other threads (#942).
     snapshot.save(path);  // warns itself
@@ -1759,7 +1770,11 @@ bool coreStartup() {
         }
         g_core->applyDisplayLayout(startPhysW, startPhysH, startSafeArea, /*forceRebuild=*/true);
     }
-    if (shell::caps().window && input::anyPadCaps().kind == input::PadKind::None) {
+    if (shell::caps().window && input::anyPadCaps().kind == input::PadKind::None
+#if defined(XC_PLATFORM_MOBILE)
+        && !platform::hasTouchscreen()
+#endif
+    ) {
         ui::g_keyboardHints = true;
     }
     shell::setMouseHandler([](const shell::MouseEvent& mev) {
@@ -1821,6 +1836,14 @@ bool coreStartup() {
             return;
         }
         if (g_ui) {
+            if (ui::g_keyboardHints.load()) {
+                ui::g_keyboardHints = false;
+                if (g_ui->mouseCursorVisible()) {
+                    g_ui->setMouseCursor(g_ui->mouseCursorX(), g_ui->mouseCursorY(), false);
+                }
+                g_ui->invalidate();
+                if (g_core->streamScreen) g_core->streamScreen->redrawMenu();
+            }
             ui::UiEvent ev = g_ui->onTouch(tev);
             if (ev.action != ui::Action::None) {
                 g_core->dispatchUiAction(ev);

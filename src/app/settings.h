@@ -274,6 +274,7 @@ struct Settings {
     GameProfile defaultProfile() const;
     GameProfile profileForGame(const std::string& productId, const std::string& titleId, bool* hasCustom = nullptr) const;
 
+    std::string toJsonString() const;
     bool load(const std::string& path);
     bool save(const std::string& path) const;
 };
