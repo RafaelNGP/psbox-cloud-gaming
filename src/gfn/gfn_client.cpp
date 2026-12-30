@@ -13,6 +13,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <map>
 #include <set>
 #include <string_view>
@@ -150,7 +151,7 @@ struct CanonicalStoreMeta {
 
 constexpr CanonicalStoreMeta kLinkableStoreMetas[] = {
     {"steam",     "STEAM",     "Steam",      true, true},
-    {"epic",      "EPIC",      "Epic Games", true, false},
+    {"epic",      "EPIC",      "Epic Games", true, true},
     {"ubisoft",   "UPLAY",     "Ubisoft",    true, true},
     {"xbox",      "XBOX",      "Xbox",       true, true},
     {"gog",       "GOG",       "GOG",        true, true},
@@ -1214,6 +1215,7 @@ bool GfnClient::fetchUserAccountStores(const std::string& accessToken,
             req.headers = {
                 {"Content-Type", "application/json"},
                 {"Accept", "application/json, text/plain, */*"},
+                {"Accept-Encoding", "gzip"},
             };
             authorizeCatalogRequest(req, endpoints_, accessToken, deviceId_);
             req.headers.emplace_back("Origin", "https://play.geforcenow.com");
@@ -1303,7 +1305,7 @@ bool GfnClient::syncStoreLibrary(const std::string& alsToken,
         err = "Store sync is not supported for this storefront";
         return false;
     }
-    if (!isStoreSyncSupported(storeOrPlatform)) {
+    if (!isStoreSyncSupported(storeOrPlatform) || alsPlatform == "EPIC") {
         err = "Library sync is not supported by GeForce NOW for this storefront (auto-login only)";
         return false;
     }
@@ -1518,7 +1520,7 @@ bool GfnClient::linkStore(const std::string& alsToken,
                                     err = "Store link verification failed";
                                     return false;
                                 }
-                                if (isStoreSyncSupported(alsPlatform)) {
+                                if (isStoreSyncSupported(alsPlatform) && alsPlatform != "EPIC") {
                                     std::string syncErr;
                                     if (!syncStoreLibrary(alsToken, alsPlatform, syncErr, cancel)) {
                                         if (cancelled()) {
@@ -1647,7 +1649,7 @@ bool GfnClient::linkStore(const std::string& alsToken,
                 err = "Store link verification failed";
                 return false;
             }
-            if (isStoreSyncSupported(alsPlatform)) {
+            if (isStoreSyncSupported(alsPlatform) && alsPlatform != "EPIC") {
                 std::string syncErr;
                 if (!syncStoreLibrary(alsToken, alsPlatform, syncErr, cancel)) {
                     if (cancelled()) {
@@ -1723,6 +1725,7 @@ bool GfnClient::resolveRegion(const std::string& accessToken, std::string& regio
             net::Request info;
             info.url = cand + "/v2/serverInfo";
             info.headers.emplace_back("Accept", "application/json");
+            info.headers.emplace_back("Accept-Encoding", "gzip");
             authorizeCatalogRequest(info, endpoints_, accessToken, deviceId_);
             const auto response = net::perform(info);
             auto data = json::parse(response.body);
@@ -1850,6 +1853,7 @@ bool GfnClient::fetchCatalog(const std::string& accessToken,
             req.headers = {
                 {"Content-Type", "application/json"},
                 {"Accept", "application/json"},
+                {"Accept-Encoding", "gzip"},
             };
             authorizeCatalogRequest(req, endpoints_, accessToken, deviceId_);
             req.headers.emplace_back("Origin", "https://play.geforcenow.com");
@@ -1897,45 +1901,79 @@ bool GfnClient::fetchCatalog(const std::string& accessToken,
     }
 
     if (!accessToken.empty() && (!cancel || !cancel->load())) {
-        std::map<std::string, size_t> cmsIndex;
-        for (size_t i = 0; i < out.size(); ++i) {
-            cmsIndex[out[i].cmsId] = i;
-        }
+        std::string overlayErr;
+        (void)fetchOwnedOverlayInternal(activeGraphqlUrl, /*allowFallback=*/false,
+                                        accessToken, effectiveVpc, locale, out, overlayErr,
+                                        cancel, pageSize, /*resetExistingOwnership=*/false);
+    }
+    return true;
+}
 
-        auto mergeVariantOwnership = [&](GfnGame& dst, const GfnVariant& lv) {
-            bool matched = false;
-            for (auto& dv : dst.variants) {
-                const bool idMatch = !lv.appId.empty() && dv.appId == lv.appId;
-                const bool storeMatch = !lv.appStore.empty() && !dv.appStore.empty() &&
-                                        canonicalStoreToken(dv.appStore) == canonicalStoreToken(lv.appStore);
-                if (!idMatch && !storeMatch) continue;
-                matched = true;
-                if (lv.owned) {
-                    dv.owned = true;
-                    dst.owned = true;
-                }
-                if (lv.selected) {
-                    dv.selected = true;
-                    dst.selected = true;
-                }
-                if (dv.storeUrl.empty() && !lv.storeUrl.empty()) dv.storeUrl = lv.storeUrl;
-            }
-            if (!matched && (lv.owned || lv.selected)) {
-                dst.variants.push_back(lv);
-                if (lv.owned) dst.owned = true;
-                if (lv.selected) dst.selected = true;
-            }
-            if (const GfnVariant* primary = selectVariant(dst, {})) {
-                if (!primary->appId.empty()) dst.appId = primary->appId;
-                if (!primary->appStore.empty()) dst.storePlatform = primary->appStore;
-            }
-        };
+bool GfnClient::fetchOwnedOverlay(const std::string& accessToken,
+                                  const std::string& vpcId,
+                                  const std::string& language,
+                                  std::vector<GfnGame>& games,
+                                  std::string& err,
+                                  const std::atomic<bool>* cancel,
+                                  int pageSize,
+                                  bool resetExistingOwnership) const {
+    return fetchOwnedOverlayInternal(endpoints_.catalogGraphql, shouldUseCatalogFallback(),
+                                     accessToken, vpcId, language, games, err,
+                                     cancel, pageSize, resetExistingOwnership);
+}
 
-        // 1. Official my_library filtered query ($filters: AppFilterFields!).
+bool GfnClient::fetchOwnedOverlayInternal(const std::string& preferredGraphqlUrl,
+                                          bool allowFallback,
+                                          const std::string& accessToken,
+                                          const std::string& vpcId,
+                                          const std::string& language,
+                                          std::vector<GfnGame>& games,
+                                          std::string& err,
+                                          const std::atomic<bool>* cancel,
+                                          int pageSize,
+                                          bool resetExistingOwnership) const {
+    err.clear();
+    if (accessToken.empty()) {
+        err = "GFN access token is empty";
+        return false;
+    }
+    if (preferredGraphqlUrl.empty()) {
+        err = "GFN catalogGraphql endpoint is empty";
+        return false;
+    }
+    if (cancel && cancel->load()) {
+        err = "GFN owned overlay fetch cancelled";
+        return false;
+    }
+    if (pageSize <= 0) pageSize = 200;
+    if (platform::isPS4() && pageSize > 100) pageSize = 100;
+    const int maxPages = std::max(kMaxCatalogPages, std::min(250, (12000 + pageSize - 1) / pageSize));
+
+    std::string locale = language.empty() ? "en_US" : language;
+    std::replace(locale.begin(), locale.end(), '-', '_');
+    const std::string effectiveVpc = vpcId.empty() ? "GFN-PC" : vpcId;
+
+    std::vector<std::string> gqlUrls = {preferredGraphqlUrl};
+    if (allowFallback && !endpoints_.catalogGraphqlFallback.empty() &&
+        endpoints_.catalogGraphqlFallback != preferredGraphqlUrl) {
+        gqlUrls.push_back(endpoints_.catalogGraphqlFallback);
+    }
+
+    // 1. Official my_library filtered query ($filters: AppFilterFields!).
+    bool myOk = false;
+    std::string activeGraphqlUrl = gqlUrls.front();
+    std::string lastMyErr;
+    std::vector<GfnGame> fetchedMyGames;
+    for (size_t urlIdx = 0; urlIdx < gqlUrls.size(); ++urlIdx) {
+        fetchedMyGames.clear();
         std::string myCursor;
         std::set<std::string> seenMyCursors;
+        bool endpointOk = false;
         for (int page = 0; page < maxPages; ++page) {
-            if (cancel && cancel->load()) break;
+            if (cancel && cancel->load()) {
+                err = "GFN owned overlay fetch cancelled";
+                return false;
+            }
 
             json::Value statusFilter = json::Value::object();
             statusFilter.set("notEquals", "NOT_OWNED");
@@ -1961,10 +1999,11 @@ bool GfnClient::fetchCatalog(const std::string& accessToken,
 
             net::Request mReq;
             mReq.method = "POST";
-            mReq.url = activeGraphqlUrl;
+            mReq.url = gqlUrls[urlIdx];
             mReq.headers = {
                 {"Content-Type", "application/json"},
                 {"Accept", "application/json, text/plain, */*"},
+                {"Accept-Encoding", "gzip"},
             };
             authorizeCatalogRequest(mReq, endpoints_, accessToken, deviceId_);
             mReq.headers.emplace_back("Origin", "https://play.geforcenow.com");
@@ -1974,79 +2013,81 @@ bool GfnClient::fetchCatalog(const std::string& accessToken,
             mReq.body = mBody.dump();
 
             const net::Response mResp = net::perform(mReq);
-            if (!mResp.ok()) break;
+            if (!mResp.ok()) {
+                lastMyErr = "GFN my_library request failed: " + describeHttpError(mResp);
+                break;
+            }
 
             std::vector<GfnGame> libGames;
             bool myHasNext = false;
             std::string myNextCursor;
             std::string myErr;
-            if (!parseCatalogPage(mResp.body, libGames, myHasNext, myNextCursor, myErr)) break;
-
-            for (auto& lg : libGames) {
-                auto it = cmsIndex.find(lg.cmsId);
-                if (it == cmsIndex.end()) {
-                    cmsIndex[lg.cmsId] = out.size();
-                    out.push_back(std::move(lg));
-                } else {
-                    GfnGame& dst = out[it->second];
-                    for (const auto& lv : lg.variants) {
-                        mergeVariantOwnership(dst, lv);
-                    }
-                    if (lg.variants.empty() && lg.owned && dst.variants.empty()) {
-                        dst.owned = true;
-                    }
-                }
+            if (!parseCatalogPage(mResp.body, libGames, myHasNext, myNextCursor, myErr)) {
+                lastMyErr = myErr;
+                break;
             }
-
+            endpointOk = true;
+            for (auto& lg : libGames) {
+                fetchedMyGames.push_back(std::move(lg));
+            }
             if (!myHasNext || myNextCursor.empty() || !seenMyCursors.insert(myNextCursor).second) break;
             myCursor = std::move(myNextCursor);
         }
+        if (endpointOk) {
+            myOk = true;
+            activeGraphqlUrl = gqlUrls[urlIdx];
+            break;
+        }
+    }
 
-        // 2. Best-effort merge of NVIDIA's LIBRARY panel ("My Library" / "My Private Games"),
-        // preserving per-variant (appId, store) ownership without marking unrelated store variants owned.
-        if (!cancel || !cancel->load()) {
-            json::Value pVars = json::Value::object();
-            pVars.set("vpcId", effectiveVpc);
-            pVars.set("locale", locale);
-            json::Value pNames = json::Value::array();
-            pNames.push("LIBRARY");
-            pVars.set("panelNames", std::move(pNames));
-            json::Value pBody = json::Value::object();
-            pBody.set("query", kGfnLibraryPanelsQuery);
-            pBody.set("variables", std::move(pVars));
-            net::Request pReq;
-            pReq.method = "POST";
-            pReq.url = activeGraphqlUrl;
-            pReq.headers = {
-                {"Content-Type", "application/json"},
-                {"Accept", "application/json, text/plain, */*"},
-            };
-            authorizeCatalogRequest(pReq, endpoints_, accessToken, deviceId_);
-            pReq.headers.emplace_back("Origin", "https://play.geforcenow.com");
-            pReq.headers.emplace_back("Referer", "https://play.geforcenow.com/");
-            pReq.headers.emplace_back("nv-browser-type", "CHROME");
-            pReq.timeoutMs = 8000;
-            pReq.body = pBody.dump();
-            const net::Response pResp = net::perform(pReq);
-            if (pResp.ok()) {
-                if (auto pj = json::parse(pResp.body); pj && pj->isObject() && (*pj)["data"]["panels"].isArray()) {
-                    for (const auto& panel : (*pj)["data"]["panels"].items()) {
-                        if (!panel.isObject()) continue;
-                        for (const auto& section : panel["sections"].items()) {
-                            if (!section.isObject()) continue;
-                            for (const auto& item : section["items"].items()) {
-                                if (!item.isObject()) continue;
-                                const auto& app = item["app"];
-                                if (!app.isObject()) continue;
-                                const std::string cmsId = jsonIdString(app["id"]);
-                                auto it = cmsIndex.find(cmsId);
-                                if (it == cmsIndex.end()) continue;
-                                GfnGame& dst = out[it->second];
-                                const auto& pVarsArr = app["variants"];
-                                if (!pVarsArr.isArray() || pVarsArr.size() == 0) {
-                                    if (dst.variants.empty()) dst.owned = true;
-                                    continue;
-                                }
+    // 2. Best-effort merge of NVIDIA's LIBRARY panel ("My Library" / "My Private Games").
+    struct PanelApp {
+        std::string cmsId;
+        std::vector<GfnVariant> variants;
+    };
+    bool panelOk = false;
+    std::vector<PanelApp> panelApps;
+    if (!cancel || !cancel->load()) {
+        json::Value pVars = json::Value::object();
+        pVars.set("vpcId", effectiveVpc);
+        pVars.set("locale", locale);
+        json::Value pNames = json::Value::array();
+        pNames.push("LIBRARY");
+        pVars.set("panelNames", std::move(pNames));
+        json::Value pBody = json::Value::object();
+        pBody.set("query", kGfnLibraryPanelsQuery);
+        pBody.set("variables", std::move(pVars));
+        net::Request pReq;
+        pReq.method = "POST";
+        pReq.url = activeGraphqlUrl;
+        pReq.headers = {
+            {"Content-Type", "application/json"},
+            {"Accept", "application/json, text/plain, */*"},
+            {"Accept-Encoding", "gzip"},
+        };
+        authorizeCatalogRequest(pReq, endpoints_, accessToken, deviceId_);
+        pReq.headers.emplace_back("Origin", "https://play.geforcenow.com");
+        pReq.headers.emplace_back("Referer", "https://play.geforcenow.com/");
+        pReq.headers.emplace_back("nv-browser-type", "CHROME");
+        pReq.timeoutMs = 8000;
+        pReq.body = pBody.dump();
+        const net::Response pResp = net::perform(pReq);
+        if (pResp.ok()) {
+            if (auto pj = json::parse(pResp.body); pj && pj->isObject() && (*pj)["data"]["panels"].isArray()) {
+                panelOk = true;
+                for (const auto& panel : (*pj)["data"]["panels"].items()) {
+                    if (!panel.isObject()) continue;
+                    for (const auto& section : panel["sections"].items()) {
+                        if (!section.isObject()) continue;
+                        for (const auto& item : section["items"].items()) {
+                            if (!item.isObject()) continue;
+                            const auto& app = item["app"];
+                            if (!app.isObject()) continue;
+                            PanelApp pa;
+                            pa.cmsId = jsonIdString(app["id"]);
+                            if (pa.cmsId.empty()) continue;
+                            const auto& pVarsArr = app["variants"];
+                            if (pVarsArr.isArray()) {
                                 for (const auto& pv : pVarsArr.items()) {
                                     if (!pv.isObject()) continue;
                                     GfnVariant lv;
@@ -2062,14 +2103,98 @@ bool GfnClient::fetchCatalog(const std::string& accessToken,
                                         lv.owned = true;
                                     }
                                     if (lv.owned || lv.selected) {
-                                        mergeVariantOwnership(dst, lv);
+                                        pa.variants.push_back(std::move(lv));
                                     }
                                 }
                             }
+                            panelApps.push_back(std::move(pa));
                         }
                     }
                 }
             }
+        }
+    }
+
+    if (cancel && cancel->load()) {
+        err = "GFN owned overlay fetch cancelled";
+        return false;
+    }
+    if (!myOk && !panelOk) {
+        err = lastMyErr.empty() ? "GFN owned overlay unavailable" : lastMyErr;
+        return false;
+    }
+
+    if (resetExistingOwnership) {
+        for (auto& g : games) {
+            g.owned = false;
+            g.selected = false;
+            for (auto& v : g.variants) {
+                v.owned = false;
+                v.selected = false;
+            }
+        }
+    }
+
+    std::map<std::string, size_t> cmsIndex;
+    for (size_t i = 0; i < games.size(); ++i) {
+        cmsIndex[games[i].cmsId] = i;
+    }
+
+    auto mergeVariantOwnership = [&](GfnGame& dst, const GfnVariant& lv) {
+        bool matched = false;
+        for (auto& dv : dst.variants) {
+            const bool idMatch = !lv.appId.empty() && dv.appId == lv.appId;
+            const bool storeMatch = !lv.appStore.empty() && !dv.appStore.empty() &&
+                                    canonicalStoreToken(dv.appStore) == canonicalStoreToken(lv.appStore);
+            if (!idMatch && !storeMatch) continue;
+            matched = true;
+            if (lv.owned) {
+                dv.owned = true;
+                dst.owned = true;
+            }
+            if (lv.selected) {
+                dv.selected = true;
+                dst.selected = true;
+            }
+            if (dv.storeUrl.empty() && !lv.storeUrl.empty()) dv.storeUrl = lv.storeUrl;
+        }
+        if (!matched && (lv.owned || lv.selected)) {
+            dst.variants.push_back(lv);
+            if (lv.owned) dst.owned = true;
+            if (lv.selected) dst.selected = true;
+        }
+        if (const GfnVariant* primary = selectVariant(dst, {})) {
+            if (!primary->appId.empty()) dst.appId = primary->appId;
+            if (!primary->appStore.empty()) dst.storePlatform = primary->appStore;
+        }
+    };
+
+    for (auto& lg : fetchedMyGames) {
+        auto it = cmsIndex.find(lg.cmsId);
+        if (it == cmsIndex.end()) {
+            cmsIndex[lg.cmsId] = games.size();
+            games.push_back(std::move(lg));
+        } else {
+            GfnGame& dst = games[it->second];
+            for (const auto& lv : lg.variants) {
+                mergeVariantOwnership(dst, lv);
+            }
+            if (lg.variants.empty() && lg.owned && dst.variants.empty()) {
+                dst.owned = true;
+            }
+        }
+    }
+
+    for (const auto& pa : panelApps) {
+        auto it = cmsIndex.find(pa.cmsId);
+        if (it == cmsIndex.end()) continue;
+        GfnGame& dst = games[it->second];
+        if (pa.variants.empty()) {
+            if (dst.variants.empty()) dst.owned = true;
+            continue;
+        }
+        for (const auto& lv : pa.variants) {
+            mergeVariantOwnership(dst, lv);
         }
     }
     return true;
@@ -2094,14 +2219,21 @@ bool GfnCatalog::load(const GfnClient& client,
                       const std::string& vpcId,
                       const std::string& language,
                       std::string& err,
-                      const std::atomic<bool>* cancel) {
+                      const std::atomic<bool>* cancel,
+                      bool saveCacheNow) {
     std::vector<GfnGame> fetched;
     if (!client.fetchCatalog(accessToken, vpcId, language, fetched, err, cancel)) {
         return false;
     }
     games_ = std::move(fetched);
+    applyExternalOwnedLocked();
     loaded_ = true;
-    if (!cachePath_.empty()) {
+    const std::time_t nowSec = std::time(nullptr);
+    cacheSavedAt_ = (nowSec > 0) ? static_cast<int64_t>(nowSec) : 0;
+    cacheVpcId_ = vpcId;
+    cacheLanguage_ = language.empty() ? "en_US" : language;
+    std::replace(cacheLanguage_.begin(), cacheLanguage_.end(), '-', '_');
+    if (saveCacheNow && !cachePath_.empty()) {
         saveCache();
     }
     size_t ownedCount = 0, f2pCount = 0;
@@ -2113,15 +2245,86 @@ bool GfnCatalog::load(const GfnClient& client,
     return true;
 }
 
+bool GfnCatalog::refreshOwned(const GfnClient& client,
+                              const std::string& accessToken,
+                              const std::string& vpcId,
+                              const std::string& language,
+                              std::string& err,
+                              const std::atomic<bool>* cancel,
+                              bool saveCacheNow) {
+    if (!client.fetchOwnedOverlay(accessToken, vpcId, language, games_, err, cancel, 200,
+                                  /*resetExistingOwnership=*/true)) {
+        return false;
+    }
+    applyExternalOwnedLocked();
+    loaded_ = true;
+    if (saveCacheNow && !cachePath_.empty()) {
+        saveCache();
+    }
+    size_t ownedCount = 0, f2pCount = 0;
+    for (const auto& g : games_) {
+        if (g.owned) ++ownedCount;
+        if (g.freeToPlay) ++f2pCount;
+    }
+    XC_LOGI("gfn catalog: fast owned refresh for %zu games (%zu owned, %zu f2p)",
+            games_.size(), ownedCount, f2pCount);
+    return true;
+}
+
 void GfnCatalog::setGames(std::vector<GfnGame> games) {
     games_ = std::move(games);
+    applyExternalOwnedLocked();
     loaded_ = true;
+}
+
+void GfnCatalog::setExternalOwned(std::map<std::string, std::set<std::string>> ownedByStore) {
+    externalOwnedByStore_ = std::move(ownedByStore);
+    applyExternalOwnedLocked();
+}
+
+void GfnCatalog::setFreeThisWeek(std::vector<GfnFreeThisWeekEntry> items) {
+    freeThisWeek_ = std::move(items);
+}
+
+void GfnCatalog::applyExternalOwnedLocked() {
+    if (games_.empty() || externalOwnedByStore_.empty()) return;
+    std::unordered_map<std::string, size_t> cmsIdx;
+    cmsIdx.reserve(games_.size());
+    for (size_t i = 0; i < games_.size(); ++i) {
+        if (!games_[i].cmsId.empty()) cmsIdx.emplace(games_[i].cmsId, i);
+    }
+    for (const auto& [rawStore, cmsIds] : externalOwnedByStore_) {
+        const std::string storeTok = canonicalStoreToken(rawStore);
+        if (storeTok.empty() || cmsIds.empty()) continue;
+        for (const auto& cid : cmsIds) {
+            auto it = cmsIdx.find(stripProductIdPrefix(cid));
+            if (it == cmsIdx.end()) continue;
+            GfnGame& g = games_[it->second];
+            bool matchedVariant = false;
+            for (auto& v : g.variants) {
+                if (canonicalStoreToken(v.appStore) == storeTok) {
+                    v.owned = true;
+                    g.owned = true;
+                    matchedVariant = true;
+                }
+            }
+            if (!matchedVariant && g.variants.empty() &&
+                (canonicalStoreToken(g.storePlatform) == storeTok || storeTok == "played")) {
+                g.owned = true;
+            }
+        }
+    }
 }
 
 void GfnCatalog::clear() {
     games_.clear();
     recent_.clear();
+    externalOwnedByStore_.clear();
+    freeThisWeek_.clear();
     loaded_ = false;
+    cacheSavedAt_ = 0;
+    cacheVpcId_.clear();
+    cacheLanguage_.clear();
 }
 
 bool GfnCatalog::isPs4() const {
@@ -2137,6 +2340,11 @@ void GfnCatalog::copyMetadataFrom(const GfnCatalog& other) {
     recent_ = other.recent_;
     favorites_ = other.favorites_;
     playtime_ = other.playtime_;
+    externalOwnedByStore_ = other.externalOwnedByStore_;
+    freeThisWeek_ = other.freeThisWeek_;
+    cacheSavedAt_ = other.cacheSavedAt_;
+    cacheVpcId_ = other.cacheVpcId_;
+    cacheLanguage_ = other.cacheLanguage_;
     ps4Override_ = other.ps4Override_;
 }
 
@@ -2183,10 +2391,17 @@ bool GfnCatalog::loadCache() {
             loadedRecent.push_back(std::move(pid));
         }
     }
+    const int64_t savedAt = (*j)["savedAt"].asInt(0);
+    std::string savedVpc = (*j)["vpcId"].str();
+    std::string savedLang = (*j)["language"].str();
     j.reset();
 
     games_ = std::move(loadedGames);
     recent_ = std::move(loadedRecent);
+    cacheSavedAt_ = (savedAt > 0) ? savedAt : 0;
+    cacheVpcId_ = std::move(savedVpc);
+    cacheLanguage_ = std::move(savedLang);
+    applyExternalOwnedLocked();
     loaded_ = true;
     XC_LOGI("gfn catalog: loaded %zu cached games from %s", games_.size(), cachePath_.c_str());
     return true;
@@ -2235,6 +2450,18 @@ bool GfnCatalog::saveCache() const {
     out += std::to_string(tierPolicy_.maxSessionSeconds);
     appendJsonKey(out, first, "storeFilter");
     appendJsonStr(out, storeFilter_);
+    if (cacheSavedAt_ > 0) {
+        appendJsonKey(out, first, "savedAt");
+        out += std::to_string(cacheSavedAt_);
+    }
+    if (!cacheVpcId_.empty()) {
+        appendJsonKey(out, first, "vpcId");
+        appendJsonStr(out, cacheVpcId_);
+    }
+    if (!cacheLanguage_.empty()) {
+        appendJsonKey(out, first, "language");
+        appendJsonStr(out, cacheLanguage_);
+    }
     appendJsonKey(out, first, "recent");
     emitStrArray(recent_);
 
@@ -2336,6 +2563,42 @@ std::vector<ui::GameRow> GfnCatalog::rows() const {
     const size_t maxGenreRows = ps4 ? kPs4MaxGenreRows : kMaxGenreRows;
     const size_t maxRowItems = ps4 ? kPs4MaxRowItems : kMaxGenreRowItems;
     auto makeTile = [&](const GfnGame& g) { return toGameTile(g, tierPolicy_, storeFilter_, ps4); };
+
+    // 0. Free This Week (Epic / Steam / GOG 100%-off giveaways present in GFN, auto-hidden once owned)
+    if (!freeThisWeek_.empty()) {
+        ui::GameRow freeRow;
+        freeRow.title = "GeForce NOW • Free This Week";
+        freeRow.gamePassBadges = false;
+        freeRow.isGrid = false;
+        std::set<std::string> seen;
+        for (const auto& entry : freeThisWeek_) {
+            const GfnGame* g = findGame(entry.cmsId);
+            if (!g || !matchesStoreFilter(*g, storeFilter_)) continue;
+            if (!seen.insert(g->cmsId).second) continue;
+            const std::string storeTok = canonicalStoreToken(entry.store);
+            const GfnVariant* mv = nullptr;
+            for (const auto& v : g->variants) {
+                if (canonicalStoreToken(v.appStore) == storeTok) {
+                    mv = &v;
+                    break;
+                }
+            }
+            if (!mv) continue;
+            if (ownsVariant(*g, mv)) continue; // Already acquired -> removed from Free This Week
+            ui::GameTile t = toGameTile(*g, tierPolicy_, storeTok, ps4);
+            t.freeInStore = true;
+            t.purchasable = true;
+            if (!entry.claimUrl.empty()) {
+                for (auto& sv : t.storeVariants) {
+                    if (canonicalStoreToken(sv.store) == storeTok && sv.storeUrl.empty()) {
+                        sv.storeUrl = entry.claimUrl;
+                    }
+                }
+            }
+            freeRow.tiles.push_back(std::move(t));
+        }
+        if (!freeRow.tiles.empty()) out.push_back(std::move(freeRow));
+    }
 
     // 1. Favorites
     if (!favorites_.empty()) {

@@ -3352,8 +3352,9 @@ static void testGfnM1LibraryAndStoreReconciliation() {
         CHECK(isStoreLinkingSupported("steam") && isStoreLinkingSupported("epic") &&
               isStoreLinkingSupported("gaijin") && isStoreLinkingSupported("battlenet"));
         CHECK(!isStoreLinkingSupported("ea") && !isStoreLinkingSupported("nvidia"));
-        CHECK(isStoreSyncSupported("steam") && isStoreSyncSupported("ubisoft") && isStoreSyncSupported("xbox"));
-        CHECK(!isStoreSyncSupported("epic") && !isStoreSyncSupported("ea") && !isStoreSyncSupported("nvidia"));
+        CHECK(isStoreSyncSupported("steam") && isStoreSyncSupported("ubisoft") && isStoreSyncSupported("xbox") &&
+              isStoreSyncSupported("epic"));
+        CHECK(!isStoreSyncSupported("ea") && !isStoreSyncSupported("nvidia"));
 
         auth::GfnEndpoints ep;
         ep.catalogGraphql = "https://gfn.test/graphql";
@@ -3417,6 +3418,139 @@ static void testGfnM1LibraryAndStoreReconciliation() {
     }
 }
 
+static void testGfnFastBootGzipAndOwnedOverlay() {
+    using namespace xc;
+    // 1. GfnAuthManager::setVpcId persists across reload
+    {
+        const std::string authPath = "/tmp/xcloud-gfn-vpc-persist-" + std::to_string(getpid()) + ".json";
+        std::remove(authPath.c_str());
+        auth::GfnAuthManager am(authPath);
+        std::string err;
+        net::setTestTransport([](const net::Request& req) {
+            net::Response r;
+            r.status = 200;
+            if (req.url.find("/userinfo") != std::string::npos) {
+                r.body = R"({"sub":"u-vpc","preferred_username":"Tester"})";
+            } else if (req.url.find("/subscriptions") != std::string::npos) {
+                r.body = R"({"tier":"FREE"})";
+            } else {
+                r.body = "{}";
+            }
+            return r;
+        });
+        CHECK(am.signInWithTokens("tok-vpc", "ref-vpc", err));
+        am.setVpcId("NP-ABY-01");
+        auth::GfnAuthManager reloaded(authPath);
+        CHECK(reloaded.load());
+        CHECK(reloaded.profile().vpcId == "NP-ABY-01");
+        net::setTestTransport({});
+        std::remove(authPath.c_str());
+    }
+
+    // 2. Accept-Encoding: gzip header sent + cache metadata round-trip + refreshOwned overlay semantics
+    {
+        auth::GfnEndpoints ep;
+        ep.catalogGraphql = "https://mock-fast.gfn.local/graphql";
+        ep.catalogGraphqlFallback = ep.catalogGraphql;
+        ep.cloudMatchBase = "https://mock-fast.gfn.local";
+        gfn::GfnClient client(ep);
+
+        bool sawGzip = false;
+        bool failOverlay = false;
+        net::setTestTransport([&](const net::Request& req) {
+            net::Response r;
+            for (const auto& h : req.headers) {
+                if (h.first == "Accept-Encoding" && h.second == "gzip") sawGzip = true;
+            }
+            if (failOverlay) {
+                r.status = 503;
+                return r;
+            }
+            r.status = 200;
+            if (req.body.find("GetStorePanels") != std::string::npos) {
+                r.body = R"({"data":{"panels":[{"name":"LIBRARY","sections":[{"items":[
+                    {"app":{"id":"100","variants":[{"id":"v100","appStore":"STEAM","gfn":{"library":{"status":"IN_LIBRARY","selected":true}}}]}}
+                ]}]}]}})";
+            } else if (req.body.find("AppFilterFields") != std::string::npos) {
+                r.body = R"({"data":{"apps":{"numberReturned":2,"pageInfo":{"hasNextPage":false,"endCursor":""},"items":[
+                    {"id":"100","title":"Game A","variants":[{"id":"v100","appStore":"STEAM","gfn":{"library":{"status":"PLATFORM_SYNC","selected":false}}}]},
+                    {"id":"300","title":"Game C","variants":[{"id":"v300","appStore":"STEAM","gfn":{"library":{"status":"MANUAL","selected":false}}}]}
+                ]}}})";
+            } else {
+                r.body = R"({"data":{"apps":{"numberReturned":2,"pageInfo":{"hasNextPage":false,"endCursor":""},"items":[
+                    {"id":"100","title":"Game A","variants":[{"id":"v100","appStore":"STEAM","gfn":{"library":{"status":"NOT_OWNED","selected":false}}}]},
+                    {"id":"200","title":"Game B","variants":[{"id":"v200","appStore":"STEAM","gfn":{"library":{"status":"PLATFORM_SYNC","selected":false}}}]}
+                ]}}})";
+            }
+            return r;
+        });
+
+        const std::string cachePath = "/tmp/xcloud-gfn-fast-cache-" + std::to_string(getpid()) + ".json";
+        std::remove(cachePath.c_str());
+
+        gfn::GfnCatalog cat;
+        cat.setCachePath(cachePath);
+        std::string err;
+        CHECK(cat.load(client, "tok-fast", "NP-ABY-01", "pt-BR", err, nullptr, /*saveCacheNow=*/true));
+        CHECK(sawGzip);
+        CHECK(cat.cacheSavedAt() > 0);
+        CHECK(cat.cacheVpcId() == "NP-ABY-01");
+        CHECK(cat.cacheLanguage() == "pt_BR");
+
+        // Reload cache and confirm metadata round-trips cleanly
+        gfn::GfnCatalog loaded;
+        loaded.setCachePath(cachePath);
+        CHECK(loaded.loadCache());
+        CHECK(loaded.cacheSavedAt() == cat.cacheSavedAt());
+        CHECK(loaded.cacheVpcId() == "NP-ABY-01");
+        CHECK(loaded.cacheLanguage() == "pt_BR");
+
+        // Mark Game B as previously owned and Game A as externally owned on EPIC
+        gfn::GfnGame staleB;
+        staleB.cmsId = "200";
+        staleB.title = "Game B";
+        staleB.owned = true;
+        gfn::GfnVariant vb;
+        vb.appId = "v200";
+        vb.appStore = "STEAM";
+        vb.owned = true;
+        staleB.variants.push_back(vb);
+
+        gfn::GfnGame gameA;
+        gameA.cmsId = "100";
+        gameA.title = "Game A";
+        gfn::GfnVariant vaSteam, vaEpic;
+        vaSteam.appId = "v100";
+        vaSteam.appStore = "STEAM";
+        vaEpic.appId = "v100e";
+        vaEpic.appStore = "EPIC";
+        gameA.variants = {vaSteam, vaEpic};
+
+        loaded.setGames({gameA, staleB});
+        loaded.setExternalOwned({{"EPIC", {"100"}}});
+
+        // On network failure, cached ownership remains completely intact
+        failOverlay = true;
+        CHECK(!loaded.refreshOwned(client, "tok-fast", "NP-ABY-01", "pt-BR", err, nullptr, false));
+        CHECK(loaded.findGame("200") != nullptr && loaded.findGame("200")->owned);
+
+        // On success: stale Game B cleared, Game A STEAM owned via my_library/LIBRARY,
+        // Game A EPIC preserved via externalOwned, and new Game C appended!
+        failOverlay = false;
+        sawGzip = false;
+        CHECK(loaded.refreshOwned(client, "tok-fast", "NP-ABY-01", "pt-BR", err, nullptr, false));
+        CHECK(sawGzip);
+        CHECK(loaded.findGame("200") != nullptr && !loaded.findGame("200")->owned);
+        CHECK(loaded.findGame("100") != nullptr && loaded.findGame("100")->owned);
+        CHECK(loaded.findGame("100")->variants[0].owned);  // STEAM
+        CHECK(loaded.findGame("100")->variants[1].owned);  // EPIC external
+        CHECK(loaded.findGame("300") != nullptr && loaded.findGame("300")->owned);
+
+        net::setTestTransport({});
+        std::remove(cachePath.c_str());
+    }
+}
+
 static void testReconnectResolutionAliasSync() {
     xcloud::GssvClient gssv;
     gssv.setResolution(xcloud::Resolution::P1080);
@@ -3460,5 +3594,6 @@ void runXcloudTests() {
     testCatalogComposer();
     testGfnInLibraryGenresCrossOwnedAndPrices();
     testGfnM1LibraryAndStoreReconciliation();
+    testGfnFastBootGzipAndOwnedOverlay();
     testReconnectResolutionAliasSync();
 }

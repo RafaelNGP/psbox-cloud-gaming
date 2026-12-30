@@ -177,7 +177,7 @@ bool AppUi::needsRedraw(uint64_t nowMs) const {
     // Spinners keep moving (about 30 fps is enough).
     bool gfnStoreBusy = false;
     if (screen_ == Screen::AccountCenter && gfnStoresModalOpen_) {
-        if (accountStatus_.gfnStoreLink.active) {
+        if (accountStatus_.gfnStoreLink.active || accountStatus_.gfnStoreLink.busy) {
             gfnStoreBusy = true;
         } else {
             for (const auto& st : accountStatus_.gfnLinkedStoreDetails) {
@@ -188,8 +188,9 @@ bool AppUi::needsRedraw(uint64_t nowMs) const {
             }
         }
     }
+    const bool gfnBootConnecting = (screen_ == Screen::Home && isActiveMasterConnectingLocked());
     bool spinner = screen_ == Screen::Splash || screen_ == Screen::SignIn || screen_ == Screen::Launching ||
-                   screen_ == Screen::Updating || gfnStoreBusy ||
+                   screen_ == Screen::Updating || gfnStoreBusy || gfnBootConnecting ||
                    (screen_ == Screen::Settings && ((tester_ == Tester::SignInCheck && signInCheck_.running) ||
                                                     (tester_ == Tester::NetworkTest && networkTest_.running)));
 #if defined(XC_TARGET_WEBOS)
@@ -1277,19 +1278,35 @@ void AppUi::drawLibrary(Canvas& c, uint64_t nowMs) {
         drawTopBar(c);
         drawTabs(c);
         const bool isGfn = (masterTab_ == MasterTab::GeForceNow);
+        const bool isConnecting = isActiveMasterConnectingLocked();
         const int cx = kW / 2;
         if (isGfn) drawGfnLogo(c, static_cast<float>(cx), 390.0f, 44.0f);
         else drawLogo(c, static_cast<float>(cx), 390.0f, 44.0f);
         drawCentered(c, fonts_.bold, tr(isGfn ? Str::GeForceNowName : Str::XboxCloudName), 458, 42, kWhite);
-        drawCentered(c, fonts_.regular, tr(Str::AccountDisconnected), 516, 24, kGray);
+        drawCentered(c, fonts_.regular, tr(isConnecting ? Str::Connecting : Str::AccountDisconnected), 516, 24,
+                     isConnecting ? rgba(217, 249, 157) : kGray);
         const int bw = 340, bh = 62;
-        masterConnectBtn_ = {cx - bw / 2, 574, bw, bh};
-        c.fillRect(masterConnectBtn_, isGfn ? rgba(118, 185, 0, 230) : kGreen, bh / 2);
-        c.strokeRect({masterConnectBtn_.x - 4, masterConnectBtn_.y - 4, masterConnectBtn_.w + 8, masterConnectBtn_.h + 8}, kWhite, 3, bh / 2 + 4);
-        const std::string lbl = fonts_.bold.fit(tr(Str::ConnectAccount), 24, bw - 36);
-        fonts_.bold.draw(c, lbl, masterConnectBtn_.x + (bw - fonts_.bold.measure(lbl, 24)) / 2,
-                         fonts_.bold.centeredY(masterConnectBtn_.y, bh, 24), 24, kWhite);
-        drawHints(c, {{kIconCross, tr(Str::ConnectAccount)}, {kIconL2R2, tr(Str::Sections)}, {kIconOptions, tr(Str::Settings)}});
+        if (isConnecting) {
+            masterConnectBtn_ = {};
+            Rect disabledBtn{cx - bw / 2, 574, bw, bh};
+            c.fillRect(disabledBtn, rgba(255, 255, 255, 14), bh / 2);
+            c.strokeRect(disabledBtn, rgba(255, 255, 255, 42), 1, bh / 2);
+            drawSpinner(c, static_cast<float>(disabledBtn.x + 36), static_cast<float>(disabledBtn.y + bh / 2), 13.0f, nowMs);
+            const std::string lbl = fonts_.bold.fit(tr(Str::Connecting), 24, bw - 84);
+            const int textAreaX = disabledBtn.x + 56;
+            const int textAreaW = bw - 72;
+            fonts_.bold.draw(c, lbl, textAreaX + (textAreaW - fonts_.bold.measure(lbl, 24)) / 2,
+                             fonts_.bold.centeredY(disabledBtn.y, bh, 24), 24, kGray);
+            drawHints(c, {{kIconL2R2, tr(Str::Sections)}, {kIconOptions, tr(Str::Settings)}});
+        } else {
+            masterConnectBtn_ = {cx - bw / 2, 574, bw, bh};
+            c.fillRect(masterConnectBtn_, isGfn ? rgba(118, 185, 0, 230) : kGreen, bh / 2);
+            c.strokeRect({masterConnectBtn_.x - 4, masterConnectBtn_.y - 4, masterConnectBtn_.w + 8, masterConnectBtn_.h + 8}, kWhite, 3, bh / 2 + 4);
+            const std::string lbl = fonts_.bold.fit(tr(Str::ConnectAccount), 24, bw - 36);
+            fonts_.bold.draw(c, lbl, masterConnectBtn_.x + (bw - fonts_.bold.measure(lbl, 24)) / 2,
+                             fonts_.bold.centeredY(masterConnectBtn_.y, bh, 24), 24, kWhite);
+            drawHints(c, {{kIconCross, tr(Str::ConnectAccount)}, {kIconL2R2, tr(Str::Sections)}, {kIconOptions, tr(Str::Settings)}});
+        }
         drawPads(c);
         drawToast(c, nowMs);
         return;
@@ -1650,19 +1667,35 @@ void AppUi::drawHome(Canvas& c, uint64_t nowMs) {
         drawTopBar(c);
         drawTabs(c);
         const bool isGfn = (masterTab_ == MasterTab::GeForceNow);
+        const bool isConnecting = isActiveMasterConnectingLocked();
         const int cx = kW / 2;
         if (isGfn) drawGfnLogo(c, static_cast<float>(cx), 390.0f, 44.0f);
         else drawLogo(c, static_cast<float>(cx), 390.0f, 44.0f);
         drawCentered(c, fonts_.bold, tr(isGfn ? Str::GeForceNowName : Str::XboxCloudName), 458, 42, kWhite);
-        drawCentered(c, fonts_.regular, tr(Str::AccountDisconnected), 516, 24, kGray);
+        drawCentered(c, fonts_.regular, tr(isConnecting ? Str::Connecting : Str::AccountDisconnected), 516, 24,
+                     isConnecting ? rgba(217, 249, 157) : kGray);
         const int bw = 340, bh = 62;
-        masterConnectBtn_ = {cx - bw / 2, 574, bw, bh};
-        c.fillRect(masterConnectBtn_, isGfn ? rgba(118, 185, 0, 230) : kGreen, bh / 2);
-        c.strokeRect({masterConnectBtn_.x - 4, masterConnectBtn_.y - 4, masterConnectBtn_.w + 8, masterConnectBtn_.h + 8}, kWhite, 3, bh / 2 + 4);
-        const std::string lbl = fonts_.bold.fit(tr(Str::ConnectAccount), 24, bw - 36);
-        fonts_.bold.draw(c, lbl, masterConnectBtn_.x + (bw - fonts_.bold.measure(lbl, 24)) / 2,
-                         fonts_.bold.centeredY(masterConnectBtn_.y, bh, 24), 24, kWhite);
-        drawHints(c, {{kIconCross, tr(Str::ConnectAccount)}, {kIconL2R2, tr(Str::Sections)}, {kIconOptions, tr(Str::Settings)}});
+        if (isConnecting) {
+            masterConnectBtn_ = {};
+            Rect disabledBtn{cx - bw / 2, 574, bw, bh};
+            c.fillRect(disabledBtn, rgba(255, 255, 255, 14), bh / 2);
+            c.strokeRect(disabledBtn, rgba(255, 255, 255, 42), 1, bh / 2);
+            drawSpinner(c, static_cast<float>(disabledBtn.x + 36), static_cast<float>(disabledBtn.y + bh / 2), 13.0f, nowMs);
+            const std::string lbl = fonts_.bold.fit(tr(Str::Connecting), 24, bw - 84);
+            const int textAreaX = disabledBtn.x + 56;
+            const int textAreaW = bw - 72;
+            fonts_.bold.draw(c, lbl, textAreaX + (textAreaW - fonts_.bold.measure(lbl, 24)) / 2,
+                             fonts_.bold.centeredY(disabledBtn.y, bh, 24), 24, kGray);
+            drawHints(c, {{kIconL2R2, tr(Str::Sections)}, {kIconOptions, tr(Str::Settings)}});
+        } else {
+            masterConnectBtn_ = {cx - bw / 2, 574, bw, bh};
+            c.fillRect(masterConnectBtn_, isGfn ? rgba(118, 185, 0, 230) : kGreen, bh / 2);
+            c.strokeRect({masterConnectBtn_.x - 4, masterConnectBtn_.y - 4, masterConnectBtn_.w + 8, masterConnectBtn_.h + 8}, kWhite, 3, bh / 2 + 4);
+            const std::string lbl = fonts_.bold.fit(tr(Str::ConnectAccount), 24, bw - 36);
+            fonts_.bold.draw(c, lbl, masterConnectBtn_.x + (bw - fonts_.bold.measure(lbl, 24)) / 2,
+                             fonts_.bold.centeredY(masterConnectBtn_.y, bh, 24), 24, kWhite);
+            drawHints(c, {{kIconCross, tr(Str::ConnectAccount)}, {kIconL2R2, tr(Str::Sections)}, {kIconOptions, tr(Str::Settings)}});
+        }
         drawPads(c);
         drawToast(c, nowMs);
         return;
@@ -3953,12 +3986,14 @@ void AppUi::drawAccountCenter(Canvas& c, uint64_t nowMs) {
         drawGfnLogo(c, static_cast<float>(card.x + 42), static_cast<float>(card.y + 40), 17.0f);
         fonts_.bold.drawTruncated(c, tr(Str::GeForceNowName), card.x + 70, card.y + 25, 26, card.w / 2 - 40, kWhite);
         const std::string gfnProv = !accountStatus_.gfnProviderName.empty() ? accountStatus_.gfnProviderName : std::string("NVIDIA");
+        const bool gfnConnecting = (!accountStatus_.gfnConnected && accountStatus_.gfnConnecting);
         std::string st = accountStatus_.gfnConnected
                              ? ((!accountStatus_.gfnDisplayName.empty() ? (accountStatus_.gfnDisplayName + " (" + gfnProv + ")") : gfnProv) +
                                 " • " + (!accountStatus_.gfnTier.empty() ? accountStatus_.gfnTier : std::string("Free")) +
                                 " (" + std::to_string(std::max(1, accountStatus_.gfnMaxSessionSeconds / 60)) + " min)")
-                             : tr(Str::AccountDisconnected);
-        drawStatusPill(card, st, accountStatus_.gfnConnected, accountStatus_.gfnConnected ? rgba(163, 230, 53) : kGray);
+                             : tr(gfnConnecting ? Str::Connecting : Str::AccountDisconnected);
+        drawStatusPill(card, st, accountStatus_.gfnConnected,
+                       accountStatus_.gfnConnected ? rgba(163, 230, 53) : (gfnConnecting ? rgba(253, 224, 71) : kGray));
 
         int ry = card.y + kAcctHeaderH;
         for (int rowId : rightRows) {
@@ -3969,8 +4004,12 @@ void AppUi::drawAccountCenter(Canvas& c, uint64_t nowMs) {
             Rect rr{card.x + 24, yPos, card.w - 48, rowH};
             switch (rowId) {
                 case 2:
-                    drawRow(2, rr, tr(accountStatus_.gfnConnected || accountStatus_.gfnNeedsReauth ? Str::ReconnectAccount : Str::ConnectAccount),
-                            "", false, accountStatus_.gfnConnected ? 0 : 1, gfnGreen);
+                    if (gfnConnecting) {
+                        drawRow(2, rr, tr(Str::Connecting), "", false, 0, kGray);
+                    } else {
+                        drawRow(2, rr, tr(accountStatus_.gfnConnected || accountStatus_.gfnNeedsReauth ? Str::ReconnectAccount : Str::ConnectAccount),
+                                "", false, accountStatus_.gfnConnected ? 0 : 1, gfnGreen);
+                    }
                     break;
                 case 5:
                     drawRow(5, rr, tr(Str::GfnProviderLabel), gfnProviderDisplayName(gfnProvider_), true, 0, gfnGreen);
@@ -4047,9 +4086,9 @@ void AppUi::drawAccountCenter(Canvas& c, uint64_t nowMs) {
         drawHints(c, {{kIconCross, tr(Str::Select)}, {kIconDpadLR, tr(Str::Sections)}, {kIconCircle, tr(Str::Back)}});
     }
     drawPads(c);
-    drawToast(c, nowMs);
     if (gfnStoresModalOpen_) drawGfnStoresModal(c, nowMs);
     if (oskMode_ != OskMode::None) drawOskModal(c, nowMs);
+    drawToast(c, nowMs);
 }
 
 void AppUi::drawGfnStoresModal(Canvas& c, uint64_t nowMs) {
@@ -4217,9 +4256,13 @@ void AppUi::drawGfnStoresModal(Canvas& c, uint64_t nowMs) {
         return;
     }
 
-    // Subtitle / error / sign-in banner
+    // Subtitle / error / busy / sign-in banner
     if (!link.error.empty()) {
         fonts_.regular.drawTruncated(c, link.error, mx + 36, my + 66, 17, mw - 72, rgba(252, 165, 165));
+    } else if (link.busy && !link.active) {
+        drawSpinner(c, static_cast<float>(mx + 46), static_cast<float>(my + 75), 8.0f, nowMs);
+        const std::string busyMsg = !link.statusText.empty() ? link.statusText : std::string(tr(Str::GfnStoreSyncing));
+        fonts_.regular.drawTruncated(c, busyMsg, mx + 64, my + 66, 17, mw - 100, rgba(253, 224, 71));
     } else if (accountStatusInitialized_ && !accountStatus_.gfnConnected) {
         fonts_.regular.drawTruncated(c, tr(Str::GfnStoreSignInRequired), mx + 36, my + 66, 17, mw - 72, rgba(253, 224, 71));
     } else {
@@ -4235,7 +4278,9 @@ void AppUi::drawGfnStoresModal(Canvas& c, uint64_t nowMs) {
         const bool linked = detail ? detail->linked : isGfnStoreLinked(accountStatus_.gfnLinkedStores, slug);
         const bool linkable = detail ? detail->linkingSupported : gfnStoreDefaultLinkable(slug);
         const bool syncable = detail ? (detail->linkingSupported && detail->syncSupported) : gfnStoreDefaultSyncable(slug);
-        const bool syncing = detail && detail->syncState == "SYNC_IN_PROGRESS";
+        const bool rowBusyFromLink = link.busy && !link.active &&
+                                     (link.store.empty() || gfnStoreTokenLower(link.store) == slug);
+        const bool syncing = (detail && detail->syncState == "SYNC_IN_PROGRESS") || rowBusyFromLink;
         const int syncedGames = detail ? detail->syncedGames : 0;
         const std::string userDisplay = detail ? detail->userDisplayName : std::string();
         const std::string storeName = (detail && !detail->displayName.empty()) ? detail->displayName : std::string(gfnStoreDisplayName(tok));
@@ -4342,15 +4387,22 @@ void AppUi::drawGfnStoresModal(Canvas& c, uint64_t nowMs) {
     // Global "Resync all & refresh library" button
     ry += 5;
     gfnStoresRefreshAllRect_ = {mx + 32, ry, mw - 64, 48};
-    const bool refreshFocused = (gfnStoresModalFocus_ == kCount);
-    c.fillRect(gfnStoresRefreshAllRect_, refreshFocused ? rgba(118, 185, 0, 210) : rgba(118, 185, 0, 40), 12);
-    c.strokeRect(gfnStoresRefreshAllRect_, refreshFocused ? kWhite : rgba(163, 230, 53, 160), refreshFocused ? 2 : 1, 12);
+    const bool modalBusy = link.busy && !link.active;
+    const bool refreshFocused = (gfnStoresModalFocus_ == kCount) && !modalBusy;
+    c.fillRect(gfnStoresRefreshAllRect_,
+               modalBusy ? rgba(255, 255, 255, 14)
+                         : (refreshFocused ? rgba(118, 185, 0, 210) : rgba(118, 185, 0, 40)),
+               12);
+    c.strokeRect(gfnStoresRefreshAllRect_,
+                 modalBusy ? rgba(255, 255, 255, 42)
+                           : (refreshFocused ? kWhite : rgba(163, 230, 53, 160)),
+                 refreshFocused ? 2 : 1, 12);
     {
-        const std::string refLbl = tr(Str::GfnStoreResyncAll);
+        const std::string refLbl = tr(modalBusy ? Str::GfnStoreSyncing : Str::GfnStoreResyncAll);
         const int rw = fonts_.semibold.measure(refLbl, 18);
         fonts_.semibold.draw(c, refLbl, gfnStoresRefreshAllRect_.x + (gfnStoresRefreshAllRect_.w - rw) / 2,
                              fonts_.semibold.centeredY(gfnStoresRefreshAllRect_.y, gfnStoresRefreshAllRect_.h, 18),
-                             18, refreshFocused ? rgba(12, 20, 8) : rgba(217, 249, 157));
+                             18, modalBusy ? kGray : (refreshFocused ? rgba(12, 20, 8) : rgba(217, 249, 157)));
     }
 
     drawHints(c, {{kIconCross, tr(Str::Select)},

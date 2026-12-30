@@ -907,6 +907,9 @@ std::string playStreamCore(stream::IStreamSignaling& signaling, xcloud::GssvClie
 
         if (isGfn) {
             recordGfnSessionPlayed(!g_stageProduct.empty() ? g_stageProduct : g_stageTitle, playtimeSnapshot);
+            if (session.seconds >= 30 && finalStats.decodedFrames > 0) {
+                recordGfnAutoOwned(g_stageProduct, g_stageTitle);
+            }
         } else {
             std::shared_ptr<app::Library> lib;
             {

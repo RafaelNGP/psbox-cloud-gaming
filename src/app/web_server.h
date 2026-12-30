@@ -115,6 +115,12 @@ public:
     std::string pairingCode() const;
     bool isValidToken(std::string_view candidate) const;
 
+    // One-shot OAuth callback registration for GOG library sync (GET /api/gog/callback).
+    void registerGogOAuthCallback(std::string expectedState,
+                                  std::function<void(const std::string& code, const std::string& error)> cb);
+    void clearGogOAuthCallback();
+    std::string gogOAuthRedirectUri() const;
+
     struct HttpRequest {
         std::string method;
         std::string path;
@@ -165,6 +171,9 @@ private:
     std::mutex rateMutex_;
     std::map<std::string, RateBucket> authFailBuckets_;
     std::map<std::string, RateBucket> taSearchBuckets_;
+    std::mutex gogOAuthMutex_;
+    std::string gogExpectedState_;
+    std::function<void(const std::string& code, const std::string& error)> gogCallback_;
 };
 
 extern std::unique_ptr<WebServer> g_webServer;

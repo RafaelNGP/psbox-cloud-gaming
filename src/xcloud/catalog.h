@@ -8,6 +8,7 @@
 
 #include "xcloud/provider.h"
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -110,7 +111,8 @@ bool fetchList(const std::string& siglId, const std::string& market, const std::
 // `full` adds the hero art and description (about 5x the payload: ~10 KB
 // per product instead of ~2 KB).
 bool fetchProducts(const std::vector<std::string>& ids, const std::string& market, const std::string& language,
-                   std::map<std::string, Product>& out, std::string& err, bool full = true);
+                   std::map<std::string, Product>& out, std::string& err, bool full = true,
+                   const std::atomic<bool>* cancel = nullptr);
 
 // Parses official age classification and content descriptors from catalog JSON
 // (preferring ClassInd for BR, ESRB for US, PEGI for EU).

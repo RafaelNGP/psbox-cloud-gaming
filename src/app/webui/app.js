@@ -3197,7 +3197,7 @@ function renderGfnStoresSection(gfn) {
   const linkedList = Array.isArray(gfn.linkedStores) ? gfn.linkedStores : [];
   const fallbackStores = [
     { store: 'steam', displayName: 'Steam', linkingSupported: true, syncSupported: true },
-    { store: 'epic', displayName: 'Epic Games', linkingSupported: true, syncSupported: false },
+    { store: 'epic', displayName: 'Epic Games', linkingSupported: true, syncSupported: true },
     { store: 'ubisoft', displayName: 'Ubisoft', linkingSupported: true, syncSupported: true },
     { store: 'xbox', displayName: 'Xbox', linkingSupported: true, syncSupported: true },
     { store: 'gog', displayName: 'GOG', linkingSupported: true, syncSupported: true },

@@ -105,10 +105,15 @@ bool fetchList(const std::string& siglId, const std::string& market, const std::
 }
 
 bool fetchProducts(const std::vector<std::string>& ids, const std::string& market, const std::string& language,
-                   std::map<std::string, Product>& out, std::string& err, bool full) {
+                   std::map<std::string, Product>& out, std::string& err, bool full,
+                   const std::atomic<bool>* cancel) {
     // Smaller batches on PS4 halve the transient HTTP + JSON DOM peak per request.
     const size_t kBatch = platform::isPS4() ? (full ? 10 : 30) : (full ? 20 : 60);
     for (size_t i = 0; i < ids.size(); i += kBatch) {
+        if (cancel && cancel->load()) {
+            err = "cancelled";
+            return false;
+        }
         std::string reqBody;
         reqBody.reserve(kBatch * 16 + 20);
         reqBody += "{\"Products\":[";

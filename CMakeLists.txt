@@ -72,6 +72,7 @@ add_library(xcloud_core STATIC
     src/auth/gfn_auth.cpp
     src/auth/account_seal.cpp
     src/gfn/gfn_client.cpp
+    src/gfn/store_sync.cpp
     src/xcloud/gssv.cpp
     src/xcloud/catalog.cpp
     src/xcloud/titlehub.cpp
@@ -621,6 +622,7 @@ else()
             tests/test_app.cpp
             tests/test_loft.cpp
             tests/test_arcade.cpp
+            tests/test_gfn_store_sync.cpp
             src/app/lifecycle.cpp
             src/app/stream_player.cpp
             src/app/stream_player_diag.cpp

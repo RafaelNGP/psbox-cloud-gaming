@@ -766,6 +766,7 @@ enum class Str {
     RecentlyPlayed,
     GfnShelfFreeToPlay,
     GfnShelfPopular,
+    GfnShelfFreeThisWeek,
     AcctDescConnectXbox,
     AcctDescXboxRegion,
     AcctDescLoginCountry,

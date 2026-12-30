@@ -11,6 +11,7 @@
 #include <string>
 
 int g_failures = 0;
+void runGfnStoreSyncTests();
 
 #ifdef _WIN32
 int runCrashGuardSehChild(const char* markerPath);
@@ -71,6 +72,7 @@ int main(int argc, char** argv) {
     if (want("app")) runAppTests();
     if (want("loft")) runLoftTests();
     if (want("arcade")) runArcadeTests();
+    if (want("gfn_sync")) runGfnStoreSyncTests();
     cleanupIsolated();
     if (g_failures) {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);

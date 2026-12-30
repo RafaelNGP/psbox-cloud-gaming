@@ -92,11 +92,17 @@ bool isRecentlyPlayedRowTitle(const std::string& title) {
            title == ui::tr(ui::Str::JumpBackIn);
 }
 
+bool isFreeThisWeekRowTitle(const std::string& title) {
+    return title == "GeForce NOW • Free This Week" || title == ui::tr(ui::Str::GfnShelfFreeThisWeek);
+}
+
 void localizeGfnRowTitle(std::string& title) {
     if (title == "Favorites") {
         title = ui::tr(ui::Str::Favorites);
     } else if (title == "Recently Played") {
         title = ui::tr(ui::Str::RecentlyPlayed);
+    } else if (title == "GeForce NOW • Free This Week") {
+        title = ui::tr(ui::Str::GfnShelfFreeThisWeek);
     } else if (title == "GeForce NOW • Free to Play") {
         title = ui::tr(ui::Str::GfnShelfFreeToPlay);
     } else if (title == "GeForce NOW • Popular") {
@@ -239,6 +245,10 @@ std::vector<ui::GameRow> CatalogComposer::rows() const {
     std::vector<ui::GameRow> gfnRows = localizedGfnRows(*gfn_);
 
     for (auto& gRow : gfnRows) {
+        if (isFreeThisWeekRowTitle(gRow.title)) {
+            out.push_back(std::move(gRow));
+            continue;
+        }
         if (isFavoritesRowTitle(gRow.title)) {
             auto it = std::find_if(out.begin(), out.end(), [](const ui::GameRow& r) {
                 return isFavoritesRowTitle(r.title);

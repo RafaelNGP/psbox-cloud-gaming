@@ -18,9 +18,10 @@
 
 namespace xc::app {
 
-size_t Library::syncDelta(xcloud::GssvClient& gssv, const Changed& changed, std::string& err, const std::string& language, const std::string& storeMarket) {
+size_t Library::syncDelta(xcloud::GssvClient& gssv, const Changed& changed, std::string& err, const std::string& language, const std::string& storeMarket, const std::atomic<bool>* cancel) {
     market_ = storeMarket.empty() ? (gssv.session().market.empty() ? "US" : gssv.session().market) : storeMarket;
     if (!language.empty()) language_ = language;
+    if (cancel && cancel->load()) return 0;
     std::vector<xcloud::Title> titles;
     std::string listErr;
     const bool ps4 = platform::isPS4();
@@ -30,6 +31,7 @@ size_t Library::syncDelta(xcloud::GssvClient& gssv, const Changed& changed, std:
         incomplete_ = true;  // the cache stays on the screen; the caller says so and tries again
         return 0;
     }
+    if (cancel && cancel->load()) return 0;
     incomplete_ = false;
     if (ps4) XC_LOGI("library delta: before indexing %zu titles: %s", titles.size(), platform::diagnostics().c_str());
     std::vector<std::string> newProducts;
@@ -88,6 +90,7 @@ size_t Library::syncDelta(xcloud::GssvClient& gssv, const Changed& changed, std:
         }
     }
 
+    if (cancel && cancel->load()) return 0;
     // 1b. Refresh recently played ("Jump back in") so missing/stale cache heals automatically
     {
         std::vector<xcloud::Title> recentTitles;
@@ -142,6 +145,7 @@ size_t Library::syncDelta(xcloud::GssvClient& gssv, const Changed& changed, std:
     uint8_t myPlan = xcloud::planTier(subscription_);
 
     for (const auto& spec : shelfSpecs) {
+        if (cancel && cancel->load()) return 0;
         FetchedShelf fs;
         fs.siglId = spec.sigl;
         std::string e;
@@ -211,8 +215,10 @@ size_t Library::syncDelta(xcloud::GssvClient& gssv, const Changed& changed, std:
 
     size_t newCount = 0;
     if (!newProducts.empty()) {
+        if (cancel && cancel->load()) return 0;
         std::string fetchErr;
-        xcloud::fetchProducts(newProducts, market_, language_, products_, fetchErr, false);
+        xcloud::fetchProducts(newProducts, market_, language_, products_, fetchErr, false, cancel);
+        if (cancel && cancel->load()) return 0;
 
         std::vector<std::string> actuallyAdded;
         for (const auto& pid : newProducts) {

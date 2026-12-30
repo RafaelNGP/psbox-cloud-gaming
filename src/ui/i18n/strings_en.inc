@@ -757,6 +757,7 @@ constexpr Column kEnglish = {
     "Recently played", // RecentlyPlayed
     "GeForce NOW • Free to Play", // GfnShelfFreeToPlay
     "GeForce NOW • Popular", // GfnShelfPopular
+    "Free this week", // GfnShelfFreeThisWeek
     "Sign in to your Microsoft / Xbox account to access Xbox Cloud Gaming and your library.", // AcctDescConnectXbox
     "Selects the Xbox Cloud Gaming server region (Automatic or a specific datacenter). Takes effect on next launch.", // AcctDescXboxRegion
     "Region used when signing in to Microsoft / Xbox services if your account requires a specific country.", // AcctDescLoginCountry

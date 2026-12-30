@@ -757,6 +757,7 @@ constexpr Column kKorean = {
     "최근에 플레이한", // RecentlyPlayed
     "GeForce NOW • 무료 플레이", // GfnShelfFreeToPlay
     "GeForce NOW • 인기", // GfnShelfPopular
+    "이번 주 무료", // GfnShelfFreeThisWeek
     "Xbox Cloud Gaming 및 라이브러리에 액세스하려면 Microsoft / Xbox 계정에 로그인하세요.", // AcctDescConnectXbox
     "Xbox Cloud Gaming 서버 지역(자동 또는 특정 데이터 센터)을 선택합니다. 다음 출시부터 적용됩니다.", // AcctDescXboxRegion
     "계정에 특정 국가가 필요한 경우 Microsoft/Xbox 서비스에 로그인할 때 사용되는 지역입니다.", // AcctDescLoginCountry

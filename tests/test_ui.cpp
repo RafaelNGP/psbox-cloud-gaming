@@ -3174,6 +3174,65 @@ static void testMasterConnectButtonClick() {
     app.render(canvas, 1032);
     CHECK(app.onMouseDown(960.0f, 605.0f, 1).action == ui::Action::SignInXbox);
     CHECK(app.onMouseDown(200.0f, 605.0f, 1).action == ui::Action::None);
+
+    // GFN connecting in background during fast boot: block button & keep spinner animating
+    st.xboxConnected = true;
+    st.xboxGamertag = "Player";
+    st.gfnConnected = false;
+    st.gfnConnecting = true;
+    app.setAccountStatus(st);
+    app.setMasterTab(ui::MasterTab::GeForceNow);
+    app.showTab(ui::Tab::GamePass);
+    app.render(canvas, 2000);
+    CHECK(app.handle(ui::NavInput{.accept = true, .nowMs = 2005}).action == ui::Action::None);
+    CHECK(app.onMouseDown(960.0f, 605.0f, 1).action == ui::Action::None);
+    CHECK(app.needsRedraw(2040));
+
+    app.showTab(ui::Tab::Library);
+    app.render(canvas, 2050);
+    CHECK(app.handle(ui::NavInput{.accept = true, .nowMs = 2055}).action == ui::Action::None);
+    CHECK(app.onMouseDown(960.0f, 605.0f, 1).action == ui::Action::None);
+
+    // Account Center row 2 (SignInGfn) is also locked while gfnConnecting == true
+    app.showAccountCenter();
+    app.render(canvas, 2060);
+    app.handle(ui::NavInput{.right = true, .nowMs = 2065});  // jump to right column row 2
+    CHECK(app.handle(ui::NavInput{.accept = true, .nowMs = 2070}).action == ui::Action::None);
+    st.gfnConnecting = false;
+    app.setAccountStatus(st);
+    app.render(canvas, 2080);
+    CHECK(app.handle(ui::NavInput{.accept = true, .nowMs = 2085}).action == ui::Action::SignInGfn);
+
+    // GFN Stores Modal ignores Sync/Link triggers while gfnStoreLink.busy is true (and active is false)
+    st.gfnConnected = true;
+    provider::GfnLinkedStoreInfo steamInfo;
+    steamInfo.store = "STEAM";
+    steamInfo.displayName = "Steam";
+    steamInfo.linked = true;
+    steamInfo.linkingSupported = true;
+    steamInfo.syncSupported = true;
+    st.gfnLinkedStores = {"STEAM"};
+    st.gfnLinkedStoreDetails = {steamInfo};
+    st.gfnStoreLink = provider::GfnStoreLinkStatus{};
+    st.gfnStoreLink.busy = true;
+    st.gfnStoreLink.active = false;
+    st.gfnStoreLink.store = "steam";
+    app.setAccountStatus(st);
+    // Changing gfnConnected resets AccountCenter focus to 0 (left col), so jump right to row 2 first.
+    app.handle(ui::NavInput{.right = true, .nowMs = 2088});
+    // Right column rows when GFN connected: 2, 5, 3, 4, 6 -> 3x down from row 2 hits row 4 (GFN Stores)
+    app.handle(ui::NavInput{.down = true, .nowMs = 2090});
+    app.handle(ui::NavInput{.down = true, .nowMs = 2095});
+    app.handle(ui::NavInput{.down = true, .nowMs = 2100});
+    app.handle(ui::NavInput{.accept = true, .nowMs = 2105});  // open modal
+    app.render(canvas, 2110);
+    CHECK(app.needsRedraw(2150));
+    app.handle(ui::NavInput{.right = true, .nowMs = 2155});  // col 1 (Sync) on Steam row 0
+    CHECK(app.handle(ui::NavInput{.accept = true, .nowMs = 2160}).action == ui::Action::None);
+    CHECK(app.handle(ui::NavInput{.triangle = true, .nowMs = 2165}).action == ui::Action::None);
+    st.gfnStoreLink.busy = false;
+    app.setAccountStatus(st);
+    CHECK(app.handle(ui::NavInput{.accept = true, .nowMs = 2170}).action == ui::Action::SyncGfnStore);
 }
 
 static void testHomeRowVerticalNavigation() {

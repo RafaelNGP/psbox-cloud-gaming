@@ -49,6 +49,9 @@ inline std::string accountPath() { return userFilePath("account", "account.json"
 inline std::string libraryCachePath() { return userFilePath("library_cache", "library_cache.json"); }
 inline std::string gfnAccountPath() { return userFilePath("gfn_account", "gfn_account.json"); }
 inline std::string gfnLibraryCachePath() { return userFilePath("gfn_library", "gfn_library.json"); }
+inline std::string epicSyncCredsPath() { return userFilePath("epic_sync", "epic_sync.json"); }
+inline std::string gogSyncCredsPath() { return userFilePath("gog_sync", "gog_sync.json"); }
+inline std::string gfnSyncedOwnedPath() { return userFilePath("gfn_synced_owned", "gfn_synced_owned.json"); }
 // Caller holds g_settingsMutex. 1440p is offered once a stream delivered it.
 bool allow1440Locked();
 // Settings' screen takes g_settings again (ui::choiceFromSettings) after
@@ -92,6 +95,7 @@ struct AccountStatusSnapshot {
     std::string xboxSubscription;
 
     bool gfnConnected = false;
+    bool gfnConnecting = false;
     bool gfnNeedsReauth = false;
     std::string gfnDisplayName;
     std::string gfnUserId;
@@ -151,6 +155,8 @@ void updateGfnStoreFilter(const std::string& storeFilter);
 // Updates GFN catalog recents + playtime copy-on-write and persists the cache once.
 void recordGfnSessionPlayed(const std::string& productOrTitleId,
                             const std::map<std::string, uint64_t>& playtime);
+// Marks a GFN game (by productId + variant appId or store name) as auto-owned after sustained play.
+void recordGfnAutoOwned(const std::string& productId, const std::string& variantAppIdOrStore);
 // Sets the initial library loaded from offline cache before worker thread runs.
 void setInitialLibrary(std::shared_ptr<Library> lib);
 std::shared_ptr<Library> currentLibrary();

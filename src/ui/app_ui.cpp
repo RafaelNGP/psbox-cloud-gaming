@@ -731,6 +731,11 @@ bool AppUi::isActiveMasterDisconnectedLocked() const {
     return !accountStatus_.xboxConnected;
 }
 
+bool AppUi::isActiveMasterConnectingLocked() const {
+    if (!accountStatusInitialized_) return false;
+    return masterTab_ == MasterTab::GeForceNow && !accountStatus_.gfnConnected && accountStatus_.gfnConnecting;
+}
+
 void AppUi::cycleDetailStoreVariantLocked(int delta) {
     const int n = static_cast<int>(detail_.storeVariants.size());
     if (n <= 1) return;
@@ -891,6 +896,7 @@ void AppUi::rebuildLocked(bool keepPosition, CursorSnapshot snap) {
 
     std::vector<GameRow> rows;
     rows.reserve(allRows_.size() + (hiddenRow.tiles.empty() ? 0 : 1));
+    const std::string freeWeekTitle = tr(Str::GfnShelfFreeThisWeek);
     for (const auto& row : allRows_) {
         GameRow r;
         r.title = row.title;
@@ -898,14 +904,27 @@ void AppUi::rebuildLocked(bool keepPosition, CursorSnapshot snap) {
         r.isGrid = row.isGrid;
         r.tiles = visible(row.tiles);
         if (!gfnOwned_.empty()) {
-            for (auto& t : r.tiles) {
-                if (t.provider == provider::ProviderKind::GeForceNow &&
-                    !t.productId.empty() && gfnOwned_.count(t.productId) > 0) {
-                    t.purchasable = false;
+            if (r.title == freeWeekTitle) {
+                std::erase_if(r.tiles, [&](const GameTile& t) {
+                    return t.provider == provider::ProviderKind::GeForceNow &&
+                           !t.productId.empty() && gfnOwned_.count(t.productId) > 0;
+                });
+            } else {
+                for (auto& t : r.tiles) {
+                    if (t.provider == provider::ProviderKind::GeForceNow &&
+                        !t.productId.empty() && gfnOwned_.count(t.productId) > 0) {
+                        t.purchasable = false;
+                    }
                 }
             }
         }
-        if (!r.tiles.empty() || !accountStatusInitialized_) rows.push_back(std::move(r));
+        if (!r.tiles.empty() || (!accountStatusInitialized_ && r.title != freeWeekTitle)) rows.push_back(std::move(r));
+    }
+    if (masterTab_ == MasterTab::GeForceNow) {
+        auto it = std::find_if(rows.begin(), rows.end(), [&](const GameRow& r) { return r.title == freeWeekTitle; });
+        if (it != rows.end() && it != rows.begin()) {
+            std::rotate(rows.begin(), it, it + 1);
+        }
     }
     if (!hiddenRow.tiles.empty()) rows.push_back(std::move(hiddenRow));
     setRowsLocked(std::move(rows), &snap);

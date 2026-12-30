@@ -101,6 +101,7 @@ public:
     bool fetchEntitlements(std::string& err);
     bool refreshMembership(const std::string& vpcId);
     void setStreamingBaseUrl(std::string baseUrl);
+    void setVpcId(std::string vpcId);
     void setLinkedStores(std::vector<std::string> stores);
     void setLinkedStoreDetails(std::vector<provider::GfnLinkedStoreInfo> details);
     int lastStatus() const { return lastStatus_; }

@@ -661,6 +661,7 @@ bool GfnAuthManager::signInDevice(const std::function<void(const std::string&, c
     if (cancelled()) { err = "sign-in cancelled"; return false; }
     const uint64_t deadline = platform::nowMs() + 1000 * std::clamp<int64_t>((*j)["expires_in"].asInt(600), 1, 3600);
     int interval = static_cast<int>(std::clamp<int64_t>((*j)["interval"].asInt(5), 1, 3600));
+    XC_LOGI("gfn auth: device code ready (%s)", url.c_str());
     if (onCode) onCode(display, url);
     while (!cancelled()) {
         const auto next = std::min(deadline, platform::nowMs() + 1000 * interval);
@@ -935,7 +936,6 @@ bool GfnAuthManager::exchangeTokenForm(const std::vector<std::pair<std::string, 
     req.headers.emplace_back("Origin", "https://play.geforcenow.com");
     req.headers.emplace_back("Referer", "https://play.geforcenow.com/");
     req.body = net::formEncode(reqFields);
-    req.reuseConnection = false;
 
     static constexpr uint32_t kRetryDelaysMs[] = {350, 700, 1200, 2000, 3000};
     const int maxAttempts = retryTransient ? 6 : 1;
@@ -1245,6 +1245,12 @@ void GfnAuthManager::setStreamingBaseUrl(std::string baseUrl) {
     while (!baseUrl.empty() && baseUrl.back() == '/') baseUrl.pop_back();
     if (baseUrl.empty() || profile_.streamingBaseUrl == baseUrl) return;
     profile_.streamingBaseUrl = std::move(baseUrl);
+    if (hasStoredAccount()) save();
+}
+
+void GfnAuthManager::setVpcId(std::string vpcId) {
+    if (vpcId.empty() || profile_.vpcId == vpcId) return;
+    profile_.vpcId = std::move(vpcId);
     if (hasStoredAccount()) save();
 }
 

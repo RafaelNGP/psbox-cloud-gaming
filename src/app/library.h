@@ -121,7 +121,7 @@ public:
         acquiredTitles_.insert(titles.begin(), titles.end());
     }
     // Delta-sync: discovers new/updated titles, only fetches missing metadata, updates rows in-place.
-    size_t syncDelta(xcloud::GssvClient& gssv, const Changed& changed, std::string& err, const std::string& language = {}, const std::string& storeMarket = {});
+    size_t syncDelta(xcloud::GssvClient& gssv, const Changed& changed, std::string& err, const std::string& language = {}, const std::string& storeMarket = {}, const std::atomic<bool>* cancel = nullptr);
     void markUnclaimable(const std::string& productId);
     // Generates a tile for a product/title.
     ui::GameTile tile(const std::string& productId, const std::string& titleId = {}) const;

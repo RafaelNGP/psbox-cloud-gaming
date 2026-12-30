@@ -31,6 +31,7 @@
 #include "app/worker_internal.h"
 #include "auth/gfn_auth.h"
 #include "gfn/gfn_client.h"
+#include "gfn/store_sync.h"
 #include "display/display.h"
 #include "input/controller.h"
 #include "input/input_ext.h"
@@ -132,6 +133,7 @@ void pushAccountStatusToUi() {
     st.xboxXuid = snap.xboxXuid;
     st.xboxSubscription = snap.xboxSubscription;
     st.gfnConnected = snap.gfnConnected;
+    st.gfnConnecting = snap.gfnConnecting;
     st.gfnNeedsReauth = snap.gfnNeedsReauth;
     st.gfnDisplayName = snap.gfnDisplayName;
     st.gfnUserId = snap.gfnUserId;
@@ -1627,6 +1629,7 @@ bool coreStartup() {
 
             json::Value gfn = json::Value::object();
             gfn.set("connected", snap.gfnConnected);
+            gfn.set("connecting", snap.gfnConnecting);
             gfn.set("needsReauth", snap.gfnNeedsReauth);
             gfn.set("displayName", snap.gfnDisplayName);
             gfn.set("userId", snap.gfnUserId);
@@ -1736,6 +1739,13 @@ bool coreStartup() {
         initialGfn->setStoreFilter(g_settings.gfnPreferredStore);
         initialGfn->setFavorites(g_settings.favorites);
         initialGfn->setPlaytime(g_settings.titlePlaytime);
+        if (hasGfnAccount) {
+            gfn::ExternalOwnedCache extCache;
+            if (gfn::loadExternalOwnedCache(gfnSyncedOwnedPath(), extCache) &&
+                !extCache.cmsIdsByStore.empty()) {
+                initialGfn->setExternalOwned(extCache.cmsIdsByStore);
+            }
+        }
         const auto comp = CatalogComposer::restoreCached(*initialLib, *initialGfn, hasXboxAccount, hasGfnAccount);
         const bool xboxCacheOk = comp.hasXbox();
         const bool gfnCacheOk = comp.hasGfn();

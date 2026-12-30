@@ -347,6 +347,7 @@ struct AccountUiStatus {
     std::string xboxSubscription;
 
     bool gfnConnected = false;
+    bool gfnConnecting = false;
     bool gfnNeedsReauth = false;
     std::string gfnDisplayName;
     std::string gfnUserId;
@@ -753,6 +754,7 @@ private:
     bool xboxConnectedForUiLocked() const { return !accountStatusInitialized_ || accountStatus_.xboxConnected; }
     bool matchesMasterTabLocked(const GameTile& t) const;
     bool isActiveMasterDisconnectedLocked() const;
+    bool isActiveMasterConnectingLocked() const;
     void ensureLaunchingAvatarLoaded() const;
     void cycleDetailStoreVariantLocked(int delta);
     std::string effectiveLoftDisplayNameLocked() const;

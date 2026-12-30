@@ -214,6 +214,7 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev, std::function<void()>& o
         return;
     }
     if (!searching_ && isActiveMasterDisconnectedLocked()) {
+        if (isActiveMasterConnectingLocked()) return;
         if (in.accept) {
             ev.action = (masterTab_ == MasterTab::GeForceNow) ? Action::SignInGfn : Action::SignInXbox;
         }
@@ -878,8 +879,10 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
                 }
                 return ev;
             }
+            const bool modalBusy = accountStatus_.gfnStoreLink.busy && !accountStatus_.gfnStoreLink.active;
             for (const auto& [idx, r] : gfnStoresLinkRects_) {
                 if (hit(r)) {
+                    if (modalBusy) return ev;
                     gfnStoresModalFocus_ = idx;
                     gfnStoresModalCol_ = 1;
                     gfnStoresUnlinkConfirmStore_.clear();
@@ -891,6 +894,7 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
             }
             for (const auto& [idx, r] : gfnStoresSyncRects_) {
                 if (hit(r)) {
+                    if (modalBusy) return ev;
                     gfnStoresModalFocus_ = idx;
                     gfnStoresModalCol_ = 1;
                     gfnStoresUnlinkConfirmStore_.clear();
@@ -902,6 +906,7 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
             }
             for (const auto& [idx, r] : gfnStoresUnlinkRects_) {
                 if (hit(r)) {
+                    if (modalBusy) return ev;
                     const std::string slug = gfnStoreTokenLower(kGfnStoreChoices[idx]);
                     const auto* detail = findGfnStoreDetail(accountStatus_, slug);
                     const bool syncable = detail ? (detail->linkingSupported && detail->syncSupported) : gfnStoreDefaultSyncable(slug);
@@ -919,6 +924,7 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
                 }
             }
             if (hit(gfnStoresRefreshAllRect_)) {
+                if (modalBusy) return ev;
                 gfnStoresModalFocus_ = static_cast<int>(std::size(kGfnStoreChoices));
                 gfnStoresModalCol_ = 0;
                 gfnStoresUnlinkConfirmStore_.clear();
@@ -1269,6 +1275,7 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
 
     if (screen_ == Screen::Home && !searching_ && !updatePrompt_ && !quitPrompt_ && !reportOpen_ &&
         isActiveMasterDisconnectedLocked()) {
+        if (isActiveMasterConnectingLocked()) return ev;
         const Rect btn = (masterConnectBtn_.w > 0 && masterConnectBtn_.h > 0)
             ? masterConnectBtn_
             : Rect{(kW - 340) / 2, 574, 340, 62};
@@ -2990,8 +2997,10 @@ void AppUi::handleAccountCenter(const NavInput& in, UiEvent& ev) {
             }
             return;
         }
+        const bool modalBusy = accountStatus_.gfnStoreLink.busy && !accountStatus_.gfnStoreLink.active;
         if (in.accept) {
             if (gfnStoresModalFocus_ == kStoreCount) {
+                if (modalBusy) return;
                 gfnStoresUnlinkConfirmStore_.clear();
                 ev.action = Action::RefreshGfnLibrary;
                 dirty_ = true;
@@ -3014,6 +3023,7 @@ void AppUi::handleAccountCenter(const NavInput& in, UiEvent& ev) {
                 dirty_ = true;
                 return;
             }
+            if (modalBusy) return;
             if (linkable && !linked) {
                 gfnStoresUnlinkConfirmStore_.clear();
                 ev.action = Action::LinkGfnStore;
@@ -3042,6 +3052,7 @@ void AppUi::handleAccountCenter(const NavInput& in, UiEvent& ev) {
             return;
         }
         if (in.triangle) {
+            if (modalBusy) return;
             gfnStoresUnlinkConfirmStore_.clear();
             if (gfnStoresModalFocus_ == kStoreCount) {
                 ev.action = Action::RefreshGfnLibrary;
@@ -3068,6 +3079,7 @@ void AppUi::handleAccountCenter(const NavInput& in, UiEvent& ev) {
             return;
         }
         if (in.square && gfnStoresModalFocus_ < kStoreCount) {
+            if (modalBusy) return;
             const std::string slug = gfnStoreTokenLower(kGfnStoreChoices[gfnStoresModalFocus_]);
             const auto* detail = findGfnStoreDetail(accountStatus_, slug);
             const bool linkable = detail ? detail->linkingSupported : gfnStoreDefaultLinkable(slug);
@@ -3327,6 +3339,7 @@ void AppUi::handleAccountCenter(const NavInput& in, UiEvent& ev) {
             ev.action = Action::SignOutXbox;
             break;
         case 2:
+            if (!accountStatus_.gfnConnected && accountStatus_.gfnConnecting) break;
             accountCenterProviderPendingConfirm_ = false;
             accountCenterProviderBaseline_ = gfnProvider_;
             ev.action = Action::SignInGfn;

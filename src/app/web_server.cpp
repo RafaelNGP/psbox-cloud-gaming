@@ -1253,6 +1253,35 @@ WebServer::HttpResponse WebServer::handleRequest(const HttpRequest& req) {
             out.set("authenticated", authed);
             return {200, "application/json", std::move(extra), out.dump()};
         }
+        if (path == "/api/gog/callback") {
+            const std::string state = queryParam(rawPath, "state");
+            const std::string code = queryParam(rawPath, "code");
+            const std::string oauthErr = queryParam(rawPath, "error");
+            std::function<void(const std::string&, const std::string&)> cb;
+            {
+                std::lock_guard<std::mutex> lock(gogOAuthMutex_);
+                if (!gogCallback_ || gogExpectedState_.empty() || state != gogExpectedState_) {
+                    return {400, "text/html; charset=utf-8", "Cache-Control: no-store\r\n",
+                            "<html><body style='font-family:sans-serif;background:#111;color:#eee;text-align:center;padding:3rem'>"
+                            "<h2>Invalid or expired GOG callback</h2>"
+                            "<p>Please try syncing GOG again in PSBox.</p></body></html>"};
+                }
+                cb = std::move(gogCallback_);
+                gogCallback_ = nullptr;
+                gogExpectedState_.clear();
+            }
+            if (cb) cb(code, oauthErr);
+            if (!oauthErr.empty() || code.empty()) {
+                return {200, "text/html; charset=utf-8", "Cache-Control: no-store\r\n",
+                        "<html><body style='font-family:sans-serif;background:#111;color:#eee;text-align:center;padding:3rem'>"
+                        "<h2>GOG authorization cancelled</h2>"
+                        "<p>You can close this tab and return to PSBox.</p></body></html>"};
+            }
+            return {200, "text/html; charset=utf-8", "Cache-Control: no-store\r\n",
+                    "<html><body style='font-family:sans-serif;background:#111;color:#e8ffe8;text-align:center;padding:3rem'>"
+                    "<h2>&#10003; GOG connected to PSBox!</h2>"
+                    "<p>Your GOG library is syncing automatically. You can close this tab.</p></body></html>"};
+        }
         if (path == "/api/tcg/table.jpg") {
             static std::string s_tableJpg;
             static bool s_tableLoaded = false;
@@ -1813,6 +1842,25 @@ WebServer::HttpResponse WebServer::handleRequest(const HttpRequest& req) {
     }
 
     return {404, "text/plain", "", "404 Not Found\n"};
+}
+
+void WebServer::registerGogOAuthCallback(std::string expectedState,
+                                         std::function<void(const std::string& code, const std::string& error)> cb) {
+    std::lock_guard<std::mutex> lock(gogOAuthMutex_);
+    gogExpectedState_ = std::move(expectedState);
+    gogCallback_ = std::move(cb);
+}
+
+void WebServer::clearGogOAuthCallback() {
+    std::lock_guard<std::mutex> lock(gogOAuthMutex_);
+    gogExpectedState_.clear();
+    gogCallback_ = nullptr;
+}
+
+std::string WebServer::gogOAuthRedirectUri() const {
+    const std::string ip = localIp();
+    const std::string host = (!ip.empty() && ip != "0.0.0.0" && ip != "127.0.0.1") ? ip : "127.0.0.1";
+    return "http://" + host + ":" + std::to_string(port_) + "/api/gog/callback";
 }
 
 void startWebServer(uint16_t port) {

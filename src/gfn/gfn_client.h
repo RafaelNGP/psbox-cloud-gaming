@@ -61,6 +61,13 @@ bool matchesStoreFilter(const GfnGame& game, const std::string& storeFilter);
 ui::GameTile toGameTile(const GfnGame& game, const provider::GfnTierPolicy& tierPolicy,
                         const std::string& storeFilter = {}, bool stripColdDetails = false);
 
+struct GfnFreeThisWeekEntry {
+    std::string cmsId;
+    std::string store;         // "EPIC" | "STEAM" | "GOG"
+    std::string variantAppId;
+    std::string claimUrl;
+};
+
 struct GfnPriceResult {
     double list = 0.0;
     double msrp = 0.0;
@@ -122,6 +129,15 @@ public:
                       const std::atomic<bool>* cancel = nullptr,
                       int pageSize = 200) const;
 
+    bool fetchOwnedOverlay(const std::string& accessToken,
+                           const std::string& vpcId,
+                           const std::string& language,
+                           std::vector<GfnGame>& games,
+                           std::string& err,
+                           const std::atomic<bool>* cancel = nullptr,
+                           int pageSize = 200,
+                           bool resetExistingOwnership = true) const;
+
     bool resolveRegion(const std::string& token, std::string& region, std::string& err,
                        std::vector<std::string>* streamingRegions = nullptr,
                        std::string* resolvedBaseUrl = nullptr) const;
@@ -172,6 +188,16 @@ public:
                                  std::string& err);
 
 private:
+    bool fetchOwnedOverlayInternal(const std::string& preferredGraphqlUrl,
+                                   bool allowFallback,
+                                   const std::string& accessToken,
+                                   const std::string& vpcId,
+                                   const std::string& language,
+                                   std::vector<GfnGame>& games,
+                                   std::string& err,
+                                   const std::atomic<bool>* cancel,
+                                   int pageSize,
+                                   bool resetExistingOwnership) const;
     bool shouldUseCatalogFallback() const;
     auth::GfnEndpoints endpoints_;
     std::string deviceId_;
@@ -191,6 +217,8 @@ public:
 
     void setFavorites(std::vector<std::string> favs) { favorites_ = std::move(favs); }
     void setPlaytime(const std::map<std::string, uint64_t>& playtime) { playtime_ = playtime; }
+    void setExternalOwned(std::map<std::string, std::set<std::string>> ownedByStore);
+    void setFreeThisWeek(std::vector<GfnFreeThisWeekEntry> items);
     void setPs4ForTest(int ps4) { ps4Override_ = ps4; }
     bool isPs4() const;
 
@@ -202,13 +230,26 @@ public:
               const std::string& vpcId,
               const std::string& language,
               std::string& err,
-              const std::atomic<bool>* cancel = nullptr);
+              const std::atomic<bool>* cancel = nullptr,
+              bool saveCacheNow = true);
+
+    bool refreshOwned(const GfnClient& client,
+                      const std::string& accessToken,
+                      const std::string& vpcId,
+                      const std::string& language,
+                      std::string& err,
+                      const std::atomic<bool>* cancel = nullptr,
+                      bool saveCacheNow = true);
 
     void setGames(std::vector<GfnGame> games);
     void clear();
 
     bool loadCache();
     bool saveCache() const;
+
+    int64_t cacheSavedAt() const { return cacheSavedAt_; }
+    const std::string& cacheVpcId() const { return cacheVpcId_; }
+    const std::string& cacheLanguage() const { return cacheLanguage_; }
 
     bool loaded() const { return loaded_; }
     bool empty() const { return games_.empty(); }
@@ -226,6 +267,8 @@ public:
     void recordRecent(const std::string& productIdOrTitleId);
 
 private:
+    void applyExternalOwnedLocked();
+
     std::string cachePath_;
     provider::GfnTierPolicy tierPolicy_ = provider::policyForTier(provider::GfnTier::Free);
     bool tierSetExplicitly_ = false;
@@ -236,7 +279,12 @@ private:
     std::vector<std::string> recent_;      // canonical "gfn:<cmsId>", newest first
     std::vector<std::string> favorites_;   // productIds (may include Xbox + GFN IDs)
     std::map<std::string, uint64_t> playtime_;
+    std::map<std::string, std::set<std::string>> externalOwnedByStore_;
+    std::vector<GfnFreeThisWeekEntry> freeThisWeek_;
     bool loaded_ = false;
+    int64_t cacheSavedAt_ = 0;
+    std::string cacheVpcId_;
+    std::string cacheLanguage_;
     int ps4Override_ = -1;  // -1 = use platform::isPS4(), 0/1 = test override
 };
 
