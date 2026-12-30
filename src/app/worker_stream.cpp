@@ -121,6 +121,22 @@ struct LowLatencyNetGuard {
     LowLatencyNetGuard() { platform::setLowLatencyNetwork(true); }
     ~LowLatencyNetGuard() { platform::setLowLatencyNetwork(false); }
 };
+
+std::atomic<int> g_bgSessionDepth{0};
+struct BackgroundSessionGuard {
+    explicit BackgroundSessionGuard(const std::string& title, const std::string& detail) {
+        g_bgSessionDepth.fetch_add(1, std::memory_order_acq_rel);
+        platform::setBackgroundSessionActive(true, title, detail);
+    }
+    void update(const std::string& title, const std::string& detail) const {
+        platform::setBackgroundSessionActive(true, title, detail);
+    }
+    ~BackgroundSessionGuard() {
+        if (g_bgSessionDepth.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            platform::setBackgroundSessionActive(false);
+        }
+    }
+};
 }  // namespace
 
 std::string playStreamCore(stream::IStreamSignaling& signaling, xcloud::GssvClient* gssv,
@@ -230,6 +246,9 @@ std::string playStreamCore(stream::IStreamSignaling& signaling, xcloud::GssvClie
         }
     } streamDisplayGuard;
     LowLatencyNetGuard netGuard;
+    BackgroundSessionGuard bgStreamGuard(
+        g_stageGameName.empty() ? std::string("PSBox Cloud Gaming") : g_stageGameName,
+        isGfn ? std::string("GeForce NOW stream active") : std::string("Cloud stream active"));
     if (queuedLoft) {
         const uint64_t deadline = platform::nowMs() + 8000;
         while (player.running() && !g_cancel && g_ui->isWaitingInLoft() &&
@@ -1120,6 +1139,9 @@ static std::string playOnce(auth::AuthManager& am, xcloud::GssvClient& gssv, con
         failed = false;
         return "cancelled";
     }
+    BackgroundSessionGuard bgQueueGuard(
+        game.name.empty() ? std::string("PSBox Cloud Gaming") : game.name,
+        gssv.isHome() ? std::string("Connecting to Xbox") : std::string("Waiting in cloud queue"));
     bool started = gssv.startSession(game.titleId, streamLocale, err, &status);
     if (!started && status == 401 && !g_cancel) {
         // The token refused before its time: renewed once, asked again.
@@ -1352,6 +1374,10 @@ std::string playGfn(auth::GfnAuthManager& gfnAm, const ui::GameTile& game, bool&
 
     if (g_cancel || g_quit) return "cancelled";
 
+    BackgroundSessionGuard bgGfnGuard(
+        game.name.empty() ? std::string("GeForce NOW") : game.name,
+        "Connecting to GeForce NOW");
+
     auto renew = [&](bool force) {
         std::string renewErr;
         if (!gfnAm.ensureFresh(renewErr, force)) {
@@ -1381,6 +1407,7 @@ std::string playGfn(auth::GfnAuthManager& gfnAm, const ui::GameTile& game, bool&
     };
 
     bool wasQueued = false;
+    int lastNotifiedPos = -1;
     int pollErrors = 0;
     uint64_t nextRefreshCheck = platform::nowMs() + 60000;
     std::string result = "cancelled";
@@ -1433,6 +1460,12 @@ std::string playGfn(auth::GfnAuthManager& gfnAm, const ui::GameTile& game, bool&
         const int eta = gfnSession.queueEtaSeconds();
         if (pos > 0) {
             wasQueued = true;
+            if (pos != lastNotifiedPos) {
+                lastNotifiedPos = pos;
+                bgGfnGuard.update(
+                    game.name.empty() ? std::string("GeForce NOW") : game.name,
+                    "GeForce NOW queue: #" + std::to_string(pos));
+            }
             if (eta > 0) {
                 g_ui->setLaunchQueueStatus(ui::trf(ui::Str::GfnQueueStatus, std::to_string(pos), formatWait(eta)));
             } else {

@@ -19,6 +19,10 @@ namespace xc::gfn {
 
 // Returns 1 when the m=video section of `answerSdp` negotiates H265/HEVC, 0 otherwise (H.264).
 int gfnBitstreamFormatForSdp(const std::string& answerSdp);
+// Rewrites the m=video section of a GFN WebRTC SDP answer to enforce `maxBitrateKbps`,
+// strip unsupported transport-cc / TWCC headers (libdatachannel only sends RTCP REMB),
+// and ensure goog-remb feedback is advertised on H.264/H.265 video payload types.
+std::string patchGfnVideoAnswerSdp(const std::string& answerSdp, uint32_t maxBitrateKbps);
 
 struct GfnSessionConfig {
     std::string accessToken;

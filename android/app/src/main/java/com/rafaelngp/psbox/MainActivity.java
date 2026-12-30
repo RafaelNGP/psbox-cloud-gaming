@@ -213,6 +213,7 @@ public class MainActivity extends SDLActivity {
     protected void onDestroy() {
         sStreamingActive = false;
         sIsForeground = false;
+        StreamKeepAliveService.stop(this);
         updateWifiLock();
         dismissSecondaryDisplay();
         if (sMainInstance == this) {
@@ -529,14 +530,19 @@ public class MainActivity extends SDLActivity {
         updateWifiLock();
     }
 
+    public static synchronized void refreshWifiLock() {
+        updateWifiLock();
+    }
+
     private static synchronized void updateWifiLock() {
         try {
             Context ctx = getContext();
+            if (ctx == null) ctx = sMainInstance;
             if (ctx == null) return;
             WifiManager wm = (WifiManager) ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             if (wm == null) return;
 
-            if (sStreamingActive && sIsForeground) {
+            if (sStreamingActive && (sIsForeground || StreamKeepAliveService.isActiveOrStarting())) {
                 if (sWifiLock == null) {
                     int mode = WifiManager.WIFI_MODE_FULL_HIGH_PERF;
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -564,6 +570,23 @@ public class MainActivity extends SDLActivity {
             }
         } catch (Exception e) {
             Log.w(TAG, "updateWifiLock error: " + e.getMessage());
+        }
+    }
+
+    // --- 2b. Foreground Service Keep-Alive for Streaming & Cloud Queues ---
+    public static void setStreamForegroundService(boolean active, String title, String detail) {
+        try {
+            Context ctx = getContext();
+            if (ctx == null) ctx = sMainInstance;
+            if (ctx == null) return;
+            if (active) {
+                StreamKeepAliveService.startOrUpdate(ctx, title, detail);
+            } else {
+                StreamKeepAliveService.stop(ctx);
+            }
+            updateWifiLock();
+        } catch (Throwable t) {
+            Log.w(TAG, "setStreamForegroundService error: " + t.getMessage());
         }
     }
 
@@ -626,18 +649,23 @@ public class MainActivity extends SDLActivity {
 
     // --- 4. Runtime Permissions Flow ---
     private void checkAndRequestStartupPermissions() {
+        List<String> perms = new ArrayList<>();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            List<String> perms = new ArrayList<>();
             if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
                 perms.add(Manifest.permission.BLUETOOTH_CONNECT);
             }
             if (checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
                 perms.add(Manifest.permission.BLUETOOTH_SCAN);
             }
-            if (!perms.isEmpty()) {
-                Log.i(TAG, "Requesting Bluetooth permissions: " + perms);
-                requestPermissions(perms.toArray(new String[0]), PERMISSION_REQUEST_BT);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                perms.add(Manifest.permission.POST_NOTIFICATIONS);
             }
+        }
+        if (!perms.isEmpty()) {
+            Log.i(TAG, "Requesting startup permissions: " + perms);
+            requestPermissions(perms.toArray(new String[0]), PERMISSION_REQUEST_BT);
         }
     }
 

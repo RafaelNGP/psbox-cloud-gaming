@@ -56,10 +56,10 @@ bool audioStart() {
         g_initedAudio = true;
     }
 #if defined(__ANDROID__)
-    // Match Android AudioFlinger / HAL 20 ms period (960 frames @ 48 kHz = 1 Opus frame).
-    // Smaller requests (e.g. 256 frames / 5.3 ms) trigger AudioFlinger mixer throttling on
-    // Rockchip/budget SoCs, causing ~15% slow playback and repeated AudioQueue trims.
-    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "960");
+    // Match 10.0 ms @ 48 kHz (480 frames = 1 GFN Opus frame, half of an xCloud 20 ms frame).
+    // Avoids the non-integer 5.3 ms (256-frame) Rockchip AudioFlinger throttling while
+    // cutting AAudio pull granularity in half vs 960 frames (20 ms) to reduce underruns & lag.
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "480");
 #else
     SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "256");
 #endif

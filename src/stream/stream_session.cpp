@@ -165,6 +165,7 @@ struct StreamSession::Impl {
     std::atomic<int> xcloudMouseSendLogs{0};
     std::atomic<int> gfnKeySendLogs{0};
     std::atomic<int> gfnCursorEventLogs{0};
+    std::atomic<uint32_t> gfnUnhandledControlLogs{0};
     std::atomic<bool> gfnRemoteCursorVisible{false};
     std::atomic<bool> keepaliveInFlight{false};
     std::mutex keepaliveMutex;
@@ -665,14 +666,21 @@ struct StreamSession::Impl {
         const auto* bytes = std::get_if<rtc::binary>(&m);
         if (!bytes) return;
         const auto* raw = reinterpret_cast<const uint8_t*>(bytes->data());
+        bool handled = false;
         if (bytes->size() >= 4) {
             const uint16_t code = static_cast<uint16_t>(raw[0]) | (static_cast<uint16_t>(raw[1]) << 8);
             if (code == 0x010Fu || code == 0x0110u) {
                 onNvstCursorMessage(m);
+                handled = true;
             }
         }
-        forEachControlEvent(raw, bytes->size(), cb.vibration,
-                            [this](uint16_t code, uint32_t value) {
+        forEachControlEvent(raw, bytes->size(),
+                            [this, &handled](const Vibration& v) {
+            handled = true;
+            if (cb.vibration) cb.vibration(v);
+        },
+                            [this, &handled](uint16_t code, uint32_t value) {
+            handled = true;
             if (code == 0x0109) {
                 XC_LOGI("GFN server ended session (0x%08x)", static_cast<unsigned>(value));
                 fail("GeForce NOW server ended the session", false);
@@ -681,6 +689,13 @@ struct StreamSession::Impl {
                         static_cast<unsigned>(value));
             }
         });
+        if (!handled && bytes->size() >= 2 &&
+            gfnUnhandledControlLogs.fetch_add(1, std::memory_order_relaxed) < 16) {
+            const uint16_t code = static_cast<uint16_t>(raw[0]) | (static_cast<uint16_t>(raw[1]) << 8);
+            XC_LOGI("GFN control unhandled msg (code=0x%04x, %zu B): [%s]",
+                    static_cast<unsigned>(code), bytes->size(),
+                    hexPreview(raw, bytes->size(), 32u).c_str());
+        }
     }
 
     void sendGfnQos() {

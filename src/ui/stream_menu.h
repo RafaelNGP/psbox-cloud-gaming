@@ -313,6 +313,7 @@ public:
     void renderMenu(Canvas& out, const StreamInfo& info) const;
     Canvas renderStats(const StreamInfo& info) const;
     void renderStats(Canvas& out, const StreamInfo& info) const;
+    bool hasVisibleStats(const StreamInfo& info) const;
     void recordFrametime(float ms) const;
     // "Unstable connection", on its own (when the statistics line is off); `wifi`: "Wi-Fi
     // holding packets" instead.

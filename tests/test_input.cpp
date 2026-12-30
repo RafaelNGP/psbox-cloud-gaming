@@ -3868,6 +3868,51 @@ static void testRemoteBackAndMenuPulses() {
     CHECK(!takeRemoteMenuPressed());
 }
 
+static void testTouchContinuousHoldPast2Seconds() {
+    ui::Fonts fonts;
+    ui::TouchPadOverlay overlay(fonts);
+    overlay.reset();
+
+    for (int mode : {0, 1}) {
+        app::Settings s;
+        s.touchOverlayMode = mode;
+        s.touchOpacity = 80;
+        overlay.setSettings(s);
+        overlay.reset();
+
+        // Hold button A + deflected fixed LeftStick continuously without moving fingers.
+        app::shell::TouchEvent evA{app::shell::TouchEvent::Kind::Down, 101, 1655.0f, 685.0f};
+        app::shell::TouchEvent evStick{app::shell::TouchEvent::Kind::Down, 102, 250.0f + 75.0f, 545.0f};
+        CHECK(overlay.onTouch(evA));
+        CHECK(overlay.onTouch(evStick));
+
+        // Hold motionless for 2.3 s while driving periodic update() ticks (no Motion events).
+        const uint64_t startMs = platform::nowMs();
+        while (platform::nowMs() - startMs < 2300u) {
+            overlay.update(platform::nowMs(), false, false, 0);
+            platform::sleepMs(50);
+        }
+
+        input::ControllerState held{};
+        bool conn = false;
+        CHECK(app::virtualGamepadState(0, held, conn));
+        CHECK(conn);
+        CHECK(held.btnA);
+        CHECK(held.leftStickX > 0.45f);
+
+        // Lifting both fingers immediately clears state.
+        evA.kind = app::shell::TouchEvent::Kind::Up;
+        evStick.kind = app::shell::TouchEvent::Kind::Up;
+        CHECK(overlay.onTouch(evA));
+        CHECK(overlay.onTouch(evStick));
+
+        input::ControllerState released{};
+        app::virtualGamepadState(0, released, conn);
+        CHECK(!released.btnA);
+        CHECK(released.leftStickX == 0.0f);
+    }
+}
+
 void runInputTests() {
     testControllerTuning();
     testHidMouseParser();
@@ -3899,6 +3944,7 @@ void runInputTests() {
     testTouchpadShortcutsAndSlots();
     testMilestone6UsbKeyboardMouseIsolation();
     testTouchVirtualGamepadInjection();
+    testTouchContinuousHoldPast2Seconds();
     testTouchAutoHideLogic();
     testTouchDirtyFlagLifecycle();
     testPillar2Ps5UsbControllerExpansion();

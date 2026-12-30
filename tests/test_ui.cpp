@@ -3399,6 +3399,148 @@ static void testGfnServicePlayErrorAndLockFreeScreen() {
     CHECK(ui.screen() == ui::Screen::Home);
 }
 
+static void testTouchOverlayRedesignAndEmptyStatsSuppression() {
+    ui::Fonts fonts;
+
+    // 1. Fixed thumbsticks: touching off-center inside stick deflects immediately without re-anchoring;
+    //    touching outside stick circle in old dynamic quadrant does NOT float LeftStick.
+    {
+        ui::TouchPadOverlay overlay(fonts);
+        overlay.reset();
+
+        CHECK(overlay.hitTest(520.0f, 440.0f) == ui::TouchControl::None);
+        app::shell::TouchEvent down{app::shell::TouchEvent::Kind::Down, 1, 250.0f + 60.0f, 545.0f};
+        CHECK(overlay.onTouch(down));
+        CHECK(overlay.state().leftStickX > 0.35f);
+        app::shell::TouchEvent up{app::shell::TouchEvent::Kind::Up, 1, 250.0f + 60.0f, 545.0f};
+        CHECK(overlay.onTouch(up));
+        CHECK(overlay.state().leftStickX == 0.0f);
+
+        // Free-space trackpad tap while a physical gamepad suppresses the overlay
+        // must NOT unexpectedly wake up the virtual gamepad in KBM/GFN mode.
+        uint64_t t = platform::nowMs() + 100;
+        for (int i = 0; i < 20; ++i) {
+            overlay.update(t, true, true, t);
+            t += 16;
+        }
+        CHECK(!overlay.isVisible());
+        app::shell::TouchEvent freeTap{app::shell::TouchEvent::Kind::Down, 2, 960.0f, 540.0f};
+        CHECK(!overlay.onTouch(freeTap));
+        const uint64_t physAt = t;
+        for (int i = 0; i < 10; ++i) {
+            overlay.update(t, true, false, physAt);
+            t += 16;
+        }
+        CHECK(!overlay.isVisible());
+    }
+
+    // 2. Controller-only free-space right stick camera control (no visual right stick circle)
+    {
+        ui::TouchPadOverlay overlay(fonts);
+        overlay.reset();
+        overlay.setFreeSpaceRightStick(true);
+        CHECK(overlay.freeSpaceRightStick());
+
+        // Right stick fixed circle is hidden in hitTest (routed through free-space instead)
+        CHECK(overlay.hitTest(1355.0f, 825.0f) == ui::TouchControl::None);
+
+        // D-pad inner deadzone must NOT hijack camera
+        app::shell::TouchEvent dpadCenter{app::shell::TouchEvent::Kind::Down, 9, 520.0f, 830.0f};
+        CHECK(!overlay.onTouch(dpadCenter));
+
+        // Touch in free center space starts at zero deflection (no jump), drags smoothly,
+        // and does NOT mark the invisible right-stick overlay dirty (avoids 60 Hz full-screen redraws).
+        overlay.clearDirty();
+        app::shell::TouchEvent camDown{app::shell::TouchEvent::Kind::Down, 10, 960.0f, 540.0f};
+        CHECK(overlay.onTouch(camDown));
+        CHECK(!overlay.isDirty());
+        CHECK(overlay.state().rightStickX == 0.0f && overlay.state().rightStickY == 0.0f);
+
+        app::shell::TouchEvent camDrag{app::shell::TouchEvent::Kind::Motion, 10, 1045.0f, 540.0f};
+        CHECK(overlay.onTouch(camDrag));
+        CHECK(!overlay.isDirty());
+        CHECK(overlay.state().rightStickX > 0.6f);
+        CHECK(std::abs(overlay.state().rightStickY) < 0.05f);
+
+        // Simultaneous button press + free-space camera control (button DOES mark overlay dirty)
+        app::shell::TouchEvent btnA{app::shell::TouchEvent::Kind::Down, 11, 1655.0f, 685.0f};
+        CHECK(overlay.onTouch(btnA));
+        CHECK(overlay.isDirty());
+        CHECK(overlay.state().btnA);
+        CHECK(overlay.state().rightStickX > 0.6f);
+
+        // Second free-space finger does not steal active right-stick gesture
+        app::shell::TouchEvent strayFree{app::shell::TouchEvent::Kind::Down, 12, 850.0f, 400.0f};
+        CHECK(!overlay.onTouch(strayFree));
+
+        // Lifting camera finger resets right stick cleanly while A remains held (still not dirty)
+        overlay.clearDirty();
+        app::shell::TouchEvent camUp{app::shell::TouchEvent::Kind::Up, 10, 1045.0f, 540.0f};
+        CHECK(overlay.onTouch(camUp));
+        CHECK(!overlay.isDirty());
+        CHECK(overlay.state().rightStickX == 0.0f && overlay.state().rightStickY == 0.0f);
+        CHECK(overlay.state().btnA);
+
+        btnA.kind = app::shell::TouchEvent::Kind::Up;
+        CHECK(overlay.onTouch(btnA));
+    }
+
+    // 3. Vector keyboard icon has NO dark solid background rectangle (corners & gaps stay transparent)
+    {
+        ui::Canvas c(60, 52);
+        c.clearTransparent();
+        ui::TouchPadOverlay::drawKeyboardIcon(c, ui::Rect{0, 0, 60, 52}, 1.0f);
+        const auto alphaAt = [&](int x, int y) -> uint8_t {
+            return static_cast<uint8_t>((c.data()[static_cast<size_t>(y) * c.width() + x] >> 24) & 0xFFu);
+        };
+        CHECK(alphaAt(0, 0) == 0);
+        CHECK(alphaAt(59, 0) == 0);
+        CHECK(alphaAt(0, 51) == 0);
+        CHECK(alphaAt(59, 51) == 0);
+        int litPixels = 0;
+        for (int i = 0; i < c.width() * c.height(); ++i) {
+            if (((c.data()[i] >> 24) & 0xFFu) >= 180u) ++litPixels;
+        }
+        CHECK(litPixels > 100 && litPixels < (c.width() * c.height()) / 2);
+    }
+
+    // 4. Empty stats bar suppression when statsMask == 0 or selected metrics have no data
+    {
+        ui::StreamMenu menu(fonts);
+        menu.setStatsMask(0);
+        ui::StreamInfo info{};
+        info.degraded = false;
+        info.qp = -1.0f;
+        CHECK(!menu.hasVisibleStats(info));
+        ui::Canvas empty = menu.renderStats(info);
+        CHECK(empty.width() == 0 && empty.height() == 0);
+
+        // StatsMic while muted & StatsQp before first frame must also report !hasVisibleStats
+        menu.setMicMuted(true);
+        menu.setStatsMask(ui::StatsMic | ui::StatsQp | ui::StatsDelay);
+        CHECK(!menu.hasVisibleStats(info));
+        ui::Canvas emptyMetrics = menu.renderStats(info);
+        CHECK(emptyMetrics.width() == 0 && emptyMetrics.height() == 0);
+
+        menu.setMicMuted(false);
+        CHECK(menu.hasVisibleStats(info));
+        ui::Canvas micShown = menu.renderStats(info);
+        CHECK(micShown.width() > 0 && micShown.height() > 0);
+
+        menu.setStatsMask(0);
+        info.degraded = true;
+        CHECK(menu.hasVisibleStats(info));
+        ui::Canvas warn = menu.renderStats(info);
+        CHECK(warn.width() > 0 && warn.height() > 0);
+
+        info.degraded = false;
+        menu.setStatsMask(ui::StatsFps);
+        CHECK(menu.hasVisibleStats(info));
+        ui::Canvas fps = menu.renderStats(info);
+        CHECK(fps.width() > 0 && fps.height() > 0);
+    }
+}
+
 void runUiTests() {
     testStrings();
     testAccentColor();
@@ -3418,6 +3560,7 @@ void runUiTests() {
     testUiTouchDragVsTap();
     testSafeAreaBoxCalculation();
     testMilestone1TouchOverlayCanvasAndHaptics();
+    testTouchOverlayRedesignAndEmptyStatsSuppression();
     testUiScalePersistenceAndMetrics();
     testSettingsWrapAroundAndTouchButtons();
     testXboxServicePlayErrorFormatting();

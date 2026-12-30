@@ -467,12 +467,43 @@ std::array<uint8_t, 56> nvstQosPacket(uint32_t sequence, uint64_t elapsedMs) {
     return packet;
 }
 
+namespace {
+
+bool unwrapNvstV3Envelope(const uint8_t*& data, size_t& len) {
+    if (!data || len < 10 || data[0] != 0x23u) return false;
+    size_t off = 9;  // 0x23 + 8-byte BE timestamp
+    if (off + 4 <= len && data[off] == 0x26u) {
+        off += 4;  // 0x26 + pad(1) + seq(2)
+    }
+    if (off >= len) return false;
+    if (data[off] == 0x21u) {
+        if (off + 3 > len) return false;
+        const size_t innerLen = (static_cast<size_t>(data[off + 1]) << 8) | static_cast<size_t>(data[off + 2]);
+        off += 3;
+        if (off > len) return false;
+        data += off;
+        len = std::min(len - off, innerLen);
+        return true;
+    }
+    if (data[off] == 0x22u) {
+        off += 1;
+        data += off;
+        len -= off;
+        return true;
+    }
+    return false;
+}
+
+}  // namespace
+
 void forEachControlEvent(const uint8_t* data, size_t len,
                          const std::function<void(const Vibration&)>& rumble,
                          const std::function<void(uint16_t, uint32_t)>& sessionCommand) {
-    if (!data) return;
+    if (!data || len == 0) return;
+    unwrapNvstV3Envelope(data, len);
     Vibration legacy;
     if (GfnInputEncoder::decodeVibration(data, len, legacy)) {
+        if (!legacy.durationMs && (legacy.leftMotor || legacy.rightMotor)) legacy.durationMs = 1000;
         if (rumble) rumble(legacy);
         return;
     }
@@ -492,8 +523,8 @@ void forEachControlEvent(const uint8_t* data, size_t len,
         }
         if (code != 0x010b || !rumble) continue;
         const uint16_t kind = get16le(payload);
-        if (kind != 1 && kind != 2) continue;
-        const size_t recordLen = kind == 1 ? 6 : 8;
+        if (kind < 1 || kind > 4) continue;
+        const size_t recordLen = (kind == 1) ? 6u : (kind == 2) ? 8u : (kind == 3) ? 10u : 12u;
         const size_t available = std::min<size_t>(get16le(payload + 2), length - 4);
         for (size_t at = 0; at + recordLen <= available; at += recordLen) {
             const uint8_t* rec = payload + 4 + at;
@@ -503,8 +534,14 @@ void forEachControlEvent(const uint8_t* data, size_t len,
             v.gamepadIndex = static_cast<uint8_t>(pad);
             v.leftMotor = motorPercent(get16le(rec + 2));
             v.rightMotor = motorPercent(get16le(rec + 4));
-            if (kind == 2) v.durationMs = get16le(rec + 6);
-            if (!v.durationMs && (v.leftMotor || v.rightMotor)) v.durationMs = 1000;
+            if (kind == 2) {
+                v.durationMs = get16le(rec + 6);
+            } else if (kind >= 3) {
+                v.leftTrigger = motorPercent(get16le(rec + 6));
+                v.rightTrigger = motorPercent(get16le(rec + 8));
+                if (kind == 4) v.durationMs = get16le(rec + 10);
+            }
+            if (!v.durationMs && (v.leftMotor || v.rightMotor || v.leftTrigger || v.rightTrigger)) v.durationMs = 1000;
             rumble(v);
         }
     }

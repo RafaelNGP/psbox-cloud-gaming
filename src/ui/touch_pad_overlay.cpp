@@ -215,6 +215,27 @@ void TouchPadOverlay::setInvertSticks(bool invert) {
     updateStateAndInject_();
 }
 
+void TouchPadOverlay::setFreeSpaceRightStick(bool enabled) {
+    if (freeSpaceRightStick_ == enabled) return;
+    freeSpaceRightStick_ = enabled;
+    // Release any in-flight right stick touch cleanly when switching mode
+    for (auto& t : touches_) {
+        if (t.control == TouchControl::RightStick) {
+            t = ActiveTouchPoint{};
+        }
+    }
+    rightStickKnobX_ = rightStickAnchorX_;
+    rightStickKnobY_ = rightStickAnchorY_;
+    updateStateAndInject_();
+}
+
+bool TouchPadOverlay::hasActiveTouch_() const {
+    for (const auto& t : touches_) {
+        if (t.control != TouchControl::None) return true;
+    }
+    return false;
+}
+
 void TouchPadOverlay::toggleVisible() {
     setVisible(!isVisible());
 }
@@ -300,27 +321,16 @@ TouchControl TouchPadOverlay::hitTest_(float x, float y) const {
         if (angle >= -67.5f && angle < -22.5f) return TouchControl::DpadUpRight;
     }
 
-    // 6. Right Aiming Thumbstick quadrant
-    if (distSq(x, y, rightStickAnchorX_, rightStickAnchorY_) <= 165.0f * 165.0f) {
-        return TouchControl::RightStick;
-    }
-    if (x >= 1180.0f && x <= 1520.0f && y >= 640.0f && y <= 1040.0f) {
-        return TouchControl::RightStick;
+    // 6. Right Aiming Thumbstick (fixed circle; hidden in controller-only free-space camera mode)
+    if (!freeSpaceRightStick_) {
+        if (distSq(x, y, rightStickAnchorX_, rightStickAnchorY_) <= 165.0f * 165.0f) {
+            return TouchControl::RightStick;
+        }
     }
 
-    // 7. Left Movement Thumbstick quadrant (floating or fixed)
-    if (dynamicStick_) {
-        if (x >= 40.0f && x <= 750.0f && y >= 360.0f && y <= 1040.0f) {
-            // Avoid conflict with DPad wings and L3 button
-            if (distSq(x, y, dpadCx, dpadCy) > 140.0f * 140.0f &&
-                !inRect(x, y, l3Hit)) {
-                return TouchControl::LeftStick;
-            }
-        }
-    } else {
-        if (distSq(x, y, leftStickAnchorX_, leftStickAnchorY_) <= 165.0f * 165.0f) {
-            return TouchControl::LeftStick;
-        }
+    // 7. Left Movement Thumbstick (strictly fixed anchor — never floats/re-anchors)
+    if (distSq(x, y, leftStickAnchorX_, leftStickAnchorY_) <= 165.0f * 165.0f) {
+        return TouchControl::LeftStick;
     }
 
     return TouchControl::None;
@@ -476,13 +486,13 @@ bool TouchPadOverlay::onTouch(const app::shell::TouchEvent& ev) {
         return false; // Always off
     }
 
-    if (ev.kind == app::shell::TouchEvent::Kind::Down || ev.kind == app::shell::TouchEvent::Kind::Motion) {
+    auto noteTouchAccepted = [&]() {
         lastTouchInteractionMs_ = std::max(platform::nowMs(), lastPhysicalInputMs_ + 1);
         if (physicalSuppressed_) {
             physicalSuppressed_ = false;
             markDirty();
         }
-    }
+    };
 
     if (ev.kind == app::shell::TouchEvent::Kind::Down) {
         // Find empty touch slot
@@ -495,7 +505,25 @@ bool TouchPadOverlay::onTouch(const app::shell::TouchEvent& ev) {
         if (freeSlot < 0) return false;
 
         TouchControl ctrl = hitTest_(ev.x, ev.y);
+        if (ctrl == TouchControl::None && freeSpaceRightStick_) {
+            // In controller-only games, any free space outside buttons/dpad/left-stick
+            // acts as the invisible right analog stick (camera control).
+            const bool insideDpadDeadzone =
+                distSq(ev.x, ev.y, currentLayout_.dpad.x, currentLayout_.dpad.y) <= 145.0f * 145.0f;
+            bool rightStickOwned = false;
+            for (const auto& t : touches_) {
+                if (t.control == TouchControl::RightStick) {
+                    rightStickOwned = true;
+                    break;
+                }
+            }
+            if (!insideDpadDeadzone && !rightStickOwned) {
+                ctrl = TouchControl::RightStick;
+            }
+        }
         if (ctrl == TouchControl::None) return false;
+
+        noteTouchAccepted();
 
         if (ctrl != TouchControl::LeftStick && ctrl != TouchControl::RightStick) {
             input::triggerHaptic(input::HapticType::Click);
@@ -514,19 +542,9 @@ bool TouchPadOverlay::onTouch(const app::shell::TouchEvent& ev) {
         touches_[freeSlot].currentY = ev.y;
         touches_[freeSlot].downTimeMs = lastTouchInteractionMs_;
 
-        if (ctrl == TouchControl::LeftStick && dynamicStick_) {
-            leftStickAnchorX_ = ev.x;
-            leftStickAnchorY_ = ev.y;
-            leftStickKnobX_ = ev.x;
-            leftStickKnobY_ = ev.y;
-        } else if (ctrl == TouchControl::RightStick && dynamicStick_) {
-            rightStickAnchorX_ = ev.x;
-            rightStickAnchorY_ = ev.y;
-            rightStickKnobX_ = ev.x;
-            rightStickKnobY_ = ev.y;
-        }
-
-        updateStateAndInject_();
+        // Fixed thumbsticks: never relocate leftStickAnchor_ or rightStickAnchor_ on Down.
+        const bool visualChange = !(ctrl == TouchControl::RightStick && freeSpaceRightStick_ && !layoutStudio_);
+        updateStateAndInject_(visualChange);
         return true;
     }
 
@@ -541,9 +559,12 @@ bool TouchPadOverlay::onTouch(const app::shell::TouchEvent& ev) {
     if (slot < 0) return false;
 
     if (ev.kind == app::shell::TouchEvent::Kind::Motion) {
+        noteTouchAccepted();
         touches_[slot].currentX = ev.x;
         touches_[slot].currentY = ev.y;
-        updateStateAndInject_();
+        const bool visualChange =
+            !(touches_[slot].control == TouchControl::RightStick && freeSpaceRightStick_ && !layoutStudio_);
+        updateStateAndInject_(visualChange);
         return true;
     }
 
@@ -557,7 +578,8 @@ bool TouchPadOverlay::onTouch(const app::shell::TouchEvent& ev) {
             rightStickKnobX_ = rightStickAnchorX_;
             rightStickKnobY_ = rightStickAnchorY_;
         }
-        updateStateAndInject_();
+        const bool visualChange = !(ctrl == TouchControl::RightStick && freeSpaceRightStick_ && !layoutStudio_);
+        updateStateAndInject_(visualChange);
         return true;
     }
 
@@ -565,7 +587,6 @@ bool TouchPadOverlay::onTouch(const app::shell::TouchEvent& ev) {
 }
 
 void TouchPadOverlay::update(uint64_t nowMs, bool physicalPadConnected, bool physicalPadActive, uint64_t physicalInputMs) {
-    (void)nowMs;
     if (layoutStudio_) {
         currentOpacity_ = targetOpacity_ = 0.80f;
         return;
@@ -574,8 +595,14 @@ void TouchPadOverlay::update(uint64_t nowMs, bool physicalPadConnected, bool phy
         currentOpacity_ = 0.0f;
         return;
     }
+    const bool hasActiveTouch = hasActiveTouch_();
     if (overlayMode_ == 1) { // Always on
         currentOpacity_ = targetOpacity_;
+        if (hasActiveTouch && (lastKeepaliveInjectMs_ == 0 || nowMs < lastKeepaliveInjectMs_ ||
+                               nowMs - lastKeepaliveInjectMs_ >= 250)) {
+            xc::app::setVirtualGamepad(0, state_);
+            lastKeepaliveInjectMs_ = nowMs;
+        }
         return;
     }
 
@@ -592,13 +619,6 @@ void TouchPadOverlay::update(uint64_t nowMs, bool physicalPadConnected, bool phy
     }
 
     // Active touch points maintain visibility when touch was more recent
-    bool hasActiveTouch = false;
-    for (const auto& t : touches_) {
-        if (t.control != TouchControl::None) {
-            hasActiveTouch = true;
-            break;
-        }
-    }
     if (hasActiveTouch && lastTouchInteractionMs_ > lastPhysicalInputMs_) {
         physicalSuppressed_ = false;
     }
@@ -618,6 +638,12 @@ void TouchPadOverlay::update(uint64_t nowMs, bool physicalPadConnected, bool phy
             rightStickKnobY_ = rightStickAnchorY_;
             updateStateAndInject_();
         }
+    } else if (hasActiveTouch && (lastKeepaliveInjectMs_ == 0 || nowMs < lastKeepaliveInjectMs_ ||
+                                  nowMs - lastKeepaliveInjectMs_ >= 250)) {
+        // Keep virtual gamepad alive while a finger is held steady past 2 s
+        // (web_server_gamepad.cpp zeroes state when lastSeenMs ages >= 2000 ms).
+        xc::app::setVirtualGamepad(0, state_);
+        lastKeepaliveInjectMs_ = nowMs;
     }
 
     float target = (physicalPadConnected && physicalSuppressed_) ? 0.0f : (physicalSuppressed_ ? 0.0f : targetOpacity_);
@@ -638,7 +664,7 @@ void TouchPadOverlay::update(uint64_t nowMs, bool physicalPadConnected, bool phy
     }
 }
 
-void TouchPadOverlay::updateStateAndInject_() {
+void TouchPadOverlay::updateStateAndInject_(bool markVisualDirty) {
     if (overlayMode_ == 2 || layoutStudio_) {
         state_ = input::ControllerState{};
         xc::app::setVirtualGamepad(0, state_);
@@ -694,21 +720,27 @@ void TouchPadOverlay::updateStateAndInject_() {
             break;
         }
         case TouchControl::RightStick: {
-            float dx = t.currentX - rightStickAnchorX_;
-            float dy = t.currentY - rightStickAnchorY_;
+            const float originX = freeSpaceRightStick_ ? t.startX : rightStickAnchorX_;
+            const float originY = freeSpaceRightStick_ ? t.startY : rightStickAnchorY_;
+            float dx = t.currentX - originX;
+            float dy = t.currentY - originY;
             float dist = std::sqrt(dx * dx + dy * dy);
-            constexpr float kDeadzone = 12.0f;
+            const float deadzone = freeSpaceRightStick_ ? 8.0f : 12.0f;
             constexpr float kMaxRadius = 115.0f;
-            if (dist < kDeadzone) {
-                rightStickKnobX_ = rightStickAnchorX_;
-                rightStickKnobY_ = rightStickAnchorY_;
+            if (dist < deadzone) {
+                if (!freeSpaceRightStick_) {
+                    rightStickKnobX_ = rightStickAnchorX_;
+                    rightStickKnobY_ = rightStickAnchorY_;
+                }
                 s.rightStickX = 0.0f;
                 s.rightStickY = 0.0f;
             } else {
                 float clamped = std::min(dist, kMaxRadius);
-                rightStickKnobX_ = rightStickAnchorX_ + (dx / dist) * clamped;
-                rightStickKnobY_ = rightStickAnchorY_ + (dy / dist) * clamped;
-                float norm = (clamped - kDeadzone) / (kMaxRadius - kDeadzone);
+                if (!freeSpaceRightStick_) {
+                    rightStickKnobX_ = rightStickAnchorX_ + (dx / dist) * clamped;
+                    rightStickKnobY_ = rightStickAnchorY_ + (dy / dist) * clamped;
+                }
+                float norm = (clamped - deadzone) / (kMaxRadius - deadzone);
                 s.rightStickX = std::clamp((dx / dist) * norm, -1.0f, 1.0f);
                 s.rightStickY = std::clamp(ySign * (dy / dist) * norm, -1.0f, 1.0f); // ControllerState: +down, -up
             }
@@ -720,7 +752,8 @@ void TouchPadOverlay::updateStateAndInject_() {
 
     state_ = s;
     xc::app::setVirtualGamepad(0, state_);
-    markDirty();
+    lastKeepaliveInjectMs_ = 0;
+    if (markVisualDirty) markDirty();
 }
 
 void TouchPadOverlay::drawStick_(Canvas& c, float cx, float cy, float knobX, float knobY, float radius, float alpha) {
@@ -829,6 +862,46 @@ void TouchPadOverlay::drawPullTab(Canvas& c, float alpha) const {
 #endif
 }
 
+void TouchPadOverlay::drawKeyboardIcon(Canvas& c, Rect bounds, float alpha) {
+    if (bounds.w < 24 || bounds.h < 18 || alpha <= 0.01f) return;
+    const uint8_t fgAlpha = static_cast<uint8_t>(std::clamp(alpha * 230.0f, 0.0f, 255.0f));
+    const uint8_t shAlpha = static_cast<uint8_t>(std::clamp(alpha * 95.0f, 0.0f, 255.0f));
+    const Color fg = rgba(245, 248, 255, fgAlpha);
+    const Color sh = rgba(0, 0, 0, shAlpha);
+
+    // Clean translucent vector keyboard glyph (no dark rectangular background).
+    const int kw = std::min(48, bounds.w - 8);
+    const int kh = std::min(32, bounds.h - 14);
+    const int kx = bounds.x + (bounds.w - kw) / 2;
+    const int ky = bounds.y + (bounds.h - kh) / 2;
+
+    auto drawGlyph = [&](int ox, int oy, Color col) {
+        c.strokeRect(Rect{kx + ox, ky + oy, kw, kh}, col, 2, 6);
+        // Row 1: 5 keycaps
+        const int keyW = 5;
+        const int keyH = 4;
+        const int row1Y = ky + oy + 6;
+        const int row2Y = ky + oy + 14;
+        const int row3Y = ky + oy + 22;
+        const int span = kw - 12;
+        const int startX = kx + ox + 6;
+        for (int i = 0; i < 5; ++i) {
+            const int x = startX + (span - keyW) * i / 4;
+            c.fillRect(Rect{x, row1Y, keyW, keyH}, col, 1);
+            c.fillRect(Rect{x, row2Y, keyW, keyH}, col, 1);
+        }
+        // Row 3: modifier keys + centered spacebar
+        const int sideW = 7;
+        const int spaceW = std::max(12, span - 2 * sideW - 8);
+        c.fillRect(Rect{startX, row3Y, sideW, keyH}, col, 1);
+        c.fillRect(Rect{kx + ox + (kw - spaceW) / 2, row3Y, spaceW, keyH}, col, 1);
+        c.fillRect(Rect{startX + span - sideW, row3Y, sideW, keyH}, col, 1);
+    };
+
+    drawGlyph(1, 1, sh);
+    drawGlyph(0, 0, fg);
+}
+
 void TouchPadOverlay::render(Canvas& c) {
 #if !defined(XC_PLATFORM_MOBILE)
     (void)c;
@@ -850,9 +923,11 @@ void TouchPadOverlay::render(Canvas& c) {
         drawPullTab(c, a);
     }
 
-    // 1. Sticks (outer ring radius 135.0f)
+    // 1. Sticks (outer ring radius 135.0f; right stick hidden in controller-only free-space camera mode)
     drawStick_(c, leftStickAnchorX_, leftStickAnchorY_, leftStickKnobX_, leftStickKnobY_, 135.0f, a);
-    drawStick_(c, rightStickAnchorX_, rightStickAnchorY_, rightStickKnobX_, rightStickKnobY_, 135.0f, a);
+    if (!freeSpaceRightStick_ || layoutStudio_) {
+        drawStick_(c, rightStickAnchorX_, rightStickAnchorY_, rightStickKnobX_, rightStickKnobY_, 135.0f, a);
+    }
 
     // 2. D-Pad at (currentLayout_.dpad.x, currentLayout_.dpad.y)
     drawDpad_(c, currentLayout_.dpad.x, currentLayout_.dpad.y, a);

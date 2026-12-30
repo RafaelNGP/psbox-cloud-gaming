@@ -355,7 +355,6 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         prevSpeedBtn_ = false;
         lastRemoteCursorVisible_ = false;
         gfnImeOpen_ = false;
-        touchPointerMode_ = false;
         touchPtrActive_ = false;
         touchPtrClickQueue_.clear();
         touchPtrHeldBtn_ = 0;
@@ -370,6 +369,9 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         pendingResApplyAtMs_ = 0;
         menu_.setVirtualMouse(false);
         touchMouse_ = {};
+        // Controller-only games hide the right stick circle and turn all free space into camera control;
+        // KBM / GeForce NOW games turn free space into an invisible relative mouse trackpad.
+        touchOverlay_.setFreeSpaceRightStick(!isGfnStream_ && !mouseKeyboard_);
 
         std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
         bool hasCustom = false;
@@ -460,16 +462,6 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
             const bool curVis = g_player->remoteCursorVisible();
             if (curVis && !lastRemoteCursorVisible_) {
                 XC_LOGI("gfn: remote cursor became visible");
-#if defined(XC_PLATFORM_MOBILE)
-                if (!touchPointerMode_ && !menu_.isOpen() && !streamKeyboard_.isOpen()) {
-                    touchPointerMode_ = true;
-                    virtualMouse_ = true;
-                    menu_.setVirtualMouse(true);
-                    touchOverlay_.reset();
-                    platform::notify(ui::tr(ui::Str::TouchPointerToast), "gfn touch pointer auto-on");
-                    overlaySeq_ = 0;
-                }
-#endif
             }
             lastRemoteCursorVisible_ = curVis;
         }
@@ -632,7 +624,14 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
             nav.left |= pendingTouchNav_.left;
             nav.back |= pendingTouchNav_.back;
             pendingTouchNav_ = {};
-            switch (gyroCalRunning_ ? ui::MenuAction::None : menu_.handle(nav)) {
+            const bool menuNavActive =
+                nav.up || nav.down || nav.left || nav.right || nav.dpadLeft || nav.dpadRight ||
+                nav.accept || nav.back || nav.esc ||
+                nav.options || nav.l1 || nav.r1 || nav.l2 || nav.r2 || nav.square || nav.triangle ||
+                nav.l3 || nav.r3 || nav.viewPressed || nav.scrollRows != 0 || nav.scrollCards != 0 ||
+                nav.padPressed != 0;
+            const ui::MenuAction menuAct = gyroCalRunning_ ? ui::MenuAction::None : menu_.handle(nav);
+            switch (menuAct) {
             case ui::MenuAction::SessionOptions:
             case ui::MenuAction::SkipOnce: {
                 std::lock_guard<std::mutex> lock(g_settingsMutex);
@@ -1191,9 +1190,6 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
             }
             case ui::MenuAction::VirtualMouseToggle:
                 virtualMouse_ = menu_.virtualMouse();
-#if defined(XC_PLATFORM_MOBILE)
-                touchPointerMode_ = virtualMouse_;
-#endif
                 platform::notify(ui::tr(virtualMouse_ ? ui::Str::VirtualMouseOnToast : ui::Str::VirtualMouseOffToast),
                                  virtualMouse_ ? "controller mouse on" : "controller mouse off");
                 if (virtualMouse_) {
@@ -1238,7 +1234,9 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
             }
             default: break;
             }
-            overlaySeq_ = 0;
+            if (menuNavActive || menuAct != ui::MenuAction::None) {
+                overlaySeq_ = 0;
+            }
         }
         // Closed: the USB controllers wait for their buttons to be let go
         // (the one that closed it would press them in the game).
@@ -1472,7 +1470,7 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
             if (!pad.touching) swipe_.fired = false;
             else if (pad.btnTouchpad) swipe_.fired = true;
         }
-        if (!menu_.isOpen() && !virtualMouse_ && !streamKeyboard_.isOpen() && !touchPointerMode_) {
+        if (!menu_.isOpen() && !virtualMouse_ && !streamKeyboard_.isOpen()) {
             input::ControllerState vpad0;
             bool vconn0 = false;
             if (virtualGamepadState(0, vpad0, vconn0) && vconn0) {
@@ -1710,7 +1708,7 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
 #if defined(XC_PLATFORM_MOBILE)
     bool physicalPadActive = (lastPhysicalMs > 0 && nowMs >= lastPhysicalMs && (nowMs - lastPhysicalMs < 3000));
     touchOverlay_.update(nowMs, physicalPadConnected, physicalPadActive, lastPhysicalMs);
-    bool touchOverlayVisible = touchOverlay_.isVisible() && !touchPointerMode_ && !streamKeyboard_.isOpen();
+    bool touchOverlayVisible = touchOverlay_.isVisible() && !streamKeyboard_.isOpen();
     bool touchOverlayDirty = touchOverlay_.isDirty();
     bool touchVisibilityChanged = (touchOverlayVisible != lastTouchOverlayVisible_);
     bool touchRedraw = !menu_.isOpen() && !streamKeyboard_.isOpen() &&
@@ -1722,10 +1720,30 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
     bool touchRedraw = false;
 #endif
     bool dialogOpen = menu_.isGyroDialogOpen() || menu_.isStickDialogOpen() || menu_.isTriggerDialogOpen();
-    // Under a calibration only its progress line changes (overlaySeq_ = 0 then): no steady redraw.
-    bool menuRedraw = menu_.isOpen() && !gyroCalRunning_ &&
-                      (nowMs - lastMenuRedrawMs_ >= (menu_.gyroLiveTest() ? 100 : dialogOpen ? 16 : 40));
-    bool statsRedraw = showStats_ && !menu_.isOpen() && (nowMs - lastStatsRedrawMs_ >= 200);
+    // Dirty-driven menu redraw: avoid 25-60 Hz full CPU menu re-rasterization and Vulkan
+    // staging uploads while the in-game menu is idle (saves ~30 FPS on mobile/console).
+    // Only poll periodically for interactive tester dialogs, gyro calibration, live gyro test,
+    // or an active unmuted microphone meter.
+    const bool micMeterActive = menu_.isOpen() && !dialogOpen && g_player &&
+                                !g_player->micMuted() && !g_player->isMicHardwareMuted();
+#if defined(XC_PLATFORM_MOBILE)
+    constexpr uint64_t kDialogIntervalMs = 33;
+#else
+    constexpr uint64_t kDialogIntervalMs = 16;
+#endif
+    bool menuRedraw = false;
+    if (menu_.isOpen() && !gyroCalRunning_) {
+        if (menu_.gyroLiveTest()) {
+            menuRedraw = (nowMs - lastMenuRedrawMs_ >= 100);
+        } else if (dialogOpen) {
+            menuRedraw = (nowMs - lastMenuRedrawMs_ >= kDialogIntervalMs);
+        } else if (menu_.isGyroCalibrating()) {
+            menuRedraw = (nowMs - lastMenuRedrawMs_ >= 50);
+        } else if (micMeterActive) {
+            menuRedraw = (nowMs - lastMenuRedrawMs_ >= 250);
+        }
+    }
+    bool statsRedraw = showStats_ && !menu_.isOpen() && (menu_.statsMask() != 0) && (nowMs - lastStatsRedrawMs_ >= 200);
     // Build resolution switch progress banner (visible both inside StreamMenu and as a top-center overlay).
     ui::StreamMenu::ProgressBanner resBanner;
     const auto formatResLabel = [&](const std::string& alias) -> std::string {
@@ -1823,7 +1841,7 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
             dst.drawCanvas(src, x, y, static_cast<uint8_t>(std::clamp(alpha, 0, 255)));
         };
         const int timerOpacity = (style[ClockOpacity] + 1) * 255 / 4;
-        const bool stats = showStats_ && seq;
+        const bool stats = showStats_ && seq && menu_.hasVisibleStats(info);
         const bool warning = info.degraded || info.wifiHoldNow;
         const auto renderOther = [&](ui::Canvas& dst) {
             if (stats) menu_.renderStats(dst, info);
@@ -1912,22 +1930,12 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                 touchOverlay_.drawPullTab(touchCanvas_, 0.35f);
             }
             if (isGfnStream_ || mouseKeyboard_) {
-                const ui::Rect ptrPill{148, 28, 106, 52};
-                const ui::Rect kbPill{262, 28, 94, 52};
-                touchCanvas_.fillRect(ptrPill, touchPointerMode_ ? ui::rgba(16, 124, 16, 220) : ui::rgba(20, 24, 34, 185), 10);
-                touchCanvas_.strokeRect(ptrPill, ui::rgba(255, 255, 255, 70), 2, 10);
-                const char* ptrLbl = touchPointerMode_ ? "PTR ON" : "PTR";
-                const int ptrW = fonts_.semibold.measure(ptrLbl, 20);
-                fonts_.semibold.draw(touchCanvas_, ptrLbl, ptrPill.x + (ptrPill.w - ptrW) / 2,
-                                     fonts_.semibold.centeredY(ptrPill.y, ptrPill.h, 20), 20, ui::rgba(245, 248, 252));
-
-                touchCanvas_.fillRect(kbPill, ui::rgba(20, 24, 34, 185), 10);
-                touchCanvas_.strokeRect(kbPill, ui::rgba(255, 255, 255, 70), 2, 10);
-                const int kbW = fonts_.semibold.measure("KB", 20);
-                fonts_.semibold.draw(touchCanvas_, "KB", kbPill.x + (kbPill.w - kbW) / 2,
-                                     fonts_.semibold.centeredY(kbPill.y, kbPill.h, 20), 20, ui::rgba(245, 248, 252));
+                // Clean translucent vector keyboard icon without a dark solid background
+                const ui::Rect kbIconRect{80, 28, 60, 52};
+                const float kbAlpha = touchOverlayVisible ? std::max(0.75f, touchOverlay_.opacity()) : 0.65f;
+                ui::TouchPadOverlay::drawKeyboardIcon(touchCanvas_, kbIconRect, kbAlpha);
             }
-            const ui::Rect pullTab{0, 28, (isGfnStream_ || mouseKeyboard_) ? 360 : 68, 52};
+            const ui::Rect pullTab{0, 28, (isGfnStream_ || mouseKeyboard_) ? 144 : 68, 52};
             ui::Rect occupied{};
             if (resBanner.active) {
                 ui::renderProgressPanel(auxCanvas1_, fonts_, resBanner.title, resBanner.subtitle,
@@ -1937,9 +1945,12 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                 blit(touchCanvas_, auxCanvas1_, occupied.x, occupied.y, 242);
                 if (stats || warning) {
                     renderOther(auxCanvas2_);
-                    auto otherPos = otherPosition(auxCanvas2_);
-                    if (overlaps(otherPos, occupied)) otherPos.y = occupied.y + occupied.h + 8;
-                    blit(touchCanvas_, auxCanvas2_, otherPos.x, otherPos.y, 200);
+                    if (auxCanvas2_.width() > 0 && auxCanvas2_.height() > 0) {
+                        auto otherPos = otherPosition(auxCanvas2_);
+                        if (overlaps(otherPos, pullTab)) otherPos.x = pullTab.x + pullTab.w + 12;
+                        if (overlaps(otherPos, occupied)) otherPos.y = occupied.y + occupied.h + 8;
+                        blit(touchCanvas_, auxCanvas2_, otherPos.x, otherPos.y, 200);
+                    }
                 }
             } else if (auto shown = toasts ? platform::toasts().visible(nowMs) : std::vector<std::string>(); !shown.empty()) {
                 ui::renderToastPanel(auxCanvas1_, fonts_, shown);
@@ -1947,8 +1958,11 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                 blit(touchCanvas_, auxCanvas1_, occupied.x, occupied.y, 235);
             } else if (stats || warning) {
                 renderOther(auxCanvas1_);
-                occupied = otherPosition(auxCanvas1_);
-                blit(touchCanvas_, auxCanvas1_, occupied.x, occupied.y, 200);
+                if (auxCanvas1_.width() > 0 && auxCanvas1_.height() > 0) {
+                    occupied = otherPosition(auxCanvas1_);
+                    if (overlaps(occupied, pullTab)) occupied.x = pullTab.x + pullTab.w + 12;
+                    blit(touchCanvas_, auxCanvas1_, occupied.x, occupied.y, 200);
+                }
             }
             if (showSessionTimer) {
                 menu_.renderTimer(auxCanvas3_, style, timerSeconds, info.sessionLeft < 0);
@@ -1971,11 +1985,13 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                 layers.push_back({&auxCanvas1_, progPos, 242});
                 if (stats || warning) {
                     renderOther(auxCanvas2_);
-                    auto panel = otherPosition(auxCanvas2_);
-                    if (overlaps(panel, progPos)) {
-                        panel.y = progPos.y + progPos.h + 8;
+                    if (auxCanvas2_.width() > 0 && auxCanvas2_.height() > 0) {
+                        auto panel = otherPosition(auxCanvas2_);
+                        if (overlaps(panel, progPos)) {
+                            panel.y = progPos.y + progPos.h + 8;
+                        }
+                        layers.push_back({&auxCanvas2_, panel, 200});
                     }
-                    layers.push_back({&auxCanvas2_, panel, 200});
                 }
                 if (showSessionTimer) {
                     menu_.renderTimer(auxCanvas3_, style, timerSeconds, info.sessionLeft < 0);
@@ -2012,27 +2028,39 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
             auto pos = timerPosition(auxCanvas1_);
             if (stats || warning) {
                 renderOther(auxCanvas2_);
-                const auto panel = otherPosition(auxCanvas2_);
-                // Keep a compact upload while telemetry is visible, even if the timer is set to the opposite corner.
-                const int width = std::max(pos.x + pos.w, panel.x + panel.w) - std::min(pos.x, panel.x);
-                const int height = std::max(pos.y + pos.h, panel.y + panel.h) - std::min(pos.y, panel.y);
-                if (overlaps(pos, panel) || width * height > int(display::kWidth * display::kHeight / 4)) {
-                    pos.x = stats ? panel.x : panel.x + panel.w - pos.w;
-                    pos.y = panel.y + panel.h + 6;
+                if (auxCanvas2_.width() > 0 && auxCanvas2_.height() > 0) {
+                    const auto panel = otherPosition(auxCanvas2_);
+                    // Keep a compact upload while telemetry is visible, even if the timer is set to the opposite corner.
+                    const int width = std::max(pos.x + pos.w, panel.x + panel.w) - std::min(pos.x, panel.x);
+                    const int height = std::max(pos.y + pos.h, panel.y + panel.h) - std::min(pos.y, panel.y);
+                    if (overlaps(pos, panel) || width * height > int(display::kWidth * display::kHeight / 4)) {
+                        pos.x = stats ? panel.x : panel.x + panel.w - pos.w;
+                        pos.y = panel.y + panel.h + 6;
+                    }
+                    const int x = std::min(pos.x, panel.x), y = std::min(pos.y, panel.y);
+                    overlayCanvas_.reset(std::max(pos.x + pos.w, panel.x + panel.w) - x,
+                                         std::max(pos.y + pos.h, panel.y + panel.h) - y);
+                    blit(overlayCanvas_, auxCanvas2_, panel.x - x, panel.y - y, 200);
+                    blit(overlayCanvas_, auxCanvas1_, pos.x - x, pos.y - y, timerOpacity);
+                    display::setOverlay(overlayCanvas_.data(), x, y, overlayCanvas_.width(), overlayCanvas_.height(), 255);
+                } else {
+                    display::setOverlay(auxCanvas1_.data(), pos.x, pos.y, pos.w, pos.h, timerOpacity);
                 }
-                const int x = std::min(pos.x, panel.x), y = std::min(pos.y, panel.y);
-                overlayCanvas_.reset(std::max(pos.x + pos.w, panel.x + panel.w) - x,
-                                     std::max(pos.y + pos.h, panel.y + panel.h) - y);
-                blit(overlayCanvas_, auxCanvas2_, panel.x - x, panel.y - y, 200);
-                blit(overlayCanvas_, auxCanvas1_, pos.x - x, pos.y - y, timerOpacity);
-                display::setOverlay(overlayCanvas_.data(), x, y, overlayCanvas_.width(), overlayCanvas_.height(), 255);
             } else {
                 display::setOverlay(auxCanvas1_.data(), pos.x, pos.y, pos.w, pos.h, timerOpacity);
             }
         } else if (stats || warning) {
             renderOther(overlayCanvas_);
-            const auto pos = otherPosition(overlayCanvas_);
-            display::setOverlay(overlayCanvas_.data(), pos.x, pos.y, pos.w, pos.h, 200);
+            if (overlayCanvas_.width() > 0 && overlayCanvas_.height() > 0) {
+                auto pos = otherPosition(overlayCanvas_);
+                if (platform::hasTouchscreen()) {
+                    const ui::Rect pullTab{0, 28, (isGfnStream_ || mouseKeyboard_) ? 144 : 68, 52};
+                    if (overlaps(pos, pullTab)) pos.x = pullTab.x + pullTab.w + 12;
+                }
+                display::setOverlay(overlayCanvas_.data(), pos.x, pos.y, pos.w, pos.h, 200);
+            } else {
+                display::setOverlay(nullptr, 0, 0, 0, 0, 0);
+            }
         } else if (platform::hasTouchscreen()) {
             static ui::Canvas pullTab(72, 84);
             pullTab.clearTransparent();
@@ -2172,7 +2200,6 @@ void StreamScreen::idle() {
         prevSpeedBtn_ = false;
         lastRemoteCursorVisible_ = false;
         gfnImeOpen_ = false;
-        touchPointerMode_ = false;
         touchPtrActive_ = false;
         touchPtrClickQueue_.clear();
         touchPtrHeldBtn_ = 0;
@@ -2187,6 +2214,7 @@ void StreamScreen::idle() {
         pendingResApplyAtMs_ = 0;
         menu_.setVirtualMouse(false);
         menu_.setMouseKeyboard(false);
+        touchOverlay_.setFreeSpaceRightStick(false);
         keysInGame_.clear();
         std::lock_guard<std::mutex> lock(g_settingsMutex);
         input::setDeadzone(g_settings.deadzoneLeft / 100.0f, g_settings.deadzoneRight / 100.0f);
@@ -2248,10 +2276,13 @@ bool StreamScreen::onTouch(const app::shell::TouchEvent& ev) {
         fingerDownTimeMs_.erase(ev.fingerId);
     }
 
-    // 2. Top-left edge pull-tab zone (x <= 140 && y <= 100)
-    if (ev.kind == app::shell::TouchEvent::Kind::Down && ev.x >= 0.0f && ev.x <= (menu_.isOpen() ? ui::StreamMenu::kMenuX : 140.0f) && ev.y >= 0.0f && ev.y <= 100.0f) {
+    // 2. Top-left edge pull-tab zone (x <= 72 && y <= 100 when KB icon is next to it, else x <= 140)
+    const float pullTabMaxX = menu_.isOpen() ? static_cast<float>(ui::StreamMenu::kMenuX)
+                                             : ((isGfnStream_ || mouseKeyboard_) ? 72.0f : 140.0f);
+    if (ev.kind == app::shell::TouchEvent::Kind::Down && ev.x >= 0.0f && ev.x <= pullTabMaxX && ev.y >= 0.0f && ev.y <= 100.0f) {
         input::triggerHaptic(input::HapticType::Click);
         touchOverlay_.reset();
+        touchPtrActive_ = false;
         if (menu_.isOpen()) {
             menu_.close();
             touchOverlay_.markDirty();
@@ -2288,45 +2319,51 @@ bool StreamScreen::onTouch(const app::shell::TouchEvent& ev) {
         if (ev.kind == app::shell::TouchEvent::Kind::Up || ev.kind == app::shell::TouchEvent::Kind::Cancel) {
             touchOverlay_.onTouch(ev);
         }
-        menu_.onTouch(ev, pendingTouchNav_);
+        if (menu_.onTouch(ev, pendingTouchNav_)) {
+            overlaySeq_ = 0;
+        }
         return true;
     }
 
-#if defined(XC_PLATFORM_MOBILE)
-    // 5. GFN / MKB quick HUD pills next to pull-tab: [PTR] touch-pointer toggle & [KB] keyboard
-    if ((isGfnStream_ || mouseKeyboard_) && ev.kind == app::shell::TouchEvent::Kind::Down) {
-        if (ev.x >= 148.0f && ev.x <= 254.0f && ev.y >= 24.0f && ev.y <= 84.0f) {
-            input::triggerHaptic(input::HapticType::Click);
-            touchPointerMode_ = !touchPointerMode_;
-            virtualMouse_ = touchPointerMode_;
-            menu_.setVirtualMouse(virtualMouse_);
-            touchOverlay_.reset();
-            touchPtrActive_ = false;
-            platform::notify(ui::tr(touchPointerMode_ ? ui::Str::TouchPointerToast : ui::Str::VirtualMouseOffToast),
-                             touchPointerMode_ ? "touch pointer on" : "touch pointer off");
-            overlaySeq_ = 0;
-            return true;
+    // 5. GFN / MKB translucent vector keyboard icon right beside the pull-tab (no [PTR] button)
+    if ((isGfnStream_ || mouseKeyboard_) && ev.kind == app::shell::TouchEvent::Kind::Down &&
+        ev.x >= 74.0f && ev.x <= 148.0f && ev.y >= 0.0f && ev.y <= 100.0f) {
+        input::triggerHaptic(input::HapticType::Click);
+        touchOverlay_.reset();
+        touchPtrActive_ = false;
+        if (platform::systemKeyboardAvailable() &&
+            platform::openSystemKeyboard(ui::tr(ui::Str::MenuVirtualKeyboard), "", 256,
+                                         platform::KeyboardKind::Text)) {
+            gfnImeOpen_ = true;
+        } else {
+            streamKeyboard_.open();
         }
-        if (ev.x >= 262.0f && ev.x <= 356.0f && ev.y >= 24.0f && ev.y <= 84.0f) {
-            input::triggerHaptic(input::HapticType::Click);
-            touchOverlay_.reset();
-            if (platform::systemKeyboardAvailable() &&
-                platform::openSystemKeyboard(ui::tr(ui::Str::MenuVirtualKeyboard), "", 256,
-                                             platform::KeyboardKind::Text)) {
-                gfnImeOpen_ = true;
-            } else {
-                streamKeyboard_.open();
-            }
-            overlaySeq_ = 0;
-            return true;
-        }
+        overlaySeq_ = 0;
+        return true;
     }
-#endif
 
-    // 6. Trackpad-style relative touch pointer (GFN / PC launchers on Android):
-    //    drag = relative MouseMove (NVST type 7, aspect-ratio independent),
-    //    tap = left click, hold/2-finger tap = right click, 2-finger drag = scroll.
-    if (touchPointerMode_ && (isGfnStream_ || mouseKeyboard_)) {
+    // 6. Seamless simultaneous virtual gamepad + invisible free-space trackpad:
+    //    - Active trackpad fingers continue routing Motion/Up/Cancel to the trackpad.
+    //    - Otherwise try virtual gamepad buttons/sticks/dpad first.
+    //    - Any touch landing in free space during KBM / GFN streams acts as a DualSense-style
+    //      invisible trackpad (drag = relative mouse, short tap = left click, 2-finger tap /
+    //      long press = right click, 2-finger drag = scroll).
+    //    - In controller-only games, TouchPadOverlay itself consumes free space as invisible
+    //      right-stick camera control.
+    const bool isTrackedPtrFinger =
+        touchPtrActive_ &&
+        (ev.fingerId == touchPtrPrimaryId_ || (touchPtrSecondaryId_ != 0 && ev.fingerId == touchPtrSecondaryId_));
+
+    if (!isTrackedPtrFinger) {
+        bool handled = touchOverlay_.onTouch(ev);
+        if (touchOverlay_.takeMenuToggleRequest()) {
+            swipeMenu_ = true;
+            return true;
+        }
+        if (handled) return true;
+    }
+
+    if (isGfnStream_ || mouseKeyboard_) {
         constexpr float kTrackpadGain = 1.35f;
         if (ev.kind == app::shell::TouchEvent::Kind::Down) {
             if (!touchPtrActive_) {
@@ -2346,20 +2383,20 @@ bool StreamScreen::onTouch(const app::shell::TouchEvent& ev) {
             } else if (ev.fingerId != touchPtrPrimaryId_ && touchPtrSecondaryId_ == 0) {
                 touchPtrSecondaryId_ = ev.fingerId;
                 touchPtrHadSecond_ = true;
-                touchPtrLastY_ = ev.y;
+                touchPtrSecLastY_ = ev.y;
             }
             return true;
         }
         if (ev.kind == app::shell::TouchEvent::Kind::Motion && touchPtrActive_) {
             if (touchPtrSecondaryId_ != 0 && ev.fingerId == touchPtrSecondaryId_) {
-                touchPtrWheelRem_ += (touchPtrLastY_ - ev.y) / 48.0f;
+                touchPtrWheelRem_ += (touchPtrSecLastY_ - ev.y) / 48.0f;
                 const int32_t w = static_cast<int32_t>(touchPtrWheelRem_);
                 if (w != 0) {
                     touchPtrWheelRem_ -= static_cast<float>(w);
                     touchPtrPendingWheel_ += w;
                     touchPtrMoved_ = true;
                 }
-                touchPtrLastY_ = ev.y;
+                touchPtrSecLastY_ = ev.y;
             } else if (ev.fingerId == touchPtrPrimaryId_) {
                 if (std::hypot(ev.x - touchPtrStartX_, ev.y - touchPtrStartY_) > 18.0f) {
                     touchPtrMoved_ = true;
@@ -2402,13 +2439,7 @@ bool StreamScreen::onTouch(const app::shell::TouchEvent& ev) {
         return true;
     }
 
-    // 7. Virtual controls overlay
-    bool handled = touchOverlay_.onTouch(ev);
-    if (touchOverlay_.takeMenuToggleRequest()) {
-        swipeMenu_ = true;
-        return true;
-    }
-    return handled;
+    return false;
 #endif
 }
 

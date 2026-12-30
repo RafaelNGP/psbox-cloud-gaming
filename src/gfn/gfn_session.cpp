@@ -43,6 +43,131 @@ int gfnBitstreamFormatForSdp(const std::string& answerSdp) {
     return 0;
 }
 
+std::string patchGfnVideoAnswerSdp(const std::string& answerSdp, uint32_t maxBitrateKbps) {
+    std::string out;
+    out.reserve(answerSdp.size() + 128);
+    bool inVideo = false;
+    bool videoHandled = false;
+    bool bandwidthEmitted = false;
+    std::vector<int> videoPts;
+    std::vector<int> rembPts;
+
+    auto upperCopy = [](std::string_view sv) {
+        std::string u;
+        u.reserve(sv.size());
+        for (char c : sv) u.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+        return u;
+    };
+    auto ensureLineBreak = [&] {
+        if (!out.empty() && out.back() != '\n') out += "\r\n";
+    };
+    auto emitBandwidthIfPending = [&] {
+        if (!bandwidthEmitted) {
+            ensureLineBreak();
+            out += "b=AS:" + std::to_string(maxBitrateKbps) + "\r\n";
+            bandwidthEmitted = true;
+        }
+    };
+    auto flushMissingRemb = [&] {
+        emitBandwidthIfPending();
+        for (int pt : videoPts) {
+            if (std::find(rembPts.begin(), rembPts.end(), pt) == rembPts.end()) {
+                ensureLineBreak();
+                out += "a=rtcp-fb:" + std::to_string(pt) + " goog-remb\r\n";
+                rembPts.push_back(pt);
+            }
+        }
+    };
+
+    size_t pos = 0;
+    while (pos < answerSdp.size()) {
+        const size_t nl = answerSdp.find('\n', pos);
+        const size_t nextPos = (nl == std::string::npos) ? answerSdp.size() : nl + 1;
+        size_t len = (nl == std::string::npos) ? (answerSdp.size() - pos) : (nl - pos);
+        const bool hadCr = (len > 0 && answerSdp[pos + len - 1] == '\r');
+        if (hadCr) --len;
+        const std::string_view content(answerSdp.data() + pos, len);
+        const std::string_view lineEnding =
+            (nl == std::string::npos) ? std::string_view{} : (hadCr ? std::string_view{"\r\n"} : std::string_view{"\n"});
+        pos = nextPos;
+
+        if (content.rfind("m=", 0) == 0) {
+            if (inVideo) {
+                flushMissingRemb();
+                inVideo = false;
+            }
+            if (content.rfind("m=video ", 0) == 0 && !videoHandled) {
+                inVideo = true;
+                videoHandled = true;
+                bandwidthEmitted = false;
+                out.append(content);
+                if (lineEnding.empty()) out += "\r\n";
+                else out.append(lineEnding);
+                continue;
+            }
+        }
+
+        if (inVideo) {
+            // Always replace any server-echoed b=AS: or b=TIAS: with our requested bitrate cap.
+            if (content.rfind("b=AS:", 0) == 0 || content.rfind("b=TIAS:", 0) == 0) {
+                continue;
+            }
+            // RFC 4566 §5 order inside a media section: m=, i=, c=, b=, k=, a=.
+            // Defer b=AS: until after any i= / c= lines.
+            if (content.rfind("i=", 0) == 0 || content.rfind("c=", 0) == 0) {
+                out.append(content);
+                if (lineEnding.empty()) out += "\r\n";
+                else out.append(lineEnding);
+                continue;
+            }
+            emitBandwidthIfPending();
+            // Strip TWCC / transport-cc because libdatachannel + RtcpReporter only send REMB;
+            // accepting transport-cc without sending TWCC makes GFN ignore REMB and stall at ~8 Mbps.
+            if (content.rfind("a=rtcp-fb:", 0) == 0) {
+                const std::string up = upperCopy(content);
+                if (up.find(" TRANSPORT-CC") != std::string::npos) {
+                    continue;
+                }
+                if (up.find(" GOOG-REMB") != std::string::npos) {
+                    int pt = -1;
+                    const char* b = content.data() + 10;
+                    const char* e = content.data() + content.size();
+                    const auto [p, ec] = std::from_chars(b, e, pt);
+                    if (ec == std::errc{} && p > b && pt >= 0) {
+                        rembPts.push_back(pt);
+                    }
+                }
+            } else if (content.rfind("a=extmap:", 0) == 0) {
+                const std::string up = upperCopy(content);
+                if (up.find("TRANSPORT-WIDE-CC-EXTENSIONS-01") != std::string::npos) {
+                    continue;
+                }
+            } else if (content.rfind("a=rtpmap:", 0) == 0) {
+                const std::string up = upperCopy(content);
+                if (up.find(" H264/") != std::string::npos ||
+                    up.find(" H265/") != std::string::npos ||
+                    up.find(" HEVC/") != std::string::npos) {
+                    int pt = -1;
+                    const char* b = content.data() + 9;
+                    const char* e = content.data() + content.size();
+                    const auto [p, ec] = std::from_chars(b, e, pt);
+                    if (ec == std::errc{} && p > b && pt >= 0 &&
+                        std::find(videoPts.begin(), videoPts.end(), pt) == videoPts.end()) {
+                        videoPts.push_back(pt);
+                    }
+                }
+            }
+        }
+
+        out.append(content);
+        out.append(lineEnding);
+    }
+    if (inVideo) {
+        flushMissingRemb();
+    }
+    return out;
+}
+
 namespace {
 
 std::string upperAscii(std::string s) {
@@ -244,30 +369,6 @@ uint32_t remoteInputValue(std::string_view nvst, std::string_view sdp, std::stri
         if (ec == std::errc{} && ptr == end && number >= min && number <= max) return number;
     }
     return fallback;
-}
-
-std::string withVideoBandwidth(std::string answer, uint32_t kbps) {
-    size_t insertAt = std::string::npos;
-    const std::string_view sdp(answer);
-    for (size_t pos = 0; pos < sdp.size();) {
-        const auto end = sdp.find('\n', pos);
-        const auto line = sdp.substr(pos, end - pos);
-        pos = end == std::string_view::npos ? sdp.size() : end + 1;
-        if (insertAt != std::string::npos) {
-            if (line.substr(0, 2) == "m=") break;
-            if (line.substr(0, 5) == "b=AS:" || line.substr(0, 7) == "b=TIAS:") return answer;
-        } else if (line.substr(0, 8) == "m=video ") {
-            insertAt = pos;
-        }
-    }
-    if (insertAt != std::string::npos) {
-        if (answer[insertAt - 1] != '\n') {
-            answer += "\r\n";
-            insertAt = answer.size();
-        }
-        answer.insert(insertAt, "b=AS:" + std::to_string(kbps) + "\r\n");
-    }
-    return answer;
 }
 
 bool isTruthyJsonError(const json::Value& v) {
@@ -1352,7 +1453,7 @@ bool GfnSessionClient::sendSdpAnswer(const std::string& answer, std::string& err
     const uint32_t minBitrateKbps = std::max(4000u, maxBitrateKbps / 4u);
     const uint32_t initialBitrateKbps = std::max(minBitrateKbps, (maxBitrateKbps * 3u) / 4u);
     const int minTargetFrameTimeUs = std::max(1000, 950000 / std::max(1, fps));
-    msg.set("sdp", withVideoBandwidth(answer, maxBitrateKbps));
+    msg.set("sdp", patchGfnVideoAnswerSdp(answer, maxBitrateKbps));
 
     std::lock_guard<std::mutex> wsLock(wsMutex_);
     if (!ws_ || !ws_->isOpen()) {
@@ -1400,7 +1501,7 @@ bool GfnSessionClient::sendSdpAnswer(const std::string& answer, std::string& err
     line("a=vqos.resControl.cpmRtc.ignoreOutOfFocusWindowState:1");
     line("a=vqos.resControl.perfHistory.rtcIgnoreOutOfFocusWindowState:1");
     line("a=vqos.adjustStreamingFpsDuringOutOfFocus:1");
-    line("a=bwe.useOwdCongestionControl:1");
+    line("a=bwe.useOwdCongestionControl:0");
     line("a=vqos.bw.enableBandwidthEstimation:1");
     line("a=vqos.bw.disableBitrateLimit:0");
     line("a=vqos.bw.txRxLag.minFeedbackTxDeltaMs:200");

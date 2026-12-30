@@ -207,8 +207,11 @@ void ImageCache::evict() {
 }
 
 void ImageCache::shrink() {
+    shrink(budget_ / 2);
+}
+
+void ImageCache::shrink(size_t targetBudget) {
     std::lock_guard<std::mutex> lock(mutex_);
-    size_t targetBudget = budget_ / 2;
     while (bytes_ > targetBudget) {
         auto victim = entries_.end();
         for (auto it = entries_.begin(); it != entries_.end(); ++it)

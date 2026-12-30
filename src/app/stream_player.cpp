@@ -244,6 +244,7 @@ struct StreamPlayer::Impl {
     std::mutex audioMutex_;
     std::deque<QueuedAudioPacket> audioPackets_;
     uint64_t lastAudioArrivalMs_ = 0, pendingHoldMs_ = 0;  // under audioMutex_: AudioLatency::noteHold
+    std::atomic<int> audioPacketMs_{20};
     std::condition_variable audioCv;
 
     media::AudioDecoder audioDecoder;
@@ -663,7 +664,9 @@ struct StreamPlayer::Impl {
                 if (decodedFrames == 120 || decodedFrames == 240 || decodedFrames == 480 ||
                     decodedFrames == 960 || decodedFrames == 1920 || decodedFrames == 2880) {
                     opusFrameSamples = static_cast<uint32_t>(decodedFrames);
-                    audioLatency.setPacketMs(static_cast<int>(decodedFrames * 1000 / 48000));
+                    const int pktMs = static_cast<int>(decodedFrames * 1000 / 48000);
+                    audioLatency.setPacketMs(pktMs);
+                    audioPacketMs_.store(audioLatency.packetMs, std::memory_order_relaxed);
                     if (first) media::audioQueue().setRefill(static_cast<size_t>(audioLatency.targetMs) * 48);
                 }
                 if (legacy) {
@@ -1360,8 +1363,10 @@ struct StreamPlayer::Impl {
             if (++audioPackets == 1) XC_LOGI("first audio packet: %zu bytes (timestamp %u)", n, rtpTimestamp);
             std::lock_guard<std::mutex> lock(audioMutex_);
             const uint64_t arrival = platform::nowMs();
-            if (lastAudioArrivalMs_ && arrival - lastAudioArrivalMs_ >= AudioLatency::kHoldMs)
-                pendingHoldMs_ = arrival - lastAudioArrivalMs_;
+            const uint64_t holdThreshMs =
+                (audioPacketMs_.load(std::memory_order_relaxed) <= 10) ? 80u : AudioLatency::kHoldMs;
+            if (lastAudioArrivalMs_ && arrival - lastAudioArrivalMs_ >= holdThreshMs)
+                pendingHoldMs_ = std::max(pendingHoldMs_, arrival - lastAudioArrivalMs_);
             lastAudioArrivalMs_ = arrival;
             if (audioPackets_.size() < 50) {
                 auto it = audioPackets_.end();

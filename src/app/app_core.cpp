@@ -2335,14 +2335,21 @@ bool Core::frame() {
     const ui::Screen curScr = g_ui->screen();
     static ui::Screen s_prevShrinkScreen = ui::Screen::Splash;
     if (curScr != s_prevShrinkScreen) {
-#if defined(XC_TARGET_WEBOS) || defined(__SWITCH__)
+#if defined(XC_TARGET_WEBOS) || defined(__SWITCH__) || defined(__ANDROID__)
         constexpr bool kShrinkOnEnter = true;
 #else
         const bool kShrinkOnEnter = g_ui->isCompact43();
 #endif
         if (g_images && kShrinkOnEnter &&
             (curScr == ui::Screen::Streaming || curScr == ui::Screen::Loft)) {
+#if defined(__ANDROID__)
+            // During active streaming, cover art is off-screen and cached on disk;
+            // shrinking memory budget aggressively cuts Android PSS/Graphics RAM.
+            if (curScr == ui::Screen::Streaming) g_images->shrink(16u << 20);
+            else g_images->shrink();
+#else
             g_images->shrink();
+#endif
 #if defined(XC_TARGET_WEBOS)
             malloc_trim(0);
 #endif

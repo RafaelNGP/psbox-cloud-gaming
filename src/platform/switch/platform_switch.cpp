@@ -407,6 +407,7 @@ void probeNetworking() {
 void setLowLatencyNetwork(bool) {}
 bool isAppInForeground() { return true; }
 void setAppForeground(bool) {}
+void setBackgroundSessionActive(bool, const std::string&, const std::string&) {}
 
 void setThreadAffinity(ThreadRole role, const char*) {
     s32 core = 2;

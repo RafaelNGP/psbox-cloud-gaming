@@ -149,7 +149,6 @@ private:
     bool prevSpeedBtn_ = false;
     bool lastRemoteCursorVisible_ = false;
     bool gfnImeOpen_ = false;
-    bool touchPointerMode_ = false;
     [[maybe_unused]] bool touchPtrActive_ = false;
     [[maybe_unused]] uint64_t touchPtrPrimaryId_ = 0;
     [[maybe_unused]] uint64_t touchPtrSecondaryId_ = 0;
@@ -159,6 +158,7 @@ private:
     [[maybe_unused]] float touchPtrStartY_ = 0.0f;
     [[maybe_unused]] float touchPtrLastX_ = 0.0f;
     [[maybe_unused]] float touchPtrLastY_ = 0.0f;
+    [[maybe_unused]] float touchPtrSecLastY_ = 0.0f;
     [[maybe_unused]] float touchPtrDeltaRemX_ = 0.0f;
     [[maybe_unused]] float touchPtrDeltaRemY_ = 0.0f;
     [[maybe_unused]] uint64_t touchPtrDownMs_ = 0;

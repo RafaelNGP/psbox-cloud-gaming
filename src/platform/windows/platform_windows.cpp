@@ -618,6 +618,8 @@ void setLowLatencyNetwork(bool on) {
 #endif
 }
 
+void setBackgroundSessionActive(bool, const std::string&, const std::string&) {}
+
 void getCodeBounds(uintptr_t& base, uintptr_t& end) {
     base = 0;
     end = 0;

@@ -61,6 +61,10 @@ void setLowLatencyNetwork(bool on);
 // Android 15+ background UID DNS/network blocks).
 bool isAppInForeground();
 void setAppForeground(bool fg);
+// Android Foreground Service keep-alive while streaming or waiting in a cloud queue
+// so Android 15+ does not apply background UID eBPF socket/DNS restrictions.
+// No-op on non-Android platforms.
+void setBackgroundSessionActive(bool active, const std::string& title = {}, const std::string& detail = {});
 
 // Starts a joinable thread with an explicit stack size (the console's default
 // thread stack is too small for the H.264 decoder). Returns false on failure.

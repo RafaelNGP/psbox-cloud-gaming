@@ -594,6 +594,78 @@ void setLowLatencyNetwork(bool on) {
     (void)on;
 #endif
 }
+
+void setBackgroundSessionActive(bool active, const std::string& title, const std::string& detail) {
+#if defined(__ANDROID__)
+    // JNI NewStringUTF expects Modified UTF-8 (BMP only; 4-byte UTF-8 aborts CheckJNI).
+    auto sanitizeForMutf8 = [](const std::string& in) {
+        std::string out;
+        out.reserve(in.size());
+        const size_t n = in.size();
+        for (size_t i = 0; i < n;) {
+            const unsigned char c = static_cast<unsigned char>(in[i]);
+            if (c > 0 && c < 0x80) {
+                out.push_back(static_cast<char>(c));
+                ++i;
+            } else if ((c & 0xE0) == 0xC0 && i + 1 < n &&
+                       (static_cast<unsigned char>(in[i + 1]) & 0xC0) == 0x80) {
+                out.append(in, i, 2);
+                i += 2;
+            } else if ((c & 0xF0) == 0xE0 && i + 2 < n &&
+                       (static_cast<unsigned char>(in[i + 1]) & 0xC0) == 0x80 &&
+                       (static_cast<unsigned char>(in[i + 2]) & 0xC0) == 0x80) {
+                out.append(in, i, 3);
+                i += 3;
+            } else if ((c & 0xF8) == 0xF0 && i + 3 < n) {
+                // Skip 4-byte supplemental UTF-8 (e.g. emoji) to avoid ART CheckJNI abort.
+                i += 4;
+            } else {
+                ++i;
+            }
+        }
+        return out;
+    };
+    typedef void* (*PFN_GetJNIEnv)();
+    typedef void* (*PFN_GetActivity)();
+    static auto pfnGetJNIEnv = reinterpret_cast<PFN_GetJNIEnv>(dlsym(RTLD_DEFAULT, "SDL_GetAndroidJNIEnv"));
+    static auto pfnGetActivity = reinterpret_cast<PFN_GetActivity>(dlsym(RTLD_DEFAULT, "SDL_GetAndroidActivity"));
+    if (!pfnGetJNIEnv) return;
+    auto* env = static_cast<JNIEnv*>(pfnGetJNIEnv());
+    if (!env) return;
+    jclass cls = nullptr;
+    jobject activity = pfnGetActivity ? static_cast<jobject>(pfnGetActivity()) : nullptr;
+    if (activity) {
+        cls = env->GetObjectClass(activity);
+        env->DeleteLocalRef(activity);
+    }
+    if (!cls) {
+        cls = env->FindClass("com/rafaelngp/psbox/MainActivity");
+    }
+    if (!cls) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return;
+    }
+    jmethodID mid = env->GetStaticMethodID(cls, "setStreamForegroundService",
+                                           "(ZLjava/lang/String;Ljava/lang/String;)V");
+    if (mid) {
+        const std::string safeTitle = sanitizeForMutf8(title);
+        const std::string safeDetail = sanitizeForMutf8(detail);
+        jstring jtitle = env->NewStringUTF(safeTitle.c_str());
+        jstring jdetail = env->NewStringUTF(safeDetail.c_str());
+        env->CallStaticVoidMethod(cls, mid, static_cast<jboolean>(active), jtitle, jdetail);
+        if (jtitle) env->DeleteLocalRef(jtitle);
+        if (jdetail) env->DeleteLocalRef(jdetail);
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+    env->DeleteLocalRef(cls);
+#else
+    (void)active;
+    (void)title;
+    (void)detail;
+#endif
+}
 void getCodeBounds(uintptr_t& base, uintptr_t& end) { base = 0; end = 0; }
 bool findModuleByAddr(uintptr_t addr, char* nameBuf, size_t nameSize, uintptr_t& base) {
 #if defined(__ANDROID__)

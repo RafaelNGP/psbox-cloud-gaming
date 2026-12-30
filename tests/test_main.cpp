@@ -50,17 +50,27 @@ int main(int argc, char** argv) {
         cleanupIsolated();
         return 1;
     }
-    runCoreTests();
-    runAuthTests();
-    runXcloudTests();
-    runStreamTests();
-    runMediaTests();
-    runInputTests();
-    runUiTests();
-    runWebUiTests();
-    runAppTests();
-    runLoftTests();
-    runArcadeTests();
+    std::string suiteFilter;
+    for (int i = 1; i + 1 < argc; ++i) {
+        if (std::strcmp(argv[i], "--suite") == 0) {
+            suiteFilter = argv[i + 1];
+            break;
+        }
+    }
+    auto want = [&](const char* name) {
+        return suiteFilter.empty() || suiteFilter == name;
+    };
+    if (want("core")) runCoreTests();
+    if (want("auth")) runAuthTests();
+    if (want("xcloud")) runXcloudTests();
+    if (want("stream")) runStreamTests();
+    if (want("media")) runMediaTests();
+    if (want("input")) runInputTests();
+    if (want("ui")) runUiTests();
+    if (want("webui")) runWebUiTests();
+    if (want("app")) runAppTests();
+    if (want("loft")) runLoftTests();
+    if (want("arcade")) runArcadeTests();
     cleanupIsolated();
     if (g_failures) {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);

@@ -1840,6 +1840,8 @@ static void testGfnSessionClient() {
         CHECK(sess.partialReliableThresholdMs() == 180);
         const std::string limitedAnswer = "v=0\r\na=ice-pwd:p\r\na=ice-ufrag:u\r\na=fingerprint:sha-256 11:22\r\n"
                                           "m=video 9 RTP/AVP 96\r\nb=TIAS:6000000\r\n";
+        const std::string expectedPatchedAnswer = "v=0\r\na=ice-pwd:p\r\na=ice-ufrag:u\r\na=fingerprint:sha-256 11:22\r\n"
+                                                  "m=video 9 RTP/AVP 96\r\nb=AS:4000\r\n";
         sess.setMaxBitrate(2000000u);
         CHECK(sess.sendSdpAnswer(limitedAnswer, err));
 
@@ -1873,7 +1875,7 @@ static void testGfnSessionClient() {
                     auto inner = json::parse((*j)["peer_msg"]["msg"].str());
                     if (inner && (*inner)["nvstSdp"].str().find("a=ri.partialReliableThresholdMs:180") != std::string::npos) {
                         sawNvst180 = true;
-                        CHECK((*inner)["sdp"].str() == limitedAnswer);
+                        CHECK((*inner)["sdp"].str() == expectedPatchedAnswer);
                         const auto nvst = (*inner)["nvstSdp"].str();
                         CHECK(nvst.find("a=ri.hidDeviceMask:15\r\n") != std::string::npos);
                         CHECK(nvst.find("a=ri.enablePartiallyReliableTransferGamepad:1\r\n") != std::string::npos);
@@ -4598,6 +4600,119 @@ static void testR2Issue937GfnRepairAndReceiverHardening() {
     }
 }
 
+static void testGfnAnswerSdpPatchAndNvstV3Rumble() {
+    using namespace xc::gfn;
+    using namespace xc::stream;
+
+    // 1. patchGfnVideoAnswerSdp replaces low b=AS / b=TIAS, enforces RFC 4566 §5 order
+    //    (m= -> c= -> b= -> a=), strips transport-cc/TWCC, injects goog-remb if absent,
+    //    and leaves m=audio untouched.
+    {
+        const std::string raw =
+            "v=0\r\n"
+            "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+            "c=IN IP4 0.0.0.0\r\n"
+            "b=AS:128\r\n"
+            "a=rtpmap:111 opus/48000/2\r\n"
+            "m=video 9 UDP/TLS/RTP/SAVPF 96 97\r\n"
+            "c=IN IP4 0.0.0.0\r\n"
+            "b=AS:8000\r\n"
+            "b=TIAS:8000000\r\n"
+            "a=extmap:5 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\n"
+            "a=rtpmap:96 H264/90000\r\n"
+            "a=rtcp-fb:96 nack\r\n"
+            "a=rtcp-fb:96 transport-cc\r\n"
+            "a=rtpmap:97 rtx/90000\r\n"
+            "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n";
+        const std::string patched = patchGfnVideoAnswerSdp(raw, 40000);
+        CHECK(patched.find("m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\nb=AS:128\r\n") != std::string::npos);
+        CHECK(patched.find("m=video 9 UDP/TLS/RTP/SAVPF 96 97\r\nc=IN IP4 0.0.0.0\r\nb=AS:40000\r\n") != std::string::npos);
+        CHECK(patched.find("b=AS:8000") == std::string::npos);
+        CHECK(patched.find("b=TIAS:") == std::string::npos);
+        CHECK(patched.find("transport-cc") == std::string::npos);
+        CHECK(patched.find("transport-wide-cc-extensions-01") == std::string::npos);
+        CHECK(patched.find("a=rtcp-fb:96 goog-remb\r\n") != std::string::npos);
+        CHECK(patched.find("a=rtcp-fb:96 nack\r\n") != std::string::npos);
+    }
+
+    // 1b. m=video ending right after c= (no trailing newline or a= lines) still emits b=AS: after c=
+    {
+        const std::string raw =
+            "v=0\r\n"
+            "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
+            "c=IN IP4 0.0.0.0";
+        const std::string patched = patchGfnVideoAnswerSdp(raw, 35000);
+        CHECK(patched.find("m=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\nb=AS:35000\r\n") != std::string::npos);
+    }
+
+    // 2. Does not duplicate goog-remb if already present
+    {
+        const std::string raw =
+            "v=0\r\n"
+            "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
+            "a=rtpmap:96 H265/90000\r\n"
+            "a=rtcp-fb:96 goog-remb\r\n";
+        const std::string patched = patchGfnVideoAnswerSdp(raw, 50000);
+        const auto first = patched.find("a=rtcp-fb:96 goog-remb");
+        CHECK(first != std::string::npos);
+        CHECK(patched.find("a=rtcp-fb:96 goog-remb", first + 1) == std::string::npos);
+    }
+
+    // 3. NVST v3-wrapped 0x010b rumble TLV & kind=4 impulse-trigger rumble decoding
+    {
+        // v3 envelope (0x23 + 8 B timestamp + 0x22) + TLV 0x010b kind=4 (12 B record)
+        const uint8_t v3Tlv[] = {
+            0x23, 0, 0, 0, 0, 0, 0, 0x01, 0x00, 0x22,
+            0x0b, 0x01, 16, 0,
+            4, 0, 12, 0,
+            0, 0,          // pad 0
+            0xff, 0xff,    // left 100%
+            0x00, 0x80,    // right 50%
+            0x00, 0x40,    // leftTrigger 25%
+            0xff, 0xff,    // rightTrigger 100%
+            0xf4, 0x01,    // 500 ms
+        };
+        std::vector<Vibration> out;
+        forEachControlEvent(v3Tlv, sizeof v3Tlv, [&](const Vibration& v) { out.push_back(v); }, {});
+        CHECK(out.size() == 1);
+        if (out.size() == 1) {
+            CHECK(out[0].gamepadIndex == 0);
+            CHECK(out[0].leftMotor == 100);
+            CHECK(out[0].rightMotor == 50);
+            CHECK(out[0].leftTrigger == 25);
+            CHECK(out[0].rightTrigger == 100);
+            CHECK(out[0].durationMs == 500);
+        }
+
+        // v3 sized envelope (0x23 + 8 B ts + 0x21 + len=24) + legacy NvstEventType::Rumble
+        std::vector<uint8_t> v3Legacy(12 + 24, 0);
+        v3Legacy[0] = 0x23;
+        v3Legacy[9] = 0x21;
+        v3Legacy[10] = 0x00;
+        v3Legacy[11] = 24;
+        writeLe32(v3Legacy.data() + 12, static_cast<uint32_t>(NvstEventType::Rumble));
+        writeLe16(v3Legacy.data() + 12 + 16, 1);       // pad 1
+        writeLe16(v3Legacy.data() + 12 + 18, 0x8000);  // left 50%
+        writeLe16(v3Legacy.data() + 12 + 20, 0xffff);  // right 100%
+        writeLe16(v3Legacy.data() + 12 + 22, 250);     // 250 ms
+        out.clear();
+        forEachControlEvent(v3Legacy.data(), v3Legacy.size(), [&](const Vibration& v) { out.push_back(v); }, {});
+        CHECK(out.size() == 1);
+        if (out.size() == 1) {
+            CHECK(out[0].gamepadIndex == 1);
+            CHECK(out[0].leftMotor == 50);
+            CHECK(out[0].rightMotor == 100);
+            CHECK(out[0].durationMs == 250);
+        }
+
+        // Truncated malformed v3 envelope must not crash or emit rumble
+        const uint8_t trunc[] = {0x23, 0, 0, 0, 0, 0, 0, 0, 0, 0x21, 0x00};
+        out.clear();
+        forEachControlEvent(trunc, sizeof trunc, [&](const Vibration& v) { out.push_back(v); }, {});
+        CHECK(out.empty());
+    }
+}
+
 void runStreamTests() {
     testInputPacket();
     testTeredo();
@@ -4614,6 +4729,7 @@ void runStreamTests() {
     testGfnControl();
     testGfnInputEncoder();
     testGfnSessionClient();
+    testGfnAnswerSdpPatchAndNvstV3Rumble();
     testServerOfferWebRtcAndIStreamSignaling();
     testXCloud4StreamQualityAndRepair();
     testHevcReceiverAndGfnBitstreamFormat();

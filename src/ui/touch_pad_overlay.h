@@ -107,6 +107,10 @@ public:
     }
 
     void drawPullTab(Canvas& c, float alpha) const;
+    static void drawKeyboardIcon(Canvas& c, Rect bounds, float alpha);
+
+    void setFreeSpaceRightStick(bool enabled);
+    bool freeSpaceRightStick() const { return freeSpaceRightStick_; }
 
     bool isDirty() const { return dirty_; }
     void markDirty() { dirty_ = true; }
@@ -126,7 +130,8 @@ public:
     bool isLayoutStudioActive() const { return layoutStudio_; }
 
 private:
-    void updateStateAndInject_();
+    void updateStateAndInject_(bool markVisualDirty = true);
+    bool hasActiveTouch_() const;
     TouchControl hitTest_(float x, float y) const;
     TouchControl hitTestStudioControls_(float x, float y) const;
     void applyLayoutAnchors_();
@@ -143,7 +148,8 @@ private:
     int overlayMode_ = 0;         // 0: Auto-hide, 1: Always on, 2: Always off
     float targetOpacity_ = 0.80f; // Configured base opacity [0.1 .. 1.0]
     float currentOpacity_ = 0.80f;
-    bool dynamicStick_ = true;
+    bool dynamicStick_ = false;
+    bool freeSpaceRightStick_ = false;
     bool invertSticks_ = false;
 
     // Multi-touch tracking (up to 10 simultaneous touch points)
@@ -171,6 +177,7 @@ private:
 
     uint64_t lastTouchInteractionMs_ = 0;
     uint64_t lastPhysicalInputMs_ = 0;
+    uint64_t lastKeepaliveInjectMs_ = 0;
     bool physicalSuppressed_ = false;
     bool menuToggleRequested_ = false;
     bool dirty_ = true;

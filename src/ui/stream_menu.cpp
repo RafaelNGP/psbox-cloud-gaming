@@ -1647,6 +1647,15 @@ void StreamMenu::recordFrametime(float ms) const {
     telemetry_.recordFrametime(ms);
 }
 
+bool StreamMenu::hasVisibleStats(const StreamInfo& info) const {
+    if (info.degraded) return true;
+    if (statsMask_ & (StatsFps | StatsBitrate | StatsLatency | StatsLoss | StatsGraph)) return true;
+    if ((statsMask_ & StatsQp) && info.qp >= 0) return true;
+    if ((statsMask_ & StatsDelay) && (info.onScreenMs > 0 || info.decodeMs > 0)) return true;
+    if ((statsMask_ & StatsMic) && !micMuted_) return true;
+    return false;
+}
+
 void StreamMenu::renderStats(Canvas& c, const StreamInfo& info) const {
     std::string text;
     if (statsMask_ & StatsFps) {
@@ -1685,11 +1694,15 @@ void StreamMenu::renderStats(Canvas& c, const StreamInfo& info) const {
     }
     constexpr int kPx = 18;
     std::string warn = info.degraded ? std::string("  ") + tr(Str::ConnectionUnstable) : std::string();
+    bool showGraph = (statsMask_ & StatsGraph) != 0;
+    if (text.empty() && warn.empty() && !showGraph) {
+        c.reset(0, 0);
+        return;
+    }
     int tw = fonts_.semibold.measure(text, kPx);
     int w = tw + fonts_.semibold.measure(warn, kPx) + 28;
     w = std::max(w, 200);
 
-    bool showGraph = (statsMask_ & StatsGraph) != 0;
     const int kH = showGraph ? fonts_.scaleMetric(62) : fonts_.scaleMetric(36);
     c.reset(w, kH, kPanel);
     if (!text.empty()) fonts_.semibold.draw(c, text, 14, 8, kPx, kWhite);
