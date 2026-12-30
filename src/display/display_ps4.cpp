@@ -2,6 +2,7 @@
 // Copyright (C) 2026 RafaelNGP
 #include <cstdint>
 #include "display/display.h"
+#include "display/overlay_pool.h"
 #include "platform/ps4/video_color_ps4.h"
 extern "C" {
 #include "platform/ps4/xcloud4/gpu_convert.h"
@@ -86,13 +87,8 @@ struct SubmittedFlip {
 constexpr size_t kSubmittedFlipRing = 16;
 SubmittedFlip g_submittedFlips[kSubmittedFlipRing]{};
 
-struct Overlay {
-    std::vector<uint32_t> px;
-    int x = 0, y = 0, w = 0, h = 0;
-    uint8_t alpha = 255;
-};
-std::mutex g_overlayMutex;
-std::shared_ptr<Overlay> g_overlay;
+using Overlay = PooledOverlay;
+OverlayPool g_overlayPool;
 
 struct RowScratch {
     int lastWidth = 0;
@@ -706,6 +702,7 @@ void shutdown() {
     g_gpuConvertLogged = false;
     g_gpuConvertEnabled = false;
     g_rowPool.reset();
+    g_overlayPool.releaseAll();
     if (g_videoHandle >= 0) {
         waitPendingFlip();
         submitDone();
@@ -810,11 +807,7 @@ bool drawYuv420(const uint8_t* y, const uint8_t* u, const uint8_t* v,
         g_scratch.update(width, height);
     }
 
-    std::shared_ptr<const Overlay> activeOverlay;
-    {
-        std::lock_guard<std::mutex> lock(g_overlayMutex);
-        activeOverlay = g_overlay;
-    }
+    std::shared_ptr<const Overlay> activeOverlay = g_overlayPool.snapshot();
 
     const ColorK k = makeColorK(g_colorSet.load(std::memory_order_relaxed));
     auto renderSlice = [y, u, v, strideY, strideU, strideV, is1080p, is720p, dst, &activeOverlay, &k](int yStart, int yEnd) {
@@ -918,11 +911,7 @@ bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV,
         g_scratch.update(width, height);
     }
 
-    std::shared_ptr<const Overlay> activeOverlay;
-    {
-        std::lock_guard<std::mutex> lock(g_overlayMutex);
-        activeOverlay = g_overlay;
-    }
+    std::shared_ptr<const Overlay> activeOverlay = g_overlayPool.snapshot();
 
     // Keep polling any quarantined GPU compute job until EOP releases the scanout buffer.
     if (g_gpuConvert && g_quarantinedBuffer >= 0) {
@@ -1108,27 +1097,7 @@ bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV,
 }
 
 void setOverlay(const uint32_t* pixels, int x, int y, int w, int h, uint8_t opacity) {
-    std::lock_guard<std::mutex> lock(g_overlayMutex);
-    if (!pixels || w <= 0 || h <= 0 || opacity == 0) {
-        g_overlay.reset();
-        return;
-    }
-    const size_t pixelCount = static_cast<size_t>(w) * h;
-    try {
-        // Renderers keep a read-only snapshot outside the mutex. Reuse the
-        // buffer only when no renderer holds it and the copy cannot grow it.
-        auto overlay = g_overlay.use_count() == 1 && g_overlay->px.capacity() >= pixelCount
-            ? g_overlay : std::make_shared<Overlay>();
-        overlay->px.assign(pixels, pixels + pixelCount);
-        overlay->x = x;
-        overlay->y = y;
-        overlay->w = w;
-        overlay->h = h;
-        overlay->alpha = opacity;
-        g_overlay = std::move(overlay);
-    } catch (const std::bad_alloc&) {
-        // Keep the previous overlay (if any) and let streaming continue.
-    }
+    (void)g_overlayPool.update(pixels, x, y, w, h, opacity);
 }
 
 void setSharpness(int amount) { g_sharpness = std::clamp(amount, 0, 256); }
@@ -1141,7 +1110,9 @@ void setVideoColor(bool bt601, bool fullRange) {
 void setDeband(int) {}
 void setUpscaler(int) {}
 void setStreamAspect(int) {}
-void setStreamingMode(bool) {}
+void setStreamingMode(bool streaming) {
+    if (!streaming) g_overlayPool.releaseUnused();
+}
 void setUiFullFrame(bool) {}
 void physicalSize(int& outW, int& outH) { outW = 1920; outH = 1080; }
 void setSafeAreaInsets(int, int, int, int) {}

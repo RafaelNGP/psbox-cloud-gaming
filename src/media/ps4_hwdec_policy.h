@@ -22,6 +22,52 @@ inline int32_t computePs4DpbFrames(uint32_t maxNumRefFrames, uint32_t maxDecFram
     return std::clamp<int32_t>(std::max<int32_t>({4, fromRefs, fromBuf}), 4, 16);
 }
 
+// Initial-IDR and error-recovery gate for PS4 libSceVideodec2:
+// - Starts awaitingIdr = true so a freshly created decoder (stream start or
+//   live SW -> HW switch) never feeds an orphaned P-frame into sceVideodec2Decode
+//   (avoiding initial 0x811d0100 errors and unnecessary decoder recreates).
+// - Distinguishes soft error-frame drops (wait for next IDR) from hard decode
+//   failures (schedule clean DeleteDecoder + CreateDecoder on next IDR).
+struct Ps4IdrGate {
+    bool awaitingIdr = true;
+    bool needRecreateOnIdr = false;
+    bool hasStarted = false;
+
+    enum class Action : uint8_t {
+        Decode = 0,
+        SkipNonIdr = 1,
+        RecreateThenDecode = 2,
+    };
+
+    Action evaluate(bool hasIdr) const {
+        if (!awaitingIdr) return Action::Decode;
+        if (!hasIdr) return Action::SkipNonIdr;
+        return needRecreateOnIdr ? Action::RecreateThenDecode : Action::Decode;
+    }
+
+    void markIdrAccepted() {
+        awaitingIdr = false;
+        needRecreateOnIdr = false;
+        hasStarted = true;
+    }
+
+    void onErrorFrame() {
+        awaitingIdr = true;
+    }
+
+    void onHardError() {
+        needRecreateOnIdr = true;
+        awaitingIdr = true;
+    }
+
+    // Fresh decoder created (e.g. SPS-driven reconfigure): DPB is empty so the
+    // next submitted AU must be an IDR, and no further recreate is needed.
+    void onRecreated() {
+        awaitingIdr = true;
+        needRecreateOnIdr = false;
+    }
+};
+
 struct Ps4VdecOutputSurface {
     const void* frameBuffer = nullptr;
     size_t frameBufferSize = 0;

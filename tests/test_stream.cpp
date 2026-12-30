@@ -4180,6 +4180,132 @@ static void testR1ResolutionUpshiftStateAndBitrate() {
         CHECK(player.stats().rembKbps == 40000);
     }
 
+    // 7. Double-reconnect regression on 1080HQ promotion:
+    //    Reproduces the endurance test where a second requestResolution("1080HQ")
+    //    arrives before tick() or while reconnect() is mid-SDP offer (after
+    //    reconnecting was cleared to false). Must coalesce onto the single
+    //    in-flight HQ reconnect and NEVER trigger a back-to-back second reconnect.
+    {
+        // Pin back to plain "1080" at 1920x1080.
+        const size_t resBeforePlain = sig.snapshotResolutions().size();
+        player.requestResolution("1080");
+        for (int i = 0; i < 50 && sig.snapshotResolutions().size() == resBeforePlain; ++i) {
+            platform::sleepMs(10);
+        }
+
+        // Duplicate pre-tick requestResolution("1080HQ") + mid-SDP-offer duplicate.
+        const uint32_t recBeforeDup = player.reconnects();
+        player.requestResolution("1080HQ");
+        CHECK(player.isReconnecting());
+        player.requestResolution("1080HQ");  // must stay coalesced
+        CHECK(player.isReconnecting());
+
+        sig.onNextSdpOffer = [&]() {
+            CHECK(player.resolutionSwitchStatus().reloading);
+            player.requestResolution("1080HQ");  // exact 21:13:45 mid-reconnect duplicate
+            CHECK(player.resolutionSwitchStatus().reloading);
+        };
+        player.tick();
+        CHECK(player.reconnects() == recBeforeDup + 1);
+        CHECK(!player.isReconnecting());
+
+        // Subsequent tick 1 second later must NOT start a second WebRTC reconnect!
+        player.tick();
+        CHECK(player.reconnects() == recBeforeDup + 1);
+        CHECK(!player.isReconnecting());
+    }
+
+    // 8. Sibling HQ alias (1080HQ -> 1440) and mid-reconnect flip-flop (1080HQ -> 720 -> 1080HQ):
+    //    Must complete in a single WebRTC reconnect and forward "1440" in-band onto the new HQ peer.
+    {
+        const size_t resBeforePlain = sig.snapshotResolutions().size();
+        player.requestResolution("1080");
+        for (int i = 0; i < 50 && sig.snapshotResolutions().size() == resBeforePlain; ++i) {
+            platform::sleepMs(10);
+        }
+
+        const uint32_t recBeforeSib = player.reconnects();
+        const size_t resBeforeSib = sig.snapshotResolutions().size();
+        player.requestResolution("1080HQ");
+        sig.onNextSdpOffer = [&]() {
+            player.requestResolution("1440");
+        };
+        player.tick();
+        CHECK(player.reconnects() == recBeforeSib + 1);
+        CHECK(!player.isReconnecting());
+        for (int i = 0; i < 100; ++i) {
+            const auto res = sig.snapshotResolutions();
+            if (res.size() >= resBeforeSib + 2 && res.back() == "1440") break;
+            platform::sleepMs(10);
+        }
+        {
+            const auto res = sig.snapshotResolutions();
+            CHECK(res.size() >= resBeforeSib + 2);
+            if (!res.empty()) CHECK(res.back() == "1440");
+        }
+        player.tick();
+        CHECK(player.reconnects() == recBeforeSib + 1);
+
+        // Mid-reconnect flip-flop: 1080HQ -> 720 -> 1080HQ while 1080HQ reconnect is in flight.
+        const size_t resBeforeFlip = sig.snapshotResolutions().size();
+        player.requestResolution("1080");
+        for (int i = 0; i < 50 && sig.snapshotResolutions().size() == resBeforeFlip; ++i) {
+            platform::sleepMs(10);
+        }
+        const uint32_t recBeforeFlip = player.reconnects();
+        player.requestResolution("1080HQ");
+        sig.onNextSdpOffer = [&]() {
+            player.requestResolution("720");
+            player.requestResolution("1080HQ");
+            const auto midSt = player.resolutionSwitchStatus();
+            CHECK(midSt.active && midSt.reloading && midSt.targetAlias == "1080HQ");
+            CHECK(midSt.progress < 0.8f);
+        };
+        player.tick();
+        CHECK(player.reconnects() == recBeforeFlip + 1);
+        CHECK(!player.isReconnecting());
+        CHECK(player.resolutionSwitchStatus().targetAlias == "1080HQ");
+        player.tick();
+        CHECK(player.reconnects() == recBeforeFlip + 1);
+    }
+
+    // 9. Coalescing HQ change onto an active non-resolution reconnect (resPhase was None):
+    //    Must initialize HqReconnect phase start/reconnect baseline cleanly (no stale timeout)
+    //    and forward "1440" in-band in a single reconnect.
+    {
+        // Let any previous Done/HqReconnect phase settle by sending an HQ frame & completing,
+        // or trigger a fresh connection-loss reconnect while already on 1080HQ.
+        const uint32_t recBeforeLoss = player.reconnects();
+        const size_t resBeforeLoss = sig.snapshotResolutions().size();
+        player.requestReconnect();
+        CHECK(player.isReconnecting());
+        bool sawMidReloading = false;
+        float midProgress = 1.0f;
+        sig.onNextSdpOffer = [&]() {
+            player.requestResolution("1440");
+            const auto midSt = player.resolutionSwitchStatus();
+            sawMidReloading = midSt.active && midSt.reloading && midSt.targetAlias == "1440";
+            midProgress = midSt.progress;
+        };
+        player.tick();
+        CHECK(sawMidReloading);
+        CHECK(midProgress < 0.8f);
+        CHECK(player.reconnects() == recBeforeLoss + 1);
+        CHECK(!player.isReconnecting());
+        for (int i = 0; i < 100; ++i) {
+            const auto res = sig.snapshotResolutions();
+            if (res.size() >= resBeforeLoss + 2 && res.back() == "1440") break;
+            platform::sleepMs(10);
+        }
+        {
+            const auto res = sig.snapshotResolutions();
+            CHECK(res.size() >= resBeforeLoss + 2);
+            if (!res.empty()) CHECK(res.back() == "1440");
+        }
+        player.tick();
+        CHECK(player.reconnects() == recBeforeLoss + 1);
+    }
+
     player.stop();
     sig.closePeers();
 }

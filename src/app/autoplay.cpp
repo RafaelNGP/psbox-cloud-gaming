@@ -15,6 +15,7 @@
 #include "media/audio_queue.h"
 #include "media/decoder.h"
 #include "platform/platform.h"
+#include "stream/net_diag.h"
 #include "ui/canvas.h"
 #include "ui/stream_menu.h"
 #include "ui/strings.h"
@@ -44,6 +45,12 @@ std::atomic<bool> g_syntheticA{false};
 std::atomic<float> g_syntheticRightX{0.0f}, g_syntheticLeftY{0.0f};
 std::atomic<uint64_t> g_sweepStartUs{0};
 std::atomic<bool> g_sweepL2{true};
+std::atomic<bool> g_diagFilePollOptIn{false};
+
+bool diagFilePollingEnabled() {
+    return !g_autoplay.title.empty() || stream::netdiag::enabled() ||
+           g_diagFilePollOptIn.load(std::memory_order_acquire);
+}
 
 bool sweepStick(uint64_t nowUs, float& x, float& y) {
     x = y = 0.0f;
@@ -134,6 +141,12 @@ struct SettingsWalk {
 }  // namespace
 
 void loadAutoplay() {
+    const char* diagEnv = std::getenv("XC_DIAG_POLL");
+    std::string diagFlag;
+    if ((diagEnv && diagEnv[0] != '\0' && diagEnv[0] != '0') ||
+        platform::readFile(platform::dataDir() + "/diag.txt", diagFlag)) {
+        g_diagFilePollOptIn.store(true, std::memory_order_release);
+    }
     std::string text;
     if (!platform::readFile(platform::dataDir() + "/autoplay.txt", text) &&
 #if defined(XC_TARGET_WEBOS)
@@ -1583,10 +1596,10 @@ void autoplayScreens(const ui::Canvas& canvas, uint64_t now) {
         XC_LOGI("ui snapshot %s: %s", name,
                 platform::writeFileAtomic(platform::dataDir() + "/" + name, ppm) ? "ok" : "failed");
     };
-    // A capture of the menus asked for from outside (the file ui.req appears), in any mode: what
-    // the screen shows now, without restarting the app (ui_now.ppm).
+    // A capture of the menus asked for from outside (the file ui.req appears), when
+    // autoplay or diagnostic file polling is active: what the screen shows now (ui_now.ppm).
     static uint64_t uiReqCheckedAt = 0;
-    if (now - uiReqCheckedAt >= 500) {
+    if (diagFilePollingEnabled() && now - uiReqCheckedAt >= 500) {
         uiReqCheckedAt = now;
         const std::string req = platform::dataDir() + "/ui.req";
         std::string unused;

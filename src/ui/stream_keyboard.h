@@ -57,6 +57,7 @@ public:
     bool hasPending() const { return !queue_.empty() || activeStroke_.holding; }
 
     Canvas render() const;
+    void render(Canvas& out) const;
 
     // Inspection helpers for tests
     int cursorRow() const { return row_; }

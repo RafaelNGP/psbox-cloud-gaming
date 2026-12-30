@@ -49,6 +49,13 @@ public:
     int scaleDiv() const { return scaleDiv_; }
     const uint32_t* data() const { return px_.data(); }
     uint32_t* data() { return px_.data(); }
+    size_t capacityPixels() const { return px_.capacity(); }
+    // Reconfigures dimensions/scale and fills with `initialColor`, reusing
+    // existing buffer capacity whenever it is already large enough (zero
+    // heap/mmap churn across redraws).
+    void reset(int w, int h, Color initialColor = rgba(0, 0, 0, 0), int scaleDiv = 1);
+    // Releases backing pixel storage completely (e.g. when leaving streaming).
+    void release();
     std::vector<uint32_t> takePixels() {
         bufW_ = 0;
         bufH_ = 0;
@@ -80,6 +87,8 @@ public:
     // 1:1 copy (no scaling) with opacity and optional rounded corners;
     // radius < 0 clips to a circle (avatars).
     void drawImage(const Image& img, int x, int y, uint8_t opacity = 255, int radius = 0);
+    // Blits another scale-1 Canvas directly without allocating a temporary Image copy.
+    void drawCanvas(const Canvas& src, int x, int y, uint8_t opacity = 255, int radius = 0);
     // Full-screen diagonal split between two (color, grayscale) image pairs with
     // smooth per-side saturation, zoom, dimming, anti-aliased seam, and glowing divider.
     void drawDiagonalSplit(const Image& leftColor, const Image& leftGray,
@@ -93,6 +102,7 @@ public:
     void drawMask(const uint8_t* mask, int mw, int mh, int stride, int x, int y, Color c);
 
 private:
+    void drawPixels(const uint32_t* srcPx, int srcW, int srcH, bool opaque, int x, int y, uint8_t opacity, int radius);
     void blend(uint32_t& dst, Color src, uint32_t alpha /*0..255*/) const;
     // Coverage (0..255) of a rounded rectangle at pixel (px, py).
     static uint32_t cornerCoverage(Rect r, int radius, int px, int py);

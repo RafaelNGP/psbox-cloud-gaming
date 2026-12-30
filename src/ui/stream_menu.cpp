@@ -855,14 +855,14 @@ static Color digitColor(int index) {
     return colors[index];
 }
 
-Canvas StreamMenu::renderTimer(const app::SessionChoices& style, int64_t seconds, bool elapsed) const {
+void StreamMenu::renderTimer(Canvas& c, const app::SessionChoices& style, int64_t seconds, bool elapsed) const {
     const int px = 22 + 6 * style[app::ClockSize];
     const auto text = (elapsed ? "+" : "") + clockText(seconds);
     const int textWidth = fonts_.semibold.measure(text, px);
     const int height = std::max(px + 16, fonts_.semibold.scaledPx(px) + 12);
     const int skin = style[app::ClockSkin];
     const int width = skin ? std::max(textWidth + 30, height * 3) : textWidth + 24;
-    Canvas c(width,height);
+    c.reset(width, height);
     bool hasArt = false;
     if (skin > 0) {
         constexpr const char* names[] = {"crystal.png","scoreboard.png","minimal.png","aurora.png","radar.png",
@@ -889,6 +889,11 @@ Canvas StreamMenu::renderTimer(const app::SessionChoices& style, int64_t seconds
         c.fillRect({0,0,width,height},withAlpha(fills[style[app::BasicFill]],style[app::BasicAlpha]*255/4),8);
     }
     fonts_.semibold.draw(c,text,(width-textWidth)/2,fonts_.semibold.centeredY(0,height,px),px,digitColor(style[app::ClockColor]));
+}
+
+Canvas StreamMenu::renderTimer(const app::SessionChoices& style, int64_t seconds, bool elapsed) const {
+    Canvas c(0, 0);
+    renderTimer(c, style, seconds, elapsed);
     return c;
 }
 
@@ -963,9 +968,9 @@ void StreamMenu::drawTabs(Canvas& c) const {
 
 }
 
-Canvas StreamMenu::renderSessionPanel(const StreamInfo& info) const {
+void StreamMenu::renderSessionPanel(Canvas& c, const StreamInfo& info) const {
     const int panelW = kSessionPanelW;
-    Canvas c(panelW, sessionPanelHeight());
+    c.reset(panelW, sessionPanelHeight());
     c.fillRect({0, 0, panelW, c.height()}, kPanel);
     c.fillRect({0,0,panelW,6}, kGreen);
     const Rect back{28, 22, 120, 42};
@@ -998,24 +1003,30 @@ Canvas StreamMenu::renderSessionPanel(const StreamInfo& info) const {
         const int valueX = appearance ? panelW - 52 : panelW / 2 + 84;
         fonts_.regular.drawTruncated(c, value, valueX, textY, 19, panelW - valueX - 30, selected ? kDark : kDim);
     }
-    if (!onAppearance()) return c;
+    if (!onAppearance()) return;
     fonts_.regular.draw(c,tr(Str::SessionPreview),32,490,21,kDim);
     Rect screen{32,528,544,306};
     c.fillRect(screen,rgba(50,59,68),6);
-    auto preview = renderTimer(style, 299);
-    const int w = preview.width(), h = preview.height(), pos = style[app::ClockPosition];
+    renderTimer(previewCanvas_, style, 299);
+    const int w = previewCanvas_.width(), h = previewCanvas_.height(), pos = style[app::ClockPosition];
     const int x = pos % 3 == 0 ? 10 : pos % 3 == 1 ? (screen.w - w) / 2 : screen.w - w - 10;
     const int y = pos < 3 ? 10 : screen.h - h - 10;
-    Image img{w, h, false, std::vector<uint32_t>(preview.data(), preview.data() + w * h)};
-    c.drawImage(img, screen.x + x, screen.y + y, (style[app::ClockOpacity] + 1) * 255 / 4);
+    c.drawCanvas(previewCanvas_, screen.x + x, screen.y + y, static_cast<uint8_t>((style[app::ClockOpacity] + 1) * 255 / 4));
+}
+
+Canvas StreamMenu::renderSessionPanel(const StreamInfo& info) const {
+    Canvas c(0, 0);
+    renderSessionPanel(c, info);
     return c;
 }
 
-Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
-    if (onSessionTab()) return renderSessionPanel(info);
+void StreamMenu::renderMenu(Canvas& c, const StreamInfo& info) const {
+    if (onSessionTab()) {
+        renderSessionPanel(c, info);
+        return;
+    }
     const int canvasW = (!statsCustomizing_ && !touchpadCustomizing_) ? kCombinedW : kMenuW;
-    Canvas c(canvasW, kMenuH);
-    std::fill(c.data(), c.data() + static_cast<size_t>(canvasW) * kMenuH, 0u);
+    c.reset(canvasW, kMenuH);
     c.fillRect({0, 0, kMenuW, kMenuH}, kPanel, 0);
     c.fillRect({0, 0, kMenuW, 6}, kGreen);
     constexpr int kPad = 40;
@@ -1101,7 +1112,7 @@ Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
             icon(circleConfirms_, x, hy);
             fonts_.semibold.draw(c, tr(Str::Back), x + 34, hy, 20, kGray);
         }
-        return c;
+        return;
     }
 
     if (touchpadCustomizing_) {
@@ -1170,7 +1181,7 @@ Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
             icon(circleConfirms_, x, hy);
             fonts_.semibold.draw(c, tr(Str::Back), x + 34, hy, 20, kGray);
         }
-        return c;
+        return;
     }
 
     // Header: Title and Cloud Time
@@ -1603,7 +1614,7 @@ Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
             kw = cap("Q/E");
             fonts_.semibold.draw(c, tr(Str::MenuTabLabel), x + kw + 8, fonts_.semibold.centeredY(hy, 26, hintPx), hintPx, kGray);
         }
-        return c;
+        return;
     }
 
     icon(!circleConfirms_, x, hy);
@@ -1621,7 +1632,11 @@ Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
         fonts_.semibold.draw(c, tr(Str::MenuTabsLabel), x + bw + (fonts_.scale() > 1.0f ? 6 : 10),
                              fonts_.semibold.centeredY(hy, 24, hintPx), hintPx, kGray);
     }
+}
 
+Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
+    Canvas c(0, 0);
+    renderMenu(c, info);
     return c;
 }
 
@@ -1632,7 +1647,7 @@ void StreamMenu::recordFrametime(float ms) const {
     telemetry_.recordFrametime(ms);
 }
 
-Canvas StreamMenu::renderStats(const StreamInfo& info) const {
+void StreamMenu::renderStats(Canvas& c, const StreamInfo& info) const {
     std::string text;
     if (statsMask_ & StatsFps) {
         if (info.height > 0) text += std::to_string(info.height) + "p  ";
@@ -1676,8 +1691,7 @@ Canvas StreamMenu::renderStats(const StreamInfo& info) const {
 
     bool showGraph = (statsMask_ & StatsGraph) != 0;
     const int kH = showGraph ? fonts_.scaleMetric(62) : fonts_.scaleMetric(36);
-    Canvas c(w, kH);
-    c.clear(kPanel);
+    c.reset(w, kH, kPanel);
     if (!text.empty()) fonts_.semibold.draw(c, text, 14, 8, kPx, kWhite);
     if (!warn.empty()) fonts_.semibold.draw(c, warn, 14 + tw, 8, kPx, kWarnColor);
 
@@ -1685,18 +1699,27 @@ Canvas StreamMenu::renderStats(const StreamInfo& info) const {
         const int graphY = fonts_.scaleMetric(32);
         telemetry_.drawSparkline(c, 14, graphY, w - 28, std::max(14, kH - graphY - 8));
     }
+}
+
+Canvas StreamMenu::renderStats(const StreamInfo& info) const {
+    Canvas c(0, 0);
+    renderStats(c, info);
     return c;
 }
 
-Canvas StreamMenu::renderWarning(bool wifi) const {
+void StreamMenu::renderWarning(Canvas& c, bool wifi) const {
     const char* text = tr(wifi ? Str::WifiHoldPill : Str::ConnectionUnstable);
     constexpr int kPx = 20, kDot = 6;
     const int kH = fonts_.scaleMetric(36);
     int w = fonts_.semibold.measure(text, kPx) + 28 + 2 * kDot + 10;
-    Canvas c(w, kH);
-    c.clear(kPanel);
+    c.reset(w, kH, kPanel);
     c.fillCircle(14.0f + kDot, kH / 2.0f, static_cast<float>(kDot), kWarnColor);
     fonts_.semibold.draw(c, text, 14 + 2 * kDot + 10, fonts_.semibold.centeredY(0, kH, kPx), kPx, kWhite);
+}
+
+Canvas StreamMenu::renderWarning(bool wifi) const {
+    Canvas c(0, 0);
+    renderWarning(c, wifi);
     return c;
 }
 

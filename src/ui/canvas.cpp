@@ -613,23 +613,66 @@ void Canvas::line(float x0, float y0, float x1, float y1, float thickness, Color
     }
 }
 
+void Canvas::reset(int w, int h, Color initialColor, int scaleDiv) {
+    w_ = std::max(0, w);
+    h_ = std::max(0, h);
+    scaleDiv_ = scaleDiv > 1 ? scaleDiv : 1;
+    bufW_ = (w_ + scaleDiv_ - 1) / scaleDiv_;
+    bufH_ = (h_ + scaleDiv_ - 1) / scaleDiv_;
+    const size_t count = static_cast<size_t>(bufW_) * static_cast<size_t>(bufH_);
+    if (px_.capacity() < count) {
+        px_.reserve(count);
+    }
+    px_.resize(count);
+    if (count > 0) {
+        if (initialColor == 0) {
+            std::memset(px_.data(), 0, count * sizeof(uint32_t));
+        } else {
+            std::fill_n(px_.data(), count, initialColor);
+        }
+    }
+    resetClip();
+}
+
+void Canvas::release() {
+    w_ = 0;
+    h_ = 0;
+    scaleDiv_ = 1;
+    bufW_ = 0;
+    bufH_ = 0;
+    std::vector<uint32_t>().swap(px_);
+    resetClip();
+}
+
 void Canvas::drawImage(const Image& img, int x, int y, uint8_t opacity, int radius) {
     if (img.w <= 0 || img.h <= 0 || opacity == 0) return;
+    if (img.px.size() < static_cast<size_t>(img.w) * static_cast<size_t>(img.h)) return;
+    drawPixels(img.px.data(), img.w, img.h, img.opaque, x, y, opacity, radius);
+}
+
+void Canvas::drawCanvas(const Canvas& src, int x, int y, uint8_t opacity, int radius) {
+    if (&src == this || src.bufW_ <= 0 || src.bufH_ <= 0 || opacity == 0) return;
+    if (src.px_.size() < static_cast<size_t>(src.bufW_) * static_cast<size_t>(src.bufH_)) return;
+    drawPixels(src.px_.data(), src.bufW_, src.bufH_, false, x, y, opacity, radius);
+}
+
+void Canvas::drawPixels(const uint32_t* srcPx, int srcW, int srcH, bool opaque, int x, int y, uint8_t opacity, int radius) {
+    if (!srcPx || srcW <= 0 || srcH <= 0 || opacity == 0) return;
     if (scaleDiv_ <= 1) {
-        Rect r{x, y, img.w, img.h};
+        Rect r{x, y, srcW, srcH};
         Rect b = intersect(r, bufClip_);
         if (b.w <= 0 || b.h <= 0) return;
         bool circle = radius < 0;
-        if (circle) radius = std::min(img.w, img.h) / 2;
-        radius = std::min(radius, std::min(img.w, img.h) / 2);
+        if (circle) radius = std::min(srcW, srcH) / 2;
+        radius = std::min(radius, std::min(srcW, srcH) / 2);
         const int bxEnd = b.x + b.w;
         const int leftEnd = std::clamp(x + radius, b.x, bxEnd);
-        const int rightStart = std::clamp(x + img.w - radius, leftEnd, bxEnd);
+        const int rightStart = std::clamp(x + srcW - radius, leftEnd, bxEnd);
         for (int yy = b.y; yy < b.y + b.h; ++yy) {
             uint32_t* __restrict__ row = &px_[static_cast<size_t>(yy) * bufW_];
-            const uint32_t* __restrict__ src = &img.px[static_cast<size_t>(yy - y) * img.w];
-            bool cornerRow = radius > 0 && (circle || yy < y + radius || yy >= y + img.h - radius);
-            if (!cornerRow && img.opaque) {
+            const uint32_t* __restrict__ src = &srcPx[static_cast<size_t>(yy - y) * srcW];
+            bool cornerRow = radius > 0 && (circle || yy < y + radius || yy >= y + srcH - radius);
+            if (!cornerRow && opaque) {
                 if (opacity >= 255) {
                     std::memcpy(&row[b.x], &src[b.x - x], static_cast<size_t>(b.w) * sizeof(uint32_t));
                 } else {
@@ -669,7 +712,7 @@ void Canvas::drawImage(const Image& img, int x, int y, uint8_t opacity, int radi
                 }
                 continue;
             }
-            if (cornerRow && !circle && img.opaque && opacity >= 255) {
+            if (cornerRow && !circle && opaque && opacity >= 255) {
                 // Rounded opaque image: AA only the 2 corner spans, memcpy the middle span!
                 for (int xx = b.x; xx < leftEnd; ++xx) {
                     const uint32_t cov = cornerCoverage(r, radius, xx, yy);
@@ -686,9 +729,9 @@ void Canvas::drawImage(const Image& img, int x, int y, uint8_t opacity, int radi
             }
             for (int xx = b.x; xx < bxEnd; ++xx) {
                 uint32_t s = src[xx - x];
-                uint32_t a = img.opaque ? opacity : (opacity >= 255 ? alphaOf(s) : div255(alphaOf(s) * opacity));
+                uint32_t a = opaque ? opacity : (opacity >= 255 ? alphaOf(s) : div255(alphaOf(s) * opacity));
                 if (a == 0u) continue;
-                if (cornerRow && (circle || xx < x + radius || xx >= x + img.w - radius))
+                if (cornerRow && (circle || xx < x + radius || xx >= x + srcW - radius))
                     a = div255(a * cornerCoverage(r, radius, xx, yy));
                 if (a) blend(row[xx], s, a);
             }
@@ -696,7 +739,7 @@ void Canvas::drawImage(const Image& img, int x, int y, uint8_t opacity, int radi
         return;
     }
 
-    Rect r = toBufRect({x, y, img.w, img.h});
+    Rect r = toBufRect({x, y, srcW, srcH});
     Rect b = intersect(r, bufClip_);
     if (b.w <= 0 || b.h <= 0) return;
     bool circle = radius < 0;
@@ -705,15 +748,15 @@ void Canvas::drawImage(const Image& img, int x, int y, uint8_t opacity, int radi
     const int s = scaleDiv_;
     for (int yy = b.y; yy < b.y + b.h; ++yy) {
         uint32_t* row = &px_[static_cast<size_t>(yy) * bufW_];
-        const int sy0 = std::clamp((yy - r.y) * s, 0, img.h - 1);
-        const int sy1 = std::min(sy0 + 1, img.h - 1);
-        const uint32_t* src0 = &img.px[static_cast<size_t>(sy0) * img.w];
-        const uint32_t* src1 = &img.px[static_cast<size_t>(sy1) * img.w];
+        const int sy0 = std::clamp((yy - r.y) * s, 0, srcH - 1);
+        const int sy1 = std::min(sy0 + 1, srcH - 1);
+        const uint32_t* src0 = &srcPx[static_cast<size_t>(sy0) * srcW];
+        const uint32_t* src1 = &srcPx[static_cast<size_t>(sy1) * srcW];
         bool cornerRow = bradius > 0 && (circle || yy < r.y + bradius || yy >= r.y + r.h - bradius);
         for (int xx = b.x; xx < b.x + b.w; ++xx) {
-            const int sx0 = std::clamp((xx - r.x) * s, 0, img.w - 1);
+            const int sx0 = std::clamp((xx - r.x) * s, 0, srcW - 1);
             uint32_t pxSample;
-            if (s == 2 && sx0 + 1 < img.w && sy0 + 1 < img.h) {
+            if (s == 2 && sx0 + 1 < srcW && sy0 + 1 < srcH) {
                 // Fast 2x2 box filter for sharp, alias-free downsampling
                 const uint32_t p00 = src0[sx0], p01 = src0[sx0 + 1];
                 const uint32_t p10 = src1[sx0], p11 = src1[sx0 + 1];
@@ -725,11 +768,11 @@ void Canvas::drawImage(const Image& img, int x, int y, uint8_t opacity, int radi
             } else {
                 pxSample = src0[sx0];
             }
-            if (!cornerRow && img.opaque && opacity >= 255) {
+            if (!cornerRow && opaque && opacity >= 255) {
                 row[xx] = pxSample | 0xFF000000u;
                 continue;
             }
-            uint32_t a = img.opaque ? opacity : div255(alphaOf(pxSample) * opacity);
+            uint32_t a = opaque ? opacity : div255(alphaOf(pxSample) * opacity);
             if (cornerRow && (circle || xx < r.x + bradius || xx >= r.x + r.w - bradius))
                 a = div255(a * cornerCoverage(r, bradius, xx, yy));
             blend(row[xx], pxSample, a);

@@ -147,6 +147,11 @@ extern std::atomic<bool> g_sweepL2;  // L2 held during the sweep (aiming down si
 bool sweepStick(uint64_t nowUs, float& x, float& y);
 
 void loadAutoplay();
+// True when external diagnostic request files (snap.req, rec.req, rec.stop,
+// ui.req, menu.req) should be polled: active during autoplay, when
+// <dataDir>/netdiag.txt is enabled, or when opted in via XC_DIAG_POLL=1 /
+// <dataDir>/diag.txt at startup. False during normal interactive play.
+bool diagFilePollingEnabled();
 // After loadAutoplay(), before the settings are read. Starting in autoplay
 // mode, settings.json is copied to settings.autoplay-backup.json (once: a
 // backup already there, from a run before, is the user's and is kept);

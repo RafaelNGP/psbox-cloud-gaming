@@ -21,6 +21,8 @@
 #include "auth/xbox_live.h"
 #include "display/display.h"
 #include "display/gpu.h"
+#include "display/overlay_pool.h"
+#include "ui/canvas.h"
 #include "input/controller.h"
 #include "input/gyro.h"
 #include "input/kbm.h"
@@ -1419,6 +1421,197 @@ static void testPs4HwDecoderPolicy() {
     CHECK(ledger.releasePresented(s1));
     CHECK(!ledger.anyPresented());
     CHECK(ledger.freeCount() == media::kPs4VdecOutputSlots);
+
+    // 4. Initial-IDR & error-recovery gate (live SW -> HW switch mid-GOP).
+    media::Ps4IdrGate gate;
+    CHECK(gate.awaitingIdr);
+    CHECK(!gate.needRecreateOnIdr);
+    CHECK(!gate.hasStarted);
+    // Orphaned P-frames before the first IDR must be skipped without calling decode or recreate.
+    CHECK(gate.evaluate(false) == media::Ps4IdrGate::Action::SkipNonIdr);
+    CHECK(gate.evaluate(false) == media::Ps4IdrGate::Action::SkipNonIdr);
+    // First IDR decodes directly without recreating the freshly created decoder.
+    CHECK(gate.evaluate(true) == media::Ps4IdrGate::Action::Decode);
+    gate.markIdrAccepted();
+    CHECK(!gate.awaitingIdr);
+    CHECK(gate.hasStarted);
+    CHECK(gate.evaluate(false) == media::Ps4IdrGate::Action::Decode);
+    // Soft error frame waits for IDR without scheduling a decoder recreate.
+    gate.onErrorFrame();
+    CHECK(gate.awaitingIdr && !gate.needRecreateOnIdr);
+    CHECK(gate.evaluate(false) == media::Ps4IdrGate::Action::SkipNonIdr);
+    CHECK(gate.evaluate(true) == media::Ps4IdrGate::Action::Decode);
+    gate.markIdrAccepted();
+    // Hard decode error schedules DeleteDecoder + CreateDecoder on next IDR.
+    gate.onHardError();
+    CHECK(gate.awaitingIdr && gate.needRecreateOnIdr);
+    CHECK(gate.evaluate(false) == media::Ps4IdrGate::Action::SkipNonIdr);
+    CHECK(gate.evaluate(true) == media::Ps4IdrGate::Action::RecreateThenDecode);
+    // Recreating decoder (e.g. SPS change or RecreateThenDecode before slot acquire)
+    // clears needRecreateOnIdr while keeping awaitingIdr armed until an IDR is accepted.
+    gate.onRecreated();
+    CHECK(gate.awaitingIdr && !gate.needRecreateOnIdr);
+    CHECK(gate.evaluate(false) == media::Ps4IdrGate::Action::SkipNonIdr);
+    CHECK(gate.evaluate(true) == media::Ps4IdrGate::Action::Decode);
+    gate.markIdrAccepted();
+    CHECK(!gate.awaitingIdr && !gate.needRecreateOnIdr);
+    // SPS-driven recreate while actively decoding must re-arm awaitingIdr.
+    gate.onRecreated();
+    CHECK(gate.awaitingIdr && !gate.needRecreateOnIdr);
+    CHECK(gate.evaluate(false) == media::Ps4IdrGate::Action::SkipNonIdr);
+    gate.markIdrAccepted();
+    CHECK(!gate.awaitingIdr);
+}
+
+static void testPs4OverlayPoolAndCanvasReuse() {
+    // 1. Triple-buffered OverlayPool: zero reallocation once warm and presenter never owns last ref.
+    display::OverlayPool pool;
+    CHECK(!pool.snapshot());
+    CHECK(pool.allocatedSlotCount() == 0);
+
+    std::vector<uint32_t> smallBuf(400 * 64, 0xFF112233u);
+    std::vector<uint32_t> bigBuf(1200 * 1064, 0xFF445566u);
+
+    CHECK(pool.update(smallBuf.data(), 32, 28, 400, 64, 200));
+    CHECK(pool.allocatedSlotCount() == 1);
+    auto s0 = pool.snapshot();
+    CHECK(s0 && s0->w == 400 && s0->h == 64 && s0->alpha == 200 && s0->px[0] == 0xFF112233u);
+    // Pool holds 1 ref, active_ holds 1 ref, s0 holds 1 ref => use_count == 3.
+    CHECK(s0.use_count() == 3);
+
+    // While presenter holds s0, writer updates twice -> uses slot 1 and slot 2 (no overwrite of s0!).
+    CHECK(pool.update(bigBuf.data(), 80, 8, 1200, 1064, 235));
+    CHECK(pool.allocatedSlotCount() == 2);
+    auto s1 = pool.snapshot();
+    CHECK(s1 && s1.get() != s0.get() && s1->w == 1200 && s1->h == 1064 && s0->px[0] == 0xFF112233u);
+
+    CHECK(pool.update(bigBuf.data(), 80, 8, 1200, 1064, 235));
+    CHECK(pool.allocatedSlotCount() == 3);
+    auto s2 = pool.snapshot();
+    CHECK(s2 && s2.get() != s0.get() && s2.get() != s1.get());
+
+    // Dropping presenter's s0 and s1 must NOT destroy their buffers (pool retains 1 ref each).
+    s0.reset();
+    s1.reset();
+    s2.reset();
+
+    // Warm up all 3 slots at bigBuf size, then record their exact backing pointers.
+    // Holding a snapshot across 2 updates forces the 3rd slot (slot 0) to grow once too.
+    CHECK(pool.update(bigBuf.data(), 80, 8, 1200, 1064, 235));
+    auto holdA = pool.snapshot();
+    CHECK(pool.update(bigBuf.data(), 80, 8, 1200, 1064, 235));
+    auto holdB = pool.snapshot();
+    CHECK(pool.update(bigBuf.data(), 80, 8, 1200, 1064, 235));
+    auto holdC = pool.snapshot();
+    CHECK(holdA && holdB && holdC);
+    CHECK(holdA.get() != holdB.get() && holdB.get() != holdC.get() && holdA.get() != holdC.get());
+    const uint32_t* ptrA = holdA->px.data();
+    const uint32_t* ptrB = holdB->px.data();
+    const uint32_t* ptrC = holdC->px.data();
+    holdA.reset();
+    holdB.reset();
+    holdC.reset();
+
+    // Across 50 alternating big/small updates (with a live presenter holding the previous snapshot),
+    // EVERY update must reuse one of the 3 warm backing buffers with ZERO reallocations.
+    for (int i = 0; i < 50; ++i) {
+        auto held = pool.snapshot();
+        const bool big = (i % 2 == 0);
+        CHECK(pool.update(big ? bigBuf.data() : smallBuf.data(), 0, 0,
+                          big ? 1200 : 400, big ? 1064 : 64, 235));
+        CHECK(pool.allocatedSlotCount() == 3);
+        auto next = pool.snapshot();
+        CHECK(next && next.get() != held.get());
+        const uint32_t* p = next->px.data();
+        CHECK(p == ptrA || p == ptrB || p == ptrC);
+        CHECK(next->px.capacity() >= bigBuf.size());
+    }
+
+    // Concurrent writer + presenter stress: reader must never observe a torn frame
+    // and backing pointers must remain within the 3 warm slots (zero reallocs).
+    {
+        std::atomic<bool> done{false};
+        std::atomic<int> tornReads{0};
+        std::atomic<int> readCount{0};
+        std::thread reader([&]() {
+            while (!done.load(std::memory_order_acquire)) {
+                auto snap = pool.snapshot();
+                if (!snap || snap->px.empty()) continue;
+                const uint32_t expected = snap->px.front();
+                if (snap->px.back() != expected || snap->px[snap->px.size() / 2] != expected) {
+                    tornReads.fetch_add(1, std::memory_order_relaxed);
+                }
+                readCount.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+        std::vector<uint32_t> frameA(400 * 64, 0xFF010203u);
+        std::vector<uint32_t> frameB(800 * 120, 0xFF040506u);
+        for (int i = 0; i < 300; ++i) {
+            const uint32_t fill = 0xFF000000u | static_cast<uint32_t>(i + 1);
+            if (i % 2 == 0) {
+                std::fill(frameA.begin(), frameA.end(), fill);
+                CHECK(pool.update(frameA.data(), 0, 0, 400, 64, 235));
+            } else {
+                std::fill(frameB.begin(), frameB.end(), fill);
+                CHECK(pool.update(frameB.data(), 0, 0, 800, 120, 235));
+            }
+            auto cur = pool.snapshot();
+            CHECK(cur != nullptr);
+            const uint32_t* p = cur->px.data();
+            CHECK(p == ptrA || p == ptrB || p == ptrC);
+        }
+        done.store(true, std::memory_order_release);
+        reader.join();
+        CHECK(tornReads.load() == 0);
+        CHECK(readCount.load() > 0);
+    }
+
+    // clear() hides active overlay while keeping pooled slots warm.
+    pool.clear();
+    CHECK(!pool.snapshot());
+    CHECK(pool.allocatedSlotCount() == 3);
+    CHECK(pool.update(nullptr, 0, 0, 100, 100, 255));
+    CHECK(!pool.snapshot());
+    CHECK(pool.update(smallBuf.data(), 0, 0, 100, 100, 0));
+    CHECK(!pool.snapshot());
+
+    // releaseUnused() preserves a slot currently held by a presenter and frees idle slots.
+    CHECK(pool.update(smallBuf.data(), 0, 0, 400, 64, 200));
+    auto inFlight = pool.snapshot();
+    pool.releaseUnused();
+    CHECK(!pool.snapshot());
+    CHECK(pool.allocatedSlotCount() == 1);
+    CHECK(inFlight.use_count() == 2);  // still retained by pool so presenter won't munmap
+    inFlight.reset();
+    pool.releaseUnused();
+    CHECK(pool.allocatedSlotCount() == 0);
+
+    // 2. Canvas::reset(), drawCanvas(), and release() reuse backing storage without reallocation.
+    ui::Canvas c(0, 0);
+    CHECK(c.capacityPixels() == 0);
+    c.reset(1200, 1064);
+    const uint32_t* basePtr = c.data();
+    const size_t baseCap = c.capacityPixels();
+    CHECK(basePtr != nullptr && baseCap >= 1200u * 1064u);
+    for (int i = 0; i < 20; ++i) {
+        c.reset(i % 2 == 0 ? 1200 : 600, i % 2 == 0 ? 1064 : 100);
+        CHECK(c.data() == basePtr);
+        CHECK(c.capacityPixels() == baseCap);
+    }
+
+    // drawCanvas matches drawImage pixel-for-pixel.
+    ui::Canvas src(8, 8);
+    src.fillRect({0, 0, 8, 8}, ui::rgba(200, 100, 50, 180));
+    ui::Canvas dstCanvas(16, 16, ui::rgba(10, 20, 30, 255));
+    ui::Canvas dstImage(16, 16, ui::rgba(10, 20, 30, 255));
+    dstCanvas.drawCanvas(src, 4, 4, 200);
+    ui::Image img{src.width(), src.height(), false,
+                  std::vector<uint32_t>(src.data(), src.data() + 64)};
+    dstImage.drawImage(img, 4, 4, 200);
+    CHECK(std::memcmp(dstCanvas.data(), dstImage.data(), 16u * 16u * sizeof(uint32_t)) == 0);
+
+    c.release();
+    CHECK(c.width() == 0 && c.height() == 0 && c.capacityPixels() == 0);
 }
 
 void runMediaTests() {
@@ -1440,5 +1633,6 @@ void runMediaTests() {
     testAudioOutputPortController();
     testBurstDecodeAndAudioCutAheadStress();
     testPs4HwDecoderPolicy();
+    testPs4OverlayPoolAndCanvasReuse();
     testVideoDecoderHevc();
 }

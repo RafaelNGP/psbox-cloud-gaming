@@ -188,7 +188,11 @@ private:
     ui::NavInput pendingTouchNav_{};
     std::vector<uint64_t> activeTouchFingers_;
     std::map<uint64_t, uint64_t> fingerDownTimeMs_;
-    ui::Canvas touchCanvas_{display::kWidth, display::kHeight};
+    ui::Canvas touchCanvas_{0, 0};
+    ui::Canvas overlayCanvas_{0, 0};
+    ui::Canvas auxCanvas1_{0, 0};
+    ui::Canvas auxCanvas2_{0, 0};
+    ui::Canvas auxCanvas3_{0, 0};
 };
 
 }  // namespace xc::app

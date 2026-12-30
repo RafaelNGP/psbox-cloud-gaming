@@ -97,8 +97,12 @@ void updateTextInput(app::StreamPlayer* player) {
 }  // namespace
 
 StreamScreen::StreamScreen(const ui::Fonts& fonts)
-    : fonts_(fonts), menu_(fonts), streamKeyboard_(fonts), touchOverlay_(fonts), touchCanvas_(display::kWidth, display::kHeight) {
-    touchCanvas_.clearTransparent();
+    : fonts_(fonts), menu_(fonts), streamKeyboard_(fonts), touchOverlay_(fonts),
+      touchCanvas_(platform::hasTouchscreen() ? static_cast<int>(display::kWidth) : 0,
+                   platform::hasTouchscreen() ? static_cast<int>(display::kHeight) : 0) {
+    if (touchCanvas_.width() > 0 && touchCanvas_.height() > 0) {
+        touchCanvas_.clearTransparent();
+    }
     if (platform::hasTouchscreen()) {
         std::lock_guard<std::mutex> lock(g_settingsMutex);
         touchOverlay_.setSettings(g_settings);
@@ -1816,15 +1820,14 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
             return ui::Rect{x, y, w, h};
         };
         const auto blit = [](ui::Canvas& dst, const ui::Canvas& src, int x, int y, int alpha) {
-            const auto count = static_cast<size_t>(src.width()) * src.height();
-            ui::Image img{src.width(), src.height(), false, {src.data(), src.data() + count}};
-            dst.drawImage(img, x, y, alpha);
+            dst.drawCanvas(src, x, y, static_cast<uint8_t>(std::clamp(alpha, 0, 255)));
         };
         const int timerOpacity = (style[ClockOpacity] + 1) * 255 / 4;
         const bool stats = showStats_ && seq;
         const bool warning = info.degraded || info.wifiHoldNow;
-        const auto otherOverlay = [&] {
-            return stats ? menu_.renderStats(info) : menu_.renderWarning(info.wifiHoldNow && !info.degraded);
+        const auto renderOther = [&](ui::Canvas& dst) {
+            if (stats) menu_.renderStats(dst, info);
+            else menu_.renderWarning(dst, info.wifiHoldNow && !info.degraded);
         };
         const auto otherPosition = [&](const ui::Canvas& panel) {
             return ui::Rect{stats ? ui::StreamMenu::kStatsX : ui::StreamMenu::kWarnRight - panel.width(),
@@ -1841,45 +1844,47 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
             menu_.setMicMuted(micMuted);
             if (gyroCalRunning_) {
                 // The picture must stay clear for the measurement: a line at the top only.
-                ui::Canvas c = ui::renderToastPanel(
-                    fonts_, {ui::trf(ui::Str::GyroAutoCalRunning, std::to_string(std::clamp(gyroCalPercent_, 0, 100)))});
-                display::setOverlay(c.data(), (static_cast<int>(display::kWidth) - c.width()) / 2, 28, c.width(), c.height(), 235);
+                ui::renderToastPanel(
+                    overlayCanvas_, fonts_,
+                    {ui::trf(ui::Str::GyroAutoCalRunning, std::to_string(std::clamp(gyroCalPercent_, 0, 100)))});
+                display::setOverlay(overlayCanvas_.data(), (static_cast<int>(display::kWidth) - overlayCanvas_.width()) / 2,
+                                    28, overlayCanvas_.width(), overlayCanvas_.height(), 235);
             } else if (menu_.gyroLiveTest()) {
-                ui::Canvas c(ui::GyroWheelDialog::kCompactW, ui::GyroWheelDialog::kCompactH);
-                c.clearTransparent();
-                menu_.drawGyroCompact(c);
-                display::setOverlay(c.data(), static_cast<int>(display::kWidth) - c.width() - 40, 150, c.width(), c.height(), 225);
+                overlayCanvas_.reset(ui::GyroWheelDialog::kCompactW, ui::GyroWheelDialog::kCompactH);
+                menu_.drawGyroCompact(overlayCanvas_);
+                display::setOverlay(overlayCanvas_.data(), static_cast<int>(display::kWidth) - overlayCanvas_.width() - 40,
+                                    150, overlayCanvas_.width(), overlayCanvas_.height(), 225);
             } else if (menu_.isGyroDialogOpen()) {
-                ui::Canvas c(display::kWidth, display::kHeight);
-                c.clearTransparent();
-                menu_.drawGyroDialog(c);
-                display::setOverlay(c.data(), 0, 0, c.width(), c.height(), 245);
+                overlayCanvas_.reset(display::kWidth, display::kHeight);
+                menu_.drawGyroDialog(overlayCanvas_);
+                display::setOverlay(overlayCanvas_.data(), 0, 0, overlayCanvas_.width(), overlayCanvas_.height(), 245);
             } else if (menu_.isStickDialogOpen()) {
-                ui::Canvas c(display::kWidth, display::kHeight);
-                c.clearTransparent();
-                menu_.drawStickDialog(c);
-                display::setOverlay(c.data(), 0, 0, c.width(), c.height(), 245);
+                overlayCanvas_.reset(display::kWidth, display::kHeight);
+                menu_.drawStickDialog(overlayCanvas_);
+                display::setOverlay(overlayCanvas_.data(), 0, 0, overlayCanvas_.width(), overlayCanvas_.height(), 245);
             } else if (menu_.isTriggerDialogOpen()) {
-                ui::Canvas c(display::kWidth, display::kHeight);
-                c.clearTransparent();
-                menu_.drawTriggerDialog(c);
-                display::setOverlay(c.data(), 0, 0, c.width(), c.height(), 245);
+                overlayCanvas_.reset(display::kWidth, display::kHeight);
+                menu_.drawTriggerDialog(overlayCanvas_);
+                display::setOverlay(overlayCanvas_.data(), 0, 0, overlayCanvas_.width(), overlayCanvas_.height(), 245);
             } else {
-                ui::Canvas c = menu_.renderMenu(info);
-                display::setOverlay(c.data(), ui::StreamMenu::kMenuX, ui::StreamMenu::kMenuY, c.width(), c.height(), 235);
+                menu_.renderMenu(overlayCanvas_, info);
+                display::setOverlay(overlayCanvas_.data(), ui::StreamMenu::kMenuX, ui::StreamMenu::kMenuY,
+                                    overlayCanvas_.width(), overlayCanvas_.height(), 235);
                 // A capture of the game menu as drawn, asked for from outside (the file menu.req
                 // appears in the data folder): menu_now.ppm, to check its layout on the console.
                 static uint64_t menuReqCheckedAt = 0;
-                if (nowMs - menuReqCheckedAt >= 500) {
+                if (diagFilePollingEnabled() && nowMs - menuReqCheckedAt >= 500) {
                     menuReqCheckedAt = nowMs;
                     const std::string req = platform::dataDir() + "/menu.req";
                     std::string unused;
                     if (platform::readFile(req, unused)) {
                         std::remove(req.c_str());
-                        std::string ppm = "P6\n" + std::to_string(c.width()) + " " + std::to_string(c.height()) + "\n255\n";
-                        ppm.reserve(ppm.size() + static_cast<size_t>(c.width()) * c.height() * 3);
-                        for (size_t i = 0; i < static_cast<size_t>(c.width()) * c.height(); ++i) {
-                            const uint32_t px = c.data()[i];
+                        std::string ppm = "P6\n" + std::to_string(overlayCanvas_.width()) + " " +
+                                          std::to_string(overlayCanvas_.height()) + "\n255\n";
+                        const size_t n = static_cast<size_t>(overlayCanvas_.width()) * overlayCanvas_.height();
+                        ppm.reserve(ppm.size() + n * 3);
+                        for (size_t i = 0; i < n; ++i) {
+                            const uint32_t px = overlayCanvas_.data()[i];
                             ppm += static_cast<char>(px & 0xFF), ppm += static_cast<char>((px >> 8) & 0xFF),
                                 ppm += static_cast<char>((px >> 16) & 0xFF);
                         }
@@ -1889,11 +1894,17 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                 }
             }
         } else if (streamKeyboard_.isOpen()) {
-            ui::Canvas c = streamKeyboard_.render();
-            display::setOverlay(c.data(), ui::StreamKeyboard::kX, ui::StreamKeyboard::kY, c.width(), c.height(), 245);
+            streamKeyboard_.render(overlayCanvas_);
+            display::setOverlay(overlayCanvas_.data(), ui::StreamKeyboard::kX, ui::StreamKeyboard::kY,
+                                overlayCanvas_.width(), overlayCanvas_.height(), 245);
 #if defined(XC_PLATFORM_MOBILE)
         } else if (touchOverlayVisible || (isGfnStream_ || mouseKeyboard_) || (showSessionTimer && platform::hasTouchscreen())) {
-            touchCanvas_.clearTransparent();
+            if (touchCanvas_.width() != static_cast<int>(display::kWidth) ||
+                touchCanvas_.height() != static_cast<int>(display::kHeight)) {
+                touchCanvas_.reset(static_cast<int>(display::kWidth), static_cast<int>(display::kHeight));
+            } else {
+                touchCanvas_.clearTransparent();
+            }
             if (touchOverlayVisible) {
                 touchOverlay_.render(touchCanvas_);
                 touchOverlay_.clearDirty();
@@ -1919,60 +1930,62 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
             const ui::Rect pullTab{0, 28, (isGfnStream_ || mouseKeyboard_) ? 360 : 68, 52};
             ui::Rect occupied{};
             if (resBanner.active) {
-                auto panel = ui::renderProgressPanel(fonts_, resBanner.title, resBanner.subtitle,
-                                                     resBanner.progress, resBanner.completed);
-                occupied = {(int(display::kWidth) - panel.width()) / 2, 28, panel.width(), panel.height()};
+                ui::renderProgressPanel(auxCanvas1_, fonts_, resBanner.title, resBanner.subtitle,
+                                        resBanner.progress, resBanner.completed);
+                occupied = {(int(display::kWidth) - auxCanvas1_.width()) / 2, 28, auxCanvas1_.width(), auxCanvas1_.height()};
                 if (overlaps(occupied, pullTab)) occupied.y = pullTab.y + pullTab.h + 8;
-                blit(touchCanvas_, panel, occupied.x, occupied.y, 242);
+                blit(touchCanvas_, auxCanvas1_, occupied.x, occupied.y, 242);
                 if (stats || warning) {
-                    auto other = otherOverlay();
-                    auto otherPos = otherPosition(other);
+                    renderOther(auxCanvas2_);
+                    auto otherPos = otherPosition(auxCanvas2_);
                     if (overlaps(otherPos, occupied)) otherPos.y = occupied.y + occupied.h + 8;
-                    blit(touchCanvas_, other, otherPos.x, otherPos.y, 200);
+                    blit(touchCanvas_, auxCanvas2_, otherPos.x, otherPos.y, 200);
                 }
             } else if (auto shown = toasts ? platform::toasts().visible(nowMs) : std::vector<std::string>(); !shown.empty()) {
-                auto panel = ui::renderToastPanel(fonts_, shown);
-                occupied = {(int(display::kWidth) - panel.width()) / 2, 28, panel.width(), panel.height()};
-                blit(touchCanvas_, panel, occupied.x, occupied.y, 235);
+                ui::renderToastPanel(auxCanvas1_, fonts_, shown);
+                occupied = {(int(display::kWidth) - auxCanvas1_.width()) / 2, 28, auxCanvas1_.width(), auxCanvas1_.height()};
+                blit(touchCanvas_, auxCanvas1_, occupied.x, occupied.y, 235);
             } else if (stats || warning) {
-                auto panel = otherOverlay();
-                occupied = otherPosition(panel);
-                blit(touchCanvas_, panel, occupied.x, occupied.y, 200);
+                renderOther(auxCanvas1_);
+                occupied = otherPosition(auxCanvas1_);
+                blit(touchCanvas_, auxCanvas1_, occupied.x, occupied.y, 200);
             }
             if (showSessionTimer) {
-                auto timer = menu_.renderTimer(style, timerSeconds, info.sessionLeft < 0);
-                auto pos = timerPosition(timer);
+                menu_.renderTimer(auxCanvas3_, style, timerSeconds, info.sessionLeft < 0);
+                auto pos = timerPosition(auxCanvas3_);
                 if (overlaps(pos, pullTab)) pos.x = pullTab.x + pullTab.w + 6;
                 if (overlaps(pos, occupied)) pos.y = occupied.y + occupied.h + 6;
-                blit(touchCanvas_, timer, pos.x, pos.y, timerOpacity);
+                blit(touchCanvas_, auxCanvas3_, pos.x, pos.y, timerOpacity);
             }
             display::setOverlay(touchCanvas_.data(), 0, 0, touchCanvas_.width(), touchCanvas_.height(), 255);
 #endif
         } else if (resBanner.active) {
-            auto prog = ui::renderProgressPanel(fonts_, resBanner.title, resBanner.subtitle,
-                                                resBanner.progress, resBanner.completed);
-            ui::Rect progPos{(static_cast<int>(display::kWidth) - prog.width()) / 2, 28, prog.width(), prog.height()};
+            ui::renderProgressPanel(auxCanvas1_, fonts_, resBanner.title, resBanner.subtitle,
+                                    resBanner.progress, resBanner.completed);
+            ui::Rect progPos{(static_cast<int>(display::kWidth) - auxCanvas1_.width()) / 2, 28,
+                             auxCanvas1_.width(), auxCanvas1_.height()};
             if (stats || warning || showSessionTimer) {
-                struct Layer { ui::Canvas canvas; ui::Rect rect; int alpha; };
+                struct Layer { const ui::Canvas* canvas; ui::Rect rect; int alpha; };
                 std::vector<Layer> layers;
-                layers.push_back({std::move(prog), progPos, 242});
+                layers.reserve(3);
+                layers.push_back({&auxCanvas1_, progPos, 242});
                 if (stats || warning) {
-                    auto other = otherOverlay();
-                    auto panel = otherPosition(other);
+                    renderOther(auxCanvas2_);
+                    auto panel = otherPosition(auxCanvas2_);
                     if (overlaps(panel, progPos)) {
                         panel.y = progPos.y + progPos.h + 8;
                     }
-                    layers.push_back({std::move(other), panel, 200});
+                    layers.push_back({&auxCanvas2_, panel, 200});
                 }
                 if (showSessionTimer) {
-                    auto timer = menu_.renderTimer(style, timerSeconds, info.sessionLeft < 0);
-                    auto pos = timerPosition(timer);
+                    menu_.renderTimer(auxCanvas3_, style, timerSeconds, info.sessionLeft < 0);
+                    auto pos = timerPosition(auxCanvas3_);
                     for (const auto& l : layers) {
                         if (overlaps(pos, l.rect)) {
                             pos.y = l.rect.y + l.rect.h + 8;
                         }
                     }
-                    layers.push_back({std::move(timer), pos, timerOpacity});
+                    layers.push_back({&auxCanvas3_, pos, timerOpacity});
                 }
                 int minX = layers[0].rect.x, minY = layers[0].rect.y;
                 int maxX = layers[0].rect.x + layers[0].rect.w, maxY = layers[0].rect.y + layers[0].rect.h;
@@ -1982,24 +1995,24 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                     maxX = std::max(maxX, layers[i].rect.x + layers[i].rect.w);
                     maxY = std::max(maxY, layers[i].rect.y + layers[i].rect.h);
                 }
-                ui::Canvas combined(maxX - minX, maxY - minY);
-                combined.clearTransparent();
+                overlayCanvas_.reset(maxX - minX, maxY - minY);
                 for (const auto& l : layers) {
-                    blit(combined, l.canvas, l.rect.x - minX, l.rect.y - minY, l.alpha);
+                    blit(overlayCanvas_, *l.canvas, l.rect.x - minX, l.rect.y - minY, l.alpha);
                 }
-                display::setOverlay(combined.data(), minX, minY, combined.width(), combined.height(), 255);
+                display::setOverlay(overlayCanvas_.data(), minX, minY, overlayCanvas_.width(), overlayCanvas_.height(), 255);
             } else {
-                display::setOverlay(prog.data(), progPos.x, progPos.y, progPos.w, progPos.h, 242);
+                display::setOverlay(auxCanvas1_.data(), progPos.x, progPos.y, progPos.w, progPos.h, 242);
             }
         } else if (auto shown = toasts ? platform::toasts().visible(nowMs) : std::vector<std::string>(); !shown.empty()) {
-            ui::Canvas c = ui::renderToastPanel(fonts_, shown);
-            display::setOverlay(c.data(), (static_cast<int>(display::kWidth) - c.width()) / 2, 28, c.width(), c.height(), 235);
+            ui::renderToastPanel(overlayCanvas_, fonts_, shown);
+            display::setOverlay(overlayCanvas_.data(), (static_cast<int>(display::kWidth) - overlayCanvas_.width()) / 2,
+                                28, overlayCanvas_.width(), overlayCanvas_.height(), 235);
         } else if (showSessionTimer) {
-            auto timer = menu_.renderTimer(style, timerSeconds, info.sessionLeft < 0);
-            auto pos = timerPosition(timer);
+            menu_.renderTimer(auxCanvas1_, style, timerSeconds, info.sessionLeft < 0);
+            auto pos = timerPosition(auxCanvas1_);
             if (stats || warning) {
-                auto other = otherOverlay();
-                const auto panel = otherPosition(other);
+                renderOther(auxCanvas2_);
+                const auto panel = otherPosition(auxCanvas2_);
                 // Keep a compact upload while telemetry is visible, even if the timer is set to the opposite corner.
                 const int width = std::max(pos.x + pos.w, panel.x + panel.w) - std::min(pos.x, panel.x);
                 const int height = std::max(pos.y + pos.h, panel.y + panel.h) - std::min(pos.y, panel.y);
@@ -2008,18 +2021,18 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                     pos.y = panel.y + panel.h + 6;
                 }
                 const int x = std::min(pos.x, panel.x), y = std::min(pos.y, panel.y);
-                ui::Canvas combined(std::max(pos.x + pos.w, panel.x + panel.w) - x,
-                                    std::max(pos.y + pos.h, panel.y + panel.h) - y);
-                blit(combined, other, panel.x - x, panel.y - y, 200);
-                blit(combined, timer, pos.x - x, pos.y - y, timerOpacity);
-                display::setOverlay(combined.data(), x, y, combined.width(), combined.height(), 255);
+                overlayCanvas_.reset(std::max(pos.x + pos.w, panel.x + panel.w) - x,
+                                     std::max(pos.y + pos.h, panel.y + panel.h) - y);
+                blit(overlayCanvas_, auxCanvas2_, panel.x - x, panel.y - y, 200);
+                blit(overlayCanvas_, auxCanvas1_, pos.x - x, pos.y - y, timerOpacity);
+                display::setOverlay(overlayCanvas_.data(), x, y, overlayCanvas_.width(), overlayCanvas_.height(), 255);
             } else {
-                display::setOverlay(timer.data(), pos.x, pos.y, pos.w, pos.h, timerOpacity);
+                display::setOverlay(auxCanvas1_.data(), pos.x, pos.y, pos.w, pos.h, timerOpacity);
             }
         } else if (stats || warning) {
-            auto panel = otherOverlay();
-            const auto pos = otherPosition(panel);
-            display::setOverlay(panel.data(), pos.x, pos.y, pos.w, pos.h, 200);
+            renderOther(overlayCanvas_);
+            const auto pos = otherPosition(overlayCanvas_);
+            display::setOverlay(overlayCanvas_.data(), pos.x, pos.y, pos.w, pos.h, 200);
         } else if (platform::hasTouchscreen()) {
             static ui::Canvas pullTab(72, 84);
             pullTab.clearTransparent();
@@ -2138,6 +2151,10 @@ void StreamScreen::idle() {
         menu_.close();
     }
     if (wasStreaming_) {
+        overlayCanvas_.release();
+        auxCanvas1_.release();
+        auxCanvas2_.release();
+        auxCanvas3_.release();
         wasStreaming_ = false;
         for (bool& a : padAttached_) a = false;
         for (bool& a : padUsbOnly_) a = false;

@@ -47,7 +47,7 @@ void drawToasts(Canvas& c, const Fonts& fonts, const std::vector<std::string>& t
     }
 }
 
-Canvas renderToastPanel(const Fonts& fonts, const std::vector<std::string>& texts) {
+void renderToastPanel(Canvas& c, const Fonts& fonts, const std::vector<std::string>& texts) {
     // One opaque panel (an overlay is a single rectangle): the notices one
     // under the other, a thin line between them.
     std::vector<std::vector<std::string>> all;
@@ -59,8 +59,7 @@ Canvas renderToastPanel(const Fonts& fonts, const std::vector<std::string>& text
         h += static_cast<int>(ls.size()) * kLineH + (all.empty() ? 0 : kGap);
         all.push_back(std::move(ls));
     }
-    Canvas c(std::max(1, w + 2 * kPadX), std::max(1, h));
-    c.clear(rgba(30, 30, 30));
+    c.reset(std::max(1, w + 2 * kPadX), std::max(1, h), rgba(30, 30, 30));
     c.fillRect({0, 0, 5, c.height()}, kAccent);
     int y = kPadY;
     for (size_t i = 0; i < all.size(); ++i) {
@@ -73,11 +72,16 @@ Canvas renderToastPanel(const Fonts& fonts, const std::vector<std::string>& text
             y += kLineH;
         }
     }
+}
+
+Canvas renderToastPanel(const Fonts& fonts, const std::vector<std::string>& texts) {
+    Canvas c(0, 0);
+    renderToastPanel(c, fonts, texts);
     return c;
 }
 
-Canvas renderProgressPanel(const Fonts& fonts, const std::string& title,
-                           const std::string& subtitle, float progress, bool completed) {
+void renderProgressPanel(Canvas& c, const Fonts& fonts, const std::string& title,
+                         const std::string& subtitle, float progress, bool completed) {
     const float clamped = std::clamp(progress, 0.0f, 1.0f);
     const int pct = completed ? 100 : static_cast<int>(clamped * 100.0f + 0.5f);
     const std::string pctText = std::to_string(pct) + "%";
@@ -94,8 +98,7 @@ Canvas renderProgressPanel(const Fonts& fonts, const std::string& title,
     const int w = std::clamp(maxTextW + 2 * padX + 10, fonts.scaleMetric(480), fonts.scaleMetric(680));
     const int h = fonts.scaleMetric(92);
 
-    Canvas c(w, h);
-    c.clear(rgba(26, 28, 32, 242));
+    c.reset(w, h, rgba(26, 28, 32, 242));
     c.strokeRect({0, 0, w, h}, rgba(255, 255, 255, 42), 1, 0);
 
     const Color accent = completed ? rgba(34, 197, 94) : kAccent;
@@ -127,6 +130,12 @@ Canvas renderProgressPanel(const Fonts& fonts, const std::string& title,
         const int subY = barY + barH + fonts.scaleMetric(8);
         fonts.regular.drawTruncated(c, subtitle, contentX, subY, subPx, contentW, rgba(185, 192, 200));
     }
+}
+
+Canvas renderProgressPanel(const Fonts& fonts, const std::string& title,
+                           const std::string& subtitle, float progress, bool completed) {
+    Canvas c(0, 0);
+    renderProgressPanel(c, fonts, title, subtitle, progress, completed);
     return c;
 }
 

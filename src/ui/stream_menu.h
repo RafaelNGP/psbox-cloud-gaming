@@ -308,12 +308,16 @@ public:
     app::SessionChoices sessionGeneral = app::defaultSession, sessionOverrides = app::inheritedSession;
     bool skipOnce = false;
     Canvas renderTimer(const app::SessionChoices& style, int64_t seconds, bool elapsed = false) const;
+    void renderTimer(Canvas& out, const app::SessionChoices& style, int64_t seconds, bool elapsed = false) const;
     Canvas renderMenu(const StreamInfo& info) const;
+    void renderMenu(Canvas& out, const StreamInfo& info) const;
     Canvas renderStats(const StreamInfo& info) const;
+    void renderStats(Canvas& out, const StreamInfo& info) const;
     void recordFrametime(float ms) const;
     // "Unstable connection", on its own (when the statistics line is off); `wifi`: "Wi-Fi
     // holding packets" instead.
     Canvas renderWarning(bool wifi = false) const;
+    void renderWarning(Canvas& out, bool wifi = false) const;
 
     enum Item {
         // Tab General
@@ -399,6 +403,7 @@ private:
     int sessionTop() const { return onAppearance() ? 104 : 190; }
     int sessionRow_ = 0;
     Canvas renderSessionPanel(const StreamInfo& info) const;
+    void renderSessionPanel(Canvas& out, const StreamInfo& info) const;
     bool open_ = false, stats_ = false;
     uint32_t statsMask_ = StatsDefaultMask;
     bool statsCustomizing_ = false;
@@ -499,6 +504,7 @@ private:
     StickTesterDialog stickDialog_;
     TriggerTesterDialog triggerDialog_;
     mutable TelemetryOverlay telemetry_;
+    mutable Canvas previewCanvas_{0, 0};
 };
 
 }  // namespace xc::ui

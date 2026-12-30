@@ -226,11 +226,9 @@ struct DecoderAllocations {
     // Strict depth-2 slot lease ledger: tracks Offered/InDecoder vs Presented slots
     // with explicit refcount release from asyncPresentLoop (no blind overwrites).
     Ps4VdecSlotLedger ledger;
-    // After a decode error: drop access units until the next IDR (XCloud4's recovery).
-    bool awaitingIdr = false;
-    // Fatal/non-zero decode errors schedule a clean DeleteDecoder + CreateDecoder
-    // on the next IDR instead of calling sceVideodec2Reset().
-    bool needRecreateOnIdr = false;
+    // Wait for an IDR before the first decode (e.g. live SW -> HW switch mid-GOP)
+    // and after decode errors; hard errors schedule DeleteDecoder + CreateDecoder on IDR.
+    Ps4IdrGate idrGate;
     // The decoder as created, to re-create it once the stream's SPS is known.
     Vdec2DecoderConfig cfg{};
     Vdec2DecoderMemory mem{};
@@ -632,7 +630,7 @@ static bool recreateDecoderSafe(void*& decoder, DecoderAllocations& a,
 // pipeline depth 1 up to 720p (one frame less of delay), 2 above (1080p60 needs it), and
 // enough reference frames for the SPS. Only when the new configuration fits the memory
 // already given to the decoder; if the new decoder fails, the old configuration returns.
-static void reconfigureForSps(void*& decoder, DecoderAllocations& a, size_t frameBufferSize,
+static bool reconfigureForSps(void*& decoder, DecoderAllocations& a, size_t frameBufferSize,
                               const X4StreamSps& sps, std::unique_lock<std::mutex>& lock) {
     const unsigned w = sps.visible_width, h = sps.visible_height;
     const unsigned matrix = x4_stream_color_resolve(sps.matrix_coefficients, w, h, 0);
@@ -650,7 +648,7 @@ static void reconfigureForSps(void*& decoder, DecoderAllocations& a, size_t fram
     if (depth == a.cfg.decodePipelineDepth && dpb <= a.cfg.maxDpbFrameCount &&
         wantProfile <= a.cfg.profile && wantLevel <= a.cfg.maxLevel &&
         wantW <= a.cfg.maxFrameWidth && wantH <= a.cfg.maxFrameHeight) {
-        return;
+        return false;
     }
 
     Vdec2DecoderConfig cfg = a.cfg;
@@ -669,12 +667,14 @@ static void reconfigureForSps(void*& decoder, DecoderAllocations& a, size_t fram
                 a.cfg.decodePipelineDepth, a.cfg.maxDpbFrameCount, a.cfg.maxLevel,
                 depth, cfg.maxDpbFrameCount, cfg.maxLevel,
                 rc != 0 ? "was refused" : "needs more memory than the decoder has");
-        return;
+        return false;
     }
     if (recreateDecoderSafe(decoder, a, cfg, lock)) {
         XC_LOGI("hwdec: decoder re-created for the stream: depth %u, %d references, level %u",
                 a.cfg.decodePipelineDepth, a.cfg.maxDpbFrameCount, a.cfg.maxLevel);
+        return true;
     }
+    return false;
 }
 
 bool HwDecoder::decode(const uint8_t* data, size_t len, uint64_t pts, Picture& out) {
@@ -701,11 +701,12 @@ bool HwDecoder::decode(const uint8_t* data, size_t len, uint64_t pts, Picture& o
             if (spsRc == 0 && (!a.haveSps || !x4_stream_sps_compatible(&sps, &a.sps))) {
                 a.sps = sps;
                 a.haveSps = true;
-                reconfigureForSps(decoder_, a, frameBufferSize_, sps, lock);
+                if (reconfigureForSps(decoder_, a, frameBufferSize_, sps, lock)) {
+                    a.idrGate.onRecreated();
+                }
                 if (!decoder_) {
                     XC_LOGE("hwdec: no decoder after re-creating it");
-                    a.needRecreateOnIdr = true;
-                    a.awaitingIdr = true;
+                    a.idrGate.onHardError();
                     out.error = true;
                     return false;
                 }
@@ -714,20 +715,19 @@ bool HwDecoder::decode(const uint8_t* data, size_t len, uint64_t pts, Picture& o
                 if (spsLogged++ < 3) XC_LOGW("hwdec: SPS not parsed (%s)", x4_stream_sps_error_name(spsRc));
             }
         }
-        if (a.awaitingIdr) {
-            if (!hasIdrSlice(data, len)) {
-                out.error = true;  // keeps the keyframe request going
+        const Ps4IdrGate::Action gateAct = a.idrGate.evaluate(hasIdrSlice(data, len));
+        if (gateAct == Ps4IdrGate::Action::SkipNonIdr) {
+            out.pending = true;
+            out.requestKeyframe = true;
+            out.error = false;
+            return false;
+        }
+        if (gateAct == Ps4IdrGate::Action::RecreateThenDecode) {
+            if (!recreateDecoderSafe(decoder_, a, a.cfg, lock) || !decoder_) {
+                out.error = true;
                 return false;
             }
-            if (a.needRecreateOnIdr) {
-                if (!recreateDecoderSafe(decoder_, a, a.cfg, lock) || !decoder_) {
-                    out.error = true;
-                    return false;
-                }
-                a.needRecreateOnIdr = false;
-            }
-            a.awaitingIdr = false;
-            XC_LOGI("hwdec: IDR received, decoding again");
+            a.idrGate.onRecreated();
         }
         if (!decoder_) {
             out.error = true;
@@ -746,9 +746,16 @@ bool HwDecoder::decode(const uint8_t* data, size_t len, uint64_t pts, Picture& o
                             kOutputRingSlots, a.ledger.inDecoderCount(), a.ledger.presentedCount());
                 }
                 out.pending = true;
+                if (a.idrGate.awaitingIdr) out.requestKeyframe = true;
                 out.error = false;
                 return false;
             }
+        }
+        if (a.idrGate.awaitingIdr) {
+            const bool firstIdr = !a.idrGate.hasStarted;
+            a.idrGate.markIdrAccepted();
+            XC_LOGI("hwdec: %s", firstIdr ? "initial IDR received, starting hardware decode"
+                                          : "IDR received, decoding again");
         }
         size_t inSlot = a.inputSlot;
         a.inputSlot = (inSlot + 1) % kInputRingSlots;
@@ -819,7 +826,7 @@ bool HwDecoder::decode(const uint8_t* data, size_t len, uint64_t pts, Picture& o
             XC_LOGW("hwdec: error frame returned (accepted=%d); dropping and waiting for IDR",
                     static_cast<int>(frame.isAccepted));
         }
-        a.awaitingIdr = true;
+        a.idrGate.onErrorFrame();
         out.error = true;
         return false;
     }
@@ -832,8 +839,7 @@ bool HwDecoder::decode(const uint8_t* data, size_t len, uint64_t pts, Picture& o
             XC_LOGW("hwdec: decode 0x%08x%s; scheduling clean recreate on next IDR",
                     static_cast<unsigned>(decodeRc), output.isErrorFrame ? " (error frame)" : "");
         }
-        a.needRecreateOnIdr = true;
-        a.awaitingIdr = true;
+        a.idrGate.onHardError();
         out.error = true;
         return false;
     }
@@ -862,8 +868,7 @@ bool HwDecoder::decode(const uint8_t* data, size_t len, uint64_t pts, Picture& o
                     output.frameBuffer, static_cast<unsigned long long>(output.frameBufferSize),
                     output.frameFormat, output.frameWidth, output.frameHeight, surface.pitchBytes);
         }
-        a.needRecreateOnIdr = true;
-        a.awaitingIdr = true;
+        a.idrGate.onHardError();
         out.error = true;
         return false;
     }

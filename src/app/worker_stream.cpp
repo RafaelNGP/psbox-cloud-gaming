@@ -462,27 +462,32 @@ std::string playStreamCore(stream::IStreamSignaling& signaling, xcloud::GssvClie
         }
         beat("the cloud time");
         cloudTimeStep(started + elapsed);
-        // Asked for from outside, in any mode (files in the data folder, checked every 500 ms):
+        // Asked for from outside when autoplay/diagnostics are enabled (checked every 500 ms):
         // snap.req, the picture now (now.ppm); rec.req, the game's picture to rec.h264 for its
         // seconds (300 if it says none), ended by rec.stop or the time (StreamPlayer::startRecording).
         if (const uint64_t at = platform::nowMs() - started; at >= nextRequestCheck) {
             nextRequestCheck = at + 500;
-            std::string text;
-            const std::string snap = platform::dataDir() + "/snap.req";
-            if (platform::readFile(snap, text)) {
-                std::remove(snap.c_str());
-                player.requestSnapshot(platform::dataDir() + "/now.ppm");
-            }
-            const std::string rec = platform::dataDir() + "/rec.req";
-            if (platform::readFile(rec, text)) {
-                std::remove(rec.c_str());
-                const int secs = std::atoi(text.c_str());
-                player.startRecording(secs > 0 ? secs : 300);
-            }
-            const std::string recStop = platform::dataDir() + "/rec.stop";
-            if (platform::readFile(recStop, text) || player.recordingExpired()) {
-                std::remove(recStop.c_str());
+            if (player.recordingExpired()) {
                 player.stopRecording();
+            }
+            if (diagFilePollingEnabled()) {
+                std::string text;
+                const std::string snap = platform::dataDir() + "/snap.req";
+                if (platform::readFile(snap, text)) {
+                    std::remove(snap.c_str());
+                    player.requestSnapshot(platform::dataDir() + "/now.ppm");
+                }
+                const std::string rec = platform::dataDir() + "/rec.req";
+                if (platform::readFile(rec, text)) {
+                    std::remove(rec.c_str());
+                    const int secs = std::atoi(text.c_str());
+                    player.startRecording(secs > 0 ? secs : 300);
+                }
+                const std::string recStop = platform::dataDir() + "/rec.stop";
+                if (platform::readFile(recStop, text)) {
+                    std::remove(recStop.c_str());
+                    player.stopRecording();
+                }
             }
         }
         if (!g_autoplay.title.empty()) {

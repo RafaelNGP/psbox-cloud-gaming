@@ -275,6 +275,8 @@ struct StreamPlayer::Impl {
     int upshiftFallbackReconnects = 0;
     bool resWasTwoStage = false;
     bool plainTierPinned = false;
+    bool reconnectInFlight = false;
+    std::string reconnectInFlightAlias;
     std::atomic<uint64_t> vibrations{0}, lateFrames{0};
     std::atomic<uint64_t> triggerVibrations{0};
     std::atomic<uint64_t> displayUs{0}, displayCount{0}, displayMaxUs{0};
@@ -479,6 +481,8 @@ struct StreamPlayer::Impl {
             res1080ArrivedMs = 0;
             upshiftFallbackReconnects = 0;
             resTargetAlias.clear();
+            reconnectInFlight = false;
+            reconnectInFlightAlias.clear();
         }
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -980,6 +984,7 @@ struct StreamPlayer::Impl {
             if (lagAwaitingIdr) {
                 // Frames before the next IDR reference pictures that were dropped.
                 if (!hasIdrSlice(au)) {
+                    keyframeWanted = true;
                     requestKeyframeIfWanted();
                     continue;
                 }
@@ -1075,9 +1080,14 @@ struct StreamPlayer::Impl {
                 if (next->init(decodeThreads, want == 1, wantCodec)) {
                     if (useAsyncPresent) quiescePresent();
                     decoder = std::move(next);
+                    isHwDecode = decoder->isHardware();
                     keyframeWanted = true;
                     requestKeyframeIfWanted();
                     XC_LOGI("stream: decoder switched to %s", decoder->isHardware() ? "hardware" : "software");
+                    if (wantCodec == media::VideoCodec::H264 && !hasIdrSlice(au)) {
+                        lagAwaitingIdr = true;
+                        continue;
+                    }
                 }
             }
             uint64_t t0 = platform::nowUs();
@@ -1522,6 +1532,8 @@ struct StreamPlayer::Impl {
             std::lock_guard<std::mutex> lock(resMutex);
             opts = options;
             optsPending = pendingResolutionTier;
+            reconnectInFlight = true;
+            reconnectInFlightAlias = opts.resolutionAlias;
         }
         opts.connectTimeoutMs = 8000;
         auto next = std::make_shared<stream::StreamSession>(signaling, sessionCallbacks(nextEpoch), opts);
@@ -1530,7 +1542,14 @@ struct StreamPlayer::Impl {
         if (checkpoint) checkpoint("player.reconnect: start new session");
         if (!next->start(err)) {
             XC_LOGW("reconnect %d failed: %s", reconnectAttempts, err.c_str());
-            reconnecting = true;
+            {
+                std::lock_guard<std::mutex> lock(resMutex);
+                // Re-arm reconnecting BEFORE clearing reconnectInFlight so
+                // concurrent requestResolution() never observes both false.
+                reconnecting.store(true, std::memory_order_release);
+                reconnectInFlight = false;
+                reconnectInFlightAlias.clear();
+            }
             return;
         }
         {
@@ -1547,10 +1566,7 @@ struct StreamPlayer::Impl {
         keyframeWanted = true;
         const uint64_t now = platform::nowMs();
         const uint64_t decodedNow = decodedFrames.load(std::memory_order_relaxed);
-        const bool pendingAnotherReconnect = reconnecting.load(std::memory_order_acquire);
-        const bool wasSilent = pendingAnotherReconnect
-                                   ? silentReconnect.load(std::memory_order_acquire)
-                                   : silentReconnect.exchange(false, std::memory_order_acq_rel);
+        bool wasSilent = false;
         std::string liveAlias;
         std::string livePending;
         uint32_t liveMaxBitrate = 0;
@@ -1558,11 +1574,18 @@ struct StreamPlayer::Impl {
         bool needSendMaxBitrate = false;
         {
             std::lock_guard<std::mutex> lock(resMutex);
+            const bool pendingAnotherReconnect = reconnecting.load(std::memory_order_acquire);
+            wasSilent = pendingAnotherReconnect
+                            ? silentReconnect.load(std::memory_order_acquire)
+                            : silentReconnect.exchange(false, std::memory_order_acq_rel);
+            reconnectInFlight = false;
+            reconnectInFlightAlias.clear();
             liveAlias = options.resolutionAlias;
             livePending = pendingResolutionTier;
             liveMaxBitrate = options.maxBitrate;
+            const std::string& connectedAlias = pendingAnotherReconnect ? opts.resolutionAlias : liveAlias;
             plainTierPinned = (!signaling.isHome() &&
-                               (liveAlias == "720" || liveAlias == "1080"));
+                               (connectedAlias == "720" || connectedAlias == "1080"));
             resDecodedBaseline = decodedNow;
             if (resPhase == ResSwitchPhase::Upshift1080 || resPhase == ResSwitchPhase::HqReconnect) {
                 resPhaseStartMs = now;
@@ -2106,9 +2129,9 @@ std::string StreamPlayer::stageResolutionUpshift(int currentHeight, const std::s
 StreamPlayer::ResolutionSwitchStatus StreamPlayer::resolutionSwitchStatus() const {
     ResolutionSwitchStatus st;
     const uint64_t now = platform::nowMs();
-    const bool isReconnectingNow = impl_->reconnecting.load(std::memory_order_relaxed);
     const uint32_t curReconnects = impl_->reconnects.load(std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(impl_->resMutex);
+    const bool isReconnectingNow = impl_->reconnecting.load(std::memory_order_acquire) || impl_->reconnectInFlight;
     switch (impl_->resPhase) {
     case Impl::ResSwitchPhase::None:
         return st;
@@ -2171,11 +2194,37 @@ void StreamPlayer::requestResolution(const std::string& alias) {
     const bool isHome = impl_->signaling.isHome();
     const auto tcfg = impl_->signaling.transportConfig();
     const bool canReconnect = tcfg.supportsReconnect;
+    const auto isHqAlias = [](const std::string& a) { return a == "1080HQ" || a == "1440"; };
     std::string deferred;
     std::string immediate;
     bool triggerSilentReconnect = false;
     {
         std::lock_guard<std::mutex> lock(impl_->resMutex);
+        // If an HQ WebRTC reconnect is already queued or in flight (e.g. repeated
+        // 1080HQ request while next->start() is still completing, or switching
+        // 1080HQ <-> 1440 mid-reconnect), coalesce onto that reconnect instead of
+        // setting reconnecting=true again and causing a back-to-back double reconnect.
+        const bool reconnectActive = impl_->reconnecting.load(std::memory_order_acquire) || impl_->reconnectInFlight;
+        const std::string& activeAlias =
+            impl_->reconnectInFlight ? impl_->reconnectInFlightAlias : impl_->options.resolutionAlias;
+        if (reconnectActive && !isHome && isHqAlias(alias) && isHqAlias(activeAlias) &&
+            impl_->pendingResolutionTier.empty()) {
+            impl_->desiredResolutionAlias = alias;
+            impl_->options.resolutionAlias = alias;
+            impl_->resTargetAlias = alias;
+            if (impl_->resPhase != Impl::ResSwitchPhase::HqReconnect) {
+                impl_->resPhase = Impl::ResSwitchPhase::HqReconnect;
+                impl_->resPhaseStartMs = now;
+                impl_->res1080ArrivedMs = 0;
+                impl_->resDecodedBaseline = curDecoded;
+                impl_->resWasTwoStage = false;
+                impl_->resReconnectsAtStart = impl_->reconnects.load(std::memory_order_relaxed);
+            }
+            if (impl_->maxBitrateMbps == 0 && impl_->sdpVideoBitrateKbps == 0) {
+                impl_->options.maxBitrate = defaultBitrateForAlias(alias, tcfg);
+            }
+            return;
+        }
         impl_->desiredResolutionAlias = alias;
         immediate = stageResolutionUpshift(curH, alias, isHome, impl_->pendingResolutionTier);
         deferred = impl_->pendingResolutionTier;
@@ -2201,6 +2250,8 @@ void StreamPlayer::requestResolution(const std::string& alias) {
             impl_->resPhaseStartMs = now;
             impl_->resWasTwoStage = false;
             impl_->resReconnectsAtStart = impl_->reconnects.load(std::memory_order_relaxed);
+            impl_->silentReconnect.store(true, std::memory_order_release);
+            impl_->reconnecting.store(true, std::memory_order_release);
             triggerSilentReconnect = true;
         } else if (alias == "720") {
             // Case C: downshift to 720p.
@@ -2244,8 +2295,6 @@ void StreamPlayer::requestResolution(const std::string& alias) {
     if (triggerSilentReconnect) {
         XC_LOGI("resolution promotion to %s from plain tier (%dp): triggering silent WebRTC reconnect",
                 alias.c_str(), curH);
-        impl_->silentReconnect.store(true, std::memory_order_release);
-        impl_->reconnecting.store(true, std::memory_order_release);
         return;
     }
     if (!deferred.empty()) {

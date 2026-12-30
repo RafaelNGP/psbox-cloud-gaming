@@ -351,9 +351,8 @@ void StreamKeyboard::releaseHeld(std::vector<input::KeyEvent>& outKeys) {
     queue_.clear();
 }
 
-Canvas StreamKeyboard::render() const {
-    Canvas c(kW, kH);
-    c.clearTransparent();
+void StreamKeyboard::render(Canvas& c) const {
+    c.reset(kW, kH);
     c.fillRect({0, 0, kW, kH}, rgba(18, 20, 26, 238), 16);
     c.strokeRect({0, 0, kW, kH}, rgba(255, 255, 255, 42), 2, 16);
 
@@ -402,6 +401,11 @@ Canvas StreamKeyboard::render() const {
             fonts_.semibold.draw(c, lbl, tx, ty, px, fg);
         }
     }
+}
+
+Canvas StreamKeyboard::render() const {
+    Canvas c(0, 0);
+    render(c);
     return c;
 }
 
