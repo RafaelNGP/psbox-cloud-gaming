@@ -1465,6 +1465,20 @@ static void testWebServerSecurityAndHardening() {
             "192.168.1.21"};
         CHECK(srv.handleRequest(sameOriginOk).status == 200);
 
+        // SettingsManager WebUI whitelist must accept "1080p-hq".
+        {
+            app::Settings prev = app::SettingsManager::instance().get();
+            std::string prevPath = app::SettingsManager::instance().path();
+            app::Settings base;
+            base.resolution = "1080p";
+            app::SettingsManager::instance().adoptUser("/tmp/psbox_test_sm_hq.json", base);
+            auto patch = json::parse(R"({"resolution":"1080p-hq"})");
+            CHECK(patch && app::SettingsManager::instance().updateFromJson(*patch, true));
+            CHECK(app::SettingsManager::instance().get().resolution == "1080p-hq");
+            app::SettingsManager::instance().adoptUser(prevPath, prev);
+            std::remove("/tmp/psbox_test_sm_hq.json");
+        }
+
         // 4. Oversized body rejected with 413 Payload Too Large
         std::string hugeBody(app::WebServer::kMaxBodyBytes + 128, 'A');
         app::WebServer::HttpRequest hugeReq{"POST", "/api/settings", hugeBody,

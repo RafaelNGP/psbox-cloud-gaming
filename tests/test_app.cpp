@@ -321,6 +321,14 @@ static void testSettingsChoiceRoundTrip() {
     CHECK(ui::formatPlaytime(3600) == "1 h");
     CHECK(ui::formatPlaytime(3660) == "1 h 1 min");
     CHECK(ui::formatPlaytime(8100) == "2 h 15 min");
+    // Default resolution for fresh installs is "best" (Best / Auto, index 2).
+    {
+        xc::app::Settings fresh;
+        CHECK(fresh.resolution == "best");
+        CHECK(fresh.defaultProfile().resolution == 2);
+        CHECK(ui::SettingsChoice{}.resolution == 2);
+        CHECK(ui::choiceFromSettings(fresh).resolution == 2);
+    }
     // Every active resolution round-trips cleanly; legacy "1080p-8m" migrates silently to "1080p".
     for (const char* res : {"1080p", "1080p-hq", "720p", "best"}) {
         xc::app::Settings r;

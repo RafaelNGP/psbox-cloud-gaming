@@ -706,6 +706,18 @@ bool GssvClient::keepalive(std::string& err) {
     return true;
 }
 
+void GssvClient::setReconnectResolutionAlias(const std::string& alias) {
+    if (alias == "1440") {
+        resolution_ = Resolution::P1440;
+    } else if (alias == "1080HQ") {
+        resolution_ = Resolution::P1080HQ;
+    } else if (alias == "1080") {
+        resolution_ = Resolution::P1080;
+    } else if (alias == "720" || alias == "720HQ") {
+        resolution_ = Resolution::P720;
+    }
+}
+
 stream::StreamTransportConfig GssvClient::transportConfig() const {
     stream::StreamTransportConfig cfg;
     switch (resolution_) {

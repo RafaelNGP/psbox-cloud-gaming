@@ -3417,6 +3417,23 @@ static void testGfnM1LibraryAndStoreReconciliation() {
     }
 }
 
+static void testReconnectResolutionAliasSync() {
+    xcloud::GssvClient gssv;
+    gssv.setResolution(xcloud::Resolution::P1080);
+    gssv.setReconnectResolutionAlias("1080HQ");
+    CHECK(gssv.resolution() == xcloud::Resolution::P1080HQ);
+    gssv.setReconnectResolutionAlias("1440");
+    CHECK(gssv.resolution() == xcloud::Resolution::P1440);
+    gssv.setReconnectResolutionAlias("720");
+    CHECK(gssv.resolution() == xcloud::Resolution::P720);
+    gssv.setReconnectResolutionAlias("720HQ");
+    CHECK(gssv.resolution() == xcloud::Resolution::P720);
+    gssv.setReconnectResolutionAlias("1080");
+    CHECK(gssv.resolution() == xcloud::Resolution::P1080);
+    gssv.setReconnectResolutionAlias("unknown");
+    CHECK(gssv.resolution() == xcloud::Resolution::P1080);
+}
+
 void runXcloudTests() {
     testRegions();
     testPrices();
@@ -3443,4 +3460,5 @@ void runXcloudTests() {
     testCatalogComposer();
     testGfnInLibraryGenresCrossOwnedAndPrices();
     testGfnM1LibraryAndStoreReconciliation();
+    testReconnectResolutionAliasSync();
 }

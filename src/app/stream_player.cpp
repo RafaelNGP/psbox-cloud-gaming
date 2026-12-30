@@ -1542,6 +1542,7 @@ struct StreamPlayer::Impl {
             reconnectInFlightAlias = opts.resolutionAlias;
         }
         opts.connectTimeoutMs = 8000;
+        signaling.setReconnectResolutionAlias(opts.resolutionAlias);
         auto next = std::make_shared<stream::StreamSession>(signaling, sessionCallbacks(nextEpoch), opts);
         // Cleared first: the new session's own failure must count again.
         reconnecting = false;

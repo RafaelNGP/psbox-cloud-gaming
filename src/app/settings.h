@@ -38,7 +38,7 @@ struct GameProfile {
     int sharpness = 2;           // 0 off, 1..3 low, medium (FSR RCAS), high
     int deband = 3;              // 0 off, 1 low, 2 high, 3 auto
     int upscaler = 2;            // 0 FSR 1, 1 Anime4K, 2 FSR + clean, 3 Anime4K + clean
-    int resolution = 0;          // 0 1080p, 1 720p, 2 1440p/best, 3 1080p-8m, 4 1080p-hq
+    int resolution = 2;          // 0 1080p, 1 720p, 2 1440p/best, 3 1080p-8m, 4 1080p-hq
     int videoDecoder = 0;        // 0 Hardware, 1 Software
     int fpsLimit = 0;            // 0 Unlimited, 30, 60, 120
     // Controller: dead zone (percent), triggers, confirm button
@@ -101,7 +101,7 @@ struct Settings {
     int uiScale = 0;                 // 0: Normal (1.0), 1: Large (1.15), 2: Extra Large (1.30)
     int safeArea = 0;                // TV overscan safe area: 0 = 0%, 1 = 2.5%, 2 = 5%
     int streamAspect = 0;            // 0: 16:9, 1: Stretch (fill), 2: Zoom (crop sides)
-    std::string resolution = "1080p";  // "1080p", "1080p-8m", "1080p-hq", "720p", "1440p" or "best"
+    std::string resolution = "best";  // "best", "1080p", "1080p-8m", "1080p-hq", "720p" or "1440p"
     std::string region;                // gssv region name; empty = automatic
     // "Sign in as another country" (xcloud::loginCountryAddress): "" off.
     std::string loginCountry;

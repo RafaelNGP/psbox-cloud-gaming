@@ -119,6 +119,7 @@ public:
     const GssvLogin& session() const { return login_; }
     void setRegion(const Region& r) { region_ = r; }
     void setResolution(Resolution r) { resolution_ = r; }
+    void setReconnectResolutionAlias(const std::string& alias) override;
     void setPreviewFeatures(bool preview) { previewFeatures_ = preview; }
     bool previewFeatures() const { return previewFeatures_; }
     Resolution resolution() const { return resolution_; }

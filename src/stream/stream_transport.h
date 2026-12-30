@@ -63,6 +63,7 @@ public:
     virtual bool keepalive(std::string& err) = 0;
     virtual int partialReliableThresholdMs() const { return 300; }
     virtual bool sendKeyframeRequest() { return false; }
+    virtual void setReconnectResolutionAlias(const std::string&) {}
     virtual void stopSession() = 0;
 };
 

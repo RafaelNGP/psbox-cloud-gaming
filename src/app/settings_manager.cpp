@@ -507,7 +507,8 @@ bool SettingsManager::updateFromJson(const json::Value& root, bool fromWebUi) {
         }
         if (root.has("resolution")) {
             std::string res = root["resolution"].str(settings_.resolution);
-            if (res != settings_.resolution && (res == "1080p" || res == "720p" || res == "1440p" || res == "best")) {
+            if (res != settings_.resolution &&
+                (res == "1080p" || res == "1080p-hq" || res == "720p" || res == "1440p" || res == "best")) {
                 settings_.resolution = res;
                 changed = true;
                 ev.affectsDisplay = true;
