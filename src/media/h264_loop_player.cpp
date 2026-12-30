@@ -136,8 +136,14 @@ bool H264LoopPlayer::openMemory(const uint8_t* data, size_t size, double targetF
     if (!data || size < 8 || size > kMaxBitstreamBytes) return false;
 
     fps_ = std::clamp(std::isfinite(targetFps) ? targetFps : 24.0, 12.0, 30.0);
-    bitstream_.assign(data, data + size);
+    // FFmpeg's parser and H.264 SIMD decoders require AV_INPUT_BUFFER_PADDING_SIZE
+    // zero bytes past the end of the input buffer to prevent heap over-reads.
+    bitstream_.assign(size + AV_INPUT_BUFFER_PADDING_SIZE, 0);
+    std::memcpy(bitstream_.data(), data, size);
+    bitstreamSize_ = size;
     cursor_ = 0;
+    pendingPacket_.clear();
+    pendingPacketSize_ = 0;
     parserFlushed_ = false;
     draining_ = false;
 
@@ -175,12 +181,31 @@ bool H264LoopPlayer::convertFrameToRgba(const AVFrame* frame, xc::ui::Image& dst
 }
 
 bool H264LoopPlayer::decodeNextFrame(xc::ui::Image& dst) {
-    if (!ctx_ || !parser_ || !frame_ || !packet_ || bitstream_.empty()) return false;
+    if (!ctx_ || !parser_ || !frame_ || !packet_ || bitstreamSize_ == 0) return false;
 
-    // Allow at most one seamless wrap back to byte 0 per call so corrupt / 0-frame
-    // files never infinite-loop.
+    auto sendOrQueue = [&](const uint8_t* pktData, int pktSize, int& sendErrors) -> bool {
+        av_packet_unref(packet_);
+        packet_->data = const_cast<uint8_t*>(pktData);
+        packet_->size = pktSize;
+        const int sendRc = avcodec_send_packet(ctx_, packet_);
+        if (sendRc == 0) return true;
+        if (sendRc == AVERROR(EAGAIN)) {
+            // Decoder output buffer is full (e.g. B-frame reordering): preserve this
+            // packet with FFmpeg padding and resend after draining a decoded picture.
+            pendingPacket_.assign(static_cast<size_t>(pktSize) + AV_INPUT_BUFFER_PADDING_SIZE, 0);
+            std::memcpy(pendingPacket_.data(), pktData, static_cast<size_t>(pktSize));
+            pendingPacketSize_ = static_cast<size_t>(pktSize);
+            return true;
+        }
+        ++sendErrors;
+        return sendErrors <= 32;
+    };
+
+    // Allow at most one seamless wrap back to byte 0 per call and bound total
+    // iterations so corrupt / 0-frame files never infinite-loop.
     int wraps = 0;
-    for (;;) {
+    int sendErrors = 0;
+    for (int iter = 0; iter < 4096; ++iter) {
         // 1. Pull any frame already buffered inside the decoder.
         int rc = avcodec_receive_frame(ctx_, frame_);
         if (rc == 0) {
@@ -195,6 +220,7 @@ bool H264LoopPlayer::decodeNextFrame(xc::ui::Image& dst) {
             avcodec_flush_buffers(ctx_);
             if (!resetParser()) return false;
             cursor_ = 0;
+            pendingPacketSize_ = 0;
             parserFlushed_ = false;
             draining_ = false;
             continue;
@@ -203,11 +229,29 @@ bool H264LoopPlayer::decodeNextFrame(xc::ui::Image& dst) {
             return false;
         }
 
+        // 1b. Retry a packet previously deferred by AVERROR(EAGAIN).
+        if (pendingPacketSize_ > 0) {
+            av_packet_unref(packet_);
+            packet_->data = pendingPacket_.data();
+            packet_->size = static_cast<int>(pendingPacketSize_);
+            const int resendRc = avcodec_send_packet(ctx_, packet_);
+            if (resendRc == 0) {
+                pendingPacketSize_ = 0;
+                continue;
+            }
+            if (resendRc == AVERROR(EAGAIN)) {
+                return false;  // Both receive and send returned EAGAIN -> unrecoverable
+            }
+            pendingPacketSize_ = 0;
+            if (++sendErrors > 32) return false;
+            continue;
+        }
+
         // 2. Feed Annex-B bytes through the H.264 parser into packets.
-        if (cursor_ < bitstream_.size()) {
+        if (cursor_ < bitstreamSize_) {
             uint8_t* outData = nullptr;
             int outSize = 0;
-            const int chunk = static_cast<int>(std::min<size_t>(bitstream_.size() - cursor_, 65536u));
+            const int chunk = static_cast<int>(std::min<size_t>(bitstreamSize_ - cursor_, 65536u));
             const int consumed = av_parser_parse2(
                 parser_, ctx_, &outData, &outSize,
                 bitstream_.data() + cursor_, chunk,
@@ -216,14 +260,7 @@ bool H264LoopPlayer::decodeNextFrame(xc::ui::Image& dst) {
             cursor_ += static_cast<size_t>(consumed);
 
             if (outSize > 0 && outData) {
-                av_packet_unref(packet_);
-                packet_->data = outData;
-                packet_->size = outSize;
-                int sendRc = avcodec_send_packet(ctx_, packet_);
-                if (sendRc < 0 && sendRc != AVERROR(EAGAIN)) {
-                    // Skip malformed packet and keep going if possible.
-                    if (wraps >= 1) return false;
-                }
+                if (!sendOrQueue(outData, outSize, sendErrors)) return false;
             }
             continue;
         }
@@ -236,10 +273,7 @@ bool H264LoopPlayer::decodeNextFrame(xc::ui::Image& dst) {
             av_parser_parse2(parser_, ctx_, &outData, &outSize,
                              nullptr, 0, AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0);
             if (outSize > 0 && outData) {
-                av_packet_unref(packet_);
-                packet_->data = outData;
-                packet_->size = outSize;
-                avcodec_send_packet(ctx_, packet_);
+                if (!sendOrQueue(outData, outSize, sendErrors)) return false;
                 continue;
             }
         }
@@ -258,9 +292,11 @@ bool H264LoopPlayer::decodeNextFrame(xc::ui::Image& dst) {
         avcodec_flush_buffers(ctx_);
         if (!resetParser()) return false;
         cursor_ = 0;
+        pendingPacketSize_ = 0;
         parserFlushed_ = false;
         draining_ = false;
     }
+    return false;
 }
 
 bool H264LoopPlayer::advance(uint64_t nowMs, xc::ui::Image& out) {
@@ -288,9 +324,10 @@ bool H264LoopPlayer::advance(uint64_t nowMs, xc::ui::Image& out) {
     }
 
     // Pace to at most 1 decode per UI frame so slow CPUs skip smoothly instead
-    // of falling into a decode backlog spiral.
+    // of falling into a decode backlog spiral. On runtime decode failure, return
+    // false so OnboardingAnimator can fall back cleanly to procedural animation.
     if (!decodeNextFrame(out)) {
-        return out.w > 0 && out.h > 0;
+        return false;
     }
     if (elapsed <= intervalMs * 2u) {
         lastStepMs_ += intervalMs;
@@ -320,6 +357,9 @@ void H264LoopPlayer::release() {
         packet_ = nullptr;
     }
     std::vector<uint8_t>().swap(bitstream_);
+    std::vector<uint8_t>().swap(pendingPacket_);
+    bitstreamSize_ = 0;
+    pendingPacketSize_ = 0;
     firstFrame_ = {};
     cursor_ = 0;
     parserFlushed_ = false;

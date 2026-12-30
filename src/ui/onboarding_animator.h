@@ -52,13 +52,19 @@ public:
     void release();
 
     // Active images ready for Canvas::drawDiagonalSplit.
+    // Grayscale is computed live from the active color/video frame inside
+    // Canvas::drawDiagonalSplit (avoiding 4+ MB of stale static gray buffers
+    // and eliminating video/procedural-vs-static ghosting during focus fades).
     const Image& leftColor() const;
-    const Image& leftGray() const { return xboxGray_; }
+    const Image& leftGray() const { return emptyGray_; }
     const Image& rightColor() const;
-    const Image& rightGray() const { return gfnGray_; }
+    const Image& rightGray() const { return emptyGray_; }
 
     // Continuous elapsed animation phase in seconds for subtle divider glow sync.
     float phaseSeconds() const { return phaseSec_; }
+    float sidePhaseSeconds(int side) const {
+        return (side == 0 || side == 1) ? sidePhaseSec_[side] : 0.0f;
+    }
 
     // Introspection helpers for diagnostics and unit tests.
     bool isLoaded() const { return loaded_; }
@@ -87,14 +93,16 @@ private:
 
     bool loaded_ = false;
     int lastFocusedSide_ = -1;
-    uint64_t startMs_ = 0;
     uint64_t lastStepMs_ = 0;
+    uint64_t lastPhaseMs_ = 0;
     uint32_t adaptiveIntervalMs_ = kBaseIntervalMs;
     float phaseSec_ = 0.0f;
+    float sidePhaseSec_[2] = {0.0f, 0.0f};
     uint64_t stepCount_[2] = {0, 0};
 
-    Image xboxColor_, xboxGray_;
-    Image gfnColor_, gfnGray_;
+    Image xboxColor_;
+    Image gfnColor_;
+    Image emptyGray_;
 
     std::unique_ptr<LoopVideoSource> xboxVideo_;
     std::unique_ptr<LoopVideoSource> gfnVideo_;

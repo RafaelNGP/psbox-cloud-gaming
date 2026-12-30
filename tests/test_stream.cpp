@@ -4686,7 +4686,8 @@ static void testGfnAnswerSdpPatchAndNvstV3Rumble() {
         CHECK(patched.find("a=rtcp-fb:96 goog-remb", first + 1) == std::string::npos);
     }
 
-    // 2b. Defensive bitrate floor and AV1 goog-remb injection
+    // 2b. Defensive bitrate floor, low-cap proportionality, case-variant replacement,
+    //     a=fmtp before a=rtpmap, and malformed PT token safety.
     {
         const std::string raw =
             "v=0\r\n"
@@ -4695,6 +4696,19 @@ static void testGfnAnswerSdpPatchAndNvstV3Rumble() {
         const std::string patched = patchGfnVideoAnswerSdp(raw, 0);
         CHECK(patched.find("b=AS:1000\r\n") != std::string::npos);
         CHECK(patched.find("a=rtcp-fb:98 goog-remb\r\n") != std::string::npos);
+        CHECK(patched.find("a=fmtp:98 x-google-min-bitrate=1000;x-google-start-bitrate=1000;x-google-max-bitrate=1000\r\n") != std::string::npos);
+
+        const std::string lowCap =
+            "v=0\r\n"
+            "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
+            "a=fmtp:96 X-Google-Max-Bitrate=999;profile-level-id=42e01f\r\n"
+            "a=fmtp:96x bogus=1\r\n"
+            "a=rtpmap:96 H264/90000\r\n";
+        const std::string patchedLow = patchGfnVideoAnswerSdp(lowCap, 2000);
+        CHECK(patchedLow.find("X-Google-Max-Bitrate=999") == std::string::npos);
+        CHECK(patchedLow.find(
+            "a=fmtp:96 profile-level-id=42e01f;x-google-min-bitrate=1000;x-google-start-bitrate=1500;x-google-max-bitrate=2000\r\n") != std::string::npos);
+        CHECK(patchedLow.find("a=fmtp:96x bogus=1\r\n") != std::string::npos);
     }
 
     // 3. NVST v3-wrapped 0x010b rumble TLV & kind=4 impulse-trigger rumble decoding

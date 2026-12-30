@@ -2380,6 +2380,7 @@ void AppUi::openLoftLocked(const std::string& profilePath, std::function<void()>
     searching_ = false;
     searchOnKeys_ = false;
     filterList_ = -1;
+    releaseOnboardingResourcesLocked();
     screen_ = Screen::Loft;
     dirty_ = true;
 }
@@ -2417,6 +2418,7 @@ bool AppUi::returnFromLoftTvLocked() {
     searching_ = false;
     searchOnKeys_ = false;
     filterList_ = -1;
+    releaseOnboardingResourcesLocked();
     screen_ = Screen::Loft;
     dirty_ = true;
     return true;
@@ -2596,6 +2598,7 @@ void AppUi::openDetails(const GameTile& tile) {
     playRect_ = {};
     achRect_ = {};
     claimRect_ = {};
+    releaseOnboardingResourcesLocked();
     screen_ = Screen::Details;
     refreshDetail();
     dirty_ = true;

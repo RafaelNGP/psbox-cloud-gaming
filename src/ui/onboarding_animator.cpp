@@ -26,24 +26,6 @@ inline uint8_t clampByte(int v) {
     return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
 }
 
-Image makeGrayscaleImage(const Image& src) {
-    Image out;
-    out.w = src.w;
-    out.h = src.h;
-    out.opaque = src.opaque;
-    out.px.resize(src.px.size());
-    for (size_t i = 0; i < src.px.size(); ++i) {
-        const uint32_t c = src.px[i];
-        const uint32_t r = c & 0xFFu;
-        const uint32_t g = (c >> 8) & 0xFFu;
-        const uint32_t b = (c >> 16) & 0xFFu;
-        const uint32_t a = c & 0xFF000000u;
-        const uint32_t y = (54u * r + 183u * g + 19u * b) >> 8;
-        out.px[i] = a | (y << 16) | (y << 8) | y;
-    }
-    return out;
-}
-
 Image makeFallbackBackdrop(bool isGfn) {
     Image img;
     img.w = 640;
@@ -202,13 +184,11 @@ void OnboardingAnimator::ensureLoaded() {
 
     Image xboxFull = tryLoadArt("onboarding_xbox.jpg", false);
     Image gfnFull = tryLoadArt("onboarding_gfn.jpg", true);
-    // Keep compact 960x540 base/gray pairs in RAM (bilinear-upscaled smoothly by
-    // Canvas::drawDiagonalSplit) so Onboarding uses ~10-12 MB total on low-RAM consoles
-    // and frees 100% immediately upon leaving Screen::Onboarding.
+    // Keep compact 960x540 base color pairs in RAM (bilinear-upscaled smoothly by
+    // Canvas::drawDiagonalSplit, which also computes exact Rec.709 grayscale inline
+    // from the active color/video frame). Frees 100% on leaving Screen::Onboarding.
     xboxColor_ = resizeCoverOpaque(xboxFull, kProcW, kProcH);
-    xboxGray_ = makeGrayscaleImage(xboxColor_);
     gfnColor_ = resizeCoverOpaque(gfnFull, kProcW, kProcH);
-    gfnGray_ = makeGrayscaleImage(gfnColor_);
 
     xboxVideo_ = tryLoadVideo("onboarding_xbox.h264", "Xbox");
     gfnVideo_ = tryLoadVideo("onboarding_gfn.h264", "GeForce NOW");
@@ -225,9 +205,7 @@ void OnboardingAnimator::initFromImagesForTest(Image xboxArt, Image gfnArt,
     Image xSrc = xboxArt.w > 0 && xboxArt.h > 0 ? std::move(xboxArt) : makeFallbackBackdrop(false);
     Image gSrc = gfnArt.w > 0 && gfnArt.h > 0 ? std::move(gfnArt) : makeFallbackBackdrop(true);
     xboxColor_ = (xSrc.w == kProcW && xSrc.h == kProcH) ? std::move(xSrc) : resizeCoverOpaque(xSrc, kProcW, kProcH);
-    xboxGray_ = makeGrayscaleImage(xboxColor_);
     gfnColor_ = (gSrc.w == kProcW && gSrc.h == kProcH) ? std::move(gSrc) : resizeCoverOpaque(gSrc, kProcW, kProcH);
-    gfnGray_ = makeGrayscaleImage(gfnColor_);
     xboxVideo_ = std::move(xboxVideo);
     gfnVideo_ = std::move(gfnVideo);
     if (!xboxVideo_) prepareXboxProcedural();
@@ -674,8 +652,6 @@ bool OnboardingAnimator::step(int focusedSide, uint64_t nowMs) {
         lastFocusedSide_ = focusedSide;
     }
 
-    if (startMs_ == 0 || nowMs < startMs_) startMs_ = nowMs;
-
     const bool needInitialFrame = (stepCount_[focusedSide] == 0);
     if (!focusChanged && !needInitialFrame && lastStepMs_ != 0 && nowMs >= lastStepMs_ &&
         (nowMs - lastStepMs_) < adaptiveIntervalMs_) {
@@ -683,12 +659,22 @@ bool OnboardingAnimator::step(int focusedSide, uint64_t nowMs) {
     }
 
     const uint64_t t0Us = platform::nowUs();
-    phaseSec_ = static_cast<float>(nowMs - startMs_) / 1000.0f;
+    if (lastPhaseMs_ == 0 || nowMs < lastPhaseMs_) {
+        lastPhaseMs_ = nowMs;
+    }
+    const float dtSec = std::clamp(static_cast<float>(nowMs - lastPhaseMs_) / 1000.0f, 0.0f, 0.1f);
+    lastPhaseMs_ = nowMs;
+    phaseSec_ += dtSec;
+    if (!focusChanged && !needInitialFrame) {
+        sidePhaseSec_[focusedSide] += dtSec;
+    }
 
+    const LoopVideoSource* activeVideo = nullptr;
     if (focusedSide == 0) {
         if (xboxVideo_) {
             if (xboxVideo_->advance(nowMs, xboxVideoFrame_)) {
                 xboxVideoReady_ = true;
+                activeVideo = xboxVideo_.get();
             } else {
                 // Runtime decode failure: fall back cleanly to procedural animation.
                 XC_LOGW("onboarding Xbox video decode stopped; falling back to procedural animation");
@@ -697,15 +683,16 @@ bool OnboardingAnimator::step(int focusedSide, uint64_t nowMs) {
                 xboxVideoFrame_ = {};
                 xboxVideoReady_ = false;
                 prepareXboxProcedural();
-                renderXboxProcedural(phaseSec_);
+                renderXboxProcedural(sidePhaseSec_[0]);
             }
         } else {
-            renderXboxProcedural(phaseSec_);
+            renderXboxProcedural(sidePhaseSec_[0]);
         }
     } else {
         if (gfnVideo_) {
             if (gfnVideo_->advance(nowMs, gfnVideoFrame_)) {
                 gfnVideoReady_ = true;
+                activeVideo = gfnVideo_.get();
             } else {
                 XC_LOGW("onboarding GeForce NOW video decode stopped; falling back to procedural animation");
                 gfnVideo_->release();
@@ -713,17 +700,26 @@ bool OnboardingAnimator::step(int focusedSide, uint64_t nowMs) {
                 gfnVideoFrame_ = {};
                 gfnVideoReady_ = false;
                 prepareGfnProcedural();
-                renderGfnProcedural(phaseSec_);
+                renderGfnProcedural(sidePhaseSec_[1]);
             }
         } else {
-            renderGfnProcedural(phaseSec_);
+            renderGfnProcedural(sidePhaseSec_[1]);
         }
     }
 
     const uint64_t elapsedUs = platform::nowUs() - t0Us;
     const uint32_t costMs = static_cast<uint32_t>(elapsedUs / 1000u);
+    uint32_t targetIntervalMs = kBaseIntervalMs;
+#if !defined(XC_TARGET_WEBOS)
+    if (activeVideo && activeVideo->fps() > 0.0) {
+        const uint32_t videoMs = static_cast<uint32_t>(std::round(1000.0 / activeVideo->fps()));
+        targetIntervalMs = std::clamp(videoMs, 33u, 83u);
+    }
+#else
+    (void)activeVideo;
+#endif
     // Keep UI snappy on slower CPUs by skipping background ticks if a step exceeds budget.
-    adaptiveIntervalMs_ = std::clamp(std::max(kBaseIntervalMs, costMs * 2u), kBaseIntervalMs, 125u);
+    adaptiveIntervalMs_ = std::clamp(std::max(targetIntervalMs, costMs * 2u), targetIntervalMs, 125u);
     lastStepMs_ = nowMs;
     ++stepCount_[focusedSide];
     return true;
@@ -764,9 +760,7 @@ void OnboardingAnimator::release() {
     gfnVideoReady_ = false;
 
     xboxColor_ = {};
-    xboxGray_ = {};
     gfnColor_ = {};
-    gfnGray_ = {};
 
     xboxProcFrame_ = {};
     std::vector<uint8_t>().swap(xboxCloudMask_);
@@ -780,16 +774,18 @@ void OnboardingAnimator::release() {
 
     loaded_ = false;
     lastFocusedSide_ = -1;
-    startMs_ = 0;
     lastStepMs_ = 0;
+    lastPhaseMs_ = 0;
     adaptiveIntervalMs_ = kBaseIntervalMs;
     phaseSec_ = 0.0f;
+    sidePhaseSec_[0] = 0.0f;
+    sidePhaseSec_[1] = 0.0f;
     stepCount_[0] = 0;
     stepCount_[1] = 0;
 }
 
 size_t OnboardingAnimator::estimatedBytes() const {
-    return xboxColor_.bytes() + xboxGray_.bytes() + gfnColor_.bytes() + gfnGray_.bytes() +
+    return xboxColor_.bytes() + gfnColor_.bytes() +
            xboxVideoFrame_.bytes() + gfnVideoFrame_.bytes() +
            xboxProcFrame_.bytes() +
            xboxCloudMask_.capacity() + xboxMistGlow_.capacity() +

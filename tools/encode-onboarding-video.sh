@@ -23,10 +23,14 @@
 set -euo pipefail
 
 usage() {
-    sed -n '4,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '4,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
-if [[ $# -lt 2 || "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    usage
+    exit 0
+fi
+if [[ $# -lt 2 ]]; then
     usage
     exit 1
 fi
@@ -55,6 +59,14 @@ done
 
 command -v ffmpeg >/dev/null 2>&1 || { echo "error: ffmpeg not found in PATH" >&2; exit 1; }
 [[ -f "$input" ]] || { echo "error: input file not found: $input" >&2; exit 1; }
+[[ "$width" =~ ^[0-9]+$ && "$height" =~ ^[0-9]+$ && $((width % 2)) -eq 0 && $((height % 2)) -eq 0 && "$width" -ge 64 && "$height" -ge 64 ]] || {
+    echo "error: width and height must be even integers >= 64 (got ${width}x${height})" >&2
+    exit 2
+}
+[[ "$fps" =~ ^[0-9]+$ && "$fps" -ge 12 && "$fps" -le 30 ]] || {
+    echo "error: --fps must be an integer in 12..30 (got $fps)" >&2
+    exit 2
+}
 
 mkdir -p "$(dirname "$output")"
 
@@ -67,8 +79,9 @@ fi
 
 ffmpeg -y -i "$input" \
     -an -sn -dn \
-    -vf "scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},fps=${fps},format=yuv420p" \
+    -vf "scale=${width}:${height}:force_original_aspect_ratio=increase:out_color_matrix=bt709:out_range=tv,crop=${width}:${height},fps=${fps},format=yuv420p" \
     -c:v libx264 -profile:v main -level 3.1 \
+    -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 \
     -preset slow -crf "$crf" -maxrate "$maxrate" -bufsize "$bufsize" \
     -bf 0 -g "$gop" -keyint_min "$gop" -sc_threshold 0 \
     -x264-params "repeat-headers=1:aud=1" \

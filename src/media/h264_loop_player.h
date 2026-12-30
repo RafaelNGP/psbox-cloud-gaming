@@ -49,7 +49,7 @@ public:
     double fps() const override { return fps_; }
     uint64_t decodedFrameCount() const override { return decodedFrames_; }
     uint64_t loopCount() const override { return loopCount_; }
-    size_t bitstreamBytes() const { return bitstream_.size(); }
+    size_t bitstreamBytes() const { return bitstreamSize_; }
 
 private:
     bool initCodec();
@@ -58,7 +58,10 @@ private:
     bool convertFrameToRgba(const AVFrame* frame, xc::ui::Image& dst);
 
     std::vector<uint8_t> bitstream_;
+    size_t bitstreamSize_ = 0;
     size_t cursor_ = 0;
+    std::vector<uint8_t> pendingPacket_;
+    size_t pendingPacketSize_ = 0;
     bool parserFlushed_ = false;
     bool draining_ = false;
 

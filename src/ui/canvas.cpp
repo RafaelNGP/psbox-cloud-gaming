@@ -974,18 +974,18 @@ void Canvas::drawDiagonalSplit(const Image& leftColor, const Image& leftGray,
         const uint32_t* row1 = col.px.data() + static_cast<size_t>(sy1) * static_cast<size_t>(col.w);
         const uint32_t c00 = row0[sx0], c10 = row0[sx1];
         const uint32_t c01 = row1[sx0], c11 = row1[sx1];
-        const uint32_t r = ((((c00 & 0xFFu) * ifx + (c10 & 0xFFu) * fx) >> 4) * ify +
-                            (((c01 & 0xFFu) * ifx + (c11 & 0xFFu) * fx) >> 4) * fy) >> 4;
-        const uint32_t g = (((((c00 >> 8) & 0xFFu) * ifx + ((c10 >> 8) & 0xFFu) * fx) >> 4) * ify +
-                            ((((c01 >> 8) & 0xFFu) * ifx + ((c11 >> 8) & 0xFFu) * fx) >> 4) * fy) >> 4;
-        const uint32_t b = (((((c00 >> 16) & 0xFFu) * ifx + ((c10 >> 16) & 0xFFu) * fx) >> 4) * ify +
-                            ((((c01 >> 16) & 0xFFu) * ifx + ((c11 >> 16) & 0xFFu) * fx) >> 4) * fy) >> 4;
+        const uint32_t r = (((c00 & 0xFFu) * ifx + (c10 & 0xFFu) * fx) * ify +
+                            ((c01 & 0xFFu) * ifx + (c11 & 0xFFu) * fx) * fy + 128u) >> 8;
+        const uint32_t g = ((((c00 >> 8) & 0xFFu) * ifx + ((c10 >> 8) & 0xFFu) * fx) * ify +
+                            (((c01 >> 8) & 0xFFu) * ifx + ((c11 >> 8) & 0xFFu) * fx) * fy + 128u) >> 8;
+        const uint32_t b = ((((c00 >> 16) & 0xFFu) * ifx + ((c10 >> 16) & 0xFFu) * fx) * ify +
+                            (((c01 >> 16) & 0xFFu) * ifx + ((c11 >> 16) & 0xFFu) * fx) * fy + 128u) >> 8;
         uint32_t preLuma = 0;
         if (sat < 256 && hasGray) {
             const uint32_t* g0 = gray.px.data() + static_cast<size_t>(sy0) * static_cast<size_t>(gray.w);
             const uint32_t* g1 = gray.px.data() + static_cast<size_t>(sy1) * static_cast<size_t>(gray.w);
-            preLuma = ((((g0[sx0] & 0xFFu) * ifx + (g0[sx1] & 0xFFu) * fx) >> 4) * ify +
-                       (((g1[sx0] & 0xFFu) * ifx + (g1[sx1] & 0xFFu) * fx) >> 4) * fy) >> 4;
+            preLuma = (((g0[sx0] & 0xFFu) * ifx + (g0[sx1] & 0xFFu) * fx) * ify +
+                       ((g1[sx0] & 0xFFu) * ifx + (g1[sx1] & 0xFFu) * fx) * fy + 128u) >> 8;
         }
         return finishPixel(r, g, b, sat, dimKeep, dimA, hasGray, preLuma);
     };

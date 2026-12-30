@@ -45,7 +45,8 @@ int gfnBitstreamFormatForSdp(const std::string& answerSdp) {
 
 std::string patchGfnVideoAnswerSdp(const std::string& answerSdp, uint32_t maxBitrateKbps) {
     maxBitrateKbps = std::max(1000u, maxBitrateKbps);
-    const uint32_t minBitrateKbps = std::min(maxBitrateKbps, std::max(4000u, maxBitrateKbps / 4u));
+    const uint32_t floorMinKbps = std::min(4000u, maxBitrateKbps / 2u);
+    const uint32_t minBitrateKbps = std::max(1000u, std::max(floorMinKbps, maxBitrateKbps / 4u));
     const uint32_t startBitrateKbps = std::clamp((maxBitrateKbps * 3u) / 4u, minBitrateKbps, maxBitrateKbps);
     const std::string xGoogleParams =
         "x-google-min-bitrate=" + std::to_string(minBitrateKbps) +
@@ -114,7 +115,7 @@ std::string patchGfnVideoAnswerSdp(const std::string& answerSdp, uint32_t maxBit
                     const char* b = line.data() + 9;
                     const char* e = line.data() + line.size();
                     const auto [ptr, ec] = std::from_chars(b, e, pt);
-                    if (ec == std::errc{} && ptr > b && pt >= 0 &&
+                    if (ec == std::errc{} && ptr > b && (ptr == e || *ptr == ' ' || *ptr == '\t') && pt >= 0 &&
                         std::find(videoPts.begin(), videoPts.end(), pt) == videoPts.end()) {
                         videoPts.push_back(pt);
                     }
@@ -212,7 +213,7 @@ std::string patchGfnVideoAnswerSdp(const std::string& answerSdp, uint32_t maxBit
                     const char* b = content.data() + 10;
                     const char* e = content.data() + content.size();
                     const auto [p, ec] = std::from_chars(b, e, pt);
-                    if (ec == std::errc{} && p > b && pt >= 0) {
+                    if (ec == std::errc{} && p > b && (p == e || *p == ' ' || *p == '\t') && pt >= 0) {
                         rembPts.push_back(pt);
                     }
                 }
@@ -226,7 +227,7 @@ std::string patchGfnVideoAnswerSdp(const std::string& answerSdp, uint32_t maxBit
                 const char* b = content.data() + 7;
                 const char* e = content.data() + content.size();
                 const auto [p, ec] = std::from_chars(b, e, pt);
-                if (ec == std::errc{} && p > b && pt >= 0 &&
+                if (ec == std::errc{} && p > b && (p == e || *p == ' ' || *p == '\t') && pt >= 0 &&
                     std::find(videoPts.begin(), videoPts.end(), pt) != videoPts.end()) {
                     const size_t restOff = static_cast<size_t>(p - content.data());
                     const std::string_view rest = trimAscii(content.substr(restOff));

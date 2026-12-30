@@ -3716,9 +3716,12 @@ static void testOnboardingHybridAnimation() {
         CHECK(anim.frameStepCount(0) == 1);
 
         // Advancing focused Xbox by 1.2s animates clouds/rays while GFN remains paused.
-        CHECK(anim.step(0, 2200));
-        CHECK(anim.frameStepCount(0) == 2 && anim.frameStepCount(1) == 0);
+        CHECK(anim.step(0, 1080));
+        CHECK(anim.step(0, 1160));
+        CHECK(anim.frameStepCount(0) == 3 && anim.frameStepCount(1) == 0);
         CHECK(anim.leftColor().px != xboxAtStart);
+        const float xboxPhaseBeforeSwitch = anim.sidePhaseSeconds(0);
+        CHECK(xboxPhaseBeforeSwitch > 0.0f);
         // Orb center shouldn't warp wildly (only gentle breathing <= +/- 20 per channel).
         const uint32_t orbPx1 = anim.leftColor().px[orbIdx];
         CHECK(std::abs(static_cast<int>(orbPx1 & 0xFFu) - static_cast<int>(orbPx0 & 0xFFu)) <= 24);
@@ -3726,11 +3729,16 @@ static void testOnboardingHybridAnimation() {
         // Switching focus to GFN steps ONLY GFN; bright circuit trace pixels pulse cleanly.
         const auto gfnBefore = anim.rightColor().px;
         CHECK(anim.step(1, 2250));
-        CHECK(anim.frameStepCount(0) == 2 && anim.frameStepCount(1) == 1);
+        CHECK(anim.frameStepCount(0) == 3 && anim.frameStepCount(1) == 1);
         const auto gfnFrame1 = anim.rightColor().px;
-        CHECK(anim.step(1, 3450));
-        CHECK(anim.frameStepCount(0) == 2 && anim.frameStepCount(1) == 2);
+        CHECK(anim.step(1, 2340));
+        CHECK(anim.step(1, 2430));
+        CHECK(anim.frameStepCount(0) == 3 && anim.frameStepCount(1) == 3);
         CHECK(anim.rightColor().px != gfnFrame1 || anim.rightColor().px != gfnBefore);
+
+        // Returning to Xbox even 60s later resumes Xbox seamlessly from its paused phase (no jump).
+        CHECK(anim.step(0, 62430));
+        CHECK(std::fabs(anim.sidePhaseSeconds(0) - xboxPhaseBeforeSwitch) < 1e-4f);
 
         // release() frees 100% of buffers.
         anim.release();
@@ -3774,6 +3782,19 @@ static void testOnboardingHybridAnimation() {
         CHECK(anim.step(0, 1000));
         CHECK(rawMock->advanceCalls == 1);
         CHECK(anim.leftColor().w == 64 && anim.leftColor().h == 36);
+        // Grayscale is computed live from the active video frame (no stale static JPG gray ghosting).
+        CHECK(anim.leftGray().px.empty() && anim.rightGray().px.empty());
+        {
+            Canvas splitCanvas(128, 72);
+            splitCanvas.drawDiagonalSplit(anim.leftColor(), anim.leftGray(),
+                                          anim.rightColor(), anim.rightGray(),
+                                          64.0f, 64.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0, 0,
+                                          rgba(0, 0, 0, 0), rgba(0, 0, 0, 0));
+            const uint32_t grayPx = splitCanvas.data()[static_cast<size_t>(36) * 128 + 16];
+            const uint32_t expectedLuma = (54u * 20u + 183u * 200u + 19u * 90u) >> 8;
+            CHECK(std::abs(static_cast<int>(grayPx & 0xFFu) - static_cast<int>(expectedLuma)) <= 2);
+            CHECK((grayPx & 0xFFu) == ((grayPx >> 8) & 0xFFu));
+        }
 
         // Focus switch to GFN pauses Xbox video.
         CHECK(anim.step(1, 1100));
