@@ -178,9 +178,9 @@ endif()
 include(cmake/deps/ffmpeg.cmake)
 # The audio queue and the microphone's framing are shared; the sound
 # devices are backends (audio_*_ps5.cpp, audio_*_sdl.cpp, audio_*_null.cpp).
-add_library(xcloud_media STATIC src/media/decoder.cpp src/media/audio_queue.cpp src/media/audio_in_common.cpp
-                                src/media/audio_out_common.cpp src/media/audio_encoder.cpp src/media/loft_music.cpp
-                                src/media/kart_sfx.cpp)
+add_library(xcloud_media STATIC src/media/decoder.cpp src/media/h264_loop_player.cpp src/media/audio_queue.cpp
+                                src/media/audio_in_common.cpp src/media/audio_out_common.cpp src/media/audio_encoder.cpp
+                                src/media/loft_music.cpp src/media/kart_sfx.cpp)
 target_link_libraries(xcloud_media PUBLIC xcloud_core PRIVATE xc_ffmpeg)
 
 # --- Menus: software-rendered UI, Game Pass library ---------------------------
@@ -265,6 +265,7 @@ add_library(xcloud_ui STATIC
     src/ui/app_ui_settings.cpp
     src/ui/app_ui_input.cpp
     src/ui/app_ui_render.cpp
+    src/ui/onboarding_animator.cpp
     src/ui/settings_choice.cpp
     src/ui/stream_menu.cpp
     src/ui/stream_keyboard.cpp
@@ -323,7 +324,7 @@ if(XCLOUD_PS5 OR ANDROID OR APPLE OR WIN32 OR XC_TARGET_SWITCH)
 endif()
 # Use the same floating-point operations as the native Kart replay verifier.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    set_property(SOURCE src/ui/canvas.cpp
+    set_property(SOURCE src/ui/canvas.cpp src/ui/onboarding_animator.cpp
                  APPEND PROPERTY COMPILE_OPTIONS -O3)
     set_property(SOURCE src/loft/minigames/kart/kart_engine.cpp src/loft/minigames/kart/kart_tracks.cpp
                  APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)

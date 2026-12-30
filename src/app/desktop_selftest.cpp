@@ -18,6 +18,7 @@
 #include "loft/loft_screen.h"
 #include "media/audio_in.h"
 #include "media/audio_out.h"
+#include "media/h264_loop_player.h"
 #include "platform/platform.h"
 #include "ui/app_ui.h"
 #include "ui/canvas.h"
@@ -184,6 +185,7 @@ int desktopSelftest(const std::string& dir) {
     ui::Fonts fonts;
     check(fonts.load(platform::assetDir() + "/fonts"), "fonts (assets beside the executable)");
     ui::ImageCache images([] {}, 16u << 20);
+    media::registerOnboardingH264VideoFactory();
     ui::AppUi ui(fonts, images);
     ui.setLoftProfilePath(dir + "/loft_profile.json");
     const ui::UiCaps caps = uiCaps();

@@ -141,13 +141,25 @@ bool AppUi::Anim::step(float dt) {
 }
 
 AppUi::AppUi(const Fonts& fonts, ImageCache& images) : fonts_(fonts), images_(images) {}
-AppUi::~AppUi() = default;
+AppUi::~AppUi() { onboardingBg_.release(); }
+
+void AppUi::releaseOnboardingResourcesLocked() {
+    if (onboardingBg_.isLoaded()) {
+        onboardingBg_.release();
+    }
+}
+
+size_t AppUi::onboardingMemoryBytes() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return onboardingBg_.estimatedBytes();
+}
 
 // --- Model ---------------------------------------------------------------------
 
 void AppUi::showSplash(const std::string& status) {
     std::lock_guard<std::mutex> lock(mutex_);
     leaveLoftIfOpenLocked();
+    releaseOnboardingResourcesLocked();
     screen_ = Screen::Splash;
     status_ = status;
     activeLastTickMs_ = 0;
@@ -161,6 +173,7 @@ void AppUi::showSignIn(const std::string& code, const std::string& url) {
 void AppUi::showSignInProvider(provider::ProviderKind provider, const std::string& code, const std::string& url) {
     std::lock_guard<std::mutex> lock(mutex_);
     leaveLoftIfOpenLocked();
+    releaseOnboardingResourcesLocked();
     screen_ = Screen::SignIn;
     signInProvider_ = provider;
     pendingSignInSplash_ = false;
@@ -189,6 +202,7 @@ void AppUi::showOnboarding() {
 void AppUi::showAccountCenter() {
     std::lock_guard<std::mutex> lock(mutex_);
     leaveLoftIfOpenLocked();
+    releaseOnboardingResourcesLocked();
     accountCenterReturnScreen_ = Screen::Home;
     signInCheckFromAccountCenter_ = false;
     screen_ = Screen::AccountCenter;
@@ -1777,6 +1791,7 @@ const GameTile* AppUi::libraryTile(int index) const {
 void AppUi::showFilteredSearch(Tab tab, bool cheapest, int mode, const std::string& genre, int language, int openList) {
     std::lock_guard<std::mutex> lock(mutex_);
     leaveLoftIfOpenLocked();
+    releaseOnboardingResourcesLocked();
     screen_ = Screen::Home;
     tab_ = tab;
     searching_ = true;
@@ -2713,6 +2728,7 @@ void AppUi::refreshDetail() {
 void AppUi::showHome(const std::string& toast) {
     std::lock_guard<std::mutex> lock(mutex_);
     pendingSignInSplash_ = false;
+    releaseOnboardingResourcesLocked();
     if (!returnFromLoftTvLocked()) {
         leaveLoftIfOpenLocked();
         if (screen_ == Screen::Details) {
@@ -2838,6 +2854,7 @@ void AppUi::showLaunching(const GameTile& game, const std::string& status) {
     }
     if (screen_ != Screen::Launching) launchQueued_ = false;
     if (!loftTvActive_) leaveLoftIfOpenLocked();
+    releaseOnboardingResourcesLocked();
     if (screen_ != Screen::Launching) {
         launchingStartMs_ = 0;
         launchingSeed_ = 0;
@@ -2881,6 +2898,7 @@ bool AppUi::beginQueuedLoftFade(uint64_t nowMs) {
 
 void AppUi::showStreaming() {
     std::lock_guard<std::mutex> lock(mutex_);
+    releaseOnboardingResourcesLocked();
     lastLoftTvFrame_ = 0;
     if (loft_) loft_->setLaunchWaitingOnTv(false);
     if (loftTvActive_) {
@@ -2900,6 +2918,7 @@ bool AppUi::isLoftTvActive() const {
 void AppUi::showError(const std::string& message, const std::string& url) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!loftTvActive_) leaveLoftIfOpenLocked();
+    releaseOnboardingResourcesLocked();
     screen_ = Screen::Error;
     error_ = message;
     errorUrl_ = url;
@@ -2918,6 +2937,7 @@ std::string AppUi::errorMessage() const {
 void AppUi::showRegionRefused(const std::string& message) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!loftTvActive_) leaveLoftIfOpenLocked();
+    releaseOnboardingResourcesLocked();
     screen_ = Screen::Error;
     error_ = message;
     errorUrl_.clear();
@@ -2932,6 +2952,7 @@ void AppUi::showRegionRefused(const std::string& message) {
 void AppUi::showPlayError(const std::string& message, const GameTile& game, const std::string& url) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!loftTvActive_) leaveLoftIfOpenLocked();
+    releaseOnboardingResourcesLocked();
     screen_ = Screen::Error;
     error_ = message;
     errorUrl_ = url;
@@ -3015,6 +3036,7 @@ void AppUi::showUpdateNotes(bool show) {
 void AppUi::showUpdating(const std::string& version) {
     std::lock_guard<std::mutex> lock(mutex_);
     leaveLoftIfOpenLocked();
+    releaseOnboardingResourcesLocked();
     screen_ = Screen::Updating;
     updatePrompt_ = false;
     updatingTo_ = version;

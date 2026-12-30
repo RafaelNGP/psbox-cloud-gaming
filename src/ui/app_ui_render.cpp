@@ -164,6 +164,12 @@ bool AppUi::needsRedraw(uint64_t nowMs) const {
         const uint32_t interval = loft_ ? loft_->recommendedFrameIntervalMs() : 16u;
         return dirty_ || (nowMs - lastRender_ >= interval);
     }
+    if (screen_ == Screen::Onboarding) {
+        if (dirty_ || animating_) return true;
+        if (mouseCursorVisible_ && nowMs >= mouseCursorVisibleUntil_) return true;
+        if (platform::toastsEnabled() && platform::toasts().version(nowMs) != toastsDrawn_) return true;
+        return onboardingBg_.needsStep(nowMs);
+    }
     if (dirty_ || animating_) return true;
     if (mouseCursorVisible_ && nowMs >= mouseCursorVisibleUntil_) return true;
     // A desktop's toast came or went (the PS5 sends system notifications).
@@ -198,6 +204,9 @@ uint32_t AppUi::targetFrameIntervalMs() const {
     std::lock_guard<std::mutex> lock(mutex_);
     if (screen_ == Screen::Loft && loft_) {
         return loft_->recommendedFrameIntervalMs();
+    }
+    if (screen_ == Screen::Onboarding) {
+        return animating_ ? 16u : onboardingBg_.recommendedIntervalMs();
     }
     return 16u;
 }
@@ -3200,6 +3209,9 @@ void AppUi::render(Canvas& c, uint64_t nowMs) {
     animating_ |= gridScroll_.step(dt);
     animating_ |= resultScroll_.step(dt);
     dirty_ = false;
+    if (screen_ != Screen::Onboarding && onboardingBg_.isLoaded()) {
+        onboardingBg_.release();
+    }
     const bool clip43 = compact43_ && !(screen_ == Screen::Loft && loft_ && loft_->isFullFrameMinigame());
     if (clip43) c.setClip({240, 0, 1440, 1080});
     switch (screen_) {
@@ -3423,54 +3435,6 @@ CursorImage AppUi::cursorImage(float pixelsPerUnit) {
 }
 
 namespace {
-Image makeGrayscaleImage(const Image& src) {
-    Image out;
-    out.w = src.w;
-    out.h = src.h;
-    out.opaque = src.opaque;
-    out.px.resize(src.px.size());
-    for (size_t i = 0; i < src.px.size(); ++i) {
-        const uint32_t p = src.px[i];
-        const uint32_t r = p & 0xFFu;
-        const uint32_t g = (p >> 8) & 0xFFu;
-        const uint32_t b = (p >> 16) & 0xFFu;
-        const uint32_t luma = (54u * r + 183u * g + 19u * b) >> 8;
-        out.px[i] = (p & 0xFF000000u) | (luma << 16) | (luma << 8) | luma;
-    }
-    return out;
-}
-
-Image makeProceduralBackdrop(bool isGfn) {
-    Image img;
-    img.w = 640;
-    img.h = 360;
-    img.opaque = true;
-    img.px.resize(static_cast<size_t>(img.w) * img.h);
-    const float cx = isGfn ? 0.65f : 0.35f;
-    const float cy = 0.50f;
-    for (int y = 0; y < img.h; ++y) {
-        const float fy = static_cast<float>(y) / static_cast<float>(img.h - 1);
-        for (int x = 0; x < img.w; ++x) {
-            const float fx = static_cast<float>(x) / static_cast<float>(img.w - 1);
-            const float d = std::hypot((fx - cx) * 1.45f, fy - cy);
-            const float glow = std::max(0.0f, 1.0f - d * 1.25f);
-            const float g2 = glow * glow;
-            uint32_t r, g, b;
-            if (isGfn) {
-                r = static_cast<uint32_t>(std::clamp(14.0f + g2 * 76.0f, 0.0f, 255.0f));
-                g = static_cast<uint32_t>(std::clamp(18.0f + g2 * 138.0f, 0.0f, 255.0f));
-                b = static_cast<uint32_t>(std::clamp(16.0f + g2 * 16.0f, 0.0f, 255.0f));
-            } else {
-                r = static_cast<uint32_t>(std::clamp(8.0f + g2 * 30.0f, 0.0f, 255.0f));
-                g = static_cast<uint32_t>(std::clamp(22.0f + g2 * 145.0f, 0.0f, 255.0f));
-                b = static_cast<uint32_t>(std::clamp(12.0f + g2 * 56.0f, 0.0f, 255.0f));
-            }
-            img.px[static_cast<size_t>(y) * img.w + x] = rgba(static_cast<uint8_t>(r), static_cast<uint8_t>(g), static_cast<uint8_t>(b));
-        }
-    }
-    return img;
-}
-
 Color lerpColor(Color a, Color b, float t) {
     t = std::clamp(t, 0.0f, 1.0f);
     const uint32_t ti = static_cast<uint32_t>(t * 255.0f + 0.5f);
@@ -3482,36 +3446,6 @@ Color lerpColor(Color a, Color b, float t) {
     return rgba(ch(0), ch(8), ch(16), ch(24));
 }
 }  // namespace
-
-void AppUi::ensureOnboardingArtLoaded() const {
-    if (onboardingArtLoaded_) return;
-    onboardingArtLoaded_ = true;
-
-    auto tryLoad = [](const char* fileName, bool isGfn) -> Image {
-        const std::string base = platform::assetDir();
-        const std::string candidates[] = {
-            base + "/ui/" + fileName,
-            std::string("assets/ui/") + fileName,
-            std::string("../assets/ui/") + fileName,
-            std::string("../../assets/ui/") + fileName,
-        };
-        std::string bytes;
-        for (const auto& p : candidates) {
-            if (platform::readFile(p, bytes) && !bytes.empty()) {
-                Image decoded;
-                if (decodeImage(bytes, decoded) && decoded.w > 0 && decoded.h > 0) {
-                    return decoded;
-                }
-            }
-        }
-        return makeProceduralBackdrop(isGfn);
-    };
-
-    onboardingXboxColor_ = tryLoad("onboarding_xbox.jpg", false);
-    onboardingXboxGray_ = makeGrayscaleImage(onboardingXboxColor_);
-    onboardingGfnColor_ = tryLoad("onboarding_gfn.jpg", true);
-    onboardingGfnGray_ = makeGrayscaleImage(onboardingGfnColor_);
-}
 
 namespace {
 Image scaleImageBilinear(const Image& src, int dstH) {
@@ -3594,7 +3528,8 @@ void AppUi::ensureKbmIconLoaded() const {
 }
 
 void AppUi::drawOnboarding(Canvas& c, uint64_t nowMs) {
-    ensureOnboardingArtLoaded();
+    onboardingBg_.ensureLoaded();
+    onboardingBg_.step(onboardingFocus_, nowMs);
     onboardingRects_.clear();
 
     // Smooth exponential ease-out transition between 0.0 (Xbox) and 1.0 (GeForce NOW)
@@ -3626,11 +3561,14 @@ void AppUi::drawOnboarding(Canvas& c, uint64_t nowMs) {
     const float rightZoom = 1.0f + 0.045f * e;
     const uint8_t leftDim = static_cast<uint8_t>(14.0f + 108.0f * e);
     const uint8_t rightDim = static_cast<uint8_t>(14.0f + 108.0f * (1.0f - e));
-    const Color dividerGlow = lerpColor(rgba(34, 211, 102, 165), rgba(118, 185, 0, 175), e);
+    const float glowPulse = 0.90f + 0.10f * std::sin(onboardingBg_.phaseSeconds() * 2.0f);
+    const Color dividerGlow = lerpColor(
+        rgba(34, 211, 102, static_cast<uint8_t>(165.0f * glowPulse)),
+        rgba(118, 185, 0, static_cast<uint8_t>(175.0f * glowPulse)), e);
     const Color dividerCore = rgba(215, 255, 200, 240);
 
-    c.drawDiagonalSplit(onboardingXboxColor_, onboardingXboxGray_,
-                        onboardingGfnColor_, onboardingGfnGray_,
+    c.drawDiagonalSplit(onboardingBg_.leftColor(), onboardingBg_.leftGray(),
+                        onboardingBg_.rightColor(), onboardingBg_.rightGray(),
                         splitTopX, splitBotX,
                         leftSat, rightSat,
                         leftZoom, rightZoom,

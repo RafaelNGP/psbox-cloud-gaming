@@ -1017,7 +1017,8 @@ std::string playStreamCore(stream::IStreamSignaling& signaling, xcloud::GssvClie
         return "GeForce NOW session time limit reached";
     if (!normalEnd) {
         g_gameClosedOnServer = reason.rfind("the game closed on the server", 0) == 0;
-        return "ERROR: " + ui::trf(ui::Str::StreamFailed, reason);
+        const bool startedPlayback = st.decodedFrames > 0 || session.seconds > 0;
+        return formatAbnormalStreamEnd(startedPlayback, reason);
     }
     return "Stream ended (" + reason + "), " + std::to_string(st.decodedFrames) + " frames shown";
 }

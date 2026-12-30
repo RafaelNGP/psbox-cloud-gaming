@@ -6,6 +6,7 @@
 #include "app/library.h"
 #include "auth/auth_manager.h"
 #include "platform/platform.h"
+#include "ui/strings.h"
 #include "xcloud/gssv.h"
 
 #include <algorithm>
@@ -47,6 +48,10 @@ inline bool gfnAccountLinked(const ui::GameTile& game) {
         if (variant.appId == game.titleId) return variant.owned;
     }
     return !game.purchasable && !game.freeToPlay;
+}
+
+inline std::string formatAbnormalStreamEnd(bool startedPlayback, const std::string& reason) {
+    return "ERROR: " + ui::trf(startedPlayback ? ui::Str::StreamDisconnected : ui::Str::StreamFailed, reason);
 }
 
 std::string play(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::GameTile& game, bool& failed,

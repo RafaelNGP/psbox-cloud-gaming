@@ -58,6 +58,8 @@
 #include "ui/display_layout.h"
 #include "ui/image_cache.h"
 #include "ui/input_mode.h"
+#include "ui/loop_video_source.h"
+#include "ui/onboarding_animator.h"
 #include "ui/pad_glyphs.h"
 #include "ui/stream_menu.h"
 #include "ui/strings.h"
@@ -3657,6 +3659,189 @@ static void testTouchOnlyHintsAndSettingsNoOpGuard() {
     }
 }
 
+static void testOnboardingHybridAnimation() {
+    using namespace xc::ui;
+
+    // Helper: create synthetic Xbox-like and GFN-like 960x540 images with orb/circuits.
+    auto makeArt = [](bool gfn) {
+        Image img;
+        img.w = OnboardingAnimator::kProcW;
+        img.h = OnboardingAnimator::kProcH;
+        img.opaque = true;
+        img.px.assign(static_cast<size_t>(img.w) * img.h, gfn ? rgba(14, 18, 16, 255) : rgba(6, 28, 14, 255));
+        if (!gfn) {
+            // Emerald volumetric clouds & bright central orb around (324, 272).
+            for (int y = 0; y < img.h; ++y) {
+                for (int x = 0; x < img.w; ++x) {
+                    const float dx = static_cast<float>(x) - img.w * 0.338f;
+                    const float dy = static_cast<float>(y) - img.h * 0.505f;
+                    const float d = std::sqrt(dx * dx + dy * dy);
+                    if (d < 55.0f) {
+                        img.px[static_cast<size_t>(y) * img.w + x] = rgba(80, 235, 110, 255);
+                    } else if (((x / 32 + y / 32) & 1) == 0) {
+                        img.px[static_cast<size_t>(y) * img.w + x] = rgba(16, 90, 40, 255);
+                    }
+                }
+            }
+        } else {
+            // Bright lime-green radial circuit traces around GFN core (616, 272).
+            for (int x = 670; x < 880; ++x) {
+                img.px[static_cast<size_t>(272) * img.w + x] = rgba(155, 255, 50, 255);
+                img.px[static_cast<size_t>(273) * img.w + x] = rgba(155, 255, 50, 255);
+            }
+            for (int y = 120; y < 420; ++y) {
+                img.px[static_cast<size_t>(y) * img.w + 760] = rgba(155, 255, 50, 255);
+            }
+        }
+        return img;
+    };
+
+    // 1. Procedural animation: only focused side advances; pixels animate; orb center stays steady.
+    {
+        OnboardingAnimator anim;
+        anim.initFromImagesForTest(makeArt(false), makeArt(true));
+        CHECK(anim.isLoaded());
+        CHECK(anim.isProceduralActive(0) && anim.isProceduralActive(1));
+        CHECK(!anim.hasVideo(0) && !anim.hasVideo(1));
+        CHECK(anim.estimatedBytes() > 0);
+
+        CHECK(anim.step(0, 1000));
+        CHECK(anim.frameStepCount(0) == 1 && anim.frameStepCount(1) == 0);
+        const auto xboxAtStart = anim.leftColor().px;
+        const size_t orbIdx = static_cast<size_t>(272) * OnboardingAnimator::kProcW + 324;
+        const uint32_t orbPx0 = xboxAtStart[orbIdx];
+
+        // Calling within base interval does not step.
+        CHECK(!anim.step(0, 1010));
+        CHECK(anim.frameStepCount(0) == 1);
+
+        // Advancing focused Xbox by 1.2s animates clouds/rays while GFN remains paused.
+        CHECK(anim.step(0, 2200));
+        CHECK(anim.frameStepCount(0) == 2 && anim.frameStepCount(1) == 0);
+        CHECK(anim.leftColor().px != xboxAtStart);
+        // Orb center shouldn't warp wildly (only gentle breathing <= +/- 20 per channel).
+        const uint32_t orbPx1 = anim.leftColor().px[orbIdx];
+        CHECK(std::abs(static_cast<int>(orbPx1 & 0xFFu) - static_cast<int>(orbPx0 & 0xFFu)) <= 24);
+
+        // Switching focus to GFN steps ONLY GFN; bright circuit trace pixels pulse cleanly.
+        const auto gfnBefore = anim.rightColor().px;
+        CHECK(anim.step(1, 2250));
+        CHECK(anim.frameStepCount(0) == 2 && anim.frameStepCount(1) == 1);
+        const auto gfnFrame1 = anim.rightColor().px;
+        CHECK(anim.step(1, 3450));
+        CHECK(anim.frameStepCount(0) == 2 && anim.frameStepCount(1) == 2);
+        CHECK(anim.rightColor().px != gfnFrame1 || anim.rightColor().px != gfnBefore);
+
+        // release() frees 100% of buffers.
+        anim.release();
+        CHECK(!anim.isLoaded());
+        CHECK(anim.estimatedBytes() == 0);
+    }
+
+    // 2. Video preference, focus-switch onPause(), and seamless runtime fallback to procedural.
+    {
+        struct MockVideo final : public LoopVideoSource {
+            int advanceCalls = 0;
+            int pauseCalls = 0;
+            int failAfter = 2;
+            bool released = false;
+            bool advance(uint64_t, Image& out) override {
+                ++advanceCalls;
+                if (advanceCalls > failAfter) return false;
+                out.w = 64;
+                out.h = 36;
+                out.opaque = true;
+                out.px.assign(64u * 36u, rgba(static_cast<uint8_t>(20 * advanceCalls), 200, 90, 255));
+                return true;
+            }
+            void onPause() override { ++pauseCalls; }
+            void release() override { released = true; }
+            int width() const override { return 64; }
+            int height() const override { return 36; }
+            double fps() const override { return 24.0; }
+            uint64_t decodedFrameCount() const override { return static_cast<uint64_t>(advanceCalls); }
+            uint64_t loopCount() const override { return 0; }
+        };
+
+        auto mockPtr = std::make_unique<MockVideo>();
+        MockVideo* rawMock = mockPtr.get();
+
+        OnboardingAnimator anim;
+        anim.initFromImagesForTest(makeArt(false), makeArt(true), std::move(mockPtr), nullptr);
+        CHECK(anim.hasVideo(0) && !anim.isProceduralActive(0));
+        CHECK(!anim.hasVideo(1) && anim.isProceduralActive(1));
+
+        CHECK(anim.step(0, 1000));
+        CHECK(rawMock->advanceCalls == 1);
+        CHECK(anim.leftColor().w == 64 && anim.leftColor().h == 36);
+
+        // Focus switch to GFN pauses Xbox video.
+        CHECK(anim.step(1, 1100));
+        CHECK(rawMock->pauseCalls == 1);
+
+        // Returning to Xbox advances video once more, then triggers runtime fallback on 3rd call.
+        CHECK(anim.step(0, 1200));
+        CHECK(rawMock->advanceCalls == 2);
+        CHECK(anim.hasVideo(0));
+
+        CHECK(anim.step(0, 1300));
+        CHECK(!anim.hasVideo(0));
+        CHECK(anim.isProceduralActive(0));
+        CHECK(anim.leftColor().w == OnboardingAnimator::kProcW &&
+              anim.leftColor().h == OnboardingAnimator::kProcH);
+
+        anim.release();
+        CHECK(anim.estimatedBytes() == 0);
+    }
+
+    // 3. AppUi Onboarding lifecycle: allocates on Onboarding render, frees immediately on exit.
+    {
+        Fonts fonts;
+        ImageCache images([] {});
+        AppUi app(fonts, images);
+        app.showOnboarding();
+        CHECK(app.screen() == Screen::Onboarding);
+
+        Canvas c(1920, 1080);
+        app.render(c, 1000);
+        CHECK(app.onboardingMemoryBytes() > 0);
+        CHECK(app.needsRedraw(1100));
+        CHECK(app.targetFrameIntervalMs() >= OnboardingAnimator::kBaseIntervalMs);
+
+        // Leaving Onboarding via any screen transition immediately releases all onboarding buffers.
+        app.showSignInProvider(provider::ProviderKind::XboxCloud, "ABCD1234", "https://microsoft.com/link");
+        CHECK(app.onboardingMemoryBytes() == 0);
+
+        app.showOnboarding();
+        app.render(c, 1200);
+        CHECK(app.onboardingMemoryBytes() > 0);
+
+        app.showHome();
+        CHECK(app.onboardingMemoryBytes() == 0);
+
+        app.showOnboarding();
+        app.render(c, 1400);
+        CHECK(app.onboardingMemoryBytes() > 0);
+
+        app.showAccountCenter();
+        CHECK(app.onboardingMemoryBytes() == 0);
+
+        app.showOnboarding();
+        app.render(c, 1600);
+        CHECK(app.onboardingMemoryBytes() > 0);
+
+        app.showStreaming();
+        CHECK(app.onboardingMemoryBytes() == 0);
+
+        app.showOnboarding();
+        app.render(c, 1800);
+        CHECK(app.onboardingMemoryBytes() > 0);
+
+        app.showError("err", "detail");
+        CHECK(app.onboardingMemoryBytes() == 0);
+    }
+}
+
 void runUiTests() {
     testStrings();
     testAccentColor();
@@ -3693,4 +3878,5 @@ void runUiTests() {
     testResolutionProgressBarAndMenuWidget();
     testGfnServicePlayErrorAndLockFreeScreen();
     testTouchOnlyHintsAndSettingsNoOpGuard();
+    testOnboardingHybridAnimation();
 }

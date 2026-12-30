@@ -937,24 +937,18 @@ void Canvas::drawDiagonalSplit(const Image& leftColor, const Image& leftGray,
 
     // Dark floor color rgba(10, 12, 14) for dimAlpha blending
     constexpr uint32_t kDimR = 10u, kDimG = 12u, kDimB = 14u;
+    const bool lBilinear = (leftColor.w < bufW_ || leftColor.h < bufH_);
+    const bool rBilinear = (rightColor.w < bufW_ || rightColor.h < bufH_);
 
-    auto sampleSide = [](const Image& col, const Image& gray, bool hasGray, int sx, int sy, int sat, uint32_t dimKeep, uint32_t dimA) -> uint32_t {
-        const size_t idx = static_cast<size_t>(sy) * static_cast<size_t>(col.w) + static_cast<size_t>(sx);
-        const uint32_t c = col.px[idx];
-        uint32_t r = c & 0xFFu;
-        uint32_t g = (c >> 8) & 0xFFu;
-        uint32_t b = (c >> 16) & 0xFFu;
+    auto finishPixel = [](uint32_t r, uint32_t g, uint32_t b, int sat, uint32_t dimKeep, uint32_t dimA,
+                          bool useGray, uint32_t preLuma) -> uint32_t {
         if (sat < 256) {
-            uint32_t luma;
-            if (hasGray) {
-                luma = gray.px[idx] & 0xFFu;
-            } else {
-                luma = (54u * r + 183u * g + 19u * b) >> 8;
-            }
-            const int inv = 256 - sat;
-            r = (r * static_cast<uint32_t>(sat) + luma * static_cast<uint32_t>(inv)) >> 8;
-            g = (g * static_cast<uint32_t>(sat) + luma * static_cast<uint32_t>(inv)) >> 8;
-            b = (b * static_cast<uint32_t>(sat) + luma * static_cast<uint32_t>(inv)) >> 8;
+            const uint32_t luma = useGray ? preLuma : ((54u * r + 183u * g + 19u * b) >> 8);
+            const uint32_t inv = static_cast<uint32_t>(256 - sat);
+            const uint32_t s = static_cast<uint32_t>(sat);
+            r = (r * s + luma * inv) >> 8;
+            g = (g * s + luma * inv) >> 8;
+            b = (b * s + luma * inv) >> 8;
         }
         if (dimA > 0) {
             r = div255(r * dimKeep + kDimR * dimA);
@@ -964,30 +958,98 @@ void Canvas::drawDiagonalSplit(const Image& leftColor, const Image& leftGray,
         return 0xFF000000u | (b << 16) | (g << 8) | r;
     };
 
+    auto sampleNearest = [&](const Image& col, const Image& gray, bool hasGray, int sx, int sy, int sat,
+                             uint32_t dimKeep, uint32_t dimA) -> uint32_t {
+        const size_t idx = static_cast<size_t>(sy) * static_cast<size_t>(col.w) + static_cast<size_t>(sx);
+        const uint32_t c = col.px[idx];
+        return finishPixel(c & 0xFFu, (c >> 8) & 0xFFu, (c >> 16) & 0xFFu, sat, dimKeep, dimA,
+                           hasGray, hasGray ? (gray.px[idx] & 0xFFu) : 0u);
+    };
+
+    auto sampleBilinear = [&](const Image& col, const Image& gray, bool hasGray, int sx0, int sx1, uint32_t fx,
+                              int sy0, int sy1, uint32_t fy, int sat, uint32_t dimKeep, uint32_t dimA) -> uint32_t {
+        const uint32_t ifx = 16u - fx;
+        const uint32_t ify = 16u - fy;
+        const uint32_t* row0 = col.px.data() + static_cast<size_t>(sy0) * static_cast<size_t>(col.w);
+        const uint32_t* row1 = col.px.data() + static_cast<size_t>(sy1) * static_cast<size_t>(col.w);
+        const uint32_t c00 = row0[sx0], c10 = row0[sx1];
+        const uint32_t c01 = row1[sx0], c11 = row1[sx1];
+        const uint32_t r = ((((c00 & 0xFFu) * ifx + (c10 & 0xFFu) * fx) >> 4) * ify +
+                            (((c01 & 0xFFu) * ifx + (c11 & 0xFFu) * fx) >> 4) * fy) >> 4;
+        const uint32_t g = (((((c00 >> 8) & 0xFFu) * ifx + ((c10 >> 8) & 0xFFu) * fx) >> 4) * ify +
+                            ((((c01 >> 8) & 0xFFu) * ifx + ((c11 >> 8) & 0xFFu) * fx) >> 4) * fy) >> 4;
+        const uint32_t b = (((((c00 >> 16) & 0xFFu) * ifx + ((c10 >> 16) & 0xFFu) * fx) >> 4) * ify +
+                            ((((c01 >> 16) & 0xFFu) * ifx + ((c11 >> 16) & 0xFFu) * fx) >> 4) * fy) >> 4;
+        uint32_t preLuma = 0;
+        if (sat < 256 && hasGray) {
+            const uint32_t* g0 = gray.px.data() + static_cast<size_t>(sy0) * static_cast<size_t>(gray.w);
+            const uint32_t* g1 = gray.px.data() + static_cast<size_t>(sy1) * static_cast<size_t>(gray.w);
+            preLuma = ((((g0[sx0] & 0xFFu) * ifx + (g0[sx1] & 0xFFu) * fx) >> 4) * ify +
+                       (((g1[sx0] & 0xFFu) * ifx + (g1[sx1] & 0xFFu) * fx) >> 4) * fy) >> 4;
+        }
+        return finishPixel(r, g, b, sat, dimKeep, dimA, hasGray, preLuma);
+    };
+
     // Precompute x-sample lookup tables (stack-allocated for <= 2048 width, zero per-frame heap alloc)
-    int lStack[2048];
-    int rStack[2048];
-    std::vector<int> lHeap, rHeap;
-    int* lMapX = bufW_ <= 2048 ? lStack : (lHeap.resize(static_cast<size_t>(bufW_)), lHeap.data());
-    int* rMapX = bufW_ <= 2048 ? rStack : (rHeap.resize(static_cast<size_t>(bufW_)), rHeap.data());
+    int lStack0[2048], lStack1[2048], rStack0[2048], rStack1[2048];
+    uint8_t lFracStack[2048], rFracStack[2048];
+    std::vector<int> lHeap0, lHeap1, rHeap0, rHeap1;
+    std::vector<uint8_t> lFracHeap, rFracHeap;
+    int* lMapX0 = bufW_ <= 2048 ? lStack0 : (lHeap0.resize(static_cast<size_t>(bufW_)), lHeap0.data());
+    int* lMapX1 = bufW_ <= 2048 ? lStack1 : (lHeap1.resize(static_cast<size_t>(bufW_)), lHeap1.data());
+    uint8_t* lFracX = bufW_ <= 2048 ? lFracStack : (lFracHeap.resize(static_cast<size_t>(bufW_)), lFracHeap.data());
+    int* rMapX0 = bufW_ <= 2048 ? rStack0 : (rHeap0.resize(static_cast<size_t>(bufW_)), rHeap0.data());
+    int* rMapX1 = bufW_ <= 2048 ? rStack1 : (rHeap1.resize(static_cast<size_t>(bufW_)), rHeap1.data());
+    uint8_t* rFracX = bufW_ <= 2048 ? rFracStack : (rFracHeap.resize(static_cast<size_t>(bufW_)), rFracHeap.data());
     for (int x = 0; x < bufW_; ++x) {
-        lMapX[x] = std::clamp(static_cast<int>(lStartX + static_cast<float>(x) * lStepX), 0, lMaxX);
-        rMapX[x] = std::clamp(static_cast<int>(rStartX + static_cast<float>(x) * rStepX), 0, rMaxX);
+        const float lx = std::clamp(lStartX + static_cast<float>(x) * lStepX, 0.0f, static_cast<float>(lMaxX));
+        const int lx0 = static_cast<int>(lx);
+        lMapX0[x] = lx0;
+        lMapX1[x] = std::min(lx0 + 1, lMaxX);
+        lFracX[x] = static_cast<uint8_t>((lx - static_cast<float>(lx0)) * 16.0f + 0.5f);
+
+        const float rx = std::clamp(rStartX + static_cast<float>(x) * rStepX, 0.0f, static_cast<float>(rMaxX));
+        const int rx0 = static_cast<int>(rx);
+        rMapX0[x] = rx0;
+        rMapX1[x] = std::min(rx0 + 1, rMaxX);
+        rFracX[x] = static_cast<uint8_t>((rx - static_cast<float>(rx0)) * 16.0f + 0.5f);
     }
 
     for (int y = 0; y < bufH_; ++y) {
         uint32_t* __restrict__ row = &px_[static_cast<size_t>(y) * static_cast<size_t>(bufW_)];
         const float tY = static_cast<float>(y) * invBufH;
         const float splitX = topX + (botX - topX) * tY;
-        const int lsy = std::clamp(static_cast<int>(lStartY + static_cast<float>(y) * lStepY), 0, lMaxY);
-        const int rsy = std::clamp(static_cast<int>(rStartY + static_cast<float>(y) * rStepY), 0, rMaxY);
+        const float ly = std::clamp(lStartY + static_cast<float>(y) * lStepY, 0.0f, static_cast<float>(lMaxY));
+        const int lsy0 = static_cast<int>(ly);
+        const int lsy1 = std::min(lsy0 + 1, lMaxY);
+        const uint32_t lfy = static_cast<uint32_t>((ly - static_cast<float>(lsy0)) * 16.0f + 0.5f);
+
+        const float ry = std::clamp(rStartY + static_cast<float>(y) * rStepY, 0.0f, static_cast<float>(rMaxY));
+        const int rsy0 = static_cast<int>(ry);
+        const int rsy1 = std::min(rsy0 + 1, rMaxY);
+        const uint32_t rfy = static_cast<uint32_t>((ry - static_cast<float>(rsy0)) * 16.0f + 0.5f);
+
+        auto sampleLeftAt = [&](int x) -> uint32_t {
+            if (lBilinear) {
+                return sampleBilinear(leftColor, leftGray, hasLeftGray, lMapX0[x], lMapX1[x], lFracX[x],
+                                      lsy0, lsy1, lfy, lSat, lKeep, leftDimAlpha);
+            }
+            return sampleNearest(leftColor, leftGray, hasLeftGray, lMapX0[x], lsy0, lSat, lKeep, leftDimAlpha);
+        };
+        auto sampleRightAt = [&](int x) -> uint32_t {
+            if (rBilinear) {
+                return sampleBilinear(rightColor, rightGray, hasRightGray, rMapX0[x], rMapX1[x], rFracX[x],
+                                      rsy0, rsy1, rfy, rSat, rKeep, rightDimAlpha);
+            }
+            return sampleNearest(rightColor, rightGray, hasRightGray, rMapX0[x], rsy0, rSat, rKeep, rightDimAlpha);
+        };
 
         const int pureLeftEnd = std::clamp(static_cast<int>(std::floor(splitX - glowRadius)), 0, bufW_);
         const int pureRightStart = std::clamp(static_cast<int>(std::ceil(splitX + glowRadius)), pureLeftEnd, bufW_);
 
         // Fast pure left span
         for (int x = 0; x < pureLeftEnd; ++x) {
-            row[x] = sampleSide(leftColor, leftGray, hasLeftGray, lMapX[x], lsy, lSat, lKeep, leftDimAlpha);
+            row[x] = sampleLeftAt(x);
         }
 
         // Diagonal seam & glow band
@@ -995,12 +1057,12 @@ void Canvas::drawDiagonalSplit(const Image& leftColor, const Image& leftGray,
             const float dx = static_cast<float>(x) + 0.5f - splitX;
             uint32_t p;
             if (dx <= -1.0f) {
-                p = sampleSide(leftColor, leftGray, hasLeftGray, lMapX[x], lsy, lSat, lKeep, leftDimAlpha);
+                p = sampleLeftAt(x);
             } else if (dx >= 1.0f) {
-                p = sampleSide(rightColor, rightGray, hasRightGray, rMapX[x], rsy, rSat, rKeep, rightDimAlpha);
+                p = sampleRightAt(x);
             } else {
-                const uint32_t lp = sampleSide(leftColor, leftGray, hasLeftGray, lMapX[x], lsy, lSat, lKeep, leftDimAlpha);
-                const uint32_t rp = sampleSide(rightColor, rightGray, hasRightGray, rMapX[x], rsy, rSat, rKeep, rightDimAlpha);
+                const uint32_t lp = sampleLeftAt(x);
+                const uint32_t rp = sampleRightAt(x);
                 const uint32_t wt = static_cast<uint32_t>(std::clamp((dx + 1.0f) * 0.5f, 0.0f, 1.0f) * 255.0f + 0.5f);
                 const uint32_t rr = lerp8(lp & 0xFFu, rp & 0xFFu, wt);
                 const uint32_t rg = lerp8((lp >> 8) & 0xFFu, (rp >> 8) & 0xFFu, wt);
@@ -1035,7 +1097,7 @@ void Canvas::drawDiagonalSplit(const Image& leftColor, const Image& leftGray,
 
         // Fast pure right span
         for (int x = pureRightStart; x < bufW_; ++x) {
-            row[x] = sampleSide(rightColor, rightGray, hasRightGray, rMapX[x], rsy, rSat, rKeep, rightDimAlpha);
+            row[x] = sampleRightAt(x);
         }
     }
 }

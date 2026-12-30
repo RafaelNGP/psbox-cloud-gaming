@@ -17,6 +17,7 @@
 #include "ui/nav_input.h"
 #include "ui/font.h"
 #include "ui/image_cache.h"
+#include "ui/onboarding_animator.h"
 #include "ui/pad_icons.h"
 #include "xcloud/achievements.h"
 #include "xcloud/provider.h"
@@ -389,6 +390,8 @@ public:
     void showSignInProvider(provider::ProviderKind provider, const std::string& code, const std::string& url);
     void showOnboarding();
     void showAccountCenter();
+    // Diagnostic / test hook: bytes currently held by Onboarding background art/video/masks.
+    size_t onboardingMemoryBytes() const;
     void setAccountStatus(const AccountUiStatus& status);
     void setGfnSettings(const std::string& region, const std::string& preferredStore,
                         const std::string& provider = {});
@@ -745,7 +748,7 @@ private:
     std::vector<int> visibleAccountCenterRowsLocked() const;
     std::vector<int> accountCenterLeftRowsLocked() const;
     std::vector<int> accountCenterRightRowsLocked() const;
-    void ensureOnboardingArtLoaded() const;
+    void releaseOnboardingResourcesLocked();
     void ensureKbmIconLoaded() const;
     bool xboxConnectedForUiLocked() const { return !accountStatusInitialized_ || accountStatus_.xboxConnected; }
     bool matchesMasterTabLocked(const GameTile& t) const;
@@ -912,9 +915,7 @@ private:
     uint64_t onboardingAnimLastMs_ = 0;
     mutable float onboardingSplitTopX_ = 1229.0f;
     mutable float onboardingSplitBotX_ = 1075.0f;
-    mutable bool onboardingArtLoaded_ = false;
-    mutable Image onboardingXboxColor_, onboardingXboxGray_;
-    mutable Image onboardingGfnColor_, onboardingGfnGray_;
+    mutable OnboardingAnimator onboardingBg_;
     mutable bool kbmIconLoaded_ = false;
     mutable Image kbmIconBadge_, kbmIconDetail_;
     int accountCenterFocus_ = 0;

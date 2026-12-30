@@ -18,6 +18,7 @@
 #include "app/update_check.h"
 #include "app/updater.h"
 #include "app/web_server.h"
+#include "app/worker_internal.h"
 #include "auth/account_seal.h"
 #include "auth/auth_manager.h"
 #include "auth/msa.h"
@@ -4761,6 +4762,25 @@ static void testParseSessionHeaderAndVersionFilter() {
     std::remove(curLog.c_str());
 }
 
+static void testAbnormalStreamEndFormatting() {
+    using namespace xc::app;
+    const auto prevLang = xc::ui::language();
+
+    xc::ui::setLanguage(xc::ui::Language::English);
+    CHECK(formatAbnormalStreamEnd(false, "peer closed TLS connection") ==
+          "ERROR: Could not start the stream: peer closed TLS connection");
+    CHECK(formatAbnormalStreamEnd(true, "peer closed TLS connection") ==
+          "ERROR: Stream disconnected: peer closed TLS connection");
+
+    xc::ui::setLanguage(xc::ui::Language::PortugueseBR);
+    CHECK(formatAbnormalStreamEnd(false, "peer closed TLS connection") ==
+          "ERROR: Não foi possível iniciar o streaming: peer closed TLS connection");
+    CHECK(formatAbnormalStreamEnd(true, "peer closed TLS connection") ==
+          "ERROR: Streaming desconectado: peer closed TLS connection");
+
+    xc::ui::setLanguage(prevLang);
+}
+
 void runAppTests() {
     testVersions();
     testSessionOptions();
@@ -4788,4 +4808,5 @@ void runAppTests() {
     testIssue820DetailSyncAndProductIdNormalization();
     testMultiProviderAccountSwitchingFlows();
     testParseSessionHeaderAndVersionFilter();
+    testAbnormalStreamEndFormatting();
 }

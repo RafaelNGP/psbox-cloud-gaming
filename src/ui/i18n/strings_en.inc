@@ -822,4 +822,5 @@ constexpr Column kEnglish = {
     "Resolution and bitrate updated", // ResSwitchDoneSub
     "GeForce NOW could not verify access to this game (8A910006). Link and sync your store account (Steam, Epic, Xbox, or Ubisoft) in GeForce NOW and make sure the game is in your library.", // GfnEntitlementDenied
     "GeForce NOW blocked streaming because your account or partner provider is currently in Limited Mode (8A91000D). Check your GeForce NOW membership and account status on nvidia.com.", // GfnLimitedModeDenied
+    "Stream disconnected: %s", // StreamDisconnected
 };

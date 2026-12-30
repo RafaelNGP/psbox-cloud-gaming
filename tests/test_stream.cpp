@@ -4633,6 +4633,34 @@ static void testGfnAnswerSdpPatchAndNvstV3Rumble() {
         CHECK(patched.find("transport-wide-cc-extensions-01") == std::string::npos);
         CHECK(patched.find("a=rtcp-fb:96 goog-remb\r\n") != std::string::npos);
         CHECK(patched.find("a=rtcp-fb:96 nack\r\n") != std::string::npos);
+        CHECK(patched.find("a=fmtp:96 x-google-min-bitrate=10000;x-google-start-bitrate=30000;x-google-max-bitrate=40000\r\n") != std::string::npos);
+        // RTX and audio must never get x-google video bitrate hints.
+        CHECK(patched.find("a=fmtp:97") == std::string::npos);
+        CHECK(patched.find("a=fmtp:111") == std::string::npos);
+    }
+
+    // 1c. Existing video a=fmtp keeps codec parameters, replaces stale low x-google caps,
+    //     and leaves rtx/audio a=fmtp lines completely untouched.
+    {
+        const std::string raw =
+            "v=0\r\n"
+            "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+            "a=rtpmap:111 opus/48000/2\r\n"
+            "a=fmtp:111 minptime=10;useinbandfec=1\r\n"
+            "m=video 9 UDP/TLS/RTP/SAVPF 96 97\r\n"
+            "c=IN IP4 0.0.0.0\r\n"
+            "a=rtpmap:96 H264/90000\r\n"
+            "a=fmtp:96 level-asymmetry-allowed=1;profile-level-id=42e01f;x-google-max-bitrate=2000;x-google-start-bitrate=1500\r\n"
+            "a=rtpmap:97 rtx/90000\r\n"
+            "a=fmtp:97 apt=96\r\n";
+        const std::string patched = patchGfnVideoAnswerSdp(raw, 10000);
+        CHECK(patched.find("a=fmtp:111 minptime=10;useinbandfec=1\r\n") != std::string::npos);
+        CHECK(patched.find("a=fmtp:97 apt=96\r\n") != std::string::npos);
+        CHECK(patched.find("x-google-max-bitrate=2000") == std::string::npos);
+        CHECK(patched.find("x-google-start-bitrate=1500") == std::string::npos);
+        CHECK(patched.find(
+            "a=fmtp:96 level-asymmetry-allowed=1;profile-level-id=42e01f;"
+            "x-google-min-bitrate=4000;x-google-start-bitrate=7500;x-google-max-bitrate=10000\r\n") != std::string::npos);
     }
 
     // 1b. m=video ending right after c= (no trailing newline or a= lines) still emits b=AS: after c=

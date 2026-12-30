@@ -831,6 +831,7 @@ enum class Str {
     ResSwitchDoneSub,
     GfnEntitlementDenied,
     GfnLimitedModeDenied,
+    StreamDisconnected,  // "%s" = technical detail after stream had already started
     Count
 };
 

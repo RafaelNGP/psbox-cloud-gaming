@@ -42,6 +42,7 @@
 #include "ui/input_mode.h"
 #include "ui/pad_glyphs.h"
 #include "input/tuning.h"
+#include "media/h264_loop_player.h"
 #include "net/http.h"
 #include "media/audio_out.h"
 #include "media/audio_queue.h"
@@ -799,6 +800,7 @@ bool coreStartup() {
             if (g_ui) g_ui->invalidate();
         },
         imageBudget, platform::dataDir() + "/imgcache");
+    media::registerOnboardingH264VideoFactory();
     g_ui = std::make_unique<ui::AppUi>(fonts, *g_images);
     const bool showOnboardingNow = !g_settings.onboardingCompleted && !hasXboxAccount &&
                                    !hasGfnAccount && g_autoplay.title.empty();
