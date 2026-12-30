@@ -74,6 +74,7 @@ private:
     bool haveFirstFrame_ = false;
     bool deliveredFirst_ = false;
     bool paused_ = false;
+    bool haveLastStep_ = false;
     uint64_t lastStepMs_ = 0;
 
     int width_ = 0;

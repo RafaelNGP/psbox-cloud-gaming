@@ -43,15 +43,31 @@ int gfnBitstreamFormatForSdp(const std::string& answerSdp) {
     return 0;
 }
 
+namespace {
+
+struct GfnBitrateBoundsKbps {
+    uint32_t minKbps;
+    uint32_t startKbps;
+    uint32_t maxKbps;
+};
+
+GfnBitrateBoundsKbps computeGfnBitrateBoundsKbps(uint32_t requestedMaxKbps) {
+    const uint32_t maxKbps = std::max(1000u, requestedMaxKbps);
+    const uint32_t floorMinKbps = std::min(4000u, maxKbps / 2u);
+    const uint32_t minKbps = std::max(1000u, std::max(floorMinKbps, maxKbps / 4u));
+    const uint32_t startKbps = std::clamp((maxKbps * 3u) / 4u, minKbps, maxKbps);
+    return {minKbps, startKbps, maxKbps};
+}
+
+}  // namespace
+
 std::string patchGfnVideoAnswerSdp(const std::string& answerSdp, uint32_t maxBitrateKbps) {
-    maxBitrateKbps = std::max(1000u, maxBitrateKbps);
-    const uint32_t floorMinKbps = std::min(4000u, maxBitrateKbps / 2u);
-    const uint32_t minBitrateKbps = std::max(1000u, std::max(floorMinKbps, maxBitrateKbps / 4u));
-    const uint32_t startBitrateKbps = std::clamp((maxBitrateKbps * 3u) / 4u, minBitrateKbps, maxBitrateKbps);
+    const auto bounds = computeGfnBitrateBoundsKbps(maxBitrateKbps);
+    maxBitrateKbps = bounds.maxKbps;
     const std::string xGoogleParams =
-        "x-google-min-bitrate=" + std::to_string(minBitrateKbps) +
-        ";x-google-start-bitrate=" + std::to_string(startBitrateKbps) +
-        ";x-google-max-bitrate=" + std::to_string(maxBitrateKbps);
+        "x-google-min-bitrate=" + std::to_string(bounds.minKbps) +
+        ";x-google-start-bitrate=" + std::to_string(bounds.startKbps) +
+        ";x-google-max-bitrate=" + std::to_string(bounds.maxKbps);
 
     auto upperCopy = [](std::string_view sv) {
         std::string u;
@@ -64,9 +80,9 @@ std::string patchGfnVideoAnswerSdp(const std::string& answerSdp, uint32_t maxBit
         while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) sv.remove_suffix(1);
         return sv;
     };
-    auto rewriteVideoFmtp = [&](std::string_view params) {
+    auto rewriteVideoFmtp = [&](std::string_view params, bool appendXGoogle) {
         std::string rebuilt;
-        rebuilt.reserve(params.size() + xGoogleParams.size() + 2);
+        rebuilt.reserve(params.size() + (appendXGoogle ? xGoogleParams.size() + 2 : 0));
         size_t p = 0;
         while (p < params.size()) {
             size_t semi = params.find(';', p);
@@ -83,8 +99,10 @@ std::string patchGfnVideoAnswerSdp(const std::string& answerSdp, uint32_t maxBit
             if (!rebuilt.empty()) rebuilt.push_back(';');
             rebuilt.append(tok);
         }
-        if (!rebuilt.empty()) rebuilt.push_back(';');
-        rebuilt.append(xGoogleParams);
+        if (appendXGoogle) {
+            if (!rebuilt.empty()) rebuilt.push_back(';');
+            rebuilt.append(xGoogleParams);
+        }
         return rebuilt;
     };
 
@@ -231,11 +249,16 @@ std::string patchGfnVideoAnswerSdp(const std::string& answerSdp, uint32_t maxBit
                     std::find(videoPts.begin(), videoPts.end(), pt) != videoPts.end()) {
                     const size_t restOff = static_cast<size_t>(p - content.data());
                     const std::string_view rest = trimAscii(content.substr(restOff));
-                    out += "a=fmtp:" + std::to_string(pt) + " " + rewriteVideoFmtp(rest);
-                    if (lineEnding.empty()) out += "\r\n";
-                    else out.append(lineEnding);
-                    if (std::find(fmtpPatchedPts.begin(), fmtpPatchedPts.end(), pt) == fmtpPatchedPts.end()) {
+                    const bool firstForPt =
+                        std::find(fmtpPatchedPts.begin(), fmtpPatchedPts.end(), pt) == fmtpPatchedPts.end();
+                    const std::string rewritten = rewriteVideoFmtp(rest, firstForPt);
+                    if (firstForPt) {
                         fmtpPatchedPts.push_back(pt);
+                    }
+                    if (!rewritten.empty()) {
+                        out += "a=fmtp:" + std::to_string(pt) + " " + rewritten;
+                        if (lineEnding.empty()) out += "\r\n";
+                        else out.append(lineEnding);
                     }
                     continue;
                 }
@@ -514,6 +537,43 @@ std::string summarizeVideoSdpForLog(const std::string& sdp) {
     char buf[160];
     std::snprintf(buf, sizeof buf, "bAS=%lld bTIAS=%lld remb=%d twcc=%d xGoogleMax=%d",
                   static_cast<long long>(bAs), static_cast<long long>(bTias), remb, twcc, xGoogleMax);
+    return std::string(buf);
+}
+
+// Sanitized numeric-only summary of known bitrate/BWE keys inside server nvstSdp /
+// nvstServerOverrides blobs (never logs IPs, tokens, session IDs, or arbitrary strings).
+std::string summarizeNvstBitrateForLog(std::string_view nvstSdp, std::string_view overrides) {
+    auto extractInt = [](std::string_view text, std::string_view key, int64_t& outVal) {
+        size_t pos = 0;
+        while ((pos = text.find(key, pos)) != std::string_view::npos) {
+            const size_t valPos = pos + key.size();
+            pos = valPos;
+            size_t i = valPos;
+            while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '"')) ++i;
+            int64_t v = -1;
+            const auto [p, ec] = std::from_chars(text.data() + i, text.data() + text.size(), v);
+            if (ec == std::errc{} && p > text.data() + i) {
+                outVal = v;
+                return true;
+            }
+        }
+        return false;
+    };
+    int64_t maxKbps = -1, minKbps = -1, initKbps = -1, peakKbps = -1, bwe = -1, drc = -1;
+    for (std::string_view src : {nvstSdp, overrides}) {
+        if (src.empty()) continue;
+        extractInt(src, "vqos.bw.maximumBitrateKbps:", maxKbps);
+        extractInt(src, "vqos.bw.minimumBitrateKbps:", minKbps);
+        extractInt(src, "video.initialBitrateKbps:", initKbps);
+        extractInt(src, "vqos.bw.serverPeakBitrateKbps:", peakKbps);
+        extractInt(src, "vqos.bw.enableBandwidthEstimation:", bwe);
+        extractInt(src, "vqos.drc.enable:", drc);
+    }
+    char buf[160];
+    std::snprintf(buf, sizeof buf, "min=%lld init=%lld max=%lld peak=%lld bwe=%lld drc=%lld",
+                  static_cast<long long>(minKbps), static_cast<long long>(initKbps),
+                  static_cast<long long>(maxKbps), static_cast<long long>(peakKbps),
+                  static_cast<long long>(bwe), static_cast<long long>(drc));
     return std::string(buf);
 }
 
@@ -1505,8 +1565,16 @@ bool GfnSessionClient::pumpWsMessage(int timeoutMs, std::string& err) {
     }
     if (!sdpText.empty()) {
         const std::string vidSummary = summarizeVideoSdpForLog(sdpText);
-        XC_LOGI("GFN signaling received SDP offer (bytes=%zu hasNvstSdp=%d partialReliableMs=%d video[%s])",
-                sdpText.size(), nvstSdpText.empty() ? 0 : 1, remoteInput_.partialReliableMs, vidSummary.c_str());
+        const std::string overridesText = root["nvstServerOverrides"].str();
+        if (!nvstSdpText.empty() || !overridesText.empty()) {
+            const std::string nvstSummary = summarizeNvstBitrateForLog(nvstSdpText, overridesText);
+            XC_LOGI("GFN signaling received SDP offer (bytes=%zu hasNvstSdp=%d partialReliableMs=%d video[%s] nvst[%s])",
+                    sdpText.size(), nvstSdpText.empty() ? 0 : 1, remoteInput_.partialReliableMs,
+                    vidSummary.c_str(), nvstSummary.c_str());
+        } else {
+            XC_LOGI("GFN signaling received SDP offer (bytes=%zu hasNvstSdp=0 partialReliableMs=%d video[%s])",
+                    sdpText.size(), remoteInput_.partialReliableMs, vidSummary.c_str());
+        }
         pendingRemoteOffer_ = std::move(sdpText);
     }
 

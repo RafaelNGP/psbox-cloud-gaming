@@ -1895,6 +1895,57 @@ static void testH264LoopPlayer() {
         CHECK(pPlayer.loopCount() >= 1);
         pPlayer.release();
     }
+
+    // 10. Timestamp nowMs == 0 must not trigger an uninitialized sentinel stall on the next frame.
+    {
+        media::H264LoopPlayer zPlayer;
+        CHECK(zPlayer.openMemory(kTinyH264, sizeof(kTinyH264), 24.0));
+        ui::Image zFrame;
+        CHECK(zPlayer.advance(0, zFrame));
+        CHECK(zPlayer.decodedFrameCount() == 1);
+        CHECK(zPlayer.advance(50, zFrame));
+        CHECK(zPlayer.decodedFrameCount() == 2);
+        zPlayer.release();
+    }
+
+    // 11. Real H264LoopPlayer wired inside OnboardingAnimator: focus-switch pause/resume,
+    //     no double-pacing frame drop when polled at 40 ms vs 42 ms, and 0-byte release.
+    {
+        auto realVid = std::make_unique<media::H264LoopPlayer>();
+        CHECK(realVid->openMemory(kTinyH264, sizeof(kTinyH264), 24.0));
+        const media::H264LoopPlayer* vidPtr = realVid.get();
+
+        ui::OnboardingAnimator anim;
+        anim.initFromImagesForTest(ui::Image{}, ui::Image{}, std::move(realVid), nullptr);
+        CHECK(anim.hasVideo(0));
+        CHECK(anim.isProceduralActive(1));
+
+        // Initial delivery at t=0 + early poll at t=40 (before 42 ms 24fps cadence) must NOT
+        // consume the next window; t=42 immediately decodes frame 2.
+        CHECK(anim.step(0, 0));
+        CHECK(vidPtr->decodedFrameCount() == 1);
+        CHECK(!anim.step(0, 40));
+        CHECK(vidPtr->decodedFrameCount() == 1);
+        CHECK(anim.step(0, 42));
+        CHECK(vidPtr->decodedFrameCount() == 2);
+
+        // Switching to procedural GFN side pauses Xbox video; stepping GFN leaves Xbox frozen.
+        CHECK(anim.step(1, 90));
+        CHECK(anim.step(1, 140));
+        CHECK(vidPtr->decodedFrameCount() == 2);
+
+        // Returning to Xbox resumes without jumping, then loops smoothly and frees 100% on release.
+        CHECK(anim.step(0, 200));
+        uint64_t t = 200;
+        for (int i = 0; i < 6; ++i) {
+            t += 45;
+            CHECK(anim.step(0, t));
+        }
+        CHECK(vidPtr->loopCount() >= 1);
+        anim.release();
+        CHECK(anim.estimatedBytes() == 0);
+        CHECK(!anim.isLoaded());
+    }
 }
 
 void runMediaTests() {

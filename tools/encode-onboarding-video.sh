@@ -59,8 +59,8 @@ done
 
 command -v ffmpeg >/dev/null 2>&1 || { echo "error: ffmpeg not found in PATH" >&2; exit 1; }
 [[ -f "$input" ]] || { echo "error: input file not found: $input" >&2; exit 1; }
-[[ "$width" =~ ^[0-9]+$ && "$height" =~ ^[0-9]+$ && $((width % 2)) -eq 0 && $((height % 2)) -eq 0 && "$width" -ge 64 && "$height" -ge 64 ]] || {
-    echo "error: width and height must be even integers >= 64 (got ${width}x${height})" >&2
+[[ "$width" =~ ^[0-9]+$ && "$height" =~ ^[0-9]+$ && $((width % 2)) -eq 0 && $((height % 2)) -eq 0 && "$width" -ge 64 && "$height" -ge 64 && "$width" -le 1920 && "$height" -le 1080 ]] || {
+    echo "error: width and height must be even integers in 64..1920 x 64..1080 (got ${width}x${height})" >&2
     exit 2
 }
 [[ "$fps" =~ ^[0-9]+$ && "$fps" -ge 12 && "$fps" -le 30 ]] || {
@@ -77,10 +77,15 @@ if [[ $maxrate =~ ^([0-9]+)([kKmM]?)$ ]]; then
     bufsize="$((BASH_REMATCH[1] * 2))${BASH_REMATCH[2]}"
 fi
 
+level=3.1
+if (( width * height > 1280 * 720 )); then
+    level=4.0
+fi
+
 ffmpeg -y -i "$input" \
     -an -sn -dn \
     -vf "scale=${width}:${height}:force_original_aspect_ratio=increase:out_color_matrix=bt709:out_range=tv,crop=${width}:${height},fps=${fps},format=yuv420p" \
-    -c:v libx264 -profile:v main -level 3.1 \
+    -c:v libx264 -profile:v main -level "$level" \
     -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 \
     -preset slow -crf "$crf" -maxrate "$maxrate" -bufsize "$bufsize" \
     -bf 0 -g "$gop" -keyint_min "$gop" -sc_threshold 0 \

@@ -3,6 +3,7 @@
 #include "media/h264_loop_player.h"
 
 #include "platform/platform.h"
+#include "util/fs.h"
 #include "util/log.h"
 
 extern "C" {
@@ -121,6 +122,15 @@ bool H264LoopPlayer::resetParser() {
 }
 
 bool H264LoopPlayer::openFile(const std::string& path, double targetFps) {
+    uint64_t diskBytes = 0;
+    if (fs::fileSize(path, diskBytes)) {
+        if (diskBytes == 0) return false;
+        if (diskBytes > kMaxBitstreamBytes) {
+            XC_LOGW("onboarding video: %s exceeds %zu MB cap (%llu bytes)", path.c_str(),
+                    kMaxBitstreamBytes >> 20, static_cast<unsigned long long>(diskBytes));
+            return false;
+        }
+    }
     std::string bytes;
     if (!platform::readFile(path, bytes) || bytes.empty()) return false;
     if (bytes.size() > kMaxBitstreamBytes) {
@@ -168,6 +178,7 @@ bool H264LoopPlayer::openMemory(const uint8_t* data, size_t size, double targetF
     haveFirstFrame_ = true;
     deliveredFirst_ = false;
     paused_ = false;
+    haveLastStep_ = false;
     lastStepMs_ = 0;
     return true;
 }
@@ -307,12 +318,14 @@ bool H264LoopPlayer::advance(uint64_t nowMs, xc::ui::Image& out) {
         firstFrame_ = {};
         deliveredFirst_ = true;
         paused_ = false;
+        haveLastStep_ = true;
         lastStepMs_ = nowMs;
         return out.w > 0 && out.h > 0;
     }
 
-    if (paused_ || lastStepMs_ == 0 || nowMs <= lastStepMs_) {
+    if (paused_ || !haveLastStep_ || nowMs <= lastStepMs_) {
         paused_ = false;
+        haveLastStep_ = true;
         lastStepMs_ = nowMs;
         return out.w > 0 && out.h > 0;
     }
@@ -367,6 +380,7 @@ void H264LoopPlayer::release() {
     haveFirstFrame_ = false;
     deliveredFirst_ = false;
     paused_ = false;
+    haveLastStep_ = false;
     lastStepMs_ = 0;
     width_ = 0;
     height_ = 0;

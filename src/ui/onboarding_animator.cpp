@@ -351,17 +351,17 @@ void OnboardingAnimator::renderXboxProcedural(float tSec) {
             const uint32_t c00 = s0[0], c10 = s0[1];
             const uint32_t c01 = s0[kProcW], c11 = s0[kProcW + 1];
 
-            const uint32_t rTop = ((c00 & 0xFFu) * ifx + (c10 & 0xFFu) * fx) >> 4;
-            const uint32_t rBot = ((c01 & 0xFFu) * ifx + (c11 & 0xFFu) * fx) >> 4;
-            int r = static_cast<int>((rTop * ify + rBot * fy) >> 4);
+            const uint32_t rTop = (c00 & 0xFFu) * ifx + (c10 & 0xFFu) * fx;
+            const uint32_t rBot = (c01 & 0xFFu) * ifx + (c11 & 0xFFu) * fx;
+            int r = static_cast<int>((rTop * ify + rBot * fy + 128u) >> 8);
 
-            const uint32_t gTop = (((c00 >> 8) & 0xFFu) * ifx + ((c10 >> 8) & 0xFFu) * fx) >> 4;
-            const uint32_t gBot = (((c01 >> 8) & 0xFFu) * ifx + ((c11 >> 8) & 0xFFu) * fx) >> 4;
-            int g = static_cast<int>((gTop * ify + gBot * fy) >> 4);
+            const uint32_t gTop = ((c00 >> 8) & 0xFFu) * ifx + ((c10 >> 8) & 0xFFu) * fx;
+            const uint32_t gBot = ((c01 >> 8) & 0xFFu) * ifx + ((c11 >> 8) & 0xFFu) * fx;
+            int g = static_cast<int>((gTop * ify + gBot * fy + 128u) >> 8);
 
-            const uint32_t bTop = (((c00 >> 16) & 0xFFu) * ifx + ((c10 >> 16) & 0xFFu) * fx) >> 4;
-            const uint32_t bBot = (((c01 >> 16) & 0xFFu) * ifx + ((c11 >> 16) & 0xFFu) * fx) >> 4;
-            int b = static_cast<int>((bTop * ify + bBot * fy) >> 4);
+            const uint32_t bTop = ((c00 >> 16) & 0xFFu) * ifx + ((c10 >> 16) & 0xFFu) * fx;
+            const uint32_t bBot = ((c01 >> 16) & 0xFFu) * ifx + ((c11 >> 16) & 0xFFu) * fx;
+            int b = static_cast<int>((bTop * ify + bBot * fy + 128u) >> 8);
 
             // Subtle emerald volumetric mist shimmer along the painted cloud tendrils.
             const int mg = mistGlow[idx];
@@ -633,7 +633,7 @@ void OnboardingAnimator::renderGfnProcedural(float tSec) {
 
 bool OnboardingAnimator::needsStep(uint64_t nowMs) const {
     if (!loaded_) return true;
-    if (lastStepMs_ == 0 || nowMs < lastStepMs_) return true;
+    if (!haveLastStep_ || nowMs < lastStepMs_) return true;
     return (nowMs - lastStepMs_) >= adaptiveIntervalMs_;
 }
 
@@ -653,14 +653,15 @@ bool OnboardingAnimator::step(int focusedSide, uint64_t nowMs) {
     }
 
     const bool needInitialFrame = (stepCount_[focusedSide] == 0);
-    if (!focusChanged && !needInitialFrame && lastStepMs_ != 0 && nowMs >= lastStepMs_ &&
+    if (!focusChanged && !needInitialFrame && haveLastStep_ && nowMs >= lastStepMs_ &&
         (nowMs - lastStepMs_) < adaptiveIntervalMs_) {
         return false;
     }
 
     const uint64_t t0Us = platform::nowUs();
-    if (lastPhaseMs_ == 0 || nowMs < lastPhaseMs_) {
+    if (!haveLastPhase_ || nowMs < lastPhaseMs_) {
         lastPhaseMs_ = nowMs;
+        haveLastPhase_ = true;
     }
     const float dtSec = std::clamp(static_cast<float>(nowMs - lastPhaseMs_) / 1000.0f, 0.0f, 0.1f);
     lastPhaseMs_ = nowMs;
@@ -670,11 +671,15 @@ bool OnboardingAnimator::step(int focusedSide, uint64_t nowMs) {
     }
 
     const LoopVideoSource* activeVideo = nullptr;
+    bool producedFrame = true;
     if (focusedSide == 0) {
         if (xboxVideo_) {
+            const uint64_t prevDecoded = xboxVideo_->decodedFrameCount();
+            const bool wasReady = xboxVideoReady_;
             if (xboxVideo_->advance(nowMs, xboxVideoFrame_)) {
                 xboxVideoReady_ = true;
                 activeVideo = xboxVideo_.get();
+                producedFrame = focusChanged || !wasReady || (xboxVideo_->decodedFrameCount() != prevDecoded);
             } else {
                 // Runtime decode failure: fall back cleanly to procedural animation.
                 XC_LOGW("onboarding Xbox video decode stopped; falling back to procedural animation");
@@ -690,9 +695,12 @@ bool OnboardingAnimator::step(int focusedSide, uint64_t nowMs) {
         }
     } else {
         if (gfnVideo_) {
+            const uint64_t prevDecoded = gfnVideo_->decodedFrameCount();
+            const bool wasReady = gfnVideoReady_;
             if (gfnVideo_->advance(nowMs, gfnVideoFrame_)) {
                 gfnVideoReady_ = true;
                 activeVideo = gfnVideo_.get();
+                producedFrame = focusChanged || !wasReady || (gfnVideo_->decodedFrameCount() != prevDecoded);
             } else {
                 XC_LOGW("onboarding GeForce NOW video decode stopped; falling back to procedural animation");
                 gfnVideo_->release();
@@ -720,6 +728,10 @@ bool OnboardingAnimator::step(int focusedSide, uint64_t nowMs) {
 #endif
     // Keep UI snappy on slower CPUs by skipping background ticks if a step exceeds budget.
     adaptiveIntervalMs_ = std::clamp(std::max(targetIntervalMs, costMs * 2u), targetIntervalMs, 125u);
+    if (!producedFrame) {
+        return false;
+    }
+    haveLastStep_ = true;
     lastStepMs_ = nowMs;
     ++stepCount_[focusedSide];
     return true;
@@ -773,6 +785,8 @@ void OnboardingAnimator::release() {
     std::vector<uint8_t>().swap(gfnHexSheen_);
 
     loaded_ = false;
+    haveLastStep_ = false;
+    haveLastPhase_ = false;
     lastFocusedSide_ = -1;
     lastStepMs_ = 0;
     lastPhaseMs_ = 0;

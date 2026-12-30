@@ -4709,6 +4709,24 @@ static void testGfnAnswerSdpPatchAndNvstV3Rumble() {
         CHECK(patchedLow.find(
             "a=fmtp:96 profile-level-id=42e01f;x-google-min-bitrate=1000;x-google-start-bitrate=1500;x-google-max-bitrate=2000\r\n") != std::string::npos);
         CHECK(patchedLow.find("a=fmtp:96x bogus=1\r\n") != std::string::npos);
+
+        // Multiple a=fmtp lines for the same PT: inject x-google-* once, strip stale hints
+        // from secondary lines, and drop empty leftover a=fmtp lines.
+        const std::string multiFmtp =
+            "v=0\r\n"
+            "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
+            "a=rtpmap:96 H264/90000\r\n"
+            "a=fmtp:96 level-asymmetry-allowed=1;profile-level-id=42e01f\r\n"
+            "a=fmtp:96 x-google-max-bitrate=2000;x-google-start-bitrate=1500\r\n"
+            "a=fmtp:96 packetization-mode=1;x-google-min-bitrate=500\r\n";
+        const std::string patchedMulti = patchGfnVideoAnswerSdp(multiFmtp, 10000);
+        const auto firstXMax = patchedMulti.find("x-google-max-bitrate=10000");
+        CHECK(firstXMax != std::string::npos);
+        CHECK(patchedMulti.find("x-google-max-bitrate=", firstXMax + 1) == std::string::npos);
+        CHECK(patchedMulti.find("x-google-max-bitrate=2000") == std::string::npos);
+        CHECK(patchedMulti.find("x-google-min-bitrate=500") == std::string::npos);
+        CHECK(patchedMulti.find("a=fmtp:96 packetization-mode=1\r\n") != std::string::npos);
+        CHECK(patchedMulti.find("a=fmtp:96 \r\n") == std::string::npos);
     }
 
     // 3. NVST v3-wrapped 0x010b rumble TLV & kind=4 impulse-trigger rumble decoding

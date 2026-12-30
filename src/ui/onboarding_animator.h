@@ -92,6 +92,8 @@ private:
     void renderGfnProcedural(float tSec);
 
     bool loaded_ = false;
+    bool haveLastStep_ = false;
+    bool haveLastPhase_ = false;
     int lastFocusedSide_ = -1;
     uint64_t lastStepMs_ = 0;
     uint64_t lastPhaseMs_ = 0;
