@@ -44,6 +44,7 @@ int gfnBitstreamFormatForSdp(const std::string& answerSdp) {
 }
 
 std::string patchGfnVideoAnswerSdp(const std::string& answerSdp, uint32_t maxBitrateKbps) {
+    maxBitrateKbps = std::max(1000u, maxBitrateKbps);
     std::string out;
     out.reserve(answerSdp.size() + 128);
     bool inVideo = false;
@@ -146,7 +147,8 @@ std::string patchGfnVideoAnswerSdp(const std::string& answerSdp, uint32_t maxBit
                 const std::string up = upperCopy(content);
                 if (up.find(" H264/") != std::string::npos ||
                     up.find(" H265/") != std::string::npos ||
-                    up.find(" HEVC/") != std::string::npos) {
+                    up.find(" HEVC/") != std::string::npos ||
+                    up.find(" AV1/") != std::string::npos) {
                     int pt = -1;
                     const char* b = content.data() + 9;
                     const char* e = content.data() + content.size();

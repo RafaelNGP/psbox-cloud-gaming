@@ -355,12 +355,10 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         prevSpeedBtn_ = false;
         lastRemoteCursorVisible_ = false;
         gfnImeOpen_ = false;
-        touchPtrActive_ = false;
+        resetTouchPointer_();
         touchPtrClickQueue_.clear();
         touchPtrHeldBtn_ = 0;
         touchPtrHoldUntilMs_ = 0;
-        touchPtrDeltaRemX_ = 0.0f;
-        touchPtrDeltaRemY_ = 0.0f;
         touchPtrPendingDx_ = 0;
         touchPtrPendingDy_ = 0;
         touchPtrPendingWheel_ = 0;
@@ -1285,8 +1283,9 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         }
         // Pump paced OSK keystrokes (32 ms hold / 32 ms gap) and mobile touch-pointer clicks/wheel.
         // Never emit new KeyDowns or mouse clicks while the stream menu is open; release anything held.
-        if (menu_.isOpen()) {
+        if (menu_.isOpen() || streamKeyboard_.isOpen()) {
             streamKeyboard_.releaseHeld(ctrlKbm.keys);
+            resetTouchPointer_();
             touchPtrClickQueue_.clear();
             touchPtrHeldBtn_ = 0;
             touchPtrHoldUntilMs_ = 0;
@@ -1916,23 +1915,19 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
             display::setOverlay(overlayCanvas_.data(), ui::StreamKeyboard::kX, ui::StreamKeyboard::kY,
                                 overlayCanvas_.width(), overlayCanvas_.height(), 245);
 #if defined(XC_PLATFORM_MOBILE)
-        } else if (touchOverlayVisible || (isGfnStream_ || mouseKeyboard_) || (showSessionTimer && platform::hasTouchscreen())) {
+        } else if (touchOverlayVisible) {
             if (touchCanvas_.width() != static_cast<int>(display::kWidth) ||
                 touchCanvas_.height() != static_cast<int>(display::kHeight)) {
                 touchCanvas_.reset(static_cast<int>(display::kWidth), static_cast<int>(display::kHeight));
             } else {
                 touchCanvas_.clearTransparent();
             }
-            if (touchOverlayVisible) {
-                touchOverlay_.render(touchCanvas_);
-                touchOverlay_.clearDirty();
-            } else {
-                touchOverlay_.drawPullTab(touchCanvas_, 0.35f);
-            }
+            touchOverlay_.render(touchCanvas_);
+            touchOverlay_.clearDirty();
             if (isGfnStream_ || mouseKeyboard_) {
                 // Clean translucent vector keyboard icon without a dark solid background
                 const ui::Rect kbIconRect{80, 28, 60, 52};
-                const float kbAlpha = touchOverlayVisible ? std::max(0.75f, touchOverlay_.opacity()) : 0.65f;
+                const float kbAlpha = std::max(0.75f, touchOverlay_.opacity());
                 ui::TouchPadOverlay::drawKeyboardIcon(touchCanvas_, kbIconRect, kbAlpha);
             }
             const ui::Rect pullTab{0, 28, (isGfnStream_ || mouseKeyboard_) ? 144 : 68, 52};
@@ -1972,6 +1967,78 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                 blit(touchCanvas_, auxCanvas3_, pos.x, pos.y, timerOpacity);
             }
             display::setOverlay(touchCanvas_.data(), 0, 0, touchCanvas_.width(), touchCanvas_.height(), 255);
+        } else if (platform::hasTouchscreen()) {
+            // Compact mobile HUD when the virtual gamepad is hidden (e.g., Bluetooth controller):
+            // avoid clearing/uploading an 8.3 MB 1920x1080 canvas for a small top-left strip.
+            const int stripW = (isGfnStream_ || mouseKeyboard_) ? 148 : 72;
+            static ui::Canvas mobileStrip(148, 84);
+            if (mobileStrip.width() != stripW || mobileStrip.height() != 84) {
+                mobileStrip.reset(stripW, 84);
+            } else {
+                mobileStrip.clearTransparent();
+            }
+            touchOverlay_.drawPullTab(mobileStrip, 0.35f);
+            if (isGfnStream_ || mouseKeyboard_) {
+                const ui::Rect kbIconRect{80, 28, 60, 52};
+                ui::TouchPadOverlay::drawKeyboardIcon(mobileStrip, kbIconRect, 0.65f);
+            }
+            const ui::Rect pullTab{0, 28, (isGfnStream_ || mouseKeyboard_) ? 144 : 68, 52};
+            struct Layer { const ui::Canvas* canvas; ui::Rect rect; int alpha; };
+            std::vector<Layer> layers;
+            layers.reserve(4);
+            layers.push_back({&mobileStrip, ui::Rect{0, 0, mobileStrip.width(), mobileStrip.height()}, 255});
+            ui::Rect occupied{};
+            if (resBanner.active) {
+                ui::renderProgressPanel(auxCanvas1_, fonts_, resBanner.title, resBanner.subtitle,
+                                        resBanner.progress, resBanner.completed);
+                occupied = {(int(display::kWidth) - auxCanvas1_.width()) / 2, 28, auxCanvas1_.width(), auxCanvas1_.height()};
+                if (overlaps(occupied, pullTab)) occupied.y = pullTab.y + pullTab.h + 8;
+                layers.push_back({&auxCanvas1_, occupied, 242});
+                if (stats || warning) {
+                    renderOther(auxCanvas2_);
+                    if (auxCanvas2_.width() > 0 && auxCanvas2_.height() > 0) {
+                        auto otherPos = otherPosition(auxCanvas2_);
+                        if (overlaps(otherPos, pullTab)) otherPos.x = pullTab.x + pullTab.w + 12;
+                        if (overlaps(otherPos, occupied)) otherPos.y = occupied.y + occupied.h + 8;
+                        layers.push_back({&auxCanvas2_, otherPos, 200});
+                    }
+                }
+            } else if (auto shown = toasts ? platform::toasts().visible(nowMs) : std::vector<std::string>(); !shown.empty()) {
+                ui::renderToastPanel(auxCanvas1_, fonts_, shown);
+                occupied = {(int(display::kWidth) - auxCanvas1_.width()) / 2, 28, auxCanvas1_.width(), auxCanvas1_.height()};
+                layers.push_back({&auxCanvas1_, occupied, 235});
+            } else if (stats || warning) {
+                renderOther(auxCanvas1_);
+                if (auxCanvas1_.width() > 0 && auxCanvas1_.height() > 0) {
+                    occupied = otherPosition(auxCanvas1_);
+                    if (overlaps(occupied, pullTab)) occupied.x = pullTab.x + pullTab.w + 12;
+                    layers.push_back({&auxCanvas1_, occupied, 200});
+                }
+            }
+            if (showSessionTimer) {
+                menu_.renderTimer(auxCanvas3_, style, timerSeconds, info.sessionLeft < 0);
+                auto pos = timerPosition(auxCanvas3_);
+                if (overlaps(pos, pullTab)) pos.x = pullTab.x + pullTab.w + 6;
+                if (overlaps(pos, occupied)) pos.y = occupied.y + occupied.h + 6;
+                layers.push_back({&auxCanvas3_, pos, timerOpacity});
+            }
+            if (layers.size() == 1) {
+                display::setOverlay(mobileStrip.data(), 0, 0, mobileStrip.width(), mobileStrip.height(), 255);
+            } else {
+                int minX = layers[0].rect.x, minY = layers[0].rect.y;
+                int maxX = layers[0].rect.x + layers[0].rect.w, maxY = layers[0].rect.y + layers[0].rect.h;
+                for (size_t i = 1; i < layers.size(); ++i) {
+                    minX = std::min(minX, layers[i].rect.x);
+                    minY = std::min(minY, layers[i].rect.y);
+                    maxX = std::max(maxX, layers[i].rect.x + layers[i].rect.w);
+                    maxY = std::max(maxY, layers[i].rect.y + layers[i].rect.h);
+                }
+                overlayCanvas_.reset(maxX - minX, maxY - minY);
+                for (const auto& l : layers) {
+                    blit(overlayCanvas_, *l.canvas, l.rect.x - minX, l.rect.y - minY, l.alpha);
+                }
+                display::setOverlay(overlayCanvas_.data(), minX, minY, overlayCanvas_.width(), overlayCanvas_.height(), 255);
+            }
 #endif
         } else if (resBanner.active) {
             ui::renderProgressPanel(auxCanvas1_, fonts_, resBanner.title, resBanner.subtitle,
@@ -2150,6 +2217,17 @@ void StreamScreen::applyPendingResolution_() {
     overlaySeq_ = 0;
 }
 
+void StreamScreen::resetTouchPointer_() {
+    touchPtrActive_ = false;
+    touchPtrPrimaryId_ = 0;
+    touchPtrSecondaryId_ = 0;
+    touchPtrHadSecond_ = false;
+    touchPtrMoved_ = false;
+    touchPtrDeltaRemX_ = 0.0f;
+    touchPtrDeltaRemY_ = 0.0f;
+    touchPtrWheelRem_ = 0.0f;
+}
+
 void StreamScreen::idle() {
     setMouseCaptured_(false);  // the stream ended: the mouse is the menus' again
     pendingResApply_ = false;
@@ -2200,12 +2278,10 @@ void StreamScreen::idle() {
         prevSpeedBtn_ = false;
         lastRemoteCursorVisible_ = false;
         gfnImeOpen_ = false;
-        touchPtrActive_ = false;
+        resetTouchPointer_();
         touchPtrClickQueue_.clear();
         touchPtrHeldBtn_ = 0;
         touchPtrHoldUntilMs_ = 0;
-        touchPtrDeltaRemX_ = 0.0f;
-        touchPtrDeltaRemY_ = 0.0f;
         touchPtrPendingDx_ = 0;
         touchPtrPendingDy_ = 0;
         touchPtrPendingWheel_ = 0;
@@ -2261,6 +2337,7 @@ bool StreamScreen::onTouch(const app::shell::TouchEvent& ev) {
             activeTouchFingers_.clear();
             fingerDownTimeMs_.clear();
             touchOverlay_.reset();
+            resetTouchPointer_();
             setVirtualGamepad(0, input::ControllerState{});
             input::triggerHaptic(input::HapticType::HeavyClick);
             if (menu_.isOpen()) {
@@ -2282,7 +2359,7 @@ bool StreamScreen::onTouch(const app::shell::TouchEvent& ev) {
     if (ev.kind == app::shell::TouchEvent::Kind::Down && ev.x >= 0.0f && ev.x <= pullTabMaxX && ev.y >= 0.0f && ev.y <= 100.0f) {
         input::triggerHaptic(input::HapticType::Click);
         touchOverlay_.reset();
-        touchPtrActive_ = false;
+        resetTouchPointer_();
         if (menu_.isOpen()) {
             menu_.close();
             touchOverlay_.markDirty();
@@ -2330,7 +2407,7 @@ bool StreamScreen::onTouch(const app::shell::TouchEvent& ev) {
         ev.x >= 74.0f && ev.x <= 148.0f && ev.y >= 0.0f && ev.y <= 100.0f) {
         input::triggerHaptic(input::HapticType::Click);
         touchOverlay_.reset();
-        touchPtrActive_ = false;
+        resetTouchPointer_();
         if (platform::systemKeyboardAvailable() &&
             platform::openSystemKeyboard(ui::tr(ui::Str::MenuVirtualKeyboard), "", 256,
                                          platform::KeyboardKind::Text)) {

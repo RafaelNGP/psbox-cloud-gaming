@@ -4658,6 +4658,17 @@ static void testGfnAnswerSdpPatchAndNvstV3Rumble() {
         CHECK(patched.find("a=rtcp-fb:96 goog-remb", first + 1) == std::string::npos);
     }
 
+    // 2b. Defensive bitrate floor and AV1 goog-remb injection
+    {
+        const std::string raw =
+            "v=0\r\n"
+            "m=video 9 UDP/TLS/RTP/SAVPF 98\r\n"
+            "a=rtpmap:98 AV1/90000\r\n";
+        const std::string patched = patchGfnVideoAnswerSdp(raw, 0);
+        CHECK(patched.find("b=AS:1000\r\n") != std::string::npos);
+        CHECK(patched.find("a=rtcp-fb:98 goog-remb\r\n") != std::string::npos);
+    }
+
     // 3. NVST v3-wrapped 0x010b rumble TLV & kind=4 impulse-trigger rumble decoding
     {
         // v3 envelope (0x23 + 8 B timestamp + 0x22) + TLV 0x010b kind=4 (12 B record)
@@ -4705,11 +4716,16 @@ static void testGfnAnswerSdpPatchAndNvstV3Rumble() {
             CHECK(out[0].durationMs == 250);
         }
 
-        // Truncated malformed v3 envelope must not crash or emit rumble
-        const uint8_t trunc[] = {0x23, 0, 0, 0, 0, 0, 0, 0, 0, 0x21, 0x00};
+        // Truncated malformed v3 envelope must not crash, emit rumble, or misparse
+        // timestamp bytes containing 0x0109 as a session-ended command!
+        const uint8_t trunc[] = {0x23, 0, 0, 0, 0x09, 0x01, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00, 0x21};
         out.clear();
-        forEachControlEvent(trunc, sizeof trunc, [&](const Vibration& v) { out.push_back(v); }, {});
+        int sessionCmds = 0;
+        forEachControlEvent(trunc, sizeof trunc,
+                            [&](const Vibration& v) { out.push_back(v); },
+                            [&](uint16_t, uint32_t) { ++sessionCmds; });
         CHECK(out.empty());
+        CHECK(sessionCmds == 0);
     }
 }
 

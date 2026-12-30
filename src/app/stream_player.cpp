@@ -571,6 +571,7 @@ struct StreamPlayer::Impl {
         platform::setThreadRealtimePriority();
         audioDecoder.resetPlc();
         audioLatency.reset();
+        audioPacketMs_.store(audioLatency.packetMs, std::memory_order_relaxed);
         media::audioQueue().setRefill(static_cast<size_t>(audioLatency.targetMs) * 48);
         QueuedAudioPacket packet;
         bool first = true;

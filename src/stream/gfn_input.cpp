@@ -500,7 +500,7 @@ void forEachControlEvent(const uint8_t* data, size_t len,
                          const std::function<void(const Vibration&)>& rumble,
                          const std::function<void(uint16_t, uint32_t)>& sessionCommand) {
     if (!data || len == 0) return;
-    unwrapNvstV3Envelope(data, len);
+    if (data[0] == 0x23u && !unwrapNvstV3Envelope(data, len)) return;
     Vibration legacy;
     if (GfnInputEncoder::decodeVibration(data, len, legacy)) {
         if (!legacy.durationMs && (legacy.leftMotor || legacy.rightMotor)) legacy.durationMs = 1000;

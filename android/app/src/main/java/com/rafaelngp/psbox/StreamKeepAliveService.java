@@ -26,6 +26,7 @@ public class StreamKeepAliveService extends Service {
     public static final String EXTRA_DETAIL = "detail";
 
     private static final Object sLock = new Object();
+    private static StreamKeepAliveService sInstance = null;
     private static volatile boolean sRunning = false;
     private static volatile boolean sDesiredActive = false;
     private static boolean sStartPending = false;
@@ -94,6 +95,9 @@ public class StreamKeepAliveService extends Service {
         } catch (Throwable t) {
             synchronized (sLock) {
                 sStartPending = false;
+                if (!sRunning) {
+                    sDesiredActive = false;
+                }
             }
             Log.w(TAG, "StreamKeepAliveService: start failed: " + t.getMessage());
         }
@@ -108,7 +112,13 @@ public class StreamKeepAliveService extends Service {
             // has executed startForeground() can trigger ForegroundServiceDidNotStartInTimeException.
             // If start is still pending and not yet running, let onStartCommand() call
             // startForeground() and immediately stopSelf().
+            // When stopping a running service, clear sRunning immediately so a rapid
+            // follow-up startOrUpdate() invokes startForegroundService() rather than only
+            // updating a notification on a service already queued for destruction.
             shouldStopNow = sRunning && !sStartPending;
+            if (shouldStopNow) {
+                sRunning = false;
+            }
         }
         if (!shouldStopNow) return;
         Context app = ctx.getApplicationContext();
@@ -199,6 +209,7 @@ public class StreamKeepAliveService extends Service {
                 sStartPending = false;
                 stillDesired = sDesiredActive;
                 sRunning = stillDesired;
+                sInstance = stillDesired ? this : null;
             }
             if (!stillDesired) {
                 Log.i(TAG, "StreamKeepAliveService stopped immediately after deferred cancel");
@@ -212,6 +223,9 @@ public class StreamKeepAliveService extends Service {
             synchronized (sLock) {
                 sStartPending = false;
                 sRunning = false;
+                if (sInstance == this) {
+                    sInstance = null;
+                }
             }
             Log.w(TAG, "StreamKeepAliveService: startForeground failed: " + t.getMessage());
             stopSelf(startId);
@@ -223,8 +237,13 @@ public class StreamKeepAliveService extends Service {
     @Override
     public void onDestroy() {
         synchronized (sLock) {
-            sRunning = false;
-            sStartPending = false;
+            if (sInstance == this) {
+                sInstance = null;
+                sRunning = false;
+            }
+            if (!sDesiredActive) {
+                sStartPending = false;
+            }
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {

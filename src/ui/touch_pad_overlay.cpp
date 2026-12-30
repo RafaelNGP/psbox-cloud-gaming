@@ -672,7 +672,7 @@ void TouchPadOverlay::updateStateAndInject_(bool markVisualDirty) {
         return;
     }
     input::ControllerState s{};
-    s.connected = isVisible();
+    s.connected = (overlayMode_ != 2 && !physicalSuppressed_ && !layoutStudio_);
     const float ySign = invertSticks_ ? -1.0f : 1.0f;
 
     for (const auto& t : touches_) {
@@ -752,7 +752,7 @@ void TouchPadOverlay::updateStateAndInject_(bool markVisualDirty) {
 
     state_ = s;
     xc::app::setVirtualGamepad(0, state_);
-    lastKeepaliveInjectMs_ = 0;
+    lastKeepaliveInjectMs_ = hasActiveTouch_() ? platform::nowMs() : 0;
     if (markVisualDirty) markDirty();
 }
 
@@ -863,7 +863,7 @@ void TouchPadOverlay::drawPullTab(Canvas& c, float alpha) const {
 }
 
 void TouchPadOverlay::drawKeyboardIcon(Canvas& c, Rect bounds, float alpha) {
-    if (bounds.w < 24 || bounds.h < 18 || alpha <= 0.01f) return;
+    if (bounds.w < 32 || bounds.h < 28 || alpha <= 0.01f) return;
     const uint8_t fgAlpha = static_cast<uint8_t>(std::clamp(alpha * 230.0f, 0.0f, 255.0f));
     const uint8_t shAlpha = static_cast<uint8_t>(std::clamp(alpha * 95.0f, 0.0f, 255.0f));
     const Color fg = rgba(245, 248, 255, fgAlpha);

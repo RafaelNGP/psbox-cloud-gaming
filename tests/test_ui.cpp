@@ -3432,6 +3432,15 @@ static void testTouchOverlayRedesignAndEmptyStatsSuppression() {
             t += 16;
         }
         CHECK(!overlay.isVisible());
+
+        // Touching a virtual button while physical-suppressed wakes overlay AND immediately
+        // reports state().connected == true (even before fade-in ticks opacity > 0).
+        app::shell::TouchEvent wakeA{app::shell::TouchEvent::Kind::Down, 3, 1655.0f, 685.0f};
+        CHECK(overlay.onTouch(wakeA));
+        CHECK(overlay.state().connected);
+        CHECK(overlay.state().btnA);
+        wakeA.kind = app::shell::TouchEvent::Kind::Up;
+        CHECK(overlay.onTouch(wakeA));
     }
 
     // 2. Controller-only free-space right stick camera control (no visual right stick circle)
@@ -3502,6 +3511,16 @@ static void testTouchOverlayRedesignAndEmptyStatsSuppression() {
             if (((c.data()[i] >> 24) & 0xFFu) >= 180u) ++litPixels;
         }
         CHECK(litPixels > 100 && litPixels < (c.width() * c.height()) / 2);
+
+        // Tiny bounds (< 32x28) must safely no-op without overflowing keycaps outside the frame.
+        ui::Canvas tiny(24, 18);
+        tiny.clearTransparent();
+        ui::TouchPadOverlay::drawKeyboardIcon(tiny, ui::Rect{0, 0, 24, 18}, 1.0f);
+        bool anyTinyLit = false;
+        for (int i = 0; i < tiny.width() * tiny.height(); ++i) {
+            if (((tiny.data()[i] >> 24) & 0xFFu) != 0u) { anyTinyLit = true; break; }
+        }
+        CHECK(!anyTinyLit);
     }
 
     // 4. Empty stats bar suppression when statsMask == 0 or selected metrics have no data

@@ -134,6 +134,7 @@ private:
     int gyroLiveApplied_[3] = {-1, -1, -1};  // level, yaw, pitch last given to the pad in the live test
     void startGyroCalibration_();
     void finishGyroCalibration_(bool cancelled);
+    void resetTouchPointer_();
     bool highRefresh_ = false;  // 120 Hz turned on for this stream
     bool isGfnStream_ = false;  // current active stream is GeForce NOW
     bool mouseKeyboard_ = false;  // the game takes native mouse and keyboard
