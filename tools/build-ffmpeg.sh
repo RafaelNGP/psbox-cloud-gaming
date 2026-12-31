@@ -9,7 +9,7 @@
 #   tools/build-ffmpeg.sh ps4  <build-dir>
 set -euo pipefail
 
-target=${1:?usage: build-ffmpeg.sh host|ps5|ps4|windows|android-*|ios-arm64 <build-dir>}
+target=${1:?usage: build-ffmpeg.sh host|ps5|ps4|windows|webos|android-*|ios-arm64 <build-dir>}
 build=$(mkdir -p "${2:?build dir}" && cd "$2" && pwd)
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 prefix=$build/ffmpeg
@@ -42,7 +42,7 @@ common=(
 
 # NASM for the x86 SIMD decoders (2-3x faster H.264); built once if missing.
 nasm=$(command -v nasm || true)
-if [[ -z $nasm && $(uname -s) != Darwin ]]; then
+if [[ -z $nasm && $(uname -s) != Darwin && $target != webos && $target != android-* && $target != ios-* ]]; then
     nasm=${XDG_CACHE_HOME:-$HOME/.cache}/xcloud-ps5/nasm/bin/nasm
     if [[ ! -x $nasm ]]; then
         tools=$(dirname "$(dirname "$nasm")")/..
@@ -51,7 +51,11 @@ if [[ -z $nasm && $(uname -s) != Darwin ]]; then
          make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" >/dev/null && make install >/dev/null 2>&1 || true)
     fi
 fi
-if [[ $(uname -s) == Darwin ]]; then common+=(--disable-x86asm); else common+=(--x86asmexe="$nasm"); fi
+if [[ $(uname -s) == Darwin || $target == webos || $target == android-* || $target == ios-* || -z $nasm ]]; then
+    common+=(--disable-x86asm)
+else
+    common+=(--x86asmexe="$nasm")
+fi
 
 # Hardware H.264 decoding through Vulkan Video (FFmpeg opens libvulkan at
 # run time: no new dependency for the AppImage). Its configure wants
@@ -69,7 +73,7 @@ if [[ $target == windows ]]; then
         cc_check="$mingw/bin/x86_64-w64-mingw32-clang"
     fi
 fi
-if [[ $target != android-* && $target != ios-* ]] && ! "$cc_check" -E -x c - <<<"$vkcheck" >/dev/null 2>&1; then
+if [[ $target != android-* && $target != ios-* && $target != webos ]] && ! "$cc_check" -E -x c - <<<"$vkcheck" >/dev/null 2>&1; then
     vkhdr=${XDG_CACHE_HOME:-$HOME/.cache}/xcloud-ps5/vulkan-headers-1.4.309
     if [[ ! -f $vkhdr/include/vulkan/vulkan.h ]]; then
         mkdir -p "$vkhdr"

@@ -415,3 +415,119 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
+  switch-app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Build Nintendo Switch NRO (devkitpro/devkita64)
+        run: bash tools/switch/build-nro.sh
+
+      - name: Verify Switch NRO
+        run: |
+          cd build-switch
+          [ -s psbox_switch.nro ] || { echo "::error::psbox_switch.nro missing"; exit 1; }
+          size=$(stat -c%s psbox_switch.nro)
+          (( size > 4000000 )) || { echo "::error::psbox_switch.nro unexpectedly small ($size bytes)"; exit 1; }
+          sha256sum -c psbox_switch.nro.sha256
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: psbox-switch-nro
+          path: |
+            build-switch/psbox_switch.nro
+            build-switch/psbox_switch.nro.sha256
+          if-no-files-found: error
+
+  webos-app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends cmake ninja-build rsync python3-pil curl xz-utils
+
+      - name: webOS SDK cache (openlgtv/buildroot-nc4)
+        id: webos-sdk-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/xcloud-ps5/webos-sdk
+          key: webos-sdk-buildroot-nc4-r1
+
+      - name: Install webOS SDK
+        if: steps.webos-sdk-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.cache/xcloud-ps5
+          work=$(mktemp -d)
+          curl -fSL -o "$work/webos-sdk.tar.gz" \
+            "https://github.com/openlgtv/buildroot-nc4/releases/latest/download/arm-webos-linux-gnueabi_sdk-buildroot-x86_64.tar.gz"
+          mkdir -p "$work/extract"
+          tar xzf "$work/webos-sdk.tar.gz" -C "$work/extract"
+          rm -rf ~/.cache/xcloud-ps5/webos-sdk
+          mv "$work/extract"/* ~/.cache/xcloud-ps5/webos-sdk
+          (cd ~/.cache/xcloud-ps5/webos-sdk && ./relocate-sdk.sh)
+          rm -rf "$work"
+
+      - name: FFmpeg webOS cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/xcloud-ps5/ffmpeg-webos
+          key: webos-ffmpeg-${{ hashFiles('.git/modules/deps/ffmpeg/HEAD', 'tools/build-ffmpeg.sh') }}
+
+      - name: Build and package LG webOS IPK
+        run: bash tools/webos/build-webos.sh
+
+      - name: Verify webOS binary and IPK structure
+        run: |
+          sdk="$HOME/.cache/xcloud-ps5/webos-sdk"
+          "$sdk/bin/arm-webos-linux-gnueabi-readelf" -Ws build-webos/psbox | grep -q callbackFunctionHook || {
+            echo "::error::Missing exported Starfish interposer symbol callbackFunctionHook"
+            exit 1
+          }
+          ipk=$(ls -1 build-webos/org.psbox.cloudgaming_*_arm.ipk | head -1)
+          [ -s "$ipk" ] || { echo "::error::webOS IPK missing"; exit 1; }
+          size=$(stat -c%s "$ipk")
+          (( size > 4000000 )) || { echo "::error::webOS IPK unexpectedly small ($size bytes)"; exit 1; }
+          python3 - "$ipk" <<'PY'
+          import io, sys, tarfile
+
+          path = sys.argv[1]
+          entries = {}
+          with open(path, "rb") as fh:
+              assert fh.read(8) == b"!<arch>\n", "not an ar archive"
+              while True:
+                  hdr = fh.read(60)
+                  if not hdr:
+                      break
+                  assert len(hdr) == 60, "truncated ar header"
+                  name = hdr[:16].decode("ascii").strip().rstrip("/")
+                  sz = int(hdr[48:58].decode("ascii").strip())
+                  data = fh.read(sz)
+                  if sz % 2 == 1:
+                      fh.read(1)
+                  entries[name] = data
+          for req in ("debian-binary", "control.tar.gz", "data.tar.gz"):
+              assert req in entries, f"missing {req}"
+          with tarfile.open(fileobj=io.BytesIO(entries["control.tar.gz"]), mode="r:gz") as tar:
+              ctrl = tar.extractfile("./control").read().decode("utf-8")
+              assert "Architecture: all" in ctrl, "control missing Architecture: all"
+          with tarfile.open(fileobj=io.BytesIO(entries["data.tar.gz"]), mode="r:gz") as tar:
+              names = tar.getnames()
+              assert any(n.endswith("packageinfo.json") for n in names), "data missing packageinfo.json"
+          print(f"ok: verified IPK structure ({path}, {len(names)} data entries)")
+          PY
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: psbox-webos-ipk
+          path: build-webos/org.psbox.cloudgaming_*_arm.ipk
+          if-no-files-found: error
+
