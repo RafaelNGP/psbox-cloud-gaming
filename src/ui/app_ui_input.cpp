@@ -138,6 +138,8 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev, std::function<void()>& o
         masterTabUserPicked_ = true;
         if (masterTab_ == MasterTab::GeForceNow && tab_ == Tab::Consoles) tab_ = Tab::GamePass;
         searching_ = false;
+        browseCategoryKey_.clear();
+        browseCategoryTitle_.clear();
         rebuild(false);
         dirty_ = true;
         if (masterTab_ == MasterTab::GeForceNow && accountStatus_.gfnConnected &&
@@ -156,6 +158,8 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev, std::function<void()>& o
         int next = (cur + (in.r1 ? 1 : subCount - 1)) % subCount;
         tab_ = static_cast<Tab>(next);
         searching_ = false;
+        browseCategoryKey_.clear();
+        browseCategoryTitle_.clear();
         dirty_ = true;
         if (tab_ == Tab::Consoles) ev.action = Action::ConsolesShown;
         return;
@@ -163,6 +167,20 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev, std::function<void()>& o
     if (in.l3 && !searching_) {
         ev.action = Action::RefreshLibrary;
         return;
+    }
+    if (in.r3 && !searching_ && !lastHiddenProductId_.empty()) {
+        const uint64_t nowMs = in.nowMs ? in.nowMs : platform::nowMs();
+        if (nowMs <= lastHiddenUntilMs_) {
+            hidden_.erase(lastHiddenProductId_);
+            lastHiddenProductId_.clear();
+            lastHiddenUntilMs_ = 0;
+            toast_ = tr(Str::UnhiddenToast);
+            toastUntil_ = 0;
+            rebuild(true);
+            prefsEvent(ev);
+            dirty_ = true;
+            return;
+        }
     }
     if (in.options) {
         screen_ = Screen::Settings;
@@ -187,6 +205,8 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev, std::function<void()>& o
         if (searchOnKeys_) {
             if ((in.back || in.triangle) && filterList_ < 0) {  // close the search (Circle closes an open list first)
                 searching_ = false;
+                browseCategoryKey_.clear();
+                browseCategoryTitle_.clear();
                 dirty_ = true;
                 return;
             }
@@ -301,7 +321,7 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev, std::function<void()>& o
                 dirty_ = true;
             }
             if (in.accept && focusedTile()) openDetails(*focusedTile());
-            if (in.square && focusedTile()) toggleHidden(*focusedTile(), ev);
+            if (in.square && focusedTile() && !focusedTile()->isShowAllTile) toggleHidden(*focusedTile(), ev);
             break;
         }
         case Tab::Library: {
@@ -758,6 +778,8 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
         }
         if (searching_) {
             searching_ = false;
+            browseCategoryKey_.clear();
+            browseCategoryTitle_.clear();
             dirty_ = true;
             return ev;
         }
@@ -1246,6 +1268,8 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
                 masterTabUserPicked_ = true;
                 if (masterTab_ == MasterTab::GeForceNow && tab_ == Tab::Consoles) tab_ = Tab::GamePass;
                 searching_ = false;
+                browseCategoryKey_.clear();
+                browseCategoryTitle_.clear();
                 searchOnKeys_ = false;
                 query_.clear();
                 rebuild(false);
@@ -1264,6 +1288,8 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
             if (hitR(subTabRects_[i])) {
                 tab_ = static_cast<Tab>(i);
                 searching_ = false;
+                browseCategoryKey_.clear();
+                browseCategoryTitle_.clear();
                 searchOnKeys_ = false;
                 query_.clear();
                 dirty_ = true;
@@ -3184,6 +3210,7 @@ void AppUi::handleAccountCenter(const NavInput& in, UiEvent& ev) {
         confirmPendingProviderEdit();
         if (ev.action == Action::None) confirmMousePendingProviderOnExit();
         accountCenterEditing_ = false;
+        accountCenterDisconnectConfirmRow_ = 0;
         screen_ = accountCenterReturnScreen_;
         dirty_ = true;
         return;
@@ -3203,6 +3230,7 @@ void AppUi::handleAccountCenter(const NavInput& in, UiEvent& ev) {
             dirty_ = true;
             return;
         }
+        accountCenterDisconnectConfirmRow_ = 0;
         confirmMousePendingProviderOnExit();
         screen_ = accountCenterReturnScreen_;
         dirty_ = true;
@@ -3212,6 +3240,7 @@ void AppUi::handleAccountCenter(const NavInput& in, UiEvent& ev) {
     if (in.down) {
         confirmPendingProviderEdit();
         accountCenterEditing_ = false;
+        accountCenterDisconnectConfirmRow_ = 0;
         if (onLeft) {
             if (leftIdx + 1 < static_cast<int>(leftRows.size())) setFocusRow(leftRows[static_cast<size_t>(leftIdx + 1)]);
             else if (!leftRows.empty()) setFocusRow(leftRows.front());
@@ -3225,6 +3254,7 @@ void AppUi::handleAccountCenter(const NavInput& in, UiEvent& ev) {
     if (in.up) {
         confirmPendingProviderEdit();
         accountCenterEditing_ = false;
+        accountCenterDisconnectConfirmRow_ = 0;
         if (onLeft) {
             if (leftIdx > 0) setFocusRow(leftRows[static_cast<size_t>(leftIdx - 1)]);
             else if (!leftRows.empty()) setFocusRow(leftRows.back());
@@ -3238,6 +3268,7 @@ void AppUi::handleAccountCenter(const NavInput& in, UiEvent& ev) {
     auto switchColumn = [&]() {
         confirmPendingProviderEdit();
         accountCenterEditing_ = false;
+        accountCenterDisconnectConfirmRow_ = 0;
         if (onLeft && !rightRows.empty()) {
             const int targetIdx = std::min(leftIdx, static_cast<int>(rightRows.size()) - 1);
             setFocusRow(rightRows[static_cast<size_t>(targetIdx)]);
@@ -3337,32 +3368,49 @@ void AppUi::handleAccountCenter(const NavInput& in, UiEvent& ev) {
     }
     switch (rowId) {
         case 0:
+            accountCenterDisconnectConfirmRow_ = 0;
             ev.action = Action::SignInXbox;
             break;
         case 13:
+            accountCenterDisconnectConfirmRow_ = 0;
             signInCheckFromAccountCenter_ = true;
             screen_ = Screen::Settings;
             openTester(Tester::SignInCheck);
             requestSignInCheck(ev, false);
             break;
         case 1:
+            if (accountCenterDisconnectConfirmRow_ != 1) {
+                accountCenterDisconnectConfirmRow_ = 1;
+                dirty_ = true;
+                break;
+            }
+            accountCenterDisconnectConfirmRow_ = 0;
             ev.action = Action::SignOutXbox;
             break;
         case 2:
+            accountCenterDisconnectConfirmRow_ = 0;
             if (!accountStatus_.gfnConnected && accountStatus_.gfnConnecting) break;
             accountCenterProviderPendingConfirm_ = false;
             accountCenterProviderBaseline_ = gfnProvider_;
             ev.action = Action::SignInGfn;
             break;
         case 5:
+            accountCenterDisconnectConfirmRow_ = 0;
             ev.action = Action::RefreshGfnLibrary;
             break;
         case 6:
+            if (accountCenterDisconnectConfirmRow_ != 6) {
+                accountCenterDisconnectConfirmRow_ = 6;
+                dirty_ = true;
+                break;
+            }
+            accountCenterDisconnectConfirmRow_ = 0;
             accountCenterProviderPendingConfirm_ = false;
             accountCenterProviderBaseline_ = gfnProvider_;
             ev.action = Action::SignOutGfn;
             break;
         default:
+            accountCenterDisconnectConfirmRow_ = 0;
             break;
     }
 }

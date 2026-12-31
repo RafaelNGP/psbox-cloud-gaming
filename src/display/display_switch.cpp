@@ -318,6 +318,7 @@ bool g_overlayDirty = false;     // guarded by g_swapMutex
 std::atomic<bool> g_streamingMode{false};
 std::atomic<bool> g_uiFullFrame{false};
 std::atomic<int> g_streamAspect{0};
+std::atomic<int> g_safeL{0}, g_safeT{0}, g_safeR{0}, g_safeB{0};
 std::atomic<int> g_sharpness{0};  // 0..256
 int g_physW = 1280;
 int g_physH = 720;
@@ -574,9 +575,20 @@ void presentRgbaGpuLocked(const uint32_t* pixels, int w, int h) {
 
     dk::ImageView view{g_fbs[slot]};
     g_cmdbuf.bindRenderTargets({&view});
-    g_cmdbuf.setViewports(0, {{0.0f, 0.0f, static_cast<float>(g_fbW), static_cast<float>(g_fbH), 0.0f, 1.0f}});
-    g_cmdbuf.setScissors(0, {{0, 0, static_cast<uint32_t>(g_fbW), static_cast<uint32_t>(g_fbH)}});
-    g_cmdbuf.clearColor(0, DkColorMask_RGBA, 0.03f, 0.05f, 0.09f, 1.0f);
+    const int sl = std::clamp(g_safeL.load(std::memory_order_relaxed), 0, g_fbW / 4);
+    const int st = std::clamp(g_safeT.load(std::memory_order_relaxed), 0, g_fbH / 4);
+    const int sr = std::clamp(g_safeR.load(std::memory_order_relaxed), 0, g_fbW / 4);
+    const int sb = std::clamp(g_safeB.load(std::memory_order_relaxed), 0, g_fbH / 4);
+    const bool hasSafe = (sl | st | sr | sb) != 0;
+    const uint32_t safeW = static_cast<uint32_t>(std::max(64, g_fbW - sl - sr));
+    const uint32_t safeH = static_cast<uint32_t>(std::max(64, g_fbH - st - sb));
+    g_cmdbuf.clearColor(0, DkColorMask_RGBA, 0.0f, 0.0f, 0.0f, 1.0f);
+    g_cmdbuf.setViewports(0, {{static_cast<float>(hasSafe ? sl : 0), static_cast<float>(hasSafe ? st : 0),
+                               static_cast<float>(hasSafe ? safeW : static_cast<uint32_t>(g_fbW)),
+                               static_cast<float>(hasSafe ? safeH : static_cast<uint32_t>(g_fbH)), 0.0f, 1.0f}});
+    g_cmdbuf.setScissors(0, {{static_cast<uint32_t>(hasSafe ? sl : 0), static_cast<uint32_t>(hasSafe ? st : 0),
+                              hasSafe ? safeW : static_cast<uint32_t>(g_fbW),
+                              hasSafe ? safeH : static_cast<uint32_t>(g_fbH)}});
 
     dk::ColorState cs;
     g_cmdbuf.bindColorState(cs);
@@ -1173,7 +1185,21 @@ void presentRgbaFbLocked(const uint32_t* pixels, int w, int h) {
     uint32_t* dst = reinterpret_cast<uint32_t*>(framebufferBegin(&g_fb, &stride));
     if (!dst) return;
     const uint32_t dstStridePx = stride / 4;
-    if (directCopy) {
+    const int physW = std::max(1, g_physW);
+    const int physH = std::max(1, g_physH);
+    const int sl = std::clamp((g_safeL.load(std::memory_order_relaxed) * dstW) / physW, 0, dstW / 4);
+    const int st = std::clamp((g_safeT.load(std::memory_order_relaxed) * dstH) / physH, 0, dstH / 4);
+    const int sr = std::clamp((g_safeR.load(std::memory_order_relaxed) * dstW) / physW, 0, dstW / 4);
+    const int sb = std::clamp((g_safeB.load(std::memory_order_relaxed) * dstH) / physH, 0, dstH / 4);
+    if ((sl | st | sr | sb) != 0) {
+        const int safeW = std::max(64, dstW - sl - sr);
+        const int safeH = std::max(64, dstH - st - sb);
+        for (int row = 0; row < dstH; ++row) {
+            uint32_t* r = dst + static_cast<size_t>(row) * dstStridePx;
+            std::fill(r, r + dstW, 0xFF000000u);
+        }
+        rgbaBilinearBlit(pixels, w, h, dst, dstStridePx, sl, st, safeW, safeH, dstW, dstH, false, 255);
+    } else if (directCopy) {
         const size_t copyBytes = static_cast<size_t>(w) * 4;
         for (int row = 0; row < h; ++row) {
             std::memcpy(dst + static_cast<size_t>(row) * dstStridePx,
@@ -1294,9 +1320,20 @@ bool initDeko3dLocked() {
     g_cmdbuf.addMemory(g_cmdMem, 0, kCmdSize);
     dk::ImageView view{g_fbs[slot]};
     g_cmdbuf.bindRenderTargets({&view});
-    g_cmdbuf.setViewports(0, {{0.0f, 0.0f, static_cast<float>(g_fbW), static_cast<float>(g_fbH), 0.0f, 1.0f}});
-    g_cmdbuf.setScissors(0, {{0, 0, static_cast<uint32_t>(g_fbW), static_cast<uint32_t>(g_fbH)}});
-    g_cmdbuf.clearColor(0, DkColorMask_RGBA, 0.03f, 0.05f, 0.09f, 1.0f);
+    const int sl = std::clamp(g_safeL.load(std::memory_order_relaxed), 0, g_fbW / 4);
+    const int st = std::clamp(g_safeT.load(std::memory_order_relaxed), 0, g_fbH / 4);
+    const int sr = std::clamp(g_safeR.load(std::memory_order_relaxed), 0, g_fbW / 4);
+    const int sb = std::clamp(g_safeB.load(std::memory_order_relaxed), 0, g_fbH / 4);
+    const bool hasSafe = (sl | st | sr | sb) != 0;
+    const uint32_t safeW = static_cast<uint32_t>(std::max(64, g_fbW - sl - sr));
+    const uint32_t safeH = static_cast<uint32_t>(std::max(64, g_fbH - st - sb));
+    g_cmdbuf.clearColor(0, DkColorMask_RGBA, 0.0f, 0.0f, 0.0f, 1.0f);
+    g_cmdbuf.setViewports(0, {{static_cast<float>(hasSafe ? sl : 0), static_cast<float>(hasSafe ? st : 0),
+                               static_cast<float>(hasSafe ? safeW : static_cast<uint32_t>(g_fbW)),
+                               static_cast<float>(hasSafe ? safeH : static_cast<uint32_t>(g_fbH)), 0.0f, 1.0f}});
+    g_cmdbuf.setScissors(0, {{static_cast<uint32_t>(hasSafe ? sl : 0), static_cast<uint32_t>(hasSafe ? st : 0),
+                              hasSafe ? safeW : static_cast<uint32_t>(g_fbW),
+                              hasSafe ? safeH : static_cast<uint32_t>(g_fbH)}});
     g_queue.submitCommands(g_cmdbuf.finishList());
     g_queue.presentImage(g_swapchain, slot);
     g_queue.waitIdle();
@@ -1606,7 +1643,12 @@ void setSharpness(int amount) { g_sharpness.store(std::clamp(amount, 0, 256), st
 void setDeband(int) {}
 void setUpscaler(int) {}
 void setStreamAspect(int mode) { g_streamAspect.store(mode, std::memory_order_relaxed); }
-void setSafeAreaInsets(int, int, int, int) {}
+void setSafeAreaInsets(int left, int top, int right, int bottom) {
+    g_safeL.store(std::max(0, left), std::memory_order_relaxed);
+    g_safeT.store(std::max(0, top), std::memory_order_relaxed);
+    g_safeR.store(std::max(0, right), std::memory_order_relaxed);
+    g_safeB.store(std::max(0, bottom), std::memory_order_relaxed);
+}
 void setStreamingMode(bool active) {
     g_streamingMode.store(active, std::memory_order_release);
     {
@@ -1665,7 +1707,12 @@ bool readBackRgb(std::vector<uint8_t>&, int&, int&) { return false; }
 namespace xc::display::gpu {
 
 void setPresentationMode(DisplayPresentationMode) {}
-void setSafeAreaInsets(int, int, int, int) {}
+void setSafeAreaInsets(int left, int top, int right, int bottom) {
+    g_safeL.store(std::max(0, left), std::memory_order_relaxed);
+    g_safeT.store(std::max(0, top), std::memory_order_relaxed);
+    g_safeR.store(std::max(0, right), std::memory_order_relaxed);
+    g_safeB.store(std::max(0, bottom), std::memory_order_relaxed);
+}
 bool recreateSurface() { return true; }
 
 }  // namespace xc::display::gpu

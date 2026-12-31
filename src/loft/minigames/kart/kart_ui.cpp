@@ -4213,7 +4213,9 @@ void KartUi::renderRaceWorld(ui::Canvas& canvas, const ui::Fonts& fonts, ui::Rec
                 }
                 case BillboardKind::Shell: {
                     const int sz = std::clamp(static_cast<int>(std::lround(bb.pxPerWorld * 14.0f)), 12, 82);
-                    const int pulseW = sz + static_cast<int>(std::lround(std::sin(nowSeconds * 26.0f) * std::max(1.0f, sz * 0.06f)));
+                    const int pulseW = ui::reduceMotion()
+                        ? sz
+                        : sz + static_cast<int>(std::lround(std::sin(nowSeconds * 26.0f) * std::max(1.0f, sz * 0.06f)));
                     canvas.fillRect({bb.screenX - sz * 2 / 5, bb.groundY - std::max(2, sz / 10),
                                      std::max(4, sz * 4 / 5), std::max(3, sz / 4)},
                                     ui::rgba(8, 10, 16, 145), std::max(2, sz / 8));
@@ -4854,7 +4856,9 @@ void KartUi::renderRaceStandingsScene(ui::Canvas& canvas, const ui::Fonts& fonts
             const ui::Color gainCol = (countT < 1.0f) ? kCyanNeon : kTextDim;
             ui::Rect gPill{colGain, row.y + (row.h - 32) / 2, 108, 32};
             if (countT < 1.0f) {
-                const int pulse = static_cast<int>(std::lround(std::fabs(std::sin(t * 14.0f)) * 32.0f));
+                const int pulse = ui::reduceMotion()
+                    ? 16
+                    : static_cast<int>(std::lround(std::fabs(std::sin(t * 14.0f)) * 32.0f));
                 canvas.fillRect(gPill, ui::rgba(56, 189, 248, static_cast<uint8_t>(34 + pulse)), 16);
                 canvas.strokeRect(gPill, kCyanNeon, 1, 16);
             } else {
@@ -5538,7 +5542,7 @@ void KartUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds
                     const float normLat = std::clamp(latD / 72.0f, -0.78f, 0.78f);
                     const int wx = box.x + box.w / 2 + static_cast<int>(std::lround(normLat * static_cast<float>(box.w) * 0.36f));
                     const int wy = box.y + box.h - 58;
-                    const bool blink = (static_cast<int>(nowSeconds * 12.0f) & 1) == 0;
+                    const bool blink = ui::reduceMotion() ? true : ((static_cast<int>(nowSeconds * 12.0f) & 1) == 0);
                     ui::Rect warn{wx - 58, wy - 14, 116, 28};
                     canvas.fillRect(warn, blink ? ui::rgba(239, 68, 68, 225) : ui::rgba(249, 115, 22, 225), 14);
                     canvas.strokeRect(warn, kTextPrimary, 2, 14);
@@ -5638,7 +5642,8 @@ void KartUi::render(ui::Canvas& canvas, const ui::Fonts& fonts, float nowSeconds
             KartItem shown = player.heldItem;
             if (hasItem && rouletteTimer_ > 0.0f) {
                 constexpr std::array spin{KartItem::Banana,KartItem::ForwardShell,KartItem::NitroBoost,KartItem::Shield};
-                shown = spin[static_cast<size_t>(static_cast<int>(rouletteTimer_*18.0f)&3)];
+                const float spinRate = ui::reduceMotion() ? 2.0f : 18.0f;
+                shown = spin[static_cast<size_t>(static_cast<int>(rouletteTimer_*spinRate)&3)];
             }
             const int cx = well.x+well.w/2, cy = well.y+well.h/2;
             switch (shown) {
@@ -6328,8 +6333,9 @@ void KartUi::renderSecondary(ui::Canvas& canvas, const ui::Fonts& fonts, float n
     canvas.fillRect({itemWell.x + 6, itemWell.y + 4, itemWell.w - 12, 2}, colors.trim);
     {
         constexpr std::array<KartItem, 4> kSpinItems{KartItem::Banana, KartItem::ForwardShell, KartItem::NitroBoost, KartItem::Shield};
+        const float spinRate = ui::reduceMotion() ? 2.0f : 18.0f;
         const KartItem shown = (hasItem && rouletteTimer_ > 0.0f)
-            ? kSpinItems[static_cast<size_t>(static_cast<int>(rouletteTimer_ * 18.0f) & 3)]
+            ? kSpinItems[static_cast<size_t>(static_cast<int>(rouletteTimer_ * spinRate) & 3)]
             : player.heldItem;
         const int icx = itemWell.x + 56;
         const int icy = itemWell.y + itemWell.h / 2;

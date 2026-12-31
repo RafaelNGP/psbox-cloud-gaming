@@ -247,6 +247,7 @@ void setVibrationEnabled(bool on) {
     if (!on) {
         for (int i = 0; i < kMaxPads; ++i) {
             g_pads[i].motors.set(0, 0, 0);
+            g_pads[i].triggers.set(0, 0, 0);
         }
     }
 }
@@ -266,6 +267,7 @@ void setAudioHapticsEnabled(bool on) { g_audioHapticsEnabled.store(on, std::memo
 bool audioHapticsEnabled() { return g_audioHapticsEnabled.load(std::memory_order_relaxed); }
 
 void setAudioHaptics(uint8_t kick, uint32_t durationMs, int pad) {
+    if (!g_vibrationEnabled.load(std::memory_order_relaxed)) return;
     if (!g_audioHapticsEnabled.load(std::memory_order_relaxed)) return;
     if (pad >= 0 && pad < kMaxPads && kick > 0) {
         Pad& p = g_pads[pad];
@@ -276,7 +278,7 @@ void setAudioHaptics(uint8_t kick, uint32_t durationMs, int pad) {
 }
 
 void setTriggerRumble(uint8_t left, uint8_t right, uint32_t durationMs, int pad) {
-    if (g_triggerStrength <= 0) left = right = 0;
+    if (!g_vibrationEnabled.load(std::memory_order_relaxed) || g_triggerStrength <= 0) left = right = 0;
     if (pad >= 0 && pad < kMaxPads) g_pads[pad].triggers.set(left, right, durationMs);
 }
 

@@ -37,6 +37,10 @@ SettingsChoice choiceFromSettings(const app::Settings& s) {
     c.highRefresh = s.highRefresh;
     c.maxBitrateMbps = s.maxBitrateMbps;
     c.gameVolume = s.gameVolume;
+    c.loftMusicVolume = std::clamp(s.loftMusicVolume, 0, 100);
+    c.voiceVolume = std::clamp(s.voiceVolume, 0, 100);
+    c.vibrationEnabled = s.vibrationEnabled;
+    c.reduceMotion = s.reduceMotion;
     c.loftEnabled = s.loftEnabled;
     c.frameInterpolation = s.frameInterpolation;
     c.queueReadyAlert = s.queueReadyAlert;
@@ -89,6 +93,10 @@ void applyChoice(const SettingsChoice& c, app::Settings& s) {
     s.highRefresh = c.highRefresh;
     s.maxBitrateMbps = c.maxBitrateMbps;
     s.gameVolume = c.gameVolume;
+    s.loftMusicVolume = std::clamp(c.loftMusicVolume, 0, 100);
+    s.voiceVolume = std::clamp(c.voiceVolume, 0, 100);
+    s.vibrationEnabled = c.vibrationEnabled;
+    s.reduceMotion = c.reduceMotion;
     s.loftEnabled = c.loftEnabled;
     s.frameInterpolation = c.frameInterpolation;
     s.queueReadyAlert = c.queueReadyAlert;

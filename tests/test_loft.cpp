@@ -11628,9 +11628,10 @@ void testTcgWave4TutorialOnlineCapMulliganAndUx() {
         tui.render(canvas, fonts, 2.0f);
         CHECK(canvasVaried(canvas));
 
-        // Open pending tutorial booster directly from victory screen -> reveal -> Accept MUST return to TutorialSelect
-        // (NEVER accidentally charge 50G for another booster!) and auto-focus the next uncompleted lesson (1)!
-        CHECK(tui.openPendingTutorialBooster());
+        // Open pending tutorial booster even if the user hits Back/Esc on the victory screen -> reveal -> Accept
+        // MUST return to TutorialSelect (NEVER accidentally discard the earned booster or charge 50G!)
+        // and auto-focus the next uncompleted lesson (1)!
+        tui.handleInput(ui::NavInput{.back = true});
         CHECK(tui.screen() == TcgScreen::BoosterShop);
         CHECK(tui.lastBoosterPack().size() == 8);
         CHECK(!tui.hasPendingTutorialBooster());
@@ -13391,6 +13392,16 @@ void testLaunchingQueueOnlineAvatarAndOptionA() {
     ui::setLanguage(prevLang);
 }
 
+static void testFindFurnitureSpecIndex() {
+    using namespace xc::loft;
+    const auto& catalog = furnitureCatalog();
+    CHECK(!catalog.empty());
+    const FurnitureSpec* found = findFurnitureSpec(catalog.front().id);
+    CHECK(found != nullptr);
+    CHECK(found->id == catalog.front().id);
+    CHECK(findFurnitureSpec("definitely_missing_furniture_id_xyz") == nullptr);
+}
+
 void runLoftTests() {
     testCardGameLocalization();
     testPokerEconomyStakesAndDualScreen();
@@ -13480,4 +13491,5 @@ void runLoftTests() {
     testLoftTvQueuePreviewAndReturn();
     testLoftFriendsSystemAndAddModal();
     testLaunchingQueueOnlineAvatarAndOptionA();
+    testFindFurnitureSpecIndex();
 }

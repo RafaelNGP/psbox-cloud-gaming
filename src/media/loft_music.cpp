@@ -220,6 +220,7 @@ bool streaming = false;
 float lastLeft = 0.0f, lastRight = 0.0f;
 size_t fadeFrames = 0;
 float currentMusicGain = 0.0f;
+std::atomic<int> g_loftMusicVolume{100};
 
 void closeMusicLocked() {
     music.close();
@@ -300,27 +301,32 @@ void fillLoftMusic(const LoftAudioScene& scene) {
     if (frames == 0) return;
 
     if (musicPlayable) {
-        const float targetMusicGain = sceneMusicGain(track, scene.kart);
-        for (size_t i = 0; i < frames; i += 2) {
-            float left = 0.0f, right = 0.0f;
-            if (!music.read(left, right)) {
-                closeMusicLocked();
-                failedMusicTrack = track;  // Retry only when the scene changes or music re-enables.
-                XC_LOGW("Loft music read failed: %s (falling back to silence for music, keeping SFX)",
-                        kNames[static_cast<size_t>(track)]);
-                std::fill(samples.begin() + static_cast<ptrdiff_t>(i * 2),
-                          samples.begin() + static_cast<ptrdiff_t>(frames * 2), 0.0f);
-                break;
+        const float userVol = std::clamp(g_loftMusicVolume.load(std::memory_order_relaxed), 0, 100) / 100.0f;
+        if (userVol <= 0.0f) {
+            currentMusicGain = 0.0f;
+        } else {
+            const float targetMusicGain = sceneMusicGain(track, scene.kart) * userVol;
+            for (size_t i = 0; i < frames; i += 2) {
+                float left = 0.0f, right = 0.0f;
+                if (!music.read(left, right)) {
+                    closeMusicLocked();
+                    failedMusicTrack = track;  // Retry only when the scene changes or music re-enables.
+                    XC_LOGW("Loft music read failed: %s (falling back to silence for music, keeping SFX)",
+                            kNames[static_cast<size_t>(track)]);
+                    std::fill(samples.begin() + static_cast<ptrdiff_t>(i * 2),
+                              samples.begin() + static_cast<ptrdiff_t>(frames * 2), 0.0f);
+                    break;
+                }
+                currentMusicGain += (targetMusicGain - currentMusicGain) * 0.0009f;
+                const float gain = currentMusicGain * (1.0f - static_cast<float>(fadeFrames) / 2400.0f);
+                if (fadeFrames) fadeFrames -= 2;
+                left *= gain;
+                right *= gain;
+                samples[i * 2] = (lastLeft + left) * 0.5f;
+                samples[i * 2 + 1] = (lastRight + right) * 0.5f;
+                samples[i * 2 + 2] = lastLeft = left;
+                samples[i * 2 + 3] = lastRight = right;
             }
-            currentMusicGain += (targetMusicGain - currentMusicGain) * 0.0009f;
-            const float gain = currentMusicGain * (1.0f - static_cast<float>(fadeFrames) / 2400.0f);
-            if (fadeFrames) fadeFrames -= 2;
-            left *= gain;
-            right *= gain;
-            samples[i * 2] = (lastLeft + left) * 0.5f;
-            samples[i * 2 + 1] = (lastRight + right) * 0.5f;
-            samples[i * 2 + 2] = lastLeft = left;
-            samples[i * 2 + 3] = lastRight = right;
         }
     }
     kartSfx.mix(samples.data(), frames);
@@ -351,6 +357,14 @@ void runLoftMusic() {
 
 float loftMusicSceneGain(LoftTrack track, const KartAudioState& kart) {
     return sceneMusicGain(track, kart);
+}
+
+void setLoftMusicVolume(int percent) {
+    g_loftMusicVolume.store(std::clamp(percent, 0, 100), std::memory_order_relaxed);
+}
+
+int loftMusicVolume() {
+    return g_loftMusicVolume.load(std::memory_order_relaxed);
 }
 
 void updateLoftMusic(const LoftAudioScene& scene) {

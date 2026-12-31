@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dlfcn.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
@@ -682,6 +683,34 @@ void extractSignalContext(void* uctx, void* siginfo, uintptr_t& pc, uintptr_t& r
             faultAddr = static_cast<uintptr_t>(uc->uc_mcontext.mc_addr);
         }
     }
+}
+
+std::string systemLocale() {
+    using ParamGetIntFn = int (*)(int, int*);
+    if (auto fn = reinterpret_cast<ParamGetIntFn>(dlsym(RTLD_DEFAULT, "sceSystemServiceParamGetInt"))) {
+        int lang = -1;
+        if (fn(1, &lang) == 0) {
+            switch (lang) {
+            case 2:
+            case 22: return "fr";
+            case 3:
+            case 20: return "es";
+            case 4: return "de";
+            case 5: return "it";
+            case 7:
+            case 17: return "pt-BR";
+            case 9: return "ko";
+            case 1:
+            case 18: return "en";
+            default: break;
+            }
+        }
+    }
+    for (const char* name : {"LC_ALL", "LC_MESSAGES", "LANG"}) {
+        const char* val = std::getenv(name);
+        if (val && *val && std::strcmp(val, "C") != 0 && std::strcmp(val, "POSIX") != 0) return val;
+    }
+    return {};
 }
 
 std::string deviceHardwareId() { return "ps5"; }

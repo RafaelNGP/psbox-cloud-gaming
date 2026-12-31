@@ -539,6 +539,29 @@ size_t imageCacheBudget() { return 96u << 20; }
 
 void makePrivate(const std::string&) {}
 
+std::string systemLocale() {
+    const bool didInit = R_SUCCEEDED(setInitialize());
+    u64 langCode = 0;
+    SetLanguage lang = SetLanguage_ENUS;
+    std::string out;
+    if (didInit && R_SUCCEEDED(setGetSystemLanguage(&langCode)) && R_SUCCEEDED(setMakeLanguage(langCode, &lang))) {
+        switch (lang) {
+        case SetLanguage_PTBR:
+        case SetLanguage_PT: out = "pt-BR"; break;
+        case SetLanguage_ES:
+        case SetLanguage_ES419: out = "es"; break;
+        case SetLanguage_FR:
+        case SetLanguage_FRCA: out = "fr"; break;
+        case SetLanguage_DE: out = "de"; break;
+        case SetLanguage_IT: out = "it"; break;
+        case SetLanguage_KO: out = "ko"; break;
+        default: out = "en"; break;
+        }
+    }
+    if (didInit) setExit();
+    return out;
+}
+
 std::string deviceHardwareId() {
     return g_serialNumber.empty() ? std::string("switch") : ("switch:" + g_serialNumber);
 }

@@ -824,4 +824,13 @@ constexpr Column kItalian = {
     "GeForce NOW non è riuscito a verificare l'accesso a questo gioco (8A910006). Collega e sincronizza il tuo account dello store (Steam, Epic, Xbox o Ubisoft) in GeForce NOW e assicurati che il gioco sia nella tua libreria.", // GfnEntitlementDenied
     "GeForce NOW ha bloccato lo streaming perché il tuo account o provider partner è attualmente in modalità limitata (8A91000D). Controlla lo stato dell'abbonamento e dell'account GeForce NOW su nvidia.com.", // GfnLimitedModeDenied
     "Stream disconnesso: %s", // StreamDisconnected
+    "Mostra tutti", // ShowAll
+    "Riduci movimento", // ReduceMotion
+    "Disattiva gli avvisi lampeggianti rapidi e riduce le animazioni intense (es. avvisi Kart e cursore).", // SettingDescReduceMotion
+    "Volume musica Loft", // LoftMusicVolume
+    "Volume della musica di sottofondo in PSBox Loft, separato dall'audio di gioco.", // SettingDescLoftMusicVolume
+    "Volume chat vocale", // VoiceVolume
+    "Volume della chat vocale in ingresso, separato dall'audio di gioco.", // SettingDescVoiceVolume
+    "Premi di nuovo per scollegare", // ConfirmDisconnect
+    "Gioco nascosto — premi R3 per annullare", // HiddenUndoToast
 };

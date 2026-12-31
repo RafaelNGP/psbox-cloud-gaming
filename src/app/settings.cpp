@@ -164,17 +164,29 @@ std::string normalizeLanguageCode(std::string_view raw) {
     low.reserve(e - s);
     for (size_t i = s; i < e; ++i) {
         char c = raw[i];
+        if (c == '.' || c == '@') break;
         if (c == '_') c = '-';
         low.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
     }
-    if (low == "en" || low == "en-us" || low == "en-gb") return "en";
-    if (low == "pt" || low == "pt-br" || low == "pt-pt") return "pt-BR";
-    if (low == "es" || low == "es-es" || low == "es-mx" || low == "es-419") return "es";
-    if (low == "fr" || low == "fr-fr" || low == "fr-ca") return "fr";
-    if (low == "de" || low == "de-de") return "de";
-    if (low == "it" || low == "it-it") return "it";
-    if (low == "ko" || low == "ko-kr") return "ko";
+    if (low.empty()) return {};
+    auto matchesPrefix = [&](std::string_view p) {
+        return low == p || (low.size() > p.size() && low.compare(0, p.size(), p) == 0 && low[p.size()] == '-');
+    };
+    if (matchesPrefix("en")) return "en";
+    if (matchesPrefix("pt")) return "pt-BR";
+    if (matchesPrefix("es")) return "es";
+    if (matchesPrefix("fr")) return "fr";
+    if (matchesPrefix("de")) return "de";
+    if (matchesPrefix("it")) return "it";
+    if (matchesPrefix("ko")) return "ko";
     return {};
+}
+
+bool Settings::applySystemLanguageDefault(std::string_view systemLocale) {
+    const std::string norm = normalizeLanguageCode(systemLocale);
+    if (norm.empty()) return false;
+    language = norm;
+    return true;
 }
 
 std::string Settings::storeMarket(const std::string& sessionMarket) const {
@@ -301,6 +313,9 @@ bool Settings::load(const std::string& path) {
     if (parsedBitrate <= 0 || parsedBitrate >= 100) maxBitrateMbps = 0;
     else maxBitrateMbps = std::clamp(parsedBitrate, 5, 75);
     gameVolume = static_cast<int>(std::clamp<int64_t>((*j)["gameVolume"].asInt(gameVolume), 0, 200));
+    loftMusicVolume = static_cast<int>(std::clamp<int64_t>((*j)["loftMusicVolume"].asInt(loftMusicVolume), 0, 100));
+    voiceVolume = static_cast<int>(std::clamp<int64_t>((*j)["voiceVolume"].asInt(voiceVolume), 0, 100));
+    reduceMotion = (*j)["reduceMotion"].asBool(reduceMotion);
     keyMap = keyMapFromJson((*j)["keyMap"], input::defaultKeyMap());
     padMap = readPadMapOr((*j)["padMap"], input::defaultPadMap(), "the settings");
     keyboardPlayer = static_cast<int>(std::clamp<int64_t>((*j)["keyboardPlayer"].asInt(keyboardPlayer), 0, 3));
@@ -332,7 +347,7 @@ bool Settings::load(const std::string& path) {
     // Files from before v0.8.0 (no version): what still holds the old
     // defaults moves to the new ones (block smoothing low -> auto, FSR ->
     // FSR + clean-up); anything chosen otherwise stays.
-#if !defined(__ANDROID__)
+#if !defined(__ANDROID__) && !defined(XC_LOW_POWER_GPU)
     if ((*j)["settingsVersion"].asInt(1) < 2) {
         if (deband == 1) deband = 3;
         if (upscaler == 0) upscaler = 2;
@@ -694,6 +709,9 @@ std::string Settings::toJsonString() const {
     v.set("handheldProfile", handheldProfile);
     v.set("maxBitrateMbps", maxBitrateMbps);
     v.set("gameVolume", gameVolume);
+    v.set("loftMusicVolume", std::clamp(loftMusicVolume, 0, 100));
+    v.set("voiceVolume", std::clamp(voiceVolume, 0, 100));
+    v.set("reduceMotion", reduceMotion);
     v.set("keyMap", keyMapToJson(keyMap));
     v.set("padMap", input::padMapJson(padMap));
     v.set("keyboardPlayer", keyboardPlayer);

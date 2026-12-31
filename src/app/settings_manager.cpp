@@ -489,6 +489,37 @@ bool SettingsManager::updateFromJson(const json::Value& root, bool fromWebUi) {
                 ev.affectsHardware = true;
             }
         }
+        if (root.has("loftMusicVolume")) {
+            int v = static_cast<int>(std::clamp<int64_t>(root["loftMusicVolume"].asInt(settings_.loftMusicVolume), 0, 100));
+            if (v != settings_.loftMusicVolume) {
+                settings_.loftMusicVolume = v;
+                changed = true;
+                ev.affectsHardware = true;
+            }
+        }
+        if (root.has("voiceVolume")) {
+            int v = static_cast<int>(std::clamp<int64_t>(root["voiceVolume"].asInt(settings_.voiceVolume), 0, 100));
+            if (v != settings_.voiceVolume) {
+                settings_.voiceVolume = v;
+                changed = true;
+                ev.affectsHardware = true;
+            }
+        }
+        if (root.has("vibrationEnabled")) {
+            bool v = root["vibrationEnabled"].asBool(settings_.vibrationEnabled);
+            if (v != settings_.vibrationEnabled) {
+                settings_.vibrationEnabled = v;
+                changed = true;
+                ev.affectsHardware = true;
+            }
+        }
+        if (root.has("reduceMotion")) {
+            bool v = root["reduceMotion"].asBool(settings_.reduceMotion);
+            if (v != settings_.reduceMotion) {
+                settings_.reduceMotion = v;
+                changed = true;
+            }
+        }
         if (root.has("micGain")) {
             int v = static_cast<int>(std::clamp<int64_t>(root["micGain"].asInt(settings_.micGain), 0, 2));
             if (v != settings_.micGain) {

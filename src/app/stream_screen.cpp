@@ -183,6 +183,7 @@ void StreamScreen::syncFromSettings() {
     media::audioSetRoute(static_cast<media::AudioRoute>(g_settings.audioRoute));
     media::audioSetVoiceRouting(g_settings.voiceRouting);
     media::setPadSpeakerVolume(g_settings.padSpeakerVolume);
+    media::setVoiceVolume(g_settings.voiceVolume);
     if (g_player) {
         media::audioSetVolume(g_settings.gameVolume / 100.0f);
         g_player->setMicGain(g_settings.micGainFactor());
@@ -429,6 +430,7 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         media::audioSetVolume(g_settings.gameVolume / 100.0f);
         media::audioSetRoute(static_cast<media::AudioRoute>(g_settings.audioRoute));
         media::audioSetVoiceRouting(g_settings.voiceRouting);
+        media::setVoiceVolume(g_settings.voiceVolume);
         if (g_player) {
             g_player->setHighRefreshOutput(highRefresh_);
             g_player->setMicGain(g_settings.micGainFactor());

@@ -720,6 +720,49 @@ void extractSignalContext(void* uctxPtr, void* infoPtr, uintptr_t& pc, uintptr_t
 #endif
 }
 
+std::string systemLocale() {
+#if defined(__ANDROID__)
+    typedef void* (*PFN_GetJNIEnv)();
+    static auto pfnGetJNIEnv = reinterpret_cast<PFN_GetJNIEnv>(dlsym(RTLD_DEFAULT, "SDL_GetAndroidJNIEnv"));
+    if (auto* env = pfnGetJNIEnv ? static_cast<JNIEnv*>(pfnGetJNIEnv()) : nullptr) {
+        jclass locCls = env->FindClass("java/util/Locale");
+        if (locCls) {
+            jmethodID getDef = env->GetStaticMethodID(locCls, "getDefault", "()Ljava/util/Locale;");
+            jmethodID toTag = env->GetMethodID(locCls, "toLanguageTag", "()Ljava/lang/String;");
+            if (getDef && toTag) {
+                jobject locObj = env->CallStaticObjectMethod(locCls, getDef);
+                if (locObj && !env->ExceptionCheck()) {
+                    auto jtag = static_cast<jstring>(env->CallObjectMethod(locObj, toTag));
+                    if (jtag && !env->ExceptionCheck()) {
+                        const char* chars = env->GetStringUTFChars(jtag, nullptr);
+                        std::string out = chars ? chars : "";
+                        if (chars) env->ReleaseStringUTFChars(jtag, chars);
+                        env->DeleteLocalRef(jtag);
+                        env->DeleteLocalRef(locObj);
+                        env->DeleteLocalRef(locCls);
+                        if (!out.empty()) return out;
+                    } else {
+                        if (env->ExceptionCheck()) env->ExceptionClear();
+                        if (jtag) env->DeleteLocalRef(jtag);
+                    }
+                    env->DeleteLocalRef(locObj);
+                } else if (env->ExceptionCheck()) {
+                    env->ExceptionClear();
+                }
+            } else if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+            }
+            env->DeleteLocalRef(locCls);
+        } else if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+    }
+#endif
+    const char* val = std::getenv("LANG");
+    if (val && *val && std::strcmp(val, "C") != 0 && std::strcmp(val, "POSIX") != 0) return val;
+    return {};
+}
+
 std::string deviceHardwareId() {
     return "android:" + std::to_string(static_cast<unsigned long>(::getuid()));
 }

@@ -33,6 +33,8 @@ struct LoftAudioScene {
 float loftMusicSceneGain(LoftTrack track, const KartAudioState& kart);
 
 // The app frame publishes the scene. A worker keeps the active track buffered.
+void setLoftMusicVolume(int percent);
+int loftMusicVolume();
 void updateLoftMusic(const LoftAudioScene& scene);
 void stopLoftMusic();
 void setLoftMusicBackgrounded(bool backgrounded);

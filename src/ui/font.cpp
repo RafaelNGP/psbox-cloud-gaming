@@ -250,9 +250,39 @@ int Font::draw(Canvas& c, std::string_view text, int x, int y, int px, Color col
 }
 
 int Font::drawTruncated(Canvas& c, std::string_view text, int x, int y, int px, int maxWidth, Color color) const {
-    if (maxWidth <= 0) return x;
-    if (measure(text, px) <= maxWidth) return draw(c, text, x, y, px, color);
-    return draw(c, fit(text, px, maxWidth), x, y, px, color);
+    if (text.empty() || maxWidth <= 0 || !usable()) return x;
+    const int effPx = scaledPx(px);
+    const int baseline = y + static_cast<int>(std::lround(impl_->ascent * scale(effPx)));
+    std::lock_guard<std::mutex> lock(mutex_);
+    Latin1Page* page = glyphPageLocked(effPx);
+    const int dotsW = glyphLocked('.', effPx, page).advance * 3;
+    const int budget = maxWidth - dotsW;
+    int totalW = 0;
+    size_t cutIdx = 0;
+    bool cutSet = false;
+    for (size_t i = 0; i < text.size();) {
+        const size_t start = i;
+        const int adv = glyphLocked(nextCodepoint(text, i), effPx, page).advance;
+        if (!cutSet && totalW + adv > budget) {
+            cutIdx = start;
+            cutSet = true;
+        }
+        totalW += adv;
+    }
+    auto drawSpan = [&](std::string_view span) {
+        for (size_t i = 0; i < span.size();) {
+            const Glyph& g = glyphLocked(nextCodepoint(span, i), effPx, page);
+            if (!g.bitmap.empty()) c.drawMask(g.bitmap.data(), g.w, g.h, g.w, x + g.xoff, baseline + g.yoff, color);
+            x += g.advance;
+        }
+    };
+    if (totalW <= maxWidth) {
+        drawSpan(text);
+        return x;
+    }
+    if (cutIdx > 0) drawSpan(text.substr(0, cutIdx));
+    drawSpan("...");
+    return x;
 }
 
 std::string Font::fit(std::string_view text, int px, int maxWidth) const {

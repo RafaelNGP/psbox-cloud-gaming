@@ -833,6 +833,15 @@ enum class Str {
     GfnEntitlementDenied,
     GfnLimitedModeDenied,
     StreamDisconnected,  // "%s" = technical detail after stream had already started
+    ShowAll,
+    ReduceMotion,
+    SettingDescReduceMotion,
+    LoftMusicVolume,
+    SettingDescLoftMusicVolume,
+    VoiceVolume,
+    SettingDescVoiceVolume,
+    ConfirmDisconnect,
+    HiddenUndoToast,
     Count
 };
 
@@ -840,6 +849,8 @@ enum class Language { English, PortugueseBR, Spanish, French, German, Italian, K
 
 void setLanguage(Language lang);
 Language language();
+void setReduceMotion(bool on);
+bool reduceMotion();
 // The language's own name ("Português (Brasil)").
 const char* languageName(Language lang);
 // Stable code saved in settings.json ("pt-BR"); fromCode() falls back to English.

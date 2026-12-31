@@ -67,12 +67,12 @@ constexpr int kResolutionOrder[4] = {1, 0, 4, 2};
 // stream (resolution, a desktop's display mode, 120 Hz, bitrate, region, network test);
 // the controller, keyboard and queue-ready alert; support and updates last. A group starts at each
 // kSettingsGroupStart.
-constexpr int kSettingsCount = 29;
+constexpr int kSettingsCount = 33;
 constexpr int kSignInCheckW = 1180, kSignInCheckH = 740;
 constexpr Rect kSignInCheckAction{(kW - kSignInCheckW) / 2 + 56,
                                   (kH - kSignInCheckH) / 2 + 566, kSignInCheckW - 112, 64};
-constexpr int kSettingsOrder[kSettingsCount] = {0, 28, kAccountCenterSetting, 18, 29, 24, 25, kAutoReconnectSetting, 22, 1, 20, kSwitchRendererSetting, 13, 9, 26, 30, 10, 14, 12, 3, 15, 4, 21, 5, 6, 16, 19, 7, 23};
-constexpr bool kSettingsGroupStart[kSettingsCount] = {false, false, false, false, false, false, false, false, false, true, false, false, false, false, false, false, false, true, false, false, false, false, false, false, false, false, true, false, true};
+constexpr int kSettingsOrder[kSettingsCount] = {0, 28, kReduceMotionSetting, kAccountCenterSetting, 18, 29, kLoftMusicVolumeSetting, kVoiceVolumeSetting, 24, 25, kAutoReconnectSetting, 22, 1, 20, kSwitchRendererSetting, 13, 9, 26, 30, 10, 14, 12, 3, 15, kVibrationSetting, 4, 21, 5, 6, 16, 19, 7, 23};
+constexpr bool kSettingsGroupStart[kSettingsCount] = {false, false, false, false, false, false, false, false, false, false, false, false, true, false, false, false, false, false, false, false, true, false, false, false, false, false, false, false, false, false, true, false, true};
 // The game settings' rows on screen (ids: 0 profile, 1 upscaler, 2
 // sharpness, 3 block smoothing, 4 resolution, 5 dead zone, 6 triggers, 7
 // confirm, 8 120 Hz, 9 keyboard keys, 10 back to the default, 11 controller

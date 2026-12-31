@@ -149,7 +149,7 @@ struct Settings {
     bool streamStats = false;
     uint32_t statsMask = 0x1F;  // StatsDefaultMask (Fps, Bitrate, Latency, Loss, Graph)
     // Sharpening of the game picture: 0 off, 1..3 low, medium (FSR RCAS), high.
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(XC_LOW_POWER_GPU)
     int sharpness = 0;
     // Smoothing of compression blocks (GPU display): 0 off, 1 low, 2 high,
     // 3 auto (stronger as the bitrate falls).
@@ -193,6 +193,9 @@ struct Settings {
     int fpsLimit = 0;          // presentation pacing FPS limit: 0 unlimited, 30, 60, 120
     int maxBitrateMbps = 0;    // the stream's bitrate cap: 0 automatic (last slider position after 75), else 5..75 Mbps (1 Mbps step)
     int gameVolume = 100;      // percent: 25, 50, 75, 100 or 150
+    int loftMusicVolume = 100; // percent: 0..100 (separate from game audio)
+    int voiceVolume = 100;     // percent: 0..100 (incoming voice/chat audio)
+    bool reduceMotion = false; // Accessibility: disables rapid flashes / high-freq pulses
     input::KeyMap keyMap = input::defaultKeyMap();  // the keys when the keyboard is a player's controller
     // Which pad button plays which Xbox button in a game (input/pad_map.h;
     // the menus always read the buttons as they are). Always complete.
@@ -303,6 +306,7 @@ struct Settings {
     GameProfile defaultProfile() const;
     GameProfile profileForGame(const std::string& productId, const std::string& titleId, bool* hasCustom = nullptr) const;
 
+    bool applySystemLanguageDefault(std::string_view systemLocale);
     std::string toJsonString() const;
     bool load(const std::string& path);
     bool save(const std::string& path) const;

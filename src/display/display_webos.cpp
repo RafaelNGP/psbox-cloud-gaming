@@ -62,6 +62,7 @@ OverlayState g_overlay;
 std::atomic<bool> g_streamingMode{false};
 std::atomic<bool> g_uiFullFrame{false};
 std::atomic<int> g_streamAspect{0};
+std::atomic<int> g_safeL{0}, g_safeT{0}, g_safeR{0}, g_safeB{0};
 bool g_directSurfaceCleared = false;
 bool g_uiTexDirectUploaded = false;
 std::atomic<bool> g_dropUiTexOnPump{false};
@@ -316,7 +317,22 @@ void pump() {
     }
     if (!upload && !g_overlay.dirty) return;
 
-    const SDL_Rect full{0, 0, static_cast<int>(kWidth), static_cast<int>(kHeight)};
+    const int sl = std::clamp(g_safeL.load(std::memory_order_relaxed), 0, static_cast<int>(kWidth) / 4);
+    const int st = std::clamp(g_safeT.load(std::memory_order_relaxed), 0, static_cast<int>(kHeight) / 4);
+    const int sr = std::clamp(g_safeR.load(std::memory_order_relaxed), 0, static_cast<int>(kWidth) / 4);
+    const int sb = std::clamp(g_safeB.load(std::memory_order_relaxed), 0, static_cast<int>(kHeight) / 4);
+    const bool hasSafe = (sl | st | sr | sb) != 0;
+    const SDL_Rect safeFull{sl, st, std::max(64, static_cast<int>(kWidth) - sl - sr),
+                            std::max(64, static_cast<int>(kHeight) - st - sb)};
+    auto mapOverlayDst = [&](int ox, int oy, int ow, int oh) -> SDL_Rect {
+        if (!hasSafe) return {ox, oy, ow, oh};
+        return {
+            safeFull.x + (ox * safeFull.w) / static_cast<int>(kWidth),
+            safeFull.y + (oy * safeFull.h) / static_cast<int>(kHeight),
+            std::max(1, (ow * safeFull.w) / static_cast<int>(kWidth)),
+            std::max(1, (oh * safeFull.h) / static_cast<int>(kHeight)),
+        };
+    };
 
     std::lock_guard<std::mutex> pl(g_presentMutex);
     if (g_front.kind == FrameKind::DirectVideo) {
@@ -331,7 +347,7 @@ void pump() {
                         SDL_UpdateTexture(g_overlayTex, nullptr, g_overlay.pixels.data(), g_overlay.w * 4);
                         SDL_SetTextureAlphaMod(g_overlayTex, g_overlay.opacity);
                     }
-                    const SDL_Rect dst{g_overlay.x, g_overlay.y, g_overlay.w, g_overlay.h};
+                    const SDL_Rect dst = mapOverlayDst(g_overlay.x, g_overlay.y, g_overlay.w, g_overlay.h);
                     SDL_RenderCopy(g_renderer, g_overlayTex, nullptr, &dst);
                 }
             }
@@ -346,8 +362,12 @@ void pump() {
     SDL_SetRenderDrawBlendMode(g_renderer, SDL_BLENDMODE_NONE);
 
     if (g_front.kind == FrameKind::Rgba && (g_uiTexDirectUploaded || !g_front.rgba.empty())) {
+        if (hasSafe) {
+            SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
+            SDL_RenderClear(g_renderer);
+        }
         if (g_uiTexDirectUploaded && g_uiTex[g_uiTexDrawIdx & 1]) {
-            SDL_RenderCopy(g_renderer, g_uiTex[g_uiTexDrawIdx & 1], nullptr, &full);
+            SDL_RenderCopy(g_renderer, g_uiTex[g_uiTexDrawIdx & 1], nullptr, &safeFull);
         } else {
             const int slot = g_uiTexWriteIdx & 1;
             SDL_Texture* tex = ensureUiTexture(slot, g_front.width, g_front.height);
@@ -357,7 +377,7 @@ void pump() {
                     g_uiTexDrawIdx = slot;
                     g_uiTexWriteIdx = slot ^ 1;
                 }
-                SDL_RenderCopy(g_renderer, g_uiTex[g_uiTexDrawIdx & 1], nullptr, &full);
+                SDL_RenderCopy(g_renderer, g_uiTex[g_uiTexDrawIdx & 1], nullptr, &safeFull);
             }
         }
     } else if (g_front.kind == FrameKind::Yuv420 && !g_front.y.empty()) {
@@ -371,7 +391,7 @@ void pump() {
                                      g_front.u.data(), g_front.strideU,
                                      g_front.v.data(), g_front.strideV);
             }
-            SDL_RenderCopy(g_renderer, g_videoTex, nullptr, &full);
+            SDL_RenderCopy(g_renderer, g_videoTex, nullptr, &safeFull);
         }
         if (g_overlay.active && g_overlay.w > 0 && g_overlay.h > 0 && !g_overlay.pixels.empty()) {
             ensureOverlayTexture(g_overlay.w, g_overlay.h);
@@ -381,7 +401,7 @@ void pump() {
                     SDL_SetTextureAlphaMod(g_overlayTex, g_overlay.opacity);
                     g_overlay.dirty = false;
                 }
-                const SDL_Rect dst{g_overlay.x, g_overlay.y, g_overlay.w, g_overlay.h};
+                const SDL_Rect dst = mapOverlayDst(g_overlay.x, g_overlay.y, g_overlay.w, g_overlay.h);
                 SDL_RenderCopy(g_renderer, g_overlayTex, nullptr, &dst);
             }
         }
@@ -418,7 +438,12 @@ void setSharpness(int) {}
 void setDeband(int) {}
 void setUpscaler(int) {}
 void setStreamAspect(int mode) { g_streamAspect.store(mode); }
-void setSafeAreaInsets(int, int, int, int) {}
+void setSafeAreaInsets(int left, int top, int right, int bottom) {
+    g_safeL.store(std::max(0, left), std::memory_order_relaxed);
+    g_safeT.store(std::max(0, top), std::memory_order_relaxed);
+    g_safeR.store(std::max(0, right), std::memory_order_relaxed);
+    g_safeB.store(std::max(0, bottom), std::memory_order_relaxed);
+}
 void setStreamingMode(bool active) {
     g_streamingMode.store(active, std::memory_order_release);
     if (active) {
@@ -471,7 +496,12 @@ bool readBackRgb(std::vector<uint8_t>&, int&, int&) { return false; }
 namespace xc::display::gpu {
 
 void setPresentationMode(DisplayPresentationMode) {}
-void setSafeAreaInsets(int, int, int, int) {}
+void setSafeAreaInsets(int left, int top, int right, int bottom) {
+    g_safeL.store(std::max(0, left), std::memory_order_relaxed);
+    g_safeT.store(std::max(0, top), std::memory_order_relaxed);
+    g_safeR.store(std::max(0, right), std::memory_order_relaxed);
+    g_safeB.store(std::max(0, bottom), std::memory_order_relaxed);
+}
 bool recreateSurface() { return true; }
 
 }  // namespace xc::display::gpu

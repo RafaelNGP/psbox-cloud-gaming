@@ -558,6 +558,9 @@ bool saveSettings(const ui::SettingsChoice& choice) {
     SettingsManager::instance().syncFrom(snapshot);
     if (!snapshot.automaticReports) report::clearAutomatic();
     applyControllerSettings();
+    ui::setReduceMotion(snapshot.reduceMotion);
+    media::setLoftMusicVolume(snapshot.loftMusicVolume);
+    media::setVoiceVolume(snapshot.voiceVolume);
     if (queueAlertToggledOn) {
         XC_LOGI("settings: queue-ready alert toggled on; playing test chime and rumble");
         playQueueReadyAlert();
@@ -775,11 +778,16 @@ bool coreStartup() {
     // made later (by the first dialog or WebUI request) it would do that over the user's own.
     SettingsManager& settingsManager = SettingsManager::instance();
     g_settings = Settings{};  // nothing of the shared file left under the user's own
-    if (!g_settings.load(settingsPath()) && fs::exists(settingsPath())) {
+    const bool hadSettingsFile = fs::exists(settingsPath());
+    if (!g_settings.load(settingsPath()) && hadSettingsFile) {
         // Unreadable (cut short?): kept aside, not overwritten by the defaults.
         std::string bad = settingsPath() + ".bad";
         fs::renameReplace(settingsPath(), bad);
         XC_LOGW("settings: %s could not be read; defaults used, the file kept as %s", settingsPath().c_str(), bad.c_str());
+    } else if (!hadSettingsFile) {
+        if (g_settings.applySystemLanguageDefault(platform::systemLocale())) {
+            XC_LOGI("settings: auto-detected first-boot language %s", g_settings.language.c_str());
+        }
     }
     settingsManager.adoptUser(settingsPath(), g_settings);  // this console user's file and settings from here on
     g_settings.ensurePsboxUserId();
@@ -807,7 +815,10 @@ bool coreStartup() {
         XC_LOGI("settings: handheld profile applied (%s, upscaler %d)", g_settings.resolution.c_str(), g_settings.upscaler);
     }
     ui::setLanguage(ui::languageFromCode(g_settings.language));
+    ui::setReduceMotion(g_settings.reduceMotion);
     media::setPadSpeakerVolume(g_settings.padSpeakerVolume);
+    media::setLoftMusicVolume(g_settings.loftMusicVolume);
+    media::setVoiceVolume(g_settings.voiceVolume);
     input::setVibrationEnabled(g_settings.vibrationEnabled);
     XC_LOGI("settings: language %s, %s, region %s", g_settings.language.c_str(), g_settings.resolution.c_str(),
             g_settings.region.empty() ? "auto" : g_settings.region.c_str());
@@ -1054,6 +1065,10 @@ bool coreStartup() {
             root.set("videoDecoder", g_settings.videoDecoder);
             root.set("voiceRouting", g_settings.voiceRouting);
             root.set("padSpeakerVolume", g_settings.padSpeakerVolume);
+            root.set("loftMusicVolume", std::clamp(g_settings.loftMusicVolume, 0, 100));
+            root.set("voiceVolume", std::clamp(g_settings.voiceVolume, 0, 100));
+            root.set("vibrationEnabled", g_settings.vibrationEnabled);
+            root.set("reduceMotion", g_settings.reduceMotion);
             root.set("sharpness", g_settings.sharpness);
             root.set("upscaler", g_settings.upscaler);
             root.set("deband", g_settings.deband);
@@ -1130,6 +1145,38 @@ bool coreStartup() {
                     int val = static_cast<int>(std::clamp<int64_t>(root["gameVolume"].asInt(g_settings.gameVolume), 0, 200));
                     if (val != g_settings.gameVolume) {
                         g_settings.gameVolume = val;
+                        changed = true;
+                    }
+                }
+                if (root.has("loftMusicVolume")) {
+                    int val = static_cast<int>(std::clamp<int64_t>(root["loftMusicVolume"].asInt(g_settings.loftMusicVolume), 0, 100));
+                    if (val != g_settings.loftMusicVolume) {
+                        g_settings.loftMusicVolume = val;
+                        media::setLoftMusicVolume(val);
+                        changed = true;
+                    }
+                }
+                if (root.has("voiceVolume")) {
+                    int val = static_cast<int>(std::clamp<int64_t>(root["voiceVolume"].asInt(g_settings.voiceVolume), 0, 100));
+                    if (val != g_settings.voiceVolume) {
+                        g_settings.voiceVolume = val;
+                        media::setVoiceVolume(val);
+                        changed = true;
+                    }
+                }
+                if (root.has("vibrationEnabled")) {
+                    bool val = root["vibrationEnabled"].asBool(g_settings.vibrationEnabled);
+                    if (val != g_settings.vibrationEnabled) {
+                        g_settings.vibrationEnabled = val;
+                        input::setVibrationEnabled(val);
+                        changed = true;
+                    }
+                }
+                if (root.has("reduceMotion")) {
+                    bool val = root["reduceMotion"].asBool(g_settings.reduceMotion);
+                    if (val != g_settings.reduceMotion) {
+                        g_settings.reduceMotion = val;
+                        ui::setReduceMotion(val);
                         changed = true;
                     }
                 }
@@ -2194,8 +2241,11 @@ void Core::dispatchUiAction(const ui::UiEvent& ev) {
                 s.psboxDisplayName = resetPsboxName;
             });
             ui::setLanguage(ui::languageFromCode(g_settings.language));
+            ui::setReduceMotion(g_settings.reduceMotion);
             applyControllerSettings();
             media::setPadSpeakerVolume(g_settings.padSpeakerVolume);
+            media::setLoftMusicVolume(g_settings.loftMusicVolume);
+            media::setVoiceVolume(g_settings.voiceVolume);
             if (g_core && g_core->streamScreen) {
                 g_core->streamScreen->syncFromSettings();
             }

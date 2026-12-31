@@ -3568,6 +3568,76 @@ static void testReconnectResolutionAliasSync() {
     CHECK(gssv.resolution() == xcloud::Resolution::P1080);
 }
 
+static void testGfnShowAllShelves() {
+    using namespace xc::gfn;
+    using namespace xc::ui;
+
+    GfnCatalog cat;
+    std::vector<GfnGame> games;
+    games.reserve(35);
+    for (int i = 0; i < 35; ++i) {
+        GfnGame g;
+        g.cmsId = "sa_" + std::to_string(i);
+        g.appId = "app_" + std::to_string(i);
+        g.title = "Action Game " + std::to_string(i);
+        g.genres = {"ACTION"};
+        g.freeToPlay = (i < 32);
+        GfnVariant v;
+        v.appId = g.appId;
+        v.appStore = "STEAM";
+        v.freeToPlay = g.freeToPlay;
+        g.variants.push_back(std::move(v));
+        games.push_back(std::move(g));
+    }
+    cat.setGames(std::move(games));
+
+    auto rows = cat.rows();
+    const GameRow* f2p = nullptr;
+    const GameRow* pop = nullptr;
+    const GameRow* action = nullptr;
+    for (const auto& r : rows) {
+        if (r.title == "GeForce NOW \xE2\x80\xA2 Free to Play") f2p = &r;
+        else if (r.title == "GeForce NOW \xE2\x80\xA2 Popular") pop = &r;
+        else if (r.title == "ACTION") action = &r;
+    }
+    CHECK(f2p != nullptr && f2p->tiles.size() == 31);
+    CHECK(f2p->tiles.back().isShowAllTile);
+    CHECK(f2p->tiles.back().showAllCategoryKey == "__GFN_F2P__");
+    CHECK(f2p->tiles.back().showAllTotalCount == 32);
+
+    CHECK(pop != nullptr && pop->tiles.size() == 31);
+    CHECK(pop->tiles.back().isShowAllTile);
+    CHECK(pop->tiles.back().showAllCategoryKey == "__GFN_POPULAR__");
+    CHECK(pop->tiles.back().showAllTotalCount == 35);
+
+    CHECK(action != nullptr && action->tiles.size() == 31);
+    CHECK(action->tiles.back().isShowAllTile);
+    CHECK(action->tiles.back().showAllCategoryKey == "ACTION");
+    CHECK(action->tiles.back().showAllTotalCount == 35);
+
+    // Verify no ShowAll tile when <= 30 items.
+    GfnCatalog smallCat;
+    std::vector<GfnGame> smallGames;
+    for (int i = 0; i < 30; ++i) {
+        GfnGame g;
+        g.cmsId = "sm_" + std::to_string(i);
+        g.appId = "sa_" + std::to_string(i);
+        g.title = "Small Game " + std::to_string(i);
+        g.genres = {"INDIE"};
+        GfnVariant v;
+        v.appId = g.appId;
+        v.appStore = "STEAM";
+        g.variants.push_back(std::move(v));
+        smallGames.push_back(std::move(g));
+    }
+    smallCat.setGames(std::move(smallGames));
+    auto smallRows = smallCat.rows();
+    for (const auto& r : smallRows) {
+        CHECK(r.tiles.size() == 30);
+        for (const auto& t : r.tiles) CHECK(!t.isShowAllTile);
+    }
+}
+
 void runXcloudTests() {
     testRegions();
     testPrices();
@@ -3596,4 +3666,5 @@ void runXcloudTests() {
     testGfnM1LibraryAndStoreReconciliation();
     testGfnFastBootGzipAndOwnedOverlay();
     testReconnectResolutionAliasSync();
+    testGfnShowAllShelves();
 }

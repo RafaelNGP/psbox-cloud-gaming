@@ -3922,6 +3922,22 @@ static void testTouchContinuousHoldPast2Seconds() {
     }
 }
 
+static void testGlobalVibrationSuppression() {
+    using namespace xc::input;
+    const bool prevVib = vibrationEnabled();
+    setVibrationEnabled(false);
+    setAudioHapticsEnabled(true);
+    setTriggerFeel(3, 1, 0, false, 0);
+    setRumble(200, 200, 500, 0);
+    setTriggerRumble(200, 200, 500, 0);
+    setAudioHaptics(200, 200, 0);
+    CHECK(!vibrationEnabled());
+    // Restore default
+    setAudioHapticsEnabled(false);
+    setVibrationEnabled(prevVib);
+    CHECK(vibrationEnabled() == prevVib);
+}
+
 void runInputTests() {
     testControllerTuning();
     testHidMouseParser();
@@ -3957,4 +3973,5 @@ void runInputTests() {
     testTouchAutoHideLogic();
     testTouchDirtyFlagLifecycle();
     testPillar2Ps5UsbControllerExpansion();
+    testGlobalVibrationSuppression();
 }

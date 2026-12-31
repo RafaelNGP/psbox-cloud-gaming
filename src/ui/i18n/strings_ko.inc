@@ -824,4 +824,13 @@ constexpr Column kKorean = {
     "GeForce NOW에서 이 게임의 이용 권한을 확인할 수 없습니다 (8A910006). GeForce NOW에서 스토어 계정(Steam, Epic, Xbox 또는 Ubisoft)을 연동·동기화하고 라이브러리에 게임이 있는지 확인하세요.", // GfnEntitlementDenied
     "계정 또는 파트너 제공업체가 현재 제한 모드 상태여서 GeForce NOW 스트리밍이 차단되었습니다 (8A91000D). nvidia.com에서 GeForce NOW 멤버십과 계정 상태를 확인하세요.", // GfnLimitedModeDenied
     "스트림 연결이 끊어졌습니다: %s", // StreamDisconnected
+    "모두 보기", // ShowAll
+    "동작 줄이기", // ReduceMotion
+    "빠르게 깜빡이는 경고와 강한 애니메이션(카트 경고, 커서 깜빡임 등)을 줄입니다.", // SettingDescReduceMotion
+    "로프트 음악 볼륨", // LoftMusicVolume
+    "게임 오디오와 별도로 PSBox 로프트 배경 음악 볼륨을 조절합니다.", // SettingDescLoftMusicVolume
+    "음성 채팅 볼륨", // VoiceVolume
+    "게임 오디오와 별도로 수신 음성 채팅 볼륨을 조절합니다.", // SettingDescVoiceVolume
+    "다시 눌러 연결 끊기", // ConfirmDisconnect
+    "게임 숨김 — R3로 실행 취소", // HiddenUndoToast
 };

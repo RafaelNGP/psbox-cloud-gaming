@@ -112,6 +112,7 @@ void AppUi::runSearch(bool keepPosition, const std::string* focusedPidOverride,
         int score;
         double order;     // the price now (with any discount), by the active order filter
         double discount;  // the bigger first among equal prices
+        std::string foldedName;
         const GameTile* tile;
     };
     std::vector<Hit> hits;
@@ -239,7 +240,7 @@ void AppUi::runSearch(bool keepPosition, const std::string* focusedPidOverride,
         double order = 0, discount = 0;
         if (filterCheapest_) order = priced ? price->second.list : 1e12;
         if (filterCheapest_ && priced && price->second.msrp > 0) discount = 1.0 - price->second.list / price->second.msrp;
-        hits.push_back({score, order, discount, &t});
+        hits.push_back({score, order, discount, std::move(name), &t});
     }
     };
     if (tab_ == Tab::GamePass) {
@@ -253,9 +254,10 @@ void AppUi::runSearch(bool keepPosition, const std::string* focusedPidOverride,
         if (byOrder && a.order != b.order) return a.order < b.order;
         if (byOrder && a.discount != b.discount) return a.discount > b.discount;
         if (a.score != b.score) return a.score < b.score;
-        return fold(a.tile->name) < fold(b.tile->name);
+        return a.foldedName < b.foldedName;
     });
-    size_t max = words.empty() ? kMaxFilterResults : kMaxResults;
+    size_t max = !browseCategoryKey_.empty() ? hits.size()
+                                             : (words.empty() ? kMaxFilterResults : kMaxResults);
     for (size_t i = 0; i < hits.size() && i < max; ++i) {
         GameTile tile = *hits[i].tile;
         if (tile.provider == provider::ProviderKind::GeForceNow &&
@@ -356,6 +358,7 @@ bool AppUi::filterOnPublic(Filter f) const {
 bool AppUi::anyFilter() const {
     // Caller holds mutex_. Free and Lowest price only count in "Your games" (or Free/Owned in GFN);
     // Plan only in Game Pass.
+    if (!browseCategoryKey_.empty()) return true;
     if (accountStatusInitialized_ && masterTab_ == MasterTab::GeForceNow) {
         return filterGfnStore_ > 0 || filterFree_ || filterGfnOwned_ || filterProvider_ ||
                filterMouseKeyboard_ || !filterGenre_.empty() || filterPublisher_;

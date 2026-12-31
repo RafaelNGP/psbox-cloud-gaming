@@ -34,6 +34,9 @@ bool playPadSpeakerAudio(const float* interleavedStereo, size_t frames);
 // Sets the DualSense pad speaker volume (0 to 100%).
 void setPadSpeakerVolume(int percent);
 int padSpeakerVolume();
+// Sets incoming voice/chat volume (0 to 100%), separate from game audio.
+void setVoiceVolume(int percent);
+int voiceVolume();
 // Returns true if the controller speaker is physically available (DualSense with valid audio port).
 bool hasPadSpeaker();
 // Voice routing: 0 = Auto (DualSense pad speaker if available, fallback to main), 1 = Always Main (TV/Headset)

@@ -167,14 +167,20 @@ std::shared_ptr<const Image> ImageCache::get(const std::string& url, int w, int 
 
 void ImageCache::evict() {
     // Caller holds mutex_.
-    while (bytes_ > budget_) {
-        auto victim = entries_.end();
-        for (auto it = entries_.begin(); it != entries_.end(); ++it)
-            if (it->second.image && (victim == entries_.end() || it->second.lastUse < victim->second.lastUse))
-                victim = it;
-        if (victim == entries_.end()) break;
-        bytes_ -= victim->second.image->bytes();
-        entries_.erase(victim);
+    if (bytes_ > budget_) {
+        std::vector<decltype(entries_)::iterator> loaded;
+        loaded.reserve(entries_.size());
+        for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+            if (it->second.image) loaded.push_back(it);
+        }
+        std::sort(loaded.begin(), loaded.end(), [](const auto& a, const auto& b) {
+            return a->second.lastUse < b->second.lastUse;
+        });
+        for (auto it : loaded) {
+            if (bytes_ <= budget_) break;
+            bytes_ -= it->second.image->bytes();
+            entries_.erase(it);
+        }
     }
     // Prune stale empty entries (dropped jobs) so the map stays bounded across large catalogs.
     if (entries_.size() > 512) {
@@ -188,21 +194,16 @@ void ImageCache::evict() {
     }
     // Cap failed entries so 3,300 offline/404 URLs cannot grow entries_ without bound.
     constexpr size_t kMaxFailedEntries = 512;
-    size_t failedCount = 0;
-    for (const auto& [_, e] : entries_) {
-        if (!e.image && !e.loading && e.failed) ++failedCount;
+    std::vector<decltype(entries_)::iterator> failed;
+    for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+        if (!it->second.image && !it->second.loading && it->second.failed) failed.push_back(it);
     }
-    while (failedCount > kMaxFailedEntries) {
-        auto victim = entries_.end();
-        for (auto it = entries_.begin(); it != entries_.end(); ++it) {
-            if (!it->second.image && !it->second.loading && it->second.failed &&
-                (victim == entries_.end() || it->second.lastUse < victim->second.lastUse)) {
-                victim = it;
-            }
-        }
-        if (victim == entries_.end()) break;
-        entries_.erase(victim);
-        --failedCount;
+    if (failed.size() > kMaxFailedEntries) {
+        std::sort(failed.begin(), failed.end(), [](const auto& a, const auto& b) {
+            return a->second.lastUse < b->second.lastUse;
+        });
+        const size_t removeCount = failed.size() - kMaxFailedEntries;
+        for (size_t i = 0; i < removeCount; ++i) entries_.erase(failed[i]);
     }
 }
 

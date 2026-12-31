@@ -637,6 +637,7 @@ void AppUi::setOwned(std::vector<GameTile> owned, std::vector<GameTile> purchasa
     allOwned_ = std::move(owned);
     allPurchasable_ = std::move(purchasable);
     ownedKnown_ = known;
+    rebuildOwnedIndexLocked();
     rebuild(true);
 }
 
@@ -696,6 +697,7 @@ void AppUi::setCatalogState(std::vector<GameRow> rows, std::vector<GameTile> own
         allOwned_ = std::move(owned);
         allPurchasable_ = std::move(purchasable);
         ownedKnown_ = ownedKnown;
+        rebuildOwnedIndexLocked();
         if (subscription_.empty() || subscription_ == "GamePass") {
             subscription_ = member ? "GamePass" : "";
         }
@@ -768,6 +770,7 @@ void AppUi::rebuildLocked(bool keepPosition, CursorSnapshot snap) {
     std::vector<GameTile>().swap(hiddenTiles_);
     std::vector<GameRow>().swap(rows_);
     auto isVisibleTile = [&](const GameTile& t) {
+        if (t.isShowAllTile) return matchesMasterTabLocked(t);
         return !hidden_.count(t.productId) && !storeUnavailableLocked(t) && matchesMasterTabLocked(t);
     };
     auto visible = [&](const std::vector<GameTile>& in) {
@@ -1067,7 +1070,7 @@ void AppUi::prefsEvent(UiEvent& ev) const {
 
 void AppUi::toggleGfnOwned(const GameTile& tile, UiEvent& ev) {
     // Caller holds mutex_.
-    if (tile.productId.empty() || tile.provider != provider::ProviderKind::GeForceNow) return;
+    if (tile.isShowAllTile || tile.productId.empty() || tile.provider != provider::ProviderKind::GeForceNow) return;
     const bool markOwned = !gfnOwned_.count(tile.productId);
     if (markOwned) {
         gfnOwned_.insert(tile.productId);
@@ -1085,13 +1088,24 @@ void AppUi::toggleGfnOwned(const GameTile& tile, UiEvent& ev) {
 
 void AppUi::toggleHidden(const GameTile& tile, UiEvent& ev) {
     // Caller holds mutex_.
-    if (tile.productId.empty()) return;
+    if (tile.isShowAllTile || tile.productId.empty()) return;
     bool hide = !hidden_.count(tile.productId);
-    if (hide) hidden_.insert(tile.productId);
-    else hidden_.erase(tile.productId);
-    if (!caps_.console) {
-        toast_ = tr(hide ? Str::HiddenToast : Str::UnhiddenToast);
+    if (hide) {
+        hidden_.insert(tile.productId);
+        lastHiddenProductId_ = tile.productId;
+        lastHiddenUntilMs_ = platform::nowMs() + 6000;
+        toast_ = tr(Str::HiddenUndoToast);
         toastUntil_ = 0;
+    } else {
+        hidden_.erase(tile.productId);
+        if (lastHiddenProductId_ == tile.productId) {
+            lastHiddenProductId_.clear();
+            lastHiddenUntilMs_ = 0;
+        }
+        if (!caps_.console) {
+            toast_ = tr(Str::UnhiddenToast);
+            toastUntil_ = 0;
+        }
     }
     rebuild(true);  // the cursor stays put; the next game takes the place
     prefsEvent(ev);
@@ -1099,7 +1113,7 @@ void AppUi::toggleHidden(const GameTile& tile, UiEvent& ev) {
 
 void AppUi::toggleFavorite(const GameTile& tile, UiEvent& ev) {
     // Caller holds mutex_.
-    if (tile.productId.empty()) return;
+    if (tile.isShowAllTile || tile.productId.empty()) return;
     bool fav = !favorites_.count(tile.productId);
     if (fav) favorites_.insert(tile.productId);
     else favorites_.erase(tile.productId);
@@ -1111,18 +1125,41 @@ void AppUi::toggleFavorite(const GameTile& tile, UiEvent& ev) {
     dirty_ = true;
 }
 
+namespace {
+std::string ownedProviderKey(provider::ProviderKind p, std::string_view id) {
+    std::string key;
+    key.reserve(id.size() + 4);
+    key += std::to_string(static_cast<int>(p));
+    key.push_back(':');
+    key.append(id.data(), id.size());
+    return key;
+}
+}  // namespace
+
+void AppUi::rebuildOwnedIndexLocked() {
+    ownedProductKeys_.clear();
+    ownedTitleKeys_.clear();
+    ownedProductKeys_.reserve(allOwned_.size());
+    ownedTitleKeys_.reserve(allOwned_.size());
+    for (const auto& o : allOwned_) {
+        const std::string oPid = xcloud::normalizeProductId(o.productId);
+        if (!oPid.empty()) ownedProductKeys_.insert(ownedProviderKey(o.provider, oPid));
+        if (!o.titleId.empty() && o.titleId != "CALLOFDUTYHQ") {
+            ownedTitleKeys_.insert(ownedProviderKey(o.provider, o.titleId));
+        }
+    }
+}
+
 bool AppUi::isAcquired(const GameTile& t) const {
+    if (t.isShowAllTile) return false;
     if (t.provider == provider::ProviderKind::GeForceNow && !t.productId.empty() && gfnOwned_.count(t.productId) > 0) {
         return true;
     }
     const std::string tPid = xcloud::normalizeProductId(t.productId);
-    if (!tPid.empty()) {
-        for (const auto& o : allOwned_)
-            if (o.provider == t.provider && xcloud::normalizeProductId(o.productId) == tPid) return true;
-    }
-    if (!t.titleId.empty() && t.titleId != "CALLOFDUTYHQ") {
-        for (const auto& o : allOwned_)
-            if (o.provider == t.provider && o.titleId == t.titleId) return true;
+    if (!tPid.empty() && ownedProductKeys_.count(ownedProviderKey(t.provider, tPid)) > 0) return true;
+    if (!t.titleId.empty() && t.titleId != "CALLOFDUTYHQ" &&
+        ownedTitleKeys_.count(ownedProviderKey(t.provider, t.titleId)) > 0) {
+        return true;
     }
     return false;
 }
@@ -1147,7 +1184,7 @@ bool AppUi::isFreeGameLocked(const GameTile& t) const {
 
 void AppUi::toggleWishlist(const GameTile& tile, UiEvent& ev) {
     // Caller holds mutex_.
-    if (tile.productId.empty()) return;
+    if (tile.isShowAllTile || tile.productId.empty()) return;
     if (isAcquired(tile)) return;  // Only unacquired games can be added to the wishlist
     bool wish = !wishlist_.count(tile.productId);
     if (wish) wishlist_.insert(tile.productId);
@@ -2593,8 +2630,48 @@ media::LoftAudioScene AppUi::loftAudioScene() {
     }
 }
 
+void AppUi::openShowAllCategoryLocked(const GameTile& tile) {
+    // Caller holds mutex_. Opens the virtualized search grid pre-filtered to
+    // the full GFN category while leaving Home's focusRow_/focusCol_/rowScroll_/rowY_
+    // untouched so Back returns to the exact shelf and card.
+    query_.clear();
+    filterFree_ = false;
+    filterCheapest_ = false;
+    filterMouseKeyboard_ = false;
+    filterWishlist_ = false;
+    filterGfnOwned_ = false;
+    filterPlan_ = 0;
+    filterConsole_ = 0;
+    filterMode_ = 0;
+    filterGenre_.clear();
+    filterLanguage_ = 0;
+    filterPublisher_ = 0;
+    filterProvider_ = 2;  // GeForce NOW
+    filterGfnStore_ = 0;
+    filterList_ = -1;
+    browseCategoryKey_ = tile.showAllCategoryKey;
+    if (tile.showAllCategoryKey == "__GFN_F2P__" || tile.showAllCategoryKey == "__GFN_POPULAR__") {
+        browseCategoryTitle_ = tile.name;
+    } else {
+        browseCategoryTitle_ = localizeGenre(tile.showAllCategoryKey);
+    }
+    if (tile.showAllCategoryKey == "__GFN_F2P__") {
+        filterFree_ = true;
+    } else if (tile.showAllCategoryKey != "__GFN_POPULAR__") {
+        filterGenre_ = tile.showAllCategoryKey;
+    }
+    searching_ = true;
+    searchOnKeys_ = false;
+    runSearch();
+    dirty_ = true;
+}
+
 void AppUi::openDetails(const GameTile& tile) {
     // Caller holds mutex_.
+    if (tile.isShowAllTile) {
+        openShowAllCategoryLocked(tile);
+        return;
+    }
     if (!loftTvActive_) leaveLoftIfOpenLocked();
     detail_ = tile;
     gfnDetailHydratedId_.clear();
@@ -2849,6 +2926,7 @@ void AppUi::markTileOwned(const std::string& rawProductId, const std::string& ti
             }
         }
         allOwned_.insert(allOwned_.begin(), acquiredTile);
+        rebuildOwnedIndexLocked();
     }
     if (!productId.empty()) wishlist_.erase(productId);
     rebuild(true);

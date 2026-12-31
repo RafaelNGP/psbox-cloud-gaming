@@ -406,6 +406,17 @@ bool isAppInForeground() { return true; }
 void setAppForeground(bool) {}
 void setBackgroundSessionActive(bool, const std::string&, const std::string&) {}
 
+std::string systemLocale() {
+    for (const char* name : {"LC_ALL", "LC_MESSAGES", "LANG"}) {
+        const char* val = std::getenv(name);
+        if (!val || !*val) continue;
+        std::string s(val);
+        if (s == "C" || s == "POSIX" || s.rfind("C.", 0) == 0) continue;
+        return s;
+    }
+    return {};
+}
+
 std::string deviceHardwareId() {
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
     unsigned char uuid[16]{};

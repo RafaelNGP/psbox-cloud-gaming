@@ -790,21 +790,21 @@ static void testVisibleSettingsRows() {
     };
     const ui::UiCaps ps5;
     auto all = ui::visibleSettingsRows(ps5);
-    CHECK((ids(all) == std::vector<int>{0, 28, ui::kAccountCenterSetting, 18, 29, 24, 25, ui::kAutoReconnectSetting, 22, 1, 20, 9, 26, 10, 14, 12, 3, 15, 4, 21, 5, 6, 16, 19, 7, 23}));
-    CHECK((groups(all) == std::vector<bool>{false, false, false, false, false, false, false, false, false, true, false, false, false, false, true, false, false, false, false, false, false, false, false, true, false, true}));
+    CHECK((ids(all) == std::vector<int>{0, 28, ui::kReduceMotionSetting, ui::kAccountCenterSetting, 18, 29, ui::kLoftMusicVolumeSetting, ui::kVoiceVolumeSetting, 24, 25, ui::kAutoReconnectSetting, 22, 1, 20, 9, 26, 10, 14, 12, 3, 15, ui::kVibrationSetting, 4, 21, 5, 6, 16, 19, 7, 23}));
+    CHECK((groups(all) == std::vector<bool>{false, false, false, false, false, false, false, false, false, false, false, false, true, false, false, false, false, true, false, false, false, false, false, false, false, false, false, true, false, true}));
     ui::UiCaps pc;
     pc.lightBar = pc.triggerRumble = pc.adaptiveTriggers = pc.gyro = pc.touchpad = false;
     pc.upscalers = pc.sharpen = pc.deband = pc.highRefresh = pc.console = pc.selfUpdate = pc.trophies = false;
     pc.openUrl = true;
     auto desk = ui::visibleSettingsRows(pc);
-    CHECK((ids(desk) == std::vector<int>{0, 28, ui::kAccountCenterSetting, 18, 29, ui::kAutoReconnectSetting, 22, 1, 20, 26, 10, 14, 12, 3, 5, 16, 19, 7, 23}));
-    CHECK((groups(desk) == std::vector<bool>{false, false, false, false, false, false, false, true, false, false, false, true, false, false, false, false, true, false, true}));
+    CHECK((ids(desk) == std::vector<int>{0, 28, ui::kReduceMotionSetting, ui::kAccountCenterSetting, 18, 29, ui::kLoftMusicVolumeSetting, ui::kVoiceVolumeSetting, ui::kAutoReconnectSetting, 22, 1, 20, 26, 10, 14, 12, 3, ui::kVibrationSetting, 5, 16, 19, 7, 23}));
+    CHECK((groups(desk) == std::vector<bool>{false, false, false, false, false, false, false, false, false, false, true, false, false, false, true, false, false, false, false, false, true, false, true}));
     // The desktop app's window: Display mode after the resolution, in the stream's group.
     ui::UiCaps win = pc;
     win.desktopWindow = true;
     auto w = ui::visibleSettingsRows(win);
-    CHECK((ids(w) == std::vector<int>{0, 28, ui::kAccountCenterSetting, 18, 29, ui::kAutoReconnectSetting, 22, 1, 20, 13, 26, 10, 14, 12, 3, 5, 16, 19, 7, 23}));
-    CHECK((groups(w) == std::vector<bool>{false, false, false, false, false, false, false, true, false, false, false, false, true, false, false, false, false, true, false, true}));
+    CHECK((ids(w) == std::vector<int>{0, 28, ui::kReduceMotionSetting, ui::kAccountCenterSetting, 18, 29, ui::kLoftMusicVolumeSetting, ui::kVoiceVolumeSetting, ui::kAutoReconnectSetting, 22, 1, 20, 13, 26, 10, 14, 12, 3, ui::kVibrationSetting, 5, 16, 19, 7, 23}));
+    CHECK((groups(w) == std::vector<bool>{false, false, false, false, false, false, false, false, false, false, true, false, false, false, false, true, false, false, false, false, false, true, false, true}));
     // Xbox-only rows {2, 8, 17, 27} now live inside Account Center; when Xbox is disconnected, trophy rows {24, 25} are hidden while kAccountCenterSetting stays visible.
     {
         auto noXbox = ids(ui::visibleSettingsRows(ps5, false));
@@ -869,17 +869,17 @@ static void testVisibleSettingsRows() {
     CHECK((groups(game) == std::vector<bool>{false, true, false, false, true, false, false, false}));
     // How far down the autoplay tests walk to each row (autoplay.cpp's downsTo).
     CHECK(ui::settingsRowPosition(ps5, 28) == 1);
-    CHECK(ui::settingsRowPosition(ps5, ui::kAccountCenterSetting) == 2);
-    CHECK(ui::settingsRowPosition(ps5, 24) == 5);
-    CHECK(ui::settingsRowPosition(ps5, 25) == 6);
-    CHECK(ui::settingsRowPosition(ps5, 27) == -1 && ui::settingsRowPosition(ps5, 1) == 9 && ui::settingsRowPosition(ps5, 3) == 16);
-    CHECK(ui::settingsRowPosition(ps5, 16) == 22);
-    CHECK(ui::settingsRowPosition(ps5, 5) == 20 && ui::settingsRowPosition(ps5, 6) == 21);
-    CHECK(ui::settingsRowPosition(ps5, 12) == 15 && ui::settingsRowPosition(ps5, 14) == 14);
-    CHECK(ui::settingsRowPosition(ps5, 22) == 8);
-    CHECK(ui::settingsRowPosition(ps5, 7) == 24 && ui::settingsRowPosition(ps5, 19) == 23 && ui::settingsRowPosition(ps5, 2) == -1);
-    CHECK(ui::settingsRowPosition(ps5, 21) == 19);
-    CHECK(ui::settingsRowPosition(pc, 5) == 14 && ui::settingsRowPosition(pc, 6) == -1 && ui::settingsRowPosition(pc, 4) == -1);
+    CHECK(ui::settingsRowPosition(ps5, ui::kAccountCenterSetting) == 3);
+    CHECK(ui::settingsRowPosition(ps5, 24) == 8);
+    CHECK(ui::settingsRowPosition(ps5, 25) == 9);
+    CHECK(ui::settingsRowPosition(ps5, 27) == -1 && ui::settingsRowPosition(ps5, 1) == 12 && ui::settingsRowPosition(ps5, 3) == 19);
+    CHECK(ui::settingsRowPosition(ps5, 16) == 26);
+    CHECK(ui::settingsRowPosition(ps5, 5) == 24 && ui::settingsRowPosition(ps5, 6) == 25);
+    CHECK(ui::settingsRowPosition(ps5, 12) == 18 && ui::settingsRowPosition(ps5, 14) == 17);
+    CHECK(ui::settingsRowPosition(ps5, 22) == 11);
+    CHECK(ui::settingsRowPosition(ps5, 7) == 28 && ui::settingsRowPosition(ps5, 19) == 27 && ui::settingsRowPosition(ps5, 2) == -1);
+    CHECK(ui::settingsRowPosition(ps5, 21) == 23);
+    CHECK(ui::settingsRowPosition(pc, 5) == 18 && ui::settingsRowPosition(pc, 6) == -1 && ui::settingsRowPosition(pc, 4) == -1);
     // macOS 26+ Smooth Motion row stays hidden everywhere else and sits between FPS Limit (26) and Bitrate Cap (10) when supported.
     CHECK(ui::settingsRowPosition(ps5, 30) == -1);
     CHECK(ui::settingsRowPosition(pc, 30) == -1);
@@ -888,8 +888,8 @@ static void testVisibleSettingsRows() {
     ui::UiCaps mac26 = win;
     mac26.frameInterpolation = true;
     auto macRows = ui::visibleSettingsRows(mac26);
-    CHECK((ids(macRows) == std::vector<int>{0, 28, ui::kAccountCenterSetting, 18, 29, ui::kAutoReconnectSetting, 22, 1, 20, 13, 26, 30, 10, 14, 12, 3, 5, 16, 19, 7, 23}));
-    CHECK((groups(macRows) == std::vector<bool>{false, false, false, false, false, false, false, true, false, false, false, false, false, true, false, false, false, false, true, false, true}));
+    CHECK((ids(macRows) == std::vector<int>{0, 28, ui::kReduceMotionSetting, ui::kAccountCenterSetting, 18, 29, ui::kLoftMusicVolumeSetting, ui::kVoiceVolumeSetting, ui::kAutoReconnectSetting, 22, 1, 20, 13, 26, 30, 10, 14, 12, 3, ui::kVibrationSetting, 5, 16, 19, 7, 23}));
+    CHECK((groups(macRows) == std::vector<bool>{false, false, false, false, false, false, false, false, false, false, true, false, false, false, false, false, true, false, false, false, false, false, true, false, true}));
 }
 
 // The controller's glyphs by pad kind (ui/pad_glyphs.h).
@@ -2082,12 +2082,21 @@ static void testMultiProviderM4Ui() {
             app.handle(down);
         }
         accept.nowMs = 330;
+        CHECK(app.handle(accept).action == ui::Action::None);  // first press asks confirmation
+        down.nowMs = 331;
+        app.handle(down);  // moving away cancels confirmation
+        app.handle(ui::NavInput{.up = true, .nowMs = 332});
+        accept.nowMs = 333;
+        CHECK(app.handle(accept).action == ui::Action::None);
+        accept.nowMs = 334;
         CHECK(app.handle(accept).action == ui::Action::SignOutXbox);
 
         // Jump right via R1 to row 6 (SignOutGfn, last row in right column)
         r1.nowMs = 335;
         app.handle(r1);
         accept.nowMs = 340;
+        CHECK(app.handle(accept).action == ui::Action::None);  // first press asks confirmation
+        accept.nowMs = 341;
         CHECK(app.handle(accept).action == ui::Action::SignOutGfn);
 
         // Wrap down to row 2 (SignInGfn)
@@ -3033,7 +3042,8 @@ static void testGfnStoresModalAndSearchFilterM3() {
         CHECK(!acct.wantsTextInput());
         // Moving up from top of right column wraps to row 6 (Disconnect GFN), never opening OSK row 7.
         acct.handle(ui::NavInput{.up = true, .nowMs = 1111});
-        CHECK(acct.handle(ui::NavInput{.accept = true, .nowMs = 1112}).action == ui::Action::SignOutGfn);
+        CHECK(acct.handle(ui::NavInput{.accept = true, .nowMs = 1112}).action == ui::Action::None);
+        CHECK(acct.handle(ui::NavInput{.accept = true, .nowMs = 1113}).action == ui::Action::SignOutGfn);
         CHECK(!acct.wantsTextInput());
     }
 }
@@ -4115,6 +4125,131 @@ static void testLote3KoreanI18nAndLayoutFixes() {
     }
 }
 
+static void testGfnShowAllBrowseAndOwnedIndex() {
+    using namespace xc::ui;
+    using xc::provider::ProviderKind;
+
+    Fonts fonts;
+    ImageCache images([] {}, 1u << 20);
+    AppUi ui(fonts, images);
+    AccountUiStatus st;
+    st.xboxConnected = false;
+    st.gfnConnected = true;
+    ui.setAccountStatus(st);
+    ui.setMasterTab(MasterTab::GeForceNow);
+    ui.showHome();
+
+    std::vector<GameTile> pool;
+    pool.reserve(320);
+    for (int i = 0; i < 320; ++i) {
+        GameTile t;
+        t.provider = ProviderKind::GeForceNow;
+        t.productId = "gfn:cat_" + std::to_string(i);
+        t.titleId = "app_" + std::to_string(i);
+        t.name = (i == 319) ? "Zebra Action" : ("Action Hero " + std::to_string(i));
+        t.categories = {"ACTION"};
+        t.playable = true;
+        pool.push_back(std::move(t));
+    }
+
+    GameRow row;
+    row.title = "ACTION";
+    row.gamePassBadges = false;
+    for (int i = 0; i < 30; ++i) row.tiles.push_back(pool[static_cast<size_t>(i)]);
+    GameTile showAll;
+    showAll.isShowAllTile = true;
+    showAll.showAllCategoryKey = "ACTION";
+    showAll.showAllTotalCount = pool.size();
+    showAll.name = "ACTION";
+    showAll.provider = ProviderKind::GeForceNow;
+    showAll.playable = true;
+    row.tiles.push_back(showAll);
+
+    // Owned index test: verify productId, titleId, and CALLOFDUTYHQ exclusion.
+    GameTile ownedByPid;
+    ownedByPid.provider = ProviderKind::XboxCloud;
+    ownedByPid.productId = "9nblggh12345";
+    ownedByPid.titleId = "T_PID";
+    GameTile ownedCod;
+    ownedCod.provider = ProviderKind::XboxCloud;
+    ownedCod.productId = "9codhq000001";
+    ownedCod.titleId = "CALLOFDUTYHQ";
+
+    ui.setCatalogState({row}, {ownedByPid, ownedCod}, {}, true, false, pool, {}, false, 0, 0);
+    GameTile probeUpper = ownedByPid;
+    probeUpper.productId = "9NBLGGH12345";
+    probeUpper.titleId = "DIFFERENT";
+    CHECK(ui.isAcquired(probeUpper));
+    GameTile probeTitle;
+    probeTitle.provider = ProviderKind::XboxCloud;
+    probeTitle.productId = "9other000001";
+    probeTitle.titleId = "T_PID";
+    CHECK(ui.isAcquired(probeTitle));
+    GameTile probeCod;
+    probeCod.provider = ProviderKind::XboxCloud;
+    probeCod.productId = "9othercod002";
+    probeCod.titleId = "CALLOFDUTYHQ";
+    CHECK(!ui.isAcquired(probeCod));
+    CHECK(!ui.isAcquired(showAll));
+
+    // Move right 30 times to reach Show All tile, then press Accept.
+    for (int i = 0; i < 30; ++i) ui.handle(NavInput{.right = true});
+    const std::string beforeFocus = ui.focusDescription();
+    CHECK(beforeFocus.find("card 30") != std::string::npos);
+
+    auto ev = ui.handle(NavInput{.accept = true});
+    CHECK(ev.action == Action::None);
+    CHECK(ui.screen() == Screen::Home);
+    CHECK(!ui.isSearchOnKeys());
+    // Must exceed kMaxFilterResults (300) when browsing a full Show All category.
+    CHECK(ui.searchResults(400).size() == 320);
+
+    // Move back to search keys and type inside the category to narrow it live.
+    ui.handle(NavInput{.back = true});
+    CHECK(ui.isSearchOnKeys());
+    ui.typeText("Zebra");
+    auto filtered = ui.searchResults(50);
+    CHECK(filtered.size() == 1);
+    CHECK(filtered[0].first == "Zebra Action");
+
+    // Back from keys closes search and restores exact Home focus.
+    ui.handle(NavInput{.back = true});
+    CHECK(ui.focusDescription() == beforeFocus);
+}
+
+static void testHideUndoWithR3() {
+    using namespace xc::ui;
+    Fonts fonts;
+    ImageCache images([] {}, 1u << 20);
+    AppUi ui(fonts, images);
+    GameRow row;
+    row.title = "Test Row";
+    GameTile t1;
+    t1.productId = "P_HIDE_1";
+    t1.titleId = "T_HIDE_1";
+    t1.name = "Hideable Game";
+    t1.playable = true;
+    row.tiles.push_back(t1);
+    GameTile t2;
+    t2.productId = "P_HIDE_2";
+    t2.titleId = "T_HIDE_2";
+    t2.name = "Neighbor Game";
+    t2.playable = true;
+    row.tiles.push_back(t2);
+    ui.setCatalogState({row}, {t1, t2}, {}, true, false, {t1, t2}, {}, false, 0, 0);
+    ui.showHome();
+
+    const uint64_t now = xc::platform::nowMs();
+    auto hideEv = ui.handle(NavInput{.square = true, .nowMs = now});
+    CHECK(hideEv.action == Action::PrefsChanged);
+    CHECK(std::find(hideEv.hidden.begin(), hideEv.hidden.end(), "P_HIDE_1") != hideEv.hidden.end());
+
+    // Pressing R3 inside the 6s undo window restores the hidden game.
+    auto undoEv = ui.handle(NavInput{.r3 = true, .nowMs = now + 500});
+    CHECK(undoEv.action == Action::PrefsChanged);
+    CHECK(std::find(undoEv.hidden.begin(), undoEv.hidden.end(), "P_HIDE_1") == undoEv.hidden.end());
+}
+
 void runUiTests() {
     testStrings();
     testAccentColor();
@@ -4154,4 +4289,6 @@ void runUiTests() {
     testOnboardingHybridAnimation();
     testSearchIdleCaretAndToastRedraw();
     testLote3KoreanI18nAndLayoutFixes();
+    testGfnShowAllBrowseAndOwnedIndex();
+    testHideUndoWithR3();
 }

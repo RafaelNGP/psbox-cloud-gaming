@@ -684,4 +684,18 @@ void extractSignalContext(void*, void*, uintptr_t& pc, uintptr_t& rbp, uintptr_t
 bool isAppInForeground() { return true; }
 void setAppForeground(bool) {}
 
+std::string systemLocale() {
+#if defined(_WIN32) || defined(__CYGWIN__)
+    wchar_t buf[LOCALE_NAME_MAX_LENGTH]{};
+    if (GetUserDefaultLocaleName(buf, LOCALE_NAME_MAX_LENGTH) > 0) {
+        std::string out;
+        for (size_t i = 0; i < LOCALE_NAME_MAX_LENGTH && buf[i] != 0; ++i) {
+            if (buf[i] < 128) out.push_back(static_cast<char>(buf[i]));
+        }
+        return out;
+    }
+#endif
+    return {};
+}
+
 }  // namespace xc::platform

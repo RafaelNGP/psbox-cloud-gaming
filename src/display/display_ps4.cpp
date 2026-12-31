@@ -72,6 +72,7 @@ int64_t g_pendingFlipMarker = -1;
 uint64_t g_lastFlipCount = 0;
 std::atomic<uint64_t> g_shownId{0};
 std::atomic<uint64_t> g_shownAtUs{0};
+std::atomic<int> g_safeL{0}, g_safeT{0}, g_safeR{0}, g_safeB{0};
 std::recursive_mutex g_frameMutex;
 std::atomic<int> g_sharpness{0};
 X4GpuConvert* g_gpuConvert = nullptr;
@@ -772,6 +773,37 @@ void drawRgba(const uint32_t* pixels, int, int) {
     if (!acquireBuffer(true)) return;
     uint32_t* dst = reinterpret_cast<uint32_t*>(g_buffers[g_currentBuffer]);
 
+    const int sl = std::clamp(g_safeL.load(std::memory_order_relaxed), 0, static_cast<int>(kWidth) / 4);
+    const int st = std::clamp(g_safeT.load(std::memory_order_relaxed), 0, static_cast<int>(kHeight) / 4);
+    const int sr = std::clamp(g_safeR.load(std::memory_order_relaxed), 0, static_cast<int>(kWidth) / 4);
+    const int sb = std::clamp(g_safeB.load(std::memory_order_relaxed), 0, static_cast<int>(kHeight) / 4);
+    if ((sl | st | sr | sb) != 0) {
+        const int safeW = std::max(64, static_cast<int>(kWidth) - sl - sr);
+        const int safeH = std::max(64, static_cast<int>(kHeight) - st - sb);
+        std::vector<int> mapX(static_cast<size_t>(safeW));
+        std::vector<int> mapY(static_cast<size_t>(safeH));
+        for (int dx = 0; dx < safeW; ++dx) mapX[static_cast<size_t>(dx)] = (dx * static_cast<int>(kWidth)) / safeW;
+        for (int dy = 0; dy < safeH; ++dy) mapY[static_cast<size_t>(dy)] = (dy * static_cast<int>(kHeight)) / safeH;
+        auto drawSafeSlice = [dst, pixels, sl, st, safeW, safeH, &mapX, &mapY](int yStart, int yEnd) {
+            for (int y = yStart; y < yEnd; ++y) {
+                uint32_t* dRow = dst + static_cast<size_t>(y) * kWidth;
+                if (y < st || y >= st + safeH) {
+                    std::fill(dRow, dRow + kWidth, 0xFF000000u);
+                    continue;
+                }
+                std::fill(dRow, dRow + sl, 0xFF000000u);
+                std::fill(dRow + sl + safeW, dRow + kWidth, 0xFF000000u);
+                const uint32_t* sRow = pixels + static_cast<size_t>(mapY[static_cast<size_t>(y - st)]) * kWidth;
+                uint32_t* out = dRow + sl;
+                for (int dx = 0; dx < safeW; ++dx) out[dx] = sRow[mapX[static_cast<size_t>(dx)]];
+            }
+        };
+        if (g_rowPool) g_rowPool->run(drawSafeSlice);
+        else drawSafeSlice(0, static_cast<int>(kHeight));
+        _mm_sfence();
+        return;
+    }
+
     if (!g_rowPool) {
         const __m128i* s = reinterpret_cast<const __m128i*>(pixels);
         __m128i* d = reinterpret_cast<__m128i*>(dst);
@@ -1143,7 +1175,12 @@ void setStreamingMode(bool streaming) {
 }
 void setUiFullFrame(bool) {}
 void physicalSize(int& outW, int& outH) { outW = 1920; outH = 1080; }
-void setSafeAreaInsets(int, int, int, int) {}
+void setSafeAreaInsets(int left, int top, int right, int bottom) {
+    g_safeL.store(std::max(0, left), std::memory_order_relaxed);
+    g_safeT.store(std::max(0, top), std::memory_order_relaxed);
+    g_safeR.store(std::max(0, right), std::memory_order_relaxed);
+    g_safeB.store(std::max(0, bottom), std::memory_order_relaxed);
+}
 void setRestore(bool) {}
 void setLegacyPrecision(bool) {}
 void setChromaGuide(bool) {}

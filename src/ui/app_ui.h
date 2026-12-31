@@ -27,6 +27,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <unordered_set>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -100,6 +101,9 @@ struct GameTile {
         std::string storeUrl;
     };
     std::vector<StoreVariant> storeVariants;
+    bool isShowAllTile = false;
+    std::string showAllCategoryKey;
+    size_t showAllTotalCount = 0;
 };
 
 // One of the user's own consoles, as "My consoles" shows it.
@@ -150,6 +154,10 @@ struct SettingsChoice {
     bool highRefresh = false;  // 120 Hz output while a game streams
     int maxBitrateMbps = 0;    // 0 automatic (last slider position after 75), else 5..75 Mbps
     int gameVolume = 100;      // percent: 25 / 50 / 75 / 100 / 150
+    int loftMusicVolume = 100; // percent: 0 / 25 / 50 / 75 / 100
+    int voiceVolume = 100;     // percent: 0 / 25 / 50 / 75 / 100
+    bool vibrationEnabled = true;
+    bool reduceMotion = false;
     bool loftEnabled = true;
     bool frameInterpolation = false;
     bool queueReadyAlert = true; // Queue-ready chime and rumble alert
@@ -234,6 +242,11 @@ constexpr int kSettingRows = 31;  // language, resolution, region, dead zone, tr
 constexpr int kAutoReconnectSetting = kSettingRows;
 constexpr int kAccountCenterSetting = kAutoReconnectSetting + 1;
 constexpr int kSwitchRendererSetting = kAccountCenterSetting + 1;
+constexpr int kVibrationSetting = kSwitchRendererSetting + 1;
+constexpr int kReduceMotionSetting = kVibrationSetting + 1;
+constexpr int kLoftMusicVolumeSetting = kReduceMotionSetting + 1;
+constexpr int kVoiceVolumeSetting = kLoftMusicVolumeSetting + 1;
+constexpr int kLastSettingRow = kVoiceVolumeSetting;
 struct SignInStage {
     std::string name;
     bool ok = false;
@@ -839,6 +852,8 @@ private:
                              const std::string& description = "", const std::string& publisher = "",
                              const std::vector<std::string>& categories = {});
     void openDetails(const GameTile& tile);
+    void openShowAllCategoryLocked(const GameTile& tile);
+    void rebuildOwnedIndexLocked();
     void refreshDetail();
     void drawDetails(Canvas& c, uint64_t nowMs);
     void drawLaunching(Canvas& c, uint64_t nowMs, bool forTvPreview = false);
@@ -921,6 +936,9 @@ private:
     mutable bool kbmIconLoaded_ = false;
     mutable Image kbmIconBadge_, kbmIconDetail_;
     int accountCenterFocus_ = 0;
+    int accountCenterDisconnectConfirmRow_ = 0;
+    std::string lastHiddenProductId_;
+    uint64_t lastHiddenUntilMs_ = 0;
     bool accountCenterEditing_ = false;
     std::string accountCenterProviderBeforeEdit_;
     std::string accountCenterProviderBaseline_;
@@ -993,6 +1011,7 @@ private:
     std::vector<GameRow> allRows_;
     std::vector<GameTile> allOwned_, allPurchasable_;
     std::set<std::string> hidden_, favorites_;
+    std::unordered_set<std::string> ownedProductKeys_, ownedTitleKeys_;
     bool loading_ = false;
     size_t loadingDone_ = 0, loadingTotal_ = 0;
     void drawLoadingBar(Canvas& c, int x, int y, int w, uint64_t nowMs);
@@ -1019,6 +1038,8 @@ private:
     mutable LibraryLayout cachedLibLayout_;
     mutable bool libLayoutValid_ = false;
     bool searching_ = false;  // the search of `tab_` is open
+    std::string browseCategoryKey_;
+    std::string browseCategoryTitle_;
     std::vector<GameTile> gamePassPool_, libraryPool_, results_;
     std::string query_;
     bool searchOnKeys_ = true;

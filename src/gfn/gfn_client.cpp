@@ -26,11 +26,8 @@ namespace {
 constexpr int kGfnCacheVersion = 4;
 constexpr int kMaxCatalogPages = 50;
 constexpr size_t kMaxRecentEntries = 50;
-constexpr size_t kMaxPopularRowItems = 60;
 constexpr size_t kMaxGenreRows = 16;
-constexpr size_t kMaxGenreRowItems = 120;
 constexpr size_t kPs4MaxGenreRows = 10;
-constexpr size_t kPs4MaxRowItems = 60;
 constexpr uint16_t kAlsLoopbackPorts[] = {2259, 6460, 7119, 8870, 9096};
 
 constexpr const char* kGfnCatalogGraphqlQuery =
@@ -2561,8 +2558,21 @@ std::vector<ui::GameRow> GfnCatalog::rows() const {
 
     const bool ps4 = isPs4();
     const size_t maxGenreRows = ps4 ? kPs4MaxGenreRows : kMaxGenreRows;
-    const size_t maxRowItems = ps4 ? kPs4MaxRowItems : kMaxGenreRowItems;
+    constexpr size_t kGfnShelfPreviewItems = 30;
+    const size_t maxRowItems = kGfnShelfPreviewItems;
     auto makeTile = [&](const GfnGame& g) { return toGameTile(g, tierPolicy_, storeFilter_, ps4); };
+    auto makeShowAllTile = [](const std::string& title, const std::string& key, size_t total) {
+        ui::GameTile t;
+        t.isShowAllTile = true;
+        t.showAllCategoryKey = key;
+        t.showAllTotalCount = total;
+        t.name = title;
+        t.provider = provider::ProviderKind::GeForceNow;
+        t.playable = true;
+        t.purchasable = false;
+        t.description.clear();
+        return t;
+    };
 
     // 0. Free This Week (Epic / Steam / GOG 100%-off giveaways present in GFN, auto-hidden once owned)
     if (!freeThisWeek_.empty()) {
@@ -2650,16 +2660,22 @@ std::vector<ui::GameRow> GfnCatalog::rows() const {
         f2pRow.title = "GeForce NOW • Free to Play";
         f2pRow.gamePassBadges = false;
         f2pRow.isGrid = false;
-        std::vector<const GfnGame*> f2pGames;
+        struct KeyedGame {
+            std::string key;
+            const GfnGame* game;
+        };
+        std::vector<KeyedGame> f2pGames;
         for (const auto* g : filtered) {
-            if (g->freeToPlay && makeTile(*g).freeToPlay) f2pGames.push_back(g);
+            if (g->freeToPlay && makeTile(*g).freeToPlay) f2pGames.push_back({sortKeyOf(*g), g});
         }
-        std::sort(f2pGames.begin(), f2pGames.end(), [](const GfnGame* a, const GfnGame* b) {
-            return sortKeyOf(*a) < sortKeyOf(*b);
+        std::sort(f2pGames.begin(), f2pGames.end(), [](const KeyedGame& a, const KeyedGame& b) {
+            return a.key < b.key;
         });
+        const bool truncated = f2pGames.size() > maxRowItems;
         const size_t f2pLimit = std::min(f2pGames.size(), maxRowItems);
-        f2pRow.tiles.reserve(f2pLimit);
-        for (size_t i = 0; i < f2pLimit; ++i) f2pRow.tiles.push_back(makeTile(*f2pGames[i]));
+        f2pRow.tiles.reserve(f2pLimit + (truncated ? 1 : 0));
+        for (size_t i = 0; i < f2pLimit; ++i) f2pRow.tiles.push_back(makeTile(*f2pGames[i].game));
+        if (truncated) f2pRow.tiles.push_back(makeShowAllTile(f2pRow.title, "__GFN_F2P__", f2pGames.size()));
         if (!f2pRow.tiles.empty()) {
             hasF2pShelf = true;
             out.push_back(std::move(f2pRow));
@@ -2672,11 +2688,13 @@ std::vector<ui::GameRow> GfnCatalog::rows() const {
         popRow.title = "GeForce NOW • Popular";
         popRow.gamePassBadges = false;
         popRow.isGrid = false;
-        const size_t limit = std::min(filtered.size(), kMaxPopularRowItems);
-        popRow.tiles.reserve(limit);
+        const bool truncated = filtered.size() > maxRowItems;
+        const size_t limit = std::min(filtered.size(), maxRowItems);
+        popRow.tiles.reserve(limit + (truncated ? 1 : 0));
         for (size_t i = 0; i < limit; ++i) {
             popRow.tiles.push_back(makeTile(*filtered[i]));
         }
+        if (truncated) popRow.tiles.push_back(makeShowAllTile(popRow.title, "__GFN_POPULAR__", filtered.size()));
         if (!popRow.tiles.empty()) out.push_back(std::move(popRow));
     }
 
@@ -2700,19 +2718,29 @@ std::vector<ui::GameRow> GfnCatalog::rows() const {
     });
     if (genreList.size() > maxGenreRows) genreList.resize(maxGenreRows);
     for (auto& [genre, list] : genreList) {
-        std::sort(list.begin(), list.end(), [&](const GfnGame* a, const GfnGame* b) {
-            const bool pa = a->freeToPlay || a->owned;
-            const bool pb = b->freeToPlay || b->owned;
-            if (pa != pb) return pa > pb;
-            return sortKeyOf(*a) < sortKeyOf(*b);
+        struct KeyedGenreGame {
+            bool priority;
+            std::string key;
+            const GfnGame* game;
+        };
+        std::vector<KeyedGenreGame> keyed;
+        keyed.reserve(list.size());
+        for (const auto* g : list) {
+            keyed.push_back({g->freeToPlay || g->owned, sortKeyOf(*g), g});
+        }
+        std::sort(keyed.begin(), keyed.end(), [](const KeyedGenreGame& a, const KeyedGenreGame& b) {
+            if (a.priority != b.priority) return a.priority > b.priority;
+            return a.key < b.key;
         });
         ui::GameRow row;
         row.title = genre;
         row.gamePassBadges = false;
         row.isGrid = false;
-        const size_t limit = std::min(list.size(), maxRowItems);
-        row.tiles.reserve(limit);
-        for (size_t i = 0; i < limit; ++i) row.tiles.push_back(makeTile(*list[i]));
+        const bool truncated = keyed.size() > maxRowItems;
+        const size_t limit = std::min(keyed.size(), maxRowItems);
+        row.tiles.reserve(limit + (truncated ? 1 : 0));
+        for (size_t i = 0; i < limit; ++i) row.tiles.push_back(makeTile(*keyed[i].game));
+        if (truncated) row.tiles.push_back(makeShowAllTile(genre, genre, keyed.size()));
         if (!row.tiles.empty()) out.push_back(std::move(row));
     }
 

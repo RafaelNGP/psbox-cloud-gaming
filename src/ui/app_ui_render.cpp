@@ -1040,6 +1040,29 @@ void AppUi::drawHomeSupportCta(Canvas&) {
 }
 
 void AppUi::drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, bool gamePassBadge) {
+    if (t.isShowAllTile) {
+        c.fillRect({x, y, kCard, kCard}, rgba(18, 34, 22, 240), 10);
+        c.strokeRect({x, y, kCard, kCard}, rgba(118, 185, 0, focused ? 255 : 150), focused ? 3 : 2, 10);
+        const int cx = x + kCard / 2;
+        const int cy = y + kCard / 2 - 26;
+        c.fillCircle(cx, cy, 32, rgba(118, 185, 0, focused ? 72 : 42));
+        c.strokeCircle(cx, cy, 32, 2.0f, rgba(118, 185, 0, focused ? 255 : 190));
+        c.fillRect({cx - 12, cy - 2, 24, 4}, kWhite, 2);
+        c.fillRect({cx - 2, cy - 12, 4, 24}, kWhite, 2);
+        const std::string lbl = fonts_.bold.fit(tr(Str::ShowAll), 22, kCard - 28);
+        fonts_.bold.draw(c, lbl, cx - fonts_.bold.measure(lbl, 22) / 2, cy + 46, 22, kWhite);
+        if (t.showAllTotalCount > 0) {
+            const std::string countTxt = std::to_string(t.showAllTotalCount);
+            const int cw = std::max(54, fonts_.semibold.measure(countTxt, 16) + 26);
+            Rect pill{cx - cw / 2, cy + 80, cw, 26};
+            c.fillRect(pill, rgba(118, 185, 0, 56), 13);
+            c.strokeRect(pill, rgba(118, 185, 0, 145), 1, 13);
+            fonts_.semibold.draw(c, countTxt, pill.x + (pill.w - fonts_.semibold.measure(countTxt, 16)) / 2,
+                                 fonts_.semibold.centeredY(pill.y, pill.h, 16), 16, rgba(220, 252, 231));
+        }
+        if (focused) c.strokeRect({x - 5, y - 5, kCard + 10, kCard + 10}, kWhite, 4, 14);
+        return;
+    }
     if (auto img = images_.get(t.tileUrl, kCard, kCard)) {
         c.drawImage(*img, x, y, 255, 10);
     } else {
@@ -1324,6 +1347,21 @@ void AppUi::drawLibrary(Canvas& c, uint64_t nowMs) {
     c.setClip({0, clipTop, kW, kH - clipTop});
     // Each section has its heading in the grid: a title, the count, a line
     // of explanation (the games to buy have a bag).
+    int activeSection = -1;
+    size_t activePos = 0;
+    if (gridFocus_ >= 0) {
+        const size_t f = static_cast<size_t>(gridFocus_);
+        if (f < owned_.size()) {
+            activeSection = 0;
+            activePos = f;
+        } else if (f < owned_.size() + purchasable_.size()) {
+            activeSection = 1;
+            activePos = f - owned_.size();
+        } else if (f < owned_.size() + purchasable_.size() + hiddenTiles_.size()) {
+            activeSection = 2;
+            activePos = f - owned_.size() - purchasable_.size();
+        }
+    }
     auto heading = [&](int section, const char* title, size_t count, const char* line, bool bag) {
         int hy = kLibraryTop + L.headerY[section] - offset;
         if (hy < clipTop - kSectionHeaderH || hy > kH) return;
@@ -1334,7 +1372,10 @@ void AppUi::drawLibrary(Canvas& c, uint64_t nowMs) {
         }
         fonts_.bold.draw(c, title, x, hy + 8, 34, kWhite);
         int w = fonts_.bold.measure(title, 34);
-        fonts_.semibold.draw(c, gamesCount(count), x + w + 20, hy + 20, 22, kDim);
+        const std::string countLbl = (section == activeSection && count > 0)
+                                         ? (std::to_string(activePos + 1) + " / " + std::to_string(count))
+                                         : gamesCount(count);
+        fonts_.semibold.draw(c, countLbl, x + w + 20, hy + 20, 22, kDim);
         if (line) fonts_.regular.draw(c, line, x, hy + 52, 22, kGray);
     };
     if (!owned_.empty()) {
@@ -1432,7 +1473,12 @@ void AppUi::drawSearch(Canvas& c, uint64_t nowMs) {
         const char* emptyMsg = (tab_ == Tab::Library && filterWishlist_) ? tr(Str::WishlistEmpty) : tr(Str::NoResults);
         fonts_.semibold.draw(c, emptyMsg, resultsX, 150, 26, kGray);
     } else {
-        fonts_.semibold.draw(c, trf(Str::ResultsCount, std::to_string(results_.size())), resultsX, 150, 26, kGray);
+        std::string header = trf(Str::ResultsCount, std::to_string(results_.size()));
+        if (!browseCategoryTitle_.empty()) header = browseCategoryTitle_ + "  \xE2\x80\xA2  " + header;
+        if (!searchOnKeys_) {
+            header += "  (" + std::to_string(resultFocus_ + 1) + " / " + std::to_string(results_.size()) + ")";
+        }
+        fonts_.semibold.draw(c, header, resultsX, 150, 26, kGray);
     }
     drawLoadingBar(c, resultsX + 420, 150, 420, nowMs);
 
@@ -1447,7 +1493,7 @@ void AppUi::drawSearch(Canvas& c, uint64_t nowMs) {
         fonts_.semibold.draw(c, query_, tx, box.y + 20, 30, kWhite);
         tx += fonts_.semibold.measure(query_, 30) + 4;
     }
-    const bool caretOn = searchOnKeys_ && ((nowMs / kSearchCaretBlinkMs) % 2 == 0);
+    const bool caretOn = searchOnKeys_ && (ui::reduceMotion() || ((nowMs / kSearchCaretBlinkMs) % 2 == 0));
     if (caretOn) c.fillRect({query_.empty() ? box.x + 20 : tx, box.y + 18, 3, 40}, kWhite);
     searchCaretVisible_ = caretOn;
 
@@ -1717,7 +1763,7 @@ void AppUi::drawHome(Canvas& c, uint64_t nowMs) {
     const GameTile* focus = focusedTile();
     c.clear(kBg);
     std::string hero;
-    if (focus) {
+    if (focus && !focus->isShowAllTile) {
         hero = focus->heroUrl;
         bool hadFocusHero = !hero.empty();
         if (hero.empty() && !focus->productId.empty()) {
@@ -1882,6 +1928,29 @@ void AppUi::drawHome(Canvas& c, uint64_t nowMs) {
             const int x = kLeft + 10 + slot * kPitch43;
             const GameTile& t = row.tiles[static_cast<size_t>(col)];
             const bool isFocused = (col == curCol);
+            if (t.isShowAllTile) {
+                c.fillRect({x, kCardY, kCard43, kCard43}, rgba(18, 34, 22, 240), 16);
+                c.strokeRect({x, kCardY, kCard43, kCard43}, rgba(118, 185, 0, isFocused ? 255 : 150), isFocused ? 3 : 2, 16);
+                const int cx = x + kCard43 / 2;
+                const int cy = kCardY + kCard43 / 2 - 28;
+                c.fillCircle(cx, cy, 38, rgba(118, 185, 0, isFocused ? 72 : 42));
+                c.strokeCircle(cx, cy, 38, 2.5f, rgba(118, 185, 0, isFocused ? 255 : 190));
+                c.fillRect({cx - 14, cy - 2, 28, 4}, kWhite, 2);
+                c.fillRect({cx - 2, cy - 14, 4, 28}, kWhite, 2);
+                const std::string saLbl = fonts_.bold.fit(tr(Str::ShowAll), 26, kCard43 - 32);
+                fonts_.bold.draw(c, saLbl, cx - fonts_.bold.measure(saLbl, 26) / 2, cy + 54, 26, kWhite);
+                if (t.showAllTotalCount > 0) {
+                    const std::string cnt = std::to_string(t.showAllTotalCount);
+                    const int cw = std::max(60, fonts_.semibold.measure(cnt, 18) + 28);
+                    Rect pill{cx - cw / 2, cy + 94, cw, 30};
+                    c.fillRect(pill, rgba(118, 185, 0, 56), 15);
+                    c.strokeRect(pill, rgba(118, 185, 0, 145), 1, 15);
+                    fonts_.semibold.draw(c, cnt, pill.x + (pill.w - fonts_.semibold.measure(cnt, 18)) / 2,
+                                         fonts_.semibold.centeredY(pill.y, pill.h, 18), 18, rgba(220, 252, 231));
+                }
+                if (isFocused) c.strokeRect({x - 8, kCardY - 8, kCard43 + 16, kCard43 + 16}, kWhite, 6, 20);
+                continue;
+            }
             if (auto img = images_.get(t.tileUrl, kCard43, kCard43)) {
                 c.drawImage(*img, x, kCardY, 255, 16);
             } else {
@@ -1947,23 +2016,30 @@ void AppUi::drawHome(Canvas& c, uint64_t nowMs) {
             Color titleColor = withAlpha(kWhite, static_cast<int>(255 * heroAlpha));
             Color grayColor = withAlpha(kGray, static_cast<int>(255 * heroAlpha));
             const int heroTitlePx = settings_.uiScale >= 2 ? 50 : (settings_.uiScale == 1 ? 54 : 60);
-            auto title = fonts_.bold.wrap(focus->name, heroTitlePx, 1100, 1);
+            const std::string heroHeading = focus->isShowAllTile ? displayRowTitle(focus->name) : focus->name;
+            auto title = fonts_.bold.wrap(heroHeading, heroTitlePx, 1100, 1);
             if (!title.empty()) fonts_.bold.draw(c, title[0], kMargin, 206, heroTitlePx, titleColor);
-            std::string meta = focus->publisher;
-            for (size_t i = 0; i < focus->categories.size() && i < 2; ++i)
-                meta += (meta.empty() ? "" : "  \xE2\x80\xA2  ") + localizeGenre(focus->categories[i]);
-            int metaX = kMargin;
-            int metaW = 960;
-            if (accountStatus_.gfnConnected || focus->provider == provider::ProviderKind::GeForceNow) {
-                int pillW = drawProviderPill(c, kMargin, 285, *focus, 30, static_cast<int>(255 * heroAlpha));
-                metaX += pillW + 16;
-                metaW = std::max(120, metaW - pillW - 16);
+            if (focus->isShowAllTile) {
+                std::string meta = tr(Str::ShowAll);
+                if (focus->showAllTotalCount > 0) meta += "  \xE2\x80\xA2  " + gamesCount(focus->showAllTotalCount);
+                fonts_.regular.drawTruncated(c, meta, kMargin, 288, 24, 960, grayColor);
+            } else {
+                std::string meta = focus->publisher;
+                for (size_t i = 0; i < focus->categories.size() && i < 2; ++i)
+                    meta += (meta.empty() ? "" : "  \xE2\x80\xA2  ") + localizeGenre(focus->categories[i]);
+                int metaX = kMargin;
+                int metaW = 960;
+                if (accountStatus_.gfnConnected || focus->provider == provider::ProviderKind::GeForceNow) {
+                    int pillW = drawProviderPill(c, kMargin, 285, *focus, 30, static_cast<int>(255 * heroAlpha));
+                    metaX += pillW + 16;
+                    metaW = std::max(120, metaW - pillW - 16);
+                }
+                fonts_.regular.drawTruncated(c, meta, metaX, 288, 24, metaW, grayColor);
+                auto desc = fonts_.regular.wrap(focus->description, 22, 860, 2);
+                const int descStep = fonts_.scaleMetric(32);
+                for (size_t i = 0; i < desc.size(); ++i)
+                    fonts_.regular.draw(c, desc[i], kMargin, 334 + static_cast<int>(i) * descStep, 22, grayColor);
             }
-            fonts_.regular.drawTruncated(c, meta, metaX, 288, 24, metaW, grayColor);
-            auto desc = fonts_.regular.wrap(focus->description, 22, 860, 2);
-            const int descStep = fonts_.scaleMetric(32);
-            for (size_t i = 0; i < desc.size(); ++i)
-                fonts_.regular.draw(c, desc[i], kMargin, 334 + static_cast<int>(i) * descStep, 22, grayColor);
         }
     }
 
@@ -2011,7 +2087,18 @@ void AppUi::drawHome(Canvas& c, uint64_t nowMs) {
         } else {
             if (rel < -0.7f && afterGridOffset == 0) continue;
             if (y > kH && afterGridOffset == 0) break;
-            fonts_.semibold.draw(c, displayRowTitle(row.title), kMargin, y, 30, kWhite);
+            const std::string rowTitle = displayRowTitle(row.title);
+            fonts_.semibold.draw(c, rowTitle, kMargin, y, 30, kWhite);
+            if (static_cast<int>(r) == focusRow_ && !row.tiles.empty()) {
+                const bool hasShowAll = row.tiles.back().isShowAllTile;
+                const size_t realCount = hasShowAll ? (row.tiles.size() - 1) : row.tiles.size();
+                const int curCol = focusCol_[r];
+                const std::string posLabel = (hasShowAll && static_cast<size_t>(curCol) >= realCount)
+                                                 ? std::string(tr(Str::ShowAll))
+                                                 : (std::to_string(curCol + 1) + " / " + std::to_string(realCount));
+                const int titleW = fonts_.semibold.measure(rowTitle, 30);
+                fonts_.semibold.draw(c, posLabel, kMargin + titleW + 18, y + 7, 21, kDim);
+            }
             int cardY = y + 48;
             int scroll = static_cast<int>(std::lround(rowScroll_[r].value));
             int firstCol = std::max(0, scroll / kCardPitch - 1);
@@ -2041,13 +2128,15 @@ void AppUi::drawHome(Canvas& c, uint64_t nowMs) {
     // Fade the rows out under the button hints.
     c.gradientV({0, kH - 190, kW, 110}, withAlpha(kBg, 0), withAlpha(kBg, 245));
     c.fillRect({0, kH - 80, kW, 80}, withAlpha(kBg, 245));
-    drawHints(c, {{kIconCross, tr(Str::Select)},
-                  {kIconSquare, tr(focus && hidden_.count(focus->productId) ? Str::Unhide : Str::Hide)},
-                  {kIconTriangle, tr(Str::TabSearch)},
-                  {kIconL3, tr(Str::RefreshLibrary)},
-                  {kIconL2R2, tr(Str::Sections)},
-                  {kIconTouchpad, tr(Str::SupportProject)},
-                  {kIconOptions, tr(Str::Settings)}});
+    std::vector<Hint> homeHints = {{kIconCross, tr(Str::Select)}};
+    if (!focus || !focus->isShowAllTile)
+        homeHints.push_back({kIconSquare, tr(focus && hidden_.count(focus->productId) ? Str::Unhide : Str::Hide)});
+    homeHints.push_back({kIconTriangle, tr(Str::TabSearch)});
+    homeHints.push_back({kIconL3, tr(Str::RefreshLibrary)});
+    homeHints.push_back({kIconL2R2, tr(Str::Sections)});
+    homeHints.push_back({kIconTouchpad, tr(Str::SupportProject)});
+    homeHints.push_back({kIconOptions, tr(Str::Settings)});
+    drawHints(c, homeHints);
     drawPads(c);
     drawToast(c, nowMs);
 }
@@ -3998,9 +4087,12 @@ void AppUi::drawAccountCenter(Canvas& c, uint64_t nowMs) {
                 case 13:
                     drawRow(13, rr, tr(Str::CheckSignIn), "", false, 0, kGreen);
                     break;
-                case 1:
-                    drawRow(1, rr, tr(Str::DisconnectAccount), "", false, 2, rgba(185, 28, 28));
+                case 1: {
+                    const bool confirm = (accountCenterDisconnectConfirmRow_ == 1);
+                    drawRow(1, rr, tr(confirm ? Str::ConfirmDisconnect : Str::DisconnectAccount), "", false, 2,
+                            confirm ? rgba(220, 38, 38) : rgba(185, 28, 28));
                     break;
+                }
                 default: break;
             }
             ry += rowH + kAcctRowGap;
@@ -4060,9 +4152,12 @@ void AppUi::drawAccountCenter(Canvas& c, uint64_t nowMs) {
                     drawRow(4, rr, tr(Str::GfnStoreFilterLabel), storeSummary, false, 0, gfnGreen);
                     break;
                 }
-                case 6:
-                    drawRow(6, rr, tr(Str::DisconnectAccount), "", false, 2, rgba(185, 28, 28));
+                case 6: {
+                    const bool confirm = (accountCenterDisconnectConfirmRow_ == 6);
+                    drawRow(6, rr, tr(confirm ? Str::ConfirmDisconnect : Str::DisconnectAccount), "", false, 2,
+                            confirm ? rgba(220, 38, 38) : rgba(185, 28, 28));
                     break;
+                }
                 default: break;
             }
             ry += rowH + kAcctRowGap;

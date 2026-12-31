@@ -158,6 +158,7 @@ namespace {
 // default device).
 std::atomic<AudioRoute> g_route{AudioRoute::Main};
 std::atomic<int> g_voiceRouting{0};
+std::atomic<int> g_voiceVolume{100};
 }  // namespace
 
 void audioSetVolume(float gain) { audioQueue().setVolume(gain); }
@@ -165,14 +166,27 @@ void audioSetRoute(AudioRoute route) { g_route.store(route); }
 AudioRoute audioRoute() { return g_route.load(); }
 void audioSetVoiceRouting(int routing) { g_voiceRouting.store(std::clamp(routing, 0, 1)); }
 int audioVoiceRouting() { return g_voiceRouting.load(); }
+void setVoiceVolume(int percent) { g_voiceVolume.store(std::clamp(percent, 0, 100), std::memory_order_relaxed); }
+int voiceVolume() { return g_voiceVolume.load(std::memory_order_relaxed); }
 void audioPush(const float* interleaved, size_t frames) { audioQueue().push(interleaved, frames); }
 
 bool playVoiceAudio(const float* interleavedStereo, size_t frames) {
     if (!interleavedStereo || frames == 0) return false;
-    if (g_voiceRouting.load() == 0 && hasPadSpeaker()) {
-        return playPadSpeakerAudio(interleavedStereo, frames);
+    const int vol = g_voiceVolume.load(std::memory_order_relaxed);
+    if (vol <= 0) return true;
+    const float* src = interleavedStereo;
+    std::vector<float> scaled;
+    if (vol != 100) {
+        const float gain = static_cast<float>(vol) / 100.0f;
+        const size_t samples = frames * 2;
+        scaled.resize(samples);
+        for (size_t i = 0; i < samples; ++i) scaled[i] = interleavedStereo[i] * gain;
+        src = scaled.data();
     }
-    audioPush(interleavedStereo, frames);
+    if (g_voiceRouting.load() == 0 && hasPadSpeaker()) {
+        return playPadSpeakerAudio(src, frames);
+    }
+    audioPush(src, frames);
     return true;
 }
 

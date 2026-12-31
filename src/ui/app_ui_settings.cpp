@@ -652,8 +652,10 @@ std::vector<std::string> AppUi::settingOptions(int row) const {
     } else if (row == 14) {
         // So do the controller buttons'.
         out = {tr(settings_.padMap == input::defaultPadMap() ? Str::ProfileDefault : Str::ProfileCustom)};
-    } else if (row == 29 || row == 30) {
+    } else if (row == 29 || row == 30 || row == kVibrationSetting || row == kReduceMotionSetting) {
         out = {tr(Str::Deactivated), tr(Str::Activated)};
+    } else if (row == kLoftMusicVolumeSetting || row == kVoiceVolumeSetting) {
+        out = {tr(Str::Mute), "25 %", "50 %", "75 %", "100 %"};
     } else if (row == kAutoReconnectSetting) {
         for (int i = 0; i < app::sessionChoiceCounts[app::Reconnect]; ++i) out.push_back(sessionChoiceLabel(app::Reconnect, i));
     } else if (row == kAccountCenterSetting) {
@@ -724,6 +726,10 @@ int AppUi::settingSelected(int row) const {
     if (row == 21) return std::clamp(settings_.audioHaptics, 0, 3);
     if (row == 29) return settings_.loftEnabled ? 1 : 0;
     if (row == 30) return settings_.frameInterpolation ? 1 : 0;
+    if (row == kVibrationSetting) return settings_.vibrationEnabled ? 1 : 0;
+    if (row == kReduceMotionSetting) return settings_.reduceMotion ? 1 : 0;
+    if (row == kLoftMusicVolumeSetting) return std::clamp((settings_.loftMusicVolume + 12) / 25, 0, 4);
+    if (row == kVoiceVolumeSetting) return std::clamp((settings_.voiceVolume + 12) / 25, 0, 4);
     if (row == kAutoReconnectSetting) return settings_.sessionPrefs.general[app::Reconnect];
     if (row == kAccountCenterSetting) return 0;
     if (row == kSwitchRendererSetting) return settings_.switchDeko3d ? 1 : 0;
@@ -858,6 +864,15 @@ void AppUi::applySetting(int row, int index) {
         settings_.audioHaptics = std::clamp(index, 0, 3);
     } else if (row == 30) {
         settings_.frameInterpolation = index == 1;
+    } else if (row == kVibrationSetting) {
+        settings_.vibrationEnabled = (index == 1);
+    } else if (row == kReduceMotionSetting) {
+        settings_.reduceMotion = (index == 1);
+        ui::setReduceMotion(settings_.reduceMotion);
+    } else if (row == kLoftMusicVolumeSetting) {
+        settings_.loftMusicVolume = std::clamp(index, 0, 4) * 25;
+    } else if (row == kVoiceVolumeSetting) {
+        settings_.voiceVolume = std::clamp(index, 0, 4) * 25;
     } else if (row == 29) {
         setLoftEnabledLocked(index == 1);
     } else if (row == kAutoReconnectSetting) {
@@ -1279,7 +1294,7 @@ void AppUi::drawSettings(Canvas& c) {
     const int kGroupGap = settingsGroupGap(settings_.uiScale);
     constexpr int kListTop = kSettingsListTop, kClipTop = kSettingsClipTop;
     const int clipBottom = settingsClipBottom(settings_.uiScale);
-    Rect rows[kSwitchRendererSetting + 1];  // by row id
+    Rect rows[kLastSettingRow + 1];  // by row id
     int y = kListTop - static_cast<int>(std::lround(settingsScrollY_));
     c.setClip({margin - 8, kClipTop, kRowW + 16, clipBottom - kClipTop});
     for (const auto& [i, groupStart] : visibleSettingsRows(caps_, xboxConnectedForUiLocked())) {  // what caps_ rules out is hidden
@@ -1314,6 +1329,10 @@ void AppUi::drawSettings(Canvas& c) {
             const char* rowLabel = (i == kAccountCenterSetting) ? tr(Str::AccountCenter)
                                  : (i == kAutoReconnectSetting) ? tr(Str::AutoReconnect)
                                  : (i == kSwitchRendererSetting) ? tr(Str::SwitchRenderer)
+                                 : (i == kVibrationSetting) ? tr(Str::Vibration)
+                                 : (i == kReduceMotionSetting) ? tr(Str::ReduceMotion)
+                                 : (i == kLoftMusicVolumeSetting) ? tr(Str::LoftMusicVolume)
+                                 : (i == kVoiceVolumeSetting) ? tr(Str::VoiceVolume)
                                                                  : labels[i];
             int labelEnd = fonts_.semibold.drawTruncated(c, rowLabel, r.x + 32, ty, kRowPx, r.w / 2 + 100, kWhite);
             float cx = static_cast<float>(r.x + r.w - 40), cy = static_cast<float>(r.y + r.h / 2);
@@ -1484,11 +1503,15 @@ void AppUi::drawSettings(Canvas& c) {
         Str::LoftSettingDescription,
         Str::SettingDescSmoothMotion,
     };
-    if (settingsRow_ >= 0 && settingsRow_ <= kSwitchRendererSetting) {
+    if (settingsRow_ >= 0 && settingsRow_ <= kLastSettingRow) {
         const char* desc = settingsRow_ < kSettingRows ? tr(kSettingDescs[settingsRow_])
             : (settingsRow_ == kAccountCenterSetting ? tr(Str::SettingDescAccountCenter)
             : (settingsRow_ == kSwitchRendererSetting ? tr(Str::SettingDescSwitchRenderer)
-               : tr(Str::SettingDescAutoReconnect)));
+            : (settingsRow_ == kVibrationSetting ? tr(Str::SettingDescVibration)
+            : (settingsRow_ == kReduceMotionSetting ? tr(Str::SettingDescReduceMotion)
+            : (settingsRow_ == kLoftMusicVolumeSetting ? tr(Str::SettingDescLoftMusicVolume)
+            : (settingsRow_ == kVoiceVolumeSetting ? tr(Str::SettingDescVoiceVolume)
+               : tr(Str::SettingDescAutoReconnect)))))));
         const int descMaxW = settings_.uiScale > 0 ? (kRowW - 20) : (kRowW - 40);
         auto lines = fonts_.regular.wrap(desc, 22, descMaxW, 2);
         const int hintBaseline = kH - 64;

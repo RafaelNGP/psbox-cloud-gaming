@@ -17,6 +17,7 @@ constexpr size_t kLangs = static_cast<size_t>(Language::Count);
 constexpr size_t kStrs = static_cast<size_t>(Str::Count);
 
 std::atomic<int> g_language{0};
+std::atomic<bool> g_reduceMotion{false};
 
 struct LangInfo {
     const char* name;
@@ -69,6 +70,9 @@ void setLanguage(Language lang) {
 }
 
 Language language() { return static_cast<Language>(g_language.load()); }
+
+void setReduceMotion(bool on) { g_reduceMotion.store(on, std::memory_order_relaxed); }
+bool reduceMotion() { return g_reduceMotion.load(std::memory_order_relaxed); }
 
 const char* languageName(Language lang) {
     auto i = static_cast<size_t>(lang);

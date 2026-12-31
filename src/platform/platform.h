@@ -119,6 +119,9 @@ KeyboardStatus pollSystemKeyboard(std::string& text);
 // when it can't (false; the host never can).
 bool restartApp();
 
+// OS / console preferred UI locale (e.g. "pt-BR", "en-US"), or empty if unknown.
+std::string systemLocale();
+
 // Path to the running Linux AppImage ($APPIMAGE or /proc/self/exe ending in .AppImage); empty elsewhere.
 std::string appImagePath();
 // Marks a file executable (chmod 0755 on POSIX; no-op returning true on Windows).

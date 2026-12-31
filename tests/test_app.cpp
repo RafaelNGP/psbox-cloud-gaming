@@ -5098,6 +5098,48 @@ static void testLote3UpdaterAndPlatformResilience() {
     xc::fs::removeTree(root);
 }
 
+static void testSystemLocaleDefaultDetection() {
+    using xc::app::normalizeLanguageCode;
+    using xc::app::Settings;
+    CHECK(normalizeLanguageCode("pt_BR.UTF-8") == "pt-BR");
+    CHECK(normalizeLanguageCode("pt-PT@euro") == "pt-BR");
+    CHECK(normalizeLanguageCode("es_MX.UTF-8") == "es");
+    CHECK(normalizeLanguageCode("fr_CA.UTF-8") == "fr");
+    CHECK(normalizeLanguageCode("de_AT.UTF-8") == "de");
+    CHECK(normalizeLanguageCode("it_CH.UTF-8") == "it");
+    CHECK(normalizeLanguageCode("ko_KR.UTF-8") == "ko");
+    CHECK(normalizeLanguageCode("en_AU.UTF-8") == "en");
+    CHECK(normalizeLanguageCode("ja_JP.UTF-8").empty());
+
+    Settings s;
+    CHECK(s.language == "en");
+    CHECK(s.applySystemLanguageDefault("fr_CA.UTF-8"));
+    CHECK(s.language == "fr");
+    CHECK(!s.applySystemLanguageDefault("ja_JP.UTF-8"));
+    CHECK(s.language == "fr");
+
+    Settings fallback;
+    CHECK(!fallback.applySystemLanguageDefault(""));
+    CHECK(fallback.language == "en");
+}
+
+static void testPacoteB2SettingsPersistence() {
+    using xc::app::Settings;
+    const std::string path = "/tmp/xcloud-tests-b2-settings.json";
+    Settings s;
+    s.vibrationEnabled = false;
+    s.reduceMotion = true;
+    s.loftMusicVolume = 25;
+    s.voiceVolume = 50;
+    CHECK(s.save(path));
+    Settings back;
+    CHECK(back.load(path));
+    CHECK(!back.vibrationEnabled);
+    CHECK(back.reduceMotion);
+    CHECK(back.loftMusicVolume == 25);
+    CHECK(back.voiceVolume == 50);
+}
+
 void runAppTests() {
     testVersions();
     testSessionOptions();
@@ -5128,4 +5170,6 @@ void runAppTests() {
     testAbnormalStreamEndFormatting();
     testCredentialsPermissionsRedactionAndValidation();
     testLote3UpdaterAndPlatformResilience();
+    testSystemLocaleDefaultDetection();
+    testPacoteB2SettingsPersistence();
 }

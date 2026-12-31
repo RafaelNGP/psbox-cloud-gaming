@@ -12,6 +12,7 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -992,10 +993,15 @@ const FurnitureSpec* findFurnitureSpec(const std::string& id) {
     if (const auto dynIt = g_dynamicFurniture.find(id); dynIt != g_dynamicFurniture.end()) {
         return &dynIt->second;
     }
-    for (const auto& spec : furnitureCatalog()) {
-        if (spec.id == id) return &spec;
-    }
-    return nullptr;
+    static const std::unordered_map<std::string, const FurnitureSpec*> kCatalogIndex = [] {
+        const auto& catalog = furnitureCatalog();
+        std::unordered_map<std::string, const FurnitureSpec*> index;
+        index.reserve(catalog.size());
+        for (const auto& spec : catalog) index.emplace(spec.id, &spec);
+        return index;
+    }();
+    const auto it = kCatalogIndex.find(id);
+    return it == kCatalogIndex.end() ? nullptr : it->second;
 }
 
 std::pair<int, int> rotatedItemDims(const std::string& catalogId, int rot) {
