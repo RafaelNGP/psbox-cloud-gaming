@@ -324,7 +324,9 @@ void cards::PokerObjects::applyStakesReply(LoftScreen& s, std::string key, const
             const std::string errCode = reply["error"].str();
             // Benign rapid double-tap races: silently skip toast and refresh state on next poll.
             if (errCode == "not_your_turn" || errCode == "hand_not_waiting" || errCode == "stale_action") {
-                stakesPollTimer_ = 10.0f;
+                stakesPollErrorStreak_ = 0;
+                stakesPollInterval_ = util::jitteredSec(0.85f);
+                stakesPollTimer_ = stakesPollInterval_;
                 return;
             }
             if (errCode == "table_not_found" || errCode == "table_closed" || errCode == "halted") {
@@ -336,6 +338,8 @@ void cards::PokerObjects::applyStakesReply(LoftScreen& s, std::string key, const
                     focusedStakesId_.clear();
                     focus.clear();
                     playing = false;
+                    stakesPollErrorStreak_ = 0;
+                    stakesPollInterval_ = util::jitteredSec(0.85f);
                     tableUi.clearCasualView();
                     if (s.mode() == LoftScreen::Mode::PokerGame) s.setMode(LoftScreen::Mode::Explore);
                 }
@@ -361,6 +365,8 @@ void cards::PokerObjects::applyStakesReply(LoftScreen& s, std::string key, const
     }
     focusedStakesId_ = tid;
     stakesPollTimer_ = 0.0f;
+    stakesPollErrorStreak_ = 0;
+    stakesPollInterval_ = util::jitteredSec(0.85f);
 
     auto& ui = tableUi;
     ui.stakesMode = true;
@@ -577,7 +583,16 @@ void cards::PokerObjects::drainPendingStakesPoll(LoftScreen& s) {
     auto st = std::move(pendingStakesPoll_);
     if (st->tableId != focusedStakesId_ || st->key != focus) return;
     if (st->reply.isObject() && st->reply["game"].isObject()) {
+        stakesPollErrorStreak_ = 0;
+        stakesPollInterval_ = util::jitteredSec(0.85f);
         applyStakesReply(s, focus, st->reply);
+    } else if (st->reply.isNull() || st->reply.has("error")) {
+        stakesPollErrorStreak_ = std::min(stakesPollErrorStreak_ + 1, 5);
+        const int http = static_cast<int>(st->reply["httpStatus"].asInt(0));
+        const int retryAfter = static_cast<int>(st->reply["retryAfterSec"].asInt(0));
+        const uint64_t backoffMs = util::errorBackoffMs(
+            stakesPollErrorStreak_, 1500ULL, 20000ULL, http, retryAfter);
+        stakesPollInterval_ = static_cast<float>(util::jitteredMs(backoffMs)) * 0.001f;
     }
 }
 
@@ -630,24 +645,42 @@ void cards::PokerObjects::tick(LoftScreen& s, float dt) {
             const std::string err = rep["error"].str();
             const std::string status = rep["status"].str();
             if (err == "table_not_found" || err == "table_closed" || status == "closed" || status == "halted") {
+                hostStaleErrorStreak_ = 0;
+                hostStaleProbeInterval_ = util::jitteredSec(3.5f);
                 rememberClosedStakesId(st->tableId);
                 if (auto it = stakesTables_.find(st->key); it != stakesTables_.end() && it->second.tableId == st->tableId) {
                     stakesTables_.erase(it);
                 }
                 s.secondaryDirty_ = true;
+            } else if (!err.empty()) {
+                hostStaleErrorStreak_ = std::min(hostStaleErrorStreak_ + 1, 5);
+                const int http = static_cast<int>(rep["httpStatus"].asInt(0));
+                const int retryAfter = static_cast<int>(rep["retryAfterSec"].asInt(0));
+                const uint64_t backoffMs = util::errorBackoffMs(
+                    hostStaleErrorStreak_, 3500ULL, 60000ULL, http, retryAfter);
+                hostStaleProbeInterval_ = static_cast<float>(util::jitteredMs(backoffMs)) * 0.001f;
+            } else {
+                hostStaleErrorStreak_ = 0;
+                hostStaleProbeInterval_ = util::jitteredSec(3.5f);
             }
+        } else {
+            hostStaleErrorStreak_ = std::min(hostStaleErrorStreak_ + 1, 5);
+            const uint64_t backoffMs = util::errorBackoffMs(hostStaleErrorStreak_, 3500ULL, 60000ULL, 0, 0);
+            hostStaleProbeInterval_ = static_cast<float>(util::jitteredMs(backoffMs)) * 0.001f;
         }
     }
     if (!focusedStakesId_.empty() && dt > 0.0f) {
         stakesPollTimer_ += dt;
-        if (stakesPollTimer_ >= 0.85f) {
+        if (stakesPollTimer_ >= stakesPollInterval_) {
             stakesPollTimer_ = 0.0f;
+            if (stakesPollErrorStreak_ == 0) stakesPollInterval_ = util::jitteredSec(0.85f);
             pollFocusedStakes(s);
         }
     } else if (!stakesTables_.empty() && !hostStaleProbe_ && dt > 0.0f && s.onlineAccount_ && s.kartSettlementWriter) {
         hostStaleProbeTimer_ += dt;
-        if (hostStaleProbeTimer_ >= 3.5f) {
+        if (hostStaleProbeTimer_ >= hostStaleProbeInterval_) {
             hostStaleProbeTimer_ = 0.0f;
+            if (hostStaleErrorStreak_ == 0) hostStaleProbeInterval_ = util::jitteredSec(3.5f);
             const auto& first = *stakesTables_.begin();
             if (!first.second.tableId.empty()) {
                 auto st = std::make_shared<StakesPollState>();

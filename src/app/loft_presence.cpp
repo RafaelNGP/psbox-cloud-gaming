@@ -13,6 +13,7 @@
 #include "util/fs.h"
 #include "util/json.h"
 #include "util/log.h"
+#include "util/poll_policy.h"
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -157,6 +158,13 @@ LoftPresenceMeta collectPresenceMeta() {
 }
 
 void configureTransport(net::Request& request) {
+    static std::once_flag s_regNasHost;
+    std::call_once(s_regNasHost, [] {
+        net::Url u;
+        if (net::Url::parse(PSBOX_LOFT_ECONOMY_ORIGIN, u) && !u.host.empty()) {
+            net::registerPacedNasHost(u.host);
+        }
+    });
     // With no optional PEM file on this device, the HTTPS client uses its
     // normal verified roots. The origin hostname still governs SNI and TLS.
     const std::string caPath = PSBOX_LOFT_CA_FILE;
@@ -415,9 +423,13 @@ json::Value sendEdit(json::Value edit) {
     auto reply = net::perform(request);
     // Starting a cup replaces the account's unfinished cup. Repeating a
     // settlement or tutorial claim is safe because the server credits once.
-    if ((!kart && !kartOnline && !tcgOnline && !reply.status) ||
-        ((kartFinish || tcgFinish || tcgOnlineSettle || tcgTutorialClaim) &&
-         (!reply.status || reply.status == 502 || reply.status == 503 || reply.status == 504))) {
+    // Never retry deterministic TLS certificate or URL failures.
+    const bool deterministicNetErr =
+        !reply.status && !net::isRetryableGetFailure("GET", 0, reply.error, false);
+    if (!deterministicNetErr &&
+        ((!kart && !kartOnline && !tcgOnline && !reply.status) ||
+         ((kartFinish || tcgFinish || tcgOnlineSettle || tcgTutorialClaim) &&
+          (!reply.status || reply.status == 502 || reply.status == 503 || reply.status == 504)))) {
         reply = net::perform(request);
     }
     if (reply.status == 401) {
@@ -467,6 +479,8 @@ json::Value sendEdit(json::Value edit) {
             auto errObj = json::Value::object();
             errObj.set("xuid", currentOwner);
             errObj.set("httpStatus", reply.status);
+            const int retryAfterSec = net::parseRetryAfterSeconds(reply.header("retry-after"));
+            if (retryAfterSec > 0) errObj.set("retryAfterSec", retryAfterSec);
             auto parsed = json::parse(reply.body);
             if (parsed && parsed->isObject()) {
                 if ((*parsed)["error"].isString()) errObj.set("error", (*parsed)["error"].str());
@@ -504,6 +518,7 @@ LoftPresenceReply fetchPresence(const std::string& xuid, const std::string& bear
     auto parsed = parseLoftPresenceReply(xuid, bearer, response.status, response.body,
                                          response.header("etag"), response.header("x-psbox-static-etag"),
                                          knownEtag, knownStaticEtag, generation);
+    parsed.retryAfterSec = net::parseRetryAfterSeconds(response.header("retry-after"));
     if (!parsed.isDelta && !parsed.notModified && !parsed.snapshot.isNull()) {
         const auto& deck = parsed.snapshot["decks"][0];
         long long cards = 0;
@@ -591,6 +606,8 @@ json::Value requestLoftRtc(const json::Value& payload) {
     if (response.ok() && result && result->isObject()) return std::move(*result);
     auto failure = json::Value::object();
     failure.set("httpStatus", response.status);
+    const int retryAfterSec = net::parseRetryAfterSeconds(response.header("retry-after"));
+    if (retryAfterSec > 0) failure.set("retryAfterSec", retryAfterSec);
     if (result && (*result)["error"].isString()) failure.set("error", (*result)["error"].str());
     return failure;
 }
@@ -699,8 +716,9 @@ void pollLoftPresence() {
                         lastMetaCheckMs = 0;
                     } else if (!discardPending) {
                         consecutiveFailures = std::min(consecutiveFailures + 1, 4);
-                        const uint64_t backoffMs = std::min<uint64_t>(120000ULL, 20000ULL << (consecutiveFailures - 1));
-                        nextPoll = platform::nowMs() + backoffMs;
+                        const uint64_t backoffMs = util::errorBackoffMs(
+                            consecutiveFailures, 20000ULL, 120000ULL, response.httpStatus, response.retryAfterSec);
+                        nextPoll = platform::nowMs() + util::jitteredMs(backoffMs);
                     }
                     wipeToWaiting = owner.empty() || providerAuth.empty();
                 } else {
@@ -722,8 +740,9 @@ void pollLoftPresence() {
                         case LoftPresenceSyncCache::Outcome::Failed:
                             if (!discardPending) {
                                 consecutiveFailures = std::min(consecutiveFailures + 1, 4);
-                                const uint64_t backoffMs = std::min<uint64_t>(120000ULL, 20000ULL << (consecutiveFailures - 1));
-                                nextPoll = platform::nowMs() + backoffMs;
+                                const uint64_t backoffMs = util::errorBackoffMs(
+                                    consecutiveFailures, 20000ULL, 120000ULL, response.httpStatus, response.retryAfterSec);
+                                nextPoll = platform::nowMs() + util::jitteredMs(backoffMs);
                             }
                             break;
                     }
@@ -760,7 +779,7 @@ void pollLoftPresence() {
         }
         if (now < nextPoll) return;
         const uint64_t intervalMs = (currentMeta.screen == "loft") ? 20000ULL : 60000ULL;
-        nextPoll = now + intervalMs;
+        nextPoll = now + util::jitteredMs(intervalMs);
         if (owner.empty() || (token.empty() && providerAuth.empty())) return;
         launchXuid = owner;
         launchBearer = token;

@@ -184,6 +184,7 @@ void StreamScreen::syncFromSettings() {
     media::audioSetVoiceRouting(g_settings.voiceRouting);
     media::setPadSpeakerVolume(g_settings.padSpeakerVolume);
     if (g_player) {
+        media::audioSetVolume(g_settings.gameVolume / 100.0f);
         g_player->setMicGain(g_settings.micGainFactor());
         int fpsLim = hasCustom ? prof.fpsLimit : g_settings.fpsLimit;
         g_player->setFpsLimit(fpsLim);
@@ -216,7 +217,7 @@ void StreamScreen::syncFromSettings() {
     menu_.setTouchInvertSticks(g_settings.touchInvertSticks);
     if (g_player) {
         g_player->setMicMuted(!g_settings.micEnabled);
-        menu_.setMicMuted(!g_settings.micEnabled || g_player->isMicHardwareMuted());
+        menu_.setMicMuted(!g_player->micEnabled() || !g_settings.micEnabled || g_player->isMicHardwareMuted());
     }
     if (platform::hasTouchscreen()) {
         touchOverlay_.setSettings(g_settings);
@@ -425,6 +426,7 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
             display::setHighRefresh(false);
         }
 
+        media::audioSetVolume(g_settings.gameVolume / 100.0f);
         media::audioSetRoute(static_cast<media::AudioRoute>(g_settings.audioRoute));
         media::audioSetVoiceRouting(g_settings.voiceRouting);
         if (g_player) {
@@ -534,7 +536,7 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                 allow1440 = allow1440Locked();
             }
             float micLvl = g_player ? g_player->micLevel() : 0.0f;
-            bool micMuted = g_player ? (g_player->micMuted() || g_player->isMicHardwareMuted()) : false;
+            bool micMuted = g_player ? (!g_player->micEnabled() || g_player->micMuted() || g_player->isMicHardwareMuted()) : false;
             menu_.setDebandInUse(autoDeband_.level());
             menu_.setGyro(gyroMode_, gyroLevel_);
             {
@@ -715,12 +717,9 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                     std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
                     allow1440 = allow1440Locked();
                     if (hasCustomProfile_) {
-                        g_settings.perGame[gameKey_].resolution = streamResolution_;
+                        g_settings.perGame[gameKey_].resolution = normalizeResolutionInt(streamResolution_);
                     } else {
-                        g_settings.resolution = streamResolution_ == 1 ? "720p"
-                                              : streamResolution_ == 4 ? "1080p-hq"
-                                              : streamResolution_ == 2 ? "best"
-                                                                       : "1080p";
+                        g_settings.resolution = resolutionIntToString(streamResolution_);
                     }
                     g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
@@ -729,7 +728,7 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                 }
                 app::SettingsManager::instance().syncFrom(snapshot);
                 if (isGfnStream_) {
-                    const char* resLbl = streamResolution_ == 1 ? "720p" : streamResolution_ == 2 ? "1440p" : "1080p";
+                    const char* resLbl = resolutionIntToGfnLabel(streamResolution_);
                     platform::notify(std::string("GeForce NOW: ") + resLbl + " (next session)", "gfn resolution saved");
                     break;
                 }
@@ -1723,7 +1722,7 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
     // staging uploads while the in-game menu is idle (saves ~30 FPS on mobile/console).
     // Only poll periodically for interactive tester dialogs, gyro calibration, live gyro test,
     // or an active unmuted microphone meter.
-    const bool micMeterActive = menu_.isOpen() && !dialogOpen && g_player &&
+    const bool micMeterActive = menu_.isOpen() && !dialogOpen && g_player && g_player->micEnabled() &&
                                 !g_player->micMuted() && !g_player->isMicHardwareMuted();
 #if defined(XC_PLATFORM_MOBILE)
     constexpr uint64_t kDialogIntervalMs = 33;
@@ -1856,7 +1855,7 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         if (menu_.isOpen()) {
             menu_.update(nowMs);
             float micLvl = g_player ? g_player->micLevel() : 0.0f;
-            bool micMuted = g_player ? (g_player->micMuted() || g_player->isMicHardwareMuted()) : false;
+            bool micMuted = g_player ? (!g_player->micEnabled() || g_player->micMuted() || g_player->isMicHardwareMuted()) : false;
             menu_.setMicLevel(micLvl);
             menu_.setMicMuted(micMuted);
             if (gyroCalRunning_) {

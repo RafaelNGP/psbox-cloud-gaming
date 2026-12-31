@@ -548,6 +548,7 @@ elseif(XC_TARGET_SWITCH)
     )
     add_custom_command(
         OUTPUT "${XC_SWITCH_NRO}"
+        COMMAND ${CMAKE_COMMAND} -E remove_directory "${XC_SWITCH_ROMFS}/assets"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${XC_SWITCH_ROMFS}/assets"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/assets/cacert.pem" "${XC_SWITCH_ROMFS}/assets/cacert.pem"
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets/fonts" "${XC_SWITCH_ROMFS}/assets/fonts"

@@ -985,6 +985,9 @@ private:
     bool allow1440_ = false;
     bool consolesKnown_ = false;
     int consoleFocus_ = 0;
+    mutable std::string heroLookupMissKey_;
+    mutable uint64_t heroLookupMissEpoch_ = 0;
+    uint64_t heroLookupEpoch_ = 1;
     std::vector<GameTile> owned_, purchasable_, hiddenTiles_;  // as shown
     // As received, before hiding and sorting (rebuild() derives the above).
     std::vector<GameRow> allRows_;
@@ -1133,6 +1136,8 @@ private:
     void drawSignOutHold(Canvas& c, uint64_t nowMs);
     std::string toast_;
     uint64_t toastUntil_ = 0;
+    static constexpr uint64_t kSearchCaretBlinkMs = 530;
+    bool searchCaretVisible_ = false;
     std::string heroUrl_, prevHeroUrl_;
     uint64_t heroSince_ = 0;    // when heroUrl_ became the wanted one
     uint64_t heroShownAt_ = 0;  // when its image first drew (0: not yet)

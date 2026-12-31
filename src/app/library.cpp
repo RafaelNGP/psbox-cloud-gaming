@@ -1078,6 +1078,10 @@ bool Library::loadCache(bool withLayout) {
         XC_LOGW("library: cache gamePass has %zu items (likely contaminated), ignoring cached gamePass",
                 (*j)["gamePass"].items().size());
     } else {
+        if (withLayout) {
+            gamePass_.clear();
+            allGames_.clear();
+        }
         std::set<std::string> seenAll;
         for (const auto& p : (*j)["gamePass"].items()) {
             std::string id = xcloud::normalizeProductId(p.str());

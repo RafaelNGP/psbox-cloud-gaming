@@ -22,7 +22,15 @@ struct LoftAudioScene {
     LoftTrack track = LoftTrack::None;
     KartAudioState kart{};
     CardAudioEvents cards{};
+    bool musicEnabled = true;
+
+    bool wantsMusic() const { return musicEnabled && track != LoftTrack::None; }
+    bool wantsSfx() const { return kart.inRace || cards.active; }
+    bool wantsAudio() const { return wantsMusic() || wantsSfx(); }
 };
+
+// Calibrated linear gain per track so Poker, Loft, Uno, TCG, and Kart cues stay balanced.
+float loftMusicSceneGain(LoftTrack track, const KartAudioState& kart);
 
 // The app frame publishes the scene. A worker keeps the active track buffered.
 void updateLoftMusic(const LoftAudioScene& scene);

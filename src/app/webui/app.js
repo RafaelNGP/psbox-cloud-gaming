@@ -11,16 +11,40 @@ function normalizePairingToken(raw) {
   return String(raw || '').replace(/[\s-]+/g, '').toUpperCase();
 }
 
+function safeExternalUrl(raw, allowRelative) {
+  if (!raw || typeof raw !== 'string') return '';
+  const s = raw.trim();
+  if (!s) return '';
+  if (allowRelative && s.startsWith('/') && !s.startsWith('//') && !s.startsWith('/\\')) return s;
+  try {
+    const u = new URL(s);
+    if (u.protocol === 'https:') return u.href;
+  } catch (_) {}
+  return '';
+}
+
+function normalizeUiLanguage(raw) {
+  const c = String(raw || '').trim().toLowerCase().replace(/_/g, '-');
+  if (c === 'en' || c === 'en-us' || c === 'en-gb') return 'en';
+  if (c === 'pt' || c === 'pt-br' || c === 'pt-pt') return 'pt-BR';
+  if (c === 'es' || c === 'es-es' || c === 'es-mx' || c === 'es-419') return 'es';
+  if (c === 'fr' || c === 'fr-fr' || c === 'fr-ca') return 'fr';
+  if (c === 'de' || c === 'de-de') return 'de';
+  if (c === 'it' || c === 'it-it') return 'it';
+  if (c === 'ko' || c === 'ko-kr') return 'ko';
+  return '';
+}
+
 function storePairingToken(tok) {
   const clean = normalizePairingToken(tok);
   psboxSessionToken = clean;
   try {
+    // Keep pairing token scoped to the browser session only (never persist in localStorage).
+    localStorage.removeItem(PSBOX_TOKEN_KEY);
     if (clean) {
       sessionStorage.setItem(PSBOX_TOKEN_KEY, clean);
-      localStorage.setItem(PSBOX_TOKEN_KEY, clean);
     } else {
       sessionStorage.removeItem(PSBOX_TOKEN_KEY);
-      localStorage.removeItem(PSBOX_TOKEN_KEY);
     }
   } catch (_) {}
 }
@@ -52,7 +76,8 @@ function storePairingToken(tok) {
         history.replaceState(null, '', cleanUrl);
       }
     } else {
-      const saved = sessionStorage.getItem(PSBOX_TOKEN_KEY) || localStorage.getItem(PSBOX_TOKEN_KEY) || '';
+      try { localStorage.removeItem(PSBOX_TOKEN_KEY); } catch (_) {}
+      const saved = sessionStorage.getItem(PSBOX_TOKEN_KEY) || '';
       if (saved) psboxSessionToken = normalizePairingToken(saved);
     }
   } catch (_) {}
@@ -713,7 +738,9 @@ function saveGeneralSettings() {
   const rawBitrate = parseInt(document.getElementById('inputBitrate').value, 10);
   const fpsEl = document.getElementById('selectFpsLimit');
   const aspectEl = document.getElementById('selectStreamAspect');
-  postSettings({
+  const langEl = document.getElementById('selectLanguage');
+  const normLang = langEl ? normalizeUiLanguage(langEl.value) : '';
+  const payload = {
     videoDecoder: parseInt(document.getElementById('selectVideoDecoder').value, 10),
     resolution: document.getElementById('selectResolution').value,
     streamAspect: aspectEl ? parseInt(aspectEl.value, 10) : 0,
@@ -726,9 +753,10 @@ function saveGeneralSettings() {
     queueReadyAlert: document.getElementById('checkQueueAlert').checked,
     voiceRouting: parseInt(document.getElementById('selectVoiceRouting').value, 10),
     uiScale: parseInt(document.getElementById('selectUiScale').value, 10),
-    language: (document.getElementById('selectLanguage') ? document.getElementById('selectLanguage').value : 'auto'),
     storeCountry: document.getElementById('selectStoreCountry').value
-  });
+  };
+  if (normLang) payload.language = normLang;
+  postSettings(payload);
 }
 
 // Mapeamento > DualSense: the controller's own settings.
@@ -1272,8 +1300,9 @@ function openGitHubReport() {
   }).then(r => r.json()).then(data => {
     btn.disabled = false;
     btn.textContent = '🚀 Abrir Relatório no GitHub';
-    if (data && data.url) {
-      window.open(data.url, '_blank');
+    const safeReportUrl = safeExternalUrl(data && data.url, false);
+    if (safeReportUrl) {
+      window.open(safeReportUrl, '_blank', 'noopener,noreferrer');
       showToast('Formulário do GitHub aberto em nova aba!');
     } else {
       showToast('Erro ao obter link do relatório.');
@@ -1626,9 +1655,12 @@ function applyLoadedSettings(s) {
     const el = document.getElementById('selectUiScale');
     if (el) el.value = String(s.uiScale);
   }
-  if (s.language !== undefined) {
+  if (s.language !== undefined || s.resolvedLanguage !== undefined) {
     const el = document.getElementById('selectLanguage');
-    if (el) el.value = s.language || 'auto';
+    const norm = normalizeUiLanguage(s.language) || normalizeUiLanguage(s.resolvedLanguage);
+    if (el && norm && Array.from(el.options).some(o => o.value === norm)) {
+      el.value = norm;
+    }
   }
   if (s.storeCountry !== undefined) {
     const el = document.getElementById('selectStoreCountry');
@@ -2791,8 +2823,8 @@ function showDsHelp(key) {
   const idx = (typeof sgLangIdx === 'number' && sgLangIdx >= 0) ? (sgLangIdx + 1) : 0;
   const tEl = document.getElementById('dsHelpTitle');
   const bEl = document.getElementById('dsHelpBody');
-  if (tEl) tEl.textContent = entry.t[idx] || entry.t[0];
-  if (bEl) bEl.textContent = entry.b[idx] || entry.b[0];
+  if (tEl) tEl.textContent = entry.t[idx] || entry.t[1] || entry.t[0];
+  if (bEl) bEl.textContent = entry.b[idx] || entry.b[1] || entry.b[0];
   modal.classList.add('open');
   modal.setAttribute('aria-hidden', 'false');
 }
@@ -3251,7 +3283,7 @@ function renderGfnStoresSection(gfn) {
       const codeRow = document.getElementById('acctGfnLinkCodeRow');
       const codeEl = document.getElementById('acctGfnLinkCode');
       const urlEl = document.getElementById('acctGfnLinkUrl');
-      const targetUrl = link.verificationUriComplete || link.verificationUri || '';
+      const targetUrl = safeExternalUrl(link.verificationUriComplete || link.verificationUri || '', false);
       if (codeEl) {
         codeEl.textContent = link.userCode || '';
         codeEl.style.display = link.userCode ? '' : 'none';
@@ -3352,11 +3384,16 @@ function renderGfnStoresSection(gfn) {
   });
 }
 
+let _lastGfnProviderValue = '';
+let _lastGfnConnectedState = false;
+
 function renderAccountsPanel(data) {
   if (!data || typeof data !== 'object') return;
   const xb = data.xbox || {};
   const gfn = data.gfn || {};
   const psb = data.psbox || {};
+  _lastGfnConnectedState = !!(gfn.connected || gfn.needsReauth);
+  _lastGfnProviderValue = gfn.provider || '';
   const xbEl = document.getElementById('acctXboxStatus');
   if (xbEl) {
     xbEl.textContent = xb.connected ? ((xb.gamertag || xb.xuid || sgTr('Conectado')) + (xb.subscription ? ' (' + xb.subscription + ')' : '')) : sgTr('Desconectado');
@@ -3458,11 +3495,37 @@ function syncGfnStoreFromWeb(store) {
   });
 }
 
+function confirmAccountSignOut(service) {
+  const isXbox = service === 'xbox';
+  const msg = sgTr(isXbox ? 'Desconectar conta Xbox?' : 'Desconectar conta GeForce NOW?');
+  if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(msg)) {
+    return;
+  }
+  postAccountAction(isXbox ? '/api/accounts/xbox/signout' : '/api/accounts/gfn/signout', {});
+}
+
 function unlinkGfnStoreFromWeb(store) {
   if (!store) return;
+  const msg = sgTr('Desvincular loja GeForce NOW?') + ' (' + String(store).toUpperCase() + ')';
+  if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(msg)) {
+    return;
+  }
   postAccountAction('/api/accounts/gfn/stores/unlink', { store: store }).then(res => {
     if (res && res.ok) setTimeout(() => refreshAccounts(true), 500);
   });
+}
+
+function onGfnProviderSelectChange() {
+  const provSel = document.getElementById('acctGfnProvider');
+  const nextProv = provSel ? provSel.value : '';
+  if (_lastGfnConnectedState && nextProv !== _lastGfnProviderValue) {
+    const msg = sgTr('Trocar o provedor GeForce NOW vai desconectar a sessão atual. Continuar?');
+    if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(msg)) {
+      if (provSel) provSel.value = _lastGfnProviderValue;
+      return;
+    }
+  }
+  saveGfnSettingsFromWeb();
 }
 
 function cancelGfnStoreLinkFromWeb() {
@@ -3756,11 +3819,12 @@ function renderAchievementsPanel() {
 
     const iconWrap = document.createElement('div');
     iconWrap.className = 'sg-ach-icon-wrap';
-    if (ach.iconUrl) {
+    const safeAchIconUrl = safeExternalUrl(ach.iconUrl, true);
+    if (safeAchIconUrl) {
       const img = document.createElement('img');
       img.loading = 'lazy';
       img.alt = dispName;
-      img.src = ach.iconUrl;
+      img.src = safeAchIconUrl;
       img.onerror = () => {
         iconWrap.textContent = unlocked ? '🏆' : '🔒';
       };
@@ -3892,20 +3956,22 @@ function isAutoExtractableGuideDomain(domain) {
 }
 
 function openExternalGuidePage(url, title) {
+  const safeUrl = safeExternalUrl(url, false);
+  if (!safeUrl) return;
   const dsBridge = getDsBridge();
   if (dsBridge) {
     try {
       if (typeof dsBridge.openInAppBrowserWithBack === 'function') {
-        dsBridge.openInAppBrowserWithBack(url, title || sgTr('Guia de conquista'), sgTr('← Voltar'));
+        dsBridge.openInAppBrowserWithBack(safeUrl, title || sgTr('Guia de conquista'), sgTr('← Voltar'));
         return;
       }
       if (typeof dsBridge.openInAppBrowser === 'function') {
-        dsBridge.openInAppBrowser(url, title || sgTr('Guia de conquista'));
+        dsBridge.openInAppBrowser(safeUrl, title || sgTr('Guia de conquista'));
         return;
       }
     } catch (_) {}
   }
-  window.open(url, '_blank', 'noopener,noreferrer');
+  window.open(safeUrl, '_blank', 'noopener,noreferrer');
 }
 
 function openAchievementGuide(ach, gameName) {
@@ -3971,8 +4037,9 @@ function renderGuideOverlayShell() {
       : (unlocked ? 100 : 0);
     if (unlocked) pPct = 100;
     const desc = (!unlocked && ach.lockedDescription) ? ach.lockedDescription : (ach.description || '');
-    const iconHtml = ach.iconUrl
-      ? '<div class="sg-ach-icon-wrap" style="flex:0 0 34px;width:34px;height:34px;"><img src="' + escHtml(ach.iconUrl) + '" alt=""></div>'
+    const safeSumIconUrl = safeExternalUrl(ach.iconUrl, true);
+    const iconHtml = safeSumIconUrl
+      ? '<div class="sg-ach-icon-wrap" style="flex:0 0 34px;width:34px;height:34px;"><img src="' + escHtml(safeSumIconUrl) + '" alt=""></div>'
       : '';
     sumEl.innerHTML =
       '<div style="display:flex;align-items:center;gap:8px;">' +
@@ -4242,10 +4309,12 @@ function openNativeGuideSource(idx) {
       '<div>' + escHtml(sgTr('Extraindo guia sem anúncios...')) + ' (' + escHtml(prettyGuideDomain(item.domain)) + ')</div>' +
       '<div class="sg-guide-loading-bar"><div class="sg-guide-loading-fill"></div></div>' +
     '</div>';
+  const safeItemUrl = safeExternalUrl(item.url, false);
+  if (!safeItemUrl) return;
   try {
-    dsBridge.fetchGuideArticle(reqId, item.url);
+    dsBridge.fetchGuideArticle(reqId, safeItemUrl);
   } catch (_) {
-    openExternalGuidePage(item.url, item.title);
+    openExternalGuidePage(safeItemUrl, item.title);
   }
 }
 
@@ -4922,10 +4991,14 @@ Object.assign(SG_I18N_DICT, {
   "Buscando no TrueAchievements...": ["Searching TrueAchievements...", "Buscando en TrueAchievements...", "Recherche sur TrueAchievements...", "Suche auf TrueAchievements...", "Ricerca su TrueAchievements..."],
   "O TrueAchievements exigiu verificação do navegador. Abra diretamente ou copie a busca:": ["TrueAchievements requested browser verification. Open directly or copy the search:", "TrueAchievements solicitó verificación del navegador. Ábrelo directamente o copia la búsqueda:", "TrueAchievements demande une vérification du navigateur. Ouvrez directement ou copiez la recherche :", "TrueAchievements erfordert Browser-Verifizierung. Direkt öffnen oder Suche kopieren:", "TrueAchievements richiede verifica del browser. Apri direttamente o copia la ricerca:"],
   "Nenhum resultado embutido retornado. Abra diretamente no TrueAchievements:": ["No embedded results returned. Open directly on TrueAchievements:", "No hay resultados integrados. Ábrelo directamente en TrueAchievements:", "Aucun résultat intégré. Ouvrez directement sur TrueAchievements :", "Keine eingebetteten Ergebnisse. Direkt auf TrueAchievements öffnen:", "Nessun risultato integrato. Apri direttamente su TrueAchievements:"],
-  "Não foi possível consultar agora. Abra diretamente no TrueAchievements:": ["Could not query right now. Open directly on TrueAchievements:", "No se pudo consultar ahora. Ábrelo directamente en TrueAchievements:", "Impossible de consulter maintenant. Ouvrez directement sur TrueAchievements :", "Abfrage derzeit nicht möglich. Direkt auf TrueAchievements öffnen:", "Impossibile consultare ora. Apri direttamente su TrueAchievements:"]
+  "Não foi possível consultar agora. Abra diretamente no TrueAchievements:": ["Could not query right now. Open directly on TrueAchievements:", "No se pudo consultar ahora. Ábrelo directamente en TrueAchievements:", "Impossible de consulter maintenant. Ouvrez directement sur TrueAchievements :", "Abfrage derzeit nicht möglich. Direkt auf TrueAchievements öffnen:", "Impossibile consultare ora. Apri direttamente su TrueAchievements:"],
+  "Desconectar conta Xbox?": ["Sign out of Xbox account?", "¿Cerrar sesión de la cuenta de Xbox?", "Déconnecter le compte Xbox ?", "Xbox-Konto abmelden?", "Disconnettere l'account Xbox?", "Xbox 계정에서 로그아웃할까요?"],
+  "Desconectar conta GeForce NOW?": ["Sign out of GeForce NOW account?", "¿Cerrar sesión de GeForce NOW?", "Déconnecter le compte GeForce NOW ?", "GeForce NOW-Konto abmelden?", "Disconnettere l'account GeForce NOW?", "GeForce NOW 계정에서 로그아웃할까요?"],
+  "Desvincular loja GeForce NOW?": ["Unlink GeForce NOW store?", "¿Desvincular tienda de GeForce NOW?", "Dissocier la boutique GeForce NOW ?", "GeForce NOW-Store trennen?", "Scollegare il negozio GeForce NOW?", "GeForce NOW 스토어 연결을 해제할까요?"],
+  "Trocar o provedor GeForce NOW vai desconectar a sessão atual. Continuar?": ["Changing GeForce NOW provider will disconnect the current session. Continue?", "Cambiar el proveedor de GeForce NOW desconectará la sesión actual. ¿Continuar?", "Changer de fournisseur GeForce NOW déconnectera la session actuelle. Continuer ?", "Ein Wechsel des GeForce NOW-Anbieters trennt die aktuelle Sitzung. Fortfahren?", "Cambiare provider GeForce NOW disconnetterà la sessione attuale. Continuare?", "GeForce NOW 제공업체를 변경하면 현재 세션이 종료됩니다. 계속할까요?"]
 });
 const SG_ORIG_ATTRS = new WeakMap();
-let sgLangIdx = -1; // -1 = PT-BR, 0 = EN, 1 = ES, 2 = FR, 3 = DE, 4 = IT
+let sgLangIdx = -1; // -1 = PT-BR, 0 = EN, 1 = ES, 2 = FR, 3 = DE, 4 = IT, 5 = KO
 
 function sgResolveLangIdx(code) {
   const c = String(code || '').toLowerCase();
@@ -4934,6 +5007,7 @@ function sgResolveLangIdx(code) {
   if (c.startsWith('fr')) return 2;
   if (c.startsWith('de')) return 3;
   if (c.startsWith('it')) return 4;
+  if (c.startsWith('ko')) return 5;
   if (c.startsWith('en')) return 0;
   return 0;
 }
@@ -4945,30 +5019,34 @@ function sgTr(str, translationKey) {
   const trimmed = raw.trim();
   if (!trimmed) return raw;
   const entry = SG_I18N_DICT[translationKey || trimmed];
-  if (entry && entry[sgLangIdx]) {
+  const localized = entry ? (entry[sgLangIdx] || entry[0]) : null;
+  if (localized) {
     const lead = raw.slice(0, raw.indexOf(trimmed));
     const tail = raw.slice(raw.indexOf(trimmed) + trimmed.length);
-    return lead + entry[sgLangIdx] + tail;
+    return lead + localized + tail;
   }
   // Dynamic pattern translations
   const prefixes = [
-    ['Escala: ', ['Scale: ', 'Escala: ', 'Échelle : ', 'Skala: ', 'Scala: ']],
-    ['Sensibilidade: ', ['Sensitivity: ', 'Sensibilidad: ', 'Sensibilité : ', 'Empfindlichkeit: ', 'Sensibilità: ']],
-    ['Controle ativo para Jogador ', ['Active controller for Player ', 'Mando activo para Jugador ', 'Manette active pour Joueur ', 'Aktiver Controller für Spieler ', 'Controller attivo per Giocatore ']],
-    ['Buscando em ', ['Searching in ', 'Buscando en ', 'Recherche dans ', 'Suche in ', 'Ricerca in ']],
-    ['Filtrando ', ['Filtering ', 'Filtrando ', 'Filtrage ', 'Filtere ', 'Filtro ']],
-    ['Erro ao carregar log: ', ['Error loading log: ', 'Error al cargar registro: ', 'Erreur chargement journal : ', 'Fehler beim Laden des Logs: ', 'Errore caricamento log: ']],
-    ['Erro ao carregar pré-visualização: ', ['Error loading preview: ', 'Error al cargar vista previa: ', 'Erreur chargement aperçu : ', 'Fehler beim Laden der Vorschau: ', 'Errore caricamento anteprima: ']],
-    ['Falha na requisição: ', ['Request failed: ', 'Error en la solicitud: ', 'Échec de la requête : ', 'Anfrage fehlgeschlagen: ', 'Richiesta fallita: ']],
-    ['Falha ao copiar: ', ['Copy failed: ', 'Error al copiar: ', 'Échec de la copie : ', 'Kopieren fehlgeschlagen: ', 'Copia fallita: ']],
+    ['Escala: ', ['Scale: ', 'Escala: ', 'Échelle : ', 'Skala: ', 'Scala: ', '배율: ']],
+    ['Sensibilidade: ', ['Sensitivity: ', 'Sensibilidad: ', 'Sensibilité : ', 'Empfindlichkeit: ', 'Sensibilità: ', '감도: ']],
+    ['Controle ativo para Jogador ', ['Active controller for Player ', 'Mando activo para Jugador ', 'Manette active pour Joueur ', 'Aktiver Controller für Spieler ', 'Controller attivo per Giocatore ', '활성 컨트롤러 플레이어 ']],
+    ['Buscando em ', ['Searching in ', 'Buscando en ', 'Recherche dans ', 'Suche in ', 'Ricerca in ', '검색 중: ']],
+    ['Filtrando ', ['Filtering ', 'Filtrando ', 'Filtrage ', 'Filtere ', 'Filtro ', '필터링: ']],
+    ['Erro ao carregar log: ', ['Error loading log: ', 'Error al cargar registro: ', 'Erreur chargement journal : ', 'Fehler beim Laden des Logs: ', 'Errore caricamento log: ', '로그 로드 오류: ']],
+    ['Erro ao carregar pré-visualização: ', ['Error loading preview: ', 'Error al cargar vista previa: ', 'Erreur chargement aperçu : ', 'Fehler beim Laden der Vorschau: ', 'Errore caricamento anteprima: ', '미리보기 로드 오류: ']],
+    ['Falha na requisição: ', ['Request failed: ', 'Error en la solicitud: ', 'Échec de la requête : ', 'Anfrage fehlgeschlagen: ', 'Richiesta fallita: ', '요청 실패: ']],
+    ['Falha ao copiar: ', ['Copy failed: ', 'Error al copiar: ', 'Échec de la copie : ', 'Kopieren fehlgeschlagen: ', 'Copia fallita: ', '복사 실패: ']],
   ];
   for (const [ptPre, arr] of prefixes) {
     if (trimmed.startsWith(ptPre)) {
       let rest = trimmed.slice(ptPre.length);
-      rest = rest.replace('(Principal)', ['(Primary)', '(Principal)', '(Principal)', '(Haupt)', '(Principale)'][sgLangIdx]);
-      rest = rest.replace('(Co-op Local)', ['(Local Co-op)', '(Co-op Local)', '(Coop Locale)', '(Lokaler Koop)', '(Co-op Locale)'][sgLangIdx]);
-      rest = rest.replace('Own Games', ['Own Games', 'Juegos propios', 'Jeux possédés', 'Eigene Spiele', 'Giochi posseduti'][sgLangIdx]);
-      return arr[sgLangIdx] + rest;
+      const primaryTok = ['(Primary)', '(Principal)', '(Principal)', '(Haupt)', '(Principale)', '(기본)'];
+      const coopTok = ['(Local Co-op)', '(Co-op Local)', '(Coop Locale)', '(Lokaler Koop)', '(Co-op Locale)', '(로컬 협동)'];
+      const ownTok = ['Own Games', 'Juegos propios', 'Jeux possédés', 'Eigene Spiele', 'Giochi posseduti', '보유 게임'];
+      rest = rest.replace('(Principal)', primaryTok[sgLangIdx] || primaryTok[0]);
+      rest = rest.replace('(Co-op Local)', coopTok[sgLangIdx] || coopTok[0]);
+      rest = rest.replace('Own Games', ownTok[sgLangIdx] || ownTok[0]);
+      return (arr[sgLangIdx] || arr[0]) + rest;
     }
   }
   return raw;

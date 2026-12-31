@@ -83,6 +83,18 @@ const char* languageCode(Language lang) {
 Language languageFromCode(const std::string& code) {
     for (size_t i = 0; i < kLangs; ++i)
         if (code == kInfo[i].code) return static_cast<Language>(i);
+    std::string low;
+    low.reserve(code.size());
+    for (char c : code) {
+        if (c == '_') c = '-';
+        low.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    if (low == "pt" || low == "pt-br" || low == "pt-pt") return Language::PortugueseBR;
+    if (low == "es" || low == "es-es" || low == "es-mx") return Language::Spanish;
+    if (low == "fr" || low == "fr-fr" || low == "fr-ca") return Language::French;
+    if (low == "de" || low == "de-de") return Language::German;
+    if (low == "it" || low == "it-it") return Language::Italian;
+    if (low == "ko" || low == "ko-kr") return Language::Korean;
     return Language::English;
 }
 

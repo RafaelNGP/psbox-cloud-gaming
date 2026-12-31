@@ -262,10 +262,11 @@ void updateBox() {
     const bool uiFull = g_uiFullFrame.load(std::memory_order_relaxed);
     const int aspect = g_streamAspect.load(std::memory_order_relaxed);
     // On compact non-16:9 handhelds (e.g. 640x480 4:3 Anbernic RG DS), fill 100% of the
-    // display in UI/Home/Loft room (with 4:3 crop -> 1:1 square pixels), while 16:9 full-frame
-    // minigames (Kart/UNO/Poker/TCG) and game streams obey streamAspect (16:9 default = zero HUD crop).
+    // display in UI/Home/Loft room (with 4:3 crop -> 1:1 square pixels).
+    // streamAspect (Stretch/Zoom) applies ONLY during video streaming — never to 16:9
+    // full-frame minigames (Kart/UNO/Poker/TCG) where it would crop/distort the HUD.
     const bool compactNon16x9 = (safeW <= 960 && safeW * 9 < safeH * 16);
-    const bool fillFull = (!streaming && !uiFull && compactNon16x9) || ((streaming || uiFull) && aspect != 0);
+    const bool fillFull = (!streaming && !uiFull && compactNon16x9) || (streaming && aspect != 0);
 
     if (g_presMode == DisplayPresentationMode::TopScreenOnly) {
         // Upper screen / Top half: presentation split in half (e.g. clamshell foldables or dual-screen presentation)

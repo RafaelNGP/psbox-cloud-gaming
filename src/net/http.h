@@ -97,10 +97,11 @@ void shutdownTls();
 
 Response perform(const Request& req);
 
-// Spaces the requests to Microsoft's services (*.xboxlive.com, login.live.com):
-// five a second per host at most, and after an HTTP 429 none to that host
-// until its Retry-After (30 s at most) — fewer bursts an account could be
-// flagged for. Used by perform(); a class for the tests (`nowMs` passed in).
+// Spaces the requests to Microsoft's services (*.xboxlive.com, login.live.com)
+// and the PSBox Loft NAS host: five a second per host at most, and after an
+// HTTP 429 none to that host until its Retry-After (30 s at most) — fewer
+// bursts an account or NAS could be throttled for. Used by perform(); a class
+// for the tests (`nowMs` passed in).
 class HostPacer {
 public:
     // How long to wait before sending to `host` (0: now); reserves its slot.
@@ -113,6 +114,16 @@ private:
     std::mutex mutex_;
     std::map<std::string, uint64_t> next_;  // host -> earliest next send (ms)
 };
+
+// Registers an additional private/NAS host for 429 pacing and long keep-alive.
+void registerPacedNasHost(const std::string& host);
+// Parses an integer Retry-After header value in seconds (0 when missing/invalid).
+int parseRetryAfterSeconds(std::string_view value);
+// Keep-alive idle timeout for a pooled connection to `host` (ms).
+uint64_t connectionIdleTimeoutMs(const std::string& host);
+// True when a failed GET may be retried once without risking duplicate
+// streaming delivery or repeating deterministic TLS/URL failures.
+bool isRetryableGetFailure(const std::string& method, int status, const std::string& error, bool bodyStreamed);
 
 // --- For the tests -------------------------------------------------------------
 // Answers every perform() instead of the network; empty: the network again.

@@ -109,12 +109,11 @@ bool AuthManager::save() const {
         saved_ = false;
         return false;
     }
-    if (!platform::writeFileAtomic(storePath_, stored)) {
+    if (!platform::writeFileAtomicPrivate(storePath_, stored)) {
         XC_LOGE("could not write token store %s (errno %d)", storePath_.c_str(), errno);
         saved_ = false;
         return false;
     }
-    platform::makePrivate(storePath_);  // the refresh token: the user's alone on a desktop
     saved_ = true;
     return true;
 }

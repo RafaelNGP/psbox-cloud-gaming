@@ -47,5 +47,9 @@ void notifyRemoteBackPressed();
 void notifyRemoteMenuPressed();
 bool takeRemoteBackPressed();
 bool takeRemoteMenuPressed();
+// Held state for TV remote Back so UI navigation supports hold/repeat while
+// in-game Back continues to open the stream menu without leaking B to the game.
+void setRemoteBackHeld(bool down);
+bool isRemoteBackHeld();
 
 }  // namespace xc::input

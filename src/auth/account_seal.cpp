@@ -52,11 +52,10 @@ bool loadDeviceKeyFile(std::string& out, bool createIfMissing) {
     if (!platform::randomBytes(fresh, sizeof fresh)) return false;
     out.assign(reinterpret_cast<const char*>(fresh), sizeof fresh);
     mbedtls_platform_zeroize(fresh, sizeof fresh);
-    if (!platform::writeFileAtomic(keyPath, out)) {
+    if (!platform::writeFileAtomicPrivate(keyPath, out)) {
         secureZero(out);
         return false;
     }
-    platform::makePrivate(keyPath);
     return true;
 }
 

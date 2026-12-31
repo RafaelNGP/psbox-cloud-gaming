@@ -148,6 +148,26 @@ echo -e "${BOLD}Target 3: Linux Desktop & Steam Deck - AppImage & Checksum${NC}"
 check_file "PSBoxCloudGaming[Linux]-$tag.AppImage" '^(PSBoxCloudGaming(\[Linux\]|\.Linux\.)-v'"$version"'\.AppImage|PSBox-v'"$version"'-linux-x86_64\.AppImage)$' 4000000
 check_file "PSBoxCloudGaming[Linux]-$tag.AppImage.sha256" '^(PSBoxCloudGaming(\[Linux\]|\.Linux\.)-v'"$version"'\.AppImage\.sha256|PSBox-v'"$version"'-linux-x86_64\.AppImage\.sha256)$' 60
 
+# Audit every attached versioned asset across all platforms so a stale artifact
+# (e.g. an older vX.Y.Z-1 APK) can never slip into release $tag.
+echo
+echo -e "${BOLD}Cross-Platform Version Tag Consistency Audit${NC}"
+version_mismatches=0
+while IFS= read -r asset_name; do
+    [[ -z "$asset_name" ]] && continue
+    if [[ "$asset_name" =~ [-_]v?([0-9]+\.[0-9]+\.[0-9]+)([._-]|$) ]]; then
+        asset_ver="${BASH_REMATCH[1]}"
+        if [[ "$asset_ver" != "$version" ]]; then
+            fail "Attached asset '$asset_name' has version v$asset_ver (expected $tag)"
+            errors=$((errors + 1))
+            version_mismatches=$((version_mismatches + 1))
+        fi
+    fi
+done < <(echo "$json" | jq -r '.assets[].name')
+if [[ $version_mismatches -eq 0 ]]; then
+    pass "All versioned release assets match $tag"
+fi
+
 # Optional cryptographic signature verification
 if [[ $verify_sigs -eq 1 && $errors -eq 0 ]]; then
     echo
@@ -170,8 +190,8 @@ if [[ $verify_sigs -eq 1 && $errors -eq 0 ]]; then
         fi
         
         # Verify Linux signature if present
-        linux_app=$(find_asset '^PSBox-v'"$version"'-linux-x86_64\.AppImage$')
-        linux_sig=$(find_asset '^PSBox-v'"$version"'-linux-x86_64\.AppImage\.sig$')
+        linux_app=$(find_asset '^(PSBoxCloudGaming(\[Linux\]|\.Linux\.)-v'"$version"'\.AppImage|PSBox-v'"$version"'-linux-x86_64\.AppImage)$')
+        linux_sig=$(find_asset '^(PSBoxCloudGaming(\[Linux\]|\.Linux\.)-v'"$version"'\.AppImage\.sig|PSBox-v'"$version"'-linux-x86_64\.AppImage\.sig)$')
         if [[ -n "$linux_app" && -n "$linux_sig" ]]; then
             gh release download "$tag" -p "$linux_app" -p "$linux_sig" -D "$work" >/dev/null 2>&1
             if openssl dgst -sha256 -verify "$pubkey" -signature "$work/$linux_sig" "$work/$linux_app" >/dev/null 2>&1; then

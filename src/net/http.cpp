@@ -301,30 +301,89 @@ bool keepAliveAfter(int status, bool http10, const std::string& connection, long
 
 void setTestTransport(std::function<Response(const Request&)> transport) { g_testTransport = std::move(transport); }
 
+namespace {
+std::mutex g_nasHostMutex;
+std::string g_extraNasHost;
+
+bool isNasHost(const std::string& host) {
+    const std::string h = lower(host);
+    if (h == "psboxcloudgaming.duckdns.org") return true;
+    std::lock_guard<std::mutex> lock(g_nasHostMutex);
+    return !g_extraNasHost.empty() && h == g_extraNasHost;
+}
+}  // namespace
+
+void registerPacedNasHost(const std::string& host) {
+    std::string h = lower(host);
+    std::lock_guard<std::mutex> lock(g_nasHostMutex);
+    g_extraNasHost = std::move(h);
+}
+
+int parseRetryAfterSeconds(std::string_view value) {
+    while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) value.remove_prefix(1);
+    while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) value.remove_suffix(1);
+    if (value.empty()) return 0;
+    long long parsed = 0;
+    for (char ch : value) {
+        if (ch < '0' || ch > '9') return 0;
+        parsed = parsed * 10 + (ch - '0');
+        if (parsed > 86400) {
+            parsed = 86400;
+            break;
+        }
+    }
+    return static_cast<int>(parsed);
+}
+
+uint64_t connectionIdleTimeoutMs(const std::string& host) {
+    // Keep NAS sockets alive past the 20s (Loft) / 60s (idle) presence intervals
+    // to avoid a full TCP + mbedTLS handshake on every presence poll.
+    return isNasHost(host) ? 75000ULL : 15000ULL;
+}
+
+bool isRetryableGetFailure(const std::string& method, int status, const std::string& error, bool bodyStreamed) {
+    if (status != 0) return false;
+    if (!method.empty() && method != "GET") return false;
+    // Never retry once bytes were delivered to req.onBody: repeating from byte 0
+    // would concatenate a second copy onto the caller's partial buffer/file.
+    if (bodyStreamed) return false;
+    if (error.rfind("bad URL", 0) == 0) return false;
+    if (error.rfind("only https", 0) == 0) return false;
+    if (error == "TLS not initialised") return false;
+    if (error == "download stopped") return false;
+    if (error == "cannot load private service CA") return false;
+    if (error.find("certificate refused") != std::string::npos) return false;
+    return true;
+}
+
 bool HostPacer::paced(const std::string& host) {
-    if (host == "images-eds-ssl.xboxlive.com" || host == "images-eds.xboxlive.com") return false;
+    const std::string h = lower(host);
+    if (h == "images-eds-ssl.xboxlive.com" || h == "images-eds.xboxlive.com") return false;
+    if (isNasHost(h)) return true;
     auto endsWith = [&](const char* tail) {
         size_t n = std::strlen(tail);
-        return host.size() >= n && host.compare(host.size() - n, n, tail) == 0;
+        return h.size() >= n && h.compare(h.size() - n, n, tail) == 0;
     };
-    return endsWith(".xboxlive.com") || host == "login.live.com";
+    return endsWith(".xboxlive.com") || h == "login.live.com";
 }
 
 uint64_t HostPacer::reserve(const std::string& host, uint64_t nowMs) {
     constexpr uint64_t kSpacingMs = 200;  // five a second
-    if (!paced(host)) return 0;
+    const std::string h = lower(host);
+    if (!paced(h)) return 0;
     std::lock_guard<std::mutex> lock(mutex_);
-    uint64_t& next = next_[host];
+    uint64_t& next = next_[h];
     uint64_t at = std::max(next, nowMs);
     next = at + kSpacingMs;
     return at - nowMs;
 }
 
 void HostPacer::throttled(const std::string& host, int seconds, uint64_t nowMs) {
-    if (!paced(host)) return;
+    const std::string h = lower(host);
+    if (!paced(h)) return;
     uint64_t waitMs = static_cast<uint64_t>(std::clamp(seconds > 0 ? seconds : 5, 1, 30)) * 1000u;
     std::lock_guard<std::mutex> lock(mutex_);
-    next_[host] = std::max(next_[host], nowMs + waitMs);
+    next_[h] = std::max(next_[h], nowMs + waitMs);
 }
 
 
@@ -491,7 +550,8 @@ public:
         uint64_t now = platform::nowMs();
         for (auto it = pool_.begin(); it != pool_.end();) {
             bool mine = !found && (*it)->host == host && (*it)->port == port;
-            bool expired = now - (*it)->lastUsedMs > kIdleMs;
+            const uint64_t idleLimit = connectionIdleTimeoutMs((*it)->host);
+            bool expired = now >= (*it)->lastUsedMs && (now - (*it)->lastUsedMs > idleLimit);
             if (mine && !expired) {
                 // Readable while idle: the server closed it (or sent
                 // something unasked); not usable either way.
@@ -546,7 +606,6 @@ public:
     }
 
 private:
-    static constexpr uint64_t kIdleMs = 15000;
     static constexpr size_t kMaxIdle = 8;
     std::mutex mutex_;
     Conns pool_;
@@ -639,9 +698,10 @@ int verifyPeerChainCallback(void* data, mbedtls_x509_crt* crt, int depth, uint32
 // before a single byte of the answer came: the server had closed it, never
 // saw the request, and it can be sent again on a new connection, whatever
 // its method. A time-out is not that (the server may be working on it).
-Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
+Response exchange(const Request& req, const Url& url, bool reuse, bool& stale, bool& bodyStreamed) {
     Response resp;
     stale = false;
+    bodyStreamed = false;
     const uint64_t t0 = platform::nowMs();
     const bool isolated = !req.privateCaPath.empty() || !req.connectAddress.empty();
     auto conn = reuse && req.reuseConnection && !isolated ? ConnectionPool::instance().acquire(url.host, url.port) : nullptr;
@@ -776,11 +836,16 @@ Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
         if (isReused && raw.empty() && !streaming && rc <= 0 && rc != MBEDTLS_ERR_SSL_TIMEOUT) return staleReuse();
         if (rc == 0 || rc == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) break;
         if (rc < 0) {
-            if (headerEnd != std::string::npos && contentLength < 0 && !chunked) break;  // EOF-delimited
+            if (rc == MBEDTLS_ERR_SSL_CONN_EOF && headerEnd != std::string::npos && contentLength < 0 && !chunked) break;  // EOF-delimited
+            resp.status = 0;
             return finish("TLS read: " + tlsError(rc));
         }
         if (streaming) {
-            if (!req.onBody(reinterpret_cast<char*>(buf), static_cast<size_t>(rc))) return finish("download stopped");
+            bodyStreamed = true;
+            if (!req.onBody(reinterpret_cast<char*>(buf), static_cast<size_t>(rc))) {
+                resp.status = 0;
+                return finish("download stopped");
+            }
             streamed += static_cast<size_t>(rc);
             if (req.onProgress) req.onProgress(streamed, contentLength);
             if (contentLength >= 0 && streamed >= static_cast<size_t>(contentLength)) break;
@@ -816,7 +881,13 @@ Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
                 // What came with the headers, then each read as it arrives.
                 streaming = true;
                 streamed = raw.size() - (headerEnd + 4);
-                if (streamed && !req.onBody(raw.data() + headerEnd + 4, streamed)) return finish("download stopped");
+                if (streamed) {
+                    bodyStreamed = true;
+                    if (!req.onBody(raw.data() + headerEnd + 4, streamed)) {
+                        resp.status = 0;
+                        return finish("download stopped");
+                    }
+                }
                 raw.resize(headerEnd + 4);
                 if (req.onProgress) req.onProgress(streamed, contentLength);
                 if (contentLength >= 0 && streamed >= static_cast<size_t>(contentLength)) break;
@@ -894,8 +965,9 @@ Response exchange(const Request& req, const Url& url, bool reuse, bool& stale) {
     return finish({});
 }
 
-Response performOnce(const Request& req) {
+Response performOnce(const Request& req, bool& bodyStreamed) {
     Response resp;
+    bodyStreamed = false;
     Url url;
     if (!Url::parse(req.url, url)) {
         resp.error = "bad URL: " + req.url;
@@ -910,29 +982,30 @@ Response performOnce(const Request& req) {
         return resp;
     }
     bool stale = false;
-    resp = exchange(req, url, req.reuseConnection, stale);
+    resp = exchange(req, url, req.reuseConnection, stale, bodyStreamed);
     if (stale) {
         // Once, on a new connection, for any method (the request never got
         // there); the other idle connections to the host go too.
         XC_LOGI("%s: kept-alive connection closed by the server; sending again on a new one", url.host.c_str());
         ConnectionPool::instance().dropHost(url.host, url.port);
-        resp = exchange(req, url, false, stale);
+        resp = exchange(req, url, false, stale, bodyStreamed);
     }
     return resp;
 }
 
 Response performRetrying(const Request& req) {
-    Response resp = performOnce(req);
-    // A GET that got no answer at all (the connection or the handshake
-    // failed, or timed out) is asked once more: they are seldom and
-    // passing, and a GET can be repeated safely.
-    if (resp.status == 0 && (req.method.empty() || req.method == "GET") && resp.error.rfind("bad URL", 0) != 0 &&
-        resp.error.rfind("only https", 0) != 0 && resp.error != "TLS not initialised") {
+    bool bodyStreamed = false;
+    Response resp = performOnce(req, bodyStreamed);
+    // A GET that got no answer at all (the connection or a transient handshake
+    // failed, or timed out before any body bytes were streamed) is asked once
+    // more; never retry after streaming started or on TLS certificate refusal.
+    if (isRetryableGetFailure(req.method, resp.status, resp.error, bodyStreamed)) {
         Url url;
         Url::parse(req.url, url);
         XC_LOGW("%s: %s; asking again", url.host.c_str(), resp.error.c_str());
         platform::sleepMs(300);
-        resp = performOnce(req);
+        bool retryStreamed = false;
+        resp = performOnce(req, retryStreamed);
     }
     return resp;
 }
@@ -951,7 +1024,7 @@ Response performPaced(const Request& req) {
     }
     Response resp = performRetrying(req);
     if (resp.status == 429) {
-        int seconds = std::atoi(resp.header("retry-after").c_str());
+        int seconds = parseRetryAfterSeconds(resp.header("retry-after"));
         XC_LOGW("%s: HTTP 429, nothing more to it for %d s", url.host.c_str(), std::clamp(seconds > 0 ? seconds : 5, 1, 30));
         g_pacer.throttled(url.host, seconds, platform::nowMs());
     } else if (resp.status >= 500) {

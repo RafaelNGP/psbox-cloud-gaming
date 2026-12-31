@@ -51,7 +51,8 @@ public:
     std::string fit(std::string_view text, int px, int maxWidth) const;
 
     void setScale(float s) const { uiScale_ = (s > 0.1f) ? s : 1.0f; }
-    void setFallback(const Font* fallback) { fallback_ = fallback; }
+    void setFallback(const Font* fallback);
+    const Font* fallback() const { return fallback_; }
     float scale() const { return uiScale_; }
     int scaledPx(int px) const;
 
@@ -60,7 +61,7 @@ private:
         int w = 0, h = 0, xoff = 0, yoff = 0, advance = 0;
         std::vector<uint8_t> bitmap;
     };
-    bool rasterizeCodepoint(uint32_t cp, int px, Glyph& out) const;
+    bool rasterizeCodepoint(uint32_t cp, int px, Glyph& out, int depth = 0) const;
     using Latin1Page = std::array<const Glyph*, 256>;
     Latin1Page* glyphPageLocked(int px) const;
     const Glyph& glyphLocked(uint32_t codepoint, int px, Latin1Page* page) const;

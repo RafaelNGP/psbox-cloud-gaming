@@ -120,6 +120,56 @@ bool parseFrame(const uint8_t* data, size_t len, Frame& outFrame, size_t& bytesC
     return true;
 }
 
+void FrameAssembler::reset() {
+    inProgress_ = false;
+    startOpcode_ = Opcode::Text;
+    buffer_.clear();
+}
+
+FrameAssembler::Result FrameAssembler::push(Frame&& frame, Frame& outMessage) {
+    const uint8_t rawOp = static_cast<uint8_t>(frame.opcode);
+    const bool isControl = (rawOp & 0x08u) != 0;
+    if (isControl) {
+        // RFC 6455 §5.5: control frames MUST NOT be fragmented and payload <= 125 bytes.
+        if (!frame.fin || frame.payload.size() > 125) return Result::ProtocolError;
+        outMessage = std::move(frame);
+        return Result::Ready;
+    }
+
+    if (frame.opcode == Opcode::Continuation) {
+        if (!inProgress_) return Result::ProtocolError;
+        if (buffer_.size() + frame.payload.size() > kMaxMessageBytes) {
+            reset();
+            return Result::MessageTooBig;
+        }
+        buffer_.insert(buffer_.end(), frame.payload.begin(), frame.payload.end());
+        if (!frame.fin) return Result::NeedMore;
+        outMessage.fin = true;
+        outMessage.opcode = startOpcode_;
+        outMessage.payload = std::move(buffer_);
+        reset();
+        return Result::Ready;
+    }
+
+    if (frame.opcode == Opcode::Text || frame.opcode == Opcode::Binary) {
+        if (inProgress_) {
+            reset();
+            return Result::ProtocolError;
+        }
+        if (frame.payload.size() > kMaxMessageBytes) return Result::MessageTooBig;
+        if (frame.fin) {
+            outMessage = std::move(frame);
+            return Result::Ready;
+        }
+        inProgress_ = true;
+        startOpcode_ = frame.opcode;
+        buffer_ = std::move(frame.payload);
+        return Result::NeedMore;
+    }
+
+    return Result::ProtocolError;
+}
+
 }  // namespace ws
 
 bool parseGamepadJson(const json::Value& val, int& outSlot, input::ControllerState& outState) {

@@ -686,7 +686,7 @@ void AppUi::handleSearchKeys(const NavInput& in) {
         } else if (keyCol_ == 0) {
             if (!query_.empty() && query_.back() != ' ') query_ += ' ';
         } else if (keyCol_ == 1) {
-            if (!query_.empty()) query_.pop_back();
+            utf8PopBack(query_);
         } else {
             query_.clear();
         }
@@ -694,7 +694,7 @@ void AppUi::handleSearchKeys(const NavInput& in) {
         dirty_ = true;
     }
     if (in.square && !query_.empty()) {
-        query_.pop_back();
+        utf8PopBack(query_);
         edited = true;
     }
     if (edited) runSearch();

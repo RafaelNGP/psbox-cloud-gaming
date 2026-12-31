@@ -26,6 +26,7 @@ namespace {
 
 std::mutex g_mutex;  // start / stop
 SDL_AudioStream* g_stream = nullptr;
+bool g_wantedOpen = false;
 bool g_initedAudio = false;  // SDL's audio subsystem started here (not by the shell)
 std::atomic<bool> g_audioPaused{false};
 std::vector<float> g_buffer;  // the device thread's
@@ -43,11 +44,7 @@ void SDLCALL feed(void*, SDL_AudioStream* stream, int needed, int) {
     SDL_PutAudioStreamData(stream, g_buffer.data(), static_cast<int>(frames * 2 * sizeof(float)));
 }
 
-}  // namespace
-
-bool audioStart() {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_stream) return true;
+bool openStreamLocked() {
     if (!SDL_WasInit(SDL_INIT_AUDIO)) {
         if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
             XC_LOGE("SDL audio: %s", SDL_GetError());
@@ -67,15 +64,15 @@ bool audioStart() {
     g_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, feed, nullptr);
     if (!g_stream) {
         XC_LOGE("SDL_OpenAudioDeviceStream (playback): %s", SDL_GetError());
-        if (g_initedAudio) SDL_QuitSubSystem(SDL_INIT_AUDIO);
-        g_initedAudio = false;
         return false;
     }
     SDL_AudioSpec device{};
     int frames = 0;
     SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(g_stream), &device, &frames);
     audioQueue().open();
-    SDL_ResumeAudioStreamDevice(g_stream);
+    if (!g_audioPaused.load()) {
+        SDL_ResumeAudioStreamDevice(g_stream);
+    }
     const char* driver = SDL_GetCurrentAudioDriver();
     XC_LOGI("audio output open (48 kHz float stereo; SDL %s device: %d Hz, %d channels, %d-frame buffer, %.1f ms)",
             driver ? driver : "?", device.freq, device.channels, frames,
@@ -83,9 +80,36 @@ bool audioStart() {
     return true;
 }
 
+}  // namespace
+
+bool audioStart() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_stream) {
+        if (SDL_GetAudioStreamDevice(g_stream) != 0) return true;
+        XC_LOGW("SDL audio output device lost; reopening default playback device");
+        SDL_DestroyAudioStream(g_stream);
+        g_stream = nullptr;
+    }
+    if (!openStreamLocked()) {
+        if (g_initedAudio) SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        g_initedAudio = false;
+        return false;
+    }
+    g_wantedOpen = true;
+    return true;
+}
+
 void audioStop() {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (!g_stream) return;
+    g_wantedOpen = false;
+    if (!g_stream) {
+        audioQueue().close();
+        audioQueue().clear();
+        g_audioPaused = false;
+        if (g_initedAudio) SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        g_initedAudio = false;
+        return;
+    }
     audioQueue().close();
     SDL_DestroyAudioStream(g_stream);  // the device with it; no more feeding once it returns
     g_stream = nullptr;
@@ -98,22 +122,43 @@ void audioStop() {
 
 void audioPause() {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (!g_stream || g_audioPaused) return;
-    SDL_PauseAudioStreamDevice(g_stream);
+    if (!g_wantedOpen || g_audioPaused) return;
+    if (g_stream) SDL_PauseAudioStreamDevice(g_stream);
     g_audioPaused = true;
     XC_LOGI("audio output paused");
 }
 
 void audioResume() {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (!g_stream || !g_audioPaused) return;
-    SDL_ResumeAudioStreamDevice(g_stream);
+    if (!g_wantedOpen || !g_audioPaused) return;
     g_audioPaused = false;
+    if (!g_stream || SDL_GetAudioStreamDevice(g_stream) == 0) {
+        if (g_stream) {
+            SDL_DestroyAudioStream(g_stream);
+            g_stream = nullptr;
+        }
+        openStreamLocked();
+    } else {
+        SDL_ResumeAudioStreamDevice(g_stream);
+    }
     XC_LOGI("audio output resumed");
 }
 
 bool audioIsPaused() {
     return g_audioPaused.load();
+}
+
+void audioHandleDeviceChange(bool removed) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_wantedOpen) return;
+    const bool dead = !g_stream || SDL_GetAudioStreamDevice(g_stream) == 0;
+    if (!removed && !dead) return;
+    if (g_stream) {
+        SDL_DestroyAudioStream(g_stream);
+        g_stream = nullptr;
+    }
+    XC_LOGI("SDL audio device %s; reopening default playback device", removed ? "removed" : "added");
+    openStreamLocked();
 }
 
 static std::atomic<int> g_padSpeakerVolume{100};

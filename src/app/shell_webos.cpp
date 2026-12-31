@@ -3,6 +3,7 @@
 // LG webOS application shell (SDL2 event pump, Magic Remote pointer/keys, text input).
 #include "app/shell.h"
 #include "display/display.h"
+#include "media/audio_out.h"
 #include "util/log.h"
 
 #include <SDL2/SDL.h>
@@ -144,6 +145,12 @@ bool pumpEvents() {
             case SDL_CONTROLLERDEVICEREMOVED:
             case SDL_CONTROLLERDEVICEREMAPPED:
                 input::webosHandleControllerEvent(ev);
+                break;
+            case SDL_AUDIODEVICEREMOVED:
+                if (!ev.adevice.iscapture) media::audioHandleDeviceChange(true);
+                break;
+            case SDL_AUDIODEVICEADDED:
+                if (!ev.adevice.iscapture) media::audioHandleDeviceChange(false);
                 break;
             case SDL_KEYDOWN:
             case SDL_KEYUP: {

@@ -16,6 +16,7 @@
 #include "display/gpu.h"
 
 #include "platform/platform.h"
+#include "ui/display_layout.h"
 #include "util/log.h"
 
 #include <SDL3/SDL.h>
@@ -86,6 +87,8 @@ bool g_shown = false;  // the window shows from its first picture on
 std::atomic<bool> g_lowLatencyPresent{true};  // setLowLatencyPresent(): MAILBOX when offered
 std::atomic<bool> g_suspended{false};
 std::atomic<bool> g_needSurfaceRecreate{false};
+std::atomic<bool> g_sdlStreamingMode{false};
+std::atomic<bool> g_sdlUiFullFrame{false};
 SafeAreaInsets g_osSafeArea{};
 SafeAreaInsets g_userSafeArea{};
 SafeAreaInsets g_safeArea{};
@@ -780,10 +783,12 @@ void setStreamAspect(int mode) {
     g_repaint = true;
 }
 void setStreamingMode(bool active) {
+    g_sdlStreamingMode.store(active, std::memory_order_relaxed);
     gpu::setStreamingMode(active);
     g_repaint = true;
 }
 void setUiFullFrame(bool full) {
+    g_sdlUiFullFrame.store(full, std::memory_order_relaxed);
     gpu::setUiFullFrame(full);
     g_repaint = true;
 }
@@ -1140,28 +1145,11 @@ bool sdlWindowToLogical(float winX, float winY, float& logX, float& logY) {
     }
     int winW = 0, winH = 0;
     SDL_GetWindowSize(g_window, &winW, &winH);
-    if (winW <= 0 || winH <= 0) return false;
-
-    float safeX = static_cast<float>(g_safeArea.left);
-    float safeY = static_cast<float>(g_safeArea.top);
-    float safeW = (winW > (g_safeArea.left + g_safeArea.right))
-                      ? static_cast<float>(winW - g_safeArea.left - g_safeArea.right)
-                      : static_cast<float>(winW);
-    float safeH = (winH > (g_safeArea.top + g_safeArea.bottom))
-                      ? static_cast<float>(winH - g_safeArea.top - g_safeArea.bottom)
-                      : static_cast<float>(winH);
-
-    bool topOnly = (winH > winW);
-    float targetH = topOnly ? (safeH * 0.5f) : safeH;
-    float scale = std::min(safeW / static_cast<float>(kWidth), targetH / static_cast<float>(kHeight));
-    if (scale <= 0.0f) return false;
-    float viewW = static_cast<float>(kWidth) * scale;
-    float viewH = static_cast<float>(kHeight) * scale;
-    float offsetX = safeX + (safeW - viewW) * 0.5f;
-    float offsetY = safeY + (targetH - viewH) * 0.5f;
-    logX = (winX - offsetX) / scale;
-    logY = (winY - offsetY) / scale;
-    return (logX >= 0.0f && logX <= static_cast<float>(kWidth) && logY >= 0.0f && logY <= static_cast<float>(kHeight));
+    const ui::SafeAreaPixels safe{g_safeArea.left, g_safeArea.top, g_safeArea.right, g_safeArea.bottom};
+    return ui::windowToLogicalCoords(winX, winY, winW, winH, safe, kWidth, kHeight,
+                                     g_sdlStreamingMode.load(std::memory_order_relaxed),
+                                     g_sdlUiFullFrame.load(std::memory_order_relaxed),
+                                     logX, logY);
 }
 
 }  // namespace xc::display

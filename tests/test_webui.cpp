@@ -1949,6 +1949,382 @@ static void testWebServerSecurityAndHardening() {
     }
 }
 
+#define STB_IMAGE_STATIC
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
+
+static void testWebServerLote2SecurityCompressionAndWsContinuation() {
+    using namespace xc::app;
+
+    // 1. Token oracle on GET/HEAD /?token= is rate-limited per IP
+    {
+        WebServer srv;
+        const std::string validTok = srv.sessionToken();
+        CHECK(validTok.size() == 16);
+
+        for (int i = 0; i < 20; ++i) {
+            WebServer::HttpRequest req;
+            req.method = "HEAD";
+            req.path = "/?token=BADTOKEN00000000";
+            req.remoteIp = "10.10.0.55";
+            auto res = srv.handleRequest(req);
+            CHECK(res.status == 200);
+            CHECK(res.extraHeaders.find("Set-Cookie:") == std::string::npos);
+        }
+        // 21st attempt from the same IP is blocked with 429 even if the token is valid!
+        {
+            WebServer::HttpRequest req;
+            req.method = "HEAD";
+            req.path = "/?token=" + validTok;
+            req.remoteIp = "10.10.0.55";
+            auto res = srv.handleRequest(req);
+            CHECK(res.status == 429);
+            CHECK(res.extraHeaders.find("Set-Cookie:") == std::string::npos);
+        }
+        // A different IP with the valid token succeeds and gets Set-Cookie
+        {
+            WebServer::HttpRequest req;
+            req.method = "GET";
+            req.path = "/?token=" + validTok;
+            req.remoteIp = "10.10.0.56";
+            auto res = srv.handleRequest(req);
+            CHECK(res.status == 200);
+            CHECK(res.extraHeaders.find("Set-Cookie: psbox_token=") != std::string::npos);
+        }
+    }
+
+    // 2. HTML gzip compression, ETag + 304 Not Modified, and CSP headers
+    {
+        WebServer srv;
+        const std::string rawHtml = webServerIndexHtml();
+
+        // Plain GET /
+        WebServer::HttpRequest plainReq;
+        plainReq.method = "GET";
+        plainReq.path = "/";
+        plainReq.remoteIp = "10.10.0.60";
+        auto plainRes = srv.handleRequest(plainReq);
+        CHECK(plainRes.status == 200);
+        CHECK(plainRes.body == rawHtml);
+        CHECK(plainRes.extraHeaders.find("Content-Security-Policy:") != std::string::npos);
+        CHECK(plainRes.extraHeaders.find("Vary: Accept-Encoding") != std::string::npos);
+        const size_t etagPos = plainRes.extraHeaders.find("ETag: ");
+        CHECK(etagPos != std::string::npos);
+        const size_t etagEnd = plainRes.extraHeaders.find("\r\n", etagPos);
+        const std::string etag = plainRes.extraHeaders.substr(etagPos + 6, etagEnd - (etagPos + 6));
+        CHECK(etag.size() >= 12 && etag.rfind("W/\"", 0) == 0 && etag.back() == '"');
+
+        // Conditional GET / with matching If-None-Match -> 304 Not Modified
+        WebServer::HttpRequest condReq = plainReq;
+        condReq.headers.emplace_back("If-None-Match", etag);
+        auto condRes = srv.handleRequest(condReq);
+        CHECK(condRes.status == 304);
+        CHECK(condRes.body.empty());
+
+        // GET /?token=BAD with matching If-None-Match must NOT return 304 and must send Cache-Control: no-store
+        WebServer::HttpRequest tokCondReq = condReq;
+        tokCondReq.path = "/?token=BADTOKEN00000000";
+        auto tokCondRes = srv.handleRequest(tokCondReq);
+        CHECK(tokCondRes.status == 200);
+        CHECK(tokCondRes.extraHeaders.find("Cache-Control: no-store") != std::string::npos);
+
+        // GET / with Accept-Encoding: gzip;q=0.0 MUST NOT compress
+        WebServer::HttpRequest noGzReq = plainReq;
+        noGzReq.headers.emplace_back("Accept-Encoding", "gzip;q=0.0, identity");
+        auto noGzRes = srv.handleRequest(noGzReq);
+        CHECK(noGzRes.status == 200);
+        CHECK(noGzRes.extraHeaders.find("Content-Encoding: gzip") == std::string::npos);
+        CHECK(noGzRes.body == rawHtml);
+
+        // GET / with Accept-Encoding: x-gzip;q=0.5 MUST compress
+        WebServer::HttpRequest xGzReq = plainReq;
+        xGzReq.headers.emplace_back("Accept-Encoding", "x-gzip; q=0.5");
+        auto xGzRes = srv.handleRequest(xGzReq);
+        CHECK(xGzRes.status == 200);
+        CHECK(xGzRes.extraHeaders.find("Content-Encoding: gzip") != std::string::npos);
+
+        // GET / with Accept-Encoding: gzip -> valid gzipped body decompressing byte-for-byte to rawHtml
+        WebServer::HttpRequest gzReq = plainReq;
+        gzReq.headers.emplace_back("Accept-Encoding", "gzip, deflate");
+        auto gzRes = srv.handleRequest(gzReq);
+        CHECK(gzRes.status == 200);
+        CHECK(gzRes.extraHeaders.find("Content-Encoding: gzip") != std::string::npos);
+        CHECK(gzRes.body.size() > 18 && gzRes.body.size() < rawHtml.size() / 2);
+        CHECK(static_cast<unsigned char>(gzRes.body[0]) == 0x1fu);
+        CHECK(static_cast<unsigned char>(gzRes.body[1]) == 0x8bu);
+        CHECK(static_cast<unsigned char>(gzRes.body[2]) == 0x08u);
+        std::string inflated(rawHtml.size(), '\0');
+        const int dec = stbi_zlib_decode_noheader_buffer(
+            inflated.data(), static_cast<int>(inflated.size()),
+            gzRes.body.data() + 10, static_cast<int>(gzRes.body.size() - 18));
+        CHECK(dec == static_cast<int>(rawHtml.size()));
+        CHECK(inflated == rawHtml);
+    }
+
+    // 3. Expensive routes rate-limiting (/api/log, /api/qr/gamepad.svg, /api/report-issue) + title redaction
+    {
+        WebServer srv;
+        WebServerHooks hooks;
+        hooks.getPrivateWords = []() -> std::vector<std::string> { return {"SecretGamerTag99"}; };
+        setWebServerHooks(hooks);
+        const std::string authQ = "?token=" + srv.sessionToken();
+        {
+            WebServer::HttpRequest rep;
+            rep.method = "POST";
+            rep.path = "/api/report-issue" + authQ;
+            rep.remoteIp = "10.10.0.69";
+            rep.body = R"({"title":"Crash for SecretGamerTag99","what":"Happened to SecretGamerTag99"})";
+            auto res = srv.handleRequest(rep);
+            CHECK(res.status == 200);
+            CHECK(res.body.find("SecretGamerTag99") == std::string::npos);
+        }
+        setWebServerHooks({});
+
+        int log429 = 0;
+        for (int i = 0; i < 12; ++i) {
+            WebServer::HttpRequest req;
+            req.method = "GET";
+            req.path = "/api/log" + authQ;
+            req.remoteIp = "10.10.0.70";
+            if (srv.handleRequest(req).status == 429) ++log429;
+        }
+        CHECK(log429 >= 1);
+
+        int qr429 = 0;
+        for (int i = 0; i < 22; ++i) {
+            WebServer::HttpRequest req;
+            req.method = "GET";
+            req.path = "/api/qr/gamepad.svg" + authQ;
+            req.remoteIp = "10.10.0.71";
+            if (srv.handleRequest(req).status == 429) ++qr429;
+        }
+        CHECK(qr429 >= 1);
+    }
+
+    // 4. Token rotation invalidates prior token + offline server never fabricates dead :8080 QR URL
+    {
+        WebServer srv;
+        const std::string oldTok = srv.sessionToken();
+        CHECK(srv.isValidToken(oldTok));
+        CHECK(srv.rotateSessionToken());
+        const std::string newTok = srv.sessionToken();
+        CHECK(newTok.size() == 16 && newTok != oldTok);
+        CHECK(!srv.isValidToken(oldTok));
+        CHECK(srv.isValidToken(newTok));
+
+        auto savedGlobal = std::move(g_webServer);
+        g_webServer.reset();
+        CHECK(!isWebServerRunning());
+        CHECK(webServerUrl().empty());
+        CHECK(webServerQrUrl().empty());
+        CHECK(ui::WebControlCard::resolveUrl("", "").empty());
+        CHECK(startWebServer(0));
+        const std::string tok1 = webServerToken();
+        CHECK(isWebServerRunning());
+        CHECK(!webServerUrl().empty());
+        CHECK(!ui::WebControlCard::resolveUrl("", "").empty());
+        stopWebServer();
+        CHECK(!isWebServerRunning());
+        CHECK(webServerUrl().empty());
+        CHECK(ui::WebControlCard::resolveUrl("", "").empty());
+        CHECK(startWebServer(0));
+        const std::string tok2 = webServerToken();
+        CHECK(tok2.size() == 16 && tok2 != tok1);
+        stopWebServer();
+        g_webServer = std::move(savedGlobal);
+    }
+
+    // 5. Per-IP concurrent HTTP connection cap over real loopback socket
+    {
+        WebServer ipCapSrv;
+        ipCapSrv.setRequestTimeoutMs(1500);
+        ipCapSrv.setEnforcePerIpOnLoopback(true);
+        CHECK(ipCapSrv.start(0));
+        std::vector<net::Socket> held;
+        const char* partial = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n";
+        for (int i = 0; i < WebServer::kMaxHttpClientsPerIp; ++i) {
+            std::string err;
+            net::Socket s = net::connectTcpSocket("127.0.0.1", ipCapSrv.port(), 2000, err);
+            CHECK(s.valid());
+            if (s.valid()) {
+                net::sendNoSignal(s, partial, std::strlen(partial));
+                held.push_back(s);
+            }
+        }
+        platform::sleepMs(80);
+        std::string err;
+        net::Socket over = net::connectTcpSocket("127.0.0.1", ipCapSrv.port(), 2000, err);
+        CHECK(over.valid());
+        if (over.valid()) {
+            net::setRecvTimeout(over, 2000);
+            std::string resp;
+            char b[512];
+            for (;;) {
+                ssize_t n = net::recvSocket(over, b, sizeof(b), 0);
+                if (n <= 0) break;
+                resp.append(b, static_cast<size_t>(n));
+            }
+            CHECK(resp.rfind("HTTP/1.1 429 Too Many Requests\r\n", 0) == 0);
+            net::closeSocket(over);
+        }
+        for (auto& s : held) net::closeSocket(s);
+        ipCapSrv.stop();
+    }
+
+    // 6. WebSocket RFC 6455 FrameAssembler (fragmented Text/Binary + Continuation + interleaved Ping + errors)
+    {
+        ws::FrameAssembler asmblr;
+        ws::Frame out;
+
+        // Fragment 1 (fin=false, Text)
+        ws::Frame f1{false, ws::Opcode::Text, {'h', 'e', 'l'}};
+        CHECK(asmblr.push(std::move(f1), out) == ws::FrameAssembler::Result::NeedMore);
+
+        // Interleaved Ping mid-message (must be emitted immediately without disturbing fragment buffer)
+        ws::Frame ping{true, ws::Opcode::Ping, {'p', 'i', 'n', 'g'}};
+        CHECK(asmblr.push(std::move(ping), out) == ws::FrameAssembler::Result::Ready);
+        CHECK(out.opcode == ws::Opcode::Ping);
+        CHECK(out.payload == std::vector<uint8_t>({'p', 'i', 'n', 'g'}));
+
+        // Fragment 2 (fin=false, Continuation)
+        ws::Frame f2{false, ws::Opcode::Continuation, {'l', 'o', ' '}};
+        CHECK(asmblr.push(std::move(f2), out) == ws::FrameAssembler::Result::NeedMore);
+
+        // Fragment 3 (fin=true, Continuation) -> complete Text message
+        ws::Frame f3{true, ws::Opcode::Continuation, {'w', 'o', 'r', 'l', 'd'}};
+        CHECK(asmblr.push(std::move(f3), out) == ws::FrameAssembler::Result::Ready);
+        CHECK(out.fin);
+        CHECK(out.opcode == ws::Opcode::Text);
+        CHECK(std::string(out.payload.begin(), out.payload.end()) == "hello world");
+
+        // Error cases: stray continuation, fragmented control frame, overlapping data frame, oversized message
+        ws::Frame stray{true, ws::Opcode::Continuation, {'x'}};
+        CHECK(asmblr.push(std::move(stray), out) == ws::FrameAssembler::Result::ProtocolError);
+
+        ws::Frame badPing{false, ws::Opcode::Ping, {'x'}};
+        CHECK(asmblr.push(std::move(badPing), out) == ws::FrameAssembler::Result::ProtocolError);
+
+        ws::Frame startDup{false, ws::Opcode::Binary, {1, 2}};
+        CHECK(asmblr.push(std::move(startDup), out) == ws::FrameAssembler::Result::NeedMore);
+        ws::Frame overlap{true, ws::Opcode::Text, {'a'}};
+        CHECK(asmblr.push(std::move(overlap), out) == ws::FrameAssembler::Result::ProtocolError);
+
+        ws::Frame big1{false, ws::Opcode::Binary, std::vector<uint8_t>(40000, 0xAB)};
+        CHECK(asmblr.push(std::move(big1), out) == ws::FrameAssembler::Result::NeedMore);
+        ws::Frame big2{true, ws::Opcode::Continuation, std::vector<uint8_t>(40000, 0xCD)};
+        CHECK(asmblr.push(std::move(big2), out) == ws::FrameAssembler::Result::MessageTooBig);
+    }
+
+    // 6b. End-to-end wire-level fragmented WebSocket delivery over real TCP loopback
+    {
+        std::atomic<bool> gotInject{false};
+        std::atomic<bool> gotBtnA{false};
+        std::atomic<int> gotSlot{-1};
+        WebServerHooks hooks;
+        hooks.injectGamepad = [&](int slot, const input::ControllerState& st) {
+            gotSlot.store(slot);
+            if (st.btnA && st.leftStickX > 0.4f) gotBtnA.store(true);
+            gotInject.store(true);
+        };
+        setWebServerHooks(hooks);
+
+        WebServer wsSrv;
+        CHECK(wsSrv.start(0));
+        std::string err;
+        net::Socket sock = net::connectTcpSocket("127.0.0.1", wsSrv.port(), 2000, err);
+        CHECK(sock.valid());
+        if (sock.valid()) {
+            net::setRecvTimeout(sock, 2000);
+            const std::string req =
+                "GET /ws?token=" + wsSrv.sessionToken() + " HTTP/1.1\r\n"
+                "Host: 127.0.0.1:" + std::to_string(wsSrv.port()) + "\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n";
+            CHECK(net::sendNoSignal(sock, req.data(), req.size()) == static_cast<ssize_t>(req.size()));
+
+            std::string hs;
+            char hb[512];
+            while (hs.find("\r\n\r\n") == std::string::npos) {
+                ssize_t n = net::recvSocket(sock, hb, sizeof(hb), 0);
+                if (n <= 0) break;
+                hs.append(hb, static_cast<size_t>(n));
+            }
+            CHECK(hs.rfind("HTTP/1.1 101 ", 0) == 0);
+
+            auto makeMaskedClientFrame = [](bool fin, ws::Opcode op, std::string_view payload) {
+                std::vector<uint8_t> f;
+                f.push_back(static_cast<uint8_t>((fin ? 0x80u : 0x00u) | (static_cast<uint8_t>(op) & 0x0Fu)));
+                f.push_back(static_cast<uint8_t>(0x80u | (payload.size() & 0x7Fu)));
+                const uint8_t mask[4] = {0x37, 0xFA, 0x21, 0x3D};
+                f.insert(f.end(), mask, mask + 4);
+                for (size_t i = 0; i < payload.size(); ++i) {
+                    f.push_back(static_cast<uint8_t>(payload[i]) ^ mask[i % 4]);
+                }
+                return f;
+            };
+
+            auto frag1 = makeMaskedClientFrame(false, ws::Opcode::Text, R"({"player":2,"btn)");
+            auto pingF = makeMaskedClientFrame(true, ws::Opcode::Ping, "hi");
+            auto frag2 = makeMaskedClientFrame(false, ws::Opcode::Continuation, R"(A":true,)");
+            auto frag3 = makeMaskedClientFrame(true, ws::Opcode::Continuation, R"("lx":0.75})");
+
+            std::vector<uint8_t> wire;
+            wire.insert(wire.end(), frag1.begin(), frag1.end());
+            wire.insert(wire.end(), pingF.begin(), pingF.end());
+            wire.insert(wire.end(), frag2.begin(), frag2.end());
+            wire.insert(wire.end(), frag3.begin(), frag3.end());
+            CHECK(net::sendNoSignal(sock, wire.data(), wire.size()) == static_cast<ssize_t>(wire.size()));
+
+            // Expect interleaved Pong("hi")
+            uint8_t rbuf[64];
+            ssize_t rn = net::recvSocket(sock, rbuf, sizeof(rbuf), 0);
+            CHECK(rn > 0);
+            ws::Frame pong;
+            size_t cons = 0;
+            CHECK(rn > 0 && ws::parseFrame(rbuf, static_cast<size_t>(rn), pong, cons));
+            CHECK(pong.opcode == ws::Opcode::Pong);
+            CHECK(std::string(pong.payload.begin(), pong.payload.end()) == "hi");
+
+            for (int wait = 0; wait < 20 && !gotInject.load(); ++wait) platform::sleepMs(20);
+            CHECK(gotInject.load());
+            CHECK(gotSlot.load() == 1);
+            CHECK(gotBtnA.load());
+
+            // Now send an illegal stray Continuation frame -> server must reply with Close(1002)
+            auto stray = makeMaskedClientFrame(true, ws::Opcode::Continuation, "bad");
+            CHECK(net::sendNoSignal(sock, stray.data(), stray.size()) == static_cast<ssize_t>(stray.size()));
+            rn = net::recvSocket(sock, rbuf, sizeof(rbuf), 0);
+            ws::Frame closeF;
+            cons = 0;
+            CHECK(rn > 0 && ws::parseFrame(rbuf, static_cast<size_t>(rn), closeF, cons));
+            CHECK(closeF.opcode == ws::Opcode::Close);
+            CHECK(closeF.payload.size() >= 2 &&
+                  ((static_cast<uint16_t>(closeF.payload[0]) << 8) | closeF.payload[1]) == 1002);
+
+            net::closeSocket(sock);
+        }
+        wsSrv.stop();
+        setWebServerHooks({});
+    }
+
+    // 7. Embedded SmartGlass WebUI security & i18n invariants
+    {
+        const std::string html = webServerIndexHtml();
+        CHECK(html.find("value=\"pt-BR\"") != std::string::npos);
+        CHECK(html.find("value=\"ko\"") != std::string::npos);
+        CHECK(html.find("<option value=\"pt\">") == std::string::npos);
+        CHECK(html.find("function safeExternalUrl(") != std::string::npos);
+        CHECK(html.find("function normalizeUiLanguage(") != std::string::npos);
+        CHECK(html.find("function confirmAccountSignOut(") != std::string::npos);
+        CHECK(html.find("function onGfnProviderSelectChange(") != std::string::npos);
+        CHECK(html.find("localStorage.setItem(PSBOX_TOKEN_KEY") == std::string::npos);
+    }
+}
+
 void runWebUiTests() {
     testWebStreamingAndGamepad();
     testWebSettingsAndStreamMenu();
@@ -1958,4 +2334,5 @@ void runWebUiTests() {
     testCompanionTelemetryAndActions();
     testAchievementsFpsChartAndSessionActions();
     testWebServerSecurityAndHardening();
+    testWebServerLote2SecurityCompressionAndWsContinuation();
 }

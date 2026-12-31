@@ -118,6 +118,13 @@ public:
     // tier in `pendingTier` until 1080p frames actually arrive.
     static std::string stageResolutionUpshift(int currentHeight, const std::string& requestedAlias,
                                               bool isHome, std::string& pendingTier);
+    // Media stall watchdog decision for StreamPlayer::tick (pure, unit-tested).
+    // - supportsReconnect=true (Xbox): reconnect after 3s (15s while audio is alive).
+    // - supportsReconnect=false (GFN): proactively request keyframes during stalls,
+    //   then cleanly end the stream if media stays dead past the watchdog limit.
+    enum class MediaWatchdogAction { None, RequestKeyframe, Reconnect, EndStream };
+    static MediaWatchdogAction evaluateMediaWatchdog(bool supportsReconnect, bool audioAlive,
+                                                     uint64_t totalPackets, int silentTicks);
     // Keepalives etc.; about once a second from the thread owning `gssv`.
     void tick(const std::function<void(const char*)>& checkpoint = {});
     void stop();

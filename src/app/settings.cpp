@@ -88,7 +88,12 @@ std::string normalizeGfnStore(const std::string& raw) {
             else if (tok == "gaijin_entertainment" || tok == "gaijin_net" || tok == "gaijin.net") tok = "gaijin";
             else if (tok == "ea_app" || tok == "origin" || tok == "electronic_arts") tok = "ea";
             else if (tok == "gfn" || tok == "none") tok = "nvidia";
-            if (std::find(tokens.begin(), tokens.end(), tok) == tokens.end()) {
+            static constexpr std::string_view kAllowedStores[] = {
+                "steam", "epic", "ubisoft", "xbox", "ea", "gog", "battlenet", "gaijin", "nvidia"
+            };
+            const bool allowed = std::any_of(std::begin(kAllowedStores), std::end(kAllowedStores),
+                                             [&](std::string_view s) { return tok == s; });
+            if (allowed && std::find(tokens.begin(), tokens.end(), tok) == tokens.end()) {
                 tokens.push_back(std::move(tok));
             }
         }
@@ -120,7 +125,56 @@ std::string normalizeGfnProvider(const std::string& raw) {
     }
     if (out == "AUTO") return {};
     if (out == "ABY") return "ABYA";
+    static constexpr std::string_view kAllowedProviders[] = {
+        "NVIDIA", "ABYA", "DIG", "GKR", "KDD", "TWM", "STR",
+        "PNT", "TKC", "YES", "ZAI", "GCS", "RAN", "BPC"
+    };
+    for (std::string_view p : kAllowedProviders) {
+        if (out == p) return out;
+    }
+    return {};
+}
+
+std::string normalizeGfnRegion(const std::string& raw) {
+    size_t s = 0;
+    size_t e = raw.size();
+    while (s < e && std::isspace(static_cast<unsigned char>(raw[s]))) ++s;
+    while (e > s && std::isspace(static_cast<unsigned char>(raw[e - 1]))) --e;
+    if (s == e) return {};
+    std::string out = raw.substr(s, e - s);
+    if (out.size() > 48) return {};
+    std::string lower = out;
+    for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (lower == "auto") return {};
+    for (char c : out) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        const bool ok = std::isalnum(u) || c == '-' || c == '_' || c == '.' || c == ' ';
+        if (!ok) return {};
+    }
     return out;
+}
+
+std::string normalizeLanguageCode(std::string_view raw) {
+    size_t s = 0;
+    size_t e = raw.size();
+    while (s < e && std::isspace(static_cast<unsigned char>(raw[s]))) ++s;
+    while (e > s && std::isspace(static_cast<unsigned char>(raw[e - 1]))) --e;
+    if (s == e) return {};
+    std::string low;
+    low.reserve(e - s);
+    for (size_t i = s; i < e; ++i) {
+        char c = raw[i];
+        if (c == '_') c = '-';
+        low.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    if (low == "en" || low == "en-us" || low == "en-gb") return "en";
+    if (low == "pt" || low == "pt-br" || low == "pt-pt") return "pt-BR";
+    if (low == "es" || low == "es-es" || low == "es-mx" || low == "es-419") return "es";
+    if (low == "fr" || low == "fr-fr" || low == "fr-ca") return "fr";
+    if (low == "de" || low == "de-de") return "de";
+    if (low == "it" || low == "it-it") return "it";
+    if (low == "ko" || low == "ko-kr") return "ko";
+    return {};
 }
 
 std::string Settings::storeMarket(const std::string& sessionMarket) const {
@@ -149,10 +203,7 @@ input::KeyMap keyMapFromJson(const json::Value& v, const input::KeyMap& fallback
 namespace {
 
 int resolutionToInt(const std::string& res) {
-    if (res == "720p") return 1;
-    if (res == "1440p" || res == "best") return 2;
-    if (res == "1080p-hq") return 4;
-    return 0;  // includes legacy "1080p-8m" -> "1080p"
+    return resolutionStringToInt(res);
 }
 
 // "padMap": absent keeps `fallback`; present but not a complete map of
@@ -182,7 +233,10 @@ bool Settings::load(const std::string& path) {
     if (!platform::readFile(path, text)) return false;
     auto j = json::parse(text);
     if (!j) return false;
-    language = (*j)["language"].str(language);
+    if (j->has("language")) {
+        const std::string normLang = normalizeLanguageCode((*j)["language"].str(language));
+        if (!normLang.empty()) language = normLang;
+    }
     if (j->has("uiScale")) uiScale = parseUiScale((*j)["uiScale"], uiScale);
     else if (j->has("ui_scale")) uiScale = parseUiScale((*j)["ui_scale"], uiScale);
     if (j->has("safeArea")) safeArea = parseSafeArea((*j)["safeArea"], safeArea);
@@ -307,7 +361,7 @@ bool Settings::load(const std::string& path) {
         const bool hasAccount = fs::exists(dir + "/account.json") || fs::exists(dir + "/gfn_account.json");
         migrateOnboardingIfAccountExists(hasAccount);
     }
-    gfnRegion = (*j)["gfnRegion"].str(gfnRegion);
+    gfnRegion = normalizeGfnRegion((*j)["gfnRegion"].str(gfnRegion));
     gfnProvider = normalizeGfnProvider((*j)["gfnProvider"].str(gfnProvider));
     gfnPreferredStore = normalizeGfnStore((*j)["gfnPreferredStore"].str(gfnPreferredStore));
     auto readSessionPrefs = [](const json::Value& object) {
@@ -376,8 +430,9 @@ bool Settings::load(const std::string& path) {
         int pFps = static_cast<int>(obj["fpsLimit"].asInt(fpsLimit));
         p.fpsLimit = (pFps == 30 || pFps == 60 || pFps == 120) ? pFps : 0;
         int resDef = resolutionToInt(resolution);
-        p.resolution = static_cast<int>(std::clamp<int64_t>(obj["resolution"].asInt(resDef), 0, 4));
-        if (p.resolution == 3) p.resolution = 0;  // migrate legacy 1080p-8m -> 1080p
+        p.resolution = obj["resolution"].isString()
+                           ? resolutionStringToInt(obj["resolution"].str())
+                           : normalizeResolutionInt(static_cast<int>(obj["resolution"].asInt(resDef)));
         p.deadzoneLeft = static_cast<int>(std::clamp<int64_t>(obj["deadzoneLeft"].asInt(deadzoneLeft), 0, 50));
         p.deadzoneRight = static_cast<int>(std::clamp<int64_t>(obj["deadzoneRight"].asInt(deadzoneRight), 0, 50));
         p.triggerStrength = static_cast<int>(std::clamp<int64_t>(obj["triggerStrength"].asInt(triggerStrength), 0, 4));
@@ -668,7 +723,7 @@ std::string Settings::toJsonString() const {
     v.set("psboxDisplayName", psboxDisplayName);
     v.set("psboxUserId", psboxUserId);
     v.set("onboardingCompleted", onboardingCompleted);
-    v.set("gfnRegion", gfnRegion);
+    v.set("gfnRegion", normalizeGfnRegion(gfnRegion));
     v.set("gfnProvider", normalizeGfnProvider(gfnProvider));
     v.set("gfnPreferredStore", normalizeGfnStore(gfnPreferredStore));
     const auto writeSessionPrefs = [](json::Value& object, const SessionPreferences& prefs) {

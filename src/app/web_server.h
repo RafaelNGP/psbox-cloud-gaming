@@ -44,6 +44,7 @@ struct WebServerHooks {
     std::function<std::string(const std::string& xboxTitleId, const std::string& achId)> getAchievementIconUrl;
     std::function<void(json::Value& out)> getAccounts;
     std::function<bool(const std::string& action, const json::Value& body, std::string& err)> accountAction;
+    std::function<std::vector<std::string>()> getPrivateWords;
 };
 void setWebServerHooks(WebServerHooks hooks);
 
@@ -85,6 +86,27 @@ std::vector<uint8_t> makePongFrame(const std::vector<uint8_t>& pingPayload);
 std::vector<uint8_t> makeCloseFrame(uint16_t code = 1000);
 bool parseFrame(const uint8_t* data, size_t len, Frame& outFrame, size_t& bytesConsumed);
 
+// RFC 6455 message reassembler supporting fragmented data frames (fin=false + Continuation)
+// and interleaved control frames (Ping/Pong/Close) with a strict payload size cap.
+struct FrameAssembler {
+    static constexpr size_t kMaxMessageBytes = 65536;
+
+    enum class Result {
+        NeedMore,      // Fragment buffered; waiting for continuation frame(s)
+        Ready,         // Complete frame written to outMessage
+        ProtocolError, // Violated RFC 6455 fragmentation / control-frame rules (Close 1002)
+        MessageTooBig, // Exceeded kMaxMessageBytes (Close 1009)
+    };
+
+    Result push(Frame&& frame, Frame& outMessage);
+    void reset();
+
+private:
+    bool inProgress_ = false;
+    Opcode startOpcode_ = Opcode::Text;
+    std::vector<uint8_t> buffer_;
+};
+
 }  // namespace ws
 
 bool parseGamepadJson(const json::Value& val, int& outSlot, input::ControllerState& outState);
@@ -94,14 +116,17 @@ public:
     static constexpr size_t kMaxHeaderBytes = 16384;
     static constexpr size_t kMaxBodyBytes = 65536;
     static constexpr int kMaxHttpClients = 12;
+    static constexpr int kMaxHttpClientsPerIp = 6;
     static constexpr int kMaxWsClients = 4;
     static constexpr uint64_t kRequestTimeoutMs = 5000;
+    static constexpr uint64_t kSendTimeoutMs = 5000;
     static constexpr uint64_t kWsIdleTimeoutMs = 60000;
 
     WebServer();
     ~WebServer();
 
     void setRequestTimeoutMs(uint64_t ms) { requestTimeoutMs_ = ms; }
+    void setEnforcePerIpOnLoopback(bool on) { enforcePerIpOnLoopback_ = on; }
     bool start(uint16_t port = 8080);
     void stop();
     bool isRunning() const { return running_.load(); }
@@ -113,6 +138,7 @@ public:
     // Per-session cryptographically random pairing token (raw & hyphen-grouped for TV display).
     std::string sessionToken() const;
     std::string pairingCode() const;
+    bool rotateSessionToken();
     bool isValidToken(std::string_view candidate) const;
 
     // One-shot OAuth callback registration for GOG library sync (GET /api/gog/callback).
@@ -157,12 +183,15 @@ private:
         std::atomic<int> activeClientThreads{0};
         std::mutex httpClientsMutex;
         std::vector<net::Socket> httpClients;
+        std::map<std::string, int> activeByIp;
     };
 
     std::atomic<bool> running_{false};
     std::shared_ptr<ClientTrackState> clientTrack_{std::make_shared<ClientTrackState>()};
     uint64_t requestTimeoutMs_ = kRequestTimeoutMs;
+    bool enforcePerIpOnLoopback_ = false;
     uint16_t port_ = 8080;
+    mutable std::mutex tokenMutex_;
     std::string sessionToken_;
     net::Socket listenFd_{};
     platform::Thread thread_{};
@@ -171,14 +200,16 @@ private:
     std::mutex rateMutex_;
     std::map<std::string, RateBucket> authFailBuckets_;
     std::map<std::string, RateBucket> taSearchBuckets_;
+    std::map<std::string, RateBucket> expensiveBuckets_;
     std::mutex gogOAuthMutex_;
     std::string gogExpectedState_;
     std::function<void(const std::string& code, const std::string& error)> gogCallback_;
 };
 
 extern std::unique_ptr<WebServer> g_webServer;
-void startWebServer(uint16_t port = 8080);
+bool startWebServer(uint16_t port = 8080);
 void stopWebServer();
+bool isWebServerRunning();
 std::string webServerUrl();
 std::string webServerQrUrl(const std::string& path = "");
 std::string webServerToken();

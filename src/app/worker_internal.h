@@ -8,6 +8,7 @@
 #include "platform/platform.h"
 #include "ui/strings.h"
 #include "xcloud/gssv.h"
+#include "xcloud/provider.h"
 
 #include <algorithm>
 #include <atomic>
@@ -40,6 +41,65 @@ constexpr uint32_t gfnMaxBitrateBps(int mbps, uint32_t deviceCapBps = 0) {
     if (mbps == -1 || mbps >= 100) return 75000000u;
     if (mbps > 0) return static_cast<uint32_t>(std::clamp(mbps, 5, 75)) * 1000000u;
     return (deviceCapBps > 0) ? std::min(40000000u, deviceCapBps) : 40000000u;
+}
+
+constexpr uint32_t gfnAutoBitrateForMode(int height, int fps, bool isHq = false) {
+    if (height >= 2160) return fps >= 120 ? 75000000u : 60000000u;
+    if (height >= 1440) return fps >= 120 ? 55000000u : 45000000u;
+    if (height <= 720) return 15000000u;
+    if (fps >= 120) return 50000000u;
+    return isHq ? 45000000u : 40000000u;
+}
+
+constexpr uint32_t gfnMaxBitrateBpsForMode(int mbps, uint32_t deviceCapBps, int height, int fps, bool isHq = false) {
+    if (mbps == -1 || mbps >= 100) return 75000000u;
+    if (mbps > 0) return static_cast<uint32_t>(std::clamp(mbps, 5, 75)) * 1000000u;
+    const uint32_t autoBps = gfnAutoBitrateForMode(height, fps, isHq);
+    return (deviceCapBps > 0) ? std::min(autoBps, deviceCapBps) : autoBps;
+}
+
+struct GfnStreamTarget {
+    int width = 1920;
+    int height = 1080;
+    int fps = 60;
+    uint32_t maxBitrateBps = 40000000u;
+};
+
+inline GfnStreamTarget resolveGfnStreamTarget(std::string_view res, int fpsLimit, int bitrateMbps,
+                                              provider::GfnTier tier, uint32_t deviceCapBps = 0,
+                                              bool supportsHighRes = true, int physH = 0) {
+    const auto policy = provider::policyForTier(tier);
+    const bool isHq = (res == "1080p-hq");
+    int w = 1920;
+    int h = 1080;
+    if (res == "720p") {
+        w = 1280;
+        h = 720;
+    } else if (res == "1440p") {
+        w = 2560;
+        h = 1440;
+    } else if (res == "4k" || res == "2160p") {
+        w = 3840;
+        h = 2160;
+    } else if (res == "best") {
+        if (physH > 0 && physH <= 540) {
+            w = 1280;
+            h = 720;
+        } else {
+            w = policy.maxWidth;
+            h = policy.maxHeight;
+        }
+    }
+    if (!supportsHighRes && h > 1080) {
+        w = 1920;
+        h = 1080;
+    }
+    w = std::min(w, policy.maxWidth);
+    h = std::min(h, policy.maxHeight);
+    // Unlimited (fpsLimit <= 0) unlocks the tier's full maxFps (120 on Ultimate, 60 on Free/Priority).
+    const int fps = (fpsLimit > 0) ? std::clamp(fpsLimit, 30, policy.maxFps) : policy.maxFps;
+    const uint32_t maxBitrate = gfnMaxBitrateBpsForMode(bitrateMbps, deviceCapBps, h, fps, isHq);
+    return GfnStreamTarget{w, h, fps, maxBitrate};
 }
 
 inline bool gfnAccountLinked(const ui::GameTile& game) {

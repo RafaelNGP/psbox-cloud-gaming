@@ -2,6 +2,7 @@
 #pragma once
 #include "loft/minigames/cards/poker_table.h"
 #include "loft/minigames/cards/poker_ui.h"
+#include "util/poll_policy.h"
 #include <atomic>
 #include <map>
 #include <memory>
@@ -109,6 +110,8 @@ private:
     std::shared_ptr<StakesPollState> pendingStakesPoll_;
     std::shared_ptr<StakesPollState> hostStaleProbe_;
     float hostStaleProbeTimer_ = 0.0f;
+    float hostStaleProbeInterval_ = 3.5f;
+    int hostStaleErrorStreak_ = 0;
     std::array<int64_t, 10> ack{};
     int64_t sent = 0, received = 0, revision = -1;
     std::string focus;
@@ -133,6 +136,8 @@ private:
     bool setupJoiningExisting_ = false;
     int buyInChips_ = 1000;
     float stakesPollTimer_ = 0.0f;
+    float stakesPollInterval_ = 0.85f;
+    int stakesPollErrorStreak_ = 0;
     float discoverTimer_ = 0.0f;
     bool stakesRequestBusy_ = false;
     uint64_t lastStakesActMs_ = 0;

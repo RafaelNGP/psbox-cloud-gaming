@@ -54,10 +54,36 @@ std::string userFilePath(const char* base, const char* legacyName) {
     char buf[64];
     std::snprintf(buf, sizeof(buf), "/%s_%08x.json", base, static_cast<unsigned int>(uid));
     const std::string path = platform::dataDir() + buf;
+    const std::string legacyDevice = legacy + ".device";
+    const std::string pathDevice = path + ".device";
+    bool migratedMain = false;
     if (!fs::exists(path) && fs::exists(legacy)) {
         // Moved, not copied: the next profile to open the app must not find it.
-        if (fs::renameReplace(legacy, path))
+        if (fs::renameReplace(legacy, path)) {
+            platform::makePrivate(path);
+            migratedMain = true;
             XC_LOGI("user files: %s is now %s (user 0x%08x)", legacyName, buf + 1, static_cast<unsigned int>(uid));
+        }
+    }
+    if (!fs::exists(pathDevice) && fs::exists(legacyDevice)) {
+        bool allowDeviceMove = migratedMain;
+        if (!allowDeviceMove && fs::exists(path)) {
+            // Upgrade case: main per-user file was migrated by an older build that left .device behind.
+            const std::string prefix = std::string(base) + "_";
+            int userFileCount = 0;
+            for (const auto& n : fs::listDir(platform::dataDir())) {
+                if (n.rfind(prefix, 0) == 0 && n.size() > prefix.size() + 5 &&
+                    n.compare(n.size() - 5, 5, ".json") == 0) {
+                    ++userFileCount;
+                }
+            }
+            allowDeviceMove = (userFileCount == 1);
+        }
+        if (allowDeviceMove && fs::renameReplace(legacyDevice, pathDevice)) {
+            platform::makePrivate(pathDevice);
+            XC_LOGI("user files: %s.device is now %s.device (user 0x%08x)", legacyName, buf + 1,
+                    static_cast<unsigned int>(uid));
+        }
     }
     return path;
 }

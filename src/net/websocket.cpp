@@ -68,16 +68,8 @@ std::string trimAscii(std::string_view s) {
     return std::string(s.substr(a, b - a));
 }
 
-void fillRandom(uint8_t* dst, size_t len) {
-    if (platform::randomBytes(dst, len)) return;
-    uint64_t seed = platform::nowUs() ^ (static_cast<uint64_t>(platform::currentProcessId()) << 32) ^
-                    reinterpret_cast<uintptr_t>(dst);
-    for (size_t i = 0; i < len; ++i) {
-        seed ^= seed >> 12;
-        seed ^= seed << 25;
-        seed ^= seed >> 27;
-        dst[i] = static_cast<uint8_t>((seed * 0x2545F4914F6CDD1DULL) >> 56);
-    }
+bool fillRandom(uint8_t* dst, size_t len) {
+    return platform::randomBytes(dst, len);
 }
 
 int tlsBioSend(void* ctx, const unsigned char* buf, size_t len) {
@@ -501,7 +493,11 @@ bool WebSocketClient::connect(const std::string& url, const WebSocketOptions& op
     }
 
     uint8_t rawKey[16] = {};
-    fillRandom(rawKey, sizeof rawKey);
+    if (!fillRandom(rawKey, sizeof rawKey)) {
+        err = "CSPRNG unavailable for WebSocket handshake";
+        transport_->close();
+        return false;
+    }
     unsigned char keyB64[64] = {};
     size_t keyLen = 0;
     if (mbedtls_base64_encode(keyB64, sizeof keyB64, &keyLen, rawKey, sizeof rawKey) != 0) {
@@ -653,7 +649,10 @@ bool WebSocketClient::sendFrame(uint8_t opcode, const uint8_t* payload, size_t l
         return false;
     }
     uint8_t maskKey[4] = {};
-    fillRandom(maskKey, sizeof maskKey);
+    if (!fillRandom(maskKey, sizeof maskKey)) {
+        err = "CSPRNG unavailable for WebSocket frame mask";
+        return false;
+    }
     std::vector<uint8_t> frame = encodeClientFrame(opcode, payload, len, maskKey, true);
 
     std::lock_guard<std::mutex> lock(sendMutex_);
@@ -894,11 +893,12 @@ void WebSocketClient::close(uint16_t code, const std::string& reason) {
         const size_t maxReason = std::min<size_t>(reason.size(), 123u);
         payload.insert(payload.end(), reason.begin(), reason.begin() + static_cast<std::ptrdiff_t>(maxReason));
         uint8_t maskKey[4] = {};
-        fillRandom(maskKey, sizeof maskKey);
-        auto frame = encodeClientFrame(0x8u, payload.data(), payload.size(), maskKey, true);
-        std::lock_guard<std::mutex> lock(sendMutex_);
-        std::string ignoreErr;
-        writeAll(frame.data(), frame.size(), ignoreErr);
+        if (fillRandom(maskKey, sizeof maskKey)) {
+            auto frame = encodeClientFrame(0x8u, payload.data(), payload.size(), maskKey, true);
+            std::lock_guard<std::mutex> lock(sendMutex_);
+            std::string ignoreErr;
+            writeAll(frame.data(), frame.size(), ignoreErr);
+        }
     }
     if (transport_) {
         transport_->close();

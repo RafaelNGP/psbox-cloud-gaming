@@ -24,6 +24,7 @@ namespace {
 
 std::mutex g_mutex;
 SDL_AudioDeviceID g_dev = 0;
+bool g_wantedOpen = false;
 bool g_initedAudio = false;
 std::atomic<bool> g_paused{false};
 std::atomic<int> g_padSpeakerVolume{100};
@@ -46,11 +47,7 @@ void SDLCALL audioCallback(void*, Uint8* stream, int len) {
     }
 }
 
-}  // namespace
-
-bool audioStart() {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_dev != 0) return true;
+bool openDeviceLocked() {
     if (!SDL_WasInit(SDL_INIT_AUDIO)) {
         if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
             XC_LOGE("webos audio: SDL_InitSubSystem(AUDIO): %s", SDL_GetError());
@@ -68,21 +65,46 @@ bool audioStart() {
     g_dev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
     if (g_dev == 0) {
         XC_LOGE("webos audio: SDL_OpenAudioDevice: %s", SDL_GetError());
-        if (g_initedAudio) SDL_QuitSubSystem(SDL_INIT_AUDIO);
-        g_initedAudio = false;
         return false;
     }
     audioQueue().open();
-    SDL_PauseAudioDevice(g_dev, 0);
+    if (!g_paused.load()) SDL_PauseAudioDevice(g_dev, 0);
     XC_LOGI("webos audio: open SDL2 independent (driver=%s freq=%d fmt=0x%x ch=%d samples=%d)",
             SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?",
             have.freq, static_cast<unsigned>(have.format), have.channels, have.samples);
     return true;
 }
 
+}  // namespace
+
+bool audioStart() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_dev != 0) {
+        if (SDL_GetAudioDeviceStatus(g_dev) != SDL_AUDIO_STOPPED) return true;
+        XC_LOGW("webos audio: device stopped; reopening");
+        SDL_CloseAudioDevice(g_dev);
+        g_dev = 0;
+    }
+    if (!openDeviceLocked()) {
+        if (g_initedAudio) SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        g_initedAudio = false;
+        return false;
+    }
+    g_wantedOpen = true;
+    return true;
+}
+
 void audioStop() {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_dev == 0) return;
+    g_wantedOpen = false;
+    if (g_dev == 0) {
+        audioQueue().close();
+        audioQueue().clear();
+        g_paused = false;
+        if (g_initedAudio) SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        g_initedAudio = false;
+        return;
+    }
     audioQueue().close();
     SDL_CloseAudioDevice(g_dev);
     g_dev = 0;
@@ -94,19 +116,40 @@ void audioStop() {
 
 void audioPause() {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_dev == 0 || g_paused) return;
-    SDL_PauseAudioDevice(g_dev, 1);
+    if (!g_wantedOpen || g_paused) return;
+    if (g_dev != 0) SDL_PauseAudioDevice(g_dev, 1);
     g_paused = true;
 }
 
 void audioResume() {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_dev == 0 || !g_paused) return;
-    SDL_PauseAudioDevice(g_dev, 0);
+    if (!g_wantedOpen || !g_paused) return;
     g_paused = false;
+    if (g_dev == 0 || SDL_GetAudioDeviceStatus(g_dev) == SDL_AUDIO_STOPPED) {
+        if (g_dev != 0) {
+            SDL_CloseAudioDevice(g_dev);
+            g_dev = 0;
+        }
+        openDeviceLocked();
+    } else {
+        SDL_PauseAudioDevice(g_dev, 0);
+    }
 }
 
 bool audioIsPaused() { return g_paused.load(); }
+
+void audioHandleDeviceChange(bool removed) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_wantedOpen) return;
+    const bool dead = (g_dev == 0 || SDL_GetAudioDeviceStatus(g_dev) == SDL_AUDIO_STOPPED);
+    if (!removed && !dead) return;
+    if (g_dev != 0) {
+        SDL_CloseAudioDevice(g_dev);
+        g_dev = 0;
+    }
+    XC_LOGI("webos audio: device %s; reopening", removed ? "removed" : "added");
+    openDeviceLocked();
+}
 
 void setPadSpeakerVolume(int percent) { g_padSpeakerVolume = std::clamp(percent, 0, 100); }
 int padSpeakerVolume() { return g_padSpeakerVolume.load(); }

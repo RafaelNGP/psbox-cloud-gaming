@@ -647,6 +647,36 @@ void GfnSessionClient::setAccountLinked(bool linked) {
     cfg_.accountLinked = linked;
 }
 
+std::string gfnLanguageCodeForUi(const std::string& uiLang) {
+    std::string norm;
+    norm.reserve(uiLang.size());
+    for (char c : uiLang) {
+        if (c == '_') c = '-';
+        norm += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    if (norm.rfind("ko", 0) == 0) return "ko_KR";
+    if (norm.rfind("pt", 0) == 0) return "pt_BR";
+    if (norm.rfind("es", 0) == 0) return "es_ES";
+    if (norm.rfind("fr", 0) == 0) return "fr_FR";
+    if (norm.rfind("de", 0) == 0) return "de_DE";
+    if (norm.rfind("it", 0) == 0) return "it_IT";
+    return "en_US";
+}
+
+std::string gfnKeyboardLayoutForUi(const std::string& uiLang) {
+    std::string code = gfnLanguageCodeForUi(uiLang);
+    for (char& c : code) {
+        if (c == '_') c = '-';
+    }
+    return code;
+}
+
+void GfnSessionClient::setLanguage(const std::string& uiLang) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cfg_.languageCode = gfnLanguageCodeForUi(uiLang);
+    cfg_.keyboardLayout = gfnKeyboardLayoutForUi(uiLang);
+}
+
 void GfnSessionClient::setWsTransportFactory(net::WebSocketClient::TransportFactory factory) {
     std::lock_guard<std::mutex> lock(mutex_);
     cfg_.wsTransportFactory = std::move(factory);
@@ -1203,7 +1233,9 @@ bool GfnSessionClient::startSession(const std::string& appId, std::string& err, 
 
     net::Request req;
     req.method = "POST";
-    req.url = cfgCopy.streamingBaseUrl + "/v2/session?keyboardLayout=en-US&languageCode=en_US";
+    const std::string langCode = cfgCopy.languageCode.empty() ? std::string("en_US") : cfgCopy.languageCode;
+    const std::string kbdLayout = cfgCopy.keyboardLayout.empty() ? std::string("en-US") : cfgCopy.keyboardLayout;
+    req.url = cfgCopy.streamingBaseUrl + "/v2/session?keyboardLayout=" + kbdLayout + "&languageCode=" + langCode;
     req.headers = buildHeaders(true);
     req.body = root.dump();
     req.timeoutMs = 20000;

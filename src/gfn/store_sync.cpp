@@ -765,7 +765,7 @@ bool saveEpicSyncCreds(const std::string& path, const EpicSyncCreds& creds) {
     std::string sealed = auth::sealAccount(plain);
     auth::secureZero(plain);
     if (sealed.empty()) return false;
-    return fs::writeFileAtomic(path, sealed);
+    return fs::writeFileAtomicPrivate(path, sealed);
 }
 
 bool clearEpicSyncCreds(const std::string& path) {
@@ -987,7 +987,7 @@ bool saveGogSyncCreds(const std::string& path, const GogSyncCreds& creds) {
     std::string sealed = auth::sealAccount(plain);
     auth::secureZero(plain);
     if (sealed.empty()) return false;
-    return fs::writeFileAtomic(path, sealed);
+    return fs::writeFileAtomicPrivate(path, sealed);
 }
 
 bool clearGogSyncCreds(const std::string& path) {

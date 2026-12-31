@@ -197,7 +197,7 @@ constexpr Column kKorean = {
     "로컬/분할 화면",                          // ModeLocal
     "모든 장르",                                    // GenreAll
     "모든 언어",                                  // LanguageAll
-    "영어",                                       // LanguageNoun
+    "한국어",                                      // LanguageNoun
     "%s의 자막",                               // LangSubtitles
     "%s의 오디오",                                   // LangAudio
     "게임 설정",                                 // GameSettings

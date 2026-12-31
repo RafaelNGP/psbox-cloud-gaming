@@ -203,13 +203,13 @@
       <div class="map-item" style="margin-bottom: 10px;" data-ds-group="system">
         <div class="ds-lbl-wrap"><label for="selectLanguage">Idioma</label><button type="button" class="ds-help-btn" onclick="showDsHelp('language')" aria-label="?">?</button></div>
         <select id="selectLanguage" onchange="markSettingsChanged()">
-          <option value="auto">Auto</option>
-          <option value="pt">Português</option>
+          <option value="pt-BR">Português (Brasil)</option>
           <option value="en">English</option>
           <option value="es">Español</option>
           <option value="fr">Français</option>
           <option value="de">Deutsch</option>
           <option value="it">Italiano</option>
+          <option value="ko">한국어</option>
         </select>
       </div>
 
@@ -953,16 +953,16 @@
           <div class="ds-svc-kv"><span>Xbox Cloud</span><strong id="acctXboxStatus">--</strong></div>
           <div class="ds-svc-actions-row" style="margin-bottom:10px;">
             <button type="button" class="btn btn-primary ds-svc-btn" id="acctXboxSignin" onclick="postAccountAction('/api/accounts/xbox/signin', {})">Conectar Xbox</button>
-            <button type="button" class="btn ds-svc-btn" id="acctXboxSignout" onclick="postAccountAction('/api/accounts/xbox/signout', {})">Desconectar Xbox</button>
+            <button type="button" class="btn ds-svc-btn" id="acctXboxSignout" onclick="confirmAccountSignOut('xbox')">Desconectar Xbox</button>
           </div>
           <div class="ds-svc-kv"><span>GeForce NOW</span><strong id="acctGfnStatus">--</strong></div>
           <div class="ds-svc-actions-row" style="margin-bottom:8px;">
             <button type="button" class="btn btn-primary ds-svc-btn" id="acctGfnSignin" onclick="postAccountAction('/api/accounts/gfn/signin', {})">Conectar GFN</button>
-            <button type="button" class="btn ds-svc-btn" id="acctGfnSignout" onclick="postAccountAction('/api/accounts/gfn/signout', {})">Desconectar GFN</button>
+            <button type="button" class="btn ds-svc-btn" id="acctGfnSignout" onclick="confirmAccountSignOut('gfn')">Desconectar GFN</button>
           </div>
           <div class="ds-svc-kv" style="gap:8px; margin-bottom:6px;">
             <label for="acctGfnProvider">Provedor GFN</label>
-            <select id="acctGfnProvider" class="form-control" style="max-width:220px; padding:5px 8px; background:var(--surface-alt); border:1px solid var(--border); border-radius:6px; color:#fff; font-size:0.82rem;" onchange="saveGfnSettingsFromWeb()">
+            <select id="acctGfnProvider" class="form-control" style="max-width:220px; padding:5px 8px; background:var(--surface-alt); border:1px solid var(--border); border-radius:6px; color:#fff; font-size:0.82rem;" onchange="onGfnProviderSelectChange()">
               <option value="">Auto</option>
               <option value="NVIDIA">NVIDIA</option>
               <option value="ABYA">ABYA</option>

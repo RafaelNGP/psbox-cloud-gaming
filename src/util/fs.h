@@ -58,6 +58,9 @@ std::vector<std::string> listTree(const std::string& root);
 // Safely operates as a no-op returning true on Windows.
 bool makeWorldWritable(const std::string& path);
 
+// Returns POSIX permission bits (st_mode & 0777) for path. Returns false on Windows or error.
+bool fileMode(const std::string& path, uint32_t& outMode);
+
 // --- Direct File I/O Helpers ------------------------------------------------
 // Reads the full binary/text content of a file. Supports Unicode/UTF-8 paths on all platforms.
 bool readFile(const std::string& path, std::string& out);
@@ -68,5 +71,8 @@ bool writeFile(const std::string& path, const std::string& data);
 
 // Atomically writes data to a temporary file in the same directory, flushes, and renames over path.
 bool writeFileAtomic(const std::string& path, const std::string& data);
+
+// Like writeFileAtomic(), creating the temp file with owner-only permissions (0600 on POSIX) before writing.
+bool writeFileAtomicPrivate(const std::string& path, const std::string& data);
 
 }  // namespace xc::fs

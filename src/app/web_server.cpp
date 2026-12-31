@@ -22,10 +22,17 @@
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mbedtls/base64.h>
 #include <mbedtls/sha1.h>
+#include <mbedtls/sha256.h>
+#include <mutex>
 #include <thread>
+
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
 
 namespace xc::app {
 
@@ -157,21 +164,8 @@ constexpr char kTokenAlphabet[] = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"; // 32 unam
 std::string generateSessionToken() {
     uint8_t raw[10] = {};
     if (!platform::randomBytes(raw, sizeof(raw))) {
-        XC_LOGW("web server: platform::randomBytes unavailable, using fallback entropy");
-        static std::atomic<uint64_t> s_seq{1};
-        uint64_t a = platform::nowUs() ^ (static_cast<uint64_t>(platform::currentProcessId()) << 32) ^
-                     reinterpret_cast<uintptr_t>(raw) ^ (s_seq.fetch_add(1) * 0x9E3779B97F4A7C15ULL);
-        uint64_t b = a ^ 0xBF58476D1CE4E5B9ULL;
-        auto mix = [](uint64_t z) {
-            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-            z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-            return z ^ (z >> 31);
-        };
-        a = mix(a);
-        b = mix(b);
-        for (size_t i = 0; i < 8; ++i) raw[i] = static_cast<uint8_t>((a >> (i * 8)) & 0xFF);
-        raw[8] = static_cast<uint8_t>(b & 0xFF);
-        raw[9] = static_cast<uint8_t>((b >> 8) & 0xFF);
+        XC_LOGE("web server: CSPRNG unavailable (platform::randomBytes failed); refusing weak token fallback");
+        return {};
     }
     // 10 bytes = 80 bits -> 16 Base32 characters
     std::string token;
@@ -187,6 +181,155 @@ std::string generateSessionToken() {
         }
     }
     return token;
+}
+
+constexpr const char* kHtmlCspHeader =
+    "Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; "
+    "connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; "
+    "frame-ancestors 'none'; form-action 'self'\r\n";
+
+std::string gzipCompress(std::string_view input) {
+    if (input.empty()) return {};
+    int zlen = 0;
+    unsigned char* zbuf = stbi_zlib_compress(
+        reinterpret_cast<unsigned char*>(const_cast<char*>(input.data())),
+        static_cast<int>(input.size()), &zlen, 8);
+    if (!zbuf || zlen < 6) {
+        if (zbuf) std::free(zbuf);
+        return {};
+    }
+    const size_t rawDeflateLen = static_cast<size_t>(zlen - 6);
+    std::string gz;
+    gz.reserve(10 + rawDeflateLen + 8);
+    static const unsigned char kGzHeader[10] = {0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff};
+    gz.append(reinterpret_cast<const char*>(kGzHeader), sizeof(kGzHeader));
+    gz.append(reinterpret_cast<const char*>(zbuf + 2), rawDeflateLen);
+    std::free(zbuf);
+    const uint32_t crc = stbiw__crc32(
+        reinterpret_cast<unsigned char*>(const_cast<char*>(input.data())),
+        static_cast<int>(input.size()));
+    const uint32_t isize = static_cast<uint32_t>(input.size());
+    for (int i = 0; i < 4; ++i) gz.push_back(static_cast<char>((crc >> (i * 8)) & 0xFFu));
+    for (int i = 0; i < 4; ++i) gz.push_back(static_cast<char>((isize >> (i * 8)) & 0xFFu));
+    return gz;
+}
+
+std::string computeWeakEtag(std::string_view data) {
+    unsigned char hash[32] = {};
+    mbedtls_sha256(reinterpret_cast<const unsigned char*>(data.data()), data.size(), hash, 0);
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string etag;
+    etag.reserve(22);
+    etag += "W/\"";
+    for (int i = 0; i < 8; ++i) {
+        etag.push_back(kHex[(hash[i] >> 4) & 0xF]);
+        etag.push_back(kHex[hash[i] & 0xF]);
+    }
+    etag.push_back('"');
+    return etag;
+}
+
+struct CachedHtmlAsset {
+    std::string_view raw;
+    std::string etag;
+    std::string gzipBody;
+};
+
+const CachedHtmlAsset& cachedIndexHtml() {
+    static CachedHtmlAsset asset;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        const char* p = webServerIndexHtml();
+        asset.raw = p ? std::string_view(p) : std::string_view{};
+        asset.etag = computeWeakEtag(asset.raw);
+        std::string gz = gzipCompress(asset.raw);
+        if (!gz.empty() && gz.size() < asset.raw.size()) asset.gzipBody = std::move(gz);
+    });
+    return asset;
+}
+
+const CachedHtmlAsset& cachedGenerativeUiHtml() {
+    static CachedHtmlAsset asset;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        const char* p = webServerGenerativeUiHtml();
+        asset.raw = p ? std::string_view(p) : std::string_view{};
+        asset.etag = computeWeakEtag(asset.raw);
+        std::string gz = gzipCompress(asset.raw);
+        if (!gz.empty() && gz.size() < asset.raw.size()) asset.gzipBody = std::move(gz);
+    });
+    return asset;
+}
+
+bool acceptsGzipEncoding(std::string_view acceptEnc) {
+    size_t pos = 0;
+    while (pos < acceptEnc.size()) {
+        size_t comma = acceptEnc.find(',', pos);
+        std::string_view part = (comma == std::string_view::npos) ? acceptEnc.substr(pos)
+                                                                  : acceptEnc.substr(pos, comma - pos);
+        size_t semi = part.find(';');
+        std::string_view coding = part.substr(0, semi);
+        while (!coding.empty() && std::isspace(static_cast<unsigned char>(coding.front()))) coding.remove_prefix(1);
+        while (!coding.empty() && std::isspace(static_cast<unsigned char>(coding.back()))) coding.remove_suffix(1);
+        std::string low;
+        low.reserve(coding.size());
+        for (char c : coding) low.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        if (low == "gzip" || low == "x-gzip") {
+            if (semi != std::string_view::npos) {
+                std::string_view params = part.substr(semi + 1);
+                size_t p = 0;
+                while (p < params.size()) {
+                    size_t next = params.find(';', p);
+                    std::string_view kv = (next == std::string_view::npos) ? params.substr(p)
+                                                                           : params.substr(p, next - p);
+                    size_t eq = kv.find('=');
+                    if (eq != std::string_view::npos) {
+                        std::string_view k = kv.substr(0, eq);
+                        std::string_view v = kv.substr(eq + 1);
+                        while (!k.empty() && std::isspace(static_cast<unsigned char>(k.front()))) k.remove_prefix(1);
+                        while (!k.empty() && std::isspace(static_cast<unsigned char>(k.back()))) k.remove_suffix(1);
+                        while (!v.empty() && std::isspace(static_cast<unsigned char>(v.front()))) v.remove_prefix(1);
+                        while (!v.empty() && std::isspace(static_cast<unsigned char>(v.back()))) v.remove_suffix(1);
+                        if (k.size() == 1 && (k[0] == 'q' || k[0] == 'Q')) {
+                            std::string vs(v);
+                            char* endp = nullptr;
+                            const double qv = std::strtod(vs.c_str(), &endp);
+                            if (endp != vs.c_str() && qv <= 0.0) return false;
+                        }
+                    }
+                    if (next == std::string_view::npos) break;
+                    p = next + 1;
+                }
+            }
+            return true;
+        }
+        if (comma == std::string_view::npos) break;
+        pos = comma + 1;
+    }
+    return false;
+}
+
+bool ifNoneMatchMatches(std::string_view hdr, std::string_view etag) {
+    if (hdr.empty() || etag.empty()) return false;
+    auto stripWeak = [](std::string_view s) {
+        if (s.size() >= 2 && s[0] == 'W' && s[1] == '/') s.remove_prefix(2);
+        return s;
+    };
+    const std::string_view normEtag = stripWeak(etag);
+    size_t pos = 0;
+    while (pos < hdr.size()) {
+        size_t comma = hdr.find(',', pos);
+        std::string_view tok = (comma == std::string_view::npos) ? hdr.substr(pos)
+                                                                 : hdr.substr(pos, comma - pos);
+        while (!tok.empty() && std::isspace(static_cast<unsigned char>(tok.front()))) tok.remove_prefix(1);
+        while (!tok.empty() && std::isspace(static_cast<unsigned char>(tok.back()))) tok.remove_suffix(1);
+        if (tok == "*") return true;
+        if (stripWeak(tok) == normEtag) return true;
+        if (comma == std::string_view::npos) break;
+        pos = comma + 1;
+    }
+    return false;
 }
 
 std::string normalizeToken(std::string_view raw) {
@@ -462,6 +605,11 @@ std::vector<std::string> collectLogPrivWords(const std::string& sessionToken) {
         std::string u = input::padUserName(i);
         if (!u.empty()) privWords.push_back(std::move(u));
     }
+    if (s_hooks.getPrivateWords) {
+        for (auto& w : s_hooks.getPrivateWords()) {
+            if (!w.empty()) privWords.push_back(std::move(w));
+        }
+    }
     if (!sessionToken.empty()) {
         privWords.push_back(sessionToken);
         std::string grouped = formatPairingCode(sessionToken);
@@ -474,6 +622,7 @@ const char* httpStatusText(int status) {
     switch (status) {
     case 200: return "200 OK";
     case 204: return "204 No Content";
+    case 304: return "304 Not Modified";
     case 400: return "400 Bad Request";
     case 401: return "401 Unauthorized";
     case 403: return "403 Forbidden";
@@ -491,21 +640,41 @@ void sendHttpResponseWire(net::Socket clientFd, const std::string& method, const
     std::string response = "HTTP/1.1 ";
     response += httpStatusText(res.status);
     response += "\r\n";
-    response += "Content-Type: " + (res.contentType.empty() ? std::string("text/plain") : res.contentType) + "\r\n";
-    response += "Content-Length: " + std::to_string(res.body.size()) + "\r\n";
+    if (res.status != 304 && res.status != 204) {
+        response += "Content-Type: " + (res.contentType.empty() ? std::string("text/plain") : res.contentType) + "\r\n";
+        response += "Content-Length: " + std::to_string(res.body.size()) + "\r\n";
+    }
     response += "X-Content-Type-Options: nosniff\r\n";
     response += "Referrer-Policy: no-referrer\r\n";
     response += "X-Frame-Options: DENY\r\n";
+    if (res.extraHeaders.find("Content-Security-Policy:") == std::string::npos) {
+        response += kHtmlCspHeader;
+    }
     if (!res.extraHeaders.empty()) response += res.extraHeaders;
     response += "Connection: close\r\n\r\n";
-    if (method != "HEAD") {
+    if (method != "HEAD" && res.status != 304 && res.status != 204) {
         response += res.body;
     }
 
+    const uint64_t sendDeadlineMs = platform::nowMs() + WebServer::kSendTimeoutMs;
     size_t sent = 0;
     while (sent < response.size()) {
+        const uint64_t now = platform::nowMs();
+        if (now >= sendDeadlineMs) break;
+        const int waitMs = static_cast<int>(std::min<uint64_t>(sendDeadlineMs - now, 1000));
+        int pr = net::pollSockets(nullptr, 0, &clientFd, 1, waitMs);
+        if (pr < 0) {
+            if (net::wasInterrupted(net::lastSocketError())) continue;
+            break;
+        }
+        if (pr == 0) continue;
         ssize_t w = net::sendNoSignal(clientFd, response.data() + sent, response.size() - sent);
-        if (w <= 0) break;
+        if (w < 0) {
+            int err = net::lastSocketError();
+            if (net::wasInterrupted(err) || net::wouldBlock(err)) continue;
+            break;
+        }
+        if (w == 0) break;
         sent += static_cast<size_t>(w);
     }
 }
@@ -547,27 +716,38 @@ std::string WebServer::qrUrl(const std::string& path) const {
         base += "/";
         base += path;
     }
-    if (sessionToken_.empty()) return base;
+    const std::string tok = sessionToken();
+    if (tok.empty()) return base;
     base += (base.find('?') == std::string::npos) ? "?token=" : "&token=";
-    base += sessionToken_;
+    base += tok;
     return base;
 }
 
 std::string WebServer::sessionToken() const {
+    std::lock_guard<std::mutex> lock(tokenMutex_);
     return sessionToken_;
 }
 
 std::string WebServer::pairingCode() const {
-    return formatPairingCode(sessionToken_);
+    return formatPairingCode(sessionToken());
+}
+
+bool WebServer::rotateSessionToken() {
+    std::string fresh = generateSessionToken();
+    if (fresh.empty()) return false;
+    std::lock_guard<std::mutex> lock(tokenMutex_);
+    sessionToken_ = std::move(fresh);
+    return true;
 }
 
 bool WebServer::isValidToken(std::string_view candidate) const {
-    if (sessionToken_.empty()) return false;
+    const std::string tok = sessionToken();
+    if (tok.empty()) return false;
     const std::string norm = normalizeToken(candidate);
-    if (norm.size() != sessionToken_.size()) return false;
+    if (norm.size() != tok.size()) return false;
     unsigned char diff = 0;
-    for (size_t i = 0; i < sessionToken_.size(); ++i) {
-        diff |= static_cast<unsigned char>(norm[i] ^ sessionToken_[i]);
+    for (size_t i = 0; i < tok.size(); ++i) {
+        diff |= static_cast<unsigned char>(norm[i] ^ tok[i]);
     }
     return diff == 0;
 }
@@ -629,6 +809,10 @@ bool WebServer::start(uint16_t port) {
     ::signal(SIGPIPE, SIG_IGN);
 #endif
     if (running_.load()) return true;
+    if (sessionToken().empty() && !rotateSessionToken()) {
+        XC_LOGE("web server: refusing to start without cryptographically random session token");
+        return false;
+    }
     port_ = port;
 
     listenFd_ = net::socketCreate(AF_INET, SOCK_STREAM, 0);
@@ -733,27 +917,57 @@ void WebServer::threadLoop() {
             net::closeSocket(clientFd);
             continue;
         }
+        const bool trackPerIp = (remoteIp != "127.0.0.1") || enforcePerIpOnLoopback_;
+        bool ipLimitHit = false;
         {
             std::lock_guard<std::mutex> lock(track->httpClientsMutex);
-            track->httpClients.push_back(clientFd);
+            if (trackPerIp) {
+                int& ipCount = track->activeByIp[remoteIp];
+                if (ipCount >= kMaxHttpClientsPerIp) {
+                    ipLimitHit = true;
+                } else {
+                    ++ipCount;
+                    track->httpClients.push_back(clientFd);
+                }
+            } else {
+                track->httpClients.push_back(clientFd);
+            }
+        }
+        if (ipLimitHit) {
+            track->activeHttpClients.fetch_sub(1);
+            net::setSendTimeout(clientFd, 500);
+            net::setNoSigpipe(clientFd);
+            sendHttpResponseWire(clientFd, "GET", {429, "application/json", "Retry-After: 2\r\n", "{\"ok\":false,\"error\":\"too_many_connections\"}"});
+            net::closeSocket(clientFd);
+            continue;
         }
         track->activeClientThreads.fetch_add(1);
         try {
-            std::thread([this, track, clientFd, remoteIp]() mutable {
+            std::thread([this, track, clientFd, remoteIp, trackPerIp]() mutable {
                 struct ThreadExitGuard {
                     std::shared_ptr<ClientTrackState> state;
                     net::Socket fd;
+                    std::string ip;
+                    bool trackedPerIp;
                     ~ThreadExitGuard() {
                         {
                             std::lock_guard<std::mutex> lock(state->httpClientsMutex);
                             auto it = std::find(state->httpClients.begin(), state->httpClients.end(), fd);
-                            if (it != state->httpClients.end()) state->httpClients.erase(it);
+                            if (it != state->httpClients.end()) {
+                                state->httpClients.erase(it);
+                                if (trackedPerIp) {
+                                    auto ipIt = state->activeByIp.find(ip);
+                                    if (ipIt != state->activeByIp.end()) {
+                                        if (--ipIt->second <= 0) state->activeByIp.erase(ipIt);
+                                    }
+                                }
+                            }
                         }
                         state->activeHttpClients.fetch_sub(1);
                         net::closeSocket(fd);
                         state->activeClientThreads.fetch_sub(1);
                     }
-                } exitGuard{track, clientFd};
+                } exitGuard{track, clientFd, remoteIp, trackPerIp};
                 if (!running_.load()) return;
                 handleClient(clientFd, std::move(remoteIp));
             }).detach();
@@ -762,6 +976,12 @@ void WebServer::threadLoop() {
                 std::lock_guard<std::mutex> lock(track->httpClientsMutex);
                 auto it = std::find(track->httpClients.begin(), track->httpClients.end(), clientFd);
                 if (it != track->httpClients.end()) track->httpClients.erase(it);
+                if (trackPerIp) {
+                    auto ipIt = track->activeByIp.find(remoteIp);
+                    if (ipIt != track->activeByIp.end()) {
+                        if (--ipIt->second <= 0) track->activeByIp.erase(ipIt);
+                    }
+                }
             }
             track->activeClientThreads.fetch_sub(1);
             track->activeHttpClients.fetch_sub(1);
@@ -773,20 +993,31 @@ void WebServer::threadLoop() {
 
 void WebServer::handleClient(net::Socket clientFd, std::string remoteIp) {
     auto track = clientTrack_;
+    const bool trackedPerIp = (remoteIp != "127.0.0.1") || enforcePerIpOnLoopback_;
     struct ClientSlotGuard {
         std::shared_ptr<ClientTrackState> state;
         net::Socket fd;
+        std::string ip;
+        bool trackedPerIp;
         bool active = true;
         void release() {
             if (active) {
                 active = false;
                 std::lock_guard<std::mutex> lock(state->httpClientsMutex);
                 auto it = std::find(state->httpClients.begin(), state->httpClients.end(), fd);
-                if (it != state->httpClients.end()) state->httpClients.erase(it);
+                if (it != state->httpClients.end()) {
+                    state->httpClients.erase(it);
+                    if (trackedPerIp) {
+                        auto ipIt = state->activeByIp.find(ip);
+                        if (ipIt != state->activeByIp.end()) {
+                            if (--ipIt->second <= 0) state->activeByIp.erase(ipIt);
+                        }
+                    }
+                }
             }
         }
         ~ClientSlotGuard() { release(); }
-    } slotGuard{track, clientFd};
+    } slotGuard{track, clientFd, remoteIp, trackedPerIp};
 
     net::setRecvTimeout(clientFd, 2000);
     net::setSendTimeout(clientFd, 2000);
@@ -1033,6 +1264,7 @@ void WebServer::handleWebSocket(net::Socket wsFd) {
     net::setTcpNoDelay(wsFd, true);
 
     std::vector<uint8_t> inBuf;
+    ws::FrameAssembler assembler;
     uint8_t recvBuf[4096];
     uint64_t lastTelMs = 0;
     uint64_t lastActivityMs = platform::nowMs();
@@ -1052,13 +1284,29 @@ void WebServer::handleWebSocket(net::Socket wsFd) {
             ssize_t n = net::recvSocket(wsFd, recvBuf, sizeof(recvBuf), 0);
             if (n <= 0) break;
             lastActivityMs = platform::nowMs();
-            if (inBuf.size() + n > 65536) inBuf.clear();
+            if (inBuf.size() + static_cast<size_t>(n) > 65536) {
+                auto closeResp = ws::makeCloseFrame(1009);
+                net::sendNoSignal(wsFd, closeResp.data(), closeResp.size());
+                goto done;
+            }
             inBuf.insert(inBuf.end(), recvBuf, recvBuf + n);
 
-            ws::Frame frame;
+            ws::Frame rawFrame;
             size_t consumed = 0;
-            while (ws::parseFrame(inBuf.data(), inBuf.size(), frame, consumed)) {
-                inBuf.erase(inBuf.begin(), inBuf.begin() + consumed);
+            while (ws::parseFrame(inBuf.data(), inBuf.size(), rawFrame, consumed)) {
+                inBuf.erase(inBuf.begin(), inBuf.begin() + static_cast<std::ptrdiff_t>(consumed));
+                ws::Frame frame;
+                const auto res = assembler.push(std::move(rawFrame), frame);
+                if (res == ws::FrameAssembler::Result::ProtocolError ||
+                    res == ws::FrameAssembler::Result::MessageTooBig) {
+                    const uint16_t code = (res == ws::FrameAssembler::Result::MessageTooBig) ? 1009 : 1002;
+                    auto closeResp = ws::makeCloseFrame(code);
+                    net::sendNoSignal(wsFd, closeResp.data(), closeResp.size());
+                    goto done;
+                }
+                if (res == ws::FrameAssembler::Result::NeedMore) {
+                    continue;
+                }
                 if (frame.opcode == ws::Opcode::Close) {
                     auto closeResp = ws::makeCloseFrame();
                     net::sendNoSignal(wsFd, closeResp.data(), closeResp.size());
@@ -1212,23 +1460,45 @@ WebServer::HttpResponse WebServer::handleRequest(const HttpRequest& req) {
 
     // Public shell / pairing endpoints (contain no user data or secrets)
     if (method == "GET" || method == "HEAD") {
-        if (path == "/" || path == "/index.html" || path == "/boost" || path == "/boost/" || path == "/gamepad" || path == "/gamepad/") {
-            std::string extra;
-            std::string qTok = queryParam(rawPath, "token");
-            if (!qTok.empty() && isValidToken(qTok)) {
-                extra = "Set-Cookie: psbox_token=" + sessionToken_ + "; Path=/; SameSite=Strict; HttpOnly\r\n"
-                        "Cache-Control: no-store\r\n";
+        auto serveHtmlShell = [&](const CachedHtmlAsset& asset) -> HttpResponse {
+            if (!checkRateLimit(expensiveBuckets_, "html:" + req.remoteIp, 60, 10000)) {
+                return {429, "application/json", "Retry-After: 10\r\n", "{\"ok\":false,\"error\":\"rate_limited\"}"};
             }
-            return {200, "text/html; charset=utf-8", std::move(extra), webServerIndexHtml()};
+            std::string extra = kHtmlCspHeader;
+            std::string qTok = queryParam(rawPath, "token");
+            const bool hasTokenQuery = !qTok.empty();
+            if (hasTokenQuery) {
+                if (isAuthRateLimited(req.remoteIp)) {
+                    return {429, "application/json", "Retry-After: 10\r\n", "{\"ok\":false,\"error\":\"rate_limited\"}"};
+                }
+                if (isValidToken(qTok)) {
+                    extra += "Set-Cookie: psbox_token=" + sessionToken() + "; Path=/; SameSite=Strict; HttpOnly\r\n";
+                } else {
+                    recordAuthFailure(req.remoteIp);
+                }
+                extra += "Cache-Control: no-store\r\n";
+            }
+            extra += "Vary: Accept-Encoding\r\n";
+            if (!hasTokenQuery && !asset.etag.empty()) {
+                extra += "ETag: " + asset.etag + "\r\n"
+                         "Cache-Control: no-cache\r\n";
+                const std::string inm = headerValue(req.headers, "if-none-match");
+                if (ifNoneMatchMatches(inm, asset.etag)) {
+                    return {304, "text/html; charset=utf-8", std::move(extra), ""};
+                }
+            }
+            const std::string acceptEnc = headerValue(req.headers, "accept-encoding");
+            if (!asset.gzipBody.empty() && acceptsGzipEncoding(acceptEnc)) {
+                extra += "Content-Encoding: gzip\r\n";
+                return {200, "text/html; charset=utf-8", std::move(extra), asset.gzipBody};
+            }
+            return {200, "text/html; charset=utf-8", std::move(extra), std::string(asset.raw)};
+        };
+        if (path == "/" || path == "/index.html" || path == "/boost" || path == "/boost/" || path == "/gamepad" || path == "/gamepad/") {
+            return serveHtmlShell(cachedIndexHtml());
         }
         if (path == "/generative_ui" || path == "/generative_ui/" || path == "/generative_ui.html") {
-            std::string extra;
-            std::string qTok = queryParam(rawPath, "token");
-            if (!qTok.empty() && isValidToken(qTok)) {
-                extra = "Set-Cookie: psbox_token=" + sessionToken_ + "; Path=/; SameSite=Strict; HttpOnly\r\n"
-                        "Cache-Control: no-store\r\n";
-            }
-            return {200, "text/html; charset=utf-8", std::move(extra), webServerGenerativeUiHtml()};
+            return serveHtmlShell(cachedGenerativeUiHtml());
         }
         if (path == "/api/auth/status") {
             if (isAuthRateLimited(req.remoteIp)) {
@@ -1321,7 +1591,7 @@ WebServer::HttpResponse WebServer::handleRequest(const HttpRequest& req) {
                     "Set-Cookie: psbox_token=; Path=/; Max-Age=0; SameSite=Strict; HttpOnly\r\n",
                     "{\"ok\":false,\"error\":\"unauthorized\"}"};
         }
-        std::string extra = "Set-Cookie: psbox_token=" + sessionToken_ + "; Path=/; SameSite=Strict; HttpOnly\r\n"
+        std::string extra = "Set-Cookie: psbox_token=" + sessionToken() + "; Path=/; SameSite=Strict; HttpOnly\r\n"
                             "Cache-Control: no-store\r\n";
         return {200, "application/json", std::move(extra), "{\"ok\":true,\"authenticated\":true}"};
     }
@@ -1378,6 +1648,9 @@ WebServer::HttpResponse WebServer::handleRequest(const HttpRequest& req) {
             return {200, "application/json", "", root.dump()};
         }
         if (path == "/api/qr/gamepad.svg") {
+            if (!checkRateLimit(expensiveBuckets_, "qr:" + req.remoteIp, 20, 10000)) {
+                return {429, "application/json", "Retry-After: 10\r\n", "{\"ok\":false,\"error\":\"rate_limited\"}"};
+            }
             std::string target = qrUrl("/?tab=gamepad");
             uint8_t qr[qrcodegen_BUFFER_LEN_MAX], tmp[qrcodegen_BUFFER_LEN_MAX];
             if (!qrcodegen_encodeText(target.c_str(), tmp, qr, qrcodegen_Ecc_LOW,
@@ -1403,6 +1676,9 @@ WebServer::HttpResponse WebServer::handleRequest(const HttpRequest& req) {
             return {200, "image/svg+xml", "Cache-Control: no-store\r\n", std::move(svg)};
         }
         if (path.rfind("/api/tcg/card/", 0) == 0) {
+            if (!checkRateLimit(expensiveBuckets_, "tcg:" + req.remoteIp, 60, 10000)) {
+                return {429, "application/json", "Retry-After: 10\r\n", "{\"ok\":false,\"error\":\"rate_limited\"}"};
+            }
             if (!s_hooks.renderTcgCardPng) {
                 return {404, "text/plain", "", "Not available"};
             }
@@ -1451,6 +1727,9 @@ WebServer::HttpResponse WebServer::handleRequest(const HttpRequest& req) {
             return {200, "application/json", "", root.dump()};
         }
         if (path == "/api/log" || path == "/api/log/prev") {
+            if (!checkRateLimit(expensiveBuckets_, "log:" + req.remoteIp, 10, 10000)) {
+                return {429, "application/json", "Retry-After: 10\r\n", "{\"ok\":false,\"error\":\"rate_limited\"}"};
+            }
             bool prev = (path == "/api/log/prev");
             std::string filename = prev ? "xcloud.prev.log" : "xcloud.log";
             std::string rawLog;
@@ -1458,14 +1737,17 @@ WebServer::HttpResponse WebServer::handleRequest(const HttpRequest& req) {
             if (rawLog.empty() && prev) {
                 platform::readFile(platform::dataDir() + "/xcloud.log", rawLog);
             }
-            std::vector<std::string> privWords = collectLogPrivWords(sessionToken_);
+            std::vector<std::string> privWords = collectLogPrivWords(sessionToken());
             std::string clean = report::sanitize(rawLog, privWords);
             return {200, "text/plain; charset=utf-8", "Content-Disposition: attachment; filename=\"" + filename + "\"\r\n", clean};
         }
         if (path == "/api/report-issue" || path.rfind("/api/report-issue?", 0) == 0) {
+            if (!checkRateLimit(expensiveBuckets_, "report:" + req.remoteIp, 10, 10000)) {
+                return {429, "application/json", "Retry-After: 10\r\n", "{\"ok\":false,\"error\":\"rate_limited\"}"};
+            }
             std::string rawLog;
             platform::readFile(platform::dataDir() + "/xcloud.log", rawLog);
-            std::vector<std::string> privWords = collectLogPrivWords(sessionToken_);
+            std::vector<std::string> privWords = collectLogPrivWords(sessionToken());
 
             report::Info info;
             info.title = "Relatório via WebUI";
@@ -1495,6 +1777,9 @@ WebServer::HttpResponse WebServer::handleRequest(const HttpRequest& req) {
             return {200, "application/json", "", stats.dump()};
         }
         if (path == "/api/achievements") {
+            if (!checkRateLimit(expensiveBuckets_, "ach:" + req.remoteIp, 20, 10000)) {
+                return {429, "application/json", "Retry-After: 10\r\n", "{\"ok\":false,\"error\":\"rate_limited\"}"};
+            }
             bool forceRefresh = (queryParam(rawPath, "refresh") == "1" || queryParam(rawPath, "refresh") == "true");
             json::Value out = json::Value::object();
             out.set("ok", true);
@@ -1509,6 +1794,9 @@ WebServer::HttpResponse WebServer::handleRequest(const HttpRequest& req) {
             return {200, "application/json; charset=utf-8", "", out.dump()};
         }
         if (path == "/api/achievements/icon") {
+            if (!checkRateLimit(expensiveBuckets_, "achicon:" + req.remoteIp, 120, 10000)) {
+                return {429, "application/json", "Retry-After: 10\r\n", "{\"ok\":false,\"error\":\"rate_limited\"}"};
+            }
             const std::string titleId = queryParam(rawPath, "title");
             const std::string achId = queryParam(rawPath, "id");
             if (!xcloud::isSafeAchievementCacheToken(titleId) || !xcloud::isSafeAchievementCacheToken(achId)) {
@@ -1597,6 +1885,9 @@ WebServer::HttpResponse WebServer::handleRequest(const HttpRequest& req) {
 
     if (method == "POST") {
         if (path == "/api/report-issue") {
+            if (!checkRateLimit(expensiveBuckets_, "report:" + req.remoteIp, 10, 10000)) {
+                return {429, "application/json", "Retry-After: 10\r\n", "{\"ok\":false,\"error\":\"rate_limited\"}"};
+            }
             std::string title = "Relatório via WebUI";
             std::string what = "Enviado através do painel WebUI do PSBox";
             auto j = json::parse(body);
@@ -1611,10 +1902,10 @@ WebServer::HttpResponse WebServer::handleRequest(const HttpRequest& req) {
             std::string rawLog;
             platform::readFile(platform::dataDir() + "/xcloud.log", rawLog);
 
-            std::vector<std::string> privWords = collectLogPrivWords(sessionToken_);
+            std::vector<std::string> privWords = collectLogPrivWords(sessionToken());
 
             report::Info info;
-            info.title = report::shorten(title, 70);
+            info.title = report::shorten(report::sanitize(title, privWords), 70);
             info.what = report::sanitize(what, privWords);
             info.release = XC_APP_VERSION;
             info.firmware = platform::firmwareVersion();
@@ -1863,12 +2154,15 @@ std::string WebServer::gogOAuthRedirectUri() const {
     return "http://" + host + ":" + std::to_string(port_) + "/api/gog/callback";
 }
 
-void startWebServer(uint16_t port) {
+bool startWebServer(uint16_t port) {
     std::lock_guard<std::mutex> lock(g_webServerMutex);
     if (!g_webServer) {
         g_webServer = std::make_unique<WebServer>();
+    } else if (!g_webServer->isRunning()) {
+        // Off -> On rotates the per-session pairing token so prior tokens are invalidated.
+        if (!g_webServer->rotateSessionToken()) return false;
     }
-    g_webServer->start(port);
+    return g_webServer->start(port);
 }
 
 void stopWebServer() {
@@ -1878,20 +2172,19 @@ void stopWebServer() {
     }
 }
 
+bool isWebServerRunning() {
+    std::lock_guard<std::mutex> lock(g_webServerMutex);
+    return g_webServer && g_webServer->isRunning();
+}
+
 std::string webServerUrl() {
     std::lock_guard<std::mutex> lock(g_webServerMutex);
-    return g_webServer ? g_webServer->url() : "http://" + platform::localIPv4() + ":8080";
+    return (g_webServer && g_webServer->isRunning()) ? g_webServer->url() : std::string();
 }
 
 std::string webServerQrUrl(const std::string& path) {
     std::lock_guard<std::mutex> lock(g_webServerMutex);
-    if (g_webServer) return g_webServer->qrUrl(path);
-    std::string base = "http://" + platform::localIPv4() + ":8080";
-    if (!path.empty()) {
-        if (path.front() != '/') base += "/";
-        base += path;
-    }
-    return base;
+    return (g_webServer && g_webServer->isRunning()) ? g_webServer->qrUrl(path) : std::string();
 }
 
 std::string webServerToken() {

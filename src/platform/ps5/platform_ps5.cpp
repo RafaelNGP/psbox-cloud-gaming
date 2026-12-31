@@ -102,13 +102,12 @@ bool writable(const std::string& dir, int& errOut) {
     errOut = 0;
     struct stat st{};
     if (::stat(dir.c_str(), &st) != 0) {
-        if (::mkdir(dir.c_str(), 0777) != 0) {
+        if (::mkdir(dir.c_str(), 0700) != 0) {
             errOut = errno;
             return false;
         }
-    } else {
-        // Folder exists: ensure permissions allow writing by uid 1
-        ::chmod(dir.c_str(), 0777);
+    } else if (st.st_uid == ::geteuid()) {
+        ::chmod(dir.c_str(), 0700);
     }
     std::string probe = dir + "/.write-test";
     if (!writeFileAtomic(probe, "ok")) {
@@ -125,16 +124,36 @@ bool writable(const std::string& dir, int& errOut) {
 void migrateLegacy() {
     const std::string data = kDataDir, legacy = kLegacyDir, done = data + "/.migrated";
     std::string text;
-    if (readFile(done, text)) return;
+    const bool v1Done = readFile(done, text);
+    if (v1Done && text.find('2') != std::string::npos) return;
     int moved = 0;
-    for (const char* name : {"account.json", "settings.json", "library.json", "library_cache.json", "prices.json"}) {
+    static constexpr const char* kV2Secrets[] = {
+        ".device_key", "gfn_account.json", "gfn_account.json.device",
+        "epic_sync.json", "gog_sync.json"
+    };
+    if (!v1Done) {
+        std::string mine;
+        if (readFile(legacy + "/account.json", text) && !readFile(data + "/account.json", mine) &&
+            writeFileAtomicPrivate(data + "/account.json", text))
+            ++moved;
+        if (readFile(data + "/account.json", text)) ::unlink((legacy + "/account.json").c_str());
+    }
+    for (const char* name : kV2Secrets) {
         std::string mine;
         if (readFile(legacy + "/" + name, text) && !readFile(data + "/" + name, mine) &&
-            writeFileAtomic(data + "/" + name, text))
+            writeFileAtomicPrivate(data + "/" + name, text))
             ++moved;
+        if (readFile(data + "/" + name, text)) ::unlink((legacy + "/" + name).c_str());
     }
-    if (readFile(data + "/account.json", text)) ::unlink((legacy + "/account.json").c_str());
-    writeFileAtomic(done, "1\n");
+    if (!v1Done) {
+        for (const char* name : {"settings.json", "library.json", "library_cache.json", "prices.json"}) {
+            std::string mine;
+            if (readFile(legacy + "/" + name, text) && !readFile(data + "/" + name, mine) &&
+                writeFileAtomic(data + "/" + name, text))
+                ++moved;
+        }
+    }
+    writeFileAtomic(done, "2\n");
     if (moved) g_dataNote = "moved " + std::to_string(moved) + " file(s) from " + legacy + " to " + data;
 }
 
@@ -511,8 +530,7 @@ size_t imageCacheBudget() {
     return 160u << 20;
 }
 
-// One user per app sandbox: nothing to hide the sign-in from.
-void makePrivate(const std::string&) {}
+void makePrivate(const std::string& path) { ::chmod(path.c_str(), 0600); }
 
 void notify(const std::string& text) { notify(text, text); }
 

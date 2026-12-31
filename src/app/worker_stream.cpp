@@ -183,7 +183,9 @@ std::string playStreamCore(stream::IStreamSignaling& signaling, xcloud::GssvClie
         player.setPreferHwDecode(preferHw);
         XC_LOGI("stream: video decoder %s", preferHw ? "hardware preferred" : "software (CPU)");
         player.setMicGain(g_settings.micGainFactor());
-        player.setMicEnabled(g_settings.micEnabled);
+        // GFN serverOfferMode has no outbound Opus RTP packetizer; keep mic off so
+        // the device is never opened/encoded without sending voice upstream.
+        player.setMicEnabled(!isGfn && g_settings.micEnabled);
         int fpsLim = hasCustom ? prof.fpsLimit : g_settings.fpsLimit;
         player.setFpsLimit(fpsLim);
         if (fpsLim > 0) XC_LOGI("stream: FPS limit %d FPS", fpsLim);
@@ -205,6 +207,9 @@ std::string playStreamCore(stream::IStreamSignaling& signaling, xcloud::GssvClie
         int hapticLvl = hasCustom ? prof.audioHaptics : g_settings.audioHaptics;
         media::setAudioHapticsLevel(hapticLvl);
     }
+    struct StreamVolumeGuard {
+        ~StreamVolumeGuard() { media::audioSetVolume(1.0f); }
+    } streamVolumeGuard;
     // Hold video, audio and microphone output until showStreaming() takes over the
     // display so the Launching screen never alternates with early video frames (flicker).
     const bool queuedLoft = g_ui->isWaitingInLoft();
@@ -1062,10 +1067,7 @@ static std::string playOnce(auth::AuthManager& am, xcloud::GssvClient& gssv, con
         if (!g_autoplay.resolution.empty()) {
             res = g_autoplay.resolution;
         } else if (hasCustom) {
-            res = prof.resolution == 1 ? "720p"
-                : prof.resolution == 4 ? "1080p-hq"
-                : prof.resolution == 2 ? "best"
-                                       : "1080p";
+            res = resolutionIntToString(prof.resolution);
         } else {
             res = g_settings.resolution;
         }
@@ -1342,39 +1344,33 @@ std::string playGfn(auth::GfnAuthManager& gfnAm, const ui::GameTile& game, bool&
         return "ERROR: " + ui::trf(ui::Str::StreamFailed, err);
     }
 
-    std::string res = "1080p", gfnRegion;
+    std::string res = "1080p", gfnRegion, uiLang;
     int fpsLim = 60, bitrateMbps = 0;
     bool alertOn = false;
     {
         std::lock_guard<std::mutex> lock(g_settingsMutex);
         bool hasCustom = false;
         GameProfile prof = g_settings.profileForGame(game.productId, game.titleId, &hasCustom);
-        res = hasCustom ? (prof.resolution == 1 ? "720p" : prof.resolution == 2 ? "1440p" : "1080p")
-                        : g_settings.resolution;
+        res = hasCustom ? resolutionIntToString(prof.resolution) : g_settings.resolution;
         if (!g_autoplay.resolution.empty()) res = g_autoplay.resolution;
         fpsLim = hasCustom ? prof.fpsLimit : g_settings.fpsLimit;
         bitrateMbps = g_autoplay.bitrateMbps > 0 ? g_autoplay.bitrateMbps : g_settings.maxBitrateMbps;
         gfnRegion = g_settings.gfnRegion;
+        uiLang = g_settings.language;
         alertOn = g_settings.queueReadyAlert;
     }
 
-    const auto policy = provider::policyForTier(gfnAm.profile().tier);
-    int w = 1920, h = 1080;
-    if (res == "720p") {
-        w = 1280;
-        h = 720;
-    } else if (res == "1440p" && policy.maxWidth >= 2560) {
-        w = 2560;
-        h = 1440;
-    }
-    w = std::min(w, policy.maxWidth);
-    h = std::min(h, policy.maxHeight);
-    int fps = (fpsLim > 0) ? std::clamp(fpsLim, 30, policy.maxFps) : std::min(60, policy.maxFps);
+    int physW = 0, physH = 0;
+    display::physicalSize(physW, physH);
+    const auto target = resolveGfnStreamTarget(
+        res, fpsLim, bitrateMbps, gfnAm.profile().tier,
+        display::caps().defaultMaxBitrate, media::HwDecoder::supportsQhd(), physH);
 
     gfn::GfnSessionClient gfnSession(gfnAm.profile(), gfnAm.endpoints(), gfnRegion);
-    gfnSession.setResolution(w, h, fps);
-    gfnSession.setMaxBitrate(gfnMaxBitrateBps(bitrateMbps, display::caps().defaultMaxBitrate));
+    gfnSession.setResolution(target.width, target.height, target.fps);
+    gfnSession.setMaxBitrate(target.maxBitrateBps);
     gfnSession.setAccountLinked(gfnAccountLinked(game));
+    gfnSession.setLanguage(uiLang);
 
     if (g_cancel || g_quit) return "cancelled";
 

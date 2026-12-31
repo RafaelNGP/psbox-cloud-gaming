@@ -16,11 +16,17 @@ AudioIn::~AudioIn() {
 }
 
 bool AudioIn::open(AudioCallback cb) {
+#if defined(__SWITCH__) || defined(XC_TARGET_WEBOS)
+    (void)cb;
+    XC_LOGI("audio in: microphone capture unavailable on this platform");
+    return false;
+#else
     if (running_) return true;
     callback_ = std::move(cb);
     running_ = true;
     XC_LOGI("audio in: host audio input stub started");
     return true;
+#endif
 }
 
 void AudioIn::close() {

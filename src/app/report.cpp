@@ -68,6 +68,7 @@ std::string sanitize(const std::string& text, const std::vector<std::string>& pr
         "authorization", "access_token", "refresh_token", "id_token",
         "accesstoken", "refreshtoken", "idtoken", "clienttoken", "client_token",
         "sessiontoken", "session_token", "xblauthorization", "psbox_token",
+        "x-psbox-token", "x-auth-token", "token",
         "device_key", "code_verifier", "gfnjwt",
         "device_code", "user_code", "password", "secret", "set-cookie",
         "cookie", "xuid", "gamertag", "a=ice-pwd", "a=ice-ufrag",

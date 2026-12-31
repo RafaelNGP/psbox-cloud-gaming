@@ -14,6 +14,7 @@
 #include "app/update_check.h"
 #include "app/updater.h"
 #include "app/web_server.h"
+#include "app/worker_internal.h"
 #include "auth/account_seal.h"
 #include "auth/auth_manager.h"
 #include "auth/msa.h"
@@ -43,6 +44,7 @@
 #include "net/websocket.h"
 #include "platform/handheld.h"
 #include "platform/platform.h"
+#include "util/poll_policy.h"
 #include "platform/toasts.h"
 #include "stream/gfn_input.h"
 #include "stream/h264_receiver.h"
@@ -2732,6 +2734,51 @@ static void testServerOfferWebRtcAndIStreamSignaling() {
         for (auto& ch : channels) ch->resetCallbacks();
     }
 
+    // 3b. Live GFN media watchdog: 15 silent ticks with 0 RTP ends stream cleanly without Xbox reconnect
+    {
+        std::shared_ptr<rtc::PeerConnection> serverPc;
+        std::shared_ptr<rtc::DataChannel> serverDc;
+        std::shared_ptr<std::atomic<bool>> serverDcOpen;
+        std::string offer;
+        std::vector<xcloud::IceCandidate> cands;
+        makeServerOfferPeer(serverPc, serverDc, serverDcOpen, offer, cands, {});
+        std::vector<std::shared_ptr<rtc::DataChannel>> channels;
+        std::mutex chMtx;
+        serverPc->onDataChannel([&](std::shared_ptr<rtc::DataChannel> ch) {
+            {
+                std::lock_guard<std::mutex> lock(chMtx);
+                channels.push_back(ch);
+            }
+            if (ch->label() == "input_channel_v1") {
+                auto handshake = [weak = std::weak_ptr<rtc::DataChannel>(ch)] {
+                    const uint8_t version[] = {0x0e, 2, 3, 0};
+                    if (auto c = weak.lock()) c->send(reinterpret_cast<const rtc::byte*>(version), sizeof version);
+                };
+                ch->onOpen(handshake);
+                if (ch->isOpen()) handshake();
+            }
+        });
+        MockGfnLoopbackSignaling sig(serverPc, offer, cands);
+        sig.openInputLocally = true;
+        app::StreamPlayer player(sig);
+        std::string err;
+        CHECK(player.start(err));
+        CHECK(player.running());
+        for (int i = 0; i < 14; ++i) {
+            player.tick();
+            CHECK(player.running());
+            CHECK(!player.isReconnecting());
+        }
+        player.tick();  // 15th silent tick (0 packets, 0 audio): watchdog trips
+        CHECK(!player.running());
+        CHECK(!player.isReconnecting());
+        CHECK(player.endCause() == SessionEndCause::ConnectionLost);
+        player.stop();
+        serverPc->resetCallbacks();
+        serverPc->close();
+        for (auto& ch : channels) ch->resetCallbacks();
+    }
+
     // 4. Gate 2: server-offer multi-channel arrival + concurrent input/detach safety
     {
         rtc::Configuration cfg;
@@ -4789,6 +4836,311 @@ static void testGfnAnswerSdpPatchAndNvstV3Rumble() {
     }
 }
 
+static void testLote1NetworkGfnAndWatchdog() {
+    // 1. HTTP retry safety: never retry after streaming started or on TLS cert refusal
+    {
+        CHECK(net::isRetryableGetFailure("GET", 0, "TLS read: connection reset", false));
+        CHECK(net::isRetryableGetFailure("", 0, "connect failed", false));
+        CHECK(!net::isRetryableGetFailure("GET", 0, "TLS read: connection reset", true));
+        CHECK(!net::isRetryableGetFailure("GET", 0, "download cut short", true));
+        CHECK(!net::isRetryableGetFailure("GET", 0, "download stopped", false));
+        CHECK(!net::isRetryableGetFailure("GET", 0,
+            "TLS handshake with example.com: certificate refused (cert expired; console date 2026-12-30)", false));
+        CHECK(!net::isRetryableGetFailure("GET", 0, "cannot load private service CA", false));
+        CHECK(!net::isRetryableGetFailure("GET", 0, "bad URL: foo", false));
+        CHECK(!net::isRetryableGetFailure("GET", 0, "only https is supported", false));
+        CHECK(!net::isRetryableGetFailure("GET", 0, "TLS not initialised", false));
+        CHECK(!net::isRetryableGetFailure("POST", 0, "connect failed", false));
+        CHECK(!net::isRetryableGetFailure("GET", 200, "", false));
+        CHECK(!net::isRetryableGetFailure("GET", 429, "", false));
+
+        CHECK(net::parseRetryAfterSeconds("") == 0);
+        CHECK(net::parseRetryAfterSeconds("0") == 0);
+        CHECK(net::parseRetryAfterSeconds(" 17 ") == 17);
+        CHECK(net::parseRetryAfterSeconds("abc") == 0);
+        CHECK(net::parseRetryAfterSeconds("Wed, 21 Oct 2026 07:28:00 GMT") == 0);
+        CHECK(net::parseRetryAfterSeconds("9999999") == 86400);
+
+        CHECK(net::connectionIdleTimeoutMs("psboxcloudgaming.duckdns.org") == 75000ULL);
+        CHECK(net::connectionIdleTimeoutMs("login.live.com") == 15000ULL);
+        net::registerPacedNasHost("custom-nas.local");
+        CHECK(net::connectionIdleTimeoutMs("custom-nas.local") == 75000ULL);
+        CHECK(net::HostPacer::paced("custom-nas.local"));
+        net::registerPacedNasHost("");
+    }
+
+    // 2. NAS HostPacer + Retry-After + jitter + adaptive room poll + Kart P2P deadline
+    {
+        CHECK(net::HostPacer::paced("psboxcloudgaming.duckdns.org"));
+        CHECK(net::HostPacer::paced("PSBOXCLOUDGAMING.DUCKDNS.ORG"));
+        net::HostPacer p;
+        CHECK(p.reserve("psboxcloudgaming.duckdns.org", 1000) == 0);
+        CHECK(p.reserve("PSBOXCLOUDGAMING.DUCKDNS.ORG", 1000) == 200);
+        p.throttled("PSBOXCLOUDGAMING.DUCKDNS.ORG", 12, 2000);
+        CHECK(p.reserve("psboxcloudgaming.duckdns.org", 2000) == 12000);
+
+        CHECK(util::applyJitterMs(0, 150) == 0);
+        CHECK(util::applyJitterMs(1000, 0) == 850);
+        CHECK(util::applyJitterMs(1000, 150) == 1000);
+        CHECK(util::applyJitterMs(1000, 300) == 1150);
+        CHECK(util::applyJitterMs(50, 0) == 100);  // floor 100 ms
+        CHECK(util::applyJitterSec(10.0f, 0) > 8.4f && util::applyJitterSec(10.0f, 0) < 8.6f);
+        CHECK(util::applyJitterSec(10.0f, 300) > 11.4f && util::applyJitterSec(10.0f, 300) < 11.6f);
+
+        CHECK(util::errorBackoffMs(1, 2000, 60000, 500, 0) == 2000);
+        CHECK(util::errorBackoffMs(2, 2000, 60000, 500, 0) == 4000);
+        CHECK(util::errorBackoffMs(3, 2000, 60000, 500, 0) == 8000);
+        CHECK(util::errorBackoffMs(6, 2000, 60000, 500, 0) == 60000);
+        CHECK(util::errorBackoffMs(1, 2000, 60000, 429, 0) == 5000);
+        CHECK(util::errorBackoffMs(1, 2000, 60000, 429, 45) == 45000);
+        CHECK(util::errorBackoffMs(1, 2000, 60000, 429, 999) == 120000);
+
+        CHECK(util::roomPollBaseMs(9, 9, false, 0) == 5000);
+        CHECK(util::roomPollBaseMs(1, 9, false, 12) == 1000);
+        CHECK(util::roomPollBaseMs(0, 9, true, 12) == 1000);
+        CHECK(util::roomPollBaseMs(0, 9, false, 0) == 1000);
+        CHECK(util::roomPollBaseMs(0, 9, false, 3) == 3000);
+        CHECK(util::roomPollBaseMs(0, 9, false, 6) == 5000);
+        CHECK(util::roomPollBaseMs(0, 9, false, 9) == 12000);
+
+        CHECK(!util::kartP2pSignalExpired(1000, 20999));
+        CHECK(util::kartP2pSignalExpired(1000, 21000));
+        CHECK(util::kartP2pSignalIntervalMs(0) == 750);
+        CHECK(util::kartP2pSignalIntervalMs(4) == 1500);
+        CHECK(util::kartP2pSignalIntervalMs(8) == 3000);
+    }
+
+    // 3. Canonical resolution helpers, per-game 1080p-hq clamp fix, and GFN Best/4K/120/Auto bitrate
+    {
+        CHECK(app::normalizeResolutionInt(0) == 0);
+        CHECK(app::normalizeResolutionInt(1) == 1);
+        CHECK(app::normalizeResolutionInt(2) == 2);
+        CHECK(app::normalizeResolutionInt(3) == 0);
+        CHECK(app::normalizeResolutionInt(4) == 4);
+        CHECK(app::normalizeResolutionInt(99) == 0);
+        CHECK(app::resolutionStringToInt("720p") == 1);
+        CHECK(app::resolutionStringToInt("1080p") == 0);
+        CHECK(app::resolutionStringToInt("1080p-hq") == 4);
+        CHECK(app::resolutionStringToInt("best") == 2);
+        CHECK(app::resolutionStringToInt("1440p") == 2);
+        CHECK(std::string(app::resolutionIntToString(4)) == "1080p-hq");
+        CHECK(std::string(app::resolutionIntToGfnLabel(4)) == "1080p HQ");
+        CHECK(std::string(app::resolutionIntToGfnLabel(2)) == "Best");
+
+        // SettingsManager::updateGameProfileFromJson must accept resolution=4 (1080p-hq) without clamping to 2
+        {
+            app::Settings prev = app::SettingsManager::instance().get();
+            std::string prevPath = app::SettingsManager::instance().path();
+            app::Settings base;
+            app::SettingsManager::instance().adoptUser("/tmp/psbox_test_lote1_prof.json", base);
+            auto patchInt = json::parse(R"({"resolution":4})");
+            CHECK(patchInt && app::SettingsManager::instance().updateGameProfileFromJson("gfn:1001", *patchInt));
+            CHECK(app::SettingsManager::instance().get().perGame.at("gfn:1001").resolution == 4);
+            auto patchStr = json::parse(R"({"resolution":"1080p-hq"})");
+            CHECK(patchStr && app::SettingsManager::instance().updateGameProfileFromJson("gfn:1002", *patchStr));
+            CHECK(app::SettingsManager::instance().get().perGame.at("gfn:1002").resolution == 4);
+            app::SettingsManager::instance().adoptUser(prevPath, prev);
+            std::remove("/tmp/psbox_test_lote1_prof.json");
+
+            // Settings::load per-game resolution normalizes both string and legacy/invalid int values
+            const std::string cfgPath = "/tmp/psbox_test_lote1_load.json";
+            fs::writeFile(cfgPath, R"({"resolution":"best","perGame":{"g1":{"resolution":"1080p-hq"},"g2":{"resolution":3},"g3":{"resolution":99}}})");
+            app::Settings loaded;
+            CHECK(loaded.load(cfgPath));
+            CHECK(loaded.perGame.at("g1").resolution == 4);
+            CHECK(loaded.perGame.at("g2").resolution == 0);
+            CHECK(loaded.perGame.at("g3").resolution == 0);
+            std::remove(cfgPath.c_str());
+        }
+
+        // GFN Ultimate + Best + Unlimited FPS + Auto bitrate -> 4K @ 120 FPS, 75 Mbps
+        {
+            const auto t = app::resolveGfnStreamTarget("best", 0, 0, provider::GfnTier::Ultimate);
+            CHECK(t.width == 3840 && t.height == 2160 && t.fps == 120 && t.maxBitrateBps == 75000000u);
+        }
+        // GFN Ultimate + Best + 60 FPS + Auto bitrate -> 4K @ 60 FPS, 60 Mbps
+        {
+            const auto t = app::resolveGfnStreamTarget("best", 60, 0, provider::GfnTier::Ultimate);
+            CHECK(t.width == 3840 && t.height == 2160 && t.fps == 60 && t.maxBitrateBps == 60000000u);
+        }
+        // GFN Priority + Best + Unlimited FPS + Auto bitrate -> 1440p @ 60 FPS, 45 Mbps
+        {
+            const auto t = app::resolveGfnStreamTarget("best", 0, 0, provider::GfnTier::Priority);
+            CHECK(t.width == 2560 && t.height == 1440 && t.fps == 60 && t.maxBitrateBps == 45000000u);
+        }
+        // GFN Free + Best + Unlimited FPS -> 1080p @ 60 FPS, 40 Mbps
+        {
+            const auto t = app::resolveGfnStreamTarget("best", 0, 0, provider::GfnTier::Free);
+            CHECK(t.width == 1920 && t.height == 1080 && t.fps == 60 && t.maxBitrateBps == 40000000u);
+        }
+        // GFN Ultimate + 1080p-hq + 60 FPS + Auto -> 1080p @ 60 FPS, 45 Mbps
+        {
+            const auto t = app::resolveGfnStreamTarget("1080p-hq", 60, 0, provider::GfnTier::Ultimate);
+            CHECK(t.width == 1920 && t.height == 1080 && t.fps == 60 && t.maxBitrateBps == 45000000u);
+        }
+        // GFN PS4 cap (!supportsHighRes, deviceCapBps=13M) + Best -> 1080p, 13 Mbps
+        {
+            const auto t = app::resolveGfnStreamTarget("best", 0, 0, provider::GfnTier::Ultimate, 13000000u, false, 1080);
+            CHECK(t.width == 1920 && t.height == 1080 && t.maxBitrateBps == 13000000u);
+        }
+        // GFN small screen (physH=480) + Best -> 720p, 15 Mbps
+        {
+            const auto t = app::resolveGfnStreamTarget("best", 0, 0, provider::GfnTier::Ultimate, 0, true, 480);
+            CHECK(t.width == 1280 && t.height == 720 && t.maxBitrateBps == 15000000u);
+        }
+        // GFN manual bitrate & unlimited (-1)
+        {
+            const auto t = app::resolveGfnStreamTarget("1440p", 0, 35, provider::GfnTier::Ultimate);
+            CHECK(t.width == 2560 && t.height == 1440 && t.fps == 120 && t.maxBitrateBps == 35000000u);
+            const auto u = app::resolveGfnStreamTarget("1080p", 60, -1, provider::GfnTier::Free);
+            CHECK(u.maxBitrateBps == 75000000u);
+        }
+    }
+
+    // 4a. GFN media watchdog state machine
+    {
+        using Act = app::StreamPlayer::MediaWatchdogAction;
+        // Xbox (supportsReconnect=true): unchanged thresholds
+        CHECK(app::StreamPlayer::evaluateMediaWatchdog(true, false, 100, 2) == Act::None);
+        CHECK(app::StreamPlayer::evaluateMediaWatchdog(true, false, 100, 3) == Act::Reconnect);
+        CHECK(app::StreamPlayer::evaluateMediaWatchdog(true, true, 100, 14) == Act::None);
+        CHECK(app::StreamPlayer::evaluateMediaWatchdog(true, true, 100, 15) == Act::Reconnect);
+        // GFN (supportsReconnect=false): requests keyframes at 2/4/6/8s then ends stream at 10s (or 20s with audio)
+        CHECK(app::StreamPlayer::evaluateMediaWatchdog(false, false, 100, 1) == Act::None);
+        CHECK(app::StreamPlayer::evaluateMediaWatchdog(false, false, 100, 2) == Act::RequestKeyframe);
+        CHECK(app::StreamPlayer::evaluateMediaWatchdog(false, false, 100, 3) == Act::None);
+        CHECK(app::StreamPlayer::evaluateMediaWatchdog(false, false, 100, 4) == Act::RequestKeyframe);
+        CHECK(app::StreamPlayer::evaluateMediaWatchdog(false, false, 100, 9) == Act::None);
+        CHECK(app::StreamPlayer::evaluateMediaWatchdog(false, false, 100, 10) == Act::EndStream);
+        CHECK(app::StreamPlayer::evaluateMediaWatchdog(false, true, 100, 19) == Act::None);
+        CHECK(app::StreamPlayer::evaluateMediaWatchdog(false, true, 100, 20) == Act::EndStream);
+        // GFN startup with 0 packets: grace period 15s (audio dead) / 25s (audio alive),
+        // sending proactive keyframe requests starting at 4s to rescue stalled startups.
+        CHECK(app::StreamPlayer::evaluateMediaWatchdog(false, false, 0, 1) == Act::None);
+        CHECK(app::StreamPlayer::evaluateMediaWatchdog(false, false, 0, 2) == Act::None);
+        CHECK(app::StreamPlayer::evaluateMediaWatchdog(false, false, 0, 4) == Act::RequestKeyframe);
+        CHECK(app::StreamPlayer::evaluateMediaWatchdog(false, false, 0, 13) == Act::None);
+        CHECK(app::StreamPlayer::evaluateMediaWatchdog(false, false, 0, 14) == Act::RequestKeyframe);
+        CHECK(app::StreamPlayer::evaluateMediaWatchdog(false, false, 0, 15) == Act::EndStream);
+        CHECK(app::StreamPlayer::evaluateMediaWatchdog(false, true, 0, 23) == Act::None);
+        CHECK(app::StreamPlayer::evaluateMediaWatchdog(false, true, 0, 24) == Act::RequestKeyframe);
+        CHECK(app::StreamPlayer::evaluateMediaWatchdog(false, true, 0, 25) == Act::EndStream);
+    }
+
+    // 4b. H264Receiver periodic timer (onTimer) re-NACKs, expires holes, and sends PLI without new RTP packets
+    {
+        stream::VideoReceiveStats stats;
+        int kfCallbacks = 0;
+        stream::H264Receiver rx([&] { ++kfCallbacks; }, stats, 90);
+        auto makeRtp = [](uint16_t seq, uint32_t ts, bool marker, uint8_t nal) {
+            std::vector<uint8_t> b = {0x80, static_cast<uint8_t>((marker ? 0x80 : 0) | 102),
+                                      static_cast<uint8_t>(seq >> 8), static_cast<uint8_t>(seq & 0xFF),
+                                      static_cast<uint8_t>(ts >> 24), static_cast<uint8_t>(ts >> 16),
+                                      static_cast<uint8_t>(ts >> 8), static_cast<uint8_t>(ts & 0xFF),
+                                      0x12, 0x34, 0x56, 0x78, nal, 0x80, 0x01, 0x02};
+            return rtc::make_message(reinterpret_cast<const std::byte*>(b.data()),
+                                     reinterpret_cast<const std::byte*>(b.data() + b.size()));
+        };
+        int nacksOut = 0;
+        int plisOut = 0;
+        auto countCtrl = [&](rtc::message_ptr m) {
+            if (!m || m->type != rtc::Message::Control || m->size() < 2) return;
+            const uint8_t pt = static_cast<uint8_t>((*m)[1]);
+            if (pt == 205) ++nacksOut;
+            if (pt == 206) ++plisOut;
+        };
+
+        // Deliver complete IDR (seq 100), then seq 102 (hole at seq 101)
+        rtc::message_vector msgs;
+        msgs.push_back(makeRtp(100, 90000, true, 0x67));  // SPS/keyframe
+        msgs.push_back(makeRtp(102, 93000, true, 0x41));  // P-frame after missing seq 101
+        rx.incoming(msgs, countCtrl);
+        CHECK(msgs.size() == 1);      // IDR emitted
+        CHECK(nacksOut == 1);         // initial NACK for seq 101
+        CHECK(plisOut == 0);
+        const uint64_t t0 = platform::nowMs();
+
+        // Advance timer by 60 ms (> renackMs=50) with ZERO incoming packets: must re-NACK
+        rx.onTimer(t0 + 60, countCtrl);
+        CHECK(nacksOut == 2);
+        CHECK(stats.framesDropped == 0);
+
+        // Advance timer by 120 ms (> lossWaitMs=90) with ZERO incoming packets: must drop hole & send PLI
+        rx.onTimer(t0 + 120, countCtrl);
+        CHECK(stats.framesDropped == 1);
+        CHECK(plisOut == 1);
+        CHECK(kfCallbacks == 1);
+
+        // Total stall at t0 + 1000 ms with ZERO incoming packets: periodic PLI fires again
+        rx.onTimer(t0 + 1000, countCtrl);
+        CHECK(plisOut == 2);
+        CHECK(kfCallbacks == 2);
+
+        // Direct MediaHandler::requestKeyframe override emits RTCP PLI on mediaSsrc_
+        CHECK(rx.requestKeyframe(countCtrl));
+        CHECK(plisOut == 3);
+
+        // No-loss static-screen pause (1000 ms) + proactive requestKeyframe must NOT drop next valid P-frame
+        {
+            stream::VideoReceiveStats vfrStats;
+            int vfrKf = 0;
+            stream::H264Receiver vfrRx([&] { ++vfrKf; }, vfrStats, 90);
+            int vfrPlis = 0;
+            auto vfrCtrl = [&](rtc::message_ptr m) {
+                if (m && m->type == rtc::Message::Control && m->size() >= 2 && static_cast<uint8_t>((*m)[1]) == 206) {
+                    ++vfrPlis;
+                }
+            };
+            rtc::message_vector b0;
+            b0.push_back(makeRtp(10, 90000, true, 0x67));  // IDR
+            vfrRx.incoming(b0, vfrCtrl);
+            CHECK(b0.size() == 1);
+            const uint64_t tVfr = platform::nowMs();
+            // 400 ms pause: below 1000 ms stall threshold -> no PLI spam on static menu
+            vfrRx.onTimer(tVfr + 400, vfrCtrl);
+            CHECK(vfrPlis == 0);
+            // 1100 ms silent pause: proactive PLI fires, but does NOT enter drop-until-key mode
+            vfrRx.onTimer(tVfr + 1100, vfrCtrl);
+            CHECK(vfrPlis == 1);
+            CHECK(vfrKf == 1);
+            // Direct requestKeyframe also stays proactive
+            CHECK(vfrRx.requestKeyframe(vfrCtrl));
+            CHECK(vfrPlis == 2);
+            // Next contiguous P-frame MUST decode without being dropped
+            rtc::message_vector b1;
+            b1.push_back(makeRtp(11, 189000, true, 0x41));
+            vfrRx.incoming(b1, vfrCtrl);
+            CHECK(b1.size() == 1);
+            CHECK(vfrStats.framesDropped == 0);
+            // Exception thrown by transportSend during concurrent track close must be caught cleanly
+            auto throwingSend = [](rtc::message_ptr) { throw std::runtime_error("Track is not open"); };
+            vfrRx.onTimer(tVfr + 3000, throwingSend);
+            CHECK(!vfrRx.requestKeyframe(throwingSend));
+        }
+
+        // Concurrent incoming() + onTimer() stress: must never deadlock or crash
+        std::atomic<bool> stopTimer{false};
+        std::atomic<int> timerCalls{0};
+        std::thread timerThread([&] {
+            uint64_t t = platform::nowMs() + 2000;
+            while (!stopTimer.load(std::memory_order_acquire)) {
+                rx.onTimer(t, countCtrl);
+                t += 40;
+                ++timerCalls;
+            }
+        });
+        for (uint16_t seq = 200; seq < 320; ++seq) {
+            if (seq % 11 == 0) continue;  // inject periodic holes
+            rtc::message_vector batch;
+            batch.push_back(makeRtp(seq, 90000u + static_cast<uint32_t>(seq) * 3000u, true, seq == 200 ? 0x67 : 0x41));
+            rx.incoming(batch, countCtrl);
+        }
+        stopTimer.store(true, std::memory_order_release);
+        timerThread.join();
+        CHECK(timerCalls.load() > 0);
+    }
+}
+
 void runStreamTests() {
     testInputPacket();
     testTeredo();
@@ -4812,4 +5164,5 @@ void runStreamTests() {
     testResolutionTwoStageUpshiftAndRembRecovery();
     testR1ResolutionUpshiftStateAndBitrate();
     testR2Issue937GfnRepairAndReceiverHardening();
+    testLote1NetworkGfnAndWatchdog();
 }

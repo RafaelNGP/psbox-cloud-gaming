@@ -22,5 +22,6 @@ docker run --rm \
             -DXC_TARGET_SWITCH=ON \
             -DCMAKE_BUILD_TYPE=Release
         cmake --build /work/build-switch --target psbox_switch_nro -j"$(nproc)"
-        ls -lh /work/build-switch/psbox_switch.nro
+        (cd /work/build-switch && sha256sum psbox_switch.nro > psbox_switch.nro.sha256)
+        ls -lh /work/build-switch/psbox_switch.nro /work/build-switch/psbox_switch.nro.sha256
     '

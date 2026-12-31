@@ -196,6 +196,12 @@ bool pumpEvents() {
         case SDL_EVENT_WINDOW_SAFE_AREA_CHANGED:
             display::sdlUpdateSafeArea();
             break;
+        case SDL_EVENT_AUDIO_DEVICE_REMOVED:
+            if (!ev.adevice.recording) media::audioHandleDeviceChange(true);
+            break;
+        case SDL_EVENT_AUDIO_DEVICE_ADDED:
+            if (!ev.adevice.recording) media::audioHandleDeviceChange(false);
+            break;
         case SDL_EVENT_KEY_DOWN:
             // F11 / Alt+Enter: fullscreen. Not passed on (Enter would accept).
             if (ev.key.key == SDLK_F11 || (ev.key.key == SDLK_RETURN && (ev.key.mod & SDL_KMOD_ALT))) {

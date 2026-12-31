@@ -117,6 +117,8 @@ bool audioIsPaused() {
     return g_controller.isPaused();
 }
 
+void audioHandleDeviceChange(bool) {}
+
 bool playPadSpeakerAudio(const float*, size_t) {
     return false;
 }

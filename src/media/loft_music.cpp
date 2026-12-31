@@ -24,18 +24,23 @@ constexpr uint32_t kBlockFrames = 1017;
 constexpr size_t kQueueTarget = AudioQueue::kRate * 85 / 1000;
 constexpr size_t kQueueLow = AudioQueue::kRate * 45 / 1000;
 constexpr float kMusicGain = 0.32f;
-// Gain per Kart cue, calibrated for their different source loudness.
+// Gain per Loft/minigame cue, calibrated to ~-30 dBFS across all 12 .ima tracks
+// (fixes Poker +7.85 dB over Loft and the ~10 dB loudness spread).
 float sceneMusicGain(LoftTrack track, const KartAudioState& kart) {
     float gain;
     switch (track) {
-        case LoftTrack::KartMenu: return 0.16f;
-        case LoftTrack::KartPodium: return 0.22f;
-        case LoftTrack::TcgVictory:
-        case LoftTrack::TcgDefeat: return 0.24f;
-        case LoftTrack::KartPsbox: gain = 0.115f; break;
-        case LoftTrack::KartPalmeiras: gain = 0.128f; break;
-        case LoftTrack::KartCanion: gain = 0.23f; break;
-        case LoftTrack::KartNeon: gain = 0.22f; break;
+        case LoftTrack::Apartment: return 0.32f;
+        case LoftTrack::Uno: return 0.26f;
+        case LoftTrack::Poker: return 0.125f;
+        case LoftTrack::Tcg: return 0.18f;
+        case LoftTrack::KartMenu: return 0.145f;
+        case LoftTrack::KartPodium: return 0.165f;
+        case LoftTrack::TcgVictory: return 0.17f;
+        case LoftTrack::TcgDefeat: return 0.19f;
+        case LoftTrack::KartPsbox: gain = 0.112f; break;
+        case LoftTrack::KartPalmeiras: gain = 0.138f; break;
+        case LoftTrack::KartCanion: gain = 0.305f; break;
+        case LoftTrack::KartNeon: gain = 0.235f; break;
         default: return kMusicGain;
     }
     return kart.active && kart.throttle ? gain * 0.78f : gain;
@@ -207,6 +212,8 @@ MusicFile music;
 KartSfx kartSfx;
 CardSfx cardSfx;
 LoftTrack requested = LoftTrack::None;
+LoftTrack musicTrack = LoftTrack::None;
+LoftTrack failedMusicTrack = LoftTrack::None;
 bool ownsAudio = false;
 bool backgrounded = false;
 bool streaming = false;
@@ -214,12 +221,20 @@ float lastLeft = 0.0f, lastRight = 0.0f;
 size_t fadeFrames = 0;
 float currentMusicGain = 0.0f;
 
+void closeMusicLocked() {
+    music.close();
+    musicTrack = LoftTrack::None;
+    lastLeft = lastRight = 0.0f;
+    fadeFrames = 0;
+}
+
 void stopLocked() {
     if (ownsAudio) {
         audioStop();
         ownsAudio = false;
     }
-    music.close();
+    closeMusicLocked();
+    failedMusicTrack = LoftTrack::None;
     kartSfx.release();
     cardSfx.release();
     requested = LoftTrack::None;
@@ -227,60 +242,86 @@ void stopLocked() {
 
 void fillLoftMusic(const LoftAudioScene& scene) {
     const auto track = scene.track;
+    const bool wantMusic = scene.wantsMusic();
+    const bool wantSfx = scene.wantsSfx();
+    const bool wantAudio = scene.wantsAudio();
     std::lock_guard<std::mutex> lock(mutex);
-    if (streaming || backgrounded || track == LoftTrack::None) {
-        if (requested != LoftTrack::None) stopLocked();
+    if (streaming || backgrounded || !wantAudio) {
+        if (ownsAudio || requested != LoftTrack::None || musicTrack != LoftTrack::None) stopLocked();
         return;
     }
     if (track != requested) {
-        music.close();
         requested = track;
+        failedMusicTrack = LoftTrack::None;
+    }
+    if (!wantMusic) {
+        if (musicTrack != LoftTrack::None) closeMusicLocked();
+        failedMusicTrack = LoftTrack::None;
+    } else if (track != musicTrack && track != failedMusicTrack) {
+        closeMusicLocked();
         if (!music.open(track)) {
-            if (ownsAudio) audioStop();
-            ownsAudio = false;
-            music.close();
-            XC_LOGW("Loft music asset unavailable: %s", kNames[static_cast<size_t>(track)]);
+            failedMusicTrack = track;
+            XC_LOGW("Loft music asset unavailable: %s (keeping SFX active)", kNames[static_cast<size_t>(track)]);
+        } else {
+            musicTrack = track;
+            lastLeft = lastRight = 0.0f;
+            fadeFrames = 2400;
+            currentMusicGain = sceneMusicGain(track, scene.kart);
+        }
+    }
+
+    const bool musicPlayable = wantMusic && musicTrack == track && !music.finished();
+    if (!musicPlayable && !wantSfx) {
+        // Music asset unavailable or one-shot fanfare finished and no SFX active.
+        if (ownsAudio && musicTrack == LoftTrack::None) {
+            stopLocked();
+            requested = track;
+            if (wantMusic) failedMusicTrack = track;
+        }
+        return;
+    }
+
+    if (!ownsAudio) {
+        // Another subsystem can own the device during noninteractive diagnostics.
+        if (audioQueue().isOpen() || !audioStart()) {
+            closeMusicLocked();
             return;
         }
-        if (!ownsAudio) {
-            // Another subsystem can own the device during noninteractive diagnostics.
-            if (audioQueue().isOpen() || !audioStart()) {
-                music.close();
-                return;
-            }
-            ownsAudio = true;
-            audioQueue().setRefill(0);
-        }
-        // Let the already queued tail play and ramp in the new cue.
-        lastLeft = lastRight = 0.0f;
-        fadeFrames = 2400;
-        currentMusicGain = sceneMusicGain(track, scene.kart);
+        ownsAudio = true;
+        audioQueue().setRefill(0);
     }
-    if (!ownsAudio) return;
+
     kartSfx.update(scene.kart);
     cardSfx.update(scene.cards);
     const auto queued = audioQueue().queuedFrames();
-    if (queued >= kQueueLow || music.finished()) return;
-    std::array<float, kQueueTarget * 2> samples;
+    if (queued >= kQueueLow) return;
+    std::array<float, kQueueTarget * 2> samples{};
     const size_t frames = (kQueueTarget - queued) & ~size_t{1};
-    const float targetMusicGain = sceneMusicGain(track, scene.kart);
-    for (size_t i = 0; i < frames; i += 2) {
-        float left, right;
-        if (!music.read(left, right)) {
-            stopLocked();
-            requested = track; // Retry only when the scene changes.
-            XC_LOGW("Loft music read failed: %s", kNames[static_cast<size_t>(track)]);
-            return;
+    if (frames == 0) return;
+
+    if (musicPlayable) {
+        const float targetMusicGain = sceneMusicGain(track, scene.kart);
+        for (size_t i = 0; i < frames; i += 2) {
+            float left = 0.0f, right = 0.0f;
+            if (!music.read(left, right)) {
+                closeMusicLocked();
+                failedMusicTrack = track;  // Retry only when the scene changes or music re-enables.
+                XC_LOGW("Loft music read failed: %s (falling back to silence for music, keeping SFX)",
+                        kNames[static_cast<size_t>(track)]);
+                std::fill(samples.begin() + static_cast<ptrdiff_t>(i * 2),
+                          samples.begin() + static_cast<ptrdiff_t>(frames * 2), 0.0f);
+                break;
+            }
+            currentMusicGain += (targetMusicGain - currentMusicGain) * 0.0009f;
+            const float gain = currentMusicGain * (1.0f - static_cast<float>(fadeFrames) / 2400.0f);
+            if (fadeFrames) fadeFrames -= 2;
+            left *= gain;
+            right *= gain;
+            samples[i * 2] = (lastLeft + left) * 0.5f;
+            samples[i * 2 + 1] = (lastRight + right) * 0.5f;
+            samples[i * 2 + 2] = lastLeft = left;
+            samples[i * 2 + 3] = lastRight = right;
         }
-        currentMusicGain += (targetMusicGain - currentMusicGain) * 0.0009f;
-        const float gain = currentMusicGain * (1.0f - static_cast<float>(fadeFrames) / 2400.0f);
-        if (fadeFrames) fadeFrames -= 2;
-        left *= gain;
-        right *= gain;
-        samples[i * 2] = (lastLeft + left) * 0.5f;
-        samples[i * 2 + 1] = (lastRight + right) * 0.5f;
-        samples[i * 2 + 2] = lastLeft = left;
-        samples[i * 2 + 3] = lastRight = right;
     }
     kartSfx.mix(samples.data(), frames);
     cardSfx.mix(samples.data(), frames);
@@ -293,7 +334,7 @@ void runLoftMusic() {
         {
             std::unique_lock<std::mutex> lock(sceneMutex);
             const auto changed = [] { return scenePending || stopping; };
-            if (scene.track == LoftTrack::None) sceneChanged.wait(lock, changed);
+            if (!scene.wantsAudio()) sceneChanged.wait(lock, changed);
             else sceneChanged.wait_for(lock, std::chrono::milliseconds(5), changed);
             if (stopping) break;
             scene = nextScene;
@@ -308,10 +349,15 @@ void runLoftMusic() {
 
 } // namespace
 
+float loftMusicSceneGain(LoftTrack track, const KartAudioState& kart) {
+    return sceneMusicGain(track, kart);
+}
+
 void updateLoftMusic(const LoftAudioScene& scene) {
     std::lock_guard<std::mutex> lock(sceneMutex);
     if (!musicWorker.joinable()) {
-        if (scene.track == LoftTrack::None) return;
+        if (!scene.wantsAudio()) return;
+        stopping = false;
         if (!platform::startThread(musicWorker, runLoftMusic, 512u << 10)) return;
     }
     const auto previous = nextScene;

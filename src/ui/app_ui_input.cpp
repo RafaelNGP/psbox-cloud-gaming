@@ -199,7 +199,7 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev, std::function<void()>& o
             return;
         }
         if (in.square && !query_.empty()) {  // delete without going back to the keys
-            query_.pop_back();
+            utf8PopBack(query_);
             runSearch();
             searchOnKeys_ = results_.empty();
             dirty_ = true;
@@ -1301,11 +1301,12 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
                 if (openRow >= 0) break;
             }
             if (openRow >= 0) {
+                const int margin = compact43_ ? 264 : kMargin;
                 const int gap = kChipGap, fh = 48;
                 const int fy0 = kKeysY + (kKeyRows + 1) * (kKeyH + kKeyGap) + 8;
                 const int cols = std::max(3, static_cast<int>(filterRow(openRow).size()));
                 const int chipW = (kKeysW - gap * (cols - 1)) / cols;
-                int openChipX = kMargin + openCol * (chipW + gap);
+                int openChipX = margin + openCol * (chipW + gap);
                 int openChipY = fy0 + openRow * (fh + 8);
                 auto options = filterOptions(f);
                 constexpr int kItemH = 54, kVisible = 9;
@@ -1336,12 +1337,13 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
         }
 
         // Virtual keyboard keys
+        const int searchMargin = compact43_ ? 264 : kMargin;
         for (int r = 0; r <= kKeyRows; ++r) {
             int n = r == kKeyRows ? 3 : kKeyCols;
             for (int k = 0; k < n; ++k) {
                 int col = r == kKeyRows ? kWideCols[k] : k;
                 int span = r == kKeyRows ? kWideSpan[k] : 1;
-                Rect key{kMargin + col * (kKeyW + kKeyGap), kKeysY + r * (kKeyH + kKeyGap),
+                Rect key{searchMargin + col * (kKeyW + kKeyGap), kKeysY + r * (kKeyH + kKeyGap),
                          span * kKeyW + (span - 1) * kKeyGap, kKeyH};
                 if (x >= key.x && x < key.x + key.w && y >= key.y && y < key.y + key.h) {
                     searchOnKeys_ = true;
@@ -1352,7 +1354,7 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
                     } else if (k == 0) {
                         if (!query_.empty() && query_.back() != ' ') query_ += ' ';
                     } else if (k == 1) {
-                        if (!query_.empty()) query_.pop_back();
+                        utf8PopBack(query_);
                     } else {
                         query_.clear();
                     }
@@ -1373,7 +1375,7 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
             const int chipW = (kKeysW - gap * (cols - 1)) / cols;
             int fy = fy0 + row * (fh + 8);
             for (size_t k = 0; k < chips.size(); ++k) {
-                Rect chip{kMargin + static_cast<int>(k) * (chipW + gap), fy, chipW, fh};
+                Rect chip{searchMargin + static_cast<int>(k) * (chipW + gap), fy, chipW, fh};
                 if (x >= chip.x && x < chip.x + chip.w && y >= chip.y && y < chip.y + chip.h) {
                     searchOnKeys_ = true;
                     keyRow_ = kKeyRows + 1 + row;
@@ -1387,7 +1389,7 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
 
         // Tap on query box to focus keyboard
         const int kbW = kKeyCols * (kKeyW + kKeyGap) - kKeyGap;
-        Rect box{kMargin, 140, kbW, 76};
+        Rect box{searchMargin, 140, kbW, 76};
         if (x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h) {
             searchOnKeys_ = true;
             dirty_ = true;
@@ -1486,12 +1488,20 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
                 return ev;
             }
         } else if (tab_ == Tab::Consoles && y >= 320 && y < 700) {
-            constexpr int kCardW = 480, kCardH = 380, kGap = 40, kTop = 320;
-            for (size_t i = 0; i < consoles_.size(); ++i) {
-                int cx = kMargin + static_cast<int>(i) * (kCardW + kGap);
+            const int margin = compact43_ ? 264 : kMargin;
+            const int rightEdge = compact43_ ? 1656 : (kW - kMargin);
+            const int kCardW = compact43_ ? 430 : 480;
+            constexpr int kCardH = 380, kTop = 320;
+            const int kGap = compact43_ ? 32 : 40;
+            const int count = static_cast<int>(consoles_.size());
+            const int startIdx = consoleScrollStart(consoleFocus_, count, margin, rightEdge, kCardW, kGap);
+            const int visibleSlots = std::max(1, (std::max(kCardW, rightEdge - margin) + kGap) / (kCardW + kGap));
+            const int endIdx = std::min(count, startIdx + visibleSlots);
+            for (int idx = startIdx; idx < endIdx; ++idx) {
+                int cx = margin + (idx - startIdx) * (kCardW + kGap);
                 if (x >= cx && x < cx + kCardW && y >= kTop && y < kTop + kCardH) {
-                    consoleFocus_ = static_cast<int>(i);
-                    const ConsoleTile& con = consoles_[i];
+                    consoleFocus_ = idx;
+                    const ConsoleTile& con = consoles_[static_cast<size_t>(idx)];
                     ev.action = Action::Play;
                     ev.game.titleId = con.serverId;
                     ev.game.name = con.name.empty() ? "Xbox" : con.name;

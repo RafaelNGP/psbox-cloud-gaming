@@ -45,8 +45,11 @@ bool recoverUpdate(const std::string& dir);
 bool cleanupStaleAndroidUpdate(const std::string& baseDir, const std::string& currentVersion);
 
 // At start on Linux AppImage: removes any leftover .new.tmp partial file
-// beside `appImagePath` without disturbing the .bak rollback copy.
+// beside `appImagePath` and restores `.bak` if the main AppImage is missing.
 bool cleanupStaleLinuxUpdate(const std::string& appImagePath);
+
+// Restores `appImagePath + ".bak"` back to `appImagePath` (and restores +x).
+bool restoreLinuxBackup(const std::string& appImagePath);
 
 // After an update by ProsperoStore (the homebrew store): it replaces the
 // whole app folder and keeps the old one in `previousDir`

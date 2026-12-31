@@ -88,6 +88,18 @@ int scorePrimaryAsset(const std::string& name, UpdatePlatform platform) {
             return 1;
         if (endsWith(name, ".apk")) return 1;
         return 0;
+    case UpdatePlatform::Switch:
+        if (isNamedPlatformAsset(name, "[Switch]", ".Switch.") && endsWith(name, ".nro")) return 3;
+        if (containsPlatformTag(name, "[Switch]", ".Switch.", "Switch", "switch") && endsWith(name, ".nro"))
+            return 2;
+        if (endsWith(name, ".nro")) return 1;
+        return 0;
+    case UpdatePlatform::WebOS:
+        if (isNamedPlatformAsset(name, "[webOS]", ".webOS.") && endsWith(name, ".ipk")) return 3;
+        if (containsPlatformTag(name, "[webOS]", ".webOS.", "webOS", "webos") && endsWith(name, ".ipk"))
+            return 2;
+        if (endsWith(name, ".ipk")) return 1;
+        return 0;
     }
     return 0;
 }
@@ -109,7 +121,11 @@ int scoreSigAsset(const std::string& name, UpdatePlatform platform) {
 UpdatePlatform currentUpdatePlatform() {
     if (platform::isPS5()) return UpdatePlatform::PS5;
     if (platform::isPS4()) return UpdatePlatform::PS4;
-#if defined(__ANDROID__)
+#if defined(__SWITCH__)
+    return UpdatePlatform::Switch;
+#elif defined(XC_TARGET_WEBOS)
+    return UpdatePlatform::WebOS;
+#elif defined(__ANDROID__)
     return UpdatePlatform::Android;
 #elif defined(_WIN32)
     return UpdatePlatform::Windows;
@@ -127,6 +143,43 @@ UpdatePlatform currentUpdatePlatform() {
 bool isNewerVersion(const std::string& tag, const std::string& current) {
     auto a = parts(tag), b = parts(current);
     return !a.empty() && !b.empty() && a > b;
+}
+
+bool assetFilenameMatchesReleaseTag(const std::string& assetName, const std::string& tag) {
+    auto tagParts = parts(tag);
+    if (tagParts.empty() || assetName.empty()) return true;
+    // Scan for an embedded version marker like "-v2.0.1", "_v2.0.1", or "_2.0.1_" (e.g. webOS .ipk).
+    for (size_t i = 0; i + 2 < assetName.size(); ++i) {
+        if (assetName[i] != '-' && assetName[i] != '_') continue;
+        size_t verStart = i + 1;
+        const bool hasV = (assetName[verStart] == 'v' || assetName[verStart] == 'V');
+        if (hasV) ++verStart;
+        if (verStart >= assetName.size() || !std::isdigit(static_cast<unsigned char>(assetName[verStart]))) continue;
+        size_t j = verStart;
+        int dots = 0;
+        while (j < assetName.size() &&
+               (std::isdigit(static_cast<unsigned char>(assetName[j])) || assetName[j] == '.')) {
+            if (assetName[j] == '.') ++dots;
+            ++j;
+        }
+        std::string candidate = assetName.substr(verStart, j - verStart);
+        while (!candidate.empty() && candidate.back() == '.') {
+            candidate.pop_back();
+            --dots;
+        }
+        if (dots < 1) continue;
+        // Without a leading 'v', require at least major.minor.patch (2 dots) and a clean boundary
+        // so architecture/date tokens cannot match as versions.
+        if (!hasV && dots < 2) continue;
+        const size_t boundaryPos = verStart + candidate.size();
+        if (boundaryPos < assetName.size()) {
+            const char b = assetName[boundaryPos];
+            if (b != '.' && b != '-' && b != '_') continue;
+        }
+        auto assetParts = parts(candidate);
+        if (!assetParts.empty()) return assetParts == tagParts;
+    }
+    return true;
 }
 
 std::string contentVersionOf(const std::string& version) {
@@ -160,13 +213,21 @@ bool selectReleaseAsset(const std::string& releaseJson, UpdatePlatform platform,
         std::string url = a["browser_download_url"].str();
         if (name.empty() && label.empty()) continue;
 
+        // Skip stale version-mismatched artifacts (e.g. a v2.0.1 APK attached to v2.0.2)
+        // so the updater never prompts to install an older package or picks it over a matching one.
+        const std::string& effectiveName = !name.empty() ? name : label;
+        if (!assetFilenameMatchesReleaseTag(effectiveName, out.tag) ||
+            (!label.empty() && !assetFilenameMatchesReleaseTag(label, out.tag))) {
+            continue;
+        }
+
         int pScore = scorePrimaryAsset(name, platform);
         if (pScore == 0 && !label.empty()) pScore = scorePrimaryAsset(label, platform);
         if (pScore > bestPrimaryScore) {
             bestPrimaryScore = pScore;
             out.zipUrl = url;
             out.zipSize = static_cast<long>(a["size"].asInt(-1));
-            out.assetName = !name.empty() ? name : label;
+            out.assetName = effectiveName;
             continue;
         }
 

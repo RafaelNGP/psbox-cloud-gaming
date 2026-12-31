@@ -361,6 +361,7 @@ void webosResetRemoteKeys() {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_remoteState = {};
     g_remoteLatched = {};
+    setRemoteBackHeld(false);
 }
 
 bool webosHandleRemoteKey(SDL_Keycode sym, SDL_Scancode scancode, bool down) {
@@ -375,6 +376,7 @@ bool webosHandleRemoteKey(SDL_Keycode sym, SDL_Scancode scancode, bool down) {
         case SDL_SCANCODE_AC_BACK:
         case SDL_SCANCODE_ESCAPE:
         case SDL_SCANCODE_BACKSPACE:
+            setRemoteBackHeld(down);
             if (down) notifyRemoteBackPressed();
             break;
         case SDL_WEBOS_SCANCODE_RED:
@@ -437,6 +439,7 @@ bool webosHandleRemoteKey(SDL_Keycode sym, SDL_Scancode scancode, bool down) {
             case SDLK_ESCAPE:
             case SDLK_BACKSPACE:
             case 461:  // LG webOS Back key
+                setRemoteBackHeld(down);
                 if (down) notifyRemoteBackPressed();
                 break;
             case 403:  // LG Red

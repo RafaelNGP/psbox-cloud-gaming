@@ -179,6 +179,8 @@ struct LoftPresenceReply {
     std::string etag;
     std::string staticEtag;
     uint64_t generation = 0;
+    int httpStatus = 0;
+    int retryAfterSec = 0;
     bool notModified = false;
     bool isDelta = false;
     json::Value snapshot{};
@@ -207,6 +209,7 @@ inline LoftPresenceReply parseLoftPresenceReply(const std::string& xuid, const s
         unauth.xuid = xuid;
         unauth.sentBearer = bearer;
         unauth.generation = generation;
+        unauth.httpStatus = status;
         return unauth;
     }
     if (status == 304 && !bearer.empty()) {
@@ -217,6 +220,7 @@ inline LoftPresenceReply parseLoftPresenceReply(const std::string& xuid, const s
         nm.etag = respEtag.empty() ? knownEtag : respEtag;
         nm.staticEtag = respStaticEtag.empty() ? knownStaticEtag : respStaticEtag;
         nm.generation = generation;
+        nm.httpStatus = status;
         nm.notModified = true;
         return nm;
     }
@@ -230,6 +234,7 @@ inline LoftPresenceReply parseLoftPresenceReply(const std::string& xuid, const s
             dr.etag = respEtag;
             dr.staticEtag = respStaticEtag.empty() ? knownStaticEtag : respStaticEtag;
             dr.generation = generation;
+            dr.httpStatus = status;
             dr.isDelta = true;
             dr.snapshot = std::move(*body);
             return dr;
@@ -246,6 +251,7 @@ inline LoftPresenceReply parseLoftPresenceReply(const std::string& xuid, const s
             full.etag = respEtag;
             full.staticEtag = respStaticEtag;
             full.generation = generation;
+            full.httpStatus = status;
             full.snapshot = std::move(*body);
             return full;
         }
@@ -255,6 +261,7 @@ inline LoftPresenceReply parseLoftPresenceReply(const std::string& xuid, const s
     failed.sentBearer = bearer;
     failed.token = bearer;
     failed.generation = generation;
+    failed.httpStatus = status;
     return failed;
 }
 

@@ -36,6 +36,7 @@
 #include "input/tuning.h"
 #include "input/usb_xray.h"
 #include "gfn/gfn_client.h"
+#include "gfn/gfn_session.h"
 #include "media/audio_encoder.h"
 #include "media/audio_in.h"
 #include "media/audio_in_common.h"
@@ -4789,6 +4790,314 @@ static void testAbnormalStreamEndFormatting() {
     xc::ui::setLanguage(prevLang);
 }
 
+static void testCredentialsPermissionsRedactionAndValidation() {
+    using namespace xc::app;
+
+    // 1. Atomic private writes create files with owner-only 0600 permissions before rename
+    {
+        const std::string p1 = xc::platform::dataDir() + "/test_priv_platform.dat";
+        const std::string p2 = xc::platform::dataDir() + "/test_priv_fs.dat";
+        CHECK(xc::platform::writeFileAtomicPrivate(p1, "top-secret-1"));
+        CHECK(xc::fs::writeFileAtomicPrivate(p2, "top-secret-2"));
+        std::string r1, r2;
+        CHECK(xc::platform::readFile(p1, r1) && r1 == "top-secret-1");
+        CHECK(xc::fs::readFile(p2, r2) && r2 == "top-secret-2");
+#if !defined(_WIN32)
+        uint32_t m1 = 0, m2 = 0;
+        CHECK(xc::fs::fileMode(p1, m1) && m1 == 0600u);
+        CHECK(xc::fs::fileMode(p2, m2) && m2 == 0600u);
+#endif
+        std::remove(p1.c_str());
+        std::remove(p2.c_str());
+    }
+
+    // 2. report::sanitize & report::queueAutomatic redact privateWords and token query/header keys
+    {
+        const std::string dirty = "GET /?token=SECRETPAIR123456 gamertag=AlphaTag user=LivingRoomXbox";
+        const std::string clean = report::sanitize(dirty, {"AlphaTag", "LivingRoomXbox", "SECRETPAIR123456"});
+        CHECK(clean.find("SECRETPAIR123456") == std::string::npos);
+        CHECK(clean.find("AlphaTag") == std::string::npos);
+        CHECK(clean.find("LivingRoomXbox") == std::string::npos);
+
+        const std::string tokenOnly = report::sanitize("GET /?token=ABCD1234EFGH5678 X-PSBox-Token: ZZZ999", {});
+        CHECK(tokenOnly.find("ABCD1234EFGH5678") == std::string::npos);
+        CHECK(tokenOnly.find("ZZZ999") == std::string::npos);
+
+        report::clearAutomatic();
+        const std::string logPath = xc::platform::dataDir() + "/test_crash_priv.log";
+        const std::string logBody = std::string("=== PSBox Cloud Gaming starting ===\nPSBox ") + XC_APP_VERSION +
+                                    " (build test)\n[I] user SecretGamertag connected to BedroomConsole token=PAIR99887766\n";
+        CHECK(xc::platform::writeFileAtomic(logPath, logBody));
+        report::queueAutomatic("signal 11 (SIGSEGV)", "home", "crash: SIGSEGV near SecretGamertag", logPath,
+                               {"SecretGamertag", "BedroomConsole", "PAIR99887766"});
+        std::string pending;
+        CHECK(xc::platform::readFile(xc::platform::dataDir() + "/pending-reports.json", pending));
+        CHECK(pending.find("SecretGamertag") == std::string::npos);
+        CHECK(pending.find("BedroomConsole") == std::string::npos);
+        CHECK(pending.find("PAIR99887766") == std::string::npos);
+        report::clearAutomatic();
+        std::remove(logPath.c_str());
+    }
+
+    // 3. Language canonicalization & preservation of pt-BR / ko against empty/"auto"/unknown payloads
+    {
+        CHECK(normalizeLanguageCode("pt-BR") == "pt-BR");
+        CHECK(normalizeLanguageCode("pt") == "pt-BR");
+        CHECK(normalizeLanguageCode("pt_br") == "pt-BR");
+        CHECK(normalizeLanguageCode("ko") == "ko");
+        CHECK(normalizeLanguageCode("ko-KR") == "ko");
+        CHECK(normalizeLanguageCode("en") == "en");
+        CHECK(normalizeLanguageCode("es") == "es");
+        CHECK(normalizeLanguageCode("fr") == "fr");
+        CHECK(normalizeLanguageCode("de") == "de");
+        CHECK(normalizeLanguageCode("it") == "it");
+        CHECK(normalizeLanguageCode("").empty());
+        CHECK(normalizeLanguageCode("auto").empty());
+        CHECK(normalizeLanguageCode("xx-YY").empty());
+
+        CHECK(xc::ui::languageFromCode("pt") == xc::ui::Language::PortugueseBR);
+        CHECK(xc::ui::languageFromCode("pt-BR") == xc::ui::Language::PortugueseBR);
+        CHECK(xc::ui::languageFromCode("ko") == xc::ui::Language::Korean);
+        CHECK(xc::ui::languageFromCode("ko-KR") == xc::ui::Language::Korean);
+
+        auto& sm = SettingsManager::instance();
+        const Settings savedSnap = sm.get();
+        Settings base = savedSnap;
+        base.language = "pt-BR";
+        sm.syncFrom(base);
+
+        auto badAuto = json::parse(R"({"language":"auto"})");
+        CHECK(badAuto && !sm.updateFromJson(*badAuto));
+        CHECK(sm.get().language == "pt-BR");
+
+        auto badEmpty = json::parse(R"({"language":""})");
+        CHECK(badEmpty && !sm.updateFromJson(*badEmpty));
+        CHECK(sm.get().language == "pt-BR");
+
+        auto toKo = json::parse(R"({"language":"ko"})");
+        CHECK(toKo && sm.updateFromJson(*toKo));
+        CHECK(sm.get().language == "ko");
+
+        auto legacyPt = json::parse(R"({"language":"pt"})");
+        CHECK(legacyPt && sm.updateFromJson(*legacyPt));
+        CHECK(sm.get().language == "pt-BR");
+
+        sm.syncFrom(savedSnap);
+    }
+
+    // 4. Strict allowlist validation for GFN provider, store, and region
+    {
+        CHECK(normalizeGfnProvider("NVIDIA") == "NVIDIA");
+        CHECK(normalizeGfnProvider("aby") == "ABYA");
+        CHECK(normalizeGfnProvider("gkr") == "GKR");
+        CHECK(normalizeGfnProvider("auto").empty());
+        CHECK(normalizeGfnProvider("EVIL_PARTNER").empty());
+        CHECK(normalizeGfnProvider("nvidia;rm").empty());
+
+        CHECK(normalizeGfnStore("steam,bogus_store,EPIC") == "epic,steam");
+        CHECK(normalizeGfnStore("bogus_only").empty());
+
+        CHECK(normalizeGfnRegion("US-EAST") == "US-EAST");
+        CHECK(normalizeGfnRegion("EU Central 2") == "EU Central 2");
+        CHECK(normalizeGfnRegion("auto").empty());
+        CHECK(normalizeGfnRegion("../etc/passwd").empty());
+        CHECK(normalizeGfnRegion("us-east\r\nX-Inject: 1").empty());
+        CHECK(normalizeGfnRegion(std::string(60, 'A')).empty());
+    }
+}
+
+static void testLote3UpdaterAndPlatformResilience() {
+    using namespace xc::app;
+
+    // 1. Switch and webOS update platforms select .nro / .ipk instead of falling into Linux.
+    const std::string multiJson = R"({
+        "tag_name": "v2.1.0",
+        "body": "Release notes",
+        "assets": [
+            {"name": "PSBoxCloudGaming[Linux]-v2.1.0.AppImage", "size": 1000, "browser_download_url": "https://example.invalid/linux.AppImage"},
+            {"name": "PSBoxCloudGaming[Switch]-v2.1.0.nro", "size": 2000, "browser_download_url": "https://example.invalid/switch.nro"},
+            {"name": "PSBoxCloudGaming[Switch]-v2.1.0.nro.sha256", "size": 90, "browser_download_url": "https://example.invalid/switch.nro.sha256"},
+            {"name": "PSBoxCloudGaming[webOS]-v2.1.0.ipk", "size": 3000, "browser_download_url": "https://example.invalid/webos.ipk"},
+            {"name": "PSBoxCloudGaming[webOS]-v2.1.0.ipk.sha256", "size": 90, "browser_download_url": "https://example.invalid/webos.ipk.sha256"}
+        ]
+    })";
+    Release swRel, webosRel;
+    std::string err;
+    CHECK(selectReleaseAsset(multiJson, UpdatePlatform::Switch, swRel, err));
+    CHECK(swRel.platform == UpdatePlatform::Switch);
+    CHECK(swRel.assetName == "PSBoxCloudGaming[Switch]-v2.1.0.nro");
+    CHECK(swRel.sha256Url == "https://example.invalid/switch.nro.sha256");
+    CHECK(swRel.hasVerifiablePackage());
+    CHECK(!installRelease(swRel, "/tmp/sw-unused", "2.0.2", nullptr, err));
+    CHECK(err.find("Switch NRO") != std::string::npos);
+
+    CHECK(selectReleaseAsset(multiJson, UpdatePlatform::WebOS, webosRel, err));
+    CHECK(webosRel.platform == UpdatePlatform::WebOS);
+    CHECK(webosRel.assetName == "PSBoxCloudGaming[webOS]-v2.1.0.ipk");
+    CHECK(webosRel.sha256Url == "https://example.invalid/webos.ipk.sha256");
+    CHECK(webosRel.hasVerifiablePackage());
+    CHECK(!installRelease(webosRel, "/tmp/webos-unused", "2.0.2", nullptr, err));
+    CHECK(err.find("webOS IPK") != std::string::npos);
+
+    // 2. Asset version tag consistency rejects mismatched versions (e.g. v2.0.1 APK or webOS _2.0.1_ IPK inside v2.0.2).
+    CHECK(!assetFilenameMatchesReleaseTag("PSBoxCloudGaming[Android]-v2.0.1.apk", "v2.0.2"));
+    CHECK(assetFilenameMatchesReleaseTag("PSBoxCloudGaming[Android]-v2.0.2.apk", "v2.0.2"));
+    CHECK(!assetFilenameMatchesReleaseTag("com.rafaelngp.psbox_2.0.1_all.ipk", "v2.0.2"));
+    CHECK(assetFilenameMatchesReleaseTag("com.rafaelngp.psbox_2.0.2_all.ipk", "v2.0.2"));
+    CHECK(assetFilenameMatchesReleaseTag("PPSA99810.zip", "v2.0.2"));
+    CHECK(assetFilenameMatchesReleaseTag("PSBoxCloudGaming.PS4.-v2.1.0.pkg", "v2.1.0"));
+    {
+        // selectReleaseAsset must skip stale version-mismatched artifacts even if listed first.
+        const std::string staleOnlyJson = R"({
+            "tag_name": "v2.0.2",
+            "assets": [
+                {"name": "PSBoxCloudGaming[Android]-v2.0.1.apk", "size": 5000, "browser_download_url": "https://example.invalid/old.apk"},
+                {"name": "PSBoxCloudGaming[Android]-v2.0.1.apk.sha256", "size": 80, "browser_download_url": "https://example.invalid/old.apk.sha256"}
+            ]
+        })";
+        Release staleRel;
+        CHECK(selectReleaseAsset(staleOnlyJson, UpdatePlatform::Android, staleRel, err));
+        CHECK(staleRel.zipUrl.empty());
+        CHECK(!staleRel.hasVerifiablePackage());
+
+        const std::string mixedVerJson = R"({
+            "tag_name": "v2.0.2",
+            "assets": [
+                {"name": "PSBoxCloudGaming[Android]-v2.0.1.apk", "size": 5000, "browser_download_url": "https://example.invalid/old.apk"},
+                {"name": "PSBoxCloudGaming[Android]-v2.0.1.apk.sha256", "size": 80, "browser_download_url": "https://example.invalid/old.apk.sha256"},
+                {"name": "PSBoxCloudGaming[Android]-v2.0.2.apk", "size": 6000, "browser_download_url": "https://example.invalid/new.apk"},
+                {"name": "PSBoxCloudGaming[Android]-v2.0.2.apk.sha256", "size": 80, "browser_download_url": "https://example.invalid/new.apk.sha256"}
+            ]
+        })";
+        Release goodRel;
+        CHECK(selectReleaseAsset(mixedVerJson, UpdatePlatform::Android, goodRel, err));
+        CHECK(goodRel.assetName == "PSBoxCloudGaming[Android]-v2.0.2.apk");
+        CHECK(goodRel.zipUrl == "https://example.invalid/new.apk");
+        CHECK(goodRel.sha256Url == "https://example.invalid/new.apk.sha256");
+
+        Release badVer;
+        badVer.tag = "v2.0.2";
+        badVer.platform = UpdatePlatform::Android;
+        badVer.assetName = "PSBoxCloudGaming[Android]-v2.0.1.apk";
+        badVer.zipUrl = "https://example.invalid/old.apk";
+        badVer.sha256Url = "https://example.invalid/old.apk.sha256";
+        CHECK(!installRelease(badVer, "/tmp/android-ver-check", "2.0.1", nullptr, err));
+        CHECK(err.find("does not match release v2.0.2") != std::string::npos);
+    }
+
+    // 3. PS4 failed SHA-256 verification MUST preserve an existing good .pkg on disk,
+    //    and successful install prunes older stale PSBox .pkg files.
+    const std::string root = "/tmp/xcloud-lote3-updater";
+    xc::fs::removeTree(root);
+    {
+        const std::string ps4Dir = root + "/ps4";
+        xc::fs::makeDirs(ps4Dir);
+        const std::string oldStalePkg = ps4Dir + "/PSBoxCloudGaming[PS4]-v2.0.1.pkg";
+        const std::string goodPkgPath = ps4Dir + "/PSBoxCloudGaming[PS4]-v2.1.0.pkg";
+        xc::platform::writeFileAtomic(oldStalePkg, "STALE_OLD_PKG");
+        xc::platform::writeFileAtomic(goodPkgPath, "EXISTING_GOOD_PKG");
+
+        std::string payload = "CORRUPTED_PART_DATA";
+        std::string sha = "0000000000000000000000000000000000000000000000000000000000000000  PSBoxCloudGaming[PS4]-v2.1.0.pkg\n";
+        net::setTestTransport([&](const net::Request& req) {
+            net::Response r;
+            if (req.url == "https://example.invalid/p.sha256") {
+                r.status = 200;
+                r.body = sha;
+            } else if (req.url == "https://example.invalid/p.pkg") {
+                r.status = 200;
+                r.body = payload;
+                if (req.onBody) req.onBody(r.body.data(), r.body.size());
+            } else {
+                r.status = 404;
+            }
+            return r;
+        });
+
+        Release rel;
+        rel.tag = "v2.1.0";
+        rel.platform = UpdatePlatform::PS4;
+        rel.assetName = "PSBoxCloudGaming[PS4]-v2.1.0.pkg";
+        rel.zipUrl = "https://example.invalid/p.pkg";
+        rel.sha256Url = "https://example.invalid/p.sha256";
+        rel.zipSize = static_cast<long>(payload.size());
+
+        CHECK(!installRelease(rel, ps4Dir, "2.0.2", nullptr, err));
+        std::string kept;
+        CHECK(xc::platform::readFile(goodPkgPath, kept) && kept == "EXISTING_GOOD_PKG");
+        CHECK(!xc::fs::exists(goodPkgPath + ".part"));
+
+        // Now succeed and verify stale v2.0.1 .pkg is pruned while v2.1.0 stays.
+        payload = "NEW_VERIFIED_PKG_V210";
+        sha = sha256Hex(payload) + "  PSBoxCloudGaming[PS4]-v2.1.0.pkg\n";
+        rel.zipSize = static_cast<long>(payload.size());
+        CHECK(installRelease(rel, ps4Dir, "2.0.2", nullptr, err));
+        CHECK(xc::platform::readFile(goodPkgPath, kept) && kept == payload);
+        CHECK(!xc::fs::exists(oldStalePkg));
+        net::setTestTransport({});
+    }
+
+    // 4. Linux .bak rollback recovery when main AppImage is missing.
+    {
+        const std::string linDir = root + "/linux";
+        xc::fs::makeDirs(linDir);
+        const std::string img = linDir + "/PSBox.AppImage";
+        xc::platform::writeFileAtomic(img + ".bak", "#!/bin/sh\necho restored\n");
+        CHECK(!xc::fs::exists(img));
+        CHECK(cleanupStaleLinuxUpdate(img));
+        std::string restored;
+        CHECK(xc::platform::readFile(img, restored) && restored.find("restored") != std::string::npos);
+        CHECK(!xc::fs::exists(img + ".bak"));
+    }
+
+    // 5. Windows updater script includes backup (update.old), journal, rollback, and cleans up OLD_DIR.
+    {
+        const std::string script = buildWindowsUpdateBatchScript("C:/PSBox", "C:/PSBox/update_staging", 123);
+        CHECK(script.find("update.old") != std::string::npos);
+        CHECK(script.find("update.journal") != std::string::npos);
+        CHECK(script.find("if errorlevel 1") != std::string::npos);
+        size_t firstRm = script.find("rmdir /S /Q \"%OLD_DIR%\"");
+        size_t secondRm = firstRm == std::string::npos ? std::string::npos
+                                                       : script.find("rmdir /S /Q \"%OLD_DIR%\"", firstRm + 1);
+        size_t thirdRm = secondRm == std::string::npos ? std::string::npos
+                                                       : script.find("rmdir /S /Q \"%OLD_DIR%\"", secondRm + 1);
+        CHECK(firstRm != std::string::npos && secondRm != std::string::npos && thirdRm != std::string::npos);
+    }
+
+    // 6. GFN locale mapping honors Korean and other UI languages (no hardcoded en_US).
+    CHECK(xc::gfn::gfnLanguageCodeForUi("ko") == "ko_KR");
+    CHECK(xc::gfn::gfnKeyboardLayoutForUi("ko") == "ko-KR");
+    CHECK(xc::gfn::gfnLanguageCodeForUi("pt-BR") == "pt_BR");
+    CHECK(xc::gfn::gfnKeyboardLayoutForUi("pt-BR") == "pt-BR");
+    CHECK(xc::gfn::gfnLanguageCodeForUi("en") == "en_US");
+    CHECK(xc::gfn::gfnLanguageCodeForUi("") == "en_US");
+
+    // 7. Library::loadCache(true) called repeatedly must not duplicate allGames_.
+    {
+        const std::string cacheFile = root + "/lib_cache.json";
+        const std::string cacheJson = R"({
+            "version": 2,
+            "gamePass": ["9N1111111111", "9N2222222222"],
+            "owned": [],
+            "purchasable": [],
+            "products": {
+                "9N1111111111": {"name": "Game One", "titleId": "T1"},
+                "9N2222222222": {"name": "Game Two", "titleId": "T2"}
+            }
+        })";
+        xc::platform::writeFileAtomic(cacheFile, cacheJson);
+        Library lib;
+        lib.setCachePath(cacheFile);
+        CHECK(lib.loadCache(true));
+        const size_t count1 = lib.gamePassSearchPool().size();
+        CHECK(lib.loadCache(true));
+        const size_t count2 = lib.gamePassSearchPool().size();
+        CHECK(count1 == count2 && count1 >= 2);
+    }
+
+    xc::fs::removeTree(root);
+}
+
 void runAppTests() {
     testVersions();
     testSessionOptions();
@@ -4817,4 +5126,6 @@ void runAppTests() {
     testMultiProviderAccountSwitchingFlows();
     testParseSessionHeaderAndVersionFilter();
     testAbnormalStreamEndFormatting();
+    testCredentialsPermissionsRedactionAndValidation();
+    testLote3UpdaterAndPlatformResilience();
 }

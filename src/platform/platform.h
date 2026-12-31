@@ -165,8 +165,9 @@ size_t imageCacheBudget();
 
 bool readFile(const std::string& path, std::string& out);
 bool writeFileAtomic(const std::string& path, const std::string& data);
-// A file holding the sign-in, once written: readable by this user only on a
-// desktop (mode 0600); nothing on the PS5, which has no other users.
+// Like writeFileAtomic(), but creates the temporary file with mode 0600 before writing bytes.
+bool writeFileAtomicPrivate(const std::string& path, const std::string& data);
+// Tightens an existing credential file's permissions to owner-only (mode 0600 on POSIX).
 void makePrivate(const std::string& path);
 
 // Stable hardware/OS-scoped device identifier for credential sealing (empty if unavailable).

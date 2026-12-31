@@ -172,6 +172,11 @@ bool AppUi::needsRedraw(uint64_t nowMs) const {
     }
     if (dirty_ || animating_) return true;
     if (mouseCursorVisible_ && nowMs >= mouseCursorVisibleUntil_) return true;
+    if (!toast_.empty() && (toastUntil_ == 0 || nowMs >= toastUntil_)) return true;
+    if (screen_ == Screen::Home && searching_ && searchOnKeys_) {
+        const bool caretOn = ((nowMs / kSearchCaretBlinkMs) % 2 == 0);
+        if (caretOn != searchCaretVisible_) return true;
+    }
     // A desktop's toast came or went (the PS5 sends system notifications).
     if (platform::toastsEnabled() && platform::toasts().version(nowMs) != toastsDrawn_) return true;
     // Spinners keep moving (about 30 fps is enough).
@@ -755,6 +760,7 @@ void AppUi::drawToast(Canvas& c, uint64_t nowMs) {
     if (toastUntil_ == 0) toastUntil_ = nowMs + 3500;
     if (nowMs >= toastUntil_) {
         toast_.clear();
+        toastUntil_ = 0;
         return;
     }
     int w = fonts_.semibold.measure(toast_, 24) + 64;
@@ -762,7 +768,6 @@ void AppUi::drawToast(Canvas& c, uint64_t nowMs) {
     c.fillRect(r, rgba(40, 40, 40, 235), 28);
     int ty = fonts_.semibold.centeredY(r.y, r.h, 24);
     fonts_.semibold.draw(c, toast_, r.x + 32, ty, 24, kWhite);
-    animating_ = true;
 }
 
 bool AppUi::drawHero(Canvas& c, uint64_t nowMs, const std::string& url, bool details) {
@@ -1207,7 +1212,7 @@ void AppUi::drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, b
         int textW = !tagText.empty() ? fonts_.semibold.measure(tagText, 12) + 6 : 0;
         if (textW > maxTextW && maxTextW > 15) {
             while (!tagText.empty() && fonts_.semibold.measure(tagText + "…", 12) + 6 > maxTextW) {
-                tagText.pop_back();
+                utf8PopBack(tagText);
             }
             tagText += "…";
             textW = fonts_.semibold.measure(tagText, 12) + 6;
@@ -1442,8 +1447,9 @@ void AppUi::drawSearch(Canvas& c, uint64_t nowMs) {
         fonts_.semibold.draw(c, query_, tx, box.y + 20, 30, kWhite);
         tx += fonts_.semibold.measure(query_, 30) + 4;
     }
-    if (searchOnKeys_ && (nowMs / 530) % 2 == 0) c.fillRect({query_.empty() ? box.x + 20 : tx, box.y + 18, 3, 40}, kWhite);
-    if (searchOnKeys_) animating_ = true;  // the caret blinks
+    const bool caretOn = searchOnKeys_ && ((nowMs / kSearchCaretBlinkMs) % 2 == 0);
+    if (caretOn) c.fillRect({query_.empty() ? box.x + 20 : tx, box.y + 18, 3, 40}, kWhite);
+    searchCaretVisible_ = caretOn;
 
     // The keys.
     for (int r = 0; r <= kKeyRows; ++r) {
@@ -1479,7 +1485,7 @@ void AppUi::drawSearch(Canvas& c, uint64_t nowMs) {
             Filter f = chips[k];
             bool on = filterOn(f);
             bool focused = searchOnKeys_ && keyRow_ == kKeyRows + 1 + row && keyCol_ == static_cast<int>(k);
-            Rect chip{kMargin + static_cast<int>(k) * (chipW + gap), fy, chipW, fh};
+            Rect chip{margin + static_cast<int>(k) * (chipW + gap), fy, chipW, fh};
             if (filterList_ == static_cast<int>(f)) openChip = chip;
             c.fillRect(chip, focused ? kWhite : on ? rgba(16, 124, 16, 255) : kPanel, fh / 2);
             if (on && focused) c.strokeRect({chip.x + 3, chip.y + 3, chip.w - 6, chip.h - 6}, kGreen, 3, fh / 2 - 3);
@@ -1617,11 +1623,14 @@ void AppUi::drawConsoles(Canvas& c, uint64_t nowMs) {
     const int kCardW = compact43_ ? 430 : 480;
     constexpr int kCardH = 380, kTop = 320;
     const int kGap = compact43_ ? 32 : 40;
-    for (size_t i = 0; i < consoles_.size(); ++i) {
-        const ConsoleTile& con = consoles_[i];
-        int x = margin + static_cast<int>(i) * (kCardW + kGap);
-        if (x > rightEdge) break;
-        bool focused = static_cast<int>(i) == consoleFocus_;
+    const int count = static_cast<int>(consoles_.size());
+    const int startIdx = consoleScrollStart(consoleFocus_, count, margin, rightEdge, kCardW, kGap);
+    const int visibleSlots = std::max(1, (std::max(kCardW, rightEdge - margin) + kGap) / (kCardW + kGap));
+    const int endIdx = std::min(count, startIdx + visibleSlots);
+    for (int idx = startIdx; idx < endIdx; ++idx) {
+        const ConsoleTile& con = consoles_[static_cast<size_t>(idx)];
+        int x = margin + (idx - startIdx) * (kCardW + kGap);
+        bool focused = idx == consoleFocus_;
         Rect card{x, kTop, kCardW, kCardH};
         if (focused) c.strokeRect({card.x - 7, card.y - 7, card.w + 14, card.h + 14}, kWhite, 4, 22);
         c.fillRect(card, kPanel, 16);
@@ -1648,6 +1657,11 @@ void AppUi::drawConsoles(Canvas& c, uint64_t nowMs) {
                                                               : tr(Str::ConsoleOff);
         c.fillCircle(static_cast<float>(x + 32), static_cast<float>(kTop + 336), 6, on ? rgba(60, 200, 60) : kDim);
         fonts_.semibold.draw(c, state, x + 48, kTop + 322, 24, on ? kWhite : kGray);
+    }
+    if (count > visibleSlots) {
+        const std::string pageStr = std::to_string(std::clamp(consoleFocus_ + 1, 1, count)) + " / " + std::to_string(count);
+        const int pw = fonts_.semibold.measure(pageStr, 22);
+        fonts_.semibold.draw(c, pageStr, rightEdge - pw, kTop + kCardH + 24, 22, kDim);
     }
     drawHints(c, {{kIconCross, tr(Str::Play)},
                   {kIconTriangle, tr(Str::SearchAgain)},
@@ -1713,44 +1727,55 @@ void AppUi::drawHome(Canvas& c, uint64_t nowMs) {
             }
         }
         if (hero.empty()) {
-            auto matchHero = [&](const GameTile& t) -> bool {
-                if (t.heroUrl.empty()) return false;
-                if (!focus->productId.empty() && !t.productId.empty()) {
-                    return t.productId == focus->productId;
-                }
-                if (!focus->productId.empty() && t.productId == focus->productId) return true;
-                if (!focus->titleId.empty() && t.titleId == focus->titleId) return true;
-                if (!focus->xboxTitleId.empty() && t.xboxTitleId == focus->xboxTitleId) return true;
-                return false;
-            };
-            const GameTile* matched = nullptr;
-            for (const auto& r : rows_) {
-                for (const auto& t : r.tiles) {
-                    if (matchHero(t)) { matched = &t; break; }
-                }
-                if (matched) break;
-            }
-            if (!matched) {
-                for (const auto& r : allRows_) {
+            const std::string focusKey =
+                !focus->productId.empty() ? focus->productId
+                                          : (!focus->titleId.empty() ? focus->titleId : focus->xboxTitleId);
+            const bool alreadyMissed = !focusKey.empty() && focusKey == heroLookupMissKey_ &&
+                                       heroLookupEpoch_ == heroLookupMissEpoch_;
+            if (!alreadyMissed) {
+                auto matchHero = [&](const GameTile& t) -> bool {
+                    if (t.heroUrl.empty()) return false;
+                    if (!focus->productId.empty() && !t.productId.empty()) {
+                        return t.productId == focus->productId;
+                    }
+                    if (!focus->productId.empty() && t.productId == focus->productId) return true;
+                    if (!focus->titleId.empty() && t.titleId == focus->titleId) return true;
+                    if (!focus->xboxTitleId.empty() && t.xboxTitleId == focus->xboxTitleId) return true;
+                    return false;
+                };
+                const GameTile* matched = nullptr;
+                for (const auto& r : rows_) {
                     for (const auto& t : r.tiles) {
                         if (matchHero(t)) { matched = &t; break; }
                     }
                     if (matched) break;
                 }
-            }
-            if (!matched) {
-                for (const auto* list : {&gamePassPool_, &libraryPool_, &allOwned_, &allPurchasable_}) {
-                    for (const auto& t : *list) {
-                        if (matchHero(t)) { matched = &t; break; }
+                if (!matched) {
+                    for (const auto& r : allRows_) {
+                        for (const auto& t : r.tiles) {
+                            if (matchHero(t)) { matched = &t; break; }
+                        }
+                        if (matched) break;
                     }
-                    if (matched) break;
                 }
-            }
-            if (matched) {
-                hero = matched->heroUrl;
-                syncHeroToRowsLocked(matched->productId, matched->titleId, matched->heroUrl,
-                                     matched->description, matched->publisher, matched->categories);
-                hadFocusHero = true;
+                if (!matched) {
+                    for (const auto* list : {&gamePassPool_, &libraryPool_, &allOwned_, &allPurchasable_}) {
+                        for (const auto& t : *list) {
+                            if (matchHero(t)) { matched = &t; break; }
+                        }
+                        if (matched) break;
+                    }
+                }
+                if (matched) {
+                    hero = matched->heroUrl;
+                    syncHeroToRowsLocked(matched->productId, matched->titleId, matched->heroUrl,
+                                         matched->description, matched->publisher, matched->categories);
+                    hadFocusHero = true;
+                    heroLookupMissKey_.clear();
+                } else if (!focusKey.empty()) {
+                    heroLookupMissKey_ = focusKey;
+                    heroLookupMissEpoch_ = heroLookupEpoch_;
+                }
             }
         }
         if (!hadFocusHero && !hero.empty()) {
@@ -3308,7 +3333,13 @@ void AppUi::render(Canvas& c, uint64_t nowMs) {
     if (screen_ == Screen::Error && countryPickerOpen_) drawCountryPicker(c);
     if (reportOpen_) drawReport(c);
     if ((screen_ == Screen::Home && !updatePrompt_) || screen_ == Screen::Error) drawSignOutHold(c, nowMs);
-    if (!toast_.empty()) animating_ = true;  // to expire it
+    if (!toast_.empty()) {
+        if (toastUntil_ == 0) toastUntil_ = nowMs + 3500;
+        if (nowMs >= toastUntil_) {
+            toast_.clear();
+            toastUntil_ = 0;
+        }
+    }
     if (platform::toastsEnabled()) {
         // platform::notify() on a desktop: over everything, under the top bar's right side.
         toastsDrawn_ = platform::toasts().version(nowMs);

@@ -114,8 +114,12 @@ bool download(const std::string& url, long size, std::string& out, const std::fu
     req.headers = {{"Accept", "application/octet-stream"}, {"User-Agent", "PSBox-Cloud-Gaming"}};
     out.clear();
     if (size > 0) out.reserve(static_cast<size_t>(size));
+    bool sizeExceeded = false;
     req.onBody = [&](const char* data, size_t len) {
-        if (out.size() + len > kMaxUnpacked) return false;
+        if (out.size() + len > kMaxUnpacked) {
+            sizeExceeded = true;
+            return false;
+        }
         out.append(data, len);
         return true;
     };
@@ -125,19 +129,26 @@ bool download(const std::string& url, long size, std::string& out, const std::fu
             progress(total > 0 ? std::min(1.0, static_cast<double>(got) / static_cast<double>(total)) : -1);
         };
     auto r = net::perform(req);
+    if (sizeExceeded) {
+        out.clear();
+        err = "download " + url + ": exceeded maximum package size limit (256 MB)";
+        return false;
+    }
     if (!r.ok()) {
+        out.clear();
         err = "download " + url + ": " + (r.status ? "HTTP " + std::to_string(r.status) : r.error);
         return false;
     }
     if (out.empty() && !r.body.empty()) {
         if (r.body.size() > kMaxUnpacked) {
-            err = "download " + url + ": body too large";
+            err = "download " + url + ": exceeded maximum package size limit (256 MB)";
             return false;
         }
         out = r.body;
     }
     if (size > 0 && static_cast<long>(out.size()) != size) {
         err = "download " + url + ": " + std::to_string(out.size()) + " bytes, " + std::to_string(size) + " expected";
+        out.clear();
         return false;
     }
     return true;
@@ -156,6 +167,7 @@ bool downloadToFile(const std::string& url, long size, const std::string& dstPat
     }
     size_t written = 0;
     bool writeErr = false;
+    bool sizeExceeded = false;
     net::Request req;
     req.url = url;
     req.followRedirects = true;
@@ -163,6 +175,7 @@ bool downloadToFile(const std::string& url, long size, const std::string& dstPat
     req.headers = {{"Accept", "application/octet-stream"}, {"User-Agent", "PSBox-Cloud-Gaming"}};
     req.onBody = [&](const char* data, size_t len) {
         if (written + len > kMaxUnpacked) {
+            sizeExceeded = true;
             writeErr = true;
             return false;
         }
@@ -181,7 +194,10 @@ bool downloadToFile(const std::string& url, long size, const std::string& dstPat
     }
     auto r = net::perform(req);
     if (r.ok() && written == 0 && !r.body.empty()) {
-        if (r.body.size() > kMaxUnpacked || std::fwrite(r.body.data(), 1, r.body.size(), f) != r.body.size()) {
+        if (r.body.size() > kMaxUnpacked) {
+            sizeExceeded = true;
+            writeErr = true;
+        } else if (std::fwrite(r.body.data(), 1, r.body.size(), f) != r.body.size()) {
             writeErr = true;
         } else {
             written = r.body.size();
@@ -194,6 +210,11 @@ bool downloadToFile(const std::string& url, long size, const std::string& dstPat
     bool syncOk = flushOk;
 #endif
     bool closeOk = (std::fclose(f) == 0);
+    if (sizeExceeded) {
+        fs::removeFile(dstPath);
+        err = "download " + url + ": exceeded maximum package size limit (256 MB)";
+        return false;
+    }
     if (writeErr || !flushOk || !syncOk || !closeOk) {
         fs::removeFile(dstPath);
         err = "could not write " + dstPath;
@@ -412,6 +433,8 @@ std::string buildWindowsUpdateBatchScript(const std::string& appDir, const std::
                     "setlocal\r\n"
                     "set \"APP_DIR=" + winApp + "\"\r\n"
                     "set \"STAGE_DIR=" + winStage + "\"\r\n"
+                    "set \"OLD_DIR=%APP_DIR%\\update.old\"\r\n"
+                    "set \"JOURNAL=%APP_DIR%\\update.journal\"\r\n"
                     "set \"PID=" + std::to_string(pid) + "\"\r\n"
                     "if not \"%PID%\"==\"0\" (\r\n"
                     ":wait_loop\r\n"
@@ -421,7 +444,22 @@ std::string buildWindowsUpdateBatchScript(const std::string& appDir, const std::
                     "    goto wait_loop\r\n"
                     ")\r\n"
                     ")\r\n"
+                    "rmdir /S /Q \"%OLD_DIR%\" 2>NUL\r\n"
+                    "mkdir \"%OLD_DIR%\" 2>NUL\r\n"
+                    "if exist \"%APP_DIR%\\psbox.exe\" copy /Y \"%APP_DIR%\\psbox.exe\" \"%OLD_DIR%\\psbox.exe\" >NUL\r\n"
+                    "echo swapping>\"%JOURNAL%\"\r\n"
                     "xcopy /E /Y /I \"%STAGE_DIR%\\*\" \"%APP_DIR%\\\" >NUL\r\n"
+                    "if errorlevel 1 (\r\n"
+                    "    if exist \"%OLD_DIR%\\psbox.exe\" copy /Y \"%OLD_DIR%\\psbox.exe\" \"%APP_DIR%\\psbox.exe\" >NUL\r\n"
+                    "    del /F /Q \"%JOURNAL%\" 2>NUL\r\n"
+                    "    rmdir /S /Q \"%OLD_DIR%\" 2>NUL\r\n"
+                    "    rmdir /S /Q \"%STAGE_DIR%\" 2>NUL\r\n"
+                    "    start \"\" \"%APP_DIR%\\psbox.exe\"\r\n"
+                    "    del \"%~f0\"\r\n"
+                    "    exit /b 1\r\n"
+                    ")\r\n"
+                    "del /F /Q \"%JOURNAL%\" 2>NUL\r\n"
+                    "rmdir /S /Q \"%OLD_DIR%\" 2>NUL\r\n"
                     "rmdir /S /Q \"%STAGE_DIR%\"\r\n"
                     "start \"\" \"%APP_DIR%\\psbox.exe\"\r\n"
                     "del \"%~f0\"\r\n";
@@ -661,12 +699,10 @@ bool installPs4Release(const Release& release, const std::string& dir, const std
     report(UpdateStep::Verifying, -1);
     if (!release.sha256Url.empty() && !verifyFileSha256(partPath, sha256Text, err, filename)) {
         fs::removeFile(partPath);
-        fs::removeFile(pkgPath);
         return false;
     }
     if (!release.sigUrl.empty() && !verifyFileSignature(partPath, sigBytes, kReleaseKey, err)) {
         fs::removeFile(partPath);
-        fs::removeFile(pkgPath);
         return false;
     }
     if (!fs::renameReplace(partPath, pkgPath)) {
@@ -675,6 +711,17 @@ bool installPs4Release(const Release& release, const std::string& dir, const std
         return false;
     }
     fs::makeWorldWritable(pkgPath);
+    // Prune older PSBox packages left behind in pkgDir so /data/pkg does not grow unbounded.
+    for (const auto& entry : fs::listDir(pkgDir)) {
+        if (entry == filename) continue;
+        const bool isPsboxPkg =
+            entry.rfind("PSBoxCloudGaming", 0) == 0 &&
+            ((entry.size() >= 4 && entry.compare(entry.size() - 4, 4, ".pkg") == 0) ||
+             (entry.size() >= 9 && entry.compare(entry.size() - 9, 9, ".pkg.part") == 0));
+        if (isPsboxPkg) {
+            fs::removeFile(pkgDir + "/" + entry);
+        }
+    }
     XC_LOGI("update ps4: %s verified at %s", release.tag.c_str(), pkgPath.c_str());
 
     report(UpdateStep::Installing, -1);
@@ -763,6 +810,9 @@ bool installLinuxRelease(const Release& release, const std::string& dir, const s
     }
     if (!fs::renameReplace(tmpPath, appImagePath)) {
         fs::removeFile(tmpPath);
+        if (!fs::exists(appImagePath)) {
+            restoreLinuxBackup(appImagePath);
+        }
         err = "could not replace " + appImagePath;
         return false;
     }
@@ -910,6 +960,10 @@ bool installRelease(const Release& release, const std::string& dir, const std::s
         err = release.tag + " is not newer than " + currentVersion;
         return false;
     }
+    if (!assetFilenameMatchesReleaseTag(release.assetName, release.tag)) {
+        err = "package filename " + release.assetName + " does not match release " + release.tag;
+        return false;
+    }
     switch (release.platform) {
     case UpdatePlatform::PS5:
         return installPs5Release(release, dir, report, err);
@@ -920,6 +974,12 @@ bool installRelease(const Release& release, const std::string& dir, const std::s
         return false;
     case UpdatePlatform::iOS:
         err = "Download the iOS IPA from GitHub Releases and sideload it manually.";
+        return false;
+    case UpdatePlatform::Switch:
+        err = "Download the Nintendo Switch NRO from GitHub Releases and copy it to /switch/psbox/ manually.";
+        return false;
+    case UpdatePlatform::WebOS:
+        err = "Download the LG webOS IPK from GitHub Releases and install it via Dev Mode or Homebrew Channel.";
         return false;
     case UpdatePlatform::Linux:
         return installLinuxRelease(release, dir, report, err);
@@ -1005,15 +1065,32 @@ bool cleanupStaleAndroidUpdate(const std::string& baseDir, const std::string& cu
     return true;
 }
 
+bool restoreLinuxBackup(const std::string& appImagePath) {
+    if (appImagePath.empty()) return false;
+    const std::string bakPath = appImagePath + ".bak";
+    if (!fs::exists(bakPath)) return false;
+    if (!fs::renameReplace(bakPath, appImagePath)) {
+        XC_LOGE("update linux: could not restore backup %s -> %s", bakPath.c_str(), appImagePath.c_str());
+        return false;
+    }
+    platform::makeExecutable(appImagePath);
+    XC_LOGW("update linux: restored AppImage backup %s", appImagePath.c_str());
+    return true;
+}
+
 bool cleanupStaleLinuxUpdate(const std::string& appImagePath) {
     if (appImagePath.empty()) return false;
+    bool changed = false;
     const std::string tmpPath = buildLinuxUpdateTempPath(appImagePath);
     if (!tmpPath.empty() && fs::exists(tmpPath)) {
         fs::removeFile(tmpPath);
         XC_LOGI("update linux: cleaned stale temp file %s", tmpPath.c_str());
-        return true;
+        changed = true;
     }
-    return false;
+    if (!fs::exists(appImagePath) && fs::exists(appImagePath + ".bak")) {
+        if (restoreLinuxBackup(appImagePath)) changed = true;
+    }
+    return changed;
 }
 
 }  // namespace xc::app

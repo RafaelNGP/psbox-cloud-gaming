@@ -56,6 +56,7 @@
 #include "ui/stream_keyboard.h"
 #include "ui/cloud_time.h"
 #include "ui/display_layout.h"
+#include "xcloud/catalog.h"
 #include "ui/image_cache.h"
 #include "ui/input_mode.h"
 #include "ui/loop_video_source.h"
@@ -3922,6 +3923,198 @@ static void testOnboardingHybridAnimation() {
     }
 }
 
+static void testSearchIdleCaretAndToastRedraw() {
+    using namespace xc::ui;
+    Fonts fonts{};
+    ImageCache images([] {});
+    AppUi app(fonts, images);
+    Canvas c(1920, 1080);
+
+    // Populate Home and enter Search (searchOnKeys_ == true).
+    app.showHome();
+    NavInput openSearch{};
+    openSearch.triangle = true;
+    app.handle(openSearch);
+    CHECK(app.wantsTextInput());
+    CHECK(app.needsRedraw(100));
+
+    // Render at t=100 (caret phase 0 -> ON). Subsequent frames within [100..529] MUST stay idle!
+    app.render(c, 100);
+    CHECK(!app.needsRedraw(116));
+    CHECK(!app.needsRedraw(250));
+    CHECK(!app.needsRedraw(529));
+
+    // At t=530 (caret phase 1 -> OFF), needsRedraw flips true exactly on the blink edge.
+    CHECK(app.needsRedraw(530));
+    app.render(c, 530);
+    CHECK(!app.needsRedraw(546));
+    CHECK(!app.needsRedraw(1059));
+
+    // At t=1060 (caret phase 2 -> ON), needsRedraw flips true again.
+    CHECK(app.needsRedraw(1060));
+    app.render(c, 1060);
+    CHECK(!app.needsRedraw(1100));
+
+    // Leave search back to Home, then trigger a toast and verify zero 60 FPS spin until expiry.
+    NavInput closeSearch{};
+    closeSearch.back = true;
+    app.handle(closeSearch);
+    app.render(c, 1200);
+    CHECK(!app.needsRedraw(1216));
+
+    app.showToast("Saved");
+    CHECK(app.needsRedraw(2000));
+    app.render(c, 2000);
+    // Toast lasts 3500 ms (until t=5500): must NOT request redraws in between.
+    CHECK(!app.needsRedraw(2016));
+    CHECK(!app.needsRedraw(3500));
+    CHECK(!app.needsRedraw(5499));
+    // At expiry deadline (t=5500), requests one redraw to clear toast, then stays idle.
+    CHECK(app.needsRedraw(5500));
+    app.render(c, 5500);
+    CHECK(!app.needsRedraw(5516));
+    CHECK(!app.needsRedraw(7000));
+}
+
+static void testLote3KoreanI18nAndLayoutFixes() {
+    using namespace xc::ui;
+
+    // 1. fold() preserves Korean Hangul syllables and Jamo while keeping Latin-1 folding & symbol stripping.
+    CHECK(fold("스타필드") == "스타필드");
+    CHECK(fold("ㅎㄱ") == "ㅎㄱ");
+    CHECK(fold("포트나이트 (Fortnite)") == "포트나이트  fortnite ");
+    CHECK(fold("São Paulo") == "sao paulo");
+    CHECK(fold("Halo™") == "halo ");
+
+    // 2. kKeptLanguages includes Korean ("ko").
+    bool hasKo = false;
+    for (const char* lang : xc::xcloud::kKeptLanguages) {
+        if (std::string(lang) == "ko") hasKo = true;
+    }
+    CHECK(hasKo);
+
+    // 3. Korean LanguageNoun is "한국어" (not "영어") and newly added Loft/TCG keys translate cleanly.
+    const Language prevLang = language();
+    setLanguage(Language::Korean);
+    CHECK(std::string(tr(Str::LanguageNoun)) == "한국어");
+    CHECK(std::string(xc::loft::loftText("Música do Loft")) == "로프트 음악");
+    CHECK(std::string(xc::loft::loftText("Booster PSBox TCG")) == "PSBox TCG 부스터");
+    CHECK(std::string(xc::loft::loftText("Sala Online PIN: ")) == "온라인 방 PIN: ");
+    CHECK(std::string(xc::loft::tcg::tcgText("Jogador 1")) == "플레이어 1");
+    CHECK(std::string(xc::loft::tcg::tcgText("Pronto para Duelar")) == "듀얼 준비 완료");
+
+    setLanguage(Language::English);
+    CHECK(std::string(xc::loft::loftText("Música do Loft")) == "Loft Music");
+    CHECK(std::string(xc::loft::loftText("Comer")) == "Eat");
+    CHECK(std::string(xc::loft::loftText("Beber")) == "Drink");
+    CHECK(std::string(xc::loft::tcg::tcgText("Assistir Partida")) == "Spectate Match");
+    setLanguage(prevLang);
+
+    // 4. UTF-8 safe popping never leaves split multi-byte sequences.
+    std::string koName = "스타필드";
+    utf8PopBack(koName);
+    CHECK(koName == "스타필");
+    utf8PopBack(koName);
+    CHECK(koName == "스타");
+    std::string latinName = "Café";
+    utf8PopBack(latinName);
+    CHECK(latinName == "Caf");
+
+    // 5. Console screen scroll brings focused items beyond rightEdge into view.
+    //    16:9: margin=96, rightEdge=1824, cardW=480, gap=40 -> 3 cards visible.
+    CHECK(consoleScrollStart(0, 6, 96, 1824, 480, 40) == 0);
+    CHECK(consoleScrollStart(2, 6, 96, 1824, 480, 40) == 0);
+    CHECK(consoleScrollStart(3, 6, 96, 1824, 480, 40) == 1);
+    CHECK(consoleScrollStart(5, 6, 96, 1824, 480, 40) == 3);
+    //    4:3 compact: margin=264, rightEdge=1656, cardW=430, gap=32 -> 3 cards visible.
+    CHECK(consoleScrollStart(4, 6, 264, 1656, 430, 32) == 2);
+
+    // 6. streamAspect Zoom/Stretch must NOT leak to full-frame 16:9 minigames when !streaming.
+    CHECK(!shouldFillFullDisplay(1920, 1080, false, true, 1));
+    CHECK(!shouldFillFullDisplay(1920, 1080, false, true, 2));
+    CHECK(!shouldFillFullDisplay(640, 480, false, true, 2));
+    CHECK(shouldFillFullDisplay(640, 480, false, false, 0));   // compact 4:3 UI/Loft fills
+    CHECK(shouldFillFullDisplay(640, 480, true, false, 2));    // streaming Zoom fills
+    CHECK(shouldFillFullDisplay(1920, 1080, true, false, 1));  // streaming Stretch fills
+
+    // 7. windowToLogicalCoords matches gpu.cpp 4:3 centered crop ([240..1680]) in compact UI mode.
+    float lx = 0.0f, ly = 0.0f;
+    CHECK(windowToLogicalCoords(0.0f, 0.0f, 640, 480, {}, 1920, 1080, false, false, lx, ly));
+    CHECK(std::fabs(lx - 240.0f) < 1.0f && std::fabs(ly - 0.0f) < 1.0f);
+    CHECK(windowToLogicalCoords(320.0f, 240.0f, 640, 480, {}, 1920, 1080, false, false, lx, ly));
+    CHECK(std::fabs(lx - 960.0f) < 1.0f && std::fabs(ly - 540.0f) < 1.0f);
+    CHECK(windowToLogicalCoords(640.0f, 480.0f, 640, 480, {}, 1920, 1080, false, false, lx, ly));
+    CHECK(std::fabs(lx - 1680.0f) < 1.0f && std::fabs(ly - 1080.0f) < 1.0f);
+    // In 16:9 full-frame minigame (uiFull=true) on 640x480, letterbox maps 0..640 -> 0..1920.
+    CHECK(windowToLogicalCoords(0.0f, 240.0f, 640, 480, {}, 1920, 1080, false, true, lx, ly));
+    CHECK(std::fabs(lx - 0.0f) < 1.0f && std::fabs(ly - 540.0f) < 1.0f);
+
+    // 8. Chained font fallback (custom font -> Inter-Bold -> NanumGothic) measures Hangul > 0,
+    //    and Font::loadMemory() supports valid "ttcf" TrueType Collection headers while rejecting truncated ones.
+    Fonts fonts{};
+    fonts.load("assets/fonts");
+    if (fonts.cjkFallback.loaded()) {
+        Font chained;
+        // Reuse regular's font file as primary and chain via fonts.bold -> cjkFallback.
+        CHECK(chained.load("assets/fonts/Inter-Regular.ttf"));
+        chained.setFallback(&fonts.bold);
+        CHECK(chained.measure("스타필드", 24) > 0);
+    }
+    {
+        Font badTtc;
+        const unsigned char truncTtc[] = {'t', 't', 'c', 'f', 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 99};
+        CHECK(!badTtc.loadMemory(truncTtc, sizeof(truncTtc), "trunc.ttc"));
+
+        // Wrap Inter-Regular.ttf inside a minimal valid 1-font TTC header at offset 16
+        // (shifting SFNT table offsets by +16) and confirm loadMemory() accepts it.
+        std::string ttfBytes;
+        if (xc::platform::readFile("assets/fonts/Inter-Regular.ttf", ttfBytes) && ttfBytes.size() > 64) {
+            std::vector<unsigned char> ttc(16 + ttfBytes.size(), 0);
+            ttc[0] = 't'; ttc[1] = 't'; ttc[2] = 'c'; ttc[3] = 'f';
+            ttc[5] = 1; // majorVersion = 1
+            ttc[11] = 1; // numFonts = 1
+            ttc[15] = 16; // offset[0] = 16
+            std::memcpy(ttc.data() + 16, ttfBytes.data(), ttfBytes.size());
+            const size_t nTables = (static_cast<size_t>(ttc[20]) << 8) | ttc[21];
+            for (size_t t = 0; t < nTables && 16 + 12 + 16 * (t + 1) <= ttc.size(); ++t) {
+                size_t p = 16 + 12 + 16 * t + 8;
+                uint32_t off = (uint32_t(ttc[p]) << 24) | (uint32_t(ttc[p + 1]) << 16) |
+                               (uint32_t(ttc[p + 2]) << 8) | uint32_t(ttc[p + 3]);
+                off += 16;
+                ttc[p] = static_cast<unsigned char>((off >> 24) & 0xFF);
+                ttc[p + 1] = static_cast<unsigned char>((off >> 16) & 0xFF);
+                ttc[p + 2] = static_cast<unsigned char>((off >> 8) & 0xFF);
+                ttc[p + 3] = static_cast<unsigned char>(off & 0xFF);
+            }
+            Font okTtc;
+            CHECK(okTtc.loadMemory(ttc.data(), ttc.size(), "wrapped.ttc"));
+            CHECK(okTtc.measure("ABC", 24) > 0);
+        }
+    }
+
+    // 9. Controller Square delete in Search removes one full Korean codepoint (never splits UTF-8).
+    {
+        ImageCache images([] {});
+        AppUi app(fonts, images);
+        GameTile g;
+        g.productId = "9NKO1";
+        g.titleId = "ko1";
+        g.name = "스타필드";
+        g.playable = true;
+        app.setRows({{"Featured", {g}}});
+        app.setSearchPools({g}, {g});
+        app.showHome();
+        NavInput openSearch{};
+        openSearch.triangle = true;
+        app.handle(openSearch);
+        app.setSearchQuery("스타필드");
+        NavInput sq{};
+        sq.square = true;
+        app.handle(sq);
+        CHECK(app.searchQuery() == "스타필");
+    }
+}
+
 void runUiTests() {
     testStrings();
     testAccentColor();
@@ -3959,4 +4152,6 @@ void runUiTests() {
     testGfnServicePlayErrorAndLockFreeScreen();
     testTouchOnlyHintsAndSettingsNoOpGuard();
     testOnboardingHybridAnimation();
+    testSearchIdleCaretAndToastRedraw();
+    testLote3KoreanI18nAndLayoutFixes();
 }

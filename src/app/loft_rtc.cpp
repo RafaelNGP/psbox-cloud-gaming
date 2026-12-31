@@ -30,6 +30,7 @@
 #include "ui/app_ui.h"
 #include "ui/font.h"
 #include "util/log.h"
+#include "util/poll_policy.h"
 
 #include <algorithm>
 #include <array>
@@ -298,6 +299,8 @@ public:
     bool idle() const { return phase_ == Phase::Idle && !request_.joinable() && closeCode_.empty(); }
     bool acceptingFriends() const { return friendsOnly_ && phase_ != Phase::Connected; }
     bool activeOpenRoom() const { return hosting_ && !friendsOnly_ && !code_.empty() && phase_ != Phase::Idle; }
+    bool hasActiveHostRoom() const { return hosting_ && !code_.empty() && phase_ != Phase::Idle; }
+    uint64_t createRetryAfterUntil() const { return createRetryAfterUntil_; }
     void close();
     void watch();
     void tick();
@@ -370,6 +373,9 @@ private:
     std::string requestAction_;
     std::string closeCode_;
     json::Value roomSnapshot_;
+    int emptyPollStreak_ = 0;
+    int pollErrorStreak_ = 0;
+    uint64_t createRetryAfterUntil_ = 0;
 
     void request(const char* action, const std::string& sdp = {});
     void status(const std::string& message = {});
@@ -526,6 +532,8 @@ void Room::reset() {
     publishOffer_ = false;
     nextPoll_ = nextPresence_ = nextAppearance_ = nextTvState_ = 0;
     nextRoomSync_ = nextRoomHome_ = 0;
+    emptyPollStreak_ = 0;
+    pollErrorStreak_ = 0;
     lastTvState_.clear();
     guestLiveUntil_ = 0;
     hostGameEnded.store(false);
@@ -722,6 +730,7 @@ void Room::disconnect(int slot, bool left) {
     else
         notify(link->connected ? (left ? Notice::Left : Notice::Interrupted) : Notice::Failed, link->visitor);
     nextPoll_ = 0;
+    emptyPollStreak_ = 0;
 }
 
 void Room::updateVisitors(const json::Value& reply, uint64_t now) {
@@ -777,11 +786,14 @@ void Room::updateVisitors(const json::Value& reply, uint64_t now) {
     if (reply["needOffer"].asBool() && !offer_) {
         try { prepareOffer(now); } catch (...) { return; }
         nextPoll_ = 0;
+        emptyPollStreak_ = 0;
     }
+    if (!peers.items().empty()) emptyPollStreak_ = 0;
 }
 
 void Room::tickVisitors(uint64_t now) {
     int count = 0;
+    bool hasConnecting = false;
     for (int slot=1; slot<=kMaxVisitors; ++slot) {
         auto& link = visitors_[slot];
         if (!link) continue;
@@ -800,7 +812,11 @@ void Room::tickVisitors(uint64_t now) {
             keyframeRequested.store(true);
             nextPresence_ = nextRoomSync_ = nextAppearance_ = nextTvState_ = 0;
         }
-        count += link->connected ? 1 : 0;
+        if (link->connected) {
+            ++count;
+        } else {
+            hasConnecting = true;
+        }
     }
     if (!star_ && !count && !offer_ && !visitors_[1]) {
         reset();
@@ -810,6 +826,7 @@ void Room::tickVisitors(uint64_t now) {
     if (count) {
         phase_ = Phase::Connected;
         deadline_ = now + 600000;
+        emptyPollStreak_ = 0;
     } else if (phase_ == Phase::Connected) {
         phase_ = Phase::Waiting;
         activeVideoProfile_ = 0;
@@ -826,8 +843,15 @@ void Room::tickVisitors(uint64_t now) {
     std::string sdp;
     if (offer_ && publishOffer_) sdp = offer_->peer->localDescription();
     if (now < nextPoll_ || (publishOffer_ && offer_ && sdp.empty() && drops_.empty())) return;
+    const bool hasPendingWork = hasConnecting || (publishOffer_ && offer_) || !drops_.empty();
+    const uint64_t pollBaseMs = util::roomPollBaseMs(count, kMaxVisitors, hasPendingWork, emptyPollStreak_);
+    if (count == 0 && !hasPendingWork) {
+        emptyPollStreak_ = std::min(emptyPollStreak_ + 1, 16);
+    } else {
+        emptyPollStreak_ = 0;
+    }
     request("poll",sdp);
-    nextPoll_ = now + (count == kMaxVisitors ? 5000 : 1000);
+    nextPoll_ = now + util::jitteredMs(pollBaseMs);
 }
 
 void Room::selectViewers(uint64_t now) {
@@ -977,12 +1001,24 @@ void Room::tick() {
                     const int http = int(reply["httpStatus"].asInt());
                     // A brief signaling outage must not tear down established direct connections.
                     if (requestAction_ == "poll" && (!http || http >= 500 || http == 429 || http == 408)) {
-                        nextPoll_ = now + (http == 429 ? 5000 : 2000);
+                        pollErrorStreak_ = std::min(pollErrorStreak_ + 1, 6);
+                        const int retryAfterSec = static_cast<int>(reply["retryAfterSec"].asInt(0));
+                        const uint64_t backoffMs = util::errorBackoffMs(
+                            pollErrorStreak_, 2000ULL, 60000ULL, http, retryAfterSec);
+                        nextPoll_ = now + util::jitteredMs(backoffMs);
                     } else {
+                        if (requestAction_ == "create") {
+                            const int retryAfterSec = static_cast<int>(reply["retryAfterSec"].asInt(0));
+                            if (http == 429 || retryAfterSec > 0) {
+                                const uint64_t waitMs = util::errorBackoffMs(1, 5000ULL, 120000ULL, http, retryAfterSec);
+                                createRetryAfterUntil_ = std::max(createRetryAfterUntil_, now + util::jitteredMs(waitMs));
+                            }
+                        }
                         failed(loft_rtc::signalingFailure(http,phase_ == Phase::Joining));
                         return;
                     }
                 } else if (requestAction_ == "poll") {
+                    pollErrorStreak_ = 0;
                     updateVisitors(reply,now);
                 } else if (phase_ == Phase::Creating) {
                     code_ = reply["code"].str();
@@ -991,6 +1027,9 @@ void Room::tick() {
                     passcode_.clear();
                     star_ = reply["multi"].asBool();
                     publishOffer_ = false;
+                    emptyPollStreak_ = 0;
+                    pollErrorStreak_ = 0;
+                    createRetryAfterUntil_ = 0;
                     deadline_ = now + 600000;
                     if (std::getenv("PSBOX_LOFT_PILOT_HOST")) {
                         std::fprintf(stdout, "Loft invite: %s\n", code_.c_str());
@@ -998,7 +1037,7 @@ void Room::tick() {
                     }
                     status();
                 } else if (phase_ == Phase::Joining && reply["waiting"].asBool()) {
-                    nextPoll_ = now + 1250;
+                    nextPoll_ = now + util::jitteredMs(1250ULL);
                 } else if (phase_ == Phase::Joining) {
                     attempt_ = reply["attempt"].str();
                     guestSlot_ = static_cast<int>(reply["slot"].asInt(1));
@@ -1367,6 +1406,11 @@ struct KartOnlineP2pSession {
     uint64_t lastTickMs = 0;
     uint64_t lastSyncMs = 0;
     uint64_t lastSignalMs = 0;
+    uint64_t startedAtMs = 0;
+    uint64_t nextSignalMs = 0;
+    int signalPollCount = 0;
+    int signalErrorStreak = 0;
+    bool signalTimedOut = false;
     int64_t hostRev = 0;
     loft::kart::KartEngine hostEngine;
     std::array<loft::kart::KartInput, loft::kart::kMaxRacers> hostInputs{};
@@ -1395,6 +1439,11 @@ struct KartOnlineP2pSession {
             signalInFlight = false;
             offerApplied = false;
             answerSent = false;
+            startedAtMs = 0;
+            nextSignalMs = 0;
+            signalPollCount = 0;
+            signalErrorStreak = 0;
+            signalTimedOut = false;
             rxInputs.fill(std::nullopt);
             hostInputs.fill(loft::kart::KartInput{});
         }
@@ -1407,7 +1456,10 @@ struct KartOnlineP2pSession {
 KartOnlineP2pSession g_kartP2p;
 
 void sendKartSignalAsync(loft::LoftScreen* loft, json::Value payload, std::function<void(json::Value)> onReply) {
-    if (!loft || (!loft->kartSettlementWriter && !loft->onlineWriter)) return;
+    if (!loft || (!loft->kartSettlementWriter && !loft->onlineWriter)) {
+        if (onReply) onReply({});
+        return;
+    }
     auto writer = loft->kartSettlementWriter ? loft->kartSettlementWriter : loft->onlineWriter;
     auto req = json::Value::object();
     req.set("kartOnline", std::move(payload));
@@ -1417,7 +1469,9 @@ void sendKartSignalAsync(loft::LoftScreen* loft, json::Value payload, std::funct
             try { reply = writer(std::move(req)); } catch (...) {}
             if (cb) cb(std::move(reply));
         }).detach();
-    } catch (...) {}
+    } catch (...) {
+        if (onReply) onReply({});
+    }
 }
 
 void bindAndTickKartOnlineP2p(loft::LoftScreen* loft, uint64_t nowMs) {
@@ -1436,8 +1490,13 @@ void bindAndTickKartOnlineP2p(loft::LoftScreen* loft, uint64_t nowMs) {
             g_kartP2p.mySeat = mySeat;
             g_kartP2p.matchId = matchId;
             g_kartP2p.lastTickMs = platform::nowMs();
+            g_kartP2p.startedAtMs = g_kartP2p.lastTickMs;
             g_kartP2p.lastSyncMs = 0;
             g_kartP2p.lastSignalMs = 0;
+            g_kartP2p.nextSignalMs = 0;
+            g_kartP2p.signalPollCount = 0;
+            g_kartP2p.signalErrorStreak = 0;
+            g_kartP2p.signalTimedOut = false;
             g_kartP2p.hostRev = 0;
             const uint64_t gen = g_kartP2p.gen;
             if (isHost) {
@@ -1584,11 +1643,26 @@ void bindAndTickKartOnlineP2p(loft::LoftScreen* loft, uint64_t nowMs) {
             }
         }
 
-        if (needSignalPoll && !g_kartP2p.signalInFlight && nowMs - g_kartP2p.lastSignalMs >= 500) {
-            g_kartP2p.lastSignalMs = nowMs;
-            g_kartP2p.signalInFlight = true;
+        bool logSignalTimeout = false;
+        if (needSignalPoll && !g_kartP2p.signalTimedOut) {
+            if (util::kartP2pSignalExpired(g_kartP2p.startedAtMs, nowMs)) {
+                g_kartP2p.signalTimedOut = true;
+                needSignalPoll = false;
+                logSignalTimeout = true;
+            } else if (!g_kartP2p.signalInFlight && nowMs >= g_kartP2p.nextSignalMs) {
+                g_kartP2p.lastSignalMs = nowMs;
+                const uint64_t intervalMs = util::kartP2pSignalIntervalMs(g_kartP2p.signalPollCount++);
+                g_kartP2p.nextSignalMs = nowMs + util::jitteredMs(intervalMs);
+                g_kartP2p.signalInFlight = true;
+            } else {
+                needSignalPoll = false;
+            }
         } else {
             needSignalPoll = false;
+        }
+        if (logSignalTimeout) {
+            XC_LOGW("kart p2p: signaling deadline reached (%llu ms); stopping rtc_poll",
+                    static_cast<unsigned long long>(util::kKartP2pSignalDeadlineMs));
         }
     }
 
@@ -1625,6 +1699,17 @@ void bindAndTickKartOnlineP2p(loft::LoftScreen* loft, uint64_t nowMs) {
                 std::lock_guard<std::mutex> lk(g_kartP2p.mutex);
                 if (!g_kartP2p.active.load(std::memory_order_acquire) || g_kartP2p.gen != gen) return;
                 g_kartP2p.signalInFlight = false;
+                if (reply.isNull() || reply.has("error")) {
+                    g_kartP2p.signalErrorStreak = std::min(g_kartP2p.signalErrorStreak + 1, 5);
+                    const int http = static_cast<int>(reply["httpStatus"].asInt(0));
+                    const int retryAfter = static_cast<int>(reply["retryAfterSec"].asInt(0));
+                    const uint64_t backoffMs = util::errorBackoffMs(
+                        g_kartP2p.signalErrorStreak, 1000ULL, 15000ULL, http, retryAfter);
+                    const uint64_t retryAt = platform::nowMs() + util::jitteredMs(backoffMs);
+                    g_kartP2p.nextSignalMs = std::max(g_kartP2p.nextSignalMs, retryAt);
+                } else {
+                    g_kartP2p.signalErrorStreak = 0;
+                }
                 if (g_kartP2p.isHost) {
                     if (reply["rtcAnswers"].isObject()) {
                         for (const auto& link : g_kartP2p.hostLinks) {
@@ -1708,6 +1793,8 @@ void tickLoftRtc() {
         bool refresh = true;
         uint64_t retryAt = 0;
         uint64_t listenAt = 0;
+        int errorStreak = 0;
+        int listenErrorStreak = 0;
         std::set<std::string> seenPendingRequests;
         std::set<std::string> seenInvites;
     };
@@ -1802,6 +1889,8 @@ void tickLoftRtc() {
         friends.requested.reset();
         friends.refresh = true;
         friends.retryAt = friends.listenAt = 0;
+        friends.errorStreak = 0;
+        friends.listenErrorStreak = 0;
         friends.seenPendingRequests.clear();
         friends.seenInvites.clear();
         friendActions.pendingInviteXuid.clear();
@@ -1899,6 +1988,7 @@ void tickLoftRtc() {
     if (friends.worker.joinable() && friends.ready.load(std::memory_order_acquire)) {
         friends.worker.join();
         if (friends.account == xuid && loft && friends.reply["ok"].asBool()) {
+            friends.errorStreak = 0;
             if (friends.action == "visit_preference") {
                 friends.allowed = friends.reply["allow"].asBool();
                 if (!friends.requested) loft->setAllowLoftFriends(*friends.allowed);
@@ -1931,8 +2021,18 @@ void tickLoftRtc() {
                 }
                 loft->setLoftFriends(std::move(rows));
             }
-        } else if (loft && friends.action == "visit_preference" && !friends.requested) {
-            loft->setAllowLoftFriends(friends.allowed.value_or(false));
+        } else {
+            if (friends.account == xuid) {
+                friends.errorStreak = std::min(friends.errorStreak + 1, 5);
+                const int http = static_cast<int>(friends.reply["httpStatus"].asInt(0));
+                const int retryAfter = static_cast<int>(friends.reply["retryAfterSec"].asInt(0));
+                const uint64_t backoffMs = util::errorBackoffMs(
+                    friends.errorStreak, 5000ULL, 120000ULL, http, retryAfter);
+                friends.retryAt = std::max(friends.retryAt, now + util::jitteredMs(backoffMs));
+            }
+            if (loft && friends.action == "visit_preference" && !friends.requested) {
+                loft->setAllowLoftFriends(friends.allowed.value_or(false));
+            }
         }
         friends.reply = {};
     }
@@ -1949,7 +2049,10 @@ void tickLoftRtc() {
         }
         if (!action.empty()) {
             friends.action = action;
-            friends.retryAt = now + (action == "friends" ? (loft->mode() == loft::LoftScreen::Mode::Multiplayer ? 10000 : 30000) : 5000);
+            const uint64_t baseMs = action == "friends"
+                ? (loft->mode() == loft::LoftScreen::Mode::Multiplayer ? 10000ULL : 30000ULL)
+                : 5000ULL;
+            friends.retryAt = now + util::jitteredMs(baseMs);
             payload.set("action", action);
             friends.ready.store(false, std::memory_order_relaxed);
             platform::startThread(friends.worker, [payload = std::move(payload)] {
@@ -1973,9 +2076,15 @@ void tickLoftRtc() {
             case Command::Watch: rtc.watch(); break;
         }
     }
+    if (rtc.hasActiveHostRoom()) {
+        friends.listenErrorStreak = 0;
+    }
+    friends.listenAt = std::max(friends.listenAt, rtc.createRetryAfterUntil());
     if (loft && xboxFriends && rtc.idle() && command == Command::None && now >= friends.listenAt &&
         friends.requested.value_or(friends.allowed.value_or(false)) && loftRtcAccountReady()) {
-        friends.listenAt = now + 5000;
+        friends.listenErrorStreak = std::min(friends.listenErrorStreak + 1, 4);
+        const uint64_t listenBackoffMs = util::errorBackoffMs(friends.listenErrorStreak, 5000ULL, 60000ULL, 0, 0);
+        friends.listenAt = now + util::jitteredMs(listenBackoffMs);
         rtc.create({}, true);
     }
     rtc.tick();

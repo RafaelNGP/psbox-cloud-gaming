@@ -154,6 +154,7 @@ bool resolveIPv4(const std::string& host, std::vector<uint32_t>& addrs, std::str
     // foreground transitions a moment to unblock netd.
     static constexpr uint32_t kBackoffMs[] = {150, 350, 700, 1200};
     int lastRc = 0;
+    bool waitedForForeground = false;
     for (int attempt = 0; attempt <= 4; ++attempt) {
         addrinfo* res = nullptr;
         const int rc = ::getaddrinfo(host.c_str(), nullptr, &hints, &res);
@@ -186,8 +187,12 @@ bool resolveIPv4(const std::string& host, std::vector<uint32_t>& addrs, std::str
         const bool retryable = (lastRc == EAI_AGAIN || lastRc == EAI_NODATA || lastRc == EAI_NONAME);
         if (!retryable || attempt == 4) break;
 
-        // If backgrounded during transition back from browser, wait briefly for foreground.
+        // If backgrounded during transition back from browser, wait briefly for foreground
+        // at most once per lookup; if still backgrounded afterward, stop retrying to avoid
+        // blocking the caller thread for multiple seconds while Android netd blocks DNS.
         if (!isAppInForeground()) {
+            if (waitedForForeground) break;
+            waitedForForeground = true;
             const uint64_t waitEnd = nowMs() + 1500;
             while (!isAppInForeground() && nowMs() < waitEnd) {
                 sleepMs(50);
@@ -196,6 +201,7 @@ bool resolveIPv4(const std::string& host, std::vector<uint32_t>& addrs, std::str
                 sleepMs(150);
                 continue;
             }
+            break;
         }
         sleepMs(kBackoffMs[attempt]);
     }

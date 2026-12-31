@@ -115,6 +115,18 @@ bool init() {
     const Result rcCsrng = csrngInitialize();
     g_csrngOk = R_SUCCEEDED(rcCsrng);
 
+    const AppletType appType = appletGetAppletType();
+    const bool titleOverride =
+        (appType == AppletType_Application || appType == AppletType_SystemApplication);
+    if (!titleOverride) {
+        std::fprintf(stderr,
+                     "switch init: running in Applet Mode (type=%d) with reduced RAM; "
+                     "launch via Title Override (hold R on a game) for full memory\n",
+                     static_cast<int>(appType));
+        notify("Applet Mode detected (low RAM) — launch via Title Override (hold R on a game)",
+               "switch: applet mode detected (type " + std::to_string(static_cast<int>(appType)) + ")");
+    }
+
     int err = 0;
     if (probeDirWritable("sdmc:/switch/psbox", err)) {
         g_dataDir = "sdmc:/switch/psbox";

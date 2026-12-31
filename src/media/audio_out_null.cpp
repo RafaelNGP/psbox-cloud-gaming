@@ -34,6 +34,7 @@ void audioStop() {
 void audioPause() {}
 void audioResume() {}
 bool audioIsPaused() { return false; }
+void audioHandleDeviceChange(bool) {}
 
 static std::atomic<int> g_padSpeakerVolume{100};
 

@@ -1619,15 +1619,17 @@ struct StreamSession::Impl {
         return true;
     }
 
-    void requestKeyframe() {
+    void requestKeyframe(bool sendRtcpPli = true) {
         if (!transportCfg.requiresXboxHandshake) {
             signaling.sendKeyframeRequest();
-            auto videoSnap = snapshotVideo();
-            if (videoSnap && videoSnap->isOpen()) {
-                try {
-                    videoSnap->requestKeyframe();
-                } catch (const std::exception& e) {
-                    XC_LOGW("RTCP PLI keyframe request failed: %s", e.what());
+            if (sendRtcpPli) {
+                auto videoSnap = snapshotVideo();
+                if (videoSnap && videoSnap->isOpen()) {
+                    try {
+                        videoSnap->requestKeyframe();
+                    } catch (const std::exception& e) {
+                        XC_LOGW("RTCP PLI keyframe request failed: %s", e.what());
+                    }
                 }
             }
             return;
@@ -1644,7 +1646,13 @@ struct StreamSession::Impl {
             sendResolution(opt.resolutionAlias);
         }
         if (keyframePending.exchange(false)) {
-            requestKeyframe();
+            try {
+                // H264Receiver already emitted RTCP PLI when setting keyframePending;
+                // flush only the signaling / control-channel keyframe request here.
+                requestKeyframe(/*sendRtcpPli=*/false);
+            } catch (const std::exception& e) {
+                XC_LOGW("deferred keyframe request: %s", e.what());
+            }
         }
     }
 
@@ -1749,6 +1757,7 @@ struct StreamSession::Impl {
             return;
         }
         if (checkpoint) checkpoint("session.tick: pending data-channel control");
+        tickVideoReceiver();
         flushPendingControl();
         if (checkpoint) checkpoint("session.tick: RTT probe");
         maybeProbeRtt(now);
@@ -1838,7 +1847,21 @@ struct StreamSession::Impl {
         keepaliveCv.notify_all();
     }
 
+    void tickVideoReceiver() {
+        if (closed.load(std::memory_order_acquire) || !open) return;
+        std::shared_ptr<rtc::Track> videoSnap;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            videoSnap = video;
+        }
+        if (!videoSnap || !videoSnap->isOpen()) return;
+        if (auto rx = videoReceiver.lock()) {
+            rx->onTimer(platform::nowMs());
+        }
+    }
+
     void detach() {
+        if (auto rx = videoReceiver.lock()) rx->clearSendCallback();
         stopKeepaliveWorker();
         if (keepaliveThread.joinable()) {  // after close(): tick() starts no other
             keepaliveThread.join();
@@ -1883,6 +1906,7 @@ struct StreamSession::Impl {
 
     void close() {
         closed.store(true, std::memory_order_release);
+        if (auto rx = videoReceiver.lock()) rx->clearSendCallback();
         stopKeepaliveWorker();
         {
             std::lock_guard<std::mutex> lock(rttState->mutex);
@@ -2153,6 +2177,7 @@ void StreamSession::setMaxBitrate(uint32_t bps) {
 }
 
 void StreamSession::tick(const std::function<void(const char*)>& checkpoint) { impl_->tick(checkpoint); }
+void StreamSession::tickVideoReceiver() { impl_->tickVideoReceiver(); }
 void StreamSession::sendGfnQos() { impl_->sendGfnQos(); }
 void StreamSession::close() { impl_->close(); }
 int StreamSession::rttMs() const {

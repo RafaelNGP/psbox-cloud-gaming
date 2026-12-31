@@ -10,6 +10,7 @@
 #include "app/session_options.h"
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace xc::json {
@@ -17,6 +18,30 @@ class Value;
 }
 
 namespace xc::app {
+
+// Canonical stream resolution helpers (single source of truth):
+// 0 = "1080p", 1 = "720p", 2 = "best" (1440p/4K/Auto), 4 = "1080p-hq" (legacy 3 -> 0).
+constexpr int normalizeResolutionInt(int code) {
+    return (code == 1 || code == 2 || code == 4) ? code : 0;
+}
+inline int resolutionStringToInt(std::string_view res) {
+    if (res == "720p") return 1;
+    if (res == "1440p" || res == "best" || res == "4k" || res == "2160p") return 2;
+    if (res == "1080p-hq") return 4;
+    return 0;  // includes legacy "1080p-8m" -> "1080p"
+}
+constexpr const char* resolutionIntToString(int code) {
+    return code == 1 ? "720p"
+         : code == 4 ? "1080p-hq"
+         : code == 2 ? "best"
+                     : "1080p";
+}
+constexpr const char* resolutionIntToGfnLabel(int code) {
+    return code == 1 ? "720p"
+         : code == 4 ? "1080p HQ"
+         : code == 2 ? "Best"
+                     : "1080p";
+}
 
 json::Value keyMapToJson(const input::KeyMap& m);
 input::KeyMap keyMapFromJson(const json::Value& v, const input::KeyMap& fallback);
@@ -91,10 +116,14 @@ inline std::string gameProfileKey(const std::string& productId, const std::strin
     return !productId.empty() ? productId : titleId;
 }
 
-// Normalizes a GFN store filter token (lowercase; "all" -> "").
+// Normalizes a GFN store filter token (lowercase allowlist; "all" -> "").
 std::string normalizeGfnStore(const std::string& raw);
-// Normalizes a GFN login provider code (uppercase; empty / "AUTO" -> ""; "ABY" -> "ABYA").
+// Normalizes a GFN login provider code (uppercase allowlist; empty / "AUTO" -> ""; "ABY" -> "ABYA").
 std::string normalizeGfnProvider(const std::string& raw);
+// Normalizes a GFN region/zone code (empty / "AUTO" -> ""; rejects invalid characters / overly long strings).
+std::string normalizeGfnRegion(const std::string& raw);
+// Normalizes a UI language code to canonical ui::languageCode() ("en", "pt-BR", "es", "fr", "de", "it", "ko") or "" if invalid.
+std::string normalizeLanguageCode(std::string_view raw);
 
 struct Settings {
     std::string language = "en";     // ui::languageCode()

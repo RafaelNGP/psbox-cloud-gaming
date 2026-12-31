@@ -303,23 +303,67 @@ bool handleAccountAction(const std::string& action, const json::Value& body, std
                 }
             }
         }
+        auto isExplicitAutoOrEmpty = [](const std::string& raw, const char* extraWord = nullptr) {
+            size_t s = 0, e = raw.size();
+            while (s < e && std::isspace(static_cast<unsigned char>(raw[s]))) ++s;
+            while (e > s && std::isspace(static_cast<unsigned char>(raw[e - 1]))) --e;
+            if (s == e) return true;
+            std::string low = raw.substr(s, e - s);
+            for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (low == "auto") return true;
+            if (extraWord && low == extraWord) return true;
+            return false;
+        };
+        std::string nextRegion;
+        bool hasRegion = false;
+        if (body.has("region") && body["region"].isString()) {
+            const std::string rawReg = body["region"].str();
+            nextRegion = normalizeGfnRegion(rawReg);
+            if (nextRegion.empty() && !isExplicitAutoOrEmpty(rawReg)) {
+                err = "invalid region";
+                return false;
+            }
+            hasRegion = true;
+        }
+        std::string nextProv;
+        bool hasProv = false;
+        if (body.has("provider") && body["provider"].isString()) {
+            const std::string rawProv = body["provider"].str();
+            nextProv = normalizeGfnProvider(rawProv);
+            if (nextProv.empty() && !isExplicitAutoOrEmpty(rawProv)) {
+                err = "invalid provider";
+                return false;
+            }
+            hasProv = true;
+        }
+        std::string nextStore;
+        bool hasStore = false;
+        if (body.has("preferredStore") && body["preferredStore"].isString()) {
+            const std::string rawStore = body["preferredStore"].str();
+            nextStore = normalizeGfnStore(rawStore);
+            if (nextStore.empty() && !isExplicitAutoOrEmpty(rawStore, "all")) {
+                err = "invalid store";
+                return false;
+            }
+            hasStore = true;
+        }
         {
             std::lock_guard<std::mutex> lock(g_settingsMutex);
             prevProv = g_settings.gfnProvider;
             prevReg = g_settings.gfnRegion;
-            if (body.has("region") && body["region"].isString()) g_settings.gfnRegion = body["region"].str();
-            if (body.has("provider") && body["provider"].isString()) {
-                const std::string normProv = normalizeGfnProvider(body["provider"].str());
-                if (normProv != g_settings.gfnProvider) {
-                    g_settings.gfnProvider = normProv;
+            if (hasRegion) {
+                g_settings.gfnRegion = nextRegion;
+            }
+            if (hasProv) {
+                if (nextProv != g_settings.gfnProvider) {
+                    g_settings.gfnProvider = nextProv;
                     g_settings.gfnRegion.clear();
                     providerChanged = true;
                 }
             }
-            if (body.has("preferredStore") && body["preferredStore"].isString()) {
-                const std::string norm = normalizeGfnStore(body["preferredStore"].str());
-                if (norm != g_settings.gfnPreferredStore) {
-                    g_settings.gfnPreferredStore = norm;
+            if (hasStore) {
+                if (nextStore != g_settings.gfnPreferredStore) {
+                    g_settings.gfnPreferredStore = nextStore;
                     storeChanged = true;
                 }
             }
@@ -376,6 +420,28 @@ bool automaticReportsEnabled() {
 
 std::string crashMarkerPath() { return platform::dataDir() + "/crash.marker"; }
 
+std::vector<std::string> collectPrivateWords() {
+    std::vector<std::string> words;
+    auto add = [&](std::string w) {
+        if (w.size() >= 3 && std::find(words.begin(), words.end(), w) == words.end()) {
+            words.push_back(std::move(w));
+        }
+    };
+    if (g_ui) {
+        add(g_ui->gamertag());
+        for (auto& name : g_ui->consoleNames()) add(std::move(name));
+    }
+    for (int i = 0; i < input::kMaxPads; ++i) add(input::padUserName(i));
+    {
+        std::lock_guard<std::mutex> lock(g_settingsMutex);
+        add(g_settings.psboxDisplayName);
+        add(g_settings.psboxUserId);
+    }
+    add(webServerToken());
+    add(webServerPairingCode());
+    return words;
+}
+
 // "Report a problem": the bug form's link, filled in, as a QR code. `what`
 // is the error shown (empty from Settings); `previousSession` takes the log
 // of the session that went down instead of this one.
@@ -391,9 +457,7 @@ void openReport(const std::string& what, bool previousSession, const std::string
     if (logText.empty()) {
         logText = log::recentLogs();
     }
-    std::vector<std::string> privateWords = {g_ui->gamertag()};
-    for (int i = 0; i < input::kMaxPads; ++i) privateWords.push_back(input::padUserName(i));
-    for (auto& name : g_ui->consoleNames()) privateWords.push_back(std::move(name));
+    std::vector<std::string> privateWords = collectPrivateWords();
     report::Info info;
     std::string whatText = what.empty() ? "Reported from Settings" : what;
     if (!platform::dataDirWritable() || !platform::dataDirNote().empty()) {
@@ -1047,7 +1111,8 @@ bool coreStartup() {
                 }
                 if (root.has("resolution") && root["resolution"].isString()) {
                     const std::string res = root["resolution"].str();
-                    const bool known = res == "best" || res == "1080p" || res == "720p" || (res == "1440p" && allow1440Locked());
+                    const bool known = res == "best" || res == "1080p" || res == "1080p-hq" || res == "720p" ||
+                                       (res == "1440p" && allow1440Locked());
                     if (known && res != g_settings.resolution) {
                         g_settings.resolution = res;
                         changed = true;
@@ -1058,6 +1123,13 @@ bool coreStartup() {
                     if (val != g_settings.voiceRouting) {
                         g_settings.voiceRouting = val;
                         media::audioSetVoiceRouting(g_settings.voiceRouting);
+                        changed = true;
+                    }
+                }
+                if (root.has("gameVolume")) {
+                    int val = static_cast<int>(std::clamp<int64_t>(root["gameVolume"].asInt(g_settings.gameVolume), 0, 200));
+                    if (val != g_settings.gameVolume) {
+                        g_settings.gameVolume = val;
                         changed = true;
                     }
                 }
@@ -1283,16 +1355,12 @@ bool coreStartup() {
                     }
                 }
                 if (root.has("language")) {
-                    std::string val = root["language"].str();
-                    if (val.empty()) val = "auto";
-                    if (val == "auto" || val == "en" || val == "pt" || val == "es" ||
-                        val == "fr" || val == "de" || val == "it") {
-                        if (val != g_settings.language) {
-                            g_settings.language = val;
-                            ui::setLanguage(ui::languageFromCode(g_settings.language));
-                            languageChanged = true;
-                            changed = true;
-                        }
+                    std::string val = normalizeLanguageCode(root["language"].str());
+                    if (!val.empty() && val != g_settings.language) {
+                        g_settings.language = val;
+                        ui::setLanguage(ui::languageFromCode(g_settings.language));
+                        languageChanged = true;
+                        changed = true;
                     }
                 }
                 if (root.has("touchpadMouse")) {
@@ -1702,12 +1770,16 @@ bool coreStartup() {
         },
         /*accountAction=*/[](const std::string& action, const json::Value& body, std::string& err) -> bool {
             return handleAccountAction(action, body, err);
+        },
+        /*getPrivateWords=*/[]() -> std::vector<std::string> {
+            return collectPrivateWords();
         }
     });
+    bool webStarted = false;
     if (g_settings.webServerEnabled) {
-        startWebServer();
+        webStarted = startWebServer();
     }
-    g_ui->setWebUrl(webServerUrl());
+    g_ui->setWebUrl(webStarted ? webServerUrl() : std::string());
     g_ui->setHardwareCursor(shell::caps().systemPointer);
     syncSystemCursor();
     {
@@ -1874,7 +1946,7 @@ bool coreStartup() {
                 if (!ctx.empty()) ctx += '\n';
                 ctx += g_lastCrash.crash;
             }
-            report::queueAutomatic(g_lastCrash.kind, g_lastCrash.stage, ctx, prevLogPath);
+            report::queueAutomatic(g_lastCrash.kind, g_lastCrash.stage, ctx, prevLogPath, collectPrivateWords());
         }
     }
     if (!net::initTls(g_autoplay.badCa ? platform::assetDir() + "/missing.pem" : platform::caBundlePath())) {
@@ -2178,7 +2250,7 @@ void Core::dispatchUiAction(const ui::UiEvent& ev) {
                 if (ev.gfnProviderConfirmed) {
                     g_settings.gfnRegion.clear();
                 } else {
-                    g_settings.gfnRegion = ev.gfnRegion;
+                    g_settings.gfnRegion = normalizeGfnRegion(ev.gfnRegion);
                 }
                 const std::string normStore = normalizeGfnStore(ev.gfnPreferredStore);
                 if (normStore != g_settings.gfnPreferredStore) {
@@ -2303,10 +2375,7 @@ bool Core::frame() {
         size_t i = static_cast<size_t>(sc);
         if (sc != ui::Screen::Streaming && sc != ui::Screen::Launching && i < std::size(kNames)) crash::setStage(kNames[i]);
         if (sc == ui::Screen::Error && g_autoplay.title.empty() && automaticReportsEnabled()) {
-            auto names = g_ui->consoleNames();
-            names.push_back(g_ui->gamertag());
-            for (int padIndex = 0; padIndex < input::kMaxPads; ++padIndex)
-                names.push_back(input::padUserName(padIndex));
+            auto names = collectPrivateWords();
             std::string uiErr = g_ui->errorMessage();
             for (char& ch : uiErr) {
                 if (ch == '\r' || ch == '\n') ch = ' ';
@@ -2599,7 +2668,8 @@ bool Core::frame() {
             }
         }
     } else {
-        if ((backPressed || backKey) && !(g_ui->isLoftKartMode(true) && input::circleConfirms())) {
+        if ((backPressed || backKey || input::isRemoteBackHeld()) &&
+            !(g_ui->isLoftKartMode(true) && input::circleConfirms())) {
             pad.btnB = true;
         }
     }

@@ -601,35 +601,51 @@ bool init(bool /*preferGpu*/) {
     }
     sceVideoOutSetFlipRate(handle, 0); // 60 Hz
 
-    void* mapped = nullptr;
-    int64_t physAddr = 0;
-    bool isDirect = false;
-    int rc = -1;
-    size_t directMemSize = sceKernelGetDirectMemorySize();
-    if (directMemSize >= kMemoryBytes) {
-        rc = sceKernelAllocateDirectMemory(0, static_cast<int64_t>(directMemSize),
-                                           kMemoryBytes, kMemoryAlignment, kMemoryTypeGarlic, &physAddr);
-        if (rc == 0) {
-            rc = sceKernelMapDirectMemory(&mapped, kMemoryBytes, kMapProtection, 0, physAddr, kMemoryAlignment);
-            if (rc == 0 && mapped) {
-                isDirect = true;
-            } else {
-                sceKernelReleaseDirectMemory(physAddr, kMemoryBytes);
-                physAddr = 0;
-                mapped = nullptr;
-            }
+    // Reclaim any GPU converter left pending from a previous busy shutdown.
+    if (g_gpuConvert) {
+        std::lock_guard<std::mutex> submitLock(g_submitDoneMutex);
+        if (x4_gpu_convert_close(&g_gpuConvert, sceKernelGetProcessTime())) {
+            g_gpuConvertTried = false;
+            XC_LOGI("display: reclaimed previously pending GPU NV12 converter");
+        } else {
+            g_gpuConvertTried = true;
+            XC_LOGW("display: previous GPU NV12 converter still pending; reusing retained scanout memory");
         }
     }
-    if (!isDirect || !mapped) {
-        rc = sceKernelMapNamedFlexibleMemory(&mapped, kMemoryBytes, kMapProtection, 0, "display_fb");
-        if (rc != 0 || !mapped) {
-            XC_LOGE("display: allocate direct and flexible memory failed: 0x%08x", static_cast<unsigned>(rc));
-            sceVideoOutClose(handle);
-            return false;
+
+    void* mapped = g_mappedMemory;
+    int64_t physAddr = g_physAddr;
+    bool isDirect = g_isDirectMemory;
+    int rc = 0;
+    if (!mapped) {
+        size_t directMemSize = sceKernelGetDirectMemorySize();
+        if (directMemSize >= kMemoryBytes) {
+            rc = sceKernelAllocateDirectMemory(0, static_cast<int64_t>(directMemSize),
+                                               kMemoryBytes, kMemoryAlignment, kMemoryTypeGarlic, &physAddr);
+            if (rc == 0) {
+                rc = sceKernelMapDirectMemory(&mapped, kMemoryBytes, kMapProtection, 0, physAddr, kMemoryAlignment);
+                if (rc == 0 && mapped) {
+                    isDirect = true;
+                } else {
+                    sceKernelReleaseDirectMemory(physAddr, kMemoryBytes);
+                    physAddr = 0;
+                    mapped = nullptr;
+                }
+            }
         }
-        XC_LOGI("display: %zu bytes of flexible memory at %p (direct memory fallback)", kMemoryBytes, mapped);
+        if (!isDirect || !mapped) {
+            rc = sceKernelMapNamedFlexibleMemory(&mapped, kMemoryBytes, kMapProtection, 0, "display_fb");
+            if (rc != 0 || !mapped) {
+                XC_LOGE("display: allocate direct and flexible memory failed: 0x%08x", static_cast<unsigned>(rc));
+                sceVideoOutClose(handle);
+                return false;
+            }
+            XC_LOGI("display: %zu bytes of flexible memory at %p (direct memory fallback)", kMemoryBytes, mapped);
+        } else {
+            XC_LOGI("display: %zu bytes of direct memory at %p", kMemoryBytes, mapped);
+        }
     } else {
-        XC_LOGI("display: %zu bytes of direct memory at %p", kMemoryBytes, mapped);
+        XC_LOGI("display: reusing retained %zu-byte scanout memory at %p", kMemoryBytes, mapped);
     }
 
     g_mappedMemory = mapped;
@@ -698,7 +714,13 @@ void shutdown() {
             XC_LOGW("display: GPU NV12 converter kept live (pending EOP); retaining scanout memory");
         }
     }
-    g_gpuConvertTried = false;
+    if (!gpuBusy) {
+        g_gpuConvertTried = false;
+    } else {
+        // Keep g_gpuConvertTried=true while the previous converter is still live so
+        // a follow-up init()+present() never allocates a second converter over it.
+        g_gpuConvertTried = true;
+    }
     g_gpuConvertLogged = false;
     g_gpuConvertEnabled = false;
     g_rowPool.reset();
@@ -1097,6 +1119,12 @@ bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV,
 }
 
 void setOverlay(const uint32_t* pixels, int x, int y, int w, int h, uint8_t opacity) {
+    if (!pixels || w <= 0 || h <= 0 || opacity == 0) {
+        // Release idle ~8.3 MB overlay slots immediately when hiding the overlay
+        // during an active stream instead of retaining up to ~25 MB until stream exit.
+        g_overlayPool.releaseUnused();
+        return;
+    }
     (void)g_overlayPool.update(pixels, x, y, w, h, opacity);
 }
 

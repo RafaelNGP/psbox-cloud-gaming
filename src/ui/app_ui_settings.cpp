@@ -1500,9 +1500,9 @@ void AppUi::drawSettings(Canvas& c) {
         }
     }
 
-    // Web UI / Remote QR panel on the right side (x = 1310..1850; omitted on compact 4:3 dual-screen)
-    if (tester_ == Tester::None && !pickerOpen_ && !compact43_) {
-        std::string displayUrl = !webUrl_.empty() ? webUrl_ : "http://" + platform::localIPv4() + ":8080";
+    // Web UI / Remote QR panel on the right side (x = 1310..1850; omitted on compact 4:3 dual-screen or when server is offline)
+    if (tester_ == Tester::None && !pickerOpen_ && !compact43_ && !webUrl_.empty()) {
+        std::string displayUrl = webUrl_;
         std::string qrUrl = app::appendWebServerToken(displayUrl);
         std::string pairCode = app::webServerPairingCode();
         Rect panel{1310, 184, 540, 724};
@@ -2497,9 +2497,7 @@ void AppUi::drawGameSettings(Canvas& c) {
         } else {
             std::string cut = detail_.name;
             while (!cut.empty() && fonts_.bold.measure(title + "  \xE2\x80\xA2  " + cut + "...", 40) > 960) {
-                do {
-                    cut.pop_back();
-                } while (!cut.empty() && (static_cast<uint8_t>(cut.back()) & 0xC0) == 0x80);
+                utf8PopBack(cut);
             }
             title = title + "  \xE2\x80\xA2  " + cut + "...";
         }

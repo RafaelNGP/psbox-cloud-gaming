@@ -25,6 +25,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 namespace xc::stream {
@@ -37,6 +38,14 @@ public:
     media::VideoCodec codec() const { return codec_; }
 
     void incoming(rtc::message_vector& messages, const rtc::message_callback& send) override;
+    bool requestKeyframe(const rtc::message_callback& send) override;
+
+    // Periodic stall-recovery timer (callable from a timer/video loop every
+    // 25-50 ms or directly in unit tests). Re-NACKs aged holes, drops expired
+    // incomplete frames, and emits RTCP PLI + onKeyframeNeeded when RTP stalls.
+    void onTimer(uint64_t nowMs, const rtc::message_callback& send);
+    void onTimer(uint64_t nowMs);
+    void clearSendCallback();
 
     // Test hook: hold back this percentage of incoming RTP packets and
     // deliver each one 30 ms after it is NACKed, like a retransmission (a real
@@ -89,20 +98,25 @@ private:
     void clearRing();
 
     bool isAllowedMediaPt(uint8_t pt) const;
-    void accept(const uint8_t* d, size_t n, uint64_t now, const rtc::message_callback& send, bool fromRepair = false);
+    void accept(const uint8_t* d, size_t n, uint64_t now, const rtc::message_callback& send, bool& keyframeCb,
+                bool fromRepair = false);
     int64_t unwrap(uint16_t seq);
     void noteGap(int64_t from, int64_t to, uint64_t now, const rtc::message_callback& send);
     void resendNacks(uint64_t now, const rtc::message_callback& send);
     void sendNack(const std::vector<int64_t>& seqs, const rtc::message_callback& send);
     void sendPli(const rtc::message_callback& send);
-    void askKeyframe(const rtc::message_callback& send);
+    void askKeyframe(uint64_t now, const rtc::message_callback& send, bool& keyframeCb, bool dropUntilKey = true);
     void recordNackReturn(uint64_t delayMs);
+    uint64_t lossWaitMsLocked() const;
+    uint64_t p95NackReturnMsLocked() const;
     // Emits every complete frame from nextSeq_ on; gives up on holes older
     // than the retransmission wait.
-    void drain(uint64_t now, rtc::message_vector& out, const rtc::message_callback& send);
+    void drain(uint64_t now, rtc::message_vector& out, const rtc::message_callback& send, bool& keyframeCb);
     bool resync(rtc::message_vector& out);
     bool assemble(int64_t first, int64_t last, std::vector<uint8_t>& annexB, bool& keyframe) const;
 
+    mutable std::mutex stateMutex_;
+    rtc::message_callback cachedSend_;
     std::function<void()> onKeyframeNeeded_;
     VideoReceiveStats& stats_;
     VideoRepair repair_;

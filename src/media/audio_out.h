@@ -18,6 +18,9 @@ void audioStop();
 void audioPause();
 void audioResume();
 bool audioIsPaused();
+// Notify the audio output backend of a hotplug / device-loss event so it can
+// reopen the playback device automatically if it was running.
+void audioHandleDeviceChange(bool removed);
 void audioSetRoute(AudioRoute route);
 AudioRoute audioRoute();
 // The game's volume: 1 as it comes, up to 2 (louder, clipped at full scale).

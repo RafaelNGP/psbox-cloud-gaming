@@ -287,6 +287,8 @@ private:
     int onlineLoftCount_ = -1;
     int onlineQueueCount_ = -1;
     float onlinePollTimer_ = 0.0f;
+    float onlinePollNextInterval_ = 1.0f;
+    int onlinePollErrorStreak_ = 0;
     bool onlinePollBusy_ = false;
     bool onlineReadyActive_ = false;
     bool onlineMyReady_ = false;

@@ -3866,6 +3866,15 @@ static void testRemoteBackAndMenuPulses() {
     CHECK(takeRemoteMenuPressed());
     CHECK(!takeRemoteBackPressed());
     CHECK(!takeRemoteMenuPressed());
+
+    // Held Back state supports UI hold/repeat independently of one-shot pulse
+    setRemoteBackHeld(false);
+    CHECK(!isRemoteBackHeld());
+    setRemoteBackHeld(true);
+    CHECK(isRemoteBackHeld());
+    CHECK(!takeRemoteBackPressed());
+    setRemoteBackHeld(false);
+    CHECK(!isRemoteBackHeld());
 }
 
 static void testTouchContinuousHoldPast2Seconds() {

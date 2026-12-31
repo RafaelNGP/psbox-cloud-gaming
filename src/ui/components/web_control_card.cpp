@@ -12,9 +12,10 @@ namespace xc::ui {
 
 std::string WebControlCard::resolveUrl(const std::string& customUrl, const std::string& path) {
     if (!customUrl.empty()) return customUrl;
-    std::string ip = platform::localIPv4();
-    if (ip.empty() || ip == "0.0.0.0") ip = "127.0.0.1";
-    return "http://" + ip + ":8080" + path;
+    if (!app::isWebServerRunning()) return {};
+    std::string base = app::webServerUrl();
+    if (base.empty()) return {};
+    return base + path;
 }
 
 std::string WebControlCard::resolveQrUrl(const std::string& customUrl, const std::string& path) {
@@ -53,6 +54,14 @@ void WebControlCard::draw(Canvas& c, const Fonts& fonts, const Options& opts) co
     cy += 12;
 
     std::string displayUrl = resolveUrl(opts.url, opts.path);
+    if (displayUrl.empty()) {
+        int offPx = (card.w < 440) ? 18 : 20;
+        std::string offLbl = fonts.semibold.fit(tr(Str::AccountDisconnected), offPx, card.w - 48);
+        int ow = fonts.semibold.measure(offLbl, offPx);
+        int midY = cy + std::max(0, (card.y + card.h - 24 - cy) / 2);
+        fonts.semibold.draw(c, offLbl, card.x + (card.w - ow) / 2, midY, offPx, kDim);
+        return;
+    }
     std::string qrTargetUrl = resolveQrUrl(opts.url, opts.path);
     std::string pairCode = app::webServerPairingCode();
 

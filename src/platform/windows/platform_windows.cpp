@@ -525,6 +525,10 @@ bool writeFileAtomic(const std::string& path, const std::string& data) {
     return true;
 }
 
+bool writeFileAtomicPrivate(const std::string& path, const std::string& data) {
+    return writeFileAtomic(path, data);
+}
+
 void makePrivate(const std::string&) {}
 
 std::string deviceHardwareId() { return {}; }

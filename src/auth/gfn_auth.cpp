@@ -365,12 +365,11 @@ bool GfnAuthManager::save() const {
         saved_ = false;
         return false;
     }
-    if (!platform::writeFileAtomic(filePath_, stored)) {
+    if (!platform::writeFileAtomicPrivate(filePath_, stored)) {
         XC_LOGE("gfn auth: could not write token store %s (errno %d)", filePath_.c_str(), errno);
         saved_ = false;
         return false;
     }
-    platform::makePrivate(filePath_);
     saved_ = true;
     return true;
 }
@@ -628,11 +627,10 @@ bool GfnAuthManager::signInDevice(const std::function<void(const std::string&, c
             device += hex[b >> 4];
             device += hex[b & 15];
         }
-        if (!platform::writeFileAtomic(path, device)) {
+        if (!platform::writeFileAtomicPrivate(path, device)) {
             err = "Cannot store GeForce NOW device ID";
             return false;
         }
-        platform::makePrivate(path);
     }
     req.url = endpoints_.deviceUrl;
     req.method = "POST";

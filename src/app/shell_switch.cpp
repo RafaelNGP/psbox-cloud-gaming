@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
 // Nintendo Switch application shell (pure libnx appletMainLoop + HID touchscreen).
+#include "app/app_core.h"
 #include "app/shell.h"
 #include "display/display.h"
+#include "media/audio_out.h"
 #include "util/log.h"
 
 #include <switch.h>
@@ -24,10 +26,31 @@ std::mutex g_textMutex;
 std::string g_typed;
 bool g_textInput = false;
 bool g_hasFocus = true;
+bool g_appletHooked = false;
+AppletHookCookie g_appletHookCookie{};
 bool g_touchInited = false;
 bool g_prevTouchDown = false;
 float g_prevTouchX = 0.0f;
 float g_prevTouchY = 0.0f;
+
+void onSwitchAppletHook(AppletHookType hook, void*) {
+    if (hook == AppletHookType_OnFocusState) {
+        const AppletFocusState state = appletGetFocusState();
+        const bool inFocus = (state == AppletFocusState_InFocus);
+        if (inFocus != g_hasFocus) {
+            g_hasFocus = inFocus;
+            if (!inFocus) {
+                media::audioPause();
+                app::onEnteredBackground();
+            } else {
+                media::audioResume();
+                app::onEnteredForeground();
+            }
+        }
+    } else if (hook == AppletHookType_OnExitRequest) {
+        app::onSystemPressure(true);
+    }
+}
 
 void emitTouchAndMouse(TouchEvent::Kind kind, uint64_t fingerId, float lx, float ly, float dx, float dy) {
     if (g_touchHandler) {
@@ -98,6 +121,10 @@ bool afterDisplay(bool haveDisplay) {
         XC_LOGE("switch shell: display init failed, cannot continue");
         return false;
     }
+    if (!g_appletHooked) {
+        appletHook(&g_appletHookCookie, onSwitchAppletHook, nullptr);
+        g_appletHooked = true;
+    }
     return true;
 }
 
@@ -113,7 +140,12 @@ bool hasFocus() { return g_hasFocus; }
 bool canSelfUpdate() { return false; }
 bool isInstalledCopy(const std::string&) { return false; }
 [[noreturn]] void restartOrExit() { std::_Exit(0); }
-void beforeShutdown() {}
+void beforeShutdown() {
+    if (g_appletHooked) {
+        appletUnhook(&g_appletHookCookie);
+        g_appletHooked = false;
+    }
+}
 
 Caps caps() {
     Caps c{};

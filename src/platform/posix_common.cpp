@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -59,6 +60,53 @@ bool writeFileAtomic(const std::string& path, const std::string& data) {
         errno = err;
         return false;
     }
+    return true;
+}
+
+bool writeFileAtomicPrivate(const std::string& path, const std::string& data) {
+    std::string tmp = path + ".tmp";
+    int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    int fd = ::open(tmp.c_str(), flags, static_cast<mode_t>(0600));
+    if (fd < 0) return false;
+#if !defined(__SWITCH__)
+    (void)::fchmod(fd, static_cast<mode_t>(0600));
+#endif
+    bool ok = true;
+    size_t written = 0;
+    while (written < data.size()) {
+        ssize_t n = ::write(fd, data.data() + written, data.size() - written);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            ok = false;
+            break;
+        }
+        if (n == 0) {
+            ok = false;
+            break;
+        }
+        written += static_cast<size_t>(n);
+    }
+    if (ok) {
+        if (::fsync(fd) != 0 && errno != EINVAL && errno != ENOSYS) ok = false;
+    }
+    ok = (::close(fd) == 0) && ok;
+    bool renamed = ok && (std::rename(tmp.c_str(), path.c_str()) == 0);
+#if defined(__SWITCH__)
+    if (ok && !renamed && errno == EEXIST) {
+        std::remove(path.c_str());
+        renamed = (std::rename(tmp.c_str(), path.c_str()) == 0);
+    }
+#endif
+    if (!renamed) {
+        int err = errno;
+        std::remove(tmp.c_str());
+        errno = err;
+        return false;
+    }
+    makePrivate(path);
     return true;
 }
 

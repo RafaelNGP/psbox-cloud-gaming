@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include "media/audio_out.h"
+#include "media/audio_out_common.h"
 
 #include "input/controller.h"
 #include "media/audio_queue.h"
@@ -18,6 +19,7 @@
 #include <chrono>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 extern "C" {
@@ -36,14 +38,20 @@ namespace {
 constexpr int kRate = AudioQueue::kRate;
 constexpr unsigned kGrain = 256;
 
-std::mutex g_audioMutex;
+std::mutex g_initMutex;
 bool g_audioInitialised = false;
-std::atomic<bool> g_running{false};
-std::thread g_thread;
-std::atomic<int> g_handle{-1};
+AudioOutputPortController g_controller;
 std::mutex g_padSpkMutex;
 
-bool ensureAudioOutInitLocked() {
+bool isFatalPs5AudioOutError(int rc) {
+    const uint32_t err = static_cast<uint32_t>(rc);
+    return err == 0x80260001u ||  // SCE_AUDIO_OUT_ERROR_NOT_OPENED
+           err == 0x80260003u ||  // SCE_AUDIO_OUT_ERROR_INVALID_PORT
+           err == 0x80260012u;    // SCE_AUDIO_OUT_ERROR_TRANS_EVENT
+}
+
+bool ensureAudioOutInit() {
+    std::lock_guard<std::mutex> lock(g_initMutex);
     if (g_audioInitialised) return true;
     int rc = sceAudioOutInit();
     if (rc < 0 && rc != static_cast<int>(0x8026000C) && rc != static_cast<int>(0x8026000E)) {
@@ -52,46 +60,6 @@ bool ensureAudioOutInitLocked() {
     }
     g_audioInitialised = true;
     return true;
-}
-
-void loop() {
-    platform::setThreadAffinity(platform::ThreadRole::Audio, "ps5_audio_out");
-    platform::setThreadRealtimePriority();
-    std::vector<float> grain(kGrain * 2);
-    AudioQueue& queue = audioQueue();
-    bool primed = false;
-    while (g_running) {
-        if (!primed) {
-            if (queue.queuedFrames() < kGrain) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
-                continue;
-            }
-            primed = true;
-        }
-        queue.pull(grain.data(), kGrain);  // silence past what is queued
-        int h = g_handle.load(std::memory_order_acquire);
-        if (h < 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            continue;
-        }
-
-        // Audio-to-Haptics on DualSense: 2nd-order IIR biquad lowpass filter & envelope kick
-        int hapticsLvl = media::audioHapticsLevel();
-        if (hapticsLvl > 0) {
-            media::audioToHaptics().process(grain.data(), kGrain, hapticsLvl);
-        }
-
-        // Blocks until the hardware wants the next grain (5.3 ms).
-        int rc = sceAudioOutOutput(h, grain.data());
-        if (rc < 0) {
-            static uint64_t failures = 0;  // this thread only
-            if (failures++ % 200 == 0)    // the first, then one a second or so
-                XC_LOGW("sceAudioOutOutput: 0x%08x (failure %llu)", static_cast<unsigned>(rc),
-                        static_cast<unsigned long long>(failures));
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            if (!g_running) break;
-        }
-    }
 }
 
 std::atomic<int> g_padSpeakerVolume{100};
@@ -107,53 +75,67 @@ int padSpeakerVolume() {
 }
 
 bool audioStart() {
-    std::lock_guard<std::mutex> lock(g_audioMutex);
-    if (g_running.load(std::memory_order_acquire)) return true;
-    if (g_thread.joinable()) g_thread.join();
-    if (!ensureAudioOutInitLocked()) return false;
-    // Port 0 (MAIN): primary system output. PS5 OS automatically routes
-    // to HDMI/TV or connected headphones (DualSense 3.5mm / USB / Bluetooth).
-    int handle = sceAudioOutOpen(0xFF, 0, 0, kGrain, kRate, 4);
-    if (handle < 0) {
-        XC_LOGE("sceAudioOutOpen: 0x%08x", static_cast<unsigned>(handle));
-        return false;
-    }
-    g_handle.store(handle, std::memory_order_release);
-    g_running.store(true, std::memory_order_release);
-    audioQueue().open();
-    try {
-        g_thread = std::thread(loop);
-    } catch (const std::exception& e) {
-        g_running.store(false, std::memory_order_release);
-        audioQueue().close();
+    if (g_controller.isRunning()) return true;
+    if (!ensureAudioOutInit()) return false;
+
+    AudioPortOps ops;
+    ops.openPort = []() -> int {
+        // Port 0 (MAIN): primary system output. PS5 OS automatically routes
+        // to HDMI/TV or connected headphones (DualSense 3.5mm / USB / Bluetooth).
+        return sceAudioOutOpen(0xFF, 0, 0, kGrain, kRate, 4);
+    };
+    ops.writePort = [](int handle, const float* interleavedStereo) -> int {
+        if (interleavedStereo) {
+            // Audio-to-Haptics on DualSense: 2nd-order IIR biquad lowpass filter & envelope kick
+            int hapticsLvl = media::audioHapticsLevel();
+            if (hapticsLvl > 0) {
+                media::audioToHaptics().process(interleavedStereo, kGrain, hapticsLvl);
+            }
+        }
+        return sceAudioOutOutput(handle, interleavedStereo);
+    };
+    ops.closePort = [](int handle) {
         sceAudioOutClose(handle);
-        g_handle.store(-1, std::memory_order_release);
-        XC_LOGW("audio output: failed to spawn thread (%s)", e.what());
+    };
+    ops.isFatalPortError = isFatalPs5AudioOutError;
+    ops.nowMs = platform::nowMs;
+    ops.onThreadStart = []() {
+        platform::setThreadAffinity(platform::ThreadRole::Audio, "ps5_audio_out");
+        platform::setThreadRealtimePriority();
+    };
+
+    AudioPortRecoveryConfig config;
+    config.grainFrames = kGrain;
+    config.failureThreshold = 5;
+
+    if (!g_controller.start(audioQueue(), std::move(ops), config, 512u << 10)) {
         return false;
     }
-    XC_LOGI("audio output open (48 kHz float stereo, handle %d)", handle);
+    XC_LOGI("audio output open (PS5 48 kHz float stereo, auto-reopen enabled)");
     return true;
 }
 
 void audioStop() {
-    std::lock_guard<std::mutex> lock(g_audioMutex);
-    if (!g_running.load(std::memory_order_acquire) && !g_thread.joinable() &&
-        g_handle.load(std::memory_order_acquire) < 0) {
-        return;
-    }
-    g_running.store(false, std::memory_order_release);
-    audioQueue().close();
-    if (g_thread.joinable()) g_thread.join();
-    int handle = g_handle.exchange(-1, std::memory_order_acq_rel);
-    if (handle >= 0) {
-        sceAudioOutClose(handle);
-    }
-    audioQueue().clear();
+    g_controller.stop();
 }
 
-void audioPause() {}
-void audioResume() {}
-bool audioIsPaused() { return false; }
+void audioPause() {
+    if (g_controller.pause()) {
+        XC_LOGI("audio output paused");
+    }
+}
+
+void audioResume() {
+    if (g_controller.resume()) {
+        XC_LOGI("audio output resumed");
+    }
+}
+
+bool audioIsPaused() {
+    return g_controller.isPaused();
+}
+
+void audioHandleDeviceChange(bool) {}
 
 bool playPadSpeakerAudio(const float* interleavedStereo, size_t frames) {
     if (!interleavedStereo || frames == 0) return false;

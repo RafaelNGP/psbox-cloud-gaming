@@ -184,37 +184,90 @@ constexpr int kKeysW = kKeyCols * (kKeyW + kKeyGap) - kKeyGap;
 constexpr int kChipGap = 10;
 inline int chipWidth(int count) { return (kKeysW - kChipGap * (count - 1)) / std::max(1, count); }
 
-// Lower case, accents dropped (Latin-1 range), anything else a space: what
-// the search compares.
+// Lower case, accents dropped (Latin-1 range), Hangul/CJK preserved, punctuation
+// turned into spaces: what the search compares.
 inline std::string fold(const std::string& s) {
     static const char kLatin1[] = "aaaaaaaceeeeiiiidnooooo ouuuuytsaaaaaaaceeeeiiiidnooooo ouuuuyty";
+    auto isPreservedCjkOrHangul = [](uint32_t cp) {
+        return (cp >= 0xAC00u && cp <= 0xD7A3u) ||  // Hangul Syllables
+               (cp >= 0x1100u && cp <= 0x11FFu) ||  // Hangul Jamo
+               (cp >= 0x3130u && cp <= 0x318Fu) ||  // Hangul Compatibility Jamo
+               (cp >= 0xA960u && cp <= 0xA97Fu) ||  // Hangul Jamo Extended-A
+               (cp >= 0xD7B0u && cp <= 0xD7FFu) ||  // Hangul Jamo Extended-B
+               (cp >= 0x3040u && cp <= 0x30FFu) ||  // Hiragana & Katakana
+               (cp >= 0x3400u && cp <= 0x4DBFu) ||  // CJK Extension A
+               (cp >= 0x4E00u && cp <= 0x9FFFu);    // CJK Unified Ideographs
+    };
     std::string out;
     out.reserve(s.size());
     for (size_t i = 0; i < s.size();) {
+        const size_t start = i;
         unsigned char c = static_cast<unsigned char>(s[i]);
         uint32_t cp = ' ';
         size_t n = 1;
         if (c < 0x80) {
             cp = c;
-        } else if ((c & 0xE0) == 0xC0 && i + 1 < s.size()) {
+        } else if ((c & 0xE0) == 0xC0 && i + 1 < s.size() &&
+                   (static_cast<unsigned char>(s[i + 1]) & 0xC0) == 0x80) {
             cp = ((c & 0x1Fu) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3Fu);
             n = 2;
-        } else if ((c & 0xF0) == 0xE0) {
+        } else if ((c & 0xF0) == 0xE0 && i + 2 < s.size() &&
+                   (static_cast<unsigned char>(s[i + 1]) & 0xC0) == 0x80 &&
+                   (static_cast<unsigned char>(s[i + 2]) & 0xC0) == 0x80) {
+            cp = ((c & 0x0Fu) << 12) | ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 6) |
+                 (static_cast<unsigned char>(s[i + 2]) & 0x3Fu);
             n = 3;
-        } else if ((c & 0xF8) == 0xF0) {
+        } else if ((c & 0xF8) == 0xF0 && i + 3 < s.size() &&
+                   (static_cast<unsigned char>(s[i + 1]) & 0xC0) == 0x80 &&
+                   (static_cast<unsigned char>(s[i + 2]) & 0xC0) == 0x80 &&
+                   (static_cast<unsigned char>(s[i + 3]) & 0xC0) == 0x80) {
+            cp = ((c & 0x07u) << 18) | ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 12) |
+                 ((static_cast<unsigned char>(s[i + 2]) & 0x3Fu) << 6) |
+                 (static_cast<unsigned char>(s[i + 3]) & 0x3Fu);
             n = 4;
         }
         i += n;
-        char ch = ' ';
-        if (cp < 0x80 && std::isalnum(static_cast<int>(cp))) ch = static_cast<char>(std::tolower(static_cast<int>(cp)));
-        else if (cp >= 0xC0 && cp <= 0xFF) ch = kLatin1[cp - 0xC0];
-        out += ch;
+        if (cp < 0x80 && std::isalnum(static_cast<int>(cp))) {
+            out += static_cast<char>(std::tolower(static_cast<int>(cp)));
+        } else if (cp >= 0xC0 && cp <= 0xFF) {
+            out += kLatin1[cp - 0xC0];
+        } else if (cp >= 0xFF10u && cp <= 0xFF19u) {
+            out += static_cast<char>('0' + (cp - 0xFF10u));
+        } else if (cp >= 0xFF21u && cp <= 0xFF3Au) {
+            out += static_cast<char>('a' + (cp - 0xFF21u));
+        } else if (cp >= 0xFF41u && cp <= 0xFF5Au) {
+            out += static_cast<char>('a' + (cp - 0xFF41u));
+        } else if (isPreservedCjkOrHangul(cp)) {
+            out.append(s, start, n);
+        } else {
+            out += ' ';
+        }
     }
     return out;
 }
 
 // "164 games", "1 game".
 inline std::string gamesCount(size_t n) { return n == 1 ? std::string(tr(Str::OneGame)) : trf(Str::GamesCount, std::to_string(n)); }
+
+// Pops one full UTF-8 codepoint from the end of `s` without splitting multi-byte sequences.
+inline void utf8PopBack(std::string& s) {
+    while (!s.empty() && (static_cast<unsigned char>(s.back()) & 0xC0u) == 0x80u) {
+        s.pop_back();
+    }
+    if (!s.empty()) s.pop_back();
+}
+
+// First visible console card index so `focus` is always within [margin .. rightEdge].
+inline int consoleScrollStart(int focus, int count, int margin, int rightEdge, int cardW, int gap) {
+    if (count <= 0) return 0;
+    const int avail = std::max(cardW, rightEdge - margin);
+    const int step = std::max(1, cardW + gap);
+    const int visible = std::max(1, (avail + gap) / step);
+    const int maxStart = std::max(0, count - visible);
+    const int clamped = std::clamp(focus, 0, count - 1);
+    if (clamped < visible) return 0;
+    return std::min(maxStart, clamped - visible + 1);
+}
 
 inline std::string withoutSpaces(std::string s) {
     s.erase(std::remove(s.begin(), s.end(), ' '), s.end());

@@ -197,6 +197,10 @@ bool makeWorldWritable(const std::string&) {
     return true;  // Permissions are not POSIX mode bits on Windows
 }
 
+bool fileMode(const std::string&, uint32_t&) {
+    return false;
+}
+
 bool readFile(const std::string& path, std::string& out) {
     std::wstring wpath = toWide(path);
     FILE* f = _wfopen(wpath.c_str(), L"rb");
@@ -232,6 +236,10 @@ bool writeFileAtomic(const std::string& path, const std::string& data) {
     return true;
 }
 
+bool writeFileAtomicPrivate(const std::string& path, const std::string& data) {
+    return writeFileAtomic(path, data);
+}
+
 }  // namespace xc::fs
 
 #else
@@ -241,6 +249,7 @@ bool writeFileAtomic(const std::string& path, const std::string& data) {
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <string>
@@ -379,6 +388,14 @@ bool makeWorldWritable(const std::string& path) {
     return ::chmod(path.c_str(), 0777) == 0;
 }
 
+bool fileMode(const std::string& path, uint32_t& outMode) {
+    if (path.empty()) return false;
+    struct stat st{};
+    if (::stat(path.c_str(), &st) != 0) return false;
+    outMode = static_cast<uint32_t>(st.st_mode & 0777u);
+    return true;
+}
+
 bool readFile(const std::string& path, std::string& out) {
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return false;
@@ -413,6 +430,48 @@ bool writeFileAtomic(const std::string& path, const std::string& data) {
         removeFile(tmp);
         return false;
     }
+    return true;
+}
+
+bool writeFileAtomicPrivate(const std::string& path, const std::string& data) {
+    std::string tmp = path + ".tmp";
+    int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    int fd = ::open(tmp.c_str(), flags, static_cast<mode_t>(0600));
+    if (fd < 0) return false;
+#if !defined(__SWITCH__)
+    (void)::fchmod(fd, static_cast<mode_t>(0600));
+#endif
+    bool ok = true;
+    size_t written = 0;
+    while (written < data.size()) {
+        ssize_t n = ::write(fd, data.data() + written, data.size() - written);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            ok = false;
+            break;
+        }
+        if (n == 0) {
+            ok = false;
+            break;
+        }
+        written += static_cast<size_t>(n);
+    }
+    if (ok) {
+        if (::fsync(fd) != 0 && errno != EINVAL && errno != ENOSYS) ok = false;
+    }
+    ok = (::close(fd) == 0) && ok;
+    if (!ok || !renameReplace(tmp, path)) {
+        int err = errno;
+        removeFile(tmp);
+        errno = err;
+        return false;
+    }
+#if !defined(__SWITCH__)
+    (void)::chmod(path.c_str(), static_cast<mode_t>(0600));
+#endif
     return true;
 }
 

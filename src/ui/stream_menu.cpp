@@ -1557,7 +1557,7 @@ void StreamMenu::renderMenu(Canvas& c, const StreamInfo& info) const {
         }
     }
 
-    // Side Card: SmartGlass Web Gamepad QR Card (permanent unless customizing or hidden by user)
+    // Side Card: SmartGlass Web Gamepad QR Card (shows offline state inside card when web server is stopped)
     if (showQr_ && !statsCustomizing_ && !touchpadCustomizing_) {
         const int cardX = kMenuW + kCardGap;
         const int cardY = 204;

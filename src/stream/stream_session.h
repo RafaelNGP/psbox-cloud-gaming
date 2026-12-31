@@ -151,6 +151,9 @@ public:
     // Sends keepalives and periodic key frame requests; call about once a
     // second from the thread that owns the GssvClient.
     void tick(const std::function<void(const char*)>& checkpoint = {});
+    // Drives H264Receiver stall-recovery timers (NACK resend, hole expiry, PLI)
+    // when no new RTP packets are arriving; safe to call every ~40 ms.
+    void tickVideoReceiver();
     void close();
     // Round trip to the stream server (SCTP), ms; -1 while unknown.
     int rttMs() const;

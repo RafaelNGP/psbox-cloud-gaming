@@ -42,6 +42,7 @@
 #include "media/decoder.h"
 #include "media/h264_loop_player.h"
 #include "media/hw_decoder.h"
+#include "media/loft_music.h"
 #include "net/http.h"
 #include "net/socket.h"
 #include "platform/handheld.h"
@@ -1948,6 +1949,94 @@ static void testH264LoopPlayer() {
     }
 }
 
+static void testLoftAudioToggleAndLoudnessAndSfxResilience() {
+    using namespace xc::media;
+
+    // 1. LoftAudioScene audio/music/SFX intent separation
+    LoftAudioScene quietApt{};
+    quietApt.track = LoftTrack::Apartment;
+    quietApt.musicEnabled = false;
+    CHECK(!quietApt.wantsMusic());
+    CHECK(!quietApt.wantsSfx());
+    CHECK(!quietApt.wantsAudio());
+
+    LoftAudioScene mutedKart{};
+    mutedKart.track = LoftTrack::KartPsbox;
+    mutedKart.musicEnabled = false;
+    mutedKart.kart.inRace = true;
+    mutedKart.kart.active = true;
+    mutedKart.kart.throttle = true;
+    mutedKart.kart.speed = 0.8f;
+    CHECK(!mutedKart.wantsMusic());
+    CHECK(mutedKart.wantsSfx());
+    CHECK(mutedKart.wantsAudio());
+
+    LoftAudioScene mutedCards{};
+    mutedCards.track = LoftTrack::Poker;
+    mutedCards.musicEnabled = false;
+    mutedCards.cards.active = true;
+    mutedCards.cards.draw = true;
+    CHECK(!mutedCards.wantsMusic());
+    CHECK(mutedCards.wantsSfx());
+    CHECK(mutedCards.wantsAudio());
+
+    // 2. Loudness normalization: Poker must be attenuated well below Apartment gain
+    //    (compensating its +7.85 dB raw level) and Kart throttle ducking must reduce gain.
+    KartAudioState idleKart{};
+    KartAudioState throttleKart{};
+    throttleKart.active = true;
+    throttleKart.throttle = true;
+    const float loftG = loftMusicSceneGain(LoftTrack::Apartment, idleKart);
+    const float pokerG = loftMusicSceneGain(LoftTrack::Poker, idleKart);
+    const float canionIdleG = loftMusicSceneGain(LoftTrack::KartCanion, idleKart);
+    const float canionThrottleG = loftMusicSceneGain(LoftTrack::KartCanion, throttleKart);
+    CHECK(loftG > 0.25f && loftG <= 0.35f);
+    CHECK(pokerG > 0.08f && pokerG < 0.16f);
+    CHECK(pokerG < loftG * 0.5f);
+    CHECK(canionIdleG > 0.25f);
+    CHECK(canionThrottleG < canionIdleG);
+
+    // 3. Runtime verification: muted music with active Kart SFX still starts audio
+    //    and pushes frames into audioQueue() (music toggle never kills SFX).
+    audioStop();
+    audioQueue().clear();
+    updateLoftMusic(mutedKart);
+    bool pushed = false;
+    for (int i = 0; i < 60; ++i) {
+        if (audioQueue().queuedFrames() > 0) {
+            pushed = true;
+            break;
+        }
+        platform::sleepMs(10);
+    }
+    CHECK(pushed);
+
+    // Cleanly stop Loft audio and verify worker can restart cleanly afterward.
+    updateLoftMusic(LoftAudioScene{});
+    for (int i = 0; i < 50 && audioQueue().isOpen(); ++i) {
+        platform::sleepMs(10);
+    }
+    stopLoftMusic();
+
+    audioQueue().clear();
+    updateLoftMusic(mutedKart);
+    bool restarted = false;
+    for (int i = 0; i < 60; ++i) {
+        if (audioQueue().queuedFrames() > 0) {
+            restarted = true;
+            break;
+        }
+        platform::sleepMs(10);
+    }
+    CHECK(restarted);
+    updateLoftMusic(LoftAudioScene{});
+    for (int i = 0; i < 50 && audioQueue().isOpen(); ++i) {
+        platform::sleepMs(10);
+    }
+    stopLoftMusic();
+    audioStop();
+}
+
 void runMediaTests() {
     testAutoDeband();
     testAudioEncoder();
@@ -1970,4 +2059,5 @@ void runMediaTests() {
     testPs4OverlayPoolAndCanvasReuse();
     testVideoDecoderHevc();
     testH264LoopPlayer();
+    testLoftAudioToggleAndLoudnessAndSfxResilience();
 }

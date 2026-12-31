@@ -39,6 +39,8 @@ bool g_focused = true;
 bool g_captured = false;
 bool g_seenKeyboard = false;
 bool g_seenMouse = false;
+uint64_t g_lastMouseActivityMs = 0;
+constexpr uint64_t kMouseIdleResetMs = 30000;
 bool g_down[SDL_NUM_SCANCODES] = {};
 std::vector<int> g_pressed;
 std::vector<uint8_t> g_tapped;
@@ -253,7 +255,13 @@ void drainRawMiceLocked() {
     for (const auto& m : g_evMice) merged = static_cast<uint8_t>(merged | m.buttons);
     for (const auto& m : g_hidMice) merged = static_cast<uint8_t>(merged | m.buttons);
     g_rawButtons = merged;
-    if (sawAny) g_seenMouse = true;
+    if (sawAny) {
+        g_seenMouse = true;
+        g_lastMouseActivityMs = platform::nowMs();
+    } else if (!rawMouseActiveLocked() && g_seenMouse &&
+               platform::nowMs() - g_lastMouseActivityMs >= kMouseIdleResetMs) {
+        g_seenMouse = false;
+    }
 }
 
 void setWebosCursorVisible(bool visible) {
@@ -330,6 +338,7 @@ void webosHandleKbmEvent(const SDL_Event& e) {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (g_captured && rawMouseActiveLocked()) break;
         g_seenMouse = true;
+        g_lastMouseActivityMs = nowMs;
         if (g_captured) {
             if (!g_hasLastPos) {
                 g_lastX = e.motion.x;
@@ -363,6 +372,7 @@ void webosHandleKbmEvent(const SDL_Event& e) {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (g_captured && rawMouseActiveLocked()) break;
         g_seenMouse = true;
+        g_lastMouseActivityMs = platform::nowMs();
         if (g_captured) {
             if (e.type == SDL_MOUSEBUTTONDOWN) {
                 g_sdlButtons |= bit;
@@ -379,6 +389,7 @@ void webosHandleKbmEvent(const SDL_Event& e) {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (g_captured && rawMouseActiveLocked()) break;
         g_seenMouse = true;
+        g_lastMouseActivityMs = platform::nowMs();
         if (g_captured) {
             g_wheel += notches;
         }
@@ -398,6 +409,7 @@ void webosHandleKbmEvent(const SDL_Event& e) {
         {
             std::lock_guard<std::mutex> lock(g_mutex);
             g_focused = false;
+            g_seenMouse = false;
             std::fill(std::begin(g_down), std::end(g_down), false);
             g_sdlButtons = 0;
             g_sdlClicked = 0;
@@ -416,6 +428,7 @@ void webosHandleKbmEvent(const SDL_Event& e) {
             {
                 std::lock_guard<std::mutex> lock(g_mutex);
                 g_focused = false;
+                g_seenMouse = false;
                 std::fill(std::begin(g_down), std::end(g_down), false);
                 g_sdlButtons = 0;
                 g_sdlClicked = 0;
@@ -439,6 +452,9 @@ KbmInput kbmPoll() {
     const bool useRaw = g_captured && rawMouseActiveLocked();
     if (useRaw) {
         drainRawMiceLocked();
+    } else if (g_seenMouse && !rawMouseActiveLocked() && g_sdlButtons == 0 &&
+               platform::nowMs() - g_lastMouseActivityMs >= kMouseIdleResetMs) {
+        g_seenMouse = false;
     }
     out.keyboard = g_seenKeyboard;
     out.mouse = g_seenMouse;

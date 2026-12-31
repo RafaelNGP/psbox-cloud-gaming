@@ -25,6 +25,10 @@ int gfnBitstreamFormatForSdp(const std::string& answerSdp);
 // transport-cc / TWCC headers (libdatachannel only sends RTCP REMB), and ensure
 // goog-remb feedback is advertised on H.264/H.265/AV1 video payload types.
 std::string patchGfnVideoAnswerSdp(const std::string& answerSdp, uint32_t maxBitrateKbps);
+// Maps a PSBox UI language code ("ko", "pt-BR", "es", "fr", "de", "it", "en")
+// to GFN CloudMatch languageCode ("ko_KR", "pt_BR", ...) and keyboardLayout ("ko-KR", "pt-BR", ...).
+std::string gfnLanguageCodeForUi(const std::string& uiLang);
+std::string gfnKeyboardLayoutForUi(const std::string& uiLang);
 
 struct GfnSessionConfig {
     std::string accessToken;
@@ -41,6 +45,8 @@ struct GfnSessionConfig {
     std::string clientVersion = "2.0.87.131";
     std::string clientType = "BROWSER";
     std::string clientId = "ec7e38d4-03af-4b58-b131-cfb0495903ab";
+    std::string languageCode = "en_US";
+    std::string keyboardLayout = "en-US";
     net::WebSocketClient::TransportFactory wsTransportFactory;
     bool accountLinked = false;
 };
@@ -63,6 +69,7 @@ public:
     void setResolution(int width, int height, int fps);
     void setMaxBitrate(uint32_t bps);
     void setAccountLinked(bool linked);
+    void setLanguage(const std::string& uiLang);
     void setWsTransportFactory(net::WebSocketClient::TransportFactory factory);
 
     // Status & queue inspection (used by worker_stream.cpp and tests)

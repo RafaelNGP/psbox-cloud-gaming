@@ -24,6 +24,7 @@
 #include "ui/input_mode.h"
 #include "ui/pad_glyphs.h"
 #include "util/log.h"
+#include "util/poll_policy.h"
 
 extern const unsigned char xc_kart_font[];
 extern const std::size_t xc_kart_font_size;
@@ -846,7 +847,14 @@ std::string formatClock(float sec) {
 const ui::Font& kartPixelFont(const ui::Font& fallback) {
     static ui::Font silkscreen;
     static const bool loaded = silkscreen.loadMemory(xc_kart_font, xc_kart_font_size - 1, "Silkscreen");
-    return loaded ? silkscreen : fallback;
+    if (loaded) {
+        // Chain Silkscreen -> fallback (Inter-Bold) -> cjkFallback (NanumGothic)
+        // so Hangul and accented glyphs never render invisible in Kart HUD/menus.
+        silkscreen.setFallback(&fallback);
+        silkscreen.setScale(fallback.scale());
+        return silkscreen;
+    }
+    return fallback;
 }
 
 void drawItemSpriteCentered(ui::Canvas& canvas, const char* key, int cx, int cy, int size, ui::Color fallbackCol) {
@@ -1423,6 +1431,8 @@ void KartUi::stopOnlineRaceSession(bool notifyLeave) {
         onlineKartAsyncRequest(std::move(req), nullptr);
     }
     onlineMatchId_.clear();
+    onlinePollErrorStreak_ = 0;
+    onlinePollNextInterval_ = util::jitteredSec(1.0f);
     ++onlineSessionGen_;
 }
 
@@ -1469,7 +1479,17 @@ void KartUi::pollOnlineLobbyStatus() {
     if (!onlineMatchId_.empty()) req.set("matchId", onlineMatchId_);
     onlineKartAsyncRequest(std::move(req), [this, gen](json::Value reply) {
         onlinePollBusy_ = false;
-        if (gen != onlineSessionGen_ || reply.isNull() || reply.has("error")) return;
+        if (gen != onlineSessionGen_) return;
+        if (reply.isNull() || reply.has("error")) {
+            onlinePollErrorStreak_ = std::min(onlinePollErrorStreak_ + 1, 5);
+            const int http = static_cast<int>(reply["httpStatus"].asInt(0));
+            const int retryAfter = static_cast<int>(reply["retryAfterSec"].asInt(0));
+            const uint64_t backoffMs = util::errorBackoffMs(
+                onlinePollErrorStreak_, 2000ULL, 30000ULL, http, retryAfter);
+            onlinePollNextInterval_ = static_cast<float>(util::jitteredMs(backoffMs)) * 0.001f;
+            return;
+        }
+        onlinePollErrorStreak_ = 0;
         applyOnlineLiveCounts(reply);
         const std::string st = reply["status"].str();
         onlineRacersCount_ = static_cast<int>(reply["racersCount"].asInt(onlineRacersCount_));
@@ -1543,6 +1563,8 @@ void KartUi::openOnlineLobby() {
     onlineRacers_.clear();
     onlineFocusBtn_ = 0;
     onlinePollTimer_ = 0.0f;
+    onlinePollErrorStreak_ = 0;
+    onlinePollNextInterval_ = util::jitteredSec(1.0f);
     onlinePollBusy_ = false;
     if (!onlineKartEnabled_) {
         onlineLoftCount_ = -1;
@@ -2507,11 +2529,15 @@ void KartUi::update(float dtSeconds) {
             onlineFillRemSec_ = std::max(0.0f, onlineFillRemSec_ - dt);
         }
         if (onlineKartEnabled_ && onlineKartAsyncRequest && !onlinePollBusy_) {
-            const float pollInterval = (onlineSearching_ || onlineFilling_ || onlineWaitingRoom_ || onlineReadyActive_)
+            const float baseInterval = (onlineSearching_ || onlineFilling_ || onlineWaitingRoom_ || onlineReadyActive_)
                                            ? 1.0f
                                            : 3.5f;
+            const float pollInterval = onlinePollErrorStreak_ > 0
+                                           ? onlinePollNextInterval_
+                                           : std::clamp(onlinePollNextInterval_, baseInterval * 0.85f, baseInterval * 1.15f);
             onlinePollTimer_ += dt;
             if (onlinePollTimer_ >= pollInterval) {
+                onlinePollNextInterval_ = util::jitteredSec(baseInterval);
                 pollOnlineLobbyStatus();
             }
         }

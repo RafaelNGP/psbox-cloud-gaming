@@ -57,7 +57,7 @@ constexpr uint8_t kLangInterface = 1, kLangSubtitles = 2, kLangAudio = 4;
 // Ultimate on Ultimate only. 0 = not known yet (or free-to-play / not Game Pass).
 constexpr uint8_t kPlanNone = 0, kPlanEssential = 1, kPlanPremium = 2, kPlanUltimate = 3;
 // The languages kept from a product's list: the app's own.
-constexpr const char* kKeptLanguages[] = {"en", "pt", "es", "fr", "de", "it"};
+constexpr const char* kKeptLanguages[] = {"en", "pt", "es", "fr", "de", "it", "ko"};
 
 // The lowest plan in a product's PassMetadataByPassProductId JSON object
 // (Essential CFQ7TTC0K5DJ, Premium CFQ7TTC0P85B, else Ultimate).

@@ -943,7 +943,13 @@ struct StreamPlayer::Impl {
                     }
                     lock.lock();
                 }
-                cv.wait(lock, [&] { return !running || !frames.empty(); });
+                while (running && frames.empty()) {
+                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(40);
+                    if (cv.wait_until(lock, deadline, [&] { return !running || !frames.empty(); })) break;
+                    lock.unlock();
+                    if (auto s = current()) s->tickVideoReceiver();
+                    lock.lock();
+                }
                 if (!running) break;
                 const uint64_t curResume = crash::resumeCount();
                 if (curResume != lastResumeCount) {
@@ -1815,9 +1821,27 @@ struct StreamPlayer::Impl {
         lastAudioPackets = audio;
         silentTicks = packets == lastRtpPackets ? silentTicks + 1 : 0;
         lastRtpPackets = packets;
-        int limit = audioAlive ? 15 : 3;
-        if (signaling.transportConfig().supportsReconnect && silentTicks >= limit && !reconnecting.exchange(true))
-            XC_LOGW("no video for %d s%s: reconnecting", silentTicks, audioAlive ? " (sound still coming)" : "");
+        const bool canReconnect = signaling.transportConfig().supportsReconnect;
+        switch (StreamPlayer::evaluateMediaWatchdog(canReconnect, audioAlive, packets, silentTicks)) {
+            case StreamPlayer::MediaWatchdogAction::Reconnect:
+                if (!reconnecting.exchange(true))
+                    XC_LOGW("no video for %d s%s: reconnecting", silentTicks, audioAlive ? " (sound still coming)" : "");
+                break;
+            case StreamPlayer::MediaWatchdogAction::RequestKeyframe:
+                XC_LOGW("gfn media watchdog: no video for %d s%s; requesting keyframe",
+                        silentTicks, audioAlive ? " (sound still coming)" : "");
+                s->requestKeyframe();
+                break;
+            case StreamPlayer::MediaWatchdogAction::EndStream:
+                XC_LOGW("gfn media watchdog: no video for %d s%s; ending stream",
+                        silentTicks, audioAlive ? " (sound still coming)" : "");
+                end(audioAlive ? "video stream stalled (no video packets received)"
+                               : "connection lost (no media received)",
+                    stream::SessionEndCause::ConnectionLost);
+                break;
+            case StreamPlayer::MediaWatchdogAction::None:
+                break;
+        }
     }
 
     void stop() {
@@ -2309,6 +2333,20 @@ void StreamPlayer::requestResolution(const std::string& alias) {
                 curH, immediate.c_str(), deferred.c_str());
     }
     if (auto s = impl_->current()) s->requestResolution(immediate);
+}
+
+StreamPlayer::MediaWatchdogAction StreamPlayer::evaluateMediaWatchdog(
+    bool supportsReconnect, bool audioAlive, uint64_t totalPackets, int silentTicks) {
+    if (silentTicks <= 0) return MediaWatchdogAction::None;
+    if (supportsReconnect) {
+        const int limit = audioAlive ? 15 : 3;
+        return silentTicks >= limit ? MediaWatchdogAction::Reconnect : MediaWatchdogAction::None;
+    }
+    const int endLimit = (totalPackets > 0) ? (audioAlive ? 20 : 10) : (audioAlive ? 25 : 15);
+    if (silentTicks >= endLimit) return MediaWatchdogAction::EndStream;
+    const int firstKfTick = (totalPackets > 0) ? 2 : 4;
+    if (silentTicks >= firstKfTick && (silentTicks % 2 == 0)) return MediaWatchdogAction::RequestKeyframe;
+    return MediaWatchdogAction::None;
 }
 
 void StreamPlayer::tick(const std::function<void(const char*)>& checkpoint) { impl_->tick(checkpoint); }

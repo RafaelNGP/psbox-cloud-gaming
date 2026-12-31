@@ -16,6 +16,8 @@ enum class UpdatePlatform {
     Android,
     MacOS,
     iOS,
+    Switch,
+    WebOS,
 };
 
 // Returns the target update platform for the running build.
@@ -24,6 +26,10 @@ UpdatePlatform currentUpdatePlatform();
 // "v0.4.0" against "0.3.0": true when `tag` is a later version. Tags that
 // aren't versions are never newer.
 bool isNewerVersion(const std::string& tag, const std::string& current);
+
+// True when `assetName` either contains no embedded `-vX.Y.Z` version suffix
+// (e.g., canonical `PPSA99810.zip`) or its embedded version matches `tag`.
+bool assetFilenameMatchesReleaseTag(const std::string& assetName, const std::string& tag);
 
 // The package's contentVersion (sce_sys/param.json) for a version:
 // "0.8.1" -> "00.801.000", as tools/release.sh writes it; empty when it

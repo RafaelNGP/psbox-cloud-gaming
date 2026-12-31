@@ -760,6 +760,8 @@ void AppUi::cycleDetailStoreVariantLocked(int delta) {
 void AppUi::rebuildLocked(bool keepPosition, CursorSnapshot snap) {
     // Caller holds mutex_.
     libLayoutValid_ = false;
+    ++heroLookupEpoch_;
+    heroLookupMissKey_.clear();
     // Release previous filtered copies before allocating the new ones so peak RAM does not double.
     std::vector<GameTile>().swap(owned_);
     std::vector<GameTile>().swap(purchasable_);
@@ -1681,6 +1683,10 @@ void AppUi::syncHeroToRowsLocked(const std::string& rawProductId, const std::str
                                  const std::string& description, const std::string& publisher,
                                  const std::vector<std::string>& categories) {
     // Caller holds mutex_.
+    if (!heroUrl.empty()) {
+        ++heroLookupEpoch_;
+        heroLookupMissKey_.clear();
+    }
     const std::string productId = xcloud::normalizeProductId(rawProductId);
     if (productId.empty() && titleId.empty()) return;
     auto updateTile = [&](GameTile& t) {
@@ -1715,6 +1721,10 @@ void AppUi::setDetailInfo(const std::string& rawProductId, const std::string& de
     std::lock_guard<std::mutex> lock(mutex_);
     const std::string productId = xcloud::normalizeProductId(rawProductId);
     detailInfo_[productId] = {description, publisher, heroUrl, categories, ratingAge, ratingSystem, ratingDescriptors};
+    if (!heroUrl.empty()) {
+        ++heroLookupEpoch_;
+        heroLookupMissKey_.clear();
+    }
     std::string matchingTitleId;
     const std::string detailPid = xcloud::normalizeProductId(detail_.productId);
     if (detailPid == productId || (!detail_.titleId.empty() && !productId.empty() && detailPid.empty())) {
@@ -2535,7 +2545,7 @@ media::LoftAudioScene AppUi::loftAudioScene() {
     if (!settings_.loftEnabled || screen_ != Screen::Loft || !loft_ || !loft_->isOpened()) return {LoftTrack::None};
     const bool musicOn = loft_->musicEnabled();
     auto maybeMute = [&](media::LoftAudioScene scene) {
-        if (!musicOn) scene.track = media::LoftTrack::None;
+        scene.musicEnabled = musicOn;
         return scene;
     };
     switch (loft_->mode()) {

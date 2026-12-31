@@ -13,10 +13,7 @@ SettingsChoice choiceFromSettings(const app::Settings& s) {
     c.language = static_cast<int>(languageFromCode(s.language));
     c.uiScale = std::clamp(s.uiScale, 0, 2);
     c.safeArea = std::clamp(s.safeArea, 0, 2);
-    c.resolution = s.resolution == "720p"      ? 1
-                 : s.resolution == "1080p-hq"  ? 4
-                 : (s.resolution == "1440p" || s.resolution == "best") ? 2
-                                               : 0;  // also migrates legacy "1080p-8m"
+    c.resolution = app::resolutionStringToInt(s.resolution);
     c.region = s.region;
     c.loginCountry = s.loginCountry;
     c.storeCountry = s.storeCountry;
@@ -68,10 +65,7 @@ void applyChoice(const SettingsChoice& c, app::Settings& s) {
     s.language = languageCode(static_cast<Language>(c.language));
     s.uiScale = std::clamp(c.uiScale, 0, 2);
     s.safeArea = std::clamp(c.safeArea, 0, 2);
-    s.resolution = c.resolution == 1 ? "720p"
-                 : c.resolution == 4 ? "1080p-hq"
-                 : c.resolution == 2 ? "best"
-                                     : "1080p";
+    s.resolution = app::resolutionIntToString(c.resolution);
     s.region = c.region;
     s.loginCountry = c.loginCountry;
     s.storeCountry = c.storeCountry;

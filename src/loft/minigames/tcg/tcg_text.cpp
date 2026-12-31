@@ -88,7 +88,7 @@ const char* tcgText(const char* source) {
         }
     }
     if (key.find('[') == std::string_view::npos) return result;
-    thread_local std::array<std::map<std::string, std::string>, 3> cache;
+    thread_local std::array<std::map<std::string, std::string>, 4> cache;
     const int input = device();
     auto& entries = cache[input];
     auto [it, added] = entries.try_emplace(result);

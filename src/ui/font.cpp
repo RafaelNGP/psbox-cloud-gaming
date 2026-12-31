@@ -55,13 +55,27 @@ bool Font::loadMemory(const unsigned char* bytes, size_t size, const char* what)
         return false;
     }
     // Every table must lie inside the bytes: the parser trusts the offsets it reads, and a file
-    // cut short by a transfer has tables that point past its end.
+    // cut short by a transfer has tables that point past its end. Support both single SFNT fonts
+    // (.ttf/.otf) and TrueType Collections (.ttc, "ttcf") at font index 0.
     auto be16 = [&](size_t at) { return static_cast<uint32_t>(bytes[at] << 8 | bytes[at + 1]); };
     auto be32 = [&](size_t at) { return static_cast<uint64_t>(be16(at)) << 16 | be16(at + 2); };
-    const size_t tables = be16(4);
-    bool whole = tables > 0 && 12 + 16 * tables <= size;
+    uint64_t dirOffset = 0;
+    if (bytes[0] == 't' && bytes[1] == 't' && bytes[2] == 'c' && bytes[3] == 'f') {
+        if (size < 16 || be32(8) == 0) {
+            XC_LOGW("font %s: incomplete collection (%zu bytes)", what, size);
+            return false;
+        }
+        dirOffset = be32(12);
+        if (dirOffset > size || size - dirOffset < 12) {
+            XC_LOGW("font %s: incomplete collection offset (%zu bytes)", what, size);
+            return false;
+        }
+    }
+    const size_t dir = static_cast<size_t>(dirOffset);
+    const size_t tables = be16(dir + 4);
+    bool whole = tables > 0 && dir + 12 + 16 * tables <= size;
     for (size_t t = 0; whole && t < tables; ++t) {
-        uint64_t at = be32(12 + 16 * t + 8), len = be32(12 + 16 * t + 12);
+        uint64_t at = be32(dir + 12 + 16 * t + 8), len = be32(dir + 12 + 16 * t + 12);
         whole = at <= size && len <= size - at;
     }
     if (!whole) {
@@ -142,9 +156,22 @@ Font::Latin1Page* Font::glyphPageLocked(int px) const {
     return raw;
 }
 
-bool Font::rasterizeCodepoint(uint32_t cp, int px, Glyph& out) const {
-    if (!loaded_ || cp == ' ') return false;
-    if (stbtt_FindGlyphIndex(&impl_->info, static_cast<int>(cp)) == 0) return false;
+void Font::setFallback(const Font* fallback) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (fallback_ == fallback) return;
+    fallback_ = fallback;
+    cache_.clear();
+    pages_.clear();
+}
+
+bool Font::rasterizeCodepoint(uint32_t cp, int px, Glyph& out, int depth) const {
+    if (!loaded_ || cp == ' ' || depth > 4) return false;
+    if (stbtt_FindGlyphIndex(&impl_->info, static_cast<int>(cp)) == 0) {
+        if (fallback_ && fallback_ != this) {
+            return fallback_->rasterizeCodepoint(cp, px, out, depth + 1);
+        }
+        return false;
+    }
     float s = scale(px);
     int advance = 0, lsb = 0;
     stbtt_GetCodepointHMetrics(&impl_->info, static_cast<int>(cp), &advance, &lsb);
@@ -370,6 +397,10 @@ bool Fonts::load(const std::string& dir) {
         "assets/fonts/NanumGothic-Regular.ttf",
         "../assets/fonts/NanumGothic-Regular.ttf",
         "../../assets/fonts/NanumGothic-Regular.ttf",
+        "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+        "/system/fonts/NotoSansKR-Regular.otf",
+        "/system/fonts/NotoSansCJK-Regular.ttc",
     };
     bool cjkOk = false;
     for (const auto& p : cjkCandidates) {
@@ -383,6 +414,8 @@ bool Fonts::load(const std::string& dir) {
         semibold.setFallback(&cjkFallback);
         bold.setFallback(&cjkFallback);
     } else {
+        XC_LOGW("fonts: Korean/CJK fallback font (NanumGothic-Regular.ttf) not found in %s; Hangul glyphs will be unavailable",
+                dir.c_str());
         regular.setFallback(nullptr);
         semibold.setFallback(nullptr);
         bold.setFallback(nullptr);
