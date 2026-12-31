@@ -633,6 +633,16 @@ else()
         )
         target_compile_definitions(xcloud-tests PRIVATE XC_NO_LOFT_RTC)
         target_link_libraries(xcloud-tests PRIVATE xcloud_stream xcloud_media xcloud_ui xcloud_backends_null xc_ffmpeg datachannel-static)
+        if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.26)
+            set(_xc_tests_copy_dir_cmd copy_directory_if_different)
+        else()
+            set(_xc_tests_copy_dir_cmd copy_directory)
+        endif()
+        add_custom_target(xcloud_tests_assets
+            COMMAND ${CMAKE_COMMAND} -E ${_xc_tests_copy_dir_cmd}
+                "${CMAKE_CURRENT_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:xcloud-tests>/assets"
+            COMMENT "Syncing assets/ beside xcloud-tests")
+        add_dependencies(xcloud-tests xcloud_tests_assets)
         add_test(NAME unit COMMAND xcloud-tests)
 
         add_executable(xcloud-direct-p2-probe tests/test_direct_p2.cpp)
@@ -820,6 +830,9 @@ if(XC_DESKTOP_APP)
             COMMAND ${CMAKE_COMMAND} -E ${_xc_copy_dir_cmd}
                 "${CMAKE_CURRENT_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:psbox>/assets"
             COMMENT "Syncing assets/ beside psbox")
+        if(TARGET xcloud_tests_assets)
+            add_dependencies(psbox_assets xcloud_tests_assets)
+        endif()
         add_dependencies(psbox psbox_assets)
     endif()
 

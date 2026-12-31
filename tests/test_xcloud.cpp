@@ -1698,7 +1698,14 @@ static void testCatalog3300SyntheticScale() {
         CHECK(ui.purchasableAt(2699, sample));
     }
     const size_t rssAfter = readLinuxRssBytes();
-    if (rssBefore > 0 && rssAfter > rssBefore) {
+#if defined(__SANITIZE_ADDRESS__)
+    constexpr bool kAsanActive = true;
+#elif defined(__has_feature)
+    constexpr bool kAsanActive = __has_feature(address_sanitizer);
+#else
+    constexpr bool kAsanActive = false;
+#endif
+    if (!kAsanActive && rssBefore > 0 && rssAfter > rssBefore) {
         // Peak retained delta across 3,300 products + AppUi + 1080p Canvas stays well below PS4 limits.
         CHECK((rssAfter - rssBefore) < (180ull << 20));
     }

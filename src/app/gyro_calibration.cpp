@@ -49,8 +49,8 @@ bool tileShift(const uint8_t* a, const uint8_t* b, int tx, int ty, bool vertical
         }
     const float n = static_cast<float>(kTileW * kTileH), mean = static_cast<float>(sum) / n;
     if (static_cast<float>(sumSq) / n - mean * mean < 16.0f) return false;
-    float cost[2 * kRange + 1];
-    int best = 0;
+    float cost[2 * kRange + 1]{};
+    int best = -kRange;
     float total = 0;
     for (int d = -kRange; d <= kRange; ++d) {
         uint32_t c = 0;
@@ -62,7 +62,7 @@ bool tileShift(const uint8_t* a, const uint8_t* b, int tx, int ty, bool vertical
         }
         cost[d + kRange] = static_cast<float>(c);
         total += static_cast<float>(c);
-        if (cost[d + kRange] < cost[best + kRange]) best = d;
+        if (d == -kRange || cost[d + kRange] < cost[best + kRange]) best = d;
     }
     const float c0 = cost[best + kRange], avg = total / static_cast<float>(2 * kRange + 1);
     fit = avg > 1e-3f ? c0 / avg : 1.0f;

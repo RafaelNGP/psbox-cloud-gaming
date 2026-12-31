@@ -106,7 +106,15 @@ import sys
 from PIL import Image
 
 root, stage = Path(sys.argv[1]), Path(sys.argv[2])
-icon_src = root / "assets/media_showcase/icon0.png"
+icon_candidates = (
+    "assets/media_showcase/icon0.png",
+    "ps5/sce_sys/icon0.png",
+    "ps4/sce_sys/icon0.png",
+    "assets/icons/pad.png",
+)
+icon_src = next((root / rel for rel in icon_candidates if (root / rel).is_file()), None)
+if icon_src is None:
+    raise FileNotFoundError(f"No icon asset found in {icon_candidates}")
 splash_src = root / "assets/media_showcase/06_splash_screen.png"
 with Image.open(icon_src) as im:
     im = im.convert("RGBA")

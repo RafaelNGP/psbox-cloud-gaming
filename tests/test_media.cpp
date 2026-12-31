@@ -847,8 +847,8 @@ static void testHwPictureContract() {
     CHECK(hp.visibleHeight == 0);
 
     // 2. Simulate PS5/PS4 mapping: default fields yield standard NV12 layout
-    uint8_t dummy[100];
-    hp.data = dummy;
+    std::vector<uint8_t> dummy(1920u * 1088u + 1u, 0);
+    hp.data = dummy.data();
     hp.pitchBytes = 1920;
     hp.height = 1088;
     hp.width = 1920;
@@ -866,7 +866,7 @@ static void testHwPictureContract() {
 
     CHECK(out.height == 1080);
     CHECK(out.strideU == 1920);
-    CHECK(out.u == dummy + 1920 * 1088);
+    CHECK(out.u == dummy.data() + 1920 * 1088);
     CHECK(!out.nv21);
 
     // 3. Simulate Android NV21 mapping

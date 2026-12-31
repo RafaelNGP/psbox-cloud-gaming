@@ -26,6 +26,13 @@
 
 #define STB_IMAGE_RESIZE_STATIC
 #define STB_IMAGE_RESIZE_IMPLEMENTATION
+#if defined(__SANITIZE_UNDEFINED__)
+#define STBIR_NO_SIMD
+#elif defined(__has_feature)
+#if __has_feature(undefined_behavior_sanitizer)
+#define STBIR_NO_SIMD
+#endif
+#endif
 #include "stb_image_resize2.h"
 
 #define STB_IMAGE_WRITE_STATIC

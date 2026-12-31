@@ -868,7 +868,7 @@ bool WebSocketClient::poll(WebSocketFrame& out, int timeoutMs, std::string& err)
             waitMs = 250;
         }
 
-        uint8_t tmp[4096];
+        uint8_t tmp[65536];
         std::string rerr;
         int n = transport_->read(tmp, sizeof tmp, waitMs, rerr);
         if (n < 0) {

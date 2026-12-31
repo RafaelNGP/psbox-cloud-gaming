@@ -1002,6 +1002,9 @@ static void testGyroCalibration() {
     int moving = 0;
     CHECK(pictureShift(a.data(), b.data(), false, shift, moving));
     CHECK(moving >= 10 && std::abs(shift + 3.4f) < 0.25f);
+    // Regression: opposite camera turn (negative shift in search loop d = -kRange..-1) must also lock deterministically.
+    CHECK(pictureShift(b.data(), a.data(), false, shift, moving));
+    CHECK(moving >= 10 && std::abs(shift - 3.4f) < 0.25f);
     CHECK(pictureShift(a.data(), a.data(), false, shift, moving) && shift == 0.0f && moving == 0);
 
     // The sweep, with a game that answers from 18 % of the stick along an exponent of 2.2,
