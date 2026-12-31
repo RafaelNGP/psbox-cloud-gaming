@@ -3260,7 +3260,11 @@ void LoftScreen::bindOnlineTcgCallbacks() {
     tcgUi_.claimTutorialReward = [this](const std::string& lessonId, bool& outAlreadyClaimed) {
         std::vector<tcg::TcgBoosterPull> pulls;
         outAlreadyClaimed = false;
-        if (!onlineAccount_ || !onlineWriter || lessonId.empty()) return pulls;
+        if (!onlineAccount_ || !onlineWriter || lessonId.empty()) {
+            XC_LOGW("tcg tutorial claim skipped: lesson=%s online=%d writer=%d",
+                    lessonId.c_str(), onlineAccount_ ? 1 : 0, onlineWriter ? 1 : 0);
+            return pulls;
+        }
         auto body = json::Value::object();
         body.set("lessonId", lessonId);
         auto req = json::Value::object();
@@ -3269,14 +3273,39 @@ void LoftScreen::bindOnlineTcgCallbacks() {
         if (reply.has("alreadyClaimed")) {
             outAlreadyClaimed = reply["alreadyClaimed"].asBool(false);
         }
+        const json::Value* pullsArr = nullptr;
+        const char* pullsKey = "none";
         if (reply["boosterPulls"].isArray()) {
-            for (const auto& row : reply["boosterPulls"].items()) {
-                const auto key = cardVariant(row["card"].str());
+            pullsArr = &reply["boosterPulls"];
+            pullsKey = "boosterPulls";
+        } else if (reply["pulls"].isArray()) {
+            pullsArr = &reply["pulls"];
+            pullsKey = "pulls";
+        } else if (reply["cards"].isArray()) {
+            pullsArr = &reply["cards"];
+            pullsKey = "cards";
+        }
+        if (pullsArr) {
+            for (const auto& row : pullsArr->items()) {
+                std::string rawCard = row["card"].str();
+                if (rawCard.empty()) rawCard = row["cardId"].str();
+                if (rawCard.empty()) rawCard = row["id"].str();
+                const auto key = cardVariant(rawCard);
                 const auto* card = tcg::TcgCatalog::shared().findCard(key.cardId);
                 if (card) {
                     pulls.push_back({key.cardId, card->rarity, key.foil, key.fullArt, row["new"].asBool()});
                 }
             }
+        }
+        const bool hasSnapshot = reply["snapshot"].isObject() || reply.has("revision");
+        const std::string errTxt = reply["error"].str();
+        if (!pulls.empty() || outAlreadyClaimed) {
+            XC_LOGI("tcg tutorial claim: lesson=%s alreadyClaimed=%d key=%s pulls=%zu snapshot=%d",
+                    lessonId.c_str(), outAlreadyClaimed ? 1 : 0, pullsKey, pulls.size(), hasSnapshot ? 1 : 0);
+        } else {
+            XC_LOGW("tcg tutorial claim empty: lesson=%s alreadyClaimed=%d key=%s snapshot=%d err=%s",
+                    lessonId.c_str(), outAlreadyClaimed ? 1 : 0, pullsKey, hasSnapshot ? 1 : 0,
+                    errTxt.empty() ? "none" : errTxt.c_str());
         }
         if (reply["snapshot"].isObject()) {
             applyOnlineSnapshot(reply["snapshot"]);

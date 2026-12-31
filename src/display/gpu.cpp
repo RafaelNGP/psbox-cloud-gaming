@@ -1151,41 +1151,67 @@ bool videoImages(uint32_t w, uint32_t h) {
             writeStorage(g.nv12DirectSets[i], 2, g.views[i]);
         }
     }
-    if (g.a4kReady) {
+    XC_LOGI("gpu: video images %ux%u", w, h);
+    return true;
+}
+
+// Lazily allocates Anime4K/Restore FP16 images (~66 MB for features[0..1],
+// ~33 MB for 2x a4k at 1080p) only when those shaders are actually enabled.
+void ensureAnime4kImages(uint32_t w, uint32_t h, bool needRestore, bool needA4k) {
+    const bool wantFeatures = (needRestore && g.restoreReady) || (needA4k && g.a4kReady);
+    const bool wantA4k = (needA4k && g.a4kReady);
+    const bool hasFeatures = (g.features[0].w == w && g.features[0].h == h &&
+                              g.features[1].w == w && g.features[1].h == h);
+    const bool hasA4k = (g.a4k.w == w * 2 && g.a4k.h == h * 2);
+    if ((!wantFeatures || hasFeatures) && (!wantA4k || hasA4k)) return;
+
+    vkDeviceWaitIdle(g.device);
+    if (wantFeatures && !hasFeatures) {
+        destroyImage(g.features[0]);
+        destroyImage(g.features[1]);
         if (!createImage(g.features[0], VK_FORMAT_R16G16B16A16_SFLOAT, w, h, VK_IMAGE_USAGE_STORAGE_BIT) ||
-            !createImage(g.features[1], VK_FORMAT_R16G16B16A16_SFLOAT, w, h, VK_IMAGE_USAGE_STORAGE_BIT) ||
-            !createImage(g.a4k, kPictureFormat, w * 2, h * 2,
-                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) {
+            !createImage(g.features[1], VK_FORMAT_R16G16B16A16_SFLOAT, w, h, VK_IMAGE_USAGE_STORAGE_BIT)) {
             XC_LOGD("gpu: no Anime4K feature maps; FSR only");
+            destroyImage(g.features[0]);
+            destroyImage(g.features[1]);
+            g.restoreReady = false;
             g.a4kReady = false;
-        } else {
-            // picture -> f0 -> f1 -> f0 -> f1 -> 2x (direct into upscaled when 2x == box, else g.a4k -> EASU)
+            return;
+        }
+        if (g.restoreReady) {
+            const VkImageView rin[4] = {g.rgb.view, g.features[0].view, g.features[1].view, g.features[0].view};
+            const VkImageView rout[4] = {g.features[0].view, g.features[1].view, g.features[0].view, g.rgb.view};
+            for (int i = 0; i < 4; ++i) {
+                writeStorage(g.restoreSets[i], 0, rin[i]);
+                writeStorage(g.restoreSets[i], 1, rout[i]);
+            }
+        }
+        if (g.a4kReady) {
             const VkImageView in[4] = {g.rgb.view, g.features[0].view, g.features[1].view, g.features[0].view};
-            const VkImageView out[4] = {g.features[0].view, g.features[1].view, g.features[0].view,
-                                        g.features[1].view};
+            const VkImageView out[4] = {g.features[0].view, g.features[1].view, g.features[0].view, g.features[1].view};
             for (int i = 0; i < 4; ++i) {
                 writeStorage(g.a4kConvSets[i], 0, in[i]);
                 writeStorage(g.a4kConvSets[i], 1, out[i]);
             }
-            bool direct = (w * 2 == g.boxW && h * 2 == g.boxH);
-            writeStorage(g.a4kD2sSet, 0, g.features[1].view);
-            writeSampled(g.a4kD2sSet, 1, g.rgb.view, g.linear);
-            writeStorage(g.a4kD2sSet, 2, direct ? g.upscaled.view : g.a4k.view);
-            writeSampled(g.easuA4kSet, 0, g.a4k.view, g.linear);
-            writeStorage(g.easuA4kSet, 1, g.upscaled.view);
-            if (g.restoreReady) {
-                // picture -> f0 -> f1 -> f0 -> (+ picture) -> picture
-                const VkImageView rin[4] = {g.rgb.view, g.features[0].view, g.features[1].view, g.features[0].view};
-                const VkImageView rout[4] = {g.features[0].view, g.features[1].view, g.features[0].view, g.rgb.view};
-                for (int i = 0; i < 4; ++i) {
-                    writeStorage(g.restoreSets[i], 0, rin[i]);
-                    writeStorage(g.restoreSets[i], 1, rout[i]);
-                }
-            }
         }
     }
-    XC_LOGI("gpu: video images %ux%u", w, h);
-    return true;
+    if (wantA4k && !hasA4k) {
+        destroyImage(g.a4k);
+        if (!createImage(g.a4k, kPictureFormat, w * 2, h * 2,
+                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) {
+            XC_LOGD("gpu: no Anime4K 2x map; FSR only");
+            destroyImage(g.a4k);
+            g.a4kReady = false;
+            return;
+        }
+        const bool direct = (w * 2 == g.boxW && h * 2 == g.boxH);
+        writeStorage(g.a4kD2sSet, 0, g.features[1].view);
+        writeSampled(g.a4kD2sSet, 1, g.rgb.view, g.linear);
+        writeStorage(g.a4kD2sSet, 2, direct ? g.upscaled.view : g.a4k.view);
+        writeSampled(g.easuA4kSet, 0, g.a4k.view, g.linear);
+        writeStorage(g.easuA4kSet, 1, g.upscaled.view);
+    }
+    XC_LOGI("gpu: lazy-allocated %s images (%ux%u)", wantA4k ? "Anime4K+Restore" : "Restore", w, h);
 }
 
 // --- frames -------------------------------------------------------------------
@@ -1641,6 +1667,7 @@ bool drawYuv420(const uint8_t* y, const uint8_t* u, const uint8_t* v, int stride
     if (!fromSlot && ySize + cSize + vSize > g.staging.size) return false;
     if (!beginFrame(wait)) return false;
     if (!videoImages(static_cast<uint32_t>(width), static_cast<uint32_t>(height))) return false;
+    ensureAnime4kImages(static_cast<uint32_t>(width), static_cast<uint32_t>(height), g_restore, g_upscaler == 1);
     if (fromSlot) {
         const Buffer& b = g.videoSlot[slot];
         copyToImage(b, static_cast<size_t>(y - b.map), static_cast<uint32_t>(strideY), g.luma);
@@ -1688,6 +1715,7 @@ bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV,
     if (!fromSlot && ySize + uvSize > g.staging.size) return false;
     if (!beginFrame(wait)) return false;
     if (!videoImages(static_cast<uint32_t>(width), static_cast<uint32_t>(height))) return false;
+    ensureAnime4kImages(static_cast<uint32_t>(width), static_cast<uint32_t>(height), g_restore, g_upscaler == 1);
     // A picture the decoder wrote into a video slot is copied to
     // the images from there: no CPU copy.
     if (fromSlot) {

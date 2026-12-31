@@ -5540,6 +5540,7 @@ void TcgUi::checkAndAwardDuelResult() {
     const bool iWon = (engine_.winner() == myIdx);
     const bool isTie = (engine_.winner() < 0);
     if (tutorialLesson_ >= 0 && tutorialLesson_ < kTutorialLessonCount) {
+        duelResultIdx_ = 0;
         pendingTutorialBoosterPulls_.clear();
         tutorialBoosterGrantedThisDuel_ = false;
         tutorialClaimFailed_ = false;
@@ -8216,6 +8217,7 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                             if (onRoomLeave) onRoomLeave();
                             screen_ = TcgScreen::MainMenu;
                         } else if (engine_.isPvpDuel()) openOnlineLobbyScreen();
+                        else if (hasPendingTutorialBooster()) openPendingTutorialBooster();
                         else if (tutorialLesson_ >= 0) { tutorialLesson_ = -1; openTutorialSelectScreen(); }
                         else screen_ = TcgScreen::MainMenu;
                     }
@@ -8224,6 +8226,7 @@ void TcgUi::handleInput(const ui::NavInput& nav) {
                         if (onRoomLeave) onRoomLeave();
                         screen_ = TcgScreen::MainMenu;
                     } else if (engine_.isPvpDuel()) openOnlineLobbyScreen();
+                    else if (hasPendingTutorialBooster()) openPendingTutorialBooster();
                     else if (tutorialLesson_ >= 0) { tutorialLesson_ = -1; openTutorialSelectScreen(); }
                     else screen_ = TcgScreen::MainMenu;
                 }
@@ -10084,6 +10087,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
             const int myIdx = duelMyPlayerIdx();
             const int oppIdx = 1 - myIdx;
             if (engine_.isGameOver()) {
+                checkAndAwardDuelResult();
                 if (ptIn(x, y, resultButton(0))) {
                     if (engine_.isLocalVersus()) {
                         if (onRoomRematch) onRoomRematch();
@@ -10100,6 +10104,7 @@ bool TcgUi::handlePointer(int x, int y, bool clicked, int wheelDelta, int mouseB
                         if (onRoomLeave) onRoomLeave();
                         screen_ = TcgScreen::MainMenu;
                     } else if (engine_.isPvpDuel()) openOnlineLobbyScreen();
+                    else if (hasPendingTutorialBooster()) openPendingTutorialBooster();
                     else if (tutorialLesson_ >= 0) { tutorialLesson_ = -1; openTutorialSelectScreen(); }
                     else screen_ = TcgScreen::MainMenu;
                     return true;
@@ -15558,26 +15563,83 @@ void TcgUi::renderTutorialGuideBanner(ui::Canvas& canvas, const ui::Fonts& fonts
 
     const int totalSteps = static_cast<int>(tutorialSteps_.size());
     const int curStep = std::clamp(tutorialStepIdx_, 0, std::max(0, totalSteps - 1));
-    std::string header = tcgText(kHeaders[tutorialLesson_]);
-    if (totalSteps > 0) {
-        header += "  •  " + std::to_string(std::min(tutorialStepIdx_ + 1, totalSteps)) + "/" + std::to_string(totalSteps);
-    }
-    std::string body = (tutorialStepIdx_ >= 0 && tutorialStepIdx_ < totalSteps &&
-                        tutorialSteps_[static_cast<size_t>(curStep)].instruction)
-                           ? std::string(tcgText(tutorialSteps_[static_cast<size_t>(curStep)].instruction))
-                           : std::string(tcgText("Finalize a jogada para concluir a lição!"));
+    const std::string header = tcgText(kHeaders[tutorialLesson_]);
+    const std::string body = (tutorialStepIdx_ >= 0 && tutorialStepIdx_ < totalSteps &&
+                              tutorialSteps_[static_cast<size_t>(curStep)].instruction)
+                                 ? std::string(tcgText(tutorialSteps_[static_cast<size_t>(curStep)].instruction))
+                                 : std::string(tcgText("Finalize a jogada para concluir a lição!"));
 
-    // Position cleanly inside the open top header strip between Opponent PV bar (x=48..416) and Opponent Hand Fan (x=1130)
-    const ui::Rect r{436, 14, 676, 72};
-    canvas.fillRect({r.x + 3, r.y + 5, r.w, r.h}, ui::rgba(0, 0, 0, 155), 12);
-    canvas.fillRect(r, ui::rgba(14, 22, 38, 244), 12);
-    canvas.strokeRect(r, ui::rgba(232, 192, 102, 235), 2, 12);
-    canvas.fillRect({r.x + 4, r.y + 4, 5, r.h - 8}, kGold, 3);
-    fonts.bold.draw(canvas, header, r.x + 18, r.y + 7, 12, kGold);
-    int ty = r.y + 25;
-    for (const auto& ln : fonts.semibold.wrap(body, 14, r.w - 32, 2)) {
-        fonts.semibold.draw(canvas, ln, r.x + 18, ty, 14, kTextPrimary);
-        ty += 19;
+    // Centered, large high-readability panel inside the open battle midline
+    // between opponent creatures (bottom <= 441) and player creatures (top >= 597),
+    // keeping the end-turn/phase button (x >= 1548, or 1320 in compact 4:3) uncovered.
+    const bool c43 = offloadHandToSecondScreen_;
+    const int boxW = c43 ? 1020 : 1160;
+    const int boxX = c43 ? 280 : 380;  // dead-center 960 on 1920x1080; right=1540 clear of endTurnBtn (1548)
+    const int maxTextW = boxW - 68;
+
+    int bodyPx = 27;
+    int lineStep = 32;
+    auto lines = fonts.semibold.wrap(body, bodyPx, maxTextW, 3);
+    // Step down slightly only when the text would otherwise clip across >2 lines at 27px.
+    auto twoLines27 = fonts.semibold.wrap(body, 27, maxTextW, 2);
+    if (lines.size() >= 3 || (lines.size() == 2 && twoLines27.size() == 2 &&
+                              fonts.semibold.measure(body, 27) > maxTextW * 2 - 40)) {
+        bodyPx = 23;
+        lineStep = 28;
+        lines = fonts.semibold.wrap(body, bodyPx, maxTextW, 3);
+    }
+
+    const int headerBandH = 42;
+    const int textBlockH = static_cast<int>(lines.size()) * lineStep;
+    const int minH = c43 ? 136 : 126;
+    const int maxH = c43 ? 172 : 138;
+    const int boxH = std::clamp(headerBandH + 14 + textBlockH + 14, minH, maxH);
+    const int midlineY = c43 ? 510 : 511;  // keeps opponent bottom (441) and player READY badges (582+) visible
+    const int boxY = std::clamp(midlineY - boxH / 2, c43 ? 426 : 443, (c43 ? 600 : 581) - boxH);
+
+    const ui::Rect r{boxX, boxY, boxW, boxH};
+    canvas.fillRect({r.x + 6, r.y + 6, r.w, r.h}, ui::rgba(0, 0, 0, 178), 18);
+    canvas.fillRect(r, ui::rgba(8, 15, 30, 246), 18);
+    canvas.strokeRect(r, ui::rgba(245, 200, 96, 245), 3, 18);
+    canvas.strokeRect({r.x + 4, r.y + 4, r.w - 8, r.h - 8}, ui::rgba(255, 232, 160, 68), 1, 14);
+    canvas.fillRect({r.x + 6, r.y + 9, 7, r.h - 18}, kGold, 4);
+
+    // Header row: lesson title on left, progress dots + step badge on right.
+    const int hdrPx = 19;
+    fonts.bold.drawTruncated(canvas, header, r.x + 28, r.y + 10, hdrPx, r.w - 280, kGold);
+    if (totalSteps > 0) {
+        const int shownStep = std::min(tutorialStepIdx_ + 1, totalSteps);
+        const std::string stepBadge = std::to_string(shownStep) + " / " + std::to_string(totalSteps);
+        const int badgeW = std::max(72, fonts.bold.measure(stepBadge, 15) + 22);
+        const ui::Rect pill{r.x + r.w - 22 - badgeW, r.y + 8, badgeW, 26};
+        canvas.fillRect(pill, ui::rgba(250, 204, 21, 40), 13);
+        canvas.strokeRect(pill, kGold, 1, 13);
+        const int sw = fonts.bold.measure(stepBadge, 15);
+        fonts.bold.draw(canvas, stepBadge, pill.x + (pill.w - sw) / 2,
+                        fonts.bold.centeredY(pill.y, pill.h, 15), 15, ui::rgba(254, 240, 138));
+
+        const int dotSize = 9;
+        const int dotGap = 7;
+        const int dotsW = totalSteps * dotSize + std::max(0, totalSteps - 1) * dotGap;
+        const int dotsX = pill.x - 14 - dotsW;
+        const int dotY = r.y + 16;
+        for (int i = 0; i < totalSteps; ++i) {
+            const ui::Color dc = (i < shownStep) ? kGold : ui::rgba(148, 163, 184, 95);
+            canvas.fillRect({dotsX + i * (dotSize + dotGap), dotY, dotSize, dotSize}, dc, 4);
+        }
+    }
+
+    canvas.fillRect({r.x + 26, r.y + headerBandH, r.w - 52, 1}, ui::rgba(250, 204, 21, 90));
+
+    // Centered, large instruction text inside the remaining vertical area.
+    const int bodyAreaTop = r.y + headerBandH + 4;
+    const int bodyAreaH = (r.y + r.h - 6) - bodyAreaTop;
+    int ty = bodyAreaTop + std::max(0, (bodyAreaH - textBlockH) / 2);
+    for (const auto& ln : lines) {
+        const int lw = fonts.semibold.measure(ln, bodyPx);
+        const int lx = r.x + 20 + std::max(0, (r.w - 40 - lw) / 2);
+        fonts.semibold.draw(canvas, ln, lx, ty, bodyPx, kTextPrimary);
+        ty += lineStep;
     }
 }
 
