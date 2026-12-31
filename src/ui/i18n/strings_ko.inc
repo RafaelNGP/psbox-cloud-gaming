@@ -833,4 +833,12 @@ constexpr Column kKorean = {
     "게임 오디오와 별도로 수신 음성 채팅 볼륨을 조절합니다.", // SettingDescVoiceVolume
     "다시 눌러 연결 끊기", // ConfirmDisconnect
     "게임 숨김 — R3로 실행 취소", // HiddenUndoToast
+    "확인", // StreamKbOk
+    "이동", // StreamKbMove
+    "닫기", // StreamKbClose
+    "스페이스", // StreamKbSpace
+    "숨기기", // StreamKbMask
+    "표시", // StreamKbShow
+    "입력 미리보기", // StreamKbTypeHint
+    "%s: 마우스  •  %s: 키보드", // StreamMenuGfnShortcuts
 };

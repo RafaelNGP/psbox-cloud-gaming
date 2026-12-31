@@ -842,6 +842,14 @@ enum class Str {
     SettingDescVoiceVolume,
     ConfirmDisconnect,
     HiddenUndoToast,
+    StreamKbOk,
+    StreamKbMove,
+    StreamKbClose,
+    StreamKbSpace,
+    StreamKbMask,
+    StreamKbShow,
+    StreamKbTypeHint,
+    StreamMenuGfnShortcuts,
     Count
 };
 

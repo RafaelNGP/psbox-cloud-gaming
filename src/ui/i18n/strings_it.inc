@@ -833,4 +833,12 @@ constexpr Column kItalian = {
     "Volume della chat vocale in ingresso, separato dall'audio di gioco.", // SettingDescVoiceVolume
     "Premi di nuovo per scollegare", // ConfirmDisconnect
     "Gioco nascosto — premi R3 per annullare", // HiddenUndoToast
+    "OK", // StreamKbOk
+    "Sposta", // StreamKbMove
+    "Chiudi", // StreamKbClose
+    "Spazio", // StreamKbSpace
+    "Nascondi", // StreamKbMask
+    "Mostra", // StreamKbShow
+    "Anteprima testo", // StreamKbTypeHint
+    "%s: Mouse  •  %s: Tastiera", // StreamMenuGfnShortcuts
 };

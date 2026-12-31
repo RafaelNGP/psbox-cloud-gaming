@@ -833,4 +833,12 @@ constexpr Column kEnglish = {
     "Volume of incoming voice chat audio, separate from game audio.", // SettingDescVoiceVolume
     "Press again to disconnect", // ConfirmDisconnect
     "Game hidden — press R3 to undo", // HiddenUndoToast
+    "OK", // StreamKbOk
+    "Move", // StreamKbMove
+    "Close", // StreamKbClose
+    "Space", // StreamKbSpace
+    "Hide", // StreamKbMask
+    "Show", // StreamKbShow
+    "Typed preview", // StreamKbTypeHint
+    "%s: Mouse  •  %s: Keyboard", // StreamMenuGfnShortcuts
 };

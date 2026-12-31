@@ -833,4 +833,12 @@ constexpr Column kFrench = {
     "Volume de l'audio du chat vocal entrant, séparé du son du jeu.", // SettingDescVoiceVolume
     "Appuyez à nouveau pour déconnecter", // ConfirmDisconnect
     "Jeu masqué — appuyez sur R3 pour annuler", // HiddenUndoToast
+    "OK", // StreamKbOk
+    "Déplacer", // StreamKbMove
+    "Fermer", // StreamKbClose
+    "Espace", // StreamKbSpace
+    "Masquer", // StreamKbMask
+    "Afficher", // StreamKbShow
+    "Aperçu saisi", // StreamKbTypeHint
+    "%s: Souris  •  %s: Clavier", // StreamMenuGfnShortcuts
 };

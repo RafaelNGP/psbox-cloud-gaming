@@ -391,10 +391,16 @@ uint16_t GfnInputEncoder::vkToPs2Scancode(uint8_t vk) {
         case 0x22: return 0x51;  // Page Down
         case 0x2D: return 0x52;  // Insert
         case 0x2E: return 0x53;  // Delete
+        case 0xE2: return 0x56;  // ISO 102nd key (< > / \ |)
+        case 0xC1: return 0x73;  // ABNT2 / ? key
         default:   return 0x00;
     }
 }
 
+// Encodes a key event into NVST wire format (Windows VK + active modifier mask
+// + US PS/2 Set-1 scancode). The remote GFN guest OS interprets scancodes under
+// the session's `keyboardLayout`; StreamKeyboard adapts OSK symbol chords to
+// match non-US GFN layouts (e.g. de-DE, fr-FR, es-ES, it-IT, pt-BR).
 std::vector<uint8_t> GfnInputEncoder::encodeKey(const KeyFrame& frame, uint64_t timestampUs) {
     const uint16_t keyBit = modifierKeyBitForVk(frame.vk);
     if (keyBit != 0) {

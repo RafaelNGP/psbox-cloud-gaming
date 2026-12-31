@@ -68,6 +68,9 @@ public:
     // console keyboard still up is closed.
     void idle();
     bool isHighRefresh() const { return highRefresh_; }
+    bool virtualMouseActive() const { return virtualMouse_; }
+    const ui::StreamKeyboard& streamKeyboard() const { return streamKeyboard_; }
+    const ui::StreamMenu& streamMenu() const { return menu_; }
 
 private:
     void applyDeband_();
@@ -147,6 +150,8 @@ private:
     input::ControllerMouse ctrlMouse_;
     bool prevLauncherMouseChord_ = false;
     bool prevKeyboardChord_ = false;
+    bool kbOptionsHeld_ = false;
+    bool kbOptionsChorded_ = false;
     bool prevSpeedBtn_ = false;
     bool lastRemoteCursorVisible_ = false;
     bool gfnImeOpen_ = false;

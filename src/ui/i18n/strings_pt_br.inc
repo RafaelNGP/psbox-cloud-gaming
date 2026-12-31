@@ -833,4 +833,12 @@ constexpr Column kPortugueseBR = {
     "Volume do áudio de voz recebido, separado do volume do jogo.", // SettingDescVoiceVolume
     "Pressione novamente para desconectar", // ConfirmDisconnect
     "Jogo ocultado — pressione R3 para desfazer", // HiddenUndoToast
+    "OK", // StreamKbOk
+    "Mover", // StreamKbMove
+    "Fechar", // StreamKbClose
+    "Espaço", // StreamKbSpace
+    "Ocultar", // StreamKbMask
+    "Mostrar", // StreamKbShow
+    "Texto digitado", // StreamKbTypeHint
+    "%s: Mouse  •  %s: Teclado", // StreamMenuGfnShortcuts
 };

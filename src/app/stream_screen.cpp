@@ -176,6 +176,10 @@ void StreamScreen::syncFromSettings() {
     input::setTriggerFeel(triggerStrength_, triggerHz_, triggerResistance_, triggerPulses_, triggerProfile_);
     media::setAudioHapticsLevel(audioHaptics_);
     input::setCircleConfirms(prof.circleConfirms);
+    streamKeyboard_.setCircleConfirms(prof.circleConfirms);
+    streamKeyboard_.setTargetLayout(
+        isGfnStream_ ? ui::StreamKeyboard::targetLayoutForLanguage(ui::language())
+                     : ui::StreamKeyboard::TargetLayout::UsQwerty);
     input::setVibrationEnabled(prof.vibrationEnabled);
     touchOverlay_.setOpacity(prof.touchOpacity / 100.0f);
     if (g_ui) g_ui->setCircleConfirms(prof.circleConfirms);
@@ -246,10 +250,14 @@ void StreamScreen::executeTouchpadAction_(input::TouchpadAction act, const char*
         showStats_ = !showStats_;
         menu_.setStatsOn(showStats_);
         {
-            std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
-            g_settings.streamStats = showStats_;
-            g_settings.save(settingsPath());
-            refreshSettingsUiLocked();
+            Settings snapshot;
+            {
+                std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
+                g_settings.streamStats = showStats_;
+                refreshSettingsUiLocked();
+                snapshot = g_settings;
+            }
+            snapshot.save(settingsPath());
         }
         overlaySeq_ = 0;
         platform::notify(ui::tr(showStats_ ? ui::Str::TelemetryOnToast : ui::Str::TelemetryOffToast),
@@ -272,12 +280,16 @@ void StreamScreen::executeTouchpadAction_(input::TouchpadAction act, const char*
         input::setGyro(gyroMode_, gyroLevel_);
         menu_.setGyro(gyroMode_, gyroLevel_);
         {
-            std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
-            if (hasCustomProfile_) g_settings.perGame[gameKey_].gyroMode = gyroMode_;
-            else g_settings.gyroMode = gyroMode_;
-            g_settings.save(settingsPath());
-            refreshSettingsUiLocked();
-            if (g_ui) g_ui->setPerGameSettings(g_settings.perGame);
+            Settings snapshot;
+            {
+                std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
+                if (hasCustomProfile_) g_settings.perGame[gameKey_].gyroMode = gyroMode_;
+                else g_settings.gyroMode = gyroMode_;
+                refreshSettingsUiLocked();
+                if (g_ui) g_ui->setPerGameSettings(g_settings.perGame);
+                snapshot = g_settings;
+            }
+            snapshot.save(settingsPath());
         }
         overlaySeq_ = 0;
         {
@@ -293,13 +305,17 @@ void StreamScreen::executeTouchpadAction_(input::TouchpadAction act, const char*
     case input::TouchpadAction::CycleTriggerProfile:
         triggerProfile_ = (triggerProfile_ + 1) % 3;
         {
-            std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
-            input::setTriggerFeel(triggerStrength_, g_settings.triggerHz, g_settings.triggerResistance, g_settings.triggerPulses, triggerProfile_);
-            if (hasCustomProfile_) g_settings.perGame[gameKey_].triggerProfile = triggerProfile_;
-            else g_settings.triggerProfile = triggerProfile_;
-            g_settings.save(settingsPath());
-            refreshSettingsUiLocked();
-            if (g_ui) g_ui->setPerGameSettings(g_settings.perGame);
+            Settings snapshot;
+            {
+                std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
+                input::setTriggerFeel(triggerStrength_, g_settings.triggerHz, g_settings.triggerResistance, g_settings.triggerPulses, triggerProfile_);
+                if (hasCustomProfile_) g_settings.perGame[gameKey_].triggerProfile = triggerProfile_;
+                else g_settings.triggerProfile = triggerProfile_;
+                refreshSettingsUiLocked();
+                if (g_ui) g_ui->setPerGameSettings(g_settings.perGame);
+                snapshot = g_settings;
+            }
+            snapshot.save(settingsPath());
         }
         overlaySeq_ = 0;
         {
@@ -352,8 +368,15 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
             streamKeyboard_.releaseHeld(unusedKeys);
         }
         streamKeyboard_.close();
+        streamKeyboard_.setDockTop(false);
+        streamKeyboard_.setEchoMasked(false);
+        streamKeyboard_.setTargetLayout(
+            isGfnStream_ ? ui::StreamKeyboard::targetLayoutForLanguage(ui::language())
+                         : ui::StreamKeyboard::TargetLayout::UsQwerty);
         prevLauncherMouseChord_ = false;
         prevKeyboardChord_ = false;
+        kbOptionsHeld_ = false;
+        kbOptionsChorded_ = false;
         prevSpeedBtn_ = false;
         lastRemoteCursorVisible_ = false;
         gfnImeOpen_ = false;
@@ -414,6 +437,7 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         input::setDeadzone(deadzone_ / 100.0f, deadzoneRight_ / 100.0f);
         input::setTriggerFeel(triggerStrength_, triggerHz_, triggerResistance_, triggerPulses_, triggerProfile_);
         input::setCircleConfirms(prof.circleConfirms);
+        streamKeyboard_.setCircleConfirms(prof.circleConfirms);
         input::setVibrationEnabled(hasCustom ? prof.vibrationEnabled : g_settings.vibrationEnabled);
         touchOverlay_.setOpacity((hasCustom ? prof.touchOpacity : g_settings.touchOpacity) / 100.0f);
         if (g_ui) g_ui->setCircleConfirms(prof.circleConfirms);
@@ -486,12 +510,18 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
 
         const bool kbChordNow = kbMouseStream && pad.btnOptions && pad.btnY &&
                                 !menu_.isOpen() && g_keyboardFor.empty() && !gfnImeOpen_;
+        bool kbToggledThisFrame = false;
         if (kbChordNow && !prevKeyboardChord_) {
             if (streamKeyboard_.isOpen()) {
                 streamKeyboard_.close();
             } else {
+                streamKeyboard_.setCircleConfirms(circleConfirms_);
+                streamKeyboard_.setTargetLayout(
+                    isGfnStream_ ? ui::StreamKeyboard::targetLayoutForLanguage(ui::language())
+                                 : ui::StreamKeyboard::TargetLayout::UsQwerty);
                 streamKeyboard_.open();
             }
+            kbToggledThisFrame = true;
             padReleased_ = false;
             XC_LOGI("stream virtual keyboard toggled via Options+Y -> %d", streamKeyboard_.isOpen() ? 1 : 0);
             overlaySeq_ = 0;
@@ -601,26 +631,32 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                         int pitchScale = menu_.gyroPitchScale();
                         const float* b = menu_.gyroBias();
                         input::setGyroCalibration(b, yawScale / 100.0f, pitchScale / 100.0f);
-                        std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
-                        if (hasCustomProfile_) {
-                            g_settings.perGame[gameKey_].gyroYawScale = yawScale;
-                            g_settings.perGame[gameKey_].gyroPitchScale = pitchScale;
-                            if (b) {
-                                for (int i = 0; i < 3; ++i) g_settings.perGame[gameKey_].gyroBias[i] = b[i];
+                        Settings snapshot;
+                        {
+                            std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
+                            if (hasCustomProfile_) {
+                                g_settings.perGame[gameKey_].gyroYawScale = yawScale;
+                                g_settings.perGame[gameKey_].gyroPitchScale = pitchScale;
+                                if (b) {
+                                    for (int i = 0; i < 3; ++i) g_settings.perGame[gameKey_].gyroBias[i] = b[i];
+                                }
+                            } else {
+                                g_settings.gyroYawScale = yawScale;
+                                g_settings.gyroPitchScale = pitchScale;
+                                if (b) {
+                                    for (int i = 0; i < 3; ++i) g_settings.gyroBias[i] = b[i];
+                                }
                             }
-                        } else {
-                            g_settings.gyroYawScale = yawScale;
-                            g_settings.gyroPitchScale = pitchScale;
-                            if (b) {
-                                for (int i = 0; i < 3; ++i) g_settings.gyroBias[i] = b[i];
-                            }
+                            refreshSettingsUiLocked();
+                            if (g_ui) g_ui->setPerGameSettings(g_settings.perGame);
+                            snapshot = g_settings;
                         }
-                        g_settings.save(settingsPath());
-                        refreshSettingsUiLocked();
-                        if (g_ui) g_ui->setPerGameSettings(g_settings.perGame);
+                        snapshot.save(settingsPath());
                     }
                 }
             }
+            const bool menuTouchInvoked = pendingTouchNav_.accept;
+            (void)menuTouchInvoked;
             nav.accept |= pendingTouchNav_.accept;
             nav.right |= pendingTouchNav_.right;
             nav.left |= pendingTouchNav_.left;
@@ -636,11 +672,15 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
             switch (menuAct) {
             case ui::MenuAction::SessionOptions:
             case ui::MenuAction::SkipOnce: {
-                std::lock_guard<std::mutex> lock(g_settingsMutex);
-                g_settings.sessionPrefs.games[gameKey_] = menu_.sessionOverrides;
-                g_settings.sessionClock.skipReconnect = menu_.skipOnce;
-                g_settings.save(settingsPath());
-                if (g_ui) g_ui->setSettings(ui::choiceFromSettings(g_settings));
+                Settings snapshot;
+                {
+                    std::lock_guard<std::mutex> lock(g_settingsMutex);
+                    g_settings.sessionPrefs.games[gameKey_] = menu_.sessionOverrides;
+                    g_settings.sessionClock.skipReconnect = menu_.skipOnce;
+                    if (g_ui) g_ui->setSettings(ui::choiceFromSettings(g_settings));
+                    snapshot = g_settings;
+                }
+                snapshot.save(settingsPath());
                 overlaySeq_ = 0;
                 break;
             }
@@ -671,29 +711,41 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                 input::setUsbPadPlayer(menuUsbOwner_, menu_.usbOwnerPlayer());
                 break;
             case ui::MenuAction::GuitarTilt: {
-                std::lock_guard<std::mutex> lock(g_settingsMutex);
-                g_settings.guitarTilt = menu_.guitarTilt();
-                if (menu_.guitarTilt()) g_settings.guitarRaiseBy = menu_.guitarRaiseBy();
-                input::setGuitarTilt(g_settings.guitarTilt, g_settings.guitarRaiseBy);
-                g_settings.save(settingsPath());  // warns itself
+                Settings snapshot;
+                {
+                    std::lock_guard<std::mutex> lock(g_settingsMutex);
+                    g_settings.guitarTilt = menu_.guitarTilt();
+                    if (menu_.guitarTilt()) g_settings.guitarRaiseBy = menu_.guitarRaiseBy();
+                    input::setGuitarTilt(g_settings.guitarTilt, g_settings.guitarRaiseBy);
+                    snapshot = g_settings;
+                }
+                snapshot.save(settingsPath());  // warns itself
                 break;
             }
             case ui::MenuAction::GuitarBinding: {
                 const bool strum = menu_.guitarStrum();
                 const input::GuitarBinding& b = menu_.guitarBinding();
                 input::setGuitarBinding(strum, b);
-                std::lock_guard<std::mutex> lock(g_settingsMutex);
-                // The defaults are kept as nothing, so they follow the app's.
-                const bool isDefault = b == (strum ? input::kStrumLanes : input::kFretLanes);
-                (strum ? g_settings.guitarStrumLanes : g_settings.guitarLanes) = isDefault ? "" : input::guitarBindingText(b);
-                g_settings.save(settingsPath());  // warns itself
+                Settings snapshot;
+                {
+                    std::lock_guard<std::mutex> lock(g_settingsMutex);
+                    // The defaults are kept as nothing, so they follow the app's.
+                    const bool isDefault = b == (strum ? input::kStrumLanes : input::kFretLanes);
+                    (strum ? g_settings.guitarStrumLanes : g_settings.guitarLanes) = isDefault ? "" : input::guitarBindingText(b);
+                    snapshot = g_settings;
+                }
+                snapshot.save(settingsPath());  // warns itself
                 break;
             }
             case ui::MenuAction::GuitarStrum: {
                 input::setGuitarStrum(menu_.guitarStrum());
-                std::lock_guard<std::mutex> lock(g_settingsMutex);
-                g_settings.guitarStrum = menu_.guitarStrum();
-                g_settings.save(settingsPath());  // warns itself
+                Settings snapshot;
+                {
+                    std::lock_guard<std::mutex> lock(g_settingsMutex);
+                    g_settings.guitarStrum = menu_.guitarStrum();
+                    snapshot = g_settings;
+                }
+                snapshot.save(settingsPath());  // warns itself
                 break;
             }
             case ui::MenuAction::PadSpeakerVolume: {
@@ -703,10 +755,10 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                 {
                     std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
                     g_settings.padSpeakerVolume = vol;
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
                     snapshot = g_settings;
                 }
+                snapshot.save(settingsPath());
                 app::SettingsManager::instance().syncFrom(snapshot);
                 break;
             }
@@ -723,11 +775,11 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                     } else {
                         g_settings.resolution = resolutionIntToString(streamResolution_);
                     }
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
                     if (g_ui) g_ui->setPerGameSettings(g_settings.perGame);
                     snapshot = g_settings;
                 }
+                snapshot.save(settingsPath());
                 app::SettingsManager::instance().syncFrom(snapshot);
                 if (isGfnStream_) {
                     const char* resLbl = resolutionIntToGfnLabel(streamResolution_);
@@ -750,10 +802,10 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                     std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
                     if (hasCustomProfile_) g_settings.perGame[gameKey_].videoDecoder = dec;
                     else g_settings.videoDecoder = dec;
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
                     snapshot = g_settings;
                 }
+                snapshot.save(settingsPath());
                 app::SettingsManager::instance().syncFrom(snapshot);
                 if (g_player) g_player->switchDecoder(dec == 0);
                 break;
@@ -765,10 +817,10 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                     std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
                     if (hasCustomProfile_) g_settings.perGame[gameKey_].fpsLimit = lim;
                     else g_settings.fpsLimit = lim;
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
                     snapshot = g_settings;
                 }
+                snapshot.save(settingsPath());
                 app::SettingsManager::instance().syncFrom(snapshot);
                 if (g_player) g_player->setFpsLimit(lim);
                 break;
@@ -779,10 +831,10 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                 {
                     std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
                     g_settings.maxBitrateMbps = mbps;
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
                     snapshot = g_settings;
                 }
+                snapshot.save(settingsPath());
                 app::SettingsManager::instance().syncFrom(snapshot);
                 if (g_player) g_player->setMaxBitrate(mbps);
                 break;
@@ -794,10 +846,10 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                     std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
                     if (hasCustomProfile_) g_settings.perGame[gameKey_].highRefresh = vrr;
                     else g_settings.highRefresh = vrr;
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
                     snapshot = g_settings;
                 }
+                snapshot.save(settingsPath());
                 app::SettingsManager::instance().syncFrom(snapshot);
                 highRefresh_ = vrr && !g_autoplay.hz60 && display::setHighRefresh(true);
                 if (!highRefresh_) display::setHighRefresh(false);
@@ -892,11 +944,11 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                         menu_.setDeadzones(deadzone_, deadzoneRight_);
                         menu_.setTriggerConfig(triggerStrength_, triggerHz_, triggerResistance_, triggerPulses_, triggerProfile_);
                     }
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
                     if (g_ui) g_ui->setPerGameSettings(g_settings.perGame);
                     snapshot = g_settings;
                 }
+                snapshot.save(settingsPath());
                 app::SettingsManager::instance().syncFrom(snapshot);
                 break;
             }
@@ -908,11 +960,11 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                     std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
                     if (hasCustomProfile_) g_settings.perGame[gameKey_].sharpness = sharpness_;
                     else g_settings.sharpness = sharpness_;
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();  // else leaving Settings later would put the old value back
                     if (g_ui) g_ui->setPerGameSettings(g_settings.perGame);
                     snapshot = g_settings;
                 }
+                snapshot.save(settingsPath());
                 app::SettingsManager::instance().syncFrom(snapshot);
                 break;
             }
@@ -924,11 +976,11 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                     std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
                     if (hasCustomProfile_) g_settings.perGame[gameKey_].upscaler = upscaler_;
                     else g_settings.upscaler = upscaler_;
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
                     if (g_ui) g_ui->setPerGameSettings(g_settings.perGame);
                     snapshot = g_settings;
                 }
+                snapshot.save(settingsPath());
                 app::SettingsManager::instance().syncFrom(snapshot);
                 break;
             }
@@ -940,11 +992,11 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                     std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
                     if (hasCustomProfile_) g_settings.perGame[gameKey_].deband = deband_;
                     else g_settings.deband = deband_;
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
                     if (g_ui) g_ui->setPerGameSettings(g_settings.perGame);
                     snapshot = g_settings;
                 }
+                snapshot.save(settingsPath());
                 app::SettingsManager::instance().syncFrom(snapshot);
                 break;
             }
@@ -972,11 +1024,11 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                         g_settings.triggerPulses = triggerPulses_;
                         g_settings.triggerProfile = triggerProfile_;
                     }
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
                     if (g_ui) g_ui->setPerGameSettings(g_settings.perGame);
                     snapshot = g_settings;
                 }
+                snapshot.save(settingsPath());
                 app::SettingsManager::instance().syncFrom(snapshot);
                 break;
             }
@@ -994,11 +1046,11 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                         g_settings.deadzoneLeft = deadzone_;
                         g_settings.deadzoneRight = deadzoneRight_;
                     }
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
                     if (g_ui) g_ui->setPerGameSettings(g_settings.perGame);
                     snapshot = g_settings;
                 }
+                snapshot.save(settingsPath());
                 app::SettingsManager::instance().syncFrom(snapshot);
                 break;
             }
@@ -1039,28 +1091,29 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                             for (int i = 0; i < 3; ++i) g_settings.gyroBias[i] = b[i];
                         }
                     }
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();  // the gyro's defaults too
                     if (g_ui) g_ui->setPerGameSettings(g_settings.perGame);
                     snapshot = g_settings;
                 }
+                snapshot.save(settingsPath());
                 app::SettingsManager::instance().syncFrom(snapshot);
                 break;
             }
             case ui::MenuAction::ConfirmButton: {
                 circleConfirms_ = menu_.circleConfirms();
                 input::setCircleConfirms(circleConfirms_);
+                streamKeyboard_.setCircleConfirms(circleConfirms_);
                 if (g_ui) g_ui->setCircleConfirms(circleConfirms_);
                 Settings snapshot;
                 {
                     std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
                     if (hasCustomProfile_) g_settings.perGame[gameKey_].circleConfirms = circleConfirms_;
                     else g_settings.circleConfirms = circleConfirms_;
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
                     if (g_ui) g_ui->setPerGameSettings(g_settings.perGame);
                     snapshot = g_settings;
                 }
+                snapshot.save(settingsPath());
                 app::SettingsManager::instance().syncFrom(snapshot);
                 break;
             }
@@ -1071,10 +1124,10 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                     std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
                     g_settings.streamStats = showStats_;
                     g_settings.statsMask = menu_.statsMask();
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
                     snapshot = g_settings;
                 }
+                snapshot.save(settingsPath());
                 app::SettingsManager::instance().syncFrom(snapshot);
                 break;
             }
@@ -1085,11 +1138,11 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                     std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
                     if (hasCustomProfile_) g_settings.perGame[gameKey_].touchpadShortcuts = touchpadShortcuts_;
                     else g_settings.touchpadShortcuts = touchpadShortcuts_;
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
                     if (g_ui) g_ui->setPerGameSettings(g_settings.perGame);
                     snapshot = g_settings;
                 }
+                snapshot.save(settingsPath());
                 app::SettingsManager::instance().syncFrom(snapshot);
                 break;
             }
@@ -1101,11 +1154,11 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                     std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
                     if (hasCustomProfile_) g_settings.perGame[gameKey_].audioHaptics = audioHaptics_;
                     else g_settings.audioHaptics = audioHaptics_;
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
                     if (g_ui) g_ui->setPerGameSettings(g_settings.perGame);
                     snapshot = g_settings;
                 }
+                snapshot.save(settingsPath());
                 app::SettingsManager::instance().syncFrom(snapshot);
                 break;
             }
@@ -1117,10 +1170,10 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                     std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
                     g_settings.touchOverlayMode = enabled ? 0 : 2;
                     touchOverlay_.setSettings(g_settings);
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
                     snapshot = g_settings;
                 }
+                snapshot.save(settingsPath());
                 app::SettingsManager::instance().syncFrom(snapshot);
                 touchOverlay_.markDirty();
                 overlaySeq_ = 0;
@@ -1134,10 +1187,10 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                     std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
                     g_settings.touchInvertSticks = inv;
                     touchOverlay_.setSettings(g_settings);
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
                     snapshot = g_settings;
                 }
+                snapshot.save(settingsPath());
                 app::SettingsManager::instance().syncFrom(snapshot);
                 overlaySeq_ = 0;
                 break;
@@ -1152,10 +1205,10 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                 {
                     std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
                     g_settings.micEnabled = !muted;
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
                     snapshot = g_settings;
                 }
+                snapshot.save(settingsPath());
                 app::SettingsManager::instance().syncFrom(snapshot);
                 platform::notify(ui::tr(muted ? ui::Str::MicMutedToast : ui::Str::MicUnmutedToast),
                                  muted ? "mic muted" : "mic unmuted");
@@ -1179,10 +1232,10 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                     if (hasCustomProfile_) g_settings.perGame[gameKey_].touchOpacity = op;
                     else g_settings.touchOpacity = op;
                     touchOverlay_.setSettings(g_settings);
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
                     snapshot = g_settings;
                 }
+                snapshot.save(settingsPath());
                 app::SettingsManager::instance().syncFrom(snapshot);
                 overlaySeq_ = 0;
                 break;
@@ -1201,12 +1254,17 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
             case ui::MenuAction::VirtualKeyboard:
                 menu_.close();
                 padReleased_ = false;
+                kbToggledThisFrame = true;
+                streamKeyboard_.setCircleConfirms(circleConfirms_);
+                streamKeyboard_.setTargetLayout(
+                    isGfnStream_ ? ui::StreamKeyboard::targetLayoutForLanguage(ui::language())
+                                 : ui::StreamKeyboard::TargetLayout::UsQwerty);
 #if defined(XC_PLATFORM_MOBILE)
-                if (platform::hasTouchscreen() && platform::systemKeyboardAvailable() &&
+                if (menuTouchInvoked && platform::hasTouchscreen() && platform::systemKeyboardAvailable() &&
                     platform::openSystemKeyboard(ui::tr(ui::Str::MenuVirtualKeyboard), "", 256,
                                                  platform::KeyboardKind::Text)) {
                     gfnImeOpen_ = true;
-                    XC_LOGI("gfn: opened native mobile keyboard from stream menu");
+                    XC_LOGI("gfn: opened native mobile keyboard from stream menu (touch)");
                 } else {
                     streamKeyboard_.open();
                 }
@@ -1223,10 +1281,10 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                     std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
                     if (hasCustomProfile_) g_settings.perGame[gameKey_].vibrationEnabled = vib;
                     else g_settings.vibrationEnabled = vib;
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
                     snapshot = g_settings;
                 }
+                snapshot.save(settingsPath());
                 app::SettingsManager::instance().syncFrom(snapshot);
                 overlaySeq_ = 0;
                 break;
@@ -1248,15 +1306,44 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         if (pendingResApply_ && (!menu_.isOpen() || platform::nowMs() >= pendingResApplyAtMs_)) {
             applyPendingResolution_();
         }
+        // Defer physical controller Options -> Enter until release so holding Options
+        // 1+ frames before Triangle/Y (Options+Y close) or Touchpad (StreamMenu combo)
+        // never fires a phantom Enter into the remote launcher form.
+        bool kbOptionsReleaseEnter = false;
+        const bool anyOtherPadBtn = pad.btnY || pad.btnX || pad.btnA || pad.btnB ||
+                                    pad.btnL1 || pad.btnR1 || pad.btnL3 || pad.btnR3 ||
+                                    pad.btnTouchpad || pad.dpadUp || pad.dpadDown ||
+                                    pad.dpadLeft || pad.dpadRight || menuCombo ||
+                                    kbChordNow || launcherChordNow;
+        if (pad.btnOptions) {
+            if (!kbOptionsHeld_) {
+                kbOptionsHeld_ = true;
+                kbOptionsChorded_ = !streamKeyboard_.isOpen() || menu_.isOpen() || kbToggledThisFrame || anyOtherPadBtn;
+            } else if (kbToggledThisFrame || menu_.isOpen() || anyOtherPadBtn) {
+                kbOptionsChorded_ = true;
+            }
+        } else if (kbOptionsHeld_) {
+            kbOptionsReleaseEnter = streamKeyboard_.isOpen() && !menu_.isOpen() &&
+                                    !kbOptionsChorded_ && !kbToggledThisFrame;
+            kbOptionsHeld_ = false;
+            kbOptionsChorded_ = false;
+        }
         if (streamKeyboard_.isOpen() && !menu_.isOpen()) {
             if (menuCombo) {
                 streamKeyboard_.close();
                 padReleased_ = false;
                 overlaySeq_ = 0;
-            } else {
+            } else if (!kbToggledThisFrame && !kbChordNow) {
+                ui::NavInput kbNav = nav;
+                if (pad.btnOptions) {
+                    kbNav.options = false;
+                } else if (kbOptionsReleaseEnter) {
+                    kbNav.options = true;
+                }
                 bool kbClosed = false;
-                if (nav.up || nav.down || nav.left || nav.right || nav.accept || nav.back) {
-                    streamKeyboard_.handle(nav, kbClosed);
+                if (kbNav.up || kbNav.down || kbNav.left || kbNav.right || kbNav.accept || kbNav.back ||
+                    kbNav.square || kbNav.triangle || kbNav.l1 || kbNav.r1 || kbNav.l3 || kbNav.options) {
+                    streamKeyboard_.handle(kbNav, kbClosed);
                     overlaySeq_ = 0;
                     if (kbClosed) {
                         padReleased_ = false;
@@ -1282,10 +1369,17 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         } else {
             input::releaseControllerMouse(ctrlMouse_, ctrlKbm);
         }
-        // Pump paced OSK keystrokes (32 ms hold / 32 ms gap) and mobile touch-pointer clicks/wheel.
-        // Never emit new KeyDowns or mouse clicks while the stream menu is open; release anything held.
-        if (menu_.isOpen() || streamKeyboard_.isOpen()) {
+        // Pump paced OSK keystrokes (32 ms hold / 32 ms gap) even while the OSK is open
+        // (live typing into remote text fields) and after it closes (draining in-flight
+        // strokes/macros like ".com"). Only release held OSK keys when the stream menu is
+        // open (or on stream leave).
+        const uint64_t pumpNowMs = platform::nowMs();
+        if (menu_.isOpen()) {
             streamKeyboard_.releaseHeld(ctrlKbm.keys);
+        } else {
+            streamKeyboard_.pump(pumpNowMs, ctrlKbm.keys);
+        }
+        if (menu_.isOpen() || streamKeyboard_.isOpen()) {
             resetTouchPointer_();
             touchPtrClickQueue_.clear();
             touchPtrHeldBtn_ = 0;
@@ -1298,8 +1392,6 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                 touchPtrPrevButtons_ = 0;
             }
         } else {
-            const uint64_t pumpNowMs = platform::nowMs();
-            streamKeyboard_.pump(pumpNowMs, ctrlKbm.keys);
             if (touchPtrHeldBtn_ != 0) {
                 if (pumpNowMs >= touchPtrHoldUntilMs_) {
                     // Explicit Up frame before any queued follow-up click (supports rapid double-clicks).
@@ -1913,7 +2005,7 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
             }
         } else if (streamKeyboard_.isOpen()) {
             streamKeyboard_.render(overlayCanvas_);
-            display::setOverlay(overlayCanvas_.data(), ui::StreamKeyboard::kX, ui::StreamKeyboard::kY,
+            display::setOverlay(overlayCanvas_.data(), ui::StreamKeyboard::kX, streamKeyboard_.posY(),
                                 overlayCanvas_.width(), overlayCanvas_.height(), 245);
 #if defined(XC_PLATFORM_MOBILE)
         } else if (touchOverlayVisible) {
@@ -2274,8 +2366,15 @@ void StreamScreen::idle() {
             streamKeyboard_.releaseHeld(unusedKeys);
         }
         streamKeyboard_.close();
+        streamKeyboard_.setDockTop(false);
+        streamKeyboard_.setEchoMasked(false);
+        streamKeyboard_.setTargetLayout(
+            isGfnStream_ ? ui::StreamKeyboard::targetLayoutForLanguage(ui::language())
+                         : ui::StreamKeyboard::TargetLayout::UsQwerty);
         prevLauncherMouseChord_ = false;
         prevKeyboardChord_ = false;
+        kbOptionsHeld_ = false;
+        kbOptionsChorded_ = false;
         prevSpeedBtn_ = false;
         lastRemoteCursorVisible_ = false;
         gfnImeOpen_ = false;
@@ -2414,6 +2513,10 @@ bool StreamScreen::onTouch(const app::shell::TouchEvent& ev) {
                                          platform::KeyboardKind::Text)) {
             gfnImeOpen_ = true;
         } else {
+            streamKeyboard_.setCircleConfirms(circleConfirms_);
+            streamKeyboard_.setTargetLayout(
+                isGfnStream_ ? ui::StreamKeyboard::targetLayoutForLanguage(ui::language())
+                             : ui::StreamKeyboard::TargetLayout::UsQwerty);
             streamKeyboard_.open();
         }
         overlaySeq_ = 0;

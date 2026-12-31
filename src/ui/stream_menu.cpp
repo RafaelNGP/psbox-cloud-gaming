@@ -1538,22 +1538,39 @@ void StreamMenu::renderMenu(Canvas& c, const StreamInfo& info) const {
             fonts_.regular.drawTruncated(c, resProgress_.subtitle, ix, box.y + 49, subPx, iw, kGray);
         }
     } else {
+        const bool showKbmLegend = (mouseKeyboard_ || gfnStream_) && !g_keyboardHints;
+        const int boxTop = 930;
+        const int descBottom = showKbmLegend ? (hy - 32) : hy; // 986 or 1018
         const char* desc = itemDescription(selected_);
         if (desc && desc[0] != '\0') {
-            constexpr int kDescPx = 15;
-            const int kLineH = fonts_.scaleMetric(20);
-            auto lines = fonts_.regular.wrap(desc, kDescPx, kMenuW - 2 * kPad, 2);
+            const int descPx = showKbmLegend ? 14 : 15;
+            const int kLineH = fonts_.scaleMetric(showKbmLegend ? 18 : 20);
+            auto lines = fonts_.regular.wrap(desc, descPx, kMenuW - 2 * kPad, 2);
             if (!lines.empty()) {
                 const int nLines = static_cast<int>(lines.size());
-                const int textH = (nLines - 1) * kLineH + fonts_.regular.scaledPx(kDescPx);
-                const int boxTop = 930;
-                const int boxBottom = hy; // 1018
-                int gy = boxTop + (boxBottom - boxTop - textH) / 2;
+                const int textH = (nLines - 1) * kLineH + fonts_.regular.scaledPx(descPx);
+                int gy = boxTop + std::max(2, (descBottom - boxTop - textH) / 2);
                 for (const auto& l : lines) {
-                    fonts_.regular.draw(c, l, kPad, gy, kDescPx, kDim);
+                    fonts_.regular.draw(c, l, kPad, gy, descPx, kDim);
                     gy += kLineH;
                 }
             }
+        }
+        if (showKbmLegend) {
+            const GlyphStyle st = g_glyphStyle.load();
+            const std::string mouseChord = std::string(shortButtonGlyph(st, PadButton::Options)) + " + " +
+                                           shortButtonGlyph(st, PadButton::R3);
+            const std::string kbChord = std::string(shortButtonGlyph(st, PadButton::Options)) + " + " +
+                                        shortButtonGlyph(st, PadButton::Triangle);
+            const std::string legend = trf(Str::StreamMenuGfnShortcuts, mouseChord, kbChord);
+            const Rect pill{kPad, hy - 30, kMenuW - 2 * kPad, 24};
+            c.fillRect(pill, rgba(255, 255, 255, 16), 6);
+            c.strokeRect(pill, rgba(255, 255, 255, 32), 1, 6);
+            int legPx = 13;
+            while (legPx > 10 && fonts_.semibold.measure(legend, legPx) > pill.w - 16) --legPx;
+            const int lw = fonts_.semibold.measure(legend, legPx);
+            fonts_.semibold.drawTruncated(c, legend, pill.x + std::max(8, (pill.w - lw) / 2),
+                                          fonts_.semibold.centeredY(pill.y, pill.h, legPx), legPx, pill.w - 16, kGray);
         }
     }
 

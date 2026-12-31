@@ -9,7 +9,12 @@
 #include "app/desktop_selftest.h"
 
 #include "app/app_core.h"
+#include "app/app_state.h"
 #include "app/shell.h"
+#include "app/stream_player.h"
+#include "app/stream_screen.h"
+#include "stream/gfn_input.h"
+#include "xcloud/gssv.h"
 #include "display/display.h"
 #include "display/display_sdl.h"
 #include "input/controller.h"
@@ -26,6 +31,7 @@
 #include "ui/image_cache.h"
 #include "ui/input_mode.h"
 #include "ui/pad_glyphs.h"
+#include "ui/stream_keyboard.h"
 #include "ui/stream_menu.h"
 #include "util/log.h"
 
@@ -1450,7 +1456,198 @@ int desktopSelftest(const std::string& dir) {
     for (int b = 5; b < 8 && overlayOk; ++b) overlayOk = barMatches(shot, b, 540, menuRight);
     overlayOk = overlayOk && !barMatches(shot, 1, 540);
     check(overlayOk, "game menu over the video (4-overlay.png)");
+
+    // GFN stream menu shortcut legend + controller-only StreamKeyboard (bottom + top/masked)
+    {
+        const ui::GlyphStyle prevStyle = ui::g_glyphStyle.load();
+        ui::g_glyphStyle.store(ui::GlyphStyle::PlayStation);
+        ui::StreamMenu gfnMenu(fonts);
+        gfnMenu.setCapabilities(caps);
+        gfnMenu.setGfnStream(true);
+        gfnMenu.setShowQr(false);
+        gfnMenu.open(0, false);
+        ui::Canvas gmc = gfnMenu.renderMenu(info);
+        display::setOverlay(gmc.data(), ui::StreamMenu::kMenuX, ui::StreamMenu::kMenuY, gmc.width(), gmc.height(), 235);
+        drawVideo(bars);
+        check(screenshot(dir, "4b-gfn-menu-shortcuts.png", shot) && varied(shot),
+              "GFN game menu shortcut legend (4b-gfn-menu-shortcuts.png)");
+
+        ui::StreamKeyboard skb(fonts);
+        skb.open();
+        skb.enqueueText("player@battle.net", false);
+        ui::Canvas kbc = skb.render();
+        display::setOverlay(kbc.data(), ui::StreamKeyboard::kX, skb.posY(), kbc.width(), kbc.height(), 245);
+        drawVideo(bars);
+        check(screenshot(dir, "4c-stream-keyboard-bottom.png", shot) && varied(shot),
+              "StreamKeyboard bottom + live echo (4c-stream-keyboard-bottom.png)");
+
+        ui::g_glyphStyle.store(ui::GlyphStyle::Xbox);
+        ui::NavInput navKb;
+        navKb.r1 = true;  // dock top
+        navKb.l1 = true;  // shift active
+        navKb.l3 = true;  // privacy mask
+        bool kbClosed = false;
+        skb.handle(navKb, kbClosed);
+        kbc = skb.render();
+        display::setOverlay(kbc.data(), ui::StreamKeyboard::kX, skb.posY(), kbc.width(), kbc.height(), 245);
+        drawVideo(bars);
+        check(screenshot(dir, "4d-stream-keyboard-top-masked.png", shot) && varied(shot),
+              "StreamKeyboard top + masked + Xbox (4d-stream-keyboard-top-masked.png)");
+        ui::g_glyphStyle.store(prevStyle);
+    }
     display::setOverlay(nullptr, 0, 0, 0, 0, 0);
+
+    // End-to-end StreamScreen::update() -> StreamKeyboard -> StreamPlayer::sendKbm -> GfnInputEncoder (#951)
+    {
+        xcloud::GssvClient gssv;
+        StreamPlayer player(gssv);
+        std::vector<input::KeyEvent> sentKeys;
+        stream::GfnInputEncoder gfnEnc;
+        std::vector<std::vector<uint8_t>> nvstPkts;
+        player.setKbmTestHook([&](const input::KbmInput& kbm) {
+            std::vector<stream::KeyFrame> frames;
+            for (const auto& k : kbm.keys) {
+                sentKeys.push_back(k);
+                frames.push_back({k.vk, k.pressed});
+            }
+            if (!frames.empty()) {
+                auto pkts = gfnEnc.encodeKeys(frames, 123456);
+                for (auto& p : pkts) nvstPkts.push_back(std::move(p));
+            }
+        });
+
+        ui::GameTile prevTile;
+        StreamPlayer* prevPlayer = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(g_argMutex);
+            prevTile = g_playTile;
+            g_playTile = {};
+            g_playTile.provider = provider::ProviderKind::GeForceNow;
+            g_playTile.name = "GFN Launcher";
+            g_playTile.productId = "gfn:951-selftest";
+            g_playTile.titleId = "951";
+            g_playTile.mouseKeyboard = true;
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_playerMutex);
+            prevPlayer = g_player;
+            g_player = &player;
+        }
+
+        StreamScreen screen(fonts);
+        input::ControllerState pad{};
+        ui::NavInput nav{};
+        screen.update(pad, nav, false);  // attach GFN stream
+
+        // VirtualMouse on via Options+R3
+        pad.btnOptions = true;
+        pad.btnR3 = true;
+        screen.update(pad, nav, false);
+        bool vmOn = screen.virtualMouseActive();
+        pad = {};
+        screen.update(pad, nav, false);
+
+        // Options+Y opens OSK without firing Space/Enter on open frame
+        pad.btnOptions = true;
+        pad.btnY = true;
+        nav.options = true;
+        nav.triangle = true;
+        sentKeys.clear();
+        nvstPkts.clear();
+        screen.update(pad, nav, false);
+        bool openNoCollision = screen.streamKeyboard().isOpen() && sentKeys.empty();
+        pad = {};
+        nav = {};
+        screen.update(pad, nav, false);
+
+        // Accept 'q' while OSK stays open -> live pump KeyDown + KeyUp + NVST packet
+        nav.accept = true;
+        screen.update(pad, nav, false);
+        bool liveDown = screen.streamKeyboard().isOpen() && sentKeys.size() == 1 &&
+                        sentKeys[0].vk == 'Q' && sentKeys[0].pressed &&
+                        nvstPkts.size() == 1 && nvstPkts[0].size() == stream::kNvstKeyPacketSize &&
+                        nvstPkts[0][0] == 3 && nvstPkts[0][5] == 'Q' && nvstPkts[0][9] == 0x10;
+        nav = {};
+        platform::sleepMs(40);
+        screen.update(pad, nav, false);
+        bool liveUp = screen.streamKeyboard().isOpen() && sentKeys.size() == 2 &&
+                      sentKeys[1].vk == 'Q' && !sentKeys[1].pressed;
+
+        // Close OSK via Back -> VirtualMouse preserved
+        nav.back = true;
+        screen.update(pad, nav, false);
+        bool closedVmKept = !screen.streamKeyboard().isOpen() && screen.virtualMouseActive();
+
+        // Open OSK via StreamMenu Accept -> frame-0 Accept must NOT type 'q'
+        nav = {};
+        screen.update(pad, nav, true);   // open StreamMenu
+        nav.down = true;                 // VirtualKeyboardItem
+        screen.update(pad, nav, false);
+        sentKeys.clear();
+        nav = {};
+        nav.accept = true;
+        screen.update(pad, nav, false);
+        bool menuOpenNoGhostQ = !screen.streamMenu().isOpen() && screen.streamKeyboard().isOpen() &&
+                                sentKeys.empty() && screen.streamKeyboard().echoText().empty();
+
+        // Staggered Options held 1 frame before Y -> closes OSK with ZERO phantom Enter (0x0D)
+        sentKeys.clear();
+        pad = {};
+        nav = {};
+        pad.btnOptions = true;
+        nav.options = true;
+        screen.update(pad, nav, false);  // frame 1: Options held alone
+        bool staggeredHoldNoEnter = screen.streamKeyboard().isOpen() && sentKeys.empty();
+        pad.btnY = true;
+        nav = {};
+        nav.triangle = true;
+        screen.update(pad, nav, false);  // frame 2: Y pressed while Options held -> closes OSK
+        bool staggeredCloseNoEnter = !screen.streamKeyboard().isOpen() && sentKeys.empty();
+        pad = {};
+        nav = {};
+        screen.update(pad, nav, false);  // release Options & Y -> still no Enter
+        staggeredCloseNoEnter = staggeredCloseNoEnter && sentKeys.empty();
+
+        // Re-open via Options+Y, release Y first then release Options -> still no phantom Enter
+        pad.btnOptions = true;
+        pad.btnY = true;
+        nav.options = true;
+        nav.triangle = true;
+        screen.update(pad, nav, false);
+        pad.btnY = false;
+        nav = {};
+        screen.update(pad, nav, false);
+        pad.btnOptions = false;
+        screen.update(pad, nav, false);
+        bool releaseOrderNoEnter = screen.streamKeyboard().isOpen() && sentKeys.empty();
+
+        // Tap & release Options alone while OSK is open -> fires Enter (0x0D) cleanly on release
+        pad.btnOptions = true;
+        nav.options = true;
+        screen.update(pad, nav, false);
+        bool tapOptDownWait = sentKeys.empty();
+        pad.btnOptions = false;
+        nav = {};
+        screen.update(pad, nav, false);
+        bool tapOptReleaseEnter = tapOptDownWait && sentKeys.size() == 1 &&
+                                  sentKeys[0].vk == 0x0D && sentKeys[0].pressed;
+
+        {
+            std::lock_guard<std::mutex> lock(g_playerMutex);
+            g_player = prevPlayer;
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_argMutex);
+            g_playTile = prevTile;
+        }
+        screen.idle();
+        player.setKbmTestHook(nullptr);
+        display::setOverlay(nullptr, 0, 0, 0, 0, 0);
+
+        check(vmOn && openNoCollision && liveDown && liveUp && closedVmKept && menuOpenNoGhostQ &&
+                  staggeredHoldNoEnter && staggeredCloseNoEnter && releaseOrderNoEnter && tapOptReleaseEnter,
+              "StreamScreen OSK live pump + GFN encoding (#951)");
+    }
 
     // Sound out: 200 ms of a tone into the device, then closed.
     bool out = media::audioStart();

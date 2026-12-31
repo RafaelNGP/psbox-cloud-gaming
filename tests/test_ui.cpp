@@ -3151,6 +3151,301 @@ static void testStreamKeyboardOsk() {
     CHECK(kb.handle(back, closed) && closed && !kb.isOpen());
 }
 
+static void testStreamKeyboard951CrossPlatformFeatures() {
+    using xc::ui::StreamKeyboard;
+    using xc::ui::GlyphStyle;
+    using xc::ui::Language;
+    using xc::ui::NavInput;
+
+    const Language prevLang = xc::ui::language();
+    const GlyphStyle prevStyle = xc::ui::g_glyphStyle.load();
+
+    xc::ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    StreamKeyboard kb(fonts);
+
+    // 1. Live pumping while OSK stays open + echo strip + L3 privacy mask
+    kb.open();
+    CHECK(kb.isOpen());
+    CHECK(!kb.dockTop() && kb.posY() == StreamKeyboard::kYBottom);
+    CHECK(kb.echoText().empty() && !kb.echoMasked());
+
+    bool closed = false;
+    NavInput accept;
+    accept.accept = true;
+    CHECK(kb.handle(accept, closed) && !closed);  // 'q'
+    CHECK(kb.echoText() == "q");
+
+    std::vector<xc::input::KeyEvent> evs;
+    kb.pump(2000, evs);  // MUST pump while open!
+    CHECK(kb.isOpen());
+    CHECK(evs.size() == 1 && evs[0].vk == 'Q' && evs[0].pressed);
+    evs.clear();
+    kb.pump(2032, evs);
+    CHECK(evs.size() == 1 && evs[0].vk == 'Q' && !evs[0].pressed);
+
+    // 2. Controller-only shortcuts: Triangle=Space, Square=Backspace, L1=Shift, R1=Dock, L3=Mask, Options=Enter
+    NavInput tri;
+    tri.triangle = true;
+    CHECK(kb.handle(tri, closed) && !closed);
+    CHECK(kb.echoText() == "q ");
+    evs.clear();
+    kb.pump(2064, evs);
+    CHECK(evs.size() == 1 && evs[0].vk == 0x20 && evs[0].pressed);
+    evs.clear();
+    kb.pump(2096, evs);
+    CHECK(evs.size() == 1 && evs[0].vk == 0x20 && !evs[0].pressed);
+
+    NavInput sq;
+    sq.square = true;
+    CHECK(kb.handle(sq, closed) && !closed);
+    CHECK(kb.echoText() == "q");
+    evs.clear();
+    kb.pump(2128, evs);
+    CHECK(evs.size() == 1 && evs[0].vk == 0x08 && evs[0].pressed);
+    evs.clear();
+    kb.pump(2160, evs);
+
+    NavInput l1;
+    l1.l1 = true;
+    CHECK(kb.handle(l1, closed) && !closed && kb.shiftActive());
+    CHECK(kb.handle(accept, closed) && !closed);  // 'Q' (shifted), resets shift
+    CHECK(!kb.shiftActive());
+    CHECK(kb.echoText() == "qQ");
+
+    NavInput l3;
+    l3.l3 = true;
+    CHECK(kb.handle(l3, closed) && !closed && kb.echoMasked());
+    CHECK(kb.displayedEcho() == "••");
+    CHECK(kb.handle(l3, closed) && !closed && !kb.echoMasked());
+    CHECK(kb.displayedEcho() == "qQ");
+
+    NavInput r1;
+    r1.r1 = true;
+    CHECK(kb.handle(r1, closed) && !closed && kb.dockTop());
+    CHECK(kb.posY() == StreamKeyboard::kYTop);
+    // Touch tap adapts to top dock coordinate (kYTop = 36)
+    CHECK(!kb.onTouchTap(StreamKeyboard::kX + 100.0f, StreamKeyboard::kYBottom + 100.0f, closed));
+    CHECK(kb.onTouchTap(StreamKeyboard::kX + 350.0f, StreamKeyboard::kYTop + 20.0f, closed));
+    CHECK(kb.handle(r1, closed) && !closed && !kb.dockTop());
+    CHECK(kb.posY() == StreamKeyboard::kYBottom);
+
+    NavInput opt;
+    opt.options = true;
+    CHECK(kb.handle(opt, closed) && !closed);
+    CHECK(kb.echoText().empty());  // Enter clears echo strip
+
+    // 3. close() preserves queued in-flight strokes (e.g. ".com") so pump() drains them cleanly
+    kb.releaseHeld(evs);
+    evs.clear();
+    kb.enqueueText(".com", false);
+    CHECK(kb.hasPending());
+    kb.close();
+    CHECK(!kb.isOpen());
+    CHECK(kb.echoText().empty());
+    CHECK(kb.hasPending());
+    std::vector<uint8_t> drainedDowns;
+    uint64_t t = 5000;
+    for (int step = 0; step < 30 && kb.hasPending(); ++step) {
+        evs.clear();
+        kb.pump(t, evs);
+        for (const auto& e : evs) {
+            if (e.pressed && e.vk != 0x10 && e.vk != 0x11 && e.vk != 0x12) drainedDowns.push_back(e.vk);
+        }
+        t += 32;
+    }
+    CHECK(drainedDowns.size() == 4);
+    CHECK(drainedDowns[0] == 0xBE && drainedDowns[1] == 'C' && drainedDowns[2] == 'O' && drainedDowns[3] == 'M');
+
+    // 4. Non-US GFN layout mapping (de-DE, fr-FR, es-ES, it-IT, pt-BR)
+    auto captureStroke = [&](StreamKeyboard::TargetLayout lay, const std::string& text) {
+        StreamKeyboard lkb(fonts);
+        lkb.setTargetLayout(lay);
+        lkb.enqueueText(text, false);
+        std::vector<xc::input::KeyEvent> out;
+        lkb.pump(1000, out);
+        return out;
+    };
+    {
+        auto deAt = captureStroke(StreamKeyboard::TargetLayout::DeDe, "@");
+        CHECK(deAt.size() == 3 && deAt[0].vk == 0x11 && deAt[1].vk == 0x12 && deAt[2].vk == 'Q');
+        auto deY = captureStroke(StreamKeyboard::TargetLayout::DeDe, "y");
+        CHECK(deY.size() == 1 && deY[0].vk == 'Z');
+        auto deBracket = captureStroke(StreamKeyboard::TargetLayout::DeDe, "[");
+        CHECK(deBracket.size() == 3 && deBracket[0].vk == 0x11 && deBracket[1].vk == 0x12 && deBracket[2].vk == '8');
+        auto deTilde = captureStroke(StreamKeyboard::TargetLayout::DeDe, "~");
+        CHECK(deTilde.size() == 3 && deTilde[0].vk == 0x11 && deTilde[1].vk == 0x12 && deTilde[2].vk == 0xDD);
+        auto frAt = captureStroke(StreamKeyboard::TargetLayout::FrFr, "@");
+        CHECK(frAt.size() == 3 && frAt[0].vk == 0x11 && frAt[1].vk == 0x12 && frAt[2].vk == '0');
+        auto frA = captureStroke(StreamKeyboard::TargetLayout::FrFr, "a");
+        CHECK(frA.size() == 1 && frA[0].vk == 'Q');
+        auto fr1 = captureStroke(StreamKeyboard::TargetLayout::FrFr, "1");
+        CHECK(fr1.size() == 2 && fr1[0].vk == 0x10 && fr1[1].vk == '1');
+        auto frPct = captureStroke(StreamKeyboard::TargetLayout::FrFr, "%");
+        CHECK(frPct.size() == 2 && frPct[0].vk == 0x10 && frPct[1].vk == 0xDE);
+        auto frBracket = captureStroke(StreamKeyboard::TargetLayout::FrFr, "[");
+        CHECK(frBracket.size() == 3 && frBracket[0].vk == 0x11 && frBracket[1].vk == 0x12 && frBracket[2].vk == '5');
+        auto esAt = captureStroke(StreamKeyboard::TargetLayout::EsEs, "@");
+        CHECK(esAt.size() == 3 && esAt[0].vk == 0x11 && esAt[1].vk == 0x12 && esAt[2].vk == '2');
+        auto esBackslash = captureStroke(StreamKeyboard::TargetLayout::EsEs, "\\");
+        CHECK(esBackslash.size() == 3 && esBackslash[0].vk == 0x11 && esBackslash[1].vk == 0x12 && esBackslash[2].vk == 0xC0);
+        auto itAt = captureStroke(StreamKeyboard::TargetLayout::ItIt, "@");
+        CHECK(itAt.size() == 3 && itAt[0].vk == 0x11 && itAt[1].vk == 0x12 && itAt[2].vk == 0xBA);
+        auto itBackslash = captureStroke(StreamKeyboard::TargetLayout::ItIt, "\\");
+        CHECK(itBackslash.size() == 1 && itBackslash[0].vk == 0xC0);
+        auto itBrace = captureStroke(StreamKeyboard::TargetLayout::ItIt, "{");
+        CHECK(itBrace.size() == 4 && itBrace[0].vk == 0x11 && itBrace[1].vk == 0x12 && itBrace[2].vk == 0x10 && itBrace[3].vk == 0xDB);
+        auto ptSlash = captureStroke(StreamKeyboard::TargetLayout::PtBr, "/");
+        CHECK(ptSlash.size() == 1 && ptSlash[0].vk == 0xC1);
+
+        // 2-stroke dead keys (dead key + 0x20 Space commit) for non-US GFN layouts;
+        // echo preview stays 1 char per symbol (no trailing space).
+        auto captureAllBatches = [&](StreamKeyboard::TargetLayout lay, const std::string& text,
+                                     std::string* outEcho = nullptr) {
+            StreamKeyboard dkb(fonts);
+            dkb.setTargetLayout(lay);
+            dkb.open();
+            dkb.enqueueText(text, false);
+            if (outEcho) *outEcho = dkb.echoText();
+            std::vector<std::vector<uint8_t>> batches;
+            uint64_t now = 1000;
+            for (int step = 0; step < 64 && dkb.hasPending(); ++step) {
+                std::vector<xc::input::KeyEvent> ev;
+                dkb.pump(now, ev);
+                std::vector<uint8_t> downs;
+                for (const auto& e : ev) {
+                    if (e.pressed) downs.push_back(e.vk);
+                }
+                if (!downs.empty()) batches.push_back(std::move(downs));
+                now += 32;
+            }
+            return batches;
+        };
+        auto checkVks = [](const std::vector<uint8_t>& got, std::initializer_list<uint8_t> expected) {
+            if (got.size() != expected.size()) return false;
+            size_t i = 0;
+            for (uint8_t e : expected) {
+                if (got[i++] != e) return false;
+            }
+            return true;
+        };
+        {
+            std::string echo;
+            auto b = captureAllBatches(StreamKeyboard::TargetLayout::PtBr, "~", &echo);
+            CHECK(b.size() == 2 && checkVks(b[0], {0xDE}) && checkVks(b[1], {0x20}) && echo == "~");
+            b = captureAllBatches(StreamKeyboard::TargetLayout::PtBr, "^", &echo);
+            CHECK(b.size() == 2 && checkVks(b[0], {0x10, 0xDE}) && checkVks(b[1], {0x20}) && echo == "^");
+            b = captureAllBatches(StreamKeyboard::TargetLayout::PtBr, "`", &echo);
+            CHECK(b.size() == 2 && checkVks(b[0], {0x10, 0xDB}) && checkVks(b[1], {0x20}) && echo == "`");
+            b = captureAllBatches(StreamKeyboard::TargetLayout::PtBr, "a~b", &echo);
+            CHECK(b.size() == 4 && checkVks(b[0], {'A'}) && checkVks(b[1], {0xDE}) &&
+                  checkVks(b[2], {0x20}) && checkVks(b[3], {'B'}) && echo == "a~b");
+
+            b = captureAllBatches(StreamKeyboard::TargetLayout::DeDe, "^", &echo);
+            CHECK(b.size() == 2 && checkVks(b[0], {0xC0}) && checkVks(b[1], {0x20}) && echo == "^");
+            b = captureAllBatches(StreamKeyboard::TargetLayout::DeDe, "`", &echo);
+            CHECK(b.size() == 2 && checkVks(b[0], {0x10, 0xBB}) && checkVks(b[1], {0x20}) && echo == "`");
+
+            b = captureAllBatches(StreamKeyboard::TargetLayout::FrFr, "^", &echo);
+            CHECK(b.size() == 2 && checkVks(b[0], {0xDB}) && checkVks(b[1], {0x20}) && echo == "^");
+            b = captureAllBatches(StreamKeyboard::TargetLayout::FrFr, "~", &echo);
+            CHECK(b.size() == 2 && checkVks(b[0], {0x11, 0x12, '2'}) && checkVks(b[1], {0x20}) && echo == "~");
+            b = captureAllBatches(StreamKeyboard::TargetLayout::FrFr, "`", &echo);
+            CHECK(b.size() == 2 && checkVks(b[0], {0x11, 0x12, '7'}) && checkVks(b[1], {0x20}) && echo == "`");
+
+            b = captureAllBatches(StreamKeyboard::TargetLayout::EsEs, "`", &echo);
+            CHECK(b.size() == 2 && checkVks(b[0], {0xDB}) && checkVks(b[1], {0x20}) && echo == "`");
+            b = captureAllBatches(StreamKeyboard::TargetLayout::EsEs, "^", &echo);
+            CHECK(b.size() == 2 && checkVks(b[0], {0x10, 0xDB}) && checkVks(b[1], {0x20}) && echo == "^");
+
+            // Italian KBDIT '^' is non-dead (single stroke); US QWERTY dead-key chars are single stroke.
+            b = captureAllBatches(StreamKeyboard::TargetLayout::ItIt, "^", &echo);
+            CHECK(b.size() == 1 && checkVks(b[0], {0x10, 0xBB}) && echo == "^");
+            b = captureAllBatches(StreamKeyboard::TargetLayout::UsQwerty, "~^`", &echo);
+            CHECK(b.size() == 3 && checkVks(b[0], {0x10, 0xC0}) && checkVks(b[1], {0x10, '6'}) &&
+                  checkVks(b[2], {0xC0}) && echo == "~^`");
+
+            // Queue-full guard: never enqueue an orphan dead key without its Space commit stroke.
+            StreamKeyboard fkb(fonts);
+            fkb.setTargetLayout(StreamKeyboard::TargetLayout::PtBr);
+            fkb.open();
+            for (int i = 0; i < 255; ++i) fkb.enqueueKey('A');
+            fkb.enqueueText("~", false);
+            CHECK(fkb.echoText().empty());
+        }
+
+        // Ctrl+letter shortcuts on AZERTY / QWERTZ must preserve physical letter remapping
+        // (e.g. Ctrl+A on FrFr sends Ctrl+'Q', NOT Ctrl+'A' which would be Ctrl+Q!).
+        auto captureCtrlKey = [&](StreamKeyboard::TargetLayout lay, int targetRow, int targetCol) {
+            StreamKeyboard ckb(fonts);
+            ckb.setTargetLayout(lay);
+            ckb.open();
+            bool cl = false;
+            // Navigate from default (1,1) to Ctrl at (4,0) and toggle it on
+            NavInput dn; dn.down = true;
+            NavInput lt; lt.left = true;
+            NavInput ac; ac.accept = true;
+            ckb.handle(dn, cl); ckb.handle(dn, cl); ckb.handle(dn, cl);
+            ckb.handle(lt, cl);
+            ckb.handle(ac, cl);  // Ctrl toggled ON at (4,0)
+            // Move up to targetRow, then right to targetCol
+            NavInput up; up.up = true;
+            NavInput rt; rt.right = true;
+            for (int i = 0; i < 4 - targetRow; ++i) ckb.handle(up, cl);
+            for (int i = 0; i < targetCol; ++i) ckb.handle(rt, cl);
+            ckb.handle(ac, cl);
+            std::vector<xc::input::KeyEvent> out;
+            ckb.pump(1000, out);
+            CHECK(ckb.echoText().empty());
+            return out;
+        };
+        auto frCtrlA = captureCtrlKey(StreamKeyboard::TargetLayout::FrFr, 2, 1);  // 'a' at row 2, col 1
+        CHECK(frCtrlA.size() == 2 && frCtrlA[0].vk == 0x11 && frCtrlA[1].vk == 'Q');
+        auto deCtrlZ = captureCtrlKey(StreamKeyboard::TargetLayout::DeDe, 3, 1);  // 'z' at row 3, col 1
+        CHECK(deCtrlZ.size() == 2 && deCtrlZ[0].vk == 0x11 && deCtrlZ[1].vk == 'Y');
+    }
+
+    // 5. UTF-8 Extended Latin transliteration + unsupported codepoint skip (no crash)
+    {
+        StreamKeyboard ukb(fonts);
+        ukb.open();
+        ukb.enqueueText("Caf\xC3\xA9 na\xC3\xAFve \xC3\x9F\xE2\x80\x94\xF0\x9F\x8E\x89", false);
+        CHECK(ukb.echoText() == "Cafe naive ss-");
+        CHECK(ukb.hasPending());
+    }
+
+    // 6. Localized OK / glyph styles (PS, Xbox, Switch) + circleConfirms + StreamMenu GFN legend
+    const GlyphStyle styles[] = {GlyphStyle::PlayStation, GlyphStyle::Xbox, GlyphStyle::Switch};
+    for (int l = 0; l < static_cast<int>(Language::Count); ++l) {
+        xc::ui::setLanguage(static_cast<Language>(l));
+        CHECK(std::strlen(xc::ui::tr(xc::ui::Str::StreamKbOk)) > 0);
+        CHECK(std::strlen(xc::ui::tr(xc::ui::Str::StreamMenuGfnShortcuts)) > 0);
+    }
+    xc::ui::setLanguage(Language::PortugueseBR);
+    kb.open();
+    kb.enqueueText("user@mail.com", false);
+    for (GlyphStyle st : styles) {
+        xc::ui::g_glyphStyle.store(st);
+        for (bool cc : {false, true}) {
+            kb.setCircleConfirms(cc);
+            kb.setDockTop(cc);
+            kb.setEchoMasked(cc);
+            xc::ui::Canvas kc = kb.render();
+            CHECK(kc.width() == StreamKeyboard::kW && kc.height() == StreamKeyboard::kH);
+
+            xc::ui::StreamMenu sm(fonts);
+            sm.setGfnStream(true);
+            sm.open(0, false, 0, 1, 0, false, true, false, 2, 15, cc, 0.0f, false, 100);
+            xc::ui::StreamInfo info;
+            xc::ui::Canvas mc = sm.renderMenu(info);
+            CHECK(mc.width() == xc::ui::StreamMenu::kCombinedW && mc.height() == xc::ui::StreamMenu::kMenuH);
+        }
+    }
+
+    xc::ui::g_glyphStyle.store(prevStyle);
+    xc::ui::setLanguage(prevLang);
+}
+
 static void testMasterConnectButtonClick() {
     ui::Fonts fonts;
     fonts.load("assets/fonts");
@@ -4066,7 +4361,7 @@ static void testLote3KoreanI18nAndLayoutFixes() {
     if (fonts.cjkFallback.loaded()) {
         Font chained;
         // Reuse regular's font file as primary and chain via fonts.bold -> cjkFallback.
-        CHECK(chained.load("assets/fonts/Inter-Regular.ttf"));
+        CHECK(chained.load("assets/fonts/Inter-Regular.ttf") || chained.load("../assets/fonts/Inter-Regular.ttf"));
         chained.setFallback(&fonts.bold);
         CHECK(chained.measure("스타필드", 24) > 0);
     }
@@ -4078,7 +4373,9 @@ static void testLote3KoreanI18nAndLayoutFixes() {
         // Wrap Inter-Regular.ttf inside a minimal valid 1-font TTC header at offset 16
         // (shifting SFNT table offsets by +16) and confirm loadMemory() accepts it.
         std::string ttfBytes;
-        if (xc::platform::readFile("assets/fonts/Inter-Regular.ttf", ttfBytes) && ttfBytes.size() > 64) {
+        if ((xc::platform::readFile("assets/fonts/Inter-Regular.ttf", ttfBytes) ||
+             xc::platform::readFile("../assets/fonts/Inter-Regular.ttf", ttfBytes)) &&
+            ttfBytes.size() > 64) {
             std::vector<unsigned char> ttc(16 + ttfBytes.size(), 0);
             ttc[0] = 't'; ttc[1] = 't'; ttc[2] = 'c'; ttc[3] = 'f';
             ttc[5] = 1; // majorVersion = 1
@@ -4281,6 +4578,7 @@ void runUiTests() {
     testGfnStoresModalAndSearchFilterM3();
     testVirtualMouseMenu();
     testStreamKeyboardOsk();
+    testStreamKeyboard951CrossPlatformFeatures();
     testMasterConnectButtonClick();
     testHomeRowVerticalNavigation();
     testResolutionProgressBarAndMenuWidget();

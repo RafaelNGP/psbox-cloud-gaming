@@ -833,4 +833,12 @@ constexpr Column kGerman = {
     "Lautstärke des eingehenden Sprachchats, getrennt vom Spielton.", // SettingDescVoiceVolume
     "Erneut drücken zum Trennen", // ConfirmDisconnect
     "Spiel ausgeblendet — R3 zum Rückgängigmachen", // HiddenUndoToast
+    "OK", // StreamKbOk
+    "Bewegen", // StreamKbMove
+    "Schließen", // StreamKbClose
+    "Leerz.", // StreamKbSpace
+    "Verbergen", // StreamKbMask
+    "Zeigen", // StreamKbShow
+    "Eingabevorschau", // StreamKbTypeHint
+    "%s: Maus  •  %s: Tastatur", // StreamMenuGfnShortcuts
 };
